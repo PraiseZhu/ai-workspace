@@ -1,0 +1,86 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: 维护记录压缩不改正文论点; baseline freeze 准确; standards/concept census 完整
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 维护记录压缩仅改表格行不改正文; lint P2=0 验收; baseline freeze 段数据准确; index 更新与实际文件一致
+REVIEW_FOCUS_SOURCE: baseline
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE:
+  - cwd: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+  - 非 git 项目，弱基线
+  - plan review APPROVED: ~/.claude/review-baselines/c9c2dd365172/result-20260507T170513Z.md
+  - PLAN_SOURCE: approved_plan (AKB2.0 最短路径收口 v2.1)
+PROJECT_GOAL: 把 AKB2.0 推进到 P0/P1/P2 全清零 + 后续动作有据可依
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: Stage 1 — 压缩 21 个 BODY-MAINTENANCE-LOG-VERBOSE P2 至 ≤200 chars，运行 lint 验证 P2=0，写 cleanup + baseline freeze 报告，更新 Index
+SUCCESS_CRITERIA:
+  - lint P2=0: PASS (P0=0/P1=0/P2=0，lint-cli-v0.2-2026-05-08T011944.md)
+  - 21 行全部压缩至 ≤200 chars: PASS (grep 验证)
+  - 仅改 ## 维护记录 段，未改正文/frontmatter/source evidence/graph relation: 确认
+  - active-maintenance-p2-clean-baseline-2026-05-08.md 创建: PASS
+  - phase-c-reports/00-Index.md 更新: PASS
+  - manifests/lint/00-Index.md 更新: PASS
+IN_SCOPE:
+  - 10 个 active wiki 文件的 ## 维护記錄 段
+  - docs/phase-c-reports/active-maintenance-p2-clean-baseline-2026-05-08.md (新建)
+  - docs/phase-c-reports/00-Index.md (更新)
+  - manifests/lint/00-Index.md (更新)
+  - lint run 输出 (docs/phase-c-reports/lint-cli-v0.2-2026-05-08T011944.md + manifests/lint/2026-05-08T011944-v0-2.jsonl)
+OUT_OF_SCOPE:
+  - active 页正文论点 / source evidence / frontmatter / graph relation
+  - toolbox/**
+  - staging/**
+  - Stage 2 (standards census + concept census)
+USER_ACCEPTED_DECISIONS:
+  - 维护记录只留短审计：日期 + 动作类别 + 依据 plan/report；长解释细节指向 phase report
+  - Stage 2 baseline freeze 并入 Stage 1 收尾段
+  - harness-engineering-deep-eval.md 宽列格式整体重排（不保留列对齐）
+CHANGESET_OR_PLAN: |
+  Stage 1 执行内容（v2.1 plan §Stage 1）：
+  
+  修改（10 文件的 ## 维护記錄）：
+  - wiki/concepts/concept-context-engineering.md: L195(253→172), L196(663→194)
+  - wiki/concepts/concept-harness-engineering.md: L176(249→108), L177(749→172), L178(384→158)
+  - wiki/concepts/concept-large-language-model.md: L131(399→147), L132(723→172)
+  - wiki/concepts/concept-mcp-tool-use.md: L158(336→187)
+  - wiki/designs/implementation-aware-design.md: L189(339→131), L190(798→172)
+  - wiki/sources/anthropic-effective-context-engineering.md: L212(455→196)
+  - wiki/sources/harness-engineering-deep-eval.md: 宽列整体重排 (5行, 原669/685/733/768/887→全≤200)
+  - wiki/sources/jenny-wen-ai-design-philosophy.md: L224(389→159), L225(901→170)
+  - wiki/sources/karpathy-intro-to-llms.md: L164(391→171), L165(908→170)
+  - wiki/sources/mcp-spec.md: L205(429→185)
+  
+  新建：
+  - docs/phase-c-reports/active-maintenance-p2-clean-baseline-2026-05-08.md
+  
+  更新：
+  - docs/phase-c-reports/00-Index.md (追加 2 行报告索引)
+  - manifests/lint/00-Index.md (追加 clean baseline JSONL 行)
+VALIDATION_EVIDENCE: |
+  lint v0.2 after run (2026-05-08T011944):
+    P0: 0
+    P1: 0
+    P2: 0
+    total: 0
+    scanned: 15 active pages
+    report: docs/phase-c-reports/lint-cli-v0.2-2026-05-08T011944.md
+    manifest: manifests/lint/2026-05-08T011944-v0-2.jsonl
+  
+  grep 验证 ≤200 chars:
+    所有 10 文件的 ## 维護記錄 content 行全部 ≤200 chars (Python 逐行验证 PASS)
+  
+  新建文件存在:
+    docs/phase-c-reports/active-maintenance-p2-clean-baseline-2026-05-08.md ✓
+KNOWN_LIMITATIONS:
+  - 非 git 项目，无 diff；变更范围依赖脚本描述
+  - harness-engineering-deep-eval.md 宽列重排后列对齐格式变更（功能不影响，仅视觉变化）
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md (Blocker 门槛: active path 失败/用户目标未完成/baseline 影响后续/数据不可恢复风险/核心验证缺失)

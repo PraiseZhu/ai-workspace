@@ -1,0 +1,83 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: task-mode 终审 — 整条 C-3 → C-5b arc;5 tools 25 五件套;首批 2 active;automation 仍 false;.codex/skills 隔离 (cc-akb-search/cc-local-llm/cc-skill-stocktake sha256 baseline 一致;cc-{executable-plan,review} 仅 +4 lines backlink 注释)
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 整条 arc 决策链是否一致 (C-3 候选→C-4 L1→C-5 needs_repair→C-5b active);所有 status 转换是否合法 lifecycle;C-4/C-5b evidence sha 锁定可对账;automation_allowed 全程 0 命中;cc-akb-search 全 arc 0 改动 sha256 一致;首批 active 不解锁自动化
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: |
+  C-3 (result-20260504T143756Z): APPROVED (5 五件套建档, 25 文件, 0 active, 0 automation_allowed:true)
+  C-4 (result-20260505T143954Z): APPROVED (3 真实 L1 smoke evidence, runner=claude per override; cc-{executable-plan,review} L1 pass + cc-akb-search blocked at P2)
+  C-5 (result-20260505T154509Z): APPROVED (Tool Intake Gate decision needs_repair × 2 due to backlink:pending; .codex/skills 0 改动)
+  C-5b (result-20260505T162233Z): APPROVED (backlink 注入 +4 lines / sha 重算 / L1 byte-identical 复跑 / Tool Gate 复判 active × 2 / automation_allowed 仍 false)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+BRANCH: N/A (empty git repo)
+BASELINE: empty git repo + iCloud workspace; AKB2.0 in separate iCloud container; absolute paths used. 整条 arc 累计 mutation: 25 五件套 + 4 reports (C-3/C-4/C-5/C-5b) + 4 manifests (toolbox-c3/c4/c5b + ingest/2026-05-05.jsonl) + 5 Codex evidence (c4a×3 + c5b×2) + 2 SKILL.md +4 lines (cc-executable-plan/cc-review). 全程 ~/.claude/** 0 改动, ~/.codex/skills/cc-{akb-search,local-llm,skill-stocktake}/SKILL.md sha256 baseline 一致. 未跟踪: full workspace untracked.
+PROJECT_GOAL: 把 AKB2.0 工具库从 "0 active 工具 + 0 候选档案" 推进到 "首批 2 active 工具 + 5 候选完整档案 + L1 evidence 闭环 + active 仍门控自动化"。验证 AKB2.0 工具库 8 子标准能真实承载工具资产。
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: task-mode 终审 — 对 C-3 → C-5b 4 轮 plan 形成的整条 arc 做综合审查 (而非 step-mode 增量审)。检查决策链一致性 / status lifecycle 合法性 / evidence sha 对账 / 隔离边界 / 是否埋下 active = automation 的语义混淆。
+SUCCESS_CRITERIA: |
+  整条 arc 验收 (4 轮已各自 APPROVED, 此轮是综合复核):
+  (1) 5 tools 25 五件套全在;
+  (2) cc-{executable-plan,review} status: active + eval_level: L1 + backlink_status: linked + workspace_version 与 SKILL.md 新 sha256 对齐;
+  (3) cc-akb-search status: candidate + L0 blocked (P2 无 mcp__akb-search) + risk_level: high + 全 arc 0 改动 sha256 一致;
+  (4) cc-{local-llm,skill-stocktake} 仍 candidate L0 (本轮 plan §非目标,未推进 — 这是预期);
+  (5) 0 automation_allowed: true 全 AKB2.0 (column-0 grep);
+  (6) 5 Codex evidence + 4 reports + 4 manifests 全到位;
+  (7) 整条 arc 没有任何"active 即可自动调用"的语义混淆 (active≠automation 在每轮报告显式声明)
+IN_SCOPE: 整条 C-3 → C-5b arc 累积成果 (见 BASELINE), 不限于本 turn 的具体文件 — task-mode 综合审
+OUT_OF_SCOPE: 单轮 step-level 复审 (各轮已 APPROVED 不重复); cc-akb-search C-4b 重跑 (留单独 plan); cc-local-llm + cc-skill-stocktake 推进 (未在本 arc); L2 regression; automation_allowed 升 true; ~/.claude/** 修改; 旧 AKB / NLM / 抓取 / 翻译; AKB2.0 标准文档修改
+USER_ACCEPTED_DECISIONS: (1) C-4/C-5b runner=claude per user override (选项 A) — evidence 全显式标 runner:claude; (2) cc-akb-search C-4b BLOCKED 是本 session 工具拓扑事实不是 skill 缺陷 — 留单独 plan 在有 mcp__akb-search 的环境重跑; (3) C-5 严格门控 needs_repair 不放水; (4) C-5b backlink 仅 +4 lines HTML 注释 + L1 byte-identical 输出 — 强证据 backlink 不影响 skill 行为; (5) automation_allowed 全 arc 0 升 true — active 不解锁自动调用; (6) cc-akb-search risk_level 在 C-4 已修正 medium → high (对齐 SKILL.md 显式声明); (7) cc-local-llm + cc-skill-stocktake 完成 C-3 五件套但未进 C-4+ — 是 plan 显式排除不算 gap
+CHANGESET_OR_PLAN: |
+  C-3 (2026-05-04 五件套建档):
+    - 5 slugs × 5 件套 = 25 candidate 文件 (wiki/tools, toolbox/{tools,registry,interfaces,evals})
+    - manifests/toolbox-c3/2026-05-04-c3-tool-candidate-register.jsonl (5 行)
+    - docs/phase-c-reports/phase-c3-toolbox-pilot-candidate-build-2026-05-04.md (9 节)
+    - 全 status:candidate / automation_allowed:false / backlink_status:pending / 0 active 写入
+  C-4 (2026-05-05 真实 L1 smoke):
+    - runner=claude per user override 选项 A (透明披露在每份 evidence)
+    - 3 个 Codex/ai-infra/akb2-toolbox-evals/{c4a,c4b}/<slug>/run-evidence.md (含 sha before/after + raw output + 断言)
+    - cc-{executable-plan,review} L1 pass + cc-akb-search BLOCKED at P2 (无 mcp__akb-search)
+    - manifests/toolbox-c4/2026-05-05-c4-l1-smoke-results.jsonl (3 行)
+    - docs/phase-c-reports/phase-c4-toolbox-l1-smoke-2026-05-05.md (9 节)
+    - cc-akb-search risk_level 同步修 medium → high (4 文件)
+  C-5 (2026-05-05 严格 Tool Intake Gate decision):
+    - P0 Gate Matrix 全过 EXCEPT backlink_status:pending → decision needs_repair × 2
+    - 10 文件 status: candidate → needs_repair (cc-{executable-plan,review} × 5 件套)
+    - manifests/ingest/2026-05-05.jsonl (2 行 tool_gate_decision)
+    - docs/phase-c-reports/phase-c5-tool-gate-decision-2026-05-05.md (7 节)
+    - .codex/skills/** 0 改动 (sha256 全 baseline 一致)
+  C-5b (2026-05-06 backlink 修复 + L1 复验 + Active Gate 复判):
+    - ~/.codex/skills/cc-{executable-plan,review}/SKILL.md +4 lines each (2 blank + 2 HTML 注释 akb-backlink + akb-interface) — 其它字节未改
+    - sha256 重算: cc-executable-plan 69364def... → 5af73fda...; cc-review d6e7ce54... → 592cf3ed...
+    - interface workspace_version + workspace_version_previous + backlink_status: linked
+    - 2 个 Codex/ai-infra/akb2-toolbox-evals/c5b/<slug>/run-evidence.md
+    - L1 重跑 byte-identical: 3/3 fixture output sha256 与 C-4 完全一致 (强证据 backlink 注入对 skill 行为透明)
+    - Tool Gate Matrix 10 项硬指标全 pass → decision: active × 2
+    - 10 文件 status: needs_repair → active + status_changed_at + status_change_reason + prior_status (审计链)
+    - manifests/toolbox-c5b/2026-05-06-c5b-backlink-l1-results.jsonl (2 行 c5b_backlink_l1_regate)
+    - docs/phase-c-reports/phase-c5b-backlink-l1-regate-2026-05-06.md (8 节)
+    - cc-akb-search 全程 0 改动 (sha256 + 5 件套 candidate 守住)
+VALIDATION_EVIDENCE: |
+  最终 5 tool 状态:
+    cc-executable-plan: status:active eval_level:L1 backlink_status:linked workspace_version:5af73fdadd91 last_run_evidence:c5b/cc-executable-plan
+    cc-review:          status:active eval_level:L1 backlink_status:linked workspace_version:592cf3ed4b2c last_run_evidence:c5b/cc-review
+    cc-akb-search:      status:candidate eval_level:L0 (blocked P2) risk_level:high last_run_runner:claude — sha256 baseline 一致 (b669380de8a0...) — 0 全 arc 改动
+    cc-local-llm:       status:candidate eval_level:L0 — 未进 C-4+ (plan 显式) — sha256 baseline 一致 (b8050d3c236a...)
+    cc-skill-stocktake: status:candidate eval_level:L0 — 未进 C-4+ (plan 显式) — sha256 baseline 一致 (52d10db4618d...)
+  全 AKB2.0 toolbox + wiki 严格 column-0 grep `^automation_allowed: true` → 0 命中 (4 轮全过)
+  ~/.codex/skills/cc-akb-search SKILL.md sha256 = b669380de8a0cd4319f0c978f4cfa69d2757b004a8569fc3adac8f633637f982 (baseline 一致, 全 arc 0 改动)
+  byte-identical 输出证据 (C-4 vs C-5b): 3/3 fixture (cc-executable-plan plan + cc-review positive + negative) sha256 完全相同 → 强证据 backlink 注入对 skill 行为透明
+  4 reports + 4 manifests + 5 Codex evidence 全到位 (find 命中)
+  25 五件套 (5 tools × 5 files) 全在 (find 命中)
+  整条 arc 4 轮 review 全 APPROVED (无任何 P1/P2 finding 未关闭)
+  status lifecycle 路径合法: candidate → needs_repair → active (TOOL-LIFECYCLE 8 状态机允许);  prior_status / status_changed_at / status_change_reason 字段记录链条便于审计
+  Active 不解锁 automation 在 4 份报告 + 4 份 manifest 全显式声明
+KNOWN_LIMITATIONS: (1) runner=claude per 用户 override (沿用 C-4 选项 A) — 后续 Codex runner 可补跑 L1 作为独立第二意见,不阻塞收口. (2) cc-akb-search 留 L0 blocked — 等有 mcp__akb-search 的 session 重跑 preflight + query smoke. (3) cc-local-llm + cc-skill-stocktake 完成 C-3 五件套但未进 C-4+ — 是本 arc 显式范围外 (不是 gap). (4) automation_allowed 全程 false — L2 regression 之后单独 plan. (5) 6 个 fixture 文档级缺陷 (C-4 报告 §3 + C-5b 报告 §6 backlog 已记) 不阻塞收口 — 留 fixture maintenance.
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准 — task-mode 终审 应判断整条 arc 决策一致性 + lifecycle 合法 + active≠automation 边界守住; REQUIRES_CHANGES only for blocker-grade issues 跨整条 arc.

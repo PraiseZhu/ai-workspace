@@ -1,0 +1,65 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: Finding 1 修复（automation_allowed JSON boolean）; Finding 2 修复（allowlist header 文档对齐）
+REVIEW_FOCUS_SOURCE: prior_findings_only
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  Finding 1 [P2]: automation_allowed 字符串化 ("false" 而非 false)
+  Finding 2 [P2]: 只读 allowlist 注释 vs 实现不一致（head/cut/tr/cat/mkdir/rm/date 未声明）
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 无 git。弱基线。本轮 diff: collect-global-matrix.sh (2 patches).
+PROJECT_GOAL: 为当前 5 工具建立只读快照矩阵，JSON automation_allowed 必须为布尔类型，文档 allowlist 必须与实现一致。
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 修复 Finding 1 + Finding 2，重新生成 JSON + MD 输出。
+SUCCESS_CRITERIA: (1) jq type check: all automation_allowed boolean, 0 true-valued. (2) header 注释列出所有实际使用命令（head/cut/tr/cat/mkdir/rm/date/dirname/pwd/command）及例外说明. (3) 脚本重新运行 exit 0，SHA 全 ✓.
+IN_SCOPE: collect-global-matrix.sh (2 patches); outputs/global-matrix.json (regenerated); outputs/global-matrix.md (regenerated)
+OUT_OF_SCOPE: 其他字段类型（字符串类型字段仍为字符串，合理）; Phase report; Index files
+USER_ACCEPTED_DECISIONS: Finding 2 选 Option A（扩展文档，不改实现），因为 head/cut/tr/cat/mkdir/rm 不 mutate 工具文件，核心安全性未受影响。
+CHANGESET_OR_PLAN: |
+  Patch 1 — Finding 1 (automation_allowed boolean):
+  + case "$auto_allowed" in
+  +   true)  auto_bool="true"  ;;
+  +   false) auto_bool="false" ;;
+  +   *)     auto_bool="false" ;;
+  + esac
+  - printf '...,"automation_allowed":"%s",...' ... "$auto_allowed" ...
+  + printf '...,"automation_allowed":%s,...' ... "$auto_bool" ...
+  
+  Patch 2 — Finding 2 (header allowlist):
+  - # Read-only: grep / awk / sed / shasum / cat / jq only.
+  - # Exit 0: ...; Exit 4: sha256 drift
+  + # Read-only tool allowlist: grep / awk / sed / shasum / cat / head / cut / tr / jq
+  + #   + standard shell builtins: mkdir (outputs dir only) / rm (temp file cleanup only) /
+  + #     date / dirname / pwd / command (preflight checks). ZERO mutations to tool files.
+  + # Exit 0: success; Exit 1: preflight fail (missing cmd); Exit 2: SKILL.md missing; Exit 4: sha256 drift
+VALIDATION_EVIDENCE: |
+  Finding 1 验收（jq type check）:
+  jq -e 'all(.matrix[]; (.automation_allowed|type)=="boolean") and ([.matrix[]|select(.automation_allowed==true)]|length)==0'
+  → true (PASS)
+  
+  Per-tool automation_allowed values:
+  cc-executable-plan: false (type=boolean) ✓
+  cc-review: false (type=boolean) ✓
+  cc-local-llm: false (type=boolean) ✓
+  cc-skill-stocktake: false (type=boolean) ✓
+  cc-akb-search: false (type=boolean) ✓
+  
+  Finding 2 验收（header 注释）:
+  Line 5-8 now reads:
+  # Read-only tool allowlist: grep / awk / sed / shasum / cat / head / cut / tr / jq
+  #   + standard shell builtins: mkdir (outputs dir only) / rm (temp file cleanup only) /
+  #     date / dirname / pwd / command (preflight checks). ZERO mutations to tool files.
+  # Exit 0: success; Exit 1: preflight fail (missing cmd); Exit 2: SKILL.md missing; Exit 4: sha256 drift
+  
+  Script re-run: exit 0; SHA 5/5 ✓; JSON+MD regenerated.
+KNOWN_LIMITATIONS: blocking_reason 派生字段，格式约定依赖。
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准

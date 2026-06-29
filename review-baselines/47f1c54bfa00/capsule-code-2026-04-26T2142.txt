@@ -1,0 +1,92 @@
+REVIEW_KIND: code
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/.claude
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 有 approved plan baseline（47f1c54bfa00, review_status=approved, reviewed_at=2026-04-26T21:38:00Z）。非 git 项目，无法提供 git diff。改动基于 plan baseline 中描述的范围执行。baseline_head=N/A, current_head=N/A, head_relation=N/A（非 git）。
+BASELINE_CONFIDENCE: medium
+PROJECT_GOAL: 修复 Claude Code hook stdout passthrough 导致的上下文重复膨胀问题。每个工具调用触发 12-15 个 hook，每个 hook 通过 stdout 回写完整工具输入/输出 JSON（2-5KB），被 Claude Code 录入 hook_success 附件注入模型上下文。15 条消息会话产生 604 个 hook 附件 ~2.1MB，溢出 ~800KB 上下文窗口。
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 实施计划中的所有 6 个 Phase，去除全部非必要 stdout passthrough，保留修改器 hook 功能。
+SUCCESS_CRITERIA:
+1. hook_success 附件数从每会话 ~604 降到 <50
+2. 门控 hook 仍能通过 exit code 2 阻止工具调用
+3. 修改器 hook 功能不变
+4. 反馈类警告仍通过 stderr 显示
+5. README 更新防止新 hook 照抄错误模式
+IN_SCOPE: 31 个文件的 stdout passthrough 删除（详见下方 CHANGESET）
+OUT_OF_SCOPE: Stop hooks 重复注册去重, Promise 异步 bug, hook 架构重设计
+USER_ACCEPTED_DECISIONS:
+- 去除 stdout passthrough 方向（非修改 Claude Code 本身）
+- 四分类处理：observer/gate/feedback/modifier
+- 实施顺序：Phase5→4a/4b→4c→1→2→3
+- 门控通过 exit code 控制，stdout 仅在修改时需要
+CHANGESET_OR_PLAN:
+本次代码变更涵盖 31 个文件，按 6 个 Phase 实施：
+
+## Phase 5: README.md
+- 将 L115-116 "Always output the original data to stdout" 改为正确指导：仅 PreToolUse 修改器才写 stdout，观察者和警告类 hook 不写 stdout，警告走 stderr
+
+## Phase 4a: 纯观察者 hook（10 个文件）
+- post-bash-command-log.js: 删除 process.stdout.write(raw)
+- cost-tracker.js: 删除 process.stdout.write(raw)
+- governance-capture.js: 两处 return rawInput → return undefined + 删除 stdin handler 的 process.stdout.write(result)
+- post-edit-accumulator.js: return rawInput → return undefined
+- desktop-notify.js: return raw → return undefined
+- session-end-marker.js: 两处 return output → return undefined
+- post-taskupdate-todo-sync.js: 删除 process.stdout.write(raw)
+- post-bash-pr-created.js: 删除 process.stdout.write(raw)
+- post-bash-build-complete.js: 删除 process.stdout.write(raw)
+- stop-skill-outcome-backfill.js: 删除 process.stdout.write(raw)
+
+## Phase 4b: 门控 hook（9 个文件）
+- config-protection.js: 删除成功路径 process.stdout.write(raw)
+- secret-detection.js: 删除成功路径 process.stdout.write(raw)
+- akb-ingest-gate.js: 删除放行+异常路径 2 处 process.stdout.write(raw)
+- akb-knowledge-gate.js: 删除 process.stdout.write(raw)
+- vault-root-pollution-guard.js: 删除 process.stdout.write(raw)
+- mcp-health-check.js: 删除 3 处 process.stdout.write(rawInput)
+- pre-agent-model-route.js: 删除 process.stdout.write(raw)
+- pre-bash-tmux-reminder.js: 删除 process.stdout.write(raw)
+- pre-bash-git-push-reminder.js: 删除 process.stdout.write(raw)
+
+## Phase 4c: 反馈 hook（7 个文件）
+- quality-gate.js: return rawInput → return undefined + 删除 stdin handler stdout
+- stop-format-typecheck.js: return rawInput → return undefined
+- check-console-log.js: 删除 2 处 process.stdout.write(data)
+- post-edit-console-warn.js: 删除 2 处 process.stdout.write(data)
+- doc-file-warning.js: 删除 process.stdout.write(data)
+- design-quality-check.js: 删除 run() 的 stdout 字段 + stdin handler 不再兜底写 raw
+- pre-bash-commit-quality.js: run() 改为 return { exitCode } + stdin handler 不再写 result.output
+
+## Phase 1: run-with-flags.js（核心）
+- emitHookResult(): 删除 L58-59 的 else-if 兜底（无 stdout 字段时不写 raw）+ 删除 L65 undefined 返回时写 raw
+- writeLegacySpawnOutput(): 删除 exit 0 + 无 stdout 时写 raw
+- 5 处错误/禁用/缺失路径：全部删除 process.stdout.write(raw)
+
+## Phase 2: run-with-flags-shell.sh
+- 删除 3 处 printf '%s' "$INPUT" 兜底（参数缺失、hook 禁用、脚本不存在）
+- 保留 L36 管道传输（合法用途）
+
+## Phase 3: hooks.json + settings.json 内联包装器
+- hooks.json: 7 个内联包装器，每个删除 2 处 passthrough（if-else 兜底 + 末尾找不到 root 兜底）
+- settings.json: 5 个内联包装器，同样每个删除 2 处
+
+## 未修改的修改器 hook（确认完整保留）
+- auto-tmux-dev.js: 仍有 process.stdout.write (修改 Bash 命令)
+- session-start.js: 仍有 hookSpecificOutput
+- skill-yaml-validate.js: 仍有显式 stdout 字段
+- pre-enter-plan-template.js: 走 DIR 不受 RWF 影响
+
+VALIDATION_EVIDENCE:
+1. JSON 语法校验：hooks.json PASS, settings.json PASS
+2. JS 语法校验：run-with-flags.js PASS, 26 个修改的 hook 脚本全部 PASS (0/26 failed)
+3. Shell 语法校验：run-with-flags-shell.sh PASS
+4. Passthrough 残留检查：hooks.json=0, settings.json=0, run-with-flags.js=0
+5. 修改器完整性：auto-tmux-dev (2 stdout writes), session-start (1 hookSpecificOutput), skill-yaml-validate (1 explicit stdout)
+6. 门控 exit code 未修改：config-protection/secret-detection/akb-ingest-gate 仍有 process.exit(2)
+KNOWN_LIMITATIONS:
+1. 非 git 项目，无法提供精确 diff
+2. 功能性端到端验证需要新 Claude 会话（当前会话已加载旧 hook 进程）
+3. hook_success 附件数量的实际下降需要在新会话中用 grep JSONL 验证
+REVIEW_RULES: 见 ~/.claude/commands/review.md 审查标准节。REQUIRES_CHANGES 仅允许用于：当前目标会失败、明确违反用户要求、引入数据丢失/安全/不可恢复风险、实现无法运行或核心验证缺失。

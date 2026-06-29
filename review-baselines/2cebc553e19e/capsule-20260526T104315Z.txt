@@ -1,0 +1,163 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: other
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: launchctl/plist round-trip correctness; swap-key Bug1 dedup logic; residual scan classification + self-skip; new section idempotency; bash array unset-var safety
+REVIEW_FOCUS_SOURCE: reviewer_inferred
+DOMAIN_OVERRIDE_REASON: N/A (no approved plan; not pure app_code — bash automation infra for credential rotation; closest match is "other" per Domain Matrix definition)
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/AI-Agent/Claude
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 无 approved plan baseline;无 git;cwd /Users/praise/AI-Agent/Claude;本轮改动:swap-key 4 处编辑 + LaunchAgent plist 1 处 plutil 修改 + launchctl runtime setenv。Backup:_backup/swap-key/launchagent-fix-20260526-182709/、_backup/swap-key/pre-v2-20260526-162936/
+PROJECT_GOAL: 保持本机 ANTHROPIC_API_KEY 在所有 env 层(shell/launchctl/LaunchAgent plist)端到端一致,避免 swap 后旧 key 持续产生费用
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: (1) 修 swap-key 两个 bug 让下次换 key 时自动覆盖 launchctl 链路;(2) 当下把新 key 同步到 launchctl 和 plist;(3) 新增残留进程扫描节,swap 后报告仍持旧 key 的 running 进程
+SUCCESS_CRITERIA: bash -n 通过;swap-key Bug1 修复(不再排除 ANTHROPIC_API_KEY);swap-key Bug2 修复(扫描 LaunchAgents + reload);launchctl/zshenv/zshrc/plist 四源一致;0 旧 key 残留;残留扫描独立测试命中并正确分类
+IN_SCOPE: swap-key 脚本 4 处编辑;com.praise.setenv.plist;launchctl ANTHROPIC_API_KEY
+OUT_OF_SCOPE: 第三把 key sk-LY7***yS5V6w 来源排查;现有 12 个残留进程的实际重启;Codex.app/MCP 配置;archived_sessions/*.jsonl 历史 key 痕迹
+USER_ACCEPTED_DECISIONS: 仅做"残留扫描报告"(选项1),不加 --restart=safe/all;新 section 不自动重启任何进程;WeType/输入法永远跳过;LaunchAgent 扫描范围限定 ~/Library/LaunchAgents/*.plist;plist 修改用 plutil(而非字符串 sed);bug 2 自动 bootout/bootstrap 重载 LaunchAgent
+CHANGESET_OR_PLAN: |
+  === 变更 1:swap-key 脚本 4 处编辑 ===
+
+  (1) Bug 1 修复 — line 225 区域(原排除 ANTHROPIC_API_KEY,导致 launchctl 该变量永不被更新)
+  改前:
+    [[ "$var" == "OLD_ARG" || "$var" == "ANTHROPIC_API_KEY" ]] && continue
+    v=$(launchctl getenv "$var" 2>/dev/null || true)
+    [[ -z "$v" ]] && continue
+    if [[ "$v" == "$k" ]]; then
+      LC_HITS+=("$var")
+  改后:
+    [[ "$var" == "OLD_ARG" ]] && continue
+    v=$(launchctl getenv "$var" 2>/dev/null || true)
+    [[ -z "$v" ]] && continue
+    if [[ "$v" == "$k" ]]; then
+      # 去重:launchctl 同一变量可能被多次 add_old 命中(env 补充 + 枚举)
+      already=0
+      for h in "${LC_HITS[@]:-}"; do [[ "$h" == "$var" ]] && already=1 && break; done
+      [[ $already -eq 1 ]] && continue
+      LC_HITS+=("$var")
+
+  (2) Bug 2 a — SCAN_PATHS 加 LaunchAgents 目录
+  改后:
+    for p in "$HOME/.codex" "$HOME/.gemini" "$HOME/.claude/mcp-configs" "$HOME/.config/codex" "$HOME/.ccb" "$HOME/.local/share/akb/config" "$HOME/Library/LaunchAgents"; do
+      [[ -d "$p" ]] && SCAN_PATHS+=("$p")
+    done
+
+  (3) Bug 2 b — INCLUDES 加 .plist
+  改后:
+    INCLUDES=(--include=\*.env --include=\*.toml ... --include=\*.conf \
+      --include=\*.plist)
+
+  (4) Bug 2 c — 在文件替换循环之后新增 "4b. LaunchAgent plist 重载" 节
+  增加 ~30 行:
+    REMAIN=0
+    LA_DIR="$HOME/Library/LaunchAgents"
+    declare -a LA_RELOADED=()
+    declare -a LA_FAILED=()
+    for ((i=0; i<FILE_COUNT; i++)); do
+      f="${FILE_HITS[$i]}"
+      [[ "$f" == "$LA_DIR"/*.plist ]] || continue
+      if ! /usr/bin/plutil -lint "$f" >/dev/null 2>&1; then
+        echo "  ✗ ..."
+        LA_FAILED+=("$f"); REMAIN=1; continue
+      fi
+      label="$(/usr/bin/plutil -extract Label raw "$f" 2>/dev/null || true)"
+      [[ -z "$label" ]] && { echo "  ⚠ 无 Label,跳过"; continue; }
+      /bin/launchctl bootout "gui/$(id -u)/${label}" 2>/dev/null || true
+      if /bin/launchctl bootstrap "gui/$(id -u)" "$f" 2>/dev/null; then
+        echo "  ✓ LaunchAgent ... 已重载"
+        LA_RELOADED+=("$f")
+      else
+        echo "  ✗ bootstrap 失败"
+        LA_FAILED+=("$f"); REMAIN=1
+      fi
+    done
+  注意:本节移动了原 REMAIN=0 初始化位置(从 verify 节首行挪到本节首行),避免 verify 节将 reload 失败标记覆盖回 0
+
+  (5) 新增节 — "── 5. 残留进程扫描 ──"(swap 完报告仍持旧 key 的 running 进程)
+  增加 ~50 行:
+    echo "── 5. 残留进程扫描 ──"
+    SELF_PID=$$
+    PARENT_PID=$PPID
+    declare -a RESIDUAL_LINES=()
+    while IFS= read -r line; do
+      line="${line#"${line%%[![:space:]]*}"}"  # trim 前导空格(ps -o pid= 右对齐)
+      pid="${line%% *}"
+      rest="${line#* }"
+      [[ "$pid" == "$SELF_PID" || "$pid" == "$PARENT_PID" ]] && continue
+      for k in "${EFFECTIVE_OLD[@]}"; do
+        [[ "$rest" == *"ANTHROPIC_API_KEY=$k"* ]] || continue
+        short="$(ps -p "$pid" -o comm= 2>/dev/null | sed 's|.*/||' | head -c 40)"
+        [[ -z "$short" ]] && short="<unknown>"
+        case "$rest" in
+          *WeType*|*InputMethod*|*logioptionsplus*|*logivoice*) tag="[SYSTEM-SKIP]  " ;;
+          *Obsidian*|*Ghostty*|*Code.app*|*Cursor*|*iTerm*|*Terminal.app*|*Codex.app*) tag="[GUI-MANUAL]   " ;;
+          */LaunchAgents/*|*launchd*) tag="[AUTO-OK]      " ;;
+          *claude*daemon*|*claude*agents*|*mcp-server*|*llama-swap*|*syncthing*|*Syncthing*) tag="[DAEMON-AUTO]  " ;;
+          *) tag="[UNKNOWN]      " ;;
+        esac
+        RESIDUAL_LINES+=("  ${tag} PID ${pid}  ${short}")
+        break
+      done
+    done < <(ps -E -ww -A -o pid=,command= 2>/dev/null)
+    if [[ ${#RESIDUAL_LINES[@]} -eq 0 ]]; then
+      echo "  ✓ 无残留进程持有旧 key"
+    else
+      echo "  ⚠ ${#RESIDUAL_LINES[@]} 个进程仍持有旧 key..."
+      printf '%s\n' "${RESIDUAL_LINES[@]}"
+      echo "  (分类说明 + 提示本脚本只报告)"
+    fi
+
+  === 变更 2:LaunchAgent plist plutil 修改 + reload ===
+
+  文件:~/Library/LaunchAgents/com.praise.setenv.plist
+  操作:
+    plutil -replace 'ProgramArguments.2' -string "$NEW_CMD"
+    plutil -remove 'ProgramArguments.3'   # 因为上面 -replace 实际表现为 insert,需手动删多余 index 3
+    launchctl bootout gui/<uid>/com.praise.setenv
+    launchctl bootstrap gui/<uid> <plist>
+  改后 ProgramArguments[2] = "/bin/launchctl setenv ANTHROPIC_API_KEY sk-trmT...Cj8ALw && /bin/launchctl setenv ANTHROPIC_BASE_URL https://llm-proxy.tapsvc.com"
+
+  === 变更 3:launchctl runtime ===
+
+  launchctl setenv ANTHROPIC_API_KEY <新 key>   # 救场,本会话已生效
+
+VALIDATION_EVIDENCE: |
+  (1) bash -n /Users/praise/AI-Agent/Claude/capabilities/source/bin/swap-key — 退出 0 ✓
+  (2) 残留扫描独立测试(用当前持旧 key 进程实测):命中 12 条,全部分类正确,进程名全部填上:
+      [AUTO-OK]       PID  2087  llama-swap
+      [SYSTEM-SKIP]   PID  2272  logioptionsplus_logivoice
+      [GUI-MANUAL]    PID  6755  ghostty
+      [GUI-MANUAL]    PID  9833  Obsidian
+      [GUI-MANUAL]    PID  9835  Obsidian Helper (GPU)
+      [GUI-MANUAL]    PID  9836  Obsidian Helper
+      [GUI-MANUAL]    PID  9841  Obsidian Helper (Renderer)
+      [SYSTEM-SKIP]   PID 10116  WeType
+      [AUTO-OK]       PID 17670  llama-server
+      [AUTO-OK]       PID 82867  Syncthing
+      [AUTO-OK]       PID 83398  syncthing
+      [AUTO-OK]       PID 83399  syncthing
+  (3) Key 一致性最终核对(掩码):
+      本会话 env  : sk-trm***Cj8ALw
+      launchctl   : sk-trm***Cj8ALw
+      zshenv      : sk-trmT4y***
+      plist 命令  : /bin/launchctl setenv ANTHROPIC_API_KEY sk-trmT4y*** && ...
+  (4) 旧 key sk-qfq***KavD9Q 残留扫描:zshenv/zshrc/plist 三处 0 命中 ✓
+  (5) LaunchAgent bootstrap 返回 0 ✓
+  (6) plist plutil -lint 通过 ✓
+  (7) 本会话 PID + 父 shell PID 在残留扫描中被正确跳过(simulator 验证) ✓
+
+KNOWN_LIMITATIONS: |
+  (a) swap-key 新增 4b/5 节未端到端实跑(本轮没有再次执行完整 swap-key 调用链);只通过 bash -n 语法 + 独立 simulator 验证逻辑
+  (b) Bug 2 中的 LaunchAgent 处理逻辑(4b 节)路径只在 1 个 plist 文件场景下被复现,多 plist 同时命中场景未实测
+  (c) 残留扫描的进程分类是字符串启发式,Syncthing/llama-swap 因 env 含 "launchd" 而落入 AUTO-OK(非预期 DAEMON-AUTO),但两者都属于"可自动重启"语义,不影响用户决策正确性
+  (d) 第三把 key sk-LY7***yS5V6w 在 13 个 Codex 相关进程中持有,本轮未排查来源,显式 OUT_OF_SCOPE
+  (e) plutil -replace 在已存在 index 上的实际行为表现为 insert(导致 array 多出一项 index 3),已手动 -remove 修复;swap-key 内部走 py_replace 字符串替换不触发此问题,但若未来其他脚本要操作 plist array 需注意
+
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: 见 ~/.claude/commands/review.md "审查标准" 节

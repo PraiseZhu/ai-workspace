@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# check-projects-compliance.sh — 项目合规体检（手动跑，脱离 agent）
+# 用法:
+#   bash ~/.claude/scripts/check-projects-compliance.sh        # 只检查
+#   bash ~/.claude/scripts/check-projects-compliance.sh --fix  # 检查 + 自动补 pre-commit hook
+#
+# 退出码:
+#   0  全部合规
+#   1  有项目不合规
+#   2  脚本自身错误（workspace 不存在等）
+
+set -uo pipefail
+
+FIX=0
+[[ "${1:-}" == "--fix" ]] && FIX=1
+
+WS="/Users/praise/AI-Agent/Claude"
+PROJECTS_ROOT="$WS/projects"
+HOOK_SRC="$HOME/.claude/scripts/pre-commit-generic.sh"
+EXCEPTIONS="$WS/reference/project-compliance-exceptions.tsv"
+
+if [[ ! -d "$WS" ]]; then
+  echo "ERROR: workspace 不存在: $WS" >&2
+  exit 2
+fi
+if [[ ! -d "$PROJECTS_ROOT" ]]; then
+  echo "ERROR: projects 目录不存在: $PROJECTS_ROOT" >&2
+  exit 2
+fi
+
+PASS_COUNT=0
+FAIL_COUNT=0
+FIXED_COUNT=0
+declare -a FAIL_DETAIL
+
+exception_reason() {
+  local project_name="$1"
+  [[ -f "$EXCEPTIONS" ]] || return 0
+  awk -F '\t' -v name="$project_name" '$1 == name && $2 == "exempt" { print $3; exit }' "$EXCEPTIONS"
+}
+
+echo "=== 项目合规体检 ($(date +%Y-%m-%d)) ==="
+echo ""
+
+shopt -s nullglob
+for proj in "$PROJECTS_ROOT"/Project*/; do
+  proj="${proj%/}"
+  [[ -d "$proj" ]] || continue
+  name=$(basename "$proj")
+  exempt="$(exception_reason "$name")"
+  if [[ -n "$exempt" ]]; then
+    printf "%-22s %s\n" "$name" "[EXEMPT: $exempt]"
+    PASS_COUNT=$((PASS_COUNT+1))
+    continue
+  fi
+  failed=()
+
+  # D1: git toplevel 必须是项目自身（防 fallback 到上层 repo）
+  if [[ -d "$proj/.git" ]]; then
+    actual=$(cd "$proj" && git rev-parse --show-toplevel 2>/dev/null || true)
+    if [[ -n "$actual" ]]; then
+      actual_real=$(realpath "$actual" 2>/dev/null || echo "")
+      expected_real=$(realpath "$proj" 2>/dev/null || echo "")
+      if [[ -n "$actual_real" && "$actual_real" == "$expected_real" ]]; then
+        d1="✓"
+      else
+        d1="✗"; failed+=("git toplevel 错位")
+      fi
+    else
+      d1="✗"; failed+=("git 无效")
+    fi
+  else
+    d1="✗"; failed+=("无 .git")
+  fi
+
+  # D2: .gitignore
+  if [[ -s "$proj/.gitignore" ]]; then d2="✓"; else d2="✗"; failed+=("缺 .gitignore"); fi
+
+  # D3: CLAUDE.md
+  if [[ -f "$proj/CLAUDE.md" ]]; then d3="✓"; else d3="✗"; failed+=("缺 CLAUDE.md"); fi
+
+  # D4: VERSIONING.md
+  if [[ -f "$proj/VERSIONING.md" ]]; then d4="✓"; else d4="✗"; failed+=("缺 VERSIONING.md"); fi
+
+  # D5: pre-commit hook 存在 + 可执行 + 是通用版
+  hook="$proj/.git/hooks/pre-commit"
+  if [[ -x "$hook" ]] && grep -q "pre-commit-generic.sh" "$hook" 2>/dev/null; then
+    d5="✓"
+  elif [[ $FIX -eq 1 && -d "$proj/.git" && -f "$HOOK_SRC" ]]; then
+    mkdir -p "$proj/.git/hooks"
+    if cp "$HOOK_SRC" "$hook" && chmod +x "$hook"; then
+      d5="✓(修)"
+      FIXED_COUNT=$((FIXED_COUNT+1))
+    else
+      d5="✗"; failed+=("hook 修复失败")
+    fi
+  else
+    d5="✗"; failed+=("hook 缺/旧")
+  fi
+
+  # 输出行
+  printf "%-22s %s git %s ignore %s CLAUDE %s VER %s hook" \
+    "$name" "$d1" "$d2" "$d3" "$d4" "$d5"
+
+  if [[ ${#failed[@]} -eq 0 ]]; then
+    echo "    [PASS]"
+    PASS_COUNT=$((PASS_COUNT+1))
+  else
+    msg=$(IFS=,; echo "${failed[*]}")
+    echo "    [FAIL: $msg]"
+    FAIL_COUNT=$((FAIL_COUNT+1))
+    FAIL_DETAIL+=("$name: $msg")
+  fi
+done
+shopt -u nullglob
+
+# 汇总
+TOTAL=$((PASS_COUNT + FAIL_COUNT))
+echo ""
+echo "=== 汇总 ==="
+
+if [[ $TOTAL -eq 0 ]]; then
+  echo "未发现 projects/Project*/ 目录"
+  exit 2
+fi
+
+echo "合规: $PASS_COUNT/$TOTAL | 不合规: $FAIL_COUNT/$TOTAL"
+[[ $FIXED_COUNT -gt 0 ]] && echo "本次自动修复: $FIXED_COUNT 个 hook"
+
+if [[ $FAIL_COUNT -gt 0 ]]; then
+  echo ""
+  echo "不合规明细:"
+  for d in "${FAIL_DETAIL[@]}"; do echo "  - $d"; done
+  echo ""
+  echo "提示:"
+  echo "  - hook 缺/旧: 加 --fix 自动覆盖"
+  echo "  - VERSIONING.md / CLAUDE.md / .gitignore: 需手动从模板复制"
+  echo "    模板路径: ~/.claude/skills/new-project/templates/"
+  echo "  - git toplevel 错位 / 无 .git: 人工排查（勿盲目 git init）"
+  exit 1
+fi
+
+echo ""
+echo "✅ 全部合规"
+exit 0

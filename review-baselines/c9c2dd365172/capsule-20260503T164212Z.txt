@@ -1,0 +1,87 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 工具库控制台与周状态页基线 plan(2026-05-04 用户给定);只创建 Obsidian 侧 3 份新文件 (toolbox/00-Index.md + manifests/toolbox-status/00-Index.md + 2026-05-04-toolbox-status.md),不实现扫描器 / 不迁移旧工具 / 不创建真实工具资产
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 双根架构是否保持(Obsidian 只放控制台 / 契约 / 索引 / eval 结论;真实工具资产在 Claude Code workspace);workspace_root_status 是否严格 unknown(未确认状态不得写 confirmed);状态页是否覆盖 plan §接口与数据合约的所有指标(asset_type / lifecycle / workspace_path / workspace_version / backlink_status / eval / freshness / automation / stale/broken/deprecated / 本周变化 / 下周优先级);是否明确写清"manifest 不是 Tool Gate / 不决定 active / 不迁移旧工具 / 不修改真实工具资产";旧 _status.md 数字是否标 historical_reference;是否与 TOOLBOX-CONTRACT / TOOL-LIFECYCLE / TOOL-EVAL-RULES / FOLDER-STRUCTURE / NAMING-CONVENTION 一致
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git 项目;baseline.head N/A;本轮新增 3 份 Markdown:toolbox/00-Index.md(195 行)+ manifests/toolbox-status/00-Index.md(93 行)+ manifests/toolbox-status/2026-05-04-toolbox-status.md(209 行);共 497 行;0 现有文件改动;不动 22 份子文档 / 不动 workspace / 不动 cron / 不动 hook
+PROJECT_GOAL: AKB 2.0 知识库 — 建立工具库 Obsidian 控制台 + 状态快照基线,让用户和 agent 看到工具库当前进展、workspace 根目录确认状态、版本/eval/反链健康度、维护优先级;真实工具资产仍在 Claude Code workspace
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 创建 3 份控制台/快照基线 Markdown,严格遵守 plan §非目标(不迁移旧工具 / 不创建真实 registry/interface/eval / 不实现扫描器 / 不开自动化 / 不提升工具为 active)
+SUCCESS_CRITERIA: |
+  1) 3 份文件全部存在(toolbox/00-Index.md + manifests/toolbox-status/00-Index.md + 2026-05-04-toolbox-status.md)
+  2) 状态页 frontmatter `workspace_root_status: unknown`(未做只读扫描确认前不得改为 confirmed)
+  3) 状态页覆盖 plan §接口与数据合约 全部维度:asset_type 分布 / lifecycle 8 状态 / workspace_path 覆盖率 / workspace_version 覆盖率 / backlink_status 覆盖率 / eval L0-L4 覆盖率 / freshness / automation_allowed / stale-broken-deprecated 列表 / 本周变化 / 下周 P0-P3 优先级
+  4) 明确写清:状态页是 manifest / 不是 Tool Gate / 不决定 active / 不迁移旧工具 / 不修改真实工具资产
+  5) 旧 _status.md 4413 / 2596 / 1817 数字标 historical_reference
+  6) 双根架构边界声明在 toolbox/00-Index.md 顶部 + 状态快照 §7 边界声明;真实工具资产 = Claude Code workspace
+  7) 控制台引用最新快照(双向链接);快照引用 9 份相关标准
+  8) 命名格式承接 NAMING §4 时间末尾(<YYYY-MM-DD>-toolbox-status.md)
+  9) 不引入 active 工具 / 不创建 registry/interface/eval 真实条目 / 不动 workspace
+IN_SCOPE: 3 份新文件 全文(共 497 行);双根架构一致性;workspace_root_status 严格性;manifest vs active 边界;旧库 historical_reference 标记;与 8 份 toolbox 子标准 + FOLDER-STRUCTURE / NAMING 引用一致性
+OUT_OF_SCOPE: 22 份未改动子标准(root + 11 docs ready + 8 toolbox ready);旧 AKB / Project AKB / 旧 toolbox.db / Praise Space/Toolbox/_status.md(只读参考,不修改);Claude Code workspace 真实工具资产;Phase B/C/D-F 任何工作;真实工具创建 / 目录创建 / 工具迁移 / 自动化实现
+USER_ACCEPTED_DECISIONS: 1) 双根架构(Obsidian 控制台 + Workspace 真实资产)不可塌陷;2) workspace_root_status 严格 unknown,不得猜;3) 0 active 工具 / 0 lifecycle 数量 是基线起点不是异常;4) 旧库 4413/2596/1817 数字仅 historical_reference;5) 状态快照是 manifest,不适用 active 内容页字段(future_questions/gate_reason/gate_decision);6) 下周 P0-P3 是建议,reviewer 自行决定何时启动;7) 本轮纯 Obsidian Markdown 控制台/manifest 基线,不引入新设计 / 不动 workspace / 不开自动化
+CHANGESET_OR_PLAN: |
+  ## 1. toolbox/00-Index.md(195 行,工具库控制台)
+  
+  - frontmatter:`template_type: toolbox-index` / `document_status: ready` / `updated_at: 2026-05-04`
+  - 顶部双根架构边界声明(真实工具资产在 Claude Code workspace,Obsidian 只承载认知/索引/契约/eval 结论)+ 指向 TOOLBOX-CONTRACT §3
+  - 当前结论(8 子标准 ready / 0 实际工具入库)
+  - Workspace 根目录状态(`workspace_root_status: unknown` + 候选路径列表 + 严禁标 confirmed)
+  - 5 类 active 内容子区(全 0 / unknown)+ 3 类机器接口子区(目录已建 0 条目)
+  - 生命周期 8 状态分布(全 0,基线起点)
+  - 版本反链健康(全 unknown / blocked)
+  - eval freshness(全 0 / unknown)
+  - automation 风险面(全 0 / unknown)
+  - 本周变化(2026-05-03 Phase A-toolbox 完成 + 2026-05-04 状态收口 + 控制台基线)
+  - 下周维护优先级 P0-P3
+  - 最近状态快照表(指向 2026-05-04-toolbox-status)
+  - 9 份相关标准链接
+  - 边界声明 4 项 + 修订历史
+  
+  ## 2. manifests/toolbox-status/00-Index.md(93 行,目录索引)
+  
+  - frontmatter:`template_type: manifests-index` / `document_status: ready`
+  - 用途(每周状态快照 / 审计快照 / 维护优先级输入 / 控制台数据源)
+  - 命名规范(<YYYY-MM-DD>-toolbox-status.md,承接 NAMING §4 时间末尾)
+  - frontmatter 必填字段(snapshot_status / snapshot_date / generated_by / source_scope / workspace_root_status / scan_mode / data_confidence / automation_status)
+  - 边界(快照不是 active 内容页 / 不进 active 统计 / 不决定 active / 不迁移 / 不改真实资产)
+  - 现有快照表
+  - 5 份相关标准链接
+  
+  ## 3. manifests/toolbox-status/2026-05-04-toolbox-status.md(209 行,首份手工基线)
+  
+  - frontmatter 9 字段全填:`manifest_type: toolbox_status` / `snapshot_status: manual_baseline` / `snapshot_date: 2026-05-04` / `generated_by: manual` / `source_scope: obsidian_control_plane_only` / `workspace_root_status: unknown` / `scan_mode: none` / `data_confidence: partial` / `automation_status: not_implemented`
+  - 顶部 manifest vs active 边界声明
+  - 状态值语义 5 枚举(observed / historical_reference / unknown / planned / blocked)
+  - §1 当前可确认事实(observed):8 子标准 ready / Phase A-toolbox 完成 / 状态收口完成 / Obsidian 侧 3 个机器接口目录已建
+  - §2 旧工具库历史数字(historical_reference):4413 / 2596 / 1817
+  - §3 AKB2.0 当前指标(8 子节,全 unknown / blocked):asset_type 分布 / lifecycle 状态 / workspace_path 覆盖率 / workspace_version 覆盖率 / backlink_status 覆盖率 / eval L0-L4 覆盖率 / freshness / automation_allowed
+  - §3.9 stale/broken/deprecated 列表(全 0)
+  - §4 Workspace 根目录状态(unknown + 候选路径 + 严禁标 confirmed)
+  - §5 本周变化(2026-05-03 → 2026-05-04 三件事)
+  - §6 下周维护优先级 P0-P3(确认 workspace 根 / 建样本 / 计划扫描器 / 评估迁移)
+  - §7 边界声明 7 项
+  - §8 修订历史
+VALIDATION_EVIDENCE: |
+  本地 grep 验收全过:
+  - 3 文件全部存在(find 命中)
+  - 关键维护字段(workspace_*/backlink/freshness/automation/stale/broken/historical_reference/unknown)在 3 份命中 36+5+58 = 99 处
+  - 边界说明(真实工具资产在 workspace / 不迁移旧工具 / 不决定 active / manifest 不是 active 内容页)在 3 份命中 11+9+9 = 29 处
+  - 快照 frontmatter `workspace_root_status: unknown`(line 9)
+  - 0 误标 confirmed(grep "workspace_root_status.*confirmed 实际值" 0 命中,只有"严禁标 confirmed"作反例)
+  - 旧库 4413 标 historical_reference(line 56)
+  - 双根架构引用 TOOLBOX-CONTRACT §3 (toolbox/00-Index.md 顶部)
+  - 9 份相关标准 wikilink 全部正确指向 docs/toolbox/AKB-2.0-* 和 docs/AKB-2.0-*
+KNOWN_LIMITATIONS: 1) workspace_root_status 严格 unknown 是 plan 明示要求(P0 优先级才能升 candidate_found,P2 才能升 confirmed);2) 0 active 工具是基线起点(不是异常);3) 旧 _status.md 数字仅历史参考,本快照不复制详细数字(只标"详见原文档");4) 本轮纯 Obsidian Markdown,无 workspace 扫描 / 无 cron / 无自动化;5) 22 份未改动子标准 0 触碰;6) 下周 P0-P3 是建议,本快照不强制启动时间表;7) 状态快照不适用 PAGE-TEMPLATES future_questions/gate_reason 字段(它是 manifest 不是 active 内容页,本份明示)
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md (Blocker 门槛 / 不得阻塞 / 本轮 initial round / OUT_OF_SCOPE 严格限定 3 份新文件)

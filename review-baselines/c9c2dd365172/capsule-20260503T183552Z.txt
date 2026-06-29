@@ -1,0 +1,115 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: app_code
+PLAN_REVIEW_ALIGNMENT: AKB2.0 Phase C-3 Gate 自动检查 L3 提议层实施(用户 plan ready-for-implementation + 5 微调直接合入:PyYAML / 00-Index.md / hard check 对照表 / lock PID+heartbeat / manifest 双层 schema)
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 工具是否严格 L3 提议层(0 写 active / 0 改 candidate / 0 LLM); manifest 写入是否在 manifests/ingest/<DATE>.jsonl 且双层 schema(全局 11 字段 + C-3 子 schema akb-gate-proposal-v1); 越权护栏是否 work(扫描前后 wiki/toolbox/staging/00-Index.md mtime 比对);lock 协议 PID+heartbeat 不依赖纯 mtime;6 决策矩阵严格沿用 INTAKE-GATE 6 枚举;Phase B 10 candidate dry-run 7+3 与 register 100% 一致;5 微调全部合入
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git;baseline.head N/A;本轮新建 8 文件(Codex workspace 4 + AKB2.0 4):
+  Codex/ai-infra/akb2/gate_check/:
+    - akb_gate_check.py (~700 行 Python — frontmatter parser PyYAML+fallback / 路径守卫 / 越权护栏 / lock PID+heartbeat / 10 hard checks / 6 decision / manifest writer 双 flag)
+    - README.md (~250 行 — hard check 对照表 + lock 协议 + manifest 双层 schema 说明)
+    - requirements.txt (PyYAML>=6.0)
+    - tests/fixtures/ (5 fixtures: active-ready / needs-repair-no-future-q / needs-human-review-forum / needs-human-review-toolbox / auto-active-bug)
+  AKB2.0:
+    - docs/phase-c-reports/00-Index.md (新建,主索引硬规则)
+    - docs/phase-c-reports/phase-c3-gate-check-validation-2026-05-04.md (v2 supersede 旧 02:07 v1)
+    - manifests/ingest/2026-05-04.jsonl (10 records,工具写入)
+  保留(不动):
+    - manifests/lint/2026-05-04-phase-c3-gate-proposal.jsonl (旧 v1 manifest,历史保留)
+PROJECT_GOAL: 实现 Phase C-3 Gate L3 提议层 — 静态扫描 candidate,输出 INTAKE-GATE 6 枚举 proposed_gate_decision manifest,不写 active 不改 candidate,supports reviewer L4 授权前置
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 工具实施 + Phase B 10 candidate dry-run 验证 + 显式写 manifest + 重写 v2 验证报告 + 旧 v1 manifest 加历史说明
+SUCCESS_CRITERIA: |
+  1) 工具源码在 Codex workspace,不在 AKB2.0 Obsidian 根
+  2) Manifest 写入 manifests/ingest/2026-05-04.jsonl(承接 plan §6.2 + 微调 5)
+  3) Manifest 每行双层 schema:全局 AUTOMATION §6.3 11 字段最小集 + C-3 子 schema akb-gate-proposal-v1(schema_version / proposal_level: L3 / proposed_gate_decision / proposed_lifecycle_status / decision_confidence / hard_checks / repair_actions / graph_readiness / l4_requirements / reviewer_required: true / forbidden_active_write_guard: true / not_active_promotion: true / outcome: proposed)
+  4) 严格 L3:0 写 active / 0 改 candidate / 0 改 wiki / 0 改 toolbox / 0 改 ready 标准
+  5) Phase B 10 candidate dry-run + write-manifest 通过 — 7 active + 3 needs_repair,与 Phase B sample-register 100% 一致
+  6) 越权护栏 work(扫描前后 wiki/toolbox/staging/00-Index.md mtime snapshot 比对)
+  7) Lock 协议 PID+heartbeat 不依赖纯 mtime(承接 AUTOMATION-BOUNDARY §5.4 补丁 1)
+  8) 双 flag 写 manifest 授权(--write-manifest --allow-l3-manifest-write)— 缺一不写
+  9) 5 微调全部合入(PyYAML / docs/phase-c-reports/00-Index.md / hard check 对照表 / lock PID+heartbeat / manifest 双层 schema)
+  10) Frontmatter parser PyYAML strict + fallback line-based(容忍 candidate 中文未引号 list items)
+  11) v2 验证报告 supersede v1(02:07);v1 manifest 历史保留不删
+  12) 0 接旧 fetch / synth / translate / NLM / cron / 0 LLM
+IN_SCOPE: 8 新建文件全集
+OUT_OF_SCOPE: 11 docs/ + 8 docs/toolbox/ ready 标准(本轮 0 改);Phase A P1 已 APPROVED 内容;10 B1 candidate(只读扫描);旧 manifests/lint/2026-05-04-phase-c3-gate-proposal.jsonl(保留为历史,本轮不删);wiki/toolbox active(本轮严禁);旧 AKB / Project AKB / cron / NLM;reviewer L4 授权独立 plan(C-3 后的下游,本轮不实施)
+USER_ACCEPTED_DECISIONS: 1) 5 微调直接合入实施(plan 明示);2) 工具源码 Codex workspace + AKB2.0 Obsidian 只接 manifest+report(承接 CONTENT-STANDARD §4 双根架构);3) Manifest 路径 ingest/(plan §6.2 + 微调 5)— 旧 v1 manifest 写 lint/ 路径错,保留作历史不删;4) 6 决策 v1 范围:active / needs_repair / needs_human_review;brief_only / archive / reject 留 reviewer 标记;5) Fallback parser 容忍 candidate 中文未引号 future_questions(承接"工具不修改 candidate"原则)
+CHANGESET_OR_PLAN: |
+  ## 1. Codex/ai-infra/akb2/gate_check/akb_gate_check.py(~700 行 Python)
+  - frontmatter parser:PyYAML safe_load(strict)+ fallback line-based(宽容)
+  - guard_input_path:只允许 staging/candidate/ 下输入
+  - collect_candidates:递归扫描 .md
+  - snapshot_protected / diff_protected:wiki/toolbox/staging/00-Index.md mtime 前后比对
+  - acquire_lock / release_lock:PID + heartbeat;stale 报告不删;不删新持有者(承接 AUTOMATION §5.4)
+  - 10 hard checks:HC-01-CANDIDATE-ONLY / HC-02-PAGE-STATUS / HC-03-SOURCE-TYPE / HC-04-TEMPLATE-TYPE / HC-05-EVIDENCE / HC-06-FUTURE-QUESTIONS / HC-07-GRAPH-LINK / HC-08-BODY-STRUCTURE(含 H7 source 双轨)/ HC-09-NO-AUTO-ACTIVE / HC-10-TOOLBOX-HANDOFF
+  - derive_proposal:6 决策矩阵 v1(active/needs_repair/needs_human_review;brief_only/archive/reject 留 reviewer);toolbox 优先 handoff;forum/reddit strict_gate
+  - build_manifest_record:双层 schema(C-3 子 + AUTOMATION §6.3 11 字段)
+  - write_manifest:追加写 manifests/ingest/<DATE>.jsonl
+  - cmd_check:扫描 + summary + 双 flag manifest 写入 + 写入前后越权护栏 + lock 包络
+  - 4 退出码(0 OK / 1 arg / 2 guard / 3 live lock)
+  
+  ## 2. README.md(~250 行)
+  - 安装 / 使用(dry-run + 双 flag write)
+  - 退出码 4 枚举
+  - **10 hard check 对照表**(每条 → INTAKE-GATE / LINT-RULES / PAGE-TEMPLATES / CONTENT-STANDARD 具体规则源)— 微调 3
+  - 6 决策矩阵 v1 范围 + brief_only/archive/reject 留 reviewer 说明
+  - **Manifest 双层 schema**(全局 §6.3 + C-3 子)— 微调 5
+  - **Lock 协议 PID+heartbeat 不依赖纯 mtime**(承接 §5.4 补丁 1)— 微调 4
+  - 越权写入护栏说明
+  - 与 Phase C 后续工作关系
+  - 限制说明
+  - tests/fixtures 清单
+  
+  ## 3. requirements.txt
+  - PyYAML>=6.0(微调 1)
+  
+  ## 4. tests/fixtures/(5 个)
+  - active-ready.md(7 项硬指标全过)
+  - needs-repair-no-future-q.md(HC-06 fail)
+  - needs-human-review-forum.md(source_type=forum strict_gate)
+  - needs-human-review-toolbox.md(template_type=tool-card → handoff)
+  - auto-active-bug.md(gate_decision: active 在 candidate frontmatter — HC-09 fail)
+  
+  ## 5. AKB2.0 docs/phase-c-reports/00-Index.md(微调 2)
+  - 主索引(承接 FOLDER-STRUCTURE §1)
+  - §1 报告清单 / §2 历史报告 / §3 与 Phase B Reports 关系 / §4 Phase C 路线图 / §5 修订
+  
+  ## 6. AKB2.0 docs/phase-c-reports/phase-c3-gate-check-validation-2026-05-04.md(v2)
+  - frontmatter supersedes / canonical / authoritative_for + ⚠️ supersede v1 头注
+  - §1 总体扫描数 / §2 6 decision 分布(7 active+3 needs_repair)/ §3 confidence / §4 active L4 前置(7 都需 materialize_graph_link)/ §5 needs_repair repair_actions / §6 parse 错误(fallback 兜底)/ §7 与 Phase B register 100% 一致 / §8 标准 cross-ref 校准 / §9 v1 vs v2 对比 / §10 7 大 reviewer L4 授权前置 / §11 进 L4 / §12 14 不变量 / §13 v1 manifest 处置 / §14 修订
+  
+  ## 7. AKB2.0 manifests/ingest/2026-05-04.jsonl
+  - 10 records(每条 31 字段 — 双层 schema)
+  - 25.1 KB
+  - 全部 valid JSON(已 python -m json.tool 验)
+VALIDATION_EVIDENCE: |
+  本地 grep + bash 验收全过:
+  - 工具源码位置:`ls /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/akb2/gate_check/akb_gate_check.py` ✓ 存在
+  - dry-run 输出:7 active + 3 needs_repair(与 Phase B register 100% 一致)
+  - write-manifest 输出:`/Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0/manifests/ingest/2026-05-04.jsonl` 25.1 KB,10 records
+  - manifest 第 1 行 schema:schema_version=akb-gate-proposal-v1 / manifest_type=ingest / proposal_level=L3 / proposed_gate_decision=needs_repair / not_active_promotion=True / forbidden_active_write_guard=True / actor=akb_gate_check / outcome=proposed / 共 31 字段
+  - 10 行全部 valid JSON(python json.loads 全过)
+  - 0 越权:find wiki staging/candidate -newer akb_gate_check.py → 0
+  - 0 改 11 ready 标准 / 0 改 8 docs/toolbox/ ready
+  - 5 微调全部落地:PyYAML(req+code)/ docs/phase-c-reports/00-Index.md(微调 2)/ README hard check 对照表(微调 3)/ lock PID+heartbeat(微调 4)/ manifest 双层 schema(微调 5)
+  - Fallback parser:6 个 PyYAML 失败的 candidate(中文未引号 future_questions)被 fallback 解析成功,标 used_fallback_parser warning,不阻塞
+KNOWN_LIMITATIONS: |
+  1) PyYAML 严格 parser 对中文未引号 list items 失败 — 已实现 fallback line-based parser 兜底(标 used_fallback_parser warning,不阻塞 + 不修改 candidate)
+  2) 6 决策矩阵 v1 不主动判 brief_only / archive / reject — 这 3 类需 reviewer 显式标记(主观价值判断)
+  3) HC-08 body structure 只用字符串匹配 H2 章节,不验证内容质量(LLM 评估留 C-1 全量 lint 或后续 quality scorer)
+  4) 5 fixtures 是核心覆盖(覆盖 6 决策中 active / needs_repair / needs_human_review,以及 HC-09 防错 + H7 source 双轨)— 完整 10 fixtures 可后续 plan 补
+  5) 旧 manifests/lint/2026-05-04-phase-c3-gate-proposal.jsonl(02:07 v1)保留作历史快照,不删除(承接 LIFECYCLE archive 流程后续 reviewer 决定)
+  6) 工具不调用 LLM — 完全静态判定;HC-08 source 模板 H7 双轨只检测正文 `## 关键发现` 章节存在,不验内容是否真正展开 frontmatter key_findings
+  7) 0 写 wiki/toolbox active / 0 接旧链路 / 0 提升 candidate / 0 处理工具库 workspace 实战(本轮严守 plan 边界)
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md (Blocker 门槛 / 不得阻塞 / 本轮 initial / app_code 域)

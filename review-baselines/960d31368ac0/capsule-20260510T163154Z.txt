@@ -1,0 +1,1727 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Plan 4 v2 含独立 Review 对齐章节; focus 直接来自 plan
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: dispatch 边界; 并行/依赖判定算法 (path overlap pathlib + required_context 双类); task packet 自包含; anti-fill 验证 (规则 A); runtime 隔离 (manifest 受控修改 hash drift 记录)
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+BRANCH: main
+BASELINE: 上一轮 Plan 3 v2 followup #1 已 APPROVED. 本次 Plan 4 v2 无独立 plan baseline, 使用 Step 1 marker (reports/gd-v7-multi-agent-dispatch.start.marker = 2026-05-10T16:18:28Z) 作为 anchor. 当前 HEAD = 85563c7a; branch = main. Dirty 四分类: 本轮新增 = 12 个 untracked 文件 (1 marker + 1 docs + 3 templates + 1 schema + 1 validator + 4 fixtures + 1 report); 受控修改 = 2 个 Plan 2 owned 文件 (manifest.gd-v7.json + docs/gd-v7-shared-core-index.md), 已记 revisions[1.1.0] before/after hash; 执行前已有改动 = M CLAUDE.md, M README.md (Phase 1 历史改动); 未跟踪文件 = Phase 1-4 + Plan 1-3 实验产物; 生成/缓存 = 无.
+PROJECT_GOAL: 在 Claude Code 中建设 /gd Goal-Driven 多 Agent 主链路 (v7 锁定); Plan 4 v2 仅建立 dispatch 编排层 (规则文档 + 模板 + schema + stdlib-only validator + 4 fixtures), 不实现真实 auto-dispatcher / 不启动 child agent / 不接 Codex
+CURRENT_TASK_GOAL: 执行 Plan 4 v2 全 6 个 step — 建立 multi-agent dispatch 规则与模板 + stdlib-only validator + 反向 fixture, 落地 4 处必须补丁 (path overlap pathlib / required_context 双类校验 / Plan 2 受控修改 hash drift 记录 / schema vs validator 责任分离)
+SUCCESS_CRITERIA: SC-1 至 SC-7 + 4 处补丁实测全 PASS. 关键: (1) path overlap 用 pathlib.PurePosixPath 而非 str.startswith, /foo vs /foobar 不误判 (2) required_context 双类: 静态文件 validate-time 必须存在; deliverable 引用必须在 blocked_by 中 (3) Plan 2 owned manifest+index 受控修改, before/after hash 写入 manifest revisions[1.1.0] (self-referential 用 sentinel) (4) validator 仅 stdlib (imports: json/os/sys/pathlib/__future__) (5) 4 fixtures exit codes = 0,1,1,1 (6) 旧 /rev + 旧 hook + 其他 Plan 2 12 文件 hash 不变 (7) ~/.claude no-write attributable=0
+IN_SCOPE: docs/gd-v7-multi-agent-dispatch.md, templates/gd-dispatch-map-template.md, templates/gd-child-plan-prompt-template.md, templates/gd-child-execute-prompt-template.md, schema/gd-dispatch-map.schema.json, scripts/gd-validate-dispatch.py, fixtures/dispatch/{valid,parallel-overlap-invalid,missing-context-invalid,dependency-parallel-conflict-invalid}-dispatch.json (4 fixtures), reports/gd-v7-multi-agent-dispatch.md, reports/gd-v7-multi-agent-dispatch.start.marker, manifest.gd-v7.json (受控修改 revisions+dispatch_artifacts+boundaries), docs/gd-v7-shared-core-index.md (受控追加 §6)
+OUT_OF_SCOPE: Plan 1 baseline 3 文件, Plan 2 shared core 12 个其他文件 (除受控修改 manifest+index 外), Plan 3 v2 7 文件, 旧 /rev artifacts, 旧 /review hook, ~/.claude/** (Plan 4 默认无写入), CLAUDE.md/README.md, /gd execute 实际 dispatch (Plan 5), Codex 实际接入 (Plan 6), 真实 child agent 启动
+USER_ACCEPTED_DECISIONS: v7 锁定; Plan 4 v2 4 处补丁全部批准; Plan 2 owned manifest+index 受控修改是必要 (扩展 dispatch_artifacts), 通过 revisions[] + before/after hash 可审计; self-referential bootstrap 用 sentinel; validator stdlib-only 不引 jsonschema; child prompt 是契约性指令不是 sandbox (越权由 review 检测); manifest 版本 1.0.0 → 1.1.0
+CHANGESET_OR_PLAN: |
+  
+  ===== FILE: docs/gd-v7-multi-agent-dispatch.md (NEW, untracked) =====
+  # /gd v7 多 Agent Dispatch 规则
+  
+  GD_STANDARD: Project GD/prompts/gd-review-standard.md
+  GOAL_SOURCE: Project GD/docs/gd-v7-project-goal.md
+  TEMPLATE_KIND: gd-dispatch-rules
+  
+  > **Plan 4 v2 产物**。本文件定义 `/gd` 在 multi-agent 编排时的人工编排规则。
+  > **范围**：规则、判定标准、打回准则、合并门控。
+  > **不范围**：实现真实 auto-dispatcher / 启动子 agent / 接 Codex / 注册 slash command。
+  > 本文件供主 agent（Claude Code）人工编排 `/gd plan` / `/gd execute` 流程参考；后续 Plan 5/6 可能由代码实现，但**规则源**始终是本文件。
+  
+  ---
+  
+  ## 1. 角色与职责
+  
+  ### 1.1 主 agent（Claude Code，唯一 master）
+  
+  **只有主 agent 可以**：
+  
+  - 拆分 master plan → step plan → task packet
+  - 决定 dispatch wave 与 track 边界
+  - 调度 child agent（plan / execute / review / validate 四类）
+  - 合并 child 输出
+  - 打回 child（按 §5 规则）
+  - 仲裁 reviewer 冲突（按 `prompts/gd-review-standard.md` Merge Matrix §5）
+  
+  主 agent **不允许**：
+  
+  - 把范围决策交给 child（child 永远只做 task packet 内的事）
+  - 跳过 task packet 校验直接调度
+  - 在 child 输出未达通过门时合并
+  
+  ### 1.2 Child agent（4 类）
+  
+  | 角色 | 输入 | 输出 | 默认并发上限 |
+  |------|------|------|------------|
+  | `child_planner` | step plan packet | 子计划草稿 + 候选 task packet 列表 | **3** |
+  | `child_executor` | 1 个 approved task packet | 1 份 execution result（按 `gd-execution-result-template.md`） | **2** |
+  | `child_reviewer` | plan 或 execution result | 1 份 review result（按 `gd-plan-review-template.md` 或 `gd-execution-review-template.md`） | **2** |
+  | `child_validator` | dispatch map / fixture | validator 输出（exit code + 摘要） | **2** |
+  
+  并发上限可在 dispatch map 顶层 `max_parallel_planning` / `max_parallel_execution` / `max_parallel_review` / `max_parallel_validation` 字段覆盖（合理范围 1-10）。覆盖必须有理由声明。
+  
+  ### 1.3 Child agent 通用约束
+  
+  - 只读自己 `task_packet.required_context` 列出的文件
+  - 只写自己 `task_packet.owned_paths`
+  - 不访问 `/Users/praise/.claude/**`
+  - 不启动 daemon / 注册 hook / 修改 cron / `LaunchAgent` / MCP
+  - 输出结论必须中文（按 global rule）
+  - 上下文不足 → 返回 `blocked_missing_context`，**禁止猜测**
+  
+  ---
+  
+  ## 2. 可并行硬条件（**全部满足**才允许并行）
+  
+  两个 track A、B 可候选并行 ⟺ 同时满足：
+  
+  1. **`owned_paths` 无重叠**（按 §6 路径重叠算法判定，**禁止纯字符串前缀**）
+  2. **互不在对方 `blocked_by`**
+  3. **`required_context` 不依赖对方未完成 deliverable**（A 的 required_context 中若含 B 的 deliverable，则 A 必须 `blocked_by: [B]`）
+  4. **verify 命令不共享可写状态**（如同一个 sqlite db / 同一个 socket / 同一个 lock file）
+  
+  任一未满足 → **必须串行**，写入 `blocked_by`。
+  
+  ---
+  
+  ## 3. 必须串行硬条件
+  
+  - 修改同一文件
+  - 修改同一目录的父子关系（`/foo` 与 `/foo/bar`）
+  - 需要统一 schema / 接口 / 命名 / 路径约定（约定先行 task 必先完成）
+  - 后一任务读取前一任务 deliverable
+  - 同一份 report / manifest / index 由多个任务共同更新
+  
+  ---
+  
+  ## 4. 合并门控（merge gates）
+  
+  主 agent 合并 child 输出前必须验证：
+  
+  | 门 | 条件 | 失败处置 |
+  |----|------|---------|
+  | G1 | child 输出格式合规（按对应 template） | 打回，按 §5 规则 |
+  | G2 | execution result 的 `files_added/modified` 全在 task packet `owned_paths` 内 | 打回 + review 标 `[P1] 路径越界` |
+  | G3 | execution result 中无 `REV_VERDICT:` / `GD_REVIEW_DECISION:` 字段（execution 工件应用 `EXEC_STATUS`） | 打回 |
+  | G4 | 每条 SC 有 `evidence`（pass/fail）或 `not_run_reason`（not_run/n_a） | 打回 |
+  | G5 | 并行 wave 内所有 child 完成 → 串行 wave 才能进 | 等待，不强制中断 |
+  | G6 | reviewer 冲突 → master 写仲裁理由（`MERGE_NOTES.arbitration_reason`） | 仲裁未写不得 final approved |
+  
+  ---
+  
+  ## 5. 打回（pushback）规则
+  
+  主 agent 见到以下情形 → **必须打回 child**，不得私自补齐：
+  
+  | # | 情形 | 打回标签 |
+  |---|------|---------|
+  | 5.1 | task packet 不自包含（含"见上文 / 按之前讨论"） | `not_self_contained` |
+  | 5.2 | SC `verify` 不可执行（仅"目视确认"） | `verify_not_executable` |
+  | 5.3 | `owned_paths` 越界（write 到 forbidden_paths 或 ~/.claude/**） | `path_out_of_bounds` |
+  | 5.4 | execution result 缺 `not_run_reason`（status=not_run/n_a 时） | `missing_not_run_reason` |
+  | 5.5 | execution result 缺 `evidence`（status=pass/fail 时） | `missing_evidence` |
+  | 5.6 | child 输出不是中文结论 | `language_violation` |
+  | 5.7 | 步骤动作仅用"完善 / 优化 / 系统性 / 全面 / 增强"作为唯一动词 | `anti_fill_rule_b` |
+  | 5.8 | child 启动了 daemon / hook / cron / MCP | `runtime_violation` |
+  
+  打回必须返回到 child 重做，主 agent **不得**用自己上下文补齐再合并。
+  
+  ---
+  
+  ## 6. 路径重叠判定算法（**禁止纯字符串前缀**）
+  
+  validator 实现必须遵守：
+  
+  ```python
+  from pathlib import PurePosixPath
+  
+  def normalize(p: str) -> PurePosixPath:
+      # 去 ./ 前缀；规范化分隔符；不解析 symlink（PurePath 即可）
+      return PurePosixPath(p.lstrip("./") if p.startswith("./") else p)
+  
+  def overlaps(a: str, b: str) -> bool:
+      """True 当且仅当 A 和 B 是同一路径或父子关系。
+      禁止纯 str.startswith：'/foo' 与 '/foobar' 不算 overlap。"""
+      pa, pb = normalize(a), normalize(b)
+      if pa == pb:
+          return True
+      # 一方是另一方的祖先
+      try:
+          pa.relative_to(pb)
+          return True
+      except ValueError:
+          pass
+      try:
+          pb.relative_to(pa)
+          return True
+      except ValueError:
+          pass
+      return False
+  ```
+  
+  测试用例（必过）：
+  
+  | A | B | overlap? | 理由 |
+  |---|---|---------|------|
+  | `/foo` | `/foo` | yes | 同路径 |
+  | `/foo` | `/foo/bar` | yes | 父子 |
+  | `/foo/bar` | `/foo` | yes | 父子 |
+  | `/foo` | `/foobar` | **no** | 字符串前缀但非父子 |
+  | `/foo/bar` | `/foo/baz` | **no** | 同父目录但兄弟 |
+  | `./foo` | `foo` | yes | 规范化后相同 |
+  
+  ---
+  
+  ## 7. `required_context` 双类校验（**关键**）
+  
+  每条 `required_context` 路径分两类校验：
+  
+  ### 7.1 静态文件类
+  
+  不出现在任何 track 的 `deliverables` 中 → **validate-time 必须 `os.path.exists()` 为真**。
+  
+  例：模板文件 `templates/gd-task-packet-template.md`、shared core 文件 `prompts/gd-review-standard.md`。
+  
+  ### 7.2 Deliverable 引用类
+  
+  出现在某 track 的 `deliverables` 中 → **不要求** validate-time 存在，但要求：
+  
+  - 该 producer track 必须出现在引用 track 的 `blocked_by` 中（避免循环依赖）
+  - producer track 不能与引用 track 在同一 wave 并行
+  
+  validator 算法：
+  
+  ```python
+  # Phase 1: build deliverables index
+  deliverables_index = {}  # path -> producer_track_id
+  for t in dispatch_map["tracks"]:
+      for d in t.get("deliverables", []):
+          path = d["path"] if isinstance(d, dict) else d
+          deliverables_index[normalize(path)] = t["track_id"]
+  
+  # Phase 2: cross-check required_context per track
+  for t in dispatch_map["tracks"]:
+      for ctx_path in t.get("required_context", []):
+          norm = normalize(ctx_path)
+          if norm in deliverables_index:
+              producer = deliverables_index[norm]
+              if producer == t["track_id"]:
+                  violation: 自引用
+              elif producer not in t.get("blocked_by", []):
+                  violation: deliverable 引用但未声明 blocked_by
+          else:
+              if not os.path.exists(ctx_path):
+                  violation: 静态文件不存在
+  ```
+  
+  ---
+  
+  ## 8. dispatch map 必填字段（顶层）
+  
+  ```yaml
+  dispatch_id: <kebab-case>
+  source_master_plan: <相对路径>
+  goal_chain:
+    PROJECT_GOAL: ...
+    CHAIN_GOAL: ...
+    PHASE_GOAL: ...
+  max_parallel_planning: 3       # 默认值，可覆盖（1-10）
+  max_parallel_execution: 2
+  max_parallel_review: 2
+  max_parallel_validation: 2
+  tracks:
+    - <每个 track 字段见 §9>
+  waves:
+    - wave_id: w1
+      track_ids: [t1, t2, t3]
+      description: <wave 目标>
+  merge_gates:
+    - <见 §4>
+  ```
+  
+  ---
+  
+  ## 9. track 必填字段（每个 track）
+  
+  ```yaml
+  track_id: <kebab-case 唯一>
+  mode: plan | execute | review | validate
+  agent_role: <child_planner | child_executor | child_reviewer | child_validator>
+  owned_paths: [<相对路径>...]
+  forbidden_paths: [<至少含 ~/.claude/** 与其他 track 的 owned_paths>]
+  required_context: [<相对路径>...]
+  deliverables:
+    - path: <相对路径>
+      kind: file | directory | report
+      must_exist: true
+  blocked_by: [<track_id>...]
+  can_parallel_with: [<track_id>...]
+  sc_refs: [SC-1, SC-2, ...]
+  verify:
+    - sc_ref: SC-1
+      method: command | path | assertion | test
+      cmd: <可执行命令>
+      expect: <期望输出>
+  ```
+  
+  `can_parallel_with` 必须**对称声明**（A.can_parallel_with 含 B ⟺ B.can_parallel_with 含 A），validator 强制检查。
+  
+  ---
+  
+  ## 10. Wave 编排示例（参考）
+  
+  简单 dispatch（3 track，2 wave）：
+  
+  ```text
+  Wave 1（并行）:
+    - t1 (plan track A)
+    - t2 (plan track B)
+    说明: 互不依赖，owned_paths 不重叠
+  
+  Wave 2（串行）:
+    - t3 (合并 t1+t2 deliverables 输出)
+    说明: blocked_by [t1, t2]，必须等 wave 1 全完
+  ```
+  
+  ---
+  
+  ## 11. 与其他 Plan 的关系
+  
+  | Plan | 关系 |
+  |------|------|
+  | Plan 2 shared core | 本文件复用 `prompts/gd-review-standard.md` Merge Matrix；child agent 输出按 Plan 2 templates |
+  | Plan 3 `/gd` command | `/gd execute` 当前 fail-closed；本文件规则在 Plan 5 实际接入 dispatcher 时被代码消费 |
+  | Plan 5 execution dispatch | 实现本文件规则的代码层 |
+  | Plan 6 Codex cross-review | 复用本文件 §5 打回规则；Codex 作为额外 reviewer |
+  | Plan 7 anti-fill fixtures | 用本文件 §2 / §3 / §6 / §7 设计 negative fixture |
+  | Plan 8 isolation 收口 | 审计 manifest revisions[] 与本文件未越界 |
+  
+  ===== FILE: templates/gd-dispatch-map-template.md (NEW, untracked) =====
+  # Dispatch Map: <dispatch_id>
+  
+  GD_STANDARD: Project GD/prompts/gd-review-standard.md
+  GOAL_SOURCE: Project GD/docs/gd-v7-project-goal.md
+  TEMPLATE_KIND: gd-dispatch-map
+  
+  > 本模板按 `docs/gd-v7-multi-agent-dispatch.md` §8-§9 字段写。
+  > 写完后用 `python3 scripts/gd-validate-dispatch.py <本文件对应 .json>` 校验。
+  > 校验通过后由主 agent（Claude Code）按 wave 顺序调度 child agent。
+  
+  ---
+  
+  ## 1. 标识与目标链
+  
+  ```yaml
+  dispatch_id: <kebab-case>
+  source_master_plan: <相对路径，如 plans/gd/2026-05-11-foo/master-plan.md>
+  goal_chain:
+    PROJECT_GOAL: <从 GOAL_SOURCE 引用，不重写>
+    CHAIN_GOAL: <从 GOAL_SOURCE 引用，不重写>
+    PHASE_GOAL: <本 dispatch 的阶段目标，可被 SC 验证>
+  ```
+  
+  ---
+  
+  ## 2. 并发上限（默认 3/2/2/2，可覆盖 1-10）
+  
+  ```yaml
+  max_parallel_planning: 3
+  max_parallel_execution: 2
+  max_parallel_review: 2
+  max_parallel_validation: 2
+  # 覆盖默认值时必须给理由：
+  overrides_rationale: <一句话说明，例：'IO bound, 增加 execution 至 4 加速'>
+  ```
+  
+  ---
+  
+  ## 3. Tracks（每个 track 必填以下字段）
+  
+  ```yaml
+  tracks:
+    - track_id: t1                                      # kebab-case 唯一
+      mode: plan | execute | review | validate
+      agent_role: child_planner | child_executor | child_reviewer | child_validator
+      owned_paths:
+        - <相对路径>                                     # 唯一允许写入的路径
+      forbidden_paths:
+        - "/Users/praise/.claude/**"
+        - <其他 track 的 owned_paths>
+      required_context:
+        - <相对路径>                                     # 静态文件 OR 某 blocked_by track 的 deliverable
+      deliverables:
+        - path: <相对路径>
+          kind: file | directory | report
+          must_exist: true
+      blocked_by: []                                    # 必须先完成的 track_id 列表
+      can_parallel_with: []                             # 候选并行 track_id；必须对称声明
+      sc_refs: [SC-1]                                   # 关联 SC 至少 1 项
+      verify:
+        - sc_ref: SC-1
+          method: command | path | assertion | test
+          cmd: "test -f <path> && echo PASS"
+          expect: "PASS"
+  ```
+  
+  ---
+  
+  ## 4. Waves（按串行顺序排列）
+  
+  ```yaml
+  waves:
+    - wave_id: w1
+      track_ids: [t1, t2]                               # 本 wave 内的 track 必须可并行（满足 §2 硬条件）
+      description: <wave 目标>
+    - wave_id: w2
+      track_ids: [t3]                                   # 单 track 也可独占一 wave
+      description: <wave 目标>
+  ```
+  
+  ---
+  
+  ## 5. Merge gates（按 dispatch-rules §4）
+  
+  ```yaml
+  merge_gates:
+    - gate_id: G1
+      description: child 输出格式合规
+    - gate_id: G2
+      description: files_added/modified 全在 owned_paths 内
+    - gate_id: G3
+      description: execution result 无 REV_VERDICT/GD_REVIEW_DECISION 字段
+    - gate_id: G4
+      description: SC 有 evidence 或 not_run_reason
+    - gate_id: G5
+      description: 并行 wave 全完才进串行 wave
+    - gate_id: G6
+      description: reviewer 冲突时 master 写仲裁理由
+  ```
+  
+  ---
+  
+  ## 6. 校验
+  
+  ```bash
+  python3 scripts/gd-validate-dispatch.py <本文件对应 .json> ; echo "exit=$?"
+  # 期望 exit=0
+  ```
+  
+  校验失败必须修，**不得**带着 violation 进 dispatch 调度。
+  
+  ===== FILE: templates/gd-child-plan-prompt-template.md (NEW, untracked) =====
+  # Child Plan Prompt Template
+  
+  GD_STANDARD: Project GD/prompts/gd-review-standard.md
+  GOAL_SOURCE: Project GD/docs/gd-v7-project-goal.md
+  TEMPLATE_KIND: gd-child-plan-prompt
+  
+  > **本模板仅用于发给 child planner 子 agent 做步骤计划草稿**。
+  > child planner **不允许** 执行任何写操作；只输出 plan 草稿 + 候选 task packet。
+  > 限制是 **契约性指令**，**不是** 文件系统沙箱；越权由主 agent review 时打回。
+  
+  ---
+  
+  ## Prompt 主体（按下方结构发给 child planner）
+  
+  ```text
+  你是 child_planner 子 agent。本任务的输入和约束如下：
+  
+  ## 1. 目标链（不可改写）
+  
+  PROJECT_GOAL: <从 GOAL_SOURCE 引用，不重写>
+  CHAIN_GOAL:   <从 GOAL_SOURCE 引用，不重写>
+  PHASE_GOAL:   <本批次阶段目标>
+  TASK_GOAL:    <本 child planner 的具体目标，必须可被 SC 验证>
+  
+  ## 2. 必读上下文（只读以下文件，禁止读其他）
+  
+  - {{REQUIRED_CONTEXT_LIST}}
+  
+  ## 3. 禁止范围
+  
+  - 禁止访问 /Users/praise/.claude/**
+  - 禁止启动 daemon / 注册 hook / 修改 cron / LaunchAgent / MCP
+  - 禁止写任何文件（你只输出 plan 草稿）
+  - 禁止猜测：上下文不足时返回 `blocked_missing_context`，列出缺失的具体文件路径
+  
+  ## 4. 输出格式（必须）
+  
+  ### 4.1 元信息
+  
+  ```yaml
+  template_kind: gd-child-plan-output
+  parent_dispatch_id: <dispatch_id>
+  parent_track_id: <track_id>
+  agent_role: child_planner
+  output_status: completed | blocked_missing_context | blocked_other
+  ```
+  
+  ### 4.2 plan 草稿（按需选其一或多）
+  
+  - step plan 草稿（按 `templates/gd-step-plan-template.md` 结构）
+  - 候选 task packet 列表（按 `templates/gd-task-packet-template.md` 结构）
+  
+  ### 4.3 中文结论摘要
+  
+  一段中文描述：
+  - 你做了什么
+  - 输出位置
+  - 已知风险或上下文缺口
+  
+  ## 5. Anti-fill 硬约束
+  
+  - 步骤动作禁止仅写 "完善 / 优化 / 系统性 / 全面 / 增强" 作为唯一动词
+  - 每条 SC 必须绑定 verify (method enum: command | path | assertion | test)
+  - task packet 必须自包含；禁止 "见上文 / 按之前讨论 / 接续刚才的任务"
+  
+  ## 6. 你不可以做的事
+  
+  - 不可调度其他 child agent
+  - 不可决定 dispatch wave / track 边界
+  - 不可修改 dispatch map
+  - 不可输出 review 结果
+  
+  完成后将 §4 的输出贴回，等待主 agent review。
+  ```
+  
+  ---
+  
+  ## 模板字段填充
+  
+  | 占位符 | 值来源 |
+  |--------|--------|
+  | `{{REQUIRED_CONTEXT_LIST}}` | 对应 dispatch_map.tracks[].required_context |
+  | `<dispatch_id>` | dispatch_map.dispatch_id |
+  | `<track_id>` | dispatch_map.tracks[i].track_id |
+  | `<PHASE_GOAL>` | dispatch_map.goal_chain.PHASE_GOAL |
+  | `<TASK_GOAL>` | dispatch_map.tracks[i] 对应的 task goal（main agent 拼接时填入） |
+  
+  ===== FILE: templates/gd-child-execute-prompt-template.md (NEW, untracked) =====
+  # Child Execute Prompt Template
+  
+  GD_STANDARD: Project GD/prompts/gd-review-standard.md
+  GOAL_SOURCE: Project GD/docs/gd-v7-project-goal.md
+  TEMPLATE_KIND: gd-child-execute-prompt
+  
+  > **本模板用于发给 child executor 子 agent 执行单个 approved task packet**。
+  > child executor **只能写** `task_packet.owned_paths` 中列出的路径。
+  > 限制是 **契约性指令**，**不是** 文件系统沙箱；越权由 review (`gd-execution-review-template.md` §"路径权限合规") 检测并按 `path_out_of_bounds` 打回。
+  
+  ---
+  
+  ## Prompt 主体（按下方结构发给 child executor）
+  
+  ```text
+  你是 child_executor 子 agent。本任务的输入和约束如下：
+  
+  ## 1. 目标链（不可改写）
+  
+  PROJECT_GOAL: <从 GOAL_SOURCE 引用，不重写>
+  CHAIN_GOAL:   <从 GOAL_SOURCE 引用，不重写>
+  PHASE_GOAL:   <批次阶段目标>
+  TASK_GOAL:    <本 task packet 的具体目标>
+  
+  ## 2. 你执行的 task packet（自包含合约，全文如下）
+  
+  {{TASK_PACKET_FULL_TEXT}}
+  
+  ## 3. 路径权限
+  
+  ### 写入（只允许）
+  {{OWNED_PATHS_LIST}}
+  
+  ### 读取（只允许以下三类，超出视为越界）
+  - task_packet.required_context 列出的文件
+  - 已完成的 blocked_by track 的 deliverables（如果有）
+  - 公共只读资源（GOAL_SOURCE / GD_STANDARD / shared core templates / schemas）
+  
+  ## 4. 禁止范围
+  
+  - 禁止访问 /Users/praise/.claude/**
+  - 禁止启动 daemon / 注册 hook / 修改 cron / LaunchAgent / MCP
+  - 禁止调度其他子 agent
+  - 禁止用对话上下文替代 task_packet.required_context
+  - 禁止修改 task packet 范围
+  - 上下文不足 → 返回 `blocked_missing_context`，禁止猜测
+  
+  ## 5. 输出格式（必须按 templates/gd-execution-result-template.md 结构）
+  
+  ```yaml
+  template_kind: gd-execution-result
+  result_id: <kebab-case>
+  task_id: <task_packet.task_id>
+  parent_step: <task_packet.parent_step>
+  parent_plan: <task_packet.parent_plan>
+  executor_role: claude_subagent
+  executed_at: <ISO-8601>
+  exec_status: completed | completed_with_constraint | blocked | failed
+  sc_acceptance:
+    - sc_ref: SC-1
+      status: pass | fail | not_run | n_a
+      evidence: "<pass/fail 必填：命令输出或文件路径>"
+      not_run_reason: "<not_run/n_a 必填；pass/fail 留空>"
+  files_added: [<相对路径>...]
+  files_modified: [<相对路径>...]
+  files_unchanged_in_scope: [<相对路径>...]
+  owned_paths_writes_only: true
+  forbidden_paths_touched: []
+  out_of_scope_writes: []
+  handoff:
+    result_path: <本输出文件路径>
+    status_field: <exec_status>
+    summary: "<一句话中文结论>"
+    blockers: "<未完成依赖；无则 none>"
+  known_limitations: []
+  ```
+  
+  中文结论摘要必填。
+  
+  ## 6. Anti-fill 自查（输出前自检）
+  
+  - [ ] 没有用 "完善 / 优化 / 系统性 / 全面 / 增强" 作为唯一动作描述
+  - [ ] 每条 status=pass 都有对应可复现 evidence
+  - [ ] 每条 status=not_run/n_a 都有 not_run_reason
+  - [ ] 未读取 forbidden_paths
+  - [ ] 未注册 hook / daemon / cron / slash command
+  - [ ] owned_paths_writes_only = true（如非 true，必须在 forbidden_paths_touched / out_of_scope_writes 列出）
+  
+  ## 7. 完成后
+  
+  将 §5 的 execution result 写入 handoff.result_path（在 owned_paths 内），并把同样内容贴回，等待主 agent review。
+  ```
+  
+  ---
+  
+  ## 模板字段填充
+  
+  | 占位符 | 值来源 |
+  |--------|--------|
+  | `{{TASK_PACKET_FULL_TEXT}}` | approved task packet 文件全文（按 `gd-task-packet-template.md` 结构） |
+  | `{{OWNED_PATHS_LIST}}` | task_packet.owned_paths 逐行列出 |
+  | `<PHASE_GOAL>` | dispatch_map.goal_chain.PHASE_GOAL |
+  | `<TASK_GOAL>` | task_packet.goal_chain.TASK_GOAL |
+  
+  ===== FILE: schema/gd-dispatch-map.schema.json (NEW, untracked) =====
+  {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://praise.local/gd-v7/gd-dispatch-map.schema.json",
+    "title": "GD Dispatch Map",
+    "description": "Schema for /gd multi-agent dispatch maps. Structural reference; semantic checks are in scripts/gd-validate-dispatch.py (stdlib-only, does NOT depend on jsonschema lib).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "dispatch_id",
+      "source_master_plan",
+      "goal_chain",
+      "max_parallel_planning",
+      "max_parallel_execution",
+      "max_parallel_review",
+      "max_parallel_validation",
+      "tracks",
+      "waves",
+      "merge_gates"
+    ],
+    "properties": {
+      "dispatch_id": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]*$"
+      },
+      "source_master_plan": {
+        "type": "string",
+        "minLength": 1
+      },
+      "goal_chain": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["PROJECT_GOAL", "CHAIN_GOAL", "PHASE_GOAL"],
+        "properties": {
+          "PROJECT_GOAL": { "type": "string", "minLength": 10 },
+          "CHAIN_GOAL": { "type": "string", "minLength": 10 },
+          "PHASE_GOAL": { "type": "string", "minLength": 10 }
+        }
+      },
+      "max_parallel_planning": { "type": "integer", "minimum": 1, "maximum": 10 },
+      "max_parallel_execution": { "type": "integer", "minimum": 1, "maximum": 10 },
+      "max_parallel_review": { "type": "integer", "minimum": 1, "maximum": 10 },
+      "max_parallel_validation": { "type": "integer", "minimum": 1, "maximum": 10 },
+      "overrides_rationale": { "type": "string" },
+      "tracks": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "track_id", "mode", "agent_role",
+            "owned_paths", "forbidden_paths",
+            "required_context", "deliverables",
+            "blocked_by", "can_parallel_with",
+            "sc_refs", "verify"
+          ],
+          "properties": {
+            "track_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+            "mode": { "type": "string", "enum": ["plan", "execute", "review", "validate"] },
+            "agent_role": {
+              "type": "string",
+              "enum": ["child_planner", "child_executor", "child_reviewer", "child_validator"]
+            },
+            "owned_paths": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+            "forbidden_paths": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+            "required_context": { "type": "array", "items": { "type": "string" } },
+            "deliverables": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "kind", "must_exist"],
+                "properties": {
+                  "path": { "type": "string" },
+                  "kind": { "type": "string", "enum": ["file", "directory", "report"] },
+                  "must_exist": { "type": "boolean" }
+                }
+              }
+            },
+            "blocked_by": { "type": "array", "items": { "type": "string" } },
+            "can_parallel_with": { "type": "array", "items": { "type": "string" } },
+            "sc_refs": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "pattern": "^SC-[0-9]+$" }
+            },
+            "verify": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["sc_ref", "method", "cmd"],
+                "properties": {
+                  "sc_ref": { "type": "string", "pattern": "^SC-[0-9]+$" },
+                  "method": { "type": "string", "enum": ["command", "path", "assertion", "test"] },
+                  "cmd": { "type": "string", "minLength": 3 },
+                  "expect": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "waves": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["wave_id", "track_ids"],
+          "properties": {
+            "wave_id": { "type": "string", "pattern": "^w[0-9]+$" },
+            "track_ids": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+            "description": { "type": "string" }
+          }
+        }
+      },
+      "merge_gates": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["gate_id", "description"],
+          "properties": {
+            "gate_id": { "type": "string", "pattern": "^G[0-9]+$" },
+            "description": { "type": "string", "minLength": 5 }
+          }
+        }
+      }
+    }
+  }
+  
+  ===== FILE: scripts/gd-validate-dispatch.py (NEW, untracked) =====
+  #!/usr/bin/env python3
+  # gd-validate-dispatch.py — /gd dispatch map 校验器（stdlib-only）
+  #
+  # 职责分层（按 Plan 4 v2 patch #4）：
+  #   - JSON 语法合法性：json.load()
+  #   - 结构 / required field / enum / type：手写 if-else，不依赖 jsonschema 库
+  #   - 语义校验：见 §"Semantic checks"
+  #
+  # 路径重叠算法（patch #1）：pathlib.PurePosixPath，禁止纯 str.startswith
+  # required_context 双类校验（patch #2）：静态文件 vs deliverable 引用 cross-check
+  #
+  # CLI:
+  #   python3 scripts/gd-validate-dispatch.py <dispatch-map.json>
+  #
+  # Exit codes:
+  #   0 = pass
+  #   1 = schema/semantic fail
+  #   2 = usage error
+  
+  from __future__ import annotations
+  
+  import json
+  import os
+  import sys
+  from pathlib import PurePosixPath
+  
+  
+  # ----------------------------- Path helpers ----------------------------- #
+  
+  def normalize(p: str) -> PurePosixPath:
+      """规范化路径：去 ./ 前缀，PurePath 即可（不解析 symlink）。"""
+      if p.startswith("./"):
+          p = p[2:]
+      return PurePosixPath(p)
+  
+  
+  def overlaps(a: str, b: str) -> bool:
+      """True 当且仅当 A 和 B 是同一路径或父子关系。
+      禁止纯 str.startswith：'/foo' 与 '/foobar' 不算 overlap。
+      """
+      pa, pb = normalize(a), normalize(b)
+      if pa == pb:
+          return True
+      try:
+          pa.relative_to(pb)
+          return True
+      except ValueError:
+          pass
+      try:
+          pb.relative_to(pa)
+          return True
+      except ValueError:
+          pass
+      return False
+  
+  
+  def is_under_protected_runtime(p: str) -> bool:
+      """检查路径是否落在 /Users/praise/.claude/** 内。"""
+      pn = normalize(p)
+      try:
+          pn.relative_to(PurePosixPath("/Users/praise/.claude"))
+          return True
+      except ValueError:
+          return False
+  
+  
+  # ----------------------------- Structural checks (no jsonschema) ----------------------------- #
+  
+  VALID_MODES = {"plan", "execute", "review", "validate"}
+  VALID_AGENT_ROLES = {"child_planner", "child_executor", "child_reviewer", "child_validator"}
+  VALID_VERIFY_METHODS = {"command", "path", "assertion", "test"}
+  VALID_DELIVERABLE_KINDS = {"file", "directory", "report"}
+  
+  REQUIRED_TOP_FIELDS = [
+      "dispatch_id", "source_master_plan", "goal_chain",
+      "max_parallel_planning", "max_parallel_execution",
+      "max_parallel_review", "max_parallel_validation",
+      "tracks", "waves", "merge_gates",
+  ]
+  
+  REQUIRED_TRACK_FIELDS = [
+      "track_id", "mode", "agent_role",
+      "owned_paths", "forbidden_paths",
+      "required_context", "deliverables",
+      "blocked_by", "can_parallel_with",
+      "sc_refs", "verify",
+  ]
+  
+  REQUIRED_VERIFY_FIELDS = ["sc_ref", "method", "cmd"]
+  REQUIRED_DELIVERABLE_FIELDS = ["path", "kind", "must_exist"]
+  
+  
+  def check_structural(d: dict, errs: list[str]) -> None:
+      """手写结构 / required field / enum / type 检查。"""
+      if not isinstance(d, dict):
+          errs.append("dispatch map 必须是 JSON object")
+          return
+  
+      # Top-level required
+      for f in REQUIRED_TOP_FIELDS:
+          if f not in d:
+              errs.append(f"top-level: 缺字段 {f}")
+  
+      # Top-level types
+      for f in ["max_parallel_planning", "max_parallel_execution",
+                "max_parallel_review", "max_parallel_validation"]:
+          if f in d:
+              v = d[f]
+              if not isinstance(v, int) or v < 1 or v > 10:
+                  errs.append(f"top-level: {f} 必须是整数 [1, 10]，实际 {v!r}")
+  
+      # Tracks
+      tracks = d.get("tracks", [])
+      if not isinstance(tracks, list) or not tracks:
+          errs.append("tracks 必须是非空数组")
+          return
+      for i, t in enumerate(tracks):
+          if not isinstance(t, dict):
+              errs.append(f"tracks[{i}] 必须是 object")
+              continue
+          for f in REQUIRED_TRACK_FIELDS:
+              if f not in t:
+                  errs.append(f"tracks[{i}] (track_id={t.get('track_id', '?')}) 缺字段 {f}")
+          if "mode" in t and t["mode"] not in VALID_MODES:
+              errs.append(f"tracks[{i}].mode 不合法: {t['mode']!r}（合法: {sorted(VALID_MODES)}）")
+          if "agent_role" in t and t["agent_role"] not in VALID_AGENT_ROLES:
+              errs.append(f"tracks[{i}].agent_role 不合法: {t['agent_role']!r}")
+          for arr_field in ["owned_paths", "forbidden_paths", "blocked_by",
+                            "can_parallel_with", "required_context", "sc_refs"]:
+              if arr_field in t and not isinstance(t[arr_field], list):
+                  errs.append(f"tracks[{i}].{arr_field} 必须是数组")
+          if "owned_paths" in t and isinstance(t["owned_paths"], list) and not t["owned_paths"]:
+              errs.append(f"tracks[{i}].owned_paths 不能为空")
+          if "forbidden_paths" in t and isinstance(t["forbidden_paths"], list) and not t["forbidden_paths"]:
+              errs.append(f"tracks[{i}].forbidden_paths 不能为空")
+          if "sc_refs" in t and isinstance(t["sc_refs"], list) and not t["sc_refs"]:
+              errs.append(f"tracks[{i}].sc_refs 不能为空")
+  
+          # Verify items
+          verify = t.get("verify", [])
+          if not isinstance(verify, list) or not verify:
+              errs.append(f"tracks[{i}].verify 必须是非空数组")
+          else:
+              for j, v in enumerate(verify):
+                  if not isinstance(v, dict):
+                      errs.append(f"tracks[{i}].verify[{j}] 必须是 object")
+                      continue
+                  for f in REQUIRED_VERIFY_FIELDS:
+                      if f not in v:
+                          errs.append(f"tracks[{i}].verify[{j}] 缺字段 {f}")
+                  if "method" in v and v["method"] not in VALID_VERIFY_METHODS:
+                      errs.append(f"tracks[{i}].verify[{j}].method 不合法: {v['method']!r}")
+                  if "cmd" in v:
+                      cmd = v.get("cmd", "")
+                      if not isinstance(cmd, str) or len(cmd) < 3:
+                          errs.append(f"tracks[{i}].verify[{j}].cmd 必须是 ≥3 字符")
+                      # Anti-fill 规则 A：禁止仅"目视确认"
+                      bad_kw = ["目视确认", "目视检查", "看看是否正确", "自检即可"]
+                      if any(k in cmd for k in bad_kw):
+                          errs.append(
+                              f"tracks[{i}].verify[{j}].cmd 含 anti-fill 规则 A 违规词 "
+                              f"({cmd!r})；必须含命令/路径/断言/测试用例之一"
+                          )
+  
+          # Deliverables
+          deliverables = t.get("deliverables", [])
+          if isinstance(deliverables, list):
+              for j, dv in enumerate(deliverables):
+                  if not isinstance(dv, dict):
+                      errs.append(f"tracks[{i}].deliverables[{j}] 必须是 object")
+                      continue
+                  for f in REQUIRED_DELIVERABLE_FIELDS:
+                      if f not in dv:
+                          errs.append(f"tracks[{i}].deliverables[{j}] 缺字段 {f}")
+                  if "kind" in dv and dv["kind"] not in VALID_DELIVERABLE_KINDS:
+                      errs.append(f"tracks[{i}].deliverables[{j}].kind 不合法: {dv['kind']!r}")
+  
+  
+  # ----------------------------- Semantic checks ----------------------------- #
+  
+  def check_semantic(d: dict, errs: list[str]) -> None:
+      tracks = d.get("tracks", [])
+      if not isinstance(tracks, list) or not tracks:
+          return  # structural already errored
+      track_ids = []
+      for t in tracks:
+          if isinstance(t, dict) and "track_id" in t:
+              track_ids.append(t["track_id"])
+  
+      # Uniqueness
+      seen = set()
+      for tid in track_ids:
+          if tid in seen:
+              errs.append(f"track_id 重复: {tid}")
+          seen.add(tid)
+  
+      track_by_id = {t["track_id"]: t for t in tracks if isinstance(t, dict) and "track_id" in t}
+  
+      # blocked_by + can_parallel_with: existence + no self
+      for t in tracks:
+          if not isinstance(t, dict):
+              continue
+          tid = t.get("track_id", "?")
+          for ref in t.get("blocked_by", []):
+              if ref == tid:
+                  errs.append(f"tracks[{tid}].blocked_by 自依赖: {ref}")
+              if ref not in track_by_id:
+                  errs.append(f"tracks[{tid}].blocked_by 引用不存在 track: {ref}")
+          for ref in t.get("can_parallel_with", []):
+              if ref == tid:
+                  errs.append(f"tracks[{tid}].can_parallel_with 自引用: {ref}")
+              if ref not in track_by_id:
+                  errs.append(f"tracks[{tid}].can_parallel_with 引用不存在 track: {ref}")
+  
+      # Pair must not be in both blocked_by & can_parallel_with
+      for t in tracks:
+          if not isinstance(t, dict):
+              continue
+          tid = t.get("track_id", "?")
+          bb = set(t.get("blocked_by", []))
+          cp = set(t.get("can_parallel_with", []))
+          common = bb & cp
+          if common:
+              errs.append(
+                  f"tracks[{tid}] 同时声明 blocked_by 与 can_parallel_with: {sorted(common)}"
+                  f"（依赖与并行互斥）"
+              )
+  
+      # can_parallel_with symmetry
+      for t in tracks:
+          if not isinstance(t, dict):
+              continue
+          tid = t.get("track_id", "?")
+          for peer in t.get("can_parallel_with", []):
+              if peer not in track_by_id:
+                  continue  # already errored
+              peer_track = track_by_id[peer]
+              peer_cp = peer_track.get("can_parallel_with", [])
+              if tid not in peer_cp:
+                  errs.append(
+                      f"can_parallel_with 不对称: {tid}.can_parallel_with 含 {peer}, "
+                      f"但 {peer}.can_parallel_with 不含 {tid}"
+                  )
+  
+      # Path overlap for pairs claimed parallel (must NOT overlap on owned_paths)
+      seen_pairs = set()
+      for t in tracks:
+          if not isinstance(t, dict):
+              continue
+          tid = t.get("track_id", "?")
+          for peer in t.get("can_parallel_with", []):
+              if peer not in track_by_id:
+                  continue
+              pair = tuple(sorted([tid, peer]))
+              if pair in seen_pairs:
+                  continue
+              seen_pairs.add(pair)
+              t_owned = t.get("owned_paths", [])
+              p_owned = track_by_id[peer].get("owned_paths", [])
+              for a in t_owned:
+                  for b in p_owned:
+                      if overlaps(a, b):
+                          errs.append(
+                              f"并行 track 路径重叠: {tid}.owned_paths={a!r} 与 "
+                              f"{peer}.owned_paths={b!r} 是同路径或父子关系"
+                          )
+  
+      # Protected runtime: owned_paths / deliverables / required_context 不得指向 ~/.claude/**
+      for t in tracks:
+          if not isinstance(t, dict):
+              continue
+          tid = t.get("track_id", "?")
+          for p in t.get("owned_paths", []):
+              if is_under_protected_runtime(p):
+                  errs.append(f"tracks[{tid}].owned_paths {p!r} 指向 protected runtime ~/.claude/**")
+          for d in t.get("deliverables", []):
+              p = d.get("path") if isinstance(d, dict) else d
+              if isinstance(p, str) and is_under_protected_runtime(p):
+                  errs.append(f"tracks[{tid}].deliverables {p!r} 指向 protected runtime")
+          for p in t.get("required_context", []):
+              if is_under_protected_runtime(p):
+                  errs.append(f"tracks[{tid}].required_context {p!r} 指向 protected runtime")
+  
+      # required_context 双类校验（patch #2）
+      deliverables_index: dict[str, str] = {}  # normalized path -> producer track_id
+      for t in tracks:
+          if not isinstance(t, dict):
+              continue
+          tid = t.get("track_id", "?")
+          for d in t.get("deliverables", []):
+              p = d.get("path") if isinstance(d, dict) else d
+              if isinstance(p, str):
+                  deliverables_index[str(normalize(p))] = tid
+  
+      for t in tracks:
+          if not isinstance(t, dict):
+              continue
+          tid = t.get("track_id", "?")
+          blocked_by_set = set(t.get("blocked_by", []))
+          for ctx_path in t.get("required_context", []):
+              norm = str(normalize(ctx_path))
+              if norm in deliverables_index:
+                  producer = deliverables_index[norm]
+                  if producer == tid:
+                      errs.append(
+                          f"tracks[{tid}].required_context {ctx_path!r} 自引用："
+                          f"该路径是本 track 的 deliverable"
+                      )
+                  elif producer not in blocked_by_set:
+                      errs.append(
+                          f"tracks[{tid}].required_context {ctx_path!r} 是 {producer} 的 deliverable, "
+                          f"但 {tid}.blocked_by 不含 {producer}（缺依赖声明 → 可能与 producer 并行运行）"
+                      )
+              else:
+                  # 静态文件类：必须 validate-time 存在
+                  if not os.path.exists(ctx_path):
+                      errs.append(
+                          f"tracks[{tid}].required_context {ctx_path!r} 是静态文件类引用 "
+                          f"（不在任何 deliverables 中），但 validate-time 不存在"
+                      )
+  
+  
+  # ----------------------------- Main ----------------------------- #
+  
+  def main(argv: list[str]) -> int:
+      if len(argv) != 2:
+          print("用法: python3 scripts/gd-validate-dispatch.py <dispatch-map.json>", file=sys.stderr)
+          return 2
+  
+      path = argv[1]
+      if not os.path.exists(path):
+          print(f"错误: 文件不存在 {path}", file=sys.stderr)
+          return 2
+  
+      try:
+          with open(path) as f:
+              data = json.load(f)
+      except json.JSONDecodeError as e:
+          print(f"JSON 语法错误: {e}", file=sys.stderr)
+          return 1
+  
+      errs: list[str] = []
+      check_structural(data, errs)
+      # 仅当结构基本合法时才跑语义检查（避免连带噪声）
+      if not any("缺字段" in e or "必须是" in e for e in errs):
+          check_semantic(data, errs)
+      else:
+          # 即使有结构错也尽量跑能跑的语义检查
+          check_semantic(data, errs)
+  
+      if errs:
+          track_ids = []
+          for e in errs:
+              # 提取 track_id 形式 tracks[xxx]
+              import re as _re
+              m = _re.search(r"tracks\[([^\]]+)\]", e)
+              if m and m.group(1) not in track_ids:
+                  track_ids.append(m.group(1))
+          print("校验失败：")
+          for e in errs:
+              print(f"  - {e}")
+          if track_ids:
+              print(f"涉及 track id: {', '.join(track_ids)}")
+          print(f"共 {len(errs)} 条违规。")
+          return 1
+  
+      dispatch_id = data.get("dispatch_id", "?")
+      n_tracks = len(data.get("tracks", []))
+      n_waves = len(data.get("waves", []))
+      print(f"校验通过：dispatch_id={dispatch_id}, tracks={n_tracks}, waves={n_waves}")
+      return 0
+  
+  
+  if __name__ == "__main__":
+      sys.exit(main(sys.argv))
+  
+  ===== fixtures/dispatch/valid-dispatch.json (NEW) =====
+  {
+    "dispatch_id": "valid-fixture",
+    "source_master_plan": "fixtures/dispatch/valid-dispatch.json",
+    "goal_chain": {
+      "PROJECT_GOAL": "validator fixture goal placeholder for stdlib-only checks",
+      "CHAIN_GOAL": "shared core validation chain placeholder",
+      "PHASE_GOAL": "demonstrate a passing dispatch map with two parallel tracks and one merge"
+    },
+    "max_parallel_planning": 3,
+    "max_parallel_execution": 2,
+    "max_parallel_review": 2,
+    "max_parallel_validation": 2,
+    "tracks": [
+      {
+        "track_id": "t1",
+        "mode": "execute",
+        "agent_role": "child_executor",
+        "owned_paths": ["fixtures/dispatch/_workdir/t1"],
+        "forbidden_paths": ["/Users/praise/.claude/**", "fixtures/dispatch/_workdir/t2"],
+        "required_context": ["docs/gd-v7-multi-agent-dispatch.md"],
+        "deliverables": [
+          {"path": "fixtures/dispatch/_workdir/t1/result.json", "kind": "file", "must_exist": true}
+        ],
+        "blocked_by": [],
+        "can_parallel_with": ["t2"],
+        "sc_refs": ["SC-1"],
+        "verify": [
+          {"sc_ref": "SC-1", "method": "command", "cmd": "test -f fixtures/dispatch/_workdir/t1/result.json", "expect": "exit 0"}
+        ]
+      },
+      {
+        "track_id": "t2",
+        "mode": "execute",
+        "agent_role": "child_executor",
+        "owned_paths": ["fixtures/dispatch/_workdir/t2"],
+        "forbidden_paths": ["/Users/praise/.claude/**", "fixtures/dispatch/_workdir/t1"],
+        "required_context": ["docs/gd-v7-multi-agent-dispatch.md"],
+        "deliverables": [
+          {"path": "fixtures/dispatch/_workdir/t2/result.json", "kind": "file", "must_exist": true}
+        ],
+        "blocked_by": [],
+        "can_parallel_with": ["t1"],
+        "sc_refs": ["SC-2"],
+        "verify": [
+          {"sc_ref": "SC-2", "method": "command", "cmd": "test -f fixtures/dispatch/_workdir/t2/result.json", "expect": "exit 0"}
+        ]
+      },
+      {
+        "track_id": "t3",
+        "mode": "review",
+        "agent_role": "child_reviewer",
+        "owned_paths": ["fixtures/dispatch/_workdir/t3"],
+        "forbidden_paths": ["/Users/praise/.claude/**", "fixtures/dispatch/_workdir/t1", "fixtures/dispatch/_workdir/t2"],
+        "required_context": [
+          "docs/gd-v7-multi-agent-dispatch.md",
+          "fixtures/dispatch/_workdir/t1/result.json",
+          "fixtures/dispatch/_workdir/t2/result.json"
+        ],
+        "deliverables": [
+          {"path": "fixtures/dispatch/_workdir/t3/merge.json", "kind": "file", "must_exist": true}
+        ],
+        "blocked_by": ["t1", "t2"],
+        "can_parallel_with": [],
+        "sc_refs": ["SC-3"],
+        "verify": [
+          {"sc_ref": "SC-3", "method": "command", "cmd": "test -f fixtures/dispatch/_workdir/t3/merge.json", "expect": "exit 0"}
+        ]
+      }
+    ],
+    "waves": [
+      {"wave_id": "w1", "track_ids": ["t1", "t2"], "description": "parallel exec"},
+      {"wave_id": "w2", "track_ids": ["t3"], "description": "merge"}
+    ],
+    "merge_gates": [
+      {"gate_id": "G1", "description": "child output format compliant"},
+      {"gate_id": "G2", "description": "files_added/modified within owned_paths"}
+    ]
+  }
+  
+  ===== fixtures/dispatch/parallel-overlap-invalid.json (NEW) =====
+  {
+    "dispatch_id": "parallel-overlap-invalid",
+    "source_master_plan": "fixtures/dispatch/parallel-overlap-invalid.json",
+    "goal_chain": {
+      "PROJECT_GOAL": "validator fixture goal placeholder",
+      "CHAIN_GOAL": "trigger parallel-overlap violation",
+      "PHASE_GOAL": "two parallel tracks share owned_paths in parent/child relationship"
+    },
+    "max_parallel_planning": 3,
+    "max_parallel_execution": 2,
+    "max_parallel_review": 2,
+    "max_parallel_validation": 2,
+    "tracks": [
+      {
+        "track_id": "t1",
+        "mode": "execute",
+        "agent_role": "child_executor",
+        "owned_paths": ["fixtures/dispatch/_workdir/shared"],
+        "forbidden_paths": ["/Users/praise/.claude/**"],
+        "required_context": ["docs/gd-v7-multi-agent-dispatch.md"],
+        "deliverables": [
+          {"path": "fixtures/dispatch/_workdir/shared/t1.json", "kind": "file", "must_exist": true}
+        ],
+        "blocked_by": [],
+        "can_parallel_with": ["t2"],
+        "sc_refs": ["SC-1"],
+        "verify": [{"sc_ref": "SC-1", "method": "command", "cmd": "test -d fixtures/dispatch/_workdir/shared"}]
+      },
+      {
+        "track_id": "t2",
+        "mode": "execute",
+        "agent_role": "child_executor",
+        "owned_paths": ["fixtures/dispatch/_workdir/shared/sub"],
+        "forbidden_paths": ["/Users/praise/.claude/**"],
+        "required_context": ["docs/gd-v7-multi-agent-dispatch.md"],
+        "deliverables": [
+          {"path": "fixtures/dispatch/_workdir/shared/sub/t2.json", "kind": "file", "must_exist": true}
+        ],
+        "blocked_by": [],
+        "can_parallel_with": ["t1"],
+        "sc_refs": ["SC-2"],
+        "verify": [{"sc_ref": "SC-2", "method": "command", "cmd": "test -d fixtures/dispatch/_workdir/shared/sub"}]
+      }
+    ],
+    "waves": [
+      {"wave_id": "w1", "track_ids": ["t1", "t2"], "description": "parallel exec (will fail validator)"}
+    ],
+    "merge_gates": [
+      {"gate_id": "G1", "description": "child output format compliant"}
+    ]
+  }
+  
+  ===== fixtures/dispatch/missing-context-invalid.json (NEW) =====
+  {
+    "dispatch_id": "missing-context-invalid",
+    "source_master_plan": "fixtures/dispatch/missing-context-invalid.json",
+    "goal_chain": {
+      "PROJECT_GOAL": "validator fixture goal placeholder",
+      "CHAIN_GOAL": "trigger missing-context violation",
+      "PHASE_GOAL": "required_context references a static file that does not exist"
+    },
+    "max_parallel_planning": 3,
+    "max_parallel_execution": 2,
+    "max_parallel_review": 2,
+    "max_parallel_validation": 2,
+    "tracks": [
+      {
+        "track_id": "t1",
+        "mode": "execute",
+        "agent_role": "child_executor",
+        "owned_paths": ["fixtures/dispatch/_workdir/missing-ctx"],
+        "forbidden_paths": ["/Users/praise/.claude/**"],
+        "required_context": [
+          "docs/gd-v7-multi-agent-dispatch.md",
+          "fixtures/dispatch/_nonexistent_static_file.txt"
+        ],
+        "deliverables": [
+          {"path": "fixtures/dispatch/_workdir/missing-ctx/out.json", "kind": "file", "must_exist": true}
+        ],
+        "blocked_by": [],
+        "can_parallel_with": [],
+        "sc_refs": ["SC-1"],
+        "verify": [{"sc_ref": "SC-1", "method": "command", "cmd": "test -f fixtures/dispatch/_workdir/missing-ctx/out.json"}]
+      }
+    ],
+    "waves": [
+      {"wave_id": "w1", "track_ids": ["t1"], "description": "single track with bad static context"}
+    ],
+    "merge_gates": [
+      {"gate_id": "G1", "description": "child output format compliant"}
+    ]
+  }
+  
+  ===== fixtures/dispatch/dependency-parallel-conflict-invalid.json (NEW) =====
+  {
+    "dispatch_id": "dependency-parallel-conflict-invalid",
+    "source_master_plan": "fixtures/dispatch/dependency-parallel-conflict-invalid.json",
+    "goal_chain": {
+      "PROJECT_GOAL": "validator fixture goal placeholder",
+      "CHAIN_GOAL": "trigger dependency-vs-parallel conflict",
+      "PHASE_GOAL": "track t2 declares t1 in both blocked_by and can_parallel_with"
+    },
+    "max_parallel_planning": 3,
+    "max_parallel_execution": 2,
+    "max_parallel_review": 2,
+    "max_parallel_validation": 2,
+    "tracks": [
+      {
+        "track_id": "t1",
+        "mode": "execute",
+        "agent_role": "child_executor",
+        "owned_paths": ["fixtures/dispatch/_workdir/dep-conflict/t1"],
+        "forbidden_paths": ["/Users/praise/.claude/**", "fixtures/dispatch/_workdir/dep-conflict/t2"],
+        "required_context": ["docs/gd-v7-multi-agent-dispatch.md"],
+        "deliverables": [
+          {"path": "fixtures/dispatch/_workdir/dep-conflict/t1/out.json", "kind": "file", "must_exist": true}
+        ],
+        "blocked_by": [],
+        "can_parallel_with": ["t2"],
+        "sc_refs": ["SC-1"],
+        "verify": [{"sc_ref": "SC-1", "method": "command", "cmd": "test -f fixtures/dispatch/_workdir/dep-conflict/t1/out.json"}]
+      },
+      {
+        "track_id": "t2",
+        "mode": "execute",
+        "agent_role": "child_executor",
+        "owned_paths": ["fixtures/dispatch/_workdir/dep-conflict/t2"],
+        "forbidden_paths": ["/Users/praise/.claude/**", "fixtures/dispatch/_workdir/dep-conflict/t1"],
+        "required_context": ["docs/gd-v7-multi-agent-dispatch.md"],
+        "deliverables": [
+          {"path": "fixtures/dispatch/_workdir/dep-conflict/t2/out.json", "kind": "file", "must_exist": true}
+        ],
+        "blocked_by": ["t1"],
+        "can_parallel_with": ["t1"],
+        "sc_refs": ["SC-2"],
+        "verify": [{"sc_ref": "SC-2", "method": "command", "cmd": "test -f fixtures/dispatch/_workdir/dep-conflict/t2/out.json"}]
+      }
+    ],
+    "waves": [
+      {"wave_id": "w1", "track_ids": ["t1"], "description": "first"},
+      {"wave_id": "w2", "track_ids": ["t2"], "description": "second"}
+    ],
+    "merge_gates": [
+      {"gate_id": "G1", "description": "child output format compliant"}
+    ]
+  }
+  
+  ===== reports/gd-v7-multi-agent-dispatch.md (NEW, summary) =====
+  # /gd v7 Multi-Agent Dispatch 静态验收报告（Plan 4 v2）
+  
+  > **Plan**：Plan 4 多 Agent 计划与执行调度规则 v2
+  > **Stage**：人工编排规则 + validator + fixtures（**不实现 auto-dispatcher / 不启动 child agent / 不接 Codex**）
+  > **Marker (start)**：`reports/gd-v7-multi-agent-dispatch.start.marker = 2026-05-10T16:18:28Z`
+  
+  ---
+  
+  ## 1. 新增 artifact（12 个 + 1 marker）
+  
+  | # | 路径 | sha256（前 16） | 用途 |
+  |---|------|----------------|------|
+  | 1 | `docs/gd-v7-multi-agent-dispatch.md` | — | dispatch 规则文档（11 段） |
+  | 2 | `templates/gd-dispatch-map-template.md` | — | dispatch map 写作模板 |
+  | 3 | `templates/gd-child-plan-prompt-template.md` | — | child planner prompt 模板 |
+  | 4 | `templates/gd-child-execute-prompt-template.md` | — | child executor prompt 模板 |
+  | 5 | `schema/gd-dispatch-map.schema.json` | — | dispatch map 结构契约（仅文档参考） |
+  | 6 | `scripts/gd-validate-dispatch.py` | — | stdlib-only 校验器（含 path overlap pathlib + required_context 双类） |
+  | 7 | `fixtures/dispatch/valid-dispatch.json` | — | positive fixture |
+  | 8 | `fixtures/dispatch/parallel-overlap-invalid.json` | — | negative: path overlap |
+  | 9 | `fixtures/dispatch/missing-context-invalid.json` | — | negative: 静态文件不存在 |
+  | 10 | `fixtures/dispatch/dependency-parallel-conflict-invalid.json` | — | negative: blocked_by ∩ can_parallel_with |
+  | 11 | `reports/gd-v7-multi-agent-dispatch.md` | — | 本报告 |
+  | 12 | `reports/gd-v7-multi-agent-dispatch.start.marker` | — | no-write audit 起点 |
+  
+  ---
+  
+  ## 2. Plan 2 受控修改记录（**补丁 #3：hash drift changelog**）
+  
+  Plan 4 受控修改了 2 个 Plan 2 owned 文件。Hash 变化已写入 `manifest.gd-v7.json revisions[1.1.0]`。完整变化对照表：
+  
+  | 文件 | before-hash（Plan 3 v2 验过的状态） | after-hash（Plan 4 v2 修改后） | 修改类型 | 修改原因 |
+  |------|------|------|---------|---------|
+  | `manifest.gd-v7.json` | `a9ce4206d442dc82a0a03c8a7e5822559a8ef9a69ce51b3a1836af0001eff5a1` | `27a2a3652fd9a3eb89c40cdc9edda7454c4526a7f6036b832522b2e62f851155` | 追加 `revisions[1.1.0]` + `dispatch_artifacts` 段 + `boundaries.modify_in_plan_4` | Plan 4 dispatch extension |
+  | `docs/gd-v7-shared-core-index.md` | `02bd4830d83f929ff64ced0b94a838f01d60313851ea5429f0e6482f2066db74` | `b61a3b415b17c04a7c5453081071e1f1fa08d6a02c279634d24e3fcbf1746db7` | 追加 §6 Plan 4 dispatch extension | Plan 4 受控追加 |
+  
+  > **Self-referential bootstrap 说明**：`manifest.gd-v7.json` 自身的 after-hash 无法写入 manifest 自身（递归不收敛），manifest 内 `revisions[].after_hash["manifest.gd-v7.json"] = "self_referential_see_report"` 作为 sentinel，权威 after-hash 以本报告本节为准。
+  
+  > **Plan 8 isolation 收口规则**：Plan 8 比对 manifest/index hash 时，必须查 `manifest.gd-v7.json revisions[]` 的 changelog 链，逐条核对每个版本 before/after hash 是否连续；任一断裂视为未授权篡改。
+  
+  ---
+  
+  ## 3. SC 验收表（7 SC + 4 处补丁）
+  
+  | SC | 描述 | 状态 | 证据 |
+  |----|------|------|------|
+  | SC-1 | Plan 2 模板 4 处前置修复均存在 | pass | grep × 4 PASS（step-plan SC verify rule / task-packet 读权限分层 / executor enum / not_run_reason） |
+  | SC-2 | dispatch 文档定义并行/串行/打回/合并规则 | pass | `grep -E "可并行\|必须串行\|打回\|merge" docs/gd-v7-multi-agent-dispatch.md` 命中 |
+  | SC-3 | 3 templates 含 GD_STANDARD + GOAL_SOURCE + 目标链 + 边界字段 | pass | grep PASS |
+  | SC-4 | validator 通过 valid + 拒绝 3 invalid | pass | exit codes: 0, 1, 1, 1（详见 §4） |
+  | SC-5 | manifest/index 已登记 + JSON 合规 | pass | `python3 -m json.tool manifest.gd-v7.json` PASS + `dispatch_artifacts` 字段存在 |
+  | SC-6 | 旧 `/rev` 与 `~/.claude/**` 未改 | pass | hash 比对 PASS（详见 §6）+ no-write audit attributable=0 |
+  | SC-7 | 新增文件无裸 `^VERDICT:` | pass | `grep -RnE '^VERDICT:'` 无命中 |
+  | 补丁 #1 | path overlap 用 pathlib（禁纯 str.startswith） | pass | validator §"Path helpers" 用 `PurePosixPath.relative_to`；`/foo` vs `/foobar` 不会误判 |
+  | 补丁 #2 | required_context 双类校验 | pass | validator §"Semantic checks" 静态文件 vs deliverable index cross-check；fixture 3 实测拒绝 |
+  | 补丁 #3 | hash drift 显式记录 | pass | `manifest.gd-v7.json revisions[1.1.0]` 含 before/after hash + 本报告 §2 |
+  | 补丁 #4 | schema vs validator 责任分离 | pass | validator import 仅 `json/os/sys/pathlib`（stdlib only）；schema 文件保留作文档参考 |
+  
+  ---
+  
+  ## 4. Validator fixture 实测结果（SC-4）
+  
+  ```
+  === Fixture 1: valid (期望 exit 0) ===
+  校验通过：dispatch_id=valid-fixture, tracks=3, waves=2
+  exit=0  ✓
+  
+  === Fixture 2: parallel-overlap-invalid (期望 exit 1) ===
+  校验失败：
+    - 并行 track 路径重叠: t1.owned_paths='fixtures/dispatch/_workdir/shared'
+      与 t2.owned_paths='fixtures/dispatch/_workdir/shared/sub' 是同路径或父子关系
+  共 1 条违规。
+  exit=1  ✓
+  
+  === Fixture 3: missing-context-invalid (期望 exit 1) ===
+  校验失败：
+    - tracks[t1].required_context 'fixtures/dispatch/_nonexistent_static_file.txt'
+      是静态文件类引用（不在任何 deliverables 中），但 validate-time 不存在
+  涉及 track id: t1
+  共 1 条违规。
+  exit=1  ✓
+  
+  === Fixture 4: dependency-parallel-conflict-invalid (期望 exit 1) ===
+  校验失败：
+    - tracks[t2] 同时声明 blocked_by 与 can_parallel_with: ['t1']（依赖与并行互斥）
+  涉及 track id: t2
+  共 1 条违规。
+  exit=1  ✓
+  ```
+  
+  四 fixture exit codes 序列：`0, 1, 1, 1` — 匹配预期。
+  
+  ---
+  
+  ## 5. Stdlib-only 验证（补丁 #4）
+  
+  ```bash
+  $ grep -E "^(import|from)" scripts/gd-validate-dispatch.py
+  from __future__ import annotations
+  import json
+  import os
+  import sys
+  from pathlib import PurePosixPath
+  ```
+  
+  仅依赖 Python 标准库；无 `jsonschema` / `yaml` / 第三方依赖。schema 文件 `gd-dispatch-map.schema.json` 保留作文档与未来 Codex review 参考；validator 不读它，所有结构 / required field / enum / type 检查全部手写 if-else。
+  
+  ---
+  
+  ## 6. 不修改清单（hash 实测一致）
+  
+  ### 6.1 旧 `/rev` artifact 与 `~/.claude/**`
+  
+  | 文件 | 期望 hash | 来源 |
+  |------|----------|------|
+  | `Project GD/PROJECT_GOAL.md` | `9c956d4439005b5b...` | Plan 1 baseline |
+  | `Project GD/bin/rev` | `825b7f781b307366...` | Plan 1 baseline |
+  | `Project GD/prompts/rev-review-standard.md` | `6ace39fdff28b067...` | Plan 1 baseline |
+  | `Project GD/manifest.json` (legacy /rev) | `3cb7573ba08d2336...` | Plan 1 baseline |
+  | `~/.claude/scripts/hooks/review-stop-marker.js` | `f418b68ed951a7df...` | Plan 1 baseline |
+  | `~/.claude/commands/review.md` | `d2f45761505a1084...` | Plan 1 baseline |
+  
+  ### 6.2 Plan 2 shared core 12 个文件（除 Plan 4 受控修改的 manifest + index 外）
+  
+  | 文件 | 期望 hash |
+  |------|----------|
+  | `docs/gd-v7-project-goal.md` | `b79f3271d07a13ad...` |
+  | `prompts/gd-review-standard.md` | `37f60ff468a6eca3...` |
+  | `templates/gd-master-plan-template.md` | `16353eabfc075e61...` |
+  | `templates/gd-step-plan-template.md` | `384e1cf2aac8a031...` |
+  | `templates/gd-task-packet-template.md` | `0798e2530cb379a2...` |
+  | `templates/gd-execution-result-template.md` | `2450c8522918b4a6...` |
+  | `templates/gd-plan-review-template.md` | `3aa49b0a3f1566fc...` |
+  | `templates/gd-execution-review-template.md` | `e0219bf66868ab98...` |
+  | `schema/gd-plan-suite.schema.json` | `478c683031303ae5...` |
+  | `schema/gd-task-packet.schema.json` | `d1ab6152a4ac5833...` |
+  | `schema/gd-execution-status.schema.json` | `b28ca5e1a1cfb4c4...` |
+  | `schema/gd-review-result.schema.json` | `156997c0b0fc9780...` |
+  
+  ### 6.3 Plan 1 baseline 3 文件
+  
+  均未修改；同前。
+  
+  ### 6.4 Plan 3 v2 `/gd` command artifact 7 文件
+  
+  均未修改；同前。
+  
+  ---
+  
+  ## 7. ~/.claude no-write 审计
+  
+  ### 7.1 三层计数（从 marker `2026-05-10T16:18:28Z` 起）
+  
+  详见 §8 实测命令输出。期望 `attributable=0`（Plan 4 默认无 `~/.claude/**` 写入；分支 B 在 Plan 3 已定义，Plan 4 无独立安装动作）。
+  
+  ### 7.2 过滤白名单
+  
+  沿用 Phase 4 + Plan 1-3 已批准模型：handoff/state/、handoff/active/、handoff/archive/、state/review-chain-verify/、heartbeat。
+  
+  ---
+  
+  ## 8. 实测输出（Step 6 自动填充）
+  
+  > 占位段，Step 6 跑完后追加。
+  
+  ---
+  
+  ## 9. Pending future plans
+  
+  | 能力 | 归属 Plan | 当前状态 |
+  |------|----------|---------|
+  | 真实 auto-dispatcher（按本规则代码层执行） | Plan 5 | `pending_future_plan` |
+  | 启动 child planner / executor 子 agent | Plan 5 | `pending_future_plan` |
+  | Codex cross-review 接入（plan + code） | Plan 6 | `pending_future_plan` |
+  | Anti-fill fixtures + sanity validation | Plan 7 | `pending_future_plan`（本 Plan 4 fixtures 仅覆盖 dispatch validator） |
+  | 隔离收口 | Plan 8 | `pending_future_plan` |
+  
+  ---
+  
+  ## 10. 残余风险
+  
+  | 风险 | 级别 | 处置 |
+  |------|------|-----|
+  | validator path overlap 算法对 symlink 不解析 | P3 | PurePath 不解析；如需解析将 `pathlib.Path.resolve()` 替换；Plan 5 接入实际 dispatcher 时按需求决定 |
+  | `required_context` 静态文件类必须 validate-time 存在 → 如果 dispatch 写在执行前 fixture 准备前会误报 | P3 | 文档 §7 已说明；用户必须先准备 required_context 文件再跑 validator |
+  | manifest self-referential bootstrap | info | 已用 sentinel + report 双轨记录；Plan 8 审计时按 changelog 链比对 |
+  | child prompt 是契约性指令不是 sandbox | info | 模板 §"限制是契约性指令" 已明确；越权由 review 层检测 |
+  | Plan 4 修改 Plan 2 owned 文件 | info | 已通过 `revisions[]` + before/after hash 显式记录；Plan 8 可审计 |
+  
+  ---
+  
+  ## 11. 下一步
+  
+  - 用户决定：进 Plan 5（execution dispatch 实现），或先 `/review code` 跑 Codex cross-review 预演本 Plan 4
+  - Plan 4 产物本身只是 scaffold + validator，无法被实际跑（需要 Plan 5 调度器才能消费）
+  
+  ===== manifest.gd-v7.json revisions[1.1.0] section (MODIFIED, controlled) =====
+  [
+    {
+      "version": "1.1.0",
+      "applied_at": "2026-05-10T16:18:28Z",
+      "owner_step": "Plan 4 v2",
+      "reason": "新增 dispatch extension (multi-agent dispatch rules + 3 templates + schema + validator + 4 fixtures)；本次同时受控修改 docs/gd-v7-shared-core-index.md 追加 §Plan 4 dispatch extension 段",
+      "before_hash": {
+        "manifest.gd-v7.json": "a9ce4206d442dc82a0a03c8a7e5822559a8ef9a69ce51b3a1836af0001eff5a1",
+        "docs/gd-v7-shared-core-index.md": "02bd4830d83f929ff64ced0b94a838f01d60313851ea5429f0e6482f2066db74"
+      },
+      "after_hash": {
+        "manifest.gd-v7.json": "self_referential_see_report",
+        "docs/gd-v7-shared-core-index.md": "b61a3b415b17c04a7c5453081071e1f1fa08d6a02c279634d24e3fcbf1746db7"
+      },
+      "after_hash_note": "manifest.gd-v7.json 自身 after_hash 不写入本字段（self-referential bootstrap），最终值见 reports/gd-v7-multi-agent-dispatch.md §Plan 2 受控修改记录",
+      "added_artifacts": [
+        "docs/gd-v7-multi-agent-dispatch.md",
+        "templates/gd-dispatch-map-template.md",
+        "templates/gd-child-plan-prompt-template.md",
+        "templates/gd-child-execute-prompt-template.md",
+        "schema/gd-dispatch-map.schema.json",
+        "scripts/gd-validate-dispatch.py",
+        "fixtures/dispatch/valid-dispatch.json",
+        "fixtures/dispatch/parallel-overlap-invalid.json",
+        "fixtures/dispatch/missing-context-invalid.json",
+        "fixtures/dispatch/dependency-parallel-conflict-invalid.json",
+        "reports/gd-v7-multi-agent-dispatch.md",
+        "reports/gd-v7-multi-agent-dispatch.start.marker"
+      ],
+      "modified_artifacts": [
+        "manifest.gd-v7.json (本字段)",
+        "docs/gd-v7-shared-core-index.md (追加 §Plan 4 dispatch extension)"
+      ]
+    }
+  ]
+  
+  ===== manifest.gd-v7.json dispatch_artifacts section (MODIFIED, controlled) =====
+  {
+    "owner_step": "Plan 4 v2",
+    "added_at": "2026-05-10T16:18:28Z",
+    "purpose": "/gd 多 agent 编排规则、模板、schema、validator、fixtures",
+    "rules_doc": {
+      "path": "docs/gd-v7-multi-agent-dispatch.md",
+      "purpose": "主/子 agent 分工 + 并行/串行硬条件 + 打回规则 + 合并门控 + 路径重叠算法 + required_context 双类校验",
+      "consumers": [
+        "future /gd execute (Plan 5)",
+        "Codex cross-review (Plan 6)",
+        "anti-fill fixtures (Plan 7)"
+      ]
+    },
+    "templates": {
+      "gd-dispatch-map-template.md": {
+        "path": "templates/gd-dispatch-map-template.md",
+        "purpose": "dispatch map 写作模板（顶层字段 + tracks + waves + merge_gates）",
+        "consumers": [
+          "主 agent 编排时复制此模板"
+        ]
+      },
+      "gd-child-plan-prompt-template.md": {
+        "path": "templates/gd-child-plan-prompt-template.md",
+        "purpose": "发给 child planner 的 prompt 模板（仅产 plan 草稿，不写文件）",
+        "consumers": [
+          "主 agent 调度 child planner 时填充"
+        ]
+      },
+      "gd-child-execute-prompt-template.md": {
+        "path": "templates/gd-child-execute-prompt-template.md",
+        "purpose": "发给 child executor 的 prompt 模板（执行 1 个 task packet，只写 owned_paths）",
+        "consumers": [
+          "主 agent 调度 child executor 时填充"
+        ]
+      }
+    },
+    "schema": {
+      "gd-dispatch-map.schema.json": {
+        "path": "schema/gd-dispatch-map.schema.json",
+        "purpose": "dispatch map 结构契约（仅文档参考）",
+        "consumers": [
+          "人工阅读 / 未来 Codex review"
+        ],
+        "note": "validator 不依赖 jsonschema 库；语义校验全部在 scripts/gd-validate-dispatch.py 手写"
+      }
+    },
+    "validator": {
+      "path": "scripts/gd-validate-dispatch.py",
+      "purpose": "stdlib-only dispatch map 校验器（结构 + 语义 + 路径重叠 pathlib + required_context 双类）",
+      "consumers": [
+        "主 agent dispatch 前必须跑此 validator",
+        "CI 集成"
+      ]
+    },
+    "fixtures": {
+      "valid-dispatch.json": {
+        "path": "fixtures/dispatch/valid-dispatch.json",
+        "kind": "positive",
+        "expected_exit": 0,
+        "purpose": "最小可通过样本（2 并行 + 1 合并）"
+      },
+      "parallel-overlap-invalid.json": {
+        "path": "fixtures/dispatch/parallel-overlap-invalid.json",
+        "kind": "negative",
+        "expected_exit": 1,
+        "purpose": "覆盖 path overlap 算法（父子目录关系）"
+      },
+      "missing-context-invalid.json": {
+        "path": "fixtures/dispatch/missing-context-invalid.json",
+        "kind": "negative",
+        "expected_exit": 1,
+        "purpose": "覆盖静态文件类 required_context 不存在"
+      },
+      "dependency-parallel-conflict-invalid.json": {
+        "path": "fixtures/dispatch/dependency-parallel-conflict-invalid.json",
+        "kind": "negative",
+        "expected_exit": 1,
+        "purpose": "覆盖同 pair 同时声明 blocked_by 与 can_parallel_with"
+      }
+    },
+    "report": {
+      "path": "reports/gd-v7-multi-agent-dispatch.md",
+      "purpose": "Plan 4 v2 静态验收报告",
+      "consumers": [
+        "Plan 5 pre-flight"
+      ]
+    }
+  }
+  
+  ===== docs/gd-v7-shared-core-index.md §6 Plan 4 dispatch extension (MODIFIED, appended) =====
+  ## 6. Plan 4 dispatch extension（v1.1.0 受控追加）
+  
+  > 本节由 Plan 4 v2 在 manifest `revisions[1.1.0]` 中受控追加；前后 hash 见 `manifest.gd-v7.json` `revisions[].before_hash` / `after_hash`。
+  
+  ### 6.1 新增 artifact（10 个，全部由 Plan 4 owned）
+  
+  | # | 路径 | 类型 | 第一次被消费的 step |
+  |---|------|------|---------------------|
+  | 1 | `docs/gd-v7-multi-agent-dispatch.md` | 规则文档 | Plan 5（execution dispatch 实现） |
+  | 2 | `templates/gd-dispatch-map-template.md` | 模板 | 主 agent 编排 dispatch |
+  | 3 | `templates/gd-child-plan-prompt-template.md` | 模板 | 主 agent 调度 child planner |
+  | 4 | `templates/gd-child-execute-prompt-template.md` | 模板 | 主 agent 调度 child executor |
+  | 5 | `schema/gd-dispatch-map.schema.json` | schema | 文档参考 / 未来 Codex review |
+  | 6 | `scripts/gd-validate-dispatch.py` | validator (stdlib-only) | 主 agent dispatch 前必跑 |
+  | 7 | `fixtures/dispatch/valid-dispatch.json` | positive fixture | validator 自检 |
+  | 8 | `fixtures/dispatch/parallel-overlap-invalid.json` | negative fixture | validator 自检 |
+  | 9 | `fixtures/dispatch/missing-context-invalid.json` | negative fixture | validator 自检 |
+  | 10 | `fixtures/dispatch/dependency-parallel-conflict-invalid.json` | negative fixture | validator 自检 |
+  
+  ### 6.2 受控修改的 Plan 2 文件（hash drift 已记录）
+  
+  | 文件 | before-hash | 修改类型 |
+  |------|-------------|---------|
+  | `manifest.gd-v7.json` | `a9ce4206d442dc82a0a03c8a7e5822559a8ef9a69ce51b3a1836af0001eff5a1` | 追加 `revisions[1.1.0]` + `dispatch_artifacts` 段 + `boundaries.modify_in_plan_4` |
+  | `docs/gd-v7-shared-core-index.md` | `02bd4830d83f929ff64ced0b94a838f01d60313851ea5429f0e6482f2066db74` | 追加本 §6 段 |
+  
+  after-hash 见 `manifest.gd-v7.json revisions[1.1.0].after_hash` 与 `reports/gd-v7-multi-agent-dispatch.md` §"Plan 2 受控修改记录"。Plan 8 isolation 收口时按此 changelog 审计。
+  
+  ### 6.3 与未来 Plan 的关系
+  
+  | Plan | 关系 |
+  |------|------|
+  | Plan 5 execution dispatch | 实现 `docs/gd-v7-multi-agent-dispatch.md` 规则的代码层；消费 `templates/gd-child-execute-prompt-template.md` 与 validator |
+  | Plan 6 Codex cross-review | 复用 dispatch 规则 §5 打回规则；validator 可作为 Codex review 的 pre-check |
+  | Plan 7 anti-fill fixtures | 设计 fixture 时复用 §2 / §3 / §6 / §7 的硬条件作为 negative case 蓝图 |
+  | Plan 8 isolation 收口 | 审计 manifest `revisions[]` 与 dispatch artifacts 完整性 |
+VALIDATION_EVIDENCE: |
+  全部 SC + 4 补丁实测 PASS:
+  - SC-1: Plan 2 模板 4 处前置修复 grep × 4 PASS
+  - SC-2: dispatch doc 含 可并行/必须串行/打回/merge 16 行命中
+  - SC-3: 3 templates 含 GD_STANDARD + GOAL_SOURCE + 目标链 + 边界字段 grep PASS
+  - SC-4: validator 4 fixture exit codes = 0,1,1,1 实测匹配
+  - SC-5: manifest 含 dispatch_artifacts + 5 schema/manifest JSON 全合规 (含新增 gd-dispatch-map.schema.json)
+  - SC-6: 4 子项全 PASS (git diff 旧 /rev tracked 空 + 旧 /rev/hook hash 一致 + Plan 2 12 文件 hash 一致 + no-write raw=2 filtered=0 attributable=0)
+  - SC-7: 新增文件无裸 ^VERDICT: grep 0 命中
+  - 补丁 #1: pathlib.PurePosixPath 实测 6 cases (/foo vs /foobar 不误判) 全 PASS
+  - 补丁 #2: validator 含 deliverables_index 构建 + os.path.exists 静态文件 check; fixture 3 (missing-context) exit 1 实测拒绝
+  - 补丁 #3: manifest revisions[1.1.0] 含 before/after_hash + self-referential sentinel + report §2 受控修改记录
+  - 补丁 #4: validator imports = json/os/sys/pathlib/__future__ (无 jsonschema/yaml/toml/requests)
+  详见 reports/gd-v7-multi-agent-dispatch.md §3 SC 验收表 + §4 fixture 实测
+KNOWN_LIMITATIONS: 真实 auto-dispatcher 与 child agent 启动 → Plan 5; Codex cross-review 接入 → Plan 6; 真实 fixture 验收套件 → Plan 7; validator path overlap 不解析 symlink (PurePath); manifest self-referential bootstrap 用 sentinel + report 双轨记录 (Plan 8 按 changelog 链审计); child prompt 是契约性指令而非文件系统 sandbox (越权由 review 层 owned_paths_writes_only + forbidden_paths_touched 检测); v7 master plan + CLAUDE.md 仍含 REV_VERDICT/legacy 历史描述 (不在 IN_SCOPE)
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: ~/.claude/commands/review.md

@@ -1,0 +1,28 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: trigger surface (UserPromptSubmit regex); gate logic (Stop hook marker check); writer handshake (intent→writer_called→consumed); settings registration; static verifier coverage
+REVIEW_FOCUS_SOURCE: reviewer_inferred
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/.claude
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: no git; weak baseline; cwd /Users/praise/.claude
+PROJECT_GOAL: Enforce /review must route through review-result-writer.sh — prevent natural-language verdict bypass
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: Implement writer-required gate: intent marker (UserPromptSubmit) + gate hook (Stop) + writer handshake + static verification
+SUCCESS_CRITERIA: 1) /review detected → intent marker written; 2) writer.sh called → marker → writer_called; 3) Stop hook detects bypass if status still intent; 4) static verifier 47 PASS 0 FAIL; 5) regex only matches explicit /review not prose
+IN_SCOPE: review-intent-marker.js, review-writer-required-gate.js, review-result-writer.sh (marker update + error log), review.md (writer-only rule), review-chain-verify.js (SENSITIVE_PATHS + 8 new static checks), review-chain-verify-gate.js (SENSITIVE_PATHS), settings.json (2 new hooks)
+OUT_OF_SCOPE: existing hook behavior, codex-send-wait binary, execution-result contract
+USER_ACCEPTED_DECISIONS: Stop hook provides corrective stdout feedback (not deny); MAX_BLOCKS_PER_SESSION=2 debounce; error log only for CODEX_EXIT\!=0 (not MALFORMED which has RESULT_FILE)
+CHANGESET_OR_PLAN: 7 files changed. New: review-intent-marker.js (70L), review-writer-required-gate.js (110L). Modified: review-result-writer.sh (LAST_ERROR_PATH init, WRITER_MARKER_FILE, error log on fail, last_error_path in baseline JSON, writer_called update at end), review.md (writer-only rule block in Step 4), review-chain-verify.js (2 SENSITIVE_PATHS entries + 8 static checks), review-chain-verify-gate.js (2 SENSITIVE_PATHS entries), settings.json (2 new hook registrations).
+VALIDATION_EVIDENCE: node --check: all 4 JS files PASS. bash -n review-result-writer.sh: PASS. review-chain-verify --profile static: 47 PASS 0 FAIL. smoke test 1: regex 10/10 cases correct. smoke test 2: intent→gate feedback path works. smoke test 3: writer_called→consumed silent path works.
+KNOWN_LIMITATIONS: Gate does not block tool calls (only corrective stdout); requires Claude to self-correct. No live launchd test. Review-chain-verify --profile required not run (no codex-watch live).
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: ai_infra domain — trigger surface, state/baseline, runtime active, generation surface

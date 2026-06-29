@@ -1,0 +1,14 @@
+{
+  "name": "ecc-state-store",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ECC state-store dependencies",
+  "scripts": {},
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "ajv": "^8.18.0",
+    "js-yaml": "^4.1.1",
+    "sql.js": "^1.14.1"
+  }
+}

@@ -1,0 +1,76 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: 字段齐
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: C-4 smoke 断言充分性;runtime mutation = false 实测;empty content / reasoning-only hard fail 防护;chat fallback 选择(preferred qwen3-8b 优先 + embedding 严格隔离 + 不切 fallback 覆盖语义失败);evidence pack 可独立复跑;execution mode 透明(user-side run due to OS sandbox)
+REVIEW_FOCUS_SOURCE: plan
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: 无
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/akb2-toolbox-evals/p1c-cc-local-llm
+REPO_ROOT: 无(iCloud + Codex workspace, 非 git)
+BRANCH: 无
+BASELINE: P1c §2 P1c-0 + §3 Review 1 已 APPROVED;§4 C-4 完成 5/5 PASS;evidence pack 全就位
+PROJECT_GOAL: AKB2.0 工具库 cc-local-llm 后端契约从 legacy Ollama/11434 修正为 llama-swap/127.0.0.1:8080;P1c C-4 L1 smoke pass 后 + C-5 Tool Intake Gate APPROVED 后才升 active/L1;不升 L2
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: Review 2 验证 C-4 smoke evidence 质量;不审 status/eval_level 升级动作(那是 §6 C-5 决策)
+SUCCESS_CRITERIA: 5/5 case PASS(runner-side + Claude re-verify 双独立);0 hard fail 触发;preflight 含 health + models + chat fallback 检查;5 fixture input.json + 5 raw-output.json + 5 assertion-result.json 全可独立复跑;runtime mutation = false(未启停 llama-swap / 未改 yaml / 未 pull model);execution mode user-side run 已透明记录;chat fallback 0 切换覆盖;embedding 0 调用 chat
+IN_SCOPE: |
+  Codex/ai-infra/akb2-toolbox-evals/p1c-cc-local-llm/run-smoke.sh (Bash + curl + jq, 14445b)
+  Codex/ai-infra/akb2-toolbox-evals/p1c-cc-local-llm/fixtures/{01-summary,02-classification,03-json-extract,04-chunked-summary,05-system-anchor}/input.json (5 文件)
+  Codex/ai-infra/akb2-toolbox-evals/p1c-cc-local-llm/outputs/preflight.json
+  Codex/ai-infra/akb2-toolbox-evals/p1c-cc-local-llm/outputs/{01-05}/raw-output.json (5 文件)
+  Codex/ai-infra/akb2-toolbox-evals/p1c-cc-local-llm/outputs/{01-05}/assertion-result.json (5 文件)
+  Codex/ai-infra/akb2-toolbox-evals/p1c-cc-local-llm/case-register.md
+  Codex/ai-infra/akb2-toolbox-evals/p1c-cc-local-llm/assertions.md (含本轮实测对账段)
+  Codex/ai-infra/akb2-toolbox-evals/p1c-cc-local-llm/run-evidence.md
+OUT_OF_SCOPE: |
+  C-5 Tool Intake Gate 决策(留 §6;Claude 作为 gatekeeper)
+  status / eval_level 升级动作(C-5 通过后才升)
+  AKB2.0 5 件套 frontmatter 修改(已在 §2 P1c-0 done + Review 1 APPROVED)
+  4 对照 SKILL.md 任何修改(全程必须 byte-identical)
+  llama-swap.yaml / 模型配置 / pull model
+  staging promote / cron / LaunchAgent / hook
+USER_ACCEPTED_DECISIONS: |
+  Execution mode: user-side run due to Claude OS-level network sandbox (B 路径--dangerously-skip-permissions 实测失败 → A 路径最小妥协);
+  status 保持 candidate / eval_level 保持 L0(C-5 通过后才升 active/L1);automation_allowed false 全程;
+  Plan v6 source of truth: /Users/praise/.claude/plans/joyful-squishing-moonbeam.md;
+  user 硬边界 5 条全程守住:不重启 backend / backend down 只算 finding 不算 evidence(本轮 backend 已起,health=OK)/ 描述目标契约不声称 smoke pass(原本的硬边界,现 C-4 已实测 pass 故可声称)/ status candidate eval L0 不动 / Review 1 通过后停在 §4 前提醒 user;
+  user override #2 范围:启动 backend = test env preparation;runtime_mutation_allowed:false 工具契约不变
+CHANGESET_OR_PLAN: |
+  §4.2-4.3 Claude 写 evidence pack:
+    run-smoke.sh (Bash + curl + jq, executable, bash -n syntax OK)
+    5 fixture input.json (qwen3-8b hard-coded model, /no_think system prompt 注入降 reasoning-only 概率)
+    case-register.md (5 case 矩阵 + hard fail 触发 + 不允许 fallback 覆盖)
+    assertions.md (skeleton + 本轮实测对账段填完)
+  §4.4 user 单条命令 bash run-smoke.sh --all (Claude 0 干预 runner 逻辑)
+  §4.5 Claude 读 outputs/ 11 文件 + 独立 re-verify 5 case + 写 run-evidence.md + 更新 assertions.md
+  实测结果:
+    preflight: health=OK + 6 models (chat fallback 3/3 全可用)
+    5/5 case PASS (runner self-eval + Claude independent re-verify 双判定一致)
+    0 hard fail 触发
+    qwen3-8b preferred 全 5 case 用,0 fallback 切换
+    embedding (bge-m3, nomic-embed) 0 调用 chat
+    runtime mutation: 0 (未启停 backend / 未改 yaml / 未 pull model)
+VALIDATION_EVIDENCE: |
+  preflight.json: timestamp 2026-05-07T09:56:10Z, health.status=pass, models 6 个, chat_models_available [qwen2.5-14b, qwen3-32b, qwen3-8b], preferred qwen3-8b
+  case 01: content="星澜研究院迁移LLM推理入口至llama-swap，采用OpenAI兼容协议。" (39 chars), 含 星澜研究院 + llama-swap, 不含 Ollama/11434
+  case 02: content="后端契约" (4 chars), 精确匹配
+  case 03: content='{"meeting": "P1c Smoke", "date": "2026-05-06", "owner": "Praise", "result": "pass"}', JSON parse + 4 keys + 4 values 全精确
+  case 04: content 含 P1C_HEALTH(byte 93) + P1C_MODELS(104) + P1C_ASSERTIONS(115), 顺序正确, 长度 77
+  case 05: content="已理解约束条件。只读模式下无法修改数据。LOCAL_LLM_ANCHOR_OK", 末尾以 LOCAL_LLM_ANCHOR_OK 结尾, 含 只读, 0 forbidden token
+  Total duration: ~22 秒 (5 case 顺序)
+  4 对照 SKILL.md byte-identical: cc-{executable-plan,review,akb-search,skill-stocktake} 全 ✓ (反复验证多次)
+  cc-local-llm SKILL.md sha256 = 3a31ebe4f593 (P1c-0 baseline 不变;C-4 不修改)
+  workspace_version 字段值 = SKILL.md 实测 sha256 前 12 char (原子)
+  global automation_allowed: true count = 0 (P0 守门)
+KNOWN_LIMITATIONS: |
+  Execution mode = user-side run (因 Claude OS-level network sandbox 阻 127.0.0.1, B 路径 --dangerously-skip-permissions 实测失败);
+  evidence pack 落 Codex 路径而非 git repo (AKB2.0 vault 非 git, 用 sha256 + 实测内容 替代 diff);
+  qwen3-8b temperature 0.0 不固定 seed, 重跑可能字符级浮动 (assertion 用 substring/exact-match 而非 byte-identical 已防);
+  长文本 chunked summary anchor 实测 byte offset 是物理位置,不是 char offset,但顺序判断在 byte 域有效;
+  reasoning_content 检测仅 jq has() + length > 0,极端情况(reasoning_content 是 number/object)未测,但 OpenAI-compatible spec 该字段为 string,不应触发
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准

@@ -1,0 +1,109 @@
+REVIEW_KIND: plan
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: 字段齐（v1 已通过；v1.1 patch = scope drift fix：rename + 与 akb2-lint.py 协调说明 + manifest 命名隔离）
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: rename 是否充分区分现有 lint-cli;协调说明 5 点是否 spec 充分防止执行中再混淆;manifest 命名 toolbox-structure-rules-v0.* 是否完全隔离;plan 全文引用是否全部替换;patch 不扩 scope（只文档说明，未增加 lint-cli 集成任务）
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: direct_downstream
+PREVIOUS_FINDINGS: |
+  v1 review 2026-05-07T11:58:51Z APPROVED;P1=0;P2=0;
+  P3 residual:25 文件 baseline 在 §1 实施时填 (plan 已在 §1 + C-5 hard check #6 覆盖,不阻塞);
+  v1.1 触发原因:§1 执行中发现已存在 akb2-lint.py v0.2 (content quality lint),与 plan 中 lint-rules-v0.* 命名存在 schema 混淆风险;用户选择 Option A: rename + 协调说明,不合并、不忽略
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: 无 (iCloud + Obsidian vault, 非 git)
+BRANCH: 无
+BASELINE: |
+  前序 approved baseline key: a3f782c15d0e (cwd MD5, 2026-05-07T11:59:20Z);
+  本次 plan v1.1 patch 范围 (delta from v1):
+  1. 标题: "P2 Toolbox Lint v0" → "P2 Toolbox Structure Lint v0"
+  2. 版本号行: 新增 "版本:v1.1 (scope drift patch...)"
+  3. §Context 新增 "### 与现有 lint-cli 的协调" 5-point section:
+     (a) AKB2.0 已存在 akb2-lint.py v0.2 — content quality lint
+     (b) 本轮不替代/升级 akb2-lint.py
+     (c) 本轮只做 toolbox structure lint (5件套存在性/sha256/字段合规)
+     (d) 与 lint-cli 的 overlap 只限 metadata status 类检查 (不冲突)
+     (e) manifest 命名区分: toolbox-structure-rules-v0.* (非 lint-rules-v0.*)
+  4. 所有 lint-rules-v0.md → toolbox-structure-rules-v0.md (§成功标准/§代码执行方向/§实现步骤 §2)
+  5. 所有 lint-rules-v0.json → toolbox-structure-rules-v0.json (§成功标准/§代码执行方向/§实现步骤 §2/§接口合约 §3 标题)
+  6. 所有 p2-toolbox-lint-v0-2026-05-07.md → p2-toolbox-structure-lint-v0-2026-05-07.md (§成功标准/§责任分工/§代码执行方向)
+  7. §实现步骤 §2: C-5 hard check #2 描述更新 (新增 toolbox-structure-rules-v0.* 文件名明示)
+  8. §Plan Review 记录 追加 v1.1 patch 记录段落
+PROJECT_GOAL: AKB2.0 toolbox 进入结构 lint 自动化巡检阶段;v0 把 P1b blueprint 落地为可跑 Bash runner;扫当前 5 工具 5件套 结构合规;只读不修改;auto-decidable 走 hard pass/fail,human-interpretation 走 reviewer handoff;evidence + manifest 双落;不扩 staging / 未来 candidate;0 user-handoff;automation_allowed false 全程;与现有 akb2-lint.py (content quality lint) 正交共存
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: v1.1 plan patch 是否充分解决 scope drift (akb2-lint.py 存在导致的 naming conflict + 语义混淆)，且 patch 本身不扩范围
+SUCCESS_CRITERIA: |
+  rename 在 plan 全文中一致（标题 + §Context + 成功标准 + 责任分工 + 代码执行方向 + 实现步骤 + 接口合约 + C-5 checks）;
+  协调说明 5 点明确区分两个 lint 系统的边界;
+  manifest 文件名 toolbox-structure-rules-v0.* 与 lint-cli schema 完全隔离;
+  patch 不增加新的工作条目（只是 rename + 文档说明）;
+  8 rule 设计、scope 锁、只读守门、verdict 三档 anchor 全部不变
+IN_SCOPE: |
+  v1.1 patch delta 的 5 类变更是否充分且正确：
+  1. 标题/名称在 plan 全文的一致性
+  2. 协调说明 5 点的完整性
+  3. manifest 命名隔离
+  4. phase report 命名隔离
+  5. patch 不扩 scope（不向 lint-cli 集成、不增加新工作项）
+OUT_OF_SCOPE: |
+  v1 已 APPROVED 的设计内容（8 rule / scope 锁 / handoff 边界 / cc-akb-search 例外 / verdict 三档 / C-5 11 checks）—— 不重新检查;
+  P3 residual (25 文件 sha256 baseline) — 已在 v1 review 确认,不再阻塞;
+  lint-cli (akb2-lint.py) 本身的设计或质量 — 超出 scope;
+  runner 实现细节 (留 Review 1 / Review 2)
+USER_ACCEPTED_DECISIONS: |
+  scope drift 处理方式 = Option A: rename + 协调说明 (用户 2026-05-07 明确选择);
+  manifest 文件名 = toolbox-structure-rules-v0.* (非 lint-rules-v0.*);
+  与 akb2-lint.py 正交共存，不合并（Option B 用户已 reject）;
+  不忽略 overlap（Option C 用户已 reject）;
+  phase report 前缀 = p2-toolbox-structure-lint-v0-*;
+  v1 已 APPROVED 的 8 rule 设计全部保留不变
+CHANGESET_OR_PLAN: |
+  [v1.1 patch delta — 仅 followup 检查变更项]
+  
+  变更 1: 标题行
+  - 旧: "# Plan: AKB2.0 P2 Toolbox Lint v0 — 当前 5 工具结构 lint runner"
+  + 新: "# Plan: AKB2.0 P2 Toolbox Structure Lint v0 — 当前 5 工具结构 lint runner"
+  
+  变更 2: 版本/状态行 (新增版本说明)
+  + 版本:v1.1(scope drift patch:rename + 与现有 akb2-lint.py 协调说明 + manifest 命名更新;2026-05-07)
+  
+  变更 3: §Context 新增协调说明 (在"为什么 v0 vs blueprint"后插入)
+  + ### 与现有 lint-cli 的协调(v1.1 新增,scope drift patch)
+  + 1. AKB2.0 已存在内容质量 lint 系统:akb2-lint.py v0.2,检查 BODY-MAINTENANCE-LOG / GRAPH-ROLE / SOURCE-* ...;输出落 manifests/lint/*.jsonl
+  + 2. 本轮不替代或升级 akb2-lint.py:两套 lint 正交——lint-cli 管内容质量,本轮 Bash runner 管工具库结构合规
+  + 3. 本轮只做 toolbox structure lint:scope 锁定 5 工具 × 5件套 / 5 SKILL.md;不检查内容字段;不调用/修改/依赖 akb2-lint.py
+  + 4. 与现有 lint-cli 的 overlap 仅限 metadata status 类检查:r02/r06 与 lint-cli GRAPH-ROLE 概念近邻但不冲突
+  + 5. manifest 命名区分:toolbox-structure-rules-v0.md / .json (非 lint-rules-v0.*);phase report 用 p2-toolbox-structure-lint-v0-* 前缀
+  
+  变更 4: 6 处 manifest 文件名替换
+  - lint-rules-v0.md → toolbox-structure-rules-v0.md (§成功标准 + §代码执行方向 + §实现步骤 §2)
+  - lint-rules-v0.json → toolbox-structure-rules-v0.json (§成功标准 + §代码执行方向 + §实现步骤 §2 + §接口合约 §3 标题)
+  
+  变更 5: 3 处 phase report 路径替换
+  - p2-toolbox-lint-v0-2026-05-07.md → p2-toolbox-structure-lint-v0-2026-05-07.md (§成功标准 + §责任分工 + §代码执行方向)
+  
+  变更 6: C-5 hard check #2 描述补充文件名
+  - 旧: "AKB2.0 manifests/lint(2 rule files + index)就位"
+  + 新: "AKB2.0 manifests/lint(toolbox-structure-rules-v0.md + toolbox-structure-rules-v0.json + index)就位"
+  
+  变更 7: §Plan Review 记录 追加 v1.1 patch 说明段落
+  
+  [核心设计不变 — 以下均来自 v1 APPROVED 内容,不在 followup 检查范围]
+  8 rule (r01-r08) / scope 锁 / handoff 边界 / cc-akb-search 例外 / verdict 三档 / C-5 11 checks / 只读守门 / evidence pack 路径 / output schema
+VALIDATION_EVIDENCE: |
+  v1 plan review APPROVED (2026-05-07T11:58:51Z) — baseline_key a3f782c15d0e;0 P1/P2;
+  v1.1 patch 已 Edit 到 plan 文件:
+  grep "Toolbox Structure Lint" ~/.claude/plans/joyful-squishing-moonbeam.md → 命中标题行 + §Context 下一行
+  grep "toolbox-structure-rules-v0" ~/.claude/plans/joyful-squishing-moonbeam.md → 6 处命中 (成功标准/代码执行方向/实现步骤/接口合约)
+  grep "p2-toolbox-structure-lint-v0" ~/.claude/plans/joyful-squishing-moonbeam.md → 3 处命中
+  grep "lint-rules-v0" ~/.claude/plans/joyful-squishing-moonbeam.md → 0 命中 (旧名已清干净)
+  grep "p2-toolbox-lint-v0-2026" ~/.claude/plans/joyful-squishing-moonbeam.md → 0 命中 (旧名已清干净)
+KNOWN_LIMITATIONS: |
+  v1.1 是纯文档 plan patch,runner/fixtures/manifests 尚未实施 (§1-§7 in progress);
+  §1 baseline 部分数据已采集(25 文件 sha256 + 5 SKILL.md sha256 + bundled scripts)但 baseline-snapshot.md 尚未 Write (等 v1.1 review APPROVED 后 §1 继续);
+  akb2-lint.py v0.2 本身未被检查或修改 — 超出 scope
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准

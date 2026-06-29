@@ -1,0 +1,71 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 Active Page Constitution standards 收口的 Codex code review F1+F2+F3 followup fix
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: F1 §12 自检与 §9.6 一致性 + F1 同步修正 §4.3 / §9.2 / §9.5 三处旧描述; F2 §9.6 示例 relation 合法性; F3 INTAKE-GATE §4.1 + 根 §3.1.5 + LINT-RULES §11.2 5 类 claim 一致性收敛
+REVIEW_FOCUS_SOURCE: reviewer_inferred
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS:
+  F1 [P2] GRAPH-LINKING §12 自检要求"完整对象格式"与 §9.6 frontmatter 轻量列表冲突 — 修复:§12 拆为 frontmatter 轻量 wikilink list + 正文 ## 图谱关系 表完整 relation/strength/evidence;同步修正 §4.3 第 162 行 / §9.2 双轨表 / §9.5 第 411 行三处仍写"完整对象格式"的描述
+  F2 [P2] §9.6 示例使用非法 relation `contrasts_with`(不在 §4.1 15 关系) — 修复:§9.6.2 + §9.6.3 示例中该 relation 名替换为 `compares_with`;修订历史中也清理避免该 token 漏误命中
+  F3 [P2] INTAKE-GATE §4.1 标题/正文写"4 类"但表已有 5 类;CONTENT-STANDARD §3.1.5 仍写 "4 类 claim 类型分离" — 修复:§4.1 标题改 5 类 + 加版本说明段 + 引导句"以下 5 类之一" + 结尾"混淆 5 类";根 §3.1.5 5 类 claim 全列出;LINT-RULES §11.2 章首引导 + SOURCE-GROUNDED-CLAIM-UNTAGGED P2 + SOURCE-GROUNDED-AGENT-DRAFT-IN-FACT-SECTION P1 + §11.3.5 全部 4→5 类口径一致
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 无 git;本轮只动以下 4 文件,所有改动均为小段落/单行编辑,0 改 wiki/toolbox/staging/raw/manifests:
+  本轮改动:
+    - docs/AKB-2.0-GRAPH-LINKING.md (F1+F2 修复 + v1.3 修订历史 + 历史中 token 清理):
+      * §4.3 line 162: "完整对象格式(strong + evidence 或 weak + reason)" → 改写明示"v3 后写在正文 ## 图谱关系 表,frontmatter 只保留轻量 wikilink 列表"
+      * §9.2 双轨表 line 374: "完整对象格式" → "非空字段;v3 后只能是轻量 wikilink 列表;完整 relation/strength/evidence 写正文 ## 图谱关系 表"
+      * §9.5 line 411: "推荐使用对象格式" → "v3 后只能是轻量 wikilink 列表;完整 target/relation/strength/evidence 写正文 ## 图谱关系 表"
+      * §9.6.2 + §9.6.3 示例:`contrasts_with` → `compares_with`(strict 0 命中)
+      * §12 自检 line 547-549: 改为 frontmatter 轻量列表 + 正文表完整字段双行检查
+      * §15 修订历史追加 v1.3 row(描述 token 已清理避免漏误命中)
+    - docs/AKB-2.0-INTAKE-GATE.md (F3 修复 + v3.1 修订历史):
+      * §4.1 标题:"4 类 claim 类型" → "5 类 claim 类型(v2 初版 4 类 + v3 补丁新增 source_inference)"
+      * §4.1 加版本说明段(v3 后以 5 类为权威,下游引用应对齐 5 类)
+      * §4.1 引导句:"以下 4 类之一" → "以下 5 类之一"
+      * §4.1 结尾:"混淆 4 类" → "混淆 5 类(含 source_inference 不列依据当 source_fact 反例)"
+      * §13 修订历史追加 v3.1 row
+    - AKB-2.0-CONTENT-STANDARD.md (F3 同步根标准 + 修订历史 row):
+      * §3.1.5 INTAKE-GATE 引用:"4 类 claim 类型分离" → "5 类 claim 类型分离(source_fact / source_inference / akb_interpretation / user_judgment / agent_draft)"
+      * §16 修订历史追加 followup row
+    - docs/AKB-2.0-LINT-RULES.md (F3 LINT 部分 + v1.5 修订历史):
+      * §11.2 章首引导:"§4.1 4 类 claim" → "§4.1 5 类 claim(v3 后;v2 初版 4 类已被 §11.3.5 + INTAKE-GATE §4.1 v3 5 类替代)"
+      * SOURCE-GROUNDED-CLAIM-UNTAGGED P2 检查目标:"未标 4 类 claim" → "未标 5 类 claim" + 触发条件加 source_inference 前缀
+      * SOURCE-GROUNDED-AGENT-DRAFT-IN-FACT-SECTION P1 上游引用:"4 类 claim 不可混" → "5 类 claim 不可混"
+      * §11.3.5 标题:"4 类→5 类" 语义清理为"v3 5 类(v2 4 类 + v3 新增 source_inference)"
+      * §18 修订历史追加 v1.5 row
+  执行前已有改动: N/A(无 git)
+PROJECT_GOAL: AKB2.0 Active Page Constitution standards 内部一致性收敛(让 Claude/Codex 能依赖标准内引用一致性,不会被 4 vs 5 类 claim 或 frontmatter 对象格式 vs 轻量列表的内部冲突阻塞)
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 修复 Codex 2026-05-05 15:04Z REQUIRES_CHANGES 3 P2 findings(F1+F2+F3),让 5 标准内部一致性收敛;0 改真实 active 内容
+SUCCESS_CRITERIA:
+  - F1: rg "完整对象格式" GRAPH-LINKING.md 只能命中废弃/supersede 说明类(line 438 ❌禁止 + line 597-598 修订历史 supersede 说明)
+  - F2: rg "contrasts_with" GRAPH-LINKING.md 0 命中(strict)
+  - F3: rg "§4\.1 4 类 claim|以下 4 类|混淆 4 类|4 类 claim 类型分离" 在 3 个文件 0 现行规则命中(只命中本次修订历史描述,符合 supersede 类)
+  - 不变量: 0 改 candidate / toolbox active / wiki / raw / staging / manifest;manifest 18 行不变;4 子标准 status: ready 保持
+IN_SCOPE: F1 + F2 + F3 minimal fix;4 文件修订历史 row;不变量验证
+OUT_OF_SCOPE: 7 active 真实重写;Lint CLI 实施;PAGE-TEMPLATES §3.7.x 4 类→5 类(留 v3.1 separate)
+USER_ACCEPTED_DECISIONS:
+  1) F1 改 §12 自检 + 同步修正 §4.3 / §9.2 / §9.5 三处
+  2) F2 strict 0 命中(包括修订历史中也不留 contrasts_with token)
+  3) F3 §4.1 标题/引导/结尾全改 5 类,同步根 §3.1.5 + LINT-RULES §11.2 + §11.3.5
+  4) 不动其他历史章节描述,只改本次冲突点
+CHANGESET_OR_PLAN: 已在 BASELINE 节列出 4 文件每处改动;全部为单段/单行/单 cell Edit
+VALIDATION_EVIDENCE:
+  执行完成 present:
+    成功标准验收: F1 pass(只命中 supersede 说明) / F2 pass(strict 0 命中) / F3 pass(0 现行规则命中,只命中修订历史描述)
+    执行命令: rg 3 项 + find -newer + wc -l manifest + grep status: ready
+    运行时/持久状态: N/A
+    未执行/延期: 7 active 重写(下一轮)
+KNOWN_LIMITATIONS:
+  1) F3 修订历史描述本身仍含"4 类→5 类"演进描述(supersede 类,非现行规则,符合 验收"只允许命中废弃/supersede 说明")
+  2) PAGE-TEMPLATES §3.7.x 仍写 4 类 claim(留 v3.1;不在本轮 finding 范围)
+  3) 无 git → 不能 diff;靠 rg + find -newer 验证
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: 本文件 §"审查标准(REVIEW_RULES)" + §"Follow-up 窄口逃生门"(本轮为 followup,只检查 F1/F2/F3 修复 + direct downstream + 本轮 diff 新引入的 P1/P2)

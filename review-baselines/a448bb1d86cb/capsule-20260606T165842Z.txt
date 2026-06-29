@@ -1,0 +1,232 @@
+REVIEW_KIND: plan
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: ai_infra；聚焦 worker 停启时序、SQLite为唯一记忆本体+chroma/水位成对排除不变量、leave/enter脚本失败可见
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: runtime active(worker停启时序); state/baseline(SQLite唯一记忆本体 + chroma/水位成对排除不变量); trigger surface(leave/enter脚本原子性与失败可见); stale cleanup(Syncthing残留与旧db备份清理)
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/.claude-mem
+REPO_ROOT: /Users/praise/.claude-mem
+BRANCH: main
+BASELINE: HEAD=84bf2c9c(本地=远端origin/main, ahead0/behind0); dirty: M claude-mem.db(~12KB新记忆未提交), ?? claude-mem.sync-conflict-20260606-234213.db-wal(Syncthing残留); 已知bug: claude-mem.db-wal被误纳入git追踪, .gitignore缺*.db-wal; 数据基线526 obs/62 summaries/103 prompts, integrity_check=ok; .env从未入库
+PROJECT_GOAL: 用GitLab作为claude-mem记忆库唯一跨设备同步通道(已弃用Syncthing), 另两台Mac pull后能完美继承记忆且无同步冲突
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 把本机(主力Mac)整理成三台共享的权威起点 — 记忆本体(SQLite)进GitLab, 设备特定/可重建/运行时文件排除, 装leave/enter交接脚本
+SUCCESS_CRITERIA: worker停+WAL checkpoint(-wal=0)+integrity ok; .gitignore正确(成对排除chroma/+chroma-sync-state.json, 补*.db-wal, 追踪claude-mem.db); db-wal从追踪摘除; 残留清理; 526条commit+push到origin/main且git status干净; leave/enter脚本就位可执行纳入git; worker按需重启
+IN_SCOPE: 主力机步骤1-6 + 收尾重启; .gitignore修正; git rm --cached db-wal; 残留清理; leave/enter脚本编写; commit+push origin/main
+OUT_OF_SCOPE: 另一台Mac的enter/继承执行; Syncthing.app卸载或重配; chroma纳入git; 用户shell配置(alias)修改
+USER_ACCEPTED_DECISIONS: GitLab为唯一同步通道(弃Syncthing); 采用单写纪律(同一时刻只一台产生记忆); 需要leave/enter脚本; 本机即主力Mac且已是目标GitLab仓(remote已配, 无需git init); chroma不入git靠对端worker本地onnx重建; push到个人备份仓main非force
+CHANGESET_OR_PLAN: |
+# Plan: 主力 Mac — claude-mem 跨设备 GitLab 同步权威源就位
+
+日期：2026-06-07
+状态：draft
+负责人：Claude（在主力 Mac / 本机执行）
+
+## Context（为什么做这件事）
+
+目标是用 **GitLab 作为 claude-mem 记忆库的唯一跨设备同步通道**（Syncthing 已对 claude-mem 摘除），让另外两台 Mac `pull` 后能完美继承记忆。本机就是"主力 Mac"，要被整理成三台共享的**权威起点**。
+
+调研已坐实方案基石：claude-mem 用**本地 onnx embedding**（all-MiniLM, 384 维，离线免费），worker 启动时会按水位自动 backfill —— 把 SQLite 里 chroma 缺的记录重新 embed、重建向量库。因此**只需同步 3.2MB 的 SQLite 主库**，对端启动 worker 后几分钟内后台自动重建 43MB 向量库，语义检索完整恢复。把 chroma 二进制塞进 git 反而制造冲突和膨胀。
+
+一个源码挖到的**致命坑**：`chroma-sync-state.json` 是单调"已同步水位"，若带旧值（如 955）到一台 chroma 为空的机器，worker 会以为"早同步过了"而**跳过重建，导致向量库永久残缺且静默无报错**。故它必须和 `chroma/` **成对排除**。
+
+本机当前还有两个待修 bug：`claude-mem.db-wal`（设备本地 WAL）被误纳入 git 追踪；`.gitignore` 漏排 `*.db-wal`。
+
+## Review 对齐
+
+REVIEW_DOMAIN：ai_infra
+
+REVIEW_FOCUS：
+- runtime active：对 live claude-mem worker 的停/启时序，避免在 worker 持库时打包导致残缺
+- state baseline：SQLite 作为唯一记忆本体、chroma + 水位文件成对排除的不变量是否被破坏
+- trigger surface：leave/enter 脚本是否原子、失败是否可见（push 冲突不可静默 force）
+
+Domain-specific notes（ai_infra）：
+- runtime active：涉及 —— `npx claude-mem stop/start`，stop 后才 checkpoint
+- mirror backup：涉及 —— git push 到个人备份仓 origin/main（非协作仓，非 force）
+- trigger surface：涉及 —— 新增 leave/enter 脚本
+- generation surface：不涉及 —— 不改 claude-mem 插件源码 / 不改记忆生成逻辑
+- state baseline：涉及 —— 526 obs / 62 summaries / 103 prompts，integrity ok 为基线
+- validation runtime health：涉及 —— 收尾用 `status` / `integrity_check` / `git status` 校验
+- stale cleanup：涉及 —— 清理 Syncthing 残留与旧 db 备份
+
+## 目标与验收
+
+用户目标：
+- 把本机整理成 claude-mem 跨设备 GitLab 同步的**权威起点**：记忆本体进 GitLab，设备特定/可重建/运行时文件排除，装交接脚本，保证另两台 pull 后能本地重建向量库、完美继承记忆，且不再有同步冲突。
+
+成功标准：
+- [ ] worker 已停、WAL 已 checkpoint 落盘（`-wal` = 0 字节）、`PRAGMA integrity_check` = ok
+- [ ] `.gitignore` 正确：排除 `.env` / `chroma/` + `chroma-sync-state.json`（成对）/ `*.db-wal` / `*.db-shm` / 运行时(worker.pid, supervisor.json, CAPTURE_BROKEN, 迁移 marker) / `logs/` / `backups/` / `*.db.bak-*` / `*.db.old-*` / `*.sync-conflict-*`；**追踪** `claude-mem.db`
+- [ ] `claude-mem.db-wal` 已从 git 追踪中摘除（`git ls-files` 不再含它）
+- [ ] Syncthing 残留（`.stignore`、`*.sync-conflict-*`）与旧 db 备份（`*.db.bak-*` / `*.db.old-*`）已清理
+- [ ] 最新 526 条记忆已 commit + push 到 `origin/main`，`git status` 干净（仅剩被 ignore 的运行时文件）
+- [ ] `bin/claude-mem-leave` + `bin/claude-mem-enter` 已就位、可执行、纳入 git 并随 push 上传
+- [ ] worker 已按需重启（若继续在本机工作）
+
+非目标：
+- 不执行"另一台 Mac 的继承操作"（用户列的第二部分，由那台机器做）
+- 不修改 claude-mem 插件 cache 源码、不改记忆生成逻辑
+- 不动 `.env` / 任何密钥
+- 不卸载或重配 Syncthing.app（仅确认 claude-mem 已从其摘除）
+- 不重建本机 chroma（本机 chroma 与本机 db 一致，无需重建；重建是对端 enter 时的事）
+
+## 当前状态
+
+相关事实（已只读核对）：
+- 本机已是目标 GitLab 仓：`origin = git@git.xindong.com:zhuzan/claude-mem-backup.git`，已有 6 条 commit，本地=远端 `84bf2c9`，**无需 git init / git add -f**
+- 记忆：observations 526（max id 970）、session_summaries 62、user_prompts 103；`integrity_check` = ok
+- 错桶：1 条 observation 落在 project `.claude-mem`，525 条在 `Claude`（在 `~/.claude-mem` 目录启会话所致）
+- WAL：`claude-mem.db-wal` 当前 0 字节、`claude-mem.db-shm` 32KB；但 worker 在跑随时会再写
+- 安全：`.env` 从未进入 git 历史，全历史无 API key 泄露
+- chroma：43MB / 6586 embeddings / 本地 onnx default embedding（l2, 384 维）；水位 `chroma-sync-state.json` = `{"Claude":{"observations":955,...}}`
+- Syncthing：`~/.claude-mem/.stfolder` 已不存在 = claude-mem **已从 Syncthing 摘除**；Syncthing.app 仍在跑但不再触碰 claude-mem
+- 待修 bug：`git ls-files` 含 `claude-mem.db` + `claude-mem.db-wal`（后者应摘除）；`.gitignore` 有 `*.db-shm` 但无 `*.db-wal`
+
+现有入口：
+- worker 管理：`npx claude-mem stop|start|restart|status`（官方命令；`worker-cli` 不存在）
+- claude-mem 数据目录：`~/.claude-mem/`（独立 git 仓，runtime 例外区）
+- 当前 `.gitignore` 已排除：`.env` / `settings.json` / `*.db-shm` / `*.db.bak-*` / `*.db.old-*` / `chroma/` / `worker.pid` / `supervisor.json` / `chroma-sync-state.json` / `logs/` / `backups/` / 迁移 marker / `.stfolder/`
+
+约束：
+- 操作目标在 `~/.claude-mem/`（工作区外 runtime 例外区，会标 `[NOTICE] 工作区外操作`）
+- push 目标是个人备份仓 `origin/main`，单人备份场景，非 force（不触红线；force/删远程分支才是硬停）
+- checkpoint 必须在 worker stop 之后，避免锁竞争与中间态
+- 脚本须"失败可见"：push 冲突不得静默 `--force`
+
+## 代码执行方向
+
+新增：
+- `~/.claude-mem/bin/claude-mem-leave`：离开本机的交接脚本（stop → checkpoint → commit → push）
+- `~/.claude-mem/bin/claude-mem-enter`：回到/进入任一台机的继承脚本（stop → fetch → reset --hard → 删 chroma + 水位 → start 触发重建）
+
+修改：
+- `~/.claude-mem/.gitignore`：增补 `*.db-wal`；（待确认）将 `settings.json` 移出排除以纳入同步
+- git index：`git rm --cached claude-mem.db-wal`（停止追踪设备本地 WAL，保留工作区 0 字节文件）
+
+不修改：
+- `~/.claude/plugins/cache/thedotmack/claude-mem/13.4.0/`（插件源码，live runtime）
+- `~/.claude-mem/.env`（密钥）
+- `~/.claude-mem/chroma/`（向量库内容，由 worker 自管）
+
+## 接口与数据合约
+
+CLI 合约 — `bin/claude-mem-leave`（无参数）：
+- 行为：`npx claude-mem stop` → 确认停 → `sqlite3 claude-mem.db 'PRAGMA wal_checkpoint(TRUNCATE);'` → `PRAGMA integrity_check`（非 ok 则中止）→ `git add claude-mem.db`（及 settings.json 若纳入）→ 有变更则 `git commit` → `git push origin main`
+- 输出：每步中文进度行；末尾打印 commit hash 与"已交接，可切换到其他 Mac"
+- 错误行为：任一步失败（stop 失败 / integrity 非 ok / push 被拒）→ 打印错误、退出码非 0、**不** `--force`、**不**静默吞错
+
+CLI 合约 — `bin/claude-mem-enter`（无参数）：
+- 行为：`npx claude-mem stop` → `git fetch origin` → 若本地有未 push 改动则提示并要求确认（默认中止，避免误丢）→ `git reset --hard origin/main` → `rm -rf chroma/ chroma-sync-state.json` → `npx claude-mem start`
+- 输出：中文进度；提示"向量库将在后台本地重建（onnx，免费），期间语义检索可能不全，关键词检索不受影响"
+- 错误行为：fetch 失败 / 有未交接改动 → 中止退出非 0；reset 仅在确认后执行
+
+函数/模块合约：
+- 无函数级 API，纯 shell 脚本；用 `set -euo pipefail` 保证失败即停
+
+数据/Schema 变更：
+- 无 DB schema 变更。仅 `wal_checkpoint(TRUNCATE)` 把 WAL 落盘进主库（claude-mem 正常运维操作）
+- 旧数据兼容：对端 enter 后删 chroma + 水位 → worker 走 `!ms.exists()` 分支 bootstrap watermark=0 → 全量重建，兼容任意旧水位
+
+## 实现步骤
+
+1. 准备 / 审计（只读，执行前再确认一次）
+   - `npx claude-mem status` 看 worker/chroma 状态
+   - `git -C ~/.claude-mem status -sb` 看当前 dirty 项
+   - 确认这台确实是"最全"权威源（526 obs ≥ 另两台；本机是唯一在用的主力，天然成立）
+
+2. 停 worker + checkpoint（产出自洽 db）
+   - `npx claude-mem stop` → `npx claude-mem status` 确认 worker 与 chroma-mcp 均停
+   - `sqlite3 ~/.claude-mem/claude-mem.db 'PRAGMA wal_checkpoint(TRUNCATE);'`
+   - 确认 `claude-mem.db-wal` = 0 字节；`PRAGMA integrity_check;` = ok（非 ok 立即中止，不 push）
+
+3. 核心 — 修 .gitignore + 摘除误追踪 + 清残留
+   - `.gitignore` 增补 `*.db-wal`；（待确认）把 `settings.json` 移出排除
+   - `git -C ~/.claude-mem rm --cached claude-mem.db-wal`
+   - 删除 Syncthing 残留与旧备份（工作区文件，纳入 commit 的删除）：`.stignore`、`claude-mem.sync-conflict-*.db-wal`、`claude-mem.db.bak-*`、`claude-mem.db.old-*`
+     - 注：`.stignore` 已被 git 追踪 → `git rm`；`*.sync-conflict-*` / `*.db.bak-*` / `*.db.old-*` 是 untracked/ignored → 直接 `rm`
+   - （待确认）清理 `.claude-mem` 错桶那 1 条 observation
+
+4. 集成 — 装 leave/enter 脚本
+   - 写 `~/.claude-mem/bin/claude-mem-leave` 与 `bin/claude-mem-enter`，`chmod +x`
+   - 二者纳入 git（`bin/` 无 ignore 规则）；随本次 push 上传，三台 pull 即共享
+   - （可选便利）说明如何加 shell alias，本计划不改用户 shell 配置
+
+5. 收尾 — 提交、推送、校验、按需重启
+   - `git -C ~/.claude-mem add claude-mem.db .gitignore bin/`（+ settings.json 若纳入）
+   - `git commit -m "feat: claude-mem 跨设备同步权威源就位 — SQLite 为唯一记忆本体，排除 WAL/chroma/运行时，装 leave/enter 脚本"`
+   - `git push origin main`（非 force）
+   - 校验：`git status` 干净（仅剩 ignored 运行时文件）；`git ls-files` = `.gitignore` / `bin/claude-mem-enter` / `bin/claude-mem-leave` / `claude-mem.db`（+ settings.json 若纳入）
+   - 若继续在本机工作：`npx claude-mem start`；若马上切机：可不重启
+
+## 边界与失败模式
+
+必须处理：
+- worker 未完全停就 checkpoint → 先 `status` 确认停，再 checkpoint
+- `integrity_check` 非 ok → 立即中止，绝不 push 残缺库
+- push 被拒（远端被别的机器先推）→ 报错停下，交人工判断（绝不 `--force` 覆盖他机记忆）
+- `git rm --cached` 仅去 index 不删盘上文件（WAL 0 字节文件保留无害，被新 ignore 覆盖）
+
+明确不处理：
+- 另一台 Mac 的 enter/继承执行（用户第二部分，非本机职责）
+- Syncthing.app 的卸载/重配（仅确认 claude-mem 已摘除）
+- chroma 纳入 git（已论证应排除 + 对端重建）
+
+风险与防护：
+- 风险：旧水位 `chroma-sync-state.json` 混入对端致语义永久失忆
+  防护：`.gitignore` 成对排除 `chroma/` + `chroma-sync-state.json`；enter 脚本显式 `rm` 二者后再 start
+- 风险：enter 的 `reset --hard` 丢对端未交接改动
+  防护：enter 先 `git fetch` 并检测本地未 push 改动，默认中止需确认
+- 风险：push main 影响（个人备份仓）
+  防护：非 force、单人场景；commit 前 `git status` 复核
+
+## 测试计划
+
+单元测试：
+- 无（纯运维脚本，无单元测试框架）
+
+集成/CLI 验证：
+- `npx claude-mem status` → worker stopped（步骤 2 后）
+- `ls -la ~/.claude-mem/claude-mem.db-wal` → 0 字节
+- `sqlite3 ~/.claude-mem/claude-mem.db 'PRAGMA integrity_check;'` → ok
+- `git -C ~/.claude-mem ls-files` → 仅期望文件集
+- `git -C ~/.claude-mem status` → clean
+- `git -C ~/.claude-mem log --oneline -1` + `git rev-parse origin/main` == `HEAD`（push 成功）
+- 脚本可执行性：`bash -n bin/claude-mem-leave`、`bash -n bin/claude-mem-enter`（语法检查，不实跑 enter 的 reset）
+
+测试隔离：
+- 操作真实 `~/.claude-mem` 库；checkpoint 是无损运维操作；不触碰 `.env`
+- enter 脚本的 `reset --hard` / `rm chroma` **本机不实跑**（那是对端行为），仅 `bash -n` 语法校验
+
+暂不执行的验证：
+- 另一台 Mac 的 pull + 向量库重建（需在那台执行，本计划范围外）
+
+## 待确认
+
+1. **`settings.json` 是否纳入同步？** 它无密钥（仅 4 个 `CLAUDE_MEM_*` 配置），纳入后三台配置一致。推荐纳入。当前被 ignore。
+2. **`.claude-mem` 错桶那 1 条记录现在清理吗？** 删它让权威源更干净；不删也不影响继承。推荐顺手清理。
+3. **leave/enter 两个脚本都装吗？** 你本机计划要 enter+leave，主力机建议两个都装并纳入 git（三台共享）。若你只想主力机装 leave 也可。
+
+## 实施前 Review Checklist
+
+- [x] 目标、成功标准、非目标清楚
+- [x] REVIEW_DOMAIN 和 REVIEW_FOCUS 清楚
+- [x] 新增/修改/不修改的文件范围清楚
+- [x] CLI/脚本输出合约清楚（含失败可见、不静默 force）
+- [x] 数据迁移和旧数据兼容清楚（checkpoint + 对端 bootstrap watermark=0）
+- [x] 边界情况和失败模式清楚
+- [x] 测试不污染真实数据（checkpoint 无损；enter reset 本机不实跑）
+- [x] live runtime、密钥、外部服务没有被默认修改（不改插件源码 / 不动 .env / 仅 push 个人备份仓）
+
+> 审查提醒：可手动 `/review plan` 触发 Codex 审查。最终决策权在你。
+
+VALIDATION_EVIDENCE: 计划尚未执行(无运行时验证)。调研证据: (1)源码确认worker启动调backfillAllProjects, 按chroma-sync-state水位查id>watermark的SQLite记录自动embed重建; (2)embedding为本地onnx default function(384维, l2), 无远程API无费用; (3)chroma+水位文件均缺失时走!ms.exists()分支bootstrap watermark=0全量重建; (4)git: HEAD=84bf2c9本地=远端, .env全历史无泄露, db-wal被误追踪, .gitignore漏*.db-wal; (5)数据526 obs/integrity ok; (6)Syncthing .stfolder已移除(claude-mem已摘除)。
+KNOWN_LIMITATIONS: 计划未执行故无端到端运行验证; enter脚本的reset --hard/rm chroma本机不实跑(仅bash -n语法校验, 实跑是对端行为); leave/enter为新写脚本执行时才验证; 3个待确认点(settings.json是否纳入同步/.claude-mem错桶1条是否清理/脚本装1或2个)未最终拍板但均有推荐不阻塞核心目标。
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: 见 ~/.claude/commands/review.md 审查标准节(Blocker门槛/不得阻塞/禁止行为) + Plan Review 输出模板; ai_infra Domain Matrix

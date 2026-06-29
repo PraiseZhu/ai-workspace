@@ -1,0 +1,80 @@
+REVIEW_KIND: plan
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+BRANCH: main
+BASELINE: HEAD=3c5e11a, clean worktree, no dirty files
+PROJECT_GOAL: AI Agent knowledge base pipeline — auto-collect, translate, synthesize notes from blog/reddit/arxiv/github, serve via Feishu bot
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: Fix translator L2 heading verification that causes 0% pass rate since 04-17. 188 V2 failures, 2916 pending items accumulating.
+SUCCESS_CRITERIA: 1) Template headings (Core Insights, Key Concepts, etc.) translated to Chinese pass L2_coverage; 2) Non-template headings with English technical terms still verified; 3) Tests pass; 4) Small batch re-translate succeeds
+IN_SCOPE: trans_verifier.py L2_coverage heading matching logic, constants.py template heading keyword set, new test file
+OUT_OF_SCOPE: Translator prompt changes, synthesizer rejection rate (~50%), LiteLLM timeouts, 0.7 threshold adjustment
+USER_ACCEPTED_DECISIONS: 1) English-side keyword-set recognition (not Chinese lookup table) because SECTION_HEADING_FALLBACK Chinese values don't match actual translator output; 2) Translator behavior (fully translating headings to Chinese) is correct and should not change; 3) Synthesizer and timeout issues are separate root causes for separate fixes
+CHANGESET_OR_PLAN:
+# Plan: Fix translator L2 heading verification causing 0% pass rate
+
+## Root Cause
+`trans_verifier.py:168-184` L2_coverage extracts English keywords from original note headings (e.g., "Core", "Insights" from "## Core Insights"), then searches for these English words in the Chinese translation. But the translator correctly translates ALL template headings to Chinese ("核心洞察", "关键概念", etc.), leaving zero English keywords → heading match ratio = 0.17 (1/6) → L2 fail.
+
+The existing `SECTION_HEADING_FALLBACK` mapping in `constants.py:84-90` is used by concept_weaver/topic_compiler/export_engine but NOT by the verifier.
+
+## Fix: Template heading keyword-set recognition
+
+### 1. constants.py — Add _TEMPLATE_HEADING_KEYWORDS (after line 90)
+
+```python
+_TEMPLATE_HEADING_KEYWORDS: frozenset[frozenset[str]] = frozenset({
+    frozenset({"core", "insights"}),
+    frozenset({"key", "concepts"}),
+    frozenset({"practical", "takeaways"}),
+    frozenset({"tools", "frameworks"}),
+    frozenset({"source", "info"}),
+})
+```
+
+### 2. trans_verifier.py — Two changes
+
+Import (line 11): add _TEMPLATE_HEADING_KEYWORDS
+```python
+from scripts.utils.constants import V2_L4_SAMPLE_COUNT, _TEMPLATE_HEADING_KEYWORDS
+```
+
+L2 heading loop (insert 4 lines after keyword extraction, before English keyword search):
+```python
+for oh in orig_headings:
+    keywords = re.findall(r'[A-Za-z][\w-]{2,}', oh)
+    if not keywords:
+        matched += 1
+        continue
+    # NEW: template heading bypass
+    kw_lower = frozenset(kw.lower() for kw in keywords)
+    if any(tpl.issubset(kw_lower) for tpl in _TEMPLATE_HEADING_KEYWORDS):
+        matched += 1
+        continue
+    # END NEW
+    for th in trans_headings:
+        if any(kw.lower() in th.lower() for kw in keywords):
+            matched += 1
+            break
+```
+
+issubset() handles superset case: "Practical Takeaways / Code Examples" has keywords {practical, takeaways, code, examples}, template set {practical, takeaways} is a subset → match.
+
+### 3. New test file: tests/test_trans_verifier_l2_heading.py
+
+4 test cases:
+1. Standard template headings all translated to Chinese → L2 passes
+2. Chinese translation variants ("核心见解" vs "核心洞察") → still passes
+3. Non-template heading missing English keywords → L2 fails (original logic preserved)
+4. "Practical Takeaways / Code Examples" superset → recognized as template
+
+## Why NOT use Chinese lookup table
+- SECTION_HEADING_FALLBACK has "核心观点" but translator outputs "核心洞察" — mismatch
+- Chinese variants drift with model versions
+- English-side detection is stable: template headings come from synthesizer prompt, which is fixed
+
+VALIDATION_EVIDENCE: Plan stage — no code changes yet. Verification plan includes: pytest for new tests, real-data re-verify on failed items, small batch re-translate (5 items), log grep for heading match failures.
+KNOWN_LIMITATIONS: 1) Verification script in plan uses mismatched note/translation files (crewai-docs note + figma-plugin-docs translation) — will fix at implementation; 2) Does not address synthesizer rejection rate or LiteLLM timeouts (separate issues)
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: Plan must solve the stated problem (0% translator pass rate). Fix must not regress non-template heading verification. Changes must be minimal and targeted.

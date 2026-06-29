@@ -1,0 +1,40 @@
+REVIEW_KIND: plan
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: 状态与基线;触发表面;镜像备份;验证与运行健康
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 状态与基线;触发表面;镜像备份;验证与运行健康
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  Finding 1 [P2] 镜像同步缺少可执行步骤 — 计划缺少修改前镜像备份，改错 session-start.js 或 always-on 规则时无恢复点。
+  Finding 2 [P2] 运行健康验证不足以判断成功 — 验证只给 wc -c 文件大小，未定义修改后如何验证新会话实际注入量。
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/.claude
+REPO_ROOT: /Users/praise/.claude
+BRANCH: worktree-context-r2-plan
+BASELINE: HEAD 148036b875fb — worktree 分支。计划文件: plans/zippy-dancing-mochi.md (已修复)
+PROJECT_GOAL: 减少 Claude Code 会话 always-on 上下文注入量，从 Round 1 后的 ~46KB 通过 7 项优化再降至 ~31KB（-33%）
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 修复 plan review 的 2 个 P2 finding
+SUCCESS_CRITERIA: Finding 1 闭合（Phase 1 有镜像备份步骤+恢复命令）；Finding 2 闭合（Phase 4 有量化注入量门禁+启动健康检查）
+IN_SCOPE: 计划 Phase 1 和 Phase 4 的修复段落
+OUT_OF_SCOPE: 7 项优化正文（已审核通过）; 计划执行
+USER_ACCEPTED_DECISIONS: 上轮 7 项优化范围不变；本轮仅修 plan review finding
+CHANGESET_OR_PLAN: |
+  === 修复 1: Phase 1 Preflight 新增镜像备份 ===
+  1a. 保存 live 文件 manifest（sha256 + 大小 + mtime）
+  1b. 镜像备份：cp -a rules/ rules-lib/ session-start.js CLAUDE.md → $ORCH/backup-*/
+  1c. 生成 restore.sh（ORCH 备份 + git checkout 两种恢复方式）
+
+  === 修复 2: Phase 4 量化验证门禁 ===
+  门禁 1: 注入量实测 — 新会话 always-on 合计 ~31-33KB（~8,000-8,500 tokens）
+  门禁 2: Superpowers 精简版文本命中 — grep 'digraph skill_flow' 命中 0 次，'EXTREMELY-IMPORTANT' 命中 ≥1 次
+  门禁 3: 无启动错误 — session-start.js 无 hook error，superpowers plugin 无加载报错
+  门禁 4: 行为回归烟测 — skill 触发/中文输出/按需加载/compact 合同/工具列表
+VALIDATION_EVIDENCE: Phase 1 新增 3 个子步骤（1a manifest/1b 镜像备份/1c restore.sh），覆盖全部 7 个待修改文件 + 镜像目录；Phase 4 新增 4 个量化门禁，每个有可执行验收命令
+KNOWN_LIMITATIONS: 注入量门禁依赖新会话观测（无法在当前会话验证）；session-start.js 修改后可能被插件更新覆盖
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: Blocker 门槛 / 不得阻塞项 / Follow-up 窄口逃生门（仅检查 prior findings 修复 + direct downstream）

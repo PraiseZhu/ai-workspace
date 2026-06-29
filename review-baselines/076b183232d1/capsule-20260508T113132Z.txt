@@ -1,0 +1,62 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: app_code
+PLAN_REVIEW_ALIGNMENT: app_code；Figma 写入边界 + 节点映射 + 翻译表合约 + 测试覆盖
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: normalization consistency; styleByNodeId miss observability; path-index hidden node handling; buildTargetMap ordering vs pruneHiddenNodes; test coverage for visibility skip
+REVIEW_FOCUS_SOURCE: reviewer_inferred
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: HIGH-1 inline normalization may diverge from normalizeSourceText; HIGH-2 styleByNodeId miss silent fallback; prior session also fixed: broken progress fn, findTranslationKey style-ignored, rebuildWorkbook data bug, hidden node pathIndex inclusion, noUnusedParameters violations
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project Rosetta
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project Rosetta
+BRANCH: main
+BASELINE: no approved plan baseline. HEAD: ef376dd469857b6919fe161c2d8cf3bca9243df4. head_relation: same. Dirty: untracked new src/ tests/ manifest package tsconfig vitest scripts; tracked modified CLAUDE.md README docs/DECISIONS.md docs/PRD.md
+BASELINE_CONFIDENCE: low
+PROJECT_GOAL: Figma MVP plugin — batch-localize Chinese design frame via xlsx/csv translation table, clone source frame right 500px, write translations node-by-node
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: Fix HIGH-1 (inline normalization divergence) and HIGH-2 (styleByNodeId silent fallback) from prior code review round
+SUCCESS_CRITERIA: 1) translationMapKey zh part uses normalizeSourceText(); 2) styleByNodeId miss emits console.warn; 3) import is used (no unused locals); 4) key format matches resolveTranslationRows
+IN_SCOPE: src/figma/applier.ts two changes; impact chain on path-index visibility logic; test coverage of hidden node behavior
+OUT_OF_SCOPE: npm typecheck/test/build (sandbox blocked); Figma runtime manual checklist; full audit of other untracked files (covered in prior round)
+USER_ACCEPTED_DECISIONS: D1 path-based mapping no DFS fallback; buildTargetMap before pruneHiddenNodes; normalizeSourceText functionally equiv to inline regex; styleByNodeId populated from performScan result keyed by nodeId
+CHANGESET_OR_PLAN: |
+  src/figma/applier.ts — two changes this session:
+
+  CHANGE 1 — new import line 8:
+  + import { normalizeSourceText } from '../shared/normalize';
+
+  CHANGE 2 — lines 100-108:
+  BEFORE:
+    const normalizedZh = originalText.replace(/[\s　]/g, '');
+    const style = (styleByNodeId.get(sourceNodeId) ?? '正文') as StyleKey;
+
+  AFTER:
+    const normalizedZh = normalizeSourceText(originalText);
+    const rawStyle = styleByNodeId.get(sourceNodeId);
+    if (rawStyle === undefined) {
+      console.warn(`[Rosetta] styleByNodeId miss for node ${sourceNodeId} — defaulting to 正文`);
+    }
+    const style = (rawStyle ?? '正文') as StyleKey;
+
+  KEY CONTEXT:
+  - normalizeSourceText: text.replace(/[\s 　]/g, '') — \s already covers ASCII space, 　 = U+3000
+  - inline was: text.replace(/[\s　]/g, '') — functionally identical
+  - translationKey() = `${normalizedZh}|${style}` — same format as translationMapKey in applier
+  - resolveTranslationRows builds keys via translationKey(normalizeSourceText(row.zh), style)
+  - styleByNodeId populated in code.ts from performScan, keyed by t.nodeId, value = t.style
+  - buildTargetMap called BEFORE pruneHiddenNodes (correct ordering)
+  - walkForIndex skips \!node.visible (hidden nodes excluded from pathIndex)
+
+VALIDATION_EVIDENCE: |
+  Execution report from prior turn:
+  - HIGH-1 fix: normalizeSourceText import added, inline regex replaced — pass
+  - HIGH-2 fix: rawStyle === undefined emits console.warn before fallback — pass
+  - No unused imports — pass
+  - npm test/typecheck/build: not_run (sandbox network blocked)
+  - tests/path-index.test.ts has 2 tests for hidden node skip behavior added in prior session
+
+KNOWN_LIMITATIONS: npm install blocked in sandbox; Figma runtime only via manual checklist; normalizeSourceText and inline regex are functionally equivalent (fix is preventive not corrective)
+REVIEW_RULES: REQUIRES_CHANGES only if active path will fail or silent data corruption; style/cleanup not a blocker

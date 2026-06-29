@@ -1,0 +1,644 @@
+REVIEW_KIND: plan
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: Step 2 v3 — Step 1 manifest 字段对齐 + active anchor registry 合法性 + deterministic anchor scoring + duplicate 优先 + 三件产出 schema 校验 + readonly 不变
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: step1_manifest_consumption_compatibility; deterministic_anchor_scoring; duplicate_detection_priority; dedup_loser_handling; readonly_boundary_enforcement
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A (initial review of v3 plan; v2 had 11 findings all incorporated into v3)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB2
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB2
+BRANCH: main
+BASELINE: head=685a629ea6b919c72455033aeee02664a79521f6 (Step 8 Codex APPROVED close); dirty_status="?? reports/backups/pre-step6-sync-2026-05-09/mcp-akb-search-readonly-server.py.bak" (untracked backup, not in scope); confidence=high
+PROJECT_GOAL: AKB2.0 老库迁移 — 用 active graph anchor 过滤老库 candidate，输出 anchor-precheck，让 Step 3 staging 只处理真正需要迁移的子集；本步是 Step 2 计划，目标是 18 个 active anchor 跑 172 个候选并产出 deterministic 的 ready/review/skip/duplicate/dedup_loser 分类
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: Review Step 2 v3 plan — 验证 11 项 v2 finding 修正完整性、data contract schema、determinism、boundary、success criteria 可验证性、exit code 覆盖
+SUCCESS_CRITERIA: 10 项硬验收（见 plan §"目标与验收"）；plan 可被两个 agent byte-comparable 复现；Step 1 manifest 兼容；readonly 边界严格执行
+IN_SCOPE: Step 2 v3 plan 全文（位置：~/.claude/plans/5-imperative-puffin.md）；Step 1 manifest 数据样本与 schema 兼容性；anchor registry 字段定义；TSV/JSONL/MD 三件产出 contract
+OUT_OF_SCOPE: Step 2 runner 实现代码（尚未编写）；Step 3 staging 流程；wiki anchor 内容修复；Step 1 census runner 代码细节
+USER_ACCEPTED_DECISIONS: anchor_terms 三源仅用 canonical_title/aliases/slug（不做 NLP）；中文匹配用 Unicode substring；snippet 前60+后120字；多 anchor 同分用5级 tie-break；dedup loser 标记 not_evaluated_dedup_loser 而非删除；执行结束硬停不触发下游
+CHANGESET_OR_PLAN: |
+  =========================================
+  Step 1 Manifest（前置已完成产物）
+  =========================================
+  路径: AKB2.0/manifests/migrate/old-library-light-candidates-2026-05-10.jsonl
+  行数:      172 (期望 172)
+  分布: 149 ready_to_migrate + 23 duplicate_candidate + 0 blocked_by_validation
+  
+  样本（首 3 行）:
+{"file_path": "/Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB/arxiv/$π$-Play： Multi-Agent Self-Play via Privileged Self-Distillation without-2026-04-15.note.md", "file_sha256": "cccfcf3c830b77ee9780e2571f7eef1767eb49b9a710d7a77c3d562a63d0859a", "source_type": "arxiv", "source_type_inferred": true, "canonical_url": "https://arxiv.org/abs/2604.14054v1", "title_original": "$π$-Play: Multi-Agent Self-Play via Privileged Self-Distillation without External Data", "title_normalized": "$π$-Play: Multi-Agent Self-Play via Privileged Self-Distillation without External Data", "authors": null, "body_raw_length": 2955, "effective_body_length": 2862, "migration_status": "ready_to_migrate", "skip_reason": null, "risk_flags": ["metadata_fallback"], "metadata_complete": true, "dedup_key": "arxiv:2604.14054v1"}
+{"file_path": "/Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB/arxiv/AD-CARE：用于真实阿尔茨海默病诊断的指南规范、模态无关 LLM Agent，包含多队列评估、公平性分析与读者研究-2026-03-26.note.md", "file_sha256": "444e2278c6926edca42485f62b395764fc08940f3205dce5d303c7efc929a91f", "source_type": "arxiv", "source_type_inferred": true, "canonical_url": "https://arxiv.org/abs/2603.25322v1", "title_original": "AD-CARE: A Guideline-grounded, Modality-agnostic LLM Agent for Real-world Alzheimer's Disease Diagnosis with Multi-cohort Assessment, Fairness Analysis, and Reader Study", "title_normalized": "AD-CARE: A Guideline-grounded, Modality-agnostic LLM Agent for Real-world Alzheimer's Disease Diagnosis with Multi-cohort Assessment, Fairness Analysis, and Reader Study", "authors": null, "body_raw_length": 1164, "effective_body_length": 1099, "migration_status": "ready_to_migrate", "skip_reason": null, "risk_flags": ["metadata_fallback"], "metadata_complete": true, "dedup_key": "arxiv:2603.25322v1"}
+{"file_path": "/Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB/arxiv/AEL： Agent Evolving Learning for Open-Ended Environments-2026-04-23.note.md", "file_sha256": "4f526831ace92efc387199bb7c00d470e8327895e42123b74fdfbcf595a937ce", "source_type": "arxiv", "source_type_inferred": true, "canonical_url": "https://arxiv.org/abs/2604.21725v1", "title_original": "AEL: Agent Evolving Learning for Open-Ended Environments", "title_normalized": "AEL: Agent Evolving Learning for Open-Ended Environments", "authors": null, "body_raw_length": 1861, "effective_body_length": 1798, "migration_status": "ready_to_migrate", "skip_reason": null, "risk_flags": ["metadata_fallback"], "metadata_complete": true, "dedup_key": "arxiv:2604.21725v1"}
+  
+  样本（末 2 行）:
+{"file_path": "/Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB/github/kyrolabs／awesome-agents README 条目（批次 1）-2026-03-21.note.md", "file_sha256": "3d5be36e72359c6dd69a89dd66c4de9d2113f88872e41bb08f0895192e537c0f", "source_type": "github", "source_type_inferred": true, "canonical_url": "https://github.com/kyrolabs/awesome-agents", "title_original": "[kyrolabs/awesome-agents] README entries (batch 1)", "title_normalized": "[kyrolabs/awesome-agents] README entries (batch 1)", "authors": null, "body_raw_length": 4154, "effective_body_length": 4106, "migration_status": "ready_to_migrate", "skip_reason": null, "risk_flags": ["metadata_fallback"], "metadata_complete": true, "dedup_key": "github:github.com/kyrolabs/awesome-agents"}
+{"file_path": "/Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB/github/slavakurilyak／awesome-ai-agents README 条目（批次 1）-2026-03-21.note.md", "file_sha256": "b640b1bc46cfab68fceefbbe0c64f2443546f55fd043dabfdec3f8261cb708f4", "source_type": "github", "source_type_inferred": true, "canonical_url": "https://github.com/slavakurilyak/awesome-ai-agents", "title_original": "[slavakurilyak/awesome-ai-agents] README entries (batch 1)", "title_normalized": "[slavakurilyak/awesome-ai-agents] README entries (batch 1)", "authors": null, "body_raw_length": 711, "effective_body_length": 651, "migration_status": "ready_to_migrate", "skip_reason": null, "risk_flags": ["metadata_fallback"], "metadata_complete": true, "dedup_key": "github:github.com/slavakurilyak/awesome-ai-agents"}
+  
+  =========================================
+  Step 2 v3 Plan 全文
+  =========================================
+# Plan: AKB2.0 Step 2 最小 Graph Gate v3
+
+日期：2026-05-10
+状态：ready-for-implementation
+负责人：Claude Code
+前置：Step 1 Census manifest（149 ready_to_migrate + 23 duplicate_candidate，APPROVED by Codex Watch）
+
+---
+
+## Context
+
+为什么做：Step 1 census 已为老库 172 个 .note.md 产出干净的 manifest，但只是按"格式合规 + 内部去重"分拣，未对接 AKB2.0 active 图谱。下游 Step 3+ 若直接消费 149 个 ready_to_migrate，会把"明显已被 active 覆盖"或"图谱无锚点可挂载"的旧条目当作真候选，污染迁移批次。
+
+预期产出：一份 anchor precheck（registry + TSV + report），把 149+23 候选明确分到「duplicate / ready_with_anchor / needs_review / skip_no_anchor」，作为 Step 3 staging 的**唯一**输入。
+
+边界：本步只读 Obsidian vault `AKB2.0/wiki/` 与老库 `AKB/`，只写 `Claude Code/AKB2.0/manifests/migrate/` 和 `Claude Code/AKB2.0/docs/phase-c-reports/`。不写 staging、不补 wiki、不改 Step 1 manifest、不调网络/MCP。
+
+---
+
+## v3 增量（v2 → v3）
+
+吸收 11 项 review finding，全部已复核：
+
+**P1（v2 不可执行的硬错）**：
+1. `wiki/` 实际在 Obsidian vault 不在 Claude Code 工作区 → v3 锁路径 `~/.../iCloud~md~obsidian/Documents/Praise Space/AKB2.0/wiki/`，readonly 边界扩展到 vault
+2. v2 引用的 `migration_status=candidate_light_repair` + `step2_eligible` 字段在 Step 1 manifest **不存在** → v3 改为基于实际枚举 `ready_to_migrate` / `duplicate_candidate` 派生 eligible
+3. v2 用 `old_path` / `old_relpath`，manifest 实际是 `file_path`（绝对路径）→ v3 定义 `derive_old_relpath(file_path)` 算法
+
+**P2（结果不可重现）**：
+4. `anchor_terms` 提取去掉 H1/H2 + key_findings 的 NLP 抽取（不 deterministic）→ 只用 canonical_title / aliases / slug 三源
+5. 中文 phrase 匹配规则未定 → v3 锁定：case-insensitive Unicode substring match；窗口 = Python `len()` code points
+6. snippet 提取规则未定 → v3 锁定：匹配位置前 60 + 后 120 字，`\n\t` 替换为单空格，多次匹配取第一次
+7. anchor `status` 字段缺省语义未定 → v3 锁定：缺省 / 空字符串 → 视为 `active`，其它字符串严格匹配
+8. v2 完全排除 23 个 duplicate_candidate → v3 把 dedup group 内 file_path 字典序最小者作为 winner 进入 anchor matching，其余 status=`not_evaluated_dedup_loser` 并引用 winner
+
+**P3（小改进）**：
+9. score 阈值边界明确写在 status 表中
+10. anchor_id = `<anchor_type>:<slug>` 全局唯一
+11. 现实预期：18 个 anchor 跑 149+23 候选，预计大量 `skip_no_anchor`，这是 gate 设计的目标产出而非失败
+
+---
+
+## Review 对齐
+
+REVIEW_DOMAIN：docs_content
+
+REVIEW_FOCUS：
+- Step 1 manifest prerequisite 与字段名对齐（v3 修正项 1-3）
+- active anchor registry 来源合法性 + Obsidian vault readonly
+- deterministic anchor scoring（terms 来源、匹配规则、snippet 抽取全部锁死）
+- duplicate 优先于 anchor matching；dedup_loser 不丢失
+- 输出三件产出 schema 校验 + before/after 不变
+
+Domain-specific notes：
+- docs_content：本步只生成 registry / precheck / report；不写 staging、不创建 wiki 页面、不改 active graph
+- 不允许 LLM 语义判断；不允许人工脑补 anchor
+
+---
+
+## 目标与验收
+
+用户目标：
+- 用现有 18 个 AKB2.0 active anchor 过滤 Step 1 全部 172 个候选，把"已被 active 覆盖"和"无图谱锚点"剔除，让 Step 3 只处理真正需要迁移的子集
+
+成功标准（10 项硬验收）：
+- [ ] **Step 1 manifest preflight**：文件存在 + 172 行 + schema 含 `file_path/migration_status/dedup_key/canonical_url/source_type/effective_body_length`
+- [ ] **anchor registry 非空**：eligible anchors ≥ 1（实际预期 ~18）
+- [ ] **TSV 行数恒等**：precheck TSV 数据行数 == Step 1 manifest 行数 == 172
+- [ ] **status 完备**：每行 step2_anchor_status ∈ {ready_with_anchor, needs_user_review_anchor, skip_no_anchor, skip_existing_active_duplicate, not_evaluated_dedup_loser}
+- [ ] **ready 必备**：`ready_with_anchor` 行均有 alive anchor + score ≥ 50 + snippet 非空 + reason draft 非空
+- [ ] **duplicate 优先**：duplicate 命中的行不再进入 anchor scoring，附 active anchor 引用
+- [ ] **dedup_loser 引用 winner**：`not_evaluated_dedup_loser` 行 review_notes 含 `winner_candidate_id=<id>`
+- [ ] **readonly 不变**：旧库 / Obsidian vault `AKB2.0/wiki/` / `AKB2.0/staging/` / `AKB2.0/toolbox/` before/after sha256 一致
+- [ ] **原子写入**：3 个输出文件无 `.tmp` 残留
+- [ ] **Codex review APPROVED**：Step 2 提交后用户触发 `/review code` task-mode
+
+非目标：
+- 不迁移内容、不写 staging
+- 不新建 concept/source/tool/design
+- 不修改 Step 1 manifest（Step 2 输出独立 sidecar）
+- 不做 graph engine
+- 不调用 LLM / 网络 / MCP
+- 不修复 Obsidian vault 内已有 anchor 的 frontmatter 缺陷
+
+---
+
+## 当前状态
+
+相关事实：
+- AKB2.0 工程根：`~/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/AKB2.0/`
+- AKB2.0 active wiki（**Obsidian vault 内**）：`~/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0/wiki/`
+  - concepts: 1 file
+  - sources: 9 files
+  - tools: 6 files
+  - designs: 2 files
+  - **合计 18 个 anchor**
+- Anchor frontmatter 字段（已确认）：`canonical_title / slug / aliases / template_type / source_type / status / gate_decision / graph_role / graph_status / related_concepts`
+- Step 1 manifest：`AKB2.0/manifests/migrate/old-library-light-candidates-2026-05-10.jsonl` (172 行)
+  - 字段：`file_path / file_sha256 / source_type / canonical_url / title_original / title_normalized / authors / body_raw_length / effective_body_length / migration_status / skip_reason / risk_flags / metadata_complete / dedup_key`
+  - 枚举：`ready_to_migrate=149` + `duplicate_candidate=23` + `blocked_by_validation=0`
+- 老库 root：`~/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB/` 含 `arxiv/ github/ course/`
+
+约束：
+- 不允许把 v2 的 `candidate_light_repair` / `step2_eligible` 写入 manifest
+- 不允许人工脑补 anchor 或修改 wiki frontmatter
+- 不允许 weak-only match 判为 ready
+- iCloud placeholder 必须 `brctl download` 后再读
+
+---
+
+## 代码执行方向
+
+新增（写入 `Claude Code/AKB2.0/`）：
+- `scripts/step2_anchor_gate.py` — 实现 runner（单文件，可被两个 agent byte-comparable 复现）
+- `manifests/migrate/active-anchor-registry-2026-05-10.jsonl` — anchor registry
+- `manifests/migrate/old-library-anchor-precheck-2026-05-10.tsv` — 候选 × anchor gate 结果
+- `docs/phase-c-reports/old-library-anchor-precheck-2026-05-10.md` — 人读报告
+
+修改：无
+
+只读（forbidden write）：
+- `Obsidian vault/AKB2.0/wiki/**`（active anchors）
+- `Obsidian vault/AKB/**`（老库）
+- `AKB2.0/staging/**`（不存在也不许创建）
+- `AKB2.0/toolbox/**`（不存在也不许创建）
+- `AKB2.0/manifests/migrate/old-library-light-candidates-2026-05-10.jsonl`（Step 1 输出）
+
+---
+
+## 接口与数据合约
+
+### CLI 入口
+
+```bash
+python3 scripts/step2_anchor_gate.py
+# 环境变量（可选覆盖默认值）:
+#   STEP1_MANIFEST=...   默认: AKB2.0/manifests/migrate/old-library-light-candidates-2026-05-10.jsonl
+#   AKB2_WIKI_ROOT=...   默认: <Obsidian vault>/AKB2.0/wiki
+#   OLD_ROOT=...         默认: <Obsidian vault>/AKB
+#   RUN_DATE=...         默认: 2026-05-10
+```
+
+退出码：
+- 0：成功（含 0 ready_with_anchor 也算成功，gate 设计如此）
+- 1：Step 1 manifest 缺失
+- 2：Step 1 manifest schema/invariant 不合规
+- 3：active anchor registry 为空（eligible anchors = 0）
+- 4：候选 file_path 不可读 / iCloud stub 下载失败
+- 5：输出 schema 校验失败
+- 6：readonly 路径被改动
+
+### Active Anchor Registry JSONL（一行一 anchor）
+
+字段（全部必填，缺则为 `null` / `[]` / `""`）：
+
+```
+schema_version           = "step2-anchor-registry-v1"
+run_id                   = "<RUN_DATE>-<sha256(cmdline)[:8]>"
+anchor_id                = "<anchor_type>:<slug>"   # 全局唯一
+anchor_type              ∈ {concept, source, tool, design}    # 注：v2 写"tool-understanding"，v3 改为 wiki 实际目录名 "tool"
+anchor_path              = wiki 内绝对路径
+anchor_path_relative     = 相对 AKB2_WIKI_ROOT 的路径
+anchor_slug              = frontmatter.slug
+canonical_title          = frontmatter.canonical_title
+aliases                  = frontmatter.aliases (list[str])
+template_type            = frontmatter.template_type
+status                   = frontmatter.status (缺省 / "" → "active")
+gate_decision            = frontmatter.gate_decision (可空)
+graph_role               = frontmatter.graph_role (可空)
+graph_status             = frontmatter.graph_status (可空)
+source_url               = frontmatter.evidence_provenance / source_url 中的 url（取第一个，可空）
+source_path              = frontmatter.source_path (可空)
+source_path_normalized   = normalize_path(source_path)
+source_identity          = canonicalize(source_url) 或 ""
+anchor_terms             = list[str]，由 canonical_title + aliases + slug-derived 构成（见下）
+is_anchor_eligible       = bool
+exclude_reason           = "" 或 {"index_or_log", "non_active_status", "no_anchor_terms"}
+```
+
+**anchor_terms 生成**（v3 锁定 deterministic）：
+```python
+terms = []
+# 1. canonical_title
+if canonical_title:
+    terms.append(canonical_title.strip())
+# 2. aliases（YAML list）
+for a in aliases:
+    if a and a.strip():
+        terms.append(a.strip())
+# 3. slug-derived
+slug_clean = re.sub(r'^(concept|source|tool|design)-', '', slug or '')
+slug_phrase = slug_clean.replace('-', ' ').replace('_', ' ').strip()
+if slug_phrase:
+    terms.append(slug_phrase)
+# 去重（保留首次顺序）
+seen = set(); terms = [t for t in terms if not (t.lower() in seen or seen.add(t.lower()))]
+```
+
+**anchor eligible 条件**（全部满足才 eligible）：
+- `status == "active"`（缺省 / "" 视为 active）
+- `os.path.basename(anchor_path).lower()` 不在 {`00-index.md`, `index.md`, `log.md`}
+- `anchor_terms` 非空
+- 任一不满足 → `is_anchor_eligible=false`，`exclude_reason` 填上
+
+### Precheck TSV（一行一 candidate，UTF-8，TAB 分隔，`\t \n` 在字段值内替换为单空格）
+
+列（顺序固定）：
+
+```
+candidate_id                # = sha256(file_path)[:12]
+old_relpath                 # = derive_old_relpath(file_path)
+step1_status                # = manifest.migration_status
+source_type_proposed        # = manifest.source_type
+step2_anchor_status         # ∈ enum (见下)
+primary_anchor              # anchor_id 或 ""
+primary_anchor_type         # ∈ {concept, source, tool, design, ""}
+primary_score               # int 0-100
+primary_match_mode          # 见 score table
+primary_match_term          # 实际命中的 term 字符串
+primary_match_line          # 1-based 行号；body 整段命中按 effective_body 第 1 行
+primary_evidence_snippet    # ≤180 字
+secondary_anchors           # 逗号分隔的 anchor_id 列表，最多 3 个（按 score 降序）
+relation_suggestion         # 见 relation 表
+graph_relation_reason_draft # 固定模板
+existing_active_duplicate   # bool
+action                      # ∈ {migrate, review, skip}
+review_notes                # 自由文本；dedup_loser 必含 "winner_candidate_id=..."
+```
+
+**step2_anchor_status 枚举**（v3 五种）：
+- `ready_with_anchor`
+- `needs_user_review_anchor`
+- `skip_no_anchor`
+- `skip_existing_active_duplicate`
+- `not_evaluated_dedup_loser`
+
+**derive_old_relpath**：
+```python
+def derive_old_relpath(file_path):
+    old_root = OLD_ROOT.rstrip('/') + '/'
+    if file_path.startswith(old_root):
+        return file_path[len(old_root):]
+    return file_path  # fallback：写绝对路径，validator 会告警
+```
+
+### Duplicate Detection（先于 anchor matching）
+
+优先级顺序（命中即停）：
+1. `derive_old_relpath(file_path)` 与某 anchor 的 `source_path_normalized` 相同
+2. `normalize_url(canonical_url)` 与某 anchor 的 `source_identity` 相同
+3. `extract_arxiv_id(canonical_url)` 与某 anchor `source_identity` 中的 arxiv id 相同
+4. `extract_doi(canonical_url)` 与某 anchor `source_identity` 中的 doi 相同
+5. `extract_github_repo(canonical_url)` 与某 anchor `source_identity` 中的 github owner/repo 相同（大小写不敏感）
+
+命中即写：
+- `step2_anchor_status = skip_existing_active_duplicate`
+- `existing_active_duplicate = true`
+- `primary_anchor = <命中的 anchor_id>`
+- `primary_score = 100`（path）/ `95`（其他）
+- `primary_match_mode = source_path_duplicate` / `source_identity_duplicate`
+- `action = skip`
+
+### Anchor Scoring Table（v3 锁死）
+
+只对**非 duplicate**且**非 dedup_loser**的 candidate 执行：
+
+| match_mode | score |
+|------------|------|
+| `title_exact_anchor`（candidate.title_normalized == anchor.canonical_title，case-insensitive） | 80 |
+| `canonical_title_phrase_in_title`（anchor.canonical_title 是 candidate.title 的子串） | 75 |
+| `slug_phrase_in_title` | 70 |
+| `alias_phrase_in_title` | 65 |
+| `canonical_title_phrase_in_body` | 60 |
+| `slug_phrase_in_body` | 55 |
+| `alias_phrase_in_body` | 50 |
+| `two_or_more_terms_400_window`（同一 400 字窗口出现 ≥2 个非短 alias 的非 stopword anchor_terms） | 45 |
+| `short_alias_only`（仅命中长度 ≤ 4 的 alias，且窗口内无其他 anchor_term） | 20 |
+| `stopword_only` / `no_match` | 0 |
+
+**匹配规则（v3 锁死）**：
+- 所有比较 case-insensitive（`str.lower()`）
+- substring match：用 Python `in`（Unicode code point 级）
+- "400 字窗口" = 400 个 Python `len()` 字符
+- term 命中前先剔除 stoplist
+
+**Stoplist**（v3 final）：
+- 英文（小写匹配）：`ai`, `llm`, `agent`, `agents`, `model`, `models`, `tool`, `tools`, `paper`, `papers`, `research`, `course`, `github`, `code`, `system`, `framework`, `workflow`, `data`, `method`, `methods`, `approach`, `approaches`, `result`, `results`, `study`, `studies`, `task`, `tasks`, `use`, `using`
+- 中文：`模型`, `智能体`, `工具`, `论文`, `研究`, `课程`, `系统`, `框架`, `代码`, `工作流`, `方法`, `技术`, `数据`, `结果`, `任务`, `应用`
+
+### Snippet 抽取（v3 锁死）
+
+```python
+def make_snippet(text, match_pos, match_len):
+    start = max(0, match_pos - 60)
+    end = min(len(text), match_pos + match_len + 120)
+    snippet = text[start:end]
+    snippet = snippet.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
+    snippet = re.sub(r' +', ' ', snippet).strip()
+    return snippet[:180]
+```
+
+多次匹配取第一次（按 `text.find()` 顺序）。
+
+### Status 判定阈值
+
+| score 区间 | step2_anchor_status | action |
+|------------|---------------------|--------|
+| score ≥ 50 且 snippet 非空 | `ready_with_anchor` | `migrate` |
+| 20 ≤ score < 50 | `needs_user_review_anchor` | `review` |
+| 0 ≤ score < 20 | `skip_no_anchor` | `skip` |
+
+注：duplicate 命中走独立分支，scoring table 不影响。
+
+### Tie-break（多 anchor 同分时选 primary）
+
+1. score 高者优先
+2. anchor_type 优先级：concept > source > tool > design
+3. graph_role 优先级：hub > cluster_center > bridge > evidence > design-memory > leaf > procedure > "" (空)
+4. canonical_title 字符长度更长者优先
+5. anchor_slug 字典序
+
+### Relation Suggestion（静态映射，仅写入建议字段）
+
+| candidate.source_type → primary_anchor.anchor_type | relation_suggestion |
+|----|----|
+| arxiv → concept | `supports` |
+| arxiv → source | `compares_with` |
+| github → tool | `related_to` |
+| github → concept | `supports` |
+| course → concept | `supports` |
+| other → * | `related_to` |
+
+`graph_relation_reason_draft` 模板（固定）：
+```
+旧库 <old_relpath> 第 <line> 行出现 "<term>"，与 active anchor [[<anchor_slug>]] (<anchor_type>) 的 <match_mode> 匹配；建议关系 <relation>。
+```
+
+### Dedup Loser 处理（v3 新增）
+
+对 Step 1 中 `migration_status=duplicate_candidate` 的 23 行：
+1. 按 `dedup_key` 分组
+2. 每组按 `file_path` 字典序最小者 = winner（进入正常 duplicate/anchor pipeline）
+3. 其他成员 = loser：
+   - `step2_anchor_status = not_evaluated_dedup_loser`
+   - `action = skip`
+   - `review_notes = "winner_candidate_id=<winner.candidate_id>; dedup_key=<key>"`
+   - 不做 anchor scoring
+
+---
+
+## 实现步骤
+
+### 1. Preflight
+
+```python
+# 1.1 Step 1 manifest 存在 + 行数 == 172
+assert os.path.exists(STEP1_MANIFEST), "exit 1"
+records = [json.loads(line) for line in open(STEP1_MANIFEST)]
+assert len(records) == 172, "exit 2"
+
+# 1.2 schema 校验
+required_fields = {"file_path", "migration_status", "dedup_key", "canonical_url", "source_type", "effective_body_length"}
+for r in records:
+    assert required_fields.issubset(r.keys()), "exit 2"
+    assert r["migration_status"] in {"ready_to_migrate", "duplicate_candidate", "blocked_by_validation"}, "exit 2"
+
+# 1.3 readonly baseline
+baseline_sha = compute_tree_sha([OLD_ROOT, AKB2_WIKI_ROOT])
+```
+
+### 2. 构建 Active Anchor Registry
+
+```python
+# 扫描 wiki/{concepts,sources,tools,designs}/*.md
+# 排除 00-Index.md / index.md / log.md
+# 解析 frontmatter (用 PyYAML 或手写解析，需处理 unmatched quote — 复用 Step 1 extract_frontmatter)
+# 生成 anchor_terms（按上方算法）
+# 生成 source_identity / source_path_normalized
+# 写 atomic JSONL → exit 3 if eligible == 0
+```
+
+### 3. 处理 Step 1 候选
+
+```python
+# 3.1 dedup grouping
+dedup_groups = {}  # dedup_key -> sorted list of records
+for r in records:
+    if r["migration_status"] == "duplicate_candidate":
+        dedup_groups.setdefault(r["dedup_key"], []).append(r)
+for key in dedup_groups:
+    dedup_groups[key].sort(key=lambda r: r["file_path"])
+
+# 3.2 标记 winner / loser
+loser_to_winner = {}
+for key, group in dedup_groups.items():
+    winner = group[0]
+    for loser in group[1:]:
+        loser_to_winner[loser["file_path"]] = winner
+
+# 3.3 对每个候选生成 TSV row
+for r in records:
+    fp = r["file_path"]
+    cid = sha256(fp)[:12]
+    
+    if fp in loser_to_winner:
+        emit_row_dedup_loser(r, cid, loser_to_winner[fp])
+        continue
+    
+    # 读 effective_body
+    if not ensure_local(fp):
+        if MISSING_REQUIRED: exit 4
+        emit_row_skip_unreadable(r, cid)
+        continue
+    body = read_effective_body(fp)
+    
+    # duplicate check 优先
+    dup_anchor = check_duplicate(r, registry)
+    if dup_anchor:
+        emit_row_duplicate(r, cid, dup_anchor)
+        continue
+    
+    # anchor scoring
+    matches = score_all_anchors(r, body, registry)
+    if not matches:
+        emit_row_skip_no_anchor(r, cid)
+        continue
+    
+    primary = pick_primary(matches)  # tie-break
+    secondary = matches[1:4]  # 最多 3 个
+    
+    if primary.score >= 50 and primary.snippet:
+        emit_row_ready(r, cid, primary, secondary)
+    elif primary.score >= 20:
+        emit_row_review(r, cid, primary, secondary)
+    else:
+        emit_row_skip_no_anchor(r, cid)
+```
+
+### 4. 原子写入
+
+```python
+# 全部写到 .tmp，最后 os.rename
+write_atomic(REGISTRY_PATH, registry_lines)
+write_atomic(TSV_PATH, tsv_lines)
+write_atomic(REPORT_PATH, report_md)
+```
+
+### 5. Postflight
+
+```python
+# 5.1 TSV 行数 == 172（含 dedup_loser）
+assert tsv_data_rows == 172, "exit 5"
+
+# 5.2 enum 完备
+for row in tsv_rows:
+    assert row.step2_anchor_status in EXPECTED_ENUM, "exit 5"
+    if row.step2_anchor_status == "ready_with_anchor":
+        assert row.primary_score >= 50 and row.primary_evidence_snippet, "exit 5"
+    if row.step2_anchor_status == "not_evaluated_dedup_loser":
+        assert "winner_candidate_id=" in row.review_notes, "exit 5"
+
+# 5.3 readonly 不变
+after_sha = compute_tree_sha([OLD_ROOT, AKB2_WIKI_ROOT])
+assert baseline_sha == after_sha, "exit 6"
+
+# 5.4 无 .tmp 残留
+assert not glob("**/*.tmp", root=AKB2_ROOT/"manifests" + AKB2_ROOT/"docs"), "exit 5"
+```
+
+### 6. Report 内容
+
+`docs/phase-c-reports/old-library-anchor-precheck-2026-05-10.md`：
+- 一句话总结（X ready / Y review / Z skip / W duplicate / V dedup_loser，合计 172）
+- Anchor registry 摘要（18 anchors 分布表）
+- Step 2 status 分布表
+- duplicate 命中明细（≤10 条示例）
+- top 5 primary anchors（按命中数）
+- needs_user_review 抽样 5 条
+- skip_no_anchor 抽样 5 条
+- Step 3 可用 ready list 数量
+- 双轨证明：Step 1 行数 / TSV 行数 / 校验通过项
+
+### 7. 不进入 Step 3
+
+执行结束**硬停**，不触发任何下游。等用户：
+1. 检查 report
+2. 触发 `/review code` 由 Codex 审查
+3. APPROVED 后用户决定 Step 3
+
+---
+
+## 边界与失败模式
+
+必须处理：
+- Step 1 manifest 缺失 / 字段缺失 / 行数 ≠ 172 → exit 1/2
+- Obsidian vault 不可访问 / wiki 为空 → exit 3
+- 老库 file_path 是 iCloud stub → `brctl download` + sleep 2，仍失败 exit 4
+- frontmatter 含 unmatched YAML quote → 复用 Step 1 `extract_frontmatter` 容错
+- 多 anchor tie → tie-break 5 级稳定排序
+- Unicode 字符串切片要按 code point 不按 byte
+- TSV 字段值含 `\t \n \r` → 替换为单空格
+
+明确不处理：
+- 不补 wiki anchor
+- 不修复 wiki frontmatter
+- 不调用 LLM / 网络 / MCP
+- 不写 staging
+- 不修改 Step 1 manifest
+
+风险与防护：
+- 风险：18 anchor 太少，149 候选大部分 skip_no_anchor
+  防护：这是 gate 的预期产出，不是失败；report 显式说明 Step 2.5 需要扩充 anchor
+- 风险：泛词导致假 ready（如 "agent" 出现在每篇）
+  防护：stoplist 包括 ai/agent/llm/model 等高频词；短 alias 单独命中只到 score 20
+- 风险：执行者改动 Obsidian vault
+  防护：preflight + postflight tree sha 比对，差异 exit 6
+- 风险：两个 agent 实现不一致
+  防护：所有规则 deterministic，term 来源 / 匹配规则 / snippet / tie-break 全锁死
+
+---
+
+## 测试计划
+
+单元（fixture 写在 `/tmp`）：
+- Step 1 manifest 缺失 → exit 1
+- Step 1 manifest 行数 ≠ 172 → exit 2
+- registry 为空（fixture wiki 全 inactive）→ exit 3
+- fixture：title_exact 命中 → score 80 ready
+- fixture：body 含 canonical_title → score 60 ready
+- fixture：仅 stopword "agent" → score 0 skip
+- fixture：短 alias "HE" 单独 → score 20 review
+- fixture：source_path duplicate → skip_existing_active_duplicate
+- fixture：dedup group 3 条 → 1 winner + 2 loser，loser review_notes 含 winner id
+
+集成验证（在真实数据上）：
+- `wc -l manifests/migrate/old-library-anchor-precheck-2026-05-10.tsv` == 173（172 + header）
+- `awk -F'\t' 'NR>1 {print $5}' precheck.tsv | sort -u` 在枚举集合内
+- `awk -F'\t' 'NR>1 && $5=="ready_with_anchor" && ($8<50 || $12=="")' precheck.tsv` 应空
+- `awk -F'\t' 'NR>1 && $5=="not_evaluated_dedup_loser"' precheck.tsv | grep -v 'winner_candidate_id=' ` 应空
+- 老库 sha tree before/after 一致
+- Obsidian vault wiki sha tree before/after 一致
+
+测试隔离：
+- 不触碰 wiki / staging / toolbox / 老库
+- 不启用 MCP / hook / plugin
+- 不调用网络
+
+暂不执行的验证：
+- Step 3 staging 创建
+- 实际迁移
+- graph engine 升级
+
+---
+
+## 待确认
+
+- 无。如执行中发现 anchor < 1 → exit 3 由用户决定是否回退去补 wiki
+
+---
+
+## 实施前 Review Checklist
+
+- [x] 目标、成功标准、非目标清楚
+- [x] REVIEW_DOMAIN 和 REVIEW_FOCUS 清楚
+- [x] 新增/修改/不修改的文件范围清楚
+- [x] CLI/数据合约清楚（registry/TSV/report 三件套）
+- [x] **v3 P1 修正**：wiki 路径锁 Obsidian vault；manifest enum 用实际 `ready_to_migrate`；`file_path` + `derive_old_relpath`
+- [x] **v3 P2 修正**：anchor_terms 三源 deterministic；中文匹配规则锁定；snippet 抽取算法锁定；status 缺省语义锁定；dedup_loser 不丢失
+- [x] **v3 P3 修正**：score 阈值边界明确；anchor_id 唯一规则；18 anchor 现实预期写入 report
+- [x] 边界情况和失败模式（exit 1-6）清楚
+- [x] 测试夹具不污染真实数据
+- [x] live runtime / 密钥 / 外部服务 / Obsidian vault 写权限均未触发
+- [x] 不调用 LLM / 网络 / MCP
+
+VALIDATION_EVIDENCE: |
+  Step 1 manifest 验证证据：
+  - wc -l:      172 行（期望 172）
+  - jq filter: migration_status 分布 = 149 ready + 23 duplicate + 0 blocked
+  - dedup_key 100% 覆盖（172/172）
+  - 无 YAML 引号残留（前 2 轮 Codex review 后修复完成）
+  
+  Step 2 plan 自检：
+  - v3 修正 11 项 finding：P1硬错 3 + P2算法 5 + P3改进 3，全部有明确实现方案
+  - Data contract：Registry JSONL 24 字段 + TSV 18 列 + Report MD 完整
+  - Determinism：anchor_terms 三源 + Unicode substring + snippet 算法 + tie-break 5 级 全锁死
+  - Boundary：只读 wiki+老库，只写 manifests+docs，readonly SHA256 比对 exit 6
+  - Exit code 0-6 覆盖所有失败场景
+  
+  尚未生成证据（需在实现阶段验证）：
+  - 实际 anchor_terms 提取结果
+  - 实际 TSV 行数恒等性
+  - 实际 readonly before/after SHA 一致
+
+KNOWN_LIMITATIONS:
+  - 18 个 anchor 数量少，预期大量 skip_no_anchor（这是 gate 设计目标）
+  - Stoplist 可能漏高频词（已预留扩充机制）
+  - YAML quote 容错复用 Step 1 实现（已验证）
+  - iCloud stub 重试 3 次后 exit 4
+  - 多 anchor 同分用 5 级 tie-break（确定性）
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md §Blocker门槛; docs_content domain (source material/generated output/metadata/validation)

@@ -1,0 +1,75 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: N/A（BL-D-017 无独立 plan 文件；用户批准口头 + 4 约束）
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: 文件重命名正确性（stem=slug）; wikilink exact 替换合规性; lint P1/P2 变化; standards 不变量; manifest + report 完整性
+REVIEW_FOCUS_SOURCE: domain_matrix
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git 项目。cwd baseline key = c9c2dd365172。BASELINE_CONFIDENCE: high（approved plan baseline 存在，review_status=approved）
+PROJECT_GOAL: AKB2.0 Phase D Backlog 闭环 — lint P1 全清零（BL-D-016/017/018）
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: BL-D-017 — 4 wiki/concepts 文件名 stem 与 frontmatter slug 不一致（NAMING-FILENAME-SLUG-MISMATCH × 4），Path A 重命名文件使 stem = slug
+SUCCESS_CRITERIA: 1) 4 concept 文件重命名完成（stem = slug）2) lint P1 = 0（NAMING-FILENAME-SLUG-MISMATCH 清零）3) P2 = 21（不变）4) 5 wiki/tools 文件 16 × exact wikilink 替换（0 MISS）5) standards 残留 6 hits 记录不改 6) backup 完整 7) manifest JSONL 语法 OK 8) closure report 含 P2 before/after
+IN_SCOPE: wiki/concepts/ 4 文件重命名；wiki/tools/ 5 文件 wikilink 更新；manifests/migrate/2026-05-07-rename-001.jsonl；docs/phase-c-reports/bl-d-017-closure-2026-05-07.md；archive/active-pre-bl-d-017-2026-05-07/（备份）
+OUT_OF_SCOPE: docs/AKB-2.0-GRAPH-LINKING.md（standards，约束不改）；wiki/sources/**；wiki/designs/**；toolbox/**；BL-D-019；21 P2 BODY-MAINTENANCE-LOG-VERBOSE
+USER_ACCEPTED_DECISIONS: 1) Path A（重命名文件）而非 Path B（CLI 豁免）2) exact wikilink 替换，禁止全局字符串替换 3) standards 默认不改，只记录残留 4) P2 before/after 必须在 report 中 5) 顺序：backup → rename → link update → lint → report/manifest
+CHANGESET_OR_PLAN: |
+  RENAMED:
+  - wiki/concepts/context-engineering.md → wiki/concepts/concept-context-engineering.md
+  - wiki/concepts/harness-engineering.md → wiki/concepts/concept-harness-engineering.md
+  - wiki/concepts/large-language-model.md → wiki/concepts/concept-large-language-model.md
+  - wiki/concepts/mcp-tool-use.md → wiki/concepts/concept-mcp-tool-use.md
+
+  MODIFIED (5 tools files — 16 × exact wikilink replacements):
+  - wiki/tools/cc-local-llm.md: [[../concepts/large-language-model|*]] → [[../concepts/concept-large-language-model|*]] ×2; [[../concepts/context-engineering|*]] → [[../concepts/concept-context-engineering|*]] ×2
+  - wiki/tools/cc-akb-search.md: [[../concepts/mcp-tool-use|*]] → [[../concepts/concept-mcp-tool-use|*]] ×2; [[../concepts/context-engineering|*]] → [[../concepts/concept-context-engineering|*]] ×2
+  - wiki/tools/cc-executable-plan.md: [[../concepts/harness-engineering|*]] → [[../concepts/concept-harness-engineering|*]] ×2; [[../concepts/context-engineering|*]] → [[../concepts/concept-context-engineering|*]] ×2
+  - wiki/tools/cc-skill-stocktake.md: [[../concepts/harness-engineering|*]] → [[../concepts/concept-harness-engineering|*]] ×2
+  - wiki/tools/cc-review.md: [[../concepts/harness-engineering|*]] → [[../concepts/concept-harness-engineering|*]] ×2
+
+  CREATED:
+  - manifests/migrate/2026-05-07-rename-001.jsonl (5-line JSONL: summary + 4 detail records)
+  - docs/phase-c-reports/bl-d-017-closure-2026-05-07.md
+
+  BACKUP:
+  - archive/active-pre-bl-d-017-2026-05-07/ (4 original files)
+VALIDATION_EVIDENCE: |
+  lint v0.2 after (manifests/lint/2026-05-07T231631-v0-2.jsonl):
+    P0: 0
+    P1: 0  ← was 4 (NAMING-FILENAME-SLUG-MISMATCH × 4 cleared)
+    P2: 21 ← unchanged
+
+  Exact stem boundary check (grep [[stem| or [[stem]]):
+    [[context-engineering|...]] or [[context-engineering]]: 0 hits
+    [[harness-engineering|...]] or [[harness-engineering]]: 0 hits
+    [[large-language-model|...]] or [[large-language-model]]: 0 hits
+    [[mcp-tool-use|...]] or [[mcp-tool-use]]: 0 hits
+
+  JSONL syntax: python3 json.loads — PASS
+
+  Standards residual (GRAPH-LINKING.md):
+    [[harness-engineering]]: 3 hits (lines 433, 442, 463) — record only, NOT modified
+    [[context-engineering]]: 3 hits (lines 433, 446, 464) — record only, NOT modified
+
+  Execution Codex review (within execution complete): APPROVED (result-20260507T151838Z.md)
+
+  成功标准验收:
+    4 concept 重命名: pass
+    P1 4→0: pass
+    P2 21→21: pass
+    16×exact wikilink 替换 0 MISS: pass
+    standards 残留记录不改: pass
+    backup 完整: pass
+    JSONL 语法 OK: pass
+    closure report P2 before/after: pass
+KNOWN_LIMITATIONS: 1) standards GRAPH-LINKING.md 残留 6 hits 约束不改，待 standards 维护时收口 2) 非 git 项目，无 diff；变更从文件枚举和 lint 输出推断 3) Obsidian wikilink 解析以 stem 为准，relative path 在 Obsidian 中正常 resolve
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: docs_content domain: source material、links/assets、metadata、validation

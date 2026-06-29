@@ -1,0 +1,123 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Implements approved plan akb-graph-context-snazzy-horizon.md (Phase 1-4) with one revision per user confirmation: keep P0 strict best_note (only note_path, no translated_path fallback), only add path_type marker.
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: MCP 检索路径、数据契约、图谱质量、索引一致性、回归验证
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+BRANCH: N/A
+BASELINE: 首轮 review for graph-context feature; previously reviewed commits unrelated.
+PROJECT_GOAL: Surface AKB concept graph (1373 active concepts, 1332 relations) to AI-facing MCP retrieval path so Claude/Codex actually use the graph during search.
+PROJECT_GOAL_SOURCE: approved_plan
+CURRENT_TASK_GOAL: Wire graph_context into MCP akb_search; add path_type to best_note (P0 strict preserved); add scripts/commands/graph_status.py read-only health command; add 3 read-only db.py helpers.
+SUCCESS_CRITERIA:
+  1. MCP akb_search exposes graph_context with bounded fields (≤5 matched, ≤10 expanded, ≤5 hubs, ≤5 per-result concepts/neighbors).
+  2. _find_best_note remains P0 strict (only note_path, no translated_path fallback) — confirmed by test_search_best_note_priority.py 7/7 still green.
+  3. best_note returns path_type="note_path" marker.
+  4. graph-status CLI prints text/json and writes index/diagnostics/graph-health-YYYYMMDD.{md,json}.
+  5. db helpers filter inactive concepts (status != active), no self loops in get_concept_neighbors.
+  6. Backward compatibility: legacy concept_context still emitted; old MCP clients ignore new fields.
+  7. ruff clean on touched files; pytest 26/26 targeted tests pass; full suite 517 pass (5 unrelated env failures: SOCKS proxy + concurrent model lock).
+
+IN_SCOPE:
+  - scripts/utils/db.py: +get_item_concepts, +get_concept_neighbors, +get_graph_health_summary (read-only, ~140 LOC)
+  - scripts/core/search.py: +path_type="note_path" in _find_best_note return; +_get_graph_context, +_safe_concept_name, +_safe_degree; +graph_context in search_knowledge return; constants for limits; remove unused `import json`
+  - scripts/mcp_server.py: akb_search forwards graph_context, adds per-result item_id/source/date/note_path_present/matched_concepts, best_note adds item_id/path_type
+  - scripts/commands/graph_status.py: NEW, ~280 LOC, only-read SQL queries + Obsidian wikilink audit
+  - scripts/main.py: +graph-status subparser + dispatch entry
+  - tests/test_search_graph_context.py: NEW (15 tests)
+  - tests/test_graph_status.py: NEW (6 tests)
+
+OUT_OF_SCOPE:
+  - DB schema changes (none).
+  - Translator/verifier (no edits).
+  - manual_review/v7.x cleanup.
+  - LLM relation inference, cluster detection, Wiki repair, batch obsidian rewrites.
+  - Concept extraction backfill, ok-notes-without-concepts auto-fix.
+  - Any write to concepts/concept_relations/item_concepts.
+
+USER_ACCEPTED_DECISIONS:
+  - P0 strict best_note kept: no fallback to translated_path even when note_path missing (user explicitly confirmed; original plan v0 had fallback, was removed in v1 after Phase 0 review found tests/test_search_best_note_priority.py was already P0 strict).
+  - path_type kept in return for client display, but value is always "note_path" (no other type can occur under P0 strict).
+  - graph_context returned as `{}` when query matches no active concept (saves context, aligns with test expectations) instead of returning hub_concepts alone.
+  - Limits: matched ≤5, expanded ≤10, hubs ≤5, per-result concepts/neighbors ≤5 each (prevents context bloat in MCP responses).
+
+CHANGESET_OR_PLAN:
+=== scripts/utils/db.py — 3 read-only helpers ===
+1. get_item_concepts(item_id, limit=5) → list[dict]
+   Returns active concepts for an item. Sort: relevance='primary' first, then confidence DESC, then mention_count DESC. Filters status != 'active'. Fields: id, name, relevance, confidence, mention_count, wiki_page.
+2. get_concept_neighbors(concept_id, limit=5) → list[dict]
+   Flat top-N neighbors (different shape from existing BFS get_concept_neighborhood). UNION of from→to and to→from edges; filters inactive neighbors AND self-loops. Sort: evidence_count DESC, mention_count DESC. Fields: id, name, relation, evidence_count, mention_count, wiki_page.
+3. get_graph_health_summary() → dict
+   Single-call read-only counts: active_concepts, active_concepts_with_wiki, relations, item_concepts, items_with_concepts, isolated_active_concepts, ok_notes_without_concepts, relation_type_distribution, primary_cooccurrence_missing_relation. The cooc query uses CTE with primary_pairs (a.concept_id < b.concept_id) and HAVING shared_items >= 2 in WHERE clause of outer SELECT.
+
+=== scripts/core/search.py — graph_context wiring ===
+1. New constants: _MAX_RESULT_CONCEPTS=5, _MAX_RESULT_NEIGHBORS=5, _MAX_EXPANDED_CONCEPTS=10, _MAX_HUB_CONCEPTS=5, _MAX_QUERY_MATCHED=5.
+2. search_knowledge now returns 6 keys (was 5): adds graph_context. concept_context preserved unchanged.
+3. _get_graph_context(query, results, db) → dict — returns {} when search_concepts raises OR returns empty (no active match). Otherwise builds matched_concepts/expanded_concepts/hub_concepts/result_explanations. Per-result why_relevant signals: keyword/concept/neighbor/semantic.
+4. _safe_concept_name and _safe_degree: defensive helpers, never raise (catch Exception → return ""/0).
+5. _find_best_note: P0 strict preserved (only iterates r.get("note_path")). Return dict adds "path_type": "note_path".
+6. Removed unused `import json` (ruff F401).
+
+=== scripts/mcp_server.py — akb_search output extension ===
+1. Per-result fields added: item_id, source, date, note_path_present, matched_concepts (from explanations_by_item lookup keyed by item_id).
+2. Top-level: output["graph_context"] = graph_context (when non-empty).
+3. best_note dict adds item_id and path_type fields.
+4. No removal of existing keys (title/url/tags/snippet/has_note/toolbox_hits/summary preserved).
+5. explanations_by_item built with O(N) lookup, no per-row scan.
+
+=== scripts/commands/graph_status.py — NEW ===
+- cmd_graph_status(args): dispatcher entry. Output text/json, optional --write-diagnostics writes md+json under index/diagnostics/.
+- _build_report(db): orchestrates summary + top_hubs + isolated_sample + ok_no_concept_sample + cooc_missing_sample + obsidian_wikilink_audit.
+- _top_hubs(db, 20): SQL ranks active concepts by (degree = SELECT count from + SELECT count to) + mention_count.
+- _isolated_sample(db, 20): active concepts with no concept_relations row.
+- _ok_notes_no_concept_sample(db, 10): items where synth_status='ok' AND note_path NOT NULL AND archived_at IS NULL AND NOT EXISTS item_concepts.
+- _primary_cooc_missing_sample(db, 20): CTE same shape as get_graph_health_summary, joined to concepts for names.
+- _obsidian_wikilink_audit(vault_dir): walks .md files, extracts [[link]] tokens, counts valid/broken/isolated. Returns {available: false} when vault dir missing — no exception.
+- All SQL is parameterized; no string interpolation of user input.
+
+=== scripts/main.py — subparser registration ===
+- Import cmd_graph_status from scripts.commands.graph_status.
+- New subparser: graph-status with --output {text,json} and --write-diagnostics flag.
+- Added to commands dict for dispatch.
+
+=== tests/test_search_graph_context.py — NEW (15 tests) ===
+- TestFindBestNotePathType: path_type set when note present; no fallback to translated_path (P0 strict regression guard).
+- TestGraphContext: returns {} when no match; merged 'chain' concept filtered from search; active match returns matched_concepts; result_explanations exclude inactive concepts; limits respected; why_relevant signals correctly tagged (keyword+concept+semantic).
+- TestDbGraphHelpers: get_item_concepts orders primary first; filters inactive (merged) concept; get_concept_neighbors filters inactive; no self-loop; health summary shape includes all 9 keys with correct values on fixture (3 active, 1 with wiki, 2 relations, 1 isolated, 0 ok-no-concept).
+
+=== tests/test_graph_status.py — NEW (6 tests) ===
+- TestGraphStatusReport: build_report shape; obsidian_section handles missing vault (available=false, no throw); text output renders title + summary + obsidian section.
+- TestGraphStatusCli: json output parses; text output human-readable; --write-diagnostics creates both md and json files in DIAGNOSTICS_DIR.
+- Fixture uses MemoryCatalogDB pattern (matches tests/test_db_pending_filter.py convention).
+
+VALIDATION_EVIDENCE:
+- ruff check on 7 files: All checks passed.
+- pytest tests/test_search_best_note_priority.py: 7/7 PASSED (P0 strict regression guard).
+- pytest tests/test_search_graph_context.py: 15/15 PASSED.
+- pytest tests/test_graph_status.py: 6/6 PASSED.
+- pytest tests/ (full suite): 517 PASSED + 5 FAILED (test_concept_extract_batch::test_pending_select_filters_by_synth_status_ok — model lock held by live collector pid 27628; test_reddit_digest x2 — SOCKS proxy / socksio missing in env; test_toolbox_maintenance x2 — same env-dependent network). None touch any file I edited.
+- python -c "import scripts.utils.db; import scripts.core.search; import scripts.commands.graph_status; import scripts.main": clean.
+- python -c "import py_compile; py_compile.compile('scripts/mcp_server.py', doraise=True)": OK (mcp dep resolved at runtime in Cursor stdio context).
+- python -m scripts.main --help: graph-status registered ("概念图谱只读健康报告（hub/孤岛/断链/缺关系）").
+- python -m scripts.main graph-status --output text against live DB: 1373 active concepts, 1332 relations, 1117 isolated, 1454 items_with_concepts, 80 ok_notes_without_concepts, 103 primary_cooccurrence_missing_relation. Relation distribution: part_of 465 / implements 318 / built_on 241 / see_also 130 / extends 91 / alternative_to 72 / competes_with 15. Top hub: CrewAI AMP (id=agent, degree=382, mention=709).
+- python -m scripts.main graph-status --output json | python -c "json.load(sys.stdin)": parsed; keys = generated_at/summary/top_hubs/isolated_active_concepts_sample/ok_notes_without_concepts_sample/primary_cooccurrence_missing_relation_sample/obsidian.
+- python -m scripts.main graph-status --write-diagnostics: wrote index/diagnostics/graph-health-20260430.json (9997 bytes) + .md (4990 bytes).
+- Obsidian section: vault detected, 167 md files, 754 valid wikilinks, 3876 broken (matches plan's 94% broken estimate).
+
+KNOWN_LIMITATIONS:
+- best_note path_type is always "note_path" under P0 strict — could be removed for simplicity but kept per plan contract for future-proofing if strict is ever loosened (would require explicit user re-approval).
+- Obsidian wikilink audit treats [[name]] case-sensitively and only checks file_stem at vault root (no nested folder resolution beyond split('/')[-1]). Acceptable for this read-only health report; full Wiki link resolution belongs to wiki_reformer (out of scope).
+- get_graph_health_summary's primary_cooccurrence query is O(item_concepts^2 / item) — fine at current scale (7302 rows, 1454 items) but would need indexing if item_concepts grew >100k.
+- CLI graph-status calls db.init_tables() which runs migrations on every invocation. Cheap (idempotent ALTER TABLE) but adds a few ms.
+- Test fixture _MemoryCatalogDB overrides db.connect() with a single in-memory connection; this differs from production which opens fresh connection per call. Acceptable for unit tests; the real db.py code paths are already proven by the other 517 tests.
+- Five pre-existing test failures in the full suite are NOT touched: SOCKS proxy and concurrent model lock are env-dependent flakes that hit other code paths.
+
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: 引用 commands/review.md 审查标准. Initial review of new feature; full_matrix scope against REVIEW_FOCUS items.

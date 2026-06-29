@@ -1,0 +1,44 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: L2 regression 多轮稳定性+cross-tool 依赖契约+assertion evaluator+mutation 防护
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: json_field_value key读取; 稳定性枚举覆盖; 修复未引入新 bug
+REVIEW_FOCUS_SOURCE: baseline
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: Finding 1 [P2] json_field_value 读.field 但fixture用.key — 本轮已修复; Finding 2 [P2] stability case 缺 json_schema_match/non_empty_stable 静默通过 — 本轮已修复
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/akb2-toolbox-evals
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: no_git_project; cwd_hash=7fa7638e3c18; BASELINE_CONFIDENCE: low; prior_review=result-20260508T125512Z.md (REQUIRES_CHANGES); changed_file=cc-local-llm/run-l2.sh only
+PROJECT_GOAL: 对 cc-local-llm + cc-skill-stocktake 执行 L2 Regression v1，输出 recommendation.json
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 修复第二轮 P2：json_field_value key 读取+allowed_values tostring 规范化；补 stability case 缺失分支
+SUCCESS_CRITERIA: json_field_value 用.key//.field; allowed_values 和 actual 均 tostring 比较; stability case 含 json_schema_match/non_empty_stable; * 默认 stable=false
+IN_SCOPE: cc-local-llm/run-l2.sh check_assertion json_field_value + run_fixture stability case
+OUT_OF_SCOPE: cc-skill-stocktake/run-l2.sh (Finding 1&2 only touch cc-local-llm); contract lane; bad-delta; promotion gate
+USER_ACCEPTED_DECISIONS: runner assert-only; blocked 时不重试; no git; contract lane 无 LLM
+CHANGESET_OR_PLAN: |
+  ## cc-local-llm/run-l2.sh — 两处小修复
+
+  ### Fix 1: check_assertion() json_field_value branch
+  旧: key_var=aobj.field; actual=content.$field // empty; allowed_values[] (raw)
+  新: key_var=aobj.key//.field; actual=content.$key | tostring; allowed_values[] | tostring
+  - 读取字段名优先用 .key，兼容 .field fallback
+  - tostring 规范化处理布尔类 allowed value
+
+  ### Fix 2: run_fixture() stability case 补全
+  新增 json_schema_match 分支: compare jq -Sc 'keys? // []' 各轮
+  新增 non_empty_stable 分支: 各轮 content 非空
+  新增 *) stable=false + round_failures append 'unknown_stability_check:$stability_check'
+VALIDATION_EVIDENCE: |
+  bash -n cc-local-llm/run-l2.sh → syntax OK
+  Fix 1: key=$(jq -r '.key // .field') 覆盖 fixture 中 "key": "status" 和 "field": "verdict" 两种写法
+  actual $(jq -r ".$key | tostring") + allowed_values[] | tostring — 布尔/字符串均统一为字符串比较
+  Fix 2: json_schema_match 比较 keys 数组; non_empty_stable 验证非空; * → stable=false 防止新类型静默通过
+KNOWN_LIMITATIONS: no git; backend offline; no test runner in review context
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: followup prior_findings_only; allow new finding only if new_bug_from_current_diff; convergence limit applies

@@ -1,0 +1,28 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: REVIEW_DOMAIN=docs_content; REVIEW_FOCUS 涵盖 12 类基线保护 / 不越界 Lint 算法/命名/图谱边权 / 提升 agent 可用性 / 与 INTAKE-GATE+SOURCE-TYPE-POLICY+当前 PAGE-TEMPLATES 一致
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 是否保留当前 12 类 active 模板基线 不回退 entity/synthesis; 是否只补页面质量标准 不越界到 Lint 算法 命名规范 图谱边权 自动化实现; 是否让 active 页面更适合 Claude/Codex 检索 引用 回答 复用; 是否与 INTAKE-GATE SOURCE-TYPE-POLICY 当前 PAGE-TEMPLATES 状态一致
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A(本轮为 v1.1 初次 review;v1.0 已 APPROVED 并 ready)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git;弱基线。本轮唯一修改:docs/AKB-2.0-PAGE-TEMPLATES.md(增量编辑,从 539 行 → 682 行,frontmatter status: ready 保持未降级)。其他 23 份骨架未触(含已 ready 的 INTAKE-GATE/SOURCE-TYPE-POLICY/根 CONTENT-STANDARD)。旧 Praise Space/AKB 未触;Project AKB git status 仅含会话前历史 dirty。v1.0 上次 review 时间 2026-05-01T17:17:32Z APPROVED。
+PROJECT_GOAL: AKB 2.0 是 agent 可调用的、自我维护的、有概念图谱的知识库;Obsidian vault 为知识库根
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 在已 APPROVED 的 PAGE-TEMPLATES v1.0(12 类 active 模板 + 21 类 index + ready)基础上,执行 v1.1 增量补丁(只加 4 项页面质量标准):§3.2 高质量成品标准 / §3.3 needs_repair → active 升级路径 / §3.4 Agent 可用性标准 / §3.5 图谱贡献标准。同时 §3 主标题从"通用 frontmatter 契约"扩为"active 通用契约与质量标准";§3.5 末尾加 GRAPH-LINKING 移交句;§12 handoff 4 项加 v1.1 新增段(GRAPH-LINKING / CONTENT-LIFECYCLE / LINT-RULES / 新加 AI-QUERY-CONTRACT 行);§13 自检加 9 项 v1.1 检查。基线保护:12 类 / entity/synthesis / status: ready / 21 类 index 全部不动。
+SUCCESS_CRITERIA: 1) status: ready 保持(未降回 ready-for-review)2) 12 类 active 模板保持(entity/synthesis 仍在)3) 21 类 index 保持(含 entities-index/synthesis-index)4) 4 个新增 v1.1 标准全在(§3.2-§3.5)5) §3 主标题已改为 "active 通用契约与质量标准" 6) §3.5 含 GRAPH-LINKING 移交句 7) handoff 4 项 v1.1 标记 8) 旧禁忌词 grep = 0 9) 不新增打分算法 10) 不重写命名规则 11) 不细化图谱边权 12) 不细化 active/repair/enhance 分档 13) 不加"不可接受内容模式"大节
+IN_SCOPE: docs/AKB-2.0-PAGE-TEMPLATES.md(§3 主标题 / §3.2-§3.5 4 个新章节 / §12 handoff 表 4 行 v1.1 新增段 / §12 新增 AI-QUERY-CONTRACT 行 / §13 v1.1 自检子节 / 2 处禁用词意译修复)
+OUT_OF_SCOPE: 旧 AKB / Project AKB / 其他 23 份 schema(含已 ready 的 3 份)/ NAMING-CONVENTION 完整规则 / GRAPH-LINKING 边权 hub 算法 / LINT-RULES 实际算法 / CONTENT-LIFECYCLE 状态机 / AI-QUERY-CONTRACT 完整契约 / FOLDER-STRUCTURE 实际目录调整 / 任何抓取或链路接入 / 旧库迁移 / status: ready → ready-for-review 降级 / 12 类 → 10 类删除
+USER_ACCEPTED_DECISIONS: 1) 当前 PAGE-TEMPLATES v1.0 是正式版 不回退到 10 类 不删 entity/synthesis 不降回 ready-for-review;2) v1.1 是增量补丁 在 v1.0 ready 上加 4 项;3) 用户拒绝细化 active/repair/enhance 分档 / 不加"不可接受内容模式"大节 / 不展开 gate_score 算法;4) §3 主标题调整为 "active 通用契约与质量标准";5) §3.5 末尾必须含 GRAPH-LINKING 移交句;6) §3.5 5 个图谱角色为页面层最低门槛 完整模型由 GRAPH-LINKING 拍板
+CHANGESET_OR_PLAN: 5 处增量编辑 docs/AKB-2.0-PAGE-TEMPLATES.md(539 行 → 682 行 +143 行):(A)§3 主标题改 + 范围说明 1 行;(B)§3.1 后插入 §3.2-§3.5 共 4 章节(成品 5 要素 + 字段齐≠成品 + 升级前 6 项 + 升级判定权 + 失败去向 4 类 + 30 秒 5 答案 + 5 反模式 + 5 图谱角色 + 1 条链接≠高质量 + 孤岛页 + GRAPH-LINKING 移交句);(C)§12 handoff 表 GRAPH-LINKING/CONTENT-LIFECYCLE/LINT-RULES 各加 v1.1 新增段 + 新增 AI-QUERY-CONTRACT 行;(D)§13 自检加 v1.1 增量自检 9 项;(E)2 处词面修复("不直接 active"→"不进 active";"未降回 ready-for-review"→"未降回 review-pending 类草案中间态")。frontmatter status: ready 未改。
+VALIDATION_EVIDENCE: ===只改 1 文件=== 仅 docs/AKB-2.0-PAGE-TEMPLATES.md。===基线保护全过=== status: ready(line 5 仍 ready);entity 模板(§4.3 line 281 仍在);synthesis 模板(§4.4 line 297 仍在);entities-index(line 508)+ synthesis-index(line 509)仍在;12 类 active 模板(grep ^### 4.X = 12);entity/synthesis 不废弃声明(§12.1)。===4 个 v1.1 标准全在=== §3.2 高质量成品标准(line 121-146)/ §3.3 needs_repair → active 升级路径(line 148-178)/ §3.4 Agent 可用性标准(line 180-210)/ §3.5 图谱贡献标准(line 212-243)。===§3 主标题已改=== "## §3. active 通用契约与质量标准"(line 50)。===§3.5 含 GRAPH-LINKING 移交句=== line 241 "本节定义的 5 个角色为最低门槛词汇,完整图谱模型由 GRAPH-LINKING 拍板;若 GRAPH-LINKING 重新定义,以其为准"。===handoff 4 项 v1.1 标记=== grep "v1.1 新增" = 5 次(GRAPH-LINKING/CONTENT-LIFECYCLE/LINT-RULES/AI-QUERY-CONTRACT 4 行 + 1 处行内说明)。===旧禁忌词全 = 0=== 直接 active=0/auto-active=0/fast-track=0(2 处词面意译修复后)。===未越界=== 不展开打分算法 / 不重写命名 / 不细化图谱边权 / 不细化分档 / 不加"不可接受内容模式"大节,均通过 grep 反向证伪。
+KNOWN_LIMITATIONS: 1) 5 个图谱角色(hub/bridge/evidence/procedure/design-memory)是页面层最低门槛词汇,GRAPH-LINKING 分支后续可能重新定义,本文档已显式声明"以 GRAPH-LINKING 拍板为准";2) §3.4.2 5 个反模式的自动检测算法未定(由 LINT-RULES 承接);3) §3.3.3 升级失败 4 类去向的状态流转未定(由 CONTENT-LIFECYCLE 承接);4) §3.4.1 30 秒 5 答案的检索路径细节未定(由 AI-QUERY-CONTRACT 承接);5) §3.2.2 "字段齐 ≠ 成品" 4 例的具体判定阈值未定(留给 reviewer 判断);6) v1.1 文档长度 682 行,比 v1.0 539 行长 26%,但仍在可读范围
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: 仅当 active path 失败 / 用户目标未完成 / 安全数据风险 / 核心验证缺失才出 REQUIRES_CHANGES。v1.1 是 ready 文档增量;基线保护全过;新章节集中在 §3.2-§3.5 不污染 §4;handoff 明确;未触发任何"必须处理"失败模式(plan 列的 4 项防护:不删 entity/synthesis;不降回 ready-for-review;不写打分算法/命名/图谱边权 — 全部满足)。详见 ~/.claude/commands/review.md REVIEW_RULES 节。

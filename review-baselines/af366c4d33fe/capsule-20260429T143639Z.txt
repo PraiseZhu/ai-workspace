@@ -1,0 +1,57 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: app_code
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: TOCTOU 事务原子性; unretire failed_reason 精确还原; 测试覆盖率
+REVIEW_FOCUS_SOURCE: baseline
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: Finding 1 [P2] Apply 校验不在写锁事务内 — DEFERRED 模式 SELECT 不获取写锁; Finding 2 [P2] Unretire 会丢失原始失败原因 — 盲删所有 retire_source:* 前缀
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+BRANCH: main
+BASELINE:
+  baseline_head: faea625
+  current_head: 4e8e14397e0bd57094417f34c61cc2c32cc1116a
+  head_relation: descendant
+  baseline_confidence: high
+  本轮改动: scripts/commands/queue.py, tests/test_queue_retire_source.py
+  执行前已有改动: 无
+  未跟踪文件: 无
+  生成/缓存文件: N/A
+PROJECT_GOAL: AKB 知识库管道工具 — retire-source/unretire-source CLI 子命令的代码质量修复
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 修复上一轮 code review 的 2 个 P2 findings
+SUCCESS_CRITERIA: Finding 1 BEGIN IMMEDIATE 已添加; Finding 2 unretire 使用 manifest 原值精确还原; 37/37 tests pass
+IN_SCOPE: queue.py retire apply TOCTOU 修复; queue.py unretire failed_reason 精确还原; 新增测试
+OUT_OF_SCOPE: retire-source audit 路径; repair-state; 其他 queue.py 功能
+USER_ACCEPTED_DECISIONS: manifest-driven two-step gate 设计; CatalogDB isolation_level=DEFERRED 不变; retire 仅在原 failed_reason 为空时写入 retire_source:*
+CHANGESET_OR_PLAN:
+--- Finding 1 修复 (queue.py:1241-1244) ---
+Apply 路径的 `with db.connect() as conn:` 开头添加 `conn.execute("BEGIN IMMEDIATE")`，
+在事务起始即获取写锁，消除 DEFERRED 模式下 SELECT（不获取锁）与后续 UPDATE 之间的 TOCTOU 窗口。
+
+--- Finding 2 修复 (queue.py:1350-1416) ---
+_exec_source_unretire_apply 改为解析完整 manifest rows（非仅 ids），构建
+manifest_orig_reason 映射。仅清除 manifest 原始 failed_reason 为空的条目
+（即 retire 写入的 retire_source:* 值），跳过 retire 前已有 failed_reason 的条目。
+
+--- 新增测试 (test_queue_retire_source.py:525-556) ---
+test_unretire_preserves_preexisting_retire_source_reason: 覆盖 retire 前
+failed_reason 已是 retire_source:* 历史残留的场景，验证 unretire 不误清原值。
+
+VALIDATION_EVIDENCE:
+  - pytest tests/test_queue_retire_source.py: 37 passed in 0.52s
+  - git diff faea625..HEAD: 仅修改 queue.py 和 test_queue_retire_source.py
+  - 无新 lint/type 错误
+  Success Criteria Status:
+    Finding 1 BEGIN IMMEDIATE: pass
+    Finding 2 manifest 原值精确还原: pass
+    37/37 tests pass: pass
+    commit 4e8e143: pass
+KNOWN_LIMITATIONS: CatalogDB.connect() 仍使用 DEFERRED isolation_level（全局设定），BEGIN IMMEDIATE 仅在 retire apply 路径显式添加
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: Follow-up 窄口逃生门; 只检查上一轮 blocker 是否修复 + direct downstream; 新增 finding 仅当 new_bug_from_current_diff=true 且属于 Blocker 门槛

@@ -1,0 +1,28 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Step 0-4 迁移 toolbox/+src/akb2/+evals/+plans/+scripts/，硬验收 V2/V3/V4/V5/V8 全通过
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: file integrity / SHA match; nesting check; secret exposure; path reference count; source preservation
+REVIEW_FOCUS_SOURCE: reviewer_inferred
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB2
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB2
+BRANCH: main
+BASELINE: HEAD=28533bc00e8f617c8102ed7a4cb160d4f535dff5; migration init=417fc04; git status --short=empty; no prior plan review baseline
+PROJECT_GOAL: AKB2.0 工程文件迁移 Step 0-4 — 把散落 4 个 iCloud 容器的 AKB2.0 工程文件统一迁入 Project AKB2/ 作为单一工程根
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 执行 5-imperative-puffin.md Step 0-4：scaffold commit → toolbox 5工具 → src/akb2 7模块 → evals/plans/scripts
+SUCCESS_CRITERIA: (1) git status --short 空 (2) 5 SKILL SHA 匹配 closure-manifest (3) 无 agents/agents 嵌套 (4) closure-manifest SHA 0fbd5370 不变 (5) 24 Python 文件 AST 全通 (6) 477文件 ≥410 (7) 原位源保留
+IN_SCOPE: toolbox/ (5 cc-tools + MCP); src/akb2/{lint,gate,toolbox_scan,automation_gate,closure,matrix,promotion_gate,search_quality}; evals/ lint_evals/ plans/ scripts/
+OUT_OF_SCOPE: Step 5 path-rewrite (271 stale refs deferred); Step 6-8 sync/cleanup; akb2-gate-checker disambiguation; mcp_servers module (no source)
+USER_ACCEPTED_DECISIONS: (1) Codex/akb2/gate_check → src/akb2/gate/, CC/ai-infra/akb2-gate-checker/ OUT-OF-SCOPE; (2) test fixture fake key truncated 26→16 chars (scanner needs 16+, hook needs 20+); (3) toolbox_scan test files modified for hook compliance only; (4) outputs/ is runtime-gitignored not migrated; (5) no path-rewrite in this phase
+CHANGESET_OR_PLAN: 501 files changed, 27092 insertions(+) across 11 migration commits (scaffold + 10 content commits). Key modules: toolbox/cc-{5 slugs}/ + toolbox/cc-akb-search/mcp_server/server.py + src/akb2/{8 modules} + evals/ (187 files) + lint_evals/ (166 files) + plans/ (3+3 archive) + scripts/akb-pre-commit.sh
+VALIDATION_EVIDENCE: V2 git status --short=empty PASS; V3 5 SHA match closure-manifest PASS; V4 no nesting PASS; V5 closure-manifest SHA 0fbd53703ff58802299ba8cb04f5290e4b973c124729376dc341f862f06f90cc PASS; V6 477 files PASS; V7 gitignore hits=2 PASS; V8 24 Python AST all PASS; V9 ai-infra/akb2 refs=167 Codex abs paths=46 .codex/skills refs=58 (recorded for Step 5); V10 all 4 source origins preserved PASS
+KNOWN_LIMITATIONS: 271 stale path refs remain (ai-infra/akb2:167, Codex abs:46, .codex/skills:58) — deferred to Step 5 path-rewrite by design; automation_gate/outputs/ not committed (runtime-gitignored); mcp_servers/ module empty (no source exists yet)
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: Blocker门槛=active path失败/用户目标未完成/baseline影响后续运行/安全数据风险; 不阻塞=风格偏好/stale docs/非active path清理/已列OUT_OF_SCOPE项

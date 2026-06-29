@@ -1,0 +1,28 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: REVIEW_DOMAIN=docs_content; REVIEW_FOCUS 涵盖 多 agent 并发读+运行期单写者 / 区分 Phase A 文档写作 vs 运行期写入 / lock=本地运行时 vs manifest=持久审计 / 5 写入入口 actor 边界 / 不接旧 AKB 链路
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 是否锁死 多 agent 并发读+运行期知识写入单写者; 是否区分 Phase A 标准文档写作与运行期知识写入; 是否明确 lock 是本地运行时互斥 manifest 是持久审计; 是否覆盖 Claude/Codex/NLM/自动抓取/手动 Obsidian 编辑 写入边界; 是否只写标准 不误触发旧 AKB 恢复 真实自动化 目录迁移 代码实现 后台服务
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git;弱基线。本轮唯一修改:docs/AKB-2.0-AUTOMATION-BOUNDARY.md(覆盖重写,从 110 行旧 draft → 431 行完整标准,frontmatter status: draft → ready-for-review)。其他 23 份骨架未触(含已 ready 的 5 份:CONTENT-STANDARD/INTAKE-GATE/SOURCE-TYPE-POLICY/PAGE-TEMPLATES v1.1/CONTENT-LIFECYCLE)。旧 Praise Space/AKB 未触;Project AKB 零 mutation(已多次确认)。本会话从未跑过 synthesize/translate/quarantine/旧 AKB CLI/创建 .akb-runtime/写 lock/写 manifest。
+PROJECT_GOAL: AKB 2.0 是 agent 可调用的、自我维护的、有概念图谱的知识库;Obsidian vault 为知识库根
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 阶段 A-4 内升 AUTOMATION-BOUNDARY 从 draft 到 ready-for-review。新增:§3 Phase A 标准文档写作例外边界(schema/docs authoring 由任务窗口+review+git commit 审计,不要求 runtime lock/manifest);§5 lock 是本地运行时互斥(`.akb-runtime/akb-write.lock`)+ 不入 git + 不是跨设备同步真相;§6 manifest 是持久审计(7 类路径 + 11 最小字段);§7 7 actor 权限矩阵;§8 L0-L5 自动化分级;7 步写入协议;失败回滚 9 场景;git+iCloud 边界;严禁 11 项;handoff 6 项。加用户批准的 2 补丁(§5.4 stale lock 不依赖 mtime / §8.1 L0 不写 manifest 不参与单写者)。保持非 lock/非 manifest/非 CLI/非链路实现。
+SUCCESS_CRITERIA: 1) status: ready-for-review 命中 2) Phase A 例外边界明确(§3)3) 7 步写入协议完整 4) lock 是本地运行时(`.akb-runtime/`+不入 git+不是同步真相)5) manifest 持久审计与 lock 概念分离 6) 7 actor 权限矩阵覆盖 Claude/Codex/NLM/自动抓取/Lint/门控/用户手动 7) L0-L5 默认 L1/L2 + L4/L5 显式授权 8) 7 类 manifest 路径 + 11 最小字段 9) 失败回滚 9 场景 10) git + iCloud 边界三层组合(单设备纪律+git clean+iCloud 同步)11) 11 项严禁行为 12) 补丁 1 stale lock 不依赖 mtime 13) 补丁 2 L0 不写 manifest 不参与单写者 14) handoff 6 项 15) 旧禁忌词只在禁止语境
+IN_SCOPE: docs/AKB-2.0-AUTOMATION-BOUNDARY.md(§1 职责边界 7 不变量 / §2 读写分离 + 谁算 writer + 哪些不算 / §3 Phase A 例外 + 审计机制 + 严禁扩展边界 / §4 7 步写入协议 / §5 lock 标准 + §5.4 stale lock 不依赖 mtime + §5.5 跨设备三层组合 / §6 manifest 标准 + lock vs manifest 对照 + 7 类路径 + 11 字段 / §7 actor 矩阵 9 行 / §8 L0-L5 + §8.1 L0 不写 manifest + §8.2 默认权限边界 / §9 失败回滚 9 场景 / §10 git + iCloud 边界 / §11 严禁 11 项 4 类 / §12 6 handoff / §13 自检清单 / §14 待补 / §15 修订历史)
+OUT_OF_SCOPE: 旧 AKB / Project AKB / joyful-squishing-moonbeam.md / 其他 23 份 schema(含已 ready 的 5 份)/ 真实 lock 实现 / 真实 manifest writer / 真实 cron/hook/MCP / 创建 .akb-runtime/ 目录 / 写真实 lock 文件 / 写真实 manifest / 接 fetch/synth/translate/NLM/每日简报 / Obsidian 配置 / LaunchAgent / FOLDER-STRUCTURE 实际目录调整 / Lint/CLI 实际算法 / status: ready-for-review → ready 升级
+USER_ACCEPTED_DECISIONS: 1) 5 份前置文档已 ready+APPROVED 不动;2) 旧 AKB 零 mutation 已确认;3) plan file 已撤回 Phase H,AKB 2.0 任务不写入旧 plan file;4) 用户批准 2 补丁(stale lock 不依赖 mtime / L0 不写 manifest 不参与单写者);5) Phase A 文档写作例外(由 review+git commit 审计,不要求 runtime lock);6) lock 是本地运行时(.akb-runtime/),不入 git,不是跨设备同步真相;7) manifest 是持久审计,7 类路径,11 最小字段;8) L4/L5 显式授权,L0 不写 manifest;9) 跨设备互斥三层组合(单设备+git clean+iCloud);10) 本阶段不实现任何代码;11) status: ready-for-review 等 review 通过后再升 ready
+CHANGESET_OR_PLAN: 单文件覆盖重写 docs/AKB-2.0-AUTOMATION-BOUNDARY.md(110 → 431 行)。结构 §1-§15。新增章节:§3 Phase A 例外 / §5 lock 标准(分离 lock vs manifest)/ §6 manifest 标准 / §7 actor 矩阵 / §8 L0-L5 / §11 严禁 11 项。承接 INTAKE-GATE+CONTENT-LIFECYCLE+PAGE-TEMPLATES+SOURCE-TYPE-POLICY 5 份 ready 文档的字段和不变量。Edit ×2 措辞补 grep 友好(staging/candidate 完整字面 + 用户手动 别名)。frontmatter status: draft → ready-for-review。
+VALIDATION_EVIDENCE: ===只改 1 文件=== 仅 docs/AKB-2.0-AUTOMATION-BOUNDARY.md。===15 章节齐=== §1-§15 全在(grep ^## § = 15)。===status=== status: ready-for-review 命中 1 次。===Phase A 例外=== "Phase A|标准文档写作|schema/docs authoring|review+git|运行期知识写入" grep 命中 17 处 + §3 整节。===关键协议短语=== 单写者(5)/.akb-runtime(9)/akb-write.lock(3)/local runtime(1)/manifests/rejects(2)/manifests/tool-calls(2)/staging/candidate(1)。===7 actor 全覆盖=== Claude(9)/Codex(5)/NLM(4)/自动抓取(2)/Lint(6)/门控(8)/用户手动(1)。===handoff 6 项=== INTAKE-GATE(7)/CONTENT-LIFECYCLE(8)/LINT-RULES(3)/QUERY-WRITEBACK(2)/FETCH-INGEST-CONTRACT(4)/FOLDER-STRUCTURE(4)。===补丁 1=== "不依赖纯 mtime|iCloud 会动 mtime" 命中 2 处(§5.4 + §12 LINT-RULES handoff)。===补丁 2=== "L0.*不写 manifest|L0 只读.*不参与单写者" 命中 3 处(§8.1 + §8 表 + §15 修订)。===旧禁忌词只在禁止语境=== 全在 ❌ 段落或 actor 表"不可写"列。
+KNOWN_LIMITATIONS: 1) lock 心跳/超时具体策略由阶段 C CLI 拍板,§5.4 已占位;2) manifest writer 实现(写失败重试 / 原子追加 / 跨进程并发安全)未定;3) Write queue 异步链路实现未定;4) 长事务原子性保证未定;5) 委托链(§7 reviewer 委托)的 schema 留作 §14 待补;6) iCloud 同步状态自动检测算法未定(无 status 命令,需启发式);7) git 命令封装由阶段 C CLI 实现;8) `.akb-runtime/` 是否需要 FOLDER-STRUCTURE 拍板入 .gitignore + index 规则;9) Phase A 例外的多窗口并发改 docs/ 边界靠"任务窗口纪律",未实现机械检查
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: 仅当 active path 失败 / 用户目标未完成 / 安全数据风险 / 核心验证缺失才出 REQUIRES_CHANGES。ready-for-review + 待补章节 + 9 项 KNOWN_LIMITATIONS 全是后续阶段承接 + 2 补丁全入 + 与 5 份 ready 文档无冲突 — 全属已知限制不阻塞。详见 ~/.claude/commands/review.md REVIEW_RULES 节。

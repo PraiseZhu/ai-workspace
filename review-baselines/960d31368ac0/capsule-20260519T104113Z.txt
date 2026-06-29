@@ -1,0 +1,45 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: 计划已 APPROVED
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: mirror backup scope; sensitive exclusion completeness; sync script idempotency & dry-run discipline; project git rules compliance; validation steps adequacy
+REVIEW_FOCUS_SOURCE: baseline
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS:
+  Finding 1 [P2] dry-run 删 index.lock — 已修复：移除 rm -f，遇到 lock 一律退出并提示人工手动删除
+  Finding 2 [P2] manifest 路径从 stdin __file__ 推导 — 已修复：shell 侧 MANIFEST_OUT="$MIRROR/..." 显式传入 Python，os.environ["MANIFEST_OUT"] 强制读取（KeyError if missing）
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+BRANCH: worktree-codex-chain-mirror
+BASELINE: HEAD=e73c93ed2cf3d2846feeb50b16e5b1640842a812; baseline_head=85563c7a; head_relation=descendant
+PROJECT_GOAL: 把 L1/L2 codex 链路工程文件镜像到 Project GD/mirrors/codex-chain/
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 验证 Finding 1 (lock 删除) 和 Finding 2 (manifest 路径) 已修复，无新引入 P1/P2
+SUCCESS_CRITERIA: 1) 无 rm -f lock 的主动调用; 2) Python 用 os.environ["MANIFEST_OUT"]（KeyError if missing）; 3) 二次 apply 输出 [no-op]; 4) 不传 MANIFEST_OUT 时 manifest 仍写到 MIRROR 正确位置
+IN_SCOPE: 仅检查两个 finding 是否修复 + 本轮 diff 是否引入新 P1/P2
+OUT_OF_SCOPE: 与本轮 diff 无关的历史问题；新全局矩阵扫描；P3 清理建议
+USER_ACCEPTED_DECISIONS: 同上轮
+CHANGESET_OR_PLAN:
+--- DIFF (本轮修复) ---
+Finding 1 修复（lock 删除）:
+  旧: if lock >300s → rm -f lock; else exit 1
+  新: 无论 age，直接 exit 1 + 提示人工手动删除（不自动 rm）
+
+Finding 2 修复（manifest 路径）:
+  旧: python3 - <<'PYEOF' … out = os.environ.get("MANIFEST_OUT", <stdin-derived fallback>)
+  新: MANIFEST_OUT="$MIRROR/l2-skills-manifest.json" python3 - <<'PYEOF' … out = os.environ["MANIFEST_OUT"]
+
+VALIDATION_EVIDENCE:
+  - grep 'rm -f' bin/gd-sync-codex-chain.sh → 无命中（lock section 无 rm） ✅
+  - grep 'MANIFEST_OUT' → "MANIFEST_OUT="$MIRROR/l2-skills-manifest.json" python3" + os.environ["MANIFEST_OUT"] ✅
+  - 不传 MANIFEST_OUT 单独运行 --apply：manifest 写到 mirrors/codex-chain/l2-skills-manifest.json（77802B）✅
+  - 二次 apply：[no-op] ✅
+  - secret scan: 0 命中 ✅
+  - 文件数: 74, 总字节: 892KB ✅
+KNOWN_LIMITATIONS: 同前轮（iCloud/单向/cc-* skill 全文不拷）
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: 见 ~/.claude/commands/review.md。follow-up 仅检查上一轮 blocker 是否修复 + 直接 downstream + 本轮新引入 P1/P2。

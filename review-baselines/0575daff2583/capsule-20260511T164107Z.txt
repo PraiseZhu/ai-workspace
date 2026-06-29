@@ -1,0 +1,112 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Plan 6.5-C v2 plan PASS + 用户授权吸收 F10/F11 P3 后执行；本 code review 验证 candidate 阶段实现 + F11 Plan 5 v5 batch regression
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: state/baseline (max [1,2] 锁定 + Plan 4 active artifacts hash drift 由 Plan E 聚合); validation/runtime health (3 validators + 1 audit + F11 Plan 5 v5 batch regression 12/12); generation surface (child proposal schema + 5 fixtures + capability probe spec); old-chain isolation (commands/manifest/installed copy 全 unchanged + ~/.claude attributable=0)
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+BRANCH: main
+BASELINE: HEAD=85563c7a; manifest version=1.2.1 unchanged; A-D 不动 manifest active；BASELINE_CONFIDENCE: high
+PROJECT_GOAL: lab-only Goal-Driven /gd 多 agent 实验；Plan 6.5-C 目标=补 child agent orchestration candidate 能力层
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 验证 Plan C candidate 实现：(a) max [1,2] 锁定全链路落地 (b) probe spec + child proposal schema + owned-path audit (c) F11 Plan 5 v5 batch validator regression 不破 (d) commands/manifest/installed copy 全 unchanged
+SUCCESS_CRITERIA: |
+  (1) max_parallel_planning 默认 3→2；schema/validator 范围 [1,10]→[1,2]；8 dispatch fixtures max=2；parallel-overflow-invalid.json 触发 reject (max=3 → exit 1)
+  (2) docs §12 capability probe 全章 (probe 定义 / 输出 / fallback / commands+manifest 不动条款)
+  (3) 两个 child template 改动 (plan template fenced JSON block; execute template owned_paths reporting 强化)
+  (4) schema/gd-child-plan-proposal.schema.json 10 字段必填 + additionalProperties=false
+  (5) scripts/gd-validate-child-proposal.py 接受 .json 直读或 .md fenced block 提取
+  (6) scripts/gd-owned-path-audit.py 含 --wave-union --wave-id + ~/.claude/** protected runtime 拦截
+  (7) self-test 全过：dispatch 9/9, child proposal 2/2, owned-path 3/3, F11 Plan 5 v5 batch regression 12/12
+  (8) 边界：commands/gd.md, manifest.gd-v7.json, prompts/gd-review-standard.md, scripts/gd-codex-bridge-review.py, installed copy 全 hash 未变
+  (9) 0 裸 VERDICT regression in commands/docs/templates/schema/scripts
+  (10) ~/.claude/** attributable=0
+IN_SCOPE: 5 modified active artifacts (Plan 4) + 1 modified template (child-execute) + 9 new files (3 scripts/schemas + 6 fixtures) + segment report
+OUT_OF_SCOPE: commands/gd.md (Plan E) / installed copy (Plan D) / manifest 1.4.0 (Plan E) / Plan B bridge (已 candidate) / 旧 /review 旧 /rev / 真实 child agent runtime
+USER_ACCEPTED_DECISIONS: (1) Plan C 不动 commands/gd.md (方案 1 答案) (2) max [1,2] 锁定 (3) F10 P3 hash drift 由 Plan E 聚合 (4) F11 P3 加 Plan 5 v5 batch regression 测试 (5) docs §12 加 capability probe 全章
+CHANGESET_OR_PLAN: |
+  改 15 / 新增 12。
+  
+  改 5 active docs/templates/schema:
+    docs/gd-v7-multi-agent-dispatch.md hash 624a13fd → 90f6346c：§1.2 表 child_planner 3→2 + 范围 [1,2]；§8 yaml 默认 + 注释；新增 §12 Child Agent Capability Probe
+    templates/gd-dispatch-map-template.md hash da5549e5 → db49cee0：§2 默认/范围注释 + yaml 改 2
+    templates/gd-child-plan-prompt-template.md hash 03f95414 → bbb5c0b4：§4 末尾追加 §4.4 Machine-readable proposal block
+    templates/gd-child-execute-prompt-template.md hash e40cf314 → a03459d2：§6 自查列表加 owned-path-audit 强化
+    schema/gd-dispatch-map.schema.json hash 40d4972b → f44a6d0f：4 字段 max 10→2
+  
+  改 1 active validator:
+    scripts/gd-validate-dispatch.py hash 0a679adf → d6279dd7：range check v>10→v>2
+  
+  改 8 active dispatch fixtures: 全部 max_parallel_planning 3→2
+  
+  新增 3 scripts/schemas:
+    schema/gd-child-plan-proposal.schema.json (915c6537)
+    scripts/gd-validate-child-proposal.py (0eb6a83f)
+    scripts/gd-owned-path-audit.py (a1bddc0a)
+  
+  新增 6 fixtures:
+    fixtures/dispatch/parallel-overflow-invalid.json (70c2cb69) — max=3 negative
+    fixtures/child-plan-proposal/valid-proposal.json (7f403f24)
+    fixtures/child-plan-proposal/missing-task-packets-invalid.json (cda5c91f)
+    fixtures/owned-path-audit/valid-changed-paths.txt (2fdeb398)
+    fixtures/owned-path-audit/outside-owned-path-invalid.txt (bd24f025)
+    fixtures/owned-path-audit/wave-union-valid.txt (c53b824a)
+  
+  新增 reports: start.marker / before-hashes.txt / after-hashes.txt / segment report
+  
+  未触动 (反向证据):
+    commands/gd.md UNCHANGED 652617cad4c6f843
+    manifest.gd-v7.json UNCHANGED 239389aec26ff1c1
+    prompts/gd-review-standard.md UNCHANGED d93989fef1a74950
+    scripts/gd-codex-bridge-review.py UNCHANGED (Plan B 范围)
+    /Users/praise/.claude/commands/gd.md NOT_PRESENT (Plan D 解冻)
+    旧 /review writer / send-wait / 旧 /rev / hooks 全 unchanged
+
+VALIDATION_EVIDENCE: |
+  (1) syntax: 3 scripts ast.parse OK; 4 JSON files json.tool OK
+  
+  (2) dispatch validator 9/9:
+      valid-dispatch.json (max=2) → exit 0 ✓
+      8 invalid (含新 parallel-overflow-invalid.json max=3) → 全 exit 1 ✓
+  
+  (3) child proposal validator 2/2:
+      valid-proposal.json → exit 0 ("校验通过：proposal_id=valid-fixture-t1-abc123") ✓
+      missing-task-packets-invalid.json → exit 1 ("completed 但 task_packets/sc_refs/verify 为空") ✓
+  
+  (4) owned-path audit 3/3:
+      valid-changed-paths.txt --track-id t1 → exit 0 ("2 changed paths 全部在 track=t1 owned scope 内") ✓
+      outside-owned-path-invalid.txt --track-id t1 → exit 1 ("protected runtime ~/.claude/** + 越界 t2") ✓
+      wave-union-valid.txt --track-id t1 --wave-id w1 --wave-union → exit 0 ("2 changed paths 全部在 wave=w1 union of [t1,t2]") ✓
+  
+  (5) F11 Plan 5 v5 batch regression 12/12:
+      gd-validate-execution-batch.py valid-batch.json valid-dispatch.json → exit 0 ✓
+      11 batch invalid → 全 exit 1 ✓ (含 wave-membership / deliverable-* / path-traversal / json-block-* / missing-verify / skipped / status-mismatch / task-id-mismatch)
+      gd-validate-execution-batch.py --closure valid-closure.json → exit 0 ✓
+      gd-validate-execution-batch.py --closure failed-no-next-action-invalid.json → exit 1 ✓
+  
+  (6) 边界 hash:
+      commands/gd.md UNCHANGED 652617cad4c6f843 ✓
+      manifest.gd-v7.json UNCHANGED 239389aec26ff1c1 ✓
+      prompts/gd-review-standard.md UNCHANGED d93989fef1a74950 ✓
+      installed copy NOT_PRESENT ✓
+  
+  (7) 旧 max=3 残留 grep: 唯一命中 fixtures/dispatch/parallel-overflow-invalid.json:9（预期合规 negative fixture）✓
+  
+  (8) 裸 VERDICT regression: 0 hits ✓
+  
+  (9) ~/.claude no-write: 仅 state/touched/<sessionId>.json (历史 review chain) → attributable=0 ✓
+
+KNOWN_LIMITATIONS:
+  - Capability probe 仍 spec 级；真实 runtime 验证由 Plan E 端到端 smoke 触发第一条真实 child task
+  - child proposal validator 的 anti-fill 关键词列表 ["见上文","按之前讨论","接续刚才的任务","完善","优化","全面","系统性","增强"] 是 minimal 集；后续可加
+  - owned-path audit 仅校验路径前缀；实际 file write 是否真发生由主 agent 在 child executor 返回时核 git diff
+  - Plan C 改了 6 个 Plan 4 active artifacts (schema/validator/template/8 fixtures)；hash drift 不在本段写 manifest，统一交 Plan E 在 1.4.0 promotion 一并记
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: commands/review.md §审查标准；REQUIRES_CHANGES 仅当 active path 失败 / 用户目标未完成 / state 影响后续运行 / 核心验证缺失

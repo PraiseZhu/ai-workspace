@@ -1,0 +1,68 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 LINT v0.2 最小门控与验收证据固化 — 用户 4 点确认 (standards 反查 / LINT-RULES §1.1 小 patch / 不增 fixture / inference_only+key_findings 实际有 standards backing)
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 18 规则全 standards-backed (反查证据); LINT-RULES §1.1+§13 minimal patch 仅改 manifest 路径 wording; CLI 默认 timestamp 输出不覆盖 v0.1 evidence; 15 误伤 → 0 (R7/R11/R14 skip tool-understanding); 9 真 P1 + 标准歧义全进 backlog 不本轮修; 0 改 active/standards 主体/toolbox/FOLDER-STRUCTURE
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A; v0.1 bootstrap APPROVED (last result-20260507T111514Z.md APPROVED)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git, baseline_key=c9c2dd365172. 本 v0.2 增量(2026-05-07): .akb-runtime/lint/akb2-lint.py 升级 (6→18 规则, 默认 timestamp 输出, --stable-output opt-in) + LINT-RULES §1.1+§13 minimal wording patch + 自动生 timestamped manifest+report + manual narrative 包装 lint-cli-v0-2-2026-05-07.md. 0 改 wiki/** active 内容; 0 改其它 standards docs; 0 改 toolbox/**.
+PROJECT_GOAL: BL-D-015 v0.2 — 把 v0.1 6 规则扩到 18 规则全 standards-backed; 输出证据不覆盖; 15 active baseline 不被误伤; backlog 清单
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 18 规则 0 发明; 24 P1 → 9 P1 (15 误伤修 + 9 真缺陷登记); 21 P2 不变; v0.1 evidence 保留; 报告完整
+SUCCESS_CRITERIA: 1) 18 规则全 standards-backed; 2) LINT-RULES patch minimal(仅 §1.1+§13 manifest 路径 wording, 不动其它); 3) 默认 timestamp 输出不覆盖 v0.1 evidence; 4) 15 误伤 → 0; 5) 9 真 P1 进 backlog(BL-D-016+017) 不修; 6) 21 P2 不变; 7) 0 改 wiki/** active; 8) 0 改 toolbox; 9) v0.1 manifest+report mtime 未变
+IN_SCOPE: .akb-runtime/lint/akb2-lint.py(v0.1→v0.2 + R7/R11/R14 skip tu fix); docs/AKB-2.0-LINT-RULES.md(§1.1+§13 wording patch); manifests/lint/2026-05-07T194906-v0-2.jsonl(first run); manifests/lint/2026-05-07T195128-v0-2.jsonl(second run after 误伤 fix); docs/phase-c-reports/lint-cli-v0.2-2026-05-07T194906.md(first auto run report); docs/phase-c-reports/lint-cli-v0.2-2026-05-07T195128.md(second auto run report); docs/phase-c-reports/lint-cli-v0-2-2026-05-07.md(manual narrative wrapper)
+OUT_OF_SCOPE: wiki/** active 内容(0 改); toolbox/**(0 改); FOLDER-STRUCTURE(0 改); INTAKE-GATE/PAGE-TEMPLATES/GRAPH-LINKING/NAMING-CONVENTION 主体(0 改; 仅 LINT-RULES 2 处 wording patch); 21 P2 维护记录批量修(plan 明示按 next-touch-fix); 9 P1 真缺陷修(plan 明示进 backlog 不本轮修); v0.1 evidence(2026-05-07.jsonl + lint-cli-bootstrap-2026-05-07.md 保留)
+USER_ACCEPTED_DECISIONS: 1) 4 点细化(standards 反查/§1.1 patch/不增 fixture/inference_only+key_findings 有 backing); 2) BL-D-016 5 source key_findings 待独立 plan; 3) BL-D-017 concept 文件名 vs slug 前缀决议待独立 plan/标准修订
+CHANGESET_OR_PLAN: 
+=== 修改 1: .akb-runtime/lint/akb2-lint.py ===
+v0.1 (6 rules) → v0.2 (18 rules). 新增 R7-R18 全 standards-backed (详见 lint-cli-v0-2-2026-05-07.md §2 表). 输出策略改: 默认 timestamp 文件名 (manifests/lint/<date>T<time>-v0-2.jsonl + docs/phase-c-reports/lint-cli-v0.2-<date>T<time>.md); --stable-output opt-in 旧路径. 加 frontmatter YAML block array 解析. exit code 改 P0+P1 触发. 第 2 次 edit: R7/R11/R14 加 if template_type=='tool-understanding': return [] 跳过(tool-understanding 按 §4.7 own-ecosystem 模型有自己的 evidence/graph 模型, 不应套用 §3 universal).
+
+=== 修改 2: docs/AKB-2.0-LINT-RULES.md ===
+2 处 minimal wording patch:
+- §1.1 line 31: manifest 路径补充 timestamp 选项 (default 日期文件名 + 可选 timestamp+tag, v0.2 起 CLI 默认 timestamp 不覆盖)
+- §13 line 396: 同步 wording, 删 "未来" 前缀
+
+=== 新建 3-5: 自动生 outputs ===
+- manifests/lint/2026-05-07T194906-v0-2.jsonl (first run, before 误伤 fix, 24 P1)
+- manifests/lint/2026-05-07T195128-v0-2.jsonl (second run, after 误伤 fix, 9 P1)
+- docs/phase-c-reports/lint-cli-v0.2-2026-05-07T194906.md (first auto report)
+- docs/phase-c-reports/lint-cli-v0.2-2026-05-07T195128.md (second auto report)
+
+=== 新建 6: docs/phase-c-reports/lint-cli-v0-2-2026-05-07.md ===
+manual narrative 包装报告 (10 节: 摘要 / 标准反查 18 行表 / 输出证据保护 / v0.1→v0.2 差异 / Baseline 运行 + 分类 / Backlog BL-D-016+017 / Out-of-scope / 不变量 / Review 结论 PASS_WITH_BACKLOG / 维护记录).
+
+=== 0 改 ===
+wiki/** active 内容(15 mtime ≤ 5/7 19:18); toolbox/**; FOLDER-STRUCTURE; INTAKE-GATE/PAGE-TEMPLATES/GRAPH-LINKING/NAMING-CONVENTION 主体; v0.1 evidence (2026-05-07.jsonl + lint-cli-bootstrap-2026-05-07.md mtime 19:41 未变)
+
+VALIDATION_EVIDENCE:
+1. 18 规则全 standards-backed: lint-cli-v0-2-2026-05-07.md §2 表给每条 § 引用 ✅
+2. LINT-RULES patch minimal: 仅 line 31 + line 396 wording 改; mtime 5/7; 其它内容未动 ✅
+3. v0.1 evidence 保留: manifests/lint/2026-05-07.jsonl + lint-cli-bootstrap-2026-05-07.md mtime 19:41 未被 v0.2 默认运行覆盖 ✅
+4. v0.2 默认 timestamp 输出: manifests/lint/2026-05-07T194906-v0-2.jsonl + 2026-05-07T195128-v0-2.jsonl 各自独立 ✅
+5. 15 误伤 → 0: 第 1 跑 P1=24 (15 in tool-understanding) → 第 2 跑 P1=9 (CLI fix R7/R11/R14 skip tu); 5 wiki/tools 0 P1 ✅
+6. 9 真 P1 全进 backlog 不修: 5 source 缺 key_findings (BL-D-016) + 4 concept 文件名 vs slug (BL-D-017); 0 active 因本 plan 被改 ✅
+7. 21 P2 不变: 与 v0.1 baseline 一致, BODY-MAINTENANCE-LOG-VERBOSE × 21 ✅
+8. wiki/** active 内容 mtime ≤ 5/7 19:18, 本 plan 操作 ≥ 19:49 后无任何改动 ✅
+9. exit code: P1>0 → exit 1 (实测 second run exit 1 because 9 P1 still > 0); 工具语义正确 ✅
+10. 0 改 toolbox/** ✅
+11. 0 改 FOLDER-STRUCTURE / INTAKE-GATE / PAGE-TEMPLATES / GRAPH-LINKING / NAMING-CONVENTION 主体 ✅
+12. CLI 字符 count = Python len() Unicode codepoint, 与 INTAKE-GATE §5.1 wording 一致 ✅
+13. 5 source 长 aliases array 不被 R1 误判为 fm long string (R1 在 5 source 0 fire) ✅
+
+KNOWN_LIMITATIONS:
+1) 9 P1 backlog (5 BL-D-016 source key_findings + 4 BL-D-017 concept naming) 未在本 plan 修, 需独立 plan
+2) WIKI-TOOLS-CALL-CONTRACT-LEAK 仍是启发式; 5 wiki/tools 当前 0 fire
+3) CLI v0.2 不接 hook/cron/pre-commit; 仍手动 python3 .akb-runtime/lint/akb2-lint.py
+4) LINT-RULES 还有数十条规则未实现 (§4 SCHEMA / §5 GATE / §10 AUTO 等域); v0.3 增量
+5) R15 NAMING-FILENAME-SLUG-MISMATCH 当前严格 stem == slug, concept 模板 prefix-aware 模式未支持; 待 BL-D-017 标准决议后调
+6) tool-understanding 模板的 own-ecosystem 子型 evidence model 未在 INTAKE-GATE/PAGE-TEMPLATES 中显式声明"豁免 §3 evidence_provenance/graph_role/related_*"; 当前 CLI 隐式适配, 后续可选清晰 standards patch
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: docs_content domain — CLI 实现的 standards 反查正确性 / patch minimal / evidence 保护 / 误伤分类与处置 / backlog 是否真切登记不假装修复

@@ -1,0 +1,28 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: REVIEW_DOMAIN=docs_content; REVIEW_FOCUS 涵盖 承接 PAGE-TEMPLATES 6 命名字段 / 时间末尾硬规则 / 抓取-笔记-翻译链路命名 / 与 FOLDER-STRUCTURE 00-Index 一致 / QUERY-WRITEBACK provisional 闭环
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 命名标准是否承接 PAGE-TEMPLATES 6 命名字段; 是否锁死时间性产物时间放末尾的新规则; 是否覆盖未来抓取笔记翻译链路产物命名; 是否与 FOLDER-STRUCTURE 00-Index.md 和 canonical 目录树一致; 是否与 QUERY-WRITEBACK provisional candidate 命名闭环
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git;弱基线。本轮唯一修改:docs/AKB-2.0-NAMING-CONVENTION.md(覆盖重写,从 57 行旧 draft → 488 行 Phase A-11 标准,frontmatter status: draft → ready-for-review + phase: A-11)。其他 23 份骨架未触(含已 ready 的 11 份:CONTENT-STANDARD/INTAKE-GATE/SOURCE-TYPE-POLICY/PAGE-TEMPLATES v1.1/CONTENT-LIFECYCLE/AUTOMATION-BOUNDARY/LINT-RULES/FOLDER-STRUCTURE/GRAPH-LINKING/AI-QUERY-CONTRACT/QUERY-WRITEBACK)。旧 Praise Space/AKB 未触;Project AKB 零 mutation。
+PROJECT_GOAL: AKB 2.0 是 agent 可调用的、自我维护的、有概念图谱的知识库;Obsidian vault 为知识库根
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 阶段 A-11 内升 NAMING-CONVENTION 从 draft 到 ready-for-review。新增:8 不变量(含补丁 1 NAMING 不重命名真实文件)+ 6 命名字段定义(承接 PAGE-TEMPLATES §10)+ slug 生成规则(ASCII/lower kebab-case/3-64/字符禁用)+ 时间后缀硬规则(末尾,用户偏好)+ 分隔符层级(- vs --,补丁 3)+ 必带/建议/不带时间分类 + 抓取-笔记-翻译链路 5 类命名(raw/note/zh/en/zh-v2)+ 翻译产物 7 字段可追溯 + 12 类 active 文件名 + wiki/tools↔toolbox/tools 同 slug 强制 + entity/synthesis 保留 + 21 类 index 命名(00-Index.md 唯一)+ 4 禁用名 + 同名冲突 4 类消歧 + 重命名迁移协议(必走 manifest)+ frontmatter 字段命名规范 snake_case+单复数+时态(补丁 2,闭合 LIFECYCLE §14)+ 10 项 handoff。保持 status: ready-for-review。
+SUCCESS_CRITERIA: 1) status: ready-for-review + phase: A-11 + updated_at: 2026-05-02 2) 6 命名字段全在 3) 时间后缀末尾规则 + artifact 字段 4) 抓取-笔记-翻译 5 类命名 + 翻译 7 字段 5) 00-Index.md 唯一 + 4 禁用名 6) 12 类 active 文件名表 + wiki/tools↔toolbox/tools 同 slug 7) 21 类 index 命名 8) 同名冲突消歧 4 类 9) 重命名协议必走 manifest 10) 补丁 1 NAMING 不重命名真实文件不变量 11) 补丁 2 frontmatter 字段命名规范 snake_case+单复数+时态 12) 补丁 3 分隔符层级 - vs -- 13) 16 章节齐
+IN_SCOPE: docs/AKB-2.0-NAMING-CONVENTION.md(§1 职责边界 8 不变量 含补丁 1 / §2 6 命名字段定义 + 时间产物 7 字段 / §3 slug 生成规则 / §4 时间后缀硬规则 + §4.1 分隔符层级补丁 3 + §4.2 推荐格式 + §4.3 严禁 / §5 必带/建议/不带时间分类 / §6 抓取-笔记-翻译 5 类命名 + 翻译 frontmatter / §7 标题与 aliases / §8 12 类 active 文件名 + wiki/tools↔toolbox/tools 同 slug + entity/synthesis 保留 / §9 21 类 index 命名 + 00-Index.md 唯一 + 4 禁用名 / §10 同名冲突 4 类消歧 / §11 重命名迁移协议 / §12 frontmatter 字段命名规范补丁 2 闭合 LIFECYCLE §14 / §13 handoff 10 项 / §14 自检 / §15 待补 / §16 修订)
+OUT_OF_SCOPE: 旧 AKB / Project AKB / 其他 23 份 schema(含已 ready 11 份)/ 真实重命名 / slug 自动生成器 / lint 实现 / CLI / 中文专名英文译名词典 / 缩写词典 / canonical_title 长度上限 lint 检测 / status: ready-for-review → ready 升级 / FETCH-INGEST-CONTRACT 实际抓取链路 / MIGRATION-POLICY 旧库迁移
+USER_ACCEPTED_DECISIONS: 1) 11 份前置文档已 ready 不动;2) 用户批准 3 补丁(NAMING 不重命名真实文件 / frontmatter 字段命名规范 / 分隔符层级 - vs --);3) 时间放末尾(用户明确要求,不放前缀也不中置);4) wiki/tools↔toolbox/tools 强制同 slug;5) entity/synthesis 按 PAGE-TEMPLATES v1.1 保留 12 类不回滚;6) 00-Index.md 唯一目录主索引(承接 FOLDER-STRUCTURE);7) 旧 wiki/index.md 本轮不重命名;8) candidate 用 provisional slug,active 必须 canonical;9) frontmatter 字段全部 snake_case + 单复数 + 时态规范;10) 重命名必走 manifest 不静默改名;11) status: ready-for-review 等 review 通过后再升 ready
+CHANGESET_OR_PLAN: 单文件覆盖重写 docs/AKB-2.0-NAMING-CONVENTION.md(57 → 488 行)。结构 §1-§16。承接 11 份 ready 文档全部命名 handoff 等待项。3 补丁:(1)§1.2 不变量 8 + §13 handoff "后续 NAMING CLI/lint 实现(阶段 C)" 行 + §14 自检 + §16 修订;(2)§12 完整章节(snake_case 大小写规则 + 单复数规则表 + 时态规则表 + 字段类型一致性 + 已 ready 文档兼容性)+ §1.1 职责 + §13 handoff CONTENT-LIFECYCLE 闭合;(3)§4.1 完整章节(- vs -- 分隔符层级表 + 4 严禁示例)+ §1.1 职责 + §14 自检。frontmatter status: draft → ready-for-review + updated_at: 2026-05-02 + phase: A-11。
+VALIDATION_EVIDENCE: ===只改 1 文件=== 仅 docs/AKB-2.0-NAMING-CONVENTION.md。===16 章节齐=== §1-§16 全在(grep ^## § = 16)。===status=== status: ready-for-review + updated_at: 2026-05-02 + phase: A-11 全命中。===6 命名字段=== canonical_title(14)/slug(79)/aliases(20)/template_type(3)/directory_scope(7)/file_naming_rule_ref(2)。===时间后缀=== "时间后缀"(9)/"<YYYY-MM-DD>"(10)/artifact_date(3)/artifact_type(2)/translated_from(2)/translated_at(5)。===抓取链路 5 类=== raw--<YYYY(1)/note--<YYYY(1)/zh--<YYYY(1)/en--<YYYY(1)/zh-v2--<YYYY(1)。===00-Index.md=== 命中 6 + 4 禁用名(index.md=4 / _index.md=1 / README.md=1 / 目录=16,均在禁止/对照语境)。===12 类节点=== 全命中。===Query writeback provisional=== provisional(2)/naming_status(2)。===重命名 17 + manifest 13=== old_slug(1)/new_slug(1)/previous_slugs(4)。===补丁 1=== §1.2 不变量 8(line 41)+ §13 handoff(line 447)+ §14 自检(line 465)。===补丁 2=== §12 完整章节(line 391)+ §1.1 职责 + §13 LIFECYCLE handoff "本文 §12 闭合其 §14 待补 4"。===补丁 3=== §4.1 完整章节(line 113)+ §1.1 职责 + §14 自检。
+KNOWN_LIMITATIONS: 1) slug 自动生成算法由阶段 C NAMING CLI / lint 实现;2) 文件名校验 lint 规则承接 LINT-RULES handoff 9 项;3) 重命名批量更新 inbound links 工具未定;4) 中文专名英文译名词典未提供;5) 缩写词典未提供;6) previous_slugs 字段 schema 由 PAGE-TEMPLATES 后续承接(可选);7) canonical_title 长度上限 lint 检测策略未定;8) 旧 wiki/index.md 重命名时机由 MIGRATION-POLICY 决定;9) 抓取链路实际产物文件名由 FETCH-INGEST-CONTRACT 实施时按本表;10) NAMING CLI / lint / 自动重命名实现由阶段 C 后续 plan
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: 仅当 active path 失败 / 用户目标未完成 / 安全数据风险 / 核心验证缺失才出 REQUIRES_CHANGES。ready-for-review + 待补章节 + 10 项 KNOWN_LIMITATIONS 全是后续阶段承接 + 3 补丁全入 + 与 11 份 ready 文档无冲突 + 12 类节点基线锁定不回滚 + 不重命名任何真实文件 + 闭合 LIFECYCLE §14 — 全属已知限制不阻塞。详见 ~/.claude/commands/review.md REVIEW_RULES 节。

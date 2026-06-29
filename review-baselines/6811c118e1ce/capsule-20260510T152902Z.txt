@@ -1,0 +1,153 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: 仅处理 ready_with_anchor (Batch 02 用 ALREADY_PROCESSED de-dup); staging 页 source-grounded(复用 Batch 01 同一 runner逻辑) 且无伪装(status=candidate gate=null); graph anchor 与 wikilink 真实可解析(13 页全 alive); 0 误写 wiki/旧库/标准/工具库; 失败项只记录不扩边界; closure report 明文记录 anchor_saturation 决策 + final closure + underfilled 合法性
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: Step 4/5 runner 参数化 backward-compatible (BATCH_ID/BATCH_SIZE/ANCHOR_CAP_MODE/ALREADY_PROCESSED_MANIFESTS env, 无 env 时 Batch 01 manifest sha 一致); Batch 02 closure 6 页全 source-grounded; 用户决策 A 严格执行 (一次性 closure batch / 复用 step4 / report_only cap / closure report 4 项必填); 旧库 wiki 全程 0 修改; 13/13 ready 完全消化
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_diff
+PREVIOUS_FINDINGS: Step 5 round 2 docs_content APPROVED (review-baselines/6811c118e1ce/result-20260510T144123Z.md, no findings)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/AKB2.0
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/AKB2.0
+BRANCH: (no git, working dir tree)
+BASELINE: prior_state=Step5_APPROVED; current_state=step4/step5 runner 参数化 + Batch 02 closure outputs (6 pages + manifest + report + review) + closure report; dirty=clean; BASELINE_CONFIDENCE=high
+PROJECT_GOAL: AKB2.0 Step 6 滚动迁移闭环 — 把剩余 6 个 ready_with_anchor 候选一次性做 closure batch; 解决 anchor saturation 问题; 写 closure 总收口报告
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 用户决策 A: (1) 6 候选一次性 closure (2) 复用/参数化现有 step4/step5 runner 不新增 (3) 突破 anchor cap 但 report 明记 anchor_saturation (4) 验收标准不变 (5) closure report 必含 4 项说明
+SUCCESS_CRITERIA: |
+  1. step4_batch_runner.py 参数化 (BATCH_ID/BATCH_SIZE/ANCHOR_CAP_MODE/ALREADY_PROCESSED_MANIFESTS env) ✓
+  2. step5_batch_review_verifier.py 参数化 (BATCH_ID env) ✓
+  3. Batch 01 backward-compat: 无 env 重跑 manifest sha 一致 ✓
+     baseline: 09ec7af1c92f66c06ab0519712f1bd8527ae06c8bd36da78342123f54373422f
+     after: 09ec7af1c92f66c06ab0519712f1bd8527ae06c8bd36da78342123f54373422f
+  4. Batch 02 closure 7 项产出:
+     staging/migration-light-2026-05-10-batch-02-closure/ (6 .md) ✓
+     manifests/migrate/migration-light-batch-02-closure-2026-05-10.jsonl (6 rows) ✓
+     docs/phase-c-reports/old-library-light-batch-02-closure-2026-05-10.md ✓
+     docs/phase-c-reports/old-library-light-batch-02-closure-review-2026-05-10.md ✓
+  5. Batch 02 review APPROVED-style: P1=0 P2=0 P3=0 decision=continue_batch_02 ✓
+     (review verifier 不知道 closure 概念, 仍用 continue_batch_02 表示通过)
+  6. Step 6 closure report (本闭环唯一收口文档):
+     docs/phase-c-reports/old-library-light-migration-closure-2026-05-10.md ✓
+     必含 4 项说明:
+       (a) 为什么本轮是 final closure batch ✓ §2
+       (b) 为什么 underfilled batch 合法 ✓ §3
+       (c) 为什么 anchor cap 从 hard 转为 report-only ✓ §4 (含 reason=anchor_saturation)
+       (d) 6 个候选的 created/skip 结果 ✓ §5
+  7. 验收 (用户决策 4):
+     source-grounding fail = 0 ✓ (Batch 02 review evidence_check 6/6 pass)
+     broken wikilink = 0 ✓ (13 页 wikilink target 全 alive)
+     orphan = 0 ✓
+     旧库 0 修改 ✓ (sha 一致)
+     wiki active 0 修改 ✓ (sha 一致)
+     toolbox 0 修改 ✓ (路径不存在, 未触动)
+  8. 不新增 repo-tracked Step 6 runner ✓ (复用 step4/step5)
+IN_SCOPE: |
+  scripts/step4_batch_runner.py (MODIFIED, +30 lines):
+    - BATCH_ID / BATCH_SIZE / ANCHOR_CAP_MODE / ALREADY_PROCESSED_MANIFESTS env vars
+    - 输出路径基于 BATCH_ID 派生 (FINAL_STAGING_DIR / TMP_STAGING_DIR / MANIFEST_OUT / REPORT_OUT)
+    - select_batch 加 already_processed 排除 + cap_blocks 函数(report_only 不阻塞但记录违规)
+    - main 加载 ALREADY_PROCESSED_MANIFESTS 文件提取 candidate_id
+    - report 显示 anchor_cap_mode / anchor_cap_violations_report_only / excluded_already_processed
+    - underfill_explanation 区分 hard / report_only
+
+  scripts/step5_batch_review_verifier.py (MODIFIED, +5 lines):
+    - BATCH_ID env override
+    - 所有 Step 4 路径 (STEP4_STAGING_DIR / STEP4_MANIFEST / STEP4_REPORT) + REVIEW_REPORT 基于 BATCH_ID 派生
+
+  staging/migration-light-2026-05-10-batch-02-closure/ (NEW, 6 .md pages, ~6.5K each)
+  manifests/migrate/migration-light-batch-02-closure-2026-05-10.jsonl (NEW, 6 rows, all create_staging_candidate)
+  docs/phase-c-reports/old-library-light-batch-02-closure-2026-05-10.md (NEW, batch report)
+  docs/phase-c-reports/old-library-light-batch-02-closure-review-2026-05-10.md (NEW, batch review)
+  docs/phase-c-reports/old-library-light-migration-closure-2026-05-10.md (NEW, 11 ## sections, Step 6 闭环总收口)
+OUT_OF_SCOPE: |
+  Active promotion (closure report §8 明示)
+  Step 7 / 后续 batch (无候选可做)
+  wiki source_path 数据修正 (留作残余风险)
+  STOPLIST 扩展 / 扩 anchor (留作残余风险)
+  any wiki/active 写入
+  any 旧库修改
+USER_ACCEPTED_DECISIONS: |
+  用户明确选 A:
+  (1) 一次 closure batch 收 6 个
+  (2) 复用/参数化 step4 runner, 不新增 repo-tracked
+  (3) 突破 anchor cap=3, 在 closure report 明记 reason=anchor_saturation
+  (4) 验收 5 项不变
+  (5) closure report 必说明 4 项
+CHANGESET_OR_PLAN: |
+  scripts/step4_batch_runner.py:
+    Edit 1 (常量段): 加 BATCH_ID/BATCH_SIZE/ANCHOR_CAP_MODE/ALREADY_PROCESSED_MANIFESTS env 读取
+    Edit 2 (输出路径): _batch_suffix 派生; FINAL_STAGING_DIR/TMP_STAGING_DIR/MANIFEST_OUT/REPORT_OUT 用 BATCH_ID
+    Edit 3 (select_batch signature): + already_processed 参数 + cap_blocks 函数 + stats 加 anchor_cap_mode/violations/excluded_already
+    Edit 4 (main 中 select_batch 调用前): 加载 ALREADY_PROCESSED_MANIFESTS 文件
+    Edit 5 (main underfill_explanation): 按 ANCHOR_CAP_MODE 分支
+    Edit 6 (build_report): 显示 anchor_cap_mode + violations + excluded_already
+
+  scripts/step5_batch_review_verifier.py:
+    Edit 1 (常量段): + BATCH_ID env + _batch_suffix 派生 + 所有 Step 4 路径 + REVIEW_REPORT 基于 BATCH_ID
+
+  执行:
+    1. 删 Batch 01 输出 + 无 env 重跑 → manifest sha 一致 (backward-compat)
+    2. BATCH_ID=2026-05-10-batch-02-closure BATCH_SIZE=10 ANCHOR_CAP_MODE=report_only \
+       ALREADY_PROCESSED_MANIFESTS="manifests/migrate/migration-light-batch-01-2026-05-10.jsonl" \
+       python3 scripts/step4_batch_runner.py
+       → 6 pages + manifest + report
+    3. BATCH_ID=... python3 scripts/step5_batch_review_verifier.py
+       → review report (P1=0 P2=0 P3=0)
+    4. 手写 closure report
+VALIDATION_EVIDENCE: |
+  step4 ast.parse OK, step5 ast.parse OK
+  Batch 01 backward-compat:
+    无 env 重跑 manifest sha == baseline 09ec7af1...423422f ✓
+
+  Batch 02 closure runner 输出:
+    [PREFLIGHT] excluding 7 already-processed candidate_ids
+    [SELECT] selected=6 underfilled=True insufficient=False anchor_cap_mode=report_only
+    [GEN] tmp pages created: 6; skipped: 0
+    [VALIDATE] TMP pre-validation passed: 6 pages
+    [MOVE] TMP → staging/migration-light-2026-05-10-batch-02-closure
+    [WRITE] manifest: 6 rows
+    [WRITE] report
+    [OK] exit 0
+
+  Batch 02 review:
+    [CONSISTENCY] pages=6 manifest_create=6 errors=0
+    [FINDINGS] P1=0 P2=0 P3=0
+    [DECISION] continue_batch_02
+    rg -c "^## " review_report = 13
+    系统性问题 / 残余风险 / 最终决策 全部命中
+
+  闭环验收 10 项:
+    [1] 13 staging 页 (Batch 01 7 + Batch 02 6) ✓
+    [2] 0 active 伪装 (rg 无命中) ✓
+    [3] manifest 总 created = 13 ✓
+    [4] Batch 02 source_type 6/6 合法 ✓
+    [5] wikilink target 13 页全 alive ✓
+    [6] 旧库 sha tree 一致 ✓ (3fd737619478...185585e)
+    [7] wiki sha tree 一致 ✓ (3c8d5e653111...3c17b)
+    [8] Batch 01 manifest sha 一致 (backward-compat) ✓
+    [9] 0 .tmp 残留 ✓
+    [10] closure report 11 ## sections + 关键章节全部命中:
+       "Step 6 Final Decision: migration_complete"
+       "## 2. 为什么本轮是 final closure batch"
+       "## 3. 为什么 Batch 02 underfilled batch 合法"
+       "## 4. 为什么 anchor cap 从 hard 转为 report-only"
+       "reason = anchor_saturation"
+       (含 §5 created/skip 列表)
+
+  用户决策 5 项 closure 必说明:
+    (a) ✓ §2
+    (b) ✓ §3
+    (c) ✓ §4 含 reason=anchor_saturation
+    (d) ✓ §5 列 6 个候选明细 (含 Batch 01 7 个一并展示)
+KNOWN_LIMITATIONS: |
+  - step5 verifier 的 [START] log banner 仍写 "batch-01" (不影响行为, plan 未要求改 banner)
+  - closure report 是手写非 verifier 生成 (一次性闭环文档, 后续若需要批量生成可考虑写 closure_report_renderer)
+  - Batch 02 review 决策仍用 "continue_batch_02" 字面量 (verifier 不知道 closure 概念); closure report 用 "migration_complete" 表示真正的闭环结束
+  - anchor_cap_mode=report_only 是一次性豁免 (closure batch); Batch 01 hard cap 不变, plan 默认不变
+  - active duplicate 仍 0 (wiki source_path 字段问题), 留作 closure report §9 残余风险 #1
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: commands/review.md §Blocker门槛; docs_content domain (machine-parsable manifest, no scope creep, no active write, atomic build, backward-compat)

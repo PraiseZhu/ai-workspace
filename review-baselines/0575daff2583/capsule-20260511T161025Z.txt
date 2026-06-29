@@ -1,0 +1,120 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Plan 6.5-B v3 plan APPROVED + 用户授权按 (a) 实施 + F10/F11 P3 顺手收紧；本 code review 验证 candidate 阶段实现是否与 plan + decisions 一致
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: trigger surface (gd-review-standard.md §8 反转完整 + 三层 verdict 隔离); validation/runtime health (15/15 self-test 全过 + F9 fail-closed); generation surface (10 fixtures 覆盖 8 raw + 2 writer stdout); state/baseline (5 active state 文件 unchanged); old-chain isolation (~/.claude/** attributable=0)
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+BRANCH: main
+BASELINE: HEAD=85563c7a; manifest version=1.2.1 unchanged; A-D 不动 manifest active；BASELINE_CONFIDENCE: high
+PROJECT_GOAL: lab-only Goal-Driven /gd 多 agent 实验；Plan 6.5-B 目标=把 Plan 6 v3 direct sidecar 降级 deprecated，新增 bridge wrapper 通过旧 transport 调 Codex
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 验证 Plan B candidate 实现：(a) §8 完整反转；(b) bridge wrapper 5 子命令 + F9 fail-closed；(c) 10 fixtures self-test 全过；(d) 边界保持
+SUCCESS_CRITERIA: |
+  (1) prompts/gd-review-standard.md §8 反转：禁止 transport 改为允许；新增三层 verdict / 职责分层 / 字段分层 / matrix 收紧 / Plan E contract / deprecated 说明
+  (2) scripts/gd-codex-review.py 头注释加 DEPRECATED marker；行为不变
+  (3) scripts/gd-codex-bridge-review.py 5 子命令 + F9 (run-bridge 默认 exit 2 + stderr "live-transport flag required for actual delivery")
+  (4) fixtures/review-bridge/ 10 fixtures 含 F11 raw-requires-changes-code.md
+  (5) self-test 15/15 全过
+  (6) commands/gd.md / docs/gd-v7-claude-command.md / manifest.gd-v7.json / 2 templates 全部 UNCHANGED
+  (7) ~/.claude/** attributable=0
+  (8) 0 裸 VERDICT regression in commands/docs/templates/schema/scripts
+IN_SCOPE: prompts/gd-review-standard.md §8 / scripts/gd-codex-review.py 头注释 / scripts/gd-codex-bridge-review.py / fixtures/review-bridge/ / segment report
+OUT_OF_SCOPE: commands/gd.md active state 改动 (Plan E) / installed copy (Plan D) / manifest 1.4.0 (Plan E) / templates / 旧 /review 旧 /rev / live Codex smoke
+USER_ACCEPTED_DECISIONS: (1) F9 (a) 实施: run-bridge 未传 --live-transport → exit 2 (2) F10 capsule 字段分 3 层 (writer 强制 3 / 审计轨 16 / wrapper 自用 8) (3) F11 补 raw-requires-changes-code.md (4) Plan 6 v3 sidecar 不删保留 audit (5) merge matrix #4 收紧 degraded → FAILED (6) 模板不动；schema 不新增第二套
+CHANGESET_OR_PLAN: |
+  改 2 / 新增 14。
+  
+  改 2:
+    1. prompts/gd-review-standard.md hash f4e0585bdfa7b1aa → d93989fef1a74950
+       §8 完全重写，从 Plan 6 v3 active sidecar 反转为 Plan 6.5-B candidate bridge:
+       - §8.0 状态变更说明 (Plan 6 v3 deprecated; revisions[1.3.0] = completed_with_constraint)
+       - §8.1 三层 verdict 隔离 (transport raw / mapped JSON / /gd final)
+       - §8.2 旧 transport 与 wrapper 职责分层
+       - §8.3 capsule 字段分 3 层 (F10 收紧)
+       - §8.4 allow-deny 调用清单
+       - §8.5 baseline key 公式
+       - §8.6 mapped result 唯一权威
+       - §8.7 merge matrix (Plan 6.5-B 收紧 #4: degraded → FAILED 不再 completed_with_constraint)
+       - §8.8 Plan E integration contract
+       - §8.9 旧节废弃说明
+    
+    2. scripts/gd-codex-review.py hash 39ca14127c5bcc25 → 0bc2732abfacf989
+       仅文件头追加 DEPRECATED marker，引用 Plan 6.5-B + revisions[1.3.0] + §8.0/§8.9；行为不变
+  
+  新增 14:
+    - scripts/gd-codex-bridge-review.py (60284310; 599 行 stdlib-only)
+    - fixtures/review-bridge/raw-approved-plan.md (ef515983)
+    - fixtures/review-bridge/raw-requires-changes-plan.md (ef8f789a)
+    - fixtures/review-bridge/raw-approved-code.md (886c1d74)
+    - fixtures/review-bridge/raw-requires-changes-code.md (32ac08cc) ← F11
+    - fixtures/review-bridge/raw-missing-verdict.md (c1339c56)
+    - fixtures/review-bridge/raw-multiple-verdict.md (e64ce3b9)
+    - fixtures/review-bridge/raw-malformed-missing-field.md (35b8f939)
+    - fixtures/review-bridge/raw-requires-changes-missing-sc.md (2612d241)
+    - fixtures/review-bridge/writer-degraded.out (68e957bb)
+    - fixtures/review-bridge/writer-failed.out (4ceeb8c7)
+    - reports/gd-v7-plan6.5-b.start.marker
+    - reports/gd-v7-plan6.5-b.before-hashes.txt
+    - reports/gd-v7-plan6.5-b.after-hashes.txt
+    - reports/gd-v7-plan6.5-b-codex-bridge.md (segment report)
+  
+  未触动 (反向证据):
+    commands/gd.md UNCHANGED 652617cad4c6f843
+    docs/gd-v7-claude-command.md UNCHANGED cd2b39771afcb587
+    manifest.gd-v7.json UNCHANGED 239389aec26ff1c1
+    templates/gd-plan-review-template.md UNCHANGED 32b30e6d4ae536e0
+    templates/gd-execution-review-template.md UNCHANGED ed8dbbcb59bee4a5
+    schema/gd-review-result.schema.json UNCHANGED 4fe3255f50e472a9 (复用作 mapped 唯一权威)
+    /Users/praise/.claude/commands/gd.md NOT_PRESENT (Plan D 解冻 hold)
+    旧 /review writer / send-wait / 旧 /rev / hooks 全部未尝试修改
+
+VALIDATION_EVIDENCE: |
+  (1) Wrapper syntax: python3 -c "import ast; ast.parse(...)" → SYNTAX_OK
+  
+  (2) F9 fail-closed:
+      python3 scripts/gd-codex-bridge-review.py run-bridge --kind plan --target /tmp/x --cwd /tmp --out /tmp/y
+      → exit 2 + stderr "live-transport flag required for actual delivery" ✓
+  
+  (3) self-test 15/15:
+      8 parse fixtures: 4 positive (approved-plan/code, requires-changes-plan/code) + 4 negative (missing-verdict, multiple-verdict, malformed-missing-field, missing-sc) ✓
+      5 merge fixtures: claude-approved+codex-approved → APPROVED; claude-approved+codex-requires-changes → REQUIRES_CHANGES; claude-approved+codex-timeout → FAILED (matrix #4 收紧); claude-failed+codex-approved → FAILED; claude-failed+codex-requires-changes → FAILED ✓
+      2 writer stdout fixtures: writer-degraded.out → degraded/FAILED; writer-failed.out → failed_to_run/FAILED ✓
+  
+  (4) e2e parse-transport:
+      python3 scripts/gd-codex-bridge-review.py parse-transport --kind plan --target fixtures/plans/phase2-good-plan.md --raw-result fixtures/review-bridge/raw-approved-plan.md --out $TMPDIR/test.json
+      → completed/APPROVED, reviewer=codex, schema passing ✓
+  
+  (5) 5 active state files unchanged (与 before-hashes.txt 比对):
+      ✓ commands/gd.md UNCHANGED
+      ✓ docs/gd-v7-claude-command.md UNCHANGED
+      ✓ manifest.gd-v7.json UNCHANGED
+      ✓ templates/gd-plan-review-template.md UNCHANGED
+      ✓ templates/gd-execution-review-template.md UNCHANGED
+  
+  (6) 裸 VERDICT regression (commands/docs/templates/schema/scripts):
+      grep -REn "^VERDICT:" → 0 hits ✓
+      (fixtures/review-bridge/ 与 fixtures/review-sidecar/ 内含 VERDICT: 是合规的 raw transport / legacy fixture)
+  
+  (7) ~/.claude no-write audit:
+      find ~/.claude/{commands,scripts/hooks,handoff,state} -newer marker -type f
+      → 仅 state/review-chain-verify/touched/<sessionId>.json (历史 review chain) → attributable=0 ✓
+  
+  (8) installed copy: NOT_PRESENT ✓
+  
+  (9) Schema 唯一权威: schema/gd-review-result.schema.json hash UNCHANGED；wrapper validate_mapped_schema 复用相同字段集
+
+KNOWN_LIMITATIONS:
+  - run-bridge --live-transport 依赖旧 writer + Codex CLI + 网络；本 review 未实跑 (sandbox 阻 chatgpt.com)；e2e 由 Plan E 在网络可达环境验证
+  - bridge wrapper 是 candidate；/gd review plan/code 仍 local_only/pending_future_plan，需 Plan E 接线 + smoke 才升 active
+  - Plan 6 v3 raw-*.md fixtures 不参与 bridge self-test；保留供 deprecated direct sidecar parser 使用
+  - manifest revisions[1.3.0] 仍标 completed_with_constraint；Plan E 时统一标 superseded_by 1.4.0
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: commands/review.md §审查标准；REQUIRES_CHANGES 仅当 active path 失败 / 用户目标未完成 / state 影响后续运行 / 核心验证缺失

@@ -1,0 +1,29 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+REVIEW_FOCUS: Finding 1 修复验证 — §5.2 concept slug 列表补 concept- 前缀
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: targeted_fix
+PREVIOUS_FINDINGS: |
+  Finding 1 [P2] Baseline freeze §5.2 concept slug 列表缺 concept- 前缀
+  修复：L108 context-engineering... → concept-context-engineering...
+
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+BASELINE_CONFIDENCE: high
+ONE_REVIEW_ONLY: true
+
+CHANGESET_OR_PLAN: |
+  修复文件：docs/phase-c-reports/active-maintenance-p2-clean-baseline-2026-05-08.md
+  L108 前：| concept | 4 | context-engineering, harness-engineering, large-language-model, mcp-tool-use |
+  L108 后：| concept | 4 | concept-context-engineering, concept-harness-engineering, concept-large-language-model, concept-mcp-tool-use |
+
+VALIDATION_EVIDENCE: |
+  rg 验证：文件 L108 含 "concept-context-engineering, concept-harness-engineering, concept-large-language-model, concept-mcp-tool-use" ✓
+  实际 frontmatter 对照：
+    wiki/concepts/concept-context-engineering.md:3 → slug: concept-context-engineering ✓
+    wiki/concepts/concept-harness-engineering.md:3 → slug: concept-harness-engineering ✓
+    wiki/concepts/concept-large-language-model.md:3 → slug: concept-large-language-model ✓
+    wiki/concepts/concept-mcp-tool-use.md:3 → slug: concept-mcp-tool-use ✓
+  除本行外无其他修改
+
+KNOWN_LIMITATIONS: none

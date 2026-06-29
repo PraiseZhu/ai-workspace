@@ -1,0 +1,80 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: app_code
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: collect_all_chats signature/call contract; run_daily isolation (daily vs full chats); dry-run log source; test patch correctness; backward compat (weekly run unaffected)
+REVIEW_FOCUS_SOURCE: domain_matrix
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project Doki
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project Doki
+BRANCH: main
+BASELINE: baseline_head: 1fc24e9cda13b7878ae734445d9eea2c35e24784 | current_head: 1fc24e9cda13b7878ae734445d9eea2c35e24784 | head_relation: same | plan baseline review_status: pending (not approved) → BASELINE_CONFIDENCE: low | 本轮改动: feishu/collector.py, main.py, tests/test_daily_filter.py(untracked) | 执行前已有改动: config.py, feishu/card_daily.py, llm/prompts.py, llm/summarizer.py, model_lock.py, verify_all.py | 未跟踪文件: tests/ | 生成/缓存文件: __pycache__, venv/
+PROJECT_GOAL: DOKI 每日快报采集仅覆盖 DAILY_ALLOWED_PROJECTS 白名单群，周报路径不受影响。
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 固定 collect_all_chats(days,chat_configs=None) 合约，run_daily() 强制通过 load_daily_chat_configs() 过滤，测试验证隔离。
+SUCCESS_CRITERIA: 1) collect_all_chats(chat_configs=None) 保持现有行为；2) run_daily() 传入 daily_configs 而非 None；3) dry-run 日志群名来自 daily_configs；4) 测试隔离断言通过 (1 passed)
+IN_SCOPE: feishu/collector.py collect_all_chats 签名+实现; main.py run_daily() 调用链; tests/test_daily_filter.py 新测试
+OUT_OF_SCOPE: config.py load_daily_chat_configs() 内部实现; weekly run() 路径; 飞书 API 实现
+USER_ACCEPTED_DECISIONS: 1) chat_configs=None 作为周报路径不变的默认值; 2) 测试用 patch 在 with 块内 import main（在单文件测试中可用）
+CHANGESET_OR_PLAN: 
+=== feishu/collector.py diff ===
+-def collect_all_chats(days: int = 7) -> list:
+-    """采集所有配置群的消息"""
+-    chat_configs = config.load_chat_configs()
++def collect_all_chats(days: int = 7, chat_configs: list | None = None) -> list:
++    """采集所有配置群的消息
++    Args:
++        days: 拉取最近多少天的消息
++        chat_configs: 指定群列表；None 时内部调用 config.load_chat_configs()（周报路径不受影响）
++    """
++    if chat_configs is None:
++        chat_configs = config.load_chat_configs()
+     if not chat_configs:
+-        logging.warning("chat_configs.yaml 中没有配置任何群")
++        logging.warning("没有可采集的群（chat_configs 为空）")
+         return []
+
+=== main.py diff (run_daily) ===
+-    chat_configs = config.load_chat_configs()
+-    chat_ids = [c["chat_id"] for c in chat_configs if c.get("chat_id")]
++    daily_configs = config.load_daily_chat_configs()
++    chat_ids = [c["chat_id"] for c in daily_configs if c.get("chat_id")]
+     if chat_ids:
+         build_name_map(chat_ids)
+-    chat_results = collect_all_chats(days=1)
++    chat_results = collect_all_chats(days=1, chat_configs=daily_configs)
+     if dry_run:
++        names = [c["name"] for c in daily_configs]
++        logging.info(f"[dry-run] 每日快报群列表（{len(names)}个）: {', '.join(names)}")
+         logging.info("[dry-run] 不发送私信，仅终端输出")
+
+=== tests/test_daily_filter.py (new, 44 lines) ===
+UNKNOWN_CHAT = {"chat_id": "oc_unknown", "name": "未知群", "project": "未知"}
+ALLOWED_CHAT = {"chat_id": "oc_torchlight", "name": "火炬之光设计群", "project": "火炬"}
+def test_run_daily_only_collects_daily_configs(capsys):
+    collected_configs = []
+    def fake_collect(days, chat_configs=None):
+        if chat_configs is not None:
+            collected_configs.extend(chat_configs)
+        return []
+    with (
+        patch("config.load_chat_configs", return_value=[UNKNOWN_CHAT]),
+        patch("config.load_daily_chat_configs", return_value=[ALLOWED_CHAT]),
+        patch("feishu.collector.collect_all_chats", side_effect=fake_collect),
+        ...
+    ):
+        import main
+        main.run_daily(dry_run=True)
+    chat_ids = [c["chat_id"] for c in collected_configs]
+    assert ALLOWED_CHAT["chat_id"] in chat_ids
+    assert UNKNOWN_CHAT["chat_id"] not in chat_ids
+
+VALIDATION_EVIDENCE: pytest tests/test_daily_filter.py -v → 1 passed in 0.39s
+KNOWN_LIMITATIONS: 测试依赖 import main 在 patch with 块内（首次 import 时模块级 from...import 绑定被 patch 覆盖）；如果 main 已在 sys.modules 中则 patch feishu.collector.collect_all_chats 不生效。当前单文件单次运行下无此风险。
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: REQUIRES_CHANGES 仅用于 active path 失败、用户目标未完成、core validation 缺失等 blocker 场景。P3 进 Residual Risk。

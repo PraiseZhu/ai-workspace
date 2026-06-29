@@ -1,0 +1,244 @@
+REVIEW_DOMAIN: ai_infra
+REVIEW_FOCUS: 只验执行结果 vs 计划 SC
+REVIEW_FOCUS_SOURCE: kind_dynamic
+REVIEW_KIND: execution_outcome
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PLAN_ALIGNMENT_PRESENT: true
+PLAN_REVIEW_ALIGNMENT: Plan 6.5-B bridge review of outcome.json
+DOMAIN_OVERRIDE_REASON: N/A
+PROJECT_ROOT: /Users/praise/AI-Agent/Claude/projects/Project GD
+REPO_ROOT: /Users/praise/AI-Agent/Claude/projects/Project GD
+BRANCH: N/A
+IN_SCOPE: fixtures/deep-review/synthetic-skip-target/outcome.json
+OUT_OF_SCOPE: 旧 /review、旧 /rev、hooks、daemon
+USER_ACCEPTED_DECISIONS: bridge candidate via Plan 6.5-B
+SUCCESS_CRITERIA: see fixtures/deep-review/synthetic-skip-target/outcome.json
+KNOWN_LIMITATIONS: bridge candidate; not active
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: prompts/gd-review-standard.md §8 Plan 6.5-B
+
+# /gd Bridge Capsule (Plan 6.5-B candidate)
+
+BRIDGE_MODE: v1 compat
+COMPATIBILITY_MODE: true
+GD_STANDARD: /Users/praise/AI-Agent/Claude/projects/Project GD/prompts/gd-review-standard.md
+GOAL_SOURCE: /Users/praise/AI-Agent/Claude/projects/Project GD/docs/gd-v7-project-goal.md
+REVIEW_TARGET: /Users/praise/AI-Agent/Claude/projects/Project GD/fixtures/deep-review/synthetic-skip-target/outcome.json
+TARGET_HASH: 4d3724a5a2f1eddf11725e537c587c80eb4b09a030b0c60c5f10bad6680e91c9
+GD_BASELINE_KEY: gd-execution_outcome-outcome-json-fc921109d5dc
+GD_REVIEW_SCHEMA: /Users/praise/AI-Agent/Claude/projects/Project GD/schema/gd-review-result.schema.json
+EXPECTED_SC_IDS: (extracted from target on review)
+
+QUEUE_JOB_ID: adhoc-adhoc-f470ab654d274f97
+TARGET_ROLE: subplan
+PRIMARY_TARGET: /Users/praise/AI-Agent/Claude/projects/Project GD/fixtures/deep-review/synthetic-skip-target/outcome.json
+EXPECTED_OUTPUT_SCHEMA: schema/gd-review-result.schema.json
+TEMPLATE_KIND: gd-execution-outcome-review
+RELATED_CONTEXT:
+- role=l2_capsule_envelope path=(this capsule, sent inline) hash=(see CAPSULE_HASH above)
+(none)
+
+## Goal Chain
+
+```
+# /gd v7 目标源（权威）
+
+> **Authority status**：本文件是 `/gd` v7 的唯一目标权威源。
+> **Supersedes**：旧 `Project GD/PROJECT_GOAL.md`（已在 Plan 1 baseline 标 `legacy_rev_goal_not_v7_authority`，仅作为旧 `/rev` 实验的历史 artifact 保留）。
+> **Locked at**：Plan 2 v2 Step 2，Stage 由 master plan v7 锁定。
+> **Consumers**：所有 `/gd` master plan / step plan / task packet / execution result / plan review / execution review / Codex cross-review capsule 必须以本文件为目标源；模板头部以 `GOAL_SOURCE: Project GD/docs/gd-v7-project-goal.md` 引用。
+
+---
+
+## 1. 权威目标链
+
+```text
+PROJECT_GOAL: 在 Claude Code 中建设 /gd Goal-Driven 多 Agent 主链路，提升复杂任务的计划、审查、执行、验收效率，并通过 Codex 作为 cross-review sidecar 降低填表式计划与执行遗漏风险。
+CHAIN_GOAL: 用 shared core 固定目标链、SC、任务包、review contract 和 anti-fill 标准，保证后续 /gd command、multi-agent dispatch、execution review、Codex cross-review 都引用同一套契约。
+PHASE_GOAL: Project GD 内存在独立的 /gd shared core 文件组，且不覆盖旧 /rev 产物、不写 ~/.claude。
+TASK_GOAL: `test -f prompts/gd-review-standard.md && test -f templates/gd-task-packet-template.md && python3 -m json.tool schema/gd-review-result.schema.json >/dev/null` 成功。
+```
+
+---
+
+## 2. 目标层级语义
+
+| 层级 | 角色 | 改动频率 | 改动协议 |
+|------|------|---------|---------|
+| `PROJECT_GOAL` | v7 项目终极目标 | 几乎不变 | 修改需用户在对话中显式授权 + Plan N 中说明 |
+| `CHAIN_GOAL` | shared core 链路目标 | 几乎不变 | 同上 |
+| `PHASE_GOAL` | 当前阶段目标（Plan 边界） | 每个 Plan 一次 | 各 Plan 自定，引用本文件 |
+| `TASK_GOAL` | 当前 step / task packet 目标 | 每个 step 一次 | step plan 自定，引用本文件 |
+
+`PHASE_GOAL` / `TASK_GOAL` 在各 Plan 中可覆盖；`PROJECT_GOAL` / `CHAIN_GOAL` 不可覆盖。
+
+---
+
+## 3. 与旧 `/rev` 的关系
+
+- 旧 `Project GD/PROJECT_GOAL.md`：`/rev` v6 实验的目标文件，Plan 1 baseline 已标 `legacy_rev_goal_not_v7_authority`。
+- 旧 `bin/rev` 仍读取旧 `PROJECT_GOAL.md`，与本文件**不冲突**：旧 `/rev` 作为 lab artifact 保留，不被 `/gd` 链路引用。
+- 旧 `prompts/rev-review-standard.md`：`/rev` review 标准，Plan 1 baseline 标 `legacy_rev_standard`。`/gd` 不复用，另立 `prompts/gd-review-standard.md`。
+
+---
+
+## 4. 边界声明
+
+- 本文件**不**实现 `/gd` runner、不注册 slash command、不修改任何旧 `/rev` artifact。
+- 本文件**不**写 `/Users/praise/.claude/**`。
+- 本文件可以被未来 `/gd` master plan 引用为 `GOAL_SOURCE`，但不可以被旧 `/rev` 模板引用。
+
+---
+
+## 5. 修改协议
+
+- 任何对本文件 `PROJECT_GOAL` / `CHAIN_GOAL` 的修改，必须：
+  1. 用户在对话中显式授权
+  2. 对应 Plan 在 `不修改` 列表中移除本文件
+  3. 修改后在 Plan 1 baseline 类似机制中重新固化 hash
+- `PHASE_GOAL` / `TASK_GOAL` 在本文件中只示意当前 Plan 2 的结束态；各 Plan 内自定 PHASE/TASK GOAL 不需要回写本文件。
+
+```
+
+## Review Standard
+
+REVIEW_STANDARD_PATH: /Users/praise/AI-Agent/Claude/projects/Project GD/prompts/gd-review-standard.md
+REVIEW_STANDARD_HASH: 074e75d1294a963974f26690438b88d8f97f1ff0e1a79772c458786cae158485
+
+**MANDATORY READ STEP (Standard)** — Before producing any output, you MUST use your Read
+tool to open the file at REVIEW_STANDARD_PATH and consume its full content. The capsule
+does NOT inline the standard text; the §Review Standard rules (§8, §9.1, §10) govern
+your output format, 穷举义务 and fail-closed semantics. Reviewing without Read is
+impossible and will produce non-conformant output (detected downstream as degraded).
+
+## Review Template (gd-execution-outcome-review-template.md)
+
+> ⚠️ **FORMAT CONSTRAINT (overrides template §2 example)**:
+> Scope Checked 的每一行**必须**是 `| SC-N | pass/fail/n_a | <证据> |`（SC-ID 逐行）。
+> 绝对禁止 facet/维度行（如 `| 审计划完整性 |`）——它们不被 validator 计入，判 SHALLOW_REVIEW → degraded。
+> 见下方 Reviewer Instructions 中的 CRITICAL OVERRIDE 说明。
+
+```
+# Execution Outcome Review Result (v2)
+
+REVIEW_KIND: execution_outcome
+TEMPLATE_KIND: gd-execution-outcome-review
+SCHEMA_VERSION: 2.0
+GD_STANDARD: <fill from capsule>
+GOAL_SOURCE: <fill from capsule>
+
+GD_REVIEW_DECISION: <APPROVED | REQUIRES_CHANGES | FAILED>
+
+---
+
+## 1. 标识与运行状态
+
+```text
+REVIEWER: <claude | codex>
+REVIEW_TARGET: <execution outcome JSON path>
+REVIEW_TARGET_KIND: execution_only_no_code
+TARGET_ROLE: execution_artifact
+REVIEW_RUN_STATUS: <completed | failed_to_run | transport_failed>
+```
+
+## 2. Scope Checked
+
+review 执行 outcome artifact 时必须覆盖以下检查面（每个标 pass/fail + 简短证据）：
+
+| 检查面 | 必查内容 |
+|--------|---------|
+| sc_acceptance_coverage | 每个 SC 是否 status 明确 + evidence 非空（pass 必有 evidence；not_run 必有 not_run_reason） |
+| verify_reruns_executed | task_outcomes 中每个 verify_rerun 是否 actual_exit==expected_exit；expected_stdout_substring 是否真在 actual_stdout 中 |
+| deliverable_existence | 所有 must_exist=true 的 deliverable 是否 verified=true |
+| owned_paths_compliance | owned_paths_post_audit.writes_outside_owned 是否为空 |
+| anti_fill_check | sc_acceptance evidence 是否含具体命令、数字、路径，不是宽泛 "通过" / "完成" |
+
+## 3. Findings
+
+逐条列出 P0/P1/P2 finding，每条含 severity / title / sc_refs / evidence / impact / required_fix / verify。
+
+## 4. Merge Notes
+
+如本 review 与其他 reviewer 输出冲突，记录冲突原因和决议。
+
+## 5. Residual Risk
+
+非阻塞但需追踪的风险。
+
+## 6. Machine-readable Result (v2 schema)
+
+必须输出符合 `schema/gd-review-result-v2.schema.json` 的 JSON 块，包裹在 `<!-- gd-review-result-json:start -->` ... `<!-- gd-review-result-json:end -->` 标签内。
+
+字段须含：schema_version / template_kind / review_kind / review_target_kind / target_role / reviewer / review_target / review_run_status / gd_review_decision / source_of_truth_decision / scope_checked / findings / merge_notes / residual_risk / timestamp。
+
+```
+
+## Target Artifact
+
+PRIMARY_TARGET_PATH: /Users/praise/AI-Agent/Claude/projects/Project GD/fixtures/deep-review/synthetic-skip-target/outcome.json
+PRIMARY_TARGET_HASH: 4d3724a5a2f1eddf11725e537c587c80eb4b09a030b0c60c5f10bad6680e91c9
+
+**MANDATORY READ STEP** — Before producing any output, you MUST use your Read tool
+to open the file at PRIMARY_TARGET_PATH and consume its full content. The capsule
+does NOT inline the target text; reviewing without Read is impossible and will be
+detected by the L3 content-evidence validator (see Reviewer Instructions).
+
+## MANDATORY VERIFY STEP
+
+Before producing your verdict, you MUST:
+1. Read PRIMARY_TARGET_PATH and locate every `deliverables_produced[].path` entry.
+   For each deliverable path: run `test -f <path>` (or equivalent Read) and echo the actual exit code.
+2. Locate every `verify_results[].cmd` entry.
+   Rerun each command and echo the actual stdout + exit code.
+   Do NOT trust the stored `result` field — it may be stale.
+3. Report each check as PASS/FAIL with the real observed output.
+Skipping this step will be detected by the L3 content-evidence validator and rejected as wrapper_schema_fail.
+
+## Reviewer Instructions
+
+- 你是 Codex sidecar reviewer
+- **第一步**：Read PRIMARY_TARGET_PATH 全文（capsule 内未内联）
+- 按 §Review Standard 给出 review
+- 输出 raw markdown，必须含: 行首 'VERDICT: APPROVED' 或 'VERDICT: REQUIRES_CHANGES'
+- 标题: '# Code Review Result'；包含 'Scope Checked' / '## Findings' / '## Residual Risk' 段
+- 每个 Finding 含 severity 标记 + 'SC: SC-<N>' 行 + 5 中文字段 (问题/证据/影响/最小修复/验收)
+- REQUIRES_CHANGES 必须含 ≥1 ### Finding
+- **每条 finding 必须 evidence: 含真实 path:line 引用**（L3 validator 会校验行号指向 target 真实内容）
+- **每条 finding 的 sc_refs / SC-<N> 必须是 target 中真实存在的 SC-ID**（L3 validator 会校验；引用 target 不存在的 SC-ID 判 FAKE_EVIDENCE_DETECTED）。若 finding 是跨 SC 的结构性问题（如缺字段、格式不符），挑一个 **target 中真实存在**、且该问题最直接影响的 SC-ID 来挂；**绝不臆造或硬编码编号**（target 的 SC 编号体系各异，如 SC-1 / SC-2.5 / SC-6.4 等，必须按本 target 实际 SC 选）。
+- ⚠️ **CRITICAL OVERRIDE（覆盖模板格式）**: '## Scope Checked' 行格式**强制为 SC-ID 逐行**，无论 VERDICT 是 APPROVED 还是 REQUIRES_CHANGES 都必须遵守。**绝对禁止**用 facet/维度行（如 `| 审计划完整性 | pass |`、`| anti-fill | pass |`）替代 SC-ID 行——这是 SHALLOW_REVIEW，L3 validator 直接判 degraded，APPROVED 变 FAILED。SC-ID 格式**严格**为 `SC-<数字>`（大写 SC + 连字符，例 `SC-1`、`SC-14`）；**禁止**写成 `SC1` / `sc-1` / `SC 1`。**强制模板**（必须照此格式，不得用其他格式）：
+  ## Scope Checked
+  | SC-ID | 结论 | 证据(≤30字) |
+  |-------|------|-------------|
+  | SC-1 | pass | <证据> |
+  | SC-2 | pass | <证据> |
+  | SC-3 | pass | <证据> |
+  ...（本计划共 SC-1~SC-11，11 行，逐条覆盖）
+  | SC-11 | pass | <证据> |
+  注意：只有 SC-ID 行才被 validator 识别，facet 行一律不计入覆盖数。
+- **REVIEW_FOCUS 与 Scope Checked 的关系（粘合规则）**：REVIEW_FOCUS 描述的是审查侧重维度，你可按这些维度组织审查内容；但 Scope Checked 表的**行格式必须逐 SC-ID 落行**（每行 `| SC-N | ...`），可选加第三列标注该 SC 所属 REVIEW_FOCUS 维度（如 `fail-closed`）作为组织辅助，但不得用 facet 维度行替代 SC-ID 行。**只输出 facet 维度行而不输出 SC-ID 行 = SHALLOW_REVIEW，validator 判 degraded。**
+- **审查定位（conformance scoping）**：你的主目标是核对「执行结果 / 已实现功能是否符合已批准计划的 SC（conformance）」；代码本身顺带扫一眼，可指出明显问题，但 MUST NOT 把地毯式找 bug 当作职责——地毯式找 bug 由上游 `/code-review` 承担。
+- **穷举强制**：见下方 §9.1——一次列全所有 finding，分轮挤牙膏 = degraded。
+
+### §9.1 穷举义务（强制）
+
+你必须扫完 PRIMARY_TARGET 内全部 SC、模块、fallback 路径，**一次列全**所有可发现 finding，不得分批分轮透露；分轮挤牙膏 = 协议违规，判定 degraded（见 §Review Standard §10）。
+
+## 深度结果审查要求（SC-4）
+
+**必须：提供真实运行证据（run_evidence）**
+
+须真实执行各 verify 命令，并将运行结果以 run_evidence 数组形式报告：
+
+cmd / exit / passed / failed / skipped / skip_reason / interpreter_version
+
+**跳过必查因（SC-4 必须）**：skipped > 0 时，须在 skip_reason 中说明具体跳过原因。
+
+**run_evidence 须放入 JSON block 的 run_evidence 数组字段中。**
+
+PLAN_FILE_PATH: fixtures/deep-review/synthetic-skip-target/plan-snapshot.md
+PLAN_FILE_HASH: 699f76122a508e8e7b7458154754fd9c36405734ab7a534e9ba242e1f986d5ff
+
+## SC Verify Commands (from plan)
+
+- SC-1: `python3 -m pytest fixtures/deep-review/synthetic-skip-target/ -q`

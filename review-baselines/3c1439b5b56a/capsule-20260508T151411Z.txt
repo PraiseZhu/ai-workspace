@@ -1,0 +1,78 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Search Quality v0 — readonly evidence pack, no runtime/config mutation; query_source真实可追踪; runner只读; metrics不依赖缺失字段; automation_allowed全局0命中
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: query source 真实可追踪 + source_type分类正确; runner 只读合约(catalog.db sha256守护); self-test通过率; automation_allowed全局不变; hard fail门槛正确落地
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 无 git repo（Codex 目录非 git）；无 approved plan baseline（baseline key 3c1439b5b56a 中 latest-plan-baseline.json review_status=requires_changes，来自不同任务）。弱基线：cwd=/Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/akb2-toolbox-search-quality/v0，文件清单如下。
+  README.md (46 lines)
+  baseline-snapshot.md (61 lines)
+  blocked_insufficient_user_queries.md (95 lines)
+  query-source-audit.md (91 lines)
+  run-evidence.md (102 lines)
+  run-search-quality.sh (313 lines)
+baseline_head: N/A
+current_head: N/A
+head_relation: unknown
+PROJECT_GOAL: 为 cc-akb-search (L1 active) 建立只读搜索质量基线评估机制，不修改任何 runtime 状态
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: SQ-0 preflight + SQ-1 query source audit（触发 hard fail blocked_insufficient_user_queries）+ run-search-quality.sh runner + self-test 5/5 PASS
+SUCCESS_CRITERIA: (1) query-source-audit.md 每条 query 有 source_path/timestamp/source_type 分类依据; (2) n_user_observed < 7 → hard fail exit 2 + blocked_insufficient_user_queries.md; (3) runner 只读（不改 catalog.db/SKILL.md/MCP wrapper/AKB2.0 五件套）; (4) automation_allowed=true 全局 0 命中; (5) self-test 5/5 PASS; (6) catalog.db sha256 前后一致
+IN_SCOPE: run-search-quality.sh; baseline-snapshot.md; query-source-audit.md; blocked_insufficient_user_queries.md; run-evidence.md（均在 Codex/ai-infra/akb2-toolbox-search-quality/v0/）
+OUT_OF_SCOPE: SQ-2/3/4 未生成文件（被 SQ-1 hard fail 阻断）; Project AKB scripts（只读引用）; AKB2.0 五件套（只读引用）; MCP server（只读引用）; catalog.db（只读）; 本任务不含任何 runtime code 修改
+USER_ACCEPTED_DECISIONS: n_user_observed < 7 → hard fail 是预期内行为，不是 bug; 所有 13 次 akb_search 调用均 eval_observed，原因是 MCP 挂载前 23 天无法积累 user 调用; SQ-2/3/4 blocked 合理; 推荐等到 2026-05-15 重跑; README.md 为预先存在文件（非本轮创建）
+CHANGESET_OR_PLAN: 新建 5 个文件（无 git diff）：
+[NEW FILE] run-search-quality.sh — 313 lines
+[NEW FILE] baseline-snapshot.md — 61 lines
+[NEW FILE] query-source-audit.md — 91 lines
+[NEW FILE] blocked_insufficient_user_queries.md — 95 lines
+[NEW FILE] run-evidence.md — 102 lines
+
+run-search-quality.sh 关键路径：
+  - set -euo pipefail
+  - enforce_readonly() 白名单：仅 OUTPUT_DIR 可写
+  - sha256_file()：shasum -a 256 | awk '{print }'
+  - preflight()：检查 catalog.db / server.py / transcript dir 存在
+  - collect_queries()：内嵌 Python3，扫 JSONL transcript，分类 user/eval_observed
+  - run_baseline()：post-run sha256 比对（SQ-2 实现待 SQ-1 通过后补）
+  - self-test：5 项检查，exit 0（5/5 PASS 已验证）
+  
+Python SQ-1 classifier 关键逻辑：
+  - A4_CONTEXT_KEYWORDS = ["P1e A4", "P1c A4", "L1 eval", "A4 fixture", "V2 verify", "V1: 确认"]
+  - NONSENSE_PATTERNS = ["xyzzy", "xyz_nonexistent", "notexist", "qwerty_"]
+  - 前置用户消息中含 A4/eval 关键词 → eval_observed
+  - 无可追溯前置用户消息 → eval_observed（unverified 丢弃）
+  - n_user_observed < 7 → sys.exit(2)
+
+VALIDATION_EVIDENCE: 
+  [self-test] Running SQ-1 gate logic tests...
+  [PASS] catalog.db exists
+  [PASS] server.py exists
+  [PASS] transcript dir exists
+  [PASS] automation_allowed=true global 0 hits
+  [PASS] output dir writable
+  Self-test: 5 passed, 0 failed
+  exit=0
+  
+  bash run-search-quality.sh --collect-queries:
+  [SQ-1] Total calls: 13
+  [SQ-1] user_observed: 0
+  [SQ-1] eval_observed: 13
+  [SQ-1] HARD FAIL: n_user_observed (0) < 7
+  exit=2
+  
+  automation_allowed=true grep: 0 hits (PASS)
+  catalog.db sha256: 2082e717cf10a95d2de543188bdc16912112d44c1c45a1195a9d7ee219778612 (unchanged)
+
+KNOWN_LIMITATIONS: SQ-2/3/4 实现已框架化但 "implementation pending" 占位（有意为之，等 SQ-1 积累足够 user_observed 后继续）; n_user_observed=0 是预期内的硬约束，不是 bug; closure-manifest.json 仍为 L0/candidate 旧快照（独立修订点，不在本计划范围）
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: commands/review.md §审查标准；ai_infra domain matrix：runtime active, trigger surface, state/baseline, validation/runtime health

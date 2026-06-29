@@ -1,0 +1,72 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Plan 5 v2 execution dispatch — 4 patches (CLOSURE_STATUS定义/dispatch链式/4 negative fixture/hash drift)
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: validator dispatch chain (Patch #2); fixture exit code 正确性 (8 batch + 2 closure); CLOSURE_STATUS conditional fields (Patch #1); no-write audit phase5_attributable_count; hash drift recording in manifest revisions[1.2.0]
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+BRANCH: main
+BASELINE: baseline_key=960d31368ac0; plan_baseline_status=pending; BASELINE_CONFIDENCE=low; current_head=85563c7a0748dbfbdc13d64f58010e44bfdbd148; 本轮改动(untracked): 18 Plan 5 artifacts; 修改文件: execution-result-template/commands-gd.md/gd-v7-claude-command.md/manifest/shared-core-index; 执行前已有改动: CLAUDE.md/README.md(与Plan 5无关)
+PROJECT_GOAL: lab-only /gd multi-agent chain — Plan 5 execution dispatch: human_exec batch+closure report; batch validator with dispatch chain; 7 negative batch fixtures + 2 closure fixtures; machine-readable JSON block
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: Plan 5 v2 执行：新增 18 个 artifact + 修改 5 个文件，应用 4 个 Patch（CLOSURE_STATUS/dispatch chain/negative fixtures/hash drift）
+SUCCESS_CRITERIA: SC-0 start.marker:pass; SC-1 manifest 1.2.0:pass; SC-2 execution-dispatch.md:pass; SC-3 batch template:pass; SC-4(P1) closure template+schema:pass; SC-5a stdlib-only:pass; SC-5b valid-batch exit=0:pass; SC-5c~5e 3 original invalid:pass; SC-5f~5i 4 Patch#3 negative:pass; SC-5j dispatch chain:pass; SC-6a/6b closure mode:pass; SC-7 machine-readable block:pass; SC-8(P4) hash drift:pass; SC-9 shared-core-index §7:pass; SC-10 no-write attributable=0:pass
+IN_SCOPE: gd-validate-execution-batch.py; gd-execution-closure-report-template.md; gd-execution-closure-report.schema.json; fixtures/execution-batch/*.json (8); fixtures/execution-results/*.json (2); execution-result-template.md §8; manifest revisions[1.2.0]; shared-core-index §7; reports/gd-v7-execution-dispatch.md
+OUT_OF_SCOPE: agent_exec dispatch (Plan 5 future); Codex cross-review (Plan 6); anti-fill fixtures (Plan 7); live /gd execute; /gd command install
+USER_ACCEPTED_DECISIONS: Plan 5 scope=human_exec local_only; CLOSURE_STATUS 4-enum locked (Patch #1); dispatch validator chain via subprocess (Patch #2); 7 invalid batch fixtures=3 original + 4 Patch#3; hash drift in manifest revisions[1.2.0] (Patch #4); stdlib-only validator
+CHANGESET_OR_PLAN: |
+  NEW: scripts/gd-validate-execution-batch.py
+  - run_dispatch_validator(): subprocess.run([sys.executable, gd-validate-dispatch.py, dispatch_path]); exit\!=0 → fail-fast "dispatch map 校验失败"
+  - check_batch_structural(): REQUIRED_BATCH_FIELDS, gd_execution_status_json required for non-not_started tasks
+  - check_batch_semantic(): task_id uniqueness, wave_ref/track_ref existence, exec_status↔gd_exec_status consistency, task_id consistency, sc_refs↔verify coupling (anti-fill rule C), path traversal (".." in path.split("/")), ~/.claude protection
+  - check_closure_structural(): REQUIRED_CLOSURE_FIELDS, CLOSURE_STATUS enum, track_results non-empty, not_run_aggregation fields
+  - check_closure_semantic(): next_action required+>=10chars when blocked/failed, anti-fill keywords, constraint_notes required when closed_with_constraints, failed_tracks non-empty when failed
+  
+  NEW: templates/gd-execution-closure-report-template.md (Patch #1)
+  - CLOSURE_STATUS: closed|closed_with_constraints|blocked|failed
+  - next_action: required when blocked/failed (>=10 chars); forbidden phrases: 继续执行/请人工检查/后续处理
+  - constraint_notes: required when closed_with_constraints
+  
+  NEW: schema/gd-execution-closure-report.schema.json (Patch #1)
+  - closure_status enum: [closed, closed_with_constraints, blocked, failed]
+  - next_action/constraint_notes: type ["string","null"], minLength:10
+  
+  NEW: fixtures/execution-batch/ (8 fixtures: 1 positive + 7 negative)
+  - Patch #3 adds: json-block-missing/duplicate/path-traversal/task-id-mismatch
+  
+  NEW: fixtures/execution-results/ (2 fixtures: 1 positive + 1 negative)
+  
+  MODIFIED: templates/gd-execution-result-template.md
+  - Added §8: <\!-- gd-execution-status-json:start -->...<\!-- gd-execution-status-json:end -->
+  
+  MODIFIED: manifest.gd-v7.json
+  - version: 1.1.0 → 1.2.0; revisions[1.2.0] with before/after hashes for 5 files; patches_applied; execution_dispatch_artifacts; boundaries.modify_in_plan_5
+
+VALIDATION_EVIDENCE: |
+  fixture exit codes (实测, 全部正确):
+  valid-batch.json: exit=0 "校验通过：batch_id=batch-valid-fixture-wave1"
+  missing-verify-invalid.json: exit=1 "verify_results 必须是非空数组 + anti-fill 规则 C" (2 violations)
+  skipped-no-reason-invalid.json: exit=1 "exec_status='skipped' 但 not_run_reason 为 null"
+  status-mismatch-invalid.json: exit=1 "exec_status/gd_execution_status_json.exec_status 不一致"
+  json-block-missing-invalid.json: exit=1 "缺字段 gd_execution_status_json" (6 violations)
+  json-block-duplicate-invalid.json: exit=1 "exec_status/gd_execution_status_json.exec_status 不一致"
+  path-traversal-invalid.json: exit=1 "路径含 '..' 路径穿越: 'fixtures/dispatch/../../../etc/passwd'"
+  task-id-mismatch-invalid.json: exit=1 "gd_execution_status_json.task_id='t2-WRONG' 与外层 task_id='t1' 不一致"
+  valid-closure.json: exit=0 "校验通过：closure_id=closure-batch-valid-fixture-wave1-20260511"
+  failed-no-next-action-invalid.json: exit=1 "closure_status='failed' 时 next_action 必填（≥10 字符）"
+  
+  stdlib-only: imports confirmed (json/os/re/subprocess/sys/pathlib only)
+  no-write audit: raw=5 filtered=4 phase5_attributable=0 (filtered全为review-chain-verify外部并发)
+  stub grep: 0 matches for placeholder/TODO/FIXME in report
+  machine-readable block: 1 instance in execution-result-template
+
+KNOWN_LIMITATIONS: before-hash for commands/gd.md + docs/gd-v7-claude-command.md 只有16-char prefix (git untracked); manifest.gd-v7.json revisions[1.2.0].after_hash["manifest"] 为shared-core-index写入后的hash(14419d3f...)，报告写入后manifest不再修改; closure mode不需dispatch map不调用run_dispatch_validator
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: commands/review.md §审查标准; 不阻塞: non-active-path, style, listed known limitations

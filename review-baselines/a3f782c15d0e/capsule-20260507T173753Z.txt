@@ -1,0 +1,28 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: P2 Structure Lint v1 — task completion review: r04 fix + --strict mode + 3 new fixtures + manifests + phase report; Review 1 APPROVED + Review 2 APPROVED + C-5 12/12 PASS
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: task completeness (all 9 steps done); r04 fix end-to-end (code + fixtures + runtime evidence); --strict semantics verified; C-5 12 checks all pass; no regressions in v0 baseline
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/akb2-toolbox-lint
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: non-git snapshot. Plan: joyful-squishing-moonbeam.md. v0 sha256 baseline frozen and verified: run-lint.sh=6768f454e4ba (12-char prefix), r04=f10364e5c874. v1 phase complete per phase report status=complete.
+PROJECT_GOAL: AKB2.0 P2 Toolbox Structure Lint v1 — implement r04 false-negative fix + --strict mode + 3 new r04 fixtures; produce v1 manifests + phase report; run lint; review; C-5 gate
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: Task-level review of P2 lint v1 阶段 4 — verify all 9 steps complete, deliverables correct, no regressions, clean acceptance verdict
+SUCCESS_CRITERIA: 0 new hard fail; cc-akb-search r04 = 1 handoff; 11/11 fixtures; --strict exit 0; Review 1 APPROVED; Review 2 APPROVED; C-5 12/12 PASS
+IN_SCOPE: All v1 deliverables: run-lint.sh (326 lines), r04_sha256_match.sh (r04 fix), 3 new fixtures, toolbox-structure-rules-v1.md + .json, phase report p2-toolbox-structure-lint-v1-2026-05-08.md, lint-current-5-tools.json, review-handoff.md, 11 case-results
+OUT_OF_SCOPE: v0 files (verified byte-identical, not changed); r01-r03/r05-r08 rules (unchanged from v0, already reviewed in v0); 阶段3/5/6 (deferred)
+USER_ACCEPTED_DECISIONS: (1) --candidate-fixture deleted; (2) strict exit count semantics; (3) §成功标准 explicit; (4) C-5 check #12 v0 byte-identical; all 4 adopted suggestions implemented
+CHANGESET_OR_PLAN: Step 1: v0 baseline frozen. Step 2: v0→v1 fork. Step 3: r04 fix — iface_status extraction, eval field absent branching (active→hard_fail / candidate→handoff). Step 4: --strict flag added, correct exit semantics. Step 5: 3 new r04 fixtures with expected.json. Step 6: v1 manifests (rules-v1.md 147 lines, rules-v1.json 184 lines) + phase report skeleton. Step 7: lint run → 0 hard fail, 3 handoff (cc-akb-search r02/r04/r05), 11/11 fixtures. Step 8: Review 1 APPROVED (docs_content, 0 P1/P2) + Review 2 APPROVED (ai_infra, 0 P1/P2). Step 9: C-5 gate 12/12 PASS.
+VALIDATION_EVIDENCE: Run output: hard_fail_findings=0, handoff_findings=3 (all cc-akb-search expected), pass_count=37, total_findings=40. 11/11 fixture cases pass (including 3 new: r04-eval-workspace-version-missing→fail, r04-eval-workspace-version-drift→fail, r04-blocked-candidate-eval-missing→handoff). --strict exit 0. v0 byte-identical: run-lint.sh=6768f454e4ba, r04=f10364e5c874. 5 SKILL.md byte-identical (5af7/592c/3a31/df16/b669). P0 gate: automation_allowed true count=0. Phase report status=complete. Review 1 result: a3f782c15d0e/result-20260507T172556Z.md APPROVED. Review 2 result: a3f782c15d0e/result-20260507T173046Z.md APPROVED. C-5: 12/12 PASS.
+KNOWN_LIMITATIONS: AKB2.0 is non-git; byte-identical = sha256 comparison. run-evidence.md has v0 text (Review 2 P3, non-blocking). r01-r03/r05-r08 not re-reviewed (unchanged from v0, approved in v0 Review 2).
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: task mode — all acceptance criteria met; steps complete; deliverables verified; no regressions

@@ -1,0 +1,107 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Plan 5 v5 candidate code review (074706Z) APPROVED；本轮 review 验证 §7 final promotion 实际写入是否与候选阶段声明一致
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: state/baseline (manifest 1.2.1 active 是否完整含 supersedes/before_hash/after_hash); trigger surface (commands/gd.md /gd execute local_only 行为段落 + fail-closed); manifest/command/docs/index 跨文件一致性 (Plan 5 v5 标识统一); validator 移除 DRAFT header 后是否仍 functional; promotion 后 4 文件 hash drift 与候选报告 §5 声明一致
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  Candidate 阶段 code review (074706Z) APPROVED；候选报告 §9 残余风险声明：validator line 2 DRAFT header 未在候选阶段移除（应跟随 v5 promotion 一起改为 active）。
+  本轮 §7 promotion 已执行，需验证：(a) 候选报告 §5 列出的 promotion candidate 是否原样落地 (b) DRAFT header 是否随 promotion 移除 (c) 各文件 Plan 5 v5 标识统一
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+BRANCH: main
+BASELINE: HEAD=85563c7a (untracked); manifest version=1.2.1 active；revisions[]=[1.1.0, 1.2.0(retracted), 1.1.1, 1.2.1]；前次 candidate review 074706Z APPROVED；BASELINE_CONFIDENCE: high (有 approved candidate baseline + 完整 hash drift 链)
+PROJECT_GOAL: lab-only Goal-Driven /gd 多 agent 实验；本轮目标=完成 Plan 5 v5 §7 final promotion 后的 followup 验证
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 验证 §7 promotion 4 个 active 文件改动 + manifest 1.2.1 升级是否与候选报告 §5 声明一致；DRAFT header 修复是否完整
+SUCCESS_CRITERIA: (1) commands/gd.md /gd execute 表格行 = local_only + Plan 5 v5；行为段落含 batch+closure validator 调用 + fail-closed (2) docs/gd-v7-claude-command.md Owner Plan/Status/§2/§6 4 处一致 (3) docs/gd-v7-shared-core-index.md §7 标题/引言/§7.1/§7.3 升级到 active 1.2.1 (4) manifest revisions[1.2.1] 完整含 supersedes/before_hash/after_hash/v5_semantic_checks/review_evidence (5) pending_drafts.superseded_by=1.2.1 + execution_dispatch_artifacts.owner_revision=1.2.1 (6) validator DRAFT header 移除后正常 (7) consistency smoke 7/7 全过
+IN_SCOPE: §7 promotion 改动的 5 个文件（commands/gd.md / docs/gd-v7-claude-command.md / docs/gd-v7-shared-core-index.md / manifest.gd-v7.json / scripts/gd-validate-execution-batch.py 头注释 1 行）
+OUT_OF_SCOPE: §1-§5 已在候选阶段 review APPROVED；fixtures/_workdir 物理文件；reports/gd-v7-execution-dispatch-v5.md 报告内容（已 candidate 通过）
+USER_ACCEPTED_DECISIONS: (1) v5 收窄到 4 类语义校验 (2) human_exec only (3) DRAFT→active 升级在 promotion 时一并完成 (4) pending_drafts 保留作为审计轨
+CHANGESET_OR_PLAN: |
+  Step 7 promotion 改动 (5 文件)：
+
+  1. commands/gd.md — hash d78767506459b672 → 09e4e4ce08c0e6f8
+     - frontmatter description: Plan 4 → Plan 5 v5；execution dispatch human_exec 已上线
+     - Stage 文档 line 9: Plan 4 → Plan 5 v5
+     - CAPABILITY_STATUS 表头: Plan 5 阶段 → Plan 5 v5 阶段
+     - /gd execute 行: pending_future_plan → local_only (Plan 5 v5 已上线本地 human_exec batch + closure validator)
+     - /gd execute 行为段落: 替换 "Plan 4 阶段" pending 描述为 "Plan 5 v5 阶段" local_only
+       前置 artifact: validator + 2 templates + dispatch_map.json
+       执行流: batch validator (exit 0 必须) → closure validator (exit 0 必须) → 4 类 v5 语义校验
+       禁止: 声称 Codex cross-review；自行触发 child agent
+     - Fail-closed: 5 项明列 (前置缺失 / batch 非 0 / closure 非 0 / agent_exec or dry_run / ~/.claude 路径)
+
+  2. docs/gd-v7-claude-command.md — hash a2e42fd421080dbc → dad0c69a8aeabd6a
+     - Owner Plan: 加入 Plan 5 v5
+     - Status: Plan 5 v5 — execution dispatch human_exec 已接入 local_only
+     - §2 表格 /gd execute 行: pending_future_plan → local_only (Plan 5 v5)
+     - §6 进度表 Multi-agent execution dispatch 行: pending_future_plan → local_only ✓ (Plan 5 v5)
+
+  3. docs/gd-v7-shared-core-index.md — hash dd1ea1de065c86b5 → c074671fc9924b69
+     - §7 标题: 待执行草稿（v1.2.0 已回收）→ Plan 5 v5 execution dispatch（v1.2.1 active）
+     - §7 引言: ⚠ PENDING DRAFT → ✓ ACTIVE + 引用 reports/gd-v7-execution-dispatch-v5.md
+     - §7.1 active artifacts 表: 18 draft 项 → 16 v5 active 项 (validator + templates + schemas + positive + 4 v5 negative + 7 v2 inherited negative + closure positive/negative + report)
+     - §7.3 设计决策: Patch 集 → 收窄说明 + 4 类校验定义 + Promotion gate
+
+  4. manifest.gd-v7.json — hash 2278b00d9a73a494 → 73a5937cbc93a9b5
+     - version: 1.1.1 → 1.2.1
+     - 追加 revisions[1.2.1]: applied_at / owner_step="Plan 5 v5" / supersedes=["1.2.0"] / before_hash (8 文件) / after_hash (8 文件) / added_artifacts (10 项) / v5_semantic_checks (4 类定义) / v5_scope_narrowed_off (4 项延后) / review_evidence (followup + final review 路径)
+     - revisions[1.2.0]: 保持 status=retracted（不变）
+     - pending_drafts.plan_5_execution_dispatch: 追加 superseded_by=1.2.1 + promoted_with_fixes=true + promotion_note
+     - 顶层追加 execution_dispatch_artifacts: owner_revision=1.2.1 / validator / templates / schemas / positive_fixtures / negative_fixtures_v5_new / negative_fixtures_v2_inherited / execution_modes_supported=["human_exec"] / execution_modes_pending=["agent_exec","dry_run"]
+
+  5. scripts/gd-validate-execution-batch.py — hash 86261d0e863429232 → 9a1daab4de5f91d7
+     - line 2: "# DRAFT - Plan 5 v5 candidate; ..." → "# Plan 5 v5 — active validator (manifest revisions[1.2.1])；与 commands/gd.md /gd execute=local_only 同步上线"
+     - 仅头注释 1 行；逻辑不变；smoke (positive batch) 仍 exit 0 ✓
+
+VALIDATION_EVIDENCE: |
+  (1) 候选报告 §5 promotion candidate vs 实际落地：
+      §5.1 commands/gd.md /gd execute → local_only        ✓ 落地 (line 77)
+      §5.2 docs/gd-v7-claude-command.md 同步                ✓ 落地 (4 处)
+      §5.3 docs/gd-v7-shared-core-index.md §7 active 1.2.1  ✓ 落地 (标题/引言/§7.1/§7.3)
+      §5.4 manifest 新增 revisions[1.2.1] + pending_drafts.superseded_by + execution_dispatch_artifacts ✓ 落地
+
+  (2) 残余风险修复：
+      validator line 2 DRAFT header → "Plan 5 v5 — active validator..."  ✓ 已移除
+
+  (3) consistency smoke 7/7 (post-promotion)：
+      smoke 1 manifest JSON valid                           PASS
+      smoke 2 manifest version=1.2.1                         PASS
+      smoke 3 /gd execute = local_only in commands/gd.md     PASS (line 77 grep 1 hit)
+      smoke 4 positive batch                                  exit 0 ✓
+      smoke 5 positive closure                                exit 0 ✓
+      smoke 6 ALL invalid (12 fixtures)                       全 exit 1 ✓
+      smoke 7 bare VERDICT regression                         0 命中 ✓
+
+  (4) Promotion hash drift 全部符合预期：
+      ✓ commands/gd.md            d78767506459b672 → 09e4e4ce08c0e6f8
+      ✓ docs/gd-v7-claude-command a2e42fd421080dbc → dad0c69a8aeabd6a
+      ✓ docs/gd-v7-shared-core    dd1ea1de065c86b5 → c074671fc9924b69
+      ✓ manifest.gd-v7.json       2278b00d9a73a494 → 73a5937cbc93a9b5
+      ✓ scripts/gd-validate-...py 86261d0e86342923 → 9a1daab4de5f91d7 (DRAFT 移除后)
+
+  (5) 跨文件一致性核查：
+      commands/gd.md 第 77 行 "/gd execute | local_only | Plan 5 v5 已上线..." ✓
+      docs/gd-v7-claude-command.md §2 表格相同状态 ✓
+      docs/gd-v7-shared-core-index.md §7 标题 "v1.2.1 active" ✓
+      manifest.gd-v7.json version=1.2.1 + revisions[1.2.1] active ✓
+      所有引用 "Plan 5 v5" 标识统一
+
+  (6) 主动边界状态：
+      revisions[]: [1.1.0(active), 1.2.0(retracted), 1.1.1(active), 1.2.1(active)]
+      execution_dispatch_artifacts.owner_revision: 1.2.1 ✓
+      pending_drafts.plan_5_execution_dispatch.superseded_by: 1.2.1 ✓
+
+KNOWN_LIMITATIONS:
+  - manifest revisions[1.2.1].after_hash["manifest.gd-v7.json"] = "self_referential_see_report" sentinel (manifest 自指 hash 无法在写入前确定)；最终 hash 73a5937cbc93a9b5 在本 capsule §VALIDATION_EVIDENCE (4) 中记录
+  - candidate 阶段 valid-batch fixture sha 在候选 review (074706Z) capsule 中错写为 "1e9373dc34bb4163e8b4f8b8b77e21ad53657e29e31183ada526bb266f78c5d0d"[:64] truncated；before_hash 中已修正为完整字符串。不影响实际验证（fixture 内容无歧义）
+  - v5 显式收窄；高级语义 (verify truth / exec result block / sc_results / closure recomputation) 留待后续 plan
+  - reports/gd-v7-execution-dispatch.md 旧 v2 草稿报告未删除（保留作审计轨）；docs/gd-v7-execution-dispatch.md v2 设计文档同理
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: commands/review.md §审查标准；REQUIRES_CHANGES 仅当 active path 失败 / 用户目标未完成 / state 影响后续运行 / 核心验证缺失；followup 模式只允许新增 finding 当本轮 diff 引入 P1/P2 bug

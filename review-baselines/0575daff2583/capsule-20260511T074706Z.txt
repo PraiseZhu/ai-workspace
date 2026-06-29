@@ -1,0 +1,114 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Plan 5 v5 followup APPROVED (result-20260511T065615Z.md); 本 code review 验证 v5 §1-§5 执行结果，决定是否允许 §7 final promotion
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: validator v5 4 类语义校验正确实现 (wave membership / deliverable truth / owned_paths / physical existence); positive fixture 与 dispatch 严格对齐 (响应 v4 F1); active state 文件未被触动 (响应 v4 F2); v2 既有 negative fixtures cascade 行为正确无 false-pass; no-write audit ~/.claude/** attributable=0
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+BRANCH: main
+BASELINE: HEAD=85563c7a (no commits this session); manifest version 1.1.1 未变；commands/gd.md / docs / manifest active state 未触动 (hash 校验已 confirm)；BASELINE_CONFIDENCE: medium (plan baseline approved但 code-review baseline 未单独写)
+PROJECT_GOAL: lab-only Goal-Driven /gd 多 agent 实验；本轮目标=按 Plan 5 v5 §1-§5 实现 batch+closure validator 与 fixtures，candidate 阶段 (§7 promotion 待本 review pass)
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 验证 v5 candidate 实现是否 (a) 正确响应 v4 两个 blocker (b) v5 4 类语义校验真实生效 (c) 不污染 active state (d) cascade 行为安全
+SUCCESS_CRITERIA: positive batch+closure exit 0; 11 batch invalid + 1 closure invalid 全部 exit 1; v5 fixture reject 理由含 v5 prefix; commands/gd.md/docs/manifest hash 未变 (与 before-hashes.txt 比对); ~/.claude/** attributable_count=0; 报告 §5 列出 promotion candidate 但未写入 active 文件
+IN_SCOPE: scripts/gd-validate-execution-batch.py 改动 (header + check_v5_wave_membership + check_v5_deliverable_and_path + main 调用); fixtures/execution-batch/valid-batch.json (改写); fixtures/execution-results/valid-closure.json (改写); 4 个新 negative fixture; 2 个 _workdir/{t1,t2}/result.json 物理文件; reports/gd-v7-execution-dispatch-v5.md
+OUT_OF_SCOPE: §7 final promotion (commands/gd.md / docs / manifest 写入 1.2.1) — 必须本 review APPROVED 后单独执行; v4 中 verify truth/exec result block/sc consistency/closure recomputation 这 4 类未在 v5 实现 (v5 显式收窄)
+USER_ACCEPTED_DECISIONS: (1) v5 收窄 v4 范围至 minimum viable (2) 物理文件存在性按 cwd 解析 (3) v5 prefix 字符串作为 reject 理由可识别标记 (4) 1.2.1 仅在 review pass 后写
+CHANGESET_OR_PLAN: |
+  本轮 candidate 阶段全部产出 (10 处)：
+
+  修改 1 个：
+    - scripts/gd-validate-execution-batch.py
+      before: ab2844cc94af159ced7489daed19d2e551d818330a2a6e80e83117f7c5adf9e0
+      after:  86261d0e863429232f7bf100ccd394ad7e7adeea2bdc2353228f02d8c1a39725
+      改动：(1) 头部注释更新为 Plan 5 v5 candidate (保留 DRAFT marker 至 promotion)
+            (2) 新增 _is_under_owned_path() helper
+            (3) 新增 check_v5_wave_membership() — set(track_ref) == set(wave.track_ids)
+            (4) 新增 check_v5_deliverable_and_path() — deliverable truth + owned_paths + physical existence
+            (5) main batch 模式追加 v5 校验调用
+
+  改写 2 个 fixture：
+    - fixtures/execution-batch/valid-batch.json: task_results 覆盖 t1+t2; produced path = dispatch deliverable path; verify cmd = test -f 与 dispatch 对齐
+    - fixtures/execution-results/valid-closure.json: track_results 覆盖 t1+t2
+
+  新增 6 个：
+    - fixtures/dispatch/_workdir/t1/result.json (物理 deliverable)
+    - fixtures/dispatch/_workdir/t2/result.json (物理 deliverable)
+    - fixtures/execution-batch/wave-membership-missing-invalid.json (v5 校验 1)
+    - fixtures/execution-batch/deliverable-path-mismatch-invalid.json (v5 校验 2)
+    - fixtures/execution-batch/deliverable-missing-file-invalid.json (v5 校验 4)
+    - fixtures/execution-batch/deliverable-outside-owned-path-invalid.json (v5 校验 3)
+
+  报告：
+    - reports/gd-v7-execution-dispatch-v5.md (candidate 阶段；§5 列出 promotion candidate 但未写入)
+    - reports/gd-v7-execution-dispatch-v5.start.marker
+    - reports/gd-v7-execution-dispatch-v5.before-hashes.txt
+    - reports/gd-v7-execution-dispatch-v5.after-hashes.txt
+
+  未触动 (反向证据)：
+    - commands/gd.md hash d78767506459b672 (与 before 一致)
+    - docs/gd-v7-claude-command.md hash a2e42fd421080dbc (与 before 一致)
+    - docs/gd-v7-shared-core-index.md hash dd1ea1de065c86b5 (与 before 一致)
+    - manifest.gd-v7.json hash 2278b00d9a73a494 (与 before 一致)
+
+VALIDATION_EVIDENCE: |
+  (1) JSON validity:
+      python3 -m json.tool manifest.gd-v7.json >/dev/null → JSON_PASS
+
+  (2) Positive fixtures (must exit 0):
+      python3 scripts/gd-validate-execution-batch.py fixtures/execution-batch/valid-batch.json fixtures/dispatch/valid-dispatch.json
+        → "校验通过：batch_id=batch-valid-fixture-wave1" exit 0 ✓
+      python3 scripts/gd-validate-execution-batch.py --closure fixtures/execution-results/valid-closure.json
+        → "校验通过：closure_id=closure-batch-valid-fixture-wave1-20260511" exit 0 ✓
+
+  (3) ALL 11 batch invalid fixtures (must exit 1):
+      wave-membership-missing-invalid.json: exit 1
+      deliverable-path-mismatch-invalid.json: exit 1
+      deliverable-missing-file-invalid.json: exit 1
+      deliverable-outside-owned-path-invalid.json: exit 1
+      json-block-duplicate-invalid.json: exit 1 (v2 cascade safe)
+      json-block-missing-invalid.json: exit 1 (v2 cascade safe)
+      missing-verify-invalid.json: exit 1 (v2 cascade safe)
+      path-traversal-invalid.json: exit 1 (v2 cascade safe)
+      skipped-no-reason-invalid.json: exit 1 (v2 cascade safe)
+      status-mismatch-invalid.json: exit 1 (v2 cascade safe)
+      task-id-mismatch-invalid.json: exit 1 (v2 cascade safe)
+
+  (4) ALL closure invalid (must exit 1):
+      failed-no-next-action-invalid.json: exit 1
+
+  (5) v5 reject reason precision check:
+      wave-membership-missing → "v5 wave membership: wave='w1' 缺 task_results 覆盖 tracks ['t2']"
+      deliverable-path-mismatch → "v5 deliverable truth: ... 缺 dispatch required deliverable" + "v5 physical existence"
+      deliverable-missing-file  → "v5 physical existence: ... does-not-exist.json ... 物理文件/目录不存在"
+      deliverable-outside-owned-path → "v5 owned_paths: ... 不在 track='t1' owned_paths"
+
+  (6) Active state hash 不变 verification:
+      ✓ commands/gd.md UNCHANGED
+      ✓ docs/gd-v7-claude-command.md UNCHANGED
+      ✓ manifest.gd-v7.json UNCHANGED
+      grep "/gd execute" commands/gd.md → "pending_future_plan" 仍在 (§4 合约满足)
+
+  (7) Bare VERDICT regression:
+      grep -REn "^VERDICT:" commands/ docs/ templates/ schema/ scripts/ → 0 hits (exit 1) ✓
+
+  (8) no-write audit:
+      find ~/.claude/{commands,review-baselines,state,handoff,scripts/hooks} -newer reports/gd-v7-execution-dispatch-v5.start.marker -type f
+      去除 review-baselines/0575daff2583/* 与 heartbeat 后：
+      只剩 1 项: state/review-chain-verify/touched/<sessionId>.json — 由前次 plan review 写入，非 v5 execution attributable
+      attributable_count = 0 ✓
+
+KNOWN_LIMITATIONS:
+  - v5 显式收窄；v4 中 verify truth (PASS↔exit 0 强约束) / exec result markdown block / sc_results 一致性 / closure recomputation 4 类未实现 (后续 plan 处理)
+  - v5 physical existence 按 cwd 解析路径，需要调用者 cd 到 project root；fixture 测试已确认正确
+  - 报告 §5 promotion candidate 文本是 "意图描述"，实际 §7 promotion patch 是否原样落地需 promotion 时再校验 hash drift
+  - DRAFT header 仍在 validator line 2，promotion 时与 commands/gd.md 同步移除
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: commands/review.md §审查标准；REQUIRES_CHANGES 仅当 active path 失败 / 用户目标未完成 / state 影响后续运行 / 核心验证缺失；本 review 是 candidate 阶段 gate，pass 才允许 §7 promotion

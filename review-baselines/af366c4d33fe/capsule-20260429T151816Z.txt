@@ -1,0 +1,113 @@
+REVIEW_KIND: plan
+REVIEW_DOMAIN: app_code
+PLAN_REVIEW_ALIGNMENT: 诊断驱动恢复，V2 verifier 抽样诊断 + backlog 治理 + pipeline 指标恢复趋势
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: V2 verifier vs translator 产出差距诊断; backlog 治理决策是否基于证据; pipeline 健康指标恢复趋势
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+BRANCH: main
+BASELINE:
+  baseline_head: a2fffc5b3ea6110f372cd2841bb9a9b2b0f559d7
+  current_head: a2fffc5b3ea6110f372cd2841bb9a9b2b0f559d7
+  head_relation: same
+  dirty_status: clean
+  本轮改动: 仅 plan 文件 /Users/praise/.claude/plans/zany-seeking-melody.md
+  执行前已有改动: 无
+  未跟踪文件: 无
+  生成/缓存文件: N/A
+PROJECT_GOAL: 让 AKB 知识库恢复到健康状态 (V2 pass rate 回升 + backlog 治理 + concept 覆盖恢复)
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 诊断 V2 翻译验证 8.2% pass rate 崩塌的根因（prompt/model/verifier 三选一），分阶段恢复主线流动并治理失败堆积
+SUCCESS_CRITERIA:
+  - .lock-model 当前 stale 已清除
+  - sample-check --n 10 跑通且与 baseline 对齐（无模型静默升级）
+  - V2 失败 5 条样本人工目检完成，三选一结论
+  - 修复后小批 10 篇试跑 V2 pass rate ≥ 50%
+  - expired 55 / quarantine 130 / rejected 170 各自有归档/重试决策
+  - notes_no_concepts 245 → < 50
+  - retire_reddit_manifest*.jsonl 归档
+  - 工作区 clean
+IN_SCOPE:
+  - Phase 0 解阻塞（清 stale lock + 验证 backend）
+  - Phase 1 sample-check + V2 失败抽样诊断
+  - Phase 2 单一修复（修 prompt 或调 verifier 或回滚模型，三选一）
+  - Phase 3 小批 10 篇试跑验证修复效果
+  - Phase 4 失败堆积治理（expired/quarantine/rejected 决策表 + 受控 SQL 写）
+  - Phase 5 concept backfill（独立路径）
+  - Phase 6 manifest 归档 + 最终 status 验收
+  - 可能修改: scripts/pipeline/trans_verifier.py:268 阈值 OR translator system prompt OR 模型回滚（三选一）
+OUT_OF_SCOPE:
+  - 不改 scripts/utils/model_lock.py（用户已确认 0 字节 lock 不是 bug）
+  - 不改 scripts/utils/litellm_client.py is_available timeout（独立任务）
+  - 不改 LaunchAgent / .env / llama-swap / 模型权重
+  - 不批量动 backlog 1192 条（先靠定时任务消化）
+  - 不重新 retire reddit / 不动 source_state
+  - collector empty_response 源（agentsicworld）独立任务
+  - LaunchAgent stderr getcwd 噪音（独立任务）
+USER_ACCEPTED_DECISIONS:
+  - V2 修复策略: 先抽样诊断（不直接调阈值）
+  - backlog 处理: 小批试跑 10 篇（不全量）
+  - 失败治理: 纳入本计划（expired/quarantine/rejected）
+  - lock 管理: 只清 stale，不改代码
+  - 不在 V2 修好之前批量跑 synth/translate
+CHANGESET_OR_PLAN: <plan 全文见 /Users/praise/.claude/plans/zany-seeking-melody.md>
+
+# Plan: AKB 知识库健康恢复
+
+## Context（关键事实，已实测）
+- llama-swap 在线（PID 1956 LISTEN :8080，/v1/models 返回 6 模型 200）
+- config/.env 有 LITELLM_API_KEY，main.py:18 已 load_dotenv
+- index/.lock-model 0 字节是 release() 正常产物（os.ftruncate + unlock + close 不删文件）
+- 22:57 synth 报 unavailable 疑似 llama-swap 模型冷启动 > 10s timeout（litellm_client.py:36）
+
+## V2 真实问题
+- pass rate 8.2%（红线 70%）
+- failed_reason 主因: V2: [L2_coverage] heading match ratio=0.17~0.50（共 250+ 条）
+- 算法位于 trans_verifier.py:230-268，阈值 < 0.7 fail，使用 _FAMILY_MAP 中英 template 双向匹配
+
+## 失败堆积清单
+- expired 55 (site:20 / blog:11 / course:9 / github:7)
+- quarantine 130 (low_quality_forum_noise)
+- rejected 170, state_repair 90
+- synth_backlog 1192, notes_no_concepts 245
+
+## Phase 摘要
+- Phase 0: rm stale lock + 验证 backend (5 min)
+- Phase 1: sample-check + 5 条 V2 fail 抽样诊断 (30 min)
+- Phase 2: 三选一修复（prompt/model/verifier）(60 min, 用户参与)
+- Phase 3: synth/translate 各 10 篇 + 实测 V2 pass rate (20 min)
+- Phase 4: expired/quarantine/rejected 各自决策 + 受控 SQL (30 min)
+- Phase 5: backfill-concepts（独立路径，可并行）(15 min)
+- Phase 6: 归档 manifest + status 验收 (5 min)
+
+## 关键防护
+- Phase 1 sample-check 失败 → 优先回滚模型，不进 Phase 2
+- Phase 2 修复后必须先小批 translate 验证，不直接全量
+- Phase 3 V2 < 50% → 回 Phase 2 重新诊断，不进 Phase 4
+- Phase 4 SQL 前先 SELECT count 确认数量
+
+VALIDATION_EVIDENCE:
+  - llama-swap 实测: lsof :8080 PID 1956 LISTEN; curl /v1/models HTTP=200 (6 模型)
+  - LITELLM_API_KEY 实测: load_dotenv 后 LITELLM_API_KEY set: True
+  - is_available 实测: True (有 env)
+  - .lock-model 实测: 0 字节 + holder 空（release 后产物）
+  - DB status 实测: V2 pass=8.2%, synth_backlog=1192, expired=55, quarantine=130, rejected=170, notes_no_concepts=245
+  - failed_reason 分布实测: 175 + 37 + 26 + 6 + 5 + 5 = 254+ 条 V2 L2_coverage heading match
+  - sample-check 最近: 2026-04-26（3 天前）
+  - LaunchAgent 实际正常: collector 04-29 ok 88, translator 04-29 verified 5
+
+KNOWN_LIMITATIONS:
+  - is_available timeout=10s 太短可能误判 unavailable（不在本计划修复范围）
+  - heading match 阈值 0.7 是否过严尚需 Phase 1 抽样判定
+  - Phase 4 治理决策依赖人工抽样判别，不能全自动
+  - LaunchAgent 时间窗口 02:00 / 07:30 / 20:00 / 周日 09:00 — concept backfill 需避开
+
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: REQUIRES_CHANGES 仅用于 Blocker 门槛（active path 失败、用户目标未完成、baseline/state 影响后续运行、生成链路继续产出错误、安全/数据/不可恢复风险、核心验证缺失）；不阻塞风格偏好/dormant code/stale docs/非 active path 清理/无失败证据的潜在优化

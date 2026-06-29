@@ -1,0 +1,52 @@
+#!/bin/bash
+# MCP 服务器开关 — 快速 disable/enable ~/.claude.json 中的 MCP 服务器
+# 用法: mcp-toggle              # 列出所有服务器状态
+#        mcp-toggle figma --off  # 关闭 figma
+#        mcp-toggle figma --on   # 开启 figma
+
+set -euo pipefail
+
+exec python3 - "$@" << 'PYEOF'
+import json, sys, os
+
+CONFIG = os.path.expanduser("~/.claude.json")
+
+def load():
+    with open(CONFIG) as f:
+        return json.load(f)
+
+def save(d):
+    with open(CONFIG, 'w') as f:
+        json.dump(d, f, indent=2)
+        f.write('\n')
+
+args = sys.argv[1:]
+
+if not args or args[0] in ('', 'list'):
+    d = load()
+    servers = d.get('mcpServers', {})
+    for name in sorted(servers):
+        s = servers[name]
+        disabled = s.get('disabled', False)
+        print(f"  {name}: {'OFF' if disabled else 'ON'}")
+else:
+    name = args[0]
+    action = args[1] if len(args) > 1 else 'status'
+    d = load()
+    servers = d.get('mcpServers', {})
+    if name not in servers:
+        print(f"ERROR: '{name}' 不在 mcpServers 中", file=sys.stderr)
+        sys.exit(1)
+    if action == '--off':
+        servers[name]['disabled'] = True
+        save(d)
+        print(f"[mcp-toggle] {name} -> OFF  | restart Claude Code to apply")
+    elif action == '--on':
+        servers[name].pop('disabled', None)
+        save(d)
+        print(f"[mcp-toggle] {name} -> ON   | restart Claude Code to apply")
+    else:
+        s = servers[name]
+        disabled = s.get('disabled', False)
+        print(f"{name}: {'OFF' if disabled else 'ON'}")
+PYEOF

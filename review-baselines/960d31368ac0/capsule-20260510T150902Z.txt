@@ -1,0 +1,1423 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Plan 2 v2 含独立 Review 对齐章节；focus 直接来自 plan
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: shared core 脱离旧 /rev PROJECT_GOAL.md 绑定; 模板/SC/task packet/review contract 同源; anti-fill 阻断填表; review output 避裸 VERDICT 与旧 /review hook 污染; 新产物 namespaced 不覆盖旧 /rev
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+BRANCH: main
+BASELINE: 现有 baseline (~/.claude/review-baselines/960d31368ac0/) 上一轮已 APPROVED Plan 1 v2 修复 (state-freeze + boundary-baseline + ledger)。本次 Plan 2 v2 无独立 plan baseline，使用 Step 1 marker (reports/gd-v7-shared-core.start.marker = 2026-05-10T14:54:15Z) 作为 anchor。当前 HEAD = 85563c7a0748dbfbdc13d64f58010e44bfdbd148; branch = main. Dirty 四分类: 本轮改动 = 16 个新增 untracked 文件 (1 marker + 1 goal source + 6 templates + 1 review standard + 4 schemas + 1 manifest + 1 index + 1 report); 执行前已有改动 = M CLAUDE.md, M README.md (Phase 1 历史改动); 未跟踪文件 = Phase 1-4 + Plan 1 实验产物; 生成/缓存 = 无.
+PROJECT_GOAL: 在 Claude Code 中建设 /gd Goal-Driven 多 Agent 主链路，提升复杂任务的计划/审查/执行/验收效率，Codex 作为 cross-review sidecar (v7 锁定)；Plan 2 v2 仅建立 shared core (目标源 + 模板 + review standard + schemas + manifest + index)，不接 runner、不接命令、不调 Codex
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 执行 Plan 2 v2 全 8 个 step — 建立 /gd v7 shared core，落地 4 处必须补丁 (no-write audit + Plan 1 baseline 哈希一致性 + 裸 VERDICT 全文件覆盖 + task packet verify 硬约束)
+SUCCESS_CRITERIA: SC-1 至 SC-9 + 4 处补丁实测全 PASS。详见 reports/gd-v7-shared-core.md §2 SC 验收表。关键: (1) docs/gd-v7-project-goal.md 含 PROJECT/CHAIN/PHASE/TASK GOAL 链 (2) 6 templates 全部含 GD_STANDARD + GOAL_SOURCE 头部 (3) gd-review-standard.md 含 6 条 anti-fill 规则 + Finding schema + Merge matrix + degraded/timeout (4) 4 schemas + manifest python3 -m json.tool 通过 (5) gd-task-packet schema verify 字段强制 method enum [command|path|assertion|test] + sc_ref/cmd required (6) 无裸 VERDICT 在所有新增文件 (7) Plan 1 baseline 3 文件 + 旧 /rev 4 文件 hash 与 Step 1 快照完全一致 (8) ~/.claude no-write attributable=0 (raw=8 全在 handoff/state, handoff/active 外部 codex-watch daemon)
+IN_SCOPE: docs/gd-v7-project-goal.md, docs/gd-v7-shared-core-index.md, prompts/gd-review-standard.md, templates/gd-master-plan-template.md, templates/gd-step-plan-template.md, templates/gd-task-packet-template.md, templates/gd-execution-result-template.md, templates/gd-plan-review-template.md, templates/gd-execution-review-template.md, schema/gd-plan-suite.schema.json, schema/gd-task-packet.schema.json, schema/gd-execution-status.schema.json, schema/gd-review-result.schema.json, manifest.gd-v7.json, reports/gd-v7-shared-core.md, reports/gd-v7-shared-core.start.marker
+OUT_OF_SCOPE: 旧 /rev 全部 artifact (PROJECT_GOAL.md, manifest.json, bin/rev, prompts/rev-review-standard.md, templates/plan-template.md, templates/execution-result-template.md, schema/rev-*.json, fixtures/, results/), Plan 1 baseline 3 文件 (state-freeze.json, ledger jsonl, boundary-baseline.md), CLAUDE.md/README.md modified 状态, ~/.claude/** 任何子路径, /gd slash command 注册, bin/gd runner 实现, Codex 实际接入, multi-agent 实际触发, 真实 fixture 验收
+USER_ACCEPTED_DECISIONS: v7 锁定; Plan 2 v2 4 处补丁全部批准 (no-write audit + Plan 1 baseline 哈希一致性 + 裸 VERDICT 全覆盖 + verify 硬约束); Plan 2 v2 不接 runner/command/Codex; Plan 2 v2 不修改 Plan 1 baseline 与旧 /rev 任何文件; Plan 2 v2 不写 ~/.claude/**; 可选补丁 (schema $id + anti-fill 6 规则 A-F + Step 1 hard-stop) 同步落地; 旧 manifest.json (legacy /rev terminal) 与新 manifest.gd-v7.json 共存
+CHANGESET_OR_PLAN: |
+  
+  ===== FILE: docs/gd-v7-project-goal.md (NEW, untracked) =====
+  # /gd v7 目标源（权威）
+  
+  > **Authority status**：本文件是 `/gd` v7 的唯一目标权威源。
+  > **Supersedes**：旧 `Project GD/PROJECT_GOAL.md`（已在 Plan 1 baseline 标 `legacy_rev_goal_not_v7_authority`，仅作为旧 `/rev` 实验的历史 artifact 保留）。
+  > **Locked at**：Plan 2 v2 Step 2，Stage 由 master plan v7 锁定。
+  > **Consumers**：所有 `/gd` master plan / step plan / task packet / execution result / plan review / execution review / Codex cross-review capsule 必须以本文件为目标源；模板头部以 `GOAL_SOURCE: Project GD/docs/gd-v7-project-goal.md` 引用。
+  
+  ---
+  
+  ## 1. 权威目标链
+  
+  ```text
+  PROJECT_GOAL: 在 Claude Code 中建设 /gd Goal-Driven 多 Agent 主链路，提升复杂任务的计划、审查、执行、验收效率，并通过 Codex 作为 cross-review sidecar 降低填表式计划与执行遗漏风险。
+  CHAIN_GOAL: 用 shared core 固定目标链、SC、任务包、review contract 和 anti-fill 标准，保证后续 /gd command、multi-agent dispatch、execution review、Codex cross-review 都引用同一套契约。
+  PHASE_GOAL: Project GD 内存在独立的 /gd shared core 文件组，且不覆盖旧 /rev 产物、不写 ~/.claude。
+  TASK_GOAL: `test -f prompts/gd-review-standard.md && test -f templates/gd-task-packet-template.md && python3 -m json.tool schema/gd-review-result.schema.json >/dev/null` 成功。
+  ```
+  
+  ---
+  
+  ## 2. 目标层级语义
+  
+  | 层级 | 角色 | 改动频率 | 改动协议 |
+  |------|------|---------|---------|
+  | `PROJECT_GOAL` | v7 项目终极目标 | 几乎不变 | 修改需用户在对话中显式授权 + Plan N 中说明 |
+  | `CHAIN_GOAL` | shared core 链路目标 | 几乎不变 | 同上 |
+  | `PHASE_GOAL` | 当前阶段目标（Plan 边界） | 每个 Plan 一次 | 各 Plan 自定，引用本文件 |
+  | `TASK_GOAL` | 当前 step / task packet 目标 | 每个 step 一次 | step plan 自定，引用本文件 |
+  
+  `PHASE_GOAL` / `TASK_GOAL` 在各 Plan 中可覆盖；`PROJECT_GOAL` / `CHAIN_GOAL` 不可覆盖。
+  
+  ---
+  
+  ## 3. 与旧 `/rev` 的关系
+  
+  - 旧 `Project GD/PROJECT_GOAL.md`：`/rev` v6 实验的目标文件，Plan 1 baseline 已标 `legacy_rev_goal_not_v7_authority`。
+  - 旧 `bin/rev` 仍读取旧 `PROJECT_GOAL.md`，与本文件**不冲突**：旧 `/rev` 作为 lab artifact 保留，不被 `/gd` 链路引用。
+  - 旧 `prompts/rev-review-standard.md`：`/rev` review 标准，Plan 1 baseline 标 `legacy_rev_standard`。`/gd` 不复用，另立 `prompts/gd-review-standard.md`。
+  
+  ---
+  
+  ## 4. 边界声明
+  
+  - 本文件**不**实现 `/gd` runner、不注册 slash command、不修改任何旧 `/rev` artifact。
+  - 本文件**不**写 `/Users/praise/.claude/**`。
+  - 本文件可以被未来 `/gd` master plan 引用为 `GOAL_SOURCE`，但不可以被旧 `/rev` 模板引用。
+  
+  ---
+  
+  ## 5. 修改协议
+  
+  - 任何对本文件 `PROJECT_GOAL` / `CHAIN_GOAL` 的修改，必须：
+    1. 用户在对话中显式授权
+    2. 对应 Plan 在 `不修改` 列表中移除本文件
+    3. 修改后在 Plan 1 baseline 类似机制中重新固化 hash
+  - `PHASE_GOAL` / `TASK_GOAL` 在本文件中只示意当前 Plan 2 的结束态；各 Plan 内自定 PHASE/TASK GOAL 不需要回写本文件。
+  
+  ===== FILE: prompts/gd-review-standard.md (NEW, untracked) =====
+  # /gd Review Standard
+  
+  GD_STANDARD: Project GD/prompts/gd-review-standard.md
+  GOAL_SOURCE: Project GD/docs/gd-v7-project-goal.md
+  
+  > **本文件是 `/gd` review 的唯一标准源。**
+  > 所有 reviewer（Claude main / Claude subagent / Codex cross-review sidecar）必须只引用本文件，不得另立标准。
+  > 不复用旧 `prompts/rev-review-standard.md`（lab-only `/rev` 标准，Plan 1 baseline 已标 `legacy_rev_standard`）。
+  
+  ---
+  
+  ## 1. Output Contract
+  
+  reviewer 必须按以下契约输出，**禁止裸 `VERDICT:`**（避免触发 `~/.claude/scripts/hooks/review-stop-marker.js` 的 regex）：
+  
+  ```text
+  REVIEWER:           claude_main | claude_subagent_<role> | codex
+  REVIEW_TARGET:      <被审 artifact 的相对路径>
+  REVIEW_KIND:        plan | code
+  REVIEW_RUN_STATUS:  completed | completed_with_constraint | degraded | failed_to_run
+  REV_VERDICT:        APPROVED | REQUIRES_CHANGES | FAILED
+  FINDINGS:           <见第 3 节 Finding Schema>
+  MERGE_NOTES:        <见第 5 节 Merge Matrix>
+  ```
+  
+  `REV_VERDICT` 必须出现且仅出现一次；任何形式的裸 `VERDICT:` 在 review artifact / template 中都被 [P1] 阻断。
+  
+  ---
+  
+  ## 2. Anti-Fill 阻断规则（最小规则集）
+  
+  reviewer 见到以下任一情形 → **必须** 给 P1 或 P2，不得放过：
+  
+  ### 规则 A：SC verify 不可执行
+  
+  `verify` 字段仅写"目视确认 / 检查一下 / 看看是否正确 / 自检即可"等无可执行手段的描述 → P1。
+  合规：`verify` 含**命令 / 路径 / 输出断言 / 测试用例之一**。
+  
+  ### 规则 B：步骤动作泛化
+  
+  实现步骤的 WHAT 仅用 `完善 / 优化 / 系统性 / 全面 / 增强` 作为唯一动词 → P2。
+  合规：动词指向具体动作（创建 X 文件 / 修改 Y 函数 / 删除 Z 字段）。
+  
+  ### 规则 C：SC 未绑定可验证物
+  
+  SC 既无对应命令，也无路径，也无输出断言 → P1。
+  合规：每条 SC 至少绑定一个可验证物。
+  
+  ### 规则 D：task packet 依赖对话上下文
+  
+  task packet 出现"见上文 / 按之前讨论 / 参考 session 内容 / 接续刚才的任务" → P1。
+  合规：task packet 必须自包含；外部依赖只能通过 `required_context` 列文件路径。
+  
+  ### 规则 E：路径越界
+  
+  execution result 的 `files_added/modified` 含 task packet `owned_paths` 之外的路径 → P1（除非 task packet 显式 `forbidden_paths` 不冲突且属于明确豁免）。
+  
+  ### 规则 F：裸 VERDICT 残留
+  
+  review artifact / template 出现 `^VERDICT:` 行 → P1。
+  
+  ---
+  
+  ## 3. Finding Schema（统一格式）
+  
+  每条 finding 必须填齐以下字段：
+  
+  ```yaml
+  severity: P1 | P2                    # 仅 P1 / P2 阻断；P3 进入 Residual Risk
+  title: <短标题，不含路径>
+  sc_refs:
+    - SC-<N>                           # 关联的 SC，至少一项
+  evidence: <file:line — 命令 / 输出>   # 必须给出可复现锚点
+  impact: <按当前状态会失败的具体场景>
+  required_fix: <最小修复，禁止扩大范围>
+  verify: <补完后如何确认（命令 / 路径 / 断言）>
+  ```
+  
+  P3 不进 Findings；只能写在 Residual Risk。
+  
+  ---
+  
+  ## 4. Blocker 门槛
+  
+  `REV_VERDICT: REQUIRES_CHANGES` 仅允许用于：
+  
+  - active path 会失败
+  - 用户目标未完成
+  - baseline / state / mirror 会影响后续运行
+  - 生成链路会继续产出错误结果
+  - 安全 / 数据 / 不可恢复风险
+  - 核心验证缺失到无法判断成功
+  - 触发本文件第 2 节 anti-fill 规则任一项
+  
+  不得阻塞：
+  
+  - 风格偏好、架构洁癖
+  - dormant code
+  - 不影响运行的 stale docs
+  - 没有失败证据的潜在优化
+  
+  ---
+  
+  ## 5. Merge Matrix（多 reviewer 仲裁）
+  
+  | 组合 | Final 结果 |
+  |------|-----------|
+  | 全部 reviewer `APPROVED` 且全部 `REVIEW_RUN_STATUS=completed` | `final: approved` |
+  | 任一 reviewer `REQUIRES_CHANGES`（任一 `REVIEW_RUN_STATUS`） | `final: requires_changes` |
+  | 任一 reviewer `FAILED` | `final: failed` |
+  | 任一 reviewer `REVIEW_RUN_STATUS=degraded` 或 `failed_to_run`（其他 `APPROVED`） | `final: completed_with_constraint`（**不得 approved**） |
+  | reviewer verdict 冲突（一个 APPROVED 一个 REQUIRES_CHANGES） | master agent 必须在 `MERGE_NOTES.arbitration_reason` 写仲裁理由；按更严格 verdict 取值 |
+  | 全部 reviewer `REVIEW_RUN_STATUS != completed` | `final: failed`（无可信 verdict） |
+  
+  degraded / timeout 不得自动通过。
+  
+  ---
+  
+  ## 6. Task Packet 与 Parallel/Dependency 规则
+  
+  reviewer 在 plan review 中必须检查：
+  
+  - 每个 task packet 含 `owned_paths` / `forbidden_paths` / `blocked_by` / `can_parallel_with` / `required_context` / `deliverables` / `verify`
+  - `verify` 字段满足规则 A
+  - task packet 之间 `owned_paths` 无重叠
+  - `can_parallel_with` 中的 task 必须互不在对方的 `blocked_by`
+  - `required_context` 列出的所有路径都在 task 自己的 owned_paths 之外（避免循环依赖）
+  
+  ---
+  
+  ## 7. Degraded / Timeout 处理
+  
+  - reviewer 未在窗口内返回（超时）→ `REVIEW_RUN_STATUS: failed_to_run`，`REV_VERDICT: FAILED`
+  - reviewer 返回但缺少必填字段 → `REVIEW_RUN_STATUS: degraded`，`REV_VERDICT: FAILED`
+  - reviewer 显式声明降级运行（如 sandbox 阻断）→ `REVIEW_RUN_STATUS: degraded`，`REV_VERDICT: REQUIRES_CHANGES`（不得 APPROVED）
+  - 任一 degraded → 进入 Merge Matrix 第 4 / 6 行
+  
+  ---
+  
+  ## 8. Codex Cross-Review 接入约定（Step 6 实现，本文件先固化合约）
+  
+  - Codex 仅作为 cross-review sidecar，不参与 plan / execution
+  - Codex 必须引用本文件作为 review standard，不得另写
+  - Codex 输出走 `~/.claude/handoff/bin/codex-send-wait`，结果必须由 `review-result-writer.sh` 写入（不得绕过）
+  - Codex review capsule 必须含本文件第 1 节全部字段
+  - Codex degraded → 按本文件第 7 节处理
+  
+  ---
+  
+  ## 9. 与旧 `/review` / `/rev` 的隔离
+  
+  - 本标准**不**复用旧 `prompts/rev-review-standard.md`
+  - 本标准**不**触发旧 `~/.claude/commands/review.md` 链路
+  - 本标准**不**引入裸 `VERDICT:` 字段
+  - 本标准产出物路径：`Project GD/reports/gd-*-review.md` 或 `~/.claude/review-baselines/<key>/result-*.md`（Codex 走后者；Claude 内部 review 走前者）
+  
+  ===== FILE: templates/gd-master-plan-template.md (NEW, untracked) =====
+  # <Master Plan 名称> v<n>
+  
+  GD_STANDARD: Project GD/prompts/gd-review-standard.md
+  GOAL_SOURCE: Project GD/docs/gd-v7-project-goal.md
+  TEMPLATE_KIND: gd-master-plan
+  
+  日期：YYYY-MM-DD
+  状态：draft | reviewed | approved | superseded
+  负责人：Claude 执行；Codex 可选 cross-review
+  
+  ---
+  
+  ## 1. 目标链
+  
+  ```text
+  PROJECT_GOAL: <从 GOAL_SOURCE 引用，不重写>
+  CHAIN_GOAL:   <从 GOAL_SOURCE 引用，不重写>
+  PHASE_GOAL:   <本 master plan 的阶段目标，必须可被 SC 验证>
+  ```
+  
+  ---
+  
+  ## 2. Review 对齐
+  
+  - REVIEW_DOMAIN：`ai_infra | app_code | docs_content | other`
+  - REVIEW_FOCUS（3-5 项分号分隔）：`<focus 1>; <focus 2>; <focus 3>`
+  - Domain-specific notes：<本 master plan 特有的 review 注意点>
+  
+  ---
+  
+  ## 3. 成功标准（SC）
+  
+  > Anti-fill：每条 SC 必须绑定**命令 / 路径 / 输出断言 / 人工验收条件之一**；禁止仅写"完善 / 优化 / 系统性 / 全面 / 增强"。
+  
+  - [ ] SC-1：<具体可验证条件，含命令或路径>
+  - [ ] SC-2：<...>
+  - [ ] SC-N：<...>
+  
+  ---
+  
+  ## 4. 非目标（NON_GOALS）
+  
+  - <明确不做的事 1>
+  - <明确不做的事 2>
+  
+  ---
+  
+  ## 5. Step 拆分
+  
+  | Step | 名称 | owned_paths | blocked_by | can_parallel_with | 主要 SC |
+  |------|------|------------|-----------|-------------------|---------|
+  | 1 | <step 名称> | <路径> | — | — | SC-1 |
+  | 2 | <step 名称> | <路径> | step 1 | — | SC-2, SC-3 |
+  
+  ---
+  
+  ## 6. 边界（修改 / 不修改）
+  
+  修改：
+  - <相对路径>
+  
+  不修改：
+  - 旧 `/rev` 任何 artifact
+  - `/Users/praise/.claude/**`
+  - 其他 step 的 owned_paths
+  
+  ---
+  
+  ## 7. 风险与防护
+  
+  | 风险 | 防护 |
+  |------|------|
+  | <风险 1> | <防护措施> |
+  
+  ---
+  
+  ## 8. 测试计划
+  
+  ```bash
+  # Anti-fill：每条命令必须可执行，给出明确 PASS/FAIL 信号
+  test -f <path>
+  grep -q "<token>" <file>
+  python3 -m json.tool <schema> >/dev/null
+  ```
+  
+  ---
+  
+  ## 9. Assumptions
+  
+  - <已确认前提 1>
+  - <已确认前提 2>
+  
+  ===== FILE: templates/gd-step-plan-template.md (NEW, untracked) =====
+  # Step <N>: <名称> v<n>
+  
+  GD_STANDARD: Project GD/prompts/gd-review-standard.md
+  GOAL_SOURCE: Project GD/docs/gd-v7-project-goal.md
+  TEMPLATE_KIND: gd-step-plan
+  
+  日期：YYYY-MM-DD
+  状态：draft | reviewed | approved | executing | done | blocked
+  负责人：Claude 执行；Codex 可选 cross-review
+  
+  ---
+  
+  ## 1. 目标链（继承 + 当前 task goal）
+  
+  ```text
+  PROJECT_GOAL: <ref GOAL_SOURCE>
+  CHAIN_GOAL:   <ref GOAL_SOURCE>
+  PHASE_GOAL:   <ref master plan>
+  TASK_GOAL:    <本 step 的具体目标，必须可被 SC 验证>
+  ```
+  
+  ---
+  
+  ## 2. Review 对齐
+  
+  - REVIEW_DOMAIN：`ai_infra | app_code | docs_content | other`
+  - REVIEW_FOCUS（3-5 项分号分隔）：`<focus 1>; <focus 2>; <focus 3>`
+  - Domain-specific notes：<本 step 特有的 review 注意点>
+  
+  ---
+  
+  ## 3. 前置条件
+  
+  - blocked_by：`<step id>` 或 `—`
+  - 必须的 baseline / artifact：<列出依赖文件路径>
+  - Hard-stop 条件：<未满足时停止>
+  
+  ---
+  
+  ## 4. 成功标准（SC，本 step 内的）
+  
+  - [ ] SC-1：<具体可验证条件>
+  - [ ] SC-2：<...>
+  
+  ---
+  
+  ## 5. 非目标
+  
+  - <明确不做的事>
+  
+  ---
+  
+  ## 6. 实现步骤
+  
+  每个步骤必须写齐 4 字段：
+  
+  ```text
+  Step.N
+    WHERE: <文件 / 目录 / 命令的精确位置>
+    WHAT:  <做什么具体动作>
+    WHY:   <为什么这一步必须存在>
+    VERIFY: <做完后如何验证（命令 / 路径 / 断言之一）>
+  ```
+  
+  禁止用 "完善 / 优化 / 系统性 / 全面 / 增强" 作为唯一动作描述。
+  
+  ---
+  
+  ## 7. Task Packet 拆分
+  
+  每个并行子任务用 `gd-task-packet-template.md` 单独写一个 task packet 文件，列在此处：
+  
+  | task_id | agent_role | owned_paths | blocked_by | can_parallel_with |
+  |---------|-----------|------------|-----------|-------------------|
+  | t1 | <role> | <paths> | — | t2 |
+  
+  ---
+  
+  ## 8. 边界（修改 / 不修改）
+  
+  修改：
+  - <相对路径>
+  
+  不修改：
+  - 旧 `/rev` 任何 artifact
+  - `/Users/praise/.claude/**`
+  - 其他 step 的 owned_paths
+  
+  ---
+  
+  ## 9. 风险与防护
+  
+  | 风险 | 防护 |
+  |------|------|
+  
+  ---
+  
+  ## 10. 测试计划
+  
+  ```bash
+  # 每条命令必须可执行
+  ```
+  
+  ---
+  
+  ## 11. Assumptions
+  
+  - <已确认前提>
+  
+  ===== FILE: templates/gd-task-packet-template.md (NEW, untracked) =====
+  # Task Packet: <task_id>
+  
+  GD_STANDARD: Project GD/prompts/gd-review-standard.md
+  GOAL_SOURCE: Project GD/docs/gd-v7-project-goal.md
+  TEMPLATE_KIND: gd-task-packet
+  
+  > **自包含合约**：本 packet 必须能被子 agent 单独执行；禁止"见上文 / 按之前讨论 / 参考会话上下文"等指代。
+  > 子 agent 只读本 packet + `required_context` 列出的文件，不读其他对话内容。
+  
+  ---
+  
+  ## 1. 标识
+  
+  ```yaml
+  task_id: <kebab-case 唯一 id>
+  agent_role: <子 agent 角色，例如 implementer | researcher | validator>
+  parent_step: <step id>
+  parent_plan: <plan 文件相对路径>
+  created_at: <YYYY-MM-DDTHH:MM:SSZ>
+  ```
+  
+  ---
+  
+  ## 2. 目标链
+  
+  ```text
+  PROJECT_GOAL: <ref GOAL_SOURCE>
+  CHAIN_GOAL:   <ref GOAL_SOURCE>
+  PHASE_GOAL:   <ref master plan>
+  TASK_GOAL:    <本 task packet 的最小可验证目标>
+  ```
+  
+  ---
+  
+  ## 3. 依赖与并发
+  
+  ```yaml
+  blocked_by:
+    - <task_id 或 step_id>            # 必须先完成的 task；为空时写空数组
+  can_parallel_with:
+    - <task_id>                       # 可与本任务并行的 task；为空时写空数组
+  required_context:
+    - <相对路径>                       # 本任务执行所需读取的文件清单（限定范围，避免漫读）
+  ```
+  
+  ---
+  
+  ## 4. 路径权限
+  
+  ```yaml
+  owned_paths:
+    - <相对路径>                       # 本任务唯一允许写入的路径
+  forbidden_paths:
+    - 旧 /rev artifacts
+    - "/Users/praise/.claude/**"
+    - <其他 task 的 owned_paths>
+  ```
+  
+  任何写入 `owned_paths` 之外的路径都视为越界，应在 review 中 [P1] 阻断。
+  
+  ---
+  
+  ## 5. 成功标准（SC）
+  
+  - [ ] SC-1：<具体可验证条件，含命令 / 路径 / 输出断言之一>
+  - [ ] SC-2：<...>
+  
+  ---
+  
+  ## 6. 交付物
+  
+  ```yaml
+  deliverables:
+    - path: <相对路径>
+      kind: file | directory | report
+      must_exist: true
+      description: <一句话说明>
+  ```
+  
+  ---
+  
+  ## 7. 验证（Anti-fill 硬约束）
+  
+  > `verify` 字段是 anti-fill 的核心防线：必须含**命令 / 路径 / 输出断言 / 测试用例之一**。
+  > 禁止仅写"目视确认 / 检查一下 / 看看是否正确"作为唯一内容。
+  > 写不出可执行 verify 的 SC 不得进入本 packet。
+  
+  ```yaml
+  verify:
+    - sc_ref: SC-1
+      method: command            # command | path | assertion | test
+      cmd: "test -f <path> && echo PASS"
+      expect: "PASS"
+    - sc_ref: SC-2
+      method: assertion
+      cmd: "grep -c '<token>' <file>"
+      expect: ">=1"
+  ```
+  
+  ---
+  
+  ## 8. Handoff 输出
+  
+  子 agent 完成后必须输出以下结构（使用 `gd-execution-result-template.md`）：
+  
+  ```yaml
+  handoff_output:
+    result_path: <子 agent 写入 execution result 的相对路径>
+    status_field: <见 gd-execution-status.schema.json>
+    summary: <一句话结论>
+    blockers: <未完成的依赖或外部阻塞>
+  ```
+  
+  ---
+  
+  ## 9. 范围禁令
+  
+  - 禁止读取 / 修改其他 task 的 `owned_paths`
+  - 禁止访问 `/Users/praise/.claude/**`
+  - 禁止启动 daemon、注册 hook、修改 cron
+  - 禁止用对话上下文替代 `required_context`
+  
+  ===== FILE: templates/gd-execution-result-template.md (NEW, untracked) =====
+  # Execution Result: <task_id 或 step_id>
+  
+  GD_STANDARD: Project GD/prompts/gd-review-standard.md
+  GOAL_SOURCE: Project GD/docs/gd-v7-project-goal.md
+  TEMPLATE_KIND: gd-execution-result
+  
+  > **本文件是执行结果工件**，不是 review 结果。**禁止**出现 `REV_VERDICT:` 字段；执行状态用 `EXEC_STATUS:`。
+  
+  ---
+  
+  ## 1. 标识
+  
+  ```yaml
+  result_id: <kebab-case>
+  task_id: <对应 task packet>
+  parent_step: <step id>
+  parent_plan: <plan 文件相对路径>
+  executor_role: <Claude main | Claude subagent | Codex>
+  executed_at: <YYYY-MM-DDTHH:MM:SSZ>
+  ```
+  
+  ---
+  
+  ## 2. 执行状态（用 EXEC_STATUS，不用 VERDICT）
+  
+  ```text
+  EXEC_STATUS: completed | completed_with_constraint | blocked | failed
+  ```
+  
+  `EXEC_STATUS` 取值见 `schema/gd-execution-status.schema.json`。
+  
+  ---
+  
+  ## 3. SC 验收逐项
+  
+  | sc_ref | 状态 | 证据（命令 / 路径 / 输出） |
+  |--------|------|--------------------------|
+  | SC-1 | pass / fail / not_run / n_a | <命令输出或文件路径> |
+  | SC-2 | ... | ... |
+  
+  > 不允许"verify 跑了但没记录证据"；任何 `pass` 必须有对应可复现命令或文件路径。
+  
+  ---
+  
+  ## 4. 实际改动
+  
+  ```yaml
+  files_added:
+    - <path>
+  files_modified:
+    - <path>
+  files_unchanged_in_scope:
+    - <path>            # owned_paths 内但本次未触及的文件，便于审计
+  ```
+  
+  ---
+  
+  ## 5. 路径权限自检
+  
+  ```yaml
+  owned_paths_writes_only: true | false
+  forbidden_paths_touched: []
+  out_of_scope_writes: []
+  ```
+  
+  任一 `forbidden_paths_touched` / `out_of_scope_writes` 非空 → 必须降级 EXEC_STATUS。
+  
+  ---
+  
+  ## 6. Handoff Output
+  
+  按 `gd-task-packet-template.md` 第 8 节合约填写：
+  
+  ```yaml
+  result_path: <本文件路径>
+  status_field: <EXEC_STATUS 值>
+  summary: <一句话结论>
+  blockers: <未完成依赖 / 外部阻塞 / 无 → none>
+  ```
+  
+  ---
+  
+  ## 7. 已知局限 / 未执行项
+  
+  - <KNOWN_LIMITATIONS 1>
+  - <未执行 SC 与原因>
+  
+  ---
+  
+  ## 8. Anti-fill 自查
+  
+  - [ ] 没有用"完善 / 优化 / 系统性 / 全面 / 增强"作为唯一动作描述
+  - [ ] 每条 `pass` 都有对应可复现证据
+  - [ ] 未读取 `forbidden_paths`
+  - [ ] 未注册 hook / daemon / cron / slash command
+  
+  ===== FILE: templates/gd-plan-review-template.md (NEW, untracked) =====
+  # Plan Review Result
+  
+  GD_STANDARD: Project GD/prompts/gd-review-standard.md
+  GOAL_SOURCE: Project GD/docs/gd-v7-project-goal.md
+  TEMPLATE_KIND: gd-plan-review
+  
+  ---
+  
+  ## 1. 标识与运行状态
+  
+  ```text
+  REVIEWER: <claude_main | claude_subagent_<role> | codex>
+  REVIEW_TARGET: <plan 文件相对路径>
+  REVIEW_KIND: plan
+  REVIEW_RUN_STATUS: completed | completed_with_constraint | degraded | failed_to_run
+  REV_VERDICT: APPROVED | REQUIRES_CHANGES | FAILED
+  ```
+  
+  `REV_VERDICT` 取值见 `prompts/gd-review-standard.md` "Output Contract"；禁止裸 `VERDICT:`。
+  
+  ---
+  
+  ## 2. Scope Checked
+  
+  | 检查面 | 结论 | 证据（≤30 字） |
+  |--------|------|---------------|
+  | <REVIEW_FOCUS 项> | pass / fail / n_a | <短语> |
+  
+  ---
+  
+  ## 3. Findings（严重度仅 P1 / P2 阻断）
+  
+  ### Finding 1 [P1|P2] <短标题>
+  
+  ```yaml
+  severity: P1 | P2
+  title: <短标题>
+  sc_refs:
+    - SC-<N>
+  evidence: <plan 文件 + 行号 / 命令 / 输出>
+  impact: <按当前计划执行会产生的明显问题>
+  required_fix: <最小修复，不扩大范围>
+  verify: <补完后如何确认（命令 / 路径 / 断言）>
+  ```
+  
+  ---
+  
+  ## 4. Merge Notes
+  
+  ```yaml
+  MERGE_NOTES:
+    conflict_with_other_reviewer: false | true
+    arbitration_reason: <如果冲突，写仲裁理由>
+    degraded_reason: <如果 REVIEW_RUN_STATUS != completed，写原因>
+  ```
+  
+  ---
+  
+  ## 5. Residual Risk（P3 或非阻塞项）
+  
+  - <事项 1，没有则写 none>
+  
+  ===== FILE: templates/gd-execution-review-template.md (NEW, untracked) =====
+  # Execution Review Result
+  
+  GD_STANDARD: Project GD/prompts/gd-review-standard.md
+  GOAL_SOURCE: Project GD/docs/gd-v7-project-goal.md
+  TEMPLATE_KIND: gd-execution-review
+  
+  ---
+  
+  ## 1. 标识与运行状态
+  
+  ```text
+  REVIEWER: <claude_main | claude_subagent_<role> | codex>
+  REVIEW_TARGET: <execution result 文件相对路径>
+  REVIEW_KIND: code
+  REVIEW_RUN_STATUS: completed | completed_with_constraint | degraded | failed_to_run
+  REV_VERDICT: APPROVED | REQUIRES_CHANGES | FAILED
+  ```
+  
+  ---
+  
+  ## 2. Scope Checked
+  
+  | 检查面 | 结论 | 证据（≤30 字） |
+  |--------|------|---------------|
+  | <REVIEW_FOCUS 项> | pass / fail / n_a | <短语> |
+  | owned_paths 合规 | pass / fail | <files_added/modified 对比 task packet> |
+  | forbidden_paths 触碰 | pass / fail | <execution result 第 5 节自检> |
+  
+  ---
+  
+  ## 3. Findings
+  
+  ### Finding 1 [P1|P2] <短标题>
+  
+  ```yaml
+  severity: P1 | P2
+  title: <短标题>
+  sc_refs:
+    - SC-<N>
+  evidence: <file:line — 命令 / 输出>
+  impact: <会导致什么 active path 失败 / 验收不可信>
+  required_fix: <只改哪些文件 / 函数 / 配置>
+  verify: <可执行命令或隔离用例>
+  ```
+  
+  ---
+  
+  ## 4. Merge Notes
+  
+  ```yaml
+  MERGE_NOTES:
+    conflict_with_other_reviewer: false | true
+    arbitration_reason: <如果冲突，写仲裁理由>
+    degraded_reason: <如果 REVIEW_RUN_STATUS != completed，写原因>
+  ```
+  
+  ---
+  
+  ## 5. Residual Risk
+  
+  - <事项 1，没有则写 none>
+  
+  ===== FILE: schema/gd-plan-suite.schema.json (NEW, untracked) =====
+  {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://praise.local/gd-v7/gd-plan-suite.schema.json",
+    "title": "GD Plan Suite",
+    "description": "Schema for /gd master plan + step plan goal/SC blocks. References gd-task-packet.schema.json for nested task packets.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "template_kind",
+      "gd_standard",
+      "goal_source",
+      "goal_chain",
+      "review_alignment",
+      "success_criteria",
+      "non_goals",
+      "boundaries"
+    ],
+    "properties": {
+      "template_kind": {
+        "type": "string",
+        "enum": ["gd-master-plan", "gd-step-plan"]
+      },
+      "gd_standard": {
+        "type": "string",
+        "const": "Project GD/prompts/gd-review-standard.md"
+      },
+      "goal_source": {
+        "type": "string",
+        "const": "Project GD/docs/gd-v7-project-goal.md"
+      },
+      "goal_chain": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["PROJECT_GOAL", "CHAIN_GOAL", "PHASE_GOAL"],
+        "properties": {
+          "PROJECT_GOAL": { "type": "string", "minLength": 10 },
+          "CHAIN_GOAL": { "type": "string", "minLength": 10 },
+          "PHASE_GOAL": { "type": "string", "minLength": 10 },
+          "TASK_GOAL": { "type": "string", "minLength": 10 }
+        }
+      },
+      "review_alignment": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["REVIEW_DOMAIN", "REVIEW_FOCUS"],
+        "properties": {
+          "REVIEW_DOMAIN": {
+            "type": "string",
+            "enum": ["ai_infra", "app_code", "docs_content", "other"]
+          },
+          "REVIEW_FOCUS": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 3 },
+            "minItems": 3,
+            "maxItems": 5
+          },
+          "domain_specific_notes": { "type": "string" }
+        }
+      },
+      "success_criteria": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sc_id", "description", "verify"],
+          "properties": {
+            "sc_id": { "type": "string", "pattern": "^SC-[0-9]+$" },
+            "description": { "type": "string", "minLength": 10 },
+            "verify": {
+              "description": "Anti-fill rule A: must contain command/path/assertion/test, not 'visual confirmation' alone",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["method", "expression"],
+              "properties": {
+                "method": { "type": "string", "enum": ["command", "path", "assertion", "test"] },
+                "expression": { "type": "string", "minLength": 3 },
+                "expect": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "non_goals": {
+        "type": "array",
+        "items": { "type": "string", "minLength": 5 },
+        "minItems": 1
+      },
+      "boundaries": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["modify", "do_not_modify"],
+        "properties": {
+          "modify": { "type": "array", "items": { "type": "string" } },
+          "do_not_modify": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+        }
+      },
+      "task_packets": {
+        "type": "array",
+        "description": "List of task_packet file paths; each file conforms to gd-task-packet.schema.json",
+        "items": { "type": "string" }
+      }
+    }
+  }
+  
+  ===== FILE: schema/gd-task-packet.schema.json (NEW, untracked) =====
+  {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://praise.local/gd-v7/gd-task-packet.schema.json",
+    "title": "GD Task Packet",
+    "description": "Self-contained packet for sub-agent execution; must not depend on conversation context.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "template_kind",
+      "gd_standard",
+      "goal_source",
+      "task_id",
+      "agent_role",
+      "parent_step",
+      "parent_plan",
+      "goal_chain",
+      "blocked_by",
+      "can_parallel_with",
+      "required_context",
+      "owned_paths",
+      "forbidden_paths",
+      "success_criteria",
+      "deliverables",
+      "verify",
+      "handoff_output"
+    ],
+    "properties": {
+      "template_kind": { "const": "gd-task-packet" },
+      "gd_standard": { "const": "Project GD/prompts/gd-review-standard.md" },
+      "goal_source": { "const": "Project GD/docs/gd-v7-project-goal.md" },
+      "task_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+      "agent_role": { "type": "string", "minLength": 3 },
+      "parent_step": { "type": "string", "minLength": 1 },
+      "parent_plan": { "type": "string", "minLength": 1 },
+      "created_at": { "type": "string", "format": "date-time" },
+      "goal_chain": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["PROJECT_GOAL", "CHAIN_GOAL", "PHASE_GOAL", "TASK_GOAL"],
+        "properties": {
+          "PROJECT_GOAL": { "type": "string", "minLength": 10 },
+          "CHAIN_GOAL": { "type": "string", "minLength": 10 },
+          "PHASE_GOAL": { "type": "string", "minLength": 10 },
+          "TASK_GOAL": { "type": "string", "minLength": 10 }
+        }
+      },
+      "blocked_by": { "type": "array", "items": { "type": "string" } },
+      "can_parallel_with": { "type": "array", "items": { "type": "string" } },
+      "required_context": {
+        "type": "array",
+        "description": "List of file paths the sub-agent is allowed to read for context. Replaces 'see above / refer to conversation'.",
+        "items": { "type": "string" }
+      },
+      "owned_paths": {
+        "type": "array",
+        "items": { "type": "string" },
+        "minItems": 1
+      },
+      "forbidden_paths": {
+        "type": "array",
+        "items": { "type": "string" },
+        "minItems": 1
+      },
+      "success_criteria": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sc_id", "description"],
+          "properties": {
+            "sc_id": { "type": "string", "pattern": "^SC-[0-9]+$" },
+            "description": { "type": "string", "minLength": 10 }
+          }
+        }
+      },
+      "deliverables": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "kind", "must_exist"],
+          "properties": {
+            "path": { "type": "string" },
+            "kind": { "type": "string", "enum": ["file", "directory", "report"] },
+            "must_exist": { "type": "boolean" },
+            "description": { "type": "string" }
+          }
+        }
+      },
+      "verify": {
+        "type": "array",
+        "description": "Anti-fill rule A: each entry must bind a command/path/assertion/test; not 'visual confirmation' alone.",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sc_ref", "method", "cmd"],
+          "properties": {
+            "sc_ref": { "type": "string", "pattern": "^SC-[0-9]+$" },
+            "method": { "type": "string", "enum": ["command", "path", "assertion", "test"] },
+            "cmd": { "type": "string", "minLength": 3 },
+            "expect": { "type": "string" }
+          }
+        }
+      },
+      "handoff_output": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["result_path_field", "status_field", "summary_field"],
+        "properties": {
+          "result_path_field": { "type": "string" },
+          "status_field": { "type": "string" },
+          "summary_field": { "type": "string" },
+          "blockers_field": { "type": "string" }
+        }
+      }
+    }
+  }
+  
+  ===== FILE: schema/gd-execution-status.schema.json (NEW, untracked) =====
+  {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://praise.local/gd-v7/gd-execution-status.schema.json",
+    "title": "GD Execution Status",
+    "description": "EXEC_STATUS schema for execution result artifacts. Distinct from REV_VERDICT (review artifacts only).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "template_kind",
+      "result_id",
+      "task_id",
+      "executor_role",
+      "executed_at",
+      "exec_status",
+      "sc_acceptance",
+      "files_added",
+      "files_modified",
+      "owned_paths_writes_only",
+      "forbidden_paths_touched",
+      "out_of_scope_writes",
+      "handoff"
+    ],
+    "properties": {
+      "template_kind": { "const": "gd-execution-result" },
+      "result_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+      "task_id": { "type": "string" },
+      "parent_step": { "type": "string" },
+      "parent_plan": { "type": "string" },
+      "executor_role": {
+        "type": "string",
+        "enum": ["claude_main", "claude_subagent", "codex"]
+      },
+      "executed_at": { "type": "string", "format": "date-time" },
+      "exec_status": {
+        "type": "string",
+        "enum": ["completed", "completed_with_constraint", "blocked", "failed"]
+      },
+      "sc_acceptance": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sc_ref", "status"],
+          "properties": {
+            "sc_ref": { "type": "string", "pattern": "^SC-[0-9]+$" },
+            "status": { "type": "string", "enum": ["pass", "fail", "not_run", "n_a"] },
+            "evidence": { "type": "string", "description": "Required when status=pass" },
+            "not_run_reason": { "type": "string", "description": "Required when status=not_run" }
+          }
+        }
+      },
+      "files_added": { "type": "array", "items": { "type": "string" } },
+      "files_modified": { "type": "array", "items": { "type": "string" } },
+      "files_unchanged_in_scope": { "type": "array", "items": { "type": "string" } },
+      "owned_paths_writes_only": { "type": "boolean" },
+      "forbidden_paths_touched": { "type": "array", "items": { "type": "string" } },
+      "out_of_scope_writes": { "type": "array", "items": { "type": "string" } },
+      "handoff": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["result_path", "status_field", "summary"],
+        "properties": {
+          "result_path": { "type": "string" },
+          "status_field": {
+            "type": "string",
+            "enum": ["completed", "completed_with_constraint", "blocked", "failed"]
+          },
+          "summary": { "type": "string", "minLength": 5 },
+          "blockers": { "type": "string" }
+        }
+      },
+      "known_limitations": { "type": "array", "items": { "type": "string" } }
+    }
+  }
+  
+  ===== FILE: schema/gd-review-result.schema.json (NEW, untracked) =====
+  {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://praise.local/gd-v7/gd-review-result.schema.json",
+    "title": "GD Review Result",
+    "description": "Schema for plan/code review artifacts. Uses REV_VERDICT (NOT bare VERDICT).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "template_kind",
+      "reviewer",
+      "review_target",
+      "review_kind",
+      "review_run_status",
+      "rev_verdict",
+      "scope_checked",
+      "findings",
+      "merge_notes"
+    ],
+    "properties": {
+      "template_kind": {
+        "type": "string",
+        "enum": ["gd-plan-review", "gd-execution-review"]
+      },
+      "reviewer": {
+        "type": "string",
+        "pattern": "^(claude_main|claude_subagent_[a-z0-9_]+|codex)$"
+      },
+      "review_target": { "type": "string", "minLength": 1 },
+      "review_kind": { "type": "string", "enum": ["plan", "code"] },
+      "review_run_status": {
+        "type": "string",
+        "enum": ["completed", "completed_with_constraint", "degraded", "failed_to_run"]
+      },
+      "rev_verdict": {
+        "type": "string",
+        "enum": ["APPROVED", "REQUIRES_CHANGES", "FAILED"]
+      },
+      "scope_checked": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["facet", "result"],
+          "properties": {
+            "facet": { "type": "string", "minLength": 3 },
+            "result": { "type": "string", "enum": ["pass", "fail", "n_a"] },
+            "evidence": { "type": "string", "maxLength": 60 }
+          }
+        }
+      },
+      "findings": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["severity", "title", "sc_refs", "evidence", "impact", "required_fix", "verify"],
+          "properties": {
+            "severity": { "type": "string", "enum": ["P1", "P2"] },
+            "title": { "type": "string", "minLength": 5 },
+            "sc_refs": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "pattern": "^SC-[0-9]+$" }
+            },
+            "evidence": { "type": "string", "minLength": 5 },
+            "impact": { "type": "string", "minLength": 5 },
+            "required_fix": { "type": "string", "minLength": 5 },
+            "verify": { "type": "string", "minLength": 5 }
+          }
+        }
+      },
+      "merge_notes": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["conflict_with_other_reviewer"],
+        "properties": {
+          "conflict_with_other_reviewer": { "type": "boolean" },
+          "arbitration_reason": { "type": "string" },
+          "degraded_reason": { "type": "string" }
+        }
+      },
+      "residual_risk": {
+        "type": "array",
+        "items": { "type": "string" }
+      }
+    }
+  }
+  
+  ===== FILE: manifest.gd-v7.json (NEW, untracked) =====
+  {
+    "manifest_kind": "gd-v7-shared-core",
+    "version": "1.0.0",
+    "created_at": "2026-05-10T14:54:15Z",
+    "owner_step": "Plan 2 v2",
+    "namespace": "/gd v7",
+    "supersedes": "Project GD/manifest.json (legacy /rev terminal)",
+    "goal_source": "Project GD/docs/gd-v7-project-goal.md",
+    "review_standard": "Project GD/prompts/gd-review-standard.md",
+    "shared_artifacts": {
+      "goal_source": {
+        "path": "docs/gd-v7-project-goal.md",
+        "purpose": "v7 权威目标链（PROJECT/CHAIN/PHASE/TASK GOAL）",
+        "consumers": ["all gd-* templates", "future /gd command", "Codex cross-review capsule"]
+      },
+      "review_standard": {
+        "path": "prompts/gd-review-standard.md",
+        "purpose": "唯一 review 标准（output contract / anti-fill / merge matrix / degraded 规则）",
+        "consumers": ["claude_main reviewer", "claude_subagent reviewer", "codex cross-review sidecar (Step 6)"]
+      },
+      "templates": {
+        "gd-master-plan-template.md": {
+          "path": "templates/gd-master-plan-template.md",
+          "purpose": "master plan 模板（含 SC + REVIEW_FOCUS + step 拆分）",
+          "consumers": ["future /gd master plans"]
+        },
+        "gd-step-plan-template.md": {
+          "path": "templates/gd-step-plan-template.md",
+          "purpose": "step plan 模板（含 task packet 拆分表）",
+          "consumers": ["future /gd step plans"]
+        },
+        "gd-task-packet-template.md": {
+          "path": "templates/gd-task-packet-template.md",
+          "purpose": "self-contained sub-agent task packet（含 owned_paths / verify 硬约束）",
+          "consumers": ["multi-agent dispatch (Plan 4)", "execution dispatch (Plan 5)"]
+        },
+        "gd-execution-result-template.md": {
+          "path": "templates/gd-execution-result-template.md",
+          "purpose": "execution result 模板（用 EXEC_STATUS，禁 REV_VERDICT）",
+          "consumers": ["execution dispatch (Plan 5)"]
+        },
+        "gd-plan-review-template.md": {
+          "path": "templates/gd-plan-review-template.md",
+          "purpose": "plan review 输出模板（REV_VERDICT + Finding schema）",
+          "consumers": ["claude reviewer", "codex cross-review (Plan 6)"]
+        },
+        "gd-execution-review-template.md": {
+          "path": "templates/gd-execution-review-template.md",
+          "purpose": "execution review 输出模板",
+          "consumers": ["claude reviewer", "codex cross-review (Plan 6)"]
+        }
+      },
+      "schemas": {
+        "gd-plan-suite.schema.json": {
+          "path": "schema/gd-plan-suite.schema.json",
+          "purpose": "master/step plan goal_chain + SC + boundaries 校验",
+          "consumers": ["plan validators (Plan 7+)"]
+        },
+        "gd-task-packet.schema.json": {
+          "path": "schema/gd-task-packet.schema.json",
+          "purpose": "task packet 字段校验（含 verify 硬约束）",
+          "consumers": ["multi-agent dispatch validator (Plan 4)"]
+        },
+        "gd-execution-status.schema.json": {
+          "path": "schema/gd-execution-status.schema.json",
+          "purpose": "EXEC_STATUS + sc_acceptance 校验",
+          "consumers": ["execution result validator (Plan 5)"]
+        },
+        "gd-review-result.schema.json": {
+          "path": "schema/gd-review-result.schema.json",
+          "purpose": "REV_VERDICT + Finding + merge_notes 校验",
+          "consumers": ["review result validator (Plan 6)"]
+        }
+      },
+      "index": {
+        "path": "docs/gd-v7-shared-core-index.md",
+        "purpose": "shared core 全景索引 + 后续 step 消费关系",
+        "consumers": ["Plan 3+ readers"]
+      },
+      "report": {
+        "path": "reports/gd-v7-shared-core.md",
+        "purpose": "Plan 2 v2 静态验收报告",
+        "consumers": ["Plan 3 pre-flight"]
+      }
+    },
+    "boundaries": {
+      "modify_in_this_plan": [
+        "docs/gd-v7-project-goal.md",
+        "docs/gd-v7-shared-core-index.md",
+        "templates/gd-*.md",
+        "prompts/gd-review-standard.md",
+        "schema/gd-*.schema.json",
+        "manifest.gd-v7.json",
+        "reports/gd-v7-shared-core.md",
+        "reports/gd-v7-shared-core.start.marker"
+      ],
+      "do_not_modify": [
+        "Project GD/PROJECT_GOAL.md (legacy /rev)",
+        "Project GD/manifest.json (legacy /rev terminal)",
+        "Project GD/bin/rev",
+        "Project GD/prompts/rev-review-standard.md",
+        "Project GD/templates/plan-template.md (legacy)",
+        "Project GD/templates/execution-result-template.md (legacy)",
+        "Project GD/schema/rev-baseline.schema.json (legacy)",
+        "Project GD/schema/rev-execution-status.schema.json (legacy)",
+        "Project GD/baselines/gd-v7-state-freeze.json (Plan 1 baseline)",
+        "Project GD/baselines/gd-v7-runtime-write-authorizations.jsonl (Plan 1 ledger)",
+        "Project GD/reports/gd-v7-boundary-baseline.md (Plan 1 report)",
+        "/Users/praise/.claude/**"
+      ]
+    }
+  }
+  
+  ===== FILE: docs/gd-v7-shared-core-index.md (NEW, untracked) =====
+  # /gd v7 Shared Core 索引
+  
+  GD_STANDARD: Project GD/prompts/gd-review-standard.md
+  GOAL_SOURCE: Project GD/docs/gd-v7-project-goal.md
+  
+  > 本索引列出 Plan 2 v2 产出的全部 `/gd` shared core artifact，及它们被后续 step（Plan 3-8）的消费关系。
+  > 详细字段定义见各 schema；权威 manifest 见 `manifest.gd-v7.json`。
+  
+  ---
+  
+  ## 1. 文件总览（15 个 artifact + 1 个 marker）
+  
+  | # | 路径 | 类型 | Owner Step | 第一次被消费的 step |
+  |---|------|------|-----------|---------------------|
+  | 1 | `docs/gd-v7-project-goal.md` | 目标源 | Plan 2 | 所有后续 plan / template |
+  | 2 | `prompts/gd-review-standard.md` | review 标准 | Plan 2 | Plan 6（cross-review 接入）；Claude reviewer 一上来就引用 |
+  | 3 | `templates/gd-master-plan-template.md` | 模板 | Plan 2 | Plan 3（Claude Code adapter 写第一份 master plan） |
+  | 4 | `templates/gd-step-plan-template.md` | 模板 | Plan 2 | Plan 3 |
+  | 5 | `templates/gd-task-packet-template.md` | 模板 | Plan 2 | Plan 4（multi-agent planning dispatch） |
+  | 6 | `templates/gd-execution-result-template.md` | 模板 | Plan 2 | Plan 5（execution dispatch） |
+  | 7 | `templates/gd-plan-review-template.md` | 模板 | Plan 2 | Plan 6（cross-review） |
+  | 8 | `templates/gd-execution-review-template.md` | 模板 | Plan 2 | Plan 6 |
+  | 9 | `schema/gd-plan-suite.schema.json` | schema | Plan 2 | Plan 7（fixtures 校验） |
+  | 10 | `schema/gd-task-packet.schema.json` | schema | Plan 2 | Plan 4 |
+  | 11 | `schema/gd-execution-status.schema.json` | schema | Plan 2 | Plan 5 |
+  | 12 | `schema/gd-review-result.schema.json` | schema | Plan 2 | Plan 6 |
+  | 13 | `manifest.gd-v7.json` | 清单 | Plan 2 | Plan 3 pre-flight |
+  | 14 | `docs/gd-v7-shared-core-index.md` | 索引 | Plan 2 | Plan 3 pre-flight |
+  | 15 | `reports/gd-v7-shared-core.md` | 报告 | Plan 2 | Plan 3 pre-flight |
+  | — | `reports/gd-v7-shared-core.start.marker` | marker | Plan 2 Step 1 | Plan 2 Step 8 no-write audit |
+  
+  ---
+  
+  ## 2. 引用关系图（文字版）
+  
+  ```
+                         docs/gd-v7-project-goal.md  (GOAL_SOURCE)
+                                    │
+          ┌─────────────────────────┼─────────────────────────────┐
+          ▼                         ▼                             ▼
+    templates/gd-master-plan  templates/gd-step-plan      templates/gd-task-packet
+          │                         │                             │
+          │                         │                             │
+          ▼                         ▼                             ▼
+     future master plan        future step plan          dispatched task packet
+          │                         │                             │
+          └─────────────┬───────────┴──────────┬──────────────────┘
+                        ▼                      ▼
+              templates/gd-execution-result    schemas/*.json
+                        │
+                        ▼
+              templates/gd-plan-review  ←──┐
+              templates/gd-execution-review  │
+                        │                   │
+                        ▼                   │
+              prompts/gd-review-standard.md  ◄───  Codex cross-review (Plan 6)
+                        │
+                        ▼
+                   REV_VERDICT
+                    (NEVER bare VERDICT:)
+  ```
+  
+  ---
+  
+  ## 3. 后续 Plan 的消费契约
+  
+  | Plan | 消费的 shared core artifact | 不得修改的 artifact |
+  |------|---------------------------|---------------------|
+  | Plan 3（Claude Code adapter） | master/step plan 模板 + index + manifest | review-standard、schema、task-packet 模板 |
+  | Plan 4（multi-agent planning） | task-packet 模板 + task-packet schema | review-standard、其他模板 |
+  | Plan 5（execution dispatch） | execution-result 模板 + execution-status schema | review-standard、plan/review 模板 |
+  | Plan 6（Codex cross-review） | review-standard + plan/execution-review 模板 + review-result schema | 任何 plan/task/execution artifact 内容 |
+  | Plan 7（anti-fill fixtures） | 全部 shared core | 不修改任何 shared core 内容（仅生成 fixtures） |
+  | Plan 8（隔离收口） | manifest + report | 全部 shared core 文件（只读） |
+  
+  ---
+  
+  ## 4. 修改协议
+  
+  任何 shared core artifact 的修改必须：
+  
+  1. 由对应 Plan 在 `boundaries.modify` 中显式列出
+  2. 通过该 Plan 的 plan review APPROVED
+  3. 在该 Plan 的 execution review 中通过路径权限自检
+  4. 同步更新 `manifest.gd-v7.json` 的 `version` 与 `created_at`
+  
+  否则 Step 8（隔离收口）将通过 hash 比对发现并 FAIL。
+  
+  ---
+  
+  ## 5. 与旧 `/rev` artifact 的隔离
+  
+  | 类别 | 旧 `/rev` 文件 | 新 `/gd` 替代 | 是否共存 |
+  |------|--------------|--------------|---------|
+  | 目标源 | `PROJECT_GOAL.md` | `docs/gd-v7-project-goal.md` | 共存（旧标 legacy） |
+  | review 标准 | `prompts/rev-review-standard.md` | `prompts/gd-review-standard.md` | 共存（旧标 legacy） |
+  | plan 模板 | `templates/plan-template.md` | `templates/gd-master-plan-template.md` + `gd-step-plan-template.md` | 共存（不互引） |
+  | execution 模板 | `templates/execution-result-template.md` | `templates/gd-execution-result-template.md` | 共存（不互引） |
+  | schema | `schema/rev-baseline.schema.json` 等 | `schema/gd-*.schema.json` | 共存（不互引） |
+  | manifest | `manifest.json` (terminal) | `manifest.gd-v7.json` | 共存（不互引） |
+  | runner | `bin/rev` | （未实现，Plan 3 起规划） | 旧不动 |
+  
+  ===== reports/gd-v7-shared-core.start.marker =====
+  2026-05-10T14:54:15Z
+  
+  ===== reports/gd-v7-shared-core.md (summary only — 见 执行完成) =====
+  Acceptance report; 9 SC + 4 patches all PASS; sha256 of all files documented; no-write attributable=0; Plan 1 baseline + legacy /rev 7 hashes unchanged.
+VALIDATION_EVIDENCE: |
+  全部测试 PASS (Step 8 静态验收，含 4 处补丁实测):
+  - Test 1 (SC-2): 14 文件存在 PASS
+  - Test 2 (SC-1+SC-5): goal source 关键句 + 7 模板 GD_STANDARD/GOAL_SOURCE PASS
+  - Test 3 (SC-1): 无 'PROJECT_GOAL.md 中' / '第一行' 旧绑定 PASS
+  - Test 4 (SC-6): task packet 8 字段 PASS (owned_paths/forbidden_paths/blocked_by/can_parallel_with/required_context/deliverables/verify/handoff_output)
+  - Test 5 (SC-3+SC-7): REV_VERDICT × 3 + REVIEW_RUN_STATUS + Merge Matrix PASS
+  - Test 6 (补丁 #3): 全部新增文件无裸 ^VERDICT: PASS
+  - Test 7 (SC-4): 5 JSON python3 -m json.tool PASS
+  - Test 8 (补丁 #4): schema verify 硬约束完整 + review-standard 规则 A + task packet 模板注释 PASS
+  - Test 9 (补丁 #2): Plan 1 baseline 3 文件 hash 与 Step 1 快照一致 PASS (c4c16d08, e3b0c442, bade75d3)
+  - Test 10 (补丁 #1): no-write raw=8 filtered=0 attributable=0 PASS (8 个 raw 全在 handoff/state, handoff/active 外部 codex-watch)
+  - Test 11b: 旧 /rev 4 文件 hash 一致 PASS (rev-review-standard 6ace39fd, PROJECT_GOAL.md 9c956d44, bin/rev 825b7f78, manifest.json 3cb7573b)
+  详见 reports/gd-v7-shared-core.md §2-§5
+KNOWN_LIMITATIONS: 外部 codex-watch daemon 在 baseline marker 之后产生 8 个临时文件 (handoff/active/<id>.{tmp_stderr,capsule,status,meta,tmp_stdout,tmp_prompt}, handoff/state/{codex-watch.log, heartbeat})——不在 protected_hashes 范围；符合 Phase 4 已批准的"外部并发不归因"模型。Plan 2 v2 仅产出 shared core，未实现 /gd runner / command / 实际 multi-agent / 实际 Codex 接入 (这些分别在 Plan 3-7)，本报告 §7 已明确范围声明。
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: ~/.claude/commands/review.md

@@ -1,0 +1,72 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: P1e A4 = A3 契約漂移修復（M2b 補記 + import 口徑 + cache.db 注釋）+ A4 closure 門控（V1-V4 驗證）
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: M2b 是否納入 mutation/rollback/不變量四處; only-read 契約 vs cache.db 行為一致性; import 邊界文檔 vs wrapper 實現對齊; 0 wiki/toolbox/SKILL.md/settings.json 改動
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: no_git; cwd = /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex; baseline_key = 7fa7638e3c18; 無 approved plan baseline（baseline 屬於不同任務 L2 regression）; BASELINE_CONFIDENCE = low
+PROJECT_GOAL: cc-akb-search MCP Server 完成 P1e sub-phase — A3 執行已落地（MCP config 寫入），A4 目標是修齊 A3 契約漂移並驗證 mcp_mount，最終關閉 P1e
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: A3 契約修復（M2b 補記 + import 口徑 + cache.db 注釋）使文件/實現完全對齊
+SUCCESS_CRITERIA: M2b 在 mutation/baseline/rollback/不變量四處一致; server.py 注釋準確描述 cache.db 豁免行為; §A2 import 口徑與 wrapper 實現對齊; 靜態自檢 grep+py_compile 全 PASS; 0 改動 wiki/toolbox/SKILL.md/settings.json
+IN_SCOPE: ~/.claude/plans/joyful-squishing-moonbeam.md §P1e A3 段（mutation/rollback/不變量）; §A2 import 口徑段; Codex/ai-infra/akb2-toolbox-evals/p1e-cc-akb-search-a3/run-evidence.md M2b 段; Codex/plugins/claude-code-ai-infra/mcp-servers/akb-search-readonly/server.py line 10 注釋
+OUT_OF_SCOPE: A4 V1-V4 驗證（session 未重啟，尚未執行）; ~/.claude.json 內容（不改，只讀 sha256）; live/mirror mcp-config（不改）; settings.json; wiki/ toolbox/ SKILL.md; search_knowledge cache 改造
+USER_ACCEPTED_DECISIONS: before sha256 = post-hoc 重建（cae2e48c...），最近備份已含 akb-search，before 不可重建; ~/.claude.json 多 project entry 是正常結構，不批量清理; cache.db 寫入已豁免，不改 search_knowledge 實現; V4 改為路徑一致性（非計數）
+CHANGESET_OR_PLAN: 
+=== FILE 1: server.py — line 10 comment change (comment only, no code) ===
+BEFORE (line 10):
+  - 0 DB writes
+AFTER (lines 10-12):
+  - 0 AKB content writes（notes/, index/*.json{,l}, embeddings/）
+  - catalog.db must remain unchanged（init_tables 已不調用）
+  - cache.db may change as search cache and is excluded from V3 data-integrity gate
+
+=== FILE 2: joyful-squishing-moonbeam.md — §P1e A3 mutations table ===
+ADDED ROW (M2b):
+  | M2b | ~/.claude.json 全局 mcpServers 追加 akb-search | ✓ DONE | before sha256 = cae2e48cef61...（post-hoc 重建）/ after sha256 = 9f99d90e8ab2... / 全局 mcpServers: 3→4 |
+
+=== FILE 2: joyful-squishing-moonbeam.md — §P1e A3 invariants table ===
+MODIFIED ROW (settings.json行歧義消除):
+  | settings.json mcpServers 不變（{}）| ✓ PASS（注：settings.json 不變 ≠ 無 live Claude 配置寫入；~/.claude.json 已授權寫入並記錄為 M2b）|
+ADDED ROW (新增 M2b 不變量):
+  | ~/.claude.json 變更已授權 / 已記錄 / 可回滾 | ✓ PASS（M2b：before cae2e48c... → after 9f99d90e...；rollback 步驟見下）|
+
+=== FILE 2: joyful-squishing-moonbeam.md — §P1e A3 rollback section ===
+ADDED M2b rollback step:
+  - M2b rollback：刪 ~/.claude.json 全局 mcpServers 中 akb-search key，驗證 sha256 恢復至 cae2e48cef61...（post-hoc baseline）
+
+=== FILE 2: joyful-squishing-moonbeam.md — §A2 wrapper API 合約 ===
+MODIFIED: 舊 core.search/search_index 口徑 → 新 scripts.core.search/search_knowledge + 廢棄聲明
+BEFORE:
+  from core.search import search_index
+AFTER:
+  # Import boundary: ONLY from scripts.core.search and scripts.utils.db
+  # NOT from scripts.mcp_server（暴露 akb_manage 等寫操作，不可引入）
+  # A2 草案舊口徑 core.search/search_index 已廢棄，以 wrapper server.py 實際實現為準。
+  from scripts.core.search import search_knowledge   # 只讀搜索接口（實際實現）
+  from scripts.utils.db import CatalogDB             # readonly=True（只讀 catalog.db）
+
+=== FILE 3: run-evidence.md — M2b section ===
+ENHANCED: 補 before sha256 / after sha256 / count delta / rollback 說明（事後補記聲明）
+
+VALIDATION_EVIDENCE: 
+靜態自檢結果：
+1. grep "^from core\.search import search_index" joyful plan → 0 hits PASS
+2. grep "^- 0 DB writes" server.py → 0 hits PASS  
+3. grep "M2b|\.claude\.json" joyful plan → 4 處命中（mutation/baseline/rollback/不變量）PASS
+4. python3 -m json.tool ~/.claude.json → exit 0 PASS
+5. python3 -m py_compile server.py → exit 0 PASS
+6. grep import verification: server.py line 36 "from scripts.utils.db import CatalogDB" ✓; line 79 "from scripts.core.search import search_knowledge" ✓（實現未改）
+7. server.py 文件 sha256 與 A2 baseline 0ef83866... 已漂移（注釋改動預期）；實現語義不變，py_compile PASS 確認
+KNOWN_LIMITATIONS: M2b before sha256 為 post-hoc 重建（最近備份 .1778244816526 = 2026-05-08T12:53:36Z 已含 akb-search，before 不可恢復）; A4 V1-V4 尚未執行（session 未重啟）; server.py sha256 變更符合預期（注釋 only 改動）
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: commands/review.md §REQUIRES_CHANGES 門檻 + §Domain Matrix ai_infra + §不得阻塞 dormant/stale_docs

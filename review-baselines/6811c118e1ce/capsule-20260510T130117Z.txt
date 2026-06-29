@@ -1,0 +1,100 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: Step 1/2 产物作为硬前置写明; staging 模板默认 status=candidate / gate_decision=null 不伪装 active; JSONL batch manifest 每行可机器解析; slug/path 生成规则可复现; 不扩展迁移边界（不执行 Batch 01, 不创建 staging 实例, 不改 wiki/旧库/标准文档/manual intake）
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 三新增文件存在与边界; runbook 必含 13 章节; candidate template frontmatter 合规且默认安全; batch manifest JSONL 严格可解析(3行示例覆盖 create/skip_no_anchor/duplicate_skip); 不修改任何现有文件; ripgrep 5 项硬检查通过
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_diff
+PREVIOUS_FINDINGS: Step 2 v3.1 code review APPROVED (review-baselines/6811c118e1ce/result-20260510T124125Z.md, no findings, no residual risk)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/AKB2.0
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/AKB2.0
+BRANCH: (no git, working dir tree)
+BASELINE: prior_state=Step2_v3.1_APPROVED; current_state=3 new docs files; dirty=clean (only +3 new files); BASELINE_CONFIDENCE=high
+PROJECT_GOAL: AKB2.0 Step 3 — 固化旧库小修迁移的执行形态,让 Step 4 Batch 01 可以按同一规则生成 staging 页/batch manifest/review 输入
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 仅新增 3 个文档文件: runbook + candidate template + batch manifest JSONL template; 不执行 Batch 01, 不迁移内容, 不改 Step 1/2 产物, 不改 wiki/staging/toolbox/旧库/AKB-2.0-* 标准文档(后者本来不存在)
+SUCCESS_CRITERIA: |
+  1. docs/runbooks/old-library-light-migration.md 存在
+  2. docs/templates/migration/old-library-light-candidate-template.md 存在
+  3. docs/templates/migration/batch-manifest-template.jsonl 存在
+  4. runbook 明确 Step 1/2 是 Step 4 硬前置
+  5. .jsonl 模板每行合法 JSON object, 不含 Markdown 表格/注释/尾逗号
+  6. candidate slug/path 生成规则固定可复现 (写入 runbook §Slug 与路径生成规则)
+  7. 模板默认 status: candidate, gate_decision: null, 不出现默认 active
+  8. 无 source/无 anchor/duplicate/too thin/type unclear 均有固定 skip/review 处置 (8 个 migration_action enum)
+  9. 不修改 wiki/, toolbox/, staging/ 实例, 旧库, AKB2 标准文档(后者本来不存在)
+  10. 7 项 ripgrep+test 硬检查全过
+IN_SCOPE: |
+  docs/runbooks/old-library-light-migration.md (NEW, 16K, 13 章节: 定位与边界 / 硬前置 / 输入产物 / Batch 选择规则 / Slug 与路径生成规则 / Staging 输出规则 / Candidate 页面填写规则 / Batch Manifest 填写规则 / Skip / Review 状态 / Batch 验证 / Step 5 Review Handoff / 禁止事项 / 维护记录)
+  docs/templates/migration/old-library-light-candidate-template.md (NEW, 2.7K, 完整 frontmatter + 6 章节正文骨架: TLDR / 证据地图 / 核心内容 / 图谱关系 / Future Questions / 维护记录)
+  docs/templates/migration/batch-manifest-template.jsonl (NEW, 1.9K, 3 行合法 JSON: create_staging_candidate + skip_no_anchor + duplicate_skip)
+OUT_OF_SCOPE: |
+  Step 4 Batch 01 执行 (后续步骤)
+  staging/migration-light-* 实例创建 (后续步骤)
+  Step 1/2 manifest 修改 (前置只读)
+  wiki/, toolbox/, 旧库 AKB/ 任何修改
+  manual-source-intake.md / source-intake/* (本来不存在; plan 提到了但现仓库无此文件; 不混用)
+  AKB-2.0-* 标准文档 (本来不存在)
+  graph engine 升级
+  fetch / synth / translate / NLM / daily brief 接入
+USER_ACCEPTED_DECISIONS: 用户提供完整 plan v2 状态 ready-for-implementation; Step 3 仅落地模板, 不执行 Batch
+CHANGESET_OR_PLAN: |
+  3 文件新增, 0 文件修改:
+
+  docs/runbooks/old-library-light-migration.md (16K):
+    - 13 章节 (与 plan 接口与数据合约一致)
+    - 硬前置: 列 4 个检查 + 失败处置
+    - Slug/path 算法: 6 步可复现 + 碰撞处理(用完整 candidate_id 替换 _8 缩写, 仍碰撞 hard-stop)
+    - source_type 合法枚举: paper|docs|course|research|blog|video|design|work-note|tool|forum|reddit|news (不含 arxiv/github)
+    - migration_action 8 枚举: create_staging_candidate / skip_source_missing / skip_no_anchor / skip_too_thin / duplicate_skip / skip_existing_active_duplicate / needs_user_review_type / needs_user_review_anchor
+    - validation_status 4 枚举: pending_review / pass_pre_review / failed_pre_review / not_applicable_skip
+    - 禁止事项 9 条 (含 arxiv/github 字面量禁用 + 直接 active 禁用 + .jsonl 不得有 Markdown)
+
+  docs/templates/migration/old-library-light-candidate-template.md (2.7K):
+    - frontmatter 完整 schema (24 字段)
+    - 默认 status: candidate, gate_decision: null, gate_reason: ""
+    - source_type 注释只列 12 个合法枚举
+    - source_path / old_library_path 注释明确"旧库相对路径,不写本机绝对路径"
+    - future_questions 留 2 个空占位 + Step 4 必须填实
+    - 6 章节正文骨架 (TLDR/证据地图/核心内容/图谱关系/Future Questions/维护记录)
+    - 顶部 HTML 注释说明使用约束
+
+  docs/templates/migration/batch-manifest-template.jsonl (1.9K):
+    - 3 行 JSON, 每行用 EXAMPLE0001A/0002B/0003C 占位符 (不引用真实候选)
+    - 行 1: create_staging_candidate (paper, ready_with_anchor, score=70)
+    - 行 2: skip_no_anchor (tool, skip_no_anchor, score=null)
+    - 行 3: duplicate_skip (paper, duplicate_candidate → not_evaluated_dedup_loser)
+    - 无 Markdown 表格/注释/尾逗号
+VALIDATION_EVIDENCE: |
+  1. 三文件存在: ✓ test -f 全过
+  2. JSONL 逐行 json.loads: ✓ 3/3 解析成功, migration_action 字段全部正确
+  3. rg 'status: active|gate_decision: active' on docs/runbooks + docs/templates: 无命中 ✓
+  4. rg 'source_type:.*(arxiv|github)' on candidate template: 无命中 ✓
+  5. rg 'wiki/sources|wiki/concepts' on docs/runbooks + docs/templates: 仅 1 行命中 (runbook 第 298 行禁止事项段落, 合格)
+  6. find docs/runbooks docs/templates -newer phase-c census: 仅 3 个新文件; phase-c-reports 未触碰 (Step 1/2 输出 sha 仍一致)
+  7. 文件大小: 16K + 2.7K + 1.9K (合理, 非空)
+
+  完整 ripgrep + test 输出已留档:
+    [1] 三文件存在性 全 ✓
+    [2] JSONL 3/3 解析成功
+    [3] 默认 active 无命中
+    [4] arxiv/github source_type 无命中
+    [5] wiki 写入引导仅在禁止段落出现
+    [6] 仅新增 3 文件
+    [7] 大小合理
+
+  未触碰证据 (隐式):
+    - manifests/migrate/* 未修改 (本步根本不读不写 manifests)
+    - scripts/step2_anchor_gate.py 未修改
+    - wiki/* 未触碰 (Obsidian vault 路径在 docs/ 之外)
+    - 旧库 AKB/ 未触碰
+KNOWN_LIMITATIONS: |
+  - plan 提到 docs/AKB-2.0-*.md / docs/runbooks/manual-source-intake.md / docs/templates/source-intake/* 等"现有文件", 但本仓库实际不存在这些文件; 不存在则不会被改动, 不影响 Step 3 范围正确性
+  - HIGH_FREQ_BODY_NOUNS slug/path 算法的 ASCII-ish slug 转换在 runbook 中描述为伪代码, 真实实现时需要 Step 4 写代码或人工执行; Step 3 仅约定规则
+  - JSONL template 用 EXAMPLE 占位符 staging_path "arxiv-example-paper-EXAMPLE0.md", 长度 36 字符, 实际生成时按 candidate_file_stem = old_source_dir + title_slug_60 + candidate_id_8 规则
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: commands/review.md §Blocker门槛; docs_content domain (template default safety, machine-parsable manifest, no scope creep, no active write guidance)

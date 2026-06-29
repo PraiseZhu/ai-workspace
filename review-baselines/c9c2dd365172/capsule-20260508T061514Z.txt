@@ -1,0 +1,100 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: code
+PLAN_REVIEW_ALIGNMENT: AKB2.0 LINT CLI v0.3 最小实现 — v0.2 行为不变 + --version v0.3 显式触发 22 规则三范围扫描
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: akb2-lint.py v0.3: 4 条新规则实现正确性 + R18 body wikilink 增强 + fenced block 剥离防误报 + source page WIKILINK-NO-RAW-PATH 豁免 + v0.2 完全后向兼容
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: v0.2 APPROVED (result-20260508T053800Z.md, P0=0/P1=0/P2=0)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git, baseline_key=c9c2dd365172. v0.3 增量（2026-05-08）: .akb-runtime/lint/akb2-lint.py 从 v0.2 升级 + manifests/lint/00-Index.md 更新。0 改 wiki/** active 内容; 0 改 standards docs; 0 改 toolbox/**.
+PROJECT_GOAL: BL-D-018 / Census Week Phase D — v0.3 扩展 lint 到 22 规则 + 三范围扫描（wiki active + raw/ + deprecated）; v0.2 默认行为 100% 不变
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 4 条新规则正确实现; R18 body wikilink 增强（v03_mode only）; fenced block 防误报; source page raw/ wikilink 豁免; v0.2 backward compat; v0.3 首次 clean run P0=0/P1=0/P2=0
+SUCCESS_CRITERIA: 1) 4 条新规则全 standards-backed 实现; 2) v0.2 默认不变（18 规则, phase-c-reports); 3) v0.3 显式 --version v0.3 走三范围; 4) fenced block 内容不触发 WIKILINK-NO-RAW-PATH; 5) source 模板豁免 WIKILINK-NO-RAW-PATH; 6) R18 body check 仅 v03_mode 生效; 7) 单元测试 34/34; 8) v0.3 clean run P0=0/P1=0/P2=0
+IN_SCOPE: .akb-runtime/lint/akb2-lint.py（v0.2→v0.3 单文件升级，1266 行）; manifests/lint/00-Index.md（v0.3 能力节 + frontmatter 更新）; manifests/lint/2026-05-08T141034-v0-3.jsonl（首次 clean run 证据）; docs/phase-d-reports/lint-cli-v0.3-2026-05-08T141034.md（首次 clean run 报告）; /private/tmp/claude/akb2-lint-v03-unit-test.py（34 项单元测试）
+OUT_OF_SCOPE: wiki/** active 内容（0 改）; standards docs（GRAPH-LINKING/NAMING-CONVENTION/CONTENT-LIFECYCLE 主体 0 改）; toolbox/**（0 改）; v0.1 evidence（保留）; v0.2 evidence（保留）; backlog P1/P2 批量修（按 plan 明示不本轮修）
+USER_ACCEPTED_DECISIONS: 1) 4 条 v0.3 规则设计（包括 source page 豁免）; 2) fenced block 剥离策略（strip_fenced_code_blocks helper）; 3) v0.2 默认行为保留（不改 18 规则/phase-c-reports）; 4) R18 增强仅 v03_mode（不影响 v0.2 run）
+
+CHANGESET_OR_PLAN: |
+
+=== 修改 1: .akb-runtime/lint/akb2-lint.py (v0.2 → v0.3, 1266 行) ===
+
+新增常量：
+  DEPRECATED_MARK = re.compile(r"^status:\s*deprecated\b", re.MULTILINE)
+  WIKILINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
+  DATE_IN_SLUG_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+  RAW_WIKILINK_PATH_RE = re.compile(r"(?:(?:\.\.\/)?raw\/|\/[^\]]*raw\/)")
+
+新增 helper：
+  strip_fenced_code_blocks(text) — 把 ``` / ~~~ 围栏内容行置空（保留行数），防误报
+
+新增集合函数：
+  collect_raw_files() — 收集 raw/*.md
+  collect_deprecated_wiki_pages() — 收集 wiki/ 内 status:deprecated 页
+
+新增 scope 函数（直接扫特定文件集合，不走 per-page lint_page）：
+  lint_raw_no_wikilink(raw_files) → R19 RAW-NO-WIKILINK P2
+  lint_deprecated_superseded_by(deprecated_pages) → R21 DEPRECATED-SUPERSEDED-BY P1
+
+enhanced R18 (rule_r18_wiki_tools_toolbox_pairing)：
+  v0.3 新增 if ctx.get("v03_mode") and toolbox_card.exists():
+    体检正文含 [[toolbox/tools/<slug>]] wikilink（用 strip_fenced_code_blocks 防误报）
+    缺失则 finding P1 WIKI-TOOLS-TOOLBOX-PAIRING + evidence "body check"
+
+新增 per-page v0.3 规则：
+  rule_v03_active_slug_no_date(path, fm, body, ctx) → R20 ACTIVE-SLUG-NO-DATE P2
+    仅 "/wiki/" 路径; toolbox 豁免
+  rule_v03_wikilink_no_raw_path(path, fm, body, ctx) → R22 WIKILINK-NO-RAW-PATH P2
+    source 模板豁免（raw/ links 在 source ## 证据地图 是设计意图）
+    fenced block 剥离防误报
+
+V03_ACTIVE_RULES = [rule_v03_active_slug_no_date, rule_v03_wikilink_no_raw_path]
+V03_STABLE_RULE_IDS = STABLE_RULE_IDS + [4 new IDs]（22 条）
+
+lint_page() 新增 ctx_extra 参数（v0.3 传 {"v03_mode": True}）
+
+新增 run_v03(args)：三范围驱动 + 写 phase-d-reports
+
+main() 新增 --version v0.2/v0.3; v0.3 分发到 run_v03()
+write_manifest() v0.3 新增 scan_scope/auxiliary_scopes/scan_counts_by_scope
+write_report() v0.3 新增 22-rule 表 + auxiliary scope 节
+
+=== 修改 2: manifests/lint/00-Index.md ===
+frontmatter: lint_cli_versions: [v0.2, v0.3]
+新增 v0.3 能力节（规则数 22 / 触发方式 / 输出路径 / 首次 clean run 引用）
+新增版本历史行
+
+=== 新建 (run evidence) ===
+manifests/lint/2026-05-08T141034-v0-3.jsonl — v0.3 首次 clean run (P0=0/P1=0/P2=0)
+docs/phase-d-reports/lint-cli-v0.3-2026-05-08T141034.md — 首次 clean run 报告
+
+=== 0 改 ===
+wiki/** active 内容; standards docs; toolbox/**; v0.1/v0.2 evidence
+
+VALIDATION_EVIDENCE: |
+1. v0.2 backward compat: python3 akb2-lint.py（默认不加 --version）→ 18 规则 P0=0/P1=0/P2=0，路径 phase-c-reports/，与 v0.2 clean baseline (2026-05-08T011944-v0-2.jsonl) 一致 ✅
+2. v0.3 首次 clean run: python3 akb2-lint.py --version v0.3 → P0=0/P1=0/P2=0, active=15, raw=2, deprecated=0 ✅
+   manifest: manifests/lint/2026-05-08T141034-v0-3.jsonl
+   report: docs/phase-d-reports/lint-cli-v0.3-2026-05-08T141034.md
+3. WIKILINK-NO-RAW-PATH 误报修复: 两个 wiki/sources/ 页（anthropic-effective-context-engineering.md + mcp-spec.md）在 ## 证据地图 中链接 raw/，source 模板豁免加后 P2 从 2 → 0 ✅
+4. 单元测试: /private/tmp/claude/akb2-lint-v03-unit-test.py, 34/34 passed ✅
+   T1(strip_fenced_code_blocks 7项), T2(RAW-NO-WIKILINK 4项), T3(ACTIVE-SLUG-NO-DATE 4项)
+   T4(DEPRECATED-SUPERSEDED-BY 4项), T5(WIKILINK-NO-RAW-PATH 6项), T6(R18 v0.3 body 6项), T7(line count 1项)
+5. R18 body wikilink 检测: 5 wiki/tools/ 页（cc-akb-search/cc-executable-plan/cc-local-llm/cc-review/cc-skill-stocktake）全含 [[../../toolbox/tools/<slug>|...]] wikilink → 0 finding ✅
+6. Fenced block 防误报: strip_fenced_code_blocks 在 ``` / ~~~ 围栏内内容置空（保留行数）; T6 测试 "fenced toolbox wikilink not counted" ✅
+7. 不变量: 0 改 wiki/** active（mtime 验证）; 0 改 toolbox/**; 0 改 standards docs ✅
+
+KNOWN_LIMITATIONS: |
+1) R19-R22 规则引用的 standards 行号（L37/L39/L134/L367）目前对应 AKB-2.0 standards 文档的期望行，实际文档当前可能尚未包含这些条款（v0.3 是 Phase D 新增）—— 视为 forward-reference，不影响规则逻辑正确性
+2) RAW_WIKILINK_PATH_RE 模式 (?:(?:\.\.\/)?raw\/|\/[^\]]*raw\/) 捕捉相对路径（raw/、../raw/）和绝对路径中的 raw/；对于极深的 ../../raw/ 路径可能依赖 startswith("raw/") 兜底检查; T5 测试验证了直接路径和 ../../raw/ 路径均正确触发
+3) ACTIVE-SLUG-NO-DATE 豁免通过检查 path 中含 "/wiki/" 实现，对 Windows 路径不健壮——AKB 在 macOS/Linux iCloud，无实际风险
+4) R21 DEPRECATED-SUPERSEDED-BY: 当前 vault 无 deprecated 页，规则逻辑正确但无 live 数据验证；单元测试 T4 覆盖
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: code domain — 4 条新规则逻辑正确性 + 豁免/防误报机制 + v0.2 backward compat + 单元测试覆盖

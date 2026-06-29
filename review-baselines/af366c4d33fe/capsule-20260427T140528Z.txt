@@ -1,0 +1,89 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: generation surface; state/baseline; validation/runtime health; trigger surface
+REVIEW_FOCUS_SOURCE: domain_matrix
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+BRANCH: main
+BASELINE: head=714633a9 (prior plan baseline exists at 3c5e11a2 but review_status=requires_changes so BASELINE_CONFIDENCE: medium). Current HEAD is 714633a9. Dirty worktree: 5 modified tracked + 6 untracked new files. All changes are from this task.
+BASELINE_CONFIDENCE: medium
+PROJECT_GOAL: AKB is an AI Agent knowledge base that auto-collects/translates/synthesizes AI articles, manages a tool library, and provides Q&A via Feishu bot
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: Implement toolbox auto-maintenance and Obsidian status page: toolbox.db is authoritative, Obsidian Toolbox only keeps _status.md, 3x/week auto maintenance (version_check + curate + status), don't break existing Curator pipeline
+SUCCESS_CRITERIA: 1) toolbox status --output json outputs complete status JSON; 2) toolbox maintenance --dry-run correctly orchestrates all steps; 3) curator no longer generates Obsidian category files; 4) version_tracker returns auto_checkable/manual_source stats; 5) 48h+checksum cache throttle works; 6) prune safely archives old files; 7) 46 new tests all pass; 8) 274/276 full suite pass (2 pre-existing failures)
+IN_SCOPE: status.py, maintenance.py, curator.py modification, version_tracker.py modification, knowledge.py CLI integration, main.py argparse, LaunchAgent source-only, tests, protocol doc update
+OUT_OF_SCOPE: LaunchAgent live deployment, scout functionality changes, existing curator pipeline logic, prefetch.py (already reviewed and committed)
+USER_ACCEPTED_DECISIONS: DB is authoritative; Obsidian only keeps _status.md; default maintenance excludes scout; source-only LaunchAgent (not live-deployed); 48h cache throttle with checksum
+CHANGESET_OR_PLAN:
+
+--- Modified files (tracked) ---
+
+scripts/commands/knowledge.py:
+- Added "status" subcommand: builds status, optionally writes/prunes Obsidian, outputs text/json
+- Added "maintenance" subcommand: calls run_toolbox_maintenance(), outputs JSON
+
+scripts/main.py:
+- Added argparse subparser "toolbox status" with --output, --write-obsidian, --maybe-write-obsidian, --prune-obsidian, --dry-run
+- Added argparse subparser "toolbox maintenance" with --include-scout, --skip-version-check, --skip-curate, --write-status, --maybe-write-status (default True), --prune-obsidian, --dry-run
+
+scripts/toolbox/curator.py:
+- _generate_index() stripped of Obsidian output: removed per-category MD generation (Section 2) and 00 Index.md overview (Section 3)
+- Now only generates internal toolbox/index.md
+- Removed cat_labels variable (no longer needed)
+
+scripts/toolbox/version_tracker.py:
+- check_all() added regenerate_index: bool = False parameter
+- Added stats fields: skipped_by_source_type, auto_checkable_total, active_total, notable_checked
+- _generate_index() side-effect now only runs when regenerate_index=True AND stats["updated"] > 0
+
+scripts/references/akb-prefetch-protocol.md:
+- Updated L2 data source description: DB is authoritative, Obsidian only keeps _status.md
+- Removed reference to "Read per-category Markdown files"
+- Added status page maintenance info (3x/week, 48h cache)
+
+--- New files (untracked) ---
+
+scripts/toolbox/status.py (338 lines):
+- build_toolbox_status(db, obsidian_dir, cache_path) -> dict: counts, categories, quality, version_coverage, prefetch_health, obsidian, cache
+- render_status_markdown(status) -> str: formatted markdown status page
+- maybe_write_obsidian_status(status, obsidian_dir, cache_path, min_age_hours=48) -> dict: cache-throttled write with checksum dedup
+- write_obsidian_status(): force-write (delegates to maybe_write with min_age=0)
+- plan_obsidian_prune(obsidian_dir) -> list[dict]: lists files to prune (excludes _status.md)
+- prune_obsidian_toolbox(obsidian_dir, archive_dir, dry_run) -> dict: moves files to timestamped archive
+
+scripts/toolbox/maintenance.py (205 lines):
+- run_toolbox_maintenance(): orchestrates lock -> scout(opt-in) -> version_check -> curate -> status -> record
+- Uses fcntl.flock(LOCK_EX | LOCK_NB) for fail-fast mutual exclusion
+- Each step wrapped in try/except, errors collected but don't block other steps
+- Writes maintenance records to index/toolbox-maintenance/latest.json + timestamped
+- dry_run mode returns step plans without executing or writing records
+
+tests/test_toolbox_status.py (225 lines): 10 tests, 4 classes
+- TestBuildStatus: json_fields, manual_counted_as_skipped, quality_missing_fields
+- TestRenderMarkdown: contains_sections
+- TestMaybeWrite: writes_when_no_cache, skips_when_cache_fresh, returns_error_when_dir_missing
+- TestPrune: plan_lists_files, dry_run_no_changes, real_prune_moves_files
+
+tests/test_toolbox_maintenance.py (165 lines): 10 tests, 5 classes
+- TestDryRun: dry_run_returns_steps, dry_run_no_record_written, dry_run_with_scout
+- TestDefaultBehavior: scout_skipped_by_default, skip_flags
+- TestLocking: lock_held_skips_all
+- TestStepExecution: real_run_calls_steps, include_scout_calls_scout, step_error_captured
+- TestMaintenanceRecord: record_written
+
+scripts/references/akb-toolbox-maintenance.sh (20 lines):
+- Shell wrapper preferring .venv/bin/python, exec to scripts/main.py toolbox maintenance
+
+scripts/references/com.akb.toolbox-maintenance.plist (53 lines):
+- Mon/Wed/Fri at 10:30, source-only (not live-deployed)
+VALIDATION_EVIDENCE: pytest tests/test_toolbox_status.py tests/test_toolbox_maintenance.py tests/test_toolbox_prefetch.py -v = 46 passed in 0.61s. Full suite: 274 passed, 2 failed (pre-existing test_concept_extract_batch failures due to model lock held by running synthesizer). CLI validation: toolbox status --output json returns valid JSON with all sections; toolbox maintenance --dry-run returns correct step structure; toolbox status --prune-obsidian --dry-run lists 16 items to move.
+KNOWN_LIMITATIONS: 1) CLI cannot disable maybe_write_status (always True via argparse default), Python API supports it; 2) LaunchAgent is source-only, not live-deployed; 3) 2 pre-existing test failures unrelated to this change
+REVIEW_RULES: See ~/.claude/commands/review.md. Blocker threshold: active path failure, user goal incomplete, state/baseline corruption, generation chain error propagation, security/data/irrecoverable risk, core validation missing

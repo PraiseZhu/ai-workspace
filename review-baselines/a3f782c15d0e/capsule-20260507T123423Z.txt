@@ -1,0 +1,101 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: P2 Toolbox Structure Lint v0 — docs_content = rule definition/index/phase report; ai_infra = runner/fixtures/assertions; Review 1 gate 明确指定 docs_content
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: rule definition completeness; lint read-only contract; handoff boundary clarity; scope lock 5 tools; cc-akb-search exception documented
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: plan §3 明确声明 REVIEW_DOMAIN=docs_content 用于 Review 1 gate；baseline last_review_domain=ai_infra 是 plan review 本身的域；两次 review 分开的域，不冲突
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A (non-git project — AKB2.0 uses sha256 + iCloud history instead of git)
+BRANCH: N/A
+BASELINE: non-git weak baseline (BASELINE_CONFIDENCE: medium)
+  baseline_key: a3f782c15d0e (MD5 of AKB2.0 cwd path)
+  approved_plan_baseline: ~/.claude/review-baselines/a3f782c15d0e/latest-plan-baseline.json
+    review_status: approved, verdict: APPROVED (2026-05-07T12:10:15Z, plan v1.1 0 P1/P2)
+  §2 new files (this review scope):
+    AKB2.0/manifests/lint/toolbox-structure-rules-v0.md (NEW)
+    AKB2.0/manifests/lint/toolbox-structure-rules-v0.json (NEW)
+    AKB2.0/manifests/lint/00-Index.md (NEW)
+    AKB2.0/docs/phase-c-reports/p2-toolbox-structure-lint-v0-2026-05-07.md (NEW)
+    Codex/ai-infra/akb2-toolbox-lint/p2-lint-v0/fixtures/r01-r08/ (NEW — 8 dirs)
+  unmodified: 5 tools 25 files + 5 SKILL.md confirmed byte-identical per §1 baseline
+PROJECT_GOAL: 把 P1b case 05 blueprint 落地为可跑 Bash lint runner，扫描当前 5 工具 5件套（25 文件）结构合规性，8 rule 双落（manifests/ stable rule + Codex evidence pack）
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: §3 Review 1 gate — 验证 §2 deliverables（rule definition / index / phase report / 8 fixtures）在 docs_content 维度合规
+SUCCESS_CRITERIA:
+  - 8 rule 全部文档化（human + machine 格式）
+  - handoff vs hard fail 边界清晰（r02/r07 handoff, r01/r03/r04/r05/r06/r08 hard fail）
+  - lint 只读契约在 check_method 中无 mutation 操作
+  - scope 锁定 current_5_tools，非目标显式列出
+  - cc-akb-search r05 例外在 .md + .json 双格式都有文档
+  - 8 fixtures 各有 expected.json，触发规则覆盖全 8 rule
+IN_SCOPE:
+  - AKB2.0/manifests/lint/toolbox-structure-rules-v0.md
+  - AKB2.0/manifests/lint/toolbox-structure-rules-v0.json
+  - AKB2.0/manifests/lint/00-Index.md
+  - AKB2.0/docs/phase-c-reports/p2-toolbox-structure-lint-v0-2026-05-07.md (skeleton)
+  - Codex/.../fixtures/r01-r08/* (8 boundary case dirs ~44 files)
+OUT_OF_SCOPE:
+  - run-lint.sh 和 rule scripts（§4 实施，Review 2 ai_infra 范围）
+  - 5 工具 5 件套内容（只读 lint target）
+  - akb2-lint.py content quality lint（正交系统）
+  - C-5 gate（§6 范围）
+USER_ACCEPTED_DECISIONS:
+  - r02/r07 为 handoff 不 fail（user decision, plan §CLI/API 合约 2）
+  - cc-akb-search r05 为 handoff 不 fail（P1a confirmed blocked 状态预期）
+  - lint v0 只读，不 detect 内容字段
+  - fixture r04：fake-skill.md 存在（r03 pass）但 sha 前缀 000000000000 ≠ 实测 1d4b76d06cd1（r04 fail）
+  - manifest 命名 toolbox-structure-rules-v0.* 与 lint-cli 隔离（v1.1 scope drift patch）
+CHANGESET_OR_PLAN:
+  [toolbox-structure-rules-v0.md — NEW, 208 lines]
+    frontmatter: manifest_type, version=v0, scope=current_5_tools, lint_kind=structure
+    规则一览 (8-row table: r01-r08, severity, auto_decidable)
+    规则详情 (per-rule: 描述+检查方式+severity+auto_decidable)
+    Handoff vs Hard Fail 边界 (8-row rationale table)
+    非目标 (explicit out-of-scope list)
+    与 akb2-lint.py 边界 (4-col comparison table)
+
+  [toolbox-structure-rules-v0.json — NEW]
+    manifest_type, version, scope, tools[5], fiveplet_dirs[5]
+    rules[8]: each with id, name, severity, auto_decidable, scope, assertion, check_method
+    exceptions[1]: r05/cc-akb-search/blocked-candidate/handoff_not_fail
+    output_schema: finding format with tool_slug/rule_id/status/severity/evidence/reviewer_note
+
+  [00-Index.md — NEW, 47 lines]
+    dir: AKB2.0/manifests/lint, automation_boundary: §6.2
+    Current files table, 两套 lint 边界表 (structure lint vs content lint)
+
+  [p2-toolbox-structure-lint-v0-2026-05-07.md — NEW, 142 lines]
+    §1 COMPLETE, §2 COMPLETE, §3-§7 PENDING
+    C-5 11 hard checks table (all PENDING)
+    Reviewer Handoff Items section (empty placeholder)
+
+  [fixtures/r01-r08/] — 8 dirs with fixture 5件套 + expected.json
+    r01: missing wiki/tools/ → expected fail r01
+    r02: wiki active + others candidate → expected handoff r02
+    r03: nonexistent workspace_path → expected fail r03
+    r04: sha mismatch 000000000000 vs 1d4b76d06cd1 → expected fail r04
+    r05: backlink_status pending non-akb-search → expected fail r05
+    r06: active + L0 → expected fail r06
+    r07: last_run_at 2025-01-01 → expected handoff r07
+    r08: automation_allowed: true in interface → expected fail r08
+
+VALIDATION_EVIDENCE:
+  §1 baseline confirmed: 25 files sha256, 5 SKILL.md sha256, global automation_allowed: true = 0
+  r04 fake-skill.md sha prefix 1d4b76d06cd1 confirmed via shasum ≠ 000000000000 in fixture
+  All 8 expected.json present with trigger_rule, expected_status, expected_severity
+  r02 expected_status=handoff ✓, r07 expected_status=handoff ✓ (not fail)
+  r05 expected_status=fail ✓ (non-akb-search slug), r08 expected_status=fail ✓ (P0 gate)
+
+KNOWN_LIMITATIONS:
+  - r04 .md note says "eval 文件也有 workspace_version 字段，同样检查" but JSON check_method example only shows interface extraction; §4 runner will implement the eval-side check — non-blocking for docs review
+  - Phase report is a skeleton by design; §3-§7 will be filled as phases complete
+  - AKB2.0 non-git: weak baseline only; sha256 is integrity check mechanism
+
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: docs_content domain matrix (source material, generated output, metadata, policy/compliance, validation)

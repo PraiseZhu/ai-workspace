@@ -1,0 +1,85 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 L4 Active 正文质量修复 + Obsidian 元数据收口 v2;source-grounding 严格收紧 + Karpathy walkthrough 桥接 + 标准多点补丁(INTAKE-GATE + PAGE-TEMPLATES + LINT-RULES);GRAPH-LINKING 不动
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: source-grounding 严格性(7 active 每段是否真有 source 章节绑定 + LLM 推论清退是否彻底); 4 类 claim 类型分离(source_fact / akb_interpretation / agent_draft 标注是否到位); Karpathy walkthrough 桥接策略落地(是否仅含 walkthrough 已录的标签级内容,无 transcript 推论); Obsidian 实际查看体验(frontmatter ≤30 行 §3.7.5 vs 实际 37-53 行的 P2 自命中); 越权护栏(0 改 candidate / 0 改 toolbox active / 3 ready 标准只新增子节)
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: 上轮 baseline last_review_domain=app_code(C-3 Gate code review)与本轮任务不同;本轮是文档 + manifest + 标准补丁,无代码改动
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A(本轮是 v2 新任务;v1 quality_repair 上一轮 Codex review REQUIRES_CHANGES P2 entity-openai pending 已修;v2 是独立的 source-grounded 重写)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: cwd-based 无 git;以 v1 quality_repair manifest record(akb2-l4-repair-* 系列)mtime 为 v1→v2 边界;本轮在 v2 标准 schema_version: akb-l4-promotion-v2 下追加 7 record(10 → 17 行)
+PROJECT_GOAL: AKB2.0 active 内容达到"人能读、Claude/Codex 能引用、Obsidian 友好显示"的 source-grounded 高质量知识页;LLM 不得无证据扩写
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: v2 source-grounded 重写 — 修复 v1 暴露的"frontmatter 仍重 / 正文 LLM 推论扩写过多 / Obsidian 实际查看体验差 / source-grounding 不严"问题;按 plan v2 11 步全跑;最终 7 active 全部按 NLM 报告 / walkthrough 严格 source-grounding
+SUCCESS_CRITERIA: 1) 3 标准 v2 补丁(INTAKE-GATE §4 第 8 + PAGE-TEMPLATES §3.7 + LINT-RULES §11.2);2) 7 active source-grounded 重写;3) Karpathy 限 walkthrough(用户答 2A);4) 4 类 claim 分离;5) `evidence_provenance` 字段必填 + 不允许 inference_only;6) `core_summary` 移出 frontmatter;7) 字数 source≥1200 / concept-design≥1800;8) 0 改 candidate / toolbox active;9) 3 ready 标准只新增子节;10) JSONL 严格语法;11) v1 LLM 推论(OS kernel 映射 / 7 组件落地 / 反馈周期机制 等)清退
+IN_SCOPE: docs/AKB-2.0-INTAKE-GATE.md / docs/AKB-2.0-PAGE-TEMPLATES.md / docs/AKB-2.0-LINT-RULES.md / wiki/sources/karpathy-intro-to-llms.md / wiki/sources/harness-engineering-deep-eval.md / wiki/sources/jenny-wen-ai-design-philosophy.md / wiki/concepts/large-language-model.md / wiki/concepts/harness-engineering.md / wiki/concepts/context-engineering.md / wiki/designs/implementation-aware-design.md / manifests/ingest/2026-05-04-l4-pilot.jsonl(追加 7 v2 record)/ docs/phase-c-reports/l4-active-source-grounded-rewrite-validation-2026-05-04.md
+OUT_OF_SCOPE: GRAPH-LINKING 标准(用户答 3A 不动); pending manifest 24 行 reconciliation(留独立 phase); Karpathy transcript 入库(用户答 2A 留下批);余 4 条 L3 active 提议(L4 Pilot 第二批);全库 status / page_status H6 迁移
+USER_ACCEPTED_DECISIONS: 1) Plan mode 答 1 = C 同步重写 3 source + 4 新 active;2) 答 2 = A Karpathy walkthrough 桥接(限 walkthrough 已录;不允许 YouTube URL 推论扩写;primary_evidence = B1 walkthrough);3) 答 3 = A 多点补丁(INTAKE-GATE + PAGE-TEMPLATES + LINT-RULES;GRAPH 不动);4) 4 新 concept/design gate_reason Claude 草拟 + 4 条标准绑定 + 用户在 review 时复核;5) 接受 frontmatter 37-53 行触发 v2 自命中 P2 LINT(P2 不阻断;留 v3 协调 §3.7.5 vs §3.6.2 张力)
+CHANGESET_OR_PLAN: |
+  本轮新增 + 修改 12 文件操作:
+
+  3 标准 v2 补丁(`status: ready` 保持;只新增子节):
+  - docs/AKB-2.0-INTAKE-GATE.md:§4 active 标准加第 8 条 source-grounding 硬门(LLM 不得无证据扩写;evidence_provenance 字段 4 枚举;inference_only 不允许 active);§4.1 新增 4 类 claim 类型(source_fact / akb_interpretation / user_judgment / agent_draft);§13 修订历史
+  - docs/AKB-2.0-PAGE-TEMPLATES.md:§3.7 source-grounded body 结构(5 子节)— 3.7.1 frontmatter 是索引(强制规则:core_summary 不再作 frontmatter 字段)/ 3.7.2 三原则 + evidence_provenance / 3.7.3 8 节最小推荐结构 / 3.7.4 字数标准 source≥1200 concept-design≥1800 / 3.7.5 frontmatter 前屏反模式 ≤30 行硬上限;§15 v1.3 修订
+  - docs/AKB-2.0-LINT-RULES.md:§11.2 三规则域(10 条规则)— SOURCE-GROUNDED-* 4 条(MISSING-FIELD P1 / INFERENCE-ONLY P0 阻断 / CLAIM-UNTAGGED P2 / AGENT-DRAFT-IN-FACT-SECTION P1)+ BODY-QUALITY-* 4 条(TOO-SHORT-SOURCE P1 / TOO-SHORT-CONCEPT P1 / MISSING-STRUCTURE P2 / NO-EVIDENCE-MAP P2)+ METADATA-WALL-* 2 条(FRONTMATTER-OVERSIZE P2 / CORE-SUMMARY-IN-YAML P2 ✅auto_fix);§18 v1.2 修订
+
+  7 active source-grounded 重写(每段 [来源标记 §章节]):
+  - wiki/sources/karpathy-intro-to-llms.md:walkthrough-grounded 严格收紧(用户答 2A);删除 OS kernel 5 要素映射表 / 三阶段训练具体数据(~10TB / 数千 H100 / GPT-4 ~$100M)/ Claude Code 工作流 7 组件映射表 / 2024-2026 预测 / Karpathy 后续工作引用;保留 walkthrough §Step 5.1 三主题域标签 + walkthrough §Step 9 已录 3 future_questions 评估;evidence_provenance: bridging_source_grounded;graph_status: orphan_risk;upgrade_pending: transcript_upgrade
+  - wiki/sources/harness-engineering-deep-eval.md:NLM 报告 §一-§五 直接引用;删 v1 中 7 组件 → Claude Code 落地映射表 / 复合错误累积机制段 / AKB2.0 自身 HE 化对照清单
+  - wiki/sources/jenny-wen-ai-design-philosophy.md:NLM 报告 §1-§12 直接引用 + 6 关键金句原话(Jenny / Boris / NN/G);删 v1 反馈周期机制对比表 / 同对话流融合机制段
+  - wiki/concepts/large-language-model.md:hub 入口收紧;删 OS kernel 5 要素完整映射表 / 三阶段训练数据 / 推理 chain-of-thought 推论;graph_status: orphan_risk(单 karpathy 桥接)
+  - wiki/concepts/harness-engineering.md:NLM-grounded hub;删 v1 7 组件→Claude Code 映射 / 复合错误机制 / AKB2.0 自身 HE 化清单
+  - wiki/concepts/context-engineering.md:cluster_center 对照锚收紧;删 v1 6 项 CE 技术(RAG/chunking/re-ranking/context selection/compression/compaction)具体定义 + AKB2.0 关联;graph_status: orphan_risk(对照项 + 单源)
+  - wiki/designs/implementation-aware-design.md:NLM §3 + §3.3 + §9 直接引用;删反馈周期机制对比表 / 同对话流融合段;## AKB2.0 中的角色 节明示 akb_interpretation 标注
+
+  审计:
+  - manifests/ingest/2026-05-04-l4-pilot.jsonl:追加 7 v2 record(schema_version: akb-l4-promotion-v2);3 repair_v2 + 4 new_v2;`supersedes` 字段引上轮 v1 operation_id;`claim_type_distribution` 字段记录 source_fact / akb_interpretation / agent_draft 分布;10 → 17 行
+  - docs/phase-c-reports/l4-active-source-grounded-rewrite-validation-2026-05-04.md:新建 v2 validation report(9 节 + 残余风险表 + frontmatter 行数 P2 自命中明示)
+VALIDATION_EVIDENCE: |
+  最终自检全部 PASS(除 frontmatter 行数 P2 不阻断):
+
+  A. frontmatter 收口检查:7 active 全部含 evidence_provenance 字段(=1)+ 全部 0 含 core_summary 字段;frontmatter 行数 37-53(超 §3.7.5 30 行 → 触发 v2 自命中 P2 LINT METADATA-WALL-FRONTMATTER-OVERSIZE,不阻断 active)
+
+  B. 字数检(中文 + 2x EN words 等效):
+     - karpathy 2315 / 1200 PASS
+     - harness 3371 / 1200 PASS  
+     - jenny 3959 / 1200 PASS
+     - concept-llm 1922 / 1800 PASS
+     - concept-he 2412 / 1800 PASS
+     - concept-ce 1821 / 1800 PASS
+     - implementation-aware-design 2878 / 1800 PASS
+
+  C. JSONL 严格语法:3 manifest 全 OK(l4-pilot.jsonl / migrate jenny-split / graph pending)
+
+  D. 3 ready 标准 status:ready 保持(都用 status: ready 不是 document_status: ready)
+
+  E. candidate 0 改:3 candidate mtime 仍 May 3 21:23-21:24(本批操作 May 4)
+
+  F. v1 LLM 推论清退验证(grep):
+     - "OS kernel" / "复合错误" / "反馈周期机制" / "7 组件 → Claude Code 落地" 等 v1 段落均已不在 active 文件中
+     - 替换为 NLM 报告 §一-§五 章节绑定 + walkthrough §Step 行号绑定
+
+  G. 4 类 claim 分布(manifest 字段):
+     - source_fact 主导(每 active record 标 source_fact 来源章节)
+     - akb_interpretation 在 concept-ce / iad 明示标注
+     - agent_draft 0 段(4 新 concept gate_reason 在 manifest 标 gate_reason_authored_by Claude Code,正文均 source-grounded)
+     - user_judgment 标"reviewer praise 接受 source 桥接策略"
+
+  H. evidence_provenance 字段:7 active 全部 bridging_source_grounded;0 个 inference_only(未触发 P0 阻断)
+KNOWN_LIMITATIONS: |
+  1. Karpathy active graph_status: orphan_risk + upgrade_pending: transcript_upgrade — 用户答 2A 明示策略;待 transcript 入库后升 source_grounded
+  2. concept-llm graph_status: orphan_risk — 单 karpathy 桥接;hub 入口而非深度教科书;升级路径已写
+  3. concept-ce graph_status: orphan_risk — 对照项 + 单源;等专门 CE 主题 source 入库
+  4. 4 新 concept/design gate_reason Claude Code 草拟 — manifest 标 gate_reason_authored_by + plan_default_3 授权;待 reviewer 复核
+  5. 7 active frontmatter 37-53 行 触发 v2 自命中 LINT P2 METADATA-WALL-FRONTMATTER-OVERSIZE — 根因 §3.6.2 对象格式 + 多关系字段固有;P2 不阻断 active;留 v3 协调 §3.7.5 vs §3.6.2 张力(可能放宽到 50 行 或 evidence 字段下放正文表)
+  6. v2 标准内部张力(§3.7.5 ≤30 行 vs §3.6.2 对象格式)— 本 v2 现实抉择:严格 source-grounding 优先;v3 协调
+  7. pending manifest 24 行未与 4 新 active reconcile(留独立 reconciliation phase)
+  8. 余 4 条 L3 active 提议未在 v2 标准下做(L4 Pilot 第二批)
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: 引用 ~/.claude/commands/review.md 审查标准节(REQUIRES_CHANGES Blocker 门槛 + 不得阻塞清单 + 禁止行为);本轮特别关注 source-grounding 是否真正落地(grep "OS kernel" / "复合错误机制" 等 v1 段落是否完全清退) + Karpathy 是否真的限 walkthrough 范围(无 YouTube URL 推论)+ 标准补丁是否只新增子节(不改主旨 / status:ready 保持)

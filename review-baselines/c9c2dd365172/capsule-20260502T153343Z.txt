@@ -1,0 +1,28 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: REVIEW_DOMAIN=docs_content; REVIEW_FOCUS 收敛到上一轮 P2 finding 修复(NAMING-CONVENTION 与 QUERY-WRITEBACK candidate 命名闭环)
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 上一轮 P2 finding(Query writeback candidate 命名未闭环)是否已修复;NAMING §5.1 是否完整 supersede QUERY-WRITEBACK §6.1 旧格式;新 candidate 命名格式是否含三要素(目录 query-<query_id>/ + slug + 文件名时间末尾);同日多 candidate 是否固定 v<N> 序号
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: 上一轮 P2 finding(Query writeback candidate 命名未闭环):NAMING 要求时间末尾 + staging/candidate 必带时间,但只写了 naming_status: provisional → canonical,没有覆盖 QUERY-WRITEBACK §6.1 旧格式(staging/candidate/<YYYY-MM-DD>-query-<query_id>/<type>-<slug>.md)。最小修复要求:NAMING §5/§13 增加显式说明,supersede 旧格式 + 给出新格式。
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git;弱基线。本轮唯一修改:docs/AKB-2.0-NAMING-CONVENTION.md(增量编辑,从 488 行 → 547 行 +59 行)。修改:Edit ×3(§5 末尾插入 §5.1 完整章节 4 子节;§13 handoff QUERY-WRITEBACK 行升级"必修";§16 修订记录加 1 行)。frontmatter status: ready-for-review 不变。其他 23 份骨架未触(含已 ready 的 11 份,包括 QUERY-WRITEBACK 用户明确指示不动);旧 Praise Space/AKB 未触;Project AKB 零 mutation。
+PROJECT_GOAL: AKB 2.0 是 agent 可调用的、自我维护的、有概念图谱的知识库;Obsidian vault 为知识库根
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 修复 P2 finding。在 NAMING-CONVENTION 内单边 supersede QUERY-WRITEBACK §6.1 旧 candidate 命名格式,给出新格式 staging/candidate/query-<query_id>/<writeback_type>-<short-slug>--<YYYY-MM-DD>.md;同日多 candidate 固定 --v<N>--<YYYY-MM-DD> 序号;三层语义(目录 / slug / 时间末尾)不可互替;provisional → canonical 升级流程;§13 handoff QUERY-WRITEBACK 升级为"必修"+ 后续一致性收口说明。用户明确指示:本轮 NAMING 单边修改,QUERY-WRITEBACK 文档暂不改(留下轮一致性收口窗口处理)。
+SUCCESS_CRITERIA: 1) §5.1 完整 4 子节(supersede 声明 / 新格式 / 同日多 candidate / 三层语义 / 升级流程)全在 2) 新 candidate 格式三要素(query-<query_id>/ 目录 + <type>-<slug> 文件名 + --<YYYY-MM-DD> 时间末尾)明确 3) 同日多 candidate 固定 --v<N>--<YYYY-MM-DD>(显式禁止日期+序号格式)4) NAMING 内旧格式只在 supersede 声明语境出现(不在允许语境)5) §13 handoff QUERY-WRITEBACK 行升级"必修" 6) §16 修订记录新增 7) QUERY-WRITEBACK 未触(用户明确指示)
+IN_SCOPE: docs/AKB-2.0-NAMING-CONVENTION.md(§5.1 完整 4 子节新增 / §13 handoff QUERY-WRITEBACK 行升级 / §16 修订记录)
+OUT_OF_SCOPE: docs/AKB-2.0-QUERY-WRITEBACK.md(用户明确指示本轮不改,旧格式保留待后续一致性收口窗口处理)/ 其他 22 份 schema / 旧库 / Project AKB / 任何运行时
+USER_ACCEPTED_DECISIONS: 1) 选 A 修复方案(NAMING 说明 supersede + 给出新格式);2) 用户明确格式细节:目录 query-<query_id>/ + 文件名末尾时间 + 同日多 candidate 用 --v<N>--<YYYY-MM-DD>;3) 三层语义不可互替(目录分组 ≠ 文件名时间);4) **QUERY-WRITEBACK 文档暂不改,留 handoff 给后续一致性收口窗口**;5) NAMING 单边 supersede 是用户明确接受的边界
+CHANGESET_OR_PLAN: 增量编辑 docs/AKB-2.0-NAMING-CONVENTION.md(488 → 547 行 +59 行)。Edit ×3:(1)§5 末尾插入 §5.1 完整章节(supersede 声明 + 5.1.1 新格式 canonical + 5.1.2 同日多 candidate v 序号 + 5.1.3 三层语义不可互替表 + 5.1.4 provisional → canonical 升级);(2)§13 handoff QUERY-WRITEBACK 行升级为"必修",列 3 项同步事项;(3)§16 修订历史加 1 行修复记录。frontmatter 不变(仍 ready-for-review)。
+VALIDATION_EVIDENCE: ===只改 NAMING-CONVENTION 1 文件=== 仅 docs/AKB-2.0-NAMING-CONVENTION.md。===§5.1 完整 4 子节=== §5.1 标题 + 5.1.1 新格式 + 5.1.2 同日多 candidate + 5.1.3 三层语义 + 5.1.4 升级流程,grep 全在。===supersede 声明 4 处命中=== "supersede"关键字 4 处命中(§5.1 标题 / §5.1 内文 / §13 handoff / §16 修订)。===新格式三要素=== "query-<query_id>/" + "<writeback_type>-<short-slug>" + "--<YYYY-MM-DD>" 全命中(§5.1.1 + 示例 new-synthesis-rag-best-practices--2026-05-02.md / new-concept-mcp-tool-use--2026-05-02.md / update-existing-claude-code--2026-05-02.md)。===同日多 candidate v 序号=== --v<N>--<YYYY-MM-DD> 命中 + 显式禁止日期+序号格式。===三层语义=== "目录 / slug / 时间末尾不可互替"完整表 + 严禁列表(用目录前缀替代时间 / 文件名省略时间 / query_id 当时间)。===§13 handoff QUERY-WRITEBACK 必修=== 命中 line 497 "**必修**:1) 本文 §5.1 supersede ... 2) 同日多 candidate ... 3) provisional → canonical 升级流程"。===NAMING 内旧格式只在 supersede 语境=== line 177 唯一一处旧格式字面引用,在"supersede 已 ready 的 QUERY-WRITEBACK §6.1...不再合规"语境 ✅。===QUERY-WRITEBACK 未触=== status 仍 ready,内容旧格式保留(用户明确指示)。
+KNOWN_LIMITATIONS: 1) QUERY-WRITEBACK §6.1 文档内旧格式字面仍在(line 24/70/71/72/105/140-143/353)— **用户明确指示本轮不改,留后续一致性收口窗口处理**;codex 此前已 APPROVED 该文档,后续如需统一可走 follow-up plan;2) 一致性收口窗口未指定具体何时启动;3) 未来 writeback executor 实现时按 NAMING 新格式而非 QUERY-WRITEBACK 旧格式;4) NAMING 仍是 ready-for-review 状态,本轮 follow-up review APPROVED 后由用户拍板升 ready
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: Follow-up review 收敛规则:本轮只检查上一轮 P2 finding 是否修复;新 finding 仅当本轮 diff 引入明显 P1/P2 bug 才允许(详见 review.md Follow-up 窄口逃生门)。QUERY-WRITEBACK 旧格式保留是上一轮已知 + 用户明确接受决策(USER_ACCEPTED_DECISIONS 第 4),不属于"本轮 diff 引入"范畴,不应触发新 finding。

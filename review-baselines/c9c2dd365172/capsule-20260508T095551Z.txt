@@ -1,0 +1,83 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 BL-D-014 Concept Build 1-3 v2 — CC-005/CC-008 active concept 建页 + Lane C de-wikilink + census errata + tool wikilink 修复
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 两 concept 是否 source-grounded（每段配引用/[akb_interpretation]）; slug/alias 是否与 source 术语对齐; tool/source wikilink 是否无死链; Lane C 是否没有误建页+措辞面向用户; errata 是否只追加不重写历史; 9 节齐全（含 ## 入选理由）; frontmatter 与现有 4 concept 对齐（无 definition/concept_category 漂移）; v0.3 lint clean baseline 保持; 引用标签必须方括号 [akb_interpretation] 而非全角括号
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup_after_p2_fix
+REVIEW_DELTA_SCOPE: incremental
+PREVIOUS_FINDINGS: result-20260508T094740Z.md — REQUIRES_CHANGES; P2 Finding 1: 4 处全角括号 akb_interpretation 已全部修正为方括号 [akb_interpretation]
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git, baseline_key=c9c2dd365172. 本轮主体改动：2 concept 新建 + 9 文件修改（00-Index / 2 source 页 / 3 tool 页 / census errata / closure report / ingest manifest）+ P2 修复（4 处全角括号转方括号）。
+
+PROJECT_GOAL: BL-D-014 概念建设 source-first 最终落页；把 CC-005/CC-008 从 ready_for_candidate_next_plan 转为 active concept 页
+PROJECT_GOAL_SOURCE: current_plan
+
+CHANGESET: |
+
+=== P2 修复（本轮 followup）===
+  - concept-plan-and-execute.md:37 全角括号 akb_interpretation → [akb_interpretation]（术语对齐说明）
+  - concept-plan-and-execute.md:105 全角括号 akb_interpretation；基于... → 末尾追加 [akb_interpretation]
+  - concept-agent-collaboration.md:37 全角括号 akb_interpretation → [akb_interpretation]（Scope 决策）
+  - concept-agent-collaboration.md:97 全角括号 akb_interpretation；基于... → 末尾追加 [akb_interpretation]
+  修复后两页各有 5 处 [akb_interpretation]（方括号），0 处全角括号残留。
+
+=== 新建 concept-plan-and-execute.md ===
+  - frontmatter: template_type=concept, status=active, graph_role=cluster_center, evidence_provenance=source_grounded
+  - 无禁止字段（definition/concept_category/core_summary）
+  - 9 节齐全（含 ## 入选理由）
+  - 主源: [[langchain-plan-and-execute-agents]] §3 source_fact
+  - 引用纪律：5 处 [akb_interpretation] + 多处 [raw §X]，全方括号
+
+=== 新建 concept-agent-collaboration.md ===
+  - frontmatter: template_type=concept, status=active, graph_role=cluster_center, evidence_provenance=source_grounded
+  - 无禁止字段
+  - 9 节齐全（含 TLDR scope 警示）
+  - 主源: [[anthropic-multi-agent-research-system]] §2 source_fact
+  - 引用纪律：5 处 [akb_interpretation] + 多处 [raw §X]，全方括号
+
+=== 配套修改 ===
+  - 00-Index.md: 2 cluster_center 入口 + updated_at + 修订历史
+  - langchain-plan-and-execute-agents.md: related_concepts + defines + pending 清理 + 维护记录
+  - anthropic-multi-agent-research-system.md: related_concepts + defines + pending 清理 + 维护记录
+  - cc-executable-plan.md: plan-execute-loop 待建 → [[concept-plan-and-execute|Plan-and-Execute]]
+  - cc-review.md: agent-collaboration 待建 → [[concept-agent-collaboration|Agent collaboration]]
+  - cc-akb-search.md: Lane C de-wikilink → 面向用户纯文本
+  - akb2-census-week-2026-05-08.md: 末尾追加 §Errata（不改历史表）
+  - closure report bl-d-014-concept-build-2026-05-08.md 新建
+  - ingest manifest 2026-05-08-bl-d-014-concept-build.jsonl 新建（10 records）
+
+=== 不变量 ===
+  - concept-knowledge-retrieval-first.md（Lane C 决策不建页）
+  - toolbox/**、standards docs、lint CLI（0 改）
+  - MCP/hooks/cron/Obsidian on-save（0 启用）
+
+USER_ACCEPTED_DECISIONS:
+  1) plan v2 批准（9节+禁止字段+方括号引用纪律+Lane C面向用户措辞+cluster_center）
+  2) plan-and-execute 主 slug 跟 LangChain source 术语对齐；plan-execute-loop 只做 alias
+  3) agent-collaboration scope 限定 research/orchestrator-worker 子型
+  4) Lane C 不建页，只 de-wikilink
+
+VALIDATION_EVIDENCE: |
+  1. v0.3 lint 2026-05-08T174458: active=19(+2)/raw=4/dep=0, P0=0/P1=0/P2=0
+  2. 9 节模板：两页各 9 节，0 MISS（含 ## 入选理由）
+  3. 禁止字段：rg core_summary/definition/concept_category = 0 命中
+  4. 引用纪律 P2 修复：全角括号 akb_interpretation = 0 残留；[akb_interpretation] 方括号各 5 处
+  5. 旧待建 wikilink：3 tool 页 0 残留
+  6. graph_role: cluster_center 两页确认
+  7. census errata：§Errata 追加，原 §3.2 表未改
+  8. ingest manifest: 10 records JSONL
+
+KNOWN_LIMITATIONS: |
+  1) concept-plan-and-execute 单源（LangChain 2024-02），2024后演进未覆盖
+  2) concept-agent-collaboration scope 限 research/orchestrator-worker
+  3) CC-007 dual-review 仍 needs_source（§Errata 已记录）
+  4) Lane C knowledge-retrieval-first 仍 needs_source
+
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: docs_content — concept 模板合规(9节) + frontmatter schema 对齐(无漂移) + 引用纪律(方括号[akb_interpretation]) + source-grounded + wikilink无死链 + Lane C面向用户 + census errata追加模式 + v0.3 lint P0/P1/P2=0

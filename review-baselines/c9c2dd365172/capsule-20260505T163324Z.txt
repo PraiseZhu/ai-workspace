@@ -1,0 +1,42 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 Active 正文质量宪法落地 v2.1 — S1.1 harness 样板 followup fix(F1 P1 死链 + F2 P2 未标解释)
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: F1 修复(10 wikilink 改反引号 slug,GRAPH-DEAD-LINK P1 0 命中); F2 修复(## 入选理由 第 3 条删未标 akb_interpretation 段,改为单纯陈述源材料价值 + cross-reference 到 ## 应用场景节内的明示标注段)
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS:
+  F1 [P1] Pending 节点写成死链 wikilink — 修复:`## 图谱关系` 节末 10 个 `[[xxx]]` 改为反引号 `entity-anthropic` 等 slug;明示"实际创建后需在 frontmatter related_* + 上方表格补 wikilink"
+  F2 [P2] ## 入选理由 第 3 条混入未标 akb_interpretation — 修复:删"本知识库可视为 Claude Code 的 Memory + Guardrail + Plan 三组件具体落地"重复段;改为"15 工具横评是 AKB2.0 在 agent 工具生态中做技术选型 / 撰写工具 entity 页 / 评估生产 agent 时的源材料基础(具体对接判断属 akb_interpretation 见 ## 应用场景节)";同义但已标注的解释保留在 ## 应用场景 line 159
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 无 git;本轮只动 1 文件:
+  本轮改动:
+    - wiki/sources/harness-engineering-deep-eval.md (F1 line 207 段 + F2 line 45 段 + 维护记录追加 v3.1 row)
+  本轮未动:
+    - 其他 6 active / 5 标准 / staging / raw / toolbox / manifests
+    - archive/active-pre-rewrite-2026-05-05/ (备份不动)
+PROJECT_GOAL: S1.1 样板锁质量,APPROVED 后 S1.2/S1.3/S2 按本轮模板批量
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: F1+F2 minimal fix 通过 Codex followup review
+SUCCESS_CRITERIA:
+  - F1: rg "\[\[(entity-anthropic|...|concept-permission-bridge)\]\]" → 0 命中(已 PASS)
+  - F2: rg "本知识库可视为|天然对接锚|权威参考坐标" 在主体内容 0 命中,只允许命中修订历史描述(本次 v3.1 row 描述了原文修复 — 属 supersede 历史类)
+  - 重跑本地结构验收:fm_end ≤ 25 / first H2 ≤ 30 / 9 必备节齐 / 中文 ≥ 1200 → 全 PASS(fm=23 / h2=27 / 中文=2805)
+IN_SCOPE: harness 单篇 F1+F2 修复
+OUT_OF_SCOPE: S1.2/S1.3/S2/S3/S4(等本 followup APPROVED 后启动)
+USER_ACCEPTED_DECISIONS:
+  1) 用户 2026-05-06 明示"执行修复" → F1+F2 minimal fix
+  2) F2 修复保留"AKB2.0 与 Claude Code 对接"判断在 ## 应用场景节(line 159 已标 akb_interpretation),不在 ## 入选理由节重复
+  3) F1 修复用反引号 slug 不用 inline code 段(可读性 + 不触发 wikilink lint)
+KNOWN_LIMITATIONS:
+  1) F2 验收 grep 在修订历史 row 仍命中"本知识库可视为"和"权威参考坐标"等 token — 这是描述本次修复内容的 supersede 类记录,符合 review skill follow-up 验收"只允许命中废弃/supersede 说明"原则
+  2) Pending 10 个图谱节点用反引号 slug 列出,实际创建留独立 plan(本轮不创建)
+  3) 本批 followup 只检查 F1+F2;不重新 full matrix
+BASELINE_CONFIDENCE: medium(有 baseline + 上轮 review 是同 file 的 initial)
+REVIEW_RULES: 本文件 §"Follow-up 窄口逃生门" — 只检查上轮 finding 修复 + direct downstream + 本轮 diff 新引入 P1/P2;不重新 full matrix

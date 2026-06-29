@@ -1,0 +1,39 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: app_code
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: changed files; API/contracts; state/concurrency; tests; deployment/runtime
+REVIEW_FOCUS_SOURCE: baseline
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+BRANCH: main
+BASELINE: baseline_head: 15b0f9a380ad3a810253e94fdd2163b2acbab381 | current_head: bf3014705458fce9a1e9831e2316f10e8b5bcad0 | head_relation: descendant | BASELINE_CONFIDENCE: low (plan review status=pending, not approved) | Dirty worktree: [本轮改动] M scripts/main.py, M scripts/pipeline/curator.py | [未跟踪—本轮新增] scripts/commands/autoresearch.py, scripts/pipeline/autoresearch.py, tests/test_autoresearch.py | [执行前已有] none | [生成/缓存] __pycache__ (excluded)
+PROJECT_GOAL: AKB knowledge base — auto-collect AI agent articles, translate, generate reading notes, Q&A via Feishu bot
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: Implement AKB AutoResearch v1 — detect weakly-linked high-frequency concepts from concept graph, generate Deep Research queries, write to _weekly.md idempotently. v1 is suggestion-only.
+SUCCESS_CRITERIA: (1) autoresearch subcommand runs --dry-run --output json; (2) Markdown table output correct; (3) 23 new tests pass; (4) No regression in 511 existing tests; (5) AutoResearch exceptions do not block curator weekly report; (6) v1 does not trigger NLM or ingest reports
+IN_SCOPE: scripts/pipeline/autoresearch.py, scripts/commands/autoresearch.py, tests/test_autoresearch.py, scripts/main.py, scripts/pipeline/curator.py
+OUT_OF_SCOPE: config/models.json, LaunchAgent config, NLM integration, report ingestion
+USER_ACCEPTED_DECISIONS: (1) research_query task already exists in models.json; (2) wiki_source_count from DB (note_path IS NOT NULL); (3) BoundaryConceptDetector receives CatalogDB instance (matching existing interface); (4) curator uses lines.extend(section.split("\n")); (5) LLM network sandbox restriction — fallback expected
+CHANGESET_OR_PLAN: |
+  MODIFIED scripts/main.py (+13 lines): import cmd_autoresearch; autoresearch subparser --suggest/--limit/--dry-run/--output; commands dict entry
+  MODIFIED scripts/pipeline/curator.py (+9 lines): try/except autoresearch section in _generate_weekly_report(), lines.extend(), logger.warning on failure
+  NEW scripts/pipeline/autoresearch.py (233 lines): BoundaryConcept dataclass, BoundaryConceptDetector (UNION ALL degree, LEFT JOIN wiki_source_count), ResearchQueryGenerator (fallback template), generate_weekly_section, splice_weekly_section (idempotent regex), run_autoresearch
+  NEW scripts/commands/autoresearch.py (61 lines): cmd_autoresearch, CatalogDB/LLMRouter init with try/except, section variable (no redundant generate calls), dry_run guard, splice to Obsidian _weekly.md
+  NEW tests/test_autoresearch.py (343 lines): 23 tests with _FakeCatalogDB (in-memory SQLite, Row factory, _ConnCtx), covering filtering/degree/signals/score/limit/LLM-fallback/splice
+VALIDATION_EVIDENCE: |
+  test_autoresearch.py: 23 passed in 0.73s
+  Full suite: 511 passed, 4 pre-existing failures (socksio missing dep, reddit_digest setup — unrelated to this change)
+  CLI --dry-run --output json: valid JSON array with all expected fields
+  CLI --dry-run text: correct Markdown table with header, date, candidate count
+  LLM fallback: sandbox network restriction triggers fallback template correctly, no crash
+  All 6 success criteria: pass
+KNOWN_LIMITATIONS: (1) LLM generation unavailable in sandbox — fallback template used; (2) actual _weekly.md write not validated; (3) Markdown pipe not escaped in concept names/queries — LOW, v1 concepts are technical terms
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: REQUIRES_CHANGES only for active path failures, user goal incomplete, state affecting subsequent runs, wrong generation output, security/data risk, core validation absent. Not for style, dormant code, items in OUT_OF_SCOPE/USER_ACCEPTED_DECISIONS/KNOWN_LIMITATIONS.

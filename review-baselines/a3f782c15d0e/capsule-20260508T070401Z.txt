@@ -1,0 +1,57 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: A2配置授权计划 Review 1 followup: 修复P2 wrapper deliverable mismatch
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: wrapper-draft.py存在于evidence pack且与canonical server.py内容一致; M1描述修正为"确认既有文件"而非"新建"; a2-preflight.md deliverable引用正确; run-evidence.md不变量一致
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: P2: wrapper-draft.py不在evidence pack; server.py已在M1目标路径存在与M1"新建"语义冲突
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/akb2-toolbox-evals/p1e-cc-akb-search-a2
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 无git repo; 修复: wrapper-draft.py创建于evidence pack(3.7K); a2-config-baseline.json M1更新; a2-preflight.md/run-evidence.md引用更新
+PROJECT_GOAL: cc-akb-search Unblock A2 — 配置授权包文档一致性修复
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: Review 1 followup — 验证P2修复: wrapper-draft.py在evidence pack + M1描述修正
+SUCCESS_CRITERIA: wrapper-draft.py存在于evidence pack; a2-config-baseline.json M1 description含"A2 drafting时已创建"; 两处sha256一致(26055920...); 文档无矛盾表述
+IN_SCOPE: wrapper-draft.py(新建文件) / a2-config-baseline.json M1字段 / a2-preflight.md deliverable表 / run-evidence.md不变量
+OUT_OF_SCOPE: 其他文档字段(未修改); 功能正确性(Review 2)
+USER_ACCEPTED_DECISIONS: wrapper-draft.py = server.py的副本,同一内容,放evidence pack供review; M1在A3实际执行时=验证sha256匹配draft baseline
+CHANGESET_OR_PLAN:
+--- 修复内容 ---
+1. wrapper-draft.py创建于evidence pack
+   - 文件顶部docstring明示: "A2 draft copy; Canonical location = Codex/plugins/.../server.py sha256: 26055920f8019ddaaee5161a56c3dc8aec3f47642396a59a0d880e7f5097d2ce"
+   - 内容与server.py完全一致(read-only contract/import boundary/akb_search tool)
+   - 文件大小: 3.7K
+
+2. a2-config-baseline.json M1字段更新:
+   旧: "description": "新建 readonly wrapper server.py"
+   新: "description": "确认 readonly wrapper server.py（A2 drafting 时已创建，A3 M1 = 验证文件 sha256 与 A2 draft baseline 一致，不再新建）"
+   新增: "a2_draft_sha256": "26055920f8019ddaaee5161a56c3dc8aec3f47642396a59a0d880e7f5097d2ce"
+   新增: "a2_draft_copy": "p1e-cc-akb-search-a2/wrapper-draft.py"
+
+3. a2-preflight.md deliverable表:
+   旧: "| wrapper-draft.py | ✓ created (draft) |"
+   新: "| wrapper-draft.py | ✓ created (draft copy in evidence pack; canonical draft at Codex/plugins/.../server.py sha256=26055920...) |"
+
+4. run-evidence.md不变量表:
+   旧: "| wrapper-draft.py 仅 draft，未 deploy | ✓ |"
+   新: "| wrapper-draft.py 仅 draft，未 deploy | ✓（evidence pack copy + canonical Codex/plugins 路径均为 draft；未注册进任何 MCP config）|"
+
+--- evidence pack 当前文件列表 ---
+a2-config-baseline.json 2.4K
+a2-preflight.md 2.7K
+a2-verification-plan.md 3.9K
+mcp-entry-draft.json 1.3K
+run-evidence.md 4.1K
+wrapper-draft.py 3.7K
+(6 files total)
+
+VALIDATION_EVIDENCE: wrapper-draft.py已创建确认; server.py sha256=26055920已记入baseline; 两文件内容一致(均为同一readonly wrapper实现); MCP config未修改(0 mutation守门)
+KNOWN_LIMITATIONS: A3执行时M1=验证sha256匹配,若server.py在A2→A3间被修改需重新审批
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: prior_findings_only: P2修复验证; 不重新全matrix扫描

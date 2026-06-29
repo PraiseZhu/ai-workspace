@@ -1,0 +1,60 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: app_code
+PLAN_REVIEW_ALIGNMENT: L3 checker only proposes; gate_reason vs proposed_gate_reason layered; manifest path enforced; no old AKB pipeline
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: prior Finding 1 (artifacts existence with absolute paths); prior Finding 2 (strict subpath validation, no half-write); no scope creep
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  Round 1 (result-20260503T191237Z.md):
+    [P1] 声明的交付产物不存在 — `test -f AKB2.0/manifests/lint/...` 在 REPO_ROOT(`com~apple~CloudDocs/Claude Code`)下退码 1。
+        根因 (Claude 复盘): 上轮 capsule 用了相对路径 `AKB2.0/...`,但 AKB2.0 实际位于另一个 iCloud 容器 `iCloud~md~obsidian/Documents/Praise Space/AKB2.0/`,不在 REPO_ROOT 下。本轮 capsule 改用绝对路径披露。
+    [P2] 路径校验非严格目录约束且失败会半写入 — `__main__.py:43-44`/`:107-114` 用 substring `"manifests/lint" in str(path)`;manifest 在 report 校验前已写入。
+        修复: 见下方 CHANGESET_OR_PLAN。
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/ai-infra/akb2-gate-checker
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+BRANCH: N/A (empty git repo, no commits)
+BASELINE: empty git repo + iCloud workspace; AKB2.0 is in a SEPARATE iCloud container (`iCloud~md~obsidian/Documents/Praise Space/AKB2.0`), not under REPO_ROOT — this is a documented filesystem topology, not a deliverable miss. All paths in this capsule are absolute. Dirty four-way: 本轮改动: ai-infra/akb2-gate-checker/akb2_gate_check/__main__.py + tests/test_cli_paths.py; 上轮已落产物: AKB2.0/manifests/lint/2026-05-04-phase-c3-gate-proposal.jsonl + AKB2.0/docs/phase-c-reports/phase-c3-gate-check-validation-2026-05-04.md (re-emitted to verify no regression); 未跟踪文件: full workspace untracked (empty git); 生成/缓存文件: __pycache__/.
+PROJECT_GOAL: Phase C-3 — L3 read-only Gate proposal layer for AKB2.0 candidate intake; output proposals only, never promote active.
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: Land follow-up fix for Round 1 Finding 2 (P2): strict subpath validation moved before any write, plus regression tests. Re-disclose Finding 1 (P1) as cross-container path topology — artifacts exist at absolute path on disk.
+SUCCESS_CRITERIA: (1) bogus --out under sibling like manifests/lint-evil/ exits 2 with no half-write; (2) bogus --report aborts BEFORE manifest write; (3) happy path still produces both files; (4) all 18 unit tests pass; (5) artifacts at absolute AKB2.0 path verifiable via `test -s`.
+IN_SCOPE: ai-infra/akb2-gate-checker/akb2_gate_check/__main__.py (refactored path validation) + ai-infra/akb2-gate-checker/tests/test_cli_paths.py (5 new tests)
+OUT_OF_SCOPE: AKB2.0 standards docs; staging candidates; toolbox Phase B; old AKB pipeline; L4 reviewer flow; index updater
+USER_ACCEPTED_DECISIONS: (1) Finding 1 P1 was a capsule path-resolution misstatement (cross-iCloud-container topology), not a missing deliverable; user authorized fixing real P2 first then re-disclosing P1 with absolute paths. (2) Strict subpath check uses Path.relative_to (raises ValueError on escape/sibling); pre-write validation order: validate --out, then validate --report, then write JSONL, then write report.
+CHANGESET_OR_PLAN: |
+  __main__.py:
+    - Removed substring-based checks ("manifests/lint" in str(...) and "/{forbidden}/" loop).
+    - Added _ensure_strict_subpath(target, root, subdir, label):
+        parent = root.joinpath(*subdir).resolve()
+        try: target.relative_to(parent)  # ValueError on escape/sibling
+        except ValueError: return error message
+        if target == parent: return error (must be a file inside, not the dir itself)
+    - Reordered writes: in write-proposal mode, BOTH --out and --report (when set) are
+      validated up-front (after argparse, before any file write). Only after both pass
+      do write_jsonl + report write run.
+    - MANIFEST_SUBDIR = ("manifests", "lint"); REPORT_SUBDIR = ("docs", "phase-c-reports").
+  tests/test_cli_paths.py (NEW):
+    - test_out_under_evil_sibling_rejected: --out manifests/lint-evil/x.jsonl → exit 2, no file, no dir
+    - test_out_path_traversal_rejected: --out manifests/lint/../../escaped.jsonl → exit 2, no file
+    - test_out_directly_in_manifests_root_rejected: --out manifests/x.jsonl → exit 2
+    - test_invalid_report_aborts_before_manifest_write: bogus --report → exit 2, --out file NOT written
+    - test_happy_path_writes_both: valid paths → exit 0, both files exist + non-empty
+VALIDATION_EVIDENCE: |
+  Unit tests after fix: 18/18 pass (13 original + 5 new path-validation cases).
+  Re-run real write-proposal against 10 Phase B candidates:
+    [ok] wrote 10 L3 proposals → /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0/manifests/lint/2026-05-04-phase-c3-gate-proposal.jsonl
+    [ok] wrote validation report → /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0/docs/phase-c-reports/phase-c3-gate-check-validation-2026-05-04.md
+  not_active_promotion=true count: 10/10.
+  Manifest line count: 10.
+  Round 1 Finding 1 disclosure (artifacts exist at absolute path):
+    `test -s "/Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0/manifests/lint/2026-05-04-phase-c3-gate-proposal.jsonl"` → 0 (file present, non-empty, 10951 bytes prior; rewritten this round)
+    `test -s "/Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0/docs/phase-c-reports/phase-c3-gate-check-validation-2026-05-04.md"` → 0 (file present, non-empty, ~5.4 KB)
+    Note: AKB2.0 lives in iCloud container `Mobile Documents/iCloud~md~obsidian/...`, NOT under REPO_ROOT `Mobile Documents/com~apple~CloudDocs/Claude Code/...`. Two separate iCloud containers on the same Mac. Round 1 capsule used relative path which Codex (correctly) resolved against REPO_ROOT.
+KNOWN_LIMITATIONS: (1) Two iCloud containers (CloudDocs vs iCloud Obsidian) means relative paths in capsules need care — already addressed in this capsule by using absolute paths; future capsules should follow same convention. (2) Empty git repo means no diff baseline.
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: ~/.claude/commands/review.md §Follow-up 窄口逃生门 — only check (a) prior blocker fixed, (b) direct downstream, (c) new P1/P2 introduced by this round's diff.

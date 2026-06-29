@@ -1,0 +1,55 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: 字段齐
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 上轮 P2 finding (toolbox/tools/cc-skill-stocktake.md C-4 前置 hash 仍指 52d10db4618d + fixture 仍写 5 个) 已修正; 现在 hash 是 df16be83df67 + fixture 是 6 case deterministic fixture; periphrasis 用 "P1d-前 baseline 已 superseded, 详见 P1d phase report §3" 替代 literal 旧 hash
+REVIEW_FOCUS_SOURCE: plan
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  上轮 (0996407e03bc, 2026-05-07T11:12:48Z) Review 1: REQUIRES_CHANGES, 1 P2:
+  toolbox/tools/cc-skill-stocktake.md C-4 前置条件 hash 仍写 sha256:52d10db4618d (旧), fixture 描述还是 "5 个固定 skill"
+  Finding 验收 cmd:
+    rg -n 'sha256:52d10db4618d|fixture:5 个固定 skill' tools.md → 0 hits
+    rg -n 'sha256:df16be83df67|6 case' tools.md → 命中
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: 无
+BRANCH: 无
+BASELINE: P1d v3 §2 + Review 1 P2 patch 完成
+PROJECT_GOAL: AKB2.0 cc-skill-stocktake 升 active/L1; L1 仅验 deterministic 工具契约; 全 Claude 自动
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: Review 1 followup 验证 P2 patch 是否修复 (in-scope finding patch + 重过 review per plan v3 §3)
+SUCCESS_CRITERIA: |
+  Codex Finding 1 验收 cmd 全过:
+    rg -n 'sha256:52d10db4618d|fixture:5 个固定 skill' tools.md → 0 hits ✓ (实测)
+    rg -n 'sha256:df16be83df67|6 case' tools.md → 命中 ✓ (实测 line 54 + 56)
+  patch 用 periphrasis "P1d-前 baseline 已 superseded, 见 P1d phase report §3" 不 echo literal 旧 sha256
+  无新 finding (followup 仅审 prior P2 patch)
+IN_SCOPE: |
+  toolbox/tools/cc-skill-stocktake.md (post-patch sha256: eacce2abf2ae)
+  C-4 前置条件段 line 52-57 (hash 更新 + fixture 6 case 描述 + 5 forbidden token 添加 + L1 范围严格 + token quota 不作为 L1 前置)
+OUT_OF_SCOPE: |
+  上轮已 in-scope-pass 项 (其余 5 件套 + SKILL.md + wiki cleanup + phase report);
+  C-4 evidence (本轮未跑);
+  status 升级 (留 §7)
+USER_ACCEPTED_DECISIONS: |
+  in-scope finding patch + 重过 review (per plan v3 §3 finding 处理路径);
+  out-of-scope 才 abort + 升级 plan v4
+CHANGESET_OR_PLAN: |
+  toolbox/tools/cc-skill-stocktake.md C-4 前置条件段重写 (line 52-57):
+    - 旧 line 54 "SKILL.md hash 匹配 sha256:52d10db4618d" → 新 line 54 "SKILL.md hash 匹配 sha256:df16be83df67(P1d v3 §2 prepend 2 行 anchor 后基线;P1d-前 baseline 已 superseded,具体旧 sha256 见 P1d phase report §3 SKILL.md Hash Record)"
+    - 旧 line 55 "subagent 调度器可用 + token quota 足够" → 新 line 55 "bundled scripts byte-identical 全 P1d 流程"
+    - 旧 line 56 "fixture:5 个固定 skill" → 新 line 56 "fixture:6 case deterministic fixture (scan / quick-diff×2 / save-results / mock evaluator / isolation+failure)"
+    - 新增 line 57 "evaluator 输出 schema 固化" + line 58 "L1 仅验 deterministic 工具契约 / 不验 LLM judgment 质量" + line 59 "token quota / subagent 调度器 不作为 L1 前置"
+VALIDATION_EVIDENCE: |
+  实测 grep:
+    rg -n 'sha256:52d10db4618d|fixture:5 个固定 skill' tools.md → 0 hits (验收过)
+    rg -n 'sha256:df16be83df67|6 case' tools.md → 命中 line 54 (sha) + line 56 (6 case)
+  post-patch sha256: eacce2abf2ae (旧 0030808f9c0d → 新 eacce2abf2ae 因 periphrasis 改写)
+  unchanged 项: 4 对照 SKILL.md byte-identical, bundled scripts byte-identical, global automation_allowed: true = 0
+KNOWN_LIMITATIONS: |
+  patch 仅限 toolbox/tools/cc-skill-stocktake.md;其它 4 件套 + SKILL.md + wiki + phase report 上轮已通过, 本轮不再审 (per delta scope: prior_findings_only)
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准

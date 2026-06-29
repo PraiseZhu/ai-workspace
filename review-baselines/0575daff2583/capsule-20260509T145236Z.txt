@@ -1,0 +1,28 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Phase 1 v3 — 模板与 setup 收口；REVIEW_DOMAIN=ai_infra；检查面: lab-only边界/REV_VERDICT契约/review标准完整性/SC-*格式/parity
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: lab-only文件边界（禁止~/.claude/**写入）; REV_VERDICT契约（无裸VERDICT:）; rev-review-standard.md anti-generic三规则完整性; plan-template.md SC-*编号化+Verify格式; REVIEW_STANDARD引用parity
+REVIEW_FOCUS_SOURCE: reviewer_inferred
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+BRANCH: main
+BASELINE: no approved plan baseline (first review of Project GD). BASELINE_CONFIDENCE: low. HEAD=85563c7a0748dbfbdc13d64f58010e44bfdbd148. dirty_status: M CLAUDE.md, M README.md, ?? PROJECT_GOAL.md, ?? baselines/ ?? bin/ ?? docs/ ?? fixtures/ ?? manifest.json ?? prompts/ ?? reports/ ?? results/ ?? schema/ ?? scripts/ ?? templates/. 本轮改动: CLAUDE.md(generic→full spec), README.md(167B→90行), 新增templates/plan-template.md, prompts/rev-review-standard.md, manifest.json, reports/*.json/md, results/.gitkeep等. 执行前已有改动: none. 未跟踪文件: 见上方untracked列表. 生成/缓存: .gitkeep文件(空白占位)
+PROJECT_GOAL: 在 Project GD/ 内建设 lab-only /rev 同步 runner，验证 Goal-Driven + Anti-Fill 长模板机制能否减少格式完整但计划不具体的 AI 填表问题，旧 /review 保留做 A/B 对比
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: Phase 1 目标：固定 Project GD/ 边界，建立实验计划模板和 review 标准源，使 Phase 2 不再需要重新决定目标链、Anti-Fill 规则和 review 标准
+SUCCESS_CRITERIA: (1) templates/plan-template.md 含 REVIEW_STANDARD 引用、SC-* 编号化表、实施步骤 SC 映射 (2) prompts/rev-review-standard.md 含 anti-generic 三规则、REV_VERDICT 契约、阻断阈值 (3) 无裸 VERDICT: 出现 (4) PROJECT_GOAL.md hash 未改动 (5) ~/.claude/ 核心目录未被写入 (6) template parity PASS
+IN_SCOPE: templates/plan-template.md, prompts/rev-review-standard.md, manifest.json, README.md, CLAUDE.md, reports/source-hashes.json, reports/phase-1-template-setup.md, results/ 目录创建
+OUT_OF_SCOPE: bin/rev (Phase 2), schema/rev-baseline.schema.json (Phase 2), scripts/rev-result-writer.sh (Phase 2), templates/execution-result-template.md (Phase 3), fixtures/ 内容 (Phase 4), history/ ECC数据
+USER_ACCEPTED_DECISIONS: (1) /rev 不是 slash command，是 Bash 入口 bin/rev (2) 不复用 codex-watch build_review_prompt()，因其硬编码 prompt 无法注入 (3) REV_VERDICT 代替裸 VERDICT 避免触发 live hook regex (4) 旧 /review 保留不动仅做 A/B 对照 (5) 4个小瑕疵在执行时智能处理并在 report 说明
+CHANGESET_OR_PLAN: 新增文件: templates/plan-template.md (114行，含REVIEW_STANDARD引用第3行、PROJECT_GOAL/CHAIN_GOAL/PHASE_GOAL/TASK_GOAL目标链字段、SC-*三列表、步骤格式含SC映射+Hard-stop+验收、边界约束段落); prompts/rev-review-standard.md (263行，9节：输出契约/Goal-Driven检查/Anti-Fill三规则A-B-C+误判防护/阻断阈值/Plan专属/Code专属/Convergence/Parity约定/质量规则); manifest.json (约束摘要+复用vs绕开表); reports/source-hashes.json (保护文件hash快照); reports/phase-1-template-setup.md (阶段报告含10项验收); results/.gitkeep. 改写文件: CLAUDE.md (generic模板→完整项目指引，5条MANDATORY约束，v6目录结构); README.md (167B占位→90行完整说明). CLAUDE.md diff key lines: +lab-only (×2), +REV_VERDICT (×6), +不动live runtime, +不注册slash command, +不新增daemon, +旧/review保留对比
+VALIDATION_EVIDENCE: 执行完成验收结果: REVIEW_STANDARD引用=pass(4处命中); SC-*格式=pass(plan-template含ID/标准/Verify三列); anti-generic规则=pass(prompts 27matches); 裸VERDICT检查=pass(0 matches); PROJECT_GOAL.md hash=pass(34acb50未变); ~/.claude/未写入=pass(仅heartbeat系daemon正常行为); template parity=pass(live和Codex两端一致). 所有10项SC验收通过.
+KNOWN_LIMITATIONS: (1) rg 不在 sandbox 内，改用 grep -r，验证等效 (2) codex-watch heartbeat 被 V5 守卫检测到，确认是 daemon 正常写入非本次执行导致 (3) bin/rev 尚不存在（Phase 2 产出），rev-review-standard.md 目前无法做端到端 runner 测试
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: 本项目 review 标准见 Project GD/prompts/rev-review-standard.md; 全局 review 规则见 ~/.claude/commands/review.md. 检查: lab-only边界/REV_VERDICT契约/anti-fill规则完整性/SC格式/parity引用

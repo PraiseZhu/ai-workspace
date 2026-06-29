@@ -1,0 +1,44 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: A2配置授权计划 Review 1 followup-3: P2修复 M1动作文档一致性
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: M1描述一致性(run-evidence.md/a2-verification-plan.md rollback不再要求rm server.py); wrapper-draft.py byte-identical验证
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: P2(round3): M1动作文档冲突 — run-evidence.md"写server.py" + a2-verification-plan.md"删除M1(server.py)"与baseline更新矛盾
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/akb2-toolbox-evals/p1e-cc-akb-search-a2
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 无git repo; P2修复: run-evidence.md M1→"verify sha256"; a2-verification-plan.md rollback→"仅当A3修改才还原"
+PROJECT_GOAL: cc-akb-search Unblock A2 — M1动作文档一致性修复
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: Review 1 followup-3 — 验证P2修复: M1文档无冲突表述
+SUCCESS_CRITERIA: rg 'M1（写 server.py）|删除 M1（server.py）|rm ".*akb-search-readonly/server.py"' 无输出; rollback明确"仅当A3修改时"条件
+IN_SCOPE: run-evidence.md Next Step §3; a2-verification-plan.md rollback段
+OUT_OF_SCOPE: 其他文档字段
+USER_ACCEPTED_DECISIONS: M1在A3中=verify sha256不再新建; rollback条件化(仅hash漂移时还原)
+CHANGESET_OR_PLAN:
+--- run-evidence.md Next Step 修改 ---
+旧: "执行 M4（验证 mcp 包）→ M1（写 server.py）→ M2+M3（追加 akb-search 到 mcp-configs）"
+新: "执行 M4（验证 mcp 包）→ M1（verify server.py sha256 匹配 A2 draft baseline 26055920...，文件已存在无需新建）→ M2+M3（追加 akb-search 到 mcp-configs）"
+
+--- a2-verification-plan.md rollback 修改 ---
+旧: "1. 删除 M1（server.py）"
+新: "1. M1 rollback（仅当 A3 期间修改了 server.py）：还原至 A2 draft baseline sha256；若未改动则跳过"
+
+--- a2-verification-plan.md A3 Rollback 快速参考 修改 ---
+旧: "rm '...akb-search-readonly/server.py'"
+新: "M1 rollback — server.py 由 A2 创建，仅当 hash 漂移时才还原（cp wrapper-draft.py → server.py）；若未改动则无操作"
+
+--- 验证 ---
+rg conflict pattern: exit 1 (无冲突文本) ✓
+wrapper-draft.py sha256: 26055920... (byte-identical with server.py) ✓
+
+VALIDATION_EVIDENCE: rg conflict grep exit=1(无冲突文本); wrapper-draft.py sha256=26055920确认; a2-config-baseline.json M1.description含"不再新建"; MCP config未修改
+KNOWN_LIMITATIONS: A3执行时M1=verify sha256; wrapper内部import链深度(search_knowledge内部调curator,wrapper层不负责)
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: prior_findings_only: P2 M1文档一致性修复验证

@@ -1,0 +1,28 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: file deletion scope correctness; SKILL.md preservation; referenced resource preservation; live consumer safety
+REVIEW_FOCUS_SOURCE: domain_matrix
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/.claude
+REPO_ROOT: /Users/praise/.claude
+BRANCH: N/A (detached or no active branch tracked)
+BASELINE: current HEAD 3846ec5b; dirty worktree has 28 deletions in .agents/skills/ + 3 unrelated dirty files (ecc/state.db, rules/skill-backup.md, workday-status.json); no approved plan baseline for this task; BASELINE_CONFIDENCE: low
+PROJECT_GOAL: Clean up Claude live runtime metadata — delete 28 agents/openai.yaml files (OpenAI/Codex adapter metadata) from ~/.claude/.agents/skills/ that are irrelevant to Claude Code, preserving all SKILL.md and referenced resources
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: Execute Claude Skill Metadata 清理计划 v2 — preflight, manifest, delete 28 openai.yaml + empty agents/ dirs, verify 5 checks
+SUCCESS_CRITERIA: SC-1 Preflight (35 SKILL.md, 28 candidates, no live consumers); SC-2 Manifest (inventory report at Codex/reviews/); SC-3 Cleanup (28 files + 28 empty dirs deleted); SC-4 Verification (SKILL.md=35, openai.yaml=0, no live consumers, STYLE_PRESETS + voice-profile-schema preserved and referenced, git diff only shows 28 deletions)
+IN_SCOPE: ~/.claude/.agents/skills/*/agents/openai.yaml (28 files) and their empty parent agents/ directories
+OUT_OF_SCOPE: /Users/praise/.codex/skills/** openai.yaml; capabilities/source/** openai.yaml; Project mirrors/worktrees; brand-voice/references/; frontend-slides/STYLE_PRESETS.md; ecc/state.db; rules/skill-backup.md; workday-status.json
+USER_ACCEPTED_DECISIONS: Only delete 28 live Claude agents/openai.yaml; do not touch .codex, capabilities/source, or project mirrors; do not modify SKILL.md, references/, STYLE_PRESETS.md, scripts, rules, commands; do not mix in GD /review2 or skill-trigger-scan unrelated dirty files
+CHANGESET_OR_PLAN: 28 files deleted from .agents/skills/*/agents/openai.yaml (195 lines removed). Each file was ~7 lines of OpenAI adapter metadata (interface display_name, short_description, brand_color, default_prompt, policy.allow_implicit_invocation). All 28 had identical mtime 2026-04-07T17:14:04 confirming batch generation. Also cleaned up 28 now-empty agents/ directories.
+VALIDATION_EVIDENCE: Preflight: SKILL.md=35, openai.yaml=28 candidates, no live consumers in .claude/{commands,rules,scripts}, no cron/LaunchAgent triggers for install-codex-skills.mjs. Manifest: inventory report at ~/AI-Agent/Codex/reviews/claude-skill-metadata-cleanup-inventory-2026-05-26.md. Cleanup: 28 files deleted (count verified 0 residual). Verification: V1 SKILL.md=35, V2 openai.yaml=0, V3 no live consumers (rg returned empty), V4a voice-profile-schema referenced in brand-voice/SKILL.md L51, V4b STYLE_PRESETS referenced in frontend-slides/SKILL.md L28,60,72,89, V5 git diff shows exactly 28 openai.yaml deletions only.
+KNOWN_LIMITATIONS: install-codex-skills.mjs (at ~/AI-Agent/Codex/ai-infra/sync/) can regenerate these 28 files if manually run — no automatic trigger exists, but re-generation risk is documented in manifest; this is a known residual risk accepted as out-of-scope for this cleanup
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: REQUIRES_CHANGES only for active path failure, goal incompletion, baseline/state/mirror impact, generation chain errors, security/data/irrecoverable risk, core validation gap. Do not block on style, dormant code, stale docs, non-active cleanup, unproven optimization, template refinement, OUT_OF_SCOPE items, USER_ACCEPTED_DECISIONS items, KNOWN_LIMITATIONS items, or untriaged speculation.

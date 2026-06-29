@@ -1,0 +1,23 @@
+{
+  "id": "conv-1776354484736-h1zvrf1th",
+  "providerId": "claude",
+  "title": "确认当前 AI 模型",
+  "titleGenerationStatus": "success",
+  "createdAt": 1776354484736,
+  "updatedAt": 1776404438906,
+  "lastResponseAt": 1776404438906,
+  "sessionId": "f7f620f4-aa6f-4437-94b0-19aacbf77ec4",
+  "providerState": {
+    "providerSessionId": "f7f620f4-aa6f-4437-94b0-19aacbf77ec4"
+  },
+  "usage": {
+    "model": "sonnet",
+    "inputTokens": 0,
+    "cacheCreationInputTokens": 0,
+    "cacheReadInputTokens": 0,
+    "contextWindow": 200000,
+    "contextTokens": 0,
+    "percentage": 0,
+    "contextWindowIsAuthoritative": false
+  }
+}

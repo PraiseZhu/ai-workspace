@@ -1,0 +1,75 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: 字段齐
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: C-4 6 case smoke 断言充分性 (scan / quick-diff×2 / save-results / mock evaluator / isolation+failure); runtime mutation = false 实测 (真实 SKILL.md/results.json 0 触); deterministic mock evaluator 不调 LLM/网络/localhost; bundled scripts byte-identical 全程; failure injection 真 hard fail (4/4 exit≠0); isolation 守住 (outputs evidence 0 真实路径); evidence pack 可独立复跑; mktemp PATH wrapper sandbox workaround 不破 bundled byte 守门; 4 对照 SKILL.md byte-identical 全程
+REVIEW_FOCUS_SOURCE: plan
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: |
+  Review 1 initial: REQUIRES_CHANGES (1 P2 finding tools.md C-4 前置 hash 旧)
+  Review 1 followup: APPROVED (P2 patch 闭环)
+  本轮 Review 2 不复审 docs_content 范围
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/akb2-toolbox-evals/p1d-cc-skill-stocktake
+REPO_ROOT: 无
+BRANCH: 无
+BASELINE: P1d v3 §1-§4 完成; C-4 6/6 PASS; evidence pack 全就位
+PROJECT_GOAL: AKB2.0 cc-skill-stocktake 升 active/L1; L1 仅验 deterministic 工具契约 / schema / runner / 隔离 / 失败边界; LLM judgment 质量留 L2; 全 Claude 自动
+PROJECT_GOAL_SOURCE: user_latest (Codex plan APPROVED 2026-05-07T10:59:04Z)
+CURRENT_TASK_GOAL: Review 2 验证 C-4 evidence 质量 (本轮非 docs_content); 不审 status/eval_level 升级 (那是 §6 C-5 + §7)
+SUCCESS_CRITERIA: |
+  6/6 case PASS (runner self-eval + Claude re-verify);
+  0 hard fail 触发;
+  bundled scripts byte-identical 3/3 守门;
+  4 对照 SKILL.md byte-identical 守门;
+  isolation 11 evidence JSON 0 真实路径命中;
+  failure injection 4/4 hard fail (quick-diff invalid + save-results bad stdin + mock evaluator bad stdin + mock evaluator unknown skill);
+  mock evaluator schema 100% 合规 (JSON array×3 + 5 enum + reason ≥30 + 含 skill_name + 不含 forbidden + ≥2 unique);
+  mktemp PATH wrapper workaround 透明 (workaround 不修改 bundled scripts byte sha;explicit template passthrough);
+  0 LLM call / 0 网络 / 0 localhost / 0 user-handoff (全 Claude 自动)
+IN_SCOPE: |
+  Codex/.../p1d-cc-skill-stocktake/run-smoke.sh (Bash + jq + 6 case);
+  Codex/.../p1d-cc-skill-stocktake/fixtures/ (3 skill SKILL.md + baseline/changed/invalid/save-results-input/evaluator-input JSON + evaluator-mock.sh);
+  Codex/.../p1d-cc-skill-stocktake/outputs/ (preflight.json + 6 case raw-output.json + 6 case assertion-result.json + 6b 4 failure injection output/err);
+  Codex/.../p1d-cc-skill-stocktake/{case-register, assertions, run-evidence}.md
+OUT_OF_SCOPE: |
+  上轮 Review 1 已 APPROVED 项 (5 件套 docs / SKILL.md anchor / wiki cleanup / phase report);
+  C-5 Tool Intake Gate (留 §6);
+  status / eval_level 升级 (留 §7);
+  4 对照 SKILL.md / bundled scripts 任何修改;
+  真实 ~/.claude/skills/ + ~/.codex/skills 任何 skill;
+  llama-swap.yaml / cron / LaunchAgent / settings.json / MCP 配置
+USER_ACCEPTED_DECISIONS: |
+  evaluator path = deterministic mock (per user 2026-05-07);
+  L1 仅验 deterministic 工具契约 / schema / runner / 隔离 / 失败边界;
+  全 Claude 自动 (0 user-handoff);
+  bundled scripts byte-identical 守门;
+  Plan v3 source of truth: ~/.claude/plans/joyful-squishing-moonbeam.md (Codex plan APPROVED)
+CHANGESET_OR_PLAN: |
+  §4.1 写 6 fixture (3 skill-{a,b,c}/SKILL.md + baseline-results.json + changed-results.json + invalid-results.json + save-results-input.json + evaluator-input.json + evaluator-mock.sh);
+  §4.2 写 run-smoke.sh (488 lines, Bash + jq, 6 case + preflight + mktemp PATH wrapper);
+  §4.3 跑 6 case → 6/6 PASS;
+  §4.4 写 case-register.md + assertions.md (含本轮实测对账段) + run-evidence.md;
+  fix in-flight: 第 1 次跑 case 06 撞 2 bug (旧 probe file 残留 + bash 3.2 不支持 declare -A); 已修 (清旧 probe + 改 plain pair iteration); 重跑 6/6 PASS
+VALIDATION_EVIDENCE: |
+  6 case assertion-result.json 全 status=pass;
+  preflight: bundled scripts 3/3 byte-identical;
+  case 01 scan: skill_count=6 (3 fixture × 2 dir = global + project, 因 env override 同 dir 双指);0 真实路径命中;
+  case 02 quick-diff no-change: length=0 (输出 []);
+  case 03 quick-diff changed: length=6;skill-c is_new=true;
+  case 04 save-results: evaluated_at=2026-05-07T11:27:08Z (ISO UTC);skills_count=3;target=fixture path;
+  case 05 evaluator: array length=3;3 verdicts (Keep/Improve/Retire);reason 全 ≥ 30 chars + 含 skill_name + 不含 forbidden;3 unique;
+  case 06 isolation: outputs/ 11 evidence JSON 0 真实路径命中;5 真实 SKILL.md byte-identical;3 bundled byte-identical;真实 results.json 不存在;
+  case 06 failure injection: 6b.1 quick-diff invalid → exit=1;6b.2 save-results non-JSON → exit=1+不写 target;6b.3 mock evaluator non-JSON → exit=1;6b.4 mock evaluator unknown → exit=2;
+  4 对照 SKILL.md byte-identical 全程: cc-{executable-plan: 5af73fdadd91, review: 592cf3ed4b2c, akb-search: b669380de8a0, local-llm: 3a31ebe4f593};
+  global automation_allowed: true 0 命中
+KNOWN_LIMITATIONS: |
+  mktemp PATH wrapper 是 sandbox workaround (Claude OS sandbox 拒 /var/folders 默认 TMPDIR), 不修改 bundled scripts byte sha (PATH lookup 找到 wrapper 而非 /usr/bin/mktemp; bundled scripts 自己仍 literal 调 mktemp);
+  case 01 scan 输出 6 skill 是因 GLOBAL+PROJECT env 都指 fixture (合理, scan.sh 把同 dir 算 2 次), 3 fixture skill 名字全在;
+  本 Review 2 不审 LLM judgment 真实质量 (mock evaluator deterministic; 留 L2);
+  bash 3.2 不支持 declare -A, 实施时已 fix 用 plain pair iteration;
+  evidence pack 落 Codex 路径而非 git repo (AKB2.0 vault 非 git, 用 sha256 + grep 替代 diff)
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准

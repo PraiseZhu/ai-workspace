@@ -1,0 +1,96 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Trigger surface, validation/runtime health, state marker integrity, live hook enforcement, source/live consistency
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: trigger surface; validation/runtime health; state marker integrity; live hook enforcement; source/live consistency
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 无 git；本次任务无前序 plan baseline。基线为 8 个敏感文件的当前 SHA256 hash + plan 文档（用户在对话中提供，非文件）。无外部 plan 文件。dirty 状态: 本会话改动 — 新建 review-chain-verify.js, review-chain-touch-marker.js, review-chain-verify-gate.js, review-chain-maintenance/SKILL.md (+iCloud 备份); 修改 review-result-writer.sh, settings.json (+iCloud 镜像).
+PROJECT_GOAL: 强化 /review 链路，使 Claude 修改 /review 相关文件后必须通过执行脚本验证才能宣称完成，避免靠"贴清单+自觉执行"
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 实施 review-chain 强验证脚本+touched marker+Stop gate 三件套；修复 writer malformed baseline 漏洞；新增 maintenance skill
+SUCCESS_CRITERIA: (1) 单命令执行的验证脚本 (2) 改动敏感文件后未生成当前 hash 对应 PASS marker 时 Stop hook 拦截 (3) touched 判定基于 hash baseline 不靠 token 猜测 (4) writer 不再把 malformed 写成 APPROVED (5) 验证脚本覆盖 REVIEW_FOCUS 注入/writer 结构校验/malformed/valid 隔离测试/fake watch/watcher reload/live smoke (6) skill 要求维护 /review 链路必须运行验证脚本
+IN_SCOPE: review-chain-verify.js, review-chain-touch-marker.js, review-chain-verify-gate.js, review-chain-maintenance/SKILL.md, review-result-writer.sh malformed fix, settings.json hook 注册及 iCloud 同步
+OUT_OF_SCOPE: 不改 review 模板字段, 不改 cc-review skill, 不改 codex-send*, 不改 secrets/MCP, 不在没有用户授权时启用 hook
+USER_ACCEPTED_DECISIONS: 采用执行脚本+hash touched marker+Stop gate+Claude skill 强门禁方案；hook 用绝对路径；无 async；stdout 只输 JSON；active job 时返回 BLOCKED
+CHANGESET_OR_PLAN:
+=== 1. /Users/praise/.claude/scripts/review-result-writer.sh (修改) ===
+@@ -170,6 +170,7 @@ if [[ -n "$VERDICT" ]]; then
+     if [[ -n "$MISSING_FIELDS" ]]; then
+       VERDICT_STATUS="malformed"
++      VERDICT="MALFORMED"
+       echo "[REVIEW] ✗ MALFORMED — missing: ${MISSING_FIELDS}. Full result: ${RESULT_FILE}"
+     fi
+
+修复目的: malformed 时 $VERDICT 仍持有 line 107-113 解析出的 APPROVED/REQUIRES_CHANGES，会被 line 278 jq 写入 baseline，导致 baseline.verdict 显示 APPROVED 但实际 review 是 malformed.
+
+=== 2. /Users/praise/.claude/scripts/review-chain-verify.js (新建, ~340 行) ===
+- parseArgs: --profile static|required, --write-marker, --json
+- collectFileHashes(SENSITIVE_PATHS): SHA256
+- staticChecks(): bash -n codex-watch + writer; node --check 三个 JS; grep REVIEW_FOCUS 注入; grep ## Findings 和 ## Residual Risk 校验; grep VERDICT="MALFORMED" 修复证据
+- isolatedWriterCheck(): tmp HOME + fake codex-send-wait. malformed 输入必须产 MALFORMED, valid 输入必须产 APPROVED + 保存 last_review_focus
+- fakeWatchCheck(): 验证 capsule 包含 REVIEW_FOCUS focus 项
+- runtimeChecks(): 扫 ~/.claude/handoff/active 找 running/pending job → BLOCKED 不重启; watcher-alive 必须返回 0
+- liveSmokeCheck(): 真实调 codex-send-wait --mode review-only with min capsule, 期望返回含 # Plan Review Result + VERDICT + Scope Checked + ## Findings + ## Residual Risk
+- writePassMarker: status=PASS profile=required file_hashes checks live_smoke
+- 退出码 0=PASS 1=FAIL 2=BLOCKED
+
+SENSITIVE_PATHS (8): codex-watch, review-result-writer.sh, commands/review.md, settings.json (live + iCloud), review-chain-verify.js, review-chain-touch-marker.js, review-chain-verify-gate.js
+
+=== 3. /Users/praise/.claude/scripts/hooks/review-chain-touch-marker.js (新建, ~85 行) ===
+PostToolUse hook on Edit|Write|MultiEdit|Bash.
+- 首次运行: 写 baseline (~/.claude/state/review-chain-verify/baseline/<session>.json) 含当前所有敏感文件 SHA256
+- 后续运行: 重新 hash 全部敏感文件, 与 baseline 对比. 任一文件 hash 不同则写 touched marker
+- atomic write: tmp + rename
+- trigger_evidence 字段记录 tool_name + (command|file_path), 但只用于审计, touched 判定靠 hash diff
+- timeout 3s
+
+=== 4. /Users/praise/.claude/scripts/hooks/review-chain-verify-gate.js (新建, ~95 行, 修订 2 次) ===
+Stop hook (matcher *).
+最终版本逻辑:
+- 读 touched marker (~/.claude/state/review-chain-verify/touched/<session>.json), 不存在 → exit 0
+- collectCurrentHashes() 当前敏感文件 SHA256
+- findValidPassMarker(currentHashes): 扫 PASS_DIR 所有 *.json, 找 status=PASS + profile=required + file_hashes 与 currentHashes 全匹配 + 无 FAIL check 的 marker
+- 找到 → exit 0
+- 找不到 → 输出纯 JSON {decision:"block",reason:"..."} (普通 Stop) 或 {continue:false,stopReason:"..."} (stop_hook_active=true)
+- timeout 5s
+
+设计修订原因 (live runtime 自验证):
+(a) 初版按 session_id 查 PASS marker，但 verifier 从 Bash 调用时 CLAUDE_SESSION_ID env 不存在，写 marker 用 manual-<ts> session id；gate 用 Claude 真实 session id 找不到 → 改成扫描所有 marker, 按 file hash 全匹配
+(b) 第二版仍保留 pass.created_at >= touched.touched_at 时间检查，但 touch hook 每次工具调用都会刷新 touched_at 到 now（只要 hash 仍异于 baseline），导致 touched_at 永远比 PASS marker 时间新 → 删除时间检查，hash 全匹配本身就是充分证据
+
+=== 5. /Users/praise/.claude/.agents/skills/review-chain-maintenance/SKILL.md (新建) ===
+frontmatter description 触发词: /review 链路, Codex watch, review-result-writer, REVIEW_FOCUS, review baseline, Claude /review 和 Codex review 不一致
+工作流: Read sensitive files → 改 → 必须运行 verify-required-write-marker → final 引用 verifier JSON 的 PASS/FAIL/BLOCKED, 禁止口头检查替代脚本
+iCloud 备份到 Claude Code/skills/review-chain-maintenance/SKILL.md
+
+=== 6. /Users/praise/.claude/settings.json (修改) ===
+PostToolUse 末尾追加: matcher Edit|Write|MultiEdit|Bash → review-chain-touch-marker.js, timeout 3, 非 async
+Stop 开头插入: matcher * → review-chain-verify-gate.js, timeout 5, 非 async
+JSON 已 node 验证合法
+完整同步到 /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/settings.json (diff -u 无差异)
+
+VALIDATION_EVIDENCE:
+- node --check 全部 4 个 JS: PASS (verifier, touch-marker, gate, 修改后的 gate)
+- bash -n review-result-writer.sh: PASS
+- node verify --profile static --json: 9/9 PASS
+- node verify --profile required --write-marker --json: 14/14 PASS 含 isolated_writer_malformed (malformed 输入产 MALFORMED, baseline.verdict 不会是 APPROVED), isolated_writer_valid (APPROVED + last_review_focus 保存), fake_watch_focus_injection (capsule 含 trigger surface; validation/runtime health), watcher_alive (退码 0), live_smoke (真调 codex-send-wait, 返回结构完整的 review)
+- gate scenarios 5/5 正确: no-touched→allow; touched+no-PASS→{decision:block}; touched+stale-PASS-不同 hash→block; touched+valid-PASS-hash 全匹配→allow; stop_hook_active=true+no-PASS→{continue:false}
+- live runtime 验证: gate 在本次会话 Stop 时实际 fired 3 次, 拦下我自己的修改, 强制我跑 verifier; 第 3 次 fire 暴露了 touched_at vs created_at 设计 bug, 已修
+- 最终 settings 与 iCloud 镜像 diff -u: 无差异
+KNOWN_LIMITATIONS:
+- 不捕获 Claude 外部手动编辑（但下一次 touch hook 触发时 hash diff 会捕获）
+- 不做 AST diff
+- 本会话结束前 touch hook 只在 PostToolUse 工具调用后才检测，session 结束后无主动监控
+- 已知 stale PASS markers（manual-<ts>）残留在 pass/ 目录, 但因按 hash 匹配，hash 不匹配时自动作废，无 false-pass 风险
+
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: 引用 /Users/praise/.claude/commands/review.md 的"审查标准（REVIEW_RULES）"节; 仅 P1/P2 blocker; P3 进 Residual Risk; 不阻塞风格/dormant code/无失败证据的潜在优化; 不重写代码; 不要求自动二审

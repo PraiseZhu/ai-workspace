@@ -1,0 +1,36 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: app_code
+REVIEW_FOCUS: source exclusion SQL correctness (db.get_pending_translations + integrity_check translate_ready); pipeline isolation (reddit/research source NOT IN clauses + sources.json digest_only flag); archive-source command protection logic (note_path / translated_path / verified status guards); reddit live fetch isolation (no catalog writes, fallback chain); test coverage for above
+REVIEW_FOCUS_SOURCE: reviewer_inferred
+BASELINE_CONFIDENCE: medium
+BASELINE_HEAD: 3c5e11a2e91d45f2a75b6ce6d3372578c29e6830
+CURRENT_HEAD: 045f72226963a4cf8063c70c526850e92c710612 (+ uncommitted Task 7+8 changes)
+
+CHANGE SUMMARY (vs HEAD)
+- 11 files modified, 1 new test file (test_reddit_digest.py), +444/-21 lines
+- config/sources.json: digest_only flag for reddit/research sources
+- scripts/utils/db.py: get_pending_translations adds `AND source NOT IN ('reddit','research')`
+- scripts/utils/integrity_check.py: translate_ready metric same exclusion
+- scripts/commands/queue.py: new archive-source subcommand (dry-run default, --apply flag, protection guards, archive_source_unprocessed function)
+- scripts/commands/fetch.py + knowledge.py: digest_only filter respected
+- scripts/main.py: queue archive-source argparse wiring
+- scripts/pipeline/reddit_digest.py: live httpx fetch (no DB writes), comments-field priority in _compile_document, fallback to DB on exception/empty, ruff: removed unused `import os`
+- tests/test_pending_filters.py: +4 tests for reddit/research exclusion in get_pending_translations
+- tests/test_queue_matrix.py: updated translate_ready SQL + reddit exclusion test
+- tests/test_queue_commands.py: +7 tests for archive-source dry-run/apply/protection/validation
+- tests/test_reddit_digest.py: NEW file, 10 tests covering live fetch / 24h cutoff / 429 skip / catalog isolation / fallback chain / comment-field priority
+
+REVIEW SCOPE
+Focus on:
+1. SQL correctness — exclusion clauses don't have edge-case false negatives
+2. archive-source guards — note_path / translated_path / translate_status='verified'|'needs_manual_review' all protected
+3. Reddit live fetch isolation — no path that writes to catalog.db
+4. Test coverage adequacy for the above
+
+VALIDATION EVIDENCE
+- 353/353 pytest passed
+- ruff check clean on all changed files
+- 2 transient failures in test_concept_extract_batch.py disappeared on re-run; verified pre-existing state-leak unrelated to plan
+
+KNOWN UNCOMMITTED STATE
+Task 7+8 changes are still in working tree (not committed). Review is being run pre-commit to validate before pushing.

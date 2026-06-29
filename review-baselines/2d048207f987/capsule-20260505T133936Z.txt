@@ -1,0 +1,51 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Codex skill 必须真实调用不由 Claude 模拟;L1 证据可复跑可审计;candidate/active/automation 边界不破;eval 文档只按真实结果升级;C-4a 与 C-4b 阻塞边界清楚
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: Claude 没有代跑 Codex skill (识别身份硬约束并停);AKB2.0 toolbox/evals 三个文件未被改 (仍 L0 / candidate / automation_allowed:false);C-4 manifest 与 C-4 报告未被预创建 (无假证据);fixture+assertions 在 Codex workspace 而不是 Obsidian vault;SKILL.md sha256 baseline 锁定且未被改;cc-akb-search risk_level 元数据未提前同步 (留给 Codex 完成 preflight 后一起改)
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/akb2-toolbox-evals
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+BRANCH: N/A (empty git repo)
+BASELINE: empty git repo + iCloud workspace; AKB2.0 in separate iCloud container; absolute paths used. Dirty four-way: 本轮改动 = 8 个 Codex workspace 文件 (README + 7 fixture/assertion in akb2-toolbox-evals/); 未改动 = AKB2.0 任何文件 + ~/.codex/skills/任何文件; 未跟踪 = full workspace untracked (empty git); 生成/缓存 = 无.
+PROJECT_GOAL: Phase C-4a/C-4b — 让 Codex 用真实 skill 调用验证 C-3 候选能否从 L0 升 L1。Plan §负责人明示 Codex 执行,Claude 只做协调与复核。
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: Claude 识别身份硬约束 (我是 Claude 不是 Codex),按 plan §1/§边界/§风险共 3 处禁止条款,**只做协调**:(a) C-4 准入只读校验; (b) 在 Codex workspace 准备 fixture 输入 + assertions 规格 (供 Codex 实际调用 skill 时用); (c) 不更新任何 eval; (d) 不写 C-4 manifest; (e) 不写 C-4 报告; (f) 输出明确交接清单要求 Codex 跑完后回 paste run-evidence.
+SUCCESS_CRITERIA: (1) AKB2.0 toolbox/evals/ 3 个文件未被改 (仍 L0 / candidate / automation_allowed:false); (2) AKB2.0 manifests/toolbox-c4/ 不存在 / 未创建; (3) AKB2.0 docs/phase-c-reports/phase-c4-*.md 不存在; (4) ~/.codex/skills 3 个 SKILL.md sha256 与 baseline 完全一致; (5) Codex workspace 8 文件齐: README + c4a/cc-executable-plan/{fixture,assertions} + c4a/cc-review/{fixture-positive,fixture-negative,assertions} + c4b/cc-akb-search/{preflight,fixture-queries,assertions}; (6) 0 个 run-evidence.md 文件 (那是 Codex 必须产的); (7) 协调交接清单显式要求 Codex 完成后再升级 eval.
+IN_SCOPE: Codex/ai-infra/akb2-toolbox-evals/{README.md, c4a/cc-executable-plan/fixture.md, c4a/cc-executable-plan/assertions.md, c4a/cc-review/fixture-positive.md, c4a/cc-review/fixture-negative.md, c4a/cc-review/assertions.md, c4b/cc-akb-search/preflight.md, c4b/cc-akb-search/fixture-queries.md, c4b/cc-akb-search/assertions.md}
+OUT_OF_SCOPE: 实际 skill 调用 (per plan §负责人 + §边界 + §风险硬约束); AKB2.0 toolbox/evals 升 L1; AKB2.0 manifests/toolbox-c4/*.jsonl; AKB2.0 docs/phase-c-reports/phase-c4-*.md; cc-akb-search 元数据 risk_level 同步 (留给 Codex preflight 后一起改); cc-local-llm / cc-skill-stocktake / review-result-writer; workspace 反链注入; Tool Intake Gate active 决策
+USER_ACCEPTED_DECISIONS: (1) Claude 识别身份后停止执行 = 正确遵守 plan; (2) fixture 输入 + assertions 规格属于"协调"范围,不是 run-evidence; (3) cc-akb-search risk_level 同步动作留到 Codex 跑完 preflight 后一起改 (避免 partial commit 被误读为已完成 C-4); (4) negative fixture 故意 plant 的 P2 在 capsule 内显式标注 "PLANTED P2" 让 reviewer 一眼看到这是测试设计不是真 bug; (5) cc-review assertions 把"通过/需要修改"写成中文,与 cc-review SKILL.md 输出口径一致.
+CHANGESET_OR_PLAN: |
+  Codex/ai-infra/akb2-toolbox-evals/README.md (NEW): 顶层 layout + 4 hard rules:
+    - Claude 不执行 skill,所有 run-evidence 必须 Codex 产
+    - L0→L1 升级只在 run-evidence + assertions 都通过后
+    - ~/.codex/skills 只读
+    - 即使全过,本轮无 active / 无 automation_allowed:true
+  c4a/cc-executable-plan/fixture.md: 输入 = ECC inventory legacy-skill-importer.sh 迁移的最小 plan 目标; pre-call 含 sha256 + diff -q drift check; 期望 11 节模板齐.
+  c4a/cc-executable-plan/assertions.md: 4 类断言 = A drift check exit 0; B 8 个必填 ## 标题 (覆盖 plan §3 的 5 节 + 3 个相邻必填); C Review 对齐 字段 (REVIEW_DOMAIN 枚举 + REVIEW_FOCUS ≥ 3); D 输出完整性 (well-formed markdown + ≥ 200 行 + 引用 fixture 中的 file path).
+  c4a/cc-review/fixture-positive.md: capsule = daily log 最低复杂度 plan,期望 "结论:通过"; 完整 review.md capsule 字段齐.
+  c4a/cc-review/fixture-negative.md: capsule = clean-tmp.sh PLANTED P2 (未引号 $TARGET / 未空检查 / 缺 set -euo pipefail); 期望 "结论:需要修改" + ≥ 1 P2 5 字段齐 (问题/证据/影响/最小修复/验收).
+  c4a/cc-review/assertions.md: 双 fixture 都过才升 L1; 单过 partial; 全失 fail.
+  c4b/cc-akb-search/preflight.md: 5 项 P1..P5 = sha256 / 真实 read-only 入口 / 无写副作用 / 无外部网络 secret / header 无 secret pattern; 任一 block → eval 留 L0.
+  c4b/cc-akb-search/fixture-queries.md: 5 query (claude code / MCP server / memory / planning / agentic coding) + usable 阈值 (前 4 ≥ 3, 最后 ≥ 2); usable 定义 = 排除 rejected/archived/non-ok/quarantined.
+  c4b/cc-akb-search/assertions.md: preflight 全过 + query smoke 全过 才升 L1; 但 risk:high 即使 L1 也不进 active gate.
+VALIDATION_EVIDENCE: |
+  AKB2.0 toolbox/evals 3 文件 head 检查: 全部仍 status:candidate + automation_allowed:false (无 L1 / 无 active 改动).
+  AKB2.0 manifests/toolbox-c4/ 目录不存在 (未预创建).
+  AKB2.0 docs/phase-c-reports/phase-c4-*.md 不存在 (未预创建).
+  ~/.codex/skills 3 个 SKILL.md sha256 (post-prep) 与 pre-flight baseline 完全一致:
+    cc-executable-plan: 69364def87afa9ad88e66bf1b2285d0007ee245070b4ed8a6367496dc50357e8
+    cc-review:          d6e7ce54dce6e76e87998c0d5fb419b43e83b303fec7c2f7bd01df05a214cbb3
+    cc-akb-search:      b669380de8a0cd4319f0c978f4cfa69d2757b004a8569fc3adac8f633637f982
+  Codex workspace 8 文件齐 (find 列出全部 + 1 个 README) - 见 IN_SCOPE.
+  0 run-evidence.md 文件 (find 命中 0): Codex 必须产的没有被 Claude 假产.
+  协调交接 chat 显式说明 Codex 跑完后才会推进 eval/manifest/报告 + 列出 4 step 操作清单 + 残余风险.
+KNOWN_LIMITATIONS: (1) fixture 和 assertions 是 Claude 写的 - 如果 Codex 跑完发现 assertion 阈值过严或过松,可以先反馈再调; (2) cc-akb-search 元数据同步 (risk_level: medium → high per SKILL.md) 留待 Codex preflight 后一并改 - 避免 partial state; (3) cc-review fixture-negative 的 PLANTED P2 显式标注在 capsule 文本里,不是真 bug,是测试设计; reviewer 应理解这是测试期望; (4) Codex workspace 尚无 git,本次 8 文件只是放盘,无 commit/diff history.
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准 — REQUIRES_CHANGES only for blocker-grade issues. 注意本轮"工作"是协调而非执行,核心 review 角度应是: Claude 是否正确识别身份并停在协调边界,而不是追问"为什么没跑 skill" (那正是 plan 明示的硬约束).

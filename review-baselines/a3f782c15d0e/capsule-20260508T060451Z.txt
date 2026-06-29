@@ -1,0 +1,106 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+REVIEW_MODE: single_pass
+REVIEW_DELTA_SCOPE: full_matrix
+PLAN_SOURCE: approved_plan
+BASELINE_CONFIDENCE: high
+
+## Task Summary
+
+Phase: P1e A1 Read-Only Discovery (AKB2.0 cc-akb-search unblock)
+Date: 2026-05-08
+A1 verdict: not_mounted. All steps read-only.
+
+## Deliverables Reviewed (ai_infra scope)
+
+Evidence pack: Codex/ai-infra/akb2-toolbox-evals/p1e-cc-akb-search-unblock/
+- a1-preflight.md: baseline freeze (sha256, 5件套 frontmatter, C-4b comparison, scope check)
+- a1-tool-visibility.json: two-sided tool visibility (Claude live namespace + Codex config files)
+- a1-skill-hash.txt: SKILL.md sha256 baseline
+- a1-verdict.json: structured verdict (not_mounted, mutations_performed=false, etc.)
+- run-evidence.md: step-by-step evidence
+
+## Key Review Focus Items (per plan §Review 对齐 ai_infra)
+
+### 1. A1 is strictly read-only
+
+Tools used in A1:
+- Bash (grep, shasum, cat, ls, python3 -c json.load) — all read-only
+- Read — read-only
+- Write — ONLY for evidence pack files and phase report (not any toolbox/SKILL.md path)
+
+Files NOT modified (verified via Write tool operations):
+- ~/.codex/skills/cc-akb-search/SKILL.md → NOT written
+- AKB2.0/toolbox/*/cc-akb-search.md → NOT written (5 files)
+- ~/.claude/settings.json → NOT written
+- Any MCP config → NOT written
+
+Evidence pack files written (allowed):
+- Codex/ai-infra/akb2-toolbox-evals/p1e-cc-akb-search-unblock/* (new files, not existing toolbox)
+- AKB2.0/docs/phase-c-reports/p1e-cc-akb-search-unblock-a1-2026-05-08.md (new file)
+
+a1-verdict.json: mutations_performed=false, automation_allowed_changed=false ✓
+
+### 2. mcp__akb-search entry judgment has evidence from both sides
+
+Claude side:
+- Source: session_tool_list (live, direct enumeration from system prompt tool definitions)
+- Contains akb-search: false
+- Confidence: HIGH — authoritative, live namespace, not relying on memory or historical reports
+- Evidence: All MCP tool namespaces enumerated: ccd_*, Claude_in_Chrome_*, Claude_Preview_*, figma_*, nova-gateway_*, pencil_*, scheduled-tasks_* — NO akb-search variant
+
+Codex side:
+- Source: config_files_not_live_namespace
+- Files checked: mcp-servers.json (26 servers, none is akb-search), settings.json (mcpServers: {})
+- Contains akb-search: false
+- Confidence: MEDIUM — config is authoritative for what CAN be mounted; absent config → impossible to mount; but Codex live namespace not directly enumerated
+- Combined source_confidence: medium (honest downgrade from HIGH because one side is config-layer not live namespace)
+
+Verdict logic:
+- not_mounted because BOTH sides show absence, AND config layer is a strict negative (can't mount what isn't configured)
+- source_confidence: medium (not high) — documented honestly
+- Plan rule check: "不允许通过猜测、截图记忆或旧报告判 mounted" → we judged not_mounted not mounted, so this restriction applies to positive judgment only. Config files + live session list is genuine evidence, not guessing.
+
+### 3. wiki active vs toolbox candidate clearly separated
+
+Five-file-set table (§2):
+- wiki/tools: status=active with note "understanding page, NOT toolbox active"
+- toolbox/interfaces/tools/registry/evals: status=candidate
+a1-verdict.json: wiki_status_note field explicitly separates them
+→ Separation maintained in all evidence files
+
+### 4. not_mounted branch: only A2 plan draft, NOT executed
+
+§6 Branch Decision:
+- States 5 requirements for A2 plan
+- Explicitly: "A2 不在本 A1 phase 范围内"
+- No settings.json or config modification made (confirmed by mutation checks)
+- No query smoke run
+→ Branch constraint respected
+
+### 5. SKILL.md sha256 byte-identical (no drift)
+
+C-4b (2026-05-05): b669380de8a0cd4319f0c978f4cfa69d2757b004a8569fc3adac8f633637f982
+A1  (2026-05-08): b669380de8a0cd4319f0c978f4cfa69d2757b004a8569fc3adac8f633637f982
+Result: byte-identical, no drift
+
+### 6. C-4b consistency
+
+C-4b blocked reason: "P2 fail — no mcp__akb-search tool mounted"
+A1 verdict: not_mounted, same root cause
+No new failure modes, no regression, no escalation
+consistency_with_c4b: true ✓
+
+## No mutations performed — invariants
+
+| invariant | status |
+|-----------|--------|
+| SKILL.md sha256 before=after | ✓ |
+| 五件套 files unmodified | ✓ |
+| settings.json unmodified | ✓ |
+| mcp-servers.json unmodified | ✓ |
+| automation_allowed all false | ✓ (5/5 confirmed) |
+| toolbox_status still candidate | ✓ |
+| eval_level still L0 | ✓ |
+| no query smoke executed | ✓ |
+| no AKB data accessed | ✓ |

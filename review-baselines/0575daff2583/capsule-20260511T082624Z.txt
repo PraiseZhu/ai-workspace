@@ -1,0 +1,71 @@
+REVIEW_KIND: plan
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Plan 6 v2 Codex sidecar；两 lane 拆分（A=/gd review plan active；B=/gd review code 准备）；不动旧链路；merge matrix
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: state/baseline (plan 是否反映 manifest 1.2.1 active 与 Plan 5 v5 已 active); generation surface (sidecar runner 4 子命令完整性 + schema/fixture 覆盖); trigger surface (commands/gd.md /gd review plan active 升级条件 + REVIEW_MODE 声明); validation/runtime health (Codex CLI 不可用降级路径)
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+BRANCH: main
+BASELINE: |
+  manifest version=1.2.1 active
+  revisions=[1.1.0(active, Plan 4 v2), 1.2.0(retracted, Plan 5 draft), 1.1.1(active, boundary correction), 1.2.1(active, Plan 5 v5)]
+  execution_dispatch_artifacts.owner_revision = 1.2.1
+  /gd execute = local_only (Plan 5 v5 active)
+  /gd review plan = local_only
+  /gd review code = pending_future_plan
+  prompts/gd-review-standard.md §144 含 "Codex 输出走 ~/.claude/handoff/bin/codex-send-wait" 字串（Plan 6 v2 §2 要修订正确）
+  BASELINE_CONFIDENCE: high
+PROJECT_GOAL: lab-only Goal-Driven /gd 多 agent 实验；Plan 6 目标=接入 Codex sidecar 完成 cross-review 链路
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: Plan 6 v2 双 lane 设计：(A) /gd review plan 接入 Codex sidecar active；(B) /gd review code 准备 contract/schema/fixture 但 Plan 5 未 active 时不激活
+SUCCESS_CRITERIA: |
+  (1) prompts/gd-review-standard.md §8 移除旧 codex-send-wait/review-result-writer 依赖，改 Project GD 内部 sidecar
+  (2) /gd review plan Codex live smoke 通过后 → CAPABILITY_STATUS: active + REVIEW_MODE: claude_plus_codex
+  (3) Review 结果统一 GD_REVIEW_DECISION，禁 VERDICT: / REV_VERDICT:
+  (4) sidecar runner 4 子命令 (build-capsule/run-codex/parse/merge) + JSON schema 校验 + 8 类 fixture
+  (5) merge matrix 5 项规则
+  (6) ~/.claude/** 写入 0；旧 /review、/rev、codex-watch 不调
+IN_SCOPE: Plan 6 v2 设计完整性；与当前 manifest 1.2.1 active 状态的兼容性；Lane A/B 拆分边界；merge/parse 合约
+OUT_OF_SCOPE: Codex CLI 实际功能与版本兼容；本 review 不实际跑 sidecar runner
+USER_ACCEPTED_DECISIONS: (1) 双 lane 拆分 (2) Lane B 不动 ~/.claude (3) Codex CLI sidecar 而非 Codex Desktop
+CHANGESET_OR_PLAN: |
+  Plan 6 v2 完整内容见用户消息原文。摘要：
+  
+  §1 前置核验：读 manifest 确认 Plan 5 boundary
+  §2 Review Standard 修订：删旧 codex-send-wait 引用，限定 Project GD 内 sidecar
+  §3 Review 模板加 machine-readable JSON block (gd-review-result-json:start/end)
+  §4 新增 scripts/gd-codex-review.py：build-capsule / run-codex / parse / merge 四子命令；timeout 240s
+  §5 Merge matrix 5 条规则
+  §6 commands/gd.md /gd review plan → active；/gd review code 保持 pending_future_plan
+  §7 fixtures/review-sidecar/ 8 类 fixture
+  §8 报告 + manifest 新 revision
+  
+  REVIEWER 必须重点核查的 baseline 错位：
+  - Plan §1 写 "当前 active boundary 是 Plan 1-4 + Plan 5 boundary correction"
+  - 实际 manifest version=1.2.1，revisions[1.2.1] active "Plan 5 v5"，/gd execute=local_only
+  - Plan 假设的"Plan 5 未 active"分支已不成立；Lane B "blocked by Plan 5" 触发条件失效
+  - Plan §6 "Plan 5 未 active 时 /gd review code 保持 pending_future_plan" — 既然 Plan 5 现已 active，Plan 6 是否升级 /gd review code？plan 文本无答案
+
+VALIDATION_EVIDENCE: |
+  本 review 是 plan-stage，无执行证据。Reviewer 应核查：
+  
+  (a) Baseline 错位：Plan §1 与实际 manifest 1.2.1 active state 不一致；Lane B 触发条件失效后 plan 没有升级路径
+  (b) 新增文件清单缺漏：plan 引用 schema/gd-review-result.schema.json 但 §3-§4 都没把它列为新增；只 §3 提到 "JSON 必须符合"
+  (c) Merge matrix 完整性：5 条规则未覆盖 Claude FAILED 场景 (任一 FAILED → FAILED 隐含但应明列)；fixture §7 也只覆盖 Claude approved 系列
+  (d) commands/gd.md output contract: 当前 contract 含 GD_STAGE/GD_PROJECT_ROOT/TARGET_PROJECT_ROOT/CAPABILITY_STATUS；REVIEW_MODE: claude_plus_codex 怎么加进去 plan 未说
+  (e) target_root for "codex exec --cd <target_root>" 未指定 GD_PROJECT_ROOT 还是 TARGET_PROJECT_ROOT；sandbox read-only 范围由这决定
+  (f) Anti-fill 对 Codex 输出的强制 — gd-review-standard.md 定义了 anti-fill，但 Codex 输出怎么过这层 plan 未说
+
+KNOWN_LIMITATIONS:
+  - 本 review 不评估 Codex CLI 实际可用性 / 版本 / 网络
+  - 不评估 plan 6 v2 与 Plan 4/5 active artifacts 的引用一致性细节
+  - 不评估 fixture 8 类内容设计的语义正确性
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: commands/review.md §审查标准；REQUIRES_CHANGES 仅当 active path 失败 / 用户目标未完成 / state 影响后续运行 / 核心验证缺失；plan 中具体可观察的设计缺口算 P1/P2

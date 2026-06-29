@@ -1,0 +1,126 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: 同 round 1 (Step 4 plan v2)
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: Finding #1 (course source_type=other) 修复; map_source_type 改为 path-first; LEGAL_RUNBOOK_SOURCE_TYPES 校验在 select+final 双层防御; 重跑后 7 个 manifest rows source_type 全合法
+REVIEW_FOCUS_SOURCE: prior_findings
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  Step 4 round 1: REQUIRES_CHANGES, 1 finding [P2]
+  Finding #1: course candidate written as source_type="other" (illegal in runbook enum); root cause = map_source_type used Step 1 source_type only, ignoring path-based dir
+  Codex 验收命令:
+    (a) python3 assert all manifest source_type ∈ legal_enum
+    (b) rg 'source_type: "other"|"source_type": "other"|\| other \|' on staging+manifest+report = 0 hits
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/AKB2.0
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/AKB2.0
+BRANCH: (no git, working dir tree)
+BASELINE: round1_state=REQUIRES_CHANGES; current_state=v2.1 patches applied + rerun + 7 outputs regenerated; dirty=clean; BASELINE_CONFIDENCE=high
+PROJECT_GOAL: 同 round 1
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: followup fix for Finding #1 — 改 map_source_type 为 path-first; 加 LEGAL_RUNBOOK_SOURCE_TYPES 校验 (selection 时排除 + final validation 防御); 重跑产出 v2.1 输出; 通过 Codex 给的 2 个验收命令
+SUCCESS_CRITERIA: |
+  v2.1 增量验收:
+  A. map_source_type 改为 (s1_st, old_source_dir) 双参, path-first
+  B. LEGAL_RUNBOOK_SOURCE_TYPES 常量定义 12 词
+  C. select_batch 中排除 runbook_st not in LEGAL_RUNBOOK_SOURCE_TYPES
+  D. final validation 中 manifest source_type legality check (exit 5 if illegal)
+  E. course 候选现在 source_type="course" (不是 "other")
+  F. Codex 验收命令 (a): all 7 manifest rows source_type ∈ legal_enum ✓
+  G. Codex 验收命令 (b): rg 'other' 在 staging+manifest+report = 0 命中 ✓
+
+  v3 plan §成功标准 11 项 (重跑后仍应通过):
+  - 全部 11 项 (与 round 1 一致, plan 不变)
+IN_SCOPE: |
+  scripts/step4_batch_runner.py (MODIFIED, +27 lines):
+    - 新增常量 OLD_SOURCE_DIR_TO_RUNBOOK_TYPE / S1_FALLBACK_TO_RUNBOOK_TYPE / LEGAL_RUNBOOK_SOURCE_TYPES
+    - 修改 SOURCE_TYPE_PRIORITY (扩展到 12 词全覆盖)
+    - 修改 map_source_type signature: (s1_st) → (s1_st, old_source_dir), path-first
+    - 修改 select_batch 排除非法 source_type
+    - 新增 final validation: manifest source_type legality check
+
+  staging/migration-light-2026-05-10-batch-01/*.md (REGENERATED, 7 pages, course 行 source_type="course")
+  manifests/migrate/migration-light-batch-01-2026-05-10.jsonl (REGENERATED, 7 rows)
+  docs/phase-c-reports/old-library-light-batch-01-2026-05-10.md (REGENERATED)
+OUT_OF_SCOPE: 同 round 1
+USER_ACCEPTED_DECISIONS: round 1 finding 已确认; 修复方案沿用 Codex 建议 (path-first mapping + legality check)
+CHANGESET_OR_PLAN: |
+  scripts/step4_batch_runner.py diff (round 1 → round 2):
+
+  Edit 1 (常量段, +21 lines):
+    删除单一 S1_TO_RUNBOOK_SOURCE_TYPE
+    新增:
+      OLD_SOURCE_DIR_TO_RUNBOOK_TYPE = {arxiv: paper, github: tool, course: course}
+      S1_FALLBACK_TO_RUNBOOK_TYPE = {arxiv: paper, doi: paper, course: course, github: tool}
+      LEGAL_RUNBOOK_SOURCE_TYPES = {paper, docs, course, research, blog, video, design, work-note, tool, forum, reddit, news}
+    扩展 SOURCE_TYPE_PRIORITY 到 12 词全覆盖
+
+  Edit 2 (map_source_type 函数):
+    旧: def map_source_type(s1_source_type) -> str: return mapping.get(s1_source_type, "other")
+    新: def map_source_type(s1_source_type, old_source_dir) -> str:
+        - path-first: if old_source_dir in OLD_SOURCE_DIR_TO_RUNBOOK_TYPE → 用 path
+        - fallback: S1_FALLBACK_TO_RUNBOOK_TYPE.get(s1_source_type)
+        - 兜底: "other" (会被 select 排除)
+
+  Edit 3 (select_batch):
+    在 runbook_st = map_source_type(...) 之后新增:
+      if runbook_st not in LEGAL_RUNBOOK_SOURCE_TYPES: continue (defensive exclusion)
+
+  Edit 4 (final validation):
+    新增检查: manifest 所有 row source_type ∈ LEGAL_RUNBOOK_SOURCE_TYPES; 否则 exit 5
+
+  完全删除并重跑:
+    rm -rf staging/migration-light-2026-05-10-batch-01
+    rm -f manifests/.../batch-01.jsonl
+    rm -f docs/phase-c-reports/old-library-light-batch-01-2026-05-10.md
+    rm -rf .akb-runtime/tmp/migration-light-2026-05-10-batch-01
+    python3 scripts/step4_batch_runner.py → exit 0
+VALIDATION_EVIDENCE: |
+  ast.parse OK
+  Runner exit 0
+  Selection: 仍 7 条 (含 1 course + 6 paper); underfilled=true (与 round 1 一致, anchor cap 限制不变)
+
+  Codex 验收命令结果:
+    (a) python3 assert all 7 manifest source_type ∈ legal_enum: ✓
+        cid=bb99b4d5d930 → paper
+        cid=a741cb3b22e4 → course   ← 修复点 (round 1 是 "other")
+        cid=a5ea2432a979 → paper
+        cid=26681f0e2d5b → paper
+        cid=418e69a23904 → paper
+        cid=3c08a2f72261 → paper
+        cid=188898bfc81e → paper
+    (b) rg 'source_type: "other"|"source_type": "other"|\| other \|' on
+        staging/migration-light-2026-05-10-batch-01 +
+        manifests/migrate/migration-light-batch-01-2026-05-10.jsonl +
+        docs/phase-c-reports/old-library-light-batch-01-2026-05-10.md
+        = 0 命中 ✓
+
+  v3 plan 11 项验收 (重跑后):
+    1. 前置 Step 1/2/3 产物齐全 ✓
+    2. 只从 ready_with_anchor 中选择 ✓
+    3. Stratified + anchor cap ✓
+    4. 新增 staging dir ✓
+    5. 选 7 (≤10), underfilled=true ✓
+    6. manifest 生成 ✓ (7 rows 全合法 source_type)
+    7. report 生成 ✓
+    8. 每页 source evidence + Step 2 anchor + ## 图谱关系 + 2 future_questions ✓
+    9. batch orphan = 0 ✓ (pre-validation 7/7 通过)
+    10. 0 写入 wiki/ active ✓
+    11. 旧库/wiki sha tree 不变 ✓
+        旧库: 3fd737619478... (一致)
+        wiki: 3c8d5e653111... (一致)
+
+  其他验收:
+    pages 7 == manifest create 7 ✓
+    wikilink target alive 全过 ✓
+    .tmp 残留 0 ✓
+    source_type 合法性 final check (新增): 通过
+KNOWN_LIMITATIONS: |
+  - 仍 7 选 (anchor cap 砍 LLM 9→3, 不变)
+  - active duplicate 仍 0 (wiki source_path 未规范化, Step 2 已知问题, 不在本期范围)
+  - SOURCE_TYPE_PRIORITY 扩到 12 词后, 实际数据中只用 paper(0)/course(1), 其他 priority 是防御性
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: commands/review.md §Blocker门槛; docs_content domain

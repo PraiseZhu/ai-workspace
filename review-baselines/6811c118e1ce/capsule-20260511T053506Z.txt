@@ -1,0 +1,138 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: lint scope 仅在 file-discovery 阶段排除 toolbox/{registry,interfaces,evals}/ 不影响 22 规则定义本身;5 个新/重命名 00-Index.md frontmatter 完全匹配现有 wiki/concepts/00-Index.md 模板(akb_layer/doc_type/index_kind/document_status/canonical/updated_at);toolbox/00-Index.md 头部更新对齐 toolbox/registry 5 文件 + global-matrix-v0-2026-05-07 权威源;旧库/wiki active 现有 00-Index/toolbox 子目录 .md sha 全部不变;LINT-RULES.md §1.4 同步声明 In/Out-of-scope
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: lint scope 改动只在 file-discovery 阶段加 prefix exclude (审 22 规则确认 R18 仅触 toolbox/tools/, R22 仅触 raw/, 无规则解析 wikilink target 到被排除 3 个子目录, 排除安全); 重跑 P1=24 < 30 (vs baseline 111); toolbox/{tools,workflows,prompts,checklists,agent-procedures}/ 仍被扫 (toolbox/tools 5 文件在 scope); toolbox/00-Index.md 头部数字与 toolbox/registry/*.md 5 文件一致; 5 个新/重命名 00-Index.md frontmatter 与 wiki/concepts/00-Index.md 模板字段顺序对齐; 边界 sha 守住
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_diff
+PREVIOUS_FINDINGS: Step 6 closure docs_content APPROVED (review-baselines/6811c118e1ce/result-20260510T152902Z.md)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB2
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB2
+BRANCH: (no git on vault, Project AKB2 is git-tracked)
+BASELINE: prior_state=lint_v0.3 baseline P0=0/P1=111/P2=0 (toolbox/{registry,interfaces,evals} 噪声); current_state=lint v0.3.1 (LINT_EXCLUDE_PREFIXES + collect_active_pages prefix filter) + toolbox/00-Index.md 头部 3 段重写 + wiki/index.md → wiki/00-Index.md 重命名 + 4 个新 00-Index.md (docs/, wiki/{entities,projects,synthesis}/) + LINT-RULES.md §1.4 同步; dirty=clean; BASELINE_CONFIDENCE=high
+PROJECT_GOAL: AKB2.0 lint scope 修复 + 索引漂移修复 — 让 lint 报告恢复可读性 (P1 大幅下降); 入口文档自洽 (toolbox/00-Index 头尾一致); folder-structure §1 主索引硬规则合规 (8/10 个标准目录有 00-Index.md, 缺 2 个非标 raw/ archive/)
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 用户决策: (1) wiki/index.md 走重命名 → 00-Index.md (不新建保留)  (2) 00-Index.md 全面修补缺失 (docs/, wiki/entities/, wiki/projects/, wiki/synthesis/)
+SUCCESS_CRITERIA: |
+  1. lint 脚本 LINT_EXCLUDE_PREFIXES 常量 + collect_active_pages prefix filter ✓
+  2. lint 重跑 exit 0 ✓ (active=25, P0=0/P1=24/P2=0)
+  3. P1=24 < 30 ✓ (baseline 111, 减 87)
+  4. 新报告 toolbox/{registry,interfaces,evals}/ 路径 0 命中 ✓
+  5. 新报告 scope 含 toolbox/tools/ 5 文件 ✓ (in-scope preservation)
+  6. LINT-RULES.md §1.4 同步声明 ✓
+  7. toolbox/00-Index.md 头部 3 段更新为 5/4+1 ✓ (无残留 "0 active" 矛盾文本)
+  8. wiki/00-Index.md 存在 (重命名 + frontmatter 升级) ✓
+  9. wiki/index.md 不存在 ✓
+  10. 4 个新 00-Index.md (docs/, wiki/entities/, wiki/projects/, wiki/synthesis/) 全存在 ✓
+  11. 8 个 00-Index.md 全存在: toolbox/00-Index.md + docs/00-Index.md + wiki/00-Index.md + wiki/concepts/00-Index.md + wiki/designs/00-Index.md + wiki/sources/00-Index.md + wiki/tools/00-Index.md + wiki/entities/00-Index.md + wiki/projects/00-Index.md + wiki/synthesis/00-Index.md ✓
+  12. 边界 sha: toolbox/registry|interfaces|evals 15 文件 sha 不变 ✓
+  13. 边界 sha: wiki/{concepts,designs,sources,tools}/00-Index.md sha 不变 ✓
+IN_SCOPE: |
+  scripts/code:
+    Project AKB2/src/akb2/lint/akb2_lint.py:
+      Edit 1: 加 LINT_EXCLUDE_PREFIXES 常量 (toolbox/registry/, toolbox/interfaces/, toolbox/evals/)
+      Edit 2: collect_active_pages 加 file-discovery 阶段 prefix filter
+      ast.parse OK
+
+  vault docs:
+    docs/AKB-2.0-LINT-RULES.md §1.4 加 In-scope/Out-of-scope 声明 (新增 §1.4)
+    toolbox/00-Index.md 头部 3 段:
+      §当前结论: "实际工具资产入库:尚未开始" → "5 工具入库 (4 active + 1 blocked candidate)" + 权威矩阵链 + registry 5 文件清单
+      §Workspace 根目录状态: 加 "2026-05-07 更新" 一行
+      §生命周期状态分布: 旧 8 状态 0 表 + "0 工具入库" 矛盾句 → 新 lifecycle 表 (active=4 / candidate=1 / 其他=0) + 工具列表
+    docs/00-Index.md 新建 (docs-index, akb_layer=docs, document_status=ready, canonical=true)
+    wiki/index.md → wiki/00-Index.md 重命名 + frontmatter 升级 (status: draft → document_status: ready, +index_kind: wiki-index)
+    wiki/entities/00-Index.md 新建 (entities-index)
+    wiki/projects/00-Index.md 新建 (projects-index)
+    wiki/synthesis/00-Index.md 新建 (synthesis-index)
+
+  unchanged (verified by sha):
+    toolbox/registry/{cc-akb-search,cc-executable-plan,cc-local-llm,cc-review,cc-skill-stocktake}.md
+    toolbox/interfaces/cc-{5}.md
+    toolbox/evals/cc-{5}.md
+    wiki/concepts/00-Index.md, wiki/designs/00-Index.md, wiki/sources/00-Index.md, wiki/tools/00-Index.md
+    wiki/concepts/* (6 active concept pages)
+    wiki/sources/*, wiki/designs/*, wiki/tools/* (现有 active 页)
+    docs/AKB-2.0-{ARCHITECTURE,FOLDER-STRUCTURE,PAGE-TEMPLATES,...}.md (除 LINT-RULES)
+OUT_OF_SCOPE: |
+  wiki active 内容补充 (wiki 真空是合法状态)
+  自动 00-Index.md 生成器 (Phase C C-2 任务)
+  lint 22 规则定义本身
+  toolbox/registry 个体 .md 修订
+  docs/AKB-2.0-FOLDER-STRUCTURE.md 中关于 "本阶段不重命名 wiki/index.md" 的旧文本 (本期不动标准描述, 留作残余)
+  docs/AKB-2.0-NAMING-CONVENTION.md 中 "本轮不重命名" 旧文本同上
+  Codex Watch 可用性 (按 plan 步骤 8 超时降级)
+USER_ACCEPTED_DECISIONS: |
+  AskUserQuestion 答复:
+  Q1 (wiki/index.md 处理): 重命名 index.md → 00-Index.md
+  Q2 (00-Index.md 修补范围): 全面修补缺失 00-Index.md
+  ExitPlanMode: APPROVED
+CHANGESET_OR_PLAN: |
+  详见 /Users/praise/.claude/plans/5-imperative-puffin.md (v2)
+
+  执行步骤 (实际):
+    1. Edit Project AKB2/src/akb2/lint/akb2_lint.py (常量 + collect_active_pages)
+       ast.parse OK
+    2. Edit vault/docs/AKB-2.0-LINT-RULES.md §1.4 加 scope 声明
+    3. Edit vault/toolbox/00-Index.md 头部 3 处 anchor-based Edit
+       grep -nE "0 active|0 工具入库 = 0|尚未开始" 头部 100 行 0 命中
+    4. mv wiki/index.md wiki/00-Index.md (vault 不在 git, plain mv)
+       Write wiki/00-Index.md frontmatter (升级为 wiki-index + document_status: ready)
+       (前置 link 检查: wikilink/markdown link/Obsidian config 均 0 引用; docs/ 内 3 处描述性文本不改)
+    5. Write docs/00-Index.md / wiki/entities/00-Index.md / wiki/projects/00-Index.md / wiki/synthesis/00-Index.md
+       全部仿 wiki/concepts/00-Index.md frontmatter 字段顺序
+    6. lint 重跑: python3 -m akb2.lint.akb2_lint --scope all --version v0.3 --vault-root <vault>
+       结果: active=25 (vs baseline 40), P0=0/P1=24/P2=0 (vs baseline P1=111)
+    7. 边界 sha: 15 文件 (registry/interfaces/evals) + 4 个 (concepts/designs/sources/tools 00-Index.md) 全部不变
+    8. Codex code review (本步)
+VALIDATION_EVIDENCE: |
+  ast.parse OK: scripts/akb2_lint.py 1326 行
+
+  lint 重跑 (--scope all --version v0.3):
+    active: 25 (baseline 40, 减 15 = 5+5+5 = registry+interfaces+evals)
+    P0: 0
+    P1: 24 (baseline 111, 减 87)
+    P2: 0
+    manifest: manifests/lint/2026-05-11T133237-v0-3.jsonl
+    report:   docs/phase-d-reports/lint-cli-v0.3-2026-05-11T133237.md
+    scope (in manifest):
+      toolbox/tools/: 5 ✓ (in-scope preservation 验证)
+      toolbox/registry/: 0 ✓
+      toolbox/interfaces/: 0 ✓
+      toolbox/evals/: 0 ✓
+      wiki/concepts/: 6
+      wiki/sources/: 8
+      wiki/designs/: 1
+      wiki/tools/: 5
+
+  闭环验收 13 项:
+    [1] LINT_EXCLUDE_PREFIXES 常量定义 ✓
+    [2] collect_active_pages prefix filter ✓ (在 00-Index.md skip 之前)
+    [3] lint exit 0 ✓
+    [4] P1=24 < 30 ✓
+    [5] 新报告 toolbox/{registry,interfaces,evals}/ 0 命中 ✓
+    [6] 新报告 toolbox/tools/ 5 in scope ✓
+    [7] LINT-RULES.md §1.4 ✓
+    [8] toolbox/00-Index.md 头部 3 段更新 ✓ + 通读自洽 (头部 100 行无残留矛盾)
+    [9] wiki/00-Index.md 存在 ✓
+    [10] wiki/index.md 不存在 ✓
+    [11] 4 个新 00-Index.md 全存在 ✓
+    [12] 8 个 00-Index.md 总览全存在 ✓
+    [13] 边界 sha (15 + 4 = 19 文件) 不变 ✓
+
+  用户决策 2 项 closure 必说明:
+    (a) wiki/index.md 走重命名 ✓ (mv + frontmatter 升级)
+    (b) 00-Index.md 全面修补缺失 ✓ (新建 4 个: docs/, wiki/entities/, wiki/projects/, wiki/synthesis/)
+KNOWN_LIMITATIONS: |
+  - docs/AKB-2.0-FOLDER-STRUCTURE.md line 49/286 + AKB-2.0-NAMING-CONVENTION.md line 373/499 中关于 "本阶段不重命名 wiki/index.md" 的旧文本未改 (本期 scope 限于 lint+索引修复, 不动标准描述; 后续若改 standards docs 需独立 review)
+  - docs/00-Index.md 中 docs-index vs schema-index 标准间用词不一致 (本期选 docs-index = PAGE-TEMPLATES §6 权威源, FOLDER-STRUCTURE §3 schema-index 旧名留作残余, 已在文件 §1 备注中说明)
+  - lint 报告余下 24 P1 是真实 wiki/* + toolbox/tools/ 内容问题 (与本次 scope fix 无关), 留作后续质量整改
+  - vault 不在 git tracked → 本期改动无 git 撤销路径, 仅靠 iCloud 历史回滚 (已在 plan 边界与失败模式记录)
+  - lint v0.3.1 这个版本号约定: 本次只改了一个常量 + 一个函数, 未改 22 规则数 (仍 v0.3 报告 frontmatter); 文档侧用 v0.3.1 表达, 代码侧未升 schema_version
+  - 5 个 00-Index.md (1 重命名 + 4 新建) 自身因 lint 函数已 skip "00-Index.md" 文件名, 不会被 22 规则扫到, 故新写 frontmatter 字段集是否完全合规未通过 lint 验证 (理论上仿现有 concepts/00-Index.md 的字段集 + 顺序应安全)
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: commands/review.md §Blocker 门槛; docs_content domain (机器可解析 manifest, 无 active 写, 原子构建, backward-compat: 无 LINT_EXCLUDE_PREFIXES env 时 v0.3 行为不变 — 本次硬编码不可关闭, 是设计选择)

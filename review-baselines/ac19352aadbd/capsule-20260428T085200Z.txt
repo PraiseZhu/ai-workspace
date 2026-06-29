@@ -1,0 +1,57 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: 模板中文化覆盖度 + 全局语言规则加载
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 模板中文化覆盖度; 全局语言规则加载; hook 兼容性
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/.claude
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 无 git（~/.claude 非 git 仓库）; 变更范围：(1) 新增 rules/output-language.md；(2) 修改 templates/execution-result-template.md（首版全中文化→发现 P1 hook 问题→修复为章节标题英文+表头中文）; BASELINE_CONFIDENCE: low
+PROJECT_GOAL: 根除 Agent 英文输出 — 中文化模板 + 新增全局语言规则
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 中文化 execution-result-template.md，新增 output-language.md 全局规则
+SUCCESS_CRITERIA: 1) 模板表头和说明中文化，章节标题保持英文（hook 兼容）; 2) output-language.md 全局规则生效; 3) hook 不因模板变更被破坏
+IN_SCOPE: ~/.claude/rules/output-language.md; ~/.claude/templates/execution-result-template.md
+OUT_OF_SCOPE: plan-template.md（已中文）; 代码文件; 规则文件本身
+USER_ACCEPTED_DECISIONS: 枚举值保持英文; 章节标题（## Execution Complete / ### Success Criteria Status 等）为机器可读 key 不翻译
+CHANGESET_OR_PLAN:
+## 新增文件：~/.claude/rules/output-language.md
+
+内容（全文）：
+# 输出语言规则
+## 核心规则
+所有**面向用户的文字输出**必须使用**中文**。
+**保持英文的例外**（机器可读，不面向用户）：
+- 代码、变量名、函数名、命令
+- 枚举 key：pass/fail/not_run/n_a、APPROVED/REQUIRES_CHANGES/DEGRADED
+- 模板字段 key：REVIEW_DOMAIN/REVIEW_FOCUS/PLAN_SOURCE 等
+- 路径、URL、git hash
+**加载路径说明**：本文件位于 ~/.claude/rules/，该目录下所有 .md 文件作为全局规则自动注入所有会话。
+
+## 修改文件：~/.claude/templates/execution-result-template.md
+
+关键变更：
+- 文件标题 "Execution Result Template" → "执行结果模板"（说明文字中文化）
+- ## Execution Complete → 保持（hook 检测字段）
+- ### Success Criteria Status / Change Summary / Commands Run / Live/Persistent State / Not Executed / Deferred / Code Review Handoff / Residual Risk → 全部保持（REQUIRED_SECTIONS 枚举，execution-result-validate.js 硬编码检测）
+- 表格列标题全部中文：Criteria→验收项, Status→状态, Evidence→证据, File/Area→文件/范围, Operation→操作, Description→描述, Command→命令, Result→结果, Item→项目, Reason→原因, Risk→风险
+- Field Notes 说明文字全部中文化
+- Code Review Handoff 的行内说明中文化（"审查命令/状态："、"验证摘要："）
+
+## 中途发现并修复的 P1 问题：
+首版模板误将 ### Success Criteria Status 等章节名全部译成中文，
+导致 execution-result-validate.js（REQUIRED_SECTIONS 硬编码英文）验证必然失败，
+execution-result-gate.js 会拦截后续所有工具调用。
+已在同一轮内修复：章节标题恢复英文，只翻译表格列标题和说明文字。
+
+VALIDATION_EVIDENCE: 已读取 execution-result-validate.js REQUIRED_SECTIONS 验证，确认 7 个章节名全部保持英文；已验证 execution-result-gate.js 和 execution-result-guard.js 的 includes('## Execution Complete') 检测不受影响
+KNOWN_LIMITATIONS: 实际输出效果需下次有代码修改时自然验证
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: 见 ~/.claude/commands/review.md

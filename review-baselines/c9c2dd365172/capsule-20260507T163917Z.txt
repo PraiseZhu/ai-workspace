@@ -1,0 +1,75 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: 修正 GRAPH-LINKING.md §9.6 code block 示例中 6 处旧 concept stem wikilink；轻量 standards hygiene，不开 backlog/closure report 流程
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 6 处旧 stem wikilink 是否全部在 fenced code block; 替换只命中完整 wikilink token 无误伤; 不扩大为 P1-zero/backlog/closure report 流程
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: non-git project; cwd MD5-12=c9c2dd365172; 本轮改动=docs/AKB-2.0-GRAPH-LINKING.md(mtime 2026-05-08T00:16:24); 执行前已有改动=none; 未跟踪=lint manifest 2026-05-08T001657-v0-2.jsonl + lint report lint-cli-v0.2-2026-05-08T001657.md; 生成文件=上述 lint 产物
+BASELINE_CONFIDENCE: low
+PROJECT_GOAL: AKB2.0 知识库 standards 文档与 BL-D-017 concept rename 保持一致，教学示例使用当前正确 slug
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 修正 docs/AKB-2.0-GRAPH-LINKING.md §9.6.2 + §9.6.3 code block 教学示例中的旧 concept stem wikilink（harness-engineering/context-engineering → concept-harness-engineering/concept-context-engineering），追加维护记录
+SUCCESS_CRITERIA:
+  - 6 处旧 stem wikilink 全部在 fenced code block 内（已确认）
+  - [[harness-engineering]] × 3 → [[concept-harness-engineering]] （lines 433, 442, 463）
+  - [[context-engineering]] × 3 → [[concept-context-engineering]] （lines 433, 446, 464）
+  - rg 验证命令：rg -n '\[\[(harness-engineering|context-engineering)(\||\]\])' docs/AKB-2.0-GRAPH-LINKING.md → 0 matches ✅
+  - §15 维护记录追加 1 行短记录 ✅
+  - 不新增 backlog、closure report、baseline manifest ✅
+IN_SCOPE: docs/AKB-2.0-GRAPH-LINKING.md 的 §9.6.2 + §9.6.3 示例 + §15 维护记录
+OUT_OF_SCOPE: wiki/**、toolbox/**、manifests/migrate/**、phase reports、BL-D-015、P1-zero 收口、21 P2 BODY-MAINTENANCE-LOG-VERBOSE
+USER_ACCEPTED_DECISIONS: 轻量维护方式（不开新 backlog 条目，不写 closure report）；all 6 hits 在 code block 内、Obsidian 不解析、风险极低；仅 docs/AKB-2.0-GRAPH-LINKING.md 一个文件
+CHANGESET_OR_PLAN:
+  File: docs/AKB-2.0-GRAPH-LINKING.md
+  Changes (5 lines modified + 1 line appended):
+  
+  §9.6.2 推荐示例 line 433 (yaml code block):
+  - BEFORE: related_concepts: ["[[harness-engineering]]", "[[context-engineering]]"]
+  + AFTER:  related_concepts: ["[[concept-harness-engineering]]", "[[concept-context-engineering]]"]
+  
+  §9.6.2 禁止示例 lines 442/446 (yaml code block):
+  - BEFORE:   - target: "[[harness-engineering]]"  /  - target: "[[context-engineering]]"
+  + AFTER:    - target: "[[concept-harness-engineering]]"  /  - target: "[[concept-context-engineering]]"
+  
+  §9.6.3 表格示例 lines 463/464 (markdown code block):
+  - BEFORE: | [[harness-engineering]] | derived_from | ... | [[context-engineering]] | compares_with | ...
+  + AFTER:  | [[concept-harness-engineering]] | derived_from | ... | [[concept-context-engineering]] | compares_with | ...
+  
+  §15 修订历史 appended (line 599):
+  + | 2026-05-08 | **standards 残留 slug 更新** — §9.6.2 + §9.6.3 示例中旧 stem wikilink 更新为 concept-* 前缀，与 BL-D-017 rename 对齐；全部在 code block 内，0 改结构/规则语义 | praise + Claude Code |
+VALIDATION_EVIDENCE:
+  rg 验证（计划成功标准）：
+    rg -n '\[\[(harness-engineering|context-engineering)(\||\]\])' docs/AKB-2.0-GRAPH-LINKING.md
+    → 0 matches ✅（计划要求无输出）
+  
+  新 slug 写入确认（6 hits）：
+    lines 433/442/446: concept-harness-engineering, concept-context-engineering（yaml code block）
+    lines 463/464: concept-harness-engineering, concept-context-engineering（markdown code block）
+    line 599: 维护记录（backtick code span，非 live wikilink）
+  
+  code block 结构完整性（sed -n '429,466p'）：
+    ```yaml 和 ```markdown 标记完整，表格列未损坏
+    §9.6.2 推荐示例、禁止示例、§9.6.3 表格示例结构正常
+  
+  lint baseline 不变：
+    P0=0 / P1=0 / P2=21（与 BL-D-017 后基线一致）
+    manifest: manifests/lint/2026-05-08T001657-v0-2.jsonl
+  
+  不变量：
+    0 改 wiki/**（含 active pages）
+    0 改其他 standards docs
+    0 新增 backlog/closure report/baseline manifest
+KNOWN_LIMITATIONS:
+  - AKB2.0 非 git repo，无 git diff；变更靠 exact string replace 确认
+  - lint manifest 作为 lint 验证副产物写出（非 baseline/migration manifest）
+  - 21 P2 BODY-MAINTENANCE-LOG-VERBOSE 非本轮范围
+REVIEW_RULES: docs_content domain; source material / generated output / links / metadata / validation

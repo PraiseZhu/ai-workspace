@@ -1,0 +1,63 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: cleanup 只删除强证据旧副本; install target/external readonly 严格保留; 外部删除有 backup+scan 双轨证明; Obsidian lint 有 gate 覆盖; final report 双轨证明语义准确
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: cleanup evidence integrity; install target protection; external readonly dependency; dual-track proof; task completion completeness
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: user_expanded
+PREVIOUS_FINDINGS: Step 8 round 1: REQUIRES_CHANGES Finding#1 [P2] .pyc defer/skipped conflict — FIXED commit 6803507; Step 8 round 2: APPROVED (result-20260509T125650Z.md)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB2
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB2
+BRANCH: main
+BASELINE: baseline_head=3d20a67 (Step6-7 APPROVED); step8_commits=6443989+6803507+685a629; current_head=685a629; dirty=mcp-akb-search-readonly-server.py.bak (untracked, pre-step6 local rollback, out of scope); BASELINE_CONFIDENCE=high
+PROJECT_GOAL: AKB2.0 Steps 0-8 完整迁移 — Project AKB2 成为 AKB2 工程文件和工具库的唯一权威维护目录，旧 Codex 容器旧原位副本全部清理
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 任务级最终确认 — Steps 0-8 全部 APPROVED，13 项成功标准全部 pass，Project AKB2 已是 AKB2 唯一权威工程根
+SUCCESS_CRITERIA: 13-item checklist from plan — all PASS (see VALIDATION_EVIDENCE)
+IN_SCOPE: full Steps 0-8 migration deliverables; final state of Project AKB2; cleanup evidence chain; install target/external readonly preservation; final report accuracy
+OUT_OF_SCOPE: 21 deferred legacy akb-* skills (AKB 1.0 operational, separate decision); MCP/hook/cron enablement; Obsidian vault body; src/tests code changes (covered Steps 1-5)
+USER_ACCEPTED_DECISIONS: three-tier distribution model; 5 tool slugs; closure-manifest SHA immutable; claude-backup dual target; forbidden_path=~/.claude; tar.gz not in git; partial-success-stop semantics; .pyc deletion documented as parent side-effect; task complete
+CHANGESET_OR_PLAN: |
+  Task scope: Steps 0-8, commits 417fc04 through 685a629
+  Step 8 specifically (3d20a67→685a629): 14 files, ~800 insertions
+  Key deliverables created/verified:
+  - cleanup-manifest.tsv: 47 items (delete=24/keep=2/defer=21), schema valid
+  - pre-delete-sha256.tsv: 24 rows SHA baseline (git-tracked)
+  - pre-delete-archive.tar.gz: 469KB (local, gitignored)
+  - obsidian-lint-snapshot.tar.gz: 38KB (local, gitignored)
+  - cleanup-execution.log: deleted=24, failed=0
+  - after-scan.txt: 24 OK_DELETED / 0 RESIDUAL; 5 OK_KEPT / 0 MISSING
+  - akb2-engineering-root-migration-closure-2026-05-09.md: 11 sections, dual-track proof, rollback §X
+  - docs/migration-from-codex.md: updated from placeholder to final summary+links
+  External deletions (proven by manifest+log+scan, not in git):
+    Codex/ai-infra/akb2* (dirs), Claude Code/plans/akb-*.md (4 files),
+    Claude Code/scripts/akb-pre-commit.sh, Claude Code/ai-infra/evals/akb-search.json,
+    Obsidian/AKB2.0/.akb-runtime/ (full subtree)
+VALIDATION_EVIDENCE: |
+  [13 success criteria all PASS]
+  1. preflight全绿: git clean + 17 MATCH + pipeline exit 0 + 60 passed ✓
+  2. cleanup-manifest.tsv: 48 rows 8 fields TAB-sep schema valid ✓
+  3. 候选扫描 ≤ 50: 47项 ✓
+  4. delete项强证据: file_map_ok=23 file_map_grouped=1, 0 no_evidence ✓
+  5. pre-delete-archive.tar.gz: 480800 bytes 本地存在 ✓
+  6. pre-delete-sha256.tsv: 24 rows 入 git ✓
+  7. install target 100%: 5 OK_KEPT 0 MISSING (codex+claude-backup+claude-active+mcp) ✓
+  8. external readonly: Project AKB + catalog.db + Claude transcript dir 未触碰 ✓
+  9. after验证全绿: 17/17 MATCH + pipeline exit 0 + 60 passed + 0 RESIDUAL + 0 MISSING ✓
+  10. final report: 11 sections + dual-track proof + rollback §X + all delete/keep/defer tables ✓
+  11. docs/migration-from-codex.md: placeholder→final summary+table+link ✓
+  12. commit范围: reports/ + docs/ only (3 commits 6443989+6803507+685a629) ✓
+  13. code review APPROVED: result-20260509T125650Z.md (round 2 after .pyc fix) ✓
+  [Beyond criteria]
+  - .pyc manifest contradiction fixed (commit 6803507) ✓
+  - Final report §1 Step 8 row updated with APPROVED verdict ✓
+  - verify-no-drift.sh: 17/17 MATCH (after-no-drift.txt) ✓
+  - post-change-pipeline.sh: exit 0 dry_run_no_write=true ✓
+  - pytest -q: 60 passed (after-pytest.txt) ✓
+KNOWN_LIMITATIONS: tar.gz not in git (intentional, gitignored); 21 deferred legacy akb-* skills retained (AKB 1.0 ops skills, not AKB2 engineering scope); .bak untracked file is pre-step6 local rollback artifact, out of scope; cleanup of external paths not reflected in git diff (dual-track proven)
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: commands/review.md §Blocker门槛; ai_infra domain (cleanup evidence; install target; external readonly; dual-track proof; task completion)

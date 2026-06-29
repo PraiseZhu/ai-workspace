@@ -1,0 +1,71 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+REVIEW_MODE: single_pass
+REVIEW_DELTA_SCOPE: full_matrix
+PLAN_SOURCE: approved_plan
+BASELINE_CONFIDENCE: high
+
+## Task Summary
+
+Phase: P1e A1 Read-Only Discovery (AKB2.0 cc-akb-search unblock)
+Date: 2026-05-08
+Plan: AKB2.0 cc-akb-search Unblock A1 only-read-discovery v0.1
+
+A1 goal: confirm whether mcp__akb-search is mounted in any session.
+A1 verdict: not_mounted.
+All steps read-only. No mutations.
+
+## Deliverables Reviewed (docs_content scope)
+
+1. Phase report: AKB2.0/docs/phase-c-reports/p1e-cc-akb-search-unblock-a1-2026-05-08.md
+   - §1 目标: correctly states read-only discovery only
+   - §2 Baseline: SKILL.md sha256 = b669380de8a0..., 五件套 all correct
+   - §3 Tool visibility: Claude side (live session, HIGH confidence) + Codex side (MCP config files, MEDIUM confidence)
+   - §4 Read-only contract: not_checked (N/A, no entry to verify)
+   - §5 Verdict: not_mounted, next_step: a2_config_authorization_plan
+   - §6 Branch: not_mounted → A2 plan draft (not executed)
+   - §7 Invariants: all ✓
+   - §8 Reviews: (pending, being filled now)
+   - §9 Evidence pack structure: complete
+
+2. a1-preflight.md: 5件套 frontmatter table, SKILL.md hash, C-4b baseline comparison, scope check (all read-only confirmed)
+
+3. a1-tool-visibility.json: two-sided evidence structure (Claude side = live tool list, Codex side = config files), combined source_confidence = medium, no akb-search anywhere
+
+4. a1-verdict.json: verdict=not_mounted, mutations_performed=false, automation_allowed_changed=false, consistency_with_c4b=true
+
+## Key Review Focus Items (per plan §Review 对齐 docs_content)
+
+1. wiki/tools status=active vs toolbox candidate — does the report clearly separate these?
+   - §2 table shows wiki/tools status=active with explicit "understanding page" note
+   - §5 Verdict table includes wiki_status_note: "wiki/tools status=active is understanding page, NOT toolbox status"
+   - a1-verdict.json has wiki_status_note field
+   → CLEAR separation maintained throughout
+
+2. verdict supported by documented evidence — not guessing
+   - Claude side: direct live session tool list enumeration (system prompt), HIGH confidence
+   - Codex side: mcp-servers.json (26 servers listed, none is akb-search) + settings.json (mcpServers: {}), MEDIUM confidence
+   - source_confidence: medium (not high) because Codex live namespace not directly accessible
+   → evidence documented, no guess, confidence level honest
+
+3. not_mounted branch: only A2 plan draft, not executing
+   - §6 Branch Decision: A2 config authorization plan draft notes (5 points), explicitly states "不在本 A1 phase 范围内"
+   - run-evidence.md Step 4: Branch only generates A2 draft, not executes
+   → compliant
+
+4. A1 is read-only — no mutations to settings, SKILL.md, 五件套
+   - §7 Invariants: all ✓ verified
+   - a1-verdict.json mutations_performed=false, automation_allowed_changed=false
+   - No Edit/Write tool called on any toolbox or SKILL.md file
+   → confirmed read-only
+
+5. Evidence pack completeness
+   - a1-preflight.md, a1-tool-visibility.json, a1-skill-hash.txt, a1-verdict.json, run-evidence.md all present
+   - Phase report §9 correctly maps all files
+   → complete
+
+## Non-git Baseline
+
+AKB2.0 is not a git repo. Baseline evidence: sha256 comparison.
+- SKILL.md sha256 at A1 = C-4b baseline: b669380de8a0... (byte-identical)
+- Five-file-set unmodified (no Write/Edit ops performed on any toolbox file)

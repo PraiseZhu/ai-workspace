@@ -1,0 +1,96 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 P1 总一致性收口 task-level 整体审视(plan 完成度);上一轮 followup 已 APPROVED 单一 P2 闭环,本轮跨 step 整体审 5 份文档 + plan 全部成功标准
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: plan 7 项成功标准是否全部 pass(CONTENT-STANDARD APPROVED / field_namespace_map 不混淆 / 自动索引契约 / Query+Naming candidate 命名 / Graph+Lint+PT related_* / §10.2 backlog 真实 / 不越界 Phase B); 5 份改动文档是否前后一致(无矛盾或漏改); §10.2 backlog 是否准确反映本轮闭环 + 待后续项; 不变量是否守住(没动 raw/wiki/toolbox 真实内容 / 无 CLI / 无 cron / 无旧链路 / 不修改其他 17 份子文档)
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: |
+  本 task 共 2 轮 review:
+  - initial(2026-05-03 16:33Z)REQUIRES_CHANGES P2:自动索引 manifest 类型未纳入 §6.2 标准 + intake/ingest 命名冲突
+  - followup(2026-05-03 16:44Z)APPROVED — P2 闭环(§6.2 加 reindex / §6.3 manifest_type 加 reindex / §11.6 路径对齐 / LINT-RULES §16 同步)
+  本轮属于"task 完成后整体复审",不是 finding 修复 followup
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git 项目;baseline.head N/A;P1 task 全部改动汇总:
+  - AKB-2.0-CONTENT-STANDARD.md(503 → 515 行,本 task +12)
+  - docs/AKB-2.0-AUTOMATION-BOUNDARY.md(432 → 478 行,本 task +46)
+  - docs/AKB-2.0-QUERY-WRITEBACK.md(392 → 401 行,本 task +9)
+  - docs/AKB-2.0-PAGE-TEMPLATES.md(692 → 700 行,本 task +8)
+  - docs/AKB-2.0-LINT-RULES.md(327 → 330 行,本 task +3)
+  其他 17 份子文档 0 改动;真实内容(raw/ wiki/ toolbox/ staging/ manifests/)0 改动;.akb-runtime/ 0 改动
+PROJECT_GOAL: AKB 2.0 知识库 Phase A 总一致性收口(P1)— 让已 ready 的标准之间不再互相冲突,为 Phase B 真实样本验证扫清前置障碍
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: P1 task 整体已完成;本 review 是 task-level 整体复审,确认 plan 全部成功标准 pass 且无回归 / 无遗漏 / 无新引入冲突
+SUCCESS_CRITERIA: |
+  plan 7 项原成功标准:
+  1) CONTENT-STANDARD review 从 REQUIRES_CHANGES → APPROVED — 已在 fu2 (2026-05-03 16:16Z) 达成
+  2) field_namespace_map 不再混用 graph_confidence/strength/edge_type — §13 14 字段拆分 + 真实枚举对齐
+  3) 自动索引契约明确:索引只能响应已批准状态变化,不能决定 active — AUTOMATION §11.6 4 硬边界 + 4 条 lint backlog
+  4) QUERY-WRITEBACK §6.1 ↔ NAMING §5.1 candidate 命名一致 — §6.1 supersede 头注 + 旧/新格式分节
+  5) PAGE-TEMPLATES + GRAPH + LINT 的 related_* 字段集一致 — 12 字段全部接入 + LINT GRAPH-* 升级 + 3 条新规则
+  6) §10.2 active handoff backlog 更新为真实状态 — H1/H2 ✅ 已闭环 / H3/H4/H5 待 C 阶段
+  7) 不执行 Phase B 样本 / 不实现 CLI / 不接旧链路 — 0 代码 / 0 cron / 0 CLI
+  task-level 额外检查:
+  8) 5 份文档前后一致(无矛盾)
+  9) 不变量守住(raw/wiki/toolbox 真实内容 / 17 份子文档 / .akb-runtime / 旧 AKB)
+  10) 上一轮 P2 修复后无遗留(全文 grep manifests/intake / manifests/lifecycle 0 命中实际定义,只在 changelog 描述出现)
+IN_SCOPE: 5 份改动文档 task-scope 整体复审:CONTENT-STANDARD §7.3 §10 §13 §16 / AUTOMATION §6.2 §6.3 §11.6 §12 §14 §15 / QUERY-WRITEBACK §6.1 §13 / PAGE-TEMPLATES §3 §15 / LINT-RULES §11 §16 §18;5 份文档之间的 cross-reference 一致性
+OUT_OF_SCOPE: 11 份 ready 子文档(SOURCE-TYPE / FOLDER / NAMING / GRAPH-LINKING / INTAKE-GATE / AI-QUERY-CONTRACT / LIFECYCLE 等)— 本 task 未触碰;11 份 draft 子文档(3 docs / 8 toolbox)— 本 task 未触碰;Phase B 样本验证;Phase C CLI / lint / index updater 实现;旧 AKB / Project AKB
+USER_ACCEPTED_DECISIONS: 1) plan + 用户 2 点调整 + 5 步执行顺序;2) 5 份文档改动合并 1 份 review;3) sweet spot:本轮只做契约层,不实现任何工具;4) H4/H5 backlog 进 §10.2 是契约层"已记录待 C 阶段实现"的合规处置,符合"P1 不实现 CLI"约束;5) 沿用 manifests/ingest/ 是历史命名(INTAKE-GATE 走 ingest 路径,manifest 命名不强求与文档名对齐);6) Lifecycle 状态迁移用 archive + lint 两类承接的折中接受
+CHANGESET_OR_PLAN: |
+  task-level 完整 changelog(5 份文档 / 16 处 Edit / 跨 5 步执行):
+  
+  ## Step 1 复核(0 改动)
+  - §13 三字段 graph_confidence(high/medium/low)/ strength(strong/medium/weak)/ edge_type(15 关系)已全部对齐 — 之前 fu1 修复
+  - §10.2 backlog 待 Step 3-4 后升级
+  
+  ## Step 2 自动索引契约
+  - AUTOMATION §11.6 新增"自动索引契约边界"(43 行):适用对象 + 触发条件 3 类 + 4 条硬边界 + 自动化分级归属 + 4 条 Lint 校验项
+  - AUTOMATION §12 handoff 加 1 行 LINT-RULES(自动索引 4 lint)
+  - AUTOMATION §14 待补加 Index updater 实现
+  - CONTENT-STANDARD §7.3 加摘要(11 行,指向 AUTOMATION §11.6)
+  
+  ## Step 3 Query/Naming 同步
+  - QUERY-WRITEBACK §6.1 加 supersede 头注(NAMING §5.1 权威);拆 旧格式(已废,仅历史参考)+ 新格式(canonical)子节;新格式细节(目录/字符规则/v 序号/升级流程)
+  - QUERY-WRITEBACK §13 修订历史 +1 行
+  - CONTENT-STANDARD §10.2 H1 状态 → ✅ 已闭环
+  
+  ## Step 4 Graph/Lint/PT 同步
+  - PAGE-TEMPLATES §3 frontmatter 6 → 12 related_* 字段(沿用 6 + 新增 5 + 弱关系 related_to)
+  - PAGE-TEMPLATES §15 新建修订历史
+  - LINT-RULES §11 GRAPH-NO-RELATED-LINK 6 → 12 字段口径
+  - LINT-RULES §11 新增 3 条规则(GRAPH-RELATED-FIELD-UNKNOWN P2 / GRAPH-RELATED-TO-NO-REASON P2 / GRAPH-EDGE-TYPE-UNKNOWN P2)
+  - LINT-RULES §16 handoff 加 AUTOMATION §11.6 自动索引 4 lint
+  - LINT-RULES §18 修订 +2 行(GRAPH 升级 + INDEX backlog)
+  - CONTENT-STANDARD §10.2 H2 状态 → ✅ 已闭环 + 新增 H5
+  - CONTENT-STANDARD §10 矩阵 4 行 backlog 列同步(row 5/9/11/14)
+  - CONTENT-STANDARD §16 修订 +1 行
+  
+  ## Step 5 收尾 review + followup P2 闭环
+  - AUTOMATION §6.2 manifest 路径 7 → 8 类(reindex 新增;沿用 7 类加注承接)
+  - AUTOMATION §6.3 manifest_type 枚举加 reindex
+  - AUTOMATION §11.6 触发条件表 + lint 校验项中所有非权威路径(intake → ingest;lifecycle → archive + lint)
+  - AUTOMATION §15 修订 +1 行
+  - LINT-RULES §16 handoff 同步 ingest 路径
+VALIDATION_EVIDENCE: |
+  本地 grep 验收全过(汇总):
+  - 反向:`manifests/intake/` / `manifests/lifecycle/` 在所有 5 份文档非 changelog 区 0 命中
+  - 正向:reindex 已登记 §6.2 + §6.3;ingest 在 §11.6 触发条件 + lint 校验项中权威使用
+  - PAGE-TEMPLATES `related_*` 12 字段 grep 计数 = 12(精确)
+  - LINT-RULES 新增 3 条 GRAPH-* 规则 grep 命中 line 216/217/222
+  - LINT-RULES INDEX-* 4 条 backlog 在 §16 handoff + §18 修订汇总
+  - CONTENT-STANDARD §10.2 H1/H2 ✅ 已闭环 + H5 新增 grep 命中 line 348/349/352
+  - CONTENT-STANDARD §10 矩阵 4 行 backlog 列同步 grep 命中 line 315/319/321/325
+  - CONTENT-STANDARD §7.3 自动索引契约摘要 grep 命中 line 212
+  - CONTENT-STANDARD frontmatter `^document_status: ready-for-review` grep 命中 line 5(无 `^status:` 残留)
+  - 5 份文档总行数:515 / 478 / 401 / 700 / 330 = 2424(对应 baseline 累计 +78 行)
+  - 上一轮 P2 修复后 followup APPROVED(零 findings 零 residual risk)
+KNOWN_LIMITATIONS: 1) PAGE-TEMPLATES 各模板 §3.x "必须链接"语义说明仍是旧 6 字段口径(§3 frontmatter 已升 12,模板内 prose 后续单独窗口)— 不影响 12 字段集合规;2) GRAPH-LINKING §4 自身标题 "12 关系" 但实际 15(强 10 + 中 4 + 弱 1)— GRAPH-LINKING 自身本轮未触碰,只是被引用方,枚举集合一致;3) 4 条 INDEX-* lint + 9 条 NAMING-* lint + 22 份子文档 frontmatter 迁移 全部进 §10.2 backlog 等 C 阶段 — 符合 P1 "不实现 CLI/lint" 约束;4) Phase B / C / D / E / F 全部不在本 task scope;5) 沿用 manifests/ingest/ 历史命名(vs INTAKE-GATE 文档名)— 后续可单独 plan 评估重命名,本轮接受;6) Lifecycle 状态迁移用 archive + lint 折中 — Phase C 实现时可能发现需要更细分;7) §10.2 H3 NAMING-* lint 9 项仍 待 C 阶段(未本轮闭环,符合契约层范围);8) AUTOMATION §15 修订历史 P1 行 +2 行(initial + followup),信息密度高但有迹可循
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md (Blocker 门槛 / 不得阻塞 / Follow-up 窄口逃生门:本轮属"task 整体复审" follow-up,只接受 active path 失败 / 数据安全 / 核心验证缺失级 P1/P2 阻塞)

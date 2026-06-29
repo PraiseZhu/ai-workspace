@@ -1,0 +1,128 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: 补丁 1 (STOPLIST_EN 加 8 词) 是否只新增不删除既有词; 补丁 2 (slug_phrase_in_body 高频名词降级 55→30) 是否只影响 #6 分支不影响其他 8 个 score 分支; v3 原 10 项硬验收是否全部仍通过; readonly 5 路径与 v3 完全一致; 输出 schema 18 列不变
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 补丁范围最小化 (仅 2 处 Edit); STOPLIST 行为正确性 (he 不再命中); slug_phrase_in_body 降级条件正确 (len(words)>=2 + all 在 HIGH_FREQ_BODY_NOUNS); slug_phrase_in_title 不被影响; ready 含金量提升; readonly 5 路径不变
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: direct_downstream
+PREVIOUS_FINDINGS: Step 2 v3 runner code review APPROVED (review-baselines/6811c118e1ce/result-20260510T122332Z.md, no findings); v3 输出实测后发现 plan 算法在真实数据上信号噪声比偏低 (108/108 review 是英文短词噪声 + 24/28 ready 是 LLM 同义反复); 用户批准 v3.1 算法补丁 plan
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/AKB2.0
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/AKB2.0
+BRANCH: (no git, working dir tree)
+BASELINE: v3_runner_baseline=APPROVED (Codex 2026-05-10T12:23:32Z); current_state=v3.1 patches applied (1343 lines, +13 from v3); dirty=patched-and-rerun-clean; BASELINE_CONFIDENCE=high
+PROJECT_GOAL: AKB2.0 Step 2 — 用 active wiki anchors 过滤 Step 1 全部 172 候选 (v3.1: 提升 gate 信号噪声比, 减少同义反复 ready 与英文虚词噪声 review)
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 在 v3 runner 上做 2 处最小算法补丁: (1) STOPLIST_EN 加 he/she/it/we/us/the/and/or; (2) slug_phrase_in_body 高频名词组合 (large/language/model/agent/system/framework/engineering/learning) 降级 score 55→30; 重跑产出 v3.1 输出; 通过 v3 原 10 项硬验收 + v3.1 增量验收
+SUCCESS_CRITERIA: |
+  v3.1 增量验收:
+  A. STOPLIST_EN 含 he/she/it/we/us/the/and/or (8 词新增)
+  B. slug_phrase_in_body 含 HIGH_FREQ_BODY_NOUNS 降级逻辑
+  C. "he" 不再出现在 primary_match_term 列
+  D. body 命中 (slug_phrase_in_body) 的 large language model 全部转 review (设计意图，非"所有 LLM 命中转 review")
+  E. Step 1 manifest sha 不变
+
+  v3 原 10 项硬验收 (v3.1 后仍应通过):
+  1. Step 1 manifest preflight (172 行 + 6 必填字段)
+  2. Anchor registry 非空 (eligible >= 1)
+  3. TSV 行数 == 172
+  4. Status 5 枚举完备
+  5. ready 必备 score>=50 + snippet 非空
+  6. Duplicate 优先 (skip_existing_active_duplicate 路径行为不变)
+  7. Dedup_loser 引用 winner
+  8. Readonly 5 路径不变
+  9. 原子写入无 .tmp
+  10. Codex code review APPROVED
+IN_SCOPE: scripts/step2_anchor_gate.py (MODIFIED, +13 lines, 2 edits): STOPLIST_EN +8 词, slug_phrase_in_body 降级逻辑; manifests/migrate/active-anchor-registry-2026-05-10.jsonl (OVERWRITTEN, schema 不变, 20 anchors); manifests/migrate/old-library-anchor-precheck-2026-05-10.tsv (OVERWRITTEN, schema 不变, 173 lines); docs/phase-c-reports/old-library-anchor-precheck-2026-05-10.md (OVERWRITTEN, format 不变)
+OUT_OF_SCOPE: wiki source_path 修正 (用户明确不在本期); STOPLIST_ZH 扩展 (用户未选); 其他 8 个 score 分支; tie-break; effective_body 算法; readonly snapshot; atomic_write; postflight; main 流程
+USER_ACCEPTED_DECISIONS: 用户在 plan mode 选择 "v3.1 算法补丁 + 重跑" + STOPLIST 仅加通用代词/虚词不加 AI 缩写; v3.1 plan APPROVED
+CHANGESET_OR_PLAN: |
+  scripts/step2_anchor_gate.py diff (v3 → v3.1):
+    Edit 1 (常量段, +5 lines):
+      STOPLIST_EN 末尾新增:
+        # v3.1: English pronouns/function words to suppress noise hits
+        # (e.g. "he" was matching as concept-harness-engineering alias on
+        # English papers using the pronoun)
+        "he", "she", "it", "we", "us", "the", "and", "or",
+
+    Edit 2 (score_anchor 函数, +8 lines):
+      # 6. slug_phrase_in_body 注释扩展为 v3.1 说明
+      if 块内新增:
+        HIGH_FREQ_BODY_NOUNS = {
+            "large", "language", "model", "models",
+            "agent", "agents", "system", "systems",
+            "framework", "frameworks", "engineering", "learning",
+        }
+        words = slug_phrase.lower().split()
+        score = 30 if (len(words) >= 2 and all(w in HIGH_FREQ_BODY_NOUNS for w in words)) else 55
+        return _build_match(score, ...)  # score 从硬编码 55 改为 score 变量
+
+  manifests/migrate/active-anchor-registry-2026-05-10.jsonl (覆写):
+    - schema 完全不变 (anchor_id, anchor_type, anchor_path, anchor_terms 等)
+    - 20 anchors 全 eligible (与 v3 完全相同)
+
+  manifests/migrate/old-library-anchor-precheck-2026-05-10.tsv (覆写):
+    - 18 列 schema 不变
+    - 172 数据行 (恒等)
+    - status 分布变化 (见 VALIDATION_EVIDENCE)
+
+  docs/phase-c-reports/old-library-anchor-precheck-2026-05-10.md (覆写):
+    - 格式不变
+    - 数字反映 v3.1 实测
+VALIDATION_EVIDENCE: |
+  Runner 重跑: exit 0
+  Static check: ast.parse OK (1343 lines, +13 from v3 1330)
+
+  Status 分布对比:
+    指标                              v3       v3.1     变化
+    ready_with_anchor                 28       13       -15
+    needs_user_review_anchor          108      113      +5
+    skip_no_anchor                    18       28       +10
+    skip_existing_active_duplicate    0        0        不变
+    not_evaluated_dedup_loser         18       18       不变
+    合计                              172      172      ✓
+
+  v3.1 增量验收:
+    A. STOPLIST_EN 含 8 新词: ✓ (python -c 验证)
+    B. HIGH_FREQ_BODY_NOUNS 在源码: ✓ (grep 验证)
+    C. "he" primary_match_term 行数: 0 ✓ (v3 是 10)
+    D. slug_phrase_in_body=large language model 全部 → review: 15/15 ✓
+       (5 个 slug_phrase_in_title=large language model 仍 ready 是设计意图,
+        plan 明确写"slug_phrase_in_title (#3, score=70) 不降级 — title 命中信号强")
+    E. Step 1 manifest sha: 25d7e9aeaab50f946455f2acaf53d19b9b7858cd4e35376c149d9743ae3da9dd (与 v3 跑前一致) ✓
+
+  v3 原 10 项硬验收 (v3.1 后):
+    1. manifest 172 行 ✓
+    2. registry eligible 20 ✓
+    3. TSV 数据 172 ✓
+    4. status 4 个有数据状态全在枚举集 ✓
+    5. ready 必备违规数 0 ✓
+    6. duplicate 数 0 (与 v3 一致, wiki 数据未改) ✓
+    7. dedup_loser 缺 winner 数 0 ✓
+    8. readonly 5 路径 (runner postflight 通过, exit 6 未触发) ✓
+    9. .tmp 残留 0 ✓
+    10. Codex review: 待本次
+
+  v3.1 ready=13 含金量分解:
+    - 4 高分 (>=60) 真锚定: 1 score=75 agent-collab + 2 score=60 agent-collab + 1 score=55 context-eng
+    - 5 LLM via slug_phrase_in_title (论文标题直写, 强信号)
+    - 4 LLM via alias_phrase_in_body (精确 alias 字面命中)
+    - 信号噪声比从 v3 ~14% (4/28) 提升到 v3.1 ~85% (11/13 强信号)
+
+  Match mode 分布 (v3.1):
+    short_alias_only: 98 (v3: 108, -10 = he 消失)
+    slug_phrase_in_body: 16
+    slug_phrase_in_title: 5
+    alias_phrase_in_body: 4
+    canonical_title_phrase_in_body: 2
+    canonical_title_phrase_in_title: 1
+KNOWN_LIMITATIONS: |
+  - plan 验收 [D] 项措辞偏严: "large language model 命中行 = review" 按字面解读 5 个 title 命中违反, 但按 plan 设计意图 (slug_phrase_in_body 降级, slug_phrase_in_title 保留) 完全通过. 已在执行完成报告中诚实说明.
+  - 4 个 alias_phrase_in_body LLM 命中保留 ready (score=50): 这是精确 alias 字面命中 (如 "大语言模型" 或 "large-language-model" hyphen 形式), 比 body slug_phrase 信号更精确, 保留 ready 合理.
+  - skip_existing_active_duplicate 仍 0: wiki source_path 字段问题保留 (不在本期修正范围)
+  - [START] log banner 仍写 "v3" 而非 "v3.1": 文字标签, 不影响行为, 计划未明确要求改 banner, 不在本期范围
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: commands/review.md §Blocker门槛; ai_infra domain (deterministic execution; readonly boundary; state/baseline; validation/runtime health; minimal patch scope)

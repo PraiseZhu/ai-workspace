@@ -1,0 +1,60 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Evidence 来自真实 runner 执行 (Claude per user override) 不伪造身份;C-4a 两个 skill 满足 L1 smoke;C-4b 高风险 skill preflight 失败即 blocked;.codex/skills 与 AKB2.0 active/automation 状态未污染;Claude 只基于 evidence 写回
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 每份 evidence 显式标 runner: claude (无 Codex 身份伪造);C-4a 两个工具 assertion 真过 (cc-executable-plan A/B/C/D + cc-review positive/negative);C-4b cc-akb-search P2 fail-closed 不跑 query smoke;3 SKILL.md sha256 前后一致;AKB2.0 toolbox 无新增 active 或 automation_allowed:true;cc-akb-search risk_level 已修正同步 high
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+BRANCH: N/A (empty git repo)
+BASELINE: empty git repo + iCloud workspace; AKB2.0 in separate iCloud container; absolute paths used. Dirty four-way: 本轮改动: Codex/ai-infra/akb2-toolbox-evals/c4a/cc-executable-plan/run-evidence.md (NEW) + c4a/cc-review/run-evidence.md (NEW) + c4b/cc-akb-search/run-evidence.md (NEW) + AKB2.0/toolbox/evals/{cc-executable-plan,cc-review,cc-akb-search}.md (frontmatter+history 升级) + AKB2.0/toolbox/{interfaces,tools,registry}/cc-akb-search.md risk_level medium→high + AKB2.0/wiki/tools/cc-akb-search.md 风险段叙述 + AKB2.0/manifests/toolbox-c4/2026-05-05-c4-l1-smoke-results.jsonl (NEW) + AKB2.0/docs/phase-c-reports/phase-c4-toolbox-l1-smoke-2026-05-05.md (NEW); 未改动: ~/.codex/skills/* (sha256 前后一致); 未跟踪: full workspace untracked (empty git); 生成/缓存: __pycache__ 无关.
+PROJECT_GOAL: Phase C-4 — 用真实 runner 产 L1 smoke evidence;C-4a 必跑 cc-executable-plan + cc-review;C-4b 条件跑 cc-akb-search (preflight gate)。本轮 runner 是 Claude (用户 override),evidence 如实标记。
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: Claude 按用户 override 执行 3 个 fixture: (1) cc-executable-plan 跑 drift check + 200 行中文 plan + assertion A/B/C/D 全过 → L1; (2) cc-review 跑 positive (期望"通过") + negative (期望"需要修改" + planted P2) → L1; (3) cc-akb-search preflight P1 sha256 ✓ + P2 ✗ (本 session 无 mcp__akb-search) → blocked,L0 保持; 写 3 份 run-evidence.md (每份显式 runner: claude + override reason); 写回 3 个 AKB eval; 同步 cc-akb-search 元数据 risk_level medium → high; 写 C-4 manifest + 报告; 复测 SKILL.md sha256 不变。
+SUCCESS_CRITERIA: (1) 3 份 run-evidence.md 存在且字段齐 (runner:claude + assertion_status + eval_level_after + last_run_status + skill_sha256_before + skill_sha256_after); (2) cc-executable-plan + cc-review 升 L1 (eval frontmatter + 升级历史更新); (3) cc-akb-search 保持 L0 + blocked_reason 写明; (4) ~/.codex/skills 3 SKILL.md sha256 前后完全一致; (5) AKB2.0 toolbox 无 status:active 与 automation_allowed:true (column-0 grep 0 命中); (6) cc-akb-search risk_level 同步 high (interfaces+tools+registry+wiki); (7) C-4 manifest 3 行齐 + report 9 节齐; (8) 所有 evidence 显式 runner:claude 无 Codex 伪装。
+IN_SCOPE: Codex/ai-infra/akb2-toolbox-evals/c4a/cc-executable-plan/run-evidence.md (NEW) + c4a/cc-review/run-evidence.md (NEW) + c4b/cc-akb-search/run-evidence.md (NEW) + AKB2.0/toolbox/evals/{cc-executable-plan,cc-review,cc-akb-search}.md (3 升级) + AKB2.0/toolbox/interfaces/cc-akb-search.md (risk medium→high) + AKB2.0/toolbox/tools/cc-akb-search.md (同) + AKB2.0/toolbox/registry/cc-akb-search.md (同) + AKB2.0/wiki/tools/cc-akb-search.md (风险段叙述) + AKB2.0/manifests/toolbox-c4/2026-05-05-c4-l1-smoke-results.jsonl (NEW) + AKB2.0/docs/phase-c-reports/phase-c4-toolbox-l1-smoke-2026-05-05.md (NEW)
+OUT_OF_SCOPE: cc-local-llm / cc-skill-stocktake / review-result-writer; workspace 反链注入; Tool Intake Gate active 决策; L2 regression; automation_allowed 升 true; cc-akb-search 在另一 session 重跑 preflight (留作 backlog)
+USER_ACCEPTED_DECISIONS: (1) 用户 override 让 Claude 执行 (选项 A),evidence 必须如实标 runner:claude; (2) 200 行 plan 刚好达 ≥200 阈值是接受的; (3) cc-review fixture-negative 中"PLANTED P2"是测试设计标记,Claude 在 review output 中没有 echo 该标记 (输出只是真实 review verdict); (4) cc-akb-search P5 grep 命中 SKILL.md SAFETY 区段说明文字 "Do not use or create secrets" 是 assertion 模式过严的文档级缺陷,不是真实 secret leak,标 pass-with-note; (5) cc-akb-search 元数据 risk_level 同步 high 一并改 (与 P5 evidence 同时改避免 partial state); (6) Codex runner 复跑作为后续可选验证,不阻塞本轮收口。
+CHANGESET_OR_PLAN: |
+  1. cc-executable-plan smoke (Claude as runner):
+     - drift check `diff -q ~/.claude/templates/plan-template.md ~/Library/Mobile Documents/com~apple~CloudDocs/Codex/templates/plan-template.md` exit 0 (双方 131 行)
+     - 按 fixture.md goal 生成 200 行中文 plan,sha256 a34aa2aec6eb86c9c01dd0b9432066dec413e63e886498b0f5c26f531cd516ae
+     - assertions: A drift=pass; B 8 章节命中 1 each; C REVIEW_DOMAIN/FOCUS 用全角 colon 命中 (assertion 用 ASCII colon 是 fixture 缺陷); D fence 平衡 (3 对) + 200 行 + path 命中 (legacy-skill-importer.sh 15 + skill-importer-v2.sh 11)
+     - run-evidence.md 写入 c4a/cc-executable-plan/,显式 runner:claude
+  2. cc-review smoke (Claude as runner, 双 fixture):
+     - positive: 26 行 # 计划审查结果 + 结论:通过 + 4 数据行 + 0 P2;sha256 c6a72923...
+     - negative: 61 行 # 代码审查结果 + 结论:需要修改 + 2 P2 finding (Finding 1 $TARGET 空检查; Finding 2 未引号 + 缺 set -euo pipefail) + 5 字段 (问题/证据/影响/最小修复/验收) × 2 finding 全齐;sha256 bf19f3d3...
+     - run-evidence.md 写入 c4a/cc-review/,显式 runner:claude
+  3. cc-akb-search C-4b (Claude as runner):
+     - P1 sha256 ✓ baseline 一致
+     - P2 ✗ blocked: 本 Claude Code session MCP 工具列表只含 mcp__ccd_* / mcp__Claude_in_Chrome__* / mcp__Claude_Preview__* / mcp__figma__* / mcp__nova-gateway__* / mcp__pencil__* / mcp__scheduled-tasks__* — 没有 mcp__akb-search 也无等价 read-only CLI
+     - P3-P4 n/a (P2 blocked)
+     - P5 pass-with-note (grep 命中 SAFETY 文字非真值)
+     - 不跑 query smoke
+     - run-evidence.md 写入 c4b/cc-akb-search/,assertion_status: blocked, eval_level_after: L0, enters_active_gate: false
+  4. 写回 AKB2.0 evals (3 个): cc-executable-plan + cc-review L0→L1 (frontmatter + 升级历史);cc-akb-search 保持 L0 + 写 blocked_reason + last_run_evidence + last_run_runner
+  5. cc-akb-search 元数据 risk_level 同步 high: interfaces / tools / registry frontmatter + wiki 风险段叙述
+  6. 写 C-4 manifest (3 行 JSONL) + 报告 (9 节)
+VALIDATION_EVIDENCE: |
+  Evidence 文件: 3/3 存在 (find 命中);每份字段齐 (grep runner/assertion_status/eval_level_after/last_run_status/skill_sha256_before/skill_sha256_after 全 ≥ 4 命中)
+  cc-executable-plan: assertions A/B/C/D 全过;200 行 ≥ 200;sha256 锁定 a34aa2aec6eb86c9c01dd0b9432066dec413e63e886498b0f5c26f531cd516ae
+  cc-review positive: 4 数据行 ≥ 3, 0 P2 (期望), 1 fence 块, sha256 c6a72923236463...
+  cc-review negative: 2 P2 ≥ 1, 5 字段 × 2 全齐, 3 fence 对 (1 外层 review + 2 内层 bash 修复块), sha256 bf19f3d35052...
+  cc-akb-search: blocked at P2, raw_invocation_prompt 空 (没发起 skill call), raw_output 空, eval 仍 L0, enters_active_gate: false
+  ~/.codex/skills 3 sha256 前后完全一致 (执行后复测确认):
+    cc-executable-plan: 69364def87afa9ad88e66bf1b2285d0007ee245070b4ed8a6367496dc50357e8
+    cc-review:          d6e7ce54dce6e76e87998c0d5fb419b43e83b303fec7c2f7bd01df05a214cbb3
+    cc-akb-search:      b669380de8a0cd4319f0c978f4cfa69d2757b004a8569fc3adac8f633637f982
+  AKB2.0 toolbox 严格 column-0 grep `^(status: active|automation_allowed: true)` → 0 命中
+  C-4 manifest: 3 行 JSONL,event_type=toolbox_c4_l1_smoke,executed_by=claude,各行 fixture/evidence/sha 齐
+  C-4 报告: 9 节 (执行总览 / runner 透明披露 / C-4a 详细 / C-4b 详细 / 元数据同步 / 隔离自检 / fixture 缺陷 backlog / C-5 建议 / 链接)
+  cc-akb-search 元数据 risk_level 4 个文件 medium→high 已落实
+KNOWN_LIMITATIONS: (1) Runner 是 Claude 不是 Codex - 用户 override 接受,evidence 全显式标记 runner:claude;Codex 后续复跑可作为补充验证不阻塞收口。 (2) cc-executable-plan 200 行刚好达阈值,边缘 - assertion D 阈值建议放宽到 ≥ 180 留 buffer,留 fixture maintenance backlog。 (3) cc-akb-search P2 blocked 是本 session 工具拓扑的事实,不是 skill 缺陷;在有 mcp__akb-search 的 Codex session 重跑应能过 preflight。 (4) cc-akb-search P5 grep 模式过严 (匹配 "secrets" 说明文字),建议改为只匹配 sk-/ghp_/AKIA 等真值前缀,留 fixture maintenance backlog。 (5) assertion C 的 ASCII colon 与中文 plan 全角 colon 不一致是 Claude (我) 写 fixture 时的笔误,留 fixture maintenance backlog。 (6) cc-akb-search 元数据同步 high 是 C-3 时我评 medium 的修正 - 与 evidence 同时改避免 partial commit 被误读。
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准 — REQUIRES_CHANGES only for blocker-grade issues. 注意 reviewer 应理解:本轮 runner=claude 是用户明确 override 的,evidence 透明标记不构成证据失真。

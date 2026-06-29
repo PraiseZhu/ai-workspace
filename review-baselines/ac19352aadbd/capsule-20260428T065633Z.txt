@@ -1,0 +1,36 @@
+REVIEW_KIND: plan
+REVIEW_DOMAIN: app_code
+PLAN_REVIEW_ALIGNMENT: 检查面声明: path isolation; model_lock cleanup order; fallback JSON correctness; verify --safe isolation; card semantic
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: path isolation; model_lock cleanup order; fallback JSON correctness; verify --safe isolation; card semantic
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project Doki
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project Doki
+BRANCH: main
+BASELINE: HEAD=1fc24e9cda13b7878ae734445d9eea2c35e24784; dirty: D scripts/resend_dm.py (staged delete — pre-existing, not this task); 本轮改动: none; 未跟踪: none; 生成/缓存: none
+PROJECT_GOAL: 游戏 WEB UI 宣发设计团队的自动化周报工具，采集飞书消息，本地 LLM 生成每日团队情绪 DM 和每周工作重点卡片
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 隔离每日团队情绪 DM（私信朱赞）与每周群发卡片路径；修复卡片标题/章节语义；加固 model_lock release 清理顺序；新增 verify --safe 零真实发送断言
+SUCCESS_CRITERIA: 1) python verify_all.py --safe 全 12 项通过，real_send_count==0; 2) run_daily() dry-run 日志打印正确群名和数量; 3) 每日卡片标题"团队情绪提醒—YYYY/MM/DD"，章节"今日设计动态"+"团队情绪与组员状态"; 4) model_lock release() 在 LOCK_UN 之前完成 metadata 清理; 5) generate_daily_brief() 空输入 fallback 返回合法 JSON 字符串
+IN_SCOPE: config.py(DAILY_ALLOWED_PROJECTS+DAILY_EXCLUDE_CHAT_IDS+load_daily_chat_configs); main.py(run_daily switch to load_daily_chat_configs, dry-run log); llm/prompts.py(DAILY_SYSTEM prompt semantic); llm/summarizer.py(fallback JSON); feishu/card_daily.py(title+sections+footer); model_lock.py(release cleanup order); verify_all.py(--safe mode monkeypatch+assertion); feishu/card.py(weekly card --safe assertion)
+OUT_OF_SCOPE: 飞书 API 认证变更; Ollama/LLM 配置; 生产群 ID; weekly card 语义大改; llm/lark_md.py
+USER_ACCEPTED_DECISIONS: 1) DAILY_ALLOWED_PROJECTS 固定在 config.py 不走 YAML; 2) fcntl LOCK_UN 在 metadata 清理之后执行; 3) --safe mode 用 unittest.mock monkeypatch 不用独立 mock module; 4) card_daily.py 旧 tone/detail 字段 backward compat 保留
+CHANGESET_OR_PLAN: Plan covers 8 implementation steps:
+(1) config.py: add DAILY_ALLOWED_PROJECTS={"火炬","伊瑟","小镇","铃兰","麦芬","香肠","横扫千军","通用"}, DAILY_EXCLUDE_CHAT_IDS set, load_daily_chat_configs() filters load_chat_configs() output by match_project against DAILY_ALLOWED_PROJECTS and DAILY_EXCLUDE_CHAT_IDS
+(2) main.py: run_daily() calls load_daily_chat_configs() not load_chat_configs(); dry-run logs chat count and names
+(3) llm/prompts.py: DAILY_SYSTEM rewritten as "下班团队情绪提醒" with highlights/team_analysis/self_reflection JSON schema
+(4) llm/summarizer.py: generate_daily_brief() fallback path returns json.dumps({"highlights":[],"team_analysis":"今日无项目动态","self_reflection":""}) not plain string
+(5) feishu/card_daily.py: title line→f"团队情绪提醒 — {today}", footer→"团队情绪提醒 · {today} · 仅对你可见", section headers: "今日项目快报"→"今日设计动态", "组员行为分析"→"团队情绪与组员状态"
+(6) model_lock.py: release() — while holding lock: read owner JSON, verify pid match, truncate, write {"owner":"released","pid":null,"acquired_at":null}, flush/fsync; THEN LOCK_UN + close + _lock_fd=None
+(7) verify_all.py: add --safe flag; in --safe mode monkeypatch preview_to_owner, send_card, notify_owner to return mock and increment real_send_counter; t_daily_card() and t_weekly_preview() use monkeypatched versions; final assertion real_send_count==0
+(8) feishu/card.py: in --safe test assert include_sentiment=False for weekly card build_card()
+VALIDATION_EVIDENCE: Plan-only review; no code changes exist yet; plan has explicit file targets, function signatures, and verification via verify_all.py --safe. Claude assessment: PASS — all 5 focus areas covered; model_lock cleanup order (clear metadata BEFORE LOCK_UN) is correct; fallback JSON path properly addressed; --safe scope covers both daily and weekly card sends; backward compat for old card fields preserved; DAILY_ALLOWED_PROJECTS filtering via match_project() reuses existing config logic.
+KNOWN_LIMITATIONS: verify_all.py --safe requires Python 3 unittest.mock; model_lock metadata clear requires live fcntl behavior (cannot unit-test without real file); sandbox /tmp restriction means $TMPDIR must be used in test temp files
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: REQUIRES_CHANGES only for: active path fails; user goal unmet; baseline/state impacts runtime; security/data risk; core validation missing. Not-blocker: style preference, dormant code, non-active-path cleanup, items in OUT_OF_SCOPE/USER_ACCEPTED_DECISIONS/KNOWN_LIMITATIONS

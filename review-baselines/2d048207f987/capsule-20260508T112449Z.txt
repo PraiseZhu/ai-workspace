@@ -1,0 +1,75 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: ai_infra domain; P1e evidence 落地完整性; delta+primary SoT 隔离; merge-baselines.sh 合并规则; L2/automation/search 夹带检查
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: P1e evidence 落地完整性（A4+Review2+C5 on-disk）; delta+primary source-of-truth 隔离; merge-baselines.sh 合并规则（automation gate、delta-wins 白名单）; L2/automation/search 独立占位不夹带; AKB2.0 canonical 文件状态同步
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code (git init, no commits)
+BRANCH: main (no commits)
+BASELINE: no_approved_plan_baseline (review_status=pending from 2026-04-28 unrelated plan review). No git commits — diff not available. BASELINE_CONFIDENCE: low. Changeset described below from known execution context.
+PROJECT_GOAL: AKB2.0 工具库 L1 Floor 冻结：cc-akb-search P1e evidence 落地磁盘 + delta closure 机制 + 5 工具全 active 状态冻结
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 执行 velvety-jumping-bumblebee.md 计划 — P1e evidence 落地、delta manifest + merge script、AKB2.0 canonical 状态同步、phase-c-report、3 个后续 plan 占位 README
+SUCCESS_CRITERIA: (1) P1e 三类证据全部 on-disk; (2) 5 工具全 active, eval_level>=L1; (3) primary SHA256 执行前后一致; (4) effective-manifest 正确（automation全false、其他4工具继承）; (5) automation_allowed:false 全局; (6) L2/automation/search 独立占位不混入
+IN_SCOPE: p1e-cc-akb-search-a4/, p1e-cc-akb-search-review2/, p1e-cc-akb-search-c5/; 2026-05-08-p1e-delta/ (delta-manifest+merge-baselines.sh+effective-manifest); AKB2.0/toolbox/{interfaces,tools,evals,registry}/cc-akb-search.md; AKB2.0/docs/phase-c-reports/toolbox-l1-floor-closure-2026-05-08.md; l2-regression-v1/README.md; automation-gate/v0/README.md; search-quality/v0/README.md
+OUT_OF_SCOPE: Project AKB Python scripts (prior session fix); collect-global-matrix.sh (not changed); primary closure manifest (read-only); wiki/tools/cc-akb-search.md (SHA drift accepted); canonical /review code for Python scripts (accepted: evidence/manifest/report-only)
+USER_ACCEPTED_DECISIONS: (1) Review2 channel=code-reviewer subagent, labeled review_channel + canonical_codex_watch_review=not_run; (2) Manifest merge: primary read-only, delta incremental, effective is derived not SoT; (3) wiki SHA drift documented in delta-manifest, not modified; (4) collect-global-matrix.sh not changed, runner reads canonical AKB2.0 files directly.
+
+CHANGESET_OR_PLAN:
+新增证据包:
+- p1e-cc-akb-search-a4/: execution-capsule.md, fixture-results.json (5/5 pass F1-F5), assertion-results.md, run-evidence.md, raw-output/
+- p1e-cc-akb-search-review2/: review2-round{1,2,3}-transcript.md, review2-summary.json (channel=code_reviewer_subagent, canonical_codex_watch_review=not_run, verdict=APPROVED)
+- p1e-cc-akb-search-c5/: c5-verdict.json (verdict=accept_active_L1), c5-mcp-call-2026-05-08.json
+
+新增 delta closure:
+- delta-manifest.json: cc-akb-search candidate/L0→active/L1; based_on.sha256=0fbd5370...; p0_gate automation_allowed_true_count=0
+- merge-baselines.sh: --primary/--delta/--output; delta-wins whitelist; exit 1 auto=true; exit 2 unknown slug; exit 3 bad JSON; exit 4 count mismatch; generates effective+summary
+- effective-manifest.json: is_source_of_truth=false, is_derived=true; 5 tools all active, automation_allowed=false
+
+修改 AKB2.0 canonical (4 files):
+- interfaces/cc-akb-search.md: status→active, backlink_status→active, automation_allowed=false, evidence_paths added
+- tools/cc-akb-search.md: status→active, automation_allowed=false
+- evals/cc-akb-search.md: status→active, eval_level→L1, automation_allowed=false, L1 fixture table
+- registry/cc-akb-search.md: status→active, automation_allowed=false
+
+新增报告与占位:
+- toolbox-l1-floor-closure-2026-05-08.md (phase-c-report)
+- l2-regression-v1/README.md (placeholder, 启动条件: 用户显式说)
+- automation-gate/v0/README.md (placeholder, 启动条件: 用户显式说)
+- search-quality/v0/README.md (placeholder, 启动条件: 用户显式说)
+
+未改 (verified):
+- 2026-05-07/closure-manifest.json: SHA=0fbd53703ff58802299ba8cb04f5290e4b973c124729376dc341f862f06f90cc 一致
+- collect-global-matrix.sh: 未改
+- wiki/tools/cc-akb-search.md: 未改
+
+VALIDATION_EVIDENCE:
+执行完成 验收:
+| 标准 | 状态 |
+|------|------|
+| P1e 三类证据 on-disk | pass |
+| 5 工具全 active eval>=L1 | pass |
+| primary SHA256 不变 | pass |
+| effective-manifest 正确 | pass |
+| automation_allowed=false 全局 | pass |
+| L2/automation/search 占位分离 | pass |
+
+实时验证 (本次 review 刚执行):
+- Primary SHA256: 0fbd53703ff58802299ba8cb04f5290e4b973c124729376dc341f862f06f90cc MATCH (python3 hashlib)
+- Effective manifest: is_source_of_truth=False, is_derived=True, 5 tools: cc-executable-plan=L2, cc-review=L2, cc-local-llm=L1, cc-skill-stocktake=L1, cc-akb-search=L1; all automation_allowed=False
+- Evidence dirs: A4 (5 files+raw-output/), Review2 (4 files), C5 (2 files) all present
+- AKB2.0 4 files: status=active, automation_allowed=false (grep verified)
+- Placeholder READMEs: 3 files exist with no executable content, each has 启动条件: 用户显式说
+- merge-baselines.sh 5/5 guard tests PASS (prior execution)
+- collect-global-matrix.sh: 5 tools active, automation true count=0 (prior execution)
+
+KNOWN_LIMITATIONS: (1) Review2 channel=subagent not Codex Watch — labeled; (2) wiki SHA drift documented not modified; (3) collect-global-matrix.sh reads canonical files directly (not effective-manifest); (4) no git commits — no git diff; (5) Python scripts not in scope (prior session + Review2 APPROVED)
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: ai_infra domain; state/baseline sha integrity; automation_allowed invariant; evidence completeness; SoT isolation; future plan isolation

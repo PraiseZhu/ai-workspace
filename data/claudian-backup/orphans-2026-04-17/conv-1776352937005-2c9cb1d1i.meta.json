@@ -1,0 +1,22 @@
+{
+  "id": "conv-1776352937005-2c9cb1d1i",
+  "providerId": "claude",
+  "title": "刚执行了个插件翻译工作 你检查一下",
+  "titleGenerationStatus": "failed",
+  "createdAt": 1776352937006,
+  "updatedAt": 1776353000455,
+  "lastResponseAt": 1776352999849,
+  "sessionId": "d0a712c7-71fb-43ee-8393-1e4c9d02f434",
+  "providerState": {
+    "providerSessionId": "d0a712c7-71fb-43ee-8393-1e4c9d02f434"
+  },
+  "usage": {
+    "model": "opus",
+    "inputTokens": 0,
+    "cacheCreationInputTokens": 0,
+    "cacheReadInputTokens": 0,
+    "contextWindow": 200000,
+    "contextTokens": 0,
+    "percentage": 0
+  }
+}

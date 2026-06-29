@@ -1,0 +1,43 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: cleanup 是否只删除有强迁移证据（file_map_ok/file_map_grouped/sha_identical）的旧原位副本; install target/mirror/external readonly dependency 是否被严格保留; 外部删除是否有 backup+before/after scan 双轨证明; Obsidian lint 删除是否有 lint gate 覆盖; final report 双轨证明语义是否准确
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: cleanup evidence integrity; install target protection; external readonly dependency; obsidian lint gate; dual-track proof
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: direct_downstream
+PREVIOUS_FINDINGS: Step 8 round 1: REQUIRES_CHANGES, Finding #1 [P2] .pyc defer post_state conflict — FIXED in commit 6803507
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB2
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB2
+BRANCH: main
+BASELINE: baseline_head=3d20a67 (Step6-7 APPROVED); step8_commit=6443989; fix_commit=6803507; current_head=6803507; dirty=clean; BASELINE_CONFIDENCE=high
+PROJECT_GOAL: AKB2.0 Step 8 — 删除迁移前散落的旧原位副本，Project AKB2 成为 AKB2 工程文件和工具库的唯一权威维护目录
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: followup fix for Finding #1 — 修正 .pyc defer 项 post_state 从 skipped→deleted (with parent)，消除审计矛盾，重新 review
+SUCCESS_CRITERIA: Finding #1 fully resolved; no new blockers
+IN_SCOPE: reports/backups/pre-step8-cleanup-2026-05-09/cleanup-manifest.tsv (.pyc post_state skipped→deleted_with_parent); reports/migration/akb2-engineering-root-migration-closure-2026-05-09.md (§8 note + §11 row clarification)
+OUT_OF_SCOPE: all prior approved content (Step 1-8 core)
+USER_ACCEPTED_DECISIONS: .pyc deletion was incidental via parent; manifest updated to reflect reality; §11 clarified "无强证据项均未被主动选中删除"
+CHANGESET_OR_PLAN: |
+  Fix commit 6803507: 2 files changed, 4 insertions, 4 deletions
+  cleanup-manifest.tsv row 47 (.pyc):
+    post_state: skipped → deleted (with parent)
+    evidence_detail: updated to explain parent deletion chain
+  final report §8:
+    .pyc table row: added "manifest post_state=deleted (with parent)"
+    §8 note: expanded to clarify 20 remaining defer items kept; explained .pyc deletion is parent side-effect, not active targeting
+  final report §11:
+    "21 个 defer 项" row: updated to clarify 1 .pyc deleted via parent; 20 remain
+    Status column: "主动删除未执行（.pyc 随父连带删除；余 20 项保留）"
+VALIDATION_EVIDENCE: |
+  Finding #1 resolution: manifest .pyc row post_state=deleted (with parent) — matches actual filesystem state
+  No new audit contradictions: all action=defer items either post_state=skipped (kept) or post_state=deleted (with parent) (connection to explicitly deleted parent documented)
+  Manifest invariant: assertion "any action=defer path must not be under an action=delete parent" now satisfied — the .pyc is documented as deleted via parent, not marked as skipped
+  All prior validation unchanged: 17/17 MATCH, 60 passed, 0 RESIDUAL, 0 MISSING
+  commit 6803507: clean pre-commit hook pass
+KNOWN_LIMITATIONS: same as round 1
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: commands/review.md §Blocker门槛; ai_infra domain

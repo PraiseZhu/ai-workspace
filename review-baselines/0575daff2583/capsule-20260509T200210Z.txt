@@ -1,0 +1,56 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: validation/runtime health (rev-execution.py correctness); trigger surface (bin/rev code CLI error cases); generation surface (result writer code mode output); state/baseline (code mode never writes runtime baseline); review standard §6.4 P2 literal strings
+REVIEW_FOCUS_SOURCE: domain_matrix
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+BRANCH: main
+BASELINE: baseline_head=85563c7a0748dbfbdc13d64f58010e44bfdbd148; current_head=85563c7a0748dbfbdc13d64f58010e44bfdbd148; head_relation=same; plan baseline review_status=pending (Phase 1 plan review not completed); BASELINE_CONFIDENCE=low; 无 approved plan baseline → 退回 dirty diff 路径; execution handoff: MISSING (session compressed, ## 执行完成 block not in current context). Dirty worktree 四分类: 本轮改动=全部 Phase 3 untracked 文件(bin/rev,scripts/*.py,scripts/rev-result-writer.sh,templates/,schema/,prompts/rev-review-standard.md,manifest.json,reports/,fixtures/); 执行前已有改动=M CLAUDE.md,M README.md; 未跟踪文件=PROJECT_GOAL.md,baselines/,results/,docs/; 生成/缓存文件=scripts/__pycache__/*.pyc
+PROJECT_GOAL: 建设 lab-only /rev 同步 review runner，验证 Goal-Driven + Anti-Fill 长模板机制能否减少"格式完整但计划不具体"的 AI 填表问题。Phase 3 目标：bin/rev code 实现本地 conformance gate，验证执行结果逐条覆盖 baseline SC，阻断泛化执行总结
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: Phase 3 v4.1 执行结果 1:1 Conformance — 实现 25 条 SC（SC-0 到 SC-24），包括: execution-result-template, rev-execution-status schema, rev-execution.py validator, rev-codex-exec.py shared runner, rev-result-writer.sh code mode, bin/rev code subcommand, prompts/rev-review-standard.md §6.4 更新, manifest.json phases.3, phase-3 conformance report
+SUCCESS_CRITERIA: 25 条 SC 全部通过: SC-0(marker存在); SC-1(template+REVIEW_STANDARD); SC-2(人读表+EXECUTION_STATUS+机器块); SC-3(string-only schema); SC-4(fixture baseline validate OK); SC-5(importlib动态加载); SC-6(good fixture exit 0); SC-7到SC-12(negative fixtures全被拒绝); SC-13(bin/rev无inline subprocess); SC-14(timeout生成result.json); SC-15(dry-run exit 0,含DRY_RUN); SC-16(bad fixture REQUIRES_CHANGES无Codex调用); SC-17(writer code mode baseline_updated=False); SC-18(REVIEW_FOCUS:evidence quality in prompt); SC-19(3个P2 grep命中); SC-20(missing baseline exit 1提示bin/rev plan); SC-21(runtime baseline absent); SC-22(report精确25个SC段); SC-23(manifest phases.3.status=completed); SC-24(template无^REV_VERDICT:行)
+IN_SCOPE: 所有 Project GD/** 新增/修改文件; bin/rev plan/code 两个子命令; scripts/rev-execution.py, scripts/rev-codex-exec.py, scripts/rev-result-writer.sh; prompts/rev-review-standard.md §6.2/§6.4 改动; manifest.json; templates/execution-result-template.md; schema/rev-execution-status.schema.json; fixtures/baselines/ + fixtures/execution/; reports/phase-3-*
+OUT_OF_SCOPE: live /review 链路（~/.claude/**）; Phase 4 A/B 对照; desktop/CLI parity; bin/rev plan 的 live Codex smoke（sandbox proxy 阻断，Phase 3 硬契约是本地 gate）
+USER_ACCEPTED_DECISIONS: (1) Phase 3 硬契约是 local conformance gate，不依赖 live Codex code review advisory smoke (2) rev-execution.py 通过 importlib 动态加载 rev-baseline.py（不改文件名保 Phase 2 兼容）(3) good fixture pass 行写 not_run_reason="" 空串验证 P1 规则不误拒 (4) bin/rev plan 的 live Codex smoke 在 sandbox proxy 阻断时产出 codex_nonzero/codex_timeout 是已知约束，不影响 Phase 3 验收
+CHANGESET_OR_PLAN: === MODIFIED FILES ===
+--- CLAUDE.md (project docs expanded from 76→126 lines, generic template upgraded to full spec)
+--- README.md (minor update)
+
+=== NEW PHASE 3 FILES (key files, pseudo-diff abbreviated) ===
++ templates/execution-result-template.md (55 lines) — execution result template with REVIEW_STANDARD ref, SC table, EXECUTION_STATUS field, json rev_execution_status machine block, NO ^REV_VERDICT: line
++ schema/rev-execution-status.schema.json (54 lines) — string-only schema (evidence, not_run_reason: type=string, not null union)
++ scripts/rev-execution.py (356 lines) — conformance validator using importlib.util.spec_from_file_location; status-branched evidence rules (pass/fail→evidence only; not_run/n_a→not_run_reason only); fenced JSON block extraction; ANCHOR_RE
++ scripts/rev-codex-exec.py (87 lines) — shared Codex subprocess runner extracted from bin/rev; timeout=SIGTERM→2s→SIGKILL; nonzero/timeout writes REV_VERDICT: FAILED + failure_reason
++ scripts/rev-result-writer.sh (194 lines) — now supports --kind code; code mode: BASELINE_UPDATED=False, result.json.kind="code", paths.conformance=<run-dir>/conformance.json; plan mode: APPROVED copies candidate to baselines/; result.md header uses actual KIND
++ bin/rev (384 lines) — plan + code subcommands; plan delegates to rev-codex-exec.py; code: fixture mode (--baseline-file+--baseline-key) + runtime mode (--baseline-key); conformance fail → REQUIRES_CHANGES without Codex; dry-run → DRY_RUN: true without REV_VERDICT:; missing runtime baseline → exit 1 with bin/rev plan hint
++ prompts/rev-review-standard.md §6.2/§6.4 update — §6.2: "code review result 中的 `REV_VERDICT:`"; §6.4 new section with all 3 P2 strings: EXECUTION_STATUS, rev_execution_status, "code review result 中的 `REV_VERDICT:`"
++ manifest.json — phases.3.status=completed, hard_contract=local_conformance_gate; phases.1/2 preserved
++ reports/phase-3-start.marker — phase start timestamp
++ reports/phase-3-execution-conformance.md (430 lines) — 25 sections SC-0 through SC-24, each with bash command evidence
++ fixtures/baselines/phase3-test-baseline.json — 3-SC git-tracked self-contained baseline, plan_hash=6af6e99aead16f67dfa676e989cce08fc229631cc9d58b898d27f8e919becb02
++ fixtures/execution/phase3-good-execution.md — good fixture, pass rows have not_run_reason=""
++ fixtures/execution/phase3-{missing-sc,duplicate-sc,extra-sc,empty-evidence,generic-evidence,no-anchor-evidence,not-run-no-reason,stale-plan-hash}.md — 8 negative fixtures
+
+VALIDATION_EVIDENCE: Live SC verification results (run during this session):
+SC-13: grep -c 'import subprocess' bin/rev → 0 (PASS)
+SC-19 grep1: grep -q 'code review result 中的 `REV_VERDICT:`' prompts/rev-review-standard.md → exit 0 (PASS)
+SC-19 grep2: grep -q 'EXECUTION_STATUS' prompts/rev-review-standard.md → exit 0 (PASS)
+SC-19 grep3: grep -q 'rev_execution_status' prompts/rev-review-standard.md → exit 0 (PASS)
+SC-24: grep -cE '^REV_VERDICT:' templates/execution-result-template.md → 0 (PASS)
+SC-3: python3 schema check ev['type']=='string' + nr['type']=='string' → string-only: PASS
+SC-5: grep -q 'importlib.util.spec_from_file_location' scripts/rev-execution.py → PASS
+SC-22: for i in $(seq 0 24); do grep -q "^### SC-$i" reports/phase-3-execution-conformance.md; done → all 25 present: PASS
+Prior session verification (full SC-0 to SC-24 sweep with actual commands — all passed, documented in reports/phase-3-execution-conformance.md)
+
+KNOWN_LIMITATIONS: (1) live Codex smoke (bin/rev plan) blocked by sandbox proxy; Phase 3 hard contract is local gate, not live Codex approval (2) SC-19 grep1 fails when incorrectly using '\`' in single-quoted shell strings (bash literal); correct form uses literal backtick — report documents correct form, file content is correct
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: commands/review.md §审查标准; 阻断仅限: active path失败/用户目标未完成/baseline/state影响后续/生成链路产出错误/安全数据不可恢复/核心验证缺失

@@ -1,0 +1,91 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: trigger surface (watch_state DEGRADED handling); state/baseline (shared library extraction); validation/runtime health (retry+timeout+artifact capture); heartbeat vs pid independence; test coverage of new paths
+REVIEW_FOCUS_SOURCE: reviewer_inferred
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/.claude/handoff
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: no git repo; weak baseline; cwd=/Users/praise/.claude/handoff; BASELINE_CONFIDENCE=low; files mtime 21:15-21:22 UTC+8 2026-04-28; prior APPROVED at 09:32Z for earlier version; baseline JSON still pending (not updated)
+PROJECT_GOAL: Fix codex-watch state drift (STOPPED+fresh heartbeat false contradiction), untraceable failures (no stderr/exit artifacts), single-job blocking (no timeout/retry). Unify state logic across handoff tools.
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: Implement watch-state.sh shared library + rewrite watcher-alive (pure read-only) + codex-send-wait DEGRADED handling + codex-status queue/failure display + codex-watch timeout/retry/artifacts + review-chain-verify.js new checks
+SUCCESS_CRITERIA: (1) watch_state() DEGRADED_HEARTBEAT_ONLY when pid dead+hb fresh; (2) watcher-alive no rm side effects; (3) send-wait continues on DEGRADED; (4) .stderr/.exit/.attempts saved on failure; (5) 240s timeout with 1 retry; (6) verifier PASS>=40 all new checks passing
+IN_SCOPE: watch-state.sh, watcher-alive, codex-send-wait, codex-status, codex-watch-healthcheck, codex-watch (process_capsule+run_codex_with_timeout), review-chain-verify.js new checks
+OUT_OF_SCOPE: isolated_writer_valid (pre-existing mktemp bug); live_smoke (requires codex CLI); review-result-writer.sh internals
+USER_ACCEPTED_DECISIONS: deterministic temp paths ${HANDOFF_ACTIVE}/${job_id}.tmp_* instead of mktemp (sandbox compat); max_attempts=2; CODEX_EXEC_TIMEOUT env override
+CHANGESET_OR_PLAN:
+--- NEW: ~/.claude/handoff/lib/watch-state.sh ---
+HEARTBEAT_MAX_AGE="${HEARTBEAT_MAX_AGE:-120}"
+heartbeat_age() { cat heartbeat → now - last_beat; "none" if absent }
+_pid_alive() { kill -0 "$pid" 2>/dev/null }
+watch_state() {
+  pid from HANDOFF_PID; _pid_alive → RUNNING pid=N exit 0
+  hb_age=heartbeat_age()
+  hb_age <= HEARTBEAT_MAX_AGE → DEGRADED_HEARTBEAT_ONLY reason=... exit 2
+  else → STOPPED reason=... exit 1
+}
+queue_counts() { scan *.status → queued=N running=N done=N failed=N }
+recent_failed_jobs(N) { ls -r *.status | filter failed | head N }
+
+--- MODIFIED: watcher-alive (12 lines; was ~40 lines) ---
+KEY CHANGE: removed rm -f "$HANDOFF_PID" that previously deleted pidfile on check
+Now: source watch-state.sh; state=$(watch_state); rc=$?; echo "$state"; exit $rc
+
+--- MODIFIED: codex-send-wait ---
+KEY CHANGE: source watch-state.sh, call watch_state() directly (was: call watcher-alive binary)
+watcher_rc=2 (DEGRADED) → warn stderr, continue submitting (was: exit 2)
+On failed job: shows head -10 of .stderr artifact
+
+--- MODIFIED: codex-watch process_capsule ---
++ CODEX_EXEC_TIMEOUT="${CODEX_EXEC_TIMEOUT:-240}" env override
++ run_codex_with_timeout(): python3 heredoc
+    subprocess.Popen(..., start_new_session=True)
+    proc.wait(timeout=timeout)
+    TimeoutExpired → SIGTERM → sleep 2 → SIGKILL → exit 124
++ Temp files: HANDOFF_ACTIVE/${job_id}.tmp_{stdout,stderr,prompt} (no mktemp)
++ Retry loop max_attempts=2:
+    always append "attempt=$N exit=$rc" to .attempts file
+    exit==0 + VERDICT → done, break
+    exit==0 + no VERDICT → save artifacts, failed, break (no retry)
+    exit==124 (timeout) → save artifacts, retry; after max → TIMEOUT result
+    exit\!=0 → save artifacts, retry; after max → FAILED result
++ rm tmp files after loop
+
+--- MODIFIED: codex-watch-healthcheck ---
+source watch-state.sh
+DEGRADED_HEARTBEAT_ONLY → attempt rebuild from live procs (not kickstart)
+STOPPED → kickstart only when heartbeat truly stale (respects has_running_task)
+
+--- MODIFIED: codex-status ---
+source watch-state.sh; display queue_counts(); recent_failed_jobs(3) with result/exit/attempts/stderr
+
+--- MODIFIED: review-chain-verify.js ---
+11 new static checks: bash_syntax_*, watcher_alive_no_side_effects, codex_watch_no_stderr_discard (pipe-only regex), codex_watch_has_retry, codex_watch_saves_{stderr,exit,attempts}_artifact, codex_watch_has_timeout_runner, codex_send_wait_handles_degraded, codex_send_wait_uses_watch_state
+3 new isolated tests (isolatedWatchChecks):
+  isolated_watch_exec_fail_artifacts: fake codex exits 1 → artifacts created, status=failed
+  isolated_watch_retry_success: fake codex fails once then succeeds → status=done, 2 attempts
+  isolated_watch_timeout_no_block: fake codex sleeps 10 + CODEX_EXEC_TIMEOUT=2 → exit=124, elapsed<20s
+
+VALIDATION_EVIDENCE:
+node review-chain-verify.js: PASS=42 FAIL=3
+All 11 new static checks: PASS
+isolated_watch_exec_fail_artifacts: PASS (.stderr/.exit/.attempts created, status=failed)
+isolated_watch_retry_success: PASS (status=done, 2 records in .attempts)
+isolated_watch_timeout_no_block: PASS (exit=124, elapsed=14s)
+bash -n syntax all modified bash files: PASS
+Pre-existing FAILs (excluded):
+  isolated_writer_valid: review-result-writer.sh mktemp fails in sandbox subprocess
+  watcher_alive exit=2: CORRECT BEHAVIOR (live system DEGRADED)
+  live_smoke: requires live codex CLI
+
+KNOWN_LIMITATIONS: mktemp not usable in subprocess (sandbox); pgrep/launchctl mocked in isolated tests; live codex CLI unavailable in test env
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: REQUIRES_CHANGES only for active path failure, goal unmet, state/baseline corruption, security/data risk. Do not block for style, dormant code, stale docs, non-active-path items, OUT_OF_SCOPE items.

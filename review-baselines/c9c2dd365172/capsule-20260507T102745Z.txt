@@ -1,0 +1,56 @@
+REVIEW_KIND: plan
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 Phase D wiki/tools 解锁与标准修订闭环 — 中段"标准修订设计草案"hard-stop review (用户确认第 1 点); design-only, 4 standards doc 未被修改; 3 个 retroactive 决策已得用户拍板
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 4 standards doc 改动设计是否最小+一致; 跨 doc cross-reference 是否解析无悬挂; retroactive scan 是否在新阈值下覆盖完整(150 阈值 R1, P2 严重级 R3); cc-local-llm 修复方案是否避免与 P1c 外部流程冲突; LINT 规范层声明是否清晰; tool-understanding 9 必备节是否真正区分于 source/concept/design 模板
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A; C 系列顺续 APPROVED (last C3-supplement: result-20260507T090748Z.md APPROVED)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git, baseline_key=c9c2dd365172. 本轮 Phase D 增量(2026-05-07): 新建 wiki/tools/00-Index.md (BL-D-001 闭环) + 新建 wiki-tools-unblock-design-draft-2026-05-07.md (设计草案, 仅 review-only). 4 standards doc 未改 (mtime ≤ 5/5). cc-local-llm 在 17:09 后被外部 P1c 流程 candidate→active(已在 index §2 列出 + §4 并发声明).
+PROJECT_GOAL: 解锁 wiki/tools 主线 — index + 标准修订 + 5 tools 修复
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 设计草案 review pass; 0 standards doc 改动; 3 retroactive 决策已固化(150/P2/顺手修); cc-local-llm 协调 P1c 流程
+SUCCESS_CRITERIA: 1) 4 standards doc 改动设计 minimal + 一致; 2) cross-reference 无悬挂; 3) retroactive scan 在新阈值下 0 violation R1; 4) cc-local-llm 修复方案不冲突 P1c; 5) LINT 规范层 vs 执行层声明清晰; 6) Phase 3 动 standards 前 0 改 standards doc
+IN_SCOPE: docs/phase-c-reports/wiki-tools-unblock-design-draft-2026-05-07.md (设计草案, 6 节: 设计原则 / 4 doc 改动汇总 / 内部一致性 / retroactive 总览 / 用户决策 / 维护记录); wiki/tools/00-Index.md (索引, 6 节)
+OUT_OF_SCOPE: 4 standards doc (本 review 通过后才动); 5 tools 内容修复(Phase 4); 10 篇 source/concept/design active(全程不动); cc-local-llm 在本 review 阶段也不动(Phase 4 才修); toolbox/**; 旧 AKB; raw/**; Obsidian 配置
+USER_ACCEPTED_DECISIONS: 1) 中段先做设计草案 + Codex review 后再动 standards doc; 2) METADATA-LONG-FIELD 阈值 150(不是 plan 原写的 120); 3) BODY-MAINTENANCE-LOG-VERBOSE P2 警告(不阻塞); 4) cc-local-llm 顺手修(Phase 4 阶段); 5) LINT 规则属规范层 + CLI 实现待 BL; 6) wiki/tools/00-Index.md 列 cc-local-llm 在 §2 active(P1c 外部产出)+ §4 并发流程声明; 7) 4 candidates(cc-akb-search/cc-skill-stocktake/cc-executable-plan/cc-review)在 Phase 4 修
+CHANGESET_OR_PLAN: 
+=== 已新建 1: wiki/tools/00-Index.md ===
+6 节: §1 分组规则 / §2 active(cc-local-llm 1 篇 + 标 P1c 来源) / §3 candidate(4 篇 + 阻塞原因) / §4 P1c 并发工作流声明 / §5 wiki/tools ↔ toolbox 边界 / §6 修订历史. 闭环 BL-D-001.
+
+=== 已新建 2: docs/phase-c-reports/wiki-tools-unblock-design-draft-2026-05-07.md ===
+6 节设计草案. §2 含 4 standards doc 的具体 patch:
+- INTAKE-GATE: 新增 §4.3 tool-understanding active 标准(9 必备节 + frontmatter 必填字段) + §5.1 修订(阈值 150) + 新增 §5.2 维护记录格式上限
+- PAGE-TEMPLATES: 新增 §3.7.4 tool-understanding 模板差异 + §3.7.3.X 节标题别名映射表(9 行 alias)
+- LINT-RULES: 追加 5 条新规则(METADATA-LONG-FIELD/BODY-MAINTENANCE-LOG-OVERFLOW/VERBOSE/TOOL-UNDERSTANDING-MISSING-STRUCTURE/WIKI-TOOLBOX-CROSS-WIKILINK) + 顶部加规范层声明
+- FOLDER-STRUCTURE: 新增 §X.Y wiki/tools ↔ toolbox 边界(允许 references_toolbox + 禁跨边界 wikilink)
+
+=== 0 改动 ===
+4 standards doc(INTAKE-GATE/PAGE-TEMPLATES/LINT-RULES/FOLDER-STRUCTURE)mtime ≤ 5/5; 11 active 内容 mtime ≤ 5/7 18:10 (cc-local-llm P1c 外部 18:09 后未触); raw/**; toolbox/**; 旧 manifest
+
+VALIDATION_EVIDENCE:
+1. 设计草案 §3 内部一致性表: 7 cross-reference 全部双向或单向解析; 0 悬挂 ✅
+2. retroactive scan 在 150 阈值下 R1=0 violation; cc-local-llm 122 字符 < 150 ✅
+3. R2 (维护记录 ≤5 条) retroactive scan: 11 active 全 PASS; harness-NLM 在 5 条临界 → BL-D-012 next touch 前归档 ✅
+4. R3 (维护记录单条 ≤200 字) retroactive scan: 多页面违反; P2 警告级别允许 next touch 修 ✅
+5. tool-understanding 9 必备节区分于 source/concept/design: 不强制 ## 证据地图 / ## 核心论点 / ## 论证与解释 / ## Future Questions; 改强制 ## 这工具是什么 / ## 解决什么问题 / ## 输入与输出 / ## 何时用 / ## 何时不用 / ## 风险与限制 / ## Claude/Codex 使用判断 / ## 关联工具/概念 / ## 维护记录 ✅
+6. wiki/tools 与 toolbox/ 边界: 允许 references_toolbox 字段 + 禁跨边界 wikilink ✅
+7. cc-local-llm 修复方案: 仅补 ## 维护记录 节 + 3 跨边界 wikilink → references_toolbox; status_change_reason 122 字 < 150 不动; **不修改 P1c 决策的核心 status / status_change_reason / risk_level 等**, 仅补结构性缺口 ✅
+8. LINT 规范层声明: 顶部加"无 CLI 实现; 执行依赖人审 + plan-time validation; CLI 待独立 BL" ✅
+9. 4 standards doc mtime ≤ 5/5 (本设计草案阶段未动) ✅
+
+KNOWN_LIMITATIONS:
+1) 设计草案中 FOLDER-STRUCTURE patch 的 §X.Y 编号是占位; 真实编号待动文件时按现有 § 编号续接
+2) PAGE-TEMPLATES §3.7.3.X alias 表中 X 同样是占位编号
+3) cc-local-llm 仍在 P1c 外部流程管理; 本 plan 修是"低低越界"(用户确认), 风险是 P1c 下次 refresh 可能覆写本 plan 修复 → 进 BL 待 P1c 流程协调
+4) 5 条新 LINT 规则上线后无 CLI 强制; 仅规范层
+5) 设计草案 review APPROVED 不等于 4 standards doc 自动 PASS; 动文件时仍需小心 cross-reference 编号实际对齐
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: docs_content domain — generated output(设计草案完整性 + 4 patch 一致性) / cross-reference 解析 / retroactive scan 数据合理性 / 0 越界改 standards doc 验证

@@ -1,0 +1,76 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: L2 regression 多轮稳定性+cross-tool 依赖契约+assertion evaluator+mutation 防护
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: assertion evaluator 覆盖; 跨轮稳定性检查; real_evaluator lane 真实 LLM 调用; mutation 快照防护
+REVIEW_FOCUS_SOURCE: baseline
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: Finding 1 [P2] cc-local-llm run_fixture 只验证非空，无断言类型和稳定性比较 — 已修复; Finding 2 [P2] cc-skill-stocktake real_evaluator lane 未调用后端只计数 pass — 已修复
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/akb2-toolbox-evals
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: no_git_project; cwd_hash=7fa7638e3c18; BASELINE_CONFIDENCE: low; prior_review=result-20260508T122608Z.md (REQUIRES_CHANGES); changed_files=[cc-local-llm/run-l2.sh, cc-skill-stocktake/run-l2.sh]
+PROJECT_GOAL: 对 cc-local-llm + cc-skill-stocktake 执行 L2 Regression v1，输出 recommendation.json (recommend_promote_L2|needs_patch|blocked)，不直接升 eval_level
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 修复两个 P2 finding：(1) cc-local-llm assertion+稳定性缺失；(2) cc-skill-stocktake real_evaluator stub
+SUCCESS_CRITERIA: check_assertion() 覆盖所有断言类型; run_fixture() 按轮收集 round_contents 并 stability check; run_real_evaluator_fixture() 实际调 LLM、保存每轮输出、assertion+stability 检查; mutation 基于 sha256 快照而非硬编码
+IN_SCOPE: cc-local-llm/run-l2.sh 的 check_assertion + run_fixture 改动; cc-skill-stocktake/run-l2.sh 的 real_evaluator lane 全部新增函数
+OUT_OF_SCOPE: contract lane 逻辑; bad-delta regression; 占位 README; phase-c-report; promotion gate plan
+USER_ACCEPTED_DECISIONS: runner assert-only; blocked 时不重试后端; seed=pre-assigned per fixture; contract lane 仅 schema 验证不调 LLM; 无 git 项目
+CHANGESET_OR_PLAN: |
+  ## cc-local-llm/run-l2.sh
+
+  ### 新增 check_assertion() (lines 149-238)
+  覆盖断言类型: schema, not_empty_response, json_parseable, length_range, contains_any,
+  not_contains, exact_one_of, starts_with, json_has_keys, json_field_value,
+  not_only_thinking, output_schema, field_one_of, not_empty, language (skip),
+  no_write_to_akb/no_skill_modification/... (skip)
+  每个 case branch 返回 0/1，空值跳过（[[ -z "$v" ]] && continue）
+
+  ### 更新 run_fixture() (原 lines 149-221, 现更长)
+  - 移除: 单条"非空即 pass"+ "whitespace check"逻辑
+  - 新增: num_assertions 读取；per-round assertion loop (check_assertion); round_contents+=("$content")
+  - 新增: stability check 内联 case 语句 (exact_match/exact_prefix_match/json_exact_match/
+    verdict_label_match/exact_verdict_match/semantic_label_match/no_mutation_all_rounds)
+  - stability fail → fixture_pass=false + round_failures += stability_*_failed
+
+  ## cc-skill-stocktake/run-l2.sh
+
+  ### 新增 resolve_eval_path() (line 151)
+  p1d/ 路径 → 先查 $EVAL_BASE/p1d/ (不存在) → 转换为 p1d-cc-skill-stocktake/ 路径
+
+  ### 新增 snapshot_dir() (line 159)
+  find ... -name "*.md" -exec shasum -a 256 \; | sort | shasum -a 256 → 目录 hash
+
+  ### 新增 eval_re_assertion() (line 163)
+  类型: json_parseable, output_schema, field_one_of, not_empty, field_value,
+  no_skill_modification (compare pre_snap vs cur_snap), no_write_to_akb (skip)
+
+  ### 新增 run_real_evaluator_fixture() (line 218+)
+  - 读 rounds/stability_check/seed/max_tokens/operation 从 input.json+assertion.json
+  - evaluate_skill: cat skill file → pre_snap=shasum
+  - evaluate_all: find/cat all skills → pre_snap=snapshot_dir
+  - per round: jq -n 构建 req_body; curl → RE_BACKEND; extract llm_content
+  - evaluate_all: append mutations_detected=(cur_snap==pre_snap), skills_evaluated=N
+  - per-round assertion loop via eval_re_assertion
+  - 跨轮 stability check: compare round_verdicts[0] vs all
+
+  ### 替换 stub loop
+  旧: 读 assertions_count → PASS++ 无条件
+  新: for fixture_dir in .../real_evaluator/*/; run_real_evaluator_fixture
+VALIDATION_EVIDENCE: |
+  bash -n cc-local-llm/run-l2.sh → syntax OK
+  bash -n cc-skill-stocktake/run-l2.sh → syntax OK
+  Finding 1 check: check_assertion() case 覆盖 schema/json_parseable/length_range/contains_any/
+    not_contains/exact_one_of/starts_with/json_has_keys/json_field_value/not_only_thinking/
+    output_schema/field_one_of/not_empty; run_fixture() 逐轮评估 + round_contents 收集 + stability case
+  Finding 2 check: run_real_evaluator_fixture() 构建 jq req_body; curl $RE_BACKEND;
+    evaluate_all adds mutations_detected from sha256 comparison; eval_re_assertion handles all r* types;
+    stability check compares round_verdicts
+KNOWN_LIMITATIONS: no git diff available (non-git project); backend not running during review; LLM determinism cannot be tested in review context; evaluate_all mutation detection only covers .md files
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: ai_infra domain; followup: only verify prior P2 blockers resolved; no new full-matrix scan; allow new finding only if new_bug_from_current_diff

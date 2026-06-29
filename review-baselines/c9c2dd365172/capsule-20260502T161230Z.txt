@@ -1,0 +1,73 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 Phase A 总一致性收口 + CONTENT-STANDARD ready-for-review;本轮为 followup,只验上一轮 3 个 finding 是否闭环
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: F1(P1)Phase B 准入与 §14 draft 隔离是否口径统一(toolbox 是否还作为 B 硬门槛); F2(P2)§13 字段枚举是否全部对齐 ready 子文档 — 重点 status 拆分 / edge_type 15 关系 / graph_confidence high|medium|low / 新增 strength 与 graph_confidence 边界; F3(P2)§10 矩阵是否只剩 22 子文档(root 移除)且 §10.1 统计口径同步
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  F1 [P1] Phase B 准入与 draft 隔离政策互相冲突:§12 要求 8 份 toolbox draft → ready-for-review 才能进 B,但 §14 又说 draft 不阻塞 A → B
+  F2 [P2] field_namespace_map 枚举与 ready 子文档不一致:status 混合枚举 / edge_type 用了不存在的 related_concept/relies_on / graph_confidence 误写 strong/medium/weak
+  F3 [P2] standard_status_matrix 行数 22 vs 23:含 root 行实际 23 与标题 22 子文档不一致
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git 项目;baseline.head N/A;本轮唯一改动 = AKB-2.0-CONTENT-STANDARD.md(491 → 500 行)修复上一轮 F1/F2/F3。其他 21 份子文档零改动。
+PROJECT_GOAL: AKB 2.0 是 agent 可调用、自我维护、有概念图谱的知识库,作为设计 / AI 项目 / 复盘 / Claude/Codex/NLM 查询的长期数据后端。当前在 Phase A 标准定稿阶段。
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 修复上一轮 codex /review code 给出的 3 个 finding(1 P1 + 2 P2),让 CONTENT-STANDARD.md 从 REQUIRES_CHANGES → APPROVED,作为 P1 总一致性收口的前置门槛
+SUCCESS_CRITERIA: |
+  F1 闭环:§12.1 / §12.2 / §14.1 一致声明 toolbox draft 不阻塞 B(B 只验证 schema)
+  F2 闭环:§13 字段表 14 字段;status 拆为 document_status + page_status;edge_type 列 GRAPH-LINKING §4.1 真实 15 关系(强 10 + 中 4 + 弱 1);graph_confidence 对齐 high/medium/low(AI-QUERY §7);新增 strength 字段(GRAPH-LINKING §4.2 strong/medium/weak);patch_kind 沿用 QUERY-WRITEBACK §6.2 5 枚举;不引入新枚举
+  F3 闭环:§10 矩阵 22 行(14 docs + 8 toolbox,无 root);§10.1 ready 率口径改为只算 22 子标准(11 / 22 = 50%);§10 表头加说明 root 不进矩阵
+IN_SCOPE: 仅 AKB-2.0-CONTENT-STANDARD.md(500 行)且只看 §10 / §12 / §13 / §14 / §16 五处修复点
+OUT_OF_SCOPE: 其他 21 份子文档;§1-§9 / §11 / §15 未改动部分(本轮不重新审查);windowing scope-creep(本轮 followup 窄口)
+USER_ACCEPTED_DECISIONS: 1) 修法采用 codex 最小修复建议;2) F1 选 (A) 删 toolbox 硬门槛(toolbox 是能力资产层正交);3) F2 全修(枚举对齐 ready 子文档,新增 strength 不算"新造枚举"因 GRAPH-LINKING §4.2 已定义);4) F3 选 (A) 移除 root 行;5) 字段总数 12 → 14 是补丁 1 + Finding 2 拆分 + 新增 strength 的合并结果,符合"不新造枚举"原则
+CHANGESET_OR_PLAN: |
+  diff(248 行升级为 491 行 → 修复后 500 行,本轮 +9 行):
+  
+  §10 (Finding 3):
+  - 表头新增一段说明 "root AKB-2.0-CONTENT-STANDARD 不放进本矩阵"
+  - 删除 row 0 (root 行)
+  - §10.1 改为 "只算 22 份子标准,不含 root";总 ready 率 11/22 = 50%
+  
+  §12.1 (Finding 1):
+  - 加引用块 "B 阶段验证 schema 标准的可执行性,不验证 toolbox"
+  - 删除 "8 份 docs/toolbox/ draft → 至少升到 ready-for-review";改为 "⛔ 8 份 docs/toolbox/ draft 不作为 B 准入硬门槛"
+  
+  §12.2 (Finding 1):
+  - 删除 checklist 项 "至少 8 份 toolbox/ ready-for-review"
+  - 加 checklist 项 "toolbox 8 份 draft 状态不阻塞(B 不验证 toolbox)"
+  - 加 checklist 项 "准备能跑通 schema 验证的最小流程:门控 → 图谱链接 → query → index 可读"
+  
+  §14.1 (Finding 1):
+  - 第 4 条加注 "包含 docs/ 3 份 draft 和 docs/toolbox/ 8 份 draft;toolbox draft 同样不阻塞 B"
+  
+  §13 (Finding 2):
+  - 标题 12 字段 → 14 字段
+  - 拆 status row → document_status (draft/ready-for-review/ready/archived) + page_status (LIFECYCLE §2 9 枚举:candidate/needs_repair/needs_human_review/active/brief_only/stale/deprecated/archived/rejected)
+  - 修 edge_type 枚举 → GRAPH-LINKING §4.1 真实 15 关系(强 10 + 中 4 + 弱 1);明示 "不用 related_concept / relies_on(不存在);related_to 必带 reason 字段"
+  - 新增 strength row (GRAPH-LINKING §4.2 strong/medium/weak per-edge 关系强度;边界:不与 graph_confidence 混)
+  - 修 graph_confidence row → AI-QUERY §7 high/medium/low(per-pack 整体置信);明示与 strength 边界
+  - patch_kind 沿用 QUERY-WRITEBACK §6.2 5 枚举(content_patch/relation_patch/template_patch/evidence_patch/none)— 本身已正确
+  - §13.1 命名空间禁忌示例扩展:加 schema 文档误用 status / edge_type 错枚举 / strength 与 graph_confidence 混用 / quarantined 误用 4 条
+  
+  §16 修订历史新增 2026-05-03 行,标注 3 个 finding 修复点
+VALIDATION_EVIDENCE: |
+  本地 grep 验收全过:
+  - 行数: 500
+  - F1 反向验收 grep "toolbox/.*ready-for-review.*B|toolbox.*不允许.*draft" → 0 命中(✓ 无强阻塞措辞)
+  - F1 正向验收 grep "toolbox.*不阻塞|B 不验证 toolbox" → 命中 line 369/374/388/445(✓ 4 处一致声明)
+  - F2 反向验收 grep "related_concept|relies_on" → 仅命中 line 414/429(都在 "禁止" 上下文中,作为反例;✓ 不再作为正面定义)
+  - F2 正向验收 grep "document_status|page_status|`strength`|15 枚举" → 命中 line 329/404/408/409/414/415(✓ 拆分 + 15 关系 + strength 全在)
+  - F2 graph_confidence 对齐 grep "graph_confidence.*high.*medium.*low" → 命中 line 420(✓)
+  - F3 §10 数据行数 awk '/^## §10\./,/^## §11\./' | grep -cE "^\| (工 )?[0-9]+ \|" → 22(✓ = 14 docs + 8 toolbox)
+  - §13 字段表行数 awk '/^## §13\./,/^### §13.1/' | grep -cE '^\| \*?\*?`' → 14(✓)
+  - §13 标题 grep "^## §13" → "field_namespace_map(14 字段命名空间分离)"(✓)
+KNOWN_LIMITATIONS: 1) §13 strength 字段是 Finding 2 修复时新增,标题字段总数从 12 → 14;补丁 1 描述仍写 "加 4 字段 (severity/confidence/graph_confidence/patch_kind)" 因为这 4 个仍是补丁 1 原意,strength 是 Finding 2 修复副产物已在表内文字说明;2) §14.1 / §12.1 / §12.2 三处都加了 toolbox 不阻塞 B 声明,可能略有冗余但提高一致性;3) 本轮未触碰 §1-§9 / §11 / §15(out of scope);4) §10 表头说明放在 ">引用块",视觉上比原 frontmatter 更醒目;5) Residual Risk 上轮提到的 §10 phase 列与子文档 frontmatter/title 一致性问题,本轮未触碰(非 blocker)
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md (Follow-up 窄口逃生门:本轮只检查 F1/F2/F3 是否修好 + direct downstream;不引入新全矩阵 finding;同 root cause 最多阻塞 2 轮)

@@ -1,0 +1,28 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: ai_infra domain, 3 checkpoints
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: line_belongs_to_provider() bash 3.2 兼容修复验证; direct downstream of fix
+REVIEW_FOCUS_SOURCE: baseline
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: P1 line_belongs_to_provider() 使用 ${prov^^} 和 ${prov,,} bash 4 语法，macOS bash 3.2 不兼容导致 --provider 全链路失效
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/AI-Agent/Claude
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: approved plan baseline at ~/.claude/review-baselines/f19b9c57e4d9/. Previous code review result at result-20260526T091529Z.md (REQUIRES_CHANGES, 1 P1). Diff: fix applied to swap-key:232-233 (${prov^^}→tr, added prov_lower) and swap-key:238 (${prov,,}→${prov_lower}). BASELINE_CONFIDENCE high.
+PROJECT_GOAL: swap-key 脚本多 provider 支持
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 验证 P1 finding (bash 3.2 兼容) 修复是否正确，检查 direct downstream
+SUCCESS_CRITERIA: line_belongs_to_provider() 在 bash 3.2 下正确转换大小写; --provider 模式扫描/替换/验证链路完整; 无新 bug
+IN_SCOPE: swap-key:229-240 line_belongs_to_provider() 修复; 相关调用点(扫描循环 swap-key:263-268, rc 替换 swap-key:413-419, 文件替换 swap-key:439-451)
+OUT_OF_SCOPE: 非本次修复引入的历史问题; 风格偏好
+USER_ACCEPTED_DECISIONS: 使用 tr 替代 bash 4 参数展开（与 swap-key:131 PROV_UPPER 已有的修复一致）
+CHANGESET_OR_PLAN: swap-key:232 原 `${prov^^}` → `$(echo "$prov" | tr '[:lower:]' '[:upper:]')` ; swap-key:233 新增 `prov_lower="$(echo "$prov" | tr '[:upper:]' '[:lower:]')"` ; swap-key:238 原 `${prov,,}` → `${prov_lower}`
+VALIDATION_EVIDENCE: bash -n 语法检查 PASS; swap-key --help 输出正常; 修复与 swap-key:131 已有 tr 写法一致
+KNOWN_LIMITATIONS: 沙箱环境中 launchctl print gui 不可用，真实 provider 隔离效果需在 macOS 终端验证
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: Followup 窄口规则: 只检查 1)上一轮 blocker 是否修复 2)direct downstream 3)本轮 diff 新引入的明显 P1/P2 bug

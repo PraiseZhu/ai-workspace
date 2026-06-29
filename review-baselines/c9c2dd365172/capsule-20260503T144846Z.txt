@@ -1,0 +1,77 @@
+REVIEW_KIND: plan
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 Phase B 收尾 + Phase C 准入评估 plan followup;只验上一轮 P2 finding(C-3 数据生产者 vs Phase B 收尾不变量 互相否定)是否闭环
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: §2.3 不变量是否明示 "0 提升 active 除非 reviewer 显式授权独立 plan"; §2.3.1 是否新增 L3/L4 边界声明(承接 AUTOMATION-BOUNDARY §8); §3.3.3 C-3 实现范围是否明示"严格 L3 提议层"+ "L4 提升不在 C-3 范围"; §3.4 推荐理由 5 条是否全部按 L3 重写(原 #2 数据生产者 → reviewer L4 授权前置); §3.6 4 批拓扑是否加 reviewer L4 授权独立步骤; §4.3 不变量是否加 "Phase C 工具默认 L3" 条款; 修复后 plan 内部 C-3 是否只有一种解释(L3 提议)
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  上一轮(2026-05-03 14:41Z)P2 finding:C-3 "数据生产者"与收尾不变量冲突
+  - §2.3 收尾不变量声明 Phase C 第一批不写真实 active / 0 提升 candidate 为 active
+  - §3.4 推荐 C-3 第一批理由 #2 = "数据生产者(打通 active 通道,给 C-2/C-4 提供数据)"
+  - §3.6 4 批顺序 + §3.3.3 实现范围有"创建第一批 active(2-5 条)"
+  - 互相否定 → 后续执行不知道 C-3 是 L3 提议工具还是 L4 门控提升工具
+  - 验收命令:复读 §2.3 / §3.4 / §3.6 时 C-3 是否产出 active 只有一种解释 + 与 AUTOMATION-BOUNDARY L3/L4 + INTAKE-GATE gate_decision 规则一致
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git;baseline.head N/A;本轮唯一改动 = 1 文件:
+  - docs/phase-b-reports/phase-b-closure-and-phase-c-entry-2026-05-03.md(315 → 336 行,+21)
+  改动局限在 §2.3 / §2.3.1 / §3.3.3 / §3.4 / §3.6 / §4.3 / §6
+PROJECT_GOAL: 修复 P2 — 让 plan 内部 C-3 只有一种解释(L3 提议),与 AUTOMATION-BOUNDARY §8 L3/L4 分级一致
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 上一轮 P2 闭环(C-3 拆 L3 提议层 + L4 提升层 / L4 是独立 reviewer 授权 plan / Phase C 工具默认 L3 加入不变量)
+SUCCESS_CRITERIA: |
+  1) §2.3 第 4 条加 "除非走 reviewer 显式授权独立 plan"(承接 INTAKE-GATE 不变量 3 + AUTOMATION-BOUNDARY §8 L3/L4 分级)
+  2) §2.3.1 新增 L3 提议 vs L4 提升 边界声明(明示 Phase C 第一批工具默认 L3 范围)
+  3) §3.3.3 C-3 实现范围:"严格 L3 提议层 — 不写 active"+ "L4 提升步骤不在 C-3 第一批范围"(独立 plan 标识)
+  4) §3.4 推荐理由 5 条按 L3 重写(原 #2 "数据生产者" → "reviewer L4 授权前置";原 #5 → "守不变量 严格 L3")
+  5) §3.6 4 批拓扑加 "reviewer L4 授权步骤(独立 plan,不算 C-N 批次)" 作为 C-3 后的独立 stage
+  6) §4.3 不变量加 "Phase C 任何工具默认 L3,L4 提升必须独立 reviewer 授权 plan + 显式 write lock + 单写者"
+  7) §6 修订历史加 P2 闭环行
+  反向验收:plan 内 0 出现 "C-3 创建 active" / "C-3 是数据生产者(给 C-2/C-4 提供数据)" 这类 L3/L4 模糊表述
+  正向验收:plan 内 grep "L3 提议层" / "L4 提升步骤不在 C-3" 命中
+IN_SCOPE: 1 文件:phase-b-closure-and-phase-c-entry-2026-05-03.md(§2.3 / §2.3.1 / §3.3.3 / §3.4 / §3.6 / §4.3 / §6)
+OUT_OF_SCOPE: 上一轮已通过的内容(§1 收尾依据 / §2.1 5 理由 / §2.2 6 风险 / §3.2 拓扑图 / §4.1 收尾声明 / §4.2 backlog 一览);其他 plan 文件;11 ready 标准
+USER_ACCEPTED_DECISIONS: 1) followup 窄口 — 只闭环 P2 finding;2) C-3 拆 L3+L4(L4 独立 plan)是 codex 推荐方案 A 的执行;3) 不影响"推荐 C-3 第一批"的结论(只是 C-3 范围明确为 L3);4) reviewer L4 授权 plan 是 C-3 的下游必须步骤,但本 plan 不展开(L4 plan 是 C-3 实施 plan 的并行项)
+CHANGESET_OR_PLAN: |
+  ## phase-b-closure-and-phase-c-entry-2026-05-03.md(315 → 336,+21)
+  
+  §2.3 不变量第 4 条:加 "除非走 reviewer 显式授权独立 plan"(承接 INTAKE-GATE + AUTOMATION-BOUNDARY §8)
+  
+  §2.3.1 新增"L3 提议 vs L4 提升 边界(P2 闭环)":Phase C 工具 default L3 / L4 提升必须独立 reviewer 授权 plan + 显式 write lock + manifest + 单写者
+  
+  §3.3.3 C-3 重写实现范围:严格 L3 提议层(不写 active)+ "L4 提升步骤不在 C-3 第一批范围"(独立 plan)
+  
+  §3.4 推荐理由 5 条按 L3 重写:原 #2 "数据生产者" → "reviewer L4 授权前置(C-3 提议 → reviewer 授权 → 独立 L4 plan 实际升 active)"
+  
+  §3.6 4 批拓扑加 "[reviewer L4 授权步骤(独立 plan,不算 C-N 批次)]" 作为 C-3 后的独立 stage
+  
+  §4.3 不变量加 "Phase C 任何工具默认 L3 — L4 提升必须独立 reviewer 授权 plan"
+  
+  §6 修订历史新加 P2 闭环行
+VALIDATION_EVIDENCE: |
+  本地 grep 验收全过:
+  - §2.3.1 标题 grep "L3 提议 vs L4 提升 边界" 命中 line 92
+  - §2.3 第 4 条 grep "除非走 reviewer 显式授权独立 plan" 命中 line 89
+  - §3.3.3 实现范围 grep "严格 L3 提议层 — 不写 active" 命中 line 186
+  - §3.3.3 grep "L4 提升步骤不在 C-3 第一批范围" 命中 line 194
+  - §3.4 推荐理由 5 重写(line 201-205,原 #2 "数据生产者" 已替换为 "reviewer L4 授权前置")
+  - §3.6 拓扑加 "[reviewer L4 授权步骤(独立 plan,不算 C-N 批次)]" 命中 line 261
+  - §4.3 grep "Phase C 任何工具默认 L3" 命中 line 308
+  - §6 修订历史 P2 闭环行命中
+  - 反向 grep "C-3 创建第一批 active" / "C-3 是数据生产者(打通 active 通道)" → 0(全已改写)
+  - 行数 336(+21)
+  - 0 修改 11 ready 标准
+KNOWN_LIMITATIONS: |
+  1) reviewer L4 授权 plan(C-3 后的独立步骤)本 plan 不展开 — 由 C-3 实施 plan 的并行项后续单独出;
+  2) §3.6 拓扑图新增 reviewer 步骤的 visual 表现是 ASCII,可能略不直观但承接 ASCII 风格一致;
+  3) C-3 实施 plan 后续设计时需明示 manifests/ingest/ 提议 manifest 的 schema(本 plan 未细化);
+  4) 0 修改 11 ready 标准 / 0 写 active / 0 接旧链路 / 0 改 Phase A 已 APPROVED 内容;
+  5) 同一 root cause(L3/L4 模糊)的修复在多处 — 严守"plan 内部 C-3 只有一种解释"
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md (Follow-up 窄口逃生门 + 收敛上限:同 root cause(L3/L4 模糊)最多阻塞 2 轮 — 本轮第 1 轮 followup 修复)

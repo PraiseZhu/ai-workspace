@@ -1,0 +1,64 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: P1-1 状态对账 — read-only 全量盘点 + 报告 vs 文件一致性核对
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: prior Round 1 P1 finding (§1 candidate 数字口径不清 + §7 active 11 处实际 17) — 修复 rev 2 是否每个数字与实测一致 + inline 验证命令准确 + 业务结论不变
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  Round 1 (result-20260505T165412Z):
+    [P1] candidate/active 数字核对不真实 — §1 写 "48 candidate" 口径不清 (混了 status: + page_status:); §7 写 "11 处 active(9 wiki + 2 tools)" double counting (wiki/tools 已在 9 wiki 内重复加 2)。Codex 实测: wiki+staging status:candidate=37, wiki+staging page_status:candidate=45, wiki+toolbox status:active=17。
+    根因: 我使用 find -exec grep -l "^status: candidate\|^page_status: candidate" 但报告未声明口径; §7 的 11 处错误聚合 (5 active 工具 × 5 件套 = 10 文件 + 7 wiki 知识 = 17, 我误算成 9 + 2 = 11)。
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+BRANCH: N/A (empty git repo)
+BASELINE: empty git repo + iCloud workspace; AKB2.0 in separate iCloud container; absolute paths used. Dirty four-way 本轮: AKB2.0/docs/phase-c-reports/phase-current-state-2026-05-06.md (rev 2 修, frontmatter +revision/revised_at/revision_reason 字段, §1 拆 6 行, §7 改正 17 处 + 加分解, 新增 §10b 修复说明). 未改动 其它 全部.
+PROJECT_GOAL: P1-1 状态对账 (rev 2)
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 修 Round 1 P1 finding — §1 candidate 数字 (拆 6 行精确 + inline 验证命令); §7 active 数字 (11 → 17 + 分解 9 wiki + 8 toolbox); 加 §10b 修复说明; frontmatter +rev 字段; 业务结论 (2 active 工具 / 3 candidate 工具 / 9 wiki active / 6/6 报告一致) 严格不变
+SUCCESS_CRITERIA: (1) 报告 §1 9 个数字与实测 100% 一致; (2) §7 active 数字与实测 17 一致; (3) inline 验证命令可逐条复测; (4) 业务结论字段未变 (2 active 工具 / 3 candidate / 9 wiki active / 6/6 一致); (5) frontmatter rev 2 字段齐 (revision: 2 / revised_at / revision_reason); (6) §10b 修复说明列出 finding 1 + finding 2 + 业务结论不变声明; (7) 0 mutation 除报告本身
+IN_SCOPE: AKB2.0/docs/phase-c-reports/phase-current-state-2026-05-06.md (rev 2 修, 仅此 1 文件)
+OUT_OF_SCOPE: 推进 P1-2/P1-3/P1-4/P2/P3; 修改其它任何 AKB2.0 文件; 修改 ~/.codex/skills 或 ~/.claude
+USER_ACCEPTED_DECISIONS: (1) 用户明确 "执行修复" 授权; (2) 修复仅限 §1 + §7 数字 + §10b 说明 + frontmatter rev 字段, 不重写整份报告; (3) 业务结论 (2 active 工具 / 3 candidate / 9 wiki / 6/6 一致) 严格保持 - 修复只是数字口径精化; (4) inline 验证命令使用 grep -lrE / grep -lr 让 reviewer 可直接复测
+CHANGESET_OR_PLAN: |
+  AKB2.0/docs/phase-c-reports/phase-current-state-2026-05-06.md (rev 1 → rev 2):
+    frontmatter:
+      + revision: 2
+      + revised_at: 2026-05-06
+      + revision_reason: "Codex review Round 1 P1 finding ..."
+    §1 总体结论 表 (knowledge candidate / staging 行):
+      旧 (rev 1): 1 行 "48" 口径不清
+      新 (rev 2): 6 行精确分解 + inline 验证命令:
+        - 9 wiki active
+        - 37 wiki+staging status:candidate
+        - 45 wiki+staging page_status:candidate (Phase B 旧约定)
+        - 48 union (status: ∪ page_status:)
+        - 12 toolbox status:candidate
+        - 49 全 AKB2.0 严格 status:candidate
+    §7 核心健康指标 表 (status: active 行):
+      旧 (rev 1): "11 处 (9 wiki + 2 tools)" double counting
+      新 (rev 2): "17 处" + 实测命令 + 分解 (9 wiki + 8 toolbox + 每 active 工具 5 件套 = 1 wiki/tools + 4 toolbox)
+    新增 §10b rev 2 修复说明:
+      - 修复点 1 (§1 candidate)
+      - 修复点 2 (§7 active)
+      - 业务结论不变声明
+    §10 不变量自检 + 1 行 (rev 2 修正声明)
+VALIDATION_EVIDENCE: |
+  rev 2 后 9 个数字 100% 与实测一致 (验证 in-session via grep -lrE / find):
+    §1 行 1: 9 wiki active = grep -lrE '^status: active' wiki | wc -l = 9 ✓
+    §1 行 2: 37 wiki+staging status:candidate = grep -lrE '^status: candidate' wiki staging | wc -l = 37 ✓
+    §1 行 3: 45 wiki+staging page_status:candidate = grep -lrE '^page_status: candidate' wiki staging | wc -l = 45 ✓
+    §1 行 4: 48 wiki+staging union = find ... -exec grep -lE '^(status|page_status): candidate' | wc -l = 48 ✓
+    §1 行 5: 12 toolbox status:candidate = grep -lrE '^status: candidate' toolbox | wc -l = 12 ✓
+    §1 行 6: 49 全 AKB2.0 status:candidate = grep -lrE '^status: candidate' wiki staging toolbox | wc -l = 49 ✓
+    §7 行 1: 17 wiki+toolbox status:active = grep -lrE '^status: active' wiki toolbox | wc -l = 17 ✓
+    §7 行 1 子项: 9 wiki = 9 ✓; 8 toolbox = 8 ✓
+  其它字段 (业务结论) 未改: 2 active 工具 / 3 candidate / 9 wiki active / 6/6 一致 / 0 automation_allowed:true
+  rev 1 → rev 2 mutation 仅限报告本身: 5 处 Edit (frontmatter / §1 / §7 / §10 / §10b 新增); 0 其它文件改动 (find ... -newer 验证)
+KNOWN_LIMITATIONS: (1) inline 验证命令使用 wiki/staging/toolbox 相对名字 (从 AKB2.0 根目录跑); reviewer 需要 cd 到 AKB2.0 根才能直接复测. (2) §1 行 4 的 union (48) 是 rev 1 原数字, 由 find -exec grep -l "OR pattern" 得出, 与单独 grep -lr (-r 递归) 数字不一致 (单独 status:37 / page_status:45 / union:48). 这是 grep 工作机制决定的, 不是数据漂移. (3) cc-skill-stocktake risk_level 字段还是 medium (未与 SKILL.md 标 high 同步) - 这在原报告 §3.1 KNOWN_LIMITATIONS 已标记, rev 2 不在本轮修. (4) §6 6/6 一致性核对自身是定性核对, rev 2 数字精化不影响.
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md §Follow-up 窄口逃生门 — 只检查 (a) prior Round 1 P1 是否修, (b) 不引入新 P1/P2 bug, (c) 业务结论是否守住.

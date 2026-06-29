@@ -1,0 +1,68 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 工具库状态收口修复计划(用户给定 plan,2026-05-04);只修 toolbox 8 份升 ready 后剩余 3 处状态漂移,不引入新设计 / 不创建目录 / 不实现 Lint
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: CONTENT-STANDARD §12 / §14 / §10.2 H11 6 处过期口径是否同步("8 份 docs/toolbox draft / 11 份 draft / 8 份 toolbox 子标准已 ready-for-review" → "8 份 docs/toolbox 已 ready / 3 份 draft 仅 docs / ready");PAGE-TEMPLATES §6 toolbox-index + §12 handoff "需决定 A/B/C 混合方案" → "5+3 已由 FOLDER-STRUCTURE 锁定";TOOLBOX-CONTRACT §10 handoff "升 ready-for-review" → "已 ready";不触碰真实 active 内容 / 不创建子目录 / 不实现工具迁移 / 不引入新规则;3 份文件 changelog 各加 1 行修订历史
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git 项目;baseline.head N/A;本轮改动 3 份文件 9 处状态文案修复:
+  - AKB-2.0-CONTENT-STANDARD.md(545 → 547 行,5 处口径 + 1 行修订历史)
+  - docs/AKB-2.0-PAGE-TEMPLATES.md(700 → 701 行,2 处 handoff + 1 行修订历史)
+  - docs/toolbox/AKB-2.0-TOOLBOX-CONTRACT.md(310 → 311 行,1 处 handoff + 1 行修订历史)
+其他 19 份子文档 0 改动;2026-05-03 Phase A-toolbox 完成时已通过 root §4 + Step 8 两批 + Step 9 三轮 review APPROVED,本轮只修文案漂移
+PROJECT_GOAL: AKB 2.0 知识库 — toolbox 8 份升 ready 后状态收口,让 22 份子文档当前状态在所有相关 schema 文档中表达一致
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 修 3 处状态漂移残留 — toolbox 已全 ready 但 CONTENT-STANDARD §12/§14 / PAGE-TEMPLATES §6/§12 / TOOLBOX-CONTRACT §10 仍引用过期 draft / ready-for-review / 待决策口径
+SUCCESS_CRITERIA: |
+  反向验收(grep 应在正文 0 命中,只允许 changelog):
+  - "8 份 docs/toolbox/ draft" / "toolbox 8 份 draft" / "11 份 draft\(3 份 docs/ \+ 8 份 docs/toolbox/\)" 在 CONTENT-STANDARD §1-§15 正文 0 命中
+  - "docs/toolbox/AKB-2.0-TOOLBOX-CONTRACT(及其余 7 份)" 在 §14.2 表移除
+  - "8 份 toolbox 子标准已 ready-for-review" 在 TOOLBOX-CONTRACT §10 handoff 正文 0 命中
+  - "需决定:A" / "5+3 子区映射决策见" / "混合方案。建议 A" 在 PAGE-TEMPLATES 正文 0 命中
+  正向验收:
+  - CONTENT-STANDARD §10.1 "docs/toolbox/ ready: 8 份 / draft: 0 份"(本轮前已存在)
+  - PAGE-TEMPLATES §6 toolbox-index 行改 "5+3 已由 FOLDER-STRUCTURE 锁定"
+  - PAGE-TEMPLATES §12 handoff 改 "已锁定 5+3 + 后续仅剩执行项(创建子目录 + 00-Index.md)由 INTAKE-GATE 触发"
+  - TOOLBOX-CONTRACT §10 handoff CONTENT-STANDARD 行改 "✅ 已闭环(2026-05-03)"
+  - 3 份文件 changelog 各加 1 行修订历史(2026-05-04 toolbox 状态收口)
+IN_SCOPE: 3 份文件 9 处状态文案改动;只看本轮修复点是否完整 + 不引入新设计 + 不影响其他章节口径
+OUT_OF_SCOPE: 19 份未改动子标准(root + 11 docs ready + 8 toolbox ready);Phase B/C/D-F 任何工作;旧 AKB / Project AKB;workspace 侧实现;真实工具创建 / 目录创建 / 工具迁移
+USER_ACCEPTED_DECISIONS: 1) 本轮只修文案漂移,不引入新设计;2) §14 标题 / §14.1 第 4 条 / §14.2 表 全部从 11 份 draft 口径降到 3 份 draft;3) PAGE-TEMPLATES §12 FOLDER-STRUCTURE handoff 改"已锁定 5+3"(放弃原 A/B/C 方案选择,因为 FOLDER-STRUCTURE 已是权威源);4) TOOLBOX-CONTRACT §10 handoff 改 "ready" 不再是 "ready-for-review";5) changelog 保留旧文案描述符合 docs 修订历史规范;6) 不触发 H11 / H10 backlog 改动(它们仍是真实 backlog)
+CHANGESET_OR_PLAN: |
+  ## CONTENT-STANDARD.md(5 处口径修正 + 1 行修订历史)
+  
+  - line 410 §12.1:`⛔ 8 份 docs/toolbox/ draft 不作为 B 准入硬门槛...` → `✅ 8 份已 ready,本节历史口径不再适用`
+  - line 424 §12.2 checklist:`[ ] toolbox 8 份 draft 状态不阻塞` → `[x] 已全部 ready`
+  - line 474 §14 标题:`22 份子文档中 11 份 draft(3 份 docs/ + 8 份 docs/toolbox/)` → `当前 3 份 draft(全部在 docs/);docs/toolbox/ 8 份已全部 ready`
+  - line 481 §14.1 第 4 条:`包含 docs/ 3 份 draft 和 docs/toolbox/ 8 份 draft` → `当前剩余 docs/ 3 份 draft;docs/toolbox/ 8 份已全部 ready(2026-05-03)`
+  - line 482 §14.2 标题:`当前 11 份 draft 处置` → `当前 3 份 draft 处置`;表移除 toolbox 行 + 加注释说明 2026-05-03 全升 ready
+  - line 374 §10.2 H11 backlog 列:`8 份 toolbox 子标准已 ready-for-review` → `已 ready(2026-05-03)`
+  - §16 修订历史新加 1 行(2026-05-04)
+  
+  ## PAGE-TEMPLATES.md(2 处 + 1 行修订历史)
+  
+  - line 561 §6 toolbox-index 行末尾:`5+3 子区映射决策见 §12 FOLDER-STRUCTURE handoff` → `5+3 子区结构已由 FOLDER-STRUCTURE 锁定`
+  - line 679 §12 FOLDER-STRUCTURE handoff:`需决定:A. ... B. ... C. 混合方案。建议 A` → `已锁定 5+3 + 后续仅剩执行项(创建子目录 + 00-Index.md)由 INTAKE-GATE 触发`
+  - §15 修订历史新加 1 行(2026-05-04)
+  
+  ## TOOLBOX-CONTRACT.md(1 处 + 1 行修订历史)
+  
+  - line 367 §10 handoff CONTENT-STANDARD 行:`§10.2 8 份 toolbox 状态升 ready-for-review;H4 backlog 部分闭环` → `✅ 已闭环(2026-05-03):root §4 已改 / §10 矩阵全 ready / §10.2 H11 闭环 / H4 部分闭环`
+  - §13 修订历史新加 1 行(2026-05-04)
+VALIDATION_EVIDENCE: |
+  本地 grep 验收三组全过:
+  - 反向 grep 旧状态口径 → 0 命中(正文清空)
+  - 反向 grep PAGE-TEMPLATES "需决定:A / 5+3 子区映射决策见" → 0 命中
+  - 正向 grep "docs/toolbox/ ready: 8 / draft: 0 / TOOLBOX-* lint / 5+3" → 全命中
+  3 份文件总行数 +3(CONTENT-STANDARD +2 / PAGE-TEMPLATES +1 / TOOLBOX-CONTRACT +1;§14.2 表移除 toolbox 行 -1 +1 注释)
+KNOWN_LIMITATIONS: 1) changelog 中保留旧文案("8 份 docs/toolbox draft" / "ready-for-review" 等)是 docs 修订历史规范,不构成正文残留;2) §10.2 H10 toolbox lint backlog 不动(仍是真实 Phase C 待实现项,本轮只修状态文案不动 backlog);3) 19 份未改动子标准 0 触碰;4) 本轮纯状态文案对齐,无新设计 / 无新规则 / 无 schema 变化
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md (Blocker 门槛 / 不得阻塞 / 本轮 initial round / OUT_OF_SCOPE 严格限定 3 份文件 9 处文案改动)

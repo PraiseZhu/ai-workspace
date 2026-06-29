@@ -1,0 +1,115 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: other
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: --old branch launchctl coverage; residual scan ps subprocess self-skip
+REVIEW_FOCUS_SOURCE: reviewer_inferred
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  Round 1 (REQUIRES_CHANGES):
+  [P2] Finding 1 — `--old=<key>` 路径不更新 launchctl(只加 OLD_ARG,line 225 又跳过 OLD_ARG,LC_HITS 永远空)
+  [P2] Finding 2 — 残留扫描 ps 子进程继承当前 env,可能被算成残留(只跳过 SELF_PID 和 PARENT_PID,未跳 ppid==SELF_PID 的扫描子进程)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/AI-Agent/Claude
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 无 approved plan baseline;无 git;cwd /Users/praise/AI-Agent/Claude;本轮在 Round 1 PASS 之外仅修复 Finding 1+2,无其他改动
+PROJECT_GOAL: 保持 ANTHROPIC_API_KEY 在 shell/launchctl/LaunchAgent plist 端到端一致
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 修复 Round 1 的 2 个 P2 finding(--old 路径不漏 launchctl + 残留扫描不假阳)
+SUCCESS_CRITERIA: bash -n 通过;--old=KEY 路径下 OLD_KEY_VARS 含真实变量名(launchctl getenv 命中);残留扫描中 ps 子进程(ppid==SELF_PID)被跳过 + env 无旧 key 变量
+IN_SCOPE: swap-key 脚本 line 91-95 区域(--old 分支)、line 586-621 区域(残留扫描)
+OUT_OF_SCOPE: 既有 launchctl print 路径在 macOS 不工作的历史问题(不在 Round 1 finding 内);第三把 key sk-LY7***;残留进程实际重启
+USER_ACCEPTED_DECISIONS: 残留扫描只报告不动手(Round 1 决策延续);plist 修改用 plutil;LaunchAgent 限定 ~/Library/LaunchAgents/*.plist
+CHANGESET_OR_PLAN: |
+  === Finding 1 修复:--old 分支补做 launchctl 扫描 ===
+
+  改前(原 round-1 已经在的代码):
+    # --old 参数直接覆盖（优先级最高）
+    if [[ -n "$OLD_KEY_ARG" ]]; then
+      add_old "$OLD_KEY_ARG" "OLD_ARG"
+    else
+      ...枚举式 launchctl 发现...
+    fi
+
+  改后:
+    # --old 参数直接覆盖（优先级最高）
+    if [[ -n "$OLD_KEY_ARG" ]]; then
+      # 扫 launchctl 已知 provider,把值等于 OLD_KEY_ARG 的变量以真实变量名入候选
+      # 用 launchctl getenv 逐个探测(macOS `launchctl print .../environment` 不可用,只能 per-var 查)
+      # add_old 按值去重 → 真实变量名先入,后面 OLD_ARG 自然被吸收;
+      # launchctl 中无匹配 → OLD_ARG 兜底,确保 OLD_KEYS 非空
+      CANDIDATE_PROVIDERS_OLD=(ANTHROPIC OPENAI DEEPSEEK GEMINI GOOGLE MISTRAL COHERE NOVA LITELLM LLM)
+      for provider in "${CANDIDATE_PROVIDERS_OLD[@]}"; do
+        vname="${provider}_API_KEY"
+        vval="$(launchctl getenv "$vname" 2>/dev/null || true)"
+        if [[ -n "$vval" ]] && [[ "$vval" == "$OLD_KEY_ARG" ]]; then
+          add_old "$vval" "$vname"
+        fi
+      done
+      # 兜底:launchctl 无匹配时,至少把 OLD_KEY_ARG 加入候选(文件层替换仍生效)
+      add_old "$OLD_KEY_ARG" "OLD_ARG"
+    else
+      ...
+
+  备注:Codex Round-1 建议用 launchctl print/枚举,实测在 macOS 上 `launchctl print gui/<uid>/environment` 返回 "Bad request",
+       脚本已有的 else 分支也是因为这个原因走 fallback CANDIDATE_PROVIDERS;Finding 1 修复采用同一可用路径(launchctl getenv per-var)。
+
+  === Finding 2 修复:残留扫描 env -u + ppid skip ===
+
+  改前:
+    while IFS= read -r line; do
+      line="${line#"${line%%[![:space:]]*}"}"
+      pid="${line%% *}"
+      rest="${line#* }"
+      [[ "$pid" == "$SELF_PID" || "$pid" == "$PARENT_PID" ]] && continue
+      ...
+    done < <(ps -E -ww -A -o pid=,command= 2>/dev/null)
+
+  改后:
+    # 用 env -u 清掉所有候选旧 key 变量,从源头防止 ps 子进程继承到 env 里造成假阳
+    declare -a SCAN_UNSET=()
+    for ((__i=0; __i<${#OLD_KEY_VARS[@]}; __i++)); do
+      __v="${OLD_KEY_VARS[$__i]}"
+      [[ "$__v" == "OLD_ARG" ]] && continue
+      SCAN_UNSET+=("-u" "$__v")
+    done
+    SCAN_UNSET+=("-u" "ANTHROPIC_API_KEY")  # 兜底:常见来源总是清
+
+    # ps -o pid=,ppid=,command= ─ read 用三参数版,默认 IFS 自动 trim 前导空格,最后变量收尾巴
+    while read -r pid ppid rest; do
+      [[ -z "$pid" ]] && continue
+      # 跳过自身、父 shell、以及自己派生的扫描子进程
+      [[ "$pid" == "$SELF_PID" || "$pid" == "$PARENT_PID" || "$ppid" == "$SELF_PID" ]] && continue
+      ...
+    done < <(env "${SCAN_UNSET[@]}" ps -E -ww -A -o pid=,ppid=,command= 2>/dev/null)
+
+  双重保险:
+  (a) env -u 在 ps 进程启动前剥离所有旧 key 变量 → ps 自己的 env 看不到老 key 字符串
+  (b) ppid==SELF_PID 跳过 → 即使 (a) 失效(用户自定义 OLD_KEY_VARS 集合不完整),自身派生子进程也不会被算进残留
+
+VALIDATION_EVIDENCE: |
+  (1) bash -n /Users/praise/AI-Agent/Claude/capabilities/source/bin/swap-key — 通过
+  (2) Finding 1 修复独立测试:
+      launchctl setenv ANTHROPIC_API_KEY <TEST_OLD>
+      OLD_KEY_ARG=<TEST_OLD> 走修复后逻辑
+      → OLD_KEYS=[<TEST_OLD>], OLD_KEY_VARS=[ANTHROPIC_API_KEY]
+      (Round-1 修复前是 [OLD_ARG],后续 LC_HITS 不命中;现在 [ANTHROPIC_API_KEY] 命中后会进 launchctl setenv 路径)
+  (3) Finding 2 修复独立测试:
+      故意 export ANTHROPIC_API_KEY=<TEST_FAKE> 模拟"swap 时旧 key 还在当前 shell env"场景
+      运行修复后的扫描逻辑(SCAN_UNSET=-u ANTHROPIC_API_KEY)
+      → 总命中: 0;其中是 ps 子进程的: 0 ✓(env -u 剥离 + ppid skip 双保险都生效)
+
+KNOWN_LIMITATIONS: |
+  (a) Finding 1 修复继承了原 fallback path 的 CANDIDATE_PROVIDERS 硬编码列表(ANTHROPIC OPENAI DEEPSEEK GEMINI GOOGLE MISTRAL COHERE NOVA LITELLM LLM);
+      未来出现新 provider 名要同步更新 — 但这是 Round-1 即存在的限制,不是 Round-2 新引入
+  (b) Finding 2 修复中 SCAN_UNSET 从 OLD_KEY_VARS 推导,如果 OLD_KEY_VARS 漏了某变量名则该变量不会被 unset;
+      但额外补了 ANTHROPIC_API_KEY 兜底,覆盖最常见来源
+  (c) 修复后未端到端实跑完整 swap-key(本会话没有再次轮换 key 的真实需求);
+      只过了 bash -n + 两个独立 simulator 验证
+
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: 见 ~/.claude/commands/review.md "Follow-up 窄口逃生门" 节;本轮属 followup,只检查 PREVIOUS_FINDINGS 是否修复 + direct downstream

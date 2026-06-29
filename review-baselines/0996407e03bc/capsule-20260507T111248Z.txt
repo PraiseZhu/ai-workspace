@@ -1,0 +1,80 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: 字段齐
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: SKILL.md 仅 prepend 2 行 anchor (akb-backlink + akb-interface) 正文 0 改; 5 件套契约准确 + status 暂保 candidate (留 §7); wiki cleanup 只删 line 71-72 (待建) 保留 line 70 harness-engineering 已建; P1d phase report 完整; 不越界承诺 LLM judgment / Full Stocktake / cc-local-llm 真实 evaluator
+REVIEW_FOCUS_SOURCE: plan
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: 无
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: 无 (iCloud + Obsidian vault, 非 git)
+BRANCH: 无
+BASELINE: P1d v3 §1 baseline + §2 P1d-0 docs/SKILL.md/wiki cleanup/phase report 完成
+PROJECT_GOAL: AKB2.0 工具库 cc-skill-stocktake 从 candidate/L0 升 active/L1; L1 仅验 deterministic 工具契约; LLM judgment 真实质量留 L2; automation_allowed false 全程; 不升 L2; 0 user-handoff
+PROJECT_GOAL_SOURCE: user_latest (post Codex plan APPROVED 2026-05-07T10:59:04Z)
+CURRENT_TASK_GOAL: Review 1 验证 P1d §2 docs/SKILL.md/wiki cleanup/phase report 质量;不审 C-4 evidence (本轮未跑);不审 status 升级动作 (那是 §7)
+SUCCESS_CRITERIA: |
+  SKILL.md sha256 b8050d3c236a → df16be83df67 (净增 298b 仅 anchor 行,正文 0 改);
+  4 对照 SKILL.md byte-identical 守住;
+  bundled scripts byte-identical 守住;
+  5 件套 frontmatter 含 backlink_status: linked / runtime_mutation_allowed: false / workspace_version 升 / status_change_reason 加;
+  status 暂保 candidate (4 件套, wiki active 因 Phase D 已升);
+  eval_level 暂保 L0;
+  wiki line 71-72 (待建) 删除, line 70 harness-engineering (已建) 保留;
+  wiki (待建) grep 0 命中 (§grep.1);
+  wiki ../concepts grep ≥ 1 命中 (§grep.2 反向断言保留 harness-engineering);
+  P1d phase report 7 段齐 (range/不变量/baseline/SKILL.md hash/5件套修改/wiki cleanup/status/链接);
+  global automation_allowed: true = 0 (P0 守门);
+  不调外部 LLM / 不联网 / 不依赖 localhost (本轮无相关动作)
+IN_SCOPE: |
+  AKB2.0/toolbox/interfaces/cc-skill-stocktake.md (sha=ed0c09a6f816)
+  AKB2.0/toolbox/tools/cc-skill-stocktake.md (sha=5ee30fcb91f2)
+  AKB2.0/toolbox/registry/cc-skill-stocktake.md (sha=d8d82caaaed5)
+  AKB2.0/toolbox/evals/cc-skill-stocktake.md (sha=773fe1db4e20)
+  AKB2.0/wiki/tools/cc-skill-stocktake.md (sha=2fecf7f6405e)
+  AKB2.0/docs/phase-c-reports/p1d-cc-skill-stocktake-l1-gate-2026-05-07.md (新建)
+  ~/.codex/skills/cc-skill-stocktake/SKILL.md (sha=df16be83df67, 旧 52d10db4618d)
+OUT_OF_SCOPE: |
+  C-4 L1 smoke evidence (本轮未跑, 留 §4)
+  C-5 Tool Intake Gate (留 §6)
+  status 升级 active/L1 (留 §7)
+  4 对照 SKILL.md (cc-{executable-plan, review, akb-search, local-llm}) 任何修改
+  bundled scripts (scan/quick-diff/save-results) 任何修改
+  真实 ~/.claude/skills/ + ~/.codex/skills 任何 skill
+  llama-swap.yaml / cron / LaunchAgent / settings.json
+USER_ACCEPTED_DECISIONS: |
+  evaluator path = deterministic mock (per user 2026-05-07);
+  L1 仅验 deterministic 工具契约 / schema / runner / 隔离 / 失败边界;
+  LLM judgment 真实质量留 L2;
+  全 Claude 自动 (0 user-handoff);
+  Plan v3 source of truth: ~/.claude/plans/joyful-squishing-moonbeam.md;
+  Codex plan review APPROVED (54ef06fd3daf, 2026-05-07T10:59:04Z) 后才 ready-for-implementation
+CHANGESET_OR_PLAN: |
+  §2.1 SKILL.md prepend 2 anchor 注释 (cc-skill-stocktake/SKILL.md sha 52d10db4618d → df16be83df67, +298b 仅 anchor 行 + 1 空行);
+  §2.2 wiki cleanup: 删 line 71-72 待建 wikilink (skill-lifecycle + freshness-tracking), 保留 line 70 harness-engineering 已建链接;
+  §2.3 5 件套 frontmatter 字段:
+    - interfaces/tools/registry/evals: 加 status_change_reason / prior_status / runtime_mutation_allowed (4 件套), workspace_version 升 df16be83df67, backlink_status pending → linked;
+    - evals 额外: 移除 needs_l1_fixture_design 标注; fixture_path 指 evidence pack; L1 fixture plan 段重写为 P1d v3 6 case deterministic mock; 升级历史加 P1d 行;
+    - wiki: status 保 active (Phase D BL-C3-001 已升, P1d 不动 status, 只追加 status_change_reason 加 P1d 标记 + p1d_round 字段);
+  §2.4 P1d phase report (P1d L1 gate 2026-05-07.md) 新建 7 段;
+  §grep.2 plan logic patch (in-scope, plan range 范围内): 反向断言 已建概念链接保留
+VALIDATION_EVIDENCE: |
+  SKILL.md anchor prepend 实测: sha 52d10db4618d → df16be83df67, line 6-7 含 akb-backlink + akb-interface 双 anchor;
+  4 对照 SKILL.md byte-identical 5 件套修改前后实测全 ✓ (cc-{executable-plan: 5af73fdadd91, review: 592cf3ed4b2c, akb-search: b669380de8a0, local-llm: 3a31ebe4f593});
+  bundled scripts byte-identical 5 件套修改前后实测全 ✓ (scan: b1f16b586e7e, quick-diff: e8b48f77d9e3, save-results: 250968532dc3);
+  wiki (待建) 0 命中 (§grep.1);
+  wiki ../concepts 1 命中 (line 71 harness-engineering 已建保留);
+  global automation_allowed: true 0 命中 (P0 守门);
+  5 件套 frontmatter 验: interfaces sha ed0c09a6f816 含 status_change_reason + backlink_status: linked + runtime_mutation_allowed: false + workspace_version: df16be83df67;
+  P1d phase report 7 段齐: §1 范围与不变量 + §2 §1 baseline 结果 + §3 SKILL.md Hash Record + §4 5 件套 frontmatter 修改 + §5 wiki cleanup record + §6 当前 status + §7 链接
+KNOWN_LIMITATIONS: |
+  本 Review 1 不审 C-4 evidence (本轮未跑);
+  evidence pack outputs/ 全空 (待 §4 写入);
+  status 4 件套保 candidate, eval_level L0, wiki active (Phase D 已升, 不一致是设计选择);
+  AKB2.0 非 git, 用 sha256 + grep 替代 diff;
+  L1 不验 LLM judgment 质量是设计如此 (deterministic mock + reason hardcoded; 留 L2)
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准

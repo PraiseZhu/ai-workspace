@@ -1,0 +1,71 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 Phase B B1 pilot followup review;只验上一轮 P2 finding(Intake Gate 7 项硬指标缺逐样本追溯 + active candidate gate_reason: TBD)是否闭环
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 9 个 candidate gate_reason TBD 是否已改为可追溯拟判理由(B1-001 上轮已展示 walkthrough); 登记表是否已加 INTAKE-GATE §4 7 项硬指标 × 10 样本矩阵; active 路径每条样本是否能独立验证 7 项全过(避免人工断言); needs_repair 路径每条样本是否精确指出违反硬指标编号
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  上一轮(2026-05-03 08:24Z)P2 finding:Intake Gate 判定缺少逐样本 7 项追溯
+  - B1-001 walkthrough 有完整 7 项展开,B1-002 ~ B1-010 只在 pilot 报告聚合
+  - 多个 active candidate gate_reason: TBD(B1-002/003 是纯 TBD;B1-006/007/008/009 含拟判但前缀 TBD;)
+  - 验收命令:rg -n "B1-00[2-9]|B1-010|硬指标|gate_reason" 应每个样本可见 7 项判定
+  - 验收命令:rg -n "gate_reason: \\|\\n  TBD" staging/candidate/phase-b-validation 应 0 active 命中
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git 项目;baseline.head N/A;本轮唯一改动 = 10 candidate frontmatter gate_reason 字段 + 登记表 §1.1 新增 INTAKE-GATE 7 项硬指标矩阵。其他 4 schema/report 文件未触碰;0 修改 11 ready 标准。
+PROJECT_GOAL: AKB 2.0 Phase B B1 pilot 闭环 — 让 7 项硬指标判定可独立验证
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 修复上一轮 P2(7 项硬指标逐样本追溯缺失 + active gate_reason TBD),让 B1 pilot 真正达到 passed 阈值
+SUCCESS_CRITERIA: |
+  P2 闭环:
+  1) 10 个 candidate gate_reason 全部从 TBD 改为可追溯拟判理由(active 7 条逐项展开 7 项硬指标判定;needs_repair 3 条精确指出违反硬指标编号 #2/#3/#4/#5/#7)
+  2) 登记表 §1.1 新增 INTAKE-GATE §4 7 项硬指标 × 10 样本矩阵(每行 1 样本 × 8 列:7 项硬指标 + 拟 gate_decision)
+  3) 矩阵符号清晰:✅ 过 / ✗ 不过 / ⚠️ 边界 / n/a 不适用
+  4) §1.1.1 矩阵验收章节明示:active 7 条全过 + needs_repair 3 条按预期拒绝模式触发
+  反向验收:`grep -A 1 "TBD" staging/candidate/phase-b-validation/*.md` 0 命中
+  正向验收:`grep -nE "INTAKE-GATE.*7 项硬指标|^\| B1-00[1-9]"` 在登记表命中 13 行(标题 + 10 数据行 + 矩阵验收说明)
+IN_SCOPE: 11 文件改动:10 candidate frontmatter gate_reason + 登记表 §1.1 + §1.1.1 新增矩阵章节
+OUT_OF_SCOPE: 上一轮已通过的内容(命名 / page_status / graph_role / 12 文件不变量等);Phase B B2 阶段;Phase C 实现;其他 ready 标准
+USER_ACCEPTED_DECISIONS: 1) 修改 candidate frontmatter gate_reason(Phase B candidate 是 staging,字段修改不影响 ready 标准);2) 登记表加矩阵章节让 7 项硬指标判定独立可验证;3) needs_repair candidate 不验所有 7 项,只验关键拒因(#2 #4 等)— 矩阵中标 n/a 是合规
+CHANGESET_OR_PLAN: |
+  ## 10 candidate frontmatter gate_reason 改动
+  
+  | sample_id | 改动 |
+  |---|---|
+  | B1-001 karpathy | TBD → 7 项逐项展开拟 active 理由 |
+  | B1-002 harness-eng | TBD(reviewer 在登记表标拟判) → 7 项展开 + 触发 standard_gate(research) |
+  | B1-003 goal-driven | TBD(reviewer 在登记表标拟判) → 7 项展开 |
+  | B1-004 awesome-prompts | TBD;needs_repair 强候选... → 拟 needs_repair + 精确拒因(#2 #4) |
+  | B1-005 upstream-skills | TBD;needs_repair 强候选... → 拟 needs_repair + 精确拒因(#2 #4) |
+  | B1-006 skill-vs-infra | TBD;模板边界候选... → 拟 active(模板边界 P3) + 7 项展开 |
+  | B1-007 skill-cross-call | TBD;synthesis 模板候选... → 拟 active + 7 项展开 + synthesis 模板 |
+  | B1-008 jenny-wen | TBD;design 模板拟 active... → 拟 active + 7 项展开 + design 模板 |
+  | B1-009 figma-onclick | TBD;design 模板拟 active... → 拟 active + 7 项展开 + design 模板 |
+  | B1-010 legacy-mcp | TBD;needs_repair 强候选(用户预期符合) → 拟 needs_repair → 弃用+新建 + 6 拒因列出 |
+  
+  ## 登记表新增章节
+  
+  - §1.1 INTAKE-GATE §4 7 项硬指标 × 10 样本 矩阵(P2 Finding 闭环):10 行 × 8 列(sample_id + 7 项 + 拟 gate_decision),符号 ✅/✗/⚠️/n/a
+  - §1.1.1 矩阵验收:active 7 条全过 + needs_repair 3 条精确拒因 + 0 active fail 任一硬指标 + 3 needs_repair 全部按预期拒绝模式触发
+VALIDATION_EVIDENCE: |
+  本地 grep 验收全过:
+  - 反向 grep "TBD" staging/candidate/phase-b-validation/*.md → 0 命中(✓ 全部已改)
+  - 正向 grep "INTAKE-GATE §4 7 项硬指标" 登记表 → 命中 line 33(矩阵章节标题)
+  - 矩阵 10 数据行 grep → line 40-49 全部命中(B1-001 ~ B1-010)
+  - 矩阵符号使用:✅(active 7 项 + 需 partial 项)/ ✗(needs_repair 拒因)/ ⚠️(边界)/ n/a(needs_repair 不验项)
+  - 7 active 在矩阵中 7 项全部 ✅(B1-006 #5 标 ⚠️ 模板边界 P3 缺口,gate_reason 已注明,不算 fail)
+  - 3 needs_repair 在矩阵中精确指出违反硬指标编号(B1-004/005 拒因 #2 #4 / B1-010 拒因 #3 #4 #5 #7)
+KNOWN_LIMITATIONS: |
+  1) B1-006 #5 frontmatter+结构 标 ⚠️ 模板边界(内容混合 source + project),gate_reason 字段已注明并指向 §2.3 P3 缺口;不影响"active 7 项全过"判定(P3 ≠ fail);
+  2) B1-001 矩阵中 7 项全部 ✅ 是因为已在 walkthrough 中独立展开过(本矩阵汇总)— 不是新展开;
+  3) needs_repair candidate 矩阵中关键项标 n/a(因为 candidate 自身的 future_q/挂节点不应该被强制达标 — 拒绝是预期行为);
+  4) Phase B 报告(phase-b-pilot-validation-2026-05-03.md)未本轮更新(已在 §3 / §6 给了聚合判定;矩阵在登记表 §1.1 — 报告通过引用登记表保持一致);
+  5) 0 修改 11 ready 标准;0 写 wiki/toolbox active;0 接旧链路 — 守住所有 P1 收口锁定不变量
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md (Follow-up 窄口逃生门 + 收敛上限:同 root cause 最多阻塞 2 轮)

@@ -1,0 +1,85 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 C-3 后续 L4 Pilot 第一批 active 落地;Phase A→D 第一次创建 wiki/ active;不写 promote.py 纯手工;权威 L3 = manifests/lint/2026-05-04-phase-c3-gate-proposal.jsonl + akb2-gate-check-e349f0a3b1aa
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: AKB2.0 第一次 wiki/ active 写入合规性; reviewer 显式授权 + 独立 gate_reason; materialize_graph_link 是否真实可达; L4 manifest decision_refs 引上游权威 L3; 越权护栏(0 改 candidate / 0 改 11+8 ready 标准 / 0 改 toolbox active / 0 接旧链路 / 0 LLM)
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: 本轮非代码变更而是 wiki/ active markdown + manifest 创建;上轮 baseline (last_review_domain=app_code) 是 C-3 Gate gate_check.py code review,与本轮任务不同
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: cwd-based(无 git);上轮 baseline (c9c2dd365172) 是 Phase 1 schema layout APPROVED + C-3 Gate code APPROVED,与本轮 L4 Pilot 不同任务;本轮以 manifests/lint/2026-05-04-phase-c3-gate-proposal.jsonl mtime 为 diff 起点
+PROJECT_GOAL: 把 AKB2.0(Karpathy-style LLM Wiki in Obsidian)从空知识库推到第一批 wiki/ active 内容落地;reviewer 是 praise + Claude Code 协同
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: L4 Pilot 第一批 — 把 C-3 L3 提议的 7 条 active 中 3 条(karpathy / harness-eng / jenny-wen)实际升 active,创建 wiki/<dir>/<slug>.md 真实文件,完成 Phase A→D 第一次 active 数据生产
+SUCCESS_CRITERIA: 1) 3 条 active 各有 reviewer 独立 gate_reason(不复述 L3 proposed); 2) materialize 至少 1 条 related_*; 3) L4 manifest decision_refs 引上游权威 L3; 4) L4 manifest 写独立文件 manifests/ingest/2026-05-04-l4-pilot.jsonl; 5) 0 改 candidate; 6) 0 改 11 docs/ + 8 docs/toolbox/ ready 标准; 7) 0 改 toolbox/<active>/; 8) 0 接旧 fetch/synth/translate/NLM/cron / 0 LLM; 9) JSONL 严格语法; 10) graph pending manifest 收口 25 条 pending node
+IN_SCOPE: wiki/sources/karpathy-intro-to-llms.md / wiki/sources/harness-engineering-deep-eval.md / wiki/designs/jenny-wen-ai-design-philosophy.md / wiki/sources/00-Index.md / wiki/designs/00-Index.md / manifests/ingest/2026-05-04-l4-pilot.jsonl / manifests/graph/pending-nodes-2026-05-04.jsonl / docs/phase-c-reports/l4-active-pilot-validation-2026-05-04.md
+OUT_OF_SCOPE: 余 4 条 L3 active 提议(下批);3 条 needs_repair candidate;promote.py 工具实现(用户明确不写);C-2 Index updater 工程化;pending 25 条 graph node 实际建立;C-1 Lint CLI;C-4 Graph Context Pack;旧 AKB / Project AKB
+USER_ACCEPTED_DECISIONS: 1) 权威 L3 manifest = manifests/lint/2026-05-04-phase-c3-gate-proposal.jsonl + operation_id akb2-gate-check-e349f0a3b1aa(NOT my akb-gate-check-08afbb57895a 也 NOT manifests/ingest/2026-05-04.jsonl);2) Pilot 缩 7→3;3) 不写 promote.py 纯手工;4) reviewer = praise + assisted_by Claude Code;5) L4 manifest 写独立文件;6) graph pending 同期建;7) materialize 用同批 active cross-reference 满足"至少 1 条 related_*"
+CHANGESET_OR_PLAN: |
+  本轮新增 8 个文件(纯文档+manifest;0 代码;0 测试):
+
+  1. wiki/sources/karpathy-intro-to-llms.md(active source 页,从 candidate 提升)
+     - frontmatter: page_status=active / gate_decision=active / gate_reason(reviewer 独立 113 字)/ reviewer=praise / assisted_by=Claude Code / reviewed_at=2026-05-04 / promoted_from=staging/candidate/.../karpathy-intro-to-llms--phase-b--2026-05-03.md / l4_manifest_ref={manifest_path, l3_manifest_path, l3_operation_id=akb2-gate-check-e349f0a3b1aa}
+     - related_sources: [[harness-engineering-deep-eval]](同批 cross-ref materialize)
+     - pending_graph_nodes_ref: manifests/graph/pending-nodes-2026-05-04.jsonl
+     - 正文 6 段(TLDR / 关键发现 / 核心论点 / 证据 / 局限 / 与现有知识关系)承接 candidate
+
+  2. wiki/sources/harness-engineering-deep-eval.md(active source 页)
+     - frontmatter 同结构,gate_reason 117 字
+     - related_sources: [[karpathy-intro-to-llms]] + [[jenny-wen-ai-design-philosophy]](双向中枢 materialize 2 条)
+     - 9 条 pending graph nodes(含 entity-anthropic 与 jenny-wen 共享 shared_with)
+
+  3. wiki/designs/jenny-wen-ai-design-philosophy.md(active design 页)
+     - frontmatter 同结构,gate_reason 119 字
+     - related_sources: [[harness-engineering-deep-eval]]
+     - 8 条 pending graph nodes
+
+  4. wiki/sources/00-Index.md / wiki/designs/00-Index.md
+     - 最小初始化主索引;承接 FOLDER-STRUCTURE §1 主索引硬规则
+     - 分组规则承接 PAGE-TEMPLATES §6 source-index / design-index
+     - 列出本批 3 条 active(2 source + 1 design)
+
+  5. manifests/ingest/2026-05-04-l4-pilot.jsonl(L4 manifest,3 record)
+     - schema_version: akb-l4-promotion-v1
+     - proposal_level: L4 / operation: l4_active_promotion / operation_id: akb2-l4-promote-<uuid12>
+     - decision_refs: {l3_manifest_path: manifests/lint/2026-05-04-phase-c3-gate-proposal.jsonl, l3_operation_id: akb2-gate-check-e349f0a3b1aa}
+     - materialized_related_links + pending_graph_nodes + pending_manifest_ref
+     - reviewer_authorization: explicit / reviewer_authorization_at / forbidden_active_write_guard: false / not_active_promotion: false / outcome: promoted
+     - AUTOMATION §6.3 11 字段最小集齐(started_at / finished_at / source / reason / affected_files / rollback)
+
+  6. manifests/graph/pending-nodes-2026-05-04.jsonl(graph pending,25 record)
+     - schema_version: akb-graph-pending-v1
+     - 每条:source_active_path / pending_target / target_type / reason / evidence_snippet / candidate_first_seen
+     - shared_with 字段标注跨 active 共享 pending(entity-anthropic)
+
+  7. docs/phase-c-reports/l4-active-pilot-validation-2026-05-04.md(本验证报告,~210 行)
+     - §1-9:背景/3 active 清单/materialize 策略/不变量自检表(11 项全 PASS)/L4 manifest 字段对账/文件清单/与上游 L3 对比/已知边界/修订历史
+VALIDATION_EVIDENCE: |
+  执行命令(均成功):
+
+  A. JSONL 严格语法 — `python3 -c "import json; ..."` 两个 manifest 全 OK
+  B. wiki active 文件清单 — `find wiki -name "*.md" -not -name "00-Index.md" -newer L3` 输出 3 条
+  C. 00-Index 计数 — `find wiki -name "00-Index.md"` 输出 2 条
+  D. candidate 0 改 — 3 个 candidate mtime 仍 May 3 21:23-21:24(本批操作发生在 May 4 11:39)
+  E. 11 docs/ ready 标准 0 改 — `find docs -maxdepth 1 -name "AKB-2.0-*.md" -newer L3` 输出空
+  F. 8 docs/toolbox/ ready 标准 0 改 — `find docs/toolbox -name "AKB-2.0-*.md" -newer L3` 输出空
+  G. 根 AKB-2.0-CONTENT-STANDARD.md 0 改 — `find . -maxdepth 1 ... -newer L3` 输出空
+  H. toolbox/<active>/ 0 改 — `find toolbox -name "*.md" -newer L3` 输出空
+  I. 同批 cross-ref 双向打通 — karpathy→harness, harness→karpathy+jenny-wen, jenny-wen→harness 全部真实 wikilink
+  J. L4 manifest 行数: 3, graph pending manifest 行数: 25
+  K. frontmatter 必填字段抽样 — 3 条 active 全部含 page_status=active / gate_decision=active / gate_reason / reviewer=praise / assisted_by=Claude Code / reviewed_at=2026-05-04 / promoted_from / l4_manifest_ref
+KNOWN_LIMITATIONS: |
+  1. evidence_paths 字段引用 "AKB/research/..." 历史 NLM 报告路径(继承自 candidate frontmatter,active 不修改)— 这是读引用不是越权写入,与"0 接旧链路"不冲突
+  2. pending 25 条 graph node 暂未 materialize — 等后续 active 入库或 reviewer 显式建,本 plan 不强制建
+  3. C-2 Index updater 未实施 — 本批 wiki/<dir>/00-Index.md 手工写,后续工程化是独立 phase
+  4. wiki/concepts / wiki/entities / wiki/projects / wiki/synthesis / wiki/tools 5 个 subdir 本批未触碰(只动 sources/ designs/),其 00-Index.md 也不属于本批范围
+  5. toolbox/, archive/, attachments/, raw/ 未触碰
+  6. 余 4 条 L3 active 提议 + 3 条 needs_repair 留下批
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: 引用 ~/.claude/commands/review.md 审查标准节(REQUIRES_CHANGES Blocker 门槛 + 不得阻塞清单 + 禁止行为)

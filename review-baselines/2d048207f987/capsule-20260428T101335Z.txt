@@ -1,0 +1,62 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: runtime active (live DB untouched); trigger surface (skill sync correctness); state/baseline (probe isolation); generation surface (redaction + canonical hash logic); validation/runtime health (tool execution)
+REVIEW_FOCUS_SOURCE: domain_matrix
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: No git history (no commits). BASELINE_CONFIDENCE: low. cwd: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code. All files are untracked new creates or modifications to ~/.codex/ references.
+PROJECT_GOAL: Stabilize ECC infrastructure — drift detection tooling, fix stale agentic content in Codex skill references, read-only state health probe, permission hardening preview, EOD sync patch preview. Boundary: no live ~/.claude modifications.
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: ECC 基建优化计划 v2 — 6 deliverables: (1) redaction helper module, (2) source drift detection script, (3) state health + probe tool, (4) permission hardening plan (preview only), (5) EOD sync patch preview, (6) fix cc-workday-eod + cc-workday-sod Codex references.
+SUCCESS_CRITERIA: (1) Drift comparison uses canonical hashes (scrub + sort-keys for JSON); (2) Probe writes only to tmpDB, live state.db sessions/skill_runs remain 0; (3) cc-workday-eod: no auto-commit, no agentic-violation writes, no agentic: block in digest template; (4) cc-workday-sod: no weak_rules in briefing template; (5) Hardening plan is patch preview only, no live settings changes; (6) EOD patch preview documents all changes with validation checklist.
+IN_SCOPE: ecc/ai-infra/lib/redaction-helper.mjs, ecc/ai-infra/sync/check-source-drift.mjs, ecc/ai-infra/sync/ecc-state-health.mjs, ecc/ai-infra/reports/claude-permission-hardening-plan.md, ecc/ai-infra/reports/eod-sync-patch-preview.md, ecc/ai-infra/inventory/live-drift.json, ecc/ai-infra/reports/live-drift.md, ecc/ai-infra/reports/ecc-state-health.md, ~/.codex/skills/cc-workday-eod/references/original-skill.md, ~/.codex/skills/cc-workday-sod/references/original-skill.md
+OUT_OF_SCOPE: workspace skills/workday-sod/SKILL.md sync (awaiting authorization), permission hardening application (preview only), live ~/.claude runtime files, ECC source at /everything-claude-code/ (not available locally)
+USER_ACCEPTED_DECISIONS: (1) No live ~/.claude modifications in this session. (2) Drift between live paths using $HOME vs workspace using $HOME/.../... is expected and documented. (3) Workspace workday-sod still 103 lines behind live — sync documented but not applied. (4) Probe creates tmpDB for write-path verification only.
+CHANGESET_OR_PLAN: |
+  NEW files (ecc/ai-infra/):
+    lib/redaction-helper.mjs          — scrub() + sha256() + canonicalJson() + fileCanonical()
+    sync/check-source-drift.mjs       — 4-scope drift detection, canonical hashes, --dry-run/--write-report
+    sync/ecc-state-health.mjs         — read-only live DB health + tmpDB probe mode
+    reports/claude-permission-hardening-plan.md — 3 profiles, risk summary, patch previews
+    reports/eod-sync-patch-preview.md — 9 documented changes, validation checklist
+    inventory/live-drift.json         — 672 files checked, 201 drifted (generated output)
+    reports/live-drift.md             — human-readable drift markdown (generated output)
+    reports/ecc-state-health.md       — DB health snapshot (generated output)
+
+  MODIFIED (Codex references — ~/.codex/, not in workspace git):
+    cc-workday-eod/references/original-skill.md:
+      - EOD-1: removed 5-step auto-commit block -> read-only check + commit-projects reference
+      - EOD-5.3: replaced agentic audit section -> strikethrough 已下线 note
+      - Digest template: removed agentic: { compliance, weak_rules, recent_violations } block
+      - Report template: 自动提交: 已提交 X -> 未提交: X 个文件（如需提交请说"提交代码"）
+    cc-workday-sod/references/original-skill.md:
+      - Digest field list: 'agentic': 合规状态 -> ~~'agentic': 已下线~~
+      - SOD-7 briefing: removed **薄弱项**: line referencing digest.agentic.weak_rules
+VALIDATION_EVIDENCE: |
+  ecc-state-health.mjs live run (2026-04-28T09:21:46):
+    Integrity: ok
+    sessions: 0 (unchanged before and after probe)
+    skill_runs: 0 (unchanged before and after probe)
+    skill_catalog: 291
+    schema_migrations: 2
+
+  Codex reference cleanup verification (grep):
+    cc-workday-eod: grep "agentic-violation|weak_rules|自动提交" -> only "不自动提交" (correct) and 已下线 note
+    cc-workday-sod: grep "weak_rules" -> no matches
+
+  redaction-helper.mjs: 19 function references, sha256 returns 64-char hex (correct)
+  check-source-drift.mjs: runs without errors, processed 672 files in previous session
+  ecc-state-health.mjs: probe PASS (all 4 steps: create_schema, insert_session, insert_skill_run, verify_read)
+  JSON secret patterns: sk- requires {20,} chars, Bearer, AKIA, ghp_, xoxb- patterns all present
+KNOWN_LIMITATIONS: (1) No git history, so diff-from-baseline is not possible; baseline confidence low. (2) mtime-based "source-newer" status in drift report is approximate on iCloud-synced filesystem. (3) cc-workday-eod drift still shows canonical-hash-different because live uses absolute paths vs $HOME in references — expected. (4) FTS shadow table filtering in probe is stateful multi-line parser (fragile if schema format changes, acceptable for current SQLite).
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: ai_infra domain matrix: runtime active, trigger surface, state/baseline, generation surface, validation/runtime health

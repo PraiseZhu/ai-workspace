@@ -1,0 +1,86 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: A2配置授权计划 Review 2 ai_infra: wrapper import boundary/mcp-entry python路径/sha256实测值/V3 diff命令/0 mutation守门
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: wrapper import boundary正确(core.search非scripts.mcp_server); mcp-entry command/python路径正确; sha256实测值已填入(非占位符); V3 diff命令可执行; 0 mutation守门
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/akb2-toolbox-evals/p1e-cc-akb-search-a2
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 无git repo; 6 deliverables创建于2026-05-08; wrapper-draft.py byte-identical with server.py(sha256=26055920); mcp-configs/settings.json/SKILL.md/五件套全0 mutation
+PROJECT_GOAL: cc-akb-search Unblock A2 — 技术正确性审查: wrapper只读合约/python路径/sha256/V3验证
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: Review 2 (ai_infra) — 审查A2技术deliverables的正确性和可执行性
+SUCCESS_CRITERIA: wrapper从scripts.core.search import search_knowledge(非scripts.mcp_server); command=pyenv python3 3.13.12路径正确; sha256实测值非占位符; V3 find+diff命令可执行; 0文件mutation
+IN_SCOPE: wrapper-draft.py(server.py)技术内容 / mcp-entry-draft.json命令路径 / a2-config-baseline.json sha256 / a2-verification-plan.md V3命令
+OUT_OF_SCOPE: docs_content格式(Review 1已审); A3实际执行; wrapper内部import链(curator等是search_knowledge内部依赖,不属wrapper边界)
+USER_ACCEPTED_DECISIONS: import boundary=scripts.core.search(非scripts.mcp_server); router=None(无LLM); include_summary强制False; pyenv python3 3.13.12(AKB/.venv缺mcp); PYTHONPATH=Project AKB root; settings.json不改(mcpServers双源冲突)
+CHANGESET_OR_PLAN:
+=== wrapper-draft.py (server.py) 技术内容 ===
+"""Import boundary: ONLY from scripts.core.search and scripts.utils.db
+NOT from scripts.mcp_server (exposes akb_manage write operations)
+Read-only contract: 0 file writes / 0 network calls / 0 DB writes / router=None"""
+
+from mcp.server.fastmcp import FastMCP, Context
+
+@asynccontextmanager
+async def app_lifespan(server: FastMCP):
+    from scripts.utils.db import CatalogDB  # ← scripts.utils.db (OK)
+    db = CatalogDB()
+    db.init_tables()
+    yield {"db": db, "router": None}
+
+@mcp.tool()
+def akb_search(query: str, semantic: bool = False, limit: int = 5, ctx: Context = None) -> dict:
+    from scripts.core.search import search_knowledge  # ← scripts.core.search (OK, NOT mcp_server)
+    res = _get_ctx(ctx)
+    result = search_knowledge(
+        query=query, db=res["db"], router=res["router"],  # router=None
+        semantic=semantic, limit=limit,
+        include_summary=False,  # 强制False — 调LLM非只读
+    )
+    return {"query": query, "total_results": len(result.get("results", [])), "results": [...]}
+
+=== mcp-entry-draft.json 技术内容 ===
+{
+  "akb-search": {
+    "command": "/Users/praise/.pyenv/versions/3.13.12/bin/python3",  ← 绝对路径
+    "args": ["/Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/plugins/claude-code-ai-infra/mcp-servers/akb-search-readonly/server.py"],  ← 绝对路径
+    "env": {"PYTHONPATH": "/Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB"}  ← Project AKB root
+  },
+  "_rationale": {
+    "command_choice": "pyenv python3 3.13.12含mcp包; AKB/.venv缺mcp包",
+    "pythonpath_choice": "Project AKB root使scripts.*可import",
+    "settings_json_excluded": "避免mcpServers双源冲突"
+  }
+}
+
+=== a2-config-baseline.json sha256 ===
+live_config.sha256: 04cb0509472fc0b7e3a36bd52f2a5b6a0d92a9d9160cd5c76a86dd7a95ca0406 (实测)
+mirror_config.sha256: 04cb0509472fc0b7e3a36bd52f2a5b6a0d92a9d9160cd5c76a86dd7a95ca0406 (实测, matches_live=true)
+skill_sha256: b669380de8a0cd4319f0c978f4cfa69d2757b004a8569fc3adac8f633637f982 (实测)
+a3_mutation_count: 4
+
+=== a2-verification-plan.md V3命令 ===
+PROJECT_AKB="/Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB"
+find "$PROJECT_AKB/index" "$PROJECT_AKB/notes" "$PROJECT_AKB/embeddings" \
+  \( -name "*.json" -o -name "*.jsonl" \) \
+  -exec shasum -a 256 {} \; 2>/dev/null | sort > "$TMPDIR/akb-before.txt"
+diff "$TMPDIR/akb-before.txt" "$TMPDIR/akb-after.txt"  ← 期望0 diff
+
+=== 0 mutation 守门验证 ===
+mcp-configs sha256: 04cb0509... (实测, 与baseline一致)
+settings.json mcpServers: {} (未改)
+SKILL.md sha256: b669380de8a0... (实测, 未改)
+五件套: 未写入任何文件
+
+VALIDATION_EVIDENCE: pyenv python3 import mcp exit=0已验证; PYTHONPATH=ProjectAKB root使scripts.core.search可import; V3 find命令可在ProjectAKB执行; mcp-configs sha256实测=baseline; 0 mutation confirmed
+KNOWN_LIMITATIONS: search_knowledge内部import scripts.pipeline.curator(wrapper层不负责内部实现); ProjectAKB/.venv无mcp包需用pyenv python3
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: ai_infra: runtime active/trigger surface/generation surface/state-baseline/validation

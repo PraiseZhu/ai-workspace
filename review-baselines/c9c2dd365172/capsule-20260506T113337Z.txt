@@ -1,0 +1,59 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 Active 正文质量宪法落地 v2.2 §S3+§P2+§P3+§S4 — manifest 7行JSONL + phase-c-report 收口 final review
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: manifest 7行JSONL语法+schema_version=akb-l4-rewrite-v3; 7 active 结构验收(fm≤25,H2≤30,必备节9节); 不变量(staging/raw/toolbox/旧manifest不得非预期改动); 报告与验收脚本输出一致; frontmatter黑名单(core_summary禁用)
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: result-20260506T102704Z.md — APPROVED, 0 findings. 7 active wiki 已审通过(fm 17-22, H2 22-28). 本轮新增 manifest + report 两件新产物。
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git 项目, baseline_key=c9c2dd365172(cwd hash), review_status=approved(result-20260506T102704Z.md). 本轮新增文件: manifests/ingest/2026-05-05-active-rewrite.jsonl(mtime=2026-05-06T19:27) + docs/phase-c-reports/active-page-constitution-rewrite-validation-2026-05-06.md(mtime=2026-05-06T19:29). 7 active wiki 已在前序 APPROVED review 中覆盖。
+PROJECT_GOAL: AKB2.0 wiki/ 目录 7 篇 active 页完成正文质量宪法(§3.1.3)落地重写，写入 manifest，输出 phase-c 验收报告，进入 Phase C 正式运营
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: §S4 final review — 覆盖本批新增产物(manifest + report) + 确认 7 active 不变量，生成最终 APPROVED
+SUCCESS_CRITERIA: manifest 7行JSONL语法通过; 7 active fm≤25 H2≤30 必备节9节; 0 unsupported_claim; 0 dead wikilink; 0 非预期 invariant 改动; 报告 verdict=PASS
+IN_SCOPE: manifests/ingest/2026-05-05-active-rewrite.jsonl(7行新建); docs/phase-c-reports/active-page-constitution-rewrite-validation-2026-05-06.md(新建); 7 active wiki 不变量 + 结构门; 3个Index文件(已验收)
+OUT_OF_SCOPE: toolbox/evals+tools+registry+interfaces 下 cc-review/cc-executable-plan 8个文件(Phase A p1a/p1b独立工作，plan明确不在本范围); 旧manifest 2026-05-04-l4-pilot.jsonl内容(18行,mtime 2026-05-05,未改动); staging/raw(空目录)
+USER_ACCEPTED_DECISIONS: 1)harness source 5条论点全标akb_interpretation(NLM报告是AKB生成文档); 2)LLM concept 1431字/CE concept 1667字低于1800偏好门——source-grounded约束已知取舍,Codex前轮APPROVED; 3)evidence_provenance全部用bridging_source_grounded(NLM报告是桥接源); 4)toolbox 8个文件属Phase A独立工作,不在invariant检查范围; 5)[[wikilink]]在harness source 维护记录是反引号包裹行内代码,非死链
+CHANGESET_OR_PLAN: 
+=== 新建1: manifests/ingest/2026-05-05-active-rewrite.jsonl (7行) ===
+[1] page_path=wiki/sources/karpathy-intro-to-llms.md template=source fm=44→22 h2=53→28 claims=5 unsupported=0 sections=9 graph=orphan_risk
+[2] page_path=wiki/sources/harness-engineering-deep-eval.md template=source fm=54→23 h2=58→27 claims=5 unsupported=0 sections=9 graph=healthy
+[3] page_path=wiki/sources/jenny-wen-ai-design-philosophy.md template=source fm=49→22 h2=55→28 claims=7 unsupported=0 sections=9 graph=healthy
+[4] page_path=wiki/concepts/large-language-model.md template=concept fm=38→17 h2=47→23 claims=4 unsupported=0 sections=9 graph=orphan_risk
+[5] page_path=wiki/concepts/harness-engineering.md template=concept fm=46→18 h2=50→22 claims=7 unsupported=0 sections=9 graph=healthy
+[6] page_path=wiki/concepts/context-engineering.md template=concept fm=38→17 h2=46→23 claims=11 unsupported=0 sections=9 graph=orphan_risk
+[7] page_path=wiki/designs/implementation-aware-design.md template=design fm=48→18 h2=54→24 claims=11 unsupported=0 sections=9 graph=healthy
+schema_version: akb-l4-rewrite-v3 (全部7行)
+
+=== 新建2: docs/phase-c-reports/active-page-constitution-rewrite-validation-2026-05-06.md ===
+- verdict: PASS
+- 10个验收节: 结构/必备节/Claim分布/fm黑名单/Manifest/Graph死链/Index/备份/不变量/Codex review
+- §P3 B1对应关系表已含
+- 已知遗留项: LLM/CE字数低于1800偏好门(source-grounded约束已知取舍)
+
+=== 7 active wiki 变更摘要(前序session已审通过，本轮验证不变量) ===
+karpathy: fm 44→22 H2 53→28 | harness: fm 54→23 H2 58→27 | jenny: fm 49→22 H2 55→28
+LLM-concept: fm 38→17 H2 47→23 | HE-concept: fm 46→18 H2 50→22 | CE-concept: fm 38→17 H2 46→23 | IAD-design: fm 48→18 H2 54→24
+
+VALIDATION_EVIDENCE:
+1. manifest JSONL语法: python3 json.loads 全7行通过 ✅
+2. fm≤25验收: karpathy=22 harness=23 jenny=22 LLM=17 HE=18 CE=17 IAD=18 — 全部PASS ✅
+3. H2≤30验收: karpathy=28 harness=27 jenny=28 LLM=23 HE=22 CE=23 IAD=24 — 全部PASS ✅
+4. 必备节: 7篇0 MISS ✅
+5. core_summary黑名单: 7篇0命中 ✅
+6. 死链: 9个wikilink全部slug存在，[[wikilink]]是反引号行内代码 — 0死链 ✅
+7. Index验收: sources/concepts/designs 3个00-Index.md均含7 active条目 ✅
+8. 备份: archive/active-pre-rewrite-2026-05-05/ 7个.md ✅
+9. 不变量: toolbox改动(8文件)均属Phase A p1a/p1b独立工作，旧manifest 18行未追加 ✅
+10. 前序Codex: result-20260506T102704Z.md APPROVED 0 findings ✅
+
+KNOWN_LIMITATIONS: 1)LLM concept ~1431字/CE concept ~1667字低于1800字偏好门，source-grounded约束已知取舍，前序Codex APPROVED; 2)concept/design的source_path字段未设，source_files_used按plan规格手动填入; 3)toolbox 8个文件属Phase A独立工作，不作为本批不变量违规
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: docs_content domain: source material / generated output / links/assets / metadata / validation

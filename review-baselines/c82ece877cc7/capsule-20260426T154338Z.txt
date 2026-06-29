@@ -1,0 +1,49 @@
+REVIEW_KIND: code
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+BRANCH: main
+BASELINE: HEAD=3c5e11a2e91d45f2a75b6ce6d3372578c29e6830, dirty worktree: 9 files modified (all本轮改动), 无执行前已有改动, 无未跟踪文件
+BASELINE_CONFIDENCE: high
+PROJECT_GOAL: AKB (AI Agent Knowledge Base) — 自动采集 AI Agent 领域文章，翻译为中文，生成精读笔记，通过飞书机器人提供问答
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 修复用户报告的 5 个 AKB pipeline bug（3 P1 + 2 P2）
+SUCCESS_CRITERIA:
+- [P1] Template heading 错位通过问题修复（严格匹配同一模板关键词集）
+- [P1] 重验证通过时清理 failed_reason
+- [P1] 恢复笔记 translate_status 重置为 pending
+- [P2] 缺失 note 文件计入验证报告
+- [P2] rejected/quality_error 笔记不进入 FTS/embedding（含 curator 批量路径）
+- 218 tests all pass
+- ruff lint clean (changed files)
+IN_SCOPE:
+- scripts/pipeline/trans_verifier.py (L2 heading 模板匹配 + L4 section index 修复)
+- scripts/commands/translate.py (verify-trans 缺失 note 处理 + 通过时清理 failed_reason)
+- scripts/commands/synthesize.py (恢复笔记重置 translate_status + rejected 不索引)
+- scripts/utils/db.py (get_items_without_embeddings + fts_rebuild 增加 synth_status='ok' 过滤)
+- scripts/utils/constants.py (新增 TEMPLATE_HEADING_KEYWORDS)
+- scripts/utils/worklog.py (mutex stale 检测)
+- scripts/main.py (verify-trans 新增 --status/--update-status 参数)
+- tests/test_trans_verifier_l2_heading.py (新增 5 个测试)
+- tests/test_trans_verifier_alignment.py (新增 3 个测试)
+OUT_OF_SCOPE:
+- 其他 pipeline 组件未改动
+- 不引入新依赖
+- 不修改数据库 schema
+USER_ACCEPTED_DECISIONS:
+- 模板标题允许纯中文变体通过（信任策略）
+- 英文 heading 占位时必须匹配同一个模板关键词集（非任意模板集）
+- 恢复笔记仅在原 translate_status 为 skipped/error 时重置
+- rejected/quality_error 笔记在 curator 批量 embed/FTS rebuild 时也被排除
+CHANGESET_OR_PLAN: (见 /tmp/review-diff-v3.txt, 592 lines)
+VALIDATION_EVIDENCE:
+- pytest: 218 passed, 1 warning in 0.99s
+- ruff: All checks passed (changed files, main.py pre-existing E402 excluded)
+- mypy: 3 changed files clean
+KNOWN_LIMITATIONS:
+- 模板标题的纯中文变体仍可能被无关中文 heading 占位（设计妥协，测试覆盖正常场景）
+- L4 section index 修复仅覆盖 short title (<100 chars) 被过滤导致的偏移
+REVIEW_RULES:
+- REQUIRES_CHANGES 仅用于：目标失败、违反用户要求、数据丢失/安全风险、核心验证缺失
+- 不得阻塞：风格偏好、已列入 OUT_OF_SCOPE/KNOWN_LIMITATIONS 的问题
+- Codex 不得输出 REPLACED、不得重写计划、不得要求自动二审

@@ -1,0 +1,38 @@
+REVIEW_KIND: plan
+REVIEW_DOMAIN: other
+PLAN_REVIEW_ALIGNMENT: 模板 section 标题替换完整性；CLAUDE.md 引用同步；output-language.md 防回归规则
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: section 标题替换完整性；钩子/验证脚本同步；引用一致性；防回归覆盖度；测试夹具一致性
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/.claude
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git 项目；cwd=/Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code；baseline_key_source=cwd；用户目标=把 Claude 桌面端所有执行步骤输出中的英文 section 标题（## Execution Complete 等 8 个）全部改成中文
+PROJECT_GOAL: Claude 桌面端输出给用户的所有 section 标题全部是中文
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 修改模板、规则、引用文件，使 ## Execution Complete 系列 section 标题全部以中文展示
+SUCCESS_CRITERIA: (1) execution-result-template.md 内 8 个英文 section 标题替换为中文; (2) CLAUDE.md 所有引用同步更新; (3) output-language.md 新增明确防回归规则; (4) 执行后实际输出标题为中文
+IN_SCOPE: ~/.claude/templates/execution-result-template.md; ~/.claude/CLAUDE.md; ~/.claude/rules/output-language.md
+OUT_OF_SCOPE: skills/ 内容；history/；plans/ 已有历史文档；字段 key（REVIEW_DOMAIN 等）；枚举值（pass/fail/APPROVED 等）
+USER_ACCEPTED_DECISIONS: 字段 key 和枚举值保持英文；只改 section 标题（面向用户展示文字）
+CHANGESET_OR_PLAN: <<PLAN_START
+# Plan: 执行模板 Section 标题全面中文化
+
+目标：修改 3 个文件（execution-result-template.md / CLAUDE.md / output-language.md），把 ## Execution Complete、### Success Criteria Status、### Change Summary、### Commands Run、### Live/Persistent State、### Not Executed / Deferred、### Code Review Handoff、### Residual Risk 替换为对应中文标题。同步更新 CLAUDE.md 内所有引用这些英文名的行（第 65、73-77、84、86、88、101 行），以及 output-language.md 新增"section 标题属于面向用户文字，必须中文"条款。
+
+计划未纳入的文件：
+- ~/.claude/scripts/lib/execution-result-validate.js（REQUIRED_SECTIONS 数组含全部 7 个英文 section 名；text.includes('## Execution Complete') 检查）
+- ~/.claude/scripts/hooks/execution-result-gate.js（line 132: currentResponse.includes('## Execution Complete')；line 189: 错误消息含英文名）
+- ~/.claude/commands/review.md（Step 0: 搜索 ## Execution Complete 模式；lines 299-302: 引用英文 section 名）
+- ~/.claude/scripts/tests/execution-result-fixtures/*.md（测试夹具含英文 section 名）
+PLAN_END
+VALIDATION_EVIDENCE: 已读 execution-result-validate.js：REQUIRED_SECTIONS=['Success Criteria Status','Change Summary','Commands Run','Live/Persistent State','Not Executed / Deferred','Code Review Handoff','Residual Risk']；validateText 函数检查 text.includes('## Execution Complete')。已读 execution-result-gate.js line 132: currentResponse.includes('## Execution Complete')。已读 commands/review.md lines 297-305: 搜索 ## Execution Complete 模式。已读 execution-result-template.md: 确认 8 个英文 section 标题。
+KNOWN_LIMITATIONS: review-result-writer.sh 和 review-chain-verify.js 中的 ## Residual Risk 检查是针对 Codex review 输出格式（不同模板），不受影响。
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: plan review; REQUIRES_CHANGES 仅用于：active path 失败、用户目标未完成、后续运行受影响

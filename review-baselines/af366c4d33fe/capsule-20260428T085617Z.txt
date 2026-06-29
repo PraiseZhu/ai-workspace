@@ -1,0 +1,74 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: app_code
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: quarantine gate integrity; data safety; DB transaction safety; test coverage
+REVIEW_FOCUS_SOURCE: baseline
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: P2 raw_only 隔离后删除流程不可闭环 — 既有 queue quarantine 用 BASE_RUNNABLE_WHERE（要求 fetch_status=verified），无法隔离 LQ 条目；且改 translate_status 导致 fingerprint 失效
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+BRANCH: main
+BASELINE:
+  baseline_key: af366c4d33fe
+  baseline_key_source: repo_root
+  baseline_head: 3c5e11a2e91d45f2a75b6ce6d3372578c29e6830
+  current_head: 499465e0ebdd5bf0cf315adc5de4990fb254083e
+  head_relation: descendant
+  prior_review_status: requires_changes
+  BASELINE_CONFIDENCE: medium (prior review returned REQUIRES_CHANGES)
+  dirty_status: |
+    本轮改动: M scripts/commands/queue.py, M scripts/main.py, ?? tests/test_low_quality_delete.py
+    执行前已有改动: M scripts/utils/db.py
+    未跟踪文件: tests/test_low_quality_delete.py (新增)
+    生成/缓存文件: 无
+PROJECT_GOAL: AKB 低质内容扫描与删除功能
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 修复 P2 finding — raw_only 隔离后删除流程不可闭环，新增专用 _cmd_lq_quarantine 命令
+SUCCESS_CRITERIA: 1) audit→lq-quarantine→delete 闭环可执行 2) fingerprint 在 quarantine 后不变 3) 未 quarantine 时仍 SystemExit(4) 4) 24/24 测试通过 5) ruff clean
+IN_SCOPE: _cmd_lq_quarantine 新函数；cmd_queue router 更新；main.py CLI parser；delete 错误提示更新；e2e 闭环测试
+OUT_OF_SCOPE: _classify_item 分类逻辑（本轮未改）；db.py 变更（前序会话）；既有 quarantine/unquarantine 命令
+USER_ACCEPTED_DECISIONS: synth_status 不在 fingerprint 7字段中（设计决策）；raw_only 删除前必须 quarantine（安全闸门）
+CHANGESET_OR_PLAN:
+--- 变更摘要 ---
+1. scripts/commands/queue.py:
+   - 新增 _cmd_lq_quarantine() 函数（~100行）：读取 manifest，过滤 raw_only，验证 fingerprint，仅 UPDATE synth_status='quarantined'，不动 translate_status
+   - cmd_queue router 新增 "low-quality-quarantine" 分支
+   - delete 错误提示从 "queue quarantine" 改为 "queue low-quality-quarantine"
+
+2. scripts/main.py:
+   - 新增 low-quality-quarantine subparser（--manifest required, --apply）
+
+3. tests/test_low_quality_delete.py:
+   - 新增 _cmd_lq_quarantine 导入
+   - 新增 test_e2e_audit_quarantine_delete_pipeline：
+     Step 1: 未 quarantine → SystemExit(4)
+     Step 2: lq-quarantine --apply → synth_status=quarantined + fingerprint 不变
+     Step 3: delete --apply → 文件和 DB 记录均删除
+
+VALIDATION_EVIDENCE:
+  ## Execution Complete
+  Success Criteria Status:
+  | Criteria | Status | Evidence |
+  | _cmd_lq_quarantine 仅改 synth_status | pass | queue.py:702 UPDATE SET synth_status=quarantined |
+  | quarantine 后 fingerprint 不变 | pass | e2e test Step 2 assert fingerprint == original |
+  | CLI subparser 已注册 | pass | main.py p_q_lqq parser |
+  | cmd_queue router 包含新子命令 | pass | queue.py:720-721 |
+  | e2e 闭环测试 | pass | test_e2e_audit_quarantine_delete_pipeline |
+  | 全部测试通过 | pass | pytest 24/24 in 0.35s |
+  | ruff clean | pass | All checks passed |
+  
+  Commands Run:
+  | Command | Result |
+  | pytest tests/test_low_quality_delete.py -v | pass — 24/24 |
+  | ruff check scripts/commands/queue.py tests/test_low_quality_delete.py | pass |
+  
+  execution handoff: present
+
+KNOWN_LIMITATIONS: _cmd_lq_quarantine 的 manifest 解析代码与 _cmd_low_quality_delete 有重复模式（manifest 读取+验证），可后续提取公共函数，但不影响当前功能正确性
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: Follow-up 窄口逃生门 — 仅检查上一轮 P2 是否修复 + direct downstream + 本轮 diff 新引入的明显 P1/P2

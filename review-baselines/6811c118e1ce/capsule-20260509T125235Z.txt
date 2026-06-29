@@ -1,0 +1,71 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: cleanup 是否只删除有强迁移证据（file_map_ok/file_map_grouped/sha_identical）的旧原位副本; install target/mirror/external readonly dependency 是否被严格保留; 外部删除是否有 backup+before/after scan 双轨证明; Obsidian lint 删除是否有 lint gate 覆盖; final report 双轨证明语义是否准确
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: cleanup evidence integrity; install target protection; external readonly dependency; obsidian lint gate; dual-track proof
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: direct_downstream
+PREVIOUS_FINDINGS: Step 6+7 code review: APPROVED, last_findings_summary=N/A (no blockers)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB2
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB2
+BRANCH: main
+BASELINE: baseline_head=3d20a67 (Step6-7 APPROVED); current_head=6443989; head_relation=descendant; dirty=clean; BASELINE_CONFIDENCE=high
+PROJECT_GOAL: AKB2.0 Step 8 — 删除迁移前散落的旧原位副本，Project AKB2 成为 AKB2 工程文件和工具库的唯一权威维护目录
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 生成 cleanup-manifest.tsv（47项：delete=24/keep=2/defer=21），pre-delete tar.gz+SHA 备份，执行删除24项旧原位副本，after 验证0 RESIDUAL+0 MISSING，写 final report（11节）+更新 docs/migration-from-codex.md，commit
+SUCCESS_CRITERIA: preflight全绿; cleanup-manifest.tsv schema合规8字段; delete项均有强证据(file_map_ok/file_map_grouped); pre-delete-archive.tar.gz存在; pre-delete-sha256.tsv存在; install target 100%保留(after-scan); external readonly dependency 100%保留; after验证全绿(17MATCH/pipeline/pytest); final report含双轨证明+rollback§X; docs/migration-from-codex.md更新; commit范围仅reports/+docs/
+IN_SCOPE: docs/migration-from-codex.md (updated from placeholder to final summary+links); reports/migration/akb2-engineering-root-migration-closure-2026-05-09.md (NEW, 231 lines, 11 sections); reports/backups/pre-step8-cleanup-2026-05-09/* (10 evidence files: manifest, sha, candidates, scans, logs); external deletes: 24 paths in Codex/ai-infra, Claude Code/ai-infra/plans/scripts, Obsidian/.akb-runtime (not in git)
+OUT_OF_SCOPE: src/ changes; scripts/ changes; tests/ changes; install target writes; MCP enable; hook/cron/LaunchAgent; ~/.claude/**; Obsidian vault 正文; deferred 21 items (legacy akb-* skills)
+USER_ACCEPTED_DECISIONS: delete only delete_strong_evidence; defer all no-evidence items; partial-success-stop semantics; tar.gz not in git; git add -f for .log files; dual-track proof declaration in final report
+CHANGESET_OR_PLAN: |
+  diff 3d20a67..6443989 (Step6-7→Step8): 12 files, 792 insertions, 25 deletions
+  docs/migration-from-codex.md: 60±: placeholder→final summary (source→target table, kept paths, evidence files, link to final report)
+  reports/migration/akb2-engineering-root-migration-closure-2026-05-09.md: +231 lines (NEW)
+    §1 Step1-8 summary table (commits 417fc04→6443989)
+    §2 Project AKB2 authority dir tree
+    §3 Obsidian boundary (.akb-runtime deleted, lint→src/akb2/lint/)
+    §4 Install target/mirror table (4 types, 4 scripts)
+    §5 External readonly dependency (5 items from allowed-residuals.md)
+    §6 Manifest stats (delete=24, keep=2, defer=21)
+    §7 Delete table (24 items, evidence_type, post_state=deleted)
+    §8 Keep/defer table (2 keep_install_target, 21 defer)
+    §9 Backup files (git vs local)
+    §10 Before/after verification (17MATCH, exit 0, 60 passed, 0 RESIDUAL, 0 MISSING)
+    §X Rollback commands (tar -xzf -C / + obsidian snapshot + sleep5 + verify-no-drift)
+    §11 Explicitly not executed (boundary)
+  reports/backups/pre-step8-cleanup-2026-05-09/ (10 files added):
+    cleanup-manifest.tsv (48 rows: header+47 data, 8-field TAB-sep)
+    pre-delete-sha256.tsv (25 rows: header+24 SHA entries)
+    candidates-raw.txt (47 lines, raw scan output)
+    before-scan.txt (6 scan roots, before state)
+    after-scan.txt (24 OK_DELETED, 5 OK_KEPT, 0 RESIDUAL, 0 MISSING)
+    after-no-drift.txt (17/17 MATCH, exit 0)
+    after-pipeline.txt (exit 0, dry_run_no_write=true)
+    after-pytest.txt (60 passed, exit 0)
+    cleanup-execution.log (deleted=24, failed=0) [git add -f]
+    tar.log (expected "Removing leading '/'" warning) [git add -f]
+  External deletes (not in git, proven by manifest+log+after-scan):
+    24 paths deleted: Codex/ai-infra/akb2* dirs, Claude Code/plans/akb-*.md,
+    Claude Code/scripts/akb-pre-commit.sh, Claude Code/ai-infra/evals/skill-routing/akb-search.json,
+    Obsidian/AKB2.0/.akb-runtime/
+VALIDATION_EVIDENCE: |
+  cleanup-manifest.tsv: delete=24 (file_map_ok=23, file_map_grouped=1), keep=2 (install_target), defer=21
+  cleanup-execution.log: deleted=24, failed=0, exit 0
+  after-scan.txt: 24 OK_DELETED, 0 RESIDUAL; 5 OK_KEPT, 0 MISSING
+  keep checks: ~/.codex/skills/cc-akb-search OK; Claude Code/skills/cc-akb-search OK; claude-active/cc-akb-search OK; mcp-servers/akb-search-readonly/server.py OK; Project AKB OK
+  obsidian lint gate: tests/test_lint.py references src/akb2/lint/akb2_lint.py ✓ (pre-delete gate passed)
+  obsidian-lint-snapshot.tar.gz: 38,688 bytes (local backup)
+  pre-delete-archive.tar.gz: 480,800 bytes / 469 KB (local backup)
+  pre-delete-sha256.tsv: 24 rows SHA baseline (git-tracked)
+  after-no-drift.txt: verify-no-drift.sh 17/17 MATCH, exit 0
+  after-pipeline.txt: post-change-pipeline.sh exit 0, dry_run_no_write=true
+  after-pytest.txt: 60 passed, exit 0
+  commit 6443989: 12 files, 792 insertions(+), 25 deletions(-), clean git status after
+  pre-commit hook: passed
+KNOWN_LIMITATIONS: tar.gz not in git (intentional, gitignored); cleanup of external paths not in git diff (dual-track proven by manifest+log+scan); 21 deferred legacy akb-* skills not in scope (AKB 1.0 operational skills, separate decision); Step 8 row in §1 shows verdict pending (will be updated after review)
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: commands/review.md §Blocker门槛; ai_infra domain (cleanup evidence; install target; external readonly; state/baseline; validation/runtime health)

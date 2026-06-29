@@ -1,0 +1,54 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 P1 总一致性收口 task-level 复审 followup;只验上一轮 P2 finding(页面状态字段命名冲突 page_status vs status: active)是否闭环
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: §13 page_status 行是否加注命名空间标签 vs 实际字段名(承接 PAGE-TEMPLATES §3 历史); §10.2 是否新增 H6 backlog 收纳"内容页 status → page_status 迁移"; 是否与 H4(schema 文档同源)模式对齐(C 阶段 lint 一并实现);是否接受 PAGE-TEMPLATES 模板本轮不批量改(符合 P1 "只契约层" 约束)
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  上一轮 task-level 复审(2026-05-03 05:21Z UTC)P2 finding:页面状态字段命名仍冲突 — CONTENT-STANDARD §13 把内容页生命周期字段定义为 `page_status`,但 PAGE-TEMPLATES §3 仍要求 active 页写 `status: active` 并定义"页面 `status` 枚举";Phase B 样本/后续生成会按模板产 `status`,与根标准 field_namespace_map 冲突
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git 项目;baseline.head N/A;本轮唯一改动 = AKB-2.0-CONTENT-STANDARD.md(515 → 517 行,+2 行修复 P2)。其他文件 0 改动。PAGE-TEMPLATES 模板字段未批量改(本轮接受 H6 backlog 处置)。
+PROJECT_GOAL: AKB 2.0 知识库 Phase A P1 总一致性收口
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 修复 task-level 复审 P2(page_status vs status: active 冲突),用 H6 backlog 模式承接,与 H4 schema 文档迁移同源;让 P1 收口 task 完整通过
+SUCCESS_CRITERIA: |
+  P2 闭环:
+  1) §13 page_status 行加注 "**注**:page_status 是本表的命名空间标签;内容页 frontmatter 实际字段名当前仍为 status(承接 PAGE-TEMPLATES §3 历史定义);后续按 §10.2 H6 backlog 由 C 阶段 lint 实现时统一迁移"
+  2) §10.2 新增 H6 行收纳"内容页 frontmatter status → page_status 迁移"(承接 §13 命名空间分离 + 与 H4 同源)
+  3) §16 修订历史新加 task-level 复审 P2 闭环行
+  4) PAGE-TEMPLATES §3 / §3.1 不变(本轮不批量改模板,符合 P1 "只契约层" 约束)
+  反向验收:`grep -E "page_status" PAGE-TEMPLATES.md` 0 命中(本轮未引入)
+  正向验收:`grep -E "^\| H6"` CONTENT-STANDARD.md 命中 H6 backlog 行
+IN_SCOPE: AKB-2.0-CONTENT-STANDARD.md(§13 page_status 行 / §10.2 H6 新增 / §16 修订历史 +1);其他文件 0 改动(PAGE-TEMPLATES 模板字段保持现状,符合 H6 backlog 处置)
+OUT_OF_SCOPE: PAGE-TEMPLATES 模板字段批量迁移(进 H6 backlog,C 阶段);上一轮已通过的所有内容(AUTOMATION §6.2 §11.6 / QUERY-WRITEBACK §6.1 / LINT-RULES §11 §16 / CONTENT-STANDARD §7.3 §10 矩阵 / 之前的 H1-H5);Phase B/C 任何实现
+USER_ACCEPTED_DECISIONS: 1) 与 H4(22 份子文档 schema status → document_status 迁移到 C 阶段)同模式处理 H6(内容页 status → page_status 同样推到 C 阶段);2) PAGE-TEMPLATES 模板本轮不批量改 — 接受 §13 加注作为契约层声明,实际字段重命名等 C 阶段 lint 实现时一并做;3) Phase B 样本验证时若按 PAGE-TEMPLATES 现行模板产 status: active,该 status 实际指向 page_status 命名空间(由 §13 注解承接);后续 lint 实现时统一改 status → page_status
+CHANGESET_OR_PLAN: |
+  ## AKB-2.0-CONTENT-STANDARD.md(515 → 517 行,+2)
+  
+  §13 page_status 行(line 423)末尾加注:
+  - 旧:"...不引入 superseded / quarantined(LIFECYCLE §2.1)|"
+  - 新:"...不引入 superseded / quarantined(LIFECYCLE §2.1)。**注**:page_status 是本表的命名空间标签;内容页 frontmatter 实际字段名当前仍为 status(承接 PAGE-TEMPLATES §3 历史定义);后续按 §10.2 H6 backlog 由 C 阶段 lint 实现时统一迁移 |"
+  
+  §10.2 新增 H6 行(line 353):
+  - "| H6 | 内容页 frontmatter status → page_status 迁移(承接 §13 命名空间分离 + 与 H4 同源:H4 处理 schema 文档,H6 处理内容页)| 本文 §13 | PAGE-TEMPLATES §3 / §3.1 + 既有 active 内容页 + 各模板 §3.x 必须链接说明 | 本文 §13 page_status 行已加注 ...PAGE-TEMPLATES 模板字段 + active 内容页批量迁移由 C 阶段 lint 实现时一并校验;A / P1 不批量改模板 |"
+  
+  §16 修订历史新加 1 行(line 515):
+  - "| 2026-05-03 | P1 task-level 复审 P2 闭环(页面状态字段命名冲突):§13 page_status 行加注... §10.2 新增 H6 backlog... 本轮接受 PAGE-TEMPLATES 模板字段不立即批量改 | Claude Code |"
+VALIDATION_EVIDENCE: |
+  本地 grep 验收全过:
+  - 反向 grep "page_status" docs/AKB-2.0-PAGE-TEMPLATES.md → 0 命中(✓ 本轮未引入字段名)
+  - 正向 grep "^\| H6" AKB-2.0-CONTENT-STANDARD.md → line 353(✓ H6 backlog 行)
+  - §13 page_status 加注 grep "page_status.*命名空间标签" → line 423(✓)
+  - §16 修订历史 grep "page_status.*PAGE-TEMPLATES.*历史命名|H6 backlog" → line 515(✓)
+  - 行数:CONTENT-STANDARD 515 → 517(+2 行)
+  - PAGE-TEMPLATES 模板字段保持现状:`status: active` 在 line 76(未触碰);"页面 `status` 枚举" 在 line 105-117(未触碰)
+KNOWN_LIMITATIONS: 1) PAGE-TEMPLATES 模板内 frontmatter 字段名仍是 status(本轮接受作 H6 backlog,与 H4 同模式 — schema 文档 status → document_status 也是 backlog);2) Phase B 样本验证时如按 PAGE-TEMPLATES 现行模板产 status: active,该 status 在 §13 命名空间分离下被解读为 page_status(由 §13 注解承接,不阻塞 B);3) 实际批量重命名(模板字段 + active 内容页字段)由 C 阶段 lint + 迁移工具一并做;4) 本 fix 仅 +2 行,极小改动,符合 followup 窄口逃生门;5) 同源问题统一处置:H4 (schema 文档) + H6 (内容页) 共同体现 §13 命名空间分离的"契约定义已完成 + 实际迁移待 C 阶段"模式
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md (Follow-up 窄口逃生门 + 收敛上限:同 root cause(命名空间分离)最多阻塞 2 轮 — 本 task 第 1 轮 task-level P2 修复)

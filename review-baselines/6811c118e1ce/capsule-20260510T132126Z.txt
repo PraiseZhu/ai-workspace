@@ -1,0 +1,130 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: Step 1/2/3 前置真实存在; Batch 01 抽样覆盖不同来源(stratified by old_source_dir)和 anchor(cap=3); staging 页面 source-grounded 不伪装 active(default status: candidate, gate_decision: null); manifest+页面+report 原子一致(two-phase build + atomic move); 旧库/wiki/toolbox/标准文档保持只读(sha tree before==after)
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: stratified selection 算法实现正确(每 old_source_dir≥1 + anchor cap≤3 + tie-break 4 级); slug/path 生成可复现且无碰撞; two-phase build atomic move 安全(TMP→FINAL os.rename); batch orphan = 0(每页 frontmatter related 非空 + ## 图谱关系 含 primary anchor wikilink + wikilink target alive); page count == manifest create count; readonly 6 路径不变; 0 .tmp 残留
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_diff
+PREVIOUS_FINDINGS: Step 3 docs_content review APPROVED (review-baselines/6811c118e1ce/result-20260510T130117Z.md, no findings, no residual risk); Step 2 v3.1 ai_infra review APPROVED (result-20260510T124125Z.md)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/AKB2.0
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/AKB2.0
+BRANCH: (no git, working dir tree)
+BASELINE: prior_state=Step3_APPROVED; current_state=Step4 runner +1 file (1081 lines), Batch 01 outputs +9 files (7 staging pages + manifest + report); dirty=clean (only +10 new files); BASELINE_CONFIDENCE=high
+PROJECT_GOAL: AKB2.0 Step 4 Batch 01 试迁 — 用 7 个真实 ready_with_anchor 候选验证旧库迁移模板/成本/质量/图谱锚点规则,作为 Step 5 Review 输入
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 写 step4 one-shot runner 严格按 plan v2 8 步; 用 stratified+anchor cap 选 7 条(13 ready 中); two-phase build 写 7 个 staging 页 + manifest + report; 通过 plan 验收 11 项; 0 旧库/wiki/toolbox/标准文档触动
+SUCCESS_CRITERIA: |
+  Plan §成功标准(11 项):
+  1. 前置 Step 1/2/3 产物齐全且校验通过 ✓
+  2. Batch 01 只从 ready_with_anchor 中选择 ✓
+  3. Stratified: 有 ready 的 old_source_dir 每类至少 1 + 单 anchor 最多 3 ✓
+  4. 新增目录 staging/migration-light-2026-05-10-batch-01/ ✓
+  5. 成功时最多 10 个 staging candidate(实际 7,触发 underfilled) ✓
+  6. 生成 manifests/migrate/migration-light-batch-01-2026-05-10.jsonl ✓
+  7. 生成 docs/phase-c-reports/old-library-light-batch-01-2026-05-10.md ✓
+  8. 每页有 source evidence + Step 2 primary anchor + ## 图谱关系 + 2-3 future_questions ✓
+  9. Batch orphan = 0 ✓
+  10. 0 页面写入 wiki/ active ✓
+  11. 旧库/wiki/toolbox/标准文档 0 修改 ✓
+IN_SCOPE: |
+  scripts/step4_batch_runner.py (NEW, 1081 lines, one-shot runner per plan §CLI/API 合约)
+  staging/migration-light-2026-05-10-batch-01/*.md (NEW, 7 staging candidate pages)
+  manifests/migrate/migration-light-batch-01-2026-05-10.jsonl (NEW, 7 rows all create_staging_candidate)
+  docs/phase-c-reports/old-library-light-batch-01-2026-05-10.md (NEW, 5.3K report)
+  .akb-runtime/tmp/ (TRANSIENT, atomic move 后 .akb-runtime/tmp/migration-light-2026-05-10-batch-01/ 已被 os.rename 移走)
+OUT_OF_SCOPE: |
+  Step 5 batch review (后续步骤)
+  剩余 6 个 ready (3 LLM + ?, 被 anchor cap 砍掉) 不在本批; 留给 Batch 02
+  needs_user_review_anchor / skip_no_anchor / duplicate_skip 全部不入 Batch 01
+  source_type=tool / github 候选 (按 Step 3 runbook 走 needs_user_review_type, 不入本批)
+  wiki/active 写入 (绝对禁止)
+  旧库 AKB/ 修改 (readonly)
+  graph engine / fetch / synth / translate / NLM / daily brief
+USER_ACCEPTED_DECISIONS: 用户选 A1 路径(接受 plan 现状, Batch 01 选 7 条, runner 显式做 arxiv→paper 映射并记入 report); plan v2 ready-for-implementation
+CHANGESET_OR_PLAN: |
+  scripts/step4_batch_runner.py (1081 lines):
+    - Constants: AKB2_ROOT/WIKI_ROOT/OLD_ROOT, RUN_DATE/BATCH_ID/BATCH_SIZE
+    - S1_TO_RUNBOOK_SOURCE_TYPE: arxiv→paper, doi→paper, course→course, github→tool(排除), other→other
+    - SOURCE_TYPE_PRIORITY: paper>course>docs>blog>research>other (用于 tie-break)
+    - Utilities: sha256_file, compute_tree_sha, derive_old_relpath, candidate_id, atomic_write
+    - make_title_slug: lower + 非[a-z0-9一-鿿]→'-' + 压缩 + trim
+    - make_candidate_file_stem: <old_source_dir>-<title_slug_60>-<cid_8>
+    - parse_old_note_frontmatter_and_body: 复用 Step 1/2 frontmatter 解析逻辑
+    - select_batch: 严格按 plan(phase 1: 每 old_source_dir≥1; phase 2: anchor cap+score 降序填满)
+    - extract_tldr_from_old_body: 取首个 ## section 内容
+    - normalize_old_body: 去除 obsidian "> Source: ... | Original: ..." 行
+    - build_future_questions: 基于 anchor + match_term + match_mode 生成 2 条具体问题(非 placeholder)
+    - render_candidate_page: 完整 frontmatter (24 字段) + 6 章节正文
+    - anchor_wikilink_alive: 检查 wiki/<plural-dir>/<slug>.md 存在
+    - validate_page (pre-validation): status/gate 默认安全 + 6 H2 + future_questions≥2 + frontmatter related 非空 + ## 图谱关系 含 wikilink + anchor target alive
+    - main(): 7 步流程 = preflight → selection → tmp prep → generate → pre-validate → atomic move → manifest+report → final validate (5 项 readonly + 0 .tmp)
+
+  staging/migration-light-2026-05-10-batch-01/ (7 pages):
+    arxiv-beyond-arrow-s-impossibility-fairness-as-an-emergent-propert-bb99b4d5.md (score=75 agent-collab)
+    arxiv-blinded-multi-rater-comparative-evaluation-of-a-large-langua-a5ea2432.md (score=70 LLM)
+    arxiv-collabcoder-plan-code-co-evolution-via-collaborative-decisio-418e69a2.md (score=60 agent-collab)
+    arxiv-enhancing-research-idea-generation-through-combinatorial-inn-3c08a2f7.md (score=60 agent-collab)
+    arxiv-life-an-energy-efficient-advanced-continual-learning-agentic-188898bf.md (score=55 context-engineering)
+    arxiv-quantcode-bench-a-benchmark-for-evaluating-the-ability-of-la-26681f0e.md (score=70 LLM)
+    course-building-agentic-rag-with-llamaindex-a741cb3b.md (score=50 LLM, course)
+    每页 ~6.4K, 含 24 字段 frontmatter + 11 个 H2(含旧库原 ## sections)
+
+  manifests/migrate/migration-light-batch-01-2026-05-10.jsonl (7 rows, 5.7K):
+    全部 migration_action=create_staging_candidate, validation_status=pending_review
+
+  docs/phase-c-reports/old-library-light-batch-01-2026-05-10.md (5.3K):
+    包含: 前置产物引用 / 候选选择规则 / 选择统计(underfilled=true, anchor cap 触发情况) / 选中候选列表 / 创建页面列表 / Skip 列表(空) / 验证结果 / Step 5 review handoff
+VALIDATION_EVIDENCE: |
+  Runner 执行: exit 0
+  Static check: ast.parse OK (1081 lines)
+
+  8 项硬验收(运行后):
+    1. 三新增产物存在: ✓ (staging dir + manifest + report)
+    2. 页面数 7 == manifest create 7: ✓
+    3. JSONL 7/7 行解析: ✓
+    4. 每页 ≥6 H2(实际 11 个): ✓(7/7)
+    5. 无 status:active / gate_decision:active: ✓ (rg 空)
+    6. 所有 wikilink target alive: ✓ (指向 wiki/concepts/concept-*.md)
+    7. 0 .tmp 残留: ✓ (find ".tmp" 空)
+    8. readonly sha tree 不变:
+       - 旧库: 3fd737619478... ✓ (baseline==after)
+       - wiki: 3c8d5e653111... ✓ (baseline==after)
+       - Step 1 manifest sha: ✓ (未读写)
+       - Step 2 registry sha: ✓
+       - Step 2 precheck sha: ✓
+       - Step 3 runbook sha: ✓
+
+  Selection 实际效果:
+    ready 池: 13
+    选中: 7 (under 10, plan 兜底)
+    underfilled: true
+    insufficient_for_scale_decision: false (7 ≥ 3)
+    old_source_dir 分布: arxiv=6, course=1
+    primary_anchor 分布: agent-collab=3, LLM=3, context-eng=1
+    anchor cap 触发: agent-collab(3) + LLM(3) 都达上限
+
+  Two-phase build:
+    1. .akb-runtime/tmp/migration-light-2026-05-10-batch-01/ 创建 → 7 页写入
+    2. pre-validation 7/7 通过(0 errors)
+    3. os.rename → staging/migration-light-2026-05-10-batch-01/ (atomic)
+    4. manifest .tmp → atomic
+    5. report .tmp → atomic
+    6. final validation 全过
+
+  Source type 映射(显式记入 report):
+    arxiv → paper (6 个 arxiv 候选)
+    course → course (1 个 course 候选)
+    github → tool (排除, 0 个)
+    other → other (0 个本批)
+KNOWN_LIMITATIONS: |
+  - 实际选 7 < BATCH_SIZE=10, 触发 underfilled (plan 兜底覆盖, anchor cap 限制 LLM 9→3)
+  - 1 个 course 候选 score=50 (alias_phrase_in_body), 临界 ready, 含金量略低于 6 个 arxiv
+  - 旧库 .note.md 含 11 个 ## H2(原始 + 我们加的 6 个), 部分原 H2 来自旧库 metadata(如 Tools/Frameworks), 不影响 plan 要求(只验证我们必须的 6 个 H2 都存在)
+  - 0 active duplicate 检测(wiki source_path 字段问题, Step 2 已知, 本批 Step 4 不修)
+  - .akb-runtime/ 是新创建的目录(项目首次出现), 用于 atomic move 的临时区域; 本次执行后 .akb-runtime/tmp/migration-light-* 已被 rename 走, 但 .akb-runtime/tmp/step4-baseline-2026-05-10.txt 留存(我手工记的 sha baseline, 可清理)
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: commands/review.md §Blocker门槛; docs_content domain (template default safety, machine-parsable manifest, no scope creep, no active write, atomic build)

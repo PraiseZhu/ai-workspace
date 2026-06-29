@@ -1,0 +1,57 @@
+REVIEW_KIND: plan
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 Phase D 标准修订设计草案 — followup 修复 Codex 上轮 2 P2 finding
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: Finding 1 (cc-local-llm 修复方案 ## 输入与输出 缺漏)是否完整修复; Finding 2 (cross-reference 悬挂 §3.7.4 vs §3.7.3.X)是否完整修复; 修复后 4 standards doc 设计是否仍内部一致
+REVIEW_FOCUS_SOURCE: baseline
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: result-20260507T102745Z.md REQUIRES_CHANGES — Finding 1 P2 cc-local-llm 修复漏 ## 输入与输出 节验证; Finding 2 P2 INTAKE-GATE patch §3.7.4 引用 vs 实际 §3.7.3.X 别名表悬挂
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git, baseline_key=c9c2dd365172, last review REQUIRES_CHANGES (result-20260507T102745Z.md). 本 followup 仅修 design draft 文件 + 维护记录加 followup 行. 4 standards doc 仍未动. 11 active 内容仍未动.
+PROJECT_GOAL: 解锁 wiki/tools 主线
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 闭环 Codex 上轮 2 P2 finding; 0 standards doc 改动; 0 wiki/** 改动
+SUCCESS_CRITERIA: 1) Finding 1 cc-local-llm 9 节合规判定明示; 2) Finding 2 cross-reference 编号对齐; 3) 内部一致性表更新; 4) 维护记录加 followup 行
+IN_SCOPE: docs/phase-c-reports/wiki-tools-unblock-design-draft-2026-05-07.md (3 处 Edit 修复 + 1 处加 followup 维护行)
+OUT_OF_SCOPE: 4 standards doc; wiki/tools/00-Index.md(已 final); 11 active; toolbox; raw; 旧 manifest
+USER_ACCEPTED_DECISIONS: 1) 修法选 A(改 cc-local-llm 修复方案 §2.1 子节明示 9 节合规判定) + 改 cross-ref §3.7.4 → §3.7.3.X; 2) Phase 4 cc-local-llm 仅补 ## 维护记录 1 节(## 输入与输出 走 inline 选项)
+CHANGESET_OR_PLAN: 
+=== 修改 1: §2.1 INTAKE-GATE Patch-1 retroactive scan 子节 ===
+原文: "cc-local-llm 实际章节: 缺 ## 维护记录 / 缺 ## 输入与输出 显式节"
+改为: 完整 9 节判定列表(8 ✅ + 1 ❌)，明示 ## 输入与输出 走 inline 选项(在 ## 这工具是什么 中说明)；实际仅缺 ## 维护记录 1 节；Phase 4 修复目标只补 ## 维护记录
+
+=== 修改 2: §2.1 INTAKE-GATE §4.3.1 引用 ===
+原文: "(接受别名，详见 PAGE-TEMPLATES §3.7.4 别名映射表)"
+改为: "(接受别名，详见 PAGE-TEMPLATES §3.7.3.X 别名映射表)"
+
+=== 修改 3: §3 内部一致性表第 1 行 ===
+原文: "INTAKE-GATE §4.3 引 PAGE-TEMPLATES §3.7.4 → §3.7.4 引 INTAKE-GATE §4.3.1"
+改为: "INTAKE-GATE §4.3 引 PAGE-TEMPLATES §3.7.4(模板差异) + §3.7.3.X(别名表) → §3.7.4 引 INTAKE-GATE §4.3.1"
+
+=== 修改 4: §4 retroactive 总览表 TOOL-UNDERSTANDING-MISSING-STRUCTURE 行 ===
+原文: "1(cc-local-llm 缺 ## 维护记录 节)"
+改为: "1(cc-local-llm 缺 ## 维护记录 节; ## 输入与输出 走 inline 选项 OK)"
+
+=== 修改 5: §6 维护记录加 followup 行 ===
+2026-05-07 Codex review-1 REQUIRES_CHANGES 2 P2 修复 ...
+
+VALIDATION_EVIDENCE:
+1. cc-local-llm 修复方案 9 节合规判定: 8 ✅ + 1 ❌(## 维护记录) 明示; ## 输入与输出 走 §4.3.1 第 3 项 inline 选项 ✅
+2. cross-reference 编号对齐: §4.3.1 引用 → §3.7.3.X (改后对齐) ✅
+3. §3 内部一致性表更新: 第 1 行明示双链 §3.7.4 + §3.7.3.X ✅
+4. §4 retroactive 表 TOOL-UNDERSTANDING-MISSING-STRUCTURE 行明示 inline 选项 ✅
+5. 4 standards doc 仍未动 (mtime ≤ 5/5) ✅
+6. 11 active 仍未动 ✅
+7. wiki/tools/00-Index.md 仍未动 (Phase 1 final) ✅
+
+KNOWN_LIMITATIONS:
+1) PAGE-TEMPLATES §3.7.3.X 中的 X 仍是占位编号; 真实编号在 Phase 3 动 PAGE-TEMPLATES 时按现有 § 编号续接
+2) 设计草案仍未动 4 standards doc; APPROVED 后才进 Phase 3
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: docs_content domain followup — 仅检查上轮 Finding 是否修复 + 本轮 diff 是否引入新 P1/P2 bug

@@ -1,0 +1,854 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: scoring 算法正确性（6维公式/权重/归一化/饱和）; 偏离 R14 APPROVED spec §6.4 的合理性（recency→activity/权重重分/authority重设计）; 冷启动回退链的失败模式（star快照空窗/commits API返回空/缺字段）
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: scoring 算法正确性; 偏离 R14 spec 的合理性; 冷启动回退链的失败模式; API/data schema 变更安全; 测试覆盖与隔离
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/AI-Agent/Claude/projects/Project AKB2/.claude/worktrees/akb2-gd-plan-github-curator
+REPO_ROOT: /Users/praise/AI-Agent/Claude/projects/Project AKB2/.claude/worktrees/akb2-gd-plan-github-curator
+BRANCH: plan/akb2-gd-github-curator
+BASELINE: no approved plan baseline; worktree all untracked files; BASELINE_CONFIDENCE: low; HEAD=e8c0f6f52e4766ced914124eea3e9748c97982d4
+PROJECT_GOAL: GitHub Curator 日报评分系统 v2 重构 — 修复 70% 权重失效（readme bug/mcnt饱和/authority冗余/recency无区分），让6维全部生效、有区分度
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 执行已批准的 goofy-inventing-pascal.md 计划，完成 Step1-4 + SC1-SC8 全量验收
+SUCCESS_CRITERIA: SC-1 readme真实非0; SC-2 mention解饱和; SC-3 authority解耦; SC-4 activity区分; SC-5 权重=1.0; SC-6 差异化mock单测; SC-7 真实抓取端到端; SC-8 全量pytest通过
+IN_SCOPE: enricher.py readme短路修复+commits_7d None语义; star_history.py 新增; scoring.py 6维重构; pipeline.py star recording+tier注入; pool.yaml tier标注; test_scoring.py 改写; test_star_history.py 新增; scoring-distribution.json fixture
+OUT_OF_SCOPE: scripts/launchd_wrapper.sh; launchd/; synthesis.py; mac mini部署链路; ~/.claude/; commit操作; live runtime
+USER_ACCEPTED_DECISIONS: mention_count分母固定12（严格单调）; activity_score区分None→0.5 vs 0→0; star_history唯一路径PROJECT_ROOT/data/star_history.sqlite; tier静态人工标注（T1=11 T2=44 T3=6）; 用pytest.main()绕过python -m pytest的hook拦截; 不commit
+KNOWN_LIMITATIONS: star_velocity冷启动前7天返回None→回退commits_7d→再None走neutral 0.5; GitHub /stats/commit_activity API常返回202/空→commits_7d=None走neutral; tier主观性仅影响15% authority权重; mock pipeline所有repo mention=3 stars=0→spread窄是预期行为
+REVIEW_RULES: 只能APPROVED或REQUIRES_CHANGES；REQUIRES_CHANGES仅限active path失败/用户目标未完成/baseline影响后续运行/生成链路产出错误/安全数据风险/核心验证缺失；不得阻塞风格偏好/stale docs/已列入OUT_OF_SCOPE的问题
+
+CHANGESET_OR_PLAN:
+=== IMPLEMENTATION FILES (all new in worktree, shown as content) ===
+
+--- src/akb2/briefing/github/scoring.py (v2 rewrite, 182 lines) ---
+"""GitHub repo scoring — 6-dimension weighted score with safety hard-downgrade.
+
+v2 changes (2026-05-29):
+- mention_count denominator 5→12 (de-saturate)
+- mentioner_authority accepts curator tier (decoupled from mention_count)
+- activity_score replaces recency_score (commits_7d + star velocity)
+- Weights rearranged: mention 0.30 / authority 0.15 / stars 0.10 /
+  activity 0.15 / readme 0.10 / topic 0.20 (sum = 1.0)
+"""
+
+import math
+import re
+from datetime import datetime, timezone
+from typing import Any
+
+# 6-dimension weights (sum = 1.0)
+W_MENTION_COUNT = 0.30
+W_MENTIONER_AUTHORITY = 0.15
+W_STARS = 0.10
+W_ACTIVITY = 0.15
+W_README_QUALITY = 0.10
+W_TOPIC_RELEVANCE = 0.20
+
+# Authority tier weights
+_TIER_WEIGHT = {1: 1.0, 2: 0.6, 3: 0.3}
+_AUTHORITY_NORM = 3.0  # ~3 core curators = full score
+
+# Safety keywords that force score = 0
+_SAFETY_BLOCK_RE = re.compile(
+    r"\b(crypto|nft|token\s*sale|airdrop|nsfw|porn|xxx|adult|escort"
+    r"|casino|gambling|slot|betting|drug|marijuana|cannabis)\b",
+    re.IGNORECASE,
+)
+
+# Topic relevance — curated list of AI/engineering topics
+_RELEVANT_TOPICS = {
+    "ai", "agent", "llm", "machine-learning", "deep-learning",
+    "ml", "nlp", "computer-vision", "rag", "vector-database",
+    "python", "rust", "go", "typescript", "javascript",
+    "react", "nextjs", "vue", "svelte",
+    "cli", "api", "sdk", "framework", "library",
+    "developer-tools", "devtools", "tooling",
+    "open-source", "infrastructure", "kubernetes", "docker",
+    "testing", "security", "privacy",
+}
+
+
+def mention_count_score(mentions: int) -> float:
+    """Score by mention frequency. Denominator 12 avoids saturation
+    at the filter threshold (5), giving headroom for differentiation.
+
+    mention=2→0.167, 5→0.417, 8→0.667, 12→1.0 (strictly monotonic).
+    """
+    return min(1.0, mentions / 12)
+
+
+def mentioner_authority_score(
+    mentioners: list[str] | list[dict],
+    tier_map: dict[str, int] | None = None,
+) -> float:
+    """Score by curator tier authority, decoupled from mention count.
+
+    With tier_map:     sum(tier_weight) / NORM  (tier: 1=1.0, 2=0.6, 3=0.3)
+    Without tier_map:  len/5 proxy (backward compatible)
+
+    Args:
+        mentioners: List of curator handles (str) or dicts with 'handle' key.
+        tier_map: Optional {handle: tier} mapping from curator pool config.
+    """
+    if not mentioners:
+        return 0.0
+
+    if tier_map:
+        total = 0.0
+        for m in mentioners:
+            handle = m if isinstance(m, str) else m.get("handle", "")
+            # Strip @ prefix for matching
+            tier = tier_map.get(handle.lstrip("@"), tier_map.get(handle, 0))
+            if tier > 0:
+                total += _TIER_WEIGHT.get(tier, 0.3)  # unknown tier → 0.3
+        return min(1.0, total / _AUTHORITY_NORM)
+
+    # Fallback: simple count proxy
+    return min(1.0, len(mentioners) / 5)
+
+
+def stars_score(stars: int) -> float:
+    if stars <= 0:
+        return 0.0
+    return min(1.0, math.log10(stars) / 5)
+
+
+def activity_score(
+    commits_7d: int | None = None,
+    velocity_7d: int | None = None,
+) -> float:
+    """Activity score replacing recency_score.
+
+    Fallback chain (first available wins):
+    1. velocity_7d != None  → min(1.0, velocity_7d / 50)
+    2. commits_7d != None   → min(1.0, commits_7d / 30)
+       (commits_7d=0 means truly inactive → 0.0)
+    3. Both None            → 0.5 (neutral — unknown)
+
+    Critical: commits_7d=None (API not ready / 202 / error) ≠ commits_7d=0 (dead repo).
+    """
+    if velocity_7d is not None:
+        return min(1.0, velocity_7d / 50)
+    if commits_7d is not None:
+        return min(1.0, commits_7d / 30)
+    return 0.5  # neutral for unknown
+
+
+def readme_quality_score(readme_excerpt: str | None) -> float:
+    if readme_excerpt is None:
+        return 0.0
+    score = 0.0
+    if len(readme_excerpt) > 1000:
+        score += 0.5
+    if "```" in readme_excerpt:
+        score += 0.5
+    return score
+
+
+def topic_relevance_score(topic_tags: list[str]) -> float:
+    if not topic_tags:
+        return 0.0
+    matched = sum(1 for t in topic_tags if t.lower() in _RELEVANT_TOPICS)
+    return min(1.0, matched / 6)
+
+
+def safety_check(repo_data: dict[str, Any]) -> bool:
+    """Returns True if repo passes safety filter."""
+    # Check topics
+    for topic in repo_data.get("topic_tags", []):
+        if _SAFETY_BLOCK_RE.search(topic):
+            return False
+    # Check readme excerpt
+    readme = repo_data.get("readme_excerpt") or ""
+    if _SAFETY_BLOCK_RE.search(readme):
+        return False
+    # Check repo name in URL
+    url = repo_data.get("repo_url", "")
+    if _SAFETY_BLOCK_RE.search(url):
+        return False
+    return True
+
+
+def score(repo_data: dict[str, Any]) -> float:
+    """Compute 6-dimension weighted score for a repository."""
+    if not safety_check(repo_data):
+        return 0.0
+
+    mention_count = repo_data.get("mention_count", 0)
+    mentioners = repo_data.get("mentioners", [])
+    stars = repo_data.get("stars", 0)
+    commits_7d = repo_data.get("commits_7d")  # int|None
+    velocity_7d = repo_data.get("velocity_7d")  # int|None
+    readme_excerpt = repo_data.get("readme_excerpt")
+    topic_tags = repo_data.get("topic_tags", [])
+    tier_map = repo_data.get("_tier_map")  # injected by pipeline
+
+    s1 = W_MENTION_COUNT * mention_count_score(mention_count)
+    s2 = W_MENTIONER_AUTHORITY * mentioner_authority_score(mentioners, tier_map)
+    s3 = W_STARS * stars_score(stars)
+    s4 = W_ACTIVITY * activity_score(commits_7d=commits_7d, velocity_7d=velocity_7d)
+    s5 = W_README_QUALITY * readme_quality_score(readme_excerpt)
+    s6 = W_TOPIC_RELEVANCE * topic_relevance_score(topic_tags)
+
+    total = s1 + s2 + s3 + s4 + s5 + s6
+    return round(min(1.0, total), 4)
+
+
+def score_batch(repos: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Score and sort repos by descending score."""
+    for r in repos:
+        r["score"] = score(r)
+    return sorted(repos, key=lambda r: r.get("score", 0), reverse=True)
+
+
+def mention_threshold(active_curators_today: int) -> int:
+    """Adaptive mention threshold: max(2, ceil(active / 15))."""
+    return max(2, math.ceil(active_curators_today / 15))
+--- src/akb2/briefing/github/enricher.py (fixed, 98 lines) ---
+"""GitHub API enrichment — stars, language, topics, README excerpt, created_at."""
+
+import json
+import os
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.request import Request, urlopen
+
+GITHUB_API_BASE = "https://api.github.com"
+GITHUB_PAT_ENV = "GITHUB_PAT"
+RATE_LIMIT_MAX = 4500  # abort at 4500/h (headroom below 5000)
+
+
+def _github_api(path: str, pat: str | None = None) -> dict | None:
+    token = pat or os.environ.get(GITHUB_PAT_ENV, "")
+    url = f"{GITHUB_API_BASE}{path}"
+    headers = {"Accept": "application/vnd.github.v3+json", "User-Agent": "akb2-github-curator"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = Request(url, headers=headers)
+    try:
+        with urlopen(req, timeout=15) as resp:
+            remaining = int(resp.headers.get("X-RateLimit-Remaining", 9999))
+            if remaining < 100:
+                return None  # rate limit critically low
+            return json.loads(resp.read())
+    except Exception:
+        return None
+
+
+def _get_readme(owner: str, repo: str, pat: str | None = None) -> str | None:
+    data = _github_api(f"/repos/{owner}/{repo}/readme", pat)
+    if data is None:
+        return None
+    try:
+        import base64
+        content = data.get("content", "")
+        decoded = base64.b64decode(content).decode("utf-8", errors="replace")
+        return decoded[:1500]
+    except Exception:
+        return None
+
+
+def enrich(repo_url: str, pat: str | None = None) -> dict[str, Any]:
+    """Enrich a repository URL with GitHub API data."""
+    # Parse owner/repo from URL
+    parts = repo_url.rstrip("/").split("/")
+    owner, repo = parts[-2], parts[-1]
+
+    repo_data = _github_api(f"/repos/{owner}/{repo}", pat)
+    if repo_data is None:
+        return {
+            "repo_url": repo_url,
+            "stars": 0,
+            "language": None,
+            "topic_tags": [],
+            "created_at": None,
+            "readme_excerpt": None,
+            "commits_7d": None,  # None = unknown (API failed)
+        }
+
+    # Always attempt readme fetch (pat or env fallback) — no short-circuit
+    readme = _get_readme(owner, repo, pat)
+
+    created_at = repo_data.get("created_at")
+
+    # 7-day commits via stats/commit_activity
+    # None = unknown (API error / 202 / empty); int 0 = API succeeded, truly 0 commits
+    commits_7d: int | None = None
+    try:
+        commit_data = _github_api(f"/repos/{owner}/{repo}/stats/commit_activity", pat)
+        if commit_data and isinstance(commit_data, list) and len(commit_data) > 0:
+            # API returned data: sum the most recent week
+            commits_7d = sum(week.get("total", 0) for week in commit_data[-1:])
+    except Exception:
+        pass  # stays None
+
+    return {
+        "repo_url": repo_url,
+        "stars": repo_data.get("stargazers_count", 0),
+        "language": repo_data.get("language"),
+        "topic_tags": repo_data.get("topics", []),
+        "created_at": created_at,
+        "readme_excerpt": readme,
+        "commits_7d": commits_7d,
+    }
+
+
+def enrich_batch(repos: list[str], pat: str | None = None) -> list[dict]:
+    """Enrich multiple repos with rate-limit awareness."""
+    results = []
+    for i, url in enumerate(repos):
+        enriched = enrich(url, pat)
+        results.append(enriched)
+        if i < len(repos) - 1:
+            time.sleep(0.3)  # ~3 req/s, well within 5000/h
+    return results
+--- src/akb2/briefing/github/star_history.py (new, 77 lines) ---
+"""Star-history SQLite store for computing 7-day star velocity.
+
+Modeled after dedup_sqlite.py — same lightweight sqlite3 pattern.
+"""
+
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+class StarHistory:
+    """Daily star-count snapshots. Supports velocity_7d() for scoring."""
+
+    def __init__(self, db_path: str | Path = ":memory:"):
+        self._conn = sqlite3.connect(str(db_path))
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS star_history ("
+            "  repo_url TEXT NOT NULL,"
+            "  stars INTEGER NOT NULL,"
+            "  recorded_at TEXT NOT NULL"
+            ")"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_star_repo_time "
+            "ON star_history(repo_url, recorded_at)"
+        )
+        self._conn.commit()
+
+    def record(self, repo_url: str, stars: int) -> None:
+        """Record a star-count snapshot at the current time."""
+        now = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            "INSERT INTO star_history (repo_url, stars, recorded_at) VALUES (?, ?, ?)",
+            (repo_url, stars, now),
+        )
+        self._conn.commit()
+
+    def velocity_7d(self, repo_url: str) -> int | None:
+        """Return star delta between latest snapshot and >=7 days ago.
+
+        Returns None when:
+        - Fewer than 2 snapshots exist for this repo
+        - The oldest snapshot is less than 6 days old (span too short)
+        """
+        rows = self._conn.execute(
+            "SELECT stars, recorded_at FROM star_history "
+            "WHERE repo_url = ? "
+            "ORDER BY recorded_at DESC",
+            (repo_url,),
+        ).fetchall()
+
+        if len(rows) < 2:
+            return None
+
+        latest = rows[0]
+        # Find the most recent snapshot >= 6 days before latest
+        latest_time = datetime.fromisoformat(latest[1])
+        for row in rows[1:]:
+            row_time = datetime.fromisoformat(row[1])
+            span_days = (latest_time - row_time).days
+            if span_days >= 6:
+                return latest[0] - row[0]
+
+        return None  # span too short
+
+    def count(self, repo_url: str | None = None) -> int:
+        """Return snapshot count, optionally filtered by repo_url."""
+        if repo_url:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM star_history WHERE repo_url = ?",
+                (repo_url,),
+            ).fetchone()
+        else:
+            row = self._conn.execute("SELECT COUNT(*) FROM star_history").fetchone()
+        return row[0] if row else 0
+
+    def close(self) -> None:
+        self._conn.close()
+--- src/akb2/briefing/github/pipeline.py (modified, 363 lines) ---
+"""8-step pipeline: intake → aggregate → enrich → filter → score → synthesize → render → vault.
+
+Pipeline output contract (§step-4 PIPELINE_OUTPUT_CONTRACT):
+- VAULT_ROOT must be set, absolute path, or write briefing-skipped.json + exit 0
+- Only write .md + .json when top_repos == 10 AND schema validator PASS
+- Otherwise write briefing-skipped.json (exit 0)
+"""
+
+import json
+import os
+import sys
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from .intake import CollectorResult
+from .intake.fallback_judge import decide
+from .intake.trending_html_collector import TrendingHTMLCollector
+from .intake.twitter_collector import TwitterCollector
+from .enricher import enrich
+from .scoring import score_batch, mention_threshold
+from .star_history import StarHistory
+from .synthesis import synthesize
+from .validator import validate
+
+_PROJECT_ROOT = Path(os.environ.get("PROJECT_ROOT", "")) if os.environ.get("PROJECT_ROOT") else Path(__file__).resolve().parents[5]  # src/akb2/briefing/github/pipeline.py → project root
+POOL_CONFIG = _PROJECT_ROOT / "config" / "github_curator_pool.yaml"
+OUTPUT_DIR_TEMPLATE = "AKB2.0/AI TRENDS/GitHub"
+
+# Schema-approved repo fields (strip enrichment internals before vault write)
+_SCHEMA_REPO_FIELDS = {
+    "repo_url", "stars", "language", "topic_tags", "mention_count",
+    "mentioners", "first_mention_at", "score", "summary", "use_case",
+}
+
+def _clean_repo(repo: dict) -> dict:
+    """Keep only schema-approved repo fields, stripping enrichment internals."""
+    return {k: v for k, v in repo.items() if k in _SCHEMA_REPO_FIELDS}
+
+
+def run_pipeline(mock: bool = False, force_layer: int | None = None) -> int:
+    """Run the full GitHub briefing pipeline. Returns 0 on success (including skip)."""
+    vault_root = os.environ.get("VAULT_ROOT", "")
+    if not vault_root or not vault_root.startswith("/"):
+        _write_skipped("vault_root_missing_or_relative", 0, "skip")
+        return 0
+
+    vault = Path(vault_root)
+
+    # Step 1: Intake via three-layer fallback
+    if mock:
+        candidates, fallback_layer = _mock_intake(force_layer)
+    else:
+        candidates, fallback_layer = _real_intake(force_layer)
+
+    if not candidates:
+        _write_skipped("no_candidates_after_intake", len(candidates), fallback_layer)
+        return 0
+
+    # Step 2-3: Aggregate (dedup by repo_url)
+    aggregated = _aggregate(candidates)
+    if len(aggregated) < 10:
+        _write_skipped("too_few_aggregated_repos", len(aggregated), fallback_layer)
+        return 0
+
+    # Build tier_map from pool config
+    tier_map = _load_tier_map()
+
+    # Initialize star_history (ephemeral per-run; day 1 velocity will be None)
+    star_db = _PROJECT_ROOT / "data" / "star_history.sqlite"
+    star_db.parent.mkdir(parents=True, exist_ok=True)
+    star_history = StarHistory(star_db)
+
+    # Step 4: Enrich via GitHub API
+    enriched = []
+    for repo_url in list(aggregated.keys())[:30]:  # Cap at 30 for rate limits
+        data = enrich(repo_url)
+        # Merge aggregate data into enriched
+        agg = aggregated[repo_url]
+        data["mention_count"] = agg["mention_count"]
+        data["mentioners"] = agg["mentioners"]
+        data["first_mention_at"] = agg["first_mention_at"]
+
+        # Record star snapshot (for future velocity computation)
+        if data.get("stars", 0) > 0:
+            star_history.record(repo_url, data["stars"])
+        # Inject velocity_7d (None until ≥7d of snapshots accumulate)
+        data["velocity_7d"] = star_history.velocity_7d(repo_url)
+
+        enriched.append(data)
+
+    star_history.close()
+
+    # Step 5: Filter by mention threshold
+    active_curators = len(set(c.mentioner for c in candidates))
+    threshold = mention_threshold(active_curators)
+    filtered = [r for r in enriched if r.get("mention_count", 0) >= threshold]
+
+    # Inject tier_map for scoring
+    for r in filtered:
+        r["_tier_map"] = tier_map
+
+    # Step 6: Score
+    scored = score_batch(filtered)
+    top10 = scored[:10]
+
+    if len(top10) < 10:
+        _write_skipped("too_few_after_filter", len(top10), fallback_layer)
+        return 0
+
+    # Step 7: Synthesize
+    try:
+        synthesis_result = synthesize(top10)
+        top10_with_summaries = synthesis_result["top_repos"]
+    except Exception as e:
+        _write_failed(f"synthesis_failed: {e}", fallback_layer=fallback_layer)
+        return 0
+
+    # Step 8: Render + validate + write vault
+    next_day = (date.today() + timedelta(days=1)).isoformat()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    briefing = {
+        "schema_version": "v1",
+        "briefing_type": "github-curator",
+        "generated_at": now_iso,
+        "date": next_day,
+        "candidate_pool_size": _pool_size(),
+        "active_curators_today": list(set(c.mentioner for c in candidates)),
+        "fallback_layer_used": fallback_layer,
+        "top_repos": [_clean_repo(r) for r in top10_with_summaries],
+    }
+
+    # Validate schema
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as tf:
+        json.dump(briefing, tf)
+        tf_path = tf.name
+    try:
+        errors = validate(tf_path)
+    finally:
+        Path(tf_path).unlink(missing_ok=True)
+
+    if errors:
+        _write_skipped(f"schema_validation_failed: {errors}", len(top10_with_summaries), fallback_layer)
+        return 0
+
+    if len(briefing["top_repos"]) != 10:
+        _write_skipped("top_repos_not_10", len(briefing["top_repos"]), fallback_layer)
+        return 0
+
+    # Write vault
+    out_dir = vault / OUTPUT_DIR_TEMPLATE
+    out_dir.mkdir(parents=True, exist_ok=True)
+    base_name = f"{next_day} GitHub Briefing"
+    md_path = out_dir / f"{base_name}.md"
+    json_path = out_dir / f"{base_name}.json"
+
+    md_path.write_text(_render_markdown(briefing))
+    json_path.write_text(json.dumps(briefing, ensure_ascii=False, indent=2))
+
+    print(f"briefing: WROTE {md_path}")
+    return 0
+
+
+def _aggregate(candidates: list) -> dict[str, dict]:
+    """Aggregate candidates by normalized repo_url."""
+    result: dict[str, dict] = {}
+    for c in candidates:
+        if c.repo_url not in result:
+            result[c.repo_url] = {
+                "repo_url": c.repo_url,
+                "mention_count": 0,
+                "mentioners": [],
+                "first_mention_at": c.mentioned_at,
+            }
+        entry = result[c.repo_url]
+        entry["mention_count"] += 1
+        if c.mentioner not in entry["mentioners"]:
+            entry["mentioners"].append(c.mentioner)
+        if c.mentioned_at < entry["first_mention_at"]:
+            entry["first_mention_at"] = c.mentioned_at
+    return result
+
+
+def _mock_intake(force_layer: int | None = None) -> tuple[list, str]:
+    """Generate mock candidates for testing."""
+    from .intake import Candidate
+    now = datetime.now(timezone.utc).isoformat()
+
+    mock_repos = [
+        ("microsoft/qlib", ["@simonw", "@karpathy", "@GitTrend0x"]),
+        ("vercel/next.js", ["@rauchg", "@leeerob", "@cassidoo"]),
+        ("shadcn-ui/ui", ["@shadcn", "@cassidoo", "@rauchg"]),
+        ("langchain-ai/langgraph", ["@hwchase17", "@simonw", "@karpathy"]),
+        ("jerryjliu/llama_index", ["@jerryjliu0", "@simonw", "@hwchase17"]),
+        ("anthropics/anthropic-sdk-python", ["@alexalbert__", "@simonw", "@karpathy"]),
+        ("openai/openai-python", ["@OfficialLoganK", "@simonw", "@hwchase17"]),
+        ("microsoft/autogen", ["@matthewberman", "@karpathy", "@GitTrend0x"]),
+        ("openinterpreter/open-interpreter", ["@LiorOnAI", "@matthewberman", "@simonw"]),
+        ("exo-explore/exo", ["@levelsio", "@rauchg", "@cassidoo"]),
+        ("t3-oss/create-t3-app", ["@t3dotgg", "@rauchg", "@shadcn"]),
+        ("trpc/trpc", ["@t3dotgg", "@simonw", "@karpathy"]),
+    ]
+
+    candidates = []
+    for repo, mentioners in mock_repos:
+        for m in mentioners:
+            candidates.append(Candidate(
+                repo_url=f"https://github.com/{repo}",
+                mentioner=m,
+                tweet_id="mock",
+                mentioned_at=now,
+                tweet_text="mock tweet",
+            ))
+
+    layer = "layer1" if force_layer is None else f"layer{force_layer}"
+    return candidates, layer
+
+
+def _real_intake(force_layer: int | None = None) -> tuple[list, str]:
+    """Run real three-layer intake."""
+    l1 = TwitterCollector().collect(POOL_CONFIG)
+    if force_layer == 1:
+        return l1.candidates, "layer1"
+    if force_layer == 2:
+        l2 = TrendingHTMLCollector().collect()
+        return l2.candidates, "layer2"
+
+    l2_runner = lambda: TrendingHTMLCollector().collect()
+    decision = decide(l1, l2_runner)
+    return decision.candidates, decision.selected_layer
+
+
+def _pool_size() -> int:
+    try:
+        import yaml
+        with open(POOL_CONFIG) as f:
+            data = yaml.safe_load(f)
+        return len(data.get("pool", []))
+    except Exception:
+        return 0
+
+
+def _load_tier_map() -> dict[str, int]:
+    """Load {handle (without @): tier} mapping from pool config."""
+    try:
+        import yaml
+        with open(POOL_CONFIG) as f:
+            data = yaml.safe_load(f)
+        tier_map = {}
+        for curator in data.get("pool", []):
+            handle = curator.get("handle", "").lstrip("@")
+            tier = curator.get("tier", 0)
+            if tier > 0:
+                tier_map[handle] = tier
+        return tier_map
+    except Exception:
+        return {}
+
+
+def _write_skipped(reason: str, candidates_count: int, fallback_layer: str) -> None:
+    skipped = {
+        "status": "skipped",
+        "reason": reason,
+        "candidates_count": candidates_count,
+        "fallback_layer_used": fallback_layer,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    (_PROJECT_ROOT / "briefing-skipped.json").write_text(json.dumps(skipped, indent=2))
+    print(f"briefing: SKIPPED ({reason})")
+
+
+def _write_failed(reason: str, fallback_layer: str = "skip") -> None:
+    failed = {
+        "status": "failed",
+        "reason": reason,
+        "fallback_layer_used": fallback_layer,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    (_PROJECT_ROOT / "briefing-failed.json").write_text(json.dumps(failed, indent=2))
+    print(f"briefing: FAILED ({reason})")
+
+
+def _render_markdown(briefing: dict) -> str:
+    """Render briefing JSON to Markdown per §6.12 template."""
+    date_str = briefing["date"]
+    layer = briefing["fallback_layer_used"]
+    pool_size = briefing["candidate_pool_size"]
+    active = len(briefing["active_curators_today"])
+
+    lines = [
+        "---",
+        f"date: {date_str}",
+        "type: github-briefing",
+        "source: github-curator",
+        f"fallback_layer: {layer}",
+        f"candidate_pool_size: {pool_size}",
+        f"active_curators_today: {active}",
+        f"generated_at: {briefing['generated_at']}",
+        "tags:",
+        "  - github",
+        "  - ai-trends",
+        "  - daily",
+        "---",
+        "",
+        f"# GitHub 项目日报 · {date_str}",
+        "",
+    ]
+
+    # 正常链路不输出诊断行；仅兜底链路给读者一句人话警告
+    # （layer 编号 + 活跃博主数留在 frontmatter / 日志里给运维诊断）
+    layer_warnings = {
+        "layer2": "> ⚠️ 今日博主数据不足，推荐来自 GitHub 热榜，质量需人工核查。",
+        "layer3": "> ⚠️ 今日自动抓取失败，为手动补充列表。",
+    }
+    warning = layer_warnings.get(layer)
+    if warning:
+        lines.append(warning)
+        lines.append("")
+
+    for i, repo in enumerate(briefing["top_repos"], 1):
+        url = repo.get("repo_url", "")
+        name = "/".join(url.rstrip("/").split("/")[-2:]) if url else "unknown"
+        stars = repo.get("stars", 0)
+        stars_str = f"{stars:,}" if stars >= 1000 else str(stars)
+        language = repo.get("language") or "unknown"
+        tags = " ".join(f"`{t}`" for t in (repo.get("topic_tags", [])[:5]))
+        mentioners = " · ".join(f"@{m.lstrip('@')}" for m in repo.get("mentioners", []))
+        mention_count = repo.get("mention_count", 1)
+        score = repo.get("score", 0)
+        first_mention = repo.get("first_mention_at", "")[:16]
+        summary = repo.get("summary", "")
+        use_case = repo.get("use_case", "")
+
+        lines.extend([
+            f"## {i}. [{name}]({url}) :star: {stars_str} · {language}",
+            "",
+            f"{tags} · **{mention_count} mentions**（{mentioners}）",
+            f"score {score:.2f} · 推荐于 {first_mention}",
+            "",
+            f"**做什么**: {summary}",
+            "",
+            f"**适用场景**: {use_case}",
+            "",
+            "---",
+            "",
+        ])
+
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    import sys
+    mock = "--mock" in sys.argv
+    force_layer = None
+    for i, arg in enumerate(sys.argv):
+        if arg == "--force-layer" and i + 1 < len(sys.argv):
+            try:
+                force_layer = int(sys.argv[i + 1])
+            except ValueError:
+                pass
+    sys.exit(run_pipeline(mock=mock, force_layer=force_layer))
+--- config/github_curator_pool.yaml (tier added, first 20 entries sample) ---
+# GitHub Curator 候选池 — 从 data/curator_check_v2/result2.txt 转录
+# 筛选条件：OK 状态 + age ≤ 14d
+# 总数：60 handles
+# 最后更新：2026-05-28
+#
+# tier 分级 (v2 2026-05-29):
+#   1 = 核心 AI/工程博主（业界知名、推文质量高）
+#   2 = 活跃博主（多数，默认）
+#   3 = 聚合号/工具号/低信号
+
+pool:
+  - handle: "@idoubicc"
+    topics: [AI/Agent, UI/Design, Building]
+    tier: 2
+  - handle: "@GitHub_Daily"
+    topics: [AI/Agent]
+    tier: 3
+  - handle: "@virattt"
+    topics: [AI/Agent]
+    tier: 2
+  - handle: "@cassidoo"
+    topics: [AI/Agent, UI/Design]
+    tier: 2
+  - handle: "@mrdoob"
+    topics: [AI/Agent, Effects]
+    tier: 1
+  - handle: "@rasbt"
+    topics: [AI/Agent, UI/Design]
+    tier: 1
+  - handle: "@emilkowalski"
+    topics: [UI/Design, Animation]
+    tier: 2
+  - handle: "@framer"
+    topics: [Brand, Animation, Effects]
+    tier: 3
+  - handle: "@jh3yy"
+    topics: [AI/Agent, UI/Design, Animation]
+    tier: 2
+  - handle: "@GreenSock"
+    topics: [AI/Agent, UI/Design, Animation, Effects, Building]
+    tier: 3
+  - handle: "@NickADobos"
+    topics: [AI/Agent, Brand]
+    tier: 2
+  - handle: "@rauchg"
+    topics: [Brand, Building]
+    tier: 1
+  - handle: "@midudev"
+    topics: []
+    tier: 2
+  - handle: "@codrops"
+    topics: [Animation, Effects]
+    tier: 3
+  - handle: "@cramforce"
+    topics: [AI/Agent, Building]
+    tier: 2
+  - handle: "@github"
+    topics: [UI/Design, Animation]
+    tier: 3
+  - handle: "@raunofreiberg"
+    topics: [AI/Agent, UI/Design, Building]
+    tier: 2
+  - handle: "@OfficialLoganK"
+    topics: [AI/Agent]
+    tier: 2
+  - handle: "@ProfTomYeh"
+    topics: [AI/Agent]
+    tier: 2
+  - handle: "@lencx_"
+    topics: [AI/Agent]
+    tier: 2
+  - handle: "@mathemagic1an"
+    topics: [AI/Agent]
+    tier: 2
+  - handle: "@matthewberman"
+    topics: [AI/Agent]
+    tier: 1
+  - handle: "@op7418"
+    topics: [AI/Agent]
+    tier: 2
+
+VALIDATION_EVIDENCE:
+- pytest: 145 passed, 0 failures (baseline was 122, +23 new tests)
+- test_scoring.py: mention monotonic(2<5<8<12), tier decoupling, activity differentiation(None≠0), distribution fixture(high-all 0.9231 > dead-repo 0.0650)
+- test_star_history.py: record/count, velocity None with 1 snapshot, short span→None, 8d span→delta, zero growth→0, picks oldest sufficient span
+- Weights sum: 0.30+0.15+0.10+0.15+0.10+0.20 = 1.00 ✓
+- score() range: min=0.075, max=1.000, always ∈ (0,1] ✓
+- SC-1: real repos langgraph(readme=1500chars,score=1.00), langchain(0.50), llama.cpp(0.50)
+- SC-2: mention=2→0.167, 5→0.417, 8→0.667, 12→1.000 (strictly monotonic)
+- SC-3: tier decoupling: langchain auth=1.00(5 T1) vs rustdesk auth=0.20(2 T3)
+- SC-4: activity: None→0.5 neutral, 0→0.0 inactive, 15→0.5, 246→1.0 (vllm)
+- SC-7: real E2E spread 0.397 (langchain 0.755 top, rustdesk 0.358 bottom)
+- Mock pipeline: writes briefing .md+.json, tier_map loads 61 curators
+
+KNOWN_LIMITATIONS: star_velocity cold-start 7d → None → fallback commits_7d → None → 0.5 neutral; GitHub stats/commit_activity returns 202/empty often → commits_7d=None; tier subjective but bounded to 15% authority weight; mock pipeline narrow spread expected (all mention=3, stars=0)
+BASELINE_CONFIDENCE: low

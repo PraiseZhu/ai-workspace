@@ -1,0 +1,101 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: 同 round 1 (Step 5 plan v2)
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: Finding #1 (报告缺章节) 修复; render_full_report + render_blocked_report 都补章节; rg 验收命令通过
+REVIEW_FOCUS_SOURCE: prior_findings
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  Step 5 round 1: REQUIRES_CHANGES, 1 finding [P2]
+  Finding #1: report has 12 ## sections, plan/Codex requires 13; missing 系统性问题 + 残余风险 explicit sections
+  Codex 验收命令:
+    (a) rg -c "^## " review_report = 13
+    (b) rg -n "系统性问题|残余风险|^\*\*最终决策" 全部命中
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/AKB2.0
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/AKB2.0
+BRANCH: (no git, working dir tree)
+BASELINE: round1=REQUIRES_CHANGES; current=v1.1 patches applied + rerun + report regenerated; dirty=clean
+PROJECT_GOAL: 同 round 1
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: followup fix Finding #1 — verifier render_full_report 加 ### 系统性问题分析 子段 + 独立 ## 残余风险 H2; render_blocked_report 同步加 ## 残余风险; 重跑产出 13 章节 report
+SUCCESS_CRITERIA: |
+  v1.1 修复验收:
+  A. render_full_report 加 ### 系统性问题分析 (Findings 内 subsection, 显式列出)
+  B. render_full_report 加独立 ## 残余风险 H2 (位于 Step 6 Handoff 后, 维护记录前)
+  C. render_blocked_report 同步加 ## 残余风险
+  D. Codex 验收 (a) rg -c "^## " = 13 ✓
+  E. Codex 验收 (b) 系统性问题 / 残余风险 / 最终决策 全部命中 ✓
+  F. 决策不变 (仍 continue_batch_02)
+
+  Plan 8 项验收 (重跑后仍应通过): 全部不变
+IN_SCOPE: |
+  scripts/step5_batch_review_verifier.py (MODIFIED, +30 lines):
+    - render_full_report 内 § 9 Findings 段后插入 ### 系统性问题分析 subsection
+      (用 finding_freq Counter 检测 ≥3 页同 finding; 显式输出"无"或列表)
+    - render_full_report 内 § 11 Step 6 Handoff 后插入独立 ## 残余风险 H2
+      (按 decision 分支生成不同的 residual_items, continue_batch_02 含 4 项)
+    - render_blocked_report 同步加 ## 残余风险 (前置缺失场景的 1 条提示)
+    - 修引号嵌套 syntax 错误 (中文 “是否泛问”)
+
+  docs/phase-c-reports/old-library-light-batch-01-review-2026-05-10.md (REGENERATED)
+OUT_OF_SCOPE: 同 round 1
+USER_ACCEPTED_DECISIONS: round 1 finding 已确认; 沿用 Codex 建议补 13 章节
+CHANGESET_OR_PLAN: |
+  Edit 1 (render_full_report § 9 后):
+    新增 systemic-finding 分析 subsection:
+      finding_freq = Counter(); 标准化 finding 文本(去除变量); ≥3 → 系统性
+      显式输出 "无" 或列表
+
+  Edit 2 (render_full_report § 11 后):
+    新增独立 ## 残余风险 H2:
+      按 decision (continue/revise/pause/archive) 生成 residual_items
+      continue_batch_02 → 4 项 (active dup 仍 0 / anchor cap 持续 / 机械 grounding / template fq)
+
+  Edit 3 (render_blocked_report § 11 后):
+    新增 ## 残余风险 (1 项: 前置缺失阻断下游决策)
+
+  Edit 4 (Edit 2 内字符串):
+    "Step 5 未单独检测“是否泛问”" — 用中文引号避免与外层英文引号冲突
+VALIDATION_EVIDENCE: |
+  ast.parse OK
+  Verifier rerun: exit 0
+  Decision unchanged: continue_batch_02
+  Status: P1=0 P2=0 P3=0
+
+  Codex 验收命令:
+    (a) rg -c "^## " review_report = 13 ✓ (round 1 是 12)
+    (b) rg -n "系统性问题|残余风险|^\*\*最终决策" 命中:
+        line 98:  ### 系统性问题分析
+        line 106: **最终决策：`continue_batch_02`**
+        line 117: ## 残余风险
+        全部命中 ✓
+
+  13 章节列表:
+    ## 1. 前置产物
+    ## 2. Batch 一致性
+    ## 3. 页面级审查矩阵
+    ## 4. Source-grounding 审查
+    ## 5. Graph anchor 审查
+    ## 6. Metadata / Frontmatter 审查
+    ## 7. 边界与范围审查
+    ## 8. 抽样代表性
+    ## 9. Findings (含 ### 系统性问题分析)
+    ## 10. 放大决策
+    ## 11. Step 6 Handoff
+    ## 残余风险 ← 新增
+    ## 维护记录
+
+  其他验收(round 1 已过, 重跑保持):
+    page audit: 7/7 pass
+    decision: continue_batch_02 (理由不变)
+    无 staging/manifest/wiki 触动
+KNOWN_LIMITATIONS: |
+  - Verifier 仍是 one-shot, 未抽公共逻辑
+  - residual_items 是固定文案, 未从 audit 过程中动态采集; round 1 capsule 中已列 P3 known_limitations 同等内容
+  - decision 列表为枚举, 现 enum 未变
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: commands/review.md §Blocker门槛; docs_content domain

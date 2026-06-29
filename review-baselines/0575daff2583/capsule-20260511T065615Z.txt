@@ -1,0 +1,87 @@
+REVIEW_KIND: plan
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: v5 是 v4 的 followup，专修两个 blocker：positive fixture 闭合 + active promotion 后移
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: prior finding F1 闭合验证 (positive fixture 与 dispatch 严格对齐); prior finding F2 闭合验证 (review gate 前不写 active state); v5 缩窄 validator 语义范围的合理性; cascade risk on existing v2 negative fixtures
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  v4 review (result-20260511T064308Z.md) 返回 REQUIRES_CHANGES with 2 findings:
+  - F1 [P1] positive batch fixture 与 v4 语义合约不闭合：valid-batch.json 缺 t2、deliverable path 不匹配 dispatch、不在 owned_paths 内
+  - F2 [P2] /gd execute active promotion 早于 final review gate：Step 5 写 local_only 与 manifest 1.2.1 在 review pass 之前
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+BRANCH: main
+BASELINE: HEAD=85563c7a; manifest version=1.1.1 (1.2.0 retracted, 1.1.1 active tail); /gd execute=pending_future_plan; v2 validator DRAFT 仍存在；v5 plan 直接 follow v4 review verdict；BASELINE_CONFIDENCE: medium
+PROJECT_GOAL: lab-only Goal-Driven /gd 多 agent 实验项目；v5 目标=修复 v4 的两个 blocker，让 /gd execute 进入 local_only
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 修复 v4 两个 blocker：(1) valid-batch.json 必须真实匹配 valid-dispatch.json wave/deliverables (2) /gd execute active promotion 仅在最终 review pass 后执行
+SUCCESS_CRITERIA: (1) v4 F1 闭合：valid-batch.json patch 显式 + 物理文件创建 + verify cmd 对齐 (2) v4 F2 闭合：active state 写入推迟到 §7 final promotion (3) validator 4 类新校验 (wave membership / deliverable truth / owned_paths containment / physical existence) 实现并被 negative fixtures 验证 (4) 不动 ~/.claude/** 不动旧 /review 旧 /rev (5) 测试计划包含 positive + negative + no-write + state-pre-promotion 检查
+IN_SCOPE: v5 plan 文档完整性；v4 两个 blocker 是否真闭合；v5 缩窄到 4 类 validator 校验的合理性；新增 4 个 negative fixture 设计；review→promotion 顺序合约
+OUT_OF_SCOPE: 真实 agent 自动执行；Codex cross-review sidecar (Plan 6)；旧 /review 旧 /rev 改动；v4 plan 已声明的更宽 6 类语义校验 (v5 显式收窄)
+USER_ACCEPTED_DECISIONS: (1) v5 缩窄 v4 范围到 minimum viable (2) closure recomputation 等 v4 高级校验延后 (3) 1.2.1 仅在 review pass 后写入 manifest active
+CHANGESET_OR_PLAN: |
+  完整 v5 plan 见用户消息原文。摘要：
+  
+  §1 修正 positive fixture（响应 F1）：
+    - valid-batch.json: task_results 覆盖 t1+t2
+    - t1.deliverables_produced[0].path = "fixtures/dispatch/_workdir/t1/result.json" (匹配 dispatch t1.deliverables[0].path)
+    - t2.deliverables_produced[0].path = "fixtures/dispatch/_workdir/t2/result.json" (匹配 dispatch t2.deliverables[0].path)
+    - 创建两个物理 _workdir/{t1,t2}/result.json 文件
+    - verify cmd: test -f <path>，与 dispatch verify 对齐
+    - valid-closure.json: track_results 覆盖 t1+t2，均 completed
+  
+  §2 升级 validator（4 类校验）：
+    - wave membership: set(task_results.track_ref) == set(wave.track_ids)
+    - deliverable truth: dispatch must_exist=true → 必须在 deliverables_produced，verified=true
+    - owned_paths containment: produced path 必须在 track owned_paths 内
+    - physical existence: produced path 必须实际存在
+    - 注意：v5 删除 v4 的 verify truth/exec result block/sc consistency/closure recomputation
+  
+  §3 新增 4 个 negative fixtures：
+    - wave-membership-missing-invalid.json
+    - deliverable-path-mismatch-invalid.json
+    - deliverable-missing-file-invalid.json
+    - deliverable-outside-owned-path-invalid.json
+  
+  §4 review 前不写 active（响应 F2）：
+    - 不动 commands/gd.md /gd execute 状态
+    - 不动 docs/gd-v7-claude-command.md
+    - 不动 manifest.gd-v7.json active version
+    - 仅在报告中写 final promotion candidate
+  
+  §5 执行验证：positive exit 0；negative exit 1；no-write audit；no-old-chain
+  
+  §6 正式 review gate（含 validator diff + fixture output + candidate + audit）；失败则保留 pending_future_plan，不写 1.2.1
+  
+  §7 Final promotion：review pass 后才写 commands/gd.md=local_only + docs sync + shared-core-index.md + manifest 1.2.1，并立即跑 consistency smoke
+
+VALIDATION_EVIDENCE: |
+  本 review 是 plan-stage followup，无执行证据。Reviewer 应核查：
+  
+  事实证据 (已核查 v4 提到的不一致点):
+  - valid-dispatch.json w1.track_ids = ["t1","t2"]
+  - v5 §1 显式要求 task_results 覆盖 t1+t2 ✓
+  - dispatch t1.deliverables[0].path = "fixtures/dispatch/_workdir/t1/result.json"
+  - v5 §1 显式要求 t1 produced path = 同上 ✓
+  - dispatch t1.owned_paths = ["fixtures/dispatch/_workdir/t1"]
+  - v5 §1 produced path 在该 owned_paths 内 ✓
+  - dispatch t2 同理 ✓
+  
+  顺序合约 (响应 F2):
+  - v5 §4 明确 review 前不动 active 文件 ✓
+  - v5 §6 review FAILED/REQUIRES_CHANGES → 不 promotion ✓
+  - v5 §7 仅 review pass 才修改 commands/manifest ✓
+  - v5 test plan 包含 "review 通过前 commands/gd.md /gd execute 必须仍是 pending_future_plan" 显式检查 ✓
+
+KNOWN_LIMITATIONS:
+  - v5 显式收窄 v4 范围；v4 中 verify truth/exec result block/sc consistency/closure recomputation 未在 v5 实现 (后续 plan 处理)
+  - v5 test plan 用 "git diff -- /Users/praise/.claude" 检查 no-write，但 ~/.claude 非 git repo，命令不能直接工作 (P3 实现细节)
+  - v5 §7 promotion 没说如何处理 manifest.pending_drafts.plan_5_execution_dispatch (删除？superseded_by 1.2.1？) (P3)
+  - v5 test plan 用通配 fixtures/execution-batch/*-invalid.json 跑全部，包括 v2 留下的 8 个 negative fixture；v5 新增 validator 校验 (owned_paths 等) 是否会让某些 v2 negative fixture 通过率改变？(cascade 风险，P2 if 没在 plan 中预先验证)
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: commands/review.md §审查标准；followup 模式只允许新增 finding 当 v5 引入了未在 v4 出现的明显 P1/P2 bug；v4 既有 finding 是否闭合是核心；review 标准 §"REQUIRES_CHANGES 仅允许用于" 必须严格

@@ -1,0 +1,146 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: pidfile ownership check; heartbeat lifecycle; kill_orphans safety; healthcheck recovery path; kickstart trigger surface
+REVIEW_FOCUS_SOURCE: domain_matrix
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/.claude/handoff
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: no-git weak baseline (cwd: /Users/praise/.claude/handoff); key files mtime: codex-watch Apr 28 16:27:30, codex-watch-healthcheck Apr 28 16:19:31; BASELINE_CONFIDENCE: low; no approved plan baseline
+PROJECT_GOAL: Fix pidfile/heartbeat race condition in codex-watch that caused repeated STOPPED/RECOVER cycles when launchd restarted the watcher
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: Implement 6 Key Changes: (1) ownership check before deleting pidfile/lock in cleanup trap, (2) no heartbeat deletion in cleanup trap, (3) stop_daemon explicitly removes heartbeat, (4) kill_orphans skips launchd-managed processes, (5) healthcheck rebuild_state() before kickstart, (6) kickstart only when truly dead
+SUCCESS_CRITERIA: All 6 Key Changes present and correct; bash -n syntax passes; watcher runs without RECOVER loop; healthcheck recovers stale pidfile without kickstart
+IN_SCOPE: codex-watch (run_foreground/cleanup/kill_orphans/stop_daemon), codex-watch-healthcheck (rebuild_state/kickstart logic)
+OUT_OF_SCOPE: codex-send-wait, codex-send, codex-status, watcher-alive, state-paths.sh, launchd plist configuration
+USER_ACCEPTED_DECISIONS: All 6 Key Changes were already present in the files before this review session; the task was pure verification. pgrep-based orphan detection is accepted as-is. The stale pidfile showing dead PID 44746 is a known non-blocking issue that auto-corrects on next restart.
+CHANGESET_OR_PLAN:
+=== codex-watch: cleanup() trap (Key Changes 1 & 2) ===
+cleanup() {
+    local current_pid="$$"
+    if [[ -f "$HANDOFF_PID" ]]; then
+      local pidfile_pid
+      pidfile_pid=$(cat "$HANDOFF_PID" 2>/dev/null || true)
+      if [[ "$pidfile_pid" == "$current_pid" ]]; then
+        rm -f "$HANDOFF_PID"
+      fi
+    fi
+    if [[ -f "$HANDOFF_LOCK" ]]; then
+      local lock_pid
+      lock_pid=$(cat "$HANDOFF_LOCK" 2>/dev/null || true)
+      if [[ "$lock_pid" == "$current_pid" ]]; then
+        rm -f "$HANDOFF_LOCK"
+      fi
+    fi
+    # Do NOT remove heartbeat here — it belongs to the active watcher,
+    # and a new watcher will overwrite it. Only explicit stop or confirmed
+    # dead healthcheck should clear heartbeat.
+    log "Stopped (pid $$)"
+    exit 0
+  }
+trap cleanup TERM INT HUP
+
+=== codex-watch: kill_orphans() (Key Change 4) ===
+kill_orphans() {
+  local my_pid="${1:-}"
+  local launchd_pid=""
+  launchd_pid=$(pgrep -x launchd 2>/dev/null | head -n1 || true)
+  local pids
+  pids=$(pgrep -f 'codex-watch' 2>/dev/null || true)
+  for p in $pids; do
+    if [[ "$p" == "$$" || "$p" == "$my_pid" ]]; then
+      continue
+    fi
+    if [[ -n "$launchd_pid" && "$p" == "$launchd_pid" ]]; then
+      continue
+    fi
+    local ppid=""
+    ppid=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ' || true)
+    if [[ "$ppid" == "1" || "$ppid" == "$launchd_pid" ]]; then
+      continue
+    fi
+    kill "$p" 2>/dev/null || true
+  done
+}
+
+=== codex-watch: stop_daemon() (Key Change 3) ===
+stop_daemon() {
+  if [[ -f "$HANDOFF_PID" ]]; then
+    local pid
+    pid=$(cat "$HANDOFF_PID")
+    kill "$pid" 2>/dev/null || true
+    rm -f "$HANDOFF_PID"
+    echo "codex-watch stopped (pid $pid)"
+    log "Stopped by user (pid $pid)"
+  else
+    echo "codex-watch: stopped (no pidfile)"
+  fi
+  rm -f "$HANDOFF_LOCK" "$HANDOFF_HEARTBEAT"
+  kill_orphans ""
+}
+
+=== codex-watch-healthcheck: rebuild_state() + recovery (Key Changes 5 & 6) ===
+rebuild_state() {
+  local new_pid="$1"
+  log "RECOVER: pidfile/lock missing but heartbeat fresh and single watcher running (pid $new_pid) — rebuilding state"
+  echo "$new_pid" > "$HANDOFF_PID"
+  echo "$new_pid" > "$HANDOFF_LOCK"
+}
+
+# Check 1: pid alive?
+pid=""
+pid_alive=false
+if [[ -f "$HANDOFF_PID" ]]; then
+  pid=$(cat "$HANDOFF_PID")
+  if kill -0 "$pid" 2>/dev/null; then
+    pid_alive=true
+  fi
+fi
+
+# Check 2: live state
+watch_procs=$(count_watch_procs)
+heartbeat_fresh=false
+if [[ -f "$HANDOFF_HEARTBEAT" ]]; then
+  last_beat=$(cat "$HANDOFF_HEARTBEAT")
+  now=$(date +%s)
+  age=$((now - last_beat))
+  if [[ $age -le $HEARTBEAT_MAX_AGE ]]; then
+    heartbeat_fresh=true
+  fi
+fi
+
+# Recovery: rebuild instead of kickstart when watcher is healthy
+if [[ "$pid_alive" == "false" && "$heartbeat_fresh" == "true" && "$watch_procs" -eq 1 ]]; then
+  live_pid=$(find_watch_pid)
+  if [[ -n "$live_pid" && "$live_pid" \!= "$pid" ]]; then
+    rebuild_state "$live_pid"
+    exit 0
+  fi
+fi
+
+# Kickstart only when truly dead
+if [[ "$pid_alive" == "false" ]]; then
+  if [[ -n "$pid" ]]; then
+    kickstart "pid $pid dead"
+  else
+    kickstart "no pidfile"
+  fi
+  exit 0
+fi
+
+VALIDATION_EVIDENCE:
+- bash -n /Users/praise/.claude/handoff/bin/codex-watch: PASS (no syntax errors)
+- bash -n /Users/praise/.claude/handoff/bin/codex-watch-healthcheck: PASS (no syntax errors)
+- Runtime: heartbeat last updated 3 seconds ago (watcher alive and polling)
+- Historical: RECOVER loop active 8:29-8:56 (old cleanup). After fix applied, loop stopped at 8:56. 6+ hours clean operation since.
+- No RECOVER entries in logs since 8:56 (from session context)
+KNOWN_LIMITATIONS: Cannot run pgrep/launchctl verification in sandbox environment. Stale pidfile showing dead PID 44746 is pre-existing non-blocking state.
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: REQUIRES_CHANGES only for: active path failure, goal not met, state corruption affecting subsequent runs, security/data risk. Do NOT block for: style, dormant code, items in OUT_OF_SCOPE or USER_ACCEPTED_DECISIONS.

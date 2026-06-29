@@ -1,0 +1,90 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: Search Quality v0 — followup review，仅覆盖 P2 Finding 1 + P2 Finding 2 修复；runner只读合约不变；automation_allowed全局0命中不变
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: Finding 1 修复：source_type分类可复现（user_observed=0与审计一致）; Finding 2 修复：hard fail路径含post-sha守护
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: Finding 1 [P2] source_type统计不可复现; Finding 2 [P2] hard fail路径缺少catalog post-sha守护
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 同 initial review 弱基线；cwd=/Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/akb2-toolbox-search-quality/v0
+baseline_head: N/A
+current_head: N/A
+head_relation: unknown
+PROJECT_GOAL: 为 cc-akb-search (L1 active) 建立只读搜索质量基线评估机制，不修改任何 runtime 状态
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 修复 initial review P2 Finding 1 + P2 Finding 2，使 source_type 分类正确可复现且 hard fail 路径有 post-sha 守护
+SUCCESS_CRITERIA: (1) bash run-search-quality.sh --collect-queries 输出 user_observed=0 eval_observed=13，与 query-source-audit.md 完全一致; (2) --collect-queries 输出含 [SQ-1] catalog.db sha256 unchanged 行; (3) --self-test 仍 5/5 PASS; (4) automation_allowed=true 全局 0 命中
+IN_SCOPE: run-search-quality.sh（修改）; run-evidence.md（更新）; baseline-snapshot.md（后快照填充）
+OUT_OF_SCOPE: SQ-2/3/4 文件（被 SQ-1 hard fail 阻断，未变）; 其他 Project AKB 文件（只读）
+USER_ACCEPTED_DECISIONS: 全 session 扫描窗口（session_a4_context）比仅扫前置消息更正确；raw-08~12 所在 session 含 "L1 eval" 关键词，正确归类为 eval_observed
+CHANGESET_OR_PLAN: 修改 1 个文件，更新 2 个文件：
+[MODIFIED] run-search-quality.sh — 5 项修复
+
+Fix A (check_invariants pipefail):
+  前: hits=$(grep ... | wc -l | tr -d ' ')  # pipefail 使 grep exit 1 时脚本静默退出
+  后: hits=$(grep ... | wc -l | tr -d ' ') || hits="0"  # grep 无命中时安全回退 "0"
+  位于 line 294, 317
+
+Fix B+C+D (session_a4_context 全session扫描):
+  前: 仅扫前置 50 条消息中最近 user message，用 has_a4_direct 判断
+  后: 全 session 扫描（range(i-1, -1, -1)），session_a4_context 追踪整个 session 中是否有 A4 关键词
+  位于 lines 131-161: session_a4_context = False; 全扫后设 True; all_calls.append() 含 session_a4_context
+  位于 lines 174-189: classify 使用 session_a4 = call.get("session_a4_context", False); is_eval = has_a4_direct or session_a4
+
+Fix E (collect_queries post-sha 守护):
+  前: Python sys.exit(2) → bash set -euo pipefail → 直接退出，无后续代码执行
+  后: set +e 包住 Python 调用; py_exit=$?; set -e 恢复; 然后无条件执行 post_sha 比对，再按 py_exit 决定退出码
+  位于 lines 93-226:
+    local py_exit=0
+    set +e
+    python3 - << 'PYEOF'
+    ...
+    PYEOF
+    py_exit=$?
+    set -e
+    local post_sha; post_sha=$(sha256_file "$CATALOG_DB")
+    ... sha256 比对 ...
+    if [ $py_exit -eq 2 ]; then exit 2; fi
+
+[UPDATED] baseline-snapshot.md — 后快照从 TBD 填充为实际 sha256 (2082e717...)
+[UPDATED] run-evidence.md — 更新 SQ-1 输出（含 post-sha 行）和不变量确认
+
+VALIDATION_EVIDENCE:
+  [self-test] Running SQ-1 gate logic tests...
+  [PASS] catalog.db exists
+  [PASS] server.py exists
+  [PASS] transcript dir exists
+  [PASS] automation_allowed=true global 0 hits
+  [PASS] output dir writable
+  Self-test: 5 passed, 0 failed
+  exit=0
+
+  bash run-search-quality.sh --collect-queries:
+  [invariant] automation_allowed=true global count: 0 (PASS)
+  [preflight] Checking upstream evidence...
+  [preflight] PASS
+  [snapshot] catalog.db=2082e717cf10a95d2de543188bdc16912112d44c1c45a1195a9d7ee219778612
+  [SQ-1] Scanning transcripts for mcp__akb-search__akb_search tool calls...
+  [SQ-1] Total calls: 13
+  [SQ-1] user_observed: 0
+  [SQ-1] eval_observed: 13
+  [SQ-1] threshold: 7
+  [SQ-1] HARD FAIL: n_user_observed (0) < 7
+  [SQ-1] catalog.db sha256 unchanged: 2082e717cf10a95d2de543188bdc16912112d44c1c45a1195a9d7ee219778612
+  [ERROR] Hard fail: insufficient user_observed queries (< 7). See blocked_insufficient_user_queries.md
+  exit=2
+
+  Finding 1 验收: user_observed=0, eval_observed=13 — 与 query-source-audit.md 完全一致 (PASS)
+  Finding 2 验收: 输出含 "[SQ-1] catalog.db sha256 unchanged: 2082e717..." — post-sha 守护在 hard fail 路径上激活 (PASS)
+  automation_allowed=true grep: 0 hits (PASS)
+
+KNOWN_LIMITATIONS: SQ-2/3/4 实现仍是框架占位（有意为之，等 user_observed 积累）; classifier 无专门 fixture 覆盖（initial review 残余风险，已在 run-evidence.md 中记录）
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: commands/review.md §审查标准；ai_infra domain matrix；REVIEW_ROUND=followup 仅审 prior_findings_only

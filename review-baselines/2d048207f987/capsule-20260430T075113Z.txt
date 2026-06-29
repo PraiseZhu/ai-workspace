@@ -1,0 +1,70 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: trigger surface correctness; exact_match vs substring logic; eval case coverage (positive+negative); generation surface (JSON+MD output); runtime validation
+REVIEW_FOCUS_SOURCE: domain_matrix
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/ai-infra
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+BRANCH: main (untracked, no commits)
+BASELINE: no git history — all files are untracked. Weak baseline from mtime and file listing. BASELINE_CONFIDENCE: low. baseline_head: N/A. head_relation: unknown.
+
+Dirty worktree classification:
+- 本轮改动 (new files): skill-index/index.json, evals/skill-routing/{about-me,ai-stupid,akb-search,commit-projects,deep-research,review,shou,update-config,workday-eod,workday-sod}.json, sync/skill-routing-eval.mjs
+- 执行前已有改动: launchagents/audit-launchagent-locality.sh, launchagents/path-dependency-manifest.md
+- 生成/缓存文件: inventory/skill-routing-eval.json, reports/skill-routing-eval.md (written by runner)
+
+PROJECT_GOAL: 建立 skill 路由触发词基线测试，覆盖 Top 10 高频 skill，作为每周自动回归检测点
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 实现 skill-routing eval 基础设施：触发词索引 + 78条 eval cases + eval runner + 每周定时任务
+SUCCESS_CRITERIA: (1) node --check 无报错; (2) 运行无崩溃; (3) pass 率 >=90%; (4) reports/ 和 inventory/ 均有文件; (5) 10个 skill 均有条目; (6) 不写入 ~/.claude live 文件; (7) 每周定时任务已创建
+IN_SCOPE: skill-index/index.json, evals/skill-routing/*.json (10 files), sync/skill-routing-eval.mjs, generated outputs
+OUT_OF_SCOPE: confusion_set cross-skill conflict scanning (v1 deferred), telemetry/skill-runs.jsonl parsing (v1 deferred), ~/.claude live files modification
+USER_ACCEPTED_DECISIONS: (1) "收" uses exact_match:true. (2) Top 10 only. (3) 5+3 per skill except "收" (3+3). (4) No npm deps. (5) Weekly automation via scheduled task.
+CHANGESET_OR_PLAN: [New untracked files — no git diff. Key content below.]
+
+=== isRouted() logic (sync/skill-routing-eval.mjs lines 83-94) ===
+function isRouted(utterance, skillName) {
+  const skillDef = index.skills[skillName];
+  if (\!skillDef) return false;
+  if (skillDef.exact_match) {
+    const trimmed = utterance.trim();
+    return skillDef.triggers.some(t => trimmed === t);
+  } else {
+    const lc = utterance.toLowerCase();
+    return skillDef.triggers.some(t => lc.includes(t.toLowerCase()));
+  }
+}
+
+=== index.json update-config triggers ===
+["从现在开始","每次","每当","允许","add permission","设置权限","hook","automated"]
+NOTE: "automated" is present in index.json but NOT in skill-trigger-scan.md (authoritative source).
+No eval case tests for "automated", so all 8 update-config cases pass regardless.
+
+=== shou.json (exact_match edge cases) ===
+shou-001: "收" → trigger=true (exact)
+shou-002: "  收  " → trigger=true (trim)
+shou-003: " 收" → trigger=true (leading space trim)
+shou-neg-001: "收工" → trigger=false (longer string)
+shou-neg-002: "收录文章到知识库" → trigger=false
+shou-neg-003: "请收一下邮件" → trigger=false
+
+VALIDATION_EVIDENCE:
+Execution Complete (this turn):
+- node --check → 语法检查通过
+- node sync/skill-routing-eval.mjs → 78/78 pass, exit code 0
+- reports/skill-routing-eval.md: generated (917 bytes), 10 skills all pass
+- inventory/skill-routing-eval.json: generated (24971 bytes)
+- scheduled task skill-routing-eval-weekly: created, next run 3 days (Mon 09:03)
+- No ~/.claude live files modified
+Execution handoff: present
+
+KNOWN_LIMITATIONS: (1) No git history, BASELINE_CONFIDENCE low. (2) Trigger-word routing baseline only — not real Claude routing simulation (documented). (3) confusion_set documentation-only in v1. (4) "automated" extra trigger in index.json is low-risk since no eval tests it and it's additive not conflicting.
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: REQUIRES_CHANGES only if active path fails, user goal unmet, or core validation broken. Style/arch to Residual Risk.

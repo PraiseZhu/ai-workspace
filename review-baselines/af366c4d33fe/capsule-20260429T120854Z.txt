@@ -1,0 +1,43 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: app_code
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: repair-state CLI 正确性（SQL filter / fingerprint gate / apply transaction）; model_lock None-pid 修复; 测试覆盖完整性; DB 事务原子性; 双闸门（confirm + kind）正确性
+REVIEW_FOCUS_SOURCE: reviewer_inferred
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+BRANCH: main
+BASELINE: baseline_head=653e796 | current_head=299040a0af6cf64645222978ffe2eb2666411b75 | head_relation=descendant | BASELINE_CONFIDENCE: medium（plan review status=requires_changes，last_code_verdict=APPROVED 2026-04-28 for prior changes）
+PROJECT_GOAL: AKB 知识库 — 本地 LLM 驱动的内容摄取、合成、翻译管线；通过 SQLite catalog 管理条目状态
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 新增 queue repair-state CLI，解决 note_pending_non_ok 状态债务（92 条）；修复 model_lock.py pid=null TypeError；写 29 个测试
+SUCCESS_CRITERIA: note_pending_non_ok=0；29 新测试全绿；52 总测试无回归；ruff clean；commit 299040a
+IN_SCOPE: scripts/commands/queue.py（repair-state 相关函数）；scripts/main.py；scripts/utils/model_lock.py；tests/test_queue_state_repair.py
+OUT_OF_SCOPE: 其他 queue 子命令；translate/synthesize 管线；DB schema；前序 23 个测试
+USER_ACCEPTED_DECISIONS: 双闸门设计；fingerprint exit 3 非静默跳过；failed_reason 保留非空值；AKB 单进程 model_lock
+CHANGESET_OR_PLAN: |
+  diff 653e796..299040a — 4 files, 683 insertions, 2 deletions
+  
+  +++ _state_repair_fingerprint: SHA256[:16] of id|synth_status|translate_status|note_path|translated_path|archived_at|failed_reason
+  +++ _select_non_ok_pending_state_debt: WHERE archived_at IS NULL AND note_path IS NOT NULL AND translated_path IS NULL AND translate_status='pending' AND synth_status IN ('rejected','quality_error')
+  +++ _exec_state_repair_apply: reads manifest → validates type/kind → fingerprint check (exit 3) → atomic tx: per-item UPDATE + bulk DELETE fts/embeddings
+  +++ _cmd_repair_state: audit (SELECT+output) vs apply (manifest+tx) dispatch; confirm gate; kind gate
+  --- model_lock.py L77: old.get("pid",-1) → old_pid=old.get("pid") if old else None; guard old_pid is not None
+
+VALIDATION_EVIDENCE: |
+  pytest tests/test_queue_state_repair.py: 29 passed in 0.47s
+  pytest全量: 52 passed
+  ruff check: All checks passed
+  repair-state apply: updated_items=92, note_pending_non_ok=0
+  translate 5/5 V2 verified
+  Execution handoff: present
+
+KNOWN_LIMITATIONS: TOCTOU 窗口在 fingerprint SELECT 和 UPDATE 之间，AKB model_lock 单进程不可触发；apply 日志无签名
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: app_code domain matrix — changed files, data/schema, state/concurrency, tests; Blocker 门槛：active path 失败/数据风险/核心验证失败

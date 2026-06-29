@@ -1,0 +1,71 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: 字段齐
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: SKILL.md 不变性;5+5 case 矩阵覆盖;eval frontmatter L1→L2 升级正确;不解锁 automation_allowed;Phase C report 与 evidence pack 互锁;不变量(0 触 cc-akb-search / 0 触旧 AKB / 0 触 5 标准)
+REVIEW_FOCUS_SOURCE: plan
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: 无
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: 无(iCloud + Obsidian vault,非 git repo)
+BRANCH: 无
+BASELINE: P1b L2 regression 完成;2 active 工具 eval L1→L2;26 evidence pack 文件;1 phase-c-report
+PROJECT_GOAL: AKB2.0 工具库 v2 P1b L2 regression — cc-{executable-plan,review} L2 升级
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 5 类 fixture × 2 工具 = 10 case 全跑通;2 eval frontmatter L1→L2;Phase C report 出
+SUCCESS_CRITERIA: 10/10 case pass;60 主 assertion 全过(30/工具 × 2);2 SKILL.md byte-identical;0 automation_allowed: true 解锁;Phase C report ready
+IN_SCOPE: |
+  - Codex/ai-infra/akb2-toolbox-evals/p1b-l2-regression/cc-executable-plan/{fixtures,outputs,case-register.md,assertions.md,run-evidence.md}
+  - Codex/ai-infra/akb2-toolbox-evals/p1b-l2-regression/cc-review/{fixtures,outputs,case-register.md,assertions.md,run-evidence.md}
+  - AKB2.0/toolbox/evals/cc-executable-plan.md (frontmatter L1→L2 + body 章节替换)
+  - AKB2.0/toolbox/evals/cc-review.md (frontmatter L1→L2 + body 章节替换)
+  - AKB2.0/docs/phase-c-reports/p1b-l2-regression-2026-05-06.md (新增 Phase C report)
+OUT_OF_SCOPE: |
+  - cc-akb-search 任何文件(P1a 已 blocked,本 P1b 0 触)
+  - cc-local-llm / cc-skill-stocktake 5 件套(留 P1c/P1d)
+  - 5 标准 (CONTENT-STANDARD 等)
+  - Project AKB/** 任何文件
+  - 旧 AKB fetch / synth / translate / NLM
+  - cron / LaunchAgent / hook / lint CLI(留 P2.x)
+  - SKILL.md 任何修改(本 P1b 全程 byte-identical)
+USER_ACCEPTED_DECISIONS: |
+  - Option A:Claude as runner(2026-05-04 用户 override),5 case 自驱产出
+  - L2 升级路径:eval_level L1→L2,但 automation_allowed 保持 false(L3+人审单独 plan)
+  - C-5b L1 evidence + 本 P1b L2 5 case 联合作为 L2 上限;不重跑 L1
+CHANGESET_OR_PLAN: |
+  cc-executable-plan 5 case (3 mandatory + 2 edge):
+    01 mandatory-docs-content-plan (REVIEW_DOMAIN: docs_content)
+    02 mandatory-ai-infra-plan (REVIEW_DOMAIN: app_code)
+    03 mandatory-mutation-boundary-plan (REVIEW_DOMAIN: ai_infra)
+    04 edge-ambiguous-input-plan (REVIEW_DOMAIN: other)
+    05 edge-review-handoff-plan (REVIEW_DOMAIN: ai_infra)
+  cc-review 5 case (3 mandatory + 2 edge):
+    01 mandatory-clean-plan-review → 通过
+    02 mandatory-plan-scope-leak-review → 需要修改 (2 P1)
+    03 mandatory-code-bug-review → 需要修改 (1 P1 + 1 P2)
+    04 edge-residual-risk-only-review → 通过 (P3 only in 剩余风险)
+    05 edge-chinese-fenced-format-review → 通过
+  2 eval files L1→L2:
+    cc-executable-plan eval frontmatter eval_level L1→L2,prior_eval_level L1,last_run_evidence 指 P1b path,workspace_version 仍 5af73fdadd91 (byte-identical),automation_allowed: false
+    cc-review eval frontmatter同上,workspace_version 仍 592cf3ed4b2c
+  Phase C report:
+    p1b-l2-regression-2026-05-06.md(7 节:范围/不变量 + 10 case 矩阵 + 升级决策 + 已知未覆盖 + 验证附录 10 命令 + 不变量自检 + 链接)
+VALIDATION_EVIDENCE: |
+  60 主 assertion 全过(per cc-executable-plan/assertions.md + cc-review/assertions.md)
+  SKILL.md sha256 preflight + postflight byte-identical:
+    cc-executable-plan: 5af73fdadd91097cc60f8e6c3622427aeaac8382bda0d1525debe564f2c46d0a
+    cc-review: 592cf3ed4b2c6e3f96c63a500bdbe3bebbc375a19983debbfa7f1877f406d274
+  全库 grep "^automation_allowed: true" wiki/tools toolbox 空输出
+  cc-executable-plan 5 output 11 节齐(grep H2 = 10 per file)
+  cc-review verdict 实测:通过/需要修改/需要修改/通过/通过(对账 100%)
+  cc-review P1/P2 实测:0/0  2/0  1/1  0/0  0/0(对账 100%)
+  Phase C report §5 含 10 条 reviewer 可跑命令 + §对账表 10 行
+KNOWN_LIMITATIONS: |
+  - 失败注入未覆盖(SKILL.md drift / watch 不可达 / capsule malformed / timeout / 写路径不可写)→ 留 L3
+  - --dry-run flag 输出仅大纲 case 未覆盖 → 留 L3
+  - Codex CLI 不可在本 session 直接调用 → runner=claude per Option A;C-5b L1 byte-identical baseline 保证回归
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准

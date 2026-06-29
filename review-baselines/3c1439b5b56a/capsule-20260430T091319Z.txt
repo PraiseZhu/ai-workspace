@@ -1,0 +1,28 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: other
+PLAN_REVIEW_ALIGNMENT: plan review REQUIRES_CHANGES 3个finding均已修复，本轮为followup review确认P1修复
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 活跃hook错误消息中文化; 活跃代码路径英文残留清零; guard/mutation.js自愈检测同步
+REVIEW_FOCUS_SOURCE: baseline
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: P1 gate.js:146 "Execution Complete 模板缺少字段" + guard.js:146 "## Execution Complete 模板" 仍输出英文
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/.claude
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+BRANCH: main
+BASELINE: baseline_key=3c1439b5b56a, BASELINE_CONFIDENCE=medium (plan review was REQUIRES_CHANGES). 本轮新增修复: gate.js:146, guard.js:138+146, global-workflow-priority.js:204+207+212
+PROJECT_GOAL: Claude桌面端所有section标题和错误提示全部中文
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 修复P1 finding — 活跃hook提示仍输出英文标题
+SUCCESS_CRITERIA: rg -n "## Execution Complete|Execution Complete 模板|Execution Complete section" ~/.claude/scripts/hooks ~/.claude/scripts/lib 返回0个活跃代码匹配; node execution-result-verify.js complete.md → PASS
+IN_SCOPE: execution-result-gate.js, execution-result-guard.js, global-workflow-priority.js
+OUT_OF_SCOPE: 注释文字(JSDoc), skills/内部模板
+USER_ACCEPTED_DECISIONS: 字段key和枚举值保持英文; JSDoc注释不必强制改中文
+CHANGESET_OR_PLAN: gate.js line146: "Execution Complete 模板缺少字段"→"执行完成 模板缺少字段"; guard.js line138: fallback ['## Execution Complete section']→['## 执行完成 section']; guard.js line146: permissionDecisionReason "## Execution Complete 模板"→"## 执行完成 模板"; global-workflow-priority.js line204: "## Execution Complete 模板"→"## 执行完成 模板"; global-workflow-priority.js line207,212: 同步中文
+VALIDATION_EVIDENCE: rg活跃代码匹配 → 0 (仅JSDoc注释残留); node execution-result-verify.js complete.md → {"status":"PASS","missing":[],"warnings":[]}
+KNOWN_LIMITATIONS: JSDoc注释中英文不影响运行时行为; global-workflow-priority.js在SOD/EOD+stop-marker冲突时触发(低频)
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: commands/review.md Blocker门槛 + followup窄口逃生门

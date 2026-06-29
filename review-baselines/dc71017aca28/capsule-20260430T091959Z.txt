@@ -1,0 +1,51 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: other
+PLAN_REVIEW_ALIGNMENT: other 域；检查面：active gate 路径完整性；引用一致性；测试夹具一致性；防回归覆盖度；模板 section 标题替换完整
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: active gate 路径字符串完整性; 引用一致性（英文残留清零）; 测试夹具验证; 防回归覆盖度
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: Round 1 — gate.js:146 permissionDecisionReason 含 "Execution Complete"；guard.js:146 含英文 section 名。Round 2 — validate.js:73、gate.js:188、guard.js:138 fallback 字符串 '## 执行完成 section' 中 "section" 仍为英文。
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/.claude
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: non-git project; cwd=/Users/praise/.claude; BASELINE_CONFIDENCE: low; 无 approved plan baseline（baseline JSON 属于不同任务）
+PROJECT_GOAL: 消除 Claude 桌面端输出中的英文 section 标题，所有执行完成模板的标题和检测字符串全部使用中文
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 修复第二轮 review P1 finding：将三个文件中 '## 执行完成 section'（混入英文"section"）改为 '## 执行完成 章节'
+SUCCESS_CRITERIA: rg -n "## 执行完成 section|Execution Complete section" ~/.claude/scripts/hooks ~/.claude/scripts/lib 返回 0；三个 fixture 验证结果符合预期（complete→PASS，invalid-status→FAIL with 成功标准验收，missing-handoff→FAIL with 代码审查移交）
+IN_SCOPE: execution-result-validate.js:73、execution-result-gate.js:188、execution-result-guard.js:138 这三处 fallback 字符串修改
+OUT_OF_SCOPE: 其他文件、skills/ 内英文内容（计划明确排除）
+USER_ACCEPTED_DECISIONS: "section" → "章节" 是 Codex Round 2 审查建议的最小修复，用户通过第三次 /review 触发接受
+CHANGESET_OR_PLAN: 
+--- a/scripts/lib/execution-result-validate.js
++++ b/scripts/lib/execution-result-validate.js
+@@ -70,7 +70,7 @@ function validateText(text) {
+   if (\!text.includes('## 执行完成')) {
+-    return { status: 'FAIL', missing: ['## 执行完成 section'], warnings };
++    return { status: 'FAIL', missing: ['## 执行完成 章节'], warnings };
+   }
+
+--- a/scripts/hooks/execution-result-gate.js
++++ b/scripts/hooks/execution-result-gate.js
+@@ -185,7 +185,7 @@ function main() {
+-  const missing = ['## 执行完成 section'];
++  const missing = ['## 执行完成 章节'];
+
+--- a/scripts/hooks/execution-result-guard.js
++++ b/scripts/hooks/execution-result-guard.js
+@@ -135,7 +135,7 @@ function main() {
+-  const missingFields = (marker.missing || ['## 执行完成 section']).join('; ');
++  const missingFields = (marker.missing || ['## 执行完成 章节']).join('; ');
+VALIDATION_EVIDENCE: 
+1. rg -n "## 执行完成 section|Execution Complete section" ~/.claude/scripts/hooks ~/.claude/scripts/lib → exit:1 (0 matches — PASS)
+2. node execution-result-verify.js --text complete.md --json → {"status":"PASS","missing":[],"warnings":[]}
+3. node execution-result-verify.js --text invalid-status.md --json → {"status":"FAIL","missing":["成功标准验收: invalid status \"bogus\"..."]}  (correctly Chinese)
+4. node execution-result-verify.js --text missing-handoff.md --json → {"status":"FAIL","missing":["代码审查移交"]}  (correctly Chinese)
+KNOWN_LIMITATIONS: Comments in execution-result-mutation.js:100 and execution-result-guard.js:16+20 still reference "Execution Complete" — these are English-only JSDoc comments not shown to users, explicitly out of scope
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: prior_findings_only; only check if Round 2 P1 is resolved + direct downstream; allow new P1/P2 only if new_bug_from_current_diff

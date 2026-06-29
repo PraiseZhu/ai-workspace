@@ -1,0 +1,93 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: 计划已 APPROVED（followup），REVIEW_FOCUS 继承自 plan baseline
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: mirror backup scope; sensitive exclusion completeness; sync script idempotency & dry-run discipline; project git rules compliance (gitignore + safe-commit); validation steps adequacy
+REVIEW_FOCUS_SOURCE: baseline
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+BRANCH: worktree-codex-chain-mirror
+BASELINE:
+  baseline_head: 85563c7a0748dbfbdc13d64f58010e44bfdbd148
+  current_head: e73c93ed2cf3d2846feeb50b16e5b1640842a812
+  head_relation: descendant
+  baseline_key_source: repo_root
+  本轮改动(tracked): .gitignore +15行, CLAUDE.md +9行
+  本轮改动(untracked): bin/gd-sync-codex-chain.sh(新建,205行), mirrors/(新建,74文件,892KB)
+  执行前已有改动: 无（worktree 从 e73c93ed 新建）
+  生成/缓存: mirrors/codex-chain/.sync-content-hash（内容哈希缓存，不含 secret）
+PROJECT_GOAL: 把 L1/L2 codex 链路工程文件镜像到 Project GD/mirrors/codex-chain/，让 Sentinel v1.6 绕过 L3 后仍可被 git 审计。不动原位置文件，不动 live runtime。
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 执行拷贝计划：新建 mirrors/codex-chain/ + bin/gd-sync-codex-chain.sh + 更新 .gitignore + 更新 CLAUDE.md
+SUCCESS_CRITERIA:
+  1. 文件数 60-90（实际 74）✅
+  2. 总字节 <1MB（实际 892KB）✅
+  3. 无 auth.json / *.sqlite / sessions/ ✅
+  4. safe-commit 三道闸全过（待用户触发 commit-projects 验证）
+  5. CLAUDE.md 含 mirrors/codex-chain/ ✅
+  6. .gitignore 新段落 13 行 ✅
+  7. 脚本默认 dry-run ✅
+  8. 二次 sync 幂等（[no-op] + sync-history.jsonl 不动）✅
+IN_SCOPE: bin/gd-sync-codex-chain.sh 逻辑; mirrors/codex-chain/ 内容完整性; .gitignore 规则; CLAUDE.md 目录约定
+OUT_OF_SCOPE: mirrors/codex-chain/ 内每个文件内容的完整审查（74个文件，数据镜像）; commit-projects 触发（用户手动操作）; 推送远端（VERSIONING.md 规定本地优先）
+USER_ACCEPTED_DECISIONS:
+  - 拷贝而非迁移，原位置不动
+  - SYNC.log 改名为 sync-history.jsonl（避免被 .gitignore 的 *.log 通配符排除）
+  - default.rules 发现真实 sk-* API key，sync 后自动 sed redact 为 <REDACTED>
+  - 幂等检测改用内容哈希（-print0 + xargs -0），避免路径含空格导致的 xargs 拆分 bug
+CHANGESET_OR_PLAN:
+--- TRACKED DIFF ---
+.gitignore: 追加13行 mirrors/codex-chain/** 排除规则（auth.json/sqlite/sessions/cache/tmp/shell_snapshots/archived_sessions/log/.run-jitter-salt/__pycache__/computer-use/ambient-suggestions）
+CLAUDE.md: 目录约定段加 mirrors/ 和 codex-chain/ 两行；项目特定记录加 2026-05-19 条目（5行）
+
+--- UNTRACKED: bin/gd-sync-codex-chain.sh (205行, 新建) ---
+功能块：
+1. 参数解析（--apply / --skip-scan）
+2. 前置检查：确认在 git repo 内 + index.lock 检测（>300s 自动清）
+3. dry-run 模式（RSYNC_FLAGS 加 --dry-run）
+4. L1 rsync：~/.npm-global/.../codex/{bin,package.json,README.md} → mirrors/l1-binary/（排除 node_modules/）
+5. L2 config rsync：白名单7个文件（显式排除 auth.json）+ rules/（排除 .run-jitter-salt）
+   + sed redact：sync 后立即把 default.rules 里的 sk-* key 替换为 <REDACTED>
+6. L2 automations rsync（排除 .run-jitter-salt）
+7. L2 memories rsync（排除 .git/ 和 computer-use/）
+8. L2 system skills rsync
+9. manifest 生成（python3，仅 --apply 时执行，288 个 cc-* skill 的索引）
+10. Secret 兜底扫描（5条 regex，命中即 exit 2）
+11. 幂等检测：find -print0 | sort -z | xargs -0 md5 | md5，对比 .sync-content-hash；
+    有变更→写 sync-history.jsonl + 更新 hash；无变更→[no-op]
+
+--- UNTRACKED: mirrors/codex-chain/ (74文件, 892KB) ---
+l1-binary/: codex.js(6.5KB) + rg(2.5KB) + package.json(977B) + README.md
+l2-config/: config.toml + AGENTS.md + .codex-global-state.json + models_cache.json + cloud-requirements-cache.json + version.json + history.jsonl + rules/default.rules(已redact)
+l2-automations/: weekly-codex-memory-refinement/{automation.toml,memory.md}
+l2-memories/: MEMORY.md + memory_summary.md + raw_memories.md + extensions/ad_hoc/... + rollout_summaries/5个
+l2-system-skills/: 5个内置skill（imagegen/openai-docs/plugin-creator/skill-creator/skill-installer）
+l2-skills-manifest.json: 288条 {name,description,file_count,total_bytes}
+sync-history.jsonl: 1条记录 {"timestamp":"2026-05-19T10:33:30Z","total_bytes":909312}
+.sync-content-hash: 8afbd6ea736a2959887a247949f5fce6（非空，路径空格问题已修复）
+
+VALIDATION_EVIDENCE:
+  - 文件数: 74 ✅（目标 60-90）
+  - 总字节: 892KB ✅（目标 <1MB）
+  - auth.json 不存在 ✅
+  - *.sqlite 0个 ✅
+  - sessions/ 不存在 ✅
+  - default.rules grep <REDACTED> ✅
+  - 二次 sync 输出 [no-op] ✅
+  - .sync-content-hash = 8afbd6ea（非空，说明哈希正常） ✅
+  - dry-run 默认验证: bash gd-sync-codex-chain.sh 输出 [dry-run] ✅
+  - 幂等 bug 修复验证: -print0 + xargs -0 正确输出每个文件的 md5，最终 hash 非空 ✅
+  - 中途发现并修复: 1) SYNC.log→sync-history.jsonl (*.log gitignore 规避) 2) xargs 路径空格 bug 3) default.rules 真实 sk-* key redact
+KNOWN_LIMITATIONS:
+  - iCloud 多设备风险通过手动触发 + dry-run 缓解，不根除
+  - sync 是单向（mirror←source），不支持反向
+  - cc-* skill 全文不拷，仅 manifest 索引（丢失内容 diff 审计）
+  - manifest 生成依赖环境变量 MANIFEST_OUT（worktree 路径与 REPO_ROOT 不一致时需传入）
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md 审查标准段。仅报 P1/P2 blocker；不阻塞风格偏好、dormant code、非 active path 清理；P3 进 Residual Risk。

@@ -1,0 +1,45 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 Phase A-toolbox Step 9 followup;只验上一轮 P2(root §8 第 4 条旧"四件套"残留)是否闭环
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: §8 第 4 条是否改写为对齐新 §4 双根资产矩阵 + 工程 8 项标准;反向验收 grep "四件套" 在 §1-§15 正文 0 命中(仅 H11 backlog / changelog 例外);§4 / §10.2 H11 / §16 修订历史 不引入新冲突
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  Step 9 initial(2026-05-03 15:34Z)P2 finding:旧四件套仍在最高优先级正文 — root §8 第 4 条 "工具库 active 必须四件套齐" + §15.1 声明 §8 优先 → 会覆盖新 §4 5 件套 / 双根架构口径
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git 项目;baseline.head N/A;本轮唯一改动 = AKB-2.0-CONTENT-STANDARD.md(542 → 543 行,+1 含修订历史 + §8 第 4 条 in-place 改);其他文件 0 改动
+PROJECT_GOAL: AKB 2.0 知识库 Phase A-toolbox Step 9 followup 闭环
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 修复 Step 9 initial P2(§8 第 4 条旧四件套),让 root §4 升级 + §8 优先口径无冲突
+SUCCESS_CRITERIA: |
+  P2 闭环:
+  - §8 第 4 条改为 "工具库 active 必须满足 §4 双根资产矩阵 + 工程资产 8 项标准"(指向 TOOLBOX-CONTRACT §5 / §6,明示 tool 5 件套 + 其他 4 类 3 件套)
+  反向验收:`grep "四件套" AKB-2.0-CONTENT-STANDARD.md | grep -v "H11|Step 9"` 0 命中(只允许 H11 backlog 描述 + Step 9 changelog)
+  正向验收:`grep "工具库 active 必须满足 §4 双根资产矩阵"` 命中 1 行
+IN_SCOPE: AKB-2.0-CONTENT-STANDARD.md;只看 §8 第 4 条 + §16 修订历史新加 1 行;其他章节(§4 / §10.2 H11 / §15)不重审(initial 已通过)
+OUT_OF_SCOPE: 8 份 toolbox 契约(已 Step 8 两批 APPROVED);其他 11 份 docs ready 子标准;Phase B/C 任何工作
+USER_ACCEPTED_DECISIONS: 1) §8 优先级最高(§15.1 声明),旧"四件套"不能残留;2) 修法用 in-place 替换 + 指向 TOOLBOX-CONTRACT §5/§6,不在 §8 展开矩阵细节(避免冗余);3) 修订历史新加 1 行明示 followup P2 闭环
+CHANGESET_OR_PLAN: |
+  ## §8 第 4 条 in-place 改(line 245)
+  
+  - 旧:"工具库 active 必须四件套齐"
+  - 新:"工具库 active 必须满足 §4 双根资产矩阵 + 工程资产 8 项标准(承接 TOOLBOX-CONTRACT §5 / §6;tool 5 件套 + 其他 4 类 3 件套 + 可选 interface)"
+  
+  ## §16 修订历史新加 1 行(在 Step 9 完成行前)
+  
+  Step 9 followup P2 闭环:§8 第 4 条改写,根除旧四件套口径,对齐新 §4
+VALIDATION_EVIDENCE: |
+  本地 grep 验收全过:
+  - 反向 grep "四件套" AKB-2.0-CONTENT-STANDARD.md 排除 H11/Step 9 → 0 命中(✓ §1-§15 正文无残留)
+  - 正向 grep "工具库 active 必须满足 §4 双根资产矩阵" → 命中 line 245(§8 第 4 条新版)
+  - 行数 542 → 543(+1 含修订历史)
+KNOWN_LIMITATIONS: 1) 修订历史 changelog 中保留 "四件套" 字面(描述被替换的旧口径,符合 docs 修订历史规范);2) §10.2 H11 backlog 描述也含"旧四件套→双根架构"字面(承接 changelog 同模式,符合规范);3) 本轮微改极小(+1 行),不影响 root document_status: ready 状态;4) Phase A-toolbox 全部 9 步至此完整闭环,Step 8 两批 APPROVED + Step 9 initial REQUIRES_CHANGES → followup 待 APPROVED
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md (Follow-up 窄口逃生门 + 收敛上限:同 root cause 最多阻塞 2 轮 — 本轮第 1 轮 followup)

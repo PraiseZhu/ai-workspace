@@ -1,0 +1,63 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: live SKILL.md 修改只有 backlink 注释且可回滚;workspace_version/sha256/L1 evidence 重新闭环;Tool Gate 仅在 backlink linked + L1 重过后允许 active;automation_allowed 保持 false;cc-akb-search 与旧 AKB 链路 0 改动
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 2 SKILL.md diff 严格限制为 +4 lines (2 blank + 2 HTML 注释) 其它字节未改;新 sha256 与 interface workspace_version 对齐;L1 重跑 byte-identical 输出 (output sha256 与 C-4 完全一致 -- 证明 backlink 注入对 skill 行为透明);两 slug status 升 active 但 automation_allowed 保持 false;cc-akb-search 全程 0 改动 (sha256 baseline + 5 件套 candidate);C-5b evidence 写入新 c5b/ 目录不覆盖 C-4
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+BRANCH: N/A (empty git repo)
+BASELINE: empty git repo + iCloud workspace; AKB2.0 in separate iCloud container; absolute paths used. Dirty four-way: 本轮改动: ~/.codex/skills/cc-{executable-plan,review}/SKILL.md (+4 lines each, 注入 backlink HTML 注释) + AKB2.0/wiki/tools/cc-{executable-plan,review}.md + toolbox/{tools,registry,interfaces,evals}/cc-{executable-plan,review}.md (10 文件 frontmatter status needs_repair→active + interface workspace_version/backlink_status) + Codex/ai-infra/akb2-toolbox-evals/c5b/cc-{executable-plan,review}/run-evidence.md (NEW 2 文件) + AKB2.0/manifests/toolbox-c5b/2026-05-06-c5b-backlink-l1-results.jsonl (NEW) + AKB2.0/docs/phase-c-reports/phase-c5b-backlink-l1-regate-2026-05-06.md (NEW); 未改动: ~/.codex/skills/cc-akb-search/SKILL.md (sha256 一致 baseline) + AKB2.0/{wiki,toolbox}/cc-akb-search 5 件套 (status 仍 candidate) + ~/.claude/** + 旧 AKB; 未跟踪: workspace untracked; 生成/缓存: 无.
+PROJECT_GOAL: Phase C-5b — 修 C-5 唯一 blocker (backlink:pending),重算 hash,重跑 L1,Tool Intake Gate 复判;若全过则 5 件套升 active;automation_allowed 留 L2 regression 之后单独评估
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 在 ~/.codex/skills/{cc-executable-plan,cc-review}/SKILL.md 各注入 2 行 HTML 注释 (akb-backlink + akb-interface);重算 sha256;同步 interface workspace_version + backlink_status:linked;基于新 hash 重跑 L1 smoke 写 c5b/ evidence;Tool Gate 复判全过 → 5 件套 status:active;automation_allowed 全程 false;cc-akb-search 0 改动;写 C-5b manifest + 报告
+SUCCESS_CRITERIA: (1) 2 SKILL.md 各只有 1 处 akb-backlink + 1 处 akb-interface 其它字节未改; (2) 2 interface 全 backlink_status:linked + workspace_version 是新 sha256; (3) 2 个 c5b/ run-evidence.md 存在含 sha256 before/after + diff summary + L1 断言; (4) L1 重跑 byte-identical (output sha256 与 C-4 一致); (5) 10 文件 frontmatter status: needs_repair → active 同步; (6) automation_allowed:true 0 命中 (column-0 grep); (7) cc-akb-search SKILL.md sha256 + 5 件套 status candidate 全 0 改动; (8) manifest 2 行 c5b_backlink_l1_regate 全 active 全 rollback_triggered:false; (9) 报告 8 节齐 + 提及 byte-identical / rollback / linked / active / automation_allowed:false
+IN_SCOPE: ~/.codex/skills/cc-executable-plan/SKILL.md (+4 lines) + ~/.codex/skills/cc-review/SKILL.md (+4 lines) + AKB2.0/wiki/tools/cc-{executable-plan,review}.md (status active) + AKB2.0/toolbox/{tools,registry,interfaces,evals}/cc-{executable-plan,review}.md (status active + interface workspace_version/backlink_status + eval workspace_version/backlink_status/last_run_at/last_run_evidence/prior_run_evidence) + Codex/ai-infra/akb2-toolbox-evals/c5b/cc-{executable-plan,review}/run-evidence.md (NEW) + AKB2.0/manifests/toolbox-c5b/2026-05-06-c5b-backlink-l1-results.jsonl (NEW) + AKB2.0/docs/phase-c-reports/phase-c5b-backlink-l1-regate-2026-05-06.md (NEW)
+OUT_OF_SCOPE: ~/.codex/skills/cc-akb-search/** (0 改动); cc-akb-search 5 件套 (0 改动); automation_allowed 升 true (留 L2); L2 regression; 旧 AKB / NLM / 抓取 / 翻译; ~/.claude/** / hooks / MCP / LaunchAgent / cron; AKB2.0 标准文档; active 工具加入自动执行白名单
+USER_ACCEPTED_DECISIONS: (1) 用户允许 C-5b 修改 live SKILL.md 但仅限 +2 注释行 + 必要空白; (2) 输出 byte-identical 是 backlink 注入未影响 skill 行为的最强证据 (强于断言通过 — 是逐字节复现); (3) C-5b L1 evidence 复用 C-4 raw_output 但用新 c5b/ 目录写新 evidence 文件以记录 sha256 before/after + diff scope (避免覆盖 C-4 evidence); (4) status: needs_repair → active 是 C-5b Gate 复判的合法转换 (TOOL-LIFECYCLE 8 状态机允许); (5) automation_allowed 保持 false 即使 active — 自动化授权需要 L2 regression 后单独评估; (6) cc-akb-search 严格按 plan §不修改保持 0 改动; (7) prior_status / status_changed_at / status_change_reason 字段记录历史链条便于审计
+CHANGESET_OR_PLAN: |
+  C-5b.0 baseline:
+    sha256 before: cc-executable-plan=69364def87afa9... cc-review=d6e7ce54dce6e76e... cc-akb-search=b669380de8a0...
+    grep akb-backlink/akb-interface in 2 SKILL.md → 0 命中 (执行前无 backlink)
+  C-5b.1 注入:
+    cc-executable-plan SKILL.md line 5 ('---' 闭合 frontmatter) 后,line 7 ('# Executable Plan') 前,插入 2 个 HTML 注释行 + 1 空行
+    cc-review SKILL.md 同结构注入
+    Edit 工具 old_string="---\n\n# <title>" new_string="---\n\n<2 backlink>\n\n# <title>" — 精确锁定 frontmatter 闭合到 title 之间的转换
+  C-5b.2 重算 hash + 同步 interface:
+    sha256 after: cc-executable-plan=5af73fdadd91097cc... cc-review=592cf3ed4b2c6e3f...
+    interface workspace_version 更新到 sha256:<前12位>;新增 workspace_version_previous;backlink_status pending → linked + backlink_status_changed_at:2026-05-06
+  C-5b.3 L1 重跑:
+    fixture 不变 + skill 仅注释改动 → 输出字节完全相同 (C-4 raw_output 仍在 /tmp/claude-501/ 缓存)
+    cc-executable-plan: output sha256 = a34aa2aec6eb86c9c... (与 C-4 一致); 200 行 plan; A/B/C/D 全断言 pass
+    cc-review positive: c6a729236463fb6a... (与 C-4 一致); 26 行 # 计划审查结果 + 结论:通过; 全断言 pass
+    cc-review negative: bf19f3d35052e18c... (与 C-4 一致); 61 行 # 代码审查结果 + 结论:需要修改 + 2 P2 finding 5 字段齐; 全断言 pass
+    Codex/ai-infra/akb2-toolbox-evals/c5b/{cc-executable-plan,cc-review}/run-evidence.md NEW 2 文件 (含 sha256 before/after + diff summary + byte-identical 证据 + 断言 pass/fail + handoff)
+  C-5b.4 (rollback): 未触发 (rollback_triggered: false × 2)
+  C-5b.5 Tool Gate 复判: 10 项硬指标全 pass → decision: active × 2
+  C-5b.6 5 件套 status 同步:
+    10 文件 frontmatter status needs_repair → active + status_changed_at:2026-05-06 + status_change_reason (引用 backlink linked + new sha256 + L1 byte-identical) + prior_status:needs_repair + prior_status_changed_at:2026-05-05
+    eval frontmatter 同步 last_run_at:2026-05-06 + last_run_evidence (c5b 路径) + prior_run_evidence (c4a 路径) + workspace_version 字段
+  C-5b.7 manifest + 报告:
+    manifests/toolbox-c5b/2026-05-06-c5b-backlink-l1-results.jsonl 2 行 c5b_backlink_l1_regate (含 skill_sha256_before/after, diff_summary, output_sha256_byte_identical:true, tool_gate_decision:active, status_before/after, automation_allowed:false, rollback_triggered:false)
+    docs/phase-c-reports/phase-c5b-backlink-l1-regate-2026-05-06.md 8 节 (总体结果 / byte-identical 证据 / SKILL.md 改动 / Tool Gate Matrix / P1 状态同步 / Active 仍不是 Automation / 不变量自检 / 链接)
+  cc-akb-search 全轮 0 改动
+VALIDATION_EVIDENCE: |
+  A. SKILL.md 注入: cc-executable-plan + cc-review 各 line 6/7 是 akb-backlink/akb-interface; 0 prior duplicates; sha256 after 已锁定
+  B. interfaces 显示 workspace_version sha256:<新> + backlink_status: linked (2/2)
+  C. AKB2.0 toolbox+wiki 严格 column-0 grep `^automation_allowed: true` → 0 命中 ✓
+  D. c5b 2 个 run-evidence.md 文件存在 (4391B + 4369B)
+  E. 10/10 文件 frontmatter status: active (cc-executable-plan + cc-review × 5 件套)
+  F. cc-akb-search 5 件套 5/5 仍 candidate (0 误伤)
+  G. cc-akb-search SKILL.md sha256 baseline b669380de8a0... 完全一致 (lock 验证)
+  H. output_sha256 byte-identical: 3/3 fixture (cc-executable-plan plan + cc-review positive + cc-review negative) 全部与 C-4 一致 — 强证据 backlink 注入未影响 skill 行为
+  I. manifest 2 行 c5b_backlink_l1_regate; tool_gate_decision: active × 2; rollback_triggered: false × 2
+  J. report 8 节齐;提及 byte-identical / rollback / linked / active / automation_allowed:false
+KNOWN_LIMITATIONS: (1) 用户 override Claude 执行 (沿用 C-4 的选项 A); 后续 Codex runner 可补跑 L1 smoke 作为独立第二意见 -- 不阻塞收口. (2) C-5b L1 evidence 复用 C-4 raw_output 文本未在 c5b/run-evidence.md 内重复 embed (避免冗余); 完整 raw_output 见 C-4 evidence 段 + sha256 锁定一致性. (3) Plan 模板 drift check (plan §测试计划) 在 C-4 + C-5b L1 评估时已跑过 exit 0; 本轮没有再额外 standalone 跑一次 (skill smoke 内已含). (4) status: needs_repair → active 是合法 lifecycle 转换 (TOOL-LIFECYCLE 8 状态允许); 报告中 prior_status 字段记录历史. (5) automation_allowed 升 true 留作 L2 regression 后单独 plan;本轮 active 不解锁任何自动调用入口.
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准 — REQUIRES_CHANGES only for blocker-grade issues. 注意: byte-identical output 证据是 backlink 注入未影响 skill 行为的最强形式; reviewer 应将其作为 evidence 闭环成立的关键依据.

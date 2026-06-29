@@ -1,0 +1,66 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 Phase B D 收口 followup;只验上一轮 P2 finding(H8 graph_role 7 枚举瞎写)是否闭环
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: H8 描述是否已用真实 7 枚举(hub/cluster_center/bridge/leaf/evidence/procedure/design-memory); H8 是否明示"orphan_risk 是 graph_status 非 graph_role"; H8 是否记录 "Phase B candidate frontmatter 已用错误枚举,后续 v1.2 同步窗口 cleanup"; Phase B README §3 + sample-register §2.2 是否同步更正
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  上一轮(2026-05-03 13:04Z)P2 finding:H8 graph_role 枚举与权威标准不一致
+  - 我写:hub / leaf / connector / synthesis-anchor / source-anchor / orphan / orphan_risk(全部错)
+  - 真实 §6.1:hub / cluster_center / bridge / leaf / evidence / procedure / design-memory
+  - orphan_risk 是 graph_status(§6.2)非 graph_role
+  - 验收命令:awk -F'|' '$2 ~ / H8 / {print $0}' AKB-2.0-CONTENT-STANDARD.md | rg 'hub / cluster_center / bridge / leaf / evidence / procedure / design-memory'
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git 项目;baseline.head N/A;本轮唯一改动 = 3 文件:
+  - AKB-2.0-CONTENT-STANDARD.md §10.2 H8 描述(line 355)— 7 枚举更正 + 加注 candidate cleanup
+  - docs/phase-b-reports/00-Phase-B-Plan-Adjustments-2026-05-03.md §3(line 70-78)— 真实 7 枚举头注 + 错误说明
+  - docs/phase-b-reports/phase-b-sample-register-2026-05-03.md §2.2(line 86-90)— 真实 7 枚举更正 + cleanup 指向 H8
+  candidate frontmatter graph_role 字段值本轮**不动**(deferred 到 H8 实施 / PAGE-TEMPLATES v1.2 同步窗口)— 防止 followup 范围爆炸
+PROJECT_GOAL: AKB 2.0 Phase B D 收口 P2 闭环 — H8 描述用真实 GRAPH-LINKING §6.1 枚举 + 把 candidate frontmatter cleanup 推到 v1.2 实施窗口
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 修复 H8 graph_role 枚举错误描述,在 backlog 层面正确记录,同时承认 Phase B candidate 已用错误枚举但 cleanup 推到 H8 实施
+SUCCESS_CRITERIA: |
+  P2 闭环:
+  1) §10.2 H8 描述含真实 7 枚举:hub / cluster_center / bridge / leaf / evidence / procedure / design-memory
+  2) §10.2 H8 明示 orphan_risk 是 graph_status 非 graph_role
+  3) §10.2 H8 加 ⚠️ 标识 + 记录 "Phase B candidate frontmatter 已用错误枚举(临时映射 source-anchor / connector / ...),deferred 到 PAGE-TEMPLATES v1.2 同步窗口 + Phase B 数据 cleanup"
+  4) Phase B README §3 加 ⚠️ 头注 + 真实 7 枚举 + 指向 H8 backlog
+  5) sample-register §2.2 同步更正(真实 7 枚举 + 错误说明)
+  反向验收:H8 描述 0 出现旧错枚举(source-anchor / synthesis-anchor / design-anchor 在 H8 行内不应出现作为正面定义)
+  正向验收:awk H8 行 | grep "hub.*design-memory" 命中
+IN_SCOPE: 3 文件改动:CONTENT-STANDARD §10.2 H8 / Phase B README §3 / sample-register §2.2
+OUT_OF_SCOPE: candidate frontmatter graph_role 字段值修复(deferred 到 H8 实施);candidate 文件本身;sample-register §1 / §1.1 矩阵;pilot 报告;B1-001 walkthrough(本轮不重做,errors 都在 backlog 层登记 + 加注 cleanup)
+USER_ACCEPTED_DECISIONS: 1) followup 窄口逃生门 — 只闭环 codex 抓的 H8 描述错误,不批量改 candidate;2) Phase B candidate graph_role 字段值已用错误枚举是 known issue,正式登记为 H8 backlog 实施工作;3) 不影响 B1 pilot APPROVED 结论(那是 standard 链路验证 passed,枚举值 cleanup 是 PAGE-TEMPLATES v1.2 工作)
+CHANGESET_OR_PLAN: |
+  ## CONTENT-STANDARD §10.2 H8(line 355)
+  原:"...承接 GRAPH-LINKING §6.1 7 角色 / 7 枚举:hub / leaf / connector / synthesis-anchor / source-anchor / orphan / orphan_risk..."
+  新:"...真实 7 枚举:hub / cluster_center / bridge / leaf / evidence / procedure / design-memory(承接 §6.1 line 205-215);orphan_risk / healthy / hub_overload 属 graph_status(§6.2 line 217-222),非 graph_role;⚠️ Phase B B1 pilot 全部 10 candidate frontmatter graph_role 字段已使用错误枚举(临时映射 source-anchor / connector / synthesis-anchor / design-anchor / orphan_risk),后续 PAGE-TEMPLATES v1.2 同步窗口(C 阶段)统一重新映射 + 各模板补 graph_role 默认值 + Phase B candidate frontmatter 数据 cleanup;本轮不批量改 candidate"
+  
+  ## Phase B README §3(line 70-78)
+  加 ⚠️ 头注:本节原稿 graph_role 7 枚举凭记忆瞎写;真实 7 枚举 + orphan_risk 属 graph_status + 指向 H8 backlog
+  
+  ## sample-register §2.2(line 86-90)
+  加 ⚠️ 暴露说明:全部 candidate frontmatter 把 graph_role 7 枚举瞎写为 source-anchor / connector / synthesis-anchor / design-anchor / orphan_risk;真实 7 枚举;指向 H8 backlog cleanup
+VALIDATION_EVIDENCE: |
+  本地 grep 验收全过:
+  - H8 行内 grep "hub.*cluster_center.*bridge.*leaf.*evidence.*procedure.*design-memory" → 命中(✓)
+  - H8 行内 grep "graph_status.*非 graph_role" → 命中(✓)
+  - Phase B README §3 grep "真实 GRAPH-LINKING" → 命中 line 75
+  - sample-register §2.2 grep "真实 GRAPH-LINKING.*7 角色" → 命中 line 89
+  - candidate frontmatter graph_role 字段值未触碰(deferred 到 H8 实施)
+KNOWN_LIMITATIONS: |
+  1) candidate frontmatter graph_role 字段值仍是错误枚举 — 已在 H8 backlog 描述中明示"deferred 到 PAGE-TEMPLATES v1.2 同步窗口 + 数据 cleanup",符合 followup 窄口逃生门约束;
+  2) B1-001 walkthrough Step 8 也有 graph_role: source-anchor 错误,但本轮不动 walkthrough(避免范围爆炸);
+  3) pilot 报告 §4 验证目标 + §1 摘要也提到角色名 — 同样 deferred 到 v1.2 实施;
+  4) 本轮目标:让 H8 backlog 描述权威化,future C 阶段实施时按 H8 描述清理 candidate 数据;
+  5) B1 pilot APPROVED 结论不变:那是 standard 链路验证 passed,枚举值 cleanup 是 H8 backlog 工作不算 finding 阻塞;
+  6) 0 修改 11 ready 标准;0 写 wiki/toolbox active
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md (Follow-up 窄口逃生门 + 收敛上限:同 root cause(graph_role 枚举)最多阻塞 2 轮 — 本轮第 1 轮 followup 修复)

@@ -1,0 +1,90 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 Phase A-toolbox 工具库标准补齐;Step 8 拆 2 批 review 第 1 批 — 契约 4 份(TOOLBOX-CONTRACT / TOOL-TAXONOMY / TOOL-INTAKE-GATE / TOOL-LIFECYCLE);第 2 批 schema 4 份(REGISTRY/INTERFACE/EVAL/MIGRATION)+ Step 9 root §4 单独 review 待用户分别决定
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: toolbox 4 份契约标准一致性(matrix / 8 项标准 / 6 gate_decision / 8 状态机 / automation_allowed 默认 false 全部协调);双根架构落地(workspace_path / 反链强制 / 双根状态联动 / vendor_locked 例外);active tool 门控(无 "safe/low 自动 active" 残留 / 矩阵齐 + 工程 8 项过 + reviewer 显式 + risk=high 必人审);automation_allowed 边界(active ≠ automation_allowed=true / eval ≥ L2 + reviewer 必填 / irreversible 永远 false / 自动降级触发);与上游 ready 子标准冲突(CONTENT-STANDARD §4 旧四件套提法 / INTAKE-GATE 6 gate_decision 形状 / PAGE-TEMPLATES 12 active 类 / LINT-RULES 9 规则域;新引入的工具相关 lint 规则是否真在 LINT-RULES 已有 backlog 而非新发明)
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git 项目;baseline.head N/A;本批改动 4 份 toolbox 契约文档(TOOLBOX-CONTRACT 58→274 / TOOL-TAXONOMY 50→272 / TOOL-INTAKE-GATE 55→316 / TOOL-LIFECYCLE 70→248)。架构 4 份 schema 文档(REGISTRY/INTERFACE/EVAL/MIGRATION)虽已重写但本批 review out of scope(下批审)。root + 11 docs ready 已稳定不动;PAGE-TEMPLATES 已被 linter 加 graph_role/graph_status(H8 闭环);LINT-RULES 已被 linter 加 H7 SCHEMA-DRIFT 实例闭环说明
+PROJECT_GOAL: AKB 2.0 知识库 Phase A 工具库标准补齐;让 8 份 toolbox draft 升 ready-for-review,采用双根架构(Obsidian = 认知/索引/契约/eval 结论;Workspace = 真正可执行资产)
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: Step 8 第 1 批合并 review 4 份契约文档:验证 4 份内部一致性 + 与上游 6 份 ready 子标准无冲突 + 双根架构 / active tool 门控 / automation_allowed 边界 3 个核心契约形状无漏洞
+SUCCESS_CRITERIA: |
+  1) TOOLBOX-CONTRACT §3 双根架构 + §5 资产矩阵 + §6 工程 8 项 + §7 automation_allowed 全部清晰可由其余 3 份消费(无悬空引用)
+  2) TOOL-TAXONOMY 5 类 asset_type / 12 类 tool_category / 4 档 risk / 4 档 side_effects / L0-L5 automation_tier 严格枚举 + 不发明新枚举 + 跨维度组合矩阵无矛盾
+  3) TOOL-INTAKE-GATE 6 gate_decision 严格 + 无 "safe/low 自动 active" 旧口径 + 资产矩阵 / 工程 8 项嵌入正确 + repair-first + risk=high 必人审
+  4) TOOL-LIFECYCLE 8 状态(含 needs_repair / needs_human_review 中间态对齐 INTAKE-GATE 6 gate_decision)+ 自动降级 10 触发(含 workspace commit / 资产消失双根触发)+ archived 不删 workspace 资产
+  5) 双根架构在 4 份中一致表达:workspace_path / 反链强制 / 双根状态联动 / vendor_locked 例外
+  6) active vs automation_allowed 拆分在 4 份中一致(active ≠ automation_allowed=true)
+  7) 与 CONTENT-STANDARD / INTAKE-GATE / PAGE-TEMPLATES / LINT-RULES / AUTOMATION-BOUNDARY 无引用悬空 / 无字段空间冲突
+IN_SCOPE: 4 份契约文档:TOOLBOX-CONTRACT.md(274 行)/ TOOL-TAXONOMY.md(272 行)/ TOOL-INTAKE-GATE.md(316 行)/ TOOL-LIFECYCLE.md(248 行);共 1110 行;以及它们与 6 份上游 ready 子标准的引用一致性
+OUT_OF_SCOPE: 第 2 批 4 份 schema 文档(REGISTRY/INTERFACE/EVAL/MIGRATION)— 下批 review;Step 9 root §4 改动 — 等本批 + 第 2 批 review 后单独;Phase B 真实样本验证;Phase C CLI / lint / engine 实现;workspace 侧契约(独立 plan);旧 toolbox.db 实际迁移;真实工具资产创建
+USER_ACCEPTED_DECISIONS: 1) 双根架构作为 Phase A-toolbox 核心(用户多次确认);2) active tool 必须满足"资产矩阵 + 工程 8 项标准"双门槛;3) automation_allowed 默认 false,active ≠ automation_allowed=true;4) eval 通过不等于 automation_allowed=true(eval 是入门票,automation 是单独授权);5) risk=high / side_effects=irreversible 永远 automation_allowed=false;6) 旧 toolbox.db candidate-only 不继承;7) 8 份本轮只升 ready-for-review,等 2 批 review 全 APPROVED 后再单独升 ready;8) Step 8 拆 2 批是用户本回合明确决定
+CHANGESET_OR_PLAN: |
+  ## 1. AKB-2.0-TOOLBOX-CONTRACT.md(58 → 274 行,顶层契约)
+  - 8 不变量(双根不可塌陷 / wiki-toolbox 同 slug / 矩阵齐 active / automation_allowed 默认 false / eval ≠ automation / 必经 Tool Gate / 旧库 candidate-only / 不实现 runtime)
+  - §2 8 份子标准索引
+  - §3 双根架构图 + 双根分工对照表 + 严禁项
+  - §4 Obsidian 5+3 目录结构 + §4.1 反链强制双向(workspace_path 必填 / workspace 资产头部反链 Obsidian)
+  - §5 5 类 asset_type × 双根必需文件矩阵(Obsidian 侧 + Workspace 侧)
+  - §5.3 "两个 5" 区分(目录结构 vs 资产组件)
+  - §6 工程资产 8 项必备标准(active tool 非协商门槛:输入输出 / side_effects / permission / automation_tier / smoke or eval / 失败模式 / 版本 owner / Obsidian 反链)
+  - §6.2 active = §5 矩阵 + §6 8 项 全过
+  - §7 automation_allowed 总则(默认 false / active vs automation_allowed 拆分 / §7.3 升 true 6 项硬条件 / §7.4 5 项自动降级 / §7.5 5 严禁)
+  - §8 与 6 份 ready 子标准的关系
+  - §9 13 条不可违背原则
+  - §10 10 项 handoff(7 份 toolbox + root + 后续 lint + workspace 侧契约)
+  
+  ## 2. AKB-2.0-TOOL-TAXONOMY.md(50 → 272 行,枚举权威源)
+  - 5 不变量(不发明枚举 / 多维独立 / 风险只升 / 副作用事实判定 / 不实现 lint)
+  - §2 asset_type 5 严格枚举(对齐 PAGE-TEMPLATES 12 类 active 中的 toolbox 5 类)
+  - §3 tool_category 12 严格枚举 + 多分类标注规则
+  - §4 risk_level 4 档 + 6 项升级触发 + 风险只升不降
+  - §5 side_effects 4 档 + 按调用模式分标(git CLI 例)
+  - §6 automation_tier 对齐 AUTOMATION-BOUNDARY L0-L5
+  - §7 跨维度组合矩阵(safe+read_only L0 可升 true / high 永远 false / irreversible 永远 false)+ 严禁组合
+  - §9 5 项 handoff
+  
+  ## 3. AKB-2.0-TOOL-INTAKE-GATE.md(55 → 316 行,Gate 流程)
+  - **核心:删除"safe/low 四件套齐自动 active"旧口径**
+  - 6 不变量(无自动 active / Gate 不创建实现 / repair-first / risk=high 必人审 / 必走 manifest / 不实现 engine)
+  - §2 candidate 来源 4 类 + §2.2 命名格式(asset_type 前缀 + 时间末尾)+ §2.3 最低门槛 4 项
+  - §3 6 gate_decision(对齐 INTAKE-GATE + 工具特化 stale_candidate / 不适用 brief_only)
+  - §4 资产矩阵嵌入(按 5 类 asset_type 分别检查;缺件 → needs_repair)
+  - §5 工程 8 项标准嵌入(每项对应 Gate 检查动作;缺 → needs_repair)
+  - §6 拒绝条件(archive vs reject 边界)
+  - §7 完整流程图 + §7.1 stale_candidate 60 天规则
+  - §8 Gate manifest 12 字段(承接 AUTOMATION-BOUNDARY §6.2 ingest 路径)
+  - §9 8 项 handoff
+  
+  ## 4. AKB-2.0-TOOL-LIFECYCLE.md(70 → 248 行,状态机)
+  - 6 不变量(状态由 reviewer 决定 / broken 禁调用 / archived 不检索 / 走 manifest / 风险只升不降 / 不实现 engine)
+  - §2 8 类状态(加 needs_repair / needs_human_review 中间态对齐 INTAKE-GATE 6 gate_decision)
+  - §2.1 状态 ↔ gate_decision 映射(brief_only 不适用工具)
+  - §3 转换矩阵 + §3.2 反向转换规则
+  - §4 自动降级 10 触发(含 #6 workspace commit / #7 workspace 资产消失 双根触发)
+  - §4.2 双根状态联动(workspace → Obsidian 单向触发)
+  - §5 automation_allowed 与状态联动(降级强制 false / 升回不自动恢复)
+  - §6 双根状态联动总表 + §6.1 archived 不删 workspace 资产
+  - §7 7 项 handoff
+VALIDATION_EVIDENCE: |
+  本地 grep 验收全过(汇总):
+  - 4 份 frontmatter `document_status: ready-for-review` 一致(line 5)
+  - TOOLBOX-CONTRACT §5 5 类 asset_type 矩阵 / §6 8 项标准 全部命中
+  - TOOLBOX-CONTRACT §3 双根架构 + §4.1 反链强制 + §10 含 workspace 侧契约后续 plan handoff
+  - TOOL-TAXONOMY 5 类 asset_type / 12 类 tool_category / 4 档 risk / 4 档 side_effects / L0-L5 自动化 全部精确枚举
+  - TOOL-INTAKE-GATE 反向 grep "safe/low.*自动 active" 仅在 changelog / 严禁清单作反例;0 正面定义
+  - TOOL-INTAKE-GATE §3 6 gate_decision / §4 5 类 asset_type 检查 / §5 工程 8 项检查 全部命中
+  - TOOL-LIFECYCLE §2 8 状态 / §4.1 10 触发 / 双根 workspace commit / 资产消失 全部命中
+  - 4 份共 1110 行,跨文档引用使用 wikilink + §段号 精确指向
+KNOWN_LIMITATIONS: 1) 第 2 批 4 份 schema 文档(REGISTRY/INTERFACE/EVAL/MIGRATION)虽已重写但本批 out of scope,等下批 review;2) root §4 仍含旧"四件套"提法,Step 9 单独 review 处理;3) workspace 侧契约具体目录组织 / 反链格式 / 版本同步规则未在 4 份契约中详写,作为 §10 handoff 留独立 plan;4) PAGE-TEMPLATES 已被 linter 加 graph_role/graph_status(H8 闭环);LINT-RULES 已加 H7 SCHEMA-DRIFT 实例闭环 — 不在本批 scope 但已知;5) 8 份本轮只升 ready-for-review,review 通过后另开"toolbox ready 收口"小任务统一升 ready;6) Tool Gate 引用 EVAL-RULES "L1 证据等级"在第 2 批 EVAL-RULES 中已落地(L0-L4 5 等级),但本批 review 不直接看 EVAL-RULES,只验 INTAKE-GATE 引用形式
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md (Blocker 门槛 / 不得阻塞 / 本轮 initial round / OUT_OF_SCOPE 严格限定 4 份契约文档)

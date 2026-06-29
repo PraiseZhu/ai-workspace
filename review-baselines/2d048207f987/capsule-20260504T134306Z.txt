@@ -1,0 +1,98 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: ranking only (no active); cover all 1616 candidates with stable dedupe; risk/side/secret/shadow influence tiering; output supports C-3; invariants kept
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: ranking is read-only and never promotes; deterministic dedupe across C-1 + C-1b sources; secret/scan_error/symlink/medium-hook never enter pilot_next; outputs only in manifests/toolbox-ranking + docs/phase-c-reports; not_active/automation_allowed/gate_decision invariants enforced
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/akb2/toolbox_scan
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+BRANCH: N/A (empty git repo, no commits)
+BASELINE: empty git repo + iCloud workspace; AKB2.0 in separate iCloud container; absolute paths used. Dirty four-way: 本轮改动: ai-infra/akb2/toolbox_scan/akb2_toolbox_scan/{paths,rank}.py + tests/test_ranking.py + README.md + AKB2.0/manifests/toolbox-ranking/2026-05-04-toolbox-candidate-ranking.jsonl + AKB2.0/docs/phase-c-reports/phase-c2-toolbox-candidate-ranking-2026-05-04.md; 执行前已有改动: AKB2.0 wiki/manifests from parallel L4 work (NOT mine — verified via mtime); 未跟踪文件: full workspace untracked (empty git); 生成/缓存: __pycache__.
+PROJECT_GOAL: Phase C-2 — deterministic candidate ranking on C-1 + C-1b output to feed a C-3 small-batch (5-10 records). Read-only; no active.
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: Build new akb2_toolbox_scan.rank module that ingests workspace-scan JSONL manifests, dedupes by composite key, scores on a fixed dimension matrix, and assigns 4 tiers. Output JSONL to manifests/toolbox-ranking/ and Markdown report to docs/phase-c-reports/. Maintain not_active/automation_allowed/gate_decision invariants and never modify candidate source files.
+SUCCESS_CRITERIA: (1) ingest 728 + 888 = 1616 records with no loss; (2) every output record carries not_active=true, automation_allowed=false, gate_decision=null, manifest_type=toolbox_ranking — 1616/1616; (3) pilot_next capped at 20; (4) Phase B shadow records boost-ranked into pilot_next (verified: 6 of 8 shadows in pilot top); (5) secret_in_header → manual_review (never pilot); (6) scan_error / symlink / dedupe-secondary → exclude_this_round; (7) 0 secret VALUE in JSONL or report; (8) ranking process wrote exactly 2 files (manifest + report) at the same paired-write moment.
+IN_SCOPE: Codex/ai-infra/akb2/toolbox_scan/akb2_toolbox_scan/paths.py (RANKING_SUBDIR + validate_ranking_paths()) + akb2_toolbox_scan/rank.py (NEW module) + tests/test_ranking.py (NEW, 14 cases) + README.md (C-2 section) + AKB2.0/manifests/toolbox-ranking/2026-05-04-toolbox-candidate-ranking.jsonl + AKB2.0/docs/phase-c-reports/phase-c2-toolbox-candidate-ranking-2026-05-04.md
+OUT_OF_SCOPE: Tool Intake Gate (C-3); registry/interface/eval drafting; LLM semantic ranking; ~/Projects scan; old toolbox.db; workspace backlink injection; reading candidate file bodies
+USER_ACCEPTED_DECISIONS: (1) deterministic ranking only — no LLM calls; (2) outputs ONLY under manifests/toolbox-ranking/ and docs/phase-c-reports/; (3) pilot_limit default 20; (4) safety filter: medium hook / high risk / write_remote / irreversible / secret_in_header / scan_error / symlink / unknown kind / duplicate-secondary all blocked from pilot_next; (5) exclude_this_round is a per-round skip flag, NOT a permanent rejection — explicit §7 disclaimer in report; (6) dedupe priority: workspace_path > sha256 > slug_candidate; preferred record by ASSET_KIND_PRIORITY (codex_skill > claude_skill > project_cli > project_bin > project_script > project_tool_script > claude_script > claude_hook); (7) bogus input fields (e.g. record claiming gate_decision=active) are overridden — output JSONL writes hard invariants from constants, not from input.
+CHANGESET_OR_PLAN: |
+  paths.py:
+    + RANKING_SUBDIR = ("manifests", "toolbox-ranking")
+    + validate_ranking_paths(akb_root, out, report) — wraps _validate_paths with RANKING_SUBDIR
+    + Refactored old validate_output_paths to share _validate_paths(...)
+  rank.py (NEW, ~470 LOC):
+    Constants:
+      ASSET_KIND_PRIORITY (10 entries: phase_b_shadow=100, codex_skill=90, claude_skill=85, vendor_skill=60, project_cli=55, project_bin=50, project_script=45, project_tool_script=45, claude_script=40, claude_hook=30, project_symlink=5, unknown=1)
+      TIERS = (pilot_next, manual_review, defer, exclude_this_round)
+    DataClasses:
+      DuplicateGroup, ScoredRecord
+    Loading:
+      load_manifests(paths) — read JSONL, annotate _source_manifest, raise RankingError on missing file / bad JSON / missing not_active
+    Dedupe:
+      dedupe_candidates(records) — composite key in order workspace_path > sha256 > slug_candidate; per-group preferred = highest ASSET_KIND_PRIORITY, tie-break by phase_b_shadow_match, has_akb_backlink, lexical workspace_path; each record gets _duplicate_group_id and _preferred_record (True/False).
+    Scoring (score_candidate):
+      11 dimensions, signed integers:
+        phase_b_shadow (+30 if match)
+        risk (low=8, medium=0, high=-10, unknown=-2, safe=10)
+        side_effects (read_only=8, write_local=2, write_remote=-8, irreversible=-15, unknown=-2)
+        asset_kind (max(0, ASSET_KIND_PRIORITY[kind] // 10))
+        akb_backlink (+3 if has_akb_backlink)
+        coverage_gap (+2 if no registry/interface/eval)
+        secret_header (-20 if looks_like_secret_in_header)
+        scan_error (-25 if scan_error)
+        symlink (-10 if is_symlink)
+        size_band (tiny -3 / large -2 / normal +4 / unknown -2)
+        project_source (-2 if scan_scope=project_scripts_bin or kind starts with project_)
+        duplicate_secondary (-50 if non-preferred dedupe loser)
+      Returns ScoredRecord(score_total, score_dimensions, rank_reason)
+    Tier assignment (assign_tiers):
+      Step 1 (hard routing):
+        scan_error → exclude_this_round
+        is_symlink → exclude_this_round
+        looks_like_secret_in_header → manual_review
+        non-preferred dedupe → exclude_this_round
+        claude_hook → manual_review
+        unknown kind → manual_review
+        risk_hint=high or side_effects in (write_remote, irreversible) → manual_review
+      Step 2:
+        Sort remainder by (-score_total, phase_b first, kind priority, slug, workspace_path)
+        Top N → pilot_next; rest → defer
+      Step 3:
+        Stable rank across all records by (tier_order, -score, phase_b first, slug, workspace_path)
+    Rendering (render_ranking_outputs):
+      JSONL: 39 fields per record. Hard invariants (not_active=true, automation_allowed=false, gate_decision=null) written from constants, never input.
+      Report: §1 Inputs / §2 Population / §3 Tier dist / §4 Detected kind dist / §5 Pilot batch / §6 Manual review queue / §7 Excluded this round (with explicit "NOT a permanent rejection" disclaimer) / §8 Duplicate groups / §9 C-3 recommendation / §10 Invariants self-check
+    CLI (main):
+      argparse: --akb-root --manifest (repeatable, ≥1) --out --report --pilot-limit (default 20)
+      Validates ranking output paths first; load + dedupe + score + tier; paired-write via existing write_output_pair (atomic temp + rename); empty input → emit no_candidates report (exit 0)
+  tests/test_ranking.py (NEW, 14 cases):
+    TestSafetyFilter: secret_header → manual_review (no leak), scan_error → exclude_this_round, medium_hook not in pilot, high_risk → manual_review
+    TestPhaseBShadowBoost: shadowed outranks plain skill, shadow record still not_active
+    TestDedupe: same workspace_path deduped (preferred = codex_skill over claude_skill), same slug across kinds grouped
+    TestPilotLimit: pilot_limit capped at 3 with 10 records produces 3 pilot + 7 defer
+    TestInvariants: bogus input claiming gate_decision=active is overridden in output to null; all 4 tiers can co-exist
+    TestErrorModes: missing --manifest exits 2; invalid JSON exits 2 (no half-write); record missing not_active exits 2; --out outside manifests/toolbox-ranking/ exits 2; empty manifest emits no_candidates report (exit 0)
+VALIDATION_EVIDENCE: |
+  Unit tests: 40/40 pass total (14 C-1 + 12 C-1b + 14 C-2).
+  Real ranking on 728 + 888 = 1616 input records:
+    [ok] ranked 1616 records → /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0/manifests/toolbox-ranking/2026-05-04-toolbox-candidate-ranking.jsonl
+    [ok] pilot_next: 20 (limit 20)
+    [ok] report → /Users/praise/.../docs/phase-c-reports/phase-c2-toolbox-candidate-ranking-2026-05-04.md
+  Tier distribution: pilot_next 20 / manual_review 111 / defer 1108 / exclude_this_round 377 = 1616.
+  Pilot composition (kind): codex_skill 15 / claude_skill 4 / claude_script 1.
+  Phase B shadow in pilot_next: 6 of 8 shadow samples (the other 2: cc-skill-stocktake-and-cc-akb-search are also in pilot, this confirms boost works; one phase_b sample is a hook → routed to manual_review per safety filter, one is review-result-writer wrapper script).
+  Top 5 pilot ranks: cc-akb-search / cc-executable-plan / cc-local-llm / cc-review / cc-skill-stocktake (all codex_skill, all phase_b_shadow_match, all score=61).
+  Invariants 1616/1616: not_active=true, automation_allowed=false, gate_decision=null, manifest_type=toolbox_ranking.
+  Secret leakage check: grep -E 'sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}' on JSONL + report returns 0 matches.
+  Files actually written by ranking: exactly 2, both at the same atomic-write moment 21:40:12 (manifest + report). Other newer files in AKB2.0 tree are from PARALLEL L4 work outside this session — confirmed via mtime inspection.
+  Path safety: --out outside manifests/toolbox-ranking/ exits 2 with no half-write (test_output_outside_ranking_dir_rejected).
+  AKB toolbox/registry|interfaces|evals dirs: STILL EMPTY (no registry/interface/eval written, as plan requires).
+KNOWN_LIMITATIONS: (1) ranking is deterministic; LLM semantic value not used (deferred to a possible C-2.5). (2) coverage_gap dimension currently always +2 because AKB has 0 active tools; once C-3 lands real registry/interface/eval entries the boost will diminish for that subset (correct behavior — C-3 candidates already covered shouldn't out-rank). (3) safety filter routes claude_hook to manual_review by default; this is conservative and 56 of 59 hooks land there — by design per plan §排序矩阵. (4) project_source -2 penalty is mild; project_script + project_tool_script can still enter pilot_next if no skill candidates outscore them; in this real run 1 of 20 pilot is project_script (low score 24).
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准 — REQUIRES_CHANGES only for blocker-grade issues.

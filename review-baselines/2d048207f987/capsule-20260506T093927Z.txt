@@ -1,0 +1,55 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: P0 工具库状态切片只读 + 2 表 + 不重复 phase-current-state + 不推 active + 不启动其它 sub-phase + 0 mutation 除报告
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 报告 2 表覆盖 5 slug 状态准确 (status / eval_level / risk_level / automation_allowed / workspace_version / last_run_at / backlink_status); 0 conflict; 0 automation_allowed:true; cc-akb-search 严格按 P1a 保 L0 blocked 不本轮改判; 不触发 P1b/P1c/P1d/P2/P3/P4 任一; 验证附录命令是 fenced bash block 可粘贴 (per P1-1 rev 3 教训); 数字与实测 100% 一致
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+BRANCH: N/A (empty git repo)
+BASELINE: empty git repo + iCloud workspace; AKB2.0 in separate iCloud container; absolute paths used. Dirty four-way 本轮: AKB2.0/docs/phase-c-reports/p0-toolbox-status-slice-2026-05-06.md (NEW, 6 节, 仅 1 文件); 未改动: ~/.codex/skills/** (P0 用 AKB workspace_version 字段不直接 shasum); AKB wiki/tools / toolbox 5 件套字段未改; manifests/** 未追加; phase-current-state 与 p1a 报告未触; ~/.claude/** 未动; 未跟踪: workspace untracked.
+PROJECT_GOAL: 工具库 v2 §P0 — 状态切片 2 表, 锁定下一步 sub-phase 起点 (推 P1b)
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: 只读 audit 5 slug × 5 件套 + 7 字段, 输出 2 表 (状态切片 + blocked/next-action) + 最小结论 + 验证附录; 不启动任何下游; cc-akb-search 严格按 P1a; 验证附录用 fenced bash 块避免 P1-1 rev 3 同样的 markdown 转义问题
+SUCCESS_CRITERIA: (1) 25/25 五件套全在; (2) 5 slug × 5 件套 status 100% 内部一致 0 conflict; (3) 0 automation_allowed:true; (4) 表 1 状态切片 5 行, 每行 7+ 字段; (5) 表 2 blocked/next-action 5 行, 每行重试条件 + 下一步 sub-phase + 是否本轮推进 (全 ❌); (6) cc-akb-search L0 blocked 严格 (引 P1a §4); (7) 推荐唯一项 P1b (不混 P1c/P1d/P2); (8) 验证附录是 fenced bash, reviewer 可粘贴; (9) 0 mutation 除报告
+IN_SCOPE: AKB2.0/docs/phase-c-reports/p0-toolbox-status-slice-2026-05-06.md (NEW, 仅此 1 文件)
+OUT_OF_SCOPE: 启动 P1b/P1c/P1d/P2/P3/P4; 修改 5 件套任何字段; 写 manifest; 改 phase-current-state 报告; 改 p1a 报告; 升降级 cc-akb-search; 创建 scheduled task; 跑 L2 regression; curl 本地 LLM
+USER_ACCEPTED_DECISIONS: (1) P0 是状态切片不是全量对账, 不重复 phase-current-state §3.1/§4.1/§7; (2) cc-akb-search 严格按 P1a 报告结论保 L0 blocked, 不本轮自行改判 (即使本轮 sha256 baseline 一致也只是说 "blocker 仍是 mcp 缺 mount"); (3) 验证附录用 fenced bash block 不嵌 table cell, 沿用 P1-1 rev 3 教训; (4) 推荐唯一项 P1b 而不是 P1b+P1c+... 拼盘; (5) cc-skill-stocktake risk_level=medium 与 SKILL.md 标 high 不同步是 backlog 项 (C-3 时已记录), P0 不本轮修, 留单独 plan; (6) automation_allowed=false 在 wiki/tools 的 candidate 文件 grep 不到 (因 wiki/tools 模板不含此字段) 不算缺漏 — P0 只检 toolbox 4 件套即可
+CHANGESET_OR_PLAN: |
+  P0.1 五件套存在性 (25 文件) + 0 automation:true + P1a 命中数:
+    5/5 ok cc-{executable-plan,review,akb-search,local-llm,skill-stocktake}
+    grep '^automation_allowed: true' wiki/tools toolbox → 0 命中
+    grep cc-akb-search|mcp__akb-search|L0 blocked|candidate p1a 报告 → 22 命中
+  P0.2 7 字段 × 25 文件状态采集:
+    cc-executable-plan 全 active L1 low false workspace_version:5af73fdadd91 last:2026-05-06 backlink:linked
+    cc-review 全 active L1 low false workspace_version:592cf3ed4b2c last:2026-05-06 backlink:linked
+    cc-akb-search 全 candidate L0 high false workspace_version:b669380de8a0 last:2026-05-05 backlink:pending
+    cc-local-llm 全 candidate L0 low false workspace_version:b8050d3c236a last:2026-05-04 backlink:pending
+    cc-skill-stocktake 全 candidate L0 medium false workspace_version:52d10db4618d last:2026-05-04 backlink:pending
+    0 conflict (5 件套内部 status 100% 一致每 slug)
+  P0.3 报告 6 节:
+    §1 工具状态切片表 (5 行 × 14 列)
+    §2 blocked/next-action 表 (5 行 × 7 列, 全 "是否本轮推进" = ❌)
+    §3 最小结论 (P0 通过 + 推荐 P1b 单一项)
+    §4 验证附录 (fenced bash 4 命令 + 期望对账表)
+    §5 不变量自检 (9 项 [x])
+    §6 链接 (上游 P1-1 + P1a + 工具库 v2 plan + 下游 P1b)
+VALIDATION_EVIDENCE: |
+  P0.1 (in-session 实测): 5/5 ok / grep automation:true 空 / grep p1a 关键词 22 命中
+  P0.2 7 字段全采: 见 CHANGESET_OR_PLAN 列表; 5 slug 状态字段无漂移
+  报告 §1 表 14 列 / 5 行齐
+  报告 §2 表 5 行齐, 每行重试条件清楚, 下一步 sub-phase 锁定 (P1b ×2 / P1c-rerun / P1c / P1d), 是否本轮推进全 ❌
+  报告 §3 推荐唯一项 P1b (不混其它 sub-phase)
+  报告 §4 fenced bash 块 4 命令, 全合法 shell 可粘贴 (无 \\| 转义陷阱; 无 find -exec 缺终止符)
+  报告 §5 不变量自检 9 项 [x]
+  Mutation 范围: 仅 1 NEW 报告; 0 现有文件改动 (验证: 5 SKILL.md sha256 baseline 一致, 5 件套字段未改, manifests 未追加, P1-1+P1a 报告未触)
+  cc-akb-search 表 2 §阻塞或缺口 直接引 P1a 结论 (mcp__akb-search MCP server 未在本 Claude Code session mounted), 严格未自行改判
+KNOWN_LIMITATIONS: (1) wiki/tools/cc-*.md 模板不含 automation_allowed / risk_level / workspace_version 等字段 (这是理解页性质, 不是接口契约) — P0.2 grep 在 wiki/tools 命中较少是预期, 不算缺漏. (2) cc-skill-stocktake risk_level: medium 在 toolbox 三处一致, 但与 SKILL.md 标 high 不同步 — 这是 C-3 时我评 medium 沿用至今, 报告 §1 + §2 未本轮修, 留 backlog (类似 C-4 修 cc-akb-search 那样,留独立 plan). (3) 验证附录 §4 命令 #3 grep 命中行数没在报告里给精确数字, 改成"reviewer 跑实测 in-session 测得字段全可采" — 因 wiki/tools/<slug>.md 命中数较少 (只有 status 字段), 总命中数随 wiki/tools 模板字段集变化, 锁定一个数字反而易脆; reviewer 可观察 "无 grep 失败" 即视为 pass. (4) P0 是 phase report 写 docs/phase-c-reports/, 不是 manifest 写 manifests/ — 这是 plan §"P0 是人工 phase report" 显式约定, 与未来 weekly 巡检 (写 manifests/toolbox-weekly/) 严格分离.
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准 — REQUIRES_CHANGES only for blocker-grade issues. 注意: P0 是只读切片, 结论 = "可进入 P1b" + 不启动 = 成功; reviewer 不应因"未推进 active"或"未跑 L2 regression"判 fail.

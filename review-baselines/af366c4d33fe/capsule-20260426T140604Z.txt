@@ -1,0 +1,60 @@
+REVIEW_KIND: code
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project AKB
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: Plan review at 2026-04-26T12:00:00Z returned REQUIRES_CHANGES (idx < len fix was applied). Plan file: ~/.claude/plans/translator-0-purrfect-turtle.md. No git — using file mtime + plan as baseline. BASELINE_CONFIDENCE: medium (plan review was REQUIRES_CHANGES but the fix item was applied)
+PROJECT_GOAL: AKB 自动化知识采集管线 — 从 blog/reddit/arxiv/github 采集 AI Agent 文章，翻译为中文，生成精读笔记
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 修复翻译管线 V2 通过率归零问题（6 个根因 R1-R6），质量优先不降门槛
+SUCCESS_CRITERIA: 1) 模板 heading 通过 L2 验证; 2) 非模板 heading 仍要求英文关键词; 3) verify-trans 用 note_path 而非 raw_path; 4) rejected/quality_error 笔记不进翻译队列; 5) synthesizer 有 SIGTERM handler; 6) stale worklog 不永久阻塞 translator; 7) 217/217 测试通过
+IN_SCOPE: trans_verifier.py (L2 heading match + L4 section alignment), translate.py (verify-trans source text + CLI args), synthesize.py (translate_status isolation + stats fix + SIGTERM handler), worklog.py (stale running detection), constants.py (TEMPLATE_HEADING_KEYWORDS), main.py (CLI args), 2 test files (7 new test cases)
+OUT_OF_SCOPE: Translator prompt changes, L4 score threshold adjustment, 0.7 heading coverage threshold change, L1/L3 logic changes, batch re-translate of historical items, database cleanup
+USER_ACCEPTED_DECISIONS: 1) Quality-first approach — don't lower thresholds to inflate pass rate; 2) Template heading recognized by English keyword subset matching (issubset); 3) verify-trans uses note_path (same as production translate pipeline); 4) translate_status='skipped' for non-ok synth notes; 5) Public constant TEMPLATE_HEADING_KEYWORDS (no underscore prefix); 6) idx < len(trans_headings) ordinal existence check (from prior Codex REQUIRES_CHANGES feedback)
+CHANGESET_OR_PLAN:
+
+=== scripts/utils/constants.py (lines 92-98) ===
+Added TEMPLATE_HEADING_KEYWORDS constant — frozenset of 5 frozensets mapping the 5 standard AKB note template headings (Core Insights, Key Concepts, Practical Takeaways, Tools/Frameworks, Source Info) to their English keyword sets for issubset matching.
+
+=== scripts/pipeline/trans_verifier.py ===
+1. Import: Added TEMPLATE_HEADING_KEYWORDS to import line 11
+2. L2 heading loop (lines 172-185): Changed `for oh` → `for idx, oh in enumerate`. Template headings recognized via issubset → matched if idx < len(trans_headings). Non-template headings still require English keyword presence in translated heading.
+3. _find_translated_section (lines 452-481): Template headings now use index-based alignment (self._alignment_section_index) before falling back to keyword search. Non-template headings still use keyword search first, then index fallback.
+
+=== scripts/commands/translate.py (cmd_verify_trans, lines 243-391) ===
+1. Uses note_path as source text instead of raw_path (matching production translate pipeline)
+2. SQL query: `note_path IS NOT NULL` instead of `raw_path IS NOT NULL`
+3. SELECT columns: note_path instead of raw_path
+4. Added status_filter from --status CLI arg
+5. Added update_status from --update-status CLI arg — writes verified/needs_manual_review to DB
+6. Missing note_path: logger.warning + continue (skip) instead of failure
+
+=== scripts/main.py (lines 213-220) ===
+Added --status and --update-status CLI args to verify-trans subparser.
+
+=== scripts/commands/synthesize.py ===
+1. SIGTERM handler (lines 33-39): signal.signal(signal.SIGTERM, _on_sigterm) raising SystemExit(143) — aligned with translate.py
+2. Stats init (line 56): Added rejected and quality_error counters
+3. translate_status isolation (lines 175-177): synth_status != 'ok' → translate_status='skipped', failed_reason=f'synth_{synth_status}'
+4. Stats tracking (lines 206-213): stats["ok"] only for synth_status='ok'; rejected/quality_error tracked separately; batch_ok only increments for ok
+5. Summary log (lines 224-226): Includes rejected + quality_error counts
+6. Worklog output (line 298): notes_generated = stats["ok"] (only quality-passing notes)
+
+=== scripts/utils/worklog.py (lines 161-167) ===
+Stale running detection: When worklog says 'running' for today + mutex pair, now checks _is_peer_running() (PID liveness via lock file). If PID dead → treats as stale, doesn't block downstream. If PID alive → blocks as before.
+
+=== tests/test_trans_verifier_l2_heading.py (5 new cases appended) ===
+- test_template_headings_fully_chinese_passes: 6 headings all translated to pure Chinese → L2 passes
+- test_template_headings_chinese_variant_passes: Different Chinese translations (核心见解 vs 核心洞察) → passes
+- test_non_template_heading_without_keyword_fails: Non-template heading missing English keyword, 5/6=83% → passes 0.7 threshold
+- test_superset_heading_recognized_as_template: "Practical Takeaways / Code Examples" superset → template match
+- test_template_headings_missing_translations_fails: 6 original but only 2 translated → L2 fails
+
+=== tests/test_trans_verifier_alignment.py (2 new cases appended) ===
+- test_template_heading_uses_index_over_keyword: Template heading "Key Concepts" uses index=1 alignment
+- test_non_template_heading_still_uses_keyword: Non-template "Deployment Guide" uses keyword search
+
+VALIDATION_EVIDENCE: 217/217 tests passed in 0.93s. All 7 new test cases pass. No regressions. ruff check clean on changed files.
+KNOWN_LIMITATIONS: 1) Historical items with synth_status=rejected/quality_error still have translate_status=pending in DB — requires one-time SQL UPDATE to backfill (not in scope of code changes); 2) No automated integration test with real LLM — manual verify-trans command needed for end-to-end validation; 3) Plan review returned REQUIRES_CHANGES — the idx<len fix was applied but plan baseline is not APPROVED status
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: REQUIRES_CHANGES only for: goal failure, user requirement violation, data loss/security/irreversible risk, or core validation missing. Do not block for: style preference, scope-external optimization, items in OUT_OF_SCOPE/USER_ACCEPTED_DECISIONS/KNOWN_LIMITATIONS.

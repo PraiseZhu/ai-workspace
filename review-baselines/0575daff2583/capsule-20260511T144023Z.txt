@@ -1,0 +1,111 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: Plan 6.5-A v2 是 v1 (APPROVED 142102Z) 的 follow-up patch；只补两个 v1 实现缺陷：remaining_args 契约 + line 12 stale Plan 3 修正
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: prior v1 缺陷闭合 (remaining_args 契约真实存在 + path examples 完整 + line 12 修正); 边界保持 (manifest/prompts/scripts/installed copy 全 unchanged); 不引入新 active 声称
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  Plan 6.5-A v1 code review APPROVED (result-20260511T142102Z.md). 但 v2 plan 自我识别两个 v1 实现缺陷：
+  - v1 措辞 "停止 token 序列分析" 模糊，未明示 remaining_args 契约 → /gd 审计划 /abs/plan.md 在 stage handler 拿不到路径
+  - docs line 12 仍写 "当前阶段（Plan 3）" 与同文件 §2 active state (Plan 5 v5) 直接冲突
+  v2 follow-up patch 闭合这两条
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code/Project GD
+BRANCH: main
+BASELINE: HEAD=85563c7a; manifest version=1.2.1 unchanged; v1 末态 (commands cbc53b03 / docs e6ec41b8) → v2 末态 (commands 652617ca / docs cd2b3977); BASELINE_CONFIDENCE: high
+PROJECT_GOAL: lab-only Goal-Driven /gd 多 agent 实验；Plan 6.5-A v2 目标=补 v1 两个缺陷
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 把 commands/gd.md 中文别名段加 remaining_args 契约 + 4 类 example；docs §3 同步 example + /gd 审查 negative case；line 12 stale Plan 3 → Plan 5 v5
+SUCCESS_CRITERIA: |
+  (1) commands/gd.md grep "remaining_args" ≥1
+  (2) commands/gd.md 4 类 example 列出 (审计划+路径 / 审代码+--target / 计划+--target / 帮助+空)
+  (3) docs/gd-v7-claude-command.md §3 同步 example + /gd 审 / /gd 审查 / /gd 审 计划 三条 negative case
+  (4) docs line 12 已修为 "当前阶段（Plan 5 v5）已上线..."
+  (5) 5 中文 token 映射 grep 全过
+  (6) 边界 hash UNCHANGED：manifest / prompts/gd-review-standard.md / scripts/gd-codex-review.py / installed copy NOT_PRESENT
+  (7) 未提前 active 任何 Plan B/C/D/E 能力
+  (8) /gd review code 仍 pending_future_plan
+IN_SCOPE: commands/gd.md 中文别名段（仅扩展 v1 段落）/ docs/gd-v7-claude-command.md §1（line 12）+ §3（双 token 解析段）/ segment report 增补 v2 节
+OUT_OF_SCOPE: prompts/gd-review-standard.md (Plan B 范围) / scripts/gd-codex-review.py (Plan B B6 范围) / installed copy (Plan D 范围) / manifest (Plan E 范围) / 旧 /review 旧 /rev / hooks
+USER_ACCEPTED_DECISIONS: (1) v2 follow-up patch on v1 APPROVED (2) line 12 必修，其他 4 处 Plan 3 引用是事实记录不动 (3) /gd 审查 加 negative case 完整化 (4) tokens[1:] remaining_args 契约
+CHANGESET_OR_PLAN: |
+  改 2 文件，0 新增（segment report 是 in-place 增补 v2 节）。
+  
+  1. commands/gd.md hash cbc53b03141382d3 → 652617cad4c6f843
+     §"Stage parsing" 规则 #3 改写：
+       - "中文单 token 别名（Plan 6.5-A）" → "Plan 6.5-A v2"
+       - "停止 token 序列分析（不读第二 token）" → "只停止 stage 判定（不读第二 token 做 stage 分类），但 tokens[1:] 全部保留为 remaining_args 传给 stage handler"
+       - 加 fenced 契约块: stage = mapped_stage; remaining_args = tokens[1:]  # 不丢弃
+       - 加 5 条 example:
+         - /gd 审计划 /abs/plan.md → stage=review plan, remaining_args=["/abs/plan.md"]
+         - /gd 审代码 --target /abs/repo → stage=review code, remaining_args=["--target","/abs/repo"]
+         - /gd 计划 --target /abs/repo → stage=plan, remaining_args=["--target","/abs/repo"]
+         - /gd 帮助 → stage=help, remaining_args=[]
+         - /gd 审 计划 → 第一 token 不在白名单，走规则 #6 fallback help
+  
+  2. docs/gd-v7-claude-command.md hash e6ec41b8e81241b2 → cd2b39771afcb587
+     line 12: "当前阶段（Plan 3）只接四阶段入口与 fail-closed 行为" 
+            → "当前阶段（Plan 5 v5）已上线四阶段入口 + multi-agent dispatch + execution dispatch (human_exec) + 中文命令别名（Plan 6.5-A）"
+     §3 双 token 解析段：
+       - "Plan 6.5-A" → "Plan 6.5-A v2"
+       - "单 token 别名，直接映射 stage，不读第二 token" → "单 token 别名，只停止 stage 判定，但 tokens[1:] 全部保留为 remaining_args 传给 stage handler"
+       - example list 从 3 条扩到 8 条（5 positive + 3 negative）
+       - 新增 negative: /gd 审查 / /gd 审 计划
+  
+  3. reports/gd-v7-plan6.5-a-command-alias.md 增补 §"v1 → v2 follow-up patch" 节，包含 v2 改动表 + hash 漂移 + 边界证据 + 验收全表
+  
+  未触动（hash 与 v2 before-hashes.txt 一致）：
+     manifest.gd-v7.json: 239389aec26ff1c1
+     prompts/gd-review-standard.md: f4e0585bdfa7b1aa
+     scripts/gd-codex-review.py: 39ca14127c5bcc25
+     /Users/praise/.claude/commands/gd.md: NOT_PRESENT
+
+VALIDATION_EVIDENCE: |
+  v2 验收全表 (10/10 pass):
+  
+  (1) 5 中文 → stage 映射 grep:
+      帮助.*stage = help: 1 hit ✓
+      计划.*stage = plan: 1 hit ✓
+      审计划.*stage = review plan: 1 hit ✓
+      执行.*stage = execute: 1 hit ✓
+      审代码.*stage = review code: 1 hit ✓
+  
+  (2) remaining_args 契约: commands/gd.md grep 6 hits (line 31, 41, 45, 46, 47, 48) ✓
+  
+  (3) negative cases: docs grep
+      line 32: "审查/复审/运行" (v1 已有的白名单否定列表)
+      line 53: "/gd 审 — 不在白名单 → 输出 help"
+      line 54: "/gd 审查 — 不在白名单（同义词不模糊匹配）→ 输出 help"
+      line 55: "/gd 审 计划 — 第一 token 审 不在白名单 → 输出 help（即使第二 token 合法）"
+  
+  (4) 边界 hash:
+      manifest.gd-v7.json UNCHANGED 239389aec26ff1c1 ✓
+      prompts/gd-review-standard.md UNCHANGED f4e0585bdfa7b1aa ✓
+      scripts/gd-codex-review.py UNCHANGED 39ca14127c5bcc25 ✓
+      /Users/praise/.claude/commands/gd.md NOT_PRESENT ✓
+  
+  (5) 未提前 active grep: 0 hits ✓
+  
+  (6) /gd review code 仍 pending_future_plan: line 84 ✓
+  
+  (7) line 12 修正: "`/gd` 是 Claude Code 中 Goal-Driven 多 Agent 主链路的**唯一入口**。当前阶段（Plan 5 v5）已上线四阶段入口 + multi-agent dispatch + execution dispatch (human_exec) + 中文命令别名（Plan 6.5-A）；后续 Plan 6/7/8 会接入：" ✓
+  
+  (8) 裸 VERDICT regression: 0 hits ✓
+  
+  (9) 其他 Plan 3 引用按设计不动:
+      line 3 owner plan 谱系: 保留 (事实记录)
+      line 72 install 流程历史: 保留
+      line 91 install ledger 示例 plan_ref: 保留
+      line 199 source_missing 应急说明: 保留
+
+KNOWN_LIMITATIONS:
+  - remaining_args 契约只是文档级声明；实际 runtime 是 Claude Code 桌面端解析 commands/gd.md 文档
+  - Plan A v2 不写 stage handler 实现代码（/gd 是 markdown 命令）；runtime 行为验证留到 Plan E smoke
+  - line 12 修正只改这一行；docs §6 progress table 中其他 Plan 进度状态由 Plan 5 v5 promotion 时已同步
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: commands/review.md §审查标准；followup 模式 prior_findings_only；新增 finding 仅当本轮 v2 patch 引入新 P1/P2 bug

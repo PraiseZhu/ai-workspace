@@ -1,0 +1,77 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 Phase B 收尾文档口径修复 plan(用户给的 ready-for-implementation plan,3 处口径修正:C-3 残留 / 早期报告 / proposed_graph_nodes 边界)
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: closure plan C-3 是否已彻底从"candidate → active 转换器"改为"L3 提议层"; 3 早期报告是否加历史快照声明 + frontmatter superseded_by + current_decision; sample-register §2.1/§2.2 后续动作是否改"已闭环" + 是否加 proposed_graph_nodes 边界声明; 不变量(0 修改 ready 标准 / 0 写 active / 0 删除历史报告 / 0 接旧链路)是否守
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git;baseline.head N/A;本轮改动 4 文件:
+  - docs/phase-b-reports/phase-b-closure-and-phase-c-entry-2026-05-03.md(line 108 + 251 共 2 处 C-3 表述修正)
+  - docs/phase-b-reports/00-Phase-B-Plan-Adjustments-2026-05-03.md(frontmatter +2 + 顶部历史快照声明)
+  - docs/phase-b-reports/phase-b-pilot-validation-2026-05-03.md(frontmatter +2 + 顶部历史快照声明)
+  - docs/phase-b-reports/phase-b-sample-register-2026-05-03.md(frontmatter +2 + 顶部历史快照 + proposed_graph_nodes 边界声明 + §2.1 §2.2 后续动作改 ✅ 已闭环)
+  其他文件 0 改动:0 改 11 ready 标准 / 0 改 candidate / 0 改 walkthrough / 0 触碰 wiki/toolbox active
+PROJECT_GOAL: 让 Phase B 收尾文档成为后续 Claude/Codex 窗口可信的当前依据,避免被旧 B2/H7/H8/C-3 表述带偏
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 用户 plan 4 步实施完成 — closure plan C-3 统一 L3 / 3 早期报告标历史快照 + superseded_by / sample-register 加图谱边界 + H7+H8 ✅
+SUCCESS_CRITERIA: |
+  1) closure plan line 108 C-3 概览 / 价值 / 是否需要 active 数据 全部按 L3 重写;line 251 C-2 依赖改 reviewer L4 授权
+  2) 3 早期报告(00-Plan-Adjustments / pilot-validation / sample-register)frontmatter 全加 superseded_by: phase-b-closure-and-phase-c-entry-2026-05-03 + current_decision: phase_b_closed_by_user_acceptance
+  3) 3 早期报告顶部全加 ⚠️ 历史快照引用块 + 指向 closure plan 作为当前依据
+  4) sample-register §2.1 后续动作改 "✅ 已闭环(2026-05-03 14:07Z)" — H7 PAGE-TEMPLATES §4.2 双轨 + LINT 2 条规则
+  5) sample-register §2.2 后续动作改 "✅ 已闭环(2026-05-03 14:07Z)" — H8 PAGE-TEMPLATES §3+§4.0 + LINT 4 条规则 + 10 candidate cleanup
+  6) sample-register 加 proposed_graph_nodes 边界声明 — 只用于 candidate readiness;L4 时 必须 ≥1 related_*;若目标节点不存在必须同 plan 创建或写待建节点 manifest
+  7) 不变量:0 修改 11 ready 标准 / 0 写 wiki+toolbox active / 0 删除历史报告 / 0 接旧链路
+  反向验收:旧口径只在历史快照声明 / 反向声明("不是 ...") / 修订历史 changelog 语境出现
+  正向验收:grep "L3 提议层" / "已闭环" / "superseded_by" / "proposed_graph_nodes 只用于" 全部命中
+IN_SCOPE: 4 文件:1 closure plan(2 处 C-3 修正)+ 3 早期报告(frontmatter + 历史快照 + sample-register §2.1/§2.2/图谱边界)
+OUT_OF_SCOPE: 11 ready 标准(本轮 0 改);Phase A P1 已 APPROVED 内容;10 candidate 文件;walkthrough 文件;wiki/toolbox active(0 创建);旧 AKB / Project AKB / cron / NLM
+USER_ACCEPTED_DECISIONS: 1) plan 是 ready-for-implementation 直接执行;2) 早期报告不重写不删除,只加历史快照声明保审计链;3) frontmatter 加 superseded_by + current_decision 是 phase-b-reports/ 自管理范围(非 wiki/ active 内容,不违反 P1 收口字段空间);4) sample-register §2.1/§2.2 旧表述保留作历史教训(明示"不得作为重做 H7/H8 cleanup 的依据");5) proposed_graph_nodes 边界声明 3 条硬要求(承接 PAGE-TEMPLATES §3 12 字段 + INTAKE-GATE §4 #4 + GRAPH-LINKING §6.2 orphan_risk)
+CHANGESET_OR_PLAN: |
+  ## 1. closure plan line 108
+  C-3 概览改:"读取 candidate frontmatter + 内容 → 自动生成 L3 gate_decision/gate_reason 提议 manifest;不修改 candidate / 不创建 active;实际 candidate → active 由 reviewer 在独立 L4 授权 plan 中执行";右列"是否需要 active 数据"明示"不需要 active 数据 — 本身只读 candidate 输出 manifest 提议(L3)"
+  
+  ## 2. closure plan line 251
+  C-2 依赖改:"必须等 reviewer L4 授权独立 plan 升 active 后才有东西可更新(C-3 L3 提议是 reviewer L4 授权的前置,但 C-3 自身不升 active)"
+  
+  ## 3. 3 早期报告顶部历史快照
+  - 00-Plan-Adjustments:"⚠️ 历史快照(B 启动期)— B2 阈值 / B1→B2 流程 / H7+H8 标 C 阶段 已被 closure plan 覆盖;不得作为重跑 B2/H7/H8 的依据"
+  - pilot-validation:"⚠️ 历史快照(B1 pilot 完成时)— §6.1/§6.2 推荐进 B2 已被覆盖;Phase B 已 Closed;H7+H8 已闭环"
+  - sample-register:"⚠️ 历史快照(B1 pilot 时期)— §2.1/§2.2 H7/H8 backlog 已闭环"
+  - 3 文件 frontmatter 全加 superseded_by + current_decision
+  
+  ## 4. sample-register 加 proposed_graph_nodes 边界
+  3 条硬要求:1) 只用于 candidate readiness;2) L4 时 ≥1 related_*;3) 目标节点不存在必须同 plan 创建 或 写待建节点 manifest;不允许仅靠 proposed_graph_nodes 升 active
+  
+  ## 5. sample-register §2.1 + §2.2 后续动作
+  改"✅ 已闭环(2026-05-03 14:07Z)" + 详细列出 H7/H8 实际闭环内容 + "本条历史保留作教训 — 不得作为重做 cleanup 的依据,旧错误枚举不得复用"
+VALIDATION_EVIDENCE: |
+  本地 grep 验收:
+  - closure plan line 108 C-3 grep "L3 提议层|L3 gate_decision/gate_reason|不修改 candidate / 不创建 active" → 命中
+  - closure plan line 251 C-2 grep "等 reviewer L4 授权独立 plan 升 active" → 命中
+  - 3 早期报告 grep "^superseded_by: phase-b-closure" → 3/3 命中
+  - 3 早期报告 grep "^current_decision: phase_b_closed_by_user_acceptance" → 3/3 命中
+  - 3 早期报告 grep "⚠️ \*\*历史快照" → 3/3 命中
+  - sample-register grep "proposed_graph_nodes.*只用于 Phase B|不能等同|不允许.*仅靠" → 3 命中(line 20 / 23 / 24)
+  - sample-register §2.1/§2.2 grep "已闭环\\)" → 2 命中
+  - 反向 grep:closure plan 内 "candidate → active 转换器" 已 0(line 108 改 "L3 提议层");仅 line 108 / 251 修订历史可能有引用(合规)
+  - 0 修改 11 ready 标准
+  - 0 写 wiki/toolbox active(find . -path "./wiki/*" -newer ... → 0)
+  - 0 删除任何文件
+KNOWN_LIMITATIONS: |
+  1) closure plan line 108 修订后第三栏(右列)说"不需要 active 数据 — 本身只读 candidate 输出 manifest 提议(L3)"— 仍含 "candidate" 字面但是合规上下文(读 candidate 不创建 active)
+  2) §6 修订历史 changelog 中提"数据生产者" / "candidate → active" 是修复说明 narrative(line 336/337 历史 P2 闭环描述)— 合规
+  3) line 241 §3.4 推荐理由 #2 "不是直接数据生产者" 是反向声明(强调 不是)— 合规
+  4) frontmatter 加 superseded_by + current_decision 字段不在 PAGE-TEMPLATES 12 类 active 模板字段集 — 但本 frontmatter 是 phase-b-reports/ 自管理元数据,不属于 wiki/ active 内容,不违反 P1 收口命名空间分离
+  5) sample-register §2.1 旧"后续动作" 文字保留 grep 命中"H7 backlog"(line 97 改后含"已闭环 — 本条历史保留作 H7 暴露记录")— 不算残留,是合规历史引用
+  6) 0 修改 11 ready 标准 / 0 写 active / 0 接旧链路 / 0 删除任何文件
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md (Blocker 门槛 / 不得阻塞 / OUT_OF_SCOPE 严格限定 4 文件 + 11 ready 标准只读引用)

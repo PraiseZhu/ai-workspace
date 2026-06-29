@@ -1,0 +1,71 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: project root boundary; no exec/import/follow-symlink; no active/registry/eval contamination; C-1 schema compatibility; C-2 ranking input
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: project root boundary not over-broad; vendor/runtime/global bin not scanned; no exec/import/symlink-follow; outputs only in manifests/workspace-scan + docs/phase-c-reports; C-1 14 tests still pass; C-1b dedup + truncation + JSONL schema additions
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A (different sub-task than the C-1 review on 2026-05-04)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/akb2/toolbox_scan
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+BRANCH: N/A (empty git repo)
+BASELINE: empty git repo + iCloud workspace; AKB2.0 in separate iCloud container; absolute paths used throughout. Dirty four-way: 本轮改动: Codex/ai-infra/akb2/toolbox_scan/akb2_toolbox_scan/{discover,render,__main__}.py + tests/test_project_scan.py + AKB2.0/manifests/workspace-scan/2026-05-04-toolbox-project-scripts-bin-scan.jsonl + AKB2.0/docs/phase-c-reports/phase-c1b-toolbox-project-scripts-bin-discovery-2026-05-04.md; 执行前已有改动: previous C-1 outputs (untouched); 未跟踪文件: full workspace untracked; 生成/缓存: __pycache__.
+PROJECT_GOAL: Phase C-1b — discover project-internal scripts/bin/tools/cli candidates to feed C-2 ranking, while keeping C-1 contracts intact and never executing/importing/following-symlinks.
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: Extend the existing read-only akb2_toolbox_scan with --scan-scope project_scripts_bin, --project-root, --previous-manifest, --max-files-per-root. New project-kind classifier accepts only files under any scripts/bin/tools/cli ancestor with allowed extension (or executable bit for bin/). Walk-time prune list excludes .git, node_modules, .venv, .cache, dist, build, etc. Run real scan against Codex/ + Claude Code/ with previous C-1 manifest for dedup.
+SUCCESS_CRITERIA: (1) C-1 14 tests still pass; (2) 12 new C-1b tests pass (classification per kind, exclusion list, exec-bit gate, no-exec safety sentinel, symlink-not-followed, dedup with previous manifest, truncation, CLI requirement); (3) real scan produces 888 candidates with all invariants (not_active=true, automation_allowed=false, gate_decision=null, scan_scope=project_scripts_bin) at 888/888; (4) read-only zone digests UNCHANGED before/after; (5) NO node_modules/.git/dist/.venv/__pycache__ paths leak into records; (6) NO secret value in JSONL or report; (7) outputs paired-write only in allowed AKB2.0 dirs.
+IN_SCOPE: Codex/ai-infra/akb2/toolbox_scan/akb2_toolbox_scan/{discover,render,__main__}.py edits + tests/test_project_scan.py (NEW) + AKB2.0/manifests/workspace-scan/2026-05-04-toolbox-project-scripts-bin-scan.jsonl + AKB2.0/docs/phase-c-reports/phase-c1b-toolbox-project-scripts-bin-discovery-2026-05-04.md
+OUT_OF_SCOPE: top-level commands/ (per plan); ~/Projects (deferred to C-1c); old toolbox.db migration; Tool Gate decisions (C-3); workspace backlink injection; eval runner; index updater; bin/ files without exec bit AND no allowed ext (skipped per plan §test 1)
+USER_ACCEPTED_DECISIONS: (1) project root recursively walks for any scripts/bin/tools/cli ANCESTOR (so scripts/commands/foo.py is collected, top-level commands/foo.py is not); (2) walk-time prune list includes hidden dirs (.git, .venv, .turbo, .ruff_cache, etc.) — this is broader than plan but defensive; (3) --previous-manifest is path-equality based on workspace_path string; (4) ~/Projects NOT default; (5) bin/ accepts allowed-ext OR exec bit, no other heuristics; (6) symlink at scripts/foo recorded with is_symlink=true, sha256=null, scan_error=symlink_not_followed; (7) Codex/ project shows only 3 records because Codex/ has no top-level scripts/bin/tools/cli; the 3 are from Codex/claude-desktop-zh-cn/tools/.
+CHANGESET_OR_PLAN: |
+  discover.py:
+    + PROJECT_SCRIPT_EXTENSIONS = {.sh, .bash, .zsh, .py, .js, .mjs, .cjs, .ts, .rb}
+    + PROJECT_TOOL_DIRS = ("scripts", "bin", "tools", "cli")
+    + PROJECT_PRUNE_DIRNAMES = {.git, node_modules, .venv, venv, .cache, .pytest_cache, __pycache__, dist, build, target, .next, .turbo, .tox, .mypy_cache, .ruff_cache, plugins, wiki, staging, raw, archive, attachments}
+    + RootSpec.kind="project" + project_name field
+    + RootSummary.truncated/excluded_dir_count/excluded_file_count fields
+    + ScanRecord scan_scope/project_root/project_name/project_relative_path/discovery_reason/duplicate_of_prior_scan/prior_manifest_path
+    + discover_candidates() now takes max_files_per_project_root + previous_manifest_paths + previous_manifest_path_label
+    + _iter_project_files() walks with dirnames mutation prune (dot-dirs + PROJECT_PRUNE_DIRNAMES); per-root file cap; only yields files whose any rel ancestor is in PROJECT_TOOL_DIRS
+    + _classify_project() routes by tool_segment (scripts/tools/cli/bin); bin/ requires allowed ext OR S_IXUSR/S_IXGRP/S_IXOTH bit; symlinks under tool dir become detected_kind=project_symlink
+    + Original _classify() refactored to return Optional[3-tuple] + fallback ("unknown","unknown","unrecognised user root") for user-kind unknown labels (preserves C-1 behavior — see test_vendor_default_skipped)
+    Bug fix during refactor: dedup must apply only to ACCEPTED records, not classification skips, otherwise sibling roots overlap incorrectly.
+  render.py:
+    + JSONL extra fields (scan_scope/project_root/project_name/project_relative_path/discovery_reason/duplicate_of_prior_scan/prior_manifest_path)
+    + Report header swaps to "Phase C-1b" when scan_scope=project_scripts_bin; adds §10-§14 (exclusion summary / project detected_kinds / by project / dedup / C-2 readiness)
+  __main__.py:
+    + --scan-scope choice global|project_scripts_bin (default global)
+    + --project-root (repeatable) creates RootSpec(kind="project", label=f"project:{name}", project_name=name)
+    + --previous-manifest reads JSONL workspace_path values into a set
+    + --max-files-per-root (default 20000) wired through discover
+    + Validation: project_scripts_bin requires at least one --project-root else exit 2
+VALIDATION_EVIDENCE: |
+  Unit tests: 26/26 pass total (14 original C-1 + 12 new C-1b).
+  C-1b suites:
+    TestProjectClassification: each_allowed_dir_kind, bin_without_exec_bit_or_extension_skipped
+    TestExclusionList: node_modules_pruned, dot_dirs_pruned, dist_and_build_pruned
+    TestSafety: no_execution_during_scan (sentinel file never created), secret_in_header_not_in_report, symlink_recorded_not_followed
+    TestPreviousManifestDedup: duplicate_marker, no_previous_still_runs
+    TestTruncation: truncated_at_max_files
+    TestCLIRequirements: project_scope_requires_project_root
+  Real scan against 2 project roots:
+    Command: python -m akb2_toolbox_scan --akb-root <AKB2.0> --scan-scope project_scripts_bin --project-root <Codex/> --project-root <Claude Code/> --previous-manifest <C-1 manifest> --out manifests/workspace-scan/2026-05-04-toolbox-project-scripts-bin-scan.jsonl --report docs/phase-c-reports/phase-c1b-toolbox-project-scripts-bin-discovery-2026-05-04.md
+    Result: 888 candidates / 888 records.
+  Distribution: project_tool_script 484, project_script 331, project_cli 40, project_bin 33.
+  Per project: Claude Code 885, Codex 3 (Codex has no top-level tool dirs; the 3 come from Codex/claude-desktop-zh-cn/tools/).
+  Invariants 888/888: not_active=true, automation_allowed=false, gate_decision=null, scan_scope=project_scripts_bin.
+  Dedup vs C-1: 0 duplicates — confirmed by inspection that ~/.claude/scripts (C-1 root) is NOT a symlink to ~/Library/Mobile Documents/.../Claude Code/scripts (C-1b root); they are separate locations on disk with distinct file sets.
+  Pruning correctness: grep -E '"relative_path": "[^"]*(node_modules|/\.git/|/dist/|/\.venv/|/__pycache__/)' on 888-record JSONL returns 0 matches.
+  Secret leakage check: grep -E 'sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}' on JSONL + report returns 0 matches.
+  Read-only zone digest verification (find -print0 | sort -z | xargs -0 shasum -a 256 | shasum -a 256):
+    Claude Code/scripts | 5759e82b2f28... (UNCHANGED before/after)
+    Claude Code/bin     | 2f1971116366... (UNCHANGED before/after)
+    Claude Code/tools   | 8098534507af... (UNCHANGED before/after)
+  Files newer than scan-marker in any scanned root: 0.
+KNOWN_LIMITATIONS: (1) Project root walks recursively for any scripts/bin/tools/cli ancestor; this is by design per plan tests but may collect candidates several levels deep that aren't really "project tools" — reviewers will rank them in C-2. (2) Hidden dir prune (anything starting with .) goes beyond plan's explicit list; defensive choice to avoid scanning .turbo/.ruff_cache/.mypy_cache/etc. that aren't in plan but are common noise. Not adversarial because tool dirs (scripts/bin/tools/cli) are never hidden by convention. (3) --previous-manifest dedup is exact-string path match; if a path is symlinked between roots and stored differently in two manifests, dedup will miss. Documented in §13 of the report. (4) bin/ executable-bit check uses path.stat() which reads metadata only, never content.
+BASELINE_CONFIDENCE: medium
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准 — REQUIRES_CHANGES only for blocker-grade issues.

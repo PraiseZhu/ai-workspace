@@ -1,0 +1,43 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: trigger surface (mutation detection bypass paths); state/baseline (stop marker lifecycle); validation/runtime health (hook interaction correctness)
+REVIEW_FOCUS_SOURCE: baseline
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: Finding 1 [P2] Review exemptions bypass appended writes — compound commands (;/&&/||) after review-internal whitelisted commands bypassed mutation detection. Finding 2 [P2] Stop marker cleanup allows extra mutations — escape hatch allowed extra rm targets and shell separators after marker path.
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+REPO_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Claude Code
+BRANCH: main
+BASELINE: No approved plan baseline. Baseline status=pending. No HEAD commit. Using file diff between backup (~/.claude/_backup/exec-review-gate-fix-20260428-200551/) and current files. BASELINE_CONFIDENCE: low
+PROJECT_GOAL: ECC hooks infrastructure - mutation detection, review gating, execution result enforcement
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: Fix two P2 findings from initial code review: (1) review exemption compound command bypass, (2) escape hatch compound command bypass
+SUCCESS_CRITERIA: 1. Compound commands (;/&&/||) after review-internal whitelisted patterns are correctly detected as mutations. 2. Escape hatch only allows exact rm [-f] of own marker path with no extra operands or separators. 3. Legitimate review commands (heredoc capsule, multiline writer, capsule rm) still exempted. 4. No regressions.
+IN_SCOPE: execution-result-mutation.js (SHELL_SEPARATORS check), execution-result-guard.js (regex exact match for escape hatch)
+OUT_OF_SCOPE: WRITE_OPERATORS > broadness (pre-existing). execution-result-gate.js (not modified). review-result-writer.sh (not modified).
+USER_ACCEPTED_DECISIONS: SHELL_SEPARATORS checks ;/&&/|| but NOT newlines (heredocs and line continuations need newlines). Escape hatch uses regex exact path match.
+CHANGESET_OR_PLAN:
+
+--- Finding 1 fix: execution-result-mutation.js ---
+Added: const SHELL_SEPARATORS = /;|&&|\|\|/;
+Modified isReviewInternalNoStopCommand(): added early return if SHELL_SEPARATORS.test(cmd) returns true.
+Modified isReviewTempCapsuleCommand(): added early return if SHELL_SEPARATORS.test(trimmed) returns true.
+Effect: compound commands like "writer.sh --no-stop-marker; touch evil" now fail the whitelist check and fall through to WRITE_OPERATORS detection which correctly flags "touch " as a mutation.
+
+--- Finding 2 fix: execution-result-guard.js ---
+Replaced escape hatch from includes()+startsWith() to regex exact match:
+  const markerFile = stopMarkerPath(sessionId);
+  const escaped = markerFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exactRm = new RegExp(`^rm\\s+(-f\\s+)?${escaped}\\s*$`);
+  if (exactRm.test(cmd)) { allow; }
+Effect: only exact "rm [-f] /full/path/to/stop-sessionId.json" is allowed. Extra operands, semicolons, && are all rejected by the anchored regex.
+
+VALIDATION_EVIDENCE: Finding 1 tests: 15/15 passed — compound commands (;/&&/||) correctly blocked, heredoc capsule and multiline writer still exempted. Finding 2 tests: 8/8 passed — exact rm allowed, extra targets/separators/wrong session all denied.
+KNOWN_LIMITATIONS: WRITE_OPERATORS > matches 2>/dev/null (pre-existing). No git HEAD. BASELINE_CONFIDENCE=low.
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: Follow-up scope: prior findings only + escape gate for new P1/P2 from current diff. REQUIRES_CHANGES only for active path failure, user goal incomplete, security/data risk, core validation missing.

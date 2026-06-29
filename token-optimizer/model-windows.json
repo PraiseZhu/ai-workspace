@@ -1,0 +1,8 @@
+{
+  "_comment": "第三方模型上下文窗口大小(token)。statusline 自动读取此文件。新增/修改模型只需改这里，然后运行 gen-model-switch.sh 同步 SKILL.md。",
+  "deepseek/deepseek-v4-pro": 1100000,
+  "deepseek/deepseek-v4-flash": 1100000,
+  "qwen/qwen3.7-max": 992000,
+  "moonshotai/kimi-k2.6": 262000,
+  "z-ai/glm-5.2": 1000000
+}

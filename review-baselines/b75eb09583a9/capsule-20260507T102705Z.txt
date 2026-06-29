@@ -1,0 +1,74 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: 字段齐
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: P1c full sequence 任务级最终验收(§2 P1c-0 + §3 Review 1 APPROVED + §4 C-4 5/5 PASS + §5 Review 2 APPROVED + §6 C-5 accept_active_L1 + §7 5件套升 active/L1);不升 L2;automation_allowed false 全程;4 对照 SKILL.md byte-identical 全程;旧口径全清;wiki (待建) 全清;runtime_mutation false;P0 守门保持
+REVIEW_FOCUS_SOURCE: plan
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  Review 1 (a5df2b9dd9df, docs_content): APPROVED, 0 P1/P2, 0 P3 actionable
+  Review 2 (a874de2f6514, ai_infra): APPROVED, 0 P1/P2, 1 P3 typo (run-evidence.md "6 个 raw-output" should be "5 个") - already fixed
+  本轮 followup 验证: (a) 上轮 P3 typo 修复落地; (b) C-5 accept_active_L1 verdict 后 5 件套升 active/L1 + cp 回流是否干净 + 不变量是否仍守住
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: 无(iCloud + Obsidian vault, 非 git)
+BRANCH: 无
+BASELINE: P1c full sequence complete; plan 状态 = complete
+PROJECT_GOAL: AKB2.0 工具库 cc-local-llm 后端契约从 legacy Ollama/11434 修正为 llama-swap/127.0.0.1:8080 + 升 active/L1
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: task-mode 最终验收;全 acceptance criteria + 不变量 + 上轮 P3 闭环 + 5 件套升级动作正确性
+SUCCESS_CRITERIA: |
+  16 acceptance criteria 全 pass(契约清晰 / 5 件套 active / evals L1 + last_run / wiki 0 待建 / correction report 9 锚点 / C-4 5/5 / 不升 L2 / 4 对照 byte-identical / global automation false / runtime_mutation false / 3 reviews 全 writeback / user 5 硬边界全守);
+  上轮 P3 typo 已修验证(run-evidence.md 现在 "5 个 raw-output");
+  C-5 accept_active_L1 后 5 件套升级实际落盘;
+  cp 回流后 sha256 全一致;
+  4 对照 SKILL.md 仍 byte-identical(整个 P1c 流程跑完后)
+IN_SCOPE: |
+  本轮 followup 范围(其它 IN_SCOPE 上轮已 APPROVED 不复审):
+  - run-evidence.md "5 个 raw-output" typo 修复 (上轮 R2 P3)
+  - 5 件套 frontmatter 升 active/L1 (post-C-5)
+  - cp 回流后 sha256 (5 件套 byte-identical 到 _tmp v2 副本)
+  - plan §C-5 记录 + §7 收尾完成段 writeback
+  - plan 状态升 complete
+  - 全程不变量(automation_allowed 0 / 4 对照 SKILL.md byte-identical / runtime_mutation false / 旧口径 0 / 待建 0)
+OUT_OF_SCOPE: |
+  上轮已 APPROVED 项不复审(契约措辞 / SKILL.md 例外 / wiki 待建清理 / 9 supersede 锚点 / smoke 断言充分性等);
+  P1d / P2 / P3 sub-phase(留独立 plan);
+  L2 regression(单独 plan);
+  Project AKB / 旧 AKB / cron / LaunchAgent / settings.json
+USER_ACCEPTED_DECISIONS: |
+  user 硬边界 5 条 + user override 2 条(authorize sandbox bypass 调研 + Claude 启停 backend 在 C-4 范围) + user 选 A 路径(最小妥协 user-side runner due to OS sandbox);
+  status: candidate → active 仅 C-5 accept 后(per plan v6 §6 + user 硬边界 #4);
+  eval_level: L0 → L1 仅 C-4 5/5 pass 后 + Review 2 APPROVED 后 + C-5 accept 后;
+  automation_allowed: false 全程不动;
+  不升 L2;
+  4 对照 SKILL.md byte-identical 全程必须保持
+CHANGESET_OR_PLAN: |
+  本轮 followup 实施变更(post-Review 2):
+  - run-evidence.md:1 行 typo fix ("6 个 raw-output.json" → "5 个 raw-output.json + 5 个 assertion-result.json + 1 个 preflight.json (共 11 文件)")
+  - C-5 跑 9 hard checks 实测对账(见 plan §C-5 记录)
+  - 5 v2 副本 frontmatter Edit:status candidate → active;evals 加 eval_level L1 + last_run_at 2026-05-07 + last_run_status pass + total_runs 1 + recent_pass_rate 1.0 + last_run_evidence + last_run_runner + prior_eval_level L0 + prior_status candidate + status_change_reason
+  - cp 5 v2 副本 → iCloud 5 件套原位 (5/5 cp 成功)
+  - post-cp sha256 对账 5/5 byte-identical to v2 副本
+  - plan 顶部状态:ready-for-implementation → complete
+  - plan §7 收尾完成段 writeback (5 件套最终 sha256 + 4 对照 baseline + plan v6 collapse 总结)
+VALIDATION_EVIDENCE: |
+  §grep.1 旧口径 5 件套 + SKILL.md 6 文件 0 命中 ✓
+  §grep.2 wiki (待建) 0 命中 ✓
+  §grep.3 global automation_allowed: true 0 命中 (P0 守门保持)
+  §grep.4 4 对照 SKILL.md byte-identical:cc-executable-plan 5af73fdadd91 / cc-review 592cf3ed4b2c / cc-akb-search b669380de8a0 / cc-skill-stocktake 52d10db4618d (全 ✓)
+  §grep.5 cc-local-llm SKILL.md sha256 = workspace_version 字段值前 12 char (3a31ebe4f593 双向匹配)
+  5 件套最终 sha256:interfaces 941ffed988d6 / tools 6dea0a7abec6 / registry 69b08b16ec0e / evals 5271b906a948 / wiki 3f567d5990b7
+  cp 回流 5/5 sha256 byte-identical to v2 副本
+  5 件套 frontmatter 全 status: active;evals 1 个 eval_level: L1
+  C-5 9 hard checks 全 pass + rollback 0/7 触发 + accept_active_L1 verdict
+  Review 2 P3 typo 已修(run-evidence.md 现含 "5 个 raw-output.json + 5 个 assertion-result.json + 1 个 preflight.json")
+KNOWN_LIMITATIONS: |
+  Execution mode = user-side run (因 Claude OS-level network sandbox);
+  evidence pack 落 Codex 路径而非 git repo (AKB2.0 vault 非 git, 用 sha256 替代 diff);
+  L2 regression 不在本 plan 范围 (留独立 plan);
+  自动化 (automation_allowed: true) 不在本 plan 范围 (留 L3 + 人审 + 单独 plan)
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准

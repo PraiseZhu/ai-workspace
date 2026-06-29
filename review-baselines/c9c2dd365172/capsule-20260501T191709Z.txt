@@ -1,0 +1,62 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: REVIEW_DOMAIN=docs_content；REVIEW_FOCUS 涵盖 上游文档承接 / toolbox 5+3 冲突解决 / 00-Index.md 硬规则 / 不越界到命名规范等下游标准
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 00-Index.md 硬规则（机器接口子区修复验证）; prior finding direct downstream
+REVIEW_FOCUS_SOURCE: baseline
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: Finding 1 [P2] 机器接口子目录缺少主索引 — docs/AKB-2.0-FOLDER-STRUCTURE.md §2 的 toolbox/registry/、toolbox/interfaces/、toolbox/evals/ 三个目录未列 00-Index.md，违反§1"每个标准目录必须有主索引页"硬规则。最小修复：在三个子目录下补 └── 00-Index.md。验收命令：sed -n '80,96p' docs/AKB-2.0-FOLDER-STRUCTURE.md。
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git 项目，baseline_confidence: low。cwd=/Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0。本轮只改动 docs/AKB-2.0-FOLDER-STRUCTURE.md §2 toolbox 机器接口子目录区块，在 registry/、interfaces/、evals/ 下各补一行 └── 00-Index.md（原 L92-97）。无其他文件变更。
+PROJECT_GOAL: 完成 AKB2.0 Phase A-5 文件夹结构标准文档，将 docs/AKB-2.0-FOLDER-STRUCTURE.md 升级为 ready-for-review 状态，定义 canonical 目录树与各目录职责。
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 修复 Finding 1 [P2]：在 §2 canonical 目录树中为 toolbox/registry/、toolbox/interfaces/、toolbox/evals/ 三个机器接口子目录补充 └── 00-Index.md，使 §1 硬规则与 §2 目录树自洽。
+SUCCESS_CRITERIA: 执行验收命令后，registry/、interfaces/、evals/ 三个目录各自显示 └── 00-Index.md；§1 硬规则与 §2 目录树自洽；无新增 P1/P2。
+IN_SCOPE: docs/AKB-2.0-FOLDER-STRUCTURE.md §2 toolbox 机器接口子区的 00-Index.md 补充；Finding 1 [P2] 的 direct downstream（§1 硬规则与 §2 树的一致性）。
+OUT_OF_SCOPE: 其他目录职责、命名规范、生命周期、迁移、Lint 实现；非本轮修改的任何内容；全矩阵重扫。
+USER_ACCEPTED_DECISIONS: 机器接口子区（registry/interfaces/evals）同样遵守 00-Index.md 主索引硬规则；Phase A-5 只定义结构标准不执行迁移；§3.5 注释"本轮只定义 canonical structure，不创建这些子目录"为已确认边界声明。
+CHANGESET_OR_PLAN: |
+  修改文件：docs/AKB-2.0-FOLDER-STRUCTURE.md
+  变更区块：§2 Canonical 目录树，toolbox/ 机器接口子区（原 L92-97）
+
+  修改前：
+  │   ├── registry/                    # Agent 检索索引（机器接口）
+  │   ├── interfaces/                  # Agent 调用接口定义（机器接口）
+  │   └── evals/                       # 工具验证证据（机器接口）
+
+  修改后：
+  │   ├── registry/                    # Agent 检索索引（机器接口）
+  │   │   └── 00-Index.md
+  │   ├── interfaces/                  # Agent 调用接口定义（机器接口）
+  │   │   └── 00-Index.md
+  │   └── evals/                       # 工具验证证据（机器接口）
+  │       └── 00-Index.md
+
+  当前文件 L92-97（Read 工具验证输出）：
+  92: │   ├── registry/                    # Agent 检索索引（机器接口）
+  93: │   │   └── 00-Index.md
+  94: │   ├── interfaces/                  # Agent 调用接口定义（机器接口）
+  95: │   │   └── 00-Index.md
+  96: │   └── evals/                       # 工具验证证据（机器接口）
+  97: │       └── 00-Index.md
+VALIDATION_EVIDENCE: |
+  验收命令（Finding 1 指定）：sed -n '80,96p' docs/AKB-2.0-FOLDER-STRUCTURE.md
+  Read 工具验证（L85-97）：
+    L92: │   ├── registry/                    # Agent 检索索引（机器接口）
+    L93: │   │   └── 00-Index.md             ← 已补
+    L94: │   ├── interfaces/                  # Agent 调用接口定义（机器接口）
+    L95: │   │   └── 00-Index.md             ← 已补
+    L96: │   └── evals/                       # 工具验证证据（机器接口）
+    L97: │       └── 00-Index.md             ← 已补
+  三个机器接口子目录均已列出 00-Index.md，与 §1 硬规则自洽。
+  frontmatter status: ready-for-review（L5）；不变。
+  §3.5 机器接口子区说明"无状态约束"已存在（L186-189），未被本次修改影响。
+KNOWN_LIMITATIONS: 1) 非 git 项目，baseline_confidence 为 low；2) §3.5 注释"本轮只定义 canonical structure，不创建这些子目录"标明物理目录尚不存在，物理 00-Index.md 不需在本阶段创建；3) 第一轮审查已通过 toolbox 5+3 冲突解决、上游文档承接、目录职责完整性等检查面，本轮不重扫。
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: prior_findings_only — 只验证 Finding 1 [P2] 是否修复及 direct downstream（§1/§2 一致性）；follow-up 收敛上限：同一 root cause 最多阻塞 2 轮；禁止新增与本轮 diff 无关的历史问题或全局矩阵扫描项。

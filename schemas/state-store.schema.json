@@ -1,0 +1,276 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ECC State Store Entities",
+  "description": "JSON Schema for ECC state-store entity validation (sessions, skill runs, decisions, etc.)",
+  "$defs": {
+    "session": {
+      "type": "object",
+      "required": ["id", "adapterId", "harness", "state"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique session identifier"
+        },
+        "adapterId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Adapter (client) identifier"
+        },
+        "harness": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Harness name (e.g. claude-code)"
+        },
+        "state": {
+          "type": "string",
+          "enum": ["active", "running", "idle", "ended", "error"],
+          "description": "Current session state"
+        },
+        "repoRoot": {
+          "type": ["string", "null"],
+          "description": "Repository root path"
+        },
+        "startedAt": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "ISO 8601 session start timestamp"
+        },
+        "endedAt": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "ISO 8601 session end timestamp"
+        },
+        "snapshot": {
+          "type": "object",
+          "description": "Session snapshot (workers, metadata, etc.)"
+        }
+      },
+      "additionalProperties": false
+    },
+    "skillRun": {
+      "type": "object",
+      "required": ["id", "skillId", "skillVersion", "sessionId", "taskDescription", "outcome"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique skill run identifier"
+        },
+        "skillId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Skill identifier"
+        },
+        "skillVersion": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Skill version at time of run"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Parent session identifier"
+        },
+        "taskDescription": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Description of the task this run performed"
+        },
+        "outcome": {
+          "type": "string",
+          "description": "Run outcome (success, failure, error, etc.)"
+        },
+        "failureReason": {
+          "type": ["string", "null"],
+          "description": "Reason for failure, if applicable"
+        },
+        "tokensUsed": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Token count consumed by this run"
+        },
+        "durationMs": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Duration in milliseconds"
+        },
+        "userFeedback": {
+          "type": ["string", "null"],
+          "description": "User feedback on the run"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 creation timestamp"
+        }
+      },
+      "additionalProperties": false
+    },
+    "skillVersion": {
+      "type": "object",
+      "required": ["skillId", "version", "contentHash"],
+      "properties": {
+        "skillId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Skill identifier"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Version string"
+        },
+        "contentHash": {
+          "type": "string",
+          "minLength": 1,
+          "description": "SHA-256 hash of the skill content"
+        },
+        "amendmentReason": {
+          "type": ["string", "null"],
+          "description": "Reason for version amendment"
+        },
+        "promotedAt": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "ISO 8601 promotion timestamp"
+        },
+        "rolledBackAt": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "ISO 8601 rollback timestamp"
+        }
+      },
+      "additionalProperties": false
+    },
+    "decision": {
+      "type": "object",
+      "required": ["id", "sessionId", "title", "rationale", "status"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique decision identifier"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Parent session identifier"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Decision title"
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Rationale for the decision"
+        },
+        "alternatives": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Alternatives considered"
+        },
+        "supersedes": {
+          "type": ["string", "null"],
+          "description": "ID of the decision this supersedes"
+        },
+        "status": {
+          "type": "string",
+          "description": "Decision status (active, superseded, revoked)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 creation timestamp"
+        }
+      },
+      "additionalProperties": false
+    },
+    "installState": {
+      "type": "object",
+      "required": ["targetId", "targetRoot"],
+      "properties": {
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Installation target identifier"
+        },
+        "targetRoot": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Installation target root path"
+        },
+        "profile": {
+          "type": ["string", "null"],
+          "description": "Installation profile"
+        },
+        "modules": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Installed modules"
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Installation operations performed"
+        },
+        "installedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 install timestamp"
+        },
+        "sourceVersion": {
+          "type": ["string", "null"],
+          "description": "Source version used for installation"
+        }
+      },
+      "additionalProperties": false
+    },
+    "governanceEvent": {
+      "type": "object",
+      "required": ["id", "eventType"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique governance event identifier"
+        },
+        "sessionId": {
+          "type": ["string", "null"],
+          "description": "Associated session identifier"
+        },
+        "eventType": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Type of governance event"
+        },
+        "payload": {
+          "description": "Event payload (JSON-serializable)"
+        },
+        "resolvedAt": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "ISO 8601 resolution timestamp"
+        },
+        "resolution": {
+          "type": ["string", "null"],
+          "description": "Resolution description"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 creation timestamp"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

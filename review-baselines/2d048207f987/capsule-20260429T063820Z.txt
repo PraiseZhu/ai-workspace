@@ -1,0 +1,45 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: N/A
+PLAN_ALIGNMENT_PRESENT: false
+REVIEW_FOCUS: trigger surface (log path TCC-free); runtime active (launchd local write); state/baseline (mkdir order correct)
+REVIEW_FOCUS_SOURCE: domain_matrix
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/.claude/wrappers
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: weak — no git history, no approved plan review. changed_file mtime 2026-04-29 13:06:00. 本轮改动: cc-skill-rule-backup.sh L11-14. 执行前已有改动: none. 未跟踪: N/A. 生成/缓存: none.
+PROJECT_GOAL: Fix LaunchAgent log write permission. com.claude.skill-rule-backup script wrote log to CloudDocs, which requires TCC not granted to launchd, causing "Operation not permitted" + exit 1 on every run.
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: Move LOG path from $ICLOUD_ROOT/scripts/cc-skill-rule-backup.log to $HOME/.local/share/launchagents/com.claude.skill-rule-backup/backup.log. Keep rsync targets (SKILL_DST, RULE_DST, MEMORY_DST) pointing to CloudDocs unchanged.
+SUCCESS_CRITERIA: 1) LOG under $HOME/.local/ (no CloudDocs). 2) mkdir -p creates log dir before first echo>>$LOG. 3) rsync targets unchanged. 4) No other CloudDocs paths added for temp/log files.
+IN_SCOPE: cc-skill-rule-backup.sh lines 11-14
+OUT_OF_SCOPE: plist (already fixed), rsync logic, functional smoke test
+USER_ACCEPTED_DECISIONS: rsync targets remain CloudDocs — correct and required
+CHANGESET_OR_PLAN: |
+  diff (reconstructed):
+  -LOG="$ICLOUD_ROOT/scripts/cc-skill-rule-backup.log"
+  -mkdir -p "$SKILL_DST" "$RULE_DST" "$(dirname "$LOG")"
+  +LOG="$HOME/.local/share/launchagents/com.claude.skill-rule-backup/backup.log"
+  +mkdir -p "$(dirname "$LOG")"
+  +mkdir -p "$SKILL_DST" "$RULE_DST"
+
+  Key invariants after change:
+  - L8:  SKILL_DST="$ICLOUD_ROOT/skills"  (unchanged)
+  - L10: RULE_DST="$ICLOUD_ROOT/rules"   (unchanged)
+  - L11: LOG="$HOME/.local/share/launchagents/com.claude.skill-rule-backup/backup.log"
+  - L12: mkdir -p "$(dirname "$LOG")"    (local dir, no TCC needed)
+  - L14: mkdir -p "$SKILL_DST" "$RULE_DST"
+  - L38: MEMORY_DST="$ICLOUD_ROOT/memory" (unchanged)
+  - rsync on L23,31,42 targets remain CloudDocs
+
+VALIDATION_EVIDENCE: |
+  Read tool confirmed L11-14 in final file. No automated run. execution handoff: MISSING.
+KNOWN_LIMITATIONS: No live launchd trigger test post-fix.
+BASELINE_CONFIDENCE: low
+REVIEW_RULES: ai_infra — trigger surface; runtime active; state/baseline

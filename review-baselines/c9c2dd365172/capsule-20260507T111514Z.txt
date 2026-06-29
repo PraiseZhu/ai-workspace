@@ -1,0 +1,64 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: BL-D-015 LINT CLI bootstrap — 6 rules(5 new from §11.4 + 1 old BODY-QUALITY-MISSING-STRUCTURE alias-aware), Python stdlib, run on 15 wiki/** active, output manifest + report
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: CLI 实现是否正确(6 规则全实现+char count not byte+alias map per §3.7.3 EXTEND); CLI 文件位置是否合规(.akb-runtime/lint/ per FOLDER-STRUCTURE §3.9); manifest 输出路径合规(manifests/lint/ per LINT-RULES §1.1); 0 改动 active/standards/toolbox; 找到的 P1=1 P2=21 是否真实(不是 false positive); cc-skill-stocktake P1 是否因用户最近 P1d v3 编辑造成而非 CLI bug
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A; Phase D wiki/tools 解锁刚 APPROVED (last result-20260507T110302Z.md APPROVED)
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git, baseline_key=c9c2dd365172. 本 BL-D-015 增量(2026-05-07): 新建 .akb-runtime/lint/akb2-lint.py(~330 LOC) + 自动生 manifests/lint/2026-05-07.jsonl(22 records: 1 header + 22 findings 但实际 1 P1 + 21 P2 = 22 finding records) + 自动生 docs/phase-c-reports/lint-cli-bootstrap-2026-05-07.md. 0 改动 wiki/** active / standards doc / toolbox / FOLDER-STRUCTURE / wiki/tools/00-Index.md.
+PROJECT_GOAL: BL-D-015 LINT CLI 实现; 把 6 条规则做成可重复检查; 跑 15 active 验证基线
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: CLI 可重复跑; manifest + report 输出合规; 找到 P1/P2 反映真实状态(non-trivially: 1 P1 是用户 P1d v3 编辑造成 + 21 P2 是历史长维护记录已知按"next touch 修"设计接受)
+SUCCESS_CRITERIA: 1) CLI 6 规则全实现(R1-R6); 2) Python stdlib only(无依赖); 3) 字符 count(Python len)不是 byte; 4) alias map per §3.7.3 EXTEND 9 行; 5) CLI 位置合规 .akb-runtime/lint/(per §3.9); 6) manifest 输出 manifests/lint/<date>.jsonl(per §1.1); 7) read-only(0 修改 active); 8) exit code: 0=no P1, 1=have P1, 2=script error
+IN_SCOPE: .akb-runtime/lint/akb2-lint.py(新建 CLI), manifests/lint/2026-05-07.jsonl(自动生), docs/phase-c-reports/lint-cli-bootstrap-2026-05-07.md(自动生)
+OUT_OF_SCOPE: 修复 P1/P2 violations(本轮只是 lint scan, 不修内容); 修改任何 active 内容; 修改 standards doc; 修改 wiki/tools/00-Index.md; toolbox/**; cc-skill-stocktake 的 P1 是用户刚 P1d v3 编辑结果, 用户已知不要回滚; BL-D-014 待建概念页(本轮明示不做)
+USER_ACCEPTED_DECISIONS: 1) BL-D-015 LINT CLI 实现; 2) 不修复 violations 本轮(只 scan + report); 3) 不补样本 / 不做 BL-D-014; 4) cc-skill-stocktake 用户 P1d v3 编辑 intentional 不回滚
+CHANGESET_OR_PLAN: 
+=== 新建 1: .akb-runtime/lint/akb2-lint.py (~330 LOC, Python stdlib only) ===
+6 规则实现(每条独立函数 rule_r1..r6)+ collect_active_pages + lint_page driver + write_manifest + write_report.
+关键设计决策:
+- char count = Python len()(Unicode codepoint), 不是 byte; 字段长度判定与 INTAKE-GATE §5.1 wording 一致
+- alias map = §3.7.3 EXTEND 9 行表; 任一 alias 命中视为该 canonical 节 PASS
+- 5 tool-understanding 必备节 = §4.7 5 节 + own-ecosystem alias(这工具是什么 等)
+- WIKI-TOOLS-CALL-CONTRACT-LEAK 启发式: 单代码块>25行 OR JSON Schema 模式(inputSchema/outputSchema/properties)
+- read-only: 不修改 active; manifest + report 输出到独立路径
+- exit code: 0(no P1) / 1(have P1) / 2(script error)
+
+=== 自动生 2: manifests/lint/2026-05-07.jsonl (22 records) ===
+1 header(lint_run_summary) + 1 P1 finding + 21 P2 findings. operation_id: akb2-lint-20260507T191303
+
+=== 自动生 3: docs/phase-c-reports/lint-cli-bootstrap-2026-05-07.md ===
+含: 摘要 + 扫描清单(15 pages, 14 ⚠️ + 1 ✅) + P1 violations(1) + P2 violations(21) + 不变量声明
+
+VALIDATION_EVIDENCE:
+1. CLI 位置 .akb-runtime/lint/akb2-lint.py: 合规 FOLDER-STRUCTURE §3.9 非知识运行目录 ✅
+2. manifest 输出 manifests/lint/2026-05-07.jsonl: 合规 LINT-RULES §1.1 ✅
+3. CLI scanned 15 active: 5 sources + 4 concepts + 1 design + 5 wiki/tools = 15 ✅
+4. 6 规则全部 fire: R1 P1×1 / R2 P2×0 / R3 P2×21 / R4 P1×0 / R5 P2×0 / R6 P1×0 ✅
+5. P1 (cc-skill-stocktake status_change_reason 216 chars > 150): user P1d v3 intentional edit 加内容 (system-reminder 标 intentional, 不回滚) — CLI 真实 fire 而非 false positive ✅
+6. P2 21 全是 BODY-MAINTENANCE-LOG-VERBOSE: 10 source/concept/design 的 C2/C3 长维护记录 (5 wiki/tools 已在 Phase D final followup 缩短到 ≤200) ✅
+7. 5 wiki/tools 0 P2: Phase D final followup 修复有效 ✅
+8. exit code: 1 (P1 > 0, correct) ✅
+9. read-only: CLI 不修改任何 active 内容; CLI 仅写 .akb-runtime/lint/akb2-lint.py + manifest + report; 0 active mtime 改动 ✅
+10. 字符计数 = Python len(Unicode codepoint): 与 INTAKE-GATE §5.1 wording "Python len()/Unicode codepoint count, 不是 byte count" 一致 ✅
+11. alias map 9 行: 与 PAGE-TEMPLATES §3.7.3 EXTEND 表一致 ✅
+12. tool-understanding 5 必备节(R4): 与 PAGE-TEMPLATES §4.7 + INTAKE-GATE §4.3.1 一致 ✅
+13. 标准 doc / toolbox / FOLDER-STRUCTURE 未改动 ✅
+
+KNOWN_LIMITATIONS:
+1) WIKI-TOOLS-CALL-CONTRACT-LEAK 启发式判定: 当前 5 wiki/tools 全 0 fire (好); 但启发式可能有 false positive/negative; 真实需要时再细调
+2) 21 P2 BODY-MAINTENANCE-LOG-VERBOSE 历史长维护记录: 按 INTAKE-GATE §5.2.2 设计 "next touch 时压缩"; 本轮不修
+3) cc-skill-stocktake P1 来自用户 P1d v3 编辑(216 chars > 150 by 66 chars): system-reminder 明示 intentional 不回滚; 用户决定后续是否压缩 status_change_reason
+4) CLI v0.1 仅实现 6 规则; LINT-RULES 还有数十条其它规则未实现(待后续)
+5) CLI 未 hook 到任何自动 trigger(没有 hook / cron / pre-commit), 当前是手动 python3 .akb-runtime/lint/akb2-lint.py 跑
+6) 本 review 不检查报告的"自动生" 字段是否未来需要重写优化, 仅检查输出是否合理
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: docs_content domain — CLI 实现正确性 / 规则映射准确(R1-R6 vs LINT-RULES §11.4 + §11.2)/ 输出文件路径与命名合规 / 0 越界改 active / scan 结果反映真实状态 vs false positive

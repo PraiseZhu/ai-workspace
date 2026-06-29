@@ -1,0 +1,60 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 LINT v0.2 followup — 修复 Codex review-1 P1 finding (R7/R11/R14 不应 skip tool-understanding; 15 wiki/tools 真缺陷不是 CLI 误伤)
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: P1 修复(revert R7/R11/R14 skip); 15 wiki/tools 重新归为真缺陷 BL-D-018; 报告 §5 重写分类反映 Codex 修正; 24 P1 全进 backlog 不本轮修
+REVIEW_FOCUS_SOURCE: baseline
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: result-20260507T115530Z.md REQUIRES_CHANGES — Finding 1 P1 R7/R11/R14 对 tool-understanding 整类 skip 但标准没有豁免;反而 §3 通用契约要求 tool-understanding 同时满足 evidence_provenance/graph_role/related_*; CLI 把 15 P1 错归为 misfire 导致漏报真缺陷
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git, baseline_key=c9c2dd365172, last review REQUIRES_CHANGES (result-20260507T115530Z.md). 本 followup: 仅 revert .akb-runtime/lint/akb2-lint.py 的 R7/R11/R14 不再 skip tool-understanding + 更新 narrative 报告反映 Codex 修正. 0 改 wiki/** active / standards docs 主体 / toolbox.
+PROJECT_GOAL: BL-D-015 v0.2 真实闭环 — 24 P1 全部归为真缺陷/标准歧义,登记 backlog,不通过 CLI 私自豁免 §3 universal
+PROJECT_GOAL_SOURCE: current_plan
+CURRENT_TASK_GOAL: 修 R7/R11/R14 revert; 24 P1 全部归类为 backlog (BL-D-016 source + BL-D-017 concept naming + BL-D-018 wiki/tools); 0 active 修
+SUCCESS_CRITERIA: 1) R7/R11/R14 revert tool-understanding 不再被 skip; 2) baseline P1=24 (5 wiki/tools R7 + 5 wiki/tools R11 + 5 wiki/tools R14 + 5 source R9 + 4 concept R15); 3) 24 全部 真缺陷或标准歧义,无 CLI misfire; 4) 报告 §5 反映 Codex 修正含 lesson learned; 5) 0 改 wiki/** active / standards docs / toolbox
+IN_SCOPE: .akb-runtime/lint/akb2-lint.py (R7/R11/R14 revert + docstring 更新说明 §3 universal 无豁免); manifests/lint/2026-05-07T195852-v0-2.jsonl (revert 后 baseline 自动写); docs/phase-c-reports/lint-cli-v0.2-2026-05-07T195852.md (revert 后 auto report); docs/phase-c-reports/lint-cli-v0-2-2026-05-07.md (manual narrative §1+§5+§6+§9+§10 更新)
+OUT_OF_SCOPE: 5 wiki/tools / 5 source / 4 concept active 内容(BL-D-016/017/018 backlog 待独立 plan); standards docs 主体 (LINT-RULES §1.1+§13 已在 first review 中 patch, 本 followup 不再动); toolbox/**; FOLDER-STRUCTURE; 21 P2 维护记录 (next-touch-fix); v0.1 evidence (保留)
+USER_ACCEPTED_DECISIONS: 1) Codex P1 修正接受(没有标准豁免就不能 skip); 2) 24 P1 全部 backlog 不本轮修(per plan §"基线运行与判定"); 3) BL-D-019 新增决议项(tool-understanding 豁免 §3 默认 AGAINST 豁免)
+CHANGESET_OR_PLAN: 
+=== 修改 1: .akb-runtime/lint/akb2-lint.py ===
+revert R7 SOURCE-GROUNDED-MISSING-FIELD: 删除 if template_type=='tool-understanding': return []; docstring 加 "§3 universal 契约要求所有 active 模板有此字段; §4.7 tool-understanding 的 '推荐附加' 是 ADDITIONAL 而非 SUBSTITUTE,标准未豁免 tool-understanding"
+revert R11 GRAPH-ROLE-MISSING: 同模式
+revert R14 ACTIVE-MISSING-RELATED: 同模式 + 提到 GRAPH-LINKING §9.2 双轨原则(frontmatter 必填, 正文推荐, body wikilink 不替代 frontmatter related_* 字段)
+
+=== 修改 2: docs/phase-c-reports/lint-cli-v0-2-2026-05-07.md ===
+§1 摘要表更新: P1=9 → P1=24 (全真缺陷不是误伤); CLI 误伤修复 → "无(初版尝试 skip 被 Codex 修正)"
+§5 重写: §5.2 初版分类(错误,已被 Codex 修正)解释; §5.3 修正后分类 24 P1 全归 BL-D-016/017/018; §5.4 修正后 baseline 24 P1; §5.5 lesson learned ("推荐附加" ≠ "替代基础")
+§6 加 BL-D-018 P1 (5 wiki/tools 缺 §3 universal); 加 BL-D-019 P3 (tool-understanding 豁免 §3 决议); 调整 BL-D-017 顺序
+§9 verdict 理由更新: 反映 Codex 修正 + 24 P1 backlog
+§10 维护记录加 followup 行
+
+=== 0 改 ===
+wiki/** active 内容 (15 mtime 不变); LINT-RULES (本 followup 不动 standards docs); toolbox; FOLDER-STRUCTURE; INTAKE-GATE / PAGE-TEMPLATES / GRAPH-LINKING / NAMING-CONVENTION 主体
+
+VALIDATION_EVIDENCE:
+1. R7/R11/R14 revert: lint CLI 三处 if template_type=='tool-understanding': return [] 移除 ✅
+2. revert 后 baseline P1=24: ACTIVE-MISSING-RELATED 5 + GRAPH-ROLE-MISSING 5 + NAMING-FILENAME-SLUG-MISMATCH 4 + SOURCE-GROUNDED-MISSING-FIELD 5 + SOURCE-KEY-FINDINGS-MISSING-FRONTMATTER 5 = 24 ✅
+3. 5 wiki/tools 全部 R7+R11+R14 重新 fire (15 hits) ✅
+4. 报告 §5.2 解释初版错误 + Codex 戳破 + §3 universal 适用所有 active ✅
+5. 报告 §5.3 修正后分类 24 → BL-D-016 5 + BL-D-017 4 + BL-D-018 15 ✅
+6. 报告 §5.5 lesson learned: "推荐附加" ≠ "替代基础" ✅
+7. 报告 §6 新增 BL-D-018 P1 (5 wiki/tools §3 universal 缺失) + BL-D-019 P3 (豁免决议) ✅
+8. 报告 §9 verdict reason 更新反映 Codex 修正 + 24 全 backlog ✅
+9. 报告 §10 维护记录加 followup 行 ✅
+10. 15 wiki/** active mtime ≤ 5/7 19:18 (本 followup 0 修 active) ✅
+11. LINT-RULES mtime 不变 (first review 中 patch 后未再动) ✅
+12. toolbox / FOLDER-STRUCTURE / 其它 standards mtime 不变 ✅
+
+KNOWN_LIMITATIONS:
+1) 24 P1 全 backlog,需独立 plan 处理 (BL-D-016 source / BL-D-017 concept naming / BL-D-018 wiki/tools / BL-D-019 标准决议)
+2) Phase D 升 5 wiki/tools 到 active 时漏检 §3 universal,被 v0.2 lint + Codex review 暴露;反映了 Phase D 的设计缺口
+3) 21 P2 不变 (next-touch-fix)
+4) v0.1 evidence 仍保留 (manifests/lint/2026-05-07.jsonl + lint-cli-bootstrap-2026-05-07.md mtime 19:41 未变)
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: docs_content followup — Finding 1 是否完整修复; revert 后 P1 reflect 真实状态; 报告 lesson learned 诚实; backlog 完整登记

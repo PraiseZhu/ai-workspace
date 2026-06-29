@@ -1,0 +1,81 @@
+REVIEW_KIND: plan
+REVIEW_DOMAIN: docs_content
+PLAN_REVIEW_ALIGNMENT: AKB2.0 Phase B 收尾 + Phase C 准入评估 plan(用户决策:不补 B2 + H7+H8 cleanup 已 review APPROVED 后,出本 plan 为 Phase C 第一批选择提供决策依据)
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: Phase B 收尾依据是否充分(§1 三段式产出 + 7 验证目标 + 0 P1 + 阈值检查); 不补 B2 5 理由 + 6 风险接受是否站得住(§2); Phase C 4 候选评估是否准确(§3 — 上游依赖 / 价值 / 复杂度 / 数据需求); 推荐 C-3 Gate 第一批的依据是否合理(§3.4 5 理由 + §3.6 4 批执行顺序); §4.2 backlog 一览是否真实反映现状(H1-H9 状态);不变量守护(§4.3)是否完整
+REVIEW_FOCUS_SOURCE: plan
+DOMAIN_OVERRIDE_REASON: N/A
+REVIEW_MODE: single_pass
+REVIEW_ROUND: initial
+REVIEW_DELTA_SCOPE: full_matrix
+PREVIOUS_FINDINGS: N/A
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/iCloud~md~obsidian/Documents/Praise Space/AKB2.0
+REPO_ROOT: N/A
+BRANCH: N/A
+BASELINE: 非 git;baseline.head N/A;本轮唯一改动 = 1 文件新建:
+  - docs/phase-b-reports/phase-b-closure-and-phase-c-entry-2026-05-03.md(315 行,document_status: ready-for-review)
+  其他文件 0 改动:0 改 11 ready 标准 / 0 改 candidate / 0 改 sample-register / 0 改 walkthrough
+PROJECT_GOAL: AKB 2.0 Phase B 正式收尾 + 为 Phase C 第一批工具实施(C-1 Lint / C-2 Index updater / C-3 Gate / C-4 Graph Context Pack 四选一)提供决策依据
+PROJECT_GOAL_SOURCE: project_docs
+CURRENT_TASK_GOAL: 出本 plan 让用户能基于 §3 4 候选对比 + 推荐 + 4 批执行顺序拓扑 做 Phase C 第一批选择;同时声明 Phase B 收尾(§4.1)
+SUCCESS_CRITERIA: |
+  1) Phase B 收尾依据(§1)真实可验证:7 验证目标全部已在 sample-register / pilot 报告 / H7+H8 cleanup 落地;0 P1 + 2 P2 已闭环 + 1 P3 backlog 真实
+  2) 不补 B2 5 理由(§2.1)逻辑站得住:边际收益 / 工具瓶颈 / 循环风险 / lint 后常态化 — 每条可独立验证
+  3) 6 风险接受清单(§2.2)完整:覆盖 source_type 边界遗漏 / 跳过 §4 阈值 / 11 draft / 第一批选错 / H6/H9 backlog / H3/H4/H5 backlog
+  4) Phase C 4 候选评估(§3)准确:每个候选的上游依赖 / 价值 / 复杂度 / 数据需求 / 风险与已 ready 标准对齐
+  5) §3.2 依赖拓扑图正确:C-3 Gate 是数据生产者,C-2/C-4 必须等;C-1 数据无关;C-4 最依赖
+  6) §3.4 推荐 C-3 第一批 5 理由站得住
+  7) §3.6 4 批执行顺序符合 §3.2 拓扑
+  8) §4.2 backlog 一览真实(H1-H9 状态准确,与 CONTENT-STANDARD §10.2 一致)
+  9) §4.3 Phase C 不变量完整(承接 P1 收口 + Phase B 不变量)
+  10) 0 修改 11 ready 标准 / 0 写 active / 0 接旧链路
+IN_SCOPE: 1 文件 plan 全文(315 行 / §1-§6)
+OUT_OF_SCOPE: 11 ready 标准本身;Phase A 已 APPROVED 内容;Phase B B1 pilot 输出(已 APPROVED);H7+H8 cleanup 输出(已 APPROVED);8 份 toolbox ready-for-review → ready 升级(独立 plan);Phase C 任何实际工具实现(本 plan 只决策第一批选哪个)
+USER_ACCEPTED_DECISIONS: 1) 不补 B2(用户原话:"再补 10 条更多是满足原 README 阈值,不一定显著提升 standard 质量");2) Phase B 收尾允许跳过 §4 "B complete" 阈值(用户决策:7 验证目标 + 0 P1 + H7+H8 闭环 + 3 review APPROVED 已是充分证据);3) 推荐 C-3 Gate 第一批是基于"数据生产者 + 阻塞 Phase A→D 全链路"的依据,用户最终决策第一批选哪个;4) 8 份 toolbox 升 ready 是 Phase A 扫尾(独立 plan)与本 plan 平行
+CHANGESET_OR_PLAN: |
+  ## 1 文件新建
+  
+  docs/phase-b-reports/phase-b-closure-and-phase-c-entry-2026-05-03.md(315 行)
+  
+  6 章结构:
+  - §1 Phase B 是否足够 — B1 + D 收口 + H7+H8 cleanup 三段式产出 + 7 验证目标 + 0 P1 + 阈值检查
+  - §2 不补 B2 — 5 理由 + 6 风险接受 + 收尾不变量
+  - §3 Phase C 第一批 4 候选评估(C-1 Lint / C-2 Index updater / C-3 Gate / C-4 Graph Context Pack)+ §3.2 依赖拓扑 + §3.3 详细对比 + §3.4 推荐 + §3.6 4 批执行顺序
+  - §4 Phase B 收尾声明 + backlog 一览 + Phase C 阶段不变量
+  - §5 待用户决策(Phase B 收尾 A/B + Phase C 第一批 C-3/C-1/C-2/C-4/其他)
+  - §6 修订历史
+  
+  关键设计:
+  - §3 4 候选每个都给上游依赖 / 价值 / 复杂度 / 数据需求 / 风险 / 优先级估算 — 让用户可独立判断
+  - §3.2 依赖拓扑图(ASCII)— 视觉化 C-3 是数据生产者
+  - §3.4 推荐 C-3 给 5 理由
+  - §3.6 4 批执行顺序符合拓扑(C-3 → C-2 → C-1 → C-4)
+  
+  不动:
+  - 11 ready 标准
+  - 10 candidate
+  - sample-register / pilot 报告 / walkthrough
+  - CONTENT-STANDARD(§10.2 H7+H8 已闭环上轮已改)
+VALIDATION_EVIDENCE: |
+  本地验收:
+  - plan 行数 315
+  - 6 章结构齐(§1-§6)
+  - §3 4 候选每个含上游依赖 + 价值 + 复杂度 + 数据需求 + 风险 + 优先级估算 6 维评估
+  - §3.2 依赖拓扑 ASCII 图存在
+  - §3.4 推荐 C-3 5 理由
+  - §3.6 4 批执行顺序与 §3.2 拓扑一致
+  - §4.2 backlog 一览 9 条(H1-H9)与 CONTENT-STANDARD §10.2 一致
+  - 0 修改 11 ready 标准(grep mtime 确认)
+  - 0 写 wiki/toolbox active
+  - frontmatter document_status: ready-for-review(本 plan 自身,等 review 后升 ready)
+KNOWN_LIMITATIONS: |
+  1) §3 4 候选的复杂度估算是基于已 ready 标准 + 类似工具实现经验的主观判断 — 实际实施时可能发现更多复杂度;
+  2) §3.4 推荐 C-3 是基于依赖拓扑 + 数据流瓶颈分析 — 用户可能基于其他维度选 C-1/2/4;
+  3) §3.6 4 批执行顺序假设每批独立 plan + review — 实际可能合并(如 C-2 + C-1 都是 active 数据出现后做);
+  4) §4.2 backlog 一览中 H6 / H9 标"PAGE-TEMPLATES v1.2 窗口"是建议 — 实际 C 阶段是否合并由后续 plan 决定;
+  5) 本 plan 不替代 8 份 toolbox 升 ready 的独立 plan(Phase A 扫尾,与本 plan 平行);
+  6) 本 plan §5 是用户决策入口,不是 plan 自身实施步骤;
+  7) 0 修改 11 ready 标准 / 0 写 active / 0 接旧链路 — 本 plan 是元 plan(决策依据),不实施任何代码 / 工具
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md (Plan review 模板:Blocker 门槛 = 计划缺口致目标失败 / 范围越界 / 不变量违反;不阻塞 = 风格 / 进一步细化建议)

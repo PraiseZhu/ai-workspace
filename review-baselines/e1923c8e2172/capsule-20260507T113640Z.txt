@@ -1,0 +1,66 @@
+REVIEW_KIND: code
+REVIEW_DOMAIN: ai_infra
+PLAN_REVIEW_ALIGNMENT: 字段齐
+PLAN_ALIGNMENT_PRESENT: true
+REVIEW_FOCUS: 上轮 P2 finding (case 06 isolation scan 漏 outputs/04-save-results/results.json + 其它 outputs/*.json + .txt) 已修;现 isolation 全扫 outputs/ 下所有 *.json + *.txt(排除 preflight.json),用 -print0/-0 处理路径含空格;Codex 验收 cmd 全过(clean=0 / inject case 06=1 / restore=0)
+REVIEW_FOCUS_SOURCE: plan
+REVIEW_MODE: single_pass
+REVIEW_ROUND: followup
+REVIEW_DELTA_SCOPE: prior_findings_only
+PREVIOUS_FINDINGS: |
+  上轮 (c6de90eb0467, 2026-05-07T11:31:18Z) Review 2: REQUIRES_CHANGES, 1 P2:
+  case_06_isolation_failure 内 find 只扫 raw-output.json + assertion-result.json 漏 04-save-results/results.json + 其它 outputs/*.json + .txt 类 evidence
+  Finding 验收 cmd:
+    临时 inject /Users/praise/.codex/skills/cc-review/SKILL.md 到 outputs/04-save-results/results.json
+    bash run-smoke.sh --case 06 必须 exit 非 0
+    还原后 bash run-smoke.sh --all 必须 6/6 PASS exit 0
+ONE_REVIEW_ONLY: true
+PROJECT_ROOT: /Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/akb2-toolbox-evals/p1d-cc-skill-stocktake
+REPO_ROOT: 无
+BRANCH: 无
+BASELINE: P1d v3 §4 6/6 PASS + Review 2 P2 patch 完成
+PROJECT_GOAL: AKB2.0 cc-skill-stocktake 升 active/L1; L1 仅验 deterministic 工具契约; 全 Claude 自动
+PROJECT_GOAL_SOURCE: user_latest
+CURRENT_TASK_GOAL: Review 2 followup 验证 P2 patch 是否修复 (in-scope finding patch + 重过 review per plan v3 §3)
+SUCCESS_CRITERIA: |
+  Codex 验收 cmd 三项全过:
+    Test 1 clean: bash run-smoke.sh --all → exit 0 (6/6 PASS) ✓
+    Test 2 inject: 临时 inject 真实路径到 outputs/04-save-results/results.json + bash run-smoke.sh --case 06 → exit 1 (case 06 isolation FAIL with reason "real_skill_path_in_outputs_1") ✓
+    Test 3 restore: 还原 results.json + bash run-smoke.sh --all → exit 0 (6/6 PASS) ✓
+  isolation 现在全扫 outputs/ 所有 *.json + *.txt (排除 preflight.json), -print0/-0 处理空格路径;
+  无新 finding (followup 仅审 prior P2 patch);
+  bundled scripts 仍 byte-identical;
+  4 对照 SKILL.md 仍 byte-identical
+IN_SCOPE: |
+  run-smoke.sh case_06_isolation_failure 函数 (line 393-413 isolation scan 段)
+  改动:
+    旧 find: \( -name "raw-output.json" -o -name "assertion-result.json" \) | xargs grep -l
+    新 find: \( -name "*.json" -o -name "*.txt" \) \! -name "preflight.json" -print0 | xargs -0 grep -l
+    iso_hits 计算: 用 wc -l on 实际 hit_files (替代 grep -c '^' || echo 0 的 "0\n0" 多行 bug)
+OUT_OF_SCOPE: |
+  上轮 Review 2 已 in-scope-pass 项 (case 01-05 + 6b failure injection + bundled byte-identical 等)
+  C-5 Tool Intake Gate (留 §6)
+  status / eval_level 升级 (留 §7)
+USER_ACCEPTED_DECISIONS: |
+  in-scope finding patch + 重过 review (per plan v3 §3 finding 处理路径)
+CHANGESET_OR_PLAN: |
+  run-smoke.sh case_06_isolation_failure (line 393-413):
+    1. find filter: \( -name "*.json" -o -name "*.txt" \) \! -name "preflight.json" (从 raw/assertion 扩到 全 evidence)
+    2. xargs: -print0 + xargs -0 (处理 path 含空格,iCloud "Mobile Documents" 路径)
+    3. iso_hits: 用 wc -l on hit_files 字符串 (替代 grep -c 多 echo 拼接)
+    4. 命中时输出 hit file paths 给 reviewer 看 (debug 友好)
+VALIDATION_EVIDENCE: |
+  Codex 验收 cmd 三项实测 exit code:
+    Test 1: bash run-smoke.sh --all → exit 0 (6/6 PASS) ✓
+    Test 2: inject + bash run-smoke.sh --case 06 → exit 1 (case 06 isolation FAIL) ✓
+    Test 3: restore + bash run-smoke.sh --all → exit 0 (6/6 PASS) ✓
+  patch 不动 bundled scripts (sha256 仍 b1f16b586e7e / e8b48f77d9e3 / 250968532dc3);
+  patch 不动 4 对照 SKILL.md (sha256 仍 5af73fdadd91 / 592cf3ed4b2c / b669380de8a0 / 3a31ebe4f593);
+  patch 不动 fixtures / case 01-05 任何代码;
+  patch 不动 cc-skill-stocktake/SKILL.md (仍 df16be83df67)
+KNOWN_LIMITATIONS: |
+  patch 仅限 run-smoke.sh case_06_isolation_failure 一段 (~14 lines diff);
+  case 06 isolation 现扫 11 evidence files (清 preflight 后 剩 outputs 全部);
+  其它 outputs/*.txt(6b1-out, 6b1-err, ..., 6b4-err)也被扫 — fully expected (这些 txt 不应含真实 skill path)
+BASELINE_CONFIDENCE: high
+REVIEW_RULES: ~/.claude/commands/review.md §审查标准
