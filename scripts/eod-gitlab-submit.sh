@@ -28,9 +28,9 @@ usage() {
   eod-gitlab-submit.sh <project-path> [--dry-run]
 
 行为:
-  已有 open MR 且有未 push commit 的分支：仅 push 已有 commit（不 commit 新改动）。
-  已收口（已 push + 已有 MR）：只核对，不重复操作。
-  main 上 dirty / 分支无 MR / 其他待处理：只报告提醒，不 commit、不建分支、不建 MR。
+  已有 open PR/MR 且有未 push commit 的分支：仅 push 已有 commit（不 commit 新改动）。
+  已收口（已 push + 已有 PR/MR）：只核对，不重复操作。
+  main 上 dirty / 分支无 PR/MR / 其他待处理：只报告提醒，不 commit、不建分支、不建 PR/MR。
 EOF
 }
 
@@ -46,8 +46,6 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
-
-TODAY="$(date +%Y-%m-%d)"
 
 declare -a CLOSED_ITEMS AUTO_ITEMS PENDING_ITEMS SKIPPED_ITEMS BLOCKED_ITEMS UNKNOWN_ITEMS
 
@@ -169,11 +167,6 @@ check_hard_thresholds() {
   return "$reason"
 }
 
-create_auto_branch_from_default() {
-  # EOD contract: NEVER create branches.  Dirty main is reported, not branched.
-  return 1
-}
-
 commit_if_dirty() {
   # EOD contract: NEVER auto-commit.  Report uncommitted changes; let the
   # user handle them explicitly (create MR → submit MR flow).
@@ -200,7 +193,7 @@ create_or_reuse_auto_mr() {
 }
 
 process_project() {
-  local repo="$1" name branch default remote_url local_head remote_branch_head mr_json mr_count slug auto_branch original_branch reasons range
+  local repo="$1" name branch default remote_url local_head remote_branch_head mr_json mr_count original_branch reasons range
   name="$(eod_project_name "$repo")"
 
   if ! eod_is_git_project "$repo"; then
@@ -247,7 +240,7 @@ process_project() {
   mr_count="$(eod_mr_count "$mr_json")"
 
   if [ "$branch" != "$default" ] && ! eod_has_uncommitted "$repo" && [ "$mr_count" -gt 0 ] && [ -n "$remote_branch_head" ] && [ "$remote_branch_head" = "$local_head" ]; then
-    add_line closed "${name}：已收口（${branch} 已推送且已有 MR）"
+    add_line closed "${name}：已收口（${branch} 已推送且已有 PR/MR）"
     return
   fi
 
@@ -260,24 +253,27 @@ process_project() {
     return
   fi
 
-  auto_eod_branch=0
+  # EOD 契约：feature 分支无 open PR/MR 时不 push，只提醒（github PR / gitlab MR 一致）。
+  # 注：mr_count==0 也可能是 PR/MR 查询失败（eod_open_mrs_json 失败时返 []），文案不武断。
+  if [ "$branch" != "$default" ] && [ "$mr_count" -eq 0 ]; then
+    if eod_has_uncommitted "$repo"; then
+      add_line pending "${name}：${branch} 有未提交改动且无 open PR/MR（或无法确认）；请手动 commit + 建 PR/MR"
+    elif [ -n "$remote_branch_head" ] && [ "$remote_branch_head" = "$local_head" ]; then
+      add_line skipped "${name}：${branch} 无 open PR/MR 且无待 push commit"
+    else
+      add_line pending "${name}：${branch} 有未 push commit 但无 open PR/MR（或无法确认）；请先建 PR/MR 再由 EOD 兜底 push"
+    fi
+    return
+  fi
+
+  # main 上 dirty：EOD 只提醒，不建分支、不 commit（对齐 SKILL.md）。
   if [ "$branch" = "$default" ] && eod_has_uncommitted "$repo"; then
-    reasons="$(check_hard_thresholds "$repo" 2>&1)" || {
-      add_line pending "${name}：main 上改动不安全，跳过自动提交（${reasons}）"
-      return
-    }
-    slug="$(eod_project_slug "$repo")"
-    auto_branch="eod/$TODAY-$slug"
-    if git -C "$repo" show-ref --verify --quiet "refs/heads/$auto_branch"; then
-      auto_branch="eod/$TODAY-$slug-$(date +%H%M%S)"
-    fi
-    if ! create_auto_branch_from_default "$repo" "$auto_branch"; then
-      add_line blocked "${name}：无法从 ${default} 创建 ${auto_branch}"
-      return
-    fi
-    branch="$auto_branch"
-    auto_eod_branch=1
-  elif eod_has_uncommitted "$repo"; then
+    add_line pending "${name}：${default} 上有未提交改动，EOD 不自动建分支/commit，请手动处理"
+    return
+  fi
+
+  # 到此 = feature 分支且有 open PR/MR；dirty 则过安全阈值后由 commit_if_dirty 拦截（EOD 不 commit）。
+  if eod_has_uncommitted "$repo"; then
     reasons="$(check_hard_thresholds "$repo" 2>&1)" || {
       add_line pending "${name}：工作区改动不安全，跳过自动提交（${reasons}）"
       return
@@ -287,7 +283,7 @@ process_project() {
   if [ "$branch" != "$default" ] && ! eod_has_uncommitted "$repo"; then
     range="$default..HEAD"
     reasons="$(check_hard_thresholds "$repo" "$range" 2>&1)" || {
-      add_line pending "${name}：分支 diff 不安全，跳过自动 MR（${reasons}）"
+      add_line pending "${name}：分支 diff 不安全，跳过兜底 push（${reasons}）"
       return
     }
   fi
@@ -305,12 +301,9 @@ process_project() {
   fi
 
   mr_json="$(eod_open_mrs_json "$repo" "$branch")"
-  if [ "$auto_eod_branch" -eq 0 ]; then
-    if ! create_or_reuse_auto_mr "$repo" "$branch" "$default" "$name" "$mr_json"; then
-      add_line blocked "${name}：创建或更新 draft MR 失败"
-      [ "$branch" != "$original_branch" ] && [ "$DRY_RUN" -eq 0 ] && git -C "$repo" checkout "$original_branch" >/dev/null 2>&1
-      return
-    fi
+  if ! create_or_reuse_auto_mr "$repo" "$branch" "$default" "$name" "$mr_json"; then
+    add_line blocked "${name}：创建或更新 draft PR/MR 失败"
+    return
   fi
 
   if [ "$branch" != "$original_branch" ] && [ "$DRY_RUN" -eq 0 ]; then
@@ -318,17 +311,9 @@ process_project() {
   fi
 
   if [ "$DRY_RUN" -eq 1 ]; then
-    if [ "$auto_eod_branch" -eq 1 ]; then
-      add_line auto "${name}：将跳过 dirty main（EOD 不自动归档）"
-    else
-      add_line auto "${name}：将 push 已有 commit（分支 ${branch}，EOD 不创建 MR）"
-    fi
+    add_line auto "${name}：将 push 已有 commit（分支 ${branch}，EOD 不创建 PR/MR）"
   else
-    if [ "$auto_eod_branch" -eq 1 ]; then
-      add_line pending "${name}：dirty main 已跳过（EOD 不自动归档，请手动处理）"
-    else
-      add_line auto "${name}：已 push 已有 commit（分支 ${branch}，EOD 不创建 MR）"
-    fi
+    add_line auto "${name}：已 push 已有 commit（分支 ${branch}，EOD 不创建 PR/MR）"
   fi
 }
 
@@ -340,7 +325,7 @@ else
 fi
 
 if [ "${#PROJECTS[@]}" -eq 0 ]; then
-  echo "## EOD 提交/MR 兜底扫描（共 0 个项目）"
+  echo "## EOD 提交/PR(MR) 兜底扫描（共 0 个项目）"
   echo "未找到 Project* 项目。"
   exit 0
 fi
@@ -350,7 +335,7 @@ for project in "${PROJECTS[@]}"; do
 done
 
 total=${#PROJECTS[@]}
-echo "## EOD 提交/MR 兜底扫描（共 $total 个项目）"
+echo "## EOD 提交/PR(MR) 兜底扫描（共 $total 个项目）"
 echo ""
 
 if [ "${#AUTO_ITEMS[@]}" -gt 0 ]; then
@@ -380,7 +365,7 @@ if [ "${#BLOCKED_ITEMS[@]}" -gt 0 ]; then
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
-  echo "提示：以上为 dry-run，未执行 commit、push 或 MR。"
+  echo "提示：以上为 dry-run，未执行 commit、push 或 PR/MR。"
 else
   echo "提示：EOD 只处理安全兜底项；待处理/阻断项目请次日按提示处理。"
 fi
