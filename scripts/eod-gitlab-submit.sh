@@ -236,16 +236,11 @@ process_project() {
   default="$(eod_default_branch "$repo")"
   local_head="$(git -C "$repo" rev-parse HEAD 2>/dev/null || true)"
   remote_branch_head="$(eod_remote_head "$repo" "$branch")"
-  mr_json="$(eod_open_mrs_json "$repo" "$branch")"
-  mr_count="$(eod_mr_count "$mr_json")"
-
-  if [ "$branch" != "$default" ] && ! eod_has_uncommitted "$repo" && [ "$mr_count" -gt 0 ] && [ -n "$remote_branch_head" ] && [ "$remote_branch_head" = "$local_head" ]; then
-    add_line closed "${name}：已收口（${branch} 已推送且已有 PR/MR）"
-    return
-  fi
-
-  if [ "$branch" = "$default" ] && ! eod_has_uncommitted "$repo"; then
-    if [ -n "$remote_branch_head" ] && [ "$remote_branch_head" != "$local_head" ]; then
+  # ---- 默认分支(main)优先处理：不查 PR/MR，避免对 main 白调一次 gh/glab（P3-B 降噪）----
+  if [ "$branch" = "$default" ]; then
+    if eod_has_uncommitted "$repo"; then
+      add_line pending "${name}：${default} 上有未提交改动，EOD 不自动建分支/commit，请手动处理"
+    elif [ -n "$remote_branch_head" ] && [ "$remote_branch_head" != "$local_head" ]; then
       add_line pending "${name}：${default} 与远端不一致，交给同步兜底处理"
     else
       add_line closed "${name}：无需提交（${default} 干净）"
@@ -253,9 +248,18 @@ process_project() {
     return
   fi
 
+  # ---- 到此 = feature 分支，才查 open PR/MR（github→gh pr list / gitlab→glab mr list）----
+  mr_json="$(eod_open_mrs_json "$repo" "$branch")"
+  mr_count="$(eod_mr_count "$mr_json")"
+
+  if ! eod_has_uncommitted "$repo" && [ "$mr_count" -gt 0 ] && [ -n "$remote_branch_head" ] && [ "$remote_branch_head" = "$local_head" ]; then
+    add_line closed "${name}：已收口（${branch} 已推送且已有 PR/MR）"
+    return
+  fi
+
   # EOD 契约：feature 分支无 open PR/MR 时不 push，只提醒（github PR / gitlab MR 一致）。
   # 注：mr_count==0 也可能是 PR/MR 查询失败（eod_open_mrs_json 失败时返 []），文案不武断。
-  if [ "$branch" != "$default" ] && [ "$mr_count" -eq 0 ]; then
+  if [ "$mr_count" -eq 0 ]; then
     if eod_has_uncommitted "$repo"; then
       add_line pending "${name}：${branch} 有未提交改动且无 open PR/MR（或无法确认）；请手动 commit + 建 PR/MR"
     elif [ -n "$remote_branch_head" ] && [ "$remote_branch_head" = "$local_head" ]; then
@@ -263,12 +267,6 @@ process_project() {
     else
       add_line pending "${name}：${branch} 有未 push commit 但无 open PR/MR（或无法确认）；请先建 PR/MR 再由 EOD 兜底 push"
     fi
-    return
-  fi
-
-  # main 上 dirty：EOD 只提醒，不建分支、不 commit（对齐 SKILL.md）。
-  if [ "$branch" = "$default" ] && eod_has_uncommitted "$repo"; then
-    add_line pending "${name}：${default} 上有未提交改动，EOD 不自动建分支/commit，请手动处理"
     return
   fi
 

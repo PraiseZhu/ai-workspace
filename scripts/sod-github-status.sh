@@ -40,7 +40,8 @@ for d in "$PROJECTS_ROOT"/Project\ */; do
   [ -d "${d}.git" ] || continue
   name="$(basename "$d")"
 
-  url="$(git -C "$d" remote get-url origin 2>/dev/null || true)"
+  # 用原始配置 URL 过滤（git config --get，不展开 url.*.insteadOf 重写，避免误判；P3-A）
+  url="$(git -C "$d" config --get remote.origin.url 2>/dev/null || true)"
   [ -n "$url" ] || continue
   # 非 github 项目交给 sync-project，本脚本只管 github
   printf '%s' "$url" | grep -qE 'github\.com' || continue
