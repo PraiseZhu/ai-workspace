@@ -651,12 +651,15 @@ function fetchFilesFromDevice(dev, selfId, rootDir, relPaths, stageRoot, scratch
     scpToRemote(listLocal, dev.scpHost, `${dev.winTmpScpDir}/pull.list`, { timeout: 20_000 });
     const r = runWinBash(
       dev,
-      `cd "${dev.bashAiAgentDir}" && /c/Windows/System32/tar.exe -cf "${dev.winTmpBashDir}/pull.tar" -T "${dev.winTmpBashDir}/pull.list"`,
-      { timeout: 60_000 },
+      `cd "${dev.bashAiAgentDir}" && /usr/bin/tar --force-local -czf "${dev.winTmpBashDir}/pull.tgz" -T "${dev.winTmpBashDir}/pull.list"`,
+      { timeout: 90_000 },
     );
     if (!r.ok) throw new Error(`win tar create failed: ${r.stderr}`);
-    const dl = scpFromRemote(dev.scpHost, `${dev.winTmpScpDir}/pull.tar`, tarLocal, { timeout: 60_000 });
+    const dl = scpFromRemote(dev.scpHost, `${dev.winTmpScpDir}/pull.tgz`, tarLocal, { timeout: 120_000 });
     if (!dl.ok) throw new Error(`win scp pull failed: ${dl.stderr}`);
+    const exWin = runLocal('tar', ['-xzf', tarLocal, '-C', stageRoot], { timeout: 90_000 });
+    if (!exWin.ok) throw new Error(`local tar extract failed: ${exWin.stderr}`);
+    return;
   } else {
     const rList = `/tmp/fleet-pull-${process.pid}.list`;
     const rTar = `/tmp/fleet-pull-${process.pid}.tar`;
@@ -676,11 +679,22 @@ function fetchFilesFromDevice(dev, selfId, rootDir, relPaths, stageRoot, scratch
   if (!ex.ok) throw new Error(`local tar extract failed: ${ex.stderr}`);
 }
 
+function isNtfsCompatibleRelPath(relPath) {
+  for (const part of String(relPath).split('/')) {
+    if (/[<>:"|?*\x00-\x1f]/.test(part) || /[. ]$/.test(part)) return false;
+  }
+  return true;
+}
+
 function pushDeltaToDevice(dev, selfId, rootDir, stageRoot, toReceiveRels, toDeleteRels, scratchDir) {
-  if (toReceiveRels.length === 0 && toDeleteRels.length === 0) return;
+  const effectiveReceive =
+    dev.os === 'win32' ? toReceiveRels.filter(isNtfsCompatibleRelPath) : toReceiveRels;
+  const effectiveDelete =
+    dev.os === 'win32' ? toDeleteRels.filter(isNtfsCompatibleRelPath) : toDeleteRels;
+  if (effectiveReceive.length === 0 && effectiveDelete.length === 0) return;
 
   if (dev.id === selfId) {
-    for (const rel of toReceiveRels) {
+    for (const rel of effectiveReceive) {
       const src = join(stageRoot, rel);
       const dst = join(rootDir, rel);
       if (existsSync(src)) {
@@ -688,17 +702,17 @@ function pushDeltaToDevice(dev, selfId, rootDir, stageRoot, toReceiveRels, toDel
         copyFileSync(src, dst);
       }
     }
-    for (const rel of toDeleteRels) {
+    for (const rel of effectiveDelete) {
       rmSync(join(rootDir, rel), { force: true });
     }
     return;
   }
 
   let tarLocal = null;
-  if (toReceiveRels.length > 0) {
+  if (effectiveReceive.length > 0) {
     tarLocal = join(scratchDir, `push-${dev.id}-${Date.now()}.tgz`);
     const listLocal = `${tarLocal}.list`;
-    writeFileSync(listLocal, `${toReceiveRels.join('\n')}\n`);
+    writeFileSync(listLocal, `${effectiveReceive.join('\n')}\n`);
     const mk = runLocal('tar', ['-C', stageRoot, '-czf', tarLocal, '-T', listLocal], {
       timeout: 90_000,
       env: { COPYFILE_DISABLE: '1' },
@@ -707,8 +721,8 @@ function pushDeltaToDevice(dev, selfId, rootDir, stageRoot, toReceiveRels, toDel
   }
 
   const delScript =
-    toDeleteRels.length > 0
-      ? `const fs=require('fs'),path=require('path');for(const r of ${JSON.stringify(toDeleteRels)}){try{fs.rmSync(path.join(${JSON.stringify(rootDir)},r),{force:true});}catch{}}`
+    effectiveDelete.length > 0
+      ? `const fs=require('fs'),path=require('path');for(const r of ${JSON.stringify(effectiveDelete)}){try{fs.rmSync(path.join(${JSON.stringify(rootDir)},r),{force:true});}catch{}}`
       : '';
 
   if (dev.os === 'win32') {
@@ -718,7 +732,7 @@ function pushDeltaToDevice(dev, selfId, rootDir, stageRoot, toReceiveRels, toDel
       if (!up.ok) throw new Error(`win push scp failed: ${up.stderr}`);
       const ex = runWinBash(
         dev,
-        `/c/Windows/System32/tar.exe -xzf "${dev.winTmpBashDir}/push.tgz" -C "${dev.bashAiAgentDir}" && rm -f "${dev.winTmpBashDir}/push.tgz"`,
+        `/usr/bin/tar --force-local -xzf "${dev.winTmpBashDir}/push.tgz" -C "${dev.bashAiAgentDir}" && rm -f "${dev.winTmpBashDir}/push.tgz"`,
         { timeout: 120_000 },
       );
       if (!ex.ok) throw new Error(`win push extract failed: ${ex.stderr}`);
