@@ -9,6 +9,7 @@
 #   run-pr-test --selfcheck | --base-head
 #   run-pr-test --bundle <快照包> --sha <提交> [--cmd "<命令>"] [--timeout <秒>] [--wait <秒>]
 #
+# 底仓只用来共享 git 对象（作者 Mac 只传增量）；依赖每次都 npm ci。
 # 护栏：机器只有 2 vCPU / 15GB 并兼任模型网关，所有测试经 flock 单槽排队；根分区剩余低于 8GB 拒跑；
 #       每次在 /tmp/pr-test-XXXXXX 独立目录检出和运行，结束即删。
 # 退出码：测试命令本身的退出码（0 为通过）；2 参数错误；3 快照包不可读；4 排队超时或磁盘不足。
@@ -27,7 +28,8 @@ BASE_REPO="${FLEET_PR_TEST_BASE:-$HOME/repos/Project Mivo Canvas-Plugin}"
 
 row() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }
 ver() { "$@" 2>/dev/null | head -1 | tr -d '\r'; }
-free_gb() { df -BG / | awk 'NR==2{gsub(/G/,"",$4); print $4}'; }
+# 向下取整到整 GiB（df -BG 会向上取整，7.5GiB 会被当成 8GiB 放行）
+free_gb() { df -B1 / | awk 'NR==2{print int($4 / 1073741824)}'; }
 
 selfcheck() {
   local fail=0 gb major
@@ -57,7 +59,7 @@ selfcheck() {
   if [ -d "$BASE_REPO/.git" ]; then
     row base-repo ok "$BASE_REPO @ $(git -C "$BASE_REPO" rev-parse --short HEAD)"
   else
-    row base-repo WARN "没有底仓，每次都会 npm ci"
+    row base-repo WARN "没有底仓，作者 Mac 只能传完整快照包"
   fi
   return "$fail"
 }
@@ -93,6 +95,8 @@ fi
 [ -r "$BUNDLE" ] || { echo "读不到快照包：$BUNDLE" >&2; exit 3; }
 
 find /tmp -maxdepth 1 -name 'pr-test-*' -user "$(id -un)" -mmin +120 -exec rm -rf {} + 2>/dev/null || true
+# 作者 Mac 上传快照包用的私有目录（fleet-pr-test.sh 跑完会删；中途断线才会留下）
+find /tmp -maxdepth 1 -name 'fleet-pr-test-*' -user "$(id -un)" -mmin +120 -exec rm -rf {} + 2>/dev/null || true
 GB=$(free_gb)
 if [ "${GB:-0}" -lt "$MIN_FREE_GB" ]; then
   echo "BLOCKED: 根分区剩余 ${GB}GB，低于 ${MIN_FREE_GB}GB" >&2
@@ -118,14 +122,10 @@ fi
 git -C "$WORK_DIR/repo" -c advice.detachedHead=false checkout -q --detach "$SHA"
 cd "$WORK_DIR/repo"
 
+# 每次都在干净目录全新安装依赖：只比锁文件会漏掉 package.json 安装脚本等改动，复用底仓依赖可能测出假通过
 if [ -f package-lock.json ]; then
-  if [ -d "$BASE_REPO/node_modules" ] && cmp -s package-lock.json "$BASE_REPO/package-lock.json"; then
-    ln -s "$BASE_REPO/node_modules" node_modules
-    echo "[cloud-pr-test] 依赖清单与底仓一致，复用底仓 node_modules"
-  else
-    echo "[cloud-pr-test] 安装依赖（npm ci）"
-    timeout 600 npm ci --prefer-offline --no-audit --no-fund
-  fi
+  echo "[cloud-pr-test] 安装依赖（npm ci）"
+  timeout 600 npm ci --prefer-offline --no-audit --no-fund
 fi
 
 echo "[cloud-pr-test] $(git log -1 --format=%s)，运行：$CMD"

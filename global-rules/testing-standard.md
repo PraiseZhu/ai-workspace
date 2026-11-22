@@ -58,7 +58,7 @@ bash ~/.claude/scripts/fleet/fleet-pr-test.sh run both --ref <分支或SHA> --cm
 bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck both   # 体检两台测试机
 ```
 
-- 脚本把 `<ref>` 的文件树打成一个独立快照提交（git bundle）传到测试机，测试机不需要 GitHub 登录，也不受 `ssh praise-cloud` 在各台 Mac 上以 root 还是 ubuntu 登录的影响。快照只有一个提交，历史深度和 CI 的浅检出相同。
+- 脚本把 `<ref>` 的文件树打成一个独立快照提交（git bundle）传到测试机，测试机不需要 GitHub 登录，也不受 `ssh praise-cloud` 在各台 Mac 上以 root 还是 ubuntu 登录的影响。快照提交以测试机底仓那一版为父提交（只传改动），取不到底仓那一版时没有父提交（传完整包），所以 Git 历史只有一两层，不是真实提交历史；依赖完整 Git 历史的测试（如按提交记录生成内容）不要用跨机送测，改在作者 Mac 或 CI 上跑。快照包放在测试账号的私有临时目录，跑完即删。
 - 退出码：`0` 全部通过，`1` 有测试失败，`2` 参数错误，`3` 打包、传输或连接失败。完整日志存在 `<仓>/_tmp/fleet-pr-test/`，终端只显示每台机器最后 40 行和一行结论。
 - PR 正文「已验证」按本节要求写：运行设备、`fleet-pr-test.sh` 命令和退出码。
 - 执行器真源在 `PraiseZhu/ai-workspace` 的 `claude/scripts/fleet/runners/`，由同步管家装到测试机，不在测试机上手改；`run-pr-test --repo ... --ref ...` 与 `D:/Users/praise/AI-Agent/scripts/win-pr-test.sh` 等旧入口已停用。

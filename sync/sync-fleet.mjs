@@ -1036,22 +1036,50 @@ export function buildGatewayRepoSyncScript({ serviceUser, repoDir, bundlePath, s
   ].join('\n');
 }
 
-/** Remote script: apply-harness-live as the service user (prints its JSON), then install the PR test runner. */
-export function buildGatewayFinalizeScript({ serviceUser, aiAgentDir, testRunner }) {
+/** Remote probe script: prints `HEAD=<sha|MISSING>` and `DIRTY=<0|1>` for the gateway checkout. */
+export function buildGatewayRepoProbeScript({ serviceUser, repoDir }) {
+  const as = `sudo -n -u ${shQuote(serviceUser)} -H`;
+  const repo = shQuote(repoDir);
+  return [
+    `if ${as} test -d ${shQuote(`${repoDir}/.git`)}; then`,
+    `  echo "HEAD=$(${as} git -C ${repo} rev-parse HEAD 2>/dev/null || echo MISSING)"`,
+    `  if [ -n "$(${as} git -C ${repo} status --porcelain 2>/dev/null)" ]; then echo DIRTY=1; else echo DIRTY=0; fi`,
+    'else',
+    '  echo HEAD=MISSING',
+    '  echo DIRTY=0',
+    'fi',
+  ].join('\n');
+}
+
+/**
+ * Same commit is not enough: uncommitted edits on the gateway checkout would still be applied by apply-harness-live,
+ * so a dirty checkout is never synced or applied, whatever its HEAD.
+ */
+export function decideGatewayRepoAction({ localHead, probeOutput }) {
+  const remoteHead = (String(probeOutput).match(/^HEAD=(\S+)/m) || [])[1] || 'MISSING';
+  if (/^DIRTY=1$/m.test(String(probeOutput))) return { action: 'dirty', remoteHead };
+  if (remoteHead === localHead) return { action: 'uptodate', remoteHead };
+  return { action: 'sync', remoteHead };
+}
+
+/**
+ * Remote script: apply-harness-live as the service user (prints its JSON), then install the PR test runner.
+ * The runner is installed from `runnerStagePath`, a copy uploaded by the sync machine into a stage directory the
+ * service user cannot write, never from the service user's own checkout: the runner is later started as root.
+ */
+export function buildGatewayFinalizeScript({ serviceUser, aiAgentDir, testRunner }, { runnerStagePath = '' } = {}) {
   const repoRoot = `${aiAgentDir}/Claude/projects/Project ClaudeHome`;
   const lines = [
     'set -e',
     `sudo -n -u ${shQuote(serviceUser)} -H node ${shQuote(`${repoRoot}/sync/apply-harness-live.mjs`)} --json`,
   ];
-  if (testRunner) {
-    const src = shQuote(`${repoRoot}/${testRunner.src}`);
+  if (testRunner && runnerStagePath) {
+    const src = shQuote(runnerStagePath);
     const userBin = `/home/${testRunner.user}/bin`;
     lines.push(
-      `if [ -f ${src} ]; then`,
-      `  sudo -n install -m 755 ${src} ${shQuote(testRunner.dst)}`,
-      `  sudo -n -u ${shQuote(testRunner.user)} mkdir -p ${shQuote(userBin)}`,
-      `  sudo -n ln -sfn ${shQuote(testRunner.dst)} ${shQuote(`${userBin}/run-pr-test.sh`)}`,
-      'fi',
+      `sudo -n install -o root -g root -m 755 ${src} ${shQuote(testRunner.dst)}`,
+      `sudo -n -u ${shQuote(testRunner.user)} mkdir -p ${shQuote(userBin)}`,
+      `sudo -n ln -sfn ${shQuote(testRunner.dst)} ${shQuote(`${userBin}/run-pr-test.sh`)}`,
     );
   }
   return lines.join('\n');
@@ -1071,9 +1099,18 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
     };
   }
   const out = { online: true, repos: {} };
+  // Stage dir belongs to the SSH login user (root or ubuntu), mode 755: the service user can read, never write.
   const stage = `${gw.stageDir}-${process.pid}-${nowMs}`;
   let staged = false;
   try {
+    if (!dryRun) {
+      const mk = await runGatewaySshAsync(gw, `mkdir -m 755 ${shQuote(stage)}`, { timeout: 15_000 });
+      if (!mk.ok) {
+        out.error = `建临时目录失败：${mk.stderr.trim().slice(0, 160)}`;
+        return out;
+      }
+      staged = true;
+    }
     for (const { slug, dirName } of GATEWAY_REPOS) {
       const localRepo = join(selfDev.aiAgentDir, 'Claude/projects', dirName);
       const remoteRepo = `${gw.aiAgentDir}/Claude/projects/${dirName}`;
@@ -1081,32 +1118,28 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
         out.repos[slug] = { action: 'missing-local' };
         continue;
       }
-      const head = (await runLocalAsync('git', ['-C', localRepo, 'rev-parse', 'HEAD'])).stdout.trim();
-      const remoteHead = await runGatewaySshAsync(
+      // `main` is what gets bundled and merged on the gateway, so it is also what we compare and report.
+      const head = (await runLocalAsync('git', ['-C', localRepo, 'rev-parse', 'refs/heads/main'])).stdout.trim();
+      const probe = await runGatewaySshAsync(
         gw,
-        `sudo -n -u ${shQuote(gw.serviceUser)} -H git -C ${shQuote(remoteRepo)} rev-parse HEAD 2>/dev/null || echo MISSING`,
+        buildGatewayRepoProbeScript({ serviceUser: gw.serviceUser, repoDir: remoteRepo }),
         { timeout: 15_000 },
       );
-      if (remoteHead.ok && remoteHead.stdout.trim() === head) {
-        out.repos[slug] = { action: 'uptodate', head };
+      if (!probe.ok) {
+        out.repos[slug] = { action: 'probe-failed', error: probe.stderr.trim().slice(0, 160) };
+        continue;
+      }
+      const decision = decideGatewayRepoAction({ localHead: head, probeOutput: probe.stdout });
+      if (decision.action !== 'sync') {
+        out.repos[slug] = { action: decision.action, head };
         continue;
       }
       if (dryRun) {
-        out.repos[slug] = { action: 'would-bundle-sync', from: remoteHead.stdout.trim(), to: head };
+        out.repos[slug] = { action: 'would-bundle-sync', from: decision.remoteHead, to: head };
         continue;
       }
-      if (!staged) {
-        const mk = await runGatewaySshAsync(gw, `mkdir -p ${shQuote(stage)} && chmod 755 ${shQuote(stage)}`, {
-          timeout: 15_000,
-        });
-        if (!mk.ok) {
-          out.error = `建临时目录失败：${mk.stderr.trim().slice(0, 160)}`;
-          return out;
-        }
-        staged = true;
-      }
       const bundleLocal = join(scratchDir, `gateway-${gw.id}-${slug}.bundle`);
-      const b = await runLocalAsync('git', ['-C', localRepo, 'bundle', 'create', bundleLocal, 'HEAD', 'main'], {
+      const b = await runLocalAsync('git', ['-C', localRepo, 'bundle', 'create', bundleLocal, 'refs/heads/main'], {
         timeout: 45_000,
       });
       if (!b.ok) {
@@ -1143,7 +1176,28 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
     }
     if (dryRun) return out;
 
-    const fin = await runGatewaySshAsync(gw, buildGatewayFinalizeScript(gw), { timeout: 120_000 });
+    // The test runner is started as root on the gateway: install main's copy from the sync machine.
+    let runnerStagePath = '';
+    if (gw.testRunner) {
+      const localWorkspace = join(selfDev.aiAgentDir, 'Claude/projects/Project ClaudeHome');
+      const show = await runLocalAsync('git', ['-C', localWorkspace, 'show', `refs/heads/main:${gw.testRunner.src}`], {
+        timeout: 15_000,
+      });
+      if (show.ok && show.stdout.length > 0) {
+        const runnerLocal = join(scratchDir, `gateway-${gw.id}-runner.sh`);
+        writeFileSync(runnerLocal, show.stdout);
+        const upRunner = await scpToRemoteAsync(runnerLocal, gw.sshHost, `${stage}/runner.sh`, { timeout: 60_000 });
+        if (!upRunner.ok) {
+          out.error = `上传测试执行器失败：${upRunner.stderr.trim().slice(0, 160)}`;
+          return out;
+        }
+        runnerStagePath = `${stage}/runner.sh`;
+      }
+    }
+
+    const fin = await runGatewaySshAsync(gw, buildGatewayFinalizeScript(gw, { runnerStagePath }), {
+      timeout: 120_000,
+    });
     const lastLine = fin.stdout.trim().split('\n').filter(Boolean).pop() || '';
     if (!fin.ok) {
       out.error = `装配失败：${(fin.stderr || fin.stdout).trim().slice(0, 200)}`;

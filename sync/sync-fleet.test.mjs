@@ -12,7 +12,9 @@ import {
   GATEWAY_DEVICES,
   acquireSingleInstanceLock,
   buildGatewayFinalizeScript,
+  buildGatewayRepoProbeScript,
   buildGatewayRepoSyncScript,
+  decideGatewayRepoAction,
   formatBriefingSummary,
   isIgnoredRelPath,
   parseCliArgs,
@@ -448,20 +450,81 @@ test('gateway repo sync script moves a snapshot aside once, fast-forwards clean 
   assert.equal(readFileSync(join(repoDir, 'rules.md'), 'utf8'), 'edited on the gateway\n');
 });
 
-test('gateway finalize script applies the harness as the service user and installs the runner only when present', () => {
+test('gateway finalize script installs the root-run test runner only from the sync machine upload, never the service checkout', () => {
   const [cloud] = GATEWAY_DEVICES;
-  const script = buildGatewayFinalizeScript(cloud);
-  const lines = script.split('\n');
+  const stagePath = '/tmp/fleet-gateway-sync-1-2/runner.sh';
+  const lines = buildGatewayFinalizeScript(cloud, { runnerStagePath: stagePath }).split('\n');
   assert.equal(lines[0], 'set -e');
   assert.equal(
     lines[1],
     `sudo -n -u 'cindy' -H node '${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json`,
   );
-  const src = `'${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/${cloud.testRunner.src}'`;
-  assert.equal(lines[2], `if [ -f ${src} ]; then`);
-  assert.equal(lines[3], `  sudo -n install -m 755 ${src} '${cloud.testRunner.dst}'`);
-  assert.equal(lines[5], `  sudo -n ln -sfn '${cloud.testRunner.dst}' '/home/ubuntu/bin/run-pr-test.sh'`);
-  assert.equal(buildGatewayFinalizeScript({ ...cloud, testRunner: null }).includes('install'), false);
+  assert.equal(lines[2], `sudo -n install -o root -g root -m 755 '${stagePath}' '${cloud.testRunner.dst}'`);
+  assert.equal(lines[4], `sudo -n ln -sfn '${cloud.testRunner.dst}' '/home/ubuntu/bin/run-pr-test.sh'`);
+  const withoutUpload = buildGatewayFinalizeScript(cloud);
+  assert.equal(withoutUpload.includes('install'), false);
+  assert.equal(withoutUpload.includes(cloud.testRunner.src), false);
+});
+
+test('gateway finalize script surfaces a runner install failure after the harness JSON', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gateway-finalize-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const fake = (name, body) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  fake('sudo', 'while [ $# -gt 0 ]; do case "$1" in -n|-H) shift ;; -u|-o|-g) shift 2 ;; *) break ;; esac; done\nexec "$@"');
+  fake('node', 'echo \'{"claudeFilesUpdated":0,"claudeSettingsChanged":false,"agentsSkillLinks":53}\'');
+  fake('install', 'echo "install: cannot create regular file" >&2; exit 1');
+  const script = buildGatewayFinalizeScript(GATEWAY_DEVICES[0], { runnerStagePath: join(root, 'runner.sh') });
+  let error = null;
+  try {
+    execFileSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  } catch (err) {
+    error = err;
+  }
+  assert.ok(error, 'install failure must make the finalize script exit non-zero');
+  assert.equal(error.status, 1);
+  assert.match(error.stdout, /"agentsSkillLinks":53/);
+  assert.match(error.stderr, /cannot create regular file/);
+});
+
+test('gateway repo probe reports HEAD and dirtiness, and a dirty checkout is never treated as up to date', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gateway-probe-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'sudo'),
+    '#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -n|-H) shift ;; -u) shift 2 ;; *) break ;; esac; done\nexec "$@"\n',
+    { mode: 0o755 },
+  );
+  const probe = (repoDir) =>
+    execFileSync('bash', ['-c', buildGatewayRepoProbeScript({ serviceUser: 'cindy', repoDir })], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    });
+  const repo = join(root, 'Project ClaudeHome');
+  assert.equal(probe(repo), 'HEAD=MISSING\nDIRTY=0\n');
+
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'fleet-test@example.invalid');
+  git('config', 'user.name', 'fleet-test');
+  writeFileSync(join(repo, 'CLAUDE.md'), 'rules\n');
+  git('add', 'CLAUDE.md');
+  git('commit', '-q', '-m', 'rules');
+  const head = git('rev-parse', 'HEAD');
+  const clean = probe(repo);
+  assert.equal(clean, `HEAD=${head}\nDIRTY=0\n`);
+  assert.deepEqual(decideGatewayRepoAction({ localHead: head, probeOutput: clean }), { action: 'uptodate', remoteHead: head });
+  assert.equal(decideGatewayRepoAction({ localHead: 'f'.repeat(40), probeOutput: clean }).action, 'sync');
+
+  writeFileSync(join(repo, 'CLAUDE.md'), 'hand edit on the gateway\n');
+  const dirty = probe(repo);
+  assert.equal(dirty, `HEAD=${head}\nDIRTY=1\n`);
+  assert.deepEqual(decideGatewayRepoAction({ localHead: head, probeOutput: dirty }), { action: 'dirty', remoteHead: head });
+  assert.equal(decideGatewayRepoAction({ localHead: head, probeOutput: '' }).action, 'sync');
 });
 
 test('renderClaudeSettings drops the tab-title hook on the Linux gateway and keeps it on macOS', () => {

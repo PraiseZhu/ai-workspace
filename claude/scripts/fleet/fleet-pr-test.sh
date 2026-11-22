@@ -21,6 +21,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLOUD_HOST="${FLEET_CLOUD_HOST:-praise-cloud}"
 CLOUD_RUNNER="/usr/local/bin/run-pr-test"
+CLOUD_TEST_USER="ubuntu"
 WIN_BASH_HOST="${FLEET_WIN_BASH_HOST:-praise-win-bash}"
 WIN_TMP_BASH="/d/Users/praise/_tmp/fleet-pr-test"
 WIN_TMP_SCP="D:/Users/praise/_tmp/fleet-pr-test"
@@ -109,11 +110,21 @@ make_snapshot_for() {
 }
 
 run_cloud() {
-  local sha="$1" cmd="$2" timeout="$3" id="$4" bundle="$5"
-  local remote="/tmp/fleet-pr-test-$id.bundle" rc=0
-  scp -q "${SSH_OPTS[@]}" "$bundle" "$CLOUD_HOST:$remote" || { echo "上传快照包到 $CLOUD_HOST 失败"; return 3; }
-  cloud_ssh "chmod 644 $remote && $CLOUD_RUNNER --bundle $remote --sha $sha --timeout $timeout --cmd $(printf '%q' "$cmd")" || rc=$?
-  cloud_ssh "rm -f $remote" >/dev/null 2>&1 || true
+  local sha="$1" cmd="$2" timeout="$3" bundle="$5"
+  local rdir rc=0
+  # 快照包放进测试账号 ubuntu 的私有临时目录（0700），网关账号 cindy 等其他账号读不到未发布的源码
+  rdir=$(cloud_ssh "sudo -n -u $CLOUD_TEST_USER mktemp -d /tmp/fleet-pr-test-XXXXXX" 2>/dev/null | tr -d '\r' | tail -n 1)
+  case "$rdir" in
+    /tmp/fleet-pr-test-*) ;;
+    *) echo "在 $CLOUD_HOST 上建私有临时目录失败"; return 3 ;;
+  esac
+  if ! scp -q "${SSH_OPTS[@]}" "$bundle" "$CLOUD_HOST:$rdir/snap.bundle"; then
+    echo "上传快照包到 $CLOUD_HOST 失败"
+    cloud_ssh "sudo -n -u $CLOUD_TEST_USER rm -rf $rdir" >/dev/null 2>&1 || true
+    return 3
+  fi
+  cloud_ssh "$CLOUD_RUNNER --bundle $rdir/snap.bundle --sha $sha --timeout $timeout --cmd $(printf '%q' "$cmd")" || rc=$?
+  cloud_ssh "sudo -n -u $CLOUD_TEST_USER rm -rf $rdir" >/dev/null 2>&1 || true
   return "$rc"
 }
 
@@ -196,7 +207,12 @@ cmd_run() {
       summary="$summary $t=PASS"
     else
       summary="$summary $t=FAIL($rc)"
-      if [ "$rc" -eq 3 ] && [ "$overall" -eq 0 ]; then overall=3; else overall=1; fi
+      # 测试失败（1）优先于传输失败（3）：两台都没送上去时仍报 3
+      if [ "$rc" -eq 3 ]; then
+        if [ "$overall" -eq 0 ]; then overall=3; fi
+      else
+        overall=1
+      fi
     fi
   done
   echo "fleet-pr-test 结论：${summary# } 提交=${sha:0:9}"
@@ -204,8 +220,9 @@ cmd_run() {
 }
 
 cmd_selfcheck() {
-  local t rc=0
-  for t in $(targets_of "${1:-}"); do
+  local t rc=0 targets
+  targets=$(targets_of "${1:-}")
+  for t in $targets; do
     echo "===== $t 体检 ====="
     case "$t" in
       cloud) cloud_ssh "$CLOUD_RUNNER --selfcheck" || rc=1 ;;
@@ -216,13 +233,16 @@ cmd_selfcheck() {
 }
 
 cmd_install() {
-  local t
-  for t in $(targets_of "${1:-}"); do
+  local t targets tmpd
+  targets=$(targets_of "${1:-}")
+  for t in $targets; do
     case "$t" in
       cloud)
-        local tmp="/tmp/linux-pr-test.$$.sh"
-        scp -q "${SSH_OPTS[@]}" "$HERE/runners/linux-pr-test.sh" "$CLOUD_HOST:$tmp" || die 3 "上传云端执行器失败"
-        cloud_ssh "sudo -n install -m 755 $tmp $CLOUD_RUNNER && rm -f $tmp && sudo -n -u ubuntu mkdir -p /home/ubuntu/bin && sudo -n ln -sfn $CLOUD_RUNNER /home/ubuntu/bin/run-pr-test.sh" || die 3 "安装云端执行器失败"
+        # 先传到登录账号的私有临时目录（0700），其他账号改不了，再以 root 身份装到固定位置
+        tmpd=$(cloud_ssh 'mktemp -d /tmp/fleet-install-XXXXXX' 2>/dev/null | tr -d '\r' | tail -n 1)
+        case "$tmpd" in /tmp/fleet-install-*) ;; *) die 3 "在 $CLOUD_HOST 上建私有临时目录失败" ;; esac
+        scp -q "${SSH_OPTS[@]}" "$HERE/runners/linux-pr-test.sh" "$CLOUD_HOST:$tmpd/runner.sh" || die 3 "上传云端执行器失败"
+        cloud_ssh "sudo -n install -o root -g root -m 755 $tmpd/runner.sh $CLOUD_RUNNER && rm -rf $tmpd && sudo -n -u $CLOUD_TEST_USER mkdir -p /home/$CLOUD_TEST_USER/bin && sudo -n ln -sfn $CLOUD_RUNNER /home/$CLOUD_TEST_USER/bin/run-pr-test.sh" || die 3 "安装云端执行器失败"
         echo "fleet-pr-test: 云端执行器已装到 $CLOUD_HOST:$CLOUD_RUNNER"
         ;;
       win)
