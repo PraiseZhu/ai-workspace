@@ -72,19 +72,20 @@ function parseInput(inputOrRaw) {
   return inputOrRaw && typeof inputOrRaw === 'object' ? inputOrRaw : {};
 }
 
+const CLAUDE_TIER_RE = {
+  haiku: /^(?:[a-z0-9_-]+\/)?claude-haiku-[a-z0-9.-]+$/i,
+  sonnet: /^(?:[a-z0-9_-]+\/)?claude-sonnet-[a-z0-9.-]+$/i,
+  opus: /^(?:[a-z0-9_-]+\/)?claude-opus-[a-z0-9.-]+$/i,
+};
+
 function matchesExpectedTier(currentModel, expectedTier) {
   if (typeof currentModel !== 'string' || !currentModel.trim()) return false;
   const norm = currentModel.trim().toLowerCase();
   if (norm === expectedTier) return true;
-  if (expectedTier === 'haiku') {
-    return norm.includes('haiku') || norm.includes('flash') || norm.includes('mini');
-  }
+  if (CLAUDE_TIER_RE[expectedTier]?.test(norm)) return true;
   if (expectedTier === 'sonnet') {
-    // Allow full sonnet model IDs AND opus fallback for gateways (e.g. xd) where bare 'sonnet' 400s
-    return norm.includes('sonnet') || norm === 'opus' || norm.includes('opus');
-  }
-  if (expectedTier === 'opus') {
-    return norm.includes('opus');
+    // Allow opus / claude-opus-* fallback for gateways (e.g. xd) where bare 'sonnet' 400s
+    return norm === 'opus' || CLAUDE_TIER_RE.opus.test(norm);
   }
   return false;
 }

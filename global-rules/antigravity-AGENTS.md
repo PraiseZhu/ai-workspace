@@ -1,15 +1,16 @@
 # Antigravity 全局入口规则（`agy` CLI / `Antigravity.app`）
 
-适用场景：通过 `~/.gemini/config/AGENTS.md` 全局入口或在任意仓库（尤其是 `/Users/praise/AI-Agent/Claude/projects/Project <Name>/`）启动 `agy` 时自动加载。本文件严格控制在 24,000 bytes 上限以内；Antigravity 工作区目录细则见 `/Users/praise/AI-Agent/Antigravity/AGENTS.md`。
+适用场景：通过 `~/.gemini/config/AGENTS.md` 全局入口或在任意仓库（macOS `~/AI-Agent/Claude/projects/Project <Name>/`、Windows `D:/Users/praise/AI-Agent/Claude/projects/Project <Name>/`）启动 `agy` 时自动加载。本文件严格控制在 24,000 bytes 上限以内；Antigravity 工作区目录细则见 `<AI_AGENT_ROOT>/Antigravity/AGENTS.md`。
 
 ## 1. 核心真源指针（做事前按需 `read_file`）
 
-- **唯一业务源码根**：`~/AI-Agent/Claude/projects/Project <Name>/`（直接在目标仓或 `.worktrees/<name>/` 操作，先读目标仓 `AGENTS.md` / `CLAUDE.md`，绝不在 `Antigravity/projects/` 复制业务源码）。
-- **治理控制面**：`~/AI-Agent/Codex/{plans,reviews,references,history,ai-infra}/`。
-- **三大共用规则真源**（在 `~/AI-Agent/Claude/capabilities/source/global-rules/`，冲突时以真源为准）：
-  1. [`CLAUDE.md`](file:///Users/praise/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md)（约 48 KB，超单文件自动加载上限，勿内联）：开 PR、推送、转 Ready、合并、审查分级（只修 P0/P1/P2，不修 P3）、任务 issue 与 `SC<n>`、Mivo 仓与服务器禁忌、KEEL / Jev、密码箱 `agent-secret` 前必读对应章节。
-  2. [`fleet-topology.md`](file:///Users/praise/AI-Agent/Claude/capabilities/source/global-rules/fleet-topology.md)：8 台设备的既定分工、网关与执行机解耦规则、SSH 与硬件护栏。
-  3. [`testing-standard.md`](file:///Users/praise/AI-Agent/Claude/capabilities/source/global-rules/testing-standard.md)：Mivo + Panoptes 七要素测试用例标准、8 条自动化铁律与跨机三级测试路由。
+- **工作区根 `<AI_AGENT_ROOT>`**：macOS 为 `/Users/praise/AI-Agent`，Windows（`praise-playstation`）为 `D:/Users/praise/AI-Agent`。
+- **唯一业务源码根**：`<AI_AGENT_ROOT>/Claude/projects/Project <Name>/`（直接在目标仓或 `.worktrees/<name>/` 操作，先读目标仓 `AGENTS.md` / `CLAUDE.md`，绝不在 `Antigravity/projects/` 复制业务源码）。
+- **治理控制面**：`<AI_AGENT_ROOT>/Codex/{plans,reviews,references,history,ai-infra}/`。
+- **三大共用规则真源**（位于 `<AI_AGENT_ROOT>/Claude/capabilities/source/global-rules/`，本文件仅做超长真源防截断导航，冲突一律以真源为准）：
+  1. `CLAUDE.md`（约 48 KB，超单文件自动加载上限，勿内联）：开 PR、推送、转 Ready、合并、审查分级（只修 P0/P1/P2，不修 P3）、任务 issue 与 `SC<n>`、Mivo 仓与服务器禁忌、KEEL / Jev、密码箱 `agent-secret` 前必读对应章节。
+  2. `fleet-topology.md`：8 台设备的既定分工、网关与执行机解耦规则、SSH 与硬件护栏。
+  3. `testing-standard.md`：Mivo + Panoptes 七要素测试用例标准、8 条自动化铁律与跨机三级测试路由。
 
 ## 2. 设备群分工速查（跨机协同必守）
 

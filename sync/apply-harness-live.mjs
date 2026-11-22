@@ -367,19 +367,50 @@ export function applyHarnessLive(opts = {}) {
   });
   summary.globalRulesUpdated = grSub.updated;
 
+  const geminiPointerMd =
+    '# Antigravity 全局规则指针\n\n唯一完整入口见同目录 [AGENTS.md](./AGENTS.md)。本文件不重复维护正文。\n';
+  const geminiAgentsPath = join(geminiConfigDir, 'AGENTS.md');
+  const geminiPointerPath = join(geminiConfigDir, 'GEMINI.md');
+  const antigravityTarget = join(globalRulesDst, 'antigravity-AGENTS.md');
+
+  // Preserve unmanaged pre-existing custom Antigravity global rule files via lossless .bak before linking/writing
+  if (!dryRun) {
+    try {
+      const st = lstatSync(geminiAgentsPath);
+      if (st.isFile() && !st.isSymbolicLink()) {
+        const cur = readFileSync(geminiAgentsPath);
+        const canonical = existsSync(antigravityTarget) ? readFileSync(antigravityTarget) : Buffer.alloc(0);
+        if (!cur.equals(canonical)) {
+          copyFileSync(geminiAgentsPath, `${geminiAgentsPath}.bak-unmanaged`);
+        }
+      }
+    } catch {
+      // absent
+    }
+    try {
+      const st = lstatSync(geminiPointerPath);
+      if (st.isFile() && !st.isSymbolicLink()) {
+        const cur = readFileSync(geminiPointerPath, 'utf8');
+        if (cur !== geminiPointerMd) {
+          copyFileSync(geminiPointerPath, `${geminiPointerPath}.bak-unmanaged`);
+        }
+      }
+    } catch {
+      // absent
+    }
+  }
+
   const ruleLinks = [
     [join(globalRulesDst, 'CLAUDE.md'), join(claudeDir, 'CLAUDE.md')],
     [join(globalRulesDst, 'claude-AGENTS.md'), join(claudeDir, 'AGENTS.md')],
     [join(globalRulesDst, 'codex-AGENTS.md'), join(codexDir, 'AGENTS.md')],
     [join(globalRulesDst, 'pi-AGENTS.md'), join(piAgentDir, 'AGENTS.md')],
-    [join(globalRulesDst, 'antigravity-AGENTS.md'), join(geminiConfigDir, 'AGENTS.md')],
+    [antigravityTarget, geminiAgentsPath],
   ];
   for (const [target, link] of ruleLinks) {
     summary.links.push(ensureSymlinkOrCopy(target, link, { platform, isDir: false, dryRun }));
   }
-  const geminiPointerMd =
-    '# Antigravity 全局规则指针\n\n唯一完整入口见同目录 [AGENTS.md](./AGENTS.md)。本文件不重复维护正文。\n';
-  writeAtomic(join(geminiConfigDir, 'GEMINI.md'), geminiPointerMd, dryRun);
+  writeAtomic(geminiPointerPath, geminiPointerMd, dryRun);
 
   // 3. Skills symlinks (Project Skills -> claude-active -> ~/.claude/skills -> ~/.agents/skills/*)
   const projectSkillsDir = join(aiAgentDir, 'Claude', 'projects', 'Project Skills', 'skills');

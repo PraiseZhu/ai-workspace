@@ -280,8 +280,17 @@ test('applyHarnessLive installs Antigravity global rules (<24KB), fleet/testing 
   t.after(() => rmSync(fakeHome, { recursive: true, force: true }));
   const fakeAiAgent = join(fakeHome, 'AI-Agent');
 
+  // Pre-seed unmanaged custom GEMINI.md to verify lossless backup on first migration
+  const preGeminiDir = join(fakeHome, '.gemini', 'config');
+  writeFileSync(join(fakeHome, '.placeholder'), '');
+  rmSync(join(fakeHome, '.placeholder'));
+  const { mkdirSync } = require('node:fs');
+  mkdirSync(preGeminiDir, { recursive: true });
+  writeFileSync(join(preGeminiDir, 'GEMINI.md'), '# Custom local rule\ndo not lose me\n');
+
   const agyRulesSrc = join(REPO_ROOT, 'global-rules', 'antigravity-AGENTS.md');
   assert.ok(statSync(agyRulesSrc).size < 24_000, 'antigravity-AGENTS.md must stay strictly below 24,000 bytes');
+  assert.doesNotMatch(readFileSync(agyRulesSrc, 'utf8'), /file:\/\/\/Users\/praise\//, 'must not hardcode macOS-only file:// URIs');
   assert.ok(existsSync(join(REPO_ROOT, 'global-rules', 'fleet-topology.md')));
   assert.ok(existsSync(join(REPO_ROOT, 'global-rules', 'testing-standard.md')));
 
@@ -298,6 +307,8 @@ test('applyHarnessLive installs Antigravity global rules (<24KB), fleet/testing 
   const geminiPointer = join(fakeHome, '.gemini', 'config', 'GEMINI.md');
   assert.equal(existsSync(geminiAgents), true);
   assert.equal(existsSync(geminiPointer), true);
+  assert.equal(existsSync(`${geminiPointer}.bak-unmanaged`), true);
+  assert.match(readFileSync(`${geminiPointer}.bak-unmanaged`, 'utf8'), /do not lose me/);
   assert.match(readFileSync(geminiAgents, 'utf8'), /fleet-topology\.md/);
   assert.match(readFileSync(geminiAgents, 'utf8'), /testing-standard\.md/);
   assert.match(readFileSync(geminiPointer, 'utf8'), /AGENTS\.md/);
