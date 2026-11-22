@@ -1,0 +1,19 @@
+system_dirs:
+  - archive
+  - capabilities
+  - projects
+  - reference
+
+root_files:
+  - CLAUDE.md
+  - AGENTS.md
+  - README.md
+  - .workspace-allowlist
+  - .DS_Store
+
+patterns: []
+
+bypass_env:
+  - CLAUDE_SKILL_BYPASS_ROOT
+  - WORKSPACE_GUARD_OVERRIDE
+  - CLAUDE_INTERNAL_BYPASS

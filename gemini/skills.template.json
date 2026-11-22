@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "path": "{{AI_AGENT_DIR}}/Claude/capabilities/source/skills/claude-active",
+      "exclude": [
+        "source-command-*",
+        "ask",
+        "approve-exec",
+        "claude-cleanup",
+        "claude-doctor",
+        "model-spec-editor",
+        "orca-fanout",
+        "pr-merge",
+        "pr-progress",
+        "retro",
+        "spider",
+        "jev-decision",
+        "cc-goal-execution",
+        "收"
+      ]
+    },
+    {
+      "path": "{{AI_AGENT_DIR}}/Antigravity/capabilities/source/skills"
+    }
+  ]
+}

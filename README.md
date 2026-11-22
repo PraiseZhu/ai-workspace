@@ -1,0 +1,55 @@
+# Praise 个人工作台与四端习惯配置总仓（`claude-home-backup`）
+
+本仓库是全部 **5 台个人工作设备**（`m1-max`、`m2-air`、`m4-pro`、`m3max`、Windows `praise-playstation`；Linux 网关 `bwh-la` / `Praise-VPS` 严格排除在外）的跨设备工作习惯、全局规则、工作区目录骨架与四个 AI 工具隐藏目录共享配置的**唯一权威版本源**。
+
+2026-11-22 起，所有设备已彻底停用并卸载 Syncthing，改由 **`m4-pro` 上的 Cindy 伙伴「工作台同步管家」** 每天自动完成五机有序同步。
+
+---
+
+## 一、同步边界（哪些同步、哪些绝不同步）
+
+| 类别 | 包含内容 | 同步方式 |
+|---|---|---|
+| **1. 全局共用规则** | `global-rules/{CLAUDE,claude-AGENTS,codex-AGENTS,pi-AGENTS,antigravity-AGENTS,devin-AGENTS,task-issue-detail}.md` | 本仓 Git 权威管理，`apply-harness-live.mjs` 装配到 5 台设备 |
+| **2. 工作区顶层骨架** | `workspace-skeleton/`（`AI-Agent`、`Claude`、`Codex`、`Antigravity` 的说明与白名单） | 本仓 Git 权威管理，自动对齐 5 台设备 |
+| **3. 四个隐藏目录的个人习惯** | `~/.claude/{rules,rules-lib,hooks,scripts,agents,commands,templates}` + 参数化共享配置（`claude/settings.shared.json`、`codex/config.shared.json`、`pi/settings.shared.json`、`gemini/`） | 本仓 Git 权威管理，`apply-harness-live.mjs` 按 macOS / Windows 路径自适应无损合并 |
+| **4. 全部个人技能** | 53 个共享技能 + 15 个 Codex 技能（独立私有仓 `PraiseZhu/project-skills`） | 各台 Mac 自动 `git pull --ff-only`，Windows 自动推送增量 `git bundle`，零复制软链挂载 |
+| **5. 独立 Git 工程仓** | `Claude/projects/Project *`、`Antigravity/projects/Project *`、工具仓 | 仅对**干净的默认分支（`main`）**自动 `ff-only` 拉齐；有未提交改动或切在开发分支的工程**原样保留、绝不覆盖** |
+| **6. 非 Git 治理文档与笔记** | `Codex/{plans,reviews,references,history,templates,ai-infra}`、`Antigravity/{workflows,tasks,.agents}`、4 台 Mac 的 `Obsidian` 笔记库 | 「工作台同步管家」三段式（采集 → SHA-256 指纹去重与对账 → 增量分发）双向同步，带 180 天删除墓碑与冲突双版本留档 |
+| **🚫 绝不同步（仅留本机）** | 各机密钥/Token（`.credentials.json`、`auth.json`、`agent-secrets`、`.ssh` 私钥、`.env`）、本机历史会话与数据库（`sessions/`、`*.jsonl`、`*.sqlite*`）、依赖与构建产物（`node_modules/`、`.venv/`、`dist/`、`.worktrees/`、`_tmp/`） | 硬编码黑名单隔离，永不读取、不上传、不跨机覆盖 |
+
+---
+
+## 二、目录结构
+
+```text
+Project ClaudeHome/
+├── global-rules/               # Claude / Codex / Pi / Antigravity 共用全局规则真源
+├── workspace-skeleton/         # ~/AI-Agent 顶层与三大工作区骨架文件
+├── claude/                     # ~/.claude 跨机习惯资产（rules, hooks, scripts, agents, commands, settings.shared.json）
+├── codex/                      # ~/.codex 共享偏好配置（config.shared.json）
+├── pi/                         # ~/.pi/agent 共享配置（settings.shared.json）
+├── gemini/                     # ~/.gemini/config 共享配置与跨平台技能挂载模板
+└── sync/
+    ├── apply-harness-live.mjs  # 本机幂等装配脚本（支持 macOS 与 Windows，无损合并配置）
+    ├── sync-fleet.mjs          # m4-pro 伙伴运行的五机三段式自动同步引擎（防卡死、去重、墓碑、防误删）
+    └── sync-fleet.test.mjs     # 同步与装配核心逻辑单元测试
+```
+
+---
+
+## 三、常用命令
+
+```bash
+# 1. 在任意一台设备上把最新规则与四个隐藏目录配置装配到本机（支持 --dry-run 预演）
+node ~/AI-Agent/Claude/projects/Project\ ClaudeHome/sync/apply-harness-live.mjs
+
+# 2. 在 m4-pro 上查看 5 台设备同步状态
+node ~/AI-Agent/Claude/projects/Project\ ClaudeHome/sync/sync-fleet.mjs status
+
+# 3. 在 m4-pro 上手动执行一轮五机同步（支持 --dry-run）
+node ~/AI-Agent/Claude/projects/Project\ ClaudeHome/sync/sync-fleet.mjs sync
+
+# 4. 运行全部本地单元测试
+node --test ~/AI-Agent/Claude/projects/Project\ ClaudeHome/sync/sync-fleet.test.mjs
+```

@@ -1,0 +1,21 @@
+# Antigravity 工作区（~/AI-Agent/Antigravity）顶层白名单
+# 机读配置：capabilities/source/scripts/check_workspace.py 读取
+
+system_dirs:
+  - .agents
+  - archive
+  - capabilities
+  - projects
+  - reference
+  - tasks
+  - workflows
+
+root_files:
+  - AGENTS.md
+  - GEMINI.md
+  - README.md
+  - .workspace-allowlist
+  - .gitignore
+  - .DS_Store
+
+patterns: []
