@@ -16,7 +16,7 @@
 - 几条容易踩错的：
   - `Project Mivo Canvas-Plugin` 是 MivoCanvas 的日常主源；`Project MivoCanvas` 是跟随仓，日常不改。
   - `Project Skills` 是个人全部技能的唯一私有总仓（`PraiseZhu/project-skills`）。`capabilities/source/skills/claude-active` 直接软链指向 `projects/Project Skills/skills`（`~/.claude/skills` 同源指向此处，单源无双份）。
-  - `Project ClaudeHome` 是个人跨设备习惯、全局规则、工作区骨架与四大 Harness（Claude / Codex / Pi / Antigravity）共享配置的唯一私有总仓（`PraiseZhu/claude-home-backup`）。Syncthing 与旧 `com.claude.skill-rule-backup` LaunchAgent 已于 2026-11-22 退役卸载，统一由 `m4-pro` 上的 Cindy 伙伴「工作台同步管家」完成五机（`m1-max` / `m2-air` / `m4-pro` / `m3max` / `praise-playstation`）同步与对齐。
+  - `Project ClaudeHome` 是个人跨设备习惯、全局规则、工作区骨架与四大 Harness（Claude / Codex / Pi / Antigravity）共享配置的唯一私有总仓（`PraiseZhu/ai-workspace`）。Syncthing 与旧 `com.claude.skill-rule-backup` LaunchAgent 已于 2026-11-22 退役卸载，统一由 `m4-pro` 上的 Cindy 伙伴「工作台同步管家」完成五机（`m1-max` / `m2-air` / `m4-pro` / `m3max` / `praise-playstation`）同步与对齐。
   - `Project Keel` 是 Cindy 插件（Jev、PR / bug 工作流），不提供合并能力。
   - `Project MivoSentry` 只发现不修改。
   - `capabilities/source/tools/workday/` 保留 SOD/EOD 脚本仓，`workday-sod`／`workday-eod` skill 已移出 claude-active、不可调用。`worktree-patrol` 在 `capabilities/source/tools/worktree-patrol/`。
@@ -81,7 +81,7 @@
 |------|------|------|
 | `m4-pro` Cindy 伙伴「工作台同步管家」（每日 06:30 / 18:30） | 三段式（采集 → 对账与备份 → 分发）同步全部 5 台个人设备（4 台 Mac + Windows PC，不含 Linux 网关）：对齐 `Project ClaudeHome` / `Project Skills` 与所有干净 `main` 工程仓（`ff-only`）、同步非 Git 治理文档与 4 台 Mac 的 `Obsidian` 笔记库、无损装配四个 Harness 隐藏目录配置（保留各机本地密钥与会话不动） | 单机 5 秒连不通即跳过不卡死；脏工作树绝不覆盖；带 SHA-256 去重、180 天删除墓碑与防误删安全闸 |
 | `workspace-root-guard.js` PreToolUse hook | 拦截顶层非 allowlist 创建 | regex 不识别 `~/` 简写，命令里用绝对路径；运行时版本在 `~/.claude/scripts/hooks/`，与 `Project ClaudeHome/claude/scripts/hooks/` 对齐 |
-| `workspace-triad-align.mjs`（扫地僧早班子检查） | 检查 `projects/` 顶层目录卫生、公共规则文件一致性及核心工具仓（`Review-pr`、`project-skills`、`claude-home-backup`、`Vigil`、`lethe`）`ff-only` 状态 | 某台 SSH 不可达就跳过，不算整轮失败；dirty 仓只报不覆盖 |
+| `workspace-triad-align.mjs`（扫地僧早班子检查） | 检查 `projects/` 顶层目录卫生、公共规则文件一致性及核心工具仓（`Review-pr`、`project-skills`、`ai-workspace`、`Vigil`、`lethe`）`ff-only` 状态 | 某台 SSH 不可达就跳过，不算整轮失败；dirty 仓只报不覆盖 |
 
 ## 5. 四个 Root 的关系
 

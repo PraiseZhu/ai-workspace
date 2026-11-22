@@ -10,7 +10,7 @@
 
 | 内容 | 真源 | 到其他机器的方式 |
 |------|------|------------------|
-| 本文件、`claude-AGENTS.md`、`codex-AGENTS.md`、`pi-AGENTS.md`、`devin-AGENTS.md`、`task-issue-detail.md` | `~/AI-Agent/Claude/projects/Project ClaudeHome/global-rules/`（`PraiseZhu/claude-home-backup`） | 合入 `Project ClaudeHome`（或由 `m4-pro`「工作台同步管家」每日 06:30 / 18:30 自动对账分发）后，经 `sync/apply-harness-live.mjs` 装配到 5 台设备 |
+| 本文件、`claude-AGENTS.md`、`codex-AGENTS.md`、`pi-AGENTS.md`、`devin-AGENTS.md`、`task-issue-detail.md` | `~/AI-Agent/Claude/projects/Project ClaudeHome/global-rules/`（`PraiseZhu/ai-workspace`） | 合入 `Project ClaudeHome`（或由 `m4-pro`「工作台同步管家」每日 06:30 / 18:30 自动对账分发）后，经 `sync/apply-harness-live.mjs` 装配到 5 台设备 |
 | `~/.claude/rules/`、`rules-lib/`、hooks、scripts、agents、commands 及四个 Harness 共享配置项 | `~/AI-Agent/Claude/projects/Project ClaudeHome/` | 同上，由「工作台同步管家」统一同步到 5 台设备，无损合并共享配置并保留各机本地密钥、认证与会话不动 |
 | 全部共享技能与 Codex 技能备份 | `~/AI-Agent/Claude/projects/Project Skills/`（`PraiseZhu/project-skills`） | 走 PR 合入后，由「工作台同步管家」在 4 台 Mac `ff-only` 拉齐、向 Windows 推送增量 bundle 并刷新软链 |
 | `~/AI-Agent` 内非 Git 治理文档（`Codex/`、`Antigravity/` 轻量配置与 `Obsidian` 笔记库） | 五机双向增量（冲突按时间与设备顺位 `m1-max > m2-air > m4-pro > m3max > praise-playstation` 仲裁，双版本留档） | 由 `m4-pro`「工作台同步管家」每日三段式（采集 → 对账 → 分发）自动同步，带 SHA-256 指纹去重与 180 天删除墓碑 |
@@ -145,7 +145,7 @@ Praise-VPS（`223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c`�
 - **只改当次点名的仓。** 裁决拆仓、诊断遗留都不算开 PR 授权；要动其它仓先问。
 - PR 按目标仓当前规则、实际 CI／分支保护和用户当次要求验证；不跳过、不删断言、不弱化守卫来制造通过。本地没有全局三审；`submit-pr` 已归档，不调用、不恢复。用户说「提交 pr」「开 pr」走 `thread-to-pr` 的提交段（`pr.md`）。创建、推送、转 Ready、合并按各自授权，同任务已覆盖的不重复问。边界见 `rules/pr-submit-gate.md`。
 - 提前开 PR 默认 Draft 的只有 Mivo 仓（见下方 Mivo 节）；其他仓按目标仓规则。
-- **skill 与习惯配置仓改动也走 PR（2026-11-07 用户定，2026-11-22 更新）。** skill、规则与习惯配置、规则脚本等 realpath 在 git 仓里的能力（如 `PraiseZhu/project-skills`、`PraiseZhu/claude-home-backup`、`PraiseZhu/Review-PR`、`PraiseZhu/praise-merge`），改动一律开分支、开 PR，CI 绿后再合入，不直接推 main；合入仍按合并授权执行。合入后由 `m4-pro`「工作台同步管家」（每日 06:30 / 18:30）在全部 5 台设备自动对齐（某台离线时自动跳过，上线后补齐）。
+- **skill 与习惯配置仓改动也走 PR（2026-11-07 用户定，2026-11-22 更新）。** skill、规则与习惯配置、规则脚本等 realpath 在 git 仓里的能力（如 `PraiseZhu/project-skills`、`PraiseZhu/ai-workspace`、`PraiseZhu/Review-PR`、`PraiseZhu/praise-merge`），改动一律开分支、开 PR，CI 绿后再合入，不直接推 main；合入仍按合并授权执行。合入后由 `m4-pro`「工作台同步管家」（每日 06:30 / 18:30）在全部 5 台设备自动对齐（某台离线时自动跳过，上线后补齐）。
 - **涉及 UI 的 PR 必须附截图或 demo（2026-11-04 用户定，所有仓、所有作者）。** 只要改动会让用户看到或操作到不同的东西（界面、画布绘制观感、提示和文案、面板与设置页、快捷键等交互），PR 正文「效果展示」就必须附改后的截图、录屏或自包含 HTML demo。没有实机就做 HTML demo：样式、颜色、文案取代码里的真实值并注明出处（文件:行），写明「HTML 模拟，非实机截图」，让用户一眼看懂改了什么；它不代替 issue 里要求的实机截图。只有确实看不出变化时，才在第一行写「不涉及」，并用一句话说明为什么。lead 验收和合并前核对都查这一项，缺了就判「要改」，不转 Ready、不合并。
 - **合并**：
   - 用户说「合并」走 `pr-merge`。合并伙伴（Mini）只接 Mivo 仓的 PR；其他仓由说「合并」的会话自己合，标准不变：required checks 全绿、mergeable 为 CLEAN、当前 head 的单审和 e2e 通过，缺单审或 e2e 就先派 Orca Worker 补齐，再用 gh 合（2026-11-07 用户定，11-08 落地中）。单审模型按审查档、按 lead 的 harness 取（2026-11-18 用户定：不再限定 GPT，审查 Worker 加载 review-pr skill 只审不合），不按作者换（2026-11-15 用户定：换家检查由批准执行的 lead 验收承担，取代 11-14「作者是 GPT 的 PR 单审改由 Claude 做」）。这是合并标准，不是开 PR 的门槛。`pr-merge` skill 正文更新前，以这里为准。
