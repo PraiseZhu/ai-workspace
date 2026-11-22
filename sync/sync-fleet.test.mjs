@@ -333,6 +333,10 @@ test('pre-agent-model-route accepts full gateway model IDs and sonnet->opus gate
     0,
   );
   assert.equal(
+    hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'code-reviewer', model: 'sonnet-5-5' } }).exitCode,
+    0,
+  );
+  assert.equal(
     hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'build-error-resolver', model: 'opus' } }).exitCode,
     0,
   );
@@ -340,8 +344,9 @@ test('pre-agent-model-route accepts full gateway model IDs and sonnet->opus gate
     hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'planner', model: 'anthropic/claude-opus-5-5' } }).exitCode,
     0,
   );
-  // Missing model or downgrading opus planner to haiku must still block with exitCode 2
+  // Missing model or downgrading opus/sonnet to haiku must still block with exitCode 2
   assert.equal(hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'code-reviewer' } }).exitCode, 2);
+  assert.equal(hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'code-reviewer', model: 'haiku-5-5' } }).exitCode, 2);
   assert.equal(hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'planner', model: 'haiku' } }).exitCode, 2);
 
   const orcaGate = require(join(REPO_ROOT, 'claude', 'scripts', 'hooks', 'orca-worker-model-gate.js'));

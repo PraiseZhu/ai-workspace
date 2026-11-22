@@ -73,9 +73,9 @@ function parseInput(inputOrRaw) {
 }
 
 const CLAUDE_TIER_RE = {
-  haiku: /^(?:[a-z0-9_-]+\/)?claude-haiku-[a-z0-9.-]+$/i,
-  sonnet: /^(?:[a-z0-9_-]+\/)?claude-sonnet-[a-z0-9.-]+$/i,
-  opus: /^(?:[a-z0-9_-]+\/)?claude-opus-[a-z0-9.-]+$/i,
+  haiku: /^(?:[a-z0-9_-]+\/)?(?:claude-)?haiku-[a-z0-9.-]+$/i,
+  sonnet: /^(?:[a-z0-9_-]+\/)?(?:claude-)?sonnet-[a-z0-9.-]+$/i,
+  opus: /^(?:[a-z0-9_-]+\/)?(?:claude-)?opus-[a-z0-9.-]+$/i,
 };
 
 function matchesExpectedTier(currentModel, expectedTier) {

@@ -373,31 +373,30 @@ export function applyHarnessLive(opts = {}) {
   const geminiPointerPath = join(geminiConfigDir, 'GEMINI.md');
   const antigravityTarget = join(globalRulesDst, 'antigravity-AGENTS.md');
 
-  // Preserve unmanaged pre-existing custom Antigravity global rule files via lossless .bak before linking/writing
+  // Preserve unmanaged pre-existing custom Antigravity global rule files via lossless .bak before linking/writing.
+  // Only ENOENT (file absent) is ignored; any read/write backup failure throws before touching the original file.
+  const backupUnmanagedIfDifferent = (filePath, expectedBuf) => {
+    let st;
+    try {
+      st = lstatSync(filePath);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return;
+      throw err;
+    }
+    if (!st.isFile() || st.isSymbolicLink()) return;
+    const cur = readFileSync(filePath);
+    if (cur.equals(expectedBuf)) return;
+    let bakPath = `${filePath}.bak-unmanaged`;
+    if (existsSync(bakPath)) {
+      bakPath = `${filePath}.bak-unmanaged-${Date.now()}-${process.pid}`;
+    }
+    writeFileSync(bakPath, cur, { flag: 'wx' });
+  };
+
   if (!dryRun) {
-    try {
-      const st = lstatSync(geminiAgentsPath);
-      if (st.isFile() && !st.isSymbolicLink()) {
-        const cur = readFileSync(geminiAgentsPath);
-        const canonical = existsSync(antigravityTarget) ? readFileSync(antigravityTarget) : Buffer.alloc(0);
-        if (!cur.equals(canonical)) {
-          copyFileSync(geminiAgentsPath, `${geminiAgentsPath}.bak-unmanaged`);
-        }
-      }
-    } catch {
-      // absent
-    }
-    try {
-      const st = lstatSync(geminiPointerPath);
-      if (st.isFile() && !st.isSymbolicLink()) {
-        const cur = readFileSync(geminiPointerPath, 'utf8');
-        if (cur !== geminiPointerMd) {
-          copyFileSync(geminiPointerPath, `${geminiPointerPath}.bak-unmanaged`);
-        }
-      }
-    } catch {
-      // absent
-    }
+    const canonicalAgentsBuf = existsSync(antigravityTarget) ? readFileSync(antigravityTarget) : Buffer.alloc(0);
+    backupUnmanagedIfDifferent(geminiAgentsPath, canonicalAgentsBuf);
+    backupUnmanagedIfDifferent(geminiPointerPath, Buffer.from(geminiPointerMd, 'utf8'));
   }
 
   const ruleLinks = [
