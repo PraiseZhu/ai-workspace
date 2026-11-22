@@ -1,10 +1,9 @@
 {
-  "version": 1,
-  "sources": [
+  "entries": [
     {
       "path": "{{AI_AGENT_DIR}}/Claude/capabilities/source/skills/claude-active",
       "exclude": [
-        "source-command-*",
+        "source-command-.*",
         "ask",
         "approve-exec",
         "claude-cleanup",
