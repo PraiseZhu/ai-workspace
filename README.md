@@ -1,4 +1,4 @@
-# Praise 个人工作台与四端习惯配置总仓（`claude-home-backup`）
+# Praise 个人工作台与四端习惯配置总仓（`ai-workspace`）
 
 本仓库是全部 **5 台个人工作设备**（`m1-max`、`m2-air`、`m4-pro`、`m3max`、Windows `praise-playstation`；Linux 网关 `bwh-la` / `Praise-VPS` 严格排除在外）的跨设备工作习惯、全局规则、工作区目录骨架与四个 AI 工具隐藏目录共享配置的**唯一权威版本源**。
 

@@ -9,7 +9,7 @@ Syncthing 与旧 `com.claude.skill-rule-backup` LaunchAgent 已于 2026-11-22 �
    - 本机入口：`~/.claude/skills` → `~/AI-Agent/Claude/capabilities/source/skills/claude-active` → `~/AI-Agent/Claude/projects/Project Skills/skills`；Codex 与 Pi 经 `~/.agents/skills/*` 读取同一份文件；Antigravity 经 `~/.gemini/config/skills.json` 零复制引用。
    - 修改与跨机同步：改任何技能均在 `Project Skills` 仓开分支、提 PR，CI 通过合并后，由「工作台同步管家」在各设备自动拉齐（Windows 通过增量 `git bundle` 同步）。
 
-2. **全局规则、Rules / Hooks / Scripts 与四个 Harness 共享配置（单源 Git 管理：`PraiseZhu/claude-home-backup`）**
+2. **全局规则、Rules / Hooks / Scripts 与四个 Harness 共享配置（单源 Git 管理：`PraiseZhu/ai-workspace`）**
    - 唯一真源：`~/AI-Agent/Claude/projects/Project ClaudeHome/`（含 `global-rules/`、`workspace-skeleton/`、`claude/`、`codex/`、`pi/`、`gemini/`、`sync/`）。
    - 本机装配：`node ~/AI-Agent/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs` 将共享规则、hooks、scripts、agents、commands 与共享配置字段无损装配到 `~/.claude/`、`~/.codex/`、`~/.pi/`、`~/.gemini/`，绝不触碰各机本地密钥、认证库与会话记录。
 

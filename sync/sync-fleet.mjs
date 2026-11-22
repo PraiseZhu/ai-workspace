@@ -1009,11 +1009,11 @@ export function runFleetSync({
           scratchDir,
           dryRun,
         ),
-        'claude-home-backup': syncWindowsRepoViaBundle(
+        'ai-workspace': syncWindowsRepoViaBundle(
           winDev,
           join(selfDev.aiAgentDir, 'Claude/projects/Project ClaudeHome'),
           `${winDev.bashAiAgentDir}/Claude/projects/Project ClaudeHome`,
-          'claude-home-backup',
+          'ai-workspace',
           scratchDir,
           dryRun,
         ),
