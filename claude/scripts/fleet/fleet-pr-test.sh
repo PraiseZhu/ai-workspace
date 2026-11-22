@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+# fleet-pr-test.sh — 作者 Mac（m1-max / m3max，m2-air 亦可）上的跨机 PR 测试统一入口。
+#
+# 用法：
+#   bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud|win|both> [--repo-dir <仓目录>] [--ref <分支或SHA>]
+#        [--cmd "<测试命令>"] [--timeout <秒>]
+#   bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck <cloud|win|both>
+#   bash ~/.claude/scripts/fleet/fleet-pr-test.sh install <cloud|win|both>
+#
+#   --repo-dir 默认当前目录所在仓；--ref 默认 HEAD；--cmd 默认 "npm run test:unit"；--timeout 默认 900 秒。
+#
+# 做法：本机把 <ref> 的文件树做成单提交快照（git bundle，带 .git，测试机不需要登录 GitHub）；测试机有底仓时
+#       只打增量包（排除底仓已有的文件）→ scp 到测试机临时目录 →
+#       测试机执行器排队（云端 flock 单槽，Windows 目录锁）→ 在独立目录检出、装依赖、跑命令 → 删除临时目录和快照包。
+#       ssh praise-cloud 在不同 Mac 上会以 root 或 ubuntu 登录，云端执行器统一切到 ubuntu 跑。
+#       完整日志存在 <仓>/_tmp/fleet-pr-test/。
+# 真源：PraiseZhu/ai-workspace 的 claude/scripts/fleet/；工作台同步管家装到各机 ~/.claude/scripts/fleet/。
+# 退出码：0 全部通过；1 有测试失败；2 参数错误；3 打包、传输或连接失败。
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CLOUD_HOST="${FLEET_CLOUD_HOST:-praise-cloud}"
+CLOUD_RUNNER="/usr/local/bin/run-pr-test"
+WIN_BASH_HOST="${FLEET_WIN_BASH_HOST:-praise-win-bash}"
+WIN_TMP_BASH="/d/Users/praise/_tmp/fleet-pr-test"
+WIN_TMP_SCP="D:/Users/praise/_tmp/fleet-pr-test"
+WIN_RUNNER='$HOME/.claude/scripts/fleet/runners/win-pr-test.sh'
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
+# 传文件也走 praise-win-bash（每台 Mac 都有这个别名；m1-max 没有 praise-playstation 别名），关掉它的 RemoteCommand
+WIN_SCP_OPTS=(-o RemoteCommand=none -o RequestTTY=no)
+
+usage() {
+  sed -n '4,10p' "$0" | sed -E 's/^# ?//' >&2
+  exit 2
+}
+die() {
+  local code="$1"
+  shift
+  echo "fleet-pr-test: $*" >&2
+  exit "$code"
+}
+
+# praise-win-bash 配了 RemoteCommand（进入 Git Bash），命令只能经标准输入送过去
+win_bash() { printf '%s\n' "$1" | ssh "${SSH_OPTS[@]}" "$WIN_BASH_HOST"; }
+cloud_ssh() { ssh "${SSH_OPTS[@]}" "$CLOUD_HOST" "$1"; }
+
+targets_of() {
+  case "${1:-}" in
+    cloud) echo cloud ;;
+    win) echo win ;;
+    both) echo cloud win ;;
+    *) die 2 "目标只能是 cloud、win 或 both（收到：${1:-空}）" ;;
+  esac
+}
+
+WORK=""
+TMP_BRANCH=""
+REPO_DIR=""
+cleanup() {
+  if [ -n "$TMP_BRANCH" ] && [ -n "$REPO_DIR" ]; then
+    git -C "$REPO_DIR" branch -D "$TMP_BRANCH" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
+}
+trap cleanup EXIT
+
+# 测试机底仓 HEAD（执行器 --base-head）；连不上或没有底仓时为空
+remote_base_head() {
+  case "$1" in
+    cloud) cloud_ssh "$CLOUD_RUNNER --base-head" 2>/dev/null ;;
+    win) win_bash "bash \"$WIN_RUNNER\" --base-head" 2>/dev/null ;;
+  esac | tr -d '\r' | tail -n 1
+}
+
+# 为一台测试机做快照提交并打包：文件树取自 <ref>，测试机克隆时不缺历史，也不需要 GitHub 凭据。
+# - 本机有（或能从 origin 取到）该机底仓那一版：快照以底仓为父提交，只打改动过的文件（增量包，通常很小）；
+# - 否则做没有父提交的独立快照，打完整包（Mivo 约 31MB）。
+# 浅克隆打出的包缺父提交，新版 git 在测试机上会因连通性检查失败而拒收（2026-11-22 从 m1-max 实测），所以不用浅克隆。
+# 结果写到 $WORK/<机器>.sha 和 $WORK/<机器>.kind；不在子 shell 里跑，出错时 cleanup 能删掉临时分支。
+make_snapshot_for() {
+  local t="$1" sha="$2" base="$3" out="$WORK/snap-$1.bundle" tree snap kind="完整" parent=() args=()
+  tree=$(git -C "$REPO_DIR" rev-parse "${sha}^{tree}")
+  if [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then
+    if ! git -C "$REPO_DIR" cat-file -e "${base}^{commit}" 2>/dev/null; then
+      # 本机还没拉到底仓那一版：从 origin 只取这一个提交（只写 FETCH_HEAD，不动任何分支），取不到就打完整包
+      git -C "$REPO_DIR" fetch -q --no-tags origin "$base" >/dev/null 2>&1 || true
+    fi
+    if git -C "$REPO_DIR" cat-file -e "${base}^{commit}" 2>/dev/null; then
+      parent=(-p "$base")
+      kind="增量"
+    fi
+  fi
+  snap=$(GIT_AUTHOR_NAME=fleet-pr-test GIT_AUTHOR_EMAIL=fleet-pr-test@localhost \
+    GIT_COMMITTER_NAME=fleet-pr-test GIT_COMMITTER_EMAIL=fleet-pr-test@localhost \
+    git -C "$REPO_DIR" commit-tree "$tree" ${parent[@]+"${parent[@]}"} -m "fleet-pr-test snapshot of $sha") ||
+    die 3 "生成快照提交失败"
+  TMP_BRANCH="fleet-pr-test/$$-$t"
+  git -C "$REPO_DIR" branch -f "$TMP_BRANCH" "$snap" >/dev/null
+  args=("refs/heads/$TMP_BRANCH")
+  if [ "$kind" = "增量" ]; then args+=("^$base"); fi
+  if ! git -C "$REPO_DIR" bundle create "$out" "${args[@]}" >/dev/null 2>"$WORK/bundle.err"; then
+    cat "$WORK/bundle.err" >&2
+    die 3 "打包失败"
+  fi
+  git -C "$REPO_DIR" branch -D "$TMP_BRANCH" >/dev/null 2>&1 || true
+  TMP_BRANCH=""
+  echo "$snap" >"$WORK/$t.sha"
+  echo "$kind" >"$WORK/$t.kind"
+}
+
+run_cloud() {
+  local sha="$1" cmd="$2" timeout="$3" id="$4" bundle="$5"
+  local remote="/tmp/fleet-pr-test-$id.bundle" rc=0
+  scp -q "${SSH_OPTS[@]}" "$bundle" "$CLOUD_HOST:$remote" || { echo "上传快照包到 $CLOUD_HOST 失败"; return 3; }
+  cloud_ssh "chmod 644 $remote && $CLOUD_RUNNER --bundle $remote --sha $sha --timeout $timeout --cmd $(printf '%q' "$cmd")" || rc=$?
+  cloud_ssh "rm -f $remote" >/dev/null 2>&1 || true
+  return "$rc"
+}
+
+run_win() {
+  local sha="$1" cmd="$2" timeout="$3" id="$4" bundle="$5"
+  local rc=0
+  win_bash "mkdir -p '$WIN_TMP_BASH'" >/dev/null || { echo "连不上 $WIN_BASH_HOST"; return 3; }
+  scp -q "${SSH_OPTS[@]}" "${WIN_SCP_OPTS[@]}" "$bundle" "$WIN_BASH_HOST:$WIN_TMP_SCP/$id.bundle" || { echo "上传快照包到 $WIN_BASH_HOST 失败"; return 3; }
+  win_bash "bash \"$WIN_RUNNER\" --bundle '$WIN_TMP_BASH/$id.bundle' --sha $sha --timeout $timeout --cmd $(printf '%q' "$cmd"); rc=\$?; rm -f '$WIN_TMP_BASH/$id.bundle'; exit \$rc" || rc=$?
+  return "$rc"
+}
+
+cmd_run() {
+  local target="${1:-}"
+  [ $# -gt 0 ] && shift
+  local ref="HEAD" cmd="npm run test:unit" timeout=900 repo_arg=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --repo-dir) repo_arg="${2:-}"; shift 2 ;;
+      --ref) ref="${2:-}"; shift 2 ;;
+      --cmd) cmd="${2:-}"; shift 2 ;;
+      --timeout) timeout="${2:-900}"; shift 2 ;;
+      *) die 2 "未知参数：$1" ;;
+    esac
+  done
+  local targets
+  targets=$(targets_of "$target")
+  [[ "$timeout" =~ ^[0-9]+$ ]] || die 2 "--timeout 必须是秒数（收到：$timeout）"
+  REPO_DIR=$(git -C "${repo_arg:-$PWD}" rev-parse --show-toplevel 2>/dev/null) || die 2 "不是 git 仓：${repo_arg:-$PWD}"
+  local sha
+  sha=$(git -C "$REPO_DIR" rev-parse --verify --quiet "${ref}^{commit}") || die 2 "找不到提交：$ref"
+
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/fleet-pr-test.XXXXXX")
+  local id logdir t kind
+  id="$(date +%Y%m%d-%H%M%S)-$$"
+  logdir="$REPO_DIR/_tmp/fleet-pr-test"
+  mkdir -p "$logdir"
+  echo "fleet-pr-test: 提交 ${sha:0:9}，目标 $targets，命令：$cmd"
+  for t in $targets; do
+    make_snapshot_for "$t" "$sha" "$(remote_base_head "$t")"
+    kind=$(cat "$WORK/$t.kind")
+    echo "fleet-pr-test: $t 快照包 $(du -h "$WORK/snap-$t.bundle" | cut -f1 | tr -d ' ')（$kind）"
+  done
+
+  local pids=() names=()
+  for t in $targets; do
+    (
+      trap - EXIT
+      rc=0
+      "run_$t" "$(cat "$WORK/$t.sha")" "$cmd" "$timeout" "$id" "$WORK/snap-$t.bundle" >"$logdir/$id-$t.log" 2>&1 || rc=$?
+      echo "$rc" >"$WORK/$t.rc"
+    ) &
+    pids+=("$!")
+    names+=("$t")
+  done
+
+  local waited=0 alive i
+  while :; do
+    alive=0
+    for i in "${!pids[@]}"; do
+      if kill -0 "${pids[$i]}" 2>/dev/null; then alive=1; fi
+    done
+    [ "$alive" -eq 0 ] && break
+    sleep 10
+    waited=$((waited + 10))
+    if [ $((waited % 30)) -eq 0 ]; then
+      for i in "${!names[@]}"; do
+        echo "fleet-pr-test: ${names[$i]} 已跑 ${waited}s｜$(tail -n 1 "$logdir/$id-${names[$i]}.log" 2>/dev/null | cut -c1-140)"
+      done
+    fi
+  done
+  for i in "${!pids[@]}"; do wait "${pids[$i]}" || true; done
+
+  local overall=0 rc summary=""
+  for t in $targets; do
+    rc=$(cat "$WORK/$t.rc" 2>/dev/null || echo 3)
+    echo "===== $t（完整日志：$logdir/$id-$t.log）====="
+    tail -n 40 "$logdir/$id-$t.log"
+    if [ "$rc" -eq 0 ]; then
+      summary="$summary $t=PASS"
+    else
+      summary="$summary $t=FAIL($rc)"
+      if [ "$rc" -eq 3 ] && [ "$overall" -eq 0 ]; then overall=3; else overall=1; fi
+    fi
+  done
+  echo "fleet-pr-test 结论：${summary# } 提交=${sha:0:9}"
+  return "$overall"
+}
+
+cmd_selfcheck() {
+  local t rc=0
+  for t in $(targets_of "${1:-}"); do
+    echo "===== $t 体检 ====="
+    case "$t" in
+      cloud) cloud_ssh "$CLOUD_RUNNER --selfcheck" || rc=1 ;;
+      win) win_bash "bash \"$WIN_RUNNER\" --selfcheck" || rc=1 ;;
+    esac
+  done
+  return "$rc"
+}
+
+cmd_install() {
+  local t
+  for t in $(targets_of "${1:-}"); do
+    case "$t" in
+      cloud)
+        local tmp="/tmp/linux-pr-test.$$.sh"
+        scp -q "${SSH_OPTS[@]}" "$HERE/runners/linux-pr-test.sh" "$CLOUD_HOST:$tmp" || die 3 "上传云端执行器失败"
+        cloud_ssh "sudo -n install -m 755 $tmp $CLOUD_RUNNER && rm -f $tmp && sudo -n -u ubuntu mkdir -p /home/ubuntu/bin && sudo -n ln -sfn $CLOUD_RUNNER /home/ubuntu/bin/run-pr-test.sh" || die 3 "安装云端执行器失败"
+        echo "fleet-pr-test: 云端执行器已装到 $CLOUD_HOST:$CLOUD_RUNNER"
+        ;;
+      win)
+        local home
+        home=$(win_bash 'mkdir -p "$HOME/.claude/scripts/fleet/runners" && cygpath -m "$HOME"' | tr -d '\r' | tail -n 1)
+        [ -n "$home" ] || die 3 "连不上 $WIN_BASH_HOST"
+        scp -q "${SSH_OPTS[@]}" "${WIN_SCP_OPTS[@]}" "$HERE/runners/win-pr-test.sh" "$WIN_BASH_HOST:$home/.claude/scripts/fleet/runners/win-pr-test.sh" || die 3 "上传 Windows 执行器失败"
+        echo "fleet-pr-test: Windows 执行器已装到 $home/.claude/scripts/fleet/runners/win-pr-test.sh"
+        ;;
+    esac
+  done
+}
+
+sub="${1:-}"
+[ $# -gt 0 ] && shift
+case "$sub" in
+  run) cmd_run "$@" ;;
+  selfcheck) cmd_selfcheck "$@" ;;
+  install) cmd_install "$@" ;;
+  -h | --help | help | "") usage ;;
+  *) die 2 "未知子命令：$sub（可用：run / selfcheck / install）" ;;
+esac

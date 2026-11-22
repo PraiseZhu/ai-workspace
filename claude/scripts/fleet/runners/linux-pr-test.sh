@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# linux-pr-test.sh — praise-cloud（Ubuntu）跨机 PR 测试执行器。
+#
+# 真源：PraiseZhu/ai-workspace 的 claude/scripts/fleet/runners/linux-pr-test.sh。
+# 安装位置：/usr/local/bin/run-pr-test（另有兼容链接 /home/ubuntu/bin/run-pr-test.sh）。
+# 由 m4-pro 工作台同步管家的网关同步或作者 Mac 上 `fleet-pr-test.sh install cloud` 安装，不在测试机上手改。
+#
+# 用法（一般由作者 Mac 上的 fleet-pr-test.sh 代调）：
+#   run-pr-test --selfcheck | --base-head
+#   run-pr-test --bundle <快照包> --sha <提交> [--cmd "<命令>"] [--timeout <秒>] [--wait <秒>]
+#
+# 护栏：机器只有 2 vCPU / 15GB 并兼任模型网关，所有测试经 flock 单槽排队；根分区剩余低于 8GB 拒跑；
+#       每次在 /tmp/pr-test-XXXXXX 独立目录检出和运行，结束即删。
+# 退出码：测试命令本身的退出码（0 为通过）；2 参数错误；3 快照包不可读；4 排队超时或磁盘不足。
+set -euo pipefail
+
+RUN_USER="${FLEET_PR_TEST_USER:-ubuntu}"
+# m1-max / m3max / m4-pro 的 praise-cloud 别名以 root 登录：切到测试账号再跑，底仓、npm 缓存与锁才在同一个账号下。
+if [ "$(id -u)" = 0 ]; then
+  exec sudo -n -u "$RUN_USER" -H "$(readlink -f "$0")" "$@"
+fi
+
+export PATH="/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$PATH"
+LOCK_FILE="/tmp/cloud-pr-test.lock"
+MIN_FREE_GB=8
+BASE_REPO="${FLEET_PR_TEST_BASE:-$HOME/repos/Project Mivo Canvas-Plugin}"
+
+row() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }
+ver() { "$@" 2>/dev/null | head -1 | tr -d '\r'; }
+free_gb() { df -BG / | awk 'NR==2{gsub(/G/,"",$4); print $4}'; }
+
+selfcheck() {
+  local fail=0 gb major
+  row host ok "$(hostname) $(uname -sr) user=$(id -un)"
+  gb=$(free_gb)
+  if [ "${gb:-0}" -lt "$MIN_FREE_GB" ]; then
+    row disk-free MISSING "${gb}GB（低于 ${MIN_FREE_GB}GB 护栏）"
+    fail=1
+  else
+    row disk-free ok "${gb}GB"
+  fi
+  for cmd in git node npm python3 jq bwrap flock google-chrome; do
+    if command -v "$cmd" >/dev/null 2>&1; then
+      row "$cmd" ok "$(ver "$cmd" --version)"
+    else
+      row "$cmd" MISSING "未安装"
+      fail=1
+    fi
+  done
+  major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
+  if [ "${major:-0}" -lt 22 ]; then
+    row node-version MISSING "node $(node -v 2>/dev/null) 低于 v22"
+    fail=1
+  else
+    row node-version ok "$(node -v)"
+  fi
+  if [ -d "$BASE_REPO/.git" ]; then
+    row base-repo ok "$BASE_REPO @ $(git -C "$BASE_REPO" rev-parse --short HEAD)"
+  else
+    row base-repo WARN "没有底仓，每次都会 npm ci"
+  fi
+  return "$fail"
+}
+
+BUNDLE=""
+SHA=""
+CMD="npm run test:unit"
+TIMEOUT=900
+WAIT_SECS=600
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --selfcheck) selfcheck; exit $? ;;
+    --base-head)
+      # 给作者 Mac 判断能否只传增量快照包：打印底仓 HEAD，没有底仓打印 NONE
+      if [ -d "$BASE_REPO/.git" ]; then git -C "$BASE_REPO" rev-parse HEAD; else echo NONE; fi
+      exit 0
+      ;;
+    --bundle) BUNDLE="${2:-}"; shift 2 ;;
+    --sha) SHA="${2:-}"; shift 2 ;;
+    --cmd) CMD="${2:-}"; shift 2 ;;
+    --timeout) TIMEOUT="${2:-900}"; shift 2 ;;
+    --wait) WAIT_SECS="${2:-600}"; shift 2 ;;
+    *)
+      echo "未知参数：$1（用法：--selfcheck | --bundle <快照包> --sha <提交> [--cmd <命令>] [--timeout 秒] [--wait 秒]）" >&2
+      exit 2
+      ;;
+  esac
+done
+if [ -z "$BUNDLE" ] || [ -z "$SHA" ]; then
+  echo "缺少 --bundle 或 --sha（这个执行器只跑作者 Mac 送来的快照包，请用 fleet-pr-test.sh run cloud）" >&2
+  exit 2
+fi
+[ -r "$BUNDLE" ] || { echo "读不到快照包：$BUNDLE" >&2; exit 3; }
+
+find /tmp -maxdepth 1 -name 'pr-test-*' -user "$(id -un)" -mmin +120 -exec rm -rf {} + 2>/dev/null || true
+GB=$(free_gb)
+if [ "${GB:-0}" -lt "$MIN_FREE_GB" ]; then
+  echo "BLOCKED: 根分区剩余 ${GB}GB，低于 ${MIN_FREE_GB}GB" >&2
+  exit 4
+fi
+
+exec 9>>"$LOCK_FILE"
+echo "[cloud-pr-test] 排队等单槽锁（最多 ${WAIT_SECS}s）"
+if ! flock -w "$WAIT_SECS" 9; then
+  echo "BLOCKED: 等单槽锁超过 ${WAIT_SECS}s" >&2
+  exit 4
+fi
+
+WORK_DIR="$(mktemp -d /tmp/pr-test-XXXXXX)"
+trap 'rm -rf "$WORK_DIR"' EXIT INT TERM
+if [ -d "$BASE_REPO/.git" ]; then
+  # 共享底仓对象：作者 Mac 送来的增量快照包只带底仓没有的文件
+  git clone -q --no-checkout --shared "$BASE_REPO" "$WORK_DIR/repo"
+  git -C "$WORK_DIR/repo" fetch -q "$BUNDLE" '+refs/heads/*:refs/remotes/snap/*'
+else
+  git clone -q --no-checkout "$BUNDLE" "$WORK_DIR/repo"
+fi
+git -C "$WORK_DIR/repo" -c advice.detachedHead=false checkout -q --detach "$SHA"
+cd "$WORK_DIR/repo"
+
+if [ -f package-lock.json ]; then
+  if [ -d "$BASE_REPO/node_modules" ] && cmp -s package-lock.json "$BASE_REPO/package-lock.json"; then
+    ln -s "$BASE_REPO/node_modules" node_modules
+    echo "[cloud-pr-test] 依赖清单与底仓一致，复用底仓 node_modules"
+  else
+    echo "[cloud-pr-test] 安装依赖（npm ci）"
+    timeout 600 npm ci --prefer-offline --no-audit --no-fund
+  fi
+fi
+
+echo "[cloud-pr-test] $(git log -1 --format=%s)，运行：$CMD"
+set +e
+timeout "$TIMEOUT" bash -lc "$CMD"
+rc=$?
+set -e
+if [ "$rc" -eq 0 ]; then
+  echo "[cloud-pr-test] PASS"
+else
+  echo "[cloud-pr-test] FAIL rc=$rc"
+fi
+exit "$rc"

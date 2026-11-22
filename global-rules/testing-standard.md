@@ -47,8 +47,21 @@ Mivo 仓在 `docs/pr/<PR号>/review.md` 与 `docs/pr/<PR号>/qa.md`（`schema: m
 | 测试层级 | 执行设备 | 必跑内容与触发条件 | 执行方式与护栏 |
 |---|---|---|---|
 | **第 1 级：作者机快速门禁**<br>（每次提交必跑） | 作者所在 Mac（`m1-max` 或 `m3max`） | 改动关联的定向单测（`npm run test:unit -- <相关文件>`）、类型检查（`tsc --noEmit`）、Lint、交接文档校验（如 Mivo `node scripts/pr-handoff/check.mjs --pr <号>`） | 本机工作树直接跑，单次命令加超时保护（≤280 秒） |
-| **第 2 级：Linux 云端隔离测试**<br>（涉后端逻辑 / 沙盒 / BFF / 探针 / 全量回归时必跑） | **`praise-cloud`**<br>（Ubuntu Linux） | 全量 `unit` + `contract` 回归、Linux `bwrap` 沙盒隔离测试、BFF 服务端接口测试、Panoptes 验收探针校验、Linux 无头 Chrome / Playwright 冒烟 | 经 `ssh`（优先内网 `100.74.184.112`）调用 `~/bin/run-pr-test.sh --repo <仓> --ref <分支或SHA>`，或 `send_to_session` 派到 `Praise-Cloud`。**硬护栏**：因机器为 2 vCPU / 15GB 内存，脚本强制通过 `flock -n /tmp/cloud-pr-test.lock` **单槽串行排队**，结束后自动清理 `/tmp/pr-test-*` 临时工作树 |
-| **第 3 级：Windows 跨平台与浏览器实机测试**<br>（涉文件路径 / 进程调用 / 打包脚本 / 画布渲染 / Windows 兼容时必跑） | **`praise-playstation`**<br>（Windows 11，16C24T / 64GB） | Windows 路径分隔符与 CRLF 兼容单测分片、`bash cindyplugin/build.sh` 插件打包验证、Chrome 真浏览器夹具测试（如 `kv-write-lock-browser.mjs`、`ai-generation-status.browser.mjs`）、`cindy-windows` 层实机冒烟 | 经 `ssh praise-win-bash` 调用 `D:/Users/praise/AI-Agent/scripts/win-pr-test.sh`，或 `send_to_session` 派到 `Praise-Playstation`。**硬护栏**：严禁触碰或解锁 Windows 定位锁（`LocationLock`） |
+| **第 2 级：Linux 云端隔离测试**<br>（涉后端逻辑 / 沙盒 / BFF / 探针 / 全量回归时必跑） | **`praise-cloud`**<br>（Ubuntu Linux） | 全量 `unit` + `contract` 回归、Linux `bwrap` 沙盒隔离测试、BFF 服务端接口测试、Panoptes 验收探针校验、Linux 无头 Chrome / Playwright 冒烟 | 在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run cloud --ref <分支或SHA> --cmd "<命令>"`（见下方「跨机送测统一入口」）。**硬护栏**：因机器为 2 vCPU / 15GB 内存并兼任模型网关，云端执行器 `/usr/local/bin/run-pr-test` 经 `flock /tmp/cloud-pr-test.lock` **单槽串行排队**（最多等 10 分钟），结束后自动清理 `/tmp/pr-test-*` 临时目录 |
+| **第 3 级：Windows 跨平台与浏览器实机测试**<br>（涉文件路径 / 进程调用 / 打包脚本 / 画布渲染 / Windows 兼容时必跑） | **`praise-playstation`**<br>（Windows 11，16C24T / 64GB） | Windows 路径分隔符与 CRLF 兼容单测分片、`bash cindyplugin/build.sh` 插件打包验证、Chrome 真浏览器夹具测试（如 `kv-write-lock-browser.mjs`、`ai-generation-status.browser.mjs`）、`cindy-windows` 层实机冒烟 | 在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run win --ref <分支或SHA> --cmd "<命令>"`；需要在 Windows 上交互排查时再 `send_to_session` 派到 `Praise-Playstation`。**硬护栏**：严禁触碰或解锁 Windows 定位锁（`LocationLock`）；执行器的锁和临时目录在 `D:/Users/praise/_tmp/fleet-pr-test/`，不放进 `AI-Agent` 顶层 |
+
+### 跨机送测统一入口（2026-11-22 起）
+
+```bash
+# 在作者 Mac（m1-max / m3max）的仓库目录里执行；--ref 默认 HEAD，--cmd 默认 npm run test:unit
+bash ~/.claude/scripts/fleet/fleet-pr-test.sh run both --ref <分支或SHA> --cmd "npm run test:unit -- <测试文件>"
+bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck both   # 体检两台测试机
+```
+
+- 脚本把 `<ref>` 的文件树打成一个独立快照提交（git bundle）传到测试机，测试机不需要 GitHub 登录，也不受 `ssh praise-cloud` 在各台 Mac 上以 root 还是 ubuntu 登录的影响。快照只有一个提交，历史深度和 CI 的浅检出相同。
+- 退出码：`0` 全部通过，`1` 有测试失败，`2` 参数错误，`3` 打包、传输或连接失败。完整日志存在 `<仓>/_tmp/fleet-pr-test/`，终端只显示每台机器最后 40 行和一行结论。
+- PR 正文「已验证」按本节要求写：运行设备、`fleet-pr-test.sh` 命令和退出码。
+- 执行器真源在 `PraiseZhu/ai-workspace` 的 `claude/scripts/fleet/runners/`，由同步管家装到测试机，不在测试机上手改；`run-pr-test --repo ... --ref ...` 与 `D:/Users/praise/AI-Agent/scripts/win-pr-test.sh` 等旧入口已停用。
 
 ### 什么时候必须同时跑齐 `praise-cloud` + `praise-playstation`？
 

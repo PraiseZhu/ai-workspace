@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -8,11 +9,15 @@ import { fileURLToPath } from 'node:url';
 
 import {
   FLEET_DEVICES,
+  GATEWAY_DEVICES,
   acquireSingleInstanceLock,
+  buildGatewayFinalizeScript,
+  buildGatewayRepoSyncScript,
   formatBriefingSummary,
   isIgnoredRelPath,
   parseCliArgs,
   reconcileScope,
+  shQuote,
 } from './sync-fleet.mjs';
 import { applyHarnessLive, mergeCodexConfigToml, renderClaudeSettings } from './apply-harness-live.mjs';
 
@@ -357,4 +362,126 @@ test('pre-agent-model-route accepts full gateway model IDs and sonnet->opus gate
   });
   assert.match(summary, /adjudicate=claude-opus-5-5\/medium/);
   assert.doesNotMatch(summary, /pr_merge|retired-should-not-appear/);
+});
+
+test('gateway roster is harness-only praise-cloud, disjoint from the 5 workstations, and never bwh-la', () => {
+  assert.deepEqual(
+    GATEWAY_DEVICES.map((g) => g.id),
+    ['praise-cloud'],
+  );
+  const fleetIds = new Set(FLEET_DEVICES.map((d) => d.id));
+  for (const gw of GATEWAY_DEVICES) {
+    assert.equal(fleetIds.has(gw.id), false);
+    assert.equal(gw.serviceUser, 'cindy');
+    assert.equal(gw.aiAgentDir, '/home/cindy/AI-Agent');
+    assert.equal(/bwh|vps|praise-linux/i.test(`${gw.id} ${gw.sshHost}`), false);
+    assert.equal(existsSync(join(REPO_ROOT, gw.testRunner.src)), true);
+  }
+  const opts = parseCliArgs(['gateway', '--dry-run']);
+  assert.equal(opts.mode, 'gateway');
+  assert.equal(opts.dryRun, true);
+  assert.equal(parseCliArgs(['sync', '--skip-gateways']).skipGateways, true);
+  assert.equal(parseCliArgs(['sync']).skipGateways, false);
+  assert.equal(shQuote("it's"), `'it'\\''s'`);
+});
+
+test('gateway repo sync script moves a snapshot aside once, fast-forwards clean clones, and never overwrites local edits', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gateway-sync-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+
+  // Fake sudo for the test: drop -n / -H / -u <user> and run the command as the current user.
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'sudo'),
+    '#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -n|-H) shift ;; -u) shift 2 ;; *) break ;; esac; done\nexec "$@"\n',
+    { mode: 0o755 },
+  );
+
+  const src = join(root, 'upstream');
+  mkdirSync(src);
+  git(src, 'init', '-q', '-b', 'main');
+  git(src, 'config', 'user.email', 'fleet-test@example.invalid');
+  git(src, 'config', 'user.name', 'fleet-test');
+  const commit = (text) => {
+    writeFileSync(join(src, 'rules.md'), text);
+    git(src, 'add', 'rules.md');
+    git(src, 'commit', '-q', '-m', text.trim());
+  };
+  const bundle = join(root, 'ai-workspace.bundle');
+  const rebundle = () => {
+    rmSync(bundle, { force: true });
+    git(src, 'bundle', 'create', bundle, 'HEAD', 'main');
+  };
+  commit('v1\n');
+  rebundle();
+
+  // Same shape as the real gateway path: the repo directory name contains a space and starts as a non-Git snapshot.
+  const repoDir = join(root, 'gateway', 'Project ClaudeHome');
+  mkdirSync(repoDir, { recursive: true });
+  writeFileSync(join(repoDir, 'snapshot.txt'), 'tarball copy\n');
+  const run = () =>
+    execFileSync(
+      'bash',
+      ['-c', buildGatewayRepoSyncScript({ serviceUser: 'cindy', repoDir, bundlePath: bundle, slug: 'ai-workspace', stamp: 123 })],
+      { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } },
+    );
+
+  assert.match(run(), /GATEWAY_REPO=CLONED/);
+  assert.equal(readFileSync(join(`${repoDir}.pre-git-123`, 'snapshot.txt'), 'utf8'), 'tarball copy\n');
+  assert.equal(git(repoDir, 'rev-parse', 'HEAD'), git(src, 'rev-parse', 'HEAD'));
+  assert.equal(git(repoDir, 'remote', 'get-url', 'origin'), 'https://github.com/PraiseZhu/ai-workspace.git');
+
+  commit('v2\n');
+  rebundle();
+  assert.match(run(), /GATEWAY_REPO=SYNCED/);
+  assert.equal(git(repoDir, 'rev-parse', 'HEAD'), git(src, 'rev-parse', 'HEAD'));
+  assert.equal(readFileSync(join(repoDir, 'rules.md'), 'utf8'), 'v2\n');
+
+  writeFileSync(join(repoDir, 'rules.md'), 'edited on the gateway\n');
+  const before = git(repoDir, 'rev-parse', 'HEAD');
+  commit('v3\n');
+  rebundle();
+  assert.match(run(), /GATEWAY_REPO=DIRTY/);
+  assert.equal(git(repoDir, 'rev-parse', 'HEAD'), before);
+  assert.equal(readFileSync(join(repoDir, 'rules.md'), 'utf8'), 'edited on the gateway\n');
+});
+
+test('gateway finalize script applies the harness as the service user and installs the runner only when present', () => {
+  const [cloud] = GATEWAY_DEVICES;
+  const script = buildGatewayFinalizeScript(cloud);
+  const lines = script.split('\n');
+  assert.equal(lines[0], 'set -e');
+  assert.equal(
+    lines[1],
+    `sudo -n -u 'cindy' -H node '${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json`,
+  );
+  const src = `'${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/${cloud.testRunner.src}'`;
+  assert.equal(lines[2], `if [ -f ${src} ]; then`);
+  assert.equal(lines[3], `  sudo -n install -m 755 ${src} '${cloud.testRunner.dst}'`);
+  assert.equal(lines[5], `  sudo -n ln -sfn '${cloud.testRunner.dst}' '/home/ubuntu/bin/run-pr-test.sh'`);
+  assert.equal(buildGatewayFinalizeScript({ ...cloud, testRunner: null }).includes('install'), false);
+});
+
+test('renderClaudeSettings drops the tab-title hook on the Linux gateway and keeps it on macOS', () => {
+  const shared = JSON.parse(readFileSync(join(REPO_ROOT, 'claude', 'settings.shared.json'), 'utf8'));
+  const stale = {
+    hooks: {
+      UserPromptSubmit: [
+        { hooks: [{ type: 'command', command: 'bash "/home/cindy/AI-Agent/Claude/capabilities/source/scripts/set-tab-title.sh"' }] },
+      ],
+    },
+  };
+  const render = (platform, home) =>
+    renderClaudeSettings(stale, shared, {
+      platform,
+      homeDir: home,
+      claudeDir: `${home}/.claude`,
+      aiAgentDir: `${home}/AI-Agent`,
+      hasTokenOptimizer: false,
+    });
+  const commands = (s) => Object.values(s.hooks || {}).flat().flatMap((g) => g.hooks.map((h) => h.command));
+  assert.equal(commands(render('linux', '/home/cindy')).some((c) => c.includes('set-tab-title.sh')), false);
+  assert.equal(commands(render('darwin', '/Users/praise')).some((c) => c.includes('set-tab-title.sh')), true);
 });

@@ -9,6 +9,9 @@
  *   3. m4-pro            (Mac mini M4 Pro, local host, priority 3)
  *   4. m3max             (MacBook Pro M3 Max, priority 4)
  *   5. praise-playstation (Windows PC, priority 5)
+ * Plus harness-only rule sync to the remote model gateway `praise-cloud` (GATEWAY_DEVICES): the two rule repos
+ * arrive by `git bundle` and `apply-harness-live` runs as the gateway service user. Gateways never join
+ * workspace/Obsidian scopes, and `bwh-la` is still never touched.
  *
  * Anti-hang & safety guarantees:
  *   - PID-checked single-instance lock (`state/sync.lock`, auto-reclaims dead PID or stale >15m lock)
@@ -87,6 +90,30 @@ export const FLEET_DEVICES = [
     winTmpBashDir: '/d/Users/praise/_tmp/fleet-sync',
     obsidianDir: null,
   },
+];
+
+// Remote model gateways: harness-only targets. Sessions whose model runs on a gateway load the gateway service
+// user's ~/.claude rules, so the two rule repos are bundled there (no GitHub credentials needed) and
+// apply-harness-live runs as that user. The Linux PR test runner is installed in the same pass.
+export const GATEWAY_DEVICES = [
+  {
+    id: 'praise-cloud',
+    os: 'linux',
+    sshHost: 'praise-cloud',
+    serviceUser: 'cindy',
+    aiAgentDir: '/home/cindy/AI-Agent',
+    stageDir: '/tmp/fleet-gateway-sync',
+    testRunner: {
+      src: 'claude/scripts/fleet/runners/linux-pr-test.sh',
+      dst: '/usr/local/bin/run-pr-test',
+      user: 'ubuntu',
+    },
+  },
+];
+
+const GATEWAY_REPOS = [
+  { slug: 'project-skills', dirName: 'Project Skills' },
+  { slug: 'ai-workspace', dirName: 'Project ClaudeHome' },
 ];
 
 // Non-Git subdirectories inside AI-Agent that carry personal governance/workflow habits
@@ -976,6 +1003,183 @@ async function runHarnessApplyOnDeviceAsync(dev, selfId, dryRun) {
   return r.ok ? JSON.parse(r.stdout) : { error: r.stderr.trim().slice(0, 200) };
 }
 
+// ── Remote Model Gateway Sync (harness-only) ────────────────────────────────
+
+export function shQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Remote script (run by the SSH login user, root or ubuntu) that makes `repoDir` a clean `main` checkout of the
+ * bundle, owned by the gateway service user. A pre-existing non-Git snapshot is moved aside once, never deleted;
+ * a dirty checkout is left untouched. Prints exactly one `GATEWAY_REPO=<CLONED|SYNCED|DIRTY>` line.
+ */
+export function buildGatewayRepoSyncScript({ serviceUser, repoDir, bundlePath, slug, stamp }) {
+  const as = `sudo -n -u ${shQuote(serviceUser)} -H`;
+  const repo = shQuote(repoDir);
+  const bundle = shQuote(bundlePath);
+  return [
+    'set -e',
+    `if ${as} test -d ${shQuote(`${repoDir}/.git`)}; then`,
+    `  if [ -n "$(${as} git -C ${repo} status --porcelain)" ]; then echo GATEWAY_REPO=DIRTY; exit 0; fi`,
+    `  ${as} git -C ${repo} fetch -q ${bundle} +main:refs/remotes/bundle/main`,
+    `  ${as} git -C ${repo} checkout -q main`,
+    `  ${as} git -C ${repo} merge -q --ff-only refs/remotes/bundle/main`,
+    '  echo GATEWAY_REPO=SYNCED',
+    'else',
+    `  if ${as} test -e ${repo}; then ${as} mv ${repo} ${shQuote(`${repoDir}.pre-git-${stamp}`)}; fi`,
+    `  ${as} mkdir -p ${shQuote(posix.dirname(repoDir))}`,
+    `  ${as} git clone -q -b main ${bundle} ${repo}`,
+    `  ${as} git -C ${repo} remote set-url origin ${shQuote(`https://github.com/PraiseZhu/${slug}.git`)}`,
+    '  echo GATEWAY_REPO=CLONED',
+    'fi',
+  ].join('\n');
+}
+
+/** Remote script: apply-harness-live as the service user (prints its JSON), then install the PR test runner. */
+export function buildGatewayFinalizeScript({ serviceUser, aiAgentDir, testRunner }) {
+  const repoRoot = `${aiAgentDir}/Claude/projects/Project ClaudeHome`;
+  const lines = [
+    'set -e',
+    `sudo -n -u ${shQuote(serviceUser)} -H node ${shQuote(`${repoRoot}/sync/apply-harness-live.mjs`)} --json`,
+  ];
+  if (testRunner) {
+    const src = shQuote(`${repoRoot}/${testRunner.src}`);
+    const userBin = `/home/${testRunner.user}/bin`;
+    lines.push(
+      `if [ -f ${src} ]; then`,
+      `  sudo -n install -m 755 ${src} ${shQuote(testRunner.dst)}`,
+      `  sudo -n -u ${shQuote(testRunner.user)} mkdir -p ${shQuote(userBin)}`,
+      `  sudo -n ln -sfn ${shQuote(testRunner.dst)} ${shQuote(`${userBin}/run-pr-test.sh`)}`,
+      'fi',
+    );
+  }
+  return lines.join('\n');
+}
+
+function runGatewaySshAsync(gw, script, { timeout = 60_000 } = {}) {
+  return runAsync('ssh', [...SSH_COMMON_ARGS, gw.sshHost, script], { timeout });
+}
+
+async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs = Date.now() } = {}) {
+  const t0 = Date.now();
+  const probe = await runGatewaySshAsync(gw, 'echo READY', { timeout: 10_000 });
+  if (!probe.ok || !probe.stdout.includes('READY')) {
+    return {
+      online: false,
+      error: `不可达：${(probe.stderr || (probe.timedOut ? 'timeout' : 'unreachable')).trim().slice(0, 160)}`,
+    };
+  }
+  const out = { online: true, repos: {} };
+  const stage = `${gw.stageDir}-${process.pid}-${nowMs}`;
+  let staged = false;
+  try {
+    for (const { slug, dirName } of GATEWAY_REPOS) {
+      const localRepo = join(selfDev.aiAgentDir, 'Claude/projects', dirName);
+      const remoteRepo = `${gw.aiAgentDir}/Claude/projects/${dirName}`;
+      if (!existsSync(join(localRepo, '.git'))) {
+        out.repos[slug] = { action: 'missing-local' };
+        continue;
+      }
+      const head = (await runLocalAsync('git', ['-C', localRepo, 'rev-parse', 'HEAD'])).stdout.trim();
+      const remoteHead = await runGatewaySshAsync(
+        gw,
+        `sudo -n -u ${shQuote(gw.serviceUser)} -H git -C ${shQuote(remoteRepo)} rev-parse HEAD 2>/dev/null || echo MISSING`,
+        { timeout: 15_000 },
+      );
+      if (remoteHead.ok && remoteHead.stdout.trim() === head) {
+        out.repos[slug] = { action: 'uptodate', head };
+        continue;
+      }
+      if (dryRun) {
+        out.repos[slug] = { action: 'would-bundle-sync', from: remoteHead.stdout.trim(), to: head };
+        continue;
+      }
+      if (!staged) {
+        const mk = await runGatewaySshAsync(gw, `mkdir -p ${shQuote(stage)} && chmod 755 ${shQuote(stage)}`, {
+          timeout: 15_000,
+        });
+        if (!mk.ok) {
+          out.error = `建临时目录失败：${mk.stderr.trim().slice(0, 160)}`;
+          return out;
+        }
+        staged = true;
+      }
+      const bundleLocal = join(scratchDir, `gateway-${gw.id}-${slug}.bundle`);
+      const b = await runLocalAsync('git', ['-C', localRepo, 'bundle', 'create', bundleLocal, 'HEAD', 'main'], {
+        timeout: 45_000,
+      });
+      if (!b.ok) {
+        out.repos[slug] = { action: 'bundle-create-failed', error: b.stderr.trim().slice(0, 160) };
+        continue;
+      }
+      const remoteBundle = `${stage}/${slug}.bundle`;
+      const up = await scpToRemoteAsync(bundleLocal, gw.sshHost, remoteBundle, { timeout: 120_000 });
+      if (!up.ok) {
+        out.repos[slug] = { action: 'bundle-scp-failed', error: up.stderr.trim().slice(0, 160) };
+        continue;
+      }
+      const script = buildGatewayRepoSyncScript({
+        serviceUser: gw.serviceUser,
+        repoDir: remoteRepo,
+        bundlePath: remoteBundle,
+        slug,
+        stamp: nowMs,
+      });
+      const r = await runGatewaySshAsync(gw, script, { timeout: 90_000 });
+      const m = r.stdout.match(/GATEWAY_REPO=(CLONED|SYNCED|DIRTY)/);
+      out.repos[slug] =
+        r.ok && m
+          ? { action: m[1].toLowerCase(), head }
+          : { action: 'apply-failed', error: (r.stderr || r.stdout).trim().slice(0, 200) };
+    }
+
+    const notReady = Object.entries(out.repos).filter(
+      ([, v]) => !['uptodate', 'synced', 'cloned', 'would-bundle-sync'].includes(v.action),
+    );
+    if (notReady.length > 0) {
+      out.error = `规则仓未同步（${notReady.map(([k, v]) => `${k}=${v.action}`).join('，')}），本轮跳过装配`;
+      return out;
+    }
+    if (dryRun) return out;
+
+    const fin = await runGatewaySshAsync(gw, buildGatewayFinalizeScript(gw), { timeout: 120_000 });
+    const lastLine = fin.stdout.trim().split('\n').filter(Boolean).pop() || '';
+    if (!fin.ok) {
+      out.error = `装配失败：${(fin.stderr || fin.stdout).trim().slice(0, 200)}`;
+      return out;
+    }
+    try {
+      const h = JSON.parse(lastLine);
+      out.harness = {
+        claudeFilesUpdated: h.claudeFilesUpdated,
+        claudeSettingsChanged: h.claudeSettingsChanged,
+        agentsSkillLinks: h.agentsSkillLinks,
+      };
+    } catch {
+      out.error = `装配输出不是 JSON：${lastLine.slice(0, 120)}`;
+    }
+    return out;
+  } finally {
+    if (staged) await runGatewaySshAsync(gw, `rm -rf ${shQuote(stage)}`, { timeout: 15_000 });
+    out.durationMs = Date.now() - t0;
+  }
+}
+
+async function syncAllGatewaysAsync(selfDev, scratchDir, { dryRun = false, nowMs = Date.now() } = {}) {
+  const summary = {};
+  const alerts = [];
+  for (const gw of GATEWAY_DEVICES) {
+    try {
+      summary[gw.id] = await syncGatewayAsync(gw, selfDev, scratchDir, { dryRun, nowMs });
+    } catch (err) {
+      summary[gw.id] = { online: false, error: String(err.message || err).slice(0, 200) };
+    }
+    if (summary[gw.id].error) alerts.push(`网关 ${gw.id} 规则同步未完成：${summary[gw.id].error}`);
+  }
+  return { summary, alerts };
+}
+
 // ── Full Fleet Sync Orchestrator (Parallel) ─────────────────────────────────
 
 function readJsonOr(filePath, fallback) {
@@ -1028,6 +1232,7 @@ export async function runFleetSync({
   dryRun = false,
   allowMassDelete = false,
   skipObsidian = false,
+  skipGateways = false,
 } = {}) {
   const tStart = Date.now();
   const nowMs = tStart;
@@ -1166,6 +1371,16 @@ export async function runFleetSync({
       }),
     );
     timingsMs.harness = Date.now() - tHarness;
+
+    // 3b. Remote model gateways: rule repos + harness for the gateway service user (never workspace/Obsidian scopes)
+    const tGateways = Date.now();
+    let gatewaySummary = {};
+    if (!skipGateways && selfDev) {
+      const gw = await syncAllGatewaysAsync(selfDev, scratchDir, { dryRun, nowMs });
+      gatewaySummary = gw.summary;
+      alerts.push(...gw.alerts);
+    }
+    timingsMs.gateways = Date.now() - tGateways;
 
     // Helper to execute parallel 3-phase file sync for a scope ('workspace' or 'obsidian')
     const executeScopeSyncAsync = async (
@@ -1382,6 +1597,7 @@ export async function runFleetSync({
               },
         ]),
       ),
+      gateways: gatewaySummary,
       workspaceDocs: {
         canonicalFiles: workspaceSync.canonicalFiles,
         distributedCount: workspaceSync.distributedCount,
@@ -1406,31 +1622,69 @@ export async function runFleetSync({
   }
 }
 
+/** Gateway-only pass (CLI `gateway`); takes the same lock as the full sync so the two never overlap. */
+export async function runGatewaySync({
+  stateDir = join(DEFAULT_REPO_ROOT, '_tmp', 'fleet-state'),
+  dryRun = false,
+} = {}) {
+  const nowMs = Date.now();
+  const lock = acquireSingleInstanceLock(join(stateDir, 'sync.lock'), nowMs);
+  if (!lock.acquired) {
+    return { status: 'SKIPPED_LOCKED', holderPid: lock.holderPid, gateways: {}, alerts: [] };
+  }
+  const scratchDir = join(tmpdir(), `fleet-gateway-${process.pid}-${nowMs}`);
+  mkdirSync(scratchDir, { recursive: true });
+  try {
+    const selfId = detectSelfDeviceId();
+    const selfDev = FLEET_DEVICES.find((d) => d.id === selfId);
+    if (!selfDev) return { status: 'ATTENTION', gateways: {}, alerts: [`无法识别本机设备：${selfId}`] };
+    const { summary, alerts } = await syncAllGatewaysAsync(selfDev, scratchDir, { dryRun, nowMs });
+    return {
+      status: alerts.length > 0 ? 'ATTENTION' : 'OK',
+      timestamp: new Date(nowMs).toISOString(),
+      selfDevice: selfId,
+      dryRun,
+      gateways: summary,
+      alerts,
+    };
+  } finally {
+    rmSync(scratchDir, { recursive: true, force: true });
+    lock.release();
+  }
+}
+
 export function parseCliArgs(argv) {
   let mode = 'sync';
   let stateDir = process.env.FLEET_STATE_DIR || join(DEFAULT_REPO_ROOT, '_tmp', 'fleet-state');
   let dryRun = false;
   let allowMassDelete = false;
   let skipObsidian = false;
+  let skipGateways = false;
   let briefing = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === 'sync' || a === 'status' || a === 'check') mode = a;
+    if (a === 'sync' || a === 'status' || a === 'check' || a === 'gateway') mode = a;
     else if (a === '--dry-run') dryRun = true;
     else if (a === '--allow-mass-delete') allowMassDelete = true;
     else if (a === '--skip-obsidian') skipObsidian = true;
+    else if (a === '--skip-gateways') skipGateways = true;
     else if (a === '--briefing') briefing = true;
     else if (a === '--state-dir' && argv[i + 1]) {
       stateDir = resolve(argv[i + 1]);
       i += 1;
     }
   }
-  return { mode, stateDir, dryRun, allowMassDelete, skipObsidian, briefing };
+  return { mode, stateDir, dryRun, allowMassDelete, skipObsidian, skipGateways, briefing };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const opts = parseCliArgs(process.argv.slice(2));
+  if (opts.mode === 'gateway') {
+    const report = await runGatewaySync(opts);
+    console.log(JSON.stringify(report, null, 2));
+    process.exit(report.status === 'OK' ? 0 : 1);
+  }
   if (opts.mode === 'status') {
     const report = readJsonOr(join(opts.stateDir, 'last_sync_report.json'), { status: 'NEVER_RUN' });
     const devices = readJsonOr(join(opts.stateDir, 'devices_status.json'), {});
