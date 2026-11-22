@@ -1,0 +1,1244 @@
+#!/usr/bin/env node
+/**
+ * sync-fleet.mjs — Zero-hang, deterministic 5-device workspace & harness synchronization engine.
+ *
+ * Designed to run on `m4-pro` under Cindy Partner「工作台同步管家」.
+ * Strictly manages 5 personal devices ONLY (Linux gateway `bwh-la` / `Praise-VPS` is NEVER touched):
+ *   1. m1-max            (MacBook Pro, priority 1)
+ *   2. m2-air            (MacBook Air, priority 2)
+ *   3. m4-pro            (Mac mini M4 Pro, local host, priority 3)
+ *   4. m3max             (MacBook Pro M3 Max, priority 4)
+ *   5. praise-playstation (Windows PC, priority 5)
+ *
+ * Anti-hang & safety guarantees:
+ *   - PID-checked single-instance lock (`state/sync.lock`, auto-reclaims dead PID or stale >15m lock)
+ *   - 5s SSH ConnectTimeout + 8s probe timeout + 60s–90s bounded step timeout (`stdio: ['ignore', 'pipe', 'pipe']`)
+ *   - Windows PC uses standalone tar + script via `scp` (`praise-playstation`) + `ssh praise-win-bash` (zero binary stdin piping)
+ *   - Clean `main`/`master` Git repos fast-forwarded (`git pull --ff-only`); dirty/branch repos untouched & preserved
+ *   - Private GitHub repos (`Project Skills`, `Project ClaudeHome`) pushed to Windows via incremental `git bundle`
+ *   - Non-Git workspace docs + 4-Mac `Obsidian` synced via 3-phase `Collect -> Reconcile -> Distribute`
+ *     with SHA-256 deduplication, 180-day tombstones, lossless conflict archiving, and mass-delete safety gate.
+ */
+
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, posix, relative, resolve } from 'node:path';
+import { homedir, hostname, tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const DEFAULT_REPO_ROOT = resolve(HERE, '..');
+
+export const FLEET_DEVICES = [
+  {
+    id: 'm1-max',
+    priority: 1,
+    os: 'darwin',
+    sshHost: 'm1-max',
+    aiAgentDir: '/Users/praise/AI-Agent',
+    obsidianDir: '/Users/praise/Obsidian',
+  },
+  {
+    id: 'm2-air',
+    priority: 2,
+    os: 'darwin',
+    sshHost: 'm2-air',
+    aiAgentDir: '/Users/praise/AI-Agent',
+    obsidianDir: '/Users/praise/Obsidian',
+  },
+  {
+    id: 'm4-pro',
+    priority: 3,
+    os: 'darwin',
+    sshHost: 'm4-pro',
+    aiAgentDir: '/Users/praise/AI-Agent',
+    obsidianDir: '/Volumes/AKB2/Obsidian',
+  },
+  {
+    id: 'm3max',
+    priority: 4,
+    os: 'darwin',
+    sshHost: 'm3max',
+    aiAgentDir: '/Users/praise/AI-Agent',
+    obsidianDir: '/Users/praise/Obsidian',
+  },
+  {
+    id: 'praise-playstation',
+    priority: 5,
+    os: 'win32',
+    sshHost: 'praise-win-bash',
+    scpHost: 'praise-playstation',
+    aiAgentDir: 'D:/Users/praise/AI-Agent',
+    bashAiAgentDir: '/d/Users/praise/AI-Agent',
+    winTmpScpDir: 'D:/Users/praise/_tmp/fleet-sync',
+    winTmpBashDir: '/d/Users/praise/_tmp/fleet-sync',
+    obsidianDir: null,
+  },
+];
+
+// Non-Git subdirectories inside AI-Agent that carry personal governance/workflow habits
+export const WORKSPACE_DOC_SUBDIRS = [
+  'Codex/plans',
+  'Codex/reviews',
+  'Codex/references',
+  'Codex/history',
+  'Codex/templates',
+  'Codex/archive',
+  'Antigravity/workflows',
+  'Antigravity/tasks',
+  'Antigravity/capabilities/source',
+  'Antigravity/reference/history',
+  'Claude/reference/code-style',
+  'Claude/reference/devices',
+  'Claude/capabilities/source/scripts',
+  'Claude/capabilities/source/bin',
+];
+
+const FORBIDDEN_SEGMENTS = new Set([
+  '.git',
+  'node_modules',
+  '.venv',
+  'venv',
+  'dist',
+  'build',
+  '.next',
+  'target',
+  '__pycache__',
+  '.pytest_cache',
+  '.cache',
+  '_tmp',
+  '.worktrees',
+  '.cindy-worktrees',
+  '.stfolder',
+  '.trash',
+]);
+
+const SENSITIVE_NAME_RE =
+  /(^|\/)(auth\.json|credentials?[^/]*\.(json|ya?ml)|id_(rsa|ed25519)[^/]*|\.env(\.[^/]*)?)$|\.(pem|key|p12|pfx|sqlite(-wal|-shm)?|db|log|token\.json)$/i;
+
+export const MAX_SYNC_FILE_BYTES = 25 * 1024 * 1024; // 25 MB safety cap
+export const OFFLINE_ALERT_MS = 72 * 3600 * 1000; // 72 hours
+export const LOCK_STALE_MS = 15 * 60 * 1000; // 15 minutes
+export const TOMBSTONE_TTL_MS = 180 * 86400 * 1000; // 180 days
+
+export function isIgnoredRelPath(relPath) {
+  const norm = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!norm) return true;
+  const parts = norm.split('/');
+  for (const part of parts) {
+    if (!part || part === '.' || part === '..') return true;
+    if (FORBIDDEN_SEGMENTS.has(part)) return true;
+    if (part === '.DS_Store' || part === 'Thumbs.db' || part.startsWith('._')) return true;
+    if (part.startsWith('.stignore') || part.includes('.sync-conflict-')) return true;
+    if (part.endsWith('.bak') || /\.bak[-.]/.test(part)) return true;
+  }
+  if (norm.startsWith('.obsidian/workspace') && norm.endsWith('.json')) return true;
+  if (SENSITIVE_NAME_RE.test(norm)) return true;
+  return false;
+}
+
+export function acquireSingleInstanceLock(lockPath, nowMs = Date.now()) {
+  mkdirSync(dirname(lockPath), { recursive: true });
+  if (existsSync(lockPath)) {
+    try {
+      const existing = JSON.parse(readFileSync(lockPath, 'utf8'));
+      const ageMs = nowMs - (existing.startedAtMs || 0);
+      let alive = false;
+      if (Number.isInteger(existing.pid) && existing.pid > 0 && existing.pid !== process.pid) {
+        try {
+          process.kill(existing.pid, 0);
+          alive = true;
+        } catch {
+          alive = false;
+        }
+      }
+      if (alive && ageMs >= 0 && ageMs < LOCK_STALE_MS) {
+        return { acquired: false, holderPid: existing.pid, ageMs };
+      }
+    } catch {
+      // corrupt lock -> overwrite
+    }
+  }
+  const payload = { pid: process.pid, startedAtMs: nowMs, host: hostname() };
+  const tmp = `${lockPath}.tmp-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(payload));
+  renameSync(tmp, lockPath);
+  return {
+    acquired: true,
+    release() {
+      try {
+        const cur = JSON.parse(readFileSync(lockPath, 'utf8'));
+        if (cur.pid === process.pid) unlinkSync(lockPath);
+      } catch {
+        // already released
+      }
+    },
+  };
+}
+
+/**
+ * Pure deterministic 3-way/N-way reconciliation engine across online devices.
+ */
+export function reconcileScope({
+  devices = FLEET_DEVICES,
+  onlineIds = [],
+  manifests = {},
+  baselines = {},
+  tombstones = {},
+  nowMs = Date.now(),
+  massDeleteRatio = 0.15,
+  massDeleteMinCount = 10,
+  tombstoneTtlMs = TOMBSTONE_TTL_MS,
+  allowMassDelete = false,
+}) {
+  const priorityMap = new Map(devices.map((d, idx) => [d.id, d.priority ?? idx + 1]));
+  const orderedOnline = [...onlineIds].sort(
+    (a, b) => (priorityMap.get(a) ?? 99) - (priorityMap.get(b) ?? 99),
+  );
+
+  // Prune expired tombstones
+  const nextTombstones = {};
+  for (const [rel, t] of Object.entries(tombstones || {})) {
+    if (!isIgnoredRelPath(rel) && t && nowMs - (t.deletedAtMs || 0) <= tombstoneTtlMs) {
+      nextTombstones[rel] = { ...t };
+    }
+  }
+
+  // Mass-delete safety gate per online device
+  const massDeleteBlocked = new Set();
+  const alerts = [];
+  for (const devId of orderedOnline) {
+    const base = baselines[devId] || {};
+    const cur = manifests[devId] || {};
+    const baseKeys = Object.keys(base).filter((k) => !isIgnoredRelPath(k));
+    if (baseKeys.length >= massDeleteMinCount) {
+      let missingCount = 0;
+      for (const k of baseKeys) {
+        if (!cur[k]) missingCount += 1;
+      }
+      if (
+        !allowMassDelete &&
+        missingCount > massDeleteMinCount &&
+        missingCount / baseKeys.length > massDeleteRatio
+      ) {
+        massDeleteBlocked.add(devId);
+        alerts.push(
+          `防误删安全闸拦截：${devId} 单轮减少 ${missingCount}/${baseKeys.length} 个文件，已暂停采信该设备的删除操作`,
+        );
+      }
+    }
+  }
+
+  const allPaths = new Set();
+  for (const devId of orderedOnline) {
+    for (const k of Object.keys(manifests[devId] || {})) {
+      if (!isIgnoredRelPath(k)) allPaths.add(k);
+    }
+    for (const k of Object.keys(baselines[devId] || {})) {
+      if (!isIgnoredRelPath(k)) allPaths.add(k);
+    }
+  }
+
+  const canonical = {}; // relPath -> { sha256, mtimeMs, size, sourceDevice }
+  const conflicts = [];
+  const bootstrapDivergences = [];
+  const actions = Object.fromEntries(
+    orderedOnline.map((id) => [id, { toUploadFrom: [], toReceive: [], toDelete: [] }]),
+  );
+
+  for (const relPath of [...allPaths].sort()) {
+    const presentDevs = orderedOnline.filter((id) => Boolean(manifests[id]?.[relPath]));
+    const deletedByDevs = orderedOnline.filter(
+      (id) =>
+        Boolean(baselines[id]?.[relPath]) &&
+        !manifests[id]?.[relPath] &&
+        !massDeleteBlocked.has(id),
+    );
+    const existingTomb = nextTombstones[relPath];
+
+    const survivors = [];
+    for (const devId of presentDevs) {
+      const entry = manifests[devId][relPath];
+      const baseEntry = baselines[devId]?.[relPath];
+      const hadBase = Boolean(baseEntry);
+      const changedSinceBase = !hadBase || baseEntry.sha256 !== entry.sha256;
+
+      // Check if an offline device came back with a stale tombstoned file
+      if (existingTomb && !hadBase) {
+        if (
+          entry.sha256 === existingTomb.prevSha256 ||
+          (entry.mtimeMs || 0) <= (existingTomb.deletedAtMs || 0)
+        ) {
+          continue;
+        }
+      }
+      if (existingTomb && hadBase && !changedSinceBase) {
+        continue;
+      }
+      // If another device deleted this file and this device did NOT modify it since baseline, deletion wins
+      if (deletedByDevs.length > 0 && hadBase && !changedSinceBase) {
+        continue;
+      }
+      survivors.push({
+        devId,
+        sha256: entry.sha256,
+        mtimeMs: entry.mtimeMs || 0,
+        size: entry.size || 0,
+        hadBase,
+        changedSinceBase,
+        isBootstrap: Object.keys(baselines[devId] || {}).length === 0,
+      });
+    }
+
+    if (survivors.length === 0) {
+      if (deletedByDevs.length > 0 || existingTomb) {
+        const delDev = deletedByDevs[0];
+        nextTombstones[relPath] = existingTomb || {
+          deletedAtMs: nowMs,
+          deletedBy: delDev,
+          prevSha256: baselines[delDev]?.[relPath]?.sha256 || '',
+        };
+        for (const devId of presentDevs) {
+          if (!massDeleteBlocked.has(devId)) {
+            actions[devId].toDelete.push(relPath);
+          }
+        }
+      }
+      continue;
+    }
+
+    // Survivors exist -> clear any tombstone
+    delete nextTombstones[relPath];
+
+    // Group survivors by SHA-256 (content deduplication)
+    const bySha = new Map();
+    for (const s of survivors) {
+      if (!bySha.has(s.sha256)) {
+        bySha.set(s.sha256, {
+          sha256: s.sha256,
+          maxMtimeMs: s.mtimeMs,
+          size: s.size,
+          bestDev: s.devId,
+          bestPriority: priorityMap.get(s.devId) ?? 99,
+          anyChangedNonBootstrap: s.changedSinceBase && !s.isBootstrap,
+          anyBootstrap: s.isBootstrap,
+          devs: [s.devId],
+        });
+      } else {
+        const g = bySha.get(s.sha256);
+        g.devs.push(s.devId);
+        if (s.mtimeMs > g.maxMtimeMs) g.maxMtimeMs = s.mtimeMs;
+        const prio = priorityMap.get(s.devId) ?? 99;
+        if (prio < g.bestPriority) {
+          g.bestPriority = prio;
+          g.bestDev = s.devId;
+        }
+        if (s.changedSinceBase && !s.isBootstrap) g.anyChangedNonBootstrap = true;
+        if (s.isBootstrap) g.anyBootstrap = true;
+      }
+    }
+
+    const groups = [...bySha.values()];
+    let candidateGroups = groups;
+    const genuinelyEditedGroups = groups.filter((g) => g.anyChangedNonBootstrap);
+    if (genuinelyEditedGroups.length > 0) {
+      candidateGroups = genuinelyEditedGroups;
+    }
+
+    candidateGroups.sort((a, b) => {
+      if (b.maxMtimeMs !== a.maxMtimeMs) return b.maxMtimeMs - a.maxMtimeMs;
+      return a.bestPriority - b.bestPriority;
+    });
+
+    const winner = candidateGroups[0];
+    canonical[relPath] = {
+      sha256: winner.sha256,
+      mtimeMs: winner.maxMtimeMs,
+      size: winner.size,
+      sourceDevice: winner.bestDev,
+    };
+
+    if (groups.length > 1) {
+      const losingGroups = groups.filter((g) => g.sha256 !== winner.sha256);
+      // Real multi-device conflict if >= 2 genuinely edited groups diverged
+      if (genuinelyEditedGroups.length >= 2) {
+        conflicts.push({
+          relPath,
+          winnerDevice: winner.bestDev,
+          winnerSha256: winner.sha256,
+          losers: losingGroups.map((g) => ({ device: g.bestDev, sha256: g.sha256, mtimeMs: g.maxMtimeMs })),
+        });
+      } else if (losingGroups.some((g) => g.anyBootstrap)) {
+        bootstrapDivergences.push({
+          relPath,
+          winnerDevice: winner.bestDev,
+          winnerSha256: winner.sha256,
+          losers: losingGroups.map((g) => ({ device: g.bestDev, sha256: g.sha256, mtimeMs: g.maxMtimeMs })),
+        });
+      }
+    }
+
+    for (const devId of orderedOnline) {
+      const curSha = manifests[devId]?.[relPath]?.sha256;
+      if (curSha !== winner.sha256) {
+        actions[devId].toReceive.push({
+          relPath,
+          fromDevice: winner.bestDev,
+          sha256: winner.sha256,
+        });
+      }
+    }
+  }
+
+  return {
+    canonical,
+    nextTombstones,
+    conflicts,
+    bootstrapDivergences,
+    massDeleteBlocked: [...massDeleteBlocked],
+    alerts,
+    actions,
+  };
+}
+
+// ── Local & SSH Transport Helpers ────────────────────────────────────────────
+
+const SSH_COMMON_ARGS = [
+  '-o',
+  'BatchMode=yes',
+  '-o',
+  'ConnectTimeout=5',
+  '-o',
+  'ServerAliveInterval=5',
+  '-o',
+  'ServerAliveCountMax=2',
+  '-o',
+  'StrictHostKeyChecking=accept-new',
+];
+
+function detectSelfDeviceId() {
+  if (process.env.FLEET_SELF_ID) return process.env.FLEET_SELF_ID;
+  if (existsSync('/Volumes/AKB2/Obsidian')) return 'm4-pro';
+  const h = hostname().toLowerCase();
+  if (h.includes('mini') || h.includes('m4')) return 'm4-pro';
+  if (h.includes('air') || h.includes('m2')) return 'm2-air';
+  if (h.includes('m3')) return 'm3max';
+  if (process.platform === 'win32') return 'praise-playstation';
+  return 'm1-max';
+}
+
+function runLocal(cmd, args, { timeout = 60_000, cwd, env } = {}) {
+  const proc = spawnSync(cmd, args, {
+    cwd,
+    env: {
+      ...process.env,
+      PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${process.env.PATH || ''}`,
+      DEVELOPER_DIR: '/Library/Developer/CommandLineTools',
+      ...env,
+    },
+    encoding: 'utf8',
+    timeout,
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return {
+    ok: proc.status === 0,
+    status: proc.status,
+    stdout: proc.stdout || '',
+    stderr: proc.stderr || '',
+    timedOut: proc.error?.code === 'ETIMEDOUT',
+  };
+}
+
+function runMacSsh(sshHost, script, { timeout = 60_000 } = {}) {
+  const wrapped = `export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"; export DEVELOPER_DIR="/Library/Developer/CommandLineTools"; ${script}`;
+  const proc = spawnSync('ssh', [...SSH_COMMON_ARGS, sshHost, wrapped], {
+    encoding: 'utf8',
+    timeout,
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return {
+    ok: proc.status === 0,
+    status: proc.status,
+    stdout: proc.stdout || '',
+    stderr: proc.stderr || '',
+    timedOut: proc.error?.code === 'ETIMEDOUT',
+  };
+}
+
+function runWinBash(dev, bashCmd, { timeout = 60_000 } = {}) {
+  const proc = spawnSync('ssh', [...SSH_COMMON_ARGS, dev.sshHost], {
+    input: `${bashCmd}\n`,
+    encoding: 'utf8',
+    timeout,
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  return {
+    ok: proc.status === 0,
+    status: proc.status,
+    stdout: proc.stdout || '',
+    stderr: proc.stderr || '',
+    timedOut: proc.error?.code === 'ETIMEDOUT',
+  };
+}
+
+function scpToRemote(localPath, remoteHost, remotePath, { timeout = 90_000 } = {}) {
+  const proc = spawnSync('scp', [...SSH_COMMON_ARGS, localPath, `${remoteHost}:${remotePath}`], {
+    encoding: 'utf8',
+    timeout,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return { ok: proc.status === 0, stderr: proc.stderr || '' };
+}
+
+function scpFromRemote(remoteHost, remotePath, localPath, { timeout = 90_000 } = {}) {
+  mkdirSync(dirname(localPath), { recursive: true });
+  const proc = spawnSync('scp', [...SSH_COMMON_ARGS, `${remoteHost}:${remotePath}`, localPath], {
+    encoding: 'utf8',
+    timeout,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return { ok: proc.status === 0, stderr: proc.stderr || '' };
+}
+
+function probeDevice(dev, selfId) {
+  if (dev.id === selfId) return { online: true, latencyMs: 0 };
+  const t0 = Date.now();
+  const res =
+    dev.os === 'win32'
+      ? runWinBash(dev, 'echo READY', { timeout: 8_000 })
+      : runMacSsh(dev.sshHost, 'echo READY', { timeout: 8_000 });
+  return {
+    online: res.ok && res.stdout.includes('READY'),
+    latencyMs: Date.now() - t0,
+    error: res.ok ? '' : (res.stderr || 'unreachable').trim().slice(0, 160),
+  };
+}
+
+// ── Remote / Local Manifest Scanner Script ──────────────────────────────────
+
+function buildNodeScanSource(rootDir, subdirs) {
+  return `
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const rootDir = ${JSON.stringify(rootDir)};
+const subdirs = ${JSON.stringify(subdirs)};
+const FORBIDDEN = new Set(${JSON.stringify([...FORBIDDEN_SEGMENTS])});
+const MAX_BYTES = ${MAX_SYNC_FILE_BYTES};
+const SENSITIVE = /(^|\\/)((auth\\.json|credentials?[^/]*\\.(json|ya?ml)|id_(rsa|ed25519)[^/]*|\\.env(\\.[^/]*)?))$|\\.(pem|key|p12|pfx|sqlite(-wal|-shm)?|db|log|token\\.json)$/i;
+
+function ignored(rel) {
+  const norm = rel.replace(/\\\\/g, '/').replace(/^\\/+/, '');
+  if (!norm) return true;
+  for (const p of norm.split('/')) {
+    if (!p || FORBIDDEN.has(p) || p === '.DS_Store' || p === 'Thumbs.db' || p.startsWith('._') || p.startsWith('.stignore') || p.includes('.sync-conflict-') || p.endsWith('.bak') || /\\.bak[-.]/.test(p)) return true;
+  }
+  if (norm.startsWith('.obsidian/workspace') && norm.endsWith('.json')) return true;
+  if (SENSITIVE.test(norm)) return true;
+  return false;
+}
+
+const out = {};
+function walk(absBase, relPrefix) {
+  let entries;
+  try { entries = fs.readdirSync(absBase, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    const rel = relPrefix ? relPrefix + '/' + e.name : e.name;
+    if (ignored(rel)) continue;
+    const abs = path.join(absBase, e.name);
+    let st;
+    try { st = fs.lstatSync(abs); } catch { continue; }
+    if (st.isSymbolicLink()) continue;
+    if (st.isDirectory()) {
+      walk(abs, rel);
+    } else if (st.isFile() && st.size <= MAX_BYTES) {
+      try {
+        const buf = fs.readFileSync(abs);
+        const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+        out[rel] = { sha256, mtimeMs: Math.floor(st.mtimeMs), size: st.size };
+      } catch {}
+    }
+  }
+}
+
+if (fs.existsSync(rootDir)) {
+  if (!subdirs || subdirs.length === 0) {
+    walk(rootDir, '');
+  } else {
+    for (const sub of subdirs) {
+      const target = path.join(rootDir, sub);
+      if (fs.existsSync(target)) walk(target, sub);
+    }
+  }
+}
+process.stdout.write(JSON.stringify(out));
+`.trim();
+}
+
+function collectManifestOnDevice(dev, selfId, rootDir, subdirs, scratchDir) {
+  const code = buildNodeScanSource(rootDir, subdirs);
+  if (dev.id === selfId) {
+    const scriptFile = join(scratchDir, `scan-${dev.id}.cjs`);
+    writeFileSync(scriptFile, code);
+    const r = runLocal(process.execPath, [scriptFile], { timeout: 60_000 });
+    if (!r.ok) throw new Error(`local scan failed: ${r.stderr}`);
+    return JSON.parse(r.stdout);
+  }
+  if (dev.os === 'win32') {
+    const localScript = join(scratchDir, 'win-scan.cjs');
+    writeFileSync(localScript, code);
+    runWinBash(dev, `mkdir -p ${dev.winTmpBashDir}`, { timeout: 10_000 });
+    const cp = scpToRemote(localScript, dev.scpHost, `${dev.winTmpScpDir}/win-scan.cjs`, { timeout: 20_000 });
+    if (!cp.ok) throw new Error(`win scp scan script failed: ${cp.stderr}`);
+    const r = runWinBash(dev, `node ${dev.winTmpBashDir}/win-scan.cjs`, { timeout: 60_000 });
+    if (!r.ok) throw new Error(`win scan failed: ${r.stderr}`);
+    return JSON.parse(r.stdout);
+  }
+  const b64 = Buffer.from(code, 'utf8').toString('base64');
+  const r = runMacSsh(dev.sshHost, `echo '${b64}' | base64 -d | node`, { timeout: 60_000 });
+  if (!r.ok) throw new Error(`${dev.id} scan failed: ${r.stderr}`);
+  return JSON.parse(r.stdout);
+}
+
+function fetchFilesFromDevice(dev, selfId, rootDir, relPaths, stageRoot, scratchDir) {
+  if (relPaths.length === 0) return;
+  mkdirSync(stageRoot, { recursive: true });
+  if (dev.id === selfId) {
+    for (const rel of relPaths) {
+      const src = join(rootDir, rel);
+      const dst = join(stageRoot, rel);
+      if (existsSync(src)) {
+        mkdirSync(dirname(dst), { recursive: true });
+        copyFileSync(src, dst);
+      }
+    }
+    return;
+  }
+  const tarLocal = join(scratchDir, `pull-${dev.id}-${Date.now()}.tar`);
+  const listLocal = join(scratchDir, `pull-${dev.id}-${Date.now()}.list`);
+  writeFileSync(listLocal, `${relPaths.join('\n')}\n`);
+
+  if (dev.os === 'win32') {
+    scpToRemote(listLocal, dev.scpHost, `${dev.winTmpScpDir}/pull.list`, { timeout: 20_000 });
+    const r = runWinBash(
+      dev,
+      `cd "${dev.bashAiAgentDir}" && /c/Windows/System32/tar.exe -cf "${dev.winTmpBashDir}/pull.tar" -T "${dev.winTmpBashDir}/pull.list"`,
+      { timeout: 60_000 },
+    );
+    if (!r.ok) throw new Error(`win tar create failed: ${r.stderr}`);
+    const dl = scpFromRemote(dev.scpHost, `${dev.winTmpScpDir}/pull.tar`, tarLocal, { timeout: 60_000 });
+    if (!dl.ok) throw new Error(`win scp pull failed: ${dl.stderr}`);
+  } else {
+    const rList = `/tmp/fleet-pull-${process.pid}.list`;
+    const rTar = `/tmp/fleet-pull-${process.pid}.tar`;
+    const up = scpToRemote(listLocal, dev.sshHost, rList, { timeout: 20_000 });
+    if (!up.ok) throw new Error(`${dev.id} scp list failed: ${up.stderr}`);
+    const mk = runMacSsh(
+      dev.sshHost,
+      `COPYFILE_DISABLE=1 tar -C "${rootDir}" -cf "${rTar}" -T "${rList}" && rm -f "${rList}"`,
+      { timeout: 60_000 },
+    );
+    if (!mk.ok) throw new Error(`${dev.id} tar create failed: ${mk.stderr}`);
+    const dl = scpFromRemote(dev.sshHost, rTar, tarLocal, { timeout: 90_000 });
+    runMacSsh(dev.sshHost, `rm -f "${rTar}"`, { timeout: 10_000 });
+    if (!dl.ok) throw new Error(`${dev.id} scp tar failed: ${dl.stderr}`);
+  }
+  const ex = runLocal('tar', ['-xf', tarLocal, '-C', stageRoot], { timeout: 60_000 });
+  if (!ex.ok) throw new Error(`local tar extract failed: ${ex.stderr}`);
+}
+
+function pushDeltaToDevice(dev, selfId, rootDir, stageRoot, toReceiveRels, toDeleteRels, scratchDir) {
+  if (toReceiveRels.length === 0 && toDeleteRels.length === 0) return;
+
+  if (dev.id === selfId) {
+    for (const rel of toReceiveRels) {
+      const src = join(stageRoot, rel);
+      const dst = join(rootDir, rel);
+      if (existsSync(src)) {
+        mkdirSync(dirname(dst), { recursive: true });
+        copyFileSync(src, dst);
+      }
+    }
+    for (const rel of toDeleteRels) {
+      rmSync(join(rootDir, rel), { force: true });
+    }
+    return;
+  }
+
+  let tarLocal = null;
+  if (toReceiveRels.length > 0) {
+    tarLocal = join(scratchDir, `push-${dev.id}-${Date.now()}.tar`);
+    const listLocal = `${tarLocal}.list`;
+    writeFileSync(listLocal, `${toReceiveRels.join('\n')}\n`);
+    const mk = runLocal('tar', ['-C', stageRoot, '-cf', tarLocal, '-T', listLocal], {
+      timeout: 60_000,
+      env: { COPYFILE_DISABLE: '1' },
+    });
+    if (!mk.ok) throw new Error(`local push tar failed: ${mk.stderr}`);
+  }
+
+  const delScript =
+    toDeleteRels.length > 0
+      ? `const fs=require('fs'),path=require('path');for(const r of ${JSON.stringify(toDeleteRels)}){try{fs.rmSync(path.join(${JSON.stringify(rootDir)},r),{force:true});}catch{}}`
+      : '';
+
+  if (dev.os === 'win32') {
+    runWinBash(dev, `mkdir -p "${dev.winTmpBashDir}"`, { timeout: 10_000 });
+    if (tarLocal) {
+      const up = scpToRemote(tarLocal, dev.scpHost, `${dev.winTmpScpDir}/push.tar`, { timeout: 90_000 });
+      if (!up.ok) throw new Error(`win push scp failed: ${up.stderr}`);
+      const ex = runWinBash(
+        dev,
+        `/c/Windows/System32/tar.exe -xf "${dev.winTmpBashDir}/push.tar" -C "${dev.bashAiAgentDir}" && rm -f "${dev.winTmpBashDir}/push.tar"`,
+        { timeout: 60_000 },
+      );
+      if (!ex.ok) throw new Error(`win push extract failed: ${ex.stderr}`);
+    }
+    if (delScript) {
+      const delFile = join(scratchDir, 'win-del.cjs');
+      writeFileSync(delFile, delScript);
+      scpToRemote(delFile, dev.scpHost, `${dev.winTmpScpDir}/win-del.cjs`, { timeout: 20_000 });
+      runWinBash(dev, `node "${dev.winTmpBashDir}/win-del.cjs" && rm -f "${dev.winTmpBashDir}/win-del.cjs"`, {
+        timeout: 30_000,
+      });
+    }
+  } else {
+    if (tarLocal) {
+      const rTar = `/tmp/fleet-push-${process.pid}.tar`;
+      const up = scpToRemote(tarLocal, dev.sshHost, rTar, { timeout: 90_000 });
+      if (!up.ok) throw new Error(`${dev.id} push scp failed: ${up.stderr}`);
+      const ex = runMacSsh(
+        dev.sshHost,
+        `mkdir -p "${rootDir}" && tar -xf "${rTar}" -C "${rootDir}" && rm -f "${rTar}"`,
+        { timeout: 60_000 },
+      );
+      if (!ex.ok) throw new Error(`${dev.id} push extract failed: ${ex.stderr}`);
+    }
+    if (delScript) {
+      const b64 = Buffer.from(delScript, 'utf8').toString('base64');
+      runMacSsh(dev.sshHost, `echo '${b64}' | base64 -d | node`, { timeout: 30_000 });
+    }
+  }
+}
+
+// ── Git Repositories Alignment & Harness Wiring ─────────────────────────────
+
+const MAC_GIT_SCAN_SCRIPT = `
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const home = require('os').homedir();
+const ai = path.join(home, 'AI-Agent');
+const roots = [
+  path.join(ai, 'Claude/projects'),
+  path.join(ai, 'Antigravity/projects'),
+  path.join(ai, 'Claude/capabilities/source/tools'),
+];
+const direct = [path.join(ai, 'Claude/capabilities/source/Review-pr')];
+const repos = [];
+for (const r of roots) {
+  if (!fs.existsSync(r)) continue;
+  for (const e of fs.readdirSync(r, { withFileTypes: true })) {
+    if (e.isDirectory() && !e.name.startsWith('.') && !e.name.startsWith('_')) {
+      const p = path.join(r, e.name);
+      if (fs.existsSync(path.join(p, '.git'))) repos.push(p);
+    }
+  }
+}
+for (const d of direct) if (fs.existsSync(path.join(d, '.git'))) repos.push(d);
+
+const apply = process.env.FLEET_GIT_APPLY === '1';
+const out = { ffUpdated: [], cleanUpToDate: 0, dirtySkipped: [], branchSkipped: [], errors: [] };
+
+for (const repo of repos) {
+  const name = path.basename(repo);
+  const git = (args, timeout = 30000) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] });
+  const br = git(['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const branch = (br.stdout || '').trim();
+  if (!['main', 'master'].includes(branch)) {
+    out.branchSkipped.push({ name, branch: branch || 'detached' });
+    continue;
+  }
+  const st = git(['status', '--porcelain']);
+  if (st.status !== 0 || (st.stdout || '').trim() !== '') {
+    out.dirtySkipped.push(name);
+    continue;
+  }
+  const rem = git(['remote', 'get-url', 'origin']);
+  if (rem.status !== 0 || !(rem.stdout || '').includes('github.com')) continue;
+  if (!apply) {
+    out.cleanUpToDate += 1;
+    continue;
+  }
+  const f = git(['fetch', '--quiet', 'origin', branch], 40000);
+  if (f.status !== 0) {
+    out.errors.push({ name, reason: 'fetch-failed' });
+    continue;
+  }
+  const before = (git(['rev-parse', 'HEAD']).stdout || '').trim();
+  const target = (git(['rev-parse', 'origin/' + branch]).stdout || '').trim();
+  if (before === target) {
+    out.cleanUpToDate += 1;
+    continue;
+  }
+  const mg = git(['merge', '--ff-only', 'origin/' + branch], 20000);
+  if (mg.status === 0) out.ffUpdated.push(name);
+  else out.errors.push({ name, reason: 'ff-failed' });
+}
+process.stdout.write(JSON.stringify(out));
+`.trim();
+
+function syncWindowsRepoViaBundle(winDev, localRepoDir, winBashRepoDir, repoSlug, scratchDir, dryRun) {
+  if (!existsSync(join(localRepoDir, '.git'))) return { action: 'missing-local' };
+  const localHead = runLocal('git', ['-C', localRepoDir, 'rev-parse', 'HEAD']).stdout.trim();
+  const winProbe = runWinBash(
+    winDev,
+    `if [ -d "${winBashRepoDir}/.git" ]; then git -C "${winBashRepoDir}" rev-parse HEAD; else echo MISSING; fi`,
+    { timeout: 15_000 },
+  );
+  if (!winProbe.ok) return { action: 'probe-failed', error: winProbe.stderr.trim() };
+  const winHead = winProbe.stdout.trim();
+  if (winHead === localHead) return { action: 'uptodate', head: localHead };
+  if (dryRun) return { action: 'would-bundle-sync', from: winHead, to: localHead };
+
+  const bundleLocal = join(scratchDir, `${repoSlug}.bundle`);
+  const bRes = runLocal('git', ['-C', localRepoDir, 'bundle', 'create', bundleLocal, 'HEAD', 'main'], {
+    timeout: 45_000,
+  });
+  if (!bRes.ok) return { action: 'bundle-create-failed', error: bRes.stderr.trim() };
+
+  runWinBash(winDev, `mkdir -p "${winDev.winTmpBashDir}"`, { timeout: 10_000 });
+  const up = scpToRemote(bundleLocal, winDev.scpHost, `${winDev.winTmpScpDir}/${repoSlug}.bundle`, {
+    timeout: 90_000,
+  });
+  if (!up.ok) return { action: 'bundle-scp-failed', error: up.stderr.trim() };
+
+  const remoteCmd =
+    winHead === 'MISSING'
+      ? `mkdir -p "$(dirname "${winBashRepoDir}")" && git clone -b main "${winDev.winTmpBashDir}/${repoSlug}.bundle" "${winBashRepoDir}" && git -C "${winBashRepoDir}" remote set-url origin "https://github.com/PraiseZhu/${repoSlug}.git" && rm -f "${winDev.winTmpBashDir}/${repoSlug}.bundle"`
+      : `if [ -z "$(git -C "${winBashRepoDir}" status --porcelain)" ]; then git -C "${winBashRepoDir}" fetch "${winDev.winTmpBashDir}/${repoSlug}.bundle" main:refs/remotes/bundle/main && git -C "${winBashRepoDir}" checkout main && git -C "${winBashRepoDir}" merge --ff-only refs/remotes/bundle/main; else echo DIRTY; fi; rm -f "${winDev.winTmpBashDir}/${repoSlug}.bundle"`;
+
+  const applyRes = runWinBash(winDev, remoteCmd, { timeout: 60_000 });
+  if (!applyRes.ok) return { action: 'bundle-apply-failed', error: applyRes.stderr.trim() };
+  if (applyRes.stdout.includes('DIRTY')) return { action: 'dirty-skipped' };
+  return { action: 'bundle-synced', head: localHead };
+}
+
+function runHarnessApplyOnDevice(dev, selfId, dryRun) {
+  const flag = dryRun ? ' --dry-run' : '';
+  if (dev.id === selfId) {
+    const script = join(dev.aiAgentDir, 'Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs');
+    const r = runLocal(process.execPath, [script, '--json', ...(dryRun ? ['--dry-run'] : [])], {
+      timeout: 60_000,
+    });
+    return r.ok ? JSON.parse(r.stdout) : { error: r.stderr.trim().slice(0, 200) };
+  }
+  if (dev.os === 'win32') {
+    const r = runWinBash(
+      dev,
+      `node "${dev.bashAiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs" --json${flag}`,
+      { timeout: 60_000 },
+    );
+    return r.ok ? JSON.parse(r.stdout) : { error: r.stderr.trim().slice(0, 200) };
+  }
+  const r = runMacSsh(
+    dev.sshHost,
+    `node "${dev.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs" --json${flag}`,
+    { timeout: 60_000 },
+  );
+  return r.ok ? JSON.parse(r.stdout) : { error: r.stderr.trim().slice(0, 200) };
+}
+
+// ── Full Fleet Sync Orchestrator ────────────────────────────────────────────
+
+function readJsonOr(filePath, fallback) {
+  try {
+    return existsSync(filePath) ? JSON.parse(readFileSync(filePath, 'utf8')) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonAtomic(filePath, value) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
+  renameSync(tmp, filePath);
+}
+
+export function runFleetSync({
+  stateDir = join(DEFAULT_REPO_ROOT, '_tmp', 'fleet-state'),
+  dryRun = false,
+  allowMassDelete = false,
+  skipObsidian = false,
+} = {}) {
+  const nowMs = Date.now();
+  const dateStr = new Date(nowMs).toISOString().slice(0, 10);
+  const lock = acquireSingleInstanceLock(join(stateDir, 'sync.lock'), nowMs);
+  if (!lock.acquired) {
+    return {
+      status: 'SKIPPED_LOCKED',
+      timestamp: new Date(nowMs).toISOString(),
+      holderPid: lock.holderPid,
+      alerts: [],
+      conflicts_count: 0,
+    };
+  }
+
+  const scratchDir = join(tmpdir(), `fleet-sync-${process.pid}-${nowMs}`);
+  mkdirSync(scratchDir, { recursive: true });
+
+  try {
+    const selfId = detectSelfDeviceId();
+    const devicesStatusPath = join(stateDir, 'devices_status.json');
+    const prevDevicesStatus = readJsonOr(devicesStatusPath, {});
+    const nextDevicesStatus = { ...prevDevicesStatus };
+
+    const onlineDevs = [];
+    const offlineDevs = [];
+    const alerts = [];
+
+    // 1. Bounded Connectivity Probe (<= 8s per host)
+    for (const dev of FLEET_DEVICES) {
+      const p = probeDevice(dev, selfId);
+      if (p.online) {
+        onlineDevs.push(dev);
+        nextDevicesStatus[dev.id] = {
+          online: true,
+          lastSeenAtMs: nowMs,
+          lastSyncedAtMs: prevDevicesStatus[dev.id]?.lastSyncedAtMs || nowMs,
+          latencyMs: p.latencyMs,
+        };
+      } else {
+        offlineDevs.push(dev.id);
+        const lastSeen = prevDevicesStatus[dev.id]?.lastSeenAtMs || nowMs;
+        nextDevicesStatus[dev.id] = {
+          online: false,
+          lastSeenAtMs: lastSeen,
+          lastSyncedAtMs: prevDevicesStatus[dev.id]?.lastSyncedAtMs || null,
+          lastError: p.error,
+        };
+        if (nowMs - lastSeen > OFFLINE_ALERT_MS) {
+          alerts.push(`设备 ${dev.id} 已连续超过 72 小时离线未同步`);
+        }
+      }
+    }
+
+    // 2. Git Repositories Ordered Sync (self first -> remote Macs -> Windows bundle)
+    const gitSummary = {};
+    const orderedMacs = [
+      ...onlineDevs.filter((d) => d.id === selfId && d.os === 'darwin'),
+      ...onlineDevs.filter((d) => d.id !== selfId && d.os === 'darwin'),
+    ];
+    for (const mac of orderedMacs) {
+      try {
+        if (mac.id === selfId) {
+          const scriptFile = join(scratchDir, 'mac-git.cjs');
+          writeFileSync(scriptFile, MAC_GIT_SCAN_SCRIPT);
+          const r = runLocal(process.execPath, [scriptFile], {
+            timeout: 90_000,
+            env: { FLEET_GIT_APPLY: dryRun ? '0' : '1' },
+          });
+          gitSummary[mac.id] = r.ok ? JSON.parse(r.stdout) : { error: r.stderr.slice(0, 200) };
+        } else {
+          const b64 = Buffer.from(MAC_GIT_SCAN_SCRIPT, 'utf8').toString('base64');
+          const r = runMacSsh(
+            mac.sshHost,
+            `export FLEET_GIT_APPLY=${dryRun ? '0' : '1'}; echo '${b64}' | base64 -d | node`,
+            { timeout: 90_000 },
+          );
+          gitSummary[mac.id] = r.ok ? JSON.parse(r.stdout) : { error: r.stderr.slice(0, 200) };
+        }
+      } catch (err) {
+        gitSummary[mac.id] = { error: String(err.message || err).slice(0, 200) };
+      }
+    }
+
+    const winDev = onlineDevs.find((d) => d.os === 'win32');
+    const selfDev = FLEET_DEVICES.find((d) => d.id === selfId);
+    if (winDev && selfDev) {
+      gitSummary[winDev.id] = {
+        'project-skills': syncWindowsRepoViaBundle(
+          winDev,
+          join(selfDev.aiAgentDir, 'Claude/projects/Project Skills'),
+          `${winDev.bashAiAgentDir}/Claude/projects/Project Skills`,
+          'project-skills',
+          scratchDir,
+          dryRun,
+        ),
+        'claude-home-backup': syncWindowsRepoViaBundle(
+          winDev,
+          join(selfDev.aiAgentDir, 'Claude/projects/Project ClaudeHome'),
+          `${winDev.bashAiAgentDir}/Claude/projects/Project ClaudeHome`,
+          'claude-home-backup',
+          scratchDir,
+          dryRun,
+        ),
+      };
+    }
+
+    // 3. Harness Live Wiring across all reachable devices
+    const harnessSummary = {};
+    for (const dev of onlineDevs) {
+      try {
+        harnessSummary[dev.id] = runHarnessApplyOnDevice(dev, selfId, dryRun);
+        if (harnessSummary[dev.id]?.error) {
+          alerts.push(`${dev.id} 装配隐藏目录配置报错：${harnessSummary[dev.id].error}`);
+        }
+      } catch (err) {
+        const msg = String(err.message || err).slice(0, 200);
+        harnessSummary[dev.id] = { error: msg };
+        alerts.push(`${dev.id} 装配隐藏目录配置失败：${msg}`);
+      }
+    }
+
+    // Helper to execute 3-phase file sync for a scope ('workspace' or 'obsidian')
+    const executeScopeSync = (scopeName, targetDevs, getRootDir, subdirs) => {
+      const baselinesDir = join(stateDir, 'baselines', scopeName);
+      const tombstonesPath = join(stateDir, `tombstones-${scopeName}.json`);
+      const baselines = {};
+      const manifests = {};
+      const activeIds = [];
+
+      for (const dev of targetDevs) {
+        const rootDir = getRootDir(dev);
+        if (!rootDir) continue;
+        try {
+          manifests[dev.id] = collectManifestOnDevice(dev, selfId, rootDir, subdirs, scratchDir);
+          baselines[dev.id] = readJsonOr(join(baselinesDir, `${dev.id}.json`), {});
+          activeIds.push(dev.id);
+        } catch (err) {
+          alerts.push(`${dev.id} 扫描 ${scopeName} 失败：${String(err.message || err).slice(0, 160)}`);
+        }
+      }
+
+      const rec = reconcileScope({
+        devices: FLEET_DEVICES,
+        onlineIds: activeIds,
+        manifests,
+        baselines,
+        tombstones: readJsonOr(tombstonesPath, {}),
+        nowMs,
+        allowMassDelete,
+      });
+
+      alerts.push(...rec.alerts);
+
+      // Archive conflicts & Stage files needed for distribution
+      const neededBySource = new Map();
+      for (const devId of activeIds) {
+        for (const item of rec.actions[devId].toReceive) {
+          if (!neededBySource.has(item.fromDevice)) neededBySource.set(item.fromDevice, new Set());
+          neededBySource.get(item.fromDevice).add(item.relPath);
+        }
+      }
+      for (const c of rec.conflicts) {
+        for (const loser of c.losers) {
+          if (!neededBySource.has(loser.device)) neededBySource.set(loser.device, new Set());
+          neededBySource.get(loser.device).add(c.relPath);
+        }
+      }
+
+      const stageCanonical = join(scratchDir, `stage-${scopeName}`);
+      const conflictArchiveDir = join(stateDir, '..', 'logs', `conflicts-${dateStr}`, scopeName);
+
+      if (!dryRun) {
+        // Pull losing conflict copies first before overwriting
+        for (const c of rec.conflicts) {
+          for (const loser of c.losers) {
+            const loserDev = targetDevs.find((d) => d.id === loser.device);
+            if (!loserDev) continue;
+            const loserStage = join(scratchDir, `conflict-${scopeName}-${loser.device}`);
+            fetchFilesFromDevice(loserDev, selfId, getRootDir(loserDev), [c.relPath], loserStage, scratchDir);
+            const srcCopy = join(loserStage, c.relPath);
+            if (existsSync(srcCopy)) {
+              const archiveTarget = join(conflictArchiveDir, loser.device, c.relPath);
+              mkdirSync(dirname(archiveTarget), { recursive: true });
+              copyFileSync(srcCopy, archiveTarget);
+            }
+          }
+        }
+
+        // Pull winning delta files into stageCanonical
+        for (const [sourceDevId, relSet] of neededBySource.entries()) {
+          const srcDev = targetDevs.find((d) => d.id === sourceDevId);
+          if (!srcDev) continue;
+          const winnerRels = [...relSet].filter((r) => rec.canonical[r]?.sourceDevice === sourceDevId);
+          if (winnerRels.length > 0) {
+            fetchFilesFromDevice(srcDev, selfId, getRootDir(srcDev), winnerRels, stageCanonical, scratchDir);
+          }
+        }
+
+        // Distribute delta to each active device & update baselines
+        for (const dev of targetDevs) {
+          if (!activeIds.includes(dev.id)) continue;
+          const toRecv = rec.actions[dev.id].toReceive.map((x) => x.relPath);
+          const toDel = rec.actions[dev.id].toDelete;
+          pushDeltaToDevice(dev, selfId, getRootDir(dev), stageCanonical, toRecv, toDel, scratchDir);
+
+          // Compute updated baseline for this device
+          const nextBase = { ...manifests[dev.id] };
+          for (const r of toRecv) {
+            if (rec.canonical[r]) {
+              nextBase[r] = {
+                sha256: rec.canonical[r].sha256,
+                mtimeMs: rec.canonical[r].mtimeMs,
+                size: rec.canonical[r].size,
+              };
+            }
+          }
+          for (const r of toDel) delete nextBase[r];
+          writeJsonAtomic(join(baselinesDir, `${dev.id}.json`), nextBase);
+        }
+
+        writeJsonAtomic(tombstonesPath, rec.nextTombstones);
+      }
+
+      return {
+        canonicalFiles: Object.keys(rec.canonical).length,
+        conflicts: rec.conflicts,
+        bootstrapDivergencesCount: rec.bootstrapDivergences.length,
+        distributedCount: activeIds.reduce((acc, id) => acc + rec.actions[id].toReceive.length, 0),
+        deletedCount: activeIds.reduce((acc, id) => acc + rec.actions[id].toDelete.length, 0),
+      };
+    };
+
+    // 4. Sync Workspace Non-Git Docs across all 5 devices
+    const workspaceSync = executeScopeSync(
+      'workspace',
+      onlineDevs,
+      (d) => d.aiAgentDir,
+      WORKSPACE_DOC_SUBDIRS,
+    );
+
+    // 5. Sync Obsidian Vault across 4 Macs
+    const obsidianSync = skipObsidian
+      ? { skipped: true, conflicts: [] }
+      : executeScopeSync(
+          'obsidian',
+          onlineDevs.filter((d) => Boolean(d.obsidianDir)),
+          (d) => d.obsidianDir,
+          [],
+        );
+
+    if (!dryRun) {
+      for (const dev of onlineDevs) {
+        if (nextDevicesStatus[dev.id]) nextDevicesStatus[dev.id].lastSyncedAtMs = nowMs;
+      }
+      writeJsonAtomic(devicesStatusPath, nextDevicesStatus);
+    }
+
+    const allConflicts = [
+      ...workspaceSync.conflicts.map((c) => ({ scope: 'workspace', ...c })),
+      ...(obsidianSync.conflicts || []).map((c) => ({ scope: 'obsidian', ...c })),
+    ];
+
+    const status = allConflicts.length > 0 || alerts.length > 0 ? 'ATTENTION' : 'OK';
+    const report = {
+      status,
+      timestamp: new Date(nowMs).toISOString(),
+      selfDevice: selfId,
+      dryRun,
+      onlineDevices: onlineDevs.map((d) => d.id),
+      offlineDevices: offlineDevs,
+      conflicts_count: allConflicts.length,
+      conflicts: allConflicts,
+      alerts,
+      git: gitSummary,
+      harness: Object.fromEntries(
+        Object.entries(harnessSummary).map(([k, v]) => [
+          k,
+          v.error
+            ? { error: v.error }
+            : {
+                claudeFilesUpdated: v.claudeFilesUpdated,
+                claudeSettingsChanged: v.claudeSettingsChanged,
+                agentsSkillLinks: v.agentsSkillLinks,
+              },
+        ]),
+      ),
+      workspaceDocs: {
+        canonicalFiles: workspaceSync.canonicalFiles,
+        distributedCount: workspaceSync.distributedCount,
+        deletedCount: workspaceSync.deletedCount,
+      },
+      obsidian: obsidianSync.skipped
+        ? { skipped: true }
+        : {
+            canonicalFiles: obsidianSync.canonicalFiles,
+            distributedCount: obsidianSync.distributedCount,
+            deletedCount: obsidianSync.deletedCount,
+          },
+    };
+
+    if (!dryRun) {
+      writeJsonAtomic(join(stateDir, 'last_sync_report.json'), report);
+    }
+    return report;
+  } finally {
+    rmSync(scratchDir, { recursive: true, force: true });
+    lock.release();
+  }
+}
+
+function parseCliArgs(argv) {
+  let mode = 'sync';
+  let stateDir = process.env.FLEET_STATE_DIR || join(DEFAULT_REPO_ROOT, '_tmp', 'fleet-state');
+  let dryRun = false;
+  let allowMassDelete = false;
+  let skipObsidian = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === 'sync' || a === 'status' || a === 'check') mode = a;
+    else if (a === '--dry-run') dryRun = true;
+    else if (a === '--allow-mass-delete') allowMassDelete = true;
+    else if (a === '--skip-obsidian') skipObsidian = true;
+    else if (a === '--state-dir' && argv[i + 1]) {
+      stateDir = resolve(argv[i + 1]);
+      i += 1;
+    }
+  }
+  return { mode, stateDir, dryRun, allowMassDelete, skipObsidian };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const opts = parseCliArgs(process.argv.slice(2));
+  if (opts.mode === 'status') {
+    const report = readJsonOr(join(opts.stateDir, 'last_sync_report.json'), { status: 'NEVER_RUN' });
+    const devices = readJsonOr(join(opts.stateDir, 'devices_status.json'), {});
+    console.log(JSON.stringify({ report, devices }, null, 2));
+    process.exit(0);
+  }
+  if (opts.mode === 'check') {
+    const report = runFleetSync(opts);
+    if (report.status === 'OK' || report.status === 'SKIPPED_LOCKED') {
+      console.log('CINDY_PRECHECK_OK');
+      process.exit(2);
+    }
+    console.error(
+      `需要同步管家处理：status=${report.status}，冲突=${report.conflicts_count}，告警=${(report.alerts || []).join('；')}`,
+    );
+    console.log('CINDY_PRECHECK_OK');
+    process.exit(0);
+  }
+  const report = runFleetSync(opts);
+  console.log(JSON.stringify(report, null, 2));
+  process.exit(report.status === 'OK' || report.status === 'ATTENTION' ? 0 : 1);
+}

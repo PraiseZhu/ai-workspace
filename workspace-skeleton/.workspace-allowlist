@@ -1,0 +1,27 @@
+# 总工作区（~/AI-Agent）顶层白名单 — workspace-root-guard.js 读取
+#
+# 权威依据: ~/AI-Agent/Codex/references/2026-05-23-personal-ai-workspace-constitution.md
+# 当前入口: Claude / Codex（平级）/ Antigravity（Google Ultra 算力与并行编排工作区）；Cindy 是主工作台。
+# 2026-10-04: 用户授权本机 TRAE 退役，注册 Cursor 入口。
+# 2026-11-21: 用户授权 Cursor 退役，注册 Antigravity 入口。
+# 2026-11-22: 用户授权全设备卸载退役 Syncthing，移除 .stfolder / .stignore，改由 m4-pro「工作台同步管家」统一同步五机。
+# 新增顶层项前先改 constitution，再改本文件——否则 hook 会拦。
+#
+# 与 ~/AI-Agent/Claude/.workspace-allowlist 同格式，各自管自己那一层。
+
+system_dirs:
+  - Claude
+  - Codex
+  - Antigravity
+
+root_files:
+  - AGENTS.md
+  - .workspace-allowlist
+  - .DS_Store
+
+patterns: []
+
+bypass_env:
+  - CLAUDE_SKILL_BYPASS_ROOT
+  - WORKSPACE_GUARD_OVERRIDE
+  - CLAUDE_INTERNAL_BYPASS

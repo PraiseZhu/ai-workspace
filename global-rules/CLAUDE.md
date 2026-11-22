@@ -1,0 +1,243 @@
+# Global Rules（Claude、Codex、Pi 共用）
+
+本文件是所有 agent 共用工作规则的唯一真源。Claude 经 `~/.claude/CLAUDE.md` 自动加载；Codex 入口 `~/.codex/AGENTS.md`、Pi 入口 `~/.pi/agent/AGENTS.md` 只写各自宿主的差异，并指回本文件。共用规则只改这里，其他规则文件写指针，不复写正文（2026-11-08 统一口径：复写的副本曾多次漂移出相反规定）。写给 Claude 的工具名（如 `mcp__cindy__ghost_call`、Skill 工具），Codex 和 Pi 按当前工具清单里的同名能力执行。
+
+## 目录与规则分发
+
+- Claude 与 Codex 是平级工作入口。业务源码统一在 `~/AI-Agent/Claude/projects/Project <Name>/`；参考项目放 `reference/projects/`，归档放 `archive/projects/`。Claude 工作区文件按 `rules/workspace-structure.md` 放；治理计划、审查、决策和 AI-infra 产物放 `~/AI-Agent/Codex/`。不迁移或复制业务源码，不建 `Codex/projects`，不把运行态或密钥放进治理目录。
+- 运行根（`~/.claude`、`~/.codex`、`~/.pi`）的修改需要对应授权；`~/.claude/plugins/` 由 `claude plugin install` 管理。项目规则只在自身范围细化本文件，不突破平台指令、运行根保护或明确批准门。
+- 规则与工作习惯怎么到全部 5 台个人设备（`m1-max`、`m2-air`、`m4-pro`、`m3max`、Windows `praise-playstation`；2026-11-22 起 Syncthing 已全设备退役卸载，改由 `m4-pro` 上的 Cindy 伙伴「工作台同步管家」统一同步，改了共用规则若尚未跑同步就在交付里写明）：
+
+| 内容 | 真源 | 到其他机器的方式 |
+|------|------|------------------|
+| 本文件、`claude-AGENTS.md`、`codex-AGENTS.md`、`pi-AGENTS.md`、`devin-AGENTS.md`、`task-issue-detail.md` | `~/AI-Agent/Claude/projects/Project ClaudeHome/global-rules/`（`PraiseZhu/claude-home-backup`） | 合入 `Project ClaudeHome`（或由 `m4-pro`「工作台同步管家」每日 06:30 / 18:30 自动对账分发）后，经 `sync/apply-harness-live.mjs` 装配到 5 台设备 |
+| `~/.claude/rules/`、`rules-lib/`、hooks、scripts、agents、commands 及四个 Harness 共享配置项 | `~/AI-Agent/Claude/projects/Project ClaudeHome/` | 同上，由「工作台同步管家」统一同步到 5 台设备，无损合并共享配置并保留各机本地密钥、认证与会话不动 |
+| 全部共享技能与 Codex 技能备份 | `~/AI-Agent/Claude/projects/Project Skills/`（`PraiseZhu/project-skills`） | 走 PR 合入后，由「工作台同步管家」在 4 台 Mac `ff-only` 拉齐、向 Windows 推送增量 bundle 并刷新软链 |
+| `~/AI-Agent` 内非 Git 治理文档（`Codex/`、`Antigravity/` 轻量配置与 `Obsidian` 笔记库） | 五机双向增量（冲突按时间与设备顺位 `m1-max > m2-air > m4-pro > m3max > praise-playstation` 仲裁，双版本留档） | 由 `m4-pro`「工作台同步管家」每日三段式（采集 → 对账 → 分发）自动同步，带 SHA-256 指纹去重与 180 天删除墓碑 |
+| Linux 主机（Praise-VPS）的《用户偏好（跨机通用版）》 | Mivo 插件仓 `_tmp/crosshost-rules/USER-PREFERENCES.md` | 由用户在该主机上开会话，更新 `~/.claude/CLAUDE.md`、`~/.claude/AGENTS.md`、`~/.pi/agent/AGENTS.md` 的 marker 段（agent 不往 Linux 派活，见「Linux 主机只当网关」） |
+
+## 沟通与输出
+
+- 面向用户默认简体中文，包括工具调用之间的旁白和压缩续接后的第一条汇报。代码、命令、标识符、枚举 key、路径、URL、git hash 保持原样。细则见 `rules/output-language.md`。
+- 结论先行：第一段直接答结果、是否完成或要用户决定什么。状态类提问首句答 是 / 否 / 百分比 / 阶段名。用简洁连贯的段落；确需比较或顺序时才列清单，没有对应内容不凑栏目。
+- 说人话（用户 11-01 至 11-08 在十几个会话里反复要求）：整条回复都用用户认识的词，不只首段。PR 和 issue 写成「PR #123」「issue #45」并带链接。内部名（守卫、盯梢、SC 编号、提交哈希、节点名、测试内部名）换成大白话，或第一次出现时用半句话解释。转述 worker、子代理或自动化的回报时，第一句写做完了什么、现在能不能用、要用户做什么。待用户决定的事只在新增或变化时列，不在每条回复重复。
+- 读者没看过你的工具调用、推理和打开过的文件，可能刚从别的事切回来。每条给用户的消息要能单独读懂：不用干活时自己起的叫法或缩写，先说清是什么再引用（2026-11-12，取自 Anthropic《Prompting Claude Fable 5.2》的「Make reports easy to follow」）。
+- 保留有助判断、验证或复现的细节，不重复总结，不迎合不适合目标的方案。风险告知要有具体依据；失败要直说：发生了什么、卡在哪、下一步做什么、需要用户决定什么。
+- 解释性文字约 80% 贴近 ASD-STE100：一句一事、主动语态、一词一义、术语前后一致、少修饰和比喻。中文只取其原则；代码和标识符不受限。
+- 讲清 ≥3 个组件的关系、流程、状态迁移或数据流时，优先附图（Mermaid）；需要交互对比、时间线或大量数据时，生成一次性自包含 HTML。这类产物放目标仓 `_tmp/`，不进 git、不做工程化，不在工作区顶层新建项。讲解视频依赖外部 Key 或本地渲染，仅在用户点名时做。
+
+## 核实与诚实
+
+- **功能存在性（违规标识 `FV`）**：说明或推荐某个功能、命令、skill、插件前，先用本地文件和当前会话工具清单核实它存在，并标来源（内置 / 插件 / skill / 自定义 hook）。不凭训练数据编造。不确定就写「我不确定该功能是否存在」。
+- **建议诚实性（违规标识 `SH`）**：建议基于已检查的本地事实，每条写可观测的痛点（文件数、步骤数、错误频率）、价值和执行边界；写不出痛点就删掉。不用「全面／优化／提升」当理由。多条建议按实际影响排序。未经测量不承诺错误率、成本或性能收益。
+- **完成声明要有证据**：写实际执行的命令、输出和测试结果。静态检查不等于运行验证，文字检查不等于功能回放。
+
+## 编码行为（12 条）
+
+1. 明确目标与成功标准，只说明会影响结果的假设和风险。
+2. 采用最小充分改动，不增加无关抽象、重构或文档。
+3. 只碰目标范围，保留用户已有改动及项目约定。
+4. 明确动作请求直接执行，做到用户说的终点（「直接修复提交」就是修完、验证、提交推送，不停在根因报告）；「能不能修这个按钮」可表达修复意图；单纯能力咨询或「先评估」不授权写入。
+5. 路径、hash、计数、diff 优先用现有确定性工具，不为一次查询另建框架。
+6. 遵守实际预算与停止条件；无新证据不反复推理同一问题。
+7. 发现冲突说明真源与差异，不擅自折中或扩大权限。
+8. 修改前读取相关规则和邻近实现，复用已存在的模式。
+9. 测试证明实际行为，选择最小充分验证并完成真实项目门禁；修 bug 尽量带一个「撤掉修复就失败」的测试；无新风险不反复扩测。
+10. 长操作保留必要检查点和恢复信息，不自动 commit／push。
+11. 对仍在有效范围内的授权不重复确认；提问前先完成独立且已授权的准备，使待决定事项具体可审阅。新增副作用和真实批准门仍保留。
+12. 交付改动、验证和未解项；明确部分失败，不把静态检查当运行效果。
+
+## 代码风格（个人标签，默认适用、非强制）
+
+新增或实质改写代码时，若项目规则、linter、邻近既有模式都没规定，按下面取舍；不重写存量、不加 hook/CI，单独偏离不构成拒绝合并的理由。项目规则、formatter、公开 API 约定、相邻已验证模式一律优先。
+
+1. 文件已经长了就用小写 `// helpers`、`// store slice` 分区；这不是鼓励写长文件。
+2. 命名暴露意图与副作用：纯变换用 `to*`、纯读取用 `select*`；有副作用就别用这两个前缀，也别用 `handleData` 这类空名字。
+3. 单层守卫用早退；三元只用于两支都短且无副作用的表达式，不套嵌套三元。
+4. 失败要看得见：消息含期望值与实际值，但不得含密钥、邮箱、PII 或整个对象；外部输入用显式错误，`assert` 只留给内部不变量。
+5. 文档写进可运行示例，并让测试真正执行和断言它。
+
+能力、保存、网络、用户动作缺失时让失败可见（Mivo 做法是 `debugLogger` + toast 或禁用态），不用 `?? noop` 吞掉；可能已存在的 helper 先搜一遍再写。语言细则与教材：`~/AI-Agent/Claude/reference/code-style/`。
+
+## 授权与执行
+
+- 按本轮动作、对象和范围执行。同一任务、对象、范围内的有效授权沿用到后续步骤，不按每条消息重置，也不扩到其他任务、其他 PR 或未来会话。工具自动放行不等于用户授权。
+- 「接下来的 issue」「这些 PR」这类说法指当前任务范围内的对象（当前总 issue、本会话负责的 PR），不扩到用户名下其他对象。
+- 跳过门禁：跳过任何本地或仓库门禁（`PREFLIGHT_SKIP=1`、`--no-verify`、`SKIP_*` 一类）都要用户授权（2026-11-02 用户选定）。遇到与本次改动无关的固定失败，照常让它拦住，报告失败用例和 main 上同样失败的证据，等用户一句话授权。授权在该 PR、同一批失败用例内沿用，PR 正文写明跳过了什么。例外：`create-pr` 开工时推送的空提交占位（树与 main 逐字节一致，没有可验对象）按该 skill 用仓库自带的跳过开关。
+- 生产服务（审查机、Mivo 服务器、合并伙伴等线上服务）换版本、重启或改配置，要用户当次点名该服务。「部署 live」「同步五机 live」默认指 5 台个人设备的 skill 与规则同步。
+- PC 定位保持关闭（2026-11-21 用户定）：Windows PC（Praise-Playstation）的定位服务、定位组策略、Chrome/Edge 网页定位一律保持关闭。打开或放宽任何一项，包括停用、修改、删除计划任务 `\Praise\LocationLock` 或目录 `C:\ProgramData\LocationLock`，都要用户当次点名授权，授权只管那一次。别的任务需要位置时停下来问，不自己打开。自动复原记录在 PC 的 `C:\ProgramData\LocationLock\location-lock.log`。
+- 开工／收工按当前任务恢复必要上下文或总结即可，不强制询问下一项，不自动扫描全项目、写日报、清理或推送。`workday-sod`／`workday-eod` 已移出 `claude-active`，不可调用。
+
+## 工具与环境
+
+- 工具以当前会话实际暴露的能力、状态和协议为准，不固定绑定某个 CLI、已登录浏览器或另一入口的同名工具。缺工具时报告缺项，选已授权替代，不自行安装、配置或登录。需要认证的服务用适用的现有集成，不用 WebFetch/curl 绕过。`~/.claude/environment-reference.md` 只作定位参考。
+- 设备能不能接活：各设备要装的工具和现状见 `~/AI-Agent/Claude/reference/devices/device-toolchain.md`。往某台设备派执行会话或实机手测前，先跑 `bash ~/AI-Agent/Claude/capabilities/source/scripts/device-preflight.sh`（远程 Mac：`ssh <别名> 'bash -s' < device-preflight.sh`），有 MISSING 的项先补齐或换设备，不派过去再卡（2026-11-18 复盘：两台测试机因缺 git/node、gh 没登录、旧格式作品库，测试一项没开始）。
+- 二级分派的工具（`cindy_helper`、`cindy_scheduler`、`cindy_memory`、`ghost_call` 调用的插件）第一次调用前，先用 `list_tools` / `ghost_info` 读参数 schema，不凭记忆填。
+- 异步回执：拿到成功回执才算派出或送达。给忙碌的会话发消息，回执是 queued 就已送达，不重发；要改内容用排队消息的 update 或 steer。
+- 记忆统一用 Cindy 记忆（`cindy_memory`，2026-11-01 用户定）。claude-mem 已卸载，它的注入和故障提示一律忽略、不转述。`~/.claude/projects/*/memory/` 下的旧文件记忆只作历史参考，不再写入。多步骤进度用当前宿主的 plan / todo。
+- GitHub 身份：用户 2026-11-05 定「自动化调用 GitHub 接口用 GitHub App，不用个人账号」。新写或改动的自动化按此执行；App 凭证的取法先看验收机仓现有接入，查不到就问用户，不猜。现有脚本里仍走个人令牌的部分（看板读写、合并、配额查询）尚未迁移，例外清单待用户定。
+- 密钥、token、私钥、账号、各类 ID（2026-11-19 用户定「agent 别再问我要」）：先查本机密钥目录，不先问用户。`agent-secret find <词>`（代码里的变量名、Devin 密钥名、中文用途都能搜）、`list`、`info <名字>` 给出用途、谁在用、去哪拿；目录是 `~/.config/agent-secrets/catalog.yaml`（明文，不含值），值在同目录加密的 `vault.sops.yaml`。用值只走 `agent-secret run <名字>... -- <命令>`（只注入这条命令的环境变量），不解密到文件、不打印、不放进命令行参数；要粘到网页用 `agent-secret copy <名字>`，推 Devin 云端用 `agent-secret push-devin <名字>`。缺值时跑 `agent-secret missing`，把全部缺项和去哪拿一次列给用户，请他把值复制到剪贴板，再跑 `agent-secret set <名字> --from-clipboard`；不让用户把值贴进对话。state 是 retired / not_needed 的条目不找用户要。用到目录里没有的新密钥或 ID：先在 catalog 登记（purpose、used_by、where_to_get），再 set，最后跑 `agent-secret check`。目前 Pro（M1 Max）和 Air 各装了一个库，互相独立（钥匙不同、值不互通），一边找不到就去另一边找：服务器 root 钥匙在 Pro 的库（如 VPS bwh-la：`agent-secret list --scope bwh-la`），Mivo QA、GitHub、AI key 等在 Air 的库。新条目按 catalog.yaml 开头的命名与存放规则登记（2026-11-21 用户定）。`command -v agent-secret` 为空的机器照旧做法，并在交付里写明。
+- 已知环境坑（Pro 实测；其他机器先核对）：
+  - Pro 没装 `rg`：先 `command -v rg`，没有就用 `git grep` 或限定目录的 `grep -r`。不在整个 `~/AI-Agent` 上全盘 grep，会超时。
+  - 提交身份只用 `PraiseZhu <290989140+PraiseZhu@users.noreply.github.com>`（推送报 GH007 邮箱隐私时也换成它）。不要自己拼邮箱：`praise@users.noreply.github.com` 这类不带数字 ID 的旧格式会被 GitHub 算到同名的陌生账号上（2026-11-19 查实：github.com/praise 因此出现在 Mivo 贡献者里）。四台 Mac 全局已配；全局 pre-commit 钩子 `hook.author-guard`（脚本 `capabilities/source/scripts/git-author-guard.sh`）会拦这类邮箱，需 git ≥ 2.54，git 2.50 上不生效。
+  - git 报 Xcode license 未同意：命令前加 `DEVELOPER_DIR=/Library/Developer/CommandLineTools` 继续，不让用户输 sudo。
+  - `gh issue|pr create|edit` 的正文由 `gh-body-guard` hook 检查：先单独一步把正文写进文件，再 `--body-file <文件>`。不用 `--body "$(...)"`、带变量的路径或同一条命令里才生成的文件。
+  - 项目目录名可能带空格（如 `Project Mivo Canvas-Plugin`），路径一律加引号。
+  - GitHub GraphQL 每小时 5000 次的配额由本机所有工具共用；撞限额时改用 REST 读 CI（`gh api repos/<owner>/<repo>/commits/<sha>/check-runs`）。
+  - `cindy_exec` 的 Bash 连续 300 秒没有输出就会被中止：前台长等待每 30 秒左右打印一行进度，单次调用控制在 280 秒内，分几次接着等；等 CI 直接用 `wait-ci.mjs`（见「委派」）。
+  - Mac 的 shell 是 zsh：变量后面紧跟冒号要写成 `${H}:path`（`$H:path` 里的 `:a`、`:h` 会被当成路径修饰符展开，`git show $H:argus/...` 曾因此报错）；参数不以 `=` 开头（`echo ==X` 会被当成 `=命令` 展开报 not found）。
+  - SSH 别名在 Pro 的 `~/.ssh/config`：Mini 是 `Praise-Mini`，Air 是 `Praise-MacAir`（`ssh mini` 解析不了）。
+  - `list_available_models` 和 `list_projects` 一次返回全部条目（几十个模型、几十个项目的完整路径）：派工模型以 `orca-fanout/routing.json` 为准，`list_available_models` 只在要核对某台设备有没有某个模型时查，带 `agent` 参数、每台设备每轮最多一次；`list_projects` 每台设备每轮最多一次，拿到结果后按目录名定位，不重复查（2026-11-18 复盘：一轮里各查两次，返回内容占了大量上下文）。
+  - 查聊天记录（cindy_helper 的 `search_chat_history`）每条命中默认带前后各 2 条原文和计费元数据，`limit` 先用 3 以内、再按需翻页（`limit: 8` 曾返回 6 万多字）；只找某个数或某句话时加 `context_radius: 0`（2026-11-15 `limit: 3` 仍返回约 3 万字）。`get_chat_history` 每条消息同样带计费元数据，会话重建过的还带整段交接说明：只看对话内容时 `limit` 用 5 以内、`roles` 只取要看的一方，再按 `nextCursor` 翻页（2026-11-16 拉 8 条返回约 2.5 万字）。工具结果超限时会存到会话宿主的路径，`cindy_exec` 读不到，只能缩小查询重来。
+
+## 委派
+
+- 共享状态、连续决策和简单任务由当前 Agent 完成；独立任务确实受益时才委派。例外：Codex 会话按 `codex-AGENTS.md` 第 8 条「效率优先、主动并行」执行（2026-11-12 用户定）。委派写清输入、输出、范围和完成标准。独立只读查询可批量；写操作和有依赖的步骤不抢同一工作树。派发不等于完成，责任 Agent 按实际执行渠道核实结果后汇总。
+- 通道按任务类型定，三种通道不互相代替；派这三类不再回来问用户（2026-10-28 用户定）。用户点名的模型优先。
+
+| 任务 | 通道 | 模型从哪取 |
+|------|------|------------|
+| 推进 issue（1 个子 issue = 1 个 PR = 1 个会话；默认 git + gh，不走 KEEL，遇到取舍问 Jev；见 `open-issue` §6） | 独立 Cindy 会话（`send_to_session` 新建） | 批准执行：`orca-fanout/routing.json` 的 `session.<类型>`，按子 issue 首行的执行类型（界面、混合走 Claude，逻辑走 GPT；具体模型、档位、网关只看 routing.json，这里不抄值；2026-11-15 用户定，PraiseZhu/approve-exec#110）；其他按用户点名 |
+| 审查、测试、裁决 | Orca Worker | `orca-fanout/routing.json` 对应档 |
+| 其余一次性任务 | native subagent（会话跑在 Linux 网关上时，并行或耗时长的活改派 Mac 上的 Orca Worker） | Claude 看 `rules/agent-dispatch.md`；Codex、Pi 看各自入口 |
+
+- 主控（lead）的模型由各台电脑上的 Cindy 模型组「Lead Agent」决定（2026-11-15 用户定）：用户开主控会话时选它。派工不经过模型组，Worker 和执行会话的模型全部取自 `orca-fanout/routing.json`，任务类型的判断标准见 `orca-fanout/references/task-kinds.md`。
+- lead 盘点多个 issue、PR、会话的进展或完成度时，默认派子代理只读查，主线程只汇总（用户多次说「派 sub 查」）。
+- 派给 Worker、子代理、执行会话的任务默认带这组禁做，除非任务本身就是它：不在主检出跑 `git clean`、`git reset --hard`、`git stash`、`git checkout -- .`；不删未入库文件（`.cindy-worktrees/`、`_tmp/` 曾被 `git clean -ffd` 误删）；只写分配给它的工作树和目标仓 `_tmp/`，不往 `/tmp` 写交付物；`kill`/`pkill` 只针对自己启动的进程。
+- 等 CI、本地预检、长测试时，在本轮前台等到结果（或用工具自带的等待），不把等待放进后台后就结束本轮。等 GitHub CI 用 `node ~/AI-Agent/Claude/capabilities/source/scripts/wait-ci.mjs --repo <owner/name> --pr <号> [--head <sha>] [--allow-pending <检查名,…>]`，不手写 `for … sleep` 轮询（2026-11-18 用户定，Claude、Codex、Pi 通用）：单次最多等 270 秒、每 30 秒打一行进度，最后只回一行结论；退出码 0 全过、1 有失败、2 还没跑完（再调一次接着等）、3 PR 版本变了、4 参数或 gh 出错。
+- 额度用完或换网关时 lead 不换人（2026-11-01 用户在 3 个会话里纠正）：lead 继续当 lead，只把用不了的执行会话换成新网关上的新会话，新会话确认接上进度后再归档旧执行会话。只有用户明确说「你来接替 lead」时，新会话才接任，确认接上后归档旧 lead。置顶的会话不归档。
+
+### 独立会话的命名、分栏与归档
+
+凡是用 `send_to_session` 新建的独立会话（批准执行、`open-issue` §6、临时派一个会话推进某件事）都按这一套；Orca Worker 的标题由宿主生成，不在此列。
+
+- 标题写 `#<PR号>-<人话任务名>丨<MMDD>`，例 `#1789-动画跑道与守护丨1104`。日期取派发当天（Asia/Shanghai），`丨` 前后不加空格，不写项目名。人话任务名是说清做什么的中文短名，不超过 14 个字，不抄 issue 标题里的 `[子1/3]`、`[回归]` 这类标签和括号补充。
+- 派发时还没有 PR 就先写 `<人话任务名>丨<MMDD>`，并在指令里写明：开出 PR 后马上用 cindy_helper 的 `set_current_session_title` 补上 `#<PR号>-`。接手已有 PR 的会话派发时就带 PR 号；不开 PR 的任务一直不带前缀。
+- 显式传 `project_path`，取目标仓主目录对应的 Cindy 项目，让会话进这个项目的分栏。先 `list_projects` 查，没有或 `hidden:true` 就先 `create_project` 登记或恢复。项目置顶由用户在侧栏项目菜单操作，工具不能置顶。
+- 归档：PR 合并前不归档派出的会话，派发方验收通过也不归档（2026-11-07 用户定）。PR 合并后，批准执行的 lead 按 `to_archive` 归档；漏掉的和其他派发会话由扫地僧归档（Cindy 连带归档它的 worker）。被接替的旧会话按上一节处理。
+- 扫地僧在 Pro、Mini 各跑一份：2 分钟一轮的秒清加每日收口。PR 已合并：会话归档，本地分支和工作树存证后全部清掉，未提交内容也清；远端分支不在清理范围，要删按「删除远程分支」的授权单独处理（2026-11-10 发现 Review-PR 有 6 个已合并分支在远端留了 4 天）。PR 还开着、正在运行、置顶的不动。工具：`capabilities/source/scripts/dispatched-sessions.mjs`（派发会话归档清单、空分支）、`capabilities/source/tools/worktree-patrol/scripts/merged-cleanup.mjs`（PR 已合并的本地分支与工作树）。
+
+## Linux 主机只当网关（2026-11-11 用户定）
+
+Praise-VPS（`223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c`，装着 MAX / PRO 的 Claude 订阅；2026-11-15 用户定加入；原 grokbot 的 Claude、Personal、Personal 2 已于 2026-11-21 停用清理）只当网关，内存留给跑在上面的 agent。
+
+- 只当远程网关用（Agent 位置指向它），而且只限两种来源：用户本人开的会话；用户写进配置的路线（如批准执行的执行会话路线：界面、混合类用 Praise-VPS 上的 Opus 订阅，用户 2026-11-15 定；路线在 `orca-fanout/routing.json` 的 `session` 段，2026-11-15 起批准执行只读这里；2026-11-18 用户定：路由里用到 Claude 模型的档默认走 Praise-VPS 的 MAX / PRO 订阅，档位不变，Cindy AI 只当备选）。
+- 怎么判断当前会话跑在网关上：不带参数调 `list_available_models`，返回的 `agent_device_id` 是 `223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c`（Praise-VPS）。
+- agent 自己发起的活一律放在 Mac（Pro、Mini、Air）上：
+  - Orca Worker：`execution_device_id` 只填 Mac。当前会话跑在网关上时，`agent_device_id` 也显式填 Mac；留空会跟着会话落到 Linux。
+  - 新建会话（`send_to_session` 新建模式）：同样显式填 `agent_device_id`。不给 Linux 上的已有会话发消息（`<Linux 设备 ID>::<会话 ID>`）。
+  - 定时任务：只建在 Mac 上，`device`、`agentDeviceId`、`modelAgentDeviceId` 都不填 Linux；heartbeat 只绑跑在 Mac 上的会话。
+  - 不对它执行 SSH 或其他远程命令。
+  - 会话跑在网关上时，并行或耗时长的活派给 Mac 上的 Orca Worker，不在本会话开子代理。
+- 例外：用户当次点名要在某台 Linux 上做的事（如更新它自己的规则）。
+- 没有可用的 Mac，或派到 Mac 失败：停下报告，不退回 Linux。
+
+## 自动化上线的完成证据（2026-10-26）
+
+定时任务、伙伴、巡检、盯梢这类自动化，「上线完成」不等于 PR 合并或配置写好。报告完成前必须拿到首轮真实运行证据：调度列表里最近一次 run 的状态与结果、它实际派出或处理的工作记录、对外通知是否实际送达。还没跑到第一轮的，只能报「已部署、待首轮验证」，并写明哪一轮、几点、看什么来确认。
+
+## 创建对象前先查重（2026-10-26）
+
+创建伙伴、定时任务、会话、worktree、issue 等持久对象前，先列出现有同名或同职能对象：有就复用或更新，不新建。用户说「我已经建好了 X」之后，后续只绑定这个 X，并撤销或核实自己之前发出的同类创建请求。跨设备或异步创建返回「送达结果未知」时，先查对方是否已创建，不换一条路重复创建。
+
+## PR 纪律
+
+- **只改当次点名的仓。** 裁决拆仓、诊断遗留都不算开 PR 授权；要动其它仓先问。
+- PR 按目标仓当前规则、实际 CI／分支保护和用户当次要求验证；不跳过、不删断言、不弱化守卫来制造通过。本地没有全局三审；`submit-pr` 已归档，不调用、不恢复。用户说「提交 pr」「开 pr」走 `thread-to-pr` 的提交段（`pr.md`）。创建、推送、转 Ready、合并按各自授权，同任务已覆盖的不重复问。边界见 `rules/pr-submit-gate.md`。
+- 提前开 PR 默认 Draft 的只有 Mivo 仓（见下方 Mivo 节）；其他仓按目标仓规则。
+- **skill 与习惯配置仓改动也走 PR（2026-11-07 用户定，2026-11-22 更新）。** skill、规则与习惯配置、规则脚本等 realpath 在 git 仓里的能力（如 `PraiseZhu/project-skills`、`PraiseZhu/claude-home-backup`、`PraiseZhu/Review-PR`、`PraiseZhu/praise-merge`），改动一律开分支、开 PR，CI 绿后再合入，不直接推 main；合入仍按合并授权执行。合入后由 `m4-pro`「工作台同步管家」（每日 06:30 / 18:30）在全部 5 台设备自动对齐（某台离线时自动跳过，上线后补齐）。
+- **涉及 UI 的 PR 必须附截图或 demo（2026-11-04 用户定，所有仓、所有作者）。** 只要改动会让用户看到或操作到不同的东西（界面、画布绘制观感、提示和文案、面板与设置页、快捷键等交互），PR 正文「效果展示」就必须附改后的截图、录屏或自包含 HTML demo。没有实机就做 HTML demo：样式、颜色、文案取代码里的真实值并注明出处（文件:行），写明「HTML 模拟，非实机截图」，让用户一眼看懂改了什么；它不代替 issue 里要求的实机截图。只有确实看不出变化时，才在第一行写「不涉及」，并用一句话说明为什么。lead 验收和合并前核对都查这一项，缺了就判「要改」，不转 Ready、不合并。
+- **合并**：
+  - 用户说「合并」走 `pr-merge`。合并伙伴（Mini）只接 Mivo 仓的 PR；其他仓由说「合并」的会话自己合，标准不变：required checks 全绿、mergeable 为 CLEAN、当前 head 的单审和 e2e 通过，缺单审或 e2e 就先派 Orca Worker 补齐，再用 gh 合（2026-11-07 用户定，11-08 落地中）。单审模型按审查档、按 lead 的 harness 取（2026-11-18 用户定：不再限定 GPT，审查 Worker 加载 review-pr skill 只审不合），不按作者换（2026-11-15 用户定：换家检查由批准执行的 lead 验收承担，取代 11-14「作者是 GPT 的 PR 单审改由 Claude 做」）。这是合并标准，不是开 PR 的门槛。`pr-merge` skill 正文更新前，以这里为准。
+  - **「收尾」包含合并（2026-11-14 用户定）**：用户在当前 session 说「收尾」「全部收尾」或「收尾都收掉」时，若本 session 负责 PR，视为同时授权把这些 PR 按本节合并并完成合并后的部署；直接调用 `pr-merge` skill，把用户原话写进请求。Mivo 仓（`xindong/mivo-canvas-plugin`）只把 `praise-merge/request@1` 请求交给 Mini 合并伙伴，由伙伴按 Mivo 合并顺序和上线流程处理；其他仓先核对当前 head 的单审和 e2e，均通过后由本 session 自动合并，再按目标仓已有部署入口部署。目标仓没有可核实的部署入口时报告未部署，不猜命令。授权只覆盖当前任务和 session，不延伸到其他 PR 或未来会话。
+  - 单审只报本 PR 引入、或让行为比 base 更差的问题；base 上同样触发的列为既有问题，不算 P 级，派工包要写明这条口径（2026-11-13 用户定）。合进 base 只同步了分支、PR 自身 diff 逐字不变时，单审和 e2e 只需在新 head 上轻量复核（核对 diff 未变、和新进 base 内容有无相互影响，再重跑受影响测试），做法见 `pr-merge` 第 4 节（2026-11-13 用户定）。
+  - 合并、发布、对外播报、生产部署都要当次授权；提交 PR 不等于授权合并，CI 绿或 MERGEABLE 也不是授权。没有当次授权不用 admin 绕过规则强合。
+  - 除非用户明确要求，不用审查账号 PraiseZhu 对别人的 PR 提交 Approve。
+- **PR 不叠。** 所有 PR 从最新 main 开分支、指向 main，不用另一个 PR 的分支当 base（KEEL `keel_run` 的 `base_ref` 不传别的 PR 分支；批准执行的后一批等前一批合进 main 再派）。目标仓规则明文规定的阶段集成分支（如 Mivo 的 `integration/<阶段>`）不算叠 PR，按该仓规则执行。要用另一个子 issue 新写的代码，就等它合进 main 再开工。例外（2026-11-14 用户定，PraiseZhu/approve-exec#107 合入后才生效）：批准执行的运行章程写明允许预开工时，下游子 issue 可以在上游 PR 被 lead 判通过后先开发，做法是把上游 PR 的分支合进自己的分支；PR 的目标分支仍是 main 或该仓的阶段集成分支，不指向上游 PR 的分支，并保持 Draft 到上游合入、同步目标分支且 CI 全绿。章程没写就不预开工。只是上线有先后：并行开发，按顺序合，排在后面的先同步 main 再转 Ready。会改同一个文件的串行，或合成一个子 issue。合并顺序写成「#A 先进 main，#B 再合」。
+
+## 统一审查分级与修复范围
+
+适用于本地 review、服务器审查机、合并后 QA、云端 App（含 Greptile 等）及其反馈处理。所有反馈先核实真实性，再按实际影响归级；来源标签、工具评分和审查状态不直接决定严重度。
+
+**唯一来源**：Mivo 仓的分级（本地自审、服务器审查机、Mini 盯梢、合并后 QA）以审查机统一分级 `mivo/config/severity.md` 为准（PraiseZhu/Review-PR，按 Mivo 仓变量 `MIVO_REVIEW_SKILL_SHA` 钉住的版本；Mini 本机副本 `~/mivo-prereview/skill/mivo/config/severity.md`）。下表是它的摘要，其他仓按下表；两者冲突以 severity.md 为准（用户 2026-10-23 定）。
+
+| 等级 | 统一定义 | 默认处理 |
+|------|----------|----------|
+| P0：紧急严重事故 | 正在发生或正常使用即可确定触发的大范围灾难性影响，例如严重泄露、批量不可逆数据损坏、系统性不可用，且缺乏有效隔离。 | 立即止损并修复。 |
+| P1：严重缺陷 | 在受支持场景中存在可信、可达的触发路径，导致核心流程失效、严重数据错误或安全／隐私边界被突破。 | 本轮修复并验证。 |
+| P2：一般缺陷 | 本 PR 引入或改动范围内已证实的真实问题，影响局部、程度有限，未达到 P1；可能有可接受的绕行办法。另含三类必报：误导性测试、PR 自己写明的验收没达成、声称做过的验证实际没做。 | 本轮修复并验证（Mivo 合并前挡合并；按仓库规则转 issue 跟进的除外）。 |
+| P3：改进建议 | 无已证实功能或安全影响的风格、命名、整理、视觉润色；生产行为已正确、PR 也没声称覆盖的补测试或覆盖率建议；不影响结论的措辞；尚无实际收益证据的优化。 | 不报，不进入修复任务。 |
+
+1. **只修确认成立的 P0/P1/P2**，以及完成该修复不可分割的必要改动。P3 不自动或顺手修改，不进入修复清单或修复验收条件，也不作为修复未完成的理由；用户明确追加指定问题时，再按该次授权处理。
+2. **保留来源与原始等级，再记录统一等级和理由。** 不机械把 CRITICAL/HIGH 映射为 P0/P1，不直接丢弃外部 P2。审查分级不等于任务排程优先级。
+3. **每个拟修 P0/P1/P2 必须给出触发条件、错误行为、实际影响与证据。** 证据不足先做必要验证；仍证实不了的单列「待核实」，不报、不修，也不默认降为 P3 或凭猜测升级。多数票、重复意见、工具分数、修复便宜、通用规范违反或单纯缺测试，均不能单独构成 P2 或升级（缺测试、文档不准只有落在 P2 三类里才算）；不为减少工作降级，也不为过门禁升级。
+4. **原始任务要求和真实门禁继续有效。** 必要验证、CI、分支保护、审查证据和合并授权不被本节豁免。若仅有 P3 反馈阻塞外部门禁，明确报告规则冲突，不擅自修复、升档或绕过。旧反馈生成的 P3 修复验收项先明确记为暂缓，不悄悄删除或虚报通过。
+5. **不修低等级反馈不等于外发授权。** 回复评论、关闭或 resolve 讨论、推送、转 Ready、合并仍遵守对应授权与流程。脚本硬编码或服务端协议与本节冲突时报告具体阻塞，不声称本文件已改变程序或云端配置。
+
+## Mivo PR 生命周期门禁
+
+- Mivo 仓提前开 PR 默认保持 Draft。每个本机 session 必须持续推进到 CI 绿；CI 失败就继续修复、push、重跑。CI 全绿即可转为 Ready for review，不要求先满足服务器审查机进场条件（2026-10-25 定，适用于所有 Mivo PR）；验收机的修正 PR 由 prbot 在 CI 全绿后自己转 Ready。转 Ready 后交给 Mini 自动化盯梢；交接必须报告 PR 状态和 CI 证据。
+- 转 Ready 即交接：作者 session（包括验收机的 prbot）报告完交接证据就结束本任务，不再改代码、不再 push、不回 PR 评论。Ready 后才出现的 Greptile / 服务器审查（`review-pr`）意见和后续 CI 问题一律留给 Mini 盯梢（只修 P0/P1/P2，连带冲突与 CI 一起修到可合并），作者不为它们转回 Draft。只有作者自己决定要大改时，才按仓库规则转回 Draft 收回 PR：Mini 会自动作废手上那一轮、不再推送；改完重新推到 CI 绿、转 Ready，并重新报告交接证据。
+- 盯梢兜底（2026-11-02 用户定）：Ready 后有未处理的 P0/P1/P2 意见或 CI 失败，且超过 4 小时 PR 上既没有新提交、也没有人回复这些意见，就当 Mini 盯梢没在干活；这时作者 session 直接接手，不用再问用户，按盯梢同样的边界只修确认成立的 P0/P1/P2，修完在讨论串回复并 resolve。接手前先确认最近 15 分钟没有盯梢推送，并在汇报里写明是兜底接手。
+- Mivo 每个 PR 按 CODEOWNERS 自动请求 Art Support 团队审查，由新审查机代表（审查机对别人的 PR 没有 P0、也没有未转 issue 的 P1/P2 时以 PraiseZhu 身份 Approve）。agent 不用 PraiseZhu 身份对 Mivo PR 提交 Approve（见「合并」）：团队成员一 Approve，Art Support 请求就被标为已审，看起来像审查机已经审过。
+
+## Mivo 服务器操作禁忌（2026-10-20）
+
+来源：服务器管理员 2026-10-19/20 的说明。在 Mivo 服务器上执行任何命令前对照：
+
+1. 不在个人目录安装软件、放缓存或任何内容；硬盘不够，内容一律写到 `/AIGC_Group` 下。
+2. mivo-canvas-plugin 与 mivo-canvas 都由服务账号 `mivo-svc` 运行，项目操作一律 `sudo -H -u mivo-svc …`，不再用 yanjian / zhuzan 身份。部署：`sudo -H -u mivo-svc /AIGC_Group/mivo-canvas-plugin/scripts/ops/auto-deploy.sh`；重启：`sudo -H -u mivo-svc pm2 restart mivo-canvas-plugin`（网页版换 `mivo-canvas`）；看进程：`sudo -H -u mivo-svc pm2 ls`，日志在 `/AIGC_Group/mivo-canvas-plugin-data/pm2/`、`/AIGC_Group/mivo-canvas-data/pm2/`；装审查工具：`sudo /usr/local/sbin/mivo-review-install`（不带参数）。项目目录用 git 前先 `git config --global --add safe.directory <项目目录>`。
+3. 不在服务器上直接改代码或切分支，改代码一律走 GitHub PR。
+4. 绝不碰 `/AIGC_Group/mivo-canvas-data/pg`（数据库数据）。
+5. 网页版每日自动部署已停；插件每天 9:00 / 17:00 自动部署，不另行手动打乱。
+6. 写操作前先确认权限和当次授权；管理员说明或截图不等于部署授权。
+
+## 任务 issue 范式（2026-10-20 起；凡是开 PR 都适用）
+
+目的：开工前定清范围、顺序和验收标准，让作者、审查机和自动化 QA 对照同一份目标。条目编号沿用旧版（会话和 skill 里常按「第 N 条」引用）。细节（看板字段、PR 未合就关）见 `global-rules/task-issue-detail.md`。
+
+1. **按触发词，不自动判断；有 PR 就必须先有 issue（2026-10-26 定）。** 「spec」用 `spec` skill 聊需求；「开 issue」用 `open-issue` 建总 issue 和子 issue，先建总 issue 再开第一个 PR。没说「开 issue」时只建这一个 issue，不主动拆总 issue。修 bug、小任务也要先有 issue：属于已有总 issue 范围的挂成它的子 issue，不属于的建独立 issue。总 issue 按 `~/AI-Agent/Claude/capabilities/source/templates/task-issue-parent.md` 写，标题以 `[总]` 开头，含目标与背景、范围与不做的事、**并行/串行原则**（合并顺序和原因）、子 issue 勾选清单、已定决策（日期 + 谁定 + 依据）与待定决策、上线后验证、整体验收标准。所有验收项一行一条：`- [ ] SC<n> <内容>。验证：<层>`，编号从 SC1 连续编；验收机只认带 `SC<n>` 的行。不按模板写的 issue 不算数，先补齐再开 PR。
+2. **最多一层子 issue。** 子 issue 下不再挂子 issue；还要拆，就在总 issue 下另开子 issue。
+3. **一个子 issue 对应一个 PR；PR 正文和 issue 逐段对应。** 开 PR 前先跑 `bash ~/AI-Agent/Claude/capabilities/source/scripts/check-pr-issue.sh <owner/repo#号>`，不通过就先补 issue。PR 正文写一行 `任务 issue：<owner>/<repo>#<号>`（审查机和 QA 读这一行）；目标仓允许随合并自动关闭的再写 `Closes <owner>/<repo>#<号>`，Mivo 也写（关闭方式见第 7 条）。一个 PR 不跨多个子 issue；要做的超出子 issue 范围时，先改 issue 或另开子 issue。正文按 `templates/pr-body.md`（task-pr/v1）写：改了什么、范围对照、验收对照（每条 SC 一行，写状态和证据）、定下的决定、未执行的验证、风险与回滚。先跑 `bash ~/AI-Agent/Claude/capabilities/source/scripts/make-pr-body.sh <owner/repo#号>` 生成骨架再补内容；开 PR 前跑 `check-pr-body.sh --stage open <正文文件> <owner/repo#号>`，转 Ready 前跑 `--stage ready <owner/repo#PR号> <owner/repo#号>`；不通过就不开、不转。目标仓有自己 PR 模板的（如 Mivo）用目标仓模板，只在开头写 issue 两行、在验证那一节下加 `### 验收对照` 表（`make-pr-body.sh <owner/repo#号> --repo-template <模板文件>`）。KEEL `pr_open` 的 `sections` 直接传生成好的正文字符串。**Mivo PR 正文开头还要一行 `合并顺序：`（2026-11-08 用户定，PraiseZhu/praise-merge#38）**：没有依赖写 `合并顺序：无`，要等别的 PR 先合写 `合并顺序：等 #PR号 合入后`（写 PR 号不是 issue 号，跨仓写 `owner/repo#号`）。合并伙伴按这一行自动排队合本人 PR，不用再说「合并」；`make-pr-body.sh` 会带出占位，`check-pr-body.sh` 缺行或写不对就不通过。依赖变了就改正文。
+4. **子 issue 写清。** 按 `templates/task-issue-child.md`（task-issue/v1）写：目标、范围（可改的文件或模块）、不做、依赖（前置依赖与所属并行组）、验收标准五段必需（`check-pr-issue.sh` 校验这五个二级标题）；原因、参考、待定问题三段补充。验收标准每条可验证并写到能判对错，写明怎么验证、验证到哪一层。待定问题开工后一次问一个，定了写回 issue。审查机与自动化 QA 以子 issue 为任务目标和验收依据。
+5. **GitHub 限制：子 issue 必须和总 issue 同一个 owner。** 总 issue 放在多数 PR 所在的仓；别的 owner 的仓里的 PR，在那个仓建 issue，在总 issue 清单里登记为「关联项」并反链。
+6. **计划变了先改 issue 再改代码。** 范围、验收标准、顺序或决策变化时，在总 issue 记一行（日期、谁定、原因）。
+7. **关闭。** 子 issue 随 PR 合并关闭。Mivo 合并不会按 `Closes` 自动关 issue，由合并方关（praise-merge #29 的合并后补关在 Mini 上线后接手，上线前合并的会话自己关）。全部子 issue 关闭后由验收机逐条验收，通过就自动关闭总 issue（独立 issue 同理）；不通过时验收机开修正子 issue。清单对齐和「验收机为什么还没验」见 `task-issue-detail.md` 第 7 条。
+8. **与其他流程衔接。** 走 KEEL 时 `keel_run` 的 `sc` 取自子 issue 的验收标准；批准执行直接吃总 issue／子 issue，不另起编号。目标仓自己的 PR 规则（如 Mivo 的交接文件、Draft 门禁）照常执行。
+9. **建、改 issue 不需要再问用户**（2026-10-26 用户定：issue 是给验收机验收、审查机审核用的），自己的仓、组织仓和别人的仓都一样；skill 里「先问」或「不替用户补 issue」的写法以本条为准。
+10. **任务看板。** Mini 上的「任务看板同步」每分钟把 PraiseZhu 建的 issue 同步进 https://github.com/users/PraiseZhu/projects/1 ，写 Kind、Status、分组；「关联 PR」2026-10-31 起由箱上 prio-sync 写；「验收」「裁决」由验收方写。改看板同步或处理看板字段前读 `task-issue-detail.md` 第 10 条。
+11. **PR 不叠。** 见「PR 纪律」的同名条目。
+12. **验收项由验收机打勾。** PR 合并时不手工勾验收项；验收机验收时在子 issue 里勾掉已验证的项，黑盒层（cindy-mac、cindy-windows、paid、github-live）在行尾标「人工手测」，不留空白。
+13. **上线后才能验的项，开工前写明。** 写进总 issue「上线后验证」一节：谁验、怎么验、什么时候验（需要时设定时任务）。
+14. **PR 没合就关了，要判断错在 PR 还是 issue（2026-10-26 用户定）。** 谁关的 PR 谁当场归入四类之一：换 PR 重做、PR 做错了、issue 本身错了、不做了/说不清（最后一类问用户）。处理方式见 `task-issue-detail.md` 第 14 条。
+
+## KEEL PR 协议（2026-11-07 起只用于修 bug）
+
+- KEEL 只用于修 bug：用便宜的模型跑修 bug 流程、把修复推进成 PR 时才用（2026-11-07 用户定）。其余 PR 不走 KEEL，直接用 git + gh，包括功能开发、`open-issue` §6 派出的会话、「提交 pr」「开 pr」、批准执行。不开 PR 的改动（本地规则、skill、配置、脚本、文档、只改不提交的修复）和只聊方案、评估时也不调用。用户点名「走 KEEL」时照下面走；用户说「不走 KEEL」时修 bug 也直接用 git + gh。批准执行改版前开工、还没收尾的旧 run，照旧按开工包调 KEEL 收尾。
+- 走 KEEL 时：
+  1. 开工调 `keel_run`（带 `goal`、`sc`、`repo_dir`、`lead`；`lead` 填当前 harness：`claude-code`、`codex` 或 `pi`；会改代码时带 `scope`），之后只照返回的 `next` 推进。旧入口 `pstack_start` 只做迁移。
+  2. `next.kind=decide` 时由主控裁决，拿不准用 KEEL 的 `jev`。
+  3. `pr_open` 开 PR，`pr_wait` 等 CI，`pr_threads` 分诊评审，`pr_status` 看状态。
+  4. 完成标准：`pr_status` 的 `nextAction` 是 `report_mergeable`，或交接车道 `pr_ready` 成功后变为 `stopped_after_handoff`，或报出具体阻塞（缺权限、缺环境、预算用完）。看到 `handoff` 表示该调 `pr_ready` 交接，不是结束。`verify_current_head` 表示要派一个不是作者的模型验证当前提交，由验证者按 KEEL 手册第 10 条写验证状态。
+  5. 调用方式：`ghost_call`，`ghost_id=keel`，`tool` 填上面的工具名。subagent 没有该工具时，把要做的调用回传给父 session 代调。没有 KEEL 工具时说明 `KEEL_UNAVAILABLE`，按目标仓规则继续，不能假装调用过。
+  6. 自动化提示词里另有车道要求的（如 Mini 盯梢修复轮的 `namespace`、`pstack_decide`），按提示词执行。
+
+## JEV 决策协议
+
+- `JEV`、`jev 决策`、`问 Jev` 是显式触发词，调用 `jev-decision` Skill。除此之外，只在四类决定前先问 Jev：不可逆的取舍；扩大任务范围；派工会明显多花钱；几个方案的代价或风险差别大。单个文件内的实现细节、纯读取和事实唯一确定的动作不用问（2026-11-12 用户定收窄，依据 Anthropic《Prompting Claude Fable 5.2》的「Approvals」一节：不点名具体动作的审批规则会扣住大量日常请求）。
+- 调用：`ghost_call`，`ghost_id=keel`，`tool=jev`（旧 `typesafe-jev/evaluate` 已停用）。参数用简写 `{question, kind: "choice"|"score"|"yesno", options 或 levels, context}`，或与旧 evaluate 相同的 `{state, questions}`。Pi 经 `cindy_mcp_call_tool` 网关调同一插件。
+- 调用成功后保留 Jev 的选择、置信度或概率，再结合代码和验证做最终决定。Jev 是判断参考，不是事实证明。
+- Jev 不可用（KEEL 插件未启用返回 `GHOST_ASLEEP`、没有工具等）时，返回一次 `JEV_UNAVAILABLE`，在汇报里写一句「KEEL 插件未启用，本次判断未经 Jev」，然后按自己的判断继续；不反复让用户去开插件，不假装调用过。
+- Worker 和 subagent 遇到决策时优先自己调用；工具面没有 Jev 时，把问题、选项、上下文和建议以 `JEV_DECISION_REQUEST` 回传给父 session。
+
+## Claude 专属
+
+- 自动加载：本文件经 `~/.claude/CLAUDE.md`（软链）加载；`~/.claude/rules/*.md` 自动注入（多数只在本机，见「目录与规则分发」）；`~/.claude/rules-lib/` 按需读，索引在 `rules-lib/_index.md`。运行根 `~/.claude` 自身的规则见 `~/.claude/AGENTS.md`。
+- 手动诊断命令（不依赖 agent / skill / hook）：
+
+| 命令 | 用途 |
+|------|------|
+| `bash ~/.claude/scripts/check-projects-compliance.sh` | 体检所有 `projects/Project*/` 合规状态（git toplevel / .gitignore / CLAUDE.md / VERSIONING.md / pre-commit hook） |
+| `bash ~/.claude/scripts/check-projects-compliance.sh --fix` | 体检并自动补缺失/过期的 pre-commit hook（仅这一项自动修） |
+
+退出码：0 全合规 / 1 有不合规 / 2 脚本错误。

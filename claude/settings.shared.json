@@ -1,0 +1,902 @@
+{
+  "effortLevel": "xhigh",
+  "permissionsDenyShared": [
+    "Read(**/.env)",
+    "Read(**/.env.*)",
+    "Read(/**/*.key)",
+    "Read(/**/*.pem)",
+    "Read(/**/node_modules/**)",
+    "Read(/**/.venv/**)",
+    "Read(/**/venv/**)",
+    "Read(/**/__pycache__/**)",
+    "Read(/**/*.sqlite)",
+    "Read(/**/*.db)",
+    "Read({{HOME}}/.ssh/id_*)",
+    "Read({{HOME}}/.ssh/*_key*)",
+    "Read({{HOME}}/.ssh/cindy*)",
+    "Read({{HOME}}/.gnupg/**)",
+    "Read({{HOME}}/.aws/**)",
+    "Read({{HOME}}/.codex/auth.json)",
+    "Read({{HOME}}/.claude/.credentials.json)"
+  ],
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "platforms": ["darwin", "linux"],
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{AI_AGENT_DIR}}/Claude/capabilities/source/scripts/set-tab-title.sh\""
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/user-prompt-workflow-priority.js\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/user-prompt-plan-trigger.js\"",
+            "timeout": 2
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/jev-trigger.js\"",
+            "timeout": 2
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-stop-clear.js\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-intent-marker.js\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 '{{CLAUDE_DIR}}/token-optimizer/skills/token-optimizer/scripts/measure.py' quality-cache --quiet"
+          }
+        ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/glm-fable-paradigm.js\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/opus-paradigm.js\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/user-prompt-case-ledger.js\"",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/workspace-root-guard.js\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/repeat-command-breaker.js\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/gh-body-guard.js\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "platforms": ["darwin", "linux"],
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/hooks/rtk-rewrite.sh\""
+          }
+        ]
+      },
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/bash_hook.py --quiet"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/hooks/block-no-verify-scoped.mjs\""
+          }
+        ]
+      },
+      {
+        "platforms": ["darwin", "linux"],
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/auto-tmux-dev.js\""
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"pre:bash:tmux-reminder\" \"scripts/hooks/pre-bash-tmux-reminder.js\" \"strict\""
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"pre:bash:git-push-reminder\" \"scripts/hooks/pre-bash-git-push-reminder.js\" \"strict\""
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"pre:bash:commit-quality\" \"scripts/hooks/pre-bash-commit-quality.js\" \"strict\""
+          }
+        ]
+      },
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"pre:write:doc-file-warning\" \"scripts/hooks/doc-file-warning.js\" \"standard,strict\""
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"pre:edit-write:suggest-compact\" \"scripts/hooks/suggest-compact.js\" \"standard,strict\""
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"pre:governance-capture\" \"scripts/hooks/governance-capture.js\" \"standard,strict\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"pre:secret-detection\" \"scripts/hooks/secret-detection.js\" \"standard,strict\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"pre:config-protection\" \"scripts/hooks/config-protection.js\" \"standard,strict\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/akb-ingest-gate.js\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"pre:vault-pollution-guard\" \"scripts/hooks/vault-root-pollution-guard.js\" \"standard,strict\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"pre:mcp-health-check\" \"scripts/hooks/mcp-health-check.js\" \"standard,strict\"",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/pre-agent-model-route.js\""
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"pre:write:skill-yaml-validate\" \"scripts/hooks/skill-yaml-validate.js\" \"standard,strict\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "matcher": "EnterPlanMode",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/pre-enter-plan-template.js\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-stop-guard.js\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "matcher": "ExitPlanMode",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/exit-plan-dedupe.js\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/settings-backup-guard.js\"",
+            "timeout": 3000
+          }
+        ]
+      },
+      {
+        "matcher": "WebFetch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/webfetch-twitter-guard.js\"",
+            "timeout": 3000
+          }
+        ]
+      },
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/read_cache.py --quiet"
+          }
+        ]
+      },
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/measure.py checkpoint-trigger --milestone pre-fanout --quiet"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__cindy_orca__create_worker|mcp__cindy_orca__create_workers",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/orca-worker-model-gate.js\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "platforms": ["darwin", "linux"],
+        "matcher": "mcp__cindy_exec__Bash|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/zsh-pitfall-guard.js\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/post-bash-command-log.js\" audit"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/post-bash-command-log.js\" cost"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"post:bash:pr-created\" \"scripts/hooks/post-bash-pr-created.js\" \"standard,strict\""
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"post:bash:build-complete\" \"scripts/hooks/post-bash-build-complete.js\" \"standard,strict\"",
+            "timeout": 30,
+            "async": true
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"post:quality-gate\" \"scripts/hooks/quality-gate.js\" \"standard,strict\"",
+            "timeout": 30,
+            "async": true
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"post:edit:design-quality-check\" \"scripts/hooks/design-quality-check.js\" \"standard,strict\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"post:edit:accumulate\" \"scripts/hooks/post-edit-accumulator.js\" \"standard,strict\""
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/post-edit-settings-validate.js\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "matcher": "Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"post:edit:console-warn\" \"scripts/hooks/post-edit-console-warn.js\" \"standard,strict\""
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"post:governance-capture\" \"scripts/hooks/governance-capture.js\" \"standard,strict\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/post-skill-track.js\""
+          }
+        ]
+      },
+      {
+        "matcher": "TaskUpdate",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/post-taskupdate-todo-sync.js\""
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-stop-marker.js\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-chain-touch-marker.js\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "matcher": "Bash|Read|Glob|Grep|Agent|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/archive_result.py --quiet"
+          }
+        ]
+      },
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "matcher": "Bash|Read|Grep|Glob|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/context_intel.py --quiet"
+          }
+        ]
+      },
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/read_cache.py --invalidate --quiet"
+          }
+        ]
+      },
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "matcher": "Bash|Read|Glob|Grep|Agent|Edit|Write|MultiEdit|NotebookEdit|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/measure.py quality-cache --quiet --throttle-only"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"post:mcp-health-check\" \"scripts/hooks/mcp-health-check.js\" \"standard,strict\""
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"pre:compact\" \"scripts/hooks/pre-compact.js\" \"standard,strict\""
+          }
+        ]
+      },
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/measure.py dynamic-compact-instructions --quiet"
+          },
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/measure.py compact-capture --trigger auto --quiet"
+          },
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/read_cache.py --clear --quiet"
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/measure.py quality-cache --force --quiet"
+          }
+        ]
+      }
+    ],
+    "CwdChanged": [
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/read_cache.py --clear --quiet"
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/measure.py compact-capture --trigger stop-failure --quiet"
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/jev-subagent-context.js\"",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "platforms": ["darwin", "linux"],
+        "hooks": [
+          {
+            "type": "command",
+            "command": "( echo \"[$(date '+%Y-%m-%d %H:%M:%S')]\"; cat; echo \"---\" ) >> ~/.claude/logs/subagent-audit.log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/session-start-bootstrap.js\""
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-chain-session-init.js\"",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/measure.py ensure-health",
+            "timeout": 15000,
+            "async": true
+          },
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/measure.py quality-cache --force --quiet"
+          },
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/measure.py compact-restore --new-session-only"
+          }
+        ]
+      },
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/measure.py compact-restore --compact"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-chain-verify-gate.js\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-writer-required-gate.js\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/conclusion-first-gate.js\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"stop:format-typecheck\" \"scripts/hooks/stop-format-typecheck.js\" \"standard,strict\"",
+            "timeout": 300
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"stop:check-console-log\" \"scripts/hooks/check-console-log.js\" \"standard,strict\""
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"stop:session-end\" \"scripts/hooks/session-end.js\" \"minimal,standard,strict\"",
+            "timeout": 10,
+            "async": true
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"stop:evaluate-session\" \"scripts/hooks/evaluate-session.js\" \"minimal,standard,strict\"",
+            "timeout": 10,
+            "async": true
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"stop:cost-tracker\" \"scripts/hooks/cost-tracker.js\" \"minimal,standard,strict\"",
+            "timeout": 10,
+            "async": true
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/harvest-pending-writer.js\"",
+            "async": true
+          }
+        ]
+      },
+      {
+        "platforms": ["darwin", "linux"],
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "TODO_GATE_DRY_RUN=1 node \"{{CLAUDE_DIR}}/scripts/hooks/stop-todo-gate.js\"",
+            "timeout": 8
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/stop-skill-outcome-backfill.js\"",
+            "timeout": 10,
+            "async": true
+          }
+        ]
+      },
+      {
+        "platforms": ["darwin", "linux"],
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/stop-insights-translate.js\""
+          }
+        ]
+      },
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/measure.py compact-capture --trigger stop --quiet"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/run-with-flags.js\" \"session:end:marker\" \"scripts/hooks/session-end-marker.js\" \"minimal,standard,strict\"",
+            "timeout": 10,
+            "async": true
+          }
+        ]
+      },
+      {
+        "requiresTokenOptimizer": true,
+        "platforms": ["darwin", "linux"],
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/measure.py session-end-flush",
+            "timeout": 60000,
+            "async": true
+          }
+        ]
+      }
+    ]
+  }
+}

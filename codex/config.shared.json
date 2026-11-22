@@ -1,0 +1,13 @@
+{
+  "topLevel": {
+    "model_reasoning_effort": "xhigh",
+    "personality": "pragmatic",
+    "approval_policy": "never",
+    "sandbox_mode": "danger-full-access"
+  },
+  "features": {
+    "hooks": true,
+    "goals": true,
+    "memories": true
+  }
+}

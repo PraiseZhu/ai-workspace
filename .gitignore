@@ -1,96 +1,33 @@
-# ~/.claude/.gitignore — config/code only; runtime/binary/heavy state excluded
-# Generated 2026-05-25 for GitLab backup to zhuzan/dotclaude
-
-# === Claude Code 二进制创建的运行时 ===
-# projects/ 整体排除，但例外保留每个 cwd 下的 memory/ 子目录（auto-memory 备份）
-projects/*
-!projects/*/
-projects/*/*
-!projects/*/memory/
-!projects/*/memory/**
-sessions/
-session-env/
-session-data/
-backups/
-plans/
-plans.local/
-worktrees/
-shell-snapshots/
-scheduled-tasks/
-tasks/
-jobs/
-daemon/
-debug/
-
-# === Runtime state / 缓存 ===
-state/
-logs/
-cache/
-metrics/
-usage-data/
-inbox/
-file-history/
-paste-cache/
-telemetry/
-.pre-compact-state.db
-*.log
-history.jsonl
-
-# === 第三方插件 / 依赖 ===
-plugins/
-node_modules/
-homunculus/
-handoff/
-
-# === ECC runtime state（保留 ecc/ 其它配置）===
-ecc/install-state.json
-ecc/state/
-ecc/logs/
-ecc/cache/
-
-# === 大目录归档 / 历史 ===
-_archive/
-history/
-
-# === macOS / Syncthing 垃圾 ===
+# OS & Editor junk
 .DS_Store
-.stignore
+._*
+Thumbs.db
 *.swp
-*.tmp
+*~
 
-# === 显式白名单：默认全部跟踪，仅排除上面列出的 ===
+# Worktrees, temp & test scratch
+.worktrees/
+.cindy-worktrees/
+_tmp/
+node_modules/
 
-# Claude Code runtime lock
-.settings.lock
-
-# 会话记录全文（含历史 key 风险，绝不入 git）
-transcripts/
-.agents/transcripts/
-
-# === 备份目录（含真实 ANTHROPIC_API_KEY / db 缓存，绝不入 git）===
-_backup/
-_backups/
-
-# === token-optimizer 运行时缓存/锁（per-session，无跨设备价值，clone 后会冲突）===
-token-optimizer/quality-cache-*
-token-optimizer/*.qlock
-token-optimizer/.config.lock
-token-optimizer/checkpoints/
-token-optimizer/live-fill.json
-token-optimizer/.last-verified-sha
-token-optimizer/bash-rewrites.jsonl
-
-# === 登录态/运行态（per-machine，绝不同步，防 reset --hard 继承时覆盖本机登录/串号）===
-.credentials.json
-settings.json
-settings.local.json
-daemon.lock
-daemon.status.json
-workday-status.json
-.last-cleanup
-.last-update-result.json
-
-# token-optimizer SQLite 运行时 db（binary，无同步价值）
-token-optimizer/trends.db
-token-optimizer/trends.db-wal
-token-optimizer/trends.db-shm
+# Never track credentials, secrets, keys, env, or runtime databases
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*
+auth.json
+token.json
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.log
+*.bak*
+*.sync-conflict-*
+.stfolder/
+.stignore*
