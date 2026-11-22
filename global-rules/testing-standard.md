@@ -1,0 +1,59 @@
+# 测试标准与跨机 PR 验证纪律（唯一真源）
+
+> 2026-11-22 用户定。结合 `xindong/mivo-canvas-plugin` 门禁与自动化验收仓 [`PraiseZhu/panoptes`](https://github.com/PraiseZhu/panoptes)（Argus 验收机）实测标准制定。任何推进 PR 的执行 Agent 必须在提审 / 转 Ready 前把测试用例、测试判据和跨机验证证据写清楚。
+
+---
+
+## 一、总原则：谁改代码，谁把测试用例与判据写到可复现
+
+1. **禁止空口验收**：任何推进 PR 的执行会话，在叫醒主控验收或把 Draft PR 转正式前，必须把每条验收标准（`SC<n>`）对应的具体测试用例、前置条件、操作步骤、预期结果与失败判据写完整。严禁写「功能正常」「体验流畅」「已自测通过」等无法判对错的空话，严禁留 `TODO`。
+2. **证据带命令与退出码**：PR 正文「验收对照」里的每一条「已验证」，都必须附上**实际运行的命令、运行所在设备（如 `m1-max` / `praise-cloud` / `praise-playstation`）和退出码**。静态检查（`tsc` / `lint`）不能冒充运行验证。
+
+---
+
+## 二、测试用例七要素契约（Mivo 仓强制，其他仓同构对齐）
+
+Mivo 仓在 `docs/pr/<PR号>/review.md` 与 `docs/pr/<PR号>/qa.md`（`schema: mivo-pr-handoff/v1`，由 `scripts/pr-handoff/check.mjs` 与 Panoptes `argus/src/handoff.mjs` 机器解析）中逐项填写 `Q1..Qn`；其他仓库在 PR 正文「验收对照」中按同一逻辑写明：
+
+| 要素 | 填写标准 |
+|---|---|
+| **1. `层次`** | 只能取固定 8 个枚举之一：`static` \| `unit` \| `contract` \| `browser-fixture` \| `cindy-mac` \| `cindy-windows` \| `paid` \| `github-live`。其中 **`unit`、`contract`、`browser-fixture` 三层会被 Panoptes 自动化验收机直接拉起复跑**；`cindy-mac` / `cindy-windows` / `paid` / `github-live` 属实机或外网黑盒层，需写明实机证据或标明人工手测范围 |
+| **2. `前置`** | 测试启动前必须满足的精确数据、夹具（fixture）、权限状态或服务条件（不写「正常环境」） |
+| **3. `步骤`** | 具体调用的入口函数、CLI 命令或浏览器交互动作序列 |
+| **4. `期望（看得见）`** | 用户界面、接口返回值、DOM 节点、截图或终端可见输出的精确断言 |
+| **5. `期望（看不见）`** | 持久化落盘文件、状态库（Store）、并发写锁释放、日志记录、临时文件清理等内部不变量 |
+| **6. `失败判据`** | 出现什么返回值、异常、超时、脏数据或控制台报错即判失败 |
+| **7. `反证` + `自动化`** | **反证**：写清「撤掉 `<文件路径#函数或符号>` 的本次改动后，复跑 `<测试名>` 会因 `<具体断言失败原因>` 报错；作者已实测：是/否」；<br>**自动化**：写精确测试定位 `<测试文件路径> › <describe/it 用例名>`（确实无法自动化的写 `人工原因：<具体宿主限制>`） |
+
+---
+
+## 三、自动化测试编写 8 条铁律（对齐 Mivo 规范与 Panoptes 校验器）
+
+1. **调真实业务代码，禁源码文本匹配**：测试必须真实 import 并调用被改的生产函数、组件或脚本；严禁在测试文件里重抄一遍生产逻辑自己测自己，非静态层的测试严禁用 `readFileSync` + 正则搜源码字符串冒充行为测试。
+2. **手算期望值**：断言里的期望输出必须根据业务输入独立手算写出，严禁调用被测函数或同源公式动态算期望值（防止生产写错、测试跟着算错却绿灯放行）。
+3. **零真实长等待（禁 `≥10ms` 真 sleep）**：新增或修改的单测严禁写 `setTimeout(r, 50)`、`new Promise(r => setTimeout(r, 100))` 等真实延时（Mivo `real-timer-guard.test.mjs` 直接红灯拦截）；一律使用 `vi.useFakeTimers()` 推进虚拟时钟，或用短周期条件轮询。
+4. **统一经项目包装脚本跑单测**：Mivo 等前端/插件仓在 Node 25+ 下直接裸跑 `npx vitest` 会撞上实验性 WebStorage 差异，一律用 `npm run test:unit -- <测试文件>`（内部经 `scripts/run-vitest.mjs` 注入 `--no-experimental-webstorage`）。
+5. **多调用方共享函数必配契约测试**：凡是被 `≥2` 处调用的公共函数、协议解析器或跨模块接口改动，至少补 1 条**不 mock 被改模块**的调用方契约测试（`contract` 层），防止单测全 mock 绿灯而真实拼装崩溃。
+6. **修 Bug 必做「撤回反证」（Mutation 验证）**：Panoptes 的 `ai-test-validator.mjs` 会自动把生产改动回退到 base、保留新增测试复跑——如果撤掉修复后测试仍然通过，直接判为无效假测试。作者提交前必须确认「带修复绿、撤修复红」。
+7. **并发、锁、重试与异步错误显式断言**：涉及写锁、超时、网络失败或文件落盘异常的改动，必须注入失败路径并断言错误提示/日志可见且状态不损坏，严禁空 `catch` 吞错。
+8. **严守测试沙盒隔离**：自动化测试不得访问真实公网 API、不得读取本机真实密钥或用户作品库、不得在项目外或主工作树残留未清理的临时文件。
+
+---
+
+## 四、跨机三级 PR 测试分流规范（`m1-max/m3max` → `praise-cloud` → `praise-playstation`）
+
+不再把全量重型测试堆在主控交互机上，按改动性质分三级就近与跨机验证：
+
+| 测试层级 | 执行设备 | 必跑内容与触发条件 | 执行方式与护栏 |
+|---|---|---|---|
+| **第 1 级：作者机快速门禁**<br>（每次提交必跑） | 作者所在 Mac（`m1-max` 或 `m3max`） | 改动关联的定向单测（`npm run test:unit -- <相关文件>`）、类型检查（`tsc --noEmit`）、Lint、交接文档校验（如 Mivo `node scripts/pr-handoff/check.mjs --pr <号>`） | 本机工作树直接跑，单次命令加超时保护（≤280 秒） |
+| **第 2 级：Linux 云端隔离测试**<br>（涉后端逻辑 / 沙盒 / BFF / 探针 / 全量回归时必跑） | **`praise-cloud`**<br>（Ubuntu Linux） | 全量 `unit` + `contract` 回归、Linux `bwrap` 沙盒隔离测试、BFF 服务端接口测试、Panoptes 验收探针校验、Linux 无头 Chrome / Playwright 冒烟 | 经 `ssh`（优先内网 `100.74.184.112`）调用 `~/bin/run-pr-test.sh --repo <仓> --ref <分支或SHA>`，或 `send_to_session` 派到 `Praise-Cloud`。**硬护栏**：因机器为 2 vCPU / 15GB 内存，脚本强制通过 `flock -n /tmp/cloud-pr-test.lock` **单槽串行排队**，结束后自动清理 `/tmp/pr-test-*` 临时工作树 |
+| **第 3 级：Windows 跨平台与浏览器实机测试**<br>（涉文件路径 / 进程调用 / 打包脚本 / 画布渲染 / Windows 兼容时必跑） | **`praise-playstation`**<br>（Windows 11，16C24T / 64GB） | Windows 路径分隔符与 CRLF 兼容单测分片、`bash cindyplugin/build.sh` 插件打包验证、Chrome 真浏览器夹具测试（如 `kv-write-lock-browser.mjs`、`ai-generation-status.browser.mjs`）、`cindy-windows` 层实机冒烟 | 经 `ssh praise-win-bash` 调用 `D:/Users/praise/AI-Agent/scripts/win-pr-test.sh`，或 `send_to_session` 派到 `Praise-Playstation`。**硬护栏**：严禁触碰或解锁 Windows 定位锁（`LocationLock`） |
+
+### 什么时候必须同时跑齐 `praise-cloud` + `praise-playstation`？
+
+- 改动了跨平台脚本（Node `spawn`/`exec`、Shell 打包、路径拼接、文件锁、Git 工作树操作）；
+- 改动了画布渲染、WebGL/Canvas2D、本地存储写锁（KV lock）或插件宿主桥接；
+- 子 issue 验收标准含 `browser-fixture`、`cindy-windows` 或跨平台 `contract` 项。
+
+纯文案、纯文档或纯单端局部样式微调只需跑第 1 级门禁（涉及界面变化按 PR 纪律附上截图或自包含 HTML demo）。

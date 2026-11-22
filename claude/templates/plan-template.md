@@ -9,10 +9,9 @@ TEMPLATE_KIND: gd-plan
 
 ---
 
-> **D6 自述（必读）**：本文件为 **plan mode 用 source**，存于 Project GD 仓内的 `templates/plan-mode-template.md`。
-> 部署到 live `~/.claude/templates/plan-template.md` 由 **T9** 经 `.deploy-manifest.jsonl` 完成，不在此文件内直接改 live。
-> **禁止写入 `/Users/praise/.claude/**`（含 `~/.claude/templates/`、`~/.claude/commands/`、`~/.claude/scripts/` 等所有子目录）。**
-> 直接修改 live 路径 = D6 红线违反，review 中 [P1] 阻断。
+> **真源与运行根边界（必读）**：本文件权威真源存于 `Project ClaudeHome/claude/templates/plan-template.md`（`PraiseZhu/ai-workspace`），并与 `~/AI-Agent/Codex/templates/plan-template.md` 对齐。
+> 装配到本机 `~/.claude/templates/plan-template.md` 由 `Project ClaudeHome/sync/apply-harness-live.mjs` 完成（旧 `Project GD` 已归档）。
+> 普通业务计划**禁止直接写入 `/Users/praise/.claude/**`**（除非当前任务本身是经授权的运行根装配）。
 
 ---
 

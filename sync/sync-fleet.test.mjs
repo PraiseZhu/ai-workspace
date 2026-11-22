@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 
 import {
   FLEET_DEVICES,
@@ -12,7 +14,10 @@ import {
   parseCliArgs,
   reconcileScope,
 } from './sync-fleet.mjs';
-import { mergeCodexConfigToml, renderClaudeSettings } from './apply-harness-live.mjs';
+import { applyHarnessLive, mergeCodexConfigToml, renderClaudeSettings } from './apply-harness-live.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const require = createRequire(import.meta.url);
 
 test('device roster contains exact 5 workstations and strictly excludes Linux gateway', () => {
   const ids = FLEET_DEVICES.map((d) => d.id);
@@ -268,4 +273,72 @@ test('parseCliArgs supports --briefing and formatBriefingSummary renders concise
   assert.match(summary, /status=OK \| online=5\/5 \| duration=34\.2s/);
   assert.match(summary, /ffUpdated=1 \(m4-pro:Project CINDY\), cleanUpToDate=12, dirtySkipped=1/);
   assert.match(summary, /workspace=10759 \(\+2\), obsidian=10413 \(\+1\) \| conflicts=0 \| alerts=0/);
+});
+
+test('applyHarnessLive installs Antigravity global rules (<24KB), fleet/testing standards, and un-excludes core skills', (t) => {
+  const fakeHome = mkdtempSync(join(tmpdir(), 'harness-home-'));
+  t.after(() => rmSync(fakeHome, { recursive: true, force: true }));
+  const fakeAiAgent = join(fakeHome, 'AI-Agent');
+
+  const agyRulesSrc = join(REPO_ROOT, 'global-rules', 'antigravity-AGENTS.md');
+  assert.ok(statSync(agyRulesSrc).size < 24_000, 'antigravity-AGENTS.md must stay strictly below 24,000 bytes');
+  assert.ok(existsSync(join(REPO_ROOT, 'global-rules', 'fleet-topology.md')));
+  assert.ok(existsSync(join(REPO_ROOT, 'global-rules', 'testing-standard.md')));
+
+  const res = applyHarnessLive({
+    platform: 'darwin',
+    homeDir: fakeHome,
+    aiAgentDir: fakeAiAgent,
+    repoRoot: REPO_ROOT,
+    dryRun: false,
+  });
+
+  assert.equal(res.dryRun, false);
+  const geminiAgents = join(fakeHome, '.gemini', 'config', 'AGENTS.md');
+  const geminiPointer = join(fakeHome, '.gemini', 'config', 'GEMINI.md');
+  assert.equal(existsSync(geminiAgents), true);
+  assert.equal(existsSync(geminiPointer), true);
+  assert.match(readFileSync(geminiAgents, 'utf8'), /fleet-topology\.md/);
+  assert.match(readFileSync(geminiAgents, 'utf8'), /testing-standard\.md/);
+  assert.match(readFileSync(geminiPointer, 'utf8'), /AGENTS\.md/);
+
+  const globalRulesDeployed = join(fakeAiAgent, 'Claude', 'capabilities', 'source', 'global-rules');
+  assert.equal(existsSync(join(globalRulesDeployed, 'fleet-topology.md')), true);
+  assert.equal(existsSync(join(globalRulesDeployed, 'testing-standard.md')), true);
+
+  const geminiSkills = JSON.parse(readFileSync(join(fakeHome, '.gemini', 'config', 'skills.json'), 'utf8'));
+  const excluded = geminiSkills.entries[0].exclude;
+  for (const enabledSkill of ['approve-exec', 'orca-fanout', 'pr-merge', 'pr-progress', 'jev-decision', 'retro']) {
+    assert.equal(excluded.includes(enabledSkill), false, `${enabledSkill} should be enabled in Antigravity`);
+  }
+});
+
+test('pre-agent-model-route accepts full gateway model IDs and sonnet->opus gateway fallback while blocking downgrades', () => {
+  const hook = require(join(REPO_ROOT, 'claude', 'scripts', 'hooks', 'pre-agent-model-route.js'));
+
+  assert.equal(hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'code-reviewer', model: 'sonnet' } }).exitCode, 0);
+  assert.equal(
+    hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'typescript-reviewer', model: 'claude-sonnet-5-5' } }).exitCode,
+    0,
+  );
+  assert.equal(
+    hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'build-error-resolver', model: 'opus' } }).exitCode,
+    0,
+  );
+  assert.equal(
+    hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'planner', model: 'anthropic/claude-opus-5-5' } }).exitCode,
+    0,
+  );
+  // Missing model or downgrading opus planner to haiku must still block with exitCode 2
+  assert.equal(hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'code-reviewer' } }).exitCode, 2);
+  assert.equal(hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'planner', model: 'haiku' } }).exitCode, 2);
+
+  const orcaGate = require(join(REPO_ROOT, 'claude', 'scripts', 'hooks', 'orca-worker-model-gate.js'));
+  const summary = orcaGate.routingSummary({
+    review: { model: 'deepseek/deepseek-flash:discount', effort: 'max' },
+    adjudicate: { model: 'claude-opus-5-5', effort: 'medium' },
+    pr_merge: { model: 'retired-should-not-appear', effort: 'high' },
+  });
+  assert.match(summary, /adjudicate=claude-opus-5-5\/medium/);
+  assert.doesNotMatch(summary, /pr_merge|retired-should-not-appear/);
 });

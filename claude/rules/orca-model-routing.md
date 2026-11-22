@@ -14,7 +14,7 @@
 8. **歧义必问**：「拉满」＝ max 还是 ultra，必须问。「换审核」按时效语义判断：持久语义才改配置，一次性语义只覆盖本次，两种都没有就先问。改 routing.json 只能用 `model-route set …`，禁止手改 JSON。
 9. **可见性**：派 worker 不询问、直接派；派发说明括号标注 `(model/effort)`，多 worker 贴紧凑台账。
 10. **静默降档禁令**：没有 fallbacks 预授权、也没有用户本次点名，就不得换 model / agent / 路由档，不得调低 effort，不得改走 Orca 以外的通道。
-11. **Linux 主机只当网关**（2026-11-11 用户定，细则见全局规则同名一节）：`execution_device_id` 只填 Mac（Pro、Mini、Air）；lead 跑在 Linux 网关上时，`agent_device_id` 也显式填 Mac，不留空。
+11. **模型网关与执行机分离**（2026-11-22 用户定，细则见 `global-rules/fleet-topology.md`）：`agent_device_id` 是模型跑在哪个远程网关（Claude/Devin 主备走 `Praise-Cloud` 与 `Praise-Playstation`，GPT 主走 `M4PRO` 的 `Art Cindy`）；`execution_device_id` 是文件与命令跑在哪台电脑。本机工作树审查/测试不传 `execution_device_id`；需要跨设备推进 PR（如分流 `m3max`）或跑跨平台测试（`praise-cloud` / `praise-playstation`）时改用 `send_to_session` 或确定性测试脚本，绝不往纯出口节点 `bwh-la`（`Praise Linux`）派任何任务。
 
 多 worker 并行、派工包模板、汇收纪律 → `orca-fanout/SKILL.md`。
 

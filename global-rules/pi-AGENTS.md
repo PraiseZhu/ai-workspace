@@ -9,7 +9,7 @@
 
 ## 共用工作规则（必读真源）
 
-Claude、Codex、Pi 共用的工作规则只写在 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`），本文件只写 Pi 的差异。每个会话第一次做下列任何一件事之前，先完整读一遍该文件并照它执行；冲突以它为准：开 PR、推送、转 Ready、合并、修评审意见；建或改 issue；派发会话、Worker 或 subagent；在 Mivo 仓或服务器上做事；调用 KEEL 或 Jev；向用户汇报多个 PR / issue / 会话的进展。该文件里写给 Claude 的工具名，Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关调同名能力。
+Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`），跨设备分工见同目录 `fleet-topology.md`，测试与跨机验证规范见同目录 `testing-standard.md`，本文件只写 Pi 的差异。每个会话第一次做下列任何一件事之前，先完整读一遍对应真源并照它执行；冲突以真源为准：开 PR、推送、转 Ready、合并、修评审意见；建或改 issue、写测试用例与判据；派发会话、Worker 或 subagent；在 Mivo 仓或服务器上做事；调用 KEEL 或 Jev；向用户汇报多个 PR / issue / 会话的进展。该文件里写给 Claude 的工具名，Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关调同名能力。
 
 ## 输出语言（MANDATORY）
 

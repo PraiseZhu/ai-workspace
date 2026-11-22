@@ -9,31 +9,41 @@
  *
  * deny reason 的模型值**运行时读 routing.json 动态拼接**（不硬编码），
  * 读不到文件时降级为只说"见 routing.json"不列值。
- *
- * 配合 orca-model-routing 规则（~/.claude/rules/orca-model-routing.md）与
- * feedback_orca_worker_model_economy。用户点名场景 lead 照样显式传 model+effort，天然兼容。
  */
 
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const TARGET_TOOLS = new Set([
   'mcp__cindy_orca__create_worker',
   'mcp__cindy_orca__create_workers',
 ]);
-const ROUTING_PATH = '/Users/praise/AI-Agent/Claude/capabilities/source/skills/claude-active/orca-fanout/routing.json';
 
-/** 运行时读 routing.json；读不到返回 null（deny reason 降级不列值）*/
+function resolveRoutingPath() {
+  if (process.env.MODEL_ROUTE_ROUTING) return process.env.MODEL_ROUTE_ROUTING;
+  const home = os.homedir();
+  const candidates = [
+    path.join(home, '.claude', 'skills', 'orca-fanout', 'routing.json'),
+    path.join(home, 'AI-Agent', 'Claude', 'capabilities', 'source', 'skills', 'claude-active', 'orca-fanout', 'routing.json'),
+    'D:/Users/praise/AI-Agent/Claude/capabilities/source/skills/claude-active/orca-fanout/routing.json',
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return candidates[0];
+}
+
 function loadRouting() {
   try {
-    return JSON.parse(fs.readFileSync(ROUTING_PATH, 'utf8'));
+    return JSON.parse(fs.readFileSync(resolveRoutingPath(), 'utf8'));
   } catch { return null; }
 }
 
-/** 把 routing.json 拼成"执行=z-ai/glm-5.2/max，..."摘要；读不到时只说"见 routing.json"不列值 */
 function routingSummary(routing) {
   if (!routing) return '见 routing.json（读取失败，请检查文件存在与合法性）';
   const parts = [];
-  for (const key of ['review', 'execute', 'e2e', 'pr_merge']) {
+  for (const key of ['review', 'execute', 'e2e', 'adjudicate']) {
     const r = routing[key];
     if (r && r.model && r.effort) parts.push(`${r.name_cn || key}=${r.model}/${r.effort}`);
   }
@@ -49,26 +59,27 @@ function routingSummary(routing) {
 }
 
 let raw = '';
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', (chunk) => { raw += chunk; });
-process.stdin.on('end', () => {
-  try { main(); } catch (err) {
-    process.stderr.write(`[OrcaWorkerModelGate] error: ${err.message}\n`);
-  }
-});
+if (require.main === module) {
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => { raw += chunk; });
+  process.stdin.on('end', () => {
+    try { main(); } catch (err) {
+      process.stderr.write(`[OrcaWorkerModelGate] error: ${err.message}\n`);
+    }
+  });
+}
 
 function main() {
   let input;
-  try { input = JSON.parse(raw); } catch { return; } // 非 JSON → 静默放行
+  try { input = JSON.parse(raw); } catch { return; }
 
   const toolName = input.tool_name || '';
-  if (!TARGET_TOOLS.has(toolName)) return; // 只拦单个/批量 create，其他放行
+  if (!TARGET_TOOLS.has(toolName)) return;
 
   const toolInput = input.tool_input || {};
   const workers = toolName.endsWith('__create_workers') ? toolInput.workers : [toolInput];
-  if (!Array.isArray(workers)) return; // 参数形态交给 Host schema 校验
+  if (!Array.isArray(workers)) return;
 
-  // 只查"传没传"（非空），不查值是否合法
   const missingByWorker = [];
   workers.forEach((worker, index) => {
     const item = worker && typeof worker === 'object' ? worker : {};
@@ -90,7 +101,7 @@ function main() {
     ``,
     `各环节默认模型见 orca-fanout/routing.json（${routingSummary(routing)}）。`,
     `用户点名模型/档位时 lead 照样显式传（点名优先于 routing.json）。`,
-    `规则参考：orca-model-routing 规则（~/.claude/rules/orca-model-routing.md）+ feedback_orca_worker_model_economy。`,
+    `规则参考：orca-model-routing 规则（~/.claude/rules/orca-model-routing.md）。`,
     `请补齐 model+effort 后重试。`,
   ].join('\n');
 
@@ -104,3 +115,5 @@ function main() {
     },
   }));
 }
+
+module.exports = { routingSummary, resolveRoutingPath };

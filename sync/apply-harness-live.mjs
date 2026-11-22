@@ -372,10 +372,14 @@ export function applyHarnessLive(opts = {}) {
     [join(globalRulesDst, 'claude-AGENTS.md'), join(claudeDir, 'AGENTS.md')],
     [join(globalRulesDst, 'codex-AGENTS.md'), join(codexDir, 'AGENTS.md')],
     [join(globalRulesDst, 'pi-AGENTS.md'), join(piAgentDir, 'AGENTS.md')],
+    [join(globalRulesDst, 'antigravity-AGENTS.md'), join(geminiConfigDir, 'AGENTS.md')],
   ];
   for (const [target, link] of ruleLinks) {
     summary.links.push(ensureSymlinkOrCopy(target, link, { platform, isDir: false, dryRun }));
   }
+  const geminiPointerMd =
+    '# Antigravity 全局规则指针\n\n唯一完整入口见同目录 [AGENTS.md](./AGENTS.md)。本文件不重复维护正文。\n';
+  writeAtomic(join(geminiConfigDir, 'GEMINI.md'), geminiPointerMd, dryRun);
 
   // 3. Skills symlinks (Project Skills -> claude-active -> ~/.claude/skills -> ~/.agents/skills/*)
   const projectSkillsDir = join(aiAgentDir, 'Claude', 'projects', 'Project Skills', 'skills');
