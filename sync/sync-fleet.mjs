@@ -696,11 +696,11 @@ function pushDeltaToDevice(dev, selfId, rootDir, stageRoot, toReceiveRels, toDel
 
   let tarLocal = null;
   if (toReceiveRels.length > 0) {
-    tarLocal = join(scratchDir, `push-${dev.id}-${Date.now()}.tar`);
+    tarLocal = join(scratchDir, `push-${dev.id}-${Date.now()}.tgz`);
     const listLocal = `${tarLocal}.list`;
     writeFileSync(listLocal, `${toReceiveRels.join('\n')}\n`);
-    const mk = runLocal('tar', ['-C', stageRoot, '-cf', tarLocal, '-T', listLocal], {
-      timeout: 60_000,
+    const mk = runLocal('tar', ['-C', stageRoot, '-czf', tarLocal, '-T', listLocal], {
+      timeout: 90_000,
       env: { COPYFILE_DISABLE: '1' },
     });
     if (!mk.ok) throw new Error(`local push tar failed: ${mk.stderr}`);
@@ -712,14 +712,14 @@ function pushDeltaToDevice(dev, selfId, rootDir, stageRoot, toReceiveRels, toDel
       : '';
 
   if (dev.os === 'win32') {
-    runWinBash(dev, `mkdir -p "${dev.winTmpBashDir}"`, { timeout: 10_000 });
+    runWinBash(dev, `mkdir -p "${dev.winTmpBashDir}"`, { timeout: 15_000 });
     if (tarLocal) {
-      const up = scpToRemote(tarLocal, dev.scpHost, `${dev.winTmpScpDir}/push.tar`, { timeout: 90_000 });
+      const up = scpToRemote(tarLocal, dev.scpHost, `${dev.winTmpScpDir}/push.tgz`, { timeout: 240_000 });
       if (!up.ok) throw new Error(`win push scp failed: ${up.stderr}`);
       const ex = runWinBash(
         dev,
-        `/c/Windows/System32/tar.exe -xf "${dev.winTmpBashDir}/push.tar" -C "${dev.bashAiAgentDir}" && rm -f "${dev.winTmpBashDir}/push.tar"`,
-        { timeout: 60_000 },
+        `/c/Windows/System32/tar.exe -xzf "${dev.winTmpBashDir}/push.tgz" -C "${dev.bashAiAgentDir}" && rm -f "${dev.winTmpBashDir}/push.tgz"`,
+        { timeout: 120_000 },
       );
       if (!ex.ok) throw new Error(`win push extract failed: ${ex.stderr}`);
     }
@@ -733,13 +733,13 @@ function pushDeltaToDevice(dev, selfId, rootDir, stageRoot, toReceiveRels, toDel
     }
   } else {
     if (tarLocal) {
-      const rTar = `/tmp/fleet-push-${process.pid}.tar`;
-      const up = scpToRemote(tarLocal, dev.sshHost, rTar, { timeout: 90_000 });
+      const rTar = `/tmp/fleet-push-${process.pid}.tgz`;
+      const up = scpToRemote(tarLocal, dev.sshHost, rTar, { timeout: 240_000 });
       if (!up.ok) throw new Error(`${dev.id} push scp failed: ${up.stderr}`);
       const ex = runMacSsh(
         dev.sshHost,
-        `mkdir -p "${rootDir}" && tar -xf "${rTar}" -C "${rootDir}" && rm -f "${rTar}"`,
-        { timeout: 60_000 },
+        `mkdir -p "${rootDir}" && tar -xzf "${rTar}" -C "${rootDir}" && rm -f "${rTar}"`,
+        { timeout: 120_000 },
       );
       if (!ex.ok) throw new Error(`${dev.id} push extract failed: ${ex.stderr}`);
     }
@@ -1099,26 +1099,30 @@ export function runFleetSync({
           }
         }
 
-        // Distribute delta to each active device & update baselines
+        // Distribute delta to each active device & update baselines (per-device error isolation)
         for (const dev of targetDevs) {
           if (!activeIds.includes(dev.id)) continue;
           const toRecv = rec.actions[dev.id].toReceive.map((x) => x.relPath);
           const toDel = rec.actions[dev.id].toDelete;
-          pushDeltaToDevice(dev, selfId, getRootDir(dev), stageCanonical, toRecv, toDel, scratchDir);
+          try {
+            pushDeltaToDevice(dev, selfId, getRootDir(dev), stageCanonical, toRecv, toDel, scratchDir);
 
-          // Compute updated baseline for this device
-          const nextBase = { ...manifests[dev.id] };
-          for (const r of toRecv) {
-            if (rec.canonical[r]) {
-              nextBase[r] = {
-                sha256: rec.canonical[r].sha256,
-                mtimeMs: rec.canonical[r].mtimeMs,
-                size: rec.canonical[r].size,
-              };
+            // Compute updated baseline for this device only after successful push
+            const nextBase = { ...manifests[dev.id] };
+            for (const r of toRecv) {
+              if (rec.canonical[r]) {
+                nextBase[r] = {
+                  sha256: rec.canonical[r].sha256,
+                  mtimeMs: rec.canonical[r].mtimeMs,
+                  size: rec.canonical[r].size,
+                };
+              }
             }
+            for (const r of toDel) delete nextBase[r];
+            writeJsonAtomic(join(baselinesDir, `${dev.id}.json`), nextBase);
+          } catch (err) {
+            alerts.push(`${dev.id} 分发 ${scopeName} 增量失败：${String(err.message || err).slice(0, 160)}`);
           }
-          for (const r of toDel) delete nextBase[r];
-          writeJsonAtomic(join(baselinesDir, `${dev.id}.json`), nextBase);
         }
 
         writeJsonAtomic(tombstonesPath, rec.nextTombstones);
