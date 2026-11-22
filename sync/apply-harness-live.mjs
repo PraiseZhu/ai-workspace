@@ -367,15 +367,49 @@ export function applyHarnessLive(opts = {}) {
   });
   summary.globalRulesUpdated = grSub.updated;
 
+  const geminiPointerMd =
+    '# Antigravity 全局规则指针\n\n唯一完整入口见同目录 [AGENTS.md](./AGENTS.md)。本文件不重复维护正文。\n';
+  const geminiAgentsPath = join(geminiConfigDir, 'AGENTS.md');
+  const geminiPointerPath = join(geminiConfigDir, 'GEMINI.md');
+  const antigravityTarget = join(globalRulesDst, 'antigravity-AGENTS.md');
+
+  // Preserve unmanaged pre-existing custom Antigravity global rule files via lossless .bak before linking/writing.
+  // Only ENOENT (file absent) is ignored; any read/write backup failure throws before touching the original file.
+  const backupUnmanagedIfDifferent = (filePath, expectedBuf) => {
+    let st;
+    try {
+      st = lstatSync(filePath);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return;
+      throw err;
+    }
+    if (!st.isFile() || st.isSymbolicLink()) return;
+    const cur = readFileSync(filePath);
+    if (cur.equals(expectedBuf)) return;
+    let bakPath = `${filePath}.bak-unmanaged`;
+    if (existsSync(bakPath)) {
+      bakPath = `${filePath}.bak-unmanaged-${Date.now()}-${process.pid}`;
+    }
+    writeFileSync(bakPath, cur, { flag: 'wx' });
+  };
+
+  if (!dryRun) {
+    const canonicalAgentsBuf = existsSync(antigravityTarget) ? readFileSync(antigravityTarget) : Buffer.alloc(0);
+    backupUnmanagedIfDifferent(geminiAgentsPath, canonicalAgentsBuf);
+    backupUnmanagedIfDifferent(geminiPointerPath, Buffer.from(geminiPointerMd, 'utf8'));
+  }
+
   const ruleLinks = [
     [join(globalRulesDst, 'CLAUDE.md'), join(claudeDir, 'CLAUDE.md')],
     [join(globalRulesDst, 'claude-AGENTS.md'), join(claudeDir, 'AGENTS.md')],
     [join(globalRulesDst, 'codex-AGENTS.md'), join(codexDir, 'AGENTS.md')],
     [join(globalRulesDst, 'pi-AGENTS.md'), join(piAgentDir, 'AGENTS.md')],
+    [antigravityTarget, geminiAgentsPath],
   ];
   for (const [target, link] of ruleLinks) {
     summary.links.push(ensureSymlinkOrCopy(target, link, { platform, isDir: false, dryRun }));
   }
+  writeAtomic(geminiPointerPath, geminiPointerMd, dryRun);
 
   // 3. Skills symlinks (Project Skills -> claude-active -> ~/.claude/skills -> ~/.agents/skills/*)
   const projectSkillsDir = join(aiAgentDir, 'Claude', 'projects', 'Project Skills', 'skills');

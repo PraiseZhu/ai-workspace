@@ -5,16 +5,10 @@
       "exclude": [
         "source-command-.*",
         "ask",
-        "approve-exec",
         "claude-cleanup",
         "claude-doctor",
         "model-spec-editor",
-        "orca-fanout",
-        "pr-merge",
-        "pr-progress",
-        "retro",
         "spider",
-        "jev-decision",
         "cc-goal-execution",
         "收"
       ]

@@ -68,9 +68,9 @@ twitter CLI 不可用或需要模型兜底时以这条承接，不静默换用�
 | `Plan` | 设计实现方案 | T5 → `opus`（lead 本就是 opus 时继承值恰好相同，但仍要显式写——换会话模型后就不成立了） |
 | `statusline-setup` | 配置工具 | `haiku` |
 
-**网关例外（2026-11-01/02 三个会话实测）**：lead 跑在 Cindy AI 网关（xd）上时，`model: "sonnet"` 会报 400 Invalid model name。
-遇到这个错误不要反复重试：T1–T4 任务改派 Orca Worker（按 `routing.json` 对应档），或在派发说明里写明原因后改用 `opus`。
-`pre-agent-model-route` hook 目前仍按关键词强制别名，被它误判时在派发说明里写明。
+**网关例外（2026-11-01/02 实测，2026-11-22 钩子已适配）**：lead 跑在 Cindy AI 网关（xd）上时，裸 `model: "sonnet"` 会报 400 Invalid model name。
+遇到这个错误不要反复重试：T1–T4 任务改派 Orca Worker（按 `routing.json` 对应档），或在派发说明里写明原因后传完整模型 ID（如 `claude-sonnet-5` / `anthropic/claude-sonnet-5-5`）或改用 `opus`。
+`pre-agent-model-route` hook 现已放行同档完整模型 ID 及 `sonnet` 档在网关上的 `opus` 降级兜底，不会再死锁。
 
 配套自查两条：
 

@@ -157,11 +157,11 @@ Claude 与 Codex 是平级、可独立完成任务的入口，CLAUDE.md 不是 A
 
 ## 共用工作规则（必读真源）
 
-Claude、Codex、Pi 共用的工作规则只写在 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`），本文件不再复写。每个会话第一次做下列任何一件事之前，先完整读一遍该文件并照它执行；冲突以它为准：
+Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`），跨设备分工真源在同目录 `fleet-topology.md`，测试规范真源在同目录 `testing-standard.md`；本文件不再复写。每个会话第一次做下列任何一件事之前，先完整读一遍对应真源并照它执行；冲突以真源为准：
 
 - 开 PR、推送、转 Ready、合并、回复或修评审意见、给审查意见分级；
-- 建或改 issue、按 SC 验收、写 PR 正文；
-- 派发独立会话、Orca Worker 或 subagent，或处理额度用完后的接力；
+- 建或改 issue、编写测试用例与判据（`testing-standard.md` 七要素）、按 SC 验收、写 PR 正文；
+- 跨设备派发独立会话（`m1-max`/`m3max` 开发、`praise-cloud`/`praise-playstation` 网关与跨机测试）、Orca Worker 或 subagent，或处理额度用完后的接力（`fleet-topology.md`）；
 - 在 Mivo 仓或 Mivo 服务器上做事；
 - 调用 KEEL 或 Jev；
 - 向用户汇报多个 PR、issue、会话的进展。

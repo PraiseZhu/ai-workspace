@@ -10,13 +10,13 @@
 
 | 类别 | 包含内容 | 同步方式 |
 |---|---|---|
-| **1. 全局共用规则** | `global-rules/{CLAUDE,claude-AGENTS,codex-AGENTS,pi-AGENTS,antigravity-AGENTS,devin-AGENTS,task-issue-detail}.md` | 本仓 Git 权威管理，`apply-harness-live.mjs` 装配到 5 台设备 |
+| **1. 全局共用规则** | `global-rules/{CLAUDE,claude-AGENTS,codex-AGENTS,pi-AGENTS,antigravity-AGENTS,devin-AGENTS,task-issue-detail,fleet-topology,testing-standard}.md` | 本仓 Git 权威管理，`apply-harness-live.mjs` 装配到 5 台设备（含 `~/.gemini/config/AGENTS.md` 与 `GEMINI.md` 指针） |
 | **2. 工作区顶层骨架** | `workspace-skeleton/`（`AI-Agent`、`Claude`、`Codex`、`Antigravity` 的说明与白名单） | 本仓 Git 权威管理，自动对齐 5 台设备 |
 | **3. 四个隐藏目录的个人习惯** | `~/.claude/{rules,rules-lib,hooks,scripts,agents,commands,templates}` + 参数化共享配置（`claude/settings.shared.json`、`codex/config.shared.json`、`pi/settings.shared.json`、`gemini/`） | 本仓 Git 权威管理，`apply-harness-live.mjs` 按 macOS / Windows 路径自适应无损合并 |
-| **4. 全部个人技能** | 53 个共享技能 + 15 个 Codex 技能（独立私有仓 `PraiseZhu/project-skills`） | 各台 Mac 自动 `git pull --ff-only`，Windows 自动推送增量 `git bundle`，零复制软链挂载 |
+| **4. 全部个人技能** | 共享技能 + Codex 技能（独立私有仓 `PraiseZhu/project-skills`） | 各台 Mac 自动 `git pull --ff-only`，Windows 自动推送增量 `git bundle`，零复制软链挂载 |
 | **5. 独立 Git 工程仓** | `Claude/projects/Project *`、`Antigravity/projects/Project *`、工具仓 | 仅对**干净的默认分支（`main`）**自动 `ff-only` 拉齐；有未提交改动或切在开发分支的工程**原样保留、绝不覆盖** |
 | **6. 非 Git 治理文档与笔记** | `Codex/{plans,reviews,references,history,templates,ai-infra}`、`Antigravity/{workflows,tasks,.agents}`、4 台 Mac 的 `Obsidian` 笔记库 | 「工作台同步管家」三段式（采集 → SHA-256 指纹去重与对账 → 增量分发）双向同步，带 180 天删除墓碑与冲突双版本留档 |
-| **🚫 绝不同步（仅留本机）** | 各机密钥/Token（`.credentials.json`、`auth.json`、`agent-secrets`、`.ssh` 私钥、`.env`）、本机历史会话与数据库（`sessions/`、`*.jsonl`、`*.sqlite*`）、依赖与构建产物（`node_modules/`、`.venv/`、`dist/`、`.worktrees/`、`_tmp/`） | 硬编码黑名单隔离，永不读取、不上传、不跨机覆盖 |
+| **🚫 绝不同步（仅留本机）** | 各机密钥/Token（`.credentials.json`、`auth.json`、`agent-secrets` 密码箱暂以 `m1-max` 为唯一基准不同步、`.ssh` 私钥、`.env`）、本机历史会话与数据库（`sessions/`、`*.jsonl`、`*.sqlite*`）、依赖与构建产物（`node_modules/`、`.venv/`、`dist/`、`.worktrees/`、`_tmp/`） | 硬编码黑名单隔离，永不读取、不上传、不跨机覆盖 |
 
 ---
 

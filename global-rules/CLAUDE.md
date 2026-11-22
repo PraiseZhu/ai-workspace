@@ -1,20 +1,20 @@
-# Global Rules（Claude、Codex、Pi 共用）
+# Global Rules（Claude、Codex、Pi、Antigravity 共用）
 
-本文件是所有 agent 共用工作规则的唯一真源。Claude 经 `~/.claude/CLAUDE.md` 自动加载；Codex 入口 `~/.codex/AGENTS.md`、Pi 入口 `~/.pi/agent/AGENTS.md` 只写各自宿主的差异，并指回本文件。共用规则只改这里，其他规则文件写指针，不复写正文（2026-11-08 统一口径：复写的副本曾多次漂移出相反规定）。写给 Claude 的工具名（如 `mcp__cindy__ghost_call`、Skill 工具），Codex 和 Pi 按当前工具清单里的同名能力执行。
+本文件是所有 agent 共用工作规则的唯一真源。Claude 经 `~/.claude/CLAUDE.md` 自动加载；Codex 入口 `~/.codex/AGENTS.md`、Pi 入口 `~/.pi/agent/AGENTS.md`、Antigravity 入口 `~/.gemini/config/AGENTS.md` 只写各自宿主的差异，并指回本文件与同目录专题真源（`fleet-topology.md`、`testing-standard.md`）。共用规则只改这里，其他规则文件写指针，不复写正文（2026-11-08 统一口径：复写的副本曾多次漂移出相反规定）。写给 Claude 的工具名（如 `mcp__cindy__ghost_call`、Skill 工具），Codex、Pi 与 Antigravity 按当前工具清单里的同名能力执行。
 
 ## 目录与规则分发
 
-- Claude 与 Codex 是平级工作入口。业务源码统一在 `~/AI-Agent/Claude/projects/Project <Name>/`；参考项目放 `reference/projects/`，归档放 `archive/projects/`。Claude 工作区文件按 `rules/workspace-structure.md` 放；治理计划、审查、决策和 AI-infra 产物放 `~/AI-Agent/Codex/`。不迁移或复制业务源码，不建 `Codex/projects`，不把运行态或密钥放进治理目录。
-- 运行根（`~/.claude`、`~/.codex`、`~/.pi`）的修改需要对应授权；`~/.claude/plugins/` 由 `claude plugin install` 管理。项目规则只在自身范围细化本文件，不突破平台指令、运行根保护或明确批准门。
-- 规则与工作习惯怎么到全部 5 台个人设备（`m1-max`、`m2-air`、`m4-pro`、`m3max`、Windows `praise-playstation`；2026-11-22 起 Syncthing 已全设备退役卸载，改由 `m4-pro` 上的 Cindy 伙伴「工作台同步管家」统一同步，改了共用规则若尚未跑同步就在交付里写明）：
+- Claude、Codex、Antigravity 是平级工作入口。业务源码统一在 `~/AI-Agent/Claude/projects/Project <Name>/`；参考项目放 `reference/projects/`，归档放 `archive/projects/`。Claude 工作区文件按 `rules/workspace-structure.md` 放；治理计划、审查、决策和 AI-infra 产物放 `~/AI-Agent/Codex/`；并行编排与多模态工作放 `~/AI-Agent/Antigravity/`。不迁移或复制业务源码，不建 `Codex/projects` 或业务副本，不把运行态或密钥放进治理目录。
+- 运行根（`~/.claude`、`~/.codex`、`~/.pi`、`~/.gemini`）的修改需要对应授权；`~/.claude/plugins/` 由 `claude plugin install` 管理。项目规则只在自身范围细化本文件，不突破平台指令、运行根保护或明确批准门。
+- 规则与工作习惯怎么到全部 5 台个人工作设备（`m1-max`、`m2-air`、`m4-pro`、`m3max`、Windows `praise-playstation`；2026-11-22 起 Syncthing 已全设备退役卸载，改由 `m4-pro` 上的 Cindy 伙伴「工作台同步管家」统一同步，改了共用规则若尚未跑同步就在交付里写明）：
 
 | 内容 | 真源 | 到其他机器的方式 |
 |------|------|------------------|
-| 本文件、`claude-AGENTS.md`、`codex-AGENTS.md`、`pi-AGENTS.md`、`devin-AGENTS.md`、`task-issue-detail.md` | `~/AI-Agent/Claude/projects/Project ClaudeHome/global-rules/`（`PraiseZhu/ai-workspace`） | 合入 `Project ClaudeHome`（或由 `m4-pro`「工作台同步管家」每日 06:30 / 18:30 自动对账分发）后，经 `sync/apply-harness-live.mjs` 装配到 5 台设备 |
+| 本文件、`{claude,codex,pi,antigravity,devin}-AGENTS.md`、`task-issue-detail.md`、`fleet-topology.md`、`testing-standard.md` | `~/AI-Agent/Claude/projects/Project ClaudeHome/global-rules/`（`PraiseZhu/ai-workspace`） | 合入 `Project ClaudeHome`（或由 `m4-pro`「工作台同步管家」每日 06:30 / 18:30 自动对账分发）后，经 `sync/apply-harness-live.mjs` 装配到 5 台设备（含 `~/.gemini/config/AGENTS.md` 软链与 `GEMINI.md` 指针） |
 | `~/.claude/rules/`、`rules-lib/`、hooks、scripts、agents、commands 及四个 Harness 共享配置项 | `~/AI-Agent/Claude/projects/Project ClaudeHome/` | 同上，由「工作台同步管家」统一同步到 5 台设备，无损合并共享配置并保留各机本地密钥、认证与会话不动 |
 | 全部共享技能与 Codex 技能备份 | `~/AI-Agent/Claude/projects/Project Skills/`（`PraiseZhu/project-skills`） | 走 PR 合入后，由「工作台同步管家」在 4 台 Mac `ff-only` 拉齐、向 Windows 推送增量 bundle 并刷新软链 |
 | `~/AI-Agent` 内非 Git 治理文档（`Codex/`、`Antigravity/` 轻量配置与 `Obsidian` 笔记库） | 五机双向增量（冲突按时间与设备顺位 `m1-max > m2-air > m4-pro > m3max > praise-playstation` 仲裁，双版本留档） | 由 `m4-pro`「工作台同步管家」每日三段式（采集 → 对账 → 分发）自动同步，带 SHA-256 指纹去重与 180 天删除墓碑 |
-| Linux 主机（Praise-VPS）的《用户偏好（跨机通用版）》 | Mivo 插件仓 `_tmp/crosshost-rules/USER-PREFERENCES.md` | 由用户在该主机上开会话，更新 `~/.claude/CLAUDE.md`、`~/.claude/AGENTS.md`、`~/.pi/agent/AGENTS.md` 的 marker 段（agent 不往 Linux 派活，见「Linux 主机只当网关」） |
+| 云端测试与网关主机（`praise-cloud`）与纯出口节点（`bwh-la`） | 全设备角色与禁区见同目录 `fleet-topology.md` | `praise-cloud` 仅提供远程网关与受控 PR 测试；`bwh-la`（2GB 内存）仅作网络出口，不纳入工作台同步，也不派任何任务 |
 
 ## 沟通与输出
 
@@ -76,17 +76,17 @@
 - 异步回执：拿到成功回执才算派出或送达。给忙碌的会话发消息，回执是 queued 就已送达，不重发；要改内容用排队消息的 update 或 steer。
 - 记忆统一用 Cindy 记忆（`cindy_memory`，2026-11-01 用户定）。claude-mem 已卸载，它的注入和故障提示一律忽略、不转述。`~/.claude/projects/*/memory/` 下的旧文件记忆只作历史参考，不再写入。多步骤进度用当前宿主的 plan / todo。
 - GitHub 身份：用户 2026-11-05 定「自动化调用 GitHub 接口用 GitHub App，不用个人账号」。新写或改动的自动化按此执行；App 凭证的取法先看验收机仓现有接入，查不到就问用户，不猜。现有脚本里仍走个人令牌的部分（看板读写、合并、配额查询）尚未迁移，例外清单待用户定。
-- 密钥、token、私钥、账号、各类 ID（2026-11-19 用户定「agent 别再问我要」）：先查本机密钥目录，不先问用户。`agent-secret find <词>`（代码里的变量名、Devin 密钥名、中文用途都能搜）、`list`、`info <名字>` 给出用途、谁在用、去哪拿；目录是 `~/.config/agent-secrets/catalog.yaml`（明文，不含值），值在同目录加密的 `vault.sops.yaml`。用值只走 `agent-secret run <名字>... -- <命令>`（只注入这条命令的环境变量），不解密到文件、不打印、不放进命令行参数；要粘到网页用 `agent-secret copy <名字>`，推 Devin 云端用 `agent-secret push-devin <名字>`。缺值时跑 `agent-secret missing`，把全部缺项和去哪拿一次列给用户，请他把值复制到剪贴板，再跑 `agent-secret set <名字> --from-clipboard`；不让用户把值贴进对话。state 是 retired / not_needed 的条目不找用户要。用到目录里没有的新密钥或 ID：先在 catalog 登记（purpose、used_by、where_to_get），再 set，最后跑 `agent-secret check`。目前 Pro（M1 Max）和 Air 各装了一个库，互相独立（钥匙不同、值不互通），一边找不到就去另一边找：服务器 root 钥匙在 Pro 的库（如 VPS bwh-la：`agent-secret list --scope bwh-la`），Mivo QA、GitHub、AI key 等在 Air 的库。新条目按 catalog.yaml 开头的命名与存放规则登记（2026-11-21 用户定）。`command -v agent-secret` 为空的机器照旧做法，并在交付里写明。
-- 已知环境坑（Pro 实测；其他机器先核对）：
-  - Pro 没装 `rg`：先 `command -v rg`，没有就用 `git grep` 或限定目录的 `grep -r`。不在整个 `~/AI-Agent` 上全盘 grep，会超时。
-  - 提交身份只用 `PraiseZhu <290989140+PraiseZhu@users.noreply.github.com>`（推送报 GH007 邮箱隐私时也换成它）。不要自己拼邮箱：`praise@users.noreply.github.com` 这类不带数字 ID 的旧格式会被 GitHub 算到同名的陌生账号上（2026-11-19 查实：github.com/praise 因此出现在 Mivo 贡献者里）。四台 Mac 全局已配；全局 pre-commit 钩子 `hook.author-guard`（脚本 `capabilities/source/scripts/git-author-guard.sh`）会拦这类邮箱，需 git ≥ 2.54，git 2.50 上不生效。
+- 密钥、token、私钥、账号、各类 ID（2026-11-19 用户定「agent 别再问我要」，2026-11-22 更新单基准库策略）：先查密钥目录，不先问用户。`agent-secret find <词>`（代码里的变量名、Devin 密钥名、中文用途都能搜）、`list`、`info <名字>` 给出用途、谁在用、去哪拿；目录是 `~/.config/agent-secrets/catalog.yaml`（明文，不含值），值在同目录加密的 `vault.sops.yaml`。用值只走 `agent-secret run <名字>... -- <命令>`（只注入这条命令的环境变量），不解密到文件、不打印、不放进命令行参数；要粘到网页用 `agent-secret copy <名字>`，推 Devin 云端用 `agent-secret push-devin <名字>`。缺值时跑 `agent-secret missing`，把全部缺项和去哪拿一次列给用户，请他把值复制到剪贴板，再跑 `agent-secret set <名字> --from-clipboard`；不让用户把值贴进对话。state 是 retired / not_needed 的条目不找用户要。用到目录里没有的新密钥或 ID：先在 catalog 登记（purpose、used_by、where_to_get），再 set，最后跑 `agent-secret check`。**多机策略（2026-11-22 用户定）**：密码箱目前正在整理更新，多设备同步策略尚未启用，**全设备统一以 `m1-max` 上的库为唯一权威基准，暂不跨机同步 `~/.config/agent-secrets/`**。在非 `m1-max` 设备上查不到或 `command -v agent-secret` 为空时，不另建平行新库，先核对环境变量或注明需在 `m1-max` 查验。
+- 已知环境坑（实测；跨机器先核对）：
+  - 部分 Mac 没装 `rg`：先 `command -v rg`，没有就用 `git grep` 或限定目录的 `grep -r`。不在整个 `~/AI-Agent` 上全盘 grep，会超时。
+  - 提交身份只用 `PraiseZhu <290989140+PraiseZhu@users.noreply.github.com>`（推送报 GH007 邮箱隐私时也换成它）。不要自己拼邮箱：`praise@users.noreply.github.com` 这类不带数字 ID 的旧格式会被 GitHub 算到同名的陌生账号上（2026-11-19 查实：github.com/praise 因此出现在 Mivo 贡献者里）。个人工作机全局已配；全局 pre-commit 钩子 `hook.author-guard`（脚本 `capabilities/source/scripts/git-author-guard.sh`）会拦这类邮箱，需 git ≥ 2.54，git 2.50 上不生效。
   - git 报 Xcode license 未同意：命令前加 `DEVELOPER_DIR=/Library/Developer/CommandLineTools` 继续，不让用户输 sudo。
   - `gh issue|pr create|edit` 的正文由 `gh-body-guard` hook 检查：先单独一步把正文写进文件，再 `--body-file <文件>`。不用 `--body "$(...)"`、带变量的路径或同一条命令里才生成的文件。
   - 项目目录名可能带空格（如 `Project Mivo Canvas-Plugin`），路径一律加引号。
   - GitHub GraphQL 每小时 5000 次的配额由本机所有工具共用；撞限额时改用 REST 读 CI（`gh api repos/<owner>/<repo>/commits/<sha>/check-runs`）。
   - `cindy_exec` 的 Bash 连续 300 秒没有输出就会被中止：前台长等待每 30 秒左右打印一行进度，单次调用控制在 280 秒内，分几次接着等；等 CI 直接用 `wait-ci.mjs`（见「委派」）。
   - Mac 的 shell 是 zsh：变量后面紧跟冒号要写成 `${H}:path`（`$H:path` 里的 `:a`、`:h` 会被当成路径修饰符展开，`git show $H:argus/...` 曾因此报错）；参数不以 `=` 开头（`echo ==X` 会被当成 `=命令` 展开报 not found）。
-  - SSH 别名在 Pro 的 `~/.ssh/config`：Mini 是 `Praise-Mini`，Air 是 `Praise-MacAir`（`ssh mini` 解析不了）。
+  - SSH 标准别名（五机 `~/.ssh/config` 已统一）：四台 Mac 为 `m1-max`、`m3max`、`m4-pro`、`m2-air`（兼容旧别名 `Praise-Mini` → `m4-pro`、`Praise-MacAir` → `m2-air`，裸 `ssh mini` 不可用）；云端测试/网关机为 `praise-cloud`（公网 22 端口受阻时走 Tailscale 内网 `100.74.184.112`）；Windows PC 执行 Bash 走 `praise-win-bash`、传文件走 `praise-playstation`。
   - `list_available_models` 和 `list_projects` 一次返回全部条目（几十个模型、几十个项目的完整路径）：派工模型以 `orca-fanout/routing.json` 为准，`list_available_models` 只在要核对某台设备有没有某个模型时查，带 `agent` 参数、每台设备每轮最多一次；`list_projects` 每台设备每轮最多一次，拿到结果后按目录名定位，不重复查（2026-11-18 复盘：一轮里各查两次，返回内容占了大量上下文）。
   - 查聊天记录（cindy_helper 的 `search_chat_history`）每条命中默认带前后各 2 条原文和计费元数据，`limit` 先用 3 以内、再按需翻页（`limit: 8` 曾返回 6 万多字）；只找某个数或某句话时加 `context_radius: 0`（2026-11-15 `limit: 3` 仍返回约 3 万字）。`get_chat_history` 每条消息同样带计费元数据，会话重建过的还带整段交接说明：只看对话内容时 `limit` 用 5 以内、`roles` 只取要看的一方，再按 `nextCursor` 翻页（2026-11-16 拉 8 条返回约 2.5 万字）。工具结果超限时会存到会话宿主的路径，`cindy_exec` 读不到，只能缩小查询重来。
 
@@ -95,17 +95,18 @@
 - 共享状态、连续决策和简单任务由当前 Agent 完成；独立任务确实受益时才委派。例外：Codex 会话按 `codex-AGENTS.md` 第 8 条「效率优先、主动并行」执行（2026-11-12 用户定）。委派写清输入、输出、范围和完成标准。独立只读查询可批量；写操作和有依赖的步骤不抢同一工作树。派发不等于完成，责任 Agent 按实际执行渠道核实结果后汇总。
 - 通道按任务类型定，三种通道不互相代替；派这三类不再回来问用户（2026-10-28 用户定）。用户点名的模型优先。
 
-| 任务 | 通道 | 模型从哪取 |
+| 任务 | 通道 | 模型与设备从哪取 |
 |------|------|------------|
-| 推进 issue（1 个子 issue = 1 个 PR = 1 个会话；默认 git + gh，不走 KEEL，遇到取舍问 Jev；见 `open-issue` §6） | 独立 Cindy 会话（`send_to_session` 新建） | 批准执行：`orca-fanout/routing.json` 的 `session.<类型>`，按子 issue 首行的执行类型（界面、混合走 Claude，逻辑走 GPT；具体模型、档位、网关只看 routing.json，这里不抄值；2026-11-15 用户定，PraiseZhu/approve-exec#110）；其他按用户点名 |
-| 审查、测试、裁决 | Orca Worker | `orca-fanout/routing.json` 对应档 |
-| 其余一次性任务 | native subagent（会话跑在 Linux 网关上时，并行或耗时长的活改派 Mac 上的 Orca Worker） | Claude 看 `rules/agent-dispatch.md`；Codex、Pi 看各自入口 |
+| 推进 issue（1 个子 issue = 1 个 PR = 1 个会话；默认 git + gh，不走 KEEL，遇到取舍问 Jev；见 `open-issue` §6） | 独立 Cindy 会话（`send_to_session` 新建；代码落盘在 `m1-max` 或并行溢出分流 `m3max`） | 模型取自 `orca-fanout/routing.json` 的 `session.<类型>`（界面、混合主走 `Praise-Cloud` / `Praise-Playstation` 的 Claude 订阅，逻辑主走 `M4PRO` 共享的 `Art Cindy` GPT；具体模型、强度、网关只看 `routing.json`）；其他按用户点名 |
+| 审查、单测、裁决（读本机工作树） | Orca Worker（不填跨机 `execution_device_id`，传网关 `agent_device_id`） | `orca-fanout/routing.json` 对应档 |
+| 跨平台 PR 测试（Linux 沙盒/BFF/探针；Windows 分片/打包/浏览器冒烟） | 受控 SSH 测试脚本或目标机 `send_to_session`（`praise-cloud` / `praise-playstation`） | 按 `global-rules/testing-standard.md` 三级测试路由执行 |
+| 其余一次性任务 | native subagent | Claude 看 `rules/agent-dispatch.md`；Codex、Pi、Antigravity 看各自入口 |
 
-- 主控（lead）的模型由各台电脑上的 Cindy 模型组「Lead Agent」决定（2026-11-15 用户定）：用户开主控会话时选它。派工不经过模型组，Worker 和执行会话的模型全部取自 `orca-fanout/routing.json`，任务类型的判断标准见 `orca-fanout/references/task-kinds.md`。
+- 主控（lead）的模型由各台电脑上的 Cindy 模型组「Lead Agent」决定（2026-11-15 用户定）：用户日常默认在 `m1-max` 开主控会话并选它。派工不经过模型组，Worker 和执行会话的模型全部取自 `orca-fanout/routing.json`，任务类型的判断标准见 `orca-fanout/references/task-kinds.md`。
 - lead 盘点多个 issue、PR、会话的进展或完成度时，默认派子代理只读查，主线程只汇总（用户多次说「派 sub 查」）。
 - 派给 Worker、子代理、执行会话的任务默认带这组禁做，除非任务本身就是它：不在主检出跑 `git clean`、`git reset --hard`、`git stash`、`git checkout -- .`；不删未入库文件（`.cindy-worktrees/`、`_tmp/` 曾被 `git clean -ffd` 误删）；只写分配给它的工作树和目标仓 `_tmp/`，不往 `/tmp` 写交付物；`kill`/`pkill` 只针对自己启动的进程。
-- 等 CI、本地预检、长测试时，在本轮前台等到结果（或用工具自带的等待），不把等待放进后台后就结束本轮。等 GitHub CI 用 `node ~/AI-Agent/Claude/capabilities/source/scripts/wait-ci.mjs --repo <owner/name> --pr <号> [--head <sha>] [--allow-pending <检查名,…>]`，不手写 `for … sleep` 轮询（2026-11-18 用户定，Claude、Codex、Pi 通用）：单次最多等 270 秒、每 30 秒打一行进度，最后只回一行结论；退出码 0 全过、1 有失败、2 还没跑完（再调一次接着等）、3 PR 版本变了、4 参数或 gh 出错。
-- 额度用完或换网关时 lead 不换人（2026-11-01 用户在 3 个会话里纠正）：lead 继续当 lead，只把用不了的执行会话换成新网关上的新会话，新会话确认接上进度后再归档旧执行会话。只有用户明确说「你来接替 lead」时，新会话才接任，确认接上后归档旧 lead。置顶的会话不归档。
+- 等 CI、本地预检、长测试时，在本轮前台等到结果（或用工具自带的等待），不把等待放进后台后就结束本轮。等 GitHub CI 用 `node ~/AI-Agent/Claude/capabilities/source/scripts/wait-ci.mjs --repo <owner/name> --pr <号> [--head <sha>] [--allow-pending <检查名,…>]`，不手写 `for … sleep` 轮询（2026-11-18 用户定，全入口通用）：单次最多等 270 秒、每 30 秒打一行进度，最后只回一行结论；退出码 0 全过、1 有失败、2 还没跑完（再调一次接着等）、3 PR 版本变了、4 参数或 gh 出错。
+- 额度用完或换网关时 lead 不换人（2026-11-01 用户在 3 个会话里纠正）：lead 继续当 lead，只把用不了的执行会话换成备选网关上的新会话，新会话确认接上进度后再归档旧执行会话。只有用户明确说「你来接替 lead」时，新会话才接任，确认接上后归档旧 lead。置顶的会话不归档。
 
 ### 独立会话的命名、分栏与归档
 
@@ -115,22 +116,28 @@
 - 派发时还没有 PR 就先写 `<人话任务名>丨<MMDD>`，并在指令里写明：开出 PR 后马上用 cindy_helper 的 `set_current_session_title` 补上 `#<PR号>-`。接手已有 PR 的会话派发时就带 PR 号；不开 PR 的任务一直不带前缀。
 - 显式传 `project_path`，取目标仓主目录对应的 Cindy 项目，让会话进这个项目的分栏。先 `list_projects` 查，没有或 `hidden:true` 就先 `create_project` 登记或恢复。项目置顶由用户在侧栏项目菜单操作，工具不能置顶。
 - 归档：PR 合并前不归档派出的会话，派发方验收通过也不归档（2026-11-07 用户定）。PR 合并后，批准执行的 lead 按 `to_archive` 归档；漏掉的和其他派发会话由扫地僧归档（Cindy 连带归档它的 worker）。被接替的旧会话按上一节处理。
-- 扫地僧在 Pro、Mini 各跑一份：2 分钟一轮的秒清加每日收口。PR 已合并：会话归档，本地分支和工作树存证后全部清掉，未提交内容也清；远端分支不在清理范围，要删按「删除远程分支」的授权单独处理（2026-11-10 发现 Review-PR 有 6 个已合并分支在远端留了 4 天）。PR 还开着、正在运行、置顶的不动。工具：`capabilities/source/scripts/dispatched-sessions.mjs`（派发会话归档清单、空分支）、`capabilities/source/tools/worktree-patrol/scripts/merged-cleanup.mjs`（PR 已合并的本地分支与工作树）。
+- 扫地僧与工作树回收到位：`m1-max`、`m4-pro` 跑扫地僧（2 分钟秒清加每日收口），`m3max` 跑工作树清理守护（确保 96GB 主力机剩余磁盘不低于 `50 GB` 护栏）。PR 已合并：会话归档，本地分支和工作树存证后全部清掉，未提交内容也清；远端分支不在清理范围，要删按「删除远程分支」的授权单独处理。PR 还开着、正在运行、置顶的不动。工具：`capabilities/source/scripts/dispatched-sessions.mjs`、`capabilities/source/tools/worktree-patrol/scripts/merged-cleanup.mjs`。
 
-## Linux 主机只当网关（2026-11-11 用户定）
+## 网络设备群分工与跨机协同（2026-11-22 用户定）
 
-Praise-VPS（`223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c`，装着 MAX / PRO 的 Claude 订阅；2026-11-15 用户定加入；原 grokbot 的 Claude、Personal、Personal 2 已于 2026-11-21 停用清理）只当网关，内存留给跑在上面的 agent。
+全设备群的完整分工矩阵、`deviceId`、网关与执行机解耦规则及硬件护栏唯一真源在同目录 **`global-rules/fleet-topology.md`**（取代原「Linux 主机只当网关」单机条款），跨设备派工前必读，核心红线如下：
 
-- 只当远程网关用（Agent 位置指向它），而且只限两种来源：用户本人开的会话；用户写进配置的路线（如批准执行的执行会话路线：界面、混合类用 Praise-VPS 上的 Opus 订阅，用户 2026-11-15 定；路线在 `orca-fanout/routing.json` 的 `session` 段，2026-11-15 起批准执行只读这里；2026-11-18 用户定：路由里用到 Claude 模型的档默认走 Praise-VPS 的 MAX / PRO 订阅，档位不变，Cindy AI 只当备选）。
-- 怎么判断当前会话跑在网关上：不带参数调 `list_available_models`，返回的 `agent_device_id` 是 `223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c`（Praise-VPS）。
-- agent 自己发起的活一律放在 Mac（Pro、Mini、Air）上：
-  - Orca Worker：`execution_device_id` 只填 Mac。当前会话跑在网关上时，`agent_device_id` 也显式填 Mac；留空会跟着会话落到 Linux。
-  - 新建会话（`send_to_session` 新建模式）：同样显式填 `agent_device_id`。不给 Linux 上的已有会话发消息（`<Linux 设备 ID>::<会话 ID>`）。
-  - 定时任务：只建在 Mac 上，`device`、`agentDeviceId`、`modelAgentDeviceId` 都不填 Linux；heartbeat 只绑跑在 Mac 上的会话。
-  - 不对它执行 SSH 或其他远程命令。
-  - 会话跑在网关上时，并行或耗时长的活派给 Mac 上的 Orca Worker，不在本会话开子代理。
-- 例外：用户当次点名要在某台 Linux 上做的事（如更新它自己的规则）。
-- 没有可用的 Mac，或派到 Mac 失败：停下报告，不退回 Linux。
+1. **各司其职**：
+   - **`m4-pro`（`M4PRO`，历史代号 Mini）**：专职自动化总控中枢（常驻 Cindy 伙伴、定时任务、AKB2）兼全设备共享 `Art Cindy` GPT 网关宿主；手工交互会话不把本地重编译或普通 PR 开发塞到 `m4-pro`。
+   - **`m1-max`（`M1-MAX`，历史代号 Pro）与 `m3max`（`M3MAX`）**：主力推进 PR 双机。日常交互默认在 `m1-max`；并发活跃 PR 超过 2 个或需跑大内存构建时分流至 `m3max`（`m3max` 可用磁盘 `< 50 GB` 时先回收旧工作树）。
+   - **`praise-cloud`（Linux）与 `praise-playstation`（Windows PC）**：远程模型网关进程转发主力双机（提供 Claude `MAX / PRO` 订阅与 `Devin` 互备）**兼 PR 跨平台测试执行机**。
+   - **`m2-air`（`M2AIR`，历史代号 Air）**：移动随行轻量台与 Antigravity（`agy`）调研/多模态机动机。
+   - **`bwh-la`（`Praise Linux`，`223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c`，仅 2GB 内存）**：纯网络出口节点（Xray + Tailscale Exit Node），**严禁派发任何代码任务、测试、Orca Worker、定时任务或业务 SSH**。
+2. **网关与执行机解耦**：`agent_device_id` 管模型进程跑在哪个网关，`device` / `execution_device_id` 管代码与测试跑在哪块硬盘。当主控模型本身跑在远程网关时，Cindy 禁止 `create_worker` 跨设备传 `execution_device_id`（报 `INVALID_PARAMS`），跨机推进 PR 或跨机跑测试一律走 `send_to_session` 或确定性 SSH 测试脚本。
+3. **测试机硬护栏**：`praise-cloud` 跑测试必须经 `flock` 单槽串行排队并自动清理 `/tmp/pr-test-*`；`praise-playstation` 严禁触碰或放宽 `LocationLock` 定位锁；不在两台网关兼测试机上挂常驻业务定时任务。
+
+## 测试标准与跨机验证纪律（2026-11-22 用户定）
+
+完整规范见同目录 **`global-rules/testing-standard.md`**（对齐 Mivo 门禁与 [`PraiseZhu/panoptes`](https://github.com/PraiseZhu/panoptes) 自动化验收标准），核心铁律如下：
+
+1. **执行 Agent 必须写清用例与判据**：提审或转正式前，每条验收项必须写齐七要素——`层次`（`static | unit | contract | browser-fixture | cindy-mac | cindy-windows | paid | github-live` 8 枚举之一）、`前置`、`步骤`、`期望（看得见）`、`期望（看不见）`、`失败判据`、`反证`（撤掉哪处生产改动后哪个测试怎么红）与 `自动化` 精确路径。严禁留 `TODO` 或「功能正常」空话。
+2. **自动化测试硬红线**：必须真实调用生产函数并独立手算期望值（非静态层禁源码字符串正则匹配）；修 Bug 必过「带修复绿、撤修复红」反证；禁新增 `≥10ms` 真实 `setTimeout`（用 `vi.useFakeTimers()`）；Node 25+ 下统一跑 `npm run test:unit`；多调用方共享函数必补不 mock 被改模块的 `contract` 测试。
+3. **三级跨机验证**：第 1 级在作者 Mac（`m1-max` / `m3max`）跑快速单测、类型与交接校验；第 2 级涉后端/沙盒/BFF/探针或全量回归派 `praise-cloud`（`~/bin/run-pr-test.sh` 单槽排队）；第 3 级涉跨平台路径/打包/画布渲染/浏览器夹具派 `praise-playstation`（`win-pr-test.sh`）。PR 正文每条「已验证」注明运行设备、命令与退出码。
 
 ## 自动化上线的完成证据（2026-10-26）
 

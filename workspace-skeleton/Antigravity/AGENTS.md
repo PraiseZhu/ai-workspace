@@ -21,13 +21,13 @@ Antigravity 自动沿目录树向上加载 `AGENTS.md` 与 `GEMINI.md`（单文�
 
 - **本文件 `AGENTS.md`** 是本工作区唯一完整正文，必须控制在 **12 KB 以内**，严禁粘贴整份 `CLAUDE.md`。
 - **同目录 `GEMINI.md`** 只做极简指针，不维护第二份正文。
-- **共用工作规则真源**：`/Users/praise/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（约 48 KB，超单文件上限，不能整份内联）。凡涉及以下任一动作前，必须用 `read_file` 读取该文件对应章节并严格遵守（冲突时以 `CLAUDE.md` 为准）：
+- **共用工作规则真源**：`/Users/praise/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（约 48 KB，超单文件上限，不能整份内联），同目录 `fleet-topology.md`（全设备群分工与跨机路由）与 `testing-standard.md`（测试用例七要素与三级跨机验证）。凡涉及以下任一动作前，必须用 `read_file` 读取对应真源章节并严格遵守（冲突时以真源为准）：
   - 开 PR、推送、转 Ready、合并、审查分级（只修 P0/P1/P2，不修 P3）；
-  - 建或改 GitHub issue、按 `SC<n>` 验收、写 PR 正文（`make-pr-body.sh` / `check-pr-body.sh`）；
+  - 建或改 GitHub issue、编写测试用例与判据（`testing-standard.md`）、按 `SC<n>` 验收、写 PR 正文（`make-pr-body.sh` / `check-pr-body.sh`）；
   - 在 Mivo 仓或 Mivo 服务器上工作；
-  - 调用 KEEL、Jev，或向 Cindy / Orca 派发会话与 Worker；
-  - 使用密钥、Token、私钥或账号 ID（统一先查 `agent-secret find/info`，用值只走 `agent-secret run`，绝不打印或写进文件）；
-  - 操作 Windows PC（定位服务严禁放开）或 Linux 网关（严禁派本地活/定时任务/SSH）。
+  - 调用 KEEL、Jev，或向 Cindy / Orca 派发会话与 Worker（`m1-max`/`m3max` 开发、`praise-cloud`/`praise-playstation` 远程网关与 PR 测试、`m4-pro` 自动化中枢）；
+  - 使用密钥、Token、私钥或账号 ID（密码箱更新中暂不跨机同步，以 `m1-max` 上的 `agent-secret` 为唯一基准，绝不打印或写进文件）；
+  - 操作 Windows PC（`LocationLock` 定位服务严禁放开）或纯出口节点 `bwh-la`（`Praise Linux`，严禁派任何本地活/测试/定时任务/业务 SSH）。
 
 ## 3. 顶层目录白名单
 

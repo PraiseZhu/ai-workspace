@@ -3,8 +3,10 @@
  * Agent Model Route Hook (PreToolUse)
  *
  * Enforces model routing for Agent tool calls based on subagent_type.
- * When an Agent call is missing the correct model parameter, this hook
- * blocks with exit 2 and instructs Claude to retry with the correct model.
+ * Accepts exact short aliases ('haiku'/'sonnet'/'opus'), matching full
+ * model IDs (e.g. 'claude-sonnet-5-5', 'anthropic/claude-opus-5-5'),
+ * and allows 'opus' fallback when 'sonnet' is requested on gateways
+ * (such as Cindy AI 'xd') where bare 'sonnet' returns HTTP 400.
  *
  * Exit codes:
  *   0 = allow
@@ -16,12 +18,6 @@
 const MAX_STDIN = 1024 * 1024;
 let raw = '';
 
-/**
- * Model routing table.
- * Maps subagent_type (lowercase) → required model.
- * null = no intervention (inherit main session model).
- * Absent keys also mean no intervention.
- */
 const ROUTE_TABLE = {
   // Exploration → haiku
   'explore': 'haiku',
@@ -32,7 +28,7 @@ const ROUTE_TABLE = {
   'planner': 'opus',
   'architect': 'opus',
 
-  // Build resolvers → sonnet
+  // Build resolvers → sonnet (or gateway opus fallback)
   'build-error-resolver': 'sonnet',
   'java-build-resolver': 'sonnet',
   'rust-build-resolver': 'sonnet',
@@ -76,6 +72,24 @@ function parseInput(inputOrRaw) {
   return inputOrRaw && typeof inputOrRaw === 'object' ? inputOrRaw : {};
 }
 
+const CLAUDE_TIER_RE = {
+  haiku: /^(?:[a-z0-9_-]+\/)?(?:claude-)?haiku-[a-z0-9.-]+$/i,
+  sonnet: /^(?:[a-z0-9_-]+\/)?(?:claude-)?sonnet-[a-z0-9.-]+$/i,
+  opus: /^(?:[a-z0-9_-]+\/)?(?:claude-)?opus-[a-z0-9.-]+$/i,
+};
+
+function matchesExpectedTier(currentModel, expectedTier) {
+  if (typeof currentModel !== 'string' || !currentModel.trim()) return false;
+  const norm = currentModel.trim().toLowerCase();
+  if (norm === expectedTier) return true;
+  if (CLAUDE_TIER_RE[expectedTier]?.test(norm)) return true;
+  if (expectedTier === 'sonnet') {
+    // Allow opus / claude-opus-* fallback for gateways (e.g. xd) where bare 'sonnet' 400s
+    return norm === 'opus' || CLAUDE_TIER_RE.opus.test(norm);
+  }
+  return false;
+}
+
 function run(inputOrRaw, options = {}) {
   if (options.truncated) {
     return {
@@ -113,15 +127,18 @@ function run(inputOrRaw, options = {}) {
     return { exitCode: 0 };
   }
 
-  // Already correct → allow
-  if (currentModel === expectedModel) {
+  // Exact alias, matching full gateway model ID, or sanctioned opus fallback for sonnet → allow
+  if (matchesExpectedTier(currentModel, expectedModel)) {
     return { exitCode: 0 };
   }
 
-  // BLOCK with corrective message
+  const fallbackHint =
+    expectedModel === 'sonnet'
+      ? ' (full claude-sonnet-* IDs or "opus" on gateways that reject bare "sonnet" are also accepted)'
+      : '';
   const msg = currentModel
-    ? `BLOCKED [model-route]: ${subagentType} requires model="${expectedModel}" but got "${currentModel}". Re-invoke Agent with model: "${expectedModel}".`
-    : `BLOCKED [model-route]: ${subagentType} requires model="${expectedModel}". Re-invoke Agent with model: "${expectedModel}".`;
+    ? `BLOCKED [model-route]: ${subagentType} requires model="${expectedModel}"${fallbackHint} but got "${currentModel}". Re-invoke Agent with model: "${expectedModel}".`
+    : `BLOCKED [model-route]: ${subagentType} requires model="${expectedModel}"${fallbackHint}. Re-invoke Agent with model: "${expectedModel}".`;
 
   return {
     exitCode: 2,
@@ -129,32 +146,33 @@ function run(inputOrRaw, options = {}) {
   };
 }
 
-module.exports = { run };
+module.exports = { run, matchesExpectedTier };
 
-// Stdin handling
-let truncated = /^(1|true|yes)$/i.test(String(process.env.ECC_HOOK_INPUT_TRUNCATED || ''));
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', chunk => {
-  if (raw.length < MAX_STDIN) {
-    const remaining = MAX_STDIN - raw.length;
-    raw += chunk.substring(0, remaining);
-    if (chunk.length > remaining) truncated = true;
-  } else {
-    truncated = true;
-  }
-});
-
-process.stdin.on('end', () => {
-  const result = run(raw, {
-    truncated,
-    maxStdin: Number(process.env.ECC_HOOK_INPUT_MAX_BYTES) || MAX_STDIN,
+if (require.main === module) {
+  let truncated = /^(1|true|yes)$/i.test(String(process.env.ECC_HOOK_INPUT_TRUNCATED || ''));
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', chunk => {
+    if (raw.length < MAX_STDIN) {
+      const remaining = MAX_STDIN - raw.length;
+      raw += chunk.substring(0, remaining);
+      if (chunk.length > remaining) truncated = true;
+    } else {
+      truncated = true;
+    }
   });
 
-  if (result.stderr) {
-    process.stderr.write(result.stderr + '\n');
-  }
+  process.stdin.on('end', () => {
+    const result = run(raw, {
+      truncated,
+      maxStdin: Number(process.env.ECC_HOOK_INPUT_MAX_BYTES) || MAX_STDIN,
+    });
 
-  if (result.exitCode !== 0) {
-    process.exit(result.exitCode);
-  }
-});
+    if (result.stderr) {
+      process.stderr.write(result.stderr + '\n');
+    }
+
+    if (result.exitCode !== 0) {
+      process.exit(result.exitCode);
+    }
+  });
+}
