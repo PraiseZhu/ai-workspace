@@ -1066,6 +1066,30 @@ export function decideGatewayRepoAction({ localHead, probeOutput, remoteIsAncest
 }
 
 /**
+ * Decide the finalize step from per-repo actions. A repo that is newer on the gateway (`local-behind`) keeps its
+ * gateway version and does not block the harness; any other failure blocks it. The root-run test runner comes from the
+ * sync machine's ai-workspace main, so it is installed only when that repo is not newer on the gateway.
+ */
+export function planGatewayFinalize(repos) {
+  const applicable = new Set(['uptodate', 'synced', 'cloned', 'would-bundle-sync', 'local-behind']);
+  const entries = Object.entries(repos);
+  const notes = entries
+    .filter(([, v]) => v.action === 'local-behind')
+    .map(([k]) => `${k} 网关上的版本比本机 main 新，本轮保留网关版本`);
+  const blocked = entries.filter(([, v]) => !applicable.has(v.action));
+  if (blocked.length > 0) {
+    return {
+      apply: false,
+      installRunner: false,
+      notes,
+      error: `规则仓未同步（${blocked.map(([k, v]) => `${k}=${v.action}`).join('，')}），本轮跳过装配`,
+    };
+  }
+  const workspace = repos['ai-workspace']?.action;
+  return { apply: true, installRunner: ['uptodate', 'synced', 'cloned'].includes(workspace), notes, error: '' };
+}
+
+/**
  * Remote script: apply-harness-live as the service user (prints its JSON), then install the PR test runner.
  * The runner is installed from `runnerStagePath`, a copy uploaded by the sync machine into a stage directory the
  * service user cannot write, never from the service user's own checkout: the runner is later started as root.
@@ -1177,18 +1201,19 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
           : { action: 'apply-failed', error: (r.stderr || r.stdout).trim().slice(0, 200) };
     }
 
-    const notReady = Object.entries(out.repos).filter(
-      ([, v]) => !['uptodate', 'synced', 'cloned', 'would-bundle-sync'].includes(v.action),
-    );
-    if (notReady.length > 0) {
-      out.error = `规则仓未同步（${notReady.map(([k, v]) => `${k}=${v.action}`).join('，')}），本轮跳过装配`;
+    const plan = planGatewayFinalize(out.repos);
+    if (plan.notes.length > 0) out.notes = plan.notes;
+    if (!plan.apply) {
+      out.error = plan.error;
       return out;
     }
     if (dryRun) return out;
 
     // The test runner is started as root on the gateway: install main's copy from the sync machine.
     let runnerStagePath = '';
-    if (gw.testRunner) {
+    if (gw.testRunner && !plan.installRunner) {
+      out.runner = { action: 'skipped', reason: 'ai-workspace 网关上的版本比本机 main 新，保留网关上的执行器' };
+    } else if (gw.testRunner) {
       const localWorkspace = join(selfDev.aiAgentDir, 'Claude/projects/Project ClaudeHome');
       const show = await runLocalAsync('git', ['-C', localWorkspace, 'show', `refs/heads/main:${gw.testRunner.src}`], {
         timeout: 15_000,

@@ -18,6 +18,7 @@ import {
   formatBriefingSummary,
   isIgnoredRelPath,
   parseCliArgs,
+  planGatewayFinalize,
   reconcileScope,
   shQuote,
 } from './sync-fleet.mjs';
@@ -559,4 +560,26 @@ test('renderClaudeSettings drops the tab-title hook on the Linux gateway and kee
   const commands = (s) => Object.values(s.hooks || {}).flat().flatMap((g) => g.hooks.map((h) => h.command));
   assert.equal(commands(render('linux', '/home/cindy')).some((c) => c.includes('set-tab-title.sh')), false);
   assert.equal(commands(render('darwin', '/Users/praise')).some((c) => c.includes('set-tab-title.sh')), true);
+});
+
+test('gateway finalize plan keeps newer gateway repos, still applies rules, and only reinstalls the runner from a current ai-workspace', () => {
+  const skillsNewer = planGatewayFinalize({
+    'project-skills': { action: 'local-behind' },
+    'ai-workspace': { action: 'synced' },
+  });
+  assert.equal(skillsNewer.apply, true);
+  assert.equal(skillsNewer.installRunner, true);
+  assert.deepEqual(skillsNewer.notes, ['project-skills 网关上的版本比本机 main 新，本轮保留网关版本']);
+
+  const workspaceNewer = planGatewayFinalize({
+    'project-skills': { action: 'uptodate' },
+    'ai-workspace': { action: 'local-behind' },
+  });
+  assert.equal(workspaceNewer.apply, true);
+  assert.equal(workspaceNewer.installRunner, false);
+
+  const dirty = planGatewayFinalize({ 'project-skills': { action: 'uptodate' }, 'ai-workspace': { action: 'dirty' } });
+  assert.equal(dirty.apply, false);
+  assert.equal(dirty.installRunner, false);
+  assert.equal(dirty.error, '规则仓未同步（ai-workspace=dirty），本轮跳过装配');
 });

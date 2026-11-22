@@ -118,14 +118,14 @@ run_cloud() {
     /tmp/fleet-pr-test-*) ;;
     *) echo "在 $CLOUD_HOST 上建私有临时目录失败"; return 3 ;;
   esac
-  if ! scp -q "${SSH_OPTS[@]}" "$bundle" "$CLOUD_HOST:$rdir/snap.bundle"; then
+  # 快照内容经标准输入交给测试账号自己写入：root 不在 ubuntu 可写的目录里建文件、改权限（防符号链接借道），
+  # 文件属主就是 ubuntu，本机 umask 再严也读得到
+  if ! ssh "${SSH_OPTS[@]}" "$CLOUD_HOST" "sudo -n -u $CLOUD_TEST_USER sh -c 'cat > \"\$1\"' sh $rdir/snap.bundle" <"$bundle"; then
     echo "上传快照包到 $CLOUD_HOST 失败"
     cloud_ssh "sudo -n -u $CLOUD_TEST_USER rm -rf $rdir" >/dev/null 2>&1 || true
     return 3
   fi
-  # 上传者（root 或 ubuntu）拥有这个文件；本机 umask 077 时它只有上传者可读，显式放开读权限，
-  # 外层 0700 目录仍只有 ubuntu 能进
-  cloud_ssh "chmod 644 $rdir/snap.bundle && $CLOUD_RUNNER --bundle $rdir/snap.bundle --sha $sha --timeout $timeout --cmd $(printf '%q' "$cmd")" || rc=$?
+  cloud_ssh "$CLOUD_RUNNER --bundle $rdir/snap.bundle --sha $sha --timeout $timeout --cmd $(printf '%q' "$cmd")" || rc=$?
   cloud_ssh "sudo -n -u $CLOUD_TEST_USER rm -rf $rdir" >/dev/null 2>&1 || true
   return "$rc"
 }
