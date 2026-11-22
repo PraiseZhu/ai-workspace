@@ -525,6 +525,18 @@ test('gateway repo probe reports HEAD and dirtiness, and a dirty checkout is nev
   assert.equal(dirty, `HEAD=${head}\nDIRTY=1\n`);
   assert.deepEqual(decideGatewayRepoAction({ localHead: head, probeOutput: dirty }), { action: 'dirty', remoteHead: head });
   assert.equal(decideGatewayRepoAction({ localHead: head, probeOutput: '' }).action, 'sync');
+
+  // A sync machine whose main does not contain the gateway HEAD must not push (and must not reinstall an older runner).
+  const older = 'e'.repeat(40);
+  assert.deepEqual(
+    decideGatewayRepoAction({ localHead: older, probeOutput: clean, remoteIsAncestorOfLocal: false }),
+    { action: 'local-behind', remoteHead: head },
+  );
+  assert.equal(decideGatewayRepoAction({ localHead: older, probeOutput: clean, remoteIsAncestorOfLocal: true }).action, 'sync');
+  assert.equal(
+    decideGatewayRepoAction({ localHead: older, probeOutput: 'HEAD=MISSING\nDIRTY=0\n', remoteIsAncestorOfLocal: false }).action,
+    'sync',
+  );
 });
 
 test('renderClaudeSettings drops the tab-title hook on the Linux gateway and keeps it on macOS', () => {

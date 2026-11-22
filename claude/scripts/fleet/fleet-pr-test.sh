@@ -123,7 +123,9 @@ run_cloud() {
     cloud_ssh "sudo -n -u $CLOUD_TEST_USER rm -rf $rdir" >/dev/null 2>&1 || true
     return 3
   fi
-  cloud_ssh "$CLOUD_RUNNER --bundle $rdir/snap.bundle --sha $sha --timeout $timeout --cmd $(printf '%q' "$cmd")" || rc=$?
+  # 上传者（root 或 ubuntu）拥有这个文件；本机 umask 077 时它只有上传者可读，显式放开读权限，
+  # 外层 0700 目录仍只有 ubuntu 能进
+  cloud_ssh "chmod 644 $rdir/snap.bundle && $CLOUD_RUNNER --bundle $rdir/snap.bundle --sha $sha --timeout $timeout --cmd $(printf '%q' "$cmd")" || rc=$?
   cloud_ssh "sudo -n -u $CLOUD_TEST_USER rm -rf $rdir" >/dev/null 2>&1 || true
   return "$rc"
 }

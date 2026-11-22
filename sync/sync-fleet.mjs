@@ -1054,11 +1054,14 @@ export function buildGatewayRepoProbeScript({ serviceUser, repoDir }) {
 /**
  * Same commit is not enough: uncommitted edits on the gateway checkout would still be applied by apply-harness-live,
  * so a dirty checkout is never synced or applied, whatever its HEAD.
+ * A sync machine whose main does not contain the gateway's HEAD (`remoteIsAncestorOfLocal === false`) is behind or
+ * diverged: syncing from it would leave the rules as they are but reinstall an older root-run test runner.
  */
-export function decideGatewayRepoAction({ localHead, probeOutput }) {
+export function decideGatewayRepoAction({ localHead, probeOutput, remoteIsAncestorOfLocal }) {
   const remoteHead = (String(probeOutput).match(/^HEAD=(\S+)/m) || [])[1] || 'MISSING';
   if (/^DIRTY=1$/m.test(String(probeOutput))) return { action: 'dirty', remoteHead };
   if (remoteHead === localHead) return { action: 'uptodate', remoteHead };
+  if (remoteHead !== 'MISSING' && remoteIsAncestorOfLocal === false) return { action: 'local-behind', remoteHead };
   return { action: 'sync', remoteHead };
 }
 
@@ -1129,7 +1132,14 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
         out.repos[slug] = { action: 'probe-failed', error: probe.stderr.trim().slice(0, 160) };
         continue;
       }
-      const decision = decideGatewayRepoAction({ localHead: head, probeOutput: probe.stdout });
+      const probedHead = (probe.stdout.match(/^HEAD=([0-9a-f]{40})$/m) || [])[1];
+      let remoteIsAncestorOfLocal;
+      if (probedHead && probedHead !== head) {
+        // exit 0: gateway HEAD is inside local main (fast-forward); 1, or 128 for an unknown commit: behind or diverged
+        const anc = await runLocalAsync('git', ['-C', localRepo, 'merge-base', '--is-ancestor', probedHead, 'refs/heads/main']);
+        remoteIsAncestorOfLocal = anc.status === 0;
+      }
+      const decision = decideGatewayRepoAction({ localHead: head, probeOutput: probe.stdout, remoteIsAncestorOfLocal });
       if (decision.action !== 'sync') {
         out.repos[slug] = { action: decision.action, head };
         continue;
@@ -1192,6 +1202,13 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
           return out;
         }
         runnerStagePath = `${stage}/runner.sh`;
+        out.runner = { action: 'installed', from: out.repos['ai-workspace']?.head || '' };
+      } else {
+        // Not an error for old mains without the runner; reported so a silent skip is visible in the sync report.
+        out.runner = {
+          action: 'skipped',
+          reason: show.ok ? 'main 上的执行器为空' : `main 上读不到执行器：${show.stderr.trim().slice(0, 120)}`,
+        };
       }
     }
 
