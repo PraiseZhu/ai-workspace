@@ -19,7 +19,7 @@
 - **`m3max`（`M3MAX`）**：**96GB 并行推进 PR 2 号主力机**（并发 >2 或重型构建分流至此；磁盘 `<50 GB` 时先回收旧工作树）。
 - **`praise-cloud`（Linux）与 `praise-playstation`（Windows PC）**：**远程模型网关主力双机**（提供 Claude `MAX / PRO` 订阅 `claude-opus-5-5` / `claude-sonnet-5-5` 与 `Devin` 互备）**兼 PR 跨平台测试机**（`praise-cloud` 跑 Linux `bwrap`/BFF/探针，强制 `flock` 单槽串行；`praise-playstation` 跑 Windows 分片/打包/浏览器冒烟，**严禁触碰或放开 `LocationLock` 定位锁**）。跨机送测统一在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud|win|both>`，不手拼 ssh 命令。
 - **`m2-air`（`M2AIR`）**：移动轻量随行台与 `agy` 调研/多模态机动机。
-- **`bwh-la`（`Praise Linux`）**：仅 2GB 内存的纯网络出口节点，**严禁派发任何任务、测试、定时调度或业务 SSH**。
+- **`bwh-la`（`Praise Linux`）**：仅 2GB 内存的网络出口节点（兼供应商组转发控制器），**严禁派发任何任务、测试、定时调度或业务 SSH**（`m4-pro` 上「VPS 管家」的运维例程除外，见 `fleet-topology.md`）。
 - **`iphone`（`Praise iPhone`）**：移动遥控端——回复必须**纯大白话、结论先行**；预览成品做成**自包含单文件 HTML**；给文件路径时必须附带结论或内容摘要。
 
 ## 3. 测试与 PR 交付铁律
