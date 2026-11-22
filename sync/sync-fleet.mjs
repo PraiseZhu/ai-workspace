@@ -20,7 +20,7 @@
  *     with SHA-256 deduplication, 180-day tombstones, lossless conflict archiving, and mass-delete safety gate.
  */
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
   existsSync,
@@ -450,12 +450,91 @@ function detectSelfDeviceId() {
   return 'm1-max';
 }
 
+const DEFAULT_ENV_PATH = `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${process.env.PATH || ''}`;
+
+function runAsync(cmd, args, { timeout = 60_000, cwd, env, input } = {}) {
+  return new Promise((resolvePromise) => {
+    const usePipeIn = input !== undefined;
+    const child = spawn(cmd, args, {
+      cwd,
+      env: {
+        ...process.env,
+        PATH: DEFAULT_ENV_PATH,
+        DEVELOPER_DIR: '/Library/Developer/CommandLineTools',
+        ...env,
+      },
+      stdio: [usePipeIn ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+    });
+    const maxBytes = 64 * 1024 * 1024;
+    let outChunks = [];
+    let outLen = 0;
+    let errChunks = [];
+    let errLen = 0;
+    let timedOut = false;
+    let settled = false;
+
+    const finish = (status) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      resolvePromise({
+        ok: !timedOut && status === 0,
+        status,
+        stdout: Buffer.concat(outChunks).toString('utf8'),
+        stderr: Buffer.concat(errChunks).toString('utf8'),
+        timedOut,
+      });
+    };
+
+    let killTimer = null;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      killTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }, 2000);
+    }, timeout);
+
+    child.stdout.on('data', (chunk) => {
+      if (outLen < maxBytes) {
+        outChunks.push(chunk);
+        outLen += chunk.length;
+      }
+    });
+    child.stderr.on('data', (chunk) => {
+      if (errLen < maxBytes) {
+        errChunks.push(chunk);
+        errLen += chunk.length;
+      }
+    });
+    child.on('error', (err) => {
+      errChunks.push(Buffer.from(String(err.message || err), 'utf8'));
+      finish(1);
+    });
+    child.on('close', (code) => finish(code));
+
+    if (usePipeIn) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    }
+  });
+}
+
 function runLocal(cmd, args, { timeout = 60_000, cwd, env } = {}) {
   const proc = spawnSync(cmd, args, {
     cwd,
     env: {
       ...process.env,
-      PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${process.env.PATH || ''}`,
+      PATH: DEFAULT_ENV_PATH,
       DEVELOPER_DIR: '/Library/Developer/CommandLineTools',
       ...env,
     },
@@ -473,70 +552,42 @@ function runLocal(cmd, args, { timeout = 60_000, cwd, env } = {}) {
   };
 }
 
-function runMacSsh(sshHost, script, { timeout = 60_000 } = {}) {
+function runLocalAsync(cmd, args, opts = {}) {
+  return runAsync(cmd, args, opts);
+}
+
+function runMacSshAsync(sshHost, script, { timeout = 60_000 } = {}) {
   const wrapped = `export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"; export DEVELOPER_DIR="/Library/Developer/CommandLineTools"; ${script}`;
-  const proc = spawnSync('ssh', [...SSH_COMMON_ARGS, sshHost, wrapped], {
-    encoding: 'utf8',
-    timeout,
-    maxBuffer: 64 * 1024 * 1024,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  return {
-    ok: proc.status === 0,
-    status: proc.status,
-    stdout: proc.stdout || '',
-    stderr: proc.stderr || '',
-    timedOut: proc.error?.code === 'ETIMEDOUT',
-  };
+  return runAsync('ssh', [...SSH_COMMON_ARGS, sshHost, wrapped], { timeout });
 }
 
-function runWinBash(dev, bashCmd, { timeout = 60_000 } = {}) {
-  const proc = spawnSync('ssh', [...SSH_COMMON_ARGS, dev.sshHost], {
+function runWinBashAsync(dev, bashCmd, { timeout = 60_000 } = {}) {
+  return runAsync('ssh', [...SSH_COMMON_ARGS, dev.sshHost], {
     input: `${bashCmd}\n`,
-    encoding: 'utf8',
     timeout,
-    maxBuffer: 64 * 1024 * 1024,
-    stdio: ['pipe', 'pipe', 'pipe'],
   });
-  return {
-    ok: proc.status === 0,
-    status: proc.status,
-    stdout: proc.stdout || '',
-    stderr: proc.stderr || '',
-    timedOut: proc.error?.code === 'ETIMEDOUT',
-  };
 }
 
-function scpToRemote(localPath, remoteHost, remotePath, { timeout = 90_000 } = {}) {
-  const proc = spawnSync('scp', [...SSH_COMMON_ARGS, localPath, `${remoteHost}:${remotePath}`], {
-    encoding: 'utf8',
-    timeout,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  return { ok: proc.status === 0, stderr: proc.stderr || '' };
+function scpToRemoteAsync(localPath, remoteHost, remotePath, { timeout = 90_000 } = {}) {
+  return runAsync('scp', [...SSH_COMMON_ARGS, localPath, `${remoteHost}:${remotePath}`], { timeout });
 }
 
-function scpFromRemote(remoteHost, remotePath, localPath, { timeout = 90_000 } = {}) {
+function scpFromRemoteAsync(remoteHost, remotePath, localPath, { timeout = 90_000 } = {}) {
   mkdirSync(dirname(localPath), { recursive: true });
-  const proc = spawnSync('scp', [...SSH_COMMON_ARGS, `${remoteHost}:${remotePath}`, localPath], {
-    encoding: 'utf8',
-    timeout,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  return { ok: proc.status === 0, stderr: proc.stderr || '' };
+  return runAsync('scp', [...SSH_COMMON_ARGS, `${remoteHost}:${remotePath}`, localPath], { timeout });
 }
 
-function probeDevice(dev, selfId) {
+async function probeDeviceAsync(dev, selfId) {
   if (dev.id === selfId) return { online: true, latencyMs: 0 };
   const t0 = Date.now();
   const res =
     dev.os === 'win32'
-      ? runWinBash(dev, 'echo READY', { timeout: 8_000 })
-      : runMacSsh(dev.sshHost, 'echo READY', { timeout: 8_000 });
+      ? await runWinBashAsync(dev, 'echo READY', { timeout: 8_000 })
+      : await runMacSshAsync(dev.sshHost, 'echo READY', { timeout: 8_000 });
   return {
     online: res.ok && res.stdout.includes('READY'),
     latencyMs: Date.now() - t0,
-    error: res.ok ? '' : (res.stderr || 'unreachable').trim().slice(0, 160),
+    error: res.ok ? '' : (res.stderr || (res.timedOut ? 'timeout' : 'unreachable')).trim().slice(0, 160),
   };
 }
 
@@ -604,32 +655,47 @@ process.stdout.write(JSON.stringify(out));
 `.trim();
 }
 
-function collectManifestOnDevice(dev, selfId, rootDir, subdirs, scratchDir, maxBytes = MAX_SYNC_FILE_BYTES) {
+async function collectManifestOnDeviceAsync(
+  dev,
+  selfId,
+  scopeName,
+  rootDir,
+  subdirs,
+  scratchDir,
+  maxBytes = MAX_SYNC_FILE_BYTES,
+) {
   const code = buildNodeScanSource(rootDir, subdirs, maxBytes);
   if (dev.id === selfId) {
-    const scriptFile = join(scratchDir, `scan-${dev.id}.cjs`);
+    const scriptFile = join(scratchDir, `scan-${scopeName}-${dev.id}.cjs`);
     writeFileSync(scriptFile, code);
-    const r = runLocal(process.execPath, [scriptFile], { timeout: 60_000 });
+    const r = await runLocalAsync(process.execPath, [scriptFile], { timeout: 60_000 });
     if (!r.ok) throw new Error(`local scan failed: ${r.stderr}`);
     return JSON.parse(r.stdout);
   }
   if (dev.os === 'win32') {
-    const localScript = join(scratchDir, 'win-scan.cjs');
+    const tag = `${scopeName}-${process.pid}`;
+    const localScript = join(scratchDir, `win-scan-${tag}.cjs`);
     writeFileSync(localScript, code);
-    runWinBash(dev, `mkdir -p ${dev.winTmpBashDir}`, { timeout: 10_000 });
-    const cp = scpToRemote(localScript, dev.scpHost, `${dev.winTmpScpDir}/win-scan.cjs`, { timeout: 20_000 });
+    await runWinBashAsync(dev, `mkdir -p ${dev.winTmpBashDir}`, { timeout: 10_000 });
+    const cp = await scpToRemoteAsync(localScript, dev.scpHost, `${dev.winTmpScpDir}/win-scan-${tag}.cjs`, {
+      timeout: 20_000,
+    });
     if (!cp.ok) throw new Error(`win scp scan script failed: ${cp.stderr}`);
-    const r = runWinBash(dev, `node ${dev.winTmpBashDir}/win-scan.cjs`, { timeout: 60_000 });
+    const r = await runWinBashAsync(
+      dev,
+      `node "${dev.winTmpBashDir}/win-scan-${tag}.cjs" && rm -f "${dev.winTmpBashDir}/win-scan-${tag}.cjs"`,
+      { timeout: 60_000 },
+    );
     if (!r.ok) throw new Error(`win scan failed: ${r.stderr}`);
     return JSON.parse(r.stdout);
   }
   const b64 = Buffer.from(code, 'utf8').toString('base64');
-  const r = runMacSsh(dev.sshHost, `echo '${b64}' | base64 -d | node`, { timeout: 60_000 });
+  const r = await runMacSshAsync(dev.sshHost, `echo '${b64}' | base64 -d | node`, { timeout: 60_000 });
   if (!r.ok) throw new Error(`${dev.id} scan failed: ${r.stderr}`);
   return JSON.parse(r.stdout);
 }
 
-function fetchFilesFromDevice(dev, selfId, rootDir, relPaths, stageRoot, scratchDir) {
+async function fetchFilesFromDeviceAsync(dev, selfId, scopeName, rootDir, relPaths, stageRoot, scratchDir) {
   if (relPaths.length === 0) return;
   mkdirSync(stageRoot, { recursive: true });
   if (dev.id === selfId) {
@@ -643,39 +709,43 @@ function fetchFilesFromDevice(dev, selfId, rootDir, relPaths, stageRoot, scratch
     }
     return;
   }
-  const tarLocal = join(scratchDir, `pull-${dev.id}-${Date.now()}.tar`);
-  const listLocal = join(scratchDir, `pull-${dev.id}-${Date.now()}.list`);
+  const tag = `${scopeName}-${dev.id}-${process.pid}-${Date.now()}`;
+  const tarLocal = join(scratchDir, `pull-${tag}.tar`);
+  const listLocal = join(scratchDir, `pull-${tag}.list`);
   writeFileSync(listLocal, `${relPaths.join('\n')}\n`);
 
   if (dev.os === 'win32') {
-    scpToRemote(listLocal, dev.scpHost, `${dev.winTmpScpDir}/pull.list`, { timeout: 20_000 });
-    const r = runWinBash(
+    await scpToRemoteAsync(listLocal, dev.scpHost, `${dev.winTmpScpDir}/pull-${tag}.list`, { timeout: 20_000 });
+    const r = await runWinBashAsync(
       dev,
-      `cd "${dev.bashAiAgentDir}" && /usr/bin/tar --force-local -czf "${dev.winTmpBashDir}/pull.tgz" -T "${dev.winTmpBashDir}/pull.list"`,
+      `cd "${dev.bashAiAgentDir}" && /usr/bin/tar --force-local -czf "${dev.winTmpBashDir}/pull-${tag}.tgz" -T "${dev.winTmpBashDir}/pull-${tag}.list" && rm -f "${dev.winTmpBashDir}/pull-${tag}.list"`,
       { timeout: 90_000 },
     );
     if (!r.ok) throw new Error(`win tar create failed: ${r.stderr}`);
-    const dl = scpFromRemote(dev.scpHost, `${dev.winTmpScpDir}/pull.tgz`, tarLocal, { timeout: 120_000 });
+    const dl = await scpFromRemoteAsync(dev.scpHost, `${dev.winTmpScpDir}/pull-${tag}.tgz`, tarLocal, {
+      timeout: 120_000,
+    });
+    await runWinBashAsync(dev, `rm -f "${dev.winTmpBashDir}/pull-${tag}.tgz"`, { timeout: 10_000 });
     if (!dl.ok) throw new Error(`win scp pull failed: ${dl.stderr}`);
-    const exWin = runLocal('tar', ['-xzf', tarLocal, '-C', stageRoot], { timeout: 90_000 });
+    const exWin = await runLocalAsync('tar', ['-xzf', tarLocal, '-C', stageRoot], { timeout: 90_000 });
     if (!exWin.ok) throw new Error(`local tar extract failed: ${exWin.stderr}`);
     return;
   } else {
-    const rList = `/tmp/fleet-pull-${process.pid}.list`;
-    const rTar = `/tmp/fleet-pull-${process.pid}.tar`;
-    const up = scpToRemote(listLocal, dev.sshHost, rList, { timeout: 20_000 });
+    const rList = `/tmp/fleet-pull-${tag}.list`;
+    const rTar = `/tmp/fleet-pull-${tag}.tar`;
+    const up = await scpToRemoteAsync(listLocal, dev.sshHost, rList, { timeout: 20_000 });
     if (!up.ok) throw new Error(`${dev.id} scp list failed: ${up.stderr}`);
-    const mk = runMacSsh(
+    const mk = await runMacSshAsync(
       dev.sshHost,
       `COPYFILE_DISABLE=1 tar -C "${rootDir}" -cf "${rTar}" -T "${rList}" && rm -f "${rList}"`,
       { timeout: 60_000 },
     );
     if (!mk.ok) throw new Error(`${dev.id} tar create failed: ${mk.stderr}`);
-    const dl = scpFromRemote(dev.sshHost, rTar, tarLocal, { timeout: 90_000 });
-    runMacSsh(dev.sshHost, `rm -f "${rTar}"`, { timeout: 10_000 });
+    const dl = await scpFromRemoteAsync(dev.sshHost, rTar, tarLocal, { timeout: 90_000 });
+    await runMacSshAsync(dev.sshHost, `rm -f "${rTar}"`, { timeout: 10_000 });
     if (!dl.ok) throw new Error(`${dev.id} scp tar failed: ${dl.stderr}`);
   }
-  const ex = runLocal('tar', ['-xf', tarLocal, '-C', stageRoot], { timeout: 60_000 });
+  const ex = await runLocalAsync('tar', ['-xf', tarLocal, '-C', stageRoot], { timeout: 60_000 });
   if (!ex.ok) throw new Error(`local tar extract failed: ${ex.stderr}`);
 }
 
@@ -686,7 +756,16 @@ function isNtfsCompatibleRelPath(relPath) {
   return true;
 }
 
-function pushDeltaToDevice(dev, selfId, rootDir, stageRoot, toReceiveRels, toDeleteRels, scratchDir) {
+async function pushDeltaToDeviceAsync(
+  dev,
+  selfId,
+  scopeName,
+  rootDir,
+  stageRoot,
+  toReceiveRels,
+  toDeleteRels,
+  scratchDir,
+) {
   const effectiveReceive =
     dev.os === 'win32' ? toReceiveRels.filter(isNtfsCompatibleRelPath) : toReceiveRels;
   const effectiveDelete =
@@ -708,12 +787,13 @@ function pushDeltaToDevice(dev, selfId, rootDir, stageRoot, toReceiveRels, toDel
     return;
   }
 
+  const tag = `${scopeName}-${dev.id}-${process.pid}-${Date.now()}`;
   let tarLocal = null;
   if (effectiveReceive.length > 0) {
-    tarLocal = join(scratchDir, `push-${dev.id}-${Date.now()}.tgz`);
+    tarLocal = join(scratchDir, `push-${tag}.tgz`);
     const listLocal = `${tarLocal}.list`;
     writeFileSync(listLocal, `${effectiveReceive.join('\n')}\n`);
-    const mk = runLocal('tar', ['-C', stageRoot, '-czf', tarLocal, '-T', listLocal], {
+    const mk = await runLocalAsync('tar', ['-C', stageRoot, '-czf', tarLocal, '-T', listLocal], {
       timeout: 90_000,
       env: { COPYFILE_DISABLE: '1' },
     });
@@ -726,31 +806,35 @@ function pushDeltaToDevice(dev, selfId, rootDir, stageRoot, toReceiveRels, toDel
       : '';
 
   if (dev.os === 'win32') {
-    runWinBash(dev, `mkdir -p "${dev.winTmpBashDir}"`, { timeout: 15_000 });
+    await runWinBashAsync(dev, `mkdir -p "${dev.winTmpBashDir}"`, { timeout: 15_000 });
     if (tarLocal) {
-      const up = scpToRemote(tarLocal, dev.scpHost, `${dev.winTmpScpDir}/push.tgz`, { timeout: 240_000 });
+      const up = await scpToRemoteAsync(tarLocal, dev.scpHost, `${dev.winTmpScpDir}/push-${tag}.tgz`, {
+        timeout: 240_000,
+      });
       if (!up.ok) throw new Error(`win push scp failed: ${up.stderr}`);
-      const ex = runWinBash(
+      const ex = await runWinBashAsync(
         dev,
-        `/usr/bin/tar --force-local -xzf "${dev.winTmpBashDir}/push.tgz" -C "${dev.bashAiAgentDir}" && rm -f "${dev.winTmpBashDir}/push.tgz"`,
+        `/usr/bin/tar --force-local -xzf "${dev.winTmpBashDir}/push-${tag}.tgz" -C "${dev.bashAiAgentDir}" && rm -f "${dev.winTmpBashDir}/push-${tag}.tgz"`,
         { timeout: 120_000 },
       );
       if (!ex.ok) throw new Error(`win push extract failed: ${ex.stderr}`);
     }
     if (delScript) {
-      const delFile = join(scratchDir, 'win-del.cjs');
+      const delFile = join(scratchDir, `win-del-${tag}.cjs`);
       writeFileSync(delFile, delScript);
-      scpToRemote(delFile, dev.scpHost, `${dev.winTmpScpDir}/win-del.cjs`, { timeout: 20_000 });
-      runWinBash(dev, `node "${dev.winTmpBashDir}/win-del.cjs" && rm -f "${dev.winTmpBashDir}/win-del.cjs"`, {
-        timeout: 30_000,
-      });
+      await scpToRemoteAsync(delFile, dev.scpHost, `${dev.winTmpScpDir}/win-del-${tag}.cjs`, { timeout: 20_000 });
+      await runWinBashAsync(
+        dev,
+        `node "${dev.winTmpBashDir}/win-del-${tag}.cjs" && rm -f "${dev.winTmpBashDir}/win-del-${tag}.cjs"`,
+        { timeout: 30_000 },
+      );
     }
   } else {
     if (tarLocal) {
-      const rTar = `/tmp/fleet-push-${process.pid}.tgz`;
-      const up = scpToRemote(tarLocal, dev.sshHost, rTar, { timeout: 240_000 });
+      const rTar = `/tmp/fleet-push-${tag}.tgz`;
+      const up = await scpToRemoteAsync(tarLocal, dev.sshHost, rTar, { timeout: 240_000 });
       if (!up.ok) throw new Error(`${dev.id} push scp failed: ${up.stderr}`);
-      const ex = runMacSsh(
+      const ex = await runMacSshAsync(
         dev.sshHost,
         `mkdir -p "${rootDir}" && tar -xzf "${rTar}" -C "${rootDir}" && rm -f "${rTar}"`,
         { timeout: 120_000 },
@@ -759,7 +843,7 @@ function pushDeltaToDevice(dev, selfId, rootDir, stageRoot, toReceiveRels, toDel
     }
     if (delScript) {
       const b64 = Buffer.from(delScript, 'utf8').toString('base64');
-      runMacSsh(dev.sshHost, `echo '${b64}' | base64 -d | node`, { timeout: 30_000 });
+      await runMacSshAsync(dev.sshHost, `echo '${b64}' | base64 -d | node`, { timeout: 30_000 });
     }
   }
 }
@@ -831,10 +915,10 @@ for (const repo of repos) {
 process.stdout.write(JSON.stringify(out));
 `.trim();
 
-function syncWindowsRepoViaBundle(winDev, localRepoDir, winBashRepoDir, repoSlug, scratchDir, dryRun) {
+async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDir, repoSlug, scratchDir, dryRun) {
   if (!existsSync(join(localRepoDir, '.git'))) return { action: 'missing-local' };
-  const localHead = runLocal('git', ['-C', localRepoDir, 'rev-parse', 'HEAD']).stdout.trim();
-  const winProbe = runWinBash(
+  const localHead = (await runLocalAsync('git', ['-C', localRepoDir, 'rev-parse', 'HEAD'])).stdout.trim();
+  const winProbe = await runWinBashAsync(
     winDev,
     `if [ -d "${winBashRepoDir}/.git" ]; then git -C "${winBashRepoDir}" rev-parse HEAD; else echo MISSING; fi`,
     { timeout: 15_000 },
@@ -845,13 +929,13 @@ function syncWindowsRepoViaBundle(winDev, localRepoDir, winBashRepoDir, repoSlug
   if (dryRun) return { action: 'would-bundle-sync', from: winHead, to: localHead };
 
   const bundleLocal = join(scratchDir, `${repoSlug}.bundle`);
-  const bRes = runLocal('git', ['-C', localRepoDir, 'bundle', 'create', bundleLocal, 'HEAD', 'main'], {
+  const bRes = await runLocalAsync('git', ['-C', localRepoDir, 'bundle', 'create', bundleLocal, 'HEAD', 'main'], {
     timeout: 45_000,
   });
   if (!bRes.ok) return { action: 'bundle-create-failed', error: bRes.stderr.trim() };
 
-  runWinBash(winDev, `mkdir -p "${winDev.winTmpBashDir}"`, { timeout: 10_000 });
-  const up = scpToRemote(bundleLocal, winDev.scpHost, `${winDev.winTmpScpDir}/${repoSlug}.bundle`, {
+  await runWinBashAsync(winDev, `mkdir -p "${winDev.winTmpBashDir}"`, { timeout: 10_000 });
+  const up = await scpToRemoteAsync(bundleLocal, winDev.scpHost, `${winDev.winTmpScpDir}/${repoSlug}.bundle`, {
     timeout: 90_000,
   });
   if (!up.ok) return { action: 'bundle-scp-failed', error: up.stderr.trim() };
@@ -861,30 +945,30 @@ function syncWindowsRepoViaBundle(winDev, localRepoDir, winBashRepoDir, repoSlug
       ? `mkdir -p "$(dirname "${winBashRepoDir}")" && git clone -b main "${winDev.winTmpBashDir}/${repoSlug}.bundle" "${winBashRepoDir}" && git -C "${winBashRepoDir}" remote set-url origin "https://github.com/PraiseZhu/${repoSlug}.git" && rm -f "${winDev.winTmpBashDir}/${repoSlug}.bundle"`
       : `if [ -z "$(git -C "${winBashRepoDir}" status --porcelain)" ]; then git -C "${winBashRepoDir}" fetch "${winDev.winTmpBashDir}/${repoSlug}.bundle" main:refs/remotes/bundle/main && git -C "${winBashRepoDir}" checkout main && git -C "${winBashRepoDir}" merge --ff-only refs/remotes/bundle/main; else echo DIRTY; fi; rm -f "${winDev.winTmpBashDir}/${repoSlug}.bundle"`;
 
-  const applyRes = runWinBash(winDev, remoteCmd, { timeout: 60_000 });
+  const applyRes = await runWinBashAsync(winDev, remoteCmd, { timeout: 60_000 });
   if (!applyRes.ok) return { action: 'bundle-apply-failed', error: applyRes.stderr.trim() };
   if (applyRes.stdout.includes('DIRTY')) return { action: 'dirty-skipped' };
   return { action: 'bundle-synced', head: localHead };
 }
 
-function runHarnessApplyOnDevice(dev, selfId, dryRun) {
+async function runHarnessApplyOnDeviceAsync(dev, selfId, dryRun) {
   const flag = dryRun ? ' --dry-run' : '';
   if (dev.id === selfId) {
     const script = join(dev.aiAgentDir, 'Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs');
-    const r = runLocal(process.execPath, [script, '--json', ...(dryRun ? ['--dry-run'] : [])], {
+    const r = await runLocalAsync(process.execPath, [script, '--json', ...(dryRun ? ['--dry-run'] : [])], {
       timeout: 60_000,
     });
     return r.ok ? JSON.parse(r.stdout) : { error: r.stderr.trim().slice(0, 200) };
   }
   if (dev.os === 'win32') {
-    const r = runWinBash(
+    const r = await runWinBashAsync(
       dev,
       `node "${dev.bashAiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs" --json${flag}`,
       { timeout: 60_000 },
     );
     return r.ok ? JSON.parse(r.stdout) : { error: r.stderr.trim().slice(0, 200) };
   }
-  const r = runMacSsh(
+  const r = await runMacSshAsync(
     dev.sshHost,
     `node "${dev.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs" --json${flag}`,
     { timeout: 60_000 },
@@ -892,7 +976,7 @@ function runHarnessApplyOnDevice(dev, selfId, dryRun) {
   return r.ok ? JSON.parse(r.stdout) : { error: r.stderr.trim().slice(0, 200) };
 }
 
-// ── Full Fleet Sync Orchestrator ────────────────────────────────────────────
+// ── Full Fleet Sync Orchestrator (Parallel) ─────────────────────────────────
 
 function readJsonOr(filePath, fallback) {
   try {
@@ -909,13 +993,44 @@ function writeJsonAtomic(filePath, value) {
   renameSync(tmp, filePath);
 }
 
-export function runFleetSync({
+export function formatBriefingSummary(report) {
+  const onlineCnt = (report.onlineDevices || []).length;
+  const totalCnt = onlineCnt + (report.offlineDevices || []).length;
+  const sec = typeof report.durationMs === 'number' ? `${(report.durationMs / 1000).toFixed(1)}s` : 'n/a';
+  const ffUpdated = [];
+  let cleanTotal = 0;
+  let dirtyTotal = 0;
+  for (const [devId, g] of Object.entries(report.git || {})) {
+    if (Array.isArray(g?.ffUpdated)) {
+      for (const name of g.ffUpdated) ffUpdated.push(`${devId}:${name}`);
+    }
+    if (typeof g?.cleanUpToDate === 'number') cleanTotal += g.cleanUpToDate;
+    if (Array.isArray(g?.dirtySkipped)) dirtyTotal += g.dirtySkipped.length;
+  }
+  const wsDist = report.workspaceDocs?.distributedCount ?? 0;
+  const obDist = report.obsidian?.distributedCount ?? 0;
+  const lines = [
+    `status=${report.status} | online=${onlineCnt}/${totalCnt} | duration=${sec}`,
+    `git: ffUpdated=${ffUpdated.length}${ffUpdated.length ? ` (${ffUpdated.slice(0, 6).join(', ')})` : ''}, cleanUpToDate=${cleanTotal}, dirtySkipped=${dirtyTotal}`,
+    `docs: workspace=${report.workspaceDocs?.canonicalFiles ?? 0} (+${wsDist}), obsidian=${report.obsidian?.canonicalFiles ?? 0} (+${obDist}) | conflicts=${report.conflicts_count ?? 0} | alerts=${(report.alerts || []).length}`,
+  ];
+  if ((report.offlineDevices || []).length > 0) {
+    lines.push(`offline=${report.offlineDevices.join(', ')}`);
+  }
+  if ((report.alerts || []).length > 0) {
+    lines.push(`alerts_detail=${report.alerts.join('；')}`);
+  }
+  return lines.join('\n');
+}
+
+export async function runFleetSync({
   stateDir = join(DEFAULT_REPO_ROOT, '_tmp', 'fleet-state'),
   dryRun = false,
   allowMassDelete = false,
   skipObsidian = false,
 } = {}) {
-  const nowMs = Date.now();
+  const tStart = Date.now();
+  const nowMs = tStart;
   const dateStr = new Date(nowMs).toISOString().slice(0, 10);
   const lock = acquireSingleInstanceLock(join(stateDir, 'sync.lock'), nowMs);
   if (!lock.acquired) {
@@ -923,6 +1038,7 @@ export function runFleetSync({
       status: 'SKIPPED_LOCKED',
       timestamp: new Date(nowMs).toISOString(),
       holderPid: lock.holderPid,
+      durationMs: Date.now() - tStart,
       alerts: [],
       conflicts_count: 0,
     };
@@ -930,6 +1046,7 @@ export function runFleetSync({
 
   const scratchDir = join(tmpdir(), `fleet-sync-${process.pid}-${nowMs}`);
   mkdirSync(scratchDir, { recursive: true });
+  const timingsMs = {};
 
   try {
     const selfId = detectSelfDeviceId();
@@ -941,9 +1058,14 @@ export function runFleetSync({
     const offlineDevs = [];
     const alerts = [];
 
-    // 1. Bounded Connectivity Probe (<= 8s per host)
-    for (const dev of FLEET_DEVICES) {
-      const p = probeDevice(dev, selfId);
+    // 1. Bounded Parallel Connectivity Probe (<= 8s wall time across all 5 hosts)
+    const tProbe = Date.now();
+    const probeResults = await Promise.all(
+      FLEET_DEVICES.map(async (dev) => ({ dev, probe: await probeDeviceAsync(dev, selfId) })),
+    );
+    timingsMs.probe = Date.now() - tProbe;
+
+    for (const { dev, probe: p } of probeResults) {
       if (p.online) {
         onlineDevs.push(dev);
         nextDevicesStatus[dev.id] = {
@@ -967,93 +1089,120 @@ export function runFleetSync({
       }
     }
 
-    // 2. Git Repositories Ordered Sync (self first -> remote Macs -> Windows bundle)
+    // 2. Git Repositories Parallel Sync across Macs, followed by Windows bundle sync
+    const tGit = Date.now();
     const gitSummary = {};
     const orderedMacs = [
       ...onlineDevs.filter((d) => d.id === selfId && d.os === 'darwin'),
       ...onlineDevs.filter((d) => d.id !== selfId && d.os === 'darwin'),
     ];
-    for (const mac of orderedMacs) {
-      try {
-        if (mac.id === selfId) {
-          const scriptFile = join(scratchDir, 'mac-git.cjs');
-          writeFileSync(scriptFile, MAC_GIT_SCAN_SCRIPT);
-          const r = runLocal(process.execPath, [scriptFile], {
-            timeout: 90_000,
-            env: { FLEET_GIT_APPLY: dryRun ? '0' : '1' },
-          });
-          gitSummary[mac.id] = r.ok ? JSON.parse(r.stdout) : { error: r.stderr.slice(0, 200) };
-        } else {
-          const b64 = Buffer.from(MAC_GIT_SCAN_SCRIPT, 'utf8').toString('base64');
-          const r = runMacSsh(
-            mac.sshHost,
-            `export FLEET_GIT_APPLY=${dryRun ? '0' : '1'}; echo '${b64}' | base64 -d | node`,
-            { timeout: 90_000 },
-          );
-          gitSummary[mac.id] = r.ok ? JSON.parse(r.stdout) : { error: r.stderr.slice(0, 200) };
+    const macGitB64 = Buffer.from(MAC_GIT_SCAN_SCRIPT, 'utf8').toString('base64');
+    await Promise.all(
+      orderedMacs.map(async (mac) => {
+        try {
+          if (mac.id === selfId) {
+            const scriptFile = join(scratchDir, 'mac-git.cjs');
+            writeFileSync(scriptFile, MAC_GIT_SCAN_SCRIPT);
+            const r = await runLocalAsync(process.execPath, [scriptFile], {
+              timeout: 90_000,
+              env: { FLEET_GIT_APPLY: dryRun ? '0' : '1' },
+            });
+            gitSummary[mac.id] = r.ok ? JSON.parse(r.stdout) : { error: r.stderr.slice(0, 200) };
+          } else {
+            const r = await runMacSshAsync(
+              mac.sshHost,
+              `export FLEET_GIT_APPLY=${dryRun ? '0' : '1'}; echo '${macGitB64}' | base64 -d | node`,
+              { timeout: 90_000 },
+            );
+            gitSummary[mac.id] = r.ok ? JSON.parse(r.stdout) : { error: r.stderr.slice(0, 200) };
+          }
+        } catch (err) {
+          gitSummary[mac.id] = { error: String(err.message || err).slice(0, 200) };
         }
-      } catch (err) {
-        gitSummary[mac.id] = { error: String(err.message || err).slice(0, 200) };
-      }
-    }
+      }),
+    );
 
     const winDev = onlineDevs.find((d) => d.os === 'win32');
     const selfDev = FLEET_DEVICES.find((d) => d.id === selfId);
     if (winDev && selfDev) {
+      const skillsRes = await syncWindowsRepoViaBundleAsync(
+        winDev,
+        join(selfDev.aiAgentDir, 'Claude/projects/Project Skills'),
+        `${winDev.bashAiAgentDir}/Claude/projects/Project Skills`,
+        'project-skills',
+        scratchDir,
+        dryRun,
+      );
+      const workspaceRes = await syncWindowsRepoViaBundleAsync(
+        winDev,
+        join(selfDev.aiAgentDir, 'Claude/projects/Project ClaudeHome'),
+        `${winDev.bashAiAgentDir}/Claude/projects/Project ClaudeHome`,
+        'ai-workspace',
+        scratchDir,
+        dryRun,
+      );
       gitSummary[winDev.id] = {
-        'project-skills': syncWindowsRepoViaBundle(
-          winDev,
-          join(selfDev.aiAgentDir, 'Claude/projects/Project Skills'),
-          `${winDev.bashAiAgentDir}/Claude/projects/Project Skills`,
-          'project-skills',
-          scratchDir,
-          dryRun,
-        ),
-        'ai-workspace': syncWindowsRepoViaBundle(
-          winDev,
-          join(selfDev.aiAgentDir, 'Claude/projects/Project ClaudeHome'),
-          `${winDev.bashAiAgentDir}/Claude/projects/Project ClaudeHome`,
-          'ai-workspace',
-          scratchDir,
-          dryRun,
-        ),
+        'project-skills': skillsRes,
+        'ai-workspace': workspaceRes,
       };
     }
+    timingsMs.git = Date.now() - tGit;
 
-    // 3. Harness Live Wiring across all reachable devices
+    // 3. Harness Live Wiring in parallel across all reachable devices
+    const tHarness = Date.now();
     const harnessSummary = {};
-    for (const dev of onlineDevs) {
-      try {
-        harnessSummary[dev.id] = runHarnessApplyOnDevice(dev, selfId, dryRun);
-        if (harnessSummary[dev.id]?.error) {
-          alerts.push(`${dev.id} 装配隐藏目录配置报错：${harnessSummary[dev.id].error}`);
+    await Promise.all(
+      onlineDevs.map(async (dev) => {
+        try {
+          harnessSummary[dev.id] = await runHarnessApplyOnDeviceAsync(dev, selfId, dryRun);
+          if (harnessSummary[dev.id]?.error) {
+            alerts.push(`${dev.id} 装配隐藏目录配置报错：${harnessSummary[dev.id].error}`);
+          }
+        } catch (err) {
+          const msg = String(err.message || err).slice(0, 200);
+          harnessSummary[dev.id] = { error: msg };
+          alerts.push(`${dev.id} 装配隐藏目录配置失败：${msg}`);
         }
-      } catch (err) {
-        const msg = String(err.message || err).slice(0, 200);
-        harnessSummary[dev.id] = { error: msg };
-        alerts.push(`${dev.id} 装配隐藏目录配置失败：${msg}`);
-      }
-    }
+      }),
+    );
+    timingsMs.harness = Date.now() - tHarness;
 
-    // Helper to execute 3-phase file sync for a scope ('workspace' or 'obsidian')
-    const executeScopeSync = (scopeName, targetDevs, getRootDir, subdirs, maxBytes = MAX_SYNC_FILE_BYTES) => {
+    // Helper to execute parallel 3-phase file sync for a scope ('workspace' or 'obsidian')
+    const executeScopeSyncAsync = async (
+      scopeName,
+      targetDevs,
+      getRootDir,
+      subdirs,
+      maxBytes = MAX_SYNC_FILE_BYTES,
+    ) => {
       const baselinesDir = join(stateDir, 'baselines', scopeName);
       const tombstonesPath = join(stateDir, `tombstones-${scopeName}.json`);
       const baselines = {};
       const manifests = {};
       const activeIds = [];
 
-      for (const dev of targetDevs) {
-        const rootDir = getRootDir(dev);
-        if (!rootDir) continue;
-        try {
-          manifests[dev.id] = collectManifestOnDevice(dev, selfId, rootDir, subdirs, scratchDir, maxBytes);
-          baselines[dev.id] = readJsonOr(join(baselinesDir, `${dev.id}.json`), {});
-          activeIds.push(dev.id);
-        } catch (err) {
-          alerts.push(`${dev.id} 扫描 ${scopeName} 失败：${String(err.message || err).slice(0, 160)}`);
-        }
-      }
+      // Collect manifests in parallel across all target devices
+      await Promise.all(
+        targetDevs.map(async (dev) => {
+          const rootDir = getRootDir(dev);
+          if (!rootDir) return;
+          try {
+            manifests[dev.id] = await collectManifestOnDeviceAsync(
+              dev,
+              selfId,
+              scopeName,
+              rootDir,
+              subdirs,
+              scratchDir,
+              maxBytes,
+            );
+            baselines[dev.id] = readJsonOr(join(baselinesDir, `${dev.id}.json`), {});
+            activeIds.push(dev.id);
+          } catch (err) {
+            alerts.push(`${dev.id} 扫描 ${scopeName} 失败：${String(err.message || err).slice(0, 160)}`);
+          }
+        }),
+      );
 
       const rec = reconcileScope({
         devices: FLEET_DEVICES,
@@ -1076,12 +1225,6 @@ export function runFleetSync({
           neededBySource.get(item.fromDevice).add(item.relPath);
         }
       }
-      for (const c of rec.conflicts) {
-        for (const loser of c.losers) {
-          if (!neededBySource.has(loser.device)) neededBySource.set(loser.device, new Set());
-          neededBySource.get(loser.device).add(c.relPath);
-        }
-      }
 
       const stageCanonical = join(scratchDir, `stage-${scopeName}`);
       const conflictArchiveDir = join(stateDir, '..', 'logs', `conflicts-${dateStr}`, scopeName);
@@ -1093,7 +1236,15 @@ export function runFleetSync({
             const loserDev = targetDevs.find((d) => d.id === loser.device);
             if (!loserDev) continue;
             const loserStage = join(scratchDir, `conflict-${scopeName}-${loser.device}`);
-            fetchFilesFromDevice(loserDev, selfId, getRootDir(loserDev), [c.relPath], loserStage, scratchDir);
+            await fetchFilesFromDeviceAsync(
+              loserDev,
+              selfId,
+              `${scopeName}-conflict`,
+              getRootDir(loserDev),
+              [c.relPath],
+              loserStage,
+              scratchDir,
+            );
             const srcCopy = join(loserStage, c.relPath);
             if (existsSync(srcCopy)) {
               const archiveTarget = join(conflictArchiveDir, loser.device, c.relPath);
@@ -1103,41 +1254,62 @@ export function runFleetSync({
           }
         }
 
-        // Pull winning delta files into stageCanonical
-        for (const [sourceDevId, relSet] of neededBySource.entries()) {
-          const srcDev = targetDevs.find((d) => d.id === sourceDevId);
-          if (!srcDev) continue;
-          const winnerRels = [...relSet].filter((r) => rec.canonical[r]?.sourceDevice === sourceDevId);
-          if (winnerRels.length > 0) {
-            fetchFilesFromDevice(srcDev, selfId, getRootDir(srcDev), winnerRels, stageCanonical, scratchDir);
-          }
-        }
-
-        // Distribute delta to each active device & update baselines (per-device error isolation)
-        for (const dev of targetDevs) {
-          if (!activeIds.includes(dev.id)) continue;
-          const toRecv = rec.actions[dev.id].toReceive.map((x) => x.relPath);
-          const toDel = rec.actions[dev.id].toDelete;
-          try {
-            pushDeltaToDevice(dev, selfId, getRootDir(dev), stageCanonical, toRecv, toDel, scratchDir);
-
-            // Compute updated baseline for this device only after successful push
-            const nextBase = { ...manifests[dev.id] };
-            for (const r of toRecv) {
-              if (rec.canonical[r]) {
-                nextBase[r] = {
-                  sha256: rec.canonical[r].sha256,
-                  mtimeMs: rec.canonical[r].mtimeMs,
-                  size: rec.canonical[r].size,
-                };
-              }
+        // Pull winning delta files into stageCanonical in parallel per source device
+        await Promise.all(
+          [...neededBySource.entries()].map(async ([sourceDevId, relSet]) => {
+            const srcDev = targetDevs.find((d) => d.id === sourceDevId);
+            if (!srcDev) return;
+            const winnerRels = [...relSet].filter((r) => rec.canonical[r]?.sourceDevice === sourceDevId);
+            if (winnerRels.length > 0) {
+              await fetchFilesFromDeviceAsync(
+                srcDev,
+                selfId,
+                scopeName,
+                getRootDir(srcDev),
+                winnerRels,
+                stageCanonical,
+                scratchDir,
+              );
             }
-            for (const r of toDel) delete nextBase[r];
-            writeJsonAtomic(join(baselinesDir, `${dev.id}.json`), nextBase);
-          } catch (err) {
-            alerts.push(`${dev.id} 分发 ${scopeName} 增量失败：${String(err.message || err).slice(0, 160)}`);
-          }
-        }
+          }),
+        );
+
+        // Distribute delta to each active device in parallel & update baselines (per-device error isolation)
+        await Promise.all(
+          targetDevs.map(async (dev) => {
+            if (!activeIds.includes(dev.id)) return;
+            const toRecv = rec.actions[dev.id].toReceive.map((x) => x.relPath);
+            const toDel = rec.actions[dev.id].toDelete;
+            try {
+              await pushDeltaToDeviceAsync(
+                dev,
+                selfId,
+                scopeName,
+                getRootDir(dev),
+                stageCanonical,
+                toRecv,
+                toDel,
+                scratchDir,
+              );
+
+              // Compute updated baseline for this device only after successful push
+              const nextBase = { ...manifests[dev.id] };
+              for (const r of toRecv) {
+                if (rec.canonical[r]) {
+                  nextBase[r] = {
+                    sha256: rec.canonical[r].sha256,
+                    mtimeMs: rec.canonical[r].mtimeMs,
+                    size: rec.canonical[r].size,
+                  };
+                }
+              }
+              for (const r of toDel) delete nextBase[r];
+              writeJsonAtomic(join(baselinesDir, `${dev.id}.json`), nextBase);
+            } catch (err) {
+              alerts.push(`${dev.id} 分发 ${scopeName} 增量失败：${String(err.message || err).slice(0, 160)}`);
+            }
+          }),
+        );
 
         writeJsonAtomic(tombstonesPath, rec.nextTombstones);
       }
@@ -1151,24 +1323,26 @@ export function runFleetSync({
       };
     };
 
-    // 4. Sync Workspace Non-Git Docs across all 5 devices (lightweight habit/rule/doc files <= 2MB)
-    const workspaceSync = executeScopeSync(
-      'workspace',
-      onlineDevs,
-      (d) => d.aiAgentDir,
-      WORKSPACE_DOC_SUBDIRS,
-      MAX_WORKSPACE_FILE_BYTES,
-    );
-
-    // 5. Sync Obsidian Vault across 4 Macs
-    const obsidianSync = skipObsidian
-      ? { skipped: true, conflicts: [] }
-      : executeScopeSync(
-          'obsidian',
-          onlineDevs.filter((d) => Boolean(d.obsidianDir)),
-          (d) => d.obsidianDir,
-          [],
-        );
+    // 4 & 5. Sync Workspace Non-Git Docs (5 devices) + Obsidian Vault (4 Macs) concurrently
+    const tScopes = Date.now();
+    const [workspaceSync, obsidianSync] = await Promise.all([
+      executeScopeSyncAsync(
+        'workspace',
+        onlineDevs,
+        (d) => d.aiAgentDir,
+        WORKSPACE_DOC_SUBDIRS,
+        MAX_WORKSPACE_FILE_BYTES,
+      ),
+      skipObsidian
+        ? Promise.resolve({ skipped: true, conflicts: [] })
+        : executeScopeSyncAsync(
+            'obsidian',
+            onlineDevs.filter((d) => Boolean(d.obsidianDir)),
+            (d) => d.obsidianDir,
+            [],
+          ),
+    ]);
+    timingsMs.scopes = Date.now() - tScopes;
 
     if (!dryRun) {
       for (const dev of onlineDevs) {
@@ -1186,6 +1360,8 @@ export function runFleetSync({
     const report = {
       status,
       timestamp: new Date(nowMs).toISOString(),
+      durationMs: Date.now() - tStart,
+      timingsMs,
       selfDevice: selfId,
       dryRun,
       onlineDevices: onlineDevs.map((d) => d.id),
@@ -1230,12 +1406,13 @@ export function runFleetSync({
   }
 }
 
-function parseCliArgs(argv) {
+export function parseCliArgs(argv) {
   let mode = 'sync';
   let stateDir = process.env.FLEET_STATE_DIR || join(DEFAULT_REPO_ROOT, '_tmp', 'fleet-state');
   let dryRun = false;
   let allowMassDelete = false;
   let skipObsidian = false;
+  let briefing = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -1243,12 +1420,13 @@ function parseCliArgs(argv) {
     else if (a === '--dry-run') dryRun = true;
     else if (a === '--allow-mass-delete') allowMassDelete = true;
     else if (a === '--skip-obsidian') skipObsidian = true;
+    else if (a === '--briefing') briefing = true;
     else if (a === '--state-dir' && argv[i + 1]) {
       stateDir = resolve(argv[i + 1]);
       i += 1;
     }
   }
-  return { mode, stateDir, dryRun, allowMassDelete, skipObsidian };
+  return { mode, stateDir, dryRun, allowMassDelete, skipObsidian, briefing };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -1260,8 +1438,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exit(0);
   }
   if (opts.mode === 'check') {
-    const report = runFleetSync(opts);
-    if (report.status === 'OK' || report.status === 'SKIPPED_LOCKED') {
+    const report = await runFleetSync(opts);
+    if (report.status === 'SKIPPED_LOCKED') {
+      console.log('CINDY_PRECHECK_OK');
+      process.exit(2);
+    }
+    if (opts.briefing) {
+      console.error(formatBriefingSummary(report));
+      console.log('CINDY_PRECHECK_OK');
+      process.exit(0);
+    }
+    if (report.status === 'OK') {
       console.log('CINDY_PRECHECK_OK');
       process.exit(2);
     }
@@ -1271,7 +1458,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log('CINDY_PRECHECK_OK');
     process.exit(0);
   }
-  const report = runFleetSync(opts);
+  const report = await runFleetSync(opts);
   console.log(JSON.stringify(report, null, 2));
   process.exit(report.status === 'OK' || report.status === 'ATTENTION' ? 0 : 1);
 }

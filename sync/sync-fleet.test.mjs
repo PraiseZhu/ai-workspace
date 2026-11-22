@@ -7,7 +7,9 @@ import { tmpdir } from 'node:os';
 import {
   FLEET_DEVICES,
   acquireSingleInstanceLock,
+  formatBriefingSummary,
   isIgnoredRelPath,
+  parseCliArgs,
   reconcileScope,
 } from './sync-fleet.mjs';
 import { mergeCodexConfigToml, renderClaudeSettings } from './apply-harness-live.mjs';
@@ -242,4 +244,28 @@ test('renderClaudeSettings & mergeCodexConfigToml preserve local secrets/provide
   assert.match(nextToml, /model_reasoning_effort = "xhigh"/);
   assert.match(nextToml, /\[model_providers\.custom\]/);
   assert.match(nextToml, /\[features\]\nhooks = true\nmemories = true/);
+});
+
+test('parseCliArgs supports --briefing and formatBriefingSummary renders concise 3-line telemetry', () => {
+  const opts = parseCliArgs(['check', '--briefing', '--state-dir', '/tmp/s']);
+  assert.equal(opts.mode, 'check');
+  assert.equal(opts.briefing, true);
+  assert.equal(opts.stateDir, '/tmp/s');
+
+  const summary = formatBriefingSummary({
+    status: 'OK',
+    durationMs: 34_200,
+    onlineDevices: ['m1-max', 'm2-air', 'm4-pro', 'm3max', 'praise-playstation'],
+    offlineDevices: [],
+    conflicts_count: 0,
+    alerts: [],
+    git: {
+      'm4-pro': { ffUpdated: ['Project CINDY'], cleanUpToDate: 12, dirtySkipped: ['Project Torchlight Beacon'] },
+    },
+    workspaceDocs: { canonicalFiles: 10759, distributedCount: 2 },
+    obsidian: { canonicalFiles: 10413, distributedCount: 1 },
+  });
+  assert.match(summary, /status=OK \| online=5\/5 \| duration=34\.2s/);
+  assert.match(summary, /ffUpdated=1 \(m4-pro:Project CINDY\), cleanUpToDate=12, dirtySkipped=1/);
+  assert.match(summary, /workspace=10759 \(\+2\), obsidian=10413 \(\+1\) \| conflicts=0 \| alerts=0/);
 });
