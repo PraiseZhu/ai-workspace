@@ -30,6 +30,9 @@ test('isIgnoredRelPath blocks secrets, git internals, caches, Syncthing leftover
   assert.equal(isIgnoredRelPath('.stignore'), true);
   assert.equal(isIgnoredRelPath('.obsidian/workspace.json'), true);
   assert.equal(isIgnoredRelPath('.obsidian/workspace-mobile.json'), true);
+  assert.equal(isIgnoredRelPath('Codex/history/codex-sessions/2026-09.jsonl'), true);
+  assert.equal(isIgnoredRelPath('Codex/reviews/2026-09-10-windows-generation-fx-evidence/demo.png'), true);
+  assert.equal(isIgnoredRelPath('Codex/reviews/dump.mp4'), true);
 
   assert.equal(isIgnoredRelPath('.obsidian/app.json'), false);
   assert.equal(isIgnoredRelPath('Codex/plans/2026-11-22-sync.md'), false);

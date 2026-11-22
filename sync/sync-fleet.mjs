@@ -124,12 +124,17 @@ const FORBIDDEN_SEGMENTS = new Set([
   '.cindy-worktrees',
   '.stfolder',
   '.trash',
+  'codex-sessions',
 ]);
+
+const HEAVY_ARTIFACT_DIR_RE = /-(evidence|protected-files|cleanup-files)$/i;
+const HEAVY_ARCHIVE_EXT_RE = /\.(jsonl|zip|tar|tgz|gz|bz2|xz|7z|dmg|iso|mp4|mov|webm|avi|mkv)$/i;
 
 const SENSITIVE_NAME_RE =
   /(^|\/)(auth\.json|credentials?[^/]*\.(json|ya?ml)|id_(rsa|ed25519)[^/]*|\.env(\.[^/]*)?)$|\.(pem|key|p12|pfx|sqlite(-wal|-shm)?|db|log|token\.json)$/i;
 
-export const MAX_SYNC_FILE_BYTES = 25 * 1024 * 1024; // 25 MB safety cap
+export const MAX_WORKSPACE_FILE_BYTES = 2 * 1024 * 1024; // 2 MB cap for habit/rule/doc files
+export const MAX_SYNC_FILE_BYTES = 25 * 1024 * 1024; // 25 MB cap for Obsidian attachments
 export const OFFLINE_ALERT_MS = 72 * 3600 * 1000; // 72 hours
 export const LOCK_STALE_MS = 15 * 60 * 1000; // 15 minutes
 export const TOMBSTONE_TTL_MS = 180 * 86400 * 1000; // 180 days
@@ -141,10 +146,12 @@ export function isIgnoredRelPath(relPath) {
   for (const part of parts) {
     if (!part || part === '.' || part === '..') return true;
     if (FORBIDDEN_SEGMENTS.has(part)) return true;
+    if (HEAVY_ARTIFACT_DIR_RE.test(part)) return true;
     if (part === '.DS_Store' || part === 'Thumbs.db' || part.startsWith('._')) return true;
     if (part.startsWith('.stignore') || part.includes('.sync-conflict-')) return true;
     if (part.endsWith('.bak') || /\.bak[-.]/.test(part)) return true;
   }
+  if (HEAVY_ARCHIVE_EXT_RE.test(norm)) return true;
   if (norm.startsWith('.obsidian/workspace') && norm.endsWith('.json')) return true;
   if (SENSITIVE_NAME_RE.test(norm)) return true;
   return false;
@@ -195,6 +202,7 @@ export function acquireSingleInstanceLock(lockPath, nowMs = Date.now()) {
 export function reconcileScope({
   devices = FLEET_DEVICES,
   onlineIds = [],
+  preferSourceId = null,
   manifests = {},
   baselines = {},
   tombstones = {},
@@ -364,11 +372,13 @@ export function reconcileScope({
     });
 
     const winner = candidateGroups[0];
+    const stageSource =
+      preferSourceId && winner.devs.includes(preferSourceId) ? preferSourceId : winner.bestDev;
     canonical[relPath] = {
       sha256: winner.sha256,
       mtimeMs: winner.maxMtimeMs,
       size: winner.size,
-      sourceDevice: winner.bestDev,
+      sourceDevice: stageSource,
     };
 
     if (groups.length > 1) {
@@ -396,7 +406,7 @@ export function reconcileScope({
       if (curSha !== winner.sha256) {
         actions[devId].toReceive.push({
           relPath,
-          fromDevice: winner.bestDev,
+          fromDevice: stageSource,
           sha256: winner.sha256,
         });
       }
@@ -532,7 +542,7 @@ function probeDevice(dev, selfId) {
 
 // ── Remote / Local Manifest Scanner Script ──────────────────────────────────
 
-function buildNodeScanSource(rootDir, subdirs) {
+function buildNodeScanSource(rootDir, subdirs, maxBytes = MAX_SYNC_FILE_BYTES) {
   return `
 const fs = require('fs');
 const path = require('path');
@@ -540,15 +550,18 @@ const crypto = require('crypto');
 const rootDir = ${JSON.stringify(rootDir)};
 const subdirs = ${JSON.stringify(subdirs)};
 const FORBIDDEN = new Set(${JSON.stringify([...FORBIDDEN_SEGMENTS])});
-const MAX_BYTES = ${MAX_SYNC_FILE_BYTES};
+const MAX_BYTES = ${maxBytes};
+const HEAVY_DIR = /-(evidence|protected-files|cleanup-files)$/i;
+const HEAVY_EXT = /\\.(jsonl|zip|tar|tgz|gz|bz2|xz|7z|dmg|iso|mp4|mov|webm|avi|mkv)$/i;
 const SENSITIVE = /(^|\\/)((auth\\.json|credentials?[^/]*\\.(json|ya?ml)|id_(rsa|ed25519)[^/]*|\\.env(\\.[^/]*)?))$|\\.(pem|key|p12|pfx|sqlite(-wal|-shm)?|db|log|token\\.json)$/i;
 
 function ignored(rel) {
   const norm = rel.replace(/\\\\/g, '/').replace(/^\\/+/, '');
   if (!norm) return true;
   for (const p of norm.split('/')) {
-    if (!p || FORBIDDEN.has(p) || p === '.DS_Store' || p === 'Thumbs.db' || p.startsWith('._') || p.startsWith('.stignore') || p.includes('.sync-conflict-') || p.endsWith('.bak') || /\\.bak[-.]/.test(p)) return true;
+    if (!p || FORBIDDEN.has(p) || HEAVY_DIR.test(p) || p === '.DS_Store' || p === 'Thumbs.db' || p.startsWith('._') || p.startsWith('.stignore') || p.includes('.sync-conflict-') || p.endsWith('.bak') || /\\.bak[-.]/.test(p)) return true;
   }
+  if (HEAVY_EXT.test(norm)) return true;
   if (norm.startsWith('.obsidian/workspace') && norm.endsWith('.json')) return true;
   if (SENSITIVE.test(norm)) return true;
   return false;
@@ -591,8 +604,8 @@ process.stdout.write(JSON.stringify(out));
 `.trim();
 }
 
-function collectManifestOnDevice(dev, selfId, rootDir, subdirs, scratchDir) {
-  const code = buildNodeScanSource(rootDir, subdirs);
+function collectManifestOnDevice(dev, selfId, rootDir, subdirs, scratchDir, maxBytes = MAX_SYNC_FILE_BYTES) {
+  const code = buildNodeScanSource(rootDir, subdirs, maxBytes);
   if (dev.id === selfId) {
     const scriptFile = join(scratchDir, `scan-${dev.id}.cjs`);
     writeFileSync(scriptFile, code);
@@ -1009,7 +1022,7 @@ export function runFleetSync({
     }
 
     // Helper to execute 3-phase file sync for a scope ('workspace' or 'obsidian')
-    const executeScopeSync = (scopeName, targetDevs, getRootDir, subdirs) => {
+    const executeScopeSync = (scopeName, targetDevs, getRootDir, subdirs, maxBytes = MAX_SYNC_FILE_BYTES) => {
       const baselinesDir = join(stateDir, 'baselines', scopeName);
       const tombstonesPath = join(stateDir, `tombstones-${scopeName}.json`);
       const baselines = {};
@@ -1020,7 +1033,7 @@ export function runFleetSync({
         const rootDir = getRootDir(dev);
         if (!rootDir) continue;
         try {
-          manifests[dev.id] = collectManifestOnDevice(dev, selfId, rootDir, subdirs, scratchDir);
+          manifests[dev.id] = collectManifestOnDevice(dev, selfId, rootDir, subdirs, scratchDir, maxBytes);
           baselines[dev.id] = readJsonOr(join(baselinesDir, `${dev.id}.json`), {});
           activeIds.push(dev.id);
         } catch (err) {
@@ -1031,6 +1044,7 @@ export function runFleetSync({
       const rec = reconcileScope({
         devices: FLEET_DEVICES,
         onlineIds: activeIds,
+        preferSourceId: selfId,
         manifests,
         baselines,
         tombstones: readJsonOr(tombstonesPath, {}),
@@ -1119,12 +1133,13 @@ export function runFleetSync({
       };
     };
 
-    // 4. Sync Workspace Non-Git Docs across all 5 devices
+    // 4. Sync Workspace Non-Git Docs across all 5 devices (lightweight habit/rule/doc files <= 2MB)
     const workspaceSync = executeScopeSync(
       'workspace',
       onlineDevs,
       (d) => d.aiAgentDir,
       WORKSPACE_DOC_SUBDIRS,
+      MAX_WORKSPACE_FILE_BYTES,
     );
 
     // 5. Sync Obsidian Vault across 4 Macs
