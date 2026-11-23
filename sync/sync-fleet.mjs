@@ -1073,15 +1073,21 @@ export function decideGatewayRepoAction({ localHead, probeOutput, remoteIsAncest
  * Both ancestry directions between local main and the gateway HEAD. Another machine may already have pushed a newer
  * main to the gateway, so a commit this repo has not seen is first fetched by id from origin (FETCH_HEAD only, no branch
  * moves); a commit that origin does not have either stays unknown and counts as "not an ancestor".
+ * A dry run passes `fetchMissing: false`: it never writes objects or FETCH_HEAD, and reports `remoteKnown: false`.
  */
-export async function readGatewayAncestry(localRepo, remoteHead) {
-  const known = await runLocalAsync('git', ['-C', localRepo, 'cat-file', '-e', `${remoteHead}^{commit}`]);
-  if (known.status !== 0) {
+export async function readGatewayAncestry(localRepo, remoteHead, { fetchMissing = true } = {}) {
+  const isKnown = async () =>
+    (await runLocalAsync('git', ['-C', localRepo, 'cat-file', '-e', `${remoteHead}^{commit}`])).status === 0;
+  let remoteKnown = await isKnown();
+  if (!remoteKnown && fetchMissing) {
     await runLocalAsync('git', ['-C', localRepo, 'fetch', '-q', '--no-tags', 'origin', remoteHead], { timeout: 60_000 });
+    remoteKnown = await isKnown();
   }
+  if (!remoteKnown) return { remoteKnown, remoteIsAncestorOfLocal: false, localIsAncestorOfRemote: false };
   const isAncestor = async (a, b) =>
     (await runLocalAsync('git', ['-C', localRepo, 'merge-base', '--is-ancestor', a, b])).status === 0;
   return {
+    remoteKnown,
     remoteIsAncestorOfLocal: await isAncestor(remoteHead, 'refs/heads/main'),
     localIsAncestorOfRemote: await isAncestor('refs/heads/main', remoteHead),
   };
@@ -1113,11 +1119,16 @@ export function toRunnerReport(runner, finalizeOk) {
  * sync machine's ai-workspace main, so it is installed only when that repo is not newer on the gateway.
  */
 export function planGatewayFinalize(repos) {
-  const applicable = new Set(['uptodate', 'synced', 'cloned', 'would-bundle-sync', 'local-behind']);
+  const applicable = new Set(['uptodate', 'synced', 'cloned', 'would-bundle-sync', 'would-fetch', 'local-behind']);
   const entries = Object.entries(repos);
-  const notes = entries
-    .filter(([, v]) => v.action === 'local-behind')
-    .map(([k]) => `${k} 网关上的版本比本机 main 新，本轮保留网关版本`);
+  const notes = [
+    ...entries
+      .filter(([, v]) => v.action === 'local-behind')
+      .map(([k]) => `${k} 网关上的版本比本机 main 新，本轮保留网关版本`),
+    ...entries
+      .filter(([, v]) => v.action === 'would-fetch')
+      .map(([k]) => `${k} 本机没有网关上那一版，预演不拉取；正式同步会先从 origin 取再判断`),
+  ];
   const blocked = entries.filter(([, v]) => !applicable.has(v.action));
   if (blocked.length > 0) {
     return {
@@ -1203,7 +1214,12 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
         continue;
       }
       const probedHead = (probe.stdout.match(/^HEAD=([0-9a-f]{40})$/m) || [])[1];
-      const ancestry = probedHead && probedHead !== head ? await readGatewayAncestry(localRepo, probedHead) : {};
+      const ancestry =
+        probedHead && probedHead !== head ? await readGatewayAncestry(localRepo, probedHead, { fetchMissing: !dryRun }) : {};
+      if (dryRun && ancestry.remoteKnown === false) {
+        out.repos[slug] = { action: 'would-fetch', head, gatewayHead: probedHead };
+        continue;
+      }
       const decision = decideGatewayRepoAction({ localHead: head, probeOutput: probe.stdout, ...ancestry });
       if (decision.action !== 'sync') {
         out.repos[slug] =

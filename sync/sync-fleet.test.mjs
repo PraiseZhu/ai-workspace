@@ -752,6 +752,8 @@ test('gateway ancestry tells fast-forward, gateway-newer and forked histories ap
   execFileSync('git', ['clone', '-q', '--no-local', '--bare', '--single-branch', '--branch', 'main', repo, upstream]);
   const clone = join(root, 'clone');
   execFileSync('git', ['clone', '-q', '--no-local', upstream, clone]);
+  const dryClone = join(root, 'dry-clone');
+  execFileSync('git', ['clone', '-q', '--no-local', upstream, dryClone]);
   assert.throws(() => execFileSync('git', ['-C', clone, 'cat-file', '-e', `${c3}^{commit}`], { stdio: 'ignore' }));
   git('push', '-q', upstream, 'gateway-newer:refs/heads/main');
   const cloneGit = (...args) => execFileSync('git', ['-C', clone, ...args], { encoding: 'utf8' }).trim();
@@ -762,6 +764,17 @@ test('gateway ancestry tells fast-forward, gateway-newer and forked histories ap
   );
   assert.equal(cloneGit('rev-parse', 'refs/heads/main'), c2);
   assert.equal(cloneGit('rev-parse', 'refs/remotes/origin/main'), c2);
+
+  // A dry run never fetches: no new objects, FETCH_HEAD untouched, and the relation is reported as unknown.
+  const fetchHead = join(dryClone, '.git', 'FETCH_HEAD');
+  const fetchHeadBefore = existsSync(fetchHead) ? readFileSync(fetchHead, 'utf8') : null;
+  const dry = await readGatewayAncestry(dryClone, c3, { fetchMissing: false });
+  assert.equal(dry.remoteKnown, false);
+  assert.throws(() => execFileSync('git', ['-C', dryClone, 'cat-file', '-e', `${c3}^{commit}`], { stdio: 'ignore' }));
+  assert.equal(existsSync(fetchHead) ? readFileSync(fetchHead, 'utf8') : null, fetchHeadBefore);
+  const preview = planGatewayFinalize({ 'project-skills': { action: 'would-fetch' }, 'ai-workspace': { action: 'uptodate' } });
+  assert.equal(preview.apply, true);
+  assert.deepEqual(preview.notes, ['project-skills 本机没有网关上那一版，预演不拉取；正式同步会先从 origin 取再判断']);
 
   const forked = planGatewayFinalize({ 'project-skills': { action: 'diverged' }, 'ai-workspace': { action: 'uptodate' } });
   assert.equal(forked.apply, false);
