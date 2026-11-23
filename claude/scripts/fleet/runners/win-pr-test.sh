@@ -91,7 +91,7 @@ selfcheck() {
   # 只读核验定位锁仍在保护状态（严禁修改）
   loc_state=$(powershell.exe -NoProfile -Command "(Get-ScheduledTask -TaskPath '\Praise\' -TaskName 'LocationLock' -ErrorAction SilentlyContinue).State" 2>/dev/null | tr -d '\r\n' || true)
   if [ -n "$loc_state" ]; then
-    row location-lock-guard ok "LocationLock 在位（state=$loc_state，只读核验）"
+    row location-lock-guard ok "LocationLock 在位（state=${loc_state}，只读核验）"
   else
     row location-lock-guard WARN "当前用户读不到 LocationLock 计划任务"
   fi
@@ -149,7 +149,7 @@ until mkdir "$LOCK_DIR" 2>/dev/null; do
     continue
   fi
   if [ "$waited" -ge "$WAIT_SECS" ]; then
-    echo "BLOCKED: 等测试锁超过 ${WAIT_SECS}s（$LOCK_DIR）" >&2
+    echo "BLOCKED: 等测试锁超过 ${WAIT_SECS}s（${LOCK_DIR}）" >&2
     exit 4
   fi
   [ $((waited % 30)) -eq 0 ] && echo "[win-pr-test] 另一个测试在跑，排队中（已等 ${waited}s）"

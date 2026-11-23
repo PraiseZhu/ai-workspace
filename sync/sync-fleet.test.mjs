@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
@@ -583,3 +583,93 @@ test('gateway finalize plan keeps newer gateway repos, still applies rules, and 
   assert.equal(dirty.installRunner, false);
   assert.equal(dirty.error, '规则仓未同步（ai-workspace=dirty），本轮跳过装配');
 });
+
+const FLEET_SCRIPTS = [
+  'claude/scripts/fleet/fleet-pr-test.sh',
+  'claude/scripts/fleet/runners/linux-pr-test.sh',
+  'claude/scripts/fleet/runners/win-pr-test.sh',
+];
+
+// Static layer on purpose: the failure only reproduces on macOS /bin/bash 3.2 under a UTF-8 locale,
+// so CI (Ubuntu, bash 5) needs a source check to catch it. The run test below covers the behaviour on a Mac.
+test('fleet test scripts brace every variable written right before non-ASCII text', () => {
+  const hits = [];
+  for (const rel of FLEET_SCRIPTS) {
+    readFileSync(join(REPO_ROOT, rel), 'utf8')
+      .split('\n')
+      .forEach((line, i) => {
+        if (/\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]/.test(line)) hits.push(`${rel}:${i + 1}: ${line.trim()}`);
+      });
+  }
+  assert.deepEqual(hits, [], `write \${name} before non-ASCII text (bash 3.2 reads it as part of the name):\n${hits.join('\n')}`);
+});
+
+test(
+  'fleet-pr-test run returns the runner verdict as its exit code under a UTF-8 locale',
+  { skip: process.platform === 'win32' && 'author-Mac entry; needs a POSIX /bin/bash' },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'fleet-pr-test-run-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const repo = join(root, 'repo');
+    mkdirSync(repo);
+    const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 'fleet-test@example.invalid');
+    git('config', 'user.name', 'fleet-test');
+    writeFileSync(join(repo, 'a.txt'), 'hello\n');
+    git('add', 'a.txt');
+    git('commit', '-q', '-m', 'init');
+
+    // Fake ssh standing in for praise-cloud: answers the four remote calls run_cloud makes.
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, 'ssh'),
+      [
+        '#!/bin/sh',
+        'for last; do :; done',
+        'case "$last" in',
+        '  *--base-head*) exit 0 ;;',
+        '  *mktemp*) echo /tmp/fleet-pr-test-stub ;;',
+        '  *"cat >"*) cat >/dev/null ;;',
+        '  *--bundle*) echo "stub runner exit=$STUB_RUNNER_RC"; exit "$STUB_RUNNER_RC" ;;',
+        '  *"rm -rf"*) exit 0 ;;',
+        '  *) echo "unexpected remote command: $last" >&2; exit 99 ;;',
+        'esac',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+
+    // /bin/bash on purpose: on macOS it is bash 3.2, the shell that misread `$targets，` as one variable name.
+    const locale = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
+    const run = (runnerRc) =>
+      spawnSync(
+        '/bin/bash',
+        [join(REPO_ROOT, 'claude/scripts/fleet/fleet-pr-test.sh'), 'run', 'cloud', '--repo-dir', repo, '--ref', 'HEAD', '--cmd', 'true'],
+        {
+          encoding: 'utf8',
+          timeout: 120000,
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            LANG: locale,
+            LC_ALL: locale,
+            TMPDIR: root,
+            FLEET_CLOUD_HOST: 'stub-cloud',
+            STUB_RUNNER_RC: String(runnerRc),
+          },
+        },
+      );
+
+    const pass = run(0);
+    assert.equal(pass.status, 0, `runner exit 0 should give exit 0, got ${pass.status}\n${pass.stdout}\n${pass.stderr}`);
+    assert.match(pass.stdout, /cloud=PASS/);
+
+    const fail = run(1);
+    assert.equal(fail.status, 1, `runner exit 1 should give exit 1, got ${fail.status}\n${fail.stdout}\n${fail.stderr}`);
+    assert.match(fail.stdout, /cloud=FAIL\(1\)/);
+
+    assert.equal(git('for-each-ref', 'refs/heads/fleet-pr-test'), '', 'the temporary snapshot branch must be deleted');
+  },
+);

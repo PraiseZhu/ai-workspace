@@ -57,11 +57,20 @@ targets_of() {
 WORK=""
 TMP_BRANCH=""
 REPO_DIR=""
+FINISHED=0
 cleanup() {
+  local rc=$?
   if [ -n "$TMP_BRANCH" ] && [ -n "$REPO_DIR" ]; then
     git -C "$REPO_DIR" branch -D "$TMP_BRANCH" >/dev/null 2>&1 || true
   fi
   if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
+  # macOS 自带的 bash 3.2 因展开错误（如 set -u 遇到未定义变量）中止时，EXIT 钩子里拿到的 $? 是 0。
+  # 没走到脚本末尾就退出的一律按失败处理，绝不把中途中止报成通过（2026-11-23 e2e 实测）。
+  if [ "$rc" -eq 0 ] && [ "$FINISHED" != 1 ]; then
+    echo "fleet-pr-test: 脚本中途异常退出（见上方报错），按失败处理" >&2
+    rc=1
+  fi
+  exit "$rc"
 }
 trap cleanup EXIT
 
@@ -154,7 +163,7 @@ cmd_run() {
   done
   local targets
   targets=$(targets_of "$target")
-  [[ "$timeout" =~ ^[0-9]+$ ]] || die 2 "--timeout 必须是秒数（收到：$timeout）"
+  [[ "$timeout" =~ ^[0-9]+$ ]] || die 2 "--timeout 必须是秒数（收到：${timeout}）"
   REPO_DIR=$(git -C "${repo_arg:-$PWD}" rev-parse --show-toplevel 2>/dev/null) || die 2 "不是 git 仓：${repo_arg:-$PWD}"
   local sha
   sha=$(git -C "$REPO_DIR" rev-parse --verify --quiet "${ref}^{commit}") || die 2 "找不到提交：$ref"
@@ -164,11 +173,12 @@ cmd_run() {
   id="$(date +%Y%m%d-%H%M%S)-$$"
   logdir="$REPO_DIR/_tmp/fleet-pr-test"
   mkdir -p "$logdir"
-  echo "fleet-pr-test: 提交 ${sha:0:9}，目标 $targets，命令：$cmd"
+  # 变量紧跟中文时一律加花括号：bash 3.2 在 UTF-8 环境下会把中文当成变量名的一部分
+  echo "fleet-pr-test: 提交 ${sha:0:9}，目标 ${targets}，命令：${cmd}"
   for t in $targets; do
     make_snapshot_for "$t" "$sha" "$(remote_base_head "$t")"
     kind=$(cat "$WORK/$t.kind")
-    echo "fleet-pr-test: $t 快照包 $(du -h "$WORK/snap-$t.bundle" | cut -f1 | tr -d ' ')（$kind）"
+    echo "fleet-pr-test: ${t} 快照包 $(du -h "$WORK/snap-$t.bundle" | cut -f1 | tr -d ' ')（${kind}）"
   done
 
   local pids=() names=()
@@ -203,7 +213,7 @@ cmd_run() {
   local overall=0 rc summary=""
   for t in $targets; do
     rc=$(cat "$WORK/$t.rc" 2>/dev/null || echo 3)
-    echo "===== $t（完整日志：$logdir/$id-$t.log）====="
+    echo "===== ${t}（完整日志：${logdir}/${id}-${t}.log）====="
     tail -n 40 "$logdir/$id-$t.log"
     if [ "$rc" -eq 0 ]; then
       summary="$summary $t=PASS"
@@ -265,5 +275,6 @@ case "$sub" in
   selfcheck) cmd_selfcheck "$@" ;;
   install) cmd_install "$@" ;;
   -h | --help | help | "") usage ;;
-  *) die 2 "未知子命令：$sub（可用：run / selfcheck / install）" ;;
+  *) die 2 "未知子命令：${sub}（可用：run / selfcheck / install）" ;;
 esac
+FINISHED=1
