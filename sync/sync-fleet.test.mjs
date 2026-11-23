@@ -604,72 +604,94 @@ test('fleet test scripts brace every variable written right before non-ASCII tex
   assert.deepEqual(hits, [], `write \${name} before non-ASCII text (bash 3.2 reads it as part of the name):\n${hits.join('\n')}`);
 });
 
-test(
-  'fleet-pr-test run returns the runner verdict as its exit code under a UTF-8 locale',
-  { skip: process.platform === 'win32' && 'author-Mac entry; needs a POSIX /bin/bash' },
-  (t) => {
-    const root = mkdtempSync(join(tmpdir(), 'fleet-pr-test-run-'));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-    const repo = join(root, 'repo');
-    mkdirSync(repo);
-    const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
-    git('init', '-q', '-b', 'main');
-    git('config', 'user.email', 'fleet-test@example.invalid');
-    git('config', 'user.name', 'fleet-test');
-    writeFileSync(join(repo, 'a.txt'), 'hello\n');
-    git('add', 'a.txt');
-    git('commit', '-q', '-m', 'init');
+// Shared fixture: run the real fleet-pr-test.sh against a fake praise-cloud (a stub ssh on PATH).
+function makeFleetRunFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-pr-test-run-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'fleet-test@example.invalid');
+  git('config', 'user.name', 'fleet-test');
+  writeFileSync(join(repo, 'a.txt'), 'hello\n');
+  git('add', 'a.txt');
+  git('commit', '-q', '-m', 'init');
 
-    // Fake ssh standing in for praise-cloud: answers the four remote calls run_cloud makes.
-    const bin = join(root, 'bin');
-    mkdirSync(bin);
-    writeFileSync(
-      join(bin, 'ssh'),
-      [
-        '#!/bin/sh',
-        'for last; do :; done',
-        'case "$last" in',
-        '  *--base-head*) exit 0 ;;',
-        '  *mktemp*) echo /tmp/fleet-pr-test-stub ;;',
-        '  *"cat >"*) cat >/dev/null ;;',
-        '  *--bundle*) echo "stub runner exit=$STUB_RUNNER_RC"; exit "$STUB_RUNNER_RC" ;;',
-        '  *"rm -rf"*) exit 0 ;;',
-        '  *) echo "unexpected remote command: $last" >&2; exit 99 ;;',
-        'esac',
-        '',
-      ].join('\n'),
-      { mode: 0o755 },
-    );
+  // The stub answers the four remote calls run_cloud makes.
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'ssh'),
+    [
+      '#!/bin/sh',
+      'for last; do :; done',
+      'case "$last" in',
+      '  *--base-head*) exit 0 ;;',
+      '  *mktemp*) echo /tmp/fleet-pr-test-stub ;;',
+      '  *"cat >"*) cat >/dev/null ;;',
+      '  *--bundle*) echo "stub runner exit=$STUB_RUNNER_RC"; exit "$STUB_RUNNER_RC" ;;',
+      '  *"rm -rf"*) exit 0 ;;',
+      '  *) echo "unexpected remote command: $last" >&2; exit 99 ;;',
+      'esac',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
 
-    // /bin/bash on purpose: on macOS it is bash 3.2, the shell that misread `$targets，` as one variable name.
-    const locale = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
-    const run = (runnerRc) =>
-      spawnSync(
-        '/bin/bash',
-        [join(REPO_ROOT, 'claude/scripts/fleet/fleet-pr-test.sh'), 'run', 'cloud', '--repo-dir', repo, '--ref', 'HEAD', '--cmd', 'true'],
-        {
-          encoding: 'utf8',
-          timeout: 120000,
-          env: {
-            ...process.env,
-            PATH: `${bin}:${process.env.PATH}`,
-            LANG: locale,
-            LC_ALL: locale,
-            TMPDIR: root,
-            FLEET_CLOUD_HOST: 'stub-cloud',
-            STUB_RUNNER_RC: String(runnerRc),
-          },
+  // /bin/bash on purpose: on macOS it is bash 3.2, the shell behind both failures fixed on 2026-11-23.
+  const locale = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
+  const run = ({ runnerRc = 0, extraEnv = {} } = {}) =>
+    spawnSync(
+      '/bin/bash',
+      [join(REPO_ROOT, 'claude/scripts/fleet/fleet-pr-test.sh'), 'run', 'cloud', '--repo-dir', repo, '--ref', 'HEAD', '--cmd', 'true'],
+      {
+        encoding: 'utf8',
+        timeout: 120000,
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          LANG: locale,
+          LC_ALL: locale,
+          TMPDIR: root,
+          FLEET_CLOUD_HOST: 'stub-cloud',
+          STUB_RUNNER_RC: String(runnerRc),
+          ...extraEnv,
         },
-      );
+      },
+    );
+  return { root, git, run };
+}
 
-    const pass = run(0);
-    assert.equal(pass.status, 0, `runner exit 0 should give exit 0, got ${pass.status}\n${pass.stdout}\n${pass.stderr}`);
-    assert.match(pass.stdout, /cloud=PASS/);
+const POSIX_BASH_ONLY = { skip: process.platform === 'win32' && 'author-Mac entry; needs a POSIX /bin/bash' };
 
-    const fail = run(1);
-    assert.equal(fail.status, 1, `runner exit 1 should give exit 1, got ${fail.status}\n${fail.stdout}\n${fail.stderr}`);
-    assert.match(fail.stdout, /cloud=FAIL\(1\)/);
+test('fleet-pr-test run returns the runner verdict as its exit code under a UTF-8 locale', POSIX_BASH_ONLY, (t) => {
+  const { git, run } = makeFleetRunFixture(t);
 
-    assert.equal(git('for-each-ref', 'refs/heads/fleet-pr-test'), '', 'the temporary snapshot branch must be deleted');
-  },
-);
+  const pass = run({ runnerRc: 0 });
+  assert.equal(pass.status, 0, `runner exit 0 should give exit 0, got ${pass.status}\n${pass.stdout}\n${pass.stderr}`);
+  assert.match(pass.stdout, /cloud=PASS/);
+
+  const fail = run({ runnerRc: 1 });
+  assert.equal(fail.status, 1, `runner exit 1 should give exit 1, got ${fail.status}\n${fail.stdout}\n${fail.stderr}`);
+  assert.match(fail.stdout, /cloud=FAIL\(1\)/);
+
+  assert.equal(git('for-each-ref', 'refs/heads/fleet-pr-test'), '', 'the temporary snapshot branch must be deleted');
+});
+
+test('fleet-pr-test never exits 0 when bash aborts it midway', POSIX_BASH_ONLY, (t) => {
+  const { root, run } = makeFleetRunFixture(t);
+  // BASH_ENV is sourced before the script: shadow mkdir with a function that trips set -u in the main shell.
+  // bash 3.2 hands such an abort to the EXIT trap as status 0; without the trap's guard the run would exit 0.
+  const bashEnv = join(root, 'abort.bash');
+  writeFileSync(bashEnv, 'mkdir() { : "${fleet_test_unset_on_purpose}"; }\n');
+
+  const aborted = run({ extraEnv: { BASH_ENV: bashEnv } });
+  assert.match(aborted.stderr, /fleet_test_unset_on_purpose: unbound variable/, 'the injected abort must fire');
+  assert.equal(aborted.status, 1, `an aborted run must exit 1, got ${aborted.status}\n${aborted.stdout}\n${aborted.stderr}`);
+  assert.doesNotMatch(aborted.stdout, /cloud=PASS/);
+  if (process.platform === 'darwin') {
+    // Only bash 3.2 loses the status, so only there does the guard itself have to speak up.
+    assert.match(aborted.stderr, /脚本中途异常退出/);
+  }
+});
