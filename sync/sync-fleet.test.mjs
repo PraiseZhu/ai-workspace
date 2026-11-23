@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -8,11 +9,21 @@ import { fileURLToPath } from 'node:url';
 
 import {
   FLEET_DEVICES,
+  GATEWAY_DEVICES,
   acquireSingleInstanceLock,
+  buildGatewayFinalizeScript,
+  buildGatewayRepoProbeScript,
+  buildGatewayRepoSyncScript,
+  createGatewayBundle,
+  decideGatewayRepoAction,
   formatBriefingSummary,
   isIgnoredRelPath,
   parseCliArgs,
+  planGatewayFinalize,
+  readGatewayAncestry,
   reconcileScope,
+  shQuote,
+  toRunnerReport,
 } from './sync-fleet.mjs';
 import { applyHarnessLive, mergeCodexConfigToml, renderClaudeSettings } from './apply-harness-live.mjs';
 
@@ -357,4 +368,480 @@ test('pre-agent-model-route accepts full gateway model IDs and sonnet->opus gate
   });
   assert.match(summary, /adjudicate=claude-opus-5-5\/medium/);
   assert.doesNotMatch(summary, /pr_merge|retired-should-not-appear/);
+});
+
+test('gateway roster is harness-only praise-cloud, disjoint from the 5 workstations, and never bwh-la', () => {
+  assert.deepEqual(
+    GATEWAY_DEVICES.map((g) => g.id),
+    ['praise-cloud'],
+  );
+  const fleetIds = new Set(FLEET_DEVICES.map((d) => d.id));
+  for (const gw of GATEWAY_DEVICES) {
+    assert.equal(fleetIds.has(gw.id), false);
+    assert.equal(gw.serviceUser, 'cindy');
+    assert.equal(gw.aiAgentDir, '/home/cindy/AI-Agent');
+    assert.equal(/bwh|vps|praise-linux/i.test(`${gw.id} ${gw.sshHost}`), false);
+    assert.equal(existsSync(join(REPO_ROOT, gw.testRunner.src)), true);
+  }
+  const opts = parseCliArgs(['gateway', '--dry-run']);
+  assert.equal(opts.mode, 'gateway');
+  assert.equal(opts.dryRun, true);
+  assert.equal(parseCliArgs(['sync', '--skip-gateways']).skipGateways, true);
+  assert.equal(parseCliArgs(['sync']).skipGateways, false);
+  assert.equal(shQuote("it's"), `'it'\\''s'`);
+});
+
+test('gateway repo sync script moves a snapshot aside once, fast-forwards clean clones, and never overwrites local edits', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gateway-sync-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+
+  // Fake sudo for the test: drop -n / -H / -u <user> and run the command as the current user.
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'sudo'),
+    '#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -n|-H) shift ;; -u) shift 2 ;; *) break ;; esac; done\nexec "$@"\n',
+    { mode: 0o755 },
+  );
+
+  const src = join(root, 'upstream');
+  mkdirSync(src);
+  git(src, 'init', '-q', '-b', 'main');
+  git(src, 'config', 'user.email', 'fleet-test@example.invalid');
+  git(src, 'config', 'user.name', 'fleet-test');
+  const commit = (text) => {
+    writeFileSync(join(src, 'rules.md'), text);
+    git(src, 'add', 'rules.md');
+    git(src, 'commit', '-q', '-m', text.trim());
+  };
+  const bundle = join(root, 'ai-workspace.bundle');
+  const rebundle = () => {
+    rmSync(bundle, { force: true });
+    git(src, 'bundle', 'create', bundle, 'HEAD', 'main');
+  };
+  commit('v1\n');
+  rebundle();
+
+  // Same shape as the real gateway path: the repo directory name contains a space and starts as a non-Git snapshot.
+  const repoDir = join(root, 'gateway', 'Project ClaudeHome');
+  mkdirSync(repoDir, { recursive: true });
+  writeFileSync(join(repoDir, 'snapshot.txt'), 'tarball copy\n');
+  const run = () =>
+    execFileSync(
+      'bash',
+      ['-c', buildGatewayRepoSyncScript({ serviceUser: 'cindy', repoDir, bundlePath: bundle, slug: 'ai-workspace', stamp: 123 })],
+      { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } },
+    );
+
+  assert.match(run(), /GATEWAY_REPO=CLONED/);
+  assert.equal(readFileSync(join(`${repoDir}.pre-git-123`, 'snapshot.txt'), 'utf8'), 'tarball copy\n');
+  assert.equal(git(repoDir, 'rev-parse', 'HEAD'), git(src, 'rev-parse', 'HEAD'));
+  assert.equal(git(repoDir, 'remote', 'get-url', 'origin'), 'https://github.com/PraiseZhu/ai-workspace.git');
+
+  commit('v2\n');
+  rebundle();
+  assert.match(run(), /GATEWAY_REPO=SYNCED/);
+  assert.equal(git(repoDir, 'rev-parse', 'HEAD'), git(src, 'rev-parse', 'HEAD'));
+  assert.equal(readFileSync(join(repoDir, 'rules.md'), 'utf8'), 'v2\n');
+
+  writeFileSync(join(repoDir, 'rules.md'), 'edited on the gateway\n');
+  const before = git(repoDir, 'rev-parse', 'HEAD');
+  commit('v3\n');
+  rebundle();
+  assert.match(run(), /GATEWAY_REPO=DIRTY/);
+  assert.equal(git(repoDir, 'rev-parse', 'HEAD'), before);
+  assert.equal(readFileSync(join(repoDir, 'rules.md'), 'utf8'), 'edited on the gateway\n');
+});
+
+test('gateway finalize script installs the root-run test runner only from the sync machine upload, never the service checkout', () => {
+  const [cloud] = GATEWAY_DEVICES;
+  const stagePath = '/tmp/fleet-gateway-sync-1-2/runner.sh';
+  const lines = buildGatewayFinalizeScript(cloud, { runnerStagePath: stagePath }).split('\n');
+  assert.equal(lines[0], 'set -e');
+  assert.equal(
+    lines[1],
+    `sudo -n -u 'cindy' -H node '${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json`,
+  );
+  assert.equal(lines[2], `sudo -n install -o root -g root -m 755 '${stagePath}' '${cloud.testRunner.dst}'`);
+  // The legacy ~/bin link is best-effort: one grouped line that warns instead of failing an installed runner.
+  assert.equal(
+    lines[3],
+    `{ sudo -n -u 'ubuntu' mkdir -p '/home/ubuntu/bin' && sudo -n ln -sfn '${cloud.testRunner.dst}' '/home/ubuntu/bin/run-pr-test.sh'; } || ` +
+      `echo 'fleet-gateway: 旧路径兼容入口没建成（不影响正式入口）' >&2`,
+  );
+  assert.equal(lines.length, 4);
+  const withoutUpload = buildGatewayFinalizeScript(cloud);
+  assert.equal(withoutUpload.includes('install'), false);
+  assert.equal(withoutUpload.includes(cloud.testRunner.src), false);
+});
+
+test('gateway finalize script surfaces a runner install failure after the harness JSON', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gateway-finalize-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const fake = (name, body) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  fake('sudo', 'while [ $# -gt 0 ]; do case "$1" in -n|-H) shift ;; -u|-o|-g) shift 2 ;; *) break ;; esac; done\nexec "$@"');
+  fake('node', 'echo \'{"claudeFilesUpdated":0,"claudeSettingsChanged":false,"agentsSkillLinks":53}\'');
+  fake('install', 'echo "install: cannot create regular file" >&2; exit 1');
+  const script = buildGatewayFinalizeScript(GATEWAY_DEVICES[0], { runnerStagePath: join(root, 'runner.sh') });
+  let error = null;
+  try {
+    execFileSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  } catch (err) {
+    error = err;
+  }
+  assert.ok(error, 'install failure must make the finalize script exit non-zero');
+  assert.equal(error.status, 1);
+  assert.match(error.stdout, /"agentsSkillLinks":53/);
+  assert.match(error.stderr, /cannot create regular file/);
+});
+
+test('gateway repo probe reports HEAD and dirtiness, and a dirty checkout is never treated as up to date', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gateway-probe-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'sudo'),
+    '#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -n|-H) shift ;; -u) shift 2 ;; *) break ;; esac; done\nexec "$@"\n',
+    { mode: 0o755 },
+  );
+  const probe = (repoDir) =>
+    execFileSync('bash', ['-c', buildGatewayRepoProbeScript({ serviceUser: 'cindy', repoDir })], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    });
+  const repo = join(root, 'Project ClaudeHome');
+  assert.equal(probe(repo), 'HEAD=MISSING\nDIRTY=0\n');
+
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'fleet-test@example.invalid');
+  git('config', 'user.name', 'fleet-test');
+  writeFileSync(join(repo, 'CLAUDE.md'), 'rules\n');
+  git('add', 'CLAUDE.md');
+  git('commit', '-q', '-m', 'rules');
+  const head = git('rev-parse', 'HEAD');
+  const clean = probe(repo);
+  assert.equal(clean, `HEAD=${head}\nDIRTY=0\n`);
+  assert.deepEqual(decideGatewayRepoAction({ localHead: head, probeOutput: clean }), { action: 'uptodate', remoteHead: head });
+  assert.equal(decideGatewayRepoAction({ localHead: 'f'.repeat(40), probeOutput: clean }).action, 'sync');
+
+  writeFileSync(join(repo, 'CLAUDE.md'), 'hand edit on the gateway\n');
+  const dirty = probe(repo);
+  assert.equal(dirty, `HEAD=${head}\nDIRTY=1\n`);
+  assert.deepEqual(decideGatewayRepoAction({ localHead: head, probeOutput: dirty }), { action: 'dirty', remoteHead: head });
+  assert.equal(decideGatewayRepoAction({ localHead: head, probeOutput: '' }).action, 'sync');
+
+  // A sync machine whose main is inside the gateway HEAD must not push (and must not reinstall an older runner);
+  // a gateway HEAD that is neither ahead nor behind is a fork and is reported as such, never as "newer".
+  const older = 'e'.repeat(40);
+  assert.deepEqual(
+    decideGatewayRepoAction({ localHead: older, probeOutput: clean, remoteIsAncestorOfLocal: false, localIsAncestorOfRemote: true }),
+    { action: 'local-behind', remoteHead: head },
+  );
+  assert.deepEqual(
+    decideGatewayRepoAction({ localHead: older, probeOutput: clean, remoteIsAncestorOfLocal: false, localIsAncestorOfRemote: false }),
+    { action: 'diverged', remoteHead: head },
+  );
+  assert.equal(decideGatewayRepoAction({ localHead: older, probeOutput: clean, remoteIsAncestorOfLocal: true }).action, 'sync');
+  assert.equal(
+    decideGatewayRepoAction({ localHead: older, probeOutput: 'HEAD=MISSING\nDIRTY=0\n', remoteIsAncestorOfLocal: false }).action,
+    'sync',
+  );
+});
+
+test('renderClaudeSettings drops the tab-title hook on the Linux gateway and keeps it on macOS', () => {
+  const shared = JSON.parse(readFileSync(join(REPO_ROOT, 'claude', 'settings.shared.json'), 'utf8'));
+  const stale = {
+    hooks: {
+      UserPromptSubmit: [
+        { hooks: [{ type: 'command', command: 'bash "/home/cindy/AI-Agent/Claude/capabilities/source/scripts/set-tab-title.sh"' }] },
+      ],
+    },
+  };
+  const render = (platform, home) =>
+    renderClaudeSettings(stale, shared, {
+      platform,
+      homeDir: home,
+      claudeDir: `${home}/.claude`,
+      aiAgentDir: `${home}/AI-Agent`,
+      hasTokenOptimizer: false,
+    });
+  const commands = (s) => Object.values(s.hooks || {}).flat().flatMap((g) => g.hooks.map((h) => h.command));
+  assert.equal(commands(render('linux', '/home/cindy')).some((c) => c.includes('set-tab-title.sh')), false);
+  assert.equal(commands(render('darwin', '/Users/praise')).some((c) => c.includes('set-tab-title.sh')), true);
+});
+
+test('gateway finalize plan keeps newer gateway repos, still applies rules, and only reinstalls the runner from a current ai-workspace', () => {
+  const skillsNewer = planGatewayFinalize({
+    'project-skills': { action: 'local-behind' },
+    'ai-workspace': { action: 'synced' },
+  });
+  assert.equal(skillsNewer.apply, true);
+  assert.equal(skillsNewer.installRunner, true);
+  assert.deepEqual(skillsNewer.notes, ['project-skills 网关上的版本比本机 main 新，本轮保留网关版本']);
+
+  const workspaceNewer = planGatewayFinalize({
+    'project-skills': { action: 'uptodate' },
+    'ai-workspace': { action: 'local-behind' },
+  });
+  assert.equal(workspaceNewer.apply, true);
+  assert.equal(workspaceNewer.installRunner, false);
+
+  const dirty = planGatewayFinalize({ 'project-skills': { action: 'uptodate' }, 'ai-workspace': { action: 'dirty' } });
+  assert.equal(dirty.apply, false);
+  assert.equal(dirty.installRunner, false);
+  assert.equal(dirty.error, '规则仓未同步（ai-workspace=dirty），本轮跳过装配');
+});
+
+const FLEET_SCRIPTS = [
+  'claude/scripts/fleet/fleet-pr-test.sh',
+  'claude/scripts/fleet/runners/linux-pr-test.sh',
+  'claude/scripts/fleet/runners/win-pr-test.sh',
+];
+
+// Static layer on purpose: the failure only reproduces on macOS /bin/bash 3.2 under a UTF-8 locale,
+// so CI (Ubuntu, bash 5) needs a source check to catch it. The run test below covers the behaviour on a Mac.
+test('fleet test scripts brace every variable written right before non-ASCII text', () => {
+  const hits = [];
+  for (const rel of FLEET_SCRIPTS) {
+    readFileSync(join(REPO_ROOT, rel), 'utf8')
+      .split('\n')
+      .forEach((line, i) => {
+        if (/\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]/.test(line)) hits.push(`${rel}:${i + 1}: ${line.trim()}`);
+      });
+  }
+  assert.deepEqual(hits, [], `write \${name} before non-ASCII text (bash 3.2 reads it as part of the name):\n${hits.join('\n')}`);
+});
+
+// Shared fixture: run the real fleet-pr-test.sh against a fake praise-cloud (a stub ssh on PATH).
+function makeFleetRunFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-pr-test-run-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'fleet-test@example.invalid');
+  git('config', 'user.name', 'fleet-test');
+  writeFileSync(join(repo, 'a.txt'), 'hello\n');
+  git('add', 'a.txt');
+  git('commit', '-q', '-m', 'init');
+
+  // The stub answers the four remote calls run_cloud makes.
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'ssh'),
+    [
+      '#!/bin/sh',
+      'for last; do :; done',
+      'case "$last" in',
+      '  *--base-head*) exit 0 ;;',
+      '  *mktemp*) echo /tmp/fleet-pr-test-stub ;;',
+      '  *"cat >"*) cat >/dev/null ;;',
+      '  *--bundle*) echo "stub runner exit=$STUB_RUNNER_RC"; exit "$STUB_RUNNER_RC" ;;',
+      '  *"rm -rf"*) exit 0 ;;',
+      '  *) echo "unexpected remote command: $last" >&2; exit 99 ;;',
+      'esac',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+
+  // /bin/bash on purpose: on macOS it is bash 3.2, the shell behind both failures fixed on 2026-11-23.
+  const locale = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
+  const run = ({ runnerRc = 0, extraEnv = {} } = {}) =>
+    spawnSync(
+      '/bin/bash',
+      [join(REPO_ROOT, 'claude/scripts/fleet/fleet-pr-test.sh'), 'run', 'cloud', '--repo-dir', repo, '--ref', 'HEAD', '--cmd', 'true'],
+      {
+        encoding: 'utf8',
+        timeout: 120000,
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          LANG: locale,
+          LC_ALL: locale,
+          TMPDIR: root,
+          FLEET_CLOUD_HOST: 'stub-cloud',
+          STUB_RUNNER_RC: String(runnerRc),
+          ...extraEnv,
+        },
+      },
+    );
+  return { root, git, run };
+}
+
+const POSIX_BASH_ONLY = { skip: process.platform === 'win32' && 'author-Mac entry; needs a POSIX /bin/bash' };
+
+test('fleet-pr-test run returns the runner verdict as its exit code under a UTF-8 locale', POSIX_BASH_ONLY, (t) => {
+  const { git, run } = makeFleetRunFixture(t);
+
+  const pass = run({ runnerRc: 0 });
+  assert.equal(pass.status, 0, `runner exit 0 should give exit 0, got ${pass.status}\n${pass.stdout}\n${pass.stderr}`);
+  assert.match(pass.stdout, /cloud=PASS/);
+
+  const fail = run({ runnerRc: 1 });
+  assert.equal(fail.status, 1, `runner exit 1 should give exit 1, got ${fail.status}\n${fail.stdout}\n${fail.stderr}`);
+  assert.match(fail.stdout, /cloud=FAIL\(1\)/);
+
+  // A runner that never got to run the tests (queue timeout / disk guard) is a no-run (3), not a test failure.
+  const blocked = run({ runnerRc: 4 });
+  assert.equal(blocked.status, 3, `runner exit 4 should give exit 3, got ${blocked.status}\n${blocked.stdout}\n${blocked.stderr}`);
+  assert.match(blocked.stdout, /cloud=FAIL\(4\)/);
+
+  assert.equal(git('for-each-ref', 'refs/heads/fleet-pr-test'), '', 'the temporary snapshot branch must be deleted');
+});
+
+test('fleet-pr-test never exits 0 when bash aborts it midway', POSIX_BASH_ONLY, (t) => {
+  const { root, run } = makeFleetRunFixture(t);
+  // BASH_ENV is sourced before the script: shadow mkdir with a function that trips set -u in the main shell.
+  // bash 3.2 hands such an abort to the EXIT trap as status 0; without the trap's guard the run would exit 0.
+  const bashEnv = join(root, 'abort.bash');
+  writeFileSync(bashEnv, 'mkdir() { : "${fleet_test_unset_on_purpose}"; }\n');
+
+  const aborted = run({ extraEnv: { BASH_ENV: bashEnv } });
+  assert.match(aborted.stderr, /fleet_test_unset_on_purpose: unbound variable/, 'the injected abort must fire');
+  assert.equal(aborted.status, 1, `an aborted run must exit 1, got ${aborted.status}\n${aborted.stdout}\n${aborted.stderr}`);
+  assert.doesNotMatch(aborted.stdout, /cloud=PASS/);
+  if (process.platform === 'darwin') {
+    // Only bash 3.2 loses the status, so only there does the guard itself have to speak up.
+    assert.match(aborted.stderr, /脚本中途异常退出/);
+  }
+});
+
+test('gateway ancestry tells fast-forward, gateway-newer and forked histories apart', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gateway-ancestry-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'fleet-test@example.invalid');
+  git('config', 'user.name', 'fleet-test');
+  const commit = (msg) => {
+    git('commit', '-q', '--allow-empty', '-m', msg);
+    return git('rev-parse', 'HEAD');
+  };
+  const c1 = commit('c1');
+  const c2 = commit('c2'); // the sync machine's main
+  git('checkout', '-q', '-b', 'gateway-newer');
+  const c3 = commit('c3');
+  git('checkout', '-q', '-b', 'fork', c1);
+  const d2 = commit('d2');
+  git('checkout', '-q', 'main');
+
+  const decide = async (gatewayHead) => {
+    const ancestry = await readGatewayAncestry(repo, gatewayHead);
+    return decideGatewayRepoAction({ localHead: c2, probeOutput: `HEAD=${gatewayHead}\nDIRTY=0\n`, ...ancestry }).action;
+  };
+  assert.equal(await decide(c1), 'sync');
+  assert.equal(await decide(c3), 'local-behind');
+  assert.equal(await decide(d2), 'diverged');
+  assert.equal(await decide('a'.repeat(40)), 'diverged', 'a commit neither this machine nor origin has is not "newer"');
+
+  // Another machine already pushed a newer main to the gateway and this machine has not fetched it yet: the commit is
+  // fetched from origin by id, the gateway counts as newer (not as a fork), and no local branch moves.
+  const upstream = join(root, 'upstream.git');
+  // --no-local: a plain local clone copies every object, which would hide the missing commit.
+  execFileSync('git', ['clone', '-q', '--no-local', '--bare', '--single-branch', '--branch', 'main', repo, upstream]);
+  const clone = join(root, 'clone');
+  execFileSync('git', ['clone', '-q', '--no-local', upstream, clone]);
+  const dryClone = join(root, 'dry-clone');
+  execFileSync('git', ['clone', '-q', '--no-local', upstream, dryClone]);
+  assert.throws(() => execFileSync('git', ['-C', clone, 'cat-file', '-e', `${c3}^{commit}`], { stdio: 'ignore' }));
+  git('push', '-q', upstream, 'gateway-newer:refs/heads/main');
+  const cloneGit = (...args) => execFileSync('git', ['-C', clone, ...args], { encoding: 'utf8' }).trim();
+  const ancestry = await readGatewayAncestry(clone, c3);
+  assert.equal(
+    decideGatewayRepoAction({ localHead: c2, probeOutput: `HEAD=${c3}\nDIRTY=0\n`, ...ancestry }).action,
+    'local-behind',
+  );
+  assert.equal(cloneGit('rev-parse', 'refs/heads/main'), c2);
+  assert.equal(cloneGit('rev-parse', 'refs/remotes/origin/main'), c2);
+
+  // A dry run never fetches: no new objects, FETCH_HEAD untouched, and the relation is reported as unknown.
+  const fetchHead = join(dryClone, '.git', 'FETCH_HEAD');
+  const fetchHeadBefore = existsSync(fetchHead) ? readFileSync(fetchHead, 'utf8') : null;
+  const dry = await readGatewayAncestry(dryClone, c3, { fetchMissing: false });
+  assert.equal(dry.remoteKnown, false);
+  const previewOf = (dirty, preview) =>
+    decideGatewayRepoAction({ localHead: c2, probeOutput: `HEAD=${c3}\nDIRTY=${dirty}\n`, ...dry, preview }).action;
+  assert.equal(previewOf(1, true), 'dirty', 'uncommitted gateway edits still block, even when the commit is unknown here');
+  assert.equal(previewOf(0, true), 'would-fetch');
+  assert.equal(previewOf(0, false), 'diverged', 'a real sync never reports would-fetch');
+  assert.throws(() => execFileSync('git', ['-C', dryClone, 'cat-file', '-e', `${c3}^{commit}`], { stdio: 'ignore' }));
+  assert.equal(existsSync(fetchHead) ? readFileSync(fetchHead, 'utf8') : null, fetchHeadBefore);
+  const preview = planGatewayFinalize({ 'project-skills': { action: 'would-fetch' }, 'ai-workspace': { action: 'uptodate' } });
+  assert.equal(preview.apply, true);
+  assert.deepEqual(preview.notes, ['project-skills 本机没有网关上那一版，预演不拉取；正式同步会先从 origin 取再判断']);
+
+  const forked = planGatewayFinalize({ 'project-skills': { action: 'diverged' }, 'ai-workspace': { action: 'uptodate' } });
+  assert.equal(forked.apply, false);
+  assert.equal(forked.error, '规则仓未同步（project-skills=diverged），本轮跳过装配');
+});
+
+test('a legacy runner link that cannot be made on the gateway warns but does not fail an installed runner', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gateway-finalize-link-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const fake = (name, body) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  fake('sudo', 'while [ $# -gt 0 ]; do case "$1" in -n|-H) shift ;; -u|-o|-g) shift 2 ;; *) break ;; esac; done\nexec "$@"');
+  fake('node', 'echo \'{"claudeFilesUpdated":0,"claudeSettingsChanged":false,"agentsSkillLinks":53}\'');
+  fake('install', 'exit 0');
+  fake('mkdir', 'exit 0');
+  fake('ln', 'echo "ln: Permission denied" >&2; exit 1');
+  const script = buildGatewayFinalizeScript(GATEWAY_DEVICES[0], { runnerStagePath: join(root, 'runner.sh') });
+  const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  assert.equal(r.status, 0, `a failing legacy link must not fail the finalize step\n${r.stderr}`);
+  assert.equal(r.stdout.trim().split('\n').pop(), '{"claudeFilesUpdated":0,"claudeSettingsChanged":false,"agentsSkillLinks":53}');
+  assert.match(r.stderr, /旧路径兼容入口没建成/);
+});
+
+test('gateway bundle stays readable for the service user under a strict umask', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gateway-bundle-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'fleet-test@example.invalid');
+  git('config', 'user.name', 'fleet-test');
+  git('commit', '-q', '--allow-empty', '-m', 'rules');
+
+  const bundle = join(root, 'gateway.bundle');
+  const previous = process.umask(0o077);
+  let result;
+  try {
+    result = await createGatewayBundle(repo, bundle);
+  } finally {
+    process.umask(previous);
+  }
+  assert.equal(result.ok, true, result.stderr);
+  assert.equal((statSync(bundle).mode & 0o777).toString(8), '644');
+});
+
+test('the gateway runner counts as installed only after the finalize step succeeded', () => {
+  const uploaded = { action: 'uploaded', from: 'abc1234' };
+  assert.deepEqual(toRunnerReport(uploaded, true), { action: 'installed', from: 'abc1234' });
+  const failed = toRunnerReport(uploaded, false);
+  assert.equal(failed.action, 'failed');
+  assert.equal(failed.from, 'abc1234');
+  const skipped = { action: 'skipped', reason: 'main 上的执行器为空' };
+  assert.equal(toRunnerReport(skipped, false), skipped);
+});
+
+test('fleet-pr-test rejects an option without a value with exit 2', POSIX_BASH_ONLY, () => {
+  const r = spawnSync('/bin/bash', [join(REPO_ROOT, 'claude/scripts/fleet/fleet-pr-test.sh'), 'run', 'cloud', '--ref'], {
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  assert.equal(r.status, 2, `expected exit 2, got ${r.status}\n${r.stderr}`);
+  assert.match(r.stderr, /--ref 缺少取值/);
 });

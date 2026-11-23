@@ -14,7 +14,7 @@
 | `~/.claude/rules/`、`rules-lib/`、hooks、scripts、agents、commands 及四个 Harness 共享配置项 | `~/AI-Agent/Claude/projects/Project ClaudeHome/` | 同上，由「工作台同步管家」统一同步到 5 台设备，无损合并共享配置并保留各机本地密钥、认证与会话不动 |
 | 全部共享技能与 Codex 技能备份 | `~/AI-Agent/Claude/projects/Project Skills/`（`PraiseZhu/project-skills`） | 走 PR 合入后，由「工作台同步管家」在 4 台 Mac `ff-only` 拉齐、向 Windows 推送增量 bundle 并刷新软链 |
 | `~/AI-Agent` 内非 Git 治理文档（`Codex/`、`Antigravity/` 轻量配置与 `Obsidian` 笔记库） | 五机双向增量（冲突按时间与设备顺位 `m1-max > m2-air > m4-pro > m3max > praise-playstation` 仲裁，双版本留档） | 由 `m4-pro`「工作台同步管家」每日三段式（采集 → 对账 → 分发）自动同步，带 SHA-256 指纹去重与 180 天删除墓碑 |
-| 云端测试与网关主机（`praise-cloud`）与纯出口节点（`bwh-la`） | 全设备角色与禁区见同目录 `fleet-topology.md` | `praise-cloud` 仅提供远程网关与受控 PR 测试；`bwh-la`（2GB 内存）仅作网络出口，不纳入工作台同步，也不派任何任务 |
+| 云端测试与网关主机（`praise-cloud`）与纯出口节点（`bwh-la`） | 全设备角色与禁区见同目录 `fleet-topology.md` | `praise-cloud` 仅提供远程网关与受控 PR 测试；它的网关账号 `cindy` 的规则、技能和配置由「工作台同步管家」随每天两次同步一并推送（`sync-fleet.mjs` 网关同步，只装配，不参与文档同步；手动补推先把两个规则仓 `git pull --ff-only` 到最新 main，再跑 `node sync/sync-fleet.mjs gateway`，它只推本机的 main）。`bwh-la`（2GB 内存）只做网络出口和供应商组转发，不纳入工作台同步，默认不派任何任务（例外见 `fleet-topology.md`） |
 
 ## 沟通与输出
 
@@ -86,7 +86,7 @@
   - GitHub GraphQL 每小时 5000 次的配额由本机所有工具共用；撞限额时改用 REST 读 CI（`gh api repos/<owner>/<repo>/commits/<sha>/check-runs`）。
   - `cindy_exec` 的 Bash 连续 300 秒没有输出就会被中止：前台长等待每 30 秒左右打印一行进度，单次调用控制在 280 秒内，分几次接着等；等 CI 直接用 `wait-ci.mjs`（见「委派」）。
   - Mac 的 shell 是 zsh：变量后面紧跟冒号要写成 `${H}:path`（`$H:path` 里的 `:a`、`:h` 会被当成路径修饰符展开，`git show $H:argus/...` 曾因此报错）；参数不以 `=` 开头（`echo ==X` 会被当成 `=命令` 展开报 not found）。
-  - SSH 标准别名（五机 `~/.ssh/config` 已统一）：四台 Mac 为 `m1-max`、`m3max`、`m4-pro`、`m2-air`（兼容旧别名 `Praise-Mini` → `m4-pro`、`Praise-MacAir` → `m2-air`，裸 `ssh mini` 不可用）；云端测试/网关机为 `praise-cloud`（公网 22 端口受阻时走 Tailscale 内网 `100.74.184.112`）；Windows PC 执行 Bash 走 `praise-win-bash`、传文件走 `praise-playstation`。
+  - SSH 别名：四台 Mac 互连用 `m1-max`、`m3max`、`m4-pro`、`m2-air`（兼容旧别名 `Praise-Mini` → `m4-pro`、`Praise-MacAir` → `m2-air`，裸 `ssh mini` 不可用）；Windows PC 执行 Bash 走 `praise-win-bash`（配了 RemoteCommand，命令只能经标准输入送进去）、传文件走 `praise-playstation`。云端为 `praise-cloud`，但各机登录账号不同（2026-11-22 实测：m2-air 是 `ubuntu`，m1-max、m3max、m4-pro 是 `root`，m4-pro 还走公网地址；Tailscale 内网是 `100.74.184.112`）。跨机测试一律用 `fleet-pr-test.sh`（云端执行器遇到 root 自动切到 ubuntu）；其他远程命令写明目标账号（`sudo -n -u ubuntu` / `sudo -n -u cindy`），不假设登录账号。
   - `list_available_models` 和 `list_projects` 一次返回全部条目（几十个模型、几十个项目的完整路径）：派工模型以 `orca-fanout/routing.json` 为准，`list_available_models` 只在要核对某台设备有没有某个模型时查，带 `agent` 参数、每台设备每轮最多一次；`list_projects` 每台设备每轮最多一次，拿到结果后按目录名定位，不重复查（2026-11-18 复盘：一轮里各查两次，返回内容占了大量上下文）。
   - 查聊天记录（cindy_helper 的 `search_chat_history`）每条命中默认带前后各 2 条原文和计费元数据，`limit` 先用 3 以内、再按需翻页（`limit: 8` 曾返回 6 万多字）；只找某个数或某句话时加 `context_radius: 0`（2026-11-15 `limit: 3` 仍返回约 3 万字）。`get_chat_history` 每条消息同样带计费元数据，会话重建过的还带整段交接说明：只看对话内容时 `limit` 用 5 以内、`roles` 只取要看的一方，再按 `nextCursor` 翻页（2026-11-16 拉 8 条返回约 2.5 万字）。工具结果超限时会存到会话宿主的路径，`cindy_exec` 读不到，只能缩小查询重来。
 
@@ -99,7 +99,7 @@
 |------|------|------------|
 | 推进 issue（1 个子 issue = 1 个 PR = 1 个会话；默认 git + gh，不走 KEEL，遇到取舍问 Jev；见 `open-issue` §6） | 独立 Cindy 会话（`send_to_session` 新建；代码落盘在 `m1-max` 或并行溢出分流 `m3max`） | 模型取自 `orca-fanout/routing.json` 的 `session.<类型>`（界面、混合主走 `Praise-Cloud` / `Praise-Playstation` 的 Claude 订阅，逻辑主走 `M4PRO` 共享的 `Art Cindy` GPT；具体模型、强度、网关只看 `routing.json`）；其他按用户点名 |
 | 审查、单测、裁决（读本机工作树） | Orca Worker（不填跨机 `execution_device_id`，传网关 `agent_device_id`） | `orca-fanout/routing.json` 对应档 |
-| 跨平台 PR 测试（Linux 沙盒/BFF/探针；Windows 分片/打包/浏览器冒烟） | 受控 SSH 测试脚本或目标机 `send_to_session`（`praise-cloud` / `praise-playstation`） | 按 `global-rules/testing-standard.md` 三级测试路由执行 |
+| 跨平台 PR 测试（Linux 沙盒/BFF/探针；Windows 分片/打包/浏览器冒烟） | 作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud\|win\|both>`；需要在测试机上交互排查时才 `send_to_session` 到 `Praise-Cloud` / `Praise-Playstation` | 按 `global-rules/testing-standard.md` 三级测试路由执行 |
 | 其余一次性任务 | native subagent | Claude 看 `rules/agent-dispatch.md`；Codex、Pi、Antigravity 看各自入口 |
 
 - 主控（lead）的模型由各台电脑上的 Cindy 模型组「Lead Agent」决定（2026-11-15 用户定）：用户日常默认在 `m1-max` 开主控会话并选它。派工不经过模型组，Worker 和执行会话的模型全部取自 `orca-fanout/routing.json`，任务类型的判断标准见 `orca-fanout/references/task-kinds.md`。
@@ -116,7 +116,7 @@
 - 派发时还没有 PR 就先写 `<人话任务名>丨<MMDD>`，并在指令里写明：开出 PR 后马上用 cindy_helper 的 `set_current_session_title` 补上 `#<PR号>-`。接手已有 PR 的会话派发时就带 PR 号；不开 PR 的任务一直不带前缀。
 - 显式传 `project_path`，取目标仓主目录对应的 Cindy 项目，让会话进这个项目的分栏。先 `list_projects` 查，没有或 `hidden:true` 就先 `create_project` 登记或恢复。项目置顶由用户在侧栏项目菜单操作，工具不能置顶。
 - 归档：PR 合并前不归档派出的会话，派发方验收通过也不归档（2026-11-07 用户定）。PR 合并后，批准执行的 lead 按 `to_archive` 归档；漏掉的和其他派发会话由扫地僧归档（Cindy 连带归档它的 worker）。被接替的旧会话按上一节处理。
-- 扫地僧与工作树回收到位：`m1-max`、`m4-pro` 跑扫地僧（2 分钟秒清加每日收口），`m3max` 跑工作树清理守护（确保 96GB 主力机剩余磁盘不低于 `50 GB` 护栏）。PR 已合并：会话归档，本地分支和工作树存证后全部清掉，未提交内容也清；远端分支不在清理范围，要删按「删除远程分支」的授权单独处理。PR 还开着、正在运行、置顶的不动。工具：`capabilities/source/scripts/dispatched-sessions.mjs`、`capabilities/source/tools/worktree-patrol/scripts/merged-cleanup.mjs`。
+- 扫地僧：`m1-max`、`m4-pro` 各跑一份（2 分钟秒清加每日收口），各自只清本机的会话、分支和工作树。`m3max` 目前没有扫地僧，也没有别的清理守护（2026-11-22 核实）：往 `m3max` 派活前先跑设备体检，剩余磁盘低于 `50 GB` 时先回收已合并的工作树；在 `m3max` 上推进的 PR 合并后，由该会话按 `cleanup-branch` 收尾。PR 已合并：会话归档，本地分支和工作树存证后全部清掉，未提交内容也清；远端分支不在清理范围，要删按「删除远程分支」的授权单独处理。PR 还开着、正在运行、置顶的不动。工具：`capabilities/source/scripts/dispatched-sessions.mjs`、`capabilities/source/tools/worktree-patrol/scripts/merged-cleanup.mjs`。
 
 ## 网络设备群分工与跨机协同（2026-11-22 用户定）
 
@@ -127,9 +127,9 @@
    - **`m1-max`（`M1-MAX`，历史代号 Pro）与 `m3max`（`M3MAX`）**：主力推进 PR 双机。日常交互默认在 `m1-max`；并发活跃 PR 超过 2 个或需跑大内存构建时分流至 `m3max`（`m3max` 可用磁盘 `< 50 GB` 时先回收旧工作树）。
    - **`praise-cloud`（Linux）与 `praise-playstation`（Windows PC）**：远程模型网关进程转发主力双机（提供 Claude `MAX / PRO` 订阅与 `Devin` 互备）**兼 PR 跨平台测试执行机**。
    - **`m2-air`（`M2AIR`，历史代号 Air）**：移动随行轻量台与 Antigravity（`agy`）调研/多模态机动机。
-   - **`bwh-la`（`Praise Linux`，`223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c`，仅 2GB 内存）**：纯网络出口节点（Xray + Tailscale Exit Node），**严禁派发任何代码任务、测试、Orca Worker、定时任务或业务 SSH**。
+   - **`bwh-la`（`Praise Linux`，`223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c`，仅 2GB 内存）**：纯网络出口节点（Xray + Tailscale Exit Node），兼 Claude / Devin 供应商组的转发控制器（本机算力暂停）。**严禁派发任何代码任务、测试、Orca Worker、业务定时任务或业务 SSH**；例外只有两种（`m4-pro` 上「VPS 管家」维护这台机器的运维例程、用户当次点名的出口维护），细则见 `fleet-topology.md` 的 `bwh-la` 一行。
 2. **网关与执行机解耦**：`agent_device_id` 管模型进程跑在哪个网关，`device` / `execution_device_id` 管代码与测试跑在哪块硬盘。当主控模型本身跑在远程网关时，Cindy 禁止 `create_worker` 跨设备传 `execution_device_id`（报 `INVALID_PARAMS`），跨机推进 PR 或跨机跑测试一律走 `send_to_session` 或确定性 SSH 测试脚本。
-3. **测试机硬护栏**：`praise-cloud` 跑测试必须经 `flock` 单槽串行排队并自动清理 `/tmp/pr-test-*`；`praise-playstation` 严禁触碰或放宽 `LocationLock` 定位锁；不在两台网关兼测试机上挂常驻业务定时任务。
+3. **测试机硬护栏**：跨机测试统一经 `fleet-pr-test.sh` 送测；`praise-cloud` 执行器（`/usr/local/bin/run-pr-test`）经 `flock` 单槽串行排队并自动清理 `/tmp/pr-test-*`，Windows 执行器的锁和临时目录在 `D:/Users/praise/_tmp/fleet-pr-test/`（不放进 `AI-Agent` 顶层）；`praise-playstation` 严禁触碰或放宽 `LocationLock` 定位锁；不在两台网关兼测试机上挂常驻业务定时任务。
 
 ## 测试标准与跨机验证纪律（2026-11-22 用户定）
 
@@ -137,7 +137,7 @@
 
 1. **执行 Agent 必须写清用例与判据**：提审或转正式前，每条验收项必须写齐七要素——`层次`（`static | unit | contract | browser-fixture | cindy-mac | cindy-windows | paid | github-live` 8 枚举之一）、`前置`、`步骤`、`期望（看得见）`、`期望（看不见）`、`失败判据`、`反证`（撤掉哪处生产改动后哪个测试怎么红）与 `自动化` 精确路径。严禁留 `TODO` 或「功能正常」空话。
 2. **自动化测试硬红线**：必须真实调用生产函数并独立手算期望值（非静态层禁源码字符串正则匹配）；修 Bug 必过「带修复绿、撤修复红」反证；禁新增 `≥10ms` 真实 `setTimeout`（用 `vi.useFakeTimers()`）；Node 25+ 下统一跑 `npm run test:unit`；多调用方共享函数必补不 mock 被改模块的 `contract` 测试。
-3. **三级跨机验证**：第 1 级在作者 Mac（`m1-max` / `m3max`）跑快速单测、类型与交接校验；第 2 级涉后端/沙盒/BFF/探针或全量回归派 `praise-cloud`（`~/bin/run-pr-test.sh` 单槽排队）；第 3 级涉跨平台路径/打包/画布渲染/浏览器夹具派 `praise-playstation`（`win-pr-test.sh`）。PR 正文每条「已验证」注明运行设备、命令与退出码。
+3. **三级跨机验证**：第 1 级在作者 Mac（`m1-max` / `m3max`）跑快速单测、类型与交接校验；第 2 级涉后端/沙盒/BFF/探针或全量回归派 `praise-cloud`；第 3 级涉跨平台路径/打包/画布渲染/浏览器夹具派 `praise-playstation`。第 2、3 级统一在作者 Mac 上用 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud|win|both> --ref <提交> --cmd "<命令>"` 送测（打单提交快照包传过去，测试机不需要 GitHub 登录，单槽排队，跑完自动清理），不手拼 ssh 命令。PR 正文每条「已验证」注明运行设备、命令与退出码。
 
 ## 自动化上线的完成证据（2026-10-26）
 

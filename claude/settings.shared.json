@@ -22,7 +22,7 @@
   "hooks": {
     "UserPromptSubmit": [
       {
-        "platforms": ["darwin", "linux"],
+        "platforms": ["darwin"],
         "hooks": [
           {
             "type": "command",

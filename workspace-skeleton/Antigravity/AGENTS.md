@@ -27,7 +27,7 @@ Antigravity 自动沿目录树向上加载 `AGENTS.md` 与 `GEMINI.md`（单文�
   - 在 Mivo 仓或 Mivo 服务器上工作；
   - 调用 KEEL、Jev，或向 Cindy / Orca 派发会话与 Worker（`m1-max`/`m3max` 开发、`praise-cloud`/`praise-playstation` 远程网关与 PR 测试、`m4-pro` 自动化中枢）；
   - 使用密钥、Token、私钥或账号 ID（密码箱更新中暂不跨机同步，以 `m1-max` 上的 `agent-secret` 为唯一基准，绝不打印或写进文件）；
-  - 操作 Windows PC（`LocationLock` 定位服务严禁放开）或纯出口节点 `bwh-la`（`Praise Linux`，严禁派任何本地活/测试/定时任务/业务 SSH）。
+  - 操作 Windows PC（`LocationLock` 定位服务严禁放开）或出口节点 `bwh-la`（`Praise Linux`，默认不派任何活、不连 SSH，例外以 `fleet-topology.md` 为准）。
 
 ## 3. 顶层目录白名单
 
