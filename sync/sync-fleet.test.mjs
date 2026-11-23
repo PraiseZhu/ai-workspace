@@ -770,6 +770,11 @@ test('gateway ancestry tells fast-forward, gateway-newer and forked histories ap
   const fetchHeadBefore = existsSync(fetchHead) ? readFileSync(fetchHead, 'utf8') : null;
   const dry = await readGatewayAncestry(dryClone, c3, { fetchMissing: false });
   assert.equal(dry.remoteKnown, false);
+  const previewOf = (dirty, preview) =>
+    decideGatewayRepoAction({ localHead: c2, probeOutput: `HEAD=${c3}\nDIRTY=${dirty}\n`, ...dry, preview }).action;
+  assert.equal(previewOf(1, true), 'dirty', 'uncommitted gateway edits still block, even when the commit is unknown here');
+  assert.equal(previewOf(0, true), 'would-fetch');
+  assert.equal(previewOf(0, false), 'diverged', 'a real sync never reports would-fetch');
   assert.throws(() => execFileSync('git', ['-C', dryClone, 'cat-file', '-e', `${c3}^{commit}`], { stdio: 'ignore' }));
   assert.equal(existsSync(fetchHead) ? readFileSync(fetchHead, 'utf8') : null, fetchHeadBefore);
   const preview = planGatewayFinalize({ 'project-skills': { action: 'would-fetch' }, 'ai-workspace': { action: 'uptodate' } });

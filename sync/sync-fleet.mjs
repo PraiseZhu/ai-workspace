@@ -1058,14 +1058,24 @@ export function buildGatewayRepoProbeScript({ serviceUser, repoDir }) {
  * Ancestry decides the rest: gateway HEAD inside local main -> fast-forward (`sync`); local main inside the gateway
  * HEAD -> the gateway is newer (`local-behind`, kept as is, and no older runner is reinstalled); neither, or a gateway
  * commit this machine does not have -> `diverged`, which blocks the round instead of being reported as "newer".
+ * A preview (dry run) does not fetch, so an unknown gateway commit is `would-fetch` there; `dirty` still comes first.
  */
-export function decideGatewayRepoAction({ localHead, probeOutput, remoteIsAncestorOfLocal, localIsAncestorOfRemote }) {
+export function decideGatewayRepoAction({
+  localHead,
+  probeOutput,
+  remoteIsAncestorOfLocal,
+  localIsAncestorOfRemote,
+  remoteKnown,
+  preview = false,
+}) {
   const remoteHead = (String(probeOutput).match(/^HEAD=(\S+)/m) || [])[1] || 'MISSING';
   if (/^DIRTY=1$/m.test(String(probeOutput))) return { action: 'dirty', remoteHead };
   if (remoteHead === localHead) return { action: 'uptodate', remoteHead };
   if (remoteHead === 'MISSING' || remoteIsAncestorOfLocal === true) return { action: 'sync', remoteHead };
   if (localIsAncestorOfRemote === true) return { action: 'local-behind', remoteHead };
-  if (remoteIsAncestorOfLocal === false) return { action: 'diverged', remoteHead };
+  if (remoteIsAncestorOfLocal === false) {
+    return { action: preview && remoteKnown === false ? 'would-fetch' : 'diverged', remoteHead };
+  }
   return { action: 'sync', remoteHead };
 }
 
@@ -1216,15 +1226,11 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
       const probedHead = (probe.stdout.match(/^HEAD=([0-9a-f]{40})$/m) || [])[1];
       const ancestry =
         probedHead && probedHead !== head ? await readGatewayAncestry(localRepo, probedHead, { fetchMissing: !dryRun }) : {};
-      if (dryRun && ancestry.remoteKnown === false) {
-        out.repos[slug] = { action: 'would-fetch', head, gatewayHead: probedHead };
-        continue;
-      }
-      const decision = decideGatewayRepoAction({ localHead: head, probeOutput: probe.stdout, ...ancestry });
+      const decision = decideGatewayRepoAction({ localHead: head, probeOutput: probe.stdout, ...ancestry, preview: dryRun });
       if (decision.action !== 'sync') {
         out.repos[slug] =
-          decision.action === 'diverged'
-            ? { action: 'diverged', head, gatewayHead: decision.remoteHead }
+          decision.action === 'diverged' || decision.action === 'would-fetch'
+            ? { action: decision.action, head, gatewayHead: decision.remoteHead }
             : { action: decision.action, head };
         continue;
       }
