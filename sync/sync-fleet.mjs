@@ -25,6 +25,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -1054,20 +1055,53 @@ export function buildGatewayRepoProbeScript({ serviceUser, repoDir }) {
 /**
  * Same commit is not enough: uncommitted edits on the gateway checkout would still be applied by apply-harness-live,
  * so a dirty checkout is never synced or applied, whatever its HEAD.
- * A sync machine whose main does not contain the gateway's HEAD (`remoteIsAncestorOfLocal === false`) is behind or
- * diverged: syncing from it would leave the rules as they are but reinstall an older root-run test runner.
+ * Ancestry decides the rest: gateway HEAD inside local main -> fast-forward (`sync`); local main inside the gateway
+ * HEAD -> the gateway is newer (`local-behind`, kept as is, and no older runner is reinstalled); neither, or a gateway
+ * commit this machine does not have -> `diverged`, which blocks the round instead of being reported as "newer".
  */
-export function decideGatewayRepoAction({ localHead, probeOutput, remoteIsAncestorOfLocal }) {
+export function decideGatewayRepoAction({ localHead, probeOutput, remoteIsAncestorOfLocal, localIsAncestorOfRemote }) {
   const remoteHead = (String(probeOutput).match(/^HEAD=(\S+)/m) || [])[1] || 'MISSING';
   if (/^DIRTY=1$/m.test(String(probeOutput))) return { action: 'dirty', remoteHead };
   if (remoteHead === localHead) return { action: 'uptodate', remoteHead };
-  if (remoteHead !== 'MISSING' && remoteIsAncestorOfLocal === false) return { action: 'local-behind', remoteHead };
+  if (remoteHead === 'MISSING' || remoteIsAncestorOfLocal === true) return { action: 'sync', remoteHead };
+  if (localIsAncestorOfRemote === true) return { action: 'local-behind', remoteHead };
+  if (remoteIsAncestorOfLocal === false) return { action: 'diverged', remoteHead };
   return { action: 'sync', remoteHead };
+}
+
+/** Both ancestry directions between local main and the gateway HEAD; a commit unknown here counts as "not an ancestor". */
+export async function readGatewayAncestry(localRepo, remoteHead) {
+  const isAncestor = async (a, b) =>
+    (await runLocalAsync('git', ['-C', localRepo, 'merge-base', '--is-ancestor', a, b])).status === 0;
+  return {
+    remoteIsAncestorOfLocal: await isAncestor(remoteHead, 'refs/heads/main'),
+    localIsAncestorOfRemote: await isAncestor('refs/heads/main', remoteHead),
+  };
+}
+
+/**
+ * scp gives the new remote file the local file's mode, and the service user reads the bundle from a stage dir owned by
+ * the SSH login user, so the bundle is made world-readable whatever the sync machine's umask (077 would give 0600).
+ */
+export async function createGatewayBundle(localRepo, bundlePath) {
+  const b = await runLocalAsync('git', ['-C', localRepo, 'bundle', 'create', bundlePath, 'refs/heads/main'], {
+    timeout: 45_000,
+  });
+  if (b.ok) chmodSync(bundlePath, 0o644);
+  return b;
+}
+
+/** The runner counts as installed only once the finalize step (harness apply + root install) has succeeded. */
+export function toRunnerReport(runner, finalizeOk) {
+  if (runner?.action !== 'uploaded') return runner;
+  return finalizeOk
+    ? { action: 'installed', from: runner.from }
+    : { action: 'failed', from: runner.from, reason: '装配或安装失败，执行器没有更新（见 error）' };
 }
 
 /**
  * Decide the finalize step from per-repo actions. A repo that is newer on the gateway (`local-behind`) keeps its
- * gateway version and does not block the harness; any other failure blocks it. The root-run test runner comes from the
+ * gateway version and does not block the harness; any other state (dirty, diverged, failures) blocks it. The root-run test runner comes from the
  * sync machine's ai-workspace main, so it is installed only when that repo is not newer on the gateway.
  */
 export function planGatewayFinalize(repos) {
@@ -1157,15 +1191,13 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
         continue;
       }
       const probedHead = (probe.stdout.match(/^HEAD=([0-9a-f]{40})$/m) || [])[1];
-      let remoteIsAncestorOfLocal;
-      if (probedHead && probedHead !== head) {
-        // exit 0: gateway HEAD is inside local main (fast-forward); 1, or 128 for an unknown commit: behind or diverged
-        const anc = await runLocalAsync('git', ['-C', localRepo, 'merge-base', '--is-ancestor', probedHead, 'refs/heads/main']);
-        remoteIsAncestorOfLocal = anc.status === 0;
-      }
-      const decision = decideGatewayRepoAction({ localHead: head, probeOutput: probe.stdout, remoteIsAncestorOfLocal });
+      const ancestry = probedHead && probedHead !== head ? await readGatewayAncestry(localRepo, probedHead) : {};
+      const decision = decideGatewayRepoAction({ localHead: head, probeOutput: probe.stdout, ...ancestry });
       if (decision.action !== 'sync') {
-        out.repos[slug] = { action: decision.action, head };
+        out.repos[slug] =
+          decision.action === 'diverged'
+            ? { action: 'diverged', head, gatewayHead: decision.remoteHead }
+            : { action: decision.action, head };
         continue;
       }
       if (dryRun) {
@@ -1173,9 +1205,7 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
         continue;
       }
       const bundleLocal = join(scratchDir, `gateway-${gw.id}-${slug}.bundle`);
-      const b = await runLocalAsync('git', ['-C', localRepo, 'bundle', 'create', bundleLocal, 'refs/heads/main'], {
-        timeout: 45_000,
-      });
+      const b = await createGatewayBundle(localRepo, bundleLocal);
       if (!b.ok) {
         out.repos[slug] = { action: 'bundle-create-failed', error: b.stderr.trim().slice(0, 160) };
         continue;
@@ -1227,7 +1257,7 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
           return out;
         }
         runnerStagePath = `${stage}/runner.sh`;
-        out.runner = { action: 'installed', from: out.repos['ai-workspace']?.head || '' };
+        out.runner = { action: 'uploaded', from: out.repos['ai-workspace']?.head || '' };
       } else {
         // Not an error for old mains without the runner; reported so a silent skip is visible in the sync report.
         out.runner = {
@@ -1241,6 +1271,7 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
       timeout: 120_000,
     });
     const lastLine = fin.stdout.trim().split('\n').filter(Boolean).pop() || '';
+    if (out.runner) out.runner = toRunnerReport(out.runner, fin.ok);
     if (!fin.ok) {
       out.error = `装配失败：${(fin.stderr || fin.stdout).trim().slice(0, 200)}`;
       return out;

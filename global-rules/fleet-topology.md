@@ -78,4 +78,4 @@ flowchart LR
    - 在非 `m1-max` 设备上遇到缺失密钥时，不自行建平行库、不打印明文密钥，先核对环境变量或说明需在 `m1-max` 查验。
 3. **规则与工作区同步**：
    - Syncthing 已彻底退役；五台个人工作机（`m1-max`、`m2-air`、`m4-pro`、`m3max`、`praise-playstation`）的规则、技能与配置由 `m4-pro`「工作台同步管家」每日自动拉齐并调用 `Project ClaudeHome/sync/apply-harness-live.mjs` 装配（覆盖 `~/.claude`、`~/.codex`、`~/.pi/agent`、`~/.gemini/config`）。
-   - 远程模型网关 `praise-cloud`：跑在它上面的会话加载的是网关服务账号 `cindy` 的 `~/.claude` 规则。同步管家每轮同步都把两个规则仓用 git bundle 推到 `/home/cindy/AI-Agent/Claude/projects/`，以 `cindy` 身份跑 `apply-harness-live`，并把云端测试执行器装到 `/usr/local/bin/run-pr-test`；它不参与工作区文档和笔记同步。规则改动合入后想立即生效，在 `m4-pro` 上跑 `node sync/sync-fleet.mjs gateway`。`praise-playstation` 兼任网关，已在五机同步之内。
+   - 远程模型网关 `praise-cloud`：跑在它上面的会话加载的是网关服务账号 `cindy` 的 `~/.claude` 规则。同步管家每轮同步都把两个规则仓用 git bundle 推到 `/home/cindy/AI-Agent/Claude/projects/`，以 `cindy` 身份跑 `apply-harness-live`，并把云端测试执行器装到 `/usr/local/bin/run-pr-test`；它不参与工作区文档和笔记同步。规则改动合入后想立即生效：先在 `m4-pro` 上把两个规则仓 `git pull --ff-only` 到最新 main，再跑 `node sync/sync-fleet.mjs gateway`（它只推本机的 main，不会自己拉取）。`praise-playstation` 兼任网关，已在五机同步之内。

@@ -14,7 +14,7 @@
 | `~/.claude/rules/`、`rules-lib/`、hooks、scripts、agents、commands 及四个 Harness 共享配置项 | `~/AI-Agent/Claude/projects/Project ClaudeHome/` | 同上，由「工作台同步管家」统一同步到 5 台设备，无损合并共享配置并保留各机本地密钥、认证与会话不动 |
 | 全部共享技能与 Codex 技能备份 | `~/AI-Agent/Claude/projects/Project Skills/`（`PraiseZhu/project-skills`） | 走 PR 合入后，由「工作台同步管家」在 4 台 Mac `ff-only` 拉齐、向 Windows 推送增量 bundle 并刷新软链 |
 | `~/AI-Agent` 内非 Git 治理文档（`Codex/`、`Antigravity/` 轻量配置与 `Obsidian` 笔记库） | 五机双向增量（冲突按时间与设备顺位 `m1-max > m2-air > m4-pro > m3max > praise-playstation` 仲裁，双版本留档） | 由 `m4-pro`「工作台同步管家」每日三段式（采集 → 对账 → 分发）自动同步，带 SHA-256 指纹去重与 180 天删除墓碑 |
-| 云端测试与网关主机（`praise-cloud`）与纯出口节点（`bwh-la`） | 全设备角色与禁区见同目录 `fleet-topology.md` | `praise-cloud` 仅提供远程网关与受控 PR 测试；它的网关账号 `cindy` 的规则、技能和配置由「工作台同步管家」随每天两次同步一并推送（`sync-fleet.mjs` 网关同步，只装配，不参与文档同步；手动补推用 `node sync/sync-fleet.mjs gateway`）。`bwh-la`（2GB 内存）只做网络出口和供应商组转发，不纳入工作台同步，默认不派任何任务（例外见 `fleet-topology.md`） |
+| 云端测试与网关主机（`praise-cloud`）与纯出口节点（`bwh-la`） | 全设备角色与禁区见同目录 `fleet-topology.md` | `praise-cloud` 仅提供远程网关与受控 PR 测试；它的网关账号 `cindy` 的规则、技能和配置由「工作台同步管家」随每天两次同步一并推送（`sync-fleet.mjs` 网关同步，只装配，不参与文档同步；手动补推先把两个规则仓 `git pull --ff-only` 到最新 main，再跑 `node sync/sync-fleet.mjs gateway`，它只推本机的 main）。`bwh-la`（2GB 内存）只做网络出口和供应商组转发，不纳入工作台同步，默认不派任何任务（例外见 `fleet-topology.md`） |
 
 ## 沟通与输出
 

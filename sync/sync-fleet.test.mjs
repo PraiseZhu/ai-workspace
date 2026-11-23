@@ -14,13 +14,16 @@ import {
   buildGatewayFinalizeScript,
   buildGatewayRepoProbeScript,
   buildGatewayRepoSyncScript,
+  createGatewayBundle,
   decideGatewayRepoAction,
   formatBriefingSummary,
   isIgnoredRelPath,
   parseCliArgs,
   planGatewayFinalize,
+  readGatewayAncestry,
   reconcileScope,
   shQuote,
+  toRunnerReport,
 } from './sync-fleet.mjs';
 import { applyHarnessLive, mergeCodexConfigToml, renderClaudeSettings } from './apply-harness-live.mjs';
 
@@ -527,11 +530,16 @@ test('gateway repo probe reports HEAD and dirtiness, and a dirty checkout is nev
   assert.deepEqual(decideGatewayRepoAction({ localHead: head, probeOutput: dirty }), { action: 'dirty', remoteHead: head });
   assert.equal(decideGatewayRepoAction({ localHead: head, probeOutput: '' }).action, 'sync');
 
-  // A sync machine whose main does not contain the gateway HEAD must not push (and must not reinstall an older runner).
+  // A sync machine whose main is inside the gateway HEAD must not push (and must not reinstall an older runner);
+  // a gateway HEAD that is neither ahead nor behind is a fork and is reported as such, never as "newer".
   const older = 'e'.repeat(40);
   assert.deepEqual(
-    decideGatewayRepoAction({ localHead: older, probeOutput: clean, remoteIsAncestorOfLocal: false }),
+    decideGatewayRepoAction({ localHead: older, probeOutput: clean, remoteIsAncestorOfLocal: false, localIsAncestorOfRemote: true }),
     { action: 'local-behind', remoteHead: head },
+  );
+  assert.deepEqual(
+    decideGatewayRepoAction({ localHead: older, probeOutput: clean, remoteIsAncestorOfLocal: false, localIsAncestorOfRemote: false }),
+    { action: 'diverged', remoteHead: head },
   );
   assert.equal(decideGatewayRepoAction({ localHead: older, probeOutput: clean, remoteIsAncestorOfLocal: true }).action, 'sync');
   assert.equal(
@@ -676,6 +684,11 @@ test('fleet-pr-test run returns the runner verdict as its exit code under a UTF-
   assert.equal(fail.status, 1, `runner exit 1 should give exit 1, got ${fail.status}\n${fail.stdout}\n${fail.stderr}`);
   assert.match(fail.stdout, /cloud=FAIL\(1\)/);
 
+  // A runner that never got to run the tests (queue timeout / disk guard) is a no-run (3), not a test failure.
+  const blocked = run({ runnerRc: 4 });
+  assert.equal(blocked.status, 3, `runner exit 4 should give exit 3, got ${blocked.status}\n${blocked.stdout}\n${blocked.stderr}`);
+  assert.match(blocked.stdout, /cloud=FAIL\(4\)/);
+
   assert.equal(git('for-each-ref', 'refs/heads/fleet-pr-test'), '', 'the temporary snapshot branch must be deleted');
 });
 
@@ -694,4 +707,81 @@ test('fleet-pr-test never exits 0 when bash aborts it midway', POSIX_BASH_ONLY, 
     // Only bash 3.2 loses the status, so only there does the guard itself have to speak up.
     assert.match(aborted.stderr, /脚本中途异常退出/);
   }
+});
+
+test('gateway ancestry tells fast-forward, gateway-newer and forked histories apart', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gateway-ancestry-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'fleet-test@example.invalid');
+  git('config', 'user.name', 'fleet-test');
+  const commit = (msg) => {
+    git('commit', '-q', '--allow-empty', '-m', msg);
+    return git('rev-parse', 'HEAD');
+  };
+  const c1 = commit('c1');
+  const c2 = commit('c2'); // the sync machine's main
+  git('checkout', '-q', '-b', 'gateway-newer');
+  const c3 = commit('c3');
+  git('checkout', '-q', '-b', 'fork', c1);
+  const d2 = commit('d2');
+  git('checkout', '-q', 'main');
+
+  const decide = async (gatewayHead) => {
+    const ancestry = await readGatewayAncestry(repo, gatewayHead);
+    return decideGatewayRepoAction({ localHead: c2, probeOutput: `HEAD=${gatewayHead}\nDIRTY=0\n`, ...ancestry }).action;
+  };
+  assert.equal(await decide(c1), 'sync');
+  assert.equal(await decide(c3), 'local-behind');
+  assert.equal(await decide(d2), 'diverged');
+  assert.equal(await decide('a'.repeat(40)), 'diverged', 'a gateway commit this machine never saw is not "newer"');
+
+  const forked = planGatewayFinalize({ 'project-skills': { action: 'diverged' }, 'ai-workspace': { action: 'uptodate' } });
+  assert.equal(forked.apply, false);
+  assert.equal(forked.error, '规则仓未同步（project-skills=diverged），本轮跳过装配');
+});
+
+test('gateway bundle stays readable for the service user under a strict umask', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gateway-bundle-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'fleet-test@example.invalid');
+  git('config', 'user.name', 'fleet-test');
+  git('commit', '-q', '--allow-empty', '-m', 'rules');
+
+  const bundle = join(root, 'gateway.bundle');
+  const previous = process.umask(0o077);
+  let result;
+  try {
+    result = await createGatewayBundle(repo, bundle);
+  } finally {
+    process.umask(previous);
+  }
+  assert.equal(result.ok, true, result.stderr);
+  assert.equal((statSync(bundle).mode & 0o777).toString(8), '644');
+});
+
+test('the gateway runner counts as installed only after the finalize step succeeded', () => {
+  const uploaded = { action: 'uploaded', from: 'abc1234' };
+  assert.deepEqual(toRunnerReport(uploaded, true), { action: 'installed', from: 'abc1234' });
+  const failed = toRunnerReport(uploaded, false);
+  assert.equal(failed.action, 'failed');
+  assert.equal(failed.from, 'abc1234');
+  const skipped = { action: 'skipped', reason: 'main 上的执行器为空' };
+  assert.equal(toRunnerReport(skipped, false), skipped);
+});
+
+test('fleet-pr-test rejects an option without a value with exit 2', POSIX_BASH_ONLY, () => {
+  const r = spawnSync('/bin/bash', [join(REPO_ROOT, 'claude/scripts/fleet/fleet-pr-test.sh'), 'run', 'cloud', '--ref'], {
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  assert.equal(r.status, 2, `expected exit 2, got ${r.status}\n${r.stderr}`);
+  assert.match(r.stderr, /--ref 缺少取值/);
 });

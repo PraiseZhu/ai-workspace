@@ -15,7 +15,7 @@
 #       ssh praise-cloud 在不同 Mac 上会以 root 或 ubuntu 登录，云端执行器统一切到 ubuntu 跑。
 #       完整日志存在 <仓>/_tmp/fleet-pr-test/。
 # 真源：PraiseZhu/ai-workspace 的 claude/scripts/fleet/；工作台同步管家装到各机 ~/.claude/scripts/fleet/。
-# 退出码：0 全部通过；1 有测试失败；2 参数错误；3 打包、传输或连接失败。
+# 退出码：0 全部通过；1 有测试失败；2 参数错误；3 测试没跑成（打包、传输或连接失败，测试机排队超时或磁盘不足）。
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -154,10 +154,16 @@ cmd_run() {
   local ref="HEAD" cmd="npm run test:unit" timeout=900 repo_arg=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --repo-dir) repo_arg="${2:-}"; shift 2 ;;
-      --ref) ref="${2:-}"; shift 2 ;;
-      --cmd) cmd="${2:-}"; shift 2 ;;
-      --timeout) timeout="${2:-900}"; shift 2 ;;
+      --repo-dir | --ref | --cmd | --timeout)
+        [ $# -ge 2 ] || die 2 "${1} 缺少取值"
+        case "$1" in
+          --repo-dir) repo_arg="$2" ;;
+          --ref) ref="$2" ;;
+          --cmd) cmd="$2" ;;
+          --timeout) timeout="$2" ;;
+        esac
+        shift 2
+        ;;
       *) die 2 "未知参数：$1" ;;
     esac
   done
@@ -219,12 +225,14 @@ cmd_run() {
       summary="$summary $t=PASS"
     else
       summary="$summary $t=FAIL($rc)"
-      # 测试失败（1）优先于传输失败（3）：两台都没送上去时仍报 3
-      if [ "$rc" -eq 3 ]; then
-        if [ "$overall" -eq 0 ]; then overall=3; fi
-      else
-        overall=1
-      fi
+      # 测试没跑成记 3：打包、传输或连接失败（3），执行器排队超时或磁盘不足（4），SSH 断线（255）。
+      # 测试命令自己返回 3 或 4 时也会记成 3，以日志里的真实输出为准。测试失败（1）优先于 3。
+      case "$rc" in
+        3 | 4 | 255)
+          if [ "$overall" -eq 0 ]; then overall=3; fi
+          ;;
+        *) overall=1 ;;
+      esac
     fi
   done
   echo "fleet-pr-test 结论：${summary# } 提交=${sha:0:9}"
