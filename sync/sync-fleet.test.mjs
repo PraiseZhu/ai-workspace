@@ -464,7 +464,13 @@ test('gateway finalize script installs the root-run test runner only from the sy
     `sudo -n -u 'cindy' -H node '${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json`,
   );
   assert.equal(lines[2], `sudo -n install -o root -g root -m 755 '${stagePath}' '${cloud.testRunner.dst}'`);
-  assert.equal(lines[4], `sudo -n ln -sfn '${cloud.testRunner.dst}' '/home/ubuntu/bin/run-pr-test.sh'`);
+  // The legacy ~/bin link is best-effort: one grouped line that warns instead of failing an installed runner.
+  assert.equal(
+    lines[3],
+    `{ sudo -n -u 'ubuntu' mkdir -p '/home/ubuntu/bin' && sudo -n ln -sfn '${cloud.testRunner.dst}' '/home/ubuntu/bin/run-pr-test.sh'; } || ` +
+      `echo 'fleet-gateway: 旧路径兼容入口没建成（不影响正式入口）' >&2`,
+  );
+  assert.equal(lines.length, 4);
   const withoutUpload = buildGatewayFinalizeScript(cloud);
   assert.equal(withoutUpload.includes('install'), false);
   assert.equal(withoutUpload.includes(cloud.testRunner.src), false);
@@ -737,11 +743,47 @@ test('gateway ancestry tells fast-forward, gateway-newer and forked histories ap
   assert.equal(await decide(c1), 'sync');
   assert.equal(await decide(c3), 'local-behind');
   assert.equal(await decide(d2), 'diverged');
-  assert.equal(await decide('a'.repeat(40)), 'diverged', 'a gateway commit this machine never saw is not "newer"');
+  assert.equal(await decide('a'.repeat(40)), 'diverged', 'a commit neither this machine nor origin has is not "newer"');
+
+  // Another machine already pushed a newer main to the gateway and this machine has not fetched it yet: the commit is
+  // fetched from origin by id, the gateway counts as newer (not as a fork), and no local branch moves.
+  const upstream = join(root, 'upstream.git');
+  // --no-local: a plain local clone copies every object, which would hide the missing commit.
+  execFileSync('git', ['clone', '-q', '--no-local', '--bare', '--single-branch', '--branch', 'main', repo, upstream]);
+  const clone = join(root, 'clone');
+  execFileSync('git', ['clone', '-q', '--no-local', upstream, clone]);
+  assert.throws(() => execFileSync('git', ['-C', clone, 'cat-file', '-e', `${c3}^{commit}`], { stdio: 'ignore' }));
+  git('push', '-q', upstream, 'gateway-newer:refs/heads/main');
+  const cloneGit = (...args) => execFileSync('git', ['-C', clone, ...args], { encoding: 'utf8' }).trim();
+  const ancestry = await readGatewayAncestry(clone, c3);
+  assert.equal(
+    decideGatewayRepoAction({ localHead: c2, probeOutput: `HEAD=${c3}\nDIRTY=0\n`, ...ancestry }).action,
+    'local-behind',
+  );
+  assert.equal(cloneGit('rev-parse', 'refs/heads/main'), c2);
+  assert.equal(cloneGit('rev-parse', 'refs/remotes/origin/main'), c2);
 
   const forked = planGatewayFinalize({ 'project-skills': { action: 'diverged' }, 'ai-workspace': { action: 'uptodate' } });
   assert.equal(forked.apply, false);
   assert.equal(forked.error, '规则仓未同步（project-skills=diverged），本轮跳过装配');
+});
+
+test('a legacy runner link that cannot be made on the gateway warns but does not fail an installed runner', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gateway-finalize-link-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const fake = (name, body) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  fake('sudo', 'while [ $# -gt 0 ]; do case "$1" in -n|-H) shift ;; -u|-o|-g) shift 2 ;; *) break ;; esac; done\nexec "$@"');
+  fake('node', 'echo \'{"claudeFilesUpdated":0,"claudeSettingsChanged":false,"agentsSkillLinks":53}\'');
+  fake('install', 'exit 0');
+  fake('mkdir', 'exit 0');
+  fake('ln', 'echo "ln: Permission denied" >&2; exit 1');
+  const script = buildGatewayFinalizeScript(GATEWAY_DEVICES[0], { runnerStagePath: join(root, 'runner.sh') });
+  const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  assert.equal(r.status, 0, `a failing legacy link must not fail the finalize step\n${r.stderr}`);
+  assert.equal(r.stdout.trim().split('\n').pop(), '{"claudeFilesUpdated":0,"claudeSettingsChanged":false,"agentsSkillLinks":53}');
+  assert.match(r.stderr, /旧路径兼容入口没建成/);
 });
 
 test('gateway bundle stays readable for the service user under a strict umask', async (t) => {

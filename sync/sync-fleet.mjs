@@ -1069,8 +1069,16 @@ export function decideGatewayRepoAction({ localHead, probeOutput, remoteIsAncest
   return { action: 'sync', remoteHead };
 }
 
-/** Both ancestry directions between local main and the gateway HEAD; a commit unknown here counts as "not an ancestor". */
+/**
+ * Both ancestry directions between local main and the gateway HEAD. Another machine may already have pushed a newer
+ * main to the gateway, so a commit this repo has not seen is first fetched by id from origin (FETCH_HEAD only, no branch
+ * moves); a commit that origin does not have either stays unknown and counts as "not an ancestor".
+ */
 export async function readGatewayAncestry(localRepo, remoteHead) {
+  const known = await runLocalAsync('git', ['-C', localRepo, 'cat-file', '-e', `${remoteHead}^{commit}`]);
+  if (known.status !== 0) {
+    await runLocalAsync('git', ['-C', localRepo, 'fetch', '-q', '--no-tags', 'origin', remoteHead], { timeout: 60_000 });
+  }
   const isAncestor = async (a, b) =>
     (await runLocalAsync('git', ['-C', localRepo, 'merge-base', '--is-ancestor', a, b])).status === 0;
   return {
@@ -1128,6 +1136,8 @@ export function planGatewayFinalize(repos) {
  * The runner is installed from `runnerStagePath`, a copy uploaded by the sync machine into a stage directory the
  * service user cannot write, never from the service user's own checkout: the runner is later started as root.
  */
+const GATEWAY_LEGACY_LINK_WARNING = 'fleet-gateway: 旧路径兼容入口没建成（不影响正式入口）';
+
 export function buildGatewayFinalizeScript({ serviceUser, aiAgentDir, testRunner }, { runnerStagePath = '' } = {}) {
   const repoRoot = `${aiAgentDir}/Claude/projects/Project ClaudeHome`;
   const lines = [
@@ -1139,8 +1149,10 @@ export function buildGatewayFinalizeScript({ serviceUser, aiAgentDir, testRunner
     const userBin = `/home/${testRunner.user}/bin`;
     lines.push(
       `sudo -n install -o root -g root -m 755 ${src} ${shQuote(testRunner.dst)}`,
-      `sudo -n -u ${shQuote(testRunner.user)} mkdir -p ${shQuote(userBin)}`,
-      `sudo -n ln -sfn ${shQuote(testRunner.dst)} ${shQuote(`${userBin}/run-pr-test.sh`)}`,
+      // Legacy ~/bin entry for old callers only: if it cannot be made, warn instead of failing an installed runner.
+      `{ sudo -n -u ${shQuote(testRunner.user)} mkdir -p ${shQuote(userBin)} && ` +
+        `sudo -n ln -sfn ${shQuote(testRunner.dst)} ${shQuote(`${userBin}/run-pr-test.sh`)}; } || ` +
+        `echo ${shQuote(GATEWAY_LEGACY_LINK_WARNING)} >&2`,
     );
   }
   return lines.join('\n');
@@ -1275,6 +1287,9 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
     if (!fin.ok) {
       out.error = `装配失败：${(fin.stderr || fin.stdout).trim().slice(0, 200)}`;
       return out;
+    }
+    if (fin.stderr.includes(GATEWAY_LEGACY_LINK_WARNING)) {
+      out.notes = [...(out.notes || []), '网关上旧路径兼容入口没建成（不影响正式入口）'];
     }
     try {
       const h = JSON.parse(lastLine);
