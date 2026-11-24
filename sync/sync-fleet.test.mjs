@@ -370,18 +370,25 @@ test('pre-agent-model-route accepts full gateway model IDs and sonnet->opus gate
   assert.doesNotMatch(summary, /pr_merge|retired-should-not-appear/);
 });
 
-test('gateway roster is harness-only praise-cloud, disjoint from the 5 workstations, and never bwh-la', () => {
+test('gateway roster includes praise-cloud (with runner) and bwh-la (harness-only), disjoint from the 5 workstations', () => {
   assert.deepEqual(
     GATEWAY_DEVICES.map((g) => g.id),
-    ['praise-cloud'],
+    ['praise-cloud', 'bwh-la'],
   );
   const fleetIds = new Set(FLEET_DEVICES.map((d) => d.id));
   for (const gw of GATEWAY_DEVICES) {
     assert.equal(fleetIds.has(gw.id), false);
     assert.equal(gw.serviceUser, 'cindy');
     assert.equal(gw.aiAgentDir, '/home/cindy/AI-Agent');
-    assert.equal(/bwh|vps|praise-linux/i.test(`${gw.id} ${gw.sshHost}`), false);
-    assert.equal(existsSync(join(REPO_ROOT, gw.testRunner.src)), true);
+    if (gw.id === 'praise-cloud') {
+      assert.ok(gw.testRunner);
+      assert.equal(existsSync(join(REPO_ROOT, gw.testRunner.src)), true);
+    } else {
+      assert.equal(gw.testRunner, null);
+      const finScript = buildGatewayFinalizeScript(gw);
+      assert.match(finScript, /apply-harness-live\.mjs/);
+      assert.doesNotMatch(finScript, /install -o root|run-pr-test/);
+    }
   }
   const opts = parseCliArgs(['gateway', '--dry-run']);
   assert.equal(opts.mode, 'gateway');
