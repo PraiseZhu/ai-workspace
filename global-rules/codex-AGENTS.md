@@ -278,7 +278,7 @@ skill 正文依赖 Claude 专属工具时：仍必须读 skill；能做的做完
 |--------|-------|
 | issue 评估 | `issue-assess`（GitHub issue 事实与代码评估；优先于通用“评估”，按当前已注册入口读取） |
 | `JEV`、`jev 决策`、`问 Jev` | `jev-decision`（另外只在四类决定前先调用：不可逆的取舍、扩大任务范围、派工会明显多花钱、几个方案的代价或风险差别大；单个文件内的实现细节、纯读取和事实唯一确定的动作不调。无工具回 JEV_UNAVAILABLE） |
-| `nlm`（消息以 `nlm` 开头，含 `nlm max`） | `nlm`（唯一触发词；调用 PC `Praise-Playstation` 的 `gemini-api` Deep Research，优先于 `deep-research`） |
+| `nlm`（消息以 `nlm` 开头，含 `nlm fast` / `nlm max`） | `nlm`（唯一触发词；通过 Google NotebookLM CLI（`nlm`）免费执行深度研究并生成中文报告，优先于 `deep-research`） |
 | 评估、评审、报告、深度研究、做个研究、deep research、全面评估、完整评估、详细评估、全面分析、深入分析、系统性分析、尽调 | `deep-research`（仅动作意图是研究/评估时；「不要做全面评估」、引用、文档正文、自动说明不触发。真正的「完整全面评估」仍触发） |
 | 批准执行 | `approve-exec` |
 | spec（消息以 spec 开头） | `spec`（聊需求，追问到每个决定都定下来） |
