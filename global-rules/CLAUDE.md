@@ -14,7 +14,7 @@
 | `~/.claude/rules/`、`rules-lib/`、hooks、scripts、agents、commands 及四个 Harness 共享配置项 | `~/AI-Agent/Claude/projects/Project ClaudeHome/` | 同上，由「工作台同步管家」统一同步到 5 台设备，无损合并共享配置并保留各机本地密钥、认证与会话不动 |
 | 全部共享技能与 Codex 技能备份 | `~/AI-Agent/Claude/projects/Project Skills/`（`PraiseZhu/project-skills`） | 走 PR 合入后，由「工作台同步管家」在 4 台 Mac `ff-only` 拉齐、向 Windows 推送增量 bundle 并刷新软链 |
 | `~/AI-Agent` 内非 Git 治理文档（`Codex/`、`Antigravity/` 轻量配置与 `Obsidian` 笔记库） | 五机双向增量（冲突按时间与设备顺位 `m1-max > m2-air > m4-pro > m3max > praise-playstation` 仲裁，双版本留档） | 由 `m4-pro`「工作台同步管家」每日三段式（采集 → 对账 → 分发）自动同步，带 SHA-256 指纹去重与 180 天删除墓碑 |
-| 云端测试与网关主机（`praise-cloud`）与纯出口节点（`bwh-la`） | 全设备角色与禁区见同目录 `fleet-topology.md` | `praise-cloud` 仅提供远程网关与受控 PR 测试；它的网关账号 `cindy` 的规则、技能和配置由「工作台同步管家」随每天两次同步一并推送（`sync-fleet.mjs` 网关同步，只装配，不参与文档同步；手动补推先把两个规则仓 `git pull --ff-only` 到最新 main，再跑 `node sync/sync-fleet.mjs gateway`，它只推本机的 main）。`bwh-la`（2GB 内存）只做网络出口和供应商组转发，不纳入工作台同步，默认不派任何任务（例外见 `fleet-topology.md`） |
+| 云端测试与网关主机（`praise-cloud`）与出口/热备网关（`bwh-la`） | 全设备角色与禁区见同目录 `fleet-topology.md` | `praise-cloud` 提供远程网关 #1 与受控 Linux PR 测试；`bwh-la`（6C/8G+8G Swap/160G/5T）是全网出口兼限额热备网关 #3（`user-1000.slice` 硬限 4C/5.5G）。两机的网关账号 `cindy` 规则与技能均由「工作台同步管家」随每天两次同步一并推送（`sync-fleet.mjs gateway`，仅 harness 装配，不参与文档同步，仅 `praise-cloud` 装测试执行器；手动补推先把两个规则仓（`ai-workspace` 与 `project-skills`）在 `m4-pro` 各自 `git pull --ff-only` 到最新 main 再跑 `node sync/sync-fleet.mjs gateway`）。`bwh-la` 仍不派重型构建/浏览器/常驻定时任务或非授权 SSH（例外见 `fleet-topology.md`） |
 
 ## 沟通与输出
 
@@ -127,7 +127,7 @@
    - **`m1-max`（`M1-MAX`，历史代号 Pro）与 `m3max`（`M3MAX`）**：主力推进 PR 双机。日常交互默认在 `m1-max`；并发活跃 PR 超过 2 个或需跑大内存构建时分流至 `m3max`（`m3max` 可用磁盘 `< 50 GB` 时先回收旧工作树）。
    - **`praise-cloud`（Linux）与 `praise-playstation`（Windows PC）**：远程模型网关进程转发主力双机（提供 Claude `MAX / PRO` 订阅与 `Devin` 互备）**兼 PR 跨平台测试执行机**。
    - **`m2-air`（`M2AIR`，历史代号 Air）**：移动随行轻量台与 Antigravity（`agy`）调研/多模态机动机。
-   - **`bwh-la`（`Praise Linux`，`223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c`，仅 2GB 内存）**：纯网络出口节点（Xray + Tailscale Exit Node），兼 Claude / Devin 供应商组的转发控制器（本机算力暂停）。**严禁派发任何代码任务、测试、Orca Worker、业务定时任务或业务 SSH**；例外只有两种（`m4-pro` 上「VPS 管家」维护这台机器的运维例程、用户当次点名的出口维护），细则见 `fleet-topology.md` 的 `bwh-la` 一行。
+   - **`bwh-la`（`Praise Linux`，`223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c`，6C / 8GB + 8GB Swap / 160GB / 5TB）**：全网干净出口节点（Xray + Unbound + Tailscale Exit Node），兼 Claude / Devin 供应商组的 **#3 限额热备网关**（`order` 末位、`limit<=3`、`user-1000.slice` 硬限 `400% CPU / 5.5GB RAM`）。仍**严禁派发重型构建、无头浏览器、Orca Worker、业务定时任务或非授权业务 SSH**；SSH 例外见 `fleet-topology.md` 的 `bwh-la` 一行。
 2. **网关与执行机解耦**：`agent_device_id` 管模型进程跑在哪个网关，`device` / `execution_device_id` 管代码与测试跑在哪块硬盘。当主控模型本身跑在远程网关时，Cindy 禁止 `create_worker` 跨设备传 `execution_device_id`（报 `INVALID_PARAMS`），跨机推进 PR 或跨机跑测试一律走 `send_to_session` 或确定性 SSH 测试脚本。
 3. **测试机硬护栏**：跨机测试统一经 `fleet-pr-test.sh` 送测；`praise-cloud` 执行器（`/usr/local/bin/run-pr-test`）经 `flock` 单槽串行排队并自动清理 `/tmp/pr-test-*`，Windows 执行器的锁和临时目录在 `D:/Users/praise/_tmp/fleet-pr-test/`（不放进 `AI-Agent` 顶层）；`praise-playstation` 严禁触碰或放宽 `LocationLock` 定位锁；不在两台网关兼测试机上挂常驻业务定时任务。
 

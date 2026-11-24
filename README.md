@@ -1,6 +1,6 @@
 # Praise 个人工作台与四端习惯配置总仓（`ai-workspace`）
 
-本仓库是全部 **5 台个人工作设备**（`m1-max`、`m2-air`、`m4-pro`、`m3max`、Windows `praise-playstation`；Linux 网关 `bwh-la` / `Praise-VPS` 严格排除在外）的跨设备工作习惯、全局规则、工作区目录骨架与四个 AI 工具隐藏目录共享配置的**唯一权威版本源**。
+本仓库是全部 **5 台个人工作设备**（`m1-max`、`m2-air`、`m4-pro`、`m3max`、Windows `praise-playstation`）的权威配置源；两台 Linux 网关（`praise-cloud` 与热备网关 `bwh-la`）仅纳入 harness-only 规则/技能同步，不参与个人文档与笔记同步的跨设备工作习惯、全局规则、工作区目录骨架与四个 AI 工具隐藏目录共享配置的**唯一权威版本源**。
 
 2026-11-22 起，所有设备已彻底停用并卸载 Syncthing，改由 **`m4-pro` 上的 Cindy 伙伴「工作台同步管家」** 每天自动完成五机有序同步。
 

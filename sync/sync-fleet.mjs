@@ -3,15 +3,15 @@
  * sync-fleet.mjs — Zero-hang, deterministic 5-device workspace & harness synchronization engine.
  *
  * Designed to run on `m4-pro` under Cindy Partner「工作台同步管家」.
- * Strictly manages 5 personal devices ONLY (Linux gateway `bwh-la` / `Praise-VPS` is NEVER touched):
+ * Manages 5 personal workstations (full sync) + Linux gateways `praise-cloud` and `bwh-la` (harness-only):
  *   1. m1-max            (MacBook Pro, priority 1)
  *   2. m2-air            (MacBook Air, priority 2)
  *   3. m4-pro            (Mac mini M4 Pro, local host, priority 3)
  *   4. m3max             (MacBook Pro M3 Max, priority 4)
  *   5. praise-playstation (Windows PC, priority 5)
- * Plus harness-only rule sync to the remote model gateway `praise-cloud` (GATEWAY_DEVICES): the two rule repos
- * arrive by `git bundle` and `apply-harness-live` runs as the gateway service user. Gateways never join
- * workspace/Obsidian scopes, and `bwh-la` is still never touched.
+ * Plus harness-only rule sync to remote model gateways `praise-cloud` and `bwh-la` (GATEWAY_DEVICES): the two
+ * rule repos arrive by `git bundle` and `apply-harness-live` runs as the gateway service user (`cindy`).
+ * Gateways never join workspace/Obsidian scopes; only `praise-cloud` installs the Linux PR test runner.
  *
  * Anti-hang & safety guarantees:
  *   - PID-checked single-instance lock (`state/sync.lock`, auto-reclaims dead PID or stale >15m lock)
@@ -109,6 +109,15 @@ export const GATEWAY_DEVICES = [
       dst: '/usr/local/bin/run-pr-test',
       user: 'ubuntu',
     },
+  },
+  {
+    id: 'bwh-la',
+    os: 'linux',
+    sshHost: 'bwh-la',
+    serviceUser: 'cindy',
+    aiAgentDir: '/home/cindy/AI-Agent',
+    stageDir: '/tmp/fleet-gateway-sync',
+    testRunner: null,
   },
 ];
 
