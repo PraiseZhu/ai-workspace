@@ -125,8 +125,8 @@ Edit 的 `tool_input` 是增量补丁，不含完整文件。hook 仅拦截 Writ
 ### EC-2: backfill-concepts 写 Wiki 的循环依赖
 `backfill-concepts` 通过 Bash 执行 Python 脚本，直接写文件系统，**不经 Claude Write 工具**。无循环风险。
 
-### EC-3: 旧版 `深度研究` skill
-`~/.claude/skills/深度研究/SKILL.md` 是旧版（MCP 路径），不写 Obsidian vault。trigger-scan 已映射到 `deep-research`，旧版不会被自动触发。
+### EC-3: `nlm` 不写 Obsidian vault
+旧版 NotebookLM `深度研究` skill 已清理，由 `nlm`（PC `Praise-Playstation` 的 `gemini-api` Deep Research）替代。两者均不写 Obsidian vault。
 
 ### EC-4: `Wiki_backup-*` 目录
 hook 路径匹配用精确子目录 `/AKB/Wiki/`。`Wiki_backup-*` 不含此子串，自动跳过。
