@@ -96,7 +96,21 @@ function writeAtomic(targetPath, content, dryRun = false) {
   return true;
 }
 
-function ensureSymlinkOrCopy(targetPath, linkPath, { platform = process.platform, isDir = false, dryRun = false } = {}) {
+function nextNonCollidingBackupPath(basePath) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  let candidate = `${basePath}.bak-pre-symlink-${stamp}`;
+  let idx = 1;
+  while (existsSync(candidate)) {
+    candidate = `${basePath}.bak-pre-symlink-${stamp}-${idx++}`;
+  }
+  return candidate;
+}
+
+function ensureSymlinkOrCopy(
+  targetPath,
+  linkPath,
+  { platform = process.platform, isDir = false, dryRun = false, backupRealDir = false } = {},
+) {
   if (!existsSync(targetPath)) return { action: 'skipped-missing-target', linkPath, targetPath };
   try {
     const st = lstatSync(linkPath);
@@ -111,10 +125,16 @@ function ensureSymlinkOrCopy(targetPath, linkPath, { platform = process.platform
   }
   if (dryRun) return { action: 'would-link', linkPath, targetPath };
   mkdirSync(dirname(linkPath), { recursive: true });
+  let backupPath = null;
   try {
     const st = lstatSync(linkPath);
     if (st.isDirectory() && !st.isSymbolicLink()) {
-      rmSync(linkPath, { recursive: true, force: true });
+      if (backupRealDir) {
+        backupPath = nextNonCollidingBackupPath(linkPath);
+        renameSync(linkPath, backupPath);
+      } else {
+        rmSync(linkPath, { recursive: true, force: true });
+      }
     } else {
       unlinkSync(linkPath);
     }
@@ -124,7 +144,9 @@ function ensureSymlinkOrCopy(targetPath, linkPath, { platform = process.platform
   try {
     const type = platform === 'win32' ? (isDir ? 'junction' : 'file') : undefined;
     symlinkSync(targetPath, linkPath, type);
-    return { action: 'linked', linkPath, targetPath };
+    return backupPath
+      ? { action: 'linked', linkPath, targetPath, backupPath }
+      : { action: 'linked', linkPath, targetPath };
   } catch {
     if (!isDir) {
       copyFileSync(targetPath, linkPath);
@@ -416,8 +438,12 @@ export function applyHarnessLive(opts = {}) {
   const claudeActiveLink = join(aiAgentDir, 'Claude', 'capabilities', 'source', 'skills', 'claude-active');
   const claudeSkillsLink = join(claudeDir, 'skills');
   if (existsSync(projectSkillsDir)) {
-    summary.links.push(ensureSymlinkOrCopy(projectSkillsDir, claudeActiveLink, { platform, isDir: true, dryRun }));
-    summary.links.push(ensureSymlinkOrCopy(claudeActiveLink, claudeSkillsLink, { platform, isDir: true, dryRun }));
+    summary.links.push(
+      ensureSymlinkOrCopy(projectSkillsDir, claudeActiveLink, { platform, isDir: true, dryRun, backupRealDir: true }),
+    );
+    summary.links.push(
+      ensureSymlinkOrCopy(claudeActiveLink, claudeSkillsLink, { platform, isDir: true, dryRun, backupRealDir: true }),
+    );
 
     if (!dryRun) mkdirSync(agentsSkillsDir, { recursive: true });
     const skillDirs = readdirSync(projectSkillsDir, { withFileTypes: true }).filter(

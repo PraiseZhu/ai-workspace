@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -851,4 +851,47 @@ test('fleet-pr-test rejects an option without a value with exit 2', POSIX_BASH_O
   });
   assert.equal(r.status, 2, `expected exit 2, got ${r.status}\n${r.stderr}`);
   assert.match(r.stderr, /--ref 缺少取值/);
+});
+
+test('applyHarnessLive preserves local-only skills by backing up an existing real ~/.claude/skills directory on Linux', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-linux-skills-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const homeDir = join(root, 'home');
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const sharedSkillDir = join(aiAgentDir, 'Claude', 'projects', 'Project Skills', 'skills', 'shared-skill');
+  const localSkillDir = join(homeDir, '.claude', 'skills', 'gateway-local');
+  mkdirSync(sharedSkillDir, { recursive: true });
+  mkdirSync(localSkillDir, { recursive: true });
+  writeFileSync(join(sharedSkillDir, 'SKILL.md'), '# Shared Skill\n');
+  writeFileSync(join(localSkillDir, 'SKILL.md'), '# Gateway Local Skill\nKeep me safe\n');
+
+  const first = applyHarnessLive({
+    repoRoot: REPO_ROOT,
+    homeDir,
+    aiAgentDir,
+    platform: 'linux',
+    dryRun: false,
+  });
+
+  const skillsLink = join(homeDir, '.claude', 'skills');
+  assert.equal(lstatSync(skillsLink).isSymbolicLink(), true);
+  assert.equal(existsSync(join(skillsLink, 'shared-skill', 'SKILL.md')), true);
+  const entry = first.links.find((l) => l.linkPath === skillsLink);
+  assert.ok(entry?.backupPath, 'expected lossless backupPath for pre-existing real skills directory');
+  assert.equal(
+    readFileSync(join(entry.backupPath, 'gateway-local', 'SKILL.md'), 'utf8'),
+    '# Gateway Local Skill\nKeep me safe\n',
+  );
+
+  // Idempotent second run must leave the symlink unchanged and create no extra backups.
+  const second = applyHarnessLive({
+    repoRoot: REPO_ROOT,
+    homeDir,
+    aiAgentDir,
+    platform: 'linux',
+    dryRun: false,
+  });
+  const secondEntry = second.links.find((l) => l.linkPath === skillsLink);
+  assert.equal(secondEntry?.action, 'unchanged');
+  assert.equal(secondEntry?.backupPath, undefined);
 });
