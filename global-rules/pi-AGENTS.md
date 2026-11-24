@@ -69,7 +69,7 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 
 | 触发词 | Skill |
 |--------|-------|
-| `nlm`（消息以 `nlm` 开头，含 `nlm max`） | `nlm`（唯一触发词；调用 PC `Praise-Playstation` 的 `gemini-api` Deep Research，优先于 `deep-research`） |
+| `nlm`（消息以 `nlm` 开头，含 `nlm fast` / `nlm max`） | `nlm`（唯一触发词；通过 Google NotebookLM CLI（`nlm`）免费执行深度研究并生成中文报告，优先于 `deep-research`） |
 | 评估、评审、报告、深度研究、做个研究、deep research、全面评估、完整评估、详细评估、全面分析、深入分析、系统性分析、尽调 | `deep-research` |
 | 批准执行 | `approve-exec` |
 | spec（消息以 spec 开头） | `spec`（聊需求，追问到每个决定都定下来） |
