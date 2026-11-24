@@ -16,6 +16,7 @@
 | 触发词 | 入口 | 备注 |
 |--------|------|------|
 | issue 评估 | `issue-assess` | 优先于通用「评估」 |
+| `nlm`（消息以 `nlm` 开头，含 `nlm max`） | `nlm` | 唯一触发词；调用 PC `Praise-Playstation` 的 `gemini-api` Deep Research，优先于 `deep-research` |
 | 评估、评审、报告、深度研究、做个研究、deep research、全面评估、完整评估、详细评估、全面分析、深入分析、系统性分析、尽调 | `deep-research` | 仅研究/评估意图，见 detail |
 | 批准执行 | `approve-exec` | 直接执行，见 detail |
 | spec（消息以 spec 开头）、/spec | `spec` | 聊需求，追问到每个决定都定下来；/spec1–/spec3 是另外的命令 |
