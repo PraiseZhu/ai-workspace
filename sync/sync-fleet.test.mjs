@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import {
   FLEET_DEVICES,
   GATEWAY_DEVICES,
+  WINDOWS_BUNDLE_REPOS,
   acquireSingleInstanceLock,
   buildGatewayFinalizeScript,
   buildGatewayRepoProbeScript,
@@ -894,4 +895,15 @@ test('applyHarnessLive preserves local-only skills by backing up an existing rea
   const secondEntry = second.links.find((l) => l.linkPath === skillsLink);
   assert.equal(secondEntry?.action, 'unchanged');
   assert.equal(secondEntry?.backupPath, undefined);
+});
+
+test('WINDOWS_BUNDLE_REPOS distributes lethe (worktree-patrol) alongside project-skills and ai-workspace', () => {
+  assert.deepEqual(
+    WINDOWS_BUNDLE_REPOS.map((r) => ({ key: r.key, relPath: r.relPath, repoSlug: r.repoSlug })),
+    [
+      { key: 'project-skills', relPath: 'Claude/projects/Project Skills', repoSlug: 'project-skills' },
+      { key: 'ai-workspace', relPath: 'Claude/projects/Project ClaudeHome', repoSlug: 'ai-workspace' },
+      { key: 'lethe', relPath: 'Claude/capabilities/source/tools/worktree-patrol', repoSlug: 'lethe' },
+    ],
+  );
 });
