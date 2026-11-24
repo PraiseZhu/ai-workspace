@@ -17,9 +17,9 @@
 - **`m4-pro`（`M4PRO`）**：**自动化主力机 + `Art Cindy` GPT 网关宿主**（全设备可直调其 `gpt-6.2-sol` / `gpt-6.2-astra` / `gpt-6-luna` / `grok-4.6`）。日常交互会话不往 `m4-pro` 塞重编译或普通 PR 开发。
 - **`m1-max`（`M1-MAX`）**：**日常主控交互台 + PR 推进 1 号机 + `agent-secret` 密码箱唯一基准机**（密码箱更新中，暂不跨机同步；并发活跃 PR ≤2）。
 - **`m3max`（`M3MAX`）**：**96GB 并行推进 PR 2 号主力机**（并发 >2 或重型构建分流至此；磁盘 `<50 GB` 时先回收旧工作树）。
-- **`praise-cloud`（Linux）与 `praise-playstation`（Windows PC）**：**远程模型网关主力双机**（提供 Claude `MAX / PRO` 订阅 `claude-opus-5-5` / `claude-sonnet-5-5` 与 `Devin` 互备）**兼 PR 跨平台测试机**（`praise-cloud` 跑 Linux `bwrap`/BFF/探针，强制 `flock` 单槽串行；`praise-playstation` 跑 Windows 分片/打包/浏览器冒烟，**严禁触碰或放开 `LocationLock` 定位锁**）。跨机送测统一在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud|win|both>`，不手拼 ssh 命令。
+- **`praise-cloud`（Linux）**：Claude `MAX / PRO` 订阅主网关（组并发上限 10），兼 `Devin` 转发和 Linux `bwrap`/BFF/探针测试（`flock` 单槽串行）。**`praise-playstation`（Windows PC）**：仅保留 `Devin` 备选和 Windows 分片/打包/浏览器冒烟，不承担 Claude 订阅转发；**严禁触碰或放开 `LocationLock` 定位锁**。跨机送测统一在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud|win|both>`，不手拼 ssh 命令。
 - **`m2-air`（`M2AIR`）**：移动轻量随行台与 `agy` 调研/多模态机动机。
-- **`bwh-la`（`Praise Linux`）**：6C/8G（+8G Swap）/160G/5T 全网干净出口节点兼 **#3 限额热备网关**（`user-1000.slice` 硬限 4C/5.5G），仍**不派重型构建、浏览器、定时任务或非授权 SSH**；例外以 `fleet-topology.md` 的 `bwh-la` 一行为准。
+- **`bwh-la`（`Praise Linux`）**：6C/8G（+8G Swap）/160G/5T 全网干净出口节点兼 **Claude 2 号兜底**（本地并发上限 5，`Devin` 组不变）（`user-1000.slice` 硬限 4C/5.5G），仍**不派重型构建、浏览器、定时任务或非授权 SSH**；例外以 `fleet-topology.md` 的 `bwh-la` 一行为准。
 - **`iphone`（`Praise iPhone`）**：移动遥控端——回复必须**纯大白话、结论先行**；预览成品做成**自包含单文件 HTML**；给文件路径时必须附带结论或内容摘要。
 
 ## 3. 测试与 PR 交付铁律
