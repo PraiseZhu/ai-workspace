@@ -126,6 +126,24 @@ const GATEWAY_REPOS = [
   { slug: 'ai-workspace', dirName: 'Project ClaudeHome' },
 ];
 
+export const WINDOWS_BUNDLE_REPOS = [
+  {
+    key: 'project-skills',
+    relPath: 'Claude/projects/Project Skills',
+    repoSlug: 'project-skills',
+  },
+  {
+    key: 'ai-workspace',
+    relPath: 'Claude/projects/Project ClaudeHome',
+    repoSlug: 'ai-workspace',
+  },
+  {
+    key: 'lethe',
+    relPath: 'Claude/capabilities/source/tools/worktree-patrol',
+    repoSlug: 'lethe',
+  },
+];
+
 // Non-Git subdirectories inside AI-Agent that carry personal governance/workflow habits
 export const WORKSPACE_DOC_SUBDIRS = [
   'Codex/plans',
@@ -1503,26 +1521,18 @@ export async function runFleetSync({
     const winDev = onlineDevs.find((d) => d.os === 'win32');
     const selfDev = FLEET_DEVICES.find((d) => d.id === selfId);
     if (winDev && selfDev) {
-      const skillsRes = await syncWindowsRepoViaBundleAsync(
-        winDev,
-        join(selfDev.aiAgentDir, 'Claude/projects/Project Skills'),
-        `${winDev.bashAiAgentDir}/Claude/projects/Project Skills`,
-        'project-skills',
-        scratchDir,
-        dryRun,
-      );
-      const workspaceRes = await syncWindowsRepoViaBundleAsync(
-        winDev,
-        join(selfDev.aiAgentDir, 'Claude/projects/Project ClaudeHome'),
-        `${winDev.bashAiAgentDir}/Claude/projects/Project ClaudeHome`,
-        'ai-workspace',
-        scratchDir,
-        dryRun,
-      );
-      gitSummary[winDev.id] = {
-        'project-skills': skillsRes,
-        'ai-workspace': workspaceRes,
-      };
+      const winResults = {};
+      for (const repo of WINDOWS_BUNDLE_REPOS) {
+        winResults[repo.key] = await syncWindowsRepoViaBundleAsync(
+          winDev,
+          join(selfDev.aiAgentDir, repo.relPath),
+          `${winDev.bashAiAgentDir}/${repo.relPath}`,
+          repo.repoSlug,
+          scratchDir,
+          dryRun,
+        );
+      }
+      gitSummary[winDev.id] = winResults;
     }
     timingsMs.git = Date.now() - tGit;
 

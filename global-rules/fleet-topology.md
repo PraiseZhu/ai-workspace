@@ -8,7 +8,7 @@
 
 | 设备代号（SSH 别名） | Cindy 设备名与 `deviceId` | 硬件与系统 | 既定角色定位 | 允许承接的任务 | 严禁事项（硬红线） |
 |---|---|---|---|---|---|
-| **`m4-pro`** | `M4PRO`<br>`3413b2125731cc24445e82ffa2b91338f8272dbc2df89ff2c92ca7bfc05f5817` | Mac mini M4 Pro（14C / 48GB / 外挂 `/Volumes/AKB2`） | **自动化总控中枢 + Art Cindy GPT 网关宿主** | 常驻 Cindy 伙伴（合并伙伴、工作台同步管家、Mivo 审查值守、扫地僧、Bug Doctor、VPS 管家、产品规则、书签管家）、定时任务、AKB2 知识库、向全设备共享 `Art Cindy`（`gpt-6.2-*` / `gpt-6-luna` / `grok-4.6`） | **严禁**日常手工交互开发会话把本地重编译、大体积临时构建或普通 PR 开发塞到 `m4-pro` 抢占自动化资源（维护它自身的自动化除外） |
+| **`m4-pro`** | `M4PRO`<br>`3413b2125731cc24445e82ffa2b91338f8272dbc2df89ff2c92ca7bfc05f5817` | Mac mini M4 Pro（14C / 48GB / 外挂 `/Volumes/AKB2`） | **自动化总控中枢 + Art Cindy GPT 网关宿主** | 常驻 Cindy 伙伴（合并伙伴、工作台同步管家、Mivo 审查值守、全设备总扫地僧、Bug Doctor、VPS 管家、产品规则、书签管家）、定时任务、AKB2 知识库、向全设备共享 `Art Cindy`（`gpt-6.2-*` / `gpt-6-luna` / `grok-4.6`） | **严禁**日常手工交互开发会话把本地重编译、大体积临时构建或普通 PR 开发塞到 `m4-pro` 抢占自动化资源（维护它自身的自动化除外） |
 | **`m1-max`**<br>（历史别名 `Pro`） | `M1-MAX`<br>`ebe5f4eaf460d82eaa551cfa63c4d4863a48d7864b9ea2fbf6855c6c2c479d06` | MacBook Pro M1 Max（10C / 64GB / 1TB 空闲） | **日常主控交互台 + 主力 PR 推进 1 号机 + 密码箱基准机** | 用户默认开主控（lead）会话的唯一主力入口；承接 ≤2 个并发活跃 PR 开发会话、快速单测与 `cindy-mac` 实机验证；`agent-secret` 密码箱当前唯一权威基准库 | 并发活跃 PR 超过 2 个或需跑全量重型浏览器/构建矩阵时，**禁止**继续堆在本机阻塞交互，必须分流至 `m3max` 或测试机 |
 | **`m3max`** | `M3MAX`<br>`ac3d59eb40a351f775db559b38583aaba8db229a44ad7494002ddb2863d38c76` | MacBook Pro M3 Max（14C / 96GB / 关注剩余磁盘） | **重算力并行推进 PR 2 号主力机** | `approve-exec` / `open-issue` 并行子 issue 溢出分流首选机、大型重构、多 worktree 并发推进、重型构建与第二台 `cindy-mac` 实机测试机 | **磁盘护栏**：可用空间 `< 50 GB` 时严禁新建 worktree，必须先触发已合并分支/工作树回收 |
 | **`praise-cloud`**<br>（Tailscale `100.74.184.112`） | `Praise-Cloud`<br>`6bb941d285b1eb9d01fd5dd6646561da18169bdb9a01411227853bf40e4d8774` | GCP Ubuntu Linux（2 vCPU / 15GB RAM + 4GB Swap / 25GB 空闲） | **远程模型网关 1 号主力 + Linux PR 测试机** | 向全设备提供 Claude 订阅（`MAX / PRO`：`claude-opus-5-5` / `claude-sonnet-5-5`）与 `Devin` 模型转发；执行 PR 的 Linux 沙盒（`bwrap`）、BFF 接口、Panoptes 探针与无头浏览器测试 | 仅 2 vCPU / 25GB 余量：**严禁**无锁并发跑多个重型测试（统一由作者 Mac 上的 `fleet-pr-test.sh` 送测，云端执行器 `/usr/local/bin/run-pr-test` 走 `flock` 单槽排队锁，跑完自动清临时目录）；严禁挂常驻业务定时任务；网关账号 `cindy` 的规则由同步管家推送，不在本机手改 |
@@ -55,7 +55,7 @@ flowchart LR
    - **推进 PR 写代码**：默认在 `m1-max`（当前活跃 PR 会话 ≤2）与 `m3max`（第 3 个起或大内存需求）两台主力 Mac 上落盘执行。
    - **跑自动化与守护伙伴**：统一收敛在 `m4-pro`；除审批对账类只读脚本可挂主控 Mac 外，**不在** `praise-cloud`、`praise-playstation` 或 `bwh-la` 上建常驻业务定时任务。
    - **跑 PR 跨平台测试**：本地快速单测在作者 Mac（`m1-max` / `m3max`）跑；Linux 沙盒/BFF/探针测试派往 `praise-cloud`；Windows 兼容/打包/浏览器夹具测试派往 `praise-playstation`。跨机送测统一在作者 Mac 上执行 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud|win|both> --ref <提交> --cmd "<命令>"`（细则见 `global-rules/testing-standard.md` 第四节）。
-   - **清理**：扫地僧只在 `m1-max`、`m4-pro` 上跑，各清本机；`m3max` 没有常驻清理任务，派活前看设备体检的剩余磁盘，PR 合并后由该会话按 `cleanup-branch` 收尾。
+   - **清理**：全设备总扫地僧（`PraiseZhu/lethe` v2）唯一常驻 `m4-pro`（Cindy `preRunHook` 0-token 调度 + `launchd` 独立 7×24 兜底），统一覆盖 5 台工作机（`m4-pro`、`m1-max`、`m3max`、`m2-air`、`praise-playstation`）的 Claude + Antigravity 仓工作树/分支回收，以及 `praise-cloud` `/tmp` 跨机测试孤儿目录回收（带 `flock` 锁）；`bwh-la` 严格排除不触碰；原 `m1-max` 独立扫地僧与清理同步群已规划统一退役。`m3max` 派活前仍核对剩余磁盘，PR 合并后作者会话仍可按 `cleanup-branch` 即时收尾。
 
 3. **Cindy 平台跨机派工约束（必守，避免 `INVALID_PARAMS` 报错）**：
    - 当主控（lead）自身的模型跑在远程网关（如 `praise-cloud` 或 `praise-playstation`）时，Cindy 平台限制该 lead **不能**用 `create_worker(execution_device_id=<另一台机器>)` 把 Orca Worker 放到第三台电脑。
