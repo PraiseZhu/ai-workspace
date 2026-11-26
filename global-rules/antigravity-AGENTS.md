@@ -32,3 +32,4 @@
 1. **`research` 子代理越界超时护栏**：当会话工作目录在 Cindy 对话目录（`~/Library/Application Support/Cindy/...`）而非目标仓内时，只读沙盒 `research` 子代理跨目录读 `~/AI-Agent` 会卡在权限确认并在 60 秒后超时。跨工作区读取一律在主线程并行批量调 `read_file`，或在仓库工作树内用 `self` 子代理。
 2. **Cindy 协同工具映射**：查可用模型、建跨设备独立会话（`send_to_session`）走 `mcp_cindy_helper_call_tool`（首次先核对参数 schema）；本机工作树派审查/单测 Worker 走 `mcp_cindy_orca_*`（模型取值现读 `orca-fanout/routing.json`，不凭记忆猜）。
 3. **Skill 与运行根保护**：共享技能经 `~/.gemini/config/skills.json` 零复制引用 `Claude/capabilities/source/skills/claude-active/`；长期记忆统一走 `cindy_memory`；`~/.gemini/{config,antigravity-cli,antigravity}` 运行态默认只读，绝不读取或打印凭据与无关会话库。
+4. **阶段交接单（四端通用）**：查因→编码、编码→收尾或需并行分叉时，用 `node ~/.claude/scripts/handoff.mjs new <slug> --from antigravity` 在 `<AI_AGENT_ROOT>/Codex/history/handoffs/` 生成 ≤2 KB 交接单后开新会话（`latest` / `show` 可接续 Claude / Codex / Pi 的交接单），避免中途压缩丢细节；细则见 `<AI_AGENT_ROOT>/Claude/capabilities/source/rules-lib/context-checkpoint.md`。

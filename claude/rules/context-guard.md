@@ -13,7 +13,7 @@
 
 ## 按需读取的细则
 
-- 上下文很长、要切话题、用户说「存档 / checkpoint / 总结一下 / 保存进度」，或同一问题修了 3 次还没好 → `rules-lib/context-checkpoint.md`。
+- 阶段切换（查因→编码、编码→收尾）、要分叉并行、用户说「交接单 / 换新会话 / 存档 / checkpoint / 保存进度」，或同一问题修了 3 次卡壳 → 用 `node ~/.claude/scripts/handoff.mjs` 写 ≤2 KB 交接单开新会话，细则见 `rules-lib/context-checkpoint.md`。
 - 发生 compaction → `rules-lib/compact-contract.md`。
 - skill/rule 没 mirror 到工作区、LaunchAgent 异常 → `rules-lib/skill-backup.md`。
 - 编码风格、不可变性、错误处理、代码质量检查 → `rules-lib/common/coding-style.md`。

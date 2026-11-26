@@ -28,6 +28,9 @@ if kind == 'backup':
         'sync/apply-harness-live.mjs',
         'sync/sync-fleet.mjs',
         'sync/sync-fleet.test.mjs',
+        'claude/scripts/handoff.mjs',
+        'claude/scripts/hooks/suggest-compact.js',
+        'claude/scripts/tests/handoff.test.mjs',
         'claude/scripts/lib/execution-result-mutation.js',
         'claude/scripts/tests/execution-result-mutation.test.js',
     ]:
@@ -36,5 +39,6 @@ if kind == 'backup':
         subprocess.run(['node', '--check', script_rel], check=True)
 
     subprocess.run(['node', '--test', 'claude/scripts/tests/execution-result-mutation.test.js'], check=True)
+    subprocess.run(['node', '--test', 'claude/scripts/tests/handoff.test.mjs'], check=True)
     subprocess.run(['node', '--test', 'sync/sync-fleet.test.mjs'], check=True)
     print('All canonical templates, scripts, and unit tests passed.')

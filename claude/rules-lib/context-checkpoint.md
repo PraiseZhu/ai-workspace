@@ -1,41 +1,49 @@
-# 中途存档机制
+# 阶段交接单（Phase Handoff，四端通用）
 
-> 从 `~/.claude/rules/context-guard.md` 移出（2026-11-07 复盘：常驻注入但实际没触发过），由那里的指针按需读取。
+> 适用：Claude、Codex、Antigravity、Pi 全部四端（macOS / Linux / Windows）。
+> 核心原则：**换阶段写短交接单开新会话（或中途分叉并行），代替长会话中途压缩**——避免破坏缓存、丢行级细节和重读文件。
 
-## 触发条件（满足任一即触发）
+## 什么时候写交接单（3 个自然节点 + 2 个主动触发）
 
-1. **上下文负载估算**：
-   - 基础计数：每次工具调用 +1
-   - 重负载加权：Read 大文件(>200行) +2、Bash 长输出 +2、Agent/WebFetch +2
-   - 当加权值 >= 25 时触发存档
-2. **话题切换**：用户明确切换话题
-3. **复杂任务前**：即将开始需要大量读写的新任务，且当前对话已有大量上下文
-4. **用户要求**：用户说"存档"、"checkpoint"、"总结一下"、"保存进度"
-5. **错误累积**：同一问题修复尝试 >= 3 次
+不再靠心算工具调用次数，改在下面节点触发：
 
-每次对话最多触发 2 次。第 2 次后提醒用户考虑开新会话。
+1. **查因 / 调研定论 → 动手改代码前**（例如先用长上下文模型读透仓库定位根因，再写交接单切干净新会话精准改代码）。
+2. **改完且测试全绿 → 收尾写 PR / 验收前**。
+3. **中途冒出独立支线任务**：写短交接单或直接新开/分叉会话，不把两件不相关的活塞进同一长对话。
+4. **用户明确要求**：用户说「写交接单 / 换新会话 / 存档 / checkpoint / 保存进度」。
+5. **同一问题连续修 3 次仍卡壳**：写清已排除方向和现场，换干净上下文重来。
 
-## 存档动作
+## 统一命令（四端同一入口）
 
-> **路径硬规则**：所有 history 文件必须使用绝对路径 `/Users/praise/.claude/history/...`。禁止使用相对路径 `history/...`，否则 CWD=~ 时文件会落到 `~/history/`。compaction 后同样适用。
+脚本由 `apply-harness-live.mjs` 自动同步到每台设备的 `~/.claude/scripts/handoff.mjs`：
 
-1. 写入 `~/.claude/history/checkpoints/<slug>-<YYYY-MM-DD>-interim.md`
-2. 只记录**增量变更**，不重复项目背景，控制在 2KB 以内
-3. 必须按以下结构分段（≤2KB）：
-   - **## Goal** — 用户正在尝试完成什么
-   - **## Active State** — 工作目录、分支、已修改文件、测试状态
-   - **## In Progress** — 存档触发时正在做什么
-   - **## Pending User Asks** — 用户提出但尚未完成的请求（最易丢失）
-   - **## Key Decisions** — 已做的重要决策及原因（防止重做）
-   - **## Remaining Work** — 具体待做操作（不是"继续做"，而是"读取 X 文件，修改 Y 函数"）
-   - **## Recovery Files** — 需要重新读取的文件清单，**使用绝对路径**（`/Users/praise/.claude/...`，不用 `~`）
-4. **顺带执行 auto-harvest 检查点 2**：回顾当前已完成的工作是否命中收割信号
+```bash
+# 1. 生成交接单（自动抄录目录、分支、HEAD、未提交改动；--from 可选 claude|codex|antigravity|pi）
+node ~/.claude/scripts/handoff.mjs new <slug> \
+  --from <claude|codex|antigravity|pi> \
+  --phase <investigate-to-code|code-to-pr|fork|pause> \
+  --goal "一句话目标" \
+  --decision "已拍板结论（可多次传参）" \
+  --verified "已跑验证与结果（可多次传参）" \
+  --next "新会话第一件具体动作，写到文件或函数" \
+  --file "/abs/path/to/file:10-40"
 
-## 新会话建议
+# 2. 校验必填段、无 TODO 占位且体积 ≤ 2 KB（通过才交给新会话）
+node ~/.claude/scripts/handoff.mjs check <交接单路径>
 
-当以下信号出现时，主动建议开新会话：
-- 加权值 >= 40
-- 错误累积触发后修复仍未成功
+# 3. 新会话快速找到或读取最新一份交接单
+node ~/.claude/scripts/handoff.mjs latest
+node ~/.claude/scripts/handoff.mjs show
+```
 
-建议措辞：「当前对话已积累大量上下文，建议开新会话继续。
-我已生成 checkpoint: <路径>，新会话中发送该路径即可无缝续接。」
+## 落盘路径与硬要求
+
+- **唯一落盘目录**：`<AI_AGENT_ROOT>/Codex/history/handoffs/`（macOS 为 `~/AI-Agent/Codex/history/handoffs/`，Windows 为 `D:/Users/praise/AI-Agent/Codex/history/handoffs/`），随工作台同步管家跨五机自动同步。
+- 旧路径 `~/.claude/history/checkpoints/` 已停用，不再写入。
+- **体积硬上限**：≤ **2 KB**（约半页纸）。只记目标、已定结论、当前现场、验证状态、下一步和待回应请求，不粘贴大段 diff、完整工具日志或整份计划正文。
+- 交接完成后直接把交接单路径发给用户，建议措辞：
+  `已生成交接单：<路径>（≤2 KB）。开新会话直接把这条路径发过去即可无缝接着干。`
+
+## 兜底边界
+
+- 若仍意外触发宿主自动压缩，继续按同目录 `compact-contract.md` 执行（保留目标/状态/下一步/关键文件，不重跑已完成动作），`token-optimizer/measure.py` 的兜底快照钩子保持不变。
