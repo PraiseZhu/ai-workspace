@@ -81,7 +81,7 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 | 清理分支、清理工作树、cleanup branch、收尾合并分支 | `cleanup-branch` |
 | 清理 claude | `claude-cleanup`（本机 Claude 缓存/日志；「清理分支」不触发） |
 | 创建 PR | `create-pr` |
-| 进展（消息以进展开头） | `pr-progress`（把本会话负责的全部 PR 排成进度表，只读，脚本输出原样贴出） |
+| 进展（消息以进展开头） | `pr-progress`（只汇总本会话负责的总 issue：出进度表和计划变化，表后说卡点和下一步，然后接着推进；只读的是脚本） |
 | 合并（消息就是「合并」，或「合并」后跟 PR 号 / 链接） | `pr-merge`（Mivo 仓 PR 交 Mini 合并伙伴；其他仓 PR 由本会话按原标准自己合，缺 GPT 单审或 e2e 先派 Orca 补齐，标准见共用规则「合并」；「合并这两个文件」「合并分支冲突」不触发） |
 | 提交 PR、开 pr | `thread-to-pr`（读 `~/.claude/skills/thread-to-pr/pr.md` 的提交段；本机模式直接提交、开 PR 并跟进。`submit-pr` 已归档，不 invoke、不恢复；提交不等于授权合并） |
 | 提交代码 github、commit github、提交 github | `commit-github` |

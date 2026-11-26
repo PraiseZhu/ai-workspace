@@ -22,7 +22,7 @@
 | spec（消息以 spec 开头）、/spec | `spec` | 聊需求，追问到每个决定都定下来；/spec1–/spec3 是另外的命令 |
 | 开 issue | `open-issue` | 拆总 issue + 子 issue 并在各仓创建；只给单个问题开 issue 时 skill 内降级为普通 issue |
 | 复盘 | `retro` | 对一次编码会话做复盘，按严重程度列改进候选，只列不改 |
-| 进展（消息以进展开头） | `pr-progress` | lead 负责的全部 PR 排成进度表，脚本输出原样贴出，只读 |
+| 进展（消息以进展开头） | `pr-progress` | 只汇总本会话负责的总 issue：出进度表和计划变化，表后说卡点和下一步，然后接着推进；只读的是脚本 |
 | 合并（消息就是「合并」，或「合并」后跟 PR 号 / 链接） | `pr-merge` | Mivo 仓 PR 交 Mini 合并伙伴，其他仓 PR 本会话按原标准自己合（缺单审或 e2e 先派 Orca 补齐，标准见 `~/.claude/CLAUDE.md`「合并」）；skill 正文更新前以 CLAUDE.md 为准；「合并这两个文件」「合并分支冲突」不触发 |
 | 收（单字，非"收工"） | `收` | 收件箱 |
 | 入库、入 AKB、收录、导入知识库、ingest、add to AKB | 按 `rules-lib/ingest-routing.md` 路由 | 见 detail |
