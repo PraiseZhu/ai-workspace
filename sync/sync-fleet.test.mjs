@@ -55,6 +55,7 @@ test('isIgnoredRelPath blocks secrets, git internals, caches, Syncthing leftover
 
   assert.equal(isIgnoredRelPath('.obsidian/app.json'), false);
   assert.equal(isIgnoredRelPath('Codex/plans/2026-11-22-sync.md'), false);
+  assert.equal(isIgnoredRelPath('Codex/history/handoffs/2026-11-26-1200-phase-handoff.md'), false);
   assert.equal(isIgnoredRelPath('Praise Space/daily-note.md'), false);
 });
 
@@ -328,6 +329,23 @@ test('applyHarnessLive installs Antigravity global rules (<24KB), fleet/testing 
   const globalRulesDeployed = join(fakeAiAgent, 'Claude', 'capabilities', 'source', 'global-rules');
   assert.equal(existsSync(join(globalRulesDeployed, 'fleet-topology.md')), true);
   assert.equal(existsSync(join(globalRulesDeployed, 'testing-standard.md')), true);
+
+  // Phase handoff script + all 4 runtime entry pointers deployed cleanly
+  assert.equal(existsSync(join(fakeHome, '.claude', 'scripts', 'handoff.mjs')), true);
+  assert.equal(existsSync(join(fakeHome, '.claude', 'rules-lib', 'context-checkpoint.md')), true);
+  assert.equal(
+    existsSync(join(fakeAiAgent, 'Claude', 'capabilities', 'source', 'rules-lib', 'context-checkpoint.md')),
+    true,
+  );
+  for (const entryPath of [
+    join(fakeHome, '.claude', 'CLAUDE.md'),
+    join(fakeHome, '.codex', 'AGENTS.md'),
+    join(fakeHome, '.gemini', 'config', 'AGENTS.md'),
+    join(fakeHome, '.pi', 'agent', 'AGENTS.md'),
+  ]) {
+    assert.equal(existsSync(entryPath), true, `Missing deployed runtime entry: ${entryPath}`);
+    assert.match(readFileSync(entryPath, 'utf8'), /handoff\.mjs/, `${entryPath} must reference handoff.mjs`);
+  }
 
   const geminiSkills = JSON.parse(readFileSync(join(fakeHome, '.gemini', 'config', 'skills.json'), 'utf8'));
   const excluded = geminiSkills.entries[0].exclude;

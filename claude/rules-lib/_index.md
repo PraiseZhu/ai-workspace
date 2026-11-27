@@ -14,7 +14,7 @@
 | [agentic-session.md](agentic-session.md) | 用户对执行方式表达不满 / 弱规则升级 / 规则迭代触发 |
 | [llm-version-discipline.md](llm-version-discipline.md) | AKB 项目换模型 / 换 GGUF / 改 llama-swap 时 |
 | [compact-contract.md](compact-contract.md) | compaction 发生 / context 压缩 / 上下文过长 |
-| [context-checkpoint.md](context-checkpoint.md) | 上下文很长 / 切换话题 / 用户说「存档」「checkpoint」 / 同一问题修 3 次 — 中途存档（2026-11-07 从 rules/context-guard.md 移出） |
+| [context-checkpoint.md](context-checkpoint.md) | 阶段切换（查因→编码、编码→收尾）/ 并行分叉 / 用户说「交接单」「换新会话」「存档」「checkpoint」 / 同一问题修 3 次 — 四端通用阶段交接单（`node ~/.claude/scripts/handoff.mjs`，写 `<AI_AGENT_ROOT>/Codex/history/handoffs/`） |
 
 ## AKB / 入库相关
 

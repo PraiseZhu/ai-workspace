@@ -50,6 +50,8 @@ Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Cla
 
 Think before coding。最小改动。先读邻近代码。失败要看得见。测试断言行为，不断言形状。
 
+阶段切换（查因→编码、编码→收尾）或需并行分叉时，优先运行 `node ~/.claude/scripts/handoff.mjs new <slug> --from pi` 在 `~/AI-Agent/Codex/history/handoffs/`（跨端交接单白名单目录）生成 ≤2 KB 交接单并开新会话，代替中途压缩；新会话可用 `latest` / `show` 续接 Claude / Codex / Antigravity / Pi 的交接单，细则见 `~/AI-Agent/Claude/capabilities/source/rules-lib/context-checkpoint.md`。
+
 ## PR 提交纪律
 
 本地已取消全局三审；`submit-pr` 已归档，不 invoke、不恢复。按目标仓当前规则、实际 CI／分支保护与当次授权提交；不强制默认 e2e + GPT 单审。用户明确选择「批准执行」才走 `approve-exec`。只改当次点名的仓。提交不等于授权合并。
