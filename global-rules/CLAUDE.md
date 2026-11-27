@@ -226,7 +226,7 @@
   1. 开工调 `keel_run`（带 `goal`、`sc`、`repo_dir`、`lead`；`lead` 填当前 harness：`claude-code`、`codex` 或 `pi`；会改代码时带 `scope`），之后只照返回的 `next` 推进。旧入口 `pstack_start` 只做迁移。
   2. `next.kind=decide` 时由主控裁决，拿不准用 KEEL 的 `jev`。
   3. `pr_open` 开 PR，`pr_wait` 等 CI，`pr_threads` 分诊评审，`pr_status` 看状态。
-  4. 完成标准：`pr_status` 的 `nextAction` 是 `report_mergeable`，或交接车道 `pr_ready` 成功后变为 `stopped_after_handoff`，或报出具体阻塞（缺权限、缺环境、预算用完）。看到 `handoff` 表示该调 `pr_ready` 交接，不是结束。`verify_current_head` 表示要派一个不是作者的模型验证当前提交，由验证者按 KEEL 手册第 10 条写验证状态。
+  4. 完成标准：`pr_status` 的 `nextAction` 是 `report_mergeable`，或报出具体阻塞（缺权限、缺环境、预算用完）。交接车道 `pr_ready` 成功后变为 `stopped_after_handoff` 只表示 KEEL 这一段结束，不算任务完成（2026-11-27 lead 定，PraiseZhu/ai-workspace#32）：PR 转正式后照「PR 纪律」的「转正式后由原会话跟进到底」，由同一个会话用 GitHub 插件跟进到合并或关闭，交接后的修复不经 KEEL 的 `pr_*` 工具推送或回帖。看到 `handoff` 表示该调 `pr_ready` 交接，不是结束。`verify_current_head` 表示要派一个不是作者的模型验证当前提交，由验证者按 KEEL 手册第 10 条写验证状态。
   5. 调用方式：`ghost_call`，`ghost_id=keel`，`tool` 填上面的工具名。subagent 没有该工具时，把要做的调用回传给父 session 代调。没有 KEEL 工具时说明 `KEEL_UNAVAILABLE`，按目标仓规则继续，不能假装调用过。
   6. 自动化提示词里另有车道要求的，按提示词执行。
 
