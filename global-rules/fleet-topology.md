@@ -71,9 +71,10 @@ flowchart LR
 
 1. **SSH 连通规范**：
    - 四台 Mac 互连用标准别名：`m1-max`、`m3max`、`m4-pro`、`m2-air`（兼容旧别名 `Praise-Mini` → `m4-pro`、`Praise-MacAir` → `m2-air`）。
-   - `praise-cloud`：Tailscale 内网 IP `100.74.184.112`（公网 22 端口在部分网络下会被拦截）。各台 Mac 的 `praise-cloud` 别名登录账号不同（2026-11-22 实测）：`m2-air` 是 `ubuntu`（密钥 `~/.ssh/id_ed25519_praise_cloud`）；`m1-max`、`m3max`、`m4-pro` 是 `root`（别名在 Cindy 管理的 `~/.ssh/cindy.conf` 里，不手改），`m4-pro` 还走公网地址。测试账号是 `ubuntu`，网关服务账号是 `cindy`：跑测试用 `fleet-pr-test.sh`（云端执行器遇到 root 自动切到 ubuntu），其他远程命令显式写 `sudo -n -u ubuntu` / `sudo -n -u cindy`。
+   - `praise-cloud`：Tailscale 内网 IP `100.74.184.112`（2026-11-26 已关闭公网 22 端口，全设备统一走 Tailscale 内网 + `StrictHostKeyChecking yes`）。各台设备的 `praise-cloud` 别名登录账号不同：`m2-air` 是 `ubuntu`（密钥 `~/.ssh/id_ed25519_praise_cloud`）；`m1-max`、`m3max`、`m4-pro` 与 Windows PC 是 `root`。测试账号是 `ubuntu`，网关服务账号是 `cindy`：跑测试用 `fleet-pr-test.sh`（云端执行器遇到 root 自动切到 ubuntu），其他远程命令显式写 `sudo -n -u ubuntu` / `sudo -n -u cindy`。
    - `praise-playstation`：执行 Bash 命令统一走 `ssh praise-win-bash`（配了 RemoteCommand，自动进入 UTF-8 Git Bash，命令只能经标准输入送进去）；传文件走 `scp -o RemoteCommand=none <文件> praise-win-bash:<D:/…路径>`（每台 Mac 都有这个别名），或走 `praise-playstation` 别名。临时文件放 `D:/Users/praise/_tmp/`，不放进 `D:/Users/praise/AI-Agent/` 顶层。
-   - `bwh-la`（`praise-linux`）：只有上表 `bwh-la` 一行的例外可以连 SSH（`m4-pro` 上「VPS 与升级管家」与「工作台同步管家」的既定例程、用户当次点名的运维）；其他会话、Worker 和脚本一律不连。
+   - `bwh-la`（`praise-linux`，Tailscale `100.70.168.2`）：日常 SSH 走 Tailscale 内网（公网 22 仅保留作无后台应急口及 `praise-cloud` 内存联动受限回调）；只有上表 `bwh-la` 一行的例外可以连 SSH（`m4-pro` 上「VPS 与升级管家」与「工作台同步管家」的既定例程、用户当次点名的运维）；其他会话、Worker 和脚本一律不连。
+   - **双云单向隔离边界（2026-11-26 生效）**：`bwh-la` 与 `praise-cloud` 均带 Tailscale `tag:cloud-vps` 标签，ACL 仅允许个人设备单向访问两机、子网与出口节点，禁止两机经 Tailscale 反连个人设备或互相连接；两机 `/home/cindy/.ssh/` 不保留反向 SSH 私钥（原私钥已全网吊销并加密归档于 `m1-max` 密码箱 `CLOUD_VPS_CINDY_REVERSE_SSH_KEY`）。
 2. **密码箱（`agent-secret`）当前策略（2026-11-22 用户定）**：
    - 密码箱当前正在更新，多设备同步策略暂未启用，**全网统一以 `m1-max` 上的密码箱为唯一准绳，暂不跨机同步 `~/.config/agent-secrets/`**。
    - 在非 `m1-max` 设备上遇到缺失密钥时，不自行建平行库、不打印明文密钥，先核对环境变量或说明需在 `m1-max` 查验。
