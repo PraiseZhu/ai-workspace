@@ -396,7 +396,14 @@ export function listHandoffs({
         mtimeMs: st.mtimeMs,
       };
     })
-    .sort((a, b) => b.name.localeCompare(a.name) || b.mtimeMs - a.mtimeMs);
+    // Filenames carry only minute precision (YYYY-MM-DD-HHMM-<slug>[-N].md):
+    // order by that minute stamp first (stable across machine sync), then by
+    // mtime so several handoffs written within the same minute return newest-first.
+    .sort((a, b) => {
+      const minuteA = a.name.slice(0, 15);
+      const minuteB = b.name.slice(0, 15);
+      return minuteB.localeCompare(minuteA) || b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name);
+    });
 
   return entries.slice(0, Math.max(1, limit));
 }

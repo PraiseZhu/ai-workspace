@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -132,6 +132,35 @@ test('createHandoff collects git context, avoids filename collision, and works a
     assert.equal(new Set(created).size, 4);
     assert.equal(created[0].endsWith('2026-11-26-1430-relay-check.md'), true);
     assert.equal(created[1].endsWith('2026-11-26-1430-relay-check-2.md'), true);
+  });
+});
+
+test('listHandoffs returns the newest handoff first when several share the same minute', () => {
+  withTempDir((tmp) => {
+    const outDir = join(tmp, 'handoffs');
+    execFileSync('mkdir', ['-p', outDir]);
+    const write = (name, mtimeSec) => {
+      const p = join(outDir, name);
+      writeFileSync(p, `# ${name}\n`, 'utf8');
+      utimesSync(p, mtimeSec, mtimeSec);
+    };
+    // Older minute, written last on disk: must still rank below the newer minute.
+    write('2026-11-26-1429-old.md', 3000);
+    // Same minute: "-2" suffix sorts before the base name, and "aaa" before "zzz".
+    write('2026-11-26-1430-same.md', 1000);
+    write('2026-11-26-1430-same-2.md', 1100);
+    write('2026-11-26-1430-zzz.md', 1200);
+    write('2026-11-26-1430-aaa.md', 1300);
+
+    const names = listHandoffs({ dir: outDir, limit: 10 }).map((e) => e.name);
+    assert.deepEqual(names, [
+      '2026-11-26-1430-aaa.md',
+      '2026-11-26-1430-zzz.md',
+      '2026-11-26-1430-same-2.md',
+      '2026-11-26-1430-same.md',
+      '2026-11-26-1429-old.md',
+    ]);
+    assert.equal(listHandoffs({ dir: outDir, limit: 1 })[0].name, '2026-11-26-1430-aaa.md');
   });
 });
 
