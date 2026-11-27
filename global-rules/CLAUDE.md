@@ -152,6 +152,7 @@
 - **只改当次点名的仓。** 裁决拆仓、诊断遗留都不算开 PR 授权；要动其它仓先问。
 - PR 按目标仓当前规则、实际 CI／分支保护和用户当次要求验证；不跳过、不删断言、不弱化守卫来制造通过。本地没有全局三审；`submit-pr` 已归档，不调用、不恢复。用户说「提交 pr」「开 pr」走 `thread-to-pr` 的提交段（`pr.md`）。创建、推送、转 Ready、合并按各自授权，同任务已覆盖的不重复问。边界见 `rules/pr-submit-gate.md`。
 - 提前开 PR 默认 Draft 的只有 Mivo 仓（见下方 Mivo 节）；其他仓按目标仓规则。
+- **转正式后由原会话跟进到底（2026-11-26，PraiseZhu/vigil#488：原会话跟进由用户定，插件开关与总管分工按该 issue 计划默认；适用所有仓）。** 开 PR 的会话转正式后用 GitHub 插件跟进到合并或关闭；各台电脑的 GitHub 插件开关「发完自动跟进」保持开启。常驻机上的 PR 总管只做发现、零消耗杂活、安排跟进方和通知，不改代码、不合并；没有原会话或原电脑离线时的接管与停手见「Mivo PR 生命周期门禁」第 3 条。
 - **skill 与习惯配置仓改动也走 PR（2026-11-07 用户定，2026-11-22 更新）。** skill、规则与习惯配置、规则脚本等 realpath 在 git 仓里的能力（如 `PraiseZhu/project-skills`、`PraiseZhu/ai-workspace`、`PraiseZhu/Review-PR`、`PraiseZhu/praise-merge`），改动一律开分支、开 PR，CI 绿后再合入，不直接推 main；合入仍按合并授权执行。合入后由 `m4-pro`「工作台同步管家」（每日 06:30 / 18:30）在全部 5 台设备自动对齐（某台离线时自动跳过，上线后补齐）。
 - **涉及 UI 的 PR 必须附截图或 demo（2026-11-04 用户定，所有仓、所有作者）。** 只要改动会让用户看到或操作到不同的东西（界面、画布绘制观感、提示和文案、面板与设置页、快捷键等交互），PR 正文「效果展示」就必须附改后的截图、录屏或自包含 HTML demo。没有实机就做 HTML demo：样式、颜色、文案取代码里的真实值并注明出处（文件:行），写明「HTML 模拟，非实机截图」，让用户一眼看懂改了什么；它不代替 issue 里要求的实机截图。只有确实看不出变化时，才在第一行写「不涉及」，并用一句话说明为什么。lead 验收和合并前核对都查这一项，缺了就判「要改」，不转 Ready、不合并。
 - **合并**：
@@ -166,7 +167,7 @@
 
 适用于本地 review、服务器审查机、合并后 QA、云端 App（含 Greptile 等）及其反馈处理。所有反馈先核实真实性，再按实际影响归级；来源标签、工具评分和审查状态不直接决定严重度。
 
-**唯一来源**：Mivo 仓的分级（本地自审、服务器审查机、Mini 盯梢、合并后 QA）以审查机统一分级 `mivo/config/severity.md` 为准（PraiseZhu/Review-PR，按 Mivo 仓变量 `MIVO_REVIEW_SKILL_SHA` 钉住的版本；Mini 本机副本 `~/mivo-prereview/skill/mivo/config/severity.md`）。下表是它的摘要，其他仓按下表；两者冲突以 severity.md 为准（用户 2026-10-23 定）。
+**唯一来源**：Mivo 仓的分级（本地自审、服务器审查机、跟进会话与 PR 总管、合并后 QA）以审查机统一分级 `mivo/config/severity.md` 为准（PraiseZhu/Review-PR，按 Mivo 仓变量 `MIVO_REVIEW_SKILL_SHA` 钉住的版本；Mini 本机副本 `~/mivo-prereview/skill/mivo/config/severity.md`）。下表是它的摘要，其他仓按下表；两者冲突以 severity.md 为准（用户 2026-10-23 定）。
 
 | 等级 | 统一定义 | 默认处理 |
 |------|----------|----------|
@@ -183,9 +184,9 @@
 
 ## Mivo PR 生命周期门禁
 
-- Mivo 仓提前开 PR 默认保持 Draft。每个本机 session 必须持续推进到 CI 绿；CI 失败就继续修复、push、重跑。CI 全绿即可转为 Ready for review，不要求先满足服务器审查机进场条件（2026-10-25 定，适用于所有 Mivo PR）；验收机的修正 PR 由 prbot 在 CI 全绿后自己转 Ready。转 Ready 后交给 Mini 自动化盯梢；交接必须报告 PR 状态和 CI 证据。
-- 转 Ready 即交接：作者 session（包括验收机的 prbot）报告完交接证据就结束本任务，不再改代码、不再 push、不回 PR 评论。Ready 后才出现的 Greptile / 服务器审查（`review-pr`）意见和后续 CI 问题一律留给 Mini 盯梢（只修 P0/P1/P2，连带冲突与 CI 一起修到可合并），作者不为它们转回 Draft。只有作者自己决定要大改时，才按仓库规则转回 Draft 收回 PR：Mini 会自动作废手上那一轮、不再推送；改完重新推到 CI 绿、转 Ready，并重新报告交接证据。
-- 盯梢兜底（2026-11-02 用户定）：Ready 后有未处理的 P0/P1/P2 意见或 CI 失败，且超过 4 小时 PR 上既没有新提交、也没有人回复这些意见，就当 Mini 盯梢没在干活；这时作者 session 直接接手，不用再问用户，按盯梢同样的边界只修确认成立的 P0/P1/P2，修完在讨论串回复并 resolve。接手前先确认最近 15 分钟没有盯梢推送，并在汇报里写明是兜底接手。
+- Mivo 仓提前开 PR 默认保持 Draft。每个本机 session 必须持续推进到 CI 绿；CI 失败就继续修复、push、重跑。CI 全绿即可转为 Ready for review，不要求先满足服务器审查机进场条件（2026-10-25 定，适用于所有 Mivo PR）；验收机的修正 PR 由 prbot 在 CI 全绿后自己转 Ready。转 Ready 后由原会话用 GitHub 插件跟进到合并或关闭（2026-11-26 用户定，PraiseZhu/vigil#488）；交接证据（PR 状态和 CI 证据）仍然要报。
+- 转 Ready 后继续负责（2026-11-26 用户定，PraiseZhu/vigil#488）：作者 session（包括验收机的 prbot）转 Ready 后继续负责 CI 失败和确认成立的 P0/P1/P2 意见（含 Greptile / 服务器审查 `review-pr` 的意见），只修这些，作者不为它们转回 Draft。每次推送前跑仓库门禁和受影响的测试；一轮只推一次。只有作者自己决定要大改时，才按仓库规则转回 Draft 收回 PR；改完重新推到 CI 绿、转 Ready，并重新报告交接证据。
+- 常驻机接管（2026-11-26，PraiseZhu/vigil#488：离线 15 分钟由用户定，不换回与 6 次停手按该 issue 计划默认）：没有原会话、或原电脑离线满 15 分钟的 PR，由常驻机（`m4-pro`）上的 PR 总管安排专属会话接管，接管后固定由它跟到合并，不再换回原会话。同一个 PR 修复推送满 6 次仍未收敛，总管让跟进方停手并飞书通知用户。
 - Mivo 每个 PR 按 CODEOWNERS 自动请求 Art Support 团队审查，由新审查机代表（审查机对别人的 PR 没有 P0、也没有未转 issue 的 P1/P2 时以 PraiseZhu 身份 Approve）。agent 不用 PraiseZhu 身份对 Mivo PR 提交 Approve（见「合并」）：团队成员一 Approve，Art Support 请求就被标为已审，看起来像审查机已经审过。
 
 ## Mivo 服务器操作禁忌（2026-10-20）
@@ -225,9 +226,9 @@
   1. 开工调 `keel_run`（带 `goal`、`sc`、`repo_dir`、`lead`；`lead` 填当前 harness：`claude-code`、`codex` 或 `pi`；会改代码时带 `scope`），之后只照返回的 `next` 推进。旧入口 `pstack_start` 只做迁移。
   2. `next.kind=decide` 时由主控裁决，拿不准用 KEEL 的 `jev`。
   3. `pr_open` 开 PR，`pr_wait` 等 CI，`pr_threads` 分诊评审，`pr_status` 看状态。
-  4. 完成标准：`pr_status` 的 `nextAction` 是 `report_mergeable`，或交接车道 `pr_ready` 成功后变为 `stopped_after_handoff`，或报出具体阻塞（缺权限、缺环境、预算用完）。看到 `handoff` 表示该调 `pr_ready` 交接，不是结束。`verify_current_head` 表示要派一个不是作者的模型验证当前提交，由验证者按 KEEL 手册第 10 条写验证状态。
+  4. 完成标准：`pr_status` 的 `nextAction` 是 `report_mergeable`，或报出具体阻塞（缺权限、缺环境、预算用完）。交接车道 `pr_ready` 成功后变为 `stopped_after_handoff` 只表示 KEEL 这一段结束，不算任务完成（2026-11-27 lead 定，PraiseZhu/ai-workspace#32）：PR 转正式后照「PR 纪律」的「转正式后由原会话跟进到底」，由同一个会话用 GitHub 插件跟进到合并或关闭，交接后的修复不经 KEEL 的 `pr_*` 工具推送或回帖。看到 `handoff` 表示该调 `pr_ready` 交接，不是结束。`verify_current_head` 表示要派一个不是作者的模型验证当前提交，由验证者按 KEEL 手册第 10 条写验证状态。
   5. 调用方式：`ghost_call`，`ghost_id=keel`，`tool` 填上面的工具名。subagent 没有该工具时，把要做的调用回传给父 session 代调。没有 KEEL 工具时说明 `KEEL_UNAVAILABLE`，按目标仓规则继续，不能假装调用过。
-  6. 自动化提示词里另有车道要求的（如 Mini 盯梢修复轮的 `namespace`、`pstack_decide`），按提示词执行。
+  6. 自动化提示词里另有车道要求的，按提示词执行。
 
 ## JEV 决策协议
 

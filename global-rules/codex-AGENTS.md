@@ -182,7 +182,6 @@ Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Cla
 - Cindy AI 路由不可用时，才切到用户号池：同一 `gpt-5.6-luna`，`provider_id=codex`，优先保持 `max`，不支持时用 `xhigh`。
 - “骨折 GPT”禁用：任何 `tier=budget` / `codex/` 折扣 GPT 路由都不得作为默认或 fallback；不得以 `BUDGET_MODEL_REQUIRES_API_MODE` 为由偷偷改用另一模型。
 - 仅当当前 native subagent 接口支持显式传入 model/provider/effort 时执行上述路由；先按宿主提供的模型发现能力核对可用性。若接口未暴露这些参数，必须报告能力缺口，不得声称已锁定 Luna，也不得用 Orca worker 冒充 native subagent；来源不可用时不猜 provider、不静默替换。
-- 例外（用户 2026-10-16 授权）：Vigil 盯梢修复轮（派工指令里写有「本条是盯梢修复轮对全局…要求的例外」）的审查与 e2e 改用 Orca Worker，按派工指令写明的 routing.json 档位、只读边界和顾问 Worker 限额执行。这是明确的通道选择，不算用 Orca worker 冒充 native subagent；不要因为原生子代理接口缺 provider 参数而停下。
 
 ## 只读诊断命令
 
