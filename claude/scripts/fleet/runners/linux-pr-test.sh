@@ -24,12 +24,48 @@ fi
 export PATH="/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$PATH"
 LOCK_FILE="/tmp/cloud-pr-test.lock"
 MIN_FREE_GB=8
+MIN_AVAIL_MB="${FLEET_PR_TEST_MIN_AVAIL_MB:-3584}"
+MAX_PSI_FULL="${FLEET_PR_TEST_MAX_PSI_FULL:-5}"
 BASE_REPO="${FLEET_PR_TEST_BASE:-$HOME/repos/Project Mivo Canvas-Plugin}"
 
 row() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }
 ver() { "$@" 2>/dev/null | head -1 | tr -d '\r'; }
 # 向下取整到整 GiB（df -BG 会向上取整，7.5GiB 会被当成 8GiB 放行）
 free_gb() { df -B1 / | awk 'NR==2{print int($4 / 1073741824)}'; }
+avail_mb() { awk '/^MemAvailable:/{print int($2/1024); exit}' /proc/meminfo 2>/dev/null || echo 0; }
+psi_mem_full60() { awk '$1=="full"{for(i=2;i<=NF;i++) if($i~/^avg60=/){sub(/^avg60=/,"",$i); printf "%.2f\n", $i+0; exit}}' /proc/pressure/memory 2>/dev/null || echo "0.00"; }
+
+wait_for_mem_headroom() {
+  local deadline=$(( $(date +%s) + WAIT_SECS )) mb psi ok
+  while true; do
+    mb=$(avail_mb)
+    psi=$(psi_mem_full60)
+    ok=$(awk -v m="$mb" -v min="$MIN_AVAIL_MB" -v p="$psi" -v maxp="$MAX_PSI_FULL" 'BEGIN{print (m>=min && p<maxp)?1:0}')
+    if [ "$ok" = "1" ]; then
+      echo "[cloud-pr-test] 内存准入通过（MemAvailable=${mb}MiB >= ${MIN_AVAIL_MB}MiB，PSI full60=${psi}% < ${MAX_PSI_FULL}%）"
+      return 0
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "BLOCKED: 云端网关内存繁忙，等待 ${WAIT_SECS}s 仍不满足准入（MemAvailable=${mb}MiB < ${MIN_AVAIL_MB}MiB 或 PSI full60=${psi}% >= ${MAX_PSI_FULL}%）" >&2
+      return 4
+    fi
+    echo "[cloud-pr-test] 等待网关内存释放（当前 avail=${mb}MiB，psi_full60=${psi}%）..."
+    sleep 10
+  done
+}
+
+run_scoped() {
+  local limit_s="$1"; shift
+  local uid_num; uid_num=$(id -u)
+  if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$uid_num" ]; then
+    export XDG_RUNTIME_DIR="/run/user/$uid_num"
+  fi
+  if command -v systemd-run >/dev/null 2>&1 && [ -S "${XDG_RUNTIME_DIR:-}/bus" ]; then
+    systemd-run --user --scope --quiet       -p KillMode=control-group       -p MemoryHigh=3072M       -p MemoryMax=3584M       -- timeout --kill-after=15s "$limit_s" "$@"
+  else
+    timeout --kill-after=15s "$limit_s" "$@"
+  fi
+}
 
 selfcheck() {
   local fail=0 gb major
@@ -40,6 +76,19 @@ selfcheck() {
     fail=1
   else
     row disk-free ok "${gb}GB"
+  fi
+  local mb psi
+  mb=$(avail_mb)
+  if [ "${mb:-0}" -lt "$MIN_AVAIL_MB" ]; then
+    row mem-avail WARN "${mb}MiB（低于 ${MIN_AVAIL_MB}MiB 准入线）"
+  else
+    row mem-avail ok "${mb}MiB"
+  fi
+  psi=$(psi_mem_full60)
+  if awk -v p="$psi" -v maxp="$MAX_PSI_FULL" 'BEGIN{exit !(p>=maxp)}'; then
+    row psi-mem WARN "full60=${psi}%（>= ${MAX_PSI_FULL}% 准入线）"
+  else
+    row psi-mem ok "full60=${psi}%"
   fi
   for cmd in git node npm python3 jq bwrap flock google-chrome; do
     if command -v "$cmd" >/dev/null 2>&1; then
@@ -110,6 +159,13 @@ if ! flock -w "$WAIT_SECS" 9; then
   exit 4
 fi
 
+wait_for_mem_headroom || exit 4
+
+export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=2048}"
+export VITEST_MAX_FORKS="${VITEST_MAX_FORKS:-2}"
+export VITEST_MAX_THREADS="${VITEST_MAX_THREADS:-2}"
+export CI="${CI:-true}"
+
 WORK_DIR="$(mktemp -d /tmp/pr-test-XXXXXX)"
 trap 'rm -rf "$WORK_DIR"' EXIT INT TERM
 if [ -d "$BASE_REPO/.git" ]; then
@@ -125,12 +181,12 @@ cd "$WORK_DIR/repo"
 # 每次都在干净目录全新安装依赖：只比锁文件会漏掉 package.json 安装脚本等改动，复用底仓依赖可能测出假通过
 if [ -f package-lock.json ]; then
   echo "[cloud-pr-test] 安装依赖（npm ci）"
-  timeout 600 npm ci --prefer-offline --no-audit --no-fund
+  run_scoped 600 npm ci --prefer-offline --no-audit --no-fund
 fi
 
 echo "[cloud-pr-test] $(git log -1 --format=%s)，运行：$CMD"
 set +e
-timeout "$TIMEOUT" bash -lc "$CMD"
+run_scoped "$TIMEOUT" bash -lc "$CMD"
 rc=$?
 set -e
 if [ "$rc" -eq 0 ]; then
