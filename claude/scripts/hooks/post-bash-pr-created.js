@@ -18,10 +18,30 @@ const PR_URL_RE = /https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/;
 const CREATE_CMD_RE = /\bgh\s+pr\s+create\b/;
 const PYTHON = '/Users/praise/.pyenv/versions/3.13.12/bin/python3';
 const WATCH = '/Users/praise/AI-Agent/Claude/capabilities/source/tools/pr-lead-watch/watch.py';
-const DEFAULT_CINDY_DB = path.join(
-  os.homedir(),
-  'Library/Application Support/Cindy/cindy-cmrufyk9401oiy701m6j70xee.db',
-);
+function resolveDefaultCindyDb() {
+  const base =
+    process.platform === 'win32'
+      ? process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')
+      : path.join(os.homedir(), 'Library', 'Application Support');
+  const candidates = ['CindyGlobal', 'Cindy'].map((dir) =>
+    path.join(base, dir, 'cindy-cmrufyk9401oiy701m6j70xee.db'),
+  );
+  let best = candidates[0];
+  let bestMtime = -1;
+  for (const p of candidates) {
+    if (!fs.existsSync(p)) continue;
+    let mtime = fs.statSync(p).mtimeMs;
+    const wal = `${p}-wal`;
+    if (fs.existsSync(wal)) mtime = Math.max(mtime, fs.statSync(wal).mtimeMs);
+    if (mtime > bestMtime) {
+      bestMtime = mtime;
+      best = p;
+    }
+  }
+  return best;
+}
+
+const DEFAULT_CINDY_DB = resolveDefaultCindyDb();
 
 function collectText(value, depth = 0) {
   if (depth > 4 || value == null) return '';
