@@ -65,7 +65,7 @@
 - 「接下来的 issue」「这些 PR」这类说法指当前任务范围内的对象（当前总 issue、本会话负责的 PR），不扩到用户名下其他对象。
 - 跳过门禁：跳过任何本地或仓库门禁（`PREFLIGHT_SKIP=1`、`--no-verify`、`SKIP_*` 一类）都要用户授权（2026-11-02 用户选定）。遇到与本次改动无关的固定失败，照常让它拦住，报告失败用例和 main 上同样失败的证据，等用户一句话授权。授权在该 PR、同一批失败用例内沿用，PR 正文写明跳过了什么。例外：`create-pr` 开工时推送的空提交占位（树与 main 逐字节一致，没有可验对象）按该 skill 用仓库自带的跳过开关。
 - 生产服务（审查机、Mivo 服务器、合并伙伴等线上服务）换版本、重启或改配置，要用户当次点名该服务。「部署 live」「同步五机 live」默认指 5 台个人设备的 skill 与规则同步。
-- PC 定位保持关闭（2026-11-21 用户定）：Windows PC（Praise-Playstation）的定位服务、定位组策略、Chrome/Edge 网页定位一律保持关闭。打开或放宽任何一项，包括停用、修改、删除计划任务 `\Praise\LocationLock` 或目录 `C:\ProgramData\LocationLock`，都要用户当次点名授权，授权只管那一次。别的任务需要位置时停下来问，不自己打开。自动复原记录在 PC 的 `C:\ProgramData\LocationLock\location-lock.log`。
+- PC 定位保持关闭（2026-11-21 用户定）：Windows PC（`Playstation`，SSH 别名 `praise-playstation`）的定位服务、定位组策略、Chrome/Edge 网页定位一律保持关闭。打开或放宽任何一项，包括停用、修改、删除计划任务 `\Praise\LocationLock` 或目录 `C:\ProgramData\LocationLock`，都要用户当次点名授权，授权只管那一次。别的任务需要位置时停下来问，不自己打开。自动复原记录在 PC 的 `C:\ProgramData\LocationLock\location-lock.log`。
 - 开工／收工按当前任务恢复必要上下文或总结即可，不强制询问下一项，不自动扫描全项目、写日报、清理或推送。`workday-sod`／`workday-eod` 已移出 `claude-active`，不可调用。
 
 ## 工具与环境
@@ -97,9 +97,9 @@
 
 | 任务 | 通道 | 模型与设备从哪取 |
 |------|------|------------|
-| 推进 issue（1 个子 issue = 1 个 PR = 1 个会话；默认 git + gh，不走 KEEL，遇到取舍问 Jev；见 `open-issue` §6） | 独立 Cindy 会话（`send_to_session` 新建；代码落盘在 `m1-max` 或并行溢出分流 `m3max`） | 模型取自 `orca-fanout/routing.json` 的 `session.<类型>`（界面、混合主走 `Praise-Cloud` 的 Claude 订阅，`Praise-Linux` 兜底，逻辑主走 `M4PRO` 共享的 `Art Cindy` GPT；具体模型、强度、网关只看 `routing.json`）；其他按用户点名 |
+| 推进 issue（1 个子 issue = 1 个 PR = 1 个会话；默认 git + gh，不走 KEEL，遇到取舍问 Jev；见 `open-issue` §6） | 独立 Cindy 会话（`send_to_session` 新建；代码落盘在 `m1-max` 或并行溢出分流 `m3max`） | 模型取自 `orca-fanout/routing.json` 的 `session.<类型>`（界面、混合主走 `GoogleCloud` 的 Claude 订阅，`Praise Linux` 兜底，逻辑主走 `M4 PRO` 共享的 `Art Cindy` GPT；具体模型、强度、网关只看 `routing.json`）；其他按用户点名 |
 | 审查、单测、裁决（读本机工作树） | Orca Worker（不填跨机 `execution_device_id`，传网关 `agent_device_id`） | `orca-fanout/routing.json` 对应档 |
-| 跨平台 PR 测试（Linux 沙盒/BFF/探针；Windows 分片/打包/浏览器冒烟） | 作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud\|win\|both>`；需要在测试机上交互排查时才 `send_to_session` 到 `Praise-Cloud` / `Praise-Playstation` | 按 `global-rules/testing-standard.md` 三级测试路由执行 |
+| 跨平台 PR 测试（Linux 沙盒/BFF/探针；Windows 分片/打包/浏览器冒烟） | 作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud\|win\|both>`；需要在测试机上交互排查时才 `send_to_session` 到 `GoogleCloud` / `Playstation` | 按 `global-rules/testing-standard.md` 三级测试路由执行 |
 | 其余一次性任务 | native subagent | Claude 看 `rules/agent-dispatch.md`；Codex、Pi、Antigravity 看各自入口 |
 
 - 主控（lead）的模型由各台电脑上的 Cindy 模型组「Lead Agent」决定（2026-11-15 用户定）：用户日常默认在 `m1-max` 开主控会话并选它。派工不经过模型组，Worker 和执行会话的模型全部取自 `orca-fanout/routing.json`，任务类型的判断标准见 `orca-fanout/references/task-kinds.md`。
@@ -123,11 +123,12 @@
 全设备群的完整分工矩阵、`deviceId`、网关与执行机解耦规则及硬件护栏唯一真源在同目录 **`global-rules/fleet-topology.md`**（取代原「Linux 主机只当网关」单机条款），跨设备派工前必读，核心红线如下：
 
 1. **各司其职**：
-   - **`m4-pro`（`M4PRO`，历史代号 Mini）**：专职自动化总控中枢（常驻 Cindy 伙伴、定时任务、AKB2）兼全设备共享 `Art Cindy` GPT 网关宿主；手工交互会话不把本地重编译或普通 PR 开发塞到 `m4-pro`。
-   - **`m1-max`（`M1-MAX`，历史代号 Pro）与 `m3max`（`M3MAX`）**：主力推进 PR 双机。日常交互默认在 `m1-max`；并发活跃 PR 超过 2 个或需跑大内存构建时分流至 `m3max`（`m3max` 可用磁盘 `< 50 GB` 时先回收旧工作树）。
-   - **`praise-cloud`（Linux）**：Claude `MAX / PRO` 订阅主网关（组并发上限 10），兼 `Devin` 转发和 Linux PR 测试。**`praise-playstation`（Windows PC）**：保留 `Devin` 备选和 Windows PR 测试，不再承担 Claude 订阅转发。
-   - **`m2-air`（`M2AIR`，历史代号 Air）**：移动随行轻量台与 Antigravity（`agy`）调研/多模态机动机。
+   - **`m4-pro`（`M4 PRO`，历史代号 Mini）**：专职自动化总控中枢（常驻 Cindy 伙伴、定时任务、AKB2）兼全设备共享 `Art Cindy` GPT 网关宿主；手工交互会话不把本地重编译或普通 PR 开发塞到 `m4-pro`。
+   - **`m1-max`（`M1 MAX`，历史代号 Pro）与 `m3max`（`M3 MAX`）**：主力推进 PR 双机。日常交互默认在 `m1-max`；并发活跃 PR 超过 2 个或需跑大内存构建时分流至 `m3max`（`m3max` 可用磁盘 `< 50 GB` 时先回收旧工作树）。
+   - **`praise-cloud`（`GoogleCloud`，Linux）**：Claude `MAX / PRO` 订阅主网关（组并发上限 10），兼 `Devin` 转发和 Linux PR 测试。**`praise-playstation`（`Playstation`，Windows PC）**：保留 `Devin` 备选和 Windows PR 测试，不再承担 Claude 订阅转发。
+   - **`m2-air`（`M2 AIR`，历史代号 Air）**：家里 7×24 常驻台，宿主「Wi-Fi 管家」（家里网络 + Windows Cindy 保活 + 全设备 8 台 SSH 通道零 token 守护与双控制面秒修），兼随行与 Antigravity（`agy`）调研/多模态机动机。
    - **`bwh-la`（`Praise Linux`，`223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c`，6C / 8GB + 8GB Swap / 160GB / 5TB）**：全网干净出口节点（Xray + Unbound + Tailscale Exit Node），兼 Claude 订阅 **2 号兜底**（本地 `limit=5`，PC 暂停，云端首位；`Devin` 组不变，`user-1000.slice` 硬限 `400% CPU / 5.5GB RAM`）。仍**严禁派发重型构建、无头浏览器、Orca Worker、业务定时任务或非授权业务 SSH**；SSH 例外见 `fleet-topology.md` 的 `bwh-la` 一行。
+   - **`cindy-cloud`（`CindyCloud`，公网 `43.159.132.211:22`）**：云端 Cindy 沙盒主机；仅个人 5 机单向 SSH 可达（`.ssh/cindy-owner-authorized-keys` + ED25519 指纹钉死 + `ForwardAgent no`），三云严禁互联与反连个人设备。
 2. **网关与执行机解耦**：`agent_device_id` 管模型进程跑在哪个网关，`device` / `execution_device_id` 管代码与测试跑在哪块硬盘。当主控模型本身跑在远程网关时，Cindy 禁止 `create_worker` 跨设备传 `execution_device_id`（报 `INVALID_PARAMS`），跨机推进 PR 或跨机跑测试一律走 `send_to_session` 或确定性 SSH 测试脚本。
 3. **测试机硬护栏**：跨机测试统一经 `fleet-pr-test.sh` 送测；`praise-cloud` 执行器（`/usr/local/bin/run-pr-test`）经 `flock` 单槽串行排队并自动清理 `/tmp/pr-test-*`，Windows 执行器的锁和临时目录在 `D:/Users/praise/_tmp/fleet-pr-test/`（不放进 `AI-Agent` 顶层）；`praise-playstation` 严禁触碰或放宽 `LocationLock` 定位锁；不在两台网关兼测试机上挂常驻业务定时任务。
 

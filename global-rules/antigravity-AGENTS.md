@@ -9,17 +9,18 @@
 - **治理控制面**：`<AI_AGENT_ROOT>/Codex/{plans,reviews,references,history,ai-infra}/`。
 - **三大共用规则真源**（位于 `<AI_AGENT_ROOT>/Claude/capabilities/source/global-rules/`，本文件仅做超长真源防截断导航，冲突一律以真源为准）：
   1. `CLAUDE.md`（约 48 KB，超单文件自动加载上限，勿内联）：开 PR、推送、转 Ready、合并、审查分级（只修 P0/P1/P2，不修 P3）、任务 issue 与 `SC<n>`、Mivo 仓与服务器禁忌、KEEL / Jev、密码箱 `agent-secret` 前必读对应章节。
-  2. `fleet-topology.md`：8 台设备的既定分工、网关与执行机解耦规则、SSH 与硬件护栏。
+  2. `fleet-topology.md`：8 台活跃计算节点与移动端的统一命名、既定分工、网关与执行机解耦规则、SSH 与硬件护栏。
   3. `testing-standard.md`：Mivo + Panoptes 七要素测试用例标准、8 条自动化铁律与跨机三级测试路由。
 
 ## 2. 设备群分工速查（跨机协同必守）
 
-- **`m4-pro`（`M4PRO`）**：**自动化主力机 + `Art Cindy` GPT 网关宿主**（全设备可直调其 `gpt-6.2-sol` / `gpt-6.2-astra` / `gpt-6-luna` / `grok-4.6`）。日常交互会话不往 `m4-pro` 塞重编译或普通 PR 开发。
-- **`m1-max`（`M1-MAX`）**：**日常主控交互台 + PR 推进 1 号机 + `agent-secret` 密码箱唯一基准机**（密码箱更新中，暂不跨机同步；并发活跃 PR ≤2）。
-- **`m3max`（`M3MAX`）**：**96GB 并行推进 PR 2 号主力机**（并发 >2 或重型构建分流至此；磁盘 `<50 GB` 时先回收旧工作树）。
-- **`praise-cloud`（Linux）**：Claude `MAX / PRO` 订阅主网关（组并发上限 10），兼 `Devin` 转发和 Linux `bwrap`/BFF/探针测试（`flock` 单槽串行）。**`praise-playstation`（Windows PC）**：仅保留 `Devin` 备选和 Windows 分片/打包/浏览器冒烟，不承担 Claude 订阅转发；**严禁触碰或放开 `LocationLock` 定位锁**。跨机送测统一在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud|win|both>`，不手拼 ssh 命令。
-- **`m2-air`（`M2AIR`）**：移动轻量随行台与 `agy` 调研/多模态机动机。
+- **`m4-pro`（`M4 PRO`）**：**自动化主力机 + `Art Cindy` GPT 网关宿主**（全设备可直调其 `gpt-6.2-sol` / `gpt-6.2-astra` / `gpt-6-luna` / `grok-4.6`）。日常交互会话不往 `m4-pro` 塞重编译或普通 PR 开发。
+- **`m1-max`（`M1 MAX`）**：**日常主控交互台 + PR 推进 1 号机 + `agent-secret` 密码箱唯一基准机**（密码箱更新中，暂不跨机同步；并发活跃 PR ≤2）。
+- **`m3max`（`M3 MAX`）**：**96GB 并行推进 PR 2 号主力机**（并发 >2 或重型构建分流至此；磁盘 `<50 GB` 时先回收旧工作树）。
+- **`praise-cloud`（`GoogleCloud`）**：Claude `MAX / PRO` 订阅主网关（组并发上限 10），兼 `Devin` 转发和 Linux `bwrap`/BFF/探针测试（`flock` 单槽串行）。**`praise-playstation`（`Playstation`）**：仅保留 `Devin` 备选和 Windows 分片/打包/浏览器冒烟，不承担 Claude 订阅转发；**严禁触碰或放开 `LocationLock` 定位锁**。跨机送测统一在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud|win|both>`，不手拼 ssh 命令。
+- **`m2-air`（`M2 AIR`）**：家里 7×24 常驻台，宿主「Wi-Fi 管家」（家里网络 + Windows Cindy 保活 + 全设备 8 台 SSH 通道零 token 守护与双控制面秒修），兼随行与 `agy` 调研/多模态机动机。
 - **`bwh-la`（`Praise Linux`）**：6C/8G（+8G Swap）/160G/5T 全网干净出口节点兼 **Claude 2 号兜底**（本地并发上限 5，`Devin` 组不变）（`user-1000.slice` 硬限 4C/5.5G），仍**不派重型构建、浏览器、定时任务或非授权 SSH**；例外以 `fleet-topology.md` 的 `bwh-la` 一行为准。
+- **`cindy-cloud`（`CindyCloud`）**：云端 Cindy 沙盒主机（公网 `43.159.132.211:22`），仅个人 5 机单向 SSH 可达，严禁云间互联与反连。
 - **`iphone`（`Praise iPhone`）**：移动遥控端——回复必须**纯大白话、结论先行**；预览成品做成**自包含单文件 HTML**；给文件路径时必须附带结论或内容摘要。
 
 ## 3. 测试与 PR 交付铁律
