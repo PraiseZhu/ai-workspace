@@ -162,7 +162,7 @@ Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Cla
 
 - 开 PR、推送、转 Ready、合并、回复或修评审意见、给审查意见分级；
 - 建或改 issue、编写测试用例与判据（`testing-standard.md` 七要素）、按 SC 验收、写 PR 正文；
-- 改界面、交互流程、组件状态或动效（要出截图或 demo）：读「PR 纪律」里的界面证据一条，开工前就读，改前截图要在动代码前截；
+- 改界面、交互流程、组件状态或动效（要出截图或 demo）：读「PR 纪律」里「PR 按三档附界面证据」一条，开工前就读，改前截图要在动代码前截；
 - 跨设备派发独立会话（`m1-max`/`m3max` 开发、`praise-cloud`/`praise-playstation` 网关与跨机测试）、Orca Worker 或 subagent，或处理额度用完后的接力（`fleet-topology.md`）；
 - 在 Mivo 仓或 Mivo 服务器上做事；
 - 调用 KEEL 或 Jev；
