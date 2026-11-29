@@ -8,7 +8,7 @@
 - **唯一业务源码根**：`<AI_AGENT_ROOT>/Claude/projects/Project <Name>/`（直接在目标仓或 `.worktrees/<name>/` 操作，先读目标仓 `AGENTS.md` / `CLAUDE.md`，绝不在 `Antigravity/projects/` 复制业务源码）。
 - **治理控制面**：`<AI_AGENT_ROOT>/Codex/{plans,reviews,references,history,ai-infra}/`。
 - **三大共用规则真源**（位于 `<AI_AGENT_ROOT>/Claude/capabilities/source/global-rules/`，本文件仅做超长真源防截断导航，冲突一律以真源为准）：
-  1. `CLAUDE.md`（约 48 KB，超单文件自动加载上限，勿内联）：开 PR、推送、转 Ready、合并、审查分级（只修 P0/P1/P2，不修 P3）、任务 issue 与 `SC<n>`、Mivo 仓与服务器禁忌、KEEL / Jev、改界面、交互流程、组件状态或动效（截图与 demo，开工前读「PR 纪律」里「PR 按三档附界面证据」一条）、密码箱 `agent-secret` 前必读对应章节。
+  1. `CLAUDE.md`（约 48 KB，超单文件自动加载上限，勿内联）：开 PR、推送、转 Ready、合并、审查分级（只修 P0/P1/P2，不修 P3）、任务 issue 与 `SC<n>`、Mivo 仓与服务器禁忌、KEEL / Jev、改界面、交互流程、组件状态或动效（截图与 demo，开工前读「PR 纪律」里「PR 按三档附界面证据」一条，改前截图要在动代码前截）、密码箱 `agent-secret` 前必读对应章节。
   2. `fleet-topology.md`：8 台活跃计算节点与移动端的统一命名、既定分工、网关与执行机解耦规则、SSH 与硬件护栏。
   3. `testing-standard.md`：Mivo + Panoptes 七要素测试用例标准、8 条自动化铁律与跨机三级测试路由。
 
