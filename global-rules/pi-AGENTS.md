@@ -91,7 +91,7 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 | 部署 live、deploy live、sync live | `deploy-live` |
 | 模型说明书、改模型说明书、更新模型说明书、配置模型说明书 | `model-spec-editor` |
 | 摸底、项目摸底、项目概览、项目全景、project overview | `project-overview` |
-| qa 测试 | `qa-hifi-demo` |
+| qa 测试 | `qa-hifi-demo`（裸「qa」「测试」不触发；另外，改到交互流程、组件状态或动效、要出 demo 时主动调用（见 CLAUDE.md「PR 按三档附界面证据」）） |
 | AIGC周报、weekly aigc report、周会纪要贴图 | `weekly-aigc-report` |
 | show me | `show-me-wrap` |
 
