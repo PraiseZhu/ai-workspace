@@ -159,7 +159,7 @@
   - 不涉及：写「不涉及：<原因>」，一句话说清为什么看不出变化。
   - 样式：只改静态样式（颜色、间距、字号、图标、文案、固定布局），贴「改前 | 改后」并排截图，写明截图环境和没覆盖的场景。
   - 交互：动了交互流程、组件状态或动效，贴改前 / 改后对比截图，再附完整流程 demo。demo 一律用 `qa-hifi-demo` skill（qa 测试）做；改到交互就主动调用，不等用户说「qa 测试」这个触发词。
-  - demo 一律用 `node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" add ...` 存进总站，由 XD Sites 发布。PR 里贴本 PR 自己的 demo 地址 `https://pr-demos.workers.xd-sites.com/#/<owner>/<repo>/pr-<号>`，不贴总站首页。
+  - demo 一律用 `node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" add ...` 存进总站，按它打印的步骤用 XD Sites 发布。PR 里贴它打印的本 PR 地址（`https://pr-demos.workers.xd-sites.com/#/<owner>/<repo>/pr-<号>`），不贴总站首页。
   - 没有实机时，截图可以用 HTML 模拟：样式、颜色、文案取代码里的真实值，注明出处（文件:行），写明「HTML 模拟，非实机截图」。它不代替 issue 里要求的实机截图。
   - lead 验收和合并前核对都查这一项，缺了就判「要改」，不转 Ready、不合并。
 - **合并**：
