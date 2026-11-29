@@ -11,7 +11,10 @@ import {
   FLEET_DEVICES,
   GATEWAY_DEVICES,
   WINDOWS_BUNDLE_REPOS,
+  WORKSPACE_DOC_SUBDIRS,
+  MAX_WORKSPACE_FILE_BYTES,
   acquireSingleInstanceLock,
+  buildNodeScanSource,
   buildGatewayFinalizeScript,
   buildGatewayRepoProbeScript,
   buildGatewayRepoSyncScript,
@@ -924,4 +927,32 @@ test('WINDOWS_BUNDLE_REPOS distributes lethe (worktree-patrol) alongside project
       { key: 'lethe', relPath: 'Claude/capabilities/source/tools/worktree-patrol', repoSlug: 'lethe' },
     ],
   );
+});
+
+test('workspace doc scan picks up PR and issue templates so the other workstations receive them', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'sync-fleet-templates-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const templates = join(root, 'Claude/capabilities/source/templates');
+  mkdirSync(join(templates, 'examples'), { recursive: true });
+  writeFileSync(join(templates, 'pr-body.md'), '## 改了什么\n');
+  writeFileSync(join(templates, 'examples/pr-body-example.md'), '## 界面证据\n');
+  writeFileSync(join(templates, 'pr-body.md.bak'), 'old\n');
+  mkdirSync(join(root, 'Claude/capabilities/source/scripts'), { recursive: true });
+  writeFileSync(join(root, 'Claude/capabilities/source/scripts/pr-body.py'), 'print(1)\n');
+
+  const scan = (subdirs) => {
+    const script = join(root, 'scan.cjs');
+    writeFileSync(script, buildNodeScanSource(root, subdirs, MAX_WORKSPACE_FILE_BYTES));
+    return Object.keys(JSON.parse(execFileSync(process.execPath, [script], { encoding: 'utf8' }))).sort();
+  };
+
+  assert.deepEqual(scan(WORKSPACE_DOC_SUBDIRS), [
+    'Claude/capabilities/source/scripts/pr-body.py',
+    'Claude/capabilities/source/templates/examples/pr-body-example.md',
+    'Claude/capabilities/source/templates/pr-body.md',
+  ]);
+  // 撤掉模板目录这一项，模板就不会被采集，也就到不了另外四台电脑。
+  assert.deepEqual(scan(WORKSPACE_DOC_SUBDIRS.filter((d) => d !== 'Claude/capabilities/source/templates')), [
+    'Claude/capabilities/source/scripts/pr-body.py',
+  ]);
 });

@@ -159,6 +159,7 @@ export const WORKSPACE_DOC_SUBDIRS = [
   'Claude/reference/code-style',
   'Claude/reference/devices',
   'Claude/capabilities/source/scripts',
+  'Claude/capabilities/source/templates',
   'Claude/capabilities/source/bin',
 ];
 
@@ -648,7 +649,7 @@ async function probeDeviceAsync(dev, selfId) {
 
 // ── Remote / Local Manifest Scanner Script ──────────────────────────────────
 
-function buildNodeScanSource(rootDir, subdirs, maxBytes = MAX_SYNC_FILE_BYTES) {
+export function buildNodeScanSource(rootDir, subdirs, maxBytes = MAX_SYNC_FILE_BYTES) {
   return `
 const fs = require('fs');
 const path = require('path');
