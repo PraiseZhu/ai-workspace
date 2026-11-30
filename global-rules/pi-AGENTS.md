@@ -9,7 +9,7 @@
 
 ## 共用工作规则（必读真源）
 
-Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`），跨设备分工见同目录 `fleet-topology.md`，测试与跨机验证规范见同目录 `testing-standard.md`，本文件只写 Pi 的差异。每个会话第一次做下列任何一件事之前，先完整读一遍对应真源并照它执行；冲突以真源为准：开 PR、推送、转 Ready、合并、修评审意见；建或改 issue、写测试用例与判据；派发会话、Worker 或 subagent；在 Mivo 仓或服务器上做事；调用 KEEL 或 Jev；向用户汇报多个 PR / issue / 会话的进展。该文件里写给 Claude 的工具名，Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关调同名能力。
+Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`），跨设备分工见同目录 `fleet-topology.md`，测试与跨机验证规范见同目录 `testing-standard.md`，本文件只写 Pi 的差异。每个会话第一次做下列任何一件事之前，先完整读一遍对应真源并照它执行；冲突以真源为准：开 PR、推送、转 Ready、合并、修评审意见；建或改 issue、写测试用例与判据；改界面、交互流程、组件状态或动效（要出截图或 demo，读「PR 纪律」里「PR 按三档附界面证据」一条，开工前就读，改前截图要在动代码前截）；派发会话、Worker 或 subagent；在 Mivo 仓或服务器上做事；调用 KEEL 或 Jev；向用户汇报多个 PR / issue / 会话的进展。该文件里写给 Claude 的工具名，Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关调同名能力。
 
 ## 输出语言（MANDATORY）
 
@@ -91,7 +91,7 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 | 部署 live、deploy live、sync live | `deploy-live` |
 | 模型说明书、改模型说明书、更新模型说明书、配置模型说明书 | `model-spec-editor` |
 | 摸底、项目摸底、项目概览、项目全景、project overview | `project-overview` |
-| qa 测试 | `qa-hifi-demo` |
+| qa 测试 | `qa-hifi-demo`（裸「qa」「测试」不触发；另外，改到交互流程、组件状态或动效、要出 demo 时主动调用（见 CLAUDE.md「PR 按三档附界面证据」）） |
 | AIGC周报、weekly aigc report、周会纪要贴图 | `weekly-aigc-report` |
 | show me | `show-me-wrap` |
 

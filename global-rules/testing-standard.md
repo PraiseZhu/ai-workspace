@@ -69,4 +69,4 @@ bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck both   # 体检两台测
 - 改动了画布渲染、WebGL/Canvas2D、本地存储写锁（KV lock）或插件宿主桥接；
 - 子 issue 验收标准含 `browser-fixture`、`cindy-windows` 或跨平台 `contract` 项。
 
-纯文案、纯文档或纯单端局部样式微调只需跑第 1 级门禁（涉及界面变化按 PR 纪律附上截图或自包含 HTML demo）。
+纯文案、纯文档或纯单端局部样式微调只需跑第 1 级门禁（界面证据按 `CLAUDE.md`「PR 纪律」的三档附）。
