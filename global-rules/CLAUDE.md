@@ -193,7 +193,7 @@
 
 - Mivo 仓提前开 PR 默认保持 Draft。每个本机 session 必须持续推进到 CI 绿；CI 失败就继续修复、push、重跑。CI 全绿即可转为 Ready for review，不要求先满足服务器审查机进场条件（2026-10-25 定，适用于所有 Mivo PR）；验收机的修正 PR 由 prbot 在 CI 全绿后自己转 Ready。转 Ready 后由原会话用 GitHub 插件跟进到合并或关闭（2026-11-26 用户定，PraiseZhu/vigil#488）；交接证据（PR 状态和 CI 证据）仍然要报。
 - 转 Ready 后继续负责（2026-11-26 用户定，PraiseZhu/vigil#488）：作者 session（包括验收机的 prbot）转 Ready 后继续负责 CI 失败和确认成立的 P0/P1/P2 意见（含 Greptile / 服务器审查 `review-pr` 的意见），只修这些，作者不为它们转回 Draft。每次推送前跑仓库门禁和受影响的测试；一轮只推一次。只有作者自己决定要大改时，才按仓库规则转回 Draft 收回 PR；改完重新推到 CI 绿、转 Ready，并重新报告交接证据。
-- 常驻机接管（2026-11-26，PraiseZhu/vigil#488：离线 15 分钟由用户定，不换回与 6 次停手按该 issue 计划默认）：没有原会话、或原电脑离线满 15 分钟的 PR，由常驻机（`m4-pro`）上的 PR 总管安排专属会话接管，接管后固定由它跟到合并，不再换回原会话。同一个 PR 修复推送满 6 次仍未收敛，总管让跟进方停手并飞书通知用户。
+- 常驻机接管（2026-11-26，PraiseZhu/vigil#488：离线 15 分钟由用户定，不换回按该 issue 计划默认；停手次数 11 由用户 2026-11-29 定，PraiseZhu/vigil#507）：没有原会话、或原电脑离线满 15 分钟的 PR，由常驻机（`m4-pro`）上的 PR 总管安排专属会话接管，接管后固定由它跟到合并，不再换回原会话。同一个 PR 修复推送满 11 次仍未收敛，总管让跟进方停手并飞书通知用户；中途不再按次数要求核对根因或换人。
 - Mivo 每个 PR 按 CODEOWNERS 自动请求 Art Support 团队审查，由新审查机代表（审查机对别人的 PR 没有 P0、也没有未转 issue 的 P1/P2 时以 PraiseZhu 身份 Approve）。agent 不用 PraiseZhu 身份对 Mivo PR 提交 Approve（见「合并」）：团队成员一 Approve，Art Support 请求就被标为已审，看起来像审查机已经审过。
 
 ## Mivo 服务器操作禁忌（2026-10-20）
