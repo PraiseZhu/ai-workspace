@@ -20,7 +20,7 @@
 - **`praise-cloud`（`GoogleCloud`）**：Claude `MAX / PRO` 订阅主网关（组并发上限 10），兼 `Devin` 转发和 Linux `bwrap`/BFF/探针测试（`flock` 单槽串行）。**`praise-playstation`（`Playstation`）**：仅保留 `Devin` 备选和 Windows 分片/打包/浏览器冒烟，不承担 Claude 订阅转发；**严禁触碰或放开 `LocationLock` 定位锁**。跨机送测统一在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud|win|both>`，不手拼 ssh 命令。
 - **`m2-air`（`M2 AIR`）**：家里 7×24 常驻台，宿主「Wi-Fi 管家」（家里网络 + Windows Cindy 保活 + 全设备 8 台 SSH 通道零 token 守护与双控制面秒修），兼随行与 `agy` 调研/多模态机动机。
 - **`bwh-la`（`Praise Linux`）**：6C/8G（+8G Swap）/160G/5T 全网干净出口节点兼 **Claude 2 号兜底**（本地并发上限 5，`Devin` 组不变）（`user-1000.slice` 硬限 4C/5.5G），仍**不派重型构建、浏览器、定时任务或非授权 SSH**；例外以 `fleet-topology.md` 的 `bwh-la` 一行为准。
-- **`cindy-cloud`（`CindyCloud`）**：云端 Cindy 沙盒主机（公网 `43.159.132.211:22`），仅个人 5 机单向 SSH 可达，严禁云间互联与反连。
+- **`cindy-cloud`（`CindyCloud`）**：腾讯云 Cindy 沙盒主机（Tailscale `100.79.54.16`，`tag:cloud-vps`），仅个人 5 机单向 SSH 可达，严禁云间互联与反连；**严禁跑任何 Claude / Google（含 Antigravity）模型**，仅限 `fleet-topology.md` 指定白名单模型。
 - **`iphone`（`Praise iPhone`）**：移动遥控端——回复必须**纯大白话、结论先行**；预览成品做成**自包含单文件 HTML**；给文件路径时必须附带结论或内容摘要。
 
 ## 3. 测试与 PR 交付铁律
