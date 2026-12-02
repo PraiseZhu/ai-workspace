@@ -7,7 +7,7 @@ references/lens-assignment.md 复述值未同步，派工照旧值填错模型�
 ## T0-T5 任务分类
 
 原生 subagent frontmatter 只认模型别名 `haiku/sonnet/opus`，无 effort 字段；effort 只存在于
-Orca 层（各自 skill 的 SKILL.md 或 `orca-fanout/routing.json`，见下）。
+Orca 层（各自 skill 的 SKILL.md 或智能路由 `praise-*`，见下）。
 
 | 类型 | 判断权/输入 | 典型任务 | 默认模型 | 升档条件 |
 |---|---|---|---|---|
@@ -47,7 +47,7 @@ twitter CLI 不可用或需要模型兜底时以这条承接，不静默换用�
 |---|---|
 | 原生 subagent（本地文件型） | 各 agent frontmatter 的 `model` 字段本身 |
 | 原生 subagent（内置型，无本地文件） | **无真相源**，必须由派工方显式传 `model`，见下 |
-| 通用 Orca worker | `capabilities/source/skills/claude-active/orca-fanout/routing.json` |
+| 通用 Orca worker | Cindy 智能路由 `praise-*`：定义在 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`，派工规则见 `orca-model-routing.md` |
 | Orca worker 权限（bypass vs 自动审批） | Cindy Worker 创建偏好；改法见 `orca-model-routing.md`「Worker 权限默认」。一律 `bypassPermissions`，禁止默认 `auto` |
 | PR 审查 | 目标仓当前规则与用户明确选择的流程；见 `pr-submit-gate.md`。本地无全局三审，不默认转入批准执行；`submit-pr` 已归档 |
 | review-pr 巡审/预扫 | Review-PR 仓 `SKILL.md` 与 `pr-rules.json`（R1 预扫已落地；巡审会话由 mini schedule 预设跑在 `deepseek/deepseek-v4-pro`，`prescan.enabled` 默认关闭） |
@@ -69,8 +69,8 @@ twitter CLI 不可用或需要模型兜底时以这条承接，不静默换用�
 | `statusline-setup` | 配置工具 | `haiku` |
 
 **网关例外（2026-11-01/02 实测，2026-11-22 钩子已适配）**：lead 跑在 Cindy AI 网关（xd）上时，裸 `model: "sonnet"` 会报 400 Invalid model name。
-遇到这个错误不要反复重试：T1–T4 任务改派 Orca Worker（按 `routing.json` 对应档），或在派发说明里写明原因后传完整模型 ID（如 `claude-sonnet-5` / `anthropic/claude-sonnet-5-5`）或改用 `opus`。
-`pre-agent-model-route` hook 现已放行同档完整模型 ID 及 `sonnet` 档在网关上的 `opus` 降级兜底，不会再死锁。
+遇到这个错误不要反复重试：T1–T4 任务改派 Orca Worker（按 `orca-model-routing.md` 选智能路由），或在派发说明里写明原因后传完整模型 ID（如 `claude-sonnet-5` / `anthropic/claude-sonnet-5-5`）或改用 `opus`。
+`pre-agent-model-tier` hook 现已放行同档完整模型 ID 及 `sonnet` 档在网关上的 `opus` 降级兜底，不会再死锁。
 
 配套自查两条：
 

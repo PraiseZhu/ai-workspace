@@ -120,7 +120,7 @@ def main():
 
     key_hooks = [
         "mcp-health-check", "pre-compact", "skill-yaml-validate",
-        "secret-detection", "governance-capture", "pre-agent-model-route",
+        "secret-detection", "governance-capture", "pre-agent-model-tier",
         "session-end-marker", "vault-pollution-guard"
     ]
     for i, h in enumerate(key_hooks):

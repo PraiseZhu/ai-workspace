@@ -158,6 +158,13 @@ function ensureSymlinkOrCopy(
   }
 }
 
+// Files this repo used to install into ~/.claude but has since deleted. The shared dirs other than rules/
+// rules-lib are not exact mirrors (they keep machine-local files), so retired files are removed by name.
+export const RETIRED_CLAUDE_FILES = [
+  'commands/model-route.md', // routing.json era, replaced by smart routes (PraiseZhu/ai-workspace#56)
+  'scripts/hooks/pre-agent-model-route.js', // renamed to pre-agent-model-tier.js (#56)
+];
+
 function isJunkName(name) {
   return (
     name === '.DS_Store' ||
@@ -495,6 +502,13 @@ export function applyHarnessLive(opts = {}) {
         mirrorDeleteExact: true,
       });
     }
+  }
+  summary.retiredClaudeFilesRemoved = [];
+  for (const rel of RETIRED_CLAUDE_FILES) {
+    const target = join(claudeDir, ...rel.split('/'));
+    if (!existsSync(target)) continue;
+    if (!dryRun) rmSync(target, { force: true });
+    summary.retiredClaudeFilesRemoved.push(rel);
   }
 
   // 5. Non-destructive ~/.claude/settings.json merge

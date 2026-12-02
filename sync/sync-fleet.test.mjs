@@ -357,8 +357,8 @@ test('applyHarnessLive installs Antigravity global rules (<24KB), fleet/testing 
   }
 });
 
-test('pre-agent-model-route accepts full gateway model IDs and sonnet->opus gateway fallback while blocking downgrades', () => {
-  const hook = require(join(REPO_ROOT, 'claude', 'scripts', 'hooks', 'pre-agent-model-route.js'));
+test('pre-agent-model-tier accepts full gateway model IDs and sonnet->opus gateway fallback while blocking downgrades', () => {
+  const hook = require(join(REPO_ROOT, 'claude', 'scripts', 'hooks', 'pre-agent-model-tier.js'));
 
   assert.equal(hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'code-reviewer', model: 'sonnet' } }).exitCode, 0);
   assert.equal(
@@ -383,13 +383,11 @@ test('pre-agent-model-route accepts full gateway model IDs and sonnet->opus gate
   assert.equal(hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'planner', model: 'haiku' } }).exitCode, 2);
 
   const orcaGate = require(join(REPO_ROOT, 'claude', 'scripts', 'hooks', 'orca-worker-model-gate.js'));
-  const summary = orcaGate.routingSummary({
-    review: { model: 'deepseek/deepseek-flash:discount', effort: 'max' },
-    adjudicate: { model: 'claude-opus-5-5', effort: 'medium' },
-    pr_merge: { model: 'retired-should-not-appear', effort: 'high' },
+  const summary = orcaGate.routesSummary({
+    routes: [{ id: 'praise-review', name: '审查' }, { id: 'praise-e2e' }, { name: 'no-id-should-not-appear' }],
   });
-  assert.match(summary, /adjudicate=claude-opus-5-5\/medium/);
-  assert.doesNotMatch(summary, /pr_merge|retired-should-not-appear/);
+  assert.equal(summary, 'praise-review（审查）、praise-e2e');
+  assert.match(orcaGate.routesSummary(null), /读取失败/);
 });
 
 test('gateway roster includes praise-cloud (with runner) and bwh-la (harness-only), disjoint from the 5 workstations', () => {
@@ -916,6 +914,39 @@ test('applyHarnessLive preserves local-only skills by backing up an existing rea
   const secondEntry = second.links.find((l) => l.linkPath === skillsLink);
   assert.equal(secondEntry?.action, 'unchanged');
   assert.equal(secondEntry?.backupPath, undefined);
+});
+
+test('applyHarnessLive removes retired ~/.claude files (model-route command, old hook name) and keeps local ones', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-retired-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const homeDir = join(root, 'home');
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const claudeDir = join(homeDir, '.claude');
+  mkdirSync(join(claudeDir, 'commands'), { recursive: true });
+  mkdirSync(join(claudeDir, 'scripts', 'hooks'), { recursive: true });
+  writeFileSync(join(claudeDir, 'commands', 'model-route.md'), '# old /model-route\n');
+  writeFileSync(join(claudeDir, 'scripts', 'hooks', 'pre-agent-model-route.js'), '// old\n');
+  writeFileSync(join(claudeDir, 'commands', 'my-local.md'), '# machine-local command\n');
+
+  const res = applyHarnessLive({ repoRoot: REPO_ROOT, homeDir, aiAgentDir, platform: 'linux', dryRun: false });
+
+  assert.deepEqual(res.retiredClaudeFilesRemoved, ['commands/model-route.md', 'scripts/hooks/pre-agent-model-route.js']);
+  assert.equal(existsSync(join(claudeDir, 'commands', 'model-route.md')), false);
+  assert.equal(existsSync(join(claudeDir, 'scripts', 'hooks', 'pre-agent-model-route.js')), false);
+  assert.equal(readFileSync(join(claudeDir, 'commands', 'my-local.md'), 'utf8'), '# machine-local command\n');
+  assert.equal(existsSync(join(claudeDir, 'scripts', 'hooks', 'pre-agent-model-tier.js')), true);
+  assert.equal(
+    readFileSync(join(claudeDir, 'rules', 'orca-model-routing.md'), 'utf8'),
+    readFileSync(join(REPO_ROOT, 'claude', 'rules', 'orca-model-routing.md'), 'utf8'),
+  );
+  const settings = JSON.parse(readFileSync(join(claudeDir, 'settings.json'), 'utf8'));
+  const commands = Object.values(settings.hooks).flat().flatMap((g) => g.hooks.map((h) => h.command));
+  assert.ok(commands.some((c) => c.includes('pre-agent-model-tier.js')));
+  assert.equal(commands.some((c) => c.includes('pre-agent-model-route.js')), false);
+
+  // dry run reports nothing left to remove
+  const again = applyHarnessLive({ repoRoot: REPO_ROOT, homeDir, aiAgentDir, platform: 'linux', dryRun: true });
+  assert.deepEqual(again.retiredClaudeFilesRemoved, []);
 });
 
 test('WINDOWS_BUNDLE_REPOS distributes lethe (worktree-patrol) alongside project-skills and ai-workspace', () => {
