@@ -15,6 +15,8 @@
 
 Mivo 仓 `canvas`、`joint` 范围的 PR 必须提交 `modules/canvas/docs/pr/<PR号>/review.md` 和 `qa.md`。`mivo`、`docs` 范围只提醒。交接文件使用 `schema: mivo-pr-handoff/v1`，逐项填写 `Q1..Qn`，用 `.github/mivo-review/handoff-check.mjs` 校验。未附交接文件或在其他仓库时，在 PR 正文「验收对照」按同一标准写明：
 
+老仓遗留 PR 仍用迁移前的交接路径 `docs/pr/<PR号>/`。
+
 | 要素 | 填写标准 |
 |---|---|
 | **1. `层次`** | 只能取固定 8 个枚举之一：`static` \| `unit` \| `contract` \| `browser-fixture` \| `cindy-mac` \| `cindy-windows` \| `paid` \| `github-live`。其中 **`unit`、`contract`、`browser-fixture` 三层会被 Panoptes 自动化验收机直接拉起复跑**；`cindy-mac` / `cindy-windows` / `paid` / `github-live` 属实机或外网黑盒层，需写明实机证据或标明人工手测范围 |
@@ -53,13 +55,16 @@ Mivo 仓 `canvas`、`joint` 范围的 PR 必须提交 `modules/canvas/docs/pr/<P
 ### 跨机送测统一入口（2026-11-22 起）
 
 ```bash
-# 在作者 Mac（m1-max / m3max）的仓库目录里执行；--ref 默认 HEAD，--cmd 默认 npm run test:unit
+# 新仓：在 xindong/cindy-mivo-plugin 的本地仓库中执行，默认跑 mise run test:canvas
+bash ~/.claude/scripts/fleet/fleet-pr-test.sh run both --ref <分支或SHA>
+# 老仓：默认 npm run test:unit，也可指定定向测试
 bash ~/.claude/scripts/fleet/fleet-pr-test.sh run both --ref <分支或SHA> --cmd "npm run test:unit -- <测试文件>"
 bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck both   # 体检两台测试机
 ```
 
 - 脚本把 `<ref>` 的文件树打成一个独立快照提交（git bundle）传到测试机，测试机不需要 GitHub 登录，也不受 `ssh praise-cloud` 在各台 Mac 上以 root 还是 ubuntu 登录的影响。快照提交以测试机底仓那一版为父提交（只传改动），取不到底仓那一版时没有父提交（传完整包），所以 Git 历史只有一两层，不是真实提交历史；依赖完整 Git 历史的测试（如按提交记录生成内容）不要用跨机送测，改在作者 Mac 或 CI 上跑。快照包放在测试账号的私有临时目录，跑完即删。
-- 退出码：`0` 全部通过，`1` 有测试失败，`2` 参数错误，`3` 测试没跑成（打包、传输或连接失败，测试机排队超时或磁盘不足）。完整日志存在 `<仓>/_tmp/fleet-pr-test/`，终端只显示每台机器最后 40 行和一行结论。
+- 本机 `origin` 指向新仓时，执行器用 `Project Cindy-Mivo-Plugin` 底仓，跑 `mise run install:canvas` 和默认测试任务；从 fork 或镜像送测时显式加 `--repo xindong/cindy-mivo-plugin`。自定义 `--cmd` 也在 mise 环境里跑。测试账号须预先备好新仓、mise、`mise.toml` 指定的 Node 和新仓私有依赖的访问权限；缺环境不回退老仓，不自动安装工具。老仓送测方式不变。
+- 退出码：`0` 全部通过，`1` 有测试失败，`2` 参数错误，`3` 测试没跑成（打包、传输或连接失败，测试机缺环境、排队超时或磁盘不足）。完整日志存在 `<仓>/_tmp/fleet-pr-test/`，终端只显示每台机器最后 40 行和一行结论。
 - PR 正文「已验证」按本节要求写：运行设备、`fleet-pr-test.sh` 命令和退出码。
 - 执行器真源在 `PraiseZhu/ai-workspace` 的 `claude/scripts/fleet/runners/`，由同步管家装到测试机，不在测试机上手改；旧的云端调用方式（带 `--repo`、`--ref` 参数直接调云端执行器）和放在 Windows `AI-Agent` 顶层 `scripts` 目录里的旧执行器都已停用。
 

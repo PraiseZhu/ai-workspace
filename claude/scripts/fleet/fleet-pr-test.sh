@@ -3,11 +3,12 @@
 #
 # 用法：
 #   bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud|win|both> [--repo-dir <仓目录>] [--ref <分支或SHA>]
-#        [--cmd "<测试命令>"] [--timeout <秒>]
+#        [--repo <owner/repo>] [--cmd "<测试命令>"] [--timeout <秒>]
 #   bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck <cloud|win|both>
 #   bash ~/.claude/scripts/fleet/fleet-pr-test.sh install <cloud|win|both>
 #
-#   --repo-dir 默认当前目录所在仓；--ref 默认 HEAD；--cmd 默认 "npm run test:unit"；--timeout 默认 900 秒。
+#   --repo-dir 默认当前目录所在仓；--ref 默认 HEAD；--timeout 默认 900 秒。
+#   --cmd 默认 npm run test:unit；origin 为 xindong/cindy-mivo-plugin 时默认 mise run test:canvas。
 #
 # 做法：本机把 <ref> 的文件树做成单提交快照（git bundle，带 .git，测试机不需要登录 GitHub）；测试机有底仓时
 #       只打增量包（排除底仓已有的文件）→ scp 到测试机临时目录 →
@@ -76,9 +77,10 @@ trap cleanup EXIT
 
 # 测试机底仓 HEAD（执行器 --base-head）；连不上或没有底仓时为空
 remote_base_head() {
+  local repo_opt="$2"
   case "$1" in
-    cloud) cloud_ssh "$CLOUD_RUNNER --base-head" 2>/dev/null ;;
-    win) win_bash "bash \"$WIN_RUNNER\" --base-head" 2>/dev/null ;;
+    cloud) cloud_ssh "$CLOUD_RUNNER$repo_opt --base-head" 2>/dev/null ;;
+    win) win_bash "bash \"$WIN_RUNNER\"$repo_opt --base-head" 2>/dev/null ;;
   esac | tr -d '\r' | tail -n 1
 }
 
@@ -119,7 +121,7 @@ make_snapshot_for() {
 }
 
 run_cloud() {
-  local sha="$1" cmd="$2" timeout="$3" bundle="$5"
+  local sha="$1" cmd_opt="$2" timeout="$3" bundle="$5" repo_opt="$6"
   local rdir rc=0
   # 快照包放进测试账号 ubuntu 的私有临时目录（0700），网关账号 cindy 等其他账号读不到未发布的源码
   rdir=$(cloud_ssh "sudo -n -u $CLOUD_TEST_USER mktemp -d /tmp/fleet-pr-test-XXXXXX" 2>/dev/null | tr -d '\r' | tail -n 1)
@@ -134,32 +136,38 @@ run_cloud() {
     cloud_ssh "sudo -n -u $CLOUD_TEST_USER rm -rf $rdir" >/dev/null 2>&1 || true
     return 3
   fi
-  cloud_ssh "$CLOUD_RUNNER --bundle $rdir/snap.bundle --sha $sha --timeout $timeout --cmd $(printf '%q' "$cmd")" || rc=$?
+  cloud_ssh "$CLOUD_RUNNER$repo_opt --bundle $rdir/snap.bundle --sha $sha --timeout $timeout$cmd_opt" || rc=$?
   cloud_ssh "sudo -n -u $CLOUD_TEST_USER rm -rf $rdir" >/dev/null 2>&1 || true
   return "$rc"
 }
 
 run_win() {
-  local sha="$1" cmd="$2" timeout="$3" id="$4" bundle="$5"
+  local sha="$1" cmd_opt="$2" timeout="$3" id="$4" bundle="$5" repo_opt="$6"
   local rc=0
   win_bash "mkdir -p '$WIN_TMP_BASH'" >/dev/null || { echo "连不上 $WIN_BASH_HOST"; return 3; }
   scp -q "${SSH_OPTS[@]}" "${WIN_SCP_OPTS[@]}" "$bundle" "$WIN_BASH_HOST:$WIN_TMP_SCP/$id.bundle" || { echo "上传快照包到 $WIN_BASH_HOST 失败"; return 3; }
-  win_bash "bash \"$WIN_RUNNER\" --bundle '$WIN_TMP_BASH/$id.bundle' --sha $sha --timeout $timeout --cmd $(printf '%q' "$cmd"); rc=\$?; rm -f '$WIN_TMP_BASH/$id.bundle'; exit \$rc" || rc=$?
+  win_bash "bash \"$WIN_RUNNER\"$repo_opt --bundle '$WIN_TMP_BASH/$id.bundle' --sha $sha --timeout $timeout$cmd_opt; rc=\$?; rm -f '$WIN_TMP_BASH/$id.bundle'; exit \$rc" || rc=$?
   return "$rc"
 }
 
 cmd_run() {
   local target="${1:-}"
   [ $# -gt 0 ] && shift
-  local ref="HEAD" cmd="npm run test:unit" timeout=900 repo_arg=""
+  local ref="HEAD" cmd="npm run test:unit" cmd_given=0 timeout=900 repo_arg="" repo=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --repo-dir | --ref | --cmd | --timeout)
+      --repo-dir | --repo | --ref | --cmd | --timeout)
         [ $# -ge 2 ] || die 2 "${1} 缺少取值"
         case "$1" in
           --repo-dir) repo_arg="$2" ;;
+          --repo)
+            case "$2" in
+              xindong/mivo-canvas-plugin | xindong/cindy-mivo-plugin) repo="$2" ;;
+              *) die 2 "不支持的 --repo：$2" ;;
+            esac
+            ;;
           --ref) ref="$2" ;;
-          --cmd) cmd="$2" ;;
+          --cmd) cmd="$2"; cmd_given=1 ;;
           --timeout) timeout="$2" ;;
         esac
         shift 2
@@ -174,6 +182,25 @@ cmd_run() {
   local sha
   sha=$(git -C "$REPO_DIR" rev-parse --verify --quiet "${ref}^{commit}") || die 2 "找不到提交：$ref"
 
+  local origin repo_opt="" cmd_opt
+  if [ -z "$repo" ]; then
+    origin=$(git -C "$REPO_DIR" config --get remote.origin.url 2>/dev/null || true)
+    case "${origin%.git}" in
+      https://github.com/xindong/cindy-mivo-plugin | ssh://git@github.com/xindong/cindy-mivo-plugin | git@github.com:xindong/cindy-mivo-plugin)
+        repo="xindong/cindy-mivo-plugin"
+        ;;
+    esac
+  fi
+  if [ "$repo" = xindong/cindy-mivo-plugin ]; then
+    repo_opt=" --repo xindong/cindy-mivo-plugin"
+  fi
+  if [ -n "$repo_opt" ] && [ "$cmd_given" -eq 0 ]; then
+    cmd="mise run test:canvas"
+    cmd_opt=""
+  else
+    cmd_opt=" --cmd $(printf '%q' "$cmd")"
+  fi
+
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/fleet-pr-test.XXXXXX")
   local id logdir t kind
   id="$(date +%Y%m%d-%H%M%S)-$$"
@@ -182,7 +209,7 @@ cmd_run() {
   # 变量紧跟中文时一律加花括号：bash 3.2 在 UTF-8 环境下会把中文当成变量名的一部分
   echo "fleet-pr-test: 提交 ${sha:0:9}，目标 ${targets}，命令：${cmd}"
   for t in $targets; do
-    make_snapshot_for "$t" "$sha" "$(remote_base_head "$t")"
+    make_snapshot_for "$t" "$sha" "$(remote_base_head "$t" "$repo_opt")"
     kind=$(cat "$WORK/$t.kind")
     echo "fleet-pr-test: ${t} 快照包 $(du -h "$WORK/snap-$t.bundle" | cut -f1 | tr -d ' ')（${kind}）"
   done
@@ -192,7 +219,7 @@ cmd_run() {
     (
       trap - EXIT
       rc=0
-      "run_$t" "$(cat "$WORK/$t.sha")" "$cmd" "$timeout" "$id" "$WORK/snap-$t.bundle" >"$logdir/$id-$t.log" 2>&1 || rc=$?
+      "run_$t" "$(cat "$WORK/$t.sha")" "$cmd_opt" "$timeout" "$id" "$WORK/snap-$t.bundle" "$repo_opt" >"$logdir/$id-$t.log" 2>&1 || rc=$?
       echo "$rc" >"$WORK/$t.rc"
     ) &
     pids+=("$!")

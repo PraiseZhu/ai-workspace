@@ -164,8 +164,13 @@
   - 没有实机时，截图可以用 HTML 模拟：样式、颜色、文案取代码里的真实值，注明出处（文件:行），写明「HTML 模拟，非实机截图」。它不代替 issue 里要求的实机截图。
   - lead 验收和合并前核对都查这一项，缺了就判「要改」，不转 Ready、不合并。
 - **合并**：
-  - 用户说「合并」走 `pr-merge`。迁移前已开启的老仓 PR 按上述定义收尾。合并伙伴（Mini）只接新 Mivo 仓的 PR。其他仓由说「合并」的会话自己合：required checks 全绿、mergeable 为 CLEAN，并按本节的非 Mivo 仓档位取得当前 head 所需的审查结论，缺的先派 Orca Worker 补齐，再用 gh 合（2026-11-07 用户定；按档位 2026-11-30 用户定）。没有 `local-review` 检查的仓，标准照旧：当前 head 的单审和 e2e 都通过才合，不写检查。单审模型按审查档、按 lead 的 harness 取（2026-11-18 用户定：不再限定 GPT，审查 Worker 加载 review-pr skill 只审不合），不按作者换（2026-11-15 用户定：换家检查由批准执行的 lead 验收承担，取代 11-14「作者是 GPT 的 PR 单审改由 Claude 做」）。这是合并标准，不是开 PR 的门槛。`pr-merge` skill 正文更新前，以这里为准。
-  - **新 Mivo 仓的合并条件（用户 2026-12-02 定）**：PR 只指向 `main`，有当次授权后交 Mini 合并伙伴 squash 合并。合并前核对当前 head 的 `mivo-policy`、`mivo-verify` 和 `review-pr` 均通过，取得所需的代码负责人批准，并解决审查讨论。推送后旧批准失效，最新推送须由其他人批准，分支须跟上 `main`。`status:awaiting-author`、`status:ci-running`、`status:ci-failed`、`status:conflict`、`status:threads-open`、`status:needs-human` 和 `review:merge-ready` 归新仓检查维护，不能代替检查、批准或合并授权。
+  - 用户说「合并」走 `pr-merge`。切换前 Mini 合并伙伴照常接老仓的单；切换后接新 Mivo 仓的单。迁移前已开启的老仓 PR 按上述定义在老仓收尾，不走新仓接单流程。其他仓由说「合并」的会话自己合：required checks 全绿、mergeable 为 CLEAN，并按本节的非 Mivo 仓档位取得当前 head 所需的审查结论，缺的先派 Orca Worker 补齐，再用 gh 合（2026-11-07 用户定；按档位 2026-11-30 用户定）。没有 `local-review` 检查的仓，标准照旧：当前 head 的单审和 e2e 都通过才合，不写检查。单审模型按审查档、按 lead 的 harness 取（2026-11-18 用户定：不再限定 GPT，审查 Worker 加载 review-pr skill 只审不合），不按作者换（2026-11-15 用户定：换家检查由批准执行的 lead 验收承担，取代 11-14「作者是 GPT 的 PR 单审改由 Claude 做」）。这是合并标准，不是开 PR 的门槛。`pr-merge` skill 正文更新前，以这里为准。
+  - **新 Mivo 仓的合并条件（用户 2026-12-02 定）**：PR 只指向 `main`；合并前分支须跟上 `main`，解决审查讨论，当前 head 的 `mivo-policy`、`mivo-verify` 和 `review-pr` 均须通过。有当次授权后按本节交 Mini 合并伙伴 squash 合并。批准分三种：
+    - **仓库 admin 改自己负责的模块**：自己负责到底，不要求别人批准或做维护者确认。
+    - **非 admin 触发产品门**：由新仓 admin 做维护者确认，GitHub 或 Slack 留言都可放行；Slack 留言人的 GitHub 身份须能核对。维护者确认不替代需要的代码负责人批准。
+    - **非 admin 未触发产品门**：不需要维护者确认，由模块负责人批准并负责合并。
+    - 需要批准的 PR，推送后旧批准失效，最新推送须由其他人批准。作者权限读不到时按非 admin 处理。
+    - Mini 在新仓只认审查机 PraiseBuild 在当前 head 打的 `mivo-review:merge-ready` 作为接单信号；非 admin 作者还要同一 head 有新仓检查（`github-actions[bot]`）打的 `review:merge-ready`。`review:merge-ready` 和六个 `status:*` 标签归新仓检查维护；这些标签不替代检查、所需批准或合并授权。
   - **非 Mivo 仓按档位合并（用户 2026-11-30 定，PraiseZhu/vigil#511）。** 新 Mivo 仓和按老规则收尾的老仓 PR 不适用。
     - 谁写档位：常驻机（`m4-pro`）上的 PR 总管用 GitHub App PraiseWatch，在 PR 当前 head 上写名为 `local-review` 的检查，档位记在检查里（免审 / 单审 / 单审 + e2e）。合并流程只认 PraiseWatch 写在当前 head 上的最新一条；读取失败或 head 对不上就停下不合，不能当作没有检查。
     - 档位怎么定：按改动文件自动分，一个 PR 取所有文件里的最高档。免审：只改文档、说明、注释、issue / PR 模板；只要单审：改代码但不碰对外行为；单审 + e2e：会运行、影响用户的路径。拿不准往高档算。分档清单放在 `m4-pro` 的总管配置里，不放进被审的仓，PR 的改动本身改不了档位。
@@ -183,7 +188,7 @@
 
 适用于本地 review、服务器审查机、合并后 QA、云端 App（含 Greptile 等）及其反馈处理。所有反馈先核实真实性，再按实际影响归级；来源标签、工具评分和审查状态不直接决定严重度。
 
-**唯一来源**：Mivo 仓的分级（本地自审、服务器审查机、跟进会话与 PR 总管、合并后 QA）以 `PraiseZhu/Review-PR` 的 `mivo/config/severity.md` 为准。读新仓 `xindong/cindy-mivo-plugin` 的变量 `MIVO_REVIEW_SKILL_SHA` 指定的版本。该提交来自 `PraiseZhu/Review-PR` 的 `main`，且包含新仓档案，不沿用老仓的 SHA。下表是它的摘要，其他仓按下表；两者冲突以 `severity.md` 为准（用户 2026-10-23 定）。
+**唯一来源**：Mivo 仓的分级（本地自审、服务器审查机、跟进会话与 PR 总管、合并后 QA）以 `PraiseZhu/Review-PR` 的 `mivo/config/severity.md` 为准。新仓 PR 读 `xindong/cindy-mivo-plugin` 的 `MIVO_REVIEW_SKILL_SHA` 指定的版本；该提交来自 `PraiseZhu/Review-PR` 的 `main`，且包含新仓档案。老仓遗留 PR 仍按老仓的分级版本。下表是摘要，其他仓按下表；两者冲突以 `severity.md` 为准（用户 2026-10-23 定）。
 
 | 等级 | 统一定义 | 默认处理 |
 |------|----------|----------|
@@ -204,7 +209,7 @@
 - 转 Ready 后继续负责（2026-11-26 用户定，PraiseZhu/vigil#488）：作者 session（包括验收机的 prbot）转 Ready 后继续负责 CI 失败和确认成立的 P0/P1/P2 意见（含 Greptile / 服务器审查 `review-pr` 的意见），只修这些，作者不为它们转回 Draft。每次推送前跑仓库门禁和受影响的测试；一轮只推一次。只有作者自己决定要大改时，才按仓库规则转回 Draft 收回 PR；改完重新推到 CI 绿、转 Ready，并重新报告交接证据。
 - 常驻机接管（2026-11-26，PraiseZhu/vigil#488：离线 15 分钟由用户定，不换回按该 issue 计划默认；停手次数 11 由用户 2026-11-29 定，PraiseZhu/vigil#507）：没有原会话、或原电脑离线满 15 分钟的 PR，由常驻机（`m4-pro`）上的 PR 总管安排专属会话接管，接管后固定由它跟到合并，不再换回原会话。同一个 PR 修复推送满 11 次仍未收敛，总管让跟进方停手并飞书通知用户；中途不再按次数要求核对根因或换人。
 - GitHub 按 `.github/CODEOWNERS` 的匹配路径请求审查。Canvas 页端代码、资源和模块文档由 `@xindong/art-support` 审查；Panel、公共模块、根工程和 Canvas 目录内列出的工程例外由 `@xindong/digital-it-oa-dev` 审查。跨职责的 `joint` 改动由受影响的负责人共同审查。
-- 服务器审查机在当前 head 没有 P0、也没有尚未按规则转 issue 跟进的 P1/P2，且其他放行条件都满足时，才用配置的 PraiseZhu 或 PraiseBuild App 身份提交 Approve。审查身份不能自批。受保护路径先由作者以外的维护者放行。审查机的通过结论不替代代码负责人批准；Agent 不用 PraiseZhu 身份替代码负责人或审查机提交 Approve。
+- 服务器审查机在当前 head 没有 P0、也没有尚未按规则转 issue 跟进的 P1/P2，且满足「新 Mivo 仓的合并条件」中的产品门要求后，才给出通过结论，并由 PraiseBuild 在当前 head 打 `mivo-review:merge-ready`。审查身份不能自批。审查结论不替代所需的代码负责人批准；Agent 不用 PraiseZhu 身份替代码负责人或审查机提交 Approve。
 
 ## Mivo 服务器操作禁忌（2026-10-20）
 

@@ -7,8 +7,8 @@
 # 红线：只读核验定位锁；绝不修改、停用或触碰 \Praise\LocationLock 与 C:\ProgramData\LocationLock。
 #
 # 用法（一般由作者 Mac 上的 fleet-pr-test.sh 代调）：
-#   bash ~/.claude/scripts/fleet/runners/win-pr-test.sh --selfcheck | --base-head
-#   bash ~/.claude/scripts/fleet/runners/win-pr-test.sh --bundle <快照包> --sha <提交> [--cmd "<命令>"] [--timeout <秒>] [--wait <秒>]
+#   bash ~/.claude/scripts/fleet/runners/win-pr-test.sh [--repo <owner/repo>] --selfcheck | --base-head
+#   bash ~/.claude/scripts/fleet/runners/win-pr-test.sh [--repo <owner/repo>] --bundle <快照包> --sha <提交> [--cmd "<命令>"] [--timeout <秒>] [--wait <秒>]
 # 退出码：测试命令本身的退出码（0 为通过）；2 参数错误；3 快照包不可读；4 排队超时。
 set -euo pipefail
 
@@ -114,12 +114,33 @@ SHA=""
 CMD="npm run test:unit"
 TIMEOUT=900
 WAIT_SECS=600
+NEW_MIVO=0
+if [ "${1:-}" = --repo ]; then
+  case "${2:-}" in
+    xindong/mivo-canvas-plugin) ;;
+    xindong/cindy-mivo-plugin)
+      NEW_MIVO=1
+      BASE_REPO="${FLEET_PR_TEST_CINDY_MIVO_BASE:-/d/Users/praise/AI-Agent/Claude/projects/Project Cindy-Mivo-Plugin}"
+      CMD="mise run test:canvas"
+      if ! git -C "$BASE_REPO" rev-parse --verify HEAD >/dev/null 2>&1 || [ ! -e "$BASE_REPO/.git" ]; then
+        echo "[win-pr-test] 缺少新仓检出 xindong/cindy-mivo-plugin：$BASE_REPO" >&2
+        exit 3
+      fi
+      if ! command -v mise >/dev/null 2>&1; then
+        echo "[win-pr-test] 缺少 mise：测试账号的 PATH 中找不到 mise" >&2
+        exit 3
+      fi
+      ;;
+    *) echo "不支持的 --repo：${2:-空}" >&2; exit 2 ;;
+  esac
+  shift 2
+fi
 while [ $# -gt 0 ]; do
   case "$1" in
     --selfcheck) selfcheck; exit $? ;;
     --base-head)
       # 给作者 Mac 判断能否只传增量快照包：打印底仓 HEAD，没有底仓打印 NONE
-      if [ -d "$BASE_REPO/.git" ]; then git -C "$BASE_REPO" rev-parse HEAD; else echo NONE; fi
+      if [ "$NEW_MIVO" -eq 1 ] || [ -d "$BASE_REPO/.git" ]; then git -C "$BASE_REPO" rev-parse HEAD; else echo NONE; fi
       exit 0
       ;;
     --bundle) BUNDLE="${2:-}"; shift 2 ;;
@@ -160,7 +181,7 @@ echo "$$" > "$LOCK_DIR/pid"
 
 WORK_DIR="$(mktemp -d "$TMP_ROOT/work-XXXXXX")"
 trap 'rm -rf "$WORK_DIR" "$LOCK_DIR"' EXIT INT TERM
-if [ -d "$BASE_REPO/.git" ]; then
+if [ "$NEW_MIVO" -eq 1 ] || [ -d "$BASE_REPO/.git" ]; then
   # 共享底仓对象：作者 Mac 送来的增量快照包只带底仓没有的文件
   git clone -q --no-checkout --shared "$BASE_REPO" "$WORK_DIR/repo"
   git -C "$WORK_DIR/repo" fetch -q "$BUNDLE" '+refs/heads/*:refs/remotes/snap/*'
@@ -170,14 +191,34 @@ fi
 git -C "$WORK_DIR/repo" -c advice.detachedHead=false checkout -q --detach "$SHA"
 cd "$WORK_DIR/repo"
 
-if [ -f package-lock.json ]; then
+if [ "$NEW_MIVO" -eq 1 ]; then
+  if [ ! -f mise.toml ]; then
+    echo "[win-pr-test] 新仓快照缺少 mise.toml" >&2
+    exit 3
+  fi
+  export MISE_TRUSTED_CONFIG_PATHS="$PWD" MISE_AUTO_INSTALL=0
+  if ! mise where node >/dev/null; then
+    echo "[win-pr-test] 缺少 mise.toml 指定的 Node，请先为测试账号准备好运行环境" >&2
+    exit 3
+  fi
+  echo "[win-pr-test] 安装依赖（mise run install:canvas）"
+  timeout 600 mise run install:canvas
+elif [ -f package-lock.json ]; then
   echo "[win-pr-test] 安装依赖（npm ci）"
   timeout 600 npm ci --prefer-offline --no-audit --no-fund
 fi
 
 echo "[win-pr-test] $(git log -1 --format=%s)，运行：$CMD"
 set +e
-timeout "$TIMEOUT" bash -lc "$CMD"
+if [ "$NEW_MIVO" -eq 1 ]; then
+  if [ "$CMD" = "mise run test:canvas" ]; then
+    timeout "$TIMEOUT" mise run test:canvas
+  else
+    timeout "$TIMEOUT" mise exec -- bash -c "$CMD"
+  fi
+else
+  timeout "$TIMEOUT" bash -lc "$CMD"
+fi
 rc=$?
 set -e
 if [ "$rc" -eq 0 ]; then
