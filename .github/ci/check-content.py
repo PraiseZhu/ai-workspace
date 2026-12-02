@@ -33,6 +33,7 @@ if kind == 'backup':
         'claude/scripts/tests/handoff.test.mjs',
         'claude/scripts/lib/execution-result-mutation.js',
         'claude/scripts/tests/execution-result-mutation.test.js',
+        'claude/scripts/tests/orphan-chrome-check.test.mjs',
     ]:
         p = root / script_rel
         assert p.is_file(), f'Missing required script: {script_rel}'
@@ -41,4 +42,6 @@ if kind == 'backup':
     subprocess.run(['node', '--test', 'claude/scripts/tests/execution-result-mutation.test.js'], check=True)
     subprocess.run(['node', '--test', 'claude/scripts/tests/handoff.test.mjs'], check=True)
     subprocess.run(['node', '--test', 'sync/sync-fleet.test.mjs'], check=True)
+    subprocess.run(['bash', '-n', 'claude/scripts/fleet/orphan-chrome-check.sh'], check=True)
+    subprocess.run(['node', '--test', 'claude/scripts/tests/orphan-chrome-check.test.mjs'], check=True)
     print('All canonical templates, scripts, and unit tests passed.')
