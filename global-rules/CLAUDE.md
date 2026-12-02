@@ -76,7 +76,7 @@
 - 异步回执：拿到成功回执才算派出或送达。给忙碌的会话发消息，回执是 queued 就已送达，不重发；要改内容用排队消息的 update 或 steer。
 - 记忆统一用 Cindy 记忆（`cindy_memory`，2026-11-01 用户定）。claude-mem 已卸载，它的注入和故障提示一律忽略、不转述。`~/.claude/projects/*/memory/` 下的旧文件记忆只作历史参考，不再写入。多步骤进度用当前宿主的 plan / todo。
 - GitHub 身份：用户 2026-11-05 定「自动化调用 GitHub 接口用 GitHub App，不用个人账号」。新写或改动的自动化按此执行；App 凭证的取法先看验收机仓现有接入，查不到就问用户，不猜。现有脚本里仍走个人令牌的部分（看板读写、合并、配额查询）尚未迁移，例外清单待用户定。
-- 密钥、token、私钥、账号、各类 ID（2026-11-19 用户定「agent 别再问我要」，2026-11-22 更新单基准库策略）：先查密钥目录，不先问用户。`agent-secret find <词>`（代码里的变量名、Devin 密钥名、中文用途都能搜）、`list`、`info <名字>` 给出用途、谁在用、去哪拿；目录是 `~/.config/agent-secrets/catalog.yaml`（明文，不含值），值在同目录加密的 `vault.sops.yaml`。用值只走 `agent-secret run <名字>... -- <命令>`（只注入这条命令的环境变量），不解密到文件、不打印、不放进命令行参数；要粘到网页用 `agent-secret copy <名字>`，推 Devin 云端用 `agent-secret push-devin <名字>`。缺值时跑 `agent-secret missing`，把全部缺项和去哪拿一次列给用户，请他把值复制到剪贴板，再跑 `agent-secret set <名字> --from-clipboard`；不让用户把值贴进对话。state 是 retired / not_needed 的条目不找用户要。用到目录里没有的新密钥或 ID：先在 catalog 登记（purpose、used_by、where_to_get），再 set，最后跑 `agent-secret check`。**多机策略（2026-11-22 用户定）**：密码箱目前正在整理更新，多设备同步策略尚未启用，**全设备统一以 `m1-max` 上的库为唯一权威基准，暂不跨机同步 `~/.config/agent-secrets/`**。在非 `m1-max` 设备上查不到或 `command -v agent-secret` 为空时，不另建平行新库，先核对环境变量或注明需在 `m1-max` 查验。
+- 密钥、token、私钥、账号、各类 ID（2026-11-19 用户定「agent 别再问我要」，2026-12-02 主库迁到 M4 PRO）：先查密钥目录，不先问用户。`agent-secret find <词>`（代码里的变量名、Devin 密钥名、中文用途都能搜）、`list`、`info <名字>` 给出用途、谁在用、去哪拿；目录是 `~/.config/agent-secrets/catalog.yaml`（明文，不含值），值在同目录加密的 `vault.sops.yaml`。用值只走 `agent-secret run <名字>... -- <命令>`（只注入这条命令的环境变量），不解密到文件、不打印、不放进命令行参数；要粘到网页用 `agent-secret copy <名字>`，推 Devin 云端用 `agent-secret push-devin <名字>`。缺值时跑 `agent-secret missing`，把全部缺项和去哪拿一次列给用户，请他把值复制到剪贴板，再跑 `agent-secret set <名字> --from-clipboard`；不让用户把值贴进对话。state 是 retired / not_needed 的条目不找用户要。用到目录里没有的新密钥或 ID：先在 catalog 登记（purpose、used_by、where_to_get），再 set，最后跑 `agent-secret check`。**主库（2026-12-02 用户定）**：密钥库主库在常开的 `m4-pro`，暂不跨机同步 `~/.config/agent-secrets/`；`m1-max` 旧库已改名只读备份，不再使用。在其他设备上要用密钥时 `ssh m4-pro` 后用登录 shell 跑（`zsh -lic "agent-secret …"`，非登录 shell 的 python3 没有 PyYAML）；查不到时不另建平行新库，注明需在 `m4-pro` 查验。
 - 已知环境坑（实测；跨机器先核对）：
   - 部分 Mac 没装 `rg`：先 `command -v rg`，没有就用 `git grep` 或限定目录的 `grep -r`。不在整个 `~/AI-Agent` 上全盘 grep，会超时。
   - 提交身份只用 `PraiseZhu <290989140+PraiseZhu@users.noreply.github.com>`（推送报 GH007 邮箱隐私时也换成它）。不要自己拼邮箱：`praise@users.noreply.github.com` 这类不带数字 ID 的旧格式会被 GitHub 算到同名的陌生账号上（2026-11-19 查实：github.com/praise 因此出现在 Mivo 贡献者里）。个人工作机全局已配；全局 pre-commit 钩子 `hook.author-guard`（脚本 `capabilities/source/scripts/git-author-guard.sh`）会拦这类邮箱，需 git ≥ 2.54，git 2.50 上不生效。
@@ -87,7 +87,7 @@
   - `cindy_exec` 的 Bash 连续 300 秒没有输出就会被中止：前台长等待每 30 秒左右打印一行进度，单次调用控制在 280 秒内，分几次接着等；等 CI 直接用 `wait-ci.mjs`（见「委派」）。
   - Mac 的 shell 是 zsh：变量后面紧跟冒号要写成 `${H}:path`（`$H:path` 里的 `:a`、`:h` 会被当成路径修饰符展开，`git show $H:argus/...` 曾因此报错）；参数不以 `=` 开头（`echo ==X` 会被当成 `=命令` 展开报 not found）。
   - SSH 别名：四台 Mac 互连用 `m1-max`、`m3max`、`m4-pro`、`m2-air`（兼容旧别名 `Praise-Mini` → `m4-pro`、`Praise-MacAir` → `m2-air`，裸 `ssh mini` 不可用）；Windows PC 执行 Bash 走 `praise-win-bash`（配了 RemoteCommand，命令只能经标准输入送进去）、传文件走 `praise-playstation`。云端为 `praise-cloud`，2026-11-26 起公网 22 端口已关闭、全设备统一走 Tailscale 内网 `100.74.184.112` + `StrictHostKeyChecking yes`（登录账号：`m2-air` 是 `ubuntu`，`m1-max`、`m3max`、`m4-pro` 与 Windows PC 是 `root`）。跨机测试一律用 `fleet-pr-test.sh`（云端执行器遇到 root 自动切到 ubuntu）；其他远程命令写明目标账号（`sudo -n -u ubuntu` / `sudo -n -u cindy`），不假设登录账号。
-  - `list_available_models` 和 `list_projects` 一次返回全部条目（几十个模型、几十个项目的完整路径）：派工模型以 `orca-fanout/routing.json` 为准，`list_available_models` 只在要核对某台设备有没有某个模型时查，带 `agent` 参数、每台设备每轮最多一次；`list_projects` 每台设备每轮最多一次，拿到结果后按目录名定位，不重复查（2026-11-18 复盘：一轮里各查两次，返回内容占了大量上下文）。
+  - `list_available_models` 和 `list_projects` 一次返回全部条目（几十个模型、几十个项目的完整路径）：派工模型以智能路由 `praise-*` 为准（定义在 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`），`list_available_models` 只在要核对某台设备有没有某个模型或某条路由时查，带 `agent` 参数、每台设备每轮最多一次；`list_projects` 每台设备每轮最多一次，拿到结果后按目录名定位，不重复查（2026-11-18 复盘：一轮里各查两次，返回内容占了大量上下文）。
   - 查聊天记录（cindy_helper 的 `search_chat_history`）每条命中默认带前后各 2 条原文和计费元数据，`limit` 先用 3 以内、再按需翻页（`limit: 8` 曾返回 6 万多字）；只找某个数或某句话时加 `context_radius: 0`（2026-11-15 `limit: 3` 仍返回约 3 万字）。`get_chat_history` 每条消息同样带计费元数据，会话重建过的还带整段交接说明：只看对话内容时 `limit` 用 5 以内、`roles` 只取要看的一方，再按 `nextCursor` 翻页（2026-11-16 拉 8 条返回约 2.5 万字）。工具结果超限时会存到会话宿主的路径，`cindy_exec` 读不到，只能缩小查询重来。
 
 ## 委派
@@ -97,12 +97,13 @@
 
 | 任务 | 通道 | 模型与设备从哪取 |
 |------|------|------------|
-| 推进 issue（1 个子 issue = 1 个 PR = 1 个会话；默认 git + gh，不走 KEEL，遇到取舍问 Jev；见 `open-issue` §6） | 独立 Cindy 会话（`send_to_session` 新建；代码落盘在 `m1-max` 或并行溢出分流 `m3max`） | 模型取自 `orca-fanout/routing.json` 的 `session.<类型>`（界面、混合主走 `GoogleCloud` 的 Claude 订阅，`Praise Linux` 兜底，逻辑主走 `M4 PRO` 共享的 `Art Cindy` GPT；具体模型、强度、网关只看 `routing.json`）；其他按用户点名 |
-| 审查、单测、裁决（读本机工作树） | Orca Worker（不填跨机 `execution_device_id`，传网关 `agent_device_id`） | `orca-fanout/routing.json` 对应档 |
+| 推进 issue（1 个子 issue = 1 个 PR = 1 个会话；默认 git + gh，不走 KEEL，遇到取舍问 Jev；见 `open-issue` §6） | 独立 Cindy 会话（`send_to_session` 新建；开在 `m3max`，满了分流 `m4-pro`） | 智能路由按执行类型取：界面、混合 `praise-write-ui`，逻辑 `praise-write-logic`，小改动 `praise-small-ui` / `praise-small-logic`（规则见 `rules/orca-model-routing.md`）；其他按用户点名 |
+| 审查、单测（读本机工作树） | Orca Worker（传 `model_group`，不填跨机 `execution_device_id`） | 智能路由：审查 `praise-review`（高风险 `praise-review-deep`），e2e `praise-e2e`；没有裁决档，各执一词时主控自己判，拿不准问 Jev |
+| 电脑操控手测（Mac、Windows、Linux 实机点界面） | 主控派一个 `praise-handtest` Worker 或会话；Linux 在 `cindy-cloud` 上测，同一块屏幕一次只派一个，限时 15 分钟 | `praise-handtest`（DeepSeek → MiMo V2.6 Pro → 千问 4 Max），不用 Opus；见 `global-rules/testing-standard.md` |
 | 跨平台 PR 测试（Linux 沙盒/BFF/探针；Windows 分片/打包/浏览器冒烟） | 作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud\|win\|both>`；需要在测试机上交互排查时才 `send_to_session` 到 `GoogleCloud` / `Playstation` | 按 `global-rules/testing-standard.md` 三级测试路由执行 |
 | 其余一次性任务 | native subagent | Claude 看 `rules/agent-dispatch.md`；Codex、Pi、Antigravity 看各自入口 |
 
-- 主控（lead）的模型由各台电脑上的 Cindy 模型组「Lead Agent」决定（2026-11-15 用户定）：用户日常默认在 `m1-max` 开主控会话并选它。派工不经过模型组，Worker 和执行会话的模型全部取自 `orca-fanout/routing.json`，任务类型的判断标准见 `orca-fanout/references/task-kinds.md`。
+- 主控（lead）的模型由各台电脑上的 Cindy 模型组「Lead Agent」决定（2026-11-15 用户定）。`m1-max` 只做交互入口（常带去开会、会断网），主控和执行会话开在 `m3max`（第一主力），`m3max` 满了分流 `m4-pro`（第二主力）（2026-12-02 用户定）。派工统一用智能路由 `praise-*`（2026-12-02 用户定，规则见 `rules/orca-model-routing.md`），任务类型的判断标准见 `orca-fanout/references/task-kinds.md`。
 - lead 盘点多个 issue、PR、会话的进展或完成度时，默认派子代理只读查，主线程只汇总（用户多次说「派 sub 查」）。
 - 派给 Worker、子代理、执行会话的任务默认带这组禁做，除非任务本身就是它：不在主检出跑 `git clean`、`git reset --hard`、`git stash`、`git checkout -- .`；不删未入库文件（`.cindy-worktrees/`、`_tmp/` 曾被 `git clean -ffd` 误删）；只写分配给它的工作树和目标仓 `_tmp/`，不往 `/tmp` 写交付物；`kill`/`pkill` 只针对自己启动的进程。
 - 等 CI、本地预检、长测试时，在本轮前台等到结果（或用工具自带的等待），不把等待放进后台后就结束本轮。等 GitHub CI 用 `node ~/AI-Agent/Claude/capabilities/source/scripts/wait-ci.mjs --repo <owner/name> --pr <号> [--head <sha>] [--allow-pending <检查名,…>]`，不手写 `for … sleep` 轮询（2026-11-18 用户定，全入口通用）：单次最多等 270 秒、每 30 秒打一行进度，最后只回一行结论；退出码 0 全过、1 有失败、2 还没跑完（再调一次接着等）、3 PR 版本变了、4 参数或 gh 出错。
@@ -116,19 +117,21 @@
 - 派发时还没有 PR 就先写 `<人话任务名>丨<MMDD>`，并在指令里写明：开出 PR 后马上用 cindy_helper 的 `set_current_session_title` 补上 `#<PR号>-`。接手已有 PR 的会话派发时就带 PR 号；不开 PR 的任务一直不带前缀。
 - 显式传 `project_path`，取目标仓主目录对应的 Cindy 项目，让会话进这个项目的分栏。先 `list_projects` 查，没有或 `hidden:true` 就先 `create_project` 登记或恢复。项目置顶由用户在侧栏项目菜单操作，工具不能置顶。
 - 归档：PR 合并前不归档派出的会话，派发方验收通过也不归档（2026-11-07 用户定）。PR 合并后，批准执行的 lead 按 `to_archive` 归档；漏掉的和其他派发会话由扫地僧归档（Cindy 连带归档它的 worker）。被接替的旧会话按上一节处理。
-- 扫地僧：`m1-max`、`m4-pro` 各跑一份（2 分钟秒清加每日收口），各自只清本机的会话、分支和工作树。`m3max` 目前没有扫地僧，也没有别的清理守护（2026-11-22 核实）：往 `m3max` 派活前先跑设备体检，剩余磁盘低于 `50 GB` 时先回收已合并的工作树；在 `m3max` 上推进的 PR 合并后，由该会话按 `cleanup-branch` 收尾。PR 已合并：会话归档，本地分支和工作树存证后全部清掉，未提交内容也清；远端分支不在清理范围，要删按「删除远程分支」的授权单独处理。PR 还开着、正在运行、置顶的不动。工具：`capabilities/source/scripts/dispatched-sessions.mjs`、`capabilities/source/tools/worktree-patrol/scripts/merged-cleanup.mjs`。
+- 扫地僧：`m3max`、`m4-pro` 各跑一份（2 分钟秒清加每日收口），各自只清本机的会话、分支和工作树；`m1-max` 上的扫地僧等它手上的 PR 合完后停（2026-12-02 用户定）。往 `m3max` 派活前仍先看剩余磁盘，低于 `50 GB` 时先回收已合并的工作树。PR 已合并：会话归档，本地分支和工作树存证后全部清掉，未提交内容也清；远端分支不在清理范围，要删按「删除远程分支」的授权单独处理。PR 还开着、正在运行、置顶的不动。工具：`capabilities/source/scripts/dispatched-sessions.mjs`、`capabilities/source/tools/worktree-patrol/scripts/merged-cleanup.mjs`。
 
 ## 网络设备群分工与跨机协同（2026-11-22 用户定）
 
 全设备群的完整分工矩阵、`deviceId`、网关与执行机解耦规则及硬件护栏唯一真源在同目录 **`global-rules/fleet-topology.md`**（取代原「Linux 主机只当网关」单机条款），跨设备派工前必读，核心红线如下：
 
 1. **各司其职**：
-   - **`m4-pro`（`M4 PRO`，历史代号 Mini）**：专职自动化总控中枢（常驻 Cindy 伙伴、定时任务、AKB2）兼全设备共享 `Art Cindy` GPT 网关宿主；手工交互会话不把本地重编译或普通 PR 开发塞到 `m4-pro`。
-   - **`m1-max`（`M1 MAX`，历史代号 Pro）与 `m3max`（`M3 MAX`）**：主力推进 PR 双机。日常交互默认在 `m1-max`；并发活跃 PR 超过 2 个或需跑大内存构建时分流至 `m3max`（`m3max` 可用磁盘 `< 50 GB` 时先回收旧工作树）。
+   - **`m4-pro`（`M4 PRO`，历史代号 Mini）**：自动化总控中枢（常驻 Cindy 伙伴、定时任务、AKB2）兼全设备共享 `Art Cindy` GPT 网关宿主、密钥库主库；推进 PR 的**第二主力**：`m3max` 满了（并发活跃 PR 多、磁盘或内存紧张）才分流过来，不抢自动化资源。
+   - **`m3max`（`M3 MAX`）**：推进 PR 的**第一主力**（14 核 / 96 GB），主控会话和执行会话默认都开在这里；可用磁盘 `< 50 GB` 时先回收旧工作树。
+   - **`m1-max`（`M1 MAX`，历史代号 Pro）**：**只做交互入口**（2026-12-02 用户定：常带去开会、会断网）。用户在这里看进度、下指令，不在这里开主控或执行会话、不跑构建和测试。
    - **`praise-cloud`（`GoogleCloud`，Linux）**：Claude `MAX / PRO` 订阅主网关（组并发上限 10），兼 `Devin` 转发和 Linux PR 测试。**`praise-playstation`（`Playstation`，Windows PC）**：保留 `Devin` 备选和 Windows PR 测试，不再承担 Claude 订阅转发。
    - **`m2-air`（`M2 AIR`，历史代号 Air）**：家里 7×24 常驻台，宿主「Wi-Fi 管家」（家里网络 + Windows Cindy 保活 + 全设备 8 台 SSH 通道零 token 守护与双控制面秒修），兼随行与 Antigravity（`agy`）调研/多模态机动机。
    - **`bwh-la`（`Praise Linux`，`223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c`，6C / 8GB + 8GB Swap / 160GB / 5TB）**：全网干净出口节点（Xray + Unbound + Tailscale Exit Node），兼 Claude 订阅 **2 号兜底**（本地 `limit=5`，PC 暂停，云端首位；`Devin` 组不变，`user-1000.slice` 硬限 `400% CPU / 5.5GB RAM`）。仍**严禁派发重型构建、无头浏览器、Orca Worker、业务定时任务或非授权业务 SSH**；SSH 例外见 `fleet-topology.md` 的 `bwh-la` 一行。
-   - **`cindy-cloud`（`CindyCloud`，腾讯云，Tailscale `100.79.54.16`，公网 `43.159.132.211:22` 应急）**：云端 Cindy 沙盒主机；仅个人 5 机经 Tailscale 内网单向 SSH 可达（`.ssh/cindy-owner-authorized-keys` + ED25519 指纹钉死 + `ForwardAgent no`），三云均挂 `tag:cloud-vps` 严禁互联与反连个人设备；**严禁跑任何 Claude / Google（含 Antigravity）模型或借用海外网关**，仅限本机保留白名单模型（DeepSeek / 千问 4 Max / Grok 4.6 & xAI Personal / MiMo V2.6 / GLM 5.4，见 `fleet-topology.md`）。
+   - **`cindy-cloud`（`CindyCloud`，腾讯云，Tailscale `100.79.54.16`，公网 `43.159.132.211:22` 应急）**：云端 Cindy 沙盒主机；仅个人 5 机经 Tailscale 内网单向 SSH 可达（`.ssh/cindy-owner-authorized-keys` + ED25519 指纹钉死 + `ForwardAgent no`），三云均挂 `tag:cloud-vps` 严禁互联与反连个人设备；**严禁跑任何 Claude / Google（含 Antigravity）模型或借用海外网关**，仅限本机保留白名单模型（DeepSeek / 千问 4 Max / Grok 4.6 & xAI Personal / MiMo V2.6 / GLM 5.4，见 `fleet-topology.md`）；负责 **Linux 电脑操控手测**（`praise-handtest`，2026-12-02 用户定）。
+   - **`praise-playstation`（`Playstation`，Windows PC）** 另当 **Antigravity 额度池**：`m3max`、`m4-pro` 借用它的 Gemini 4 Neon / Carbon / Hydrogen（智能路由的审查、e2e 候选）。
 2. **网关与执行机解耦**：`agent_device_id` 管模型进程跑在哪个网关，`device` / `execution_device_id` 管代码与测试跑在哪块硬盘。当主控模型本身跑在远程网关时，Cindy 禁止 `create_worker` 跨设备传 `execution_device_id`（报 `INVALID_PARAMS`），跨机推进 PR 或跨机跑测试一律走 `send_to_session` 或确定性 SSH 测试脚本。
 3. **测试机硬护栏**：跨机测试统一经 `fleet-pr-test.sh` 送测；`praise-cloud` 执行器（`/usr/local/bin/run-pr-test`）经 `flock` 单槽串行排队并自动清理 `/tmp/pr-test-*`，Windows 执行器的锁和临时目录在 `D:/Users/praise/_tmp/fleet-pr-test/`（不放进 `AI-Agent` 顶层）；`praise-playstation` 严禁触碰或放宽 `LocationLock` 定位锁；不在两台网关兼测试机上挂常驻业务定时任务。
 
@@ -136,9 +139,9 @@
 
 完整规范见同目录 **`global-rules/testing-standard.md`**（对齐 Mivo 门禁与 [`PraiseZhu/panoptes`](https://github.com/PraiseZhu/panoptes) 自动化验收标准），核心铁律如下：
 
-1. **执行 Agent 必须写清用例与判据**：提审或转正式前，每条验收项必须写齐七要素——`层次`（`static | unit | contract | browser-fixture | cindy-mac | cindy-windows | paid | github-live` 8 枚举之一）、`前置`、`步骤`、`期望（看得见）`、`期望（看不见）`、`失败判据`、`反证`（撤掉哪处生产改动后哪个测试怎么红）与 `自动化` 精确路径。严禁留 `TODO` 或「功能正常」空话。
+1. **执行 Agent 必须写清用例与判据**：提审或转正式前，每条验收项必须写齐七要素——`层次`（`static | unit | contract | browser-fixture | cindy-mac | cindy-windows | cindy-linux | paid | github-live` 9 枚举之一）、`前置`、`步骤`、`期望（看得见）`、`期望（看不见）`、`失败判据`、`反证`（撤掉哪处生产改动后哪个测试怎么红）与 `自动化` 精确路径。严禁留 `TODO` 或「功能正常」空话。
 2. **自动化测试硬红线**：必须真实调用生产函数并独立手算期望值（非静态层禁源码字符串正则匹配）；修 Bug 必过「带修复绿、撤修复红」反证；禁新增 `≥10ms` 真实 `setTimeout`（用 `vi.useFakeTimers()`）；Node 25+ 下统一跑 `npm run test:unit`；多调用方共享函数必补不 mock 被改模块的 `contract` 测试。
-3. **三级跨机验证**：第 1 级在作者 Mac（`m1-max` / `m3max`）跑快速单测、类型与交接校验；第 2 级涉后端/沙盒/BFF/探针或全量回归派 `praise-cloud`；第 3 级涉跨平台路径/打包/画布渲染/浏览器夹具派 `praise-playstation`。第 2、3 级统一在作者 Mac 上用 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud|win|both> --ref <提交> --cmd "<命令>"` 送测（打单提交快照包传过去，测试机不需要 GitHub 登录，单槽排队，跑完自动清理），不手拼 ssh 命令。PR 正文每条「已验证」注明运行设备、命令与退出码。
+3. **三级跨机验证**：第 1 级在作者 Mac（`m3max` / `m4-pro`）跑快速单测、类型与交接校验；第 2 级涉后端/沙盒/BFF/探针或全量回归派 `praise-cloud`；第 3 级涉跨平台路径/打包/画布渲染/浏览器夹具派 `praise-playstation`。第 2、3 级统一在作者 Mac 上用 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud|win|both> --ref <提交> --cmd "<命令>"` 送测（打单提交快照包传过去，测试机不需要 GitHub 登录，单槽排队，跑完自动清理），不手拼 ssh 命令。PR 正文每条「已验证」注明运行设备、命令与退出码。
 
 ## 自动化上线的完成证据（2026-10-26）
 
