@@ -38,9 +38,9 @@ Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Cla
 
 `create_worker` / `create_workers` / 原生 `subagent` 默认不用 opus 或 fable；用户当次点名精确 model id 时可以用（2026-11-12 用户定，由「绝不能」改为默认；原因待补）（含 `claude-opus-*`、`opus`、`claude-fable-*`、`fable`）。
 
-模型必须现读 Cindy 设置 + 本地 `orca-fanout/routing.json`（`model-route show` 或 Read `/Users/praise/AI-Agent/Claude/capabilities/source/skills/claude-active/orca-fanout/routing.json`），禁止凭记忆填。
+派工统一传 Cindy 智能路由 `model_group`（`praise-*`，2026-12-02 用户定；传路由时由路由选模型，不受上一条「默认不用 opus」限制）：角色 → 路由的对应表和例外见 `~/.claude/rules/orca-model-routing.md`，路由定义在 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`，禁止凭记忆填模型。
 
-「Claude / 单审 / 用 Claude 审」不是模型 ID，不覆盖 routing.json。用户没给出精确 model id 时走该档基线；一旦显式传 model，必须等于当前该档（含 fallbacks 顺序）；用户当次点名精确 model id 时按点名。
+「Claude / 单审 / 用 Claude 审」不是模型 ID，不覆盖智能路由，照常传对应 `praise-*` 路由；用户当次点名精确 model id 时改传 `agent` + `model` + `effort`，不传 `model_group`。
 
 ## 建议诚实性（MANDATORY）
 
@@ -120,7 +120,7 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 | 公众号、推文、微信文章、微信排版、草稿箱 | `wewrite` |
 | 抓推特、读推文、这条推特、tweet | `tweet` |
 | 用 goal skill 执行、goal、追求目标、目标模式 | `goal`（本轮动作是执行目标时；否定、讨论/引用不触发。立刻 Read `/Users/praise/.agents/skills/goal/SKILL.md`） |
-| 派 worker、create_worker、create_workers、派 sub | `orca-fanout`（派工前必须 `model-route show` 或 Read `/Users/praise/AI-Agent/Claude/capabilities/source/skills/claude-active/orca-fanout/routing.json`，禁止凭记忆填模型；默认不用 opus/fable，用户当次点名除外） |
+| 派 worker、create_worker、create_workers、派 sub | `orca-fanout`（派工传智能路由 `model_group`（`praise-*`），对应表见 `~/.claude/rules/orca-model-routing.md`，禁止凭记忆填模型；默认不用 opus/fable，用户当次点名除外） |
 
 表中 skill 若 `~/.claude/skills/<name>/SKILL.md` 不存在：明说该 skill 不在 live，停止，不要用过期副本或其它名字顶替。
 

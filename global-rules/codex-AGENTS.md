@@ -163,7 +163,7 @@ Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Cla
 - 开 PR、推送、转 Ready、合并、回复或修评审意见、给审查意见分级；
 - 建或改 issue、编写测试用例与判据（`testing-standard.md` 七要素）、按 SC 验收、写 PR 正文；
 - 改界面、交互流程、组件状态或动效（要出截图或 demo）：读「PR 纪律」里「PR 按三档附界面证据」一条，开工前就读，改前截图要在动代码前截；
-- 跨设备派发独立会话（`m1-max`/`m3max` 开发、`praise-cloud`/`praise-playstation` 网关与跨机测试）、Orca Worker 或 subagent，或处理额度用完后的接力（`fleet-topology.md`）；
+- 跨设备派发独立会话（`m3max`/`m4-pro` 开发、`praise-cloud`/`praise-playstation` 网关与跨机测试）、Orca Worker 或 subagent，或处理额度用完后的接力（`fleet-topology.md`）；
 - 在 Mivo 仓或 Mivo 服务器上做事；
 - 调用 KEEL 或 Jev；
 - 向用户汇报多个 PR、issue、会话的进展。
@@ -226,26 +226,26 @@ stat -f '%N %z %Sm' /Users/praise/.codex/AGENTS.md /Users/praise/.codex/config.t
 
 ## Orca 跨 Agent 路由（所有 Codex 会话）
 
-当任务明确走通用 Orca worker 路由，或 role 是 `developer` / `reviewer` / `tester` 并要求按共享模型档派工时，使用 Orca worker，不用 native subagent 冒充跨 agent 路由。用户明确要一次性 native subagent 时仍走 native subagent；不要拿持久 worker 顶替。PR 合并不派合并 Worker，按共用规则「合并」交接。
+当任务明确走通用 Orca worker 路由，或 role 是 `developer` / `reviewer` / `tester` 并要求按共享智能路由派工时，使用 Orca worker，不用 native subagent 冒充跨 agent 路由。用户明确要一次性 native subagent 时仍走 native subagent；不要拿持久 worker 顶替。PR 合并不派合并 Worker，按共用规则「合并」交接。
 
-唯一取值真源：`/Users/praise/AI-Agent/Claude/capabilities/source/skills/claude-active/orca-fanout/routing.json`。Claude 和 Codex 共读这一份，不在 `/Users/praise/.codex` 复制第二份模型表。
+派工统一用 Cindy 智能路由（`praise-*`，2026-12-02 用户定，PraiseZhu/ai-workspace#52）：给 `mcp__cindy_orca__create_worker` / `create_workers` 传 `model_group`，不再同时传 `agent`、`model`、`provider_id`、`agent_device_id`、`execution_device_id`。路由定义唯一真源在 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`，Claude、Codex、Pi 共用这一份，不在 `~/.codex` 复制第二份模型表。
 
-派工前必须重新读取真源并按下表定档：
-
-| role | 路由档 |
+| role / 任务 | 路由 id |
 |------|--------|
-| `developer` | `execute` |
-| `reviewer` | `review` |
-| `tester` | `e2e` |
-| `arbiter`（裁决） | `adjudicate` |
+| `developer`：界面或混合 | `praise-write-ui` |
+| `developer`：逻辑 | `praise-write-logic` |
+| `developer`：小改动 | `praise-small-ui` / `praise-small-logic` |
+| `reviewer` | `praise-review`（高风险用 `praise-review-deep`） |
+| `tester` | `praise-e2e` |
+| 电脑操控手测 | `praise-handtest` |
 
-审核档按当前 **lead agent** 解析：lead 是 Codex 且存在 `review.when_lead.codex` 时使用该条件对象，否则使用顶层 `review`；Claude Code lead 使用 `review.when_lead.claude-code`（存在时）。裁决档同理：Codex lead 取 `adjudicate.when_lead.codex`（存在时），否则取顶层 `adjudicate`。不再按 lead 模型的 `gpt-` 前缀切换，`when_lead.gpt` 已退役。无法确认 lead agent 时停止并问清，不得猜。
+没有裁决档，也不按 lead 的引擎换审查路由：修复会话与审查意见各执一词时由 lead 自己判，拿不准问 Jev。用户点名具体模型时改传 `agent` + `model` + `effort`（同模型多来源带 `provider_id`）。完整规则与跨电脑新建会话的写法见 `~/.claude/rules/orca-model-routing.md`。
 
-从最终选中的对象把 `agent`、`model`、`effort`、`provider_id` 原样传给 `mcp__cindy_orca__create_worker` / `create_workers`。所有路由档在派 worker 前都必须先调用 `mcp__cindy_orca__start_team({ worker_permission_mode: "bypassPermissions" })`，并确认返回模式仍是 `bypassPermissions`；禁止省略后继承到 `auto`。
+所有路由在派 worker 前都必须先调用 `mcp__cindy_orca__start_team({ worker_permission_mode: "bypassPermissions" })`，并确认返回模式仍是 `bypassPermissions`；禁止省略后继承到 `auto`。
 
-仅当 primary 返回 `NO_PROVIDER_FOR_AGENT`、`PROVIDER_ROUTE_UNAVAILABLE` 或 `BUDGET_MODEL_REQUIRES_API_MODE`，才按所选对象的 `fallbacks` 顺序降级；派发说明必须写明错误码和降级项。未识别错误、配置缺字段、读取/解析失败、候选耗尽都 fail-closed，停止并报告，不临时猜模型、换 agent 或挪用另一条审核链。
+智能路由按候选顺序自己切换并托管 Worker，lead 不手动降级。`list_available_models` 的 `model_groups` 里找不到要用的 `praise-*` 路由，或派工报错 → 停止并报告（路由 id、错误原文），不临时猜模型、换 agent 或挪用另一条路由；缺路由的电脑在 `Project ClaudeHome` 里跑 `node sync/apply-model-groups.mjs` 补齐。
 
-Codex 自己的 `model`、`review_model`、native subagent 默认值以及父会话继承值都不是这些路由档的 fallback。更改路由必须使用 `/Users/praise/AI-Agent/Claude/capabilities/source/bin/model-route`，禁止手改 JSON。
+Codex 自己的 `model`、`review_model`、native subagent 默认值以及父会话继承值都不是智能路由的替补。改派工模型改 `sync/model-groups.routes.json`（走 PR），不在 Cindy 设置里手改 `praise-*` 路由。
 
 ## Skill 触发（全局，所有 Codex 会话）
 

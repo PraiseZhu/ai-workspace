@@ -31,7 +31,6 @@
 | 工具仓（workday / worktree-patrol） | `capabilities/source/tools/<name>/`（禁止占 `projects/` 顶层） |
 | 个人技能唯一总仓 | `projects/Project Skills/skills/<skill>/`（`capabilities/source/skills/claude-active` 软链指向此处，单源无双份） |
 | 已归档 submit-pr / pr-autopilot | `archive/projects/pr-autopilot/`（工程仓）与 `archive/projects/pr-autopilot-live/`（原 live clone）。Mini 盯梢名册仍用 `~/pr-autopilot-runtime/state`（approve-exec 占用，不要当 skill runtime 清掉） |
-| 派工模型路由备份 | `capabilities/source/_backup/model-route/`（不要在 Claude 顶层建 `_backup/`） |
 | 归档 | `archive/projects/` |
 | 新项目 | `new-project` skill → `projects/Project <Codename>/`（**不是**根级 `Project <Name>/`） |
 

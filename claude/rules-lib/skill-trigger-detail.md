@@ -55,7 +55,7 @@
 | show me | `show-me-wrap` | **唯一触发词**（大小写不敏感，必须带空格）。命中后转调已装插件 `/show-me`。`show-me` / `/show-me` / 裸 `show` / 架构图 不走本 wrapper |
 | 部署 live、deploy live、sync live | `deploy-live` | v1 仅支持 Project GD；按 `.deploy-manifest.jsonl` 编排，强制 7 Phase（preflight + dry-run + 确认 + ledger + backup + 部署 + hash 验证）；可加 `--yes` 跳过确认、`--dry-run` 只预览 |
 | 换模型、加模型、更模型 | `model-switch` | 换模型→输出清单；加模型/更模型→编辑 model-windows.json + gen-model-switch.sh |
-| 模型说明书、改模型说明书、更新模型说明书、配置模型说明书 | `model-spec-editor` | 按用户指令配置模型说明书（Orca 派工路由 routing.json / agent-dispatch.md 领域偏好与权威顺序 / agent frontmatter / skill 席位）。档位改动走 model-route set（校验不过不写）；模型 ID 先核对；改完复读对比。**区别于「换模型」**：后者切 lead 会话模型走 model-switch |
+| 模型说明书、改模型说明书、更新模型说明书、配置模型说明书 | `model-spec-editor` | 按用户指令配置模型说明书（agent-dispatch.md 领域偏好与权威顺序 / agent frontmatter / skill 席位）。Orca 派工模型改智能路由定义 `sync/model-groups.routes.json`（见「换派工模型」行）；模型 ID 先核对；改完复读对比。**区别于「换模型」**：后者切 lead 会话模型走 model-switch |
 | 摸底、项目摸底、项目概览、项目全景、project overview | `project-overview` | 新会话项目全景简报（功能基线+代码现状）；缓存 `history/brief/overview.md` 带 anchor SHA 增量刷新；不写 CLAUDE.md |
 | 诊断项目 | `tech-debt-audit` | 全仓技术债/架构审计，产出 `TECH_DEBT_AUDIT.md`（file:line 引用 + 严重度 + 工时 + 必填「看着糟其实没事」段）；已有报告则走 repeat-run 增量标 RESOLVED/NEW。**仅此一个触发词** |
 | 想法提纲、本周想法提纲 | `idea-outline` | 从近 7 天工作记录提炼公众号选题(总纲卡+分卡:主张/中心思想/四维/提纲)+ 口味台账自进化(用户毙卡/改写/选中都入账,≥2 次升级硬规则)。只管选题层,成文归 wewrite。源仓 `PraiseZhu/project-skills`（`skills/idea-outline`） |
@@ -79,9 +79,8 @@
 | 关 figma、关掉 figma、禁用 figma、disable figma | `mcp-toggle figma --off` | 关闭 figma MCP 服务端指令注入，重启窗口后生效 |
 | 开 figma、打开 figma、启用 figma、enable figma | `mcp-toggle figma --on` | 重新启用 figma MCP |
 | mcp-toggle、mcp 开关、mcp 状态 | `mcp-toggle` | 查看所有 MCP 服务器开关状态 |
-| 换派工模型、派工换模型、换环节模型、换 worker 模型、换审核模型、换执行模型、换测试模型、换合并模型、把 review 换成、把 execute 换成 | `model-route set <档> <模型> [effort]`（档位口语直接传，脚本自己认「审核/执行/测试/合并」） | **改的是 Orca 派工模型（worker），不是你自己会话的模型**——后者用「换模型」→ `model-switch`。脚本会校验模型 ID、`<agent,model>` 可路由性、effort 枚举，任一不过**一个字都不写**（退出码 2）；写入前自动备份到 `capabilities/source/_backup/model-route/`。「拉满」会被拒绝并要求明确 max 还是 ultra。脚本：`~/AI-Agent/Claude/capabilities/source/bin/model-route` |
-| 看派工模型、派工模型是什么、当前派工模型、四档模型 | `model-route show` | 打印 execute/review/e2e/adjudicate 与 session 各档当前 agent/model/effort + 备选链 + 校验结果 |
-| 刷新模型清单、模型清单过期、model-route 缓存 | 1) 调 `mcp__cindy_orca__list_available_models` → 2) 原样存成临时 json → 3) `model-route refresh --from-json <文件>` | 脚本无法自己调 MCP，实时清单必须由 agent 喂。清单过期会导致新模型被误判为"不存在" |
+| 换派工模型、派工换模型、换环节模型、换 worker 模型、换审核模型、换执行模型、换测试模型、把 review 换成、把 execute 换成 | 改 `Project ClaudeHome` 仓 `sync/model-groups.routes.json` 里对应的 `praise-*` 路由（开分支走 PR），合入后跑 `node sync/apply-model-groups.mjs` 写进本机 Cindy；其他电脑由工作台同步管家下一轮写入 | **改的是 Orca 派工模型（worker），不是你自己会话的模型**——后者用「换模型」→ `model-switch`。不在 Cindy 设置里手改 `praise-*` 路由（下一轮同步会覆盖）。「换审核」只换这一次就按 `orca-model-routing.md` 第 4 条点名，不改定义；「拉满」要问清 max 还是 ultra |
+| 看派工模型、派工模型是什么、当前派工模型、路由档 | 读 `sync/model-groups.routes.json`；看本机实际生效的用 `list_available_models` 的 `model_groups` | 8 条 `praise-*` 路由的候选顺序、强度与所在网关 |
 
 ### 提示词与 AI
 

@@ -62,9 +62,8 @@
 | 关 figma、关掉 figma、禁用 figma、disable figma | `mcp-toggle figma --off` | 重启生效 |
 | 开 figma、打开 figma、启用 figma、enable figma | `mcp-toggle figma --on` | |
 | mcp-toggle、mcp 开关、mcp 状态 | `mcp-toggle` | |
-| 换派工模型、派工换模型、换环节模型、换 worker 模型、换审核模型、换执行模型、换测试模型、换合并模型、把 review 换成、把 execute 换成 | `model-route set <档> <模型> [effort]` | 改 worker 模型，见 detail |
-| 看派工模型、派工模型是什么、当前派工模型、四档模型、路由档 | `model-route show` | |
-| 刷新模型清单、模型清单过期、model-route 缓存 | `list_available_models` → 存 json → `model-route refresh --from-json` | 见 detail |
+| 换派工模型、派工换模型、换环节模型、换 worker 模型、换审核模型、换执行模型、换测试模型、把 review 换成、把 execute 换成 | 改 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`（走 PR）后跑 `node sync/apply-model-groups.mjs` | 改 worker 模型，见 detail |
+| 看派工模型、派工模型是什么、当前派工模型、路由档 | 读 `sync/model-groups.routes.json`，或 `list_available_models` 的 `model_groups` | 智能路由 `praise-*` |
 
 ### 提示词与 AI
 

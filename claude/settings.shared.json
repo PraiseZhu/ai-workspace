@@ -296,7 +296,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/pre-agent-model-route.js\""
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/pre-agent-model-tier.js\""
           }
         ]
       },

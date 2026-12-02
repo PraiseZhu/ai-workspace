@@ -34,6 +34,8 @@ if kind == 'backup':
         'claude/scripts/lib/execution-result-mutation.js',
         'claude/scripts/tests/execution-result-mutation.test.js',
         'claude/scripts/tests/orphan-chrome-check.test.mjs',
+        'claude/scripts/hooks/orca-worker-model-gate.js',
+        'claude/scripts/tests/orca-worker-model-gate.test.mjs',
         'claude/scripts/tests/handtest-cindy-cloud.test.mjs',
     ]:
         p = root / script_rel
@@ -45,6 +47,7 @@ if kind == 'backup':
     subprocess.run(['node', '--test', 'sync/sync-fleet.test.mjs'], check=True)
     subprocess.run(['bash', '-n', 'claude/scripts/fleet/orphan-chrome-check.sh'], check=True)
     subprocess.run(['node', '--test', 'claude/scripts/tests/orphan-chrome-check.test.mjs'], check=True)
+    subprocess.run(['node', '--test', 'claude/scripts/tests/orca-worker-model-gate.test.mjs'], check=True)
     subprocess.run(['bash', '-n', 'claude/scripts/fleet/handtest-cindy-cloud.sh'], check=True)
     subprocess.run(['node', '--test', 'claude/scripts/tests/handtest-cindy-cloud.test.mjs'], check=True)
     print('All canonical templates, scripts, and unit tests passed.')

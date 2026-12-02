@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Agent Model Route Hook (PreToolUse)
+ * Agent Model Tier Hook (PreToolUse)
  *
  * Enforces model routing for Agent tool calls based on subagent_type.
  * Accepts exact short aliases ('haiku'/'sonnet'/'opus'), matching full
@@ -96,7 +96,7 @@ function run(inputOrRaw, options = {}) {
       exitCode: 2,
       stderr:
         `BLOCKED: Hook input exceeded ${options.maxStdin || MAX_STDIN} bytes. ` +
-        'Refusing to bypass model-route on a truncated payload.',
+        'Refusing to bypass the model-tier gate on a truncated payload.',
     };
   }
 
@@ -137,8 +137,8 @@ function run(inputOrRaw, options = {}) {
       ? ' (full claude-sonnet-* IDs or "opus" on gateways that reject bare "sonnet" are also accepted)'
       : '';
   const msg = currentModel
-    ? `BLOCKED [model-route]: ${subagentType} requires model="${expectedModel}"${fallbackHint} but got "${currentModel}". Re-invoke Agent with model: "${expectedModel}".`
-    : `BLOCKED [model-route]: ${subagentType} requires model="${expectedModel}"${fallbackHint}. Re-invoke Agent with model: "${expectedModel}".`;
+    ? `BLOCKED [model-tier]: ${subagentType} requires model="${expectedModel}"${fallbackHint} but got "${currentModel}". Re-invoke Agent with model: "${expectedModel}".`
+    : `BLOCKED [model-tier]: ${subagentType} requires model="${expectedModel}"${fallbackHint}. Re-invoke Agent with model: "${expectedModel}".`;
 
   return {
     exitCode: 2,
