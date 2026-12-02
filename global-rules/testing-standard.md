@@ -1,6 +1,6 @@
 # 测试标准与跨机 PR 验证纪律（唯一真源）
 
-> 2026-11-22 用户定。结合 `xindong/mivo-canvas-plugin` 门禁与自动化验收仓 [`PraiseZhu/panoptes`](https://github.com/PraiseZhu/panoptes)（Argus 验收机）实测标准制定。任何推进 PR 的执行 Agent 必须在提审 / 转 Ready 前把测试用例、测试判据和跨机验证证据写清楚。
+> 2026-11-22 用户定。对齐 `xindong/cindy-mivo-plugin` 的交接规则与自动化验收仓 [`PraiseZhu/panoptes`](https://github.com/PraiseZhu/panoptes)（Argus 验收机）的测试标准。任何推进 PR 的执行 Agent 必须在提审 / 转 Ready 前把测试用例、测试判据和跨机验证证据写清楚。
 
 ---
 
@@ -11,9 +11,9 @@
 
 ---
 
-## 二、测试用例七要素契约（Mivo 仓强制，其他仓同构对齐）
+## 二、测试用例七要素契约
 
-Mivo 仓在 `docs/pr/<PR号>/review.md` 与 `docs/pr/<PR号>/qa.md`（`schema: mivo-pr-handoff/v1`，由 `scripts/pr-handoff/check.mjs` 与 Panoptes `argus/src/handoff.mjs` 机器解析）中逐项填写 `Q1..Qn`；其他仓库在 PR 正文「验收对照」中按同一逻辑写明：
+Mivo 仓 `canvas`、`joint` 范围的 PR 必须提交 `modules/canvas/docs/pr/<PR号>/review.md` 和 `qa.md`。`mivo`、`docs` 范围只提醒。交接文件使用 `schema: mivo-pr-handoff/v1`，逐项填写 `Q1..Qn`，用 `.github/mivo-review/handoff-check.mjs` 校验。未附交接文件或在其他仓库时，在 PR 正文「验收对照」按同一标准写明：
 
 | 要素 | 填写标准 |
 |---|---|
@@ -46,7 +46,7 @@ Mivo 仓在 `docs/pr/<PR号>/review.md` 与 `docs/pr/<PR号>/qa.md`（`schema: m
 
 | 测试层级 | 执行设备 | 必跑内容与触发条件 | 执行方式与护栏 |
 |---|---|---|---|
-| **第 1 级：作者机快速门禁**<br>（每次提交必跑） | 作者所在 Mac（`m1-max` 或 `m3max`） | 改动关联的定向单测（`npm run test:unit -- <相关文件>`）、类型检查（`tsc --noEmit`）、Lint、交接文档校验（如 Mivo `node scripts/pr-handoff/check.mjs --pr <号>`） | 本机工作树直接跑，单次命令加超时保护（≤280 秒） |
+| **第 1 级：作者机快速门禁**<br>（每次提交必跑） | 作者所在 Mac（`m1-max` 或 `m3max`） | 改动关联的定向单测（`npm run test:unit -- <相关文件>`）、类型检查（`tsc --noEmit`）、Lint、交接文档校验（如 Mivo `node .github/mivo-review/handoff-check.mjs <PR号>`） | 本机工作树直接跑，单次命令加超时保护（≤280 秒） |
 | **第 2 级：Linux 云端隔离测试**<br>（涉后端逻辑 / 沙盒 / BFF / 探针 / 全量回归时必跑） | **`praise-cloud`**<br>（Ubuntu Linux） | 全量 `unit` + `contract` 回归、Linux `bwrap` 沙盒隔离测试、BFF 服务端接口测试、Panoptes 验收探针校验、Linux 无头 Chrome / Playwright 冒烟 | 在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run cloud --ref <分支或SHA> --cmd "<命令>"`（见下方「跨机送测统一入口」）。**硬护栏**：因机器为 2 vCPU / 15GB 内存并兼任模型网关，云端执行器 `/usr/local/bin/run-pr-test` 经 `flock /tmp/cloud-pr-test.lock` **单槽串行排队**（最多等 10 分钟），结束后自动清理 `/tmp/pr-test-*` 临时目录 |
 | **第 3 级：Windows 跨平台与浏览器实机测试**<br>（涉文件路径 / 进程调用 / 打包脚本 / 画布渲染 / Windows 兼容时必跑） | **`praise-playstation`**<br>（Windows 11，16C24T / 64GB） | Windows 路径分隔符与 CRLF 兼容单测分片、`bash cindyplugin/build.sh` 插件打包验证、Chrome 真浏览器夹具测试（如 `kv-write-lock-browser.mjs`、`ai-generation-status.browser.mjs`）、`cindy-windows` 层实机冒烟 | 在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run win --ref <分支或SHA> --cmd "<命令>"`；需要在 Windows 上交互排查时再 `send_to_session` 派到 `Playstation`。**硬护栏**：严禁触碰或解锁 Windows 定位锁（`LocationLock`）；执行器的锁和临时目录在 `D:/Users/praise/_tmp/fleet-pr-test/`，不放进 `AI-Agent` 顶层 |
 

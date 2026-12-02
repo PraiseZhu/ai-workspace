@@ -12,7 +12,7 @@
 
 - 项目清单以 `ls projects/` 为准；技术栈和关键命令看各项目自己的 `CLAUDE.md` / `AGENTS.md`（`VERSIONING.md` 以仓内约定为准，明确不设的仓不要补）。
 - 几条容易踩错的：
-  - `Project Mivo Canvas-Plugin` 是 MivoCanvas 的日常主源；`Project MivoCanvas` 是跟随仓，日常不改。
+  - 迁移后，Mivo 插件的日常源码在 `Project Cindy-Mivo-Plugin`。老仓的未结 PR 按共用规则收尾；`Project MivoCanvas` 是跟随仓，日常不改。
   - `Project Skills` 是个人全部技能的唯一私有总仓（`PraiseZhu/project-skills`）。`capabilities/source/skills/claude-active` 直接软链指向 `projects/Project Skills/skills`（`~/.claude/skills` 同源指向此处，单源无双份）。
   - `Project ClaudeHome` 是个人跨设备习惯、全局规则、工作区骨架与四大 Harness（Claude / Codex / Pi / Antigravity）共享配置的唯一私有总仓（`PraiseZhu/ai-workspace`）。Syncthing 与旧 `com.claude.skill-rule-backup` LaunchAgent 已于 2026-11-22 退役卸载，统一由 `m4-pro` 上的 Cindy 伙伴「工作台同步管家」完成五机（`m1-max` / `m2-air` / `m4-pro` / `m3max` / `praise-playstation`）同步与对齐。
   - `Project Keel` 是 Cindy 插件（Jev、PR / bug 工作流），不提供合并能力。
