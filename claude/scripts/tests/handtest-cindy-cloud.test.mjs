@@ -165,6 +165,23 @@ test('SC2 锁的启动时间超过 15 分钟时 status 结束被测程序并删�
   }
 });
 
+test('SC2 超过 15 分钟且被测程序已被到点结束时，status 仍删锁并报「已超时结束」', async () => {
+  const ctx = makeEnv();
+  const { child, exited } = spawnSleeper();
+  process.kill(-child.pid, 'SIGKILL');
+  await waitExited(exited, 5000);
+  try {
+    writeLock(ctx, { started: nowSecs() - MAX_SECS - 30, pid: child.pid });
+    const r = await runScript(ctx, ['status']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /已超时结束/);
+    assert.match(r.out, /当前没有手测/);
+    assert.equal(existsSync(ctx.lockPath), false, '锁文件应已删除');
+  } finally {
+    ctx.cleanup();
+  }
+});
+
 test('SC2 stop 调用时也先清超时手测', async () => {
   const ctx = makeEnv();
   const { child, exited } = spawnSleeper();

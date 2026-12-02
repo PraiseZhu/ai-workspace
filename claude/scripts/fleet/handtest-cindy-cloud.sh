@@ -46,7 +46,8 @@ r_field() { sed -n "s/^$1=//p" "$HT_LOCK" 2>/dev/null | head -n 1; }
 r_alive() {
   local s
   [ -n "${1:-}" ] || return 1
-  s=$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')
+  # 进程不存在时 ps 返回非 0；这里和下面都要 || true，否则 set -e 会让脚本中途退出、锁删不掉
+  s=$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ' || true)
   [ -n "$s" ] && [ "${s#Z}" = "$s" ]
 }
 
@@ -54,7 +55,7 @@ r_alive() {
 r_kill_group() {
   local pid="${1:-}" pg
   [ -n "$pid" ] || return 0
-  pg=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
+  pg=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)
   [ "$pg" = "$pid" ] || return 0
   kill -TERM -- "-$pid" 2>/dev/null || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -180,7 +181,7 @@ r_launch() {
   pid=$!
   r_write_lock "$token" running "$(date +%s)" "$pid" "$sha" "$cmd"
   sleep 2
-  pg=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
+  pg=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)
   if ! r_alive "$pid"; then
     r_release
     echo "被测程序启动后立即退出，日志末尾：" >&2
