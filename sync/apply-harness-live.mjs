@@ -9,6 +9,7 @@
  *   4) ~/.pi/agent (AGENTS.md symlink, non-destructive settings.json merge)
  *   5) ~/.gemini/config (config.json plugins merge, OS-adapted skills.json)
  *   6) ~/.agents/skills (per-skill symlinks to Claude shared skills, zero broken links)
+ *   7) Cindy smart routes `praise-*` in this device's model-groups.json (apply-model-groups.mjs)
  *
  * Strictly NEVER reads, prints, deletes, or overwrites credentials, tokens, env vars, auth.json, or session logs.
  */
@@ -31,6 +32,7 @@ import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import { applyModelGroups } from './apply-model-groups.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(HERE, '..');
@@ -556,6 +558,13 @@ export function applyHarnessLive(opts = {}) {
   summary.geminiSkillsChanged = writeAtomic(join(geminiConfigDir, 'skills.json'), renderedGeminiSkills, dryRun);
   writeAtomic(join(aiAgentDir, 'Antigravity', '.agents', 'skills.json'), renderedGeminiSkills, dryRun);
 
+  // 9. Cindy smart routes (praise-*): a failure is reported in the summary, it does not undo the steps above.
+  try {
+    summary.modelGroups = applyModelGroups({ repoRoot, device: opts.device, platform, homeDir, dryRun });
+  } catch (err) {
+    summary.modelGroups = { error: String(err.message || err).slice(0, 200) };
+  }
+
   return summary;
 }
 
@@ -563,12 +572,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const args = process.argv.slice(2);
   const dryRun = args.includes('--dry-run');
   const asJson = args.includes('--json');
-  const res = applyHarnessLive({ dryRun });
+  const deviceIdx = args.indexOf('--device');
+  const device = deviceIdx >= 0 ? args[deviceIdx + 1] : undefined;
+  const res = applyHarnessLive({ dryRun, device });
   if (asJson) {
     console.log(JSON.stringify(res));
   } else {
     console.log(
-      `[apply-harness-live] platform=${res.platform} dryRun=${res.dryRun} skeletonUpdated=${res.skeletonUpdated} claudeFilesUpdated=${res.claudeFilesUpdated} claudeSettingsChanged=${res.claudeSettingsChanged} codexConfigChanged=${res.codexConfigChanged} piSettingsChanged=${res.piSettingsChanged} geminiSkillsChanged=${res.geminiSkillsChanged} agentsSkillLinks=${res.agentsSkillLinks}`,
+      `[apply-harness-live] platform=${res.platform} dryRun=${res.dryRun} skeletonUpdated=${res.skeletonUpdated} claudeFilesUpdated=${res.claudeFilesUpdated} claudeSettingsChanged=${res.claudeSettingsChanged} codexConfigChanged=${res.codexConfigChanged} piSettingsChanged=${res.piSettingsChanged} geminiSkillsChanged=${res.geminiSkillsChanged} agentsSkillLinks=${res.agentsSkillLinks} modelGroups=${JSON.stringify(res.modelGroups)}`,
     );
   }
 }
