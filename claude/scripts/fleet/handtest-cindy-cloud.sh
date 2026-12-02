@@ -51,12 +51,27 @@ r_alive() {
   [ -n "$s" ] && [ "${s#Z}" = "$s" ]
 }
 
-# 结束被测程序整组进程：只认锁里记的进程组长，进程号已被别的程序复用时不误杀
-r_kill_group() {
-  local pid="${1:-}" pg
-  [ -n "$pid" ] || return 0
+# 进程启动时间（精确到秒）；和进程号一起认人，进程号被复用后启动时间对不上
+r_pstart() {
+  [ -n "${1:-}" ] || return 0
+  LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//' || true
+}
+
+# 锁里记的进程还是本次启动的那个被测程序：活着、仍是进程组长、启动时间和锁里一致
+r_is_ours() {
+  local pid="${1:-}" pstart="${2:-}" pg
+  [ -n "$pid" ] && [ -n "$pstart" ] || return 1
+  r_alive "$pid" || return 1
   pg=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)
-  [ "$pg" = "$pid" ] || return 0
+  [ "$pg" = "$pid" ] || return 1
+  [ "$(r_pstart "$pid")" = "$pstart" ]
+}
+
+# 结束被测程序整组进程。被测程序早已结束、进程号被别的进程组长（如桌面服务、Cindy）复用时，
+# 启动时间对不上，只删锁不杀
+r_kill_group() {
+  local pid="${1:-}" pstart="${2:-}"
+  r_is_ours "$pid" "$pstart" || return 0
   kill -TERM -- "-$pid" 2>/dev/null || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     r_alive "$pid" || return 0
@@ -69,22 +84,23 @@ r_release() { rm -f "$HT_LOCK"; }
 
 # 每次调用都先做：锁超过 15 分钟就整组结束并删锁；记录的被测程序已退出就删锁
 r_reap() {
-  local started now age pid state sha
+  local started now age pid pstart state sha
   [ -e "$HT_LOCK" ] || return 0
   started=$(r_field started)
   pid=$(r_field pid)
+  pstart=$(r_field pstart)
   state=$(r_field state)
   sha=$(r_field sha)
   now=$(date +%s)
   case "$started" in '' | *[!0-9]*) started=0 ;; esac
   age=$((now - started))
   if [ "$age" -gt "$MAX_SECS" ]; then
-    r_kill_group "$pid"
+    r_kill_group "$pid" "$pstart"
     r_release
     echo "手测已超时结束：提交 ${sha:0:12} 跑了 $((age / 60)) 分钟（上限 $((MAX_SECS / 60)) 分钟），已结束被测程序并删除锁文件"
     return 0
   fi
-  if [ "$state" = running ] && ! r_alive "$pid"; then
+  if [ "$state" = running ] && ! r_is_ours "$pid" "$pstart"; then
     r_release
     echo "上一个手测的被测程序已退出，已释放手测锁"
   fi
@@ -99,10 +115,18 @@ r_describe() {
     "$(r_field sha)" "$(r_field state)" "$(r_field cmd)" "$((now - started))" "$((MAX_SECS - (now - started)))"
 }
 
-r_write_lock() {
-  # 参数：token state started pid sha cmd；先写临时文件再改名，读的一方不会读到半截
+r_lock_is_mine() { [ -e "$HT_LOCK" ] && [ "$(r_field token)" = "$1" ]; }
+
+# 把本次的锁改成 running。锁已不属于本次 token（被 stop、超时清掉，或已被另一个 run 拿走）时不写，返回 1
+r_write_running_lock() {
+  # 参数：token started pid pstart sha cmd；先写临时文件再改名，读的一方不会读到半截
   local tmp="$HT_LOCK.tmp.$$"
-  printf 'token=%s\nstate=%s\nstarted=%s\npid=%s\nsha=%s\ncmd=%s\n' "$1" "$2" "$3" "$4" "$5" "$6" >"$tmp"
+  r_lock_is_mine "$1" || return 1
+  printf 'token=%s\nstate=running\nstarted=%s\npid=%s\npstart=%s\nsha=%s\ncmd=%s\n' "$1" "$2" "$3" "$4" "$5" "$6" >"$tmp"
+  r_lock_is_mine "$1" || {
+    rm -f "$tmp"
+    return 1
+  }
   mv -f "$tmp" "$HT_LOCK"
 }
 
@@ -125,8 +149,8 @@ r_acquire() {
 
 r_release_token() {
   local token="$1"
-  if [ -e "$HT_LOCK" ] && [ "$(r_field token)" = "$token" ]; then
-    r_kill_group "$(r_field pid)"
+  if r_lock_is_mine "$token"; then
+    r_kill_group "$(r_field pid)" "$(r_field pstart)"
     r_release
     echo "已释放本次手测锁"
   fi
@@ -150,8 +174,8 @@ r_find_xauth() {
 r_launch() {
   local token="$1" sha="$2" short="$3" snap="$4" cmd="$5"
   local bundle="$HT_ROOT/.incoming-$token.bundle" dir="$HT_ROOT/$short" log="$HT_ROOT/$short.log"
-  local display="${HANDTEST_DISPLAY:-:99}" xauth pid pg
-  if [ ! -e "$HT_LOCK" ] || [ "$(r_field token)" != "$token" ]; then
+  local display="${HANDTEST_DISPLAY:-:99}" xauth pid pg pstart
+  if ! r_lock_is_mine "$token"; then
     echo "手测锁已不属于本次 run（可能被 stop 或超时清掉了），不启动" >&2
     rm -f "$bundle"
     exit 4
@@ -174,23 +198,34 @@ r_launch() {
     echo "安装依赖：npm install"
     (cd "$dir" && npm install --no-audit --no-fund </dev/null)
   fi
+  # 解包、装依赖期间锁可能已被 stop 或超时清掉，甚至被另一个 run 拿走：启动前再核对一次，不属于本次就不启动
+  if ! r_lock_is_mine "$token"; then
+    echo "解包、装依赖期间手测锁已被 stop 或超时清掉（或已被另一个 run 拿走），不启动" >&2
+    exit 4
+  fi
   # setsid 让被测程序自成一个进程组，stop 和超时能整组结束；timeout 是到点兜底，没人调用 status 也会停
   cd "$dir"
   DISPLAY="$display" XAUTHORITY="$xauth" setsid timeout --kill-after=10s "$MAX_SECS" bash -c "$cmd" \
     >"$log" 2>&1 </dev/null &
   pid=$!
-  r_write_lock "$token" running "$(date +%s)" "$pid" "$sha" "$cmd"
+  pstart=$(r_pstart "$pid")
+  if ! r_write_running_lock "$token" "$(date +%s)" "$pid" "$pstart" "$sha" "$cmd"; then
+    # 核对和启动之间锁被拿走：结束刚启动的程序，不覆盖别人的锁
+    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    echo "启动时手测锁已不属于本次 run，已结束刚启动的程序，不覆盖锁" >&2
+    exit 4
+  fi
   sleep 2
   pg=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)
   if ! r_alive "$pid"; then
-    r_release
+    r_lock_is_mine "$token" && r_release
     echo "被测程序启动后立即退出，日志末尾：" >&2
     tail -n 20 "$log" >&2 || true
     exit 1
   fi
   if [ "$pg" != "$pid" ]; then
     kill -TERM "$pid" 2>/dev/null || true
-    r_release
+    r_lock_is_mine "$token" && r_release
     echo "被测程序没有自成进程组（pgid=${pg}，pid=${pid}），无法保证能整组结束，已停掉" >&2
     exit 1
   fi
@@ -212,7 +247,7 @@ r_stop() {
     echo "当前没有手测"
     return 0
   fi
-  r_kill_group "$(r_field pid)"
+  r_kill_group "$(r_field pid)" "$(r_field pstart)"
   r_release
   echo "已结束被测程序并释放手测锁"
 }

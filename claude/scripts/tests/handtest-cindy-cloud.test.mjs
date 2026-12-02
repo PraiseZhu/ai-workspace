@@ -28,7 +28,7 @@ exec bash -c "$*"
 
 // helpers
 
-function makeEnv() {
+function makeEnv({ npmStub, packageJson = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'handtest-test-'));
   const bin = join(root, 'bin');
   const home = join(root, 'home');
@@ -44,6 +44,11 @@ function makeEnv() {
   const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: '1' };
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, env: gitEnv });
   writeFileSync(join(repo, 'hello.txt'), 'hello\n', 'utf8');
+  if (packageJson) writeFileSync(join(repo, 'package.json'), '{"name":"handtest-fixture","private":true}\n', 'utf8');
+  if (npmStub) {
+    writeFileSync(join(bin, 'npm'), `#!/usr/bin/env bash\n${npmStub}\n`, 'utf8');
+    chmodSync(join(bin, 'npm'), 0o755);
+  }
   execFileSync('git', ['add', '.'], { cwd: repo, env: gitEnv });
   execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo, env: gitEnv });
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', env: gitEnv }).trim();
@@ -76,9 +81,16 @@ function spawnSleeper() {
   return { child, exited };
 }
 
-function writeLock(ctx, { state = 'running', started, pid = '', sha = 'a'.repeat(40), cmd = 'xmessage handtest-ok', token = 'tok-1' }) {
+// 进程启动时间，与脚本 r_pstart 同一取法（LC_ALL=C 的 ps lstart，压缩空格）
+function pstartOf(pid) {
+  return execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } })
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function writeLock(ctx, { state = 'running', started, pid = '', pstart = '', sha = 'a'.repeat(40), cmd = 'xmessage handtest-ok', token = 'tok-1' }) {
   mkdirSync(dirname(ctx.lockPath), { recursive: true });
-  writeFileSync(ctx.lockPath, `token=${token}\nstate=${state}\nstarted=${started}\npid=${pid}\nsha=${sha}\ncmd=${cmd}\n`, 'utf8');
+  writeFileSync(ctx.lockPath, `token=${token}\nstate=${state}\nstarted=${started}\npid=${pid}\npstart=${pstart}\nsha=${sha}\ncmd=${cmd}\n`, 'utf8');
 }
 
 function nowSecs() {
@@ -116,7 +128,7 @@ test('SC1 已有手测在跑时 run 在 5 秒内以非 0 退出，输出含「�
   const ctx = makeEnv();
   const { child } = spawnSleeper();
   try {
-    writeLock(ctx, { started: nowSecs() - 30, pid: child.pid });
+    writeLock(ctx, { started: nowSecs() - 30, pid: child.pid, pstart: pstartOf(child.pid) });
     const before = readFileSync(ctx.lockPath, 'utf8');
     const r = await runScript(ctx, ['run', '--repo-dir', ctx.repo, '--cmd', 'xmessage second']);
     assert.notEqual(r.code, 0, r.out);
@@ -153,7 +165,7 @@ test('SC2 锁的启动时间超过 15 分钟时 status 结束被测程序并删�
   const ctx = makeEnv();
   const { child, exited } = spawnSleeper();
   try {
-    writeLock(ctx, { started: nowSecs() - MAX_SECS - 1, pid: child.pid });
+    writeLock(ctx, { started: nowSecs() - MAX_SECS - 1, pid: child.pid, pstart: pstartOf(child.pid) });
     const r = await runScript(ctx, ['status']);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /已超时结束/);
@@ -186,7 +198,7 @@ test('SC2 stop 调用时也先清超时手测', async () => {
   const ctx = makeEnv();
   const { child, exited } = spawnSleeper();
   try {
-    writeLock(ctx, { started: nowSecs() - MAX_SECS - 60, pid: child.pid });
+    writeLock(ctx, { started: nowSecs() - MAX_SECS - 60, pid: child.pid, pstart: pstartOf(child.pid) });
     const r = await runScript(ctx, ['stop']);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /已超时结束/);
@@ -202,7 +214,7 @@ test('SC2 边界：没到 15 分钟的手测 status 只报告，不结束、不�
   const ctx = makeEnv();
   const { child } = spawnSleeper();
   try {
-    writeLock(ctx, { started: nowSecs() - MAX_SECS + 60, pid: child.pid });
+    writeLock(ctx, { started: nowSecs() - MAX_SECS + 60, pid: child.pid, pstart: pstartOf(child.pid) });
     const r = await runScript(ctx, ['status']);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /当前手测：提交 a{40}，状态 running/);
@@ -237,7 +249,7 @@ test('stop 结束整组被测程序并删除锁文件；没有手测时 stop 正
   const ctx = makeEnv();
   const { child, exited } = spawnSleeper();
   try {
-    writeLock(ctx, { started: nowSecs() - 10, pid: child.pid });
+    writeLock(ctx, { started: nowSecs() - 10, pid: child.pid, pstart: pstartOf(child.pid) });
     const r = await runScript(ctx, ['stop']);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /已结束被测程序并释放手测锁/);
@@ -256,13 +268,69 @@ test('锁里的进程号不是进程组长（可能已被别的程序复用）�
   const ctx = makeEnv();
   const bystander = spawn('sleep', ['300'], { stdio: 'ignore' });
   try {
-    writeLock(ctx, { started: nowSecs() - MAX_SECS - 1, pid: bystander.pid });
+    writeLock(ctx, { started: nowSecs() - MAX_SECS - 1, pid: bystander.pid, pstart: pstartOf(bystander.pid) });
     const r = await runScript(ctx, ['status']);
     assert.match(r.out, /已超时结束/);
     assert.equal(existsSync(ctx.lockPath), false);
     assert.ok(isAlive(bystander.pid), '不是进程组长的进程不应被结束');
   } finally {
     bystander.kill('SIGKILL');
+    ctx.cleanup();
+  }
+});
+
+test('进程号已被无关的进程组长复用时：超时 status、stop 都只删锁、不杀它', async () => {
+  const ctx = makeEnv();
+  // 无关程序：自成进程组（像桌面服务、Cindy），进程号恰好等于锁里记的，但启动时间对不上
+  const { child } = spawnSleeper();
+  const stalePstart = 'Thu Jan 1 00:00:00 2026';
+  try {
+    assert.notEqual(pstartOf(child.pid), stalePstart);
+    writeLock(ctx, { started: nowSecs() - MAX_SECS - 1, pid: child.pid, pstart: stalePstart });
+    const r = await runScript(ctx, ['status']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /已超时结束/);
+    assert.equal(existsSync(ctx.lockPath), false, '锁文件应已删除');
+    assert.ok(isAlive(child.pid), '超时清理不应结束复用了进程号的无关程序');
+
+    writeLock(ctx, { started: nowSecs() - 10, pid: child.pid, pstart: stalePstart });
+    const s = await runScript(ctx, ['stop']);
+    assert.equal(s.code, 0, s.out);
+    assert.equal(existsSync(ctx.lockPath), false, '锁文件应已删除');
+    assert.ok(isAlive(child.pid), 'stop 不应结束复用了进程号的无关程序');
+  } finally {
+    killQuietly(child);
+    ctx.cleanup();
+  }
+});
+
+test('装依赖期间锁被 stop 删掉：run 不启动被测程序、不重建锁、退出码 4', async () => {
+  // npm 桩模拟「装依赖时有人调了 stop」：直接删锁
+  const ctx = makeEnv({ packageJson: true, npmStub: 'rm -f "$HOME/handtest/handtest.lock"' });
+  try {
+    const r = await runScript(ctx, ['run', '--repo-dir', ctx.repo, '--cmd', 'touch launched.marker; exec sleep 60']);
+    assert.equal(r.code, 4, r.out);
+    assert.match(r.out, /不启动/);
+    assert.equal(existsSync(ctx.lockPath), false, '锁不应被重建');
+    assert.equal(existsSync(join(ctx.home, 'handtest', ctx.sha.slice(0, 12), 'launched.marker')), false, '被测程序不应启动');
+  } finally {
+    await runScript(ctx, ['stop']);
+    ctx.cleanup();
+  }
+});
+
+test('装依赖期间锁被删且另一个 run 已拿到新锁：本次不启动、不覆盖别人的锁', async () => {
+  const foreign = 'token=other-run\nstate=preparing\nstarted=4102444800\npid=\npstart=\nsha=' + 'b'.repeat(40) + '\ncmd=xmessage other\n';
+  // npm 桩模拟「装依赖时锁被清掉，另一个 run 随即拿到锁」：把别人的锁放进去
+  const ctx = makeEnv({ packageJson: true, npmStub: 'cp "$HANDTEST_TEST_FOREIGN_LOCK" "$HOME/handtest/handtest.lock"' });
+  ctx.env.HANDTEST_TEST_FOREIGN_LOCK = join(ctx.root, 'foreign.lock');
+  writeFileSync(ctx.env.HANDTEST_TEST_FOREIGN_LOCK, foreign, 'utf8');
+  try {
+    const r = await runScript(ctx, ['run', '--repo-dir', ctx.repo, '--cmd', 'touch launched.marker; exec sleep 60']);
+    assert.equal(r.code, 4, r.out);
+    assert.equal(readFileSync(ctx.lockPath, 'utf8'), foreign, '别的 run 的锁应原样保留');
+    assert.equal(existsSync(join(ctx.home, 'handtest', ctx.sha.slice(0, 12), 'launched.marker')), false, '被测程序不应启动');
+  } finally {
     ctx.cleanup();
   }
 });
