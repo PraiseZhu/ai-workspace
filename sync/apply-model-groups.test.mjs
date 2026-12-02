@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -23,6 +23,7 @@ import {
   buildModelGroupsReadScript,
   buildModelGroupsWriteScript,
   parseModelGroupsReadOutput,
+  syncModelGroupsOnlyDeviceAsync,
 } from './sync-fleet.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -420,4 +421,68 @@ test('CindyCloud over SSH: read script finds owner dirs, write script backs up t
 
   files = parseModelGroupsReadOutput(sh(buildModelGroupsReadScript(dev, SPEC.ownerId)));
   assert.equal(renderModelGroupsText(files[0].text, routes, PREFIX).changed, false);
+});
+
+// Runs the "remote" script locally with bash, as SSH would on CindyCloud; `pathPrefix` lets a test shadow `cat`.
+function localRemote(pathPrefix) {
+  return async (script, { input } = {}) => {
+    const r = spawnSync('bash', ['-c', script], {
+      encoding: 'utf8',
+      input: input ?? '',
+      env: { ...process.env, PATH: pathPrefix ? `${pathPrefix}:${process.env.PATH}` : process.env.PATH },
+    });
+    return { ok: r.status === 0, stdout: r.stdout, stderr: r.stderr };
+  };
+}
+
+function cindyCloudFixture(t) {
+  const root = tmp(t);
+  const dev = { ...MODEL_GROUPS_ONLY_DEVICES[0], configDirs: [join(root, 'Cindy')] };
+  const ownerDir = join(root, 'Cindy', 'owners', SPEC.ownerId);
+  mkdirSync(ownerDir, { recursive: true });
+  return { root, dev, ownerDir, file: join(ownerDir, 'model-groups.json') };
+}
+
+test('CindyCloud: a failed remote cat reports an error and writes nothing', async (t) => {
+  const { root, dev, ownerDir, file } = cindyCloudFixture(t);
+  const original = `${JSON.stringify({ routes: [LEAD_AGENT], hiddenAuto: ['auto:x'] }, null, 2)}\n`;
+  writeFileSync(file, original);
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'cat'), '#!/bin/sh\necho "cat: permission denied" >&2\nexit 1\n', { mode: 0o755 });
+
+  const res = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: localRemote(bin) });
+  assert.ok(res.error, 'a failed read must be reported');
+  assert.equal(res.results, undefined);
+  assert.equal(readFileSync(file, 'utf8'), original);
+  assert.deepEqual(readdirSync(ownerDir), ['model-groups.json']);
+});
+
+test('CindyCloud: output cut short before the end marker is an error, even when the command exits 0', async (t) => {
+  const { dev, ownerDir, file } = cindyCloudFixture(t);
+  const original = `${JSON.stringify({ routes: [LEAD_AGENT] })}\n`;
+  writeFileSync(file, original);
+  const truncated = async () => ({ ok: true, stdout: `@@FILE ${file} EXISTS\n`, stderr: '' });
+  const res = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: truncated });
+  assert.match(res.error, /读取不完整，不写入/);
+  assert.equal(readFileSync(file, 'utf8'), original);
+  assert.deepEqual(readdirSync(ownerDir), ['model-groups.json']);
+  assert.throws(() => parseModelGroupsReadOutput(`@@FILE ${file} EXISTS\n{"routes":[]}\n`), /读取不完整/);
+});
+
+test('CindyCloud: a readable file is merged with a backup; a missing file is still created', async (t) => {
+  const { dev, ownerDir, file } = cindyCloudFixture(t);
+  const created = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: localRemote() });
+  assert.equal(created.error, undefined);
+  assert.deepEqual(created.results.map((r) => r.action), ['created']);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).routes.map((r) => r.id), ['praise-handtest']);
+
+  writeFileSync(file, `${JSON.stringify({ routes: [LEAD_AGENT] }, null, 2)}\n`);
+  const updated = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: localRemote(), nowMs: Date.parse('2026-12-02T10:00:00.000Z') });
+  assert.deepEqual(updated.results.map((r) => r.action), ['updated']);
+  assert.ok(existsSync(join(ownerDir, 'model-groups.json.bak-2026-12-02T10-00-00-000Z')));
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).routes.map((r) => r.id), [LEAD_AGENT.id, 'praise-handtest']);
+
+  const again = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: localRemote() });
+  assert.deepEqual(again.results.map((r) => r.action), ['unchanged']);
 });

@@ -1389,7 +1389,10 @@ async function syncAllGatewaysAsync(selfDev, scratchDir, { dryRun = false, nowMs
 
 // ── Smart-route-only devices (CindyCloud) ───────────────────────────────────
 
-/** Remote probe: one block per existing owner dir, `@@FILE <path> <EXISTS|MISSING>` followed by the file content. */
+/**
+ * Remote probe: one block per existing owner dir, `@@FILE <path> <EXISTS|MISSING>`; an existing file is followed by its
+ * content and `@@END <path>`. A failed `cat` exits non-zero, so a file that could not be read never looks empty.
+ */
 export function buildModelGroupsReadScript(dev, ownerId) {
   const lines = [];
   for (const dir of dev.configDirs) {
@@ -1397,24 +1400,29 @@ export function buildModelGroupsReadScript(dev, ownerId) {
     const file = `${ownerDir}/model-groups.json`;
     lines.push(
       `if [ -d ${shQuote(ownerDir)} ]; then if [ -f ${shQuote(file)} ]; then echo ${shQuote(`@@FILE ${file} EXISTS`)}; ` +
-        `cat ${shQuote(file)}; echo; else echo ${shQuote(`@@FILE ${file} MISSING`)}; fi; fi`,
+        `cat ${shQuote(file)} || exit 3; echo; echo ${shQuote(`@@END ${file}`)}; ` +
+        `else echo ${shQuote(`@@FILE ${file} MISSING`)}; fi; fi`,
     );
   }
   return lines.join('\n');
 }
 
+/** Throws when an existing file has no end marker (read cut short): such a file must never be treated as empty. */
 export function parseModelGroupsReadOutput(stdout) {
   const files = [];
   let current = null;
   for (const line of stdout.split('\n')) {
     const m = /^@@FILE (.+) (EXISTS|MISSING)$/.exec(line);
     if (m) {
-      current = { path: m[1], exists: m[2] === 'EXISTS', lines: [] };
+      current = { path: m[1], exists: m[2] === 'EXISTS', lines: [], complete: m[2] === 'MISSING' };
       files.push(current);
-    } else if (current) {
-      current.lines.push(line);
+    } else if (current && current.exists && !current.complete) {
+      if (line === `@@END ${current.path}`) current.complete = true;
+      else current.lines.push(line);
     }
   }
+  const cut = files.find((f) => !f.complete);
+  if (cut) throw new Error(`读取不完整，不写入：${cut.path}`);
   return files.map((f) => ({ path: f.path, text: f.exists ? f.lines.join('\n').replace(/\n+$/, '\n') : null }));
 }
 
@@ -1429,16 +1437,28 @@ export function buildModelGroupsWriteScript(filePath, backupPath) {
   ].join('\n');
 }
 
-async function syncModelGroupsOnlyDeviceAsync(dev, { dryRun = false, nowMs = Date.now() } = {}) {
+/**
+ * `runRemote(script, { timeout, input })` runs a shell script on the device and resolves `{ ok, stdout, stderr }`;
+ * it defaults to SSH and is injectable for tests. Any read failure returns an error and writes nothing.
+ */
+export async function syncModelGroupsOnlyDeviceAsync(
+  dev,
+  { dryRun = false, nowMs = Date.now(), runRemote = (script, opts) => runAsync('ssh', [...SSH_COMMON_ARGS, dev.sshHost, script], opts) } = {},
+) {
   const spec = loadRoutesSpec(DEFAULT_REPO_ROOT);
   validateRoutesSpec(spec);
   const routes = selectRoutesForDevice(spec, dev.id);
-  const ssh = (script, opts) => runAsync('ssh', [...SSH_COMMON_ARGS, dev.sshHost, script], opts);
+  const ssh = runRemote;
   const read = await ssh(buildModelGroupsReadScript(dev, spec.ownerId), { timeout: 20_000 });
   if (!read.ok) {
-    return { online: false, error: `不可达：${(read.stderr || (read.timedOut ? 'timeout' : 'unreachable')).trim().slice(0, 160)}` };
+    return { online: false, error: `读取失败，不写入：${(read.stderr || (read.timedOut ? 'timeout' : 'unreachable')).trim().slice(0, 160)}` };
   }
-  const files = parseModelGroupsReadOutput(read.stdout);
+  let files;
+  try {
+    files = parseModelGroupsReadOutput(read.stdout);
+  } catch (err) {
+    return { online: true, error: String(err.message || err).slice(0, 200) };
+  }
   if (files.length === 0) return { online: true, action: 'skipped-no-cindy-data' };
   const results = [];
   for (const f of files) {
