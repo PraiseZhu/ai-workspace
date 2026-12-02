@@ -61,6 +61,11 @@ jobs:
       - name: Validate canonical configs and sync unit tests
         run: |
           python3 .github/ci/check-content.py backup
+      - name: Smart route definition and model-groups merge tests
+        run: |
+          python3 -c "import json; json.load(open('sync/model-groups.routes.json', encoding='utf-8'))"
+          node --check sync/apply-model-groups.mjs
+          node --test sync/apply-model-groups.test.mjs
   personal-ci:
     name: personal-ci
     runs-on: ubuntu-24.04

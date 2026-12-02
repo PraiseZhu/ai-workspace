@@ -490,7 +490,7 @@ test('gateway finalize script installs the root-run test runner only from the sy
   assert.equal(lines[0], 'set -e');
   assert.equal(
     lines[1],
-    `sudo -n -u 'cindy' -H node '${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json`,
+    `sudo -n -u 'cindy' -H node '${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json --device 'praise-cloud'`,
   );
   assert.equal(lines[2], `sudo -n install -o root -g root -m 755 '${stagePath}' '${cloud.testRunner.dst}'`);
   // The legacy ~/bin link is best-effort: one grouped line that warns instead of failing an installed runner.
