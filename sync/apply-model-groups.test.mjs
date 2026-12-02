@@ -1,0 +1,423 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  applyModelGroups,
+  applyToFile,
+  detectDeviceName,
+  findModelGroupsFiles,
+  loadRoutesSpec,
+  mergeModelGroups,
+  renderModelGroupsText,
+  selectRoutesForDevice,
+  validateRoutesSpec,
+} from './apply-model-groups.mjs';
+import { applyHarnessLive } from './apply-harness-live.mjs';
+import {
+  MODEL_GROUPS_ONLY_DEVICES,
+  buildModelGroupsReadScript,
+  buildModelGroupsWriteScript,
+  parseModelGroupsReadOutput,
+} from './sync-fleet.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const SPEC = loadRoutesSpec(REPO_ROOT);
+const PREFIX = SPEC.routeIdPrefix;
+const ANTIGRAVITY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+const ALL_IDS = [
+  'praise-write-ui',
+  'praise-write-logic',
+  'praise-small-ui',
+  'praise-small-logic',
+  'praise-review',
+  'praise-review-deep',
+  'praise-e2e',
+  'praise-handtest',
+];
+const DEV = {
+  GoogleCloud: '6bb941d285b1eb9d01fd5dd6646561da18169bdb9a01411227853bf40e4d8774',
+  'Praise Linux': '223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c',
+  PC: 'a2bd68643993d5249c010391da20a0af6dd292c6cfad8267f1dfb2bcb3e80701',
+  'M4 PRO': '3413b2125731cc24445e82ffa2b91338f8272dbc2df89ff2c92ca7bfc05f5817',
+};
+
+// The user's own route on M3 MAX / M4 PRO, copied as it is stored by Cindy.
+const LEAD_AGENT = {
+  id: 'ef528ee5-9f70-498c-82a4-b1af2dcb6bc1',
+  name: 'Lead Agent',
+  strategy: 'cheapest',
+  candidates: [
+    { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'] },
+    { agentKind: 'cc', providerId: 'xd', model: 'anthropic/claude-opus-5-5' },
+  ],
+  effort: 'high',
+};
+const OLD_REVIEW = {
+  id: 'praise-review',
+  name: '旧审查',
+  strategy: 'expiring',
+  candidates: [{ agentKind: 'codex', providerId: 'xd', model: 'openai/gpt-6.2-sol' }],
+};
+
+function tmp(t) {
+  const root = mkdtempSync(join(tmpdir(), 'model-groups-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+test('definition: 8 routes, valid against Cindy limits, every device known', () => {
+  assert.equal(validateRoutesSpec(SPEC), true);
+  assert.deepEqual(
+    SPEC.routes.map((r) => r.id),
+    ALL_IDS,
+  );
+  assert.deepEqual(Object.keys(SPEC.devices).sort(), [
+    'bwh-la',
+    'cindy-cloud',
+    'm1-max',
+    'm2-air',
+    'm3max',
+    'm4-pro',
+    'praise-cloud',
+    'praise-playstation',
+  ]);
+  assert.deepEqual(SPEC.cindyDevices, DEV);
+});
+
+test('definition rejects a source on an unknown device and a non-praise id', () => {
+  const badAt = structuredClone(SPEC);
+  badAt.routes[0].candidates[0].at = 'Nowhere';
+  assert.throws(() => validateRoutesSpec(badAt), /at 不在 cindyDevices 里：Nowhere/);
+  const badId = structuredClone(SPEC);
+  badId.routes[0].id = 'write-ui';
+  assert.throws(() => validateRoutesSpec(badId), /必须以 praise- 开头/);
+});
+
+test('routes on M3 MAX: remote sources carry the device id, local ones none; per-source effort kept', () => {
+  const routes = selectRoutesForDevice(SPEC, 'm3max');
+  assert.deepEqual(
+    routes.map((r) => r.id),
+    ALL_IDS,
+  );
+  const byId = Object.fromEntries(routes.map((r) => [r.id, r]));
+  assert.deepEqual(byId['praise-write-ui'], {
+    id: 'praise-write-ui',
+    name: '写界面',
+    strategy: 'order',
+    candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'] },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC },
+      { agentKind: 'cc', providerId: 'xd', model: 'anthropic/claude-opus-5-5' },
+    ],
+    effort: 'high',
+  });
+  // "同 praise-write-ui" with its own effort
+  assert.deepEqual(byId['praise-small-ui'].candidates, byId['praise-write-ui'].candidates);
+  assert.equal(byId['praise-small-ui'].effort, 'medium');
+  assert.deepEqual(byId['praise-small-logic'].candidates, byId['praise-write-logic'].candidates);
+  assert.equal(byId['praise-small-logic'].effort, 'medium');
+  assert.deepEqual(byId['praise-review'].candidates[0], {
+    agentKind: 'acp',
+    providerId: ANTIGRAVITY,
+    model: 'gemini-4-neon',
+    agentDeviceId: DEV.PC,
+  });
+  assert.deepEqual(byId['praise-review'].candidates[2], {
+    agentKind: 'pi',
+    providerId: 'xd',
+    model: 'deepseek/deepseek-flash:discount',
+    effort: 'max',
+  });
+  assert.equal(byId['praise-review-deep'].effort, undefined);
+  assert.deepEqual(
+    byId['praise-review-deep'].candidates.map((c) => c.effort),
+    ['xhigh', 'high', 'max'],
+  );
+  assert.deepEqual(
+    byId['praise-e2e'].candidates.map((c) => [c.model, c.agentDeviceId ?? 'local']),
+    [
+      ['gpt-6-luna', DEV['M4 PRO']],
+      ['gemini-4-hydrogen', DEV.PC],
+      ['openai/gpt-6-luna', 'local'],
+    ],
+  );
+  assert.deepEqual(
+    byId['praise-handtest'].candidates.map((c) => [c.agentKind, c.providerId, c.model, c.agentDeviceId]),
+    [
+      ['cc', 'xd', 'deepseek/deepseek-flash:discount', undefined],
+      ['cc', 'xd', 'xiaomi/mimo-v2.6-pro', undefined],
+      ['cc', 'xd', 'qwen/qwen4-max', undefined],
+    ],
+  );
+});
+
+test('a source on the target device itself is written without agentDeviceId', () => {
+  const m4 = Object.fromEntries(selectRoutesForDevice(SPEC, 'm4-pro').map((r) => [r.id, r]));
+  assert.deepEqual(m4['praise-write-logic'].candidates[0], {
+    agentKind: 'codex',
+    providerId: 'art-cindy',
+    model: 'gpt-6.2-sol',
+  });
+  const pc = Object.fromEntries(selectRoutesForDevice(SPEC, 'praise-playstation').map((r) => [r.id, r]));
+  assert.equal(pc['praise-review'].candidates[0].agentDeviceId, undefined);
+  assert.equal(pc['praise-write-ui'].candidates[0].agentDeviceId, DEV.GoogleCloud);
+  const cloud = Object.fromEntries(selectRoutesForDevice(SPEC, 'praise-cloud').map((r) => [r.id, r]));
+  assert.equal(cloud['praise-write-ui'].candidates[0].agentDeviceId, undefined);
+  assert.equal(cloud['praise-write-ui'].candidates[1].agentDeviceId, DEV['Praise Linux']);
+  const bwh = Object.fromEntries(selectRoutesForDevice(SPEC, 'bwh-la').map((r) => [r.id, r]));
+  assert.equal(bwh['praise-write-ui'].candidates[1].agentDeviceId, undefined);
+  for (const name of ['m1-max', 'm2-air', 'm3max', 'm4-pro', 'praise-playstation', 'praise-cloud', 'bwh-la']) {
+    assert.deepEqual(
+      selectRoutesForDevice(SPEC, name).map((r) => r.id),
+      ALL_IDS,
+      name,
+    );
+  }
+});
+
+// SC2
+test('CindyCloud gets only praise-handtest and no anthropic or Antigravity source', () => {
+  const routes = selectRoutesForDevice(SPEC, 'cindy-cloud');
+  assert.deepEqual(
+    routes.map((r) => r.id),
+    ['praise-handtest'],
+  );
+  for (const c of routes.flatMap((r) => r.candidates)) {
+    assert.notEqual(c.providerId, 'anthropic');
+    assert.notEqual(c.providerId, ANTIGRAVITY);
+  }
+  // Even if the definition later lists a forbidden route for CindyCloud, its forbidden sources are stripped.
+  const widened = structuredClone(SPEC);
+  widened.devices['cindy-cloud'].routes = ['praise-write-ui', 'praise-handtest'];
+  const wide = selectRoutesForDevice(widened, 'cindy-cloud');
+  assert.deepEqual(
+    wide.flatMap((r) => r.candidates).map((c) => c.providerId).filter((p) => p === 'anthropic' || p === ANTIGRAVITY),
+    [],
+  );
+});
+
+// SC1
+test('merge keeps Lead Agent verbatim, replaces the old praise-review, adds the other 7; second run is byte-identical', (t) => {
+  const root = tmp(t);
+  const file = join(root, 'model-groups.json');
+  const original = { routes: [LEAD_AGENT, OLD_REVIEW], hiddenAuto: ['auto:x'] };
+  writeFileSync(file, `${JSON.stringify(original, null, 2)}\n`);
+  const routes = selectRoutesForDevice(SPEC, 'm3max');
+  const now = new Date('2026-12-02T10:00:00.000Z');
+
+  const first = applyToFile(file, routes, PREFIX, { now });
+  assert.equal(first.action, 'updated');
+  const after = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(after.routes[0], LEAD_AGENT);
+  assert.equal(JSON.stringify(after.routes[0]), JSON.stringify(LEAD_AGENT));
+  assert.deepEqual(after.hiddenAuto, ['auto:x']);
+  // praise-review keeps its slot and takes the new definition
+  assert.equal(after.routes[1].id, 'praise-review');
+  assert.equal(after.routes[1].name, '审查');
+  assert.equal(after.routes[1].candidates[0].model, 'gemini-4-neon');
+  assert.deepEqual(after.routes.map((r) => r.id).sort(), [LEAD_AGENT.id, ...ALL_IDS].sort());
+  assert.equal(after.routes.length, 9);
+
+  const bytes = readFileSync(file);
+  const backupsBefore = readdirSync(root).filter((n) => n.includes('.bak-')).length;
+  const second = applyToFile(file, routes, PREFIX, { now: new Date('2026-12-02T11:00:00.000Z') });
+  assert.equal(second.action, 'unchanged');
+  assert.equal(readFileSync(file).equals(bytes), true);
+  assert.equal(readdirSync(root).filter((n) => n.includes('.bak-')).length, backupsBefore);
+});
+
+test('merge drops stale praise-* routes not meant for this device and leaves other routes alone', () => {
+  const stale = { id: 'praise-old', name: '旧', strategy: 'order', candidates: [] };
+  const { config, changed } = mergeModelGroups(
+    { routes: [stale, LEAD_AGENT, OLD_REVIEW] },
+    selectRoutesForDevice(SPEC, 'cindy-cloud'),
+    PREFIX,
+  );
+  assert.equal(changed, true);
+  assert.deepEqual(
+    config.routes.map((r) => r.id),
+    [LEAD_AGENT.id, 'praise-handtest'],
+  );
+});
+
+test('equal routes in a different key order count as unchanged (Cindy may re-save the file)', () => {
+  const routes = selectRoutesForDevice(SPEC, 'm3max');
+  const reordered = routes.map((r) => ({
+    effort: r.effort,
+    candidates: r.candidates.map((c) => Object.fromEntries(Object.entries(c).reverse())),
+    strategy: r.strategy,
+    name: r.name,
+    id: r.id,
+  }));
+  for (const r of reordered) if (r.effort === undefined) delete r.effort;
+  const text = JSON.stringify({ routes: [LEAD_AGENT, ...reordered] });
+  const out = renderModelGroupsText(text, routes, PREFIX);
+  assert.equal(out.changed, false);
+  assert.equal(out.text, text);
+});
+
+test('more than 32 routes after merge is refused instead of being truncated by Cindy', () => {
+  const many = Array.from({ length: 30 }, (_, i) => ({ id: `user-${i}`, name: `u${i}`, strategy: 'order', candidates: [] }));
+  assert.throws(
+    () => mergeModelGroups({ routes: many }, selectRoutesForDevice(SPEC, 'm3max'), PREFIX),
+    /超过 Cindy 上限 32/,
+  );
+});
+
+// SC3
+test('backup is written next to the file before overwrite; a missing file is created without error', (t) => {
+  const root = tmp(t);
+  const file = join(root, 'model-groups.json');
+  const original = `${JSON.stringify({ routes: [LEAD_AGENT] }, null, 2)}\n`;
+  writeFileSync(file, original);
+  const res = applyToFile(file, selectRoutesForDevice(SPEC, 'm3max'), PREFIX, {
+    now: new Date('2026-12-02T10:00:00.000Z'),
+  });
+  assert.equal(res.backup, join(root, 'model-groups.json.bak-2026-12-02T10-00-00-000Z'));
+  assert.equal(readFileSync(res.backup, 'utf8'), original);
+  assert.deepEqual(
+    readdirSync(root).filter((n) => n.includes('.tmp-')),
+    [],
+  );
+
+  const fresh = join(root, 'other', 'model-groups.json');
+  mkdirSync(dirname(fresh));
+  const created = applyToFile(fresh, selectRoutesForDevice(SPEC, 'm3max'), PREFIX);
+  assert.equal(created.action, 'created');
+  assert.equal(created.backup, undefined);
+  assert.deepEqual(
+    JSON.parse(readFileSync(fresh, 'utf8')).routes.map((r) => r.id),
+    ALL_IDS,
+  );
+});
+
+test('unparseable model-groups.json is never overwritten', (t) => {
+  const root = tmp(t);
+  const file = join(root, 'model-groups.json');
+  writeFileSync(file, '{ broken');
+  assert.throws(() => applyToFile(file, selectRoutesForDevice(SPEC, 'm3max'), PREFIX), /不是合法 JSON/);
+  assert.equal(readFileSync(file, 'utf8'), '{ broken');
+});
+
+test('dry run reports but does not write', (t) => {
+  const root = tmp(t);
+  const file = join(root, 'model-groups.json');
+  writeFileSync(file, '{}\n');
+  const res = applyToFile(file, selectRoutesForDevice(SPEC, 'm3max'), PREFIX, { dryRun: true });
+  assert.equal(res.action, 'would-update');
+  assert.equal(readFileSync(file, 'utf8'), '{}\n');
+  assert.deepEqual(readdirSync(root), ['model-groups.json']);
+});
+
+test('Cindy data dir per platform: only existing owner dirs are targets', (t) => {
+  const home = tmp(t);
+  const owner = SPEC.ownerId;
+  assert.deepEqual(findModelGroupsFiles({ platform: 'darwin', homeDir: home, ownerId: owner }), []);
+  const mac = join(home, 'Library', 'Application Support', 'Cindy', 'owners', owner);
+  mkdirSync(mac, { recursive: true });
+  assert.deepEqual(findModelGroupsFiles({ platform: 'darwin', homeDir: home, ownerId: owner }), [
+    join(mac, 'model-groups.json'),
+  ]);
+  const win = join(home, 'AppData', 'Roaming', 'CindyGlobal', 'owners', owner);
+  mkdirSync(win, { recursive: true });
+  assert.deepEqual(findModelGroupsFiles({ platform: 'win32', homeDir: home, ownerId: owner }), [
+    join(win, 'model-groups.json'),
+  ]);
+  const linuxGlobal = join(home, '.config', 'CindyGlobal', 'owners', owner);
+  const linuxCn = join(home, '.config', 'Cindy', 'owners', owner);
+  mkdirSync(linuxCn, { recursive: true });
+  assert.deepEqual(findModelGroupsFiles({ platform: 'linux', homeDir: home, ownerId: owner }), [
+    join(linuxCn, 'model-groups.json'),
+  ]);
+  mkdirSync(linuxGlobal, { recursive: true });
+  assert.deepEqual(findModelGroupsFiles({ platform: 'linux', homeDir: home, ownerId: owner }), [
+    join(linuxGlobal, 'model-groups.json'),
+    join(linuxCn, 'model-groups.json'),
+  ]);
+});
+
+test('device name: --device wins, then FLEET_SELF_ID, then hostname; unknown host is skipped', (t) => {
+  assert.equal(detectDeviceName(SPEC, { device: 'bwh-la', env: { FLEET_SELF_ID: 'm1-max' }, host: 'M3MAX.local' }), 'bwh-la');
+  assert.equal(detectDeviceName(SPEC, { env: { FLEET_SELF_ID: 'm1-max' }, host: 'M3MAX.local' }), 'm1-max');
+  assert.equal(detectDeviceName(SPEC, { env: {}, host: 'M3MAX.local' }), 'm3max');
+  assert.equal(detectDeviceName(SPEC, { env: {}, host: 'M4-PRO.local' }), 'm4-pro');
+  assert.equal(detectDeviceName(SPEC, { env: {}, host: 'Praise-Playstation' }), 'praise-playstation');
+  assert.equal(detectDeviceName(SPEC, { env: {}, host: 'runner-abc' }), null);
+
+  const home = tmp(t);
+  const dir = join(home, 'Library', 'Application Support', 'Cindy', 'owners', SPEC.ownerId);
+  mkdirSync(dir, { recursive: true });
+  const skipped = applyModelGroups({ repoRoot: REPO_ROOT, platform: 'darwin', homeDir: home, env: {}, host: 'runner-abc' });
+  assert.equal(skipped.action, 'skipped-unknown-device');
+  assert.equal(existsSync(join(dir, 'model-groups.json')), false);
+  const unknown = applyModelGroups({ repoRoot: REPO_ROOT, platform: 'darwin', homeDir: home, device: 'nope' });
+  assert.equal(unknown.action, 'skipped-unknown-device');
+  const noData = applyModelGroups({ repoRoot: REPO_ROOT, platform: 'linux', homeDir: home, device: 'praise-cloud' });
+  assert.equal(noData.action, 'skipped-no-cindy-data');
+});
+
+test('apply-harness-live writes the device routes when called with a device', (t) => {
+  const home = tmp(t);
+  const aiAgentDir = join(home, 'AI-Agent');
+  const ownerDir = join(home, '.config', 'CindyGlobal', 'owners', SPEC.ownerId);
+  mkdirSync(ownerDir, { recursive: true });
+  writeFileSync(join(ownerDir, 'model-groups.json'), JSON.stringify({ routes: [LEAD_AGENT] }));
+  const res = applyHarnessLive({ repoRoot: REPO_ROOT, homeDir: home, aiAgentDir, platform: 'linux', device: 'praise-cloud' });
+  assert.equal(res.modelGroups.device, 'praise-cloud');
+  assert.equal(res.modelGroups.results[0].action, 'updated');
+  const stored = JSON.parse(readFileSync(join(ownerDir, 'model-groups.json'), 'utf8'));
+  assert.deepEqual(stored.routes[0], LEAD_AGENT);
+  assert.deepEqual(
+    stored.routes.slice(1).map((r) => r.id),
+    ALL_IDS,
+  );
+  assert.equal(stored.routes[1].candidates[0].agentDeviceId, undefined);
+
+  const broken = join(ownerDir, 'model-groups.json');
+  writeFileSync(broken, '{ broken');
+  const again = applyHarnessLive({ repoRoot: REPO_ROOT, homeDir: home, aiAgentDir, platform: 'linux', device: 'praise-cloud' });
+  assert.match(again.modelGroups.error, /不是合法 JSON/);
+  assert.equal(readFileSync(broken, 'utf8'), '{ broken');
+});
+
+test('CindyCloud over SSH: read script finds owner dirs, write script backs up then replaces', (t) => {
+  const root = tmp(t);
+  const [cc] = MODEL_GROUPS_ONLY_DEVICES;
+  assert.equal(cc.id, 'cindy-cloud');
+  const dev = { ...cc, configDirs: [join(root, 'Cindy'), join(root, 'CindyGlobal')] };
+  const ownerDir = join(root, 'Cindy', 'owners', SPEC.ownerId);
+  mkdirSync(ownerDir, { recursive: true });
+  const file = join(ownerDir, 'model-groups.json');
+  const sh = (script, input) => execFileSync('bash', ['-c', script], { encoding: 'utf8', input });
+
+  // No file yet: reported as missing; the CindyGlobal dir does not exist and is not listed.
+  let files = parseModelGroupsReadOutput(sh(buildModelGroupsReadScript(dev, SPEC.ownerId)));
+  assert.deepEqual(files, [{ path: file, text: null }]);
+
+  const original = `${JSON.stringify({ routes: [LEAD_AGENT] }, null, 2)}\n`;
+  writeFileSync(file, original);
+  files = parseModelGroupsReadOutput(sh(buildModelGroupsReadScript(dev, SPEC.ownerId)));
+  assert.equal(files.length, 1);
+  assert.deepEqual(JSON.parse(files[0].text), { routes: [LEAD_AGENT] });
+
+  const routes = selectRoutesForDevice(SPEC, 'cindy-cloud');
+  const { changed, text } = renderModelGroupsText(files[0].text, routes, PREFIX);
+  assert.equal(changed, true);
+  const backup = `${file}.bak-2026-12-02T10-00-00-000Z`;
+  sh(buildModelGroupsWriteScript(file, backup), text);
+  assert.equal(readFileSync(backup, 'utf8'), original);
+  const stored = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(
+    stored.routes.map((r) => r.id),
+    [LEAD_AGENT.id, 'praise-handtest'],
+  );
+
+  files = parseModelGroupsReadOutput(sh(buildModelGroupsReadScript(dev, SPEC.ownerId)));
+  assert.equal(renderModelGroupsText(files[0].text, routes, PREFIX).changed, false);
+});

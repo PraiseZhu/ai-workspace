@@ -12,6 +12,8 @@
  * Plus harness-only rule sync to remote model gateways `praise-cloud` and `bwh-la` (GATEWAY_DEVICES): the two
  * rule repos arrive by `git bundle` and `apply-harness-live` runs as the gateway service user (`cindy`).
  * Gateways never join workspace/Obsidian scopes; only `praise-cloud` installs the Linux PR test runner.
+ * Every apply-harness-live run gets `--device <id>`, so it writes that device's Cindy smart routes (`praise-*`).
+ * CindyCloud (MODEL_GROUPS_ONLY_DEVICES) gets only its smart routes, read and written over SSH without Node there.
  *
  * Anti-hang & safety guarantees:
  *   - PID-checked single-instance lock (`state/sync.lock`, auto-reclaims dead PID or stale >15m lock)
@@ -42,6 +44,7 @@ import { dirname, join, posix, relative, resolve } from 'node:path';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { loadRoutesSpec, renderModelGroupsText, selectRoutesForDevice, validateRoutesSpec } from './apply-model-groups.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(HERE, '..');
@@ -118,6 +121,16 @@ export const GATEWAY_DEVICES = [
     aiAgentDir: '/home/cindy/AI-Agent',
     stageDir: '/tmp/fleet-gateway-sync',
     testRunner: null,
+  },
+];
+
+// Devices that only receive Cindy smart routes: no repos, no harness. CindyCloud may not run Claude or Google models,
+// so its route list in model-groups.routes.json is restricted; the file is read and written over SSH (no Node needed).
+export const MODEL_GROUPS_ONLY_DEVICES = [
+  {
+    id: 'cindy-cloud',
+    sshHost: 'cindy-cloud',
+    configDirs: ['/home/ubuntu/.config/Cindy', '/home/ubuntu/.config/CindyGlobal'],
   },
 ];
 
@@ -1008,10 +1021,10 @@ async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDi
 }
 
 async function runHarnessApplyOnDeviceAsync(dev, selfId, dryRun) {
-  const flag = dryRun ? ' --dry-run' : '';
+  const flag = `${dryRun ? ' --dry-run' : ''} --device ${dev.id}`;
   if (dev.id === selfId) {
     const script = join(dev.aiAgentDir, 'Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs');
-    const r = await runLocalAsync(process.execPath, [script, '--json', ...(dryRun ? ['--dry-run'] : [])], {
+    const r = await runLocalAsync(process.execPath, [script, '--json', ...(dryRun ? ['--dry-run'] : []), '--device', dev.id], {
       timeout: 60_000,
     });
     return r.ok ? JSON.parse(r.stdout) : { error: r.stderr.trim().slice(0, 200) };
@@ -1187,11 +1200,11 @@ export function planGatewayFinalize(repos) {
  */
 const GATEWAY_LEGACY_LINK_WARNING = 'fleet-gateway: 旧路径兼容入口没建成（不影响正式入口）';
 
-export function buildGatewayFinalizeScript({ serviceUser, aiAgentDir, testRunner }, { runnerStagePath = '' } = {}) {
+export function buildGatewayFinalizeScript({ id, serviceUser, aiAgentDir, testRunner }, { runnerStagePath = '' } = {}) {
   const repoRoot = `${aiAgentDir}/Claude/projects/Project ClaudeHome`;
   const lines = [
     'set -e',
-    `sudo -n -u ${shQuote(serviceUser)} -H node ${shQuote(`${repoRoot}/sync/apply-harness-live.mjs`)} --json`,
+    `sudo -n -u ${shQuote(serviceUser)} -H node ${shQuote(`${repoRoot}/sync/apply-harness-live.mjs`)} --json --device ${shQuote(id)}`,
   ];
   if (testRunner && runnerStagePath) {
     const src = shQuote(runnerStagePath);
@@ -1347,7 +1360,9 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
         claudeFilesUpdated: h.claudeFilesUpdated,
         claudeSettingsChanged: h.claudeSettingsChanged,
         agentsSkillLinks: h.agentsSkillLinks,
+        modelGroups: h.modelGroups,
       };
+      if (h.modelGroups?.error) out.error = `智能路由写入失败：${h.modelGroups.error}`;
     } catch {
       out.error = `装配输出不是 JSON：${lastLine.slice(0, 120)}`;
     }
@@ -1368,6 +1383,92 @@ async function syncAllGatewaysAsync(selfDev, scratchDir, { dryRun = false, nowMs
       summary[gw.id] = { online: false, error: String(err.message || err).slice(0, 200) };
     }
     if (summary[gw.id].error) alerts.push(`网关 ${gw.id} 规则同步未完成：${summary[gw.id].error}`);
+  }
+  return { summary, alerts };
+}
+
+// ── Smart-route-only devices (CindyCloud) ───────────────────────────────────
+
+/** Remote probe: one block per existing owner dir, `@@FILE <path> <EXISTS|MISSING>` followed by the file content. */
+export function buildModelGroupsReadScript(dev, ownerId) {
+  const lines = [];
+  for (const dir of dev.configDirs) {
+    const ownerDir = `${dir}/owners/${ownerId}`;
+    const file = `${ownerDir}/model-groups.json`;
+    lines.push(
+      `if [ -d ${shQuote(ownerDir)} ]; then if [ -f ${shQuote(file)} ]; then echo ${shQuote(`@@FILE ${file} EXISTS`)}; ` +
+        `cat ${shQuote(file)}; echo; else echo ${shQuote(`@@FILE ${file} MISSING`)}; fi; fi`,
+    );
+  }
+  return lines.join('\n');
+}
+
+export function parseModelGroupsReadOutput(stdout) {
+  const files = [];
+  let current = null;
+  for (const line of stdout.split('\n')) {
+    const m = /^@@FILE (.+) (EXISTS|MISSING)$/.exec(line);
+    if (m) {
+      current = { path: m[1], exists: m[2] === 'EXISTS', lines: [] };
+      files.push(current);
+    } else if (current) {
+      current.lines.push(line);
+    }
+  }
+  return files.map((f) => ({ path: f.path, text: f.exists ? f.lines.join('\n').replace(/\n+$/, '\n') : null }));
+}
+
+/** Remote write: back up an existing file, then replace it atomically with stdin. */
+export function buildModelGroupsWriteScript(filePath, backupPath) {
+  const tmp = `${filePath}.tmp-fleet`;
+  return [
+    'set -e',
+    ...(backupPath ? [`cp -p ${shQuote(filePath)} ${shQuote(backupPath)}`] : []),
+    `cat > ${shQuote(tmp)}`,
+    `mv ${shQuote(tmp)} ${shQuote(filePath)}`,
+  ].join('\n');
+}
+
+async function syncModelGroupsOnlyDeviceAsync(dev, { dryRun = false, nowMs = Date.now() } = {}) {
+  const spec = loadRoutesSpec(DEFAULT_REPO_ROOT);
+  validateRoutesSpec(spec);
+  const routes = selectRoutesForDevice(spec, dev.id);
+  const ssh = (script, opts) => runAsync('ssh', [...SSH_COMMON_ARGS, dev.sshHost, script], opts);
+  const read = await ssh(buildModelGroupsReadScript(dev, spec.ownerId), { timeout: 20_000 });
+  if (!read.ok) {
+    return { online: false, error: `不可达：${(read.stderr || (read.timedOut ? 'timeout' : 'unreachable')).trim().slice(0, 160)}` };
+  }
+  const files = parseModelGroupsReadOutput(read.stdout);
+  if (files.length === 0) return { online: true, action: 'skipped-no-cindy-data' };
+  const results = [];
+  for (const f of files) {
+    const { changed, text } = renderModelGroupsText(f.text, routes, spec.routeIdPrefix);
+    if (!changed) {
+      results.push({ path: f.path, action: 'unchanged' });
+      continue;
+    }
+    if (dryRun) {
+      results.push({ path: f.path, action: f.text == null ? 'would-create' : 'would-update' });
+      continue;
+    }
+    const backup = f.text == null ? null : `${f.path}.bak-${new Date(nowMs).toISOString().replace(/[:.]/g, '-')}`;
+    const w = await ssh(buildModelGroupsWriteScript(f.path, backup), { timeout: 20_000, input: text });
+    if (!w.ok) return { online: true, results, error: `写入失败：${w.stderr.trim().slice(0, 160)}` };
+    results.push({ path: f.path, action: f.text == null ? 'created' : 'updated', ...(backup ? { backup } : {}) });
+  }
+  return { online: true, routes: routes.map((r) => r.id), results };
+}
+
+async function syncAllModelGroupsOnlyAsync({ dryRun = false, nowMs = Date.now() } = {}) {
+  const summary = {};
+  const alerts = [];
+  for (const dev of MODEL_GROUPS_ONLY_DEVICES) {
+    try {
+      summary[dev.id] = await syncModelGroupsOnlyDeviceAsync(dev, { dryRun, nowMs });
+    } catch (err) {
+      summary[dev.id] = { error: String(err.message || err).slice(0, 200) };
+    }
+    if (summary[dev.id].error) alerts.push(`${dev.id} 智能路由同步未完成：${summary[dev.id].error}`);
   }
   return { summary, alerts };
 }
@@ -1547,6 +1648,9 @@ export async function runFleetSync({
           if (harnessSummary[dev.id]?.error) {
             alerts.push(`${dev.id} 装配隐藏目录配置报错：${harnessSummary[dev.id].error}`);
           }
+          if (harnessSummary[dev.id]?.modelGroups?.error) {
+            alerts.push(`${dev.id} 智能路由写入失败：${harnessSummary[dev.id].modelGroups.error}`);
+          }
         } catch (err) {
           const msg = String(err.message || err).slice(0, 200);
           harnessSummary[dev.id] = { error: msg };
@@ -1565,6 +1669,14 @@ export async function runFleetSync({
       alerts.push(...gw.alerts);
     }
     timingsMs.gateways = Date.now() - tGateways;
+
+    // 3c. Smart-route-only devices (CindyCloud)
+    let modelGroupsOnlySummary = {};
+    if (!skipGateways) {
+      const mg = await syncAllModelGroupsOnlyAsync({ dryRun, nowMs });
+      modelGroupsOnlySummary = mg.summary;
+      alerts.push(...mg.alerts);
+    }
 
     // Helper to execute parallel 3-phase file sync for a scope ('workspace' or 'obsidian')
     const executeScopeSyncAsync = async (
@@ -1778,10 +1890,12 @@ export async function runFleetSync({
                 claudeFilesUpdated: v.claudeFilesUpdated,
                 claudeSettingsChanged: v.claudeSettingsChanged,
                 agentsSkillLinks: v.agentsSkillLinks,
+                modelGroups: v.modelGroups,
               },
         ]),
       ),
       gateways: gatewaySummary,
+      modelGroupsOnly: modelGroupsOnlySummary,
       workspaceDocs: {
         canonicalFiles: workspaceSync.canonicalFiles,
         distributedCount: workspaceSync.distributedCount,
@@ -1823,12 +1937,15 @@ export async function runGatewaySync({
     const selfDev = FLEET_DEVICES.find((d) => d.id === selfId);
     if (!selfDev) return { status: 'ATTENTION', gateways: {}, alerts: [`无法识别本机设备：${selfId}`] };
     const { summary, alerts } = await syncAllGatewaysAsync(selfDev, scratchDir, { dryRun, nowMs });
+    const mg = await syncAllModelGroupsOnlyAsync({ dryRun, nowMs });
+    alerts.push(...mg.alerts);
     return {
       status: alerts.length > 0 ? 'ATTENTION' : 'OK',
       timestamp: new Date(nowMs).toISOString(),
       selfDevice: selfId,
       dryRun,
       gateways: summary,
+      modelGroupsOnly: mg.summary,
       alerts,
     };
   } finally {
