@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_comment": "Cindy 智能路由（praise-*）唯一定义。apply-model-groups.mjs 按 id 写进各设备的 model-groups.json：同 id 覆盖，其他路由原样保留。来源的 at 填 cindyDevices 里的名字；不写 at = 目标电脑本机。来源所在电脑就是目标电脑时也不写 agentDeviceId。",
+  "_comment": "Cindy 智能路由（praise-*）唯一定义。apply-model-groups.mjs 按 id 写进各设备的 model-groups.json：同 id 覆盖，其他路由原样保留。来源的 at 填 cindyDevices 里的名字；不写 at = 目标电脑本机。来源所在电脑就是目标电脑时也不写 agentDeviceId。只有主控所在的 M3 MAX、M4 PRO 写全部路由（Orca 派 Worker 的 model_group 只认本机路由）；其他电脑 routes 为 []，本机的 praise-* 会被删掉，要用时在 Cindy 模型选择器「其他电脑」一栏选这两台的（同账号可远程用，每台一份会重复，2026-12-03 用户定，PraiseZhu/ai-workspace#61）。",
   "ownerId": "df571e02df2913aaa537",
   "routeIdPrefix": "praise-",
   "cindyDevices": {
@@ -10,13 +10,13 @@
     "M4 PRO": "3413b2125731cc24445e82ffa2b91338f8272dbc2df89ff2c92ca7bfc05f5817"
   },
   "devices": {
-    "m1-max": { "hostnames": ["M1-MAX"], "routes": "all" },
-    "m2-air": { "hostnames": ["Mac", "M2-AIR"], "routes": "all" },
+    "m1-max": { "hostnames": ["M1-MAX"], "routes": [] },
+    "m2-air": { "hostnames": ["Mac", "M2-AIR"], "routes": [] },
     "m3max": { "hostnames": ["M3MAX"], "routes": "all" },
     "m4-pro": { "hostnames": ["M4-PRO"], "cindyDevice": "M4 PRO", "routes": "all" },
-    "praise-playstation": { "hostnames": ["Praise-Playstation"], "cindyDevice": "PC", "routes": "all" },
-    "praise-cloud": { "cindyDevice": "GoogleCloud", "routes": "all" },
-    "bwh-la": { "cindyDevice": "Praise Linux", "routes": "all" },
+    "praise-playstation": { "hostnames": ["Praise-Playstation"], "cindyDevice": "PC", "routes": [] },
+    "praise-cloud": { "cindyDevice": "GoogleCloud", "routes": [] },
+    "bwh-la": { "cindyDevice": "Praise Linux", "routes": [] },
     "cindy-cloud": {
       "routes": ["praise-handtest"],
       "forbiddenProviders": ["anthropic", "acp-plugin:_root__cindy-antigravity-acp:agy"]
@@ -25,7 +25,7 @@
   "routes": [
     {
       "id": "praise-write-ui",
-      "name": "写界面",
+      "name": "Build UI",
       "strategy": "order",
       "effort": "high",
       "candidates": [
@@ -37,7 +37,7 @@
     },
     {
       "id": "praise-write-logic",
-      "name": "写逻辑",
+      "name": "Build Logic",
       "strategy": "order",
       "effort": "high",
       "candidates": [
@@ -48,21 +48,21 @@
     },
     {
       "id": "praise-small-ui",
-      "name": "小改动·界面",
+      "name": "Tweak UI",
       "strategy": "order",
       "effort": "medium",
       "candidatesFrom": "praise-write-ui"
     },
     {
       "id": "praise-small-logic",
-      "name": "小改动·逻辑",
+      "name": "Tweak Logic",
       "strategy": "order",
       "effort": "medium",
       "candidatesFrom": "praise-write-logic"
     },
     {
       "id": "praise-review",
-      "name": "审查",
+      "name": "Review",
       "strategy": "order",
       "effort": "high",
       "candidates": [
@@ -73,7 +73,7 @@
     },
     {
       "id": "praise-review-deep",
-      "name": "审查·高风险",
+      "name": "Deep Review",
       "strategy": "order",
       "candidates": [
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC", "effort": "xhigh" },
@@ -83,7 +83,7 @@
     },
     {
       "id": "praise-e2e",
-      "name": "e2e",
+      "name": "E2E",
       "strategy": "order",
       "effort": "high",
       "candidates": [
@@ -94,7 +94,7 @@
     },
     {
       "id": "praise-handtest",
-      "name": "电脑操控手测",
+      "name": "Hands-on",
       "strategy": "order",
       "effort": "high",
       "candidates": [
