@@ -207,6 +207,40 @@ export const MAX_SYNC_FILE_BYTES = 25 * 1024 * 1024; // 25 MB cap for Obsidian a
 export const OFFLINE_ALERT_MS = 72 * 3600 * 1000; // 72 hours
 export const LOCK_STALE_MS = 15 * 60 * 1000; // 15 minutes
 export const TOMBSTONE_TTL_MS = 180 * 86400 * 1000; // 180 days
+// 单机 Git 扫描要串行 fetch 全部仓（本机实测 apply 模式 ~70s，四台并行时更慢），
+// 90s 会在 m1-max 上踩线超时，超时时 stderr 为空，报告里只剩一个空 error。
+export const MAC_GIT_SCAN_TIMEOUT_MS = 240 * 1000;
+export const WINDOWS_SCP_TIMEOUT_MS = 60 * 1000; // Windows 那台 SSH 往返 ~5s，20s 偶发踩线
+
+// 扫描/传输失败时给出可判断的原因：优先保留 stderr，没有 stderr 就写清是超时还是退出码，
+// 不让空字符串在报告里冒充成功。
+export function describeScanFailure(result = {}) {
+  const stderr = String(result.stderr || '').trim();
+  if (stderr) return stderr.slice(0, 200);
+  if (result.timedOut) return 'timeout';
+  return `exit-${result.status ?? 'unknown'}`;
+}
+
+// 把 Git 段的失败结果映射成 alert：整台机器的扫描失败算一条，Windows 的逐仓失败各算一条；
+// macOS 逐仓的 fetch-failed 只记在报告 errors 里，不刷告警。
+export function collectGitScanAlerts(gitSummary = {}) {
+  const alerts = [];
+  for (const [devId, result] of Object.entries(gitSummary)) {
+    if (!result || typeof result !== 'object') continue;
+    if (typeof result.error === 'string' && result.error !== '') {
+      alerts.push(`设备 ${devId} 的 Git 扫描失败：${result.error}`);
+      continue;
+    }
+    for (const [repoKey, repoResult] of Object.entries(result)) {
+      if (!repoResult || typeof repoResult !== 'object') continue;
+      const action = String(repoResult.action || '');
+      if (action !== 'failed' && !action.endsWith('-failed')) continue;
+      const reason = String(repoResult.error || repoResult.reason || action).trim().slice(0, 200);
+      alerts.push(`设备 ${devId} 的 ${repoKey} Git 同步失败：${reason}`);
+    }
+  }
+  return alerts;
+}
 
 export function isIgnoredRelPath(relPath) {
   const norm = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
@@ -738,7 +772,7 @@ async function collectManifestOnDeviceAsync(
     const scriptFile = join(scratchDir, `scan-${scopeName}-${dev.id}.cjs`);
     writeFileSync(scriptFile, code);
     const r = await runLocalAsync(process.execPath, [scriptFile], { timeout: 60_000 });
-    if (!r.ok) throw new Error(`local scan failed: ${r.stderr}`);
+    if (!r.ok) throw new Error(`local scan failed: ${describeScanFailure(r)}`);
     return JSON.parse(r.stdout);
   }
   if (dev.os === 'win32') {
@@ -747,15 +781,15 @@ async function collectManifestOnDeviceAsync(
     writeFileSync(localScript, code);
     await runWinBashAsync(dev, `mkdir -p ${dev.winTmpBashDir}`, { timeout: 10_000 });
     const cp = await scpToRemoteAsync(localScript, dev.scpHost, `${dev.winTmpScpDir}/win-scan-${tag}.cjs`, {
-      timeout: 20_000,
+      timeout: WINDOWS_SCP_TIMEOUT_MS,
     });
-    if (!cp.ok) throw new Error(`win scp scan script failed: ${cp.stderr}`);
+    if (!cp.ok) throw new Error(`win scp scan script failed: ${describeScanFailure(cp)}`);
     const r = await runWinBashAsync(
       dev,
       `node "${dev.winTmpBashDir}/win-scan-${tag}.cjs" && rm -f "${dev.winTmpBashDir}/win-scan-${tag}.cjs"`,
       { timeout: 60_000 },
     );
-    if (!r.ok) throw new Error(`win scan failed: ${r.stderr}`);
+    if (!r.ok) throw new Error(`win scan failed: ${describeScanFailure(r)}`);
     return JSON.parse(r.stdout);
   }
   const b64 = Buffer.from(code, 'utf8').toString('base64');
@@ -784,7 +818,9 @@ async function fetchFilesFromDeviceAsync(dev, selfId, scopeName, rootDir, relPat
   writeFileSync(listLocal, `${relPaths.join('\n')}\n`);
 
   if (dev.os === 'win32') {
-    await scpToRemoteAsync(listLocal, dev.scpHost, `${dev.winTmpScpDir}/pull-${tag}.list`, { timeout: 20_000 });
+    await scpToRemoteAsync(listLocal, dev.scpHost, `${dev.winTmpScpDir}/pull-${tag}.list`, {
+      timeout: WINDOWS_SCP_TIMEOUT_MS,
+    });
     const r = await runWinBashAsync(
       dev,
       `cd "${dev.bashAiAgentDir}" && /usr/bin/tar --force-local -czf "${dev.winTmpBashDir}/pull-${tag}.tgz" -T "${dev.winTmpBashDir}/pull-${tag}.list" && rm -f "${dev.winTmpBashDir}/pull-${tag}.list"`,
@@ -891,7 +927,9 @@ async function pushDeltaToDeviceAsync(
     if (delScript) {
       const delFile = join(scratchDir, `win-del-${tag}.cjs`);
       writeFileSync(delFile, delScript);
-      await scpToRemoteAsync(delFile, dev.scpHost, `${dev.winTmpScpDir}/win-del-${tag}.cjs`, { timeout: 20_000 });
+      await scpToRemoteAsync(delFile, dev.scpHost, `${dev.winTmpScpDir}/win-del-${tag}.cjs`, {
+        timeout: WINDOWS_SCP_TIMEOUT_MS,
+      });
       await runWinBashAsync(
         dev,
         `node "${dev.winTmpBashDir}/win-del-${tag}.cjs" && rm -f "${dev.winTmpBashDir}/win-del-${tag}.cjs"`,
@@ -1622,17 +1660,17 @@ export async function runFleetSync({
             const scriptFile = join(scratchDir, 'mac-git.cjs');
             writeFileSync(scriptFile, MAC_GIT_SCAN_SCRIPT);
             const r = await runLocalAsync(process.execPath, [scriptFile], {
-              timeout: 90_000,
+              timeout: MAC_GIT_SCAN_TIMEOUT_MS,
               env: { FLEET_GIT_APPLY: dryRun ? '0' : '1' },
             });
-            gitSummary[mac.id] = r.ok ? JSON.parse(r.stdout) : { error: r.stderr.slice(0, 200) };
+            gitSummary[mac.id] = r.ok ? JSON.parse(r.stdout) : { error: describeScanFailure(r) };
           } else {
             const r = await runMacSshAsync(
               mac.sshHost,
               `export FLEET_GIT_APPLY=${dryRun ? '0' : '1'}; echo '${macGitB64}' | base64 -d | node`,
-              { timeout: 90_000 },
+              { timeout: MAC_GIT_SCAN_TIMEOUT_MS },
             );
-            gitSummary[mac.id] = r.ok ? JSON.parse(r.stdout) : { error: r.stderr.slice(0, 200) };
+            gitSummary[mac.id] = r.ok ? JSON.parse(r.stdout) : { error: describeScanFailure(r) };
           }
         } catch (err) {
           gitSummary[mac.id] = { error: String(err.message || err).slice(0, 200) };
@@ -1656,6 +1694,9 @@ export async function runFleetSync({
       }
       gitSummary[winDev.id] = winResults;
     }
+    // 整台机器的 Git 扫描失败（超时/退出码异常）原先只写进报告的 error 字段，
+    // status 仍是 OK，主人看不到。这里升级成 alert，按设备报一次，不按单个仓报。
+    alerts.push(...collectGitScanAlerts(gitSummary));
     timingsMs.git = Date.now() - tGit;
 
     // 3. Harness Live Wiring in parallel across all reachable devices
