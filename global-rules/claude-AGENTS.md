@@ -2,7 +2,7 @@
 
 适用范围：在 `~/.claude/` 里读写的任何 agent（含 Codex、Pi）。本文件只写这个运行根特有的规则；它不声明宿主会自动加载它，也不改变加载、插件或权限配置。
 
-共用工作规则（沟通、授权、委派、PR、审查分级、Mivo、任务 issue、KEEL、Jev）只在 `~/.claude/CLAUDE.md`（真源 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`）。在这里做任何实质改动前先读它；本文件不复写，冲突以它为准。
+共用工作规则（沟通、授权、委派、PR、审查分级、Mivo、任务 issue）只在 `~/.claude/CLAUDE.md`（真源 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`）。在这里做任何实质改动前先读它；本文件不复写，冲突以它为准。
 
 ## 运行根的性质
 

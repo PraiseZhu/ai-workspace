@@ -25,8 +25,8 @@ Antigravity 自动沿目录树向上加载 `AGENTS.md` 与 `GEMINI.md`（单文�
   - 开 PR、推送、转 Ready、合并、审查分级（只修 P0/P1/P2，不修 P3）；
   - 建或改 GitHub issue、编写测试用例与判据（`testing-standard.md`）、按 `SC<n>` 验收、写 PR 正文（`make-pr-body.sh` / `check-pr-body.sh`）；
   - 在 Mivo 仓或 Mivo 服务器上工作；
-  - 调用 KEEL、Jev，或向 Cindy / Orca 派发会话与 Worker（`m1-max`/`m3max` 开发、`praise-cloud`/`praise-playstation` 远程网关与 PR 测试、`m4-pro` 自动化中枢）；
-  - 使用密钥、Token、私钥或账号 ID（密码箱更新中暂不跨机同步，以 `m1-max` 上的 `agent-secret` 为唯一基准，绝不打印或写进文件）；
+  - 向 Cindy / Orca 派发会话与 Worker（`m3max` 第一主力、`m4-pro` 第二主力兼自动化中枢、`m1-max` 只做交互入口、`praise-cloud`/`praise-playstation` 远程网关与 PR 测试）；
+  - 使用密钥、Token、私钥或账号 ID（以 `m4-pro` 上的 `agent-secret` 为准。其他电脑先 `ssh m4-pro`，再用登录 shell 跑。绝不打印或写进文件）；
   - 操作 Windows PC（`LocationLock` 定位服务严禁放开）或出口节点 `bwh-la`（`Praise Linux`，默认不派任何活、不连 SSH，例外以 `fleet-topology.md` 为准）。
 
 ## 3. 顶层目录白名单
@@ -55,7 +55,7 @@ Antigravity 自动沿目录树向上加载 `AGENTS.md` 与 `GEMINI.md`（单文�
 
 ## 5. Skill 与能力共享边界
 
-- **零复制共享真源**：通过 `.agents/skills.json`（及本机 `~/.gemini/config/skills.json`）直接引用 `/Users/praise/AI-Agent/Claude/capabilities/source/skills/claude-active/`，自动排除旧 `source-command-*` 包装与 Claude 专属技能。严禁将 Claude 的技能目录复制成第二份副本。
+- **技能来源**。`~/.gemini/config/skills.json` 与 `Antigravity/.agents/skills.json` 只挂 `Antigravity/capabilities/source/skills`，共享技能由 Cindy 宿主注入（2026-12-03 用户定，避免重复注入）。严禁将 Claude 的技能目录复制成第二份副本。
 - **AGY 专属能力**：放入 `capabilities/source/{skills,plugins,hooks,mcp}/`。目录存在不等于已启用；修改 `~/.gemini/config/` 或注册 live hook / MCP / 插件须有明确任务授权。
 - **隐藏运行根保护**：`~/.gemini/config/`、`~/.gemini/antigravity-cli/`、`~/.gemini/antigravity/` 是本机运行态。默认只读，不读取或输出认证信息、Cookie、Token 或原始会话数据库，不把业务源码或人工报告写进 `~/.gemini/`。
 

@@ -34,7 +34,7 @@
 |--------|-------|------|
 | `nlm`（消息以 `nlm` 开头，含 `nlm fast` / `nlm max`） | `nlm` | 唯一触发词，大小写不敏感（支持 `nlm` / `nlm fast` / `nlm max`）；引用、否定、文档正文不触发。优先于通用 `deep-research`。通过 Google NotebookLM CLI（`nlm`）执行深度研究并产出中文报告（本机已登录优先直跑；未登录时经 Cindy `send_to_session` 派到已登录工作机执行，不支持入站回传的插件会话保留在执行会话并支持 `get_chat_history` 拉取；全网未登录时提示运行 `nlm login`）。默认不写 Obsidian/AKB。 |
 | 评估、评审、报告、深度研究、做个研究、deep research、全面评估、完整评估、详细评估、全面分析、深入分析、系统性分析、尽调 | `deep-research` | 消息以 `nlm` 开头走 `nlm`，不触发本项。仅当本轮动作意图是研究/评估时触发。否定（「不要做全面评估」）、引用 skill 名、文档正文、自动说明不触发。真正的「完整全面评估」仍触发。命中即构成 "user requested"（裁决规则见「会话级注入禁令的裁决」节） |
-| 批准执行 | `approve-exec` | 直接执行不确认。接在「开 issue」之后：吃总 issue（或独立 issue / 单个子 issue），缺模板的子 issue 由 lead 补齐格式再派；2026-11-07 起不走 KEEL、不建台账、不挂定时任务：lead 按并行/串行原则把依赖已合入的子 issue 一次全派出去（1 子 issue = 1 PR = 1 会话），执行会话默认用 Claude 网关的 Opus 5.5 high，派完就停；执行会话推到 Draft PR CI 全绿后发消息叫醒 lead，lead 跑 check-pr 后判通过或要改（不设轮数上限），通过后执行会话转正式 PR 即收工；合并伙伴合入后通知 lead 归档已完成会话、派下一批。本 skill 不合入（用户明确授权的加急 admin 合并除外） |
+| 批准执行 | `approve-exec` | 直接执行不确认。接在「开 issue」之后：吃总 issue（或独立 issue / 单个子 issue），缺模板的子 issue 由 lead 补齐格式再派；2026-11-07 起不建台账、不挂定时任务：lead 按并行/串行原则把依赖已合入的子 issue 一次全派出去（1 子 issue = 1 PR = 1 会话），执行会话默认用 Claude 网关的 Opus 5.5 high，派完就停；执行会话推到 Draft PR CI 全绿后发消息叫醒 lead，lead 跑 check-pr 后判通过或要改（不设轮数上限），通过后执行会话转正式 PR 即收工；合并伙伴合入后通知 lead 归档已完成会话、派下一批。本 skill 不合入（用户明确授权的加急 admin 合并除外） |
 | 收（单字，非"收工"） | `收` | 收件箱处理 |
 | 入库、入 AKB、收录、导入知识库、ingest、add to AKB | 按 `rules-lib/ingest-routing.md` 路由 | 指向本地文件（.pdf/.docx/.pptx 等）→`file-ingest`；有前序评估→仅判工具库；指向代码项目→`project-ingest`；指向研究笔记→`research-ingest` |
 | akb、知识库、agent 框架对比、什么是 MCP/A2A/LangGraph | `akb-search` | |
@@ -86,7 +86,6 @@
 
 | 触发词 | Skill | 备注 |
 |--------|-------|------|
-| `JEV`、`jev 决策`、`问 Jev` | `jev-decision` | 显式触发当前决策；Skill 负责调用已启用的 `keel` 插件。没有 Jev 工具时必须返回 `JEV_UNAVAILABLE`，不能假装调用 |
 | 优化 prompt、改进 prompt、optimize prompt、help me prompt | `prompt-optimizer` | 不是"优化代码" |
 | token budget、token count、token limit、控制回答长度 | `token-budget-advisor` | |
 | Claude API、Anthropic SDK、`import anthropic` | `claude-api` | |

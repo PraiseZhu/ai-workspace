@@ -8,7 +8,7 @@
 - **唯一业务源码根**：`<AI_AGENT_ROOT>/Claude/projects/Project <Name>/`（直接在目标仓或 `.worktrees/<name>/` 操作，先读目标仓 `AGENTS.md` / `CLAUDE.md`，绝不在 `Antigravity/projects/` 复制业务源码）。
 - **治理控制面**：`<AI_AGENT_ROOT>/Codex/{plans,reviews,references,history,ai-infra}/`。
 - **三大共用规则真源**（位于 `<AI_AGENT_ROOT>/Claude/capabilities/source/global-rules/`，本文件仅做超长真源防截断导航，冲突一律以真源为准）：
-  1. `CLAUDE.md`（约 48 KB，超单文件自动加载上限，勿内联）：开 PR、推送、转 Ready、合并、审查分级（只修 P0/P1/P2，不修 P3）、任务 issue 与 `SC<n>`、Mivo 仓与服务器禁忌、KEEL / Jev、改界面、交互流程、组件状态或动效（截图与 demo，开工前读「PR 纪律」里「PR 按三档附界面证据」一条，改前截图要在动代码前截）、密码箱 `agent-secret` 前必读对应章节。
+  1. `CLAUDE.md`（超单文件自动加载上限，勿内联）：开 PR、推送、转 Ready、合并、审查分级（只修 P0/P1/P2，不修 P3）、任务 issue 与 `SC<n>`、Mivo 仓与服务器禁忌、改界面、交互流程、组件状态或动效（截图与 demo，开工前读「PR 纪律」里「PR 按三档附界面证据」一条，改前截图要在动代码前截）、密码箱 `agent-secret` 前必读对应章节。
   2. `fleet-topology.md`：8 台活跃计算节点与移动端的统一命名、既定分工、网关与执行机解耦规则、SSH 与硬件护栏。
   3. `testing-standard.md`：Mivo + Panoptes 七要素测试用例标准、8 条自动化铁律与跨机三级测试路由。
 
@@ -32,5 +32,5 @@
 
 1. **`research` 子代理越界超时护栏**：当会话工作目录在 Cindy 对话目录（`~/Library/Application Support/Cindy/...`）而非目标仓内时，只读沙盒 `research` 子代理跨目录读 `~/AI-Agent` 会卡在权限确认并在 60 秒后超时。跨工作区读取一律在主线程并行批量调 `read_file`，或在仓库工作树内用 `self` 子代理。
 2. **Cindy 协同工具映射**：查可用模型、建跨设备独立会话（`send_to_session`）走 `mcp_cindy_helper_call_tool`（首次先核对参数 schema）；本机工作树派审查/单测 Worker 走 `mcp_cindy_orca_*`（传智能路由 `model_group`，如 `praise-review`、`praise-e2e`，对应表见 `~/.claude/rules/orca-model-routing.md`，不凭记忆猜）。
-3. **Skill 与运行根保护**：共享技能经 `~/.gemini/config/skills.json` 零复制引用 `Claude/capabilities/source/skills/claude-active/`；长期记忆统一走 `cindy_memory`；`~/.gemini/{config,antigravity-cli,antigravity}` 运行态默认只读，绝不读取或打印凭据与无关会话库。
+3. **Skill 与运行根保护**。`~/.gemini/config/skills.json` 与 `Antigravity/.agents/skills.json` 只挂 `Antigravity/capabilities/source/skills`，共享技能由 Cindy 宿主注入（2026-12-03 用户定，避免重复注入）。长期记忆统一走 `cindy_memory`。`~/.gemini/{config,antigravity-cli,antigravity}` 运行态默认只读，绝不读取或打印凭据与无关会话库。
 4. **阶段交接单（四端通用）**：查因→编码、编码→收尾或需并行分叉时，用 `node ~/.claude/scripts/handoff.mjs new <slug> --from antigravity` 在 `<AI_AGENT_ROOT>/Codex/history/handoffs/` 生成 ≤2 KB 交接单后开新会话（`latest` / `show` 可接续 Claude / Codex / Pi 的交接单），避免中途压缩丢细节；细则见 `<AI_AGENT_ROOT>/Claude/capabilities/source/rules-lib/context-checkpoint.md`。

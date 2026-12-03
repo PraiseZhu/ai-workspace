@@ -163,6 +163,10 @@ function ensureSymlinkOrCopy(
 export const RETIRED_CLAUDE_FILES = [
   'commands/model-route.md', // routing.json era, replaced by smart routes (PraiseZhu/ai-workspace#56)
   'scripts/hooks/pre-agent-model-route.js', // renamed to pre-agent-model-tier.js (#56)
+  // PraiseZhu/ai-workspace#65
+  'agents/keel-node.md',
+  'scripts/hooks/jev-trigger.js',
+  'scripts/hooks/jev-subagent-context.js',
 ];
 
 function isJunkName(name) {
@@ -243,20 +247,18 @@ export function renderClaudeSettings(existingSettings, sharedSpec, {
   }
   out.permissions.deny = existingDeny;
 
-  // Preserve machine-local hooks (CodeIsland, KEEL active run gate) while installing canonical hooks
-  const isMachineLocalHookItem = (item) => {
-    if (!item || typeof item !== 'object') return false;
-    const hs = Array.isArray(item.hooks) ? item.hooks : [];
-    return hs.some(
-      (h) =>
-        h &&
-        typeof h.command === 'string' &&
-        (h.command.includes('codeisland-hook.sh') || h.command.includes('keel-stop-gate.js')),
-    );
-  };
-
   const prevHooks = out.hooks && typeof out.hooks === 'object' ? out.hooks : {};
   const nextHooks = {};
+  const localHooksFor = (eventName) => {
+    const groups = Array.isArray(prevHooks[eventName]) ? prevHooks[eventName] : [];
+    return groups.flatMap((group) => {
+      if (!Array.isArray(group?.hooks)) return [];
+      const hooks = group.hooks.filter(
+        (hook) => typeof hook?.command === 'string' && hook.command.includes('codeisland-hook.sh'),
+      );
+      return hooks.length ? [{ ...group, hooks }] : [];
+    });
+  };
 
   for (const [eventName, rawGroups] of Object.entries(sharedSpec.hooks || {})) {
     const renderedGroups = [];
@@ -273,17 +275,14 @@ export function renderClaudeSettings(existingSettings, sharedSpec, {
       }));
       renderedGroups.push(item);
     }
-    const localPreserved = (Array.isArray(prevHooks[eventName]) ? prevHooks[eventName] : []).filter(
-      isMachineLocalHookItem,
-    );
-    const combined = [...renderedGroups, ...localPreserved];
+    const combined = [...renderedGroups, ...localHooksFor(eventName)];
     if (combined.length > 0) nextHooks[eventName] = combined;
   }
 
   // Preserve events only present locally (e.g. Notification / PermissionRequest for CodeIsland)
-  for (const [eventName, prevList] of Object.entries(prevHooks)) {
+  for (const eventName of Object.keys(prevHooks)) {
     if (nextHooks[eventName]) continue;
-    const localOnly = (Array.isArray(prevList) ? prevList : []).filter(isMachineLocalHookItem);
+    const localOnly = localHooksFor(eventName);
     if (localOnly.length > 0) nextHooks[eventName] = localOnly;
   }
 

@@ -8,7 +8,7 @@
 
 与 `~/AI-Agent/Codex` **并列**：两边都可独立规划、实现、测试、审查和验收；源码仍只在 `projects/Project <Name>/`（用户 2026-09-05 决定，见 `~/AI-Agent/Codex/references/2026-09-05-dual-workspace-roles.md`）。收到明确实现任务时：定位 `projects/` 下的目标仓，读仓内规则，在正确的仓执行，完成相关验证和真实 CI / 用户指定审查后汇报。同仓并发沿用项目既有隔离工作树或串行，不抢同一树。
 
-共用工作规则（沟通、授权、委派、PR、审查分级、Mivo、任务 issue、KEEL、Jev）只在 `~/.claude/CLAUDE.md`（真源 `capabilities/source/global-rules/CLAUDE.md`）。本文件只写这个工作区特有的规则，不复写共用规则。
+共用工作规则（沟通、授权、委派、PR、审查分级、Mivo、任务 issue）只在 `~/.claude/CLAUDE.md`（真源 `capabilities/source/global-rules/CLAUDE.md`）。本文件只写这个工作区特有的规则，不复写共用规则。
 
 ## 0. 项目
 
@@ -17,7 +17,6 @@
   - `Project Mivo Canvas-Plugin` 是 MivoCanvas 的日常主源；`Project MivoCanvas` 是跟随仓，日常不改。
   - `Project Skills` 是个人全部技能的唯一私有总仓（`PraiseZhu/project-skills`）。`capabilities/source/skills/claude-active` 直接软链指向 `projects/Project Skills/skills`（`~/.claude/skills` 同源指向此处，单源无双份）。
   - `Project ClaudeHome` 是个人跨设备习惯、全局规则、工作区骨架与四大 Harness（Claude / Codex / Pi / Antigravity）共享配置的唯一私有总仓（`PraiseZhu/ai-workspace`）。Syncthing 与旧 `com.claude.skill-rule-backup` LaunchAgent 已于 2026-11-22 退役卸载，统一由 `m4-pro` 上的 Cindy 伙伴「工作台同步管家」完成五机（`m1-max` / `m2-air` / `m4-pro` / `m3max` / `praise-playstation`）同步与对齐。
-  - `Project Keel` 是 Cindy 插件（Jev、PR / bug 工作流），不提供合并能力。
   - `Project MivoSentry` 只发现不修改。
   - `capabilities/source/tools/workday/` 保留 SOD/EOD 脚本仓，`workday-sod`／`workday-eod` skill 已移出 claude-active、不可调用。`worktree-patrol` 在 `capabilities/source/tools/worktree-patrol/`。
   - `reference/` 与 `archive/` 只读，不在里面运行构建。归档记录见 `archive/projects/`；已归档的 submit-pr / pr-autopilot 在 `archive/projects/pr-autopilot*`，Mini 的 `~/pr-autopilot-runtime/state` 由 approve-exec 盯梢占用，不要清。

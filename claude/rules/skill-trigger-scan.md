@@ -70,7 +70,6 @@
 
 | 触发词 | 入口 | 备注 |
 |--------|------|------|
-| `JEV`、`jev 决策`、`问 Jev` | `jev-decision` | 无工具返回 JEV_UNAVAILABLE |
 | Claude API、Anthropic SDK、`import anthropic` | `claude-api` | |
 
 ### 工程流程

@@ -291,7 +291,7 @@ test('parseCliArgs supports --briefing and formatBriefingSummary renders concise
   assert.match(summary, /workspace=10759 \(\+2\), obsidian=10413 \(\+1\) \| conflicts=0 \| alerts=0/);
 });
 
-test('applyHarnessLive installs Antigravity global rules (<24KB), fleet/testing standards, and un-excludes core skills', (t) => {
+test('applyHarnessLive installs Antigravity rules and restricts skills to the Antigravity source', (t) => {
   const fakeHome = mkdtempSync(join(tmpdir(), 'harness-home-'));
   t.after(() => rmSync(fakeHome, { recursive: true, force: true }));
   const fakeAiAgent = join(fakeHome, 'AI-Agent');
@@ -351,10 +351,9 @@ test('applyHarnessLive installs Antigravity global rules (<24KB), fleet/testing 
   }
 
   const geminiSkills = JSON.parse(readFileSync(join(fakeHome, '.gemini', 'config', 'skills.json'), 'utf8'));
-  const excluded = geminiSkills.entries[0].exclude;
-  for (const enabledSkill of ['approve-exec', 'orca-fanout', 'pr-merge', 'pr-progress', 'jev-decision', 'retro']) {
-    assert.equal(excluded.includes(enabledSkill), false, `${enabledSkill} should be enabled in Antigravity`);
-  }
+  assert.deepEqual(geminiSkills.entries, [
+    { path: `${fakeAiAgent.replaceAll('\\', '/')}/Antigravity/capabilities/source/skills` },
+  ]);
 });
 
 test('pre-agent-model-tier accepts full gateway model IDs and sonnet->opus gateway fallback while blocking downgrades', () => {
@@ -947,6 +946,31 @@ test('applyHarnessLive removes retired ~/.claude files (model-route command, old
   // dry run reports nothing left to remove
   const again = applyHarnessLive({ repoRoot: REPO_ROOT, homeDir, aiAgentDir, platform: 'linux', dryRun: true });
   assert.deepEqual(again.retiredClaudeFilesRemoved, []);
+});
+
+test('applyHarnessLive removes retired Claude agent and hook files', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-retired-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const homeDir = join(root, 'home');
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const claudeDir = join(homeDir, '.claude');
+  const retiredPaths = [
+    'agents/keel-node.md',
+    'scripts/hooks/jev-trigger.js',
+    'scripts/hooks/jev-subagent-context.js',
+  ];
+  for (const rel of retiredPaths) {
+    const path = join(claudeDir, rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, 'retired fixture\n');
+  }
+
+  const res = applyHarnessLive({ repoRoot: REPO_ROOT, homeDir, aiAgentDir, platform: 'linux', dryRun: false });
+
+  assert.deepEqual(res.retiredClaudeFilesRemoved, retiredPaths);
+  for (const rel of retiredPaths) {
+    assert.equal(existsSync(join(claudeDir, rel)), false, rel);
+  }
 });
 
 test('WINDOWS_BUNDLE_REPOS distributes lethe (worktree-patrol) alongside project-skills and ai-workspace', () => {

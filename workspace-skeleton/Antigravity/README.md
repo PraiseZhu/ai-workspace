@@ -13,7 +13,7 @@
 ├── AGENTS.md / GEMINI.md / README.md
 ├── .workspace-allowlist / .gitignore
 ├── .agents/                         # Antigravity 自动发现层
-│   ├── skills.json                  # 零复制挂载 Claude 共享技能 + 本目录专属技能
+│   ├── skills.json                  # 与 ~/.gemini/config/skills.json 均只挂 Antigravity/capabilities/source/skills。共享技能由 Cindy 宿主注入（2026-12-03 用户定，避免重复注入）
 │   ├── plugins.json                 # 插件清单（默认空）
 │   ├── hooks.json                   # 生命周期 hook（默认空）
 │   └── rules/                       # 本目录专属细则（默认空）

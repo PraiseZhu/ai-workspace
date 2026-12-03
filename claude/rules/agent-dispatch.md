@@ -55,7 +55,7 @@ twitter CLI 不可用或需要模型兜底时以这条承接，不静默换用�
 ### 硬规则：派内置 agent 类型必须显式传 model
 
 `~/.claude/agents/*.md` 的本地 agent（数量以 `ls` 为准）都带 `model:` frontmatter，派它们时不传 model
-也能落到正确档位；例外是 `keel-node`，它只在 KEEL 的 `next.subagent` 点名时用，按 KEEL 给的参数派。但 harness 内置的 agent 类型**本地没有文件、没有 frontmatter**，上表的"真相源"
+也能落到正确档位。但 harness 内置的 agent 类型**本地没有文件、没有 frontmatter**，上表的"真相源"
 对它们是空的——不传 `model` 就落到「继承 parent 会话模型」的默认行为，而 lead 会话通常是 opus。
 
 以下类型派工时**必须**在 Agent 工具调用里显式写 `model`，不得依赖继承：

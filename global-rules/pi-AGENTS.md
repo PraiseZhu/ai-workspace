@@ -9,7 +9,7 @@
 
 ## 共用工作规则（必读真源）
 
-Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`），跨设备分工见同目录 `fleet-topology.md`，测试与跨机验证规范见同目录 `testing-standard.md`，本文件只写 Pi 的差异。每个会话第一次做下列任何一件事之前，先完整读一遍对应真源并照它执行；冲突以真源为准：开 PR、推送、转 Ready、合并、修评审意见；建或改 issue、写测试用例与判据；改界面、交互流程、组件状态或动效（要出截图或 demo，读「PR 纪律」里「PR 按三档附界面证据」一条，开工前就读，改前截图要在动代码前截）；派发会话、Worker 或 subagent；在 Mivo 仓或服务器上做事；调用 KEEL 或 Jev；向用户汇报多个 PR / issue / 会话的进展。该文件里写给 Claude 的工具名，Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关调同名能力。
+Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`），跨设备分工见同目录 `fleet-topology.md`，测试与跨机验证规范见同目录 `testing-standard.md`，本文件只写 Pi 的差异。每个会话第一次做下列任何一件事之前，先完整读一遍对应真源并照它执行；冲突以真源为准：开 PR、推送、转 Ready、合并、修评审意见；建或改 issue、写测试用例与判据；改界面、交互流程、组件状态或动效（要出截图或 demo，读「PR 纪律」里「PR 按三档附界面证据」一条，开工前就读，改前截图要在动代码前截）；派发会话、Worker 或 subagent；在 Mivo 仓或服务器上做事；向用户汇报多个 PR / issue / 会话的进展。该文件里写给 Claude 的工具名，Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关调同名能力。
 
 ## 输出语言（MANDATORY）
 
@@ -114,7 +114,6 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 | 文档、docs、update docs | `docs` |
 | 部署、deploy | `deployment-patterns` |
 | 设计、design、UI 设计 | `design` / `frontend-design`（按上下文选） |
-| `JEV`、`jev 决策`、`问 Jev` | `jev-decision`（Pi 主 session / worker 走 `cindy_mcp_*` 网关；Pi subagent 无 Cindy MCP 时回传 `JEV_DECISION_REQUEST`） |
 | issue 评估 | `issue-assess`（GitHub issue 事实与代码评估；优先于通用「评估」；按当前已注册入口读取） |
 | 代码审查、code review、review code | 无 Claude 内置 `code-review` 时读改动给意见；GitHub PR 走 `review-pr` |
 | 提交代码、提交项目、commit、git commit（无 github 后缀） | 当前目录是 git 仓则按该仓规范提交；不要当成已删除的 `commit-projects` |
@@ -130,13 +129,3 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 ## 技能发现
 
 Pi 会读 `~/.agents/skills` 与 `~/.pi/agent/skills`。`settings.json` 的 `skills` 再挂上 `~/.claude/skills`。不要往 `~/.pi/agent/skills` 拷文件。
-
-## JEV 决策协议
-
-`JEV`、`jev 决策`、`问 Jev` 触发 `jev-decision` Skill。除此之外，只在四类决定前先调用 Jev：不可逆的取舍；扩大任务范围；派工会明显多花钱；几个方案的代价或风险差别大。单个文件内的实现细节、纯读取和事实唯一确定的动作不用问（2026-11-12 用户定）。
-
-Pi 主 session / worker 若有 `cindy_mcp_list_tools`、`cindy_mcp_call_tool`，通过网关调用 `keel` 的 `jev`（参数与 Jev 不可用时的做法见共用规则「JEV 决策协议」）。Pi native subagent 当前没有 Cindy MCP bridge，必须返回 `JEV_DECISION_REQUEST` 给父 Pi，由父 Pi 代调；禁止声称子代理已经调用 Jev。
-
-## KEEL PR 协议（2026-11-07 起只用于修 bug）
-
-规则见共用规则「KEEL PR 协议」：KEEL 只在修 bug、把修复推进成 PR 时用；功能开发、「提交 pr」「开 pr」、批准执行都直接用 git + gh。走 KEEL 时 `keel_run` 的 `lead` 填 `"pi"`；Pi 没有默认主控方案，会先停在「选择主控方案」判断门，用 `keel_gate` 回答；查资料步骤 Pi 没有子助手，会停在人工门。Pi 主 session / worker 经网关调 `ghost_call`（`ghost_id=keel`）；Pi native subagent 没有网关，把调用回传给父 Pi 代调。没有 KEEL 工具时说明 `KEEL_UNAVAILABLE`，不能假装调用过。
