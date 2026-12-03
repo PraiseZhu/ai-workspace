@@ -46,6 +46,16 @@ if kind == 'backup':
     subprocess.run(['node', '--test', 'claude/scripts/tests/execution-result-mutation.test.js'], check=True)
     subprocess.run(['node', '--test', 'claude/scripts/tests/handoff.test.mjs'], check=True)
     subprocess.run(['node', '--test', 'sync/apply-harness-live.test.mjs', 'sync/sync-fleet.test.mjs'], check=True)
+    rule_tests = sorted(root.glob('tests/rules-*.test.mjs'))
+    assert rule_tests, 'No rules tests found'
+    subprocess.run(['node', '--test', *rule_tests], check=True)
+    for gate in sorted((root / 'scripts/gates').iterdir()):
+        if gate.suffix == '.sh':
+            subprocess.run(['bash', '-n', gate], check=True)
+        elif gate.suffix == '.mjs':
+            subprocess.run(['node', '--check', gate], check=True)
+        elif gate.suffix == '.py':
+            compile(gate.read_bytes(), str(gate), 'exec')
     subprocess.run(['bash', '-n', 'claude/scripts/fleet/orphan-chrome-check.sh'], check=True)
     subprocess.run(['node', '--test', 'claude/scripts/tests/orphan-chrome-check.test.mjs'], check=True)
     subprocess.run(['node', '--test', 'claude/scripts/tests/orca-worker-model-gate.test.mjs'], check=True)
