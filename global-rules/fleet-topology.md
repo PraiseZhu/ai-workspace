@@ -60,7 +60,7 @@ flowchart LR
    - **推进 PR 写代码**：默认在 `m3max` 落盘执行；`m3max` 满了（并发活跃 PR 多、磁盘或内存紧张）分流到 `m4-pro`。`m1-max` 不再开执行会话。
    - **跑自动化与守护伙伴**：主自动化与守护伙伴收敛在 `m4-pro`；例外：`m2-air` 常驻家里宿主「Wi-Fi 管家」（家里路由器、Windows Cindy 保活与全设备 SSH 守护），审批对账类只读脚本可挂主控 Mac；**不在** `praise-cloud`、`praise-playstation`、`bwh-la` 或 `cindy-cloud` 上建常驻业务定时任务。
    - **跑 PR 跨平台测试**：本地快速单测在作者 Mac（`m3max` / `m4-pro`）跑；Linux 沙盒/BFF/探针测试派往 `praise-cloud`；Windows 兼容/打包/浏览器夹具测试派往 `praise-playstation`。跨机送测统一在作者 Mac 上执行 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud|win|both> --ref <提交> --cmd "<命令>"`（细则见 `global-rules/testing-standard.md` 第四节）。
-   - **清理**：全设备总扫地僧（`PraiseZhu/lethe` v2）唯一常驻 `m4-pro`（Cindy `preRunHook` 0-token 调度 + `launchd` 独立 7×24 兜底），统一覆盖 5 台工作机（`m4-pro`、`m1-max`、`m3max`、`m2-air`、`praise-playstation`）的 Claude + Antigravity 仓工作树/分支回收，以及 `praise-cloud` `/tmp` 跨机测试孤儿目录回收（带 `flock` 锁）；`bwh-la` 严格排除不触碰；另外 `m3max`、`m4-pro` 各跑一份本机扫地僧（2 分钟秒清 + 每日收口，只清本机会话、分支、工作树）；`m1-max` 上的扫地僧等它手上的 PR 合完后停。`m3max` 派活前仍核对剩余磁盘，PR 合并后作者会话仍可按 `cleanup-branch` 即时收尾。
+   - **清理**：全设备总扫地僧（`PraiseZhu/lethe` v2）唯一常驻 `m4-pro`（Cindy `preRunHook` 0-token 调度 + `launchd` 独立 7×24 兜底），统一覆盖 5 台工作机（`m4-pro`、`m1-max`、`m3max`、`m2-air`、`praise-playstation`）的 Claude + Antigravity 仓工作树/分支回收，以及 `praise-cloud` `/tmp` 跨机测试孤儿目录回收（带 `flock` 锁）；`bwh-la` 严格排除不触碰；其他电脑不再各跑一份本机扫地僧（2026-12-03 用户定）。`m3max` 派活前仍核对剩余磁盘，PR 合并后作者会话仍可按 `cleanup-branch` 即时收尾。
 
 3. **Cindy 平台跨机派工约束（必守，避免 `INVALID_PARAMS` 报错）**：
    - 当主控（lead）自身的模型跑在远程网关（如 `praise-cloud` 或 `bwh-la`）时，Cindy 平台限制该 lead **不能**用 `create_worker(execution_device_id=<另一台机器>)` 把 Orca Worker 放到第三台电脑。

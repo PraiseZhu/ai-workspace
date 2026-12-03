@@ -116,7 +116,7 @@
 - 派发时还没有 PR 就先写 `<人话任务名>丨<MMDD>`，并在指令里写明：开出 PR 后马上用 cindy_helper 的 `set_current_session_title` 补上 `#<PR号>-`。接手已有 PR 的会话派发时就带 PR 号；不开 PR 的任务一直不带前缀。
 - 显式传 `project_path`，取目标仓主目录对应的 Cindy 项目，让会话进这个项目的分栏。先 `list_projects` 查，没有或 `hidden:true` 就先 `create_project` 登记或恢复。项目置顶由用户在侧栏项目菜单操作，工具不能置顶。
 - 归档：PR 合并前不归档派出的会话，派发方验收通过也不归档（2026-11-07 用户定）。PR 合并后，批准执行的 lead 按 `to_archive` 归档；漏掉的和其他派发会话由扫地僧归档（Cindy 连带归档它的 worker）。被接替的旧会话按上一节处理。
-- 扫地僧：`m3max`、`m4-pro` 各跑一份（2 分钟秒清加每日收口），各自只清本机的会话、分支和工作树；`m1-max` 上的扫地僧等它手上的 PR 合完后停（2026-12-02 用户定）。往 `m3max` 派活前仍先看剩余磁盘，低于 `50 GB` 时先回收已合并的工作树。PR 已合并：会话归档，本地分支和工作树存证后全部清掉，未提交内容也清；远端分支不在清理范围，要删按「删除远程分支」的授权单独处理。PR 还开着、正在运行、置顶的不动。工具：`capabilities/source/scripts/dispatched-sessions.mjs`、`capabilities/source/tools/worktree-patrol/scripts/merged-cleanup.mjs`。
+- 扫地僧：全设备只有一个，跑在 `m4-pro` 上，经 SSH 清理每台电脑的会话、分支和工作树，只在 PR 合并后清；其他电脑不再各跑一份（2026-12-03 用户定）。往 `m3max` 派活前仍先看剩余磁盘，低于 `50 GB` 时先回收已合并的工作树。PR 已合并：会话归档，本地分支和工作树存证后全部清掉，未提交内容也清；远端分支不在清理范围，要删按「删除远程分支」的授权单独处理。PR 还开着、正在运行、置顶的不动。工具：`capabilities/source/tools/worktree-patrol/scripts/fleet-sweeper.mjs`（全设备入口）、`merged-cleanup.mjs`（同目录）、`capabilities/source/scripts/dispatched-sessions.mjs`。
 
 ## 网络设备群分工与跨机协同（2026-11-22 用户定）
 
@@ -157,10 +157,14 @@
 - 提前开 PR 默认 Draft 的只有 Mivo 仓（见下方 Mivo 节）；其他仓按目标仓规则。
 - **转正式后由原会话跟进到底（2026-11-26，PraiseZhu/vigil#488：原会话跟进由用户定，插件开关与总管分工按该 issue 计划默认；适用所有仓）。** 开 PR 的会话转正式后用 GitHub 插件跟进到合并或关闭；各台电脑的 GitHub 插件开关「发完自动跟进」保持开启。常驻机上的 PR 总管只做发现、零消耗杂活、安排跟进方和通知，不改代码、不合并；没有原会话或原电脑离线时的接管与停手见「Mivo PR 生命周期门禁」第 3 条。
 - **skill 与习惯配置仓改动也走 PR（2026-11-07 用户定，2026-11-22 更新）。** skill、规则与习惯配置、规则脚本等 realpath 在 git 仓里的能力（如 `PraiseZhu/project-skills`、`PraiseZhu/ai-workspace`、`PraiseZhu/Review-PR`、`PraiseZhu/praise-merge`），改动一律开分支、开 PR，CI 绿后再合入，不直接推 main；合入仍按合并授权执行。合入后由 `m4-pro`「工作台同步管家」（每日 06:30 / 18:30）在全部 5 台设备自动对齐（某台离线时自动跳过，上线后补齐）。
-- **PR 按三档附界面证据（2026-11-04 用户定，2026-11-29 改成三档；所有仓、所有作者）。** 界面指用户看到或操作到的东西：界面、画布绘制观感、提示和文案、面板与设置页、快捷键等。证据写在 PR 正文「界面证据」段，第一行写档位；目标仓模板自带「效果展示」这类段时，写在那一段。
-  - 不涉及：写「不涉及：<原因>」，一句话说清为什么看不出变化。
-  - 样式：只改静态样式（颜色、间距、字号、图标、文案、固定布局），贴「改前 | 改后」并排截图，写明截图环境和没覆盖的场景。
-  - 交互：动了交互流程、组件状态或动效，贴改前 / 改后对比截图，再附完整流程 demo。demo 一律用 `qa-hifi-demo` skill（qa 测试）做；改到交互就主动调用，不等用户说「qa 测试」这个触发词。
+- **PR 按三档附界面证据（2026-11-04 用户定，2026-11-29 改成三档，2026-12-03 用户定三问判档；所有仓、所有作者）。** 界面指用户看到或操作到的东西：界面、画布绘制观感、提示和文案、面板与设置页、快捷键等。证据写在 PR 正文「界面证据」段，第一行写档位；目标仓模板自带「效果展示」这类段时，写在那一段。
+  - 不涉及：用户看不到也操作不到任何变化。写「不涉及：<原因>」。
+  - 样式（交截图）：只改静态外观——颜色、间距、字号、图标、文案、固定布局或位置。交「改前 | 改后」并排截图，写明截图环境和没覆盖的场景。
+  - 交互（交 demo）：下面三问任一为「是」。1. 改完后，有没有哪个部件多了、少了，或换了一种样子（选中、禁用、隐藏、出错、加载中、空白等状态）？2. 有没有从一个界面进到另一个界面再回来（打开面板、弹窗、进子页、返回）？3. 用户要连续操作几步才能看到这次改动的结果（需要闭环的完整流程）？三问都「否」就是样式档；拿不准按交互档。交互档贴改前 / 改后截图，再附 demo。
+  - 三问任一为「是」，就主动调用 `qa-hifi-demo` skill（qa 测试）做 demo，不等用户说「qa 测试」。
+  - demo 要求：用产品真实的样式和部件，看起来像真界面。每条流程从真实入口点进去，不用旁边一排测试按钮代替。版本、开关这类环境条件放在画面外的顶栏。issue 里列的每种部件样子都有对应一页。
+  - 例子（xindong/mivo-canvas-plugin）：PR #3052 只改打开时停在哪张画布，交截图；PR #3012 只是按钮挪位置，交截图；PR #3065 新开关改变切换行为，交 demo；PR #3059 组员多了自己的加号，交 demo。反例：PR #3087 的 demo 是一排控制按钮加示意图，看不出真实界面和完整流程，不合格。
+  - 定档时机：写 issue 的一方（开 issue、批准执行的 lead、自己开 issue 的执行会话）开工前在子 issue「界面与交互预期」写定档位、形态清单、流程清单。执行方照单交付。做完发现档位不对，先改 issue 再改 PR（见「任务 issue 范式」第 6 条）。验收方拿这张单逐项对照。
   - demo 一律用 `node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" add ...` 存进总站，按它打印的步骤用 XD Sites 发布。PR 里贴它打印的本 PR 地址（`https://pr-demos.workers.xd-sites.com/#/<owner>/<repo>/pr-<号>`），不贴总站首页。
   - 没有实机时，截图可以用 HTML 模拟：样式、颜色、文案取代码里的真实值，注明出处（文件:行），写明「HTML 模拟，非实机截图」。它不代替 issue 里要求的实机截图。
   - lead 验收和合并前核对都查这一项，缺了就判「要改」，不转 Ready、不合并。
@@ -223,7 +227,7 @@
 1. **按触发词，不自动判断；有 PR 就必须先有 issue（2026-10-26 定）。** 「spec」用 `spec` skill 聊需求；「开 issue」用 `open-issue` 建总 issue 和子 issue，先建总 issue 再开第一个 PR。没说「开 issue」时只建这一个 issue，不主动拆总 issue。修 bug、小任务也要先有 issue：属于已有总 issue 范围的挂成它的子 issue，不属于的建独立 issue。总 issue 按 `~/AI-Agent/Claude/capabilities/source/templates/task-issue-parent.md` 写，标题以 `[总]` 开头，含目标与背景、范围与不做的事、**并行/串行原则**（合并顺序和原因）、子 issue 勾选清单、已定决策（日期 + 谁定 + 依据）与待定决策、上线后验证、整体验收标准。所有验收项一行一条：`- [ ] SC<n> <内容>。验证：<层>`，编号从 SC1 连续编；验收机只认带 `SC<n>` 的行。不按模板写的 issue 不算数，先补齐再开 PR。
 2. **最多一层子 issue。** 子 issue 下不再挂子 issue；还要拆，就在总 issue 下另开子 issue。
 3. **一个子 issue 对应一个 PR；PR 正文和 issue 逐段对应。** 开 PR 前先跑 `bash ~/AI-Agent/Claude/capabilities/source/scripts/check-pr-issue.sh <owner/repo#号>`，不通过就先补 issue。PR 正文写一行 `任务 issue：<owner>/<repo>#<号>`（审查机和 QA 读这一行）；目标仓允许随合并自动关闭的再写 `Closes <owner>/<repo>#<号>`，Mivo 也写（关闭方式见第 7 条）。一个 PR 不跨多个子 issue；要做的超出子 issue 范围时，先改 issue 或另开子 issue。正文按 `templates/pr-body.md`（task-pr/v1）写，按人读的顺序排：改了什么（一句话结论和用户能看到的变化）、界面证据（三档见「PR 纪律」）、验收对照（每条 SC 一行，写状态和证据）、未执行的验证、风险与回滚（含已知缺口）、范围对照、定下的决定；填好的例子在 `templates/examples/`。先跑 `bash ~/AI-Agent/Claude/capabilities/source/scripts/make-pr-body.sh <owner/repo#号>` 生成骨架再补内容；开 PR 前跑 `check-pr-body.sh --stage open <正文文件> <owner/repo#号>`，转 Ready 前跑 `--stage ready <owner/repo#PR号> <owner/repo#号>`；不通过就不开、不转。目标仓有自己 PR 模板的（如 Mivo）用目标仓模板，只在开头写 issue 两行、在验证那一节下加 `### 验收对照` 表（`make-pr-body.sh <owner/repo#号> --repo-template <模板文件>`）。**Mivo PR 正文开头还要一行 `合并顺序：`（2026-11-08 用户定，PraiseZhu/praise-merge#38）**：没有依赖写 `合并顺序：无`，要等别的 PR 先合写 `合并顺序：等 #PR号 合入后`（写 PR 号不是 issue 号，跨仓写 `owner/repo#号`）。合并伙伴按这一行自动排队合本人 PR，不用再说「合并」；`make-pr-body.sh` 会带出占位，`check-pr-body.sh` 缺行或写不对就不通过。依赖变了就改正文。
-4. **子 issue 写清。** 按 `templates/task-issue-child.md`（task-issue/v1）写：目标、范围（可改的文件或模块）、不做、依赖（前置依赖与所属并行组）、验收标准五段必需（`check-pr-issue.sh` 校验这五个二级标题）；原因（含现场证据）、界面与交互预期、参考、待定问题四段补充。验收标准每条可验证并写到能判对错，写明怎么验证、验证到哪一层。待定问题开工后一次问一个，定了写回 issue。审查机与自动化 QA 以子 issue 为任务目标和验收依据。
+4. **子 issue 写清。** 按 `templates/task-issue-child.md`（task-issue/v1）写：目标、范围（可改的文件或模块）、不做、依赖（前置依赖与所属并行组）、验收标准五段必需（`check-pr-issue.sh` 校验这五个二级标题）；原因（含现场证据）、界面与交互预期、参考、待定问题四段补充。验收标准每条可验证并写到能判对错，写明怎么验证、验证到哪一层。待定问题开工后一次问一个，定了写回 issue。涉及界面的子 issue，在「界面与交互预期」写档位、形态清单、流程清单（见「PR 按三档附界面证据」）。审查机与自动化 QA 以子 issue 为任务目标和验收依据。
 5. **GitHub 限制：子 issue 必须和总 issue 同一个 owner。** 总 issue 放在多数 PR 所在的仓；别的 owner 的仓里的 PR，在那个仓建 issue，在总 issue 清单里登记为「关联项」并反链。
 6. **计划变了先改 issue 再改代码。** 范围、验收标准、顺序或决策变化时，在总 issue 记一行（日期、谁定、原因）。
 7. **关闭。** 子 issue 随 PR 合并关闭。Mivo 合并不会按 `Closes` 自动关 issue，由合并方关（praise-merge #29 的合并后补关在 Mini 上线后接手，上线前合并的会话自己关）。全部子 issue 关闭后由验收机逐条验收，通过就自动关闭总 issue（独立 issue 同理）；不通过时验收机开修正子 issue。清单对齐和「验收机为什么还没验」见 `task-issue-detail.md` 第 7 条。
