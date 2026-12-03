@@ -79,8 +79,8 @@
 | 关 figma、关掉 figma、禁用 figma、disable figma | `mcp-toggle figma --off` | 关闭 figma MCP 服务端指令注入，重启窗口后生效 |
 | 开 figma、打开 figma、启用 figma、enable figma | `mcp-toggle figma --on` | 重新启用 figma MCP |
 | mcp-toggle、mcp 开关、mcp 状态 | `mcp-toggle` | 查看所有 MCP 服务器开关状态 |
-| 换派工模型、派工换模型、换环节模型、换 worker 模型、换审核模型、换执行模型、换测试模型、把 review 换成、把 execute 换成 | 改 `Project ClaudeHome` 仓 `sync/model-groups.routes.json` 里对应的 `praise-*` 路由（开分支走 PR），合入后跑 `node sync/apply-model-groups.mjs` 写进本机 Cindy；其他电脑由工作台同步管家下一轮写入 | **改的是 Orca 派工模型（worker），不是你自己会话的模型**——后者用「换模型」→ `model-switch`。不在 Cindy 设置里手改 `praise-*` 路由（下一轮同步会覆盖）。「换审核」只换这一次就按 `orca-model-routing.md` 第 4 条点名，不改定义；「拉满」要问清 max 还是 ultra |
-| 看派工模型、派工模型是什么、当前派工模型、路由档 | 读 `sync/model-groups.routes.json`；看本机实际生效的用 `list_available_models` 的 `model_groups` | 8 条 `praise-*` 路由的候选顺序、强度与所在网关 |
+| 换派工模型、派工换模型、换环节模型、换 worker 模型、换审核模型、换执行模型、换测试模型、把 review 换成、把 execute 换成 | 改 `Project ClaudeHome` 仓 `sync/model-groups.routes.json` 里对应的 `praise-*` 路由（开分支走 PR），合入后在 M3 MAX、M4 PRO 跑 `node sync/apply-model-groups.mjs` 写进本机 Cindy（整套路由只放这两台，其他电脑在模型选择器「其他电脑」一栏远程用）；也可等工作台同步管家下一轮写入 | **改的是 Orca 派工模型（worker），不是你自己会话的模型**——后者用「换模型」→ `model-switch`。不在 Cindy 设置里手改 `praise-*` 路由（下一轮同步会覆盖）。「换审核」只换这一次就按 `orca-model-routing.md` 第 4 条点名，不改定义；「拉满」要问清 max 还是 ultra |
+| 看派工模型、派工模型是什么、当前派工模型、路由档 | 读 `sync/model-groups.routes.json`；看实际生效的在 M3 MAX 或 M4 PRO 上用 `list_available_models` 的 `model_groups` | 8 条 `praise-*` 路由的候选顺序、强度与所在网关 |
 
 ### 提示词与 AI
 
