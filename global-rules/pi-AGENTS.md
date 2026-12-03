@@ -73,6 +73,7 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 |--------|-------|
 | `nlm`（消息以 `nlm` 开头，含 `nlm fast` / `nlm max`） | `nlm`（唯一触发词；通过 Google NotebookLM CLI（`nlm`）免费执行深度研究并生成中文报告，优先于 `deep-research`） |
 | 评估、评审、报告、深度研究、做个研究、deep research、全面评估、完整评估、详细评估、全面分析、深入分析、系统性分析、尽调 | `deep-research` |
+| 解释（要求解释某件事，如「解释一下 X」）、看不懂 | `explain`（按输出阶梯改写；评估、调研、方案交付前也用；仅要求解释的动作意图；引用、文档正文、否定句（「不用解释」）和名词或陈述用法（「解释器报错」「注释解释了原因」）不触发） |
 | 批准执行 | `approve-exec` |
 | spec（消息以 spec 开头） | `spec`（聊需求，追问到每个决定都定下来） |
 | 开 issue | `open-issue`（拆总 issue + 子 issue 并在各仓创建） |
