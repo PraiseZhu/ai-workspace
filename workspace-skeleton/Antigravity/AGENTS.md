@@ -55,7 +55,7 @@ Antigravity 自动沿目录树向上加载 `AGENTS.md` 与 `GEMINI.md`（单文�
 
 ## 5. Skill 与能力共享边界
 
-- **零复制共享真源**：通过 `.agents/skills.json`（及本机 `~/.gemini/config/skills.json`）直接引用 `/Users/praise/AI-Agent/Claude/capabilities/source/skills/claude-active/`，自动排除旧 `source-command-*` 包装与 Claude 专属技能。严禁将 Claude 的技能目录复制成第二份副本。
+- **技能来源**。`~/.gemini/config/skills.json` 与 `Antigravity/.agents/skills.json` 只挂 `Antigravity/capabilities/source/skills`，共享技能由 Cindy 宿主注入（2026-12-03 用户定，避免重复注入）。严禁将 Claude 的技能目录复制成第二份副本。
 - **AGY 专属能力**：放入 `capabilities/source/{skills,plugins,hooks,mcp}/`。目录存在不等于已启用；修改 `~/.gemini/config/` 或注册 live hook / MCP / 插件须有明确任务授权。
 - **隐藏运行根保护**：`~/.gemini/config/`、`~/.gemini/antigravity-cli/`、`~/.gemini/antigravity/` 是本机运行态。默认只读，不读取或输出认证信息、Cookie、Token 或原始会话数据库，不把业务源码或人工报告写进 `~/.gemini/`。
 

@@ -163,6 +163,10 @@ function ensureSymlinkOrCopy(
 export const RETIRED_CLAUDE_FILES = [
   'commands/model-route.md', // routing.json era, replaced by smart routes (PraiseZhu/ai-workspace#56)
   'scripts/hooks/pre-agent-model-route.js', // renamed to pre-agent-model-tier.js (#56)
+  // PraiseZhu/ai-workspace#65
+  'agents/keel-node.md',
+  'scripts/hooks/jev-trigger.js',
+  'scripts/hooks/jev-subagent-context.js',
 ];
 
 function isJunkName(name) {

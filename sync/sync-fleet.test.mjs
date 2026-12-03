@@ -948,6 +948,31 @@ test('applyHarnessLive removes retired ~/.claude files (model-route command, old
   assert.deepEqual(again.retiredClaudeFilesRemoved, []);
 });
 
+test('applyHarnessLive removes retired Claude agent and hook files', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-retired-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const homeDir = join(root, 'home');
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const claudeDir = join(homeDir, '.claude');
+  const retiredPaths = [
+    'agents/keel-node.md',
+    'scripts/hooks/jev-trigger.js',
+    'scripts/hooks/jev-subagent-context.js',
+  ];
+  for (const rel of retiredPaths) {
+    const path = join(claudeDir, rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, 'retired fixture\n');
+  }
+
+  const res = applyHarnessLive({ repoRoot: REPO_ROOT, homeDir, aiAgentDir, platform: 'linux', dryRun: false });
+
+  assert.deepEqual(res.retiredClaudeFilesRemoved, retiredPaths);
+  for (const rel of retiredPaths) {
+    assert.equal(existsSync(join(claudeDir, rel)), false, rel);
+  }
+});
+
 test('WINDOWS_BUNDLE_REPOS distributes lethe (worktree-patrol) alongside project-skills and ai-workspace', () => {
   assert.deepEqual(
     WINDOWS_BUNDLE_REPOS.map((r) => ({ key: r.key, relPath: r.relPath, repoSlug: r.repoSlug })),

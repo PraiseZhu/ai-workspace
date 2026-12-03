@@ -10,7 +10,7 @@ const paths = {
 
 const retiredHook = {
   type: 'command',
-  command: 'node /fixture/home/.claude/hooks/ke' + 'el-stop-gate.js',
+  command: 'node /fixture/home/.claude/hooks/keel-stop-gate.js',
 };
 const codeIslandHook = {
   type: 'command',

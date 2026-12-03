@@ -56,7 +56,7 @@ Syncthing 与旧 `com.claude.skill-rule-backup` LaunchAgent 已于 2026-11-22 �
 
 | 内容类别 | 权威真源 | 本机挂载 / 同步方式 |
 |------|------|------|
-| 全部共享技能 + Codex 技能备份 | `~/AI-Agent/Claude/projects/Project Skills/`（`PraiseZhu/project-skills`） | `~/.claude/skills` → `claude-active` → `Project Skills/skills`；`~/.agents/skills/*` 逐项软链；`~/.gemini/config/skills.json` 零复制引用 |
+| 全部共享技能 + Codex 技能备份 | `~/AI-Agent/Claude/projects/Project Skills/`（`PraiseZhu/project-skills`） | `~/.claude/skills` → `claude-active` → `Project Skills/skills`；`~/.agents/skills/*` 逐项软链。`~/.gemini/config/skills.json` 与 `Antigravity/.agents/skills.json` 只挂 `Antigravity/capabilities/source/skills`，共享技能由 Cindy 宿主注入（2026-12-03 用户定，避免重复注入） |
 | 全局规则（`CLAUDE.md`、`{claude,codex,pi,antigravity,devin}-AGENTS.md`、`fleet-topology.md`、`testing-standard.md`） | `~/AI-Agent/Claude/projects/Project ClaudeHome/global-rules/`（`PraiseZhu/ai-workspace`） | 同步至 `capabilities/source/global-rules/`，`~/.claude/{CLAUDE,AGENTS}.md`、`~/.codex/AGENTS.md`、`~/.pi/agent/AGENTS.md`、`~/.gemini/config/AGENTS.md`（附 `GEMINI.md` 指针）指向同一真源 |
 | Claude 规则、hooks、scripts、agents、commands 与四个 Harness 共享配置 | `~/AI-Agent/Claude/projects/Project ClaudeHome/` | 由 `sync/apply-harness-live.mjs` 幂等装配到 `~/.claude/`、`~/.codex/`、`~/.pi/`、`~/.gemini/`（仅合并共享配置项，本机密钥、`env`、认证与会话记录绝不触碰） |
 | 独立 Git 业务工程与工具仓（`projects/Project *`、`capabilities/source/tools/*`） | 各自 Git 远端 | 各机独立 clone；干净 `main` 分支由「工作台同步管家」自动 `git pull --ff-only`（Windows 无 GitHub 登录的私有仓由 `m4-pro` 推送增量 `git bundle`），脏工作树绝不覆盖 |
