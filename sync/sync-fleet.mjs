@@ -45,6 +45,7 @@ import { homedir, hostname, tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadRoutesSpec, renderModelGroupsText, selectRoutesForDevice, validateRoutesSpec } from './apply-model-groups.mjs';
+import { CAPABILITIES_SOURCE, TASK_WORKFLOW_LINKS } from './apply-harness-live.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(HERE, '..');
@@ -171,10 +172,18 @@ export const WORKSPACE_DOC_SUBDIRS = [
   'Antigravity/reference/history',
   'Claude/reference/code-style',
   'Claude/reference/devices',
-  'Claude/capabilities/source/scripts',
-  'Claude/capabilities/source/templates',
+  posix.join(CAPABILITIES_SOURCE, 'scripts'),
+  posix.join(CAPABILITIES_SOURCE, 'templates'),
   'Claude/capabilities/source/bin',
 ];
+
+const TASK_WORKFLOW_PATHS = Object.keys(TASK_WORKFLOW_LINKS)
+  .map((runtimePath) => posix.join(CAPABILITIES_SOURCE, runtimePath));
+
+function isTaskWorkflowPath(norm) {
+  return TASK_WORKFLOW_PATHS.some((runtimePath) =>
+    norm === runtimePath || norm.startsWith(runtimePath + '/'));
+}
 
 const FORBIDDEN_SEGMENTS = new Set([
   '.git',
@@ -244,7 +253,7 @@ export function collectGitScanAlerts(gitSummary = {}) {
 
 export function isIgnoredRelPath(relPath) {
   const norm = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
-  if (!norm) return true;
+  if (!norm || isTaskWorkflowPath(norm)) return true;
   const parts = norm.split('/');
   for (const part of parts) {
     if (!part || part === '.' || part === '..') return true;
@@ -704,6 +713,8 @@ const crypto = require('crypto');
 const rootDir = ${JSON.stringify(rootDir)};
 const subdirs = ${JSON.stringify(subdirs)};
 const FORBIDDEN = new Set(${JSON.stringify([...FORBIDDEN_SEGMENTS])});
+const TASK_WORKFLOW_PATHS = ${JSON.stringify(TASK_WORKFLOW_PATHS)};
+${isTaskWorkflowPath.toString()}
 const MAX_BYTES = ${maxBytes};
 const HEAVY_DIR = /-(evidence|protected-files|cleanup-files)$/i;
 const HEAVY_EXT = /\\.(jsonl|zip|tar|tgz|gz|bz2|xz|7z|dmg|iso|mp4|mov|webm|avi|mkv)$/i;
@@ -711,7 +722,7 @@ const SENSITIVE = /(^|\\/)((auth\\.json|credentials?[^/]*\\.(json|ya?ml)|id_(rsa
 
 function ignored(rel) {
   const norm = rel.replace(/\\\\/g, '/').replace(/^\\/+/, '');
-  if (!norm) return true;
+  if (!norm || isTaskWorkflowPath(norm)) return true;
   for (const p of norm.split('/')) {
     if (!p || FORBIDDEN.has(p) || HEAVY_DIR.test(p) || p === '.DS_Store' || p === 'Thumbs.db' || p.startsWith('._') || p.startsWith('.stignore') || p.includes('.sync-conflict-') || p.endsWith('.bak') || /\\.bak[-.]/.test(p)) return true;
   }
@@ -750,7 +761,7 @@ if (fs.existsSync(rootDir)) {
   } else {
     for (const sub of subdirs) {
       const target = path.join(rootDir, sub);
-      if (fs.existsSync(target)) walk(target, sub);
+      if (!isTaskWorkflowPath(sub) && fs.existsSync(target)) walk(target, sub);
     }
   }
 }

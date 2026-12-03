@@ -1,6 +1,57 @@
 import assert from 'node:assert/strict';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
-import { renderClaudeSettings } from './apply-harness-live.mjs';
+import { fileURLToPath } from 'node:url';
+import { applyHarnessLive, renderClaudeSettings } from './apply-harness-live.mjs';
+
+test('backs up and links all eight task workflow entries at their existing paths', (context) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-task-workflow-'));
+  context.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const source = join(aiAgentDir, 'Claude/capabilities/source');
+  const files = {
+    'templates/pr-body.md': 'templates/task/pr-body.md',
+    'templates/task-issue-parent.md': 'templates/task/task-issue-parent.md',
+    'templates/task-issue-child.md': 'templates/task/task-issue-child.md',
+    'scripts/check-pr-issue.sh': 'scripts/gates/check-pr-issue.sh',
+    'scripts/check-pr-body.sh': 'scripts/gates/check-pr-body.sh',
+    'scripts/make-pr-body.sh': 'scripts/gates/make-pr-body.sh',
+    'scripts/wait-ci.mjs': 'scripts/gates/wait-ci.mjs',
+  };
+  for (const runtime of [...Object.keys(files), 'templates/examples/local.md', 'scripts/pr-body.py']) {
+    const path = join(source, runtime);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, runtime);
+  }
+
+  const options = { homeDir, aiAgentDir, repoRoot };
+  const dryRun = applyHarnessLive({ ...options, dryRun: true });
+  const installed = (result, runtime) => result.links.find(({ linkPath }) => linkPath === join(source, runtime));
+  assert.equal(installed(dryRun, 'templates/pr-body.md').action, 'would-link');
+  assert.equal(lstatSync(join(source, 'templates/pr-body.md')).isFile(), true);
+
+  const first = applyHarnessLive(options);
+  for (const [runtime, canonical] of Object.entries(files)) {
+    const { action, linkPath, backupPath } = installed(first, runtime);
+    assert.equal(action, 'linked');
+    assert.equal(resolve(dirname(linkPath), readlinkSync(linkPath)), join(repoRoot, canonical));
+    assert.equal(readFileSync(backupPath, 'utf8'), runtime);
+    assert.deepEqual(readFileSync(linkPath), readFileSync(join(repoRoot, canonical)));
+  }
+  const examples = installed(first, 'templates/examples');
+  assert.equal(examples.action, 'linked');
+  assert.equal(resolve(dirname(examples.linkPath), readlinkSync(examples.linkPath)), join(repoRoot, 'templates/task/examples'));
+  assert.equal(readFileSync(join(examples.backupPath, 'local.md'), 'utf8'), 'templates/examples/local.md');
+  assert.equal(readFileSync(join(source, 'scripts/pr-body.py'), 'utf8'), 'scripts/pr-body.py');
+
+  const second = applyHarnessLive(options);
+  for (const runtime of [...Object.keys(files), 'templates/examples']) {
+    assert.equal(installed(second, runtime).action, 'unchanged');
+  }
+});
 
 const paths = {
   homeDir: '/fixture/home',

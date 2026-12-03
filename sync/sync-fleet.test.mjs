@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
@@ -988,32 +988,49 @@ test('WINDOWS_BUNDLE_REPOS distributes lethe (worktree-patrol) alongside project
   );
 });
 
-test('workspace doc scan picks up PR and issue templates so the other workstations receive them', (t) => {
+test('workspace scan and reconciliation skip all migrated workflow paths and keep their neighbors', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'sync-fleet-templates-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const templates = join(root, 'Claude/capabilities/source/templates');
-  mkdirSync(join(templates, 'examples'), { recursive: true });
-  writeFileSync(join(templates, 'pr-body.md'), '## 改了什么\n');
-  writeFileSync(join(templates, 'examples/pr-body-example.md'), '## 界面证据\n');
-  writeFileSync(join(templates, 'pr-body.md.bak'), 'old\n');
-  mkdirSync(join(root, 'Claude/capabilities/source/scripts'), { recursive: true });
-  writeFileSync(join(root, 'Claude/capabilities/source/scripts/pr-body.py'), 'print(1)\n');
+  const source = 'Claude/capabilities/source';
+  const migrated = [
+    'templates/pr-body.md',
+    'templates/task-issue-parent.md',
+    'templates/task-issue-child.md',
+    'templates/examples/pr-body-example.md',
+    'templates/examples/nested/custom.md',
+    'scripts/check-pr-issue.sh',
+    'scripts/check-pr-body.sh',
+    'scripts/make-pr-body.sh',
+    'scripts/wait-ci.mjs',
+  ].map((name) => posix.join(source, name));
+  const neighbors = ['scripts/pr-body.py', 'templates/examples-extra/custom.md', 'templates/other.md']
+    .map((name) => posix.join(source, name));
+  for (const relPath of [...migrated, ...neighbors]) {
+    const path = join(root, relPath);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, 'content\n');
+  }
+  assert.equal(isIgnoredRelPath(posix.join(source, 'templates/examples')), true);
+  assert.equal(isIgnoredRelPath(migrated[0].replaceAll('/', '\\')), true);
+  const scanner = join(root, 'scan.cjs');
+  writeFileSync(scanner, buildNodeScanSource(root, WORKSPACE_DOC_SUBDIRS, MAX_WORKSPACE_FILE_BYTES));
+  const scan = JSON.parse(execFileSync(process.execPath, [scanner], { encoding: 'utf8' }));
+  assert.deepEqual(Object.keys(scan).sort(), neighbors);
 
-  const scan = (subdirs) => {
-    const script = join(root, 'scan.cjs');
-    writeFileSync(script, buildNodeScanSource(root, subdirs, MAX_WORKSPACE_FILE_BYTES));
-    return Object.keys(JSON.parse(execFileSync(process.execPath, [script], { encoding: 'utf8' }))).sort();
-  };
-
-  assert.deepEqual(scan(WORKSPACE_DOC_SUBDIRS), [
-    'Claude/capabilities/source/scripts/pr-body.py',
-    'Claude/capabilities/source/templates/examples/pr-body-example.md',
-    'Claude/capabilities/source/templates/pr-body.md',
-  ]);
-  // 撤掉模板目录这一项，模板就不会被采集，也就到不了另外四台电脑。
-  assert.deepEqual(scan(WORKSPACE_DOC_SUBDIRS.filter((d) => d !== 'Claude/capabilities/source/templates')), [
-    'Claude/capabilities/source/scripts/pr-body.py',
-  ]);
+  const oldEntries = Object.fromEntries(migrated.map((relPath) =>
+    [relPath, { sha256: 'legacy', mtimeMs: 1, size: 1 }]));
+  const result = reconcileScope({
+    onlineIds: ['m1-max', 'm4-pro'],
+    manifests: { 'm1-max': { ...oldEntries, ...scan }, 'm4-pro': {} },
+    baselines: { 'm4-pro': oldEntries },
+    tombstones: Object.fromEntries(migrated.map((relPath) => [relPath, { deletedAtMs: 1 }])),
+    nowMs: 2,
+  });
+  assert.deepEqual(Object.keys(result.canonical), neighbors);
+  assert.deepEqual(result.nextTombstones, {});
+  assert.deepEqual(result.actions['m1-max'], { toUploadFrom: [], toReceive: [], toDelete: [] });
+  assert.deepEqual(result.actions['m4-pro'].toReceive.map(({ relPath }) => relPath), neighbors);
+  assert.deepEqual(result.actions['m4-pro'].toDelete, []);
 });
 
 test('scan failures stay readable instead of collapsing into an empty error string', () => {

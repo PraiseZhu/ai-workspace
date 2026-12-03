@@ -37,6 +37,18 @@ import { applyModelGroups } from './apply-model-groups.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(HERE, '..');
 
+export const CAPABILITIES_SOURCE = 'Claude/capabilities/source';
+export const TASK_WORKFLOW_LINKS = {
+  'templates/pr-body.md': 'templates/task/pr-body.md',
+  'templates/task-issue-parent.md': 'templates/task/task-issue-parent.md',
+  'templates/task-issue-child.md': 'templates/task/task-issue-child.md',
+  'templates/examples': 'templates/task/examples',
+  'scripts/check-pr-issue.sh': 'scripts/gates/check-pr-issue.sh',
+  'scripts/check-pr-body.sh': 'scripts/gates/check-pr-body.sh',
+  'scripts/make-pr-body.sh': 'scripts/gates/make-pr-body.sh',
+  'scripts/wait-ci.mjs': 'scripts/gates/wait-ci.mjs',
+};
+
 function toPosixPath(p) {
   return p.replace(/\\/g, '/');
 }
@@ -102,10 +114,35 @@ function nextNonCollidingBackupPath(basePath) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   let candidate = `${basePath}.bak-pre-symlink-${stamp}`;
   let idx = 1;
-  while (existsSync(candidate)) {
+  while (lstatSync(candidate, { throwIfNoEntry: false })) {
     candidate = `${basePath}.bak-pre-symlink-${stamp}-${idx++}`;
   }
   return candidate;
+}
+
+function installTaskWorkflowLink(targetPath, linkPath, { platform, dryRun }) {
+  const target = lstatSync(targetPath, { throwIfNoEntry: false });
+  if (!target) return { action: 'skipped-missing-target', linkPath, targetPath };
+  const current = lstatSync(linkPath, { throwIfNoEntry: false });
+  if (current?.isSymbolicLink() &&
+      resolve(dirname(linkPath), readlinkSync(linkPath)) === resolve(targetPath)) {
+    return { action: 'unchanged', linkPath, targetPath };
+  }
+  if (dryRun) return { action: 'would-link', linkPath, targetPath };
+
+  mkdirSync(dirname(linkPath), { recursive: true });
+  const backupPath = current ? nextNonCollidingBackupPath(linkPath) : null;
+  if (backupPath) renameSync(linkPath, backupPath);
+  try {
+    const type = platform === 'win32' ? (target.isDirectory() ? 'junction' : 'file') : undefined;
+    symlinkSync(targetPath, linkPath, type);
+  } catch (error) {
+    if (backupPath && !lstatSync(linkPath, { throwIfNoEntry: false })) {
+      renameSync(backupPath, linkPath);
+    }
+    throw error;
+  }
+  return { action: 'linked', linkPath, targetPath, ...(backupPath && { backupPath }) };
 }
 
 function ensureSymlinkOrCopy(
@@ -396,6 +433,14 @@ export function applyHarnessLive(opts = {}) {
     mirrorDeleteExact: false,
   });
   summary.globalRulesUpdated = grSub.updated;
+
+  for (const [runtimePath, repoPath] of Object.entries(TASK_WORKFLOW_LINKS)) {
+    summary.links.push(installTaskWorkflowLink(
+      join(repoRoot, repoPath),
+      join(aiAgentDir, CAPABILITIES_SOURCE, runtimePath),
+      { platform, dryRun },
+    ));
+  }
 
   const geminiPointerMd =
     '# Antigravity 全局规则指针\n\n唯一完整入口见同目录 [AGENTS.md](./AGENTS.md)。本文件不重复维护正文。\n';
