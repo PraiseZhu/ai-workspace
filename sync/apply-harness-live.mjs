@@ -46,6 +46,7 @@ export const TASK_WORKFLOW_LINKS = {
   'scripts/check-pr-issue.sh': 'scripts/gates/check-pr-issue.sh',
   'scripts/check-pr-body.sh': 'scripts/gates/check-pr-body.sh',
   'scripts/make-pr-body.sh': 'scripts/gates/make-pr-body.sh',
+  'scripts/pr-body.py': 'scripts/gates/pr-body.py',
   'scripts/wait-ci.mjs': 'scripts/gates/wait-ci.mjs',
 };
 

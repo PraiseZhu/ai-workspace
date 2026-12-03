@@ -40,6 +40,15 @@ Project ClaudeHome/
 
 ## 三、常用命令
 
+### 门禁迁移首次上线
+
+合入门禁迁移后，必须按以下顺序启动第一轮同步。旧版同步进程启动时会载入旧的对账规则，即使随后拉到新提交，仍有可能覆盖链接指向的文件，或删除其他设备尚未迁移的普通文件。
+
+1. 在 `m4-pro` 暂停自动同步触发，等正在跑的旧进程退出。
+2. 在 `m4-pro` 的 `~/AI-Agent/Claude/projects/Project ClaudeHome` 检出执行 `git pull --ff-only`，确认已包含迁移提交。
+3. 对每台设备的 `Project ClaudeHome` 执行 `git status --porcelain`，确认输出为空。有设备无法确认时先暂停上线。
+4. 回到 `m4-pro` 的 `Project ClaudeHome`，执行 `node sync/sync-fleet.mjs`。核对装配结果后恢复自动同步。
+
 ```bash
 # 1. 在任意一台设备上把最新规则与四个隐藏目录配置装配到本机（支持 --dry-run 预演）
 node ~/AI-Agent/Claude/projects/Project\ ClaudeHome/sync/apply-harness-live.mjs

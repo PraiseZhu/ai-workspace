@@ -6,7 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { applyHarnessLive, renderClaudeSettings } from './apply-harness-live.mjs';
 
-test('backs up and links all eight task workflow entries at their existing paths', (context) => {
+test('backs up and links all nine task workflow entries at their existing paths', (context) => {
   const homeDir = mkdtempSync(join(tmpdir(), 'harness-task-workflow-'));
   context.after(() => rmSync(homeDir, { recursive: true, force: true }));
   const aiAgentDir = join(homeDir, 'AI-Agent');
@@ -19,9 +19,10 @@ test('backs up and links all eight task workflow entries at their existing paths
     'scripts/check-pr-issue.sh': 'scripts/gates/check-pr-issue.sh',
     'scripts/check-pr-body.sh': 'scripts/gates/check-pr-body.sh',
     'scripts/make-pr-body.sh': 'scripts/gates/make-pr-body.sh',
+    'scripts/pr-body.py': 'scripts/gates/pr-body.py',
     'scripts/wait-ci.mjs': 'scripts/gates/wait-ci.mjs',
   };
-  for (const runtime of [...Object.keys(files), 'templates/examples/local.md', 'scripts/pr-body.py']) {
+  for (const runtime of [...Object.keys(files), 'templates/examples/local.md', 'scripts/other.py']) {
     const path = join(source, runtime);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, runtime);
@@ -45,7 +46,7 @@ test('backs up and links all eight task workflow entries at their existing paths
   assert.equal(examples.action, 'linked');
   assert.equal(resolve(dirname(examples.linkPath), readlinkSync(examples.linkPath)), join(repoRoot, 'templates/task/examples'));
   assert.equal(readFileSync(join(examples.backupPath, 'local.md'), 'utf8'), 'templates/examples/local.md');
-  assert.equal(readFileSync(join(source, 'scripts/pr-body.py'), 'utf8'), 'scripts/pr-body.py');
+  assert.equal(readFileSync(join(source, 'scripts/other.py'), 'utf8'), 'scripts/other.py');
 
   const second = applyHarnessLive(options);
   for (const runtime of [...Object.keys(files), 'templates/examples']) {

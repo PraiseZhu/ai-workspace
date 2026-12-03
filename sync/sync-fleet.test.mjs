@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, posix, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -16,7 +16,10 @@ import {
   MAC_GIT_SCAN_TIMEOUT_MS,
   WINDOWS_SCP_TIMEOUT_MS,
   acquireSingleInstanceLock,
+  applySyncDelta,
+  buildNodeApplyDeltaSource,
   buildNodeScanSource,
+  buildRemoteApplyDeltaCommand,
   collectGitScanAlerts,
   buildGatewayFinalizeScript,
   buildGatewayRepoProbeScript,
@@ -1001,9 +1004,10 @@ test('workspace scan and reconciliation skip all migrated workflow paths and kee
     'scripts/check-pr-issue.sh',
     'scripts/check-pr-body.sh',
     'scripts/make-pr-body.sh',
+    'scripts/pr-body.py',
     'scripts/wait-ci.mjs',
   ].map((name) => posix.join(source, name));
-  const neighbors = ['scripts/pr-body.py', 'templates/examples-extra/custom.md', 'templates/other.md']
+  const neighbors = ['scripts/other.py', 'templates/examples-extra/custom.md', 'templates/other.md']
     .map((name) => posix.join(source, name));
   for (const relPath of [...migrated, ...neighbors]) {
     const path = join(root, relPath);
@@ -1032,6 +1036,57 @@ test('workspace scan and reconciliation skip all migrated workflow paths and kee
   assert.deepEqual(result.actions['m4-pro'].toReceive.map(({ relPath }) => relPath), neighbors);
   assert.deepEqual(result.actions['m4-pro'].toDelete, []);
 });
+
+for (const route of ['local copy', 'remote tar staging']) {
+  test(route + ' leaves symlink targets intact when applying an old sync delta', (context) => {
+    const fixture = mkdtempSync(join(tmpdir(), 'fleet-delta-'));
+    context.after(() => rmSync(fixture, { recursive: true, force: true }));
+    const runtime = join(fixture, 'runtime');
+    const repo = join(fixture, 'repo');
+    const incoming = join(fixture, 'incoming');
+    for (const dir of [runtime, join(repo, 'examples'), join(incoming, 'examples')]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    writeFileSync(join(repo, 'pr-body.md'), 'canonical template');
+    writeFileSync(join(repo, 'examples', 'sample.md'), 'canonical example');
+    writeFileSync(join(repo, 'examples', 'keep.md'), 'canonical extra');
+    symlinkSync(join(repo, 'pr-body.md'), join(runtime, 'pr-body.md'), 'file');
+    symlinkSync(join(repo, 'examples'), join(runtime, 'examples'), 'junction');
+    writeFileSync(join(runtime, 'other.md'), 'old ordinary file');
+    writeFileSync(join(runtime, 'delete.md'), 'old ordinary file');
+    writeFileSync(join(incoming, 'pr-body.md'), 'old template');
+    writeFileSync(join(incoming, 'examples', 'sample.md'), 'old example');
+    writeFileSync(join(incoming, 'other.md'), 'updated ordinary file');
+
+    const receive = ['pr-body.md', 'examples/sample.md', 'other.md'];
+    const remove = ['pr-body.md', 'examples/keep.md', 'delete.md'];
+    let result;
+    if (route === 'local copy') {
+      result = applySyncDelta(runtime, incoming, receive, remove);
+    } else {
+      const archive = join(fixture, 'stale delta.tgz');
+      const script = join(fixture, 'apply delta.cjs');
+      execFileSync('tar', ['-czf', archive, '-C', incoming, ...receive]);
+      writeFileSync(script, buildNodeApplyDeltaSource(runtime, receive, remove));
+      const command = buildRemoteApplyDeltaCommand(script, archive, false);
+      result = JSON.parse(execFileSync('bash', ['-c', command], { encoding: 'utf8' }));
+      assert.equal(existsSync(script), false);
+      assert.equal(existsSync(archive), false);
+    }
+    assert.equal(readFileSync(join(repo, 'pr-body.md'), 'utf8'), 'canonical template');
+    assert.equal(readFileSync(join(repo, 'examples', 'sample.md'), 'utf8'), 'canonical example');
+    assert.equal(readFileSync(join(repo, 'examples', 'keep.md'), 'utf8'), 'canonical extra');
+    assert.equal(lstatSync(join(runtime, 'pr-body.md')).isSymbolicLink(), true);
+    assert.equal(lstatSync(join(runtime, 'examples')).isSymbolicLink(), true);
+    assert.equal(readFileSync(join(runtime, 'other.md'), 'utf8'), 'updated ordinary file');
+    assert.equal(existsSync(join(runtime, 'delete.md')), false);
+    assert.deepEqual(result, {
+      received: ['other.md'],
+      deleted: ['delete.md'],
+      skipped: ['pr-body.md', 'examples/sample.md', 'pr-body.md', 'examples/keep.md'],
+    });
+  });
+}
 
 test('scan failures stay readable instead of collapsing into an empty error string', () => {
   // m1-max 的 Git 扫描曾经超时：stderr 为空，报告里只剩 {"error": ""}，status 还是 OK。

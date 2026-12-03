@@ -872,6 +872,62 @@ function isNtfsCompatibleRelPath(relPath) {
   return true;
 }
 
+export function applySyncDelta(rootDir, stageRoot, receiveRels, deleteRels) {
+  const result = { received: [], deleted: [], skipped: [] };
+  const resolveDestination = (rel) => {
+    let destination = rootDir;
+    for (const part of rel.split('/')) {
+      destination = join(destination, part);
+      if (lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        result.skipped.push(rel);
+        return null;
+      }
+    }
+    return destination;
+  };
+
+  for (const rel of receiveRels) {
+    const source = join(stageRoot, rel);
+    if (!existsSync(source)) continue;
+    const destination = resolveDestination(rel);
+    if (!destination) continue;
+    mkdirSync(dirname(destination), { recursive: true });
+    copyFileSync(source, destination);
+    result.received.push(rel);
+  }
+  for (const rel of deleteRels) {
+    const destination = resolveDestination(rel);
+    if (!destination) continue;
+    rmSync(destination, { force: true });
+    result.deleted.push(rel);
+  }
+  return result;
+}
+
+export function buildNodeApplyDeltaSource(rootDir, receiveRels, deleteRels) {
+  return [
+    "const { copyFileSync, existsSync, lstatSync, mkdirSync, rmSync } = require('node:fs');",
+    "const { dirname, join } = require('node:path');",
+    applySyncDelta.toString(),
+    'const result = applySyncDelta(' + JSON.stringify(rootDir) + ', process.argv[2], ' +
+      JSON.stringify(receiveRels) + ', ' + JSON.stringify(deleteRels) + ');',
+    'process.stdout.write(JSON.stringify(result));',
+  ].join('\n');
+}
+
+export function buildRemoteApplyDeltaCommand(script, archive, windows) {
+  const commands = [
+    'set -e',
+    'stage=$(mktemp -d ' + shQuote(script + '.stage.XXXXXX') + ')',
+    'trap ' + shQuote('rm -rf "$stage"; rm -f ' + [script, archive].filter(Boolean).map(shQuote).join(' ')) + ' EXIT',
+  ];
+  if (archive) {
+    commands.push('tar ' + (windows ? '--force-local ' : '') + '-xzf ' + shQuote(archive) + ' -C "$stage"');
+  }
+  commands.push('node ' + shQuote(script) + ' "$stage"');
+  return '( ' + commands.join('; ') + ' )';
+}
+
 async function pushDeltaToDeviceAsync(
   dev,
   selfId,
@@ -886,21 +942,12 @@ async function pushDeltaToDeviceAsync(
     dev.os === 'win32' ? toReceiveRels.filter(isNtfsCompatibleRelPath) : toReceiveRels;
   const effectiveDelete =
     dev.os === 'win32' ? toDeleteRels.filter(isNtfsCompatibleRelPath) : toDeleteRels;
-  if (effectiveReceive.length === 0 && effectiveDelete.length === 0) return;
+  if (effectiveReceive.length === 0 && effectiveDelete.length === 0) {
+    return { received: [], deleted: [], skipped: [] };
+  }
 
   if (dev.id === selfId) {
-    for (const rel of effectiveReceive) {
-      const src = join(stageRoot, rel);
-      const dst = join(rootDir, rel);
-      if (existsSync(src)) {
-        mkdirSync(dirname(dst), { recursive: true });
-        copyFileSync(src, dst);
-      }
-    }
-    for (const rel of effectiveDelete) {
-      rmSync(join(rootDir, rel), { force: true });
-    }
-    return;
+    return applySyncDelta(rootDir, stageRoot, effectiveReceive, effectiveDelete);
   }
 
   const tag = `${scopeName}-${dev.id}-${process.pid}-${Date.now()}`;
@@ -916,54 +963,40 @@ async function pushDeltaToDeviceAsync(
     if (!mk.ok) throw new Error(`local push tar failed: ${mk.stderr}`);
   }
 
-  const delScript =
-    effectiveDelete.length > 0
-      ? `const fs=require('fs'),path=require('path');for(const r of ${JSON.stringify(effectiveDelete)}){try{fs.rmSync(path.join(${JSON.stringify(rootDir)},r),{force:true});}catch{}}`
-      : '';
+  const windows = dev.os === 'win32';
+  const host = windows ? dev.scpHost : dev.sshHost;
+  const scpDir = windows ? dev.winTmpScpDir : '/tmp';
+  const shellDir = windows ? dev.winTmpBashDir : '/tmp';
+  const execute = windows
+    ? (command, options) => runWinBashAsync(dev, command, options)
+    : (command, options) => runMacSshAsync(dev.sshHost, command, options);
+  if (windows) {
+    const setup = await execute('mkdir -p ' + shQuote(shellDir), { timeout: 15_000 });
+    if (!setup.ok) throw new Error('win push setup failed: ' + describeScanFailure(setup));
+  }
 
-  if (dev.os === 'win32') {
-    await runWinBashAsync(dev, `mkdir -p "${dev.winTmpBashDir}"`, { timeout: 15_000 });
-    if (tarLocal) {
-      const up = await scpToRemoteAsync(tarLocal, dev.scpHost, `${dev.winTmpScpDir}/push-${tag}.tgz`, {
-        timeout: 240_000,
-      });
-      if (!up.ok) throw new Error(`win push scp failed: ${up.stderr}`);
-      const ex = await runWinBashAsync(
-        dev,
-        `/usr/bin/tar --force-local -xzf "${dev.winTmpBashDir}/push-${tag}.tgz" -C "${dev.bashAiAgentDir}" && rm -f "${dev.winTmpBashDir}/push-${tag}.tgz"`,
-        { timeout: 120_000 },
-      );
-      if (!ex.ok) throw new Error(`win push extract failed: ${ex.stderr}`);
-    }
-    if (delScript) {
-      const delFile = join(scratchDir, `win-del-${tag}.cjs`);
-      writeFileSync(delFile, delScript);
-      await scpToRemoteAsync(delFile, dev.scpHost, `${dev.winTmpScpDir}/win-del-${tag}.cjs`, {
-        timeout: WINDOWS_SCP_TIMEOUT_MS,
-      });
-      await runWinBashAsync(
-        dev,
-        `node "${dev.winTmpBashDir}/win-del-${tag}.cjs" && rm -f "${dev.winTmpBashDir}/win-del-${tag}.cjs"`,
-        { timeout: 30_000 },
-      );
-    }
-  } else {
-    if (tarLocal) {
-      const rTar = `/tmp/fleet-push-${tag}.tgz`;
-      const up = await scpToRemoteAsync(tarLocal, dev.sshHost, rTar, { timeout: 240_000 });
-      if (!up.ok) throw new Error(`${dev.id} push scp failed: ${up.stderr}`);
-      const ex = await runMacSshAsync(
-        dev.sshHost,
-        `mkdir -p "${rootDir}" && tar -xzf "${rTar}" -C "${rootDir}" && rm -f "${rTar}"`,
-        { timeout: 120_000 },
-      );
-      if (!ex.ok) throw new Error(`${dev.id} push extract failed: ${ex.stderr}`);
-    }
-    if (delScript) {
-      const b64 = Buffer.from(delScript, 'utf8').toString('base64');
-      await runMacSshAsync(dev.sshHost, `echo '${b64}' | base64 -d | node`, { timeout: 30_000 });
+  const scriptName = 'apply-' + tag + '.cjs';
+  const scriptLocal = join(scratchDir, scriptName);
+  writeFileSync(scriptLocal, buildNodeApplyDeltaSource(rootDir, effectiveReceive, effectiveDelete));
+  const scriptRemote = shellDir + '/' + scriptName;
+  const archiveName = 'push-' + tag + '.tgz';
+  const archiveRemote = tarLocal ? shellDir + '/' + archiveName : null;
+  const scriptUpload = await scpToRemoteAsync(scriptLocal, host, scpDir + '/' + scriptName, {
+    timeout: WINDOWS_SCP_TIMEOUT_MS,
+  });
+  if (!scriptUpload.ok) throw new Error('push script scp failed: ' + describeScanFailure(scriptUpload));
+  if (tarLocal) {
+    const archiveUpload = await scpToRemoteAsync(tarLocal, host, scpDir + '/' + archiveName, { timeout: 240_000 });
+    if (!archiveUpload.ok) {
+      await execute('rm -f ' + [scriptRemote, archiveRemote].map(shQuote).join(' '), { timeout: 15_000 });
+      throw new Error('push archive scp failed: ' + describeScanFailure(archiveUpload));
     }
   }
+  const applied = await execute(buildRemoteApplyDeltaCommand(scriptRemote, archiveRemote, windows), {
+    timeout: 120_000,
+  });
+  if (!applied.ok) throw new Error('push apply failed: ' + describeScanFailure(applied));
+  return JSON.parse(applied.stdout);
 }
 
 // ── Git Repositories Alignment & Harness Wiring ─────────────────────────────
@@ -1799,6 +1832,8 @@ export async function runFleetSync({
       });
 
       alerts.push(...rec.alerts);
+      let distributedCount = 0;
+      let deletedCount = 0;
 
       // Archive conflicts & Stage files needed for distribution
       const neededBySource = new Map();
@@ -1864,7 +1899,7 @@ export async function runFleetSync({
             const toRecv = rec.actions[dev.id].toReceive.map((x) => x.relPath);
             const toDel = rec.actions[dev.id].toDelete;
             try {
-              await pushDeltaToDeviceAsync(
+              const applied = await pushDeltaToDeviceAsync(
                 dev,
                 selfId,
                 scopeName,
@@ -1874,10 +1909,17 @@ export async function runFleetSync({
                 toDel,
                 scratchDir,
               );
+              distributedCount += applied.received.length;
+              deletedCount += applied.deleted.length;
+              for (const relPath of new Set(applied.skipped)) {
+                const warning = `${dev.id} 分发 ${scopeName} 跳过软链接：${JSON.stringify(relPath)}`;
+                console.warn(warning);
+                alerts.push(warning);
+              }
 
               // Compute updated baseline for this device only after successful push
               const nextBase = { ...manifests[dev.id] };
-              for (const r of toRecv) {
+              for (const r of applied.received) {
                 if (rec.canonical[r]) {
                   nextBase[r] = {
                     sha256: rec.canonical[r].sha256,
@@ -1886,7 +1928,7 @@ export async function runFleetSync({
                   };
                 }
               }
-              for (const r of toDel) delete nextBase[r];
+              for (const r of applied.deleted) delete nextBase[r];
               writeJsonAtomic(join(baselinesDir, `${dev.id}.json`), nextBase);
             } catch (err) {
               alerts.push(`${dev.id} 分发 ${scopeName} 增量失败：${String(err.message || err).slice(0, 160)}`);
@@ -1901,8 +1943,8 @@ export async function runFleetSync({
         canonicalFiles: Object.keys(rec.canonical).length,
         conflicts: rec.conflicts,
         bootstrapDivergencesCount: rec.bootstrapDivergences.length,
-        distributedCount: activeIds.reduce((acc, id) => acc + rec.actions[id].toReceive.length, 0),
-        deletedCount: activeIds.reduce((acc, id) => acc + rec.actions[id].toDelete.length, 0),
+        distributedCount: dryRun ? activeIds.reduce((acc, id) => acc + rec.actions[id].toReceive.length, 0) : distributedCount,
+        deletedCount: dryRun ? activeIds.reduce((acc, id) => acc + rec.actions[id].toDelete.length, 0) : deletedCount,
       };
     };
 
