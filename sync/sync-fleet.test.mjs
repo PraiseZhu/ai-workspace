@@ -13,6 +13,8 @@ import {
   WINDOWS_BUNDLE_REPOS,
   WORKSPACE_DOC_SUBDIRS,
   MAX_WORKSPACE_FILE_BYTES,
+  MAC_GIT_SCAN_TIMEOUT_MS,
+  WINDOWS_SCP_TIMEOUT_MS,
   acquireSingleInstanceLock,
   buildNodeScanSource,
   buildGatewayFinalizeScript,
@@ -20,6 +22,7 @@ import {
   buildGatewayRepoSyncScript,
   createGatewayBundle,
   decideGatewayRepoAction,
+  describeScanFailure,
   formatBriefingSummary,
   isIgnoredRelPath,
   parseCliArgs,
@@ -986,4 +989,25 @@ test('workspace doc scan picks up PR and issue templates so the other workstatio
   assert.deepEqual(scan(WORKSPACE_DOC_SUBDIRS.filter((d) => d !== 'Claude/capabilities/source/templates')), [
     'Claude/capabilities/source/scripts/pr-body.py',
   ]);
+});
+
+test('scan failures stay readable instead of collapsing into an empty error string', () => {
+  // m1-max 的 Git 扫描曾经超时：stderr 为空，报告里只剩 {"error": ""}，status 还是 OK。
+  assert.equal(describeScanFailure({ ok: false, timedOut: true, stderr: '', status: null }), 'timeout');
+  assert.equal(describeScanFailure({ ok: false, timedOut: false, stderr: '\n  ', status: 7 }), 'exit-7');
+  assert.equal(
+    describeScanFailure({ ok: false, timedOut: false, stderr: '  node: command not found\n', status: 127 }),
+    'node: command not found',
+  );
+  // 擦掉这一行，超时又会变成空字符串，主人就还是看不出哪台机器没同步。
+  assert.equal(describeScanFailure({ ok: false, timedOut: true, stderr: '', status: 1 }).length > 0, true);
+  const long = 'x'.repeat(500);
+  assert.equal(describeScanFailure({ ok: false, timedOut: false, stderr: long, status: 1 }).length, 200);
+});
+
+test('git scan and Windows scp timeouts cover the measured worst case', () => {
+  // 实测 m1-max 串行 fetch 全部仓约 69s，四台并行时会超过旧的 90s 上限。
+  assert.ok(MAC_GIT_SCAN_TIMEOUT_MS >= 240_000, `git scan timeout too small: ${MAC_GIT_SCAN_TIMEOUT_MS}`);
+  // Windows 那台 SSH 往返约 5s，旧的 20s 超时曾在 2026-11-30 踩线导致整轮扫描失败。
+  assert.equal(WINDOWS_SCP_TIMEOUT_MS, 60_000);
 });
