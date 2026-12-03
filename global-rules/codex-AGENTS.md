@@ -243,7 +243,7 @@ stat -f '%N %z %Sm' /Users/praise/.codex/AGENTS.md /Users/praise/.codex/config.t
 
 所有路由在派 worker 前都必须先调用 `mcp__cindy_orca__start_team({ worker_permission_mode: "bypassPermissions" })`，并确认返回模式仍是 `bypassPermissions`；禁止省略后继承到 `auto`。
 
-智能路由按候选顺序自己切换并托管 Worker，lead 不手动降级。`list_available_models` 的 `model_groups` 里找不到要用的 `praise-*` 路由，或派工报错 → 停止并报告（路由 id、错误原文），不临时猜模型、换 agent 或挪用另一条路由；缺路由的电脑在 `Project ClaudeHome` 里跑 `node sync/apply-model-groups.mjs` 补齐。
+智能路由按候选顺序自己切换并托管 Worker，lead 不手动降级。`list_available_models` 的 `model_groups` 里找不到要用的 `praise-*` 路由，或派工报错 → 停止并报告（路由 id、错误原文），不临时猜模型、换 agent 或挪用另一条路由；整套路由只放在主控所在的 M3 MAX、M4 PRO（2026-12-03 用户定，PraiseZhu/ai-workspace#61）；这两台缺路由时在 `Project ClaudeHome` 里跑 `node sync/apply-model-groups.mjs` 补齐，其他电脑在 Cindy 模型选择器「其他电脑」一栏远程用。
 
 Codex 自己的 `model`、`review_model`、native subagent 默认值以及父会话继承值都不是智能路由的替补。改派工模型改 `sync/model-groups.routes.json`（走 PR），不在 Cindy 设置里手改 `praise-*` 路由。
 

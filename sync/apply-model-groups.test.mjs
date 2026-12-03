@@ -108,7 +108,7 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   const byId = Object.fromEntries(routes.map((r) => [r.id, r]));
   assert.deepEqual(byId['praise-write-ui'], {
     id: 'praise-write-ui',
-    name: '写界面',
+    name: 'Build UI',
     strategy: 'order',
     candidates: [
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud },
@@ -165,21 +165,79 @@ test('a source on the target device itself is written without agentDeviceId', ()
     providerId: 'art-cindy',
     model: 'gpt-6.2-sol',
   });
-  const pc = Object.fromEntries(selectRoutesForDevice(SPEC, 'praise-playstation').map((r) => [r.id, r]));
-  assert.equal(pc['praise-review'].candidates[0].agentDeviceId, undefined);
-  assert.equal(pc['praise-write-ui'].candidates[0].agentDeviceId, DEV.GoogleCloud);
-  const cloud = Object.fromEntries(selectRoutesForDevice(SPEC, 'praise-cloud').map((r) => [r.id, r]));
-  assert.equal(cloud['praise-write-ui'].candidates[0].agentDeviceId, undefined);
-  assert.equal(cloud['praise-write-ui'].candidates[1].agentDeviceId, DEV['Praise Linux']);
-  const bwh = Object.fromEntries(selectRoutesForDevice(SPEC, 'bwh-la').map((r) => [r.id, r]));
-  assert.equal(bwh['praise-write-ui'].candidates[1].agentDeviceId, undefined);
-  for (const name of ['m1-max', 'm2-air', 'm3max', 'm4-pro', 'praise-playstation', 'praise-cloud', 'bwh-la']) {
+  assert.equal(m4['praise-write-ui'].candidates[0].agentDeviceId, DEV.GoogleCloud);
+  // A device that lists a route whose source runs on itself still drops agentDeviceId (spec widened on purpose).
+  const widened = structuredClone(SPEC);
+  widened.devices['praise-playstation'].routes = ['praise-review'];
+  const pc = selectRoutesForDevice(widened, 'praise-playstation');
+  assert.equal(pc[0].candidates[0].agentDeviceId, undefined);
+});
+
+// PraiseZhu/ai-workspace#61 SC2: only the lead hosts keep the routes; other computers use them remotely
+test('routes live only on M3 MAX and M4 PRO; other computers get none; CindyCloud keeps praise-handtest', () => {
+  for (const name of ['m3max', 'm4-pro']) {
     assert.deepEqual(
       selectRoutesForDevice(SPEC, name).map((r) => r.id),
       ALL_IDS,
       name,
     );
   }
+  for (const name of ['m1-max', 'm2-air', 'praise-playstation', 'praise-cloud', 'bwh-la']) {
+    assert.deepEqual(selectRoutesForDevice(SPEC, name), [], name);
+  }
+  assert.deepEqual(
+    selectRoutesForDevice(SPEC, 'cindy-cloud').map((r) => r.id),
+    ['praise-handtest'],
+  );
+});
+
+// PraiseZhu/ai-workspace#61 SC1: short English display names, ids unchanged
+test('display names are the short English set, in definition order', () => {
+  assert.deepEqual(
+    SPEC.routes.map((r) => [r.id, r.name]),
+    [
+      ['praise-write-ui', 'Build UI'],
+      ['praise-write-logic', 'Build Logic'],
+      ['praise-small-ui', 'Tweak UI'],
+      ['praise-small-logic', 'Tweak Logic'],
+      ['praise-review', 'Review'],
+      ['praise-review-deep', 'Deep Review'],
+      ['praise-e2e', 'E2E'],
+      ['praise-handtest', 'Hands-on'],
+    ],
+  );
+  assert.equal(selectRoutesForDevice(SPEC, 'cindy-cloud')[0].name, 'Hands-on');
+});
+
+// PraiseZhu/ai-workspace#61 SC3: an old full copy on a non-lead computer is removed, the user's routes stay
+test('applying on M1 MAX removes every praise-* copy, keeps Lead Agent and src: routes in order, backs up first', (t) => {
+  const home = tmp(t);
+  const ownerDir = join(home, 'Library', 'Application Support', 'CindyGlobal', 'owners', SPEC.ownerId);
+  mkdirSync(ownerDir, { recursive: true });
+  const file = join(ownerDir, 'model-groups.json');
+  const srcRoute = {
+    id: 'src:38fd8c3da9aa0a91022919ef476660cdaf3153d4',
+    name: 'GPT-6.2-Sol',
+    strategy: 'expiring',
+    candidates: [{ agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.2-sol', agentDeviceId: DEV['M4 PRO'] }],
+  };
+  const oldCopies = selectRoutesForDevice(SPEC, 'm3max');
+  writeFileSync(file, `${JSON.stringify({ routes: [LEAD_AGENT, ...oldCopies, srcRoute] }, null, 2)}\n`);
+
+  const first = applyModelGroups({ repoRoot: REPO_ROOT, platform: 'darwin', homeDir: home, device: 'm1-max' });
+  assert.equal(first.device, 'm1-max');
+  assert.equal(first.results[0].action, 'updated');
+  const stored = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(stored.routes, [LEAD_AGENT, srcRoute]);
+  assert.equal(stored.routes.filter((r) => r.id.startsWith(PREFIX)).length, 0);
+  const backups = readdirSync(ownerDir).filter((n) => n.includes('.bak-'));
+  assert.equal(backups.length, 1);
+  const backedUp = JSON.parse(readFileSync(join(ownerDir, backups[0]), 'utf8'));
+  assert.equal(backedUp.routes.length, 10);
+
+  const second = applyModelGroups({ repoRoot: REPO_ROOT, platform: 'darwin', homeDir: home, device: 'm1-max' });
+  assert.equal(second.results[0].action, 'unchanged');
+  assert.equal(readdirSync(ownerDir).filter((n) => n.includes('.bak-')).length, 1);
 });
 
 // SC2
@@ -220,7 +278,7 @@ test('merge keeps Lead Agent verbatim, replaces the old praise-review, adds the 
   assert.deepEqual(after.hiddenAuto, ['auto:x']);
   // praise-review keeps its slot and takes the new definition
   assert.equal(after.routes[1].id, 'praise-review');
-  assert.equal(after.routes[1].name, '审查');
+  assert.equal(after.routes[1].name, 'Review');
   assert.equal(after.routes[1].candidates[0].model, 'gemini-4-neon');
   assert.deepEqual(after.routes.map((r) => r.id).sort(), [LEAD_AGENT.id, ...ALL_IDS].sort());
   assert.equal(after.routes.length, 9);
@@ -369,8 +427,8 @@ test('apply-harness-live writes the device routes when called with a device', (t
   const ownerDir = join(home, '.config', 'CindyGlobal', 'owners', SPEC.ownerId);
   mkdirSync(ownerDir, { recursive: true });
   writeFileSync(join(ownerDir, 'model-groups.json'), JSON.stringify({ routes: [LEAD_AGENT] }));
-  const res = applyHarnessLive({ repoRoot: REPO_ROOT, homeDir: home, aiAgentDir, platform: 'linux', device: 'praise-cloud' });
-  assert.equal(res.modelGroups.device, 'praise-cloud');
+  const res = applyHarnessLive({ repoRoot: REPO_ROOT, homeDir: home, aiAgentDir, platform: 'linux', device: 'm4-pro' });
+  assert.equal(res.modelGroups.device, 'm4-pro');
   assert.equal(res.modelGroups.results[0].action, 'updated');
   const stored = JSON.parse(readFileSync(join(ownerDir, 'model-groups.json'), 'utf8'));
   assert.deepEqual(stored.routes[0], LEAD_AGENT);
@@ -378,11 +436,12 @@ test('apply-harness-live writes the device routes when called with a device', (t
     stored.routes.slice(1).map((r) => r.id),
     ALL_IDS,
   );
-  assert.equal(stored.routes[1].candidates[0].agentDeviceId, undefined);
+  const logic = stored.routes.find((r) => r.id === 'praise-write-logic');
+  assert.equal(logic.candidates[0].agentDeviceId, undefined); // its first source runs on M4 PRO itself
 
   const broken = join(ownerDir, 'model-groups.json');
   writeFileSync(broken, '{ broken');
-  const again = applyHarnessLive({ repoRoot: REPO_ROOT, homeDir: home, aiAgentDir, platform: 'linux', device: 'praise-cloud' });
+  const again = applyHarnessLive({ repoRoot: REPO_ROOT, homeDir: home, aiAgentDir, platform: 'linux', device: 'm4-pro' });
   assert.match(again.modelGroups.error, /不是合法 JSON/);
   assert.equal(readFileSync(broken, 'utf8'), '{ broken');
 });
