@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -52,6 +53,18 @@ test('backs up and links all nine task workflow entries at their existing paths'
   for (const runtime of [...Object.keys(files), 'templates/examples']) {
     assert.equal(installed(second, runtime).action, 'unchanged');
   }
+
+  const issue = join(repoRoot, 'templates/task/examples/task-issue-example.md');
+  const args = ['PraiseZhu/ai-workspace#73', '--issue-file', issue];
+  const fromRepo = execFileSync('bash', [join(repoRoot, 'scripts/gates/make-pr-body.sh'), ...args]);
+  const fromRuntime = execFileSync('bash', [join(source, 'scripts/make-pr-body.sh'), ...args]);
+  assert.deepEqual(fromRuntime, fromRepo);
+  const body = fromRepo.toString('utf8');
+  assert.match(body, /^1\. 有没有部件/m);
+  assert.match(body, /^2\. 有没有从一个界面进到另一个界面/m);
+  assert.match(body, /^3\. 用户要连续操作几步/m);
+  assert.match(body, /^- 形态：/m);
+  assert.match(body, /^- 流程：/m);
 });
 
 const paths = {
