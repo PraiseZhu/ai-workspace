@@ -96,8 +96,8 @@
 
 | 任务 | 通道 | 模型与设备从哪取 |
 |------|------|------------|
-| 推进 issue（1 个子 issue = 1 个 PR = 1 个会话；默认 git + gh，不走 KEEL，遇到取舍问 Jev；见 `open-issue` §6） | 独立 Cindy 会话（`send_to_session` 新建；开在 `m3max`，满了分流 `m4-pro`） | 智能路由按执行类型取：界面、混合 `praise-write-ui`，逻辑 `praise-write-logic`，小改动 `praise-small-ui` / `praise-small-logic`（规则见 `rules/orca-model-routing.md`）；其他按用户点名 |
-| 审查、单测（读本机工作树） | Orca Worker（传 `model_group`，不填跨机 `execution_device_id`） | 智能路由：审查 `praise-review`（高风险 `praise-review-deep`），e2e `praise-e2e`；没有裁决档，各执一词时主控自己判，拿不准问 Jev |
+| 推进 issue（1 个子 issue = 1 个 PR = 1 个会话；默认 git + gh；见 `open-issue` §6） | 独立 Cindy 会话（`send_to_session` 新建；开在 `m3max`，满了分流 `m4-pro`） | 智能路由按执行类型取：界面、混合 `praise-write-ui`，逻辑 `praise-write-logic`，小改动 `praise-small-ui` / `praise-small-logic`（规则见 `rules/orca-model-routing.md`）；其他按用户点名 |
+| 审查、单测（读本机工作树） | Orca Worker（传 `model_group`，不填跨机 `execution_device_id`） | 智能路由：审查 `praise-review`（高风险 `praise-review-deep`），e2e `praise-e2e`；没有裁决档，各执一词时主控自己判 |
 | 电脑操控手测（Mac、Windows、Linux 实机点界面） | 主控派一个 `praise-handtest` Worker 或会话；Linux 在 `cindy-cloud` 上测，同一块屏幕一次只派一个，限时 15 分钟 | `praise-handtest`（DeepSeek → MiMo V2.6 Pro → 千问 4 Max），不用 Opus；见 `global-rules/testing-standard.md` |
 | 跨平台 PR 测试（Linux 沙盒/BFF/探针；Windows 分片/打包/浏览器冒烟） | 作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud\|win\|both>`；需要在测试机上交互排查时才 `send_to_session` 到 `GoogleCloud` / `Playstation` | 按 `global-rules/testing-standard.md` 三级测试路由执行 |
 | 其余一次性任务 | native subagent | Claude 看 `rules/agent-dispatch.md`；Codex、Pi、Antigravity 看各自入口 |
@@ -177,7 +177,7 @@
   - 单审只报本 PR 引入、或让行为比 base 更差的问题；base 上同样触发的列为既有问题，不算 P 级，派工包要写明这条口径（2026-11-13 用户定）。合进 base 只同步了分支、PR 自身 diff 逐字不变时，单审和 e2e 只需在新 head 上轻量复核（核对 diff 未变、和新进 base 内容有无相互影响，再重跑受影响测试），做法见 `pr-merge` 第 4 节（2026-11-13 用户定）。
   - 合并、发布、对外播报、生产部署都要当次授权；提交 PR 不等于授权合并，CI 绿或 MERGEABLE 也不是授权。没有当次授权不用 admin 绕过规则强合。
   - 除非用户明确要求，不用审查账号 PraiseZhu 对别人的 PR 提交 Approve。
-- **PR 不叠。** 所有 PR 从最新 main 开分支、指向 main，不用另一个 PR 的分支当 base（KEEL `keel_run` 的 `base_ref` 不传别的 PR 分支；批准执行的后一批等前一批合进 main 再派）。目标仓规则明文规定的阶段集成分支（如 Mivo 的 `integration/<阶段>`）不算叠 PR，按该仓规则执行。要用另一个子 issue 新写的代码，就等它合进 main 再开工。例外（2026-11-14 用户定，PraiseZhu/approve-exec#107 合入后才生效）：批准执行的运行章程写明允许预开工时，下游子 issue 可以在上游 PR 被 lead 判通过后先开发，做法是把上游 PR 的分支合进自己的分支；PR 的目标分支仍是 main 或该仓的阶段集成分支，不指向上游 PR 的分支，并保持 Draft 到上游合入、同步目标分支且 CI 全绿。章程没写就不预开工。只是上线有先后：并行开发，按顺序合，排在后面的先同步 main 再转 Ready。会改同一个文件的串行，或合成一个子 issue。合并顺序写成「#A 先进 main，#B 再合」。
+- **PR 不叠。** 所有 PR 从最新 main 开分支、指向 main，不用另一个 PR 的分支当 base（批准执行的后一批等前一批合进 main 再派）。目标仓规则明文规定的阶段集成分支（如 Mivo 的 `integration/<阶段>`）不算叠 PR，按该仓规则执行。要用另一个子 issue 新写的代码，就等它合进 main 再开工。例外（2026-11-14 用户定，PraiseZhu/approve-exec#107 合入后才生效）：批准执行的运行章程写明允许预开工时，下游子 issue 可以在上游 PR 被 lead 判通过后先开发，做法是把上游 PR 的分支合进自己的分支；PR 的目标分支仍是 main 或该仓的阶段集成分支，不指向上游 PR 的分支，并保持 Draft 到上游合入、同步目标分支且 CI 全绿。章程没写就不预开工。只是上线有先后：并行开发，按顺序合，排在后面的先同步 main 再转 Ready。会改同一个文件的串行，或合成一个子 issue。合并顺序写成「#A 先进 main，#B 再合」。
 
 ## 统一审查分级与修复范围
 
@@ -222,37 +222,18 @@
 
 1. **按触发词，不自动判断；有 PR 就必须先有 issue（2026-10-26 定）。** 「spec」用 `spec` skill 聊需求；「开 issue」用 `open-issue` 建总 issue 和子 issue，先建总 issue 再开第一个 PR。没说「开 issue」时只建这一个 issue，不主动拆总 issue。修 bug、小任务也要先有 issue：属于已有总 issue 范围的挂成它的子 issue，不属于的建独立 issue。总 issue 按 `~/AI-Agent/Claude/capabilities/source/templates/task-issue-parent.md` 写，标题以 `[总]` 开头，含目标与背景、范围与不做的事、**并行/串行原则**（合并顺序和原因）、子 issue 勾选清单、已定决策（日期 + 谁定 + 依据）与待定决策、上线后验证、整体验收标准。所有验收项一行一条：`- [ ] SC<n> <内容>。验证：<层>`，编号从 SC1 连续编；验收机只认带 `SC<n>` 的行。不按模板写的 issue 不算数，先补齐再开 PR。
 2. **最多一层子 issue。** 子 issue 下不再挂子 issue；还要拆，就在总 issue 下另开子 issue。
-3. **一个子 issue 对应一个 PR；PR 正文和 issue 逐段对应。** 开 PR 前先跑 `bash ~/AI-Agent/Claude/capabilities/source/scripts/check-pr-issue.sh <owner/repo#号>`，不通过就先补 issue。PR 正文写一行 `任务 issue：<owner>/<repo>#<号>`（审查机和 QA 读这一行）；目标仓允许随合并自动关闭的再写 `Closes <owner>/<repo>#<号>`，Mivo 也写（关闭方式见第 7 条）。一个 PR 不跨多个子 issue；要做的超出子 issue 范围时，先改 issue 或另开子 issue。正文按 `templates/pr-body.md`（task-pr/v1）写，按人读的顺序排：改了什么（一句话结论和用户能看到的变化）、界面证据（三档见「PR 纪律」）、验收对照（每条 SC 一行，写状态和证据）、未执行的验证、风险与回滚（含已知缺口）、范围对照、定下的决定；填好的例子在 `templates/examples/`。先跑 `bash ~/AI-Agent/Claude/capabilities/source/scripts/make-pr-body.sh <owner/repo#号>` 生成骨架再补内容；开 PR 前跑 `check-pr-body.sh --stage open <正文文件> <owner/repo#号>`，转 Ready 前跑 `--stage ready <owner/repo#PR号> <owner/repo#号>`；不通过就不开、不转。目标仓有自己 PR 模板的（如 Mivo）用目标仓模板，只在开头写 issue 两行、在验证那一节下加 `### 验收对照` 表（`make-pr-body.sh <owner/repo#号> --repo-template <模板文件>`）。KEEL `pr_open` 的 `sections` 直接传生成好的正文字符串。**Mivo PR 正文开头还要一行 `合并顺序：`（2026-11-08 用户定，PraiseZhu/praise-merge#38）**：没有依赖写 `合并顺序：无`，要等别的 PR 先合写 `合并顺序：等 #PR号 合入后`（写 PR 号不是 issue 号，跨仓写 `owner/repo#号`）。合并伙伴按这一行自动排队合本人 PR，不用再说「合并」；`make-pr-body.sh` 会带出占位，`check-pr-body.sh` 缺行或写不对就不通过。依赖变了就改正文。
+3. **一个子 issue 对应一个 PR；PR 正文和 issue 逐段对应。** 开 PR 前先跑 `bash ~/AI-Agent/Claude/capabilities/source/scripts/check-pr-issue.sh <owner/repo#号>`，不通过就先补 issue。PR 正文写一行 `任务 issue：<owner>/<repo>#<号>`（审查机和 QA 读这一行）；目标仓允许随合并自动关闭的再写 `Closes <owner>/<repo>#<号>`，Mivo 也写（关闭方式见第 7 条）。一个 PR 不跨多个子 issue；要做的超出子 issue 范围时，先改 issue 或另开子 issue。正文按 `templates/pr-body.md`（task-pr/v1）写，按人读的顺序排：改了什么（一句话结论和用户能看到的变化）、界面证据（三档见「PR 纪律」）、验收对照（每条 SC 一行，写状态和证据）、未执行的验证、风险与回滚（含已知缺口）、范围对照、定下的决定；填好的例子在 `templates/examples/`。先跑 `bash ~/AI-Agent/Claude/capabilities/source/scripts/make-pr-body.sh <owner/repo#号>` 生成骨架再补内容；开 PR 前跑 `check-pr-body.sh --stage open <正文文件> <owner/repo#号>`，转 Ready 前跑 `--stage ready <owner/repo#PR号> <owner/repo#号>`；不通过就不开、不转。目标仓有自己 PR 模板的（如 Mivo）用目标仓模板，只在开头写 issue 两行、在验证那一节下加 `### 验收对照` 表（`make-pr-body.sh <owner/repo#号> --repo-template <模板文件>`）。**Mivo PR 正文开头还要一行 `合并顺序：`（2026-11-08 用户定，PraiseZhu/praise-merge#38）**：没有依赖写 `合并顺序：无`，要等别的 PR 先合写 `合并顺序：等 #PR号 合入后`（写 PR 号不是 issue 号，跨仓写 `owner/repo#号`）。合并伙伴按这一行自动排队合本人 PR，不用再说「合并」；`make-pr-body.sh` 会带出占位，`check-pr-body.sh` 缺行或写不对就不通过。依赖变了就改正文。
 4. **子 issue 写清。** 按 `templates/task-issue-child.md`（task-issue/v1）写：目标、范围（可改的文件或模块）、不做、依赖（前置依赖与所属并行组）、验收标准五段必需（`check-pr-issue.sh` 校验这五个二级标题）；原因（含现场证据）、界面与交互预期、参考、待定问题四段补充。验收标准每条可验证并写到能判对错，写明怎么验证、验证到哪一层。待定问题开工后一次问一个，定了写回 issue。审查机与自动化 QA 以子 issue 为任务目标和验收依据。
 5. **GitHub 限制：子 issue 必须和总 issue 同一个 owner。** 总 issue 放在多数 PR 所在的仓；别的 owner 的仓里的 PR，在那个仓建 issue，在总 issue 清单里登记为「关联项」并反链。
 6. **计划变了先改 issue 再改代码。** 范围、验收标准、顺序或决策变化时，在总 issue 记一行（日期、谁定、原因）。
 7. **关闭。** 子 issue 随 PR 合并关闭。Mivo 合并不会按 `Closes` 自动关 issue，由合并方关（praise-merge #29 的合并后补关在 Mini 上线后接手，上线前合并的会话自己关）。全部子 issue 关闭后由验收机逐条验收，通过就自动关闭总 issue（独立 issue 同理）；不通过时验收机开修正子 issue。清单对齐和「验收机为什么还没验」见 `task-issue-detail.md` 第 7 条。
-8. **与其他流程衔接。** 走 KEEL 时 `keel_run` 的 `sc` 取自子 issue 的验收标准；批准执行直接吃总 issue／子 issue，不另起编号。目标仓自己的 PR 规则（如 Mivo 的交接文件、Draft 门禁）照常执行。
+8. **与其他流程衔接。** 批准执行直接吃总 issue／子 issue，不另起编号。目标仓自己的 PR 规则（如 Mivo 的交接文件、Draft 门禁）照常执行。
 9. **建、改 issue 不需要再问用户**（2026-10-26 用户定：issue 是给验收机验收、审查机审核用的），自己的仓、组织仓和别人的仓都一样；skill 里「先问」或「不替用户补 issue」的写法以本条为准。
 10. **任务看板。** Mini 上的「任务看板同步」每分钟把 PraiseZhu 建的 issue 同步进 https://github.com/users/PraiseZhu/projects/1 ，写 Kind、Status、分组；「关联 PR」2026-10-31 起由箱上 prio-sync 写；「验收」「裁决」由验收方写。改看板同步或处理看板字段前读 `task-issue-detail.md` 第 10 条。
 11. **PR 不叠。** 见「PR 纪律」的同名条目。
 12. **验收项由验收机打勾。** PR 合并时不手工勾验收项；验收机验收时在子 issue 里勾掉已验证的项，黑盒层（cindy-mac、cindy-windows、paid、github-live）在行尾标「人工手测」，不留空白。
 13. **上线后才能验的项，开工前写明。** 写进总 issue「上线后验证」一节：谁验、怎么验、什么时候验（需要时设定时任务）。
 14. **PR 没合就关了，要判断错在 PR 还是 issue（2026-10-26 用户定）。** 谁关的 PR 谁当场归入四类之一：换 PR 重做、PR 做错了、issue 本身错了、不做了/说不清（最后一类问用户）。处理方式见 `task-issue-detail.md` 第 14 条。
-
-## KEEL PR 协议（2026-11-07 起只用于修 bug）
-
-- KEEL 只用于修 bug：用便宜的模型跑修 bug 流程、把修复推进成 PR 时才用（2026-11-07 用户定）。其余 PR 不走 KEEL，直接用 git + gh，包括功能开发、`open-issue` §6 派出的会话、「提交 pr」「开 pr」、批准执行。不开 PR 的改动（本地规则、skill、配置、脚本、文档、只改不提交的修复）和只聊方案、评估时也不调用。用户点名「走 KEEL」时照下面走；用户说「不走 KEEL」时修 bug 也直接用 git + gh。批准执行改版前开工、还没收尾的旧 run，照旧按开工包调 KEEL 收尾。
-- 走 KEEL 时：
-  1. 开工调 `keel_run`（带 `goal`、`sc`、`repo_dir`、`lead`；`lead` 填当前 harness：`claude-code`、`codex` 或 `pi`；会改代码时带 `scope`），之后只照返回的 `next` 推进。旧入口 `pstack_start` 只做迁移。
-  2. `next.kind=decide` 时由主控裁决，拿不准用 KEEL 的 `jev`。
-  3. `pr_open` 开 PR，`pr_wait` 等 CI，`pr_threads` 分诊评审，`pr_status` 看状态。
-  4. 完成标准：`pr_status` 的 `nextAction` 是 `report_mergeable`，或报出具体阻塞（缺权限、缺环境、预算用完）。交接车道 `pr_ready` 成功后变为 `stopped_after_handoff` 只表示 KEEL 这一段结束，不算任务完成（2026-11-27 lead 定，PraiseZhu/ai-workspace#32）：PR 转正式后照「PR 纪律」的「转正式后由原会话跟进到底」，由同一个会话用 GitHub 插件跟进到合并或关闭，交接后的修复不经 KEEL 的 `pr_*` 工具推送或回帖。看到 `handoff` 表示该调 `pr_ready` 交接，不是结束。`verify_current_head` 表示要派一个不是作者的模型验证当前提交，由验证者按 KEEL 手册第 10 条写验证状态。
-  5. 调用方式：`ghost_call`，`ghost_id=keel`，`tool` 填上面的工具名。subagent 没有该工具时，把要做的调用回传给父 session 代调。没有 KEEL 工具时说明 `KEEL_UNAVAILABLE`，按目标仓规则继续，不能假装调用过。
-  6. 自动化提示词里另有车道要求的，按提示词执行。
-
-## JEV 决策协议
-
-- `JEV`、`jev 决策`、`问 Jev` 是显式触发词，调用 `jev-decision` Skill。除此之外，只在四类决定前先问 Jev：不可逆的取舍；扩大任务范围；派工会明显多花钱；几个方案的代价或风险差别大。单个文件内的实现细节、纯读取和事实唯一确定的动作不用问（2026-11-12 用户定收窄，依据 Anthropic《Prompting Claude Fable 5.2》的「Approvals」一节：不点名具体动作的审批规则会扣住大量日常请求）。
-- 调用：`ghost_call`，`ghost_id=keel`，`tool=jev`（旧 `typesafe-jev/evaluate` 已停用）。参数用简写 `{question, kind: "choice"|"score"|"yesno", options 或 levels, context}`，或与旧 evaluate 相同的 `{state, questions}`。Pi 经 `cindy_mcp_call_tool` 网关调同一插件。
-- 调用成功后保留 Jev 的选择、置信度或概率，再结合代码和验证做最终决定。Jev 是判断参考，不是事实证明。
-- Jev 不可用（KEEL 插件未启用返回 `GHOST_ASLEEP`、没有工具等）时，返回一次 `JEV_UNAVAILABLE`，在汇报里写一句「KEEL 插件未启用，本次判断未经 Jev」，然后按自己的判断继续；不反复让用户去开插件，不假装调用过。
-- Worker 和 subagent 遇到决策时优先自己调用；工具面没有 Jev 时，把问题、选项、上下文和建议以 `JEV_DECISION_REQUEST` 回传给父 session。
 
 ## Claude 专属
 

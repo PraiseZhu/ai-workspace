@@ -291,7 +291,7 @@ test('parseCliArgs supports --briefing and formatBriefingSummary renders concise
   assert.match(summary, /workspace=10759 \(\+2\), obsidian=10413 \(\+1\) \| conflicts=0 \| alerts=0/);
 });
 
-test('applyHarnessLive installs Antigravity global rules (<24KB), fleet/testing standards, and un-excludes core skills', (t) => {
+test('applyHarnessLive installs Antigravity rules and restricts skills to the Antigravity source', (t) => {
   const fakeHome = mkdtempSync(join(tmpdir(), 'harness-home-'));
   t.after(() => rmSync(fakeHome, { recursive: true, force: true }));
   const fakeAiAgent = join(fakeHome, 'AI-Agent');
@@ -351,10 +351,9 @@ test('applyHarnessLive installs Antigravity global rules (<24KB), fleet/testing 
   }
 
   const geminiSkills = JSON.parse(readFileSync(join(fakeHome, '.gemini', 'config', 'skills.json'), 'utf8'));
-  const excluded = geminiSkills.entries[0].exclude;
-  for (const enabledSkill of ['approve-exec', 'orca-fanout', 'pr-merge', 'pr-progress', 'jev-decision', 'retro']) {
-    assert.equal(excluded.includes(enabledSkill), false, `${enabledSkill} should be enabled in Antigravity`);
-  }
+  assert.deepEqual(geminiSkills.entries, [
+    { path: `${fakeAiAgent.replaceAll('\\', '/')}/Antigravity/capabilities/source/skills` },
+  ]);
 });
 
 test('pre-agent-model-tier accepts full gateway model IDs and sonnet->opus gateway fallback while blocking downgrades', () => {

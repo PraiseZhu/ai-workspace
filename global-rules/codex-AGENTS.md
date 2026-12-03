@@ -165,7 +165,6 @@ Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Cla
 - 改界面、交互流程、组件状态或动效（要出截图或 demo）：读「PR 纪律」里「PR 按三档附界面证据」一条，开工前就读，改前截图要在动代码前截；
 - 跨设备派发独立会话（`m3max`/`m4-pro` 开发、`praise-cloud`/`praise-playstation` 网关与跨机测试）、Orca Worker 或 subagent，或处理额度用完后的接力（`fleet-topology.md`）；
 - 在 Mivo 仓或 Mivo 服务器上做事；
-- 调用 KEEL 或 Jev；
 - 向用户汇报多个 PR、issue、会话的进展。
 
 该文件里写给 Claude 的工具名（如 `mcp__cindy__ghost_call`、Skill 工具）在 Codex 按当前 MCP 清单里的同名能力执行；Codex 没有 Stop hook，「说人话」「结论先行」靠自己执行。
@@ -239,7 +238,7 @@ stat -f '%N %z %Sm' /Users/praise/.codex/AGENTS.md /Users/praise/.codex/config.t
 | `tester` | `praise-e2e` |
 | 电脑操控手测 | `praise-handtest` |
 
-没有裁决档，也不按 lead 的引擎换审查路由：修复会话与审查意见各执一词时由 lead 自己判，拿不准问 Jev。用户点名具体模型时改传 `agent` + `model` + `effort`（同模型多来源带 `provider_id`）。完整规则与跨电脑新建会话的写法见 `~/.claude/rules/orca-model-routing.md`。
+没有裁决档，也不按 lead 的引擎换审查路由：修复会话与审查意见各执一词时由 lead 自己判。用户点名具体模型时改传 `agent` + `model` + `effort`（同模型多来源带 `provider_id`）。完整规则与跨电脑新建会话的写法见 `~/.claude/rules/orca-model-routing.md`。
 
 所有路由在派 worker 前都必须先调用 `mcp__cindy_orca__start_team({ worker_permission_mode: "bypassPermissions" })`，并确认返回模式仍是 `bypassPermissions`；禁止省略后继承到 `auto`。
 
@@ -278,7 +277,6 @@ skill 正文依赖 Claude 专属工具时：仍必须读 skill；能做的做完
 | 触发词 | Skill |
 |--------|-------|
 | issue 评估 | `issue-assess`（GitHub issue 事实与代码评估；优先于通用“评估”，按当前已注册入口读取） |
-| `JEV`、`jev 决策`、`问 Jev` | `jev-decision`（另外只在四类决定前先调用：不可逆的取舍、扩大任务范围、派工会明显多花钱、几个方案的代价或风险差别大；单个文件内的实现细节、纯读取和事实唯一确定的动作不调。无工具回 JEV_UNAVAILABLE） |
 | `nlm`（消息以 `nlm` 开头，含 `nlm fast` / `nlm max`） | `nlm`（唯一触发词；通过 Google NotebookLM CLI（`nlm`）免费执行深度研究并生成中文报告，优先于 `deep-research`） |
 | 评估、评审、报告、深度研究、做个研究、deep research、全面评估、完整评估、详细评估、全面分析、深入分析、系统性分析、尽调 | `deep-research`（仅动作意图是研究/评估时；「不要做全面评估」、引用、文档正文、自动说明不触发。真正的「完整全面评估」仍触发） |
 | 解释（要求解释某件事，如「解释一下 X」）、看不懂 | `explain`（按输出阶梯改写：约 80% ASD-STE100 文字 → 图 → 一次性 HTML；评估、调研、方案交付前也用；仅要求解释的动作意图；引用、文档正文、否定句（「不用解释」）和名词或陈述用法（「解释器报错」「注释解释了原因」）不触发） |
@@ -335,7 +333,3 @@ skill 正文依赖 Claude 专属工具时：仍必须读 skill；能做的做完
 所有目录中的普通“开工／继续任务／收工”都按当前任务恢复必要上下文或总结，不强制日报、全项目扫描、清理或推送。已有明确任务则继续已授权工作，不先停在开工简报等待二次选择。`workday-sod`／`workday-eod` 已删除，不要读取。
 
 `~/AI-Agent/Codex/AGENTS.md` 的工作区定位与“提交代码”约定仍只适用于该工作区，不构成跨项目提交授权。
-
-## JEV 与 KEEL（Codex 调用方式）
-
-规则见共用规则的「JEV 决策协议」「KEEL PR 协议」：KEEL 2026-11-07 起只用于修 bug；Jev 调 `ghost_id=keel`、`tool=jev`（旧 `typesafe-jev` 已停用）。Codex session / local descendant 用当前 MCP 清单里的 Cindy `ghost_call`，实际工具名以清单为准；`keel_run` 的 `lead` 填 `codex`。没有工具时返回 `JEV_UNAVAILABLE`／`KEEL_UNAVAILABLE`，或把调用以 `JEV_DECISION_REQUEST` 回传父 session，不假装调用过。

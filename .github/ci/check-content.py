@@ -26,6 +26,7 @@ if kind == 'backup':
 
     for script_rel in [
         'sync/apply-harness-live.mjs',
+        'sync/apply-harness-live.test.mjs',
         'sync/sync-fleet.mjs',
         'sync/sync-fleet.test.mjs',
         'claude/scripts/handoff.mjs',
@@ -44,7 +45,7 @@ if kind == 'backup':
 
     subprocess.run(['node', '--test', 'claude/scripts/tests/execution-result-mutation.test.js'], check=True)
     subprocess.run(['node', '--test', 'claude/scripts/tests/handoff.test.mjs'], check=True)
-    subprocess.run(['node', '--test', 'sync/sync-fleet.test.mjs'], check=True)
+    subprocess.run(['node', '--test', 'sync/apply-harness-live.test.mjs', 'sync/sync-fleet.test.mjs'], check=True)
     subprocess.run(['bash', '-n', 'claude/scripts/fleet/orphan-chrome-check.sh'], check=True)
     subprocess.run(['node', '--test', 'claude/scripts/tests/orphan-chrome-check.test.mjs'], check=True)
     subprocess.run(['node', '--test', 'claude/scripts/tests/orca-worker-model-gate.test.mjs'], check=True)

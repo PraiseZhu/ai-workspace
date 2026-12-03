@@ -18,7 +18,7 @@
    | tester：e2e | `praise-e2e` |
    | 电脑操控手测（Mac、Windows、Linux 三平台） | `praise-handtest`（同一块屏幕一次只派一个，限时 15 分钟，细则见 `global-rules/testing-standard.md`） |
 
-   合并不派 Orca（交合并伙伴或按全局规则「合并」处理）。没有裁决档：修复会话与审查意见各执一词时由主控自己判，拿不准问 Jev。不按主控用的引擎、也不按作者换审查路由。
+   合并不派 Orca（交合并伙伴或按全局规则「合并」处理）。没有裁决档：修复会话与审查意见各执一词时由主控自己判。不按主控用的引擎、也不按作者换审查路由。
 4. **用户点名第 0 优先**：用户点名路由 id 就用它；点名具体模型时改传 `agent` + `model`（同模型多来源带 `provider_id`）+ `effort`，不传 `model_group`。点名的模型 id 先用 `list_available_models` 核对。
 5. **切换与停止**：路由按候选顺序自己选路，撞配额或故障时自动接替同一 Worker，主控不手动降级。`list_available_models` 的 `model_groups` 里找不到要用的 `praise-*` 路由，或派工报错 → 停下报告（路由 id、错误原文），不自找替代模型，也不改用子代理顶替。M3 MAX、M4 PRO 缺路由时在该电脑跑一次 `node sync/apply-model-groups.mjs` 补齐；其他电脑本来就没有，主控不开在那里。
 6. **执行会话**：主控和执行会话开在 M3 MAX（满了分流 M4 PRO，见 `global-rules/fleet-topology.md`）。`send_to_session` 只有本机新建支持 `model_group`：本机新建时传 `model_group`；跨电脑新建带不了智能路由，按路由定义里该路由的第一个候选显式传 `agent_kind`、`model`、`provider_id`、`provider_device_id`、`effort`，并在派发说明里写明。

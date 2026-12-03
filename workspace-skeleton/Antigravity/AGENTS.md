@@ -25,8 +25,8 @@ Antigravity 自动沿目录树向上加载 `AGENTS.md` 与 `GEMINI.md`（单文�
   - 开 PR、推送、转 Ready、合并、审查分级（只修 P0/P1/P2，不修 P3）；
   - 建或改 GitHub issue、编写测试用例与判据（`testing-standard.md`）、按 `SC<n>` 验收、写 PR 正文（`make-pr-body.sh` / `check-pr-body.sh`）；
   - 在 Mivo 仓或 Mivo 服务器上工作；
-  - 调用 KEEL、Jev，或向 Cindy / Orca 派发会话与 Worker（`m1-max`/`m3max` 开发、`praise-cloud`/`praise-playstation` 远程网关与 PR 测试、`m4-pro` 自动化中枢）；
-  - 使用密钥、Token、私钥或账号 ID（密码箱更新中暂不跨机同步，以 `m1-max` 上的 `agent-secret` 为唯一基准，绝不打印或写进文件）；
+  - 向 Cindy / Orca 派发会话与 Worker（`m3max` 第一主力、`m4-pro` 第二主力兼自动化中枢、`m1-max` 只做交互入口、`praise-cloud`/`praise-playstation` 远程网关与 PR 测试）；
+  - 使用密钥、Token、私钥或账号 ID（以 `m4-pro` 上的 `agent-secret` 为准。其他电脑先 `ssh m4-pro`，再用登录 shell 跑。绝不打印或写进文件）；
   - 操作 Windows PC（`LocationLock` 定位服务严禁放开）或出口节点 `bwh-la`（`Praise Linux`，默认不派任何活、不连 SSH，例外以 `fleet-topology.md` 为准）。
 
 ## 3. 顶层目录白名单
