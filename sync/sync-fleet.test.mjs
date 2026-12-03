@@ -17,6 +17,7 @@ import {
   WINDOWS_SCP_TIMEOUT_MS,
   acquireSingleInstanceLock,
   buildNodeScanSource,
+  collectGitScanAlerts,
   buildGatewayFinalizeScript,
   buildGatewayRepoProbeScript,
   buildGatewayRepoSyncScript,
@@ -1010,4 +1011,30 @@ test('git scan and Windows scp timeouts cover the measured worst case', () => {
   assert.ok(MAC_GIT_SCAN_TIMEOUT_MS >= 240_000, `git scan timeout too small: ${MAC_GIT_SCAN_TIMEOUT_MS}`);
   // Windows 那台 SSH 往返约 5s，旧的 20s 超时曾在 2026-11-30 踩线导致整轮扫描失败。
   assert.equal(WINDOWS_SCP_TIMEOUT_MS, 60_000);
+});
+
+test('git scan failures turn into device alerts, per-repo fetch failures do not', () => {
+  // 这一条就是本 PR 让 status 从 OK 变 ATTENTION 的地方，删掉映射就不会变红。
+  assert.deepEqual(collectGitScanAlerts({ 'm1-max': { error: 'timeout' } }), [
+    '设备 m1-max 的 Git 扫描失败：timeout',
+  ]);
+  // macOS 正常结果：逐仓 fetch-failed 留在 errors 里，不刷告警。
+  assert.deepEqual(
+    collectGitScanAlerts({ 'm1-max': { ffUpdated: [], cleanUpToDate: 18, errors: [{ name: 'Project PR Demos', reason: 'fetch-failed' }] } }),
+    [],
+  );
+  // Windows 的整机失败藏在逐仓对象里，也要报出来。
+  assert.deepEqual(
+    collectGitScanAlerts({
+      'praise-playstation': {
+        'project-skills': { action: 'uptodate', head: 'abc' },
+        'ai-workspace': { action: 'bundle-scp-failed', error: 'scp: timeout' },
+      },
+    }),
+    ['设备 praise-playstation 的 ai-workspace Git 同步失败：scp: timeout'],
+  );
+  assert.deepEqual(collectGitScanAlerts({ 'praise-playstation': { 'lethe': { action: 'bundle-synced', head: 'x' } } }), []);
+  // 空字符串不算失败，避免把「没写原因」当成告警。
+  assert.deepEqual(collectGitScanAlerts({ 'm4-pro': { error: '' } }), []);
+  assert.deepEqual(collectGitScanAlerts({}), []);
 });

@@ -221,6 +221,27 @@ export function describeScanFailure(result = {}) {
   return `exit-${result.status ?? 'unknown'}`;
 }
 
+// 把 Git 段的失败结果映射成 alert：整台机器的扫描失败算一条，Windows 的逐仓失败各算一条；
+// macOS 逐仓的 fetch-failed 只记在报告 errors 里，不刷告警。
+export function collectGitScanAlerts(gitSummary = {}) {
+  const alerts = [];
+  for (const [devId, result] of Object.entries(gitSummary)) {
+    if (!result || typeof result !== 'object') continue;
+    if (typeof result.error === 'string' && result.error !== '') {
+      alerts.push(`设备 ${devId} 的 Git 扫描失败：${result.error}`);
+      continue;
+    }
+    for (const [repoKey, repoResult] of Object.entries(result)) {
+      if (!repoResult || typeof repoResult !== 'object') continue;
+      const action = String(repoResult.action || '');
+      if (action !== 'failed' && !action.endsWith('-failed')) continue;
+      const reason = String(repoResult.error || repoResult.reason || action).trim().slice(0, 200);
+      alerts.push(`设备 ${devId} 的 ${repoKey} Git 同步失败：${reason}`);
+    }
+  }
+  return alerts;
+}
+
 export function isIgnoredRelPath(relPath) {
   const norm = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
   if (!norm) return true;
@@ -1675,11 +1696,7 @@ export async function runFleetSync({
     }
     // 整台机器的 Git 扫描失败（超时/退出码异常）原先只写进报告的 error 字段，
     // status 仍是 OK，主人看不到。这里升级成 alert，按设备报一次，不按单个仓报。
-    for (const [devId, result] of Object.entries(gitSummary)) {
-      if (result && typeof result === 'object' && typeof result.error === 'string' && result.error !== '') {
-        alerts.push(`设备 ${devId} 的 Git 扫描失败：${result.error}`);
-      }
-    }
+    alerts.push(...collectGitScanAlerts(gitSummary));
     timingsMs.git = Date.now() - tGit;
 
     // 3. Harness Live Wiring in parallel across all reachable devices
