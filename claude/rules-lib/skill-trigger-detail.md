@@ -59,7 +59,7 @@
 | 摸底、项目摸底、项目概览、项目全景、project overview | `project-overview` | 新会话项目全景简报（功能基线+代码现状）；缓存 `history/brief/overview.md` 带 anchor SHA 增量刷新；不写 CLAUDE.md |
 | 诊断项目 | `tech-debt-audit` | 全仓技术债/架构审计，产出 `TECH_DEBT_AUDIT.md`（file:line 引用 + 严重度 + 工时 + 必填「看着糟其实没事」段）；已有报告则走 repeat-run 增量标 RESOLVED/NEW。**仅此一个触发词** |
 | 想法提纲、本周想法提纲 | `idea-outline` | 从近 7 天工作记录提炼公众号选题(总纲卡+分卡:主张/中心思想/四维/提纲)+ 口味台账自进化(用户毙卡/改写/选中都入账,≥2 次升级硬规则)。只管选题层,成文归 wewrite。源仓 `PraiseZhu/project-skills`（`skills/idea-outline`） |
-| qa 测试 | `qa-hifi-demo` | 高保真可交互 QA demo：真值提取（extract.mjs 从产品源码取数，禁手抄）+ 三道门验收（真值一致/状态覆盖 100%/交互鲁棒）+ xd-pages 部署 + PR 附贴块。代替沙盒测试的 PR 验证环节。触发词是「qa 测试」，裸 "qa"/"测试"/"test this" 不触发（web-qa 类 skill 另有归属）。另外，改到交互流程、组件状态或动效、要出 demo 时主动调用（见 CLAUDE.md「PR 按三档附界面证据」） |
+| qa 测试 | `qa-hifi-demo` | 高保真可交互 QA demo：真值提取（extract.mjs 从产品源码取数，禁手抄）+ 三道门验收（真值一致/状态覆盖 100%/交互鲁棒）+ xd-pages 部署 + PR 附贴块。代替沙盒测试的 PR 验证环节。触发词是「qa 测试」，裸 "qa"/"测试"/"test this" 不触发（web-qa 类 skill 另有归属）。另外，界面改动的三问任一为「是」（部件多了、少了或换了样子；进出另一个界面；要连续几步才看到结果）时主动调用（见 CLAUDE.md「PR 按三档附界面证据」） |
 | AIGC周报、weekly aigc report、周会纪要贴图 | `weekly-aigc-report` | 直接执行不确认。上周全仓 PR + plugin 调研贴进飞书纪要 @朱赞 栏。裸「报告」不触发（仍走 deep-research） |
 
 ### 研究与数据

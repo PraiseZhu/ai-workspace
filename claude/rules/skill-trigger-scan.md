@@ -43,7 +43,7 @@
 | 部署 live、deploy live、sync live | `deploy-live` | 仅 Project GD |
 | 模型说明书、改模型说明书、更新模型说明书、配置模型说明书 | `model-spec-editor` | |
 | 摸底、项目摸底、项目概览、项目全景、project overview | `project-overview` | |
-| qa 测试 | `qa-hifi-demo` | 裸「qa」「测试」不触发；另外，改到交互流程、组件状态或动效、要出 demo 时主动调用（见 CLAUDE.md「PR 按三档附界面证据」） |
+| qa 测试 | `qa-hifi-demo` | 裸「qa」「测试」不触发；另外，界面改动的三问任一为「是」（部件多了、少了或换了样子；进出另一个界面；要连续几步才看到结果）时主动调用（见 CLAUDE.md「PR 按三档附界面证据」） |
 | AIGC周报、weekly aigc report、周会纪要贴图 | `weekly-aigc-report` | 直接执行 |
 
 ### 研究与数据

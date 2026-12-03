@@ -162,7 +162,7 @@ Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Cla
 
 - 开 PR、推送、转 Ready、合并、回复或修评审意见、给审查意见分级；
 - 建或改 issue、编写测试用例与判据（`testing-standard.md` 七要素）、按 SC 验收、写 PR 正文；
-- 改界面、交互流程、组件状态或动效（要出截图或 demo）：读「PR 纪律」里「PR 按三档附界面证据」一条，开工前就读，改前截图要在动代码前截；
+- 改用户看得到或操作得到的东西（按三问判档，交截图或 demo）：读「PR 纪律」里「PR 按三档附界面证据」一条，开工前就读，改前截图要在动代码前截；
 - 跨设备派发独立会话（`m3max`/`m4-pro` 开发、`praise-cloud`/`praise-playstation` 网关与跨机测试）、Orca Worker 或 subagent，或处理额度用完后的接力（`fleet-topology.md`）；
 - 在 Mivo 仓或 Mivo 服务器上做事；
 - 向用户汇报多个 PR、issue、会话的进展。
@@ -299,7 +299,7 @@ skill 正文依赖 Claude 专属工具时：仍必须读 skill；能做的做完
 | 模型说明书、改模型说明书、更新模型说明书、配置模型说明书 | `model-spec-editor` |
 | 摸底、项目摸底、项目概览、项目全景、project overview | `project-overview` |
 | 想法提纲、本周想法提纲 | `idea-outline` |
-| qa 测试 | `qa-hifi-demo`（裸「qa」「测试」不触发；另外，改到交互流程、组件状态或动效、要出 demo 时主动调用（见 CLAUDE.md「PR 按三档附界面证据」）） |
+| qa 测试 | `qa-hifi-demo`（裸「qa」「测试」不触发；另外，界面改动的三问任一为「是」（部件多了、少了或换了样子；进出另一个界面；要连续几步才看到结果）时主动调用（见 CLAUDE.md「PR 按三档附界面证据」）） |
 | AIGC周报、weekly aigc report、周会纪要贴图 | `weekly-aigc-report` |
 | show me | `show-me-wrap` |
 
