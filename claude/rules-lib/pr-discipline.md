@@ -27,10 +27,10 @@
     - 生效范围：只有在 `m4-pro` 总管配置里开启分档的仓才有 `local-review` 检查。先在 PraiseZhu/vigil、PraiseZhu/ai-workspace 试点，开启时间以 PraiseZhu/vigil#511「上线后验证」为准，要等 PraiseZhu/project-skills#54（合并端核对档位是否过时）合入后才开启。没开启的仓照旧按单审 + e2e 合。
   - **批准执行运行章程授权 lead 合并（2026-12-04 用户定，PraiseZhu/project-skills#92）**：这是用户说「合并」、Mivo 合并伙伴、「收尾」之外的第四种合并授权。运行章程开了自动合并（`merge.auto_request`）时，lead 不等用户说「合并」，按 `pr-merge` 自己合并本总 issue 下的子 PR，合并后关闭子 issue。三个限制，缺一不合：
     - 只限 PraiseZhu 名下的非 Mivo 仓。
-    - lead 已判通过 PR 当前 head，且按上一条档位要求的审查和 e2e 已在当前 head 补齐（没有 `local-review` 检查的仓要单审和 e2e）；required checks 全绿、mergeable 为 CLEAN。
+    - lead 已判通过 PR 当前 head，且按「非 Mivo 仓按档位合并」一条的档位要求，审查和 e2e 已在当前 head 补齐（没有 `local-review` 检查的仓要单审和 e2e）；required checks 全绿、mergeable 为 CLEAN。
     - xindong 组织的仓仍要用户说「合并」；Mivo 仓照旧交合并伙伴。
     授权只覆盖该章程所属总 issue 的子 PR，不延伸到其他 PR。
-  - **「收尾」包含合并（2026-11-14 用户定）**：用户在当前 session 说「收尾」「全部收尾」或「收尾都收掉」时，若本 session 负责 PR，视为同时授权把这些 PR 按本节合并并完成合并后的部署；直接调用 `pr-merge` skill，把用户原话写进请求。Mivo 仓（`xindong/mivo-canvas-plugin`）只把 `praise-merge/request@1` 请求交给 Mini 合并伙伴，由伙伴按 Mivo 合并顺序和上线流程处理；其他仓先按上一条的档位核对当前 head 所需的审查（没有 `local-review` 检查的仓看单审和 e2e），都满足后由本 session 自动合并，再按目标仓已有部署入口部署。目标仓没有可核实的部署入口时报告未部署，不猜命令。授权只覆盖当前任务和 session，不延伸到其他 PR 或未来会话。
+  - **「收尾」包含合并（2026-11-14 用户定）**：用户在当前 session 说「收尾」「全部收尾」或「收尾都收掉」时，若本 session 负责 PR，视为同时授权把这些 PR 按本节合并并完成合并后的部署；直接调用 `pr-merge` skill，把用户原话写进请求。Mivo 仓（`xindong/mivo-canvas-plugin`）只把 `praise-merge/request@1` 请求交给 Mini 合并伙伴，由伙伴按 Mivo 合并顺序和上线流程处理；其他仓先按「非 Mivo 仓按档位合并」一条的档位核对当前 head 所需的审查（没有 `local-review` 检查的仓看单审和 e2e），都满足后由本 session 自动合并，再按目标仓已有部署入口部署。目标仓没有可核实的部署入口时报告未部署，不猜命令。授权只覆盖当前任务和 session，不延伸到其他 PR 或未来会话。
   - 单审只报本 PR 引入、或让行为比 base 更差的问题；base 上同样触发的列为既有问题，不算 P 级，派工包要写明这条口径（2026-11-13 用户定）。合进 base 只同步了分支、PR 自身 diff 逐字不变时，单审和 e2e 只需在新 head 上轻量复核（核对 diff 未变、和新进 base 内容有无相互影响，再重跑受影响测试），做法见 `pr-merge` 第 4 节（2026-11-13 用户定）。
   - 合并、发布、对外播报、生产部署都要当次授权（合并另认上面的运行章程授权）；提交 PR 不等于授权合并，CI 绿或 MERGEABLE 也不是授权。没有当次授权不用 admin 绕过规则强合。
   - 除非用户明确要求，不用审查账号 PraiseZhu 对别人的 PR 提交 Approve。
