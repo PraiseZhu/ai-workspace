@@ -216,6 +216,7 @@ const SENSITIVE_NAME_RE =
 export const MAX_WORKSPACE_FILE_BYTES = 2 * 1024 * 1024; // 2 MB cap for habit/rule/doc files
 export const MAX_SYNC_FILE_BYTES = 25 * 1024 * 1024; // 25 MB cap for Obsidian attachments
 export const OFFLINE_ALERT_MS = 72 * 3600 * 1000; // 72 hours
+const LOCK_ALERT_MS = 2 * 3600 * 1000;
 export const TOMBSTONE_TTL_MS = 180 * 86400 * 1000; // 180 days
 // 单机 Git 扫描要串行 fetch 全部仓（本机实测 apply 模式 ~70s，四台并行时更慢），
 // 90s 会在 m1-max 上踩线超时，超时时 stderr 为空，报告里只剩一个空 error。
@@ -283,7 +284,7 @@ function inspectProcess(pid) {
   }
   const result = spawnSync('/bin/ps', ['-ww', '-p', String(pid), '-o', 'lstart=', '-o', 'stat=', '-o', 'command='], {
     ...options,
-    env: { ...process.env, LC_ALL: 'C' },
+    env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
   });
   const match = (result.stdout || '').match(/^\s*(\S+\s+\S+\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(\S+)\s+(.+)/);
   return result.status === 0 && match ? { start: match[1], zombie: match[2].startsWith('Z'), command: match[3] } : null;
@@ -296,7 +297,8 @@ function staleLockReason(holder) {
   try {
     process.kill(holder.pid, 0);
   } catch (error) {
-    return error.code === 'ESRCH' ? 'dead-process' : null;
+    if (error.code === 'ESRCH') return 'dead-process';
+    if (error.code !== 'EPERM') return null;
   }
   const identity = inspectProcess(holder.pid);
   if (!identity) return null;
@@ -364,6 +366,13 @@ export function acquireSingleInstanceLock(lockPath, nowMs = Date.now()) {
   } finally {
     unlinkSync(candidatePath);
   }
+}
+
+function describeLockContention(lock) {
+  const alerts = lock.ageMs > LOCK_ALERT_MS
+    ? [`同步锁被 PID ${lock.holderPid} 占用 ${(lock.ageMs / 3600_000).toFixed(1)} 小时，可能卡死`]
+    : [];
+  return { status: alerts.length ? 'ATTENTION' : 'SKIPPED_LOCKED', holderPid: lock.holderPid, alerts };
 }
 
 /**
@@ -749,13 +758,20 @@ function scpFromRemoteAsync(remoteHost, remotePath, localPath, { timeout = 90_00
   return execFile('scp', [...SSH_COMMON_ARGS, `${remoteHost}:${remotePath}`, localPath], { timeout });
 }
 
-function windowsConnectionFailure(command, result) {
-  if (result.ok || (command === 'ssh' && result.status !== 255)) return false;
-  return String(result.stderr || '').split(/\r?\n/).some((line) =>
-    /^(?:ssh: )?connect to host .+ port \d+: (?:.*timed out|Connection refused)\s*$/i.test(line) ||
-    /^(?:kex_exchange_identification: )?Connection closed(?: (?:by|with) .+)?\s*$/i.test(line) ||
-    /^Connection (?:timed out|refused)\s*$/i.test(line),
-  );
+function windowsConnectionFailure(command, result, started) {
+  if (result.ok) return false;
+  if (result.timedOut) return !started;
+  if (command === 'ssh' && result.status !== 255) return false;
+  return String(result.stderr || '').split(/\r?\n/).some((line) => {
+    const diagnostic = line.trim()
+      .replace(/^(?:.*[\\/])?(?:ssh|scp)(?:\.exe)?:\s*/i, '')
+      .replace(/^kex_exchange_identification:\s*(?:read:\s*)?/i, '');
+    return /^connect to host \S+ port \d+: (?:.*timed out|Connection refused)$/i.test(diagnostic) ||
+      /^Connection to \S+ (?:port \d+ timed out|closed by remote host\.?)$/i.test(diagnostic) ||
+      /^Connection (?:closed|reset)(?: (?:by|with) .+)?$/i.test(diagnostic) ||
+      /^Connection (?:refused|timed out(?: during banner exchange)?)$/i.test(diagnostic) ||
+      /^lost connection$/i.test(diagnostic);
+  });
 }
 
 function bindFleetTransport(dev, execFile, sleep, notices) {
@@ -763,8 +779,9 @@ function bindFleetTransport(dev, execFile, sleep, notices) {
   const runWindows = async (command, args, options) => {
     let result = await execFile(command, args, options);
     const marker = new RegExp('^' + WINDOWS_COMMAND_STARTED + '\\r?\\n', 'm');
-    const started = () => command === 'ssh' && marker.test(result.stdout || '');
-    if (windowsConnectionFailure(command, result) && !started()) {
+    const started = (attempt) => command === 'ssh' && marker.test(attempt.stdout || '');
+    const connectionFailed = (attempt) => windowsConnectionFailure(command, attempt, started(attempt));
+    if (connectionFailed(result) && !started(result)) {
       await sleep(10_000);
       result = await execFile(command, args, options);
       if (result.ok) notices.push(`${dev.id} ${command} 重试 1 次后成功`);
@@ -772,7 +789,7 @@ function bindFleetTransport(dev, execFile, sleep, notices) {
     const stdout = String(result.stdout || '').replace(marker, '');
     if (result.ok) return { ...result, stdout };
     const firstLine = describeScanFailure(result).split(/\r?\n/, 1)[0];
-    const failure = windowsConnectionFailure(command, result)
+    const failure = connectionFailed(result)
       ? `连不上 ${dev.id}：${firstLine}`
       : `脚本出错：${firstLine}`;
     return { ...result, stdout, failure };
@@ -1730,11 +1747,9 @@ export async function runFleetSync({
   const lock = acquireSingleInstanceLock(join(stateDir, 'sync.lock'), nowMs);
   if (!lock.acquired) {
     return {
-      status: 'SKIPPED_LOCKED',
+      ...describeLockContention(lock),
       timestamp: new Date(nowMs).toISOString(),
-      holderPid: lock.holderPid,
       durationMs: Date.now() - tStart,
-      alerts: [],
       conflicts_count: 0,
     };
   }
@@ -2135,7 +2150,7 @@ export async function runGatewaySync({
   const nowMs = Date.now();
   const lock = acquireSingleInstanceLock(join(stateDir, 'sync.lock'), nowMs);
   if (!lock.acquired) {
-    return { status: 'SKIPPED_LOCKED', holderPid: lock.holderPid, gateways: {}, alerts: [] };
+    return { ...describeLockContention(lock), gateways: {} };
   }
   const scratchDir = join(tmpdir(), `fleet-gateway-${process.pid}-${nowMs}`);
   mkdirSync(scratchDir, { recursive: true });

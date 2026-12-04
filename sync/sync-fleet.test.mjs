@@ -243,6 +243,92 @@ test('fleet reports recovery of dead, reused, empty and corrupt single-instance 
   }
 });
 
+test('single-instance lock inspects a reused PID after EPERM', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-lock-permission-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const holder = spawn(process.execPath, ['-e', 'process.stdout.write("ready"); process.stdin.resume();'], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const closed = once(holder, 'close');
+  t.after(async () => {
+    holder.stdin.end();
+    await closed;
+  });
+  await once(holder.stdout, 'data');
+  const signalProcess = process.kill.bind(process);
+  t.mock.method(process, 'kill', (pid, signal) => {
+    if (pid === holder.pid && signal === 0) throw Object.assign(new Error('permission denied'), { code: 'EPERM' });
+    return signalProcess(pid, signal);
+  });
+  const lockPath = join(dir, 'sync.lock');
+  writeFileSync(lockPath, JSON.stringify({ pid: holder.pid, startedAtMs: Date.now() }));
+  const lock = acquireSingleInstanceLock(lockPath);
+  assert.equal(lock.acquired, true);
+  assert.equal(lock.reclaimed, 'reused-pid');
+  lock.release();
+});
+
+test('single-instance lock remains held across process time zones', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-lock-tz-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'sync.lock');
+  const moduleUrl = new URL('./sync-fleet.mjs', import.meta.url).href;
+  const acquire = [
+    'import { acquireSingleInstanceLock } from ' + JSON.stringify(moduleUrl) + ';',
+    'const lock = acquireSingleInstanceLock(process.argv[1]);',
+  ].join('\n');
+  const holder = spawn(process.execPath, ['--input-type=module', '-e', acquire + '\n' +
+    'process.stdout.write(String(lock.acquired)); process.stdin.resume(); process.stdin.once("end", lock.release);', lockPath], {
+    env: { ...process.env, TZ: 'Pacific/Honolulu' },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const closed = once(holder, 'close');
+  t.after(async () => {
+    holder.stdin.end();
+    await closed;
+  });
+  const [ready] = await once(holder.stdout, 'data');
+  assert.equal(String(ready), 'true');
+  const challenger = execFileSync(process.execPath, ['--input-type=module', '-e', acquire + '\n' +
+    'console.log(JSON.stringify(lock)); if (lock.acquired) lock.release();', lockPath], {
+    env: { ...process.env, TZ: 'Asia/Tokyo' },
+    encoding: 'utf8',
+  });
+  assert.equal(JSON.parse(challenger).acquired, false);
+  assert.equal(JSON.parse(readFileSync(lockPath, 'utf8')).pid, holder.pid);
+});
+
+test('fleet check briefing alerts on a long-held lock and quietly skips a fresh lock', async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'fleet-lock-alert-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const fixture = join(stateDir, 'sync-fleet.mjs');
+  writeFileSync(fixture, 'process.stdout.write("ready"); process.stdin.resume();');
+  const holder = spawn(process.execPath, [fixture], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const closed = once(holder, 'close');
+  t.after(async () => {
+    holder.stdin.end();
+    await closed;
+  });
+  await once(holder.stdout, 'data');
+  const lockPath = join(stateDir, 'sync.lock');
+  const check = () => spawnSync(process.execPath, [
+    fileURLToPath(new URL('./sync-fleet.mjs', import.meta.url)),
+    'check', '--briefing', '--skip-gateways', '--state-dir', stateDir,
+  ], { encoding: 'utf8', timeout: 15_000 });
+  writeFileSync(lockPath, JSON.stringify({ pid: holder.pid, startedAtMs: Date.now() - 60 * 60_000 }));
+  const fresh = check();
+  assert.equal(fresh.status, 2, fresh.stderr);
+  assert.equal(fresh.stderr, '');
+  const agedLock = JSON.stringify({ pid: holder.pid, startedAtMs: Date.now() - 3 * 60 * 60_000 });
+  writeFileSync(lockPath, agedLock);
+  const aged = check();
+  assert.equal(aged.status, 0, aged.stderr);
+  assert.match(aged.stdout, /^CINDY_PRECHECK_OK\s*$/);
+  assert.match(aged.stderr, /status=ATTENTION/);
+  assert.match(aged.stderr, new RegExp('同步锁被 PID ' + holder.pid + ' 占用 3\\.0 小时，可能卡死'));
+  assert.equal(readFileSync(lockPath, 'utf8'), agedLock);
+});
+
 test('only one process acquires a corrupt lock when two rounds start together', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'fleet-lock-race-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -331,13 +417,32 @@ test('Windows SSH and SCP retry one connection failure and report the outcome', 
     { ok: false, status: 255, stderr: 'ssh: connect to host example port 22: Connection refused' },
   ];
   const scriptError = { ok: false, status: 1, stderr: 'Error: scan script timed out\nsecond line' };
+  const transportErrors = [
+    ['issue #78 timeout', 'Connection to 100.102.118.46 port 22 timed out'],
+    ['banner timeout', 'Connection timed out during banner exchange'],
+    ['key exchange reset', 'kex_exchange_identification: read: Connection reset by peer'],
+    ['peer reset', 'Connection reset by 192.0.2.1 port 22'],
+    ['remote host closed', 'Connection to 192.0.2.1 closed by remote host.'],
+    ['lost connection', 'lost connection'],
+    ['prefixed SCP error', '/usr/bin/scp: Connection closed'],
+  ];
+  const localTimeout = { ok: false, status: null, timedOut: true, stderr: '' };
   for (const transport of ['ssh', 'scp']) {
     const started = { ...failures[1], stdout: '__FLEET_WINDOWS_COMMAND_STARTED__\r\n' };
+    const connectionFailures = transportErrors.map(([name, stderr]) => [
+      name, { ok: false, status: transport === 'ssh' ? 255 : 1, stderr },
+    ]);
+    connectionFailures.push(['local timeout', localTimeout]);
     for (const [name, first, second, expectedAttempts, message] of [
       ['recovered', failures[0], null, 2, '重试 1 次后成功'],
       ['double timeout', failures[0], failures[0], 2, '连不上 praise-playstation'],
       ['closed then refused', failures[1], failures[2], 2, '连不上 praise-playstation'],
       ...(transport === 'ssh' ? [['closed after starting', started, null, 1, '连不上 praise-playstation']] : []),
+      ...(transport === 'ssh' ? [
+        ['local timeout after starting', { ...localTimeout, stdout: started.stdout }, null, 1, '脚本出错：timeout'],
+        ['transport-like script output', { ...started, status: 1, stderr: transportErrors[0][1] }, null, 1, '脚本出错：'],
+      ] : []),
+      ...connectionFailures.map(([name, failure]) => [name, failure, failure, 2, '连不上 praise-playstation']),
       ['script failed', scriptError, null, 1, '脚本出错：Error: scan script timed out'],
     ]) {
       await t.test(transport + ': ' + name, async (subtest) => {
