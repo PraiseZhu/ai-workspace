@@ -12,12 +12,12 @@
   - 三问任一为「是」，就主动调用 `qa-hifi-demo` skill（qa 测试）做 demo，不等用户说「qa 测试」。
   - demo 要求：用产品真实的样式和部件，看起来像真界面。每条流程从真实入口点进去，不用旁边一排测试按钮代替。版本、开关这类环境条件放在画面外的顶栏。issue 里列的每种部件样子都有对应一页。
   - 例子（xindong/mivo-canvas-plugin）：PR #3012 只是按钮挪位置，交截图；PR #3065 新开关改变切换行为，交 demo；PR #3059 组员多了自己的加号，交 demo。反例：PR #3087 的 demo 是一排控制按钮加示意图，看不出真实界面和完整流程，不合格。
-  - 定档时机：写 issue 的一方（开 issue、批准执行的 lead、自己开 issue 的执行会话）开工前在子 issue「界面与交互预期」写定档位、形态清单、流程清单。执行方照单交付。做完发现档位不对，先改 issue 再改 PR（见「任务 issue 范式」第 6 条）。验收方拿这张单逐项对照。
+  - 定档时机：写 issue 的一方（开 issue、批准执行的 lead、自己开 issue 的执行会话）开工前在子 issue「界面与交互预期」写定档位、形态清单、流程清单。执行方照单交付。做完发现档位不对，先改 issue 再改 PR（见 `global-rules/task-issue-detail.md` 第 6 条）。验收方拿这张单逐项对照。
   - demo 一律用 `node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" add ...` 存进总站，按它打印的步骤用 XD Sites 发布。PR 里贴它打印的本 PR 地址（`https://pr-demos.workers.xd-sites.com/#/<owner>/<repo>/pr-<号>`），不贴总站首页。
   - 没有实机时，截图可以用 HTML 模拟：样式、颜色、文案取代码里的真实值，注明出处（文件:行），写明「HTML 模拟，非实机截图」。它不代替 issue 里要求的实机截图。
   - lead 验收和合并前核对都查这一项，缺了就判「要改」，不转 Ready、不合并。
 - **合并**：
-  - 用户说「合并」走 `pr-merge`。合并伙伴（Mini）只接 Mivo 仓的 PR；其他仓由说「合并」的会话自己合：required checks 全绿、mergeable 为 CLEAN，并按下一条的档位取得当前 head 所需的审查结论，缺的先派 Orca Worker 补齐，再用 gh 合（2026-11-07 用户定；按档位 2026-11-30 用户定）。没有 `local-review` 检查的仓，标准照旧：当前 head 的单审和 e2e 都通过才合，不写检查。单审模型按审查档、按 lead 的 harness 取（2026-11-18 用户定：不再限定 GPT，审查 Worker 加载 review-pr skill 只审不合），不按作者换（2026-11-15 用户定：换家检查由批准执行的 lead 验收承担，取代 11-14「作者是 GPT 的 PR 单审改由 Claude 做」）。这是合并标准，不是开 PR 的门槛。`pr-merge` skill 正文更新前，以这里为准。
+  - 用户说「合并」走 `pr-merge`。合并伙伴（Mini）只接 Mivo 仓的 PR；其他仓由说「合并」的会话自己合：required checks 全绿、mergeable 为 CLEAN，并按下一条的档位取得当前 head 所需的审查结论，缺的先派 Orca Worker 补齐，再用 gh 合（2026-11-07 用户定；按档位 2026-11-30 用户定）。没有 `local-review` 检查的仓，标准照旧：当前 head 的单审和 e2e 都通过才合，不写检查。单审按 `~/.claude/rules/orca-model-routing.md` 选择审查路由，Worker 加载 `review-pr` skill 负责审查。批准执行的换家检查由 lead 验收承担（2026-11-15 用户定）。这是合并标准，不是开 PR 的门槛。`pr-merge` skill 正文更新前，以这里为准。
   - **非 Mivo 仓按档位合并（用户 2026-11-30 定，PraiseZhu/vigil#511）。** Mivo 仓不适用，照旧交合并伙伴。
     - 谁写档位：常驻机（`m4-pro`）上的 PR 总管用 GitHub App PraiseWatch，在 PR 当前 head 上写名为 `local-review` 的检查，档位记在检查里（免审 / 单审 / 单审 + e2e）。合并流程只认 PraiseWatch 写在当前 head 上的最新一条；读取失败或 head 对不上就停下不合，不能当作没有检查。
     - 档位怎么定：按改动文件自动分，一个 PR 取所有文件里的最高档。免审：只改文档、说明、注释、issue / PR 模板；只要单审：改代码但不碰对外行为；单审 + e2e：会运行、影响用户的路径。拿不准往高档算。分档清单放在 `m4-pro` 的总管配置里，不放进被审的仓，PR 的改动本身改不了档位。

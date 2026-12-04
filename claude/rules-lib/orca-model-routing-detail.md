@@ -20,11 +20,4 @@ Worker 的四条硬约束及角色表见 `~/.claude/rules/orca-model-routing.md`
 
 12. **门禁**：`~/.claude/scripts/hooks/orca-worker-model-gate.js` 在 `model_group`、`model`、`effort` 都没传时拦下派工，拦截原因列出可用的 `praise-*` 路由。
 
-多 worker 贴紧凑台账。
-10. **静默降档禁令**：没有用户本次点名，就不得换路由、不得调低强度、不得改走 Orca 以外的通道。
-11. **模型网关与执行机分离**（细则见 `global-rules/fleet-topology.md`）：路由候选已写明模型跑在哪台电脑的网关，派工时不另传网关位置。本机工作树审查、测试不传 `execution_device_id`；需要跨设备推进 PR 或跑跨平台测试时改用 `send_to_session` 或确定性测试脚本；`bwh-la` 不作执行机，不往其派工作树、重型构建、浏览器或非授权业务任务。
-12. **门禁**：`~/.claude/scripts/hooks/orca-worker-model-gate.js` 在 `model_group`、`model`、`effort` 都没传时拦下派工，拦截原因列出可用的 `praise-*` 路由。
-
 多 worker 并行、派工包模板、汇收纪律 → `orca-fanout/SKILL.md`。
-
-**加载路径说明**：本文件位于 `~/.claude/rules/`，该目录下所有 `.md` 文件作为全局规则自动注入所有会话。
