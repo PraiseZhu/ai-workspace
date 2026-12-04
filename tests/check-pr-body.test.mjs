@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { delimiter, join } from 'node:path';
 import { after, test } from 'node:test';
 
@@ -9,6 +10,8 @@ const pr = 'example-org/demo-app#34';
 const issueFile = 'templates/task/examples/task-issue-example.md';
 const exampleFile = 'templates/task/examples/pr-body-example.md';
 const example = readFileSync(exampleFile, 'utf8');
+const require = createRequire(import.meta.url);
+const { extractFirstParagraph, findJargon, JARGON_LIMIT } = require('../claude/scripts/hooks/conclusion-first-gate.js');
 const cutoff = '2026-12-04T12:00:00Z';
 const before = '2026-12-04T11:59:59Z';
 const afterCutoff = '2026-12-04T12:00:01Z';
@@ -20,7 +23,7 @@ after(() => rmSync(scratch, { recursive: true }));
 writeFileSync(join(scratch, 'gh'), `#!/bin/bash
 case "$1 $2" in
   'pr view') cat "$MOCK_PR" ;;
-  'api graphql') cat "$MOCK_ROLLOUT" ;;
+  'api graphql') if [ "$MOCK_ROLLOUT_ERROR" = 1 ]; then exit 1; fi; cat "$MOCK_ROLLOUT" ;;
   *) exit 99 ;;
 esac
 `, { mode: 0o700 });
@@ -43,10 +46,11 @@ function save(name, body) {
 const withoutAgentDecisions = example.replace(/^- 写代码时自己定的：.*\n/m, '');
 const withoutIssueDecisions = example.replace(/^- issue「待定问题」里定的：.*\n/m, '');
 
-function remoteReady(createdAt, body = withoutAgentDecisions, mergedAt = cutoff) {
+function remoteReady(createdAt, body = withoutAgentDecisions, { mergedAt = cutoff, lookupFails = false } = {}) {
   return check('ready', pr, {
     PATH: `${scratch}${delimiter}${process.env.PATH}`,
     MOCK_PR: save('pr.json', JSON.stringify({ body, createdAt })),
+    MOCK_ROLLOUT_ERROR: lookupFails ? '1' : '0',
     MOCK_ROLLOUT: save('rollout.json', JSON.stringify({ data: { repository: { issue: {
       closedByPullRequestsReferences: { nodes: [{ mergedAt, repository: { nameWithOwner: 'PraiseZhu/ai-workspace' } }] },
     } } } })),
@@ -65,7 +69,6 @@ test('open and local ready require each decision item and accept 无', () => {
     for (const [body, label] of [
       [withoutIssueDecisions, /issue「待定问题」里定的/],
       [withoutAgentDecisions, /写代码时自己定的/],
-      [example.replace(/^- 写代码时自己定的：.*$/m, '- 写代码时自己定的：'), /写代码时自己定的/],
     ]) {
       const result = check(stage, save('missing.md', body));
       assert.equal(result.status, 1, result.stdout);
@@ -73,6 +76,45 @@ test('open and local ready require each decision item and accept 无', () => {
     }
     const result = check(stage, save('none.md', example.replace(/(^- (?:issue「待定问题」里定的|写代码时自己定的)：).*$/gm, '$1无')));
     assert.equal(result.status, 0, result.stderr);
+  }
+});
+
+function withAgentDecisions(value) {
+  return example.replace(/(^- 写代码时自己定的：).*$/m, (_line, label) => label + value);
+}
+
+test('ready requires content for an otherwise present decision label', () => {
+  const empty = save('empty.md', withAgentDecisions(''));
+  const open = check('open', empty);
+  assert.equal(open.status, 0, open.stderr);
+  const ready = check('ready', empty);
+  assert.equal(ready.status, 1, ready.stdout);
+  assert.match(ready.stderr, /写代码时自己定的/);
+});
+
+test('ready accepts decision content in indented paragraphs and nested lists', () => {
+  for (const value of ['\n\n  默认用本地缓存，避免网络抖动。', '\n  - 遇到未知值时回退到默认项。\n  - 保留旧数据以便回滚。']) {
+    const result = check('ready', save('multiline.md', withAgentDecisions(value)));
+    assert.equal(result.status, 0, result.stderr);
+  }
+});
+
+test('ready accepts real decision content starting with an angle bracket', () => {
+  const result = check('ready', save('threshold.md', withAgentDecisions('<100ms 的请求不重试，避免重复写入。')));
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('ready rejects each generated decision placeholder through the template placeholder check', () => {
+  for (const [label, marker] of [
+    [/^- issue「待定问题」里定的：/m, '<列出已写回 issue'],
+    [/^- 写代码时自己定的：/m, '<列出 issue 没写到的'],
+  ]) {
+    const line = generate().split('\n').find((candidate) => label.test(candidate));
+    assert.ok(line);
+    const body = example.replace(new RegExp(label.source + '.*$', 'm'), () => line);
+    const result = check('ready', save('placeholder.md', body));
+    assert.equal(result.status, 1, result.stdout);
+    assert.ok(result.stderr.includes('还有没填的模板占位：' + marker), result.stderr);
   }
 });
 
@@ -85,9 +127,21 @@ test('ready only warns for a PR created strictly before the rollout merged', () 
     assert.equal(result.status, 1, result.stdout);
     assert.match(result.stderr, /写代码时自己定的/);
   }
-  const unknownCutoff = remoteReady(before, withoutAgentDecisions, null);
+  const unknownCutoff = remoteReady(before, withoutAgentDecisions, { mergedAt: null });
   assert.equal(unknownCutoff.status, 1, unknownCutoff.stdout);
   assert.match(unknownCutoff.stderr, /写代码时自己定的/);
+});
+
+test('an unavailable rollout lookup warns and passes only PRs from the verified pre-merge window', () => {
+  const options = { lookupFails: true };
+  const legacy = remoteReady('2026-12-04T10:33:49Z', withoutAgentDecisions, options);
+  assert.equal(legacy.status, 0, legacy.stderr);
+  assert.match(legacy.stderr, /⚠️.*兜底/);
+  assert.match(legacy.stderr, /⚠️.*写代码时自己定的/);
+  const newer = remoteReady(afterCutoff, withoutAgentDecisions, options);
+  assert.equal(newer.status, 1, newer.stdout);
+  assert.match(newer.stderr, /⚠️.*兜底/);
+  assert.match(newer.stderr, /写代码时自己定的/);
 });
 
 test('the legacy exception leaves the existing ready checks in force', () => {
@@ -103,11 +157,29 @@ test('a body based on a repository-owned template keeps its existing checks', ()
   assert.equal(result.status, 0, result.stderr);
 });
 
-test('the generator prompts for both decisions and a scenario outside the checks', () => {
+function generate() {
   const result = spawnSync('bash', ['scripts/gates/make-pr-body.sh', issue, '--issue-file', issueFile], { encoding: 'utf8' });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /^- issue「待定问题」里定的：/m);
-  assert.match(result.stdout, /^- 写代码时自己定的：/m);
-  assert.match(result.stdout, /另写 1 条：检查全绿也覆盖不到、最可能出事的场景/);
+  return result.stdout;
+}
+
+test('the generated draft has both decision prompts and passes the open gate', () => {
+  const body = generate();
+  assert.match(body, /^- issue「待定问题」里定的：/m);
+  assert.match(body, /^- 写代码时自己定的：/m);
+  assert.match(body, /另写 1 条：检查全绿也覆盖不到、最可能出事的场景/);
+  const result = check('open', save('draft.md', body));
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('the evidence placement rule keeps command output out of the first paragraph', () => {
+  const rule = readFileSync('claude/rules/conclusion-first.md', 'utf8').split('\n').find((line) => line.includes('关键原文'));
+  assert.match(rule, /结论段之后[^。]*单独成段或放进代码块/);
+  const conclusion = '门禁已通过，草稿可以继续送审。';
+  const evidence = '关键原文\nSC1 PASS\nSC2 PASS';
+  assert.ok(findJargon(extractFirstParagraph(conclusion + '\n' + evidence)).length >= JARGON_LIMIT);
+  for (const separator of ['\n\n', '\n```text\n']) {
+    assert.equal(findJargon(extractFirstParagraph(conclusion + separator + evidence)).length, 0);
+  }
 });

@@ -33,6 +33,7 @@ DECISION_ITEMS = {
 }
 UNRUN_HINT = "另写 1 条：检查全绿也覆盖不到、最可能出事的场景。"
 ROLLOUT_REPO = "PraiseZhu/ai-workspace"
+ROLLOUT_LAST_SEEN_OPEN_AT = "2026-12-04T10:54:10Z"
 ROLLOUT_QUERY = """
 query {
   repository(owner: "PraiseZhu", name: "ai-workspace") {
@@ -44,7 +45,11 @@ query {
   }
 }
 """
-PLACEHOLDERS = ["<无 / 等 #PR号", "<对应 issue", "<文件或模块>", "<改了什么>", "<issue 原文>", "<抄 issue", "<无 /", "<有具体依据", "<issue「待定问题」", "<owner/repo>"]
+PLACEHOLDERS = [
+    "<无 / 等 #PR号", "<对应 issue", "<文件或模块>", "<改了什么>", "<issue 原文>", "<抄 issue",
+    "<无 /", "<有具体依据", "<issue「待定问题」", "<owner/repo>",
+    "<列出已写回 issue", "<列出 issue 没写到的",
+]
 
 
 # 合并顺序（2026-11-08 用户定，PraiseZhu/praise-merge#38）：Mivo 的 PR 正文必须有一行「合并顺序：」，
@@ -355,21 +360,35 @@ def rollout_merged_at():
     return merged[0] if len(merged) == 1 else None
 
 
-def decision_problems(section, created_at):
+def has_decision_content(section, item):
+    if item.group("value").strip():
+        return True
+    for line in section[item.end():].splitlines():
+        if not line.strip():
+            continue
+        return len(line) - len(line.lstrip()) >= item.start("label") - item.start()
+    return False
+
+
+def decision_problems(section, stage, created_at):
+    section = section.expandtabs(4)
     problems = []
     for label in DECISION_ITEMS:
-        matches = re.findall(rf"^[ \t]*[-*][ \t]+{re.escape(label)}[：:](.*)$", section, flags=re.M)
-        if not any(value.strip() and not value.lstrip().startswith("<") for value in matches):
-            problems.append(f"「定下的决定」缺少「{label}」小项或内容未填写。没有内容时写「无」")
+        matches = list(re.finditer(rf"^ *[-*] +(?P<label>{re.escape(label)})[：:](?P<value>.*)$", section, flags=re.M))
+        if not matches:
+            problems.append(f"「定下的决定」缺少「{label}」小项")
+        elif stage == "ready" and not any(has_decision_content(section, item) for item in matches):
+            problems.append(f"「定下的决定」的「{label}」内容未填写。没有内容时写「无」")
     if not problems or not created_at:
         return problems
     merged_at = rollout_merged_at()
-    if merged_at and created_at < merged_at:
+    if merged_at is None:
+        print(f"⚠️  无法确认 {ROLLOUT_REPO}#75 的合入时间，兜底按已确认未合入的时间 {ROLLOUT_LAST_SEEN_OPEN_AT} 判断", file=sys.stderr)
+    legacy_cutoff = merged_at or github_timestamp(ROLLOUT_LAST_SEEN_OPEN_AT)
+    if created_at < legacy_cutoff:
         for problem in problems:
-            print(f"⚠️  PR 创建早于 {ROLLOUT_REPO}#75 的合入时间。{problem}", file=sys.stderr)
+            print(f"⚠️  PR 创建于兼容分界 {legacy_cutoff.isoformat()} 之前。{problem}", file=sys.stderr)
         return []
-    if not merged_at:
-        print(f"⚠️  无法确认 {ROLLOUT_REPO}#75 的合入时间，按当前模板检查", file=sys.stderr)
     return problems
 
 
@@ -416,7 +435,7 @@ def check(args):
                 problems.append(f"缺「## {name}」段（task-pr/v1）")
             elif not h2[name].strip():
                 problems.append(f"「## {name}」段是空的，没有内容写「无」")
-        problems.extend(decision_problems(h2.get("定下的决定", ""), created_at))
+        problems.extend(decision_problems(h2.get("定下的决定", ""), stage, created_at))
         sc_text = h2.get("验收对照", "")
         unrun = h2.get("未执行的验证", "")
     else:
