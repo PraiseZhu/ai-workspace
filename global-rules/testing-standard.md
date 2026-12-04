@@ -17,7 +17,7 @@ Mivo 仓在 `docs/pr/<PR号>/review.md` 与 `docs/pr/<PR号>/qa.md`（`schema: m
 
 | 要素 | 填写标准 |
 |---|---|
-| **1. `层次`** | 只能取固定 9 个枚举之一：`static` \| `unit` \| `contract` \| `browser-fixture` \| `cindy-mac` \| `cindy-windows` \| `cindy-linux` \| `paid` \| `github-live`（`cindy-linux` = Linux 实机，在 `cindy-cloud` 上测）。其中 **`unit`、`contract`、`browser-fixture` 三层会被 Panoptes 自动化验收机直接拉起复跑**；`cindy-mac` / `cindy-windows` / `cindy-linux` / `paid` / `github-live` 属实机或外网黑盒层，需写明实机证据或标明人工手测范围 |
+| **1. `层次`** | 只能取固定 9 个枚举之一：`static` \| `unit` \| `contract` \| `browser-fixture` \| `cindy-mac` \| `cindy-windows` \| `cindy-linux` \| `paid` \| `github-live`（`cindy-linux` = Linux 实机，在 `cindy-cloud` 上测）。其中 **`unit`、`contract`、`browser-fixture` 三层是验收方（lead 验子 PR、BUILD 验总 issue）可以直接拉起复跑的层**；`cindy-mac` / `cindy-windows` / `cindy-linux` / `paid` / `github-live` 属实机或外网黑盒层，需写明实机证据或标明人工手测范围 |
 | **2. `前置`** | 测试启动前必须满足的精确数据、夹具（fixture）、权限状态或服务条件（不写「正常环境」） |
 | **3. `步骤`** | 具体调用的入口函数、CLI 命令或浏览器交互动作序列 |
 | **4. `期望（看得见）`** | 用户界面、接口返回值、DOM 节点、截图或终端可见输出的精确断言 |

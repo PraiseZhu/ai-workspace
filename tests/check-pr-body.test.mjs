@@ -152,7 +152,7 @@ test('the legacy exception leaves the existing ready checks in force', () => {
 
 test('a body based on a repository-owned template keeps its existing checks', () => {
   const table = example.slice(example.indexOf('| 验收项'), example.indexOf('**自动验证**'));
-  const body = `任务 issue：${issue}\n\n### 验收对照\n\n${table}### 未执行的验证\n\nSC3 由验收机发版后手测。\n`;
+  const body = `任务 issue：${issue}\n\n### 验收对照\n\n${table}### 未执行的验证\n\nSC3 由用户发版后手测。\n`;
   const result = check('ready', save('custom.md', body));
   assert.equal(result.status, 0, result.stderr);
 });

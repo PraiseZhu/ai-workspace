@@ -2,29 +2,31 @@
 
 目的：开工前定清范围、顺序和验收标准，让作者、审查机和自动化 QA 对照同一份目标。条目编号沿用旧版（会话和 skill 里常按「第 N 条」引用）。
 
-1. **按触发词，不自动判断；有 PR 就必须先有 issue（2026-10-26 定）。** 「spec」用 `spec` skill 聊需求；「开 issue」用 `open-issue` 建总 issue 和子 issue，先建总 issue 再开第一个 PR。没说「开 issue」时只建这一个 issue，不主动拆总 issue。修 bug、小任务也要先有 issue：属于已有总 issue 范围的挂成它的子 issue，不属于的建独立 issue。总 issue 按 `~/AI-Agent/Claude/capabilities/source/templates/task-issue-parent.md` 写，标题以 `[总]` 开头，含目标与背景、范围与不做的事、**并行/串行原则**（合并顺序和原因）、子 issue 勾选清单、已定决策（日期 + 谁定 + 依据）与待定决策、上线后验证、整体验收标准。所有验收项一行一条：`- [ ] SC<n> <内容>。验证：<层>`，编号从 SC1 连续编；验收机只认带 `SC<n>` 的行。不按模板写的 issue 不算数，先补齐再开 PR。
+1. **按触发词，不自动判断；有 PR 就必须先有 issue（2026-10-26 定）。** 「spec」用 `spec` skill 聊需求；「开 issue」用 `open-issue` 建总 issue 和子 issue，先建总 issue 再开第一个 PR。没说「开 issue」时只建这一个 issue，不主动拆总 issue。修 bug、小任务也要先有 issue：属于已有总 issue 范围的挂成它的子 issue，不属于的建独立 issue。总 issue 按 `~/AI-Agent/Claude/capabilities/source/templates/task-issue-parent.md` 写，标题以 `[总]` 开头，含目标与背景、范围与不做的事、**并行/串行原则**（合并顺序和原因）、子 issue 勾选清单、已定决策（日期 + 谁定 + 依据）与待定决策、上线后验证、整体验收标准。所有验收项一行一条：`- [ ] SC<n> <内容>。验证：<层>`，编号从 SC1 连续编；验收方（lead 和 BUILD）只认带 `SC<n>` 的行。不按模板写的 issue 不算数，先补齐再开 PR。
 2. **最多一层子 issue。** 子 issue 下不再挂子 issue；还要拆，就在总 issue 下另开子 issue。
 3. **一个子 issue 对应一个 PR；PR 正文和 issue 逐段对应。** 开 PR 前先跑 `bash ~/AI-Agent/Claude/capabilities/source/scripts/check-pr-issue.sh <owner/repo#号>`，不通过就先补 issue。PR 正文写一行 `任务 issue：<owner>/<repo>#<号>`（审查机和 QA 读这一行）；目标仓允许随合并自动关闭的再写 `Closes <owner>/<repo>#<号>`，Mivo 也写（关闭方式见第 7 条）。一个 PR 不跨多个子 issue；要做的超出子 issue 范围时，先改 issue 或另开子 issue。正文按 `templates/pr-body.md`（task-pr/v1）写，按人读的顺序排：改了什么（一句话结论和用户能看到的变化）、界面证据（三档见 `rules-lib/pr-discipline.md`）、验收对照（每条 SC 一行，写状态和证据）、未执行的验证、风险与回滚（含已知缺口）、范围对照、定下的决定；填好的例子在 `templates/examples/`。先跑 `bash ~/AI-Agent/Claude/capabilities/source/scripts/make-pr-body.sh <owner/repo#号>` 生成骨架再补内容；开 PR 前跑 `check-pr-body.sh --stage open <正文文件> <owner/repo#号>`，转 Ready 前跑 `--stage ready <owner/repo#PR号> <owner/repo#号>`；不通过就不开、不转。目标仓有自己 PR 模板的（如 Mivo）用目标仓模板，只在开头写 issue 两行、在验证那一节下加 `### 验收对照` 表（`make-pr-body.sh <owner/repo#号> --repo-template <模板文件>`）。**Mivo PR 正文开头还要一行 `合并顺序：`（2026-11-08 用户定，PraiseZhu/praise-merge#38）**：没有依赖写 `合并顺序：无`，要等别的 PR 先合写 `合并顺序：等 #PR号 合入后`（写 PR 号不是 issue 号，跨仓写 `owner/repo#号`）。合并伙伴按这一行自动排队合本人 PR，不用再说「合并」；`make-pr-body.sh` 会带出占位，`check-pr-body.sh` 缺行或写不对就不通过。依赖变了就改正文。
 4. **子 issue 写清。** 按 `templates/task-issue-child.md`（task-issue/v1）写：目标、范围（可改的文件或模块）、不做、依赖（前置依赖与所属并行组）、验收标准五段必需（`check-pr-issue.sh` 校验这五个二级标题）；原因（含现场证据）、界面与交互预期、参考、待定问题四段补充。验收标准每条可验证并写到能判对错，写明怎么验证、验证到哪一层。待定问题开工后一次问一个，定了写回 issue。涉及界面的子 issue，在「界面与交互预期」写档位、形态清单、流程清单（见 `rules-lib/pr-discipline.md`「PR 按三档附界面证据」）。审查机与自动化 QA 以子 issue 为任务目标和验收依据。
 5. **GitHub 限制：子 issue 必须和总 issue 同一个 owner。** 总 issue 放在多数 PR 所在的仓；别的 owner 的仓里的 PR，在那个仓建 issue，在总 issue 清单里登记为「关联项」并反链。
 6. **计划变了先改 issue 再改代码。** 范围、验收标准、顺序或决策变化时，在总 issue 记一行（日期、谁定、原因）。
-7. **关闭。** 子 issue 随 PR 合并关闭。Mivo 合并不会按 `Closes` 自动关 issue，由合并方关（praise-merge #29 的合并后补关在 Mini 上线后接手，上线前合并的会话自己关）。全部子 issue 关闭后由验收机逐条验收，通过就自动关闭总 issue（独立 issue 同理）；不通过时验收机开修正子 issue。清单对齐和「验收机为什么还没验」见下方「第 7 条」。
+7. **关闭（2026-12-04 用户定新分工，PraiseZhu/project-skills#92）。** 子 issue 随 PR 合并关闭：lead 合并（授权见 `rules-lib/pr-discipline.md`「合并」）后关闭子 issue；Mivo 合并不会按 `Closes` 自动关 issue，由合并方关（praise-merge #29 的合并后补关在 Mini 上线后接手，上线前合并的会话自己关）。总 issue 由 BUILD 伙伴验收和关闭，不通过时修复要求发给该总 issue 的 lead；有人工手测项时等用户确认再关。分工细节和清单对齐见下方「第 7 条」。
 8. **与其他流程衔接。** 批准执行直接吃总 issue／子 issue，不另起编号。目标仓自己的 PR 规则（如 Mivo 的交接文件、Draft 门禁）照常执行。
-9. **建、改 issue 不需要再问用户**（2026-10-26 用户定：issue 是给验收机验收、审查机审核用的），自己的仓、组织仓和别人的仓都一样；skill 里「先问」或「不替用户补 issue」的写法以本条为准。
+9. **建、改 issue 不需要再问用户**（2026-10-26 用户定：issue 是给验收方验收、审查机审核用的），自己的仓、组织仓和别人的仓都一样；skill 里「先问」或「不替用户补 issue」的写法以本条为准。
 10. **任务看板。** 改看板同步或处理看板字段前读下方「第 10 条」。
 11. **PR 不叠。** 见 `rules-lib/pr-discipline.md` 的同名条目。
-12. **验收项由验收机打勾。** PR 合并时不手工勾验收项；验收机验收时在子 issue 里勾掉已验证的项，黑盒层（cindy-mac、cindy-windows、paid、github-live）在行尾标「人工手测」，不留空白。
+12. **验收项由验收方打勾（2026-12-04 用户定）。** 子 issue 的验收项由 lead 合并后勾掉自己验证过的项；总 issue 的验收项由 BUILD 验收时勾。没验到的黑盒层（cindy-mac、cindy-windows、paid、github-live）在行尾标「人工手测」，不留空白。执行会话不手工勾验收项。
 13. **上线后才能验的项，开工前写明。** 写进总 issue「上线后验证」一节：谁验、怎么验、什么时候验（需要时设定时任务）。
 14. **PR 没合就关了，要判断错在 PR 还是 issue（2026-10-26 用户定）。** 谁关的 PR 谁当场归入四类之一：换 PR 重做、PR 做错了、issue 本身错了、不做了/说不清（最后一类问用户）。处理方式见下方「第 14 条」。
 
-## 第 7 条 · 总 issue 清单对齐与验收机
+## 第 7 条 · 总 issue 清单对齐与验收分工
+
+**验收分工（2026-12-04 用户定，PraiseZhu/project-skills#92）：**
+- **执行会话**把子 issue 做到可合并（PR 转正式、CI 全绿），不合并、不关 issue、不勾验收项。
+- **lead** 推进总 issue 下全部子 issue 的 PR，验收子 PR；判通过后按合并授权合并（xindong 组织仓等用户说「合并」，Mivo 仓交合并伙伴），合并后关闭子 issue，勾掉自己验证过的验收项。全部子 issue 合入后，在总 issue 贴首行为 `[批准执行] 交接验收 · 第 n 次` 的交接评论，并通知 BUILD。
+- **BUILD 伙伴**（`m4-pro`）负责验收和关闭用户的所有总 issue，不管 PR 的执行、推进和合并。逐条验收总 issue 的 SC：通过就关闭；不通过就把修复要求发给该总 issue 的 lead，由 lead 开修复子 issue 并派出；同一总 issue 第 3 次不通过时停下找用户。有人工手测项时，BUILD 列出待手测项并提醒用户，总 issue 先不关，用户确认后再关。操作细节在技能里（批准执行、BUILD 的总 issue 验收技能），不写在规则里。
+- 独立 issue 随 PR 合并关闭。
+- 历史：原定由验收机（`projects/Project Vigil/watchers/acceptance/`）打勾、验收和关闭总 issue；它没有部署，2026-12-04 起这些职责改给 lead 和 BUILD。
 
 **清单对齐：** 总 issue「## 子 issue」一节的勾选清单没人自动维护，子 issue 关闭后常常没勾，也会漏登。lead 回答「做完了么」、或宣布执行阶段完成前，先跑 `node ~/AI-Agent/Claude/capabilities/source/scripts/sync-parent-checklist.mjs <owner/repo#总 issue>`：它按 GitHub 实际状态报出「该勾没勾」「勾了但还开着」「GitHub 子 issue 里有、清单没写」。加 `--apply` 只勾已关闭的行；漏登和勾错的手工补正，并在变更记录写一行。完成度以 GitHub 子 issue 列表为准（2026-11-16 复盘：#1353 清单曾漏勾 17 项、漏登 7 个）。
-
-**验收机为什么还没验：** 验收机是 `projects/Project Vigil/watchers/acceptance/`，部署在验收机自己的盒子上，每 180 秒盘点一次。先按下面三条判断，再决定是否去盒子上看：
-- 用「批准执行」推进的总 issue（上面有「批准执行登记」评论）：要等 lead 发首行为 `[批准执行] 交接验收 · 第 n 次` 的评论才开验；子 issue 全关满 24 小时仍没交接才照常开验（`docs/acceptance-session.md`）。
-- 开着超过 7 天、从没进过验收、这一拍又不触发的根 issue，不触发原因只写进盒子上的 `<home>/state/host/alerts.jsonl`（`kind: "stale-root"`，带人话 `reason`）。
-- 在盒子上跑只读盘点 `ACCEPTANCE_WATCHER_HOME=<home> node watchers/acceptance/bin/poll.mjs --json` 看它是不是「该开始」（`docs/acceptance-operations.md` 第 6 节）。本机没有盒子的 home 时，向用户说明查不到，不猜原因。
 
 ## 第 10 条 · 任务看板
 
