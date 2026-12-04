@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, posix, resolve } from 'node:path';
@@ -33,6 +34,7 @@ import {
   planGatewayFinalize,
   readGatewayAncestry,
   reconcileScope,
+  runFleetSync,
   shQuote,
   toRunnerReport,
 } from './sync-fleet.mjs';
@@ -196,20 +198,174 @@ test('mass-delete safety gate blocks accidental wipe >15% & >10 files', () => {
   assert.equal(res.actions['m4-pro'].toDelete.length, 0);
 });
 
-test('single-instance lock blocks concurrent live PID and reclaims stale lock', (t) => {
+test('single-instance lock blocks a live sync process even after 15 minutes', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'fleet-lock-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, 'sync-fleet.mjs');
+  writeFileSync(script, 'process.stdout.write("ready"); process.stdin.resume();');
+  const holder = spawn(process.execPath, [script], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const closed = once(holder, 'close');
+  t.after(async () => {
+    holder.stdin.end();
+    await closed;
+  });
+  await once(holder.stdout, 'data');
   const lockPath = join(dir, 'sync.lock');
+  writeFileSync(lockPath, JSON.stringify({ pid: holder.pid, startedAtMs: 10_000 }));
+  assert.equal(acquireSingleInstanceLock(lockPath, 12_000).holderPid, holder.pid);
+  assert.equal(acquireSingleInstanceLock(lockPath, 10_000 + 20 * 60 * 1000).acquired, false);
+});
 
-  // Simulate another live PID (parent pid is alive) holding a fresh lock
-  writeFileSync(lockPath, JSON.stringify({ pid: process.ppid, startedAtMs: 10_000 }));
-  const blocked = acquireSingleInstanceLock(lockPath, 12_000);
-  assert.equal(blocked.acquired, false);
+test('fleet reports recovery of dead, reused, empty and corrupt single-instance locks', async (t) => {
+  const finishedPid = Number(execFileSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }));
+  for (const [name, payload, reason] of [
+    ['dead PID', JSON.stringify({ pid: finishedPid, startedAtMs: Date.now() }), 'dead-process'],
+    ['reused PID', JSON.stringify({ pid: process.ppid, startedAtMs: Date.now() }), 'reused-pid'],
+    ['reused PID with old process start', JSON.stringify({
+      pid: process.pid, startedAtMs: Date.now(), processStart: 'old process',
+    }), 'reused-pid'],
+    ['empty file', '', 'invalid-lock'],
+    ['malformed JSON', '{"pid":', 'invalid-lock'],
+    ['invalid lock record', '{"pid":0,"startedAtMs":1}', 'invalid-lock'],
+  ]) {
+    await t.test(name, async (subtest) => {
+      const stateDir = mkdtempSync(join(tmpdir(), 'fleet-lock-'));
+      subtest.after(() => rmSync(stateDir, { recursive: true, force: true }));
+      const lockPath = join(stateDir, 'sync.lock');
+      writeFileSync(lockPath, payload);
 
-  // Stale lock (>15 min old) is automatically reclaimed
-  const reclaimed = acquireSingleInstanceLock(lockPath, 10_000 + 20 * 60 * 1000);
-  assert.equal(reclaimed.acquired, true);
-  reclaimed.release();
+      const report = await runFleetSync({ stateDir, devices: [], skipGateways: true, skipObsidian: true });
+      assert.equal(report.status, 'OK');
+      assert.equal(existsSync(lockPath), false);
+      assert.deepEqual(report.notices, ['回收了旧锁（' + reason + '）']);
+      assert.deepEqual(JSON.parse(readFileSync(join(stateDir, 'last_sync_report.json'), 'utf8')).notices, report.notices);
+    });
+  }
+});
+
+test('only one process acquires a corrupt lock when two rounds start together', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-lock-race-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'sync.lock');
+  writeFileSync(lockPath, '');
+  const script = join(dir, 'sync-fleet.mjs');
+  const moduleUrl = new URL('./sync-fleet.mjs', import.meta.url).href;
+  writeFileSync(script, [
+    'import { acquireSingleInstanceLock } from ' + JSON.stringify(moduleUrl) + ';',
+    'process.stdin.once("data", () => {',
+    '  const lock = acquireSingleInstanceLock(process.argv[2]);',
+    '  process.stdout.write(lock.acquired ? "acquired" : "blocked");',
+    '  if (lock.acquired) process.stdin.once("end", lock.release);',
+    '});',
+  ].join('\n'));
+  const children = Array.from({ length: 2 }, () =>
+    spawn(process.execPath, [script, lockPath], { stdio: ['pipe', 'pipe', 'inherit'] }),
+  );
+  const closed = children.map((child) => once(child, 'close'));
+  try {
+    const results = children.map((child) => once(child.stdout, 'data').then(([data]) => String(data)));
+    for (const child of children) child.stdin.write('start');
+    assert.deepEqual((await Promise.all(results)).sort(), ['acquired', 'blocked']);
+  } finally {
+    for (const child of children) child.stdin.end();
+    await Promise.all(closed);
+  }
+  assert.equal(existsSync(lockPath), false);
+});
+
+test('all Mac fleet shell steps send the PATH prefix, including the Node delta apply', async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'fleet-mac-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const devices = FLEET_DEVICES.filter((device) => ['m1-max', 'm3max'].includes(device.id));
+  const base = { 'Codex/plans/deleted.md': { sha256: 'deleted-sha', size: 7, mtimeMs: 1000 } };
+  const baselineDir = join(stateDir, 'baselines', 'workspace');
+  mkdirSync(baselineDir, { recursive: true });
+  for (const device of devices) writeFileSync(join(baselineDir, device.id + '.json'), JSON.stringify(base));
+  const steps = [];
+  const commands = [];
+  const report = await runFleetSync({
+    stateDir, devices, selfId: 'fixture', skipGateways: true, skipObsidian: true,
+    execFile: async (command, args) => {
+      if (command === 'scp') return { ok: true };
+      assert.equal(command, 'ssh');
+      const script = args.at(-1);
+      const host = args.at(-2);
+      commands.push(script);
+      if (script.endsWith('echo READY')) {
+        steps.push(host + ':probe');
+        return { ok: true, stdout: 'READY' };
+      }
+      if (script.includes('FLEET_GIT_APPLY=1;')) {
+        steps.push(host + ':git-via-node');
+        return { ok: true, stdout: '{"errors":[]}' };
+      }
+      if (script.includes('apply-harness-live.mjs')) {
+        steps.push(host + ':harness');
+        return { ok: true, stdout: '{}' };
+      }
+      if (script.endsWith('| node')) {
+        steps.push(host + ':manifest');
+        return { ok: true, stdout: JSON.stringify(host === 'm3max' ? base : {}) };
+      }
+      assert.match(script, /node .*apply-.*\.cjs/);
+      steps.push(host + ':delta');
+      return { ok: true, stdout: '{"deleted":["Codex/plans/deleted.md"],"received":[],"skipped":[]}' };
+    },
+  });
+  assert.equal(report.status, 'OK');
+  assert.equal(report.workspaceDocs.deletedCount, 1);
+  assert.deepEqual(steps.sort(), [
+    'm1-max:git-via-node', 'm1-max:harness', 'm1-max:manifest', 'm1-max:probe',
+    'm3max:delta', 'm3max:git-via-node', 'm3max:harness', 'm3max:manifest', 'm3max:probe',
+  ]);
+  for (const script of commands) {
+    assert.match(script, /^export PATH="[^"]*\/opt\/homebrew\/bin:[^"]*\/usr\/local\/bin:[^"]*\$PATH";/);
+  }
+});
+
+test('Windows SSH and SCP retry one connection failure and report the outcome', async (t) => {
+  const windows = FLEET_DEVICES.find((device) => device.os === 'win32');
+  const failures = [
+    { ok: false, status: 255, stderr: 'ssh: connect to host example port 22: Operation timed out' },
+    { ok: false, status: 255, stderr: 'Connection closed by 192.0.2.1 port 22' },
+    { ok: false, status: 255, stderr: 'ssh: connect to host example port 22: Connection refused' },
+  ];
+  const scriptError = { ok: false, status: 1, stderr: 'Error: scan script timed out\nsecond line' };
+  for (const transport of ['ssh', 'scp']) {
+    const started = { ...failures[1], stdout: '__FLEET_WINDOWS_COMMAND_STARTED__\r\n' };
+    for (const [name, first, second, expectedAttempts, message] of [
+      ['recovered', failures[0], null, 2, '重试 1 次后成功'],
+      ['double timeout', failures[0], failures[0], 2, '连不上 praise-playstation'],
+      ['closed then refused', failures[1], failures[2], 2, '连不上 praise-playstation'],
+      ...(transport === 'ssh' ? [['closed after starting', started, null, 1, '连不上 praise-playstation']] : []),
+      ['script failed', scriptError, null, 1, '脚本出错：Error: scan script timed out'],
+    ]) {
+      await t.test(transport + ': ' + name, async (subtest) => {
+        const stateDir = mkdtempSync(join(tmpdir(), 'fleet-win-'));
+        subtest.after(() => rmSync(stateDir, { recursive: true, force: true }));
+        const waits = [];
+        const attempts = [];
+        const report = await runFleetSync({
+          stateDir, devices: [windows], selfId: 'fixture', dryRun: true, skipGateways: true, skipObsidian: true,
+          sleep: async (ms) => { waits.push(ms); },
+          execFile: async (cmd, args, options) => {
+            const probing = cmd === 'ssh' && options.input.endsWith('echo READY\n');
+            const success = { ok: true, stdout: probing ? 'READY' : '{}' };
+            if (cmd !== transport || (cmd === 'ssh' && !probing)) return success;
+            attempts.push([cmd, args, options]);
+            return attempts.length === 1 ? first : (second || success);
+          },
+        });
+        assert.equal(attempts.length, expectedAttempts);
+        assert.deepEqual(waits, expectedAttempts === 2 ? [10_000] : []);
+        if (expectedAttempts === 2) assert.deepEqual(attempts[0], attempts[1]);
+        const messages = [...report.alerts, ...report.notices].join('\n');
+        assert.ok(messages.includes(message), messages);
+        assert.doesNotMatch(messages, /second line/);
+        assert.equal(report.status, name === 'recovered' ? 'OK' : 'ATTENTION');
+      });
+    }
+  }
 });
 
 test('renderClaudeSettings & mergeCodexConfigToml preserve local secrets/providers and adapt Windows/Mac paths', () => {
