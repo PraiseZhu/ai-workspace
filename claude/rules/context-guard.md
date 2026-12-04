@@ -9,7 +9,7 @@
    - `cwd_kind: outside_ai_agent` → 历史 cwd 和推荐目录只作参考，不覆盖本轮明确的文件或仓库，也不构成写入授权。准备执行的动作无法唯一定位目标、或与本轮授权有实质冲突时，才询问缺少的目标信息。
 2. 仅 About Praise 工作区：读 `Gemini 健康记录/baseline.md` 和最近 30 天的日文件。
 
-记忆按 `~/.claude/CLAUDE.md`「工具与环境」处理：用 Cindy 记忆，`~/.claude/projects/*/memory/` 的旧文件记忆只作历史参考。`~/.claude/history/digest/`、`checkpoints/` 已停更（最新 2026-08/09），`harvest-tracker.json` 不存在，开场不再读取（2026-11-08 统一口径）。
+记忆按 `rules-lib/env-pitfalls.md` 处理：用 Cindy 记忆，`~/.claude/projects/*/memory/` 的旧文件记忆只作历史参考。`~/.claude/history/digest/`、`checkpoints/` 已停更（最新 2026-08/09），`harvest-tracker.json` 不存在，开场不再读取（2026-11-08 统一口径）。
 
 ## 按需读取的细则
 

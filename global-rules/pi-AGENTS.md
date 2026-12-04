@@ -9,7 +9,14 @@
 
 ## 共用工作规则（必读真源）
 
-Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`），跨设备分工见同目录 `fleet-topology.md`，测试与跨机验证规范见同目录 `testing-standard.md`，本文件只写 Pi 的差异。每个会话第一次做下列任何一件事之前，先完整读一遍对应真源并照它执行；冲突以真源为准：开 PR、推送、转 Ready、合并、修评审意见；建或改 issue、写测试用例与判据；改用户看得到或操作得到的东西（按三问判档，交截图或 demo，读「PR 纪律」里「PR 按三档附界面证据」一条，开工前就读，改前截图要在动代码前截）；派发会话、Worker 或 subagent；在 Mivo 仓或服务器上做事；向用户汇报多个 PR / issue / 会话的进展。该文件里写给 Claude 的工具名，Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关调同名能力。
+共用规则入口与按需索引是 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`）。每个会话第一次处理下列事项前，完整读对应真源。路径相对 `~/AI-Agent/Claude/capabilities/source/`。
+
+- 开 PR、推送、转 Ready、合并、修评审意见或改可见界面，读 `rules-lib/pr-discipline.md`。审查分级读 `global-rules/CLAUDE.md`「统一审查分级与修复范围」。界面按三问判档，改前截图在动代码前截。
+- 建改 issue 或写 PR 正文读 `global-rules/task-issue-detail.md`。写测试用例与判据读 `global-rules/testing-standard.md`。
+- 派工或汇报多个任务进展读 `rules-lib/sessions.md`。跨设备再读 `global-rules/fleet-topology.md`。
+- 在 Mivo 仓或服务器工作读 `rules-lib/mivo.md`。
+
+Claude 工具名由 Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关调用同名能力。
 
 ## 输出语言（MANDATORY）
 
@@ -85,14 +92,14 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 | 清理 claude | `claude-cleanup`（本机 Claude 缓存/日志；「清理分支」不触发） |
 | 创建 PR | `create-pr` |
 | 进展（消息以进展开头） | `pr-progress`（只汇总本会话负责的总 issue：出进度表和计划变化，表后说卡点和下一步，然后接着推进；只读的是脚本） |
-| 合并（消息就是「合并」，或「合并」后跟 PR 号 / 链接） | `pr-merge`（Mivo 仓 PR 交 Mini 合并伙伴；其他仓 PR 由本会话按原标准自己合，缺 GPT 单审或 e2e 先派 Orca 补齐，标准见共用规则「合并」；「合并这两个文件」「合并分支冲突」不触发） |
+| 合并（消息就是「合并」，或「合并」后跟 PR 号 / 链接） | `pr-merge`（Mivo 仓 PR 交 Mini 合并伙伴；其他仓 PR 由本会话按原标准自己合，缺 GPT 单审或 e2e 先派 Orca 补齐，标准见 `rules-lib/pr-discipline.md`「合并」；「合并这两个文件」「合并分支冲突」不触发） |
 | 提交 PR、开 pr | `thread-to-pr`（读 `~/.claude/skills/thread-to-pr/pr.md` 的提交段；本机模式直接提交、开 PR 并跟进。`submit-pr` 已归档，不 invoke、不恢复；提交不等于授权合并） |
 | 提交代码 github、commit github、提交 github | `commit-github` |
 | 同步项目 github | `sync-github` |
 | 部署 live、deploy live、sync live | `deploy-live` |
 | 模型说明书、改模型说明书、更新模型说明书、配置模型说明书 | `model-spec-editor` |
 | 摸底、项目摸底、项目概览、项目全景、project overview | `project-overview` |
-| qa 测试 | `qa-hifi-demo`（裸「qa」「测试」不触发；另外，界面改动的三问任一为「是」（部件多了、少了或换了样子；进出另一个界面；要连续几步才看到结果）时主动调用（见 CLAUDE.md「PR 按三档附界面证据」）） |
+| qa 测试 | `qa-hifi-demo`（裸「qa」「测试」不触发；另外，界面改动的三问任一为「是」（部件多了、少了或换了样子；进出另一个界面；要连续几步才看到结果）时主动调用（见 `rules-lib/pr-discipline.md`「PR 按三档附界面证据」）） |
 | AIGC周报、weekly aigc report、周会纪要贴图 | `weekly-aigc-report` |
 | show me | `show-me-wrap` |
 

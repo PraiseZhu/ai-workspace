@@ -13,15 +13,6 @@ const obsolete = [
   /\b(?:KEEL(?:_\w+)?|JEV(?:_\w+)?|pstack_start|pr_open|pr_wait|pr_threads|pr_status|pr_ready|report_mergeable|stopped_after_handoff|verify_current_head)\b/i,
 ];
 const roles = /第一主力|第二主力|只做交互入口/;
-const deferred = [
-  ['global-rules/CLAUDE.md', '- **`m4-pro`（', '第二主力'],
-  ['global-rules/CLAUDE.md', '- **`m3max`（', '第一主力'],
-  ['global-rules/CLAUDE.md', '- **`m1-max`（', '只做交互入口'],
-  ['global-rules/antigravity-AGENTS.md', '- **`m4-pro`（', '第二主力'],
-  ['global-rules/antigravity-AGENTS.md', '- **`m3max`（', '第一主力'],
-  ['global-rules/antigravity-AGENTS.md', '- **`m1-max`（', '只做交互入口'],
-  ['workspace-skeleton/Antigravity/AGENTS.md', '- 向 Cindy / Orca 派发会话与 Worker（', '第一主力、第二主力、只做交互入口'],
-];
 
 function readRules(dir) {
   return readdirSync(new URL(dir + '/', repo), { withFileTypes: true }).flatMap((entry) => {
@@ -45,26 +36,17 @@ test('rules and templates do not revive retired facts or workflows', () => {
   assert.deepEqual(failures, []);
 });
 
-test('device roles stay in fleet-topology and one CLAUDE summary, except known Step 2B duplicates', () => {
-  const failures = [];
-  const allowedLines = [
-    ['global-rules/CLAUDE.md', '- 主控（lead）的模型由', '只做交互入口、第一主力、第二主力'],
-    ...deferred,
-  ];
+test('device role keywords appear only in fleet-topology and one CLAUDE summary', () => {
+  const matches = [];
   for (const { path, lines } of ruleDirs.flatMap(readRules)) {
     if (path === 'global-rules/fleet-topology.md') continue;
-    for (const [index, line] of lines.entries()) {
-      const keywords = Array.from(line.matchAll(new RegExp(roles, 'g')), ([word]) => word).join('、');
-      if (!keywords) continue;
-      const allowed = allowedLines.findIndex(([file, prefix, words]) =>
-        path === file && line.trimStart().startsWith(prefix) && keywords === words);
-      if (allowed >= 0) allowedLines.splice(allowed, 1);
-      else failures.push(path + ':' + (index + 1) + ': ' + keywords);
+    for (const line of lines) {
+      const keywords = Array.from(line.matchAll(new RegExp(roles, 'g')), ([word]) => word);
+      if (keywords.length) matches.push({ path, keywords });
     }
   }
-  assert.deepEqual(failures, []);
+  assert.deepEqual(matches, [{
+    path: 'global-rules/CLAUDE.md',
+    keywords: ['只做交互入口', '第一主力', '第二主力'],
+  }]);
 });
-
-for (const [path, , words] of deferred) {
-  test.todo('Step 2B removes duplicate device roles from ' + path + ' (' + words + ')');
-}

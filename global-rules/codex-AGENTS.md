@@ -152,20 +152,20 @@ Claude 与 Codex 是平级、可独立完成任务的入口，CLAUDE.md 不是 A
 5. **更高层与安全门**：遵守平台 system/developer 要求与真实安全门禁。密钥不得提交（用户同意也不行）。force push 默认分支、删远程、动生产数据、改 CI、不可撤回外发：尚未授权该对象动作或出现新风险时停下。
 6. **停顿要具体**：提问前先完成独立且已授权的准备，使待决定事项具体可审阅；若仍需停，指出读到的规则路径、相关短句和缺少的授权。不为假设性风险叠加泛泛流程，真实风险与失败仍须说明。
 7. **工具按当前入口适配**：先 `command -v rg`，有就用 `rg`、`rg --files`（Pro 没装 `rg`，这时用 `git grep`，或限定到具体子目录的 `grep -r`；不在整个 `~/AI-Agent` 上全盘 grep，会超时），独立只读查询可批量。只使用当前会话实际可用且已授权的能力，遵循其参数、身份和异步协议；不写死某个 CLI 或已登录浏览器，不假定 Claude 与 Codex 拥有同名工具。缺工具就说明具体缺项，选择已授权替代，不自行安装、配置或登录。
-8. **效率优先、主动并行**：在满足任务正确性和既有门禁的前提下，以端到端完成时间优先，token 消耗其次。主 Agent 和 subagent 应主动使用当前宿主的协作工具：只要有输入已就绪、能独立推进且可节省时间或改善质量的任务，就及时委派并行执行，不等待用户重复要求，不因预计 token 增加而取消有价值的并行。主 Agent 同时推进其他工作并负责整合验收；具体编排遵循下方 Subagent 策略。权限、项目依赖和宿主容量仍按实际约束执行。派工通道、各通道的模型来源、默认禁做清单和额度接力规则见共用规则「委派」；native subagent、Orca Worker 与独立 Cindy 会话不互相冒充。
+8. **效率优先、主动并行**：在满足任务正确性和既有门禁的前提下，以端到端完成时间优先，token 消耗其次。主 Agent 和 subagent 应主动使用当前宿主的协作工具：只要有输入已就绪、能独立推进且可节省时间或改善质量的任务，就及时委派并行执行，不等待用户重复要求，不因预计 token 增加而取消有价值的并行。主 Agent 同时推进其他工作并负责整合验收；具体编排遵循下方 Subagent 策略。权限、项目依赖和宿主容量仍按实际约束执行。派工通道、各通道的模型来源、见共用规则「委派」。默认禁做清单和额度接力见 `rules-lib/sessions.md`；native subagent、Orca Worker 与独立 Cindy 会话不互相冒充。
 9. **临时文件有所有权边界**：只清理本任务创建、确认不再需要、且位于允许清理范围内的临时文件；保留验收证据、回滚材料、用户或其他会话产物及未知文件。这不授予运行根清理权限。
 10. **阶段交接优于中途压缩（四端通用）**：查因定论→编码、编码测绿→收尾或中途需并行分叉时，运行 `node ~/.claude/scripts/handoff.mjs new <slug> --from codex` 在 `~/AI-Agent/Codex/history/handoffs/` 生成 ≤2 KB 交接单并开新会话（可用 `latest` / `show` 续接其他端交接单）；细则见 `~/AI-Agent/Claude/capabilities/source/rules-lib/context-checkpoint.md`。
 
 ## 共用工作规则（必读真源）
 
-Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`），跨设备分工真源在同目录 `fleet-topology.md`，测试规范真源在同目录 `testing-standard.md`；本文件不再复写。每个会话第一次做下列任何一件事之前，先完整读一遍对应真源并照它执行；冲突以真源为准：
+Claude、Codex、Pi、Antigravity 共用工作规则的入口与按需索引在 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`）。下文 `rules-lib/`、`global-rules/` 均相对 `~/AI-Agent/Claude/capabilities/source/`。每个会话第一次做下列任何一件事之前，先完整读一遍对应真源并照它执行；冲突以真源为准：
 
-- 开 PR、推送、转 Ready、合并、回复或修评审意见、给审查意见分级；
-- 建或改 issue、编写测试用例与判据（`testing-standard.md` 七要素）、按 SC 验收、写 PR 正文；
-- 改用户看得到或操作得到的东西（按三问判档，交截图或 demo）：读「PR 纪律」里「PR 按三档附界面证据」一条，开工前就读，改前截图要在动代码前截；
-- 跨设备派发独立会话（`m3max`/`m4-pro` 开发、`praise-cloud`/`praise-playstation` 网关与跨机测试）、Orca Worker 或 subagent，或处理额度用完后的接力（`fleet-topology.md`）；
-- 在 Mivo 仓或 Mivo 服务器上做事；
-- 向用户汇报多个 PR、issue、会话的进展。
+- 开 PR、推送、转 Ready、合并、回复或修评审意见读 `rules-lib/pr-discipline.md`。给审查意见分级读 `global-rules/CLAUDE.md`「统一审查分级与修复范围」。
+- 建或改 issue、写 PR 正文读 `global-rules/task-issue-detail.md`。编写测试用例与判据、按 SC 验收读 `global-rules/testing-standard.md`。
+- 改用户看得到或操作得到的东西（按三问判档，交截图或 demo）：读 `rules-lib/pr-discipline.md` 的「PR 按三档附界面证据」一条，开工前就读，改前截图要在动代码前截；
+- 跨机派工读 `global-rules/fleet-topology.md` 和 `rules-lib/orca-model-routing-detail.md`。派独立会话、Worker、子代理或接力读 `rules-lib/sessions.md`。
+- 处理 Mivo PR 或服务器操作读 `rules-lib/mivo.md`。
+- 汇报多个 PR、issue、会话的进展读 `rules-lib/sessions.md`。
 
 该文件里写给 Claude 的工具名（如 `mcp__cindy__ghost_call`、Skill 工具）在 Codex 按当前 MCP 清单里的同名能力执行；Codex 没有 Stop hook，「说人话」「结论先行」靠自己执行。
 
@@ -225,7 +225,7 @@ stat -f '%N %z %Sm' /Users/praise/.codex/AGENTS.md /Users/praise/.codex/config.t
 
 ## Orca 跨 Agent 路由（所有 Codex 会话）
 
-当任务明确走通用 Orca worker 路由，或 role 是 `developer` / `reviewer` / `tester` 并要求按共享智能路由派工时，使用 Orca worker，不用 native subagent 冒充跨 agent 路由。用户明确要一次性 native subagent 时仍走 native subagent；不要拿持久 worker 顶替。PR 合并不派合并 Worker，按共用规则「合并」交接。
+当任务明确走通用 Orca worker 路由，或 role 是 `developer` / `reviewer` / `tester` 并要求按共享智能路由派工时，使用 Orca worker，不用 native subagent 冒充跨 agent 路由。用户明确要一次性 native subagent 时仍走 native subagent；不要拿持久 worker 顶替。PR 合并不派合并 Worker，按 `rules-lib/pr-discipline.md`「合并」交接。
 
 派工统一用 Cindy 智能路由（`praise-*`，2026-12-02 用户定，PraiseZhu/ai-workspace#52）：给 `mcp__cindy_orca__create_worker` / `create_workers` 传 `model_group`，不再同时传 `agent`、`model`、`provider_id`、`agent_device_id`、`execution_device_id`。路由定义唯一真源在 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`，Claude、Codex、Pi 共用这一份，不在 `~/.codex` 复制第二份模型表。
 
@@ -238,7 +238,7 @@ stat -f '%N %z %Sm' /Users/praise/.codex/AGENTS.md /Users/praise/.codex/config.t
 | `tester` | `praise-e2e` |
 | 电脑操控手测 | `praise-handtest` |
 
-没有裁决档，也不按 lead 的引擎换审查路由：修复会话与审查意见各执一词时由 lead 自己判。用户点名具体模型时改传 `agent` + `model` + `effort`（同模型多来源带 `provider_id`）。完整规则与跨电脑新建会话的写法见 `~/.claude/rules/orca-model-routing.md`。
+没有裁决档，也不按 lead 的引擎换审查路由：修复会话与审查意见各执一词时由 lead 自己判。用户点名具体模型时改传 `agent` + `model` + `effort`（同模型多来源带 `provider_id`）。跨电脑新建会话见 `rules-lib/orca-model-routing-detail.md`。
 
 所有路由在派 worker 前都必须先调用 `mcp__cindy_orca__start_team({ worker_permission_mode: "bypassPermissions" })`，并确认返回模式仍是 `bypassPermissions`；禁止省略后继承到 `auto`。
 
@@ -291,7 +291,7 @@ skill 正文依赖 Claude 专属工具时：仍必须读 skill；能做的做完
 | 清理 claude | `claude-cleanup`（本机 Claude 缓存/日志；「清理分支」不触发） |
 | 创建 PR | `create-pr` |
 | 进展（消息以进展开头） | `pr-progress`（只汇总本会话负责的总 issue：出进度表和计划变化，表后说卡点和下一步，然后接着推进；只读的是脚本） |
-| 合并（消息就是「合并」，或「合并」后跟 PR 号 / 链接） | `pr-merge`（Mivo 仓 PR 连同顺序交给 Mini 合并伙伴；其他仓 PR 由本会话按原标准自己用 gh 合，缺 GPT 单审或 e2e 先派 Orca 补齐，标准见共用规则「合并」；skill 正文更新前以共用规则为准；「合并这两个文件」「合并分支冲突」不触发） |
+| 合并（消息就是「合并」，或「合并」后跟 PR 号 / 链接） | `pr-merge`（Mivo 仓 PR 连同顺序交给 Mini 合并伙伴；其他仓 PR 由本会话按原标准自己用 gh 合，缺 GPT 单审或 e2e 先派 Orca 补齐，标准见 `rules-lib/pr-discipline.md`「合并」；skill 正文更新前以共用规则为准；「合并这两个文件」「合并分支冲突」不触发） |
 | 提交 PR、开 pr | `thread-to-pr` 的提交段（`pr.md`）：准备包不全先补齐，再建 issue、提交、开 PR、定时跟进；不合并。旧 `submit-pr` 已归档、不恢复。用户明确选择「批准执行」才走 `approve-exec` |
 | 提交代码 github、commit github、提交 github | `commit-github` |
 | 同步项目 github | `sync-github` |
@@ -299,7 +299,7 @@ skill 正文依赖 Claude 专属工具时：仍必须读 skill；能做的做完
 | 模型说明书、改模型说明书、更新模型说明书、配置模型说明书 | `model-spec-editor` |
 | 摸底、项目摸底、项目概览、项目全景、project overview | `project-overview` |
 | 想法提纲、本周想法提纲 | `idea-outline` |
-| qa 测试 | `qa-hifi-demo`（裸「qa」「测试」不触发；另外，界面改动的三问任一为「是」（部件多了、少了或换了样子；进出另一个界面；要连续几步才看到结果）时主动调用（见 CLAUDE.md「PR 按三档附界面证据」）） |
+| qa 测试 | `qa-hifi-demo`（裸「qa」「测试」不触发；另外，界面改动的三问任一为「是」（部件多了、少了或换了样子；进出另一个界面；要连续几步才看到结果）时主动调用（见 `rules-lib/pr-discipline.md`「PR 按三档附界面证据」）） |
 | AIGC周报、weekly aigc report、周会纪要贴图 | `weekly-aigc-report` |
 | show me | `show-me-wrap` |
 

@@ -1,6 +1,6 @@
 # Devin 本机入口（Devin.app / Devin CLI）
 
-共用工作规则只在 `~/.claude/CLAUDE.md`。Devin 本机默认会导入它（`read_config_from.claude` 未关闭）；没导入时，开工先自己读它。本文件只写 Devin 本机的差异，冲突以那份为准。
+共用工作规则入口与阅读索引在 `~/.claude/CLAUDE.md`。Devin 本机默认会导入它（`read_config_from.claude` 未关闭）；没导入时，开工先自己读它。本文件只写 Devin 本机的差异，冲突以那份为准。
 
 - 你在 Mac 上，规则里的本机路径都能直接读：`~/.claude/rules/*.md`、`~/AI-Agent/Claude/capabilities/source/` 下的模板和门禁脚本、各项目根目录的 `AGENTS.md` / `CLAUDE.md`。
 - 规则里的 Claude 和 Cindy 专用工具（`mcp__cindy_*`、`cindy_helper`、`cindy_memory`、Orca Worker、`send_to_session`、Skill 工具）你没有。需要它们时停下，告诉用户缺什么，不找别的通道代替。

@@ -20,4 +20,4 @@
 | hooks、scripts、agents、commands | `~/.claude/<type>/` | 唯一真源在 `Project ClaudeHome/claude/<type>/`；改后同步进 `Project ClaudeHome` 提 PR，或在交付里写明 |
 | `settings.json` | `~/.claude/settings.json`（本机） | 共享 hooks 与权限黑名单模板在 `Project ClaudeHome/claude/settings.shared.json`（无损合并）；本机密钥、`env`、账号配置永不同步，改它要用户授权 |
 
-规则怎么分发到其他机器，见 `~/.claude/CLAUDE.md`「目录与规则分发」。改动交付写清：改了哪些文件、哪些机器还没跟上、怎么回滚。
+规则怎么分发到其他机器，见 `~/.claude/rules-lib/distribution.md`。改动交付写清：改了哪些文件、哪些机器还没跟上、怎么回滚。
