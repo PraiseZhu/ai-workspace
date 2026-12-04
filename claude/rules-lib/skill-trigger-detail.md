@@ -55,7 +55,7 @@
 | show me | `show-me-wrap` | **唯一触发词**（大小写不敏感，必须带空格）。命中后转调已装插件 `/show-me`。`show-me` / `/show-me` / 裸 `show` / 架构图 不走本 wrapper |
 | 部署 live、deploy live、sync live | `deploy-live` | v1 仅支持 Project GD；按 `.deploy-manifest.jsonl` 编排，强制 7 Phase（preflight + dry-run + 确认 + ledger + backup + 部署 + hash 验证）；可加 `--yes` 跳过确认、`--dry-run` 只预览 |
 | 换模型、加模型、更模型 | `model-switch` | 换模型→输出清单；加模型/更模型→编辑 model-windows.json + gen-model-switch.sh |
-| 模型说明书、改模型说明书、更新模型说明书、配置模型说明书 | `model-spec-editor` | 按用户指令配置模型说明书（agent-dispatch.md 领域偏好与权威顺序 / agent frontmatter / skill 席位）。Orca 派工模型改智能路由定义 `sync/model-groups.routes.json`（见「换派工模型」行）；模型 ID 先核对；改完复读对比。**区别于「换模型」**：后者切 lead 会话模型走 model-switch |
+| 模型说明书、改模型说明书、更新模型说明书、配置模型说明书 | `model-spec-editor` | 按用户指令配置模型说明书（`rules-lib/agent-dispatch-detail.md` 的领域偏好与权威顺序 / agent frontmatter / skill 席位）。Orca 派工模型改智能路由定义 `sync/model-groups.routes.json`（见「换派工模型」行）；模型 ID 先核对；改完复读对比。**区别于「换模型」**：后者切 lead 会话模型走 model-switch |
 | 摸底、项目摸底、项目概览、项目全景、project overview | `project-overview` | 新会话项目全景简报（功能基线+代码现状）；缓存 `history/brief/overview.md` 带 anchor SHA 增量刷新；不写 CLAUDE.md |
 | 诊断项目 | `tech-debt-audit` | 全仓技术债/架构审计，产出 `TECH_DEBT_AUDIT.md`（file:line 引用 + 严重度 + 工时 + 必填「看着糟其实没事」段）；已有报告则走 repeat-run 增量标 RESOLVED/NEW。**仅此一个触发词** |
 | 想法提纲、本周想法提纲 | `idea-outline` | 从近 7 天工作记录提炼公众号选题(总纲卡+分卡:主张/中心思想/四维/提纲)+ 口味台账自进化(用户毙卡/改写/选中都入账,≥2 次升级硬规则)。只管选题层,成文归 wewrite。源仓 `PraiseZhu/project-skills`（`skills/idea-outline`） |

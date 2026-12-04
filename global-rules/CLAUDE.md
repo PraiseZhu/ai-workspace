@@ -13,6 +13,7 @@
 - 在 Mivo 仓推进 PR 或操作其服务器：先读 `rules-lib/mivo.md`。Mivo PR 由合并伙伴合并。
 - 放置工作区文件、改规则分发或补同步：先读 `rules-lib/distribution.md`。
 - 查设备工具、Git/SSH/终端限制、GitHub 身份或工具返回异常：读 `rules-lib/env-pitfalls.md`。
+- 新建或修改会调用 GitHub 的自动化前，先读 `rules-lib/env-pitfalls.md` 的 GitHub App 身份规则。
 - 新写或实质改写代码且项目无风格约定：读 `rules-lib/code-style.md`。
 - 查技能触发冲突、模糊匹配或降级：读 `rules-lib/skill-trigger-detail.md`。
 - 任务需要其他专门规则时按 `rules-lib/_index.md` 的触发场景读对应文件。`rules-lib/` 在 `~/.claude/`（共用镜像为 `~/AI-Agent/Claude/capabilities/source/rules-lib/`），`global-rules/` 在 `~/AI-Agent/Claude/capabilities/source/` 下。

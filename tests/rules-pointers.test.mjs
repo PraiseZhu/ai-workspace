@@ -8,8 +8,16 @@ import { fileURLToPath } from 'node:url';
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const ruleDirs = ['global-rules', 'claude/rules', 'claude/rules-lib', 'workspace-skeleton'];
 const pointer = /(?<![\w-])(?:rules-lib|global-rules)\/[\w.-]+(?:\/[\w.-]+)*/g;
+const sharedHeading = /(?<![\w-])CLAUDE\.md`?[ \t]*「([^」]+)」/g;
+const numberedRulePaths = {
+  'codex-AGENTS.md': 'global-rules/codex-AGENTS.md',
+  'orca-model-routing.md': 'claude/rules/orca-model-routing.md',
+  'orca-model-routing-detail.md': 'claude/rules-lib/orca-model-routing-detail.md',
+  'task-issue-detail.md': 'global-rules/task-issue-detail.md',
+};
+const numberedPointer = /(?<![\w-])([\w-]+\.md)`?[ \t]*第[ \t]*(\d+)[ \t]*条/g;
 
-test('rules and AGENTS files point to existing rules-lib and global-rules paths', () => {
+function ruleFiles() {
   const files = new Set();
   for (const dir of ruleDirs) {
     for (const entry of readdirSync(join(repo, dir), { recursive: true, withFileTypes: true })) {
@@ -22,13 +30,53 @@ test('rules and AGENTS files point to existing rules-lib and global-rules paths'
     if (existsSync(join(repo, path))) files.add(join(repo, path));
   }
 
+  return files;
+}
+
+test('rules and AGENTS files point to existing rules-lib and global-rules paths', () => {
   const missing = [];
-  for (const file of files) {
+  for (const file of ruleFiles()) {
     for (const [index, line] of readFileSync(file, 'utf8').split(/\r?\n/).entries()) {
       for (const [match] of line.matchAll(pointer)) {
         const path = match.replace(/\.+$/, '');
         const target = path.startsWith('rules-lib/') ? join(repo, 'claude', path) : join(repo, path);
         if (!existsSync(target)) missing.push(file.slice(repo.length) + ':' + (index + 1) + ' → ' + path);
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
+test('quoted CLAUDE.md section references match a heading in the shared rules', () => {
+  const sharedRules = readFileSync(join(repo, 'global-rules/CLAUDE.md'), 'utf8');
+  const headings = new Set(Array.from(sharedRules.matchAll(/^#{1,6}[ \t]+(.+)$/gm),
+    ([, heading]) => heading.trim()));
+  const missing = [];
+  for (const file of ruleFiles()) {
+    for (const [index, line] of readFileSync(file, 'utf8').split(/\r?\n/).entries()) {
+      for (const [, section] of line.matchAll(sharedHeading)) {
+        if (!headings.has(section)) missing.push(file.slice(repo.length) + ':' + (index + 1) + ' → ' + section);
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
+test('numbered rule references match a clause in the named file', () => {
+  const clausesByFile = new Map();
+  for (const [name, path] of Object.entries(numberedRulePaths)) {
+    const rules = readFileSync(join(repo, path), 'utf8');
+    clausesByFile.set(name, new Set(Array.from(rules.matchAll(/^ {0,3}(\d+)\.[ \t]+\S/gm),
+      ([, clause]) => clause)));
+  }
+  const missing = [];
+  for (const file of ruleFiles()) {
+    for (const [index, line] of readFileSync(file, 'utf8').split(/\r?\n/).entries()) {
+      for (const [reference, name, clause] of line.matchAll(numberedPointer)) {
+        const clauses = clausesByFile.get(name);
+        if (clauses && !clauses.has(clause)) {
+          missing.push(file.slice(repo.length) + ':' + (index + 1) + ' → ' + reference);
+        }
       }
     }
   }

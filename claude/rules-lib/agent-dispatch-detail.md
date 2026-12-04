@@ -20,7 +20,7 @@
 ## 领域任务偏好（X/Twitter 相关内容）
 
 X/Twitter 相关内容（抓取、下载、读推文、分析链接）默认走 **twitter CLI**
-（`x-dl` / `twitter`，入口见 `~/.claude/rules/skill-trigger-scan.md` 和 `tweet` skill），**禁止用 WebFetch/curl**
+（`x-dl` 见 `rules-lib/skill-trigger-detail.md` 的脚本表，`twitter` 见 `tweet` skill），**禁止用 WebFetch/curl**
 （与 tweet skill 一致，规则：`Never use WebFetch/curl for Twitter/X URLs`）。
 需要 LLM 分析/处理 X 内容时，走 **Pi + Art Cindy `grok-4.6`（`provider_id=art-cindy`，effort `low`）**；
 twitter CLI 不可用或需要模型兜底时以这条承接，不静默换用其他模型或 Cindy AI 通路。

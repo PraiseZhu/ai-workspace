@@ -11,7 +11,7 @@
 
 共用规则入口与按需索引是 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`）。每个会话第一次处理下列事项前，完整读对应真源。路径相对 `~/AI-Agent/Claude/capabilities/source/`。
 
-- 开 PR、推送、转 Ready、合并、修评审意见或改可见界面，读 `rules-lib/pr-discipline.md`。界面按三问判档，改前截图在动代码前截。
+- 开 PR、推送、转 Ready、合并、修评审意见或改可见界面，读 `rules-lib/pr-discipline.md`。审查分级读 `global-rules/CLAUDE.md`「统一审查分级与修复范围」。界面按三问判档，改前截图在动代码前截。
 - 建改 issue 或写 PR 正文读 `global-rules/task-issue-detail.md`。写测试用例与判据读 `global-rules/testing-standard.md`。
 - 派工或汇报多个任务进展读 `rules-lib/sessions.md`。跨设备再读 `global-rules/fleet-topology.md`。
 - 在 Mivo 仓或服务器工作读 `rules-lib/mivo.md`。

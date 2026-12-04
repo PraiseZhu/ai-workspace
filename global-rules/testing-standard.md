@@ -69,7 +69,7 @@ bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck both   # 体检两台测
 - 改动了画布渲染、WebGL/Canvas2D、本地存储写锁（KV lock）或插件宿主桥接；
 - 子 issue 验收标准含 `browser-fixture`、`cindy-windows` 或跨平台 `contract` 项。
 
-纯文案、纯文档或纯单端局部样式微调只需跑第 1 级门禁（界面证据按 `CLAUDE.md`「PR 纪律」的三档附）。
+纯文案、纯文档或纯单端局部样式微调只需跑第 1 级门禁（界面证据按 `rules-lib/pr-discipline.md` 的三档附）。
 
 ---
 
@@ -79,6 +79,6 @@ bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck both   # 体检两台测
 
 1. **模型**：Mac、Windows、Linux 三平台统一用智能路由 `praise-handtest`（DeepSeek Flash 折扣版 high → MiMo V2.6 Pro → 千问 4 Max），不另测其他模型。
 2. **在哪测**：Mac 在 `m3max` / `m4-pro`（层次 `cindy-mac`），Windows 在 `praise-playstation`（`cindy-windows`），Linux 在 `cindy-cloud` 的 `:99` 桌面（`cindy-linux`）。Linux 送测用 `bash ~/.claude/scripts/fleet/handtest-cindy-cloud.sh run --ref <提交> --repo-dir <仓> --cmd "<启动命令>"`，看状态用 `status`，测完用 `stop`。
-3. **怎么派**：本机手测用 `create_worker` 传 `model_group: "praise-handtest"`；要开在另一台电脑（如 `cindy-cloud`）时用 `send_to_session` 在那台新建会话，跨电脑新建带不了智能路由，按路由定义里 `praise-handtest` 的第一个候选显式传模型（见 `~/.claude/rules/orca-model-routing.md` 第 6 条）。
+3. **怎么派**：本机手测用 `create_worker` 传 `model_group: "praise-handtest"`；要开在另一台电脑（如 `cindy-cloud`）时用 `send_to_session` 在那台新建会话，跨电脑新建带不了智能路由，按路由定义里 `praise-handtest` 的第一个候选显式传模型（见 `rules-lib/orca-model-routing-detail.md` 第 6 条）。
 4. **护栏**：同一块屏幕一次只派一个手测；单次限时 15 分钟，超时直接结束被测程序（Cindy 的停止请求对一直在调工具的任务无效，不能只靠叫停）。`cindy-cloud` 只许白名单模型，`praise-handtest` 的三个候选都在白名单内。
 5. **证据**：PR 正文写设备、层次、操作步骤、截图或终端输出，以及判定通过的可见结果；没测到的写进「未执行的验证」。
