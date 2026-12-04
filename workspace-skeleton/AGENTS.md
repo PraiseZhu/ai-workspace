@@ -25,7 +25,7 @@ This is the local AI workspace root. It replaces the old iCloud Claude Code and 
 
 ## Shared Working Rules
 
-Rules shared by Claude, Codex, and Pi (communication, authorization, delegation, PR discipline, review severity, Mivo PR lifecycle, task issues) live only in `Claude/capabilities/source/global-rules/CLAUDE.md` (= `~/.claude/CLAUDE.md`). Read it before opening, pushing, readying, or merging a PR, editing issues, dispatching sessions or workers, or working on Mivo. This file does not restate them; on conflict that file wins. (The Mivo rule formerly here was superseded on 2026-10-25: a green CI is enough to convert to Ready; the review-machine entry gate no longer applies.)
+The shared entry point and reading index is `Claude/capabilities/source/global-rules/CLAUDE.md` (= `~/.claude/CLAUDE.md`). Read the applicable rules before acting. See `rules-lib/pr-discipline.md` for opening, pushing, readying, or merging PRs, `global-rules/task-issue-detail.md` for task issues, `rules-lib/sessions.md` for dispatch, and `rules-lib/mivo.md` for Mivo PRs or server work. Paths are relative to `Claude/capabilities/source/`.
 
 ## Safety
 

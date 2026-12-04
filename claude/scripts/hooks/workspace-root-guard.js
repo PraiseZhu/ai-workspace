@@ -258,7 +258,7 @@ function main() {
     `建议位置：${suggestPath(violation.name, violation.root)}`,
     ``,
     `白名单：${path.join(violation.root.dir, '.workspace-allowlist')}`,
-    `规则参考：~/.claude/rules/workspace-structure.md`,
+    `白名单规则见 ~/.claude/rules/workspace-structure.md，按文件类型查建议位置见 ~/.claude/rules-lib/distribution.md。`,
     `绕过方法：如确需创建，加环境变量 WORKSPACE_GUARD_OVERRIDE=1 重试`,
   ].join('\n');
 

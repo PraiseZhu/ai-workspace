@@ -1,6 +1,6 @@
 # Skill 触发词扫描 · 细则全文
 
-> 由 `rules/skill-trigger-scan.md` 拆出（2026-09-23），按需读取。入口 `rules/skill-trigger-scan.md` 保留完整触发表（备注已压缩）；备注原文、模糊匹配、冲突解决、注入禁令裁决、FTS 降级以本文件为准。改触发表时两处同步。
+> 用户实际动作命中后读取相应入口。易混触发词、命令与优先级见自动加载的 `~/.claude/rules/skill-trigger-scan.md`。本页保留别名与细则供按需查询，技能本身的常规触发场景直接按已加载的技能描述判断。
 
 
 ## 开工／收工
@@ -59,7 +59,7 @@
 | 摸底、项目摸底、项目概览、项目全景、project overview | `project-overview` | 新会话项目全景简报（功能基线+代码现状）；缓存 `history/brief/overview.md` 带 anchor SHA 增量刷新；不写 CLAUDE.md |
 | 诊断项目 | `tech-debt-audit` | 全仓技术债/架构审计，产出 `TECH_DEBT_AUDIT.md`（file:line 引用 + 严重度 + 工时 + 必填「看着糟其实没事」段）；已有报告则走 repeat-run 增量标 RESOLVED/NEW。**仅此一个触发词** |
 | 想法提纲、本周想法提纲 | `idea-outline` | 从近 7 天工作记录提炼公众号选题(总纲卡+分卡:主张/中心思想/四维/提纲)+ 口味台账自进化(用户毙卡/改写/选中都入账,≥2 次升级硬规则)。只管选题层,成文归 wewrite。源仓 `PraiseZhu/project-skills`（`skills/idea-outline`） |
-| qa 测试 | `qa-hifi-demo` | 高保真可交互 QA demo：真值提取（extract.mjs 从产品源码取数，禁手抄）+ 三道门验收（真值一致/状态覆盖 100%/交互鲁棒）+ xd-pages 部署 + PR 附贴块。代替沙盒测试的 PR 验证环节。触发词是「qa 测试」，裸 "qa"/"测试"/"test this" 不触发（web-qa 类 skill 另有归属）。另外，界面改动的三问任一为「是」（部件多了、少了或换了样子；进出另一个界面；要连续几步才看到结果）时主动调用（见 CLAUDE.md「PR 按三档附界面证据」） |
+| qa 测试 | `qa-hifi-demo` | 高保真可交互 QA demo：真值提取（extract.mjs 从产品源码取数，禁手抄）+ 三道门验收（真值一致/状态覆盖 100%/交互鲁棒）+ xd-pages 部署 + PR 附贴块。代替沙盒测试的 PR 验证环节。触发词是「qa 测试」，裸 "qa"/"测试"/"test this" 不触发（web-qa 类 skill 另有归属）。另外，界面改动的三问任一为「是」（部件多了、少了或换了样子；进出另一个界面；要连续几步才看到结果）时主动调用（见 `rules-lib/pr-discipline.md`「PR 按三档附界面证据」） |
 | AIGC周报、weekly aigc report、周会纪要贴图 | `weekly-aigc-report` | 直接执行不确认。上周全仓 PR + plugin 调研贴进飞书纪要 @朱赞 栏。裸「报告」不触发（仍走 deep-research） |
 
 ### 研究与数据
@@ -79,7 +79,7 @@
 | 关 figma、关掉 figma、禁用 figma、disable figma | `mcp-toggle figma --off` | 关闭 figma MCP 服务端指令注入，重启窗口后生效 |
 | 开 figma、打开 figma、启用 figma、enable figma | `mcp-toggle figma --on` | 重新启用 figma MCP |
 | mcp-toggle、mcp 开关、mcp 状态 | `mcp-toggle` | 查看所有 MCP 服务器开关状态 |
-| 换派工模型、派工换模型、换环节模型、换 worker 模型、换审核模型、换执行模型、换测试模型、把 review 换成、把 execute 换成 | 改 `Project ClaudeHome` 仓 `sync/model-groups.routes.json` 里对应的 `praise-*` 路由（开分支走 PR），合入后在 M3 MAX、M4 PRO 跑 `node sync/apply-model-groups.mjs` 写进本机 Cindy（整套路由只放这两台，其他电脑在模型选择器「其他电脑」一栏远程用）；也可等工作台同步管家下一轮写入 | **改的是 Orca 派工模型（worker），不是你自己会话的模型**——后者用「换模型」→ `model-switch`。不在 Cindy 设置里手改 `praise-*` 路由（下一轮同步会覆盖）。「换审核」只换这一次就按 `orca-model-routing.md` 第 4 条点名，不改定义；「拉满」要问清 max 还是 ultra |
+| 换派工模型、派工换模型、换环节模型、换 worker 模型、换审核模型、换执行模型、换测试模型、把 review 换成、把 execute 换成 | 改 `Project ClaudeHome` 仓 `sync/model-groups.routes.json` 里对应的 `praise-*` 路由（开分支走 PR），合入后在 M3 MAX、M4 PRO 跑 `node sync/apply-model-groups.mjs` 写进本机 Cindy（整套路由只放这两台，其他电脑在模型选择器「其他电脑」一栏远程用）；也可等工作台同步管家下一轮写入 | **改的是 Orca 派工模型（worker），不是你自己会话的模型**——后者用「换模型」→ `model-switch`。不在 Cindy 设置里手改 `praise-*` 路由（下一轮同步会覆盖）。「换审核」只换这一次就按 `rules-lib/orca-model-routing-detail.md` 第 4 条点名，不改定义；「拉满」要问清 max 还是 ultra |
 | 看派工模型、派工模型是什么、当前派工模型、路由档 | 读 `sync/model-groups.routes.json`；看实际生效的在 M3 MAX 或 M4 PRO 上用 `list_available_models` 的 `model_groups` | 8 条 `praise-*` 路由的候选顺序、强度与所在网关 |
 
 ### 提示词与 AI

@@ -85,7 +85,7 @@ function decide(input, { routesPath } = {}) {
     `[OrcaWorkerModelGate] create_worker/create_workers 的每个 worker 都要传智能路由 model_group（缺失: ${blockedSummary}）。`,
     ``,
     `可用路由：${routesSummary(def)}。`,
-    `用户点名具体模型时改传 model + effort（点名优先于智能路由）。`,
+    `重试时为每个 Worker 传与角色匹配的 model_group，不同时填 agent、model、provider_id 或设备参数。用户点名具体模型时改传 agent + model + effort，多来源时带 provider_id。`,
     `规则参考：~/.claude/rules/orca-model-routing.md。`,
   ].join('\n');
 
