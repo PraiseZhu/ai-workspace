@@ -41,7 +41,7 @@ Demo：https://pr-demos.workers.xd-sites.com/#/example-org/demo-app/pr-34
 
 ## 未执行的验证
 
-- SC3 要在 Mac 版 Cindy 里重启应用，本地开发版测不到；由验收机在 PR 合并并发版后人工手测，预计发版当天。
+- SC3 要在 Mac 版 Cindy 里重启应用，本地开发版测不到；由用户在 PR 合并并发版后人工手测（BUILD 验收总 issue 时提醒），预计发版当天。
 - 两个窗口同时修改筛选时，重启后可能读到另一个窗口最后保存的值。
 
 ## 风险与回滚
