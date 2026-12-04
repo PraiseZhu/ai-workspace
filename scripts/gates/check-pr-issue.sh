@@ -2,7 +2,7 @@
 # 开 PR 前检查关联 issue（任务 issue 范式第 1、3 条，2026-10-26）。
 # 用法：bash check-pr-issue.sh <owner/repo#号> [--file <issue 正文文件>]
 # --file：issue 正文从本地文件读，不调 gh，也不查开关状态（离线检查、模板示例和测试用，2026-11-29）。
-# 通过：退出码 0，打印 ok。不通过：退出码 1，打印原因。create-pr 和 KEEL pr_open 前都要跑。
+# 通过：退出码 0，打印 ok。不通过：退出码 1，打印原因。create-pr 开 PR 前要跑。
 # 检查：格式 owner/repo#号；issue 存在且开着；正文有子 issue 模板的五个标题；验收标准有 SC<n> 编号项；
 # 「范围」段每个 - 开头的行都有反引号括起来的路径（2026-11-18 复盘：写「同目录的样式文件」这类描述，验收时脚本认不出，判越界）。
 set -uo pipefail

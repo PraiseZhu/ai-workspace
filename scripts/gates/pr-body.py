@@ -13,6 +13,7 @@ make-pr-body.sh 和 check-pr-body.sh 都调这里：
   make 和 check 都可加 --issue-file <文件>：issue 正文从本地文件读，不调 gh（离线检查、示例和测试用）。
   「界面证据」段只生成、不检查（2026-11-29 用户定：要自动化流程，不要自动化拦截）。
 """
+from datetime import datetime
 import json
 import re
 import subprocess
@@ -26,7 +27,29 @@ STATUSES = {"待验证", "通过", "未通过", "人工手测"}
 EXTERNAL_ACCEPTANCE_RE = re.compile(r"在\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*\s*上验收")
 STATUS_HINT = "状态：待验证（仅 Draft）/ 通过 / 未通过 / 人工手测；由外部 PR 验收的项写「在 owner/repo#PR号 上验收」，填写完整仓库和实际 PR 号。这表示验收归属，不表示已通过。"
 EMPTY_EVIDENCE = {"", "—", "-", "–", "无"}
-PLACEHOLDERS = ["<无 / 等 #PR号", "<对应 issue", "<文件或模块>", "<改了什么>", "<issue 原文>", "<抄 issue", "<无 /", "<有具体依据", "<issue「待定问题」", "<owner/repo>"]
+DECISION_ITEMS = {
+    "issue「待定问题」里定的": "<列出已写回 issue 的决定，没有写「无」>",
+    "写代码时自己定的": "<列出 issue 没写到的默认值、兜底做法或取舍，最多 3 条，每条一句话写原因。没有写「无」>",
+}
+UNRUN_HINT = "另写 1 条：检查全绿也覆盖不到、最可能出事的场景。"
+ROLLOUT_REPO = "PraiseZhu/ai-workspace"
+ROLLOUT_LAST_SEEN_OPEN_AT = "2026-12-04T10:54:10Z"
+ROLLOUT_QUERY = """
+query {
+  repository(owner: "PraiseZhu", name: "ai-workspace") {
+    issue(number: 75) {
+      closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
+        nodes { mergedAt repository { nameWithOwner } }
+      }
+    }
+  }
+}
+"""
+PLACEHOLDERS = [
+    "<无 / 等 #PR号", "<对应 issue", "<文件或模块>", "<改了什么>", "<issue 原文>", "<抄 issue",
+    "<无 /", "<有具体依据", "<issue「待定问题」", "<owner/repo>",
+    "<列出已写回 issue", "<列出 issue 没写到的",
+]
 
 
 # 合并顺序（2026-11-08 用户定，PraiseZhu/praise-merge#38）：Mivo 的 PR 正文必须有一行「合并顺序：」，
@@ -69,20 +92,20 @@ def parse_ref(ref, what):
     return m.group(1), m.group(2)
 
 
-def gh_body(kind, ref):
+def gh_view(kind, ref, fields):
     repo, num = parse_ref(ref, "issue " if kind == "issue" else "PR ")
     try:
-        out = subprocess.run(["gh", kind, "view", num, "-R", repo, "--json", "body"], capture_output=True, text=True, check=True).stdout
-    except (subprocess.CalledProcessError, FileNotFoundError):
+        out = subprocess.run(["gh", kind, "view", num, "-R", repo, "--json", fields], capture_output=True, text=True, check=True).stdout
+        return json.loads(out)
+    except (subprocess.CalledProcessError, FileNotFoundError, ValueError):
         fail(f"读不到 {kind} {ref}（不存在、无权限或 gh 不可用）")
-    return json.loads(out).get("body") or ""
 
 
 def issue_body_of(ref, issue_file):
     """issue 正文：给了 --issue-file 就读本地文件，否则用 gh 读。"""
     parse_ref(ref, "issue ")
     if not issue_file:
-        return gh_body("issue", ref)
+        return gh_view("issue", ref, "body").get("body") or ""
     try:
         with open(issue_file, encoding="utf-8") as f:
             return f.read()
@@ -298,7 +321,7 @@ def make(args):
         "## 验收对照", "", f"<!-- {STATUS_HINT} -->", *table, "",
         "**自动验证**：`<命令>` → <结果>。新测试防的是：<撤掉哪处改动它会失败>。",
         "**人工实操**：无", "",
-        "## 未执行的验证", "", "无", "",
+        "## 未执行的验证", "", f"<无 / 哪条 SC 或哪类验证没做、为什么、谁来验、什么时候验。{UNRUN_HINT}>", "",
         "## 风险与回滚", "",
         "- 涉及：无",
         "- 回滚：<revert 本 PR 即可 / 还要做什么>",
@@ -309,11 +332,65 @@ def make(args):
         f"- 明确不包含：{not_do}",
         f"- 依赖：{dep}",
         "- 老版本兼容：<不影响 / 影响什么、怎么兼容>", "",
-        "## 定下的决定", "", "无",
+        "## 定下的决定", "", *[f"- {label}：{hint}" for label, hint in DECISION_ITEMS.items()],
     ]))
 
 
 # check
+
+def github_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return timestamp if timestamp.tzinfo else None
+    except ValueError:
+        return None
+
+
+def rollout_merged_at():
+    try:
+        result = subprocess.run(["gh", "api", "graphql", "-f", f"query={ROLLOUT_QUERY}"],
+                                capture_output=True, text=True, check=True)
+        nodes = json.loads(result.stdout)["data"]["repository"]["issue"]["closedByPullRequestsReferences"]["nodes"]
+        merged = [github_timestamp(node["mergedAt"]) for node in nodes
+                  if node["mergedAt"] and node["repository"]["nameWithOwner"] == ROLLOUT_REPO]
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+        return None
+    return merged[0] if len(merged) == 1 else None
+
+
+def has_decision_content(section, item):
+    if item.group("value").strip():
+        return True
+    for line in section[item.end():].splitlines():
+        if not line.strip():
+            continue
+        return len(line) - len(line.lstrip()) >= item.start("label") - item.start()
+    return False
+
+
+def decision_problems(section, stage, created_at):
+    section = section.expandtabs(4)
+    problems = []
+    for label in DECISION_ITEMS:
+        matches = list(re.finditer(rf"^ *[-*] +(?P<label>{re.escape(label)})[：:](?P<value>.*)$", section, flags=re.M))
+        if not matches:
+            problems.append(f"「定下的决定」缺少「{label}」小项")
+        elif stage == "ready" and not any(has_decision_content(section, item) for item in matches):
+            problems.append(f"「定下的决定」的「{label}」内容未填写。没有内容时写「无」")
+    if not problems or not created_at:
+        return problems
+    merged_at = rollout_merged_at()
+    if merged_at is None:
+        print(f"⚠️  无法确认 {ROLLOUT_REPO}#75 的合入时间，兜底按已确认未合入的时间 {ROLLOUT_LAST_SEEN_OPEN_AT} 判断", file=sys.stderr)
+    legacy_cutoff = merged_at or github_timestamp(ROLLOUT_LAST_SEEN_OPEN_AT)
+    if created_at < legacy_cutoff:
+        for problem in problems:
+            print(f"⚠️  PR 创建于兼容分界 {legacy_cutoff.isoformat()} 之前。{problem}", file=sys.stderr)
+        return []
+    return problems
+
 
 def check(args):
     args, issue_file = pop_issue_file(args)
@@ -325,8 +402,11 @@ def check(args):
         fail("用法：check-pr-body.sh --stage open|ready <正文文件 | owner/repo#PR号> <owner/repo#号> [--issue-file <issue 正文文件>]")
     src, issue_ref = args
     parse_ref(issue_ref, "issue ")
+    created_at = None
     if REF_RE.match(src):
-        body = gh_body("pr", src)
+        pr_info = gh_view("pr", src, "body,createdAt" if stage == "ready" else "body")
+        body = pr_info.get("body") or ""
+        created_at = github_timestamp(pr_info.get("createdAt")) if stage == "ready" else None
     else:
         try:
             with open(src, encoding="utf-8") as f:
@@ -355,6 +435,7 @@ def check(args):
                 problems.append(f"缺「## {name}」段（task-pr/v1）")
             elif not h2[name].strip():
                 problems.append(f"「## {name}」段是空的，没有内容写「无」")
+        problems.extend(decision_problems(h2.get("定下的决定", ""), stage, created_at))
         sc_text = h2.get("验收对照", "")
         unrun = h2.get("未执行的验证", "")
     else:
