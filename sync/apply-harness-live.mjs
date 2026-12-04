@@ -38,6 +38,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(HERE, '..');
 
 export const CAPABILITIES_SOURCE = 'Claude/capabilities/source';
+export const GATEWAY_SKIPPED_CLAUDE_ENTRIES = ['CLAUDE.md', 'rules'];
+export const GATEWAY_RULE_BACKUP_SUFFIX = 'bak-20261203';
 export const TASK_WORKFLOW_LINKS = {
   'templates/pr-body.md': 'templates/task/pr-body.md',
   'templates/task-issue-parent.md': 'templates/task/task-issue-parent.md',
@@ -397,8 +399,21 @@ export function mergeCodexConfigToml(existingToml, sharedSpec) {
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }
 
+function moveAsideEntry(entryPath, suffix, { dryRun = false } = {}) {
+  const st = lstatSync(entryPath, { throwIfNoEntry: false });
+  if (!st) return { action: 'absent', path: entryPath };
+  let backupPath = `${entryPath}.${suffix}`;
+  if (lstatSync(backupPath, { throwIfNoEntry: false })) {
+    backupPath = `${entryPath}.${suffix}-${Date.now()}-${process.pid}`;
+  }
+  if (dryRun) return { action: 'would-backup', path: entryPath, backupPath };
+  renameSync(entryPath, backupPath);
+  return { action: 'backed-up', path: entryPath, backupPath };
+}
+
 export function applyHarnessLive(opts = {}) {
   const dryRun = Boolean(opts.dryRun);
+  const skipClaudeRules = Boolean(opts.skipClaudeRules);
   const paths = detectPaths(opts);
   const { platform, homeDir, aiAgentDir, repoRoot, claudeDir, codexDir, piAgentDir, geminiConfigDir, agentsSkillsDir } =
     paths;
@@ -408,9 +423,11 @@ export function applyHarnessLive(opts = {}) {
     aiAgentDir,
     repoRoot,
     dryRun,
+    skipClaudeRules,
     skeletonUpdated: 0,
     globalRulesUpdated: 0,
     links: [],
+    claudeRuleBackups: [],
     claudeFilesUpdated: 0,
     claudeSettingsChanged: false,
     codexConfigChanged: false,
@@ -476,7 +493,7 @@ export function applyHarnessLive(opts = {}) {
   }
 
   const ruleLinks = [
-    [join(globalRulesDst, 'CLAUDE.md'), join(claudeDir, 'CLAUDE.md')],
+    ...(skipClaudeRules ? [] : [[join(globalRulesDst, 'CLAUDE.md'), join(claudeDir, 'CLAUDE.md')]]),
     [join(globalRulesDst, 'claude-AGENTS.md'), join(claudeDir, 'AGENTS.md')],
     [join(globalRulesDst, 'codex-AGENTS.md'), join(codexDir, 'AGENTS.md')],
     [join(globalRulesDst, 'pi-AGENTS.md'), join(piAgentDir, 'AGENTS.md')],
@@ -539,13 +556,22 @@ export function applyHarnessLive(opts = {}) {
     const src = join(repoRoot, 'claude', sub);
     if (!existsSync(src)) continue;
     const exactMirror = sub === 'rules' || sub === 'rules-lib';
-    const res = syncDirFiles(src, join(claudeDir, sub), { dryRun, mirrorDeleteExact: exactMirror });
-    summary.claudeFilesUpdated += res.updated;
+    if (!(skipClaudeRules && sub === 'rules')) {
+      const res = syncDirFiles(src, join(claudeDir, sub), { dryRun, mirrorDeleteExact: exactMirror });
+      summary.claudeFilesUpdated += res.updated;
+    }
     if (sub === 'rules' || sub === 'rules-lib') {
       syncDirFiles(src, join(aiAgentDir, 'Claude', 'capabilities', 'source', sub), {
         dryRun,
         mirrorDeleteExact: true,
       });
+    }
+  }
+  if (skipClaudeRules) {
+    for (const entry of GATEWAY_SKIPPED_CLAUDE_ENTRIES) {
+      summary.claudeRuleBackups.push(
+        moveAsideEntry(join(claudeDir, entry), GATEWAY_RULE_BACKUP_SUFFIX, { dryRun }),
+      );
     }
   }
   summary.retiredClaudeFilesRemoved = [];
@@ -631,9 +657,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const args = process.argv.slice(2);
   const dryRun = args.includes('--dry-run');
   const asJson = args.includes('--json');
+  const skipClaudeRules = args.includes('--skip-claude-rules');
   const deviceIdx = args.indexOf('--device');
   const device = deviceIdx >= 0 ? args[deviceIdx + 1] : undefined;
-  const res = applyHarnessLive({ dryRun, device });
+  const res = applyHarnessLive({ dryRun, device, skipClaudeRules });
   if (asJson) {
     console.log(JSON.stringify(res));
   } else {

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, posix, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -755,7 +755,7 @@ test('gateway finalize script installs the root-run test runner only from the sy
   assert.equal(lines[0], 'set -e');
   assert.equal(
     lines[1],
-    `sudo -n -u 'cindy' -H node '${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json --device 'praise-cloud'`,
+    `sudo -n -u 'cindy' -H node '${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json --device 'praise-cloud' --skip-claude-rules`,
   );
   assert.equal(lines[2], `sudo -n install -o root -g root -m 755 '${stagePath}' '${cloud.testRunner.dst}'`);
   // The legacy ~/bin link is best-effort: one grouped line that warns instead of failing an installed runner.
@@ -1394,4 +1394,95 @@ test('git scan failures turn into device alerts, per-repo fetch failures do not'
   // 空字符串不算失败，避免把「没写原因」当成告警。
   assert.deepEqual(collectGitScanAlerts({ 'm4-pro': { error: '' } }), []);
   assert.deepEqual(collectGitScanAlerts({}), []);
+});
+
+test('gateway finalize and applyHarnessLive --skip-claude-rules omit ~/.claude/CLAUDE.md and rules/ while keeping skills, hooks, and settings', (t) => {
+  for (const gw of GATEWAY_DEVICES) {
+    assert.match(buildGatewayFinalizeScript(gw), /--skip-claude-rules/);
+  }
+
+  const root = mkdtempSync(join(tmpdir(), 'gateway-skip-rules-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const homeDir = join(root, 'home');
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const claudeDir = join(homeDir, '.claude');
+  const skillDir = join(aiAgentDir, 'Claude', 'projects', 'Project Skills', 'skills', 'demo-skill');
+  mkdirSync(skillDir, { recursive: true });
+  writeFileSync(join(skillDir, 'SKILL.md'), '# demo\n');
+
+  // Seed pre-existing gateway rules (symlink CLAUDE.md + rules/ dir) like praise-cloud and bwh-la before migration.
+  const preGlobalRules = join(aiAgentDir, 'Claude', 'capabilities', 'source', 'global-rules');
+  mkdirSync(preGlobalRules, { recursive: true });
+  writeFileSync(join(preGlobalRules, 'CLAUDE.md'), '# old global rules\n');
+  mkdirSync(join(claudeDir, 'rules'), { recursive: true });
+  writeFileSync(join(claudeDir, 'rules', 'sample.md'), '# old rule\n');
+  symlinkSync(join(preGlobalRules, 'CLAUDE.md'), join(claudeDir, 'CLAUDE.md'));
+
+  // Dry run reports would-backup and touches nothing.
+  const dry = applyHarnessLive({ homeDir, aiAgentDir, repoRoot: REPO_ROOT, skipClaudeRules: true, dryRun: true });
+  assert.equal(dry.skipClaudeRules, true);
+  assert.deepEqual(
+    dry.claudeRuleBackups.map((b) => [b.action, b.backupPath]),
+    [
+      ['would-backup', join(claudeDir, 'CLAUDE.md.bak-20261203')],
+      ['would-backup', join(claudeDir, 'rules.bak-20261203')],
+    ],
+  );
+  assert.ok(lstatSync(join(claudeDir, 'CLAUDE.md'), { throwIfNoEntry: false }));
+  assert.ok(lstatSync(join(claudeDir, 'rules'), { throwIfNoEntry: false }));
+
+  // Real gateway run moves both entries aside to .bak-20261203 and still installs skills, hooks, and settings.json.
+  const first = applyHarnessLive({ homeDir, aiAgentDir, repoRoot: REPO_ROOT, skipClaudeRules: true });
+  assert.equal(first.skipClaudeRules, true);
+  assert.equal(lstatSync(join(claudeDir, 'CLAUDE.md'), { throwIfNoEntry: false }), undefined);
+  assert.equal(lstatSync(join(claudeDir, 'rules'), { throwIfNoEntry: false }), undefined);
+  assert.equal(lstatSync(join(claudeDir, 'CLAUDE.md.bak-20261203')).isSymbolicLink(), true);
+  assert.equal(readlinkSync(join(claudeDir, 'CLAUDE.md.bak-20261203')), join(preGlobalRules, 'CLAUDE.md'));
+  assert.equal(readFileSync(join(claudeDir, 'rules.bak-20261203', 'sample.md'), 'utf8'), '# old rule\n');
+  assert.equal(first.links.some((l) => l.linkPath === join(claudeDir, 'CLAUDE.md')), false);
+  assert.equal(lstatSync(join(claudeDir, 'skills')).isSymbolicLink(), true);
+  assert.equal(existsSync(join(claudeDir, 'hooks')), true);
+  assert.equal(existsSync(join(claudeDir, 'settings.json')), true);
+
+  // Second run is idempotent: neither entry is recreated and existing backups remain untouched.
+  const second = applyHarnessLive({ homeDir, aiAgentDir, repoRoot: REPO_ROOT, skipClaudeRules: true });
+  assert.deepEqual(
+    second.claudeRuleBackups.map((b) => b.action),
+    ['absent', 'absent'],
+  );
+  assert.equal(lstatSync(join(claudeDir, 'CLAUDE.md'), { throwIfNoEntry: false }), undefined);
+  assert.equal(lstatSync(join(claudeDir, 'rules'), { throwIfNoEntry: false }), undefined);
+  assert.equal(readFileSync(join(claudeDir, 'rules.bak-20261203', 'sample.md'), 'utf8'), '# old rule\n');
+
+  // Collision guard: if CLAUDE.md reappears when .bak-20261203 already exists, keep the original backup intact.
+  writeFileSync(join(claudeDir, 'CLAUDE.md'), '# stray\n');
+  const third = applyHarnessLive({ homeDir, aiAgentDir, repoRoot: REPO_ROOT, skipClaudeRules: true });
+  const claudeBackup = third.claudeRuleBackups.find((b) => b.path === join(claudeDir, 'CLAUDE.md'));
+  assert.equal(claudeBackup.action, 'backed-up');
+  assert.match(claudeBackup.backupPath, /CLAUDE\.md\.bak-20261203-\d+-\d+$/);
+  assert.equal(readFileSync(claudeBackup.backupPath, 'utf8'), '# stray\n');
+  assert.equal(lstatSync(join(claudeDir, 'CLAUDE.md.bak-20261203')).isSymbolicLink(), true);
+
+  // CLI flag --skip-claude-rules works end-to-end.
+  const cliHome = join(root, 'cli-home');
+  const cliAiAgent = join(cliHome, 'AI-Agent');
+  const cliOut = execFileSync(
+    process.execPath,
+    [join(REPO_ROOT, 'sync', 'apply-harness-live.mjs'), '--json', '--skip-claude-rules'],
+    {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: cliHome, AI_AGENT_ROOT: cliAiAgent },
+    },
+  );
+  const cliJson = JSON.parse(cliOut);
+  assert.equal(cliJson.skipClaudeRules, true);
+  assert.equal(lstatSync(join(cliHome, '.claude', 'CLAUDE.md'), { throwIfNoEntry: false }), undefined);
+  assert.equal(lstatSync(join(cliHome, '.claude', 'rules'), { throwIfNoEntry: false }), undefined);
+  assert.equal(existsSync(join(cliHome, '.claude', 'settings.json')), true);
+
+  // Workstation default (without skipClaudeRules) still installs ~/.claude/CLAUDE.md and ~/.claude/rules/.
+  const wsHome = join(root, 'ws-home');
+  applyHarnessLive({ homeDir: wsHome, aiAgentDir: join(wsHome, 'AI-Agent'), repoRoot: REPO_ROOT });
+  assert.ok(lstatSync(join(wsHome, '.claude', 'CLAUDE.md'), { throwIfNoEntry: false }));
+  assert.ok(lstatSync(join(wsHome, '.claude', 'rules'), { throwIfNoEntry: false }));
 });

@@ -99,9 +99,9 @@ export const FLEET_DEVICES = [
   },
 ];
 
-// Remote model gateways: harness-only targets. Sessions whose model runs on a gateway load the gateway service
-// user's ~/.claude rules, so the two rule repos are bundled there (no GitHub credentials needed) and
-// apply-harness-live runs as that user. The Linux PR test runner is installed in the same pass.
+// Remote model gateways: harness-only targets. Remote sessions already receive the client workspace's rules, so
+// apply-harness-live runs with --skip-claude-rules (omitting ~/.claude/CLAUDE.md and ~/.claude/rules/ while still
+// installing skills, hooks, settings.json, and smart routes). The Linux PR test runner is installed in the same pass.
 export const GATEWAY_DEVICES = [
   {
     id: 'praise-cloud',
@@ -1393,7 +1393,7 @@ export function buildGatewayFinalizeScript({ id, serviceUser, aiAgentDir, testRu
   const repoRoot = `${aiAgentDir}/Claude/projects/Project ClaudeHome`;
   const lines = [
     'set -e',
-    `sudo -n -u ${shQuote(serviceUser)} -H node ${shQuote(`${repoRoot}/sync/apply-harness-live.mjs`)} --json --device ${shQuote(id)}`,
+    `sudo -n -u ${shQuote(serviceUser)} -H node ${shQuote(`${repoRoot}/sync/apply-harness-live.mjs`)} --json --device ${shQuote(id)} --skip-claude-rules`,
   ];
   if (testRunner && runnerStagePath) {
     const src = shQuote(runnerStagePath);
@@ -1550,6 +1550,7 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
         claudeSettingsChanged: h.claudeSettingsChanged,
         agentsSkillLinks: h.agentsSkillLinks,
         modelGroups: h.modelGroups,
+        ...(h.skipClaudeRules ? { skipClaudeRules: true, claudeRuleBackups: h.claudeRuleBackups } : {}),
       };
       if (h.modelGroups?.error) out.error = `智能路由写入失败：${h.modelGroups.error}`;
     } catch {
