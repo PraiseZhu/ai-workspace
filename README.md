@@ -16,7 +16,7 @@
 | **4. 全部个人技能** | 共享技能 + Codex 技能（独立私有仓 `PraiseZhu/project-skills`） | 各台 Mac 自动 `git pull --ff-only`，Windows 自动推送增量 `git bundle`，零复制软链挂载 |
 | **5. 独立 Git 工程仓** | `Claude/projects/Project *`、`Antigravity/projects/Project *`、工具仓 | 仅对**干净的默认分支（`main`）**自动 `ff-only` 拉齐；有未提交改动或切在开发分支的工程**原样保留、绝不覆盖** |
 | **6. 非 Git 治理文档与笔记** | `Codex/{plans,reviews,references,history,templates,ai-infra}`、`Antigravity/{workflows,tasks,.agents}`、4 台 Mac 的 `Obsidian` 笔记库 | 「工作台同步管家」三段式（采集 → SHA-256 指纹去重与对账 → 增量分发）双向同步，带 180 天删除墓碑与冲突双版本留档 |
-| **🚫 绝不同步（仅留本机）** | 各机密钥/Token（`.credentials.json`、`auth.json`、`agent-secrets` 密码箱暂以 `m1-max` 为唯一基准不同步、`.ssh` 私钥、`.env`）、本机历史会话与数据库（`sessions/`、`*.jsonl`、`*.sqlite*`）、依赖与构建产物（`node_modules/`、`.venv/`、`dist/`、`.worktrees/`、`_tmp/`） | 硬编码黑名单隔离，永不读取、不上传、不跨机覆盖 |
+| **🚫 绝不同步（仅留本机）** | 各机密钥/Token（`.credentials.json`、`auth.json`、`agent-secrets` 密码箱只在 `m4-pro`、其他设备远程取用、`.ssh` 私钥、`.env`）、本机历史会话与数据库（`sessions/`、`*.jsonl`、`*.sqlite*`）、依赖与构建产物（`node_modules/`、`.venv/`、`dist/`、`.worktrees/`、`_tmp/`） | 硬编码黑名单隔离，永不读取、不上传、不跨机覆盖 |
 
 ---
 
