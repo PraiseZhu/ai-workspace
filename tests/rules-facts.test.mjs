@@ -9,6 +9,7 @@ const obsolete = [
   /(?<![\w.-])routing\.json(?![\w.-])/,
   /以 `m1-max` 上的 `agent-secret`/,
   /要用密钥时 `ssh m4-pro` 后用登录 shell 跑/,
+  /agent-secret get\b|取值（`get`/,
   /Syncthing 同步/,
   /`m1-max`\/`m3max` 开发/,
   /\b(?:KEEL(?:_\w+)?|JEV(?:_\w+)?|pstack_start|pr_open|pr_wait|pr_threads|pr_status|pr_ready|report_mergeable|stopped_after_handoff|verify_current_head)\b/i,
@@ -35,6 +36,13 @@ test('rules and templates do not revive retired facts or workflows', () => {
     }
   }
   assert.deepEqual(failures, []);
+});
+
+test('bwh-la SSH whitelists include the Aegis vault tunnel', () => {
+  const lines = readFileSync(new URL('global-rules/fleet-topology.md', repo), 'utf8').split(/\r?\n/);
+  const whitelists = lines.filter((line) => /SSH 例外仅限|只有上表 `bwh-la` 一行的例外/.test(line));
+  assert.equal(whitelists.length, 2);
+  for (const line of whitelists) assert.match(line, /Project Aegis 的密码箱只读通道/);
 });
 
 test('device role keywords appear only in fleet-topology and one CLAUDE summary', () => {
