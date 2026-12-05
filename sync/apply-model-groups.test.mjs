@@ -31,11 +31,11 @@ const SPEC = loadRoutesSpec(REPO_ROOT);
 const PREFIX = SPEC.routeIdPrefix;
 const ANTIGRAVITY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
 const ALL_IDS = [
+  'praise-decide',
   'praise-write-ui',
   'praise-write-logic',
   'praise-small-ui',
   'praise-small-logic',
-  'praise-decide',
   'praise-review',
   'praise-review-deep',
   'praise-e2e',
@@ -219,11 +219,11 @@ test('display names are the short English set, in definition order', () => {
   assert.deepEqual(
     SPEC.routes.map((r) => [r.id, r.name]),
     [
+      ['praise-decide', 'Decide'],
       ['praise-write-ui', 'Build UI'],
       ['praise-write-logic', 'Build Logic'],
       ['praise-small-ui', 'Tweak UI'],
       ['praise-small-logic', 'Tweak Logic'],
-      ['praise-decide', 'Decide'],
       ['praise-review', 'Review'],
       ['praise-review-deep', 'Deep Review'],
       ['praise-e2e', 'E2E'],
@@ -297,14 +297,14 @@ test('merge keeps Lead Agent verbatim, replaces the old praise-review, adds the 
   const first = applyToFile(file, routes, PREFIX, { now });
   assert.equal(first.action, 'updated');
   const after = JSON.parse(readFileSync(file, 'utf8'));
-  assert.deepEqual(after.routes[0], LEAD_AGENT);
-  assert.equal(JSON.stringify(after.routes[0]), JSON.stringify(LEAD_AGENT));
+  // PraiseZhu/ai-workspace#89: managed routes first in definition order (Decide on top), user routes after
+  assert.deepEqual(after.routes.map((r) => r.id), [...ALL_IDS, LEAD_AGENT.id]);
+  assert.equal(JSON.stringify(after.routes.at(-1)), JSON.stringify(LEAD_AGENT));
   assert.deepEqual(after.hiddenAuto, ['auto:x']);
-  // praise-review keeps its slot and takes the new definition
-  assert.equal(after.routes[1].id, 'praise-review');
-  assert.equal(after.routes[1].name, 'Review');
-  assert.equal(after.routes[1].candidates[0].model, 'gemini-4-neon');
-  assert.deepEqual(after.routes.map((r) => r.id).sort(), [LEAD_AGENT.id, ...ALL_IDS].sort());
+  // the old praise-review takes the new definition
+  const review = after.routes.find((r) => r.id === 'praise-review');
+  assert.equal(review.name, 'Review');
+  assert.equal(review.candidates[0].model, 'gemini-4-neon');
   assert.equal(after.routes.length, ALL_IDS.length + 1);
 
   const bytes = readFileSync(file);
@@ -325,7 +325,7 @@ test('merge drops stale praise-* routes not meant for this device and leaves oth
   assert.equal(changed, true);
   assert.deepEqual(
     config.routes.map((r) => r.id),
-    [LEAD_AGENT.id, 'praise-handtest'],
+    ['praise-handtest', LEAD_AGENT.id],
   );
 });
 
@@ -339,7 +339,7 @@ test('equal routes in a different key order count as unchanged (Cindy may re-sav
     id: r.id,
   }));
   for (const r of reordered) if (r.effort === undefined) delete r.effort;
-  const text = JSON.stringify({ routes: [LEAD_AGENT, ...reordered] });
+  const text = JSON.stringify({ routes: [...reordered, LEAD_AGENT] });
   const out = renderModelGroupsText(text, routes, PREFIX);
   assert.equal(out.changed, false);
   assert.equal(out.text, text);
@@ -455,9 +455,9 @@ test('apply-harness-live writes the device routes when called with a device', (t
   assert.equal(res.modelGroups.device, 'm4-pro');
   assert.equal(res.modelGroups.results[0].action, 'updated');
   const stored = JSON.parse(readFileSync(join(ownerDir, 'model-groups.json'), 'utf8'));
-  assert.deepEqual(stored.routes[0], LEAD_AGENT);
+  assert.deepEqual(stored.routes.at(-1), LEAD_AGENT);
   assert.deepEqual(
-    stored.routes.slice(1).map((r) => r.id),
+    stored.routes.slice(0, -1).map((r) => r.id),
     ALL_IDS,
   );
   const logic = stored.routes.find((r) => r.id === 'praise-write-logic');
@@ -499,7 +499,7 @@ test('CindyCloud over SSH: read script finds owner dirs, write script backs up t
   const stored = JSON.parse(readFileSync(file, 'utf8'));
   assert.deepEqual(
     stored.routes.map((r) => r.id),
-    [LEAD_AGENT.id, 'praise-handtest'],
+    ['praise-handtest', LEAD_AGENT.id],
   );
 
   files = parseModelGroupsReadOutput(sh(buildModelGroupsReadScript(dev, SPEC.ownerId)));
@@ -564,7 +564,7 @@ test('CindyCloud: a readable file is merged with a backup; a missing file is sti
   const updated = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: localRemote(), nowMs: Date.parse('2026-12-02T10:00:00.000Z') });
   assert.deepEqual(updated.results.map((r) => r.action), ['updated']);
   assert.ok(existsSync(join(ownerDir, 'model-groups.json.bak-2026-12-02T10-00-00-000Z')));
-  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).routes.map((r) => r.id), [LEAD_AGENT.id, 'praise-handtest']);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).routes.map((r) => r.id), ['praise-handtest', LEAD_AGENT.id]);
 
   const again = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: localRemote() });
   assert.deepEqual(again.results.map((r) => r.action), ['unchanged']);

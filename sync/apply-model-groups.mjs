@@ -6,10 +6,11 @@
  * `<Cindy data dir>/owners/<owner>/model-groups.json` and re-reads the file when it changes, so writing it is enough.
  *
  * Merge rules (per target file):
- *   - routes whose id is in this device's list are replaced by the definition (same id = overwrite);
- *   - definition routes the file does not have yet are appended in definition order;
+ *   - this device's definition routes go first, in definition order (the Cindy model picker lists routes in file
+ *     order, so `praise-decide` sits at the top; 2026-12-05 user request); same id = overwrite;
  *   - other `praise-` routes (dropped from the definition or not meant for this device) are removed;
- *   - every other route and every other top-level field (Lead Agent, sourceRoutes, hiddenAuto, ...) stays as is.
+ *   - every other route follows in its original order, and every other top-level field (Lead Agent, sourceRoutes,
+ *     hiddenAuto, ...) stays as is.
  * Nothing is written when the routes are already equal, so a second run leaves the file byte-for-byte unchanged.
  * Before overwriting an existing file a copy is kept next to it as `model-groups.json.bak-<time>`.
  *
@@ -136,22 +137,12 @@ export function selectRoutesForDevice(spec, deviceName) {
 export function mergeModelGroups(existing, routes, prefix) {
   const base = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {};
   const before = Array.isArray(base.routes) ? base.routes : [];
-  const managed = new Map(routes.map((r) => [r.id, r]));
-  const placed = new Set();
-  const next = [];
+  const next = [...routes];
   for (const route of before) {
     const id = route && typeof route === 'object' ? route.id : undefined;
-    if (typeof id === 'string' && managed.has(id)) {
-      if (placed.has(id)) continue;
-      next.push(managed.get(id));
-      placed.add(id);
-    } else if (typeof id === 'string' && id.startsWith(prefix)) {
-      continue;
-    } else {
-      next.push(route);
-    }
+    if (typeof id === 'string' && id.startsWith(prefix)) continue;
+    next.push(route);
   }
-  for (const route of routes) if (!placed.has(route.id)) next.push(route);
   const userRoutes = next.filter((r) => !(r && typeof r === 'object' && r.parent));
   if (userRoutes.length > LIMITS.routes) {
     throw new Error(`合并后路由 ${userRoutes.length} 条，超过 Cindy 上限 ${LIMITS.routes}`);
