@@ -178,9 +178,9 @@ Claude、Codex、Pi、Antigravity 共用工作规则的入口与按需索引在 
 - 代码实现也可以并行：先约定接口和写入所有权，复用项目既有 worktree，或确认写路径互不冲突；同时检查生成文件、测试服务、数据库、缓存和输出目录的共享影响，存在争用时隔离或排序执行，其他分支继续推进。汇收后验证整合结果，不能以各分支单独通过代替兼容性验收。
 - 给运行中的 Agent 补充事实用当前宿主的消息工具；给已空闲的 Agent 续作用能启动新轮的工具。当前 Cindy 接口对应 `send_message` 与 `followup_task`；其他宿主按实际工具 schema 选择，不照搬工具名。结果齐备后去重、裁决冲突、验收并结束工作；使用宿主实际支持的结束机制，没有关闭接口时不得声称已关闭线程。失败显式回报，修正对应分支，不盲目重启全体 Agent。
 
-- 默认派 `codex` subagent：`model=gpt-5.6-luna`、`effort=max`、`provider_id=xd`（Cindy AI）。
+- 默认派 `codex` subagent：`model=gpt-5.6-luna`、`effort=max`、`provider_id=codex`（用户号池）。Cindy AI（`xd`）只用国模，GPT 不走 Cindy AI（2026-12-05 用户定）。
 - 当前路由没有 `max` 能力时，降为同模型 `effort=xhigh`；不要因为 effort 降级就静默换模型。
-- Cindy AI 路由不可用时，才切到用户号池：同一 `gpt-5.6-luna`，`provider_id=codex`，优先保持 `max`，不支持时用 `xhigh`。
+- 用户号池不可用时停下报告，不改走 Cindy AI 的 GPT。
 - “骨折 GPT”禁用：任何 `tier=budget` / `codex/` 折扣 GPT 路由都不得作为默认或 fallback；不得以 `BUDGET_MODEL_REQUIRES_API_MODE` 为由偷偷改用另一模型。
 - 仅当当前 native subagent 接口支持显式传入 model/provider/effort 时执行上述路由；先按宿主提供的模型发现能力核对可用性。若接口未暴露这些参数，必须报告能力缺口，不得声称已锁定 Luna，也不得用 Orca worker 冒充 native subagent；来源不可用时不猜 provider、不静默替换。
 

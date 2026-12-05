@@ -66,6 +66,8 @@
 
 用对应通道派工，用户点名的模型优先。
 
+**Cindy AI 只用国模**（2026-12-05 用户定）：Cindy AI（`provider_id=xd`）只用国产模型（DeepSeek、千问、MiMo、GLM 等）。Claude、GPT、Gemini、Grok 等海外模型一律不走 Cindy AI，用用户自己的订阅（Claude 走 `praise-cloud` / `bwh-la` / PC Antigravity，GPT 走 `art-cindy`，Gemini 走 PC Antigravity）。派 Worker、开会话、设定时任务都适用；用户点名海外模型时也走自己的订阅，不走 Cindy AI。
+
 | 任务 | 通道 | 路由 / 入口 |
 |---|---|---|
 | 主控（lead）会话，含 BUILD 开 lead | 独立 Cindy 会话 `send_to_session` | `praise-decide` |
