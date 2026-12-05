@@ -66,7 +66,7 @@ flowchart LR
    - 当主控（lead）自身的模型跑在远程网关（如 `praise-cloud` 或 `bwh-la`）时，Cindy 平台限制该 lead **不能**用 `create_worker(execution_device_id=<另一台机器>)` 把 Orca Worker 放到第三台电脑。
    - 因此：
      - **读本机工作树的审查 / 单测 / 小修改**：用 `create_worker`，只传 `model_group`（`praise-review`、`praise-e2e` 等），不传 `execution_device_id`（留在本机硬盘，宿主也不允许它和 `model_group` 同传）。
-     - **把 PR 开发分流到 `m4-pro`**：`send_to_session` 只有本机新建才支持 `model_group`；从 `m3max` 跨机在 `m4-pro` 上新建时，按路由定义里该路由的第一个候选显式传模型，并在派发说明里写明（见 `rules-lib/orca-model-routing-detail.md` 第 6 条）。
+     - **把 PR 开发分流到 `m4-pro`**：`send_to_session` 新建传 `model_group`；从 `m3max` 跨机在 `m4-pro` 上新建要目标电脑的 Cindy 支持，做不到时按 `rules-lib/orca-model-routing-detail.md` 第 6 条的兜底显式传模型，并在派发说明里写明。
      - **把测试送到 `praise-cloud` / `praise-playstation`**：在本机跑 `fleet-pr-test.sh`（确定性脚本，不占模型）；只有需要在测试机上交互排查时，才用 `send_to_session` 在 `GoogleCloud` / `Playstation` 上开会话。
 
 ---

@@ -6,7 +6,7 @@
 - 派给 Worker、子代理、执行会话的任务默认带这组禁做，除非任务本身就是它：不在主检出跑 `git clean`、`git reset --hard`、`git stash`、`git checkout -- .`；不删未入库文件（`.cindy-worktrees/`、`_tmp/` 曾被 `git clean -ffd` 误删）；只写分配给它的工作树和目标仓 `_tmp/`，不往 `/tmp` 写交付物；`kill`/`pkill` 只针对自己启动的进程。
 - 额度用完或换网关时 lead 不换人（2026-11-01 用户在 3 个会话里纠正）：lead 继续当 lead，只把用不了的执行会话换成备选网关上的新会话，新会话确认接上进度后再归档旧执行会话。只有用户明确说「你来接替 lead」时，新会话才接任，确认接上后归档旧 lead。置顶的会话不归档。
 - 异步回执：拿到成功回执才算派出或送达。给忙碌的会话发消息，回执是 queued 就已送达，不重发；要改内容用排队消息的 update 或 steer。
-- Lead 模型由各台电脑上的 Cindy 模型组「Lead Agent」决定（2026-11-15 用户定）。跨机派工及模型位置先查 `global-rules/fleet-topology.md` 与 `rules-lib/orca-model-routing-detail.md`。
+- Lead 模型用智能路由 `praise-decide`（2026-12-05 用户定，PraiseZhu/ai-workspace#85；旧的模型组「Lead Agent」不再是 lead 模型来源）。跨机派工及模型位置先查 `global-rules/fleet-topology.md` 与 `rules-lib/orca-model-routing-detail.md`。
 - 派执行会话或实机手测前，按 `rules-lib/env-pitfalls.md` 预检目标设备。
 
 ## 独立会话的命名、分栏与归档

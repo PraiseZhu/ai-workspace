@@ -231,6 +231,7 @@ stat -f '%N %z %Sm' /Users/praise/.codex/AGENTS.md /Users/praise/.codex/config.t
 
 | role / 任务 | 路由 id |
 |------|--------|
+| 主控（lead）会话 | `praise-decide` |
 | `developer`：界面或混合 | `praise-write-ui` |
 | `developer`：逻辑 | `praise-write-logic` |
 | `developer`：小改动 | `praise-small-ui` / `praise-small-logic` |
