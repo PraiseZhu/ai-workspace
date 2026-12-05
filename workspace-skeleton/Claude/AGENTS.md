@@ -38,7 +38,7 @@
 
 | 类型 | 落点 | 谁建 / 谁收 |
 |------|------|-------------|
-| Cindy 会话树 | `<仓>/.cindy-worktrees/<名>/`，分支 `cindy/<名>` | Cindy 产品；不手工搬、删。会话的 PR 合并后由扫地僧归档会话，Cindy 存快照后回收 |
+| Cindy 会话树 | `<仓>/.cindy-worktrees/<名>/`，分支 `cindy/<名>` | Cindy 产品；不手工搬、删。会话按 `rules-lib/sessions.md` 归档，Cindy 存快照后回收 |
 | 创建 PR / Orca / 手工持久树 | `<仓>/.worktrees/<名>/` | `create-pr` / orca-fanout；`cleanup-branch` 收 |
 | review-pr 审查隔离树 | `<仓>/.worktrees/review-pr/pr-<N>/`（detached，不建本地分支） | review-pr；`fix-worktree-cleanup.mjs` 收 |
 | 需要 git 隔离的试验 | `<仓>/.worktrees/test/<名>/` | 手工 / 测试脚本 |
