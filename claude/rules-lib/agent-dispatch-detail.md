@@ -36,7 +36,7 @@ twitter CLI 不可用或需要模型兜底时以这条承接，不静默换用�
 | PR 审查 | 目标仓当前规则与用户明确选择的流程；见 `pr-submit-gate.md`。本地无全局三审，不默认转入批准执行；`submit-pr` 已归档 |
 | review-pr 巡审/预扫 | Review-PR 仓 `SKILL.md` 与 `pr-rules.json`（R1 预扫已落地；巡审会话由 mini schedule 预设跑在 `deepseek/deepseek-v4-pro`，`prescan.enabled` 默认关闭） |
 
-**网关例外（2026-11-01/02 实测，2026-11-22 钩子已适配）**：lead 跑在 Cindy AI 网关（xd）上时，裸 `model: "sonnet"` 会报 400 Invalid model name。
+**网关例外（2026-11-01/02 实测，2026-11-22 钩子已适配；2026-12-05 起 Cindy AI 只用国模，lead 不再跑在 Cindy AI 的 Claude 上，本条只在旧会话遇到时适用）**：lead 跑在 Cindy AI 网关（xd）上时，裸 `model: "sonnet"` 会报 400 Invalid model name。
 遇到这个错误不要反复重试：T1–T4 任务改派 Orca Worker（按 `orca-model-routing.md` 选智能路由），或在派发说明里写明原因后传完整模型 ID（如 `claude-sonnet-5` / `anthropic/claude-sonnet-5-5`）或改用 `opus`。
 `pre-agent-model-tier` hook 现已放行同档完整模型 ID 及 `sonnet` 档在网关上的 `opus` 降级兜底，不会再死锁。
 

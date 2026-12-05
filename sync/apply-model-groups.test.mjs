@@ -132,6 +132,13 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   for (const id of ['praise-write-ui', 'praise-write-logic', 'praise-small-ui', 'praise-small-logic']) {
     assert.ok(byId[id].candidates.every((c) => c.providerId !== 'xd'), `${id} 不应含 Cindy AI 来源`);
   }
+  // 2026-12-05 user rule: Cindy AI (xd) serves Chinese models only — no Claude, GPT, Gemini or Grok through it
+  const DOMESTIC = /^(deepseek|qwen|xiaomi|z-ai|moonshotai|minimax|baidu|bytedance|tencent|stepfun)\//;
+  for (const route of Object.values(byId)) {
+    for (const c of route.candidates ?? []) {
+      if (c.providerId === 'xd') assert.match(c.model, DOMESTIC, `${route.id} 的 Cindy AI 来源 ${c.model} 不是国模`);
+    }
+  }
   assert.deepEqual(byId['praise-small-logic'].candidates, byId['praise-write-logic'].candidates);
   assert.equal(byId['praise-small-logic'].effort, 'medium');
   // PraiseZhu/ai-workspace#85 SC1: lead route — the user's own Opus 5.5 and Gemini 4 Neon, highest effort each source allows
@@ -168,7 +175,6 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     [
       ['gpt-6-luna', DEV['M4 PRO']],
       ['gemini-4-hydrogen', DEV.PC],
-      ['openai/gpt-6-luna', 'local'],
     ],
   );
   assert.deepEqual(
