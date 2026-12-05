@@ -110,7 +110,7 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   assert.deepEqual(byId['praise-write-ui'], {
     id: 'praise-write-ui',
     name: 'Build UI',
-    strategy: 'order',
+    strategy: 'cheapest',
     candidates: [
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud },
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'] },
@@ -145,13 +145,14 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   assert.deepEqual(byId['praise-decide'], {
     id: 'praise-decide',
     name: 'Decide',
-    strategy: 'order',
+    strategy: 'cheapest',
     candidates: [
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud, effort: 'xhigh' },
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'], effort: 'xhigh' },
-      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'high' },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'xhigh' },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'xhigh' },
     ],
+    effort: 'xhigh',
   });
   assert.deepEqual(byId['praise-review'].candidates[0], {
     agentKind: 'acp',
@@ -159,17 +160,23 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     model: 'gemini-4-neon',
     agentDeviceId: DEV.PC,
   });
-  assert.deepEqual(byId['praise-review'].candidates[2], {
+  assert.deepEqual(byId['praise-review'].candidates[1], {
     agentKind: 'pi',
     providerId: 'xd',
     model: 'deepseek/deepseek-flash:discount',
     effort: 'max',
   });
-  assert.equal(byId['praise-review-deep'].effort, undefined);
-  assert.deepEqual(
-    byId['praise-review-deep'].candidates.map((c) => c.effort),
-    ['xhigh', 'high', 'max'],
-  );
+  // 2026-12-06 user edit on M4 PRO: every route picks the cheapest source; Gemini 4 Carbon dropped from both
+  // review routes (same subscription as Neon, and slow); Deep Review must run deeper than Review, not shallower
+  for (const route of Object.values(byId)) assert.equal(route.strategy, 'cheapest', `${route.id} 应为最省钱`);
+  for (const id of ['praise-review', 'praise-review-deep']) {
+    assert.deepEqual(byId[id].candidates.map((c) => c.model), ['gemini-4-neon', 'deepseek/deepseek-flash:discount']);
+  }
+  const RANK = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const neonEffort = (id) => byId[id].candidates[0].effort ?? byId[id].effort;
+  assert.equal(neonEffort('praise-review'), 'high');
+  assert.equal(neonEffort('praise-review-deep'), 'xhigh');
+  assert.ok(RANK.indexOf(neonEffort('praise-review-deep')) > RANK.indexOf(neonEffort('praise-review')));
   assert.deepEqual(
     byId['praise-e2e'].candidates.map((c) => [c.model, c.agentDeviceId ?? 'local']),
     [
