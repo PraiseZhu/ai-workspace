@@ -8,6 +8,14 @@ import { dirname, join, posix, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
+// Fixture repos in this file commit with plain `git`; keep those commits independent of the machine's global git
+// config. M3 MAX sets commit.gpgsign=true, and a signed commit waits on gpg's passphrase prompt until the test times
+// out. Every git child process here inherits process.env, so one GIT_CONFIG_* entry covers all of them.
+const gitConfigIndex = Number(process.env.GIT_CONFIG_COUNT || 0);
+process.env[`GIT_CONFIG_KEY_${gitConfigIndex}`] = 'commit.gpgsign';
+process.env[`GIT_CONFIG_VALUE_${gitConfigIndex}`] = 'false';
+process.env.GIT_CONFIG_COUNT = String(gitConfigIndex + 1);
+
 import {
   FLEET_DEVICES,
   GATEWAY_DEVICES,
