@@ -8,6 +8,7 @@ const ruleDirs = ['global-rules', 'claude/rules', 'claude/rules-lib', 'workspace
 const obsolete = [
   /(?<![\w.-])routing\.json(?![\w.-])/,
   /以 `m1-max` 上的 `agent-secret`/,
+  /要用密钥时 `ssh m4-pro` 后用登录 shell 跑/,
   /Syncthing 同步/,
   /`m1-max`\/`m3max` 开发/,
   /\b(?:KEEL(?:_\w+)?|JEV(?:_\w+)?|pstack_start|pr_open|pr_wait|pr_threads|pr_status|pr_ready|report_mergeable|stopped_after_handoff|verify_current_head)\b/i,
