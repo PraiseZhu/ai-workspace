@@ -68,6 +68,7 @@
 
 | 任务 | 通道 | 路由 / 入口 |
 |---|---|---|
+| 主控（lead）会话，含 BUILD 开 lead | 独立 Cindy 会话 `send_to_session` | `praise-decide` |
 | 推进 issue（一个子 issue 对应一个 PR、一个会话） | 独立 Cindy 会话 `send_to_session`（默认 git + gh） | 按 `~/.claude/rules/orca-model-routing.md` 选 `praise-write-*` / `praise-small-*`，见 `open-issue` §6 |
 | 审查、单测或 e2e | Orca Worker，传 `model_group` | 审查 `praise-review`，高风险 `praise-review-deep`，e2e `praise-e2e` |
 | 电脑操控手测 | Orca Worker 或独立会话 | `praise-handtest`，见 `global-rules/testing-standard.md` |

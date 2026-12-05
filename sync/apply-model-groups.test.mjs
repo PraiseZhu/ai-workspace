@@ -35,6 +35,7 @@ const ALL_IDS = [
   'praise-write-logic',
   'praise-small-ui',
   'praise-small-logic',
+  'praise-decide',
   'praise-review',
   'praise-review-deep',
   'praise-e2e',
@@ -71,7 +72,7 @@ function tmp(t) {
   return root;
 }
 
-test('definition: 8 routes, valid against Cindy limits, every device known', () => {
+test('definition: 9 routes, valid against Cindy limits, every device known', () => {
   assert.equal(validateRoutesSpec(SPEC), true);
   assert.deepEqual(
     SPEC.routes.map((r) => r.id),
@@ -114,15 +115,37 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud },
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'] },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC },
-      { agentKind: 'cc', providerId: 'xd', model: 'anthropic/claude-opus-5-5' },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
     ],
     effort: 'high',
   });
-  // "同 praise-write-ui" with its own effort
-  assert.deepEqual(byId['praise-small-ui'].candidates, byId['praise-write-ui'].candidates);
+  // PraiseZhu/ai-workspace#85 SC2: the user's 2026-12-05 edit on M4 PRO — Tweak UI is Build UI without Neon
+  assert.deepEqual(byId['praise-small-ui'].candidates, byId['praise-write-ui'].candidates.slice(0, 3));
   assert.equal(byId['praise-small-ui'].effort, 'medium');
+  assert.deepEqual(
+    byId['praise-write-logic'].candidates.map((c) => [c.providerId, c.model, c.agentDeviceId]),
+    [
+      ['art-cindy', 'gpt-6.2-sol', DEV['M4 PRO']],
+      [ANTIGRAVITY, 'gemini-4-neon', DEV.PC],
+    ],
+  );
+  for (const id of ['praise-write-ui', 'praise-write-logic', 'praise-small-ui', 'praise-small-logic']) {
+    assert.ok(byId[id].candidates.every((c) => c.providerId !== 'xd'), `${id} 不应含 Cindy AI 来源`);
+  }
   assert.deepEqual(byId['praise-small-logic'].candidates, byId['praise-write-logic'].candidates);
   assert.equal(byId['praise-small-logic'].effort, 'medium');
+  // PraiseZhu/ai-workspace#85 SC1: lead route — the user's own Opus 5.5 and Gemini 4 Neon, highest effort each source allows
+  assert.deepEqual(byId['praise-decide'], {
+    id: 'praise-decide',
+    name: 'Decide',
+    strategy: 'order',
+    candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud, effort: 'xhigh' },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'], effort: 'xhigh' },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'high' },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'xhigh' },
+    ],
+  });
   assert.deepEqual(byId['praise-review'].candidates[0], {
     agentKind: 'acp',
     providerId: ANTIGRAVITY,
@@ -200,6 +223,7 @@ test('display names are the short English set, in definition order', () => {
       ['praise-write-logic', 'Build Logic'],
       ['praise-small-ui', 'Tweak UI'],
       ['praise-small-logic', 'Tweak Logic'],
+      ['praise-decide', 'Decide'],
       ['praise-review', 'Review'],
       ['praise-review-deep', 'Deep Review'],
       ['praise-e2e', 'E2E'],
@@ -233,7 +257,7 @@ test('applying on M1 MAX removes every praise-* copy, keeps Lead Agent and src: 
   const backups = readdirSync(ownerDir).filter((n) => n.includes('.bak-'));
   assert.equal(backups.length, 1);
   const backedUp = JSON.parse(readFileSync(join(ownerDir, backups[0]), 'utf8'));
-  assert.equal(backedUp.routes.length, 10);
+  assert.equal(backedUp.routes.length, ALL_IDS.length + 2);
 
   const second = applyModelGroups({ repoRoot: REPO_ROOT, platform: 'darwin', homeDir: home, device: 'm1-max' });
   assert.equal(second.results[0].action, 'unchanged');
@@ -262,7 +286,7 @@ test('CindyCloud gets only praise-handtest and no anthropic or Antigravity sourc
 });
 
 // SC1
-test('merge keeps Lead Agent verbatim, replaces the old praise-review, adds the other 7; second run is byte-identical', (t) => {
+test('merge keeps Lead Agent verbatim, replaces the old praise-review, adds the other 8; second run is byte-identical', (t) => {
   const root = tmp(t);
   const file = join(root, 'model-groups.json');
   const original = { routes: [LEAD_AGENT, OLD_REVIEW], hiddenAuto: ['auto:x'] };
@@ -281,7 +305,7 @@ test('merge keeps Lead Agent verbatim, replaces the old praise-review, adds the 
   assert.equal(after.routes[1].name, 'Review');
   assert.equal(after.routes[1].candidates[0].model, 'gemini-4-neon');
   assert.deepEqual(after.routes.map((r) => r.id).sort(), [LEAD_AGENT.id, ...ALL_IDS].sort());
-  assert.equal(after.routes.length, 9);
+  assert.equal(after.routes.length, ALL_IDS.length + 1);
 
   const bytes = readFileSync(file);
   const backupsBefore = readdirSync(root).filter((n) => n.includes('.bak-')).length;

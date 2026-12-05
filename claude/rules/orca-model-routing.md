@@ -2,12 +2,13 @@
 
 派 Orca Worker 前读本文件。跨电脑新建执行会话、用户点名模型、路由缺失或改派工模型时，先读 `rules-lib/orca-model-routing-detail.md`。
 
-2. **一律传 `model_group`**：每个 Worker 传 `model_group: "<路由 id>"`。宿主不允许它和 `agent`、`model`、`provider_id`、`agent_device_id`、`execution_device_id` 同传，这几项都不传；强度已写在路由里，不另传 `effort`（用户点名强度时除外）。
+2. **一律传 `model_group`**：每个 Worker 传 `model_group: "<路由 id>"`，不同传 `agent`、`model`、`provider_id`、`agent_device_id`、`execution_device_id`；强度已写在路由里，不另传 `effort`（用户点名强度时除外）。
 
 3. **角色 → 路由**：
 
    | 角色 / 任务 | 路由 id |
    |---|---|
+   | 主控（lead）会话 | `praise-decide` |
    | developer：写界面或混合 | `praise-write-ui` |
    | developer：写逻辑 | `praise-write-logic` |
    | developer：小改动（单文件、几行、无新逻辑） | `praise-small-ui` / `praise-small-logic`（按界面 / 逻辑分） |

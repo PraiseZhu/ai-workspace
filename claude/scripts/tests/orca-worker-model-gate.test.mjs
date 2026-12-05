@@ -63,12 +63,12 @@ test('model、effort、model_group 都没有时拦下，拦截原因列出 prais
   });
 });
 
-test('读仓内真实路由定义 sync/model-groups.routes.json 时，拦截原因列出全部 8 条 praise-* 路由', () => {
+test('读仓内真实路由定义 sync/model-groups.routes.json 时，拦截原因列出全部 9 条 praise-* 路由', () => {
   const real = resolve(HERE, '..', '..', '..', 'sync', 'model-groups.routes.json');
   const res = runHook({ tool_name: CREATE, tool_input: { role: 'reviewer', label: 'rv' } }, { routesPath: real });
   const reason = res.deny.hookSpecificOutput.permissionDecisionReason;
   for (const id of ['praise-write-ui', 'praise-write-logic', 'praise-small-ui', 'praise-small-logic',
-    'praise-review', 'praise-review-deep', 'praise-e2e', 'praise-handtest']) {
+    'praise-decide', 'praise-review', 'praise-review-deep', 'praise-e2e', 'praise-handtest']) {
     assert.ok(reason.includes(id), `拦截原因缺 ${id}：${reason}`);
   }
 });
