@@ -4,7 +4,7 @@
 
 ## 做这些事之前先读
 
-- 开 PR、推送、转 Ready、合并、等 CI、改可见界面或交截图/demo：先读 `rules-lib/pr-discipline.md`。开 PR 前跑 `check-pr-issue.sh` 和 `check-pr-body.sh --stage open`，等 CI 用 `wait-ci.mjs`。合并 `ai-workspace` 前读 PraiseWatch 写在当前 head 上的 `local-review` 档位。改 skill 走 PR，禁止直推 main。
+- 开 PR、推送、转 Ready、合并、等 CI、改可见界面或交截图/demo：先读 `rules-lib/pr-discipline.md`。开 PR 前跑 `check-pr-issue.sh` 和 `check-pr-body.sh --stage open <owner/repo#PR> <owner/repo#issue>`，等 CI 用 `wait-ci.mjs`。合并 `ai-workspace` 前读 PraiseWatch 写在当前 head 上的 `local-review` 档位。改 skill 走 PR，禁止直推 main。
 - 建、改或推进任务 issue，写 PR 正文、清单或验收条目：先读 `global-rules/task-issue-detail.md`。
 - 跨设备派工、选网关或测试机：先读 `global-rules/fleet-topology.md`。`m1-max` 只做交互入口，主控与执行会话默认开在 `m3max`（第一主力），满了分流 `m4-pro`（第二主力）。
 - 写测试用例与判据、按 SC 验收或跨机送测：先读 `global-rules/testing-standard.md`。

@@ -59,3 +59,20 @@ test('device role keywords appear only in fleet-topology and one CLAUDE summary'
     keywords: ['只做交互入口', '第一主力', '第二主力'],
   }]);
 });
+
+test('global-rules check-pr-body.sh --stage open includes both PR and issue args', () => {
+  const hits = [];
+  const failures = [];
+  for (const { path, lines } of readRules('global-rules')) {
+    for (const [index, line] of lines.entries()) {
+      for (const match of line.matchAll(/check-pr-body\.sh --stage open([^\n`]*)/g)) {
+        hits.push(path + ':' + (index + 1));
+        if (!/^ <[^>]+> <[^>]+#[^>]+>/.test(match[1])) {
+          failures.push(path + ':' + (index + 1) + ': ' + match[0]);
+        }
+      }
+    }
+  }
+  assert.ok(hits.length > 0, 'expected at least one check-pr-body.sh --stage open reference in global-rules');
+  assert.deepEqual(failures, []);
+});
