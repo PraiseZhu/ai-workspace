@@ -37,6 +37,9 @@ function initTempGitRepo(repoDir) {
   execFileSync('git', ['init', '-b', 'feat/demo'], { cwd: repoDir, stdio: 'ignore' });
   execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir, stdio: 'ignore' });
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir, stdio: 'ignore' });
+  // Fixture commits must not depend on the machine's global git config: M3 MAX sets commit.gpgsign=true,
+  // and a signed commit waits on gpg's passphrase prompt until the test times out.
+  execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: repoDir, stdio: 'ignore' });
   writeFileSync(join(repoDir, 'app.js'), 'export const v = 1;\n', 'utf8');
   execFileSync('git', ['add', 'app.js'], { cwd: repoDir, stdio: 'ignore' });
   execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });

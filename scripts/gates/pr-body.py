@@ -1,0 +1,494 @@
+#!/usr/bin/env python3
+"""PR 正文和任务 issue 逐段对应（task-pr/v1，2026-10-26）。
+
+make-pr-body.sh 和 check-pr-body.sh 都调这里：
+  make  <owner/repo#号> [--no-closes] [--repo-template <文件>]
+        读 issue，打印按 templates/pr-body.md 预填的正文骨架（2026-11-29 起按人读顺序，含「界面证据」段）。
+  make  <owner/repo#号> --refresh <现有正文文件> [--evidence <证据文件>]
+        issue 的 SC 改过之后用：按 issue 当前的 SC 清单重排「验收对照」表，其余段落原样保留。
+        每行的状态和证据依次取：证据文件 > 现有正文里同编号的行 > 「待验证 / —」。
+        证据文件每行一条：`SC<n> | 状态 | 证据`（也可用制表符分隔）。
+  check --stage open|ready <正文文件 | owner/repo#PR号> <owner/repo#号>
+        open：开 PR 前跑；ready：转 Ready 前跑。不通过退出码 1，逐条打印原因。
+  make 和 check 都可加 --issue-file <文件>：issue 正文从本地文件读，不调 gh（离线检查、示例和测试用）。
+  「界面证据」段只生成、不检查（2026-11-29 用户定：要自动化流程，不要自动化拦截）。
+"""
+from datetime import datetime
+import json
+import re
+import subprocess
+import sys
+
+REF_RE = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]+)$")
+SC_LINE_RE = re.compile(r"^\s*[-*]\s*(?:\[[ xX]\])?\s*(?:\*\*)?(SC([0-9]+)\b.*)$")
+ROW_RE = re.compile(r"^\|\s*(?:\*\*)?SC([0-9]+)\b")
+SECTIONS = ["改了什么", "范围对照", "验收对照", "定下的决定", "未执行的验证", "风险与回滚"]
+STATUSES = {"待验证", "通过", "未通过", "人工手测"}
+EXTERNAL_ACCEPTANCE_RE = re.compile(r"在\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*\s*上验收")
+STATUS_HINT = "状态：待验证（仅 Draft）/ 通过 / 未通过 / 人工手测；由外部 PR 验收的项写「在 owner/repo#PR号 上验收」，填写完整仓库和实际 PR 号。这表示验收归属，不表示已通过。"
+EMPTY_EVIDENCE = {"", "—", "-", "–", "无"}
+DECISION_ITEMS = {
+    "issue「待定问题」里定的": "<列出已写回 issue 的决定，没有写「无」>",
+    "写代码时自己定的": "<列出 issue 没写到的默认值、兜底做法或取舍，最多 3 条，每条一句话写原因。没有写「无」>",
+}
+UNRUN_HINT = "另写 1 条：检查全绿也覆盖不到、最可能出事的场景。"
+ROLLOUT_REPO = "PraiseZhu/ai-workspace"
+ROLLOUT_LAST_SEEN_OPEN_AT = "2026-12-04T10:54:10Z"
+ROLLOUT_QUERY = """
+query {
+  repository(owner: "PraiseZhu", name: "ai-workspace") {
+    issue(number: 75) {
+      closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
+        nodes { mergedAt repository { nameWithOwner } }
+      }
+    }
+  }
+}
+"""
+PLACEHOLDERS = [
+    "<无 / 等 #PR号", "<对应 issue", "<文件或模块>", "<改了什么>", "<issue 原文>", "<抄 issue",
+    "<无 /", "<有具体依据", "<issue「待定问题」", "<owner/repo>",
+    "<列出已写回 issue", "<列出 issue 没写到的",
+]
+
+
+# 合并顺序（2026-11-08 用户定，PraiseZhu/praise-merge#38）：Mivo 的 PR 正文必须有一行「合并顺序：」，
+# 合并伙伴按它排队自动合本人 PR。写法与 praise-merge src/merge-order.mjs 一致：「无」/「无依赖」，或写出 #号 / owner/repo#号。
+ORDER_REPOS = {"xindong/mivo-canvas-plugin"}
+ORDER_LINE_RE = re.compile(r"^\s*(?:[-*]\s*)?合并顺序\s*[：:]\s*(.*?)\s*$")
+ORDER_REF_RE = re.compile(r"(?:([\w.-]+/[\w.-]+))?#(\d+)")
+ORDER_NONE_RE = re.compile(r"^(无|无依赖|none)(?:[\s，,。.（(].*)?$", re.I)
+ORDER_HINT = "合并顺序：<无 / 等 #PR号 合入后>"
+
+
+def needs_order(repo):
+    return repo.lower() in ORDER_REPOS
+
+
+def select_order_problem(body):
+    """正文「合并顺序：」一行的问题；没问题返回 None。"""
+    lines = [m for m in (ORDER_LINE_RE.match(l) for l in strip_comments(body).splitlines()) if m]
+    if not lines:
+        return "缺一行「合并顺序：」（合并伙伴按它排队：没有依赖写「合并顺序：无」，有依赖写「合并顺序：等 #PR号 合入后」）"
+    if len(lines) > 1:
+        return f"「合并顺序：」有 {len(lines)} 行，只能有一行"
+    value = lines[0].group(1)
+    if "<" in value:
+        return f"「合并顺序：{value}」还是占位，填成「无」或「等 #PR号 合入后」"
+    if not ORDER_REF_RE.search(value) and not ORDER_NONE_RE.match(value):
+        return f"「合并顺序：{value}」看不懂：没有依赖写「无」，有依赖写 #PR号 或 owner/repo#PR号"
+    return None
+
+
+def fail(msg):
+    print(f"❌ {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def parse_ref(ref, what):
+    m = REF_RE.match(ref or "")
+    if not m:
+        fail(f"{what}格式必须是 owner/repo#号（当前：'{ref}'）")
+    return m.group(1), m.group(2)
+
+
+def gh_view(kind, ref, fields):
+    repo, num = parse_ref(ref, "issue " if kind == "issue" else "PR ")
+    try:
+        out = subprocess.run(["gh", kind, "view", num, "-R", repo, "--json", fields], capture_output=True, text=True, check=True).stdout
+        return json.loads(out)
+    except (subprocess.CalledProcessError, FileNotFoundError, ValueError):
+        fail(f"读不到 {kind} {ref}（不存在、无权限或 gh 不可用）")
+
+
+def issue_body_of(ref, issue_file):
+    """issue 正文：给了 --issue-file 就读本地文件，否则用 gh 读。"""
+    parse_ref(ref, "issue ")
+    if not issue_file:
+        return gh_view("issue", ref, "body").get("body") or ""
+    try:
+        with open(issue_file, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        fail(f"读不到 issue 文件 {issue_file}")
+
+
+def pop_issue_file(args):
+    """从参数里取出 --issue-file <文件>，返回 (剩下的参数, 文件或 None)。"""
+    rest, issue_file = [], None
+    it = iter(args)
+    for a in it:
+        if a == "--issue-file":
+            issue_file = next(it, None)
+            if not issue_file:
+                fail("--issue-file 后面要跟文件路径")
+        else:
+            rest.append(a)
+    return rest, issue_file
+
+
+def strip_comments(text):
+    return re.sub(r"<!--.*?-->", "", text, flags=re.S)
+
+
+def sections(body, level="## "):
+    """按标题切段：{标题: 正文}。只认行首的指定级别标题。"""
+    out, cur = {}, None
+    for line in body.splitlines():
+        if line.startswith(level) and not line.startswith(level + "#"):
+            cur = line[len(level):].strip()
+            out.setdefault(cur, [])
+        elif cur is not None:
+            out[cur].append(line)
+    return {k: "\n".join(v) for k, v in out.items()}
+
+
+def section_by_prefix(secs, prefix):
+    for k, v in secs.items():
+        if k.startswith(prefix):
+            return v
+    return None
+
+
+def select_issue_scs(issue_body):
+    """issue 验收标准里的 SC 行：[(编号, 原文)]。"""
+    secs = sections(strip_comments(issue_body))
+    text = section_by_prefix(secs, "验收标准") or section_by_prefix(secs, "整体验收") or ""
+    scs = []
+    for line in text.splitlines():
+        m = SC_LINE_RE.match(line)
+        if m:
+            scs.append((int(m.group(2)), m.group(1).replace("**", "").strip()))
+    return scs
+
+
+def to_cell(text):
+    return text.replace("|", "\\|").strip()
+
+
+def to_bullets(text, fallback):
+    lines = [l.strip() for l in strip_comments(text or "").splitlines() if l.strip()]
+    lines = [l[2:].strip() if l[:2] in ("- ", "* ") else l for l in lines]
+    return "；".join(l.rstrip("。；;") for l in lines) + "。" if lines else fallback
+
+
+# refresh：issue 的 SC 改了以后重排验收对照表（2026-11-13 复盘第 6 项：手写脚本按句子替换，句子一改就断）
+
+SC_TOKEN_RE = re.compile(r"^\s*[-*]\s*(?:\[[ xX]\])?\s*(?:\*\*)?(SC([0-9]+[a-z]?)(?![\w]).*)$")
+ROW_TOKEN_RE = re.compile(r"^\|\s*(?:\*\*)?SC([0-9]+[a-z]?)(?![\w])")
+TABLE_HEAD_RE = re.compile(r"^\|\s*验收项\s*\|\s*状态\s*\|\s*证据\s*\|\s*$")
+
+
+def select_issue_sc_tokens(issue_body):
+    """issue 验收标准里的 SC 行：[(编号, 原文)]，编号含 SC2a 这类字母后缀。"""
+    secs = sections(strip_comments(issue_body))
+    text = section_by_prefix(secs, "验收标准") or section_by_prefix(secs, "整体验收") or ""
+    return [(m.group(2), m.group(1).replace("**", "").strip()) for m in map(SC_TOKEN_RE.match, text.splitlines()) if m]
+
+
+def to_row_cells(line):
+    cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip())]
+    return cells[1:-1] if len(cells) >= 2 and cells[0] == "" and cells[-1] == "" else cells
+
+
+def select_evidence(lines):
+    """{编号: (状态, 证据)}，来自现有表格行或证据文件行。"""
+    out = {}
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        if "\t" in line and not line.startswith("|"):
+            cells = [c.strip() for c in line.split("\t")]
+        else:
+            cells = to_row_cells(line if line.startswith("|") else f"| {line} |")
+        m = re.match(r"^(?:\*\*)?SC([0-9]+[a-z]?)(?![\w])", cells[0]) if cells else None
+        if not m or len(cells) < 3:
+            continue
+        out[m.group(1)] = (cells[-2], cells[-1])
+    return out
+
+
+def refresh(ref, body_path, evidence_path, issue_file=None):
+    with open(body_path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    start = next((i for i, l in enumerate(lines) if TABLE_HEAD_RE.match(l)), None)
+    if start is None:
+        fail(f"{body_path} 里找不到「| 验收项 | 状态 | 证据 |」表头")
+    end = start + 1
+    while end < len(lines) and lines[end].lstrip().startswith("|"):
+        end += 1
+    old = select_evidence(l for l in lines[start + 2:end] if ROW_TOKEN_RE.match(l))
+    given = {}
+    if evidence_path:
+        with open(evidence_path, encoding="utf-8") as f:
+            given = select_evidence(f.read().splitlines())
+    scs = select_issue_sc_tokens(issue_body_of(ref, issue_file))
+    if not scs:
+        fail(f"issue {ref} 的验收标准没有 SC<n> 编号项，先补齐 issue")
+    ids = [n for n, _ in scs]
+    for n in [n for n in given if n not in ids]:
+        print(f"⚠️  证据文件里的 SC{n} 不在 issue 里，没用上", file=sys.stderr)
+    for n in [n for n in old if n not in ids]:
+        print(f"⚠️  正文原有的 SC{n} 已不在 issue 里，已删掉这一行", file=sys.stderr)
+    rows = []
+    for n, text in scs:
+        status, evidence = given.get(n) or old.get(n) or ("待验证", "—")
+        if n not in given and n not in old:
+            print(f"⚠️  SC{n} 是新出现的，先填了「待验证」", file=sys.stderr)
+        rows.append(f"| {to_cell(text)} | {status} | {evidence} |")
+    print("\n".join(lines[:start + 2] + rows + lines[end:]))
+
+
+# make
+
+UI_TIERS = ("不涉及", "样式", "交互")
+
+
+def to_ui_block(issue_secs, repo):
+    """「界面证据」段骨架：issue「界面与交互预期」首行写了档位就照抄档位，否则给三选一占位。"""
+    first = next((l.strip() for l in strip_comments(section_by_prefix(issue_secs, "界面与交互预期") or "").splitlines() if l.strip()), "")
+    tier = next((t for t in UI_TIERS if first.startswith(t)), None)
+    if tier == "不涉及":
+        return [first]
+    head = tier or "<第一行写档位，三选一：「不涉及：<原因>」/「样式」/「交互」，和 issue「界面与交互预期」一致。不涉及就删掉下面几行。>"
+    # 三问与 templates/pr-body.md「界面证据」段同文（2026-12-03 用户定：靠 agent 自觉判档，不加检查）
+    lines = [head, "",
+             "1. 有没有部件多了、少了，或换了一种样子（选中、禁用、隐藏、出错、加载中、空白等）？<是 / 否>",
+             "2. 有没有从一个界面进到另一个界面再回来（面板、弹窗、子页、返回）？<是 / 否>",
+             "3. 用户要连续操作几步才能看到改动结果？<是 / 否>", "",
+             "<任一「是」就是交互档；都「否」是样式档；拿不准按交互档。>", "",
+             "| 改前 | 改后 |", "|---|---|", "| <截图> | <截图> |", "",
+             "截图说明：<按哪条设计规范改的；在什么环境截的；哪些真实场景没覆盖。>"]
+    if tier != "样式":
+        lines += ["", f"Demo（只有「交互」档贴）：https://pr-demos.workers.xd-sites.com/#/{repo}/pr-<号>", "",
+                  "- 形态：<issue 形态清单的每一项各对应 demo 哪一页>",
+                  "- 流程：<issue 流程清单的每一条，从哪个真实入口点进去，走到哪个结束态>"]
+    return lines
+
+
+def make(args):
+    args, issue_file = pop_issue_file(args)
+    if not args:
+        fail("用法：make-pr-body.sh <owner/repo#号> [--no-closes] [--repo-template <文件>] [--issue-file <issue 正文文件>]")
+    ref, closes, repo_tpl, body_path, evidence_path = args[0], True, None, None, None
+    rest = args[1:]
+    while rest:
+        a = rest.pop(0)
+        if a == "--no-closes":
+            closes = False
+        elif a == "--repo-template" and rest:
+            repo_tpl = rest.pop(0)
+        elif a == "--refresh" and rest:
+            body_path = rest.pop(0)
+        elif a == "--evidence" and rest:
+            evidence_path = rest.pop(0)
+        else:
+            fail(f"不认识的参数：{a}")
+    if evidence_path and not body_path:
+        fail("--evidence 只能和 --refresh 一起用")
+    if body_path:
+        return refresh(ref, body_path, evidence_path, issue_file)
+    issue_body = issue_body_of(ref, issue_file)
+    scs = select_issue_scs(issue_body)
+    if not scs:
+        fail(f"issue {ref} 的验收标准没有 SC<n> 编号项，先补齐 issue")
+    secs = sections(strip_comments(issue_body))
+    head = [f"任务 issue：{ref}"] + ([f"Closes {ref}"] if closes else [])
+    if needs_order(ref.split("#")[0]):
+        head.append(ORDER_HINT)
+        print("⚠️  填好「合并顺序：」：没有依赖写「无」；要等别的 PR 先合就写「等 #PR号 合入后」（写 PR 号，不是 issue 号）。合并伙伴按它排队自动合。", file=sys.stderr)
+    table = ["| 验收项 | 状态 | 证据 |", "|---|---|---|"] + [f"| {to_cell(t)} | 待验证 | — |" for _, t in scs]
+
+    if repo_tpl:
+        with open(repo_tpl, encoding="utf-8") as f:
+            tpl = f.read()
+        block = "\n".join(["### 验收对照", "", f"<!-- {STATUS_HINT} -->", *table, ""])
+        print("\n".join(head) + "\n\n" + tpl.rstrip() + "\n\n" + block)
+        print("⚠️  目标仓模板：把上面「### 验收对照」挪到验证那一节下面；「明确不包含」抄 issue「不做」。", file=sys.stderr)
+        return
+
+    # issue「目标」新写法先写问题、再写做完后能做到什么：PR 的一句话结论取最后一段。
+    goal_paras = [x for x in re.split(r"\n\s*\n", strip_comments(section_by_prefix(secs, "目标") or "")) if x.strip()]
+    goal = to_bullets(goal_paras[-1] if goal_paras else "", "<对应 issue「目标」，一句话结论：合入后用户能做到什么，或修好了什么。>")
+    not_do = to_bullets(section_by_prefix(secs, "不做"), "无")
+    dep = to_bullets(section_by_prefix(secs, "依赖"), "无")
+    print("\n".join([
+        *head, "",
+        "## 改了什么", "", f"{goal}", "",
+        "- **<变化主题>**：<用户能看到的变化，一句话。>", "",
+        "## 界面证据", "", *to_ui_block(secs, ref.split("#")[0]), "",
+        "## 验收对照", "", f"<!-- {STATUS_HINT} -->", *table, "",
+        "**自动验证**：`<命令>` → <结果>。新测试防的是：<撤掉哪处改动它会失败>。",
+        "**人工实操**：无", "",
+        "## 未执行的验证", "", f"<无 / 哪条 SC 或哪类验证没做、为什么、谁来验、什么时候验。{UNRUN_HINT}>", "",
+        "## 风险与回滚", "",
+        "- 涉及：无",
+        "- 回滚：<revert 本 PR 即可 / 还要做什么>",
+        "- 已知缺口：无", "",
+        "## 范围对照", "",
+        "- 本 PR 改了：`<文件或模块>`：<改了什么>（都在 issue「范围」内）",
+        "- 超出 issue 范围：无",
+        f"- 明确不包含：{not_do}",
+        f"- 依赖：{dep}",
+        "- 老版本兼容：<不影响 / 影响什么、怎么兼容>", "",
+        "## 定下的决定", "", *[f"- {label}：{hint}" for label, hint in DECISION_ITEMS.items()],
+    ]))
+
+
+# check
+
+def github_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return timestamp if timestamp.tzinfo else None
+    except ValueError:
+        return None
+
+
+def rollout_merged_at():
+    try:
+        result = subprocess.run(["gh", "api", "graphql", "-f", f"query={ROLLOUT_QUERY}"],
+                                capture_output=True, text=True, check=True)
+        nodes = json.loads(result.stdout)["data"]["repository"]["issue"]["closedByPullRequestsReferences"]["nodes"]
+        merged = [github_timestamp(node["mergedAt"]) for node in nodes
+                  if node["mergedAt"] and node["repository"]["nameWithOwner"] == ROLLOUT_REPO]
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+        return None
+    return merged[0] if len(merged) == 1 else None
+
+
+def has_decision_content(section, item):
+    if item.group("value").strip():
+        return True
+    for line in section[item.end():].splitlines():
+        if not line.strip():
+            continue
+        return len(line) - len(line.lstrip()) >= item.start("label") - item.start()
+    return False
+
+
+def decision_problems(section, stage, created_at):
+    section = section.expandtabs(4)
+    problems = []
+    for label in DECISION_ITEMS:
+        matches = list(re.finditer(rf"^ *[-*] +(?P<label>{re.escape(label)})[：:](?P<value>.*)$", section, flags=re.M))
+        if not matches:
+            problems.append(f"「定下的决定」缺少「{label}」小项")
+        elif stage == "ready" and not any(has_decision_content(section, item) for item in matches):
+            problems.append(f"「定下的决定」的「{label}」内容未填写。没有内容时写「无」")
+    if not problems or not created_at:
+        return problems
+    merged_at = rollout_merged_at()
+    if merged_at is None:
+        print(f"⚠️  无法确认 {ROLLOUT_REPO}#75 的合入时间，兜底按已确认未合入的时间 {ROLLOUT_LAST_SEEN_OPEN_AT} 判断", file=sys.stderr)
+    legacy_cutoff = merged_at or github_timestamp(ROLLOUT_LAST_SEEN_OPEN_AT)
+    if created_at < legacy_cutoff:
+        for problem in problems:
+            print(f"⚠️  PR 创建于兼容分界 {legacy_cutoff.isoformat()} 之前。{problem}", file=sys.stderr)
+        return []
+    return problems
+
+
+def check(args):
+    args, issue_file = pop_issue_file(args)
+    stage = None
+    if len(args) >= 2 and args[0] == "--stage":
+        stage = args[1]
+        args = args[2:]
+    if stage not in ("open", "ready") or len(args) != 2:
+        fail("用法：check-pr-body.sh --stage open|ready <正文文件 | owner/repo#PR号> <owner/repo#号> [--issue-file <issue 正文文件>]")
+    src, issue_ref = args
+    parse_ref(issue_ref, "issue ")
+    created_at = None
+    if REF_RE.match(src):
+        pr_info = gh_view("pr", src, "body,createdAt" if stage == "ready" else "body")
+        body = pr_info.get("body") or ""
+        created_at = github_timestamp(pr_info.get("createdAt")) if stage == "ready" else None
+    else:
+        try:
+            with open(src, encoding="utf-8") as f:
+                body = f.read()
+        except OSError:
+            fail(f"读不到正文文件 {src}")
+    issue_scs = {n for n, _ in select_issue_scs(issue_body_of(issue_ref, issue_file))}
+    if not issue_scs:
+        fail(f"issue {issue_ref} 的验收标准没有 SC<n> 编号项，先补齐 issue")
+
+    problems = []
+    if needs_order(issue_ref.split("#")[0]):
+        order_problem = select_order_problem(body)
+        if order_problem:
+            problems.append(order_problem)
+    text = strip_comments(body)
+    lines = [l.strip() for l in text.splitlines()]
+    if f"任务 issue：{issue_ref}" not in lines:
+        problems.append(f"缺少一行「任务 issue：{issue_ref}」")
+
+    h2 = sections(text)
+    full = "改了什么" in h2
+    if full:
+        for name in SECTIONS:
+            if name not in h2:
+                problems.append(f"缺「## {name}」段（task-pr/v1）")
+            elif not h2[name].strip():
+                problems.append(f"「## {name}」段是空的，没有内容写「无」")
+        problems.extend(decision_problems(h2.get("定下的决定", ""), stage, created_at))
+        sc_text = h2.get("验收对照", "")
+        unrun = h2.get("未执行的验证", "")
+    else:
+        sc_text = sections(text, "### ").get("验收对照")
+        if sc_text is None:
+            sc_text = ""
+            problems.append("目标仓模板的正文里缺「### 验收对照」小节")
+        unrun = section_by_prefix(sections(text, "### "), "未执行的验证") or ""
+
+    rows = {}
+    for line in sc_text.splitlines():
+        m = ROW_RE.match(line.strip())
+        if not m:
+            continue
+        cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip())[1:-1]]
+        rows[int(m.group(1))] = cells
+    missing = sorted(issue_scs - rows.keys())
+    extra = sorted(rows.keys() - issue_scs)
+    if missing:
+        problems.append("验收对照缺 issue 里的 " + "、".join(f"SC{n}" for n in missing))
+    if extra:
+        problems.append("验收对照多出 issue 里没有的 " + "、".join(f"SC{n}" for n in extra) + "（SC 变了先改 issue）")
+
+    for n in sorted(rows):
+        cells = rows[n]
+        status = cells[1] if len(cells) > 1 else ""
+        evidence = cells[2] if len(cells) > 2 else ""
+        if status not in STATUSES and not EXTERNAL_ACCEPTANCE_RE.fullmatch(status):
+            problems.append(f"SC{n} 状态是「{status}」，只能是 待验证 / 通过 / 未通过 / 人工手测 / 在 owner/repo#PR号 上验收（填写完整仓库和实际 PR 号）")
+            continue
+        if stage != "ready":
+            continue
+        if status in ("待验证", "未通过"):
+            problems.append(f"SC{n} 还是「{status}」，不能转 Ready")
+        if status == "通过" and evidence in EMPTY_EVIDENCE:
+            problems.append(f"SC{n} 写了通过但没有证据（命令 → 结果 → 日志或 CI 链接）")
+        if status == "人工手测" and not re.search(rf"\bSC{n}\b", unrun):
+            problems.append(f"SC{n} 是人工手测，「未执行的验证」里要写谁验、何时验")
+
+    if stage == "ready" and full:
+        left = [p for p in PLACEHOLDERS if p in text]
+        if left:
+            problems.append("还有没填的模板占位：" + "、".join(left))
+
+    if problems:
+        print(f"❌ PR 正文没对上 issue {issue_ref}（{stage} 档）：", file=sys.stderr)
+        for p in problems:
+            print(f"  - {p}", file=sys.stderr)
+        sys.exit(1)
+    print(f"ok: PR 正文对上 issue {issue_ref}（{stage} 档，{len(rows)} 条 SC）")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2 or sys.argv[1] not in ("make", "check"):
+        fail("用法：pr-body.py make|check …")
+    (make if sys.argv[1] == "make" else check)(sys.argv[2:])

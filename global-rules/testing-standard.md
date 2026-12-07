@@ -1,25 +1,25 @@
 # 测试标准与跨机 PR 验证纪律（唯一真源）
 
-> 2026-11-22 用户定。对齐 `xindong/cindy-mivo-plugin` 的交接规则与自动化验收仓 [`PraiseZhu/panoptes`](https://github.com/PraiseZhu/panoptes)（Argus 验收机）的测试标准。任何推进 PR 的执行 Agent 必须在提审 / 转 Ready 前把测试用例、测试判据和跨机验证证据写清楚。
+> 2026-11-22 用户定（2026-12-02 用户定：作者机改为 `m3max` / `m4-pro`，新增 `cindy-linux` 层与电脑操控手测一节，PraiseZhu/ai-workspace#52）。对齐 `xindong/cindy-mivo-plugin` 的交接规则与自动化验收仓 [`PraiseZhu/panoptes`](https://github.com/PraiseZhu/panoptes)（Argus 验收机）的测试标准。任何推进 PR 的执行 Agent 必须在提审 / 转 Ready 前把测试用例、测试判据和跨机验证证据写清楚。
 
 ---
 
 ## 一、总原则：谁改代码，谁把测试用例与判据写到可复现
 
 1. **禁止空口验收**：任何推进 PR 的执行会话，在叫醒主控验收或把 Draft PR 转正式前，必须把每条验收标准（`SC<n>`）对应的具体测试用例、前置条件、操作步骤、预期结果与失败判据写完整。严禁写「功能正常」「体验流畅」「已自测通过」等无法判对错的空话，严禁留 `TODO`。
-2. **证据带命令与退出码**：PR 正文「验收对照」里的每一条「已验证」，都必须附上**实际运行的命令、运行所在设备（如 `m1-max` / `praise-cloud` / `praise-playstation`）和退出码**。静态检查（`tsc` / `lint`）不能冒充运行验证。
+2. **证据带命令与退出码**：PR 正文「验收对照」里的每一条「已验证」，都必须附上**实际运行的命令、运行所在设备（如 `m3max` / `praise-cloud` / `praise-playstation`）和退出码**。静态检查（`tsc` / `lint`）不能冒充运行验证。
 
 ---
 
 ## 二、测试用例七要素契约
 
-Mivo 仓 `canvas`、`joint` 范围的 PR 必须提交 `modules/canvas/docs/pr/<PR号>/review.md` 和 `qa.md`。`mivo`、`docs` 范围只提醒。交接文件使用 `schema: mivo-pr-handoff/v1`，逐项填写 `Q1..Qn`，用 `.github/mivo-review/handoff-check.mjs` 校验。未附交接文件或在其他仓库时，在 PR 正文「验收对照」按同一标准写明：
+新 Mivo 仓 `canvas`、`joint` 范围的 PR 必须提交 `modules/canvas/docs/pr/<PR号>/review.md` 和 `qa.md`。`mivo`、`docs` 范围只提醒。交接文件使用 `schema: mivo-pr-handoff/v1`，逐项填写 `Q1..Qn`，用 `.github/mivo-review/handoff-check.mjs` 校验。未附交接文件或在其他仓库时，在 PR 正文「验收对照」按同一标准写明：
 
 老仓遗留 PR 仍用迁移前的交接路径 `docs/pr/<PR号>/`。
 
 | 要素 | 填写标准 |
 |---|---|
-| **1. `层次`** | 只能取固定 8 个枚举之一：`static` \| `unit` \| `contract` \| `browser-fixture` \| `cindy-mac` \| `cindy-windows` \| `paid` \| `github-live`。其中 **`unit`、`contract`、`browser-fixture` 三层会被 Panoptes 自动化验收机直接拉起复跑**；`cindy-mac` / `cindy-windows` / `paid` / `github-live` 属实机或外网黑盒层，需写明实机证据或标明人工手测范围 |
+| **1. `层次`** | 只能取固定 9 个枚举之一：`static` \| `unit` \| `contract` \| `browser-fixture` \| `cindy-mac` \| `cindy-windows` \| `cindy-linux` \| `paid` \| `github-live`（`cindy-linux` = Linux 实机，在 `cindy-cloud` 上测）。其中 **`unit`、`contract`、`browser-fixture` 三层是验收方（lead 验子 PR、BUILD 验总 issue）可以直接拉起复跑的层**；`cindy-mac` / `cindy-windows` / `cindy-linux` / `paid` / `github-live` 属实机或外网黑盒层，需写明实机证据或标明人工手测范围 |
 | **2. `前置`** | 测试启动前必须满足的精确数据、夹具（fixture）、权限状态或服务条件（不写「正常环境」） |
 | **3. `步骤`** | 具体调用的入口函数、CLI 命令或浏览器交互动作序列 |
 | **4. `期望（看得见）`** | 用户界面、接口返回值、DOM 节点、截图或终端可见输出的精确断言 |
@@ -42,19 +42,20 @@ Mivo 仓 `canvas`、`joint` 范围的 PR 必须提交 `modules/canvas/docs/pr/<P
 
 ---
 
-## 四、跨机三级 PR 测试分流规范（`m1-max/m3max` → `praise-cloud` → `praise-playstation`）
+## 四、跨机三级 PR 测试分流规范（`m3max/m4-pro` → `praise-cloud` → `praise-playstation`）
 
 不再把全量重型测试堆在主控交互机上，按改动性质分三级就近与跨机验证：
 
 | 测试层级 | 执行设备 | 必跑内容与触发条件 | 执行方式与护栏 |
 |---|---|---|---|
-| **第 1 级：作者机快速门禁**<br>（每次提交必跑） | 作者所在 Mac（`m1-max` 或 `m3max`） | 改动关联的定向单测（`npm run test:unit -- <相关文件>`）、类型检查（`tsc --noEmit`）、Lint、交接文档校验（如 Mivo `node .github/mivo-review/handoff-check.mjs <PR号>`） | 本机工作树直接跑，单次命令加超时保护（≤280 秒） |
+| **第 1 级：作者机快速门禁**<br>（每次提交必跑） | 作者所在 Mac（`m3max` 或 `m4-pro`） | 改动关联的定向单测（`npm run test:unit -- <相关文件>`）、类型检查（`tsc --noEmit`）、Lint、交接文档校验（如新 Mivo 仓 `node .github/mivo-review/handoff-check.mjs <PR号>`） | 本机工作树直接跑，单次命令加超时保护（≤280 秒） |
 | **第 2 级：Linux 云端隔离测试**<br>（涉后端逻辑 / 沙盒 / BFF / 探针 / 全量回归时必跑） | **`praise-cloud`**<br>（Ubuntu Linux） | 全量 `unit` + `contract` 回归、Linux `bwrap` 沙盒隔离测试、BFF 服务端接口测试、Panoptes 验收探针校验、Linux 无头 Chrome / Playwright 冒烟 | 在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run cloud --ref <分支或SHA> --cmd "<命令>"`（见下方「跨机送测统一入口」）。**硬护栏**：因机器为 2 vCPU / 15GB 内存并兼任模型网关，云端执行器 `/usr/local/bin/run-pr-test` 经 `flock /tmp/cloud-pr-test.lock` **单槽串行排队**（最多等 10 分钟），结束后自动清理 `/tmp/pr-test-*` 临时目录 |
 | **第 3 级：Windows 跨平台与浏览器实机测试**<br>（涉文件路径 / 进程调用 / 打包脚本 / 画布渲染 / Windows 兼容时必跑） | **`praise-playstation`**<br>（Windows 11，16C24T / 64GB） | Windows 路径分隔符与 CRLF 兼容单测分片、`bash cindyplugin/build.sh` 插件打包验证、Chrome 真浏览器夹具测试（如 `kv-write-lock-browser.mjs`、`ai-generation-status.browser.mjs`）、`cindy-windows` 层实机冒烟 | 在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run win --ref <分支或SHA> --cmd "<命令>"`；需要在 Windows 上交互排查时再 `send_to_session` 派到 `Playstation`。**硬护栏**：严禁触碰或解锁 Windows 定位锁（`LocationLock`）；执行器的锁和临时目录在 `D:/Users/praise/_tmp/fleet-pr-test/`，不放进 `AI-Agent` 顶层 |
 
 ### 跨机送测统一入口（2026-11-22 起）
 
 ```bash
+# 在作者 Mac（m3max / m4-pro）的仓库目录里执行，--ref 默认 HEAD
 # 新仓：在 xindong/cindy-mivo-plugin 的本地仓库中执行，默认跑 mise run test:canvas
 bash ~/.claude/scripts/fleet/fleet-pr-test.sh run both --ref <分支或SHA>
 # 老仓：默认 npm run test:unit，也可指定定向测试
@@ -74,4 +75,16 @@ bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck both   # 体检两台测
 - 改动了画布渲染、WebGL/Canvas2D、本地存储写锁（KV lock）或插件宿主桥接；
 - 子 issue 验收标准含 `browser-fixture`、`cindy-windows` 或跨平台 `contract` 项。
 
-纯文案、纯文档或纯单端局部样式微调只需跑第 1 级门禁（界面证据按 `CLAUDE.md`「PR 纪律」的三档附）。
+纯文案、纯文档或纯单端局部样式微调只需跑第 1 级门禁（界面证据按 `rules-lib/pr-discipline.md` 的三档附）。
+
+---
+
+## 五、电脑操控手测（第 6 类：实机点界面）
+
+2026-12-02 用户定（CindyCloud 实测：DeepSeek Flash 折扣版 0.041 元 / 48 秒通过，MiMo V2.6 Flash 28 分钟不收敛且叫停无效）：
+
+1. **模型**：Mac、Windows、Linux 三平台统一用智能路由 `praise-handtest`（DeepSeek Flash 折扣版 high → MiMo V2.6 Pro → 千问 4 Max），不另测其他模型。
+2. **在哪测**：Mac 在 `m3max` / `m4-pro`（层次 `cindy-mac`），Windows 在 `praise-playstation`（`cindy-windows`），Linux 在 `cindy-cloud` 的 `:99` 桌面（`cindy-linux`）。Linux 送测用 `bash ~/.claude/scripts/fleet/handtest-cindy-cloud.sh run --ref <提交> --repo-dir <仓> --cmd "<启动命令>"`，看状态用 `status`，测完用 `stop`。
+3. **怎么派**：本机手测用 `create_worker` 传 `model_group: "praise-handtest"`；要开在另一台电脑时用 `send_to_session` 在那台新建会话：按 `rules-lib/orca-model-routing-detail.md` 第 6 条能带路由就传 `model_group: "praise-handtest"`，不能就按路由定义里 `praise-handtest` 的第一个候选显式传模型。
+4. **护栏**：同一块屏幕一次只派一个手测；单次限时 15 分钟，超时直接结束被测程序（Cindy 的停止请求对一直在调工具的任务无效，不能只靠叫停）。`cindy-cloud` 只许白名单模型，`praise-handtest` 的三个候选都在白名单内。
+5. **证据**：PR 正文写设备、层次、操作步骤、截图或终端输出，以及判定通过的可见结果；没测到的写进「未执行的验证」。

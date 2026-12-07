@@ -16,7 +16,7 @@
 | **4. 全部个人技能** | 共享技能 + Codex 技能（独立私有仓 `PraiseZhu/project-skills`） | 各台 Mac 自动 `git pull --ff-only`，Windows 自动推送增量 `git bundle`，零复制软链挂载 |
 | **5. 独立 Git 工程仓** | `Claude/projects/Project *`、`Antigravity/projects/Project *`、工具仓 | 仅对**干净的默认分支（`main`）**自动 `ff-only` 拉齐；有未提交改动或切在开发分支的工程**原样保留、绝不覆盖** |
 | **6. 非 Git 治理文档与笔记** | `Codex/{plans,reviews,references,history,templates,ai-infra}`、`Antigravity/{workflows,tasks,.agents}`、4 台 Mac 的 `Obsidian` 笔记库 | 「工作台同步管家」三段式（采集 → SHA-256 指纹去重与对账 → 增量分发）双向同步，带 180 天删除墓碑与冲突双版本留档 |
-| **🚫 绝不同步（仅留本机）** | 各机密钥/Token（`.credentials.json`、`auth.json`、`agent-secrets` 密码箱暂以 `m1-max` 为唯一基准不同步、`.ssh` 私钥、`.env`）、本机历史会话与数据库（`sessions/`、`*.jsonl`、`*.sqlite*`）、依赖与构建产物（`node_modules/`、`.venv/`、`dist/`、`.worktrees/`、`_tmp/`） | 硬编码黑名单隔离，永不读取、不上传、不跨机覆盖 |
+| **🚫 绝不同步（仅留本机）** | 各机密钥/Token（`.credentials.json`、`auth.json`、`agent-secrets` 密码箱只在 `m4-pro`、其他设备远程取用、`.ssh` 私钥、`.env`）、本机历史会话与数据库（`sessions/`、`*.jsonl`、`*.sqlite*`）、依赖与构建产物（`node_modules/`、`.venv/`、`dist/`、`.worktrees/`、`_tmp/`） | 硬编码黑名单隔离，永不读取、不上传、不跨机覆盖 |
 
 ---
 
@@ -39,6 +39,15 @@ Project ClaudeHome/
 ---
 
 ## 三、常用命令
+
+### 门禁迁移首次上线
+
+合入门禁迁移后，必须按以下顺序启动第一轮同步。旧版同步进程启动时会载入旧的对账规则，即使随后拉到新提交，仍有可能覆盖链接指向的文件，或删除其他设备尚未迁移的普通文件。
+
+1. 在 `m4-pro` 暂停自动同步触发，等正在跑的旧进程退出。
+2. 在 `m4-pro` 的 `~/AI-Agent/Claude/projects/Project ClaudeHome` 检出执行 `git pull --ff-only`，确认已包含迁移提交。
+3. 对每台设备的 `Project ClaudeHome` 执行 `git status --porcelain`，确认输出为空。有设备无法确认时先暂停上线。
+4. 回到 `m4-pro` 的 `Project ClaudeHome`，执行 `node sync/sync-fleet.mjs`。核对装配结果后恢复自动同步。
 
 ```bash
 # 1. 在任意一台设备上把最新规则与四个隐藏目录配置装配到本机（支持 --dry-run 预演）

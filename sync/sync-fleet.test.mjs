@@ -1,11 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+
+// Fixture repos in this file commit with plain `git`; keep those commits independent of the machine's global git
+// config. M3 MAX sets commit.gpgsign=true, and a signed commit waits on gpg's passphrase prompt until the test times
+// out. Every git child process here inherits process.env, so one GIT_CONFIG_* entry covers all of them.
+const gitConfigIndex = Number(process.env.GIT_CONFIG_COUNT || 0);
+process.env[`GIT_CONFIG_KEY_${gitConfigIndex}`] = 'commit.gpgsign';
+process.env[`GIT_CONFIG_VALUE_${gitConfigIndex}`] = 'false';
+process.env.GIT_CONFIG_COUNT = String(gitConfigIndex + 1);
 
 import {
   FLEET_DEVICES,
@@ -13,19 +22,27 @@ import {
   WINDOWS_BUNDLE_REPOS,
   WORKSPACE_DOC_SUBDIRS,
   MAX_WORKSPACE_FILE_BYTES,
+  MAC_GIT_SCAN_TIMEOUT_MS,
+  WINDOWS_SCP_TIMEOUT_MS,
   acquireSingleInstanceLock,
+  applySyncDelta,
+  buildNodeApplyDeltaSource,
   buildNodeScanSource,
+  buildRemoteApplyDeltaCommand,
+  collectGitScanAlerts,
   buildGatewayFinalizeScript,
   buildGatewayRepoProbeScript,
   buildGatewayRepoSyncScript,
   createGatewayBundle,
   decideGatewayRepoAction,
+  describeScanFailure,
   formatBriefingSummary,
   isIgnoredRelPath,
   parseCliArgs,
   planGatewayFinalize,
   readGatewayAncestry,
   reconcileScope,
+  runFleetSync,
   shQuote,
   toRunnerReport,
 } from './sync-fleet.mjs';
@@ -189,20 +206,279 @@ test('mass-delete safety gate blocks accidental wipe >15% & >10 files', () => {
   assert.equal(res.actions['m4-pro'].toDelete.length, 0);
 });
 
-test('single-instance lock blocks concurrent live PID and reclaims stale lock', (t) => {
+test('single-instance lock blocks a live sync process even after 15 minutes', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'fleet-lock-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, 'sync-fleet.mjs');
+  writeFileSync(script, 'process.stdout.write("ready"); process.stdin.resume();');
+  const holder = spawn(process.execPath, [script], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const closed = once(holder, 'close');
+  t.after(async () => {
+    holder.stdin.end();
+    await closed;
+  });
+  await once(holder.stdout, 'data');
   const lockPath = join(dir, 'sync.lock');
+  writeFileSync(lockPath, JSON.stringify({ pid: holder.pid, startedAtMs: 10_000 }));
+  assert.equal(acquireSingleInstanceLock(lockPath, 12_000).holderPid, holder.pid);
+  assert.equal(acquireSingleInstanceLock(lockPath, 10_000 + 20 * 60 * 1000).acquired, false);
+});
 
-  // Simulate another live PID (parent pid is alive) holding a fresh lock
-  writeFileSync(lockPath, JSON.stringify({ pid: process.ppid, startedAtMs: 10_000 }));
-  const blocked = acquireSingleInstanceLock(lockPath, 12_000);
-  assert.equal(blocked.acquired, false);
+test('fleet reports recovery of dead, reused, empty and corrupt single-instance locks', async (t) => {
+  const finishedPid = Number(execFileSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }));
+  for (const [name, payload, reason] of [
+    ['dead PID', JSON.stringify({ pid: finishedPid, startedAtMs: Date.now() }), 'dead-process'],
+    ['reused PID', JSON.stringify({ pid: process.ppid, startedAtMs: Date.now() }), 'reused-pid'],
+    ['reused PID with old process start', JSON.stringify({
+      pid: process.pid, startedAtMs: Date.now(), processStart: 'old process',
+    }), 'reused-pid'],
+    ['empty file', '', 'invalid-lock'],
+    ['malformed JSON', '{"pid":', 'invalid-lock'],
+    ['invalid lock record', '{"pid":0,"startedAtMs":1}', 'invalid-lock'],
+  ]) {
+    await t.test(name, async (subtest) => {
+      const stateDir = mkdtempSync(join(tmpdir(), 'fleet-lock-'));
+      subtest.after(() => rmSync(stateDir, { recursive: true, force: true }));
+      const lockPath = join(stateDir, 'sync.lock');
+      writeFileSync(lockPath, payload);
 
-  // Stale lock (>15 min old) is automatically reclaimed
-  const reclaimed = acquireSingleInstanceLock(lockPath, 10_000 + 20 * 60 * 1000);
-  assert.equal(reclaimed.acquired, true);
-  reclaimed.release();
+      const report = await runFleetSync({ stateDir, devices: [], skipGateways: true, skipObsidian: true });
+      assert.equal(report.status, 'OK');
+      assert.equal(existsSync(lockPath), false);
+      assert.deepEqual(report.notices, ['回收了旧锁（' + reason + '）']);
+      assert.deepEqual(JSON.parse(readFileSync(join(stateDir, 'last_sync_report.json'), 'utf8')).notices, report.notices);
+    });
+  }
+});
+
+test('single-instance lock inspects a reused PID after EPERM', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-lock-permission-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const holder = spawn(process.execPath, ['-e', 'process.stdout.write("ready"); process.stdin.resume();'], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const closed = once(holder, 'close');
+  t.after(async () => {
+    holder.stdin.end();
+    await closed;
+  });
+  await once(holder.stdout, 'data');
+  const signalProcess = process.kill.bind(process);
+  t.mock.method(process, 'kill', (pid, signal) => {
+    if (pid === holder.pid && signal === 0) throw Object.assign(new Error('permission denied'), { code: 'EPERM' });
+    return signalProcess(pid, signal);
+  });
+  const lockPath = join(dir, 'sync.lock');
+  writeFileSync(lockPath, JSON.stringify({ pid: holder.pid, startedAtMs: Date.now() }));
+  const lock = acquireSingleInstanceLock(lockPath);
+  assert.equal(lock.acquired, true);
+  assert.equal(lock.reclaimed, 'reused-pid');
+  lock.release();
+});
+
+test('single-instance lock remains held across process time zones', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-lock-tz-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'sync.lock');
+  const moduleUrl = new URL('./sync-fleet.mjs', import.meta.url).href;
+  const acquire = [
+    'import { acquireSingleInstanceLock } from ' + JSON.stringify(moduleUrl) + ';',
+    'const lock = acquireSingleInstanceLock(process.argv[1]);',
+  ].join('\n');
+  const holder = spawn(process.execPath, ['--input-type=module', '-e', acquire + '\n' +
+    'process.stdout.write(String(lock.acquired)); process.stdin.resume(); process.stdin.once("end", lock.release);', lockPath], {
+    env: { ...process.env, TZ: 'Pacific/Honolulu' },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const closed = once(holder, 'close');
+  t.after(async () => {
+    holder.stdin.end();
+    await closed;
+  });
+  const [ready] = await once(holder.stdout, 'data');
+  assert.equal(String(ready), 'true');
+  const challenger = execFileSync(process.execPath, ['--input-type=module', '-e', acquire + '\n' +
+    'console.log(JSON.stringify(lock)); if (lock.acquired) lock.release();', lockPath], {
+    env: { ...process.env, TZ: 'Asia/Tokyo' },
+    encoding: 'utf8',
+  });
+  assert.equal(JSON.parse(challenger).acquired, false);
+  assert.equal(JSON.parse(readFileSync(lockPath, 'utf8')).pid, holder.pid);
+});
+
+test('fleet check briefing alerts on a long-held lock and quietly skips a fresh lock', async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'fleet-lock-alert-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const fixture = join(stateDir, 'sync-fleet.mjs');
+  writeFileSync(fixture, 'process.stdout.write("ready"); process.stdin.resume();');
+  const holder = spawn(process.execPath, [fixture], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const closed = once(holder, 'close');
+  t.after(async () => {
+    holder.stdin.end();
+    await closed;
+  });
+  await once(holder.stdout, 'data');
+  const lockPath = join(stateDir, 'sync.lock');
+  const check = () => spawnSync(process.execPath, [
+    fileURLToPath(new URL('./sync-fleet.mjs', import.meta.url)),
+    'check', '--briefing', '--skip-gateways', '--state-dir', stateDir,
+  ], { encoding: 'utf8', timeout: 15_000 });
+  writeFileSync(lockPath, JSON.stringify({ pid: holder.pid, startedAtMs: Date.now() - 60 * 60_000 }));
+  const fresh = check();
+  assert.equal(fresh.status, 2, fresh.stderr);
+  assert.equal(fresh.stderr, '');
+  const agedLock = JSON.stringify({ pid: holder.pid, startedAtMs: Date.now() - 3 * 60 * 60_000 });
+  writeFileSync(lockPath, agedLock);
+  const aged = check();
+  assert.equal(aged.status, 0, aged.stderr);
+  assert.match(aged.stdout, /^CINDY_PRECHECK_OK\s*$/);
+  assert.match(aged.stderr, /status=ATTENTION/);
+  assert.match(aged.stderr, new RegExp('同步锁被 PID ' + holder.pid + ' 占用 3\\.0 小时，可能卡死'));
+  assert.equal(readFileSync(lockPath, 'utf8'), agedLock);
+});
+
+test('only one process acquires a corrupt lock when two rounds start together', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-lock-race-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'sync.lock');
+  writeFileSync(lockPath, '');
+  const script = join(dir, 'sync-fleet.mjs');
+  const moduleUrl = new URL('./sync-fleet.mjs', import.meta.url).href;
+  writeFileSync(script, [
+    'import { acquireSingleInstanceLock } from ' + JSON.stringify(moduleUrl) + ';',
+    'process.stdin.once("data", () => {',
+    '  const lock = acquireSingleInstanceLock(process.argv[2]);',
+    '  process.stdout.write(lock.acquired ? "acquired" : "blocked");',
+    '  if (lock.acquired) process.stdin.once("end", lock.release);',
+    '});',
+  ].join('\n'));
+  const children = Array.from({ length: 2 }, () =>
+    spawn(process.execPath, [script, lockPath], { stdio: ['pipe', 'pipe', 'inherit'] }),
+  );
+  const closed = children.map((child) => once(child, 'close'));
+  try {
+    const results = children.map((child) => once(child.stdout, 'data').then(([data]) => String(data)));
+    for (const child of children) child.stdin.write('start');
+    assert.deepEqual((await Promise.all(results)).sort(), ['acquired', 'blocked']);
+  } finally {
+    for (const child of children) child.stdin.end();
+    await Promise.all(closed);
+  }
+  assert.equal(existsSync(lockPath), false);
+});
+
+test('all Mac fleet shell steps send the PATH prefix, including the Node delta apply', async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'fleet-mac-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const devices = FLEET_DEVICES.filter((device) => ['m1-max', 'm3max'].includes(device.id));
+  const base = { 'Codex/plans/deleted.md': { sha256: 'deleted-sha', size: 7, mtimeMs: 1000 } };
+  const baselineDir = join(stateDir, 'baselines', 'workspace');
+  mkdirSync(baselineDir, { recursive: true });
+  for (const device of devices) writeFileSync(join(baselineDir, device.id + '.json'), JSON.stringify(base));
+  const steps = [];
+  const commands = [];
+  const report = await runFleetSync({
+    stateDir, devices, selfId: 'fixture', skipGateways: true, skipObsidian: true,
+    execFile: async (command, args) => {
+      if (command === 'scp') return { ok: true };
+      assert.equal(command, 'ssh');
+      const script = args.at(-1);
+      const host = args.at(-2);
+      commands.push(script);
+      if (script.endsWith('echo READY')) {
+        steps.push(host + ':probe');
+        return { ok: true, stdout: 'READY' };
+      }
+      if (script.includes('FLEET_GIT_APPLY=1;')) {
+        steps.push(host + ':git-via-node');
+        return { ok: true, stdout: '{"errors":[]}' };
+      }
+      if (script.includes('apply-harness-live.mjs')) {
+        steps.push(host + ':harness');
+        return { ok: true, stdout: '{}' };
+      }
+      if (script.endsWith('| node')) {
+        steps.push(host + ':manifest');
+        return { ok: true, stdout: JSON.stringify(host === 'm3max' ? base : {}) };
+      }
+      assert.match(script, /node .*apply-.*\.cjs/);
+      steps.push(host + ':delta');
+      return { ok: true, stdout: '{"deleted":["Codex/plans/deleted.md"],"received":[],"skipped":[]}' };
+    },
+  });
+  assert.equal(report.status, 'OK');
+  assert.equal(report.workspaceDocs.deletedCount, 1);
+  assert.deepEqual(steps.sort(), [
+    'm1-max:git-via-node', 'm1-max:harness', 'm1-max:manifest', 'm1-max:probe',
+    'm3max:delta', 'm3max:git-via-node', 'm3max:harness', 'm3max:manifest', 'm3max:probe',
+  ]);
+  for (const script of commands) {
+    assert.match(script, /^export PATH="[^"]*\/opt\/homebrew\/bin:[^"]*\/usr\/local\/bin:[^"]*\$PATH";/);
+  }
+});
+
+test('Windows SSH and SCP retry one connection failure and report the outcome', async (t) => {
+  const windows = FLEET_DEVICES.find((device) => device.os === 'win32');
+  const failures = [
+    { ok: false, status: 255, stderr: 'ssh: connect to host example port 22: Operation timed out' },
+    { ok: false, status: 255, stderr: 'Connection closed by 192.0.2.1 port 22' },
+    { ok: false, status: 255, stderr: 'ssh: connect to host example port 22: Connection refused' },
+  ];
+  const scriptError = { ok: false, status: 1, stderr: 'Error: scan script timed out\nsecond line' };
+  const transportErrors = [
+    ['issue #78 timeout', 'Connection to 100.102.118.46 port 22 timed out'],
+    ['banner timeout', 'Connection timed out during banner exchange'],
+    ['key exchange reset', 'kex_exchange_identification: read: Connection reset by peer'],
+    ['peer reset', 'Connection reset by 192.0.2.1 port 22'],
+    ['remote host closed', 'Connection to 192.0.2.1 closed by remote host.'],
+    ['lost connection', 'lost connection'],
+    ['prefixed SCP error', '/usr/bin/scp: Connection closed'],
+  ];
+  const localTimeout = { ok: false, status: null, timedOut: true, stderr: '' };
+  for (const transport of ['ssh', 'scp']) {
+    const started = { ...failures[1], stdout: '__FLEET_WINDOWS_COMMAND_STARTED__\r\n' };
+    const connectionFailures = transportErrors.map(([name, stderr]) => [
+      name, { ok: false, status: transport === 'ssh' ? 255 : 1, stderr },
+    ]);
+    connectionFailures.push(['local timeout', localTimeout]);
+    for (const [name, first, second, expectedAttempts, message] of [
+      ['recovered', failures[0], null, 2, '重试 1 次后成功'],
+      ['double timeout', failures[0], failures[0], 2, '连不上 praise-playstation'],
+      ['closed then refused', failures[1], failures[2], 2, '连不上 praise-playstation'],
+      ...(transport === 'ssh' ? [['closed after starting', started, null, 1, '连不上 praise-playstation']] : []),
+      ...(transport === 'ssh' ? [
+        ['local timeout after starting', { ...localTimeout, stdout: started.stdout }, null, 1, '脚本出错：timeout'],
+        ['transport-like script output', { ...started, status: 1, stderr: transportErrors[0][1] }, null, 1, '脚本出错：'],
+      ] : []),
+      ...connectionFailures.map(([name, failure]) => [name, failure, failure, 2, '连不上 praise-playstation']),
+      ['script failed', scriptError, null, 1, '脚本出错：Error: scan script timed out'],
+    ]) {
+      await t.test(transport + ': ' + name, async (subtest) => {
+        const stateDir = mkdtempSync(join(tmpdir(), 'fleet-win-'));
+        subtest.after(() => rmSync(stateDir, { recursive: true, force: true }));
+        const waits = [];
+        const attempts = [];
+        const report = await runFleetSync({
+          stateDir, devices: [windows], selfId: 'fixture', dryRun: true, skipGateways: true, skipObsidian: true,
+          sleep: async (ms) => { waits.push(ms); },
+          execFile: async (cmd, args, options) => {
+            const probing = cmd === 'ssh' && options.input.endsWith('echo READY\n');
+            const success = { ok: true, stdout: probing ? 'READY' : '{}' };
+            if (cmd !== transport || (cmd === 'ssh' && !probing)) return success;
+            attempts.push([cmd, args, options]);
+            return attempts.length === 1 ? first : (second || success);
+          },
+        });
+        assert.equal(attempts.length, expectedAttempts);
+        assert.deepEqual(waits, expectedAttempts === 2 ? [10_000] : []);
+        if (expectedAttempts === 2) assert.deepEqual(attempts[0], attempts[1]);
+        const messages = [...report.alerts, ...report.notices].join('\n');
+        assert.ok(messages.includes(message), messages);
+        assert.doesNotMatch(messages, /second line/);
+        assert.equal(report.status, name === 'recovered' ? 'OK' : 'ATTENTION');
+      });
+    }
+  }
 });
 
 test('renderClaudeSettings & mergeCodexConfigToml preserve local secrets/providers and adapt Windows/Mac paths', () => {
@@ -291,7 +567,7 @@ test('parseCliArgs supports --briefing and formatBriefingSummary renders concise
   assert.match(summary, /workspace=10759 \(\+2\), obsidian=10413 \(\+1\) \| conflicts=0 \| alerts=0/);
 });
 
-test('applyHarnessLive installs Antigravity global rules (<24KB), fleet/testing standards, and un-excludes core skills', (t) => {
+test('applyHarnessLive installs Antigravity rules and restricts skills to the Antigravity source', (t) => {
   const fakeHome = mkdtempSync(join(tmpdir(), 'harness-home-'));
   t.after(() => rmSync(fakeHome, { recursive: true, force: true }));
   const fakeAiAgent = join(fakeHome, 'AI-Agent');
@@ -351,14 +627,13 @@ test('applyHarnessLive installs Antigravity global rules (<24KB), fleet/testing 
   }
 
   const geminiSkills = JSON.parse(readFileSync(join(fakeHome, '.gemini', 'config', 'skills.json'), 'utf8'));
-  const excluded = geminiSkills.entries[0].exclude;
-  for (const enabledSkill of ['approve-exec', 'orca-fanout', 'pr-merge', 'pr-progress', 'jev-decision', 'retro']) {
-    assert.equal(excluded.includes(enabledSkill), false, `${enabledSkill} should be enabled in Antigravity`);
-  }
+  assert.deepEqual(geminiSkills.entries, [
+    { path: `${fakeAiAgent.replaceAll('\\', '/')}/Antigravity/capabilities/source/skills` },
+  ]);
 });
 
-test('pre-agent-model-route accepts full gateway model IDs and sonnet->opus gateway fallback while blocking downgrades', () => {
-  const hook = require(join(REPO_ROOT, 'claude', 'scripts', 'hooks', 'pre-agent-model-route.js'));
+test('pre-agent-model-tier accepts full gateway model IDs and sonnet->opus gateway fallback while blocking downgrades', () => {
+  const hook = require(join(REPO_ROOT, 'claude', 'scripts', 'hooks', 'pre-agent-model-tier.js'));
 
   assert.equal(hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'code-reviewer', model: 'sonnet' } }).exitCode, 0);
   assert.equal(
@@ -383,13 +658,11 @@ test('pre-agent-model-route accepts full gateway model IDs and sonnet->opus gate
   assert.equal(hook.run({ tool_name: 'Agent', tool_input: { subagent_type: 'planner', model: 'haiku' } }).exitCode, 2);
 
   const orcaGate = require(join(REPO_ROOT, 'claude', 'scripts', 'hooks', 'orca-worker-model-gate.js'));
-  const summary = orcaGate.routingSummary({
-    review: { model: 'deepseek/deepseek-flash:discount', effort: 'max' },
-    adjudicate: { model: 'claude-opus-5-5', effort: 'medium' },
-    pr_merge: { model: 'retired-should-not-appear', effort: 'high' },
+  const summary = orcaGate.routesSummary({
+    routes: [{ id: 'praise-review', name: '审查' }, { id: 'praise-e2e' }, { name: 'no-id-should-not-appear' }],
   });
-  assert.match(summary, /adjudicate=claude-opus-5-5\/medium/);
-  assert.doesNotMatch(summary, /pr_merge|retired-should-not-appear/);
+  assert.equal(summary, 'praise-review（审查）、praise-e2e');
+  assert.match(orcaGate.routesSummary(null), /读取失败/);
 });
 
 test('gateway roster includes praise-cloud (with runner) and bwh-la (harness-only), disjoint from the 5 workstations', () => {
@@ -490,7 +763,7 @@ test('gateway finalize script installs the root-run test runner only from the sy
   assert.equal(lines[0], 'set -e');
   assert.equal(
     lines[1],
-    `sudo -n -u 'cindy' -H node '${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json`,
+    `sudo -n -u 'cindy' -H node '${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json --device 'praise-cloud'`,
   );
   assert.equal(lines[2], `sudo -n install -o root -g root -m 755 '${stagePath}' '${cloud.testRunner.dst}'`);
   // The legacy ~/bin link is best-effort: one grouped line that warns instead of failing an installed runner.
@@ -918,6 +1191,64 @@ test('applyHarnessLive preserves local-only skills by backing up an existing rea
   assert.equal(secondEntry?.backupPath, undefined);
 });
 
+test('applyHarnessLive removes retired ~/.claude files (model-route command, old hook name) and keeps local ones', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-retired-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const homeDir = join(root, 'home');
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const claudeDir = join(homeDir, '.claude');
+  mkdirSync(join(claudeDir, 'commands'), { recursive: true });
+  mkdirSync(join(claudeDir, 'scripts', 'hooks'), { recursive: true });
+  writeFileSync(join(claudeDir, 'commands', 'model-route.md'), '# old /model-route\n');
+  writeFileSync(join(claudeDir, 'scripts', 'hooks', 'pre-agent-model-route.js'), '// old\n');
+  writeFileSync(join(claudeDir, 'commands', 'my-local.md'), '# machine-local command\n');
+
+  const res = applyHarnessLive({ repoRoot: REPO_ROOT, homeDir, aiAgentDir, platform: 'linux', dryRun: false });
+
+  assert.deepEqual(res.retiredClaudeFilesRemoved, ['commands/model-route.md', 'scripts/hooks/pre-agent-model-route.js']);
+  assert.equal(existsSync(join(claudeDir, 'commands', 'model-route.md')), false);
+  assert.equal(existsSync(join(claudeDir, 'scripts', 'hooks', 'pre-agent-model-route.js')), false);
+  assert.equal(readFileSync(join(claudeDir, 'commands', 'my-local.md'), 'utf8'), '# machine-local command\n');
+  assert.equal(existsSync(join(claudeDir, 'scripts', 'hooks', 'pre-agent-model-tier.js')), true);
+  assert.equal(
+    readFileSync(join(claudeDir, 'rules', 'orca-model-routing.md'), 'utf8'),
+    readFileSync(join(REPO_ROOT, 'claude', 'rules', 'orca-model-routing.md'), 'utf8'),
+  );
+  const settings = JSON.parse(readFileSync(join(claudeDir, 'settings.json'), 'utf8'));
+  const commands = Object.values(settings.hooks).flat().flatMap((g) => g.hooks.map((h) => h.command));
+  assert.ok(commands.some((c) => c.includes('pre-agent-model-tier.js')));
+  assert.equal(commands.some((c) => c.includes('pre-agent-model-route.js')), false);
+
+  // dry run reports nothing left to remove
+  const again = applyHarnessLive({ repoRoot: REPO_ROOT, homeDir, aiAgentDir, platform: 'linux', dryRun: true });
+  assert.deepEqual(again.retiredClaudeFilesRemoved, []);
+});
+
+test('applyHarnessLive removes retired Claude agent and hook files', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-retired-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const homeDir = join(root, 'home');
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const claudeDir = join(homeDir, '.claude');
+  const retiredPaths = [
+    'agents/keel-node.md',
+    'scripts/hooks/jev-trigger.js',
+    'scripts/hooks/jev-subagent-context.js',
+  ];
+  for (const rel of retiredPaths) {
+    const path = join(claudeDir, rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, 'retired fixture\n');
+  }
+
+  const res = applyHarnessLive({ repoRoot: REPO_ROOT, homeDir, aiAgentDir, platform: 'linux', dryRun: false });
+
+  assert.deepEqual(res.retiredClaudeFilesRemoved, retiredPaths);
+  for (const rel of retiredPaths) {
+    assert.equal(existsSync(join(claudeDir, rel)), false, rel);
+  }
+});
+
 test('WINDOWS_BUNDLE_REPOS distributes lethe (worktree-patrol) alongside project-skills and ai-workspace', () => {
   assert.deepEqual(
     WINDOWS_BUNDLE_REPOS.map((r) => ({ key: r.key, relPath: r.relPath, repoSlug: r.repoSlug })),
@@ -929,30 +1260,146 @@ test('WINDOWS_BUNDLE_REPOS distributes lethe (worktree-patrol) alongside project
   );
 });
 
-test('workspace doc scan picks up PR and issue templates so the other workstations receive them', (t) => {
+test('workspace scan and reconciliation skip all migrated workflow paths and keep their neighbors', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'sync-fleet-templates-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const templates = join(root, 'Claude/capabilities/source/templates');
-  mkdirSync(join(templates, 'examples'), { recursive: true });
-  writeFileSync(join(templates, 'pr-body.md'), '## 改了什么\n');
-  writeFileSync(join(templates, 'examples/pr-body-example.md'), '## 界面证据\n');
-  writeFileSync(join(templates, 'pr-body.md.bak'), 'old\n');
-  mkdirSync(join(root, 'Claude/capabilities/source/scripts'), { recursive: true });
-  writeFileSync(join(root, 'Claude/capabilities/source/scripts/pr-body.py'), 'print(1)\n');
+  const source = 'Claude/capabilities/source';
+  const migrated = [
+    'templates/pr-body.md',
+    'templates/task-issue-parent.md',
+    'templates/task-issue-child.md',
+    'templates/examples/pr-body-example.md',
+    'templates/examples/nested/custom.md',
+    'scripts/check-pr-issue.sh',
+    'scripts/check-pr-body.sh',
+    'scripts/make-pr-body.sh',
+    'scripts/pr-body.py',
+    'scripts/wait-ci.mjs',
+  ].map((name) => posix.join(source, name));
+  const neighbors = ['scripts/other.py', 'templates/examples-extra/custom.md', 'templates/other.md']
+    .map((name) => posix.join(source, name));
+  for (const relPath of [...migrated, ...neighbors]) {
+    const path = join(root, relPath);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, 'content\n');
+  }
+  assert.equal(isIgnoredRelPath(posix.join(source, 'templates/examples')), true);
+  assert.equal(isIgnoredRelPath(migrated[0].replaceAll('/', '\\')), true);
+  const scanner = join(root, 'scan.cjs');
+  writeFileSync(scanner, buildNodeScanSource(root, WORKSPACE_DOC_SUBDIRS, MAX_WORKSPACE_FILE_BYTES));
+  const scan = JSON.parse(execFileSync(process.execPath, [scanner], { encoding: 'utf8' }));
+  assert.deepEqual(Object.keys(scan).sort(), neighbors);
 
-  const scan = (subdirs) => {
-    const script = join(root, 'scan.cjs');
-    writeFileSync(script, buildNodeScanSource(root, subdirs, MAX_WORKSPACE_FILE_BYTES));
-    return Object.keys(JSON.parse(execFileSync(process.execPath, [script], { encoding: 'utf8' }))).sort();
-  };
+  const oldEntries = Object.fromEntries(migrated.map((relPath) =>
+    [relPath, { sha256: 'legacy', mtimeMs: 1, size: 1 }]));
+  const result = reconcileScope({
+    onlineIds: ['m1-max', 'm4-pro'],
+    manifests: { 'm1-max': { ...oldEntries, ...scan }, 'm4-pro': {} },
+    baselines: { 'm4-pro': oldEntries },
+    tombstones: Object.fromEntries(migrated.map((relPath) => [relPath, { deletedAtMs: 1 }])),
+    nowMs: 2,
+  });
+  assert.deepEqual(Object.keys(result.canonical), neighbors);
+  assert.deepEqual(result.nextTombstones, {});
+  assert.deepEqual(result.actions['m1-max'], { toUploadFrom: [], toReceive: [], toDelete: [] });
+  assert.deepEqual(result.actions['m4-pro'].toReceive.map(({ relPath }) => relPath), neighbors);
+  assert.deepEqual(result.actions['m4-pro'].toDelete, []);
+});
 
-  assert.deepEqual(scan(WORKSPACE_DOC_SUBDIRS), [
-    'Claude/capabilities/source/scripts/pr-body.py',
-    'Claude/capabilities/source/templates/examples/pr-body-example.md',
-    'Claude/capabilities/source/templates/pr-body.md',
+for (const route of ['local copy', 'remote tar staging']) {
+  test(route + ' leaves symlink targets intact when applying an old sync delta', (context) => {
+    const fixture = mkdtempSync(join(tmpdir(), 'fleet-delta-'));
+    context.after(() => rmSync(fixture, { recursive: true, force: true }));
+    const runtime = join(fixture, 'runtime');
+    const repo = join(fixture, 'repo');
+    const incoming = join(fixture, 'incoming');
+    for (const dir of [runtime, join(repo, 'examples'), join(incoming, 'examples')]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    writeFileSync(join(repo, 'pr-body.md'), 'canonical template');
+    writeFileSync(join(repo, 'examples', 'sample.md'), 'canonical example');
+    writeFileSync(join(repo, 'examples', 'keep.md'), 'canonical extra');
+    symlinkSync(join(repo, 'pr-body.md'), join(runtime, 'pr-body.md'), 'file');
+    symlinkSync(join(repo, 'examples'), join(runtime, 'examples'), 'junction');
+    writeFileSync(join(runtime, 'other.md'), 'old ordinary file');
+    writeFileSync(join(runtime, 'delete.md'), 'old ordinary file');
+    writeFileSync(join(incoming, 'pr-body.md'), 'old template');
+    writeFileSync(join(incoming, 'examples', 'sample.md'), 'old example');
+    writeFileSync(join(incoming, 'other.md'), 'updated ordinary file');
+
+    const receive = ['pr-body.md', 'examples/sample.md', 'other.md'];
+    const remove = ['pr-body.md', 'examples/keep.md', 'delete.md'];
+    let result;
+    if (route === 'local copy') {
+      result = applySyncDelta(runtime, incoming, receive, remove);
+    } else {
+      const archive = join(fixture, 'stale delta.tgz');
+      const script = join(fixture, 'apply delta.cjs');
+      execFileSync('tar', ['-czf', archive, '-C', incoming, ...receive]);
+      writeFileSync(script, buildNodeApplyDeltaSource(runtime, receive, remove));
+      const command = buildRemoteApplyDeltaCommand(script, archive, false);
+      result = JSON.parse(execFileSync('bash', ['-c', command], { encoding: 'utf8' }));
+      assert.equal(existsSync(script), false);
+      assert.equal(existsSync(archive), false);
+    }
+    assert.equal(readFileSync(join(repo, 'pr-body.md'), 'utf8'), 'canonical template');
+    assert.equal(readFileSync(join(repo, 'examples', 'sample.md'), 'utf8'), 'canonical example');
+    assert.equal(readFileSync(join(repo, 'examples', 'keep.md'), 'utf8'), 'canonical extra');
+    assert.equal(lstatSync(join(runtime, 'pr-body.md')).isSymbolicLink(), true);
+    assert.equal(lstatSync(join(runtime, 'examples')).isSymbolicLink(), true);
+    assert.equal(readFileSync(join(runtime, 'other.md'), 'utf8'), 'updated ordinary file');
+    assert.equal(existsSync(join(runtime, 'delete.md')), false);
+    assert.deepEqual(result, {
+      received: ['other.md'],
+      deleted: ['delete.md'],
+      skipped: ['pr-body.md', 'examples/sample.md', 'pr-body.md', 'examples/keep.md'],
+    });
+  });
+}
+
+test('scan failures stay readable instead of collapsing into an empty error string', () => {
+  // m1-max 的 Git 扫描曾经超时：stderr 为空，报告里只剩 {"error": ""}，status 还是 OK。
+  assert.equal(describeScanFailure({ ok: false, timedOut: true, stderr: '', status: null }), 'timeout');
+  assert.equal(describeScanFailure({ ok: false, timedOut: false, stderr: '\n  ', status: 7 }), 'exit-7');
+  assert.equal(
+    describeScanFailure({ ok: false, timedOut: false, stderr: '  node: command not found\n', status: 127 }),
+    'node: command not found',
+  );
+  // 擦掉这一行，超时又会变成空字符串，主人就还是看不出哪台机器没同步。
+  assert.equal(describeScanFailure({ ok: false, timedOut: true, stderr: '', status: 1 }).length > 0, true);
+  const long = 'x'.repeat(500);
+  assert.equal(describeScanFailure({ ok: false, timedOut: false, stderr: long, status: 1 }).length, 200);
+});
+
+test('git scan and Windows scp timeouts cover the measured worst case', () => {
+  // 实测 m1-max 串行 fetch 全部仓约 69s，四台并行时会超过旧的 90s 上限。
+  assert.ok(MAC_GIT_SCAN_TIMEOUT_MS >= 240_000, `git scan timeout too small: ${MAC_GIT_SCAN_TIMEOUT_MS}`);
+  // Windows 那台 SSH 往返约 5s，旧的 20s 超时曾在 2026-11-30 踩线导致整轮扫描失败。
+  assert.equal(WINDOWS_SCP_TIMEOUT_MS, 60_000);
+});
+
+test('git scan failures turn into device alerts, per-repo fetch failures do not', () => {
+  // 这一条就是本 PR 让 status 从 OK 变 ATTENTION 的地方，删掉映射就不会变红。
+  assert.deepEqual(collectGitScanAlerts({ 'm1-max': { error: 'timeout' } }), [
+    '设备 m1-max 的 Git 扫描失败：timeout',
   ]);
-  // 撤掉模板目录这一项，模板就不会被采集，也就到不了另外四台电脑。
-  assert.deepEqual(scan(WORKSPACE_DOC_SUBDIRS.filter((d) => d !== 'Claude/capabilities/source/templates')), [
-    'Claude/capabilities/source/scripts/pr-body.py',
-  ]);
+  // macOS 正常结果：逐仓 fetch-failed 留在 errors 里，不刷告警。
+  assert.deepEqual(
+    collectGitScanAlerts({ 'm1-max': { ffUpdated: [], cleanUpToDate: 18, errors: [{ name: 'Project PR Demos', reason: 'fetch-failed' }] } }),
+    [],
+  );
+  // Windows 的整机失败藏在逐仓对象里，也要报出来。
+  assert.deepEqual(
+    collectGitScanAlerts({
+      'praise-playstation': {
+        'project-skills': { action: 'uptodate', head: 'abc' },
+        'ai-workspace': { action: 'bundle-scp-failed', error: 'scp: timeout' },
+      },
+    }),
+    ['设备 praise-playstation 的 ai-workspace Git 同步失败：scp: timeout'],
+  );
+  assert.deepEqual(collectGitScanAlerts({ 'praise-playstation': { 'lethe': { action: 'bundle-synced', head: 'x' } } }), []);
+  // 空字符串不算失败，避免把「没写原因」当成告警。
+  assert.deepEqual(collectGitScanAlerts({ 'm4-pro': { error: '' } }), []);
+  assert.deepEqual(collectGitScanAlerts({}), []);
 });

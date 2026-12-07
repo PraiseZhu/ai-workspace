@@ -41,7 +41,7 @@ Automatic organization must not recurse into independent project directories, in
 
 “提交代码”先定位已授权的目标仓并按仓库规范执行，不把本工作区当作所有项目的提交入口。“提交 PR”不调用已归档 `submit-pr`，不强制三审或默认批准执行；按目标仓当前门禁、工具和匹配授权执行。
 
-共用工作规则（PR 纪律、Mivo PR 生命周期、审查分级、任务 issue、委派、KEEL、Jev、沟通与「说人话」）只在 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`）；开 PR、推进 PR、改 issue、派工或处理 Mivo 前先读它，本文件不复写。
+共用工作规则入口与阅读索引在 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`）。开 PR、推进 PR 读 `rules-lib/pr-discipline.md`，改 issue 读 `global-rules/task-issue-detail.md`，派独立会话读 `rules-lib/sessions.md`，处理 Mivo 读 `rules-lib/mivo.md`。这些路径相对 `~/AI-Agent/Claude/capabilities/source/`。
 
 其它 Skill 按 `~/.codex/AGENTS.md` 的活动入口规则发现：共享 Claude Skill 经 `~/.agents/skills`；Codex-only/system Skill 走本轮 Skills 清单与 `$CODEX_HOME/skills`（未设置时用 `~/.codex/skills`）的已注册入口。不要复制共享技能或激活未注册旧副本。
 

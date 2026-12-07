@@ -1,6 +1,6 @@
 # Skill 触发词扫描 · 细则全文
 
-> 由 `rules/skill-trigger-scan.md` 拆出（2026-09-23），按需读取。入口 `rules/skill-trigger-scan.md` 保留完整触发表（备注已压缩）；备注原文、模糊匹配、冲突解决、注入禁令裁决、FTS 降级以本文件为准。改触发表时两处同步。
+> 用户实际动作命中后读取相应入口。易混触发词、命令与优先级见自动加载的 `~/.claude/rules/skill-trigger-scan.md`。本页保留别名与细则供按需查询，技能本身的常规触发场景直接按已加载的技能描述判断。
 
 
 ## 开工／收工
@@ -34,7 +34,7 @@
 |--------|-------|------|
 | `nlm`（消息以 `nlm` 开头，含 `nlm fast` / `nlm max`） | `nlm` | 唯一触发词，大小写不敏感（支持 `nlm` / `nlm fast` / `nlm max`）；引用、否定、文档正文不触发。优先于通用 `deep-research`。通过 Google NotebookLM CLI（`nlm`）执行深度研究并产出中文报告（本机已登录优先直跑；未登录时经 Cindy `send_to_session` 派到已登录工作机执行，不支持入站回传的插件会话保留在执行会话并支持 `get_chat_history` 拉取；全网未登录时提示运行 `nlm login`）。默认不写 Obsidian/AKB。 |
 | 评估、评审、报告、深度研究、做个研究、deep research、全面评估、完整评估、详细评估、全面分析、深入分析、系统性分析、尽调 | `deep-research` | 消息以 `nlm` 开头走 `nlm`，不触发本项。仅当本轮动作意图是研究/评估时触发。否定（「不要做全面评估」）、引用 skill 名、文档正文、自动说明不触发。真正的「完整全面评估」仍触发。命中即构成 "user requested"（裁决规则见「会话级注入禁令的裁决」节） |
-| 批准执行 | `approve-exec` | 直接执行不确认。接在「开 issue」之后：吃总 issue（或独立 issue / 单个子 issue），缺模板的子 issue 由 lead 补齐格式再派；2026-11-07 起不走 KEEL、不建台账、不挂定时任务：lead 按并行/串行原则把依赖已合入的子 issue 一次全派出去（1 子 issue = 1 PR = 1 会话），执行会话默认用 Claude 网关的 Opus 5.5 high，派完就停；执行会话推到 Draft PR CI 全绿后发消息叫醒 lead，lead 跑 check-pr 后判通过或要改（不设轮数上限），通过后执行会话转正式 PR 即收工；合并伙伴合入后通知 lead 归档已完成会话、派下一批。本 skill 不合入（用户明确授权的加急 admin 合并除外） |
+| 批准执行 | `approve-exec` | 直接执行不确认。接在「开 issue」之后：吃总 issue（或独立 issue / 单个子 issue），缺模板的子 issue 由 lead 补齐格式再派；2026-11-07 起不建台账、不挂定时任务：lead 按并行/串行原则把依赖已合入的子 issue 一次全派出去（1 子 issue = 1 PR = 1 会话），执行会话默认用 Claude 网关的 Opus 5.5 high，派完就停；执行会话推到 Draft PR CI 全绿后发消息叫醒 lead，lead 跑 check-pr 后判通过或要改（不设轮数上限），通过后执行会话转正式 PR 即收工；合并伙伴合入后通知 lead 归档已完成会话、派下一批。本 skill 不合入（用户明确授权的加急 admin 合并除外） |
 | 收（单字，非"收工"） | `收` | 收件箱处理 |
 | 入库、入 AKB、收录、导入知识库、ingest、add to AKB | 按 `rules-lib/ingest-routing.md` 路由 | 指向本地文件（.pdf/.docx/.pptx 等）→`file-ingest`；有前序评估→仅判工具库；指向代码项目→`project-ingest`；指向研究笔记→`research-ingest` |
 | akb、知识库、agent 框架对比、什么是 MCP/A2A/LangGraph | `akb-search` | |
@@ -55,11 +55,11 @@
 | show me | `show-me-wrap` | **唯一触发词**（大小写不敏感，必须带空格）。命中后转调已装插件 `/show-me`。`show-me` / `/show-me` / 裸 `show` / 架构图 不走本 wrapper |
 | 部署 live、deploy live、sync live | `deploy-live` | v1 仅支持 Project GD；按 `.deploy-manifest.jsonl` 编排，强制 7 Phase（preflight + dry-run + 确认 + ledger + backup + 部署 + hash 验证）；可加 `--yes` 跳过确认、`--dry-run` 只预览 |
 | 换模型、加模型、更模型 | `model-switch` | 换模型→输出清单；加模型/更模型→编辑 model-windows.json + gen-model-switch.sh |
-| 模型说明书、改模型说明书、更新模型说明书、配置模型说明书 | `model-spec-editor` | 按用户指令配置模型说明书（Orca 派工路由 routing.json / agent-dispatch.md 领域偏好与权威顺序 / agent frontmatter / skill 席位）。档位改动走 model-route set（校验不过不写）；模型 ID 先核对；改完复读对比。**区别于「换模型」**：后者切 lead 会话模型走 model-switch |
+| 模型说明书、改模型说明书、更新模型说明书、配置模型说明书 | `model-spec-editor` | 按用户指令配置模型说明书（`rules-lib/agent-dispatch-detail.md` 的领域偏好与权威顺序 / agent frontmatter / skill 席位）。Orca 派工模型改智能路由定义 `sync/model-groups.routes.json`（见「换派工模型」行）；模型 ID 先核对；改完复读对比。**区别于「换模型」**：后者切 lead 会话模型走 model-switch |
 | 摸底、项目摸底、项目概览、项目全景、project overview | `project-overview` | 新会话项目全景简报（功能基线+代码现状）；缓存 `history/brief/overview.md` 带 anchor SHA 增量刷新；不写 CLAUDE.md |
 | 诊断项目 | `tech-debt-audit` | 全仓技术债/架构审计，产出 `TECH_DEBT_AUDIT.md`（file:line 引用 + 严重度 + 工时 + 必填「看着糟其实没事」段）；已有报告则走 repeat-run 增量标 RESOLVED/NEW。**仅此一个触发词** |
 | 想法提纲、本周想法提纲 | `idea-outline` | 从近 7 天工作记录提炼公众号选题(总纲卡+分卡:主张/中心思想/四维/提纲)+ 口味台账自进化(用户毙卡/改写/选中都入账,≥2 次升级硬规则)。只管选题层,成文归 wewrite。源仓 `PraiseZhu/project-skills`（`skills/idea-outline`） |
-| qa 测试 | `qa-hifi-demo` | 高保真可交互 QA demo：真值提取（extract.mjs 从产品源码取数，禁手抄）+ 三道门验收（真值一致/状态覆盖 100%/交互鲁棒）+ xd-pages 部署 + PR 附贴块。代替沙盒测试的 PR 验证环节。触发词是「qa 测试」，裸 "qa"/"测试"/"test this" 不触发（web-qa 类 skill 另有归属）。另外，改到交互流程、组件状态或动效、要出 demo 时主动调用（见 CLAUDE.md「PR 按三档附界面证据」） |
+| qa 测试 | `qa-hifi-demo` | 高保真可交互 QA demo：真值提取（extract.mjs 从产品源码取数，禁手抄）+ 三道门验收（真值一致/状态覆盖 100%/交互鲁棒）+ xd-pages 部署 + PR 附贴块。代替沙盒测试的 PR 验证环节。触发词是「qa 测试」，裸 "qa"/"测试"/"test this" 不触发（web-qa 类 skill 另有归属）。另外，界面改动的三问任一为「是」（部件多了、少了或换了样子；进出另一个界面；要连续几步才看到结果）时主动调用（见 `rules-lib/pr-discipline.md`「PR 按三档附界面证据」） |
 | AIGC周报、weekly aigc report、周会纪要贴图 | `weekly-aigc-report` | 直接执行不确认。上周全仓 PR + plugin 调研贴进飞书纪要 @朱赞 栏。裸「报告」不触发（仍走 deep-research） |
 
 ### 研究与数据
@@ -79,15 +79,13 @@
 | 关 figma、关掉 figma、禁用 figma、disable figma | `mcp-toggle figma --off` | 关闭 figma MCP 服务端指令注入，重启窗口后生效 |
 | 开 figma、打开 figma、启用 figma、enable figma | `mcp-toggle figma --on` | 重新启用 figma MCP |
 | mcp-toggle、mcp 开关、mcp 状态 | `mcp-toggle` | 查看所有 MCP 服务器开关状态 |
-| 换派工模型、派工换模型、换环节模型、换 worker 模型、换审核模型、换执行模型、换测试模型、换合并模型、把 review 换成、把 execute 换成 | `model-route set <档> <模型> [effort]`（档位口语直接传，脚本自己认「审核/执行/测试/合并」） | **改的是 Orca 派工模型（worker），不是你自己会话的模型**——后者用「换模型」→ `model-switch`。脚本会校验模型 ID、`<agent,model>` 可路由性、effort 枚举，任一不过**一个字都不写**（退出码 2）；写入前自动备份到 `capabilities/source/_backup/model-route/`。「拉满」会被拒绝并要求明确 max 还是 ultra。脚本：`~/AI-Agent/Claude/capabilities/source/bin/model-route` |
-| 看派工模型、派工模型是什么、当前派工模型、四档模型 | `model-route show` | 打印 execute/review/e2e/adjudicate 与 session 各档当前 agent/model/effort + 备选链 + 校验结果 |
-| 刷新模型清单、模型清单过期、model-route 缓存 | 1) 调 `mcp__cindy_orca__list_available_models` → 2) 原样存成临时 json → 3) `model-route refresh --from-json <文件>` | 脚本无法自己调 MCP，实时清单必须由 agent 喂。清单过期会导致新模型被误判为"不存在" |
+| 换派工模型、派工换模型、换环节模型、换 worker 模型、换审核模型、换执行模型、换测试模型、把 review 换成、把 execute 换成 | 改 `Project ClaudeHome` 仓 `sync/model-groups.routes.json` 里对应的 `praise-*` 路由（开分支走 PR），合入后在 M3 MAX、M4 PRO 跑 `node sync/apply-model-groups.mjs` 写进本机 Cindy（整套路由只放这两台，其他电脑在模型选择器「其他电脑」一栏远程用）；也可等工作台同步管家下一轮写入 | **改的是 Orca 派工模型（worker），不是你自己会话的模型**——后者用「换模型」→ `model-switch`。不在 Cindy 设置里手改 `praise-*` 路由（下一轮同步会覆盖）。「换审核」只换这一次就按 `rules-lib/orca-model-routing-detail.md` 第 4 条点名，不改定义；「拉满」要问清 max 还是 ultra |
+| 看派工模型、派工模型是什么、当前派工模型、路由档 | 读 `sync/model-groups.routes.json`；看实际生效的在 M3 MAX 或 M4 PRO 上用 `list_available_models` 的 `model_groups` | 9 条 `praise-*` 路由的候选顺序、强度与所在网关 |
 
 ### 提示词与 AI
 
 | 触发词 | Skill | 备注 |
 |--------|-------|------|
-| `JEV`、`jev 决策`、`问 Jev` | `jev-decision` | 显式触发当前决策；Skill 负责调用已启用的 `keel` 插件。没有 Jev 工具时必须返回 `JEV_UNAVAILABLE`，不能假装调用 |
 | 优化 prompt、改进 prompt、optimize prompt、help me prompt | `prompt-optimizer` | 不是"优化代码" |
 | token budget、token count、token limit、控制回答长度 | `token-budget-advisor` | |
 | Claude API、Anthropic SDK、`import anthropic` | `claude-api` | |

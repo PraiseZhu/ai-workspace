@@ -1,19 +1,6 @@
 {
   "entries": [
     {
-      "path": "{{AI_AGENT_DIR}}/Claude/capabilities/source/skills/claude-active",
-      "exclude": [
-        "source-command-.*",
-        "ask",
-        "claude-cleanup",
-        "claude-doctor",
-        "model-spec-editor",
-        "spider",
-        "cc-goal-execution",
-        "收"
-      ]
-    },
-    {
       "path": "{{AI_AGENT_DIR}}/Antigravity/capabilities/source/skills"
     }
   ]

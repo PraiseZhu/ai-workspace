@@ -16,6 +16,21 @@
 | [compact-contract.md](compact-contract.md) | compaction 发生 / context 压缩 / 上下文过长 |
 | [context-checkpoint.md](context-checkpoint.md) | 阶段切换（查因→编码、编码→收尾）/ 并行分叉 / 用户说「交接单」「换新会话」「存档」「checkpoint」 / 同一问题修 3 次 — 四端通用阶段交接单（`node ~/.claude/scripts/handoff.mjs`，写 `<AI_AGENT_ROOT>/Codex/history/handoffs/`） |
 
+## 共用工作规则
+
+| 文件 | 触发场景 |
+|------|---------|
+| [pr-discipline.md](pr-discipline.md) | 开 PR、CI、转 Ready、合并或界面证据 |
+| [sessions.md](sessions.md) | 独立任务会话、委派、接力、归档或进展汇报 |
+| [distribution.md](distribution.md) | 目录与文件放置、规则与技能装配、跨机同步 |
+| [env-pitfalls.md](env-pitfalls.md) | 设备工具预检、GitHub 身份、终端或工具问题 |
+| [mivo.md](mivo.md) | Mivo PR 生命周期或服务器操作 |
+| [code-style.md](code-style.md) | 无项目约定时新增或实质改写代码 |
+| [agent-dispatch-detail.md](agent-dispatch-detail.md) | Claude 专用子代理、X/Twitter、派工网关和归档 |
+| [orca-model-routing-detail.md](orca-model-routing-detail.md) | 跨电脑新建执行会话、点名模型、排查和修改路由 |
+| [skill-trigger-detail.md](skill-trigger-detail.md) | 技能别名、优先级、模糊匹配与降级 |
+| [skill-description-style.md](skill-description-style.md) | 新建或修改技能的 description |
+
 ## AKB / 入库相关
 
 | 文件 | 触发场景 |

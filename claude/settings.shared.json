@@ -52,15 +52,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/jev-trigger.js\"",
-            "timeout": 2
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
             "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-stop-clear.js\"",
             "timeout": 3
           }
@@ -296,7 +287,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/pre-agent-model-route.js\""
+            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/pre-agent-model-tier.js\""
           }
         ]
       },
@@ -657,18 +648,6 @@
           {
             "type": "command",
             "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/measure.py compact-capture --trigger stop-failure --quiet"
-          }
-        ]
-      }
-    ],
-    "SubagentStart": [
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/jev-subagent-context.js\"",
-            "timeout": 2
           }
         ]
       }

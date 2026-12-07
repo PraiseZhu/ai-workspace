@@ -12,9 +12,11 @@
  * Plus harness-only rule sync to remote model gateways `praise-cloud` and `bwh-la` (GATEWAY_DEVICES): the two
  * rule repos arrive by `git bundle` and `apply-harness-live` runs as the gateway service user (`cindy`).
  * Gateways never join workspace/Obsidian scopes; only `praise-cloud` installs the Linux PR test runner.
+ * Every apply-harness-live run gets `--device <id>`, so it writes that device's Cindy smart routes (`praise-*`).
+ * CindyCloud (MODEL_GROUPS_ONLY_DEVICES) gets only its smart routes, read and written over SSH without Node there.
  *
  * Anti-hang & safety guarantees:
- *   - PID-checked single-instance lock (`state/sync.lock`, auto-reclaims dead PID or stale >15m lock)
+ *   - Single-instance lock verifies process identity and reclaims dead, reused or invalid locks
  *   - 5s SSH ConnectTimeout + 8s probe timeout + 60s–90s bounded step timeout (`stdio: ['ignore', 'pipe', 'pipe']`)
  *   - Windows PC uses standalone tar + script via `scp` (`praise-playstation`) + `ssh praise-win-bash` (zero binary stdin piping)
  *   - Clean `main`/`master` Git repos fast-forwarded (`git pull --ff-only`); dirty/branch repos untouched & preserved
@@ -28,6 +30,7 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -40,8 +43,11 @@ import {
 } from 'node:fs';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 import { homedir, hostname, tmpdir } from 'node:os';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { setTimeout as sleepAsync } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { loadRoutesSpec, renderModelGroupsText, selectRoutesForDevice, validateRoutesSpec } from './apply-model-groups.mjs';
+import { CAPABILITIES_SOURCE, TASK_WORKFLOW_LINKS } from './apply-harness-live.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(HERE, '..');
@@ -121,6 +127,16 @@ export const GATEWAY_DEVICES = [
   },
 ];
 
+// Devices that only receive Cindy smart routes: no repos, no harness. CindyCloud may not run Claude or Google models,
+// so its route list in model-groups.routes.json is restricted; the file is read and written over SSH (no Node needed).
+export const MODEL_GROUPS_ONLY_DEVICES = [
+  {
+    id: 'cindy-cloud',
+    sshHost: 'cindy-cloud',
+    configDirs: ['/home/ubuntu/.config/Cindy', '/home/ubuntu/.config/CindyGlobal'],
+  },
+];
+
 const GATEWAY_REPOS = [
   { slug: 'project-skills', dirName: 'Project Skills' },
   { slug: 'ai-workspace', dirName: 'Project ClaudeHome' },
@@ -158,10 +174,18 @@ export const WORKSPACE_DOC_SUBDIRS = [
   'Antigravity/reference/history',
   'Claude/reference/code-style',
   'Claude/reference/devices',
-  'Claude/capabilities/source/scripts',
-  'Claude/capabilities/source/templates',
+  posix.join(CAPABILITIES_SOURCE, 'scripts'),
+  posix.join(CAPABILITIES_SOURCE, 'templates'),
   'Claude/capabilities/source/bin',
 ];
+
+const TASK_WORKFLOW_PATHS = Object.keys(TASK_WORKFLOW_LINKS)
+  .map((runtimePath) => posix.join(CAPABILITIES_SOURCE, runtimePath));
+
+function isTaskWorkflowPath(norm) {
+  return TASK_WORKFLOW_PATHS.some((runtimePath) =>
+    norm === runtimePath || norm.startsWith(runtimePath + '/'));
+}
 
 const FORBIDDEN_SEGMENTS = new Set([
   '.git',
@@ -192,12 +216,47 @@ const SENSITIVE_NAME_RE =
 export const MAX_WORKSPACE_FILE_BYTES = 2 * 1024 * 1024; // 2 MB cap for habit/rule/doc files
 export const MAX_SYNC_FILE_BYTES = 25 * 1024 * 1024; // 25 MB cap for Obsidian attachments
 export const OFFLINE_ALERT_MS = 72 * 3600 * 1000; // 72 hours
-export const LOCK_STALE_MS = 15 * 60 * 1000; // 15 minutes
+const LOCK_ALERT_MS = 2 * 3600 * 1000;
 export const TOMBSTONE_TTL_MS = 180 * 86400 * 1000; // 180 days
+// 单机 Git 扫描要串行 fetch 全部仓（本机实测 apply 模式 ~70s，四台并行时更慢），
+// 90s 会在 m1-max 上踩线超时，超时时 stderr 为空，报告里只剩一个空 error。
+export const MAC_GIT_SCAN_TIMEOUT_MS = 240 * 1000;
+export const WINDOWS_SCP_TIMEOUT_MS = 60 * 1000; // Windows 那台 SSH 往返 ~5s，20s 偶发踩线
+
+// 扫描/传输失败时给出可判断的原因：优先保留 stderr，没有 stderr 就写清是超时还是退出码，
+// 不让空字符串在报告里冒充成功。
+export function describeScanFailure(result = {}) {
+  if (result.failure) return result.failure;
+  const stderr = String(result.stderr || '').trim();
+  if (stderr) return stderr.slice(0, 200);
+  if (result.timedOut) return 'timeout';
+  return `exit-${result.status ?? 'unknown'}`;
+}
+
+// 把 Git 段的失败结果映射成 alert：整台机器的扫描失败算一条，Windows 的逐仓失败各算一条；
+// macOS 逐仓的 fetch-failed 只记在报告 errors 里，不刷告警。
+export function collectGitScanAlerts(gitSummary = {}) {
+  const alerts = [];
+  for (const [devId, result] of Object.entries(gitSummary)) {
+    if (!result || typeof result !== 'object') continue;
+    if (typeof result.error === 'string' && result.error !== '') {
+      alerts.push(`设备 ${devId} 的 Git 扫描失败：${result.error}`);
+      continue;
+    }
+    for (const [repoKey, repoResult] of Object.entries(result)) {
+      if (!repoResult || typeof repoResult !== 'object') continue;
+      const action = String(repoResult.action || '');
+      if (action !== 'failed' && !action.endsWith('-failed')) continue;
+      const reason = String(repoResult.error || repoResult.reason || action).trim().slice(0, 200);
+      alerts.push(`设备 ${devId} 的 ${repoKey} Git 同步失败：${reason}`);
+    }
+  }
+  return alerts;
+}
 
 export function isIgnoredRelPath(relPath) {
   const norm = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
-  if (!norm) return true;
+  if (!norm || isTaskWorkflowPath(norm)) return true;
   const parts = norm.split('/');
   for (const part of parts) {
     if (!part || part === '.' || part === '..') return true;
@@ -213,43 +272,107 @@ export function isIgnoredRelPath(relPath) {
   return false;
 }
 
+function inspectProcess(pid) {
+  const options = { encoding: 'utf8', timeout: 5000, windowsHide: true };
+  if (process.platform === 'win32') {
+    const result = spawnSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      `$proc = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; if ($proc) { $proc.CreationDate.ToUniversalTime().ToString('o'); $proc.CommandLine }`,
+    ], options);
+    const [start, command] = (result.stdout || '').trim().split(/\r?\n/, 2);
+    return result.status === 0 && start && command ? { start, command } : null;
+  }
+  const result = spawnSync('/bin/ps', ['-ww', '-p', String(pid), '-o', 'lstart=', '-o', 'stat=', '-o', 'command='], {
+    ...options,
+    env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+  });
+  const match = (result.stdout || '').match(/^\s*(\S+\s+\S+\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(\S+)\s+(.+)/);
+  return result.status === 0 && match ? { start: match[1], zombie: match[2].startsWith('Z'), command: match[3] } : null;
+}
+
+function staleLockReason(holder) {
+  if (!Number.isInteger(holder?.pid) || holder.pid <= 0 || holder.pid > 0x7fffffff ||
+    !Number.isFinite(holder.startedAtMs) || holder.startedAtMs <= 0 ||
+    (holder.processStart !== undefined && typeof holder.processStart !== 'string')) return 'invalid-lock';
+  try {
+    process.kill(holder.pid, 0);
+  } catch (error) {
+    if (error.code === 'ESRCH') return 'dead-process';
+    if (error.code !== 'EPERM') return null;
+  }
+  const identity = inspectProcess(holder.pid);
+  if (!identity) return null;
+  if (identity.zombie) return 'dead-process';
+  const sameProcess = holder.processStart
+    ? holder.processStart === identity.start
+    : holder.pid === process.pid || /(?:^|[\s/\\])sync-fleet\.mjs(?=["'\s]|$)/.test(identity.command);
+  return sameProcess ? null : 'reused-pid';
+}
+
+function lockFileIdentity(path) {
+  try {
+    const info = lstatSync(path, { bigint: true });
+    return info.dev + '-' + info.ino;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 export function acquireSingleInstanceLock(lockPath, nowMs = Date.now()) {
   mkdirSync(dirname(lockPath), { recursive: true });
-  if (existsSync(lockPath)) {
+  const payload = { pid: process.pid, startedAtMs: nowMs, host: hostname(), processStart: inspectProcess(process.pid)?.start };
+  const candidatePath = lockPath + '.tmp-' + randomUUID();
+  writeFileSync(candidatePath, JSON.stringify(payload), { flag: 'wx' });
+  const ownIdentity = lockFileIdentity(candidatePath);
+  const publish = (reclaimed = null) => {
     try {
-      const existing = JSON.parse(readFileSync(lockPath, 'utf8'));
-      const ageMs = nowMs - (existing.startedAtMs || 0);
-      let alive = false;
-      if (Number.isInteger(existing.pid) && existing.pid > 0 && existing.pid !== process.pid) {
-        try {
-          process.kill(existing.pid, 0);
-          alive = true;
-        } catch {
-          alive = false;
-        }
-      }
-      if (alive && ageMs >= 0 && ageMs < LOCK_STALE_MS) {
-        return { acquired: false, holderPid: existing.pid, ageMs };
-      }
-    } catch {
-      // corrupt lock -> overwrite
+      linkSync(candidatePath, lockPath);
+    } catch (error) {
+      if (error.code === 'EEXIST') return null;
+      throw error;
     }
-  }
-  const payload = { pid: process.pid, startedAtMs: nowMs, host: hostname() };
-  const tmp = `${lockPath}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(payload));
-  renameSync(tmp, lockPath);
-  return {
-    acquired: true,
-    release() {
-      try {
-        const cur = JSON.parse(readFileSync(lockPath, 'utf8'));
-        if (cur.pid === process.pid) unlinkSync(lockPath);
-      } catch {
-        // already released
-      }
-    },
+    return {
+      acquired: true,
+      reclaimed,
+      release() {
+        if (lockFileIdentity(lockPath) === ownIdentity) unlinkSync(lockPath);
+      },
+    };
   };
+  try {
+    const published = publish();
+    if (published) return published;
+    const identity = lockFileIdentity(lockPath);
+    let holder;
+    try {
+      holder = JSON.parse(readFileSync(lockPath, 'utf8'));
+    } catch (error) {
+      if (error.code === 'ENOENT') return publish() ?? { acquired: false };
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+    const reason = staleLockReason(holder);
+    const blocked = { acquired: false, holderPid: holder?.pid, ageMs: nowMs - holder?.startedAtMs };
+    if (!reason) return blocked;
+    const reaper = acquireSingleInstanceLock(join(dirname(lockPath), '.reap-sync-lock-' + identity), nowMs);
+    if (!reaper.acquired) return blocked;
+    try {
+      if (!identity || lockFileIdentity(lockPath) !== identity) return blocked;
+      unlinkSync(lockPath);
+      return publish(reason) ?? blocked;
+    } finally {
+      reaper.release();
+    }
+  } finally {
+    unlinkSync(candidatePath);
+  }
+}
+
+function describeLockContention(lock) {
+  const alerts = lock.ageMs > LOCK_ALERT_MS
+    ? [`同步锁被 PID ${lock.holderPid} 占用 ${(lock.ageMs / 3600_000).toFixed(1)} 小时，可能卡死`]
+    : [];
+  return { status: alerts.length ? 'ATTENTION' : 'SKIPPED_LOCKED', holderPid: lock.holderPid, alerts };
 }
 
 /**
@@ -612,38 +735,84 @@ function runLocalAsync(cmd, args, opts = {}) {
   return runAsync(cmd, args, opts);
 }
 
-function runMacSshAsync(sshHost, script, { timeout = 60_000 } = {}) {
-  const wrapped = `export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"; export DEVELOPER_DIR="/Library/Developer/CommandLineTools"; ${script}`;
-  return runAsync('ssh', [...SSH_COMMON_ARGS, sshHost, wrapped], { timeout });
+function runMacSshAsync(sshHost, script, { timeout = 60_000, execFile = runAsync } = {}) {
+  const wrapped = `export PATH="$HOME/.local/bin:$HOME/.volta/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export DEVELOPER_DIR="/Library/Developer/CommandLineTools"; ${script}`;
+  return execFile('ssh', [...SSH_COMMON_ARGS, sshHost, wrapped], { timeout });
 }
 
-function runWinBashAsync(dev, bashCmd, { timeout = 60_000 } = {}) {
-  return runAsync('ssh', [...SSH_COMMON_ARGS, dev.sshHost], {
-    input: `${bashCmd}\n`,
+const WINDOWS_COMMAND_STARTED = '__FLEET_WINDOWS_COMMAND_STARTED__';
+
+function runWinBashAsync(dev, bashCmd, { timeout = 60_000, execFile = runAsync } = {}) {
+  return execFile('ssh', [...SSH_COMMON_ARGS, dev.sshHost], {
+    input: `printf '%s\\n' '${WINDOWS_COMMAND_STARTED}'\n${bashCmd}\n`,
     timeout,
   });
 }
 
-function scpToRemoteAsync(localPath, remoteHost, remotePath, { timeout = 90_000 } = {}) {
-  return runAsync('scp', [...SSH_COMMON_ARGS, localPath, `${remoteHost}:${remotePath}`], { timeout });
+function scpToRemoteAsync(localPath, remoteHost, remotePath, { timeout = 90_000, execFile = runAsync } = {}) {
+  return execFile('scp', [...SSH_COMMON_ARGS, localPath, `${remoteHost}:${remotePath}`], { timeout });
 }
 
-function scpFromRemoteAsync(remoteHost, remotePath, localPath, { timeout = 90_000 } = {}) {
+function scpFromRemoteAsync(remoteHost, remotePath, localPath, { timeout = 90_000, execFile = runAsync } = {}) {
   mkdirSync(dirname(localPath), { recursive: true });
-  return runAsync('scp', [...SSH_COMMON_ARGS, `${remoteHost}:${remotePath}`, localPath], { timeout });
+  return execFile('scp', [...SSH_COMMON_ARGS, `${remoteHost}:${remotePath}`, localPath], { timeout });
+}
+
+function windowsConnectionFailure(command, result, started) {
+  if (result.ok) return false;
+  if (result.timedOut) return !started;
+  if (command === 'ssh' && result.status !== 255) return false;
+  return String(result.stderr || '').split(/\r?\n/).some((line) => {
+    const diagnostic = line.trim()
+      .replace(/^(?:.*[\\/])?(?:ssh|scp)(?:\.exe)?:\s*/i, '')
+      .replace(/^kex_exchange_identification:\s*(?:read:\s*)?/i, '');
+    return /^connect to host \S+ port \d+: (?:.*timed out|Connection refused)$/i.test(diagnostic) ||
+      /^Connection to \S+ (?:port \d+ timed out|closed by remote host\.?)$/i.test(diagnostic) ||
+      /^Connection (?:closed|reset)(?: (?:by|with) .+)?$/i.test(diagnostic) ||
+      /^Connection (?:refused|timed out(?: during banner exchange)?)$/i.test(diagnostic) ||
+      /^lost connection$/i.test(diagnostic);
+  });
+}
+
+function bindFleetTransport(dev, execFile, sleep, notices) {
+  const host = dev.scpHost ?? dev.sshHost;
+  const runWindows = async (command, args, options) => {
+    let result = await execFile(command, args, options);
+    const marker = new RegExp('^' + WINDOWS_COMMAND_STARTED + '\\r?\\n', 'm');
+    const started = (attempt) => command === 'ssh' && marker.test(attempt.stdout || '');
+    const connectionFailed = (attempt) => windowsConnectionFailure(command, attempt, started(attempt));
+    if (connectionFailed(result) && !started(result)) {
+      await sleep(10_000);
+      result = await execFile(command, args, options);
+      if (result.ok) notices.push(`${dev.id} ${command} 重试 1 次后成功`);
+    }
+    const stdout = String(result.stdout || '').replace(marker, '');
+    if (result.ok) return { ...result, stdout };
+    const firstLine = describeScanFailure(result).split(/\r?\n/, 1)[0];
+    const failure = connectionFailed(result)
+      ? `连不上 ${dev.id}：${firstLine}`
+      : `脚本出错：${firstLine}`;
+    return { ...result, stdout, failure };
+  };
+  const execute = dev.os === 'win32' ? runWindows : execFile;
+  return {
+    ...dev,
+    ssh: dev.os === 'win32'
+      ? (script, options) => runWinBashAsync(dev, script, { ...options, execFile: execute })
+      : (script, options) => runMacSshAsync(dev.sshHost, script, { ...options, execFile: execute }),
+    upload: (local, remote, options) => scpToRemoteAsync(local, host, remote, { ...options, execFile: execute }),
+    download: (remote, local, options) => scpFromRemoteAsync(host, remote, local, { ...options, execFile: execute }),
+  };
 }
 
 async function probeDeviceAsync(dev, selfId) {
   if (dev.id === selfId) return { online: true, latencyMs: 0 };
   const t0 = Date.now();
-  const res =
-    dev.os === 'win32'
-      ? await runWinBashAsync(dev, 'echo READY', { timeout: 8_000 })
-      : await runMacSshAsync(dev.sshHost, 'echo READY', { timeout: 8_000 });
+  const res = await dev.ssh('echo READY', { timeout: 8_000 });
   return {
     online: res.ok && res.stdout.includes('READY'),
     latencyMs: Date.now() - t0,
-    error: res.ok ? '' : (res.stderr || (res.timedOut ? 'timeout' : 'unreachable')).trim().slice(0, 160),
+    error: res.ok ? '' : describeScanFailure(res),
   };
 }
 
@@ -657,6 +826,8 @@ const crypto = require('crypto');
 const rootDir = ${JSON.stringify(rootDir)};
 const subdirs = ${JSON.stringify(subdirs)};
 const FORBIDDEN = new Set(${JSON.stringify([...FORBIDDEN_SEGMENTS])});
+const TASK_WORKFLOW_PATHS = ${JSON.stringify(TASK_WORKFLOW_PATHS)};
+${isTaskWorkflowPath.toString()}
 const MAX_BYTES = ${maxBytes};
 const HEAVY_DIR = /-(evidence|protected-files|cleanup-files)$/i;
 const HEAVY_EXT = /\\.(jsonl|zip|tar|tgz|gz|bz2|xz|7z|dmg|iso|mp4|mov|webm|avi|mkv)$/i;
@@ -664,7 +835,7 @@ const SENSITIVE = /(^|\\/)((auth\\.json|credentials?[^/]*\\.(json|ya?ml)|id_(rsa
 
 function ignored(rel) {
   const norm = rel.replace(/\\\\/g, '/').replace(/^\\/+/, '');
-  if (!norm) return true;
+  if (!norm || isTaskWorkflowPath(norm)) return true;
   for (const p of norm.split('/')) {
     if (!p || FORBIDDEN.has(p) || HEAVY_DIR.test(p) || p === '.DS_Store' || p === 'Thumbs.db' || p.startsWith('._') || p.startsWith('.stignore') || p.includes('.sync-conflict-') || p.endsWith('.bak') || /\\.bak[-.]/.test(p)) return true;
   }
@@ -703,7 +874,7 @@ if (fs.existsSync(rootDir)) {
   } else {
     for (const sub of subdirs) {
       const target = path.join(rootDir, sub);
-      if (fs.existsSync(target)) walk(target, sub);
+      if (!isTaskWorkflowPath(sub) && fs.existsSync(target)) walk(target, sub);
     }
   }
 }
@@ -725,28 +896,28 @@ async function collectManifestOnDeviceAsync(
     const scriptFile = join(scratchDir, `scan-${scopeName}-${dev.id}.cjs`);
     writeFileSync(scriptFile, code);
     const r = await runLocalAsync(process.execPath, [scriptFile], { timeout: 60_000 });
-    if (!r.ok) throw new Error(`local scan failed: ${r.stderr}`);
+    if (!r.ok) throw new Error(`local scan failed: ${describeScanFailure(r)}`);
     return JSON.parse(r.stdout);
   }
   if (dev.os === 'win32') {
     const tag = `${scopeName}-${process.pid}`;
     const localScript = join(scratchDir, `win-scan-${tag}.cjs`);
     writeFileSync(localScript, code);
-    await runWinBashAsync(dev, `mkdir -p ${dev.winTmpBashDir}`, { timeout: 10_000 });
-    const cp = await scpToRemoteAsync(localScript, dev.scpHost, `${dev.winTmpScpDir}/win-scan-${tag}.cjs`, {
-      timeout: 20_000,
+    const setup = await dev.ssh(`mkdir -p ${dev.winTmpBashDir}`, { timeout: 10_000 });
+    if (!setup.ok) throw new Error(`win scan setup failed: ${describeScanFailure(setup)}`);
+    const cp = await dev.upload(localScript, `${dev.winTmpScpDir}/win-scan-${tag}.cjs`, {
+      timeout: WINDOWS_SCP_TIMEOUT_MS,
     });
-    if (!cp.ok) throw new Error(`win scp scan script failed: ${cp.stderr}`);
-    const r = await runWinBashAsync(
-      dev,
+    if (!cp.ok) throw new Error(`win scp scan script failed: ${describeScanFailure(cp)}`);
+    const r = await dev.ssh(
       `node "${dev.winTmpBashDir}/win-scan-${tag}.cjs" && rm -f "${dev.winTmpBashDir}/win-scan-${tag}.cjs"`,
       { timeout: 60_000 },
     );
-    if (!r.ok) throw new Error(`win scan failed: ${r.stderr}`);
+    if (!r.ok) throw new Error(`win scan failed: ${describeScanFailure(r)}`);
     return JSON.parse(r.stdout);
   }
   const b64 = Buffer.from(code, 'utf8').toString('base64');
-  const r = await runMacSshAsync(dev.sshHost, `echo '${b64}' | base64 -d | node`, { timeout: 60_000 });
+  const r = await dev.ssh(`echo '${b64}' | base64 -d | node`, { timeout: 60_000 });
   if (!r.ok) throw new Error(`${dev.id} scan failed: ${r.stderr}`);
   return JSON.parse(r.stdout);
 }
@@ -771,34 +942,35 @@ async function fetchFilesFromDeviceAsync(dev, selfId, scopeName, rootDir, relPat
   writeFileSync(listLocal, `${relPaths.join('\n')}\n`);
 
   if (dev.os === 'win32') {
-    await scpToRemoteAsync(listLocal, dev.scpHost, `${dev.winTmpScpDir}/pull-${tag}.list`, { timeout: 20_000 });
-    const r = await runWinBashAsync(
-      dev,
+    const up = await dev.upload(listLocal, `${dev.winTmpScpDir}/pull-${tag}.list`, {
+      timeout: WINDOWS_SCP_TIMEOUT_MS,
+    });
+    if (!up.ok) throw new Error(`win scp list failed: ${describeScanFailure(up)}`);
+    const r = await dev.ssh(
       `cd "${dev.bashAiAgentDir}" && /usr/bin/tar --force-local -czf "${dev.winTmpBashDir}/pull-${tag}.tgz" -T "${dev.winTmpBashDir}/pull-${tag}.list" && rm -f "${dev.winTmpBashDir}/pull-${tag}.list"`,
       { timeout: 90_000 },
     );
-    if (!r.ok) throw new Error(`win tar create failed: ${r.stderr}`);
-    const dl = await scpFromRemoteAsync(dev.scpHost, `${dev.winTmpScpDir}/pull-${tag}.tgz`, tarLocal, {
+    if (!r.ok) throw new Error(`win tar create failed: ${describeScanFailure(r)}`);
+    const dl = await dev.download(`${dev.winTmpScpDir}/pull-${tag}.tgz`, tarLocal, {
       timeout: 120_000,
     });
-    await runWinBashAsync(dev, `rm -f "${dev.winTmpBashDir}/pull-${tag}.tgz"`, { timeout: 10_000 });
-    if (!dl.ok) throw new Error(`win scp pull failed: ${dl.stderr}`);
+    await dev.ssh(`rm -f "${dev.winTmpBashDir}/pull-${tag}.tgz"`, { timeout: 10_000 });
+    if (!dl.ok) throw new Error(`win scp pull failed: ${describeScanFailure(dl)}`);
     const exWin = await runLocalAsync('tar', ['-xzf', tarLocal, '-C', stageRoot], { timeout: 90_000 });
     if (!exWin.ok) throw new Error(`local tar extract failed: ${exWin.stderr}`);
     return;
   } else {
     const rList = `/tmp/fleet-pull-${tag}.list`;
     const rTar = `/tmp/fleet-pull-${tag}.tar`;
-    const up = await scpToRemoteAsync(listLocal, dev.sshHost, rList, { timeout: 20_000 });
+    const up = await dev.upload(listLocal, rList, { timeout: 20_000 });
     if (!up.ok) throw new Error(`${dev.id} scp list failed: ${up.stderr}`);
-    const mk = await runMacSshAsync(
-      dev.sshHost,
+    const mk = await dev.ssh(
       `COPYFILE_DISABLE=1 tar -C "${rootDir}" -cf "${rTar}" -T "${rList}" && rm -f "${rList}"`,
       { timeout: 60_000 },
     );
     if (!mk.ok) throw new Error(`${dev.id} tar create failed: ${mk.stderr}`);
-    const dl = await scpFromRemoteAsync(dev.sshHost, rTar, tarLocal, { timeout: 90_000 });
-    await runMacSshAsync(dev.sshHost, `rm -f "${rTar}"`, { timeout: 10_000 });
+    const dl = await dev.download(rTar, tarLocal, { timeout: 90_000 });
+    await dev.ssh(`rm -f "${rTar}"`, { timeout: 10_000 });
     if (!dl.ok) throw new Error(`${dev.id} scp tar failed: ${dl.stderr}`);
   }
   const ex = await runLocalAsync('tar', ['-xf', tarLocal, '-C', stageRoot], { timeout: 60_000 });
@@ -810,6 +982,62 @@ function isNtfsCompatibleRelPath(relPath) {
     if (/[<>:"|?*\x00-\x1f]/.test(part) || /[. ]$/.test(part)) return false;
   }
   return true;
+}
+
+export function applySyncDelta(rootDir, stageRoot, receiveRels, deleteRels) {
+  const result = { received: [], deleted: [], skipped: [] };
+  const resolveDestination = (rel) => {
+    let destination = rootDir;
+    for (const part of rel.split('/')) {
+      destination = join(destination, part);
+      if (lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        result.skipped.push(rel);
+        return null;
+      }
+    }
+    return destination;
+  };
+
+  for (const rel of receiveRels) {
+    const source = join(stageRoot, rel);
+    if (!existsSync(source)) continue;
+    const destination = resolveDestination(rel);
+    if (!destination) continue;
+    mkdirSync(dirname(destination), { recursive: true });
+    copyFileSync(source, destination);
+    result.received.push(rel);
+  }
+  for (const rel of deleteRels) {
+    const destination = resolveDestination(rel);
+    if (!destination) continue;
+    rmSync(destination, { force: true });
+    result.deleted.push(rel);
+  }
+  return result;
+}
+
+export function buildNodeApplyDeltaSource(rootDir, receiveRels, deleteRels) {
+  return [
+    "const { copyFileSync, existsSync, lstatSync, mkdirSync, rmSync } = require('node:fs');",
+    "const { dirname, join } = require('node:path');",
+    applySyncDelta.toString(),
+    'const result = applySyncDelta(' + JSON.stringify(rootDir) + ', process.argv[2], ' +
+      JSON.stringify(receiveRels) + ', ' + JSON.stringify(deleteRels) + ');',
+    'process.stdout.write(JSON.stringify(result));',
+  ].join('\n');
+}
+
+export function buildRemoteApplyDeltaCommand(script, archive, windows) {
+  const commands = [
+    'set -e',
+    'stage=$(mktemp -d ' + shQuote(script + '.stage.XXXXXX') + ')',
+    'trap ' + shQuote('rm -rf "$stage"; rm -f ' + [script, archive].filter(Boolean).map(shQuote).join(' ')) + ' EXIT',
+  ];
+  if (archive) {
+    commands.push('tar ' + (windows ? '--force-local ' : '') + '-xzf ' + shQuote(archive) + ' -C "$stage"');
+  }
+  commands.push('node ' + shQuote(script) + ' "$stage"');
+  return '( ' + commands.join('; ') + ' )';
 }
 
 async function pushDeltaToDeviceAsync(
@@ -826,21 +1054,12 @@ async function pushDeltaToDeviceAsync(
     dev.os === 'win32' ? toReceiveRels.filter(isNtfsCompatibleRelPath) : toReceiveRels;
   const effectiveDelete =
     dev.os === 'win32' ? toDeleteRels.filter(isNtfsCompatibleRelPath) : toDeleteRels;
-  if (effectiveReceive.length === 0 && effectiveDelete.length === 0) return;
+  if (effectiveReceive.length === 0 && effectiveDelete.length === 0) {
+    return { received: [], deleted: [], skipped: [] };
+  }
 
   if (dev.id === selfId) {
-    for (const rel of effectiveReceive) {
-      const src = join(stageRoot, rel);
-      const dst = join(rootDir, rel);
-      if (existsSync(src)) {
-        mkdirSync(dirname(dst), { recursive: true });
-        copyFileSync(src, dst);
-      }
-    }
-    for (const rel of effectiveDelete) {
-      rmSync(join(rootDir, rel), { force: true });
-    }
-    return;
+    return applySyncDelta(rootDir, stageRoot, effectiveReceive, effectiveDelete);
   }
 
   const tag = `${scopeName}-${dev.id}-${process.pid}-${Date.now()}`;
@@ -856,52 +1075,37 @@ async function pushDeltaToDeviceAsync(
     if (!mk.ok) throw new Error(`local push tar failed: ${mk.stderr}`);
   }
 
-  const delScript =
-    effectiveDelete.length > 0
-      ? `const fs=require('fs'),path=require('path');for(const r of ${JSON.stringify(effectiveDelete)}){try{fs.rmSync(path.join(${JSON.stringify(rootDir)},r),{force:true});}catch{}}`
-      : '';
+  const windows = dev.os === 'win32';
+  const scpDir = windows ? dev.winTmpScpDir : '/tmp';
+  const shellDir = windows ? dev.winTmpBashDir : '/tmp';
+  const execute = dev.ssh;
+  if (windows) {
+    const setup = await execute('mkdir -p ' + shQuote(shellDir), { timeout: 15_000 });
+    if (!setup.ok) throw new Error('win push setup failed: ' + describeScanFailure(setup));
+  }
 
-  if (dev.os === 'win32') {
-    await runWinBashAsync(dev, `mkdir -p "${dev.winTmpBashDir}"`, { timeout: 15_000 });
-    if (tarLocal) {
-      const up = await scpToRemoteAsync(tarLocal, dev.scpHost, `${dev.winTmpScpDir}/push-${tag}.tgz`, {
-        timeout: 240_000,
-      });
-      if (!up.ok) throw new Error(`win push scp failed: ${up.stderr}`);
-      const ex = await runWinBashAsync(
-        dev,
-        `/usr/bin/tar --force-local -xzf "${dev.winTmpBashDir}/push-${tag}.tgz" -C "${dev.bashAiAgentDir}" && rm -f "${dev.winTmpBashDir}/push-${tag}.tgz"`,
-        { timeout: 120_000 },
-      );
-      if (!ex.ok) throw new Error(`win push extract failed: ${ex.stderr}`);
-    }
-    if (delScript) {
-      const delFile = join(scratchDir, `win-del-${tag}.cjs`);
-      writeFileSync(delFile, delScript);
-      await scpToRemoteAsync(delFile, dev.scpHost, `${dev.winTmpScpDir}/win-del-${tag}.cjs`, { timeout: 20_000 });
-      await runWinBashAsync(
-        dev,
-        `node "${dev.winTmpBashDir}/win-del-${tag}.cjs" && rm -f "${dev.winTmpBashDir}/win-del-${tag}.cjs"`,
-        { timeout: 30_000 },
-      );
-    }
-  } else {
-    if (tarLocal) {
-      const rTar = `/tmp/fleet-push-${tag}.tgz`;
-      const up = await scpToRemoteAsync(tarLocal, dev.sshHost, rTar, { timeout: 240_000 });
-      if (!up.ok) throw new Error(`${dev.id} push scp failed: ${up.stderr}`);
-      const ex = await runMacSshAsync(
-        dev.sshHost,
-        `mkdir -p "${rootDir}" && tar -xzf "${rTar}" -C "${rootDir}" && rm -f "${rTar}"`,
-        { timeout: 120_000 },
-      );
-      if (!ex.ok) throw new Error(`${dev.id} push extract failed: ${ex.stderr}`);
-    }
-    if (delScript) {
-      const b64 = Buffer.from(delScript, 'utf8').toString('base64');
-      await runMacSshAsync(dev.sshHost, `echo '${b64}' | base64 -d | node`, { timeout: 30_000 });
+  const scriptName = 'apply-' + tag + '.cjs';
+  const scriptLocal = join(scratchDir, scriptName);
+  writeFileSync(scriptLocal, buildNodeApplyDeltaSource(rootDir, effectiveReceive, effectiveDelete));
+  const scriptRemote = shellDir + '/' + scriptName;
+  const archiveName = 'push-' + tag + '.tgz';
+  const archiveRemote = tarLocal ? shellDir + '/' + archiveName : null;
+  const scriptUpload = await dev.upload(scriptLocal, scpDir + '/' + scriptName, {
+    timeout: WINDOWS_SCP_TIMEOUT_MS,
+  });
+  if (!scriptUpload.ok) throw new Error('push script scp failed: ' + describeScanFailure(scriptUpload));
+  if (tarLocal) {
+    const archiveUpload = await dev.upload(tarLocal, scpDir + '/' + archiveName, { timeout: 240_000 });
+    if (!archiveUpload.ok) {
+      await execute('rm -f ' + [scriptRemote, archiveRemote].map(shQuote).join(' '), { timeout: 15_000 });
+      throw new Error('push archive scp failed: ' + describeScanFailure(archiveUpload));
     }
   }
+  const applied = await execute(buildRemoteApplyDeltaCommand(scriptRemote, archiveRemote, windows), {
+    timeout: 120_000,
+  });
+  if (!applied.ok) throw new Error('push apply failed: ' + describeScanFailure(applied));
+  return JSON.parse(applied.stdout);
 }
 
 // ── Git Repositories Alignment & Harness Wiring ─────────────────────────────
@@ -974,12 +1178,11 @@ process.stdout.write(JSON.stringify(out));
 async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDir, repoSlug, scratchDir, dryRun) {
   if (!existsSync(join(localRepoDir, '.git'))) return { action: 'missing-local' };
   const localHead = (await runLocalAsync('git', ['-C', localRepoDir, 'rev-parse', 'HEAD'])).stdout.trim();
-  const winProbe = await runWinBashAsync(
-    winDev,
+  const winProbe = await winDev.ssh(
     `if [ -d "${winBashRepoDir}/.git" ]; then git -C "${winBashRepoDir}" rev-parse HEAD; else echo MISSING; fi`,
     { timeout: 15_000 },
   );
-  if (!winProbe.ok) return { action: 'probe-failed', error: winProbe.stderr.trim() };
+  if (!winProbe.ok) return { action: 'probe-failed', error: describeScanFailure(winProbe) };
   const winHead = winProbe.stdout.trim();
   if (winHead === localHead) return { action: 'uptodate', head: localHead };
   if (dryRun) return { action: 'would-bundle-sync', from: winHead, to: localHead };
@@ -990,42 +1193,41 @@ async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDi
   });
   if (!bRes.ok) return { action: 'bundle-create-failed', error: bRes.stderr.trim() };
 
-  await runWinBashAsync(winDev, `mkdir -p "${winDev.winTmpBashDir}"`, { timeout: 10_000 });
-  const up = await scpToRemoteAsync(bundleLocal, winDev.scpHost, `${winDev.winTmpScpDir}/${repoSlug}.bundle`, {
+  const setup = await winDev.ssh(`mkdir -p "${winDev.winTmpBashDir}"`, { timeout: 10_000 });
+  if (!setup.ok) return { action: 'bundle-setup-failed', error: describeScanFailure(setup) };
+  const up = await winDev.upload(bundleLocal, `${winDev.winTmpScpDir}/${repoSlug}.bundle`, {
     timeout: 90_000,
   });
-  if (!up.ok) return { action: 'bundle-scp-failed', error: up.stderr.trim() };
+  if (!up.ok) return { action: 'bundle-scp-failed', error: describeScanFailure(up) };
 
-  const remoteCmd =
+  const applyCommand =
     winHead === 'MISSING'
       ? `mkdir -p "$(dirname "${winBashRepoDir}")" && git clone -b main "${winDev.winTmpBashDir}/${repoSlug}.bundle" "${winBashRepoDir}" && git -C "${winBashRepoDir}" remote set-url origin "https://github.com/PraiseZhu/${repoSlug}.git" && rm -f "${winDev.winTmpBashDir}/${repoSlug}.bundle"`
-      : `if [ -z "$(git -C "${winBashRepoDir}" status --porcelain)" ]; then git -C "${winBashRepoDir}" fetch "${winDev.winTmpBashDir}/${repoSlug}.bundle" main:refs/remotes/bundle/main && git -C "${winBashRepoDir}" checkout main && git -C "${winBashRepoDir}" merge --ff-only refs/remotes/bundle/main; else echo DIRTY; fi; rm -f "${winDev.winTmpBashDir}/${repoSlug}.bundle"`;
+      : `if [ -z "$(git -C "${winBashRepoDir}" status --porcelain)" ]; then git -C "${winBashRepoDir}" fetch "${winDev.winTmpBashDir}/${repoSlug}.bundle" main:refs/remotes/bundle/main && git -C "${winBashRepoDir}" checkout main && git -C "${winBashRepoDir}" merge --ff-only refs/remotes/bundle/main; else echo DIRTY; fi && rm -f "${winDev.winTmpBashDir}/${repoSlug}.bundle"`;
 
-  const applyRes = await runWinBashAsync(winDev, remoteCmd, { timeout: 60_000 });
-  if (!applyRes.ok) return { action: 'bundle-apply-failed', error: applyRes.stderr.trim() };
+  const applyRes = await winDev.ssh(applyCommand, { timeout: 60_000 });
+  if (!applyRes.ok) return { action: 'bundle-apply-failed', error: describeScanFailure(applyRes) };
   if (applyRes.stdout.includes('DIRTY')) return { action: 'dirty-skipped' };
   return { action: 'bundle-synced', head: localHead };
 }
 
 async function runHarnessApplyOnDeviceAsync(dev, selfId, dryRun) {
-  const flag = dryRun ? ' --dry-run' : '';
+  const flag = `${dryRun ? ' --dry-run' : ''} --device ${dev.id}`;
   if (dev.id === selfId) {
     const script = join(dev.aiAgentDir, 'Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs');
-    const r = await runLocalAsync(process.execPath, [script, '--json', ...(dryRun ? ['--dry-run'] : [])], {
+    const r = await runLocalAsync(process.execPath, [script, '--json', ...(dryRun ? ['--dry-run'] : []), '--device', dev.id], {
       timeout: 60_000,
     });
     return r.ok ? JSON.parse(r.stdout) : { error: r.stderr.trim().slice(0, 200) };
   }
   if (dev.os === 'win32') {
-    const r = await runWinBashAsync(
-      dev,
+    const r = await dev.ssh(
       `node "${dev.bashAiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs" --json${flag}`,
       { timeout: 60_000 },
     );
-    return r.ok ? JSON.parse(r.stdout) : { error: r.stderr.trim().slice(0, 200) };
+    return r.ok ? JSON.parse(r.stdout) : { error: describeScanFailure(r) };
   }
-  const r = await runMacSshAsync(
-    dev.sshHost,
+  const r = await dev.ssh(
     `node "${dev.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs" --json${flag}`,
     { timeout: 60_000 },
   );
@@ -1187,11 +1389,11 @@ export function planGatewayFinalize(repos) {
  */
 const GATEWAY_LEGACY_LINK_WARNING = 'fleet-gateway: 旧路径兼容入口没建成（不影响正式入口）';
 
-export function buildGatewayFinalizeScript({ serviceUser, aiAgentDir, testRunner }, { runnerStagePath = '' } = {}) {
+export function buildGatewayFinalizeScript({ id, serviceUser, aiAgentDir, testRunner }, { runnerStagePath = '' } = {}) {
   const repoRoot = `${aiAgentDir}/Claude/projects/Project ClaudeHome`;
   const lines = [
     'set -e',
-    `sudo -n -u ${shQuote(serviceUser)} -H node ${shQuote(`${repoRoot}/sync/apply-harness-live.mjs`)} --json`,
+    `sudo -n -u ${shQuote(serviceUser)} -H node ${shQuote(`${repoRoot}/sync/apply-harness-live.mjs`)} --json --device ${shQuote(id)}`,
   ];
   if (testRunner && runnerStagePath) {
     const src = shQuote(runnerStagePath);
@@ -1347,7 +1549,9 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
         claudeFilesUpdated: h.claudeFilesUpdated,
         claudeSettingsChanged: h.claudeSettingsChanged,
         agentsSkillLinks: h.agentsSkillLinks,
+        modelGroups: h.modelGroups,
       };
+      if (h.modelGroups?.error) out.error = `智能路由写入失败：${h.modelGroups.error}`;
     } catch {
       out.error = `装配输出不是 JSON：${lastLine.slice(0, 120)}`;
     }
@@ -1368,6 +1572,112 @@ async function syncAllGatewaysAsync(selfDev, scratchDir, { dryRun = false, nowMs
       summary[gw.id] = { online: false, error: String(err.message || err).slice(0, 200) };
     }
     if (summary[gw.id].error) alerts.push(`网关 ${gw.id} 规则同步未完成：${summary[gw.id].error}`);
+  }
+  return { summary, alerts };
+}
+
+// ── Smart-route-only devices (CindyCloud) ───────────────────────────────────
+
+/**
+ * Remote probe: one block per existing owner dir, `@@FILE <path> <EXISTS|MISSING>`; an existing file is followed by its
+ * content and `@@END <path>`. A failed `cat` exits non-zero, so a file that could not be read never looks empty.
+ */
+export function buildModelGroupsReadScript(dev, ownerId) {
+  const lines = [];
+  for (const dir of dev.configDirs) {
+    const ownerDir = `${dir}/owners/${ownerId}`;
+    const file = `${ownerDir}/model-groups.json`;
+    lines.push(
+      `if [ -d ${shQuote(ownerDir)} ]; then if [ -f ${shQuote(file)} ]; then echo ${shQuote(`@@FILE ${file} EXISTS`)}; ` +
+        `cat ${shQuote(file)} || exit 3; echo; echo ${shQuote(`@@END ${file}`)}; ` +
+        `else echo ${shQuote(`@@FILE ${file} MISSING`)}; fi; fi`,
+    );
+  }
+  return lines.join('\n');
+}
+
+/** Throws when an existing file has no end marker (read cut short): such a file must never be treated as empty. */
+export function parseModelGroupsReadOutput(stdout) {
+  const files = [];
+  let current = null;
+  for (const line of stdout.split('\n')) {
+    const m = /^@@FILE (.+) (EXISTS|MISSING)$/.exec(line);
+    if (m) {
+      current = { path: m[1], exists: m[2] === 'EXISTS', lines: [], complete: m[2] === 'MISSING' };
+      files.push(current);
+    } else if (current && current.exists && !current.complete) {
+      if (line === `@@END ${current.path}`) current.complete = true;
+      else current.lines.push(line);
+    }
+  }
+  const cut = files.find((f) => !f.complete);
+  if (cut) throw new Error(`读取不完整，不写入：${cut.path}`);
+  return files.map((f) => ({ path: f.path, text: f.exists ? f.lines.join('\n').replace(/\n+$/, '\n') : null }));
+}
+
+/** Remote write: back up an existing file, then replace it atomically with stdin. */
+export function buildModelGroupsWriteScript(filePath, backupPath) {
+  const tmp = `${filePath}.tmp-fleet`;
+  return [
+    'set -e',
+    ...(backupPath ? [`cp -p ${shQuote(filePath)} ${shQuote(backupPath)}`] : []),
+    `cat > ${shQuote(tmp)}`,
+    `mv ${shQuote(tmp)} ${shQuote(filePath)}`,
+  ].join('\n');
+}
+
+/**
+ * `runRemote(script, { timeout, input })` runs a shell script on the device and resolves `{ ok, stdout, stderr }`;
+ * it defaults to SSH and is injectable for tests. Any read failure returns an error and writes nothing.
+ */
+export async function syncModelGroupsOnlyDeviceAsync(
+  dev,
+  { dryRun = false, nowMs = Date.now(), runRemote = (script, opts) => runAsync('ssh', [...SSH_COMMON_ARGS, dev.sshHost, script], opts) } = {},
+) {
+  const spec = loadRoutesSpec(DEFAULT_REPO_ROOT);
+  validateRoutesSpec(spec);
+  const routes = selectRoutesForDevice(spec, dev.id);
+  const ssh = runRemote;
+  const read = await ssh(buildModelGroupsReadScript(dev, spec.ownerId), { timeout: 20_000 });
+  if (!read.ok) {
+    return { online: false, error: `读取失败，不写入：${(read.stderr || (read.timedOut ? 'timeout' : 'unreachable')).trim().slice(0, 160)}` };
+  }
+  let files;
+  try {
+    files = parseModelGroupsReadOutput(read.stdout);
+  } catch (err) {
+    return { online: true, error: String(err.message || err).slice(0, 200) };
+  }
+  if (files.length === 0) return { online: true, action: 'skipped-no-cindy-data' };
+  const results = [];
+  for (const f of files) {
+    const { changed, text } = renderModelGroupsText(f.text, routes, spec.routeIdPrefix);
+    if (!changed) {
+      results.push({ path: f.path, action: 'unchanged' });
+      continue;
+    }
+    if (dryRun) {
+      results.push({ path: f.path, action: f.text == null ? 'would-create' : 'would-update' });
+      continue;
+    }
+    const backup = f.text == null ? null : `${f.path}.bak-${new Date(nowMs).toISOString().replace(/[:.]/g, '-')}`;
+    const w = await ssh(buildModelGroupsWriteScript(f.path, backup), { timeout: 20_000, input: text });
+    if (!w.ok) return { online: true, results, error: `写入失败：${w.stderr.trim().slice(0, 160)}` };
+    results.push({ path: f.path, action: f.text == null ? 'created' : 'updated', ...(backup ? { backup } : {}) });
+  }
+  return { online: true, routes: routes.map((r) => r.id), results };
+}
+
+async function syncAllModelGroupsOnlyAsync({ dryRun = false, nowMs = Date.now() } = {}) {
+  const summary = {};
+  const alerts = [];
+  for (const dev of MODEL_GROUPS_ONLY_DEVICES) {
+    try {
+      summary[dev.id] = await syncModelGroupsOnlyDeviceAsync(dev, { dryRun, nowMs });
+    } catch (err) {
+      summary[dev.id] = { error: String(err.message || err).slice(0, 200) };
+    }
+    if (summary[dev.id].error) alerts.push(`${dev.id} 智能路由同步未完成：${summary[dev.id].error}`);
   }
   return { summary, alerts };
 }
@@ -1416,6 +1726,7 @@ export function formatBriefingSummary(report) {
   if ((report.alerts || []).length > 0) {
     lines.push(`alerts_detail=${report.alerts.join('；')}`);
   }
+  if (report.notices?.length) lines.push(`notices=${report.notices.join('；')}`);
   return lines.join('\n');
 }
 
@@ -1425,6 +1736,10 @@ export async function runFleetSync({
   allowMassDelete = false,
   skipObsidian = false,
   skipGateways = false,
+  devices = FLEET_DEVICES,
+  selfId = detectSelfDeviceId(),
+  execFile = runAsync,
+  sleep = sleepAsync,
 } = {}) {
   const tStart = Date.now();
   const nowMs = tStart;
@@ -1432,11 +1747,9 @@ export async function runFleetSync({
   const lock = acquireSingleInstanceLock(join(stateDir, 'sync.lock'), nowMs);
   if (!lock.acquired) {
     return {
-      status: 'SKIPPED_LOCKED',
+      ...describeLockContention(lock),
       timestamp: new Date(nowMs).toISOString(),
-      holderPid: lock.holderPid,
       durationMs: Date.now() - tStart,
-      alerts: [],
       conflicts_count: 0,
     };
   }
@@ -1444,9 +1757,9 @@ export async function runFleetSync({
   const scratchDir = join(tmpdir(), `fleet-sync-${process.pid}-${nowMs}`);
   mkdirSync(scratchDir, { recursive: true });
   const timingsMs = {};
+  const notices = lock.reclaimed ? [`回收了旧锁（${lock.reclaimed}）`] : [];
 
   try {
-    const selfId = detectSelfDeviceId();
     const devicesStatusPath = join(stateDir, 'devices_status.json');
     const prevDevicesStatus = readJsonOr(devicesStatusPath, {});
     const nextDevicesStatus = { ...prevDevicesStatus };
@@ -1458,7 +1771,8 @@ export async function runFleetSync({
     // 1. Bounded Parallel Connectivity Probe (<= 8s wall time across all 5 hosts)
     const tProbe = Date.now();
     const probeResults = await Promise.all(
-      FLEET_DEVICES.map(async (dev) => ({ dev, probe: await probeDeviceAsync(dev, selfId) })),
+      devices.map((dev) => bindFleetTransport(dev, execFile, sleep, notices))
+        .map(async (dev) => ({ dev, probe: await probeDeviceAsync(dev, selfId) })),
     );
     timingsMs.probe = Date.now() - tProbe;
 
@@ -1473,6 +1787,7 @@ export async function runFleetSync({
         };
       } else {
         offlineDevs.push(dev.id);
+        if (dev.os === 'win32' && p.error) alerts.push(p.error);
         const lastSeen = prevDevicesStatus[dev.id]?.lastSeenAtMs || nowMs;
         nextDevicesStatus[dev.id] = {
           online: false,
@@ -1501,17 +1816,16 @@ export async function runFleetSync({
             const scriptFile = join(scratchDir, 'mac-git.cjs');
             writeFileSync(scriptFile, MAC_GIT_SCAN_SCRIPT);
             const r = await runLocalAsync(process.execPath, [scriptFile], {
-              timeout: 90_000,
+              timeout: MAC_GIT_SCAN_TIMEOUT_MS,
               env: { FLEET_GIT_APPLY: dryRun ? '0' : '1' },
             });
-            gitSummary[mac.id] = r.ok ? JSON.parse(r.stdout) : { error: r.stderr.slice(0, 200) };
+            gitSummary[mac.id] = r.ok ? JSON.parse(r.stdout) : { error: describeScanFailure(r) };
           } else {
-            const r = await runMacSshAsync(
-              mac.sshHost,
+            const r = await mac.ssh(
               `export FLEET_GIT_APPLY=${dryRun ? '0' : '1'}; echo '${macGitB64}' | base64 -d | node`,
-              { timeout: 90_000 },
+              { timeout: MAC_GIT_SCAN_TIMEOUT_MS },
             );
-            gitSummary[mac.id] = r.ok ? JSON.parse(r.stdout) : { error: r.stderr.slice(0, 200) };
+            gitSummary[mac.id] = r.ok ? JSON.parse(r.stdout) : { error: describeScanFailure(r) };
           }
         } catch (err) {
           gitSummary[mac.id] = { error: String(err.message || err).slice(0, 200) };
@@ -1520,7 +1834,7 @@ export async function runFleetSync({
     );
 
     const winDev = onlineDevs.find((d) => d.os === 'win32');
-    const selfDev = FLEET_DEVICES.find((d) => d.id === selfId);
+    const selfDev = devices.find((d) => d.id === selfId);
     if (winDev && selfDev) {
       const winResults = {};
       for (const repo of WINDOWS_BUNDLE_REPOS) {
@@ -1535,6 +1849,9 @@ export async function runFleetSync({
       }
       gitSummary[winDev.id] = winResults;
     }
+    // 整台机器的 Git 扫描失败（超时/退出码异常）原先只写进报告的 error 字段，
+    // status 仍是 OK，主人看不到。这里升级成 alert，按设备报一次，不按单个仓报。
+    alerts.push(...collectGitScanAlerts(gitSummary));
     timingsMs.git = Date.now() - tGit;
 
     // 3. Harness Live Wiring in parallel across all reachable devices
@@ -1546,6 +1863,9 @@ export async function runFleetSync({
           harnessSummary[dev.id] = await runHarnessApplyOnDeviceAsync(dev, selfId, dryRun);
           if (harnessSummary[dev.id]?.error) {
             alerts.push(`${dev.id} 装配隐藏目录配置报错：${harnessSummary[dev.id].error}`);
+          }
+          if (harnessSummary[dev.id]?.modelGroups?.error) {
+            alerts.push(`${dev.id} 智能路由写入失败：${harnessSummary[dev.id].modelGroups.error}`);
           }
         } catch (err) {
           const msg = String(err.message || err).slice(0, 200);
@@ -1565,6 +1885,14 @@ export async function runFleetSync({
       alerts.push(...gw.alerts);
     }
     timingsMs.gateways = Date.now() - tGateways;
+
+    // 3c. Smart-route-only devices (CindyCloud)
+    let modelGroupsOnlySummary = {};
+    if (!skipGateways) {
+      const mg = await syncAllModelGroupsOnlyAsync({ dryRun, nowMs });
+      modelGroupsOnlySummary = mg.summary;
+      alerts.push(...mg.alerts);
+    }
 
     // Helper to execute parallel 3-phase file sync for a scope ('workspace' or 'obsidian')
     const executeScopeSyncAsync = async (
@@ -1604,7 +1932,7 @@ export async function runFleetSync({
       );
 
       const rec = reconcileScope({
-        devices: FLEET_DEVICES,
+        devices,
         onlineIds: activeIds,
         preferSourceId: selfId,
         manifests,
@@ -1615,6 +1943,8 @@ export async function runFleetSync({
       });
 
       alerts.push(...rec.alerts);
+      let distributedCount = 0;
+      let deletedCount = 0;
 
       // Archive conflicts & Stage files needed for distribution
       const neededBySource = new Map();
@@ -1627,6 +1957,14 @@ export async function runFleetSync({
 
       const stageCanonical = join(scratchDir, `stage-${scopeName}`);
       const conflictArchiveDir = join(stateDir, '..', 'logs', `conflicts-${dateStr}`, scopeName);
+      const stagingErrors = [];
+      const fetchForScope = async (dev, label, relPaths, destination) => {
+        try {
+          await fetchFilesFromDeviceAsync(dev, selfId, label, getRootDir(dev), relPaths, destination, scratchDir);
+        } catch (error) {
+          stagingErrors.push(`${dev.id} 暂存 ${scopeName} 失败：${error.message}`);
+        }
+      };
 
       if (!dryRun) {
         // Pull losing conflict copies first before overwriting
@@ -1635,15 +1973,7 @@ export async function runFleetSync({
             const loserDev = targetDevs.find((d) => d.id === loser.device);
             if (!loserDev) continue;
             const loserStage = join(scratchDir, `conflict-${scopeName}-${loser.device}`);
-            await fetchFilesFromDeviceAsync(
-              loserDev,
-              selfId,
-              `${scopeName}-conflict`,
-              getRootDir(loserDev),
-              [c.relPath],
-              loserStage,
-              scratchDir,
-            );
+            await fetchForScope(loserDev, `${scopeName}-conflict`, [c.relPath], loserStage);
             const srcCopy = join(loserStage, c.relPath);
             if (existsSync(srcCopy)) {
               const archiveTarget = join(conflictArchiveDir, loser.device, c.relPath);
@@ -1660,18 +1990,14 @@ export async function runFleetSync({
             if (!srcDev) return;
             const winnerRels = [...relSet].filter((r) => rec.canonical[r]?.sourceDevice === sourceDevId);
             if (winnerRels.length > 0) {
-              await fetchFilesFromDeviceAsync(
-                srcDev,
-                selfId,
-                scopeName,
-                getRootDir(srcDev),
-                winnerRels,
-                stageCanonical,
-                scratchDir,
-              );
+              await fetchForScope(srcDev, scopeName, winnerRels, stageCanonical);
             }
           }),
         );
+        if (stagingErrors.length) {
+          alerts.push(...stagingErrors);
+          return { canonicalFiles: Object.keys(rec.canonical).length, distributedCount: 0, deletedCount: 0, conflicts: rec.conflicts };
+        }
 
         // Distribute delta to each active device in parallel & update baselines (per-device error isolation)
         await Promise.all(
@@ -1680,7 +2006,7 @@ export async function runFleetSync({
             const toRecv = rec.actions[dev.id].toReceive.map((x) => x.relPath);
             const toDel = rec.actions[dev.id].toDelete;
             try {
-              await pushDeltaToDeviceAsync(
+              const applied = await pushDeltaToDeviceAsync(
                 dev,
                 selfId,
                 scopeName,
@@ -1690,10 +2016,17 @@ export async function runFleetSync({
                 toDel,
                 scratchDir,
               );
+              distributedCount += applied.received.length;
+              deletedCount += applied.deleted.length;
+              for (const relPath of new Set(applied.skipped)) {
+                const warning = `${dev.id} 分发 ${scopeName} 跳过软链接：${JSON.stringify(relPath)}`;
+                console.warn(warning);
+                alerts.push(warning);
+              }
 
               // Compute updated baseline for this device only after successful push
               const nextBase = { ...manifests[dev.id] };
-              for (const r of toRecv) {
+              for (const r of applied.received) {
                 if (rec.canonical[r]) {
                   nextBase[r] = {
                     sha256: rec.canonical[r].sha256,
@@ -1702,7 +2035,7 @@ export async function runFleetSync({
                   };
                 }
               }
-              for (const r of toDel) delete nextBase[r];
+              for (const r of applied.deleted) delete nextBase[r];
               writeJsonAtomic(join(baselinesDir, `${dev.id}.json`), nextBase);
             } catch (err) {
               alerts.push(`${dev.id} 分发 ${scopeName} 增量失败：${String(err.message || err).slice(0, 160)}`);
@@ -1717,8 +2050,8 @@ export async function runFleetSync({
         canonicalFiles: Object.keys(rec.canonical).length,
         conflicts: rec.conflicts,
         bootstrapDivergencesCount: rec.bootstrapDivergences.length,
-        distributedCount: activeIds.reduce((acc, id) => acc + rec.actions[id].toReceive.length, 0),
-        deletedCount: activeIds.reduce((acc, id) => acc + rec.actions[id].toDelete.length, 0),
+        distributedCount: dryRun ? activeIds.reduce((acc, id) => acc + rec.actions[id].toReceive.length, 0) : distributedCount,
+        deletedCount: dryRun ? activeIds.reduce((acc, id) => acc + rec.actions[id].toDelete.length, 0) : deletedCount,
       };
     };
 
@@ -1768,6 +2101,7 @@ export async function runFleetSync({
       conflicts_count: allConflicts.length,
       conflicts: allConflicts,
       alerts,
+      notices,
       git: gitSummary,
       harness: Object.fromEntries(
         Object.entries(harnessSummary).map(([k, v]) => [
@@ -1778,10 +2112,12 @@ export async function runFleetSync({
                 claudeFilesUpdated: v.claudeFilesUpdated,
                 claudeSettingsChanged: v.claudeSettingsChanged,
                 agentsSkillLinks: v.agentsSkillLinks,
+                modelGroups: v.modelGroups,
               },
         ]),
       ),
       gateways: gatewaySummary,
+      modelGroupsOnly: modelGroupsOnlySummary,
       workspaceDocs: {
         canonicalFiles: workspaceSync.canonicalFiles,
         distributedCount: workspaceSync.distributedCount,
@@ -1814,7 +2150,7 @@ export async function runGatewaySync({
   const nowMs = Date.now();
   const lock = acquireSingleInstanceLock(join(stateDir, 'sync.lock'), nowMs);
   if (!lock.acquired) {
-    return { status: 'SKIPPED_LOCKED', holderPid: lock.holderPid, gateways: {}, alerts: [] };
+    return { ...describeLockContention(lock), gateways: {} };
   }
   const scratchDir = join(tmpdir(), `fleet-gateway-${process.pid}-${nowMs}`);
   mkdirSync(scratchDir, { recursive: true });
@@ -1823,13 +2159,17 @@ export async function runGatewaySync({
     const selfDev = FLEET_DEVICES.find((d) => d.id === selfId);
     if (!selfDev) return { status: 'ATTENTION', gateways: {}, alerts: [`无法识别本机设备：${selfId}`] };
     const { summary, alerts } = await syncAllGatewaysAsync(selfDev, scratchDir, { dryRun, nowMs });
+    const mg = await syncAllModelGroupsOnlyAsync({ dryRun, nowMs });
+    alerts.push(...mg.alerts);
     return {
       status: alerts.length > 0 ? 'ATTENTION' : 'OK',
       timestamp: new Date(nowMs).toISOString(),
       selfDevice: selfId,
       dryRun,
       gateways: summary,
+      modelGroupsOnly: mg.summary,
       alerts,
+      notices: lock.reclaimed ? [`回收了旧锁（${lock.reclaimed}）`] : [],
     };
   } finally {
     rmSync(scratchDir, { recursive: true, force: true });

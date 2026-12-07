@@ -9,7 +9,14 @@
 
 ## 共用工作规则（必读真源）
 
-Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`），跨设备分工见同目录 `fleet-topology.md`，测试与跨机验证规范见同目录 `testing-standard.md`，本文件只写 Pi 的差异。每个会话第一次做下列任何一件事之前，先完整读一遍对应真源并照它执行；冲突以真源为准：开 PR、推送、转 Ready、合并、修评审意见；建或改 issue、写测试用例与判据；改界面、交互流程、组件状态或动效（要出截图或 demo，读「PR 纪律」里「PR 按三档附界面证据」一条，开工前就读，改前截图要在动代码前截）；派发会话、Worker 或 subagent；在 Mivo 仓或服务器上做事；调用 KEEL 或 Jev；向用户汇报多个 PR / issue / 会话的进展。该文件里写给 Claude 的工具名，Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关调同名能力。
+共用规则入口与按需索引是 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`）。每个会话第一次处理下列事项前，完整读对应真源。路径相对 `~/AI-Agent/Claude/capabilities/source/`。
+
+- 开 PR、推送、转 Ready、合并、修评审意见或改可见界面，读 `rules-lib/pr-discipline.md`。审查分级读 `global-rules/CLAUDE.md`「统一审查分级与修复范围」。界面按三问判档，改前截图在动代码前截。
+- 建改 issue 或写 PR 正文读 `global-rules/task-issue-detail.md`。写测试用例与判据读 `global-rules/testing-standard.md`。
+- 派工或汇报多个任务进展读 `rules-lib/sessions.md`。跨设备再读 `global-rules/fleet-topology.md`。
+- 在 Mivo 仓或服务器工作读 `rules-lib/mivo.md`。
+
+Claude 工具名由 Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关调用同名能力。
 
 ## 输出语言（MANDATORY）
 
@@ -38,9 +45,9 @@ Claude、Codex、Pi、Antigravity 共用的工作规则只写在 `~/AI-Agent/Cla
 
 `create_worker` / `create_workers` / 原生 `subagent` 默认不用 opus 或 fable；用户当次点名精确 model id 时可以用（2026-11-12 用户定，由「绝不能」改为默认；原因待补）（含 `claude-opus-*`、`opus`、`claude-fable-*`、`fable`）。
 
-模型必须现读 Cindy 设置 + 本地 `orca-fanout/routing.json`（`model-route show` 或 Read `/Users/praise/AI-Agent/Claude/capabilities/source/skills/claude-active/orca-fanout/routing.json`），禁止凭记忆填。
+派工统一传 Cindy 智能路由 `model_group`（`praise-*`，2026-12-02 用户定；传路由时由路由选模型，不受上一条「默认不用 opus」限制）：角色 → 路由的对应表和例外见 `~/.claude/rules/orca-model-routing.md`，路由定义在 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`，禁止凭记忆填模型。
 
-「Claude / 单审 / 用 Claude 审」不是模型 ID，不覆盖 routing.json。用户没给出精确 model id 时走该档基线；一旦显式传 model，必须等于当前该档（含 fallbacks 顺序）；用户当次点名精确 model id 时按点名。
+「Claude / 单审 / 用 Claude 审」不是模型 ID，不覆盖智能路由，照常传对应 `praise-*` 路由；用户当次点名精确 model id 时改传 `agent` + `model` + `effort`，不传 `model_group`。
 
 ## 建议诚实性（MANDATORY）
 
@@ -73,6 +80,7 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 |--------|-------|
 | `nlm`（消息以 `nlm` 开头，含 `nlm fast` / `nlm max`） | `nlm`（唯一触发词；通过 Google NotebookLM CLI（`nlm`）免费执行深度研究并生成中文报告，优先于 `deep-research`） |
 | 评估、评审、报告、深度研究、做个研究、deep research、全面评估、完整评估、详细评估、全面分析、深入分析、系统性分析、尽调 | `deep-research` |
+| 解释（要求解释某件事，如「解释一下 X」）、看不懂 | `explain`（按输出阶梯改写；评估、调研、方案交付前也用；仅要求解释的动作意图；引用、文档正文、否定句（「不用解释」）和名词或陈述用法（「解释器报错」「注释解释了原因」）不触发） |
 | 批准执行 | `approve-exec` |
 | spec（消息以 spec 开头） | `spec`（聊需求，追问到每个决定都定下来） |
 | 开 issue | `open-issue`（拆总 issue + 子 issue 并在各仓创建） |
@@ -84,14 +92,14 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 | 清理 claude | `claude-cleanup`（本机 Claude 缓存/日志；「清理分支」不触发） |
 | 创建 PR | `create-pr` |
 | 进展（消息以进展开头） | `pr-progress`（只汇总本会话负责的总 issue：出进度表和计划变化，表后说卡点和下一步，然后接着推进；只读的是脚本） |
-| 合并（消息就是「合并」，或「合并」后跟 PR 号 / 链接） | `pr-merge`（Mivo 仓 PR 交 Mini 合并伙伴；其他仓 PR 由本会话按原标准自己合，缺 GPT 单审或 e2e 先派 Orca 补齐，标准见共用规则「合并」；「合并这两个文件」「合并分支冲突」不触发） |
+| 合并（消息就是「合并」，或「合并」后跟 PR 号 / 链接） | `pr-merge`（Mivo 仓 PR 交 Mini 合并伙伴；其他仓 PR 由本会话按原标准自己合，缺 GPT 单审或 e2e 先派 Orca 补齐，标准见 `rules-lib/pr-discipline.md`「合并」；「合并这两个文件」「合并分支冲突」不触发） |
 | 提交 PR、开 pr | `thread-to-pr`（读 `~/.claude/skills/thread-to-pr/pr.md` 的提交段；本机模式直接提交、开 PR 并跟进。`submit-pr` 已归档，不 invoke、不恢复；提交不等于授权合并） |
 | 提交代码 github、commit github、提交 github | `commit-github` |
 | 同步项目 github | `sync-github` |
 | 部署 live、deploy live、sync live | `deploy-live` |
 | 模型说明书、改模型说明书、更新模型说明书、配置模型说明书 | `model-spec-editor` |
 | 摸底、项目摸底、项目概览、项目全景、project overview | `project-overview` |
-| qa 测试 | `qa-hifi-demo`（裸「qa」「测试」不触发；另外，改到交互流程、组件状态或动效、要出 demo 时主动调用（见 CLAUDE.md「PR 按三档附界面证据」）） |
+| qa 测试 | `qa-hifi-demo`（裸「qa」「测试」不触发；另外，界面改动的三问任一为「是」（部件多了、少了或换了样子；进出另一个界面；要连续几步才看到结果）时主动调用（见 `rules-lib/pr-discipline.md`「PR 按三档附界面证据」）） |
 | AIGC周报、weekly aigc report、周会纪要贴图 | `weekly-aigc-report` |
 | show me | `show-me-wrap` |
 
@@ -113,14 +121,13 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 | 文档、docs、update docs | `docs` |
 | 部署、deploy | `deployment-patterns` |
 | 设计、design、UI 设计 | `design` / `frontend-design`（按上下文选） |
-| `JEV`、`jev 决策`、`问 Jev` | `jev-decision`（Pi 主 session / worker 走 `cindy_mcp_*` 网关；Pi subagent 无 Cindy MCP 时回传 `JEV_DECISION_REQUEST`） |
 | issue 评估 | `issue-assess`（GitHub issue 事实与代码评估；优先于通用「评估」；按当前已注册入口读取） |
 | 代码审查、code review、review code | 无 Claude 内置 `code-review` 时读改动给意见；GitHub PR 走 `review-pr` |
 | 提交代码、提交项目、commit、git commit（无 github 后缀） | 当前目录是 git 仓则按该仓规范提交；不要当成已删除的 `commit-projects` |
 | 公众号、推文、微信文章、微信排版、草稿箱 | `wewrite` |
 | 抓推特、读推文、这条推特、tweet | `tweet` |
 | 用 goal skill 执行、goal、追求目标、目标模式 | `goal`（本轮动作是执行目标时；否定、讨论/引用不触发。立刻 Read `/Users/praise/.agents/skills/goal/SKILL.md`） |
-| 派 worker、create_worker、create_workers、派 sub | `orca-fanout`（派工前必须 `model-route show` 或 Read `/Users/praise/AI-Agent/Claude/capabilities/source/skills/claude-active/orca-fanout/routing.json`，禁止凭记忆填模型；默认不用 opus/fable，用户当次点名除外） |
+| 派 worker、create_worker、create_workers、派 sub | `orca-fanout`（派工传智能路由 `model_group`（`praise-*`），对应表见 `~/.claude/rules/orca-model-routing.md`，禁止凭记忆填模型；默认不用 opus/fable，用户当次点名除外） |
 
 表中 skill 若 `~/.claude/skills/<name>/SKILL.md` 不存在：明说该 skill 不在 live，停止，不要用过期副本或其它名字顶替。
 
@@ -129,13 +136,3 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 ## 技能发现
 
 Pi 会读 `~/.agents/skills` 与 `~/.pi/agent/skills`。`settings.json` 的 `skills` 再挂上 `~/.claude/skills`。不要往 `~/.pi/agent/skills` 拷文件。
-
-## JEV 决策协议
-
-`JEV`、`jev 决策`、`问 Jev` 触发 `jev-decision` Skill。除此之外，只在四类决定前先调用 Jev：不可逆的取舍；扩大任务范围；派工会明显多花钱；几个方案的代价或风险差别大。单个文件内的实现细节、纯读取和事实唯一确定的动作不用问（2026-11-12 用户定）。
-
-Pi 主 session / worker 若有 `cindy_mcp_list_tools`、`cindy_mcp_call_tool`，通过网关调用 `keel` 的 `jev`（参数与 Jev 不可用时的做法见共用规则「JEV 决策协议」）。Pi native subagent 当前没有 Cindy MCP bridge，必须返回 `JEV_DECISION_REQUEST` 给父 Pi，由父 Pi 代调；禁止声称子代理已经调用 Jev。
-
-## KEEL PR 协议（2026-11-07 起只用于修 bug）
-
-规则见共用规则「KEEL PR 协议」：KEEL 只在修 bug、把修复推进成 PR 时用；功能开发、「提交 pr」「开 pr」、批准执行都直接用 git + gh。走 KEEL 时 `keel_run` 的 `lead` 填 `"pi"`；Pi 没有默认主控方案，会先停在「选择主控方案」判断门，用 `keel_gate` 回答；查资料步骤 Pi 没有子助手，会停在人工门。Pi 主 session / worker 经网关调 `ghost_call`（`ghost_id=keel`）；Pi native subagent 没有网关，把调用回传给父 Pi 代调。没有 KEEL 工具时说明 `KEEL_UNAVAILABLE`，不能假装调用过。

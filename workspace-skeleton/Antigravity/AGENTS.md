@@ -21,13 +21,12 @@ Antigravity 自动沿目录树向上加载 `AGENTS.md` 与 `GEMINI.md`（单文�
 
 - **本文件 `AGENTS.md`** 是本工作区唯一完整正文，必须控制在 **12 KB 以内**，严禁粘贴整份 `CLAUDE.md`。
 - **同目录 `GEMINI.md`** 只做极简指针，不维护第二份正文。
-- **共用工作规则真源**：`/Users/praise/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（约 48 KB，超单文件上限，不能整份内联），同目录 `fleet-topology.md`（全设备群分工与跨机路由）与 `testing-standard.md`（测试用例七要素与三级跨机验证）。凡涉及以下任一动作前，必须用 `read_file` 读取对应真源章节并严格遵守（冲突时以真源为准）：
-  - 开 PR、推送、转 Ready、合并、审查分级（只修 P0/P1/P2，不修 P3）；
-  - 建或改 GitHub issue、编写测试用例与判据（`testing-standard.md`）、按 `SC<n>` 验收、写 PR 正文（`make-pr-body.sh` / `check-pr-body.sh`）；
-  - 在 Mivo 仓或 Mivo 服务器上工作；
-  - 调用 KEEL、Jev，或向 Cindy / Orca 派发会话与 Worker（`m1-max`/`m3max` 开发、`praise-cloud`/`praise-playstation` 远程网关与 PR 测试、`m4-pro` 自动化中枢）；
-  - 使用密钥、Token、私钥或账号 ID（密码箱更新中暂不跨机同步，以 `m1-max` 上的 `agent-secret` 为唯一基准，绝不打印或写进文件）；
-  - 操作 Windows PC（`LocationLock` 定位服务严禁放开）或出口节点 `bwh-la`（`Praise Linux`，默认不派任何活、不连 SSH，例外以 `fleet-topology.md` 为准）。
+- **共用工作规则入口及按需索引**为 `global-rules/CLAUDE.md`（勿内联）。路径相对 `/Users/praise/AI-Agent/Claude/capabilities/source/`，在对应动作前用 `read_file` 读取：
+  - PR、推送、转 Ready、合并、改可见界面读 `rules-lib/pr-discipline.md`。界面按三问判档，改前截图在动代码前截。
+  - 任务 issue 和 PR 正文读 `global-rules/task-issue-detail.md`，测试用例和验收读 `global-rules/testing-standard.md`。
+  - Mivo 仓与服务器读 `rules-lib/mivo.md`。
+  - 派会话或 Worker 读 `rules-lib/sessions.md`。跨设备派工、操作 Windows PC 或 `bwh-la` 再读 `global-rules/fleet-topology.md`。
+  - 审查分级、查用密钥、PC 定位授权读 `global-rules/CLAUDE.md`。
 
 ## 3. 顶层目录白名单
 
@@ -55,7 +54,7 @@ Antigravity 自动沿目录树向上加载 `AGENTS.md` 与 `GEMINI.md`（单文�
 
 ## 5. Skill 与能力共享边界
 
-- **零复制共享真源**：通过 `.agents/skills.json`（及本机 `~/.gemini/config/skills.json`）直接引用 `/Users/praise/AI-Agent/Claude/capabilities/source/skills/claude-active/`，自动排除旧 `source-command-*` 包装与 Claude 专属技能。严禁将 Claude 的技能目录复制成第二份副本。
+- **技能来源**。`~/.gemini/config/skills.json` 与 `Antigravity/.agents/skills.json` 只挂 `Antigravity/capabilities/source/skills`，共享技能由 Cindy 宿主注入（2026-12-03 用户定，避免重复注入）。严禁将 Claude 的技能目录复制成第二份副本。
 - **AGY 专属能力**：放入 `capabilities/source/{skills,plugins,hooks,mcp}/`。目录存在不等于已启用；修改 `~/.gemini/config/` 或注册 live hook / MCP / 插件须有明确任务授权。
 - **隐藏运行根保护**：`~/.gemini/config/`、`~/.gemini/antigravity-cli/`、`~/.gemini/antigravity/` 是本机运行态。默认只读，不读取或输出认证信息、Cookie、Token 或原始会话数据库，不把业务源码或人工报告写进 `~/.gemini/`。
 

@@ -9,6 +9,7 @@
  *   4) ~/.pi/agent (AGENTS.md symlink, non-destructive settings.json merge)
  *   5) ~/.gemini/config (config.json plugins merge, OS-adapted skills.json)
  *   6) ~/.agents/skills (per-skill symlinks to Claude shared skills, zero broken links)
+ *   7) Cindy smart routes `praise-*` in this device's model-groups.json (apply-model-groups.mjs)
  *
  * Strictly NEVER reads, prints, deletes, or overwrites credentials, tokens, env vars, auth.json, or session logs.
  */
@@ -31,9 +32,23 @@ import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import { applyModelGroups } from './apply-model-groups.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(HERE, '..');
+
+export const CAPABILITIES_SOURCE = 'Claude/capabilities/source';
+export const TASK_WORKFLOW_LINKS = {
+  'templates/pr-body.md': 'templates/task/pr-body.md',
+  'templates/task-issue-parent.md': 'templates/task/task-issue-parent.md',
+  'templates/task-issue-child.md': 'templates/task/task-issue-child.md',
+  'templates/examples': 'templates/task/examples',
+  'scripts/check-pr-issue.sh': 'scripts/gates/check-pr-issue.sh',
+  'scripts/check-pr-body.sh': 'scripts/gates/check-pr-body.sh',
+  'scripts/make-pr-body.sh': 'scripts/gates/make-pr-body.sh',
+  'scripts/pr-body.py': 'scripts/gates/pr-body.py',
+  'scripts/wait-ci.mjs': 'scripts/gates/wait-ci.mjs',
+};
 
 function toPosixPath(p) {
   return p.replace(/\\/g, '/');
@@ -100,10 +115,35 @@ function nextNonCollidingBackupPath(basePath) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   let candidate = `${basePath}.bak-pre-symlink-${stamp}`;
   let idx = 1;
-  while (existsSync(candidate)) {
+  while (lstatSync(candidate, { throwIfNoEntry: false })) {
     candidate = `${basePath}.bak-pre-symlink-${stamp}-${idx++}`;
   }
   return candidate;
+}
+
+function installTaskWorkflowLink(targetPath, linkPath, { platform, dryRun }) {
+  const target = lstatSync(targetPath, { throwIfNoEntry: false });
+  if (!target) return { action: 'skipped-missing-target', linkPath, targetPath };
+  const current = lstatSync(linkPath, { throwIfNoEntry: false });
+  if (current?.isSymbolicLink() &&
+      resolve(dirname(linkPath), readlinkSync(linkPath)) === resolve(targetPath)) {
+    return { action: 'unchanged', linkPath, targetPath };
+  }
+  if (dryRun) return { action: 'would-link', linkPath, targetPath };
+
+  mkdirSync(dirname(linkPath), { recursive: true });
+  const backupPath = current ? nextNonCollidingBackupPath(linkPath) : null;
+  if (backupPath) renameSync(linkPath, backupPath);
+  try {
+    const type = platform === 'win32' ? (target.isDirectory() ? 'junction' : 'file') : undefined;
+    symlinkSync(targetPath, linkPath, type);
+  } catch (error) {
+    if (backupPath && !lstatSync(linkPath, { throwIfNoEntry: false })) {
+      renameSync(backupPath, linkPath);
+    }
+    throw error;
+  }
+  return { action: 'linked', linkPath, targetPath, ...(backupPath && { backupPath }) };
 }
 
 function ensureSymlinkOrCopy(
@@ -155,6 +195,17 @@ function ensureSymlinkOrCopy(
     throw new Error(`Failed to create directory link ${linkPath} -> ${targetPath}`);
   }
 }
+
+// Files this repo used to install into ~/.claude but has since deleted. The shared dirs other than rules/
+// rules-lib are not exact mirrors (they keep machine-local files), so retired files are removed by name.
+export const RETIRED_CLAUDE_FILES = [
+  'commands/model-route.md', // routing.json era, replaced by smart routes (PraiseZhu/ai-workspace#56)
+  'scripts/hooks/pre-agent-model-route.js', // renamed to pre-agent-model-tier.js (#56)
+  // PraiseZhu/ai-workspace#65
+  'agents/keel-node.md',
+  'scripts/hooks/jev-trigger.js',
+  'scripts/hooks/jev-subagent-context.js',
+];
 
 function isJunkName(name) {
   return (
@@ -234,20 +285,18 @@ export function renderClaudeSettings(existingSettings, sharedSpec, {
   }
   out.permissions.deny = existingDeny;
 
-  // Preserve machine-local hooks (CodeIsland, KEEL active run gate) while installing canonical hooks
-  const isMachineLocalHookItem = (item) => {
-    if (!item || typeof item !== 'object') return false;
-    const hs = Array.isArray(item.hooks) ? item.hooks : [];
-    return hs.some(
-      (h) =>
-        h &&
-        typeof h.command === 'string' &&
-        (h.command.includes('codeisland-hook.sh') || h.command.includes('keel-stop-gate.js')),
-    );
-  };
-
   const prevHooks = out.hooks && typeof out.hooks === 'object' ? out.hooks : {};
   const nextHooks = {};
+  const localHooksFor = (eventName) => {
+    const groups = Array.isArray(prevHooks[eventName]) ? prevHooks[eventName] : [];
+    return groups.flatMap((group) => {
+      if (!Array.isArray(group?.hooks)) return [];
+      const hooks = group.hooks.filter(
+        (hook) => typeof hook?.command === 'string' && hook.command.includes('codeisland-hook.sh'),
+      );
+      return hooks.length ? [{ ...group, hooks }] : [];
+    });
+  };
 
   for (const [eventName, rawGroups] of Object.entries(sharedSpec.hooks || {})) {
     const renderedGroups = [];
@@ -264,17 +313,14 @@ export function renderClaudeSettings(existingSettings, sharedSpec, {
       }));
       renderedGroups.push(item);
     }
-    const localPreserved = (Array.isArray(prevHooks[eventName]) ? prevHooks[eventName] : []).filter(
-      isMachineLocalHookItem,
-    );
-    const combined = [...renderedGroups, ...localPreserved];
+    const combined = [...renderedGroups, ...localHooksFor(eventName)];
     if (combined.length > 0) nextHooks[eventName] = combined;
   }
 
   // Preserve events only present locally (e.g. Notification / PermissionRequest for CodeIsland)
-  for (const [eventName, prevList] of Object.entries(prevHooks)) {
+  for (const eventName of Object.keys(prevHooks)) {
     if (nextHooks[eventName]) continue;
-    const localOnly = (Array.isArray(prevList) ? prevList : []).filter(isMachineLocalHookItem);
+    const localOnly = localHooksFor(eventName);
     if (localOnly.length > 0) nextHooks[eventName] = localOnly;
   }
 
@@ -389,6 +435,14 @@ export function applyHarnessLive(opts = {}) {
   });
   summary.globalRulesUpdated = grSub.updated;
 
+  for (const [runtimePath, repoPath] of Object.entries(TASK_WORKFLOW_LINKS)) {
+    summary.links.push(installTaskWorkflowLink(
+      join(repoRoot, repoPath),
+      join(aiAgentDir, CAPABILITIES_SOURCE, runtimePath),
+      { platform, dryRun },
+    ));
+  }
+
   const geminiPointerMd =
     '# Antigravity 全局规则指针\n\n唯一完整入口见同目录 [AGENTS.md](./AGENTS.md)。本文件不重复维护正文。\n';
   const geminiAgentsPath = join(geminiConfigDir, 'AGENTS.md');
@@ -494,6 +548,13 @@ export function applyHarnessLive(opts = {}) {
       });
     }
   }
+  summary.retiredClaudeFilesRemoved = [];
+  for (const rel of RETIRED_CLAUDE_FILES) {
+    const target = join(claudeDir, ...rel.split('/'));
+    if (!existsSync(target)) continue;
+    if (!dryRun) rmSync(target, { force: true });
+    summary.retiredClaudeFilesRemoved.push(rel);
+  }
 
   // 5. Non-destructive ~/.claude/settings.json merge
   const sharedClaudeSpec = JSON.parse(readFileSync(join(repoRoot, 'claude', 'settings.shared.json'), 'utf8'));
@@ -556,6 +617,13 @@ export function applyHarnessLive(opts = {}) {
   summary.geminiSkillsChanged = writeAtomic(join(geminiConfigDir, 'skills.json'), renderedGeminiSkills, dryRun);
   writeAtomic(join(aiAgentDir, 'Antigravity', '.agents', 'skills.json'), renderedGeminiSkills, dryRun);
 
+  // 9. Cindy smart routes (praise-*): a failure is reported in the summary, it does not undo the steps above.
+  try {
+    summary.modelGroups = applyModelGroups({ repoRoot, device: opts.device, platform, homeDir, dryRun });
+  } catch (err) {
+    summary.modelGroups = { error: String(err.message || err).slice(0, 200) };
+  }
+
   return summary;
 }
 
@@ -563,12 +631,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const args = process.argv.slice(2);
   const dryRun = args.includes('--dry-run');
   const asJson = args.includes('--json');
-  const res = applyHarnessLive({ dryRun });
+  const deviceIdx = args.indexOf('--device');
+  const device = deviceIdx >= 0 ? args[deviceIdx + 1] : undefined;
+  const res = applyHarnessLive({ dryRun, device });
   if (asJson) {
     console.log(JSON.stringify(res));
   } else {
     console.log(
-      `[apply-harness-live] platform=${res.platform} dryRun=${res.dryRun} skeletonUpdated=${res.skeletonUpdated} claudeFilesUpdated=${res.claudeFilesUpdated} claudeSettingsChanged=${res.claudeSettingsChanged} codexConfigChanged=${res.codexConfigChanged} piSettingsChanged=${res.piSettingsChanged} geminiSkillsChanged=${res.geminiSkillsChanged} agentsSkillLinks=${res.agentsSkillLinks}`,
+      `[apply-harness-live] platform=${res.platform} dryRun=${res.dryRun} skeletonUpdated=${res.skeletonUpdated} claudeFilesUpdated=${res.claudeFilesUpdated} claudeSettingsChanged=${res.claudeSettingsChanged} codexConfigChanged=${res.codexConfigChanged} piSettingsChanged=${res.piSettingsChanged} geminiSkillsChanged=${res.geminiSkillsChanged} agentsSkillLinks=${res.agentsSkillLinks} modelGroups=${JSON.stringify(res.modelGroups)}`,
     );
   }
 }
