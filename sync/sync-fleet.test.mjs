@@ -23,6 +23,7 @@ import {
   WORKSPACE_DOC_SUBDIRS,
   MAX_WORKSPACE_FILE_BYTES,
   MAC_GIT_SCAN_TIMEOUT_MS,
+  MANIFEST_SCAN_TIMEOUT_MS,
   WINDOWS_SCP_TIMEOUT_MS,
   acquireSingleInstanceLock,
   applySyncDelta,
@@ -1421,4 +1422,11 @@ test('git scan failures turn into device alerts, per-repo fetch failures do not'
   // 空字符串不算失败，避免把「没写原因」当成告警。
   assert.deepEqual(collectGitScanAlerts({ 'm4-pro': { error: '' } }), []);
   assert.deepEqual(collectGitScanAlerts({}), []);
+});
+
+test('document scan timeout leaves room for a loaded machine', () => {
+  // m2-air 上工作区扫描 17s、Obsidian〔1.4 万份〕34s，它跑着 Cindy/ego 时 load 3.6–7.6，
+  // 旧的 60s 上限把整轮同步打成 ATTENTION；这条断言就是防它被改回小值。
+  assert.ok(MANIFEST_SCAN_TIMEOUT_MS >= 180_000, `manifest scan timeout too small: ${MANIFEST_SCAN_TIMEOUT_MS}`);
+  assert.ok(MANIFEST_SCAN_TIMEOUT_MS > 60_000);
 });

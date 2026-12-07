@@ -222,6 +222,9 @@ export const TOMBSTONE_TTL_MS = 180 * 86400 * 1000; // 180 days
 // 90s 会在 m1-max 上踩线超时，超时时 stderr 为空，报告里只剩一个空 error。
 export const MAC_GIT_SCAN_TIMEOUT_MS = 240 * 1000;
 export const WINDOWS_SCP_TIMEOUT_MS = 60 * 1000; // Windows 那台 SSH 往返 ~5s，20s 偶发踩线
+// 文档扫描要把每个文件读出来算 SHA-256：m2-air 上工作区 17s、Obsidian〔1.4 万份〕34s，
+// 它同时跑 Cindy / ego / WindowServer 时 load 可到 3.6–7.6，60s 上限会把整轮同步打成 ATTENTION。
+export const MANIFEST_SCAN_TIMEOUT_MS = 180 * 1000;
 
 // 扫描/传输失败时给出可判断的原因：优先保留 stderr，没有 stderr 就写清是超时还是退出码，
 // 不让空字符串在报告里冒充成功。
@@ -895,7 +898,7 @@ async function collectManifestOnDeviceAsync(
   if (dev.id === selfId) {
     const scriptFile = join(scratchDir, `scan-${scopeName}-${dev.id}.cjs`);
     writeFileSync(scriptFile, code);
-    const r = await runLocalAsync(process.execPath, [scriptFile], { timeout: 60_000 });
+    const r = await runLocalAsync(process.execPath, [scriptFile], { timeout: MANIFEST_SCAN_TIMEOUT_MS });
     if (!r.ok) throw new Error(`local scan failed: ${describeScanFailure(r)}`);
     return JSON.parse(r.stdout);
   }
@@ -911,14 +914,14 @@ async function collectManifestOnDeviceAsync(
     if (!cp.ok) throw new Error(`win scp scan script failed: ${describeScanFailure(cp)}`);
     const r = await dev.ssh(
       `node "${dev.winTmpBashDir}/win-scan-${tag}.cjs" && rm -f "${dev.winTmpBashDir}/win-scan-${tag}.cjs"`,
-      { timeout: 60_000 },
+      { timeout: MANIFEST_SCAN_TIMEOUT_MS },
     );
     if (!r.ok) throw new Error(`win scan failed: ${describeScanFailure(r)}`);
     return JSON.parse(r.stdout);
   }
   const b64 = Buffer.from(code, 'utf8').toString('base64');
-  const r = await dev.ssh(`echo '${b64}' | base64 -d | node`, { timeout: 60_000 });
-  if (!r.ok) throw new Error(`${dev.id} scan failed: ${r.stderr}`);
+  const r = await dev.ssh(`echo '${b64}' | base64 -d | node`, { timeout: MANIFEST_SCAN_TIMEOUT_MS });
+  if (!r.ok) throw new Error(`${dev.id} scan failed: ${describeScanFailure(r)}`);
   return JSON.parse(r.stdout);
 }
 
