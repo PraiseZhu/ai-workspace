@@ -28,11 +28,15 @@
   - **批准执行运行章程授权 lead 合并（2026-12-04 用户定，PraiseZhu/project-skills#92）**：这是用户说「合并」、Mivo 合并伙伴、「收尾」之外的第四种合并授权。运行章程开了自动合并（`merge.auto_request`）时，lead 不等用户说「合并」，按 `pr-merge` 自己合并本总 issue 下的子 PR，合并后关闭子 issue。三个限制，缺一不合：
     - 只限 PraiseZhu 名下的非 Mivo 仓。
     - lead 已判通过 PR 当前 head，且按「非 Mivo 仓按档位合并」一条的档位要求，审查和 e2e 已在当前 head 补齐（没有 `local-review` 检查的仓要单审和 e2e）；required checks 全绿、mergeable 为 CLEAN。
-    - xindong 组织的仓仍要用户说「合并」；Mivo 仓照旧交合并伙伴。
+    - xindong 组织的仓不走运行章程自动合：BUILD 开出的 lead 推进的子 PR 改走下一条「BUILD 验收通过」授权，其他情况仍要用户说「合并」；Mivo 仓照旧交合并伙伴（写了「合并顺序」的由合并伙伴自动合，未写「合并顺序」且由 BUILD 开出的 lead 推进的同样走下一条「BUILD 验收通过」授权）。
     授权只覆盖该章程所属总 issue 的子 PR，不延伸到其他 PR。
+  - **BUILD 验收通过授权合并（2026-12-07 用户定）**：这是用户说「合并」、Mivo 合并伙伴、「收尾」、批准执行运行章程之外的第五种合并授权。三层各管一层（BUILD 对总 issue 负责，并验收自己开出的 lead 的工作；lead 对子 issue 负责；执行会话对子 issue 对应的 PR 负责）；BUILD 验收通过即代表用户授权合并。
+    - 适用范围：只管 BUILD 开出的 lead 推进的子 PR 中，原来要等用户说「合并」的那部分（xindong 组织仓子 PR，以及未写「合并顺序」的 Mivo 子 PR）。非 BUILD 开出的 lead 或普通独立 PR 不适用，仍按原有规则等用户说「合并」。
+    - 合并前验收与四项核对：由 lead 发给 BUILD 验收，BUILD 核对四项（缺一不通过）：① PR 当前 head 已过 lead 判定；② 审查和 e2e 在当前 head 通过（有 `local-review` 检查的按档位，没有的按单审 + e2e）；③ required checks 全绿；④ 子 issue 验收条目有证据。通过就回复 lead「验收通过，授权合并」，并写明 head；head 变了要重验。不通过就把修复要求退回 lead。
+    - 执行与边界：合并仍由 lead 按 `pr-merge` 执行；Mivo 子 PR 仍交合并伙伴，请求里的 `authorization_text` 附上 BUILD 的验收结论和本条用户决定。已有自动合并不变（PraiseZhu 非 Mivo 子 PR 按运行章程自动合；写了「合并顺序」的 Mivo PR 由合并伙伴自动合）。合并后部署（2026-12-07 用户定）：BUILD 开出的 lead 推进的子 PR，合并后需要部署才生效的（合并伙伴、审查机、五机同步等），独立验收（BUILD 验收，或章程自动合并前 lead 补齐的审测）通过即视为用户授权部署，不再等用户当次点名；只走该仓已有部署入口（`deploy-live`、仓库自带脚本、伙伴换版流程），部署后拿首轮真实运行证据，失败按该入口回滚并报告用户；不扩到未过独立验收的改动和其他服务。加急 admin 合并、跳过门禁、改 CI 仍要用户当次点名；手测仍放在全部合入后、关总 issue 前。
   - **「收尾」包含合并（2026-11-14 用户定）**：用户在当前 session 说「收尾」「全部收尾」或「收尾都收掉」时，若本 session 负责 PR，视为同时授权把这些 PR 按本节合并并完成合并后的部署；直接调用 `pr-merge` skill，把用户原话写进请求。Mivo 仓（`xindong/mivo-canvas-plugin`）只把 `praise-merge/request@1` 请求交给 Mini 合并伙伴，由伙伴按 Mivo 合并顺序和上线流程处理；其他仓先按「非 Mivo 仓按档位合并」一条的档位核对当前 head 所需的审查（没有 `local-review` 检查的仓看单审和 e2e），都满足后由本 session 自动合并，再按目标仓已有部署入口部署。目标仓没有可核实的部署入口时报告未部署，不猜命令。授权只覆盖当前任务和 session，不延伸到其他 PR 或未来会话。
   - 单审只报本 PR 引入、或让行为比 base 更差的问题；base 上同样触发的列为既有问题，不算 P 级，派工包要写明这条口径（2026-11-13 用户定）。合进 base 只同步了分支、PR 自身 diff 逐字不变时，单审和 e2e 只需在新 head 上轻量复核（核对 diff 未变、和新进 base 内容有无相互影响，再重跑受影响测试），做法见 `pr-merge` 第 4 节（2026-11-13 用户定）。
-  - 合并、发布、对外播报、生产部署都要当次授权（合并另认上面的运行章程授权）；提交 PR 不等于授权合并，CI 绿或 MERGEABLE 也不是授权。没有当次授权不用 admin 绕过规则强合。
+  - 合并、发布、对外播报、生产部署都要当次授权（合并另认上面的运行章程授权与 BUILD 验收授权；BUILD 开出的 lead 推进的子 PR 经独立验收通过后的合并后部署见上一条及 `global-rules/CLAUDE.md`「授权与执行」）；提交 PR 不等于授权合并，CI 绿或 MERGEABLE 也不是授权。加急 admin 合并、跳过门禁、改 CI 须用户当次点名，没有当次授权不用 admin 绕过规则强合。
   - 除非用户明确要求，不用审查账号 PraiseZhu 对别人的 PR 提交 Approve。
 - **PR 不叠。** 所有 PR 从最新 main 开分支、指向 main，不用另一个 PR 的分支当 base（批准执行的后一批等前一批合进 main 再派）。目标仓规则明文规定的阶段集成分支（如 Mivo 的 `integration/<阶段>`）不算叠 PR，按该仓规则执行。要用另一个子 issue 新写的代码，就等它合进 main 再开工。例外（2026-11-14 用户定，PraiseZhu/approve-exec#107 合入后才生效）：批准执行的运行章程写明允许预开工时，下游子 issue 可以在上游 PR 被 lead 判通过后先开发，做法是把上游 PR 的分支合进自己的分支；PR 的目标分支仍是 main 或该仓的阶段集成分支，不指向上游 PR 的分支，并保持 Draft 到上游合入、同步目标分支且 CI 全绿。章程没写就不预开工。只是上线有先后：并行开发，按顺序合，排在后面的先同步 main 再转 Ready。会改同一个文件的串行，或合成一个子 issue。合并顺序写成「#A 先进 main，#B 再合」。
 
