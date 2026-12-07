@@ -543,6 +543,25 @@ test('renderClaudeSettings & mergeCodexConfigToml preserve local secrets/provide
   assert.match(nextToml, /\[features\]\nhooks = true\nmemories = true/);
 });
 
+test('shared Codex config pins the top-level default model on every device shape', () => {
+  const sharedSpec = JSON.parse(readFileSync(join(REPO_ROOT, 'codex', 'config.shared.json'), 'utf8'));
+  const topLevelOf = (toml) => toml.split(/\n\[/)[0];
+
+  // m1-max / m3max shape: model only inside a provider section, which Codex ignores as the default.
+  const misplaced = mergeCodexConfigToml(
+    `model_reasoning_effort = "xhigh"\n\n[model_providers.OpenAI]\nmodel_reasoning_effort = "xhigh"\nmodel = "gpt-5.6-sol"\n`,
+    sharedSpec,
+  );
+  assert.match(topLevelOf(misplaced), /^model = "gpt-6\.2-sol"$/m);
+  assert.match(misplaced, /\[model_providers\.OpenAI\]\nmodel_reasoning_effort = "xhigh"\nmodel = "gpt-5\.6-sol"/);
+
+  // m2-air shape: an older model pinned at top level gets replaced, not duplicated.
+  const stale = mergeCodexConfigToml(`model = "gpt-6.1-sol"\nmodel_reasoning_effort = "xhigh"\n`, sharedSpec);
+  assert.equal(stale.match(/^model = /gm).length, 1);
+  assert.match(stale, /^model = "gpt-6\.2-sol"$/m);
+  assert.match(stale, /^model_reasoning_effort = "xhigh"$/m);
+});
+
 test('parseCliArgs supports --briefing and formatBriefingSummary renders concise 3-line telemetry', () => {
   const opts = parseCliArgs(['check', '--briefing', '--state-dir', '/tmp/s']);
   assert.equal(opts.mode, 'check');
