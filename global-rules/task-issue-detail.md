@@ -8,7 +8,7 @@
 4. **子 issue 写清。** 按 `templates/task-issue-child.md`（task-issue/v1）写：目标、范围（可改的文件或模块）、不做、依赖（前置依赖与所属并行组）、验收标准五段必需（`check-pr-issue.sh` 校验这五个二级标题）；原因（含现场证据）、界面与交互预期、参考、待定问题四段补充。验收标准每条可验证并写到能判对错，写明怎么验证、验证到哪一层。待定问题开工后一次问一个，定了写回 issue。涉及界面的子 issue，在「界面与交互预期」写档位、形态清单、流程清单（见 `rules-lib/pr-discipline.md`「PR 按三档附界面证据」）。审查机与自动化 QA 以子 issue 为任务目标和验收依据。
 5. **GitHub 限制：子 issue 必须和总 issue 同一个 owner。** 总 issue 放在多数 PR 所在的仓；别的 owner 的仓里的 PR，在那个仓建 issue，在总 issue 清单里登记为「关联项」并反链。
 6. **计划变了先改 issue 再改代码。** 范围、验收标准、顺序或决策变化时，在总 issue 记一行（日期、谁定、原因）。
-7. **关闭（2026-12-04 用户定新分工，PraiseZhu/project-skills#92）。** 子 issue 随 PR 合并关闭：lead 合并（授权见 `rules-lib/pr-discipline.md`「合并」）后关闭子 issue；Mivo 合并不会按 `Closes` 自动关 issue，由合并方关（praise-merge #29 的合并后补关在 Mini 上线后接手，上线前合并的会话自己关）。总 issue 由 BUILD 伙伴验收和关闭，不通过时修复要求发给该总 issue 的 lead；有人工手测项时等用户确认再关。分工细节和清单对齐见下方「第 7 条」。
+7. **关闭（2026-12-04 用户定新分工，PraiseZhu/project-skills#92；2026-12-07 补齐）。** 子 issue 由 lead 负责确认关闭：lead 合并（授权见 `rules-lib/pr-discipline.md`「合并」）后关闭子 issue；Mivo 子 PR 合入后由合并伙伴按 `Closes` 补关（`praise-merge` PR #29 已在 `m4-pro` 上线，PR #56 改用合并伙伴 App 身份），lead 核对并补关漏网的。总 issue 由 BUILD 伙伴验收和关闭，不通过时修复要求发给原 lead，找不到原 lead 时由 BUILD 直接带修复要求开新 lead；有人工手测项时等用户确认再关。分工细节和清单对齐见下方「第 7 条」。
 8. **与其他流程衔接。** 批准执行直接吃总 issue／子 issue，不另起编号。目标仓自己的 PR 规则（如 Mivo 的交接文件、Draft 门禁）照常执行。
 9. **建、改 issue 不需要再问用户**（2026-10-26 用户定：issue 是给验收方验收、审查机审核用的），自己的仓、组织仓和别人的仓都一样；skill 里「先问」或「不替用户补 issue」的写法以本条为准。
 10. **任务看板。** 改看板同步或处理看板字段前读下方「第 10 条」。
@@ -19,14 +19,14 @@
 
 ## 第 7 条 · 总 issue 清单对齐与验收分工
 
-**验收分工（2026-12-04 用户定，PraiseZhu/project-skills#92）：**
-- **执行会话**把子 issue 做到可合并（PR 转正式、CI 全绿），不合并、不关 issue、不勾验收项。
-- **lead** 推进总 issue 下全部子 issue 的 PR，验收子 PR；判通过后按合并授权合并（xindong 组织仓等用户说「合并」，Mivo 仓交合并伙伴），合并后关闭子 issue，勾掉自己验证过的验收项。全部子 issue 合入后，在总 issue 贴首行为 `[批准执行] 交接验收 · 第 n 次` 的交接评论，并通知 BUILD。
-- **BUILD 伙伴**（`m4-pro`）负责验收和关闭用户的所有总 issue，不管 PR 的执行、推进和合并。逐条验收总 issue 的 SC：通过就关闭；不通过就把修复要求发给该总 issue 的 lead，由 lead 开修复子 issue 并派出；同一总 issue 第 3 次不通过时停下找用户。有人工手测项时，BUILD 列出待手测项并提醒用户，总 issue 先不关，用户确认后再关。操作细节在技能里（批准执行、BUILD 的总 issue 验收技能），不写在规则里。
+**验收分工（2026-12-04 用户定，PraiseZhu/project-skills#92；2026-12-07 补齐）：** 三层链为 **BUILD（总入口、开 lead、验收并关总 issue）→ lead（推进总 issue、派执行会话、确认关子 issue）→ 执行会话（把子 PR 做到可合并）**。
+- **BUILD 伙伴**（`m4-pro`）是用户推进大功能 PR 的总入口：收到「批准执行」时开 lead 会话；并负责验收和关闭用户的所有总 issue，不管 PR 的执行、推进和合并。逐条验收总 issue 的 SC：通过就关闭；不通过就把修复要求发给该总 issue 的 lead，由 lead 开修复子 issue 并派出；找不到原来的 lead 会话（章程没有 `lead_session`、会话已归档、找不到或设备离线）时，BUILD 直接带修复要求开新的 lead 会话，不等用户再说「批准执行」（2026-12-07 用户定；合并规则不变：Mivo 交合并伙伴，xindong 仓等用户说「合并」）；同一总 issue 第 3 次不通过时停下找用户。有人工手测项时，BUILD 列出待手测项并提醒用户，总 issue 先不关，用户确认后再关。操作细节在技能里（批准执行、BUILD 的总 issue 验收技能），不写在规则里。
+- **lead** 推进总 issue 下全部子 issue 的 PR，给每个子 issue 派独立执行会话，验收子 PR；判通过后按合并授权合并（xindong 组织仓等用户说「合并」，Mivo 仓交合并伙伴），并负责确认子 issue 已关闭（自己合并的直接关；Mivo 子 PR 由合并伙伴合入后按 `Closes` 补关——`praise-merge` PR #29 已于 2026-11-08 合入并在 `m4-pro` 上线，PR #56 改用合并伙伴 App 身份——lead 核对并补关漏网的），勾掉自己验证过的验收项。全部子 issue 合入后，在总 issue 贴首行为 `[批准执行] 交接验收 · 第 n 次` 的交接评论，并通知 BUILD。
+- **执行会话**把子 PR 做到可合并（PR 转正式、CI 全绿），不合并、不关 issue、不勾验收项。
 - 独立 issue 随 PR 合并关闭。
-- 历史：原定由验收机（`projects/Project Vigil/watchers/acceptance/`）打勾、验收和关闭总 issue；它没有部署，2026-12-04 起这些职责改给 lead 和 BUILD。
+- 历史：原定由验收机（`projects/Project Vigil/watchers/acceptance/`）打勾、验收和关闭总 issue；已归档（2026-12-07 用户确认），2026-12-04 起这些职责改给 lead 和 BUILD。
 
-**清单对齐：** 总 issue「## 子 issue」一节的勾选清单没人自动维护，子 issue 关闭后常常没勾，也会漏登。lead 回答「做完了么」、或宣布执行阶段完成前，先跑 `node ~/AI-Agent/Claude/capabilities/source/scripts/sync-parent-checklist.mjs <owner/repo#总 issue>`：它按 GitHub 实际状态报出「该勾没勾」「勾了但还开着」「GitHub 子 issue 里有、清单没写」。加 `--apply` 只勾已关闭的行；漏登和勾错的手工补正，并在变更记录写一行。完成度以 GitHub 子 issue 列表为准（2026-11-16 复盘：#1353 清单曾漏勾 17 项、漏登 7 个）。
+**清单对齐：** 后来新增的子 issue（含回补、修复）必须挂成 GitHub 子 issue 并登进总 issue 清单（2026-12-06 依据：`xindong/mivo-canvas-plugin#3134` 正文自称 `#3078` 的「子10/10」，但没挂上、总 issue 清单也没写，BUILD 的验收脚本因此误判「全部做完」）。总 issue「## 子 issue」一节的勾选清单没人自动维护，子 issue 关闭后常常没勾，也会漏登。lead 回答「做完了么」、或宣布执行阶段完成前，先跑 `node ~/AI-Agent/Claude/capabilities/source/scripts/sync-parent-checklist.mjs <owner/repo#总 issue>`：它按 GitHub 实际状态报出「该勾没勾」「勾了但还开着」「GitHub 子 issue 里有、清单没写」。加 `--apply` 只勾已关闭的行；漏登和勾错的手工补正，并在变更记录写一行。完成度以 GitHub 子 issue 列表为准（2026-11-16 复盘：#1353 清单曾漏勾 17 项、漏登 7 个）。
 
 ## 第 10 条 · 任务看板
 
