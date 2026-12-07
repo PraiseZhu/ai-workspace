@@ -21,7 +21,7 @@
 | 文件 | 触发场景 |
 |------|---------|
 | [pr-discipline.md](pr-discipline.md) | 开 PR、CI、转 Ready、合并或界面证据 |
-| [sessions.md](sessions.md) | 独立任务会话、委派、接力、归档或进展汇报 |
+| [sessions.md](sessions.md) | 独立任务会话（含 lead 与执行会话命名）、委派、接力、归档或进展汇报 |
 | [distribution.md](distribution.md) | 目录与文件放置、规则与技能装配、跨机同步 |
 | [env-pitfalls.md](env-pitfalls.md) | 设备工具预检、GitHub 身份、终端或工具问题 |
 | [mivo.md](mivo.md) | Mivo PR 生命周期或服务器操作 |
