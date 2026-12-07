@@ -3,7 +3,7 @@
 - 设备能不能接活：各设备要装的工具和现状见 `~/AI-Agent/Claude/reference/devices/device-toolchain.md`。往某台设备派执行会话或实机手测前，先跑 `bash ~/AI-Agent/Claude/capabilities/source/scripts/device-preflight.sh`（远程 Mac：`ssh <别名> 'bash -s' < device-preflight.sh`），有 MISSING 的项先补齐或换设备，不派过去再卡（2026-11-18 复盘：两台测试机因缺 git/node、gh 没登录、旧格式作品库，测试一项没开始）。
 - 二级分派的工具（`cindy_helper`、`cindy_scheduler`、`cindy_memory`、`ghost_call` 调用的插件）第一次调用前，先用 `list_tools` / `ghost_info` 读参数 schema，不凭记忆填。
 - 记忆统一用 Cindy 记忆（`cindy_memory`，2026-11-01 用户定）。claude-mem 已卸载，它的注入和故障提示一律忽略、不转述。`~/.claude/projects/*/memory/` 下的旧文件记忆只作历史参考，不再写入。多步骤进度用当前宿主的 plan / todo。
-- GitHub 身份：用户 2026-11-05 定「自动化调用 GitHub 接口用 GitHub App，不用个人账号」。新写或改动的自动化按此执行；App 凭证的取法先看验收机仓现有接入，查不到就问用户，不猜。现有脚本里仍走个人令牌的部分（看板读写、合并、配额查询）尚未迁移，例外清单待用户定。
+- GitHub 身份：用户 2026-11-05 定「自动化调用 GitHub 接口用 GitHub App，不用个人账号」。新写或改动的自动化按此执行；App 凭证的取法先查 `agent-secret` 密钥目录里的 `GITHUB_*_APP_ID` / `GITHUB_*_APP_KEY` 条目（主库在 `m4-pro`，详见 `global-rules/fleet-topology.md`），代码接入可参考 `Project Skills` 中 `skills/approve-exec/scripts/lib/app-token.mjs` 与 `skills/build-accept/scripts/accept.mjs` 的 PraiseBuild App 签发和写入实现，查不到就问用户，不猜。现有脚本里仍走个人令牌的部分（看板读写、合并、配额查询）尚未迁移，例外清单待用户定。
 
 ## 已知环境坑
 
