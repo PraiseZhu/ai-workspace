@@ -14,7 +14,7 @@
 - 项目目录名可能带空格（如 `Project Mivo Canvas-Plugin`），路径一律加引号。
 - GitHub GraphQL 每小时 5000 次的配额由本机所有工具共用；撞限额时改用 REST 读 CI（`gh api repos/<owner>/<repo>/commits/<sha>/check-runs`）。
 - `cindy_exec` 的 Bash 连续 300 秒没有输出就会被中止：前台长等待每 30 秒左右打印一行进度，单次调用控制在 280 秒内，分几次接着等；等 CI 直接用 `wait-ci.mjs`（见 `rules-lib/pr-discipline.md`「等待 CI」）。
-- zsh 变量后紧接冒号用 `${H}:path`，以 `=` 开头的参数加引号，由 `zsh-pitfall-guard.js` 检查。
+- 远程会话不跑本机 hooks 的依据（2026-12-07 查实，PraiseZhu/ai-workspace#107）：Cindy 远程模式往对方电脑同步工作目录时，`~/.claude/settings.json` 只带 `permissions`，hooks、环境变量、MCP 启动命令都不带（Cindy 源码 `apps/desktop/src/main/remote-agent/controller/projectFiles.ts` 的 `sanitizeClaudeSettings`）。Claude 路由都开在云端网关或 PC 上，所以本机 hooks（当天共 98 个，含 `zsh-pitfall-guard.js`、`conclusion-first-gate.js`）只在本机直接开的 Claude Code 里生效。新加的防护写成自动加载的规则（`claude/rules/`、`global-rules/CLAUDE.md`）或流程里显式调用的脚本；只写成 hook 的防护，Cindy 里的 Claude 会话拦不住。
 - SSH 别名、Windows Bash 传参、云端登录账号及限制见 `global-rules/fleet-topology.md`。
 - `list_available_models` 和 `list_projects` 一次返回全部条目（几十个模型、几十个项目的完整路径）：派工模型以智能路由 `praise-*` 为准（定义在 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`），`list_available_models` 只在要核对某台设备有没有某个模型或某条路由时查，带 `agent` 参数、每台设备每轮最多一次；`list_projects` 每台设备每轮最多一次，拿到结果后按目录名定位，不重复查（2026-11-18 复盘：一轮里各查两次，返回内容占了大量上下文）。
 - 查聊天记录（cindy_helper 的 `search_chat_history`）每条命中默认带前后各 2 条原文和计费元数据，`limit` 先用 3 以内、再按需翻页（`limit: 8` 曾返回 6 万多字）；只找某个数或某句话时加 `context_radius: 0`（2026-11-15 `limit: 3` 仍返回约 3 万字）。`get_chat_history` 每条消息同样带计费元数据，会话重建过的还带整段交接说明：只看对话内容时 `limit` 用 5 以内、`roles` 只取要看的一方，再按 `nextCursor` 翻页（2026-11-16 拉 8 条返回约 2.5 万字）。工具结果超限时会存到会话宿主的路径，`cindy_exec` 读不到，只能缩小查询重来。
