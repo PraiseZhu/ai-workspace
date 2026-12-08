@@ -89,6 +89,8 @@ test('sessions.md enforces project binding for auto-created sessions and Orca Wo
     '无论同电脑还是跨电脑（`execution_device_id`），也无论 lead 自己是否在项目里',
     '显式传 `working_dir` 为目标仓在 Worker 所在电脑上已登记的项目目录',
     'list_projects({ device: execution_device_id })',
+    'archive_sessions',
+    'status="archived"',
     'lead 自动置顶',
     'pin_sessions',
     'get_task_digest',
