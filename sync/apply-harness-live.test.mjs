@@ -379,3 +379,28 @@ test('round-3 TOML validator: accepts spaced dotted keys & array subtables, and 
   assert.ok(res.codexConfigError, 'must report codexConfigError on missing TOML value');
   assert.equal(readFileSync(codexCfg, 'utf8'), broken, 'must preserve original config.toml on validation failure');
 });
+
+test('validateTomlSyntax skips Windows Store python3 stub (exit 9009) and fake exit-0 wrappers cleanly', (context) => {
+  if (process.platform === 'win32') return;
+  const binDir = mkdtempSync(join(tmpdir(), 'fake-win-stub-'));
+  context.after(() => rmSync(binDir, { recursive: true, force: true }));
+  // Simulate Microsoft Store python3.exe stub that exits non-zero (e.g. 9009 / 49) without TOMLDecodeError
+  const stub9009 = join(binDir, 'python3');
+  writeFileSync(stub9009, '#!/bin/sh\necho "Python was not found" >&2\nexit 49\n', { mode: 0o755 });
+  chmodSync(stub9009, 0o755);
+  // Simulate a fake exit-0 wrapper without TOMLLIB_OK sentinel
+  const stubZero = join(binDir, 'python');
+  writeFileSync(stubZero, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  chmodSync(stubZero, 0o755);
+
+  const savedPath = process.env.PATH;
+  try {
+    process.env.PATH = binDir;
+    const okRes = validateTomlSyntax('model = "gpt-6.2-sol"\n[features]\nhooks = true\n');
+    assert.equal(okRes.ok, true, `valid TOML must pass when python3 is a stub: ${okRes.error || ''}`);
+    const badRes = validateTomlSyntax('[mcp]\ncommand =\n');
+    assert.equal(badRes.ok, false, 'invalid TOML must still be rejected by pure-JS fallback even if python exits 0 without sentinel');
+  } finally {
+    process.env.PATH = savedPath;
+  }
+});

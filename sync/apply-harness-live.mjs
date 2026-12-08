@@ -660,18 +660,23 @@ export function validateTomlSyntax(tomlText) {
     'except tomllib.TOMLDecodeError as e:',
     '    sys.stderr.write(f"TOMLDecodeError: {e}\\n")',
     '    sys.exit(1)',
+    'sys.stdout.write("TOMLLIB_OK\\n")',
   ].join('\n');
   let ranTomllib = false;
   for (const bin of ['python3', 'python3.15', 'python3.14', 'python3.13', 'python3.12', 'python3.11', 'python']) {
     const r = spawnSync(bin, ['-c', pyCheck], { input: tomlText, encoding: 'utf8', timeout: 5000 });
-    if (r.error && r.error.code === 'ENOENT') continue;
-    if (r.status === 42) continue;
-    ranTomllib = true;
-    if (r.status === 0) return { ok: true };
-    const rawErr = String(r.stderr || r.stdout || '');
-    const loc = /line\s+\d+(?:,\s*column\s+\d+)?/i.exec(rawErr);
-    const kind = /cannot overwrite/i.test(rawErr) ? 'duplicate-toml-key' : 'invalid-toml';
-    return { ok: false, error: loc ? `${kind} (${loc[0].toLowerCase()})` : kind };
+    if (r.error) continue;
+    if (r.status === 0 && String(r.stdout || '').trim() === 'TOMLLIB_OK') {
+      return { ok: true };
+    }
+    const rawErr = String(r.stderr || '');
+    if (r.status === 1 && rawErr.includes('TOMLDecodeError:')) {
+      ranTomllib = true;
+      const loc = /line\s+\d+(?:,\s*column\s+\d+)?/i.exec(rawErr);
+      const kind = /cannot overwrite/i.test(rawErr) ? 'duplicate-toml-key' : 'invalid-toml';
+      return { ok: false, error: loc ? `${kind} (${loc[0].toLowerCase()})` : kind };
+    }
+    // Exit 42 (no tomllib), exit 9009 (Windows Store python3.exe stub), or non-tomllib wrapper: try next candidate.
   }
 
   // 2) Pure-JS TOML 1.0 parser fallback (works identically when Python/tomllib is absent or isolated).
