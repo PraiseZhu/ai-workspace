@@ -435,3 +435,31 @@ test('validateTomlSyntax rejects unescaped control chars in JS fallback, ignores
     process.env.PATH = savedPath;
   }
 });
+
+test('validateTomlSyntax handles noisy wrapper lines before/after sentinel without leaking stderr and rejects invalid TOML dates in JS fallback', async (context) => {
+  const { parseTomlStrict } = await import('./toml-validate.mjs');
+  assert.throws(() => parseTomlStrict('d = 2026-13-01\n'), /invalid-toml-value/);
+  assert.doesNotThrow(() => parseTomlStrict('d = 2026-12-08T12:30:00Z\n'));
+
+  if (process.platform === 'win32') return;
+  const binDir = mkdtempSync(join(tmpdir(), 'fake-noisy-wrapper-'));
+  context.after(() => rmSync(binDir, { recursive: true, force: true }));
+  const noisy = join(binDir, 'python3');
+  writeFileSync(
+    noisy,
+    '#!/bin/sh\necho "wrapper startup notice" >&2\necho "PYTOMLLIB_ERR:invalid-toml (line 1, column 5)" >&2\necho "LEAK_SENTINEL_9988" >&2\nexit 1\n',
+    { mode: 0o755 },
+  );
+  chmodSync(noisy, 0o755);
+
+  const savedPath = process.env.PATH;
+  try {
+    process.env.PATH = binDir;
+    const res = validateTomlSyntax('d = 2026-13-01\n');
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'invalid-toml (line 1, column 5)');
+    assert.equal(res.error.includes('LEAK_SENTINEL_9988'), false, 'trailing stderr after sentinel must never leak into error');
+  } finally {
+    process.env.PATH = savedPath;
+  }
+});

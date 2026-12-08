@@ -671,13 +671,18 @@ export function validateTomlSyntax(tomlText) {
   for (const bin of ['python3', 'python3.15', 'python3.14', 'python3.13', 'python3.12', 'python3.11', 'python']) {
     const r = spawnSync(bin, ['-c', pyCheck], { input: tomlText, encoding: 'utf8', timeout: 5000 });
     if (r.error) continue;
-    if (r.status === 0 && String(r.stdout || '').trim() === 'PYTOMLLIB_OK') {
+    if (r.status === 0 && String(r.stdout || '').split(/\r?\n/).some((l) => l.trim() === 'PYTOMLLIB_OK')) {
       return { ok: true };
     }
-    const rawErr = String(r.stderr || '').trim();
-    if (r.status === 1 && rawErr.startsWith('PYTOMLLIB_ERR:')) {
-      ranTomllib = true;
-      return { ok: false, error: rawErr.slice('PYTOMLLIB_ERR:'.length).trim() };
+    if (r.status === 1) {
+      const errLine = String(r.stderr || '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => /^PYTOMLLIB_ERR:(?:duplicate-toml-key|invalid-toml)(?: \(line \d+, column \d+\))?$/.test(l));
+      if (errLine) {
+        ranTomllib = true;
+        return { ok: false, error: errLine.slice('PYTOMLLIB_ERR:'.length) };
+      }
     }
     // Exit 42 (no tomllib), exit 9009 (Windows Store python3.exe stub), or arg-echoing wrapper: try next candidate.
   }
