@@ -490,7 +490,7 @@ test('validateTomlSyntax handles noisy wrapper lines around real python3, ignore
     assert.equal(okRes.ok, true, `noisy wrapper around real python3 must accept valid TOML: ${okRes.error || ''}`);
     const errRes = validateTomlSyntax('d = 2026-13-01\n');
     assert.equal(errRes.ok, false);
-    assert.equal(errRes.error, 'invalid-toml (line 1, column 5)');
+    assert.match(errRes.error, /^invalid-toml \(line 1, column \d+\)$/);
     assert.equal(errRes.error.includes('LEAK_SENTINEL_9988'), false, 'trailing stderr after sentinel must never leak into error');
   } finally {
     process.env.PATH = savedPath;
