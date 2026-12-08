@@ -649,8 +649,9 @@ function stripTomlComments(lines) {
 
 export function validateTomlSyntax(tomlText) {
   // 1) If Python 3.11+ tomllib is available, run it as authoritative RFC TOML 1.0 check.
+  // Build sentinels via runtime string concat so an arg-echoing wrapper cannot falsely match them.
   const pyCheck = [
-    'import sys',
+    'import re, sys',
     'try:',
     '    import tomllib',
     'except ImportError:',
@@ -658,25 +659,27 @@ export function validateTomlSyntax(tomlText) {
     'try:',
     '    tomllib.loads(sys.stdin.read())',
     'except tomllib.TOMLDecodeError as e:',
-    '    sys.stderr.write(f"TOMLDecodeError: {e}\\n")',
+    '    msg = str(e)',
+    '    m = re.search(r"\\(at (line \\d+, column \\d+)\\)\\s*$", msg)',
+    '    loc = m.group(1) if m else ""',
+    '    kind = "duplicate-toml-key" if "cannot overwrite" in msg.lower() else "invalid-toml"',
+    '    sys.stderr.write("PY" + "TOMLLIB_ERR:" + kind + (f" ({loc})" if loc else "") + "\\n")',
     '    sys.exit(1)',
-    'sys.stdout.write("TOMLLIB_OK\\n")',
+    'sys.stdout.write("PY" + "TOMLLIB_OK\\n")',
   ].join('\n');
   let ranTomllib = false;
   for (const bin of ['python3', 'python3.15', 'python3.14', 'python3.13', 'python3.12', 'python3.11', 'python']) {
     const r = spawnSync(bin, ['-c', pyCheck], { input: tomlText, encoding: 'utf8', timeout: 5000 });
     if (r.error) continue;
-    if (r.status === 0 && String(r.stdout || '').trim() === 'TOMLLIB_OK') {
+    if (r.status === 0 && String(r.stdout || '').trim() === 'PYTOMLLIB_OK') {
       return { ok: true };
     }
-    const rawErr = String(r.stderr || '');
-    if (r.status === 1 && rawErr.includes('TOMLDecodeError:')) {
+    const rawErr = String(r.stderr || '').trim();
+    if (r.status === 1 && rawErr.startsWith('PYTOMLLIB_ERR:')) {
       ranTomllib = true;
-      const loc = /line\s+\d+(?:,\s*column\s+\d+)?/i.exec(rawErr);
-      const kind = /cannot overwrite/i.test(rawErr) ? 'duplicate-toml-key' : 'invalid-toml';
-      return { ok: false, error: loc ? `${kind} (${loc[0].toLowerCase()})` : kind };
+      return { ok: false, error: rawErr.slice('PYTOMLLIB_ERR:'.length).trim() };
     }
-    // Exit 42 (no tomllib), exit 9009 (Windows Store python3.exe stub), or non-tomllib wrapper: try next candidate.
+    // Exit 42 (no tomllib), exit 9009 (Windows Store python3.exe stub), or arg-echoing wrapper: try next candidate.
   }
 
   // 2) Pure-JS TOML 1.0 parser fallback (works identically when Python/tomllib is absent or isolated).

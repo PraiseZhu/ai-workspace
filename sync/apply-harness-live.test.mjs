@@ -404,3 +404,34 @@ test('validateTomlSyntax skips Windows Store python3 stub (exit 9009) and fake e
     process.env.PATH = savedPath;
   }
 });
+
+test('validateTomlSyntax rejects unescaped control chars in JS fallback, ignores arg-echoing wrappers, and anchors line numbers', async (context) => {
+  const { parseTomlStrict } = await import('./toml-validate.mjs');
+  // 1) Control char U+0001 in basic/literal/multiline strings & comments must be rejected by JS fallback
+  assert.throws(() => parseTomlStrict('k = "bad\x01val"\n'), /invalid-toml-control-char/);
+  assert.throws(() => parseTomlStrict("k = 'bad\x01val'\n"), /invalid-toml-control-char/);
+  assert.throws(() => parseTomlStrict('k = "ok" # bad\x01comment\n'), /invalid-toml-control-char/);
+
+  // 2) Duplicate table whose name contains "line 99" must report the real line number (line 3), not 99
+  const tricky = '["line 99"]\na = 1\n["line 99"]\nb = 2\n';
+  const trickyRes = validateTomlSyntax(tricky);
+  assert.equal(trickyRes.ok, false);
+  assert.equal(trickyRes.error.includes('99'), false, `must not mistake table name for line number: ${trickyRes.error}`);
+
+  if (process.platform === 'win32') return;
+  // 3) Arg-echoing wrapper on python3 that echoes -c script to stderr and exits 1 must be skipped cleanly
+  const binDir = mkdtempSync(join(tmpdir(), 'fake-echo-wrapper-'));
+  context.after(() => rmSync(binDir, { recursive: true, force: true }));
+  const echoStub = join(binDir, 'python3');
+  writeFileSync(echoStub, '#!/bin/sh\nprintf "%s\\n" "$*" >&2\nexit 1\n', { mode: 0o755 });
+  chmodSync(echoStub, 0o755);
+
+  const savedPath = process.env.PATH;
+  try {
+    process.env.PATH = binDir;
+    assert.equal(validateTomlSyntax('model = "gpt-6.2-sol"\n').ok, true, 'valid TOML must not be rejected by arg-echoing wrapper');
+    assert.equal(validateTomlSyntax('k = "bad\x01val"\n').ok, false, 'control char must still be rejected by JS fallback');
+  } finally {
+    process.env.PATH = savedPath;
+  }
+});

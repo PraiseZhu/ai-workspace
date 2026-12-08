@@ -57,9 +57,20 @@ export function parseTomlStrict(input) {
     while (pos < len && (src[pos] === ' ' || src[pos] === '\t')) advance();
   }
 
+  function isIllegalControl(ch, { allowNewline = false } = {}) {
+    const code = ch.charCodeAt(0);
+    if (code === 0x09) return false; // horizontal tab allowed
+    if (allowNewline && code === 0x0a) return false;
+    return code <= 0x1f || code === 0x7f;
+  }
+
   function skipComment() {
     if (peek() === '#') {
-      while (pos < len && peek() !== '\n') advance();
+      advance();
+      while (pos < len && peek() !== '\n') {
+        if (isIllegalControl(peek())) throw err('invalid-toml-control-char');
+        advance();
+      }
     }
   }
 
@@ -110,6 +121,7 @@ export function parseTomlStrict(input) {
         out += readBasicEscape();
         continue;
       }
+      if (isIllegalControl(ch)) throw err('invalid-toml-control-char');
       out += advance();
     }
     throw err('unclosed-toml-string');
@@ -125,6 +137,7 @@ export function parseTomlStrict(input) {
         return out;
       }
       if (ch === '\n') throw err('unclosed-toml-string');
+      if (isIllegalControl(ch)) throw err('invalid-toml-control-char');
       out += advance();
     }
     throw err('unclosed-toml-string');
@@ -153,6 +166,7 @@ export function parseTomlStrict(input) {
         readBasicEscape();
         continue;
       }
+      if (isIllegalControl(ch, { allowNewline: true })) throw err('invalid-toml-control-char');
       advance();
     }
     throw err('unclosed-toml-string');
@@ -169,6 +183,7 @@ export function parseTomlStrict(input) {
         for (let i = 0; i < q; i += 1) advance();
         return;
       }
+      if (isIllegalControl(peek(), { allowNewline: true })) throw err('invalid-toml-control-char');
       advance();
     }
     throw err('unclosed-toml-string');
