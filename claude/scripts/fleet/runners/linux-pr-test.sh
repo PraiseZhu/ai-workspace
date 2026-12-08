@@ -10,7 +10,7 @@
 #   run-pr-test --bundle <快照包> --sha <提交> [--cmd "<命令>"] [--timeout <秒>] [--wait <秒>]
 #
 # 底仓只用来共享 git 对象（作者 Mac 只传增量）；依赖每次都 npm ci。
-# 护栏：机器只有 2 vCPU / 15GB 并兼任模型网关，所有测试经 flock 单槽排队；根分区剩余低于 8GB 拒跑；
+# 护栏：机器为 4 vCPU / 31GB 并兼任模型网关（PR 测试区限 2 核 / 4.5GB），所有测试经 flock 单槽排队；根分区剩余低于 8GB 拒跑；
 #       每次在 /tmp/pr-test-XXXXXX 独立目录检出和运行，结束即删。
 # 退出码：测试命令本身的退出码（0 为通过）；2 参数错误；3 快照包不可读；4 排队超时或磁盘不足。
 set -euo pipefail
@@ -61,7 +61,7 @@ run_scoped() {
     export XDG_RUNTIME_DIR="/run/user/$uid_num"
   fi
   if command -v systemd-run >/dev/null 2>&1 && [ -S "${XDG_RUNTIME_DIR:-}/bus" ]; then
-    systemd-run --user --scope --quiet       -p KillMode=control-group       -p MemoryHigh=3072M       -p MemoryMax=3584M       -- timeout --kill-after=15s "$limit_s" "$@"
+    systemd-run --user --scope --quiet       -p KillMode=control-group       -p MemoryHigh=3584M       -p MemoryMax=4352M       -- timeout --kill-after=15s "$limit_s" "$@"
   else
     timeout --kill-after=15s "$limit_s" "$@"
   fi
