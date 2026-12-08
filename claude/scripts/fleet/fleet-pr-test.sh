@@ -1,27 +1,25 @@
 #!/usr/bin/env bash
-# fleet-pr-test.sh — 作者 Mac（m1-max / m3max，m2-air 亦可）上的跨机 PR 测试统一入口。
+# fleet-pr-test.sh — 作者 Mac（m3max / m4-pro，m2-air 亦可）上的 Windows 跨机 PR 测试统一入口。
 #
 # 用法：
-#   bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud|win|both> [--repo-dir <仓目录>] [--ref <分支或SHA>]
+#   bash ~/.claude/scripts/fleet/fleet-pr-test.sh run win [--repo-dir <仓目录>] [--ref <分支或SHA>]
 #        [--cmd "<测试命令>"] [--timeout <秒>]
-#   bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck <cloud|win|both>
-#   bash ~/.claude/scripts/fleet/fleet-pr-test.sh install <cloud|win|both>
+#   bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck win
+#   bash ~/.claude/scripts/fleet/fleet-pr-test.sh install win
 #
 #   --repo-dir 默认当前目录所在仓；--ref 默认 HEAD；--cmd 默认 "npm run test:unit"；--timeout 默认 900 秒。
+#   注：2026-12-09 起 praise-cloud 专职 Claude 网关不再跑 PR 测试；Linux 自动化回归走作者 Mac + GitHub Actions CI，
+#       Linux 国模桌面手测请用 handtest-cindy-cloud.sh。
 #
 # 做法：本机把 <ref> 的文件树做成单提交快照（git bundle，带 .git，测试机不需要登录 GitHub）；测试机有底仓时
-#       只打增量包（排除底仓已有的文件）→ scp 到测试机临时目录 →
-#       测试机执行器排队（云端 flock 单槽，Windows 目录锁）→ 在独立目录检出、装依赖、跑命令 → 删除临时目录和快照包。
-#       ssh praise-cloud 在不同 Mac 上会以 root 或 ubuntu 登录，云端执行器统一切到 ubuntu 跑。
+#       只打增量包（排除底仓已有的文件）→ scp 到 Windows 临时目录 →
+#       Windows 执行器目录锁排队 → 在独立目录检出、装依赖、跑命令 → 删除临时目录和快照包。
 #       完整日志存在 <仓>/_tmp/fleet-pr-test/。
 # 真源：PraiseZhu/ai-workspace 的 claude/scripts/fleet/；工作台同步管家装到各机 ~/.claude/scripts/fleet/。
 # 退出码：0 全部通过；1 有测试失败；2 参数错误；3 测试没跑成（打包、传输或连接失败，测试机排队超时或磁盘不足）。
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CLOUD_HOST="${FLEET_CLOUD_HOST:-praise-cloud}"
-CLOUD_RUNNER="/usr/local/bin/run-pr-test"
-CLOUD_TEST_USER="ubuntu"
 WIN_BASH_HOST="${FLEET_WIN_BASH_HOST:-praise-win-bash}"
 WIN_TMP_BASH="/d/Users/praise/_tmp/fleet-pr-test"
 WIN_TMP_SCP="D:/Users/praise/_tmp/fleet-pr-test"
@@ -31,7 +29,7 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 -o Ser
 WIN_SCP_OPTS=(-o RemoteCommand=none -o RequestTTY=no)
 
 usage() {
-  sed -n '4,10p' "$0" | sed -E 's/^# ?//' >&2
+  sed -n '4,12p' "$0" | sed -E 's/^# ?//' >&2
   exit 2
 }
 die() {
@@ -43,14 +41,14 @@ die() {
 
 # praise-win-bash 配了 RemoteCommand（进入 Git Bash），命令只能经标准输入送过去
 win_bash() { printf '%s\n' "$1" | ssh "${SSH_OPTS[@]}" "$WIN_BASH_HOST"; }
-cloud_ssh() { ssh "${SSH_OPTS[@]}" "$CLOUD_HOST" "$1"; }
 
 targets_of() {
   case "${1:-}" in
-    cloud) echo cloud ;;
     win) echo win ;;
-    both) echo cloud win ;;
-    *) die 2 "目标只能是 cloud、win 或 both（收到：${1:-空}）" ;;
+    cloud | both)
+      die 2 "praise-cloud 已不再跑 PR 测试（改为纯 Claude 网关）；Linux 自动化单测走作者 Mac + GitHub Actions CI，Linux 国模桌面手测请用 handtest-cindy-cloud.sh，Windows 跨机测试请传 win"
+      ;;
+    *) die 2 "目标只能是 win（收到：${1:-空}）" ;;
   esac
 }
 
@@ -77,16 +75,13 @@ trap cleanup EXIT
 # 测试机底仓 HEAD（执行器 --base-head）；连不上或没有底仓时为空
 remote_base_head() {
   case "$1" in
-    cloud) cloud_ssh "$CLOUD_RUNNER --base-head" 2>/dev/null ;;
     win) win_bash "bash \"$WIN_RUNNER\" --base-head" 2>/dev/null ;;
   esac | tr -d '\r' | tail -n 1
 }
 
 # 为一台测试机做快照提交并打包：文件树取自 <ref>，测试机克隆时不缺历史，也不需要 GitHub 凭据。
-# - 本机有（或能从 origin 取到）该机底仓那一版：快照以底仓为父提交，只打改动过的文件（增量包，通常很小）；
-# - 否则做没有父提交的独立快照，打完整包（Mivo 约 31MB）。
-# 浅克隆打出的包缺父提交，新版 git 在测试机上会因连通性检查失败而拒收（2026-11-22 从 m1-max 实测），所以不用浅克隆。
-# 结果写到 $WORK/<机器>.sha 和 $WORK/<机器>.kind；不在子 shell 里跑，出错时 cleanup 能删掉临时分支。
+# - 本机有（或能从 origin 取到）该机底仓那一版：快照以底仓为父提交，只打改动过的文件（增量包，通常很小）
+# - 否则无父提交，打完整文件树（完整包，不依赖测试机底仓）
 make_snapshot_for() {
   local t="$1" sha="$2" base="$3" out="$WORK/snap-$1.bundle" tree snap kind="完整" parent=() args=()
   tree=$(git -C "$REPO_DIR" rev-parse "${sha}^{tree}")
@@ -118,27 +113,6 @@ make_snapshot_for() {
   echo "$kind" >"$WORK/$t.kind"
 }
 
-run_cloud() {
-  local sha="$1" cmd="$2" timeout="$3" bundle="$5"
-  local rdir rc=0
-  # 快照包放进测试账号 ubuntu 的私有临时目录（0700），网关账号 cindy 等其他账号读不到未发布的源码
-  rdir=$(cloud_ssh "sudo -n -u $CLOUD_TEST_USER mktemp -d /tmp/fleet-pr-test-XXXXXX" 2>/dev/null | tr -d '\r' | tail -n 1)
-  case "$rdir" in
-    /tmp/fleet-pr-test-*) ;;
-    *) echo "在 $CLOUD_HOST 上建私有临时目录失败"; return 3 ;;
-  esac
-  # 快照内容经标准输入交给测试账号自己写入：root 不在 ubuntu 可写的目录里建文件、改权限（防符号链接借道），
-  # 文件属主就是 ubuntu，本机 umask 再严也读得到
-  if ! ssh "${SSH_OPTS[@]}" "$CLOUD_HOST" "sudo -n -u $CLOUD_TEST_USER sh -c 'cat > \"\$1\"' sh $rdir/snap.bundle" <"$bundle"; then
-    echo "上传快照包到 $CLOUD_HOST 失败"
-    cloud_ssh "sudo -n -u $CLOUD_TEST_USER rm -rf $rdir" >/dev/null 2>&1 || true
-    return 3
-  fi
-  cloud_ssh "$CLOUD_RUNNER --bundle $rdir/snap.bundle --sha $sha --timeout $timeout --cmd $(printf '%q' "$cmd")" || rc=$?
-  cloud_ssh "sudo -n -u $CLOUD_TEST_USER rm -rf $rdir" >/dev/null 2>&1 || true
-  return "$rc"
-}
-
 run_win() {
   local sha="$1" cmd="$2" timeout="$3" id="$4" bundle="$5"
   local rc=0
@@ -167,7 +141,7 @@ cmd_run() {
       *) die 2 "未知参数：$1" ;;
     esac
   done
-  local targets
+  local targets t kind
   targets=$(targets_of "$target")
   [[ "$timeout" =~ ^[0-9]+$ ]] || die 2 "--timeout 必须是秒数（收到：${timeout}）"
   REPO_DIR=$(git -C "${repo_arg:-$PWD}" rev-parse --show-toplevel 2>/dev/null) || die 2 "不是 git 仓：${repo_arg:-$PWD}"
@@ -175,10 +149,11 @@ cmd_run() {
   sha=$(git -C "$REPO_DIR" rev-parse --verify --quiet "${ref}^{commit}") || die 2 "找不到提交：$ref"
 
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/fleet-pr-test.XXXXXX")
-  local id logdir t kind
-  id="$(date +%Y%m%d-%H%M%S)-$$"
-  logdir="$REPO_DIR/_tmp/fleet-pr-test"
+  local id
+  id="$(date +%Y%m%d-%H%M%S)-${sha:0:9}-$$"
+  local logdir="$REPO_DIR/_tmp/fleet-pr-test"
   mkdir -p "$logdir"
+
   # 变量紧跟中文时一律加花括号：bash 3.2 在 UTF-8 环境下会把中文当成变量名的一部分
   echo "fleet-pr-test: 提交 ${sha:0:9}，目标 ${targets}，命令：${cmd}"
   for t in $targets; do
@@ -245,7 +220,6 @@ cmd_selfcheck() {
   for t in $targets; do
     echo "===== $t 体检 ====="
     case "$t" in
-      cloud) cloud_ssh "$CLOUD_RUNNER --selfcheck" || rc=1 ;;
       win) win_bash "bash \"$WIN_RUNNER\" --selfcheck" || rc=1 ;;
     esac
   done
@@ -253,18 +227,10 @@ cmd_selfcheck() {
 }
 
 cmd_install() {
-  local t targets tmpd
+  local t targets
   targets=$(targets_of "${1:-}")
   for t in $targets; do
     case "$t" in
-      cloud)
-        # 先传到登录账号的私有临时目录（0700），其他账号改不了，再以 root 身份装到固定位置
-        tmpd=$(cloud_ssh 'mktemp -d /tmp/fleet-install-XXXXXX' 2>/dev/null | tr -d '\r' | tail -n 1)
-        case "$tmpd" in /tmp/fleet-install-*) ;; *) die 3 "在 $CLOUD_HOST 上建私有临时目录失败" ;; esac
-        scp -q "${SSH_OPTS[@]}" "$HERE/runners/linux-pr-test.sh" "$CLOUD_HOST:$tmpd/runner.sh" || die 3 "上传云端执行器失败"
-        cloud_ssh "sudo -n install -o root -g root -m 755 $tmpd/runner.sh $CLOUD_RUNNER && rm -rf $tmpd && sudo -n -u $CLOUD_TEST_USER mkdir -p /home/$CLOUD_TEST_USER/bin && sudo -n ln -sfn $CLOUD_RUNNER /home/$CLOUD_TEST_USER/bin/run-pr-test.sh" || die 3 "安装云端执行器失败"
-        echo "fleet-pr-test: 云端执行器已装到 $CLOUD_HOST:$CLOUD_RUNNER"
-        ;;
       win)
         local home
         home=$(win_bash 'mkdir -p "$HOME/.claude/scripts/fleet/runners" && cygpath -m "$HOME"' | tr -d '\r' | tail -n 1)

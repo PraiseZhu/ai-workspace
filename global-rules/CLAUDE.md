@@ -75,7 +75,7 @@
 | 推进 issue（一个子 issue 对应一个 PR、一个会话） | 独立 Cindy 会话 `send_to_session`（默认 git + gh） | 按 `~/.claude/rules/orca-model-routing.md` 选 `praise-write-*` / `praise-small-*`，见 `open-issue` §6 |
 | 审查、单测或 e2e | Orca Worker，传 `model_group` | 审查 `praise-review`，高风险 `praise-review-deep`，e2e `praise-e2e` |
 | 电脑操控手测 | Orca Worker 或独立会话 | `praise-handtest`，见 `global-rules/testing-standard.md` |
-| 跨平台 PR 测试 | `fleet-pr-test.sh` | 交互排查才派独立会话，见 `global-rules/testing-standard.md` |
+| 跨平台 PR 测试 | `fleet-pr-test.sh`（Windows） / `handtest-cindy-cloud.sh`（Linux 手测） | Linux 自动回归走 GitHub CI，交互排查才派独立会话，见 `global-rules/testing-standard.md` |
 | 其余一次性任务 | native subagent | Claude 看 `~/.claude/rules/agent-dispatch.md`，其他看各自宿主入口 |
 
 ## 自动化上线的完成证据（2026-10-26）

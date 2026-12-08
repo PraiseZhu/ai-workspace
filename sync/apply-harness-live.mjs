@@ -205,6 +205,8 @@ export const RETIRED_CLAUDE_FILES = [
   'agents/keel-node.md',
   'scripts/hooks/jev-trigger.js',
   'scripts/hooks/jev-subagent-context.js',
+  // 2026-12-09: praise-cloud retired as Linux PR test runner (pure Claude gateway)
+  'scripts/fleet/runners/linux-pr-test.sh',
 ];
 
 function isJunkName(name) {
