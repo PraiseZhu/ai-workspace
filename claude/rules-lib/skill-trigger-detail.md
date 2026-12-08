@@ -34,13 +34,10 @@
 |--------|-------|------|
 | `nlm`（消息以 `nlm` 开头，含 `nlm fast` / `nlm max`） | `nlm` | 唯一触发词，大小写不敏感（支持 `nlm` / `nlm fast` / `nlm max`）；引用、否定、文档正文不触发。优先于通用 `deep-research`。通过 Google NotebookLM CLI（`nlm`）执行深度研究并产出中文报告（本机已登录优先直跑；未登录时经 Cindy `send_to_session` 派到已登录工作机执行，不支持入站回传的插件会话保留在执行会话并支持 `get_chat_history` 拉取；全网未登录时提示运行 `nlm login`）。默认不写 Obsidian/AKB。 |
 | 评估、评审、报告、深度研究、做个研究、deep research、全面评估、完整评估、详细评估、全面分析、深入分析、系统性分析、尽调 | `deep-research` | 消息以 `nlm` 开头走 `nlm`，不触发本项。仅当本轮动作意图是研究/评估时触发。否定（「不要做全面评估」）、引用 skill 名、文档正文、自动说明不触发。真正的「完整全面评估」仍触发。命中即构成 "user requested"（裁决规则见「会话级注入禁令的裁决」节） |
-| 批准执行 | `approve-exec` | 直接执行不确认。接在「开 issue」之后：吃总 issue（或独立 issue / 单个子 issue），缺模板的子 issue 由 lead 补齐格式再派；2026-11-07 起不建台账、不挂定时任务：lead 按并行/串行原则把依赖已合入的子 issue 一次全派出去（1 子 issue = 1 PR = 1 会话），执行会话默认用 Claude 网关的 Opus 5.5 high，派完就停；执行会话推到 Draft PR CI 全绿后发消息叫醒 lead，lead 跑 check-pr 后判通过或要改（不设轮数上限），通过后执行会话转正式 PR 即收工；合并伙伴合入后通知 lead 归档已完成会话、派下一批。本 skill 不合入（用户明确授权的加急 admin 合并除外） |
-| 收（单字，非"收工"） | `收` | 收件箱处理 |
-| 入库、入 AKB、收录、导入知识库、ingest、add to AKB | 按 `rules-lib/ingest-routing.md` 路由 | 指向本地文件（.pdf/.docx/.pptx 等）→`file-ingest`；有前序评估→仅判工具库；指向代码项目→`project-ingest`；指向研究笔记→`research-ingest` |
+| 批准执行 | `approve-exec` | 直接执行不确认。接在「开 issue」之后：吃总 issue（或独立 issue / 单个子 issue），lead 按并行/串行原则派发依赖已合入的子 issue（1 子 issue = 1 PR = 1 独立会话，按 `orca-model-routing.md` 传 `praise-*` 智能路由），每个等待挂零模型对账任务；详见 `approve-exec/SKILL.md` 与 `rules-lib/pr-discipline.md` |
+| 收（单字，非"收工"） | `/收`（斜杠命令） | 收件箱处理（位于 `~/.claude/commands/收.md`，非独立 skill） |
+| 入库、入 AKB、收录、导入知识库、ingest、add to AKB | 按 `rules-lib/ingest-routing.md` 路由 | 指向本地文件（.pdf/.docx/.pptx 等）→按 `akb-ingest-gate.md` 入库；有前序评估→仅判工具库；指向代码项目→按 `akb-ingest-gate.md` 入库；指向研究笔记→按 `akb-ingest-gate.md` 入库 |
 | akb、知识库、agent 框架对比、什么是 MCP/A2A/LangGraph | `akb-search` | |
-| akb 状态、系统状态、知识库状态 | `akb-status` | |
-| /workflow、workflow | `workflow` | P1-P7 协作工作流，显式触发 |
-| about me、关于我、我的健康、健康档案 | `about-me` | 按需加载全量健康数据 |
 | cindy 预检 | `cindy-pr-preflight` | **唯一触发词**（用户 2026-07-23 拍板，"PR 预检"等变体不触发）。仅 cindy-moved 仓（含 worktree）生效：脚本复刻云端 verify 七步 + 对抗性 review 预扫 Greptile 扣分点 |
 | 新建项目、开个新项目、建个项目、建个 Project XXX、new project、create project、init project | `new-project` | 直接执行不确认（先问 codename/tech/desc 再执行）。**禁止手工 mkdir + git init 绕过** |
 | 提交代码、提交项目、commit、git commit | 当前或明确点名仓库的本地提交流程 | 只处理该仓，按仓内规范和 `rules-lib/project-versioning.md` 执行三道闸及适用确认；不扩大为批量，不默认 push |
@@ -53,11 +50,9 @@
 | 同步项目 github | `sync-github` | 串行 ff-only pull 所有 github remote 的 `Project*/` 的 main；中文汇总（跳过 ~/.claude 系统仓同步） |
 | 架构图、架构设计、绘制架构、生成架构图、architecture diagram | 实时可用的画图能力 | live 无 `architecture-diagram` SKILL.md，不要 invoke 失效 skill、不要安装、不要入库。当前可用：Cindy 插件 `cindy-mermaid`（`prepare_mermaid`）。无可用工具时只报告缺失，不编替代流程 |
 | show me | `show-me-wrap` | **唯一触发词**（大小写不敏感，必须带空格）。命中后转调已装插件 `/show-me`。`show-me` / `/show-me` / 裸 `show` / 架构图 不走本 wrapper |
-| 部署 live、deploy live、sync live | `deploy-live` | v1 仅支持 Project GD；按 `.deploy-manifest.jsonl` 编排，强制 7 Phase（preflight + dry-run + 确认 + ledger + backup + 部署 + hash 验证）；可加 `--yes` 跳过确认、`--dry-run` 只预览 |
-| 换模型、加模型、更模型 | `model-switch` | 换模型→输出清单；加模型/更模型→编辑 model-windows.json + gen-model-switch.sh |
+| 部署 live、deploy live、sync live | `deploy-live` / 五机同步 | `global-rules/CLAUDE.md` 默认指 5 台个人设备的 skill 与规则同步（`apply-harness-live.mjs` / `sync-fleet.mjs`）；项目内含 `.deploy-manifest.jsonl` 时按 `deploy-live` 执行 |
 | 模型说明书、改模型说明书、更新模型说明书、配置模型说明书 | `model-spec-editor` | 按用户指令配置模型说明书（`rules-lib/agent-dispatch-detail.md` 的领域偏好与权威顺序 / agent frontmatter / skill 席位）。Orca 派工模型改智能路由定义 `sync/model-groups.routes.json`（见「换派工模型」行）；模型 ID 先核对；改完复读对比。**区别于「换模型」**：后者切 lead 会话模型走 model-switch |
 | 摸底、项目摸底、项目概览、项目全景、project overview | `project-overview` | 新会话项目全景简报（功能基线+代码现状）；缓存 `history/brief/overview.md` 带 anchor SHA 增量刷新；不写 CLAUDE.md |
-| 诊断项目 | `tech-debt-audit` | 全仓技术债/架构审计，产出 `TECH_DEBT_AUDIT.md`（file:line 引用 + 严重度 + 工时 + 必填「看着糟其实没事」段）；已有报告则走 repeat-run 增量标 RESOLVED/NEW。**仅此一个触发词** |
 | 想法提纲、本周想法提纲 | `idea-outline` | 从近 7 天工作记录提炼公众号选题(总纲卡+分卡:主张/中心思想/四维/提纲)+ 口味台账自进化(用户毙卡/改写/选中都入账,≥2 次升级硬规则)。只管选题层,成文归 wewrite。源仓 `PraiseZhu/project-skills`（`skills/idea-outline`） |
 | qa 测试 | `qa-hifi-demo` | 高保真可交互 QA demo：真值提取（extract.mjs 从产品源码取数，禁手抄）+ 三道门验收（真值一致/状态覆盖 100%/交互鲁棒）+ xd-pages 部署 + PR 附贴块。代替沙盒测试的 PR 验证环节。触发词是「qa 测试」，裸 "qa"/"测试"/"test this" 不触发（web-qa 类 skill 另有归属）。另外，界面改动的三问任一为「是」（部件多了、少了或换了样子；进出另一个界面；要连续几步才看到结果）时主动调用（见 `rules-lib/pr-discipline.md`「PR 按三档附界面证据」） |
 | AIGC周报、weekly aigc report、周会纪要贴图 | `weekly-aigc-report` | 直接执行不确认。上周全仓 PR + plugin 调研贴进飞书纪要 @朱赞 栏。裸「报告」不触发（仍走 deep-research） |
@@ -79,32 +74,23 @@
 | 关 figma、关掉 figma、禁用 figma、disable figma | `mcp-toggle figma --off` | 关闭 figma MCP 服务端指令注入，重启窗口后生效 |
 | 开 figma、打开 figma、启用 figma、enable figma | `mcp-toggle figma --on` | 重新启用 figma MCP |
 | mcp-toggle、mcp 开关、mcp 状态 | `mcp-toggle` | 查看所有 MCP 服务器开关状态 |
-| 换派工模型、派工换模型、换环节模型、换 worker 模型、换审核模型、换执行模型、换测试模型、把 review 换成、把 execute 换成 | 改 `Project ClaudeHome` 仓 `sync/model-groups.routes.json` 里对应的 `praise-*` 路由（开分支走 PR），合入后在 M3 MAX、M4 PRO 跑 `node sync/apply-model-groups.mjs` 写进本机 Cindy（整套路由只放这两台，其他电脑在模型选择器「其他电脑」一栏远程用）；也可等工作台同步管家下一轮写入 | **改的是 Orca 派工模型（worker），不是你自己会话的模型**——后者用「换模型」→ `model-switch`。不在 Cindy 设置里手改 `praise-*` 路由（下一轮同步会覆盖）。「换审核」只换这一次就按 `rules-lib/orca-model-routing-detail.md` 第 4 条点名，不改定义；「拉满」要问清 max 还是 ultra |
 | 看派工模型、派工模型是什么、当前派工模型、路由档 | 读 `sync/model-groups.routes.json`；看实际生效的在 M3 MAX 或 M4 PRO 上用 `list_available_models` 的 `model_groups` | 9 条 `praise-*` 路由的候选顺序、强度与所在网关 |
 
 ### 提示词与 AI
 
 | 触发词 | Skill | 备注 |
 |--------|-------|------|
-| 优化 prompt、改进 prompt、optimize prompt、help me prompt | `prompt-optimizer` | 不是"优化代码" |
-| token budget、token count、token limit、控制回答长度 | `token-budget-advisor` | |
-| Claude API、Anthropic SDK、`import anthropic` | `claude-api` | |
-| 模型评分、AI 评分、stupid meter | `ai-stupid` | AI 模型智力退化排行榜 |
 
 ### 工程流程
 
 | 触发词 | Skill | 备注 |
 |--------|-------|------|
-| /prd、PRD、四视角、需求文档、产品文档 | `prd` | 四视角共识 PRD 生成 |
 | **裸 `plan ...`**（消息开头 + 空格 + 实质内容） | **EnterPlanMode 工具** | hook 强制触发，见 `~/.claude/scripts/hooks/user-prompt-plan-trigger.js`。中文同义词：做个计划/做计划/出个方案/做方案/计划一下/规划一下 |
 | `/plan ...`（斜杠命令） | planner agent | 走 `~/.claude/commands/plan.md`，写计划文档，与 hook 无关 |
-| blueprint、roadmap、做个计划文档 | `blueprint` | 多 PR 复杂任务，明确写文档时用 |
-| 安全扫描、security scan、漏洞扫描 | `security-scan` | |
-| 安全审查、security review | `security-review` | |
-| TDD、测试驱动 | `tdd-workflow` | |
+| TDD、测试驱动 | `tdd` | |
 | 用 goal skill 执行、goal | `goal` | 仅当本轮动作是执行 goal 时触发。「不要用 goal」、讨论/引用 goal skill 不触发。立刻 Read `/Users/praise/.agents/skills/goal/SKILL.md`（与 `~/.claude/skills/goal` 同一真源）。codex worker 仍须内联契约。 |
 | 代码审查、code review、review code | 内置 `code-review` | 自研 dual-review skill（Claude+Codex 交叉审查）已于 2026-07-31 删除（owner："没用了"）。改指 Claude Code 内置 `code-review`。裸 "review"/"review 一遍"/"看一遍未提交改动" 仍**不命中**——普通本地审查请求直接读改动给意见即可。 |
-| 重构、refactor、清理死代码 | `refactor-clean` | |
+| 重构、refactor、清理死代码 | `/refactor-clean`（斜杠命令） | |
 | 文档、docs、update docs | `docs` | |
 | 部署、deploy | `deployment-patterns` | |
 
@@ -113,7 +99,7 @@
 | 触发词 | Skill | 备注 |
 |--------|-------|------|
 | 设计、design、UI 设计 | `design` / `frontend-design` | 仅当本轮动作意图是设计交付时触发；引用、否定、文档正文不触发。按上下文选 |
-| GAN design、设计生成 | `gan-design` | |
+| GAN design、设计生成 | `/gan-design`（斜杠命令） | |
 
 ---
 

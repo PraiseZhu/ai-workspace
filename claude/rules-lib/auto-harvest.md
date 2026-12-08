@@ -1,3 +1,5 @@
+> **渠道更新（2026-11-01 起）**：沉淀出的跨会话事实统一写入 **Cindy 记忆（`cindy_memory` MCP）**，不再写入 `~/.claude/projects/*/memory/` 旧文件目录；`workday-eod` / `workday-sod` 已删除，仅在任务结束或明确触发时按需沉淀。
+
 # 知识自动收割（Auto Harvest）
 
 ## 维护授权边界

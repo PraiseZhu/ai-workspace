@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { RETIRED_CLAUDE_FILES, applyHarnessLive, renderClaudeSettings } from './apply-harness-live.mjs';
+import { RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, applyHarnessLive, mergeCodexConfigToml, renderClaudeSettings, sanitizeLegacyDenyRules, validateTomlSyntax } from './apply-harness-live.mjs';
 
 test('backs up and links all nine task workflow entries at their existing paths', (context) => {
   const homeDir = mkdtempSync(join(tmpdir(), 'harness-task-workflow-'));
@@ -129,4 +129,253 @@ test('retires linux-pr-test.sh across synced ~/.claude/scripts directories', (t)
   const res = applyHarnessLive({ homeDir, aiAgentDir, repoRoot: testRepoRoot });
   assert.ok(res.retiredClaudeFilesRemoved.includes('scripts/fleet/runners/linux-pr-test.sh'));
   assert.equal(existsSync(legacyRunner), false);
+});
+
+test('sanitizeLegacyDenyRules drops broken single-slash paths and legacy Bash find/sort drift while keeping valid rules', () => {
+  const cleaned = sanitizeLegacyDenyRules([
+    'Read(/Users/praise/.ssh/id_*)',
+    'Read(/home/cindy/.claude/.credentials.json)',
+    'Read(/root/.ssh/**)',
+    'Read(/**/*.key)',
+    'Bash(find * -exec*)',
+    'Bash(sort * -o*)',
+    'Read(~/.claude/cindy-long-lived-token*)',
+    'Read(//root/.ssh/**)',
+    'Read(~/Library/Application Support/Google/Chrome/**/Cookies*)',
+  ]);
+  assert.deepEqual(cleaned, [
+    'Read(~/.claude/cindy-long-lived-token*)',
+    'Read(//root/.ssh/**)',
+    'Read(~/Library/Application Support/Google/Chrome/**/Cookies*)',
+  ]);
+});
+
+test('mergeCodexConfigToml handles [[array_table]], deduplicates [desktop], and strips tapsvc/opus-4 shell env', () => {
+  const input = [
+    'model = "gpt-5.6-sol"',
+    '',
+    '[desktop] # first',
+    'git-pr-instructions = "满足服务器审查机进场条件并完成规定审查才转 Ready，再交 mini 盯梢"',
+    '',
+    '[shell_environment_policy.set]',
+    'ANTHROPIC_BASE_URL = "https://llm-proxy.tapsvc.com"',
+    'ANTHROPIC_DEFAULT_OPUS_MODEL = "claude-opus-4-8"',
+    'KEEP_ME = "ok"',
+    '',
+    '[[skills.config]]',
+    'name = "demo"',
+    '',
+    '[desktop]',
+    'extra_key = true',
+    '',
+    '[features]',
+    'hooks = false',
+  ].join('\n');
+  const out = mergeCodexConfigToml(input, { topLevel: { model: 'gpt-6.2-sol' }, features: { hooks: true } });
+  assert.match(out, /^model = "gpt-6\.2-sol"/m);
+  assert.equal((out.match(/^\[desktop\]/gm) || []).length, 1);
+  assert.equal(out.includes('tapsvc.com'), false);
+  assert.equal(out.includes('claude-opus-4'), false);
+  assert.equal(out.includes('KEEP_ME = "ok"'), true);
+  assert.equal(out.includes('满足服务器审查机进场条件'), false);
+  assert.match(out, /\[\[skills\.config\]\]/);
+  assert.match(out, /\[features\]\nhooks = true/);
+});
+
+test('applyHarnessLive syncs antigravity-cli deny settings and removes retired codex skills & .stignore', (context) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-agy-codex-'));
+  context.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  for (const sk of RETIRED_CODEX_SKILLS) {
+    mkdirSync(join(homeDir, '.codex', 'skills', sk), { recursive: true });
+    writeFileSync(join(homeDir, '.codex', 'skills', sk, 'SKILL.md'), 'retired');
+  }
+  mkdirSync(join(homeDir, '.claude', 'prompts'), { recursive: true });
+  writeFileSync(join(homeDir, '.claude', '.stignore'), 'old');
+  writeFileSync(join(homeDir, '.claude', 'prompts', 'opus-paradigm.md'), 'old');
+
+  const res = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  assert.equal(res.antigravitySettingsChanged, true);
+  const agy = JSON.parse(readFileSync(join(homeDir, '.gemini', 'antigravity-cli', 'settings.json'), 'utf8'));
+  assert.ok(agy.permissions.deny.includes('Read(~/.claude/cindy-long-lived-token*)'));
+  for (const sk of RETIRED_CODEX_SKILLS) {
+    assert.equal(existsSync(join(homeDir, '.codex', 'skills', sk)), false);
+  }
+  assert.equal(existsSync(join(homeDir, '.claude', '.stignore')), false);
+  assert.equal(existsSync(join(homeDir, '.claude', 'prompts', 'opus-paradigm.md')), false);
+});
+
+test('mergeCodexConfigToml replaces multiline git-pr-instructions and merges separated duplicate [desktop] without leaking into [[skills.config]]', () => {
+  const dq3 = '"'.repeat(3);
+  const input = [
+    'model = "gpt-5.6-sol"',
+    '',
+    '[desktop]',
+    `git-pr-instructions = ${dq3}`,
+    '满足服务器审查机进场条件并完成规定审查才转 Ready，',
+    '再交 mini 盯梢',
+    dq3,
+    'keep_first = "yes"',
+    '',
+    '[[skills.config]]',
+    'name = "demo"',
+    '',
+    '[desktop]',
+    'extra_key = true',
+    '',
+    '[features]',
+    'hooks = false',
+  ].join('\n');
+  const out = mergeCodexConfigToml(input, { topLevel: { model: 'gpt-6.2-sol' }, features: { hooks: true } });
+  const check = validateTomlSyntax(out);
+  assert.equal(check.ok, true, `merged TOML must be valid: ${check.error || ''}`);
+  assert.equal(out.includes('满足服务器审查机进场条件'), false);
+  assert.equal(out.includes('再交 mini 盯梢'), false);
+  assert.equal(out.includes(dq3), false, 'multiline closing delimiter must not be left dangling');
+  const desktopIdx = out.indexOf('[desktop]');
+  const skillsIdx = out.indexOf('[[skills.config]]');
+  const extraIdx = out.indexOf('extra_key = true');
+  assert.ok(desktopIdx >= 0 && skillsIdx > desktopIdx, 'expected [desktop] before [[skills.config]]');
+  assert.ok(extraIdx > desktopIdx && extraIdx < skillsIdx, 'extra_key must stay inside [desktop], not leak into [[skills.config]]');
+  assert.equal((out.match(/^\[desktop\]/gm) || []).length, 1);
+});
+
+test('applyHarnessLive preserves 0600 permissions, skips corrupt Antigravity JSON without overwriting, and removes dangling retired skill symlinks', (context) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-hardening-edge-'));
+  context.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+  mkdirSync(join(homeDir, '.codex', 'skills'), { recursive: true });
+  const dangling = join(homeDir, '.codex', 'skills', 'jev-codex');
+  symlinkSync(join(homeDir, 'nonexistent-target'), dangling);
+
+  const agyPath = join(homeDir, '.gemini', 'antigravity-cli', 'settings.json');
+  mkdirSync(dirname(agyPath), { recursive: true });
+  writeFileSync(agyPath, JSON.stringify({ localKeep: 'ok' }, null, 2) + '\n', { mode: 0o600 });
+  if (process.platform !== 'win32') chmodSync(agyPath, 0o600);
+
+  const res1 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  assert.equal(res1.antigravitySettingsChanged, true);
+  assert.equal(res1.antigravitySettingsError, undefined);
+  assert.ok(res1.retiredCodexSkillsRemoved.includes('jev-codex'));
+  assert.equal(lstatSync(dangling, { throwIfNoEntry: false }), undefined);
+  const parsedAgy = JSON.parse(readFileSync(agyPath, 'utf8'));
+  assert.equal(parsedAgy.localKeep, 'ok');
+  assert.ok(parsedAgy.permissions.deny.includes('Read(~/.claude-cindy-*/**)'));
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(agyPath).mode & 0o777, 0o600, 'antigravity settings must keep 0600 permissions');
+    assert.equal(statSync(join(homeDir, '.claude', 'settings.json')).mode & 0o777, 0o600, 'claude settings must have 0600 permissions');
+  }
+
+  const jsoncContent = '{\n  // user comment\n  "keepCommented": true\n}\n';
+  writeFileSync(agyPath, jsoncContent, 'utf8');
+  const res2 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  assert.equal(res2.antigravitySettingsChanged, false);
+  assert.ok(res2.antigravitySettingsError, 'must report antigravitySettingsError on parse failure');
+  assert.equal(readFileSync(agyPath, 'utf8'), jsoncContent, 'must preserve original file untouched on parse error');
+});
+
+test('round-2 hardening: safe JSON errors (no raw secret leak), chmod 0644->0600 on unchanged content, comment-safe TOML sanitization, pure-JS duplicate-key rejection', (context) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-r2-hardening-'));
+  context.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+  // 1) Inline comment mentioning tapsvc.com must NOT delete valid shell env var
+  const commentToml = [
+    '[shell_environment_policy.set]',
+    'KEEP_VAR = "safe" # migrated away from tapsvc.com',
+    'ANTHROPIC_BASE_URL = "https://llm-proxy.tapsvc.com"',
+  ].join('\n');
+  const cleanedToml = mergeCodexConfigToml(commentToml, { topLevel: { model: 'gpt-6.2-sol' }, features: { hooks: true } });
+  assert.ok(cleanedToml.includes('KEEP_VAR = "safe"'), 'valid var with tapsvc comment must be preserved');
+  assert.equal(cleanedToml.includes('ANTHROPIC_BASE_URL'), false, 'retired tapsvc value must be removed');
+
+  // 2) Duplicate key inside TOML table must be rejected in pure JS even without Python
+  const dupKeyToml = '[other]\nfoo = 1\nfoo = 2\n';
+  const dupCheck = validateTomlSyntax(dupKeyToml);
+  assert.equal(dupCheck.ok, false);
+  assert.match(dupCheck.error, /duplicate-toml-key/);
+
+  // 3) Unchanged settings file with loose 0644 permissions must be tightened to 0600 on rerun
+  const resInit = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  assert.equal(resInit.antigravitySettingsChanged, true);
+  const agyPath = join(homeDir, '.gemini', 'antigravity-cli', 'settings.json');
+  const claudePath = join(homeDir, '.claude', 'settings.json');
+  if (process.platform !== 'win32') {
+    chmodSync(agyPath, 0o644);
+    chmodSync(claudePath, 0o644);
+    const resChmod = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+    assert.equal(resChmod.antigravitySettingsChanged, true);
+    assert.equal(resChmod.claudeSettingsChanged, true);
+    assert.equal(statSync(agyPath).mode & 0o777, 0o600);
+    assert.equal(statSync(claudePath).mode & 0o777, 0o600);
+  }
+
+  // 4) Corrupt JSON containing a synthetic secret token must NEVER leak that token into antigravitySettingsError
+  const sentinel = 'SENTINEL_SECRET_VALUE_DO_NOT_LEAK_9988';
+  writeFileSync(agyPath, `{ invalid ${sentinel} }`, 'utf8');
+  const resErr = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  assert.equal(resErr.antigravitySettingsChanged, false);
+  assert.ok(resErr.antigravitySettingsError, 'must report safe error');
+  assert.equal(resErr.antigravitySettingsError.includes(sentinel), false, 'error string must never include raw config contents');
+  assert.match(resErr.antigravitySettingsError, /^invalid-json/);
+});
+
+test('round-3 TOML validator: accepts spaced dotted keys & array subtables, and rejects missing values & unclosed inline tables even without Python', async (context) => {
+  const { parseTomlStrict } = await import('./toml-validate.mjs');
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-r3-toml-'));
+  context.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+  const validComplex = [
+    'model = "gpt-5.6-sol"',
+    '[mcp_servers.demo]',
+    'env . REVIEW_EXAMPLE = "1"',
+    '',
+    '[[skills.config]]',
+    'name = "a"',
+    '[skills.config.meta]',
+    'enabled = true',
+    '',
+    '[[skills.config]]',
+    'name = "b"',
+    '[skills.config.meta]',
+    'enabled = false',
+  ].join('\n');
+  assert.doesNotThrow(() => parseTomlStrict(validComplex));
+  const mergedComplex = mergeCodexConfigToml(validComplex, { topLevel: { model: 'gpt-6.2-sol' }, features: { hooks: true } });
+  assert.doesNotThrow(() => parseTomlStrict(mergedComplex));
+  assert.equal(validateTomlSyntax(mergedComplex).ok, true);
+
+  assert.throws(() => parseTomlStrict('[mcp]\ncommand =\n'), /missing-toml-value/);
+  assert.throws(() => parseTomlStrict('[mcp]\ninline = { a = 1\n'), /inline-table/);
+  assert.throws(() => parseTomlStrict('[other]\nfoo = 1\nfoo = 2\n'), /duplicate-toml-key/);
+  assert.throws(() => parseTomlStrict('env.KEY = "1"\nenv."\\u004bEY" = "2"\n'), /duplicate-toml-key/);
+  const dupResult = validateTomlSyntax('[other]\nfoo = 1\nfoo = 2\n');
+  assert.equal(dupResult.ok, false);
+  assert.match(dupResult.error, /^duplicate-toml-key \(line 3/);
+
+  // 2b) Explicitly isolate away Python on PATH and verify pure-JS fallback blocks escaped duplicate key in applyHarnessLive
+  const savedPath = process.env.PATH;
+  try {
+    process.env.PATH = '';
+    const escDupRes = validateTomlSyntax('env.KEY = "1"\nenv."\\u004bEY" = "2"\n');
+    assert.equal(escDupRes.ok, false);
+    assert.match(escDupRes.error, /^duplicate-toml-key/);
+  } finally {
+    process.env.PATH = savedPath;
+  }
+
+  const codexCfg = join(homeDir, '.codex', 'config.toml');
+  mkdirSync(dirname(codexCfg), { recursive: true });
+  const broken = '[mcp_servers.bad]\ncommand =\n';
+  writeFileSync(codexCfg, broken, 'utf8');
+  const res = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  assert.equal(res.codexConfigChanged, false);
+  assert.ok(res.codexConfigError, 'must report codexConfigError on missing TOML value');
+  assert.equal(readFileSync(codexCfg, 'utf8'), broken, 'must preserve original config.toml on validation failure');
 });

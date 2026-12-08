@@ -26,6 +26,7 @@ import {
   MANIFEST_SCAN_TIMEOUT_MS,
   WINDOWS_SCP_TIMEOUT_MS,
   acquireSingleInstanceLock,
+  buildCindyCloudDenySyncScript,
   applySyncDelta,
   buildNodeApplyDeltaSource,
   buildNodeScanSource,
@@ -1438,4 +1439,116 @@ test('document scan timeout leaves room for a loaded machine', () => {
   // 旧的 60s 上限把整轮同步打成 ATTENTION；这条断言就是防它被改回小值。
   assert.ok(MANIFEST_SCAN_TIMEOUT_MS >= 180_000, `manifest scan timeout too small: ${MANIFEST_SCAN_TIMEOUT_MS}`);
   assert.ok(MANIFEST_SCAN_TIMEOUT_MS > 60_000);
+});
+
+test('buildCindyCloudDenySyncScript writes Claude and Antigravity deny locks without proxy keys', () => {
+  const script = buildCindyCloudDenySyncScript(['Read(~/.config/agent-secret*/**)', 'Read(~/.config/Cindy*/**)'], { dryRun: true });
+  assert.match(script, /\.claude/);
+  assert.match(script, /antigravity-cli/);
+  assert.equal(script.includes('18080'), false);
+  assert.match(script, /DRY = True/);
+});
+
+test('syncModelGroupsOnlyDeviceAsync with syncDeny writes Claude and Antigravity deny locks into isolated denyHome', async (t) => {
+  const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-deny-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cindyDir = join(root, '.config', 'Cindy');
+  const ownerDir = join(cindyDir, 'owners', 'df571e02df2913aaa537');
+  mkdirSync(ownerDir, { recursive: true });
+  const dev = { id: 'cindy-cloud', sshHost: 'cindy-cloud', configDirs: [cindyDir] };
+  const runRemote = async (script, { input } = {}) => {
+    const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', input: input ?? '' });
+    return { ok: r.status === 0, stdout: r.stdout, stderr: r.stderr };
+  };
+  const res = await syncModelGroupsOnlyDeviceAsync(dev, { syncDeny: true, denyHome: root, runRemote });
+  assert.equal(res.error, undefined);
+  assert.equal(res.denyResults.length, 2);
+  const claudeCfg = JSON.parse(readFileSync(join(root, '.claude', 'settings.json'), 'utf8'));
+  const agyCfg = JSON.parse(readFileSync(join(root, '.gemini', 'antigravity-cli', 'settings.json'), 'utf8'));
+  assert.ok(claudeCfg.permissions.deny.includes('Read(~/.claude/cindy-long-lived-token*)'));
+  assert.ok(agyCfg.permissions.deny.includes('Read(~/.config/Cindy*/**)'));
+  assert.equal(JSON.stringify(claudeCfg).includes('18080'), false);
+});
+
+test('cindy-cloud deny sync still runs when Cindy owner dir is absent, preserves corrupt JSON, and surfaces errors', async (t) => {
+  const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-edge-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const emptyCindyDir = join(root, 'empty-cindy');
+  mkdirSync(emptyCindyDir, { recursive: true });
+  const dev = { id: 'cindy-cloud', sshHost: 'cindy-cloud', configDirs: [emptyCindyDir] };
+  const runRemote = async (script, { input } = {}) => {
+    const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', input: input ?? '' });
+    return { ok: r.status === 0, stdout: r.stdout, stderr: r.stderr };
+  };
+
+  const resA = await syncModelGroupsOnlyDeviceAsync(dev, { syncDeny: true, denyHome: root, runRemote });
+  assert.equal(resA.action, 'skipped-no-cindy-data');
+  assert.equal(resA.error, undefined);
+  assert.equal(resA.denyResults.length, 2);
+  assert.ok(existsSync(join(root, '.claude', 'settings.json')));
+  assert.ok(existsSync(join(root, '.gemini', 'antigravity-cli', 'settings.json')));
+
+  const claudeSettings = join(root, '.claude', 'settings.json');
+  const rawJsonc = '{\n  // keep me\n  "localFlag": 1\n}\n';
+  writeFileSync(claudeSettings, rawJsonc, 'utf8');
+  const resB = await syncModelGroupsOnlyDeviceAsync(dev, { syncDeny: true, denyHome: root, runRemote });
+  assert.equal(readFileSync(claudeSettings, 'utf8'), rawJsonc, 'corrupt JSON file must not be overwritten');
+  assert.ok(resB.error && resB.error.includes('禁读锁同步失败'), `expected top-level error, got: ${resB.error}`);
+
+  const failPythonRemote = async (script, opts) => {
+    if (script.trim() === 'python3 -') return { ok: false, stdout: '', stderr: 'python3: command not found' };
+    return runRemote(script, opts);
+  };
+  const resC = await syncModelGroupsOnlyDeviceAsync(dev, { syncDeny: true, denyHome: root, runRemote: failPythonRemote });
+  assert.ok(resC.error && resC.error.includes('禁读锁同步失败'), `expected top-level error on ssh/python failure, got: ${resC.error}`);
+});
+
+test('cindy-cloud deny sync runs despite model-groups read/JSON failure, tightens 0644->0600, and redacts corrupt JSON snippets', async (t) => {
+  const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
+  const { chmodSync } = await import('node:fs');
+  const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-r2-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cindyDir = join(root, 'cindy-data');
+  const ownerDir = join(cindyDir, 'owners', 'df571e02df2913aaa537');
+  mkdirSync(ownerDir, { recursive: true });
+  writeFileSync(join(ownerDir, 'model-groups.json'), '{ corrupt model-groups', 'utf8');
+  const dev = { id: 'cindy-cloud', sshHost: 'cindy-cloud', configDirs: [cindyDir] };
+  const runRemote = async (script, { input } = {}) => {
+    const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', input: input ?? '' });
+    return { ok: r.status === 0, stdout: r.stdout, stderr: r.stderr };
+  };
+
+  // Case A: corrupt model-groups.json -> deny sync STILL executes and populates both settings files
+  const resA = await syncModelGroupsOnlyDeviceAsync(dev, { syncDeny: true, denyHome: root, runRemote });
+  assert.ok(resA.error && resA.error.includes('解析失败'), `expected model-groups parse error, got: ${resA.error}`);
+  assert.equal(resA.denyResults.length, 2);
+  assert.ok(existsSync(join(root, '.claude', 'settings.json')));
+  assert.ok(existsSync(join(root, '.gemini', 'antigravity-cli', 'settings.json')));
+
+  // Case B: loosen to 0644 when content is already up-to-date -> rerun tightens back to 0600
+  if (process.platform !== 'win32') {
+    const cs = join(root, '.claude', 'settings.json');
+    chmodSync(cs, 0o644);
+    const resB = await syncModelGroupsOnlyDeviceAsync(dev, { syncDeny: true, denyHome: root, runRemote });
+    assert.equal(statSync(cs).mode & 0o777, 0o600);
+    assert.ok(resB.denyResults.some((r) => r.action === 'chmod-0600'));
+  }
+
+  // Case C: model-groups read command fails (non-zero) -> deny sync STILL executes
+  const failReadRemote = async (script, opts) => {
+    if (script.trim() !== 'python3 -') return { ok: false, stdout: '', stderr: 'read-cmd-failed' };
+    return runRemote(script, opts);
+  };
+  const resC = await syncModelGroupsOnlyDeviceAsync(dev, { syncDeny: true, denyHome: root, runRemote: failReadRemote });
+  assert.ok(resC.error && resC.error.includes('读取失败'));
+  assert.equal(resC.denyResults.length, 2);
+
+  // Case D: corrupt claude settings with sentinel secret -> error message must NOT leak sentinel
+  const sentinel = 'CLOUD_SECRET_SENTINEL_7766';
+  writeFileSync(join(root, '.claude', 'settings.json'), `{ bad ${sentinel} }`, 'utf8');
+  const resD = await syncModelGroupsOnlyDeviceAsync(dev, { syncDeny: true, denyHome: root, runRemote: failReadRemote });
+  assert.equal(resD.error.includes(sentinel), false, 'cindy-cloud alert must never leak raw config snippet');
+  assert.ok(resD.denyResults.some((r) => r.action === 'error' && r.error.startsWith('invalid-json')));
 });

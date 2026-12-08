@@ -14,7 +14,9 @@
  * Strictly NEVER reads, prints, deletes, or overwrites credentials, tokens, env vars, auth.json, or session logs.
  */
 
+import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -33,6 +35,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { applyModelGroups } from './apply-model-groups.mjs';
+import { parseTomlStrict } from './toml-validate.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(HERE, '..');
@@ -82,14 +85,20 @@ function sha256Buf(buf) {
   return createHash('sha256').update(buf).digest('hex');
 }
 
-function writeAtomic(targetPath, content, dryRun = false) {
-  if (existsSync(targetPath)) {
+function writeAtomic(targetPath, content, dryRun = false, { mode = null } = {}) {
+  let existingMode = null;
+  const existingStat = lstatSync(targetPath, { throwIfNoEntry: false });
+  if (existingStat && existingStat.isFile() && !existingStat.isSymbolicLink()) {
+    existingMode = existingStat.mode & 0o777;
     try {
-      const st = lstatSync(targetPath);
-      if (st.isFile() && !st.isSymbolicLink()) {
-        const cur = readFileSync(targetPath);
-        const nextBuf = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
-        if (cur.equals(nextBuf)) return false;
+      const cur = readFileSync(targetPath);
+      const nextBuf = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+      if (cur.equals(nextBuf)) {
+        if (process.platform !== 'win32' && mode != null && existingMode !== mode) {
+          if (!dryRun) chmodSync(targetPath, mode);
+          return true;
+        }
+        return false;
       }
     } catch {
       // fall through
@@ -97,16 +106,18 @@ function writeAtomic(targetPath, content, dryRun = false) {
   }
   if (dryRun) return true;
   mkdirSync(dirname(targetPath), { recursive: true });
-  try {
-    const st = lstatSync(targetPath);
-    if (st.isSymbolicLink() || st.isDirectory()) {
-      rmSync(targetPath, { recursive: true, force: true });
-    }
-  } catch {
-    // target does not exist
+  if (existingStat && (existingStat.isSymbolicLink() || existingStat.isDirectory())) {
+    rmSync(targetPath, { recursive: true, force: true });
   }
+  const finalMode = mode ?? existingMode;
   const tmp = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmp, content);
+  if (process.platform !== 'win32' && finalMode != null) {
+    // Create temp file with 0600 first so sensitive settings are never briefly world-readable.
+    writeFileSync(tmp, content, { mode: 0o600 });
+    chmodSync(tmp, finalMode);
+  } else {
+    writeFileSync(tmp, content);
+  }
   renameSync(tmp, targetPath);
   return true;
 }
@@ -207,7 +218,113 @@ export const RETIRED_CLAUDE_FILES = [
   'scripts/hooks/jev-subagent-context.js',
   // 2026-12-09: praise-cloud retired as Linux PR test runner (pure Claude gateway)
   'scripts/fleet/runners/linux-pr-test.sh',
+  // 2026-12-08: retired Syncthing ignore, old paradigm prompts & hooks, retired /review hooks, old GD templates & workday scripts
+  '.stignore',
+  'prompts/opus-paradigm.md',
+  'prompts/glm-fable-paradigm.md',
+  'prompts/gd-review-standard.md',
+  'prompts/rev-review-standard.md',
+  'hooks/hooks.json',
+  'hooks/plan-mode-antifill-stop-hook.js',
+  'scripts/hooks/glm-fable-paradigm.js',
+  'scripts/hooks/opus-paradigm.js',
+  'scripts/hooks/review-stop-clear.js',
+  'scripts/hooks/review-intent-marker.js',
+  'scripts/hooks/review-stop-guard.js',
+  'scripts/hooks/review-stop-marker.js',
+  'scripts/hooks/review-chain-session-init.js',
+  'scripts/hooks/review-chain-touch-marker.js',
+  'scripts/hooks/review-chain-verify-gate.js',
+  'scripts/hooks/review-writer-required-gate.js',
+  'templates/gd-child-execute-prompt-template.md',
+  'templates/gd-child-plan-prompt-template.md',
+  'templates/gd-code-diff-review-template.md',
+  'templates/gd-combined-review-template.md',
+  'templates/gd-dispatch-map-template.md',
+  'templates/gd-execution-batch-template.md',
+  'templates/gd-execution-closure-report-template.md',
+  'templates/gd-execution-outcome-review-template.md',
+  'templates/gd-execution-result-template.md',
+  'templates/gd-execution-review-template.md',
+  'templates/gd-master-plan-template.md',
+  'templates/gd-plan-review-loop-report-template.md',
+  'templates/gd-plan-review-template.md',
+  'templates/gd-plan-review-v2-template.md',
+  'templates/gd-step-plan-template.md',
+  'templates/gd-task-packet-template.md',
+  'scripts/eod-git-status.sh',
+  'scripts/eod-scan-sessions.sh',
+  'scripts/eod-set-off.sh',
+  'scripts/eod-system-repo.sh',
+  'scripts/eod-workspace-health.sh',
+  'scripts/sod-check-harvest-pending.sh',
+  'scripts/sod-drift-check.sh',
+  'scripts/sod-github-status.sh',
+  'scripts/sod-projects-git-health.sh',
+  'scripts/sod-scan-sessions.sh',
+  'scripts/sod-set-working.sh',
+  'scripts/sod-todo-freshness.sh',
+  'scripts/sod-workspace-health.sh',
 ];
+
+export const RETIRED_CODEX_SKILLS = [
+  'jev-codex',
+  'cc-exa-search',
+  'cc-search-first',
+];
+
+const LEGACY_BASH_DRIFT_DENY = new Set([
+  'Bash(find * -exec*)',
+  'Bash(find * -execdir*)',
+  'Bash(find * -ok*)',
+  'Bash(find * -delete*)',
+  'Bash(find * -fprintf*)',
+  'Bash(find * -fls*)',
+  'Bash(find * -fprint*)',
+  'Bash(rtk find * -exec*)',
+  'Bash(rtk find * -delete*)',
+  'Bash(sort * -o*)',
+  'Bash(sort * --output*)',
+]);
+
+// Broken single-slash Read(/...) rules that Claude Code parses relative to ~/.claude/ instead of filesystem root
+const BROKEN_SINGLE_SLASH_READ_RE =
+  /^Read\((?:\/Users\/|\/home\/|\/root\/|[A-Za-z]:\/Users\/|\/\*\*\/(?:\*\.(?:key|pem|sqlite|db)|node_modules\/\*\*|\.venv\/\*\*|venv\/\*\*|__pycache__\/\*\*))/;
+
+export function sanitizeLegacyDenyRules(denyList) {
+  const cleaned = [];
+  for (const raw of Array.isArray(denyList) ? denyList : []) {
+    if (typeof raw !== 'string') continue;
+    if (LEGACY_BASH_DRIFT_DENY.has(raw)) continue;
+    if (BROKEN_SINGLE_SLASH_READ_RE.test(raw)) continue;
+    if (!cleaned.includes(raw)) cleaned.push(raw);
+  }
+  return cleaned;
+}
+
+export function renderAntigravitySettings(existingSettings, sharedSpec, {
+  homeDir = '',
+  claudeDir = '',
+  aiAgentDir = '',
+} = {}) {
+  const homePosix = toPosixPath(homeDir);
+  const claudePosix = toPosixPath(claudeDir);
+  const aiAgentPosix = toPosixPath(aiAgentDir);
+  const subVars = (str) =>
+    String(str)
+      .replaceAll('{{HOME}}', homePosix)
+      .replaceAll('{{CLAUDE_DIR}}', claudePosix)
+      .replaceAll('{{AI_AGENT_DIR}}', aiAgentPosix);
+  const out = structuredClone(existingSettings && typeof existingSettings === 'object' ? existingSettings : {});
+  out.permissions = out.permissions && typeof out.permissions === 'object' ? { ...out.permissions } : {};
+  const existingDeny = sanitizeLegacyDenyRules(out.permissions.deny);
+  for (const rawRule of sharedSpec?.permissionsDenyShared || []) {
+    const rule = subVars(rawRule);
+    if (!existingDeny.includes(rule)) existingDeny.push(rule);
+  }
+  out.permissions.deny = existingDeny;
+  return out;
+}
 
 function isJunkName(name) {
   return (
@@ -278,9 +395,9 @@ export function renderClaudeSettings(existingSettings, sharedSpec, {
     out.effortLevel = sharedSpec.effortLevel;
   }
 
-  // Merge permissions.deny without touching allow / env / credentials
+  // Merge permissions.deny without touching allow / env / credentials; clean broken single-slash & drift rules
   out.permissions = out.permissions && typeof out.permissions === 'object' ? { ...out.permissions } : {};
-  const existingDeny = Array.isArray(out.permissions.deny) ? [...out.permissions.deny] : [];
+  const existingDeny = sanitizeLegacyDenyRules(out.permissions.deny);
   for (const rawRule of sharedSpec.permissionsDenyShared || []) {
     const rule = subVars(rawRule);
     if (!existingDeny.includes(rule)) existingDeny.push(rule);
@@ -330,73 +447,395 @@ export function renderClaudeSettings(existingSettings, sharedSpec, {
   return out;
 }
 
+const TOML_DQ3 = '"'.repeat(3);
+const TOML_SQ3 = "'".repeat(3);
+
+function scanTomlLineState(line, state) {
+  let { quote, brackets } = state;
+  let i = 0;
+  while (i < line.length) {
+    if (quote === TOML_DQ3) {
+      if (line[i] === '\\') {
+        i += 2;
+        continue;
+      }
+      if (line.startsWith(TOML_DQ3, i)) {
+        let q = 0;
+        while (i + q < line.length && line[i + q] === '"') q += 1;
+        i += q;
+        quote = null;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (quote === TOML_SQ3) {
+      if (line.startsWith(TOML_SQ3, i)) {
+        let q = 0;
+        while (i + q < line.length && line[i + q] === "'") q += 1;
+        i += q;
+        quote = null;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    const ch = line[i];
+    if (ch === '#') break;
+    if (line.startsWith(TOML_DQ3, i)) {
+      quote = TOML_DQ3;
+      i += 3;
+      continue;
+    }
+    if (line.startsWith(TOML_SQ3, i)) {
+      quote = TOML_SQ3;
+      i += 3;
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < line.length) {
+        if (line[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (line[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      while (i < line.length) {
+        if (line[i] === "'") {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '[') brackets += 1;
+    else if (ch === ']' && brackets > 0) brackets -= 1;
+    i += 1;
+  }
+  return { quote, brackets };
+}
+
+function extractTomlKey(trimmedLine) {
+  const m = /^((?:(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*\.\s*)*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+))\s*=/.exec(trimmedLine);
+  if (!m) return null;
+  const raw = m[1].trim();
+  if ((raw.startsWith('"') && raw.endsWith('"') && raw.indexOf('"', 1) === raw.length - 1) ||
+      (raw.startsWith("'") && raw.endsWith("'") && raw.indexOf("'", 1) === raw.length - 1)) {
+    return raw.slice(1, -1);
+  }
+  return raw;
+}
+
+function insertBeforeTrailingBlanks(items, item) {
+  let idx = items.length;
+  while (idx > 0 && items[idx - 1].key === null && items[idx - 1].lines.every((l) => !l.trim())) {
+    idx -= 1;
+  }
+  items.splice(idx, 0, item);
+}
+
+function formatSafeJsonError(err) {
+  if (err instanceof SyntaxError) {
+    const loc = /line\s+\d+(?:\s+column\s+\d+)?|position\s+\d+/i.exec(String(err.message || ''));
+    return loc ? `invalid-json (${loc[0].toLowerCase()})` : 'invalid-json';
+  }
+  if (err && typeof err === 'object' && err.code) return `read-error (${String(err.code)})`;
+  if (String(err?.message || '').includes('top-level JSON is not an object')) return 'invalid-json (not-object)';
+  return 'read-error';
+}
+
+function stripTomlComments(lines) {
+  let state = { quote: null, brackets: 0 };
+  const out = [];
+  for (const line of lines) {
+    let { quote, brackets } = state;
+    let res = '';
+    let i = 0;
+    while (i < line.length) {
+      if (quote === TOML_DQ3) {
+        if (line[i] === '\\' && i + 1 < line.length) {
+          res += line.slice(i, i + 2);
+          i += 2;
+          continue;
+        }
+        if (line.startsWith(TOML_DQ3, i)) {
+          let q = 0;
+          while (i + q < line.length && line[i + q] === '"') q += 1;
+          res += line.slice(i, i + q);
+          i += q;
+          quote = null;
+          continue;
+        }
+        res += line[i++];
+        continue;
+      }
+      if (quote === TOML_SQ3) {
+        if (line.startsWith(TOML_SQ3, i)) {
+          let q = 0;
+          while (i + q < line.length && line[i + q] === "'") q += 1;
+          res += line.slice(i, i + q);
+          i += q;
+          quote = null;
+          continue;
+        }
+        res += line[i++];
+        continue;
+      }
+      const ch = line[i];
+      if (ch === '#') break;
+      if (line.startsWith(TOML_DQ3, i)) {
+        quote = TOML_DQ3;
+        res += TOML_DQ3;
+        i += 3;
+        continue;
+      }
+      if (line.startsWith(TOML_SQ3, i)) {
+        quote = TOML_SQ3;
+        res += TOML_SQ3;
+        i += 3;
+        continue;
+      }
+      if (ch === '"') {
+        res += ch;
+        i += 1;
+        while (i < line.length) {
+          if (line[i] === '\\' && i + 1 < line.length) {
+            res += line.slice(i, i + 2);
+            i += 2;
+            continue;
+          }
+          res += line[i];
+          if (line[i] === '"') {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === "'") {
+        res += ch;
+        i += 1;
+        while (i < line.length) {
+          res += line[i];
+          if (line[i] === "'") {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '[') brackets += 1;
+      else if (ch === ']' && brackets > 0) brackets -= 1;
+      res += ch;
+      i += 1;
+    }
+    state = { quote, brackets };
+    out.push(res);
+  }
+  return out.join('\n');
+}
+
+export function validateTomlSyntax(tomlText) {
+  // 1) If Python 3.11+ tomllib is available, run it as authoritative RFC TOML 1.0 check.
+  const pyCheck = [
+    'import sys',
+    'try:',
+    '    import tomllib',
+    'except ImportError:',
+    '    sys.exit(42)',
+    'try:',
+    '    tomllib.loads(sys.stdin.read())',
+    'except tomllib.TOMLDecodeError as e:',
+    '    sys.stderr.write(f"TOMLDecodeError: {e}\\n")',
+    '    sys.exit(1)',
+  ].join('\n');
+  let ranTomllib = false;
+  for (const bin of ['python3', 'python3.15', 'python3.14', 'python3.13', 'python3.12', 'python3.11', 'python']) {
+    const r = spawnSync(bin, ['-c', pyCheck], { input: tomlText, encoding: 'utf8', timeout: 5000 });
+    if (r.error && r.error.code === 'ENOENT') continue;
+    if (r.status === 42) continue;
+    ranTomllib = true;
+    if (r.status === 0) return { ok: true };
+    const rawErr = String(r.stderr || r.stdout || '');
+    const loc = /line\s+\d+(?:,\s*column\s+\d+)?/i.exec(rawErr);
+    const kind = /cannot overwrite/i.test(rawErr) ? 'duplicate-toml-key' : 'invalid-toml';
+    return { ok: false, error: loc ? `${kind} (${loc[0].toLowerCase()})` : kind };
+  }
+
+  // 2) Pure-JS TOML 1.0 parser fallback (works identically when Python/tomllib is absent or isolated).
+  if (!ranTomllib) {
+    try {
+      parseTomlStrict(tomlText);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: String(err.message || 'invalid-toml').slice(0, 120) };
+    }
+  }
+  return { ok: true };
+}
+
 export function mergeCodexConfigToml(existingToml, sharedSpec) {
   const topLevel = sharedSpec.topLevel || {};
   const features = sharedSpec.features || {};
   const formatVal = (v) => (typeof v === 'string' ? JSON.stringify(v) : String(v));
 
-  const lines = existingToml ? existingToml.split(/\r?\n/) : [];
-  const seenTop = new Set();
-  const seenFeatures = new Set();
+  const STALE_SHELL_ENV_RE = /(?:tapsvc\.com|claude-opus-4|claude-fable)/i;
+  const STALE_MIVO_PR_INST_RE = /满足服务器审查机进场条件|再交\s*mini\s*盯梢/;
 
-  let currentSection = '';
-  let firstSectionIdx = -1;
-  let featuresSectionEndIdx = -1;
+  const rawLines = existingToml ? existingToml.split(/\r?\n/) : [];
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    const secMatch = /^\[([^\]]+)\]$/.exec(trimmed);
-    if (secMatch) {
-      if (firstSectionIdx === -1) firstSectionIdx = i;
-      currentSection = secMatch[1].trim();
-      if (currentSection === 'features') featuresSectionEndIdx = i + 1;
+  // Parse into structured TOML blocks while respecting multiline strings and multiline arrays.
+  const blocks = [{ headerType: 'top', sectionName: '', headerLine: null, items: [] }];
+  let state = { quote: null, brackets: 0 };
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    const curBlock = blocks[blocks.length - 1];
+    if (state.quote !== null || state.brackets > 0) {
+      if (curBlock.items.length > 0) {
+        curBlock.items[curBlock.items.length - 1].lines.push(line);
+      } else {
+        curBlock.items.push({ key: null, lines: [line] });
+      }
+      state = scanTomlLineState(line, state);
       continue;
     }
+
+    const trimmed = line.trim();
+    const arrMatch = /^\[\[([^\]]+)\]\](?:\s*#.*)?$/.exec(trimmed);
+    const tblMatch = !arrMatch ? /^\[([^\]]+)\](?:\s*#.*)?$/.exec(trimmed) : null;
+    if (arrMatch || tblMatch) {
+      blocks.push({
+        headerType: arrMatch ? 'array' : 'table',
+        sectionName: (arrMatch ? arrMatch[1] : tblMatch[1]).trim(),
+        headerLine: line,
+        items: [],
+      });
+      continue;
+    }
+
     if (!trimmed || trimmed.startsWith('#')) {
-      if (currentSection === 'features') featuresSectionEndIdx = i + 1;
+      curBlock.items.push({ key: null, lines: [line] });
       continue;
     }
-    const kvMatch = /^([A-Za-z0-9_-]+)\s*=/.exec(trimmed);
-    if (!kvMatch) continue;
-    const key = kvMatch[1];
-    if (currentSection === '' && Object.prototype.hasOwnProperty.call(topLevel, key)) {
-      lines[i] = `${key} = ${formatVal(topLevel[key])}`;
-      seenTop.add(key);
-    } else if (currentSection === 'features' && Object.prototype.hasOwnProperty.call(features, key)) {
-      lines[i] = `${key} = ${formatVal(features[key])}`;
-      seenFeatures.add(key);
-      featuresSectionEndIdx = i + 1;
-    } else if (currentSection === 'features') {
-      featuresSectionEndIdx = i + 1;
+
+    const key = extractTomlKey(trimmed);
+    curBlock.items.push({ key, lines: [line] });
+    state = scanTomlLineState(line, state);
+  }
+
+  // Pass 1: sanitize stale shell env, replace single- or multi-line stale Mivo PR instructions,
+  // and merge duplicate [desktop] blocks back into the first [desktop] block without leaking into later sections.
+  let firstDesktop = null;
+  const mergedBlocks = [];
+  for (const block of blocks) {
+    if (block.sectionName === 'shell_environment_policy.set') {
+      block.items = block.items.filter((item) => {
+        if (item.key === null) return true;
+        return !STALE_SHELL_ENV_RE.test(stripTomlComments(item.lines));
+      });
+    }
+
+    if (block.headerType === 'table' && block.sectionName === 'desktop') {
+      for (const item of block.items) {
+        if (item.key === 'git-pr-instructions' && STALE_MIVO_PR_INST_RE.test(item.lines.join('\n'))) {
+          item.lines = ['git-pr-instructions = "Follow ~/.codex/AGENTS.md, rules-lib/pr-discipline.md, and rules-lib/mivo.md."'];
+        }
+      }
+      if (!firstDesktop) {
+        firstDesktop = block;
+        mergedBlocks.push(block);
+      } else {
+        for (const item of block.items) {
+          if (item.key === null && item.lines.every((l) => !l.trim())) continue;
+          if (item.key !== null) {
+            const existingIdx = firstDesktop.items.findIndex((x) => x.key === item.key);
+            if (existingIdx >= 0) {
+              firstDesktop.items[existingIdx] = item;
+            } else {
+              insertBeforeTrailingBlanks(firstDesktop.items, item);
+            }
+          } else {
+            insertBeforeTrailingBlanks(firstDesktop.items, item);
+          }
+        }
+      }
+      continue;
+    }
+
+    mergedBlocks.push(block);
+  }
+
+  // Pass 2: merge shared topLevel and [features] keys idempotently.
+  const topBlock = mergedBlocks[0];
+  const seenTop = new Set();
+  for (const item of topBlock.items) {
+    if (item.key !== null && Object.prototype.hasOwnProperty.call(topLevel, item.key)) {
+      item.lines = [`${item.key} = ${formatVal(topLevel[item.key])}`];
+      seenTop.add(item.key);
+    }
+  }
+  for (const [k, v] of Object.entries(topLevel)) {
+    if (!seenTop.has(k)) {
+      insertBeforeTrailingBlanks(topBlock.items, { key: k, lines: [`${k} = ${formatVal(v)}`] });
+    }
+  }
+  if (mergedBlocks.length > 1 && topBlock.items.length > 0) {
+    const last = topBlock.items[topBlock.items.length - 1];
+    if (!(last.key === null && last.lines.every((l) => !l.trim()))) {
+      topBlock.items.push({ key: null, lines: [''] });
     }
   }
 
-  const missingTopLines = Object.entries(topLevel)
-    .filter(([k]) => !seenTop.has(k))
-    .map(([k, v]) => `${k} = ${formatVal(v)}`);
-
-  if (missingTopLines.length > 0) {
-    const insertAt = firstSectionIdx === -1 ? lines.length : firstSectionIdx;
-    lines.splice(insertAt, 0, ...missingTopLines, '');
-    if (featuresSectionEndIdx !== -1 && insertAt <= featuresSectionEndIdx) {
-      featuresSectionEndIdx += missingTopLines.length + 1;
+  let featuresBlock = mergedBlocks.find((b) => b.headerType === 'table' && b.sectionName === 'features');
+  const seenFeatures = new Set();
+  if (featuresBlock) {
+    for (const item of featuresBlock.items) {
+      if (item.key !== null && Object.prototype.hasOwnProperty.call(features, item.key)) {
+        item.lines = [`${item.key} = ${formatVal(features[item.key])}`];
+        seenFeatures.add(item.key);
+      }
+    }
+  }
+  const missingFeatures = Object.entries(features).filter(([k]) => !seenFeatures.has(k));
+  if (missingFeatures.length > 0) {
+    if (!featuresBlock) {
+      featuresBlock = { headerType: 'table', sectionName: 'features', headerLine: '[features]', items: [] };
+      const prevBlock = mergedBlocks[mergedBlocks.length - 1];
+      if (prevBlock && prevBlock.items.length > 0) {
+        const last = prevBlock.items[prevBlock.items.length - 1];
+        if (!(last.key === null && last.lines.every((l) => !l.trim()))) {
+          prevBlock.items.push({ key: null, lines: [''] });
+        }
+      }
+      mergedBlocks.push(featuresBlock);
+    }
+    for (const [k, v] of missingFeatures) {
+      insertBeforeTrailingBlanks(featuresBlock.items, { key: k, lines: [`${k} = ${formatVal(v)}`] });
     }
   }
 
-  const missingFeatureLines = Object.entries(features)
-    .filter(([k]) => !seenFeatures.has(k))
-    .map(([k, v]) => `${k} = ${formatVal(v)}`);
-
-  if (missingFeatureLines.length > 0) {
-    if (featuresSectionEndIdx !== -1) {
-      lines.splice(featuresSectionEndIdx, 0, ...missingFeatureLines);
-    } else {
-      if (lines.length > 0 && lines[lines.length - 1].trim() !== '') lines.push('');
-      lines.push('[features]', ...missingFeatureLines, '');
+  const outLines = [];
+  for (const block of mergedBlocks) {
+    if (block.headerLine !== null) outLines.push(block.headerLine);
+    for (const item of block.items) {
+      outLines.push(...item.lines);
     }
   }
 
-  return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
+  return `${outLines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }
 
 export function applyHarnessLive(opts = {}) {
@@ -530,10 +969,17 @@ export function applyHarnessLive(opts = {}) {
     }
   }
 
-  // Sync codex-skills from Project Skills
+  // Sync codex-skills from Project Skills & prune retired codex skills
   const codexSkillsSrc = join(aiAgentDir, 'Claude', 'projects', 'Project Skills', 'codex-skills');
   if (existsSync(codexSkillsSrc)) {
     syncDirFiles(codexSkillsSrc, join(codexDir, 'skills'), { dryRun, mirrorDeleteExact: false });
+  }
+  summary.retiredCodexSkillsRemoved = [];
+  for (const name of RETIRED_CODEX_SKILLS) {
+    const target = join(codexDir, 'skills', name);
+    if (!lstatSync(target, { throwIfNoEntry: false })) continue;
+    if (!dryRun) rmSync(target, { recursive: true, force: true });
+    summary.retiredCodexSkillsRemoved.push(name);
   }
 
   // 4. ~/.claude shared directories + mirror rules/rules-lib/hooks to capabilities/source
@@ -553,7 +999,7 @@ export function applyHarnessLive(opts = {}) {
   summary.retiredClaudeFilesRemoved = [];
   for (const rel of RETIRED_CLAUDE_FILES) {
     const target = join(claudeDir, ...rel.split('/'));
-    if (!existsSync(target)) continue;
+    if (!lstatSync(target, { throwIfNoEntry: false })) continue;
     if (!dryRun) rmSync(target, { force: true });
     summary.retiredClaudeFilesRemoved.push(rel);
   }
@@ -577,6 +1023,7 @@ export function applyHarnessLive(opts = {}) {
     claudeSettingsPath,
     `${JSON.stringify(nextClaudeSettings, null, 2)}\n`,
     dryRun,
+    { mode: 0o600 },
   );
 
   // 6. Non-destructive ~/.codex/config.toml merge
@@ -584,7 +1031,13 @@ export function applyHarnessLive(opts = {}) {
   const codexConfigPath = join(codexDir, 'config.toml');
   const existingToml = existsSync(codexConfigPath) ? readFileSync(codexConfigPath, 'utf8') : '';
   const nextToml = mergeCodexConfigToml(existingToml, sharedCodexSpec);
-  summary.codexConfigChanged = writeAtomic(codexConfigPath, nextToml, dryRun);
+  const tomlCheck = validateTomlSyntax(nextToml);
+  if (!tomlCheck.ok) {
+    summary.codexConfigChanged = false;
+    summary.codexConfigError = tomlCheck.error;
+  } else {
+    summary.codexConfigChanged = writeAtomic(codexConfigPath, nextToml, dryRun);
+  }
 
   // 7. Non-destructive ~/.pi/agent/settings.json merge
   const sharedPiSpec = JSON.parse(readFileSync(join(repoRoot, 'pi', 'settings.shared.json'), 'utf8'));
@@ -618,6 +1071,37 @@ export function applyHarnessLive(opts = {}) {
   const renderedGeminiSkills = skillsTemplateRaw.replaceAll('{{AI_AGENT_DIR}}', toPosixPath(aiAgentDir));
   summary.geminiSkillsChanged = writeAtomic(join(geminiConfigDir, 'skills.json'), renderedGeminiSkills, dryRun);
   writeAtomic(join(aiAgentDir, 'Antigravity', '.agents', 'skills.json'), renderedGeminiSkills, dryRun);
+
+  const agySharedPath = join(repoRoot, 'gemini', 'antigravity-settings.shared.json');
+  summary.antigravitySettingsChanged = false;
+  if (existsSync(agySharedPath)) {
+    const agySharedSpec = JSON.parse(readFileSync(agySharedPath, 'utf8'));
+    const agySettingsPath = join(homeDir, '.gemini', 'antigravity-cli', 'settings.json');
+    let existingAgy = {};
+    let agyReadError = null;
+    if (lstatSync(agySettingsPath, { throwIfNoEntry: false })) {
+      try {
+        const parsed = JSON.parse(readFileSync(agySettingsPath, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('top-level JSON is not an object');
+        }
+        existingAgy = parsed;
+      } catch (err) {
+        agyReadError = formatSafeJsonError(err);
+      }
+    }
+    if (agyReadError) {
+      summary.antigravitySettingsError = agyReadError;
+    } else {
+      const nextAgy = renderAntigravitySettings(existingAgy, agySharedSpec, { homeDir, claudeDir, aiAgentDir });
+      summary.antigravitySettingsChanged = writeAtomic(
+        agySettingsPath,
+        `${JSON.stringify(nextAgy, null, 2)}\n`,
+        dryRun,
+        { mode: 0o600 },
+      );
+    }
+  }
 
   // 9. Cindy smart routes (praise-*): a failure is reported in the summary, it does not undo the steps above.
   try {
