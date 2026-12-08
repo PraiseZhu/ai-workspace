@@ -33,7 +33,7 @@ import {
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { applyModelGroups } from './apply-model-groups.mjs';
 import { parseTomlStrict } from './toml-validate.mjs';
 
@@ -649,13 +649,19 @@ function stripTomlComments(lines) {
 
 export function validateTomlSyntax(tomlText) {
   // 1) If Python 3.11+ tomllib is available, run it as authoritative RFC TOML 1.0 check.
-  // Build sentinels via runtime string concat so an arg-echoing wrapper cannot falsely match them.
+  // Hash a fresh per-call cryptographic nonce inside Python so neither arg-echoing nor stdin-echoing
+  // wrappers (e.g. `cat` echoing a TOML value containing literal sentinels) can forge OK/ERR markers.
+  const nonce = randomBytes(16).toString('hex');
+  const okTag = `PYTOMLLIB_OK:${createHash('sha256').update(`${nonce}:ok`).digest('hex')}`;
+  const errPrefix = `PYTOMLLIB_ERR:${createHash('sha256').update(`${nonce}:err`).digest('hex')}:`;
+  const errRe = new RegExp(`^${errPrefix}(?:duplicate-toml-key|invalid-toml)(?: \\(line \\d+, column \\d+\\))?$`);
   const pyCheck = [
-    'import re, sys',
+    'import hashlib, re, sys',
     'try:',
     '    import tomllib',
     'except ImportError:',
     '    sys.exit(42)',
+    'nonce = sys.argv[1]',
     'try:',
     '    tomllib.loads(sys.stdin.read())',
     'except tomllib.TOMLDecodeError as e:',
@@ -663,28 +669,30 @@ export function validateTomlSyntax(tomlText) {
     '    m = re.search(r"\\(at (line \\d+, column \\d+)\\)\\s*$", msg)',
     '    loc = m.group(1) if m else ""',
     '    kind = "duplicate-toml-key" if "cannot overwrite" in msg.lower() else "invalid-toml"',
-    '    sys.stderr.write("PY" + "TOMLLIB_ERR:" + kind + (f" ({loc})" if loc else "") + "\\n")',
+    '    tag = hashlib.sha256((nonce + ":err").encode()).hexdigest()',
+    '    sys.stderr.write(f"PYTOMLLIB_ERR:{tag}:{kind}" + (f" ({loc})" if loc else "") + "\\n")',
     '    sys.exit(1)',
-    'sys.stdout.write("PY" + "TOMLLIB_OK\\n")',
+    'tag = hashlib.sha256((nonce + ":ok").encode()).hexdigest()',
+    'sys.stdout.write(f"PYTOMLLIB_OK:{tag}\\n")',
   ].join('\n');
   let ranTomllib = false;
   for (const bin of ['python3', 'python3.15', 'python3.14', 'python3.13', 'python3.12', 'python3.11', 'python']) {
-    const r = spawnSync(bin, ['-c', pyCheck], { input: tomlText, encoding: 'utf8', timeout: 5000 });
+    const r = spawnSync(bin, ['-c', pyCheck, nonce], { input: tomlText, encoding: 'utf8', timeout: 5000 });
     if (r.error) continue;
-    if (r.status === 0 && String(r.stdout || '').split(/\r?\n/).some((l) => l.trim() === 'PYTOMLLIB_OK')) {
+    if (r.status === 0 && String(r.stdout || '').split(/\r?\n/).some((l) => l.trim() === okTag)) {
       return { ok: true };
     }
     if (r.status === 1) {
       const errLine = String(r.stderr || '')
         .split(/\r?\n/)
         .map((l) => l.trim())
-        .find((l) => /^PYTOMLLIB_ERR:(?:duplicate-toml-key|invalid-toml)(?: \(line \d+, column \d+\))?$/.test(l));
+        .find((l) => errRe.test(l));
       if (errLine) {
         ranTomllib = true;
-        return { ok: false, error: errLine.slice('PYTOMLLIB_ERR:'.length) };
+        return { ok: false, error: errLine.slice(errPrefix.length) };
       }
     }
-    // Exit 42 (no tomllib), exit 9009 (Windows Store python3.exe stub), or arg-echoing wrapper: try next candidate.
+    // Exit 42 (no tomllib), exit 9009 (Windows Store python3.exe stub), or non-Python wrapper: try next candidate.
   }
 
   // 2) Pure-JS TOML 1.0 parser fallback (works identically when Python/tomllib is absent or isolated).
