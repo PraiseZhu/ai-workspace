@@ -13,9 +13,37 @@ const INT_HEX_RE = /^0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*$/;
 const INT_OCT_RE = /^0o[0-7](?:_?[0-7])*$/;
 const INT_BIN_RE = /^0b[01](?:_?[01])*$/;
 const FLOAT_RE = /^[+-]?(?:(?:0|[1-9](?:_?[0-9])*)(?:\.[0-9](?:_?[0-9])*(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[eE][+-]?[0-9](?:_?[0-9])*)|inf|nan)$/;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const TIME_RE = /^\d{2}:\d{2}:\d{2}(?:\.\d+)?$/;
-const DATETIME_RE = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})?$/;
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const TIME_RE = /^(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?$/;
+const DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))?$/;
+
+function isValidDateParts(y, m, d) {
+  if (m < 1 || m > 12 || d < 1) return false;
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const maxDay = [0, 31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m];
+  return d <= maxDay;
+}
+
+function isValidTimeParts(hh, mm, ss) {
+  return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59 && ss >= 0 && ss <= 60;
+}
+
+function isValidTemporalToken(tok) {
+  let m = DATE_RE.exec(tok);
+  if (m) return isValidDateParts(Number(m[1]), Number(m[2]), Number(m[3]));
+  m = TIME_RE.exec(tok);
+  if (m) return isValidTimeParts(Number(m[1]), Number(m[2]), Number(m[3]));
+  m = DATETIME_RE.exec(tok);
+  if (!m) return false;
+  if (!isValidDateParts(Number(m[1]), Number(m[2]), Number(m[3]))) return false;
+  if (!isValidTimeParts(Number(m[4]), Number(m[5]), Number(m[6]))) return false;
+  if (m[7]) {
+    const oh = Number(m[8]);
+    const om = Number(m[9]);
+    if (oh > 23 || om > 59) return false;
+  }
+  return true;
+}
 
 function makeTable({ explicit = false, inline = false, dotted = false } = {}) {
   return { kind: 'table', explicit, inline, dotted, children: new Map() };
@@ -57,9 +85,20 @@ export function parseTomlStrict(input) {
     while (pos < len && (src[pos] === ' ' || src[pos] === '\t')) advance();
   }
 
+  function isIllegalControl(ch, { allowNewline = false } = {}) {
+    const code = ch.charCodeAt(0);
+    if (code === 0x09) return false; // horizontal tab allowed
+    if (allowNewline && code === 0x0a) return false;
+    return code <= 0x1f || code === 0x7f;
+  }
+
   function skipComment() {
     if (peek() === '#') {
-      while (pos < len && peek() !== '\n') advance();
+      advance();
+      while (pos < len && peek() !== '\n') {
+        if (isIllegalControl(peek())) throw err('invalid-toml-control-char');
+        advance();
+      }
     }
   }
 
@@ -110,6 +149,7 @@ export function parseTomlStrict(input) {
         out += readBasicEscape();
         continue;
       }
+      if (isIllegalControl(ch)) throw err('invalid-toml-control-char');
       out += advance();
     }
     throw err('unclosed-toml-string');
@@ -125,6 +165,7 @@ export function parseTomlStrict(input) {
         return out;
       }
       if (ch === '\n') throw err('unclosed-toml-string');
+      if (isIllegalControl(ch)) throw err('invalid-toml-control-char');
       out += advance();
     }
     throw err('unclosed-toml-string');
@@ -153,6 +194,7 @@ export function parseTomlStrict(input) {
         readBasicEscape();
         continue;
       }
+      if (isIllegalControl(ch, { allowNewline: true })) throw err('invalid-toml-control-char');
       advance();
     }
     throw err('unclosed-toml-string');
@@ -169,6 +211,7 @@ export function parseTomlStrict(input) {
         for (let i = 0; i < q; i += 1) advance();
         return;
       }
+      if (isIllegalControl(peek(), { allowNewline: true })) throw err('invalid-toml-control-char');
       advance();
     }
     throw err('unclosed-toml-string');
@@ -346,9 +389,7 @@ export function parseTomlStrict(input) {
       INT_OCT_RE.test(tok) ||
       INT_BIN_RE.test(tok) ||
       FLOAT_RE.test(tok) ||
-      DATE_RE.test(tok) ||
-      TIME_RE.test(tok) ||
-      DATETIME_RE.test(tok)
+      isValidTemporalToken(tok)
     ) {
       return { kind: 'value' };
     }

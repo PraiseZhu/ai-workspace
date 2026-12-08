@@ -379,3 +379,120 @@ test('round-3 TOML validator: accepts spaced dotted keys & array subtables, and 
   assert.ok(res.codexConfigError, 'must report codexConfigError on missing TOML value');
   assert.equal(readFileSync(codexCfg, 'utf8'), broken, 'must preserve original config.toml on validation failure');
 });
+
+test('validateTomlSyntax skips Windows Store python3 stub (exit 9009) and fake exit-0 wrappers cleanly', (context) => {
+  if (process.platform === 'win32') return;
+  const binDir = mkdtempSync(join(tmpdir(), 'fake-win-stub-'));
+  context.after(() => rmSync(binDir, { recursive: true, force: true }));
+  // Simulate Microsoft Store python3.exe stub that exits non-zero (e.g. 9009 / 49) without TOMLDecodeError
+  const stub9009 = join(binDir, 'python3');
+  writeFileSync(stub9009, '#!/bin/sh\necho "Python was not found" >&2\nexit 49\n', { mode: 0o755 });
+  chmodSync(stub9009, 0o755);
+  // Simulate a fake exit-0 wrapper without TOMLLIB_OK sentinel
+  const stubZero = join(binDir, 'python');
+  writeFileSync(stubZero, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  chmodSync(stubZero, 0o755);
+
+  const savedPath = process.env.PATH;
+  try {
+    process.env.PATH = binDir;
+    const okRes = validateTomlSyntax('model = "gpt-6.2-sol"\n[features]\nhooks = true\n');
+    assert.equal(okRes.ok, true, `valid TOML must pass when python3 is a stub: ${okRes.error || ''}`);
+    const badRes = validateTomlSyntax('[mcp]\ncommand =\n');
+    assert.equal(badRes.ok, false, 'invalid TOML must still be rejected by pure-JS fallback even if python exits 0 without sentinel');
+  } finally {
+    process.env.PATH = savedPath;
+  }
+});
+
+test('validateTomlSyntax rejects unescaped control chars in JS fallback, ignores arg-echoing wrappers, and anchors line numbers', async (context) => {
+  const { parseTomlStrict } = await import('./toml-validate.mjs');
+  // 1) Control char U+0001 in basic/literal/multiline strings & comments must be rejected by JS fallback
+  assert.throws(() => parseTomlStrict('k = "bad\x01val"\n'), /invalid-toml-control-char/);
+  assert.throws(() => parseTomlStrict("k = 'bad\x01val'\n"), /invalid-toml-control-char/);
+  assert.throws(() => parseTomlStrict('k = "ok" # bad\x01comment\n'), /invalid-toml-control-char/);
+
+  // 2) Duplicate table whose name contains "line 99" must report the real line number (line 3), not 99
+  const tricky = '["line 99"]\na = 1\n["line 99"]\nb = 2\n';
+  const trickyRes = validateTomlSyntax(tricky);
+  assert.equal(trickyRes.ok, false);
+  assert.equal(trickyRes.error.includes('99'), false, `must not mistake table name for line number: ${trickyRes.error}`);
+
+  if (process.platform === 'win32') return;
+  // 3) Arg-echoing wrapper on python3 that echoes -c script to stderr and exits 1 must be skipped cleanly
+  const binDir = mkdtempSync(join(tmpdir(), 'fake-echo-wrapper-'));
+  context.after(() => rmSync(binDir, { recursive: true, force: true }));
+  const echoStub = join(binDir, 'python3');
+  writeFileSync(echoStub, '#!/bin/sh\nprintf "%s\\n" "$*" >&2\nexit 1\n', { mode: 0o755 });
+  chmodSync(echoStub, 0o755);
+
+  const savedPath = process.env.PATH;
+  try {
+    process.env.PATH = binDir;
+    assert.equal(validateTomlSyntax('model = "gpt-6.2-sol"\n').ok, true, 'valid TOML must not be rejected by arg-echoing wrapper');
+    assert.equal(validateTomlSyntax('k = "bad\x01val"\n').ok, false, 'control char must still be rejected by JS fallback');
+  } finally {
+    process.env.PATH = savedPath;
+  }
+});
+
+test('validateTomlSyntax handles noisy wrapper lines around real python3, ignores stdin-echoing cat wrappers, and rejects invalid TOML dates in JS fallback', async (context) => {
+  const { parseTomlStrict } = await import('./toml-validate.mjs');
+  assert.throws(() => parseTomlStrict('d = 2026-13-01\n'), /invalid-toml-value/);
+  assert.throws(() => parseTomlStrict('d = 2026-02-29\n'), /invalid-toml-value/);
+  assert.doesNotThrow(() => parseTomlStrict('d = 2024-02-29\n'));
+  assert.doesNotThrow(() => parseTomlStrict('d = 2026-12-08T12:30:00Z\n'));
+
+  if (process.platform === 'win32') return;
+  const { spawnSync } = await import('node:child_process');
+
+  // 1) Stdin-echoing `cat` wrapper exiting 0 must NOT forge OK sentinel even when TOML contains literal PYTOMLLIB_OK
+  const catDir = mkdtempSync(join(tmpdir(), 'fake-cat-wrapper-'));
+  context.after(() => rmSync(catDir, { recursive: true, force: true }));
+  const catStub = join(catDir, 'python3');
+  writeFileSync(catStub, '#!/bin/sh\nexec /bin/cat\n', { mode: 0o755 });
+  chmodSync(catStub, 0o755);
+
+  const savedPath = process.env.PATH;
+  try {
+    process.env.PATH = catDir;
+    const poisoned = 'note = """\nPYTOMLLIB_OK\n"""\n[mcp]\ncommand =\n';
+    const badRes = validateTomlSyntax(poisoned);
+    assert.equal(badRes.ok, false, 'stdin-echoing cat wrapper must never bypass invalid TOML rejection');
+  } finally {
+    process.env.PATH = savedPath;
+  }
+
+  // 2) Noisy wrapper around real Python 3.11+ printing pre/post stderr notices must still report clean error with zero stderr leakage
+  let realPy = null;
+  for (const bin of ['python3', 'python3.15', 'python3.14', 'python3.13', 'python3.12', 'python3.11', 'python']) {
+    const probe = spawnSync(bin, ['-c', 'import sys, tomllib; print(sys.executable)'], { encoding: 'utf8', timeout: 3000 });
+    if (!probe.error && probe.status === 0 && probe.stdout.trim()) {
+      realPy = probe.stdout.trim();
+      break;
+    }
+  }
+  if (!realPy) return;
+
+  const noisyDir = mkdtempSync(join(tmpdir(), 'fake-noisy-wrapper-'));
+  context.after(() => rmSync(noisyDir, { recursive: true, force: true }));
+  const noisy = join(noisyDir, 'python3');
+  writeFileSync(
+    noisy,
+    `#!/bin/sh\necho "wrapper startup notice" >&2\n"${realPy}" "$@"\nrc=$?\necho "LEAK_SENTINEL_9988" >&2\nexit $rc\n`,
+    { mode: 0o755 },
+  );
+  chmodSync(noisy, 0o755);
+
+  try {
+    process.env.PATH = noisyDir;
+    const okRes = validateTomlSyntax('model = "gpt-6.2-sol"\n');
+    assert.equal(okRes.ok, true, `noisy wrapper around real python3 must accept valid TOML: ${okRes.error || ''}`);
+    const errRes = validateTomlSyntax('d = 2026-13-01\n');
+    assert.equal(errRes.ok, false);
+    assert.match(errRes.error, /^invalid-toml \(line 1, column \d+\)$/);
+    assert.equal(errRes.error.includes('LEAK_SENTINEL_9988'), false, 'trailing stderr after sentinel must never leak into error');
+  } finally {
+    process.env.PATH = savedPath;
+  }
+});
