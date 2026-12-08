@@ -76,3 +76,24 @@ test('global-rules check-pr-body.sh --stage open includes both PR and issue args
   assert.ok(hits.length > 0, 'expected at least one check-pr-body.sh --stage open reference in global-rules');
   assert.deepEqual(failures, []);
 });
+
+test('sessions.md enforces project binding for auto-created sessions and Orca Workers plus lead auto-pin', () => {
+  const sessions = readFileSync(new URL('../claude/rules-lib/sessions.md', import.meta.url), 'utf8');
+  for (const must of [
+    '自动新建的会话与 Worker 必须归到目标仓项目',
+    '用户自己手动建的会话不动',
+    '显式传 `project_path`',
+    '核对回执里的 `project_path` 与请求一致',
+    '先归档再重派',
+    'Orca Worker（`create_worker` / `create_workers`）',
+    '无论同电脑还是跨电脑（`execution_device_id`），也无论 lead 自己是否在项目里',
+    '显式传 `working_dir` 为目标仓在 Worker 所在电脑上已登记的项目目录',
+    'list_projects({ device: execution_device_id })',
+    'lead 自动置顶',
+    'pin_sessions',
+    'get_task_digest',
+    'unpin_sessions',
+  ]) {
+    assert.ok(sessions.includes(must), `claude/rules-lib/sessions.md 缺少「${must}」`);
+  }
+});

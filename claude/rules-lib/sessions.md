@@ -15,8 +15,10 @@
 
 - **执行会话**：标题写 `#<PR号>-<人话任务名>丨<MMDD>`，例 `#1789-动画跑道与守护丨1104`。日期取派发当天（Asia/Shanghai），`丨` 前后不加空格，不写项目名。人话任务名是说清做什么的中文短名，不超过 14 个字，不抄 issue 标题里的 `[子1/3]`、`[回归]` 这类标签和括号补充。
 - **执行会话（尚无 PR / 不开 PR）**：派发时还没有 PR 就先写 `<人话任务名>丨<MMDD>`，并在指令里写明：开出 PR 后马上用 cindy_helper 的 `set_current_session_title` 补上 `#<PR号>-`。接手已有 PR 的会话派发时就带 PR 号；不开 PR 的其他独立会话一直不带前缀。
-- **lead 会话（2026-12-08 用户定）**：标题写 `lead-<总 issue 功能名>丨<MMDD>`，例 `lead-画布丢失彻底修复丨1208`。与执行会话用 `#<PR号>-` 区分：日期取开 lead 当天（Asia/Shanghai），`丨` 前后不加空格，不写项目名；功能名去掉 `[总]` 等标签，中文、不超过 14 个字。由 BUILD 用 `build-accept` 的 `start.mjs` 生成并在新建时传入；lead 开工时若自己标题不是 `lead-` 开头，用 cindy_helper 的 `set_current_session_title` 改成这个格式。
-- 显式传 `project_path`，取目标仓主目录对应的 Cindy 项目，让会话进这个项目的分栏。先 `list_projects` 查，没有或 `hidden:true` 就先 `create_project` 登记或恢复。项目置顶由用户在侧栏项目菜单操作，工具不能置顶。
+- **lead 会话（2026-12-08 用户定）**：标题写 `lead-<总 issue 功能名>丨<MMDD>`，例 `lead-画布丢失彻底修复丨1208`。与执行会话用 `#<PR号>-` 区分：日期取开 lead 当天（Asia/Shanghai），`丨` 前后不加空格，不写项目名；功能名去掉 `[总]` 等标签，中文、不超过 14 个字。由 BUILD 用 `build-accept` 的 `start.mjs` 生成并在新建时传入；lead 开工时若自己标题不是 `lead-` 开头，用 cindy_helper 的 `set_current_session_title` 改成这个格式。**lead 自动置顶（2026-12-08 用户定）**：BUILD 新建 lead 后，用新建结果里的 `deviceId::sessionId` 调 `pin_sessions` 置顶并用 `get_task_digest` 回读 `pinned=true`；换 lead 时先 `unpin_sessions` 旧 lead 再置顶新 lead；关总 issue 后先 `unpin_sessions` lead 再归档（否则归档流程会跳过置顶会话）。
+- **自动新建的会话与 Worker 必须归到目标仓项目（2026-12-08 用户定）**：用户自己手动建的会话不动；任何 agent 自动新建的独立会话或 Orca Worker 一律归到目标仓在执行电脑上已登记且未隐藏的 Cindy 项目（先在目标电脑用 `list_projects` 查，没有或 `hidden:true` 就先 `create_project` 登记或恢复；项目置顶由用户在侧栏项目菜单操作，工具不能置顶）。
+  - **独立会话（`send_to_session`）**：包括 BUILD 开 lead、批准执行的执行/接手/修复/同步解冲突/重派、`open-issue` §6 或任意 agent 临时新建的会话。新建时必须显式传 `project_path`（批准执行里 `brief` 不适用的场景走 `batch.mjs session-request`），建好后核对回执里的 `project_path` 与请求一致；缺失、为 `null` 或不符一律按派发失败处理（先归档再重派，会话建好后改不了所属项目）。
+  - **Orca Worker（`create_worker` / `create_workers`）**：无论同电脑还是跨电脑（`execution_device_id`），也无论 lead 自己是否在项目里（含对话态 lead），建 Worker 时必须显式传 `working_dir` 为目标仓在 Worker 所在电脑上已登记的项目目录（或该项目目录内的 worktree；跨电脑先查 `list_projects({ device: execution_device_id })`），确保 Worker 归入 `workspaceKind="project"` 而非「对话」。
 - 归档
   - **获取完整 ID。** 归档前先用 history 的 `list_sessions` 取完整 session id（跨电脑是 `deviceId::sessionId`），不要用截断的短 id 调 `archive_sessions`。
   - **保护条件。** 保留正在运行的会话、置顶会话、伙伴主会话和任何定时任务绑定的会话，包括已暂停任务的绑定会话。扫地僧始终保留用户自行开启的会话。被接替的旧会话按本文件开头的接力规则处理。
