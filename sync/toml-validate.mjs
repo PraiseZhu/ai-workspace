@@ -79,20 +79,18 @@ export function parseTomlStrict(input) {
   function readBasicEscape() {
     if (pos >= len) throw err('invalid-toml-escape');
     const esc = advance();
-    if ('btnfr"\\'.includes(esc)) return;
-    if (esc === 'u') {
-      for (let i = 0; i < 4; i += 1) {
+    const simple = { b: '\b', t: '\t', n: '\n', f: '\f', r: '\r', '"': '"', '\\': '\\' };
+    if (Object.prototype.hasOwnProperty.call(simple, esc)) return simple[esc];
+    if (esc === 'u' || esc === 'U') {
+      const width = esc === 'u' ? 4 : 8;
+      let hex = '';
+      for (let i = 0; i < width; i += 1) {
         if (!/[0-9A-Fa-f]/.test(peek())) throw err('invalid-toml-escape');
-        advance();
+        hex += advance();
       }
-      return;
-    }
-    if (esc === 'U') {
-      for (let i = 0; i < 8; i += 1) {
-        if (!/[0-9A-Fa-f]/.test(peek())) throw err('invalid-toml-escape');
-        advance();
-      }
-      return;
+      const cp = parseInt(hex, 16);
+      if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) throw err('invalid-toml-escape');
+      return String.fromCodePoint(cp);
     }
     throw err('invalid-toml-escape');
   }
@@ -109,8 +107,7 @@ export function parseTomlStrict(input) {
       if (ch === '\n') throw err('unclosed-toml-string');
       if (ch === '\\') {
         advance();
-        readBasicEscape();
-        out += '\\';
+        out += readBasicEscape();
         continue;
       }
       out += advance();

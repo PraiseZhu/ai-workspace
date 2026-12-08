@@ -649,7 +649,18 @@ function stripTomlComments(lines) {
 
 export function validateTomlSyntax(tomlText) {
   // 1) If Python 3.11+ tomllib is available, run it as authoritative RFC TOML 1.0 check.
-  const pyCheck = 'import sys\ntry:\n    import tomllib\nexcept ImportError:\n    sys.exit(42)\ntomllib.loads(sys.stdin.read())\n';
+  const pyCheck = [
+    'import sys',
+    'try:',
+    '    import tomllib',
+    'except ImportError:',
+    '    sys.exit(42)',
+    'try:',
+    '    tomllib.loads(sys.stdin.read())',
+    'except tomllib.TOMLDecodeError as e:',
+    '    sys.stderr.write(f"TOMLDecodeError: {e}\\n")',
+    '    sys.exit(1)',
+  ].join('\n');
   let ranTomllib = false;
   for (const bin of ['python3', 'python3.15', 'python3.14', 'python3.13', 'python3.12', 'python3.11', 'python']) {
     const r = spawnSync(bin, ['-c', pyCheck], { input: tomlText, encoding: 'utf8', timeout: 5000 });
@@ -657,8 +668,10 @@ export function validateTomlSyntax(tomlText) {
     if (r.status === 42) continue;
     ranTomllib = true;
     if (r.status === 0) return { ok: true };
-    const loc = /line\s+\d+(?:,\s*column\s+\d+)?/i.exec(String(r.stderr || r.stdout || ''));
-    return { ok: false, error: loc ? `invalid-toml (${loc[0].toLowerCase()})` : 'invalid-toml' };
+    const rawErr = String(r.stderr || r.stdout || '');
+    const loc = /line\s+\d+(?:,\s*column\s+\d+)?/i.exec(rawErr);
+    const kind = /cannot overwrite/i.test(rawErr) ? 'duplicate-toml-key' : 'invalid-toml';
+    return { ok: false, error: loc ? `${kind} (${loc[0].toLowerCase()})` : kind };
   }
 
   // 2) Pure-JS TOML 1.0 parser fallback (works identically when Python/tomllib is absent or isolated).

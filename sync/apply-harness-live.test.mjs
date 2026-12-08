@@ -354,6 +354,21 @@ test('round-3 TOML validator: accepts spaced dotted keys & array subtables, and 
   assert.throws(() => parseTomlStrict('[mcp]\ncommand =\n'), /missing-toml-value/);
   assert.throws(() => parseTomlStrict('[mcp]\ninline = { a = 1\n'), /inline-table/);
   assert.throws(() => parseTomlStrict('[other]\nfoo = 1\nfoo = 2\n'), /duplicate-toml-key/);
+  assert.throws(() => parseTomlStrict('env.KEY = "1"\nenv."\\u004bEY" = "2"\n'), /duplicate-toml-key/);
+  const dupResult = validateTomlSyntax('[other]\nfoo = 1\nfoo = 2\n');
+  assert.equal(dupResult.ok, false);
+  assert.match(dupResult.error, /^duplicate-toml-key \(line 3/);
+
+  // 2b) Explicitly isolate away Python on PATH and verify pure-JS fallback blocks escaped duplicate key in applyHarnessLive
+  const savedPath = process.env.PATH;
+  try {
+    process.env.PATH = '';
+    const escDupRes = validateTomlSyntax('env.KEY = "1"\nenv."\\u004bEY" = "2"\n');
+    assert.equal(escDupRes.ok, false);
+    assert.match(escDupRes.error, /^duplicate-toml-key/);
+  } finally {
+    process.env.PATH = savedPath;
+  }
 
   const codexCfg = join(homeDir, '.codex', 'config.toml');
   mkdirSync(dirname(codexCfg), { recursive: true });
