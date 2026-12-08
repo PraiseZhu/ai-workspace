@@ -292,7 +292,7 @@ skill 正文依赖 Claude 专属工具时：仍必须读 skill；能做的做完
 | 清理 claude | `claude-cleanup`（本机 Claude 缓存/日志；「清理分支」不触发） |
 | 创建 PR | `create-pr` |
 | 进展（消息以进展开头） | `pr-progress`（只汇总本会话负责的总 issue：出进度表和计划变化，表后说卡点和下一步，然后接着推进；只读的是脚本） |
-| 合并（消息就是「合并」，或「合并」后跟 PR 号 / 链接） | `pr-merge`（Mivo 仓 PR 连同顺序交给 Mini 合并伙伴；其他仓 PR 由本会话按原标准自己用 gh 合，缺 GPT 单审或 e2e 先派 Orca 补齐，标准见 `rules-lib/pr-discipline.md`「合并」；skill 正文更新前以共用规则为准；「合并这两个文件」「合并分支冲突」不触发） |
+| 合并（消息就是「合并」，或「合并」后跟 PR 号 / 链接） | `pr-merge`（Mivo 仓 PR 连同顺序交给 Mini 合并伙伴；其他仓 PR 由本会话按原标准自己用 gh 合，按 `local-review` 档位补齐审查（`praise-review`）或 e2e（`praise-e2e`），无该检查的仓补单审和 e2e，标准见 `rules-lib/pr-discipline.md`「合并」；skill 正文更新前以共用规则为准；「合并这两个文件」「合并分支冲突」不触发） |
 | 提交 PR、开 pr | `thread-to-pr` 的提交段（`pr.md`）：准备包不全先补齐，再建 issue、提交、开 PR、定时跟进；不合并。旧 `submit-pr` 已归档、不恢复。用户明确选择「批准执行」才走 `approve-exec` |
 | 提交代码 github、commit github、提交 github | `commit-github` |
 | 同步项目 github | `sync-github` |

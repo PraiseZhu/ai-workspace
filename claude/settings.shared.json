@@ -3,26 +3,35 @@
   "permissionsDenyShared": [
     "Read(**/.env)",
     "Read(**/.env.*)",
-    "Read(/**/*.key)",
-    "Read(/**/*.pem)",
-    "Read(/**/node_modules/**)",
-    "Read(/**/.venv/**)",
-    "Read(/**/venv/**)",
-    "Read(/**/__pycache__/**)",
-    "Read(/**/*.sqlite)",
-    "Read(/**/*.db)",
-    "Read({{HOME}}/.ssh/id_*)",
-    "Read({{HOME}}/.ssh/*_key*)",
-    "Read({{HOME}}/.ssh/cindy*)",
-    "Read({{HOME}}/.gnupg/**)",
-    "Read({{HOME}}/.aws/**)",
-    "Read({{HOME}}/.codex/auth.json)",
-    "Read({{HOME}}/.claude/.credentials.json)"
+    "Read(**/*.key)",
+    "Read(**/*.pem)",
+    "Read(**/node_modules/**)",
+    "Read(**/.venv/**)",
+    "Read(**/venv/**)",
+    "Read(**/__pycache__/**)",
+    "Read(**/*.sqlite)",
+    "Read(**/*.db)",
+    "Read(~/.ssh/id_*)",
+    "Read(~/.ssh/*_key*)",
+    "Read(~/.ssh/cindy*)",
+    "Read(~/.gnupg/**)",
+    "Read(~/.aws/**)",
+    "Read(~/.codex/auth.json*)",
+    "Read(~/.claude/.credentials.json*)",
+    "Read(~/.claude/cindy-long-lived-token*)",
+    "Read(~/.claude-cindy-*/.credentials.json*)",
+    "Read(~/.claude-cindy-*/cindy-long-lived-token*)",
+    "Read(~/.config/agent-secret*/**)",
+    "Read(~/.config/sops/**)",
+    "Read(~/.local/share/devin/credentials.toml)",
+    "Read(//root/.ssh/**)"
   ],
   "hooks": {
     "UserPromptSubmit": [
       {
-        "platforms": ["darwin"],
+        "platforms": [
+          "darwin"
+        ],
         "hooks": [
           {
             "type": "command",
@@ -49,50 +58,15 @@
         ]
       },
       {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-stop-clear.js\"",
-            "timeout": 3
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-intent-marker.js\"",
-            "timeout": 3
-          }
-        ]
-      },
-      {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "hooks": [
           {
             "type": "command",
             "command": "python3 '{{CLAUDE_DIR}}/token-optimizer/skills/token-optimizer/scripts/measure.py' quality-cache --quiet"
-          }
-        ]
-      },
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/glm-fable-paradigm.js\"",
-            "timeout": 3
-          }
-        ]
-      },
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/opus-paradigm.js\"",
-            "timeout": 3
           }
         ]
       },
@@ -138,7 +112,10 @@
         ]
       },
       {
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "matcher": "Bash",
         "hooks": [
           {
@@ -149,7 +126,10 @@
       },
       {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "matcher": "Bash",
         "hooks": [
           {
@@ -168,7 +148,10 @@
         ]
       },
       {
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "matcher": "Bash",
         "hooks": [
           {
@@ -312,16 +295,6 @@
         ]
       },
       {
-        "matcher": "Bash|Edit|Write|MultiEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-stop-guard.js\"",
-            "timeout": 3
-          }
-        ]
-      },
-      {
         "matcher": "ExitPlanMode",
         "hooks": [
           {
@@ -337,7 +310,7 @@
           {
             "type": "command",
             "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/settings-backup-guard.js\"",
-            "timeout": 3000
+            "timeout": 5
           }
         ]
       },
@@ -347,13 +320,16 @@
           {
             "type": "command",
             "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/webfetch-twitter-guard.js\"",
-            "timeout": 3000
+            "timeout": 5
           }
         ]
       },
       {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "matcher": "Read",
         "hooks": [
           {
@@ -364,7 +340,10 @@
       },
       {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "matcher": "Agent|Task",
         "hooks": [
           {
@@ -384,7 +363,10 @@
         ]
       },
       {
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "matcher": "mcp__cindy_exec__Bash|Bash",
         "hooks": [
           {
@@ -512,28 +494,11 @@
         ]
       },
       {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-stop-marker.js\"",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "Edit|Write|MultiEdit|Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-chain-touch-marker.js\"",
-            "timeout": 3
-          }
-        ]
-      },
-      {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "matcher": "Bash|Read|Glob|Grep|Agent|mcp__.*",
         "hooks": [
           {
@@ -544,7 +509,10 @@
       },
       {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "matcher": "Bash|Read|Grep|Glob|mcp__.*",
         "hooks": [
           {
@@ -555,7 +523,10 @@
       },
       {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "matcher": "Edit|Write|MultiEdit|NotebookEdit",
         "hooks": [
           {
@@ -566,7 +537,10 @@
       },
       {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "matcher": "Bash|Read|Glob|Grep|Agent|Edit|Write|MultiEdit|NotebookEdit|mcp__.*",
         "hooks": [
           {
@@ -599,7 +573,10 @@
       },
       {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "hooks": [
           {
             "type": "command",
@@ -619,7 +596,10 @@
     "PostCompact": [
       {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "hooks": [
           {
             "type": "command",
@@ -631,7 +611,10 @@
     "CwdChanged": [
       {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "hooks": [
           {
             "type": "command",
@@ -643,7 +626,10 @@
     "StopFailure": [
       {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "hooks": [
           {
             "type": "command",
@@ -654,11 +640,14 @@
     ],
     "SubagentStop": [
       {
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "hooks": [
           {
             "type": "command",
-            "command": "( echo \"[$(date '+%Y-%m-%d %H:%M:%S')]\"; cat; echo \"---\" ) >> ~/.claude/logs/subagent-audit.log",
+            "command": "mkdir -p ~/.claude/logs && ( echo \"[$(date '+%Y-%m-%d %H:%M:%S')]\"; cat; echo \"---\" ) >> ~/.claude/logs/subagent-audit.log",
             "async": true
           }
         ]
@@ -675,23 +664,16 @@
         ]
       },
       {
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-chain-session-init.js\"",
-            "timeout": 3
-          }
-        ]
-      },
-      {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "hooks": [
           {
             "type": "command",
             "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/measure.py ensure-health",
-            "timeout": 15000,
+            "timeout": 15,
             "async": true
           },
           {
@@ -706,7 +688,10 @@
       },
       {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "matcher": "compact",
         "hooks": [
           {
@@ -717,26 +702,6 @@
       }
     ],
     "Stop": [
-      {
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-chain-verify-gate.js\"",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/review-writer-required-gate.js\"",
-            "timeout": 5
-          }
-        ]
-      },
       {
         "matcher": "*",
         "hooks": [
@@ -810,7 +775,10 @@
         ]
       },
       {
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "matcher": "*",
         "hooks": [
           {
@@ -832,7 +800,10 @@
         ]
       },
       {
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "matcher": "*",
         "hooks": [
           {
@@ -843,7 +814,10 @@
       },
       {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "hooks": [
           {
             "type": "command",
@@ -866,12 +840,15 @@
       },
       {
         "requiresTokenOptimizer": true,
-        "platforms": ["darwin", "linux"],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
         "hooks": [
           {
             "type": "command",
             "command": "bash \"{{CLAUDE_DIR}}/token-optimizer/hooks/python-launcher.sh\" \"{{CLAUDE_DIR}}/token-optimizer/hooks/run.py\" skills/token-optimizer/scripts/measure.py session-end-flush",
-            "timeout": 60000,
+            "timeout": 30,
             "async": true
           }
         ]

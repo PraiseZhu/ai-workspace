@@ -26,6 +26,7 @@ import {
   MANIFEST_SCAN_TIMEOUT_MS,
   WINDOWS_SCP_TIMEOUT_MS,
   acquireSingleInstanceLock,
+  buildCindyCloudDenySyncScript,
   applySyncDelta,
   buildNodeApplyDeltaSource,
   buildNodeScanSource,
@@ -1438,4 +1439,34 @@ test('document scan timeout leaves room for a loaded machine', () => {
   // 旧的 60s 上限把整轮同步打成 ATTENTION；这条断言就是防它被改回小值。
   assert.ok(MANIFEST_SCAN_TIMEOUT_MS >= 180_000, `manifest scan timeout too small: ${MANIFEST_SCAN_TIMEOUT_MS}`);
   assert.ok(MANIFEST_SCAN_TIMEOUT_MS > 60_000);
+});
+
+test('buildCindyCloudDenySyncScript writes Claude and Antigravity deny locks without proxy keys', () => {
+  const script = buildCindyCloudDenySyncScript(['Read(~/.config/agent-secret*/**)', 'Read(~/.config/Cindy*/**)'], { dryRun: true });
+  assert.match(script, /\.claude/);
+  assert.match(script, /antigravity-cli/);
+  assert.equal(script.includes('18080'), false);
+  assert.match(script, /DRY = True/);
+});
+
+test('syncModelGroupsOnlyDeviceAsync with syncDeny writes Claude and Antigravity deny locks into isolated denyHome', async (t) => {
+  const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-deny-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cindyDir = join(root, '.config', 'Cindy');
+  const ownerDir = join(cindyDir, 'owners', 'df571e02df2913aaa537');
+  mkdirSync(ownerDir, { recursive: true });
+  const dev = { id: 'cindy-cloud', sshHost: 'cindy-cloud', configDirs: [cindyDir] };
+  const runRemote = async (script, { input } = {}) => {
+    const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', input: input ?? '' });
+    return { ok: r.status === 0, stdout: r.stdout, stderr: r.stderr };
+  };
+  const res = await syncModelGroupsOnlyDeviceAsync(dev, { syncDeny: true, denyHome: root, runRemote });
+  assert.equal(res.error, undefined);
+  assert.equal(res.denyResults.length, 2);
+  const claudeCfg = JSON.parse(readFileSync(join(root, '.claude', 'settings.json'), 'utf8'));
+  const agyCfg = JSON.parse(readFileSync(join(root, '.gemini', 'antigravity-cli', 'settings.json'), 'utf8'));
+  assert.ok(claudeCfg.permissions.deny.includes('Read(~/.claude/cindy-long-lived-token*)'));
+  assert.ok(agyCfg.permissions.deny.includes('Read(~/.config/Cindy*/**)'));
+  assert.equal(JSON.stringify(claudeCfg).includes('18080'), false);
 });

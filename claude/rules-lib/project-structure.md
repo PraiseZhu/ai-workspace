@@ -82,7 +82,7 @@ When the user starts work that doesn't belong to any existing project:
 
 触发词：`新建项目`、`开个新项目`、`建个项目`、`建个 Project XXX`、`new project`、`create project`、`init project`
 
-详见 `~/.claude/skills/new-project/SKILL.md` 和 `~/.claude/rules/project-versioning.md`。
+详见 `~/.claude/skills/new-project/SKILL.md` 和 `~/.claude/rules-lib/project-versioning.md`。
 
 > ❌ 禁止手工 `mkdir + git init + cat > CLAUDE.md` 绕过 skill — 会漏 VERSIONING.md 和 registry 注册。
 > 任意失败 → 脚本自动回滚（rm -rf + jq 还原 registry）。

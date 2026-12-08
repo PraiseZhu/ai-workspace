@@ -8,8 +8,8 @@ const claudeDir = path.join(home, '.claude');
 const statusPath = path.join(claudeDir, 'state', 'workday-status.json');
 const pendingPath = path.join(claudeDir, 'state', 'harvest-pending.json');
 
-const aiAgentRoot = '/Users/praise/AI-Agent/Claude';
-const oldCloudDocsRoot = '/Users/praise/Library/Mobile Documents/com~apple~CloudDocs';
+const aiAgentRoot = path.join(os.homedir(), 'AI-Agent', 'Claude');
+const oldCloudDocsRoot = path.join(os.homedir(), 'Library', 'Mobile Documents', 'com~apple~CloudDocs');
 const oldIcloudRoot = path.join(oldCloudDocsRoot, 'Claude Code');
 
 function readJson(file) {

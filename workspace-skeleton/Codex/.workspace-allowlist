@@ -1,0 +1,20 @@
+# Codex 工作区（~/AI-Agent/Codex）顶层白名单
+system_dirs:
+  - ai-infra
+  - archive
+  - gitlab
+  - history
+  - plans
+  - plugins
+  - references
+  - reviews
+  - templates
+
+root_files:
+  - AGENTS.md
+  - README.md
+  - .gitignore
+  - .workspace-allowlist
+  - .DS_Store
+
+patterns: []

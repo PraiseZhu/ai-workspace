@@ -23,7 +23,7 @@ const path = require('path');
 const os = require('os');
 
 const SKILL_EVOLUTION_NOTE =
-  '/Users/praise/AI-Agent/Claude/capabilities/source/skills/claude-active/qa-hifi-demo/scripts/evolution-note.mjs';
+  path.join(os.homedir(), 'AI-Agent', 'Claude', 'capabilities', 'source', 'skills', 'claude-active', 'qa-hifi-demo', 'scripts', 'evolution-note.mjs');
 const LOG_FILE = path.join(os.homedir(), '.claude', 'state', 'case-ledger-trigger.jsonl');
 const MAX_PROMPT_LEN = 2000;
 

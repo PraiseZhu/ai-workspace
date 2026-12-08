@@ -39,7 +39,7 @@ process.stdin.on('end', () => {
     '  - 视频下载 → x-dl <URL>（工作区 bin/ 下的 CLI）\n' +
     '  - 推文内容 → 使用 tweet skill\n' +
     '\n' +
-    '参考：~/.claude/environment-reference.md「工具使用优先级」';
+    '参考：~/.claude/rules-lib/agent-dispatch-detail.md「X / Twitter 工具」';
 
   process.stderr.write(reason + '\n');
   process.stdout.write(JSON.stringify({

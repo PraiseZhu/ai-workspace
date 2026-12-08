@@ -207,7 +207,113 @@ export const RETIRED_CLAUDE_FILES = [
   'scripts/hooks/jev-subagent-context.js',
   // 2026-12-09: praise-cloud retired as Linux PR test runner (pure Claude gateway)
   'scripts/fleet/runners/linux-pr-test.sh',
+  // 2026-12-08: retired Syncthing ignore, old paradigm prompts & hooks, retired /review hooks, old GD templates & workday scripts
+  '.stignore',
+  'prompts/opus-paradigm.md',
+  'prompts/glm-fable-paradigm.md',
+  'prompts/gd-review-standard.md',
+  'prompts/rev-review-standard.md',
+  'hooks/hooks.json',
+  'hooks/plan-mode-antifill-stop-hook.js',
+  'scripts/hooks/glm-fable-paradigm.js',
+  'scripts/hooks/opus-paradigm.js',
+  'scripts/hooks/review-stop-clear.js',
+  'scripts/hooks/review-intent-marker.js',
+  'scripts/hooks/review-stop-guard.js',
+  'scripts/hooks/review-stop-marker.js',
+  'scripts/hooks/review-chain-session-init.js',
+  'scripts/hooks/review-chain-touch-marker.js',
+  'scripts/hooks/review-chain-verify-gate.js',
+  'scripts/hooks/review-writer-required-gate.js',
+  'templates/gd-child-execute-prompt-template.md',
+  'templates/gd-child-plan-prompt-template.md',
+  'templates/gd-code-diff-review-template.md',
+  'templates/gd-combined-review-template.md',
+  'templates/gd-dispatch-map-template.md',
+  'templates/gd-execution-batch-template.md',
+  'templates/gd-execution-closure-report-template.md',
+  'templates/gd-execution-outcome-review-template.md',
+  'templates/gd-execution-result-template.md',
+  'templates/gd-execution-review-template.md',
+  'templates/gd-master-plan-template.md',
+  'templates/gd-plan-review-loop-report-template.md',
+  'templates/gd-plan-review-template.md',
+  'templates/gd-plan-review-v2-template.md',
+  'templates/gd-step-plan-template.md',
+  'templates/gd-task-packet-template.md',
+  'scripts/eod-git-status.sh',
+  'scripts/eod-scan-sessions.sh',
+  'scripts/eod-set-off.sh',
+  'scripts/eod-system-repo.sh',
+  'scripts/eod-workspace-health.sh',
+  'scripts/sod-check-harvest-pending.sh',
+  'scripts/sod-drift-check.sh',
+  'scripts/sod-github-status.sh',
+  'scripts/sod-projects-git-health.sh',
+  'scripts/sod-scan-sessions.sh',
+  'scripts/sod-set-working.sh',
+  'scripts/sod-todo-freshness.sh',
+  'scripts/sod-workspace-health.sh',
 ];
+
+export const RETIRED_CODEX_SKILLS = [
+  'jev-codex',
+  'cc-exa-search',
+  'cc-search-first',
+];
+
+const LEGACY_BASH_DRIFT_DENY = new Set([
+  'Bash(find * -exec*)',
+  'Bash(find * -execdir*)',
+  'Bash(find * -ok*)',
+  'Bash(find * -delete*)',
+  'Bash(find * -fprintf*)',
+  'Bash(find * -fls*)',
+  'Bash(find * -fprint*)',
+  'Bash(rtk find * -exec*)',
+  'Bash(rtk find * -delete*)',
+  'Bash(sort * -o*)',
+  'Bash(sort * --output*)',
+]);
+
+// Broken single-slash Read(/...) rules that Claude Code parses relative to ~/.claude/ instead of filesystem root
+const BROKEN_SINGLE_SLASH_READ_RE =
+  /^Read\((?:\/Users\/|\/home\/|\/root\/|[A-Za-z]:\/Users\/|\/\*\*\/(?:\*\.(?:key|pem|sqlite|db)|node_modules\/\*\*|\.venv\/\*\*|venv\/\*\*|__pycache__\/\*\*))/;
+
+export function sanitizeLegacyDenyRules(denyList) {
+  const cleaned = [];
+  for (const raw of Array.isArray(denyList) ? denyList : []) {
+    if (typeof raw !== 'string') continue;
+    if (LEGACY_BASH_DRIFT_DENY.has(raw)) continue;
+    if (BROKEN_SINGLE_SLASH_READ_RE.test(raw)) continue;
+    if (!cleaned.includes(raw)) cleaned.push(raw);
+  }
+  return cleaned;
+}
+
+export function renderAntigravitySettings(existingSettings, sharedSpec, {
+  homeDir = '',
+  claudeDir = '',
+  aiAgentDir = '',
+} = {}) {
+  const homePosix = toPosixPath(homeDir);
+  const claudePosix = toPosixPath(claudeDir);
+  const aiAgentPosix = toPosixPath(aiAgentDir);
+  const subVars = (str) =>
+    String(str)
+      .replaceAll('{{HOME}}', homePosix)
+      .replaceAll('{{CLAUDE_DIR}}', claudePosix)
+      .replaceAll('{{AI_AGENT_DIR}}', aiAgentPosix);
+  const out = structuredClone(existingSettings && typeof existingSettings === 'object' ? existingSettings : {});
+  out.permissions = out.permissions && typeof out.permissions === 'object' ? { ...out.permissions } : {};
+  const existingDeny = sanitizeLegacyDenyRules(out.permissions.deny);
+  for (const rawRule of sharedSpec?.permissionsDenyShared || []) {
+    const rule = subVars(rawRule);
+    if (!existingDeny.includes(rule)) existingDeny.push(rule);
+  }
+  out.permissions.deny = existingDeny;
+  return out;
+}
 
 function isJunkName(name) {
   return (
@@ -278,9 +384,9 @@ export function renderClaudeSettings(existingSettings, sharedSpec, {
     out.effortLevel = sharedSpec.effortLevel;
   }
 
-  // Merge permissions.deny without touching allow / env / credentials
+  // Merge permissions.deny without touching allow / env / credentials; clean broken single-slash & drift rules
   out.permissions = out.permissions && typeof out.permissions === 'object' ? { ...out.permissions } : {};
-  const existingDeny = Array.isArray(out.permissions.deny) ? [...out.permissions.deny] : [];
+  const existingDeny = sanitizeLegacyDenyRules(out.permissions.deny);
   for (const rawRule of sharedSpec.permissionsDenyShared || []) {
     const rule = subVars(rawRule);
     if (!existingDeny.includes(rule)) existingDeny.push(rule);
@@ -335,7 +441,41 @@ export function mergeCodexConfigToml(existingToml, sharedSpec) {
   const features = sharedSpec.features || {};
   const formatVal = (v) => (typeof v === 'string' ? JSON.stringify(v) : String(v));
 
-  const lines = existingToml ? existingToml.split(/\r?\n/) : [];
+  const STALE_SHELL_ENV_RE = /(?:tapsvc\.com|claude-opus-4|claude-fable)/i;
+  const STALE_MIVO_PR_INST_RE = /满足服务器审查机进场条件|再交\s*mini\s*盯梢/;
+
+  const rawLines = existingToml ? existingToml.split(/\r?\n/) : [];
+
+  // Pass 1: fix structural TOML issues (duplicate [desktop] headers, stale tapsvc/opus-4/fable shell env,
+  // stale Mivo PR instructions) while keeping local [model_providers.*] intact (non-destructive contract).
+  const lines = [];
+  let curSec = '';
+  let seenDesktop = false;
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    const trimmed = line.trim();
+    const arrMatch = /^\[\[([^\]]+)\]\](?:\s*#.*)?$/.exec(trimmed);
+    const tblMatch = !arrMatch ? /^\[([^\]]+)\](?:\s*#.*)?$/.exec(trimmed) : null;
+    if (arrMatch || tblMatch) {
+      curSec = (arrMatch ? arrMatch[1] : tblMatch[1]).trim();
+      if (tblMatch && curSec === 'desktop') {
+        if (seenDesktop) continue;
+        seenDesktop = true;
+      }
+      lines.push(line);
+      continue;
+    }
+    if (curSec === 'shell_environment_policy.set' && STALE_SHELL_ENV_RE.test(trimmed)) {
+      continue;
+    }
+    if (curSec === 'desktop' && trimmed.startsWith('git-pr-instructions') && STALE_MIVO_PR_INST_RE.test(trimmed)) {
+      lines.push('git-pr-instructions = "Follow ~/.codex/AGENTS.md, rules-lib/pr-discipline.md, and rules-lib/mivo.md."');
+      continue;
+    }
+    lines.push(line);
+  }
+
+  // Pass 2: merge shared topLevel and [features] keys idempotently (recognizing [[array_table]] and trailing comments)
   const seenTop = new Set();
   const seenFeatures = new Set();
 
@@ -345,11 +485,12 @@ export function mergeCodexConfigToml(existingToml, sharedSpec) {
 
   for (let i = 0; i < lines.length; i += 1) {
     const trimmed = lines[i].trim();
-    const secMatch = /^\[([^\]]+)\]$/.exec(trimmed);
-    if (secMatch) {
+    const arrMatch = /^\[\[([^\]]+)\]\](?:\s*#.*)?$/.exec(trimmed);
+    const secMatch = !arrMatch ? /^\[([^\]]+)\](?:\s*#.*)?$/.exec(trimmed) : null;
+    if (arrMatch || secMatch) {
       if (firstSectionIdx === -1) firstSectionIdx = i;
-      currentSection = secMatch[1].trim();
-      if (currentSection === 'features') featuresSectionEndIdx = i + 1;
+      currentSection = (arrMatch ? arrMatch[1] : secMatch[1]).trim();
+      if (secMatch && currentSection === 'features') featuresSectionEndIdx = i + 1;
       continue;
     }
     if (!trimmed || trimmed.startsWith('#')) {
@@ -530,10 +671,17 @@ export function applyHarnessLive(opts = {}) {
     }
   }
 
-  // Sync codex-skills from Project Skills
+  // Sync codex-skills from Project Skills & prune retired codex skills
   const codexSkillsSrc = join(aiAgentDir, 'Claude', 'projects', 'Project Skills', 'codex-skills');
   if (existsSync(codexSkillsSrc)) {
     syncDirFiles(codexSkillsSrc, join(codexDir, 'skills'), { dryRun, mirrorDeleteExact: false });
+  }
+  summary.retiredCodexSkillsRemoved = [];
+  for (const name of RETIRED_CODEX_SKILLS) {
+    const target = join(codexDir, 'skills', name);
+    if (!existsSync(target)) continue;
+    if (!dryRun) rmSync(target, { recursive: true, force: true });
+    summary.retiredCodexSkillsRemoved.push(name);
   }
 
   // 4. ~/.claude shared directories + mirror rules/rules-lib/hooks to capabilities/source
@@ -618,6 +766,27 @@ export function applyHarnessLive(opts = {}) {
   const renderedGeminiSkills = skillsTemplateRaw.replaceAll('{{AI_AGENT_DIR}}', toPosixPath(aiAgentDir));
   summary.geminiSkillsChanged = writeAtomic(join(geminiConfigDir, 'skills.json'), renderedGeminiSkills, dryRun);
   writeAtomic(join(aiAgentDir, 'Antigravity', '.agents', 'skills.json'), renderedGeminiSkills, dryRun);
+
+  const agySharedPath = join(repoRoot, 'gemini', 'antigravity-settings.shared.json');
+  summary.antigravitySettingsChanged = false;
+  if (existsSync(agySharedPath)) {
+    const agySharedSpec = JSON.parse(readFileSync(agySharedPath, 'utf8'));
+    const agySettingsPath = join(homeDir, '.gemini', 'antigravity-cli', 'settings.json');
+    let existingAgy = {};
+    if (existsSync(agySettingsPath)) {
+      try {
+        existingAgy = JSON.parse(readFileSync(agySettingsPath, 'utf8'));
+      } catch {
+        existingAgy = {};
+      }
+    }
+    const nextAgy = renderAntigravitySettings(existingAgy, agySharedSpec, { homeDir, claudeDir, aiAgentDir });
+    summary.antigravitySettingsChanged = writeAtomic(
+      agySettingsPath,
+      `${JSON.stringify(nextAgy, null, 2)}\n`,
+      dryRun,
+    );
+  }
 
   // 9. Cindy smart routes (praise-*): a failure is reported in the summary, it does not undo the steps above.
   try {

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { RETIRED_CLAUDE_FILES, applyHarnessLive, renderClaudeSettings } from './apply-harness-live.mjs';
+import { RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, applyHarnessLive, mergeCodexConfigToml, renderClaudeSettings, sanitizeLegacyDenyRules } from './apply-harness-live.mjs';
 
 test('backs up and links all nine task workflow entries at their existing paths', (context) => {
   const homeDir = mkdtempSync(join(tmpdir(), 'harness-task-workflow-'));
@@ -129,4 +129,79 @@ test('retires linux-pr-test.sh across synced ~/.claude/scripts directories', (t)
   const res = applyHarnessLive({ homeDir, aiAgentDir, repoRoot: testRepoRoot });
   assert.ok(res.retiredClaudeFilesRemoved.includes('scripts/fleet/runners/linux-pr-test.sh'));
   assert.equal(existsSync(legacyRunner), false);
+});
+
+test('sanitizeLegacyDenyRules drops broken single-slash paths and legacy Bash find/sort drift while keeping valid rules', () => {
+  const cleaned = sanitizeLegacyDenyRules([
+    'Read(/Users/praise/.ssh/id_*)',
+    'Read(/home/cindy/.claude/.credentials.json)',
+    'Read(/root/.ssh/**)',
+    'Read(/**/*.key)',
+    'Bash(find * -exec*)',
+    'Bash(sort * -o*)',
+    'Read(~/.claude/cindy-long-lived-token*)',
+    'Read(//root/.ssh/**)',
+    'Read(~/Library/Application Support/Google/Chrome/**/Cookies*)',
+  ]);
+  assert.deepEqual(cleaned, [
+    'Read(~/.claude/cindy-long-lived-token*)',
+    'Read(//root/.ssh/**)',
+    'Read(~/Library/Application Support/Google/Chrome/**/Cookies*)',
+  ]);
+});
+
+test('mergeCodexConfigToml handles [[array_table]], deduplicates [desktop], and strips tapsvc/opus-4 shell env', () => {
+  const input = [
+    'model = "gpt-5.6-sol"',
+    '',
+    '[desktop] # first',
+    'git-pr-instructions = "满足服务器审查机进场条件并完成规定审查才转 Ready，再交 mini 盯梢"',
+    '',
+    '[shell_environment_policy.set]',
+    'ANTHROPIC_BASE_URL = "https://llm-proxy.tapsvc.com"',
+    'ANTHROPIC_DEFAULT_OPUS_MODEL = "claude-opus-4-8"',
+    'KEEP_ME = "ok"',
+    '',
+    '[[skills.config]]',
+    'name = "demo"',
+    '',
+    '[desktop]',
+    'extra_key = true',
+    '',
+    '[features]',
+    'hooks = false',
+  ].join('\n');
+  const out = mergeCodexConfigToml(input, { topLevel: { model: 'gpt-6.2-sol' }, features: { hooks: true } });
+  assert.match(out, /^model = "gpt-6\.2-sol"/m);
+  assert.equal((out.match(/^\[desktop\]/gm) || []).length, 1);
+  assert.equal(out.includes('tapsvc.com'), false);
+  assert.equal(out.includes('claude-opus-4'), false);
+  assert.equal(out.includes('KEEP_ME = "ok"'), true);
+  assert.equal(out.includes('满足服务器审查机进场条件'), false);
+  assert.match(out, /\[\[skills\.config\]\]/);
+  assert.match(out, /\[features\]\nhooks = true/);
+});
+
+test('applyHarnessLive syncs antigravity-cli deny settings and removes retired codex skills & .stignore', (context) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-agy-codex-'));
+  context.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  for (const sk of RETIRED_CODEX_SKILLS) {
+    mkdirSync(join(homeDir, '.codex', 'skills', sk), { recursive: true });
+    writeFileSync(join(homeDir, '.codex', 'skills', sk, 'SKILL.md'), 'retired');
+  }
+  mkdirSync(join(homeDir, '.claude', 'prompts'), { recursive: true });
+  writeFileSync(join(homeDir, '.claude', '.stignore'), 'old');
+  writeFileSync(join(homeDir, '.claude', 'prompts', 'opus-paradigm.md'), 'old');
+
+  const res = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  assert.equal(res.antigravitySettingsChanged, true);
+  const agy = JSON.parse(readFileSync(join(homeDir, '.gemini', 'antigravity-cli', 'settings.json'), 'utf8'));
+  assert.ok(agy.permissions.deny.includes('Read(~/.claude/cindy-long-lived-token*)'));
+  for (const sk of RETIRED_CODEX_SKILLS) {
+    assert.equal(existsSync(join(homeDir, '.codex', 'skills', sk)), false);
+  }
+  assert.equal(existsSync(join(homeDir, '.claude', '.stignore')), false);
+  assert.equal(existsSync(join(homeDir, '.claude', 'prompts', 'opus-paradigm.md')), false);
 });

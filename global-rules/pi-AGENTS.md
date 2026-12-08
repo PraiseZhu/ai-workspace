@@ -43,9 +43,7 @@ Claude 工具名由 Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关
 
 ## 派 sub / worker 模型（MANDATORY）
 
-`create_worker` / `create_workers` / 原生 `subagent` 默认不用 opus 或 fable；用户当次点名精确 model id 时可以用（2026-11-12 用户定，由「绝不能」改为默认；原因待补）（含 `claude-opus-*`、`opus`、`claude-fable-*`、`fable`）。
-
-派工统一传 Cindy 智能路由 `model_group`（`praise-*`，2026-12-02 用户定；传路由时由路由选模型，不受上一条「默认不用 opus」限制）：角色 → 路由的对应表和例外见 `~/.claude/rules/orca-model-routing.md`，路由定义在 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`，禁止凭记忆填模型。
+派工统一传 Cindy 智能路由 `model_group`（`praise-*`，2026-12-02 用户定）：角色 → 路由的对应表和例外见 `~/.claude/rules/orca-model-routing.md`，路由定义在 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`，禁止凭记忆填模型。未走路由时不用已废弃的 `claude-fable-*`；用户当次点名精确 model id 时改传 `agent` + `model` + `effort`。
 
 「Claude / 单审 / 用 Claude 审」不是模型 ID，不覆盖智能路由，照常传对应 `praise-*` 路由；用户当次点名精确 model id 时改传 `agent` + `model` + `effort`，不传 `model_group`。
 
@@ -92,7 +90,7 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 | 清理 claude | `claude-cleanup`（本机 Claude 缓存/日志；「清理分支」不触发） |
 | 创建 PR | `create-pr` |
 | 进展（消息以进展开头） | `pr-progress`（只汇总本会话负责的总 issue：出进度表和计划变化，表后说卡点和下一步，然后接着推进；只读的是脚本） |
-| 合并（消息就是「合并」，或「合并」后跟 PR 号 / 链接） | `pr-merge`（Mivo 仓 PR 交 Mini 合并伙伴；其他仓 PR 由本会话按原标准自己合，缺 GPT 单审或 e2e 先派 Orca 补齐，标准见 `rules-lib/pr-discipline.md`「合并」；「合并这两个文件」「合并分支冲突」不触发） |
+| 合并（消息就是「合并」，或「合并」后跟 PR 号 / 链接） | `pr-merge`（Mivo 仓 PR 交 Mini 合并伙伴；其他仓 PR 由本会话按原标准自己合，按 `local-review` 档位补齐审查（`praise-review`）或 e2e（`praise-e2e`），无该检查的仓补单审和 e2e，标准见 `rules-lib/pr-discipline.md`「合并」；「合并这两个文件」「合并分支冲突」不触发） |
 | 提交 PR、开 pr | `thread-to-pr`（读 `~/.claude/skills/thread-to-pr/pr.md` 的提交段；本机模式直接提交、开 PR 并跟进。`submit-pr` 已归档，不 invoke、不恢复；提交不等于授权合并） |
 | 提交代码 github、commit github、提交 github | `commit-github` |
 | 同步项目 github | `sync-github` |
@@ -127,7 +125,7 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 | 公众号、推文、微信文章、微信排版、草稿箱 | `wewrite` |
 | 抓推特、读推文、这条推特、tweet | `tweet` |
 | 用 goal skill 执行、goal、追求目标、目标模式 | `goal`（本轮动作是执行目标时；否定、讨论/引用不触发。立刻 Read `/Users/praise/.agents/skills/goal/SKILL.md`） |
-| 派 worker、create_worker、create_workers、派 sub | `orca-fanout`（派工传智能路由 `model_group`（`praise-*`），对应表见 `~/.claude/rules/orca-model-routing.md`，禁止凭记忆填模型；默认不用 opus/fable，用户当次点名除外） |
+| 派 worker、create_worker、create_workers、派 sub | `orca-fanout`（派工传智能路由 `model_group`（`praise-*`），对应表见 `~/.claude/rules/orca-model-routing.md`，禁止凭记忆填模型） |
 
 表中 skill 若 `~/.claude/skills/<name>/SKILL.md` 不存在：明说该 skill 不在 live，停止，不要用过期副本或其它名字顶替。
 

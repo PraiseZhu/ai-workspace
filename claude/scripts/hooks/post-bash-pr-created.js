@@ -16,8 +16,8 @@ const { pathToFileURL } = require('url');
 const MAX_STDIN = 1024 * 1024;
 const PR_URL_RE = /https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/;
 const CREATE_CMD_RE = /\bgh\s+pr\s+create\b/;
-const PYTHON = '/Users/praise/.pyenv/versions/3.13.12/bin/python3';
-const WATCH = '/Users/praise/AI-Agent/Claude/capabilities/source/tools/pr-lead-watch/watch.py';
+const PYTHON = fs.existsSync(path.join(os.homedir(), '.pyenv', 'versions', '3.13.12', 'bin', 'python3')) ? path.join(os.homedir(), '.pyenv', 'versions', '3.13.12', 'bin', 'python3') : 'python3';
+const WATCH = path.join(os.homedir(), 'AI-Agent', 'Claude', 'capabilities', 'source', 'tools', 'pr-lead-watch', 'watch.py');
 function resolveDefaultCindyDb() {
   const base =
     process.platform === 'win32'

@@ -13,6 +13,9 @@ const obsolete = [
   /Syncthing 同步/,
   /`m1-max`\/`m3max` 开发/,
   /\b(?:KEEL(?:_\w+)?|JEV(?:_\w+)?|pstack_start|pr_open|pr_wait|pr_threads|pr_status|pr_ready|report_mergeable|stopped_after_handoff|verify_current_head)\b/i,
+  /默认不用\s*opus/i,
+  /缺\s*GPT\s*单审/,
+  /praisetodesign-stack|zhuzan@xd\.com/,
 ];
 const roles = /第一主力|第二主力|只做交互入口/;
 

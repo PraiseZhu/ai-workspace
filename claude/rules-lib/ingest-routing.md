@@ -216,7 +216,7 @@ sources:
 - **所有入库链路必须遵循 `akb-ingest-gate.md` 入库门控标准**（7 项强制检查）
 - Claude 驱动的写入由 PreToolUse hook `akb-ingest-gate.js` 自动校验 G1-G2
 - Python 管线由 Curator 周日巡检兜底
-- `file-ingest` skill 处理本地文件入库（PDF/Word/PPT/Excel/HTML/图片/音频/ZIP 等 → markitdown 转换 → LLM 合成 → 自动归类 AKB）
+- 文档入库流程（按 `akb-ingest-gate.md` 执行） skill 处理本地文件入库（PDF/Word/PPT/Excel/HTML/图片/音频/ZIP 等 → markitdown 转换 → LLM 合成 → 自动归类 AKB）
 - `deep-research` skill Step 7d 已自动完成知识库建索引
-- `research-ingest` skill 仅在无前序评估、需要手动入知识库时使用
-- `project-ingest` skill 处理代码项目入库（自带工具库写入）
+- 研究笔记入库流程（按 `akb-ingest-gate.md` 执行） skill 仅在无前序评估、需要手动入知识库时使用
+- 项目入库流程（按 `akb-ingest-gate.md` 执行） skill 处理代码项目入库（自带工具库写入）
