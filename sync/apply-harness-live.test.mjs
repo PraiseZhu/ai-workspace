@@ -323,3 +323,44 @@ test('round-2 hardening: safe JSON errors (no raw secret leak), chmod 0644->0600
   assert.equal(resErr.antigravitySettingsError.includes(sentinel), false, 'error string must never include raw config contents');
   assert.match(resErr.antigravitySettingsError, /^invalid-json/);
 });
+
+test('round-3 TOML validator: accepts spaced dotted keys & array subtables, and rejects missing values & unclosed inline tables even without Python', async (context) => {
+  const { parseTomlStrict } = await import('./toml-validate.mjs');
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-r3-toml-'));
+  context.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+  const validComplex = [
+    'model = "gpt-5.6-sol"',
+    '[mcp_servers.demo]',
+    'env . REVIEW_EXAMPLE = "1"',
+    '',
+    '[[skills.config]]',
+    'name = "a"',
+    '[skills.config.meta]',
+    'enabled = true',
+    '',
+    '[[skills.config]]',
+    'name = "b"',
+    '[skills.config.meta]',
+    'enabled = false',
+  ].join('\n');
+  assert.doesNotThrow(() => parseTomlStrict(validComplex));
+  const mergedComplex = mergeCodexConfigToml(validComplex, { topLevel: { model: 'gpt-6.2-sol' }, features: { hooks: true } });
+  assert.doesNotThrow(() => parseTomlStrict(mergedComplex));
+  assert.equal(validateTomlSyntax(mergedComplex).ok, true);
+
+  assert.throws(() => parseTomlStrict('[mcp]\ncommand =\n'), /missing-toml-value/);
+  assert.throws(() => parseTomlStrict('[mcp]\ninline = { a = 1\n'), /inline-table/);
+  assert.throws(() => parseTomlStrict('[other]\nfoo = 1\nfoo = 2\n'), /duplicate-toml-key/);
+
+  const codexCfg = join(homeDir, '.codex', 'config.toml');
+  mkdirSync(dirname(codexCfg), { recursive: true });
+  const broken = '[mcp_servers.bad]\ncommand =\n';
+  writeFileSync(codexCfg, broken, 'utf8');
+  const res = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  assert.equal(res.codexConfigChanged, false);
+  assert.ok(res.codexConfigError, 'must report codexConfigError on missing TOML value');
+  assert.equal(readFileSync(codexCfg, 'utf8'), broken, 'must preserve original config.toml on validation failure');
+});

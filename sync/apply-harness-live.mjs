@@ -35,6 +35,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { applyModelGroups } from './apply-model-groups.mjs';
+import { parseTomlStrict } from './toml-validate.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(HERE, '..');
@@ -525,9 +526,14 @@ function scanTomlLineState(line, state) {
 }
 
 function extractTomlKey(trimmedLine) {
-  const m = /^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*))\s*=/.exec(trimmedLine);
+  const m = /^((?:(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*\.\s*)*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+))\s*=/.exec(trimmedLine);
   if (!m) return null;
-  return m[1] ?? m[2] ?? m[3];
+  const raw = m[1].trim();
+  if ((raw.startsWith('"') && raw.endsWith('"') && raw.indexOf('"', 1) === raw.length - 1) ||
+      (raw.startsWith("'") && raw.endsWith("'") && raw.indexOf("'", 1) === raw.length - 1)) {
+    return raw.slice(1, -1);
+  }
+  return raw;
 }
 
 function insertBeforeTrailingBlanks(items, item) {
@@ -642,58 +648,27 @@ function stripTomlComments(lines) {
 }
 
 export function validateTomlSyntax(tomlText) {
-  const rawLines = String(tomlText || '').split(/\r?\n/);
-  let state = { quote: null, brackets: 0 };
-  const seenTables = new Set();
-  let curKeys = new Set();
-
-  for (let idx = 0; idx < rawLines.length; idx += 1) {
-    const line = rawLines[idx];
-    const lineNo = idx + 1;
-    if (state.quote !== null || state.brackets > 0) {
-      state = scanTomlLineState(line, state);
-      continue;
-    }
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const arrMatch = /^\[\[([^\]]+)\]\](?:\s*#.*)?$/.exec(trimmed);
-    if (arrMatch) {
-      curKeys = new Set();
-      continue;
-    }
-    const tblMatch = /^\[([^\]]+)\](?:\s*#.*)?$/.exec(trimmed);
-    if (tblMatch) {
-      const name = tblMatch[1].trim();
-      if (seenTables.has(name)) {
-        return { ok: false, error: `duplicate-toml-table (line ${lineNo})` };
-      }
-      seenTables.add(name);
-      curKeys = new Set();
-      continue;
-    }
-    const key = extractTomlKey(trimmed);
-    if (key === null) {
-      return { ok: false, error: `invalid-toml-statement (line ${lineNo})` };
-    }
-    if (curKeys.has(key)) {
-      return { ok: false, error: `duplicate-toml-key (line ${lineNo})` };
-    }
-    curKeys.add(key);
-    state = scanTomlLineState(line, state);
-  }
-
-  if (state.quote !== null || state.brackets !== 0) {
-    return { ok: false, error: 'unclosed-toml-delimiter' };
-  }
-
+  // 1) If Python 3.11+ tomllib is available, run it as authoritative RFC TOML 1.0 check.
   const pyCheck = 'import sys\ntry:\n    import tomllib\nexcept ImportError:\n    sys.exit(42)\ntomllib.loads(sys.stdin.read())\n';
-  for (const bin of ['python3', 'python3.13', 'python3.12', 'python3.11', 'python']) {
+  let ranTomllib = false;
+  for (const bin of ['python3', 'python3.15', 'python3.14', 'python3.13', 'python3.12', 'python3.11', 'python']) {
     const r = spawnSync(bin, ['-c', pyCheck], { input: tomlText, encoding: 'utf8', timeout: 5000 });
     if (r.error && r.error.code === 'ENOENT') continue;
     if (r.status === 42) continue;
+    ranTomllib = true;
     if (r.status === 0) return { ok: true };
     const loc = /line\s+\d+(?:,\s*column\s+\d+)?/i.exec(String(r.stderr || r.stdout || ''));
     return { ok: false, error: loc ? `invalid-toml (${loc[0].toLowerCase()})` : 'invalid-toml' };
+  }
+
+  // 2) Pure-JS TOML 1.0 parser fallback (works identically when Python/tomllib is absent or isolated).
+  if (!ranTomllib) {
+    try {
+      parseTomlStrict(tomlText);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: String(err.message || 'invalid-toml').slice(0, 120) };
+    }
   }
   return { ok: true };
 }
