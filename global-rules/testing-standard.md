@@ -1,13 +1,13 @@
 # 测试标准与跨机 PR 验证纪律（唯一真源）
 
-> 2026-11-22 用户定（2026-12-02 用户定：作者机改为 `m3max` / `m4-pro`，新增 `cindy-linux` 层与电脑操控手测一节，PraiseZhu/ai-workspace#52）。结合 `xindong/mivo-canvas-plugin` 门禁与自动化验收仓 [`PraiseZhu/panoptes`](https://github.com/PraiseZhu/panoptes)（Argus 验收机）实测标准制定。任何推进 PR 的执行 Agent 必须在提审 / 转 Ready 前把测试用例、测试判据和跨机验证证据写清楚。
+> 2026-11-22 用户定（2026-12-02 用户定：作者机改为 `m3max` / `m4-pro`，新增 `cindy-linux` 层与电脑操控手测一节，PraiseZhu/ai-workspace#52；2026-12-09 用户定：`praise-cloud` 专职 Claude 网关不再跑测试，Linux 自动化回归由 GitHub Actions CI 承接、Linux 实机国模手测统一走 `cindy-cloud`）。结合 `xindong/mivo-canvas-plugin` 门禁与自动化验收仓 [`PraiseZhu/panoptes`](https://github.com/PraiseZhu/panoptes)（Argus 验收机）实测标准制定。任何推进 PR 的执行 Agent 必须在提审 / 转 Ready 前把测试用例、测试判据和跨机验证证据写清楚。
 
 ---
 
 ## 一、总原则：谁改代码，谁把测试用例与判据写到可复现
 
 1. **禁止空口验收**：任何推进 PR 的执行会话，在叫醒主控验收或把 Draft PR 转正式前，必须把每条验收标准（`SC<n>`）对应的具体测试用例、前置条件、操作步骤、预期结果与失败判据写完整。严禁写「功能正常」「体验流畅」「已自测通过」等无法判对错的空话，严禁留 `TODO`。
-2. **证据带命令与退出码**：PR 正文「验收对照」里的每一条「已验证」，都必须附上**实际运行的命令、运行所在设备（如 `m3max` / `praise-cloud` / `praise-playstation`）和退出码**。静态检查（`tsc` / `lint`）不能冒充运行验证。
+2. **证据带命令与退出码**：PR 正文「验收对照」里的每一条「已验证」，都必须附上**实际运行的命令、运行所在设备（如 `m3max` / `cindy-cloud` / `praise-playstation` / GitHub Actions）和退出码**。静态检查（`tsc` / `lint`）不能冒充运行验证。
 
 ---
 
@@ -47,23 +47,23 @@ Mivo 仓在 `docs/pr/<PR号>/review.md` 与 `docs/pr/<PR号>/qa.md`（`schema: m
 | 测试层级 | 执行设备 | 必跑内容与触发条件 | 执行方式与护栏 |
 |---|---|---|---|
 | **第 1 级：作者机快速门禁**<br>（每次提交必跑） | 作者所在 Mac（`m3max` 或 `m4-pro`） | 改动关联的定向单测（`npm run test:unit -- <相关文件>`）、类型检查（`tsc --noEmit`）、Lint、交接文档校验（如 Mivo `node scripts/pr-handoff/check.mjs --pr <号>`） | 本机工作树直接跑，单次命令加超时保护（≤280 秒） |
-| **第 2 级：Linux 云端隔离测试**<br>（涉后端逻辑 / 沙盒 / BFF / 探针 / 全量回归时必跑） | **`praise-cloud`**<br>（Ubuntu Linux） | 全量 `unit` + `contract` 回归、Linux `bwrap` 沙盒隔离测试、BFF 服务端接口测试、Panoptes 验收探针校验、Linux 无头 Chrome / Playwright 冒烟 | 在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run cloud --ref <分支或SHA> --cmd "<命令>"`（见下方「跨机送测统一入口」）。**硬护栏**：因机器为 4 vCPU / 31GB 内存并兼任模型网关（PR 测试区锁 2 核 / 4.5GB），云端执行器 `/usr/local/bin/run-pr-test` 经 `flock /tmp/cloud-pr-test.lock` **单槽串行排队**（最多等 10 分钟），结束后自动清理 `/tmp/pr-test-*` 临时目录 |
+| **第 2 级：Linux 隔离回归与实机手测**<br>（涉后端逻辑 / 沙盒 / BFF / 探针 / 全量回归或 Linux 界面时必跑） | **GitHub Actions Linux CI**（自动回归）<br>**`cindy-cloud`**（国模桌面手测） | 全量 `unit` + `contract` 回归、Linux 沙盒与 BFF/探针自动化门禁由 GitHub Actions Ubuntu Runner 执行；需 Linux 实机界面验证（`cindy-linux` 层）时统一派 `cindy-cloud` `:99` 桌面（只用国模 `praise-handtest`） | 推 Draft PR 触发 GitHub Actions CI；Linux 实机手测见第五节 `handtest-cindy-cloud.sh`。**硬红线**：2026-12-09 起 `praise-cloud` 纯作 Claude 订阅主力网关，严禁往 `praise-cloud` 派发任何测试 |
 | **第 3 级：Windows 跨平台与浏览器实机测试**<br>（涉文件路径 / 进程调用 / 打包脚本 / 画布渲染 / Windows 兼容时必跑） | **`praise-playstation`**<br>（Windows 11，16C24T / 64GB） | Windows 路径分隔符与 CRLF 兼容单测分片、`bash cindyplugin/build.sh` 插件打包验证、Chrome 真浏览器夹具测试（如 `kv-write-lock-browser.mjs`、`ai-generation-status.browser.mjs`）、`cindy-windows` 层实机冒烟 | 在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run win --ref <分支或SHA> --cmd "<命令>"`；需要在 Windows 上交互排查时再 `send_to_session` 派到 `Playstation`。**硬护栏**：严禁触碰或解锁 Windows 定位锁（`LocationLock`）；执行器的锁和临时目录在 `D:/Users/praise/_tmp/fleet-pr-test/`，不放进 `AI-Agent` 顶层 |
 
-### 跨机送测统一入口（2026-11-22 起）
+### Windows 跨机送测统一入口（2026-12-09 收口为纯 Windows）
 
 ```bash
 # 在作者 Mac（m3max / m4-pro）的仓库目录里执行；--ref 默认 HEAD，--cmd 默认 npm run test:unit
-bash ~/.claude/scripts/fleet/fleet-pr-test.sh run both --ref <分支或SHA> --cmd "npm run test:unit -- <测试文件>"
-bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck both   # 体检两台测试机
+bash ~/.claude/scripts/fleet/fleet-pr-test.sh run win --ref <分支或SHA> --cmd "npm run test:unit -- <测试文件>"
+bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck win   # 体检 Windows 测试机
 ```
 
-- 脚本把 `<ref>` 的文件树打成一个独立快照提交（git bundle）传到测试机，测试机不需要 GitHub 登录，也不受 `ssh praise-cloud` 在各台 Mac 上以 root 还是 ubuntu 登录的影响。快照提交以测试机底仓那一版为父提交（只传改动），取不到底仓那一版时没有父提交（传完整包），所以 Git 历史只有一两层，不是真实提交历史；依赖完整 Git 历史的测试（如按提交记录生成内容）不要用跨机送测，改在作者 Mac 或 CI 上跑。快照包放在测试账号的私有临时目录，跑完即删。
+- 脚本把 `<ref>` 的文件树打成一个独立快照提交（git bundle）传到 Windows 测试机，测试机不需要 GitHub 登录。快照提交以测试机底仓那一版为父提交（只传改动），取不到底仓那一版时没有父提交（传完整包），所以 Git 历史只有一两层，不是真实提交历史；依赖完整 Git 历史的测试（如按提交记录生成内容）不要用跨机送测，改在作者 Mac 或 CI 上跑。快照包放在测试账号的私有临时目录，跑完即删。
 - 退出码：`0` 全部通过，`1` 有测试失败，`2` 参数错误，`3` 测试没跑成（打包、传输或连接失败，测试机排队超时或磁盘不足）。完整日志存在 `<仓>/_tmp/fleet-pr-test/`，终端只显示每台机器最后 40 行和一行结论。
 - PR 正文「已验证」按本节要求写：运行设备、`fleet-pr-test.sh` 命令和退出码。
 - 执行器真源在 `PraiseZhu/ai-workspace` 的 `claude/scripts/fleet/runners/`，由同步管家装到测试机，不在测试机上手改；旧的云端调用方式（带 `--repo`、`--ref` 参数直接调云端执行器）和放在 Windows `AI-Agent` 顶层 `scripts` 目录里的旧执行器都已停用。
 
-### 什么时候必须同时跑齐 `praise-cloud` + `praise-playstation`？
+### 什么时候必须同时跑齐 Linux（GitHub CI / `cindy-cloud`）+ `praise-playstation`？
 
 - 改动了跨平台脚本（Node `spawn`/`exec`、Shell 打包、路径拼接、文件锁、Git 工作树操作）；
 - 改动了画布渲染、WebGL/Canvas2D、本地存储写锁（KV lock）或插件宿主桥接；

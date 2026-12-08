@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { applyHarnessLive, renderClaudeSettings } from './apply-harness-live.mjs';
+import { RETIRED_CLAUDE_FILES, applyHarnessLive, renderClaudeSettings } from './apply-harness-live.mjs';
 
 test('backs up and links all nine task workflow entries at their existing paths', (context) => {
   const homeDir = mkdtempSync(join(tmpdir(), 'harness-task-workflow-'));
@@ -114,4 +114,19 @@ test('removes retired hooks from a group that also contains CodeIsland', () => {
       { matcher: 'local', hooks: [codeIslandHook] },
     ],
   });
+});
+
+test('retires linux-pr-test.sh across synced ~/.claude/scripts directories', (t) => {
+  assert.ok(RETIRED_CLAUDE_FILES.includes('scripts/fleet/runners/linux-pr-test.sh'));
+  const root = mkdtempSync(join(tmpdir(), 'harness-retired-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const homeDir = join(root, 'home');
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const legacyRunner = join(homeDir, '.claude', 'scripts', 'fleet', 'runners', 'linux-pr-test.sh');
+  mkdirSync(dirname(legacyRunner), { recursive: true });
+  writeFileSync(legacyRunner, '#!/usr/bin/env bash\necho legacy\n');
+  const testRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const res = applyHarnessLive({ homeDir, aiAgentDir, repoRoot: testRepoRoot });
+  assert.ok(res.retiredClaudeFilesRemoved.includes('scripts/fleet/runners/linux-pr-test.sh'));
+  assert.equal(existsSync(legacyRunner), false);
 });

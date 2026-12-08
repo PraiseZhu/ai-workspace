@@ -685,7 +685,7 @@ test('pre-agent-model-tier accepts full gateway model IDs and sonnet->opus gatew
   assert.match(orcaGate.routesSummary(null), /读取失败/);
 });
 
-test('gateway roster includes praise-cloud (with runner) and bwh-la (harness-only), disjoint from the 5 workstations', () => {
+test('gateway roster includes praise-cloud and bwh-la (both harness-only, no test runner), disjoint from the 5 workstations', () => {
   assert.deepEqual(
     GATEWAY_DEVICES.map((g) => g.id),
     ['praise-cloud', 'bwh-la'],
@@ -695,15 +695,10 @@ test('gateway roster includes praise-cloud (with runner) and bwh-la (harness-onl
     assert.equal(fleetIds.has(gw.id), false);
     assert.equal(gw.serviceUser, 'cindy');
     assert.equal(gw.aiAgentDir, '/home/cindy/AI-Agent');
-    if (gw.id === 'praise-cloud') {
-      assert.ok(gw.testRunner);
-      assert.equal(existsSync(join(REPO_ROOT, gw.testRunner.src)), true);
-    } else {
-      assert.equal(gw.testRunner, null);
-      const finScript = buildGatewayFinalizeScript(gw);
-      assert.match(finScript, /apply-harness-live\.mjs/);
-      assert.doesNotMatch(finScript, /install -o root|run-pr-test/);
-    }
+    assert.equal(gw.testRunner, null);
+    const finScript = buildGatewayFinalizeScript(gw);
+    assert.match(finScript, /apply-harness-live\.mjs/);
+    assert.doesNotMatch(finScript, /install -o root|run-pr-test/);
   }
   const opts = parseCliArgs(['gateway', '--dry-run']);
   assert.equal(opts.mode, 'gateway');
@@ -776,8 +771,11 @@ test('gateway repo sync script moves a snapshot aside once, fast-forwards clean 
   assert.equal(readFileSync(join(repoDir, 'rules.md'), 'utf8'), 'edited on the gateway\n');
 });
 
-test('gateway finalize script installs the root-run test runner only from the sync machine upload, never the service checkout', () => {
-  const [cloud] = GATEWAY_DEVICES;
+test('gateway finalize script installs an optional root-run test runner only from the sync machine upload, never the service checkout', () => {
+  const cloud = {
+    ...GATEWAY_DEVICES[0],
+    testRunner: { src: 'claude/scripts/fleet/runners/example-pr-test.sh', dst: '/usr/local/bin/run-pr-test', user: 'ubuntu' },
+  };
   const stagePath = '/tmp/fleet-gateway-sync-1-2/runner.sh';
   const lines = buildGatewayFinalizeScript(cloud, { runnerStagePath: stagePath }).split('\n');
   assert.equal(lines[0], 'set -e');
@@ -807,7 +805,8 @@ test('gateway finalize script surfaces a runner install failure after the harnes
   fake('sudo', 'while [ $# -gt 0 ]; do case "$1" in -n|-H) shift ;; -u|-o|-g) shift 2 ;; *) break ;; esac; done\nexec "$@"');
   fake('node', 'echo \'{"claudeFilesUpdated":0,"claudeSettingsChanged":false,"agentsSkillLinks":53}\'');
   fake('install', 'echo "install: cannot create regular file" >&2; exit 1');
-  const script = buildGatewayFinalizeScript(GATEWAY_DEVICES[0], { runnerStagePath: join(root, 'runner.sh') });
+  const gwWithRunner = { ...GATEWAY_DEVICES[0], testRunner: { src: 'example.sh', dst: '/usr/local/bin/run-pr-test', user: 'ubuntu' } };
+  const script = buildGatewayFinalizeScript(gwWithRunner, { runnerStagePath: join(root, 'runner.sh') });
   let error = null;
   try {
     execFileSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
@@ -922,7 +921,6 @@ test('gateway finalize plan keeps newer gateway repos, still applies rules, and 
 
 const FLEET_SCRIPTS = [
   'claude/scripts/fleet/fleet-pr-test.sh',
-  'claude/scripts/fleet/runners/linux-pr-test.sh',
   'claude/scripts/fleet/runners/win-pr-test.sh',
 ];
 
@@ -940,7 +938,7 @@ test('fleet test scripts brace every variable written right before non-ASCII tex
   assert.deepEqual(hits, [], `write \${name} before non-ASCII text (bash 3.2 reads it as part of the name):\n${hits.join('\n')}`);
 });
 
-// Shared fixture: run the real fleet-pr-test.sh against a fake praise-cloud (a stub ssh on PATH).
+// Shared fixture: run the real fleet-pr-test.sh against a fake Windows runner (stub ssh/scp on PATH).
 function makeFleetRunFixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'fleet-pr-test-run-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -954,33 +952,32 @@ function makeFleetRunFixture(t) {
   git('add', 'a.txt');
   git('commit', '-q', '-m', 'init');
 
-  // The stub answers the four remote calls run_cloud makes.
+  // The stub answers the remote calls run_win sends via stdin to praise-win-bash plus scp.
   const bin = join(root, 'bin');
   mkdirSync(bin);
   writeFileSync(
     join(bin, 'ssh'),
     [
       '#!/bin/sh',
-      'for last; do :; done',
-      'case "$last" in',
+      'cmd=$(cat)',
+      'case "$cmd" in',
       '  *--base-head*) exit 0 ;;',
-      '  *mktemp*) echo /tmp/fleet-pr-test-stub ;;',
-      '  *"cat >"*) cat >/dev/null ;;',
+      '  *"mkdir -p"*) exit 0 ;;',
       '  *--bundle*) echo "stub runner exit=$STUB_RUNNER_RC"; exit "$STUB_RUNNER_RC" ;;',
-      '  *"rm -rf"*) exit 0 ;;',
-      '  *) echo "unexpected remote command: $last" >&2; exit 99 ;;',
+      '  *) echo "unexpected remote command: $cmd" >&2; exit 99 ;;',
       'esac',
       '',
     ].join('\n'),
     { mode: 0o755 },
   );
+  writeFileSync(join(bin, 'scp'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 
   // /bin/bash on purpose: on macOS it is bash 3.2, the shell behind both failures fixed on 2026-11-23.
   const locale = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
-  const run = ({ runnerRc = 0, extraEnv = {} } = {}) =>
+  const run = ({ target = 'win', runnerRc = 0, extraEnv = {} } = {}) =>
     spawnSync(
       '/bin/bash',
-      [join(REPO_ROOT, 'claude/scripts/fleet/fleet-pr-test.sh'), 'run', 'cloud', '--repo-dir', repo, '--ref', 'HEAD', '--cmd', 'true'],
+      [join(REPO_ROOT, 'claude/scripts/fleet/fleet-pr-test.sh'), 'run', target, '--repo-dir', repo, '--ref', 'HEAD', '--cmd', 'true'],
       {
         encoding: 'utf8',
         timeout: 120000,
@@ -990,7 +987,7 @@ function makeFleetRunFixture(t) {
           LANG: locale,
           LC_ALL: locale,
           TMPDIR: root,
-          FLEET_CLOUD_HOST: 'stub-cloud',
+          FLEET_WIN_BASH_HOST: 'stub-win',
           STUB_RUNNER_RC: String(runnerRc),
           ...extraEnv,
         },
@@ -1001,23 +998,33 @@ function makeFleetRunFixture(t) {
 
 const POSIX_BASH_ONLY = { skip: process.platform === 'win32' && 'author-Mac entry; needs a POSIX /bin/bash' };
 
-test('fleet-pr-test run returns the runner verdict as its exit code under a UTF-8 locale', POSIX_BASH_ONLY, (t) => {
+test('fleet-pr-test run win returns the runner verdict as its exit code under a UTF-8 locale', POSIX_BASH_ONLY, (t) => {
   const { git, run } = makeFleetRunFixture(t);
 
   const pass = run({ runnerRc: 0 });
   assert.equal(pass.status, 0, `runner exit 0 should give exit 0, got ${pass.status}\n${pass.stdout}\n${pass.stderr}`);
-  assert.match(pass.stdout, /cloud=PASS/);
+  assert.match(pass.stdout, /win=PASS/);
 
   const fail = run({ runnerRc: 1 });
   assert.equal(fail.status, 1, `runner exit 1 should give exit 1, got ${fail.status}\n${fail.stdout}\n${fail.stderr}`);
-  assert.match(fail.stdout, /cloud=FAIL\(1\)/);
+  assert.match(fail.stdout, /win=FAIL\(1\)/);
 
   // A runner that never got to run the tests (queue timeout / disk guard) is a no-run (3), not a test failure.
   const blocked = run({ runnerRc: 4 });
   assert.equal(blocked.status, 3, `runner exit 4 should give exit 3, got ${blocked.status}\n${blocked.stdout}\n${blocked.stderr}`);
-  assert.match(blocked.stdout, /cloud=FAIL\(4\)/);
+  assert.match(blocked.stdout, /win=FAIL\(4\)/);
 
   assert.equal(git('for-each-ref', 'refs/heads/fleet-pr-test'), '', 'the temporary snapshot branch must be deleted');
+});
+
+test('fleet-pr-test rejects retired cloud/both targets with exit 2 and clear migration guidance', POSIX_BASH_ONLY, (t) => {
+  const { run } = makeFleetRunFixture(t);
+  for (const retired of ['cloud', 'both']) {
+    const res = run({ target: retired });
+    assert.equal(res.status, 2, `${retired} should exit 2, got ${res.status}\n${res.stderr}`);
+    assert.match(res.stderr, /praise-cloud 已不再跑 PR 测试/);
+    assert.match(res.stderr, /handtest-cindy-cloud\.sh/);
+  }
 });
 
 test('fleet-pr-test never exits 0 when bash aborts it midway', POSIX_BASH_ONLY, (t) => {
@@ -1030,7 +1037,7 @@ test('fleet-pr-test never exits 0 when bash aborts it midway', POSIX_BASH_ONLY, 
   const aborted = run({ extraEnv: { BASH_ENV: bashEnv } });
   assert.match(aborted.stderr, /fleet_test_unset_on_purpose: unbound variable/, 'the injected abort must fire');
   assert.equal(aborted.status, 1, `an aborted run must exit 1, got ${aborted.status}\n${aborted.stdout}\n${aborted.stderr}`);
-  assert.doesNotMatch(aborted.stdout, /cloud=PASS/);
+  assert.doesNotMatch(aborted.stdout, /win=PASS/);
   if (process.platform === 'darwin') {
     // Only bash 3.2 loses the status, so only there does the guard itself have to speak up.
     assert.match(aborted.stderr, /脚本中途异常退出/);
@@ -1119,7 +1126,8 @@ test('a legacy runner link that cannot be made on the gateway warns but does not
   fake('install', 'exit 0');
   fake('mkdir', 'exit 0');
   fake('ln', 'echo "ln: Permission denied" >&2; exit 1');
-  const script = buildGatewayFinalizeScript(GATEWAY_DEVICES[0], { runnerStagePath: join(root, 'runner.sh') });
+  const gwWithRunner = { ...GATEWAY_DEVICES[0], testRunner: { src: 'example.sh', dst: '/usr/local/bin/run-pr-test', user: 'ubuntu' } };
+  const script = buildGatewayFinalizeScript(gwWithRunner, { runnerStagePath: join(root, 'runner.sh') });
   const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
   assert.equal(r.status, 0, `a failing legacy link must not fail the finalize step\n${r.stderr}`);
   assert.equal(r.stdout.trim().split('\n').pop(), '{"claudeFilesUpdated":0,"claudeSettingsChanged":false,"agentsSkillLinks":53}');
@@ -1160,7 +1168,7 @@ test('the gateway runner counts as installed only after the finalize step succee
 });
 
 test('fleet-pr-test rejects an option without a value with exit 2', POSIX_BASH_ONLY, () => {
-  const r = spawnSync('/bin/bash', [join(REPO_ROOT, 'claude/scripts/fleet/fleet-pr-test.sh'), 'run', 'cloud', '--ref'], {
+  const r = spawnSync('/bin/bash', [join(REPO_ROOT, 'claude/scripts/fleet/fleet-pr-test.sh'), 'run', 'win', '--ref'], {
     encoding: 'utf8',
     timeout: 30000,
   });

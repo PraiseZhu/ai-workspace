@@ -11,7 +11,7 @@
  *   5. praise-playstation (Windows PC, priority 5)
  * Plus harness-only rule sync to remote model gateways `praise-cloud` and `bwh-la` (GATEWAY_DEVICES): the two
  * rule repos arrive by `git bundle` and `apply-harness-live` runs as the gateway service user (`cindy`).
- * Gateways never join workspace/Obsidian scopes; only `praise-cloud` installs the Linux PR test runner.
+ * Gateways never join workspace/Obsidian scopes; neither gateway installs a PR test runner.
  * Every apply-harness-live run gets `--device <id>`, so it writes that device's Cindy smart routes (`praise-*`).
  * CindyCloud (MODEL_GROUPS_ONLY_DEVICES) gets only its smart routes, read and written over SSH without Node there.
  *
@@ -101,7 +101,7 @@ export const FLEET_DEVICES = [
 
 // Remote model gateways: harness-only targets. Sessions whose model runs on a gateway load the gateway service
 // user's ~/.claude rules, so the two rule repos are bundled there (no GitHub credentials needed) and
-// apply-harness-live runs as that user. The Linux PR test runner is installed in the same pass.
+// apply-harness-live runs as that user.
 export const GATEWAY_DEVICES = [
   {
     id: 'praise-cloud',
@@ -110,11 +110,7 @@ export const GATEWAY_DEVICES = [
     serviceUser: 'cindy',
     aiAgentDir: '/home/cindy/AI-Agent',
     stageDir: '/tmp/fleet-gateway-sync',
-    testRunner: {
-      src: 'claude/scripts/fleet/runners/linux-pr-test.sh',
-      dst: '/usr/local/bin/run-pr-test',
-      user: 'ubuntu',
-    },
+    testRunner: null,
   },
   {
     id: 'bwh-la',
