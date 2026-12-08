@@ -83,32 +83,29 @@ remote_base_head() {
 # - 本机有（或能从 origin 取到）该机底仓那一版：快照以底仓为父提交，只打改动过的文件（增量包，通常很小）
 # - 否则无父提交，打完整文件树（完整包，不依赖测试机底仓）
 make_snapshot_for() {
-  local t="$1" sha="$2" base="$3"
-  local tree parent=() range="" kind="完整包"
+  local t="$1" sha="$2" base="$3" out="$WORK/snap-$1.bundle" tree snap kind="完整" parent=() args=()
   tree=$(git -C "$REPO_DIR" rev-parse "${sha}^{tree}")
   if [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then
     if ! git -C "$REPO_DIR" cat-file -e "${base}^{commit}" 2>/dev/null; then
-      git -C "$REPO_DIR" fetch --quiet origin "$base" 2>/dev/null || true
+      # 本机还没拉到底仓那一版：从 origin 只取这一个提交（只写 FETCH_HEAD，不动任何分支），取不到就打完整包
+      git -C "$REPO_DIR" fetch -q --no-tags origin "$base" >/dev/null 2>&1 || true
     fi
     if git -C "$REPO_DIR" cat-file -e "${base}^{commit}" 2>/dev/null; then
       parent=(-p "$base")
-      range="^$base"
-      kind="增量包"
+      kind="增量"
     fi
   fi
-  local snap
   snap=$(GIT_AUTHOR_NAME=fleet-pr-test GIT_AUTHOR_EMAIL=fleet-pr-test@localhost \
     GIT_COMMITTER_NAME=fleet-pr-test GIT_COMMITTER_EMAIL=fleet-pr-test@localhost \
     git -C "$REPO_DIR" commit-tree "$tree" ${parent[@]+"${parent[@]}"} -m "fleet-pr-test snapshot of $sha") ||
     die 3 "生成快照提交失败"
   TMP_BRANCH="fleet-pr-test/$$-$t"
   git -C "$REPO_DIR" branch -f "$TMP_BRANCH" "$snap" >/dev/null
-  if [ -n "$range" ]; then
-    git -C "$REPO_DIR" bundle create "$WORK/snap-$t.bundle" "$range" "$TMP_BRANCH" >/dev/null 2>&1 ||
-      die 3 "打包增量快照失败"
-  else
-    git -C "$REPO_DIR" bundle create "$WORK/snap-$t.bundle" "$TMP_BRANCH" >/dev/null 2>&1 ||
-      die 3 "打包完整快照失败"
+  args=("refs/heads/$TMP_BRANCH")
+  if [ "$kind" = "增量" ]; then args+=("^$base"); fi
+  if ! git -C "$REPO_DIR" bundle create "$out" "${args[@]}" >/dev/null 2>"$WORK/bundle.err"; then
+    cat "$WORK/bundle.err" >&2
+    die 3 "打包失败"
   fi
   git -C "$REPO_DIR" branch -D "$TMP_BRANCH" >/dev/null 2>&1 || true
   TMP_BRANCH=""
@@ -144,7 +141,7 @@ cmd_run() {
       *) die 2 "未知参数：$1" ;;
     esac
   done
-  local targets
+  local targets t kind
   targets=$(targets_of "$target")
   [[ "$timeout" =~ ^[0-9]+$ ]] || die 2 "--timeout 必须是秒数（收到：${timeout}）"
   REPO_DIR=$(git -C "${repo_arg:-$PWD}" rev-parse --show-toplevel 2>/dev/null) || die 2 "不是 git 仓：${repo_arg:-$PWD}"

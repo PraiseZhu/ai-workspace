@@ -921,6 +921,7 @@ test('gateway finalize plan keeps newer gateway repos, still applies rules, and 
 
 const FLEET_SCRIPTS = [
   'claude/scripts/fleet/fleet-pr-test.sh',
+  'claude/scripts/fleet/orphan-chrome-check.sh',
   'claude/scripts/fleet/runners/win-pr-test.sh',
 ];
 

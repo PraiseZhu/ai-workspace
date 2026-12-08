@@ -60,7 +60,7 @@ function runCheck({
         'prev=""',
         'for a in "$@"; do',
         '  if [ "$prev" = "-o" ]; then prev=""; continue; fi',
-        '  case "$a" in -o) prev="-o" ;; *) if [ -z "$host" ]; then host="$a"; fi ;; esac',
+        '  case "$a" in -o) prev="-o" ;; --) ;; *) if [ -z "$host" ]; then host="$a"; fi ;; esac',
         '  last="$a"',
         'done',
         'case "$host" in',
@@ -85,7 +85,9 @@ function runCheck({
       encoding: 'utf8',
       env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, ...env },
     });
-    return { status: res.status, stdout: res.stdout, stderr: res.stderr, sshArgs: readFileSync(argsLog, 'utf8') };
+    let sshArgs = '';
+    try { sshArgs = readFileSync(argsLog, 'utf8'); } catch {}
+    return { status: res.status, stdout: res.stdout, stderr: res.stderr, sshArgs };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -233,6 +235,23 @@ test('账号不存在：退出 2，不当成没有遗留', () => {
   const r = runCheck({ noUser: true });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /检查没做成/);
+});
+
+test('ORPHAN_CHROME_TARGETS 为纯空白、含通配符或主机以短横线开头：退出 2，不假绿', () => {
+  const blank = runCheck({ env: { ORPHAN_CHROME_TARGETS: '   ' } });
+  assert.equal(blank.status, 2, blank.stdout + blank.stderr);
+  assert.match(blank.stderr, /为空/);
+  assert.equal(blank.sshArgs, '');
+
+  const glob = runCheck({ env: { ORPHAN_CHROME_TARGETS: '*:cindy' } });
+  assert.equal(glob.status, 2, glob.stdout + glob.stderr);
+  assert.match(glob.stderr, /主机别名不合法/);
+  assert.equal(glob.sshArgs, '');
+
+  const dash = runCheck({ env: { ORPHAN_CHROME_TARGETS: '-oProxyCommand=x:cindy' } });
+  assert.equal(dash.status, 2, dash.stdout + dash.stderr);
+  assert.match(dash.stderr, /主机别名不合法/);
+  assert.equal(dash.sshArgs, '');
 });
 
 test('脚本只读：不含 kill / pkill', () => {

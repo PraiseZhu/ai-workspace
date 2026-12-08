@@ -42,7 +42,7 @@ check_one() {
   local HOST="$1" CHECK_USER="$2"
 
   case "$HOST" in
-    '' | *[!A-Za-z0-9._-]*)
+    '' | -* | *[!A-Za-z0-9._-]*)
       echo "遗留浏览器检查没做成：主机别名不合法（收到：${HOST}）" >&2
       return 2
       ;;
@@ -61,7 +61,7 @@ check_one() {
   REMOTE_CMD="u=\$(id -u ${CHECK_USER}) && ps -e -o uid=,pid=,ppid=,etimes=,rss=,args= && echo \"${END_MARK} \$u\""
 
   set +e
-  PS_OUT="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "$REMOTE_CMD" 2>&1)"
+  PS_OUT="$(ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$HOST" "$REMOTE_CMD" 2>&1)"
   SSH_RC=$?
   set -e
 
@@ -129,7 +129,10 @@ EOF_RES
 
 HAS_ORPHAN=0
 HAS_ERROR=0
+CHECKED=0
+set -f
 for spec in $TARGETS; do
+  CHECKED=$((CHECKED + 1))
   case "$spec" in
     *:*)
       T_HOST="${spec%%:*}"
@@ -151,7 +154,12 @@ for spec in $TARGETS; do
     HAS_ERROR=1
   fi
 done
+set +f
 
+if [ "$CHECKED" -eq 0 ]; then
+  echo "遗留浏览器检查没做成：ORPHAN_CHROME_TARGETS 为空" >&2
+  exit 2
+fi
 if [ "$HAS_ERROR" -ne 0 ]; then
   exit 2
 elif [ "$HAS_ORPHAN" -ne 0 ]; then

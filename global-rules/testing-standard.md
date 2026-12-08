@@ -40,7 +40,7 @@ Mivo 仓在 `docs/pr/<PR号>/review.md` 与 `docs/pr/<PR号>/qa.md`（`schema: m
 
 ---
 
-## 四、跨机三级 PR 测试分流规范（`m3max/m4-pro` → `praise-cloud` → `praise-playstation`）
+## 四、跨机三级 PR 测试分流规范（`m3max/m4-pro` → GitHub CI / `cindy-cloud` → `praise-playstation`）
 
 不再把全量重型测试堆在主控交互机上，按改动性质分三级就近与跨机验证：
 
