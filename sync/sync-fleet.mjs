@@ -1675,16 +1675,22 @@ export async function syncModelGroupsOnlyDeviceAsync(
   const routes = selectRoutesForDevice(spec, dev.id);
   const ssh = runRemote;
   const read = await ssh(buildModelGroupsReadScript(dev, spec.ownerId), { timeout: 20_000 });
+
+  let mgResult = null;
   if (!read.ok) {
-    return { online: false, error: `读取失败，不写入：${(read.stderr || (read.timedOut ? 'timeout' : 'unreachable')).trim().slice(0, 160)}` };
+    mgResult = {
+      online: false,
+      error: `读取失败，不写入：${(read.stderr || (read.timedOut ? 'timeout' : 'unreachable')).trim().slice(0, 160)}`,
+    };
   }
 
-  let mgResult;
   let files = null;
-  try {
-    files = parseModelGroupsReadOutput(read.stdout);
-  } catch (err) {
-    mgResult = { online: true, error: String(err.message || err).slice(0, 200) };
+  if (!mgResult) {
+    try {
+      files = parseModelGroupsReadOutput(read.stdout);
+    } catch (err) {
+      mgResult = { online: true, error: String(err.message || err).slice(0, 200) };
+    }
   }
 
   if (!mgResult) {
@@ -1694,7 +1700,15 @@ export async function syncModelGroupsOnlyDeviceAsync(
       const results = [];
       let writeErr = null;
       for (const f of files) {
-        const { changed, text } = renderModelGroupsText(f.text, routes, spec.routeIdPrefix);
+        let rendered;
+        try {
+          rendered = renderModelGroupsText(f.text, routes, spec.routeIdPrefix);
+        } catch (err) {
+          const safeErr = err instanceof SyntaxError ? 'invalid-json' : String(err.message || 'render-error').slice(0, 120);
+          writeErr = `解析失败，不写入：${safeErr}`;
+          break;
+        }
+        const { changed, text } = rendered;
         if (!changed) {
           results.push({ path: f.path, action: 'unchanged' });
           continue;
@@ -1717,11 +1731,16 @@ export async function syncModelGroupsOnlyDeviceAsync(
     }
   }
 
-  // Lightweight credential deny-lock sync for CindyCloud (runs independently of Cindy owner dir presence;
-  // no repos, no proxy, no hooks; Claude + Antigravity deny only).
+  // Lightweight credential deny-lock sync for CindyCloud (runs independently of model-groups read/parse/write
+  // outcome; no repos, no proxy, no hooks; Claude + Antigravity deny only).
   if (syncDeny && dev.id === 'cindy-cloud') {
     const { denyResults, denyError } = await runCindyCloudDenySyncAsync(ssh, { dryRun, denyHome });
-    if (denyResults.length) mgResult.denyResults = denyResults;
+    if (denyResults.length) {
+      mgResult.denyResults = denyResults;
+      if (denyResults.some((r) => ['updated', 'unchanged', 'chmod-0600', 'would-update', 'would-chmod'].includes(r.action))) {
+        mgResult.online = true;
+      }
+    }
     if (denyError) {
       mgResult.error = mgResult.error ? `${mgResult.error}; ${denyError}` : denyError;
     }
@@ -1748,16 +1767,30 @@ export function buildCindyCloudDenySyncScript(wantDeny, { dryRun = false, homeDi
     '        try:',
     '            loaded = json.loads(p.read_text(encoding="utf-8"))',
     '            if not isinstance(loaded, dict):',
-    '                raise ValueError("top-level JSON is not an object")',
+    '                raise ValueError("not-object")',
     '            cur = loaded',
+    '        except json.JSONDecodeError as e:',
+    '            out.append({"path": str(p), "action": "error", "error": f"invalid-json (line {e.lineno} col {e.colno})"})',
+    '            continue',
+    '        except ValueError:',
+    '            out.append({"path": str(p), "action": "error", "error": "invalid-json (not-object)"})',
+    '            continue',
     '        except Exception as e:',
-    '            out.append({"path": str(p), "action": "error", "error": str(e)[:160]})',
+    '            out.append({"path": str(p), "action": "error", "error": f"read-error ({type(e).__name__})"})',
     '            continue',
     '    perms = cur.get("permissions") if isinstance(cur.get("permissions"), dict) else {}',
     '    prev = perms.get("deny") if isinstance(perms.get("deny"), list) else []',
     '    cleaned = [r for r in prev if isinstance(r, str) and not BROKEN_RE.match(r)]',
     '    merged = list(dict.fromkeys(cleaned + WANT))',
     '    if merged == prev and p.exists():',
+    '        cur_mode = p.stat().st_mode & 0o777',
+    '        if cur_mode != 0o600:',
+    '            if DRY:',
+    '                out.append({"path": str(p), "action": "would-chmod", "count": len(merged)})',
+    '            else:',
+    '                os.chmod(p, 0o600)',
+    '                out.append({"path": str(p), "action": "chmod-0600", "count": len(merged)})',
+    '            continue',
     '        out.append({"path": str(p), "action": "unchanged", "count": len(merged)})',
     '        continue',
     '    if DRY:',

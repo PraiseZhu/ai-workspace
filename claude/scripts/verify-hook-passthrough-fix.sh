@@ -51,7 +51,7 @@ done
 echo ""
 
 # 汇总
-TOTAL_ISSUES=$((RWF_COUNT + HOOK_COUNT + JSON_COUNT + SETTINGS_COUNT + STDIN_CRASH))
+TOTAL_ISSUES=$((RWF_COUNT + HOOK_COUNT + SETTINGS_COUNT + STDIN_CRASH))
 if [[ "$TOTAL_ISSUES" -eq 0 ]]; then
   echo "✅ 全部检查通过"
 else

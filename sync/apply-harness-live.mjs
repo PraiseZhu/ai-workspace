@@ -92,7 +92,13 @@ function writeAtomic(targetPath, content, dryRun = false, { mode = null } = {}) 
     try {
       const cur = readFileSync(targetPath);
       const nextBuf = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
-      if (cur.equals(nextBuf)) return false;
+      if (cur.equals(nextBuf)) {
+        if (process.platform !== 'win32' && mode != null && existingMode !== mode) {
+          if (!dryRun) chmodSync(targetPath, mode);
+          return true;
+        }
+        return false;
+      }
     } catch {
       // fall through
     }
@@ -532,21 +538,162 @@ function insertBeforeTrailingBlanks(items, item) {
   items.splice(idx, 0, item);
 }
 
-export function validateTomlSyntax(tomlText) {
+function formatSafeJsonError(err) {
+  if (err instanceof SyntaxError) {
+    const loc = /line\s+\d+(?:\s+column\s+\d+)?|position\s+\d+/i.exec(String(err.message || ''));
+    return loc ? `invalid-json (${loc[0].toLowerCase()})` : 'invalid-json';
+  }
+  if (err && typeof err === 'object' && err.code) return `read-error (${String(err.code)})`;
+  if (String(err?.message || '').includes('top-level JSON is not an object')) return 'invalid-json (not-object)';
+  return 'read-error';
+}
+
+function stripTomlComments(lines) {
   let state = { quote: null, brackets: 0 };
-  for (const line of String(tomlText || '').split(/\r?\n/)) {
+  const out = [];
+  for (const line of lines) {
+    let { quote, brackets } = state;
+    let res = '';
+    let i = 0;
+    while (i < line.length) {
+      if (quote === TOML_DQ3) {
+        if (line[i] === '\\' && i + 1 < line.length) {
+          res += line.slice(i, i + 2);
+          i += 2;
+          continue;
+        }
+        if (line.startsWith(TOML_DQ3, i)) {
+          let q = 0;
+          while (i + q < line.length && line[i + q] === '"') q += 1;
+          res += line.slice(i, i + q);
+          i += q;
+          quote = null;
+          continue;
+        }
+        res += line[i++];
+        continue;
+      }
+      if (quote === TOML_SQ3) {
+        if (line.startsWith(TOML_SQ3, i)) {
+          let q = 0;
+          while (i + q < line.length && line[i + q] === "'") q += 1;
+          res += line.slice(i, i + q);
+          i += q;
+          quote = null;
+          continue;
+        }
+        res += line[i++];
+        continue;
+      }
+      const ch = line[i];
+      if (ch === '#') break;
+      if (line.startsWith(TOML_DQ3, i)) {
+        quote = TOML_DQ3;
+        res += TOML_DQ3;
+        i += 3;
+        continue;
+      }
+      if (line.startsWith(TOML_SQ3, i)) {
+        quote = TOML_SQ3;
+        res += TOML_SQ3;
+        i += 3;
+        continue;
+      }
+      if (ch === '"') {
+        res += ch;
+        i += 1;
+        while (i < line.length) {
+          if (line[i] === '\\' && i + 1 < line.length) {
+            res += line.slice(i, i + 2);
+            i += 2;
+            continue;
+          }
+          res += line[i];
+          if (line[i] === '"') {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === "'") {
+        res += ch;
+        i += 1;
+        while (i < line.length) {
+          res += line[i];
+          if (line[i] === "'") {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '[') brackets += 1;
+      else if (ch === ']' && brackets > 0) brackets -= 1;
+      res += ch;
+      i += 1;
+    }
+    state = { quote, brackets };
+    out.push(res);
+  }
+  return out.join('\n');
+}
+
+export function validateTomlSyntax(tomlText) {
+  const rawLines = String(tomlText || '').split(/\r?\n/);
+  let state = { quote: null, brackets: 0 };
+  const seenTables = new Set();
+  let curKeys = new Set();
+
+  for (let idx = 0; idx < rawLines.length; idx += 1) {
+    const line = rawLines[idx];
+    const lineNo = idx + 1;
+    if (state.quote !== null || state.brackets > 0) {
+      state = scanTomlLineState(line, state);
+      continue;
+    }
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const arrMatch = /^\[\[([^\]]+)\]\](?:\s*#.*)?$/.exec(trimmed);
+    if (arrMatch) {
+      curKeys = new Set();
+      continue;
+    }
+    const tblMatch = /^\[([^\]]+)\](?:\s*#.*)?$/.exec(trimmed);
+    if (tblMatch) {
+      const name = tblMatch[1].trim();
+      if (seenTables.has(name)) {
+        return { ok: false, error: `duplicate-toml-table (line ${lineNo})` };
+      }
+      seenTables.add(name);
+      curKeys = new Set();
+      continue;
+    }
+    const key = extractTomlKey(trimmed);
+    if (key === null) {
+      return { ok: false, error: `invalid-toml-statement (line ${lineNo})` };
+    }
+    if (curKeys.has(key)) {
+      return { ok: false, error: `duplicate-toml-key (line ${lineNo})` };
+    }
+    curKeys.add(key);
     state = scanTomlLineState(line, state);
   }
+
   if (state.quote !== null || state.brackets !== 0) {
-    return { ok: false, error: 'unclosed TOML multiline string or bracket' };
+    return { ok: false, error: 'unclosed-toml-delimiter' };
   }
+
   const pyCheck = 'import sys\ntry:\n    import tomllib\nexcept ImportError:\n    sys.exit(42)\ntomllib.loads(sys.stdin.read())\n';
   for (const bin of ['python3', 'python3.13', 'python3.12', 'python3.11', 'python']) {
     const r = spawnSync(bin, ['-c', pyCheck], { input: tomlText, encoding: 'utf8', timeout: 5000 });
     if (r.error && r.error.code === 'ENOENT') continue;
     if (r.status === 42) continue;
     if (r.status === 0) return { ok: true };
-    return { ok: false, error: (r.stderr || r.stdout || `exit ${r.status}`).trim().slice(0, 200) };
+    const loc = /line\s+\d+(?:,\s*column\s+\d+)?/i.exec(String(r.stderr || r.stdout || ''));
+    return { ok: false, error: loc ? `invalid-toml (${loc[0].toLowerCase()})` : 'invalid-toml' };
   }
   return { ok: true };
 }
@@ -609,7 +756,7 @@ export function mergeCodexConfigToml(existingToml, sharedSpec) {
     if (block.sectionName === 'shell_environment_policy.set') {
       block.items = block.items.filter((item) => {
         if (item.key === null) return true;
-        return !STALE_SHELL_ENV_RE.test(item.lines.join('\n'));
+        return !STALE_SHELL_ENV_RE.test(stripTomlComments(item.lines));
       });
     }
 
@@ -952,7 +1099,7 @@ export function applyHarnessLive(opts = {}) {
         }
         existingAgy = parsed;
       } catch (err) {
-        agyReadError = String(err.message || err).slice(0, 200);
+        agyReadError = formatSafeJsonError(err);
       }
     }
     if (agyReadError) {

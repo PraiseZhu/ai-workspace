@@ -94,4 +94,5 @@ test('retired hooks/hooks.json has no remaining command/script references', () =
   assert.equal(ha.includes('hooks/hooks.json'), false);
   const vh = readFileSync(join(repo, 'claude/scripts/verify-hook-passthrough-fix.sh'), 'utf8');
   assert.equal(vh.includes('hooks/hooks.json'), false);
+  assert.equal(vh.includes('JSON_COUNT'), false);
 });

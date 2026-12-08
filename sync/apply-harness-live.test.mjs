@@ -276,3 +276,50 @@ test('applyHarnessLive preserves 0600 permissions, skips corrupt Antigravity JSO
   assert.ok(res2.antigravitySettingsError, 'must report antigravitySettingsError on parse failure');
   assert.equal(readFileSync(agyPath, 'utf8'), jsoncContent, 'must preserve original file untouched on parse error');
 });
+
+test('round-2 hardening: safe JSON errors (no raw secret leak), chmod 0644->0600 on unchanged content, comment-safe TOML sanitization, pure-JS duplicate-key rejection', (context) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-r2-hardening-'));
+  context.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+  // 1) Inline comment mentioning tapsvc.com must NOT delete valid shell env var
+  const commentToml = [
+    '[shell_environment_policy.set]',
+    'KEEP_VAR = "safe" # migrated away from tapsvc.com',
+    'ANTHROPIC_BASE_URL = "https://llm-proxy.tapsvc.com"',
+  ].join('\n');
+  const cleanedToml = mergeCodexConfigToml(commentToml, { topLevel: { model: 'gpt-6.2-sol' }, features: { hooks: true } });
+  assert.ok(cleanedToml.includes('KEEP_VAR = "safe"'), 'valid var with tapsvc comment must be preserved');
+  assert.equal(cleanedToml.includes('ANTHROPIC_BASE_URL'), false, 'retired tapsvc value must be removed');
+
+  // 2) Duplicate key inside TOML table must be rejected in pure JS even without Python
+  const dupKeyToml = '[other]\nfoo = 1\nfoo = 2\n';
+  const dupCheck = validateTomlSyntax(dupKeyToml);
+  assert.equal(dupCheck.ok, false);
+  assert.match(dupCheck.error, /duplicate-toml-key/);
+
+  // 3) Unchanged settings file with loose 0644 permissions must be tightened to 0600 on rerun
+  const resInit = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  assert.equal(resInit.antigravitySettingsChanged, true);
+  const agyPath = join(homeDir, '.gemini', 'antigravity-cli', 'settings.json');
+  const claudePath = join(homeDir, '.claude', 'settings.json');
+  if (process.platform !== 'win32') {
+    chmodSync(agyPath, 0o644);
+    chmodSync(claudePath, 0o644);
+    const resChmod = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+    assert.equal(resChmod.antigravitySettingsChanged, true);
+    assert.equal(resChmod.claudeSettingsChanged, true);
+    assert.equal(statSync(agyPath).mode & 0o777, 0o600);
+    assert.equal(statSync(claudePath).mode & 0o777, 0o600);
+  }
+
+  // 4) Corrupt JSON containing a synthetic secret token must NEVER leak that token into antigravitySettingsError
+  const sentinel = 'SENTINEL_SECRET_VALUE_DO_NOT_LEAK_9988';
+  writeFileSync(agyPath, `{ invalid ${sentinel} }`, 'utf8');
+  const resErr = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  assert.equal(resErr.antigravitySettingsChanged, false);
+  assert.ok(resErr.antigravitySettingsError, 'must report safe error');
+  assert.equal(resErr.antigravitySettingsError.includes(sentinel), false, 'error string must never include raw config contents');
+  assert.match(resErr.antigravitySettingsError, /^invalid-json/);
+});
