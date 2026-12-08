@@ -61,7 +61,7 @@ Harness Audit (repo): 66/70
 - Quality Gates: 10/10 (10/10 pts)
 
 Top 3 Actions:
-1) [Security Guardrails] Add prompt/tool preflight security guards in hooks/hooks.json. (hooks/hooks.json)
+1) [Security Guardrails] Add prompt/tool preflight security guards in claude/settings.shared.json. (claude/settings.shared.json)
 2) [Tool Coverage] Sync commands/harness-audit.md and .opencode/commands/harness-audit.md. (.opencode/commands/harness-audit.md)
 3) [Eval Coverage] Increase automated test coverage across scripts/hooks/lib. (tests/)
 ```

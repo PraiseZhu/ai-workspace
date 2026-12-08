@@ -1470,3 +1470,37 @@ test('syncModelGroupsOnlyDeviceAsync with syncDeny writes Claude and Antigravity
   assert.ok(agyCfg.permissions.deny.includes('Read(~/.config/Cindy*/**)'));
   assert.equal(JSON.stringify(claudeCfg).includes('18080'), false);
 });
+
+test('cindy-cloud deny sync still runs when Cindy owner dir is absent, preserves corrupt JSON, and surfaces errors', async (t) => {
+  const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-edge-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const emptyCindyDir = join(root, 'empty-cindy');
+  mkdirSync(emptyCindyDir, { recursive: true });
+  const dev = { id: 'cindy-cloud', sshHost: 'cindy-cloud', configDirs: [emptyCindyDir] };
+  const runRemote = async (script, { input } = {}) => {
+    const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', input: input ?? '' });
+    return { ok: r.status === 0, stdout: r.stdout, stderr: r.stderr };
+  };
+
+  const resA = await syncModelGroupsOnlyDeviceAsync(dev, { syncDeny: true, denyHome: root, runRemote });
+  assert.equal(resA.action, 'skipped-no-cindy-data');
+  assert.equal(resA.error, undefined);
+  assert.equal(resA.denyResults.length, 2);
+  assert.ok(existsSync(join(root, '.claude', 'settings.json')));
+  assert.ok(existsSync(join(root, '.gemini', 'antigravity-cli', 'settings.json')));
+
+  const claudeSettings = join(root, '.claude', 'settings.json');
+  const rawJsonc = '{\n  // keep me\n  "localFlag": 1\n}\n';
+  writeFileSync(claudeSettings, rawJsonc, 'utf8');
+  const resB = await syncModelGroupsOnlyDeviceAsync(dev, { syncDeny: true, denyHome: root, runRemote });
+  assert.equal(readFileSync(claudeSettings, 'utf8'), rawJsonc, 'corrupt JSON file must not be overwritten');
+  assert.ok(resB.error && resB.error.includes('禁读锁同步失败'), `expected top-level error, got: ${resB.error}`);
+
+  const failPythonRemote = async (script, opts) => {
+    if (script.trim() === 'python3 -') return { ok: false, stdout: '', stderr: 'python3: command not found' };
+    return runRemote(script, opts);
+  };
+  const resC = await syncModelGroupsOnlyDeviceAsync(dev, { syncDeny: true, denyHome: root, runRemote: failPythonRemote });
+  assert.ok(resC.error && resC.error.includes('禁读锁同步失败'), `expected top-level error on ssh/python failure, got: ${resC.error}`);
+});

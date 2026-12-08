@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, applyHarnessLive, mergeCodexConfigToml, renderClaudeSettings, sanitizeLegacyDenyRules } from './apply-harness-live.mjs';
+import { RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, applyHarnessLive, mergeCodexConfigToml, renderClaudeSettings, sanitizeLegacyDenyRules, validateTomlSyntax } from './apply-harness-live.mjs';
 
 test('backs up and links all nine task workflow entries at their existing paths', (context) => {
   const homeDir = mkdtempSync(join(tmpdir(), 'harness-task-workflow-'));
@@ -204,4 +204,75 @@ test('applyHarnessLive syncs antigravity-cli deny settings and removes retired c
   }
   assert.equal(existsSync(join(homeDir, '.claude', '.stignore')), false);
   assert.equal(existsSync(join(homeDir, '.claude', 'prompts', 'opus-paradigm.md')), false);
+});
+
+test('mergeCodexConfigToml replaces multiline git-pr-instructions and merges separated duplicate [desktop] without leaking into [[skills.config]]', () => {
+  const dq3 = '"'.repeat(3);
+  const input = [
+    'model = "gpt-5.6-sol"',
+    '',
+    '[desktop]',
+    `git-pr-instructions = ${dq3}`,
+    '满足服务器审查机进场条件并完成规定审查才转 Ready，',
+    '再交 mini 盯梢',
+    dq3,
+    'keep_first = "yes"',
+    '',
+    '[[skills.config]]',
+    'name = "demo"',
+    '',
+    '[desktop]',
+    'extra_key = true',
+    '',
+    '[features]',
+    'hooks = false',
+  ].join('\n');
+  const out = mergeCodexConfigToml(input, { topLevel: { model: 'gpt-6.2-sol' }, features: { hooks: true } });
+  const check = validateTomlSyntax(out);
+  assert.equal(check.ok, true, `merged TOML must be valid: ${check.error || ''}`);
+  assert.equal(out.includes('满足服务器审查机进场条件'), false);
+  assert.equal(out.includes('再交 mini 盯梢'), false);
+  assert.equal(out.includes(dq3), false, 'multiline closing delimiter must not be left dangling');
+  const desktopIdx = out.indexOf('[desktop]');
+  const skillsIdx = out.indexOf('[[skills.config]]');
+  const extraIdx = out.indexOf('extra_key = true');
+  assert.ok(desktopIdx >= 0 && skillsIdx > desktopIdx, 'expected [desktop] before [[skills.config]]');
+  assert.ok(extraIdx > desktopIdx && extraIdx < skillsIdx, 'extra_key must stay inside [desktop], not leak into [[skills.config]]');
+  assert.equal((out.match(/^\[desktop\]/gm) || []).length, 1);
+});
+
+test('applyHarnessLive preserves 0600 permissions, skips corrupt Antigravity JSON without overwriting, and removes dangling retired skill symlinks', (context) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-hardening-edge-'));
+  context.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+  mkdirSync(join(homeDir, '.codex', 'skills'), { recursive: true });
+  const dangling = join(homeDir, '.codex', 'skills', 'jev-codex');
+  symlinkSync(join(homeDir, 'nonexistent-target'), dangling);
+
+  const agyPath = join(homeDir, '.gemini', 'antigravity-cli', 'settings.json');
+  mkdirSync(dirname(agyPath), { recursive: true });
+  writeFileSync(agyPath, JSON.stringify({ localKeep: 'ok' }, null, 2) + '\n', { mode: 0o600 });
+  if (process.platform !== 'win32') chmodSync(agyPath, 0o600);
+
+  const res1 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  assert.equal(res1.antigravitySettingsChanged, true);
+  assert.equal(res1.antigravitySettingsError, undefined);
+  assert.ok(res1.retiredCodexSkillsRemoved.includes('jev-codex'));
+  assert.equal(lstatSync(dangling, { throwIfNoEntry: false }), undefined);
+  const parsedAgy = JSON.parse(readFileSync(agyPath, 'utf8'));
+  assert.equal(parsedAgy.localKeep, 'ok');
+  assert.ok(parsedAgy.permissions.deny.includes('Read(~/.claude-cindy-*/**)'));
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(agyPath).mode & 0o777, 0o600, 'antigravity settings must keep 0600 permissions');
+    assert.equal(statSync(join(homeDir, '.claude', 'settings.json')).mode & 0o777, 0o600, 'claude settings must have 0600 permissions');
+  }
+
+  const jsoncContent = '{\n  // user comment\n  "keepCommented": true\n}\n';
+  writeFileSync(agyPath, jsoncContent, 'utf8');
+  const res2 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  assert.equal(res2.antigravitySettingsChanged, false);
+  assert.ok(res2.antigravitySettingsError, 'must report antigravitySettingsError on parse failure');
+  assert.equal(readFileSync(agyPath, 'utf8'), jsoncContent, 'must preserve original file untouched on parse error');
 });

@@ -14,7 +14,9 @@
  * Strictly NEVER reads, prints, deletes, or overwrites credentials, tokens, env vars, auth.json, or session logs.
  */
 
+import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -82,31 +84,33 @@ function sha256Buf(buf) {
   return createHash('sha256').update(buf).digest('hex');
 }
 
-function writeAtomic(targetPath, content, dryRun = false) {
-  if (existsSync(targetPath)) {
+function writeAtomic(targetPath, content, dryRun = false, { mode = null } = {}) {
+  let existingMode = null;
+  const existingStat = lstatSync(targetPath, { throwIfNoEntry: false });
+  if (existingStat && existingStat.isFile() && !existingStat.isSymbolicLink()) {
+    existingMode = existingStat.mode & 0o777;
     try {
-      const st = lstatSync(targetPath);
-      if (st.isFile() && !st.isSymbolicLink()) {
-        const cur = readFileSync(targetPath);
-        const nextBuf = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
-        if (cur.equals(nextBuf)) return false;
-      }
+      const cur = readFileSync(targetPath);
+      const nextBuf = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+      if (cur.equals(nextBuf)) return false;
     } catch {
       // fall through
     }
   }
   if (dryRun) return true;
   mkdirSync(dirname(targetPath), { recursive: true });
-  try {
-    const st = lstatSync(targetPath);
-    if (st.isSymbolicLink() || st.isDirectory()) {
-      rmSync(targetPath, { recursive: true, force: true });
-    }
-  } catch {
-    // target does not exist
+  if (existingStat && (existingStat.isSymbolicLink() || existingStat.isDirectory())) {
+    rmSync(targetPath, { recursive: true, force: true });
   }
+  const finalMode = mode ?? existingMode;
   const tmp = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmp, content);
+  if (process.platform !== 'win32' && finalMode != null) {
+    // Create temp file with 0600 first so sensitive settings are never briefly world-readable.
+    writeFileSync(tmp, content, { mode: 0o600 });
+    chmodSync(tmp, finalMode);
+  } else {
+    writeFileSync(tmp, content);
+  }
   renameSync(tmp, targetPath);
   return true;
 }
@@ -436,6 +440,117 @@ export function renderClaudeSettings(existingSettings, sharedSpec, {
   return out;
 }
 
+const TOML_DQ3 = '"'.repeat(3);
+const TOML_SQ3 = "'".repeat(3);
+
+function scanTomlLineState(line, state) {
+  let { quote, brackets } = state;
+  let i = 0;
+  while (i < line.length) {
+    if (quote === TOML_DQ3) {
+      if (line[i] === '\\') {
+        i += 2;
+        continue;
+      }
+      if (line.startsWith(TOML_DQ3, i)) {
+        let q = 0;
+        while (i + q < line.length && line[i + q] === '"') q += 1;
+        i += q;
+        quote = null;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (quote === TOML_SQ3) {
+      if (line.startsWith(TOML_SQ3, i)) {
+        let q = 0;
+        while (i + q < line.length && line[i + q] === "'") q += 1;
+        i += q;
+        quote = null;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    const ch = line[i];
+    if (ch === '#') break;
+    if (line.startsWith(TOML_DQ3, i)) {
+      quote = TOML_DQ3;
+      i += 3;
+      continue;
+    }
+    if (line.startsWith(TOML_SQ3, i)) {
+      quote = TOML_SQ3;
+      i += 3;
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < line.length) {
+        if (line[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (line[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      while (i < line.length) {
+        if (line[i] === "'") {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '[') brackets += 1;
+    else if (ch === ']' && brackets > 0) brackets -= 1;
+    i += 1;
+  }
+  return { quote, brackets };
+}
+
+function extractTomlKey(trimmedLine) {
+  const m = /^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*))\s*=/.exec(trimmedLine);
+  if (!m) return null;
+  return m[1] ?? m[2] ?? m[3];
+}
+
+function insertBeforeTrailingBlanks(items, item) {
+  let idx = items.length;
+  while (idx > 0 && items[idx - 1].key === null && items[idx - 1].lines.every((l) => !l.trim())) {
+    idx -= 1;
+  }
+  items.splice(idx, 0, item);
+}
+
+export function validateTomlSyntax(tomlText) {
+  let state = { quote: null, brackets: 0 };
+  for (const line of String(tomlText || '').split(/\r?\n/)) {
+    state = scanTomlLineState(line, state);
+  }
+  if (state.quote !== null || state.brackets !== 0) {
+    return { ok: false, error: 'unclosed TOML multiline string or bracket' };
+  }
+  const pyCheck = 'import sys\ntry:\n    import tomllib\nexcept ImportError:\n    sys.exit(42)\ntomllib.loads(sys.stdin.read())\n';
+  for (const bin of ['python3', 'python3.13', 'python3.12', 'python3.11', 'python']) {
+    const r = spawnSync(bin, ['-c', pyCheck], { input: tomlText, encoding: 'utf8', timeout: 5000 });
+    if (r.error && r.error.code === 'ENOENT') continue;
+    if (r.status === 42) continue;
+    if (r.status === 0) return { ok: true };
+    return { ok: false, error: (r.stderr || r.stdout || `exit ${r.status}`).trim().slice(0, 200) };
+  }
+  return { ok: true };
+}
+
 export function mergeCodexConfigToml(existingToml, sharedSpec) {
   const topLevel = sharedSpec.topLevel || {};
   const features = sharedSpec.features || {};
@@ -446,98 +561,146 @@ export function mergeCodexConfigToml(existingToml, sharedSpec) {
 
   const rawLines = existingToml ? existingToml.split(/\r?\n/) : [];
 
-  // Pass 1: fix structural TOML issues (duplicate [desktop] headers, stale tapsvc/opus-4/fable shell env,
-  // stale Mivo PR instructions) while keeping local [model_providers.*] intact (non-destructive contract).
-  const lines = [];
-  let curSec = '';
-  let seenDesktop = false;
+  // Parse into structured TOML blocks while respecting multiline strings and multiline arrays.
+  const blocks = [{ headerType: 'top', sectionName: '', headerLine: null, items: [] }];
+  let state = { quote: null, brackets: 0 };
+
   for (let i = 0; i < rawLines.length; i += 1) {
     const line = rawLines[i];
+    const curBlock = blocks[blocks.length - 1];
+    if (state.quote !== null || state.brackets > 0) {
+      if (curBlock.items.length > 0) {
+        curBlock.items[curBlock.items.length - 1].lines.push(line);
+      } else {
+        curBlock.items.push({ key: null, lines: [line] });
+      }
+      state = scanTomlLineState(line, state);
+      continue;
+    }
+
     const trimmed = line.trim();
     const arrMatch = /^\[\[([^\]]+)\]\](?:\s*#.*)?$/.exec(trimmed);
     const tblMatch = !arrMatch ? /^\[([^\]]+)\](?:\s*#.*)?$/.exec(trimmed) : null;
     if (arrMatch || tblMatch) {
-      curSec = (arrMatch ? arrMatch[1] : tblMatch[1]).trim();
-      if (tblMatch && curSec === 'desktop') {
-        if (seenDesktop) continue;
-        seenDesktop = true;
-      }
-      lines.push(line);
+      blocks.push({
+        headerType: arrMatch ? 'array' : 'table',
+        sectionName: (arrMatch ? arrMatch[1] : tblMatch[1]).trim(),
+        headerLine: line,
+        items: [],
+      });
       continue;
     }
-    if (curSec === 'shell_environment_policy.set' && STALE_SHELL_ENV_RE.test(trimmed)) {
-      continue;
-    }
-    if (curSec === 'desktop' && trimmed.startsWith('git-pr-instructions') && STALE_MIVO_PR_INST_RE.test(trimmed)) {
-      lines.push('git-pr-instructions = "Follow ~/.codex/AGENTS.md, rules-lib/pr-discipline.md, and rules-lib/mivo.md."');
-      continue;
-    }
-    lines.push(line);
-  }
 
-  // Pass 2: merge shared topLevel and [features] keys idempotently (recognizing [[array_table]] and trailing comments)
-  const seenTop = new Set();
-  const seenFeatures = new Set();
-
-  let currentSection = '';
-  let firstSectionIdx = -1;
-  let featuresSectionEndIdx = -1;
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    const arrMatch = /^\[\[([^\]]+)\]\](?:\s*#.*)?$/.exec(trimmed);
-    const secMatch = !arrMatch ? /^\[([^\]]+)\](?:\s*#.*)?$/.exec(trimmed) : null;
-    if (arrMatch || secMatch) {
-      if (firstSectionIdx === -1) firstSectionIdx = i;
-      currentSection = (arrMatch ? arrMatch[1] : secMatch[1]).trim();
-      if (secMatch && currentSection === 'features') featuresSectionEndIdx = i + 1;
-      continue;
-    }
     if (!trimmed || trimmed.startsWith('#')) {
-      if (currentSection === 'features') featuresSectionEndIdx = i + 1;
+      curBlock.items.push({ key: null, lines: [line] });
       continue;
     }
-    const kvMatch = /^([A-Za-z0-9_-]+)\s*=/.exec(trimmed);
-    if (!kvMatch) continue;
-    const key = kvMatch[1];
-    if (currentSection === '' && Object.prototype.hasOwnProperty.call(topLevel, key)) {
-      lines[i] = `${key} = ${formatVal(topLevel[key])}`;
-      seenTop.add(key);
-    } else if (currentSection === 'features' && Object.prototype.hasOwnProperty.call(features, key)) {
-      lines[i] = `${key} = ${formatVal(features[key])}`;
-      seenFeatures.add(key);
-      featuresSectionEndIdx = i + 1;
-    } else if (currentSection === 'features') {
-      featuresSectionEndIdx = i + 1;
+
+    const key = extractTomlKey(trimmed);
+    curBlock.items.push({ key, lines: [line] });
+    state = scanTomlLineState(line, state);
+  }
+
+  // Pass 1: sanitize stale shell env, replace single- or multi-line stale Mivo PR instructions,
+  // and merge duplicate [desktop] blocks back into the first [desktop] block without leaking into later sections.
+  let firstDesktop = null;
+  const mergedBlocks = [];
+  for (const block of blocks) {
+    if (block.sectionName === 'shell_environment_policy.set') {
+      block.items = block.items.filter((item) => {
+        if (item.key === null) return true;
+        return !STALE_SHELL_ENV_RE.test(item.lines.join('\n'));
+      });
+    }
+
+    if (block.headerType === 'table' && block.sectionName === 'desktop') {
+      for (const item of block.items) {
+        if (item.key === 'git-pr-instructions' && STALE_MIVO_PR_INST_RE.test(item.lines.join('\n'))) {
+          item.lines = ['git-pr-instructions = "Follow ~/.codex/AGENTS.md, rules-lib/pr-discipline.md, and rules-lib/mivo.md."'];
+        }
+      }
+      if (!firstDesktop) {
+        firstDesktop = block;
+        mergedBlocks.push(block);
+      } else {
+        for (const item of block.items) {
+          if (item.key === null && item.lines.every((l) => !l.trim())) continue;
+          if (item.key !== null) {
+            const existingIdx = firstDesktop.items.findIndex((x) => x.key === item.key);
+            if (existingIdx >= 0) {
+              firstDesktop.items[existingIdx] = item;
+            } else {
+              insertBeforeTrailingBlanks(firstDesktop.items, item);
+            }
+          } else {
+            insertBeforeTrailingBlanks(firstDesktop.items, item);
+          }
+        }
+      }
+      continue;
+    }
+
+    mergedBlocks.push(block);
+  }
+
+  // Pass 2: merge shared topLevel and [features] keys idempotently.
+  const topBlock = mergedBlocks[0];
+  const seenTop = new Set();
+  for (const item of topBlock.items) {
+    if (item.key !== null && Object.prototype.hasOwnProperty.call(topLevel, item.key)) {
+      item.lines = [`${item.key} = ${formatVal(topLevel[item.key])}`];
+      seenTop.add(item.key);
+    }
+  }
+  for (const [k, v] of Object.entries(topLevel)) {
+    if (!seenTop.has(k)) {
+      insertBeforeTrailingBlanks(topBlock.items, { key: k, lines: [`${k} = ${formatVal(v)}`] });
+    }
+  }
+  if (mergedBlocks.length > 1 && topBlock.items.length > 0) {
+    const last = topBlock.items[topBlock.items.length - 1];
+    if (!(last.key === null && last.lines.every((l) => !l.trim()))) {
+      topBlock.items.push({ key: null, lines: [''] });
     }
   }
 
-  const missingTopLines = Object.entries(topLevel)
-    .filter(([k]) => !seenTop.has(k))
-    .map(([k, v]) => `${k} = ${formatVal(v)}`);
-
-  if (missingTopLines.length > 0) {
-    const insertAt = firstSectionIdx === -1 ? lines.length : firstSectionIdx;
-    lines.splice(insertAt, 0, ...missingTopLines, '');
-    if (featuresSectionEndIdx !== -1 && insertAt <= featuresSectionEndIdx) {
-      featuresSectionEndIdx += missingTopLines.length + 1;
+  let featuresBlock = mergedBlocks.find((b) => b.headerType === 'table' && b.sectionName === 'features');
+  const seenFeatures = new Set();
+  if (featuresBlock) {
+    for (const item of featuresBlock.items) {
+      if (item.key !== null && Object.prototype.hasOwnProperty.call(features, item.key)) {
+        item.lines = [`${item.key} = ${formatVal(features[item.key])}`];
+        seenFeatures.add(item.key);
+      }
+    }
+  }
+  const missingFeatures = Object.entries(features).filter(([k]) => !seenFeatures.has(k));
+  if (missingFeatures.length > 0) {
+    if (!featuresBlock) {
+      featuresBlock = { headerType: 'table', sectionName: 'features', headerLine: '[features]', items: [] };
+      const prevBlock = mergedBlocks[mergedBlocks.length - 1];
+      if (prevBlock && prevBlock.items.length > 0) {
+        const last = prevBlock.items[prevBlock.items.length - 1];
+        if (!(last.key === null && last.lines.every((l) => !l.trim()))) {
+          prevBlock.items.push({ key: null, lines: [''] });
+        }
+      }
+      mergedBlocks.push(featuresBlock);
+    }
+    for (const [k, v] of missingFeatures) {
+      insertBeforeTrailingBlanks(featuresBlock.items, { key: k, lines: [`${k} = ${formatVal(v)}`] });
     }
   }
 
-  const missingFeatureLines = Object.entries(features)
-    .filter(([k]) => !seenFeatures.has(k))
-    .map(([k, v]) => `${k} = ${formatVal(v)}`);
-
-  if (missingFeatureLines.length > 0) {
-    if (featuresSectionEndIdx !== -1) {
-      lines.splice(featuresSectionEndIdx, 0, ...missingFeatureLines);
-    } else {
-      if (lines.length > 0 && lines[lines.length - 1].trim() !== '') lines.push('');
-      lines.push('[features]', ...missingFeatureLines, '');
+  const outLines = [];
+  for (const block of mergedBlocks) {
+    if (block.headerLine !== null) outLines.push(block.headerLine);
+    for (const item of block.items) {
+      outLines.push(...item.lines);
     }
   }
 
-  return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
+  return `${outLines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }
 
 export function applyHarnessLive(opts = {}) {
@@ -679,7 +842,7 @@ export function applyHarnessLive(opts = {}) {
   summary.retiredCodexSkillsRemoved = [];
   for (const name of RETIRED_CODEX_SKILLS) {
     const target = join(codexDir, 'skills', name);
-    if (!existsSync(target)) continue;
+    if (!lstatSync(target, { throwIfNoEntry: false })) continue;
     if (!dryRun) rmSync(target, { recursive: true, force: true });
     summary.retiredCodexSkillsRemoved.push(name);
   }
@@ -701,7 +864,7 @@ export function applyHarnessLive(opts = {}) {
   summary.retiredClaudeFilesRemoved = [];
   for (const rel of RETIRED_CLAUDE_FILES) {
     const target = join(claudeDir, ...rel.split('/'));
-    if (!existsSync(target)) continue;
+    if (!lstatSync(target, { throwIfNoEntry: false })) continue;
     if (!dryRun) rmSync(target, { force: true });
     summary.retiredClaudeFilesRemoved.push(rel);
   }
@@ -725,6 +888,7 @@ export function applyHarnessLive(opts = {}) {
     claudeSettingsPath,
     `${JSON.stringify(nextClaudeSettings, null, 2)}\n`,
     dryRun,
+    { mode: 0o600 },
   );
 
   // 6. Non-destructive ~/.codex/config.toml merge
@@ -732,7 +896,13 @@ export function applyHarnessLive(opts = {}) {
   const codexConfigPath = join(codexDir, 'config.toml');
   const existingToml = existsSync(codexConfigPath) ? readFileSync(codexConfigPath, 'utf8') : '';
   const nextToml = mergeCodexConfigToml(existingToml, sharedCodexSpec);
-  summary.codexConfigChanged = writeAtomic(codexConfigPath, nextToml, dryRun);
+  const tomlCheck = validateTomlSyntax(nextToml);
+  if (!tomlCheck.ok) {
+    summary.codexConfigChanged = false;
+    summary.codexConfigError = tomlCheck.error;
+  } else {
+    summary.codexConfigChanged = writeAtomic(codexConfigPath, nextToml, dryRun);
+  }
 
   // 7. Non-destructive ~/.pi/agent/settings.json merge
   const sharedPiSpec = JSON.parse(readFileSync(join(repoRoot, 'pi', 'settings.shared.json'), 'utf8'));
@@ -773,19 +943,29 @@ export function applyHarnessLive(opts = {}) {
     const agySharedSpec = JSON.parse(readFileSync(agySharedPath, 'utf8'));
     const agySettingsPath = join(homeDir, '.gemini', 'antigravity-cli', 'settings.json');
     let existingAgy = {};
-    if (existsSync(agySettingsPath)) {
+    let agyReadError = null;
+    if (lstatSync(agySettingsPath, { throwIfNoEntry: false })) {
       try {
-        existingAgy = JSON.parse(readFileSync(agySettingsPath, 'utf8'));
-      } catch {
-        existingAgy = {};
+        const parsed = JSON.parse(readFileSync(agySettingsPath, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('top-level JSON is not an object');
+        }
+        existingAgy = parsed;
+      } catch (err) {
+        agyReadError = String(err.message || err).slice(0, 200);
       }
     }
-    const nextAgy = renderAntigravitySettings(existingAgy, agySharedSpec, { homeDir, claudeDir, aiAgentDir });
-    summary.antigravitySettingsChanged = writeAtomic(
-      agySettingsPath,
-      `${JSON.stringify(nextAgy, null, 2)}\n`,
-      dryRun,
-    );
+    if (agyReadError) {
+      summary.antigravitySettingsError = agyReadError;
+    } else {
+      const nextAgy = renderAntigravitySettings(existingAgy, agySharedSpec, { homeDir, claudeDir, aiAgentDir });
+      summary.antigravitySettingsChanged = writeAtomic(
+        agySettingsPath,
+        `${JSON.stringify(nextAgy, null, 2)}\n`,
+        dryRun,
+        { mode: 0o600 },
+      );
+    }
   }
 
   // 9. Cindy smart routes (praise-*): a failure is reported in the summary, it does not undo the steps above.

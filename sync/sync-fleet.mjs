@@ -1550,7 +1550,11 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
         agentsSkillLinks: h.agentsSkillLinks,
         modelGroups: h.modelGroups,
       };
-      if (h.modelGroups?.error) out.error = `智能路由写入失败：${h.modelGroups.error}`;
+      const hErrors = [];
+      if (h.modelGroups?.error) hErrors.push(`智能路由写入失败：${h.modelGroups.error}`);
+      if (h.antigravitySettingsError) hErrors.push(`Antigravity 配置读取失败（已保留原文件）：${h.antigravitySettingsError}`);
+      if (h.codexConfigError) hErrors.push(`Codex config.toml 校验失败（已保留原文件）：${h.codexConfigError}`);
+      if (hErrors.length) out.error = hErrors.join('; ');
     } catch {
       out.error = `装配输出不是 JSON：${lastLine.slice(0, 120)}`;
     }
@@ -1629,6 +1633,33 @@ export function buildModelGroupsWriteScript(filePath, backupPath) {
  * `runRemote(script, { timeout, input })` runs a shell script on the device and resolves `{ ok, stdout, stderr }`;
  * it defaults to SSH and is injectable for tests. Any read failure returns an error and writes nothing.
  */
+async function runCindyCloudDenySyncAsync(ssh, { dryRun = false, denyHome = null } = {}) {
+  const denySpecPath = join(DEFAULT_REPO_ROOT, 'gemini', 'antigravity-settings.shared.json');
+  if (!existsSync(denySpecPath)) return { denyResults: [], denyError: null };
+  const denySpec = JSON.parse(readFileSync(denySpecPath, 'utf8'));
+  const extraCindyCloudDeny = ['Read(~/.config/Cindy*/**)', 'Read(~/.ssh/**)'];
+  const wantDeny = [...new Set([...(denySpec.permissionsDenyShared || []), ...extraCindyCloudDeny])];
+  const pyScript = buildCindyCloudDenySyncScript(wantDeny, { dryRun, homeDir: denyHome });
+  const dRes = await ssh('python3 -', { timeout: 20_000, input: pyScript });
+  const denyResults = [];
+  if (dRes.ok) {
+    try {
+      const parsed = JSON.parse(dRes.stdout.trim() || '[]');
+      if (Array.isArray(parsed)) denyResults.push(...parsed);
+      else denyResults.push({ action: 'parsed-error', error: 'unexpected non-array output' });
+    } catch {
+      denyResults.push({ action: 'parsed-error', error: dRes.stdout.trim().slice(0, 120) || 'invalid json' });
+    }
+  } else {
+    denyResults.push({ action: 'failed', error: (dRes.stderr || 'ssh-error').trim().slice(0, 160) });
+  }
+  const bad = denyResults.filter((r) => r.action === 'failed' || r.action === 'error' || r.action === 'parsed-error');
+  const denyError = bad.length > 0
+    ? `禁读锁同步失败：${bad.map((r) => `${r.path ? `${r.path}: ` : ''}${r.error || r.action}`).join('; ').slice(0, 200)}`
+    : null;
+  return { denyResults, denyError };
+}
+
 export async function syncModelGroupsOnlyDeviceAsync(
   dev,
   {
@@ -1647,51 +1678,56 @@ export async function syncModelGroupsOnlyDeviceAsync(
   if (!read.ok) {
     return { online: false, error: `读取失败，不写入：${(read.stderr || (read.timedOut ? 'timeout' : 'unreachable')).trim().slice(0, 160)}` };
   }
-  let files;
+
+  let mgResult;
+  let files = null;
   try {
     files = parseModelGroupsReadOutput(read.stdout);
   } catch (err) {
-    return { online: true, error: String(err.message || err).slice(0, 200) };
+    mgResult = { online: true, error: String(err.message || err).slice(0, 200) };
   }
-  if (files.length === 0) return { online: true, action: 'skipped-no-cindy-data' };
-  const results = [];
-  for (const f of files) {
-    const { changed, text } = renderModelGroupsText(f.text, routes, spec.routeIdPrefix);
-    if (!changed) {
-      results.push({ path: f.path, action: 'unchanged' });
-      continue;
-    }
-    if (dryRun) {
-      results.push({ path: f.path, action: f.text == null ? 'would-create' : 'would-update' });
-      continue;
-    }
-    const backup = f.text == null ? null : `${f.path}.bak-${new Date(nowMs).toISOString().replace(/[:.]/g, '-')}`;
-    const w = await ssh(buildModelGroupsWriteScript(f.path, backup), { timeout: 20_000, input: text });
-    if (!w.ok) return { online: true, results, error: `写入失败：${w.stderr.trim().slice(0, 160)}` };
-    results.push({ path: f.path, action: f.text == null ? 'created' : 'updated', ...(backup ? { backup } : {}) });
-  }
-  // Lightweight credential deny-lock sync for CindyCloud (no repos, no proxy, no hooks; Claude + Antigravity deny only)
-  const denyResults = [];
-  if (syncDeny && dev.id === 'cindy-cloud') {
-    const denySpecPath = join(DEFAULT_REPO_ROOT, 'gemini', 'antigravity-settings.shared.json');
-    if (existsSync(denySpecPath)) {
-      const denySpec = JSON.parse(readFileSync(denySpecPath, 'utf8'));
-      const extraCindyCloudDeny = ['Read(~/.config/Cindy*/**)', 'Read(~/.ssh/**)'];
-      const wantDeny = [...new Set([...(denySpec.permissionsDenyShared || []), ...extraCindyCloudDeny])];
-      const pyScript = buildCindyCloudDenySyncScript(wantDeny, { dryRun, homeDir: denyHome });
-      const dRes = await ssh('python3 -', { timeout: 20_000, input: pyScript });
-      if (dRes.ok) {
-        try {
-          denyResults.push(...JSON.parse(dRes.stdout.trim() || '[]'));
-        } catch {
-          denyResults.push({ action: 'parsed-error', raw: dRes.stdout.trim().slice(0, 120) });
+
+  if (!mgResult) {
+    if (files.length === 0) {
+      mgResult = { online: true, action: 'skipped-no-cindy-data' };
+    } else {
+      const results = [];
+      let writeErr = null;
+      for (const f of files) {
+        const { changed, text } = renderModelGroupsText(f.text, routes, spec.routeIdPrefix);
+        if (!changed) {
+          results.push({ path: f.path, action: 'unchanged' });
+          continue;
         }
-      } else {
-        denyResults.push({ action: 'failed', error: (dRes.stderr || 'ssh-error').trim().slice(0, 160) });
+        if (dryRun) {
+          results.push({ path: f.path, action: f.text == null ? 'would-create' : 'would-update' });
+          continue;
+        }
+        const backup = f.text == null ? null : `${f.path}.bak-${new Date(nowMs).toISOString().replace(/[:.]/g, '-')}`;
+        const w = await ssh(buildModelGroupsWriteScript(f.path, backup), { timeout: 20_000, input: text });
+        if (!w.ok) {
+          writeErr = `写入失败：${w.stderr.trim().slice(0, 160)}`;
+          break;
+        }
+        results.push({ path: f.path, action: f.text == null ? 'created' : 'updated', ...(backup ? { backup } : {}) });
       }
+      mgResult = writeErr
+        ? { online: true, results, error: writeErr }
+        : { online: true, routes: routes.map((r) => r.id), results };
     }
   }
-  return { online: true, routes: routes.map((r) => r.id), results, ...(denyResults.length ? { denyResults } : {}) };
+
+  // Lightweight credential deny-lock sync for CindyCloud (runs independently of Cindy owner dir presence;
+  // no repos, no proxy, no hooks; Claude + Antigravity deny only).
+  if (syncDeny && dev.id === 'cindy-cloud') {
+    const { denyResults, denyError } = await runCindyCloudDenySyncAsync(ssh, { dryRun, denyHome });
+    if (denyResults.length) mgResult.denyResults = denyResults;
+    if (denyError) {
+      mgResult.error = mgResult.error ? `${mgResult.error}; ${denyError}` : denyError;
+    }
+  }
+
+  return mgResult;
 }
 
 export function buildCindyCloudDenySyncScript(wantDeny, { dryRun = false, homeDir = null } = {}) {
@@ -1708,9 +1744,15 @@ export function buildCindyCloudDenySyncScript(wantDeny, { dryRun = false, homeDi
     'out = []',
     'for p in targets:',
     '    cur = {}',
-    '    if p.exists():',
-    '        try: cur = json.loads(p.read_text(encoding="utf-8"))',
-    '        except Exception: cur = {}',
+    '    if p.exists() or p.is_symlink():',
+    '        try:',
+    '            loaded = json.loads(p.read_text(encoding="utf-8"))',
+    '            if not isinstance(loaded, dict):',
+    '                raise ValueError("top-level JSON is not an object")',
+    '            cur = loaded',
+    '        except Exception as e:',
+    '            out.append({"path": str(p), "action": "error", "error": str(e)[:160]})',
+    '            continue',
     '    perms = cur.get("permissions") if isinstance(cur.get("permissions"), dict) else {}',
     '    prev = perms.get("deny") if isinstance(perms.get("deny"), list) else []',
     '    cleaned = [r for r in prev if isinstance(r, str) and not BROKEN_RE.match(r)]',
@@ -1725,7 +1767,9 @@ export function buildCindyCloudDenySyncScript(wantDeny, { dryRun = false, homeDi
     '    perms["deny"] = merged',
     '    cur["permissions"] = perms',
     '    tmp = p.with_suffix(".json.tmp")',
-    '    tmp.write_text(json.dumps(cur, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")',
+    '    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)',
+    '    with os.fdopen(fd, "w", encoding="utf-8") as fh:',
+    '        fh.write(json.dumps(cur, indent=2, ensure_ascii=False) + "\\n")',
     '    os.chmod(tmp, 0o600)',
     '    tmp.replace(p)',
     '    out.append({"path": str(p), "action": "updated", "count": len(merged)})',
@@ -1742,7 +1786,7 @@ async function syncAllModelGroupsOnlyAsync({ dryRun = false, nowMs = Date.now() 
     } catch (err) {
       summary[dev.id] = { error: String(err.message || err).slice(0, 200) };
     }
-    if (summary[dev.id].error) alerts.push(`${dev.id} 智能路由同步未完成：${summary[dev.id].error}`);
+    if (summary[dev.id].error) alerts.push(`${dev.id} 同步未完成：${summary[dev.id].error}`);
   }
   return { summary, alerts };
 }
@@ -1931,6 +1975,12 @@ export async function runFleetSync({
           }
           if (harnessSummary[dev.id]?.modelGroups?.error) {
             alerts.push(`${dev.id} 智能路由写入失败：${harnessSummary[dev.id].modelGroups.error}`);
+          }
+          if (harnessSummary[dev.id]?.antigravitySettingsError) {
+            alerts.push(`${dev.id} Antigravity 配置读取失败（已保留原文件）：${harnessSummary[dev.id].antigravitySettingsError}`);
+          }
+          if (harnessSummary[dev.id]?.codexConfigError) {
+            alerts.push(`${dev.id} Codex config.toml 校验失败（已保留原文件）：${harnessSummary[dev.id].codexConfigError}`);
           }
         } catch (err) {
           const msg = String(err.message || err).slice(0, 200);

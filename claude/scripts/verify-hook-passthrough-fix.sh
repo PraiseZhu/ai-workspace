@@ -33,9 +33,6 @@ echo "run-with-flags.js passthrough: $RWF_COUNT (期望 0)"
 HOOK_COUNT=$(grep -rn 'process.stdout.write(raw)' ~/.claude/scripts/hooks/*.js 2>/dev/null | grep -v auto-tmux | grep -v session-start | wc -l | tr -d ' ')
 echo "其他 hook passthrough (排除 modifier): $HOOK_COUNT (期望 0)"
 
-JSON_COUNT=$(grep -c 'process.stdout.write(raw)' ~/.claude/hooks/hooks.json 2>/dev/null || echo "0")
-echo "hooks.json passthrough: $JSON_COUNT (期望 0)"
-
 SETTINGS_COUNT=$(grep -c 'process.stdout.write(raw)' ~/.claude/settings.json 2>/dev/null || echo "0")
 echo "settings.json passthrough: $SETTINGS_COUNT (期望 0)"
 

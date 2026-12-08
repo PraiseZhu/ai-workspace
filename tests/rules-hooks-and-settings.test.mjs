@@ -13,6 +13,7 @@ test('claude/settings.shared.json uses valid tilde/double-slash deny rules and i
   assert.ok(deny.includes('Read(~/.claude/cindy-long-lived-token*)'), 'missing long-lived token deny');
   assert.ok(deny.includes('Read(~/.claude-cindy-*/.credentials.json*)'), 'missing multi-account credentials deny');
   assert.ok(deny.includes('Read(~/.claude-cindy-*/cindy-long-lived-token*)'), 'missing multi-account token deny');
+  assert.ok(deny.includes('Read(~/.claude-cindy-*/**)'), 'missing multi-account dir deny');
   assert.ok(deny.includes('Read(~/.config/agent-secret*/**)'), 'missing agent-secret deny');
   for (const rule of deny) {
     assert.doesNotMatch(
@@ -29,6 +30,7 @@ test('gemini/antigravity-settings.shared.json exists and locks Claude/agent-secr
   assert.ok(deny.includes('Read(~/.claude/cindy-long-lived-token*)'));
   assert.ok(deny.includes('Read(~/.claude-cindy-*/.credentials.json*)'));
   assert.ok(deny.includes('Read(~/.claude-cindy-*/cindy-long-lived-token*)'));
+  assert.ok(deny.includes('Read(~/.claude-cindy-*/**)'));
   assert.ok(deny.includes('Read(~/.config/agent-secret*/**)'));
 });
 
@@ -84,4 +86,12 @@ test('git-safe-commit.sh defaults to PraiseZhu noreply identity and forbids comp
   assert.equal(body.includes('praisetodesign-stack'), false);
   assert.equal(body.includes('zhuzan@xd.com'), false);
   assert.ok(body.includes('290989140+PraiseZhu@users.noreply.github.com'));
+});
+
+test('retired hooks/hooks.json has no remaining command/script references', () => {
+  assert.equal(existsSync(join(repo, 'claude/hooks/hooks.json')), false);
+  const ha = readFileSync(join(repo, 'claude/commands/harness-audit.md'), 'utf8');
+  assert.equal(ha.includes('hooks/hooks.json'), false);
+  const vh = readFileSync(join(repo, 'claude/scripts/verify-hook-passthrough-fix.sh'), 'utf8');
+  assert.equal(vh.includes('hooks/hooks.json'), false);
 });

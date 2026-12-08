@@ -21,6 +21,7 @@
     "Read(~/.claude/cindy-long-lived-token*)",
     "Read(~/.claude-cindy-*/.credentials.json*)",
     "Read(~/.claude-cindy-*/cindy-long-lived-token*)",
+    "Read(~/.claude-cindy-*/**)",
     "Read(~/.config/agent-secret*/**)",
     "Read(~/.config/sops/**)",
     "Read(~/.local/share/devin/credentials.toml)",
