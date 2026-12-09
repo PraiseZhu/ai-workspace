@@ -998,8 +998,12 @@ export function applyHarnessLive(opts = {}) {
   summary.retiredCodexSkillsRemoved = [];
   for (const name of RETIRED_CODEX_SKILLS) {
     const target = join(codexDir, 'skills', name);
-    if (!lstatSync(target, { throwIfNoEntry: false })) continue;
-    if (!dryRun) rmSync(target, { recursive: true, force: true });
+    const st = lstatSync(target, { throwIfNoEntry: false });
+    if (!st) continue;
+    if (!dryRun) {
+      if (st.isSymbolicLink()) unlinkSync(target);
+      else rmSync(target, { recursive: true, force: true });
+    }
     summary.retiredCodexSkillsRemoved.push(name);
   }
 
@@ -1020,8 +1024,12 @@ export function applyHarnessLive(opts = {}) {
   summary.retiredClaudeFilesRemoved = [];
   for (const rel of RETIRED_CLAUDE_FILES) {
     const target = join(claudeDir, ...rel.split('/'));
-    if (!lstatSync(target, { throwIfNoEntry: false })) continue;
-    if (!dryRun) rmSync(target, { force: true });
+    const st = lstatSync(target, { throwIfNoEntry: false });
+    if (!st) continue;
+    if (!dryRun) {
+      if (st.isSymbolicLink()) unlinkSync(target);
+      else rmSync(target, { force: true });
+    }
     summary.retiredClaudeFilesRemoved.push(rel);
   }
 

@@ -43,12 +43,6 @@ if kind == 'backup':
         assert p.is_file(), f'Missing required script: {script_rel}'
         subprocess.run(['node', '--check', script_rel], check=True)
 
-    subprocess.run(['node', '--test', 'claude/scripts/tests/execution-result-mutation.test.js'], check=True)
-    subprocess.run(['node', '--test', 'claude/scripts/tests/handoff.test.mjs'], check=True)
-    subprocess.run(['node', '--test', 'sync/apply-harness-live.test.mjs', 'sync/sync-fleet.test.mjs'], check=True)
-    rule_tests = sorted(root.glob('tests/rules-*.test.mjs'))
-    assert rule_tests, 'No rules tests found'
-    subprocess.run(['node', '--test', *rule_tests], check=True)
     for gate in sorted((root / 'scripts/gates').iterdir()):
         if gate.suffix == '.sh':
             subprocess.run(['bash', '-n', gate], check=True)
@@ -57,8 +51,19 @@ if kind == 'backup':
         elif gate.suffix == '.py':
             compile(gate.read_bytes(), str(gate), 'exec')
     subprocess.run(['bash', '-n', 'claude/scripts/fleet/orphan-chrome-check.sh'], check=True)
-    subprocess.run(['node', '--test', 'claude/scripts/tests/orphan-chrome-check.test.mjs'], check=True)
-    subprocess.run(['node', '--test', 'claude/scripts/tests/orca-worker-model-gate.test.mjs'], check=True)
     subprocess.run(['bash', '-n', 'claude/scripts/fleet/handtest-cindy-cloud.sh'], check=True)
-    subprocess.run(['node', '--test', 'claude/scripts/tests/handtest-cindy-cloud.test.mjs'], check=True)
+
+    test_files = sorted(
+        {
+            rel
+            for rel in subprocess.check_output(
+                ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '--', '*.test.mjs', '*.test.js'],
+                text=True,
+            ).splitlines()
+            if rel
+        }
+    )
+    assert test_files, 'No test files found'
+    print(f'collected {len(test_files)} test files', flush=True)
+    subprocess.run(['node', '--test', *test_files], check=True)
     print('All canonical templates, scripts, and unit tests passed.')
