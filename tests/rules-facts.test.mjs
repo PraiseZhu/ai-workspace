@@ -48,6 +48,56 @@ test('bwh-la SSH whitelists include the Aegis vault tunnel', () => {
   for (const line of whitelists) assert.match(line, /Project Aegis 的密码箱只读通道/);
 });
 
+test('cindy-cloud alone may host panoptes post-merge and nightly test timers, within bounds', () => {
+  const lines = readFileSync(new URL('global-rules/fleet-topology.md', repo), 'utf8').split(/\r?\n/);
+  const redLine = '**不在** `praise-cloud`、`praise-playstation`、`bwh-la` 或 `cindy-cloud` 上建常驻业务定时任务。';
+  const ruleLines = lines.filter((line) => line.includes('**跑自动化与守护伙伴**'));
+  assert.equal(ruleLines.length, 1);
+  const [rule] = ruleLines;
+  assert.ok(rule.includes(redLine), '四台机器的定时红线原文必须保留');
+  const exception = rule.slice(rule.indexOf(redLine) + redLine.length);
+  for (const must of [
+    '唯一例外',
+    '`cindy-cloud` 可挂 panoptes 合并后测试与夜间测试的定时（补漏、夜间、代码自动更新三条）',
+    '只测新仓 `xindong/cindy-mivo-plugin`',
+    '一次只跑一个测试',
+    '和 `:99` 手测错开',
+    '模型只用 `cindy-cloud` 白名单',
+    '`deepseek/deepseek-flash:discount`',
+    '`cindy-cloud` 上其他业务定时仍不建',
+    '`praise-cloud`、`praise-playstation`、`bwh-la` 没有例外',
+  ]) assert.ok(exception.includes(must), `例外缺少「${must}」`);
+
+  const row = (host) => lines.find((line) => line.startsWith('| **`' + host + '`**'));
+  assert.match(row('praise-cloud'), /严禁挂常驻业务定时任务/);
+  assert.match(row('bwh-la'), /仍\*\*严禁\*\*派发重型构建、无头浏览器矩阵、Orca Worker、业务定时任务或非授权业务 SSH/);
+  for (const host of ['praise-cloud', 'bwh-la', 'praise-playstation']) {
+    assert.doesNotMatch(row(host), /panoptes|合并后测试|夜间测试/, `${host} 不得出现测试定时放行`);
+  }
+  assert.match(row('cindy-cloud'), /panoptes 合并后测试与夜间测试/);
+});
+
+test('fleet-topology and testing-standard both record grokbot-box retirement and cindy-cloud test host', () => {
+  const hostSentences = {
+    'global-rules/fleet-topology.md': [
+      'panoptes 合并后测试与夜间测试改跑 `cindy-cloud`',
+      'panoptes 合并后测试与夜间测试改在 `cindy-cloud` 跑',
+      '`cindy-cloud` 可挂 panoptes 合并后测试与夜间测试的定时',
+    ],
+    'global-rules/testing-standard.md': [
+      'panoptes 合并后测试与夜间测试改跑 `cindy-cloud`',
+      'panoptes 的合并后测试（补漏）与夜间测试改在 `cindy-cloud` 跑',
+    ],
+  };
+  for (const [path, sentences] of Object.entries(hostSentences)) {
+    const text = readFileSync(new URL(path, repo), 'utf8');
+    assert.match(text, /grokbot-box[^\n。]*已于 2026-12-09 退役/, `${path} 缺退役说明`);
+    for (const sentence of sentences) assert.ok(text.includes(sentence), `${path} 缺测试机位置「${sentence}」`);
+    assert.ok(text.includes('只测新仓 `xindong/cindy-mivo-plugin`'), `${path} 缺只测新仓`);
+    assert.ok(text.includes('`deepseek/deepseek-flash:discount`'), `${path} 缺白名单模型`);
+  }
+});
+
 test('device role keywords appear only in fleet-topology and one CLAUDE summary', () => {
   const matches = [];
   for (const { path, lines } of ruleDirs.flatMap(readRules)) {
