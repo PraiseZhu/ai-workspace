@@ -16,13 +16,14 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
   symlinkSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TASK_WORKFLOW_LINKS } from '../../sync/apply-harness-live.mjs';
 import { parseTomlStrict } from '../../sync/toml-validate.mjs';
@@ -125,8 +126,11 @@ export function parseArgs(argv = process.argv.slice(2)) {
 
 export function stripAnsi(text) {
   if (typeof text !== 'string') return '';
+  // Strip OSC (ESC ] ... BEL/ST) and CSI (ESC [ ... final byte) sequences.
   // eslint-disable-next-line no-control-regex
-  return text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '');
+  return text
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '');
 }
 
 /**
@@ -134,7 +138,7 @@ export function stripAnsi(text) {
  * Intentionally ignores exit code because `claude doctor` returns 0 even with broken permission rules.
  */
 export function evaluateClaudeDoctorOutput(outputText) {
-  if (typeof outputText !== 'string' || outputText.trim().length === 0) {
+  if (typeof outputText !== 'string') {
     return {
       status: 'fail',
       ok: false,
@@ -144,6 +148,14 @@ export function evaluateClaudeDoctorOutput(outputText) {
   }
 
   const clean = stripAnsi(outputText);
+  if (clean.trim().length === 0) {
+    return {
+      status: 'fail',
+      ok: false,
+      issues: ['claude doctor 输出为空'],
+      reason: 'claude doctor 输出为空',
+    };
+  }
   const lines = clean.split(/\r?\n/);
   const markerIdx = lines.findIndex((line) => line.includes(CLAUDE_PERMISSION_RULE_MARKER));
   if (markerIdx >= 0) {
@@ -205,19 +217,34 @@ export function extractTomlTopLevelString(tomlText, keyName) {
       while (i < len && src[i] !== '\n') i += 1;
     }
   };
-  const skipBasicString = () => {
+  const decodeBasicEscape = () => {
+    const next = src[i + 1];
+    if (next === 'b') { i += 2; return '\b'; }
+    if (next === 't') { i += 2; return '\t'; }
+    if (next === 'n') { i += 2; return '\n'; }
+    if (next === 'f') { i += 2; return '\f'; }
+    if (next === 'r') { i += 2; return '\r'; }
+    if (next === '"' || next === '\\') { i += 2; return next; }
+    if (next === 'u') {
+      const hex = src.slice(i + 2, i + 6);
+      i += 6;
+      return String.fromCodePoint(parseInt(hex, 16));
+    }
+    if (next === 'U') {
+      const hex = src.slice(i + 2, i + 10);
+      i += 10;
+      return String.fromCodePoint(parseInt(hex, 16));
+    }
+    i += 2;
+    return next ?? '';
+  };
+  const readBasicString = () => {
     i += 1; // opening "
     let out = '';
     while (i < len) {
       const ch = src[i];
       if (ch === '\\') {
-        const next = src[i + 1];
-        if (next === 'n') { out += '\n'; i += 2; continue; }
-        if (next === 't') { out += '\t'; i += 2; continue; }
-        if (next === 'r') { out += '\r'; i += 2; continue; }
-        if (next === '"' || next === '\\') { out += next; i += 2; continue; }
-        out += next ?? '';
-        i += 2;
+        out += decodeBasicEscape();
         continue;
       }
       if (ch === '"') {
@@ -229,7 +256,7 @@ export function extractTomlTopLevelString(tomlText, keyName) {
     }
     return out;
   };
-  const skipLiteralString = () => {
+  const readLiteralString = () => {
     i += 1; // opening '
     let out = '';
     while (i < len && src[i] !== "'") {
@@ -239,29 +266,48 @@ export function extractTomlTopLevelString(tomlText, keyName) {
     if (src[i] === "'") i += 1;
     return out;
   };
-  const skipMultilineString = (delim) => {
+  const readMultilineString = (delim) => {
+    const quoteChar = delim[0];
+    const isBasic = quoteChar === '"';
     i += 3;
+    if (src[i] === '\n') i += 1;
+    let out = '';
     while (i < len) {
-      if (delim === '"""' && src[i] === '\\') {
-        i += 2;
+      if (isBasic && src[i] === '\\') {
+        // Line-ending backslash trims newline and following whitespace/newlines per TOML 1.0
+        let j = i + 1;
+        while (j < len && (src[j] === ' ' || src[j] === '\t')) j += 1;
+        if (src[j] === '\n') {
+          i = j + 1;
+          while (i < len && (src[i] === ' ' || src[i] === '\t' || src[i] === '\n')) i += 1;
+          continue;
+        }
+        out += decodeBasicEscape();
         continue;
       }
       if (src.startsWith(delim, i)) {
-        i += 3;
-        return;
+        let q = 0;
+        while (i + q < len && src[i + q] === quoteChar) q += 1;
+        // TOML 1.0 allows 3..5 consecutive quotes at the end of a multiline string;
+        // the extra (q - 3) quotes belong to the string content.
+        i += q;
+        out += quoteChar.repeat(q - 3);
+        return out;
       }
+      out += src[i];
       i += 1;
     }
+    return out;
   };
   const skipRestOfValue = () => {
     let bracketDepth = 0;
     let braceDepth = 0;
     while (i < len) {
       const ch = src[i];
-      if (src.startsWith('"""', i)) { skipMultilineString('"""'); continue; }
-      if (src.startsWith("'''", i)) { skipMultilineString("'''"); continue; }
-      if (ch === '"') { skipBasicString(); continue; }
-      if (ch === "'") { skipLiteralString(); continue; }
+      if (src.startsWith('"""', i)) { readMultilineString('"""'); continue; }
+      if (src.startsWith("'''", i)) { readMultilineString("'''"); continue; }
+      if (ch === '"') { readBasicString(); continue; }
+      if (ch === "'") { readLiteralString(); continue; }
       if (ch === '#') { skipComment(); continue; }
       if (ch === '[') { bracketDepth += 1; i += 1; continue; }
       if (ch === ']') { if (bracketDepth > 0) bracketDepth -= 1; i += 1; continue; }
@@ -286,9 +332,9 @@ export function extractTomlTopLevelString(tomlText, keyName) {
 
     let key = '';
     if (ch === '"') {
-      key = skipBasicString();
+      key = readBasicString();
     } else if (ch === "'") {
-      key = skipLiteralString();
+      key = readLiteralString();
     } else {
       while (i < len && /[A-Za-z0-9_.-]/.test(src[i])) {
         key += src[i];
@@ -304,18 +350,17 @@ export function extractTomlTopLevelString(tomlText, keyName) {
     skipWs();
 
     if (key === keyName) {
-      if (src.startsWith('"""', i) || src.startsWith("'''", i)) {
-        const delim = src.slice(i, i + 3);
-        const start = i + 3;
-        skipMultilineString(delim);
-        const val = src.slice(start, i - 3).replace(/^\n/, '');
-        return { ok: true, found: true, value: val };
+      if (src.startsWith('"""', i)) {
+        return { ok: true, found: true, value: readMultilineString('"""') };
+      }
+      if (src.startsWith("'''", i)) {
+        return { ok: true, found: true, value: readMultilineString("'''") };
       }
       if (src[i] === '"') {
-        return { ok: true, found: true, value: skipBasicString() };
+        return { ok: true, found: true, value: readBasicString() };
       }
       if (src[i] === "'") {
-        return { ok: true, found: true, value: skipLiteralString() };
+        return { ok: true, found: true, value: readLiteralString() };
       }
       return { ok: true, found: true, value: null };
     }
@@ -407,7 +452,13 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
       if (!extracted.ok) {
         issues.push(`config.toml 语法错误: ${extracted.error}`);
       } else if (!extracted.found) {
-        issues.push(`config.toml 顶层缺少 model（期望 ${expectedModel}）`);
+        issues.push(
+          expectedModel !== null
+            ? `config.toml 顶层缺少 model（期望 ${expectedModel}）`
+            : 'config.toml 顶层缺少 model',
+        );
+      } else if (typeof extracted.value !== 'string' || extracted.value.length === 0) {
+        issues.push('config.toml 顶层 model 必须为非空字符串');
       } else {
         topLevelModel = extracted.value;
         if (expectedModel !== null && topLevelModel !== expectedModel) {
@@ -433,7 +484,14 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
 }
 
 function normalizePosix(p) {
-  return String(p).replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  const raw = String(p).replace(/\\/g, '/');
+  if (/^[A-Za-z]:\//.test(raw)) {
+    const drive = raw.slice(0, 2);
+    const rest = posix.normalize(raw.slice(2)).replace(/\/+$/, '') || '/';
+    return `${drive}${rest}`;
+  }
+  const norm = posix.normalize(raw).replace(/\/+$/, '');
+  return norm || '/';
 }
 
 function isAbsolutePathString(str) {
@@ -483,14 +541,38 @@ export function evaluateApplyPaths(applyJson, allowedRoots) {
   const outsidePaths = [];
 
   for (const p of paths) {
-    let realP = null;
-    try {
-      if (existsSync(p)) realP = realpathSync(p);
-    } catch {
-      // ignore
+    const lexicalInside = roots.some((root) => isPathInsideRoot(p, root));
+    const lst = lstatSync(p, { throwIfNoEntry: false });
+    if (lst) {
+      if (existsSync(p)) {
+        let realP = null;
+        try {
+          realP = realpathSync(p);
+        } catch {
+          realP = null;
+        }
+        // Existing path (or valid symlink): MUST resolve inside allowed roots.
+        const realInside = realP !== null && roots.some((root) => isPathInsideRoot(realP, root));
+        if (!realInside) outsidePaths.push(p);
+      } else if (lst.isSymbolicLink()) {
+        // Dangling symlink: resolve its link target lexically and verify it stays inside roots.
+        let targetResolved = null;
+        try {
+          const linkTarget = readlinkSync(p);
+          targetResolved = isAbsolutePathString(linkTarget)
+            ? normalizePosix(linkTarget)
+            : normalizePosix(posix.join(normalizePosix(dirname(p)), linkTarget.replace(/\\/g, '/')));
+        } catch {
+          targetResolved = null;
+        }
+        const targetInside = targetResolved !== null && roots.some((root) => isPathInsideRoot(targetResolved, root));
+        if (!lexicalInside || !targetInside) outsidePaths.push(p);
+      } else if (!lexicalInside) {
+        outsidePaths.push(p);
+      }
+    } else if (!lexicalInside) {
+      outsidePaths.push(p);
     }
-    const inside = roots.some((root) => isPathInsideRoot(p, root) || (realP && isPathInsideRoot(realP, root)));
-    if (!inside) outsidePaths.push(p);
   }
 
   return {
@@ -682,25 +764,97 @@ export function isExecutableScriptCandidate(relPath, mode, sourceText = '') {
   return hasExecBit || hasShebang || isShell;
 }
 
+function stripCommentsAndTripleQuotes(sourceText) {
+  const src = sourceText.replace(/\r\n/g, '\n');
+  let out = '';
+  let i = 0;
+  const len = src.length;
+  const firstNl = src.indexOf('\n');
+  if (src.startsWith('#!')) {
+    i = firstNl >= 0 ? firstNl + 1 : len;
+  }
+
+  while (i < len) {
+    const ch = src[i];
+    // Triple-quoted strings / Python docstrings
+    if (src.startsWith('"""', i) || src.startsWith("'''", i)) {
+      const delim = src.slice(i, i + 3);
+      i += 3;
+      while (i < len) {
+        if (delim === '"""' && src[i] === '\\') { i += 2; continue; }
+        if (src.startsWith(delim, i)) { i += 3; break; }
+        i += 1;
+      }
+      out += ' ';
+      continue;
+    }
+    // C/JS block comments /* ... */
+    if (ch === '/' && src[i + 1] === '*') {
+      i += 2;
+      while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
+      if (i < len) i += 2;
+      out += ' ';
+      continue;
+    }
+    // Single-line JS comment // ... (outside strings; skip http:// or file://)
+    if (ch === '/' && src[i + 1] === '/' && (i === 0 || src[i - 1] !== ':')) {
+      while (i < len && src[i] !== '\n') i += 1;
+      continue;
+    }
+    // Shell/Python # comment (outside strings; skip ${#var} or $#)
+    if (ch === '#' && (i === 0 || /[\s;(]/.test(src[i - 1]))) {
+      while (i < len && src[i] !== '\n') i += 1;
+      continue;
+    }
+    // Preserve single-line string literals intact so inline --help inside quotes isn't mis-parsed as comment
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < len) {
+        const c = src[i];
+        out += c;
+        if (c === '\\' && quote !== "'" && i + 1 < len) {
+          out += src[i + 1];
+          i += 2;
+          continue;
+        }
+        i += 1;
+        if (c === quote) break;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 export function hasHelpHandler(sourceText) {
   if (typeof sourceText !== 'string' || !sourceText) return false;
-  const nonCommentLines = sourceText
-    .split(/\r?\n/)
-    .filter((line, idx) => {
-      if (idx === 0 && line.startsWith('#!')) return false;
-      const trimmed = line.trim();
-      if (trimmed.startsWith('#') || trimmed.startsWith('//') || trimmed.startsWith('*')) return false;
-      return true;
-    })
-    .join('\n');
+  const code = stripCommentsAndTripleQuotes(sourceText);
 
-  if (/\bargparse\.ArgumentParser\b|\boptparse\.OptionParser\b/.test(nonCommentLines)) {
+  // Python argparse / optparse automatically register --help
+  if (/\bargparse\.ArgumentParser\b|\boptparse\.OptionParser\b/.test(code)) {
     return true;
   }
-  if (/(['"`])--help\1/.test(nonCommentLines)) {
+  // JS/TS/Python explicit option checks against --help:
+  // e.g., args.includes('--help'), argv.indexOf("--help"), arg === '--help', case '--help':, '--help' in sys.argv
+  if (/(?:includes|indexOf|has)\(\s*(['"`])--help\1\s*\)/.test(code)) {
     return true;
   }
-  if (/(?:^|[\s(|])--help(?:[\s|)'"]|$)/m.test(nonCommentLines)) {
+  if (/(?:===?|!==?|\bcase\b)\s*(['"`])--help\1/.test(code) || /(['"`])--help\1\s*(?:===?|!==?|\bin\b)/.test(code)) {
+    return true;
+  }
+  // Node util.parseArgs / CLI options table defining a help option
+  if (/\bparseArgs\s*\([\s\S]{0,400}\bhelp\s*:/.test(code)) {
+    return true;
+  }
+  // Shell case arm: `--help)`, `-h|--help)`, `--help|-h)` (multi-line or single-line `case ... in ...`)
+  if (/(?:^|[;\n]|\bin\s+)\s*(?:-[a-zA-Z?]\s*\|\s*)*['"]?--help['"]?(?:\s*\|\s*-[a-zA-Z?])*\s*\)/m.test(code)) {
+    return true;
+  }
+  if (/\[\[?[^\n\]]*(?:==?)\s*['"]?--help['"]?/.test(code) || /\[\[?[^\n\]]*['"]?--help['"]?\s*(?:==?)/.test(code)) {
     return true;
   }
   return false;
@@ -711,28 +865,62 @@ export function resolveInstalledScriptPath(relPath, { kind, prHome, repoDir }) {
   if (kind === 'project-skills') {
     if (norm.startsWith('skills/')) {
       const candidate = join(prHome, '.claude', norm);
-      if (existsSync(candidate)) return { installedPath: candidate, viaInstalled: true };
+      const installedExists = existsSync(candidate);
+      return {
+        installedPath: candidate,
+        viaInstalled: installedExists,
+        expectedInstalled: true,
+        installedExists,
+      };
     }
     if (norm.startsWith('codex-skills/')) {
       const rest = norm.slice('codex-skills/'.length);
       const candidate = join(prHome, '.codex', 'skills', rest);
-      if (existsSync(candidate)) return { installedPath: candidate, viaInstalled: true };
+      const installedExists = existsSync(candidate);
+      return {
+        installedPath: candidate,
+        viaInstalled: installedExists,
+        expectedInstalled: true,
+        installedExists,
+      };
     }
-    return { installedPath: join(repoDir, norm), viaInstalled: false };
+    return {
+      installedPath: join(repoDir, norm),
+      viaInstalled: false,
+      expectedInstalled: false,
+      installedExists: existsSync(join(repoDir, norm)),
+    };
   }
 
   // ai-workspace
   if (TASK_WORKFLOW_REPO_TO_RUNTIME.has(norm)) {
     const runtimeRel = TASK_WORKFLOW_REPO_TO_RUNTIME.get(norm);
     const candidate = join(prHome, 'AI-Agent', 'Claude', 'capabilities', 'source', runtimeRel);
-    if (existsSync(candidate)) return { installedPath: candidate, viaInstalled: true };
+    const installedExists = existsSync(candidate);
+    return {
+      installedPath: candidate,
+      viaInstalled: installedExists,
+      expectedInstalled: true,
+      installedExists,
+    };
   }
   const claudeMatch = norm.match(/^claude\/([^/]+)\/(.+)$/);
   if (claudeMatch && CLAUDE_SYNCED_SUBDIRS.has(claudeMatch[1])) {
     const candidate = join(prHome, '.claude', claudeMatch[1], claudeMatch[2]);
-    if (existsSync(candidate)) return { installedPath: candidate, viaInstalled: true };
+    const installedExists = existsSync(candidate);
+    return {
+      installedPath: candidate,
+      viaInstalled: installedExists,
+      expectedInstalled: true,
+      installedExists,
+    };
   }
-  return { installedPath: join(repoDir, norm), viaInstalled: false };
+  return {
+    installedPath: join(repoDir, norm),
+    viaInstalled: false,
+    expectedInstalled: false,
+    installedExists: existsSync(join(repoDir, norm)),
+  };
 }
 
 function detectScriptRuntime(relPath, sourceText) {
@@ -760,6 +948,7 @@ export function runG5EntrySmoke({
   const childEnv = {
     ...env,
     HOME: prHome,
+    CLAUDE_CONFIG_DIR: join(prHome, '.claude'),
     CODEX_HOME: join(prHome, '.codex'),
   };
   const runCwd = cwd || prHome;
@@ -778,7 +967,11 @@ export function runG5EntrySmoke({
 
     if (!isExecutableScriptCandidate(rel, lstat.mode, sourceText)) continue;
 
-    const { installedPath, viaInstalled } = resolveInstalledScriptPath(rel, { kind, prHome, repoDir });
+    const { installedPath, viaInstalled, expectedInstalled, installedExists } = resolveInstalledScriptPath(rel, {
+      kind,
+      prHome,
+      repoDir,
+    });
     const hasExecBit = (lstat.mode & 0o111) !== 0;
 
     if (!hasExecBit) {
@@ -792,6 +985,20 @@ export function runG5EntrySmoke({
       };
       checked.push(entry);
       failures.push(entry.reason);
+      continue;
+    }
+
+    if (expectedInstalled && !installedExists) {
+      const entry = {
+        file: rel,
+        installedPath,
+        viaInstalled: false,
+        mode: 'installed-path',
+        status: 'fail',
+        reason: `应装入临时家目录的脚本缺失或软链断裂: ${installedPath}`,
+      };
+      checked.push(entry);
+      failures.push(`${rel}: ${entry.reason}`);
       continue;
     }
 
@@ -1045,11 +1252,18 @@ export function runWorkbenchGraybox(rawOptions = {}) {
     }
     const baseCommit = revRes.stdout.trim();
 
-    const diffRes = runGit(repoDir, ['diff', '--name-only', '-z', `${base}...HEAD`]);
-    const changedFiles =
-      diffRes.status === 0
-        ? diffRes.stdout.split('\0').filter(Boolean)
-        : [];
+    const diffRes = runGit(repoDir, ['diff', '--name-only', '-z', `${baseCommit}..HEAD`]);
+    if (diffRes.error || diffRes.status !== 0) {
+      const msg = `git diff ${baseCommit}..HEAD 执行失败: ${(diffRes.stderr || diffRes.error?.message || `exit ${diffRes.status}`).trim()}`;
+      checks.G1 = { id: 'G1', status: 'fail', reason: msg };
+      checks.G2 = { id: 'G2', status: 'skip', reason: 'G1 失败，跳过' };
+      checks.G3 = { id: 'G3', status: 'skip', reason: 'G1 失败，跳过' };
+      checks.G4 = { id: 'G4', status: 'skip', reason: 'Antigravity 没有自检命令，由 W2 单测兜底' };
+      checks.G5 = { id: 'G5', status: 'skip', reason: 'G1 失败，跳过' };
+      checks.G6 = runG6WindowsDryRun({ repoDir, kind, base, device, changedFiles: [] });
+      return buildReport({ kind, repoDir, base, device, checks });
+    }
+    const changedFiles = diffRes.stdout.split('\0').filter(Boolean);
 
     extractGitRefToDir(repoDir, baseCommit, baseRepoDir, join(runTmp, 'base-repo.tar'));
 
@@ -1080,13 +1294,13 @@ export function runWorkbenchGraybox(rawOptions = {}) {
     // --- G1: Temp HOME assembly (PR vs base) ---
     const prApplyRes = spawnSync(nodeBin, [prApplyScript, '--json', '--device', device], {
       cwd: kind === 'ai-workspace' ? repoDir : claudeHomeRunDir,
-      env: { ...env, HOME: prHome },
+      env: { ...env, HOME: prHome, CLAUDE_CONFIG_DIR: join(prHome, '.claude'), CODEX_HOME: join(prHome, '.codex') },
       encoding: 'utf8',
       timeout: 60000,
     });
     const baseApplyRes = spawnSync(nodeBin, [baseApplyScript, '--json', '--device', device], {
       cwd: kind === 'ai-workspace' ? baseRepoDir : claudeHomeRunDir,
-      env: { ...env, HOME: baseHome },
+      env: { ...env, HOME: baseHome, CLAUDE_CONFIG_DIR: join(baseHome, '.claude'), CODEX_HOME: join(baseHome, '.codex') },
       encoding: 'utf8',
       timeout: 60000,
     });
@@ -1245,7 +1459,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
     // --- G2: Claude config selfcheck (`claude doctor` in empty dir, ignore exit code) ---
     const claudeRes = spawnSync(claudeBin, ['doctor'], {
       cwd: emptyCwd,
-      env: { ...env, HOME: prHome },
+      env: { ...env, HOME: prHome, CLAUDE_CONFIG_DIR: join(prHome, '.claude') },
       encoding: 'utf8',
       timeout: 30000,
     });
@@ -1273,11 +1487,17 @@ export function runWorkbenchGraybox(rawOptions = {}) {
     // --- G3: Codex config selfcheck (`codex doctor --json` + top-level model) ---
     const codexSharedPath = join(codexSharedDir, 'codex', 'config.shared.json');
     let expectedModel = null;
+    let sharedModelErr = null;
     try {
       const sharedSpec = JSON.parse(readFileSync(codexSharedPath, 'utf8'));
-      expectedModel = sharedSpec?.topLevel?.model ?? null;
-    } catch {
-      expectedModel = null;
+      const m = sharedSpec?.topLevel?.model;
+      if (typeof m === 'string' && m.length > 0) {
+        expectedModel = m;
+      } else {
+        sharedModelErr = `codex/config.shared.json 缺少有效的 topLevel.model`;
+      }
+    } catch (err) {
+      sharedModelErr = `无法读取 codex/config.shared.json: ${err.message}`;
     }
     const codexConfigPath = join(prHome, '.codex', 'config.toml');
     const configTomlText = existsSync(codexConfigPath) ? readFileSync(codexConfigPath, 'utf8') : '';
@@ -1288,7 +1508,14 @@ export function runWorkbenchGraybox(rawOptions = {}) {
       encoding: 'utf8',
       timeout: 30000,
     });
-    if (codexRes.error) {
+    if (sharedModelErr) {
+      checks.G3 = {
+        id: 'G3',
+        status: 'fail',
+        reason: sharedModelErr,
+        details: { exitCode: codexRes.status, codexSharedPath },
+      };
+    } else if (codexRes.error) {
       checks.G3 = {
         id: 'G3',
         status: 'fail',

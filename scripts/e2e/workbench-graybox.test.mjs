@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -687,4 +688,140 @@ test('SC5: global-rules/testing-standard.md documents graybox e2e script and new
   const doc = readFileSync(join(REPO_ROOT, 'global-rules', 'testing-standard.md'), 'utf8');
   assert.match(doc, /scripts\/e2e\/workbench-graybox\.mjs/);
   assert.match(doc, /--help/);
+});
+
+test('P1-1 regression: G5 fails when a script expected to be installed into <tmp> is missing or broken symlink', (t) => {
+  const root = makeTempDir(t, 'graybox-p1-1-');
+  const prHome = join(root, 'home-pr');
+  const repoDir = join(root, 'repo');
+  mkdirSync(join(prHome, '.claude', 'scripts'), { recursive: true });
+  mkdirSync(join(repoDir, 'claude', 'scripts'), { recursive: true });
+
+  writeExecutable(
+    join(repoDir, 'claude', 'scripts', 'missing-in-home.sh'),
+    '#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then echo "ok"; exit 0; fi\n',
+    0o755,
+  );
+  // Broken symlink in prHome for a second script
+  writeExecutable(
+    join(repoDir, 'claude', 'scripts', 'broken-link.sh'),
+    '#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then echo "ok"; exit 0; fi\n',
+    0o755,
+  );
+  symlinkSync(join(root, 'does-not-exist'), join(prHome, '.claude', 'scripts', 'broken-link.sh'));
+
+  const res = runG5EntrySmoke({
+    repoDir,
+    prHome,
+    kind: 'ai-workspace',
+    changedFiles: ['claude/scripts/missing-in-home.sh', 'claude/scripts/broken-link.sh'],
+  });
+  assert.equal(res.status, 'fail');
+  assert.equal(res.details.checked.length, 2);
+  assert.equal(res.details.checked[0].mode, 'installed-path');
+  assert.equal(res.details.checked[0].status, 'fail');
+  assert.equal(res.details.checked[1].mode, 'installed-path');
+  assert.equal(res.details.checked[1].status, 'fail');
+});
+
+test('P1-2 regression: hasHelpHandler rejects inline comments, Python docstrings, and subcommand --help mentions', () => {
+  assert.equal(hasHelpHandler('#!/usr/bin/env bash\nrm -rf /tmp/x # TODO: add --help\n'), false);
+  assert.equal(hasHelpHandler('#!/usr/bin/env python3\n"""Does destructive stuff. No --help yet."""\nprint("hi")\n'), false);
+  assert.equal(hasHelpHandler('#!/usr/bin/env bash\ngit status --help > /dev/null\necho "see foo --help"\n'), false);
+  assert.equal(hasHelpHandler('#!/usr/bin/env node\n/* does not support --help */\nconsole.log("see --help");\n'), false);
+
+  // Genuine handlers must still be recognized
+  assert.equal(hasHelpHandler('#!/usr/bin/env bash\ncase "${1:-}" in -h|--help) echo usage; exit 0;; esac\n'), true);
+  assert.equal(hasHelpHandler('#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then echo usage; fi\n'), true);
+  assert.equal(hasHelpHandler('#!/usr/bin/env node\nif (process.argv.includes("--help")) console.log("usage");\n'), true);
+  assert.equal(hasHelpHandler('#!/usr/bin/env python3\nimport argparse\np = argparse.ArgumentParser()\n'), true);
+  assert.equal(hasHelpHandler('#!/usr/bin/env python3\nimport sys\nif "--help" in sys.argv: print("usage")\n'), true);
+});
+
+test('P1-3 regression: evaluateApplyPaths catches symlinks escaping <tmp> and .. path traversal', (t) => {
+  const root = makeTempDir(t, 'graybox-p1-3-');
+  const tmpHome = join(root, 'home-pr');
+  const outsideDir = join(root, 'outside');
+  mkdirSync(tmpHome, { recursive: true });
+  mkdirSync(outsideDir, { recursive: true });
+  writeFileSync(join(outsideDir, 'secret.txt'), 'nope\n');
+
+  const escapeLink = join(tmpHome, 'escape-link');
+  symlinkSync(join(outsideDir, 'secret.txt'), escapeLink);
+  const danglingEscape = join(tmpHome, 'dangling-escape');
+  symlinkSync(join(outsideDir, 'missing.txt'), danglingEscape);
+
+  const res = evaluateApplyPaths(
+    {
+      links: [
+        { linkPath: escapeLink, targetPath: danglingEscape },
+        { linkPath: `${tmpHome}/../../etc/passwd`, targetPath: `${tmpHome}/safe.txt` },
+      ],
+    },
+    [tmpHome],
+  );
+  assert.equal(res.ok, false);
+  assert.equal(res.outsidePaths.length, 3);
+  assert.ok(res.outsidePaths.includes(escapeLink));
+  assert.ok(res.outsidePaths.includes(danglingEscape));
+  assert.ok(res.outsidePaths.includes(`${tmpHome}/../../etc/passwd`));
+});
+
+test('P2-1 regression: extractTomlTopLevelString handles 4-5 quote multiline strings & escapes; G3 rejects non-string model even without expectedModel', () => {
+  const toml4Quotes = [
+    'note = """hello """"',
+    'lit = \'\'\'world \'\'\'\'',
+    'model = "gpt-6.2-\\u0073ol"',
+    '',
+    '[features]',
+    'hooks = true',
+    '',
+  ].join('\n');
+  const extracted = extractTomlTopLevelString(toml4Quotes, 'model');
+  assert.equal(extracted.ok, true);
+  assert.equal(extracted.found, true);
+  assert.equal(extracted.value, 'gpt-6.2-sol');
+
+  const goodDoctor = {
+    checks: { 'config.load': { id: 'config.load', status: 'ok', summary: 'ok' } },
+  };
+  const nonStringModel = evaluateCodexDoctorOutput(goodDoctor, {
+    configTomlText: 'model = 123\n',
+  });
+  assert.equal(nonStringModel.status, 'fail');
+  assert.match(nonStringModel.reason, /必须为非空字符串/);
+});
+
+test('P2-3 regression: evaluateClaudeDoctorOutput fails on ANSI-only output; G2 isolates CLAUDE_CONFIG_DIR', (t) => {
+  const ansiOnly = evaluateClaudeDoctorOutput('\u001b[32m   \u001b[0m\u001b]0;title\u0007\n');
+  assert.equal(ansiOnly.status, 'fail');
+  assert.match(ansiOnly.reason, /输出为空/);
+
+  const root = makeTempDir(t, 'graybox-p2-3-');
+  const repoDir = createMockAiWorkspaceRepo(root);
+  const fake = createFakeToolBin(root, {
+    claudeBody: [
+      '#!/usr/bin/env bash',
+      'if [[ "${CLAUDE_CONFIG_DIR:-}" != "${HOME}/.claude" ]]; then',
+      '  echo "Permission rules that may not work as written"',
+      '  echo "- leaked CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR:-unset}"',
+      'else',
+      '  echo "Claude Code doctor OK"',
+      'fi',
+      'exit 0',
+      '',
+    ].join('\n'),
+    codexBody: GOOD_CODEX_SH,
+  });
+
+  const report = runWorkbenchGraybox({
+    repoDir,
+    kind: 'ai-workspace',
+    base: 'main',
+    claudeBin: fake.claudeBin,
+    codexBin: fake.codexBin,
+    env: { ...process.env, CLAUDE_CONFIG_DIR: '/should/not/leak/.claude' },
+  });
+  assert.equal(report.ok, true);
+  assert.equal(report.checks.G2.status, 'pass');
 });
