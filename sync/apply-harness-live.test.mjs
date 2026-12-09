@@ -496,3 +496,27 @@ test('validateTomlSyntax handles noisy wrapper lines around real python3, ignore
     process.env.PATH = savedPath;
   }
 });
+
+test('applyHarnessLive writes Antigravity skills.json with top-level entries key', (context) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-agy-skills-'));
+  context.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+  const res = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  assert.equal(res.geminiSkillsChanged, true);
+
+  const expectedPath = `${aiAgentDir.replaceAll('\\', '/')}/Antigravity/capabilities/source/skills`;
+  for (const skillsPath of [
+    join(homeDir, '.gemini', 'config', 'skills.json'),
+    join(aiAgentDir, 'Antigravity', '.agents', 'skills.json'),
+  ]) {
+    const parsed = JSON.parse(readFileSync(skillsPath, 'utf8'));
+    assert.deepEqual(
+      Object.keys(parsed),
+      ['entries'],
+      `${skillsPath} must use top-level key "entries"`,
+    );
+    assert.deepEqual(parsed.entries, [{ path: expectedPath }]);
+  }
+});

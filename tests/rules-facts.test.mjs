@@ -130,6 +130,24 @@ test('global-rules check-pr-body.sh --stage open includes both PR and issue args
   assert.deepEqual(failures, []);
 });
 
+test('env-pitfalls records that deny-read rules do not protect secrets in Cindy sessions', () => {
+  const lines = readFileSync(new URL('claude/rules-lib/env-pitfalls.md', repo), 'utf8').split(/\r?\n/);
+  const entries = lines.filter((line) => line.includes('PraiseZhu/ai-workspace#146'));
+  assert.equal(entries.length, 1, 'env-pitfalls.md 应有且只有一条 #146 说明');
+  const [entry] = entries;
+  for (const must of [
+    '`Read(**/.env)`',
+    '只管 Claude Code 自带的工具',
+    '`cindy_exec`',
+    '完全访问档（`bypassPermissions`）下整段跳过',
+    '不含 `~/.config/agent-secrets/`',
+    'https://github.com/makecindy/cindy/issues/17331',
+    '不用 Read、`cat`、`grep`、`sed`',
+    '`.env`',
+    '只走 `agent-secret run`',
+  ]) assert.ok(entry.includes(must), `#146 说明缺少「${must}」`);
+});
+
 test('sessions.md enforces project binding for auto-created sessions and Orca Workers plus lead auto-pin', () => {
   const sessions = readFileSync(new URL('../claude/rules-lib/sessions.md', import.meta.url), 'utf8');
   for (const must of [
