@@ -1743,6 +1743,9 @@ test('selfcheck judges Codex: missing binary, config warnings, other warnings, w
   assert.equal(hung.status, 'fail');
   assert.equal(hung.issues[0], 'claude doctor 超时无输出（超过 45 秒，claude --version：2.1.168 (Claude Code)）');
   assert.equal(hung.version, '2.1.168 (Claude Code)');
+  assert.equal(judge({ claude: '' }).claude.status, 'fail');
+  assert.deepEqual(judge({ claudeRc: '1', claude: 'Error: corrupt settings.json' }).claude.issues, ['claude doctor 退出码 1：Error: corrupt settings.json']);
+  assert.equal(judge({ claudeRc: '126', claude: 'bad interpreter' }).claude.status, 'fail');
   // A partial TUI frame from an old claude that was killed must not pass just because the marker is absent.
   assert.equal(judge({ claudeRc: '137', claude: 'Checking Remote Control eligibility…' }).claude.status, 'fail');
 });
@@ -1853,6 +1856,16 @@ test('selfcheck shell script: watchdog kills a hung doctor, missing tools are re
   const pid = Number(readFileSync(pidFile, 'utf8'));
   assert.throws(() => process.kill(pid, 0), /ESRCH/);
 
+  assert.doesNotMatch(res.stdout, /Terminated/, 'watchdog job notices must not leak into doctor output');
+
+  // Prereview P2: a silent doctor must not pass on shell noise, and a non-zero exit must fail.
+  rmSync(pidFile, { force: true });
+  writeFileSync(join(bin, 'claude'), '#!/bin/bash\nif [ "$1" = --version ]; then echo "2.1.322 (Claude Code)"; fi\nexit 0\n', { mode: 0o755 });
+  const silent = parseSelfcheckOutput(run(buildSelfcheckScript({ os: 'win32', tools: ['claude'] })).stdout);
+  assert.equal(silent.claude.output.trim(), '');
+  writeFileSync(join(bin, 'claude'), '#!/bin/bash\necho "Error: corrupt settings.json"; exit 1\n', { mode: 0o755 });
+  const crashed = parseSelfcheckOutput(run(buildSelfcheckScript({ os: 'win32', tools: ['claude'] })).stdout);
+  assert.equal(crashed.claude.rc, '1');
   rmSync(join(bin, 'codex'));
   const missing = parseSelfcheckOutput(run(buildSelfcheckScript({ tools: ['codex'] })).stdout);
   assert.deepEqual(missing.codex, { bin: '', output: '', rc: 'missing' });

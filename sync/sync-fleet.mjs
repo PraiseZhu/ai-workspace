@@ -859,8 +859,10 @@ export function buildSelfcheckScript({
     '  _pid=$!',
     '  ( sleep "$_secs"; kill -TERM "$_pid" 2>/dev/null; sleep 2; kill -KILL "$_pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &',
     '  _wd=$!',
-    '  wait "$_pid"; _rc=$?',
-    '  kill "$_wd" 2>/dev/null',
+    // Reap both jobs with the shell's own stderr dropped: otherwise bash prints "Terminated" job notices into the
+    // caller's 2>&1 output. The doctor's own stderr was bound when it started, so it is unaffected.
+    '  { wait "$_pid"; } 2>/dev/null; _rc=$?',
+    '  { kill "$_wd"; wait "$_wd"; } 2>/dev/null',
     '  return $_rc',
     '}',
   ];
@@ -927,6 +929,11 @@ function evaluateClaudeSection(section, versionSection, judges) {
       ...used,
       issues: [`claude doctor 超时无输出（超过 ${SELFCHECK_CLAUDE_TIMEOUT_S} 秒，claude --version：${used.version}）`],
     };
+  }
+  if (section.rc !== '0') {
+    // `claude doctor` exits 0 even when it reports bad rules, so any other code means it did not run properly.
+    const firstLine = section.output.trim().split(/\r?\n/, 1)[0] || '无输出';
+    return { status: 'fail', ...used, issues: [capIssue(`claude doctor 退出码 ${section.rc}：${firstLine}`)] };
   }
   const verdict = judges.evaluateClaudeDoctorOutput(section.output);
   return { status: verdict.status, ...used, issues: verdict.issues.map(capIssue) };
