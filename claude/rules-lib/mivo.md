@@ -2,7 +2,7 @@
 
 ## 「Mivo 仓」的定义
 
-迁移前，「Mivo 仓」指 `xindong/mivo-canvas-plugin`。从迁移日（`YYYY-MM-DD`，迁移当天填写）起，「Mivo 仓」指 `xindong/cindy-mivo-plugin`。老仓自迁移日起停止开发。迁移前已开启的老仓 PR 仍在老仓按迁移前的规则收尾，不走新仓流程；老仓自动审查停用后，由维护者接手剩余审查，不跳过老仓门禁。
+迁移日期与新仓见 `global-rules/CLAUDE.md`。老仓 `xindong/mivo-canvas-plugin` 自迁移日起停止开发。迁移前已开启的老仓 PR 仍在老仓按迁移前的规则收尾。老仓自动审查已停用，由维护者接手剩余审查并遵守老仓门禁。
 
 ## Mivo PR 生命周期门禁
 
@@ -11,9 +11,9 @@
 - 总 issue 验收不通过后的修复 PR 由该总 issue 的 lead 派执行会话做，按所属仓的门禁推到 CI 绿再转 Ready（验收机和它的 prbot 已归档，2026-12-04 起总 issue 验收归 BUILD，见 `global-rules/task-issue-detail.md` 第 7 条）。转 Ready 后按 `rules-lib/pr-discipline.md` 由原会话跟进到底；交接证据（PR 状态和 CI 证据）仍然要报。
 - 转 Ready 后继续负责（2026-11-26 用户定，PraiseZhu/vigil#488）：作者 session 转 Ready 后继续负责 CI 失败和确认成立的 P0/P1/P2 意见（含 Greptile / 服务器审查 `review-pr` 的意见），只修这些，作者不为它们转回 Draft。每次推送前跑仓库门禁和受影响的测试；一轮只推一次。只有作者自己决定要大改时，才按仓库规则转回 Draft 收回 PR；改完重新推到 CI 绿、转 Ready，并重新报告交接证据。
 - 常驻机接管（2026-11-26，PraiseZhu/vigil#488：离线 15 分钟由用户定，不换回按该 issue 计划默认；停手次数 11 由用户 2026-11-29 定，PraiseZhu/vigil#507）：没有原会话、或原电脑离线满 15 分钟的 PR，由常驻机（`m4-pro`）上的 PR 总管安排专属会话接管，接管后固定由它跟到合并，不再换回原会话。同一个 PR 修复推送满 11 次仍未收敛，总管让跟进方停手并飞书通知用户；中途不再按次数要求核对根因或换人。
-- 老仓 PR 按 CODEOWNERS 自动请求 Art Support 团队审查，由新审查机代表（审查机对别人的 PR 没有 P0、也没有未转 issue 的 P1/P2 时以 PraiseZhu 身份 Approve）。agent 不用 PraiseZhu 身份对 Mivo PR 提交 Approve（见 `rules-lib/pr-discipline.md`）：团队成员一 Approve，Art Support 请求就被标为已审，看起来像审查机已经审过。
+- 老仓 PR 按 CODEOWNERS 自动请求 Art Support 团队审查。自动审查停用前由审查机代表，现由维护者接手。Agent 提交 Approve 仍遵守 `rules-lib/pr-discipline.md` 的授权规则。
 - 新仓由 GitHub 按 `.github/CODEOWNERS` 的匹配路径请求审查。Canvas 页端代码、资源和模块文档由 `@xindong/art-support` 审查；Panel、公共模块、根工程和 Canvas 目录内列出的工程例外由 `@xindong/digital-it-oa-dev` 审查。跨职责的 `joint` 改动由受影响的负责人共同审查。
-- 新仓服务器审查机在当前 head 没有 P0、也没有尚未按规则转 issue 跟进的 P1/P2，且满足 `rules-lib/pr-discipline.md` 中「新 Mivo 仓的合并条件」的产品门要求后，才给出通过结论，并由 PraiseBuild 在当前 head 打 `mivo-review:merge-ready`。审查身份不能自批。审查结论不替代所需的代码负责人批准；Agent 不用 PraiseZhu 身份替代码负责人或审查机提交 Approve。
+- 新仓服务器审查机在当前 head 无阻断问题且满足维护者确认门后给出通过结论，由 PraiseBuild 打 `mivo-review:merge-ready`。所需的代码负责人批准由负责人提交。接单和合并条件见 `rules-lib/pr-discipline.md`。
 
 ## Mivo 服务器操作禁忌（2026-10-20）
 

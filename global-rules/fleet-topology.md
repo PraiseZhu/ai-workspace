@@ -1,6 +1,6 @@
 # 网络设备群分工与跨机协同总则（唯一真源）
 
-> 2026-11-22 用户定（2026-11-28 同步统一命名、`CindyCloud` 与全设备 SSH 通道守护分工；2026-12-01 `CindyCloud` 入网 Tailscale 内网并锁定模型白名单；2026-12-02 用户定新分工：`m1-max` 只做交互入口，`m3max` 第一主力、`m4-pro` 第二主力，派工改用智能路由 `praise-*`，PraiseZhu/ai-workspace#52）。所有入口（Claude Code、Codex、Pi、Antigravity）涉及跨设备派工、模型网关选择、PR 执行分流、跨机测试或自动化部署前，一律以本文件为准。
+> 2026-11-22 用户定（2026-11-28 同步统一命名、`CindyCloud` 与全设备 SSH 通道守护分工；2026-12-01 `CindyCloud` 入网 Tailscale 内网并锁定模型白名单；2026-12-02 用户定新分工：`m1-max` 只做交互入口，`m3max` 第一主力、`m4-pro` 第二主力，派工改用智能路由 `praise-*`，PraiseZhu/ai-workspace#52；2026-12-08 3 个 Claude 订阅号重组：`praise-cloud` 改为 `ULTRA / MAX` 25× 主力池、`bwh-la` 改为 `PRO` 1× 纯兜底，Devin 网关独占 `bwh-la`；2026-12-09 `praise-cloud` 退役 Linux PR 测试并释放内存给 Cindy（26G/28G），Linux 自动化测试走 GitHub Actions CI、Linux 国模实机手测走 `cindy-cloud`）。所有入口（Claude Code、Codex、Pi、Antigravity）涉及跨设备派工、模型网关选择、PR 执行分流、跨机测试或自动化部署前，一律以本文件为准。
 
 ---
 
@@ -8,13 +8,13 @@
 
 | 设备代号（SSH 别名） | Cindy 设备名与 `deviceId` | 硬件与系统 | 既定角色定位 | 允许承接的任务 | 严禁事项（硬红线） |
 |---|---|---|---|---|---|
-| **`m4-pro`** | `M4 PRO`<br>`3413b2125731cc24445e82ffa2b91338f8272dbc2df89ff2c92ca7bfc05f5817` | Mac mini M4 Pro（14C / 48GB / 外挂 `/Volumes/AKB2`） | **自动化总控中枢 + Art Cindy GPT 网关宿主 + 推进 PR 第二主力 + 密钥库主库** | 常驻 Cindy 伙伴（合并伙伴、工作台同步管家、Mivo 审查值守、全设备总扫地僧、Bug Doctor、VPS 管家、产品规则、书签管家）、定时任务、AKB2 知识库、向全设备共享 `Art Cindy`（`gpt-6.2-*` / `gpt-6-luna` / `grok-4.6`）；PR 总管伙伴与巡检脚本（2026-11-26，PraiseZhu/vigil#488：发现 PR、零消耗杂活、安排跟进方和通知，不改代码、不合并）；GoogleCloud 遗留浏览器每日检查；`agent-secret` 密钥库主库（2026-12-02 自 `m1-max` 迁来）及它的守门程序、云主机只读通道和 Project Aegis 每日检查（2026-12-06）；`m3max` 满了时承接分流来的主控与执行会话 | **严禁**在 `m3max` 还有余量时把本地重编译、大体积临时构建或普通 PR 开发塞到 `m4-pro` 抢占自动化资源（维护它自身的自动化除外）；例外：PR 总管为没有原会话、或原电脑离线满 15 分钟的 PR 安排的专属修复会话可以在 `m4-pro` 上跑（2026-11-26，PraiseZhu/vigil#488） |
+| **`m4-pro`** | `M4 PRO`<br>`3413b2125731cc24445e82ffa2b91338f8272dbc2df89ff2c92ca7bfc05f5817` | Mac mini M4 Pro（14C / 48GB / 外挂 `/Volumes/AKB2`） | **自动化总控中枢 + Art Cindy GPT 网关宿主 + 推进 PR 第二主力 + 密钥库主库** | 常驻 Cindy 伙伴（合并伙伴、工作台同步管家、Mivo 审查值守、全设备总扫地僧、Bug Doctor、VPS 管家、产品规则、书签管家）、定时任务、AKB2 知识库、向全设备共享 `Art Cindy`（`gpt-6.2-*` / `gpt-6-luna` / `grok-4.6`）；PR 总管伙伴与巡检脚本（2026-11-26，PraiseZhu/vigil#488：发现 PR、零消耗杂活、安排跟进方和通知，不改代码、不合并）；GoogleCloud 与 CindyCloud 遗留浏览器每日检查；`agent-secret` 密钥库主库（2026-12-02 自 `m1-max` 迁来）及它的守门程序、云主机只读通道和 Project Aegis 每日检查（2026-12-06）；`m3max` 满了时承接分流来的主控与执行会话 | **严禁**在 `m3max` 还有余量时把本地重编译、大体积临时构建或普通 PR 开发塞到 `m4-pro` 抢占自动化资源（维护它自身的自动化除外）；例外：PR 总管为没有原会话、或原电脑离线满 15 分钟的 PR 安排的专属修复会话可以在 `m4-pro` 上跑（2026-11-26，PraiseZhu/vigil#488） |
 | **`m1-max`**<br>（历史别名 `Pro`） | `M1 MAX`<br>`ebe5f4eaf460d82eaa551cfa63c4d4863a48d7864b9ea2fbf6855c6c2c479d06` | MacBook Pro M1 Max（10C / 64GB / 1TB 空闲） | **只做交互入口**（2026-12-02 用户定：常带去开会、会断网） | 用户在这里看进度、审批、下指令；不开主控（lead）会话和执行会话，不跑构建与测试。已在这里推进的 PR 跟到合并为止，不跑本机扫地僧（2026-12-03 用户定）；密钥库旧库已改名只读备份（`~/.config/agent-secrets.readonly-backup-20261203`），不再使用；保管密码箱恢复钥匙，只在 `m4-pro` 日常钥匙丢失时用（2026-12-06） | **严禁**新开主控、执行会话、Orca Worker 工作树或常驻任务：断网会让活停住 |
 | **`m3max`** | `M3 MAX`<br>`ac3d59eb40a351f775db559b38583aaba8db229a44ad7494002ddb2863d38c76` | MacBook Pro M3 Max（14C / 96GB / 关注剩余磁盘） | **推进 PR 第一主力** | 主控（lead）会话与 `approve-exec` / `open-issue` 执行会话默认都开在这里；大型重构、多 worktree 并发推进、重型构建、`cindy-mac` 实机测试；不跑本机扫地僧，清理由 `m4-pro` 的全设备总扫地僧经 SSH 负责（2026-12-03 用户定） | **磁盘护栏**：可用空间 `< 50 GB` 时严禁新建 worktree，必须先触发已合并分支/工作树回收 |
-| **`praise-cloud`**<br>（Tailscale `100.74.184.112`） | `GoogleCloud`<br>`6bb941d285b1eb9d01fd5dd6646561da18169bdb9a01411227853bf40e4d8774` | GCP Ubuntu Linux（2 vCPU / 15GB RAM + 4GB Swap / 25GB 空闲） | **Claude 订阅网关 1 号主力 + Linux PR 测试机** | 向全设备提供 Claude 订阅（`MAX / PRO`：`claude-opus-5-5` / `claude-sonnet-5-5`，供应商组并发上限 10；Max 5× 与 Pro 同池按权重 5:1，账号并发上限分别为 8 和 2）与 `Devin` 模型转发；执行 PR 的 Linux 沙盒（`bwrap`）、BFF 接口、Panoptes 探针与无头浏览器测试 | 仅 2 vCPU / 25GB 余量：**严禁**无锁并发跑多个重型测试（统一由作者 Mac 上的 `fleet-pr-test.sh` 送测，云端执行器 `/usr/local/bin/run-pr-test` 走 `flock` 单槽排队锁，跑完自动清临时目录）；严禁挂常驻业务定时任务；网关账号 `cindy` 的规则由同步管家推送，不在本机手改 |
-| **`praise-playstation`**<br>（Bash 别名 `praise-win-bash`） | `Playstation`<br>`a2bd68643993d5249c010391da20a0af6dd292c6cfad8267f1dfb2bcb3e80701` | Windows 11（i9-12900K 16C24T / 64GB RAM / C+D >1.3TB 空闲） | **Devin 备选 + Windows PR 测试机 + Antigravity 额度池** | 保留 `Devin` 备选；不承担 Claude 订阅转发；向 `m3max`、`m4-pro` 共享 Antigravity 的 Claude Opus 5.5 与 Gemini 4 Neon / Carbon / Hydrogen（智能路由决策、审查、e2e 等档的候选，`m2-air` 本机 Antigravity 插件不可用）；承接 Windows 路径/CRLF/进程兼容分片测试、插件打包校验、Chrome 浏览器夹具冒烟与 `cindy-windows` 实机验证 | **定位锁死红线**：严禁开启或放宽 Windows 定位服务、组策略、浏览器定位，严禁停用/修改/删除 `\Praise\LocationLock` 与 `C:\ProgramData\LocationLock` |
+| **`praise-cloud`**<br>（Tailscale `100.74.184.112`） | `GoogleCloud`<br>`6bb941d285b1eb9d01fd5dd6646561da18169bdb9a01411227853bf40e4d8774` | GCP Ubuntu Linux（4 vCPU / 31GB RAM + 4GB Swap / 15GB 空闲，2026-12-08 升配 `e2-highmem-4`） | **Claude 订阅网关 1 号主力** | 向全设备提供 Claude 订阅（`ULTRA / MAX`：`claude-opus-5-5` / `claude-sonnet-5-5`，Ultra 20× 与 Max 5× 同池、策略 `expiring`，Ultra 优先，Ultra 与 Max 双号并发均不限制（权重 20 / 5，80% / 20%），宿主机远端挂机上限 45/70；Devin / Magpie 已于 2026-12-08 移除并收口至 `bwh-la`） | 4 vCPU / 31GB（Cindy 锁 26G/28G，`ubuntu` 运维防误操作帽锁 1 核 / 512M–768M）：**严禁**派发任何 PR 测试、构建或无头浏览器任务（2026-12-09 已彻底退役 Linux PR 测试并释放内存给 Cindy；Linux 自动单测走 GitHub CI，Linux 国模手测走 `cindy-cloud`）；严禁挂常驻业务定时任务；网关账号 `cindy` 的规则由同步管家推送，不在本机手改 |
+| **`praise-playstation`**<br>（Bash 别名 `praise-win-bash`） | `Playstation`<br>`a2bd68643993d5249c010391da20a0af6dd292c6cfad8267f1dfb2bcb3e80701` | Windows 11（i9-12900K 16C24T / 64GB RAM / C+D >1.3TB 空闲） | **Windows PR 测试机 + Antigravity 额度池** | 不承担 Claude 订阅与 Devin 网关转发；向 `m3max`、`m4-pro` 共享 Antigravity 的 Claude Opus 5.5 与 Gemini 4 Neon / Carbon / Hydrogen（智能路由决策、审查、e2e 等档的候选，`m2-air` 本机 Antigravity 插件不可用）；承接 Windows 路径/CRLF/进程兼容分片测试、插件打包校验、Chrome 浏览器夹具冒烟与 `cindy-windows` 实机验证 | **定位锁死红线**：严禁开启或放宽 Windows 定位服务、组策略、浏览器定位，严禁停用/修改/删除 `\Praise\LocationLock` 与 `C:\ProgramData\LocationLock` |
 | **`m2-air`**<br>（历史别名 `Air` / `Praise-MacAir`） | `M2 AIR`<br>`4fd827c8e83946ed184d2b209cf6537d755ebc1744a6b7dc61109700a81dba16` | MacBook Air M2（8C / 24GB / 1.4TB 空闲，家里插电 7×24 常驻） | **家里网络与全设备 SSH 守护台 + 随行/Antigravity 机动机** | 常驻「Wi-Fi 管家」（家里路由器优化、Windows Cindy 7×24 保活、全设备 8 台 SSH 通道 5 分钟零 token 守护与双控制面秒修）；Antigravity（`agy`）长上下文调研/方案原型/UI 走查。不开主控（lead）和批准执行的执行会话：批准执行的对账任务只能叫醒本机会话，所以这类会话只开在 `m3max`，开不了时换 `m4-pro`（2026-12-04，PraiseZhu/ai-workspace#65） | 不排常驻重型构建队列，不挂重型研发守护进程 |
-| **`bwh-la`**<br>（`praise-linux` / 旧 `Praise-VPS`） | `Praise Linux`<br>`223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c` | 搬瓦工 Linux（6 vCPU / 8GB RAM + 8GB Swap / 160GB NVMe / 5TB，2026-11-24 升配） | **全网干净出口节点 + Claude 2 号兜底** | 运行 Xray + Unbound（2 线程 / 192M 缓存）+ Tailscale Exit Node 全网出口转发；Claude `MAX / PRO` 组保持 `order` 和自动切换：`praise-cloud` 首位（上限 10），PC 槽位暂停，搬瓦工本地兜底（上限 5）；`Devin` 组保持原顺序和上限（本地第 3 顺位、上限 3）；网关账号 `cindy` 规则与技能由同步管家自动推送（仅 harness，不含工作区文档/测试执行器） | **出口优先护栏**：`user-1000.slice` 已硬限 `CPUQuota=400%` / `MemoryHigh=4608M` / `MemoryMax=5632M` / `MemorySwapMax=4096M`（限制 `cindy` 用户切片的 CPU 与内存用量上限，避免抢占系统与出口服务资源）；仍**严禁**派发重型构建、无头浏览器矩阵、Orca Worker、业务定时任务或非授权业务 SSH。SSH 例外仅限：① `m4-pro` 上「VPS 与升级管家」与「工作台同步管家」（仅 `cindy` harness 同步）的既定例程；② 用户当次点名的运维；③ `m2-air` 上「Wi-Fi 管家」高频仅做 `100.70.168.2:22` 纯 TCP+SSH Banner 只读探活（不建高频认证会话、不动配置）；④ `m4-pro` 上 Project Aegis 的密码箱只读通道（常驻 `aegis-tunnel`：建通道前清理并交接通道文件，之后只保持 SSH 反向转发，不跑其他命令） |
+| **`bwh-la`**<br>（`praise-linux` / 旧 `Praise-VPS`） | `Praise Linux`<br>`223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c` | 搬瓦工 Linux（6 vCPU / 8GB RAM + 8GB Swap / 160GB NVMe / 5TB，2026-11-24 升配） | **全网干净出口节点 + Claude 2 号兜底** | 运行 Xray + Unbound（2 线程 / 192M 缓存）+ Tailscale Exit Node 全网出口转发；Claude 订阅（`PRO`）仅留本地 Pro 1× 作纯兜底（已撤除原指向 `praise-cloud` 的 `anthropic` 转发组，由外层智能路由在主力池限流/故障时切换，并发上限 4）；`Devin` 独占本机（2026-12-08 已移除指向 `praise-cloud` 的多机转发组，保留到期自动移除）；网关账号 `cindy` 规则与技能由同步管家自动推送（仅 harness，不含工作区文档/测试执行器） | **出口优先护栏**：`user-1000.slice` 已硬限 `CPUQuota=400%` / `MemoryHigh=4608M` / `MemoryMax=5632M` / `MemorySwapMax=4096M`（限制 `cindy` 用户切片的 CPU 与内存用量上限，避免抢占系统与出口服务资源）；仍**严禁**派发重型构建、无头浏览器矩阵、Orca Worker、业务定时任务或非授权业务 SSH。SSH 例外仅限：① `m4-pro` 上「VPS 与升级管家」与「工作台同步管家」（仅 `cindy` harness 同步）的既定例程；② 用户当次点名的运维；③ `m2-air` 上「Wi-Fi 管家」高频仅做 `100.70.168.2:22` 纯 TCP+SSH Banner 只读探活（不建高频认证会话、不动配置）；④ `m4-pro` 上 Project Aegis 的密码箱只读通道（常驻 `aegis-tunnel`：建通道前清理并交接通道文件，之后只保持 SSH 反向转发，不跑其他命令） |
 | **`cindy-cloud`**<br>（Tailscale `100.79.54.16`） | `CindyCloud`<br>`28e396d120d89d1d16300b655167f9a3c1ad5b59df900a8a0886a2d434854d62` | 腾讯云 Ubuntu Linux（Tailscale `100.79.54.16`，公网应急 `43.159.132.211:22`） | **腾讯云 Cindy 沙盒主机（仅限指定模型白名单）+ Linux 电脑操控手测机** | 5 台个人设备经 Tailscale 内网 SSH 单向可达并派发任务（`ubuntu`，ED25519 指纹钉死 + `StrictHostKeyChecking yes` + `ForwardAgent no`）；仅允许使用本机保留白名单模型（`Cindy AI · 心动` 的 `DeepSeek Flash (Discount)` / `DeepSeek V4.1 Flash` / `千问 4 Max` / `MiMo V2.6 Pro` / `MiMo V2.6 Flash` / `GLM 5.4`，以及 `xAI Personal`）；**Linux 电脑操控手测**（2026-12-02 用户定）：用 `praise-handtest`（白名单内的 DeepSeek → MiMo V2.6 Pro → 千问 4 Max）在 `:99` 桌面点被测程序，同一时间只跑一个、限时 15 分钟，送测脚本 `claude/scripts/fleet/handtest-cindy-cloud.sh`；本机智能路由只同步 `praise-handtest` 一条 | **海外模型禁令与三云硬隔离**：严禁安装、登录或调用任何 Claude（Anthropic）或 Google（Gemini / Antigravity）模型，严禁借用 `praise-cloud` / `bwh-la` 网关或代理出口；严禁与 `praise-cloud` / `bwh-la` 互联或反向 SSH 回个人设备；`sshd` 强制读 `/home/ubuntu/.ssh/cindy-owner-authorized-keys`（默认 `authorized_keys` 无效）；不放反向私钥，不无故重启运行中的 `cindy-cloud-desktop.service`（`ubuntu` 用户级 unit） |
 | **`iphone`** | `Praise iPhone`<br>`d969c3cc-f3b2-44c7-a566-3f3c2403a982` | iOS 移动端 Cindy 客户端 | **移动远程指挥端** | 远程查看进度、审批决策、发起指令、预览单文件 HTML | 面向手机端回复必须**说人话、结论先行**；预览成品必须做成**自包含单文件 HTML**；给文件路径时必须同时写出结论或摘要 |
 
@@ -36,38 +36,38 @@ flowchart LR
   end
 
   subgraph Gateways["远程模型网关层 (agent_device_id / provider_device_id)"]
-    CLOUD_GW["praise-cloud (Claude 订阅 1 + Devin)"]
-    BWH_GW["bwh-la (Claude 订阅兜底，上限 5)"]
-    PC_GW["praise-playstation (Devin 备选 + Antigravity 额度池)"]
+    CLOUD_GW["praise-cloud (Claude ULTRA / MAX 25x 主力池 双号不限)"]
+    BWH_GW["bwh-la (Claude PRO 1x 纯兜底上限 4 + Devin 独占)"]
+    PC_GW["praise-playstation (Antigravity 额度池)"]
     M4_GW["m4-pro (Art Cindy GPT 全系共享)"]
   end
 
-  subgraph Runners["跨机 PR 测试层 (测试执行位置)"]
-    CLOUD_TEST["praise-cloud (Linux bwrap / BFF / 探针 / 无头浏览器)"]
+  subgraph Runners["跨机测试与实机手测层 (测试执行位置)"]
+    CINDY_TEST["cindy-cloud (Linux 国模桌面手测 :99)"]
     PC_TEST["praise-playstation (Windows 分片 / 打包 / WebGL 冒烟)"]
   end
 
   M3 & M4 ==>|"智能路由调模型"| CLOUD_GW & BWH_GW & PC_GW & M4_GW
-  M3 & M4 ==>|"派跨机测试"| CLOUD_TEST & PC_TEST
+  M3 & M4 ==>|"派跨机测试/手测"| CINDY_TEST & PC_TEST
 ```
 
 1. **模型网关位置（`agent_device_id` / `provider_device_id`）——决定「大模型进程跑在哪台机器的订阅/通道上」**：
    - 派工统一传智能路由 `praise-*`（`model_group`），路由的候选模型、顺序和所在网关都写在 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`，由同步脚本写进主控所在的 M3 MAX、M4 PRO 的 Cindy（其他电脑在模型选择器「其他电脑」一栏远程用）；派工时不另传网关位置。规则见 `~/.claude/rules/orca-model-routing.md`。
-   - 网关分工：Claude 订阅首选 `praise-cloud`（`6bb941d2...`）→ `bwh-la`（`22392080...`）兜底 → PC Antigravity 的 Claude；GPT 走 `m4-pro` 的 `art-cindy`（`3413b212...`），不走 `xd`；Gemini 4 Neon / Carbon / Hydrogen 走 PC 的 Antigravity（`a2bd6864...`）；DeepSeek、MiMo、千问走各电脑本机的 `xd`。Cindy AI（`xd`）只用国模，Claude、GPT、Gemini、Grok 不走它（2026-12-05 用户定）。
+   - 网关分工：Claude 订阅首选 `praise-cloud`（`6bb941d2...`，`ULTRA / MAX` 25× 主力池，Ultra 与 Max 双号不限制）→ `bwh-la`（`22392080...`，`PRO` 1× 纯兜底，上限 4）→ PC Antigravity 的 Claude（PC 不挂 Anthropic Claude 账号）；GPT 走 `m4-pro` 的 `art-cindy`（`3413b212...`），不走 `xd`；Gemini 4 Neon / Carbon / Hydrogen 走 PC 的 Antigravity（`a2bd6864...`）；DeepSeek、MiMo、千问走各电脑本机的 `xd`。Cindy AI（`xd`）只用国模，Claude、GPT、Gemini、Grok 不走它（2026-12-05 用户定）。
    - 改派工模型：改路由定义（走 PR），合入后跑 `node sync/apply-model-groups.mjs` 或等工作台同步管家下一轮；不在 Cindy 设置里手改 `praise-*` 路由。整套路由只放在主控所在的 M3 MAX、M4 PRO，CindyCloud 只放 `praise-handtest`，其他电脑在模型选择器「其他电脑」一栏远程用（2026-12-03 用户定，PraiseZhu/ai-workspace#61）。
 
 2. **代码与测试执行位置（`device` / `execution_device_id` / SSH）——决定「Git 工作树、编译和测试命令跑在哪块硬盘上」**：
    - **推进 PR 写代码**：默认在 `m3max` 落盘执行；`m3max` 满了（并发活跃 PR 多、磁盘或内存紧张）分流到 `m4-pro`。`m1-max` 不再开执行会话。
    - **跑自动化与守护伙伴**：主自动化与守护伙伴收敛在 `m4-pro`；例外：`m2-air` 常驻家里宿主「Wi-Fi 管家」（家里路由器、Windows Cindy 保活与全设备 SSH 守护），审批对账类只读脚本可挂主控 Mac；**不在** `praise-cloud`、`praise-playstation`、`bwh-la` 或 `cindy-cloud` 上建常驻业务定时任务。
-   - **跑 PR 跨平台测试**：本地快速单测在作者 Mac（`m3max` / `m4-pro`）跑；Linux 沙盒/BFF/探针测试派往 `praise-cloud`；Windows 兼容/打包/浏览器夹具测试派往 `praise-playstation`。跨机送测统一在作者 Mac 上执行 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run <cloud|win|both> --ref <提交> --cmd "<命令>"`（细则见 `global-rules/testing-standard.md` 第四节）。
-   - **清理**：全设备总扫地僧（`PraiseZhu/lethe` v2）唯一常驻 `m4-pro`（Cindy `preRunHook` 0-token 调度 + `launchd` 独立 7×24 兜底），统一覆盖 5 台工作机（`m4-pro`、`m1-max`、`m3max`、`m2-air`、`praise-playstation`）的 Claude + Antigravity 仓工作树/分支回收，以及 `praise-cloud` `/tmp` 跨机测试孤儿目录回收（带 `flock` 锁）；`bwh-la` 严格排除不触碰；其他电脑不再各跑一份本机扫地僧（2026-12-03 用户定）。`m3max` 派活前仍核对剩余磁盘，PR 合并后作者会话仍可按 `cleanup-branch` 即时收尾。
+   - **跑 PR 跨平台测试**：本地快速单测在作者 Mac（`m3max` / `m4-pro`）跑；Linux 全量回归与沙盒隔离由 GitHub Actions CI 承接，Linux 实机国模手测统一走 `cindy-cloud`（`handtest-cindy-cloud.sh` + `praise-handtest`）；Windows 兼容/打包/浏览器夹具测试派往 `praise-playstation`，在作者 Mac 上执行 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run win --ref <提交> --cmd "<命令>"`（严禁往 `praise-cloud` 派测试；细则见 `global-rules/testing-standard.md` 第四、五节）。
+   - **清理**：全设备总扫地僧（`PraiseZhu/lethe` v2）唯一常驻 `m4-pro`（Cindy `preRunHook` 0-token 调度 + `launchd` 独立 7×24 兜底），统一覆盖 5 台工作机（`m4-pro`、`m1-max`、`m3max`、`m2-air`、`praise-playstation`）的 Claude + Antigravity 仓工作树/分支回收；`bwh-la` 与 `praise-cloud`（已退役 PR 测试）均不纳入扫地僧清理；其他电脑不再各跑一份本机扫地僧（2026-12-03 用户定）。`m3max` 派活前仍核对剩余磁盘，PR 合并后作者会话仍可按 `cleanup-branch` 即时收尾。
 
 3. **Cindy 平台跨机派工约束（必守，避免 `INVALID_PARAMS` 报错）**：
    - 当主控（lead）自身的模型跑在远程网关（如 `praise-cloud` 或 `bwh-la`）时，Cindy 平台限制该 lead **不能**用 `create_worker(execution_device_id=<另一台机器>)` 把 Orca Worker 放到第三台电脑。
    - 因此：
      - **读本机工作树的审查 / 单测 / 小修改**：用 `create_worker`，只传 `model_group`（`praise-review`、`praise-e2e` 等），不传 `execution_device_id`（留在本机硬盘，宿主也不允许它和 `model_group` 同传）。
      - **把 PR 开发分流到 `m4-pro`**：`send_to_session` 新建传 `model_group`；从 `m3max` 跨机在 `m4-pro` 上新建要目标电脑的 Cindy 支持，做不到时按 `rules-lib/orca-model-routing-detail.md` 第 6 条的兜底显式传模型，并在派发说明里写明。
-     - **把测试送到 `praise-cloud` / `praise-playstation`**：在本机跑 `fleet-pr-test.sh`（确定性脚本，不占模型）；只有需要在测试机上交互排查时，才用 `send_to_session` 在 `GoogleCloud` / `Playstation` 上开会话。
+     - **把跨机测试送到 `praise-playstation` / `cindy-cloud`**：Windows 在本机跑 `fleet-pr-test.sh run win`，Linux 桌面手测跑 `handtest-cindy-cloud.sh`（确定性脚本，不占模型）；只有需要在测试机上交互排查时，才用 `send_to_session` 在 `Playstation` / `CindyCloud` 上开会话（不在 `praise-cloud` 跑测试）。
 
 ---
 
@@ -76,7 +76,7 @@ flowchart LR
 1. **SSH 连通规范**：
    - **全网连通矩阵（2026-11-28 实测全绿）**：5 台个人设备（`m1-max`、`m2-air`、`m3max`、`m4-pro`、`praise-playstation`）两两双向互通（20/20），5 台个人设备 → 3 台云主机（`praise-cloud`、`bwh-la`、`cindy-cloud`）单向可达（15/15）；5 机 Cindy `ssh-host-prefs.json` 统一规范显示名且 `autoConnect: true`，客户端 `~/.ssh/config` **严禁写 `Match` 块**（防 Cindy 报 `SSH_CONFIG_AUTH_UNSUPPORTED`）。
    - 四台 Mac 互连用标准别名：`m1-max`、`m3max`、`m4-pro`、`m2-air`（兼容旧别名 `Praise-Mini` → `m4-pro`、`Praise-MacAir` → `m2-air`）。
-   - `praise-cloud`：Tailscale 内网 IP `100.74.184.112`（2026-11-26 已关闭公网 22 端口，全设备统一走 Tailscale 内网 + `StrictHostKeyChecking yes`）。各台设备的 `praise-cloud` 别名登录账号不同：`m2-air` 是 `ubuntu`（密钥 `~/.ssh/id_ed25519_praise_cloud`）；`m1-max`、`m3max`、`m4-pro` 与 Windows PC 是 `root`。测试账号是 `ubuntu`，网关服务账号是 `cindy`：跑测试用 `fleet-pr-test.sh`（云端执行器遇到 root 自动切到 ubuntu），其他远程命令显式写 `sudo -n -u ubuntu` / `sudo -n -u cindy`。
+   - `praise-cloud`：Tailscale 内网 IP `100.74.184.112`（2026-11-26 已关闭公网 22 端口，全设备统一走 Tailscale 内网 + `StrictHostKeyChecking yes`）。各台设备的 `praise-cloud` 别名登录账号不同：`m2-air` 是 `ubuntu`（密钥 `~/.ssh/id_ed25519_praise_cloud`）；`m1-max`、`m3max`、`m4-pro` 与 Windows PC 是 `root`。运维探活账号是 `ubuntu`（仅限 `m2-air` 探活与轻运维，严禁跑测试），网关服务账号是 `cindy`：远程命令显式写 `sudo -n -u ubuntu` / `sudo -n -u cindy`。
    - `praise-playstation`：执行 Bash 命令统一走 `ssh praise-win-bash`（配了 RemoteCommand，自动进入 UTF-8 Git Bash，命令只能经标准输入送进去）；传文件走 `scp -o RemoteCommand=none <文件> praise-win-bash:<D:/…路径>`（每台 Mac 都有这个别名），或走 `praise-playstation` 别名。临时文件放 `D:/Users/praise/_tmp/`，不放进 `D:/Users/praise/AI-Agent/` 顶层。
    - `bwh-la`（`praise-linux`，Tailscale `100.70.168.2`）：日常 SSH 走 Tailscale 内网（公网 22 仅保留作无后台应急口及 `praise-cloud` 内存联动受限回调）；只有上表 `bwh-la` 一行的例外可以连接（`m4-pro` 上「VPS 与升级管家」与「工作台同步管家」的既定例程、用户当次点名的运维、`m2-air` 上「Wi-Fi 管家」只读 TCP+SSH Banner 探活、`m4-pro` 上 Project Aegis 的密码箱只读通道）；其他会话、Worker 和脚本一律不连。
    - `cindy-cloud`（`CindyCloud`，腾讯云，Tailscale `100.79.54.16`，公网 `43.159.132.211:22` 仅留应急）：个人 5 机统一走 Tailscale 内网单向以 `ubuntu` 连接，目标端由 `00-cindy-cloud-owner.conf` 强制读 `/home/ubuntu/.ssh/cindy-owner-authorized-keys`，客户端强制 `StrictHostKeyChecking yes` + `HostKeyAlgorithms ssh-ed25519` + `ForwardAgent no`。
@@ -90,4 +90,4 @@ flowchart LR
    - 取不到值时不打印明文、不自行建平行库，注明需在 `m4-pro` 查验。`cloud-oob`（`~/.config/cloud-oob/`，云主机带外重启凭据）是另一套独立密码箱，仍用各设备自己的钥匙解密，不受「只有两把钥匙」约束。
 3. **规则与工作区同步**：
    - Syncthing 已彻底退役；五台个人工作机（`m1-max`、`m2-air`、`m4-pro`、`m3max`、`praise-playstation`）的规则、技能与配置由 `m4-pro`「工作台同步管家」每日自动拉齐并调用 `Project ClaudeHome/sync/apply-harness-live.mjs` 装配（覆盖 `~/.claude`、`~/.codex`、`~/.pi/agent`、`~/.gemini/config`）。
-   - 远程模型网关 `praise-cloud` 与热备网关 `bwh-la`：跑在它们上面的会话加载的是网关服务账号 `cindy` 的 `~/.claude` 规则。同步管家每轮同步都把两个规则仓用 git bundle 推到两机的 `/home/cindy/AI-Agent/Claude/projects/`，以 `cindy` 身份跑 `apply-harness-live`（仅 `praise-cloud` 额外安装云端测试执行器 `/usr/local/bin/run-pr-test`，`bwh-la` 不装测试执行器）；两机均不参与工作区文档和笔记同步。规则改动合入后想立即生效：先在 `m4-pro` 上把两个规则仓 `git pull --ff-only` 到最新 main，再跑 `node sync/sync-fleet.mjs gateway`（它只推本机的 main，不会自己拉取）。`praise-playstation` 保留 Devin 备选与 Windows 测试，仍在五机同步之内。
+   - 远程模型网关 `praise-cloud` 与热备网关 `bwh-la`：跑在它们上面的会话加载的是网关服务账号 `cindy` 的 `~/.claude` 规则。同步管家每轮同步都把两个规则仓用 git bundle 推到两机的 `/home/cindy/AI-Agent/Claude/projects/`，以 `cindy` 身份跑 `apply-harness-live`（两机均不安装 PR 测试执行器）；两机均不参与工作区文档和笔记同步。规则改动合入后想立即生效：先在 `m4-pro` 上把两个规则仓 `git pull --ff-only` 到最新 main，再跑 `node sync/sync-fleet.mjs gateway`（它只推本机的 main，不会自己拉取）。`praise-playstation` 承担 Windows 测试与 Antigravity 额度池，仍在五机同步之内。

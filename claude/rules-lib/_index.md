@@ -7,9 +7,9 @@
 
 | 文件 | 触发场景 |
 |------|---------|
-| [auto-harvest.md](auto-harvest.md) | 任务完成 / EOD-5.5 收割 / 检查点 0/1/2/3 — 知识自动沉淀规则 |
+| [auto-harvest.md](auto-harvest.md) | 任务完成 / 关键决策沉淀 — 知识自动沉淀规则（写入 `cindy_memory`） |
 | [todo-lifecycle.md](todo-lifecycle.md) | 任务完成更新待办 — 待办状态机 + L0 hook 文档 |
-| [project-versioning.md](project-versioning.md) | commit-projects / new-project skill 触发时 — 提交规范 + 三道闸 |
+| [project-versioning.md](project-versioning.md) | new-project / commit-github / 批量提交脚本触发时 — 提交规范 + 三道闸 |
 | [project-structure.md](project-structure.md) | new-project skill 触发时 — 项目目录约定 |
 | [agentic-session.md](agentic-session.md) | 用户对执行方式表达不满 / 弱规则升级 / 规则迭代触发 |
 | [llm-version-discipline.md](llm-version-discipline.md) | AKB 项目换模型 / 换 GGUF / 改 llama-swap 时 |
@@ -21,7 +21,7 @@
 | 文件 | 触发场景 |
 |------|---------|
 | [pr-discipline.md](pr-discipline.md) | 开 PR、CI、转 Ready、合并或界面证据 |
-| [sessions.md](sessions.md) | 独立任务会话、委派、接力、归档或进展汇报 |
+| [sessions.md](sessions.md) | 独立任务会话（含 lead 与执行会话命名）、委派、接力、归档或进展汇报 |
 | [distribution.md](distribution.md) | 目录与文件放置、规则与技能装配、跨机同步 |
 | [env-pitfalls.md](env-pitfalls.md) | 设备工具预检、GitHub 身份、终端或工具问题 |
 | [mivo.md](mivo.md) | Mivo PR 生命周期或服务器操作 |
@@ -69,5 +69,5 @@
 
 | 文件 | 触发场景 |
 |------|---------|
-| [skill-backup.md](skill-backup.md) | skill/rule 未 mirror 到工作区 / LaunchAgent 异常 / 手动备份 |
-| [memory-zones.md](memory-zones.md) | 新建 memory 文件 / EOD 归档 / SOD 不确定加载策略 |
+| [skill-backup.md](skill-backup.md) | skill/rule 真源位置 / 跨机同步异常 / 手动装配（`apply-harness-live.mjs`） |
+| [memory-zones.md](memory-zones.md) | 旧本地文件记忆目录的只读历史说明（现行记忆走 `cindy_memory`） |

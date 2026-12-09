@@ -12,51 +12,123 @@ const SCRIPT = resolve(HERE, '..', 'fleet', 'orphan-chrome-check.sh');
 const HOUR = 3600;
 const CHROME = '/opt/google/chrome/chrome';
 const CINDY_UID = 1001;
+const UBUNTU_UID = 1000;
 
 // 一行 ps -e 输出：uid pid ppid etimes rss(KB) args
 function psLine(pid, ppid, etimes, rssKb, args, uid = CINDY_UID) {
   return `${String(uid).padStart(5)} ${String(pid).padStart(7)} ${String(ppid).padStart(7)} ${String(etimes).padStart(8)} ${String(rssKb).padStart(7)} ${args}`;
 }
 
-// 假 ssh 真的执行脚本发给云端的远端命令，远端的 ps 和 id 换成假的：
-//   lines      假 ps 的输出（含其它账号的进程）
-//   psExit     假 ps 的退出码；非 0 时 psError 写到 stderr
-//   noUser     假 id 报「账号不存在」
-//   sshExit    非空时假 ssh 直接以此码退出（模拟连不上），不执行远端命令
-function runCheck({ lines = [], psExit = 0, psError = '', noUser = false, sshExit = null, env = {} } = {}) {
+// 假 ssh 真的执行脚本发给云端的远端命令，按目标主机切换假 ps 和假 id
+function runCheck({
+  lines = [],
+  linesByHost = null,
+  psExit = 0,
+  psError = '',
+  noUser = false,
+  sshExit = null,
+  sshExitByHost = {},
+  env = { ORPHAN_CHROME_HOST: 'praise-cloud', ORPHAN_CHROME_USER: 'cindy' },
+} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'orphan-chrome-test-'));
   try {
-    const fixture = join(dir, 'ps.txt');
     const argsLog = join(dir, 'ssh-args.txt');
-    writeFileSync(fixture, lines.length ? lines.join('\n') + '\n' : '', 'utf8');
+    const writeFixture = (name, arr) => {
+      const f = join(dir, name);
+      writeFileSync(f, arr.length ? arr.join('\n') + '\n' : '', 'utf8');
+      return f;
+    };
+    const defaultFixture = writeFixture('ps-default.txt', lines);
+    if (linesByHost) {
+      for (const [host, arr] of Object.entries(linesByHost)) {
+        writeFixture(`ps-${host}.txt`, arr);
+      }
+    }
     const script = (name, body) => {
       const f = join(dir, name);
       writeFileSync(f, `#!/bin/sh\n${body}\n`, 'utf8');
       chmodSync(f, 0o755);
     };
+    const hostExitCases = Object.entries(sshExitByHost)
+      .map(([h, code]) => `  ${h}) echo "ssh: connect to host ${h} port 22: Operation timed out" >&2; exit ${code} ;;`)
+      .join('\n');
     script(
       'ssh',
       [
-        `printf '%s\\n' "$@" > "${argsLog}"`,
-        sshExit === null ? '' : `echo "ssh: connect to host praise-cloud port 22: Operation timed out" >&2; exit ${sshExit}`,
-        'for a in "$@"; do last="$a"; done',
+        `printf '%s\\n' "$@" >> "${argsLog}"`,
+        'host=""',
+        'prev=""',
+        'for a in "$@"; do',
+        '  if [ "$prev" = "-o" ]; then prev=""; continue; fi',
+        '  case "$a" in -o) prev="-o" ;; --) ;; *) if [ -z "$host" ]; then host="$a"; fi ;; esac',
+        '  last="$a"',
+        'done',
+        'case "$host" in',
+        hostExitCases,
+        'esac',
+        sshExit === null ? '' : `echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit ${sshExit}`,
+        `if [ -f "${dir}/ps-$host.txt" ]; then export FAKE_PS_FILE="${dir}/ps-$host.txt"; else export FAKE_PS_FILE="${defaultFixture}"; fi`,
         'exec sh -c "$last"',
       ].join('\n'),
     );
     script(
       'ps',
-      psExit === 0 ? `cat "${fixture}"` : `cat "${fixture}"; echo "${psError}" >&2; exit ${psExit}`,
+      psExit === 0 ? 'cat "$FAKE_PS_FILE"' : `cat "$FAKE_PS_FILE"; echo "${psError}" >&2; exit ${psExit}`,
     );
-    script('id', noUser ? 'echo "id: \u2018cindy\u2019: no such user" >&2; exit 1' : `echo ${CINDY_UID}`);
+    script(
+      'id',
+      noUser
+        ? 'echo "id: \u2018$2\u2019: no such user" >&2; exit 1'
+        : `case "$2" in cindy) echo ${CINDY_UID} ;; ubuntu) echo ${UBUNTU_UID} ;; *) echo 1002 ;; esac`,
+    );
     const res = spawnSync('bash', [SCRIPT], {
       encoding: 'utf8',
       env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, ...env },
     });
-    return { status: res.status, stdout: res.stdout, stderr: res.stderr, sshArgs: readFileSync(argsLog, 'utf8') };
+    let sshArgs = '';
+    try { sshArgs = readFileSync(argsLog, 'utf8'); } catch {}
+    return { status: res.status, stdout: res.stdout, stderr: res.stderr, sshArgs };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test('默认同时检查 praise-cloud:cindy 与 cindy-cloud:ubuntu：双机干净退出 0，任一机有遗留退出 1，任一机断连退出 2', () => {
+  const clean = runCheck({
+    env: {},
+    linesByHost: {
+      'praise-cloud': [],
+      'cindy-cloud': [],
+    },
+  });
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+  assert.match(clean.sshArgs, /praise-cloud/);
+  assert.match(clean.sshArgs, /id -u cindy/);
+  assert.match(clean.sshArgs, /cindy-cloud/);
+  assert.match(clean.sshArgs, /id -u ubuntu/);
+  assert.match(clean.stdout, /praise-cloud 上 cindy 账号没有存活超过 2 小时/);
+  assert.match(clean.stdout, /cindy-cloud 上 ubuntu 账号没有存活超过 2 小时/);
+
+  const cindyOrphan = runCheck({
+    env: {},
+    linesByHost: {
+      'praise-cloud': [],
+      'cindy-cloud': [
+        psLine(8100, 1, 3 * HOUR, 102400, `${CHROME} --headless=new --user-data-dir=/tmp/cc`, UBUNTU_UID),
+      ],
+    },
+  });
+  assert.equal(cindyOrphan.status, 1, cindyOrphan.stdout + cindyOrphan.stderr);
+  assert.match(cindyOrphan.stdout, /遗留浏览器：cindy-cloud 上 ubuntu 账号有 1 个/);
+
+  const oneDown = runCheck({
+    env: {},
+    linesByHost: { 'praise-cloud': [] },
+    sshExitByHost: { 'cindy-cloud': 255 },
+  });
+  assert.equal(oneDown.status, 2, oneDown.stdout + oneDown.stderr);
+  assert.match(oneDown.stderr, /cindy-cloud 上读不到 ubuntu 账号的进程列表/);
+});
 
 test('存活 3 小时、用户数据目录 /tmp/fb_x 的无头 Chrome：一行告警含「遗留浏览器」「1 个」，退出 1', () => {
   const r = runCheck({
@@ -163,6 +235,23 @@ test('账号不存在：退出 2，不当成没有遗留', () => {
   const r = runCheck({ noUser: true });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /检查没做成/);
+});
+
+test('ORPHAN_CHROME_TARGETS 为纯空白、含通配符或主机以短横线开头：退出 2，不假绿', () => {
+  const blank = runCheck({ env: { ORPHAN_CHROME_TARGETS: '   ' } });
+  assert.equal(blank.status, 2, blank.stdout + blank.stderr);
+  assert.match(blank.stderr, /为空/);
+  assert.equal(blank.sshArgs, '');
+
+  const glob = runCheck({ env: { ORPHAN_CHROME_TARGETS: '*:cindy' } });
+  assert.equal(glob.status, 2, glob.stdout + glob.stderr);
+  assert.match(glob.stderr, /主机别名不合法/);
+  assert.equal(glob.sshArgs, '');
+
+  const dash = runCheck({ env: { ORPHAN_CHROME_TARGETS: '-oProxyCommand=x:cindy' } });
+  assert.equal(dash.status, 2, dash.stdout + dash.stderr);
+  assert.match(dash.stderr, /主机别名不合法/);
+  assert.equal(dash.sshArgs, '');
 });
 
 test('脚本只读：不含 kill / pkill', () => {

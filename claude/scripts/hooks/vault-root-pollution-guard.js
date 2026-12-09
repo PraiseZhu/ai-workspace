@@ -191,7 +191,7 @@ function run(inputOrRaw, options = {}) {
         `Use the full path:\n` +
         `  Praise Space/AKB/<source>/${basename}\n` +
         `Or the absolute path under the AKB project:\n` +
-        `  /Users/praise/AI-Agent/Claude/archive/projects/Project AKB/notes/<source>/${basename}`,
+        `  ~/AI-Agent/Claude/archive/projects/Project AKB/notes/<source>/${basename}`,
     };
   }
 

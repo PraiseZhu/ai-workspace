@@ -168,10 +168,10 @@ if git diff --cached --quiet; then
   exit 4
 fi
 
-GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-praisetodesign-stack}" \
-GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-zhuzan@xd.com}" \
-GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME:-praisetodesign-stack}" \
-GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL:-zhuzan@xd.com}" \
+GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-PraiseZhu}" \
+GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-290989140+PraiseZhu@users.noreply.github.com}" \
+GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME:-PraiseZhu}" \
+GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL:-290989140+PraiseZhu@users.noreply.github.com}" \
 git commit -q -m "$MESSAGE" || {
   echo "❌ git commit 失败" >&2
   exit 1

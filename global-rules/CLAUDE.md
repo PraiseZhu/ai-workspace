@@ -8,9 +8,9 @@
 - 建、改或推进任务 issue，写 PR 正文、清单或验收条目：先读 `global-rules/task-issue-detail.md`。
 - 跨设备派工、选网关或测试机：先读 `global-rules/fleet-topology.md`。`m1-max` 只做交互入口，主控与执行会话默认开在 `m3max`（第一主力），满了分流 `m4-pro`（第二主力）。
 - 写测试用例与判据、按 SC 验收或跨机送测：先读 `global-rules/testing-standard.md`。
-- 派独立会话、接力、归档或汇报多个任务的进展：先读 `rules-lib/sessions.md`。跨电脑开执行会话、改路由或路由报错读 `rules-lib/orca-model-routing-detail.md`。
+- 派独立会话（含 lead 与执行会话命名）、接力、归档或汇报多个任务的进展：先读 `rules-lib/sessions.md`。跨电脑开执行会话、改路由或路由报错读 `rules-lib/orca-model-routing-detail.md`。
 - 选 Claude 专用子代理、用 X/Twitter 工具或排查派工网关报错：读 `rules-lib/agent-dispatch-detail.md`。
-- 在 Mivo 仓推进 PR 或操作其服务器：先读 `rules-lib/mivo.md`，按其中的新旧仓定义和 `rules-lib/pr-discipline.md` 的「合并」条款办理。
+- 自 2026-12-09 起，「Mivo 仓」指 `xindong/cindy-mivo-plugin`。推进 PR 或操作服务器先读 `rules-lib/mivo.md`，合并读 `rules-lib/pr-discipline.md`。
 - 放置工作区文件、改规则分发或补同步：先读 `rules-lib/distribution.md`。
 - 查设备工具、Git/SSH/终端限制、GitHub 身份或工具返回异常：读 `rules-lib/env-pitfalls.md`。
 - 新建或修改会调用 GitHub 的自动化前，先读 `rules-lib/env-pitfalls.md` 的 GitHub App 身份规则。
@@ -60,7 +60,7 @@
 ## 工具与环境
 
 - 工具以当前会话实际暴露的能力、状态和协议为准，不固定绑定某个 CLI、已登录浏览器或另一入口的同名工具。缺工具时报告缺项，选已授权替代，不自行安装、配置或登录。需要认证的服务用适用的现有集成，不用 WebFetch/curl 绕过。`~/.claude/environment-reference.md` 只作定位参考。
-- 经 Cindy 开的 Claude 会话不跑本机 hooks（2026-12-07 查实）：这类会话都是远程会话，本机 `~/.claude/settings.json` 里的 hooks 一个都不加载。规则里写「由某 hook 检查、拦截或兜底」的事，在这类会话里要自己做到。最常撞的是 zsh：变量后紧接冒号写 `${H}:path`，以 `=` 开头的参数加引号。依据和新防护的写法见 `rules-lib/env-pitfalls.md`。
+- 经 Cindy 开的 Claude 会话不跑本机 hooks（2026-12-07 查实）：这类会话都是远程会话，本机 `~/.claude/settings.json` 里的 hooks 一个都不加载。规则里写「由某 hook 检查、拦截或兜底」的事，在这类会话里要自己做到。最常撞的三项：① zsh 变量后紧接冒号写 `${H}:path`，以 `=` 开头的参数加引号；② `gh issue/pr create/edit` 一律先写文件再用字面路径 `--body-file <文件>`，防命令替换吃字；③ X/Twitter URL 禁用 `WebFetch`/`curl`，一律走 `tweet` 或 `x-ops`。依据和新防护的写法见 `rules-lib/env-pitfalls.md`。
 - 密钥、token、私钥、账号、各类 ID（2026-11-19 用户定「agent 别再问我要」，2026-12-02 主库迁到 M4 PRO）：先查密钥目录，不先问用户。`agent-secret find <词>`（代码里的变量名、Devin 密钥名、中文用途都能搜）、`list`、`info <名字>` 给出用途、谁在用、去哪拿；目录是 `~/.config/agent-secrets/catalog.yaml`（明文，不含值），值在同目录加密的 `vault.sops.yaml`。用值只走 `agent-secret run <名字>... -- <命令>`（只注入这条命令的环境变量），不解密到文件、不打印、不放进命令行参数；要粘到网页用 `agent-secret copy <名字>`，推 Devin 云端用 `agent-secret push-devin <名字>`。缺值时跑 `agent-secret missing`，把全部缺项和去哪拿一次列给用户，请他把值复制到剪贴板，再跑 `agent-secret set <名字> --from-clipboard`；不让用户把值贴进对话。state 是 retired / not_needed 的条目不找用户要。用到目录里没有的新密钥或 ID：先在 catalog 登记（purpose、used_by、where_to_get），再 set，最后跑 `agent-secret check`。**主库（2026-12-02 用户定，2026-12-06 起远程取用）**：密钥库主库只在常开的 `m4-pro`，不跨机同步 `~/.config/agent-secrets/`。能解开主库的钥匙只有两把：`m4-pro` 的日常钥匙和 `m1-max` 的恢复钥匙。其他个人设备直接跑 `agent-secret`，远程模式经 SSH 到 `m4-pro` 取值和写入，`--from-clipboard` 读本机剪贴板。三台云主机经 `m4-pro` 建的只读通道取值和查目录，不能写入。`push-devin` 只能在 `m4-pro` 上跑（`zsh -lic "agent-secret push-devin …"`）。取不到时不另建平行新库，注明需在 `m4-pro` 查验。细节见 `global-rules/fleet-topology.md`「跨机连接、密码箱与同步约定」第 2 条。
 
 ## 委派
@@ -75,7 +75,7 @@
 | 推进 issue（一个子 issue 对应一个 PR、一个会话） | 独立 Cindy 会话 `send_to_session`（默认 git + gh） | 按 `~/.claude/rules/orca-model-routing.md` 选 `praise-write-*` / `praise-small-*`，见 `open-issue` §6 |
 | 审查、单测或 e2e | Orca Worker，传 `model_group` | 审查 `praise-review`，高风险 `praise-review-deep`，e2e `praise-e2e` |
 | 电脑操控手测 | Orca Worker 或独立会话 | `praise-handtest`，见 `global-rules/testing-standard.md` |
-| 跨平台 PR 测试 | `fleet-pr-test.sh` | 交互排查才派独立会话，见 `global-rules/testing-standard.md` |
+| 跨平台 PR 测试 | `fleet-pr-test.sh`（Windows） / `handtest-cindy-cloud.sh`（Linux 手测） | Linux 自动回归走 GitHub CI，交互排查才派独立会话，见 `global-rules/testing-standard.md` |
 | 其余一次性任务 | native subagent | Claude 看 `~/.claude/rules/agent-dispatch.md`，其他看各自宿主入口 |
 
 ## 自动化上线的完成证据（2026-10-26）
@@ -107,7 +107,7 @@
 
 ## Claude 专属
 
-- 自动加载：本文件经 `~/.claude/CLAUDE.md`（软链）加载；`~/.claude/rules/*.md` 自动注入（多数只在本机，见 `rules-lib/distribution.md`）；`~/.claude/rules-lib/` 按需读，索引在 `rules-lib/_index.md`。运行根 `~/.claude` 自身的规则见 `~/.claude/AGENTS.md`。
+- 自动加载：本文件经 `~/.claude/CLAUDE.md`（软链）加载；`~/.claude/rules/*.md` 自动注入（权威源在 `Project ClaudeHome/claude/rules/`，五机与双云同步，见 `rules-lib/distribution.md`）；`~/.claude/rules-lib/` 按需读，索引在 `rules-lib/_index.md`。运行根 `~/.claude` 自身的规则见 `~/.claude/AGENTS.md`。
 - 手动诊断命令（不依赖 agent / skill / hook）：
 
 | 命令 | 用途 |

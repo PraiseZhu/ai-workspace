@@ -48,8 +48,8 @@ const ROOTS = [
     dir: AI_AGENT,
     label: '总工作区（三 root 边界）',
     fallback: {
-      system_dirs: ['Claude', 'Codex', 'TRAE', '.stfolder'],
-      root_files: ['AGENTS.md', '.workspace-allowlist', '.stignore', '.DS_Store'],
+      system_dirs: ['Claude', 'Codex', 'Antigravity'],
+      root_files: ['AGENTS.md', '.workspace-allowlist', '.DS_Store'],
       patterns: [],
     },
   },
@@ -172,7 +172,7 @@ function bashViolation(cmd) {
 
 function suggestPath(name, root) {
   if (root.dir === AI_AGENT) {
-    return '总工作区顶层只允许 `Claude/`（主工作区）、`Codex/`（治理控制面）、`TRAE/`。'
+    return '总工作区顶层只允许 `Claude/`（主工作区）、`Codex/`（治理控制面）、`Antigravity/`。'
       + '\n          业务内容放 `Claude/projects/Project <Name>/`；能力源放 `Claude/capabilities/source/`；'
       + '\n          若确实要开新顶层 root，先改 constitution（Codex/references/…personal-ai-workspace-constitution.md）';
   }

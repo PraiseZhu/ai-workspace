@@ -141,7 +141,7 @@
 |------|------|-----------|
 | `/projects` | 列项目 | 只读 |
 | `/prp-commit` | 单项目 smart commit（自然语言选文件）| 用户触发 |
-| `commit-projects` skill | 批量 commit 所有 Project*/ | 用户触发（"提交代码"）|
+| `commit-all-projects.sh` | 批量 commit 所有 Project*/ | 明确要求「提交所有项目」（先 dry-run）|
 | `new-project` skill | 创建新项目 | 用户触发（"新建项目"）|
 
 ## 13. 现有项目同步状态
