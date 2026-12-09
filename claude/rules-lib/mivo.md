@@ -2,7 +2,9 @@
 
 ## 「Mivo 仓」的定义
 
-迁移日期与新仓见 `global-rules/CLAUDE.md`。老仓 `xindong/mivo-canvas-plugin` 自迁移日起停止开发。迁移前已开启的老仓 PR 仍在老仓按迁移前的规则收尾。老仓自动审查已停用，由维护者接手剩余审查并遵守老仓门禁。
+迁移日期与新仓见 `global-rules/CLAUDE.md`。老仓 `xindong/mivo-canvas-plugin` 自迁移日起停止开发，自动审查已停用。Mini 合并伙伴停止接收老仓的自动和手动交单，已有 `review:merge-ready` 标签的老仓 PR 也不合并。 [迁移决定与验收 SC15](https://github.com/PraiseZhu/Review-PR/issues/265)
+
+迁移前已开启的老仓 PR 继续按老仓的 Draft、CI 和交接路径（`docs/pr/<PR号>/`）门禁推进。剩余审查由维护者接手，合并或关闭也由维护者在老仓处理。
 
 ## Mivo PR 生命周期门禁
 
