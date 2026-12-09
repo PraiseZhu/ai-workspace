@@ -78,10 +78,21 @@ test('cindy-cloud alone may host panoptes post-merge and nightly test timers, wi
 });
 
 test('fleet-topology and testing-standard both record grokbot-box retirement and cindy-cloud test host', () => {
-  for (const path of ['global-rules/fleet-topology.md', 'global-rules/testing-standard.md']) {
+  const hostSentences = {
+    'global-rules/fleet-topology.md': [
+      'panoptes 合并后测试与夜间测试改跑 `cindy-cloud`',
+      'panoptes 合并后测试与夜间测试改在 `cindy-cloud` 跑',
+      '`cindy-cloud` 可挂 panoptes 合并后测试与夜间测试的定时',
+    ],
+    'global-rules/testing-standard.md': [
+      'panoptes 合并后测试与夜间测试改跑 `cindy-cloud`',
+      'panoptes 的合并后测试（补漏）与夜间测试改在 `cindy-cloud` 跑',
+    ],
+  };
+  for (const [path, sentences] of Object.entries(hostSentences)) {
     const text = readFileSync(new URL(path, repo), 'utf8');
     assert.match(text, /grokbot-box[^\n。]*已于 2026-12-09 退役/, `${path} 缺退役说明`);
-    assert.match(text, /panoptes 合并后测试与夜间测试改[在跑]/, `${path} 缺测试机位置`);
+    for (const sentence of sentences) assert.ok(text.includes(sentence), `${path} 缺测试机位置「${sentence}」`);
     assert.ok(text.includes('只测新仓 `xindong/cindy-mivo-plugin`'), `${path} 缺只测新仓`);
     assert.ok(text.includes('`deepseek/deepseek-flash:discount`'), `${path} 缺白名单模型`);
   }
