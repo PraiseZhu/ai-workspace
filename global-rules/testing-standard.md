@@ -1,6 +1,6 @@
 # 测试标准与跨机 PR 验证纪律（唯一真源）
 
-> 2026-11-22 用户定（2026-12-02 用户定：作者机改为 `m3max` / `m4-pro`，新增 `cindy-linux` 层与电脑操控手测一节，PraiseZhu/ai-workspace#52；2026-12-09 用户定：`praise-cloud` 专职 Claude 网关不再跑测试，Linux 自动化回归由 GitHub Actions CI 承接、Linux 实机国模手测统一走 `cindy-cloud`）。对齐 `xindong/cindy-mivo-plugin` 的交接规则与 [`PraiseZhu/panoptes`](https://github.com/PraiseZhu/panoptes) 的测试标准。任何推进 PR 的执行 Agent 必须在提审 / 转 Ready 前把测试用例、测试判据和跨机验证证据写清楚。
+> 2026-11-22 用户定（2026-12-02 用户定：作者机改为 `m3max` / `m4-pro`，新增 `cindy-linux` 层与电脑操控手测一节，PraiseZhu/ai-workspace#52；2026-12-09 用户定：`praise-cloud` 专职 Claude 网关不再跑测试，Linux 自动化回归由 GitHub Actions CI 承接、Linux 实机国模手测统一走 `cindy-cloud`；2026-12-09 用户定：grokbot-box 退役，panoptes 合并后测试与夜间测试改跑 `cindy-cloud`，PraiseZhu/ai-workspace#138）。对齐 `xindong/cindy-mivo-plugin` 的交接规则与 [`PraiseZhu/panoptes`](https://github.com/PraiseZhu/panoptes) 的测试标准。任何推进 PR 的执行 Agent 必须在提审 / 转 Ready 前把测试用例、测试判据和跨机验证证据写清楚。
 
 ---
 
@@ -68,6 +68,14 @@ bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck win   # 体检 Windows �
 - 退出码：`0` 全部通过，`1` 有测试失败，`2` 参数错误，`3` 测试没跑成（缺环境、打包或传输失败、连接失败、排队超时或磁盘不足）。完整日志存在 `<仓>/_tmp/fleet-pr-test/`，终端只显示最后 40 行和一行结论。
 - PR 正文「已验证」按本节要求写：运行设备、`fleet-pr-test.sh` 命令和退出码。
 - 执行器真源在 `PraiseZhu/ai-workspace` 的 `claude/scripts/fleet/runners/`，由同步管家装到测试机，不在测试机上手改；旧的云端调用方式（带 `--repo`、`--ref` 参数直接调云端执行器）和放在 Windows `AI-Agent` 顶层 `scripts` 目录里的旧执行器都已停用。
+
+### 合并后测试与夜间测试（2026-12-09 起跑在 `cindy-cloud`）
+
+- grokbot-box（Grokbot 测试盒）已于 2026-12-09 退役。panoptes 的合并后测试（补漏）与夜间测试改在 `cindy-cloud` 跑；它们的定时（补漏、夜间、代码自动更新）是 `global-rules/fleet-topology.md`「跑自动化与守护伙伴」准许的唯一例外。
+- 只测新仓 `xindong/cindy-mivo-plugin`，用单独的 `QA_HOME`；老仓 `xindong/mivo-canvas-plugin` 不再跑合并后测试与夜间测试。
+- 模型只用 `cindy-cloud` 白名单：代码审查与摘要用 `deepseek/deepseek-flash:discount`。严禁 Claude、Gemini、GPT，也不借 `praise-cloud` / `bwh-la` 网关。
+- 和 `:99` 桌面手测错开：夜间开始时间避开手测时段。同一时间只跑一个测试。
+- 密钥经 `agent-secret run` 注入，不写明文文件。安装、定时模板和自动更新由 `PraiseZhu/panoptes` 仓负责（PraiseZhu/panoptes#339）。
 
 ### 什么时候必须同时跑齐 Linux（GitHub CI / `cindy-cloud`）+ `praise-playstation`？
 
