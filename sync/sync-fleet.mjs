@@ -96,6 +96,10 @@ export const FLEET_DEVICES = [
     winTmpScpDir: 'D:/Users/praise/_tmp/fleet-sync',
     winTmpBashDir: '/d/Users/praise/_tmp/fleet-sync',
     obsidianDir: null,
+    // Post-sync selfcheck: tools this device does not use per global-rules/fleet-topology.md (recorded as skip).
+    selfcheckSkip: {
+      codex: 'PC 不用 Codex：GPT 走 m4-pro 的 art-cindy，本机没有 Codex 登录（global-rules/fleet-topology.md）',
+    },
   },
 ];
 
@@ -812,6 +816,300 @@ async function probeDeviceAsync(dev, selfId) {
     online: res.ok && res.stdout.includes('READY'),
     latencyMs: Date.now() - t0,
     error: res.ok ? '' : describeScanFailure(res),
+  };
+}
+
+// ── Post-sync selfcheck (B1, #144) ───────────────────────────────────────────
+// After the harness is wired, every personal device runs `claude doctor` and `codex doctor --json` in its login
+// shell; the verdicts reuse the graybox G2/G3 judges so the CI graybox and the fleet selfcheck agree.
+
+export const SELFCHECK_TOOLS = ['claude', 'codex'];
+export const SELFCHECK_CLAUDE_TIMEOUT_S = 45;
+export const SELFCHECK_CODEX_TIMEOUT_S = 60;
+export const SELFCHECK_SSH_TIMEOUT_MS = 150 * 1000;
+const SELFCHECK_MARK = '__FLEET_SELFCHECK__';
+const SELFCHECK_ISSUE_MAX = 600;
+
+// The graybox script is loaded lazily: its main guard calls realpathSync(process.argv[1]), which throws when this
+// module is imported from `node -e` with a non-path argv[1] (the lock tests do that).
+let selfcheckJudges = null;
+export async function loadSelfcheckJudges() {
+  selfcheckJudges ??= await import('../scripts/e2e/workbench-graybox.mjs');
+  return selfcheckJudges;
+}
+
+/**
+ * Shell body (POSIX sh: runs under `zsh -lic` on Macs and `bash -lc` in Git Bash on Windows). Each doctor runs
+ * under an in-shell watchdog: macOS has no `timeout`, and an SSH timeout alone leaves a hung doctor behind.
+ */
+export function buildSelfcheckScript({
+  os = 'darwin',
+  tools = SELFCHECK_TOOLS,
+  claudeTimeoutS = SELFCHECK_CLAUDE_TIMEOUT_S,
+  codexTimeoutS = SELFCHECK_CODEX_TIMEOUT_S,
+} = {}) {
+  const lines = [
+    'set +m 2>/dev/null',
+    'cd "${TMPDIR:-/tmp}" 2>/dev/null || cd "$HOME"',
+    'fleet_sc_which() { if [ -n "$ZSH_VERSION" ]; then whence -p "$1" 2>/dev/null; else type -P "$1" 2>/dev/null; fi; }',
+    'fleet_sc_run() {',
+    '  _secs=$1; shift',
+    '  "$@" </dev/null &',
+    '  _pid=$!',
+    '  ( sleep "$_secs"; kill -TERM "$_pid" 2>/dev/null; sleep 2; kill -KILL "$_pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &',
+    '  _wd=$!',
+    '  wait "$_pid"; _rc=$?',
+    '  kill "$_wd" 2>/dev/null',
+    '  return $_rc',
+    '}',
+  ];
+  if (tools.includes('claude')) {
+    lines.push('_claude=$(fleet_sc_which claude)');
+    if (os === 'win32') {
+      // Cindy ships its own claude.exe on Windows and runs it against the same ~/.claude; fall back to the newest one.
+      lines.push(
+        'if [ -z "$_claude" ]; then _appdata=$(cygpath -u "$APPDATA" 2>/dev/null || printf %s "$APPDATA"); ' +
+          '_claude=$(ls -d "$_appdata"/CindyGlobal/claude-code/*/claude.exe 2>/dev/null | sort -V | tail -n 1); fi',
+      );
+    }
+    lines.push(
+      `printf '%s\\n' "${SELFCHECK_MARK} begin claude $_claude"`,
+      `if [ -n "$_claude" ]; then fleet_sc_run ${claudeTimeoutS} "$_claude" doctor 2>&1; _rc=$?; else _rc=missing; fi`,
+      `printf '\\n%s\\n' "${SELFCHECK_MARK} end claude $_rc"`,
+    );
+  }
+  if (tools.includes('codex')) {
+    lines.push(
+      '_codex=$(fleet_sc_which codex)',
+      `printf '%s\\n' "${SELFCHECK_MARK} begin codex $_codex"`,
+      `if [ -n "$_codex" ]; then fleet_sc_run ${codexTimeoutS} "$_codex" doctor --json 2>/dev/null; _rc=$?; else _rc=missing; fi`,
+      `printf '\\n%s\\n' "${SELFCHECK_MARK} end codex $_rc"`,
+      `printf '%s\\n' "${SELFCHECK_MARK} begin codexconfig"`,
+      'cat "${CODEX_HOME:-$HOME/.codex}/config.toml" 2>/dev/null; _rc=$?',
+      `printf '\\n%s\\n' "${SELFCHECK_MARK} end codexconfig $_rc"`,
+    );
+  }
+  return lines.join('\n');
+}
+
+/** Splits the marker-delimited selfcheck stdout into { claude, codex, codexconfig } sections. */
+export function parseSelfcheckOutput(stdout) {
+  const sections = {};
+  const text = String(stdout || '').replace(/\r\n/g, '\n');
+  const re = new RegExp(`^${SELFCHECK_MARK} begin (\\S+) ?(.*)$\\n([\\s\\S]*?)\\n?^${SELFCHECK_MARK} end \\1 (\\S+)$`, 'gm');
+  for (const m of text.matchAll(re)) {
+    sections[m[1]] = { bin: m[2].trim(), output: m[3], rc: m[4] };
+  }
+  return sections;
+}
+
+function isTimeoutRc(rc) {
+  return rc === '143' || rc === '137';
+}
+
+function capIssue(text) {
+  const s = String(text);
+  return s.length > SELFCHECK_ISSUE_MAX ? `${s.slice(0, SELFCHECK_ISSUE_MAX)}…` : s;
+}
+
+function evaluateClaudeSection(section, judges) {
+  if (!section) return { status: 'fail', issues: ['自检没有返回 claude 结果'] };
+  if (section.rc === 'missing') return { status: 'fail', issues: ['找不到 claude 命令（应安装）'] };
+  if (isTimeoutRc(section.rc)) {
+    return {
+      status: 'fail',
+      bin: section.bin,
+      issues: [`claude doctor 超过 ${SELFCHECK_CLAUDE_TIMEOUT_S} 秒没结束（旧版 claude doctor 没有终端时会停在交互界面）`],
+    };
+  }
+  const verdict = judges.evaluateClaudeDoctorOutput(section.output);
+  return { status: verdict.status, bin: section.bin, issues: verdict.issues.map(capIssue) };
+}
+
+// Codex warnings about this machine's own runtime state, not about the synced configuration. Lead ruling on
+// request 23799683c9518594 (#144): they are kept as notes; every other non-ok check still fails.
+function isCodexRuntimeOnlyWarning(item) {
+  if (!item || item.status !== 'warning') return false;
+  if (item.id === 'state.rollout_db_parity') return true;
+  if (item.id === 'mcp.config') {
+    const lists = Object.values(item.details || {}).filter(Array.isArray);
+    const entries = lists.flat();
+    return entries.length > 0 && entries.every((e) => typeof e === 'string' && /^env var \S+ is not set$/.test(e));
+  }
+  return false;
+}
+
+function evaluateCodexSection(section, configSection, expectedModel, judges) {
+  if (!section) return { status: 'fail', issues: ['自检没有返回 codex 结果'] };
+  if (section.rc === 'missing') return { status: 'fail', issues: ['找不到 codex 命令（应安装）'] };
+  if (isTimeoutRc(section.rc)) {
+    return { status: 'fail', bin: section.bin, issues: [`codex doctor --json 超过 ${SELFCHECK_CODEX_TIMEOUT_S} 秒没结束`] };
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(section.output.trim());
+  } catch {
+    parsed = null;
+  }
+  const checks = parsed && parsed.checks && typeof parsed.checks === 'object'
+    ? (Array.isArray(parsed.checks) ? parsed.checks : Object.values(parsed.checks))
+    : [];
+  if (parsed && checks.length === 0) {
+    return { status: 'fail', bin: section.bin, issues: ['codex doctor --json 没有任何检查项'] };
+  }
+  const configTomlText = configSection && configSection.rc === '0' ? configSection.output : undefined;
+  const verdict = judges.evaluateCodexDoctorOutput(parsed ?? section.output, {
+    configTomlText: configTomlText ?? '',
+    expectedModel,
+  });
+  const byId = new Map(checks.map((c) => [String(c?.id), c]));
+  const notes = [];
+  const runtimeOnly = new Set();
+  for (const failure of verdict.nonNetworkFailures) {
+    const item = byId.get(failure.id);
+    if (isCodexRuntimeOnlyWarning(item)) {
+      runtimeOnly.add(failure.id);
+      notes.push(`${failure.id}: ${failure.status}${failure.summary ? ` (${failure.summary})` : ''}`);
+    }
+  }
+  const issues = verdict.issues
+    .filter((issue) => ![...runtimeOnly].some((id) => issue.startsWith(`${id}: `)))
+    .map((issue) => {
+      const id = issue.split(':', 1)[0];
+      const startup = byId.get(id)?.details?.['startup warning'];
+      return capIssue(typeof startup === 'string' && startup ? `${issue}：${startup.replace(/\s*\n\s*/g, ' ')}` : issue);
+    });
+  if (configTomlText === undefined) issues.push('读不到 ~/.codex/config.toml');
+  return {
+    status: issues.length === 0 ? 'pass' : 'fail',
+    bin: section.bin,
+    issues,
+    ...(notes.length ? { notes } : {}),
+    ...(verdict.ignoredNetworkChecks.length ? { ignoredNetworkChecks: verdict.ignoredNetworkChecks } : {}),
+  };
+}
+
+/**
+ * Judges one device from its parsed selfcheck output; tools the device does not use become skip with a reason.
+ * `judges` is the graybox module from loadSelfcheckJudges() (G2/G3 judges).
+ */
+export function evaluateDeviceSelfcheck(dev, sections, { expectedModel = null, judges }) {
+  const tools = {};
+  for (const tool of SELFCHECK_TOOLS) {
+    const skipReason = dev.selfcheckSkip?.[tool];
+    if (skipReason) tools[tool] = { status: 'skip', reason: skipReason };
+    else if (tool === 'claude') tools.claude = evaluateClaudeSection(sections.claude, judges);
+    else tools.codex = evaluateCodexSection(sections.codex, sections.codexconfig, expectedModel, judges);
+  }
+  return { tools };
+}
+
+/**
+ * Selfcheck rollup (SC1 test point): per-device pass / fail / skip plus one alert per failing tool that carries the
+ * device id and the doctor's original wording.
+ */
+export function summarizeFleetSelfcheck(results) {
+  const selfcheck = {};
+  const alerts = [];
+  for (const [devId, result] of Object.entries(results)) {
+    if (result.skip) {
+      selfcheck[devId] = { status: 'skip', reason: result.skip, tools: {} };
+      continue;
+    }
+    if (result.error) {
+      selfcheck[devId] = { status: 'fail', issues: [result.error], tools: {} };
+      alerts.push(`自检 ${devId} 失败：${result.error}`);
+      continue;
+    }
+    const tools = result.tools || {};
+    const statuses = Object.values(tools).map((t) => t.status);
+    const status = statuses.includes('fail') ? 'fail' : statuses.includes('pass') ? 'pass' : 'skip';
+    const issues = [];
+    for (const [tool, t] of Object.entries(tools)) {
+      if (t.status !== 'fail') continue;
+      issues.push(...t.issues.map((i) => `${tool}: ${i}`));
+      alerts.push(`自检 ${devId} ${tool} 有问题：${t.issues.join('；')}`);
+    }
+    selfcheck[devId] = {
+      status,
+      ...(status === 'skip' ? { reason: Object.values(tools).map((t) => t.reason).filter(Boolean).join('；') } : {}),
+      ...(issues.length ? { issues } : {}),
+      tools,
+    };
+  }
+  return { selfcheck, alerts };
+}
+
+function readExpectedCodexModel() {
+  try {
+    const spec = JSON.parse(readFileSync(join(DEFAULT_REPO_ROOT, 'codex', 'config.shared.json'), 'utf8'));
+    const model = spec?.topLevel?.model;
+    return typeof model === 'string' && model ? model : null;
+  } catch {
+    return null;
+  }
+}
+
+async function runSelfcheckOnDeviceAsync(dev, selfId, execFile, { expectedModel, judges }) {
+  const tools = SELFCHECK_TOOLS.filter((t) => !dev.selfcheckSkip?.[t]);
+  if (tools.length === 0) return evaluateDeviceSelfcheck(dev, {}, { expectedModel, judges });
+  const body = buildSelfcheckScript({ os: dev.os, tools });
+  const options = { timeout: SELFCHECK_SSH_TIMEOUT_MS };
+  let res;
+  if (dev.id === selfId) res = await execFile('zsh', ['-lic', body], options);
+  else if (dev.os === 'win32') res = await dev.ssh(`bash -lc ${shQuote(body)}`, options);
+  else res = await dev.ssh(`zsh -lic ${shQuote(body)}`, options);
+  const sections = parseSelfcheckOutput(res.stdout);
+  if (Object.keys(sections).length === 0) {
+    const why = res.failure || (res.timedOut ? `自检命令超过 ${SELFCHECK_SSH_TIMEOUT_MS / 1000} 秒没返回` : describeScanFailure(res));
+    return { error: `没拿到自检输出：${String(why).split(/\r?\n/, 1)[0]}` };
+  }
+  return evaluateDeviceSelfcheck(dev, sections, { expectedModel, judges });
+}
+
+/** Runs the selfcheck on every online device in parallel; offline devices are recorded as skip. */
+async function runFleetSelfcheckAsync(onlineDevs, offlineEntries, selfId, execFile) {
+  const expectedModel = readExpectedCodexModel();
+  const judges = await loadSelfcheckJudges();
+  const results = {};
+  await Promise.all(onlineDevs.map(async (dev) => {
+    try {
+      results[dev.id] = await runSelfcheckOnDeviceAsync(dev, selfId, execFile, { expectedModel, judges });
+    } catch (err) {
+      results[dev.id] = { error: String(err?.message || err).slice(0, 200) };
+    }
+  }));
+  for (const { id, error } of offlineEntries) {
+    results[id] = { skip: `离线，没跑自检${error ? `（${String(error).split(/\r?\n/, 1)[0]}）` : ''}` };
+  }
+  return summarizeFleetSelfcheck(results);
+}
+
+/** Read-only CLI entry `selfcheck`: probe + selfcheck only; no assembly, no report file. */
+export async function runSelfcheckOnly({
+  devices = FLEET_DEVICES,
+  selfId = detectSelfDeviceId(),
+  execFile = runAsync,
+  sleep = sleepAsync,
+} = {}) {
+  const nowMs = Date.now();
+  const notices = [];
+  const bound = devices.map((dev) => bindFleetTransport(dev, execFile, sleep, notices));
+  const probes = await Promise.all(bound.map(async (dev) => ({ dev, probe: await probeDeviceAsync(dev, selfId) })));
+  const online = probes.filter((p) => p.probe.online).map((p) => p.dev);
+  const offline = probes.filter((p) => !p.probe.online).map((p) => ({ id: p.dev.id, error: p.probe.error }));
+  const { selfcheck, alerts } = await runFleetSelfcheckAsync(online, offline, selfId, execFile);
+  for (const { id, error } of offline) alerts.push(`${id} 连不上，没跑自检${error ? `：${String(error).split(/\r?\n/, 1)[0]}` : ''}`);
+  return {
+    status: alerts.length > 0 ? 'ATTENTION' : 'OK',
+    timestamp: new Date(nowMs).toISOString(),
+    durationMs: Date.now() - nowMs,
+    selfDevice: selfId,
+    onlineDevices: online.map((d) => d.id),
+    offlineDevices: offline.map((o) => o.id),
+    selfcheck,
+    alerts,
+    notices,
   };
 }
 
@@ -1841,6 +2139,16 @@ function writeJsonAtomic(filePath, value) {
   renameSync(tmp, filePath);
 }
 
+/** One briefing line: how many devices passed the selfcheck, and which device failed on what. */
+export function formatSelfcheckLine(selfcheck) {
+  const entries = Object.entries(selfcheck || {});
+  const count = (s) => entries.filter(([, v]) => v.status === s).length;
+  const failed = entries
+    .filter(([, v]) => v.status === 'fail')
+    .map(([id, v]) => `${id}（${String((v.issues || [])[0] || '').slice(0, 120)}）`);
+  return `selfcheck: pass=${count('pass')} fail=${count('fail')} skip=${count('skip')}/${entries.length}${failed.length ? ` | 有问题：${failed.join('；')}` : ''}`;
+}
+
 export function formatBriefingSummary(report) {
   const onlineCnt = (report.onlineDevices || []).length;
   const totalCnt = onlineCnt + (report.offlineDevices || []).length;
@@ -1862,6 +2170,9 @@ export function formatBriefingSummary(report) {
     `git: ffUpdated=${ffUpdated.length}${ffUpdated.length ? ` (${ffUpdated.slice(0, 6).join(', ')})` : ''}, cleanUpToDate=${cleanTotal}, dirtySkipped=${dirtyTotal}`,
     `docs: workspace=${report.workspaceDocs?.canonicalFiles ?? 0} (+${wsDist}), obsidian=${report.obsidian?.canonicalFiles ?? 0} (+${obDist}) | conflicts=${report.conflicts_count ?? 0} | alerts=${(report.alerts || []).length}`,
   ];
+  if (report.selfcheck) {
+    lines.push(formatSelfcheckLine(report.selfcheck));
+  }
   if ((report.offlineDevices || []).length > 0) {
     lines.push(`offline=${report.offlineDevices.join(', ')}`);
   }
@@ -1878,6 +2189,7 @@ export async function runFleetSync({
   allowMassDelete = false,
   skipObsidian = false,
   skipGateways = false,
+  selfcheck = true,
   devices = FLEET_DEVICES,
   selfId = detectSelfDeviceId(),
   execFile = runAsync,
@@ -2040,6 +2352,18 @@ export async function runFleetSync({
       const mg = await syncAllModelGroupsOnlyAsync({ dryRun, nowMs });
       modelGroupsOnlySummary = mg.summary;
       alerts.push(...mg.alerts);
+    }
+
+    // 3d. Post-assembly selfcheck on the 5 personal devices (gateways never run it). A dry run assembles nothing,
+    //     so it has nothing new to check; the read-only `selfcheck` CLI entry covers that case.
+    let selfcheckSummary = null;
+    if (selfcheck && !dryRun) {
+      const tSelfcheck = Date.now();
+      const offlineEntries = probeResults.filter(({ probe }) => !probe.online).map(({ dev, probe }) => ({ id: dev.id, error: probe.error }));
+      const sc = await runFleetSelfcheckAsync(onlineDevs, offlineEntries, selfId, execFile);
+      selfcheckSummary = sc.selfcheck;
+      alerts.push(...sc.alerts);
+      timingsMs.selfcheck = Date.now() - tSelfcheck;
     }
 
     // Helper to execute parallel 3-phase file sync for a scope ('workspace' or 'obsidian')
@@ -2266,6 +2590,7 @@ export async function runFleetSync({
       ),
       gateways: gatewaySummary,
       modelGroupsOnly: modelGroupsOnlySummary,
+      ...(selfcheckSummary ? { selfcheck: selfcheckSummary } : {}),
       workspaceDocs: {
         canonicalFiles: workspaceSync.canonicalFiles,
         distributedCount: workspaceSync.distributedCount,
@@ -2333,10 +2658,13 @@ export function parseCliArgs(argv) {
   let skipObsidian = false;
   let skipGateways = false;
   let briefing = false;
+  let json = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === 'sync' || a === 'status' || a === 'check' || a === 'gateway') mode = a;
+    if (a === 'sync' || a === 'status' || a === 'check' || a === 'gateway' || a === 'selfcheck') mode = a;
+    else if (a === '--help' || a === '-h') mode = 'help';
+    else if (a === '--json') json = true;
     else if (a === '--dry-run') dryRun = true;
     else if (a === '--allow-mass-delete') allowMassDelete = true;
     else if (a === '--skip-obsidian') skipObsidian = true;
@@ -2347,11 +2675,39 @@ export function parseCliArgs(argv) {
       i += 1;
     }
   }
-  return { mode, stateDir, dryRun, allowMassDelete, skipObsidian, skipGateways, briefing };
+  return { mode, stateDir, dryRun, allowMassDelete, skipObsidian, skipGateways, briefing, json };
 }
+
+export const CLI_HELP = `Usage: node sync/sync-fleet.mjs [mode] [options]
+
+Modes:
+  sync (default)   Full 5-device sync, harness assembly, post-sync selfcheck; writes last_sync_report.json
+  check            Same as sync, for the Cindy pre-run hook (prints CINDY_PRECHECK_OK)
+  gateway          Rule repos + harness for the Linux model gateways only
+  status           Print the last report and device status
+  selfcheck        Read-only: run claude doctor / codex doctor on the 5 devices; no assembly, no report file
+
+Options:
+  --json               Machine-readable output (selfcheck always prints JSON)
+  --dry-run            Plan the sync without writing (skips the post-sync selfcheck)
+  --briefing           With check: print a short summary to stderr
+  --skip-obsidian      Skip the Obsidian vault scope
+  --skip-gateways      Skip gateways and CindyCloud routes
+  --allow-mass-delete  Lift the mass-delete safety gate
+  --state-dir <dir>    State directory (default _tmp/fleet-state or $FLEET_STATE_DIR)
+  --help, -h           Print this message and exit 0`;
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const opts = parseCliArgs(process.argv.slice(2));
+  if (opts.mode === 'help') {
+    console.log(CLI_HELP);
+    process.exit(0);
+  }
+  if (opts.mode === 'selfcheck') {
+    const report = await runSelfcheckOnly();
+    console.log(JSON.stringify(report, null, 2));
+    process.exit(report.status === 'OK' ? 0 : 1);
+  }
   if (opts.mode === 'gateway') {
     const report = await runGatewaySync(opts);
     console.log(JSON.stringify(report, null, 2));
