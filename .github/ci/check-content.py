@@ -57,9 +57,20 @@ if kind == 'backup':
         {
             rel
             for rel in subprocess.check_output(
-                ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '--', '*.test.mjs', '*.test.js'],
+                [
+                    'git',
+                    'ls-files',
+                    '-z',
+                    '--cached',
+                    '--others',
+                    '--exclude-standard',
+                    '--',
+                    '*.test.mjs',
+                    '*.test.js',
+                ],
                 text=True,
-            ).splitlines()
+                encoding='utf-8',
+            ).split('\0')
             if rel
         }
     )
