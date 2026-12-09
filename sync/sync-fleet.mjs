@@ -935,13 +935,15 @@ function evaluateClaudeSection(section, versionSection, judges) {
 // Codex warnings about this machine's own runtime state, not about the synced configuration. Lead ruling on
 // request 23799683c9518594 (#144): only these two are kept as notes; every other non-ok check still fails.
 //   1. state.rollout_db_parity at warning (session history files vs. state DB).
-//   2. mcp.config at warning whose every issue is an unset BROWSER_USE_* variable (set only by the desktop app).
+//   2. mcp.config at warning whose every issue is an unset variable that only the Codex desktop app sets:
+//      BROWSER_USE_*, plus CODEX_APP_RUNTIME_CLI_PATH (BUILD ruling on request b575f31835c84cab).
+const CODEX_DESKTOP_ONLY_ENV_RE = /^env var (?:BROWSER_USE_\S+|CODEX_APP_RUNTIME_CLI_PATH) is not set$/;
 function isCodexRuntimeOnlyWarning(item) {
   if (!item || item.status !== 'warning') return false;
   if (item.id === 'state.rollout_db_parity') return true;
   if (item.id === 'mcp.config') {
     const entries = Object.values(item.details || {}).filter(Array.isArray).flat();
-    return entries.length > 0 && entries.every((e) => typeof e === 'string' && /^env var BROWSER_USE_\S+ is not set$/.test(e));
+    return entries.length > 0 && entries.every((e) => typeof e === 'string' && CODEX_DESKTOP_ONLY_ENV_RE.test(e));
   }
   return false;
 }

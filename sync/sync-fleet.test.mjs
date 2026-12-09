@@ -1709,6 +1709,23 @@ test('selfcheck judges Codex: missing binary, config warnings, other warnings, w
   }).codex;
   assert.equal(mcpOtherVar.status, 'fail');
   assert.match(mcpOtherVar.issues.join('\n'), /^mcp\.config: warning/m);
+  // BUILD ruling b575f31835c84cab: CODEX_APP_RUNTIME_CLI_PATH (desktop-app only) joins BROWSER_USE_*, nothing else.
+  assert.equal(judge({
+    codex: codexDoctorJson({
+      'mcp.config': {
+        id: 'mcp.config', status: 'warning', summary: 'x',
+        details: { node_repl: ['env var BROWSER_USE_ACCESS_PIPE_PATH is not set', 'env var CODEX_APP_RUNTIME_CLI_PATH is not set'] },
+      },
+    }),
+  }).codex.status, 'pass');
+  assert.equal(judge({
+    codex: codexDoctorJson({
+      'mcp.config': {
+        id: 'mcp.config', status: 'warning', summary: 'x',
+        details: { node_repl: ['env var CODEX_APP_RUNTIME_CLI_PATH_EXTRA is not set'] },
+      },
+    }),
+  }).codex.status, 'fail');
   const rolloutFail = judge({
     codex: codexDoctorJson({
       'state.rollout_db_parity': { id: 'state.rollout_db_parity', status: 'fail', summary: 'db unreadable', details: {} },
