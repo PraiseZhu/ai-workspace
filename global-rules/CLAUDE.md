@@ -10,7 +10,7 @@
 - 写测试用例与判据、按 SC 验收或跨机送测：先读 `global-rules/testing-standard.md`。
 - 派独立会话（含 lead 与执行会话命名）、接力、归档或汇报多个任务的进展：先读 `rules-lib/sessions.md`。跨电脑开执行会话、改路由或路由报错读 `rules-lib/orca-model-routing-detail.md`。
 - 选 Claude 专用子代理、用 X/Twitter 工具或排查派工网关报错：读 `rules-lib/agent-dispatch-detail.md`。
-- 在 Mivo 仓推进 PR 或操作其服务器：先读 `rules-lib/mivo.md`。Mivo PR 由合并伙伴合并。
+- 自 2026-12-09 起，「Mivo 仓」指 `xindong/cindy-mivo-plugin`。推进 PR 或操作服务器先读 `rules-lib/mivo.md`，合并读 `rules-lib/pr-discipline.md`。
 - 放置工作区文件、改规则分发或补同步：先读 `rules-lib/distribution.md`。
 - 查设备工具、Git/SSH/终端限制、GitHub 身份或工具返回异常：读 `rules-lib/env-pitfalls.md`。
 - 新建或修改会调用 GitHub 的自动化前，先读 `rules-lib/env-pitfalls.md` 的 GitHub App 身份规则。
@@ -90,7 +90,7 @@
 
 适用于本地 review、服务器审查机、合并后 QA、云端 App（含 Greptile 等）及其反馈处理。所有反馈先核实真实性，再按实际影响归级；来源标签、工具评分和审查状态不直接决定严重度。
 
-**唯一来源**：Mivo 仓的分级（本地自审、服务器审查机、跟进会话与 PR 总管、合并后 QA）以审查机统一分级 `mivo/config/severity.md` 为准（PraiseZhu/Review-PR，按 Mivo 仓变量 `MIVO_REVIEW_SKILL_SHA` 钉住的版本；Mini 本机副本 `~/mivo-prereview/skill/mivo/config/severity.md`）。下表是它的摘要，其他仓按下表；两者冲突以 severity.md 为准（用户 2026-10-23 定）。
+**唯一来源**：Mivo 仓的分级（本地自审、服务器审查机、跟进会话与 PR 总管、合并后 QA）以 `PraiseZhu/Review-PR` 的 `mivo/config/severity.md` 为准。新仓 PR 读 `xindong/cindy-mivo-plugin` 的 `MIVO_REVIEW_SKILL_SHA` 指定的版本；该提交来自 `PraiseZhu/Review-PR` 的 `main`，且包含新仓档案。老仓遗留 PR 仍按老仓的分级版本。下表是摘要，其他仓按下表；两者冲突以 `severity.md` 为准（用户 2026-10-23 定）。
 
 | 等级 | 统一定义 | 默认处理 |
 |------|----------|----------|

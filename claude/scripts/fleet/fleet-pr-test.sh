@@ -3,11 +3,12 @@
 #
 # 用法：
 #   bash ~/.claude/scripts/fleet/fleet-pr-test.sh run win [--repo-dir <仓目录>] [--ref <分支或SHA>]
-#        [--cmd "<测试命令>"] [--timeout <秒>]
+#        [--repo <owner/repo>] [--cmd "<测试命令>"] [--timeout <秒>]
 #   bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck win
 #   bash ~/.claude/scripts/fleet/fleet-pr-test.sh install win
 #
-#   --repo-dir 默认当前目录所在仓；--ref 默认 HEAD；--cmd 默认 "npm run test:unit"；--timeout 默认 900 秒。
+#   --repo-dir 默认当前目录所在仓；--ref 默认 HEAD；--timeout 默认 900 秒。
+#   --cmd 默认 npm run test:unit；选中 xindong/cindy-mivo-plugin 时默认 mise run test:canvas。
 #   注：2026-12-09 起 praise-cloud 专职 Claude 网关不再跑 PR 测试；Linux 自动化回归走作者 Mac + GitHub Actions CI，
 #       Linux 国模桌面手测请用 handtest-cindy-cloud.sh。
 #
@@ -29,7 +30,7 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 -o Ser
 WIN_SCP_OPTS=(-o RemoteCommand=none -o RequestTTY=no)
 
 usage() {
-  sed -n '4,12p' "$0" | sed -E 's/^# ?//' >&2
+  sed -n '4,13p' "$0" | sed -E 's/^# ?//' >&2
   exit 2
 }
 die() {
@@ -74,8 +75,9 @@ trap cleanup EXIT
 
 # 测试机底仓 HEAD（执行器 --base-head）；连不上或没有底仓时为空
 remote_base_head() {
+  local repo_opt="$2"
   case "$1" in
-    win) win_bash "bash \"$WIN_RUNNER\" --base-head" 2>/dev/null ;;
+    win) win_bash "bash \"$WIN_RUNNER\"$repo_opt --base-head" 2>/dev/null ;;
   esac | tr -d '\r' | tail -n 1
 }
 
@@ -114,26 +116,32 @@ make_snapshot_for() {
 }
 
 run_win() {
-  local sha="$1" cmd="$2" timeout="$3" id="$4" bundle="$5"
+  local sha="$1" cmd_opt="$2" timeout="$3" id="$4" bundle="$5" repo_opt="$6"
   local rc=0
   win_bash "mkdir -p '$WIN_TMP_BASH'" >/dev/null || { echo "连不上 $WIN_BASH_HOST"; return 3; }
   scp -q "${SSH_OPTS[@]}" "${WIN_SCP_OPTS[@]}" "$bundle" "$WIN_BASH_HOST:$WIN_TMP_SCP/$id.bundle" || { echo "上传快照包到 $WIN_BASH_HOST 失败"; return 3; }
-  win_bash "bash \"$WIN_RUNNER\" --bundle '$WIN_TMP_BASH/$id.bundle' --sha $sha --timeout $timeout --cmd $(printf '%q' "$cmd"); rc=\$?; rm -f '$WIN_TMP_BASH/$id.bundle'; exit \$rc" || rc=$?
+  win_bash "bash \"$WIN_RUNNER\"$repo_opt --bundle '$WIN_TMP_BASH/$id.bundle' --sha $sha --timeout $timeout$cmd_opt; rc=\$?; rm -f '$WIN_TMP_BASH/$id.bundle'; exit \$rc" || rc=$?
   return "$rc"
 }
 
 cmd_run() {
   local target="${1:-}"
   [ $# -gt 0 ] && shift
-  local ref="HEAD" cmd="npm run test:unit" timeout=900 repo_arg=""
+  local ref="HEAD" cmd="npm run test:unit" cmd_given=0 timeout=900 repo_arg="" repo=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --repo-dir | --ref | --cmd | --timeout)
+      --repo-dir | --repo | --ref | --cmd | --timeout)
         [ $# -ge 2 ] || die 2 "${1} 缺少取值"
         case "$1" in
           --repo-dir) repo_arg="$2" ;;
+          --repo)
+            case "$2" in
+              xindong/mivo-canvas-plugin | xindong/cindy-mivo-plugin) repo="$2" ;;
+              *) die 2 "不支持的 --repo：$2" ;;
+            esac
+            ;;
           --ref) ref="$2" ;;
-          --cmd) cmd="$2" ;;
+          --cmd) cmd="$2"; cmd_given=1 ;;
           --timeout) timeout="$2" ;;
         esac
         shift 2
@@ -148,6 +156,25 @@ cmd_run() {
   local sha
   sha=$(git -C "$REPO_DIR" rev-parse --verify --quiet "${ref}^{commit}") || die 2 "找不到提交：$ref"
 
+  local origin repo_opt="" cmd_opt
+  if [ -z "$repo" ]; then
+    origin=$(git -C "$REPO_DIR" config --get remote.origin.url 2>/dev/null || true)
+    case "${origin%.git}" in
+      https://github.com/xindong/cindy-mivo-plugin | ssh://git@github.com/xindong/cindy-mivo-plugin | git@github.com:xindong/cindy-mivo-plugin)
+        repo="xindong/cindy-mivo-plugin"
+        ;;
+    esac
+  fi
+  if [ "$repo" = xindong/cindy-mivo-plugin ]; then
+    repo_opt=" --repo xindong/cindy-mivo-plugin"
+  fi
+  if [ -n "$repo_opt" ] && [ "$cmd_given" -eq 0 ]; then
+    cmd="mise run test:canvas"
+    cmd_opt=""
+  else
+    cmd_opt=" --cmd $(printf '%q' "$cmd")"
+  fi
+
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/fleet-pr-test.XXXXXX")
   local id
   id="$(date +%Y%m%d-%H%M%S)-${sha:0:9}-$$"
@@ -157,7 +184,7 @@ cmd_run() {
   # 变量紧跟中文时一律加花括号：bash 3.2 在 UTF-8 环境下会把中文当成变量名的一部分
   echo "fleet-pr-test: 提交 ${sha:0:9}，目标 ${targets}，命令：${cmd}"
   for t in $targets; do
-    make_snapshot_for "$t" "$sha" "$(remote_base_head "$t")"
+    make_snapshot_for "$t" "$sha" "$(remote_base_head "$t" "$repo_opt")"
     kind=$(cat "$WORK/$t.kind")
     echo "fleet-pr-test: ${t} 快照包 $(du -h "$WORK/snap-$t.bundle" | cut -f1 | tr -d ' ')（${kind}）"
   done
@@ -167,7 +194,7 @@ cmd_run() {
     (
       trap - EXIT
       rc=0
-      "run_$t" "$(cat "$WORK/$t.sha")" "$cmd" "$timeout" "$id" "$WORK/snap-$t.bundle" >"$logdir/$id-$t.log" 2>&1 || rc=$?
+      "run_$t" "$(cat "$WORK/$t.sha")" "$cmd_opt" "$timeout" "$id" "$WORK/snap-$t.bundle" "$repo_opt" >"$logdir/$id-$t.log" 2>&1 || rc=$?
       echo "$rc" >"$WORK/$t.rc"
     ) &
     pids+=("$!")
