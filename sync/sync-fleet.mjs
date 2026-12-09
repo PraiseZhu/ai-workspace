@@ -826,6 +826,7 @@ async function probeDeviceAsync(dev, selfId) {
 export const SELFCHECK_TOOLS = ['claude', 'codex'];
 export const SELFCHECK_CLAUDE_TIMEOUT_S = 45;
 export const SELFCHECK_CODEX_TIMEOUT_S = 60;
+export const SELFCHECK_VERSION_TIMEOUT_S = 15;
 export const SELFCHECK_SSH_TIMEOUT_MS = 150 * 1000;
 const SELFCHECK_MARK = '__FLEET_SELFCHECK__';
 const SELFCHECK_ISSUE_MAX = 600;
@@ -873,6 +874,9 @@ export function buildSelfcheckScript({
       );
     }
     lines.push(
+      `printf '%s\\n' "${SELFCHECK_MARK} begin claudeversion"`,
+      `if [ -n "$_claude" ]; then fleet_sc_run ${SELFCHECK_VERSION_TIMEOUT_S} "$_claude" --version 2>&1; _rc=$?; else _rc=missing; fi`,
+      `printf '\\n%s\\n' "${SELFCHECK_MARK} end claudeversion $_rc"`,
       `printf '%s\\n' "${SELFCHECK_MARK} begin claude $_claude"`,
       `if [ -n "$_claude" ]; then fleet_sc_run ${claudeTimeoutS} "$_claude" doctor 2>&1; _rc=$?; else _rc=missing; fi`,
       `printf '\\n%s\\n' "${SELFCHECK_MARK} end claude $_rc"`,
@@ -912,29 +916,32 @@ function capIssue(text) {
   return s.length > SELFCHECK_ISSUE_MAX ? `${s.slice(0, SELFCHECK_ISSUE_MAX)}…` : s;
 }
 
-function evaluateClaudeSection(section, judges) {
+function evaluateClaudeSection(section, versionSection, judges) {
   if (!section) return { status: 'fail', issues: ['自检没有返回 claude 结果'] };
   if (section.rc === 'missing') return { status: 'fail', issues: ['找不到 claude 命令（应安装）'] };
+  const version = versionSection && versionSection.rc === '0' ? versionSection.output.trim().split(/\r?\n/, 1)[0] : '';
+  const used = { bin: section.bin, version: version || '未知' };
   if (isTimeoutRc(section.rc)) {
     return {
       status: 'fail',
-      bin: section.bin,
-      issues: [`claude doctor 超过 ${SELFCHECK_CLAUDE_TIMEOUT_S} 秒没结束（旧版 claude doctor 没有终端时会停在交互界面）`],
+      ...used,
+      issues: [`claude doctor 超时无输出（超过 ${SELFCHECK_CLAUDE_TIMEOUT_S} 秒，claude --version：${used.version}）`],
     };
   }
   const verdict = judges.evaluateClaudeDoctorOutput(section.output);
-  return { status: verdict.status, bin: section.bin, issues: verdict.issues.map(capIssue) };
+  return { status: verdict.status, ...used, issues: verdict.issues.map(capIssue) };
 }
 
 // Codex warnings about this machine's own runtime state, not about the synced configuration. Lead ruling on
-// request 23799683c9518594 (#144): they are kept as notes; every other non-ok check still fails.
+// request 23799683c9518594 (#144): only these two are kept as notes; every other non-ok check still fails.
+//   1. state.rollout_db_parity at warning (session history files vs. state DB).
+//   2. mcp.config at warning whose every issue is an unset BROWSER_USE_* variable (set only by the desktop app).
 function isCodexRuntimeOnlyWarning(item) {
   if (!item || item.status !== 'warning') return false;
   if (item.id === 'state.rollout_db_parity') return true;
   if (item.id === 'mcp.config') {
-    const lists = Object.values(item.details || {}).filter(Array.isArray);
-    const entries = lists.flat();
-    return entries.length > 0 && entries.every((e) => typeof e === 'string' && /^env var \S+ is not set$/.test(e));
+    const entries = Object.values(item.details || {}).filter(Array.isArray).flat();
+    return entries.length > 0 && entries.every((e) => typeof e === 'string' && /^env var BROWSER_USE_\S+ is not set$/.test(e));
   }
   return false;
 }
@@ -998,7 +1005,7 @@ export function evaluateDeviceSelfcheck(dev, sections, { expectedModel = null, j
   for (const tool of SELFCHECK_TOOLS) {
     const skipReason = dev.selfcheckSkip?.[tool];
     if (skipReason) tools[tool] = { status: 'skip', reason: skipReason };
-    else if (tool === 'claude') tools.claude = evaluateClaudeSection(sections.claude, judges);
+    else if (tool === 'claude') tools.claude = evaluateClaudeSection(sections.claude, sections.claudeversion, judges);
     else tools.codex = evaluateCodexSection(sections.codex, sections.codexconfig, expectedModel, judges);
   }
   return { tools };

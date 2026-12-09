@@ -1616,10 +1616,12 @@ function fakeSelfcheckStdout({
   codex = codexDoctorJson(),
   codexRc = '0',
   config = `model = "${EXPECTED_CODEX_MODEL}"\n`,
+  claudeVersion = '2.1.322 (Claude Code)',
   tools = ['claude', 'codex'],
 } = {}) {
   const block = (name, bin, body, rc) => `${SELFCHECK_MARK} begin ${name} ${bin}\n${body}\n\n${SELFCHECK_MARK} end ${name} ${rc}\n`;
   let out = 'zsh: some login noise\n';
+  if (tools.includes('claude')) out += block('claudeversion', '', claudeRc === 'missing' ? '' : claudeVersion, claudeRc === 'missing' ? 'missing' : '0');
   if (tools.includes('claude')) out += block('claude', claudeRc === 'missing' ? '' : '/Users/x/.local/bin/claude', claudeRc === 'missing' ? '' : claude, claudeRc);
   if (tools.includes('codex')) {
     out += block('codex', codexRc === 'missing' ? '' : '/Users/x/.local/bin/codex', codexRc === 'missing' ? '' : codex, codexRc);
@@ -1690,9 +1692,40 @@ test('selfcheck judges Codex: missing binary, config warnings, other warnings, w
   }).codex;
   assert.equal(mcpNonEnv.status, 'fail');
   assert.equal(judge({ config: 'model = "some-other-model"\n' }).codex.status, 'fail');
+  // Lead ruling 23799683c9518594: only two runtime warnings are let through, each a note; the rest still fail.
+  const healthy = judge({}).codex;
+  assert.equal(healthy.status, 'pass');
+  assert.deepEqual(healthy.notes, [
+    'state.rollout_db_parity: warning (rollout files and state DB thread inventory differ)',
+    'mcp.config: warning (MCP configuration has optional issues)',
+  ]);
+  const mcpOtherVar = judge({
+    codex: codexDoctorJson({
+      'mcp.config': {
+        id: 'mcp.config', status: 'warning', summary: 'x',
+        details: { node_repl: ['env var BROWSER_USE_ACCESS_PIPE_PATH is not set', 'env var GITHUB_TOKEN is not set'] },
+      },
+    }),
+  }).codex;
+  assert.equal(mcpOtherVar.status, 'fail');
+  assert.match(mcpOtherVar.issues.join('\n'), /^mcp\.config: warning/m);
+  const rolloutFail = judge({
+    codex: codexDoctorJson({
+      'state.rollout_db_parity': { id: 'state.rollout_db_parity', status: 'fail', summary: 'db unreadable', details: {} },
+    }),
+  }).codex;
+  assert.equal(rolloutFail.status, 'fail');
+  assert.match(rolloutFail.issues.join('\n'), /^state\.rollout_db_parity: fail/m);
+  const otherWarning = judge({
+    codex: codexDoctorJson({ 'app_server.status': { id: 'app_server.status', status: 'warning', summary: 'socket is stale' } }),
+  }).codex;
+  assert.equal(otherWarning.status, 'fail');
   assert.equal(judge({ codex: JSON.stringify({ checks: {} }) }).codex.status, 'fail');
   assert.equal(judge({ codex: 'not json' }).codex.status, 'fail');
-  assert.match(judge({ claudeRc: '143', claude: '' }).claude.issues[0], /超过 45 秒没结束/);
+  const hung = judge({ claudeRc: '143', claude: '', claudeVersion: '2.1.168 (Claude Code)' }).claude;
+  assert.equal(hung.status, 'fail');
+  assert.equal(hung.issues[0], 'claude doctor 超时无输出（超过 45 秒，claude --version：2.1.168 (Claude Code)）');
+  assert.equal(hung.version, '2.1.168 (Claude Code)');
   // A partial TUI frame from an old claude that was killed must not pass just because the marker is absent.
   assert.equal(judge({ claudeRc: '137', claude: 'Checking Remote Control eligibility…' }).claude.status, 'fail');
 });
@@ -1707,6 +1740,8 @@ test('selfcheck-only entry: 5 healthy devices are OK with PC codex skipped for a
   }
   const pc = report.selfcheck['praise-playstation'];
   assert.equal(pc.tools.codex.status, 'skip');
+  assert.equal(pc.tools.claude.version, '2.1.322 (Claude Code)');
+  assert.ok(pc.tools.claude.bin, 'report names the claude file that ran');
   assert.match(pc.tools.codex.reason, /fleet-topology/);
   assert.equal(seen.length, 5);
   for (const { id, script } of seen) {
@@ -1779,7 +1814,7 @@ test('selfcheck shell script: watchdog kills a hung doctor, missing tools are re
   const bin = mkdtempSync(join(tmpdir(), 'fleet-selfcheck-bin-'));
   t.after(() => rmSync(bin, { recursive: true, force: true }));
   const pidFile = join(bin, 'claude.pid');
-  writeFileSync(join(bin, 'claude'), `#!/bin/bash\necho $$ > ${shQuote(pidFile)}\necho "Claude Code doctor"\nexec sleep 30\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'claude'), `#!/bin/bash\nif [ "$1" = --version ]; then echo "2.1.168 (Claude Code)"; exit 0; fi\necho $$ > ${shQuote(pidFile)}\necho "Claude Code doctor"\nexec sleep 30\n`, { mode: 0o755 });
   writeFileSync(join(bin, 'codex'), '#!/bin/bash\necho \'{"checks":{"a":{"id":"a","status":"ok"}}}\'\necho noise >&2\n', { mode: 0o755 });
   const run = (script) => spawnSync('bash', ['-c', script], {
     encoding: 'utf8',
@@ -1792,6 +1827,7 @@ test('selfcheck shell script: watchdog kills a hung doctor, missing tools are re
   assert.equal(res.status, 0, res.stderr);
   assert.ok(Date.now() - started < 10_000, 'watchdog must stop the hung doctor');
   const sections = parseSelfcheckOutput(res.stdout);
+  assert.equal(sections.claudeversion.output.trim(), '2.1.168 (Claude Code)');
   assert.equal(sections.claude.rc, '143');
   assert.match(sections.claude.output, /Claude Code doctor/);
   assert.equal(sections.codex.rc, '0');
