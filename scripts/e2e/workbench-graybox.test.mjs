@@ -732,10 +732,27 @@ test('P1-2 regression: hasHelpHandler rejects inline comments, Python docstrings
 
   // Genuine handlers must still be recognized
   assert.equal(hasHelpHandler('#!/usr/bin/env bash\ncase "${1:-}" in -h|--help) echo usage; exit 0;; esac\n'), true);
+  assert.equal(hasHelpHandler('#!/usr/bin/env bash\ncase "${1:-}" in\n  -h | --help | help | "")\n    echo usage\n    ;;\nesac\n'), true);
   assert.equal(hasHelpHandler('#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then echo usage; fi\n'), true);
   assert.equal(hasHelpHandler('#!/usr/bin/env node\nif (process.argv.includes("--help")) console.log("usage");\n'), true);
   assert.equal(hasHelpHandler('#!/usr/bin/env python3\nimport argparse\np = argparse.ArgumentParser()\n'), true);
   assert.equal(hasHelpHandler('#!/usr/bin/env python3\nimport sys\nif "--help" in sys.argv: print("usage")\n'), true);
+  assert.equal(
+    hasHelpHandler([
+      '#!/usr/bin/env python3',
+      'def clean(s):',
+      "    return s.strip('\"\\'')",
+      'def helper():',
+      '    """A docstring after escaped single quote."""',
+      '    pass',
+      'import argparse',
+      'p = argparse.ArgumentParser()',
+      '',
+    ].join('\n')),
+    true,
+  );
+  // Subshell command with --help must NOT match shell case arm
+  assert.equal(hasHelpHandler('#!/usr/bin/env bash\n(git status --help)\n'), false);
 });
 
 test('P1-3 regression: evaluateApplyPaths catches symlinks escaping <tmp> and .. path traversal', (t) => {

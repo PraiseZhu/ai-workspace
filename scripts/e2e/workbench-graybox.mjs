@@ -806,7 +806,9 @@ function stripCommentsAndTripleQuotes(sourceText) {
       while (i < len && src[i] !== '\n') i += 1;
       continue;
     }
-    // Preserve single-line string literals intact so inline --help inside quotes isn't mis-parsed as comment
+    // Preserve single-line string literals intact so inline --help inside quotes isn't mis-parsed as comment.
+    // Allow backslash escapes for both " and ' (JS/Python \' escapes), and break single/double quotes at newline
+    // so an unmatched quote on one line can never flip triple-quote / docstring parity on later lines.
     if (ch === '"' || ch === "'" || ch === '`') {
       const quote = ch;
       out += ch;
@@ -814,13 +816,14 @@ function stripCommentsAndTripleQuotes(sourceText) {
       while (i < len) {
         const c = src[i];
         out += c;
-        if (c === '\\' && quote !== "'" && i + 1 < len) {
+        if (c === '\\' && i + 1 < len && src[i + 1] !== '\n') {
           out += src[i + 1];
           i += 2;
           continue;
         }
         i += 1;
         if (c === quote) break;
+        if (c === '\n' && quote !== '`') break;
       }
       continue;
     }
@@ -850,8 +853,8 @@ export function hasHelpHandler(sourceText) {
   if (/\bparseArgs\s*\([\s\S]{0,400}\bhelp\s*:/.test(code)) {
     return true;
   }
-  // Shell case arm: `--help)`, `-h|--help)`, `--help|-h)` (multi-line or single-line `case ... in ...`)
-  if (/(?:^|[;\n]|\bin\s+)\s*(?:-[a-zA-Z?]\s*\|\s*)*['"]?--help['"]?(?:\s*\|\s*-[a-zA-Z?])*\s*\)/m.test(code)) {
+  // Shell case arm: `--help)`, `-h|--help)`, `-h | --help | help | "")` (multi-line or single-line `case ... in ...`)
+  if (/(?:^|[;\n]|\bin\s+)\s*(?:[^()\n]*\|\s*)?['"]?--help['"]?(?:\s*\|[^()\n]*)?\s*\)/m.test(code)) {
     return true;
   }
   if (/\[\[?[^\n\]]*(?:==?)\s*['"]?--help['"]?/.test(code) || /\[\[?[^\n\]]*['"]?--help['"]?\s*(?:==?)/.test(code)) {
