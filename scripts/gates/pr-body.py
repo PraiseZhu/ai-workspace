@@ -54,7 +54,7 @@ PLACEHOLDERS = [
 
 # 合并顺序（2026-11-08 用户定，PraiseZhu/praise-merge#38）：Mivo 的 PR 正文必须有一行「合并顺序：」，
 # 合并伙伴按它排队自动合本人 PR。写法与 praise-merge src/merge-order.mjs 一致：「无」/「无依赖」，或写出 #号 / owner/repo#号。
-ORDER_REPOS = {"xindong/mivo-canvas-plugin"}
+ORDER_REPOS = {"xindong/mivo-canvas-plugin", "xindong/cindy-mivo-plugin"}
 ORDER_LINE_RE = re.compile(r"^\s*(?:[-*]\s*)?合并顺序\s*[：:]\s*(.*?)\s*$")
 ORDER_REF_RE = re.compile(r"(?:([\w.-]+/[\w.-]+))?#(\d+)")
 ORDER_NONE_RE = re.compile(r"^(无|无依赖|none)(?:[\s，,。.（(].*)?$", re.I)

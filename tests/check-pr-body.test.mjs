@@ -28,9 +28,9 @@ case "$1 $2" in
 esac
 `, { mode: 0o700 });
 
-function check(stage, source, env = {}) {
+function check(stage, source, env = {}, issueRef = issue) {
   const result = spawnSync('bash', [
-    'scripts/gates/check-pr-body.sh', '--stage', stage, source, issue, '--issue-file', issueFile,
+    'scripts/gates/check-pr-body.sh', '--stage', stage, source, issueRef, '--issue-file', issueFile,
   ], { encoding: 'utf8', env: { ...process.env, ...env } });
   assert.ifError(result.error);
   assert.notEqual(result.status, null);
@@ -157,12 +157,71 @@ test('a body based on a repository-owned template keeps its existing checks', ()
   assert.equal(result.status, 0, result.stderr);
 });
 
-function generate() {
-  const result = spawnSync('bash', ['scripts/gates/make-pr-body.sh', issue, '--issue-file', issueFile], { encoding: 'utf8' });
+function generate(issueRef = issue) {
+  const result = spawnSync('bash', ['scripts/gates/make-pr-body.sh', issueRef, '--issue-file', issueFile], { encoding: 'utf8' });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
   return result.stdout;
 }
+
+function bodyForIssue(issueRef, orderLine = null) {
+  const updated = example.replaceAll(issue, issueRef);
+  if (orderLine === null) return updated;
+  return updated.replace(`Closes ${issueRef}`, `Closes ${issueRef}\n${orderLine}`);
+}
+
+test('new Mivo repo requires a valid 合并顺序 line in open and ready, case-insensitively', () => {
+  for (const repoIssue of [
+    'xindong/cindy-mivo-plugin#12',
+    'Xindong/Cindy-Mivo-Plugin#12',
+    'XINDONG/CINDY-MIVO-PLUGIN#12',
+  ]) {
+    const missing = save('mivo-new-missing.md', bodyForIssue(repoIssue));
+    const placeholder = save('mivo-new-placeholder.md', bodyForIssue(repoIssue, '合并顺序：<无 / 等 #PR号 合入后>'));
+    const none = save('mivo-new-none.md', bodyForIssue(repoIssue, '合并顺序：无'));
+    const dep = save('mivo-new-dep.md', bodyForIssue(repoIssue, '合并顺序：等 #12 合入后'));
+    for (const stage of ['open', 'ready']) {
+      const missingRes = check(stage, missing, {}, repoIssue);
+      assert.equal(missingRes.status, 1, `${repoIssue} (${stage}) should fail without 合并顺序`);
+      assert.match(missingRes.stderr, /缺一行「合并顺序：」/);
+
+      const placeholderRes = check(stage, placeholder, {}, repoIssue);
+      assert.equal(placeholderRes.status, 1, `${repoIssue} (${stage}) should fail on placeholder 合并顺序`);
+      assert.match(placeholderRes.stderr, /还是占位/);
+
+      const noneRes = check(stage, none, {}, repoIssue);
+      assert.equal(noneRes.status, 0, noneRes.stderr);
+
+      const depRes = check(stage, dep, {}, repoIssue);
+      assert.equal(depRes.status, 0, depRes.stderr);
+    }
+    assert.match(generate(repoIssue), /^合并顺序：<无 \/ 等 #PR号 合入后>$/m);
+  }
+});
+
+test('old Mivo repo keeps requiring 合并顺序 and non-Mivo repos do not require it', () => {
+  for (const oldIssue of ['xindong/mivo-canvas-plugin#12', 'Xindong/Mivo-Canvas-Plugin#12']) {
+    const missing = save('mivo-old-missing.md', bodyForIssue(oldIssue));
+    const none = save('mivo-old-none.md', bodyForIssue(oldIssue, '合并顺序：无'));
+    const dep = save('mivo-old-dep.md', bodyForIssue(oldIssue, '合并顺序：等 #12 合入后'));
+    for (const stage of ['open', 'ready']) {
+      const missingRes = check(stage, missing, {}, oldIssue);
+      assert.equal(missingRes.status, 1, `${oldIssue} (${stage}) should fail without 合并顺序`);
+      assert.match(missingRes.stderr, /缺一行「合并顺序：」/);
+
+      assert.equal(check(stage, none, {}, oldIssue).status, 0);
+      assert.equal(check(stage, dep, {}, oldIssue).status, 0);
+    }
+  }
+
+  const otherIssue = 'PraiseZhu/ai-workspace#136';
+  const otherBody = save('other-repo.md', bodyForIssue(otherIssue));
+  for (const stage of ['open', 'ready']) {
+    const res = check(stage, otherBody, {}, otherIssue);
+    assert.equal(res.status, 0, res.stderr);
+  }
+  assert.doesNotMatch(generate(otherIssue), /^合并顺序：/m);
+});
 
 test('the generated draft has both decision prompts and passes the open gate', () => {
   const body = generate();
