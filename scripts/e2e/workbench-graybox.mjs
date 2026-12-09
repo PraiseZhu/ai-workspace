@@ -382,9 +382,21 @@ function isNetworkOrNon2xxProbeError(probeValue) {
     const code = Number(httpMatch[1]);
     return code < 200 || code >= 300;
   }
-  // Network/transport failure descriptions (timeout, DNS, connection errors, unreachable, TLS/socket)
-  return /\b(?:timeout|timed?\s*out|dns|enotfound|eai_again|econnrefused|econnreset|enetunreach|ehostunreach|network|socket|tls|ssl|handshake|connect(?:ion)?\s+(?:failed|refused|reset|error|closed)|fetch\s+failed|unreachable)\b/i.test(
-    text,
+  // Unambiguous transport/network failure codes & phrases
+  if (
+    /\b(?:timed?\s*out|timeout|enotfound|eai_again|econnrefused|econnreset|enetunreach|ehostunreach|etimedout|err_network|fetch\s+failed|no\s+route\s+to\s+host)\b/i.test(
+      text,
+    )
+  ) {
+    return true;
+  }
+  // Transport subjects must be paired with an explicit error/failure qualifier (never bare neutral words)
+  const netSubject = '(?:network|dns|tls|ssl|socket|handshake|connect(?:ion)?)';
+  const errQual =
+    '(?:fail(?:ed|ure)?|errors?|refused|reset|timeout|timed?\\s*out|unreachable|closed|denied|rejected|aborted|broken|unavailable)';
+  return (
+    new RegExp(`\\b${netSubject}(?:\\s+\\w+){0,2}\\s+${errQual}\\b`, 'i').test(text) ||
+    new RegExp(`\\b${errQual}(?:\\s+(?:to|in|on|during|with))?\\s+${netSubject}\\b`, 'i').test(text)
   );
 }
 
@@ -565,10 +577,52 @@ function isPathInsideRoot(candidatePath, rootPath) {
   return cand === root || cand.startsWith(`${root}/`);
 }
 
+function resolvePathViaRealAncestors(rawPath) {
+  const slashPath = String(rawPath).replace(/\\/g, '/');
+  let drive = '';
+  let cur = '/';
+  let rest = slashPath;
+  const driveMatch = slashPath.match(/^([A-Za-z]:)(\/.*)$/);
+  if (driveMatch) {
+    drive = driveMatch[1];
+    cur = '/';
+    rest = driveMatch[2];
+  }
+  const parts = rest.split('/').filter((s) => s.length > 0 && s !== '.');
+  for (const seg of parts) {
+    if (seg === '..') {
+      cur = posix.normalize(posix.join(cur, '..'));
+      continue;
+    }
+    const next = cur.endsWith('/') ? `${cur}${seg}` : `${cur}/${seg}`;
+    const fsPath = `${drive}${next}`;
+    const lst = lstatSync(fsPath, { throwIfNoEntry: false });
+    if (lst && lst.isSymbolicLink() && existsSync(fsPath)) {
+      try {
+        const real = normalizePosix(realpathSync(fsPath));
+        const realDriveMatch = real.match(/^([A-Za-z]:)(\/.*)$/);
+        if (realDriveMatch) {
+          drive = realDriveMatch[1];
+          cur = realDriveMatch[2];
+        } else {
+          drive = '';
+          cur = real;
+        }
+        continue;
+      } catch {
+        // fall through
+      }
+    }
+    cur = next;
+  }
+  return normalizePosix(`${drive}${cur}`);
+}
+
 function expandAllowedRoots(roots) {
   const expanded = new Set();
   for (const r of roots.filter(Boolean)) {
     expanded.add(normalizePosix(r));
+    expanded.add(resolvePathViaRealAncestors(r));
     try {
       expanded.add(normalizePosix(realpathSync(r)));
     } catch {
@@ -578,43 +632,96 @@ function expandAllowedRoots(roots) {
   return [...expanded];
 }
 
+function isInsideAnyRoot(candidatePath, roots) {
+  return roots.some((root) => isPathInsideRoot(candidatePath, root));
+}
+
 export function evaluateApplyPaths(applyJson, allowedRoots) {
   const roots = expandAllowedRoots(allowedRoots);
   const paths = collectAbsolutePaths(applyJson);
   const outsidePaths = [];
 
   for (const p of paths) {
-    const lexicalInside = roots.some((root) => isPathInsideRoot(p, root));
+    const lexP = normalizePosix(p);
+    const lexicalInside = isInsideAnyRoot(lexP, roots);
+    if (!lexicalInside) {
+      outsidePaths.push(p);
+      continue;
+    }
+
+    const isExactRoot = roots.includes(lexP);
+    if (!isExactRoot) {
+      const parentResolved = resolvePathViaRealAncestors(dirname(p));
+      if (!isInsideAnyRoot(parentResolved, roots)) {
+        outsidePaths.push(p);
+        continue;
+      }
+    }
+
     const lst = lstatSync(p, { throwIfNoEntry: false });
-    if (lst) {
-      if (existsSync(p)) {
-        let realP = null;
-        try {
-          realP = realpathSync(p);
-        } catch {
-          realP = null;
-        }
-        // Existing path (or valid symlink): MUST resolve inside allowed roots.
-        const realInside = realP !== null && roots.some((root) => isPathInsideRoot(realP, root));
-        if (!realInside) outsidePaths.push(p);
-      } else if (lst.isSymbolicLink()) {
-        // Dangling symlink: resolve its link target lexically and verify it stays inside roots.
-        let targetResolved = null;
-        try {
-          const linkTarget = readlinkSync(p);
-          targetResolved = isAbsolutePathString(linkTarget)
-            ? normalizePosix(linkTarget)
-            : normalizePosix(posix.join(normalizePosix(dirname(p)), linkTarget.replace(/\\/g, '/')));
-        } catch {
-          targetResolved = null;
-        }
-        const targetInside = targetResolved !== null && roots.some((root) => isPathInsideRoot(targetResolved, root));
-        if (!lexicalInside || !targetInside) outsidePaths.push(p);
-      } else if (!lexicalInside) {
+    if (!lst) {
+      const fullResolved = resolvePathViaRealAncestors(p);
+      if (!isInsideAnyRoot(fullResolved, roots)) outsidePaths.push(p);
+      continue;
+    }
+
+    if (existsSync(p)) {
+      let realP = null;
+      try {
+        realP = realpathSync(p);
+      } catch {
+        realP = null;
+      }
+      if (realP === null || !isInsideAnyRoot(realP, roots)) {
         outsidePaths.push(p);
       }
-    } else if (!lexicalInside) {
-      outsidePaths.push(p);
+      continue;
+    }
+
+    if (lst.isSymbolicLink()) {
+      // Dangling symlink (possibly chained): resolve link targets relative to real parent dir up to 40 hops.
+      let curLink = p;
+      let curState = lst;
+      let escaped = false;
+      for (let hop = 0; hop < 40; hop += 1) {
+        if (!curState || !curState.isSymbolicLink()) break;
+        const curParentReal = resolvePathViaRealAncestors(dirname(curLink));
+        if (!isInsideAnyRoot(curParentReal, roots)) {
+          escaped = true;
+          break;
+        }
+        let targetRaw;
+        try {
+          targetRaw = readlinkSync(curLink);
+        } catch {
+          escaped = true;
+          break;
+        }
+        const rawNext = isAbsolutePathString(targetRaw)
+          ? targetRaw
+          : `${curParentReal}/${targetRaw.replace(/\\/g, '/')}`;
+        const resolvedNext = resolvePathViaRealAncestors(rawNext);
+        if (!isInsideAnyRoot(resolvedNext, roots)) {
+          escaped = true;
+          break;
+        }
+        const nextLstat = lstatSync(resolvedNext, { throwIfNoEntry: false });
+        if (!nextLstat) break;
+        if (existsSync(resolvedNext)) {
+          let finalReal = null;
+          try {
+            finalReal = realpathSync(resolvedNext);
+          } catch {
+            finalReal = null;
+          }
+          if (finalReal === null || !isInsideAnyRoot(finalReal, roots)) escaped = true;
+          break;
+        }
+        curLink = resolvedNext;
+        curState = nextLstat;
+        if (hop === 39) escaped = true;
+      }
+      if (escaped) outsidePaths.push(p);
     }
   }
 
@@ -807,7 +914,48 @@ export function isExecutableScriptCandidate(relPath, mode, sourceText = '') {
   return hasExecBit || hasShebang || isShell;
 }
 
-function stripCommentsAndTripleQuotes(sourceText) {
+function extractShellCaseBlocks(code) {
+  const blocks = [];
+  const tokenRe = /\b(case|esac)\b/g;
+  const stack = [];
+  let m;
+  while ((m = tokenRe.exec(code)) !== null) {
+    if (m[1] === 'case') {
+      const rest = code.slice(m.index + 4);
+      const inMatch = rest.match(/^[^\n;]*\bin\b/);
+      if (inMatch) {
+        stack.push(m.index + 4 + inMatch[0].length);
+      }
+    } else if (m[1] === 'esac' && stack.length > 0) {
+      const start = stack.pop();
+      blocks.push(code.slice(start, m.index));
+    }
+  }
+  while (stack.length > 0) {
+    const start = stack.pop();
+    blocks.push(code.slice(start));
+  }
+  return blocks;
+}
+
+function findMatchingHeredocEnd(src, afterLineIdx, delim, stripTabs) {
+  const escaped = delim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const endRe = stripTabs ? new RegExp(`^[\\t ]*${escaped}[\\t ]*$`) : new RegExp(`^${escaped}[\\t ]*$`);
+  let pos = afterLineIdx;
+  while (pos <= src.length) {
+    const nl = src.indexOf('\n', pos);
+    const lineEnd = nl >= 0 ? nl : src.length;
+    const line = src.slice(pos, lineEnd);
+    if (endRe.test(line)) {
+      return nl >= 0 ? nl + 1 : src.length;
+    }
+    if (nl < 0) break;
+    pos = nl + 1;
+  }
+  return -1;
+}
+
+function stripNonCodeForHelpCheck(sourceText) {
   const src = sourceText.replace(/\r\n/g, '\n');
   let out = '';
   let i = 0;
@@ -817,8 +965,27 @@ function stripCommentsAndTripleQuotes(sourceText) {
     i = firstNl >= 0 ? firstNl + 1 : len;
   }
 
+  let pendingHeredocs = [];
+
+  const flushLineHeredocs = () => {
+    if (pendingHeredocs.length === 0) return;
+    let cursor = i;
+    for (const h of pendingHeredocs) {
+      const endPos = findMatchingHeredocEnd(src, cursor, h.delim, h.stripTabs);
+      if (endPos >= 0) cursor = endPos;
+    }
+    pendingHeredocs = [];
+    i = cursor;
+  };
+
   while (i < len) {
     const ch = src[i];
+    if (ch === '\n') {
+      out += '\n';
+      i += 1;
+      flushLineHeredocs();
+      continue;
+    }
     // Triple-quoted strings / Python docstrings
     if (src.startsWith('"""', i) || src.startsWith("'''", i)) {
       const delim = src.slice(i, i + 3);
@@ -828,7 +995,7 @@ function stripCommentsAndTripleQuotes(sourceText) {
         if (src.startsWith(delim, i)) { i += 3; break; }
         i += 1;
       }
-      out += ' ';
+      out += '""';
       continue;
     }
     // C/JS block comments /* ... */
@@ -849,25 +1016,40 @@ function stripCommentsAndTripleQuotes(sourceText) {
       while (i < len && src[i] !== '\n') i += 1;
       continue;
     }
-    // Preserve single-line string literals intact so inline --help inside quotes isn't mis-parsed as comment.
-    // Allow backslash escapes for both " and ' (JS/Python \' escapes), and break single/double quotes at newline
-    // so an unmatched quote on one line can never flip triple-quote / docstring parity on later lines.
+    // Shell heredoc opener `<<EOF`, `<<'EOF'`, `<<"EOF"`, `<<-EOF` (never `<<<`)
+    if (ch === '<' && src[i + 1] === '<' && src[i + 2] !== '<') {
+      const lineEnd = src.indexOf('\n', i);
+      const restOfLine = src.slice(i + 2, lineEnd >= 0 ? lineEnd : len);
+      const m = restOfLine.match(/^(-?)\s*(?:'([A-Za-z0-9_.-]+)'|"([A-Za-z0-9_.-]+)"|([A-Za-z_][A-Za-z0-9_.-]*))(?=$|[\s;|&><)])/);
+      if (m) {
+        const delim = m[2] || m[3] || m[4];
+        const afterNl = lineEnd >= 0 ? lineEnd + 1 : len;
+        if (findMatchingHeredocEnd(src, afterNl, delim, m[1] === '-') >= 0) {
+          pendingHeredocs.push({ delim, stripTabs: m[1] === '-' });
+          out += '<<';
+          i += 2 + m[0].length;
+          continue;
+        }
+      }
+    }
+    // Mask any string literal whose unquoted text is not literally `--help`
     if (ch === '"' || ch === "'" || ch === '`') {
       const quote = ch;
-      out += ch;
+      let inner = '';
       i += 1;
       while (i < len) {
         const c = src[i];
-        out += c;
         if (c === '\\' && i + 1 < len && src[i + 1] !== '\n') {
-          out += src[i + 1];
+          inner += c + src[i + 1];
           i += 2;
           continue;
         }
         i += 1;
         if (c === quote) break;
         if (c === '\n' && quote !== '`') break;
+        inner += c;
       }
+      out += inner === '--help' ? `${quote}--help${quote}` : '""';
       continue;
     }
     out += ch;
@@ -878,13 +1060,13 @@ function stripCommentsAndTripleQuotes(sourceText) {
 
 export function hasHelpHandler(sourceText) {
   if (typeof sourceText !== 'string' || !sourceText) return false;
-  const code = stripCommentsAndTripleQuotes(sourceText);
+  const code = stripNonCodeForHelpCheck(sourceText);
 
   // Python argparse / optparse automatically register --help
   if (/\bargparse\.ArgumentParser\b|\boptparse\.OptionParser\b/.test(code)) {
     return true;
   }
-  // JS/TS/Python explicit option checks against --help:
+  // JS/TS/Python explicit option checks against '--help' / "--help":
   // e.g., args.includes('--help'), argv.indexOf("--help"), arg === '--help', case '--help':, '--help' in sys.argv
   if (/(?:includes|indexOf|has)\(\s*(['"`])--help\1\s*\)/.test(code)) {
     return true;
@@ -896,11 +1078,15 @@ export function hasHelpHandler(sourceText) {
   if (/\bparseArgs\s*\([\s\S]{0,400}\bhelp\s*:/.test(code)) {
     return true;
   }
-  // Shell case arm: `--help)`, `-h|--help)`, `-h | --help | help | "")` (multi-line or single-line `case ... in ...`)
-  if (/(?:^|[;\n]|\bin\s+)\s*(?:[^()\n]*\|\s*)?['"]?--help['"]?(?:\s*\|[^()\n]*)?\s*\)/m.test(code)) {
-    return true;
+  // Shell case arm ONLY inside real `case ... in ... esac` blocks
+  const caseArmRe = /(?:^|[;\n])\s*(?:[^()\n]*\|\s*)?['"]?--help['"]?(?:\s*\|[^()\n]*)?\s*\)/m;
+  for (const block of extractShellCaseBlocks(code)) {
+    if (caseArmRe.test(block)) {
+      return true;
+    }
   }
-  if (/\[\[?[^\n\]]*(?:==?)\s*['"]?--help['"]?/.test(code) || /\[\[?[^\n\]]*['"]?--help['"]?\s*(?:==?)/.test(code)) {
+  // Shell `[ "$1" = "--help" ]` / `[[ "${1:-}" == "--help" ]]`
+  if (/\[\[?[^\n\]]*\s==?\s+['"]?--help['"]?(?:\s|\]|$)/.test(code)) {
     return true;
   }
   return false;

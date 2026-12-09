@@ -843,32 +843,39 @@ test('P2-3 regression: evaluateClaudeDoctorOutput fails on ANSI-only output; G2 
   assert.equal(report.checks.G2.status, 'pass');
 });
 
-test('G3 updates.status rule (ask_lead 41bd51dc3330d866): allows warning with locally-consistent summary and HTTP non-2xx/network probe error, rejects all 3 negative cases', () => {
+test('G3 updates.status rule (ask_lead 41bd51dc3330d866): allows warning with locally-consistent summary and HTTP non-2xx/network probe error, rejects all negative cases', () => {
   const validToml = 'model = "gpt-6.2-sol"\n';
   const baseChecks = {
     'config.load': { id: 'config.load', status: 'ok', summary: 'config loaded' },
   };
 
-  // Positive: warning + exact summary + HTTP 403 Forbidden -> pass, updates.status in ignoredNetworkChecks
-  const allowed = evaluateCodexDoctorOutput(
-    {
-      overallStatus: 'warning',
-      checks: {
-        ...baseChecks,
-        'updates.status': {
-          id: 'updates.status',
-          status: 'warning',
-          summary: 'update configuration is locally consistent',
-          details: { 'latest version probe': 'HTTP 403 Forbidden' },
+  // Positive cases: warning + exact summary + HTTP non-2xx or explicit network errors
+  for (const probe of [
+    'HTTP 403 Forbidden',
+    'request timed out',
+    'dns lookup failed',
+    'getaddrinfo ENOTFOUND api.github.com',
+  ]) {
+    const allowed = evaluateCodexDoctorOutput(
+      {
+        overallStatus: 'warning',
+        checks: {
+          ...baseChecks,
+          'updates.status': {
+            id: 'updates.status',
+            status: 'warning',
+            summary: 'update configuration is locally consistent',
+            details: { 'latest version probe': probe },
+          },
         },
       },
-    },
-    { configTomlText: validToml, expectedModel: 'gpt-6.2-sol' },
-  );
-  assert.equal(allowed.status, 'pass');
-  assert.ok(allowed.ignoredNetworkChecks.includes('updates.status'));
-  assert.deepEqual(allowed.ignoredUpdateProbes, [{ id: 'updates.status', probe: 'HTTP 403 Forbidden' }]);
-  assert.match(allowed.reason, /updates\.status.*HTTP 403 Forbidden/);
+      { configTomlText: validToml, expectedModel: 'gpt-6.2-sol' },
+    );
+    assert.equal(allowed.status, 'pass', `expected pass for probe "${probe}"`);
+    assert.ok(allowed.ignoredNetworkChecks.includes('updates.status'));
+    assert.deepEqual(allowed.ignoredUpdateProbes, [{ id: 'updates.status', probe }]);
+    assert.ok(allowed.reason.includes(probe));
+  }
 
   // Negative 1: status is error with HTTP 403 -> fail
   const negStatusError = evaluateCodexDoctorOutput(
@@ -909,21 +916,134 @@ test('G3 updates.status rule (ask_lead 41bd51dc3330d866): allows warning with lo
   assert.equal(negDiffSummary.nonNetworkFailures[0].id, 'updates.status');
 
   // Negative 3: status is warning, exact summary, but probe is NOT a network/non-2xx error -> fail
-  const negNonNetworkProbe = evaluateCodexDoctorOutput(
-    {
-      overallStatus: 'warning',
-      checks: {
-        ...baseChecks,
-        'updates.status': {
-          id: 'updates.status',
-          status: 'warning',
-          summary: 'update configuration is locally consistent',
-          details: { 'latest version probe': 'HTTP 200 OK (newer version available)' },
+  for (const normalProbe of [
+    'HTTP 200 OK (newer version available)',
+    'dns resolved, version 0.99.0 available',
+    'ok (network reachable, update 0.99.0 available)',
+  ]) {
+    const negNormal = evaluateCodexDoctorOutput(
+      {
+        overallStatus: 'warning',
+        checks: {
+          ...baseChecks,
+          'updates.status': {
+            id: 'updates.status',
+            status: 'warning',
+            summary: 'update configuration is locally consistent',
+            details: { 'latest version probe': normalProbe },
+          },
         },
       },
-    },
-    { configTomlText: validToml, expectedModel: 'gpt-6.2-sol' },
+      { configTomlText: validToml, expectedModel: 'gpt-6.2-sol' },
+    );
+    assert.equal(negNormal.status, 'fail', `expected fail for normal probe "${normalProbe}"`);
+    assert.equal(negNormal.nonNetworkFailures[0].id, 'updates.status');
+  }
+});
+
+test('R1-fix P1: hasHelpHandler rejects strings/heredocs/multiline args and G5 syntax-checks without executing', (t) => {
+  // 3 negative patterns from single-review R1
+  const echoSingleQuote = "#!/usr/bin/env bash\necho \"use '--help' in terminal\"\n";
+  const heredocCase = "#!/usr/bin/env bash\ncat <<'EOF'\n  --help) show usage ;;\nEOF\n";
+  const usageBracket = "#!/usr/bin/env bash\necho \"Usage: foo [flag=--help]\"\n";
+  const multilineCall = "#!/usr/bin/env node\nfn(\n  '--help')\n";
+
+  assert.equal(hasHelpHandler(echoSingleQuote), false);
+  assert.equal(hasHelpHandler(heredocCase), false);
+  assert.equal(hasHelpHandler(usageBracket), false);
+  assert.equal(hasHelpHandler(multilineCall), false);
+
+  // G5 entry layer must NEVER execute scripts containing those patterns
+  const root = makeTempDir(t, 'graybox-r1-g5-');
+  const prHome = join(root, 'home-pr');
+  const repoDir = join(root, 'repo');
+  const sentinel = join(root, 'SHOULD_NOT_RUN.txt');
+  mkdirSync(join(prHome, 'scripts'), { recursive: true });
+  mkdirSync(join(repoDir, 'scripts', 'e2e'), { recursive: true });
+
+  writeExecutable(
+    join(repoDir, 'scripts', 'e2e', 'danger-strings.sh'),
+    [
+      '#!/usr/bin/env bash',
+      `echo "RAN" > ${JSON.stringify(sentinel)}`,
+      'echo "use \'--help\' in terminal"',
+      'echo "Usage: foo [flag=--help]"',
+      "cat <<'EOF'",
+      '  --help) show usage ;;',
+      'EOF',
+      '',
+    ].join('\n'),
+    0o755,
   );
-  assert.equal(negNonNetworkProbe.status, 'fail');
-  assert.equal(negNonNetworkProbe.nonNetworkFailures[0].id, 'updates.status');
+
+  const res = runG5EntrySmoke({
+    repoDir,
+    prHome,
+    kind: 'ai-workspace',
+    changedFiles: ['scripts/e2e/danger-strings.sh'],
+  });
+  assert.equal(res.status, 'pass');
+  assert.equal(res.details.checked[0].mode, 'syntax-check');
+  assert.equal(res.details.checked[0].syntaxCmd, 'bash -n');
+  assert.equal(existsSync(sentinel), false, 'script with --help only in strings/heredoc must NEVER be executed');
+});
+
+test('R1-fix P2: evaluateApplyPaths blocks outside symlink->repo and escaped-parent non-existent/dangling paths, allows valid tmpHome->repo symlink', (t) => {
+  const root = makeTempDir(t, 'graybox-r1-g1-');
+  const tmpHome = join(root, 'home-pr');
+  const repoDir = join(root, 'repo');
+  const outsideDir = join(root, 'outside');
+  mkdirSync(join(tmpHome, '.claude'), { recursive: true });
+  mkdirSync(join(repoDir, 'global-rules'), { recursive: true });
+  mkdirSync(outsideDir, { recursive: true });
+  writeFileSync(join(repoDir, 'global-rules', 'f.md'), '# rule\n');
+
+  // (a) Outside symlink pointing back into repo -> MUST fail
+  const outsideLinkToRepo = join(outsideDir, 'CLAUDE.md');
+  symlinkSync(join(repoDir, 'global-rules', 'f.md'), outsideLinkToRepo);
+
+  // (b) Escaped parent symlink under tmpHome pointing outside, with non-existent child & relative dangling symlink -> MUST fail
+  const escapedParent = join(tmpHome, 'esc');
+  symlinkSync(outsideDir, escapedParent);
+  const nonExistentUnderEsc = join(escapedParent, 'gone.json');
+  const relDanglingUnderEsc = join(outsideDir, 'rel-dangling');
+  symlinkSync('missing-target.txt', relDanglingUnderEsc);
+  const relDanglingViaTmp = join(escapedParent, 'rel-dangling');
+
+  // Chained dangling symlink inside tmpHome ending outside -> MUST fail
+  const linkB = join(tmpHome, 'linkB');
+  const linkA = join(tmpHome, 'linkA');
+  symlinkSync(join(outsideDir, 'missing.txt'), linkB);
+  symlinkSync(linkB, linkA);
+
+  const failRes = evaluateApplyPaths(
+    {
+      links: [
+        { linkPath: outsideLinkToRepo, targetPath: join(repoDir, 'global-rules', 'f.md') },
+        { linkPath: nonExistentUnderEsc, targetPath: relDanglingViaTmp },
+        { linkPath: linkA, targetPath: join(tmpHome, '.claude', 'ok.md') },
+      ],
+    },
+    [tmpHome, repoDir],
+  );
+  assert.equal(failRes.ok, false);
+  assert.ok(failRes.outsidePaths.includes(outsideLinkToRepo));
+  assert.ok(failRes.outsidePaths.includes(nonExistentUnderEsc));
+  assert.ok(failRes.outsidePaths.includes(relDanglingViaTmp));
+  assert.ok(failRes.outsidePaths.includes(linkA));
+
+  // Positive: valid symlink inside tmpHome pointing into repo -> MUST pass
+  const validLink = join(tmpHome, '.claude', 'CLAUDE.md');
+  symlinkSync(join(repoDir, 'global-rules', 'f.md'), validLink);
+  const passRes = evaluateApplyPaths(
+    {
+      links: [
+        { linkPath: validLink, targetPath: join(repoDir, 'global-rules', 'f.md') },
+        { linkPath: join(tmpHome, 'future', 'ok.json'), targetPath: join(repoDir, 'global-rules', 'f.md') },
+      ],
+    },
+    [tmpHome, repoDir],
+  );
+  assert.equal(passRes.ok, true);
+  assert.deepEqual(passRes.outsidePaths, []);
 });
