@@ -842,3 +842,88 @@ test('P2-3 regression: evaluateClaudeDoctorOutput fails on ANSI-only output; G2 
   assert.equal(report.ok, true);
   assert.equal(report.checks.G2.status, 'pass');
 });
+
+test('G3 updates.status rule (ask_lead 41bd51dc3330d866): allows warning with locally-consistent summary and HTTP non-2xx/network probe error, rejects all 3 negative cases', () => {
+  const validToml = 'model = "gpt-6.2-sol"\n';
+  const baseChecks = {
+    'config.load': { id: 'config.load', status: 'ok', summary: 'config loaded' },
+  };
+
+  // Positive: warning + exact summary + HTTP 403 Forbidden -> pass, updates.status in ignoredNetworkChecks
+  const allowed = evaluateCodexDoctorOutput(
+    {
+      overallStatus: 'warning',
+      checks: {
+        ...baseChecks,
+        'updates.status': {
+          id: 'updates.status',
+          status: 'warning',
+          summary: 'update configuration is locally consistent',
+          details: { 'latest version probe': 'HTTP 403 Forbidden' },
+        },
+      },
+    },
+    { configTomlText: validToml, expectedModel: 'gpt-6.2-sol' },
+  );
+  assert.equal(allowed.status, 'pass');
+  assert.ok(allowed.ignoredNetworkChecks.includes('updates.status'));
+  assert.deepEqual(allowed.ignoredUpdateProbes, [{ id: 'updates.status', probe: 'HTTP 403 Forbidden' }]);
+  assert.match(allowed.reason, /updates\.status.*HTTP 403 Forbidden/);
+
+  // Negative 1: status is error with HTTP 403 -> fail
+  const negStatusError = evaluateCodexDoctorOutput(
+    {
+      overallStatus: 'error',
+      checks: {
+        ...baseChecks,
+        'updates.status': {
+          id: 'updates.status',
+          status: 'error',
+          summary: 'update configuration is locally consistent',
+          details: { 'latest version probe': 'HTTP 403 Forbidden' },
+        },
+      },
+    },
+    { configTomlText: validToml, expectedModel: 'gpt-6.2-sol' },
+  );
+  assert.equal(negStatusError.status, 'fail');
+  assert.equal(negStatusError.nonNetworkFailures[0].id, 'updates.status');
+
+  // Negative 2: status is warning but summary differs -> fail
+  const negDiffSummary = evaluateCodexDoctorOutput(
+    {
+      overallStatus: 'warning',
+      checks: {
+        ...baseChecks,
+        'updates.status': {
+          id: 'updates.status',
+          status: 'warning',
+          summary: 'update configuration has conflicting local settings',
+          details: { 'latest version probe': 'HTTP 403 Forbidden' },
+        },
+      },
+    },
+    { configTomlText: validToml, expectedModel: 'gpt-6.2-sol' },
+  );
+  assert.equal(negDiffSummary.status, 'fail');
+  assert.equal(negDiffSummary.nonNetworkFailures[0].id, 'updates.status');
+
+  // Negative 3: status is warning, exact summary, but probe is NOT a network/non-2xx error -> fail
+  const negNonNetworkProbe = evaluateCodexDoctorOutput(
+    {
+      overallStatus: 'warning',
+      checks: {
+        ...baseChecks,
+        'updates.status': {
+          id: 'updates.status',
+          status: 'warning',
+          summary: 'update configuration is locally consistent',
+          details: { 'latest version probe': 'HTTP 200 OK (newer version available)' },
+        },
+      },
+    },
+    { configTomlText: validToml, expectedModel: 'gpt-6.2-sol' },
+  );
+  assert.equal(negNonNetworkProbe.status, 'fail');
+  assert.equal(negNonNetworkProbe.nonNetworkFailures[0].id, 'updates.status');
+});

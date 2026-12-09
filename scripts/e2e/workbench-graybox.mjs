@@ -370,6 +370,34 @@ export function extractTomlTopLevelString(tomlText, keyName) {
   return { ok: true, found: false, value: null };
 }
 
+const CODEX_UPDATES_LOCAL_OK_SUMMARY = 'update configuration is locally consistent';
+
+function isNetworkOrNon2xxProbeError(probeValue) {
+  if (typeof probeValue !== 'string') return false;
+  const text = probeValue.trim();
+  if (!text) return false;
+  // HTTP status outside 2xx (e.g. HTTP 403 Forbidden, HTTP 429 Too Many Requests, HTTP 502 Bad Gateway)
+  const httpMatch = text.match(/\bHTTP\s+(\d{3})\b/i);
+  if (httpMatch) {
+    const code = Number(httpMatch[1]);
+    return code < 200 || code >= 300;
+  }
+  // Network/transport failure descriptions (timeout, DNS, connection errors, unreachable, TLS/socket)
+  return /\b(?:timeout|timed?\s*out|dns|enotfound|eai_again|econnrefused|econnreset|enetunreach|ehostunreach|network|socket|tls|ssl|handshake|connect(?:ion)?\s+(?:failed|refused|reset|error|closed)|fetch\s+failed|unreachable)\b/i.test(
+    text,
+  );
+}
+
+function getIgnoredCodexUpdateProbe(id, status, summary, item) {
+  if (id !== 'updates.status') return null;
+  if (status !== 'warning') return null;
+  if (summary !== CODEX_UPDATES_LOCAL_OK_SUMMARY) return null;
+  const details = item && typeof item.details === 'object' && item.details !== null ? item.details : null;
+  const probe = details ? details['latest version probe'] : null;
+  if (!isNetworkOrNon2xxProbeError(probe)) return null;
+  return String(probe).trim();
+}
+
 /**
  * G3 pure judge (exported for #144 reuse).
  * Validates `codex doctor --json` non-network checks and optional `config.toml` top-level `model`.
@@ -385,6 +413,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
         issues: ['codex doctor --json 输出为空'],
         nonNetworkFailures: [],
         ignoredNetworkChecks: [],
+        ignoredUpdateProbes: [],
         topLevelModel: null,
         expectedModel: options.expectedModel ?? null,
         reason: 'codex doctor --json 输出为空',
@@ -399,6 +428,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
         issues: [`codex doctor --json JSON 解析失败: ${err.message}`],
         nonNetworkFailures: [],
         ignoredNetworkChecks: [],
+        ignoredUpdateProbes: [],
         topLevelModel: null,
         expectedModel: options.expectedModel ?? null,
         reason: `codex doctor --json JSON 解析失败: ${err.message}`,
@@ -413,6 +443,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
       issues: ['codex doctor --json 缺少 checks 字段'],
       nonNetworkFailures: [],
       ignoredNetworkChecks: [],
+      ignoredUpdateProbes: [],
       topLevelModel: null,
       expectedModel: options.expectedModel ?? null,
       reason: 'codex doctor --json 缺少 checks 字段',
@@ -425,6 +456,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
 
   const nonNetworkFailures = [];
   const ignoredNetworkChecks = [];
+  const ignoredUpdateProbes = [];
   const issues = [];
 
   for (const [key, item] of checkEntries) {
@@ -434,6 +466,12 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
 
     if (id.startsWith('network.')) {
       ignoredNetworkChecks.push(id);
+      continue;
+    }
+    const ignoredProbe = getIgnoredCodexUpdateProbe(id, status, summary, item);
+    if (ignoredProbe !== null) {
+      ignoredNetworkChecks.push(id);
+      ignoredUpdateProbes.push({ id, probe: ignoredProbe });
       continue;
     }
     if (status !== 'ok' && status !== 'pass') {
@@ -469,16 +507,21 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
   }
 
   const ok = issues.length === 0;
+  const updateProbeNote =
+    ignoredUpdateProbes.length > 0
+      ? `（已放行外网更新探测告警: ${ignoredUpdateProbes.map((u) => `${u.id} [${u.probe}]`).join(', ')}）`
+      : '';
   return {
     status: ok ? 'pass' : 'fail',
     ok,
     issues,
     nonNetworkFailures,
     ignoredNetworkChecks,
+    ignoredUpdateProbes,
     topLevelModel,
     expectedModel,
     reason: ok
-      ? `codex doctor 非 network.* 检查全部通过${expectedModel ? `，顶层 model=${topLevelModel}` : ''}`
+      ? `codex doctor 非 network.* 检查全部通过${expectedModel ? `，顶层 model=${topLevelModel}` : ''}${updateProbeNote}`
       : issues.join('；'),
   };
 }
@@ -1539,6 +1582,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
           topLevelModel: g3Eval.topLevelModel,
           expectedModel: g3Eval.expectedModel,
           ignoredNetworkChecks: g3Eval.ignoredNetworkChecks,
+          ...(g3Eval.ignoredUpdateProbes.length > 0 ? { ignoredUpdateProbes: g3Eval.ignoredUpdateProbes } : {}),
           nonNetworkFailures: g3Eval.nonNetworkFailures,
           issues: g3Eval.issues,
         },
