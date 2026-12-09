@@ -77,6 +77,11 @@ bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck win   # 体检 Windows �
 - 和 `:99` 桌面手测错开：夜间开始时间避开手测时段。同一时间只跑一个测试。
 - 密钥经 `agent-secret run` 注入，不写明文文件。安装、定时模板和自动更新由 `PraiseZhu/panoptes` 仓负责（PraiseZhu/panoptes#339）。
 
+### 工作台两仓（`PraiseZhu/ai-workspace`、`PraiseZhu/project-skills`）灰盒 e2e 与新脚本约定
+
+- **PR e2e 跑灰盒脚本并原样贴 JSON**：`PraiseZhu/ai-workspace` 与 `PraiseZhu/project-skills` 的 PR 合并前 e2e 统一执行 `scripts/e2e/workbench-graybox.mjs`（`ai-workspace` 跑 `--kind ai-workspace --repo-dir <PR 工作树> --json`；`project-skills` 用本机 `Project ClaudeHome` main 上的同一脚本并传 `--kind project-skills --repo-dir <PR 工作树> --json`），把退出码与完整 JSON 原样贴进 `local-review` 的 e2e 证据，不再用重跑单元测试代替 e2e。
+- **新脚本统一支持 `--help`**：工作台两仓新写的可执行脚本统一设置执行位（`+x`）并支持 `--help`（退出码 `0`、输出用法说明），供灰盒脚本 G5 从临时家目录装好的位置做无副作用冒烟；已有旧脚本不要求补写，G5 仅做语法检查、不做无参数执行。
+
 ### 什么时候必须同时跑齐 Linux（GitHub CI / `cindy-cloud`）+ `praise-playstation`？
 
 - 改动了跨平台脚本（Node `spawn`/`exec`、Shell 打包、路径拼接、文件锁、Git 工作树操作）；

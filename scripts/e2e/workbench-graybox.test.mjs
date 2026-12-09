@@ -1,0 +1,690 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  CLAUDE_PERMISSION_RULE_MARKER,
+  diffNormalizedApplySummary,
+  evaluateApplyPaths,
+  evaluateClaudeDoctorOutput,
+  evaluateCodexDoctorOutput,
+  extractTomlTopLevelString,
+  hasHelpHandler,
+  parseArgs,
+  runG5EntrySmoke,
+  runWorkbenchGraybox,
+} from './workbench-graybox.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(HERE, '../..');
+const SCRIPT_PATH = join(HERE, 'workbench-graybox.mjs');
+
+function makeTempDir(t, prefix = 'graybox-test-') {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function writeExecutable(filePath, content, mode = 0o755) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, content, 'utf8');
+  chmodSync(filePath, mode);
+}
+
+function git(cwd, args) {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test Bot',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test Bot',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+  });
+}
+
+function createFakeToolBin(rootDir, { claudeBody, codexBody }) {
+  const binDir = join(rootDir, 'fake-bin');
+  mkdirSync(binDir, { recursive: true });
+  writeExecutable(join(binDir, 'claude'), claudeBody);
+  writeExecutable(join(binDir, 'codex'), codexBody);
+  return {
+    binDir,
+    claudeBin: join(binDir, 'claude'),
+    codexBin: join(binDir, 'codex'),
+  };
+}
+
+const GOOD_CLAUDE_SH = `#!/usr/bin/env bash
+cat <<'EOF'
+Claude Code doctor
+Running: native (2.1.322)
+5 warnings found
+- macOS Keychain is not writable.
+EOF
+exit 0
+`;
+
+const BAD_CLAUDE_EXIT0_SH = `#!/usr/bin/env bash
+cat <<'EOF'
+Claude Code doctor
+Running: native (2.1.322)
+
+Permission rules that may not work as written
+- Permission allow rule (~/.claude/settings.json): Write(/.claude/**) is not matched by file permission checks
+EOF
+exit 0
+`;
+
+const GOOD_CODEX_SH = `#!/usr/bin/env bash
+cat <<'EOF'
+{
+  "schemaVersion": 1,
+  "overallStatus": "warning",
+  "checks": {
+    "config.load": { "id": "config.load", "status": "ok", "summary": "config loaded" },
+    "auth.credentials": { "id": "auth.credentials", "status": "ok", "summary": "ok" },
+    "network.websocket_reachability": { "id": "network.websocket_reachability", "status": "warning", "summary": "ws timeout" }
+  }
+}
+EOF
+exit 0
+`;
+
+const BAD_CODEX_SH = `#!/usr/bin/env bash
+cat <<'EOF'
+{
+  "schemaVersion": 1,
+  "overallStatus": "error",
+  "checks": {
+    "config.load": { "id": "config.load", "status": "error", "summary": "invalid config.toml" },
+    "network.websocket_reachability": { "id": "network.websocket_reachability", "status": "warning", "summary": "ws timeout" }
+  }
+}
+EOF
+exit 0
+`;
+
+/**
+ * Create a lightweight git fixture repository simulating PraiseZhu/ai-workspace
+ * with a deterministic stub sync/apply-harness-live.mjs so unit tests run fast and
+ * independently of the real machine environment.
+ */
+function createMockAiWorkspaceRepo(rootDir, {
+  baseModel = 'gpt-6.2-sol',
+  prApplyOverride = null,
+  prFiles = [],
+} = {}) {
+  const repoDir = join(rootDir, 'mock-ai-workspace');
+  mkdirSync(join(repoDir, 'sync'), { recursive: true });
+  mkdirSync(join(repoDir, 'codex'), { recursive: true });
+  mkdirSync(join(repoDir, 'global-rules'), { recursive: true });
+  mkdirSync(join(repoDir, 'claude', 'scripts'), { recursive: true });
+
+  const defaultApplyScript = `#!/usr/bin/env node
+import { copyFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const home = process.env.HOME;
+const aiAgentDir = join(home, 'AI-Agent');
+const claudeDir = join(home, '.claude');
+const codexDir = join(home, '.codex');
+mkdirSync(join(claudeDir, 'scripts'), { recursive: true });
+mkdirSync(codexDir, { recursive: true });
+mkdirSync(aiAgentDir, { recursive: true });
+
+const shared = JSON.parse(readFileSync(join(repoRoot, 'codex', 'config.shared.json'), 'utf8'));
+writeFileSync(join(codexDir, 'config.toml'), 'model = ' + JSON.stringify(shared.topLevel.model) + '\\n\\n[features]\\nhooks = true\\n');
+
+let claudeFilesUpdated = 0;
+const srcScripts = join(repoRoot, 'claude', 'scripts');
+if (existsSync(srcScripts)) {
+  for (const name of readdirSync(srcScripts)) {
+    const src = join(srcScripts, name);
+    const dst = join(claudeDir, 'scripts', name);
+    copyFileSync(src, dst);
+    claudeFilesUpdated += 1;
+  }
+}
+
+let agentsSkillLinks = 0;
+const links = [];
+const projectSkillsDir = join(aiAgentDir, 'Claude', 'projects', 'Project Skills', 'skills');
+if (existsSync(projectSkillsDir)) {
+  const claudeActive = join(aiAgentDir, 'Claude', 'capabilities', 'source', 'skills', 'claude-active');
+  mkdirSync(dirname(claudeActive), { recursive: true });
+  symlinkSync(projectSkillsDir, claudeActive);
+  symlinkSync(claudeActive, join(claudeDir, 'skills'));
+  links.push({ action: 'linked', linkPath: claudeActive, targetPath: projectSkillsDir });
+  links.push({ action: 'linked', linkPath: join(claudeDir, 'skills'), targetPath: claudeActive });
+  for (const d of readdirSync(projectSkillsDir, { withFileTypes: true })) {
+    if (d.isDirectory() && !d.name.startsWith('.')) agentsSkillLinks += 1;
+  }
+}
+
+const globalRulesCount = existsSync(join(repoRoot, 'global-rules')) ? readdirSync(join(repoRoot, 'global-rules')).length : 0;
+console.log(JSON.stringify({
+  platform: process.platform,
+  aiAgentDir,
+  repoRoot,
+  dryRun: false,
+  skeletonUpdated: 1,
+  globalRulesUpdated: globalRulesCount,
+  links,
+  claudeFilesUpdated,
+  claudeSettingsChanged: true,
+  codexConfigChanged: true,
+  piSettingsChanged: true,
+  geminiConfigChanged: true,
+  geminiSkillsChanged: true,
+  agentsSkillLinks,
+  modelGroups: { device: 'm3max', action: 'skipped-no-cindy-data', routes: 9 },
+}));
+`;
+
+  writeFileSync(
+    join(repoDir, 'codex', 'config.shared.json'),
+    JSON.stringify({ topLevel: { model: baseModel }, features: { hooks: true } }, null, 2),
+  );
+  writeFileSync(join(repoDir, 'global-rules', 'base.md'), '# base\n');
+  writeExecutable(join(repoDir, 'sync', 'apply-harness-live.mjs'), defaultApplyScript, 0o755);
+
+  git(repoDir, ['init', '-b', 'main']);
+  git(repoDir, ['add', '.']);
+  git(repoDir, ['commit', '-m', 'base']);
+
+  git(repoDir, ['checkout', '-b', 'pr-branch']);
+  if (prApplyOverride) {
+    writeExecutable(join(repoDir, 'sync', 'apply-harness-live.mjs'), prApplyOverride, 0o755);
+  }
+  for (const f of prFiles) {
+    const full = join(repoDir, f.path);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, f.content, 'utf8');
+    if (typeof f.mode === 'number') chmodSync(full, f.mode);
+  }
+  if (prApplyOverride || prFiles.length > 0) {
+    git(repoDir, ['add', '.']);
+    git(repoDir, ['commit', '-m', 'pr change']);
+  }
+
+  return repoDir;
+}
+
+test('SC5: CLI --help exits 0 and prints usage; invalid args exit 2', () => {
+  const helpRes = spawnSync(process.execPath, [SCRIPT_PATH, '--help'], { encoding: 'utf8' });
+  assert.equal(helpRes.status, 0);
+  assert.match(helpRes.stdout, /--repo-dir/);
+  assert.match(helpRes.stdout, /--kind/);
+  assert.match(helpRes.stdout, /--base/);
+  assert.match(helpRes.stdout, /--json/);
+  assert.match(helpRes.stdout, /G1/);
+  assert.match(helpRes.stdout, /G5/);
+
+  assert.throws(() => parseArgs(['--kind', 'unknown-repo']), /Invalid --kind/);
+  const badRes = spawnSync(process.execPath, [SCRIPT_PATH, '--kind', 'unknown-repo'], { encoding: 'utf8' });
+  assert.equal(badRes.status, 2);
+});
+
+test('G2 unit (SC3/SC4): evaluateClaudeDoctorOutput fails on permission rule marker even with ANSI and ignores exit code', () => {
+  const ok = evaluateClaudeDoctorOutput('Claude Code doctor\n5 warnings found\n- Keychain warning\n');
+  assert.equal(ok.status, 'pass');
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.issues, []);
+
+  const badText = [
+    'Claude Code doctor',
+    `\u001b[33m${CLAUDE_PERMISSION_RULE_MARKER}\u001b[0m`,
+    '- Permission allow rule (~/.claude/settings.json): Write(/.claude/**) is not matched',
+    '',
+    'Remote Control',
+  ].join('\n');
+  const bad = evaluateClaudeDoctorOutput(badText);
+  assert.equal(bad.status, 'fail');
+  assert.equal(bad.ok, false);
+  assert.equal(bad.issues.length, 2);
+  assert.match(bad.issues[0], /Permission rules that may not work as written/);
+  assert.match(bad.issues[1], /Write\(\/\.claude\/\*\*\)/);
+
+  const empty = evaluateClaudeDoctorOutput('   \n');
+  assert.equal(empty.status, 'fail');
+});
+
+test('G3 unit (SC3): evaluateCodexDoctorOutput ignores network.*, fails non-network failures, and requires top-level model', () => {
+  const validToml = 'model = "gpt-6.2-sol"\napproval_policy = "never"\n\n[features]\nhooks = true\n';
+  const goodDoctor = {
+    overallStatus: 'warning',
+    checks: {
+      'config.load': { id: 'config.load', status: 'ok', summary: 'config loaded' },
+      'network.websocket_reachability': { id: 'network.websocket_reachability', status: 'warning', summary: 'ws failed' },
+    },
+  };
+  const pass = evaluateCodexDoctorOutput(goodDoctor, {
+    configTomlText: validToml,
+    expectedModel: 'gpt-6.2-sol',
+  });
+  assert.equal(pass.status, 'pass');
+  assert.equal(pass.topLevelModel, 'gpt-6.2-sol');
+  assert.deepEqual(pass.ignoredNetworkChecks, ['network.websocket_reachability']);
+
+  // Non-network failure must fail G3
+  const badDoctor = {
+    overallStatus: 'error',
+    checks: {
+      'config.load': { id: 'config.load', status: 'error', summary: 'bad toml' },
+      'network.websocket_reachability': { id: 'network.websocket_reachability', status: 'warning', summary: 'ws failed' },
+    },
+  };
+  const failCheck = evaluateCodexDoctorOutput(badDoctor, {
+    configTomlText: validToml,
+    expectedModel: 'gpt-6.2-sol',
+  });
+  assert.equal(failCheck.status, 'fail');
+  assert.equal(failCheck.nonNetworkFailures.length, 1);
+  assert.equal(failCheck.nonNetworkFailures[0].id, 'config.load');
+
+  // model placed under [features] instead of top-level (#112 regression) must fail G3
+  const nestedModelToml = 'approval_policy = "never"\n\n[features]\nmodel = "gpt-6.2-sol"\nhooks = true\n';
+  const extracted = extractTomlTopLevelString(nestedModelToml, 'model');
+  assert.equal(extracted.ok, true);
+  assert.equal(extracted.found, false);
+
+  const failNested = evaluateCodexDoctorOutput(goodDoctor, {
+    configTomlText: nestedModelToml,
+    expectedModel: 'gpt-6.2-sol',
+  });
+  assert.equal(failNested.status, 'fail');
+  assert.match(failNested.reason, /顶层缺少 model/);
+
+  // Wrong top-level model must fail
+  const wrongModel = evaluateCodexDoctorOutput(goodDoctor, {
+    configTomlText: 'model = "gpt-5.0"\n',
+    expectedModel: 'gpt-6.2-sol',
+  });
+  assert.equal(wrongModel.status, 'fail');
+  assert.match(wrongModel.reason, /期望 "gpt-6\.2-sol"/);
+});
+
+test('G1 unit (SC3): evaluateApplyPaths catches paths outside <tmp>/repo and diffNormalizedApplySummary catches unexplained diffs', () => {
+  const pathCheck = evaluateApplyPaths(
+    {
+      aiAgentDir: '/tmp/graybox-1/AI-Agent',
+      repoRoot: '/work/repo',
+      links: [
+        { linkPath: '/tmp/graybox-1/.claude/CLAUDE.md', targetPath: '/work/repo/global-rules/CLAUDE.md' },
+        { linkPath: '/Users/realuser/.claude/settings.json', targetPath: '/tmp/graybox-1/x' },
+      ],
+    },
+    ['/tmp/graybox-1', '/work/repo'],
+  );
+  assert.equal(pathCheck.ok, false);
+  assert.deepEqual(pathCheck.outsidePaths, ['/Users/realuser/.claude/settings.json']);
+
+  // Unexplained diff: only README.md changed, but claudeFilesUpdated changed
+  const baseJson = {
+    aiAgentDir: '/tmp/base/AI-Agent',
+    repoRoot: '/tmp/base-repo',
+    claudeFilesUpdated: 10,
+    globalRulesUpdated: 5,
+  };
+  const prJson = {
+    aiAgentDir: '/tmp/pr/AI-Agent',
+    repoRoot: '/work/pr-repo',
+    claudeFilesUpdated: 11,
+    globalRulesUpdated: 5,
+  };
+  const badDiff = diffNormalizedApplySummary(baseJson, prJson, {
+    baseRoots: { '<TMP_HOME>': '/tmp/base', '<REPO_ROOT>': '/tmp/base-repo' },
+    prRoots: { '<TMP_HOME>': '/tmp/pr', '<REPO_ROOT>': '/work/pr-repo' },
+    changedFiles: ['README.md'],
+    kind: 'ai-workspace',
+  });
+  assert.equal(badDiff.ok, false);
+  assert.equal(badDiff.unexplainedDiffs.length, 1);
+  assert.equal(badDiff.unexplainedDiffs[0].path, 'claudeFilesUpdated');
+
+  // Explained diff: claude/scripts/new.sh changed -> claudeFilesUpdated diff is allowed
+  const okDiff = diffNormalizedApplySummary(baseJson, prJson, {
+    baseRoots: { '<TMP_HOME>': '/tmp/base', '<REPO_ROOT>': '/tmp/base-repo' },
+    prRoots: { '<TMP_HOME>': '/tmp/pr', '<REPO_ROOT>': '/work/pr-repo' },
+    changedFiles: ['claude/scripts/new.sh'],
+    kind: 'ai-workspace',
+  });
+  assert.equal(okDiff.ok, true);
+  assert.deepEqual(okDiff.unexplainedDiffs, []);
+});
+
+test('SC3/SC4 CLI integration: fake claude doctor exiting 0 with permission warning fails G2 and CLI exits 1', (t) => {
+  const root = makeTempDir(t);
+  const repoDir = createMockAiWorkspaceRepo(root, {
+    prFiles: [{ path: 'global-rules/note.md', content: '# note\n' }],
+  });
+  const fake = createFakeToolBin(root, {
+    claudeBody: BAD_CLAUDE_EXIT0_SH,
+    codexBody: GOOD_CODEX_SH,
+  });
+
+  const cliRes = spawnSync(
+    process.execPath,
+    [SCRIPT_PATH, '--repo-dir', repoDir, '--kind', 'ai-workspace', '--base', 'main', '--json'],
+    {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${fake.binDir}:${process.env.PATH}` },
+    },
+  );
+  assert.equal(cliRes.status, 1);
+  const report = JSON.parse(cliRes.stdout);
+  assert.equal(report.ok, false);
+  assert.equal(report.checks.G1.status, 'pass');
+  assert.equal(report.checks.G2.status, 'fail');
+  assert.equal(report.checks.G2.details.exitCode, 0);
+  assert.match(report.checks.G2.reason, /Permission rules that may not work as written/);
+  assert.equal(report.checks.G3.status, 'pass');
+  assert.equal(report.checks.G4.status, 'skip');
+  assert.equal(report.checks.G5.status, 'pass');
+  assert.equal(report.checks.G6.status, 'skip');
+});
+
+test('SC3 CLI integration: fake codex doctor non-network failure fails G3', (t) => {
+  const root = makeTempDir(t);
+  const repoDir = createMockAiWorkspaceRepo(root, {
+    prFiles: [{ path: 'global-rules/note.md', content: '# note\n' }],
+  });
+  const fake = createFakeToolBin(root, {
+    claudeBody: GOOD_CLAUDE_SH,
+    codexBody: BAD_CODEX_SH,
+  });
+
+  const report = runWorkbenchGraybox({
+    repoDir,
+    kind: 'ai-workspace',
+    base: 'main',
+    claudeBin: fake.claudeBin,
+    codexBin: fake.codexBin,
+  });
+  assert.equal(report.ok, false);
+  assert.equal(report.checks.G1.status, 'pass');
+  assert.equal(report.checks.G2.status, 'pass');
+  assert.equal(report.checks.G3.status, 'fail');
+  assert.equal(report.checks.G3.details.nonNetworkFailures[0].id, 'config.load');
+});
+
+test('SC3 CLI integration: config.toml model not at top level fails G3', (t) => {
+  const root = makeTempDir(t);
+  const badTomlApply = `#!/usr/bin/env node
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const home = process.env.HOME;
+mkdirSync(join(home, '.codex'), { recursive: true });
+writeFileSync(join(home, '.codex', 'config.toml'), '[features]\\nmodel = "gpt-6.2-sol"\\nhooks = true\\n');
+console.log(JSON.stringify({ platform: process.platform, aiAgentDir: join(home, 'AI-Agent'), repoRoot, dryRun: false, skeletonUpdated: 1, globalRulesUpdated: 1, links: [], claudeFilesUpdated: 0, claudeSettingsChanged: true, codexConfigChanged: true, piSettingsChanged: true, geminiConfigChanged: true, geminiSkillsChanged: true, agentsSkillLinks: 0, modelGroups: { device: 'm3max', action: 'skipped-no-cindy-data', routes: 9 } }));
+`;
+  const repoDir = createMockAiWorkspaceRepo(root, { prApplyOverride: badTomlApply });
+  const fake = createFakeToolBin(root, {
+    claudeBody: GOOD_CLAUDE_SH,
+    codexBody: GOOD_CODEX_SH,
+  });
+
+  const report = runWorkbenchGraybox({
+    repoDir,
+    kind: 'ai-workspace',
+    base: 'main',
+    claudeBin: fake.claudeBin,
+    codexBin: fake.codexBin,
+  });
+  assert.equal(report.ok, false);
+  assert.equal(report.checks.G3.status, 'fail');
+  assert.match(report.checks.G3.reason, /顶层缺少 model/);
+});
+
+test('SC3 CLI integration: G1 fails on absolute path outside <tmp>/repo', (t) => {
+  const root = makeTempDir(t);
+  const leakyApply = `#!/usr/bin/env node
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const home = process.env.HOME;
+mkdirSync(join(home, '.codex'), { recursive: true });
+writeFileSync(join(home, '.codex', 'config.toml'), 'model = "gpt-6.2-sol"\\n');
+console.log(JSON.stringify({
+  platform: process.platform,
+  aiAgentDir: join(home, 'AI-Agent'),
+  repoRoot,
+  dryRun: false,
+  skeletonUpdated: 1,
+  globalRulesUpdated: 1,
+  links: [{ action: 'linked', linkPath: '/etc/leaked-outside-tmp', targetPath: join(home, 'AI-Agent') }],
+  claudeFilesUpdated: 0,
+  claudeSettingsChanged: true,
+  codexConfigChanged: true,
+  piSettingsChanged: true,
+  geminiConfigChanged: true,
+  geminiSkillsChanged: true,
+  agentsSkillLinks: 0,
+  modelGroups: { device: 'm3max', action: 'skipped-no-cindy-data', routes: 9 },
+}));
+`;
+  const repoDir = createMockAiWorkspaceRepo(root, { prApplyOverride: leakyApply });
+  const fake = createFakeToolBin(root, {
+    claudeBody: GOOD_CLAUDE_SH,
+    codexBody: GOOD_CODEX_SH,
+  });
+
+  const report = runWorkbenchGraybox({
+    repoDir,
+    kind: 'ai-workspace',
+    base: 'main',
+    claudeBin: fake.claudeBin,
+    codexBin: fake.codexBin,
+  });
+  assert.equal(report.ok, false);
+  assert.equal(report.checks.G1.status, 'fail');
+  assert.ok(report.checks.G1.details.outsidePathCount >= 1);
+  assert.ok(report.checks.G1.details.outsidePaths.includes('/etc/leaked-outside-tmp'));
+});
+
+test('SC3 G5: missing execute bit fails; script without --help is syntax-checked only and NEVER executed', (t) => {
+  const root = makeTempDir(t);
+  const sentinelFile = join(root, 'MUST_NOT_BE_CREATED.txt');
+
+  // 1) Missing execute bit -> FAIL
+  const repoNoExec = createMockAiWorkspaceRepo(root, {
+    prFiles: [
+      {
+        path: 'claude/scripts/missing-exec.sh',
+        content: '#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then echo "usage"; exit 0; fi\n',
+        mode: 0o644,
+      },
+    ],
+  });
+  const fake = createFakeToolBin(root, {
+    claudeBody: GOOD_CLAUDE_SH,
+    codexBody: GOOD_CODEX_SH,
+  });
+  const failExecReport = runWorkbenchGraybox({
+    repoDir: repoNoExec,
+    kind: 'ai-workspace',
+    base: 'main',
+    claudeBin: fake.claudeBin,
+    codexBin: fake.codexBin,
+  });
+  assert.equal(failExecReport.ok, false);
+  assert.equal(failExecReport.checks.G5.status, 'fail');
+  assert.match(failExecReport.checks.G5.reason, /缺少执行位/);
+
+  // 2) Script with +x but NO --help handler -> syntax-checked ONLY, NEVER executed!
+  //    Also include a script WITH --help to confirm help-smoke runs from installed <tmp> path.
+  const root2 = makeTempDir(t, 'graybox-g5-');
+  const repoNoHelp = createMockAiWorkspaceRepo(root2, {
+    prFiles: [
+      {
+        path: 'claude/scripts/side-effect-no-help.sh',
+        content: [
+          '#!/usr/bin/env bash',
+          '# comment mentioning --help should not trick detector',
+          `echo "EXECUTED" > ${JSON.stringify(sentinelFile)}`,
+          'exit 0',
+          '',
+        ].join('\n'),
+        mode: 0o755,
+      },
+      {
+        path: 'claude/scripts/with-help.mjs',
+        content: [
+          '#!/usr/bin/env node',
+          "if (process.argv.includes('--help')) {",
+          "  console.log('Usage: with-help [options]');",
+          '  process.exit(0);',
+          '}',
+          'process.exit(1);',
+          '',
+        ].join('\n'),
+        mode: 0o755,
+      },
+    ],
+  });
+  assert.equal(hasHelpHandler('#!/usr/bin/env bash\n# mentions --help in comment\necho hi\n'), false);
+  assert.equal(hasHelpHandler('#!/usr/bin/env node\nif (argv.includes("--help")) console.log("ok");\n'), true);
+
+  const g5Report = runWorkbenchGraybox({
+    repoDir: repoNoHelp,
+    kind: 'ai-workspace',
+    base: 'main',
+    claudeBin: fake.claudeBin,
+    codexBin: fake.codexBin,
+  });
+  assert.equal(g5Report.ok, true);
+  assert.equal(g5Report.checks.G5.status, 'pass');
+  assert.equal(existsSync(sentinelFile), false, 'script without --help must NOT be executed');
+
+  const noHelpEntry = g5Report.checks.G5.details.checked.find((c) => c.file === 'claude/scripts/side-effect-no-help.sh');
+  const withHelpEntry = g5Report.checks.G5.details.checked.find((c) => c.file === 'claude/scripts/with-help.mjs');
+  assert.equal(noHelpEntry.mode, 'syntax-check');
+  assert.equal(noHelpEntry.syntaxCmd, 'bash -n');
+  assert.equal(withHelpEntry.mode, 'help-smoke');
+  assert.equal(withHelpEntry.viaInstalled, true);
+  assert.equal(withHelpEntry.status, 'pass');
+});
+
+test('project-skills fixture: symlinks .claude/skills/thread-to-pr into PR checkout and runs G5 via installed symlink', (t) => {
+  const root = makeTempDir(t, 'graybox-skills-');
+  const claudeHomeDir = createMockAiWorkspaceRepo(root);
+  const skillsRepo = join(root, 'mock-project-skills');
+  mkdirSync(join(skillsRepo, 'skills', 'thread-to-pr', 'scripts'), { recursive: true });
+  writeFileSync(join(skillsRepo, 'skills', 'thread-to-pr', 'SKILL.md'), '# thread-to-pr\n');
+
+  git(skillsRepo, ['init', '-b', 'main']);
+  git(skillsRepo, ['add', '.']);
+  git(skillsRepo, ['commit', '-m', 'base skills']);
+
+  git(skillsRepo, ['checkout', '-b', 'pr-skill']);
+  writeExecutable(
+    join(skillsRepo, 'skills', 'thread-to-pr', 'scripts', 'demo-tool.mjs'),
+    "#!/usr/bin/env node\nif (process.argv.includes('--help')) { console.log('demo-tool help'); process.exit(0); }\nprocess.exit(1);\n",
+    0o755,
+  );
+  git(skillsRepo, ['add', '.']);
+  git(skillsRepo, ['commit', '-m', 'add demo tool']);
+
+  const fake = createFakeToolBin(root, {
+    claudeBody: GOOD_CLAUDE_SH,
+    codexBody: GOOD_CODEX_SH,
+  });
+
+  const report = runWorkbenchGraybox({
+    repoDir: skillsRepo,
+    kind: 'project-skills',
+    base: 'main',
+    claudeHomeDir,
+    claudeBin: fake.claudeBin,
+    codexBin: fake.codexBin,
+  });
+  assert.equal(report.ok, true);
+  assert.equal(report.checks.G1.status, 'pass');
+  assert.equal(report.checks.G1.details.skillLinkCheck.skillName, 'thread-to-pr');
+  assert.equal(report.checks.G1.details.skillLinkCheck.insideRepoDir, true);
+  assert.equal(report.checks.G2.status, 'pass');
+  assert.equal(report.checks.G3.status, 'pass');
+  assert.equal(report.checks.G4.status, 'skip');
+  assert.equal(report.checks.G4.reason, 'Antigravity 没有自检命令，由 W2 单测兜底');
+  assert.equal(report.checks.G5.status, 'pass');
+  assert.equal(report.checks.G5.details.checked[0].viaInstalled, true);
+  assert.equal(report.checks.G5.details.checked[0].mode, 'help-smoke');
+  assert.equal(report.checks.G6.status, 'skip');
+  assert.equal(report.checks.G6.reason, '待 #145 接入');
+});
+
+test('SC3 CLI integration: G1 fails on unexplained JSON diff not matching changed files', (t) => {
+  const root = makeTempDir(t, 'graybox-unexplained-');
+  const repoDir = createMockAiWorkspaceRepo(root, {
+    prFiles: [{ path: 'README.md', content: '# readme change only\n' }],
+  });
+  // Modify an untracked file under claude/scripts/ so PR apply reports claudeFilesUpdated=1
+  // while git diff main...HEAD only contains README.md.
+  writeFileSync(join(repoDir, 'claude', 'scripts', 'sneaky.txt'), 'unexplained\n', 'utf8');
+
+  const fake = createFakeToolBin(root, {
+    claudeBody: GOOD_CLAUDE_SH,
+    codexBody: GOOD_CODEX_SH,
+  });
+
+  const report = runWorkbenchGraybox({
+    repoDir,
+    kind: 'ai-workspace',
+    base: 'main',
+    claudeBin: fake.claudeBin,
+    codexBin: fake.codexBin,
+  });
+  assert.equal(report.ok, false);
+  assert.equal(report.checks.G1.status, 'fail');
+  assert.equal(report.checks.G1.details.unexplainedDiffs.length, 1);
+  assert.equal(report.checks.G1.details.unexplainedDiffs[0].path, 'claudeFilesUpdated');
+});
+
+test('G5 unit: syntax error in non-help script fails without executing it', (t) => {
+  const root = makeTempDir(t, 'graybox-g5-syntax-');
+  const prHome = join(root, 'home-pr');
+  const repoDir = join(root, 'repo');
+  mkdirSync(join(prHome, '.codex'), { recursive: true });
+  mkdirSync(join(repoDir, 'scripts', 'e2e'), { recursive: true });
+  writeExecutable(
+    join(repoDir, 'scripts', 'e2e', 'broken.mjs'),
+    '#!/usr/bin/env node\nconst x = (;\n',
+    0o755,
+  );
+  const res = runG5EntrySmoke({
+    repoDir,
+    prHome,
+    kind: 'ai-workspace',
+    changedFiles: ['scripts/e2e/broken.mjs'],
+  });
+  assert.equal(res.status, 'fail');
+  assert.equal(res.details.checked[0].mode, 'syntax-check');
+  assert.equal(res.details.checked[0].syntaxCmd, 'node --check');
+});
+
+test('SC5: global-rules/testing-standard.md documents graybox e2e script and new script --help convention', () => {
+  const doc = readFileSync(join(REPO_ROOT, 'global-rules', 'testing-standard.md'), 'utf8');
+  assert.match(doc, /scripts\/e2e\/workbench-graybox\.mjs/);
+  assert.match(doc, /--help/);
+});
