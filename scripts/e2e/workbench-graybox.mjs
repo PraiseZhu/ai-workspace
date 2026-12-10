@@ -24,14 +24,30 @@ import {
   statSync,
   symlinkSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, hostname, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TASK_WORKFLOW_LINKS } from '../../sync/apply-harness-live.mjs';
+import { detectDeviceName, loadRoutesSpec } from '../../sync/apply-model-groups.mjs';
 import { parseTomlStrict } from '../../sync/toml-validate.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_AI_WORKSPACE_ROOT = resolve(HERE, '../..');
+
+export function detectDefaultDevice({
+  env = process.env,
+  host = hostname(),
+  routesRepoRoot = DEFAULT_AI_WORKSPACE_ROOT,
+} = {}) {
+  try {
+    const spec = loadRoutesSpec(routesRepoRoot);
+    const detected = detectDeviceName(spec, { env, host });
+    if (detected) return detected;
+  } catch {
+    // Fall back to m3max if routes spec cannot be loaded
+  }
+  return 'm3max';
+}
 
 export const CLAUDE_PERMISSION_RULE_MARKER = 'Permission rules that may not work as written';
 
@@ -62,7 +78,7 @@ export function formatHelp() {
     '  --repo-dir <dir>         Target PR worktree or checkout directory (default: cwd)',
     '  --kind <kind>            Repository kind: ai-workspace | project-skills (default: ai-workspace)',
     '  --base <ref>             Git base ref for diff/comparison (default: origin/main)',
-    '  --device <name>          Device passed to apply-harness-live.mjs (default: m3max)',
+    '  --device <name>          Device passed to apply-harness-live.mjs (default: auto-detected from host, fallback m3max)',
     '  --claudehome-dir <dir>   Override Project ClaudeHome path when --kind project-skills',
     '  --json                   Print machine-readable JSON report to stdout',
     '  --help, -h               Print this usage message and exit 0',
@@ -88,7 +104,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
     repoDir: process.cwd(),
     kind: 'ai-workspace',
     base: 'origin/main',
-    device: 'm3max',
+    device: null,
     claudeHomeDir: null,
     json: false,
     help: false,
@@ -380,6 +396,16 @@ const CODEX_RUNTIME_ONLY_WARNINGS = new Map([
   ['desktop.security.enforcement', 'recent macos security enforcement history was unavailable'],
 ]);
 
+// #152: G3 runs `codex doctor --json` under an isolated temporary HOME (`prHome`) without copying real
+// `~/.codex/auth.json` or `~/.npmrc`. These exact failures reflect that isolated HOME / host npm prefix,
+// not a Codex config error. Ignored ONLY when `options.isolatedHome === true` so real-HOME selfcheck
+// in `sync/sync-fleet.mjs` continues to fail on missing auth or broken installs.
+const CODEX_ISOLATED_HOME_ENV_CHECKS = new Map([
+  ['auth.credentials', 'no Codex credentials were found'],
+  ['installation', 'npm install -g @openai/codex would update a different install'],
+  ['updates.status', 'update would target a different npm install'],
+]);
+
 function isNetworkOrNon2xxProbeError(probeValue) {
   if (typeof probeValue !== 'string') return false;
   const text = probeValue.trim();
@@ -442,6 +468,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
         ignoredNetworkChecks: [],
         ignoredUpdateProbes: [],
         ignoredRuntimeChecks: [],
+        ignoredEnvChecks: [],
         topLevelModel: null,
         expectedModel: options.expectedModel ?? null,
         reason: 'codex doctor --json 输出为空',
@@ -458,6 +485,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
         ignoredNetworkChecks: [],
         ignoredUpdateProbes: [],
         ignoredRuntimeChecks: [],
+        ignoredEnvChecks: [],
         topLevelModel: null,
         expectedModel: options.expectedModel ?? null,
         reason: `codex doctor --json JSON 解析失败: ${err.message}`,
@@ -474,6 +502,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
       ignoredNetworkChecks: [],
       ignoredUpdateProbes: [],
       ignoredRuntimeChecks: [],
+      ignoredEnvChecks: [],
       topLevelModel: null,
       expectedModel: options.expectedModel ?? null,
       reason: 'codex doctor --json 缺少 checks 字段',
@@ -488,6 +517,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
   const ignoredNetworkChecks = [];
   const ignoredUpdateProbes = [];
   const ignoredRuntimeChecks = [];
+  const ignoredEnvChecks = [];
   const issues = [];
 
   for (const [key, item] of checkEntries) {
@@ -507,6 +537,10 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
     }
     if (status === 'warning' && CODEX_RUNTIME_ONLY_WARNINGS.get(id) === summary) {
       ignoredRuntimeChecks.push({ id, status, summary });
+      continue;
+    }
+    if (options.isolatedHome === true && status === 'fail' && CODEX_ISOLATED_HOME_ENV_CHECKS.get(id) === summary) {
+      ignoredEnvChecks.push({ id, status, summary });
       continue;
     }
     if (status !== 'ok' && status !== 'pass') {
@@ -550,6 +584,10 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
     ignoredRuntimeChecks.length > 0
       ? `（本机运行态告警不判失败: ${ignoredRuntimeChecks.map((r) => `${r.id} [${r.summary}]`).join(', ')}）`
       : '';
+  const envNote =
+    ignoredEnvChecks.length > 0
+      ? `（临时 HOME 环境项不判失败: ${ignoredEnvChecks.map((e) => `${e.id} [${e.summary}]`).join(', ')}）`
+      : '';
   return {
     status: ok ? 'pass' : 'fail',
     ok,
@@ -558,10 +596,11 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
     ignoredNetworkChecks,
     ignoredUpdateProbes,
     ignoredRuntimeChecks,
+    ignoredEnvChecks,
     topLevelModel,
     expectedModel,
     reason: ok
-      ? `codex doctor 非 network.* 检查全部通过${expectedModel ? `，顶层 model=${topLevelModel}` : ''}${updateProbeNote}${runtimeNote}`
+      ? `codex doctor 非 network.* 检查全部通过${expectedModel ? `，顶层 model=${topLevelModel}` : ''}${updateProbeNote}${runtimeNote}${envNote}`
       : issues.join('；'),
   };
 }
@@ -1672,8 +1711,8 @@ export function runWorkbenchGraybox(rawOptions = {}) {
   const repoDir = realpathSync(resolve(rawOptions.repoDir || process.cwd()));
   const kind = rawOptions.kind || 'ai-workspace';
   const base = rawOptions.base || 'origin/main';
-  const device = rawOptions.device || 'm3max';
   const env = rawOptions.env || process.env;
+  const device = rawOptions.device || detectDefaultDevice({ env, host: rawOptions.host });
   const nodeBin = rawOptions.nodeBin || process.execPath;
   const claudeBin = rawOptions.claudeBin || 'claude';
   const codexBin = rawOptions.codexBin || 'codex';
@@ -1988,6 +2027,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
       const g3Eval = evaluateCodexDoctorOutput(codexRes.stdout || '', {
         configTomlText,
         expectedModel,
+        isolatedHome: true,
       });
       checks.G3 = {
         id: 'G3',
@@ -2000,6 +2040,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
           ignoredNetworkChecks: g3Eval.ignoredNetworkChecks,
           ...(g3Eval.ignoredUpdateProbes.length > 0 ? { ignoredUpdateProbes: g3Eval.ignoredUpdateProbes } : {}),
           ...(g3Eval.ignoredRuntimeChecks.length > 0 ? { ignoredRuntimeChecks: g3Eval.ignoredRuntimeChecks } : {}),
+          ...(g3Eval.ignoredEnvChecks.length > 0 ? { ignoredEnvChecks: g3Eval.ignoredEnvChecks } : {}),
           nonNetworkFailures: g3Eval.nonNetworkFailures,
           issues: g3Eval.issues,
         },
