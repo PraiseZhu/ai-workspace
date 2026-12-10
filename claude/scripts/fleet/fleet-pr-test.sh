@@ -25,7 +25,9 @@ WIN_BASH_HOST="${FLEET_WIN_BASH_HOST:-praise-win-bash}"
 WIN_TMP_BASH="/d/Users/praise/_tmp/fleet-pr-test"
 WIN_TMP_SCP="D:/Users/praise/_tmp/fleet-pr-test"
 WIN_RUNNER='$HOME/.claude/scripts/fleet/runners/win-pr-test.sh'
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
+# 测试机只有 PC。从 m3max / m4-pro 到 PC 的 Tailscale 建不成直连、走洛杉矶中继，SSH 建连实测 5.3–18.3 秒
+# （PraiseZhu/ai-workspace#145），ConnectTimeout 由 10 放宽到 30，与 sync/sync-fleet.mjs 的 PC 时限一致。
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
 # 传文件也走 praise-win-bash（每台 Mac 都有这个别名；m1-max 没有 praise-playstation 别名），关掉它的 RemoteCommand
 WIN_SCP_OPTS=(-o RemoteCommand=none -o RequestTTY=no)
 
