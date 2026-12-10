@@ -622,7 +622,8 @@ export const PROBE_TIMEOUT_MS = 8_000;
  * so every SSH goes over the DERP relay `lax` (~400–525 ms per round trip). Measured `ssh praise-playstation
  * 'echo ok'`: 12-09 6.9–18.3 s (PraiseZhu/ai-workspace#141), 12-10 5.3–8.4 s (20/20 ok). With ConnectTimeout=5
  * and an 8 s probe the PC was skipped by both 12-09 syncs. 30 s connect (33 s probe) covers the 18.3 s peak
- * with margin (PraiseZhu/ai-workspace#145).
+ * with margin (PraiseZhu/ai-workspace#145). Post-sync selfcheck on the PC: 30 s connect + remote watchdog worst case
+ * 126 s = 156 s, inside its SELFCHECK_SSH_TIMEOUT_MS + 25 s = 175 s.
  */
 export const SLOW_LINK_CONNECT_TIMEOUT_S = {
   'praise-playstation': 30,

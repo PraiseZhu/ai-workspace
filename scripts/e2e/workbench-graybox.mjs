@@ -14,6 +14,8 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  closeSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -1388,7 +1390,16 @@ export const G6_TRIGGER_DIRS = ['sync/', 'codex/', 'gemini/', 'pi/'];
 export const G6_TRIGGER_FILE_PREFIX = 'claude/settings';
 export const G6_DEVICE = 'praise-playstation';
 export const G6_DRY_RUN_CMD = `node sync/apply-harness-live.mjs --dry-run --json --device ${G6_DEVICE}`;
-const G6_TIMEOUT_MS = 30 * 60 * 1000;
+// The whole graybox run must finish within 300 s (pr-merge e2e budget). G6 gets what is left of a 280 s budget,
+// capped at 200 s and never below 30 s; the dry-run command itself gets 120 s on the PC.
+export const GRAYBOX_BUDGET_MS = 280 * 1000;
+export const G6_MAX_TIMEOUT_MS = 200 * 1000;
+export const G6_MIN_TIMEOUT_MS = 30 * 1000;
+export const G6_PC_CMD_TIMEOUT_S = 120;
+
+export function g6TimeoutMs(elapsedMs = 0) {
+  return Math.max(G6_MIN_TIMEOUT_MS, Math.min(G6_MAX_TIMEOUT_MS, GRAYBOX_BUDGET_MS - elapsedMs));
+}
 
 export function g6TriggerFiles(changedFiles = []) {
   return changedFiles
@@ -1447,7 +1458,7 @@ export function evaluateG6Result({ exitCode, stdout = '', logText = '' }) {
 }
 
 /**
- * G6 hook. ctx: { repoDir, kind, changedFiles, env, fleetPrTestScript, spawn }. `fleetPrTestScript` defaults to the
+ * G6 hook. ctx: { repoDir, kind, changedFiles, env, fleetPrTestScript, spawn, timeoutMs }. `fleetPrTestScript` defaults to the
  * installed ~/.claude/scripts/fleet/fleet-pr-test.sh (env WORKBENCH_GRAYBOX_FLEET_PR_TEST overrides, for tests).
  */
 export function runG6WindowsDryRun(ctx = {}) {
@@ -1471,12 +1482,39 @@ export function runG6WindowsDryRun(ctx = {}) {
     return { id: 'G6', status: 'fail', reason: `取不到 PR head：${(head.stderr || head.error?.message || '').trim()}`, details };
   }
   const ref = head.stdout.trim();
-  const args = [script, 'run', 'win', '--repo-dir', repoDir, '--ref', ref, '--cmd', G6_DRY_RUN_CMD];
-  const res = spawn('bash', args, { cwd: repoDir, env, encoding: 'utf8', timeout: G6_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
-  if (res.error) {
-    return { id: 'G6', status: 'fail', reason: `fleet-pr-test.sh 没跑完：${res.error.message}`, details: { ...details, ref } };
+  const timeoutMs = ctx.timeoutMs ?? g6TimeoutMs(0);
+  const args = [
+    script, 'run', 'win', '--repo-dir', repoDir, '--ref', ref, '--cmd', G6_DRY_RUN_CMD, '--timeout', String(G6_PC_CMD_TIMEOUT_S),
+  ];
+  // Output goes to a file, not a pipe: fleet-pr-test.sh forks background subshells that inherit stdout, and a pipe
+  // would keep spawnSync waiting after the timeout kill.
+  const outDir = mkdtempSync(join(tmpdir(), 'workbench-graybox-g6-'));
+  const outFile = join(outDir, 'fleet-pr-test.out');
+  let res;
+  let stdout = '';
+  try {
+    const fd = openSync(outFile, 'w');
+    try {
+      res = spawn('bash', args, { cwd: repoDir, env, stdio: ['ignore', fd, fd], timeout: timeoutMs, killSignal: 'SIGTERM' });
+    } finally {
+      closeSync(fd);
+    }
+    stdout = readFileSync(outFile, 'utf8');
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
   }
-  const stdout = res.stdout || '';
+  const timedOut = res.error?.code === 'ETIMEDOUT' || (res.status === null && res.signal);
+  if (timedOut || res.error) {
+    const why = timedOut
+      ? `PC 空跑超过 ${Math.round(timeoutMs / 1000)} 秒没跑完（PC 连不上、测试机排队或网络太慢），按 fail 处理`
+      : `fleet-pr-test.sh 没跑起来：${res.error.message}`;
+    return {
+      id: 'G6',
+      status: 'fail',
+      reason: why,
+      details: { ...details, ref, timeoutMs, tail: stdout.split(/\r?\n/).slice(-8).join('\n') },
+    };
+  }
   const logPath = extractFleetLogPath(stdout);
   let logText = '';
   if (logPath && existsSync(logPath)) {
@@ -1493,6 +1531,7 @@ export function runG6WindowsDryRun(ctx = {}) {
       ...details,
       ...verdict.details,
       ref,
+      timeoutMs,
       logPath,
       tail: String(stdout).split(/\r?\n/).slice(-8).join('\n'),
     },
@@ -1549,6 +1588,7 @@ function parseJsonFromStdout(stdout) {
 }
 
 export function runWorkbenchGraybox(rawOptions = {}) {
+  const startedAt = Date.now();
   const repoDir = realpathSync(resolve(rawOptions.repoDir || process.cwd()));
   const kind = rawOptions.kind || 'ai-workspace';
   const base = rawOptions.base || 'origin/main';
@@ -1913,6 +1953,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
       env,
       fleetPrTestScript: rawOptions.fleetPrTestScript,
       spawn: rawOptions.g6Spawn,
+      timeoutMs: rawOptions.g6TimeoutMs ?? g6TimeoutMs(Date.now() - startedAt),
     });
 
     return buildReport({ kind, repoDir, base, device, checks });

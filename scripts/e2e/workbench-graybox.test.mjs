@@ -24,6 +24,7 @@ import {
   evaluateCodexDoctorOutput,
   evaluateG6Result,
   extractTomlTopLevelString,
+  g6TimeoutMs,
   g6TriggerFiles,
   hasHelpHandler,
   parseArgs,
@@ -1125,6 +1126,7 @@ test('G6 integration (#145 SC3): PR touching sync/ runs fleet-pr-test.sh on the 
     assert.deepEqual(readFileSync(fleet.argsFile, 'utf8').trim().split('\n'), [
       'run', 'win', '--repo-dir', realpathSync(repoDir), '--ref', head,
       '--cmd', 'node sync/apply-harness-live.mjs --dry-run --json --device praise-playstation',
+      '--timeout', '120',
     ]);
   }
 
@@ -1157,4 +1159,27 @@ test('importing the graybox module from node -e does not throw (main guard toler
   const res = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(SCRIPT_PATH)}); console.log('imported');`, 'not-a-file'], { encoding: 'utf8' });
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /imported/);
+});
+
+test('G6 stays inside the 300 s graybox budget: hung PC send fails fast with a clear reason (lead #145 note 4)', (t) => {
+  assert.equal(g6TimeoutMs(0), 200_000);
+  assert.equal(g6TimeoutMs(100_000), 180_000);
+  assert.equal(g6TimeoutMs(270_000), 30_000);
+  const root = makeTempDir(t, 'graybox-g6-hang-');
+  const repoDir = createMockAiWorkspaceRepo(root, { prFiles: [{ path: 'pi/settings.shared.json', content: '{}\n' }] });
+  const fake = createFakeToolBin(root, { claudeBody: GOOD_CLAUDE_SH, codexBody: GOOD_CODEX_SH });
+  // Like the real sender: a background subshell inherits stdout and outlives the killed parent.
+  const hung = join(root, 'hung-fleet-pr-test.sh');
+  writeExecutable(hung, '#!/usr/bin/env bash\necho "fleet-pr-test: 提交 abc，目标 win"\n( sleep 30 ) &\nsleep 30\n');
+  const t0 = Date.now();
+  const report = runWorkbenchGraybox({
+    repoDir, kind: 'ai-workspace', base: 'main', claudeBin: fake.claudeBin, codexBin: fake.codexBin,
+    fleetPrTestScript: hung, g6TimeoutMs: 1500,
+  });
+  const g6Ms = Date.now() - t0;
+  assert.equal(report.checks.G6.status, 'fail');
+  assert.match(report.checks.G6.reason, /PC 空跑超过 2 秒没跑完/);
+  assert.match(report.checks.G6.details.tail, /fleet-pr-test: 提交 abc/);
+  assert.ok(g6Ms < 20_000, 'graybox returned after ' + g6Ms + ' ms');
+  assert.ok(JSON.stringify(report));
 });
