@@ -1183,3 +1183,48 @@ test('G6 stays inside the 300 s graybox budget: hung PC send fails fast with a c
   assert.ok(g6Ms < 20_000, 'graybox returned after ' + g6Ms + ' ms');
   assert.ok(JSON.stringify(report));
 });
+
+test('G3 updates.status (#145 SC6): curl-style probe failure from codex 0.145.0 is ignored; curl 2xx and non-network reasons still fail', () => {
+  const judge = (probe, overrides = {}) => evaluateCodexDoctorOutput(
+    {
+      overallStatus: 'warning',
+      checks: {
+        'config.load': { id: 'config.load', status: 'ok', summary: 'config loaded' },
+        'updates.status': {
+          id: 'updates.status',
+          status: 'warning',
+          summary: 'update configuration is locally consistent',
+          details: { 'latest version probe': probe },
+          ...overrides,
+        },
+      },
+    },
+    { configTomlText: 'model = "gpt-6.2-sol"\n', expectedModel: 'gpt-6.2-sol' },
+  );
+
+  // m4-pro, 2026-12-10, verbatim
+  for (const probe of [
+    'curl: (56) The requested URL returned error: 403',
+    'curl: (22) The requested URL returned error: 429',
+    'curl: (6) Could not resolve host: api.github.com',
+    'curl: (5) Could not resolve proxy: proxy.example',
+  ]) {
+    const allowed = judge(probe);
+    assert.equal(allowed.status, 'pass', probe);
+    assert.ok(allowed.ignoredNetworkChecks.includes('updates.status'), probe);
+    assert.deepEqual(allowed.ignoredUpdateProbes, [{ id: 'updates.status', probe }]);
+  }
+
+  for (const probe of [
+    'curl: (22) The requested URL returned error: 200',
+    'curl: (22) The requested URL returned error: 204',
+    'invalid version string in release manifest',
+  ]) {
+    const rejected = judge(probe);
+    assert.equal(rejected.status, 'fail', probe);
+    assert.ok(!rejected.ignoredNetworkChecks.includes('updates.status'), probe);
+  }
+  // Other conditions unchanged: curl 403 with a different summary or status=error still fails.
+  assert.equal(judge('curl: (56) The requested URL returned error: 403', { summary: 'update channel misconfigured' }).status, 'fail');
+  assert.equal(judge('curl: (56) The requested URL returned error: 403', { status: 'error' }).status, 'fail');
+});

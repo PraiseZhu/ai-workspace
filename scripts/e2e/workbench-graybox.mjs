@@ -385,6 +385,13 @@ function isNetworkOrNon2xxProbeError(probeValue) {
     const code = Number(httpMatch[1]);
     return code < 200 || code >= 300;
   }
+  // curl wording (codex 0.145.0 on m4-pro, 12-10): `curl: (56) The requested URL returned error: 403`
+  const curlMatch = text.match(/\breturned error:\s*(\d{3})\b/i);
+  if (curlMatch) {
+    const code = Number(curlMatch[1]);
+    return code < 200 || code >= 300;
+  }
+  if (/\bCould not resolve (?:host|proxy)\b/i.test(text)) return true;
   // Unambiguous transport/network failure codes & phrases
   if (
     /\b(?:timed?\s*out|timeout|enotfound|eai_again|econnrefused|econnreset|enetunreach|ehostunreach|etimedout|err_network|fetch\s+failed|no\s+route\s+to\s+host)\b/i.test(
