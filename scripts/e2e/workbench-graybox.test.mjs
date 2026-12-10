@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -26,6 +27,7 @@ import {
   extractTomlTopLevelString,
   g6TimeoutMs,
   g6TriggerFiles,
+  runG6WindowsDryRun,
   hasHelpHandler,
   parseArgs,
   runG5EntrySmoke,
@@ -1168,9 +1170,17 @@ test('G6 stays inside the 300 s graybox budget: hung PC send fails fast with a c
   const root = makeTempDir(t, 'graybox-g6-hang-');
   const repoDir = createMockAiWorkspaceRepo(root, { prFiles: [{ path: 'pi/settings.shared.json', content: '{}\n' }] });
   const fake = createFakeToolBin(root, { claudeBody: GOOD_CLAUDE_SH, codexBody: GOOD_CODEX_SH });
-  // Like the real sender: a background subshell inherits stdout and outlives the killed parent.
+  // Like the real sender: background subshells (and their children) inherit stdout and would outlive a killed parent.
+  const pidFile = join(root, 'hung.pids');
   const hung = join(root, 'hung-fleet-pr-test.sh');
-  writeExecutable(hung, '#!/usr/bin/env bash\necho "fleet-pr-test: 提交 abc，目标 win"\n( sleep 30 ) &\nsleep 30\n');
+  writeExecutable(hung, [
+    '#!/usr/bin/env bash',
+    'echo "fleet-pr-test: 提交 abc，目标 win"',
+    `sleep 30 & echo $! >> ${JSON.stringify(pidFile)}`,
+    `( sleep 30 & echo $! >> ${JSON.stringify(pidFile)}; wait ) & echo $! >> ${JSON.stringify(pidFile)}`,
+    'sleep 30',
+    '',
+  ].join('\n'));
   const t0 = Date.now();
   const report = runWorkbenchGraybox({
     repoDir, kind: 'ai-workspace', base: 'main', claudeBin: fake.claudeBin, codexBin: fake.codexBin,
@@ -1181,6 +1191,10 @@ test('G6 stays inside the 300 s graybox budget: hung PC send fails fast with a c
   assert.match(report.checks.G6.reason, /PC 空跑超过 2 秒没跑完/);
   assert.match(report.checks.G6.details.tail, /fleet-pr-test: 提交 abc/);
   assert.ok(g6Ms < 20_000, 'graybox returned after ' + g6Ms + ' ms');
+  // No descendant survives the timeout (lead review P2): every background pid is gone when G6 returns.
+  const pids = readFileSync(pidFile, 'utf8').trim().split('\n').map(Number);
+  assert.equal(pids.length, 3);
+  assert.deepEqual(pids.filter(isAlive), [], 'orphans left behind: ' + pids.filter(isAlive).join(','));
   assert.ok(JSON.stringify(report));
 });
 
@@ -1227,4 +1241,48 @@ test('G3 updates.status (#145 SC6): curl-style probe failure from codex 0.145.0 
   // Other conditions unchanged: curl 403 with a different summary or status=error still fails.
   assert.equal(judge('curl: (56) The requested URL returned error: 403', { summary: 'update channel misconfigured' }).status, 'fail');
   assert.equal(judge('curl: (56) The requested URL returned error: 403', { status: 'error' }).status, 'fail');
+});
+
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+test('G6 timeout on the real fleet-pr-test.sh: stub ssh and background send are killed, its temp work dir is cleaned up', (t) => {
+  const root = makeTempDir(t, 'graybox-g6-real-');
+  const repoDir = createMockAiWorkspaceRepo(root, { prFiles: [{ path: 'sync/notes.txt', content: 'x\n' }] });
+  const bin = join(root, 'stub-bin');
+  const pidFile = join(root, 'ssh.pids');
+  // ssh: answer the base-head probe, hang on everything else (like a PC stuck in the test-lock queue).
+  writeExecutable(join(bin, 'ssh'), [
+    '#!/usr/bin/env bash',
+    'IFS= read -r command || true',
+    'if [[ "$command" == *--base-head* ]]; then echo NONE; exit 0; fi',
+    `echo $$ >> ${JSON.stringify(pidFile)}`,
+    'sleep 30',
+    '',
+  ].join('\n'));
+  writeExecutable(join(bin, 'scp'), '#!/usr/bin/env bash\nexit 0\n');
+  const sender = join(REPO_ROOT, 'claude', 'scripts', 'fleet', 'fleet-pr-test.sh');
+  const t0 = Date.now();
+  const res = runG6WindowsDryRun({
+    repoDir,
+    changedFiles: ['sync/notes.txt'],
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: root },
+    fleetPrTestScript: sender,
+    timeoutMs: 4000,
+  });
+  assert.equal(res.status, 'fail');
+  assert.match(res.reason, /PC 空跑超过 4 秒没跑完/);
+  assert.ok(Date.now() - t0 < 20_000);
+  const pids = readFileSync(pidFile, 'utf8').trim().split('\n').map(Number);
+  assert.ok(pids.length >= 1);
+  assert.deepEqual(pids.filter(isAlive), [], 'stub ssh still running: ' + pids.filter(isAlive).join(','));
+  assert.equal(git(repoDir, ['branch', '--list', 'fleet-pr-test/*']).trim(), '', 'snapshot branch left behind');
+  // fleet-pr-test.sh exits through its EXIT cleanup on TERM, so its temp work dir (under TMPDIR) is removed.
+  assert.deepEqual(readdirSync(root).filter((name) => name.startsWith('fleet-pr-test.')), [], 'fleet-pr-test work dir left behind');
 });

@@ -1403,6 +1403,61 @@ export const GRAYBOX_BUDGET_MS = 280 * 1000;
 export const G6_MAX_TIMEOUT_MS = 200 * 1000;
 export const G6_MIN_TIMEOUT_MS = 30 * 1000;
 export const G6_PC_CMD_TIMEOUT_S = 120;
+// On timeout the whole process group gets SIGTERM, then SIGKILL after this grace (fleet-pr-test.sh cleans up on TERM).
+export const G6_KILL_GRACE_MS = 2000;
+
+// Tiny Node runner: starts the command as the leader of its own process group (spawnSync has no `detached`), and on
+// timeout signals the whole group, so background subshells, ssh/scp and sleeps of fleet-pr-test.sh (old installed
+// copies included) do not outlive G6 and keep the PC test lock. Result goes to a status file as JSON.
+const PROCESS_GROUP_RUNNER = `
+const { spawn } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+const [statusFile, cwd, timeoutMs, graceMs, cmd, ...args] = process.argv.slice(1);
+const done = (result) => { writeFileSync(statusFile, JSON.stringify(result)); process.exit(0); };
+const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+let timedOut = false;
+const killGroup = (signal) => { try { process.kill(-child.pid, signal); } catch {} };
+const timer = setTimeout(() => {
+  timedOut = true;
+  killGroup('SIGTERM');
+  setTimeout(() => killGroup('SIGKILL'), Number(graceMs));
+}, Number(timeoutMs));
+child.on('error', (err) => { clearTimeout(timer); done({ error: String(err && err.message || err) }); });
+child.on('exit', (code, signal) => {
+  clearTimeout(timer);
+  if (!timedOut) return done({ code, signal, timedOut });
+  setTimeout(() => { killGroup('SIGKILL'); done({ code, signal, timedOut }); }, Number(graceMs));
+});
+`;
+
+/**
+ * Runs `cmd args` in its own process group with output to `outFd`. On timeout: SIGTERM to the group, SIGKILL to the
+ * group after `graceMs`. Returns { status, signal, timedOut, error }.
+ */
+export function runInProcessGroupSync(cmd, args, { cwd, env, outFd, timeoutMs, graceMs = G6_KILL_GRACE_MS, runner = spawnSync }) {
+  const statusDir = mkdtempSync(join(tmpdir(), 'workbench-graybox-pg-'));
+  const statusFile = join(statusDir, 'status.json');
+  try {
+    const res = runner(
+      process.execPath,
+      ['-e', PROCESS_GROUP_RUNNER, statusFile, cwd, String(timeoutMs), String(graceMs), cmd, ...args],
+      { env, stdio: ['ignore', outFd, outFd], timeout: timeoutMs + graceMs * 2 + 10_000, killSignal: 'SIGKILL' },
+    );
+    let status = null;
+    try {
+      status = JSON.parse(readFileSync(statusFile, 'utf8'));
+    } catch {
+      status = null;
+    }
+    if (!status) {
+      return { status: null, signal: res.signal ?? null, timedOut: res.error?.code === 'ETIMEDOUT', error: res.error || new Error('进程组运行器没有写回结果') };
+    }
+    if (status.error) return { status: null, signal: null, timedOut: false, error: new Error(status.error) };
+    return { status: status.code, signal: status.signal, timedOut: Boolean(status.timedOut), error: null };
+  } finally {
+    rmSync(statusDir, { recursive: true, force: true });
+  }
+}
 
 export function g6TimeoutMs(elapsedMs = 0) {
   return Math.max(G6_MIN_TIMEOUT_MS, Math.min(G6_MAX_TIMEOUT_MS, GRAYBOX_BUDGET_MS - elapsedMs));
@@ -1494,7 +1549,7 @@ export function runG6WindowsDryRun(ctx = {}) {
     script, 'run', 'win', '--repo-dir', repoDir, '--ref', ref, '--cmd', G6_DRY_RUN_CMD, '--timeout', String(G6_PC_CMD_TIMEOUT_S),
   ];
   // Output goes to a file, not a pipe: fleet-pr-test.sh forks background subshells that inherit stdout, and a pipe
-  // would keep spawnSync waiting after the timeout kill.
+  // would keep the caller waiting until the last of them exits.
   const outDir = mkdtempSync(join(tmpdir(), 'workbench-graybox-g6-'));
   const outFile = join(outDir, 'fleet-pr-test.out');
   let res;
@@ -1502,7 +1557,7 @@ export function runG6WindowsDryRun(ctx = {}) {
   try {
     const fd = openSync(outFile, 'w');
     try {
-      res = spawn('bash', args, { cwd: repoDir, env, stdio: ['ignore', fd, fd], timeout: timeoutMs, killSignal: 'SIGTERM' });
+      res = runInProcessGroupSync('bash', args, { cwd: repoDir, env, outFd: fd, timeoutMs, runner: spawn });
     } finally {
       closeSync(fd);
     }
@@ -1510,7 +1565,7 @@ export function runG6WindowsDryRun(ctx = {}) {
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }
-  const timedOut = res.error?.code === 'ETIMEDOUT' || (res.status === null && res.signal);
+  const timedOut = res.timedOut;
   if (timedOut || res.error) {
     const why = timedOut
       ? `PC 空跑超过 ${Math.round(timeoutMs / 1000)} 秒没跑完（PC 连不上、测试机排队或网络太慢），按 fail 处理`
