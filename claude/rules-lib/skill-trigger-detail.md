@@ -45,7 +45,7 @@
 | 清理 claude | `claude-cleanup` | 本机 Claude Code / Desktop 缓存和日志。只认「清理 claude」；「清理分支」仍走 cleanup-branch |
 | 清理分支、清理工作树、cleanup branch、收尾合并分支 | `cleanup-branch` | merge 后回来收尾：确认已并入 origin/main（含 squash：已合并 PR 覆盖本地 HEAD）→ 切 main + 删本地/远程分支 + 清工作树；guard 放行即删，不再问用户；安全门拒删未合并（`--force` 才丢弃，需授权）；**仅支持 GitHub**，GitLab 已于 2026-10-01 移除；可关窗 |
 | 创建 PR | `create-pr` | 先问 name/desc 再执行；裸"新功能"/"new feature" 不触发 |
-| 提交 PR、开 pr | `thread-to-pr` | 2026-10-30 用户定：本机会话和 Slack 都走 `thread-to-pr` 的提交段（`pr.md`）；当前 worktree 没有完整 `.pr-prep/` 时先按准备段第 2、4–6 步补齐，再提交，不停下来等第二句。不合并。旧 `submit-pr` / pr-autopilot 2026-09-04 已归档，不 invoke。不要把普通「提交 PR」一律改成批准执行。按目标仓当前验证／CI／分支保护和当次授权执行，不强制全局三审或默认 e2e + 单审；当前边界见 `pr-submit-gate.md`。用户明确选择「批准执行」才走 `approve-exec`。GitLab 流程已于 2026-10-01 移除 |
+| 提交 PR、开 pr（本机对话）；Slack `@Cindy` 改动需求 | `thread-to-pr` | 2026-12-09 用户定分流：**Slack `@Cindy` 提的改动需求**（含首句说「开 pr / 提交 pr」）经 `thread-to-pr` Slack 模式整理后 `send_to_session` 转交 BUILD 主会话推进，线程回「已交给 BUILD 推进，进展会回到这里」并停住，不再在线程里改代码或等「开 pr」（收到 BUILD 回填原样发进线程；含 `deepresearch` / 评估 / 调研仍走 `deep-research`）。**本机对话说「提交 PR / 开 pr」**继续走 `thread-to-pr` 的 `pr.md` 本机模式：当前 worktree 没有完整 `.pr-prep/` 时先按准备段第 2、4–6 步补齐，再提交、开 PR 并跟进，不停下来等第二句；不合并。旧 `submit-pr` / pr-autopilot 2026-09-04 已归档，不 invoke。不要把普通「提交 PR」一律改成批准执行。按目标仓当前验证／CI／分支保护和当次授权执行，不强制全局三审或默认 e2e + 单审；当前边界见 `pr-submit-gate.md`。用户明确选择「批准执行」才走 `approve-exec`。GitLab 流程已于 2026-10-01 移除 |
 | 提交代码 github、commit github、提交 github | `commit-github` | 触发词已覆盖且 dry-run 未扩范围时不重复问确认；无提交授权/范围扩大/闸门跳过仍停下。commit + 自动 push 到 github origin |
 | 同步项目 github | `sync-github` | 串行 ff-only pull 所有 github remote 的 `Project*/` 的 main；中文汇总（跳过 ~/.claude 系统仓同步） |
 | 架构图、架构设计、绘制架构、生成架构图、architecture diagram | 实时可用的画图能力 | live 无 `architecture-diagram` SKILL.md，不要 invoke 失效 skill、不要安装、不要入库。当前可用：Cindy 插件 `cindy-mermaid`（`prepare_mermaid`）。无可用工具时只报告缺失，不编替代流程 |
@@ -119,7 +119,7 @@
 1. 用户明确选择的流程优先（如收、deep-research）
 2. 更具体的 skill 优先（`project-ingest` > `akb-search`）
 3. 先按真实目标与明确 Skill 入口定界，不要为了发现能力而启动整个流程。点名、精确命中、或动作意图明确的语义命中（如真正的「完整全面评估」）同样可 invoke。真正模糊才直做当前任务或只问缺的那一项
-4. **含 `github` 后缀的触发词优先于裸词**——`commit github` 优先于 `commit`、`提交代码 github` 优先于 `提交代码`。`提交 PR` 现指 `thread-to-pr` 提交段（2026-10-30）
+4. **含 `github` 后缀的触发词优先于裸词**——`commit github` 优先于 `commit`、`提交代码 github` 优先于 `提交代码`。本机对话「提交 PR / 开 pr」走 `thread-to-pr` 的 `pr.md` 本机模式；Slack `@Cindy` 改动需求走 `thread-to-pr` Slack 模式转交 BUILD 主会话（2026-12-09）
 
 ## 会话级注入禁令的裁决（2026-07-28 增补）
 

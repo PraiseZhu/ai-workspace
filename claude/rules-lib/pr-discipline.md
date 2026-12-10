@@ -1,7 +1,7 @@
 # PR 纪律
 
 - **只改当次点名的仓。** 裁决拆仓、诊断遗留都不算开 PR 授权；要动其它仓先问。
-- PR 按目标仓当前规则、实际 CI／分支保护和用户当次要求验证；不跳过、不删断言、不弱化守卫来制造通过。本地没有全局三审；`submit-pr` 已归档，不调用、不恢复。用户说「提交 pr」「开 pr」走 `thread-to-pr` 的提交段（`pr.md`）。创建、推送、转 Ready、合并按各自授权，同任务已覆盖的不重复问。边界见 `rules/pr-submit-gate.md`。开 PR、写正文或转 Ready 时先读 `global-rules/task-issue-detail.md` 第 3 条。
+- PR 按目标仓当前规则、实际 CI／分支保护和用户当次要求验证；不跳过、不删断言、不弱化守卫来制造通过。本地没有全局三审；`submit-pr` 已归档，不调用、不恢复。本机对话说「提交 pr」「开 pr」走 `thread-to-pr` 的 `pr.md` 本机模式；Slack `@Cindy` 提的改动需求走 `thread-to-pr` Slack 模式转交 BUILD 主会话推进，不再在线程里等「开 pr」（2026-12-09 定）。创建、推送、转 Ready、合并按各自授权，同任务已覆盖的不重复问。边界见 `rules/pr-submit-gate.md`。开 PR、写正文或转 Ready 时先读 `global-rules/task-issue-detail.md` 第 3 条。
 - 提前开 PR 默认 Draft 的只有 Mivo 仓（见 `rules-lib/mivo.md`）；其他仓按目标仓规则。
 - **转正式后由原会话跟进到底（2026-11-26，PraiseZhu/vigil#488：原会话跟进由用户定，插件开关与总管分工按该 issue 计划默认；适用所有仓）。** 开 PR 的会话转正式后用 GitHub 插件跟进到合并或关闭；各台电脑的 GitHub 插件开关「发完自动跟进」保持开启。常驻机上的 PR 总管只做发现、零消耗杂活、安排跟进方和通知，不改代码、不合并；没有原会话或原电脑离线时的接管与停手见 `rules-lib/mivo.md`「Mivo PR 生命周期门禁」第 3 条。
 - **skill 与习惯配置仓改动也走 PR（2026-11-07 用户定，2026-11-22 更新）。** skill、规则与习惯配置、规则脚本等 realpath 在 git 仓里的能力（如 `PraiseZhu/project-skills`、`PraiseZhu/ai-workspace`、`PraiseZhu/Review-PR`、`PraiseZhu/praise-merge`），改动一律开分支、开 PR，CI 绿后再合入，不直接推 main；合入仍按合并授权执行。合入后按 `rules-lib/distribution.md` 的五机同步分发，离线设备上线后补齐。
