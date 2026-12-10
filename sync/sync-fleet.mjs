@@ -17,7 +17,8 @@
  *
  * Anti-hang & safety guarantees:
  *   - Single-instance lock verifies process identity and reclaims dead, reused or invalid locks
- *   - 5s SSH ConnectTimeout + 8s probe timeout + 60s–90s bounded step timeout (`stdio: ['ignore', 'pipe', 'pipe']`)
+ *   - 5s SSH ConnectTimeout + 8s probe timeout + 60s–90s bounded step timeout (PC on the slow DERP link: 30s / 33s,
+ *     every step +25s; see SLOW_LINK_CONNECT_TIMEOUT_S) (`stdio: ['ignore', 'pipe', 'pipe']`)
  *   - Windows PC uses standalone tar + script via `scp` (`praise-playstation`) + `ssh praise-win-bash` (zero binary stdin piping)
  *   - Clean `main`/`master` Git repos fast-forwarded (`git pull --ff-only`); dirty/branch repos untouched & preserved
  *   - Private GitHub repos (`Project Skills`, `Project ClaudeHome`) pushed to Windows via incremental `git bundle`
@@ -608,18 +609,55 @@ export function reconcileScope({
 
 // ── Local & SSH Transport Helpers ────────────────────────────────────────────
 
-const SSH_COMMON_ARGS = [
-  '-o',
-  'BatchMode=yes',
-  '-o',
-  'ConnectTimeout=5',
-  '-o',
-  'ServerAliveInterval=5',
-  '-o',
-  'ServerAliveCountMax=2',
-  '-o',
-  'StrictHostKeyChecking=accept-new',
-];
+export const SSH_CONNECT_TIMEOUT_S = 5;
+export const PROBE_TIMEOUT_MS = 8_000;
+
+/**
+ * Per-device SSH connect timeout (seconds) for links that are reachable but slow to set up. Other devices keep
+ * SSH_CONNECT_TIMEOUT_S. Every step timeout of such a device (probe, scp, scripts) grows by the same extra
+ * seconds, so a slow handshake does not eat the step's own budget.
+ *
+ * praise-playstation: Tailscale cannot build a direct path from m3max / m4-pro to the PC (PC `tailscale netcheck`
+ * reports `UDP: false` and no port mapping; m3max and m4-pro sit behind NAT with `MappingVariesByDestIP: true`),
+ * so every SSH goes over the DERP relay `lax` (~400–525 ms per round trip). Measured `ssh praise-playstation
+ * 'echo ok'`: 12-09 6.9–18.3 s (PraiseZhu/ai-workspace#141), 12-10 5.3–8.4 s (20/20 ok). With ConnectTimeout=5
+ * and an 8 s probe the PC was skipped by both 12-09 syncs. 30 s connect (33 s probe) covers the 18.3 s peak
+ * with margin (PraiseZhu/ai-workspace#145). Post-sync selfcheck on the PC: 30 s connect + remote watchdog worst case
+ * 126 s = 156 s, inside its SELFCHECK_SSH_TIMEOUT_MS + 25 s = 175 s.
+ */
+export const SLOW_LINK_CONNECT_TIMEOUT_S = {
+  'praise-playstation': 30,
+};
+
+export function sshConnectTimeoutFor(devId) {
+  return SLOW_LINK_CONNECT_TIMEOUT_S[devId] ?? SSH_CONNECT_TIMEOUT_S;
+}
+
+/** Extra milliseconds added to every step timeout of a device whose connect timeout was raised. */
+export function slowLinkExtraMs(devId) {
+  return (sshConnectTimeoutFor(devId) - SSH_CONNECT_TIMEOUT_S) * 1000;
+}
+
+export function probeTimeoutMsFor(devId) {
+  return PROBE_TIMEOUT_MS + slowLinkExtraMs(devId);
+}
+
+export function sshCommonArgs(connectTimeoutS = SSH_CONNECT_TIMEOUT_S) {
+  return [
+    '-o',
+    'BatchMode=yes',
+    '-o',
+    `ConnectTimeout=${connectTimeoutS}`,
+    '-o',
+    'ServerAliveInterval=5',
+    '-o',
+    'ServerAliveCountMax=2',
+    '-o',
+    'StrictHostKeyChecking=accept-new',
+  ];
+}
+
+const SSH_COMMON_ARGS = sshCommonArgs();
 
 function detectSelfDeviceId() {
   if (process.env.FLEET_SELF_ID) return process.env.FLEET_SELF_ID;
@@ -738,27 +776,27 @@ function runLocalAsync(cmd, args, opts = {}) {
   return runAsync(cmd, args, opts);
 }
 
-function runMacSshAsync(sshHost, script, { timeout = 60_000, execFile = runAsync } = {}) {
+function runMacSshAsync(sshHost, script, { timeout = 60_000, execFile = runAsync, sshArgs = SSH_COMMON_ARGS } = {}) {
   const wrapped = `export PATH="$HOME/.local/bin:$HOME/.volta/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export DEVELOPER_DIR="/Library/Developer/CommandLineTools"; ${script}`;
-  return execFile('ssh', [...SSH_COMMON_ARGS, sshHost, wrapped], { timeout });
+  return execFile('ssh', [...sshArgs, sshHost, wrapped], { timeout });
 }
 
 const WINDOWS_COMMAND_STARTED = '__FLEET_WINDOWS_COMMAND_STARTED__';
 
-function runWinBashAsync(dev, bashCmd, { timeout = 60_000, execFile = runAsync } = {}) {
-  return execFile('ssh', [...SSH_COMMON_ARGS, dev.sshHost], {
+function runWinBashAsync(dev, bashCmd, { timeout = 60_000, execFile = runAsync, sshArgs = SSH_COMMON_ARGS } = {}) {
+  return execFile('ssh', [...sshArgs, dev.sshHost], {
     input: `printf '%s\\n' '${WINDOWS_COMMAND_STARTED}'\n${bashCmd}\n`,
     timeout,
   });
 }
 
-function scpToRemoteAsync(localPath, remoteHost, remotePath, { timeout = 90_000, execFile = runAsync } = {}) {
-  return execFile('scp', [...SSH_COMMON_ARGS, localPath, `${remoteHost}:${remotePath}`], { timeout });
+function scpToRemoteAsync(localPath, remoteHost, remotePath, { timeout = 90_000, execFile = runAsync, sshArgs = SSH_COMMON_ARGS } = {}) {
+  return execFile('scp', [...sshArgs, localPath, `${remoteHost}:${remotePath}`], { timeout });
 }
 
-function scpFromRemoteAsync(remoteHost, remotePath, localPath, { timeout = 90_000, execFile = runAsync } = {}) {
+function scpFromRemoteAsync(remoteHost, remotePath, localPath, { timeout = 90_000, execFile = runAsync, sshArgs = SSH_COMMON_ARGS } = {}) {
   mkdirSync(dirname(localPath), { recursive: true });
-  return execFile('scp', [...SSH_COMMON_ARGS, `${remoteHost}:${remotePath}`, localPath], { timeout });
+  return execFile('scp', [...sshArgs, `${remoteHost}:${remotePath}`, localPath], { timeout });
 }
 
 function windowsConnectionFailure(command, result, started) {
@@ -798,20 +836,30 @@ function bindFleetTransport(dev, execFile, sleep, notices) {
     return { ...result, stdout, failure };
   };
   const execute = dev.os === 'win32' ? runWindows : execFile;
+  // Slow links get a longer ConnectTimeout and the same extra seconds on every step timeout.
+  const sshArgs = sshCommonArgs(sshConnectTimeoutFor(dev.id));
+  const extraMs = slowLinkExtraMs(dev.id);
+  const opts = (options, defaultTimeout) => ({
+    ...options,
+    timeout: (options?.timeout ?? defaultTimeout) + extraMs,
+    execFile: execute,
+    sshArgs,
+  });
   return {
     ...dev,
     ssh: dev.os === 'win32'
-      ? (script, options) => runWinBashAsync(dev, script, { ...options, execFile: execute })
-      : (script, options) => runMacSshAsync(dev.sshHost, script, { ...options, execFile: execute }),
-    upload: (local, remote, options) => scpToRemoteAsync(local, host, remote, { ...options, execFile: execute }),
-    download: (remote, local, options) => scpFromRemoteAsync(host, remote, local, { ...options, execFile: execute }),
+      ? (script, options) => runWinBashAsync(dev, script, opts(options, 60_000))
+      : (script, options) => runMacSshAsync(dev.sshHost, script, opts(options, 60_000)),
+    upload: (local, remote, options) => scpToRemoteAsync(local, host, remote, opts(options, 90_000)),
+    download: (remote, local, options) => scpFromRemoteAsync(host, remote, local, opts(options, 90_000)),
   };
 }
 
 async function probeDeviceAsync(dev, selfId) {
   if (dev.id === selfId) return { online: true, latencyMs: 0 };
   const t0 = Date.now();
-  const res = await dev.ssh('echo READY', { timeout: 8_000 });
+  // dev.ssh adds the slow-link extra on top, so the PC probe waits probeTimeoutMsFor(dev.id) in total.
+  const res = await dev.ssh('echo READY', { timeout: PROBE_TIMEOUT_MS });
   return {
     online: res.ok && res.stdout.includes('READY'),
     latencyMs: Date.now() - t0,
@@ -988,6 +1036,8 @@ function evaluateCodexSection(section, configSection, expectedModel, judges) {
   });
   const byId = new Map(checks.map((c) => [String(c?.id), c]));
   const notes = [];
+  // #145 SC7: G3 already passes this local macOS runtime warning; keep a trace of it on the device.
+  for (const r of verdict.ignoredRuntimeChecks ?? []) notes.push(`${r.id}: ${r.status} (${r.summary})`);
   const runtimeOnly = new Set();
   for (const failure of verdict.nonNetworkFailures) {
     const item = byId.get(failure.id);

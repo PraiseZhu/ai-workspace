@@ -135,6 +135,36 @@ test('sender routes new origin to the base probe and test run, leaving old argum
   assert.match(readFileSync(log, 'utf8'), /--repo xindong\/cindy-mivo-plugin --bundle .* --cmd npm\\ run\\ targeted/);
 });
 
+test('sender gives every ssh and scp to the PC the slow-link ConnectTimeout=30 (#145)', t => {
+  const { root, log, bash, shim, repos } = setup(t);
+  const logOpts = 'opts=(); while [[ "$1" == -o ]]; do opts+=("$2"); shift 2; done; printf "%s %s\\n" "$(basename "$0")" "${opts[*]}" >> "$TEST_LOG"';
+  shim('basename', 'echo "${1##*/}"');
+  shim('scp', '[[ "$1" != -q ]] || shift; ' + logOpts);
+  shim('sleep', 'exit 0');
+  shim('ssh', logOpts + '; read -r command || true; if [[ "$command" == *--base-head* ]]; then echo NONE; fi');
+  const raw = bash([join(scripts, 'fleet-pr-test.sh'), 'run', 'win', '--repo-dir', repos.old.path], { TMPDIR: root });
+  assert.equal(raw.status, 0, raw.stdout + raw.stderr);
+  const calls = readFileSync(log, 'utf8').split('\n').filter(line => /^(ssh|scp) /.test(line));
+  assert.ok(calls.some(line => line.startsWith('scp ')), calls.join('\n'));
+  assert.ok(calls.filter(line => line.startsWith('ssh ')).length >= 3, calls.join('\n'));
+  for (const line of calls) {
+    assert.match(line, /(^| )ConnectTimeout=30( |$)/, line);
+    assert.doesNotMatch(line, /ConnectTimeout=(5|10)( |$)/, line);
+  }
+});
+
+test('sender --help prints usage and exits 0; no subcommand is still a usage error (exit 2)', () => {
+  const sender = join(scripts, 'fleet-pr-test.sh');
+  for (const flag of ['--help', '-h', 'help']) {
+    const res = spawnSync('bash', [sender, flag], { encoding: 'utf8', timeout: 15000 });
+    assert.equal(res.status, 0, flag + ': ' + res.stderr);
+    assert.match(res.stdout, /fleet-pr-test\.sh run win/);
+  }
+  const bare = spawnSync('bash', [sender], { encoding: 'utf8', timeout: 15000 });
+  assert.equal(bare.status, 2);
+  assert.match(bare.stderr, /fleet-pr-test\.sh run win/);
+});
+
 test('sender rejects retired cloud targets before contacting SSH', t => {
   const { log, bash, shim, repos } = setup(t);
   shim('ssh', 'printf "unexpected SSH\n" >> "$TEST_LOG"; exit 1');

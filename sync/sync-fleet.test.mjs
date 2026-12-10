@@ -49,6 +49,8 @@ import {
   isIgnoredRelPath,
   parseCliArgs,
   planGatewayFinalize,
+  probeTimeoutMsFor,
+  sshConnectTimeoutFor,
   readGatewayAncestry,
   reconcileScope,
   runFleetSync,
@@ -1662,6 +1664,61 @@ function fakeFleetSelfcheckExec(answers, seen = []) {
   };
 }
 
+test('PC on the slow DERP link gets ConnectTimeout=30 and a 33 s probe; other devices keep 5 s / 8 s (#145)', async (t) => {
+  assert.equal(sshConnectTimeoutFor('praise-playstation'), 30);
+  assert.equal(probeTimeoutMsFor('praise-playstation'), 33_000);
+  for (const id of ['m1-max', 'm2-air', 'm4-pro', 'm3max', 'praise-cloud', 'bwh-la']) {
+    assert.equal(sshConnectTimeoutFor(id), 5, id);
+    assert.equal(probeTimeoutMsFor(id), 8_000, id);
+  }
+
+  const calls = [];
+  const inner = fakeFleetSelfcheckExec({});
+  const record = async (command, args, options = {}) => {
+    const windows = options.input !== undefined;
+    const script = windows ? options.input : args.at(-1);
+    const host = windows ? args.at(-1) : args.at(-2);
+    calls.push({ host, script, connect: args.find((a) => a.startsWith('ConnectTimeout=')), timeout: options.timeout });
+    return inner(command, args, options);
+  };
+  await runSelfcheckOnly({ selfId: 'fixture', execFile: record, sleep: async () => {} });
+  const probes = calls.filter((c) => /echo READY\n?$/.test(c.script));
+  assert.equal(probes.length, 5);
+  for (const probe of probes) {
+    const dev = FLEET_DEVICES.find((d) => d.sshHost === probe.host);
+    const pc = dev.id === 'praise-playstation';
+    assert.equal(probe.connect, pc ? 'ConnectTimeout=30' : 'ConnectTimeout=5', dev.id);
+    assert.equal(probe.timeout, pc ? 33_000 : 8_000, dev.id);
+  }
+  const selfchecks = calls.filter((c) => c.script.includes(SELFCHECK_MARK));
+  assert.equal(selfchecks.length, 5);
+  for (const call of selfchecks) {
+    const pc = call.host === 'praise-win-bash';
+    assert.equal(call.timeout, pc ? 175_000 : 150_000, call.host);
+  }
+
+  // A full Windows dry run: every ssh / scp to the PC carries the raised connect timeout and +25 s step budget.
+  const stateDir = mkdtempSync(join(tmpdir(), 'fleet-slow-link-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const pcCalls = [];
+  const windows = FLEET_DEVICES.find((d) => d.id === 'praise-playstation');
+  await runFleetSync({
+    stateDir, devices: [windows], selfId: 'fixture', dryRun: true, skipGateways: true, skipObsidian: true,
+    sleep: async () => {},
+    execFile: async (command, args, options = {}) => {
+      if (command === 'ssh' || command === 'scp') pcCalls.push({ command, args, timeout: options.timeout });
+      const probing = command === 'ssh' && options.input?.endsWith('echo READY\n');
+      return { ok: true, stdout: probing ? 'READY' : '{}' };
+    },
+  });
+  assert.ok(pcCalls.some((c) => c.command === 'scp'), 'dry run uploads to the PC');
+  for (const call of pcCalls) {
+    assert.ok(call.args.includes('ConnectTimeout=30'), call.args.join(' '));
+    assert.ok(!call.args.includes('ConnectTimeout=5'), call.args.join(' '));
+    assert.ok(call.timeout >= 33_000, call.command + ' ' + call.timeout);
+  }
+});
+
 test('selfcheck rollup: bad permission rules fail that device and raise an alert with the doctor wording', async () => {
   const judges = await loadSelfcheckJudges();
   const mac = FLEET_DEVICES.find((d) => d.id === 'm2-air');
@@ -1793,6 +1850,35 @@ test('selfcheck judges Codex: missing binary, config warnings, other warnings, w
   assert.equal(judge({ claudeRc: '126', claude: 'bad interpreter' }).claude.status, 'fail');
   // A partial TUI frame from an old claude that was killed must not pass just because the marker is absent.
   assert.equal(judge({ claudeRc: '137', claude: 'Checking Remote Control eligibility…' }).claude.status, 'fail');
+});
+
+test('selfcheck (#145 SC7): a Mac whose codex doctor cannot read the macOS security log stays pass, keeps a note, fleet is OK', async () => {
+  const unavailable = 'recent macos security enforcement history was unavailable';
+  const codex = (extra) => codexDoctorJson({ 'desktop.security.enforcement': { id: 'desktop.security.enforcement', details: {}, ...extra } });
+  const report = await runSelfcheckOnly({
+    selfId: 'fixture',
+    execFile: fakeFleetSelfcheckExec({ m3max: { codex: codex({ status: 'warning', summary: unavailable }) } }),
+    sleep: async () => {},
+  });
+  assert.equal(report.status, 'OK', report.alerts.join('\n'));
+  assert.deepEqual(report.alerts, []);
+  assert.equal(report.selfcheck.m3max.status, 'pass');
+  assert.equal(report.selfcheck.m3max.tools.codex.status, 'pass');
+  assert.ok(
+    report.selfcheck.m3max.tools.codex.notes.includes(`desktop.security.enforcement: warning (${unavailable})`),
+    JSON.stringify(report.selfcheck.m3max.tools.codex),
+  );
+
+  const failed = await runSelfcheckOnly({
+    selfId: 'fixture',
+    execFile: fakeFleetSelfcheckExec({
+      m3max: { codex: codex({ status: 'warning', summary: 'the desktop application failed macos security assessments' }) },
+    }),
+    sleep: async () => {},
+  });
+  assert.equal(failed.status, 'ATTENTION');
+  assert.equal(failed.selfcheck.m3max.tools.codex.status, 'fail');
+  assert.ok(failed.alerts.some((a) => a.includes('m3max') && a.includes('desktop.security.enforcement')), failed.alerts.join('\n'));
 });
 
 test('selfcheck-only entry: 5 healthy devices are OK with PC codex skipped for a reason, and never touch harness', async () => {

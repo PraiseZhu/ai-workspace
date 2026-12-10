@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -22,7 +23,11 @@ import {
   evaluateApplyPaths,
   evaluateClaudeDoctorOutput,
   evaluateCodexDoctorOutput,
+  evaluateG6Result,
   extractTomlTopLevelString,
+  g6TimeoutMs,
+  g6TriggerFiles,
+  runG6WindowsDryRun,
   hasHelpHandler,
   parseArgs,
   runG5EntrySmoke,
@@ -120,6 +125,30 @@ cat <<'EOF'
 EOF
 exit 0
 `;
+
+/**
+ * Fake ~/.claude/scripts/fleet/fleet-pr-test.sh: records its argv, writes the "PC" runner log (one JSON line from
+ * the dry run, like apply-harness-live --json) and prints the same full-log banner as the real sender.
+ */
+function createFakeFleetPrTest(rootDir, { summary = { platform: 'win32', dryRun: true, links: [] }, exitCode = 0 } = {}) {
+  const dir = join(rootDir, 'fake-fleet');
+  mkdirSync(dir, { recursive: true });
+  const argsFile = join(dir, 'args.txt');
+  const logFile = join(dir, 'run-win.log');
+  const summaryLine = summary === null ? '' : JSON.stringify(summary);
+  const script = join(dir, 'fleet-pr-test.sh');
+  writeExecutable(script, [
+    '#!/usr/bin/env bash',
+    `printf '%s\n' "$@" > ${JSON.stringify(argsFile)}`,
+    `{ echo '[win-pr-test] 运行：node sync/apply-harness-live.mjs --dry-run'; printf '%s\n' ${JSON.stringify(summaryLine)}; echo '[win-pr-test] done'; } > ${JSON.stringify(logFile)}`,
+    `echo "fleet-pr-test: 提交 abc，目标 win"`,
+    `echo "===== win（完整日志：${logFile}）====="`,
+    `tail -n 40 ${JSON.stringify(logFile)}`,
+    `exit ${exitCode}`,
+    '',
+  ].join('\n'));
+  return { script, argsFile, logFile };
+}
 
 /**
  * Create a lightweight git fixture repository simulating PraiseZhu/ai-workspace
@@ -401,6 +430,7 @@ test('SC3/SC4 CLI integration: fake claude doctor exiting 0 with permission warn
   assert.equal(report.checks.G4.status, 'skip');
   assert.equal(report.checks.G5.status, 'pass');
   assert.equal(report.checks.G6.status, 'skip');
+  assert.match(report.checks.G6.reason, /PR 没改到 sync\/、codex\/、gemini\/、pi\/ 或 claude\/settings\*/);
 });
 
 test('SC3 CLI integration: fake codex doctor non-network failure fails G3', (t) => {
@@ -451,6 +481,7 @@ console.log(JSON.stringify({ platform: process.platform, aiAgentDir: join(home, 
     base: 'main',
     claudeBin: fake.claudeBin,
     codexBin: fake.codexBin,
+    fleetPrTestScript: createFakeFleetPrTest(root).script,
   });
   assert.equal(report.ok, false);
   assert.equal(report.checks.G3.status, 'fail');
@@ -497,6 +528,7 @@ console.log(JSON.stringify({
     base: 'main',
     claudeBin: fake.claudeBin,
     codexBin: fake.codexBin,
+    fleetPrTestScript: createFakeFleetPrTest(root).script,
   });
   assert.equal(report.ok, false);
   assert.equal(report.checks.G1.status, 'fail');
@@ -632,7 +664,7 @@ test('project-skills fixture: symlinks .claude/skills/thread-to-pr into PR check
   assert.equal(report.checks.G5.details.checked[0].viaInstalled, true);
   assert.equal(report.checks.G5.details.checked[0].mode, 'help-smoke');
   assert.equal(report.checks.G6.status, 'skip');
-  assert.equal(report.checks.G6.reason, '待 #145 接入');
+  assert.match(report.checks.G6.reason, /只对 ai-workspace/);
 });
 
 test('SC3 CLI integration: G1 fails on unexplained JSON diff not matching changed files', (t) => {
@@ -1046,4 +1078,257 @@ test('R1-fix P2: evaluateApplyPaths blocks outside symlink->repo and escaped-par
   );
   assert.equal(passRes.ok, true);
   assert.deepEqual(passRes.outsidePaths, []);
+});
+
+test('G6 unit (#145 SC3): trigger paths, codexConfigError fails, clean dry run passes, connection failure fails', () => {
+  assert.deepEqual(
+    g6TriggerFiles([
+      'sync/sync-fleet.mjs', 'codex/config.shared.json', 'gemini/x.json', 'pi/settings.shared.json',
+      'claude/settings.shared.json', 'claude/settingsX.md', 'claude/scripts/a.sh', 'README.md', 'scripts/sync/x.mjs',
+    ]),
+    ['sync/sync-fleet.mjs', 'codex/config.shared.json', 'gemini/x.json', 'pi/settings.shared.json', 'claude/settings.shared.json', 'claude/settingsX.md'],
+  );
+  const clean = JSON.stringify({ platform: 'win32', dryRun: true, links: [] });
+  const bad = JSON.stringify({ platform: 'win32', dryRun: true, codexConfigError: 'line 3: model must be a string' });
+  assert.equal(evaluateG6Result({ exitCode: 0, logText: `[win-pr-test] start\n${clean}\n[win-pr-test] PASS\n` }).status, 'pass');
+  const fail = evaluateG6Result({ exitCode: 0, logText: `${bad}\r\n[win-pr-test] PASS\r\n` });
+  assert.equal(fail.status, 'fail');
+  assert.match(fail.reason, /codexConfigError：line 3: model must be a string/);
+  assert.equal(evaluateG6Result({ exitCode: 1, logText: bad }).status, 'fail');
+  const unreachable = evaluateG6Result({ exitCode: 3, stdout: '连不上 praise-win-bash' });
+  assert.equal(unreachable.status, 'fail');
+  assert.match(unreachable.reason, /退出码 3/);
+  assert.match(evaluateG6Result({ exitCode: 0, logText: '[win-pr-test] PASS' }).reason, /没找到空跑装配的 JSON/);
+  assert.equal(evaluateG6Result({ exitCode: 0, logText: JSON.stringify({ dryRun: false }) }).status, 'fail');
+});
+
+test('G6 integration (#145 SC3): PR touching sync/ runs fleet-pr-test.sh on the PC with the PR head and dry-run command', (t) => {
+  for (const [name, summary, expected] of [
+    ['clean', { platform: 'win32', dryRun: true, links: [] }, 'pass'],
+    ['codexConfigError', { platform: 'win32', dryRun: true, codexConfigError: 'model is not top-level' }, 'fail'],
+  ]) {
+    const root = makeTempDir(t, 'graybox-g6-');
+    const repoDir = createMockAiWorkspaceRepo(root, {
+      prFiles: [{ path: 'sync/notes.txt', content: 'touch sync\n' }],
+    });
+    const fake = createFakeToolBin(root, { claudeBody: GOOD_CLAUDE_SH, codexBody: GOOD_CODEX_SH });
+    const fleet = createFakeFleetPrTest(root, { summary });
+    const report = runWorkbenchGraybox({
+      repoDir,
+      kind: 'ai-workspace',
+      base: 'main',
+      claudeBin: fake.claudeBin,
+      codexBin: fake.codexBin,
+      fleetPrTestScript: fleet.script,
+    });
+    assert.equal(report.checks.G6.status, expected, name + ': ' + report.checks.G6.reason);
+    assert.equal(report.ok, expected === 'pass', name);
+    assert.deepEqual(report.checks.G6.details.triggers, ['sync/notes.txt']);
+    const head = git(repoDir, ['rev-parse', 'HEAD']).trim();
+    assert.deepEqual(readFileSync(fleet.argsFile, 'utf8').trim().split('\n'), [
+      'run', 'win', '--repo-dir', realpathSync(repoDir), '--ref', head,
+      '--cmd', 'node sync/apply-harness-live.mjs --dry-run --json --device praise-playstation',
+      '--timeout', '120',
+    ]);
+  }
+
+  // Not installed: a PR that needs G6 must not silently pass.
+  const root = makeTempDir(t, 'graybox-g6-missing-');
+  const repoDir = createMockAiWorkspaceRepo(root, { prFiles: [{ path: 'claude/settings.shared.json', content: '{}\n' }] });
+  const fake = createFakeToolBin(root, { claudeBody: GOOD_CLAUDE_SH, codexBody: GOOD_CODEX_SH });
+  const report = runWorkbenchGraybox({
+    repoDir, kind: 'ai-workspace', base: 'main', claudeBin: fake.claudeBin, codexBin: fake.codexBin,
+    fleetPrTestScript: join(root, 'missing', 'fleet-pr-test.sh'),
+  });
+  assert.equal(report.checks.G6.status, 'fail');
+  assert.match(report.checks.G6.reason, /找不到 fleet-pr-test\.sh/);
+});
+
+test('G6 integration (#145 SC3): PR without trigger paths skips G6 and never calls fleet-pr-test.sh', (t) => {
+  const root = makeTempDir(t, 'graybox-g6-skip-');
+  const repoDir = createMockAiWorkspaceRepo(root, { prFiles: [{ path: 'global-rules/note.md', content: '# n\n' }] });
+  const fake = createFakeToolBin(root, { claudeBody: GOOD_CLAUDE_SH, codexBody: GOOD_CODEX_SH });
+  const fleet = createFakeFleetPrTest(root);
+  const report = runWorkbenchGraybox({
+    repoDir, kind: 'ai-workspace', base: 'main', claudeBin: fake.claudeBin, codexBin: fake.codexBin,
+    fleetPrTestScript: fleet.script,
+  });
+  assert.equal(report.checks.G6.status, 'skip');
+  assert.equal(existsSync(fleet.argsFile), false);
+});
+
+test('importing the graybox module from node -e does not throw (main guard tolerates a non-file argv[1])', () => {
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(SCRIPT_PATH)}); console.log('imported');`, 'not-a-file'], { encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /imported/);
+});
+
+test('G6 stays inside the 300 s graybox budget: hung PC send fails fast with a clear reason (lead #145 note 4)', (t) => {
+  assert.equal(g6TimeoutMs(0), 200_000);
+  assert.equal(g6TimeoutMs(100_000), 180_000);
+  assert.equal(g6TimeoutMs(270_000), 30_000);
+  const root = makeTempDir(t, 'graybox-g6-hang-');
+  const repoDir = createMockAiWorkspaceRepo(root, { prFiles: [{ path: 'pi/settings.shared.json', content: '{}\n' }] });
+  const fake = createFakeToolBin(root, { claudeBody: GOOD_CLAUDE_SH, codexBody: GOOD_CODEX_SH });
+  // Like the real sender: background subshells (and their children) inherit stdout and would outlive a killed parent.
+  const pidFile = join(root, 'hung.pids');
+  const hung = join(root, 'hung-fleet-pr-test.sh');
+  writeExecutable(hung, [
+    '#!/usr/bin/env bash',
+    'echo "fleet-pr-test: 提交 abc，目标 win"',
+    `sleep 30 & echo $! >> ${JSON.stringify(pidFile)}`,
+    `( sleep 30 & echo $! >> ${JSON.stringify(pidFile)}; wait ) & echo $! >> ${JSON.stringify(pidFile)}`,
+    'sleep 30',
+    '',
+  ].join('\n'));
+  const t0 = Date.now();
+  const report = runWorkbenchGraybox({
+    repoDir, kind: 'ai-workspace', base: 'main', claudeBin: fake.claudeBin, codexBin: fake.codexBin,
+    fleetPrTestScript: hung, g6TimeoutMs: 1500,
+  });
+  const g6Ms = Date.now() - t0;
+  assert.equal(report.checks.G6.status, 'fail');
+  assert.match(report.checks.G6.reason, /PC 空跑超过 2 秒没跑完/);
+  assert.match(report.checks.G6.details.tail, /fleet-pr-test: 提交 abc/);
+  assert.ok(g6Ms < 20_000, 'graybox returned after ' + g6Ms + ' ms');
+  // No descendant survives the timeout (lead review P2): every background pid is gone when G6 returns.
+  const pids = readFileSync(pidFile, 'utf8').trim().split('\n').map(Number);
+  assert.equal(pids.length, 3);
+  assert.deepEqual(pids.filter(isAlive), [], 'orphans left behind: ' + pids.filter(isAlive).join(','));
+  assert.ok(JSON.stringify(report));
+});
+
+test('G3 updates.status (#145 SC6): curl-style probe failure from codex 0.145.0 is ignored; curl 2xx and non-network reasons still fail', () => {
+  const judge = (probe, overrides = {}) => evaluateCodexDoctorOutput(
+    {
+      overallStatus: 'warning',
+      checks: {
+        'config.load': { id: 'config.load', status: 'ok', summary: 'config loaded' },
+        'updates.status': {
+          id: 'updates.status',
+          status: 'warning',
+          summary: 'update configuration is locally consistent',
+          details: { 'latest version probe': probe },
+          ...overrides,
+        },
+      },
+    },
+    { configTomlText: 'model = "gpt-6.2-sol"\n', expectedModel: 'gpt-6.2-sol' },
+  );
+
+  // m4-pro, 2026-12-10, verbatim
+  for (const probe of [
+    'curl: (56) The requested URL returned error: 403',
+    'curl: (22) The requested URL returned error: 429',
+    'curl: (6) Could not resolve host: api.github.com',
+    'curl: (5) Could not resolve proxy: proxy.example',
+  ]) {
+    const allowed = judge(probe);
+    assert.equal(allowed.status, 'pass', probe);
+    assert.ok(allowed.ignoredNetworkChecks.includes('updates.status'), probe);
+    assert.deepEqual(allowed.ignoredUpdateProbes, [{ id: 'updates.status', probe }]);
+  }
+
+  for (const probe of [
+    'curl: (22) The requested URL returned error: 200',
+    'curl: (22) The requested URL returned error: 204',
+    'invalid version string in release manifest',
+  ]) {
+    const rejected = judge(probe);
+    assert.equal(rejected.status, 'fail', probe);
+    assert.ok(!rejected.ignoredNetworkChecks.includes('updates.status'), probe);
+  }
+  // Other conditions unchanged: curl 403 with a different summary or status=error still fails.
+  assert.equal(judge('curl: (56) The requested URL returned error: 403', { summary: 'update channel misconfigured' }).status, 'fail');
+  assert.equal(judge('curl: (56) The requested URL returned error: 403', { status: 'error' }).status, 'fail');
+});
+
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+test('G6 timeout on the real fleet-pr-test.sh: stub ssh and background send are killed, its temp work dir is cleaned up', (t) => {
+  const root = makeTempDir(t, 'graybox-g6-real-');
+  const repoDir = createMockAiWorkspaceRepo(root, { prFiles: [{ path: 'sync/notes.txt', content: 'x\n' }] });
+  const bin = join(root, 'stub-bin');
+  const pidFile = join(root, 'ssh.pids');
+  // ssh: answer the base-head probe, hang on everything else (like a PC stuck in the test-lock queue).
+  writeExecutable(join(bin, 'ssh'), [
+    '#!/usr/bin/env bash',
+    'IFS= read -r command || true',
+    'if [[ "$command" == *--base-head* ]]; then echo NONE; exit 0; fi',
+    `echo $$ >> ${JSON.stringify(pidFile)}`,
+    'sleep 30',
+    '',
+  ].join('\n'));
+  writeExecutable(join(bin, 'scp'), '#!/usr/bin/env bash\nexit 0\n');
+  const sender = join(REPO_ROOT, 'claude', 'scripts', 'fleet', 'fleet-pr-test.sh');
+  const t0 = Date.now();
+  const res = runG6WindowsDryRun({
+    repoDir,
+    changedFiles: ['sync/notes.txt'],
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: root },
+    fleetPrTestScript: sender,
+    timeoutMs: 4000,
+  });
+  assert.equal(res.status, 'fail');
+  assert.match(res.reason, /PC 空跑超过 4 秒没跑完/);
+  assert.ok(Date.now() - t0 < 20_000);
+  const pids = readFileSync(pidFile, 'utf8').trim().split('\n').map(Number);
+  assert.ok(pids.length >= 1);
+  assert.deepEqual(pids.filter(isAlive), [], 'stub ssh still running: ' + pids.filter(isAlive).join(','));
+  assert.equal(git(repoDir, ['branch', '--list', 'fleet-pr-test/*']).trim(), '', 'snapshot branch left behind');
+  // fleet-pr-test.sh exits through its EXIT cleanup on TERM, so its temp work dir (under TMPDIR) is removed.
+  assert.deepEqual(readdirSync(root).filter((name) => name.startsWith('fleet-pr-test.')), [], 'fleet-pr-test work dir left behind');
+});
+
+test('G3 desktop.security.enforcement (#145 SC7): the "history was unavailable" warning is a local runtime state; fail/error or another summary still fails', () => {
+  const unavailable = 'recent macos security enforcement history was unavailable';
+  const judge = (overrides = {}) => evaluateCodexDoctorOutput(
+    {
+      overallStatus: 'warning',
+      checks: {
+        'config.load': { id: 'config.load', status: 'ok', summary: 'config loaded' },
+        'desktop.security.enforcement': {
+          id: 'desktop.security.enforcement',
+          status: 'warning',
+          summary: unavailable,
+          details: {},
+          remediation: 'check access to macos unified security logs and rerun codex doctor',
+          ...overrides,
+        },
+      },
+    },
+    { configTomlText: 'model = "gpt-6.2-sol"\n', expectedModel: 'gpt-6.2-sol' },
+  );
+
+  // M3 MAX, 2026-12-10, verbatim
+  const allowed = judge();
+  assert.equal(allowed.status, 'pass', allowed.reason);
+  assert.deepEqual(allowed.ignoredRuntimeChecks, [{ id: 'desktop.security.enforcement', status: 'warning', summary: unavailable }]);
+  assert.deepEqual(allowed.nonNetworkFailures, []);
+  assert.ok(!allowed.ignoredNetworkChecks.includes('desktop.security.enforcement'));
+  assert.match(allowed.reason, /本机运行态告警不判失败: desktop\.security\.enforcement/);
+
+  for (const overrides of [
+    { status: 'fail' },
+    { status: 'error' },
+    { summary: 'the desktop application failed macos security assessments' },
+    { summary: `${unavailable} (partial)` },
+  ]) {
+    const rejected = judge(overrides);
+    assert.equal(rejected.status, 'fail', JSON.stringify(overrides));
+    assert.deepEqual(rejected.ignoredRuntimeChecks, [], JSON.stringify(overrides));
+    assert.ok(rejected.issues.some((i) => i.startsWith('desktop.security.enforcement: ')), JSON.stringify(overrides));
+  }
+  // Same exact wording under another check id is not covered.
+  const otherId = evaluateCodexDoctorOutput({
+    checks: { 'desktop.other': { id: 'desktop.other', status: 'warning', summary: unavailable } },
+  });
+  assert.equal(otherId.status, 'fail');
 });

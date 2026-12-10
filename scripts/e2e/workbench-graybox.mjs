@@ -14,6 +14,8 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  closeSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -71,7 +73,8 @@ export function formatHelp() {
     '  G3  Codex config selfcheck (codex doctor --json non-network checks + top-level model)',
     '  G4  Antigravity config (skip: covered by W2 unit tests)',
     '  G5  PR-changed script execute-bit check + installed --help smoke / syntax check',
-    '  G6  Windows dry-run placeholder (skip: wired in #145)',
+    '  G6  PC (praise-playstation) dry-run assembly via ~/.claude/scripts/fleet/fleet-pr-test.sh when the PR',
+    '      touches sync/, codex/, gemini/, pi/ or claude/settings* (skip otherwise; ai-workspace only)',
     '',
     'Exit codes:',
     '  0   All executed checks passed (skip allowed)',
@@ -371,6 +374,11 @@ export function extractTomlTopLevelString(tomlText, keyName) {
 }
 
 const CODEX_UPDATES_LOCAL_OK_SUMMARY = 'update configuration is locally consistent';
+// #145 SC7: on macOS `codex doctor` sometimes cannot read the unified security log and reports this exact warning;
+// seconds later the same check is ok. It is a local runtime state, not a config problem, so it is recorded, not failed.
+const CODEX_RUNTIME_ONLY_WARNINGS = new Map([
+  ['desktop.security.enforcement', 'recent macos security enforcement history was unavailable'],
+]);
 
 function isNetworkOrNon2xxProbeError(probeValue) {
   if (typeof probeValue !== 'string') return false;
@@ -382,6 +390,13 @@ function isNetworkOrNon2xxProbeError(probeValue) {
     const code = Number(httpMatch[1]);
     return code < 200 || code >= 300;
   }
+  // curl wording (codex 0.145.0 on m4-pro, 12-10): `curl: (56) The requested URL returned error: 403`
+  const curlMatch = text.match(/\breturned error:\s*(\d{3})\b/i);
+  if (curlMatch) {
+    const code = Number(curlMatch[1]);
+    return code < 200 || code >= 300;
+  }
+  if (/\bCould not resolve (?:host|proxy)\b/i.test(text)) return true;
   // Unambiguous transport/network failure codes & phrases
   if (
     /\b(?:timed?\s*out|timeout|enotfound|eai_again|econnrefused|econnreset|enetunreach|ehostunreach|etimedout|err_network|fetch\s+failed|no\s+route\s+to\s+host)\b/i.test(
@@ -426,6 +441,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
         nonNetworkFailures: [],
         ignoredNetworkChecks: [],
         ignoredUpdateProbes: [],
+        ignoredRuntimeChecks: [],
         topLevelModel: null,
         expectedModel: options.expectedModel ?? null,
         reason: 'codex doctor --json 输出为空',
@@ -441,6 +457,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
         nonNetworkFailures: [],
         ignoredNetworkChecks: [],
         ignoredUpdateProbes: [],
+        ignoredRuntimeChecks: [],
         topLevelModel: null,
         expectedModel: options.expectedModel ?? null,
         reason: `codex doctor --json JSON 解析失败: ${err.message}`,
@@ -456,6 +473,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
       nonNetworkFailures: [],
       ignoredNetworkChecks: [],
       ignoredUpdateProbes: [],
+      ignoredRuntimeChecks: [],
       topLevelModel: null,
       expectedModel: options.expectedModel ?? null,
       reason: 'codex doctor --json 缺少 checks 字段',
@@ -469,6 +487,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
   const nonNetworkFailures = [];
   const ignoredNetworkChecks = [];
   const ignoredUpdateProbes = [];
+  const ignoredRuntimeChecks = [];
   const issues = [];
 
   for (const [key, item] of checkEntries) {
@@ -484,6 +503,10 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
     if (ignoredProbe !== null) {
       ignoredNetworkChecks.push(id);
       ignoredUpdateProbes.push({ id, probe: ignoredProbe });
+      continue;
+    }
+    if (status === 'warning' && CODEX_RUNTIME_ONLY_WARNINGS.get(id) === summary) {
+      ignoredRuntimeChecks.push({ id, status, summary });
       continue;
     }
     if (status !== 'ok' && status !== 'pass') {
@@ -523,6 +546,10 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
     ignoredUpdateProbes.length > 0
       ? `（已放行外网更新探测告警: ${ignoredUpdateProbes.map((u) => `${u.id} [${u.probe}]`).join(', ')}）`
       : '';
+  const runtimeNote =
+    ignoredRuntimeChecks.length > 0
+      ? `（本机运行态告警不判失败: ${ignoredRuntimeChecks.map((r) => `${r.id} [${r.summary}]`).join(', ')}）`
+      : '';
   return {
     status: ok ? 'pass' : 'fail',
     ok,
@@ -530,10 +557,11 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
     nonNetworkFailures,
     ignoredNetworkChecks,
     ignoredUpdateProbes,
+    ignoredRuntimeChecks,
     topLevelModel,
     expectedModel,
     reason: ok
-      ? `codex doctor 非 network.* 检查全部通过${expectedModel ? `，顶层 model=${topLevelModel}` : ''}${updateProbeNote}`
+      ? `codex doctor 非 network.* 检查全部通过${expectedModel ? `，顶层 model=${topLevelModel}` : ''}${updateProbeNote}${runtimeNote}`
       : issues.join('；'),
   };
 }
@@ -1378,14 +1406,215 @@ export function runG5EntrySmoke({
   };
 }
 
+// ── G6: Windows (PC) dry-run assembly (PraiseZhu/ai-workspace#145) ─────────────────────────
+// A PR that touches the harness assembly (sync/, codex/, gemini/, pi/, claude/settings*) is sent to the PC with
+// fleet-pr-test.sh and assembled there with `apply-harness-live.mjs --dry-run`: the TOML check runs before any write,
+// so Windows-only config errors (#135) surface as `codexConfigError`. The push/unpack step (#11) is not covered.
+
+export const G6_TRIGGER_DIRS = ['sync/', 'codex/', 'gemini/', 'pi/'];
+export const G6_TRIGGER_FILE_PREFIX = 'claude/settings';
+export const G6_DEVICE = 'praise-playstation';
+export const G6_DRY_RUN_CMD = `node sync/apply-harness-live.mjs --dry-run --json --device ${G6_DEVICE}`;
+// The whole graybox run must finish within 300 s (pr-merge e2e budget). G6 gets what is left of a 280 s budget,
+// capped at 200 s and never below 30 s; the dry-run command itself gets 120 s on the PC.
+export const GRAYBOX_BUDGET_MS = 280 * 1000;
+export const G6_MAX_TIMEOUT_MS = 200 * 1000;
+export const G6_MIN_TIMEOUT_MS = 30 * 1000;
+export const G6_PC_CMD_TIMEOUT_S = 120;
+// On timeout the whole process group gets SIGTERM, then SIGKILL after this grace (fleet-pr-test.sh cleans up on TERM).
+export const G6_KILL_GRACE_MS = 2000;
+
+// Tiny Node runner: starts the command as the leader of its own process group (spawnSync has no `detached`), and on
+// timeout signals the whole group, so background subshells, ssh/scp and sleeps of fleet-pr-test.sh (old installed
+// copies included) do not outlive G6 and keep the PC test lock. Result goes to a status file as JSON.
+const PROCESS_GROUP_RUNNER = `
+const { spawn } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+const [statusFile, cwd, timeoutMs, graceMs, cmd, ...args] = process.argv.slice(1);
+const done = (result) => { writeFileSync(statusFile, JSON.stringify(result)); process.exit(0); };
+const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+let timedOut = false;
+const killGroup = (signal) => { try { process.kill(-child.pid, signal); } catch {} };
+const timer = setTimeout(() => {
+  timedOut = true;
+  killGroup('SIGTERM');
+  setTimeout(() => killGroup('SIGKILL'), Number(graceMs));
+}, Number(timeoutMs));
+child.on('error', (err) => { clearTimeout(timer); done({ error: String(err && err.message || err) }); });
+child.on('exit', (code, signal) => {
+  clearTimeout(timer);
+  if (!timedOut) return done({ code, signal, timedOut });
+  setTimeout(() => { killGroup('SIGKILL'); done({ code, signal, timedOut }); }, Number(graceMs));
+});
+`;
+
 /**
- * G6 Windows dry-run placeholder hook (wired by PraiseZhu/ai-workspace#145).
+ * Runs `cmd args` in its own process group with output to `outFd`. On timeout: SIGTERM to the group, SIGKILL to the
+ * group after `graceMs`. Returns { status, signal, timedOut, error }.
  */
-export function runG6WindowsDryRun(_ctx = {}) {
+export function runInProcessGroupSync(cmd, args, { cwd, env, outFd, timeoutMs, graceMs = G6_KILL_GRACE_MS, runner = spawnSync }) {
+  const statusDir = mkdtempSync(join(tmpdir(), 'workbench-graybox-pg-'));
+  const statusFile = join(statusDir, 'status.json');
+  try {
+    const res = runner(
+      process.execPath,
+      ['-e', PROCESS_GROUP_RUNNER, statusFile, cwd, String(timeoutMs), String(graceMs), cmd, ...args],
+      { env, stdio: ['ignore', outFd, outFd], timeout: timeoutMs + graceMs * 2 + 10_000, killSignal: 'SIGKILL' },
+    );
+    let status = null;
+    try {
+      status = JSON.parse(readFileSync(statusFile, 'utf8'));
+    } catch {
+      status = null;
+    }
+    if (!status) {
+      return { status: null, signal: res.signal ?? null, timedOut: res.error?.code === 'ETIMEDOUT', error: res.error || new Error('进程组运行器没有写回结果') };
+    }
+    if (status.error) return { status: null, signal: null, timedOut: false, error: new Error(status.error) };
+    return { status: status.code, signal: status.signal, timedOut: Boolean(status.timedOut), error: null };
+  } finally {
+    rmSync(statusDir, { recursive: true, force: true });
+  }
+}
+
+export function g6TimeoutMs(elapsedMs = 0) {
+  return Math.max(G6_MIN_TIMEOUT_MS, Math.min(G6_MAX_TIMEOUT_MS, GRAYBOX_BUDGET_MS - elapsedMs));
+}
+
+export function g6TriggerFiles(changedFiles = []) {
+  return changedFiles
+    .map((f) => String(f).replace(/\\/g, '/'))
+    .filter((f) => G6_TRIGGER_DIRS.some((dir) => f.startsWith(dir)) || f.startsWith(G6_TRIGGER_FILE_PREFIX));
+}
+
+/** Full runner log path printed by fleet-pr-test.sh: `===== win（完整日志：<path>）=====`. */
+export function extractFleetLogPath(stdout) {
+  const m = /^===== win（完整日志：(.+)）=====\s*$/m.exec(String(stdout || ''));
+  return m ? m[1] : null;
+}
+
+/** Last single-line JSON object in the log that looks like an apply-harness-live summary. */
+export function extractApplySummary(logText) {
+  const lines = String(logText || '').split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].trim();
+    if (!line.startsWith('{')) continue;
+    try {
+      const obj = JSON.parse(line);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj) && 'dryRun' in obj) return obj;
+    } catch {
+      // not the summary line
+    }
+  }
+  return null;
+}
+
+/**
+ * Pure G6 verdict: pass only when fleet-pr-test.sh exits 0, the log holds the dry-run summary and the summary has no
+ * codexConfigError.
+ */
+export function evaluateG6Result({ exitCode, stdout = '', logText = '' }) {
+  const summary = extractApplySummary(logText) || extractApplySummary(stdout);
+  const details = { exitCode, hasSummary: Boolean(summary) };
+  if (summary && summary.codexConfigError) {
+    return {
+      id: 'G6',
+      status: 'fail',
+      reason: `PC 空跑装配报 codexConfigError：${String(summary.codexConfigError).slice(0, 300)}`,
+      details: { ...details, codexConfigError: summary.codexConfigError },
+    };
+  }
+  if (exitCode !== 0) {
+    const why = exitCode === 3 ? '测试没跑成（打包、传输或连接 PC 失败）' : `空跑命令失败`;
+    return { id: 'G6', status: 'fail', reason: `fleet-pr-test.sh 退出码 ${exitCode}：${why}`, details };
+  }
+  if (!summary) {
+    return { id: 'G6', status: 'fail', reason: 'fleet-pr-test.sh 退出码 0，但日志里没找到空跑装配的 JSON', details };
+  }
+  if (summary.dryRun !== true) {
+    return { id: 'G6', status: 'fail', reason: '日志里的装配 JSON 不是空跑（dryRun 不为 true）', details };
+  }
+  return { id: 'G6', status: 'pass', reason: 'PC 空跑装配 exit 0，JSON 无 codexConfigError', details };
+}
+
+/**
+ * G6 hook. ctx: { repoDir, kind, changedFiles, env, fleetPrTestScript, spawn, timeoutMs }. `fleetPrTestScript` defaults to the
+ * installed ~/.claude/scripts/fleet/fleet-pr-test.sh (env WORKBENCH_GRAYBOX_FLEET_PR_TEST overrides, for tests).
+ */
+export function runG6WindowsDryRun(ctx = {}) {
+  const { repoDir, kind = 'ai-workspace', changedFiles = [], env = process.env, spawn = spawnSync } = ctx;
+  if (kind !== 'ai-workspace') {
+    return { id: 'G6', status: 'skip', reason: '只对 ai-workspace 的装配改动跑 PC 空跑（技能仓不含 sync/ 装配脚本）' };
+  }
+  const triggers = g6TriggerFiles(changedFiles);
+  if (triggers.length === 0) {
+    return { id: 'G6', status: 'skip', reason: 'PR 没改到 sync/、codex/、gemini/、pi/ 或 claude/settings*，不跑 PC 空跑' };
+  }
+  const script = ctx.fleetPrTestScript
+    || env.WORKBENCH_GRAYBOX_FLEET_PR_TEST
+    || join(env.HOME || homedir(), '.claude', 'scripts', 'fleet', 'fleet-pr-test.sh');
+  const details = { triggers, script, cmd: G6_DRY_RUN_CMD };
+  if (!existsSync(script)) {
+    return { id: 'G6', status: 'fail', reason: `找不到 fleet-pr-test.sh：${script}`, details };
+  }
+  const head = runGit(repoDir, ['rev-parse', 'HEAD']);
+  if (head.error || head.status !== 0) {
+    return { id: 'G6', status: 'fail', reason: `取不到 PR head：${(head.stderr || head.error?.message || '').trim()}`, details };
+  }
+  const ref = head.stdout.trim();
+  const timeoutMs = ctx.timeoutMs ?? g6TimeoutMs(0);
+  const args = [
+    script, 'run', 'win', '--repo-dir', repoDir, '--ref', ref, '--cmd', G6_DRY_RUN_CMD, '--timeout', String(G6_PC_CMD_TIMEOUT_S),
+  ];
+  // Output goes to a file, not a pipe: fleet-pr-test.sh forks background subshells that inherit stdout, and a pipe
+  // would keep the caller waiting until the last of them exits.
+  const outDir = mkdtempSync(join(tmpdir(), 'workbench-graybox-g6-'));
+  const outFile = join(outDir, 'fleet-pr-test.out');
+  let res;
+  let stdout = '';
+  try {
+    const fd = openSync(outFile, 'w');
+    try {
+      res = runInProcessGroupSync('bash', args, { cwd: repoDir, env, outFd: fd, timeoutMs, runner: spawn });
+    } finally {
+      closeSync(fd);
+    }
+    stdout = readFileSync(outFile, 'utf8');
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+  const timedOut = res.timedOut;
+  if (timedOut || res.error) {
+    const why = timedOut
+      ? `PC 空跑超过 ${Math.round(timeoutMs / 1000)} 秒没跑完（PC 连不上、测试机排队或网络太慢），按 fail 处理`
+      : `fleet-pr-test.sh 没跑起来：${res.error.message}`;
+    return {
+      id: 'G6',
+      status: 'fail',
+      reason: why,
+      details: { ...details, ref, timeoutMs, tail: stdout.split(/\r?\n/).slice(-8).join('\n') },
+    };
+  }
+  const logPath = extractFleetLogPath(stdout);
+  let logText = '';
+  if (logPath && existsSync(logPath)) {
+    try {
+      logText = readFileSync(logPath, 'utf8');
+    } catch {
+      logText = '';
+    }
+  }
+  const verdict = evaluateG6Result({ exitCode: res.status, stdout, logText });
   return {
-    id: 'G6',
-    status: 'skip',
-    reason: '待 #145 接入',
+    ...verdict,
+    details: {
+      ...details,
+      ...verdict.details,
+      ref,
+      timeoutMs,
+      logPath,
+      tail: String(stdout).split(/\r?\n/).slice(-8).join('\n'),
+    },
   };
 }
 
@@ -1439,6 +1668,7 @@ function parseJsonFromStdout(stdout) {
 }
 
 export function runWorkbenchGraybox(rawOptions = {}) {
+  const startedAt = Date.now();
   const repoDir = realpathSync(resolve(rawOptions.repoDir || process.cwd()));
   const kind = rawOptions.kind || 'ai-workspace';
   const base = rawOptions.base || 'origin/main';
@@ -1479,7 +1709,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
       checks.G3 = { id: 'G3', status: 'skip', reason: 'G1 失败，跳过' };
       checks.G4 = { id: 'G4', status: 'skip', reason: 'Antigravity 没有自检命令，由 W2 单测兜底' };
       checks.G5 = { id: 'G5', status: 'skip', reason: 'G1 失败，跳过' };
-      checks.G6 = runG6WindowsDryRun({ repoDir, kind, base, device, changedFiles: [] });
+      checks.G6 = { id: 'G6', status: 'skip', reason: 'G1 失败，跳过' };
       return buildReport({ kind, repoDir, base, device, checks });
     }
     const baseCommit = revRes.stdout.trim();
@@ -1492,7 +1722,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
       checks.G3 = { id: 'G3', status: 'skip', reason: 'G1 失败，跳过' };
       checks.G4 = { id: 'G4', status: 'skip', reason: 'Antigravity 没有自检命令，由 W2 单测兜底' };
       checks.G5 = { id: 'G5', status: 'skip', reason: 'G1 失败，跳过' };
-      checks.G6 = runG6WindowsDryRun({ repoDir, kind, base, device, changedFiles: [] });
+      checks.G6 = { id: 'G6', status: 'skip', reason: 'G1 失败，跳过' };
       return buildReport({ kind, repoDir, base, device, checks });
     }
     const changedFiles = diffRes.stdout.split('\0').filter(Boolean);
@@ -1769,6 +1999,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
           expectedModel: g3Eval.expectedModel,
           ignoredNetworkChecks: g3Eval.ignoredNetworkChecks,
           ...(g3Eval.ignoredUpdateProbes.length > 0 ? { ignoredUpdateProbes: g3Eval.ignoredUpdateProbes } : {}),
+          ...(g3Eval.ignoredRuntimeChecks.length > 0 ? { ignoredRuntimeChecks: g3Eval.ignoredRuntimeChecks } : {}),
           nonNetworkFailures: g3Eval.nonNetworkFailures,
           issues: g3Eval.issues,
         },
@@ -1795,8 +2026,16 @@ export function runWorkbenchGraybox(rawOptions = {}) {
       pythonBin,
     });
 
-    // --- G6: Windows dry-run placeholder ---
-    checks.G6 = runG6WindowsDryRun({ repoDir, kind, base, device, changedFiles });
+    // --- G6: Windows (PC) dry-run assembly ---
+    checks.G6 = runG6WindowsDryRun({
+      repoDir,
+      kind,
+      changedFiles,
+      env,
+      fleetPrTestScript: rawOptions.fleetPrTestScript,
+      spawn: rawOptions.g6Spawn,
+      timeoutMs: rawOptions.g6TimeoutMs ?? g6TimeoutMs(Date.now() - startedAt),
+    });
 
     return buildReport({ kind, repoDir, base, device, checks });
   } finally {
@@ -1863,6 +2102,15 @@ export function main(argv = process.argv.slice(2)) {
   return report.ok ? 0 : 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+function isMainModule() {
+  // argv[1] is not a file under `node -e` / --input-type=module; importing this module there must not throw.
+  try {
+    return Boolean(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   process.exit(main());
 }
