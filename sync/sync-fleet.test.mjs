@@ -39,6 +39,13 @@ import {
   decideGatewayRepoAction,
   describeScanFailure,
   formatBriefingSummary,
+  formatSelfcheckLine,
+  buildSelfcheckScript,
+  evaluateDeviceSelfcheck,
+  loadSelfcheckJudges,
+  parseSelfcheckOutput,
+  runSelfcheckOnly,
+  summarizeFleetSelfcheck,
   isIgnoredRelPath,
   parseCliArgs,
   planGatewayFinalize,
@@ -387,6 +394,10 @@ test('all Mac fleet shell steps send the PATH prefix, including the Node delta a
       const script = args.at(-1);
       const host = args.at(-2);
       commands.push(script);
+      if (script.includes('__FLEET_SELFCHECK__')) {
+        steps.push(host + ':selfcheck');
+        return { ok: true, stdout: fakeSelfcheckStdout() };
+      }
       if (script.endsWith('echo READY')) {
         steps.push(host + ':probe');
         return { ok: true, stdout: 'READY' };
@@ -411,8 +422,8 @@ test('all Mac fleet shell steps send the PATH prefix, including the Node delta a
   assert.equal(report.status, 'OK');
   assert.equal(report.workspaceDocs.deletedCount, 1);
   assert.deepEqual(steps.sort(), [
-    'm1-max:git-via-node', 'm1-max:harness', 'm1-max:manifest', 'm1-max:probe',
-    'm3max:delta', 'm3max:git-via-node', 'm3max:harness', 'm3max:manifest', 'm3max:probe',
+    'm1-max:git-via-node', 'm1-max:harness', 'm1-max:manifest', 'm1-max:probe', 'm1-max:selfcheck',
+    'm3max:delta', 'm3max:git-via-node', 'm3max:harness', 'm3max:manifest', 'm3max:probe', 'm3max:selfcheck',
   ]);
   for (const script of commands) {
     assert.match(script, /^export PATH="[^"]*\/opt\/homebrew\/bin:[^"]*\/usr\/local\/bin:[^"]*\$PATH";/);
@@ -1551,4 +1562,364 @@ test('cindy-cloud deny sync runs despite model-groups read/JSON failure, tighten
   const resD = await syncModelGroupsOnlyDeviceAsync(dev, { syncDeny: true, denyHome: root, runRemote: failReadRemote });
   assert.equal(resD.error.includes(sentinel), false, 'cindy-cloud alert must never leak raw config snippet');
   assert.ok(resD.denyResults.some((r) => r.action === 'error' && r.error.startsWith('invalid-json')));
+});
+
+// ── Post-sync selfcheck (B1, #144) ───────────────────────────────────────────
+
+const SELFCHECK_MARK = '__FLEET_SELFCHECK__';
+const EXPECTED_CODEX_MODEL = JSON.parse(readFileSync(join(REPO_ROOT, 'codex', 'config.shared.json'), 'utf8')).topLevel.model;
+const PERMISSION_MARKER = 'Permission rules that may not work as written';
+const CLAUDE_DOCTOR_OK = [
+  'Claude Code doctor',
+  '',
+  'Running: native (2.1.322)',
+  'Search: OK (bundled)',
+  '',
+  'No installation issues found.',
+].join('\n');
+const CLAUDE_DOCTOR_BAD_RULES = [
+  'Claude Code doctor',
+  '',
+  'Running: native (2.1.322)',
+  '',
+  PERMISSION_MARKER,
+  '- Permission allow rule (/Users/x/.claude/settings.json): Write(/.claude/**) is not matched by file permission checks — only Edit(path) rules are.',
+  '- Permission allow rule (/Users/x/.claude/settings.json): Write(**/.claude/**) is not matched by file permission checks — only Edit(path) rules are.',
+  '',
+  'No installation issues found.',
+].join('\n');
+
+// Real `codex doctor --json` mcp.config details (codex 0.167.1): count keys hold digit strings; a server with one
+// issue holds a string, a server with two or more holds an array.
+const MCP_COUNT_KEYS = { 'configured servers': '8', 'disabled servers': '1', 'stdio servers': '7', 'streamable_http servers': '1' };
+const MCP_NODE_REPL_DETAILS = {
+  ...MCP_COUNT_KEYS,
+  node_repl: [
+    'env var BROWSER_USE_ACCESS_EXECUTOR_ID is not set',
+    'env var BROWSER_USE_ACCESS_PIPE_PATH is not set',
+    'env var BROWSER_USE_ACCESS_VERIFYING_IDENTITY is not set',
+  ],
+};
+const mcpCheck = (details) => ({
+  'mcp.config': { id: 'mcp.config', status: 'warning', summary: 'MCP configuration has optional issues', details },
+});
+
+function codexDoctorJson(extraChecks = {}) {
+  return JSON.stringify({
+    schemaVersion: 1,
+    overallStatus: 'warning',
+    checks: {
+      'config.load': { id: 'config.load', status: 'ok', summary: 'config loaded', details: {} },
+      'network.websocket_reachability': { id: 'network.websocket_reachability', status: 'warning', summary: 'ws failed' },
+      'state.rollout_db_parity': {
+        id: 'state.rollout_db_parity', status: 'warning', summary: 'rollout files and state DB thread inventory differ', details: {},
+      },
+      'mcp.config': {
+        id: 'mcp.config',
+        status: 'warning',
+        summary: 'MCP configuration has optional issues',
+        details: MCP_NODE_REPL_DETAILS,
+      },
+      ...extraChecks,
+    },
+  });
+}
+
+function fakeSelfcheckStdout({
+  claude = CLAUDE_DOCTOR_OK,
+  claudeRc = '0',
+  codex = codexDoctorJson(),
+  codexRc = '0',
+  config = `model = "${EXPECTED_CODEX_MODEL}"\n`,
+  claudeVersion = '2.1.322 (Claude Code)',
+  tools = ['claude', 'codex'],
+} = {}) {
+  const block = (name, bin, body, rc) => `${SELFCHECK_MARK} begin ${name} ${bin}\n${body}\n\n${SELFCHECK_MARK} end ${name} ${rc}\n`;
+  let out = 'zsh: some login noise\n';
+  if (tools.includes('claude')) out += block('claudeversion', '', claudeRc === 'missing' ? '' : claudeVersion, claudeRc === 'missing' ? 'missing' : '0');
+  if (tools.includes('claude')) out += block('claude', claudeRc === 'missing' ? '' : '/Users/x/.local/bin/claude', claudeRc === 'missing' ? '' : claude, claudeRc);
+  if (tools.includes('codex')) {
+    out += block('codex', codexRc === 'missing' ? '' : '/Users/x/.local/bin/codex', codexRc === 'missing' ? '' : codex, codexRc);
+    out += block('codexconfig', '', config, '0');
+  }
+  return out;
+}
+
+// Fake transport for all 5 personal devices: probes succeed, the selfcheck script gets `answers[deviceId]`.
+function fakeFleetSelfcheckExec(answers, seen = []) {
+  return async (command, args, options = {}) => {
+    const windows = command === 'ssh' && options.input !== undefined;
+    const script = windows ? options.input : args.at(-1);
+    const host = windows ? args.at(-1) : args.at(-2);
+    if (windows ? script.endsWith('echo READY\n') : script.endsWith('echo READY')) return { ok: true, stdout: 'READY' };
+    if (script.includes(SELFCHECK_MARK)) {
+      const dev = FLEET_DEVICES.find((d) => d.sshHost === host);
+      seen.push({ id: dev.id, script });
+      const answer = answers[dev.id] ?? {};
+      return { ok: true, stdout: fakeSelfcheckStdout({ ...answer, tools: dev.os === 'win32' ? ['claude'] : ['claude', 'codex'] }) };
+    }
+    return { ok: true, stdout: '{}' };
+  };
+}
+
+test('selfcheck rollup: bad permission rules fail that device and raise an alert with the doctor wording', async () => {
+  const judges = await loadSelfcheckJudges();
+  const mac = FLEET_DEVICES.find((d) => d.id === 'm2-air');
+  const bad = evaluateDeviceSelfcheck(mac, parseSelfcheckOutput(fakeSelfcheckStdout({ claude: CLAUDE_DOCTOR_BAD_RULES })), {
+    expectedModel: EXPECTED_CODEX_MODEL, judges,
+  });
+  const good = evaluateDeviceSelfcheck(mac, parseSelfcheckOutput(fakeSelfcheckStdout()), { expectedModel: EXPECTED_CODEX_MODEL, judges });
+  const { selfcheck, alerts } = summarizeFleetSelfcheck({ 'm2-air': bad, 'm1-max': good });
+  assert.equal(selfcheck['m2-air'].status, 'fail');
+  assert.equal(selfcheck['m2-air'].tools.claude.status, 'fail');
+  assert.equal(selfcheck['m2-air'].tools.codex.status, 'pass');
+  assert.equal(selfcheck['m1-max'].status, 'pass');
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0], /m2-air/);
+  assert.ok(alerts[0].includes(PERMISSION_MARKER), alerts[0]);
+  assert.ok(alerts[0].includes('Write(/.claude/**)'), alerts[0]);
+  // Runtime-only Codex warnings stay visible as notes but do not fail the device.
+  assert.deepEqual(selfcheck['m1-max'].tools.codex.notes.map((n) => n.split(':')[0]), ['state.rollout_db_parity', 'mcp.config']);
+});
+
+test('selfcheck judges Codex: missing binary, config warnings, other warnings, wrong model, empty checks and timeouts fail', async () => {
+  const judges = await loadSelfcheckJudges();
+  const mac = FLEET_DEVICES.find((d) => d.id === 'm1-max');
+  const judge = (opts) => evaluateDeviceSelfcheck(mac, parseSelfcheckOutput(fakeSelfcheckStdout(opts)), {
+    expectedModel: EXPECTED_CODEX_MODEL, judges,
+  }).tools;
+  assert.deepEqual(judge({ codexRc: 'missing' }).codex, { status: 'fail', issues: ['找不到 codex 命令（应安装）'] });
+  assert.deepEqual(judge({ claudeRc: 'missing' }).claude, { status: 'fail', issues: ['找不到 claude 命令（应安装）'] });
+  const unknownKeys = judge({
+    codex: codexDoctorJson({
+      'config.load': {
+        id: 'config.load', status: 'warning', summary: 'config loaded',
+        details: { 'startup warning': 'Codex is ignoring 1 unrecognized configuration settings.\n  `disable_response_storage` is ignored.' },
+      },
+    }),
+  }).codex;
+  assert.equal(unknownKeys.status, 'fail');
+  assert.match(unknownKeys.issues[0], /^config\.load: warning .*disable_response_storage/);
+  const mcpNonEnv = judge({
+    codex: codexDoctorJson({
+      ...mcpCheck({ ...MCP_COUNT_KEYS, srv: 'stdio command "foo" is not resolvable (not found on PATH)' }),
+    }),
+  }).codex;
+  assert.equal(mcpNonEnv.status, 'fail');
+  assert.equal(judge({ config: 'model = "some-other-model"\n' }).codex.status, 'fail');
+  // Lead ruling 23799683c9518594: only two runtime warnings are let through, each a note; the rest still fail.
+  const healthy = judge({}).codex;
+  assert.equal(healthy.status, 'pass');
+  assert.deepEqual(healthy.notes, [
+    'state.rollout_db_parity: warning (rollout files and state DB thread inventory differ)',
+    'mcp.config: warning (MCP configuration has optional issues)',
+  ]);
+  const mcpOtherVar = judge({
+    codex: codexDoctorJson({
+      'mcp.config': {
+        id: 'mcp.config', status: 'warning', summary: 'x',
+        details: { node_repl: ['env var BROWSER_USE_ACCESS_PIPE_PATH is not set', 'env var GITHUB_TOKEN is not set'] },
+      },
+    }),
+  }).codex;
+  assert.equal(mcpOtherVar.status, 'fail');
+  assert.match(mcpOtherVar.issues.join('\n'), /^mcp\.config: warning/m);
+  // BUILD ruling b575f31835c84cab: CODEX_APP_RUNTIME_CLI_PATH (desktop-app only) joins BROWSER_USE_*, nothing else.
+  assert.equal(judge({
+    codex: codexDoctorJson({
+      'mcp.config': {
+        id: 'mcp.config', status: 'warning', summary: 'x',
+        details: { node_repl: ['env var BROWSER_USE_ACCESS_PIPE_PATH is not set', 'env var CODEX_APP_RUNTIME_CLI_PATH is not set'] },
+      },
+    }),
+  }).codex.status, 'pass');
+  assert.equal(judge({
+    codex: codexDoctorJson({
+      'mcp.config': {
+        id: 'mcp.config', status: 'warning', summary: 'x',
+        details: { ...MCP_COUNT_KEYS, node_repl: 'env var CODEX_APP_RUNTIME_CLI_PATH_EXTRA is not set' },
+      },
+    }),
+  }).codex.status, 'fail');
+  // Merge-review fix: a single issue is a string, so another server's one-line fault next to the desktop-only
+  // node_repl array must fail, and a lone desktop-only string must pass.
+  const otherServer = judge({
+    codex: codexDoctorJson(mcpCheck({
+      ...MCP_NODE_REPL_DETAILS,
+      badone: 'stdio command "definitely-not-a-command-xyz" is not resolvable (not found on PATH)',
+    })),
+  }).codex;
+  assert.equal(otherServer.status, 'fail');
+  assert.match(otherServer.issues.join('\n'), /^mcp\.config: warning/m);
+  assert.equal(judge({
+    codex: codexDoctorJson(mcpCheck({
+      ...MCP_COUNT_KEYS,
+      github: 'env var GITHUB_TOKEN is not set',
+      fetcher: 'optional reachability failed',
+    })),
+  }).codex.status, 'fail');
+  const loneBrowserUse = judge({
+    codex: codexDoctorJson(mcpCheck({ ...MCP_COUNT_KEYS, node_repl: 'env var BROWSER_USE_ACCESS_PIPE_PATH is not set' })),
+  }).codex;
+  assert.equal(loneBrowserUse.status, 'pass');
+  assert.ok(loneBrowserUse.notes.some((n) => n.startsWith('mcp.config: warning')), JSON.stringify(loneBrowserUse.notes));
+  assert.equal(judge({
+    codex: codexDoctorJson(mcpCheck({ ...MCP_COUNT_KEYS, node_repl: 'env var CODEX_APP_RUNTIME_CLI_PATH is not set' })),
+  }).codex.status, 'pass');
+  // Unexpected shapes fail closed.
+  for (const odd of [[], { nested: 'x' }, 3, null]) {
+    assert.equal(judge({ codex: codexDoctorJson(mcpCheck({ ...MCP_COUNT_KEYS, srv: odd })) }).codex.status, 'fail', JSON.stringify(odd));
+  }
+  assert.equal(judge({ codex: codexDoctorJson(mcpCheck({ ...MCP_COUNT_KEYS })) }).codex.status, 'fail');
+  const rolloutFail = judge({
+    codex: codexDoctorJson({
+      'state.rollout_db_parity': { id: 'state.rollout_db_parity', status: 'fail', summary: 'db unreadable', details: {} },
+    }),
+  }).codex;
+  assert.equal(rolloutFail.status, 'fail');
+  assert.match(rolloutFail.issues.join('\n'), /^state\.rollout_db_parity: fail/m);
+  const otherWarning = judge({
+    codex: codexDoctorJson({ 'app_server.status': { id: 'app_server.status', status: 'warning', summary: 'socket is stale' } }),
+  }).codex;
+  assert.equal(otherWarning.status, 'fail');
+  assert.equal(judge({ codex: JSON.stringify({ checks: {} }) }).codex.status, 'fail');
+  assert.equal(judge({ codex: 'not json' }).codex.status, 'fail');
+  const hung = judge({ claudeRc: '143', claude: '', claudeVersion: '2.1.168 (Claude Code)' }).claude;
+  assert.equal(hung.status, 'fail');
+  assert.equal(hung.issues[0], 'claude doctor 超时无输出（超过 45 秒，claude --version：2.1.168 (Claude Code)）');
+  assert.equal(hung.version, '2.1.168 (Claude Code)');
+  assert.equal(judge({ claude: '' }).claude.status, 'fail');
+  assert.deepEqual(judge({ claudeRc: '1', claude: 'Error: corrupt settings.json' }).claude.issues, ['claude doctor 退出码 1：Error: corrupt settings.json']);
+  assert.equal(judge({ claudeRc: '126', claude: 'bad interpreter' }).claude.status, 'fail');
+  // A partial TUI frame from an old claude that was killed must not pass just because the marker is absent.
+  assert.equal(judge({ claudeRc: '137', claude: 'Checking Remote Control eligibility…' }).claude.status, 'fail');
+});
+
+test('selfcheck-only entry: 5 healthy devices are OK with PC codex skipped for a reason, and never touch harness', async () => {
+  const seen = [];
+  const report = await runSelfcheckOnly({ selfId: 'fixture', execFile: fakeFleetSelfcheckExec({}, seen), sleep: async () => {} });
+  assert.equal(report.status, 'OK', report.alerts.join('\n'));
+  assert.deepEqual(Object.keys(report.selfcheck).sort(), FLEET_DEVICES.map((d) => d.id).sort());
+  for (const [id, entry] of Object.entries(report.selfcheck)) {
+    assert.equal(entry.status, 'pass', id);
+  }
+  const pc = report.selfcheck['praise-playstation'];
+  assert.equal(pc.tools.codex.status, 'skip');
+  assert.equal(pc.tools.claude.version, '2.1.322 (Claude Code)');
+  assert.ok(pc.tools.claude.bin, 'report names the claude file that ran');
+  assert.match(pc.tools.codex.reason, /fleet-topology/);
+  assert.equal(seen.length, 5);
+  for (const { id, script } of seen) {
+    assert.doesNotMatch(script, /apply-harness-live/);
+    if (id === 'praise-playstation') {
+      assert.match(script, /bash -lc '/);
+      assert.match(script, /CindyGlobal\/claude-code\/\*\/claude\.exe/);
+      assert.doesNotMatch(script, /codex doctor/);
+    } else {
+      assert.match(script, /zsh -lic '/);
+      assert.match(script, /codex" doctor --json/);
+    }
+  }
+
+  const broken = await runSelfcheckOnly({
+    selfId: 'fixture',
+    execFile: fakeFleetSelfcheckExec({ m3max: { codexRc: 'missing' } }),
+    sleep: async () => {},
+  });
+  assert.equal(broken.status, 'ATTENTION');
+  assert.equal(broken.selfcheck.m3max.status, 'fail');
+  assert.ok(broken.alerts.some((a) => a.includes('m3max') && a.includes('找不到 codex 命令')), broken.alerts.join('\n'));
+});
+
+test('full sync writes selfcheck into last_sync_report.json and flips status to ATTENTION on a failing device', async (t) => {
+  for (const [name, answers, expected] of [
+    ['healthy', {}, 'OK'],
+    ['bad rules', { m3max: { claude: CLAUDE_DOCTOR_BAD_RULES } }, 'ATTENTION'],
+  ]) {
+    await t.test(name, async (sub) => {
+      const stateDir = mkdtempSync(join(tmpdir(), 'fleet-selfcheck-'));
+      sub.after(() => rmSync(stateDir, { recursive: true, force: true }));
+      const devices = FLEET_DEVICES.filter((d) => ['m1-max', 'm3max'].includes(d.id));
+      const report = await runFleetSync({
+        stateDir, devices, selfId: 'fixture', skipGateways: true, skipObsidian: true,
+        execFile: fakeFleetSelfcheckExec(answers),
+      });
+      const written = JSON.parse(readFileSync(join(stateDir, 'last_sync_report.json'), 'utf8'));
+      assert.equal(written.status, expected, written.alerts.join('\n'));
+      assert.deepEqual(Object.keys(written.selfcheck).sort(), ['m1-max', 'm3max']);
+      assert.equal(written.selfcheck['m1-max'].status, 'pass');
+      assert.equal(written.selfcheck.m3max.status, expected === 'OK' ? 'pass' : 'fail');
+      if (expected === 'ATTENTION') {
+        assert.ok(written.alerts.some((a) => a.includes('m3max') && a.includes(PERMISSION_MARKER)), written.alerts.join('\n'));
+        assert.match(formatSelfcheckLine(written.selfcheck), /pass=1 fail=1 skip=0\/2 \| 有问题：m3max（claude: Permission rules/);
+      }
+      assert.equal(report.status, expected);
+    });
+  }
+});
+
+test('offline devices are recorded as skip with a reason; a dry run does not selfcheck', async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'fleet-selfcheck-off-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const devices = FLEET_DEVICES.filter((d) => ['m1-max', 'm3max'].includes(d.id));
+  const inner = fakeFleetSelfcheckExec({});
+  const execFile = async (command, args, options) => {
+    if (args.at(-2) === 'm1-max') return { ok: false, status: 255, stderr: 'ssh: connect to host m1-max port 22: Operation timed out' };
+    return inner(command, args, options);
+  };
+  const report = await runFleetSync({ stateDir, devices, selfId: 'fixture', skipGateways: true, skipObsidian: true, execFile });
+  assert.equal(report.selfcheck['m1-max'].status, 'skip');
+  assert.match(report.selfcheck['m1-max'].reason, /^离线，没跑自检/);
+  assert.equal(report.selfcheck.m3max.status, 'pass');
+  const dry = await runFleetSync({ stateDir, devices, selfId: 'fixture', dryRun: true, skipGateways: true, skipObsidian: true, execFile });
+  assert.equal(dry.selfcheck, undefined);
+});
+
+test('selfcheck shell script: watchdog kills a hung doctor, missing tools are reported, output parses', POSIX_BASH_ONLY, (t) => {
+  const bin = mkdtempSync(join(tmpdir(), 'fleet-selfcheck-bin-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const pidFile = join(bin, 'claude.pid');
+  writeFileSync(join(bin, 'claude'), `#!/bin/bash\nif [ "$1" = --version ]; then echo "2.1.168 (Claude Code)"; exit 0; fi\necho $$ > ${shQuote(pidFile)}\necho "Claude Code doctor"\nexec sleep 30\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'codex'), '#!/bin/bash\necho \'{"checks":{"a":{"id":"a","status":"ok"}}}\'\necho noise >&2\n', { mode: 0o755 });
+  const run = (script) => spawnSync('bash', ['-c', script], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: bin, CODEX_HOME: bin },
+    timeout: 20_000,
+  });
+  writeFileSync(join(bin, 'config.toml'), 'model = "m"\n');
+  const started = Date.now();
+  const res = run(buildSelfcheckScript({ claudeTimeoutS: 1, codexTimeoutS: 5 }));
+  assert.equal(res.status, 0, res.stderr);
+  assert.ok(Date.now() - started < 10_000, 'watchdog must stop the hung doctor');
+  const sections = parseSelfcheckOutput(res.stdout);
+  assert.equal(sections.claudeversion.output.trim(), '2.1.168 (Claude Code)');
+  assert.equal(sections.claude.rc, '143');
+  assert.match(sections.claude.output, /Claude Code doctor/);
+  assert.equal(sections.codex.rc, '0');
+  assert.deepEqual(JSON.parse(sections.codex.output.trim()).checks.a.status, 'ok');
+  assert.equal(sections.codexconfig.output.trim(), 'model = "m"');
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  assert.throws(() => process.kill(pid, 0), /ESRCH/);
+
+  assert.doesNotMatch(res.stdout, /Terminated/, 'watchdog job notices must not leak into doctor output');
+
+  // Prereview P2: a silent doctor must not pass on shell noise, and a non-zero exit must fail.
+  rmSync(pidFile, { force: true });
+  writeFileSync(join(bin, 'claude'), '#!/bin/bash\nif [ "$1" = --version ]; then echo "2.1.322 (Claude Code)"; fi\nexit 0\n', { mode: 0o755 });
+  const silent = parseSelfcheckOutput(run(buildSelfcheckScript({ os: 'win32', tools: ['claude'] })).stdout);
+  assert.equal(silent.claude.output.trim(), '');
+  writeFileSync(join(bin, 'claude'), '#!/bin/bash\necho "Error: corrupt settings.json"; exit 1\n', { mode: 0o755 });
+  const crashed = parseSelfcheckOutput(run(buildSelfcheckScript({ os: 'win32', tools: ['claude'] })).stdout);
+  assert.equal(crashed.claude.rc, '1');
+  rmSync(join(bin, 'codex'));
+  const missing = parseSelfcheckOutput(run(buildSelfcheckScript({ tools: ['codex'] })).stdout);
+  assert.deepEqual(missing.codex, { bin: '', output: '', rc: 'missing' });
+});
+
+test('sync-fleet --help prints usage and exits 0 without syncing; selfcheck is a CLI mode', () => {
+  const res = spawnSync(process.execPath, [join(REPO_ROOT, 'sync', 'sync-fleet.mjs'), '--help'], { encoding: 'utf8', timeout: 15_000 });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /selfcheck +Read-only/);
+  assert.equal(parseCliArgs(['selfcheck', '--json']).mode, 'selfcheck');
+  assert.equal(parseCliArgs(['selfcheck', '--json']).json, true);
 });
