@@ -46,7 +46,7 @@
 
 - [ ] SC1 选「只看图片」后关掉面板再打开，筛选菜单仍显示「只看图片」，列表只有图片。验证：unit（测试点：`FilterMenu` 挂载读取）
 - [ ] SC2 存的值不是已知筛选项（被手改或来自旧版本）时，菜单显示「全部」，控制台没有报错。验证：unit（测试点：`selectSavedFilter`）
-- [ ] SC3 在 Mac 版 Cindy 里重启应用后再打开素材库，筛选仍是上次的选择。验证：cindy-mac
+- [ ] SC3 在 Mac 版 Cindy 里重启应用后再打开素材库，筛选仍是上次的选择。验证：cindy-mac，证据：自动（m3max 上 `praise-handtest` 手测 Worker 的操作记录与筛选菜单文字截图）
 - [ ] SC4 目标仓测试与 CI 全绿。验证：static
 
 ## 参考

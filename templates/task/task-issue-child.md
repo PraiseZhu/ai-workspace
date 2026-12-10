@@ -1,5 +1,5 @@
 <!-- 子 issue 模板（task-issue/v1，2026-11-29 改成人读顺序）。标题「[子N/M] <一句话>」，标签「子issue」；独立 issue 把首行换成「> 独立 issue · …」。五个检查标题（目标、范围、不做、依赖、验收标准）不改名、不删；其余段没有内容写「无」。填好的样子见 examples/task-issue-example.md。
-填写要点：执行类型写 界面 / 逻辑 / 混合，用 approve-exec 的 `batch.mjs classify` 判；目标仓规定阶段集成分支的（如老 Mivo 仓 `xindong/mivo-canvas-plugin`），首行写「PR 指向 integration/<阶段>」；新 Mivo 仓 `xindong/cindy-mivo-plugin` 没有集成分支，PR 只指向 main。「范围」每个 - 行都要有反引号包住的路径或 glob，不进 PR diff 的改动写成编号列表（1.）；引用了被改模块、要调夹具的既有测试也列进来（用 `git grep -l <模块名>` 找全，只调夹具，不删断言）；做检查脚本类任务，把要做的检查全部列出来。性能、提速类任务在「原因」里加一行「收益依据」，数要来自正式版用户的库或数据。验收标准每条写到能判对错，由 lead 合并子 PR 后勾选验证过的项。 -->
+填写要点：执行类型写 界面 / 逻辑 / 混合，用 approve-exec 的 `batch.mjs classify` 判；目标仓规定阶段集成分支的（如老 Mivo 仓 `xindong/mivo-canvas-plugin`），首行写「PR 指向 integration/<阶段>」；新 Mivo 仓 `xindong/cindy-mivo-plugin` 没有集成分支，PR 只指向 main。「范围」每个 - 行都要有反引号包住的路径或 glob，不进 PR diff 的改动写成编号列表（1.）；引用了被改模块、要调夹具的既有测试也列进来（用 `git grep -l <模块名>` 找全，只调夹具，不删断言）；做检查脚本类任务，把要做的检查全部列出来。性能、提速类任务在「原因」里加一行「收益依据」，数要来自正式版用户的库或数据。验收标准每条写到能判对错，由 lead 合并子 PR 后勾选验证过的项。真机层（cindy-mac / cindy-windows / cindy-linux）的 SC 在验证层后接「，证据：自动（<来源>）」或「，证据：看画面」：判据能由程序或测试 Worker 按写明条件判对错的（退出码、字段值、计数、日志行、界面元素是否出现及其文字）写「自动」并写出证据来源（同步管家报告、送测脚本的命令与退出码、local-review 的 e2e 证据等），验收方按证据判、不找用户；要人眼判断外观、观感、是否符合设计稿的写「看画面」，留给用户确认。判据见 global-rules/testing-standard.md 第二节。 -->
 > 子 issue · 总 issue <owner/repo>#<号> · 并行组 <A> · 执行类型 <界面 / 逻辑 / 混合> · 对应 1 个 PR（PR 指向 main）
 
 ## 目标
@@ -39,8 +39,9 @@
 
 ## 验收标准
 
-- [ ] SC1 <用户场景：在哪里做什么，看到什么结果；写清数值或边界>。验证：<static / unit / contract / browser-fixture / cindy-mac / cindy-windows / paid / github-live>（测试点：<哪个接口或入口>）
-- [ ] SC2 <…>。验证：<…>（测试点：<…>）
+- [ ] SC1 <用户场景：在哪里做什么，看到什么结果；写清数值或边界>。验证：<static / unit / contract / browser-fixture / cindy-mac / cindy-windows / cindy-linux / paid / github-live>（测试点：<哪个接口或入口>）
+- [ ] SC2 <真机层的项：…>。验证：<cindy-mac / cindy-windows / cindy-linux>，证据：<自动（<来源，如同步管家 last_sync_report.json、送测脚本命令与退出码>） / 看画面>（测试点：<…>）
+- [ ] SC3 <…>。验证：<…>（测试点：<…>）
 - [ ] SCn 目标仓测试与 CI 全绿。验证：static
 
 ## 参考
