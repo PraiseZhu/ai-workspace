@@ -153,6 +153,18 @@ test('sender gives every ssh and scp to the PC the slow-link ConnectTimeout=30 (
   }
 });
 
+test('sender --help prints usage and exits 0; no subcommand is still a usage error (exit 2)', () => {
+  const sender = join(scripts, 'fleet-pr-test.sh');
+  for (const flag of ['--help', '-h', 'help']) {
+    const res = spawnSync('bash', [sender, flag], { encoding: 'utf8', timeout: 15000 });
+    assert.equal(res.status, 0, flag + ': ' + res.stderr);
+    assert.match(res.stdout, /fleet-pr-test\.sh run win/);
+  }
+  const bare = spawnSync('bash', [sender], { encoding: 'utf8', timeout: 15000 });
+  assert.equal(bare.status, 2);
+  assert.match(bare.stderr, /fleet-pr-test\.sh run win/);
+});
+
 test('sender rejects retired cloud targets before contacting SSH', t => {
   const { log, bash, shim, repos } = setup(t);
   shim('ssh', 'printf "unexpected SSH\n" >> "$TEST_LOG"; exit 1');

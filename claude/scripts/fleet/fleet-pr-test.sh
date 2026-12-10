@@ -35,6 +35,12 @@ usage() {
   sed -n '4,13p' "$0" | sed -E 's/^# ?//' >&2
   exit 2
 }
+# --help 按工作台新脚本约定输出用法、退出 0（灰盒 G5 会冒烟它）；不带子命令仍按参数错误退出 2
+show_help() {
+  sed -n '4,13p' "$0" | sed -E 's/^# ?//'
+  FINISHED=1
+  exit 0
+}
 die() {
   local code="$1"
   shift
@@ -277,7 +283,8 @@ case "$sub" in
   run) cmd_run "$@" ;;
   selfcheck) cmd_selfcheck "$@" ;;
   install) cmd_install "$@" ;;
-  -h | --help | help | "") usage ;;
+  -h | --help | help) show_help ;;
+  "") usage ;;
   *) die 2 "未知子命令：${sub}（可用：run / selfcheck / install）" ;;
 esac
 FINISHED=1
