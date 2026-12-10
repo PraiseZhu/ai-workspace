@@ -1589,6 +1589,21 @@ const CLAUDE_DOCTOR_BAD_RULES = [
   'No installation issues found.',
 ].join('\n');
 
+// Real `codex doctor --json` mcp.config details (codex 0.167.1): count keys hold digit strings; a server with one
+// issue holds a string, a server with two or more holds an array.
+const MCP_COUNT_KEYS = { 'configured servers': '8', 'disabled servers': '1', 'stdio servers': '7', 'streamable_http servers': '1' };
+const MCP_NODE_REPL_DETAILS = {
+  ...MCP_COUNT_KEYS,
+  node_repl: [
+    'env var BROWSER_USE_ACCESS_EXECUTOR_ID is not set',
+    'env var BROWSER_USE_ACCESS_PIPE_PATH is not set',
+    'env var BROWSER_USE_ACCESS_VERIFYING_IDENTITY is not set',
+  ],
+};
+const mcpCheck = (details) => ({
+  'mcp.config': { id: 'mcp.config', status: 'warning', summary: 'MCP configuration has optional issues', details },
+});
+
 function codexDoctorJson(extraChecks = {}) {
   return JSON.stringify({
     schemaVersion: 1,
@@ -1603,7 +1618,7 @@ function codexDoctorJson(extraChecks = {}) {
         id: 'mcp.config',
         status: 'warning',
         summary: 'MCP configuration has optional issues',
-        details: { 'configured servers': '8', node_repl: ['env var BROWSER_USE_ACCESS_PIPE_PATH is not set'] },
+        details: MCP_NODE_REPL_DETAILS,
       },
       ...extraChecks,
     },
@@ -1687,7 +1702,7 @@ test('selfcheck judges Codex: missing binary, config warnings, other warnings, w
   assert.match(unknownKeys.issues[0], /^config\.load: warning .*disable_response_storage/);
   const mcpNonEnv = judge({
     codex: codexDoctorJson({
-      'mcp.config': { id: 'mcp.config', status: 'warning', summary: 'x', details: { srv: ['command not found: foo'] } },
+      ...mcpCheck({ ...MCP_COUNT_KEYS, srv: 'stdio command "foo" is not resolvable (not found on PATH)' }),
     }),
   }).codex;
   assert.equal(mcpNonEnv.status, 'fail');
@@ -1722,10 +1737,40 @@ test('selfcheck judges Codex: missing binary, config warnings, other warnings, w
     codex: codexDoctorJson({
       'mcp.config': {
         id: 'mcp.config', status: 'warning', summary: 'x',
-        details: { node_repl: ['env var CODEX_APP_RUNTIME_CLI_PATH_EXTRA is not set'] },
+        details: { ...MCP_COUNT_KEYS, node_repl: 'env var CODEX_APP_RUNTIME_CLI_PATH_EXTRA is not set' },
       },
     }),
   }).codex.status, 'fail');
+  // Merge-review fix: a single issue is a string, so another server's one-line fault next to the desktop-only
+  // node_repl array must fail, and a lone desktop-only string must pass.
+  const otherServer = judge({
+    codex: codexDoctorJson(mcpCheck({
+      ...MCP_NODE_REPL_DETAILS,
+      badone: 'stdio command "definitely-not-a-command-xyz" is not resolvable (not found on PATH)',
+    })),
+  }).codex;
+  assert.equal(otherServer.status, 'fail');
+  assert.match(otherServer.issues.join('\n'), /^mcp\.config: warning/m);
+  assert.equal(judge({
+    codex: codexDoctorJson(mcpCheck({
+      ...MCP_COUNT_KEYS,
+      github: 'env var GITHUB_TOKEN is not set',
+      fetcher: 'optional reachability failed',
+    })),
+  }).codex.status, 'fail');
+  const loneBrowserUse = judge({
+    codex: codexDoctorJson(mcpCheck({ ...MCP_COUNT_KEYS, node_repl: 'env var BROWSER_USE_ACCESS_PIPE_PATH is not set' })),
+  }).codex;
+  assert.equal(loneBrowserUse.status, 'pass');
+  assert.ok(loneBrowserUse.notes.some((n) => n.startsWith('mcp.config: warning')), JSON.stringify(loneBrowserUse.notes));
+  assert.equal(judge({
+    codex: codexDoctorJson(mcpCheck({ ...MCP_COUNT_KEYS, node_repl: 'env var CODEX_APP_RUNTIME_CLI_PATH is not set' })),
+  }).codex.status, 'pass');
+  // Unexpected shapes fail closed.
+  for (const odd of [[], { nested: 'x' }, 3, null]) {
+    assert.equal(judge({ codex: codexDoctorJson(mcpCheck({ ...MCP_COUNT_KEYS, srv: odd })) }).codex.status, 'fail', JSON.stringify(odd));
+  }
+  assert.equal(judge({ codex: codexDoctorJson(mcpCheck({ ...MCP_COUNT_KEYS })) }).codex.status, 'fail');
   const rolloutFail = judge({
     codex: codexDoctorJson({
       'state.rollout_db_parity': { id: 'state.rollout_db_parity', status: 'fail', summary: 'db unreadable', details: {} },

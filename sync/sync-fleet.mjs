@@ -949,8 +949,16 @@ function isCodexRuntimeOnlyWarning(item) {
   if (!item || item.status !== 'warning') return false;
   if (item.id === 'state.rollout_db_parity') return true;
   if (item.id === 'mcp.config') {
-    const entries = Object.values(item.details || {}).filter(Array.isArray).flat();
-    return entries.length > 0 && entries.every((e) => typeof e === 'string' && CODEX_DESKTOP_ONLY_ENV_RE.test(e));
+    // codex doctor writes one issue as a string and two or more as an array, next to count keys whose values are
+    // plain digit strings ("configured servers": "8"). Count keys are skipped; anything else unexpected fails closed.
+    const issues = [];
+    for (const value of Object.values(item.details || {})) {
+      if (typeof value === 'string' && /^\d+$/.test(value.trim())) continue;
+      if (typeof value === 'string') issues.push(value);
+      else if (Array.isArray(value) && value.length > 0 && value.every((e) => typeof e === 'string')) issues.push(...value);
+      else return false;
+    }
+    return issues.length > 0 && issues.every((e) => CODEX_DESKTOP_ONLY_ENV_RE.test(e));
   }
   return false;
 }
