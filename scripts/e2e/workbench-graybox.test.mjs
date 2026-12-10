@@ -22,7 +22,9 @@ import {
   evaluateApplyPaths,
   evaluateClaudeDoctorOutput,
   evaluateCodexDoctorOutput,
+  evaluateG6Result,
   extractTomlTopLevelString,
+  g6TriggerFiles,
   hasHelpHandler,
   parseArgs,
   runG5EntrySmoke,
@@ -120,6 +122,30 @@ cat <<'EOF'
 EOF
 exit 0
 `;
+
+/**
+ * Fake ~/.claude/scripts/fleet/fleet-pr-test.sh: records its argv, writes the "PC" runner log (one JSON line from
+ * the dry run, like apply-harness-live --json) and prints the same full-log banner as the real sender.
+ */
+function createFakeFleetPrTest(rootDir, { summary = { platform: 'win32', dryRun: true, links: [] }, exitCode = 0 } = {}) {
+  const dir = join(rootDir, 'fake-fleet');
+  mkdirSync(dir, { recursive: true });
+  const argsFile = join(dir, 'args.txt');
+  const logFile = join(dir, 'run-win.log');
+  const summaryLine = summary === null ? '' : JSON.stringify(summary);
+  const script = join(dir, 'fleet-pr-test.sh');
+  writeExecutable(script, [
+    '#!/usr/bin/env bash',
+    `printf '%s\n' "$@" > ${JSON.stringify(argsFile)}`,
+    `{ echo '[win-pr-test] 运行：node sync/apply-harness-live.mjs --dry-run'; printf '%s\n' ${JSON.stringify(summaryLine)}; echo '[win-pr-test] done'; } > ${JSON.stringify(logFile)}`,
+    `echo "fleet-pr-test: 提交 abc，目标 win"`,
+    `echo "===== win（完整日志：${logFile}）====="`,
+    `tail -n 40 ${JSON.stringify(logFile)}`,
+    `exit ${exitCode}`,
+    '',
+  ].join('\n'));
+  return { script, argsFile, logFile };
+}
 
 /**
  * Create a lightweight git fixture repository simulating PraiseZhu/ai-workspace
@@ -401,6 +427,7 @@ test('SC3/SC4 CLI integration: fake claude doctor exiting 0 with permission warn
   assert.equal(report.checks.G4.status, 'skip');
   assert.equal(report.checks.G5.status, 'pass');
   assert.equal(report.checks.G6.status, 'skip');
+  assert.match(report.checks.G6.reason, /PR 没改到 sync\/、codex\/、gemini\/、pi\/ 或 claude\/settings\*/);
 });
 
 test('SC3 CLI integration: fake codex doctor non-network failure fails G3', (t) => {
@@ -451,6 +478,7 @@ console.log(JSON.stringify({ platform: process.platform, aiAgentDir: join(home, 
     base: 'main',
     claudeBin: fake.claudeBin,
     codexBin: fake.codexBin,
+    fleetPrTestScript: createFakeFleetPrTest(root).script,
   });
   assert.equal(report.ok, false);
   assert.equal(report.checks.G3.status, 'fail');
@@ -497,6 +525,7 @@ console.log(JSON.stringify({
     base: 'main',
     claudeBin: fake.claudeBin,
     codexBin: fake.codexBin,
+    fleetPrTestScript: createFakeFleetPrTest(root).script,
   });
   assert.equal(report.ok, false);
   assert.equal(report.checks.G1.status, 'fail');
@@ -632,7 +661,7 @@ test('project-skills fixture: symlinks .claude/skills/thread-to-pr into PR check
   assert.equal(report.checks.G5.details.checked[0].viaInstalled, true);
   assert.equal(report.checks.G5.details.checked[0].mode, 'help-smoke');
   assert.equal(report.checks.G6.status, 'skip');
-  assert.equal(report.checks.G6.reason, '待 #145 接入');
+  assert.match(report.checks.G6.reason, /只对 ai-workspace/);
 });
 
 test('SC3 CLI integration: G1 fails on unexplained JSON diff not matching changed files', (t) => {
@@ -1046,4 +1075,86 @@ test('R1-fix P2: evaluateApplyPaths blocks outside symlink->repo and escaped-par
   );
   assert.equal(passRes.ok, true);
   assert.deepEqual(passRes.outsidePaths, []);
+});
+
+test('G6 unit (#145 SC3): trigger paths, codexConfigError fails, clean dry run passes, connection failure fails', () => {
+  assert.deepEqual(
+    g6TriggerFiles([
+      'sync/sync-fleet.mjs', 'codex/config.shared.json', 'gemini/x.json', 'pi/settings.shared.json',
+      'claude/settings.shared.json', 'claude/settingsX.md', 'claude/scripts/a.sh', 'README.md', 'scripts/sync/x.mjs',
+    ]),
+    ['sync/sync-fleet.mjs', 'codex/config.shared.json', 'gemini/x.json', 'pi/settings.shared.json', 'claude/settings.shared.json', 'claude/settingsX.md'],
+  );
+  const clean = JSON.stringify({ platform: 'win32', dryRun: true, links: [] });
+  const bad = JSON.stringify({ platform: 'win32', dryRun: true, codexConfigError: 'line 3: model must be a string' });
+  assert.equal(evaluateG6Result({ exitCode: 0, logText: `[win-pr-test] start\n${clean}\n[win-pr-test] PASS\n` }).status, 'pass');
+  const fail = evaluateG6Result({ exitCode: 0, logText: `${bad}\r\n[win-pr-test] PASS\r\n` });
+  assert.equal(fail.status, 'fail');
+  assert.match(fail.reason, /codexConfigError：line 3: model must be a string/);
+  assert.equal(evaluateG6Result({ exitCode: 1, logText: bad }).status, 'fail');
+  const unreachable = evaluateG6Result({ exitCode: 3, stdout: '连不上 praise-win-bash' });
+  assert.equal(unreachable.status, 'fail');
+  assert.match(unreachable.reason, /退出码 3/);
+  assert.match(evaluateG6Result({ exitCode: 0, logText: '[win-pr-test] PASS' }).reason, /没找到空跑装配的 JSON/);
+  assert.equal(evaluateG6Result({ exitCode: 0, logText: JSON.stringify({ dryRun: false }) }).status, 'fail');
+});
+
+test('G6 integration (#145 SC3): PR touching sync/ runs fleet-pr-test.sh on the PC with the PR head and dry-run command', (t) => {
+  for (const [name, summary, expected] of [
+    ['clean', { platform: 'win32', dryRun: true, links: [] }, 'pass'],
+    ['codexConfigError', { platform: 'win32', dryRun: true, codexConfigError: 'model is not top-level' }, 'fail'],
+  ]) {
+    const root = makeTempDir(t, 'graybox-g6-');
+    const repoDir = createMockAiWorkspaceRepo(root, {
+      prFiles: [{ path: 'sync/notes.txt', content: 'touch sync\n' }],
+    });
+    const fake = createFakeToolBin(root, { claudeBody: GOOD_CLAUDE_SH, codexBody: GOOD_CODEX_SH });
+    const fleet = createFakeFleetPrTest(root, { summary });
+    const report = runWorkbenchGraybox({
+      repoDir,
+      kind: 'ai-workspace',
+      base: 'main',
+      claudeBin: fake.claudeBin,
+      codexBin: fake.codexBin,
+      fleetPrTestScript: fleet.script,
+    });
+    assert.equal(report.checks.G6.status, expected, name + ': ' + report.checks.G6.reason);
+    assert.equal(report.ok, expected === 'pass', name);
+    assert.deepEqual(report.checks.G6.details.triggers, ['sync/notes.txt']);
+    const head = git(repoDir, ['rev-parse', 'HEAD']).trim();
+    assert.deepEqual(readFileSync(fleet.argsFile, 'utf8').trim().split('\n'), [
+      'run', 'win', '--repo-dir', realpathSync(repoDir), '--ref', head,
+      '--cmd', 'node sync/apply-harness-live.mjs --dry-run --json --device praise-playstation',
+    ]);
+  }
+
+  // Not installed: a PR that needs G6 must not silently pass.
+  const root = makeTempDir(t, 'graybox-g6-missing-');
+  const repoDir = createMockAiWorkspaceRepo(root, { prFiles: [{ path: 'claude/settings.shared.json', content: '{}\n' }] });
+  const fake = createFakeToolBin(root, { claudeBody: GOOD_CLAUDE_SH, codexBody: GOOD_CODEX_SH });
+  const report = runWorkbenchGraybox({
+    repoDir, kind: 'ai-workspace', base: 'main', claudeBin: fake.claudeBin, codexBin: fake.codexBin,
+    fleetPrTestScript: join(root, 'missing', 'fleet-pr-test.sh'),
+  });
+  assert.equal(report.checks.G6.status, 'fail');
+  assert.match(report.checks.G6.reason, /找不到 fleet-pr-test\.sh/);
+});
+
+test('G6 integration (#145 SC3): PR without trigger paths skips G6 and never calls fleet-pr-test.sh', (t) => {
+  const root = makeTempDir(t, 'graybox-g6-skip-');
+  const repoDir = createMockAiWorkspaceRepo(root, { prFiles: [{ path: 'global-rules/note.md', content: '# n\n' }] });
+  const fake = createFakeToolBin(root, { claudeBody: GOOD_CLAUDE_SH, codexBody: GOOD_CODEX_SH });
+  const fleet = createFakeFleetPrTest(root);
+  const report = runWorkbenchGraybox({
+    repoDir, kind: 'ai-workspace', base: 'main', claudeBin: fake.claudeBin, codexBin: fake.codexBin,
+    fleetPrTestScript: fleet.script,
+  });
+  assert.equal(report.checks.G6.status, 'skip');
+  assert.equal(existsSync(fleet.argsFile), false);
+});
+
+test('importing the graybox module from node -e does not throw (main guard tolerates a non-file argv[1])', () => {
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(SCRIPT_PATH)}); console.log('imported');`, 'not-a-file'], { encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /imported/);
 });

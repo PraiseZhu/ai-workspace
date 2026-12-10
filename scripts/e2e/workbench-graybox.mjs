@@ -71,7 +71,8 @@ export function formatHelp() {
     '  G3  Codex config selfcheck (codex doctor --json non-network checks + top-level model)',
     '  G4  Antigravity config (skip: covered by W2 unit tests)',
     '  G5  PR-changed script execute-bit check + installed --help smoke / syntax check',
-    '  G6  Windows dry-run placeholder (skip: wired in #145)',
+    '  G6  PC (praise-playstation) dry-run assembly via ~/.claude/scripts/fleet/fleet-pr-test.sh when the PR',
+    '      touches sync/, codex/, gemini/, pi/ or claude/settings* (skip otherwise; ai-workspace only)',
     '',
     'Exit codes:',
     '  0   All executed checks passed (skip allowed)',
@@ -1378,14 +1379,123 @@ export function runG5EntrySmoke({
   };
 }
 
+// ── G6: Windows (PC) dry-run assembly (PraiseZhu/ai-workspace#145) ─────────────────────────
+// A PR that touches the harness assembly (sync/, codex/, gemini/, pi/, claude/settings*) is sent to the PC with
+// fleet-pr-test.sh and assembled there with `apply-harness-live.mjs --dry-run`: the TOML check runs before any write,
+// so Windows-only config errors (#135) surface as `codexConfigError`. The push/unpack step (#11) is not covered.
+
+export const G6_TRIGGER_DIRS = ['sync/', 'codex/', 'gemini/', 'pi/'];
+export const G6_TRIGGER_FILE_PREFIX = 'claude/settings';
+export const G6_DEVICE = 'praise-playstation';
+export const G6_DRY_RUN_CMD = `node sync/apply-harness-live.mjs --dry-run --json --device ${G6_DEVICE}`;
+const G6_TIMEOUT_MS = 30 * 60 * 1000;
+
+export function g6TriggerFiles(changedFiles = []) {
+  return changedFiles
+    .map((f) => String(f).replace(/\\/g, '/'))
+    .filter((f) => G6_TRIGGER_DIRS.some((dir) => f.startsWith(dir)) || f.startsWith(G6_TRIGGER_FILE_PREFIX));
+}
+
+/** Full runner log path printed by fleet-pr-test.sh: `===== win（完整日志：<path>）=====`. */
+export function extractFleetLogPath(stdout) {
+  const m = /^===== win（完整日志：(.+)）=====\s*$/m.exec(String(stdout || ''));
+  return m ? m[1] : null;
+}
+
+/** Last single-line JSON object in the log that looks like an apply-harness-live summary. */
+export function extractApplySummary(logText) {
+  const lines = String(logText || '').split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].trim();
+    if (!line.startsWith('{')) continue;
+    try {
+      const obj = JSON.parse(line);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj) && 'dryRun' in obj) return obj;
+    } catch {
+      // not the summary line
+    }
+  }
+  return null;
+}
+
 /**
- * G6 Windows dry-run placeholder hook (wired by PraiseZhu/ai-workspace#145).
+ * Pure G6 verdict: pass only when fleet-pr-test.sh exits 0, the log holds the dry-run summary and the summary has no
+ * codexConfigError.
  */
-export function runG6WindowsDryRun(_ctx = {}) {
+export function evaluateG6Result({ exitCode, stdout = '', logText = '' }) {
+  const summary = extractApplySummary(logText) || extractApplySummary(stdout);
+  const details = { exitCode, hasSummary: Boolean(summary) };
+  if (summary && summary.codexConfigError) {
+    return {
+      id: 'G6',
+      status: 'fail',
+      reason: `PC 空跑装配报 codexConfigError：${String(summary.codexConfigError).slice(0, 300)}`,
+      details: { ...details, codexConfigError: summary.codexConfigError },
+    };
+  }
+  if (exitCode !== 0) {
+    const why = exitCode === 3 ? '测试没跑成（打包、传输或连接 PC 失败）' : `空跑命令失败`;
+    return { id: 'G6', status: 'fail', reason: `fleet-pr-test.sh 退出码 ${exitCode}：${why}`, details };
+  }
+  if (!summary) {
+    return { id: 'G6', status: 'fail', reason: 'fleet-pr-test.sh 退出码 0，但日志里没找到空跑装配的 JSON', details };
+  }
+  if (summary.dryRun !== true) {
+    return { id: 'G6', status: 'fail', reason: '日志里的装配 JSON 不是空跑（dryRun 不为 true）', details };
+  }
+  return { id: 'G6', status: 'pass', reason: 'PC 空跑装配 exit 0，JSON 无 codexConfigError', details };
+}
+
+/**
+ * G6 hook. ctx: { repoDir, kind, changedFiles, env, fleetPrTestScript, spawn }. `fleetPrTestScript` defaults to the
+ * installed ~/.claude/scripts/fleet/fleet-pr-test.sh (env WORKBENCH_GRAYBOX_FLEET_PR_TEST overrides, for tests).
+ */
+export function runG6WindowsDryRun(ctx = {}) {
+  const { repoDir, kind = 'ai-workspace', changedFiles = [], env = process.env, spawn = spawnSync } = ctx;
+  if (kind !== 'ai-workspace') {
+    return { id: 'G6', status: 'skip', reason: '只对 ai-workspace 的装配改动跑 PC 空跑（技能仓不含 sync/ 装配脚本）' };
+  }
+  const triggers = g6TriggerFiles(changedFiles);
+  if (triggers.length === 0) {
+    return { id: 'G6', status: 'skip', reason: 'PR 没改到 sync/、codex/、gemini/、pi/ 或 claude/settings*，不跑 PC 空跑' };
+  }
+  const script = ctx.fleetPrTestScript
+    || env.WORKBENCH_GRAYBOX_FLEET_PR_TEST
+    || join(env.HOME || homedir(), '.claude', 'scripts', 'fleet', 'fleet-pr-test.sh');
+  const details = { triggers, script, cmd: G6_DRY_RUN_CMD };
+  if (!existsSync(script)) {
+    return { id: 'G6', status: 'fail', reason: `找不到 fleet-pr-test.sh：${script}`, details };
+  }
+  const head = runGit(repoDir, ['rev-parse', 'HEAD']);
+  if (head.error || head.status !== 0) {
+    return { id: 'G6', status: 'fail', reason: `取不到 PR head：${(head.stderr || head.error?.message || '').trim()}`, details };
+  }
+  const ref = head.stdout.trim();
+  const args = [script, 'run', 'win', '--repo-dir', repoDir, '--ref', ref, '--cmd', G6_DRY_RUN_CMD];
+  const res = spawn('bash', args, { cwd: repoDir, env, encoding: 'utf8', timeout: G6_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+  if (res.error) {
+    return { id: 'G6', status: 'fail', reason: `fleet-pr-test.sh 没跑完：${res.error.message}`, details: { ...details, ref } };
+  }
+  const stdout = res.stdout || '';
+  const logPath = extractFleetLogPath(stdout);
+  let logText = '';
+  if (logPath && existsSync(logPath)) {
+    try {
+      logText = readFileSync(logPath, 'utf8');
+    } catch {
+      logText = '';
+    }
+  }
+  const verdict = evaluateG6Result({ exitCode: res.status, stdout, logText });
   return {
-    id: 'G6',
-    status: 'skip',
-    reason: '待 #145 接入',
+    ...verdict,
+    details: {
+      ...details,
+      ...verdict.details,
+      ref,
+      logPath,
+      tail: String(stdout).split(/\r?\n/).slice(-8).join('\n'),
+    },
   };
 }
 
@@ -1479,7 +1589,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
       checks.G3 = { id: 'G3', status: 'skip', reason: 'G1 失败，跳过' };
       checks.G4 = { id: 'G4', status: 'skip', reason: 'Antigravity 没有自检命令，由 W2 单测兜底' };
       checks.G5 = { id: 'G5', status: 'skip', reason: 'G1 失败，跳过' };
-      checks.G6 = runG6WindowsDryRun({ repoDir, kind, base, device, changedFiles: [] });
+      checks.G6 = { id: 'G6', status: 'skip', reason: 'G1 失败，跳过' };
       return buildReport({ kind, repoDir, base, device, checks });
     }
     const baseCommit = revRes.stdout.trim();
@@ -1492,7 +1602,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
       checks.G3 = { id: 'G3', status: 'skip', reason: 'G1 失败，跳过' };
       checks.G4 = { id: 'G4', status: 'skip', reason: 'Antigravity 没有自检命令，由 W2 单测兜底' };
       checks.G5 = { id: 'G5', status: 'skip', reason: 'G1 失败，跳过' };
-      checks.G6 = runG6WindowsDryRun({ repoDir, kind, base, device, changedFiles: [] });
+      checks.G6 = { id: 'G6', status: 'skip', reason: 'G1 失败，跳过' };
       return buildReport({ kind, repoDir, base, device, checks });
     }
     const changedFiles = diffRes.stdout.split('\0').filter(Boolean);
@@ -1795,8 +1905,15 @@ export function runWorkbenchGraybox(rawOptions = {}) {
       pythonBin,
     });
 
-    // --- G6: Windows dry-run placeholder ---
-    checks.G6 = runG6WindowsDryRun({ repoDir, kind, base, device, changedFiles });
+    // --- G6: Windows (PC) dry-run assembly ---
+    checks.G6 = runG6WindowsDryRun({
+      repoDir,
+      kind,
+      changedFiles,
+      env,
+      fleetPrTestScript: rawOptions.fleetPrTestScript,
+      spawn: rawOptions.g6Spawn,
+    });
 
     return buildReport({ kind, repoDir, base, device, checks });
   } finally {
@@ -1863,6 +1980,15 @@ export function main(argv = process.argv.slice(2)) {
   return report.ok ? 0 : 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+function isMainModule() {
+  // argv[1] is not a file under `node -e` / --input-type=module; importing this module there must not throw.
+  try {
+    return Boolean(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   process.exit(main());
 }
