@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, posix, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -41,6 +41,8 @@ import {
   formatBriefingSummary,
   formatSelfcheckLine,
   buildSelfcheckScript,
+  buildMacGuiSelfcheckScript,
+  SELFCHECK_NOGUI_RC,
   evaluateDeviceSelfcheck,
   loadSelfcheckJudges,
   parseSelfcheckOutput,
@@ -2000,6 +2002,84 @@ test('selfcheck shell script: watchdog kills a hung doctor, missing tools are re
   rmSync(join(bin, 'codex'));
   const missing = parseSelfcheckOutput(run(buildSelfcheckScript({ tools: ['codex'] })).stdout);
   assert.deepEqual(missing.codex, { bin: '', output: '', rc: 'missing' });
+});
+
+test('Mac selfcheck runs claude doctor inside the desktop session, never straight in the SSH shell (#156)', async () => {
+  const seen = [];
+  await runSelfcheckOnly({ selfId: 'fixture', execFile: fakeFleetSelfcheckExec({}, seen), sleep: async () => {} });
+  const macs = FLEET_DEVICES.filter((d) => d.os === 'darwin').map((d) => d.id);
+  assert.ok(macs.length > 0);
+  for (const { id, script } of seen) {
+    if (macs.includes(id)) {
+      assert.match(script, /launchctl bootstrap/, id);
+      // The SSH shell may only reach `claude doctor` through the job's run.sh, never on its own lines.
+      const outside = script.replace(/<<'\\''__FLEET_SC_BODY__'\\''[\s\S]*?\n__FLEET_SC_BODY__/, '');
+      assert.notEqual(outside, script, `${id}: the doctor body sits in the job's run.sh heredoc`);
+      assert.doesNotMatch(outside, /"\$_claude" doctor/, id);
+    } else {
+      assert.doesNotMatch(script, /launchctl/, id);
+    }
+  }
+});
+
+test('Mac selfcheck wrapper: desktop job output comes back; without a desktop session claude is skipped (#156)', POSIX_BASH_ONLY, async (t) => {
+  const bin = mkdtempSync(join(tmpdir(), 'fleet-selfcheck-gui-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const tmp = join(bin, 'tmp');
+  mkdirSync(tmp);
+  writeFileSync(join(bin, 'claude'), '#!/bin/bash\nif [ "$1" = --version ]; then echo "2.1.322 (Claude Code)"; exit 0; fi\necho "Claude Code doctor"\necho "No installation issues found."\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'codex'), '#!/bin/bash\necho \'{"checks":{"a":{"id":"a","status":"ok"}}}\'\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'config.toml'), 'model = "m"\n');
+  // Stand-in for launchctl: `bootstrap` starts the plist's command in the background like RunAtLoad does.
+  writeFileSync(join(bin, 'launchctl'), [
+    '#!/bin/bash',
+    'echo "$*" >> "$FAKE_LAUNCHCTL_LOG"',
+    'case "$1" in',
+    '  bootstrap)',
+    '    [ -n "$FAKE_LAUNCHCTL_FAIL" ] && exit 5',
+    '    cmd=$(sed -n \'s|.*<string>-lic</string><string>\\(.*\\)</string></array>.*|\\1|p\' "$3" | sed \'s/&amp;/\\&/g\')',
+    '    bash -c "$cmd" </dev/null >/dev/null 2>&1 &',
+    '    exit 0 ;;',
+    'esac',
+    'exit 0',
+  ].join('\n') + '\n', { mode: 0o755 });
+  const log = join(bin, 'launchctl.log');
+  const script = buildMacGuiSelfcheckScript(
+    buildSelfcheckScript({ os: 'darwin' }),
+    buildSelfcheckScript({ os: 'darwin', tools: ['codex'] }),
+    { waitS: 15, shell: 'bash' },
+  );
+  const run = (extra) => spawnSync('bash', ['-c', script], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: bin, CODEX_HOME: bin, TMPDIR: tmp, FAKE_LAUNCHCTL_LOG: log, ...extra },
+    timeout: 30_000,
+  });
+  const judges = await loadSelfcheckJudges();
+  const mac = FLEET_DEVICES.find((d) => d.id === 'm3max');
+
+  const ok = run({});
+  assert.equal(ok.status, 0, ok.stderr);
+  const sections = parseSelfcheckOutput(ok.stdout);
+  assert.equal(sections.claude.rc, '0');
+  assert.match(sections.claude.output, /Claude Code doctor/);
+  assert.equal(sections.codex.rc, '0');
+  assert.equal(evaluateDeviceSelfcheck(mac, sections, { judges }).tools.claude.status, 'pass');
+  const calls = readFileSync(log, 'utf8');
+  assert.match(calls, /^bootstrap gui\/\d+ .*job\.plist$/m);
+  assert.match(calls, /^bootout gui\/\d+\/com\.praise\.fleet-selfcheck\./m, 'the one-shot job is removed');
+
+  rmSync(log);
+  const noGui = run({ FAKE_LAUNCHCTL_FAIL: '1' });
+  assert.equal(noGui.status, 0, noGui.stderr);
+  const fallback = parseSelfcheckOutput(noGui.stdout);
+  assert.equal(fallback.claude.rc, SELFCHECK_NOGUI_RC);
+  assert.equal(fallback.claudeversion, undefined, 'claude is not run at all without a desktop session');
+  assert.equal(fallback.codex.rc, '0');
+  const judged = evaluateDeviceSelfcheck(mac, fallback, { judges });
+  assert.equal(judged.tools.claude.status, 'skip');
+  assert.match(judged.tools.claude.reason, /没有登录桌面/);
+  assert.equal(summarizeFleetSelfcheck({ m3max: judged }).selfcheck.m3max.status, 'pass');
+  assert.deepEqual(readdirSync(tmp), [], 'the temp job directory is removed');
 });
 
 test('sync-fleet --help prints usage and exits 0 without syncing; selfcheck is a CLI mode', () => {

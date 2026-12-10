@@ -946,6 +946,49 @@ export function buildSelfcheckScript({
   return lines.join('\n');
 }
 
+/** Seconds the Mac wrapper waits for the desktop job; stays under SELFCHECK_SSH_TIMEOUT_MS. */
+export const SELFCHECK_GUI_WAIT_S = 135;
+/** Claude section rc when the Mac has no desktop session to run `claude doctor` in. */
+export const SELFCHECK_NOGUI_RC = 'nogui';
+
+/**
+ * macOS wrapper around buildSelfcheckScript (#156). `claude doctor` always test-writes the login keychain with
+ * `security -i`; in an SSH session that keychain is locked with user interaction disallowed, and macOS answers the
+ * failed write with a desktop dialog ("找不到用于储存 … 的钥匙串"). So the body runs as a one-shot LaunchAgent in the
+ * user's desktop (gui) domain, where the login keychain is unlocked; the wrapper waits for it, prints its output and
+ * removes the job. With no desktop session (bootstrap fails), `claude doctor` is not run at all: the claude section
+ * reports SELFCHECK_NOGUI_RC and `fallbackBody` (the other tools) runs directly.
+ */
+export function buildMacGuiSelfcheckScript(body, fallbackBody, { waitS = SELFCHECK_GUI_WAIT_S, shell = '/bin/zsh' } = {}) {
+  const run = `${shell} "$_g_dir/run.sh" >"$_g_dir/out" 2>&amp;1; : >"$_g_dir/done"`;
+  return [
+    '_g_dir=$(mktemp -d "${TMPDIR:-/tmp}/fleet-selfcheck.XXXXXX") || exit 1',
+    '_g_uid=$(id -u)',
+    '_g_label="com.praise.fleet-selfcheck.${_g_dir##*.}"',
+    "cat > \"$_g_dir/run.sh\" <<'__FLEET_SC_BODY__'",
+    body,
+    '__FLEET_SC_BODY__',
+    'cat > "$_g_dir/job.plist" <<__FLEET_SC_PLIST__',
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0"><dict>',
+    '<key>Label</key><string>$_g_label</string>',
+    `<key>ProgramArguments</key><array><string>${shell}</string><string>-lic</string><string>${run}</string></array>`,
+    '<key>RunAtLoad</key><true/>',
+    '</dict></plist>',
+    '__FLEET_SC_PLIST__',
+    'if launchctl bootstrap "gui/$_g_uid" "$_g_dir/job.plist" >/dev/null 2>&1; then',
+    `  _g_i=0; while [ ! -e "$_g_dir/done" ] && [ "$_g_i" -lt ${waitS} ]; do sleep 1; _g_i=$((_g_i + 1)); done`,
+    '  launchctl bootout "gui/$_g_uid/$_g_label" >/dev/null 2>&1',
+    '  cat "$_g_dir/out" 2>/dev/null',
+    'else',
+    `  printf '%s\\n\\n%s\\n' "${SELFCHECK_MARK} begin claude" "${SELFCHECK_MARK} end claude ${SELFCHECK_NOGUI_RC}"`,
+    fallbackBody,
+    'fi',
+    'rm -rf "$_g_dir"',
+  ].join('\n');
+}
+
 /** Splits the marker-delimited selfcheck stdout into { claude, codex, codexconfig } sections. */
 export function parseSelfcheckOutput(stdout) {
   const sections = {};
@@ -969,6 +1012,9 @@ function capIssue(text) {
 function evaluateClaudeSection(section, versionSection, judges) {
   if (!section) return { status: 'fail', issues: ['自检没有返回 claude 结果'] };
   if (section.rc === 'missing') return { status: 'fail', issues: ['找不到 claude 命令（应安装）'] };
+  if (section.rc === SELFCHECK_NOGUI_RC) {
+    return { status: 'skip', reason: '这台 Mac 没有登录桌面，没跑 claude doctor（远程会话里跑会弹钥匙串窗口）' };
+  }
   const version = versionSection && versionSection.rc === '0' ? versionSection.output.trim().split(/\r?\n/, 1)[0] : '';
   const used = { bin: section.bin, version: version || '未知' };
   if (isTimeoutRc(section.rc)) {
@@ -1127,7 +1173,11 @@ function readExpectedCodexModel() {
 async function runSelfcheckOnDeviceAsync(dev, selfId, execFile, { expectedModel, judges }) {
   const tools = SELFCHECK_TOOLS.filter((t) => !dev.selfcheckSkip?.[t]);
   if (tools.length === 0) return evaluateDeviceSelfcheck(dev, {}, { expectedModel, judges });
-  const body = buildSelfcheckScript({ os: dev.os, tools });
+  let body = buildSelfcheckScript({ os: dev.os, tools });
+  if (dev.os === 'darwin' && tools.includes('claude')) {
+    const rest = tools.filter((t) => t !== 'claude');
+    body = buildMacGuiSelfcheckScript(body, buildSelfcheckScript({ os: dev.os, tools: rest }));
+  }
   const options = { timeout: SELFCHECK_SSH_TIMEOUT_MS };
   let res;
   if (dev.id === selfId) res = await execFile('zsh', ['-lic', body], options);
