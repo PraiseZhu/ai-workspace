@@ -965,6 +965,17 @@ export function buildMacGuiSelfcheckScript(body, fallbackBody, { waitS = SELFCHE
     '_g_dir=$(mktemp -d "${TMPDIR:-/tmp}/fleet-selfcheck.XXXXXX") || exit 1',
     '_g_uid=$(id -u)',
     '_g_label="com.praise.fleet-selfcheck.${_g_dir##*.}"',
+    // Cleanup also runs when the SSH link drops (HUP), on Ctrl-C (INT) or kill (TERM): otherwise the job stays
+    // loaded in the gui domain and the temp dir (with the doctor output) stays on disk.
+    '_g_booted=0',
+    'fleet_sc_gui_cleanup() {',
+    '  if [ "$_g_booted" = 1 ]; then launchctl bootout "gui/$_g_uid/$_g_label" >/dev/null 2>&1; _g_booted=0; fi',
+    '  rm -rf "$_g_dir"',
+    '}',
+    'trap fleet_sc_gui_cleanup EXIT',
+    "trap 'fleet_sc_gui_cleanup; trap - EXIT; exit 129' HUP",
+    "trap 'fleet_sc_gui_cleanup; trap - EXIT; exit 130' INT",
+    "trap 'fleet_sc_gui_cleanup; trap - EXIT; exit 143' TERM",
     "cat > \"$_g_dir/run.sh\" <<'__FLEET_SC_BODY__'",
     body,
     '__FLEET_SC_BODY__',
@@ -978,14 +989,15 @@ export function buildMacGuiSelfcheckScript(body, fallbackBody, { waitS = SELFCHE
     '</dict></plist>',
     '__FLEET_SC_PLIST__',
     'if launchctl bootstrap "gui/$_g_uid" "$_g_dir/job.plist" >/dev/null 2>&1; then',
+    '  _g_booted=1',
     `  _g_i=0; while [ ! -e "$_g_dir/done" ] && [ "$_g_i" -lt ${waitS} ]; do sleep 1; _g_i=$((_g_i + 1)); done`,
-    '  launchctl bootout "gui/$_g_uid/$_g_label" >/dev/null 2>&1',
+    '  launchctl bootout "gui/$_g_uid/$_g_label" >/dev/null 2>&1; _g_booted=0',
     '  cat "$_g_dir/out" 2>/dev/null',
     'else',
     `  printf '%s\\n\\n%s\\n' "${SELFCHECK_MARK} begin claude" "${SELFCHECK_MARK} end claude ${SELFCHECK_NOGUI_RC}"`,
     fallbackBody,
     'fi',
-    'rm -rf "$_g_dir"',
+    'fleet_sc_gui_cleanup',
   ].join('\n');
 }
 

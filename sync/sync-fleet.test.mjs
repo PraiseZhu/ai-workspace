@@ -2037,6 +2037,7 @@ test('Mac selfcheck wrapper: desktop job output comes back; without a desktop se
     'case "$1" in',
     '  bootstrap)',
     '    [ -n "$FAKE_LAUNCHCTL_FAIL" ] && exit 5',
+    '    [ -n "$FAKE_LAUNCHCTL_HANG" ] && exit 0',
     '    cmd=$(sed -n \'s|.*<string>-lic</string><string>\\(.*\\)</string></array>.*|\\1|p\' "$3" | sed \'s/&amp;/\\&/g\')',
     '    bash -c "$cmd" </dev/null >/dev/null 2>&1 &',
     '    exit 0 ;;',
@@ -2080,6 +2081,26 @@ test('Mac selfcheck wrapper: desktop job output comes back; without a desktop se
   assert.match(judged.tools.claude.reason, /没有登录桌面/);
   assert.equal(summarizeFleetSelfcheck({ m3max: judged }).selfcheck.m3max.status, 'pass');
   assert.deepEqual(readdirSync(tmp), [], 'the temp job directory is removed');
+
+  // Review P2: the SSH link dropping (HUP) or a kill (INT / TERM) while waiting must still bootout the job and
+  // remove the temp dir. The job never finishes here, so the wrapper is mid-wait when the signal arrives.
+  for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
+    rmSync(log, { force: true });
+    const child = spawn('bash', ['-c', script], {
+      env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: bin, CODEX_HOME: bin, TMPDIR: tmp, FAKE_LAUNCHCTL_LOG: log, FAKE_LAUNCHCTL_HANG: '1' },
+      stdio: 'ignore',
+    });
+    const deadline = Date.now() + 10_000;
+    while (!(existsSync(log) && readFileSync(log, 'utf8').includes('bootstrap')) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(existsSync(log), `${signal}: wrapper reached bootstrap`);
+    child.kill(signal);
+    const [exitCode] = await once(child, 'exit');
+    assert.equal(exitCode, code, signal);
+    assert.match(readFileSync(log, 'utf8'), /^bootout gui\/\d+\/com\.praise\.fleet-selfcheck\./m, `${signal}: job is booted out`);
+    assert.deepEqual(readdirSync(tmp), [], `${signal}: temp job directory is removed`);
+  }
 });
 
 test('sync-fleet --help prints usage and exits 0 without syncing; selfcheck is a CLI mode', () => {
