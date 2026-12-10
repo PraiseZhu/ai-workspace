@@ -1286,3 +1286,49 @@ test('G6 timeout on the real fleet-pr-test.sh: stub ssh and background send are 
   // fleet-pr-test.sh exits through its EXIT cleanup on TERM, so its temp work dir (under TMPDIR) is removed.
   assert.deepEqual(readdirSync(root).filter((name) => name.startsWith('fleet-pr-test.')), [], 'fleet-pr-test work dir left behind');
 });
+
+test('G3 desktop.security.enforcement (#145 SC7): the "history was unavailable" warning is a local runtime state; fail/error or another summary still fails', () => {
+  const unavailable = 'recent macos security enforcement history was unavailable';
+  const judge = (overrides = {}) => evaluateCodexDoctorOutput(
+    {
+      overallStatus: 'warning',
+      checks: {
+        'config.load': { id: 'config.load', status: 'ok', summary: 'config loaded' },
+        'desktop.security.enforcement': {
+          id: 'desktop.security.enforcement',
+          status: 'warning',
+          summary: unavailable,
+          details: {},
+          remediation: 'check access to macos unified security logs and rerun codex doctor',
+          ...overrides,
+        },
+      },
+    },
+    { configTomlText: 'model = "gpt-6.2-sol"\n', expectedModel: 'gpt-6.2-sol' },
+  );
+
+  // M3 MAX, 2026-12-10, verbatim
+  const allowed = judge();
+  assert.equal(allowed.status, 'pass', allowed.reason);
+  assert.deepEqual(allowed.ignoredRuntimeChecks, [{ id: 'desktop.security.enforcement', status: 'warning', summary: unavailable }]);
+  assert.deepEqual(allowed.nonNetworkFailures, []);
+  assert.ok(!allowed.ignoredNetworkChecks.includes('desktop.security.enforcement'));
+  assert.match(allowed.reason, /本机运行态告警不判失败: desktop\.security\.enforcement/);
+
+  for (const overrides of [
+    { status: 'fail' },
+    { status: 'error' },
+    { summary: 'the desktop application failed macos security assessments' },
+    { summary: `${unavailable} (partial)` },
+  ]) {
+    const rejected = judge(overrides);
+    assert.equal(rejected.status, 'fail', JSON.stringify(overrides));
+    assert.deepEqual(rejected.ignoredRuntimeChecks, [], JSON.stringify(overrides));
+    assert.ok(rejected.issues.some((i) => i.startsWith('desktop.security.enforcement: ')), JSON.stringify(overrides));
+  }
+  // Same exact wording under another check id is not covered.
+  const otherId = evaluateCodexDoctorOutput({
+    checks: { 'desktop.other': { id: 'desktop.other', status: 'warning', summary: unavailable } },
+  });
+  assert.equal(otherId.status, 'fail');
+});

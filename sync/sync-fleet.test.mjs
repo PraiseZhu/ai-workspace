@@ -1852,6 +1852,35 @@ test('selfcheck judges Codex: missing binary, config warnings, other warnings, w
   assert.equal(judge({ claudeRc: '137', claude: 'Checking Remote Control eligibility…' }).claude.status, 'fail');
 });
 
+test('selfcheck (#145 SC7): a Mac whose codex doctor cannot read the macOS security log stays pass, keeps a note, fleet is OK', async () => {
+  const unavailable = 'recent macos security enforcement history was unavailable';
+  const codex = (extra) => codexDoctorJson({ 'desktop.security.enforcement': { id: 'desktop.security.enforcement', details: {}, ...extra } });
+  const report = await runSelfcheckOnly({
+    selfId: 'fixture',
+    execFile: fakeFleetSelfcheckExec({ m3max: { codex: codex({ status: 'warning', summary: unavailable }) } }),
+    sleep: async () => {},
+  });
+  assert.equal(report.status, 'OK', report.alerts.join('\n'));
+  assert.deepEqual(report.alerts, []);
+  assert.equal(report.selfcheck.m3max.status, 'pass');
+  assert.equal(report.selfcheck.m3max.tools.codex.status, 'pass');
+  assert.ok(
+    report.selfcheck.m3max.tools.codex.notes.includes(`desktop.security.enforcement: warning (${unavailable})`),
+    JSON.stringify(report.selfcheck.m3max.tools.codex),
+  );
+
+  const failed = await runSelfcheckOnly({
+    selfId: 'fixture',
+    execFile: fakeFleetSelfcheckExec({
+      m3max: { codex: codex({ status: 'warning', summary: 'the desktop application failed macos security assessments' }) },
+    }),
+    sleep: async () => {},
+  });
+  assert.equal(failed.status, 'ATTENTION');
+  assert.equal(failed.selfcheck.m3max.tools.codex.status, 'fail');
+  assert.ok(failed.alerts.some((a) => a.includes('m3max') && a.includes('desktop.security.enforcement')), failed.alerts.join('\n'));
+});
+
 test('selfcheck-only entry: 5 healthy devices are OK with PC codex skipped for a reason, and never touch harness', async () => {
   const seen = [];
   const report = await runSelfcheckOnly({ selfId: 'fixture', execFile: fakeFleetSelfcheckExec({}, seen), sleep: async () => {} });

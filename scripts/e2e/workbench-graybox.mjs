@@ -374,6 +374,11 @@ export function extractTomlTopLevelString(tomlText, keyName) {
 }
 
 const CODEX_UPDATES_LOCAL_OK_SUMMARY = 'update configuration is locally consistent';
+// #145 SC7: on macOS `codex doctor` sometimes cannot read the unified security log and reports this exact warning;
+// seconds later the same check is ok. It is a local runtime state, not a config problem, so it is recorded, not failed.
+const CODEX_RUNTIME_ONLY_WARNINGS = new Map([
+  ['desktop.security.enforcement', 'recent macos security enforcement history was unavailable'],
+]);
 
 function isNetworkOrNon2xxProbeError(probeValue) {
   if (typeof probeValue !== 'string') return false;
@@ -436,6 +441,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
         nonNetworkFailures: [],
         ignoredNetworkChecks: [],
         ignoredUpdateProbes: [],
+        ignoredRuntimeChecks: [],
         topLevelModel: null,
         expectedModel: options.expectedModel ?? null,
         reason: 'codex doctor --json 输出为空',
@@ -451,6 +457,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
         nonNetworkFailures: [],
         ignoredNetworkChecks: [],
         ignoredUpdateProbes: [],
+        ignoredRuntimeChecks: [],
         topLevelModel: null,
         expectedModel: options.expectedModel ?? null,
         reason: `codex doctor --json JSON 解析失败: ${err.message}`,
@@ -466,6 +473,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
       nonNetworkFailures: [],
       ignoredNetworkChecks: [],
       ignoredUpdateProbes: [],
+      ignoredRuntimeChecks: [],
       topLevelModel: null,
       expectedModel: options.expectedModel ?? null,
       reason: 'codex doctor --json 缺少 checks 字段',
@@ -479,6 +487,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
   const nonNetworkFailures = [];
   const ignoredNetworkChecks = [];
   const ignoredUpdateProbes = [];
+  const ignoredRuntimeChecks = [];
   const issues = [];
 
   for (const [key, item] of checkEntries) {
@@ -494,6 +503,10 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
     if (ignoredProbe !== null) {
       ignoredNetworkChecks.push(id);
       ignoredUpdateProbes.push({ id, probe: ignoredProbe });
+      continue;
+    }
+    if (status === 'warning' && CODEX_RUNTIME_ONLY_WARNINGS.get(id) === summary) {
+      ignoredRuntimeChecks.push({ id, status, summary });
       continue;
     }
     if (status !== 'ok' && status !== 'pass') {
@@ -533,6 +546,10 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
     ignoredUpdateProbes.length > 0
       ? `（已放行外网更新探测告警: ${ignoredUpdateProbes.map((u) => `${u.id} [${u.probe}]`).join(', ')}）`
       : '';
+  const runtimeNote =
+    ignoredRuntimeChecks.length > 0
+      ? `（本机运行态告警不判失败: ${ignoredRuntimeChecks.map((r) => `${r.id} [${r.summary}]`).join(', ')}）`
+      : '';
   return {
     status: ok ? 'pass' : 'fail',
     ok,
@@ -540,10 +557,11 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
     nonNetworkFailures,
     ignoredNetworkChecks,
     ignoredUpdateProbes,
+    ignoredRuntimeChecks,
     topLevelModel,
     expectedModel,
     reason: ok
-      ? `codex doctor 非 network.* 检查全部通过${expectedModel ? `，顶层 model=${topLevelModel}` : ''}${updateProbeNote}`
+      ? `codex doctor 非 network.* 检查全部通过${expectedModel ? `，顶层 model=${topLevelModel}` : ''}${updateProbeNote}${runtimeNote}`
       : issues.join('；'),
   };
 }
@@ -1981,6 +1999,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
           expectedModel: g3Eval.expectedModel,
           ignoredNetworkChecks: g3Eval.ignoredNetworkChecks,
           ...(g3Eval.ignoredUpdateProbes.length > 0 ? { ignoredUpdateProbes: g3Eval.ignoredUpdateProbes } : {}),
+          ...(g3Eval.ignoredRuntimeChecks.length > 0 ? { ignoredRuntimeChecks: g3Eval.ignoredRuntimeChecks } : {}),
           nonNetworkFailures: g3Eval.nonNetworkFailures,
           issues: g3Eval.issues,
         },

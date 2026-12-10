@@ -1036,6 +1036,8 @@ function evaluateCodexSection(section, configSection, expectedModel, judges) {
   });
   const byId = new Map(checks.map((c) => [String(c?.id), c]));
   const notes = [];
+  // #145 SC7: G3 already passes this local macOS runtime warning; keep a trace of it on the device.
+  for (const r of verdict.ignoredRuntimeChecks ?? []) notes.push(`${r.id}: ${r.status} (${r.summary})`);
   const runtimeOnly = new Set();
   for (const failure of verdict.nonNetworkFailures) {
     const item = byId.get(failure.id);
