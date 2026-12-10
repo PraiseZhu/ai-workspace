@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   CLAUDE_PERMISSION_RULE_MARKER,
+  detectDefaultDevice,
   diffNormalizedApplySummary,
   evaluateApplyPaths,
   evaluateClaudeDoctorOutput,
@@ -1331,4 +1332,161 @@ test('G3 desktop.security.enforcement (#145 SC7): the "history was unavailable" 
     checks: { 'desktop.other': { id: 'desktop.other', status: 'warning', summary: unavailable } },
   });
   assert.equal(otherId.status, 'fail');
+});
+
+test('G3 isolated-HOME env checks (#152): ignores auth.credentials / installation / updates.status temp-HOME fails and records them; real config errors and real-HOME mode still fail', () => {
+  const validToml = 'model = "gpt-6.2-sol"\napproval_policy = "never"\n';
+  const m4ProTempHomeDoctor = {
+    schemaVersion: 1,
+    overallStatus: 'fail',
+    checks: {
+      'config.load': { id: 'config.load', status: 'ok', summary: 'config loaded' },
+      'mcp.config': { id: 'mcp.config', status: 'ok', summary: 'no MCP servers configured' },
+      'auth.credentials': { id: 'auth.credentials', status: 'fail', summary: 'no Codex credentials were found' },
+      installation: { id: 'installation', status: 'fail', summary: 'npm install -g @openai/codex would update a different install' },
+      'updates.status': { id: 'updates.status', status: 'fail', summary: 'update would target a different npm install' },
+      'network.websocket_reachability': { id: 'network.websocket_reachability', status: 'warning', summary: 'ws failed' },
+    },
+  };
+
+  // In isolated-HOME mode (G3), the 3 temp-HOME environment failures pass and are recorded in ignoredEnvChecks.
+  const isolated = evaluateCodexDoctorOutput(m4ProTempHomeDoctor, {
+    configTomlText: validToml,
+    expectedModel: 'gpt-6.2-sol',
+    isolatedHome: true,
+  });
+  assert.equal(isolated.status, 'pass', isolated.reason);
+  assert.equal(isolated.ok, true);
+  assert.deepEqual(isolated.nonNetworkFailures, []);
+  assert.deepEqual(isolated.issues, []);
+  assert.deepEqual(isolated.ignoredEnvChecks, [
+    { id: 'auth.credentials', status: 'fail', summary: 'no Codex credentials were found' },
+    { id: 'installation', status: 'fail', summary: 'npm install -g @openai/codex would update a different install' },
+    { id: 'updates.status', status: 'fail', summary: 'update would target a different npm install' },
+  ]);
+  assert.match(isolated.reason, /临时 HOME 环境项不判失败/);
+  assert.match(isolated.reason, /auth\.credentials/);
+  assert.match(isolated.reason, /installation/);
+  assert.match(isolated.reason, /updates\.status/);
+
+  // Without isolatedHome (real-HOME selfcheck in sync-fleet.mjs), those 3 failures must STILL fail.
+  const realHome = evaluateCodexDoctorOutput(m4ProTempHomeDoctor, {
+    configTomlText: validToml,
+    expectedModel: 'gpt-6.2-sol',
+  });
+  assert.equal(realHome.status, 'fail');
+  assert.deepEqual(realHome.ignoredEnvChecks, []);
+  assert.deepEqual(
+    realHome.nonNetworkFailures.map((f) => f.id),
+    ['auth.credentials', 'installation', 'updates.status'],
+  );
+
+  // Real config errors must STILL fail even when isolatedHome is true and the 3 env items are present.
+  const badConfig = evaluateCodexDoctorOutput(
+    {
+      ...m4ProTempHomeDoctor,
+      checks: {
+        ...m4ProTempHomeDoctor.checks,
+        'config.load': { id: 'config.load', status: 'fail', summary: 'failed to parse config.toml' },
+      },
+    },
+    { configTomlText: validToml, expectedModel: 'gpt-6.2-sol', isolatedHome: true },
+  );
+  assert.equal(badConfig.status, 'fail');
+  assert.equal(badConfig.nonNetworkFailures.length, 1);
+  assert.equal(badConfig.nonNetworkFailures[0].id, 'config.load');
+  assert.equal(badConfig.ignoredEnvChecks.length, 3);
+
+  // Wrong or missing top-level model must STILL fail under isolatedHome.
+  const wrongModel = evaluateCodexDoctorOutput(m4ProTempHomeDoctor, {
+    configTomlText: 'model = "wrong-model"\n',
+    expectedModel: 'gpt-6.2-sol',
+    isolatedHome: true,
+  });
+  assert.equal(wrongModel.status, 'fail');
+  assert.match(wrongModel.reason, /期望 "gpt-6\.2-sol"/);
+
+  // Different summary or non-fail status on those IDs must NOT be ignored (fail closed).
+  for (const [id, item] of [
+    ['auth.credentials', { id: 'auth.credentials', status: 'fail', summary: 'corrupted auth.json' }],
+    ['installation', { id: 'installation', status: 'fail', summary: 'codex binary is broken' }],
+    ['updates.status', { id: 'updates.status', status: 'fail', summary: 'invalid update channel in config' }],
+    ['auth.credentials', { id: 'auth.credentials', status: 'error', summary: 'no Codex credentials were found' }],
+  ]) {
+    const rejected = evaluateCodexDoctorOutput(
+      {
+        overallStatus: 'fail',
+        checks: {
+          'config.load': { id: 'config.load', status: 'ok', summary: 'config loaded' },
+          [id]: item,
+        },
+      },
+      { configTomlText: validToml, expectedModel: 'gpt-6.2-sol', isolatedHome: true },
+    );
+    assert.equal(rejected.status, 'fail', JSON.stringify(item));
+    assert.deepEqual(rejected.ignoredEnvChecks, [], JSON.stringify(item));
+  }
+});
+
+test('G3 integration & device auto-detect (#152): graybox passes M4 PRO temp-HOME doctor output, records ignoredEnvChecks, and resolves default device from host', (t) => {
+  const root = makeTempDir(t, 'graybox-g3-m4pro-');
+  const repoDir = createMockAiWorkspaceRepo(root, {
+    prFiles: [{ path: 'global-rules/note.md', content: '# note\n' }],
+  });
+  const m4ProCodexSh = `#!/usr/bin/env bash
+cat <<'EOF'
+{
+  "schemaVersion": 1,
+  "overallStatus": "fail",
+  "checks": {
+    "config.load": { "id": "config.load", "status": "ok", "summary": "config loaded" },
+    "auth.credentials": { "id": "auth.credentials", "status": "fail", "summary": "no Codex credentials were found" },
+    "installation": { "id": "installation", "status": "fail", "summary": "npm install -g @openai/codex would update a different install" },
+    "updates.status": { "id": "updates.status", "status": "fail", "summary": "update would target a different npm install" },
+    "network.websocket_reachability": { "id": "network.websocket_reachability", "status": "warning", "summary": "ws failed" }
+  }
+}
+EOF
+exit 1
+`;
+  const fake = createFakeToolBin(root, {
+    claudeBody: GOOD_CLAUDE_SH,
+    codexBody: m4ProCodexSh,
+  });
+
+  const report = runWorkbenchGraybox({
+    repoDir,
+    kind: 'ai-workspace',
+    base: 'main',
+    host: 'M4-PRO.local',
+    env: { ...process.env, FLEET_SELF_ID: '' },
+    claudeBin: fake.claudeBin,
+    codexBin: fake.codexBin,
+  });
+  assert.equal(report.ok, true, JSON.stringify(report.checks.G3));
+  assert.equal(report.device, 'm4-pro');
+  assert.equal(report.checks.G3.status, 'pass');
+  assert.deepEqual(
+    report.checks.G3.details.ignoredEnvChecks.map((x) => x.id),
+    ['auth.credentials', 'installation', 'updates.status'],
+  );
+
+  // Explicit --device overrides host detection; unknown host falls back to m3max.
+  assert.equal(detectDefaultDevice({ host: 'M4-PRO.local', env: {} }), 'm4-pro');
+  assert.equal(detectDefaultDevice({ host: 'M3MAX.local', env: {} }), 'm3max');
+  assert.equal(detectDefaultDevice({ host: 'unknown-ci-host', env: { FLEET_SELF_ID: 'm2-air' } }), 'm2-air');
+  assert.equal(detectDefaultDevice({ host: 'unknown-ci-host', env: {} }), 'm3max');
+  assert.equal(parseArgs([]).device, null);
+  assert.equal(parseArgs(['--device', 'm1-max']).device, 'm1-max');
+  const fallbackReport = runWorkbenchGraybox({
+    repoDir,
+    kind: 'ai-workspace',
+    base: 'main',
+    host: 'unknown-ci-host',
+    env: { ...process.env, FLEET_SELF_ID: '' },
+    claudeBin: fake.claudeBin,
+    codexBin: fake.codexBin,
+  });
+  assert.equal(fallbackReport.device, 'm3max');
+  assert.equal(fallbackReport.checks.G3.status, 'pass');
 });
