@@ -91,7 +91,7 @@ skill 正文依赖 Claude 专属工具（Orca worker、内置 `Skill` 工具、C
 | 创建 PR | `create-pr` |
 | 进展（消息以进展开头） | `pr-progress`（只汇总本会话负责的总 issue：出进度表和计划变化，表后说卡点和下一步，然后接着推进；只读的是脚本） |
 | 合并（消息就是「合并」，或「合并」后跟 PR 号 / 链接） | `pr-merge`（Mivo 仓 PR 交 Mini 合并伙伴；其他仓 PR 由本会话按原标准自己合，按 `local-review` 档位补齐审查（`praise-review`）或 e2e（`praise-e2e`），无该检查的仓补单审和 e2e，标准见 `rules-lib/pr-discipline.md`「合并」；「合并这两个文件」「合并分支冲突」不触发） |
-| 提交 PR、开 pr | `thread-to-pr`（读 `~/.claude/skills/thread-to-pr/pr.md` 的提交段；本机模式直接提交、开 PR 并跟进。`submit-pr` 已归档，不 invoke、不恢复；提交不等于授权合并） |
+| 提交 PR、开 pr（本机对话）；Slack `@Cindy` 改动需求 | `thread-to-pr`（本机对话说「提交 PR / 开 pr」读 `~/.claude/skills/thread-to-pr/pr.md` 本机模式，补齐准备包后直接提交、开 PR 并跟进；Slack `@Cindy` 改动需求走 Slack 模式转交 BUILD 主会话，不再等「开 pr」。`submit-pr` 已归档，不 invoke、不恢复；提交不等于授权合并） |
 | 提交代码 github、commit github、提交 github | `commit-github` |
 | 同步项目 github | `sync-github` |
 | 部署 live、deploy live、sync live | `deploy-live` |
