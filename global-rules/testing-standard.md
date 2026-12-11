@@ -45,7 +45,7 @@
    - **测完核对目标仍在**：断言假家目录和哨兵文件还在（测拦截时），真实家目录 `os.homedir()` 也还在；最后只删本次 `mktemp -d` 建的临时目录。
    - **不用 heredoc 写**：含这类命令的测试文件和脚本用文件写入工具（Write/Edit）落盘，不用 shell heredoc。结束标记撞上正文时，后面的样例会被当成命令在真实终端执行。
 
-   判据：用例跑完后哨兵文件或真实家目录缺失，或测试里出现不经假 HOME 的真实删除，即判失败。可照抄的假 HOME 写法（Node 测试）：
+   判据：子进程未启动（`error` 非空）或被信号终止（`status` 为 `null`）、用例跑完后哨兵文件或真实家目录缺失，或测试里出现不经假 HOME 的真实删除，即判失败。可照抄的假 HOME 写法（Node 测试）：
 
    ```js
    import assert from 'node:assert/strict';
@@ -64,6 +64,9 @@
    try {
      const run = spawnSync('zsh', ['-c', command],
        { env: { ...process.env, HOME: fakeHome }, encoding: 'utf8' });
+     assert.ifError(run.error); // 子进程必须成功启动（防 ENOENT 等假通过）
+     assert.equal(run.signal, null); // 未被信号终止
+     assert.notEqual(run.status, null); // 必须拿到数字退出码
      assert.notEqual(run.status, 0); // 测拦截：期望被拒
      assert.ok(existsSync(sentinel)); // 目标仍在
      assert.ok(existsSync(homedir())); // 真实家目录仍在
