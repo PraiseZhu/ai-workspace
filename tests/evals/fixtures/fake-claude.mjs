@@ -26,5 +26,13 @@ if (!process.env.CLAUDE_CONFIG_DIR || !fs.existsSync(path.join(process.env.CLAUD
   process.stderr.write('fake-claude: CLAUDE_CONFIG_DIR copy missing\n');
   process.exit(3);
 }
+if (process.env.FAKE_CLAUDE_REQUIRE_OAUTH) {
+  const leaked = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'].filter((key) => process.env[key]);
+  const settings = JSON.parse(fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'settings.json'), 'utf8'));
+  if (!process.env.CLAUDE_CODE_OAUTH_TOKEN || leaked.length || 'apiKeyHelper' in settings) {
+    process.stderr.write(`fake-claude: oauth login expected (leaked: ${leaked.join(',') || 'none'})\n`);
+    process.exit(3);
+  }
+}
 if (process.env.FAKE_CLAUDE_TOUCH) fs.writeFileSync(path.join(process.cwd(), process.env.FAKE_CLAUDE_TOUCH), 'x');
 process.stdout.write(fs.readFileSync(process.env.FAKE_CLAUDE_STREAM, 'utf8'));

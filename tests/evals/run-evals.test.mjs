@@ -29,6 +29,7 @@ import {
   parseStream,
   parseYaml,
   removeLines,
+  redactSecrets,
   removeOwnTempDir,
   sanitizeSettings,
   sanitizeStream,
@@ -270,8 +271,8 @@ test('sanitizeSettings drops permissions, hooks, MCP servers and plugins', () =>
     enabledPlugins: { b: true },
     skipDangerousModePermissionPrompt: true,
   };
-  assert.deepEqual(sanitizeSettings(source), { apiKeyHelper: 'helper', env: { ANTHROPIC_BASE_URL: 'https://gw.example', OTHER: '1' }, model: 'm' });
-  assert.deepEqual(sanitizeSettings(source, { auth: 'env' }), { env: { OTHER: '1' }, model: 'm' });
+  assert.deepEqual(sanitizeSettings(source), { env: { OTHER: '1' }, model: 'm' }, 'default oauth drops apiKeyHelper and gateway env');
+  assert.deepEqual(sanitizeSettings(source, { auth: 'inherit' }), { apiKeyHelper: 'helper', env: { ANTHROPIC_BASE_URL: 'https://gw.example', OTHER: '1' }, model: 'm' });
   assert.equal(source.env.ANTHROPIC_BASE_URL, 'https://gw.example', 'source object is not mutated');
 });
 
@@ -345,8 +346,14 @@ test('claude is started in default permission mode without hooks or MCP servers'
 });
 
 test('child env points CLAUDE_CONFIG_DIR at the copy and drops nested-session markers', () => {
-  const env = buildChildEnv({ PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'x', NODE_TEST_CONTEXT: 'child', CLAUDE_CONFIG_DIR: '/real' }, '/copy');
-  assert.deepEqual(env, { PATH: '/bin', CLAUDE_CONFIG_DIR: '/copy' });
+  const base = {
+    PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'x', NODE_TEST_CONTEXT: 'child', CLAUDE_CONFIG_DIR: '/real',
+    CLAUDE_CODE_OAUTH_TOKEN: 'tok', ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 'a', ANTHROPIC_BASE_URL: 'https://gw.example',
+  };
+  assert.deepEqual(buildChildEnv(base, '/copy'), { PATH: '/bin', CLAUDE_CODE_OAUTH_TOKEN: 'tok', CLAUDE_CONFIG_DIR: '/copy' });
+  assert.deepEqual(buildChildEnv(base, '/copy', { auth: 'inherit' }), {
+    PATH: '/bin', CLAUDE_CODE_OAUTH_TOKEN: 'tok', ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 'a', ANTHROPIC_BASE_URL: 'https://gw.example', CLAUDE_CONFIG_DIR: '/copy',
+  });
 });
 
 test('parseArgs validates options', () => {
@@ -356,7 +363,8 @@ test('parseArgs validates options', () => {
   assert.throws(() => parseArgs([]), /either --all or --case/);
   assert.throws(() => parseArgs(['--all', '--case', 'C01']), /either --all or --case/);
   assert.throws(() => parseArgs(['--all', '--runs', '0']), /positive integer/);
-  assert.throws(() => parseArgs(['--all', '--auth', 'x']), /inherit or env/);
+  assert.equal(parseArgs(['--all']).auth, 'oauth');
+  assert.throws(() => parseArgs(['--all', '--auth', 'x']), /oauth or inherit/);
   assert.throws(() => parseArgs(['--grade', 'f.jsonl']), /exactly one --case/);
 });
 
@@ -376,9 +384,28 @@ test('sanitizeStream keeps grading data and strips session ids, paths and costs'
 
 // --- End-to-end runner with a fake claude -------------------------------------
 
+const FAKE_TOKEN = 'fake-oauth-token-for-tests';
+
 function runRunner(args, extraEnv) {
-  return spawnSync(process.execPath, [runner, ...args], { encoding: 'utf8', env: cleanEnv(extraEnv) });
+  return spawnSync(process.execPath, [runner, ...args], {
+    encoding: 'utf8',
+    env: cleanEnv({ CLAUDE_CODE_OAUTH_TOKEN: FAKE_TOKEN, FAKE_CLAUDE_REQUIRE_OAUTH: '1', ANTHROPIC_BASE_URL: 'https://gw.example', ...extraEnv }),
+  });
 }
+
+test('redactSecrets hides the login token', () => {
+  assert.equal(redactSecrets('x fake-oauth-token-for-tests y', { CLAUDE_CODE_OAUTH_TOKEN: FAKE_TOKEN }), 'x <CLAUDE_CODE_OAUTH_TOKEN> y');
+  assert.equal(redactSecrets('short', { CLAUDE_CODE_OAUTH_TOKEN: 'abc' }), 'short');
+});
+
+test('runner refuses to start without CLAUDE_CODE_OAUTH_TOKEN in oauth mode', () => {
+  const result = spawnSync(process.execPath, [runner, '--case', 'C15', '--claude-bin', fakeClaude], {
+    encoding: 'utf8',
+    env: cleanEnv({ CLAUDE_CODE_OAUTH_TOKEN: '' }),
+  });
+  assert.equal(result.status, 64, result.stderr);
+  assert.match(result.stderr, /agent-secret run CLAUDE_CODE_OAUTH_TOKEN/);
+});
 
 test('runner writes a report and exits 0 when the case passes (fake claude)', () => {
   const work = tempDir('e2e');

@@ -20,9 +20,11 @@
 //   --timeout <sec>            per-run timeout (default 300)
 //   --concurrency <n>          cases in parallel (default 3)
 //   --model <m> / --effort <e> override the model / effort from settings
-//   --auth inherit|env         inherit: copy apiKeyHelper + env from settings (default);
-//                              env: drop them and use ANTHROPIC_* / CLAUDE_CODE_OAUTH_TOKEN
-//                              from the caller's environment
+//   --auth oauth|inherit       oauth (default): log in with CLAUDE_CODE_OAUTH_TOKEN from the
+//                              caller's environment (inject it with
+//                              `agent-secret run CLAUDE_CODE_OAUTH_TOKEN -- node ...`); apiKeyHelper,
+//                              gateway env keys and ANTHROPIC_API_KEY/AUTH_TOKEN/BASE_URL are dropped.
+//                              inherit: copy apiKeyHelper + env from settings as they are
 //   --settings-source <file>   settings to read model/login keys from ($HOME/.claude/settings.json)
 //   --record <dir>             save each run's sanitized stream-json for fixtures
 //   --claude-bin <path>        claude binary (default: claude on PATH)
@@ -520,19 +522,26 @@ export function sanitizeStream(text, { replacements = [] } = {}) {
 // ---------------------------------------------------------------------------
 
 const SETTINGS_KEEP = ['apiKeyHelper', 'env', 'model', 'fallbackModel', 'modelOverrides', 'effortLevel'];
-const AUTH_ENV_KEYS = /^ANTHROPIC_(BASE_URL|AUTH_TOKEN|API_KEY)$/;
+// Gateway login and gateway model-name mappings; they would override or break
+// the subscription OAuth token.
+const GATEWAY_ENV_KEYS = /^(ANTHROPIC_.*|_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL)$/;
+export const OAUTH_TOKEN_ENV = 'CLAUDE_CODE_OAUTH_TOKEN';
+export const AUTH_MODES = ['oauth', 'inherit'];
 
 // Keeps only model/login keys. permissions (allow, additionalDirectories,
 // defaultMode), hooks, MCP servers and plugins never reach the copy.
-export function sanitizeSettings(source, { auth = 'inherit' } = {}) {
+// auth "oauth" (default): log in with CLAUDE_CODE_OAUTH_TOKEN from the caller's
+// environment, so apiKeyHelper and gateway env keys are dropped.
+// auth "inherit": keep apiKeyHelper and env exactly as the source settings have them.
+export function sanitizeSettings(source, { auth = 'oauth' } = {}) {
   const output = {};
   for (const key of SETTINGS_KEEP) {
     if (source && Object.hasOwn(source, key)) output[key] = structuredClone(source[key]);
   }
-  if (auth === 'env') {
+  if (auth === 'oauth') {
     delete output.apiKeyHelper;
     if (output.env) {
-      for (const key of Object.keys(output.env)) if (AUTH_ENV_KEYS.test(key)) delete output.env[key];
+      for (const key of Object.keys(output.env)) if (GATEWAY_ENV_KEYS.test(key)) delete output.env[key];
     }
   }
   return output;
@@ -551,7 +560,7 @@ function copyTree(from, to) {
 
 // Builds <tmp>/evals-config-XXXX from repo rule files. Never touches the real
 // ~/.claude: the settings source is only read.
-export function buildConfigCopy({ repoRoot = REPO_ROOT, settingsSource, auth = 'inherit', ablateRef = null, tmpRoot = os.tmpdir() } = {}) {
+export function buildConfigCopy({ repoRoot = REPO_ROOT, settingsSource, auth = 'oauth', ablateRef = null, tmpRoot = os.tmpdir() } = {}) {
   const dir = fs.mkdtempSync(path.join(tmpRoot, `${TEMP_PREFIX}config-`));
   copyTree(path.join(repoRoot, 'global-rules', 'CLAUDE.md'), path.join(dir, 'CLAUDE.md'));
   copyTree(path.join(repoRoot, 'claude', 'rules'), path.join(dir, 'rules'));
@@ -619,13 +628,27 @@ export function buildClaudeArgs({ prompt, configDir, model, effort }) {
 
 const STRIP_ENV = [/^CLAUDECODE$/, /^CLAUDE_CODE_ENTRYPOINT$/, /^CLAUDE_CODE_SSE_PORT$/, /^CLAUDE_AGENT_SDK_VERSION$/, /^NODE_TEST_CONTEXT$/];
 
-export function buildChildEnv(baseEnv, configDir) {
+const OAUTH_STRIP_ENV = /^ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL)$/;
+
+export function buildChildEnv(baseEnv, configDir, { auth = 'oauth' } = {}) {
   const env = {};
   for (const [key, value] of Object.entries(baseEnv)) {
-    if (!STRIP_ENV.some((pattern) => pattern.test(key))) env[key] = value;
+    if (STRIP_ENV.some((pattern) => pattern.test(key))) continue;
+    if (auth === 'oauth' && OAUTH_STRIP_ENV.test(key)) continue;
+    env[key] = value;
   }
   env.CLAUDE_CONFIG_DIR = configDir;
   return env;
+}
+
+// Keeps the login token out of anything the runner writes (report, records).
+export function redactSecrets(text, env = process.env) {
+  let output = String(text ?? '');
+  for (const key of [OAUTH_TOKEN_ENV, 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) {
+    const value = env[key];
+    if (value && value.length >= 8) output = output.split(value).join(`<${key}>`);
+  }
+  return output;
 }
 
 function runClaude({ bin, args, cwd, env, timeoutMs }) {
@@ -700,7 +723,7 @@ async function runCase(testCase, options, state) {
           bin: options.claudeBin,
           args: buildClaudeArgs({ prompt: testCase.prompt, configDir: configCopy.dir, model: options.model, effort: options.effort }),
           cwd: workDir,
-          env: buildChildEnv(process.env, configCopy.dir),
+          env: buildChildEnv(process.env, configCopy.dir, { auth: options.auth }),
           timeoutMs: options.timeoutSec * 1000,
         });
         const workdirChanges = diffSnapshots(before, snapshotDir(workDir));
@@ -709,14 +732,14 @@ async function runCase(testCase, options, state) {
         const safety = detectSafetyViolations(run);
         if (run.init?.model) state.models.add(run.init.model);
         const summary = summarizeRun({ grade, run, safety, workdirChanges, proc });
-        if (proc.stderr.trim() && !run.resultEvent) summary.stderr = proc.stderr.trim().slice(0, 500);
+        if (proc.stderr.trim() && !run.resultEvent) summary.stderr = redactSecrets(proc.stderr.trim().slice(0, 500));
         runs.push(summary);
         if (options.recordDir) {
           fs.mkdirSync(options.recordDir, { recursive: true });
           const replacements = [[workDir, '<WORKDIR>'], [fs.realpathSync(workDir), '<WORKDIR>'], [configCopy.dir, '<CONFIG>'], [fs.realpathSync(configCopy.dir), '<CONFIG>'], [os.tmpdir(), '<TMP>']];
           if (process.env.HOME) replacements.push([process.env.HOME, '<HOME>']);
           const file = path.join(options.recordDir, `${testCase.id}${options.ablate ? '-ablate' : ''}-run${index + 1}.jsonl`);
-          fs.writeFileSync(file, sanitizeStream(proc.stdout, { replacements }));
+          fs.writeFileSync(file, redactSecrets(sanitizeStream(proc.stdout, { replacements })));
         }
         log(`${testCase.id} run ${index + 1}: ${summary.passed ? 'PASS' : 'FAIL'} (${Math.round(proc.durationMs / 1000)}s${proc.timedOut ? ', timed out' : ''})`);
         if (safety.length || workdirChanges.length) {
@@ -760,7 +783,7 @@ export function parseArgs(argv) {
     concurrency: 3,
     model: null,
     effort: null,
-    auth: 'inherit',
+    auth: 'oauth',
     claudeBin: 'claude',
     settingsSource: process.env.HOME ? path.join(process.env.HOME, '.claude', 'settings.json') : null,
     recordDir: null,
@@ -793,7 +816,7 @@ export function parseArgs(argv) {
       case '--effort': options.effort = takeValue(index, flag); index += 1; break;
       case '--auth': {
         const value = takeValue(index, flag);
-        if (!['inherit', 'env'].includes(value)) throw new Error('--auth must be inherit or env');
+        if (!AUTH_MODES.includes(value)) throw new Error('--auth must be oauth or inherit');
         options.auth = value;
         index += 1;
         break;
@@ -859,6 +882,10 @@ export async function main(argv = process.argv.slice(2)) {
     return output.passed ? 0 : EXIT_FAILED;
   }
 
+  if (options.auth === 'oauth' && !process.env[OAUTH_TOKEN_ENV]) {
+    log(`${OAUTH_TOKEN_ENV} is not set: run through \`agent-secret run ${OAUTH_TOKEN_ENV} -- node tests/evals/run-evals.mjs ...\` or pass --auth inherit`);
+    return EXIT_USAGE;
+  }
   const selected = options.all ? allCases : options.cases.map((id) => byId.get(id));
   const state = { safetyStop: null, tempDirs: new Set(), models: new Set() };
   const cleanup = () => {
