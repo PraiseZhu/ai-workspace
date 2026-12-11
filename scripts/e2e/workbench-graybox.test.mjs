@@ -30,6 +30,8 @@ import {
   g6TriggerFiles,
   runG6WindowsDryRun,
   hasHelpHandler,
+  isDiffExplainedByChangedFiles,
+  isSourceOnlyShellLibrary,
   parseArgs,
   runG5EntrySmoke,
   runWorkbenchGraybox,
@@ -1489,4 +1491,79 @@ exit 1
   });
   assert.equal(fallbackReport.device, 'm3max');
   assert.equal(fallbackReport.checks.G3.status, 'pass');
+});
+
+// PraiseZhu/ai-workspace#176 (PR #181): the gh guard changed shell/gh-body-guard.sh, which G1 and G5 did not handle.
+test('G1: a <name>Guard summary diff is explained only by its own shell/<kebab-name>.sh', () => {
+  for (const [field, file] of [
+    ['ghBodyGuard.sha256', 'shell/gh-body-guard.sh'],
+    ['rmGuard.sha256', 'shell/rm-guard.sh'],
+    ['gitGuard.installed', 'shell/git-guard.sh'],
+  ]) {
+    assert.equal(isDiffExplainedByChangedFiles(field, [file, 'tests/x.test.mjs']), true, `${field} by ${file}`);
+  }
+  for (const [field, files] of [
+    ['ghBodyGuard.sha256', ['shell/rm-guard.sh']],
+    ['ghBodyGuard.sha256', ['scripts/gates/pr-body.py', 'tests/gh-flow-guard.test.mjs']],
+    ['rmGuard.sha256', ['shell/gh-body-guard.sh']],
+    ['gitGuard.sha256', ['shell/gh-body-guard.sh', 'shell/rm-guard.sh']],
+  ]) {
+    assert.equal(isDiffExplainedByChangedFiles(field, files), false, `${field} must not be explained by ${files.join(', ')}`);
+  }
+  assert.equal(isDiffExplainedByChangedFiles('ghBodyGuard.sha256', ['shell/gh-body-guard.sh'], 'project-skills'), false);
+  const diff = diffNormalizedApplySummary(
+    { ghBodyGuard: { sha256: 'a' }, rmGuard: { sha256: 'b' } },
+    { ghBodyGuard: { sha256: 'c' }, rmGuard: { sha256: 'd' } },
+    { baseRoots: {}, prRoots: {}, changedFiles: ['shell/gh-body-guard.sh'], kind: 'ai-workspace' },
+  );
+  assert.deepEqual(diff.unexplainedDiffs.map((d) => d.path), ['rmGuard.sha256']);
+});
+
+test('isSourceOnlyShellLibrary: the sourced guards are libraries, runnable scripts are not', () => {
+  for (const rel of ['shell/gh-body-guard.sh', 'shell/rm-guard.sh']) {
+    assert.equal(isSourceOnlyShellLibrary(rel, readFileSync(join(REPO_ROOT, rel), 'utf8')), true, rel);
+  }
+  const lib = 'mylib_check() {\n  case "$1" in\n    --help|h) printf help ;;\n  esac\n}\nunalias mylib 2>/dev/null || true\n';
+  assert.equal(isSourceOnlyShellLibrary('shell/lib.sh', lib), true);
+  for (const [name, src] of [
+    ['shebang', `#!/bin/bash\n${lib}`],
+    ['no functions', 'case "$1" in --help) echo usage ;; esac\n'],
+    ['top-level "$1"', `usage() { echo usage; }\ncase "$1" in --help) usage ;; esac\n`],
+    ['top-level ${1:-}', `usage() { echo usage; }\nif [ "\${1:-}" = --help ]; then usage; fi\n`],
+    ['top-level "$@"', `main() { echo "$1"; }\nmain "$@"\n`],
+    ['top-level shift', `f() { :; }\nshift\n`],
+    ['top-level getopts', `f() { :; }\nwhile getopts h o; do f; done\n`],
+    ['top-level $#', `f() { :; }\n[ $# -gt 0 ] && f\n`],
+    ['unbalanced braces', 'f() {\n  echo "$1"\n'],
+  ]) {
+    assert.equal(isSourceOnlyShellLibrary('scripts/x.sh', src), false, name);
+  }
+  assert.equal(isSourceOnlyShellLibrary('scripts/x.py', lib), false, 'only .sh files');
+});
+
+test('G5: a source-only shell library is syntax-checked and never run with --help; a runnable no-shebang script still is', (t) => {
+  const root = makeTempDir(t, 'graybox-g5-sourced-');
+  const prHome = join(root, 'home-pr');
+  const repoDir = join(root, 'repo');
+  mkdirSync(join(prHome, '.codex'), { recursive: true });
+  const ran = join(root, 'ran.marker');
+  writeExecutable(
+    join(repoDir, 'shell', 'demo-guard.sh'),
+    `# shell/demo-guard.sh: sourced from ~/.zshenv\n: > '${ran}'\n_demo_flag() {\n  case "$1" in\n    --help|h) printf 'help' ;;\n  esac\n}\n`,
+  );
+  const res = runG5EntrySmoke({ repoDir, prHome, kind: 'ai-workspace', changedFiles: ['shell/demo-guard.sh'] });
+  assert.equal(res.status, 'pass', JSON.stringify(res.details));
+  const [entry] = res.details.checked;
+  assert.equal(entry.mode, 'syntax-check');
+  assert.equal(entry.sourceOnly, true);
+  assert.match(entry.reason, /只供 source 的函数库/);
+  assert.equal(existsSync(ran), false, 'the library must never be executed');
+
+  writeExecutable(
+    join(repoDir, 'scripts', 'tool.sh'),
+    'usage() { echo "usage: tool"; }\ncase "${1:-}" in\n  --help) usage; exit 0 ;;\nesac\necho run\n',
+  );
+  const tool = runG5EntrySmoke({ repoDir, prHome, kind: 'ai-workspace', changedFiles: ['scripts/tool.sh'] });
+  assert.equal(tool.status, 'pass', JSON.stringify(tool.details));
+  assert.equal(tool.details.checked[0].mode, 'help-smoke');
 });

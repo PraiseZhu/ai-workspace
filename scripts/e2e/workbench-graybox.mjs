@@ -893,6 +893,13 @@ export function isDiffExplainedByChangedFiles(diffPath, changedFiles, kind = 'ai
 
   const anyMatch = (predicate) => files.some(predicate);
 
+  // Shell guards installed by apply-harness-live report as `<name>Guard` (rmGuard, ghBodyGuard, gitGuard, ...):
+  // only a change to the matching shell/<kebab-name>.sh explains a diff there.
+  if (kind === 'ai-workspace' && /^[a-z][A-Za-z0-9]*Guard$/.test(topField)) {
+    const kebab = topField.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+    return files.includes(`shell/${kebab}.sh`);
+  }
+
   switch (topField) {
     case 'skeletonUpdated':
       return kind === 'ai-workspace' && anyMatch((f) => f.startsWith('workspace-skeleton/'));
@@ -1159,6 +1166,88 @@ export function hasHelpHandler(sourceText) {
   return false;
 }
 
+// Comments dropped, single-quoted text dropped, double-quoted text reduced to the parameter expansions it contains,
+// so brace matching sees only code and "$1" / "$@" inside quotes still count as positional-parameter use.
+function maskShellForStructure(sourceText) {
+  const src = sourceText.replace(/\r\n/g, '\n');
+  let out = '';
+  let i = 0;
+  const len = src.length;
+  while (i < len) {
+    const ch = src[i];
+    if (ch === '\\' && i + 1 < len) {
+      out += '  ';
+      i += 2;
+      continue;
+    }
+    if (ch === '#' && (i === 0 || /[\s;(&|]/.test(src[i - 1]))) {
+      while (i < len && src[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      while (i < len && src[i] !== "'") i += 1;
+      i += 1;
+      out += "''";
+      continue;
+    }
+    if (ch === '"') {
+      let inner = '';
+      i += 1;
+      while (i < len && src[i] !== '"') {
+        if (src[i] === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        inner += src[i];
+        i += 1;
+      }
+      i += 1;
+      const refs = inner.match(/\$(?:\{[^{}]*\}|[0-9@*#?!$-]|[A-Za-z_]\w*)/g) || [];
+      out += `"${refs.join(' ')}"`;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+// A shell file meant only to be sourced (e.g. shell/gh-body-guard.sh): no shebang, defines functions, and outside
+// those function bodies never reads the script's own arguments. Running it with --help does nothing, so G5 only
+// syntax-checks it. A real executable script reads $1 / "$@" / shift / getopts at top level and is not matched.
+export function isSourceOnlyShellLibrary(relPath, sourceText) {
+  if (typeof sourceText !== 'string' || !sourceText) return false;
+  if (sourceText.startsWith('#!')) return false;
+  if (!String(relPath).replace(/\\/g, '/').endsWith('.sh')) return false;
+  const code = maskShellForStructure(sourceText);
+  const fnRe = /(^|[;\n&|])[ \t]*(?:function[ \t]+)?[A-Za-z_][\w-]*[ \t]*\([ \t]*\)[ \t]*\{/g;
+  let outside = '';
+  let last = 0;
+  let found = 0;
+  let m;
+  while ((m = fnRe.exec(code)) !== null) {
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    let j = open;
+    for (; j < code.length; j += 1) {
+      if (code[j] === '{') depth += 1;
+      else if (code[j] === '}') {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    if (depth !== 0) return false;
+    outside += code.slice(last, m.index + m[1].length);
+    last = j + 1;
+    found += 1;
+    fnRe.lastIndex = last;
+  }
+  outside += code.slice(last);
+  if (found === 0) return false;
+  return !/\$(?:[0-9@*#]|\{[#!]?[0-9@*#])|\b(?:shift|getopts)\b/.test(outside);
+}
+
 export function resolveInstalledScriptPath(relPath, { kind, prHome, repoDir }) {
   const norm = String(relPath).replace(/\\/g, '/');
   if (kind === 'project-skills') {
@@ -1302,7 +1391,8 @@ export function runG5EntrySmoke({
     }
 
     const runtime = detectScriptRuntime(rel, sourceText);
-    const supportsHelp = hasHelpHandler(sourceText);
+    const sourceOnly = runtime === 'bash' && isSourceOnlyShellLibrary(rel, sourceText);
+    const supportsHelp = !sourceOnly && hasHelpHandler(sourceText);
 
     if (supportsHelp) {
       const installedStat = statSync(installedPath);
@@ -1418,10 +1508,13 @@ export function runG5EntrySmoke({
         viaInstalled,
         mode: 'syntax-check',
         syntaxCmd,
+        ...(sourceOnly ? { sourceOnly: true } : {}),
         exitCode: res.status,
         status: ok ? 'pass' : 'fail',
         reason: ok
-          ? `无 --help，仅做 ${syntaxCmd} 通过（未执行）`
+          ? sourceOnly
+            ? `只供 source 的函数库，不执行 --help，仅做 ${syntaxCmd} 通过（未执行）`
+            : `无 --help，仅做 ${syntaxCmd} 通过（未执行）`
           : `${syntaxCmd} 失败: ${(res.stderr || res.error?.message || `exit ${res.status}`).trim().slice(0, 200)}`,
       };
       checked.push(entry);
