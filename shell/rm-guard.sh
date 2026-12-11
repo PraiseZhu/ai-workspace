@@ -23,19 +23,37 @@ _rm_guard_is_case_insensitive_os() {
 }
 
 # Shell-specific fast primitives (defined via eval so bash 3.2 never parses zsh/bash4 syntax).
+_rm_guard_strip_leading_slashes() {
+  while :; do
+    case "$_RM_GUARD_CD_OUT" in
+      //*) _RM_GUARD_CD_OUT="${_RM_GUARD_CD_OUT#/}" ;;
+      *) break ;;
+    esac
+  done
+  [ -n "$_RM_GUARD_CD_OUT" ] || _RM_GUARD_CD_OUT="/"
+}
+
 if [ -n "${ZSH_VERSION:-}" ]; then
   eval '_rm_guard_lowercase_ascii() { _RM_GUARD_RESULT="${(L)1}"; }'
   eval '_rm_guard_cd_pwd_p() {
-    case "$1" in
+    local _in="$1"
+    while :; do
+      case "$_in" in
+        //*) _in="${_in#/}" ;;
+        *) break ;;
+      esac
+    done
+    [ -n "$_in" ] || _in="/"
+    case "$_in" in
       ..|*/..|../*|*/../*)
-        _RM_GUARD_CD_OUT="$(CDPATH= builtin cd -q -P -- "$1" >/dev/null 2>&1 && builtin pwd -P 2>/dev/null)" || return 1
+        _RM_GUARD_CD_OUT="$(CDPATH= builtin cd -q -P -- "$_in" >/dev/null 2>&1 && builtin pwd -P 2>/dev/null)" || return 1
         ;;
       *)
-        local _p="$1"
-        _RM_GUARD_CD_OUT="${_p:A}"
+        _RM_GUARD_CD_OUT="${_in:A}"
         ;;
     esac
-    [ -n "$_RM_GUARD_CD_OUT" ]
+    [ -n "$_RM_GUARD_CD_OUT" ] || return 1
+    _rm_guard_strip_leading_slashes
   }'
 else
   if [ -n "${BASH_VERSION:-}" ] && [ "${BASH_VERSINFO[0]:-0}" -ge 4 ]; then
@@ -49,6 +67,14 @@ else
   fi
   _rm_guard_cd_pwd_p() {
     local CDPATH=""
+    local _in="$1"
+    while :; do
+      case "$_in" in
+        //*) _in="${_in#/}" ;;
+        *) break ;;
+      esac
+    done
+    [ -n "$_in" ] || _in="/"
     local _old_pwd="${PWD:-}"
     local _had_oldpwd=0 _old_oldpwd=""
     if [ "${OLDPWD+set}" = "set" ]; then
@@ -56,7 +82,7 @@ else
       _old_oldpwd="$OLDPWD"
     fi
     if [ -n "$_old_pwd" ] && [ -d "$_old_pwd" ]; then
-      if builtin cd -P -- "$1" >/dev/null 2>&1; then
+      if builtin cd -P -- "$_in" >/dev/null 2>&1; then
         _RM_GUARD_CD_OUT="$PWD"
         builtin cd -L -- "$_old_pwd" >/dev/null 2>&1 \
           || builtin cd -P -- "$_old_pwd" >/dev/null 2>&1 \
@@ -66,13 +92,15 @@ else
         else
           unset OLDPWD
         fi
-        [ -n "$_RM_GUARD_CD_OUT" ]
-        return $?
+        [ -n "$_RM_GUARD_CD_OUT" ] || return 1
+        _rm_guard_strip_leading_slashes
+        return 0
       fi
       return 1
     fi
-    _RM_GUARD_CD_OUT="$(CDPATH= builtin cd -P -- "$1" >/dev/null 2>&1 && builtin pwd -P 2>/dev/null)" || return 1
-    [ -n "$_RM_GUARD_CD_OUT" ]
+    _RM_GUARD_CD_OUT="$(CDPATH= builtin cd -P -- "$_in" >/dev/null 2>&1 && builtin pwd -P 2>/dev/null)" || return 1
+    [ -n "$_RM_GUARD_CD_OUT" ] || return 1
+    _rm_guard_strip_leading_slashes
   }
 fi
 
@@ -238,7 +266,7 @@ _rm_guard_resolve_physical() {
       if [ -n "$suffix" ]; then
         _rm_guard_norm_lexical "${resolved_dir%/}/$suffix"
       else
-        _RM_GUARD_RESULT="$resolved_dir"
+        _rm_guard_norm_lexical "$resolved_dir"
       fi
       return 0
     fi
@@ -487,6 +515,33 @@ _rm_guard_check_cand() {
   return 0
 }
 
+_rm_guard_check_ef() {
+  local p="$1" raw="$2" par=""
+  [ -n "$p" ] || return 0
+
+  if [ "$p" -ef "/" ]; then
+    printf '[rm-guard] 拒绝删除受保护路径（根目录 /）：%s\n' "$raw" >&2
+    return 1
+  fi
+
+  if [ -n "$_rmg_home_physical" ] && [ "$_rmg_home_physical" != "/" ]; then
+    if [ "$p" -ef "$_rmg_home_physical" ]; then
+      printf '[rm-guard] 拒绝删除受保护路径（家目录 %s）：%s\n' "$_rmg_home_physical" "$raw" >&2
+      return 1
+    fi
+    if [ "$p" != "/" ]; then
+      par="${p%/*}"
+      [ -n "$par" ] || par="/"
+      if [ "$par" -ef "$_rmg_home_physical" ]; then
+        printf '[rm-guard] 拒绝删除受保护路径（家目录第一层 %s）：%s\n' "$p" "$raw" >&2
+        return 1
+      fi
+    fi
+  fi
+
+  return 0
+}
+
 _rm_guard_check_one() {
   local raw="$1" raw_abs="" lex="" phys="" parent_phys_child=""
   local raw_parent="" raw_base="" resolved_parent=""
@@ -555,6 +610,7 @@ _rm_guard_check_one() {
   if [ "$phys" != "$lex" ] && [ "$phys" != "$parent_phys_child" ]; then
     _rm_guard_check_cand "$phys" "$raw" || return 1
   fi
+  _rm_guard_check_ef "$phys" "$raw" || return 1
 
   return 0
 }
@@ -615,7 +671,15 @@ rm() {
   local _rmg_cache_lc_in="" _rmg_cache_lc_out=""
   local ctx_ready=0
   local end_opts=0
+  local bsd_opts=0
   local arg=""
+
+  case "${OSTYPE:-}" in
+    darwin*) bsd_opts=1 ;;
+  esac
+  if [ -n "${POSIXLY_CORRECT:-}" ]; then
+    bsd_opts=1
+  fi
 
   for arg in "$@"; do
     if [ "$end_opts" -eq 0 ]; then
@@ -628,6 +692,9 @@ rm() {
           continue
           ;;
       esac
+      if [ "$bsd_opts" -eq 1 ]; then
+        end_opts=1
+      fi
     fi
     if [ "$ctx_ready" -eq 0 ]; then
       _rm_guard_init_ctx

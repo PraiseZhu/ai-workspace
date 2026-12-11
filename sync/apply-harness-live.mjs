@@ -981,7 +981,10 @@ export function applyRmGuard({
   if (!existsSync(srcPath)) {
     return { skipped: 'missing-source', deployedPath: null, scriptUpdated: false, rcFiles: [] };
   }
-  const guardBuf = readFileSync(srcPath);
+  // Always normalize deployed rm-guard.sh to LF so Windows core.autocrlf=true checkouts
+  // never break Git Bash startup with `$'\r'` syntax errors; hash the normalized LF bytes.
+  const normalizedGuardText = readFileSync(srcPath, 'utf8').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const guardBuf = Buffer.from(normalizedGuardText, 'utf8');
   const deployedPath = join(claudeDir, 'shell', 'rm-guard.sh');
   const scriptUpdated = writeAtomic(deployedPath, guardBuf, dryRun, { mode: 0o644 });
   const block = renderRmGuardBlock(deployedPath, guardBuf, { platform });

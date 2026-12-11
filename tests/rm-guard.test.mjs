@@ -367,6 +367,102 @@ for (const shellBin of getShellsToTest()) {
     assertFakeHomeIntact(fakeHome);
   });
 
+  test(`[${shellBin}] closes double-slash physical path, APFS firmlink /System/Volumes/Data, and BSD post-arg option bypasses`, (t) => {
+    const { fakeHome, outsideDir } = createSandbox(t);
+
+    // Item 4: leading `//` from bash 3.2 cd -P && pwd -P (root symlink & double-slash symlink targets)
+    const linkToRoot = join(outsideDir, 'link-to-root-ds');
+    symlinkSync('/', linkToRoot);
+    const rootDotCases = [`${linkToRoot}/.`, `${linkToRoot}/..`];
+    if (process.platform !== 'win32' && existsSync('/tmp')) {
+      rootDotCases.push(`${linkToRoot}/tmp/../..`);
+    }
+    for (const target of rootDotCases) {
+      const res = runWithGuard(shellBin, 'rm_guard_check "$TARGET"', {
+        fakeHome,
+        cwd: outsideDir,
+        extraEnv: { TARGET: target },
+      });
+      assert.equal(res.status, 1, `${shellBin} rm_guard_check(${target}) must reject`);
+      assert.match(res.stderr, /拒绝/);
+    }
+
+    if (process.platform !== 'win32') {
+      const dsFakeHome = `//${fakeHome.replace(/^\/+/, '')}`;
+      const symLib = join(outsideDir, 'sym-ds-lib');
+      const symA = join(outsideDir, 'sym-ds-a');
+      symlinkSync(`${dsFakeHome}/Library`, symLib);
+      symlinkSync(`${dsFakeHome}/a`, symA);
+
+      for (const cmd of ['rm -rf "$SYM_LIB/"', 'rm -rf ~/a/b "$SYM_A/.."']) {
+        const res = runWithGuard(shellBin, cmd, {
+          fakeHome,
+          cwd: outsideDir,
+          extraEnv: { SYM_LIB: symLib, SYM_A: symA },
+        });
+        assert.equal(res.status, 1, `${shellBin} (${cmd}) must reject double-slash symlink`);
+        assert.match(res.stderr, /拒绝/);
+        assertFakeHomeIntact(fakeHome);
+        assert.equal(existsSync(join(fakeHome, 'a', 'b', 'nested.txt')), true);
+      }
+    }
+
+    // Item 5: macOS APFS firmlink /System/Volumes/Data/<fakeHome>
+    if (process.platform === 'darwin') {
+      const realFakeHome = realpathSync(fakeHome);
+      const dataFakeHome = `/System/Volumes/Data${realFakeHome}`;
+      if (existsSync(dataFakeHome)) {
+        const symDataLib = join(outsideDir, 'sym-data-lib');
+        symlinkSync(`${dataFakeHome}/Library`, symDataLib);
+
+        const symRes = runWithGuard(shellBin, 'rm -rf "$SYM_DATA_LIB/"', {
+          fakeHome,
+          cwd: outsideDir,
+          extraEnv: { SYM_DATA_LIB: symDataLib },
+        });
+        assert.equal(symRes.status, 1, `${shellBin} firmlink symlink to Library must reject`);
+        assert.match(symRes.stderr, /拒绝/);
+        assertFakeHomeIntact(fakeHome);
+
+        for (const checkPath of [`${dataFakeHome}/.`, `${dataFakeHome}/Library/..`]) {
+          const chkRes = runWithGuard(shellBin, 'rm_guard_check "$TARGET"', {
+            fakeHome,
+            cwd: outsideDir,
+            extraEnv: { TARGET: checkPath },
+          });
+          assert.equal(chkRes.status, 1, `${shellBin} firmlink rm_guard_check(${checkPath}) must reject`);
+          assert.match(chkRes.stderr, /拒绝/);
+        }
+      }
+    }
+
+    // Item 6: BSD rm on macOS treats `-dash-dir` after the first non-option arg as a target path
+    if (process.platform === 'darwin') {
+      const dashDir = join(fakeHome, '-dash-dir');
+      mkdirSync(dashDir, { recursive: true });
+      writeFileSync(join(dashDir, 'keep-dash.txt'), 'dash\n', 'utf8');
+
+      const dashRes = runWithGuard(shellBin, 'cd "$HOME" && rm -rf a/b -dash-dir', {
+        fakeHome,
+        cwd: outsideDir,
+      });
+      assert.equal(dashRes.status, 1, `${shellBin} darwin post-arg -dash-dir in HOME must reject`);
+      assert.match(dashRes.stderr, /拒绝/);
+      assert.equal(existsSync(join(dashDir, 'keep-dash.txt')), true, '-dash-dir must remain intact');
+      assert.equal(existsSync(join(fakeHome, 'a', 'b', 'nested.txt')), true, 'earlier safe arg must not be deleted');
+      assertFakeHomeIntact(fakeHome);
+    } else {
+      // GNU rm on Linux / Git Bash still treats trailing `-f` as an option
+      const gnuRes = runWithGuard(shellBin, 'cd "$HOME" && rm a/file.txt -f', {
+        fakeHome,
+        cwd: outsideDir,
+      });
+      assert.equal(gnuRes.status, 0, `${shellBin} GNU trailing -f must remain allowed: ${gnuRes.stderr}`);
+      assert.equal(existsSync(join(fakeHome, 'a', 'file.txt')), false);
+      assertFakeHomeIntact(fakeHome);
+    }
+  });
+
   test(`[${shellBin}] batch performance: deletes 500 same-directory files within 1.5s and O(1) external forks`, (t) => {
     const { sandbox, fakeHome, outsideDir } = createSandbox(t);
     const batchDir = join(fakeHome, 'a', 'batch-500');
