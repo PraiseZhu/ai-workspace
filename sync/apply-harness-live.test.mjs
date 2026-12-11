@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, RM_GUARD_MARKER_END, RM_GUARD_MARKER_START, applyHarnessLive, applyRmGuard, mergeCodexConfigToml, renderClaudeSettings, sanitizeLegacyDenyRules, toShellPosixPath, upsertManagedBlock, validateTomlSyntax } from './apply-harness-live.mjs';
+import { GH_BODY_GUARD_MARKER_END, GH_BODY_GUARD_MARKER_START, RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, RM_GUARD_MARKER_END, RM_GUARD_MARKER_START, applyHarnessLive, applyRmGuard, mergeCodexConfigToml, renderClaudeSettings, sanitizeLegacyDenyRules, toShellPosixPath, upsertManagedBlock, validateTomlSyntax } from './apply-harness-live.mjs';
 
 test('backs up and links all nine task workflow entries at their existing paths', (context) => {
   const homeDir = mkdtempSync(join(tmpdir(), 'harness-task-workflow-'));
@@ -130,6 +130,99 @@ test('retires linux-pr-test.sh across synced ~/.claude/scripts directories', (t)
   const res = applyHarnessLive({ homeDir, aiAgentDir, repoRoot: testRepoRoot });
   assert.ok(res.retiredClaudeFilesRemoved.includes('scripts/fleet/runners/linux-pr-test.sh'));
   assert.equal(existsSync(legacyRunner), false);
+});
+
+const UNUSED_LANGUAGE_COMMANDS = [
+  'cpp-build', 'cpp-review', 'cpp-test',
+  'flutter-build', 'flutter-review', 'flutter-test',
+  'gradle-build',
+  'kotlin-build', 'kotlin-review', 'kotlin-test',
+].map((name) => `commands/${name}.md`);
+
+test('retires the 10 unused C++/Flutter/Kotlin/Gradle commands from the repo and from installed ~/.claude/commands', (t) => {
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  for (const rel of UNUSED_LANGUAGE_COMMANDS) {
+    assert.ok(RETIRED_CLAUDE_FILES.includes(rel), `${rel} must be listed as retired`);
+    assert.equal(existsSync(join(repoRoot, 'claude', rel)), false, `${rel} must be deleted from the repo`);
+  }
+  const root = mkdtempSync(join(tmpdir(), 'harness-retired-commands-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const homeDir = join(root, 'home');
+  const commandsDir = join(homeDir, '.claude', 'commands');
+  mkdirSync(commandsDir, { recursive: true });
+  for (const rel of UNUSED_LANGUAGE_COMMANDS) writeFileSync(join(homeDir, '.claude', rel), `# ${rel}\n`);
+  writeFileSync(join(commandsDir, 'machine-local.md'), '# keep me\n');
+
+  const res = applyHarnessLive({ homeDir, aiAgentDir: join(homeDir, 'AI-Agent'), repoRoot });
+  for (const rel of UNUSED_LANGUAGE_COMMANDS) {
+    assert.ok(res.retiredClaudeFilesRemoved.includes(rel), `${rel} must be reported as removed`);
+    assert.equal(existsSync(join(homeDir, '.claude', rel)), false, `${rel} must be removed from ~/.claude`);
+  }
+  assert.equal(readFileSync(join(commandsDir, 'machine-local.md'), 'utf8'), '# keep me\n');
+  assert.ok(existsSync(join(commandsDir, 'aside.md')), 'other repo commands are still installed');
+});
+
+test('skipClaudeMd removes only a managed ~/.claude/CLAUDE.md and keeps the other rule links', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-skip-claude-md-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const homeDir = join(root, 'home');
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const claudeMd = join(homeDir, '.claude', 'CLAUDE.md');
+  const agentsMd = join(homeDir, '.claude', 'AGENTS.md');
+  const globalClaudeMd = join(aiAgentDir, 'Claude', 'capabilities', 'source', 'global-rules', 'CLAUDE.md');
+  const linkAction = (res) => res.links.find((l) => l.linkPath === claudeMd)?.action;
+
+  // Default (workstations): the link is installed.
+  applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  assert.equal(lstatSync(claudeMd).isSymbolicLink(), true);
+
+  // Dry run reports the removal without touching the link.
+  assert.equal(linkAction(applyHarnessLive({ homeDir, aiAgentDir, repoRoot, skipClaudeMd: true, dryRun: true })), 'would-remove');
+  assert.equal(lstatSync(claudeMd).isSymbolicLink(), true);
+
+  // Gateway: the managed link goes away, AGENTS.md stays; a second run is a no-op.
+  assert.equal(linkAction(applyHarnessLive({ homeDir, aiAgentDir, repoRoot, skipClaudeMd: true })), 'removed');
+  assert.equal(lstatSync(claudeMd, { throwIfNoEntry: false }), undefined);
+  assert.equal(lstatSync(agentsMd).isSymbolicLink(), true);
+  assert.equal(linkAction(applyHarnessLive({ homeDir, aiAgentDir, repoRoot, skipClaudeMd: true })), 'absent');
+
+  // A copied-fallback file with the same bytes is managed too.
+  writeFileSync(claudeMd, readFileSync(globalClaudeMd));
+  assert.equal(linkAction(applyHarnessLive({ homeDir, aiAgentDir, repoRoot, skipClaudeMd: true })), 'removed');
+  assert.equal(existsSync(claudeMd), false);
+
+  // Hand-written content and links to elsewhere are never removed.
+  writeFileSync(claudeMd, '# my own notes\n');
+  assert.equal(linkAction(applyHarnessLive({ homeDir, aiAgentDir, repoRoot, skipClaudeMd: true })), 'kept-unmanaged');
+  assert.equal(readFileSync(claudeMd, 'utf8'), '# my own notes\n');
+  rmSync(claudeMd);
+  const elsewhere = join(root, 'elsewhere.md');
+  writeFileSync(elsewhere, '# elsewhere\n');
+  symlinkSync(elsewhere, claudeMd);
+  assert.equal(linkAction(applyHarnessLive({ homeDir, aiAgentDir, repoRoot, skipClaudeMd: true })), 'kept-unmanaged');
+  assert.equal(readlinkSync(claudeMd), elsewhere);
+});
+
+test('CLI flag --skip-claude-md reaches applyHarnessLive (dry run in a fake HOME)', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-skip-claude-md-cli-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const homeDir = join(root, 'home');
+  assert.notEqual(resolve(homeDir), resolve(process.env.HOME || ''), 'fake HOME must differ from the real HOME');
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  applyHarnessLive({ homeDir, aiAgentDir: join(homeDir, 'AI-Agent'), repoRoot, platform: 'linux' });
+  const claudeMd = join(homeDir, '.claude', 'CLAUDE.md');
+  assert.equal(lstatSync(claudeMd).isSymbolicLink(), true);
+  const run = (...extra) =>
+    JSON.parse(
+      execFileSync(process.execPath, [join(repoRoot, 'sync', 'apply-harness-live.mjs'), '--json', '--dry-run', ...extra], {
+        encoding: 'utf8',
+        env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir },
+      }),
+    ).links.find((l) => l.linkPath === claudeMd)?.action;
+  assert.equal(run('--skip-claude-md'), 'would-remove');
+  assert.equal(run(), 'unchanged');
+  assert.equal(lstatSync(claudeMd).isSymbolicLink(), true);
 });
 
 test('sanitizeLegacyDenyRules drops broken single-slash paths and legacy Bash find/sort drift while keeping valid rules', () => {
@@ -522,7 +615,7 @@ test('applyHarnessLive writes Antigravity skills.json with top-level entries key
   }
 });
 
-function createEditableRepoCopy(t) {
+function createEditableRepoCopy(t, { withGhBodyGuard = false } = {}) {
   const realRepo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const tempRepo = mkdtempSync(join(tmpdir(), 'harness-repo-copy-'));
   t.after(() => rmSync(tempRepo, { recursive: true, force: true }));
@@ -532,6 +625,9 @@ function createEditableRepoCopy(t) {
   }
   mkdirSync(join(tempRepo, 'shell'), { recursive: true });
   copyFileSync(join(realRepo, 'shell', 'rm-guard.sh'), join(tempRepo, 'shell', 'rm-guard.sh'));
+  if (withGhBodyGuard) {
+    copyFileSync(join(realRepo, 'shell', 'gh-body-guard.sh'), join(tempRepo, 'shell', 'gh-body-guard.sh'));
+  }
   return tempRepo;
 }
 
@@ -655,6 +751,10 @@ test('applyHarnessLive maintains Git Bash startup files on win32 without mutatin
   const bashrcEntry = rBad.rmGuard.rcFiles.find((f) => f.path === bashrcPath);
   assert.equal(bashrcEntry.action, 'error');
   assert.equal(bashrcEntry.error, 'malformed-rm-guard-markers');
+  // The gh-body-guard block must not be appended after a broken rm-guard block either.
+  const ghBashrcEntry = rBad.ghBodyGuard.rcFiles.find((f) => f.path === bashrcPath);
+  assert.equal(ghBashrcEntry.action, 'error');
+  assert.equal(ghBashrcEntry.error, 'malformed-rm-guard-markers');
   assert.equal(readFileSync(bashrcPath, 'utf8'), malformed, 'malformed file must remain untouched');
 });
 
@@ -696,4 +796,91 @@ test('applyRmGuard normalizes CRLF source rm-guard.sh to LF on win32, hashes LF 
   assert.equal(bashCheck.status, 0, `bash -s via BASH_ENV failed: stderr=${bashCheck.stderr}`);
   assert.match(bashCheck.stdout, /function/);
   assert.equal(bashCheck.stderr, '', 'sourcing LF-normalized guard must emit empty stderr');
+});
+
+const countOf = (text, needle) => text.split(needle).length - 1;
+
+test('SC6: applyHarnessLive deploys gh-body-guard.sh with its own .zshenv block after rm-guard, idempotently, and refreshes it when the source changes', (t) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-gh-guard-darwin-'));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = createEditableRepoCopy(t, { withGhBodyGuard: true });
+  const zshenvPath = join(homeDir, '.zshenv');
+  const deployedGuard = join(homeDir, '.claude', 'shell', 'gh-body-guard.sh');
+  const userBefore = '# existing user zshenv\nexport MY_CUSTOM_VAR="keep me"\n';
+  writeFileSync(zshenvPath, userBefore, 'utf8');
+
+  const dry = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'darwin', dryRun: true });
+  assert.equal(dry.ghBodyGuard.rcFiles[0].action, 'would-update');
+  assert.equal(existsSync(deployedGuard), false);
+  assert.equal(readFileSync(zshenvPath, 'utf8'), userBefore);
+
+  const run1 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'darwin' });
+  const run2 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'darwin' });
+  assert.equal(run1.ghBodyGuard.scriptUpdated, true);
+  assert.equal(run1.ghBodyGuard.rcFiles[0].action, 'updated');
+  assert.equal(run2.ghBodyGuard.scriptUpdated, false);
+  assert.equal(run2.ghBodyGuard.rcFiles[0].action, 'unchanged');
+  assert.equal(run2.rmGuard.rcFiles[0].action, 'unchanged');
+
+  const after = readFileSync(zshenvPath, 'utf8');
+  for (const marker of [RM_GUARD_MARKER_START, RM_GUARD_MARKER_END, GH_BODY_GUARD_MARKER_START, GH_BODY_GUARD_MARKER_END]) {
+    assert.equal(countOf(after, marker), 1, `${marker} must appear exactly once`);
+  }
+  assert.ok(after.indexOf(RM_GUARD_MARKER_END) < after.indexOf(GH_BODY_GUARD_MARKER_START), 'gh block comes after the rm block');
+  assert.equal(after.slice(0, after.indexOf(RM_GUARD_MARKER_START)), userBefore, 'user content before the blocks is verbatim');
+  const srcGuard = readFileSync(join(repoRoot, 'shell', 'gh-body-guard.sh'), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(readFileSync(deployedGuard, 'utf8'), srcGuard);
+  assert.equal(after.includes(run1.ghBodyGuard.sha256), true);
+
+  // Source change -> only the gh block is refreshed; text after the blocks stays verbatim.
+  const userAfter = '\nexport MY_AFTER_VAR="still here"\n';
+  writeFileSync(zshenvPath, `${after.trimEnd()}${userAfter}`, 'utf8');
+  writeFileSync(join(repoRoot, 'shell', 'gh-body-guard.sh'), `${srcGuard}\n# test-version-2\n`, 'utf8');
+  const run3 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'darwin' });
+  assert.equal(run3.ghBodyGuard.rcFiles[0].action, 'updated');
+  assert.equal(run3.rmGuard.rcFiles[0].action, 'unchanged');
+  assert.notEqual(run3.ghBodyGuard.sha256, run1.ghBodyGuard.sha256);
+  const refreshed = readFileSync(zshenvPath, 'utf8');
+  assert.equal(countOf(refreshed, GH_BODY_GUARD_MARKER_START), 1);
+  assert.equal(refreshed.includes(run3.ghBodyGuard.sha256), true);
+  const ghEnd = refreshed.indexOf(GH_BODY_GUARD_MARKER_END) + GH_BODY_GUARD_MARKER_END.length;
+  assert.equal(refreshed.slice(ghEnd), userAfter);
+
+  // A non-interactive zsh with this HOME gets the gh function automatically.
+  const zshCheck = spawnSync('zsh', ['-c', 'type gh'], { env: { PATH: process.env.PATH, HOME: homeDir }, encoding: 'utf8', timeout: 10000 });
+  if (!zshCheck.error) {
+    assert.equal(zshCheck.status, 0, `zsh -c type gh failed: ${zshCheck.stderr}`);
+    assert.match(zshCheck.stdout, /function/);
+  }
+
+  // Broken gh markers: both guards leave the file alone and say why.
+  const broken = `${userBefore}${GH_BODY_GUARD_MARKER_START}\n# missing end\n`;
+  writeFileSync(zshenvPath, broken, 'utf8');
+  const rBad = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'darwin' });
+  assert.equal(rBad.ghBodyGuard.rcFiles[0].error, 'malformed-gh-body-guard-markers');
+  assert.equal(rBad.rmGuard.rcFiles[0].error, 'malformed-gh-body-guard-markers');
+  assert.equal(readFileSync(zshenvPath, 'utf8'), broken, 'file with a broken block must remain untouched');
+});
+
+test('gh-body-guard loads through BASH_ENV on win32 Git Bash startup files next to rm-guard', (t) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-gh-guard-win32-'));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const repoRoot = createEditableRepoCopy(t, { withGhBodyGuard: true });
+  const res = applyHarnessLive({ homeDir, aiAgentDir: join(homeDir, 'AI-Agent'), repoRoot, platform: 'win32' });
+  assert.deepEqual(
+    res.ghBodyGuard.rcFiles.map((f) => [f.path, f.action]),
+    [join(homeDir, '.bashenv'), join(homeDir, '.bashrc'), join(homeDir, '.bash_profile')].map((p) => [p, 'updated']),
+  );
+  assert.equal(res.ghBodyGuard.windowsBashEnv, undefined, 'BASH_ENV is handled once, by the rm-guard step');
+  const bashCheck = spawnSync('bash', ['-s'], {
+    input: 'type gh\ntype rm\n',
+    env: { PATH: process.env.PATH, HOME: homeDir, BASH_ENV: join(homeDir, '.bashenv') },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(bashCheck.status, 0, `bash -s via BASH_ENV failed: ${bashCheck.stderr}`);
+  assert.match(bashCheck.stdout, /^gh is a function$/m);
+  assert.match(bashCheck.stdout, /^rm is a function$/m);
+  assert.equal(bashCheck.stderr, '');
 });

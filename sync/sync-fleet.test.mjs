@@ -40,6 +40,7 @@ import {
   describeScanFailure,
   formatBriefingSummary,
   formatSelfcheckLine,
+  harnessReportEntry,
   buildSelfcheckScript,
   buildMacGuiSelfcheckScript,
   SELFCHECK_NOGUI_RC,
@@ -714,8 +715,15 @@ test('gateway roster includes praise-cloud and bwh-la (both harness-only, no tes
     assert.equal(gw.testRunner, null);
     const finScript = buildGatewayFinalizeScript(gw);
     assert.match(finScript, /apply-harness-live\.mjs/);
+    // Cindy copies the requesting device's CLAUDE.md into each remote task dir; gateways must not add a second one.
+    assert.match(finScript, new RegExp(`--device '${gw.id}' --skip-claude-md$`, 'm'));
     assert.doesNotMatch(finScript, /install -o root|run-pr-test/);
   }
+  // The 5 workstations keep their ~/.claude/CLAUDE.md: their apply command must not skip it.
+  const fleetSrc = readFileSync(fileURLToPath(new URL('./sync-fleet.mjs', import.meta.url)), 'utf8');
+  const workstationApply = /async function runHarnessApplyOnDeviceAsync[\s\S]*?\n}\n/.exec(fleetSrc);
+  assert.ok(workstationApply, 'runHarnessApplyOnDeviceAsync not found');
+  assert.doesNotMatch(workstationApply[0], /skip-claude-md|skipClaudeMd/);
   const opts = parseCliArgs(['gateway', '--dry-run']);
   assert.equal(opts.mode, 'gateway');
   assert.equal(opts.dryRun, true);
@@ -797,7 +805,7 @@ test('gateway finalize script installs an optional root-run test runner only fro
   assert.equal(lines[0], 'set -e');
   assert.equal(
     lines[1],
-    `sudo -n -u 'cindy' -H node '${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json --device 'praise-cloud'`,
+    `sudo -n -u 'cindy' -H node '${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json --device 'praise-cloud' --skip-claude-md`,
   );
   assert.equal(lines[2], `sudo -n install -o root -g root -m 755 '${stagePath}' '${cloud.testRunner.dst}'`);
   // The legacy ~/bin link is best-effort: one grouped line that warns instead of failing an installed runner.
@@ -2109,4 +2117,31 @@ test('sync-fleet --help prints usage and exits 0 without syncing; selfcheck is a
   assert.match(res.stdout, /selfcheck +Read-only/);
   assert.equal(parseCliArgs(['selfcheck', '--json']).mode, 'selfcheck');
   assert.equal(parseCliArgs(['selfcheck', '--json']).json, true);
+});
+
+test('SC7: the sync report keeps each device ghBodyGuard result, including rc-file errors', () => {
+  const ghBodyGuard = {
+    deployedPath: '/Users/x/.claude/shell/gh-body-guard.sh',
+    scriptUpdated: false,
+    rcFiles: [
+      { path: '/Users/x/.zshenv', action: 'unchanged' },
+      { path: '/Users/x/.zshrc', action: 'error', error: 'malformed-gh-body-guard-markers' },
+    ],
+  };
+  const entry = harnessReportEntry({
+    claudeFilesUpdated: 2,
+    claudeSettingsChanged: false,
+    agentsSkillLinks: 58,
+    modelGroups: { routes: [] },
+    rmGuard: { deployedPath: 'kept out of the report' },
+    ghBodyGuard,
+  });
+  assert.deepEqual(entry, {
+    claudeFilesUpdated: 2,
+    claudeSettingsChanged: false,
+    agentsSkillLinks: 58,
+    modelGroups: { routes: [] },
+    ghBodyGuard,
+  });
+  assert.deepEqual(harnessReportEntry({ error: 'ssh timeout', ghBodyGuard }), { error: 'ssh timeout' });
 });

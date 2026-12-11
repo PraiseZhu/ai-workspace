@@ -11,6 +11,11 @@
  *   6) ~/.agents/skills (per-skill symlinks to Claude shared skills, zero broken links)
  *   7) Cindy smart routes `praise-*` in this device's model-groups.json (apply-model-groups.mjs)
  *   8) Shell rm-guard (~/.claude/shell/rm-guard.sh + managed source block in ~/.zshenv or Git Bash startup files)
+ *   9) Shell gh-body-guard (~/.claude/shell/gh-body-guard.sh + its own managed source block, same startup files)
+ *
+ * `--skip-claude-md` (remote model gateways): do not install ~/.claude/CLAUDE.md, and remove a managed one.
+ * Cindy copies the requesting device's ~/.claude/CLAUDE.md into every remote task directory, so a gateway copy
+ * would make each remote session load the same rules twice.
  *
  * Strictly NEVER reads, prints, deletes, or overwrites credentials, tokens, env vars, auth.json, or session logs.
  */
@@ -209,10 +214,47 @@ function ensureSymlinkOrCopy(
   }
 }
 
+/**
+ * Undo what ensureSymlinkOrCopy installed for a single file: remove `linkPath` only when it is a symlink to
+ * `targetPath` or a plain file with the same bytes (the copied-fallback). Anything else is left in place.
+ */
+export function removeManagedFileLink(targetPath, linkPath, { dryRun = false } = {}) {
+  const st = lstatSync(linkPath, { throwIfNoEntry: false });
+  if (!st) return { action: 'absent', linkPath, targetPath };
+  let managed = false;
+  if (st.isSymbolicLink()) {
+    managed = resolve(dirname(linkPath), readlinkSync(linkPath)) === resolve(targetPath);
+    if (!managed) {
+      try {
+        managed = realpathSync(linkPath) === realpathSync(targetPath);
+      } catch {
+        managed = false;
+      }
+    }
+  } else if (st.isFile() && existsSync(targetPath)) {
+    managed = readFileSync(linkPath).equals(readFileSync(targetPath));
+  }
+  if (!managed) return { action: 'kept-unmanaged', linkPath, targetPath };
+  if (dryRun) return { action: 'would-remove', linkPath, targetPath };
+  unlinkSync(linkPath);
+  return { action: 'removed', linkPath, targetPath };
+}
+
 // Files this repo used to install into ~/.claude but has since deleted. The shared dirs other than rules/
 // rules-lib are not exact mirrors (they keep machine-local files), so retired files are removed by name.
 export const RETIRED_CLAUDE_FILES = [
   'commands/model-route.md', // routing.json era, replaced by smart routes (PraiseZhu/ai-workspace#56)
+  // 2026-12-11: no repo uses C++, Dart/Flutter, Kotlin or Gradle; these only crowded every session's command list
+  'commands/cpp-build.md',
+  'commands/cpp-review.md',
+  'commands/cpp-test.md',
+  'commands/flutter-build.md',
+  'commands/flutter-review.md',
+  'commands/flutter-test.md',
+  'commands/gradle-build.md',
+  'commands/kotlin-build.md',
+  'commands/kotlin-review.md',
+  'commands/kotlin-test.md',
   'scripts/hooks/pre-agent-model-route.js', // renamed to pre-agent-model-tier.js (#56)
   // PraiseZhu/ai-workspace#65
   'agents/keel-node.md',
@@ -863,6 +905,38 @@ export function mergeCodexConfigToml(existingToml, sharedSpec) {
 
 export const RM_GUARD_MARKER_START = '# >>> ai-workspace rm-guard >>>';
 export const RM_GUARD_MARKER_END = '# <<< ai-workspace rm-guard <<<';
+export const GH_BODY_GUARD_MARKER_START = '# >>> ai-workspace gh-body-guard >>>';
+export const GH_BODY_GUARD_MARKER_END = '# <<< ai-workspace gh-body-guard <<<';
+
+const RM_GUARD = {
+  fileName: 'rm-guard.sh',
+  startMarker: RM_GUARD_MARKER_START,
+  endMarker: RM_GUARD_MARKER_END,
+  malformedError: 'malformed-rm-guard-markers',
+};
+const GH_BODY_GUARD = {
+  fileName: 'gh-body-guard.sh',
+  startMarker: GH_BODY_GUARD_MARKER_START,
+  endMarker: GH_BODY_GUARD_MARKER_END,
+  malformedError: 'malformed-gh-body-guard-markers',
+};
+const SHELL_GUARDS = [RM_GUARD, GH_BODY_GUARD];
+
+/** First guard whose markers are broken in `text` (not exactly one start before one end), as its error code. */
+function findMalformedGuardMarkers(text) {
+  const lines = String(text ?? '').split('\n').map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l));
+  for (const g of SHELL_GUARDS) {
+    const starts = [];
+    const ends = [];
+    lines.forEach((l, i) => {
+      if (l === g.startMarker) starts.push(i);
+      if (l === g.endMarker) ends.push(i);
+    });
+    if (starts.length === 0 && ends.length === 0) continue;
+    if (starts.length !== 1 || ends.length !== 1 || ends[0] <= starts[0]) return g.malformedError;
+  }
+  return null;
+}
 
 export function toShellPosixPath(filePath, platform = process.platform) {
   const posix = toPosixPath(filePath);
@@ -877,16 +951,24 @@ function shellSingleQuote(str) {
   return `'${String(str).replaceAll("'", "'\\''")}'`;
 }
 
-export function renderRmGuardBlock(deployedGuardPath, guardBuf, { platform = process.platform } = {}) {
+function renderGuardBlock(guard, deployedGuardPath, guardBuf, platform) {
   const hash = sha256Buf(Buffer.isBuffer(guardBuf) ? guardBuf : Buffer.from(String(guardBuf), 'utf8'));
   const shellPath = toShellPosixPath(deployedGuardPath, platform);
   const quoted = shellSingleQuote(shellPath);
   return [
-    RM_GUARD_MARKER_START,
+    guard.startMarker,
     `# sha256: ${hash}`,
     `[ -r ${quoted} ] && . ${quoted}`,
-    RM_GUARD_MARKER_END,
+    guard.endMarker,
   ].join('\n');
+}
+
+export function renderRmGuardBlock(deployedGuardPath, guardBuf, { platform = process.platform } = {}) {
+  return renderGuardBlock(RM_GUARD, deployedGuardPath, guardBuf, platform);
+}
+
+export function renderGhBodyGuardBlock(deployedGuardPath, guardBuf, { platform = process.platform } = {}) {
+  return renderGuardBlock(GH_BODY_GUARD, deployedGuardPath, guardBuf, platform);
 }
 
 export function upsertManagedBlock(
@@ -894,6 +976,7 @@ export function upsertManagedBlock(
   block,
   startMarker = RM_GUARD_MARKER_START,
   endMarker = RM_GUARD_MARKER_END,
+  malformedError = 'malformed-rm-guard-markers',
 ) {
   const text = String(existingText ?? '');
   const spans = [];
@@ -918,7 +1001,7 @@ export function upsertManagedBlock(
   }
 
   if (startMatches.length !== 1 || endMatches.length !== 1 || endMatches[0].start <= startMatches[0].start) {
-    return { ok: false, error: 'malformed-rm-guard-markers' };
+    return { ok: false, error: malformedError };
   }
 
   const blockStart = startMatches[0].start;
@@ -970,24 +1053,22 @@ function ensureWindowsBashEnv(bashenvPath, { platform, homeDir, dryRun }) {
   return { action: 'updated', value: targetVal };
 }
 
-export function applyRmGuard({
-  repoRoot = DEFAULT_REPO_ROOT,
-  homeDir = homedir(),
-  claudeDir = join(homeDir, '.claude'),
-  platform = process.platform,
-  dryRun = false,
-} = {}) {
-  const srcPath = join(repoRoot, 'shell', 'rm-guard.sh');
+/**
+ * Deploy one shell guard (`shell/<fileName>` -> ~/.claude/shell/<fileName>) and keep its own managed source block in
+ * the startup files: ~/.zshenv on macOS, the three Git Bash startup files on Windows, none elsewhere.
+ */
+function applyShellGuard(guard, { repoRoot, homeDir, claudeDir, platform, dryRun }) {
+  const srcPath = join(repoRoot, 'shell', guard.fileName);
   if (!existsSync(srcPath)) {
     return { skipped: 'missing-source', deployedPath: null, scriptUpdated: false, rcFiles: [] };
   }
-  // Always normalize deployed rm-guard.sh to LF so Windows core.autocrlf=true checkouts
+  // Always normalize the deployed guard to LF so Windows core.autocrlf=true checkouts
   // never break Git Bash startup with `$'\r'` syntax errors; hash the normalized LF bytes.
   const normalizedGuardText = readFileSync(srcPath, 'utf8').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const guardBuf = Buffer.from(normalizedGuardText, 'utf8');
-  const deployedPath = join(claudeDir, 'shell', 'rm-guard.sh');
+  const deployedPath = join(claudeDir, 'shell', guard.fileName);
   const scriptUpdated = writeAtomic(deployedPath, guardBuf, dryRun, { mode: 0o644 });
-  const block = renderRmGuardBlock(deployedPath, guardBuf, { platform });
+  const block = renderGuardBlock(guard, deployedPath, guardBuf, platform);
 
   const rcTargets =
     platform === 'darwin'
@@ -1015,7 +1096,13 @@ export function applyRmGuard({
       }
     }
     const existingText = existsSync(writePath) ? readFileSync(writePath, 'utf8') : '';
-    const merged = upsertManagedBlock(existingText, block);
+    // A file with any broken guard block is left untouched by every guard, so nothing lands inside a half block.
+    const brokenBy = findMalformedGuardMarkers(existingText);
+    if (brokenBy) {
+      rcFiles.push({ path: rcPath, action: 'error', error: brokenBy });
+      continue;
+    }
+    const merged = upsertManagedBlock(existingText, block, guard.startMarker, guard.endMarker, guard.malformedError);
     if (!merged.ok) {
       rcFiles.push({ path: rcPath, action: 'error', error: merged.error });
       continue;
@@ -1028,16 +1115,38 @@ export function applyRmGuard({
     rcFiles.push({ path: rcPath, action: dryRun ? 'would-update' : wrote ? 'updated' : 'unchanged' });
   }
 
-  const res = {
+  return {
     deployedPath,
     scriptUpdated,
     sha256: sha256Buf(guardBuf),
     rcFiles,
   };
+}
+
+export function applyRmGuard({
+  repoRoot = DEFAULT_REPO_ROOT,
+  homeDir = homedir(),
+  claudeDir = join(homeDir, '.claude'),
+  platform = process.platform,
+  dryRun = false,
+} = {}) {
+  const res = applyShellGuard(RM_GUARD, { repoRoot, homeDir, claudeDir, platform, dryRun });
+  if (res.skipped) return res;
+  // BASH_ENV makes non-interactive Git Bash load ~/.bashenv, which carries every guard block.
   if (platform === 'win32') {
     res.windowsBashEnv = ensureWindowsBashEnv(join(homeDir, '.bashenv'), { platform, homeDir, dryRun });
   }
   return res;
+}
+
+export function applyGhBodyGuard({
+  repoRoot = DEFAULT_REPO_ROOT,
+  homeDir = homedir(),
+  claudeDir = join(homeDir, '.claude'),
+  platform = process.platform,
+  dryRun = false,
+} = {}) {
+  return applyShellGuard(GH_BODY_GUARD, { repoRoot, homeDir, claudeDir, platform, dryRun });
 }
 
 export function applyHarnessLive(opts = {}) {
@@ -1118,14 +1227,19 @@ export function applyHarnessLive(opts = {}) {
     backupUnmanagedIfDifferent(geminiPointerPath, Buffer.from(geminiPointerMd, 'utf8'));
   }
 
+  const claudeMdLink = join(claudeDir, 'CLAUDE.md');
   const ruleLinks = [
-    [join(globalRulesDst, 'CLAUDE.md'), join(claudeDir, 'CLAUDE.md')],
+    [join(globalRulesDst, 'CLAUDE.md'), claudeMdLink],
     [join(globalRulesDst, 'claude-AGENTS.md'), join(claudeDir, 'AGENTS.md')],
     [join(globalRulesDst, 'codex-AGENTS.md'), join(codexDir, 'AGENTS.md')],
     [join(globalRulesDst, 'pi-AGENTS.md'), join(piAgentDir, 'AGENTS.md')],
     [antigravityTarget, geminiAgentsPath],
   ];
   for (const [target, link] of ruleLinks) {
+    if (opts.skipClaudeMd && link === claudeMdLink) {
+      summary.links.push(removeManagedFileLink(target, link, { dryRun }));
+      continue;
+    }
     summary.links.push(ensureSymlinkOrCopy(target, link, { platform, isDir: false, dryRun }));
   }
   writeAtomic(geminiPointerPath, geminiPointerMd, dryRun);
@@ -1323,6 +1437,9 @@ export function applyHarnessLive(opts = {}) {
   // 10. Shell rm-guard deployment & startup file managed source block.
   summary.rmGuard = applyRmGuard({ repoRoot, homeDir, claudeDir, platform, dryRun });
 
+  // 11. Shell gh-body-guard: same deployment, its own managed block after the rm-guard one.
+  summary.ghBodyGuard = applyGhBodyGuard({ repoRoot, homeDir, claudeDir, platform, dryRun });
+
   return summary;
 }
 
@@ -1332,7 +1449,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const asJson = args.includes('--json');
   const deviceIdx = args.indexOf('--device');
   const device = deviceIdx >= 0 ? args[deviceIdx + 1] : undefined;
-  const res = applyHarnessLive({ dryRun, device });
+  const skipClaudeMd = args.includes('--skip-claude-md');
+  const res = applyHarnessLive({ dryRun, device, skipClaudeMd });
   if (asJson) {
     console.log(JSON.stringify(res));
   } else {
