@@ -10,6 +10,7 @@
  *   5) ~/.gemini/config (config.json plugins merge, OS-adapted skills.json)
  *   6) ~/.agents/skills (per-skill symlinks to Claude shared skills, zero broken links)
  *   7) Cindy smart routes `praise-*` in this device's model-groups.json (apply-model-groups.mjs)
+ *   8) Shell rm-guard (~/.claude/shell/rm-guard.sh + managed source block in ~/.zshenv or Git Bash startup files)
  *
  * Strictly NEVER reads, prints, deletes, or overwrites credentials, tokens, env vars, auth.json, or session logs.
  */
@@ -24,6 +25,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -859,6 +861,182 @@ export function mergeCodexConfigToml(existingToml, sharedSpec) {
   return `${outLines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }
 
+export const RM_GUARD_MARKER_START = '# >>> ai-workspace rm-guard >>>';
+export const RM_GUARD_MARKER_END = '# <<< ai-workspace rm-guard <<<';
+
+export function toShellPosixPath(filePath, platform = process.platform) {
+  const posix = toPosixPath(filePath);
+  if (platform === 'win32') {
+    const m = /^([A-Za-z]):\/(.*)$/.exec(posix);
+    if (m) return `/${m[1].toLowerCase()}/${m[2]}`;
+  }
+  return posix;
+}
+
+function shellSingleQuote(str) {
+  return `'${String(str).replaceAll("'", "'\\''")}'`;
+}
+
+export function renderRmGuardBlock(deployedGuardPath, guardBuf, { platform = process.platform } = {}) {
+  const hash = sha256Buf(Buffer.isBuffer(guardBuf) ? guardBuf : Buffer.from(String(guardBuf), 'utf8'));
+  const shellPath = toShellPosixPath(deployedGuardPath, platform);
+  const quoted = shellSingleQuote(shellPath);
+  return [
+    RM_GUARD_MARKER_START,
+    `# sha256: ${hash}`,
+    `[ -r ${quoted} ] && . ${quoted}`,
+    RM_GUARD_MARKER_END,
+  ].join('\n');
+}
+
+export function upsertManagedBlock(
+  existingText,
+  block,
+  startMarker = RM_GUARD_MARKER_START,
+  endMarker = RM_GUARD_MARKER_END,
+) {
+  const text = String(existingText ?? '');
+  const spans = [];
+  let offset = 0;
+  while (offset < text.length) {
+    const nl = text.indexOf('\n', offset);
+    const lineEnd = nl === -1 ? text.length : nl;
+    const rawLine = text.slice(offset, lineEnd);
+    const lineNoCr = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    spans.push({ start: offset, contentEnd: lineEnd, rawLine, lineNoCr });
+    offset = nl === -1 ? text.length : nl + 1;
+  }
+
+  const startMatches = spans.filter((s) => s.lineNoCr === startMarker);
+  const endMatches = spans.filter((s) => s.lineNoCr === endMarker);
+
+  if (startMatches.length === 0 && endMatches.length === 0) {
+    if (text === '') return { ok: true, content: `${block}\n`, changed: true };
+    const sep = text.endsWith('\n') ? '' : '\n';
+    const content = `${text}${sep}${block}\n`;
+    return { ok: true, content, changed: content !== text };
+  }
+
+  if (startMatches.length !== 1 || endMatches.length !== 1 || endMatches[0].start <= startMatches[0].start) {
+    return { ok: false, error: 'malformed-rm-guard-markers' };
+  }
+
+  const blockStart = startMatches[0].start;
+  const blockEnd = endMatches[0].contentEnd;
+  const before = text.slice(0, blockStart);
+  const after = text.slice(blockEnd);
+  const suffix = after === '' ? '\n' : after;
+  const content = `${before}${block}${suffix}`;
+  return { ok: true, content, changed: content !== text };
+}
+
+function ensureWindowsBashEnv(bashenvPath, { platform, homeDir, dryRun }) {
+  const targetVal = toPosixPath(bashenvPath);
+  if (platform !== 'win32') return undefined;
+  if (process.platform !== 'win32' || resolve(homeDir) !== resolve(homedir())) {
+    return { action: dryRun ? 'would-set' : 'skipped-non-live-win32', value: targetVal };
+  }
+  const readRes = spawnSync(
+    'powershell.exe',
+    ['-NoProfile', '-Command', "[Environment]::GetEnvironmentVariable('BASH_ENV', 'User')"],
+    { encoding: 'utf8', timeout: 10000 },
+  );
+  if (readRes.error || readRes.status !== 0) {
+    return { action: 'error', value: targetVal, error: `read-failed (${readRes.error?.code || readRes.status})` };
+  }
+  const current = String(readRes.stdout || '').trim();
+  const norm = (p) => toPosixPath(p).toLowerCase();
+  if (current && norm(current) === norm(targetVal)) {
+    return { action: 'unchanged', value: targetVal };
+  }
+  if (current && !norm(current).endsWith('/.bashenv')) {
+    return { action: 'skipped-custom', value: targetVal, existing: current };
+  }
+  if (dryRun) {
+    return { action: 'would-set', value: targetVal };
+  }
+  const setRes = spawnSync(
+    'powershell.exe',
+    ['-NoProfile', '-Command', "[Environment]::SetEnvironmentVariable('BASH_ENV', $env:AI_WORKSPACE_BASH_ENV, 'User')"],
+    {
+      encoding: 'utf8',
+      timeout: 10000,
+      env: { ...process.env, AI_WORKSPACE_BASH_ENV: targetVal },
+    },
+  );
+  if (setRes.error || setRes.status !== 0) {
+    return { action: 'error', value: targetVal, error: `set-failed (${setRes.error?.code || setRes.status})` };
+  }
+  return { action: 'updated', value: targetVal };
+}
+
+export function applyRmGuard({
+  repoRoot = DEFAULT_REPO_ROOT,
+  homeDir = homedir(),
+  claudeDir = join(homeDir, '.claude'),
+  platform = process.platform,
+  dryRun = false,
+} = {}) {
+  const srcPath = join(repoRoot, 'shell', 'rm-guard.sh');
+  if (!existsSync(srcPath)) {
+    return { skipped: 'missing-source', deployedPath: null, scriptUpdated: false, rcFiles: [] };
+  }
+  const guardBuf = readFileSync(srcPath);
+  const deployedPath = join(claudeDir, 'shell', 'rm-guard.sh');
+  const scriptUpdated = writeAtomic(deployedPath, guardBuf, dryRun, { mode: 0o644 });
+  const block = renderRmGuardBlock(deployedPath, guardBuf, { platform });
+
+  const rcTargets =
+    platform === 'darwin'
+      ? [join(homeDir, '.zshenv')]
+      : platform === 'win32'
+        ? [join(homeDir, '.bashenv'), join(homeDir, '.bashrc'), join(homeDir, '.bash_profile')]
+        : [];
+
+  const rcFiles = [];
+  for (const rcPath of rcTargets) {
+    let writePath = rcPath;
+    const st = lstatSync(rcPath, { throwIfNoEntry: false });
+    if (st) {
+      if (st.isDirectory()) {
+        rcFiles.push({ path: rcPath, action: 'error', error: 'target-is-directory' });
+        continue;
+      }
+      if (st.isSymbolicLink()) {
+        try {
+          writePath = realpathSync(rcPath);
+        } catch {
+          rcFiles.push({ path: rcPath, action: 'error', error: 'dangling-symlink' });
+          continue;
+        }
+      }
+    }
+    const existingText = existsSync(writePath) ? readFileSync(writePath, 'utf8') : '';
+    const merged = upsertManagedBlock(existingText, block);
+    if (!merged.ok) {
+      rcFiles.push({ path: rcPath, action: 'error', error: merged.error });
+      continue;
+    }
+    if (!merged.changed) {
+      rcFiles.push({ path: rcPath, action: 'unchanged' });
+      continue;
+    }
+    const wrote = writeAtomic(writePath, merged.content, dryRun);
+    rcFiles.push({ path: rcPath, action: dryRun ? 'would-update' : wrote ? 'updated' : 'unchanged' });
+  }
+
+  const res = {
+    deployedPath,
+    scriptUpdated,
+    sha256: sha256Buf(guardBuf),
+    rcFiles,
+  };
+  if (platform === 'win32') {
+    res.windowsBashEnv = ensureWindowsBashEnv(join(homeDir, '.bashenv'), { platform, homeDir, dryRun });
+  }
+  return res;
+}
+
 export function applyHarnessLive(opts = {}) {
   const dryRun = Boolean(opts.dryRun);
   const paths = detectPaths(opts);
@@ -1138,6 +1316,9 @@ export function applyHarnessLive(opts = {}) {
   } catch (err) {
     summary.modelGroups = { error: String(err.message || err).slice(0, 200) };
   }
+
+  // 10. Shell rm-guard deployment & startup file managed source block.
+  summary.rmGuard = applyRmGuard({ repoRoot, homeDir, claudeDir, platform, dryRun });
 
   return summary;
 }

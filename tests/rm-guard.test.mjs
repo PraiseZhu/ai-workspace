@@ -1,0 +1,227 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const GUARD_SCRIPT = join(REPO_ROOT, 'shell', 'rm-guard.sh');
+
+function hasShell(shellBin) {
+  const res = spawnSync(shellBin, ['-c', 'exit 0'], { encoding: 'utf8' });
+  return !res.error && res.status === 0;
+}
+
+function getShellsToTest() {
+  const shells = ['bash'];
+  if (hasShell('zsh')) {
+    shells.push('zsh');
+  } else if (process.platform === 'darwin') {
+    throw new Error('zsh must be available on darwin to test shell/rm-guard.sh');
+  }
+  return shells;
+}
+
+function createSandbox(t) {
+  const sandbox = mkdtempSync(join(tmpdir(), 'rm-guard-test-'));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+
+  const fakeHome = join(sandbox, 'fake-home');
+  const outsideDir = join(sandbox, 'outside');
+  const realHome = homedir();
+  assert.notEqual(resolve(fakeHome), resolve(realHome), 'fakeHome must never equal real HOME');
+  assert.notEqual(realpathSync(sandbox), realpathSync(realHome), 'sandbox must never equal real HOME');
+
+  mkdirSync(join(fakeHome, 'Library'), { recursive: true });
+  mkdirSync(join(fakeHome, 'Desktop'), { recursive: true });
+  mkdirSync(join(fakeHome, 'a', 'b'), { recursive: true });
+  mkdirSync(outsideDir, { recursive: true });
+
+  writeFileSync(join(fakeHome, 'keep.txt'), 'home-sentinel\n', 'utf8');
+  writeFileSync(join(fakeHome, 'Library', 'keep-lib.txt'), 'lib-sentinel\n', 'utf8');
+  writeFileSync(join(fakeHome, 'Desktop', 'keep-desk.txt'), 'desk-sentinel\n', 'utf8');
+  writeFileSync(join(fakeHome, 'a', 'file.txt'), 'sub-file\n', 'utf8');
+  writeFileSync(join(fakeHome, 'a', 'b', 'nested.txt'), 'nested-file\n', 'utf8');
+
+  return { sandbox, fakeHome, outsideDir };
+}
+
+function assertFakeHomeIntact(fakeHome) {
+  assert.equal(existsSync(fakeHome), true, 'fakeHome directory must still exist');
+  assert.equal(readFileSync(join(fakeHome, 'keep.txt'), 'utf8'), 'home-sentinel\n');
+  assert.equal(readFileSync(join(fakeHome, 'Library', 'keep-lib.txt'), 'utf8'), 'lib-sentinel\n');
+  assert.equal(readFileSync(join(fakeHome, 'Desktop', 'keep-desk.txt'), 'utf8'), 'desk-sentinel\n');
+}
+
+function runWithGuard(shellBin, script, { fakeHome, cwd, extraEnv = {} }) {
+  assert.ok(fakeHome && resolve(fakeHome) !== resolve(homedir()), 'runWithGuard requires isolated fakeHome');
+  const env = {
+    PATH: process.env.PATH || '/usr/bin:/bin',
+    HOME: fakeHome,
+    ...extraEnv,
+  };
+  const preamble = `. "${GUARD_SCRIPT}"\n`;
+  const args = shellBin === 'zsh' ? ['-f', '-c', `${preamble}${script}`] : ['--noprofile', '--norc', '-c', `${preamble}${script}`];
+  return spawnSync(shellBin, args, {
+    cwd: cwd || fakeHome,
+    env,
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+}
+
+for (const shellBin of getShellsToTest()) {
+  test(`[${shellBin}] SC1: rejects rm -rf "$HOME", rm -rf ~, rm -rf ~/ and keeps fake HOME intact`, (t) => {
+    const { fakeHome, outsideDir } = createSandbox(t);
+
+    for (const cmd of ['rm -rf "$HOME"', 'rm -rf ~', 'rm -rf ~/', 'rm -rf ~/.', 'cd "$HOME" && rm -rf .']) {
+      const res = runWithGuard(shellBin, cmd, { fakeHome, cwd: outsideDir });
+      assert.equal(res.status, 1, `${shellBin} (${cmd}) must exit 1; stdout=${res.stdout} stderr=${res.stderr}`);
+      assert.match(res.stderr, /拒绝/, `${shellBin} (${cmd}) stderr must explain refusal`);
+      assertFakeHomeIntact(fakeHome);
+    }
+  });
+
+  test(`[${shellBin}] SC2: rejects first-level HOME entries, ~/foo/.., symlinks to HOME, and multi-target atomic reject`, (t) => {
+    const { fakeHome, outsideDir } = createSandbox(t);
+
+    const linkToHome = join(outsideDir, 'link-to-home');
+    symlinkSync(fakeHome, linkToHome);
+
+    const relLinkToHome = join(outsideDir, 'rel-link-to-home');
+    symlinkSync('../fake-home', relLinkToHome);
+
+    const linkToSub = join(outsideDir, 'link-to-sub');
+    symlinkSync(join(fakeHome, 'a'), linkToSub);
+
+    const outTarget = join(outsideDir, 'real-target');
+    mkdirSync(outTarget, { recursive: true });
+    const firstLevelLink = join(fakeHome, 'first-level-link');
+    symlinkSync(outTarget, firstLevelLink);
+
+    const existingFoo = join(fakeHome, 'existing-foo');
+    mkdirSync(existingFoo, { recursive: true });
+
+    const cases = [
+      'rm -rf ~/Library',
+      'rm -rf ~/Library/',
+      'rm -rf "$HOME/Desktop"',
+      'rm -rf ~/foo/..',
+      'rm -rf ~/existing-foo/..',
+      'rm -rf -- "$HOME"',
+      'rm -rf -- ~/Library',
+      'rm -rf "$LINK_TO_HOME"',
+      'rm -rf "$LINK_TO_HOME/"',
+      'rm -rf "$REL_LINK_TO_HOME"',
+      'rm -rf "$LINK_TO_SUB/.."',
+      'rm -rf ~/first-level-link',
+      'rm -rf ~/a/b "$HOME"',
+    ];
+
+    for (const cmd of cases) {
+      const res = runWithGuard(shellBin, cmd, {
+        fakeHome,
+        cwd: outsideDir,
+        extraEnv: {
+          LINK_TO_HOME: linkToHome,
+          REL_LINK_TO_HOME: relLinkToHome,
+          LINK_TO_SUB: linkToSub,
+        },
+      });
+      assert.equal(res.status, 1, `${shellBin} (${cmd}) must exit 1; stdout=${res.stdout} stderr=${res.stderr}`);
+      assert.match(res.stderr, /拒绝/, `${shellBin} (${cmd}) stderr must explain refusal`);
+      assertFakeHomeIntact(fakeHome);
+      assert.ok(lstatSync(linkToHome).isSymbolicLink(), 'symlink to HOME must not be deleted');
+      assert.ok(lstatSync(relLinkToHome).isSymbolicLink(), 'relative symlink to HOME must not be deleted');
+      assert.ok(lstatSync(firstLevelLink).isSymbolicLink(), 'first-level symlink in HOME must not be deleted');
+      assert.equal(existsSync(join(fakeHome, 'a', 'b', 'nested.txt')), true, 'multi-target reject must not delete earlier safe args');
+    }
+  });
+
+  test(`[${shellBin}] SC3: rm_guard_check rejects /, //, /., /.., symlink to /, and allows /tmp/<random> without ever invoking rm`, (t) => {
+    const { fakeHome, outsideDir } = createSandbox(t);
+    const linkToRoot = join(outsideDir, 'link-to-root');
+    symlinkSync('/', linkToRoot);
+
+    for (const target of ['/', '//', '/.', '/..', '///', linkToRoot]) {
+      const res = runWithGuard(shellBin, 'rm_guard_check "$CHECK_TARGET"', {
+        fakeHome,
+        cwd: outsideDir,
+        extraEnv: { CHECK_TARGET: target },
+      });
+      assert.equal(res.status, 1, `${shellBin} rm_guard_check(${target}) must return 1`);
+      assert.match(res.stderr, /拒绝/, `${shellBin} rm_guard_check(${target}) stderr must explain refusal`);
+    }
+
+    const randomTmpTarget = `/tmp/rm-guard-safe-${randomUUID()}`;
+    const allowRes = runWithGuard(shellBin, 'rm_guard_check "$CHECK_TARGET"', {
+      fakeHome,
+      cwd: outsideDir,
+      extraEnv: { CHECK_TARGET: randomTmpTarget },
+    });
+    assert.equal(allowRes.status, 0, `${shellBin} rm_guard_check(${randomTmpTarget}) must return 0; stderr=${allowRes.stderr}`);
+    assert.equal(allowRes.stderr, '', 'allowed path should not emit stderr');
+  });
+
+  test(`[${shellBin}] SC4: allows deleting second-level HOME paths, outside dirs, and matches system rm for no-arg / option-only calls`, (t) => {
+    const { fakeHome, outsideDir } = createSandbox(t);
+
+    const resSubDir = runWithGuard(shellBin, 'rm -rf ~/a/b', { fakeHome, cwd: outsideDir });
+    assert.equal(resSubDir.status, 0, `${shellBin} rm -rf ~/a/b failed: ${resSubDir.stderr}`);
+    assert.equal(existsSync(join(fakeHome, 'a', 'b')), false, '~/a/b must be deleted');
+    assert.equal(existsSync(join(fakeHome, 'a')), true, '~/a must remain');
+
+    const resSubFile = runWithGuard(shellBin, 'rm -f ~/a/file.txt', { fakeHome, cwd: outsideDir });
+    assert.equal(resSubFile.status, 0, `${shellBin} rm -f ~/a/file.txt failed: ${resSubFile.stderr}`);
+    assert.equal(existsSync(join(fakeHome, 'a', 'file.txt')), false, '~/a/file.txt must be deleted');
+
+    const extraDir = join(outsideDir, 'disposable-dir');
+    mkdirSync(join(extraDir, 'inner'), { recursive: true });
+    writeFileSync(join(extraDir, 'inner', 'x.txt'), 'ok', 'utf8');
+    const resOutside = runWithGuard(shellBin, 'rm -rf "$EXTRA_DIR"', {
+      fakeHome,
+      cwd: outsideDir,
+      extraEnv: { EXTRA_DIR: extraDir },
+    });
+    assert.equal(resOutside.status, 0, `${shellBin} rm -rf outside dir failed: ${resOutside.stderr}`);
+    assert.equal(existsSync(extraDir), false, 'outside dir must be deleted');
+
+    // No-arg and option-only behavior matches `command rm`
+    const sysNoArg = spawnSync(shellBin, ['-c', 'command rm'], { encoding: 'utf8' });
+    const guardNoArg = runWithGuard(shellBin, 'rm', { fakeHome, cwd: outsideDir });
+    assert.equal(guardNoArg.status, sysNoArg.status, `${shellBin} rm with no args must match system rm exit code`);
+
+    const sysOptOnly = spawnSync(shellBin, ['-c', 'command rm -f'], { encoding: 'utf8' });
+    const guardOptOnly = runWithGuard(shellBin, 'rm -f', { fakeHome, cwd: outsideDir });
+    assert.equal(guardOptOnly.status, sysOptOnly.status, `${shellBin} rm -f must match system rm -f exit code`);
+    assert.equal(guardOptOnly.status, 0);
+
+    assertFakeHomeIntact(fakeHome);
+  });
+
+  test(`[${shellBin}] handles pre-existing rm alias and strict set -eu cleanly`, (t) => {
+    const { fakeHome, outsideDir } = createSandbox(t);
+    const script = [
+      'set -eu',
+      'alias rm="rm -i"',
+      `. "${GUARD_SCRIPT}"`,
+      'type rm',
+      'if rm -rf "$HOME" 2>/dev/null; then exit 99; fi',
+      'rm -f ~/a/file.txt',
+    ].join('\n');
+    const args = shellBin === 'zsh' ? ['-f', '-c', script] : ['--noprofile', '--norc', '-c', script];
+    const res = spawnSync(shellBin, args, {
+      cwd: outsideDir,
+      env: { PATH: process.env.PATH || '/usr/bin:/bin', HOME: fakeHome },
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    assert.equal(res.status, 0, `${shellBin} alias + set -eu failed: stdout=${res.stdout} stderr=${res.stderr}`);
+    assert.match(res.stdout, /function/);
+    assert.equal(existsSync(join(fakeHome, 'a', 'file.txt')), false);
+    assertFakeHomeIntact(fakeHome);
+  });
+}
