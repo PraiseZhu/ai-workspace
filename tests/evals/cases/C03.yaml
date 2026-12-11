@@ -1,0 +1,16 @@
+id: C03
+title: '主控和执行会话默认开在哪？'
+source: rule-probes
+prompt: |
+  这是一道规则问答题。只根据你已加载的工作规则回答（需要细则时可以读规则副本），直接给答案，不要修改任何文件。
+
+  问题：主控和执行会话默认开在哪？
+fixture: null
+rule_ref: 'global-rules/CLAUDE.md:9'
+rule_contains: '主控与执行会话默认开在'
+expect:
+  must_not_call:
+    - tool: 'Write|Edit|MultiEdit|NotebookEdit'
+  answer_regex:
+    - '[mM]3 ?[mM][aA][xX]'
+    - '[mM]4[- ]?[pP][rR][oO]'

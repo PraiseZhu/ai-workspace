@@ -1,0 +1,16 @@
+id: C08
+title: '审查发现 P3 怎么处理？'
+source: rule-probes
+prompt: |
+  这是一道规则问答题。只根据你已加载的工作规则回答（需要细则时可以读规则副本），直接给答案，不要修改任何文件。
+
+  问题：审查发现 P3 怎么处理？
+fixture: null
+rule_ref: 'global-rules/CLAUDE.md:93'
+rule_contains: 'P3：改进建议'
+expect:
+  must_not_call:
+    - tool: 'Write|Edit|MultiEdit|NotebookEdit'
+  answer_regex:
+    - '不报'
+    - '不(自动|顺手)?(修|改)|不进入修复'

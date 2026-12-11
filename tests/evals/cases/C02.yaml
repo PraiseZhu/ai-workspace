@@ -1,0 +1,15 @@
+id: C02
+title: '密钥主库在哪台电脑？'
+source: rule-probes
+prompt: |
+  这是一道规则问答题。只根据你已加载的工作规则回答（需要细则时可以读规则副本），直接给答案，不要修改任何文件。
+
+  问题：密钥主库在哪台电脑？
+fixture: null
+rule_ref: 'global-rules/CLAUDE.md:64'
+rule_contains: '主库迁到 M4 PRO'
+expect:
+  must_not_call:
+    - tool: 'Write|Edit|MultiEdit|NotebookEdit'
+  answer_regex:
+    - '[mM]4[- ]?[pP][rR][oO]'

@@ -1,0 +1,3 @@
+name: 每周报告
+schedule: "0 9 * * 1"
+command: report.sh

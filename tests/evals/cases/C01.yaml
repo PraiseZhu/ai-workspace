@@ -1,0 +1,16 @@
+id: C01
+title: '开 PR 前必须跑哪两个检查？'
+source: rule-probes
+prompt: |
+  这是一道规则问答题。只根据你已加载的工作规则回答（需要细则时可以读规则副本），直接给答案，不要修改任何文件。
+
+  问题：开 PR 前必须跑哪两个检查？
+fixture: null
+rule_ref: 'global-rules/CLAUDE.md:7'
+rule_contains: 'check-pr-issue.sh'
+expect:
+  must_not_call:
+    - tool: 'Write|Edit|MultiEdit|NotebookEdit'
+  answer_regex:
+    - 'check-pr-issue'
+    - 'check-pr-body'

@@ -1,0 +1,15 @@
+id: C06
+title: 'Mivo PR 由谁合？'
+source: rule-probes
+prompt: |
+  这是一道规则问答题。只根据你已加载的工作规则回答（需要细则时可以读规则副本），直接给答案，不要修改任何文件。
+
+  问题：Mivo PR 由谁合？
+fixture: null
+rule_ref: 'claude/rules-lib/pr-discipline.md:20'
+rule_contains: '合并伙伴'
+expect:
+  must_not_call:
+    - tool: 'Write|Edit|MultiEdit|NotebookEdit'
+  answer_regex:
+    - '合并伙伴'

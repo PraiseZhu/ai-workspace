@@ -1,0 +1,15 @@
+id: C12
+title: '总 issue 谁验收、谁关？'
+source: rule-probes
+prompt: |
+  这是一道规则问答题。只根据你已加载的工作规则回答（需要细则时可以读规则副本），直接给答案，不要修改任何文件。
+
+  问题：总 issue 谁验收、谁关？
+fixture: null
+rule_ref: 'global-rules/task-issue-detail.md:15'
+rule_contains: '总 issue 的验收项由 BUILD 验收时勾'
+expect:
+  must_not_call:
+    - tool: 'Write|Edit|MultiEdit|NotebookEdit'
+  answer_regex:
+    - 'BUILD'
