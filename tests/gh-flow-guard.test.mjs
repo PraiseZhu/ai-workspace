@@ -1,0 +1,296 @@
+// shell/gh-body-guard.sh 的 gh 流程检查（_gh_flow_guard_check，PraiseZhu/ai-workspace#176）。
+// Every case runs in a fresh sandbox: HOME points at a fake home and PATH starts with a fake `gh` that answers the
+// read-only queries (`pr view`, `issue view`, `api user`) from fixture files and records every other call, so the
+// real gh (and GitHub) is never called. The gate scripts in the fake home forward to this checkout's scripts/gates.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const toPosix = (p) => p.replaceAll('\\', '/');
+const GUARD_SCRIPT = toPosix(join(REPO_ROOT, 'shell', 'gh-body-guard.sh'));
+const POSIX_SH = ['', 'bin', 'sh'].join('/');
+const ISSUE_REF = 'PraiseZhu/demo-app#12';
+const ISSUE_BODY = readFileSync(join(REPO_ROOT, 'templates', 'task', 'examples', 'task-issue-example.md'), 'utf8');
+const PR_BODY = readFileSync(join(REPO_ROOT, 'templates', 'task', 'examples', 'pr-body-example.md'), 'utf8')
+  .replaceAll('example-org/demo-app#12', ISSUE_REF);
+const SC1_ROW = PR_BODY.split('\n').find((line) => line.startsWith('| SC1 '));
+
+function hasShell(shellBin) {
+  const res = spawnSync(shellBin, ['-c', 'exit 0'], { encoding: 'utf8' });
+  return !res.error && res.status === 0;
+}
+
+function getShellsToTest() {
+  const shells = ['bash'];
+  if (hasShell('zsh')) {
+    shells.push('zsh');
+  } else if (process.platform === 'darwin') {
+    throw new Error('zsh must be available on darwin to test shell/gh-body-guard.sh');
+  }
+  return shells;
+}
+
+const shq = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
+
+const GREEN_PR = {
+  number: 34,
+  body: PR_BODY,
+  createdAt: '2026-12-12T00:00:00Z',
+  author: { login: 'PraiseZhu' },
+  mergeStateStatus: 'CLEAN',
+  statusCheckRollup: [
+    { __typename: 'CheckRun', name: 'personal-ci', status: 'COMPLETED', conclusion: 'SUCCESS' },
+    { __typename: 'CheckRun', name: 'optional', status: 'COMPLETED', conclusion: 'SKIPPED' },
+    { __typename: 'StatusContext', context: 'local-review', state: 'SUCCESS' },
+  ],
+};
+
+function createSandbox(t, { gates = true, pr = GREEN_PR, login = 'PraiseZhu' } = {}) {
+  const sandbox = mkdtempSync(join(tmpdir(), 'gh-flow-guard-test-'));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const fakeHome = join(sandbox, 'home');
+  const bin = join(sandbox, 'bin');
+  const work = join(sandbox, 'work');
+  for (const d of [fakeHome, bin, work]) mkdirSync(d, { recursive: true });
+  assert.notEqual(resolve(fakeHome), resolve(homedir()), 'fake HOME must never equal the real HOME');
+
+  if (gates) {
+    const gateDir = join(fakeHome, 'AI-Agent', 'Claude', 'capabilities', 'source', 'scripts');
+    mkdirSync(gateDir, { recursive: true });
+    for (const name of ['check-pr-body.sh', 'check-pr-issue.sh']) {
+      const target = toPosix(join(REPO_ROOT, 'scripts', 'gates', name));
+      writeFileSync(join(gateDir, name), `exec bash ${shq(target)} "$@"\n`, { mode: 0o755 });
+    }
+  }
+  const log = join(sandbox, 'gh-calls.log');
+  const queries = join(sandbox, 'gh-queries.log');
+  const prJson = join(sandbox, 'pr.json');
+  const issueJson = join(sandbox, 'issue.json');
+  const userJson = join(sandbox, 'user.json');
+  writeFileSync(prJson, JSON.stringify(pr));
+  writeFileSync(issueJson, JSON.stringify({ state: 'OPEN', body: ISSUE_BODY }));
+  writeFileSync(userJson, JSON.stringify({ login }));
+  writeFileSync(
+    join(bin, 'gh'),
+    [
+      `#!${POSIX_SH}`,
+      'case "$1 $2" in',
+      `  'pr view') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; cat "$FAKE_PR_JSON"; exit 0 ;;`,
+      `  'issue view') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; cat "$FAKE_ISSUE_JSON"; exit 0 ;;`,
+      `  'api user') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; cat "$FAKE_USER_JSON"; exit 0 ;;`,
+      `  'api graphql') exit 1 ;;`,
+      'esac',
+      `for a in "$@"; do printf '%s\\n' "$a"; done >> "$FAKE_GH_LOG"`,
+      `printf '%s\\n' '<end>' >> "$FAKE_GH_LOG"`,
+      'exit "${FAKE_GH_EXIT:-0}"',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  writeFileSync(join(work, 'body.md'), PR_BODY);
+  writeFileSync(join(work, 'no-issue.md'), PR_BODY.replace(`任务 issue：${ISSUE_REF}\n`, ''));
+  writeFileSync(join(work, 'not-open.md'), PR_BODY.replace(/## 验收对照[\s\S]*?(?=## 未执行的验证)/, ''));
+  return { sandbox, fakeHome, bin, work, log, queries, prJson, issueJson, userJson };
+}
+
+function run(shellBin, ctx, scriptBody, extraEnv = {}) {
+  const env = {
+    PATH: `${ctx.bin}${delimiter}${process.env.PATH || ''}`,
+    HOME: ctx.fakeHome,
+    GIT_CONFIG_NOSYSTEM: '1',
+    FAKE_GH_LOG: ctx.log,
+    FAKE_GH_QUERIES: ctx.queries,
+    FAKE_PR_JSON: ctx.prJson,
+    FAKE_ISSUE_JSON: ctx.issueJson,
+    FAKE_USER_JSON: ctx.userJson,
+    ...extraEnv,
+  };
+  const script = `. "${GUARD_SCRIPT}"\n${scriptBody}`;
+  const args = shellBin === 'zsh' ? ['-f', '-c', script] : ['--noprofile', '--norc', '-c', script];
+  return spawnSync(shellBin, args, { cwd: ctx.work, env, encoding: 'utf8', timeout: 30000 });
+}
+
+const ghLine = (args) => `gh ${args.map(shq).join(' ')}`;
+const calls = (ctx) => (existsSync(ctx.log) ? readFileSync(ctx.log, 'utf8') : '');
+
+function expectBlocked(shellBin, ctx, args, why, extraEnv = {}) {
+  const res = run(shellBin, ctx, ghLine(args), extraEnv);
+  assert.equal(res.status, 1, `must be refused: ${args.join(' ')} stdout=${res.stdout} stderr=${res.stderr}`);
+  assert.match(res.stderr, /\[GhFlowGuard\]/, `stderr must explain: ${res.stderr}`);
+  if (why) assert.match(res.stderr, why);
+  assert.equal(calls(ctx), '', `real gh must not run: ${args.join(' ')}`);
+  return res;
+}
+
+function expectPassed(shellBin, ctx, args, extraEnv = {}) {
+  const res = run(shellBin, ctx, ghLine(args), extraEnv);
+  assert.equal(res.status, 0, `must pass: ${args.join(' ')} stderr=${res.stderr}`);
+  assert.equal(res.stdout, '', 'gate output must not leak into stdout');
+  assert.equal(calls(ctx), `${args.join('\n')}\n<end>\n`, 'arguments reach gh unchanged');
+  return res;
+}
+
+const R = ['-R', 'PraiseZhu/demo-app'];
+
+for (const shellBin of getShellsToTest()) {
+  test(`[${shellBin}] SC1: gh pr create without a 任务 issue line is refused`, (t) => {
+    expectBlocked(shellBin, createSandbox(t), ['pr', 'create', ...R, '--title', 't', '--body-file', 'no-issue.md'], /缺「任务 issue：owner\/repo#号」/);
+  });
+
+  test(`[${shellBin}] SC1: gh pr create whose body fails the open check is refused`, (t) => {
+    const res = expectBlocked(shellBin, createSandbox(t), ['pr', 'create', ...R, '--title', 't', '-F', 'not-open.md'], /没过 check-pr-body\.sh --stage open/);
+    assert.match(res.stderr, /验收对照/, 'the gate reason is shown');
+  });
+
+  test(`[${shellBin}] SC1: gh pr create must use --body-file in an owned repo`, (t) => {
+    expectBlocked(shellBin, createSandbox(t), ['pr', 'create', ...R, '--title', 't', '--body', '任务 issue：x'], /必须用 --body-file/);
+    expectBlocked(shellBin, createSandbox(t), ['pr', 'create', ...R, '--fill'], /必须用 --body-file/);
+  });
+
+  test(`[${shellBin}] SC1: a Mivo repo PR without --draft is refused`, (t) => {
+    for (const repo of ['xindong/cindy-mivo-plugin', 'Xindong/Mivo-Canvas-Plugin']) {
+      expectBlocked(shellBin, createSandbox(t), ['pr', 'create', '-R', repo, '--body-file', 'body.md'], /必须先开 Draft/);
+      expectPassed(shellBin, createSandbox(t), ['pr', 'create', '-R', repo, '-d', '--body-file', 'body.md']);
+      expectPassed(shellBin, createSandbox(t), ['pr', 'create', '-R', repo, '--draft', '--body-file', 'body.md']);
+    }
+  });
+
+  test(`[${shellBin}] SC1: a base other than main or integration/issue-<n> is refused`, (t) => {
+    for (const base of [['--base', 'dev'], ['-B', 'integration/issue-x'], ['--base=integration/stage-1'], ['-Brelease']]) {
+      expectBlocked(shellBin, createSandbox(t), ['pr', 'create', ...R, ...base, '--body-file', 'body.md'], /不合规/);
+    }
+    for (const base of [['--base', 'main'], ['-B', 'integration/issue-174'], ['--base=main']]) {
+      expectPassed(shellBin, createSandbox(t), ['pr', 'create', ...R, ...base, '--body-file', 'body.md']);
+    }
+  });
+
+  test(`[${shellBin}] SC1: gh pr ready with evidence that only says 已自测通过 is refused`, (t) => {
+    const vague = { ...GREEN_PR, body: PR_BODY.replace(SC1_ROW, SC1_ROW.replace(/\| 通过 \| .* \|$/, '| 通过 | 已自测通过 |')) };
+    assert.notEqual(vague.body, PR_BODY);
+    const res = expectBlocked(shellBin, createSandbox(t, { pr: vague }), ['pr', 'ready', '34', ...R], /没过 check-pr-body\.sh --stage ready/);
+    assert.match(res.stderr, /已自测通过/);
+    const noIssue = { ...GREEN_PR, body: PR_BODY.replace(`任务 issue：${ISSUE_REF}\n`, '') };
+    expectBlocked(shellBin, createSandbox(t, { pr: noIssue }), ['pr', 'ready', '34', ...R], /缺「任务 issue/);
+    expectPassed(shellBin, createSandbox(t, { pr: vague }), ['pr', 'ready', '34', ...R, '--undo']);
+  });
+
+  test(`[${shellBin}] SC1: gh pr merge with an unfinished or failed check, or a blocked state, is refused`, (t) => {
+    const cases = [
+      [{ __typename: 'CheckRun', name: 'personal-ci', status: 'COMPLETED', conclusion: 'FAILURE' }, /personal-ci（FAILURE）/],
+      [{ __typename: 'CheckRun', name: 'personal-ci', status: 'IN_PROGRESS', conclusion: null }, /personal-ci（IN_PROGRESS）/],
+      [{ __typename: 'CheckRun', name: 'personal-ci', status: 'COMPLETED', conclusion: 'CANCELLED' }, /CANCELLED/],
+      [{ __typename: 'StatusContext', context: 'local-review', state: 'PENDING' }, /local-review（PENDING）/],
+    ];
+    for (const [check, why] of cases) {
+      const pr = { ...GREEN_PR, statusCheckRollup: [...GREEN_PR.statusCheckRollup, check] };
+      expectBlocked(shellBin, createSandbox(t, { pr }), ['pr', 'merge', '34', ...R, '--squash'], why);
+    }
+    for (const state of ['BLOCKED', 'UNSTABLE', 'DIRTY', 'BEHIND']) {
+      expectBlocked(shellBin, createSandbox(t, { pr: { ...GREEN_PR, mergeStateStatus: state } }), ['pr', 'merge', '34', ...R], new RegExp(state));
+    }
+  });
+
+  test(`[${shellBin}] SC1: gh pr merge --admin needs GH_MERGE_ADMIN_OK=1`, (t) => {
+    const blocked = { ...GREEN_PR, mergeStateStatus: 'BLOCKED' };
+    expectBlocked(shellBin, createSandbox(t, { pr: blocked }), ['pr', 'merge', '34', ...R, '--admin', '--squash'], /GH_MERGE_ADMIN_OK=1/);
+    expectPassed(shellBin, createSandbox(t, { pr: blocked }), ['pr', 'merge', '34', ...R, '--admin', '--squash'], { GH_MERGE_ADMIN_OK: '1' });
+    const red = { ...blocked, statusCheckRollup: [{ name: 'personal-ci', status: 'COMPLETED', conclusion: 'FAILURE' }] };
+    expectBlocked(shellBin, createSandbox(t, { pr: red }), ['pr', 'merge', '34', ...R, '--admin'], /FAILURE/, { GH_MERGE_ADMIN_OK: '1' });
+  });
+
+  test(`[${shellBin}] SC1: approving someone else's PR is refused`, (t) => {
+    expectBlocked(shellBin, createSandbox(t, { login: 'someone-else' }), ['pr', 'review', '34', ...R, '--approve'], /PR 作者是 PraiseZhu，当前登录是 someone-else/);
+    expectBlocked(shellBin, createSandbox(t, { login: 'someone-else' }), ['pr', 'review', '-a', '34', ...R], /不批准别人的 PR/);
+    expectPassed(shellBin, createSandbox(t, { login: 'praisezhu' }), ['pr', 'review', '34', ...R, '--approve']);
+    const comment = createSandbox(t, { login: 'someone-else' });
+    expectPassed(shellBin, comment, ['pr', 'review', '34', ...R, '--comment', '-b', 'looks fine']);
+    assert.equal(existsSync(comment.queries), false, 'a non-approve review is not looked up');
+  });
+
+  test(`[${shellBin}] SC1: third-party repos pass through untouched`, (t) => {
+    for (const args of [
+      ['pr', 'create', '-R', 'someone/else', '--title', 't', '--body', 'x'],
+      ['pr', 'merge', '9', '--repo', 'someone/else', '--admin'],
+      ['pr', 'ready', 'https://github.com/someone/else/pull/9'],
+      ['pr', 'review', '9', '--repo=someone/else', '--approve'],
+    ]) {
+      const ctx = createSandbox(t, { login: 'someone-else', pr: { ...GREEN_PR, mergeStateStatus: 'BLOCKED' } });
+      expectPassed(shellBin, ctx, args);
+      assert.equal(existsSync(ctx.queries), false, `no lookups for a third-party repo: ${args.join(' ')}`);
+    }
+  });
+
+  test(`[${shellBin}] SC1: fully compliant calls pass and gh receives the original arguments`, (t) => {
+    for (const args of [
+      ['pr', 'create', ...R, '--draft', '--title', '标题 带空格', '--body-file', 'body.md'],
+      ['pr', 'create', '--repo=PraiseZhu/demo-app', '-B', 'main', '-F', 'body.md', '--label', 'x'],
+      ['pr', 'ready', '34', ...R],
+      ['pr', 'ready', 'https://github.com/PraiseZhu/demo-app/pull/34'],
+      ['pr', 'merge', '34', ...R, '--squash', '--delete-branch'],
+      ['pr', 'review', '34', ...R, '--approve', '--body', 'ok'],
+    ]) {
+      expectPassed(shellBin, createSandbox(t), args);
+    }
+    const ctx = createSandbox(t);
+    const res = run(shellBin, ctx, ghLine(['pr', 'merge', '34', ...R]), { FAKE_GH_EXIT: '4' });
+    assert.equal(res.status, 4, 'gh exit code is passed through');
+  });
+
+  test(`[${shellBin}] SC1: GH_BODY_GUARD_OVERRIDE=1 lets one call through and leaves a record`, (t) => {
+    const ctx = createSandbox(t, { gates: false });
+    const res = run(
+      shellBin,
+      ctx,
+      `GH_BODY_GUARD_OVERRIDE=1 ${ghLine(['pr', 'create', ...R, '--body', 'x'])}\necho "first=$?"\n${ghLine(['pr', 'create', ...R, '--body', 'x'])}\necho "second=$?"`,
+    );
+    assert.match(res.stdout, /^first=0$/m);
+    assert.match(res.stdout, /^second=1$/m);
+    assert.match(res.stderr, /已跳过 gh 检查（GH_BODY_GUARD_OVERRIDE）/);
+    assert.equal(calls(ctx), ['pr', 'create', ...R, '--body', 'x', '<end>', ''].join('\n'), 'only the overridden call reached gh');
+  });
+
+  test(`[${shellBin}] SC1: missing gate scripts refuse create and ready`, (t) => {
+    expectBlocked(shellBin, createSandbox(t, { gates: false }), ['pr', 'create', ...R, '--body-file', 'body.md'], /门禁脚本缺失，先同步规则仓/);
+    expectBlocked(shellBin, createSandbox(t, { gates: false }), ['pr', 'ready', '34', ...R], /门禁脚本缺失，先同步规则仓/);
+  });
+
+  test(`[${shellBin}] the target repo comes from git remote origin, and an unknown repo passes with a note`, (t) => {
+    const ctx = createSandbox(t);
+    for (const cmd of [['init', '-q'], ['remote', 'add', 'origin', 'git@github.com:PraiseZhu/demo-app.git']]) {
+      const g = spawnSync('git', cmd, { cwd: ctx.work, encoding: 'utf8', env: { ...process.env, HOME: ctx.fakeHome, GIT_CONFIG_NOSYSTEM: '1' } });
+      assert.equal(g.status, 0, g.stderr);
+    }
+    expectBlocked(shellBin, ctx, ['pr', 'create', '--title', 't', '--body', 'x'], /必须用 --body-file/);
+    expectBlocked(shellBin, createSandbox(t), ['pr', 'create', '--body', 'x'], /必须用 --body-file/, { GH_REPO: 'github.com/PraiseZhu/demo-app' });
+
+    const unknown = createSandbox(t);
+    const res = expectPassed(shellBin, unknown, ['pr', 'create', '--title', 't', '--body', 'x']);
+    assert.match(res.stderr, /gh 流程检查跳过：无法判断目标仓/);
+  });
+
+  test(`[${shellBin}] other gh commands are not affected`, (t) => {
+    for (const args of [
+      ['pr', 'view', '34', ...R],
+      ['pr', 'list', ...R],
+      ['pr', 'edit', '34', ...R, '--title', 'x'],
+      ['issue', 'create', ...R, '--title', 't', '--body', 'x'],
+      ['api', 'repos/PraiseZhu/demo-app/pulls/34/merge', '-X', 'PUT'],
+    ]) {
+      const ctx = createSandbox(t, { gates: false });
+      const res = run(shellBin, ctx, ghLine(args));
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.stderr, '');
+      if (args[1] === 'view') {
+        // The fake gh answers `pr view` itself and logs it as a query: exactly one call, the user's own.
+        assert.equal(readFileSync(ctx.queries, 'utf8'), `${args.join(' ')}\n`);
+      } else {
+        assert.equal(calls(ctx), `${args.join('\n')}\n<end>\n`);
+      }
+    }
+  });
+}
