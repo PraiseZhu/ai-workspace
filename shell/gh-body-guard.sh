@@ -84,6 +84,7 @@ _gh_body_guard_check() {
   esac
   case "$verb" in
     create|edit) ;;
+    new) verb="create" ;; # `gh issue new` / `gh pr new` are gh's own aliases of create
     *) return 0 ;;
   esac
   # gh (pflag) drops the "=" in "-b=<value>" / "-F=<value>", so those forms are matched before the attached form.
@@ -125,7 +126,8 @@ _gh_body_guard_check() {
 #   - gh pr merge：全部检查跑完且是 SUCCESS/NEUTRAL/SKIPPED，mergeStateStatus 是 CLEAN/HAS_HOOKS；
 #     --admin 要 GH_MERGE_ADMIN_OK=1（带授权的 admin 合并不再看 mergeStateStatus，检查仍要全绿）。
 #   - gh pr review --approve：只能批准当前登录账号自己开的 PR。
-# 目标仓取 -R/--repo、PR 链接、GH_REPO，否则取 git remote origin；判断不了就放行并在 stderr 说明。
+# 目标仓：PR 选择器是 http(s) 链接时以链接为准（gh 自己也是，-R 被忽略）；否则依次取 -R/--repo、GH_REPO、
+# git remote origin；判断不了就放行并在 stderr 说明。`gh pr new` 是 gh pr create 的别名，按 create 查。
 # 门禁脚本固定在 $HOME/AI-Agent/Claude/capabilities/source/scripts/；缺了就拒。
 # 放行：命令前加 GH_BODY_GUARD_OVERRIDE=1（会在 stderr 留一行记录）。
 
@@ -136,7 +138,7 @@ _gh_flow_repo_of() {
   local rest=""
   local owner=""
   case "$s" in
-    */pull/*) s="${s%%/pull/*}" ;;
+    http://*/pull/*|https://*/pull/*) s="${s%%/pull/*}" ;;
   esac
   s="${s%/}"
   s="${s%.git}"
@@ -256,6 +258,24 @@ _gh_flow_gate() {
   bash "$@" 1>&2
 }
 
+# `gh pr view` for the PR the user named. Reads sel / sel_url / repo_flag / repo from _gh_flow_guard_check (bash and
+# zsh locals are dynamically scoped). Every argument is passed on its own and quoted, so the caller's IFS or globbing
+# cannot split or expand it; -R is left out for a PR link because gh takes the repository from the link.
+_gh_flow_pr_view() {
+  # $1 = --json fields
+  if [ -n "$sel_url" ]; then
+    command gh pr view "$sel" --json "$1"
+  elif [ -n "$repo_flag" ] && [ -n "$sel" ]; then
+    command gh pr view "$sel" -R "$repo" --json "$1"
+  elif [ -n "$repo_flag" ]; then
+    command gh pr view -R "$repo" --json "$1"
+  elif [ -n "$sel" ]; then
+    command gh pr view "$sel" --json "$1"
+  else
+    command gh pr view --json "$1"
+  fi
+}
+
 _gh_flow_issue_line() {
   command sed -n 's/^任务 issue：[[:space:]]*\([^#[:space:]]*\/[^#[:space:]]*#[0-9][0-9]*\).*/\1/p' "$@" 2>/dev/null | command head -n 1
 }
@@ -289,6 +309,7 @@ _gh_flow_guard_check() {
   [ "$group" = "pr" ] || return 0
   case "$verb" in
     create|ready|merge|review) ;;
+    new) verb="create" ;; # gh's own alias of `gh pr create`
     *) return 0 ;;
   esac
 
@@ -377,11 +398,19 @@ _gh_flow_guard_check() {
     return 0
   fi
 
+  # gh takes the repository from an http(s) PR link and ignores -R then; only a real link counts, not a branch
+  # name that happens to contain /pull/.
   local repo=""
-  if [ -n "$repo_flag" ]; then
-    repo="$(_gh_flow_repo_of "$repo_flag")"
-  elif case "$sel" in */pull/*) true ;; *) false ;; esac; then
+  local sel_url=""
+  if [ "$verb" != "create" ]; then
+    case "$sel" in
+      http://*/pull/*|https://*/pull/*) sel_url=1 ;;
+    esac
+  fi
+  if [ -n "$sel_url" ]; then
     repo="$(_gh_flow_repo_of "$sel")"
+  elif [ -n "$repo_flag" ]; then
+    repo="$(_gh_flow_repo_of "$repo_flag")"
   elif [ -n "${GH_REPO:-}" ]; then
     repo="$(_gh_flow_repo_of "$GH_REPO")"
   else
@@ -397,7 +426,6 @@ _gh_flow_guard_check() {
   esac
 
   local gates="$HOME/AI-Agent/Claude/capabilities/source/scripts"
-  local view_args=""
   local json=""
   local ref=""
   local num=""
@@ -406,7 +434,6 @@ _gh_flow_guard_check() {
   local author=""
   local me=""
   local issue_no=""
-  [ -n "$repo_flag" ] && view_args="-R $repo"
   # create 的门禁脚本（check-pr-issue.sh）也要 jq，四个动作统一先查。
   if ! command -v jq >/dev/null 2>&1; then
     _GH_BODY_GUARD_WHY="本机没有 jq，读不了 issue 和 PR 状态，没法做 gh pr $verb 检查。"
@@ -460,7 +487,7 @@ _gh_flow_guard_check() {
         _GH_BODY_GUARD_WHY="门禁脚本缺失，先同步规则仓（找不到 $gates/check-pr-body.sh）。"
         return 1
       fi
-      json="$(command gh pr view ${sel:+"$sel"} $view_args --json body,number 2>/dev/null)" || json=""
+      json="$(_gh_flow_pr_view body,number 2>/dev/null)" || json=""
       if [ -z "$json" ]; then
         _GH_BODY_GUARD_WHY="读不到 PR ${sel:-（当前分支）} 的正文，没法做转正式检查。"
         return 1
@@ -485,7 +512,7 @@ _gh_flow_guard_check() {
         _GH_BODY_GUARD_WHY="gh pr merge --admin 要用户当次授权：确认后在命令前加 GH_MERGE_ADMIN_OK=1。"
         return 1
       fi
-      json="$(command gh pr view ${sel:+"$sel"} $view_args --json mergeStateStatus,statusCheckRollup 2>/dev/null)" || json=""
+      json="$(_gh_flow_pr_view mergeStateStatus,statusCheckRollup 2>/dev/null)" || json=""
       if [ -z "$json" ]; then
         _GH_BODY_GUARD_WHY="读不到 PR ${sel:-（当前分支）} 的检查状态，没法判断能不能合并。"
         return 1
@@ -510,7 +537,7 @@ _gh_flow_guard_check() {
       fi
       ;;
     review)
-      author="$(command gh pr view ${sel:+"$sel"} $view_args --json author 2>/dev/null | command jq -r '.author.login // ""' 2>/dev/null)"
+      author="$(_gh_flow_pr_view author 2>/dev/null | command jq -r '.author.login // ""' 2>/dev/null)"
       me="$(command gh api user 2>/dev/null | command jq -r '.login // ""' 2>/dev/null)"
       if [ -z "$author" ] || [ -z "$me" ]; then
         _GH_BODY_GUARD_WHY="读不到 PR 作者或当前登录账号，没法判断能不能批准。"

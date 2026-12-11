@@ -80,7 +80,8 @@ function createSandbox(t, { gates = true, pr = GREEN_PR, login = 'PraiseZhu' } =
     [
       `#!${POSIX_SH}`,
       'case "$1 $2" in',
-      `  'pr view') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; cat "$FAKE_PR_JSON"; exit 0 ;;`,
+      // Like real gh, a flag word that swallowed its value ("-R o/r" as one argument) is an unknown flag.
+      `  'pr view') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; for a in "$@"; do case "$a" in -*' '*) echo "unknown shorthand flag in $a" >&2; exit 1 ;; esac; done; cat "$FAKE_PR_JSON"; exit 0 ;;`,
       `  'issue view') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; cat "$FAKE_ISSUE_JSON"; exit 0 ;;`,
       `  'api user') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; cat "$FAKE_USER_JSON"; exit 0 ;;`,
       `  'api graphql') exit 1 ;;`,
@@ -288,6 +289,54 @@ for (const shellBin of getShellsToTest()) {
       const ctx = createSandbox(t, { gates: false, pr: queued });
       expectPassed(shellBin, ctx, args, { GH_REPO: 'PraiseZhu/demo-app' });
       assert.equal(existsSync(ctx.queries), false, `no lookups: ${args.join(' ')}`);
+    }
+  });
+
+  // High-risk review of PR #181 (裁决事件 dd8a0449b76d1299): four ways the check picked the wrong repo or skipped a command.
+  test(`[${shellBin}] a PR link decides the repo over -R, like gh itself`, (t) => {
+    const link = 'https://github.com/PraiseZhu/demo-app/pull/34';
+    expectBlocked(shellBin, createSandbox(t), ['pr', 'merge', link, '-R', 'thirdparty/repo', '--admin'], /GH_MERGE_ADMIN_OK=1/);
+
+    const ready = createSandbox(t);
+    expectPassed(shellBin, ready, ['pr', 'ready', link, '-R', 'PraiseZhu/other-repo']);
+    const lookups = readFileSync(ready.queries, 'utf8').split('\n');
+    assert.equal(lookups[0], `pr view ${link} --json body,number`, '-R is not passed along with a PR link');
+    assert.ok(lookups.includes('pr view 34 -R PraiseZhu/demo-app --json body,createdAt'), `ready gate checks the linked PR: ${lookups}`);
+
+    const third = createSandbox(t, { pr: { ...GREEN_PR, mergeStateStatus: 'BLOCKED' } });
+    expectPassed(shellBin, third, ['pr', 'merge', 'https://github.com/someone/else/pull/9', '-R', 'PraiseZhu/demo-app', '--admin']);
+    assert.equal(existsSync(third.queries), false, 'a third-party link is not gated even with -R PraiseZhu/...');
+  });
+
+  test(`[${shellBin}] gh pr new is checked like gh pr create`, (t) => {
+    expectBlocked(shellBin, createSandbox(t), ['pr', 'new', ...R, '--title', 't', '--body', 'x'], /必须用 --body-file/);
+    expectBlocked(shellBin, createSandbox(t), ['pr', 'new', ...R, '--body-file', 'no-issue.md'], /缺「任务 issue：owner\/repo#号」/);
+    expectBlocked(shellBin, createSandbox(t), ['pr', 'new', '-R', 'xindong/cindy-mivo-plugin', '-F', 'body.md'], /必须先开 Draft/);
+    expectPassed(shellBin, createSandbox(t), ['pr', 'new', ...R, '--draft', '--body-file', 'body.md']);
+    const empty = run(shellBin, createSandbox(t), ghLine(['pr', 'new', ...R, '--body', '']));
+    assert.equal(empty.status, 1);
+    assert.match(empty.stderr, /\[GhBodyGuard\].*空串/, 'the empty-body check covers the alias too');
+  });
+
+  test(`[${shellBin}] only an http(s) link counts as a PR link, not a branch name containing /pull/`, (t) => {
+    for (const branch of ['fix/pull/123', 'feat/a/pull/123']) {
+      expectBlocked(shellBin, createSandbox(t), ['pr', 'merge', branch, '--admin'], /GH_MERGE_ADMIN_OK=1/, { GH_REPO: 'PraiseZhu/demo-app' });
+      const ctx = createSandbox(t);
+      expectPassed(shellBin, ctx, ['pr', 'merge', branch, ...R]);
+      assert.equal(readFileSync(ctx.queries, 'utf8'), `pr view ${branch} -R PraiseZhu/demo-app --json mergeStateStatus,statusCheckRollup\n`);
+    }
+  });
+
+  test(`[${shellBin}] the PR lookup passes -R and the repo as separate arguments whatever the caller's IFS`, (t) => {
+    for (const args of [
+      ['pr', 'merge', '34', ...R, '--squash'],
+      ['pr', 'ready', '34', ...R],
+      ['pr', 'review', '34', ...R, '--approve'],
+    ]) {
+      const ctx = createSandbox(t);
+      const res = run(shellBin, ctx, `IFS='\n'\n${ghLine(args)}`);
+      assert.equal(res.status, 0, `${args.join(' ')} under IFS=newline: ${res.stderr}`);
+      assert.equal(calls(ctx), `${args.join('\n')}\n<end>\n`);
     }
   });
 
