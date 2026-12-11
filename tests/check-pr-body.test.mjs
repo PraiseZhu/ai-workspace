@@ -232,6 +232,75 @@ test('the generated draft has both decision prompts and passes the open gate', (
   assert.equal(result.status, 0, result.stderr);
 });
 
+// PraiseZhu/ai-workspace#176：ready 档「通过」的证据要能复核，验证层只认 9 个枚举。
+const sc1Row = example.split('\n').find((line) => line.startsWith('| SC1 '));
+const withSc1 = (status, evidence, scText = null) => {
+  const cells = sc1Row.split(' | ');
+  const head = scText ?? cells[0];
+  return example.replace(sc1Row, `${head} | ${status} | ${evidence} |`);
+};
+
+test('ready rejects 通过 evidence without command or link', () => {
+  for (const evidence of ['已自测通过', '本地跑过，全部通过', 'CI 全绿']) {
+    const body = save('vague.md', withSc1('通过', evidence));
+    assert.equal(check('open', body).status, 0, 'open stage does not judge evidence');
+    const result = check('ready', body);
+    assert.equal(result.status, 1, `${evidence}: ${result.stdout}`);
+    assert.match(result.stderr, /SC1 写了通过，但证据「[^」]+」没有可复核的东西/);
+  }
+  for (const evidence of [
+    '`node --test tests/a.test.mjs` → exit 0',
+    'CI https://github.com/o/r/actions/runs/1 全绿',
+    '在 o/r#12 上验收',
+  ]) {
+    const result = check('ready', save('checkable.md', withSc1('通过', evidence)));
+    assert.equal(result.status, 0, `${evidence}: ${result.stderr}`);
+  }
+});
+
+test('ready rejects TODO and 功能正常 in evidence', () => {
+  for (const [evidence, word] of [
+    ['`npm test` → TODO 补日志', /「TODO」/],
+    ['TODO：补 CI 链接 https://example.com/run/1', /「TODO」/],
+    ['功能正常 https://example.com/run/1', /「功能正常」/],
+    // A link must not swallow the Chinese punctuation, words or Markdown ")" right after it.
+    ['[CI](https://example.com/run/1)（TODO）', /「TODO」/],
+    ['[CI](https://example.com/run/1)，功能正常', /「功能正常」/],
+    ['https://example.com/run/1，TODO 补日志', /「TODO」/],
+    ['https://example.com/run/1（功能正常）', /「功能正常」/],
+    ['CI https://example.com/run/1；功能正常', /「功能正常」/],
+  ]) {
+    const result = check('ready', save('todo.md', withSc1('通过', evidence)));
+    assert.equal(result.status, 1, `${evidence}: ${result.stdout}`);
+    assert.match(result.stderr, word);
+  }
+  // Real commands, file names, hook names and quoted test names that contain "todo" are not placeholders.
+  for (const evidence of [
+    '`node --test tests/todo-lifecycle.test.mjs` → exit 0',
+    '`node --test tests/check-pr-body.test.mjs` → exit 0（新增用例名含 "TODO"）',
+    '钩子 `post-taskupdate-todo-sync` 与 `stop-todo-gate` 自测 → https://example.com/run/1',
+    'https://example.com/TODO/run/1 全绿',
+  ]) {
+    const result = check('ready', save('todo-ok.md', withSc1('通过', evidence)));
+    assert.equal(result.status, 0, `${evidence}: ${result.stderr}`);
+  }
+});
+
+test('ready rejects an unknown verification layer and accepts all nine', () => {
+  const scText = (layer) => `| SC1 选「只看图片」后关掉面板再打开，筛选菜单仍显示「只看图片」，列表只有图片。验证：${layer}（测试点：\`FilterMenu\` 挂载读取）`;
+  for (const layer of ['手测', 'e2e', 'unit + 手测', '']) {
+    const body = save('layer.md', withSc1('通过', '`npm test` → exit 0', scText(layer)));
+    assert.equal(check('open', body).status, 0, 'open stage does not judge layers');
+    const result = check('ready', body);
+    assert.equal(result.status, 1, `${layer}: ${result.stdout}`);
+    assert.match(result.stderr, /SC1 的验证层「[^」]+」不认识/);
+  }
+  for (const layer of ['static', 'unit', 'contract', 'browser-fixture', 'cindy-mac', 'cindy-windows', 'cindy-linux', 'paid', 'github-live', 'unit + static', 'cindy-mac，证据：自动']) {
+    const result = check('ready', save('layer-ok.md', withSc1('通过', '`npm test` → exit 0', scText(layer))));
+    assert.equal(result.status, 0, `${layer}: ${result.stderr}`);
+  }
+});
+
 test('the evidence placement rule keeps command output out of the first paragraph', () => {
   const rule = readFileSync('claude/rules/conclusion-first.md', 'utf8').split('\n').find((line) => line.includes('关键原文'));
   assert.match(rule, /结论段之后[^。]*单独成段或放进代码块/);

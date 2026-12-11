@@ -881,6 +881,23 @@ function deepDiff(baseVal, prVal, pathPrefix = '', diffs = []) {
   return diffs;
 }
 
+// A shell guard that apply-harness-live skipped (e.g. shell/<name>.sh deleted → skipped: "missing-source") or could
+// not wire into a startup file (rcFiles[].action "error") is a broken deploy, whatever the PR changed.
+export function selectGuardApplyErrors(applyJson) {
+  const errors = [];
+  if (!applyJson || typeof applyJson !== 'object') return errors;
+  for (const [key, value] of Object.entries(applyJson)) {
+    if (!/^[a-z][A-Za-z0-9]*Guard$/.test(key) || !value || typeof value !== 'object') continue;
+    if (value.skipped) errors.push(`PR 装配报 ${key}.skipped: ${value.skipped}`);
+    for (const rc of Array.isArray(value.rcFiles) ? value.rcFiles : []) {
+      if (rc && (rc.action === 'error' || rc.error)) {
+        errors.push(`PR 装配报 ${key}.rcFiles 错误: ${rc.error || rc.action}${rc.path ? ` (${rc.path})` : ''}`);
+      }
+    }
+  }
+  return errors;
+}
+
 export function isDiffExplainedByChangedFiles(diffPath, changedFiles, kind = 'ai-workspace') {
   const files = (changedFiles || []).map((f) => String(f).replace(/\\/g, '/'));
   if (files.length === 0) return false;
@@ -892,6 +909,14 @@ export function isDiffExplainedByChangedFiles(diffPath, changedFiles, kind = 'ai
   }
 
   const anyMatch = (predicate) => files.some(predicate);
+
+  // Shell guards installed by apply-harness-live report as `<name>Guard` (rmGuard, ghBodyGuard, gitGuard, ...):
+  // a change to the matching shell/<kebab-name>.sh explains only its content hash. Anything else under the guard
+  // (skipped, deployedPath, rcFiles) stays unexplained, and selectGuardApplyErrors fails G1 on skipped / rc errors.
+  if (kind === 'ai-workspace' && /^[a-z][A-Za-z0-9]*Guard$/.test(topField)) {
+    const kebab = topField.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+    return String(diffPath) === `${topField}.sha256` && files.includes(`shell/${kebab}.sh`);
+  }
 
   switch (topField) {
     case 'skeletonUpdated':
@@ -1159,6 +1184,26 @@ export function hasHelpHandler(sourceText) {
   return false;
 }
 
+// Shell guard files apply-harness-live installs and sources from startup files (its SHELL_GUARDS `fileName` list,
+// read from the PR checkout). These are function libraries, not programs.
+export function selectSourcedShellGuardNames(repoDir) {
+  try {
+    const text = readFileSync(join(repoDir, 'sync', 'apply-harness-live.mjs'), 'utf8');
+    return new Set([...text.matchAll(/\bfileName:\s*(['"])([A-Za-z0-9_.-]+\.sh)\1/g)].map((m) => m[2]));
+  } catch {
+    return new Set();
+  }
+}
+
+// Conservative on purpose: a file is treated as "only sourced, never run" (G5 then only syntax-checks it instead of
+// running --help) only when it has no shebang, sits directly in shell/, AND apply-harness-live sources it as a guard.
+// Any other script, with or without a shebang, still gets the --help smoke test.
+export function isSourceOnlyShellLibrary(relPath, sourceText, sourcedGuardNames = new Set()) {
+  if (typeof sourceText !== 'string' || sourceText.startsWith('#!')) return false;
+  const m = String(relPath).replace(/\\/g, '/').match(/^shell\/([^/]+\.sh)$/);
+  return Boolean(m && sourcedGuardNames.has(m[1]));
+}
+
 export function resolveInstalledScriptPath(relPath, { kind, prHome, repoDir }) {
   const norm = String(relPath).replace(/\\/g, '/');
   if (kind === 'project-skills') {
@@ -1244,6 +1289,7 @@ export function runG5EntrySmoke({
 }) {
   const checked = [];
   const failures = [];
+  const sourcedGuardNames = kind === 'ai-workspace' ? selectSourcedShellGuardNames(repoDir) : new Set();
   const childEnv = {
     ...env,
     HOME: prHome,
@@ -1302,7 +1348,8 @@ export function runG5EntrySmoke({
     }
 
     const runtime = detectScriptRuntime(rel, sourceText);
-    const supportsHelp = hasHelpHandler(sourceText);
+    const sourceOnly = runtime === 'bash' && kind === 'ai-workspace' && isSourceOnlyShellLibrary(rel, sourceText, sourcedGuardNames);
+    const supportsHelp = !sourceOnly && hasHelpHandler(sourceText);
 
     if (supportsHelp) {
       const installedStat = statSync(installedPath);
@@ -1418,10 +1465,13 @@ export function runG5EntrySmoke({
         viaInstalled,
         mode: 'syntax-check',
         syntaxCmd,
+        ...(sourceOnly ? { sourceOnly: true } : {}),
         exitCode: res.status,
         status: ok ? 'pass' : 'fail',
         reason: ok
-          ? `无 --help，仅做 ${syntaxCmd} 通过（未执行）`
+          ? sourceOnly
+            ? `只供 source 的函数库，不执行 --help，仅做 ${syntaxCmd} 通过（未执行）`
+            : `无 --help，仅做 ${syntaxCmd} 通过（未执行）`
           : `${syntaxCmd} 失败: ${(res.stderr || res.error?.message || `exit ${res.status}`).trim().slice(0, 200)}`,
       };
       checked.push(entry);
@@ -1839,6 +1889,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
       if (prJson.codexConfigError) g1Failures.push(`PR 装配报 codexConfigError: ${prJson.codexConfigError}`);
       if (prJson.antigravitySettingsError) g1Failures.push(`PR 装配报 antigravitySettingsError: ${prJson.antigravitySettingsError}`);
       if (prJson.modelGroups && prJson.modelGroups.error) g1Failures.push(`PR 装配报 modelGroups.error: ${prJson.modelGroups.error}`);
+      if (kind === 'ai-workspace') g1Failures.push(...selectGuardApplyErrors(prJson));
 
       const prAllowed = [runTmp, prHome, repoDir, ...(claudeHomeRunDir ? [claudeHomeRunDir] : [])];
       const prPathEval = evaluateApplyPaths(prJson, prAllowed);
