@@ -50,20 +50,42 @@ _gh_body_guard_file() {
 _gh_body_guard_check() {
   _GH_BODY_GUARD_WHY=""
   [ "${GH_BODY_GUARD_OVERRIDE:-}" = "1" ] && return 0
-  case "${1:-}" in
+  # bash 3.2 with `set -u` treats an empty "$@" as unbound.
+  [ "$#" -gt 0 ] || return 0
+  local group=""
+  local verb=""
+  local skip=""
+  local expect=""
+  local arg=""
+  # Find the command words the way gh (cobra) does: flags may come first, e.g. `gh -R o/r issue edit` or
+  # `gh issue -R o/r edit`. A flag without "=" or an attached value takes the next word as its value.
+  for arg in "$@"; do
+    if [ -n "$skip" ]; then
+      skip=""
+      continue
+    fi
+    case "$arg" in
+      --) break ;;
+      --*=*) continue ;;
+      --*|-?) skip=1; continue ;;
+      -*) continue ;;
+    esac
+    if [ -z "$group" ]; then
+      group="$arg"
+    else
+      verb="$arg"
+      break
+    fi
+  done
+  case "$group" in
     issue|pr) ;;
     *) return 0 ;;
   esac
-  case "${2:-}" in
+  case "$verb" in
     create|edit) ;;
     *) return 0 ;;
   esac
-  local verb="$2"
-  local expect=""
-  local arg=""
-  shift 2
-  # bash 3.2 with `set -u` treats an empty "$@" as unbound.
-  [ "$#" -gt 0 ] || return 0
+  # gh (pflag) drops the "=" in "-b=<value>" / "-F=<value>", so those forms are matched before the attached form.
   for arg in "$@"; do
     case "$expect" in
       body)
@@ -81,9 +103,11 @@ _gh_body_guard_check() {
       --) break ;;
       --body|-b) expect="body" ;;
       --body=*) _gh_body_guard_body "${arg#--body=}" || return 1 ;;
+      -b=*) _gh_body_guard_body "${arg#-b=}" || return 1 ;;
       -b?*) _gh_body_guard_body "${arg#-b}" || return 1 ;;
       --body-file|-F) expect="file" ;;
       --body-file=*) _gh_body_guard_file "$verb" "${arg#--body-file=}" || return 1 ;;
+      -F=*) _gh_body_guard_file "$verb" "${arg#-F=}" || return 1 ;;
       -F?*) _gh_body_guard_file "$verb" "${arg#-F}" || return 1 ;;
     esac
   done

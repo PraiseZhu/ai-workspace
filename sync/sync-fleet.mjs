@@ -259,6 +259,18 @@ export function collectGitScanAlerts(gitSummary = {}) {
   return alerts;
 }
 
+// 报告里每台设备的装配摘要。ghBodyGuard 原样带上，验收方据此看终端 gh 检查有没有装上、哪个启动文件出错。
+export function harnessReportEntry(summary = {}) {
+  if (summary.error) return { error: summary.error };
+  return {
+    claudeFilesUpdated: summary.claudeFilesUpdated,
+    claudeSettingsChanged: summary.claudeSettingsChanged,
+    agentsSkillLinks: summary.agentsSkillLinks,
+    modelGroups: summary.modelGroups,
+    ghBodyGuard: summary.ghBodyGuard,
+  };
+}
+
 export function isIgnoredRelPath(relPath) {
   const norm = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
   if (!norm || isTaskWorkflowPath(norm)) return true;
@@ -2712,19 +2724,7 @@ export async function runFleetSync({
       alerts,
       notices,
       git: gitSummary,
-      harness: Object.fromEntries(
-        Object.entries(harnessSummary).map(([k, v]) => [
-          k,
-          v.error
-            ? { error: v.error }
-            : {
-                claudeFilesUpdated: v.claudeFilesUpdated,
-                claudeSettingsChanged: v.claudeSettingsChanged,
-                agentsSkillLinks: v.agentsSkillLinks,
-                modelGroups: v.modelGroups,
-              },
-        ]),
-      ),
+      harness: Object.fromEntries(Object.entries(harnessSummary).map(([k, v]) => [k, harnessReportEntry(v)])),
       gateways: gatewaySummary,
       modelGroupsOnly: modelGroupsOnlySummary,
       ...(selfcheckSummary ? { selfcheck: selfcheckSummary } : {}),

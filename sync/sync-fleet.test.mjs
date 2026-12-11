@@ -40,6 +40,7 @@ import {
   describeScanFailure,
   formatBriefingSummary,
   formatSelfcheckLine,
+  harnessReportEntry,
   buildSelfcheckScript,
   buildMacGuiSelfcheckScript,
   SELFCHECK_NOGUI_RC,
@@ -2116,4 +2117,31 @@ test('sync-fleet --help prints usage and exits 0 without syncing; selfcheck is a
   assert.match(res.stdout, /selfcheck +Read-only/);
   assert.equal(parseCliArgs(['selfcheck', '--json']).mode, 'selfcheck');
   assert.equal(parseCliArgs(['selfcheck', '--json']).json, true);
+});
+
+test('SC7: the sync report keeps each device ghBodyGuard result, including rc-file errors', () => {
+  const ghBodyGuard = {
+    deployedPath: '/Users/x/.claude/shell/gh-body-guard.sh',
+    scriptUpdated: false,
+    rcFiles: [
+      { path: '/Users/x/.zshenv', action: 'unchanged' },
+      { path: '/Users/x/.zshrc', action: 'error', error: 'malformed-gh-body-guard-markers' },
+    ],
+  };
+  const entry = harnessReportEntry({
+    claudeFilesUpdated: 2,
+    claudeSettingsChanged: false,
+    agentsSkillLinks: 58,
+    modelGroups: { routes: [] },
+    rmGuard: { deployedPath: 'kept out of the report' },
+    ghBodyGuard,
+  });
+  assert.deepEqual(entry, {
+    claudeFilesUpdated: 2,
+    claudeSettingsChanged: false,
+    agentsSkillLinks: 58,
+    modelGroups: { routes: [] },
+    ghBodyGuard,
+  });
+  assert.deepEqual(harnessReportEntry({ error: 'ssh timeout', ghBodyGuard }), { error: 'ssh timeout' });
 });

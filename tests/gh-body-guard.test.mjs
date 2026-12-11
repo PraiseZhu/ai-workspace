@@ -91,6 +91,15 @@ for (const shellBin of getShellsToTest()) {
       ['gh issue edit 1326 --body "$(false)"', /空串/],
       [ghLine(['pr', 'edit', '2', '-b', '']), /空串/],
       [ghLine(['issue', 'create', '--title', 't', '--body=']), /空串/],
+      // gh (pflag) strips the "=" in "-b=<value>", so "-b=   " is a whitespace body.
+      [ghLine(['issue', 'edit', '1', '-b=   ']), /空串/],
+      ['gh issue edit 1 -b="$(false)"', /空串/],
+      // gh accepts -R/--repo before the subcommand words too.
+      [ghLine(['issue', '-R', 'o/r', 'edit', '1', '--body', '']), /空串/],
+      [ghLine(['-R', 'o/r', 'issue', 'edit', '1', '--body', '']), /空串/],
+      [ghLine(['pr', '--repo', 'o/r', 'edit', '1', '-b', '']), /空串/],
+      [ghLine(['pr', '--repo=o/r', 'edit', '1', '-b', '']), /空串/],
+      [ghLine(['issue', '-Ro/r', 'create', '--title', 't', '--body', '']), /空串/],
     ];
     for (const [script, why] of cases) {
       const ctx = createSandbox(t);
@@ -108,6 +117,8 @@ for (const shellBin of getShellsToTest()) {
       [ghLine(['issue', 'edit', '1', '--body-file', 'flat.md']), /二级标题/],
       [ghLine(['pr', 'edit', '1', '--body-file=flat.md']), /二级标题/],
       [ghLine(['pr', 'edit', '1', '-Fflat.md']), /二级标题/],
+      [ghLine(['pr', 'edit', '1', '-F=flat.md']), /二级标题/],
+      [ghLine(['issue', '-R', 'o/r', 'edit', '1', '--body-file', '-']), /标准输入/],
     ];
     for (const [script, why] of cases) {
       const ctx = createSandbox(t);
@@ -119,6 +130,9 @@ for (const shellBin of getShellsToTest()) {
     const passing = [
       ['issue', 'create', '--title', 't', '--body', "短说明 'q' \"dq\" $HOME"],
       ['issue', 'edit', '1', '-F', 'full.md'],
+      ['issue', 'edit', '1', '-F=full.md'],
+      ['issue', '-R', 'o/r', 'edit', '1', '--body-file', 'full.md'],
+      ['-R', 'o/r', 'pr', 'view', '3'],
       ['issue', 'edit', '1', '--body-file', 'crlf.md'],
       ['issue', 'create', '--title', 't', '--body-file', 'flat.md'],
       ['pr', 'edit', '2', '--title', '新标题'],
