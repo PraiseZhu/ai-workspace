@@ -22,19 +22,36 @@ _rm_guard_is_case_insensitive_os() {
   return 1
 }
 
-_rm_guard_lowercase_ascii() {
-  local s="$1"
-  _RM_GUARD_RESULT="$(printf '%sX' "$s" | LC_ALL=C command tr 'A-Z' 'a-z')"
-  _RM_GUARD_RESULT="${_RM_GUARD_RESULT%x}"
-}
-
-_rm_guard_cd_pwd_p() {
-  if [ -n "${ZSH_VERSION:-}" ]; then
-    (CDPATH= builtin cd -q -P -- "$1" >/dev/null 2>&1 && builtin pwd -P 2>/dev/null)
+# Shell-specific fast primitives (defined via eval so bash 3.2 never parses zsh/bash4 syntax).
+if [ -n "${ZSH_VERSION:-}" ]; then
+  eval '_rm_guard_lowercase_ascii() { _RM_GUARD_RESULT="${(L)1}"; }'
+  eval '_rm_guard_cd_pwd_p() {
+    case "$1" in
+      ..|*/..|../*|*/../*)
+        _RM_GUARD_CD_OUT="$(CDPATH= builtin cd -q -P -- "$1" >/dev/null 2>&1 && builtin pwd -P 2>/dev/null)" || return 1
+        ;;
+      *)
+        local _p="$1"
+        _RM_GUARD_CD_OUT="${_p:A}"
+        ;;
+    esac
+    [ -n "$_RM_GUARD_CD_OUT" ]
+  }'
+else
+  if [ -n "${BASH_VERSION:-}" ] && [ "${BASH_VERSINFO[0]:-0}" -ge 4 ]; then
+    eval '_rm_guard_lowercase_ascii() { _RM_GUARD_RESULT="${1,,}"; }'
   else
-    (CDPATH= builtin cd -P -- "$1" >/dev/null 2>&1 && builtin pwd -P 2>/dev/null)
+    _rm_guard_lowercase_ascii() {
+      local s="$1"
+      _RM_GUARD_RESULT="$(printf '%sX' "$s" | LC_ALL=C command tr 'A-Z' 'a-z')"
+      _RM_GUARD_RESULT="${_RM_GUARD_RESULT%x}"
+    }
   fi
-}
+  _rm_guard_cd_pwd_p() {
+    _RM_GUARD_CD_OUT="$(CDPATH= builtin cd -P -- "$1" >/dev/null 2>&1 && builtin pwd -P 2>/dev/null)" || return 1
+    [ -n "$_RM_GUARD_CD_OUT" ]
+  }
+fi
 
 _rm_guard_lower_drive_letter() {
   case "$1" in
@@ -113,9 +130,39 @@ _rm_guard_norm_lexical() {
   local raw="$1" p="" rest="" seg="" out=""
   [ -n "$raw" ] || { _RM_GUARD_RESULT=""; return 0; }
 
+  # Fast path for already-normalized absolute paths without `.` / `..` / `//` / trailing `/`.
+  case "$raw" in
+    /*)
+      case "$raw" in
+        *//*|*/./*|*/../*|*/.|*/..|*/) ;;
+        *)
+          if ! _rm_guard_is_win_bash; then
+            _RM_GUARD_RESULT="$raw"
+            return 0
+          fi
+          case "$raw" in
+            *\\*|/[A-Z]|/[A-Z]/*) ;;
+            *)
+              _RM_GUARD_RESULT="$raw"
+              return 0
+              ;;
+          esac
+          ;;
+      esac
+      ;;
+  esac
+
   _rm_guard_to_abs_raw "$raw"
   p="$_RM_GUARD_RESULT"
   [ -n "$p" ] || { _RM_GUARD_RESULT=""; return 0; }
+
+  case "$p" in
+    *//*|*/./*|*/../*|*/.|*/..|*/) ;;
+    *)
+      _RM_GUARD_RESULT="$p"
+      return 0
+      ;;
+  esac
 
   rest="$p/"
   while [ -n "$rest" ]; do
@@ -162,8 +209,9 @@ _rm_guard_resolve_physical() {
       [ -n "$cur" ] || { cur="/"; break; }
     done
 
-    # Existing directory (including symlink to directory): cd -P resolves all symlinks and `..` in kernel order.
-    if [ -d "$cur" ] && resolved_dir="$(_rm_guard_cd_pwd_p "$cur")" && [ -n "$resolved_dir" ]; then
+    # Existing directory (including symlink to directory): resolves symlinks and `..` in kernel order.
+    if [ -d "$cur" ] && _rm_guard_cd_pwd_p "$cur"; then
+      resolved_dir="$_RM_GUARD_CD_OUT"
       if [ -n "$suffix" ]; then
         _rm_guard_norm_lexical "${resolved_dir%/}/$suffix"
       else
@@ -201,8 +249,11 @@ _rm_guard_resolve_physical() {
       parent="${cur%/*}"
       base="${cur##*/}"
       [ -n "$parent" ] || parent="/"
-      resolved_dir="$(_rm_guard_cd_pwd_p "$parent")" || resolved_dir="$parent"
-      [ -n "$resolved_dir" ] || resolved_dir="$parent"
+      if _rm_guard_cd_pwd_p "$parent"; then
+        resolved_dir="$_RM_GUARD_CD_OUT"
+      else
+        resolved_dir="$parent"
+      fi
       if [ -n "$suffix" ]; then
         _rm_guard_norm_lexical "${resolved_dir%/}/$base/$suffix"
       else
@@ -270,6 +321,181 @@ _rm_guard_match_protected() {
   return 1
 }
 
+_rm_guard_init_ctx() {
+  local hp=""
+  _rmg_case_insensitive=0
+  _rmg_home_logical=""
+  _rmg_home_physical=""
+  _rmg_home_logical_lc=""
+  _rmg_home_physical_lc=""
+  _rmg_home_lc_ready=0
+  _rmg_home_len_l=0
+  _rmg_home_len_p=0
+  _rmg_home_parent_l_lc=""
+  _rmg_home_parent_p_lc=""
+  _rmg_home_parent_len_l=0
+  _rmg_home_parent_len_p=0
+  _rmg_cache_p_in=""
+  _rmg_cache_p_out=""
+  _rmg_cache_lc_in=""
+  _rmg_cache_lc_out=""
+
+  if _rm_guard_is_case_insensitive_os; then
+    _rmg_case_insensitive=1
+  fi
+
+  if [ -n "${HOME:-}" ]; then
+    _rm_guard_norm_lexical "$HOME"
+    _rmg_home_logical="$_RM_GUARD_RESULT"
+    if [ -n "$_rmg_home_logical" ]; then
+      _rm_guard_resolve_physical "$_rmg_home_logical"
+      _rmg_home_physical="$_RM_GUARD_RESULT"
+    fi
+    if [ "$_rmg_case_insensitive" -eq 1 ]; then
+      if [ -n "$_rmg_home_logical" ] && [ "$_rmg_home_logical" != "/" ]; then
+        _rmg_home_len_l="${#_rmg_home_logical}"
+        hp="${_rmg_home_logical%/*}"
+        [ -n "$hp" ] || hp="/"
+        _rmg_home_parent_len_l="${#hp}"
+      fi
+      if [ -n "$_rmg_home_physical" ] && [ "$_rmg_home_physical" != "/" ]; then
+        _rmg_home_len_p="${#_rmg_home_physical}"
+        hp="${_rmg_home_physical%/*}"
+        [ -n "$hp" ] || hp="/"
+        _rmg_home_parent_len_p="${#hp}"
+      fi
+    fi
+  fi
+}
+
+_rm_guard_ensure_home_lc() {
+  [ "$_rmg_home_lc_ready" -eq 1 ] && return 0
+  _rmg_home_lc_ready=1
+  if [ -n "$_rmg_home_logical" ] && [ "$_rmg_home_logical" != "/" ]; then
+    _rm_guard_lowercase_ascii "$_rmg_home_logical"
+    _rmg_home_logical_lc="$_RM_GUARD_RESULT"
+    _rmg_home_parent_l_lc="${_rmg_home_logical_lc%/*}"
+    [ -n "$_rmg_home_parent_l_lc" ] || _rmg_home_parent_l_lc="/"
+  fi
+  if [ -n "$_rmg_home_physical" ] && [ "$_rmg_home_physical" != "/" ]; then
+    if [ "$_rmg_home_physical" = "$_rmg_home_logical" ]; then
+      _rmg_home_physical_lc="$_rmg_home_logical_lc"
+      _rmg_home_parent_p_lc="$_rmg_home_parent_l_lc"
+    else
+      _rm_guard_lowercase_ascii "$_rmg_home_physical"
+      _rmg_home_physical_lc="$_RM_GUARD_RESULT"
+      _rmg_home_parent_p_lc="${_rmg_home_physical_lc%/*}"
+      [ -n "$_rmg_home_parent_p_lc" ] || _rmg_home_parent_p_lc="/"
+    fi
+  fi
+}
+
+_rm_guard_check_cand() {
+  local cand="$1" raw="$2" parent="" parent_lc="" base="" base_lc="" cand_lc="" cand_len=0 parent_len=0
+  [ -n "$cand" ] || return 0
+
+  if _rm_guard_match_protected "$cand" "$_rmg_home_logical"; then
+    printf '[rm-guard] 拒绝删除受保护路径（%s）：%s\n' "$_RM_GUARD_REASON" "$raw" >&2
+    return 1
+  fi
+  if [ "$_rmg_home_physical" != "$_rmg_home_logical" ] \
+    && _rm_guard_match_protected "$cand" "$_rmg_home_physical"; then
+    printf '[rm-guard] 拒绝删除受保护路径（%s）：%s\n' "$_RM_GUARD_REASON" "$raw" >&2
+    return 1
+  fi
+
+  if [ "$_rmg_case_insensitive" -eq 1 ] && [ "$_rmg_home_len_l" -gt 0 -o "$_rmg_home_len_p" -gt 0 ]; then
+    parent="${cand%/*}"
+    [ -n "$parent" ] || parent="/"
+    cand_len="${#cand}"
+    parent_len="${#parent}"
+    # ASCII lowercase preserves length; only lowercase parent (cached) when its length can match
+    # HOME or dirname(HOME), and only lowercase basename if parent matches dirname(HOME).
+    if [ "$parent_len" -eq "$_rmg_home_len_l" ] || [ "$parent_len" -eq "$_rmg_home_len_p" ] \
+      || { [ "$cand_len" -eq "$_rmg_home_len_l" ] && [ "$parent_len" -eq "$_rmg_home_parent_len_l" ]; } \
+      || { [ "$cand_len" -eq "$_rmg_home_len_p" ] && [ "$parent_len" -eq "$_rmg_home_parent_len_p" ]; }; then
+      _rm_guard_ensure_home_lc
+      if [ "$parent" = "$_rmg_cache_lc_in" ] && [ -n "$_rmg_cache_lc_out" ]; then
+        parent_lc="$_rmg_cache_lc_out"
+      else
+        _rm_guard_lowercase_ascii "$parent"
+        parent_lc="$_RM_GUARD_RESULT"
+        _rmg_cache_lc_in="$parent"
+        _rmg_cache_lc_out="$parent_lc"
+      fi
+
+      if [ "$parent_lc" = "$_rmg_home_logical_lc" ] || [ "$parent_lc" = "$_rmg_home_physical_lc" ]; then
+        _RM_GUARD_REASON="家目录第一层 $cand"
+        printf '[rm-guard] 拒绝删除受保护路径（%s）：%s\n' "$_RM_GUARD_REASON" "$raw" >&2
+        return 1
+      fi
+
+      if [ "$parent_lc" = "$_rmg_home_parent_l_lc" ] || [ "$parent_lc" = "$_rmg_home_parent_p_lc" ]; then
+        base="${cand##*/}"
+        _rm_guard_lowercase_ascii "$base"
+        base_lc="$_RM_GUARD_RESULT"
+        cand_lc="${parent_lc%/}/$base_lc"
+        if _rm_guard_match_protected "$cand_lc" "$_rmg_home_logical_lc" \
+          || { [ "$_rmg_home_physical_lc" != "$_rmg_home_logical_lc" ] && _rm_guard_match_protected "$cand_lc" "$_rmg_home_physical_lc"; }; then
+          printf '[rm-guard] 拒绝删除受保护路径（%s）：%s\n' "$_RM_GUARD_REASON" "$raw" >&2
+          return 1
+        fi
+      fi
+    fi
+  fi
+
+  return 0
+}
+
+_rm_guard_check_one() {
+  local raw="$1" raw_abs="" lex="" phys="" parent_phys_child=""
+  local raw_parent="" raw_base="" resolved_parent=""
+  [ -n "$raw" ] || return 0
+
+  _rm_guard_to_abs_raw "$raw"
+  raw_abs="$_RM_GUARD_RESULT"
+  [ -n "$raw_abs" ] || return 0
+
+  _rm_guard_norm_lexical "$raw_abs"
+  lex="$_RM_GUARD_RESULT"
+  _rm_guard_check_cand "$lex" "$raw" || return 1
+
+  if [ "$raw_abs" != "/" ]; then
+    raw_base="${raw_abs##*/}"
+    if [ -n "$raw_base" ] && [ "$raw_base" != "." ] && [ "$raw_base" != ".." ]; then
+      raw_parent="${raw_abs%/*}"
+      [ -n "$raw_parent" ] || raw_parent="/"
+      if [ "$raw_parent" = "$_rmg_cache_p_in" ] && [ -n "$_rmg_cache_p_out" ]; then
+        resolved_parent="$_rmg_cache_p_out"
+      else
+        _rm_guard_resolve_physical "$raw_parent"
+        resolved_parent="$_RM_GUARD_RESULT"
+        _rmg_cache_p_in="$raw_parent"
+        _rmg_cache_p_out="$resolved_parent"
+      fi
+
+      if [ -n "$resolved_parent" ]; then
+        parent_phys_child="${resolved_parent%/}/$raw_base"
+        if [ "$parent_phys_child" != "$lex" ]; then
+          _rm_guard_check_cand "$parent_phys_child" "$raw" || return 1
+        fi
+        # When target itself is not a symlink, realpath(target) equals realpath(dirname)/basename.
+        if [ ! -L "$raw_abs" ]; then
+          return 0
+        fi
+      fi
+    fi
+  fi
+
+  _rm_guard_resolve_physical "$raw_abs"
+  phys="$_RM_GUARD_RESULT"
+  if [ "$phys" != "$lex" ] && [ "$phys" != "$parent_phys_child" ]; then
+    _rm_guard_check_cand "$phys" "$raw" || return 1
+  fi
+
+  return 0
+}
+
 # rm_guard_check <path> [path ...]
 # Pure check function (never invokes rm). Returns 0 if all paths are allowed, 1 if any is rejected.
 rm_guard_check() {
@@ -279,85 +505,22 @@ rm_guard_check() {
 
   local _RM_GUARD_RESULT=""
   local _RM_GUARD_REASON=""
-  local home_logical=""
-  local home_physical=""
-  local home_logical_lc=""
-  local home_physical_lc=""
-  local case_insensitive=0
-  local raw="" raw_abs="" lex="" phys="" parent_phys_child=""
-  local raw_parent="" raw_base="" resolved_parent=""
-  local cand="" cand_lc=""
+  local _RM_GUARD_CD_OUT=""
+  local _rmg_home_logical="" _rmg_home_physical=""
+  local _rmg_home_logical_lc="" _rmg_home_physical_lc=""
+  local _rmg_home_lc_ready=0
+  local _rmg_home_len_l=0 _rmg_home_len_p=0
+  local _rmg_home_parent_l_lc="" _rmg_home_parent_p_lc=""
+  local _rmg_home_parent_len_l=0 _rmg_home_parent_len_p=0
+  local _rmg_case_insensitive=0
+  local _rmg_cache_p_in="" _rmg_cache_p_out=""
+  local _rmg_cache_lc_in="" _rmg_cache_lc_out=""
+  local raw=""
 
-  if _rm_guard_is_case_insensitive_os; then
-    case_insensitive=1
-  fi
-
-  if [ -n "${HOME:-}" ]; then
-    _rm_guard_norm_lexical "$HOME"
-    home_logical="$_RM_GUARD_RESULT"
-    if [ -n "$home_logical" ]; then
-      _rm_guard_resolve_physical "$home_logical"
-      home_physical="$_RM_GUARD_RESULT"
-    fi
-    if [ "$case_insensitive" -eq 1 ]; then
-      if [ -n "$home_logical" ]; then
-        _rm_guard_lowercase_ascii "$home_logical"
-        home_logical_lc="$_RM_GUARD_RESULT"
-      fi
-      if [ -n "$home_physical" ]; then
-        _rm_guard_lowercase_ascii "$home_physical"
-        home_physical_lc="$_RM_GUARD_RESULT"
-      fi
-    fi
-  fi
+  _rm_guard_init_ctx
 
   for raw in "$@"; do
-    [ -n "$raw" ] || continue
-
-    _rm_guard_to_abs_raw "$raw"
-    raw_abs="$_RM_GUARD_RESULT"
-    [ -n "$raw_abs" ] || continue
-
-    _rm_guard_norm_lexical "$raw_abs"
-    lex="$_RM_GUARD_RESULT"
-
-    _rm_guard_resolve_physical "$raw_abs"
-    phys="$_RM_GUARD_RESULT"
-
-    # Also evaluate realpath(dirname(raw_abs))/basename(raw_abs) without dereferencing the leaf
-    # symlink, because POSIX rm unlinks the entry inside its resolved parent directory.
-    parent_phys_child=""
-    if [ "$raw_abs" != "/" ]; then
-      raw_base="${raw_abs##*/}"
-      if [ -n "$raw_base" ] && [ "$raw_base" != "." ] && [ "$raw_base" != ".." ]; then
-        raw_parent="${raw_abs%/*}"
-        [ -n "$raw_parent" ] || raw_parent="/"
-        _rm_guard_resolve_physical "$raw_parent"
-        resolved_parent="$_RM_GUARD_RESULT"
-        if [ -n "$resolved_parent" ]; then
-          _rm_guard_norm_lexical "${resolved_parent%/}/$raw_base"
-          parent_phys_child="$_RM_GUARD_RESULT"
-        fi
-      fi
-    fi
-
-    for cand in "$lex" "$phys" "$parent_phys_child"; do
-      [ -n "$cand" ] || continue
-      if _rm_guard_match_protected "$cand" "$home_logical" \
-        || _rm_guard_match_protected "$cand" "$home_physical"; then
-        printf '[rm-guard] 拒绝删除受保护路径（%s）：%s\n' "$_RM_GUARD_REASON" "$raw" >&2
-        return 1
-      fi
-      if [ "$case_insensitive" -eq 1 ]; then
-        _rm_guard_lowercase_ascii "$cand"
-        cand_lc="$_RM_GUARD_RESULT"
-        if _rm_guard_match_protected "$cand_lc" "$home_logical_lc" \
-          || _rm_guard_match_protected "$cand_lc" "$home_physical_lc"; then
-          printf '[rm-guard] 拒绝删除受保护路径（%s）：%s\n' "$_RM_GUARD_REASON" "$raw" >&2
-          return 1
-        fi
-      fi
-    done
+    _rm_guard_check_one "$raw" || return 1
   done
 
   return 0
@@ -373,8 +536,22 @@ rm() {
     return $?
   fi
 
+  local _RM_GUARD_RESULT=""
+  local _RM_GUARD_REASON=""
+  local _RM_GUARD_CD_OUT=""
+  local _rmg_home_logical="" _rmg_home_physical=""
+  local _rmg_home_logical_lc="" _rmg_home_physical_lc=""
+  local _rmg_home_lc_ready=0
+  local _rmg_home_len_l=0 _rmg_home_len_p=0
+  local _rmg_home_parent_l_lc="" _rmg_home_parent_p_lc=""
+  local _rmg_home_parent_len_l=0 _rmg_home_parent_len_p=0
+  local _rmg_case_insensitive=0
+  local _rmg_cache_p_in="" _rmg_cache_p_out=""
+  local _rmg_cache_lc_in="" _rmg_cache_lc_out=""
+  local ctx_ready=0
   local end_opts=0
   local arg=""
+
   for arg in "$@"; do
     if [ "$end_opts" -eq 0 ]; then
       case "$arg" in
@@ -387,7 +564,11 @@ rm() {
           ;;
       esac
     fi
-    rm_guard_check "$arg" || return 1
+    if [ "$ctx_ready" -eq 0 ]; then
+      _rm_guard_init_ctx
+      ctx_ready=1
+    fi
+    _rm_guard_check_one "$arg" || return 1
   done
 
   command rm "$@"

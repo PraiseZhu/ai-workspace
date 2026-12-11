@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -301,5 +301,80 @@ for (const shellBin of getShellsToTest()) {
       }
     }
     assertFakeHomeIntact(fakeHome);
+  });
+
+  test(`[${shellBin}] batch performance: deletes 500 same-directory files within 1.5s and O(1) external forks`, (t) => {
+    const { sandbox, fakeHome, outsideDir } = createSandbox(t);
+    const batchDir = join(fakeHome, 'a', 'batch-500');
+    mkdirSync(batchDir, { recursive: true });
+    for (let i = 0; i < 500; i += 1) {
+      writeFileSync(join(batchDir, `f${String(i).padStart(3, '0')}.txt`), 'x', 'utf8');
+    }
+
+    const extraEnv = {};
+    let trCountFile = null;
+    let readlinkCountFile = null;
+    if (process.platform !== 'win32') {
+      const shimBin = join(sandbox, 'shim-bin');
+      mkdirSync(shimBin, { recursive: true });
+      const resolveBin = (name) => {
+        const r = spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' });
+        return r.status === 0 ? r.stdout.trim() : '';
+      };
+      const realTr = resolveBin('tr');
+      const realReadlink = resolveBin('readlink');
+      if (realTr) {
+        trCountFile = join(sandbox, 'tr.count');
+        const trShim = join(shimBin, 'tr');
+        writeFileSync(trShim, `#!/bin/sh\nprintf '1\\n' >> "${trCountFile}"\nexec "${realTr}" "$@"\n`, 'utf8');
+        chmodSync(trShim, 0o755);
+      }
+      if (realReadlink) {
+        readlinkCountFile = join(sandbox, 'readlink.count');
+        const rlShim = join(shimBin, 'readlink');
+        writeFileSync(rlShim, `#!/bin/sh\nprintf '1\\n' >> "${readlinkCountFile}"\nexec "${realReadlink}" "$@"\n`, 'utf8');
+        chmodSync(rlShim, 0o755);
+      }
+      extraEnv.PATH = `${shimBin}:${process.env.PATH || '/usr/bin:/bin'}`;
+    }
+
+    const t0 = performance.now();
+    const res = runWithGuard(shellBin, 'rm -f ~/a/batch-500/f*.txt', {
+      fakeHome,
+      cwd: outsideDir,
+      extraEnv,
+    });
+    const elapsedMs = performance.now() - t0;
+
+    assert.equal(res.status, 0, `${shellBin} batch rm failed: ${res.stderr}`);
+    assert.equal(readdirSync(batchDir).length, 0, 'all 500 files must be deleted');
+    assertFakeHomeIntact(fakeHome);
+
+    if (trCountFile && existsSync(trCountFile)) {
+      const trCalls = readFileSync(trCountFile, 'utf8').trim().split('\n').filter(Boolean).length;
+      assert.ok(trCalls <= 4, `${shellBin} must not fork tr per file (got ${trCalls} calls for 500 files)`);
+    }
+    if (readlinkCountFile && existsSync(readlinkCountFile)) {
+      const rlCalls = readFileSync(readlinkCountFile, 'utf8').trim().split('\n').filter(Boolean).length;
+      assert.equal(rlCalls, 0, `${shellBin} must not fork readlink on non-symlink files (got ${rlCalls})`);
+    }
+    assert.ok(
+      elapsedMs < 1500,
+      `${shellBin} deleting 500 same-directory files took ${Math.round(elapsedMs)}ms (budget < 1500ms)`,
+    );
+
+    // 100 consecutive rm_guard_check calls should also remain fast
+    const tCheck0 = performance.now();
+    const checkRes = runWithGuard(
+      shellBin,
+      'i=0; while [ "$i" -lt 100 ]; do rm_guard_check "/tmp/rmg-safe-$i" || exit 1; i=$((i+1)); done',
+      { fakeHome, cwd: outsideDir },
+    );
+    const checkMs = performance.now() - tCheck0;
+    assert.equal(checkRes.status, 0, `${shellBin} 100x rm_guard_check failed: ${checkRes.stderr}`);
+    assert.ok(
+      checkMs < 1500,
+      `${shellBin} 100x rm_guard_check took ${Math.round(checkMs)}ms (budget < 1500ms)`,
+    );
   });
 }
