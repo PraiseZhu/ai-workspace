@@ -10,7 +10,7 @@
 - 部分 Mac 没装 `rg`：先 `command -v rg`，没有就用 `git grep` 或限定目录的 `grep -r`。不在整个 `~/AI-Agent` 上全盘 grep，会超时。
 - 提交身份只用 `PraiseZhu <290989140+PraiseZhu@users.noreply.github.com>`（推送报 GH007 邮箱隐私时也换成它）。不要自己拼邮箱：`praise@users.noreply.github.com` 这类不带数字 ID 的旧格式会被 GitHub 算到同名的陌生账号上（2026-11-19 查实：github.com/praise 因此出现在 Mivo 贡献者里）。个人工作机全局已配；全局 pre-commit 钩子 `hook.author-guard`（脚本 `capabilities/source/scripts/git-author-guard.sh`）会拦这类邮箱，需 git ≥ 2.54，git 2.50 上不生效。
 - git 报 Xcode license 未同意：命令前加 `DEVELOPER_DIR=/Library/Developer/CommandLineTools` 继续，不让用户输 sudo。
-- `gh issue/pr create/edit` 先独立写好正文文件，再用字面路径 `--body-file <文件>`，由 `gh-body-guard` 检查。
+- `gh issue/pr create/edit` 先独立写好正文文件，再用 `--body-file <文件>`。5 台个人设备的终端里有 `gh` 包装函数（`shell/gh-body-guard.sh`，由 `apply-harness-live` 装进 `~/.zshenv` 和 Git Bash 启动文件），任何会话都会拦空正文、空文件、文件不存在、从标准输入读和 edit 时没有二级标题；本机会话的 `gh-body-guard` hook 另在展开前拦 `--body "$(...)"`。确实要绕过时在命令前加 `GH_BODY_GUARD_OVERRIDE=1`。
 - 项目目录名可能带空格（如 `Project Mivo Canvas-Plugin`），路径一律加引号。
 - GitHub GraphQL 每小时 5000 次的配额由本机所有工具共用；撞限额时改用 REST 读 CI（`gh api repos/<owner>/<repo>/commits/<sha>/check-runs`）。
 - `cindy_exec` 的 Bash 连续 300 秒没有输出就会被中止：前台长等待每 30 秒左右打印一行进度，单次调用控制在 280 秒内，分几次接着等；等 CI 直接用 `wait-ci.mjs`（见 `rules-lib/pr-discipline.md`「等待 CI」）。

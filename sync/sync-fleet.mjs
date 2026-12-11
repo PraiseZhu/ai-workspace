@@ -106,7 +106,8 @@ export const FLEET_DEVICES = [
 
 // Remote model gateways: harness-only targets. Sessions whose model runs on a gateway load the gateway service
 // user's ~/.claude rules, so the two rule repos are bundled there (no GitHub credentials needed) and
-// apply-harness-live runs as that user.
+// apply-harness-live runs as that user. Gateways get `--skip-claude-md`: Cindy already copies the requesting
+// device's ~/.claude/CLAUDE.md into each remote task directory, and a second copy is loaded twice.
 export const GATEWAY_DEVICES = [
   {
     id: 'praise-cloud',
@@ -1826,7 +1827,7 @@ export function buildGatewayFinalizeScript({ id, serviceUser, aiAgentDir, testRu
   const repoRoot = `${aiAgentDir}/Claude/projects/Project ClaudeHome`;
   const lines = [
     'set -e',
-    `sudo -n -u ${shQuote(serviceUser)} -H node ${shQuote(`${repoRoot}/sync/apply-harness-live.mjs`)} --json --device ${shQuote(id)}`,
+    `sudo -n -u ${shQuote(serviceUser)} -H node ${shQuote(`${repoRoot}/sync/apply-harness-live.mjs`)} --json --device ${shQuote(id)} --skip-claude-md`,
   ];
   if (testRunner && runnerStagePath) {
     const src = shQuote(runnerStagePath);
