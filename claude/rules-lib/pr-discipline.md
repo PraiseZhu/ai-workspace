@@ -18,7 +18,7 @@
   - lead 验收和合并前核对都查这一项，缺了就判「要改」，不转 Ready、不合并。
 - **合并**：
   - 用户说「合并」走 `pr-merge`。迁移后 Mini 合并伙伴只接新 Mivo 仓。老仓遗留 PR 由维护者按 `rules-lib/mivo.md` 在老仓处理。其他仓由说「合并」的会话自己合：required checks 全绿、mergeable 为 CLEAN，并按「非 Mivo 仓按档位合并」取得当前 head 所需的审查结论，缺的先派 Orca Worker 补齐，再用 gh 合（2026-11-07 用户定；按档位 2026-11-30 用户定）。没有 `local-review` 检查的仓，标准照旧：当前 head 的单审和 e2e 都通过才合，不写检查。单审按 `~/.claude/rules/orca-model-routing.md` 选择审查路由，审查 Worker 加载 `review-pr` skill，只审不合（2026-11-18 用户定）。批准执行的换家检查由 lead 验收承担（2026-11-15 用户定）。这是合并标准，不是开 PR 的门槛。`pr-merge` skill 正文更新前，以这里为准。
-  - **新 Mivo 仓的合并条件（用户 2026-12-02 定）**：PR 只指向 `main`。合并前跟上 `main` 并解决审查讨论，当前 head 须通过 `mivo-policy`（GitHub Actions 提交状态）、`mivo-verify` 和 `review-pr`（检查运行）。授权后按本节走 squash 合并。批准分三种：
+  - **新 Mivo 仓的合并条件（用户 2026-12-02 定）**：PR 默认指向 `main`；大功能（同一总 issue 有 3 个及以上子 PR）的子 PR 指向阶段集成分支 `integration/issue-<总 issue 号>`，最后用 1 个阶段 PR 进 `main`（2026-12-11 用户定，见本文件「PR 不叠」）。合并前跟上 `main` 并解决审查讨论，当前 head 须通过 `mivo-policy`（GitHub Actions 提交状态）、`mivo-verify` 和 `review-pr`（检查运行）。授权后按本节走 squash 合并。批准分三种：
     - **仓库 admin 改自己负责的模块**：自己负责到底，不要求别人批准或做维护者确认。
     - **非 admin 触发产品门**：由仓库 admin 在 GitHub 确认 issue 或 Slack 讨论串回复「同意放行」。Slack 同步的 GitHub 署名须能核对。由代码负责人提交所需批准。
     - **非 admin 未触发产品门**：模块负责人批准并负责合并。命中其他维护者确认门时按新仓审查规则取得放行。
@@ -44,7 +44,7 @@
   - 单审只报本 PR 引入、或让行为比 base 更差的问题；base 上同样触发的列为既有问题，不算 P 级，派工包要写明这条口径（2026-11-13 用户定）。合进 base 只同步了分支、PR 自身 diff 逐字不变时，单审和 e2e 只需在新 head 上轻量复核（核对 diff 未变、和新进 base 内容有无相互影响，再重跑受影响测试），做法见 `pr-merge` 第 4 节（2026-11-13 用户定）。
   - 合并、发布、对外播报、生产部署都要当次授权（合并另认上面的运行章程授权与 BUILD 验收授权；BUILD 开出的 lead 推进的子 PR 经独立验收通过后的合并后部署见上一条及 `global-rules/CLAUDE.md`「授权与执行」）；提交 PR 不等于授权合并，CI 绿或 MERGEABLE 也不是授权。加急 admin 合并、跳过门禁、改 CI 须用户当次点名，没有当次授权不用 admin 绕过规则强合。
   - 除非用户明确要求，不用审查账号 PraiseZhu 对别人的 PR 提交 Approve。
-- **PR 不叠。** 所有 PR 从最新 main 开分支、指向 main，不用另一个 PR 的分支当 base（批准执行的后一批等前一批合进 main 再派）。目标仓规则明文规定的阶段集成分支（如老 Mivo 仓 `xindong/mivo-canvas-plugin` 的 `integration/<阶段>`；新 Mivo 仓 `xindong/cindy-mivo-plugin` 没有集成分支，PR 只指向 main）不算叠 PR，按该仓规则执行。要用另一个子 issue 新写的代码，就等它合进 main 再开工。例外（2026-11-14 用户定，PraiseZhu/approve-exec#107 合入后才生效）：批准执行的运行章程写明允许预开工时，下游子 issue 可以在上游 PR 被 lead 判通过后先开发，做法是把上游 PR 的分支合进自己的分支；PR 的目标分支仍是 main 或该仓的阶段集成分支，不指向上游 PR 的分支，并保持 Draft 到上游合入、同步目标分支且 CI 全绿。章程没写就不预开工。只是上线有先后：并行开发，按顺序合，排在后面的先同步 main 再转 Ready。会改同一个文件的串行，或合成一个子 issue。合并顺序写成「#A 先进 main，#B 再合」。
+- **PR 不叠。** 所有 PR 从最新 main 开分支、指向 main，不用另一个 PR 的分支当 base（批准执行的后一批等前一批合进 main 再派）。目标仓规则明文规定的阶段集成分支（如老 Mivo 仓 `xindong/mivo-canvas-plugin` 的 `integration/<阶段>`）不算叠 PR，按该仓规则执行。例外（2026-12-11 用户定，PraiseZhu/project-skills#143）：新 Mivo 仓 `xindong/cindy-mivo-plugin` 的大功能（同一总 issue 有 3 个及以上子 PR）默认走阶段集成分支 `integration/issue-<总 issue 号>`，子 PR 指向该集成分支，不算叠 PR；最后用 1 个阶段 PR 把集成分支合进 main。少于 3 个子 PR 的仍直接指向 main。要用另一个子 issue 新写的代码，就等它合进 main 再开工。例外（2026-11-14 用户定，PraiseZhu/approve-exec#107 合入后才生效）：批准执行的运行章程写明允许预开工时，下游子 issue 可以在上游 PR 被 lead 判通过后先开发，做法是把上游 PR 的分支合进自己的分支；PR 的目标分支仍是 main 或该仓的阶段集成分支，不指向上游 PR 的分支，并保持 Draft 到上游合入、同步目标分支且 CI 全绿。章程没写就不预开工。只是上线有先后：并行开发，按顺序合，排在后面的先同步 main 再转 Ready。会改同一个文件的串行，或合成一个子 issue。合并顺序写成「#A 先进 main，#B 再合」。
 
 ## 等待 CI
 

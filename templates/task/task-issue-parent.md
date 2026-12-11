@@ -1,5 +1,7 @@
-<!-- 总 issue 模板（2026-11-29 改成人读顺序）。标题「[总] <一句话目标>」，标签「总issue」。用不上的节写「无」，不删节。子 issue 每个对应一个 PR，最多一层；lead 和 BUILD 只认带 SC<n> 的行，从 SC1 连续编；整体验收项由 BUILD 验收时勾选。真机层（cindy-mac / cindy-windows / cindy-linux）的 SC 在验证层后接「，证据：自动（<来源>）」或「，证据：看画面」：「自动」的由 BUILD 按自动化运行证据（同步管家报告、送测脚本的命令与退出码、local-review 的 e2e 证据等）直接判，不找用户；只有「看画面」的项和 paid 层等用户确认。判据见 global-rules/testing-standard.md 第二节。「分支与工作树」由开 PR 的会话登记（写仓内相对路径），清理后改成「已清 YYYY-MM-DD」。 -->
+<!-- 总 issue 模板（2026-11-29 改成人读顺序）。标题「[总] <一句话目标>」，标签「总issue」。用不上的节写「无」，不删节。子 issue 每个对应一个 PR，最多一层；lead 和 BUILD 只认带 SC<n> 的行，从 SC1 连续编；整体验收项由 BUILD 验收时勾选。真机层（cindy-mac / cindy-windows / cindy-linux）的 SC 在验证层后接「，证据：自动（<来源>）」或「，证据：看画面」：「自动」的由 BUILD 按自动化运行证据（同步管家报告、送测脚本的命令与退出码、local-review 的 e2e 证据等）直接判，不找用户；只有「看画面」的项和 paid 层等用户确认。判据见 global-rules/testing-standard.md 第二节。「分支与工作树」由开 PR 的会话登记（写仓内相对路径），清理后改成「已清 YYYY-MM-DD」。首行引用块下的「优先级」一行必填（2026-12-11 用户定）：P0 马上做 / P1 本周 / P2 排期 / P3 有空再说，依据不够写 P2；看板同步照抄这一行，看板派单只派 P0–P2，见 global-rules/task-issue-detail.md 第 10 条。 -->
 > 总 issue · 子 issue 每个对应一个 PR · 审查机与自动化 QA 以子 issue 为验收依据
+
+优先级：P<0-3>（依据：<…>）
 
 ## 目标
 
