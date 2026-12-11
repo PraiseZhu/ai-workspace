@@ -331,6 +331,8 @@ _rm_guard_init_ctx() {
   _rmg_home_lc_ready=0
   _rmg_home_len_l=0
   _rmg_home_len_p=0
+  _rmg_home_parent_l=""
+  _rmg_home_parent_p=""
   _rmg_home_parent_l_lc=""
   _rmg_home_parent_p_lc=""
   _rmg_home_parent_len_l=0
@@ -351,18 +353,24 @@ _rm_guard_init_ctx() {
       _rm_guard_resolve_physical "$_rmg_home_logical"
       _rmg_home_physical="$_RM_GUARD_RESULT"
     fi
+    if [ -n "$_rmg_home_logical" ] && [ "$_rmg_home_logical" != "/" ]; then
+      hp="${_rmg_home_logical%/*}"
+      [ -n "$hp" ] || hp="/"
+      _rmg_home_parent_l="$hp"
+    fi
+    if [ -n "$_rmg_home_physical" ] && [ "$_rmg_home_physical" != "/" ]; then
+      hp="${_rmg_home_physical%/*}"
+      [ -n "$hp" ] || hp="/"
+      _rmg_home_parent_p="$hp"
+    fi
     if [ "$_rmg_case_insensitive" -eq 1 ]; then
       if [ -n "$_rmg_home_logical" ] && [ "$_rmg_home_logical" != "/" ]; then
         _rmg_home_len_l="${#_rmg_home_logical}"
-        hp="${_rmg_home_logical%/*}"
-        [ -n "$hp" ] || hp="/"
-        _rmg_home_parent_len_l="${#hp}"
+        _rmg_home_parent_len_l="${#_rmg_home_parent_l}"
       fi
       if [ -n "$_rmg_home_physical" ] && [ "$_rmg_home_physical" != "/" ]; then
         _rmg_home_len_p="${#_rmg_home_physical}"
-        hp="${_rmg_home_physical%/*}"
-        [ -n "$hp" ] || hp="/"
-        _rmg_home_parent_len_p="${#hp}"
+        _rmg_home_parent_len_p="${#_rmg_home_parent_p}"
       fi
     fi
   fi
@@ -468,10 +476,21 @@ _rm_guard_check_one() {
       if [ "$raw_parent" = "$_rmg_cache_p_in" ] && [ -n "$_rmg_cache_p_out" ]; then
         resolved_parent="$_rmg_cache_p_out"
       else
+        if [ -n "$_rmg_home_physical" ] && [ "$_rmg_home_physical" != "/" ] \
+          && [ "$raw_parent" -ef "$_rmg_home_physical" ]; then
+          printf '[rm-guard] 拒绝删除受保护路径（家目录第一层 %s）：%s\n' "$raw_abs" "$raw" >&2
+          return 1
+        fi
         _rm_guard_resolve_physical "$raw_parent"
         resolved_parent="$_RM_GUARD_RESULT"
         _rmg_cache_p_in="$raw_parent"
         _rmg_cache_p_out="$resolved_parent"
+      fi
+
+      if [ -n "$_rmg_home_physical" ] && [ "$_rmg_home_physical" != "/" ] \
+        && [ "$raw_abs" -ef "$_rmg_home_physical" ]; then
+        printf '[rm-guard] 拒绝删除受保护路径（家目录 %s）：%s\n' "$_rmg_home_physical" "$raw" >&2
+        return 1
       fi
 
       if [ -n "$resolved_parent" ]; then
@@ -479,9 +498,21 @@ _rm_guard_check_one() {
         if [ "$parent_phys_child" != "$lex" ]; then
           _rm_guard_check_cand "$parent_phys_child" "$raw" || return 1
         fi
-        # When target itself is not a symlink, realpath(target) equals realpath(dirname)/basename.
+        # When target is not a symlink, realpath(target) normally equals realpath(dirname)/basename.
+        # Keep full physical resolution only for directories directly under dirname(HOME) so macOS
+        # APFS/HFS+ NFC/NFD or non-ASCII case variants of HOME itself still canonicalize via kernel.
         if [ ! -L "$raw_abs" ]; then
-          return 0
+          if [ ! -d "$raw_abs" ]; then
+            return 0
+          fi
+          if [ "$resolved_parent" != "$_rmg_home_parent_l" ] && [ "$resolved_parent" != "$_rmg_home_parent_p" ]; then
+            if [ "$_rmg_case_insensitive" -eq 0 ]; then
+              return 0
+            fi
+            if [ "${#resolved_parent}" -ne "$_rmg_home_parent_len_l" ] && [ "${#resolved_parent}" -ne "$_rmg_home_parent_len_p" ]; then
+              return 0
+            fi
+          fi
         fi
       fi
     fi
@@ -510,6 +541,7 @@ rm_guard_check() {
   local _rmg_home_logical_lc="" _rmg_home_physical_lc=""
   local _rmg_home_lc_ready=0
   local _rmg_home_len_l=0 _rmg_home_len_p=0
+  local _rmg_home_parent_l="" _rmg_home_parent_p=""
   local _rmg_home_parent_l_lc="" _rmg_home_parent_p_lc=""
   local _rmg_home_parent_len_l=0 _rmg_home_parent_len_p=0
   local _rmg_case_insensitive=0
@@ -543,6 +575,7 @@ rm() {
   local _rmg_home_logical_lc="" _rmg_home_physical_lc=""
   local _rmg_home_lc_ready=0
   local _rmg_home_len_l=0 _rmg_home_len_p=0
+  local _rmg_home_parent_l="" _rmg_home_parent_p=""
   local _rmg_home_parent_l_lc="" _rmg_home_parent_p_lc=""
   local _rmg_home_parent_len_l=0 _rmg_home_parent_len_p=0
   local _rmg_case_insensitive=0

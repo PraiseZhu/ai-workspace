@@ -299,6 +299,39 @@ for (const shellBin of getShellsToTest()) {
         assert.match(res.stderr, /拒绝/);
         assert.equal(existsSync(join(caseHome, 'Library', 'keep.txt')), true, 'CaseHome/Library/keep.txt must remain intact');
       }
+
+      // Non-ASCII NFC/NFD equivalence and LC_ALL=C non-ASCII case variants of HOME on macOS
+      const nfcHome = join(sandbox, 'caf\u00e9');
+      const nfdHome = join(sandbox, 'cafe\u0301');
+      mkdirSync(nfcHome, { recursive: true });
+      writeFileSync(join(nfcHome, 'keep.txt'), 'nfc\n', 'utf8');
+      if (existsSync(nfdHome)) {
+        for (const extra of [{}, { LC_ALL: 'C' }]) {
+          const res = runWithGuard(shellBin, 'rm -rf "$TARGET"', {
+            fakeHome: nfcHome,
+            cwd: outsideDir,
+            extraEnv: { TARGET: nfdHome, ...extra },
+          });
+          assert.equal(res.status, 1, `${shellBin} darwin NFD HOME (${JSON.stringify(extra)}) must reject`);
+          assert.match(res.stderr, /拒绝/);
+          assert.equal(existsSync(join(nfcHome, 'keep.txt')), true, 'NFC HOME must remain intact');
+        }
+      }
+
+      const accentedUpper = join(sandbox, '\u00c9Home');
+      const accentedLower = join(sandbox, '\u00e9home');
+      mkdirSync(accentedUpper, { recursive: true });
+      writeFileSync(join(accentedUpper, 'keep.txt'), 'accent\n', 'utf8');
+      if (existsSync(accentedLower)) {
+        const res = runWithGuard(shellBin, 'rm -rf "$TARGET"', {
+          fakeHome: accentedUpper,
+          cwd: outsideDir,
+          extraEnv: { TARGET: accentedLower, LC_ALL: 'C' },
+        });
+        assert.equal(res.status, 1, `${shellBin} darwin LC_ALL=C non-ASCII case-variant HOME must reject`);
+        assert.match(res.stderr, /拒绝/);
+        assert.equal(existsSync(join(accentedUpper, 'keep.txt')), true, 'ÉHome must remain intact');
+      }
     }
     assertFakeHomeIntact(fakeHome);
   });
