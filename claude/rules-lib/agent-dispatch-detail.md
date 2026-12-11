@@ -25,20 +25,9 @@ X/Twitter 相关内容（抓取、下载、读推文、分析链接）默认走 
 需要 LLM 分析/处理 X 内容时，走 **Pi + Art Cindy `grok-4.6`（`provider_id=art-cindy`，effort `low`）**；
 twitter CLI 不可用或需要模型兜底时以这条承接，不静默换用其他模型或 Cindy AI 通路。
 
-## 模型配置真相源（禁止复述，只能指向）
+## 模型配置真相源
 
-| 场景 | 真相源 |
-|---|---|
-| 原生 subagent（本地文件型） | 各 agent frontmatter 的 `model` 字段本身 |
-| 原生 subagent（内置型，无本地文件） | **无真相源**，必须由派工方显式传 `model`，见自动加载的 `agent-dispatch.md` |
-| 通用 Orca worker | Cindy 智能路由 `praise-*`：定义在 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`，派工规则见 `orca-model-routing.md` |
-| Orca worker 权限（bypass vs 自动审批） | Cindy Worker 创建偏好；改法见 `orca-model-routing.md`「Worker 权限」 |
-| PR 审查 | 目标仓当前规则与用户明确选择的流程；见 `pr-submit-gate.md`。本地无全局三审，不默认转入批准执行；`submit-pr` 已归档 |
-| review-pr 巡审/预扫 | Review-PR 仓 `SKILL.md` 与 `pr-rules.json`（R1 预扫已落地；巡审会话由 mini schedule 预设跑在 `deepseek/deepseek-v4-pro`，`prescan.enabled` 默认关闭） |
-
-**网关例外（2026-11-01/02 实测，2026-11-22 钩子已适配；2026-12-05 起 Cindy AI 只用国模，lead 不再跑在 Cindy AI 的 Claude 上，本条只在旧会话遇到时适用）**：lead 跑在 Cindy AI 网关（xd）上时，裸 `model: "sonnet"` 会报 400 Invalid model name。
-遇到这个错误不要反复重试：T1–T4 任务改派 Orca Worker（按 `orca-model-routing.md` 选智能路由），或在派发说明里写明原因后传完整模型 ID（如 `claude-sonnet-5` / `anthropic/claude-sonnet-5-5`）或改用 `opus`。
-`pre-agent-model-tier` hook 现已放行同档完整模型 ID 及 `sonnet` 档在网关上的 `opus` 降级兜底，不会再死锁。
+原生子代理与 Orca 路由真源分别见 `rules/agent-dispatch.md`、`rules/orca-model-routing.md` 与 `sync/model-groups.routes.json`。
 
 配套自查两条：
 

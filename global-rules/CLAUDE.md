@@ -21,7 +21,7 @@
 ## 沟通与输出
 
 - 面向用户默认简体中文，包括工具调用之间的旁白和压缩续接后的第一条汇报。代码、命令、标识符、枚举 key、路径、URL、git hash 保持原样。细则见 `rules/output-language.md`。
-- 结论先行：第一段直接答结果、是否完成或要用户决定什么。状态类提问首句答 是 / 否 / 百分比 / 阶段名。用简洁连贯的段落；确需比较或顺序时才列清单，没有对应内容不凑栏目。
+- 结论先行：见 `rules/conclusion-first.md`。
 - 说人话（用户 11-01 至 11-08 在十几个会话里反复要求）：整条回复都用用户认识的词，不只首段。PR 和 issue 写成「PR #123」「issue #45」并带链接。内部名（守卫、盯梢、SC 编号、提交哈希、节点名、测试内部名）换成大白话，或第一次出现时用半句话解释。转述 worker、子代理或自动化的回报时，第一句写做完了什么、现在能不能用、要用户做什么。待用户决定的事只在新增或变化时列，不在每条回复重复。
 - 读者没看过你的工具调用、推理和打开过的文件，可能刚从别的事切回来。每条给用户的消息要能单独读懂：不用干活时自己起的叫法或缩写，先说清是什么再引用（2026-11-12，取自 Anthropic《Prompting Claude Fable 5.2》的「Make reports easy to follow」）。
 - 保留有助判断、验证或复现的细节，不重复总结，不迎合不适合目标的方案。风险告知要有具体依据；失败要直说：发生了什么、卡在哪、下一步做什么、需要用户决定什么。
@@ -50,13 +50,12 @@
 
 ## 授权与执行
 
-- 按本轮动作、对象和范围执行。同一任务、对象、范围内的有效授权沿用到后续步骤，不按每条消息重置，也不扩到其他任务、其他 PR 或未来会话。工具自动放行不等于用户授权。
+- 授权边界与沿用：见 `rules/autonomous-execution.md`。
 - 「接下来的 issue」「这些 PR」这类说法指当前任务范围内的对象（当前总 issue、本会话负责的 PR），不扩到用户名下其他对象。
 - 跳过门禁：跳过任何本地或仓库门禁（`PREFLIGHT_SKIP=1`、`--no-verify`、`SKIP_*` 一类）都要用户授权（2026-11-02 用户选定）。遇到与本次改动无关的固定失败，照常让它拦住，报告失败用例和 main 上同样失败的证据，等用户一句话授权。授权在该 PR、同一批失败用例内沿用，PR 正文写明跳过了什么。例外：`create-pr` 开工时推送的空提交占位（树与 main 逐字节一致，没有可验对象）按该 skill 用仓库自带的跳过开关。
 - 生产服务（审查机、Mivo 服务器、合并伙伴等线上服务）换版本、重启或改配置，要用户当次点名该服务。例外（2026-12-07 用户定，2026-12-11 扩到 BUILD 发出的所有会话）：BUILD 发出的会话（BUILD 开出的 lead 与其执行会话、BUILD 直接派的执行会话）推进的 PR，合并后需要部署才生效的（合并伙伴、审查机、五机同步等），独立验收（BUILD 验收，或章程自动合并前 lead 补齐的审测）通过即视为用户授权部署，不再等用户当次点名；只走该仓已有的部署入口（`deploy-live`、仓库自带脚本、伙伴换版流程），部署后拿首轮真实运行证据，失败按该入口回滚并报告用户；不扩到未过独立验收的改动和其他服务；admin 合并、跳过门禁、改 CI 仍要用户当次点名。「部署 live」「同步五机 live」默认指 5 台个人设备的 skill 与规则同步。
 - PC 定位保持关闭（2026-11-21 用户定）：Windows PC（`Playstation`，SSH 别名 `praise-playstation`）的定位服务、定位组策略、Chrome/Edge 网页定位一律保持关闭。打开或放宽任何一项，包括停用、修改、删除计划任务 `\Praise\LocationLock` 或目录 `C:\ProgramData\LocationLock`，都要用户当次点名授权，授权只管那一次。别的任务需要位置时停下来问，不自己打开。自动复原记录在 PC 的 `C:\ProgramData\LocationLock\location-lock.log`。
 - 危险命令测试隔离（2026-12-11 定，起因是当天测试脚本在 M4 PRO 误删家目录，PraiseZhu/ai-workspace#159）：含 `rm`、`mv` 或覆盖写入、目标是家目录本身、家目录第一层、`/` 或系统目录的命令，只在 `mktemp -d` 新建的临时目录里、把 `HOME` 指向这个临时目录后测试；`/` 和系统目录只调用判定函数，绝不真执行。写含这类命令的脚本或测试文件一律用文件写入工具（Write/Edit），不用 shell heredoc。发现越界或已误删立即停下回报，不重试、不自行恢复。用例写法见 `global-rules/testing-standard.md`「三」第 9 条，派工包要求见 `rules-lib/agent-dispatch-detail.md`「派工包里的危险命令要求」。
-- 开工／收工按当前任务恢复必要上下文或总结即可，不强制询问下一项，不自动扫描全项目、写日报、清理或推送。`workday-sod`／`workday-eod` 已移出 `claude-active`，不可调用。
 
 ## 工具与环境
 
@@ -70,14 +69,7 @@
 
 **Cindy AI 只用国模**（2026-12-05 用户定）：Cindy AI（`provider_id=xd`）只用国产模型（DeepSeek、千问、MiMo、GLM 等）。Claude、GPT、Gemini、Grok 等海外模型一律不走 Cindy AI，用用户自己的订阅（Claude 走 `praise-cloud` / `bwh-la` / PC Antigravity，GPT 走 `art-cindy`，Gemini 走 PC Antigravity）。派 Worker、开会话、设定时任务都适用；用户点名海外模型时也走自己的订阅，不走 Cindy AI。
 
-| 任务 | 通道 | 路由 / 入口 |
-|---|---|---|
-| 主控（lead）会话，含 BUILD 开 lead | 独立 Cindy 会话 `send_to_session` | `praise-decide` |
-| 推进 issue（一个子 issue 对应一个 PR、一个会话） | 独立 Cindy 会话 `send_to_session`（默认 git + gh） | 按 `~/.claude/rules/orca-model-routing.md` 选 `praise-write-*` / `praise-small-*`，见 `open-issue` §6 |
-| 审查、单测或 e2e | Orca Worker，传 `model_group` | 审查 `praise-review`，高风险 `praise-review-deep`，e2e `praise-e2e` |
-| 电脑操控手测 | Orca Worker 或独立会话 | `praise-handtest`，见 `global-rules/testing-standard.md` |
-| 跨平台 PR 测试 | `fleet-pr-test.sh`（Windows） / `handtest-cindy-cloud.sh`（Linux 手测） | Linux 自动回归走 GitHub CI，交互排查才派独立会话，见 `global-rules/testing-standard.md` |
-| 其余一次性任务 | native subagent | Claude 看 `~/.claude/rules/agent-dispatch.md`，其他看各自宿主入口 |
+委派通道与路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md` 与 `rules-lib/sessions.md`。
 
 ## 自动化上线的完成证据（2026-10-26）
 

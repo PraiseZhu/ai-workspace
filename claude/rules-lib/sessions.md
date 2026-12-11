@@ -6,7 +6,7 @@
 - 派给 Worker、子代理、执行会话的任务默认带这组禁做，除非任务本身就是它：不在主检出跑 `git clean`、`git reset --hard`、`git stash`、`git checkout -- .`；不删未入库文件（`.cindy-worktrees/`、`_tmp/` 曾被 `git clean -ffd` 误删）；只写分配给它的工作树和目标仓 `_tmp/`，不往 `/tmp` 写交付物；`kill`/`pkill` 只针对自己启动的进程。
 - 额度用完或换网关时 lead 不换人（2026-11-01 用户在 3 个会话里纠正）：lead 继续当 lead，只把用不了的执行会话换成备选网关上的新会话，新会话确认接上进度后再归档旧执行会话。只有用户明确说「你来接替 lead」时，新会话才接任，确认接上后归档旧 lead。置顶的会话不归档。
 - 异步回执：拿到成功回执才算派出或送达。给忙碌的会话发消息，回执是 queued 就已送达，不重发；要改内容用排队消息的 update 或 steer。
-- Lead 模型用智能路由 `praise-decide`（2026-12-05 用户定，PraiseZhu/ai-workspace#85；旧的模型组「Lead Agent」不再是 lead 模型来源）。跨机派工及模型位置先查 `global-rules/fleet-topology.md` 与 `rules-lib/orca-model-routing-detail.md`。
+- Lead 模型路由见 `rules/orca-model-routing.md`；跨机派工及模型位置见 `global-rules/fleet-topology.md` 与 `rules-lib/orca-model-routing-detail.md`。
 - 派执行会话或实机手测前，按 `rules-lib/env-pitfalls.md` 预检目标设备。
 
 ## 独立会话的命名、分栏与归档
@@ -25,6 +25,5 @@
   - **有 PR 的派发会话。** 等该会话的 PR 全部合并或关闭后再归档。派发方验收通过也须等 PR 结束（2026-11-07 用户定）。PR 合并后，批准执行的 lead 按 `to_archive` 归档。扫地僧在 PR 全部结束且会话空闲满 10 分钟后，归档 lead 漏掉的会话和其他派发会话。任一 PR 还开着或状态读不到时，保留会话。扫地僧只从 `#<PR号>-` 开头的标题取 PR 号（`dispatched-sessions.mjs` 的 `toTitlePr`），`lead-` 标题不会被当成某个 PR 的执行会话；lead 会话按挂在会话上的子 PR 判归档，与其它有 PR 的派发会话同一套。
   - **批准执行 lead 收工先删本 run 定时任务（2026-12-07 用户定）。** 批准执行的 lead 在归档自己和派出的执行会话前，先按本 run 会话 ID 与 PR 链接清掉绑定的定时任务并回查为零（不删共用的「PR 推进 · 批准执行对账」与 BUILD 自己的任务；等待类一次性任务一律 `recurring: false`），具体步骤见 `approve-exec` 技能。
   - **不开 PR 的派发会话。** 派工消息必须写明「做完时，最后一条回复的最后一行单独写 `【已收尾】`」。执行会话把 `【已收尾】` 写成最后一条助手消息的最后一个非空行。扫地僧只认这一行的完整标记，且要求标记之后没有用户消息。中间行、引用和代码块里的标记一律无效。派发方读完回报即可归档。派发方漏掉时，扫地僧在标记有效且会话空闲满 10 分钟后归档。
-  - **定时任务每轮新开的会话。** 报告类任务把报告写进伙伴主会话，每轮复用同一会话。首条用户消息来源为 `scheduler` 的新会话，由扫地僧在本轮结束满 5 分钟且确认没有开着的 PR 后归档。本轮发过通知或读不到通知状态时，扫地僧等本轮结束满 30 分钟再归档。上面的保护条件照常适用。
-  - **Orca Worker。** lead 复验通过或判定 Worker 无需继续执行后，立即调用 `archive_worker`。有 PR 的 Worker 须等 PR 全部结束，并遵守上面的 PR 状态保护条件。全部 Worker 做完后，lead 调用 `end_team`。跨电脑 Worker（`execution_device_id`）做完 `archive_worker` / `end_team` 后，远端电脑上的会话仍可能为 `active`，收工时须在 Worker 所在电脑上调 `archive_sessions`（传 `<execution_device_id>::<远端会话 id>`）归档，并回读确认 `status="archived"`。Cindy 归档 lead 时会连带归档它的 Worker。漏掉的 Worker 有 PR 时，扫地僧等 PR 全部结束且 Worker 空闲满 10 分钟再归档。漏掉的 Worker 没有 PR 时，扫地僧在以下任一情况归档：lead 已归档；Worker 最后一条回复的末行是【已收尾】且空闲满 10 分钟；lead 和 Worker 都空闲满 2 小时。
-- **扫地僧。** 全设备只有一个，跑在 `m4-pro` 上，经 SSH 清理每台电脑的会话、分支和工作树（2026-12-03 用户定）。扫地僧按上面的「归档」规则处理会话。往 `m3max` 派活前仍先看剩余磁盘，低于 `50 GB` 时先回收已合并的工作树。扫地僧只在 PR 合并后清理本地分支和工作树。扫地僧存证后清掉本地分支和工作树，包括未提交内容。删除远程分支按「删除远程分支」的授权单独处理。PR 还开着、正在运行、置顶的不动。工具见 `capabilities/source/tools/worktree-patrol/scripts/fleet-sweeper.mjs`（全设备入口）、`merged-cleanup.mjs`（同目录）和 `capabilities/source/scripts/dispatched-sessions.mjs`。
+  - **Orca Worker。** lead 复验通过或判定 Worker 无需继续执行后，立即调用 `archive_worker`。有 PR 的 Worker 须等 PR 全部结束，并遵守上面的 PR 状态保护条件。全部 Worker 做完后，lead 调用 `end_team`。跨电脑 Worker（`execution_device_id`）做完 `archive_worker` / `end_team` 后，远端电脑上的会话仍可能为 `active`，收工时须在 Worker 所在电脑上调 `archive_sessions`（传 `<execution_device_id>::<远端会话 id>`）归档，并回读确认 `status="archived"`。Cindy 归档 lead 时会连带归档它的 Worker。
+- **扫地僧。** 全设备只有一个，跑在 `m4-pro` 上；定时会话归档、分支/工作树回收与磁盘阈值实现见 `capabilities/source/tools/worktree-patrol/scripts/fleet-sweeper.mjs`、`merged-cleanup.mjs` 与 `capabilities/source/scripts/dispatched-sessions.mjs`。删除远程分支按「删除远程分支」的授权单独处理。
