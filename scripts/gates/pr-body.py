@@ -29,7 +29,9 @@ STATUS_HINT = "状态：待验证（仅 Draft）/ 通过 / 未通过 / 人工手
 EMPTY_EVIDENCE = {"", "—", "-", "–", "无"}
 # ready 档「通过」的证据要能复核（PraiseZhu/ai-workspace#176）：反引号命令、http(s) 链接，或写明在哪个 PR 上验收。
 CHECKABLE_EVIDENCE_RE = re.compile(r"`[^`]+`|https?://|在\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*\s*上验收")
-VAGUE_EVIDENCE_RE = re.compile(r"TODO|功能正常", re.I)
+# 只查证据里的说明文字：反引号命令、链接、双引号里的用例名（如 "TODO"、`todo-lifecycle`）不算空话。
+VAGUE_EVIDENCE_RE = re.compile(r"(?<![A-Za-z0-9_-])TODO(?![A-Za-z0-9_-])|功能正常")
+QUOTED_OR_CODE_RE = re.compile(r"`[^`]*`|https?://\S+|\"[^\"]*\"|“[^”]*”")
 # 验证层只能取 global-rules/testing-standard.md 第二节的 9 个枚举。
 LAYERS = {"static", "unit", "contract", "browser-fixture", "cindy-mac", "cindy-windows", "cindy-linux", "paid", "github-live"}
 LAYER_RE = re.compile(r"验证[：:]\s*([^（(，,。;；|]*)")
@@ -492,7 +494,7 @@ def check(args):
             problems.append(f"SC{n} 写了通过但没有证据（命令 → 结果 → 日志或 CI 链接）")
         elif status == "通过" and not CHECKABLE_EVIDENCE_RE.search(evidence):
             problems.append(f"SC{n} 写了通过，但证据「{evidence}」没有可复核的东西：写反引号括起的命令和结果、http(s) 链接，或「在 owner/repo#号 上验收」（只写「已自测通过」不算）")
-        vague = VAGUE_EVIDENCE_RE.search(evidence)
+        vague = VAGUE_EVIDENCE_RE.search(QUOTED_OR_CODE_RE.sub(" ", evidence))
         if vague:
             problems.append(f"SC{n} 的证据里有「{vague.group(0)}」，写成实际跑的命令、结果或链接")
         layer_problem = select_layer_problem(cells[0] if cells else "")

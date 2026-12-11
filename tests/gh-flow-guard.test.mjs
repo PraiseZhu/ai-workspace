@@ -182,7 +182,9 @@ for (const shellBin of getShellsToTest()) {
   test(`[${shellBin}] SC1: gh pr merge with an unfinished or failed check, or a blocked state, is refused`, (t) => {
     const cases = [
       [{ __typename: 'CheckRun', name: 'personal-ci', status: 'COMPLETED', conclusion: 'FAILURE' }, /personal-ci（FAILURE）/],
-      [{ __typename: 'CheckRun', name: 'personal-ci', status: 'IN_PROGRESS', conclusion: null }, /personal-ci（IN_PROGRESS）/],
+      // Real gh (2.89) reports an unfinished CheckRun with conclusion "" (empty string), not null.
+      [{ __typename: 'CheckRun', name: 'personal-ci', status: 'IN_PROGRESS', conclusion: '' }, /personal-ci（IN_PROGRESS）/],
+      [{ __typename: 'CheckRun', name: 'local-review', status: 'QUEUED', conclusion: '' }, /local-review（QUEUED）/],
       [{ __typename: 'CheckRun', name: 'personal-ci', status: 'COMPLETED', conclusion: 'CANCELLED' }, /CANCELLED/],
       [{ __typename: 'StatusContext', context: 'local-review', state: 'PENDING' }, /local-review（PENDING）/],
     ];
@@ -271,6 +273,59 @@ for (const shellBin of getShellsToTest()) {
     const unknown = createSandbox(t);
     const res = expectPassed(shellBin, unknown, ['pr', 'create', '--title', 't', '--body', 'x']);
     assert.match(res.stderr, /gh 流程检查跳过：无法判断目标仓/);
+  });
+
+  test(`[${shellBin}] help, --disable-auto, ready --undo and non-approve reviews are not gated`, (t) => {
+    const queued = { ...GREEN_PR, mergeStateStatus: 'BLOCKED', statusCheckRollup: [{ name: 'ci', status: 'QUEUED', conclusion: '' }] };
+    for (const args of [
+      ['pr', 'create', ...R, '--help'],
+      ['pr', 'create', '-h'],
+      ['pr', 'ready', '--help'],
+      ['pr', 'merge', '--help'],
+      ['pr', 'review', '--approve', '--help'],
+      ['pr', 'merge', '34', ...R, '--disable-auto'],
+    ]) {
+      const ctx = createSandbox(t, { gates: false, pr: queued });
+      expectPassed(shellBin, ctx, args, { GH_REPO: 'PraiseZhu/demo-app' });
+      assert.equal(existsSync(ctx.queries), false, `no lookups: ${args.join(' ')}`);
+    }
+  });
+
+  test(`[${shellBin}] bundled short flags and boolean values are parsed the way gh does`, (t) => {
+    const mivo = ['-R', 'xindong/cindy-mivo-plugin'];
+    for (const args of [
+      ['pr', 'create', ...mivo, '-dt', '标题', '-F', 'body.md'],
+      ['pr', 'create', ...mivo, '-dF', 'body.md', '-t', '标题'],
+      ['pr', 'create', ...mivo, '-dFbody.md'],
+      ['pr', 'create', ...mivo, '--draft=1', '-F=body.md'],
+      ['pr', 'create', '-Rxindong/cindy-mivo-plugin', '-d=true', '--body-file=body.md'],
+      ['pr', 'merge', '-sb', 'msg', '34', ...R],
+      ['pr', 'merge', '-sdt', 'subject', '34', ...R],
+    ]) {
+      expectPassed(shellBin, createSandbox(t), args);
+    }
+    for (const [args, why, login] of [
+      [['pr', 'create', ...mivo, '--draft=false', '-F', 'body.md'], /必须先开 Draft/],
+      [['pr', 'create', ...mivo, '-at', 'x', '-F', 'body.md'], /必须先开 Draft/],
+      [['pr', 'review', '-ab', 'lgtm', '34', ...R], /不批准别人的 PR/, 'someone-else'],
+      [['pr', 'review', '-a=true', '34', ...R], /不批准别人的 PR/, 'someone-else'],
+      [['pr', 'review', '--approve=1', '34', ...R], /不批准别人的 PR/, 'someone-else'],
+      [['pr', 'merge', '--admin=1', '34', ...R], /GH_MERGE_ADMIN_OK=1/],
+    ]) {
+      expectBlocked(shellBin, createSandbox(t, { login: login || 'PraiseZhu' }), args, why);
+    }
+    const sel = createSandbox(t);
+    expectPassed(shellBin, sel, ['pr', 'merge', '-sb', 'msg', '34', ...R]);
+    assert.match(readFileSync(sel.queries, 'utf8'), /^pr view 34 -R PraiseZhu\/demo-app /, 'the -b value is not taken as the PR');
+  });
+
+  test(`[${shellBin}] an unreadable gh pr view answer is reported as such, not as a body problem`, (t) => {
+    const garbage = createSandbox(t);
+    writeFileSync(garbage.prJson, 'NOT_JSON_GARBAGE');
+    expectBlocked(shellBin, garbage, ['pr', 'ready', '34', ...R], /读不懂 gh pr view 的输出/);
+    const brokenJq = createSandbox(t);
+    writeFileSync(join(brokenJq.bin, 'jq'), `#!${POSIX_SH}\nexit 5\n`, { mode: 0o755 });
+    expectBlocked(shellBin, brokenJq, ['pr', 'ready', '34', ...R], /读不懂 gh pr view 的输出/);
   });
 
   test(`[${shellBin}] other gh commands are not affected`, (t) => {

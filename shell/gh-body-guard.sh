@@ -157,29 +157,98 @@ _gh_flow_lower() {
 }
 
 # 当前动作要带值的 flag（不在表里的 flag 都当作开关，不吃下一个词）。
-_gh_flow_value_flag() {
-  # $1 = verb, $2 = flag
+# 短 flag 按字母判断（gh 用 pflag，-dt、-sb 这类合并写法和 -R=x、-Rx 都合法）。
+_gh_flow_short_takes_value() {
+  # $1 = verb, $2 = one flag letter
   case "$2" in
-    -R|--repo) return 0 ;;
+    R) return 0 ;;
   esac
   case "$1" in
     create)
       case "$2" in
-        -B|--base|-H|--head|-b|--body|-F|--body-file|-t|--title|-T|--template|-l|--label|-a|--assignee|-r|--reviewer|-m|--milestone|-p|--project|--recover) return 0 ;;
+        B|H|b|F|t|T|l|a|r|m|p) return 0 ;;
       esac
       ;;
     merge)
       case "$2" in
-        -A|--author-email|-b|--body|-F|--body-file|--match-head-commit|-t|--subject) return 0 ;;
+        A|b|F|t) return 0 ;;
       esac
       ;;
     review)
       case "$2" in
-        -b|--body|-F|--body-file) return 0 ;;
+        b|F) return 0 ;;
       esac
       ;;
   esac
   return 1
+}
+
+_gh_flow_long_takes_value() {
+  # $1 = verb, $2 = --flag (without "=value")
+  case "$2" in
+    --repo) return 0 ;;
+  esac
+  case "$1" in
+    create)
+      case "$2" in
+        --base|--head|--body|--body-file|--title|--template|--label|--assignee|--reviewer|--milestone|--project|--recover) return 0 ;;
+      esac
+      ;;
+    merge)
+      case "$2" in
+        --author-email|--body|--body-file|--match-head-commit|--subject) return 0 ;;
+      esac
+      ;;
+    review)
+      case "$2" in
+        --body|--body-file) return 0 ;;
+      esac
+      ;;
+  esac
+  return 1
+}
+
+# 检查要看的 flag 叫什么；其余 flag 打印空串（只跳过，不记）。
+_gh_flow_flag_name() {
+  # $1 = verb, $2 = --flag or one short letter
+  case "$2" in
+    --repo|R) printf 'repo' ;;
+    --help|h) printf 'help' ;;
+    --body-file|F) [ "$1" = "create" ] && printf 'file' ;;
+    --base|B) [ "$1" = "create" ] && printf 'base' ;;
+    --draft|d) [ "$1" = "create" ] && printf 'draft' ;;
+    --approve|a) [ "$1" = "review" ] && printf 'approve' ;;
+    --admin) [ "$1" = "merge" ] && printf 'admin' ;;
+    --disable-auto) [ "$1" = "merge" ] && printf 'disable_auto' ;;
+    --undo) [ "$1" = "ready" ] && printf 'undo' ;;
+  esac
+  return 0
+}
+
+_gh_flow_true() {
+  case "$1" in
+    1|t|T|true|TRUE|True) return 0 ;;
+  esac
+  return 1
+}
+
+# 把 flag 值记到 _gh_flow_guard_check 的局部变量里（bash、zsh 的 local 都是动态作用域）。
+_gh_flow_assign() {
+  # $1 = flag name from _gh_flow_flag_name, $2 = value
+  local on=""
+  _gh_flow_true "$2" && on=1
+  case "$1" in
+    repo) repo_flag="$2" ;;
+    file) body_file="$2" ;;
+    base) base="$2" ;;
+    help) help="$on" ;;
+    draft) draft="$on" ;;
+    approve) approve="$on" ;;
+    admin) admin="$on" ;;
+    disable_auto) disable_auto="$on" ;;
+    undo) undo="$on" ;;
+  esac
+  return 0
 }
 
 # 门禁输出一律走 stderr，免得混进 `url=$(gh pr create …)` 这类调用的 stdout。
@@ -223,60 +292,72 @@ _gh_flow_guard_check() {
     *) return 0 ;;
   esac
 
-  # Second pass with the flags this verb really has, so boolean flags (-d, --admin, -a) do not swallow a word.
+  # Second pass with the flags this verb really has, parsed the way pflag does: boolean flags (-d, --admin, -a)
+  # do not swallow a word, short flags may be bundled (-dt <title>, -sb <msg>, -ab <msg>), and booleans may be
+  # written --draft=1 / -a=true.
   local words=0
   local expect=""
   local sel=""
   local repo_flag=""
   local body_file=""
   local base=""
+  local help=""
   local draft=""
   local admin=""
   local approve=""
+  local disable_auto=""
   local undo=""
   local after_dashes=""
+  local name=""
+  local rest=""
+  local c=""
   for arg in "$@"; do
     if [ -n "$expect" ]; then
-      case "$expect" in
-        repo) repo_flag="$arg" ;;
-        file) body_file="$arg" ;;
-        base) base="$arg" ;;
-      esac
+      _gh_flow_assign "$expect" "$arg"
       expect=""
       continue
     fi
     if [ -z "$after_dashes" ]; then
       case "$arg" in
-        --) after_dashes=1; continue ;;
-        -R|--repo) expect="repo"; continue ;;
-        --repo=*) repo_flag="${arg#--repo=}"; continue ;;
-        -R=*) repo_flag="${arg#-R=}"; continue ;;
-        -R?*) repo_flag="${arg#-R}"; continue ;;
-        --body-file|-F)
-          if [ "$verb" = "create" ]; then expect="file"; else expect="skip"; fi
-          continue ;;
-        --body-file=*) [ "$verb" = "create" ] && body_file="${arg#--body-file=}"; continue ;;
-        -F=*) [ "$verb" = "create" ] && body_file="${arg#-F=}"; continue ;;
-        -F?*) [ "$verb" = "create" ] && body_file="${arg#-F}"; continue ;;
-        --base|-B)
-          if [ "$verb" = "create" ]; then expect="base"; continue; fi ;;
-        --base=*) [ "$verb" = "create" ] && base="${arg#--base=}"; continue ;;
-        -B=*) [ "$verb" = "create" ] && base="${arg#-B=}"; continue ;;
-        -B?*) [ "$verb" = "create" ] && base="${arg#-B}"; continue ;;
-        --draft|--draft=true) draft=1; continue ;;
-        --admin|--admin=true) admin=1; continue ;;
-        --approve|--approve=true) approve=1; continue ;;
-        --undo|--undo=true) undo=1; continue ;;
-        -d)
-          [ "$verb" = "create" ] && draft=1
-          continue ;;
-        -a)
-          if [ "$verb" = "review" ]; then approve=1; continue; fi ;;
-        --*=*) continue ;;
-      esac
-      case "$arg" in
-        -*)
-          _gh_flow_value_flag "$verb" "$arg" && expect="skip"
+        --)
+          after_dashes=1
+          continue
+          ;;
+        --*=*)
+          _gh_flow_assign "$(_gh_flow_flag_name "$verb" "${arg%%=*}")" "${arg#*=}"
+          continue
+          ;;
+        --?*)
+          name="$(_gh_flow_flag_name "$verb" "$arg")"
+          if _gh_flow_long_takes_value "$verb" "$arg"; then
+            expect="${name:-skip}"
+          else
+            _gh_flow_assign "$name" true
+          fi
+          continue
+          ;;
+        -?*)
+          rest="${arg#-}"
+          while [ -n "$rest" ]; do
+            c="${rest%"${rest#?}"}"
+            rest="${rest#?}"
+            name="$(_gh_flow_flag_name "$verb" "$c")"
+            if _gh_flow_short_takes_value "$verb" "$c"; then
+              if [ -n "$rest" ]; then
+                _gh_flow_assign "$name" "${rest#=}"
+              else
+                expect="${name:-skip}"
+              fi
+              break
+            fi
+            case "$rest" in
+              =*)
+                _gh_flow_assign "$name" "${rest#=}"
+                break
+                ;;
+            esac
+            _gh_flow_assign "$name" true
+          done
           continue
           ;;
       esac
@@ -285,8 +366,11 @@ _gh_flow_guard_check() {
     [ "$words" -eq 3 ] && sel="$arg"
   done
 
+  # gh 只打印帮助、取消自动合并、撤回 Draft、不批准的审查，都不是要拦的动作。
+  [ -n "$help" ] && return 0
   [ "$verb" = "review" ] && [ -z "$approve" ] && return 0
   [ "$verb" = "ready" ] && [ -n "$undo" ] && return 0
+  [ "$verb" = "merge" ] && [ -n "$disable_auto" ] && return 0
 
   if [ "${GH_BODY_GUARD_OVERRIDE:-}" = "1" ]; then
     printf '%s\n' "[GhFlowGuard] 已跳过 gh 检查（GH_BODY_GUARD_OVERRIDE）：gh pr $verb" >&2
@@ -323,8 +407,9 @@ _gh_flow_guard_check() {
   local me=""
   local issue_no=""
   [ -n "$repo_flag" ] && view_args="-R $repo"
-  if [ "$verb" != "create" ] && ! command -v jq >/dev/null 2>&1; then
-    _GH_BODY_GUARD_WHY="本机没有 jq，读不了 PR 状态，没法做 gh pr $verb 检查。"
+  # create 的门禁脚本（check-pr-issue.sh）也要 jq，四个动作统一先查。
+  if ! command -v jq >/dev/null 2>&1; then
+    _GH_BODY_GUARD_WHY="本机没有 jq，读不了 issue 和 PR 状态，没法做 gh pr $verb 检查。"
     return 1
   fi
   case "$verb" in
@@ -380,9 +465,13 @@ _gh_flow_guard_check() {
         _GH_BODY_GUARD_WHY="读不到 PR ${sel:-（当前分支）} 的正文，没法做转正式检查。"
         return 1
       fi
-      ref="$(printf '%s\n' "$json" | command jq -r '.body // ""' 2>/dev/null | _gh_flow_issue_line)"
-      num="$(printf '%s\n' "$json" | command jq -r '.number // ""' 2>/dev/null)"
-      if [ -z "$ref" ] || [ -z "$num" ]; then
+      if ! num="$(printf '%s\n' "$json" | command jq -er '.number' 2>/dev/null)" \
+        || ! ref="$(printf '%s\n' "$json" | command jq -r '.body // ""' 2>/dev/null)"; then
+        _GH_BODY_GUARD_WHY="读不懂 gh pr view 的输出（jq 解析失败），没法做转正式检查。"
+        return 1
+      fi
+      ref="$(printf '%s\n' "$ref" | _gh_flow_issue_line)"
+      if [ -z "$ref" ]; then
         _GH_BODY_GUARD_WHY="PR 正文缺「任务 issue：owner/repo#号」一行，没法做转正式检查。"
         return 1
       fi
@@ -404,7 +493,7 @@ _gh_flow_guard_check() {
       bad="$(printf '%s\n' "$json" | command jq -r '[.statusCheckRollup[]? | select(
           if (has("status") | not) and has("state") then .state != "SUCCESS"
           else (.status != "COMPLETED") or ((.conclusion // "") as $c | ["SUCCESS", "NEUTRAL", "SKIPPED"] | index($c)) == null
-          end) | "\(.name // .context // "?")（\(.conclusion // .state // .status // "?")）"] | join("、")' 2>/dev/null)" || bad="（读不懂检查状态）"
+          end) | "\(.name // .context // "?")（\([.conclusion, .state, .status] | map(select(. != null and . != "")) | first // "?")）"] | join("、")' 2>/dev/null)" || bad="（读不懂检查状态）"
       if [ -n "$bad" ]; then
         _GH_BODY_GUARD_WHY="还有检查没跑完或没通过：${bad}。"
         return 1

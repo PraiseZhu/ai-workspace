@@ -261,12 +261,22 @@ test('ready rejects 通过 evidence without command or link', () => {
 test('ready rejects TODO and 功能正常 in evidence', () => {
   for (const [evidence, word] of [
     ['`npm test` → TODO 补日志', /「TODO」/],
-    ['`npm test` → todo', /「todo」/],
+    ['TODO：补 CI 链接 https://example.com/run/1', /「TODO」/],
     ['功能正常 https://example.com/run/1', /「功能正常」/],
   ]) {
     const result = check('ready', save('todo.md', withSc1('通过', evidence)));
     assert.equal(result.status, 1, `${evidence}: ${result.stdout}`);
     assert.match(result.stderr, word);
+  }
+  // Real commands, file names, hook names and quoted test names that contain "todo" are not placeholders.
+  for (const evidence of [
+    '`node --test tests/todo-lifecycle.test.mjs` → exit 0',
+    '`node --test tests/check-pr-body.test.mjs` → exit 0（新增用例名含 "TODO"）',
+    '钩子 `post-taskupdate-todo-sync` 与 `stop-todo-gate` 自测 → https://example.com/run/1',
+    'https://example.com/TODO/run/1 全绿',
+  ]) {
+    const result = check('ready', save('todo-ok.md', withSc1('通过', evidence)));
+    assert.equal(result.status, 0, `${evidence}: ${result.stderr}`);
   }
 });
 
