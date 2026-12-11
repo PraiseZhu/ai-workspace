@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, applyHarnessLive, mergeCodexConfigToml, renderClaudeSettings, sanitizeLegacyDenyRules, validateTomlSyntax } from './apply-harness-live.mjs';
+import { RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, RM_GUARD_MARKER_END, RM_GUARD_MARKER_START, applyHarnessLive, applyRmGuard, mergeCodexConfigToml, renderClaudeSettings, sanitizeLegacyDenyRules, toShellPosixPath, upsertManagedBlock, validateTomlSyntax } from './apply-harness-live.mjs';
 
 test('backs up and links all nine task workflow entries at their existing paths', (context) => {
   const homeDir = mkdtempSync(join(tmpdir(), 'harness-task-workflow-'));
@@ -519,4 +520,180 @@ test('applyHarnessLive writes Antigravity skills.json with top-level entries key
     );
     assert.deepEqual(parsed.entries, [{ path: expectedPath }]);
   }
+});
+
+function createEditableRepoCopy(t) {
+  const realRepo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const tempRepo = mkdtempSync(join(tmpdir(), 'harness-repo-copy-'));
+  t.after(() => rmSync(tempRepo, { recursive: true, force: true }));
+  for (const entry of readdirSync(realRepo, { withFileTypes: true })) {
+    if (entry.name === '.git' || entry.name === '.worktrees' || entry.name === '_tmp' || entry.name === 'shell') continue;
+    symlinkSync(join(realRepo, entry.name), join(tempRepo, entry.name));
+  }
+  mkdirSync(join(tempRepo, 'shell'), { recursive: true });
+  copyFileSync(join(realRepo, 'shell', 'rm-guard.sh'), join(tempRepo, 'shell', 'rm-guard.sh'));
+  return tempRepo;
+}
+
+test('SC5: applyHarnessLive deploys rm-guard.sh, creates/updates .zshenv block idempotently, preserves surrounding text, and updates block when source changes', (t) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-rm-guard-darwin-'));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = createEditableRepoCopy(t);
+  const zshenvPath = join(homeDir, '.zshenv');
+  const deployedGuard = join(homeDir, '.claude', 'shell', 'rm-guard.sh');
+
+  // 1) New file + dryRun does not write
+  const dryRes = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'darwin', dryRun: true });
+  assert.equal(dryRes.rmGuard.scriptUpdated, true);
+  assert.equal(dryRes.rmGuard.rcFiles[0].action, 'would-update');
+  assert.equal(existsSync(zshenvPath), false);
+  assert.equal(existsSync(deployedGuard), false);
+
+  // 2) Existing .zshenv with user content preserved verbatim across 3 consecutive runs
+  const originalBefore = '# existing user zshenv\nexport MY_CUSTOM_VAR="keep me"\n';
+  writeFileSync(zshenvPath, originalBefore, 'utf8');
+
+  const run1 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'darwin' });
+  const run2 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'darwin' });
+  const run3 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'darwin' });
+
+  assert.equal(run1.rmGuard.scriptUpdated, true);
+  assert.equal(run1.rmGuard.rcFiles[0].action, 'updated');
+  assert.equal(run2.rmGuard.scriptUpdated, false);
+  assert.equal(run2.rmGuard.rcFiles[0].action, 'unchanged');
+  assert.equal(run3.rmGuard.scriptUpdated, false);
+  assert.equal(run3.rmGuard.rcFiles[0].action, 'unchanged');
+
+  const afterThree = readFileSync(zshenvPath, 'utf8');
+  assert.equal(afterThree.split(RM_GUARD_MARKER_START).length - 1, 1, 'start marker must appear exactly once');
+  assert.equal(afterThree.split(RM_GUARD_MARKER_END).length - 1, 1, 'end marker must appear exactly once');
+  assert.equal(afterThree.slice(0, afterThree.indexOf(RM_GUARD_MARKER_START)), originalBefore, 'content before block must be verbatim');
+  const expectedLfGuard = readFileSync(join(repoRoot, 'shell', 'rm-guard.sh'), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(readFileSync(deployedGuard, 'utf8'), expectedLfGuard);
+
+  // 3) Append trailing user content, then modify shell/rm-guard.sh -> block updates while before & after stay verbatim
+  const trailingAfter = '\nexport MY_AFTER_VAR="still here"\n';
+  writeFileSync(zshenvPath, `${afterThree.trimEnd()}${trailingAfter}`, 'utf8');
+
+  const v2Content = `${expectedLfGuard}\n# test-version-2\n`;
+  writeFileSync(join(repoRoot, 'shell', 'rm-guard.sh'), v2Content, 'utf8');
+
+  const run4 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'darwin' });
+  assert.equal(run4.rmGuard.scriptUpdated, true);
+  assert.equal(run4.rmGuard.rcFiles[0].action, 'updated');
+  assert.notEqual(run4.rmGuard.sha256, run1.rmGuard.sha256);
+
+  const afterUpdate = readFileSync(zshenvPath, 'utf8');
+  assert.equal(afterUpdate.split(RM_GUARD_MARKER_START).length - 1, 1);
+  assert.equal(afterUpdate.split(RM_GUARD_MARKER_END).length - 1, 1);
+  assert.equal(afterUpdate.includes(run4.rmGuard.sha256), true, 'updated block must reflect new rm-guard.sh hash');
+  assert.equal(afterUpdate.slice(0, afterUpdate.indexOf(RM_GUARD_MARKER_START)), originalBefore);
+  const endPos = afterUpdate.indexOf(RM_GUARD_MARKER_END) + RM_GUARD_MARKER_END.length;
+  assert.equal(afterUpdate.slice(endPos), trailingAfter, 'content after block must be verbatim');
+  assert.equal(readFileSync(deployedGuard, 'utf8'), v2Content);
+
+  // 4) Non-interactive zsh loads deployed .zshenv automatically when HOME points to fakeHome
+  const zshCheck = spawnSync('zsh', ['-c', 'type rm'], {
+    env: { PATH: process.env.PATH || '/usr/bin:/bin', HOME: homeDir },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  if (!zshCheck.error) {
+    assert.equal(zshCheck.status, 0, `zsh -c type rm failed: ${zshCheck.stderr}`);
+    assert.match(zshCheck.stdout, /function/);
+  }
+});
+
+test('applyHarnessLive maintains Git Bash startup files on win32 without mutating host registry in fake HOME, and refuses malformed markers', (t) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-rm-guard-win32-'));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+  assert.equal(
+    toShellPosixPath('C:\\Users\\Administrator\\.claude\\shell\\rm-guard.sh', 'win32'),
+    '/c/Users/Administrator/.claude/shell/rm-guard.sh',
+  );
+
+  const bashrcPath = join(homeDir, '.bashrc');
+  const existingBashrc = 'export WIN_EXISTING=1\n';
+  writeFileSync(bashrcPath, existingBashrc, 'utf8');
+
+  const r1 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'win32' });
+  const r2 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'win32' });
+
+  assert.deepEqual(
+    r1.rmGuard.rcFiles.map((f) => f.path),
+    [join(homeDir, '.bashenv'), join(homeDir, '.bashrc'), join(homeDir, '.bash_profile')],
+  );
+  assert.equal(r1.rmGuard.rcFiles.every((f) => f.action === 'updated'), true);
+  assert.equal(r2.rmGuard.rcFiles.every((f) => f.action === 'unchanged'), true);
+  assert.equal(r1.rmGuard.windowsBashEnv.action, 'skipped-non-live-win32');
+
+  const bashrcOut = readFileSync(bashrcPath, 'utf8');
+  assert.equal(bashrcOut.slice(0, bashrcOut.indexOf(RM_GUARD_MARKER_START)), existingBashrc);
+
+  // Non-interactive bash -s loads .bashenv via BASH_ENV
+  const bashCheck = spawnSync('bash', ['-s'], {
+    input: 'type rm\n',
+    env: { PATH: process.env.PATH || '/usr/bin:/bin', HOME: homeDir, BASH_ENV: join(homeDir, '.bashenv') },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(bashCheck.status, 0, `bash -s via BASH_ENV failed: ${bashCheck.stderr}`);
+  assert.match(bashCheck.stdout, /function/);
+
+  // Malformed markers must not corrupt file
+  const malformed = 'export KEEP=1\n' + RM_GUARD_MARKER_START + '\n# missing end\n';
+  const badMerge = upsertManagedBlock(malformed, `${RM_GUARD_MARKER_START}\nbody\n${RM_GUARD_MARKER_END}`);
+  assert.equal(badMerge.ok, false);
+  assert.equal(badMerge.error, 'malformed-rm-guard-markers');
+
+  writeFileSync(bashrcPath, malformed, 'utf8');
+  const rBad = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'win32' });
+  const bashrcEntry = rBad.rmGuard.rcFiles.find((f) => f.path === bashrcPath);
+  assert.equal(bashrcEntry.action, 'error');
+  assert.equal(bashrcEntry.error, 'malformed-rm-guard-markers');
+  assert.equal(readFileSync(bashrcPath, 'utf8'), malformed, 'malformed file must remain untouched');
+});
+
+test('applyRmGuard normalizes CRLF source rm-guard.sh to LF on win32, hashes LF bytes, and loads cleanly via bash -s BASH_ENV', (t) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-rm-guard-crlf-'));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const repoRoot = createEditableRepoCopy(t);
+  const srcPath = join(repoRoot, 'shell', 'rm-guard.sh');
+  const lfText = readFileSync(srcPath, 'utf8').replace(/\r\n/g, '\n');
+  const crlfText = lfText.replace(/\n/g, '\r\n');
+  assert.ok(crlfText.includes('\r\n'), 'fixture source must contain CRLF');
+  writeFileSync(srcPath, crlfText, 'utf8');
+
+  const res = applyRmGuard({
+    repoRoot,
+    homeDir,
+    claudeDir: join(homeDir, '.claude'),
+    platform: 'win32',
+  });
+  const expectedLfHash = createHash('sha256').update(Buffer.from(lfText, 'utf8')).digest('hex');
+  const crlfHash = createHash('sha256').update(Buffer.from(crlfText, 'utf8')).digest('hex');
+  assert.notEqual(expectedLfHash, crlfHash);
+  assert.equal(res.sha256, expectedLfHash, 'sha256 in block must match LF-normalized content');
+
+  const deployedRaw = readFileSync(res.deployedPath, 'utf8');
+  assert.equal(deployedRaw.includes('\r'), false, 'deployed rm-guard.sh must not contain CR bytes');
+  assert.equal(deployedRaw, lfText);
+
+  const bashenvRaw = readFileSync(join(homeDir, '.bashenv'), 'utf8');
+  assert.equal(bashenvRaw.includes('\r'), false, '.bashenv must not contain CR bytes');
+  assert.equal(bashenvRaw.includes(expectedLfHash), true, '.bashenv block must contain LF sha256');
+
+  const bashCheck = spawnSync('bash', ['-s'], {
+    input: 'type rm\n',
+    env: { PATH: process.env.PATH || '/usr/bin:/bin', HOME: homeDir, BASH_ENV: join(homeDir, '.bashenv') },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(bashCheck.status, 0, `bash -s via BASH_ENV failed: stderr=${bashCheck.stderr}`);
+  assert.match(bashCheck.stdout, /function/);
+  assert.equal(bashCheck.stderr, '', 'sourcing LF-normalized guard must emit empty stderr');
 });
