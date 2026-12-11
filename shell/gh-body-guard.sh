@@ -8,6 +8,7 @@
 #   - edit 时正文文件里没有二级标题（## ），edit 会整段覆盖原正文
 # 终端函数拿到的是展开后的参数，看不到 "$(...)" 这种写法本身；本机会话里仍由 hook 在展开前拦。
 # 放行：命令前加 GH_BODY_GUARD_OVERRIDE=1。
+# 正文检查通过后，再过下方的 gh 流程检查（开 PR、转正式、合并、点批准，见 _gh_flow_guard_check）。
 #
 # 注意：本守卫只防手滑，不防故意绕过（`command gh`、gh 的绝对路径仍可直接调用）。
 
@@ -322,6 +323,10 @@ _gh_flow_guard_check() {
   local me=""
   local issue_no=""
   [ -n "$repo_flag" ] && view_args="-R $repo"
+  if [ "$verb" != "create" ] && ! command -v jq >/dev/null 2>&1; then
+    _GH_BODY_GUARD_WHY="本机没有 jq，读不了 PR 状态，没法做 gh pr $verb 检查。"
+    return 1
+  fi
   case "$verb" in
     create)
       if [ -z "$body_file" ]; then
