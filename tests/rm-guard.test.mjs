@@ -253,6 +253,15 @@ for (const shellBin of getShellsToTest()) {
       'mv "$OUTSIDE/keep.txt" "$HOME/keep.txt"',
       'mv -T "$OUTSIDE/keep.txt" ~/keep.txt',
     ];
+    let linkToDir = null;
+    if (process.platform === 'darwin') {
+      // BSD mv -h replaces a symlink-to-directory target instead of moving into it.
+      const dirTarget = join(outsideDir, 'dir-target');
+      mkdirSync(dirTarget, { recursive: true });
+      linkToDir = join(fakeHome, 'link-to-dir');
+      symlinkSync(dirTarget, linkToDir);
+      cases.push('mv -h "$OUTSIDE/keep.txt" ~/link-to-dir');
+    }
     for (const cmd of cases) {
       const res = runWithGuard(shellBin, cmd, {
         fakeHome,
@@ -265,6 +274,7 @@ for (const shellBin of getShellsToTest()) {
       assert.equal(existsSync(join(fakeHome, 'probe')), true, `${shellBin} (${cmd}) ~/probe must stay`);
       assert.equal(existsSync(join(fakeHome, 'a', 'b', 'nested.txt')), true, `${shellBin} (${cmd}) earlier safe source must not move`);
       assert.equal(readFileSync(join(outsideDir, 'keep.txt'), 'utf8'), 'outside-version\n', `${shellBin} (${cmd}) source outside must stay`);
+      if (linkToDir) assert.ok(lstatSync(linkToDir).isSymbolicLink(), `${shellBin} (${cmd}) ~/link-to-dir must stay a symlink`);
     }
   });
 
@@ -277,6 +287,9 @@ for (const shellBin of getShellsToTest()) {
     writeFileSync(join(outsideDir, 'keep.txt'), 'outside-version\n', 'utf8');
     mkdirSync(join(outsideDir, 'Library'), { recursive: true });
     writeFileSync(join(outsideDir, 'Library', 'keep-lib.txt'), 'outside-lib\n', 'utf8');
+    // A directory whose *contents* collide with first-level HOME entries.
+    mkdirSync(join(outsideDir, 'evil'), { recursive: true });
+    writeFileSync(join(outsideDir, 'evil', 'keep.txt'), 'overwritten-by-dir\n', 'utf8');
 
     const cases = [
       'cp "$SRC" ~/keep.txt',
@@ -286,7 +299,17 @@ for (const shellBin of getShellsToTest()) {
       'cp "$OUTSIDE/keep.txt" ~',
       'cp "$OUTSIDE/keep.txt" "$HOME/"',
       'cp -R "$OUTSIDE/Library" ~/',
+      // Copying a directory's contents into HOME (`dir/.`, `.`).
+      'cp -R "$OUTSIDE/evil/." ~/',
+      'cp -R "$OUTSIDE/evil/." "$HOME"',
+      'cd "$OUTSIDE/evil" && cp -R . ~/',
+      // -S: GNU takes a suffix value, BSD cp is a plain flag; both must still check the destination.
+      process.platform === 'darwin' ? 'cp -S "$SRC" ~/keep.txt' : 'cp -S .bak "$SRC" ~/keep.txt',
     ];
+    if (process.platform === 'darwin') {
+      // BSD cp copies the contents of `src/` when the source has a trailing slash.
+      cases.push('cp -R "$OUTSIDE/evil/" ~/');
+    }
     for (const cmd of cases) {
       const res = runWithGuard(shellBin, cmd, {
         fakeHome,
@@ -316,6 +339,9 @@ for (const shellBin of getShellsToTest()) {
       ['mv "$OUTSIDE/copy.txt" "$OUTSIDE/renamed.txt"', () => existsSync(join(outsideDir, 'renamed.txt'))],
       ['cp "$SRC" ~/new-first-level.txt', () => existsSync(join(fakeHome, 'new-first-level.txt'))],
       ['mv "$OUTSIDE/renamed.txt" ~', () => existsSync(join(fakeHome, 'renamed.txt'))],
+      // Copying a directory's contents into a second-level directory stays allowed.
+      ['mkdir -p "$OUTSIDE/bundle" && cp "$SRC" "$OUTSIDE/bundle/keep.txt" && cp -R "$OUTSIDE/bundle/." ~/Desktop/',
+        () => readFileSync(join(fakeHome, 'Desktop', 'keep.txt'), 'utf8') === 'fresh\n'],
     ];
     for (const [cmd, check] of allowed) {
       const res = runWithGuard(shellBin, cmd, { fakeHome, cwd: outsideDir, extraEnv: env });

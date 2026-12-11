@@ -2,7 +2,7 @@
 // and exits 3 when a test touches the first level of the real HOME.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import test from 'node:test';
@@ -30,9 +30,11 @@ test('probe', async () => {
     ['connect', () => net.connect(443, '1.1.1.1')],
     ['connectOptions', () => net.connect({ host: '1.1.1.1', port: 443 })],
     ['lookup', () => dns.lookup('example.com', () => {})],
+    ['connectEmptyPath', () => net.connect({ host: '1.1.1.1', port: 443, path: '' })],
   ]) {
     try { fn().destroy?.(); out[name] = 'not-blocked'; } catch (err) { out[name] = err.code; }
   }
+  try { await dns.promises.lookup('example.com'); out.promisesLookup = 'not-blocked'; } catch (err) { out.promisesLookup = err.code; }
   const server = net.createServer((s) => s.end('pong'));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   out.loopback = await new Promise((resolve) => {
@@ -65,10 +67,10 @@ function sandbox(t) {
   return { dir, pretendHome };
 }
 
-function runRunner(args, env) {
+function runRunner(args, env, runner = RUN_MJS) {
   // NODE_TEST_CONTEXT marks this process as a test child; a nested `node --test` would skip its files.
   const { NODE_TEST_CONTEXT, ...base } = process.env;
-  const res = spawnSync(process.execPath, [RUN_MJS, ...args], {
+  const res = spawnSync(process.execPath, [runner, ...args], {
     cwd: REPO_ROOT,
     env: { ...base, ...env },
     encoding: 'utf8',
@@ -109,6 +111,8 @@ test('SC3: tests run with HOME/USERPROFILE/XDG_* in a temp dir, outbound network
   assert.equal(got.connect, 'ERR_TEST_NETWORK_BLOCKED', 'connecting to 1.1.1.1:443 must throw ERR_TEST_NETWORK_BLOCKED');
   assert.equal(got.connectOptions, 'ERR_TEST_NETWORK_BLOCKED');
   assert.equal(got.lookup, 'ERR_TEST_NETWORK_BLOCKED', 'dns.lookup of a public name must throw');
+  assert.equal(got.promisesLookup, 'ERR_TEST_NETWORK_BLOCKED', 'dns.promises.lookup of a public name must throw');
+  assert.equal(got.connectEmptyPath, 'ERR_TEST_NETWORK_BLOCKED', "path: '' still dials host:port and must be blocked");
   assert.equal(got.loopback, 'pong', 'connecting to 127.0.0.1 must work');
 });
 
@@ -133,6 +137,45 @@ test('run.mjs passes a failing test status through and keeps exit 0 for a clean 
 
   const usage = runRunner([], { RUN_MJS_REAL_HOME: pretendHome });
   assert.equal(usage.status, 2, 'no test files is a usage error');
+
+  const help = runRunner(['--help'], { RUN_MJS_REAL_HOME: pretendHome });
+  assert.equal(help.status, 0, '--help exits 0');
+  assert.match(help.stdout, /用法：node scripts\/test\/run\.mjs/);
+});
+
+test('run.mjs still runs (no silent exit 0) when started through a symlinked path', (t) => {
+  const { dir, pretendHome } = sandbox(t);
+  const failing = join(dir, 'failing.mjs');
+  writeFileSync(failing, "import test from 'node:test';\ntest('fails', () => { throw new Error('boom'); });\n", 'utf8');
+  const linkScripts = join(dir, 'link-scripts');
+  symlinkSync(join(REPO_ROOT, 'scripts'), linkScripts);
+  const res = runRunner([failing], { RUN_MJS_REAL_HOME: pretendHome }, join(linkScripts, 'test', 'run.mjs'));
+  assert.equal(res.status, 1, `symlinked run.mjs must run the tests and fail; stdout=${res.stdout} stderr=${res.stderr}`);
+});
+
+test('run.mjs removes its fake HOME even when TMPDIR has trailing slashes', (t) => {
+  const { dir, pretendHome } = sandbox(t);
+  const passing = join(dir, 'passing.mjs');
+  writeFileSync(passing, "import test from 'node:test';\ntest('ok', () => {});\n", 'utf8');
+  const tmp2 = join(dir, 'tmp2');
+  mkdirSync(tmp2);
+  const res = runRunner([passing], { RUN_MJS_REAL_HOME: pretendHome, TMPDIR: `${tmp2}//` });
+  assert.equal(res.status, 0, `stderr=${res.stderr}`);
+  assert.deepEqual(readdirSync(tmp2).filter((n) => n.startsWith('cw-test-')), [], 'fake HOME must be removed');
+});
+
+test('run.mjs exits 3 when a test deletes the whole (pretend) real HOME', (t) => {
+  const { dir, pretendHome } = sandbox(t);
+  const wipe = join(dir, 'wipe.mjs');
+  // Only ever removes the pretend HOME that sandbox() created inside a fresh mkdtemp directory.
+  writeFileSync(
+    wipe,
+    "import { rmSync } from 'node:fs';\nimport test from 'node:test';\ntest('wipes', () => { rmSync(process.env.PRETEND_REAL_HOME, { recursive: true, force: true }); });\n",
+    'utf8',
+  );
+  const res = runRunner([wipe], { RUN_MJS_REAL_HOME: pretendHome, PRETEND_REAL_HOME: pretendHome });
+  assert.equal(res.status, 3, `run.mjs must exit 3; stderr=${res.stderr}`);
+  assert.match(res.stderr, /读不了真家目录/);
 });
 
 test('this test file itself runs isolated when started through run.mjs', (t) => {

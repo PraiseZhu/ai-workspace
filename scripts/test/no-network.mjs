@@ -1,6 +1,6 @@
 // scripts/test/no-network.mjs — loaded into every test process by scripts/test/run.mjs (NODE_OPTIONS=--import=...).
 //
-// 测试不连外网：net.Socket.prototype.connect 与 dns.lookup 只放行 127.0.0.1、::1、localhost 和 Unix 套接字，
+// 测试不连外网：net.Socket.prototype.connect、dns.lookup 与 dns.promises.lookup 只放行 127.0.0.1、::1、localhost 和 Unix 套接字，
 // 其他目标同步抛出 code 为 ERR_TEST_NETWORK_BLOCKED 的错误。http、https、tls、fetch 都经这两处，一并拦住。
 // 只管本 Node 进程及继承 NODE_OPTIONS 的 Node 子进程；git、curl 这类非 Node 子进程不在此列。
 
@@ -27,7 +27,8 @@ export function connectTarget(args) {
   // net.connect() normalizes its arguments into [options, cb] before calling socket.connect().
   if (Array.isArray(first)) first = first[0];
   if (first && typeof first === 'object') {
-    if (first.path !== undefined && first.path !== null) return { local: true };
+    // net only treats a non-empty path as a Unix socket / pipe; `path: ''` still dials host:port.
+    if (typeof first.path === 'string' && first.path.length > 0) return { local: true };
     const host = first.host ?? first.hostname;
     return { local: isLocalHost(host), target: `${host ?? 'localhost'}:${first.port}` };
   }
@@ -47,6 +48,13 @@ const originalLookup = dns.lookup;
 dns.lookup = function guardedLookup(hostname, ...rest) {
   if (!isLocalHost(hostname)) throw blocked(String(hostname));
   return originalLookup.call(this, hostname, ...rest);
+};
+
+// dns.promises.lookup (also `node:dns/promises`) resolves through c-ares directly, not through dns.lookup.
+const originalPromisesLookup = dns.promises.lookup;
+dns.promises.lookup = async function guardedPromisesLookup(hostname, ...rest) {
+  if (!isLocalHost(hostname)) throw blocked(String(hostname));
+  return originalPromisesLookup.call(this, hostname, ...rest);
 };
 
 syncBuiltinESMExports();

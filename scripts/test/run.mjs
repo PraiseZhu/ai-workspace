@@ -54,26 +54,38 @@ export function buildChildEnv(baseEnv, fakeHome) {
   return env;
 }
 
+const USAGE = `用法：node scripts/test/run.mjs <测试文件...>
+
+在假家目录里、断网跑 node --test：
+  - HOME、USERPROFILE、XDG_CONFIG_HOME、XDG_CACHE_HOME、XDG_DATA_HOME 指向系统临时目录下的 cw-test-*
+  - Node 连 127.0.0.1、::1、localhost、Unix 套接字以外的地址抛 ERR_TEST_NETWORK_BLOCKED
+  - 跑前跑后对真家目录第一层条目名做快照，有差异退出码 3（RUN_MJS_REAL_HOME 可指定别的目录代替真家目录）
+退出码：与 node --test 相同；3 = 真家目录第一层被改动；2 = 用法错误。`;
+
 export function main(argv = process.argv.slice(2)) {
+  if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
+    console.log(USAGE);
+    return 0;
+  }
   if (argv.length === 0) {
-    console.error('用法：node scripts/test/run.mjs <测试文件...>');
+    console.error(USAGE);
     return 2;
   }
 
   const realHome = process.env.RUN_MJS_REAL_HOME || homedir();
   const before = listNames(realHome);
 
-  const fakeHome = mkdtempSync(join(tmpdir(), 'cw-test-'));
-  if (sameDir(fakeHome, realHome)) {
-    console.error(`[run.mjs] 假家目录与真家目录相同，拒绝运行：${fakeHome}`);
-    return 1;
-  }
-  for (const sub of ['.config', '.cache', join('.local', 'share')]) {
-    mkdirSync(join(fakeHome, sub), { recursive: true });
-  }
-
+  const tmpRoot = resolve(tmpdir());
+  const fakeHome = mkdtempSync(join(tmpRoot, 'cw-test-'));
   let status = 1;
   try {
+    if (sameDir(fakeHome, realHome)) {
+      console.error(`[run.mjs] 假家目录与真家目录相同，拒绝运行：${fakeHome}`);
+      return 1;
+    }
+    for (const sub of ['.config', '.cache', join('.local', 'share')]) {
+      mkdirSync(join(fakeHome, sub), { recursive: true });
+    }
     const res = spawnSync(process.execPath, ['--test', ...argv], {
       stdio: 'inherit',
       env: buildChildEnv(process.env, fakeHome),
@@ -87,16 +99,25 @@ export function main(argv = process.argv.slice(2)) {
     }
   } finally {
     // Only ever remove the directory this run created under the system temp dir.
-    if (basename(fakeHome).startsWith('cw-test-') && dirname(fakeHome) === tmpdir()) {
+    if (basename(fakeHome).startsWith('cw-test-') && resolve(dirname(fakeHome)) === tmpRoot) {
       try {
         rmSync(fakeHome, { recursive: true, force: true });
       } catch (err) {
         console.error(`[run.mjs] 假家目录没删干净（${err.code || err.message}）：${fakeHome}`);
       }
+    } else {
+      console.error(`[run.mjs] 假家目录不在预期位置，未删除：${fakeHome}`);
     }
   }
 
-  const { added, removed } = diffNames(before, listNames(realHome));
+  let after;
+  try {
+    after = listNames(realHome);
+  } catch (err) {
+    console.error(`[run.mjs] 跑完后读不了真家目录（${err.code || err.message}）：${realHome}`);
+    return EXIT_REAL_HOME_CHANGED;
+  }
+  const { added, removed } = diffNames(before, after);
   if (added.length || removed.length) {
     console.error(`[run.mjs] 测试改动了真家目录第一层（${realHome}）：`);
     for (const n of added) console.error(`  新增：${n}`);
@@ -106,6 +127,7 @@ export function main(argv = process.argv.slice(2)) {
   return status;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Compare physical paths: import.meta.url is already resolved, argv[1] may go through a symlink (/tmp, /var on macOS).
+if (process.argv[1] && sameDir(fileURLToPath(import.meta.url), process.argv[1])) {
   process.exitCode = main();
 }

@@ -740,12 +740,24 @@ _rm_guard_long_is() {
   return 1
 }
 
-# _rm_guard_mv_cp_into <dir as absolute raw path> <source operand>
-# Refuse when `<dir>/<basename of source>` already exists and is protected (it would be replaced).
+# _rm_guard_mv_cp_check_eff <path>: refuse when <path> already exists and is protected (it would be replaced).
+_rm_guard_mv_cp_check_eff() {
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    _rmg_verb="覆盖"
+    _rm_guard_check_one "$1" || return 1
+  fi
+  return 0
+}
+
+# _rm_guard_mv_cp_into <mv|cp> <dir as absolute raw path> <source operand>
+# Refuse when an entry the command would write into <dir> already exists and is protected.
+# Usually that entry is `<dir>/<basename of source>`. `cp -R src/. dir`, `cp -R . dir` and (BSD cp) `cp -R src/ dir`
+# copy the *contents* of src instead, so every first-level entry of src is checked against <dir>.
 _rm_guard_mv_cp_into() {
-  local dir="$1" src="" base="" eff=""
-  _rm_guard_norm_win_path "$2"
-  src="$_RM_GUARD_RESULT"
+  local op="$1" dir="$2" raw="" src="" base="" contents=0 entry=""
+  _rm_guard_norm_win_path "$3"
+  raw="$_RM_GUARD_RESULT"
+  src="$raw"
   while :; do
     case "$src" in
       /) break ;;
@@ -754,15 +766,27 @@ _rm_guard_mv_cp_into() {
     esac
   done
   base="${src##*/}"
+  if [ "$op" = "cp" ]; then
+    case "$base" in
+      .|..) contents=1 ;;
+    esac
+    if [ "$_rmg_bsd_tools" -eq 1 ] && [ "$raw" != "$src" ] && [ -d "$src" ]; then
+      contents=1
+    fi
+  fi
+  if [ "$contents" -eq 1 ]; then
+    [ -d "$src" ] || return 0
+    for entry in "$src"/* "$src"/.[!.]* "$src"/..?*; do
+      # Unmatched patterns stay literal; skip them.
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      _rm_guard_mv_cp_check_eff "${dir%/}/${entry##*/}" || return 1
+    done
+    return 0
+  fi
   case "$base" in
     ""|.|..) return 0 ;;
   esac
-  eff="${dir%/}/$base"
-  if [ -e "$eff" ] || [ -L "$eff" ]; then
-    _rmg_verb="覆盖"
-    _rm_guard_check_one "$eff" || return 1
-  fi
-  return 0
+  _rm_guard_mv_cp_check_eff "${dir%/}/$base"
 }
 
 # _rm_guard_mv_cp mv|cp [args...]
@@ -796,10 +820,16 @@ _rm_guard_mv_cp() {
   local _rmg_cache_lc_in="" _rmg_cache_lc_out=""
   local _rmg_verb=""
   local phase="" arg="" rest="" ch="" want="" end_opts=0 bsd_opts=0
-  local target_dir="" have_target=0 no_target=0 nops=0 idx=0 dest="" dest_abs="" into_dir=0
+  local target_dir="" have_target=0 no_target=0 no_follow=0 nops=0 idx=0 dest="" dest_abs="" into_dir=0
+  # BSD cp/mv (macOS): `cp -S` is a plain flag, `mv -h` replaces a symlink-to-directory target instead of entering it,
+  # and `cp -R src/ dir` copies the contents of src.
+  local _rmg_bsd_tools=0
 
   case "${OSTYPE:-}" in
-    darwin*) bsd_opts=1 ;;
+    darwin*)
+      bsd_opts=1
+      _rmg_bsd_tools=1
+      ;;
   esac
   if [ -n "${POSIXLY_CORRECT:-}" ]; then
     bsd_opts=1
@@ -820,7 +850,8 @@ _rm_guard_mv_cp() {
       elif [ "$nops" -ge 2 ]; then
         _rm_guard_to_abs_raw "$dest"
         dest_abs="$_RM_GUARD_RESULT"
-        if [ "$no_target" -eq 0 ] && [ -d "$dest_abs" ]; then
+        if [ "$no_target" -eq 0 ] && [ -d "$dest_abs" ] \
+          && { [ "$no_follow" -eq 0 ] || [ ! -L "$dest_abs" ]; }; then
           into_dir=1
         elif [ -e "$dest_abs" ] || [ -L "$dest_abs" ]; then
           _rmg_verb="覆盖"
@@ -868,6 +899,11 @@ _rm_guard_mv_cp() {
               rest="${rest#?}"
               case "$ch" in
                 T) no_target=1 ;;
+                h)
+                  if [ "$_rmg_op" = "mv" ] && [ "$_rmg_bsd_tools" -eq 1 ]; then
+                    no_follow=1
+                  fi
+                  ;;
                 t)
                   if [ -n "$rest" ]; then
                     if [ "$phase" = "scan" ]; then
@@ -880,8 +916,11 @@ _rm_guard_mv_cp() {
                   break
                   ;;
                 S)
-                  [ -n "$rest" ] || want="S"
-                  break
+                  # GNU: -S SUFFIX takes a value. BSD cp: -S is a plain flag.
+                  if [ "$_rmg_bsd_tools" -eq 0 ]; then
+                    [ -n "$rest" ] || want="S"
+                    break
+                  fi
                   ;;
               esac
             done
@@ -908,7 +947,7 @@ _rm_guard_mv_cp() {
         _rm_guard_check_one "$arg" || return 1
       fi
       if [ "$into_dir" -eq 1 ]; then
-        _rm_guard_mv_cp_into "$dest_abs" "$arg" || return 1
+        _rm_guard_mv_cp_into "$_rmg_op" "$dest_abs" "$arg" || return 1
       fi
     done
   done
