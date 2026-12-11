@@ -8,7 +8,6 @@
 | 文件 | 触发场景 |
 |------|---------|
 | [auto-harvest.md](auto-harvest.md) | 任务完成 / 关键决策沉淀 — 知识自动沉淀规则（写入 `cindy_memory`） |
-| [todo-lifecycle.md](todo-lifecycle.md) | 任务完成更新待办 — 待办状态机 + L0 hook 文档 |
 | [project-versioning.md](project-versioning.md) | new-project / commit-github / 批量提交脚本触发时 — 提交规范 + 三道闸 |
 | [project-structure.md](project-structure.md) | new-project skill 触发时 — 项目目录约定 |
 | [agentic-session.md](agentic-session.md) | 用户对执行方式表达不满 / 弱规则升级 / 规则迭代触发 |
@@ -30,14 +29,6 @@
 | [orca-model-routing-detail.md](orca-model-routing-detail.md) | 跨电脑新建执行会话、点名模型、排查和修改路由 |
 | [skill-trigger-detail.md](skill-trigger-detail.md) | 技能别名、优先级、模糊匹配与降级 |
 | [skill-description-style.md](skill-description-style.md) | 新建或修改技能的 description |
-
-## AKB / 入库相关
-
-| 文件 | 触发场景 |
-|------|---------|
-| [akb-ingest-gate.md](akb-ingest-gate.md) | 入库时(写 AKB/ 文件前) — 7 项强制门控 G1-G7 |
-| [akb-prefetch-protocol.md](akb-prefetch-protocol.md) | 新功能任务前的知识预读 — L1/L2/L3 三层阅读 |
-| [ingest-routing.md](ingest-routing.md) | 用户说"入库"时的路由决策 — 知识库/工具库分流 |
 
 ## 通用底层规则(语言无关)
 
@@ -70,4 +61,3 @@
 | 文件 | 触发场景 |
 |------|---------|
 | [skill-backup.md](skill-backup.md) | skill/rule 真源位置 / 跨机同步异常 / 手动装配（`apply-harness-live.mjs`） |
-| [memory-zones.md](memory-zones.md) | 旧本地文件记忆目录的只读历史说明（现行记忆走 `cindy_memory`） |

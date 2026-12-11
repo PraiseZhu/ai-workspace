@@ -16,6 +16,8 @@ const obsolete = [
   /默认不用\s*opus/i,
   /缺\s*GPT\s*单审/,
   /praisetodesign-stack|zhuzan@xd\.com/,
+  /\b(?:todo-lifecycle|memory-zones|ingest-routing|akb-ingest-gate|akb-prefetch-protocol)(?:\.md)?\b/i,
+  /\b(?:model-switch|project-ingest|file-ingest|research-ingest)\b|vault排版美化/i,
 ];
 const roles = /第一主力|第二主力|只做交互入口/;
 

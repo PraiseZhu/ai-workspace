@@ -13,7 +13,7 @@
 
 ## 按需读取的细则
 
-- 阶段切换（查因→编码、编码→收尾）、要分叉并行、用户说「交接单 / 换新会话 / 存档 / checkpoint / 保存进度」，或同一问题修了 3 次卡壳 → 用 `node ~/.claude/scripts/handoff.mjs` 写 ≤2 KB 交接单开新会话，细则见 `rules-lib/context-checkpoint.md`。
+- 阶段交接单（`handoff.mjs`）→ 见 `rules-lib/context-checkpoint.md`。
 - 发生 compaction → `rules-lib/compact-contract.md`。
 - skill/rule 跨机同步异常或需手动装配 → `rules-lib/skill-backup.md`。
 - 编码风格、不可变性、错误处理、代码质量检查 → `rules-lib/common/coding-style.md`。

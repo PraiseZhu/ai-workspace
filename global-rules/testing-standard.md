@@ -13,9 +13,7 @@
 
 ## 二、测试用例七要素契约
 
-新 Mivo 仓 `canvas`、`joint` 范围的 PR 必须提交 `modules/canvas/docs/pr/<PR号>/review.md` 和 `qa.md`。`mivo`、`docs` 范围只提醒。交接文件使用 `schema: mivo-pr-handoff/v1`，逐项填写 `Q1..Qn`，用 `.github/mivo-review/handoff-check.mjs` 校验。未附交接文件或在其他仓库时，在 PR 正文「验收对照」按同一标准写明：
-
-老仓遗留 PR 仍用迁移前的交接路径 `docs/pr/<PR号>/`。
+新 Mivo 仓交接文件要求与校验见目标仓 `.github/mivo-review/handoff-check.mjs`。未附交接文件或在其他仓库时，在 PR 正文「验收对照」按同一标准写明：
 
 | 要素 | 填写标准 |
 |---|---|
@@ -84,38 +82,20 @@
 | 测试层级 | 执行设备 | 必跑内容与触发条件 | 执行方式与护栏 |
 |---|---|---|---|
 | **第 1 级：作者机快速门禁**<br>（每次提交必跑） | 作者所在 Mac（`m3max` 或 `m4-pro`） | 改动关联的定向单测、类型检查（`tsc --noEmit`）、Lint、交接文档校验（如新 Mivo 仓 `node .github/mivo-review/handoff-check.mjs <PR号>`） | 本机工作树直接跑，单次命令加超时保护（≤280 秒） |
-| **第 2 级：Linux 隔离回归与实机手测**<br>（涉后端逻辑 / 沙盒 / BFF / 探针 / 全量回归或 Linux 界面时必跑） | **GitHub Actions Linux CI**（自动回归）<br>**`cindy-cloud`**（国模桌面手测） | 全量 `unit` + `contract` 回归、Linux 沙盒与 BFF/探针自动化门禁由 GitHub Actions Ubuntu Runner 执行；需 Linux 实机界面验证（`cindy-linux` 层）时统一派 `cindy-cloud` `:99` 桌面（只用国模 `praise-handtest`） | 推 Draft PR 触发 GitHub Actions CI；Linux 实机手测见第五节 `handtest-cindy-cloud.sh`。**硬红线**：2026-12-09 起 `praise-cloud` 纯作 Claude 订阅主力网关，严禁往 `praise-cloud` 派发任何测试 |
-| **第 3 级：Windows 跨平台与浏览器实机测试**<br>（涉文件路径 / 进程调用 / 打包脚本 / 画布渲染 / Windows 兼容时必跑） | **`praise-playstation`**<br>（Windows 11，16C24T / 64GB） | Windows 路径分隔符与 CRLF 兼容单测分片、`bash cindyplugin/build.sh` 插件打包验证、Chrome 真浏览器夹具测试（如 `kv-write-lock-browser.mjs`、`ai-generation-status.browser.mjs`）、`cindy-windows` 层实机冒烟 | 在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run win --ref <分支或SHA> --cmd "<命令>"`；需要在 Windows 上交互排查时再 `send_to_session` 派到 `Playstation`。**硬护栏**：严禁触碰或解锁 Windows 定位锁（`LocationLock`）；执行器的锁和临时目录在 `D:/Users/praise/_tmp/fleet-pr-test/`，不放进 `AI-Agent` 顶层 |
+| **第 2 级：Linux 隔离回归与实机手测**<br>（涉后端逻辑 / 沙盒 / BFF / 探针 / 全量回归或 Linux 界面时必跑） | **GitHub Actions Linux CI**（自动回归）<br>**`cindy-cloud`**（国模桌面手测） | 全量 `unit` + `contract` 回归、Linux 沙盒与 BFF/探针自动化门禁由 GitHub Actions Ubuntu Runner 执行；需 Linux 实机界面验证（`cindy-linux` 层）时统一派 `cindy-cloud` `:99` 桌面（只用国模 `praise-handtest`） | 推 Draft PR 触发 GitHub Actions CI；Linux 实机手测见第五节 `handtest-cindy-cloud.sh` |
+| **第 3 级：Windows 跨平台与浏览器实机测试**<br>（涉文件路径 / 进程调用 / 打包脚本 / 画布渲染 / Windows 兼容时必跑） | **`praise-playstation`**<br>（Windows 11，16C24T / 64GB） | Windows 路径分隔符与 CRLF 兼容单测分片、`bash cindyplugin/build.sh` 插件打包验证、Chrome 真浏览器夹具测试（如 `kv-write-lock-browser.mjs`、`ai-generation-status.browser.mjs`）、`cindy-windows` 层实机冒烟 | 在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run win --ref <分支或SHA> --cmd "<命令>"`；需要在 Windows 上交互排查时再 `send_to_session` 派到 `Playstation`。执行器的锁和临时目录在 `D:/Users/praise/_tmp/fleet-pr-test/`，不放进 `AI-Agent` 顶层（PC 定位锁见 `global-rules/CLAUDE.md`「授权与执行」） |
 
-### Windows 跨机送测统一入口（2026-12-09 收口为纯 Windows）
+### Windows 跨机送测统一入口
 
-```bash
-# 在作者 Mac（m3max / m4-pro）的仓库目录里执行，--ref 默认 HEAD
-# 新仓默认 mise run test:canvas
-bash ~/.claude/scripts/fleet/fleet-pr-test.sh run win --ref <分支或SHA>
-# 老仓默认 npm run test:unit，也可指定定向测试
-bash ~/.claude/scripts/fleet/fleet-pr-test.sh run win --ref <分支或SHA> --cmd "npm run test:unit -- <测试文件>"
-bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck win   # 体检 Windows 测试机
-```
-
-- 脚本把 `<ref>` 的文件树打成一个独立快照提交（git bundle）传到 Windows 测试机，测试机不需要 GitHub 登录。快照提交以测试机底仓那一版为父提交（只传改动），取不到底仓那一版时没有父提交（传完整包），所以 Git 历史只有一两层，不是真实提交历史；依赖完整 Git 历史的测试（如按提交记录生成内容）不要用跨机送测，改在作者 Mac 或 CI 上跑。快照包放在测试账号的私有临时目录，跑完即删。
-- 本机 `origin` 指向新仓时，执行器用 `Project Cindy-Mivo-Plugin` 底仓，先跑 `mise run install:canvas`。从 fork 或镜像送测时加 `--repo xindong/cindy-mivo-plugin`。自定义 `--cmd` 在 mise 环境运行。测试账号须预先备好新仓、mise、`mise.toml` 指定的 Node 和私有依赖读取权限。
-- 退出码：`0` 全部通过，`1` 有测试失败，`2` 参数错误，`3` 测试没跑成（缺环境、打包或传输失败、连接失败、排队超时或磁盘不足）。完整日志存在 `<仓>/_tmp/fleet-pr-test/`，终端只显示最后 40 行和一行结论。
-- PR 正文「已验证」按本节要求写：运行设备、`fleet-pr-test.sh` 命令和退出码。
-- 执行器真源在 `PraiseZhu/ai-workspace` 的 `claude/scripts/fleet/runners/`，由同步管家装到测试机，不在测试机上手改；旧的云端调用方式（带 `--repo`、`--ref` 参数直接调云端执行器）和放在 Windows `AI-Agent` 顶层 `scripts` 目录里的旧执行器都已停用。
+- 用法、快照机制与退出码见 `~/.claude/scripts/fleet/fleet-pr-test.sh --help` 及 `claude/scripts/fleet/runners/`；PR 正文「已验证」写运行设备、`fleet-pr-test.sh` 命令和退出码。
 
 ### 合并后测试与夜间测试（2026-12-09 起跑在 `cindy-cloud`）
 
-- grokbot-box（Grokbot 测试盒）已于 2026-12-09 退役。panoptes 的合并后测试（补漏）与夜间测试改在 `cindy-cloud` 跑；它们的定时（补漏、夜间、代码自动更新）是 `global-rules/fleet-topology.md`「跑自动化与守护伙伴」准许的唯一例外。
-- 只测新仓 `xindong/cindy-mivo-plugin`，用单独的 `QA_HOME`；老仓 `xindong/mivo-canvas-plugin` 不再跑合并后测试与夜间测试。
-- 模型只用 `cindy-cloud` 白名单：代码审查与摘要用 `deepseek/deepseek-flash:discount`。严禁 Claude、Gemini、GPT，也不借 `praise-cloud` / `bwh-la` 网关。
-- 和 `:99` 桌面手测错开：夜间开始时间避开手测时段。同一时间只跑一个测试。
-- 密钥经 `agent-secret run` 注入，不写明文文件。安装、定时模板和自动更新由 `PraiseZhu/panoptes` 仓负责（PraiseZhu/panoptes#339）。
+- grokbot-box 已于 2026-12-09 退役；panoptes 的合并后测试（补漏）与夜间测试改在 `cindy-cloud` 跑，只测新仓 `xindong/cindy-mivo-plugin`，审查与摘要用 `deepseek/deepseek-flash:discount`（定时例外、白名单、密钥与安装配置见 `global-rules/fleet-topology.md`、`global-rules/CLAUDE.md` 与 PraiseZhu/panoptes#339）。
 
-### 工作台两仓（`PraiseZhu/ai-workspace`、`PraiseZhu/project-skills`）灰盒 e2e 与新脚本约定
+### 工作台两仓（`PraiseZhu/ai-workspace`、`PraiseZhu/project-skills`）灰盒 e2e
 
 - **PR e2e 跑灰盒脚本并原样贴 JSON**：`PraiseZhu/ai-workspace` 与 `PraiseZhu/project-skills` 的 PR 合并前 e2e 统一执行 `scripts/e2e/workbench-graybox.mjs`（`ai-workspace` 跑 `--kind ai-workspace --repo-dir <PR 工作树> --json`；`project-skills` 用本机 `Project ClaudeHome` main 上的同一脚本并传 `--kind project-skills --repo-dir <PR 工作树> --json`），把退出码与完整 JSON 原样贴进 `local-review` 的 e2e 证据，不再用重跑单元测试代替 e2e。
-- **新脚本统一支持 `--help`**：工作台两仓新写的可执行脚本统一设置执行位（`+x`）并支持 `--help`（退出码 `0`、输出用法说明），供灰盒脚本 G5 从临时家目录装好的位置做无副作用冒烟；已有旧脚本不要求补写，G5 仅做语法检查、不做无参数执行。
 
 ### 什么时候必须同时跑齐 Linux（GitHub CI / `cindy-cloud`）+ `praise-playstation`？
 
@@ -131,8 +111,6 @@ bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck win   # 体检 Windows �
 
 2026-12-02 用户定（CindyCloud 实测：DeepSeek Flash 折扣版 0.041 元 / 48 秒通过，MiMo V2.6 Flash 28 分钟不收敛且叫停无效）：
 
-1. **模型**：Mac、Windows、Linux 三平台统一用智能路由 `praise-handtest`（DeepSeek Flash 折扣版 high → MiMo V2.6 Pro → 千问 4 Max），不另测其他模型。
-2. **在哪测**：Mac 在 `m3max` / `m4-pro`（层次 `cindy-mac`），Windows 在 `praise-playstation`（`cindy-windows`），Linux 在 `cindy-cloud` 的 `:99` 桌面（`cindy-linux`）。Linux 送测用 `bash ~/.claude/scripts/fleet/handtest-cindy-cloud.sh run --ref <提交> --repo-dir <仓> --cmd "<启动命令>"`，看状态用 `status`，测完用 `stop`。
-3. **怎么派**：本机手测用 `create_worker` 传 `model_group: "praise-handtest"`；要开在另一台电脑时用 `send_to_session` 在那台新建会话：按 `rules-lib/orca-model-routing-detail.md` 第 6 条能带路由就传 `model_group: "praise-handtest"`，不能就按路由定义里 `praise-handtest` 的第一个候选显式传模型。
-4. **护栏**：同一块屏幕一次只派一个手测；单次限时 15 分钟，超时直接结束被测程序（Cindy 的停止请求对一直在调工具的任务无效，不能只靠叫停）。`cindy-cloud` 只许白名单模型，`praise-handtest` 的三个候选都在白名单内。
-5. **证据**：PR 正文写设备、层次、操作步骤、截图或终端输出，以及判定通过的可见结果；没测到的写进「未执行的验证」。
+1. **模型、设备与派法**：路由见 `rules/orca-model-routing.md`（`praise-handtest`），跨机派法见 `rules-lib/orca-model-routing-detail.md` 第 6 条，Linux 送测用法见 `~/.claude/scripts/fleet/handtest-cindy-cloud.sh --help`（Mac `m3max`/`m4-pro` → `cindy-mac`，Windows `praise-playstation` → `cindy-windows`，Linux `cindy-cloud` `:99` → `cindy-linux`）。
+2. **护栏**：同一块屏幕一次只派一个手测；单次限时 15 分钟，超时直接结束被测程序（Cindy 的停止请求对一直在调工具的任务无效，不能只靠叫停）。`cindy-cloud` 只许白名单模型，`praise-handtest` 的三个候选都在白名单内。
+3. **证据**：PR 正文写设备、层次、操作步骤、截图或终端输出，以及判定通过的可见结果；没测到的写进「未执行的验证」。

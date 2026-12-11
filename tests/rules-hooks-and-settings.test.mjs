@@ -47,6 +47,8 @@ test('mounted hooks in claude/settings.shared.json exist, have second-scale time
     'review-chain-touch-marker.js',
     'review-chain-verify-gate.js',
     'review-writer-required-gate.js',
+    'post-taskupdate-todo-sync.js',
+    'stop-todo-gate.js',
   ];
   for (const [eventName, groups] of Object.entries(spec.hooks || {})) {
     for (const group of groups) {
