@@ -18,7 +18,7 @@
   - lead 验收和合并前核对都查这一项，缺了就判「要改」，不转 Ready、不合并。
 - **合并**：
   - 用户说「合并」走 `pr-merge`。迁移后 Mini 合并伙伴只接新 Mivo 仓。老仓遗留 PR 由维护者按 `rules-lib/mivo.md` 在老仓处理。其他仓由说「合并」的会话自己合：required checks 全绿、mergeable 为 CLEAN，并按「非 Mivo 仓按档位合并」取得当前 head 所需的审查结论，缺的先派 Orca Worker 补齐，再用 gh 合（2026-11-07 用户定；按档位 2026-11-30 用户定）。没有 `local-review` 检查的仓，标准照旧：当前 head 的单审和 e2e 都通过才合，不写检查。单审按 `~/.claude/rules/orca-model-routing.md` 选择审查路由，审查 Worker 加载 `review-pr` skill，只审不合（2026-11-18 用户定）。批准执行的换家检查由 lead 验收承担（2026-11-15 用户定）。这是合并标准，不是开 PR 的门槛。`pr-merge` skill 正文更新前，以这里为准。
-  - **新 Mivo 仓的合并条件（用户 2026-12-02 定）**：PR 只指向 `main`。合并前跟上 `main` 并解决审查讨论，当前 head 须通过 `mivo-policy`（GitHub Actions 提交状态）、`mivo-verify` 和 `review-pr`（检查运行）。授权后按本节走 squash 合并。批准分三种：
+  - **新 Mivo 仓的合并条件（用户 2026-12-02 定）**：PR 默认指向 `main`；大功能（同一总 issue 有 3 个及以上子 PR）的子 PR 指向阶段集成分支 `integration/issue-<总 issue 号>`，最后用 1 个阶段 PR 进 `main`（2026-12-11 用户定，见本文件「PR 不叠」）。合并前跟上 `main` 并解决审查讨论，当前 head 须通过 `mivo-policy`（GitHub Actions 提交状态）、`mivo-verify` 和 `review-pr`（检查运行）。授权后按本节走 squash 合并。批准分三种：
     - **仓库 admin 改自己负责的模块**：自己负责到底，不要求别人批准或做维护者确认。
     - **非 admin 触发产品门**：由仓库 admin 在 GitHub 确认 issue 或 Slack 讨论串回复「同意放行」。Slack 同步的 GitHub 署名须能核对。由代码负责人提交所需批准。
     - **非 admin 未触发产品门**：模块负责人批准并负责合并。命中其他维护者确认门时按新仓审查规则取得放行。

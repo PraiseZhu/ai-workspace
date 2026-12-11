@@ -35,7 +35,7 @@
 **看板同步：** 总 issue 标题必须以 `[总]` 开头。`m4-pro`（历史代号 Mini）上的定时任务「任务看板同步」每 8 分钟跑一次 `~/.claude/skills/build-accept/scripts/board-sync.mjs`（`--dry-run` 只列要写的变化，不写），把 PraiseZhu 建的所有 issue（任何仓，含组织仓和别人的仓）同步进项目 https://github.com/users/PraiseZhu/projects/1 。状态文件仍放在 `capabilities/source/scripts/task-dashboard-state/`。读写都用 PraiseZhu 本机 gh，一次搜索拿全部候选。
 - **上不上看板：** 30 天内有动静的开着的 issue 上看板；已关闭的只有父 issue 还开着的子 issue 上看板（等总 issue 验收），已关闭的独立 issue 和总 issue 不上。看门狗状态类 issue（正文第一行以「这个 issue 由 `.github/workflows/<文件>` 自动维护」开头）不上看板，已在看板上的归档。
 - **Kind：** 标「总issue」（标题以 `[总]` 开头）或「子issue」（有父 issue）；独立 issue 的 Kind 留空，和总 issue 排在一起。
-- **分组：** 由脚本写。有指派人、但指派人里没有 PraiseZhu 的 issue 归「交给别人」；aj / 天哥的 handoff 仓（aj0928/aj0928-handoff、zhongxingtian-ai/handover-mivo）归「Grok Bot Handoff」；其余都归「Praise Issue」。「Praise WorkSpace」视图按它分栏、按创建时间排，子 issue 嵌在父 issue 下面。
+- **分组：** 由脚本按下面的顺序判，先命中的为准：aj / 天哥的 handoff 仓（aj0928/aj0928-handoff、zhongxingtian-ai/handover-mivo）归「Grok Bot Handoff」；其余有指派人、但指派人里没有 PraiseZhu 的 issue 归「交给别人」；剩下的都归「Praise Issue」。「Praise WorkSpace」视图按它分栏、按创建时间排，子 issue 嵌在父 issue 下面。
 - **优先级：** 由脚本写，照抄正文的「优先级：P<0-3>」一行（写法见第 1 条）；没写这一行就填 P2。用户手动改过的不覆盖：脚本在状态文件里记住自己每条写过的值，看板当前值和它不同就不改。四档：P0 马上做 / P1 本周 / P2 排期 / P3 有空再说。每周一第一轮列出 60 天没动静的总 issue 和独立 issue，同一条 60 天内只列一次。
 - **关联 PR：** 由脚本写：issue 被哪些 PR 关闭或提到（总 issue 并上子 issue 的 PR），🟣 已合并 🟢 开着 ⚪ 草稿 🔴 关了没合。
 - **验收、裁决：** 由脚本按 BUILD 账号发的总 issue 验收评论首行写（首行格式 `[BUILD] 总 issue 验收 · 第 n 次：通过|不通过|待人工手测`，别的账号发的同格式评论不认）。「验收」写「通过」「要修」（对应不通过）或「待手测」（对应待人工手测）；「裁决」写「第 n 次：<结论>（YYYY-MM-DD）」。
