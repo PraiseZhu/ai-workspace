@@ -29,7 +29,7 @@
 
 ---
 
-## 三、自动化测试编写 8 条铁律（对齐 Mivo 规范与 Panoptes 校验器）
+## 三、自动化测试编写 9 条铁律（对齐 Mivo 规范与 Panoptes 校验器）
 
 1. **调真实业务代码，禁源码文本匹配**：测试必须真实 import 并调用被改的生产函数、组件或脚本；严禁在测试文件里重抄一遍生产逻辑自己测自己，非静态层的测试严禁用 `readFileSync` + 正则搜源码字符串冒充行为测试。
 2. **手算期望值**：断言里的期望输出必须根据业务输入独立手算写出，严禁调用被测函数或同源公式动态算期望值（防止生产写错、测试跟着算错却绿灯放行）。
@@ -39,6 +39,38 @@
 6. **修 Bug 必做「撤回反证」（Mutation 验证）**：Panoptes 的 `ai-test-validator.mjs` 会自动把生产改动回退到 base、保留新增测试复跑——如果撤掉修复后测试仍然通过，直接判为无效假测试。作者提交前必须确认「带修复绿、撤修复红」。
 7. **并发、锁、重试与异步错误显式断言**：涉及写锁、超时、网络失败或文件落盘异常的改动，必须注入失败路径并断言错误提示/日志可见且状态不损坏，严禁空 `catch` 吞错。
 8. **严守测试沙盒隔离**：自动化测试不得访问真实公网 API、不得读取本机真实密钥或用户作品库、不得在项目外或主工作树残留未清理的临时文件。
+9. **危险命令只在假 HOME 里测**（2026-12-11 定，起因是测试脚本在 M4 PRO 误删家目录，PraiseZhu/ai-workspace#159）：用例含 `rm`、`mv` 或覆盖写入，且目标是家目录本身、家目录第一层、`/` 或系统目录时，按下面四点写：
+   - **假 HOME**：用 `mktemp -d` 新建临时目录，在里面建假家目录并放哨兵文件，把被测命令的 `HOME` 指向假家目录，只对它执行；测试里不出现指向真实 `~` 的删除或移动。
+   - **`/` 和系统目录只测判定**：这类目标只调用判定函数（例如「这个路径该不该拒绝」），断言返回值，绝不真执行命令。
+   - **测完核对目标仍在**：断言假家目录和哨兵文件还在（测拦截时），真实家目录 `os.homedir()` 也还在；最后只删本次 `mktemp -d` 建的临时目录。
+   - **不用 heredoc 写**：含这类命令的测试文件和脚本用文件写入工具（Write/Edit）落盘，不用 shell heredoc。结束标记撞上正文时，后面的样例会被当成命令在真实终端执行。
+
+   判据：用例跑完后哨兵文件或真实家目录缺失，或测试里出现不经假 HOME 的真实删除，即判失败。可照抄的假 HOME 写法（Node 测试）：
+
+   ```js
+   import assert from 'node:assert/strict';
+   import { spawnSync } from 'node:child_process';
+   import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+   import { homedir, tmpdir } from 'node:os';
+   import { join } from 'node:path';
+
+   const sandbox = mkdtempSync(join(tmpdir(), 'danger-test-'));
+   const fakeHome = join(sandbox, 'home');
+   const sentinel = join(fakeHome, 'Desktop', 'sentinel.txt');
+   mkdirSync(join(fakeHome, 'Desktop'), { recursive: true });
+   writeFileSync(sentinel, 'keep');
+   // 换成被测命令；测守卫时先 source 守卫文件，因为假 HOME 下不会自动加载真实的 ~/.zshenv
+   const command = 'rm -rf "$HOME/Desktop"';
+   try {
+     const run = spawnSync('zsh', ['-c', command],
+       { env: { ...process.env, HOME: fakeHome }, encoding: 'utf8' });
+     assert.notEqual(run.status, 0); // 测拦截：期望被拒
+     assert.ok(existsSync(sentinel)); // 目标仍在
+     assert.ok(existsSync(homedir())); // 真实家目录仍在
+   } finally {
+     rmSync(sandbox, { recursive: true, force: true }); // 只删本次建的临时目录
+   }
+   ```
 
 ---
 
