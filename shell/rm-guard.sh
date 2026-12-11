@@ -48,6 +48,29 @@ else
     }
   fi
   _rm_guard_cd_pwd_p() {
+    local CDPATH=""
+    local _old_pwd="${PWD:-}"
+    local _had_oldpwd=0 _old_oldpwd=""
+    if [ "${OLDPWD+set}" = "set" ]; then
+      _had_oldpwd=1
+      _old_oldpwd="$OLDPWD"
+    fi
+    if [ -n "$_old_pwd" ] && [ -d "$_old_pwd" ]; then
+      if builtin cd -P -- "$1" >/dev/null 2>&1; then
+        _RM_GUARD_CD_OUT="$PWD"
+        builtin cd -L -- "$_old_pwd" >/dev/null 2>&1 \
+          || builtin cd -P -- "$_old_pwd" >/dev/null 2>&1 \
+          || true
+        if [ "$_had_oldpwd" -eq 1 ]; then
+          OLDPWD="$_old_oldpwd"
+        else
+          unset OLDPWD
+        fi
+        [ -n "$_RM_GUARD_CD_OUT" ]
+        return $?
+      fi
+      return 1
+    fi
     _RM_GUARD_CD_OUT="$(CDPATH= builtin cd -P -- "$1" >/dev/null 2>&1 && builtin pwd -P 2>/dev/null)" || return 1
     [ -n "$_RM_GUARD_CD_OUT" ]
   }
@@ -303,6 +326,15 @@ _rm_guard_match_protected() {
   if [ "$candidate" = "/" ]; then
     _RM_GUARD_REASON="根目录 /"
     return 0
+  fi
+
+  if _rm_guard_is_win_bash; then
+    case "$candidate" in
+      /[A-Za-z])
+        _RM_GUARD_REASON="磁盘根目录 $candidate"
+        return 0
+        ;;
+    esac
   fi
 
   if [ -n "$home_path" ] && [ "$home_path" != "/" ]; then

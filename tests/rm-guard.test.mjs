@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const GUARD_SCRIPT = join(REPO_ROOT, 'shell', 'rm-guard.sh');
+const GUARD_SCRIPT = join(REPO_ROOT, 'shell', 'rm-guard.sh').replaceAll('\\', '/');
 
 function hasShell(shellBin) {
   const res = spawnSync(shellBin, ['-c', 'exit 0'], { encoding: 'utf8' });
@@ -166,6 +166,32 @@ for (const shellBin of getShellsToTest()) {
     });
     assert.equal(allowRes.status, 0, `${shellBin} rm_guard_check(${randomTmpTarget}) must return 0; stderr=${allowRes.stderr}`);
     assert.equal(allowRes.stderr, '', 'allowed path should not emit stderr');
+
+    // Windows Git Bash drive roots must be rejected identically to `/` (pure check only, never rm)
+    for (const driveRoot of ['/c', '/d', '/C', '/c/', '/d/.', 'C:', 'C:/', 'C:\\', 'D:\\', 'C:/foo/..']) {
+      const res = runWithGuard(shellBin, 'rm_guard_check "$CHECK_TARGET"', {
+        fakeHome,
+        cwd: outsideDir,
+        extraEnv: { MSYSTEM: 'MINGW64', CHECK_TARGET: driveRoot },
+      });
+      assert.equal(res.status, 1, `${shellBin} Git Bash rm_guard_check(${driveRoot}) must reject`);
+      assert.match(res.stderr, /拒绝/);
+    }
+    const winDriveSubRes = runWithGuard(shellBin, 'rm_guard_check "$CHECK_TARGET"', {
+      fakeHome,
+      cwd: outsideDir,
+      extraEnv: { MSYSTEM: 'MINGW64', CHECK_TARGET: `/c/safe-dir-${randomUUID()}/sub` },
+    });
+    assert.equal(winDriveSubRes.status, 0, `${shellBin} Git Bash subdir under drive root must be allowed`);
+
+    // On non-Windows (macOS/Linux), `/c` is an ordinary directory and must NOT be false-blocked
+    if (process.platform !== 'win32') {
+      const macSlashC = runWithGuard(shellBin, 'rm_guard_check "/c"', {
+        fakeHome,
+        cwd: outsideDir,
+      });
+      assert.equal(macSlashC.status, 0, `${shellBin} non-win32 rm_guard_check(/c) must allow; stderr=${macSlashC.stderr}`);
+    }
   });
 
   test(`[${shellBin}] SC4: allows deleting second-level HOME paths, outside dirs, and matches system rm for no-arg / option-only calls`, (t) => {
@@ -238,7 +264,12 @@ for (const shellBin of getShellsToTest()) {
 
     const script = [
       hookSetup,
-      'rm -rf "$LINK_TO_HOME/Library"',
+      'OLDPWD="/keep-oldpwd"',
+      'BEFORE_PWD="$PWD"',
+      'if rm -rf "$LINK_TO_HOME/Library"; then exit 99; fi',
+      'test "$PWD" = "$BEFORE_PWD" || exit 98',
+      'test "$OLDPWD" = "/keep-oldpwd" || exit 97',
+      'exit 1',
     ].join('\n');
 
     const res = runWithGuard(shellBin, script, {
