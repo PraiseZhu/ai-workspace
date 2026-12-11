@@ -4,7 +4,8 @@
 # --file：issue 正文从本地文件读，不调 gh，也不查开关状态（离线检查、模板示例和测试用，2026-11-29）。
 # 通过：退出码 0，打印 ok。不通过：退出码 1，打印原因。create-pr 开 PR 前要跑。
 # 检查：格式 owner/repo#号；issue 存在且开着；正文有子 issue 模板的五个标题；验收标准有 SC<n> 编号项；
-# 「范围」段每个 - 开头的行都有反引号括起来的路径（2026-11-18 复盘：写「同目录的样式文件」这类描述，验收时脚本认不出，判越界）。
+# 「范围」段每个 - 开头的行都有反引号括起来的路径（2026-11-18 复盘：写「同目录的样式文件」这类描述，验收时脚本认不出，判越界）；
+# 「目标」或「范围」提到存档、同步、删除、迁移、写锁时，要有「## 绝不能发生的事」段（2026-12-12）。
 set -uo pipefail
 
 ISSUE="${1:-}"
@@ -38,6 +39,24 @@ if [ -n "$SCOPE_BAD" ]; then
   echo "❌ issue $ISSUE 的「范围」有列表项没写反引号路径（验收脚本只认 \`路径\` 或 glob）：" >&2
   printf '%s\n' "$SCOPE_BAD" | head -5 >&2
   exit 1
+fi
+
+# 改存档、同步、删除、迁移的 issue 要写「绝不能发生的事」（PraiseZhu/ai-workspace#176）：
+# 「目标」或「范围」段出现这些词时，必须有「## 绝不能发生的事」段，且至少 1 个填了内容的 - 条目。
+RISKY_WORDS='存档|同步|删除|迁移|写锁|persist|sync|delete|migrat'
+GOAL_SCOPE="$(awk '/^## (目标|范围)/{f=1;next} /^## /{f=0} f' <<<"$ISSUE_BODY")"
+RISKY_HIT="$(grep -oiE "$RISKY_WORDS" <<<"$GOAL_SCOPE" | head -1)"
+if [ -n "$RISKY_HIT" ]; then
+  INVARIANTS="$(awk '/^## 绝不能发生的事/{f=1;next} /^## /{f=0} f && /^[[:space:]]*-[[:space:]]+[^[:space:]<]/' <<<"$ISSUE_BODY")"
+  if [ -z "$INVARIANTS" ]; then
+    {
+      echo "❌ issue $ISSUE 的「目标」或「范围」提到「${RISKY_HIT}」，要有「## 绝不能发生的事」段，且至少 1 个 - 条目，例："
+      echo "## 绝不能发生的事"
+      echo ""
+      echo "- 读取失败时，绝不能把画布当成空的存回去"
+    } >&2
+    exit 1
+  fi
 fi
 
 echo "ok: $ISSUE${ISSUE_FILE:+（本地文件，未查开关状态）}"

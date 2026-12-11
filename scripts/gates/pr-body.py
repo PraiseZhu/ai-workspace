@@ -27,6 +27,15 @@ STATUSES = {"待验证", "通过", "未通过", "人工手测"}
 EXTERNAL_ACCEPTANCE_RE = re.compile(r"在\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*\s*上验收")
 STATUS_HINT = "状态：待验证（仅 Draft）/ 通过 / 未通过 / 人工手测；由外部 PR 验收的项写「在 owner/repo#PR号 上验收」，填写完整仓库和实际 PR 号。这表示验收归属，不表示已通过。"
 EMPTY_EVIDENCE = {"", "—", "-", "–", "无"}
+# ready 档「通过」的证据要能复核（PraiseZhu/ai-workspace#176）：反引号命令、http(s) 链接，或写明在哪个 PR 上验收。
+CHECKABLE_EVIDENCE_RE = re.compile(r"`[^`]+`|https?://|在\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*\s*上验收")
+# 只查证据里的说明文字：反引号命令、链接、双引号里的用例名（如 "TODO"、`todo-lifecycle`）不算空话。
+VAGUE_EVIDENCE_RE = re.compile(r"(?<![A-Za-z0-9_-])TODO(?![A-Za-z0-9_-])|功能正常")
+# 链接只吃 URL 允许的 ASCII 字符，不吞后面紧跟的中文标点、汉字和 Markdown 链接的右括号。
+QUOTED_OR_CODE_RE = re.compile(r"`[^`]*`|https?://[A-Za-z0-9._~:/?#\[\]@!$&'*+,;=%-]+|\"[^\"]*\"|“[^”]*”")
+# 验证层只能取 global-rules/testing-standard.md 第二节的 9 个枚举。
+LAYERS = {"static", "unit", "contract", "browser-fixture", "cindy-mac", "cindy-windows", "cindy-linux", "paid", "github-live"}
+LAYER_RE = re.compile(r"验证[：:]\s*([^（(，,。;；|]*)")
 DECISION_ITEMS = {
     "issue「待定问题」里定的": "<列出已写回 issue 的决定，没有写「无」>",
     "写代码时自己定的": "<列出 issue 没写到的默认值、兜底做法或取舍，最多 3 条，每条一句话写原因。没有写「无」>",
@@ -392,6 +401,18 @@ def decision_problems(section, stage, created_at):
     return problems
 
 
+def select_layer_problem(sc_text):
+    """SC 原文最后一个「验证：」后写的层不在 9 个枚举里时返回问题；没写「验证：」的旧 SC 不查。"""
+    found = LAYER_RE.findall(sc_text)
+    if not found:
+        return None
+    layers = [x for x in re.split(r"[\s、/+&和]+", found[-1].replace("`", "")) if x]
+    unknown = [x for x in layers if x not in LAYERS] or ([] if layers else ["（空）"])
+    if unknown:
+        return f"的验证层「{'、'.join(unknown)}」不认识，只能是 {' / '.join(sorted(LAYERS))}"
+    return None
+
+
 def check(args):
     args, issue_file = pop_issue_file(args)
     stage = None
@@ -472,6 +493,14 @@ def check(args):
             problems.append(f"SC{n} 还是「{status}」，不能转 Ready")
         if status == "通过" and evidence in EMPTY_EVIDENCE:
             problems.append(f"SC{n} 写了通过但没有证据（命令 → 结果 → 日志或 CI 链接）")
+        elif status == "通过" and not CHECKABLE_EVIDENCE_RE.search(evidence):
+            problems.append(f"SC{n} 写了通过，但证据「{evidence}」没有可复核的东西：写反引号括起的命令和结果、http(s) 链接，或「在 owner/repo#号 上验收」（只写「已自测通过」不算）")
+        vague = VAGUE_EVIDENCE_RE.search(QUOTED_OR_CODE_RE.sub(" ", evidence))
+        if vague:
+            problems.append(f"SC{n} 的证据里有「{vague.group(0)}」，写成实际跑的命令、结果或链接")
+        layer_problem = select_layer_problem(cells[0] if cells else "")
+        if layer_problem:
+            problems.append(f"SC{n} {layer_problem}")
         if status == "人工手测" and not re.search(rf"\bSC{n}\b", unrun):
             problems.append(f"SC{n} 是人工手测，「未执行的验证」里要写谁验、何时验")
 
