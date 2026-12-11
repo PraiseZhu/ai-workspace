@@ -31,7 +31,8 @@ EMPTY_EVIDENCE = {"", "—", "-", "–", "无"}
 CHECKABLE_EVIDENCE_RE = re.compile(r"`[^`]+`|https?://|在\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*\s*上验收")
 # 只查证据里的说明文字：反引号命令、链接、双引号里的用例名（如 "TODO"、`todo-lifecycle`）不算空话。
 VAGUE_EVIDENCE_RE = re.compile(r"(?<![A-Za-z0-9_-])TODO(?![A-Za-z0-9_-])|功能正常")
-QUOTED_OR_CODE_RE = re.compile(r"`[^`]*`|https?://\S+|\"[^\"]*\"|“[^”]*”")
+# 链接只吃 URL 允许的 ASCII 字符，不吞后面紧跟的中文标点、汉字和 Markdown 链接的右括号。
+QUOTED_OR_CODE_RE = re.compile(r"`[^`]*`|https?://[A-Za-z0-9._~:/?#\[\]@!$&'*+,;=%-]+|\"[^\"]*\"|“[^”]*”")
 # 验证层只能取 global-rules/testing-standard.md 第二节的 9 个枚举。
 LAYERS = {"static", "unit", "contract", "browser-fixture", "cindy-mac", "cindy-windows", "cindy-linux", "paid", "github-live"}
 LAYER_RE = re.compile(r"验证[：:]\s*([^（(，,。;；|]*)")

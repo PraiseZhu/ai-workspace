@@ -263,6 +263,12 @@ test('ready rejects TODO and 功能正常 in evidence', () => {
     ['`npm test` → TODO 补日志', /「TODO」/],
     ['TODO：补 CI 链接 https://example.com/run/1', /「TODO」/],
     ['功能正常 https://example.com/run/1', /「功能正常」/],
+    // A link must not swallow the Chinese punctuation, words or Markdown ")" right after it.
+    ['[CI](https://example.com/run/1)（TODO）', /「TODO」/],
+    ['[CI](https://example.com/run/1)，功能正常', /「功能正常」/],
+    ['https://example.com/run/1，TODO 补日志', /「TODO」/],
+    ['https://example.com/run/1（功能正常）', /「功能正常」/],
+    ['CI https://example.com/run/1；功能正常', /「功能正常」/],
   ]) {
     const result = check('ready', save('todo.md', withSc1('通过', evidence)));
     assert.equal(result.status, 1, `${evidence}: ${result.stdout}`);
