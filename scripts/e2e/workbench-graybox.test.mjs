@@ -33,6 +33,8 @@ import {
   isDiffExplainedByChangedFiles,
   isSourceOnlyShellLibrary,
   parseArgs,
+  selectGuardApplyErrors,
+  selectSourcedShellGuardNames,
   runG5EntrySmoke,
   runWorkbenchGraybox,
 } from './workbench-graybox.mjs';
@@ -1494,11 +1496,11 @@ exit 1
 });
 
 // PraiseZhu/ai-workspace#176 (PR #181): the gh guard changed shell/gh-body-guard.sh, which G1 and G5 did not handle.
-test('G1: a <name>Guard summary diff is explained only by its own shell/<kebab-name>.sh', () => {
+test('G1: a guard file change explains only its own <name>Guard.sha256', () => {
   for (const [field, file] of [
     ['ghBodyGuard.sha256', 'shell/gh-body-guard.sh'],
     ['rmGuard.sha256', 'shell/rm-guard.sh'],
-    ['gitGuard.installed', 'shell/git-guard.sh'],
+    ['gitGuard.sha256', 'shell/git-guard.sh'],
   ]) {
     assert.equal(isDiffExplainedByChangedFiles(field, [file, 'tests/x.test.mjs']), true, `${field} by ${file}`);
   }
@@ -1507,45 +1509,79 @@ test('G1: a <name>Guard summary diff is explained only by its own shell/<kebab-n
     ['ghBodyGuard.sha256', ['scripts/gates/pr-body.py', 'tests/gh-flow-guard.test.mjs']],
     ['rmGuard.sha256', ['shell/gh-body-guard.sh']],
     ['gitGuard.sha256', ['shell/gh-body-guard.sh', 'shell/rm-guard.sh']],
+    // Only the content hash: a deleted or broken guard shows up in these fields and must stay unexplained.
+    ['ghBodyGuard.skipped', ['shell/gh-body-guard.sh']],
+    ['ghBodyGuard.deployedPath', ['shell/gh-body-guard.sh']],
+    ['ghBodyGuard.scriptUpdated', ['shell/gh-body-guard.sh']],
+    ['ghBodyGuard.rcFiles[0].action', ['shell/gh-body-guard.sh']],
+    ['ghBodyGuard.rcFiles[0].error', ['shell/gh-body-guard.sh']],
   ]) {
     assert.equal(isDiffExplainedByChangedFiles(field, files), false, `${field} must not be explained by ${files.join(', ')}`);
   }
   assert.equal(isDiffExplainedByChangedFiles('ghBodyGuard.sha256', ['shell/gh-body-guard.sh'], 'project-skills'), false);
   const diff = diffNormalizedApplySummary(
-    { ghBodyGuard: { sha256: 'a' }, rmGuard: { sha256: 'b' } },
-    { ghBodyGuard: { sha256: 'c' }, rmGuard: { sha256: 'd' } },
+    { ghBodyGuard: { sha256: 'a', deployedPath: '/h/.claude/shell/gh-body-guard.sh' }, rmGuard: { sha256: 'b' } },
+    { ghBodyGuard: { sha256: 'c', deployedPath: null, skipped: 'missing-source' }, rmGuard: { sha256: 'd' } },
     { baseRoots: {}, prRoots: {}, changedFiles: ['shell/gh-body-guard.sh'], kind: 'ai-workspace' },
   );
-  assert.deepEqual(diff.unexplainedDiffs.map((d) => d.path), ['rmGuard.sha256']);
+  assert.deepEqual(diff.unexplainedDiffs.map((d) => d.path), ['ghBodyGuard.deployedPath', 'ghBodyGuard.skipped', 'rmGuard.sha256']);
 });
 
-test('isSourceOnlyShellLibrary: the sourced guards are libraries, runnable scripts are not', () => {
-  for (const rel of ['shell/gh-body-guard.sh', 'shell/rm-guard.sh']) {
-    assert.equal(isSourceOnlyShellLibrary(rel, readFileSync(join(REPO_ROOT, rel), 'utf8')), true, rel);
-  }
-  const lib = 'mylib_check() {\n  case "$1" in\n    --help|h) printf help ;;\n  esac\n}\nunalias mylib 2>/dev/null || true\n';
-  assert.equal(isSourceOnlyShellLibrary('shell/lib.sh', lib), true);
-  for (const [name, src] of [
-    ['shebang', `#!/bin/bash\n${lib}`],
-    ['no functions', 'case "$1" in --help) echo usage ;; esac\n'],
-    ['top-level "$1"', `usage() { echo usage; }\ncase "$1" in --help) usage ;; esac\n`],
-    ['top-level ${1:-}', `usage() { echo usage; }\nif [ "\${1:-}" = --help ]; then usage; fi\n`],
-    ['top-level "$@"', `main() { echo "$1"; }\nmain "$@"\n`],
-    ['top-level shift', `f() { :; }\nshift\n`],
-    ['top-level getopts', `f() { :; }\nwhile getopts h o; do f; done\n`],
-    ['top-level $#', `f() { :; }\n[ $# -gt 0 ] && f\n`],
-    ['unbalanced braces', 'f() {\n  echo "$1"\n'],
+test('G1: a skipped guard or a guard rc-file error is a deploy failure', () => {
+  assert.deepEqual(selectGuardApplyErrors({ rmGuard: { sha256: 'a', rcFiles: [{ path: '/h/.zshenv', action: 'updated' }] } }), []);
+  assert.deepEqual(selectGuardApplyErrors({ ghBodyGuard: { skipped: 'missing-source', deployedPath: null, rcFiles: [] } }), [
+    'PR 装配报 ghBodyGuard.skipped: missing-source',
+  ]);
+  const rcError = selectGuardApplyErrors({
+    rmGuard: { sha256: 'a', rcFiles: [{ path: '/h/.zshenv', action: 'error', error: 'malformed-rm-guard-markers' }] },
+    codexConfigChanged: true,
+  });
+  assert.equal(rcError.length, 1);
+  assert.match(rcError[0], /rmGuard\.rcFiles 错误: malformed-rm-guard-markers/);
+});
+
+test('SC3 CLI integration: G1 fails when the PR deploy skips a guard or reports an rc-file error', (t) => {
+  for (const [guardJson, why] of [
+    ['{ skipped: "missing-source", deployedPath: null, scriptUpdated: false, rcFiles: [] }', /ghBodyGuard\.skipped: missing-source/],
+    ['{ deployedPath: "x", scriptUpdated: true, sha256: "s", rcFiles: [{ path: "x", action: "error", error: "dangling-symlink" }] }', /ghBodyGuard\.rcFiles 错误: dangling-symlink/],
   ]) {
-    assert.equal(isSourceOnlyShellLibrary('scripts/x.sh', src), false, name);
+    const root = makeTempDir(t, 'graybox-guard-error-');
+    const base = createMockAiWorkspaceRepo(root);
+    const applyText = readFileSync(join(base, 'sync', 'apply-harness-live.mjs'), 'utf8')
+      .replace("modelGroups: {", `ghBodyGuard: ${guardJson},\n  modelGroups: {`);
+    rmSync(base, { recursive: true, force: true });
+    const repoDir = createMockAiWorkspaceRepo(root, { prApplyOverride: applyText });
+    const fake = createFakeToolBin(root, { claudeBody: GOOD_CLAUDE_SH, codexBody: GOOD_CODEX_SH });
+    const report = runWorkbenchGraybox({ repoDir, kind: 'ai-workspace', base: 'main', claudeBin: fake.claudeBin, codexBin: fake.codexBin });
+    assert.equal(report.checks.G1.status, 'fail', JSON.stringify(report.checks.G1));
+    assert.match(report.checks.G1.reason, why);
   }
-  assert.equal(isSourceOnlyShellLibrary('scripts/x.py', lib), false, 'only .sh files');
 });
 
-test('G5: a source-only shell library is syntax-checked and never run with --help; a runnable no-shebang script still is', (t) => {
+test('isSourceOnlyShellLibrary: only the guards apply-harness-live sources from shell/ count, and only without a shebang', () => {
+  const guards = selectSourcedShellGuardNames(REPO_ROOT);
+  assert.ok(guards.has('gh-body-guard.sh') && guards.has('rm-guard.sh'), [...guards].join(','));
+  for (const rel of ['shell/gh-body-guard.sh', 'shell/rm-guard.sh']) {
+    assert.equal(isSourceOnlyShellLibrary(rel, readFileSync(join(REPO_ROOT, rel), 'utf8'), guards), true, rel);
+    assert.equal(isSourceOnlyShellLibrary(rel, readFileSync(join(REPO_ROOT, rel), 'utf8'), new Set()), false, `${rel} unlisted`);
+  }
+  const lib = 'mylib_check() {\n  case "$1" in\n    --help|h) printf help ;;\n  esac\n}\n';
+  const listed = new Set(['demo-guard.sh', 'tool.sh']);
+  assert.equal(isSourceOnlyShellLibrary('shell/demo-guard.sh', lib, listed), true);
+  assert.equal(isSourceOnlyShellLibrary('shell/demo-guard.sh', `#!/bin/sh\n${lib}`, listed), false, 'shebang means runnable');
+  assert.equal(isSourceOnlyShellLibrary('scripts/tool.sh', lib, listed), false, 'only shell/');
+  assert.equal(isSourceOnlyShellLibrary('shell/sub/demo-guard.sh', lib, listed), false, 'only directly in shell/');
+  assert.equal(isSourceOnlyShellLibrary('shell/other.sh', lib, listed), false, 'not sourced by apply-harness-live');
+  assert.equal(selectSourcedShellGuardNames(join(REPO_ROOT, 'no-such-dir')).size, 0);
+});
+
+test('G5: a sourced guard is syntax-checked and never run; no-shebang scripts that read their args still get --help', (t) => {
   const root = makeTempDir(t, 'graybox-g5-sourced-');
   const prHome = join(root, 'home-pr');
   const repoDir = join(root, 'repo');
   mkdirSync(join(prHome, '.codex'), { recursive: true });
+  mkdirSync(join(repoDir, 'sync'), { recursive: true });
+  writeFileSync(join(repoDir, 'sync', 'apply-harness-live.mjs'), "const DEMO_GUARD = { fileName: 'demo-guard.sh' };\n");
   const ran = join(root, 'ran.marker');
   writeExecutable(
     join(repoDir, 'shell', 'demo-guard.sh'),
@@ -1557,13 +1593,18 @@ test('G5: a source-only shell library is syntax-checked and never run with --hel
   assert.equal(entry.mode, 'syntax-check');
   assert.equal(entry.sourceOnly, true);
   assert.match(entry.reason, /只供 source 的函数库/);
-  assert.equal(existsSync(ran), false, 'the library must never be executed');
+  assert.equal(existsSync(ran), false, 'the guard library must never be executed');
 
-  writeExecutable(
-    join(repoDir, 'scripts', 'tool.sh'),
-    'usage() { echo "usage: tool"; }\ncase "${1:-}" in\n  --help) usage; exit 0 ;;\nesac\necho run\n',
-  );
-  const tool = runG5EntrySmoke({ repoDir, prHome, kind: 'ai-workspace', changedFiles: ['scripts/tool.sh'] });
-  assert.equal(tool.status, 'pass', JSON.stringify(tool.details));
-  assert.equal(tool.details.checked[0].mode, 'help-smoke');
+  // No shebang, but they read their own arguments: `for arg; do` walks "$@", and "${1:-${DEFAULT}}" nests an
+  // expansion. Their --help exits 1, so the smoke test must run them and fail.
+  for (const [rel, body] of [
+    ['shell/for-arg.sh', 'usage() { echo "usage: for-arg"; }\nfor arg; do\n  case "$arg" in\n    --help) usage; exit 1 ;;\n  esac\ndone\n'],
+    ['shell/nested.sh', 'DEFAULT=x\nusage() { echo "usage: nested"; }\ncase "${1:-${DEFAULT}}" in\n  --help) usage; exit 1 ;;\nesac\n'],
+    ['scripts/tool.sh', 'usage() { echo "usage: tool"; }\ncase "${1:-}" in\n  --help) usage; exit 1 ;;\nesac\n'],
+  ]) {
+    writeExecutable(join(repoDir, rel), body);
+    const smoke = runG5EntrySmoke({ repoDir, prHome, kind: 'ai-workspace', changedFiles: [rel] });
+    assert.equal(smoke.details.checked[0].mode, 'help-smoke', `${rel}: ${JSON.stringify(smoke.details)}`);
+    assert.equal(smoke.status, 'fail', `${rel} --help exits 1`);
+  }
 });
