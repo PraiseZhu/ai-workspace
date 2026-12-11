@@ -81,27 +81,31 @@ else
       _had_oldpwd=1
       _old_oldpwd="$OLDPWD"
     fi
-    if [ -n "$_old_pwd" ] && [ -d "$_old_pwd" ] && [ -x "$_old_pwd" ]; then
-      if builtin cd -P -- "$_in" >/dev/null 2>&1; then
-        _RM_GUARD_CD_OUT="$PWD"
-        if ! builtin cd -L -- "$_old_pwd" >/dev/null 2>&1 \
-          && ! builtin cd -P -- "$_old_pwd" >/dev/null 2>&1; then
-          _rmg_fatal=1
-          _RM_GUARD_CD_OUT=""
-          printf '[rm-guard] 拒绝执行：无法切回原工作目录 %s，已中止以防误删\n' "$_old_pwd" >&2
-          return 2
+    case "$_old_pwd" in
+      /*)
+        if [ -d "$_old_pwd" ] && [ -x "$_old_pwd" ] && [ "$_old_pwd" -ef . ]; then
+          if builtin cd -P -- "$_in" >/dev/null 2>&1; then
+            _RM_GUARD_CD_OUT="$PWD"
+            if ! builtin cd -L -- "$_old_pwd" >/dev/null 2>&1 \
+              && ! builtin cd -P -- "$_old_pwd" >/dev/null 2>&1; then
+              _rmg_fatal=1
+              _RM_GUARD_CD_OUT=""
+              printf '[rm-guard] 拒绝执行：无法切回原工作目录 %s，已中止以防误删\n' "$_old_pwd" >&2
+              return 2
+            fi
+            if [ "$_had_oldpwd" -eq 1 ]; then
+              OLDPWD="$_old_oldpwd"
+            else
+              unset OLDPWD
+            fi
+            [ -n "$_RM_GUARD_CD_OUT" ] || return 1
+            _rm_guard_strip_leading_slashes
+            return 0
+          fi
+          return 1
         fi
-        if [ "$_had_oldpwd" -eq 1 ]; then
-          OLDPWD="$_old_oldpwd"
-        else
-          unset OLDPWD
-        fi
-        [ -n "$_RM_GUARD_CD_OUT" ] || return 1
-        _rm_guard_strip_leading_slashes
-        return 0
-      fi
-      return 1
-    fi
+        ;;
+    esac
     _RM_GUARD_CD_OUT="$(CDPATH= builtin cd -P -- "$_in" >/dev/null 2>&1 && builtin pwd -P 2>/dev/null)" || return 1
     [ -n "$_RM_GUARD_CD_OUT" ] || return 1
     _rm_guard_strip_leading_slashes

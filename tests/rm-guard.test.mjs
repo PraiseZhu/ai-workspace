@@ -361,6 +361,64 @@ for (const shellBin of getShellsToTest()) {
       assert.equal(readFileSync(join(fakeHome, 'a', 'decoy.txt'), 'utf8'), 'in-a\n', 'fakeHome/a/decoy.txt must not be deleted');
       assert.equal(readFileSync(join(outsideDir, 'decoy.txt'), 'utf8'), 'in-outside\n', 'outsideDir/decoy.txt must not be deleted');
       assertFakeHomeIntact(fakeHome);
+
+      // 3) Stale $PWD after directory rename + recreate: must stay in work.old and delete work.old/local.txt, not new work/local.txt
+      const renameBase = join(fakeHome, 'a', 'stale-rename');
+      const renameWork = join(renameBase, 'work');
+      const renameOld = join(renameBase, 'work.old');
+      mkdirSync(renameWork, { recursive: true });
+      writeFileSync(join(renameWork, 'local.txt'), 'old-file\n', 'utf8');
+
+      const renameScript = [
+        'cd "$RENAME_WORK"',
+        'mv "$RENAME_WORK" "$RENAME_OLD"',
+        'mkdir -p "$RENAME_WORK"',
+        'printf "new-file\\n" > "$RENAME_WORK/local.txt"',
+        'BEFORE_PWDP="$(pwd -P)"',
+        'rm -f local.txt',
+        'AFTER_PWDP="$(pwd -P)"',
+        'test "$AFTER_PWDP" = "$BEFORE_PWDP" || exit 97',
+      ].join('\n');
+
+      const renameRes = runWithGuard(shellBin, renameScript, {
+        fakeHome,
+        cwd: outsideDir,
+        extraEnv: { RENAME_WORK: renameWork, RENAME_OLD: renameOld },
+      });
+      assert.equal(renameRes.status, 0, `${shellBin} stale-PWD rename-recreate check failed: stdout=${renameRes.stdout} stderr=${renameRes.stderr}`);
+      assert.equal(existsSync(join(renameOld, 'local.txt')), false, 'work.old/local.txt must be deleted');
+      assert.equal(readFileSync(join(renameWork, 'local.txt'), 'utf8'), 'new-file\n', 'new work/local.txt must NOT be deleted');
+
+      // 4) Stale $PWD after logical symlink cwd repointed to new release: must stay in rel1 and delete rel1/local.txt, not rel2/local.txt
+      const relBase = join(fakeHome, 'a', 'stale-symlink');
+      const rel1 = join(relBase, 'rel1');
+      const rel2 = join(relBase, 'rel2');
+      const currentLink = join(relBase, 'current');
+      mkdirSync(rel1, { recursive: true });
+      mkdirSync(rel2, { recursive: true });
+      writeFileSync(join(rel1, 'local.txt'), 'rel1-file\n', 'utf8');
+      writeFileSync(join(rel2, 'local.txt'), 'rel2-file\n', 'utf8');
+      symlinkSync(rel1, currentLink);
+
+      const repointScript = [
+        'cd -L "$CURRENT_LINK"',
+        'command rm -f "$CURRENT_LINK"',
+        'ln -s "$REL2" "$CURRENT_LINK"',
+        'BEFORE_PWDP="$(pwd -P)"',
+        'rm -f local.txt',
+        'AFTER_PWDP="$(pwd -P)"',
+        'test "$AFTER_PWDP" = "$BEFORE_PWDP" || exit 98',
+      ].join('\n');
+
+      const repointRes = runWithGuard(shellBin, repointScript, {
+        fakeHome,
+        cwd: outsideDir,
+        extraEnv: { CURRENT_LINK: currentLink, REL2: rel2 },
+      });
+      assert.equal(repointRes.status, 0, `${shellBin} stale-PWD symlink-repoint check failed: stdout=${repointRes.stdout} stderr=${repointRes.stderr}`);
+      assert.equal(existsSync(join(rel1, 'local.txt')), false, 'rel1/local.txt must be deleted');
+      assert.equal(readFileSync(join(rel2, 'local.txt'), 'utf8'), 'rel2-file\n', 'rel2/local.txt must NOT be deleted');
+      assertFakeHomeIntact(fakeHome);
     }
   });
 
