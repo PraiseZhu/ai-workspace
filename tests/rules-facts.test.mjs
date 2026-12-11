@@ -148,6 +148,17 @@ test('env-pitfalls records that deny-read rules do not protect secrets in Cindy 
   ]) assert.ok(entry.includes(must), `#146 说明缺少「${must}」`);
 });
 
+test('global rules register secret catalog entries via agent-secret catalog-put and forbid unlocking the vault', () => {
+  const rules = readFileSync(new URL('global-rules/CLAUDE.md', repo), 'utf8');
+  assert.ok(!rules.includes('先在 catalog 登记'), 'global-rules/CLAUDE.md 仍让 agent 手改 catalog 登记');
+  for (const must of [
+    'agent-secret catalog-put <名字> --from-file <yaml>',
+    '不对密码箱文件和文件夹用 chflags 解锁',
+    '存值、改值、改目录说明只走 `agent-secret`',
+    '维护要解锁时找用户',
+  ]) assert.ok(rules.includes(must), `global-rules/CLAUDE.md 缺少「${must}」`);
+});
+
 test('sessions.md enforces project binding for auto-created sessions and Orca Workers plus lead auto-pin', () => {
   const sessions = readFileSync(new URL('../claude/rules-lib/sessions.md', import.meta.url), 'utf8');
   for (const must of [
