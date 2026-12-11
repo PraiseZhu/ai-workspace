@@ -18,7 +18,7 @@ All new projects MUST be created as `Project <Codename>/` under `projects/` (nev
 
 ## Workspace Root Hygiene
 
-The workspace root and `projects/` top level follow the allowlist in `~/AI-Agent/Claude/CLAUDE.md` §1 (`archive/`, `capabilities/`, `projects/`, `reference/` + `CLAUDE.md`, `AGENTS.md`, `README.md`). Do NOT create loose files or new top-level folders. If a file belongs to a project, put it in that project's folder.
+见 `rules/workspace-structure.md` 与 `rules-lib/distribution.md`。
 
 ## Standard Project Internal Structure
 

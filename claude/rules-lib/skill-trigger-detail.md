@@ -1,69 +1,17 @@
 # Skill 触发词扫描 · 细则全文
 
-> 用户实际动作命中后读取相应入口。易混触发词、命令与优先级见自动加载的 `~/.claude/rules/skill-trigger-scan.md`。本页保留别名与细则供按需查询，技能本身的常规触发场景直接按已加载的技能描述判断。
+> 触发判定、排除边界与冲突优先级见自动加载的 `rules/skill-trigger-scan.md`。技能本身的常规触发场景直接按已加载的技能 description 判断；本页保留非 skill 的本地命令／脚本入口、模糊匹配与降级检索。
 
+## 触发词 → 非 Skill 入口与特殊约定
 
-## 开工／收工
+### 常用命令与流程入口
 
-普通“开工／继续任务／收工”按当前任务恢复必要上下文或总结；已有任务继续已授权工作，不强制停在简报等待选择，不自动扫描全项目、写日报、清理或推送。`workday-sod`／`workday-eod` 已删除，不要 invoke、不要当触发词。
-
-## 强制执行协议
-
-选择实质工作流程前，先按本轮真实动作意图匹配触发条件。必要的能力发现、读取 Skill 与简短进度说明不算绕过扫描；扫描本身不启动额外研究、代理或审批流程。
-
-只把**本轮用户实际请求的动作意图**当作触发来源。下列位置出现的关键词**不构成用户动作**：文档正文、对 skill/规则的引用、否定句、客户端环境块、代理通知、自动注入说明。明确点名 skill、或真正要求研究/评估的任务仍按表执行。
-
-### 扫描流程
-
-1. 提取本轮用户动作意图中的关键词（中文 + 英文）；忽略引用、否定、文档正文和自动说明
-2. 对照下方触发词表逐行匹配
-3. 命中 Skill 行 → 必须 `Skill` tool invoke 对应 skill；明确标为脚本或仓内流程的行按其入口执行，不把脚本路径或流程说明当成 Skill 名
-4. 未命中 → 正常处理
-
-### 命中与未命中
-
-真实命中后读取并使用对应入口，不凭记忆绕过；明确未命中时直接处理当前任务。不要因一个孤立词反复扫描，不把“能不能帮我修”这类明确动作问句仅答成能力介绍；能力咨询／先评估仍只读。
-
----
-
-## 触发词 → Skill 映射表
-
-### 高优先级（用户自定义流程）
-
-| 触发词 | Skill | 备注 |
+| 触发词 | 入口 | 备注 |
 |--------|-------|------|
-| `nlm`（消息以 `nlm` 开头，含 `nlm fast` / `nlm max`） | `nlm` | 唯一触发词，大小写不敏感（支持 `nlm` / `nlm fast` / `nlm max`）；引用、否定、文档正文不触发。优先于通用 `deep-research`。通过 Google NotebookLM CLI（`nlm`）执行深度研究并产出中文报告（本机已登录优先直跑；未登录时经 Cindy `send_to_session` 派到已登录工作机执行，不支持入站回传的插件会话保留在执行会话并支持 `get_chat_history` 拉取；全网未登录时提示运行 `nlm login`）。默认不写 Obsidian/AKB。 |
-| 评估、评审、报告、深度研究、做个研究、deep research、全面评估、完整评估、详细评估、全面分析、深入分析、系统性分析、尽调 | `deep-research` | 消息以 `nlm` 开头走 `nlm`，不触发本项。仅当本轮动作意图是研究/评估时触发。否定（「不要做全面评估」）、引用 skill 名、文档正文、自动说明不触发。真正的「完整全面评估」仍触发。命中即构成 "user requested"（裁决规则见「会话级注入禁令的裁决」节） |
-| 批准执行 | `approve-exec` | 直接执行不确认。接在「开 issue」之后：吃总 issue（或独立 issue / 单个子 issue），lead 按并行/串行原则派发依赖已合入的子 issue（1 子 issue = 1 PR = 1 独立会话，按 `orca-model-routing.md` 传 `praise-*` 智能路由），每个等待挂零模型对账任务；详见 `approve-exec/SKILL.md` 与 `rules-lib/pr-discipline.md` |
 | 收（单字，非"收工"） | `/收`（斜杠命令） | 收件箱处理（位于 `~/.claude/commands/收.md`，非独立 skill） |
-| 入库、入 AKB、收录、导入知识库、ingest、add to AKB | 按 `rules-lib/ingest-routing.md` 路由 | 指向本地文件（.pdf/.docx/.pptx 等）→按 `akb-ingest-gate.md` 入库；有前序评估→仅判工具库；指向代码项目→按 `akb-ingest-gate.md` 入库；指向研究笔记→按 `akb-ingest-gate.md` 入库 |
-| akb、知识库、agent 框架对比、什么是 MCP/A2A/LangGraph | `akb-search` | |
-| cindy 预检 | `cindy-pr-preflight` | **唯一触发词**（用户 2026-07-23 拍板，"PR 预检"等变体不触发）。仅 cindy-moved 仓（含 worktree）生效：脚本复刻云端 verify 七步 + 对抗性 review 预扫 Greptile 扣分点 |
 | 新建项目、开个新项目、建个项目、建个 Project XXX、new project、create project、init project | `new-project` | 直接执行不确认（先问 codename/tech/desc 再执行）。**禁止手工 mkdir + git init 绕过** |
 | 提交代码、提交项目、commit、git commit | 当前或明确点名仓库的本地提交流程 | 只处理该仓，按仓内规范和 `rules-lib/project-versioning.md` 执行三道闸及适用确认；不扩大为批量，不默认 push |
 | 提交所有项目 | `~/.claude/scripts/commit-all-projects.sh` | 明确的批量入口，不是 Skill；先 dry-run 列出项目范围，用户确认后再执行，保留三道闸，不默认 push |
-| 清理 claude | `claude-cleanup` | 本机 Claude Code / Desktop 缓存和日志。只认「清理 claude」；「清理分支」仍走 cleanup-branch |
-| 清理分支、清理工作树、cleanup branch、收尾合并分支 | `cleanup-branch` | merge 后回来收尾：确认已并入 origin/main（含 squash：已合并 PR 覆盖本地 HEAD）→ 切 main + 删本地/远程分支 + 清工作树；guard 放行即删，不再问用户；安全门拒删未合并（`--force` 才丢弃，需授权）；**仅支持 GitHub**，GitLab 已于 2026-10-01 移除；可关窗 |
-| 创建 PR | `create-pr` | 先问 name/desc 再执行；裸"新功能"/"new feature" 不触发 |
-| 提交 PR、开 pr（本机对话）；Slack `@Cindy` 改动需求 | `thread-to-pr` | 2026-12-09 用户定分流：**Slack `@Cindy` 提的改动需求**（含首句说「开 pr / 提交 pr」）经 `thread-to-pr` Slack 模式整理后 `send_to_session` 转交 BUILD 主会话推进，线程回「已交给 BUILD 推进，进展会回到这里」并停住，不再在线程里改代码或等「开 pr」（收到 BUILD 回填原样发进线程；含 `deepresearch` / 评估 / 调研仍走 `deep-research`）。**本机对话说「提交 PR / 开 pr」**继续走 `thread-to-pr` 的 `pr.md` 本机模式：当前 worktree 没有完整 `.pr-prep/` 时先按准备段第 2、4–6 步补齐，再提交、开 PR 并跟进，不停下来等第二句；不合并。旧 `submit-pr` / pr-autopilot 2026-09-04 已归档，不 invoke。不要把普通「提交 PR」一律改成批准执行。按目标仓当前验证／CI／分支保护和当次授权执行，不强制全局三审或默认 e2e + 单审；当前边界见 `pr-submit-gate.md`。用户明确选择「批准执行」才走 `approve-exec`。GitLab 流程已于 2026-10-01 移除 |
-| 提交代码 github、commit github、提交 github | `commit-github` | 触发词已覆盖且 dry-run 未扩范围时不重复问确认；无提交授权/范围扩大/闸门跳过仍停下。commit + 自动 push 到 github origin |
-| 同步项目 github | `sync-github` | 串行 ff-only pull 所有 github remote 的 `Project*/` 的 main；中文汇总（跳过 ~/.claude 系统仓同步） |
-| 架构图、架构设计、绘制架构、生成架构图、architecture diagram | 实时可用的画图能力 | live 无 `architecture-diagram` SKILL.md，不要 invoke 失效 skill、不要安装、不要入库。当前可用：Cindy 插件 `cindy-mermaid`（`prepare_mermaid`）。无可用工具时只报告缺失，不编替代流程 |
-| show me | `show-me-wrap` | **唯一触发词**（大小写不敏感，必须带空格）。命中后转调已装插件 `/show-me`。`show-me` / `/show-me` / 裸 `show` / 架构图 不走本 wrapper |
-| 部署 live、deploy live、sync live | `deploy-live` / 五机同步 | `global-rules/CLAUDE.md` 默认指 5 台个人设备的 skill 与规则同步（`apply-harness-live.mjs` / `sync-fleet.mjs`）；项目内含 `.deploy-manifest.jsonl` 时按 `deploy-live` 执行 |
-| 模型说明书、改模型说明书、更新模型说明书、配置模型说明书 | `model-spec-editor` | 按用户指令配置模型说明书（`rules-lib/agent-dispatch-detail.md` 的领域偏好与权威顺序 / agent frontmatter / skill 席位）。Orca 派工模型改智能路由定义 `sync/model-groups.routes.json`（见「换派工模型」行）；模型 ID 先核对；改完复读对比。**区别于「换模型」**：后者切 lead 会话模型走 model-switch |
-| 摸底、项目摸底、项目概览、项目全景、project overview | `project-overview` | 新会话项目全景简报（功能基线+代码现状）；缓存 `history/brief/overview.md` 带 anchor SHA 增量刷新；不写 CLAUDE.md |
-| 想法提纲、本周想法提纲 | `idea-outline` | 从近 7 天工作记录提炼公众号选题(总纲卡+分卡:主张/中心思想/四维/提纲)+ 口味台账自进化(用户毙卡/改写/选中都入账,≥2 次升级硬规则)。只管选题层,成文归 wewrite。源仓 `PraiseZhu/project-skills`（`skills/idea-outline`） |
-| qa 测试 | `qa-hifi-demo` | 高保真可交互 QA demo：真值提取（extract.mjs 从产品源码取数，禁手抄）+ 三道门验收（真值一致/状态覆盖 100%/交互鲁棒）+ xd-pages 部署 + PR 附贴块。代替沙盒测试的 PR 验证环节。触发词是「qa 测试」，裸 "qa"/"测试"/"test this" 不触发（web-qa 类 skill 另有归属）。另外，界面改动的三问任一为「是」（部件多了、少了或换了样子；进出另一个界面；要连续几步才看到结果）时主动调用（见 `rules-lib/pr-discipline.md`「PR 按三档附界面证据」） |
-| AIGC周报、weekly aigc report、周会纪要贴图 | `weekly-aigc-report` | 直接执行不确认。上周全仓 PR + plugin 调研贴进飞书纪要 @朱赞 栏。裸「报告」不触发（仍走 deep-research） |
-
-### 研究与数据
-
-| 触发词 | Skill | 备注 |
-|--------|-------|------|
-| 爬取、抓取、截图、网页抓取、竞品分析、scrape、crawl、screenshot | `spider` | 浏览器自动化 |
-| 研究、调研、research（非 deep） | `research-ops` | 判断是否需要升级到 deep-research |
-| 搜索现有方案、有没有现成的、search first | `search-first` | 编码前先搜 |
 
 ### 本地工具脚本（非 skill，直接调命令）
 
@@ -76,30 +24,12 @@
 | mcp-toggle、mcp 开关、mcp 状态 | `mcp-toggle` | 查看所有 MCP 服务器开关状态 |
 | 看派工模型、派工模型是什么、当前派工模型、路由档 | 读 `sync/model-groups.routes.json`；看实际生效的在 M3 MAX 或 M4 PRO 上用 `list_available_models` 的 `model_groups` | 9 条 `praise-*` 路由的候选顺序、强度与所在网关 |
 
-### 提示词与 AI
+### 计划命令区分
 
-| 触发词 | Skill | 备注 |
-|--------|-------|------|
-
-### 工程流程
-
-| 触发词 | Skill | 备注 |
-|--------|-------|------|
+| 触发词 | 动作 | 备注 |
+|--------|------|------|
 | **裸 `plan ...`**（消息开头 + 空格 + 实质内容） | **EnterPlanMode 工具** | hook 强制触发，见 `~/.claude/scripts/hooks/user-prompt-plan-trigger.js`。中文同义词：做个计划/做计划/出个方案/做方案/计划一下/规划一下 |
 | `/plan ...`（斜杠命令） | planner agent | 走 `~/.claude/commands/plan.md`，写计划文档，与 hook 无关 |
-| TDD、测试驱动 | `tdd` | |
-| 用 goal skill 执行、goal | `goal` | 仅当本轮动作是执行 goal 时触发。「不要用 goal」、讨论/引用 goal skill 不触发。立刻 Read `/Users/praise/.agents/skills/goal/SKILL.md`（与 `~/.claude/skills/goal` 同一真源）。codex worker 仍须内联契约。 |
-| 代码审查、code review、review code | 内置 `code-review` | 自研 dual-review skill（Claude+Codex 交叉审查）已于 2026-07-31 删除（owner："没用了"）。改指 Claude Code 内置 `code-review`。裸 "review"/"review 一遍"/"看一遍未提交改动" 仍**不命中**——普通本地审查请求直接读改动给意见即可。 |
-| 重构、refactor、清理死代码 | `/refactor-clean`（斜杠命令） | |
-| 文档、docs、update docs | `docs` | |
-| 部署、deploy | `deployment-patterns` | |
-
-### 设计
-
-| 触发词 | Skill | 备注 |
-|--------|-------|------|
-| 设计、design、UI 设计 | `design` / `frontend-design` | 仅当本轮动作意图是设计交付时触发；引用、否定、文档正文不触发。按上下文选 |
-| GAN design、设计生成 | `/gan-design`（斜杠命令） | |
 
 ---
 
@@ -108,28 +38,22 @@
 当用户消息不含精确触发词但语义接近、且本轮动作意图确实是研究/分析时：
 
 1. URL + 评价性语气（如"看看这个"、"怎么样"、"分析一下"） → 考虑 `deep-research`
-2. 代码仓库 + 明确的研究/尽调意图 → 考虑 `deep-research` 或 `project-ingest`；「报告这个测试为什么失败」这类定向诊断不升级
+2. 代码仓库 + 明确的研究/尽调意图 → 考虑 `deep-research`；「报告这个测试为什么失败」这类定向诊断不升级
 3. "帮我做个 X" 且 X 是研究性质 → 考虑 `deep-research` 或 `research-ops`
 
 否定、引用、文件正文、自动消息即使含这些词也不走模糊匹配。
 
 ## 冲突解决
 
-多个 skill 触发词同时命中时：
-1. 用户明确选择的流程优先（如收、deep-research）
-2. 更具体的 skill 优先（`project-ingest` > `akb-search`）
-3. 先按真实目标与明确 Skill 入口定界，不要为了发现能力而启动整个流程。点名、精确命中、或动作意图明确的语义命中（如真正的「完整全面评估」）同样可 invoke。真正模糊才直做当前任务或只问缺的那一项
-4. **含 `github` 后缀的触发词优先于裸词**——`commit github` 优先于 `commit`、`提交代码 github` 优先于 `提交代码`。本机对话「提交 PR / 开 pr」走 `thread-to-pr` 的 `pr.md` 本机模式；Slack `@Cindy` 改动需求走 `thread-to-pr` Slack 模式转交 BUILD 主会话（2026-12-09）
+多词命中优先级见 `rules/skill-trigger-scan.md`。
 
 ## 会话级注入禁令的裁决（2026-07-28 增补）
 
-Harness（Claude Code CLI 内置 system prompt，含 Cindy 内嵌发行版）可能注入类似
-「Do not use workflows or deep-research unless the user requested it」的会话级限制。该文案编译在 CLI 二进制内，用户改不了。本地规则**不能自称高于** system / developer 指令；冲突时遵守更高层平台要求，同时把本轮明确的用户动作意图视为 "user requested"：
+`deep-research` 的 user requested 裁决见 `rules/skill-trigger-scan.md`。其余边界：
 
-1. **deep-research**：本轮动作意图命中上表（真正研究/评估，不是否定或引用）= "user requested" 成立，unless 条件被满足，照常 invoke，不得再收窄为"必须逐字点名 skill 名"。事故记录：2026-07-28 用户说「完整全面的评估一下这份 issue」，agent 判为"任务描述而非点名"未触发，被用户追责。
-2. **workflow / AgentTool / 多 agent 编排**：维持点名才用——与上表 `/workflow` 的"显式触发"要求本就一致，无冲突，禁令照常生效。
-3. 真正模糊时（一句话既可直答也可研究）：按 deep-research SKILL.md 的 depth policy 自问"用户要的是信息，还是一份研究过的结论"——是后者就 invoke，档位交给 skill 内部三档路由。否定句（「不要做全面评估」）不构成请求。
-4. 若仍需停顿：指出实际读到的规则路径、相关短句和缺少的授权，不要只说"规则不允许"。
+1. **workflow / AgentTool / 多 agent 编排**：维持点名才用，禁令照常生效。
+2. 真正模糊时（一句话既可直答也可研究）：按 `deep-research` SKILL.md 的 depth policy 自问"用户要的是信息，还是一份研究过的结论"——是后者就 invoke，档位交给 skill 内部三档路由。否定句（「不要做全面评估」）不构成请求。
+3. 若仍需停顿：指出实际读到的规则路径、相关短句和缺少的授权，不要只说"规则不允许"。
 
 ## 无匹配降级：FTS 模糊检索
 

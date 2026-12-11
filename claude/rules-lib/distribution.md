@@ -24,23 +24,7 @@
 | 归档 | `archive/projects/` |
 | 新项目 | `new-project` skill → `projects/Project <Codename>/`（**不是**根级 `Project <Name>/`） |
 
-## 违规会被 hook 拦截
-
-`workspace-root-guard.js`（PreToolUse，拦 Write/Edit/MultiEdit/NotebookEdit/Bash）。
-回归测试：`node ~/AI-Agent/Claude/capabilities/source/hooks/workspace-root-guard.test.mjs`（条数以输出为准）。注意：settings.json 注册的运行时版本在 `~/.claude/scripts/hooks/`，与源码版 `capabilities/source/hooks/` 不一定相同；改 hook 后两边都要核对。
-
-绕过：`WORKSPACE_GUARD_OVERRIDE=1`（另接受 `CLAUDE_SKILL_BYPASS_ROOT` / `CLAUDE_INTERNAL_BYPASS`）。
-
-### 已知局限（如实声明）
-
-Write/Edit 侧判定可靠（结构化 `file_path`）。Bash 侧是字符串扫描，两个方向都不完备：
-
-- **漏**：变量拼路径（`D=~/AI-Agent; mkdir $D/x`）、`$(...)` 拼接、`python -c "open(...,'w')"` 这类解释器内写入，测不到。
-- **假阳性**：命令文本里**提及** `~/AI-Agent/<不存在的顶层项>` 且命令带写动词/重定向时会被拦，即使那个路径只是文档里的例子。遇到就加 `WORKSPACE_GUARD_OVERRIDE=1`，或把路径写成描述性形式（`<AI-Agent 根>/xxx`）。
-
 ## 五机同步与链接（m1-max / m2-air / m4-pro / m3max / praise-playstation，2026-11-22 更新）
-
-Syncthing 与旧 `com.claude.skill-rule-backup` LaunchAgent 已于 2026-11-22 在全部设备退役卸载，严禁重新创建 `.stfolder`、`.stignore` 或恢复 Syncthing。
 
 跨设备工作习惯与工作区由 `m4-pro` 上的 Cindy 伙伴**「工作台同步管家」**（每日 06:30 / 18:30，三段式「采集 → 对账与备份 → 分发」）统一同步全部 5 台个人设备（Linux 网关只装配服务账号的规则与技能，见下方）：
 

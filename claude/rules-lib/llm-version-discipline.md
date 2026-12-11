@@ -51,34 +51,3 @@ python -m scripts.toolbox.lock_models snapshot
 git add config/model-digests.json
 git commit -m "chore(akb): lock models after upgrade <model-name>"
 ```
-
-## AKB pipeline 启动时的强制校验
-
-`scripts/main.py` 每次入口先跑：
-
-```bash
-python -m scripts.toolbox.lock_models verify --strict
-```
-
-漂移 → 拒启 + 飞书告警 + 提示 `如确认升级合法，跑 snapshot 重锁`。
-
-## 周抽样自动巡检
-
-`com.akb.curator-daily` 之前接 `sample_check`：
-
-- 时机：每周日 09:00（curator 之前）
-- 命令：`python -m scripts.toolbox.sample_check --n 10`
-- 退码 ≠ 0 → 飞书告警；连续 2 周 → unload 受影响管线 + 升级到 alert 级
-
-## 例外：紧急回滚
-
-发现新模型质量崩塌时，可跳过本流程直接：
-
-1. 切回 lock 文件中记录的旧 ggufs / 旧 ollama 版本
-2. 重启 llama-swap
-3. 事后 24h 内补抽样 + 重新 snapshot
-
-## 与 plan 的关联
-
-源自 `~/.claude/plans/gemma4-26b-llm-snuggly-crab.md` 阶段 6 防自动升级护栏。
-backend 04-24 切到 litellm/llama-swap 后，本规则同时覆盖 ollama digest + GGUF 文件 + llama-swap 配置三层。
