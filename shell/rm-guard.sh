@@ -81,12 +81,16 @@ else
       _had_oldpwd=1
       _old_oldpwd="$OLDPWD"
     fi
-    if [ -n "$_old_pwd" ] && [ -d "$_old_pwd" ]; then
+    if [ -n "$_old_pwd" ] && [ -d "$_old_pwd" ] && [ -x "$_old_pwd" ]; then
       if builtin cd -P -- "$_in" >/dev/null 2>&1; then
         _RM_GUARD_CD_OUT="$PWD"
-        builtin cd -L -- "$_old_pwd" >/dev/null 2>&1 \
-          || builtin cd -P -- "$_old_pwd" >/dev/null 2>&1 \
-          || true
+        if ! builtin cd -L -- "$_old_pwd" >/dev/null 2>&1 \
+          && ! builtin cd -P -- "$_old_pwd" >/dev/null 2>&1; then
+          _rmg_fatal=1
+          _RM_GUARD_CD_OUT=""
+          printf '[rm-guard] 拒绝执行：无法切回原工作目录 %s，已中止以防误删\n' "$_old_pwd" >&2
+          return 2
+        fi
         if [ "$_had_oldpwd" -eq 1 ]; then
           OLDPWD="$_old_oldpwd"
         else
@@ -261,14 +265,17 @@ _rm_guard_resolve_physical() {
     done
 
     # Existing directory (including symlink to directory): resolves symlinks and `..` in kernel order.
-    if [ -d "$cur" ] && _rm_guard_cd_pwd_p "$cur"; then
-      resolved_dir="$_RM_GUARD_CD_OUT"
-      if [ -n "$suffix" ]; then
-        _rm_guard_norm_lexical "${resolved_dir%/}/$suffix"
-      else
-        _rm_guard_norm_lexical "$resolved_dir"
+    if [ -d "$cur" ]; then
+      if _rm_guard_cd_pwd_p "$cur"; then
+        resolved_dir="$_RM_GUARD_CD_OUT"
+        if [ -n "$suffix" ]; then
+          _rm_guard_norm_lexical "${resolved_dir%/}/$suffix"
+        else
+          _rm_guard_norm_lexical "$resolved_dir"
+        fi
+        return 0
       fi
-      return 0
+      [ "${_rmg_fatal:-0}" -ne 0 ] && return 1
     fi
 
     # Symlink to non-directory or dangling symlink: follow readlink target.
@@ -303,6 +310,7 @@ _rm_guard_resolve_physical() {
       if _rm_guard_cd_pwd_p "$parent"; then
         resolved_dir="$_RM_GUARD_CD_OUT"
       else
+        [ "${_rmg_fatal:-0}" -ne 0 ] && return 1
         resolved_dir="$parent"
       fi
       if [ -n "$suffix" ]; then
@@ -410,7 +418,8 @@ _rm_guard_init_ctx() {
     _rm_guard_norm_lexical "$HOME"
     _rmg_home_logical="$_RM_GUARD_RESULT"
     if [ -n "$_rmg_home_logical" ]; then
-      _rm_guard_resolve_physical "$_rmg_home_logical"
+      _rm_guard_resolve_physical "$_rmg_home_logical" || return 1
+      if [ "${_rmg_fatal:-0}" -ne 0 ]; then return 1; fi
       _rmg_home_physical="$_RM_GUARD_RESULT"
     fi
     if [ -n "$_rmg_home_logical" ] && [ "$_rmg_home_logical" != "/" ]; then
@@ -568,7 +577,8 @@ _rm_guard_check_one() {
           printf '[rm-guard] 拒绝删除受保护路径（家目录第一层 %s）：%s\n' "$raw_abs" "$raw" >&2
           return 1
         fi
-        _rm_guard_resolve_physical "$raw_parent"
+        _rm_guard_resolve_physical "$raw_parent" || return 1
+        if [ "${_rmg_fatal:-0}" -ne 0 ]; then return 1; fi
         resolved_parent="$_RM_GUARD_RESULT"
         _rmg_cache_p_in="$raw_parent"
         _rmg_cache_p_out="$resolved_parent"
@@ -605,7 +615,8 @@ _rm_guard_check_one() {
     fi
   fi
 
-  _rm_guard_resolve_physical "$raw_abs"
+  _rm_guard_resolve_physical "$raw_abs" || return 1
+  if [ "${_rmg_fatal:-0}" -ne 0 ]; then return 1; fi
   phys="$_RM_GUARD_RESULT"
   if [ "$phys" != "$lex" ] && [ "$phys" != "$parent_phys_child" ]; then
     _rm_guard_check_cand "$phys" "$raw" || return 1
@@ -625,6 +636,7 @@ rm_guard_check() {
   local _RM_GUARD_RESULT=""
   local _RM_GUARD_REASON=""
   local _RM_GUARD_CD_OUT=""
+  local _rmg_fatal=0
   local _rmg_home_logical="" _rmg_home_physical=""
   local _rmg_home_logical_lc="" _rmg_home_physical_lc=""
   local _rmg_home_lc_ready=0
@@ -637,7 +649,8 @@ rm_guard_check() {
   local _rmg_cache_lc_in="" _rmg_cache_lc_out=""
   local raw=""
 
-  _rm_guard_init_ctx
+  _rm_guard_init_ctx || return 1
+  if [ "$_rmg_fatal" -ne 0 ]; then return 1; fi
 
   for raw in "$@"; do
     _rm_guard_check_one "$raw" || return 1
@@ -659,6 +672,7 @@ rm() {
   local _RM_GUARD_RESULT=""
   local _RM_GUARD_REASON=""
   local _RM_GUARD_CD_OUT=""
+  local _rmg_fatal=0
   local _rmg_home_logical="" _rmg_home_physical=""
   local _rmg_home_logical_lc="" _rmg_home_physical_lc=""
   local _rmg_home_lc_ready=0
@@ -697,7 +711,8 @@ rm() {
       fi
     fi
     if [ "$ctx_ready" -eq 0 ]; then
-      _rm_guard_init_ctx
+      _rm_guard_init_ctx || return 1
+  if [ "$_rmg_fatal" -ne 0 ]; then return 1; fi
       ctx_ready=1
     fi
     _rm_guard_check_one "$arg" || return 1

@@ -284,6 +284,86 @@ for (const shellBin of getShellsToTest()) {
     assertFakeHomeIntact(fakeHome);
   });
 
+  test(`[${shellBin}] preserves pwd -P, PWD, and OLDPWD across multiple rm calls and never drifts out of chmod 000 cwd`, (t) => {
+    const { fakeHome, outsideDir } = createSandbox(t);
+
+    // 1) Normal scenario: multiple rm calls (allowed relative, allowed absolute, rejected HOME) preserve pwd -P, PWD, OLDPWD
+    const prevDir = join(fakeHome, 'a', 'prev');
+    const workDir = join(fakeHome, 'a', 'work');
+    mkdirSync(prevDir, { recursive: true });
+    mkdirSync(workDir, { recursive: true });
+    writeFileSync(join(workDir, 'd1.txt'), '1\n', 'utf8');
+    writeFileSync(join(workDir, 'd2.txt'), '2\n', 'utf8');
+    writeFileSync(join(workDir, 'd3.txt'), '3\n', 'utf8');
+
+    const multiScript = [
+      'cd "$PREV_DIR"',
+      'cd "$WORK_DIR"',
+      'BEFORE_PWDP="$(pwd -P)"',
+      'BEFORE_PWD="$PWD"',
+      'BEFORE_OLDPWD="$OLDPWD"',
+      'rm -f d1.txt',
+      'rm -f "$WORK_DIR/d2.txt"',
+      'if rm -rf "$HOME" 2>/dev/null; then exit 99; fi',
+      'rm -f d3.txt',
+      'test "$(pwd -P)" = "$BEFORE_PWDP" || exit 91',
+      'test "$PWD" = "$BEFORE_PWD" || exit 92',
+      'test "$OLDPWD" = "$BEFORE_OLDPWD" || exit 93',
+    ].join('\n');
+
+    const multiRes = runWithGuard(shellBin, multiScript, {
+      fakeHome,
+      cwd: outsideDir,
+      extraEnv: { PREV_DIR: prevDir, WORK_DIR: workDir },
+    });
+    assert.equal(multiRes.status, 0, `${shellBin} multi-rm PWD/OLDPWD check failed: stdout=${multiRes.stdout} stderr=${multiRes.stderr}`);
+    assert.equal(existsSync(join(workDir, 'd1.txt')), false);
+    assert.equal(existsSync(join(workDir, 'd2.txt')), false);
+    assert.equal(existsSync(join(workDir, 'd3.txt')), false);
+    assertFakeHomeIntact(fakeHome);
+
+    // 2) Unsearchable cwd (chmod 000): guard must fall back to subshell without drifting cwd or deleting decoy files
+    if (process.platform !== 'win32') {
+      const lockedDir = join(fakeHome, 'a', 'locked-cwd');
+      mkdirSync(lockedDir, { recursive: true });
+      t.after(() => {
+        try { chmodSync(lockedDir, 0o755); } catch {}
+      });
+      writeFileSync(join(lockedDir, 'decoy.txt'), 'in-locked\n', 'utf8');
+      writeFileSync(join(fakeHome, 'decoy.txt'), 'in-home\n', 'utf8');
+      writeFileSync(join(fakeHome, 'a', 'decoy.txt'), 'in-a\n', 'utf8');
+      writeFileSync(join(outsideDir, 'decoy.txt'), 'in-outside\n', 'utf8');
+
+      const lockedScript = [
+        'cd "$PREV_DIR"',
+        'cd "$LOCKED_DIR"',
+        'BEFORE_PWDP="$(pwd -P)"',
+        'BEFORE_PWD="$PWD"',
+        'BEFORE_OLDPWD="$OLDPWD"',
+        'chmod 000 "$LOCKED_DIR"',
+        'rm -f decoy.txt 2>/dev/null || true',
+        'if rm -rf "$HOME" 2>/dev/null; then chmod 755 "$LOCKED_DIR"; exit 99; fi',
+        'chmod 755 "$LOCKED_DIR"',
+        'AFTER_PWDP="$(pwd -P)"',
+        'test "$AFTER_PWDP" = "$BEFORE_PWDP" || exit 94',
+        'test "$PWD" = "$BEFORE_PWD" || exit 95',
+        'test "$OLDPWD" = "$BEFORE_OLDPWD" || exit 96',
+      ].join('\n');
+
+      const lockedRes = runWithGuard(shellBin, lockedScript, {
+        fakeHome,
+        cwd: outsideDir,
+        extraEnv: { PREV_DIR: prevDir, LOCKED_DIR: lockedDir },
+      });
+      assert.equal(lockedRes.status, 0, `${shellBin} chmod 000 cwd check failed: stdout=${lockedRes.stdout} stderr=${lockedRes.stderr}`);
+      assert.equal(readFileSync(join(lockedDir, 'decoy.txt'), 'utf8'), 'in-locked\n', 'lockedDir/decoy.txt must not be deleted');
+      assert.equal(readFileSync(join(fakeHome, 'decoy.txt'), 'utf8'), 'in-home\n', 'fakeHome/decoy.txt must not be deleted');
+      assert.equal(readFileSync(join(fakeHome, 'a', 'decoy.txt'), 'utf8'), 'in-a\n', 'fakeHome/a/decoy.txt must not be deleted');
+      assert.equal(readFileSync(join(outsideDir, 'decoy.txt'), 'utf8'), 'in-outside\n', 'outsideDir/decoy.txt must not be deleted');
+      assertFakeHomeIntact(fakeHome);
+    }
+  });
+
   test(`[${shellBin}] rejects case-variant HOME paths on Windows Git Bash (MSYSTEM) and macOS`, (t) => {
     const { sandbox, fakeHome, outsideDir } = createSandbox(t);
 
