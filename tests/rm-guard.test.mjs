@@ -118,6 +118,8 @@ for (const shellBin of getShellsToTest()) {
       'rm -rf "$REL_LINK_TO_HOME"',
       'rm -rf "$LINK_TO_SUB/.."',
       'rm -rf ~/first-level-link',
+      'rm -rf "$LINK_TO_HOME/first-level-link"',
+      'cd "$LINK_TO_HOME" && rm -rf first-level-link',
       'rm -rf ~/a/b "$HOME"',
     ];
 
@@ -222,6 +224,82 @@ for (const shellBin of getShellsToTest()) {
     assert.equal(res.status, 0, `${shellBin} alias + set -eu failed: stdout=${res.stdout} stderr=${res.stderr}`);
     assert.match(res.stdout, /function/);
     assert.equal(existsSync(join(fakeHome, 'a', 'file.txt')), false);
+    assertFakeHomeIntact(fakeHome);
+  });
+
+  test(`[${shellBin}] resists noisy cd() wrappers and zsh chpwd hooks without breaking symlink protection`, (t) => {
+    const { fakeHome, outsideDir } = createSandbox(t);
+    const linkToHome = join(outsideDir, 'link-to-home');
+    symlinkSync(fakeHome, linkToHome);
+
+    const hookSetup = shellBin === 'zsh'
+      ? 'chpwd() { echo "NOISY_CHPWD:$PWD"; }\ncd() { builtin cd "$@"; echo "NOISY_CD:$PWD"; }'
+      : 'cd() { builtin cd "$@"; echo "NOISY_CD:$PWD"; }';
+
+    const script = [
+      hookSetup,
+      'rm -rf "$LINK_TO_HOME/Library"',
+    ].join('\n');
+
+    const res = runWithGuard(shellBin, script, {
+      fakeHome,
+      cwd: outsideDir,
+      extraEnv: { LINK_TO_HOME: linkToHome },
+    });
+    assert.equal(res.status, 1, `${shellBin} must still reject under noisy cd/chpwd; stdout=${res.stdout} stderr=${res.stderr}`);
+    assert.match(res.stderr, /拒绝/);
+    assert.equal(res.stdout.includes('NOISY_CD'), false, 'rm guard must not invoke user cd() wrapper');
+    assert.equal(res.stdout.includes('NOISY_CHPWD'), false, 'rm guard must not trigger zsh chpwd hook');
+    assertFakeHomeIntact(fakeHome);
+  });
+
+  test(`[${shellBin}] rejects case-variant HOME paths on Windows Git Bash (MSYSTEM) and macOS`, (t) => {
+    const { sandbox, fakeHome, outsideDir } = createSandbox(t);
+
+    // 1) Pure check under simulated Windows Git Bash (MSYSTEM=MINGW64)
+    const winFakeHome = '/c/Users/PraiseTestUser';
+    for (const bad of [
+      '/C/Users/PraiseTestUser',
+      '/c/users/praisetestuser',
+      'C:/users/praisetestuser',
+      'C:\\Users\\PRAISETESTUSER\\Desktop',
+      '/C/users/praisetestuser/Library',
+    ]) {
+      const res = runWithGuard(shellBin, 'rm_guard_check "$TARGET"', {
+        fakeHome: winFakeHome,
+        cwd: outsideDir,
+        extraEnv: { MSYSTEM: 'MINGW64', TARGET: bad },
+      });
+      assert.equal(res.status, 1, `${shellBin} MSYSTEM rm_guard_check(${bad}) must reject`);
+      assert.match(res.stderr, /拒绝/);
+    }
+    for (const ok of ['C:/users/praisetestuser/a/b', '/c/Users/OtherUser/x']) {
+      const res = runWithGuard(shellBin, 'rm_guard_check "$TARGET"', {
+        fakeHome: winFakeHome,
+        cwd: outsideDir,
+        extraEnv: { MSYSTEM: 'MINGW64', TARGET: ok },
+      });
+      assert.equal(res.status, 0, `${shellBin} MSYSTEM rm_guard_check(${ok}) must allow; stderr=${res.stderr}`);
+    }
+
+    // 2) Real case-insensitive FS check on macOS using mixed-case fake HOME inside sandbox
+    if (process.platform === 'darwin') {
+      const caseHome = join(sandbox, 'CaseHome');
+      mkdirSync(join(caseHome, 'Library'), { recursive: true });
+      writeFileSync(join(caseHome, 'Library', 'keep.txt'), 'ok\n', 'utf8');
+      const lowerCaseHome = join(sandbox, 'casehome');
+
+      for (const target of [lowerCaseHome, join(lowerCaseHome, 'Library')]) {
+        const res = runWithGuard(shellBin, 'rm -rf "$TARGET"', {
+          fakeHome: caseHome,
+          cwd: outsideDir,
+          extraEnv: { TARGET: target },
+        });
+        assert.equal(res.status, 1, `${shellBin} darwin case-variant (${target}) must reject`);
+        assert.match(res.stderr, /拒绝/);
+        assert.equal(existsSync(join(caseHome, 'Library', 'keep.txt')), true, 'CaseHome/Library/keep.txt must remain intact');
+      }
+    }
     assertFakeHomeIntact(fakeHome);
   });
 }
