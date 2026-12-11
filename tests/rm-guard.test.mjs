@@ -230,6 +230,112 @@ for (const shellBin of getShellsToTest()) {
     assertFakeHomeIntact(fakeHome);
   });
 
+  test(`[${shellBin}] mv refuses moving HOME first-level entries (sources) and replacing existing first-level entries`, (t) => {
+    const { fakeHome, outsideDir } = createSandbox(t);
+    const linkToHome = join(outsideDir, 'link-to-home');
+    symlinkSync(fakeHome, linkToHome);
+    writeFileSync(join(outsideDir, 'keep.txt'), 'outside-version\n', 'utf8');
+    mkdirSync(join(fakeHome, 'probe'), { recursive: true });
+
+    const cases = [
+      'mv ~/Library "$OUTSIDE/moved-lib"',
+      'mv "$HOME/Desktop" "$OUTSIDE/"',
+      'mv "$HOME/keep.txt" "$OUTSIDE/moved.txt"',
+      'mv -f -- ~/Library "$OUTSIDE/moved-lib"',
+      'mv "$HOME/probe" "$OUTSIDE/"',
+      'mv "$HOME" "$OUTSIDE/moved-home"',
+      'mv "$LINK_TO_HOME/Library" "$OUTSIDE/moved-lib"',
+      'cd "$HOME" && mv Desktop "$OUTSIDE/"',
+      'mv ~/a/b ~/Library "$OUTSIDE/"',
+      'mv -t "$OUTSIDE" ~/Library',
+      // Destination side: the entry that would be replaced already exists in HOME.
+      'mv "$OUTSIDE/keep.txt" ~',
+      'mv "$OUTSIDE/keep.txt" "$HOME/keep.txt"',
+      'mv -T "$OUTSIDE/keep.txt" ~/keep.txt',
+    ];
+    for (const cmd of cases) {
+      const res = runWithGuard(shellBin, cmd, {
+        fakeHome,
+        cwd: outsideDir,
+        extraEnv: { OUTSIDE: outsideDir, LINK_TO_HOME: linkToHome },
+      });
+      assert.equal(res.status, 1, `${shellBin} (${cmd}) must exit 1; stdout=${res.stdout} stderr=${res.stderr}`);
+      assert.match(res.stderr, /拒绝(移走|覆盖)受保护路径/, `${shellBin} (${cmd}) stderr must explain refusal`);
+      assertFakeHomeIntact(fakeHome);
+      assert.equal(existsSync(join(fakeHome, 'probe')), true, `${shellBin} (${cmd}) ~/probe must stay`);
+      assert.equal(existsSync(join(fakeHome, 'a', 'b', 'nested.txt')), true, `${shellBin} (${cmd}) earlier safe source must not move`);
+      assert.equal(readFileSync(join(outsideDir, 'keep.txt'), 'utf8'), 'outside-version\n', `${shellBin} (${cmd}) source outside must stay`);
+    }
+  });
+
+  test(`[${shellBin}] cp refuses overwriting HOME first-level entries`, (t) => {
+    const { fakeHome, outsideDir } = createSandbox(t);
+    const linkToHome = join(outsideDir, 'link-to-home');
+    symlinkSync(fakeHome, linkToHome);
+    const src = join(outsideDir, 'src.txt');
+    writeFileSync(src, 'attacker\n', 'utf8');
+    writeFileSync(join(outsideDir, 'keep.txt'), 'outside-version\n', 'utf8');
+    mkdirSync(join(outsideDir, 'Library'), { recursive: true });
+    writeFileSync(join(outsideDir, 'Library', 'keep-lib.txt'), 'outside-lib\n', 'utf8');
+
+    const cases = [
+      'cp "$SRC" ~/keep.txt',
+      'cp -f "$SRC" "$HOME/keep.txt"',
+      'cp "$SRC" "$LINK_TO_HOME/keep.txt"',
+      'cd "$HOME" && cp "$SRC" keep.txt',
+      'cp "$OUTSIDE/keep.txt" ~',
+      'cp "$OUTSIDE/keep.txt" "$HOME/"',
+      'cp -R "$OUTSIDE/Library" ~/',
+    ];
+    for (const cmd of cases) {
+      const res = runWithGuard(shellBin, cmd, {
+        fakeHome,
+        cwd: outsideDir,
+        extraEnv: { SRC: src, OUTSIDE: outsideDir, LINK_TO_HOME: linkToHome },
+      });
+      assert.equal(res.status, 1, `${shellBin} (${cmd}) must exit 1; stdout=${res.stdout} stderr=${res.stderr}`);
+      assert.match(res.stderr, /拒绝覆盖受保护路径/, `${shellBin} (${cmd}) stderr must explain refusal`);
+      assertFakeHomeIntact(fakeHome);
+      assert.equal(existsSync(join(fakeHome, 'Library', 'keep-lib.txt')), true);
+      assert.equal(readFileSync(join(fakeHome, 'Library', 'keep-lib.txt'), 'utf8'), 'lib-sentinel\n');
+    }
+  });
+
+  test(`[${shellBin}] mv and cp still allow second-level HOME paths, new entries, and outside paths`, (t) => {
+    const { fakeHome, outsideDir } = createSandbox(t);
+    const src = join(outsideDir, 'src.txt');
+    writeFileSync(src, 'fresh\n', 'utf8');
+    const env = { SRC: src, OUTSIDE: outsideDir };
+
+    const allowed = [
+      ['mv ~/a/file.txt "$OUTSIDE/moved.txt"', () => readFileSync(join(outsideDir, 'moved.txt'), 'utf8') === 'sub-file\n'],
+      ['cp "$SRC" ~/a/b/nested.txt', () => readFileSync(join(fakeHome, 'a', 'b', 'nested.txt'), 'utf8') === 'fresh\n'],
+      ['cp "$SRC" ~/Desktop/', () => readFileSync(join(fakeHome, 'Desktop', 'src.txt'), 'utf8') === 'fresh\n'],
+      ['mv "$OUTSIDE/moved.txt" ~/Library/', () => existsSync(join(fakeHome, 'Library', 'moved.txt'))],
+      ['cp "$SRC" "$OUTSIDE/copy.txt"', () => existsSync(join(outsideDir, 'copy.txt'))],
+      ['mv "$OUTSIDE/copy.txt" "$OUTSIDE/renamed.txt"', () => existsSync(join(outsideDir, 'renamed.txt'))],
+      ['cp "$SRC" ~/new-first-level.txt', () => existsSync(join(fakeHome, 'new-first-level.txt'))],
+      ['mv "$OUTSIDE/renamed.txt" ~', () => existsSync(join(fakeHome, 'renamed.txt'))],
+    ];
+    for (const [cmd, check] of allowed) {
+      const res = runWithGuard(shellBin, cmd, { fakeHome, cwd: outsideDir, extraEnv: env });
+      assert.equal(res.status, 0, `${shellBin} (${cmd}) must be allowed; stderr=${res.stderr}`);
+      assert.equal(res.stderr, '', `${shellBin} (${cmd}) must not print a refusal`);
+      assert.ok(check(), `${shellBin} (${cmd}) did not take effect`);
+    }
+    assertFakeHomeIntact(fakeHome);
+
+    // No-arg calls behave like the real commands.
+    for (const name of ['mv', 'cp']) {
+      const sys = spawnSync(shellBin, ['-c', `command ${name}`], { encoding: 'utf8' });
+      const guarded = runWithGuard(shellBin, name, { fakeHome, cwd: outsideDir });
+      assert.equal(guarded.status, sys.status, `${shellBin} bare ${name} must match the system exit code`);
+    }
+    const typeRes = runWithGuard(shellBin, 'type mv; type cp', { fakeHome, cwd: outsideDir });
+    assert.match(typeRes.stdout, /mv is a (shell )?function/);
+    assert.match(typeRes.stdout, /cp is a (shell )?function/);
+  });
+
   test(`[${shellBin}] handles pre-existing rm alias and strict set -eu cleanly`, (t) => {
     const { fakeHome, outsideDir } = createSandbox(t);
     const script = [

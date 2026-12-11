@@ -1,10 +1,17 @@
 # shell/rm-guard.sh
-# Cross-shell (zsh + bash 3.2+ / Git Bash) safeguard for `rm`.
+# Cross-shell (zsh + bash 3.2+ / Git Bash) safeguard for `rm`, `mv` and `cp`.
 # Blocks deleting `$HOME`, any direct first-level entry under `$HOME`, or `/`.
+# `mv` is refused when any source resolves to one of those paths (moving it away), and `mv` / `cp` are
+# refused when the path they would replace already exists and resolves to one of those paths
+# (e.g. `cp x ~/.zshrc`; `mv x ~` when `~/x` already exists). Creating new entries and second-level
+# paths (`mv x ~/Downloads/`) stay allowed. Same path rules as `rm` (symlinks, case, firmlinks).
 #
-# 注意：本守卫只防手滑误删，不防故意绕过（`command rm`、`/bin/rm` 等绝对路径仍可直接调用）。
+# 注意：本守卫只防手滑误删，不防故意绕过（`command rm`、`command mv`、`command cp`、`/bin/rm` 等
+# 绝对路径仍可直接调用）；也拦不到 shell 重定向 `>` 覆盖写入。mv、cp 不设逃生口，与 rm 一致。
 
 unalias rm 2>/dev/null || true
+unalias mv 2>/dev/null || true
+unalias cp 2>/dev/null || true
 
 _rm_guard_is_win_bash() {
   [ -n "${MSYSTEM:-}" ] && return 0
@@ -476,12 +483,12 @@ _rm_guard_check_cand() {
   [ -n "$cand" ] || return 0
 
   if _rm_guard_match_protected "$cand" "$_rmg_home_logical"; then
-    printf '[rm-guard] 拒绝删除受保护路径（%s）：%s\n' "$_RM_GUARD_REASON" "$raw" >&2
+    printf '[rm-guard] 拒绝%s受保护路径（%s）：%s\n' "${_rmg_verb:-删除}" "$_RM_GUARD_REASON" "$raw" >&2
     return 1
   fi
   if [ "$_rmg_home_physical" != "$_rmg_home_logical" ] \
     && _rm_guard_match_protected "$cand" "$_rmg_home_physical"; then
-    printf '[rm-guard] 拒绝删除受保护路径（%s）：%s\n' "$_RM_GUARD_REASON" "$raw" >&2
+    printf '[rm-guard] 拒绝%s受保护路径（%s）：%s\n' "${_rmg_verb:-删除}" "$_RM_GUARD_REASON" "$raw" >&2
     return 1
   fi
 
@@ -507,7 +514,7 @@ _rm_guard_check_cand() {
 
       if [ "$parent_lc" = "$_rmg_home_logical_lc" ] || [ "$parent_lc" = "$_rmg_home_physical_lc" ]; then
         _RM_GUARD_REASON="家目录第一层 $cand"
-        printf '[rm-guard] 拒绝删除受保护路径（%s）：%s\n' "$_RM_GUARD_REASON" "$raw" >&2
+        printf '[rm-guard] 拒绝%s受保护路径（%s）：%s\n' "${_rmg_verb:-删除}" "$_RM_GUARD_REASON" "$raw" >&2
         return 1
       fi
 
@@ -518,7 +525,7 @@ _rm_guard_check_cand() {
         cand_lc="${parent_lc%/}/$base_lc"
         if _rm_guard_match_protected "$cand_lc" "$_rmg_home_logical_lc" \
           || { [ "$_rmg_home_physical_lc" != "$_rmg_home_logical_lc" ] && _rm_guard_match_protected "$cand_lc" "$_rmg_home_physical_lc"; }; then
-          printf '[rm-guard] 拒绝删除受保护路径（%s）：%s\n' "$_RM_GUARD_REASON" "$raw" >&2
+          printf '[rm-guard] 拒绝%s受保护路径（%s）：%s\n' "${_rmg_verb:-删除}" "$_RM_GUARD_REASON" "$raw" >&2
           return 1
         fi
       fi
@@ -533,20 +540,20 @@ _rm_guard_check_ef() {
   [ -n "$p" ] || return 0
 
   if [ "$p" -ef "/" ]; then
-    printf '[rm-guard] 拒绝删除受保护路径（根目录 /）：%s\n' "$raw" >&2
+    printf '[rm-guard] 拒绝%s受保护路径（根目录 /）：%s\n' "${_rmg_verb:-删除}" "$raw" >&2
     return 1
   fi
 
   if [ -n "$_rmg_home_physical" ] && [ "$_rmg_home_physical" != "/" ]; then
     if [ "$p" -ef "$_rmg_home_physical" ]; then
-      printf '[rm-guard] 拒绝删除受保护路径（家目录 %s）：%s\n' "$_rmg_home_physical" "$raw" >&2
+      printf '[rm-guard] 拒绝%s受保护路径（家目录 %s）：%s\n' "${_rmg_verb:-删除}" "$_rmg_home_physical" "$raw" >&2
       return 1
     fi
     if [ "$p" != "/" ]; then
       par="${p%/*}"
       [ -n "$par" ] || par="/"
       if [ "$par" -ef "$_rmg_home_physical" ]; then
-        printf '[rm-guard] 拒绝删除受保护路径（家目录第一层 %s）：%s\n' "$p" "$raw" >&2
+        printf '[rm-guard] 拒绝%s受保护路径（家目录第一层 %s）：%s\n' "${_rmg_verb:-删除}" "$p" "$raw" >&2
         return 1
       fi
     fi
@@ -578,7 +585,7 @@ _rm_guard_check_one() {
       else
         if [ -n "$_rmg_home_physical" ] && [ "$_rmg_home_physical" != "/" ] \
           && [ "$raw_parent" -ef "$_rmg_home_physical" ]; then
-          printf '[rm-guard] 拒绝删除受保护路径（家目录第一层 %s）：%s\n' "$raw_abs" "$raw" >&2
+          printf '[rm-guard] 拒绝%s受保护路径（家目录第一层 %s）：%s\n' "${_rmg_verb:-删除}" "$raw_abs" "$raw" >&2
           return 1
         fi
         _rm_guard_resolve_physical "$raw_parent" || return 1
@@ -590,7 +597,7 @@ _rm_guard_check_one() {
 
       if [ -n "$_rmg_home_physical" ] && [ "$_rmg_home_physical" != "/" ] \
         && [ "$raw_abs" -ef "$_rmg_home_physical" ]; then
-        printf '[rm-guard] 拒绝删除受保护路径（家目录 %s）：%s\n' "$_rmg_home_physical" "$raw" >&2
+        printf '[rm-guard] 拒绝%s受保护路径（家目录 %s）：%s\n' "${_rmg_verb:-删除}" "$_rmg_home_physical" "$raw" >&2
         return 1
       fi
 
@@ -723,4 +730,196 @@ rm() {
   done
 
   command rm "$@"
+}
+
+# _rm_guard_long_is <arg> <full option> <min length>: 0 when arg is the option or an accepted abbreviation.
+_rm_guard_long_is() {
+  case "$2" in
+    "$1"*) [ "${#1}" -ge "$3" ] && return 0 ;;
+  esac
+  return 1
+}
+
+# _rm_guard_mv_cp_into <dir as absolute raw path> <source operand>
+# Refuse when `<dir>/<basename of source>` already exists and is protected (it would be replaced).
+_rm_guard_mv_cp_into() {
+  local dir="$1" src="" base="" eff=""
+  _rm_guard_norm_win_path "$2"
+  src="$_RM_GUARD_RESULT"
+  while :; do
+    case "$src" in
+      /) break ;;
+      */) src="${src%/}" ;;
+      *) break ;;
+    esac
+  done
+  base="${src##*/}"
+  case "$base" in
+    ""|.|..) return 0 ;;
+  esac
+  eff="${dir%/}/$base"
+  if [ -e "$eff" ] || [ -L "$eff" ]; then
+    _rmg_verb="覆盖"
+    _rm_guard_check_one "$eff" || return 1
+  fi
+  return 0
+}
+
+# _rm_guard_mv_cp mv|cp [args...]
+# mv: refuse when a source is protected (it would be moved away). mv and cp: refuse when the path that
+# would be replaced already exists and is protected. Otherwise run the real command unchanged.
+_rm_guard_mv_cp() {
+  if [ -n "${ZSH_VERSION:-}" ]; then
+    emulate -L sh
+  fi
+
+  local _rmg_op="$1"
+  shift
+  if [ "$#" -eq 0 ]; then
+    command "$_rmg_op"
+    return $?
+  fi
+
+  local _RM_GUARD_RESULT=""
+  local _RM_GUARD_REASON=""
+  local _RM_GUARD_CD_OUT=""
+  local _rmg_fatal=0
+  local _rmg_home_logical="" _rmg_home_physical=""
+  local _rmg_home_logical_lc="" _rmg_home_physical_lc=""
+  local _rmg_home_lc_ready=0
+  local _rmg_home_len_l=0 _rmg_home_len_p=0
+  local _rmg_home_parent_l="" _rmg_home_parent_p=""
+  local _rmg_home_parent_l_lc="" _rmg_home_parent_p_lc=""
+  local _rmg_home_parent_len_l=0 _rmg_home_parent_len_p=0
+  local _rmg_case_insensitive=0
+  local _rmg_cache_p_in="" _rmg_cache_p_out=""
+  local _rmg_cache_lc_in="" _rmg_cache_lc_out=""
+  local _rmg_verb=""
+  local phase="" arg="" rest="" ch="" want="" end_opts=0 bsd_opts=0
+  local target_dir="" have_target=0 no_target=0 nops=0 idx=0 dest="" dest_abs="" into_dir=0
+
+  case "${OSTYPE:-}" in
+    darwin*) bsd_opts=1 ;;
+  esac
+  if [ -n "${POSIXLY_CORRECT:-}" ]; then
+    bsd_opts=1
+  fi
+
+  # Pass 1 (scan) finds the operands and the destination; pass 2 (check) checks them.
+  for phase in scan check; do
+    end_opts=0
+    want=""
+    idx=0
+    if [ "$phase" = "check" ]; then
+      _rm_guard_init_ctx || return 1
+      if [ "$_rmg_fatal" -ne 0 ]; then return 1; fi
+      if [ "$have_target" -eq 1 ]; then
+        _rm_guard_to_abs_raw "$target_dir"
+        dest_abs="$_RM_GUARD_RESULT"
+        into_dir=1
+      elif [ "$nops" -ge 2 ]; then
+        _rm_guard_to_abs_raw "$dest"
+        dest_abs="$_RM_GUARD_RESULT"
+        if [ "$no_target" -eq 0 ] && [ -d "$dest_abs" ]; then
+          into_dir=1
+        elif [ -e "$dest_abs" ] || [ -L "$dest_abs" ]; then
+          _rmg_verb="覆盖"
+          _rm_guard_check_one "$dest" || return 1
+        fi
+      fi
+    fi
+
+    for arg in "$@"; do
+      if [ -n "$want" ]; then
+        if [ "$want" = "t" ] && [ "$phase" = "scan" ]; then
+          target_dir="$arg"
+          have_target=1
+        fi
+        want=""
+        continue
+      fi
+      if [ "$end_opts" -eq 0 ]; then
+        case "$arg" in
+          --)
+            end_opts=1
+            continue
+            ;;
+          --*=*)
+            if [ "$phase" = "scan" ] && _rm_guard_long_is "${arg%%=*}" --target-directory 3; then
+              target_dir="${arg#*=}"
+              have_target=1
+            fi
+            continue
+            ;;
+          --*)
+            if _rm_guard_long_is "$arg" --target-directory 3; then
+              want="t"
+            elif _rm_guard_long_is "$arg" --suffix 4; then
+              want="S"
+            elif _rm_guard_long_is "$arg" --no-target-directory 5; then
+              no_target=1
+            fi
+            continue
+            ;;
+          -?*)
+            rest="${arg#-}"
+            while [ -n "$rest" ]; do
+              ch="${rest%"${rest#?}"}"
+              rest="${rest#?}"
+              case "$ch" in
+                T) no_target=1 ;;
+                t)
+                  if [ -n "$rest" ]; then
+                    if [ "$phase" = "scan" ]; then
+                      target_dir="$rest"
+                      have_target=1
+                    fi
+                  else
+                    want="t"
+                  fi
+                  break
+                  ;;
+                S)
+                  [ -n "$rest" ] || want="S"
+                  break
+                  ;;
+              esac
+            done
+            continue
+            ;;
+        esac
+        if [ "$bsd_opts" -eq 1 ]; then
+          end_opts=1
+        fi
+      fi
+
+      idx=$((idx + 1))
+      if [ "$phase" = "scan" ]; then
+        nops="$idx"
+        dest="$arg"
+        continue
+      fi
+      # The last operand is the destination unless -t gave one; it was checked above.
+      if [ "$have_target" -eq 0 ] && [ "$nops" -ge 2 ] && [ "$idx" -eq "$nops" ]; then
+        continue
+      fi
+      if [ "$_rmg_op" = "mv" ]; then
+        _rmg_verb="移走"
+        _rm_guard_check_one "$arg" || return 1
+      fi
+      if [ "$into_dir" -eq 1 ]; then
+        _rm_guard_mv_cp_into "$dest_abs" "$arg" || return 1
+      fi
+    done
+  done
+
+  command "$_rmg_op" "$@"
+}
+
+mv() {
+  _rm_guard_mv_cp mv "$@"
+}
+
+cp() {
+  _rm_guard_mv_cp cp "$@"
 }

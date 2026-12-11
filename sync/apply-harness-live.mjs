@@ -12,6 +12,7 @@
  *   7) Cindy smart routes `praise-*` in this device's model-groups.json (apply-model-groups.mjs)
  *   8) Shell rm-guard (~/.claude/shell/rm-guard.sh + managed source block in ~/.zshenv or Git Bash startup files)
  *   9) Shell gh-body-guard (~/.claude/shell/gh-body-guard.sh + its own managed source block, same startup files)
+ *  10) Shell git-guard (~/.claude/shell/git-guard.sh + its own managed source block, same startup files)
  *
  * `--skip-claude-md` (remote model gateways): do not install ~/.claude/CLAUDE.md, and remove a managed one.
  * Cindy copies the requesting device's ~/.claude/CLAUDE.md into every remote task directory, so a gateway copy
@@ -907,6 +908,8 @@ export const RM_GUARD_MARKER_START = '# >>> ai-workspace rm-guard >>>';
 export const RM_GUARD_MARKER_END = '# <<< ai-workspace rm-guard <<<';
 export const GH_BODY_GUARD_MARKER_START = '# >>> ai-workspace gh-body-guard >>>';
 export const GH_BODY_GUARD_MARKER_END = '# <<< ai-workspace gh-body-guard <<<';
+export const GIT_GUARD_MARKER_START = '# >>> ai-workspace git-guard >>>';
+export const GIT_GUARD_MARKER_END = '# <<< ai-workspace git-guard <<<';
 
 const RM_GUARD = {
   fileName: 'rm-guard.sh',
@@ -920,7 +923,13 @@ const GH_BODY_GUARD = {
   endMarker: GH_BODY_GUARD_MARKER_END,
   malformedError: 'malformed-gh-body-guard-markers',
 };
-const SHELL_GUARDS = [RM_GUARD, GH_BODY_GUARD];
+const GIT_GUARD = {
+  fileName: 'git-guard.sh',
+  startMarker: GIT_GUARD_MARKER_START,
+  endMarker: GIT_GUARD_MARKER_END,
+  malformedError: 'malformed-git-guard-markers',
+};
+const SHELL_GUARDS = [RM_GUARD, GH_BODY_GUARD, GIT_GUARD];
 
 /** First guard whose markers are broken in `text` (not exactly one start before one end), as its error code. */
 function findMalformedGuardMarkers(text) {
@@ -969,6 +978,10 @@ export function renderRmGuardBlock(deployedGuardPath, guardBuf, { platform = pro
 
 export function renderGhBodyGuardBlock(deployedGuardPath, guardBuf, { platform = process.platform } = {}) {
   return renderGuardBlock(GH_BODY_GUARD, deployedGuardPath, guardBuf, platform);
+}
+
+export function renderGitGuardBlock(deployedGuardPath, guardBuf, { platform = process.platform } = {}) {
+  return renderGuardBlock(GIT_GUARD, deployedGuardPath, guardBuf, platform);
 }
 
 export function upsertManagedBlock(
@@ -1147,6 +1160,16 @@ export function applyGhBodyGuard({
   dryRun = false,
 } = {}) {
   return applyShellGuard(GH_BODY_GUARD, { repoRoot, homeDir, claudeDir, platform, dryRun });
+}
+
+export function applyGitGuard({
+  repoRoot = DEFAULT_REPO_ROOT,
+  homeDir = homedir(),
+  claudeDir = join(homeDir, '.claude'),
+  platform = process.platform,
+  dryRun = false,
+} = {}) {
+  return applyShellGuard(GIT_GUARD, { repoRoot, homeDir, claudeDir, platform, dryRun });
 }
 
 export function applyHarnessLive(opts = {}) {
@@ -1439,6 +1462,9 @@ export function applyHarnessLive(opts = {}) {
 
   // 11. Shell gh-body-guard: same deployment, its own managed block after the rm-guard one.
   summary.ghBodyGuard = applyGhBodyGuard({ repoRoot, homeDir, claudeDir, platform, dryRun });
+
+  // 12. Shell git-guard (git commit/push --no-verify, PREFLIGHT_SKIP): its own managed block after the gh one.
+  summary.gitGuard = applyGitGuard({ repoRoot, homeDir, claudeDir, platform, dryRun });
 
   return summary;
 }
