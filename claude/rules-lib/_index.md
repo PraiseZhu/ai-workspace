@@ -25,7 +25,7 @@
 | [env-pitfalls.md](env-pitfalls.md) | 设备工具预检、GitHub 身份、终端或工具问题 |
 | [mivo.md](mivo.md) | Mivo PR 生命周期或服务器操作 |
 | [code-style.md](code-style.md) | 无项目约定时新增或实质改写代码 |
-| [agent-dispatch-detail.md](agent-dispatch-detail.md) | Claude 专用子代理、X/Twitter、派工网关和归档 |
+| [agent-dispatch-detail.md](agent-dispatch-detail.md) | Claude 专用子代理、X/Twitter 和派工网关 |
 | [orca-model-routing-detail.md](orca-model-routing-detail.md) | 跨电脑新建执行会话、点名模型、排查和修改路由 |
 | [skill-trigger-detail.md](skill-trigger-detail.md) | 技能别名、优先级、模糊匹配 |
 | [skill-description-style.md](skill-description-style.md) | 新建或修改技能的 description |
