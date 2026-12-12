@@ -68,7 +68,8 @@
       "candidates": [
         { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "GoogleCloud" },
         { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "Praise Linux" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "claude-opus-5-5", "at": "PC" }
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "claude-opus-5-5", "at": "PC" },
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
       ]
     },
     {
@@ -100,7 +101,7 @@
       "strategy": "cheapest",
       "effort": "xhigh",
       "candidates": [
-        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO", "effort": "high" },
+        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
         { "agentKind": "codex", "providerId": "openai", "model": "gpt-6.3-astra", "at": "GoogleCloud" },
         { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-flash:discount", "effort": "max" }

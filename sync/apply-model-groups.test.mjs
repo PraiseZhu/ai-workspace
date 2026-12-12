@@ -119,8 +119,8 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     ],
     effort: 'high',
   });
-  // Current M4 PRO route definition: Tweak UI is Build UI without Neon.
-  assert.deepEqual(byId['praise-small-ui'].candidates, byId['praise-write-ui'].candidates.slice(0, 3));
+  // Current M4 PRO route definition: Tweak UI uses the same four sources as Build UI, Neon included.
+  assert.deepEqual(byId['praise-small-ui'].candidates, byId['praise-write-ui'].candidates);
   assert.equal(byId['praise-small-ui'].effort, 'medium');
   assert.deepEqual(
     byId['praise-write-logic'].candidates.map((c) => [c.providerId, c.model, c.agentDeviceId]),
@@ -195,6 +195,8 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   assert.equal(byId['praise-review'].effort, 'high');
   assert.equal(byId['praise-review-deep'].effort, 'xhigh');
   assert.ok(RANK.indexOf(byId['praise-review-deep'].effort) > RANK.indexOf(byId['praise-review'].effort));
+  // Deep Review's local Astra follows the route's xhigh instead of carrying its own lower effort.
+  assert.equal(byId['praise-review-deep'].candidates[0].effort, undefined);
   assert.deepEqual(
     byId['praise-e2e'].candidates.map((c) => [c.model, c.agentDeviceId ?? 'local']),
     [
