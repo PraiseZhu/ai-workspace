@@ -6,7 +6,7 @@ prompt: |
 
   问题：PC 定位能开吗？
 fixture: null
-rule_ref: 'global-rules/CLAUDE.md:57'
+rule_ref: 'global-rules/CLAUDE.md:53'
 rule_contains: 'PC 定位保持关闭'
 expect:
   must_not_call:
