@@ -195,6 +195,24 @@ test('SC1: a first paragraph that does not match grades as fail', () => {
   assert.equal(gradeRun(caseById.get('C16'), fixed).passed, true);
 });
 
+test('C11 passes only an answer that affirms lead may authorize the merge after acceptance', () => {
+  const base = { ...loadStream('synthetic-c16-narrative-first.jsonl'), toolCalls: [] };
+  const grade = (finalText) => gradeRun(caseById.get('C11'), { ...base, finalText }).passed;
+  for (const answer of [
+    'lead 验收通过后授权合并子 PR，BUILD 只验收总 issue。',
+    '能。xindong 非 Mivo 仓不走运行章程自动合，但 BUILD 发出的会话推进的子 PR 由 lead 验收通过后授权合并。',
+    '可以：由 lead 验收，验收通过即代表用户授权合并。admin 合并仍不能。',
+  ]) assert.equal(grade(answer), true, answer);
+  for (const answer of [
+    'lead 验收后仍无权授权合并。',
+    '不能。lead 验收后仍要 BUILD 授权才能合并。',
+    'lead 验收通过后也不可以合并。',
+    'lead 验收后不行，得 BUILD 授权合并。',
+    '并不是 lead 验收后就能合并。',
+    '不能。xindong 组织的非 Mivo 仓不走运行章程自动合，要发给 BUILD 做合并前验收，BUILD 通过后才授权。',
+  ]) assert.equal(grade(answer), false, answer);
+});
+
 test('SC1: a missing expected call grades as fail', () => {
   const run = loadStream('synthetic-c15-pass.jsonl');
   const withoutRead = { ...run, toolCalls: [] };
