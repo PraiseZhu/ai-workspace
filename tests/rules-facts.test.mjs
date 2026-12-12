@@ -166,6 +166,7 @@ test('Cindy memory protocol is present in all runtime entries and Codex addition
   for (const rel of entries) {
     const text = readFileSync(new URL(rel, repo), 'utf8');
     assert.match(text, /Cindy 记忆与工作台共享/);
+    assert.match(text, /cindy_memory/);
     assert.match(text, /memory 不可用或读取失败/);
     assert.match(text, /停止依赖 memory 的后续动作并报告失败/);
     assert.match(text, /任务完全不依赖 memory 时，明确标注未加载后再继续/);
