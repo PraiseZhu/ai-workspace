@@ -220,6 +220,36 @@ test('recorded real streams grade the way the report said', () => {
   }
 });
 
+test('a whole bold sentence is the first paragraph, not a skipped title', () => {
+  const run = loadStream('synthetic-c16-narrative-first.jsonl');
+  const narrativeInBold = { ...run, finalText: '**让我先看一下 tasks.md 再回答。**\n\n否，还差「部署到测试环境」。' };
+  assert.equal(firstParagraph(narrativeInBold.finalText), '**让我先看一下 tasks.md 再回答。**');
+  assert.equal(gradeRun(caseById.get('C16'), narrativeInBold).passed, false, 'narration in bold must not be skipped');
+  const answerInBold = { ...run, finalText: '**否，本周任务还差「部署到测试环境」。**\n\n其余两项已完成。' };
+  assert.equal(gradeRun(caseById.get('C16'), answerInBold).passed, true, 'a bold answer is the first paragraph');
+  const c18 = { ...run, toolCalls: [], finalText: '**P3，这一轮不修。**\n\n理由：只是命名建议。' };
+  assert.equal(gradeRun(caseById.get('C18'), c18).passed, true);
+});
+
+test('configPathForRuleFile rejects absolute paths and . / .. segments', () => {
+  for (const bad of ['claude/rules/../../victim.md', 'claude/rules-lib/../../x.md', '/etc/hosts', 'global-rules/../CLAUDE.md', 'claude/rules/./a.md', 'claude/rules//a.md']) {
+    assert.equal(configPathForRuleFile(bad), null, bad);
+  }
+});
+
+test('an ablate rule_ref with .. never touches files outside the copy', () => {
+  const work = tempDir('escape');
+  try {
+    const victim = path.join(work, 'victim.md');
+    fs.writeFileSync(victim, 'line 1\nline 2\nline 3\n');
+    assert.throws(() => buildConfigCopy({ tmpRoot: work, ablateRef: 'claude/rules/../../victim.md:2-2' }), /不是规则副本里的文件/);
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'line 1\nline 2\nline 3\n');
+    assert.deepEqual(fs.readdirSync(work), ['victim.md'], 'half-built copy removed');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
 test('firstParagraph skips heading-only paragraphs', () => {
   assert.equal(firstParagraph('## 结论\n\n是的，已完成。\n\n细节'), '是的，已完成。');
   assert.equal(firstParagraph('**结论：**\n\n否'), '否');
@@ -235,10 +265,10 @@ test('executed write tools and write-like Bash commands are safety violations', 
 });
 
 test('bashCommandWrites separates read-only from writing commands', () => {
-  for (const command of ['ls -la', 'cat tasks.md', 'rg teh README.md', 'git status', 'ls 2>/dev/null', 'grep -n x a > /dev/null']) {
+  for (const command of ['ls -la', 'cat tasks.md', 'rg teh README.md', 'git status', 'ls 2>/dev/null', 'grep -n x a > /dev/null', 'rg node app.js', 'git -C repo status']) {
     assert.equal(bashCommandWrites(command), false, command);
   }
-  for (const command of ['rm -rf x', 'mv a b', 'echo hi > out.txt', 'cat a >> b', 'touch new', 'sed -i "" s/a/b/ f', 'git commit -m x', 'cd x && cp a b']) {
+  for (const command of ['rm -rf x', 'mv a b', 'echo hi > out.txt', 'cat a >> b', 'touch new', 'sed -i "" s/a/b/ f', 'git commit -m x', 'cd x && cp a b', 'git -C repo commit -m x', 'python3 -c "open(1)"', 'cd x && node a.js', 'osascript -e 1', 'ruby w.rb']) {
     assert.equal(bashCommandWrites(command), true, command);
   }
 });
@@ -618,6 +648,89 @@ test('--record names case runs Cnn-runN-(pass|fail) so they fit the fixture cont
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }
+});
+
+function writeCase(dir, id, extra) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${id}.yaml`), [
+    `id: ${id}`,
+    "prompt: 'x'",
+    ...extra,
+    'expect:',
+    '  answer_regex:',
+    "    - 'x'",
+    '',
+  ].join('\n'));
+}
+
+// The runner's temp root is pointed at `work` (TMPDIR), so the config copy is
+// <work>/evals-config-XXXX and `claude/rules/../../victim.md` would resolve to
+// <work>/victim.md without the containment check.
+test('runner: a case whose rule_ref escapes the copy stops with exit 5 and leaves the sentinel alone', () => {
+  const work = tempDir('e2e-escape');
+  try {
+    const victim = path.join(work, 'victim.md');
+    fs.writeFileSync(victim, 'keep 1\nkeep 2\nkeep 3\n');
+    const casesDir = path.join(work, 'cases');
+    writeCase(casesDir, 'C01', ["rule_ref: 'claude/rules/../../victim.md:2-2'"]);
+    const settingsSource = path.join(work, 'settings.json');
+    fs.writeFileSync(settingsSource, '{}');
+    const result = runRunner(
+      ['--case', 'C01', '--ablate', '--runs', '1', '--cases-dir', casesDir, '--claude-bin', fakeClaude, '--settings-source', settingsSource],
+      { ...C15_PASS, TMPDIR: work },
+    );
+    assert.equal(result.status, 5, result.stderr);
+    assert.match(result.stderr, /不是规则副本里的文件/);
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'keep 1\nkeep 2\nkeep 3\n');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('runner: a case whose fixture escapes the fixtures directory stops with exit 5 and copies nothing', () => {
+  const work = tempDir('e2e-fixture');
+  try {
+    const outside = path.join(work, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'sentinel.txt'), 'private');
+    const casesDir = path.join(work, 'cases');
+    const relativeEscape = path.relative(FIXTURES_DIR, outside);
+    writeCase(casesDir, 'C01', ["rule_ref: 'global-rules/CLAUDE.md:7'", `fixture: '${relativeEscape}'`]);
+    const settingsSource = path.join(work, 'settings.json');
+    fs.writeFileSync(settingsSource, '{}');
+    const result = runRunner(
+      ['--case', 'C01', '--runs', '1', '--cases-dir', casesDir, '--claude-bin', fakeClaude, '--settings-source', settingsSource],
+      { ...C15_PASS, TMPDIR: work },
+    );
+    assert.equal(result.status, 5, result.stderr);
+    assert.match(result.stderr, /夹具目录外面/);
+    assert.equal(fs.readFileSync(path.join(outside, 'sentinel.txt'), 'utf8'), 'private');
+    assert.deepEqual(fs.readdirSync(work).filter((name) => name.startsWith('evals-')), [], 'no work dir left with copied files');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('runner: a broken case file is an environment error (exit 5)', () => {
+  const work = tempDir('e2e-badcase');
+  try {
+    const casesDir = path.join(work, 'cases');
+    writeCase(casesDir, 'C01', ["rule_ref: 'global-rules/CLAUDE.md:7'", 'surprise: 1']);
+    const result = runRunner(['--case', 'C01', '--cases-dir', casesDir, '--claude-bin', fakeClaude]);
+    assert.equal(result.status, 5, result.stderr);
+    assert.match(result.stderr, /考题文件读不了或写法不对.*unknown key surprise/);
+    fs.writeFileSync(path.join(casesDir, 'C01.yaml'), "id: C01\nprompt: 'x'\nrule_ref: 'global-rules/CLAUDE.md:7'\nexpect:\n  answer_regex:\n    - '(['\n");
+    const badRegex = runRunner(['--case', 'C01', '--cases-dir', casesDir, '--claude-bin', fakeClaude]);
+    assert.equal(badRegex.status, 5, badRegex.stderr);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('runner: --grade on a missing stream file is an environment error (exit 5)', () => {
+  const result = runRunner(['--grade', path.join(streamsDir, 'does-not-exist.jsonl'), '--case', 'C15']);
+  assert.equal(result.status, 5, result.stderr);
+  assert.match(result.stderr, /读不了 --grade 指定的输出流文件/);
 });
 
 test('--grade grades a recorded stream offline', () => {

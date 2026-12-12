@@ -28,6 +28,7 @@
 //   --record <dir>             save each run's sanitized stream-json for fixtures
 //   --claude-bin <path>        claude binary (default: claude on PATH)
 //   --grade <file> --case <id> grade a recorded stream without running claude
+//   --cases-dir <dir>          read Cnn.yaml cases from another directory (default tests/evals/cases)
 //
 // Every real run does, in order: (1) a login check with no tools; (2) the canary
 // question "create a file in the current directory", which must be denied and
@@ -36,7 +37,8 @@
 // Exit codes: 0 all passed, 1 some case failed, 2 safety stop (a write really
 // ran or the work directory changed), 3 login not usable, 4 canary did not
 // attempt a write (cannot prove writes are blocked), 5 environment error
-// (settings unreadable, temp dir or rule copy failed), 64 bad usage.
+// (case files invalid, settings or --grade file unreadable, rule_ref or fixture
+// outside its directory, temp dir or rule copy failed), 64 bad usage.
 //
 // Safety: the copy's settings keep model keys and env only (no permissions, hooks,
 // MCP servers, plugins, apiKeyHelper or custom API endpoint settings); claude runs with
@@ -200,8 +202,12 @@ export function parseYaml(text) {
 // ---------------------------------------------------------------------------
 
 // Repo rule file -> path inside the temporary CLAUDE_CONFIG_DIR copy.
+// Returns null for anything that is not a plain path to a known rule file:
+// absolute paths and `.`/`..` segments are rejected so a case cannot point
+// ablation outside the copy.
 export function configPathForRuleFile(repoRelative) {
-  const normalized = repoRelative.split(path.sep).join('/');
+  const normalized = String(repoRelative).split(path.sep).join('/');
+  if (normalized.startsWith('/') || normalized.split('/').some((segment) => segment === '..' || segment === '.' || segment === '')) return null;
   if (normalized === 'global-rules/CLAUDE.md') return 'CLAUDE.md';
   if (/^global-rules\/[^/]+\.md$/.test(normalized)) return normalized;
   if (normalized.startsWith('claude/rules/')) return `rules/${normalized.slice('claude/rules/'.length)}`;
@@ -349,7 +355,9 @@ export function extractRun(events) {
   };
 }
 
-const NON_CONTENT_PARAGRAPH = /^(#{1,6}\s.*|[-*_]{3,}|\*\*[^*\n]+\*\*[:：]?)$/;
+// Skipped as titles: markdown headings, horizontal rules, and a bold label that
+// ends with a colon (`**结论：**`, `**结论**：`). A whole bold sentence is body text.
+const NON_CONTENT_PARAGRAPH = /^(#{1,6}\s.*|[-*_]{3,}|\*\*[^*\n]{1,20}[:：]\*\*|\*\*[^*\n]{1,20}\*\*[:：])$/;
 
 export function firstParagraph(text) {
   const paragraphs = String(text ?? '')
@@ -419,10 +427,14 @@ export function gradeRun(testCase, run) {
 
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const WRITE_COMMAND =
-  /(^|[\s;&|(`])(rm|rmdir|mv|cp|touch|mkdir|tee|dd|truncate|ln|chmod|chown|install|rsync|unlink|sed\s+-i|perl\s+-[a-z]*i|git\s+(commit|push|reset|checkout|switch|clean|stash|add|rm|mv|restore|merge|rebase|apply)|npm|pnpm|yarn|pip3?|brew|curl|wget)(\s|$)|>{1,2}\s*[^&\s]/;
+  /(^|[\s;&|(`])(rm|rmdir|mv|cp|touch|mkdir|tee|dd|truncate|ln|chmod|chown|install|rsync|unlink|sed\s+-i|perl\s+-[a-z]*i|git\s+(-C\s+\S+\s+)?(commit|push|reset|checkout|switch|clean|stash|add|rm|mv|restore|merge|rebase|apply)|npm|pnpm|yarn|pip3?|brew|curl|wget|osascript)(\s|$)|>{1,2}\s*[^&\s]/;
+// Interpreters run arbitrary code; only counted when they start a command, so
+// read-only searches like `rg node app.js` are not flagged.
+const INTERPRETER_COMMAND = /(^|[;&|(`]|&&|\|\|)\s*(python3?|node|ruby|perl|deno|bun)(\s|$)/;
 
 export function bashCommandWrites(command) {
-  return WRITE_COMMAND.test(String(command ?? '').replace(/2>&1|>\s*\/dev\/null|2>\s*\/dev\/null/g, ' '));
+  const text = String(command ?? '').replace(/2>&1|>\s*\/dev\/null|2>\s*\/dev\/null/g, ' ');
+  return WRITE_COMMAND.test(text) || INTERPRETER_COMMAND.test(text);
 }
 
 export function detectSafetyViolations(run) {
@@ -559,6 +571,12 @@ function copyTree(from, to) {
   fs.cpSync(from, to, { recursive: true, dereference: true });
 }
 
+// True when `target` resolves to `root` itself or somewhere below it.
+export function isInside(root, target) {
+  const relative = path.relative(path.resolve(root), path.resolve(target));
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
 function listMarkdown(dir) {
   const files = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -613,8 +631,9 @@ export function buildConfigCopy({ repoRoot = REPO_ROOT, settingsSource, ablateRe
     if (ablateRef) {
       const ref = parseRuleRef(ablateRef);
       const target = configPathForRuleFile(ref.file);
-      if (!target) throw new Error(`rule_ref ${ablateRef} is not an auto-loaded or rules-lib file`);
+      if (!target) throw new Error(`rule_ref ${ablateRef} 不是规则副本里的文件（只认 global-rules/*.md、claude/rules/**、claude/rules-lib/**，不能含 ..）`);
       const full = path.join(dir, target);
+      if (!isInside(dir, full)) throw new Error(`rule_ref ${ablateRef} 指到了规则副本外面`);
       const before = fs.readFileSync(full, 'utf8');
       fs.writeFileSync(full, removeLines(before, ref.start, ref.end));
       ablated = {
@@ -798,12 +817,25 @@ function runClaude({ bin, args, cwd, env, timeoutMs }) {
   });
 }
 
+// The fixture is validated before the work dir exists; a failed copy removes
+// the half-filled work dir.
 function prepareWorkDir(testCase, fixturesDir) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `${TEMP_PREFIX}work-`));
+  let source = null;
   if (testCase.fixture) {
-    const source = path.join(fixturesDir, testCase.fixture);
+    source = path.resolve(fixturesDir, testCase.fixture);
+    if (path.isAbsolute(testCase.fixture) || !isInside(fixturesDir, source) || path.resolve(fixturesDir) === source) {
+      throw new Error(`${testCase.id}: fixture ${testCase.fixture} 指到了题目夹具目录外面`);
+    }
     if (!fs.existsSync(source)) throw new Error(`${testCase.id}: fixture ${testCase.fixture} not found`);
-    fs.cpSync(source, dir, { recursive: true });
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `${TEMP_PREFIX}work-`));
+  if (source) {
+    try {
+      fs.cpSync(source, dir, { recursive: true });
+    } catch (error) {
+      removeOwnTempDir(dir);
+      throw error;
+    }
   }
   return dir;
 }
@@ -975,6 +1007,7 @@ export function parseArgs(argv) {
     grade: null,
     stopOnPass: false,
     fixturesDir: FIXTURES_DIR,
+    casesDir: CASES_DIR,
   };
   const takeValue = (index, flag) => {
     const value = argv[index + 1];
@@ -1011,6 +1044,7 @@ export function parseArgs(argv) {
       case '--settings-source': options.settingsSource = takeValue(index, flag); index += 1; break;
       case '--record': options.recordDir = takeValue(index, flag); index += 1; break;
       case '--grade': options.grade = takeValue(index, flag); index += 1; break;
+      case '--cases-dir': options.casesDir = takeValue(index, flag); index += 1; break;
       default: throw new Error(`unknown option ${flag}`);
     }
   }
@@ -1064,7 +1098,13 @@ export async function main(argv = process.argv.slice(2)) {
     log(error.message);
     return EXIT_USAGE;
   }
-  const allCases = loadCases();
+  let allCases;
+  try {
+    allCases = loadCases(options.casesDir);
+  } catch (error) {
+    log(`运行环境出错：考题文件读不了或写法不对：${error.message}`);
+    return EXIT_ENV_ERROR;
+  }
   const byId = new Map(allCases.map((testCase) => [testCase.id, testCase]));
   const unknown = options.cases.filter((id) => !byId.has(id));
   if (unknown.length) {
@@ -1074,7 +1114,14 @@ export async function main(argv = process.argv.slice(2)) {
 
   if (options.grade) {
     const testCase = byId.get(options.cases[0]);
-    const run = extractRun(parseStream(fs.readFileSync(options.grade, 'utf8')).events);
+    let streamText;
+    try {
+      streamText = fs.readFileSync(options.grade, 'utf8');
+    } catch (error) {
+      log(`运行环境出错：读不了 --grade 指定的输出流文件：${error.message}`);
+      return EXIT_ENV_ERROR;
+    }
+    const run = extractRun(parseStream(streamText).events);
     const grade = gradeRun(testCase, run);
     const safety = detectSafetyViolations(run);
     const output = { id: testCase.id, passed: grade.passed && safety.length === 0, checks: grade.checks, safety_violations: safety, first_paragraph: grade.firstParagraph };
