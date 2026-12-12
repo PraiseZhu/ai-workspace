@@ -313,7 +313,6 @@ skill 正文依赖 Claude 专属工具时：仍必须读 skill；能做的做完
 | 爬取、抓取、截图、网页抓取、竞品分析、scrape、crawl、screenshot | `spider` |
 | 研究、调研、research（非 deep） | `research-ops` |
 | 搜索现有方案、有没有现成的、search first | `search-first` |
-| akb、知识库、agent 框架对比、什么是 MCP/A2A/LangGraph | `akb-search` |
 
 ### 工程 / 设计 / 其它 live
 
