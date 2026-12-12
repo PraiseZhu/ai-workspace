@@ -76,5 +76,6 @@ if kind == 'backup':
     )
     assert test_files, 'No test files found'
     print(f'collected {len(test_files)} test files', flush=True)
-    subprocess.run(['node', '--test', *test_files], check=True)
+    # Every test runs in a throwaway HOME with outbound network blocked; exit 3 = the real HOME changed.
+    subprocess.run(['node', 'scripts/test/run.mjs', *test_files], check=True)
     print('All canonical templates, scripts, and unit tests passed.')
