@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
 const HOOK = join(REPO_ROOT, 'claude/scripts/pre-commit-generic.sh');
+const PUBLISHED_HOOK_FIXTURE = join(import.meta.dirname, 'fixtures', 'pre-commit-generic-v1.sh');
 const INSTALLER = join(REPO_ROOT, 'claude/scripts/install-pre-commit-hooks.sh');
 const COMPLIANCE = join(REPO_ROOT, 'claude/scripts/check-projects-compliance.sh');
 const EXPECTED = '290989140+PraiseZhu@users.noreply.github.com';
@@ -73,7 +74,29 @@ test('rejects an empty commit with a non-noreply author email', () => {
   try {
     writeFileSync(join(root, '.git', 'hooks', 'pre-commit'), readFileSync(HOOK));
     chmodSync(join(root, '.git', 'hooks', 'pre-commit'), 0o755);
+    execFileSync('git', ['-C', root, 'reset', '--quiet']);
     const result = spawnSync('git', ['-C', root, 'commit', '--allow-empty', '-m', 'empty'], {
+      encoding: 'utf8',
+      env: { ...baseEnv(root), GIT_AUTHOR_EMAIL: 'praise@example.com' },
+    });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, /作者邮箱必须是/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rejects a delete-only commit with a non-noreply author email', () => {
+  const root = fixture();
+  try {
+    writeFileSync(join(root, '.git', 'hooks', 'pre-commit'), readFileSync(HOOK));
+    chmodSync(join(root, '.git', 'hooks', 'pre-commit'), 0o755);
+    execFileSync('git', ['-C', root, 'commit', '-m', 'initial'], {
+      env: { ...baseEnv(root), GIT_AUTHOR_EMAIL: EXPECTED },
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['-C', root, 'rm', 'file.txt'], { stdio: 'ignore' });
+    const result = spawnSync('git', ['-C', root, 'commit', '-m', 'delete'], {
       encoding: 'utf8',
       env: { ...baseEnv(root), GIT_AUTHOR_EMAIL: 'praise@example.com' },
     });
@@ -93,9 +116,9 @@ test('updates an old generic hook but preserves a custom hook', () => {
     for (const project of [legacy, custom]) mkdirSync(join(project, '.git', 'hooks'), { recursive: true });
     writeFileSync(join(root, 'Claude', '.workspace-allowlist'), 'system_dirs:\n  - projects\n');
     writeFileSync(join(root, '.workspace-allowlist'), 'system_dirs:\n  - Claude\n');
-    const publishedHook = execFileSync('git', [
-      'show', 'de8f2c5bfae6934f203af85b7ce1d100dc9d66c6:claude/scripts/pre-commit-generic.sh',
-    ], { encoding: 'utf8' });
+    const currentShebang = readFileSync(HOOK, 'utf8').split('\n', 1)[0];
+    const publishedHook = readFileSync(PUBLISHED_HOOK_FIXTURE, 'utf8')
+      .replace(/^#![^\n]+/, currentShebang);
     writeFileSync(join(legacy, '.git', 'hooks', 'pre-commit'), publishedHook);
     writeFileSync(join(custom, '.git', 'hooks', 'pre-commit'), `${publishedHook}\n# local fixture exemption\n`);
     const result = spawnSync('bash', [INSTALLER, '--root', root], {
