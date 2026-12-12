@@ -136,8 +136,9 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   }
   // 2026-12-05 user rule: Cindy AI (xd) serves Chinese models only — no Claude, GPT, Gemini or Grok through it
   const DOMESTIC = /^(deepseek|qwen|xiaomi|z-ai|moonshotai|minimax|baidu|bytedance|tencent|stepfun)\//;
-  // Exception: on 2026-12-12 the user set E2E's Cindy AI GPT-6 Luna on M4 PRO and asked for a 100% copy on M3 MAX.
-  const USER_SET_XD_EXCEPTIONS = new Set(['praise-e2e openai/gpt-6-luna']);
+  // Only exception: on 2026-12-12 the user put Meta's Muse Ember into E2E on M3 MAX and M4 PRO and chose to keep it
+  // (PraiseZhu/ai-workspace#195). Any other overseas model through Cindy AI still fails here.
+  const USER_SET_XD_EXCEPTIONS = new Set(['praise-e2e meta/muse-ember-1.1']);
   for (const route of Object.values(byId)) {
     for (const c of route.candidates ?? []) {
       if (c.providerId !== 'xd' || USER_SET_XD_EXCEPTIONS.has(`${route.id} ${c.model}`)) continue;
@@ -200,14 +201,19 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   assert.equal(byId['praise-review'].effort, 'high');
   assert.equal(byId['praise-review-deep'].effort, 'xhigh');
   assert.ok(RANK.indexOf(byId['praise-review-deep'].effort) > RANK.indexOf(byId['praise-review'].effort));
-  assert.deepEqual(
-    byId['praise-e2e'].candidates.map((c) => [c.model, c.agentDeviceId ?? 'local']),
-    [
-      ['gpt-6-luna', DEV['M4 PRO']],
-      ['openai/gpt-6-luna', 'local'],
-      ['gemini-4-hydrogen', DEV.PC],
+  // PraiseZhu/ai-workspace#195 SC1: the user's 2026-12-12 21:29 edit on M3 MAX and M4 PRO — four Cindy AI sources on Pi
+  assert.deepEqual(byId['praise-e2e'], {
+    id: 'praise-e2e',
+    name: 'E2E',
+    strategy: 'cheapest',
+    candidates: [
+      { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-flash:discount' },
+      { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash' },
+      { agentKind: 'pi', providerId: 'xd', model: 'meta/muse-ember-1.1' },
+      { agentKind: 'pi', providerId: 'xd', model: 'xiaomi/mimo-v2.6-pro' },
     ],
-  );
+    effort: 'high',
+  });
   assert.deepEqual(
     byId['praise-handtest'].candidates.map((c) => [c.agentKind, c.providerId, c.model, c.agentDeviceId]),
     [

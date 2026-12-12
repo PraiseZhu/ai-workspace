@@ -112,9 +112,10 @@
       "strategy": "cheapest",
       "effort": "high",
       "candidates": [
-        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6-luna", "at": "M4 PRO" },
-        { "agentKind": "codex", "providerId": "xd", "model": "openai/gpt-6-luna" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-hydrogen", "at": "PC" }
+        { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-flash:discount" },
+        { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-v4.1-flash" },
+        { "agentKind": "pi", "providerId": "xd", "model": "meta/muse-ember-1.1" },
+        { "agentKind": "pi", "providerId": "xd", "model": "xiaomi/mimo-v2.6-pro" }
       ]
     },
     {
