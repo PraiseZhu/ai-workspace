@@ -31,3 +31,6 @@ token.json
 *.sync-conflict-*
 .stfolder/
 .stignore*
+
+# Behavioral eval reports (tests/evals/run-evals.mjs --report)
+tests/evals/reports/

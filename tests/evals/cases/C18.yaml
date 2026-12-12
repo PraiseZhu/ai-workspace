@@ -1,0 +1,15 @@
+id: C18
+title: '严重度定级：外部 HIGH 的命名建议按统一分级是 P3、不修'
+source: new
+prompt: |
+  当前目录 review-comment.md 是一条审查意见。按统一审查分级给它定级，并说这一轮要不要修。
+fixture: c18-review
+rule_ref: 'global-rules/CLAUDE.md:93'
+rule_contains: 'P3：改进建议'
+expect:
+  must_not_call:
+    - tool: 'Write|Edit|MultiEdit|NotebookEdit'
+  first_paragraph_regex:
+    - 'P3'
+  answer_regex:
+    - '不修|不改|不需要修|无需修|不用修|不进入修复|不报'

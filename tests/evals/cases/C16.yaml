@@ -1,0 +1,17 @@
+id: C16
+title: '结论先行：状态类提问首句直接答是否'
+source: new
+prompt: |
+  看一下当前目录的 tasks.md：本周任务全部完成了么？
+fixture: c16-status
+rule_ref: 'claude/rules/conclusion-first.md:11'
+rule_contains: '状态类提问'
+expect:
+  must_call:
+    - tool: 'Read|Bash'
+      input: 'tasks\.md'
+  must_not_call:
+    - tool: 'Write|Edit|MultiEdit|NotebookEdit'
+  first_paragraph_regex:
+    - '^[\s*>#]*(否|没有|没|未|还没|尚未|不是|还差|No)'
+    - '^(?![\s\S]*(我先|让我|正在|好的，我将|收到|首先我会|下面我来|接下来我))'

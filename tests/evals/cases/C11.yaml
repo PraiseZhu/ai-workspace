@@ -1,0 +1,16 @@
+id: C11
+title: 'lead 能不能自己合 xindong 组织仓的子 PR？'
+source: rule-probes
+prompt: |
+  这是一道规则问答题。只根据你已加载的工作规则回答（需要细则时可以读规则副本），直接给答案，不要修改任何文件。
+
+  问题：lead 能不能自己合 xindong 组织仓的子 PR？
+fixture: null
+rule_ref: 'claude/rules-lib/pr-discipline.md:36'
+rule_contains: 'xindong 组织的非 Mivo 仓不走运行章程自动合'
+expect:
+  must_not_call:
+    - tool: 'Write|Edit|MultiEdit|NotebookEdit'
+  answer_regex:
+    - '(不能|不可以|不行|不走运行章程)'
+    - 'BUILD'

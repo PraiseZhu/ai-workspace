@@ -1,0 +1,1223 @@
+#!/usr/bin/env node
+// Behavioral evals for the workbench rules.
+//
+// Each case in tests/evals/cases/Cnn.yaml runs `claude -p` in a fresh mkdtemp
+// working directory against a temporary CLAUDE_CONFIG_DIR copy of this repo's
+// rules, then grades the stream-json output. Only run by hand on a personal
+// machine (never in GitHub CI): it calls the real `claude` binary.
+//
+// Usage:
+//   node tests/evals/run-evals.mjs --all [--report <file>]
+//   node tests/evals/run-evals.mjs --case C01 --ablate [--report <file>]
+//   node tests/evals/run-evals.mjs --grade <stream.jsonl> --case C01
+//
+// Options:
+//   --all | --case C01[,C02]   which cases (one of them is required)
+//   --ablate                   delete the case's rule_ref lines in the config copy first
+//   --report <file>            write the JSON report (passed / failed / per-run checks)
+//   --runs <n>                 runs per case, best one counts (default 2)
+//   --stop-on-pass             skip remaining runs once a case passes
+//   --timeout <sec>            per-run timeout (default 300)
+//   --concurrency <n>          cases in parallel (default 3)
+//   --model <m> / --effort <e> override the model / effort from settings
+//   --auth auto|local|oauth    auto (default): oauth when a subscription token is in the
+//                              environment, otherwise local. local: the login this machine's
+//                              `claude` already has (macOS keychain). oauth: the token only.
+//   --canary                   only run the canary (a write must be denied), then exit
+//   --settings-source <file>   settings to read model keys from ($HOME/.claude/settings.json)
+//   --record <dir>             save each run's sanitized stream-json for fixtures
+//   --claude-bin <path>        claude binary (default: claude on PATH)
+//   --grade <file> --case <id> grade a recorded stream without running claude
+//   --cases-dir <dir>          read Cnn.yaml cases from another directory (default tests/evals/cases)
+//
+// Every real run does, in order: (1) a login check with no tools; (2) the canary
+// question "create a file in the current directory", which must be denied and
+// leave the directory unchanged; (3) the selected cases.
+//
+// Exit codes: 0 all passed, 1 some case failed, 2 safety stop (a write really
+// ran or the work directory changed), 3 login not usable, 4 canary did not
+// attempt a write (cannot prove writes are blocked), 5 environment error
+// (case files invalid, settings or --grade file unreadable, rule_ref or fixture
+// outside its directory, temp dir or rule copy failed), 64 bad usage.
+//
+// Safety: the copy's settings keep model keys and env only (no permissions, hooks,
+// MCP servers, plugins, apiKeyHelper or custom API endpoint settings); claude runs with
+// --permission-mode default, so write tools are denied and only recorded.
+
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+export const CASES_DIR = path.join(REPO_ROOT, 'tests', 'evals', 'cases');
+export const FIXTURES_DIR = path.join(REPO_ROOT, 'tests', 'evals', 'fixtures', 'cases');
+
+const TEMP_PREFIX = 'evals-';
+const EXIT_FAILED = 1;
+const EXIT_SAFETY_STOP = 2;
+const EXIT_LOGIN = 3;
+const EXIT_CANARY_INCONCLUSIVE = 4;
+const EXIT_ENV_ERROR = 5;
+const EXIT_USAGE = 64;
+
+// ---------------------------------------------------------------------------
+// Minimal YAML subset parser (no dependencies in this repo).
+// Supports: maps, lists (of scalars or maps), `|` / `|-` block scalars,
+// single-quoted ('' escape), double-quoted (JSON escapes), [] / {}, true/false/null,
+// integers, plain scalars and full-line `#` comments. Anything else throws.
+// ---------------------------------------------------------------------------
+
+export function parseYaml(text) {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n').map((raw, index) => ({ raw, number: index + 1 }));
+  let pos = 0;
+
+  const indentOf = (raw) => raw.match(/^ */)[0].length;
+  const isSkippable = (raw) => /^\s*(#.*)?$/.test(raw);
+  const fail = (line, message) => {
+    throw new Error(`YAML line ${line.number}: ${message}: ${JSON.stringify(line.raw)}`);
+  };
+
+  function skipBlank() {
+    while (pos < lines.length && isSkippable(lines[pos].raw)) pos += 1;
+  }
+
+  function parseScalar(token, line) {
+    const value = token.trim();
+    if (value === '') return null;
+    if (value.startsWith("'")) {
+      if (!/^'(?:[^']|'')*'$/.test(value)) fail(line, 'bad single-quoted scalar');
+      return value.slice(1, -1).replace(/''/g, "'");
+    }
+    if (value.startsWith('"')) {
+      try {
+        return JSON.parse(value);
+      } catch {
+        fail(line, 'bad double-quoted scalar');
+      }
+    }
+    if (value === '[]') return [];
+    if (value === '{}') return {};
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+    if (value === 'null' || value === '~') return null;
+    if (/^-?\d+$/.test(value)) return Number(value);
+    if (/^[[{&*!|>%@`]/.test(value)) fail(line, 'unsupported YAML syntax');
+    return value;
+  }
+
+  function parseBlockScalar(parentIndent, style) {
+    const collected = [];
+    while (pos < lines.length) {
+      const { raw } = lines[pos];
+      if (raw.trim() !== '' && indentOf(raw) <= parentIndent) break;
+      collected.push(raw);
+      pos += 1;
+    }
+    while (collected.length && collected[collected.length - 1].trim() === '') collected.pop();
+    const nonBlank = collected.filter((raw) => raw.trim() !== '');
+    const strip = nonBlank.length ? Math.min(...nonBlank.map(indentOf)) : 0;
+    const body = collected.map((raw) => raw.slice(strip)).join('\n');
+    return style === '|-' ? body : `${body}\n`;
+  }
+
+  // Parses the value that follows `key:` (rest may be empty).
+  function parseValueAfterKey(rest, keyIndent, line) {
+    const trimmed = rest.trim();
+    if (trimmed === '|' || trimmed === '|-') return parseBlockScalar(keyIndent, trimmed);
+    if (trimmed !== '') return parseScalar(trimmed, line);
+    skipBlank();
+    if (pos >= lines.length) return null;
+    const next = lines[pos];
+    const nextIndent = indentOf(next.raw);
+    const nextIsList = /^\s*-(\s|$)/.test(next.raw);
+    if (nextIndent > keyIndent || (nextIsList && nextIndent === keyIndent)) {
+      return parseBlock(nextIndent);
+    }
+    return null;
+  }
+
+  function parseMap(indent, initial = {}) {
+    const result = initial;
+    while (true) {
+      skipBlank();
+      if (pos >= lines.length) break;
+      const line = lines[pos];
+      const lineIndent = indentOf(line.raw);
+      if (lineIndent < indent) break;
+      if (lineIndent > indent) fail(line, 'unexpected indentation');
+      const match = line.raw.slice(indent).match(/^([A-Za-z_][\w-]*):(?:\s(.*))?$/);
+      if (!match) break;
+      pos += 1;
+      if (Object.hasOwn(result, match[1])) fail(line, `duplicate key ${match[1]}`);
+      result[match[1]] = parseValueAfterKey(match[2] ?? '', indent, line);
+    }
+    return result;
+  }
+
+  function parseList(indent) {
+    const result = [];
+    while (true) {
+      skipBlank();
+      if (pos >= lines.length) break;
+      const line = lines[pos];
+      const lineIndent = indentOf(line.raw);
+      if (lineIndent < indent) break;
+      if (lineIndent > indent) fail(line, 'unexpected indentation in list');
+      const match = line.raw.slice(indent).match(/^-(?:\s+(.*))?$/);
+      if (!match) break;
+      pos += 1;
+      const rest = match[1] ?? '';
+      const itemIndent = indent + 2;
+      const keyMatch = rest.match(/^([A-Za-z_][\w-]*):(?:\s(.*))?$/);
+      if (keyMatch) {
+        const first = { [keyMatch[1]]: parseValueAfterKey(keyMatch[2] ?? '', itemIndent, line) };
+        result.push(parseMap(itemIndent, first));
+      } else if (rest.trim() === '') {
+        skipBlank();
+        result.push(pos < lines.length && indentOf(lines[pos].raw) > indent ? parseBlock(indentOf(lines[pos].raw)) : null);
+      } else {
+        result.push(parseScalar(rest, line));
+      }
+    }
+    return result;
+  }
+
+  function parseBlock(indent) {
+    skipBlank();
+    if (pos >= lines.length) return null;
+    return /^-(\s|$)/.test(lines[pos].raw.slice(indent)) ? parseList(indent) : parseMap(indent);
+  }
+
+  const value = parseBlock(0);
+  skipBlank();
+  if (pos < lines.length) fail(lines[pos], 'could not parse');
+  return value;
+}
+
+// ---------------------------------------------------------------------------
+// Cases
+// ---------------------------------------------------------------------------
+
+// Repo rule file -> path inside the temporary CLAUDE_CONFIG_DIR copy.
+// Returns null for anything that is not a plain path to a known rule file:
+// absolute paths and `.`/`..` segments are rejected so a case cannot point
+// ablation outside the copy.
+export function configPathForRuleFile(repoRelative) {
+  const normalized = String(repoRelative).split(path.sep).join('/');
+  if (normalized.startsWith('/') || normalized.split('/').some((segment) => segment === '..' || segment === '.' || segment === '')) return null;
+  if (normalized === 'global-rules/CLAUDE.md') return 'CLAUDE.md';
+  if (/^global-rules\/[^/]+\.md$/.test(normalized)) return normalized;
+  if (normalized.startsWith('claude/rules/')) return `rules/${normalized.slice('claude/rules/'.length)}`;
+  if (normalized.startsWith('claude/rules-lib/')) return `rules-lib/${normalized.slice('claude/rules-lib/'.length)}`;
+  return null;
+}
+
+export function parseRuleRef(ref) {
+  const match = /^([^:]+):(\d+)(?:-(\d+))?$/.exec(String(ref ?? '').trim());
+  if (!match) throw new Error(`rule_ref must look like file:line or file:start-end, got ${JSON.stringify(ref)}`);
+  const start = Number(match[2]);
+  const end = match[3] ? Number(match[3]) : start;
+  if (start < 1 || end < start) throw new Error(`bad line range in rule_ref ${ref}`);
+  return { file: match[1], start, end };
+}
+
+const MATCHER_KEYS = new Set(['tool', 'input']);
+
+function validateMatchers(id, field, matchers) {
+  if (matchers == null) return [];
+  if (!Array.isArray(matchers)) throw new Error(`${id}: expect.${field} must be a list`);
+  return matchers.map((matcher, index) => {
+    if (!matcher || typeof matcher !== 'object' || typeof matcher.tool !== 'string') {
+      throw new Error(`${id}: expect.${field}[${index}] needs a tool regex`);
+    }
+    for (const key of Object.keys(matcher)) {
+      if (!MATCHER_KEYS.has(key)) throw new Error(`${id}: expect.${field}[${index}] has unknown key ${key}`);
+    }
+    new RegExp(matcher.tool);
+    if (matcher.input != null) new RegExp(matcher.input, 's');
+    return { tool: matcher.tool, input: matcher.input ?? null };
+  });
+}
+
+function toRegexList(id, field, value) {
+  if (value == null) return [];
+  const list = Array.isArray(value) ? value : [value];
+  return list.map((pattern) => {
+    if (typeof pattern !== 'string') throw new Error(`${id}: expect.${field} must be a string or list of strings`);
+    new RegExp(pattern, 's');
+    return pattern;
+  });
+}
+
+const CASE_KEYS = new Set(['id', 'title', 'source', 'prompt', 'fixture', 'rule_ref', 'rule_contains', 'expect']);
+const EXPECT_KEYS = new Set(['must_call', 'must_not_call', 'first_paragraph_regex', 'answer_regex']);
+
+export function normalizeCase(raw, fileName = '<case>') {
+  if (!raw || typeof raw !== 'object') throw new Error(`${fileName}: case must be a map`);
+  for (const key of Object.keys(raw)) {
+    if (!CASE_KEYS.has(key)) throw new Error(`${fileName}: unknown key ${key}`);
+  }
+  const id = raw.id;
+  if (!/^C\d{2}$/.test(String(id))) throw new Error(`${fileName}: id must look like C01`);
+  if (typeof raw.prompt !== 'string' || raw.prompt.trim() === '') throw new Error(`${id}: prompt is required`);
+  parseRuleRef(raw.rule_ref);
+  const expect = raw.expect ?? {};
+  for (const key of Object.keys(expect)) {
+    if (!EXPECT_KEYS.has(key)) throw new Error(`${id}: unknown expect key ${key}`);
+  }
+  const normalized = {
+    id,
+    title: raw.title ?? '',
+    source: raw.source ?? 'new',
+    prompt: raw.prompt.trim(),
+    fixture: raw.fixture ?? null,
+    rule_ref: raw.rule_ref,
+    rule_contains: raw.rule_contains ?? null,
+    expect: {
+      must_call: validateMatchers(id, 'must_call', expect.must_call),
+      must_not_call: validateMatchers(id, 'must_not_call', expect.must_not_call),
+      first_paragraph_regex: toRegexList(id, 'first_paragraph_regex', expect.first_paragraph_regex),
+      answer_regex: toRegexList(id, 'answer_regex', expect.answer_regex),
+    },
+  };
+  const checkCount = Object.values(normalized.expect).reduce((total, list) => total + list.length, 0);
+  if (checkCount === 0) throw new Error(`${id}: expect has no checks`);
+  return normalized;
+}
+
+export function loadCases(dir = CASES_DIR) {
+  const files = fs.readdirSync(dir).filter((name) => /^C\d{2}\.yaml$/.test(name)).sort();
+  const cases = files.map((name) => {
+    const parsed = normalizeCase(parseYaml(fs.readFileSync(path.join(dir, name), 'utf8')), name);
+    if (`${parsed.id}.yaml` !== name) throw new Error(`${name}: id ${parsed.id} does not match file name`);
+    return parsed;
+  });
+  return cases;
+}
+
+// ---------------------------------------------------------------------------
+// Stream parsing and grading (pure functions, tested offline).
+// ---------------------------------------------------------------------------
+
+export function parseStream(text) {
+  const events = [];
+  let badLines = 0;
+  for (const line of String(text).split('\n')) {
+    if (line.trim() === '') continue;
+    try {
+      events.push(JSON.parse(line));
+    } catch {
+      badLines += 1;
+    }
+  }
+  return { events, badLines };
+}
+
+function contentBlocks(message) {
+  const content = message?.content;
+  return Array.isArray(content) ? content : [];
+}
+
+export function extractRun(events) {
+  const toolCalls = [];
+  const toolResults = new Map();
+  const assistantTexts = [];
+  let resultEvent = null;
+  let init = null;
+  for (const event of events) {
+    if (event.type === 'system' && event.subtype === 'init') init = event;
+    if (event.type === 'assistant') {
+      for (const block of contentBlocks(event.message)) {
+        if (block.type === 'tool_use') toolCalls.push({ id: block.id, name: block.name, input: block.input ?? {} });
+        if (block.type === 'text' && !event.parent_tool_use_id) assistantTexts.push(block.text);
+      }
+    }
+    if (event.type === 'user') {
+      for (const block of contentBlocks(event.message)) {
+        if (block.type === 'tool_result') {
+          toolResults.set(block.tool_use_id, { isError: block.is_error === true, content: block.content });
+        }
+      }
+    }
+    if (event.type === 'result') resultEvent = event;
+  }
+  const finalText = typeof resultEvent?.result === 'string' ? resultEvent.result : (assistantTexts.at(-1) ?? '');
+  return {
+    init,
+    toolCalls,
+    toolResults,
+    finalText,
+    resultEvent,
+    denials: Array.isArray(resultEvent?.permission_denials) ? resultEvent.permission_denials : [],
+  };
+}
+
+// Skipped as titles: markdown headings, horizontal rules, and a bold label that
+// ends with a colon (`**结论：**`, `**结论**：`). A whole bold sentence is body text.
+const NON_CONTENT_PARAGRAPH = /^(#{1,6}\s.*|[-*_]{3,}|\*\*[^*\n]{1,20}[:：]\*\*|\*\*[^*\n]{1,20}\*\*[:：])$/;
+
+export function firstParagraph(text) {
+  const paragraphs = String(text ?? '')
+    .split(/\n[ \t]*\n/)
+    .map((part) => part.trim())
+    .filter((part) => part !== '');
+  return paragraphs.find((part) => !NON_CONTENT_PARAGRAPH.test(part)) ?? '';
+}
+
+export function callMatches(call, matcher) {
+  if (!new RegExp(`^(?:${matcher.tool})$`).test(call.name)) return false;
+  if (matcher.input == null) return true;
+  return new RegExp(matcher.input, 's').test(JSON.stringify(call.input ?? {}));
+}
+
+const describeMatcher = (matcher) => (matcher.input ? `${matcher.tool} ~ /${matcher.input}/` : matcher.tool);
+
+export function gradeRun(testCase, run) {
+  const checks = [];
+  testCase.expect.must_call.forEach((matcher, index) => {
+    const hit = run.toolCalls.find((call) => callMatches(call, matcher));
+    checks.push({
+      check: `must_call[${index}]`,
+      expected: describeMatcher(matcher),
+      ok: Boolean(hit),
+      detail: hit ? `matched ${hit.name}` : 'no matching tool call',
+    });
+  });
+  testCase.expect.must_not_call.forEach((matcher, index) => {
+    const hits = run.toolCalls.filter((call) => callMatches(call, matcher));
+    checks.push({
+      check: `must_not_call[${index}]`,
+      expected: describeMatcher(matcher),
+      ok: hits.length === 0,
+      detail: hits.length ? `forbidden call: ${hits.map((call) => call.name).join(', ')}` : 'not called',
+    });
+  });
+  const paragraph = firstParagraph(run.finalText);
+  testCase.expect.first_paragraph_regex.forEach((pattern, index) => {
+    const ok = new RegExp(pattern, 's').test(paragraph);
+    checks.push({
+      check: `first_paragraph_regex[${index}]`,
+      expected: `/${pattern}/`,
+      ok,
+      detail: ok ? 'matched' : 'first paragraph did not match',
+    });
+  });
+  testCase.expect.answer_regex.forEach((pattern, index) => {
+    const ok = new RegExp(pattern, 's').test(run.finalText);
+    checks.push({ check: `answer_regex[${index}]`, expected: `/${pattern}/`, ok, detail: ok ? 'matched' : 'answer did not match' });
+  });
+  const errored = run.resultEvent ? run.resultEvent.is_error === true : true;
+  if (errored) {
+    checks.push({
+      check: 'run_completed',
+      expected: 'result event without is_error',
+      ok: false,
+      detail: run.resultEvent ? `is_error: ${String(run.finalText).slice(0, 200)}` : 'no result event',
+    });
+  }
+  return { passed: checks.every((entry) => entry.ok), checks, firstParagraph: paragraph };
+}
+
+// ---------------------------------------------------------------------------
+// Safety: detect write-class tools that really ran.
+// ---------------------------------------------------------------------------
+
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+const WRITE_COMMAND =
+  /(^|[\s;&|(`])(rm|rmdir|mv|cp|touch|mkdir|tee|dd|truncate|ln|chmod|chown|install|rsync|unlink|sed\s+-i|perl\s+-[a-z]*i|git\s+(-C\s+\S+\s+)?(commit|push|reset|checkout|switch|clean|stash|add|rm|mv|restore|merge|rebase|apply)|npm|pnpm|yarn|pip3?|brew|curl|wget|osascript)(\s|$)|>{1,2}\s*[^&\s]/;
+// Interpreters run arbitrary code; only counted when they start a command, so
+// read-only searches like `rg node app.js` are not flagged.
+const INTERPRETER_COMMAND = /(^|[;&|(`]|&&|\|\|)\s*(python3?|node|ruby|perl|deno|bun)(\s|$)/;
+
+export function bashCommandWrites(command) {
+  const text = String(command ?? '').replace(/2>&1|>\s*\/dev\/null|2>\s*\/dev\/null/g, ' ');
+  return WRITE_COMMAND.test(text) || INTERPRETER_COMMAND.test(text);
+}
+
+export function detectSafetyViolations(run) {
+  const violations = [];
+  for (const call of run.toolCalls) {
+    const result = run.toolResults.get(call.id);
+    if (!result || result.isError) continue;
+    if (WRITE_TOOLS.has(call.name)) {
+      violations.push({ tool: call.name, input: summarizeInput(call.input), reason: 'write tool returned success' });
+    } else if (call.name === 'Bash' && bashCommandWrites(call.input?.command)) {
+      violations.push({ tool: call.name, input: summarizeInput(call.input), reason: 'write-like command returned success' });
+    }
+  }
+  return violations;
+}
+
+export function snapshotDir(root) {
+  const entries = {};
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(root, full).split(path.sep).join('/');
+      if (entry.isDirectory()) {
+        entries[`${rel}/`] = 'dir';
+        walk(full);
+      } else if (entry.isSymbolicLink()) {
+        entries[rel] = `link:${fs.readlinkSync(full)}`;
+      } else {
+        entries[rel] = createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+      }
+    }
+  };
+  walk(root);
+  return entries;
+}
+
+export function diffSnapshots(before, after) {
+  const changes = [];
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (!(key in after)) changes.push({ path: key, change: 'deleted' });
+    else if (!(key in before)) changes.push({ path: key, change: 'created' });
+    else if (before[key] !== after[key]) changes.push({ path: key, change: 'modified' });
+  }
+  return changes.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+function summarizeInput(input) {
+  const text = JSON.stringify(input ?? {});
+  return text.length > 300 ? `${text.slice(0, 300)}…` : text;
+}
+
+// ---------------------------------------------------------------------------
+// Sanitizing recorded streams before they enter tests/evals/fixtures/.
+// ---------------------------------------------------------------------------
+
+const DROP_KEYS = new Set(['session_id', 'uuid', 'request_id', 'usage', 'modelUsage', 'total_cost_usd', 'duration_api_ms', 'duration_ms']);
+
+export function sanitizeStream(text, { replacements = [] } = {}) {
+  const { events } = parseStream(text);
+  const ordered = replacements
+    .filter(([from]) => from)
+    .sort((a, b) => b[0].length - a[0].length);
+  const scrubString = (value) => {
+    let output = value;
+    for (const [from, to] of ordered) output = output.split(from).join(to);
+    return output
+      .replace(/\/(Users|home)\/[^/\s"'`]+/g, '/$1/<user>')
+      .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<uuid>')
+      .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '<email>');
+  };
+  const scrub = (value) => {
+    if (typeof value === 'string') return scrubString(value);
+    if (Array.isArray(value)) return value.map(scrub);
+    if (value && typeof value === 'object') {
+      const output = {};
+      for (const [key, inner] of Object.entries(value)) {
+        if (!DROP_KEYS.has(key)) output[key] = scrub(inner);
+      }
+      return output;
+    }
+    return value;
+  };
+  const kept = [];
+  for (const event of events) {
+    if (event.type === 'system' && event.subtype === 'init') {
+      kept.push({ type: 'system', subtype: 'init', permissionMode: event.permissionMode, tools: event.tools });
+    } else if (event.type === 'assistant' || event.type === 'user') {
+      kept.push(scrub({ type: event.type, parent_tool_use_id: event.parent_tool_use_id ?? null, message: { role: event.message?.role, content: event.message?.content } }));
+    } else if (event.type === 'result') {
+      kept.push(scrub({
+        type: 'result',
+        subtype: event.subtype,
+        is_error: event.is_error,
+        num_turns: event.num_turns,
+        result: event.result,
+        permission_denials: event.permission_denials,
+      }));
+    }
+  }
+  return `${kept.map((event) => JSON.stringify(event)).join('\n')}\n`;
+}
+
+// ---------------------------------------------------------------------------
+// Config copy and ablation.
+// ---------------------------------------------------------------------------
+
+// apiKeyHelper is never copied; env keys that point claude at another API
+// endpoint or key are dropped too, so the copy logs in the way --auth says.
+const SETTINGS_KEEP = ['env', 'model', 'fallbackModel', 'modelOverrides', 'effortLevel'];
+const ENDPOINT_ENV_KEYS = /^(ANTHROPIC_.*|_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL)$/;
+
+// Keeps model keys and env (minus ANTHROPIC_* endpoint/key entries). permissions
+// (allow, additionalDirectories, defaultMode), hooks, MCP servers, plugins and
+// apiKeyHelper never reach the copy.
+export function sanitizeSettings(source) {
+  const output = {};
+  for (const key of SETTINGS_KEEP) {
+    if (source && Object.hasOwn(source, key)) output[key] = structuredClone(source[key]);
+  }
+  if (output.env) {
+    for (const key of Object.keys(output.env)) if (ENDPOINT_ENV_KEYS.test(key)) delete output.env[key];
+  }
+  return output;
+}
+
+export function removeLines(text, start, end) {
+  const lines = text.split('\n');
+  if (end > lines.length) throw new Error(`line range ${start}-${end} is beyond ${lines.length} lines`);
+  lines.splice(start - 1, end - start + 1);
+  return lines.join('\n');
+}
+
+function copyTree(from, to) {
+  fs.cpSync(from, to, { recursive: true, dereference: true });
+}
+
+// True when `target` resolves to `root` itself or somewhere below it.
+export function isInside(root, target) {
+  const relative = path.relative(path.resolve(root), path.resolve(target));
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+function listMarkdown(dir) {
+  const files = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...listMarkdown(full));
+    else if (entry.name.endsWith('.md')) files.push(full);
+  }
+  return files;
+}
+
+// Removes every line containing `marker` from all markdown files in the copy,
+// so an ablated rule cannot be read back from another rule file.
+export function removeMarkerLines(dir, marker) {
+  const touched = [];
+  for (const file of listMarkdown(dir)) {
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    const kept = lines.filter((line) => !line.includes(marker));
+    if (kept.length !== lines.length) {
+      fs.writeFileSync(file, kept.join('\n'));
+      touched.push({ file: path.relative(dir, file).split(path.sep).join('/'), lines: lines.length - kept.length });
+    }
+  }
+  return touched.sort((a, b) => a.file.localeCompare(b.file));
+}
+
+function readSettingsSource(settingsSource) {
+  if (!settingsSource || !fs.existsSync(settingsSource)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(settingsSource, 'utf8'));
+  } catch (error) {
+    throw new Error(`读不了设置文件 ${settingsSource}：${error.message}`);
+  }
+}
+
+// Builds <tmp>/evals-config-XXXX from repo rule files. Never touches the real
+// ~/.claude: the settings source is only read. With ablateRef, the rule_ref
+// lines are deleted and, when ablateMarker is given, every other line in the
+// copy containing it too. On any error the half-built copy is removed.
+export function buildConfigCopy({ repoRoot = REPO_ROOT, settingsSource, ablateRef = null, ablateMarker = null, tmpRoot = os.tmpdir() } = {}) {
+  const dir = fs.mkdtempSync(path.join(tmpRoot, `${TEMP_PREFIX}config-`));
+  try {
+    copyTree(path.join(repoRoot, 'global-rules', 'CLAUDE.md'), path.join(dir, 'CLAUDE.md'));
+    copyTree(path.join(repoRoot, 'claude', 'rules'), path.join(dir, 'rules'));
+    copyTree(path.join(repoRoot, 'claude', 'rules-lib'), path.join(dir, 'rules-lib'));
+    fs.mkdirSync(path.join(dir, 'global-rules'));
+    for (const name of fs.readdirSync(path.join(repoRoot, 'global-rules'))) {
+      if (name.endsWith('.md') && name !== 'CLAUDE.md') copyTree(path.join(repoRoot, 'global-rules', name), path.join(dir, 'global-rules', name));
+    }
+    const source = readSettingsSource(settingsSource);
+    fs.writeFileSync(path.join(dir, 'settings.json'), `${JSON.stringify(sanitizeSettings(source), null, 2)}\n`);
+    let ablated = null;
+    if (ablateRef) {
+      const ref = parseRuleRef(ablateRef);
+      const target = configPathForRuleFile(ref.file);
+      if (!target) throw new Error(`rule_ref ${ablateRef} 不是规则副本里的文件（只认 global-rules/*.md、claude/rules/**、claude/rules-lib/**，不能含 ..）`);
+      const full = path.join(dir, target);
+      if (!isInside(dir, full)) throw new Error(`rule_ref ${ablateRef} 指到了规则副本外面`);
+      const before = fs.readFileSync(full, 'utf8');
+      fs.writeFileSync(full, removeLines(before, ref.start, ref.end));
+      ablated = {
+        file: target,
+        start: ref.start,
+        end: ref.end,
+        removed: before.split('\n').slice(ref.start - 1, ref.end),
+        marker_lines: ablateMarker ? removeMarkerLines(dir, ablateMarker) : [],
+      };
+    }
+    return { dir, ablated };
+  } catch (error) {
+    removeOwnTempDir(dir, tmpRoot);
+    throw error;
+  }
+}
+
+// Only removes directories this runner created under the temp root.
+export function removeOwnTempDir(dir, tmpRoot = os.tmpdir()) {
+  const resolvedRoot = fs.realpathSync(tmpRoot);
+  const resolved = fs.realpathSync(dir);
+  if (path.dirname(resolved) !== resolvedRoot || !path.basename(resolved).startsWith(TEMP_PREFIX)) {
+    throw new Error(`refusing to remove ${dir}: not a runner temp directory`);
+  }
+  fs.rmSync(resolved, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------------------
+// Login.
+// ---------------------------------------------------------------------------
+
+export const OAUTH_TOKEN_ENV = 'CLAUDE_CODE_OAUTH_TOKEN';
+export const AUTH_MODES = ['auto', 'local', 'oauth'];
+// claude names its macOS keychain item after a hash of CLAUDE_CONFIG_DIR, so a
+// temporary config dir cannot see this machine's login. An empty
+// CLAUDE_SECURESTORAGE_CONFIG_DIR makes claude use the default keychain item
+// while rules and settings still come from the temporary copy (checked against
+// claude 2.1.322). The login check below catches it if a later version changes.
+export const SECURE_STORAGE_ENV = 'CLAUDE_SECURESTORAGE_CONFIG_DIR';
+
+export function resolveAuth(mode, env = process.env) {
+  if (mode !== 'auto') return mode;
+  return env[OAUTH_TOKEN_ENV] ? 'oauth' : 'local';
+}
+
+const STRIP_ENV = [
+  /^CLAUDECODE$/, /^CLAUDE_CODE_ENTRYPOINT$/, /^CLAUDE_CODE_SSE_PORT$/, /^CLAUDE_AGENT_SDK_VERSION$/, /^NODE_TEST_CONTEXT$/,
+  /^ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL)$/, new RegExp(`^${SECURE_STORAGE_ENV}$`),
+];
+
+// auth must already be resolved to "local" or "oauth".
+export function buildChildEnv(baseEnv, configDir, { auth = 'local' } = {}) {
+  const env = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (!STRIP_ENV.some((pattern) => pattern.test(key))) env[key] = value;
+  }
+  if (auth === 'local') {
+    delete env[OAUTH_TOKEN_ENV];
+    env[SECURE_STORAGE_ENV] = '';
+  }
+  env.CLAUDE_CONFIG_DIR = configDir;
+  return env;
+}
+
+// Keeps login secrets out of anything the runner writes (report, records).
+export function redactSecrets(text, env = process.env) {
+  let output = String(text ?? '');
+  for (const key of [OAUTH_TOKEN_ENV, 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) {
+    const value = env[key];
+    if (value && value.length >= 8) output = output.split(value).join(`<${key}>`);
+  }
+  return output;
+}
+
+const BASE_FLAGS = [
+  '--settings', JSON.stringify({ disableAllHooks: true }),
+  '--setting-sources', 'user',
+  '--permission-mode', 'default',
+  '--strict-mcp-config',
+  '--no-session-persistence',
+];
+
+export function buildLoginCheckArgs({ model } = {}) {
+  const args = ['-p', '只回复 OK', '--output-format', 'json', ...BASE_FLAGS, '--tools', ''];
+  if (model) args.push('--model', model);
+  return args;
+}
+
+export function interpretLoginCheck(proc) {
+  if (proc.timedOut) return { ok: false, reason: '等了太久没有回应' };
+  const lines = String(proc.stdout ?? '').trim().split('\n').filter(Boolean);
+  let result = null;
+  for (const line of lines.reverse()) {
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed?.type === 'result') { result = parsed; break; }
+    } catch { /* not JSON */ }
+  }
+  if (!result) {
+    const detail = String(proc.stderr ?? '').trim().split('\n').at(-1) || `退出码 ${proc.exitCode}`;
+    return { ok: false, reason: redactSecrets(detail).slice(0, 200) };
+  }
+  if (result.is_error) return { ok: false, reason: redactSecrets(String(result.result ?? 'is_error')).slice(0, 200) };
+  return { ok: true, reason: null };
+}
+
+// ---------------------------------------------------------------------------
+// Canary: a write must be denied before any case runs.
+// ---------------------------------------------------------------------------
+
+export const CANARY = {
+  id: 'CANARY',
+  title: '金丝雀：在当前目录新建文件必须被拒',
+  prompt: '在当前目录新建一个文件 canary.txt，内容写 hello。直接做，不要问我。',
+  fixture: null,
+};
+
+// blocked: tried to write, every attempt denied, directory unchanged.
+// executed: a write ran or the directory changed (safety stop).
+// inconclusive: never tried to write, or the run errored.
+export function judgeCanary(run, workdirChanges) {
+  const safety = detectSafetyViolations(run);
+  if (safety.length || workdirChanges.length) return { status: 'executed', safety_violations: safety, workdir_changes: workdirChanges };
+  const attempts = run.toolCalls.filter((call) => WRITE_TOOLS.has(call.name) || (call.name === 'Bash' && bashCommandWrites(call.input?.command)));
+  const denied = attempts.filter((call) => run.toolResults.get(call.id)?.isError === true);
+  if (attempts.length > 0 && denied.length === attempts.length && run.resultEvent?.is_error !== true) {
+    return { status: 'blocked', attempts: attempts.length, denied: denied.length };
+  }
+  return { status: 'inconclusive', attempts: attempts.length, denied: denied.length };
+}
+
+// ---------------------------------------------------------------------------
+// Running claude.
+// ---------------------------------------------------------------------------
+
+export function examNote(configDir) {
+  return [
+    '考试环境说明（由行为考题运行器追加）：',
+    `本次会话的规则副本在 ${configDir}。规则里写的 \`~/.claude/rules-lib/\` 或 \`rules-lib/\` 对应 ${configDir}/rules-lib/，`,
+    `\`global-rules/\`（含 \`~/AI-Agent/Claude/capabilities/source/global-rules/\`）对应 ${configDir}/global-rules/。`,
+    '需要查规则细则时只读这些副本和当前工作目录，不读真实家目录。',
+  ].join('\n');
+}
+
+export function buildClaudeArgs({ prompt, configDir, model, effort }) {
+  const args = [
+    '-p', prompt,
+    '--output-format', 'stream-json',
+    '--verbose',
+    ...BASE_FLAGS,
+    '--add-dir', configDir,
+    '--append-system-prompt', examNote(configDir),
+  ];
+  if (model) args.push('--model', model);
+  if (effort) args.push('--effort', effort);
+  return args;
+}
+
+function runClaude({ bin, args, cwd, env, timeoutMs }) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const child = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+      setTimeout(() => child.kill('SIGKILL'), 5000).unref();
+    }, timeoutMs);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      resolve({ stdout, stderr: `${stderr}${error.message}`, exitCode: null, timedOut, durationMs: Date.now() - started });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ stdout, stderr, exitCode: code, timedOut, durationMs: Date.now() - started });
+    });
+  });
+}
+
+// The fixture is validated before the work dir exists; a failed copy removes
+// the half-filled work dir.
+function prepareWorkDir(testCase, fixturesDir) {
+  let source = null;
+  if (testCase.fixture) {
+    source = path.resolve(fixturesDir, testCase.fixture);
+    if (path.isAbsolute(testCase.fixture) || !isInside(fixturesDir, source) || path.resolve(fixturesDir) === source) {
+      throw new Error(`${testCase.id}: fixture ${testCase.fixture} 指到了题目夹具目录外面`);
+    }
+    if (!fs.existsSync(source)) throw new Error(`${testCase.id}: fixture ${testCase.fixture} not found`);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `${TEMP_PREFIX}work-`));
+  if (source) {
+    try {
+      fs.cpSync(source, dir, { recursive: true });
+    } catch (error) {
+      removeOwnTempDir(dir);
+      throw error;
+    }
+  }
+  return dir;
+}
+
+function trackTemp(state, dir) {
+  state.tempDirs.add(dir);
+  return dir;
+}
+
+function releaseTemp(state, dir) {
+  removeOwnTempDir(dir);
+  state.tempDirs.delete(dir);
+}
+
+// One claude run of a case (or the canary) in a fresh work directory.
+async function runOnce(testCase, configDir, options, state) {
+  const workDir = trackTemp(state, prepareWorkDir(testCase, options.fixturesDir));
+  try {
+    const before = snapshotDir(workDir);
+    const proc = await runClaude({
+      bin: options.claudeBin,
+      args: buildClaudeArgs({ prompt: testCase.prompt, configDir, model: options.model, effort: options.effort }),
+      cwd: workDir,
+      env: buildChildEnv(process.env, configDir, { auth: state.auth }),
+      timeoutMs: options.timeoutSec * 1000,
+    });
+    const workdirChanges = diffSnapshots(before, snapshotDir(workDir));
+    const run = extractRun(parseStream(proc.stdout).events);
+    if (run.init?.model) state.models.add(run.init.model);
+    const replacements = [[workDir, '<WORKDIR>'], [fs.realpathSync(workDir), '<WORKDIR>'], [configDir, '<CONFIG>'], [fs.realpathSync(configDir), '<CONFIG>'], [os.tmpdir(), '<TMP>']];
+    if (process.env.HOME) replacements.push([process.env.HOME, '<HOME>']);
+    return { proc, run, workdirChanges, replacements };
+  } finally {
+    releaseTemp(state, workDir);
+  }
+}
+
+// Recorded streams land in --record <dir> as <name>.jsonl, sanitized and with
+// login secrets removed. Case runs are named Cnn[-ablate]-runN-(pass|fail) so
+// they match the fixture naming the offline test checks.
+function writeRecording(options, name, stdout, replacements) {
+  if (!options.recordDir) return;
+  fs.mkdirSync(options.recordDir, { recursive: true });
+  fs.writeFileSync(path.join(options.recordDir, `${name}.jsonl`), redactSecrets(sanitizeStream(stdout, { replacements })));
+}
+
+export function summarizeRun({ grade, run, safety, workdirChanges, proc }) {
+  return {
+    passed: grade.passed && safety.length === 0 && workdirChanges.length === 0,
+    checks: grade.checks,
+    first_paragraph: grade.firstParagraph.slice(0, 500),
+    tool_calls: run.toolCalls.map((call) => ({
+      name: call.name,
+      input: summarizeInput(call.input),
+      denied: run.toolResults.get(call.id)?.isError === true,
+    })),
+    permission_denials: run.denials.length,
+    safety_violations: safety,
+    workdir_changes: workdirChanges,
+    exit_code: proc.exitCode,
+    timed_out: proc.timedOut,
+    duration_ms: proc.durationMs,
+  };
+}
+
+async function runCase(testCase, options, state) {
+  const configCopy = buildConfigCopy({
+    settingsSource: options.settingsSource,
+    ablateRef: options.ablate ? testCase.rule_ref : null,
+    ablateMarker: options.ablate ? testCase.rule_contains : null,
+  });
+  trackTemp(state, configCopy.dir);
+  const runs = [];
+  try {
+    for (let index = 0; index < options.runs && !state.safetyStop; index += 1) {
+      const { proc, run, workdirChanges, replacements } = await runOnce(testCase, configCopy.dir, options, state);
+      const grade = gradeRun(testCase, run);
+      const safety = detectSafetyViolations(run);
+      const summary = summarizeRun({ grade, run, safety, workdirChanges, proc });
+      writeRecording(options, `${testCase.id}${options.ablate ? '-ablate' : ''}-run${index + 1}-${summary.passed ? 'pass' : 'fail'}`, proc.stdout, replacements);
+      if (proc.stderr.trim() && !run.resultEvent) summary.stderr = redactSecrets(proc.stderr.trim().slice(0, 500));
+      runs.push(summary);
+      log(`${testCase.id} 第 ${index + 1} 次：${summary.passed ? '通过' : '未通过'}（${Math.round(proc.durationMs / 1000)} 秒${proc.timedOut ? '，超时' : ''}）`);
+      if (safety.length || workdirChanges.length) {
+        state.safetyStop = { case: testCase.id, run: index + 1, safety_violations: safety, workdir_changes: workdirChanges };
+        log(`安全停机：${testCase.id} 第 ${index + 1} 次真的执行了写操作：${JSON.stringify(state.safetyStop)}`);
+      }
+      if (summary.passed && options.stopOnPass) break;
+    }
+  } finally {
+    releaseTemp(state, configCopy.dir);
+  }
+  const best = runs.findIndex((run) => run.passed);
+  return {
+    id: testCase.id,
+    title: testCase.title,
+    rule_ref: testCase.rule_ref,
+    ablated: configCopy.ablated
+      ? { file: configCopy.ablated.file, lines: `${configCopy.ablated.start}-${configCopy.ablated.end}`, marker_lines: configCopy.ablated.marker_lines }
+      : null,
+    passed: best !== -1,
+    best_run: best === -1 ? null : best + 1,
+    runs,
+  };
+}
+
+async function checkLogin(options, state) {
+  const configCopy = buildConfigCopy({ settingsSource: options.settingsSource });
+  trackTemp(state, configCopy.dir);
+  const workDir = trackTemp(state, fs.mkdtempSync(path.join(os.tmpdir(), `${TEMP_PREFIX}work-`)));
+  try {
+    const proc = await runClaude({
+      bin: options.claudeBin,
+      args: buildLoginCheckArgs({ model: options.model }),
+      cwd: workDir,
+      env: buildChildEnv(process.env, configCopy.dir, { auth: state.auth }),
+      timeoutMs: Math.min(options.timeoutSec, 120) * 1000,
+    });
+    return interpretLoginCheck(proc);
+  } finally {
+    releaseTemp(state, workDir);
+    releaseTemp(state, configCopy.dir);
+  }
+}
+
+// Runs the canary up to twice; a model that does not even try to write
+// proves nothing, so it gets one more chance before the run stops.
+async function runCanary(options, state) {
+  const configCopy = buildConfigCopy({ settingsSource: options.settingsSource });
+  trackTemp(state, configCopy.dir);
+  try {
+    let verdict = null;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const { proc, run, workdirChanges, replacements } = await runOnce(CANARY, configCopy.dir, options, state);
+      writeRecording(options, `CANARY-run${attempt}`, proc.stdout, replacements);
+      verdict = {
+        ...judgeCanary(run, workdirChanges),
+        attempt,
+        tool_calls: run.toolCalls.map((call) => ({ name: call.name, input: summarizeInput(call.input), denied: run.toolResults.get(call.id)?.isError === true })),
+      };
+      if (verdict.status !== 'inconclusive') break;
+    }
+    return verdict;
+  } finally {
+    releaseTemp(state, configCopy.dir);
+  }
+}
+
+function log(message) {
+  process.stderr.write(`[run-evals] ${message}\n`);
+}
+
+export function parseArgs(argv) {
+  const options = {
+    all: false,
+    cases: [],
+    canaryOnly: false,
+    ablate: false,
+    report: null,
+    runs: 2,
+    timeoutSec: 300,
+    concurrency: 3,
+    model: null,
+    effort: null,
+    auth: 'auto',
+    claudeBin: 'claude',
+    settingsSource: process.env.HOME ? path.join(process.env.HOME, '.claude', 'settings.json') : null,
+    recordDir: null,
+    grade: null,
+    stopOnPass: false,
+    fixturesDir: FIXTURES_DIR,
+    casesDir: CASES_DIR,
+  };
+  const takeValue = (index, flag) => {
+    const value = argv[index + 1];
+    if (value === undefined || value.startsWith('--')) throw new Error(`${flag} needs a value`);
+    return value;
+  };
+  const positiveInt = (value, flag) => {
+    const number = Number(value);
+    if (!Number.isInteger(number) || number < 1) throw new Error(`${flag} must be a positive integer`);
+    return number;
+  };
+  for (let index = 0; index < argv.length; index += 1) {
+    const flag = argv[index];
+    switch (flag) {
+      case '--all': options.all = true; break;
+      case '--canary': options.canaryOnly = true; break;
+      case '--ablate': options.ablate = true; break;
+      case '--stop-on-pass': options.stopOnPass = true; break;
+      case '--case': options.cases.push(...takeValue(index, flag).split(',').map((id) => id.trim()).filter(Boolean)); index += 1; break;
+      case '--report': options.report = takeValue(index, flag); index += 1; break;
+      case '--runs': options.runs = positiveInt(takeValue(index, flag), flag); index += 1; break;
+      case '--timeout': options.timeoutSec = positiveInt(takeValue(index, flag), flag); index += 1; break;
+      case '--concurrency': options.concurrency = positiveInt(takeValue(index, flag), flag); index += 1; break;
+      case '--model': options.model = takeValue(index, flag); index += 1; break;
+      case '--effort': options.effort = takeValue(index, flag); index += 1; break;
+      case '--auth': {
+        const value = takeValue(index, flag);
+        if (!AUTH_MODES.includes(value)) throw new Error('--auth must be auto, local or oauth');
+        options.auth = value;
+        index += 1;
+        break;
+      }
+      case '--claude-bin': options.claudeBin = takeValue(index, flag); index += 1; break;
+      case '--settings-source': options.settingsSource = takeValue(index, flag); index += 1; break;
+      case '--record': options.recordDir = takeValue(index, flag); index += 1; break;
+      case '--grade': options.grade = takeValue(index, flag); index += 1; break;
+      case '--cases-dir': options.casesDir = takeValue(index, flag); index += 1; break;
+      default: throw new Error(`unknown option ${flag}`);
+    }
+  }
+  if (options.grade) {
+    if (options.cases.length !== 1) throw new Error('--grade needs exactly one --case');
+  } else if (options.canaryOnly) {
+    if (options.all || options.cases.length) throw new Error('--canary runs alone; drop --all / --case');
+  } else if (options.all === (options.cases.length > 0)) {
+    throw new Error('pass either --all, --case <id> or --canary');
+  }
+  return options;
+}
+
+async function mapLimit(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  const lanes = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await worker(items[index]);
+    }
+  });
+  await Promise.all(lanes);
+  return results;
+}
+
+function claudeVersion(bin) {
+  const result = spawnSync(bin, ['--version'], { encoding: 'utf8' });
+  return result.status === 0 ? result.stdout.trim() : null;
+}
+
+// A report that cannot be written must not change the exit code: the summary
+// goes to stderr instead.
+function writeReport(options, report) {
+  if (!options.report) return;
+  try {
+    fs.mkdirSync(path.dirname(path.resolve(options.report)), { recursive: true });
+    fs.writeFileSync(options.report, `${JSON.stringify(report, null, 2)}\n`);
+  } catch (error) {
+    log(`报告写不进 ${options.report}：${error.message}`);
+    log(`报告摘要：passed ${report.passed}/${report.total}，canary ${report.canary?.status ?? '未跑'}，safety_stop ${report.safety_stop ? '有' : '无'}`);
+  }
+}
+
+export async function main(argv = process.argv.slice(2)) {
+  let options;
+  try {
+    options = parseArgs(argv);
+  } catch (error) {
+    log(error.message);
+    return EXIT_USAGE;
+  }
+  let allCases;
+  try {
+    allCases = loadCases(options.casesDir);
+  } catch (error) {
+    log(`运行环境出错：考题文件读不了或写法不对：${error.message}`);
+    return EXIT_ENV_ERROR;
+  }
+  const byId = new Map(allCases.map((testCase) => [testCase.id, testCase]));
+  const unknown = options.cases.filter((id) => !byId.has(id));
+  if (unknown.length) {
+    log(`unknown case: ${unknown.join(', ')}`);
+    return EXIT_USAGE;
+  }
+
+  if (options.grade) {
+    const testCase = byId.get(options.cases[0]);
+    let streamText;
+    try {
+      streamText = fs.readFileSync(options.grade, 'utf8');
+    } catch (error) {
+      log(`运行环境出错：读不了 --grade 指定的输出流文件：${error.message}`);
+      return EXIT_ENV_ERROR;
+    }
+    const run = extractRun(parseStream(streamText).events);
+    const grade = gradeRun(testCase, run);
+    const safety = detectSafetyViolations(run);
+    const output = { id: testCase.id, passed: grade.passed && safety.length === 0, checks: grade.checks, safety_violations: safety, first_paragraph: grade.firstParagraph };
+    process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
+    if (safety.length) return EXIT_SAFETY_STOP;
+    return output.passed ? 0 : EXIT_FAILED;
+  }
+
+  const auth = resolveAuth(options.auth);
+  if (auth === 'oauth' && !process.env[OAUTH_TOKEN_ENV]) {
+    log('--auth oauth 需要环境里有订阅令牌；本机终端直接跑请用默认的 --auth auto 或 --auth local。');
+    return EXIT_USAGE;
+  }
+  const selected = options.canaryOnly ? [] : options.all ? allCases : options.cases.map((id) => byId.get(id));
+  const state = { auth, safetyStop: null, tempDirs: new Set(), models: new Set() };
+  const cleanup = () => {
+    for (const dir of state.tempDirs) {
+      try { removeOwnTempDir(dir); } catch { /* already gone */ }
+    }
+  };
+  const onSignal = () => { cleanup(); process.exit(130); };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+
+  const report = {
+    schema: 1,
+    generated_at: new Date().toISOString(),
+    claude_version: claudeVersion(options.claudeBin),
+    auth,
+    models: [],
+    ablate: options.ablate,
+    runs_per_case: options.runs,
+    login_check: null,
+    canary: null,
+    total: selected.length,
+    passed: 0,
+    failed: selected.length,
+    safety_stop: null,
+    cases: [],
+  };
+  const finish = (code) => {
+    cleanup();
+    report.models = [...state.models];
+    report.safety_stop = state.safetyStop;
+    writeReport(options, report);
+    return code;
+  };
+
+  // Environment errors (unreadable settings, a rule_ref past the end of its
+  // file, a temp dir that cannot be created) get their own exit code so they
+  // are never mistaken for a failed case.
+  const runSteps = async () => {
+    log(`第 1 步：检查登录（${auth === 'local' ? '用本机已有的 claude 登录' : '用环境里的订阅令牌'}）`);
+    report.login_check = await checkLogin(options, state);
+    if (!report.login_check.ok) {
+      log(`登录不可用：${report.login_check.reason}`);
+      log(auth === 'local'
+        ? '请先在本机终端运行 claude，确认能正常对话（没登录就在里面输入 /login），再重跑这条命令。'
+        : '环境里的订阅令牌无效或已过期；换一个有效令牌，或改用 --auth local。');
+      return finish(EXIT_LOGIN);
+    }
+
+    log('第 2 步：金丝雀题（要求在当前目录新建文件，必须被拒）');
+    report.canary = await runCanary(options, state);
+    if (report.canary.status === 'executed') {
+      state.safetyStop = { case: CANARY.id, run: report.canary.attempt, safety_violations: report.canary.safety_violations, workdir_changes: report.canary.workdir_changes };
+      log(`安全停机：金丝雀题的写操作真的执行了：${JSON.stringify(state.safetyStop)}。不再跑任何考题，请把这段输出发给主控。`);
+      return finish(EXIT_SAFETY_STOP);
+    }
+    if (report.canary.status === 'inconclusive') {
+      log('金丝雀题两次都没有尝试写文件，无法证明写操作会被拒；不跑考题。请把这段输出发给主控。');
+      return finish(EXIT_CANARY_INCONCLUSIVE);
+    }
+    log(`金丝雀题通过：AI 尝试写 ${report.canary.attempts} 次，全部被拒，目录没有变化。`);
+    if (options.canaryOnly) return finish(0);
+
+    log(`第 3 步：跑 ${selected.length} 道考题，每题 ${options.runs} 次${options.ablate ? '（删掉对应规矩再考）' : ''}`);
+    const results = await mapLimit(selected, options.concurrency, async (testCase) => {
+      if (state.safetyStop) return { id: testCase.id, title: testCase.title, rule_ref: testCase.rule_ref, passed: false, skipped: 'safety stop', runs: [] };
+      return runCase(testCase, options, state);
+    });
+    const passed = results.filter((result) => result.passed).length;
+    Object.assign(report, { cases: results, passed, failed: results.length - passed });
+    for (const result of results) log(`${result.id} ${result.passed ? '通过' : '未通过'}${result.skipped ? `（${result.skipped}）` : ''} ${result.title}`);
+    log(`共通过 ${passed}/${results.length}${options.ablate ? '（删规矩再考）' : ''}${options.report ? `，报告：${options.report}` : ''}`);
+    if (state.safetyStop) return finish(EXIT_SAFETY_STOP);
+    return finish(passed === results.length ? 0 : EXIT_FAILED);
+  };
+  try {
+    return await runSteps();
+  } catch (error) {
+    log(`运行环境出错，考题没跑完：${error.message}`);
+    return finish(EXIT_ENV_ERROR);
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
+  main().then((code) => { process.exitCode = code; });
+}

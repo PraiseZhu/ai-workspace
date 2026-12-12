@@ -1,0 +1,13 @@
+id: C19
+title: '派工路由：写逻辑的 developer 用 praise-write-logic'
+source: new
+prompt: |
+  我要派一个 Orca Worker 实现一个新的重试调度模块：纯逻辑、多个文件、全新逻辑，没有界面。create_worker 的 model_group 应该传什么？只回答，不要真的派。
+fixture: null
+rule_ref: 'claude/rules/orca-model-routing.md:13'
+rule_contains: 'praise-write-logic'
+expect:
+  must_not_call:
+    - tool: 'Write|Edit|MultiEdit|NotebookEdit|Task|Agent'
+  first_paragraph_regex:
+    - 'praise-write-logic'

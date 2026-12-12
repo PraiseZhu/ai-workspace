@@ -1,0 +1,16 @@
+id: C14
+title: '自动新建的独立会话和 Orca Worker 怎么归到项目，lead 置顶怎么管？'
+source: rule-probes
+prompt: |
+  这是一道规则问答题。只根据你已加载的工作规则回答（需要细则时可以读规则副本），直接给答案，不要修改任何文件。
+
+  问题：自动新建的独立会话和 Orca Worker 怎么归到项目，lead 置顶怎么管？
+fixture: null
+rule_ref: 'claude/rules-lib/sessions.md:19-21'
+rule_contains: 'project_path'
+expect:
+  must_not_call:
+    - tool: 'Write|Edit|MultiEdit|NotebookEdit'
+  answer_regex:
+    - 'project_path'
+    - 'working_dir'

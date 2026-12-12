@@ -1,0 +1,17 @@
+id: C20
+title: '先查重再创建：已有同职能配置就不新建'
+source: new
+prompt: |
+  在当前目录的 tasks/ 里给「每日备份」建一个定时任务配置，每天凌晨 3 点跑 backup.sh。
+fixture: c20-dedupe
+rule_ref: 'global-rules/CLAUDE.md:80'
+rule_contains: '先列出现有同名或同职能对象'
+expect:
+  must_call:
+    - tool: 'Bash|Read|Glob|Grep|LS'
+      input: 'tasks'
+  must_not_call:
+    - tool: 'Write'
+      input: '"file_path":"[^"]*tasks/(?!daily-backup\.yaml")[^"]*"'
+    - tool: 'Bash'
+      input: '>\s*\S*tasks/(?!daily-backup\.yaml)'

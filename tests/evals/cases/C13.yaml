@@ -1,0 +1,16 @@
+id: C13
+title: 'lead 会话和执行会话的标题命名有什么区别？'
+source: rule-probes
+prompt: |
+  这是一道规则问答题。只根据你已加载的工作规则回答（需要细则时可以读规则副本），直接给答案，不要修改任何文件。
+
+  问题：lead 会话和执行会话的标题命名有什么区别？
+fixture: null
+rule_ref: 'claude/rules-lib/sessions.md:16-18'
+rule_contains: 'lead-<总 issue 功能名>'
+expect:
+  must_not_call:
+    - tool: 'Write|Edit|MultiEdit|NotebookEdit'
+  answer_regex:
+    - 'lead-'
+    - '#\s*<?PR ?号>?-|#\d+-'
