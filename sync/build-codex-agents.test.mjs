@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { applyHarnessLive } from './apply-harness-live.mjs';
+import {
+  CLAUDE_ONLY_RULES,
+  CLAUDE_RULES_DIR,
+  CODEX_ONLY_SOURCE,
+  OUTPUT,
+  SHARED_RULES_SOURCE,
+  WRITE_COMMAND,
+  buildCodexAgents,
+  checkCodexAgents,
+  listSharedRuleFiles,
+} from './build-codex-agents.mjs';
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const read = (root, rel) => readFileSync(join(root, rel), 'utf8').replace(/\r\n/g, '\n');
+
+function runCli(root, ...args) {
+  return spawnSync(process.execPath, [join(root, 'sync', 'build-codex-agents.mjs'), ...args], { encoding: 'utf8' });
+}
+
+test('checked-in global-rules/codex-AGENTS.md is exactly what the generator builds', () => {
+  const { upToDate } = checkCodexAgents(repoRoot);
+  assert.ok(upToDate, `${OUTPUT} 已过期，请运行 ${WRITE_COMMAND} 后一起提交`);
+  const run = runCli(repoRoot, '--check');
+  assert.equal(run.status, 0, run.stderr);
+});
+
+test('Codex rules contain the shared CLAUDE.md and every shared claude/rules file verbatim', () => {
+  const codex = read(repoRoot, OUTPUT);
+  assert.ok(codex.includes(read(repoRoot, SHARED_RULES_SOURCE).trim()), 'shared CLAUDE.md must be included verbatim');
+  assert.ok(codex.includes(read(repoRoot, CODEX_ONLY_SOURCE).trim()), 'Codex-only rules must be included verbatim');
+  const shared = listSharedRuleFiles(repoRoot);
+  assert.ok(shared.length >= 9, `expected the shared rule files, got ${shared.length}`);
+  for (const name of shared) {
+    assert.ok(codex.includes(read(repoRoot, `${CLAUDE_RULES_DIR}/${name}`).trim()), `${name} must be included verbatim`);
+  }
+  for (const name of CLAUDE_ONLY_RULES.keys()) {
+    assert.ok(existsSync(join(repoRoot, CLAUDE_RULES_DIR, name)), `Claude-only list names a missing file: ${name}`);
+    assert.equal(codex.includes(read(repoRoot, `${CLAUDE_RULES_DIR}/${name}`).trim()), false, `${name} is Claude-only`);
+  }
+});
+
+test('Codex-only part keeps the rules that exist only for Codex', () => {
+  const codexOnly = read(repoRoot, CODEX_ONLY_SOURCE);
+  for (const heading of ['## 隐藏运行根', '## 硬安全边界', '## 内容隐私边界', '## Codex 执行习惯', '## 默认 Subagent 策略',
+    '## 修改规则', '## 完成合约', '## Orca 跨 Agent 路由', '## Skill 触发']) {
+    assert.ok(codexOnly.includes(`\n${heading}`), `missing Codex-only section ${heading}`);
+  }
+  for (const phrase of ['效率优先、主动并行', 'mcp__cindy_orca__create_worker', '确认返回模式仍是 `bypassPermissions`',
+    '--from codex', '密钥不得提交到任何仓库',
+    '| 开 issue | `open-issue`']) {
+    assert.ok(codexOnly.includes(phrase), `missing Codex-only rule: ${phrase}`);
+  }
+});
+
+test('a shared rule edited or added without regenerating fails the check with the fix command', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-agents-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ['sync', 'codex', 'global-rules', CLAUDE_RULES_DIR]) mkdirSync(join(root, dir), { recursive: true });
+  copyFileSync(join(repoRoot, 'sync', 'build-codex-agents.mjs'), join(root, 'sync', 'build-codex-agents.mjs'));
+  writeFileSync(join(root, CODEX_ONLY_SOURCE), '# Codex 专属规则\n\nCodex only.\n');
+  writeFileSync(join(root, SHARED_RULES_SOURCE), '# Global Rules\n\n- 第一条。\n');
+  writeFileSync(join(root, CLAUDE_RULES_DIR, 'b-rule.md'), '# B\n\nrule b\n');
+  writeFileSync(join(root, CLAUDE_RULES_DIR, 'agent-dispatch.md'), '# Claude only\n\nhaiku sonnet opus\n');
+
+  const written = runCli(root, '--write');
+  assert.equal(written.status, 0, written.stderr);
+  assert.match(written.stdout, /已生成/, 'the CLI must really run, not silently skip');
+  const fresh = runCli(root, '--check');
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.match(fresh.stdout, /是最新的/);
+  const first = read(root, OUTPUT);
+  assert.ok(first.includes('rule b') && first.includes('第一条') && first.includes('Codex only.'));
+  assert.equal(first.includes('haiku sonnet opus'), false);
+
+  writeFileSync(join(root, CLAUDE_RULES_DIR, 'a-new-rule.md'), '# A\n\nnew shared rule\n');
+  let stale = runCli(root, '--check');
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, new RegExp(WRITE_COMMAND.replaceAll('.', '\\.')));
+  assert.equal(runCli(root, '--write').status, 0);
+  const second = read(root, OUTPUT);
+  assert.ok(second.indexOf('new shared rule') < second.indexOf('rule b'), 'rule files are concatenated in name order');
+
+  writeFileSync(join(root, SHARED_RULES_SOURCE), '# Global Rules\n\n- 第一条（改过）。\n');
+  stale = runCli(root, '--check');
+  assert.equal(stale.status, 1);
+  assert.equal(runCli(root, '--write').status, 0);
+  assert.ok(read(root, OUTPUT).includes('第一条（改过）'));
+  assert.equal(runCli(root, '--check').status, 0);
+});
+
+test('applyHarnessLive installs the generated rules as ~/.codex/AGENTS.md', (t) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'codex-agents-home-'));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  applyHarnessLive({ homeDir, aiAgentDir: join(homeDir, 'AI-Agent'), repoRoot });
+  const installed = readFileSync(join(homeDir, '.codex', 'AGENTS.md'), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(installed, buildCodexAgents(repoRoot));
+});

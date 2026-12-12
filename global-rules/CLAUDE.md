@@ -1,6 +1,6 @@
 # Global Rules（Claude、Codex、Pi、Antigravity 共用）
 
-本文件是所有 agent 共用工作规则的共用入口。Claude 经 `~/.claude/CLAUDE.md` 自动加载；Codex 入口 `~/.codex/AGENTS.md`、Pi 入口 `~/.pi/agent/AGENTS.md`、Antigravity 入口 `~/.gemini/config/AGENTS.md` 只写各自宿主的差异。下列索引指向专题真源，各入口只写指针，避免复写正文（2026-11-08 统一口径：复写的副本曾多次漂移出相反规定）。写给 Claude 的工具名（如 `mcp__cindy__ghost_call`、Skill 工具），Codex、Pi 与 Antigravity 按当前工具清单里的同名能力执行。
+本文件是所有 agent 共用工作规则的共用入口。Claude 经 `~/.claude/CLAUDE.md` 自动加载；Codex 入口 `~/.codex/AGENTS.md`、Pi 入口 `~/.pi/agent/AGENTS.md`、Antigravity 入口 `~/.gemini/config/AGENTS.md` 只写各自宿主的差异。Codex 入口由 `sync/build-codex-agents.mjs` 把 Codex 专属差异（`codex/codex-only.md`）、本文件和 `claude/rules/*.md` 拼成，和 Claude 读同一份文字；改本文件或 `claude/rules/` 后运行 `node sync/build-codex-agents.mjs --write`，一起提交。下列索引指向专题真源，各入口只写指针，避免复写正文（2026-11-08 统一口径：复写的副本曾多次漂移出相反规定）。写给 Claude 的工具名（如 `mcp__cindy__ghost_call`、Skill 工具），Codex、Pi 与 Antigravity 按当前工具清单里的同名能力执行。
 
 ## 做这些事之前先读
 
