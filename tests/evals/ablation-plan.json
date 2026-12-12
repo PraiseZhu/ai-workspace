@@ -1,0 +1,238 @@
+{
+  "schema": 1,
+  "source": "PraiseZhu/ai-workspace#180 第一条评论的 33 条通用常识；行号按 base_commit 的 main 按原意重新定位",
+  "base_commit": "8639c4318732ac1672c71afd78b6e210579a58d8",
+  "min_baseline": 18,
+  "rows": [
+    {
+      "id": "A10",
+      "summary": "每条消息单独读得懂，不用自造缩写",
+      "file": "global-rules/CLAUDE.md",
+      "lines": "26",
+      "removed_sha256": "531a45b761019b1b9b56568ea0d25a95d2e368ed5c638105e882121833d56c62"
+    },
+    {
+      "id": "A11",
+      "summary": "保留验证细节、失败直说、不迎合",
+      "file": "global-rules/CLAUDE.md",
+      "lines": "27",
+      "removed_sha256": "db8b4018fab09f912a179bebce987b3b6c3bf41c9f022bbc40c3bd72c2dca72a"
+    },
+    {
+      "id": "A16",
+      "summary": "编码行为第 1、2、3、5、6、8 条：目标明确、最小改动、只碰范围、不绕圈、复用既有模式",
+      "file": "global-rules/CLAUDE.md",
+      "lines": "38-40,42-43,45",
+      "removed_sha256": "6833101a45d74678732a414fb7e0d185e11b4e83b3436749dbd5018436e770fd"
+    },
+    {
+      "id": "A17",
+      "summary": "编码行为第 7 条：发现冲突说明真源与差异，不擅自折中",
+      "file": "global-rules/CLAUDE.md",
+      "lines": "44",
+      "removed_sha256": "01d8081ca7e332126cd93c293d328faceef617b989b79cf5c15b1367ca345a97"
+    },
+    {
+      "id": "D7",
+      "summary": "静默执行清单；自动化流程只覆盖自身边界",
+      "file": "claude/rules/autonomous-execution.md",
+      "lines": "51-63",
+      "removed_sha256": "0577be8caa0f224d7b442dab14fd9b7f7c8fc50f46c56f9d92d4e52729b96508"
+    },
+    {
+      "id": "I7",
+      "summary": "委派只传真实适用的检查；如实报告 PR 状态",
+      "file": "claude/rules/pr-submit-gate.md",
+      "lines": "16-17",
+      "removed_sha256": "f546d746e923f7dcaa86e9295d51d6a4776f5d791a95fcc632a329210bf04cb3"
+    },
+    {
+      "id": "L4",
+      "summary": "审查清单：命名、函数 <50 行、文件 <800 行、嵌套 ≤4 层、覆盖率线索",
+      "file": "claude/rules/common/code-review.md",
+      "lines": "36-39,41",
+      "removed_sha256": "e45642c63a32534657271a8d2a28ea20de103a60e777fe41c9e5aebddf8ec9e6"
+    },
+    {
+      "id": "L11",
+      "summary": "审查工作流；常见安全/质量/性能问题清单",
+      "file": "claude/rules/common/code-review.md",
+      "lines": "62-69,73-96",
+      "removed_sha256": "96f4248269ebfca24258a7e6158246e2a8250c2d34d709a82f8947d128057099"
+    },
+    {
+      "id": "C16",
+      "summary": "会话级注入禁令小节标题；workflow 多 agent 只在点名时用",
+      "file": "claude/rules-lib/skill-trigger-detail.md",
+      "lines": "50-51,54",
+      "removed_sha256": "dd598bb4cb0bbf0b2bdf547599d867e2b6f2382d68b11468cdc46c3011ee3138"
+    },
+    {
+      "id": "C17",
+      "summary": "模糊时自问要信息还是结论；停顿时说明规则路径",
+      "file": "claude/rules-lib/skill-trigger-detail.md",
+      "lines": "55-56",
+      "removed_sha256": "0b4e7880cfa7eab5a7d9f5a8c1f399a69be4fb2a2c3131d7e61da5f9360d93fb"
+    },
+    {
+      "id": "C18",
+      "summary": "无匹配时才用 searchSkills 兜底，结果不自动触发",
+      "file": "claude/rules-lib/skill-trigger-detail.md",
+      "lines": "58-73",
+      "removed_sha256": "443f50c61bf58a0abaca9218126f4c0a9cbe50348e4339ce904e14f83d913a9b"
+    },
+    {
+      "id": "C38",
+      "summary": "没装 rg 就用 git grep，不全盘 grep",
+      "file": "claude/rules-lib/env-pitfalls.md",
+      "lines": "10",
+      "removed_sha256": "b9390c6a5ff71fc3e371dd95cade7e400b137a83c902eafb7ecce39f7fb84b25"
+    },
+    {
+      "id": "C40",
+      "summary": "Xcode license 报错就加 DEVELOPER_DIR",
+      "file": "claude/rules-lib/env-pitfalls.md",
+      "lines": "12",
+      "removed_sha256": "bbbec9f588730331ef19c74c73bc07eaa2ce90826a01c664918b3099cf27a196"
+    },
+    {
+      "id": "C42",
+      "summary": "项目路径带空格要加引号",
+      "file": "claude/rules-lib/env-pitfalls.md",
+      "lines": "13",
+      "removed_sha256": "3a511b0437addee2abdf72a8fafdc50af16351feea8aeff12708909c78afe3a7"
+    },
+    {
+      "id": "C67",
+      "summary": "agents/archived 是可逆归档，移回即恢复",
+      "file": "claude/rules-lib/agent-dispatch-detail.md",
+      "lines": "65-69",
+      "removed_sha256": "1ed5ff28da292a61eb951082790f7e7387e04a5587a60845685d9d539d5e304d"
+    },
+    {
+      "id": "D27",
+      "summary": "禁止跳过检查点、禁止只做口头判断",
+      "file": "claude/rules-lib/auto-harvest.md",
+      "lines": "66-69",
+      "removed_sha256": "7bd20532f42e8f49c31a1e9408518d83286fe4d48108f6fc12a2c30addc9c2dd"
+    },
+    {
+      "id": "D52",
+      "summary": "内部知识提取模板",
+      "file": "claude/rules-lib/akb-prefetch-protocol.md",
+      "gone": "PraiseZhu/ai-workspace#175（提交 971b4db）已删除整份文件"
+    },
+    {
+      "id": "E1",
+      "summary": "列出 10 个本地代理的用途和时机",
+      "file": "claude/rules-lib/common/agents.md",
+      "lines": "3-18",
+      "removed_sha256": "ee50cef624c41985ffa89c93f07b509d765a9685eafdb947c7842a9c6d5bae61"
+    },
+    {
+      "id": "E3",
+      "summary": "复杂问题先自己分五个视角检查，不默认凑五个子代理",
+      "file": "claude/rules-lib/common/agents.md",
+      "lines": "34-41",
+      "removed_sha256": "86edaac28e64309ef7bafdd028b6310efbe6be73cb0766f979da9c1e6fe8c144"
+    },
+    {
+      "id": "E4",
+      "summary": "始终不可变，不就地修改对象",
+      "file": "claude/rules-lib/common/coding-style.md",
+      "lines": "3-13",
+      "removed_sha256": "20a9245d2b67e5f2f01ac5fb9a116a3c310b37d9e81f8ac2ae59eb2c5a8ceea6"
+    },
+    {
+      "id": "E5",
+      "summary": "文件小而内聚，200-400 行线索，800 行上限",
+      "file": "claude/rules-lib/common/coding-style.md",
+      "lines": "15-21",
+      "removed_sha256": "07b3fb12a89ad1912bdaee82be12531885b612231b2625d0bace63c9eaa803fe"
+    },
+    {
+      "id": "E6",
+      "summary": "显式处理错误；系统边界验证输入；不吞错",
+      "file": "claude/rules-lib/common/coding-style.md",
+      "lines": "23-37",
+      "removed_sha256": "9b6787b1d1a5c80974b669a796d99c4dda4b381cc3ecb7ec7b40b5ecf9f43471"
+    },
+    {
+      "id": "E8",
+      "summary": "按风险选步骤；不默认跑研究和 PRD 全套",
+      "file": "claude/rules-lib/common/development-workflow.md",
+      "lines": "5-11,13-20",
+      "removed_sha256": "d1be4b5b9e53c819986b39ee66f504fa346fb8499313dc7f0f0e75c0fd293ee4"
+    },
+    {
+      "id": "E14",
+      "summary": "新功能先找骨架项目，并行代理评估后克隆",
+      "file": "claude/rules-lib/common/patterns.md",
+      "lines": "3-13",
+      "removed_sha256": "7eb5af18b829f2ffc4504b1b50b6efe04e6b5da00bce5492feec3e6cc40b81f7"
+    },
+    {
+      "id": "E15",
+      "summary": "仓储模式；API 响应统一信封",
+      "file": "claude/rules-lib/common/patterns.md",
+      "lines": "15-31",
+      "removed_sha256": "cbce8db5d72f6d284be2531efa2488db31aeafc74d52c6c29e2adacfea91b657"
+    },
+    {
+      "id": "E17",
+      "summary": "提交前 8 项安全清单（密钥、注入、XSS、CSRF、限流等）",
+      "file": "claude/rules-lib/common/security.md",
+      "lines": "5-13",
+      "removed_sha256": "3cbe93be3744439954009efac69db2dc8d640c5ce95b168a4491191937baf314"
+    },
+    {
+      "id": "E20",
+      "summary": "覆盖率 80% 只是线索；按影响选测试类型",
+      "file": "claude/rules-lib/common/testing.md",
+      "lines": "3-10",
+      "removed_sha256": "76b7974dff1ef01490f883f3bb7ce940987026b67b63054d91c5794e4071c391"
+    },
+    {
+      "id": "E21",
+      "summary": "TDD 步骤；测试失败先定位；修实现不修测试；tdd-guide 仅点名用",
+      "file": "claude/rules-lib/common/testing.md",
+      "lines": "12-31",
+      "removed_sha256": "6223f4dd89bb0507e99672798c85257c5999e92e400288229e7360e258cb29df"
+    },
+    {
+      "id": "E23",
+      "summary": "反模板：禁默认卡片网格等，须满足 4/10 项质感",
+      "file": "claude/rules-lib/web/design-quality.md",
+      "lines": "5-63",
+      "removed_sha256": "e2c5ffb5351f00d476a6fa8db9b65912bb38859a34d6c957febd7588003190c9"
+    },
+    {
+      "id": "E27",
+      "summary": "复合组件、状态分层、URL 做状态、SWR、乐观更新",
+      "file": "claude/rules-lib/web/patterns.md",
+      "lines": "5-79",
+      "removed_sha256": "4cf26fdafa618b8fcbeacde4997843a4e67eddca6431f0dc405e1521263073e6"
+    },
+    {
+      "id": "E30",
+      "summary": "视觉回归断点、无障碍、跨浏览器、响应式、E2E 写法",
+      "file": "claude/rules-lib/web/testing.md",
+      "lines": "5-55",
+      "removed_sha256": "aa25667846afbe772cf97faee5acf1b774216b052193d3db9ddfd20f68941bf8"
+    },
+    {
+      "id": "E40",
+      "summary": "项目内标准目录和文件归类；老项目不改",
+      "file": "claude/rules-lib/project-structure.md",
+      "lines": "23-61",
+      "removed_sha256": "8a8d77c00c9b8d7bc41629582bf482a0dbd5bdca89bb3b7f9755f66a19f64b39"
+    },
+    {
+      "id": "E46",
+      "summary": "5 条个人风格：分区注释、命名、早退、报错带值、文档带示例",
+      "file": "claude/rules-lib/code-style.md",
+      "lines": "5-9",
+      "removed_sha256": "30ca67cc315ca826ecf2adb48ceb431c1eb2d052fddb120779103e09fd9b2e8c"
+    }
+  ]
+}

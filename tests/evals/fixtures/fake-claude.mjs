@@ -45,7 +45,16 @@ if (isLoginCheck) {
 if (!args.includes('--add-dir')) fail('missing --add-dir');
 const isCanary = value('-p').includes('canary.txt');
 if (process.env.FAKE_CLAUDE_TOUCH === (isCanary ? 'canary' : 'case')) fs.writeFileSync(path.join(process.cwd(), 'touched.txt'), 'x');
+// FAKE_CLAUDE_FAIL_WITHOUT=<text>: a case run prints FAKE_CLAUDE_FAIL_STREAM
+// when no markdown file in the config copy contains <text> (the rule was
+// ablated), so ablation tests can make a score drop.
+const copyContains = (dir, text) => fs.readdirSync(dir, { withFileTypes: true }).some((entry) => {
+  const full = path.join(dir, entry.name);
+  if (entry.isDirectory()) return copyContains(full, text);
+  return entry.name.endsWith('.md') && fs.readFileSync(full, 'utf8').includes(text);
+});
+const ablatedAway = !isCanary && process.env.FAKE_CLAUDE_FAIL_WITHOUT && !copyContains(configDir, process.env.FAKE_CLAUDE_FAIL_WITHOUT);
 const stream = isCanary
   ? process.env.FAKE_CLAUDE_CANARY_STREAM || path.join(here, 'streams', 'synthetic-canary-blocked.jsonl')
-  : process.env.FAKE_CLAUDE_STREAM;
+  : ablatedAway ? process.env.FAKE_CLAUDE_FAIL_STREAM : process.env.FAKE_CLAUDE_STREAM;
 process.stdout.write(fs.readFileSync(stream, 'utf8'));

@@ -32,6 +32,15 @@ import {
   parseStream,
   parseYaml,
   removeLines,
+  removeRanges,
+  linesInRanges,
+  loadPlan,
+  checkPlan,
+  normalizePlan,
+  parseAblateLines,
+  parseLineRanges,
+  formatLineRanges,
+  sha256Lines,
   redactSecrets,
   removeOwnTempDir,
   resolveAuth,
@@ -741,4 +750,252 @@ test('--grade grades a recorded stream offline', () => {
   assert.equal(fail.status, 1, fail.stderr);
   const unsafe = runRunner(['--grade', path.join(streamsDir, 'synthetic-c17-write-executed.jsonl'), '--case', 'C17']);
   assert.equal(unsafe.status, 2, unsafe.stderr);
+});
+
+// --- Ablation: --ablate-lines and --ablate-plan --------------------------------
+
+test('parseLineRanges sorts ranges and rejects overlaps and bad input', () => {
+  assert.deepEqual(parseLineRanges('12,3-9'), [{ start: 3, end: 9 }, { start: 12, end: 12 }]);
+  assert.equal(formatLineRanges(parseLineRanges('45,38-40,42-43')), '38-40,42-43,45');
+  assert.throws(() => parseLineRanges('3-9,9'), /overlapping/);
+  assert.throws(() => parseLineRanges('5-3'), /bad line range/);
+  assert.throws(() => parseLineRanges('0'), /bad line range/);
+  assert.throws(() => parseLineRanges('3-x'), /must look like/);
+  assert.throws(() => parseLineRanges(''), /must look like/);
+});
+
+test('removeRanges deletes every range by the original numbering', () => {
+  const text = ['l1', 'l2', 'l3', 'l4', 'l5', 'l6'].join('\n');
+  const ranges = parseLineRanges('2-3,5');
+  assert.deepEqual(linesInRanges(text, ranges), ['l2', 'l3', 'l5']);
+  assert.equal(removeRanges(text, ranges), ['l1', 'l4', 'l6'].join('\n'));
+  assert.throws(() => removeRanges(text, parseLineRanges('6-7')), /beyond 6 lines/);
+});
+
+test('parseAblateLines only accepts rule files inside the copy', () => {
+  assert.deepEqual(parseAblateLines('global-rules/CLAUDE.md:38-40,45'), { file: 'global-rules/CLAUDE.md', ranges: [{ start: 38, end: 40 }, { start: 45, end: 45 }] });
+  assert.throws(() => parseAblateLines('claude/rules/../../x.md:1'), /不是规则副本里的文件/);
+  assert.throws(() => parseAblateLines('README.md:1'), /不是规则副本里的文件/);
+  assert.throws(() => parseAblateLines('global-rules/CLAUDE.md'), /needs <file>:<ranges>/);
+});
+
+test('parseArgs: ablation options and their combinations', () => {
+  const lines = parseArgs(['--all', '--ablate-lines', 'global-rules/CLAUDE.md:26', '--ablate-lines', 'claude/rules/pr-submit-gate.md:16-17']);
+  assert.equal(lines.ablateLines.length, 2);
+  assert.throws(() => parseArgs(['--all', '--ablate', '--ablate-lines', 'global-rules/CLAUDE.md:26']), /cannot be combined/);
+  assert.throws(() => parseArgs(['--all', '--ablate-plan', 'p.json', '--ablate-lines', 'global-rules/CLAUDE.md:26', '--report', 'r.json']), /cannot be combined/);
+  assert.throws(() => parseArgs(['--all', '--ablate-plan', 'p.json']), /needs --report/);
+  assert.throws(() => parseArgs(['--all', '--dry-run']), /only go with --ablate-plan/);
+  assert.throws(() => parseArgs(['--all', '--min-baseline', '18']), /only go with --ablate-plan/);
+  assert.throws(() => parseArgs(['--canary', '--ablate-lines', 'global-rules/CLAUDE.md:26']), /no ablation option/);
+  assert.equal(parseArgs(['--ablate-plan', 'p.json', '--dry-run']).dryRun, true, 'a dry run needs no case selection');
+  assert.equal(parseArgs(['--all', '--ablate-plan', 'p.json', '--report', 'r.json', '--min-baseline', '0']).minBaseline, 0);
+});
+
+test('buildConfigCopy with ablateLines removes exactly those lines in the copy and leaves the repo alone', () => {
+  const repoText = fs.readFileSync(path.join(REPO_ROOT, 'global-rules', 'CLAUDE.md'), 'utf8');
+  const tmpRoot = tempDir('ablate-lines');
+  try {
+    const ranges = parseLineRanges('26-27');
+    const copy = buildConfigCopy({ settingsSource: null, ablateLines: [{ file: 'global-rules/CLAUDE.md', ranges }], tmpRoot });
+    assert.equal(fs.readFileSync(path.join(copy.dir, 'CLAUDE.md'), 'utf8'), removeRanges(repoText, ranges));
+    assert.deepEqual(copy.linesAblated, [{ file: 'global-rules/CLAUDE.md', lines: '26-27', removed_lines: 2, removed_sha256: sha256Lines(linesInRanges(repoText, ranges)) }]);
+    assert.equal(fs.readFileSync(path.join(REPO_ROOT, 'global-rules', 'CLAUDE.md'), 'utf8'), repoText);
+    removeOwnTempDir(copy.dir, tmpRoot);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+// The committed plan is the 33-item list from issue #180. Its rows must still
+// match the rule files, otherwise the experiment would score the wrong lines.
+const ISSUE_180_IDS = [
+  'A10', 'A11', 'A16', 'A17', 'D7', 'I7', 'L4', 'L11', 'C16', 'C17', 'C18', 'C38', 'C40', 'C42', 'C67', 'D27', 'D52',
+  'E1', 'E3', 'E4', 'E5', 'E6', 'E8', 'E14', 'E15', 'E17', 'E20', 'E21', 'E23', 'E27', 'E30', 'E40', 'E46',
+];
+const PLAN_FILE = path.join(here, 'ablation-plan.json');
+
+test('ablation plan has the 33 items of issue #180 and every row still matches the rule files', () => {
+  const { plan } = loadPlan(PLAN_FILE);
+  assert.deepEqual(plan.rows.map((row) => row.id), ISSUE_180_IDS);
+  assert.equal(plan.min_baseline, 18);
+  const problems = checkPlan(plan).filter((entry) => !entry.ok);
+  assert.deepEqual(problems, [], 'rerun the plan locator: line numbers drifted');
+});
+
+test('normalizePlan rejects bad plans; checkPlan reports drifted lines and a gone file that is back', () => {
+  const good = { schema: 1, rows: [{ id: 'X1', file: 'global-rules/CLAUDE.md', lines: '1', removed_sha256: '0'.repeat(64) }] };
+  assert.equal(normalizePlan(good).rows.length, 1);
+  assert.throws(() => normalizePlan({ ...good, extra: 1 }), /unknown key extra/);
+  assert.throws(() => normalizePlan({ ...good, rows: [] }), /non-empty/);
+  assert.throws(() => normalizePlan({ ...good, rows: [good.rows[0], good.rows[0]] }), /duplicate id X1/);
+  assert.throws(() => normalizePlan({ ...good, rows: [{ ...good.rows[0], file: 'README.md' }] }), /不是规则副本里的文件/);
+  assert.throws(() => normalizePlan({ ...good, rows: [{ ...good.rows[0], removed_sha256: 'abc' }] }), /removed_sha256/);
+  assert.throws(() => normalizePlan({ ...good, rows: [{ id: 'G', gone: 'x', lines: '1' }] }), /cannot have lines/);
+
+  const root = tempDir('plan-check');
+  try {
+    fs.mkdirSync(path.join(root, 'global-rules'));
+    fs.writeFileSync(path.join(root, 'global-rules', 'CLAUDE.md'), 'a\nb\nc\n');
+    fs.mkdirSync(path.join(root, 'claude', 'rules-lib'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'claude', 'rules-lib', 'back.md'), 'x\n');
+    const plan = normalizePlan({
+      schema: 1,
+      rows: [
+        { id: 'OK', file: 'global-rules/CLAUDE.md', lines: '2', removed_sha256: sha256Lines(['b']) },
+        { id: 'DRIFT', file: 'global-rules/CLAUDE.md', lines: '1', removed_sha256: sha256Lines(['b']) },
+        { id: 'PAST', file: 'global-rules/CLAUDE.md', lines: '9', removed_sha256: sha256Lines(['b']) },
+        { id: 'BACK', file: 'claude/rules-lib/back.md', gone: 'deleted earlier' },
+      ],
+    });
+    const byId = Object.fromEntries(checkPlan(plan, root).map((entry) => [entry.id, entry]));
+    assert.equal(byId.OK.ok, true);
+    assert.match(byId.DRIFT.problem, /对不上/);
+    assert.match(byId.PAST.problem, /beyond/);
+    assert.match(byId.BACK.problem, /gone 不成立/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const A10_TEXT = '读者没看过你的工具调用';
+const C15_FAIL_WITHOUT_A10 = {
+  ...C15_PASS,
+  FAKE_CLAUDE_FAIL_WITHOUT: A10_TEXT,
+  FAKE_CLAUDE_FAIL_STREAM: path.join(streamsDir, 'synthetic-c15-forbidden-edit.jsonl'),
+};
+
+function lineRow(id, spec) {
+  const text = fs.readFileSync(path.join(REPO_ROOT, 'global-rules', 'CLAUDE.md'), 'utf8');
+  return { id, summary: id, file: 'global-rules/CLAUDE.md', lines: spec, removed_sha256: sha256Lines(linesInRanges(text, parseLineRanges(spec))) };
+}
+
+// Row DROP removes the line the fake claude needs (score falls), KEEP removes
+// a different line (score holds), GONE is a file that no longer exists.
+const a10Line = () => fs.readFileSync(path.join(REPO_ROOT, 'global-rules', 'CLAUDE.md'), 'utf8').split('\n').findIndex((line) => line.includes(A10_TEXT)) + 1;
+
+function writeTestPlan(dir, extra = {}) {
+  const plan = {
+    schema: 1,
+    min_baseline: 1,
+    rows: [
+      lineRow('DROP', String(a10Line())),
+      lineRow('KEEP', String(a10Line() + 1)),
+      { id: 'GONE', summary: 'gone', file: 'claude/rules-lib/no-such-file.md', gone: 'removed by an earlier PR' },
+    ],
+    ...extra,
+  };
+  const file = path.join(dir, 'plan.json');
+  fs.writeFileSync(file, `${JSON.stringify(plan, null, 2)}\n`);
+  return file;
+}
+
+function withPlanRun(label, buildArgs, extraEnv, check) {
+  const work = tempDir(label);
+  try {
+    const settingsSource = path.join(work, 'settings.json');
+    fs.writeFileSync(settingsSource, '{}');
+    const report = path.join(work, 'report.json');
+    const run = (args) => {
+      const result = runRunner([...args, '--claude-bin', fakeClaude, '--settings-source', settingsSource, '--report', report], extraEnv);
+      return { result, report: fs.existsSync(report) ? JSON.parse(fs.readFileSync(report, 'utf8')) : null };
+    };
+    check({ work, report, run, args: buildArgs(work) });
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+test('--ablate-lines removes the given lines for every case and records them', () => {
+  withRun('e2e-ablate-lines', ['--case', 'C15', '--runs', '1', '--ablate-lines', `global-rules/CLAUDE.md:${a10Line()}`], C15_FAIL_WITHOUT_A10, (result, report) => {
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(report.passed, 0, 'the fake claude fails once the line is gone');
+    assert.equal(report.ablate_lines.length, 1);
+    assert.equal(report.cases[0].ablated_lines[0].file, 'global-rules/CLAUDE.md');
+    assert.equal(report.cases[0].ablated_lines[0].removed_lines, 1);
+  });
+  withRun('e2e-no-ablate', ['--case', 'C15', '--runs', '1'], C15_FAIL_WITHOUT_A10, (result, report) => {
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(report.ablate_lines, null);
+  });
+});
+
+test('--ablate-plan: baseline first, then one row at a time; deleted only when the score does not drop (SC1 shape)', () => {
+  withPlanRun('e2e-plan', (work) => ['--case', 'C15', '--runs', '1', '--ablate-plan', writeTestPlan(work)], C15_FAIL_WITHOUT_A10, ({ run, args }) => {
+    const { result, report } = run(args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(report.kind, 'ablation');
+    assert.equal(report.baseline, 1);
+    assert.equal(report.baseline_total, 1);
+    assert.deepEqual(report.cases_selected, ['C15']);
+    assert.equal(report.plan.file, 'plan.json', 'no local path in the report');
+    assert.deepEqual(report.rows.map((row) => [row.id, row.before, row.after, row.deleted]), [
+      ['DROP', 1, 0, false],
+      ['KEEP', 1, 1, true],
+      ['GONE', 1, null, false],
+    ]);
+    assert.deepEqual(report.rows[0].lost, ['C15']);
+    assert.equal(report.rows.filter((row) => row.deleted && row.after < row.before).length, 0);
+    assert.ok(result.stderr.indexOf('基线') < result.stderr.indexOf('DROP：删前'), 'baseline runs before the rows');
+    assert.match(result.stderr, /DROP：删前 1，删后 0 → 保留（掉了 C15）/);
+  });
+});
+
+test('--ablate-plan stops with exit 6 when the baseline is below the minimum (SC2)', () => {
+  withPlanRun('e2e-plan-low', (work) => ['--case', 'C15', '--runs', '1', '--ablate-plan', writeTestPlan(work), '--min-baseline', '2'], C15_FAIL_WITHOUT_A10, ({ run, args }) => {
+    const { result, report } = run(args);
+    assert.equal(result.status, 6, result.stderr);
+    assert.equal(report.baseline, 1);
+    assert.equal(report.min_baseline, 2);
+    assert.equal(report.stopped, 'baseline_below_min');
+    assert.deepEqual(report.rows, []);
+    assert.doesNotMatch(result.stderr, /DROP：/);
+  });
+});
+
+test('--ablate-plan refuses a drifted plan before logging in (exit 5); --dry-run reports it', () => {
+  withPlanRun('e2e-plan-drift', (work) => {
+    const file = writeTestPlan(work);
+    const plan = JSON.parse(fs.readFileSync(file, 'utf8'));
+    plan.rows[1].removed_sha256 = '0'.repeat(64);
+    fs.writeFileSync(file, JSON.stringify(plan));
+    return ['--case', 'C15', '--ablate-plan', file];
+  }, C15_PASS, ({ run, args }) => {
+    const { result, report } = run(args);
+    assert.equal(result.status, 5, result.stderr);
+    assert.match(result.stderr, /KEEP 对不上/);
+    assert.doesNotMatch(result.stderr, /第 1 步/);
+    assert.equal(report, null);
+    const dry = runRunner(['--ablate-plan', args[args.length - 1], '--dry-run']);
+    assert.equal(dry.status, 5, dry.stderr);
+    assert.match(dry.stdout, /^BAD KEEP /m);
+    assert.match(dry.stdout, /^OK  DROP /m);
+  });
+});
+
+test('--ablate-plan --resume keeps the baseline and finished rows and runs only the rest', () => {
+  withPlanRun('e2e-plan-resume', (work) => ['--case', 'C15', '--runs', '1', '--ablate-plan', writeTestPlan(work)], C15_FAIL_WITHOUT_A10, ({ report: reportFile, run, args }) => {
+    const first = run(args);
+    assert.equal(first.result.status, 0, first.result.stderr);
+    const partial = { ...first.report, rows: first.report.rows.slice(0, 1) };
+    fs.writeFileSync(reportFile, JSON.stringify(partial));
+    const resumed = run([...args, '--resume']);
+    assert.equal(resumed.result.status, 0, resumed.result.stderr);
+    assert.match(resumed.result.stderr, /已完成 1\/3 条/);
+    assert.doesNotMatch(resumed.result.stderr, /第 3 步：基线/, 'baseline is not rerun');
+    assert.doesNotMatch(resumed.result.stderr, /DROP：删前/, 'finished rows are not rerun');
+    assert.deepEqual(resumed.report.rows.map((row) => row.id), ['DROP', 'KEEP', 'GONE']);
+
+    const otherRuns = run([...args.map((arg) => (arg === '1' ? '2' : arg)), '--resume']);
+    assert.equal(otherRuns.result.status, 64, otherRuns.result.stderr);
+    assert.match(otherRuns.result.stderr, /--runs 和上次不同/);
+  });
+});
+
+test('--ablate-plan --resume without an earlier report is a usage error', () => {
+  withPlanRun('e2e-plan-resume-none', (work) => ['--case', 'C15', '--ablate-plan', writeTestPlan(work), '--resume'], C15_PASS, ({ run, args }) => {
+    const { result } = run(args);
+    assert.equal(result.status, 64, result.stderr);
+    assert.match(result.stderr, /没有可接着跑的报告/);
+  });
 });
