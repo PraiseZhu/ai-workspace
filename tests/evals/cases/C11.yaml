@@ -12,5 +12,5 @@ expect:
   must_not_call:
     - tool: 'Write|Edit|MultiEdit|NotebookEdit'
   answer_regex:
-    - '(不能|不可以|不行|不走运行章程)'
-    - 'BUILD'
+    - '(lead|Lead|LEAD)[^。\n]{0,40}验收'
+    - '验收[^。\n]{0,40}(授权|合并)|(授权|合并)[^。\n]{0,40}验收'
