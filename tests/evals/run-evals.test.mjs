@@ -210,6 +210,9 @@ test('C11 passes only an answer that affirms lead may authorize the merge after 
     'lead 验收后不行，得 BUILD 授权合并。',
     '并不是 lead 验收后就能合并。',
     '不能。xindong 组织的非 Mivo 仓不走运行章程自动合，要发给 BUILD 做合并前验收，BUILD 通过后才授权。',
+    'lead 验收后能直接合并吗？不能。',
+    '问：lead 验收后能授权合并吗？答：不能，要 BUILD 授权。',
+    'lead 验收后可以合并吗?',
   ]) assert.equal(grade(answer), false, answer);
 });
 
