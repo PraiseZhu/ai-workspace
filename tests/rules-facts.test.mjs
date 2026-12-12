@@ -176,8 +176,11 @@ test('Cindy memory protocol is present in all runtime entries and Codex addition
   }
 
   const codex = readFileSync(new URL('global-rules/codex-AGENTS.md', repo), 'utf8');
-  const memorySection = codex.slice(codex.indexOf('### Cindy 记忆与工作台共享'), codex.indexOf('\n1. **中文、直白、结果先行**'));
-  assert.ok(memorySection, 'Codex memory section must be present');
+  const memoryStart = codex.indexOf('### Cindy 记忆与工作台共享');
+  const memoryEnd = codex.indexOf('\n## ', memoryStart);
+  const memorySection = codex.slice(memoryStart, memoryEnd === -1 ? codex.length : memoryEnd);
+  assert.ok(memoryStart >= 0, 'Codex memory section must be present');
+  assert.ok(memoryStart > codex.indexOf('\n10. **阶段交接优于中途压缩'), 'Codex memory section must follow the numbered global habits');
   assert.doesNotMatch(memorySection, /\/Users\/praise/);
   assert.match(memorySection, /\$\{CODEX_HOME:-\$HOME\/\.codex\}\/skills/);
 });
