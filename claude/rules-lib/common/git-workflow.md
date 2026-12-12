@@ -13,4 +13,4 @@
 
 ## Pull Request 工作流
 
-见 `rules/pr-submit-gate.md` 与 `rules-lib/pr-discipline.md`（git 操作之前的开发流程见 [development-workflow.md](./development-workflow.md)）。
+见 `rules/pr-submit-gate.md` 与 `rules-lib/pr-discipline.md`。
