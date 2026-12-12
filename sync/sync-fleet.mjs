@@ -271,6 +271,59 @@ export function harnessReportEntry(summary = {}) {
   };
 }
 
+const WORKSPACE_ROOT_CHECK = 'sync/check-workspace-roots.mjs';
+const PROJECT_COMPLIANCE_CHECK = 'claude/scripts/check-projects-compliance.sh';
+const INSTALL_PRE_COMMIT_HOOKS = 'claude/scripts/install-pre-commit-hooks.sh';
+
+function healthCheckEntry(result) {
+  return {
+    status: result.ok ? 'pass' : 'fail',
+    exitCode: result.status ?? null,
+    output: String(result.stdout || result.stderr || '').trim().slice(0, 1000),
+  };
+}
+
+async function runDeviceHealthChecksAsync(dev, selfId) {
+  const root = dev.id === selfId ? dev.aiAgentDir : dev.os === 'win32' ? dev.bashAiAgentDir : dev.aiAgentDir;
+  const workspaceScript = `${root}/Claude/projects/Project ClaudeHome/${WORKSPACE_ROOT_CHECK}`;
+  const complianceScript = `${root}/Claude/projects/Project ClaudeHome/${PROJECT_COMPLIANCE_CHECK}`;
+  const installHooksScript = `${root}/Claude/projects/Project ClaudeHome/${INSTALL_PRE_COMMIT_HOOKS}`;
+  const invoke = async (executable, script, args, timeout) => {
+    if (dev.id === selfId) return runLocalAsync(executable, [script, ...args], { timeout });
+    if (dev.os === 'win32') return dev.ssh(`${executable} ${shQuote(script)} ${args.map(shQuote).join(' ')}`, { timeout });
+    return dev.ssh(`${executable} ${shQuote(script)} ${args.map(shQuote).join(' ')}`, { timeout });
+  };
+  const [workspace, compliance, hooksInstall] = await Promise.all([
+    invoke('node', workspaceScript, ['--root', dev.aiAgentDir], 30_000),
+    invoke('bash', complianceScript, ['--root', dev.aiAgentDir], 30_000),
+    invoke('bash', installHooksScript, ['--root', dev.aiAgentDir], 30_000),
+  ]);
+  return {
+    workspaceRoots: healthCheckEntry(workspace),
+    projectsCompliance: healthCheckEntry(compliance),
+    hooksInstall: healthCheckEntry(hooksInstall),
+  };
+}
+
+async function runFleetHealthChecksAsync(onlineDevs, selfId, alerts) {
+  const checks = {};
+  await Promise.all(onlineDevs.map(async (dev) => {
+    try {
+      checks[dev.id] = await runDeviceHealthChecksAsync(dev, selfId);
+      for (const [name, result] of Object.entries(checks[dev.id])) {
+        if (result.status === 'fail') alerts.push(`${dev.id} ${name} 报告有问题（退出码 ${result.exitCode ?? 'unknown'}）`);
+      }
+    } catch (error) {
+      checks[dev.id] = {
+        workspaceRoots: { status: 'error', output: String(error.message || error).slice(0, 200) },
+        projectsCompliance: { status: 'error', output: String(error.message || error).slice(0, 200) },
+      };
+      alerts.push(`${dev.id} 顶层白名单或项目体检执行失败：${String(error.message || error).slice(0, 160)}`);
+    }
+  }));
+  return checks;
+}
+
 export function isIgnoredRelPath(relPath) {
   const norm = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
   if (!norm || isTaskWorkflowPath(norm)) return true;
@@ -2485,6 +2538,15 @@ export async function runFleetSync({
     );
     timingsMs.harness = Date.now() - tHarness;
 
+    // 3a. Read-only workspace allowlist and project compliance checks. These checks are advisory
+    // and never stop the original sync phases when a device reports a violation or fails to run them.
+    let healthChecks = {};
+    if (!dryRun) {
+      const tHealth = Date.now();
+      healthChecks = await runFleetHealthChecksAsync(onlineDevs, selfId, alerts);
+      timingsMs.healthChecks = Date.now() - tHealth;
+    }
+
     // 3b. Remote model gateways: rule repos + harness for the gateway service user (never workspace/Obsidian scopes)
     const tGateways = Date.now();
     let gatewaySummary = {};
@@ -2725,6 +2787,7 @@ export async function runFleetSync({
       notices,
       git: gitSummary,
       harness: Object.fromEntries(Object.entries(harnessSummary).map(([k, v]) => [k, harnessReportEntry(v)])),
+      healthChecks,
       gateways: gatewaySummary,
       modelGroupsOnly: modelGroupsOnlySummary,
       ...(selfcheckSummary ? { selfcheck: selfcheckSummary } : {}),

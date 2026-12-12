@@ -1,22 +1,34 @@
 #!/usr/bin/env bash
 # pre-commit-generic.sh — 通用 pre-commit 防护
 # 装入所有 Project*/.git/hooks/pre-commit
-# 拦截：>1MB 新文件、.icloud 占位、敏感文件名、内容 secret 模式
+# 拦截：>1MB 新文件、.icloud 占位、敏感文件名、内容 secret 模式和错误作者邮箱
 
 set -uo pipefail
 
 RED='\033[0;31m'; YEL='\033[0;33m'; GRN='\033[0;32m'; NC='\033[0m'
 
 STAGED=$(git diff --cached --name-only --diff-filter=ACM)
-[[ -z "$STAGED" ]] && exit 0
-
 FAIL=0
 ROOT=$(git rev-parse --show-toplevel)
+
+# === 0. 作者邮箱检查 ===
+EXPECTED_AUTHOR_EMAIL='290989140+PraiseZhu@users.noreply.github.com'
+AUTHOR_IDENT=$(git var GIT_AUTHOR_IDENT 2>&1 || true)
+AUTHOR_EMAIL=$(printf '%s\n' "$AUTHOR_IDENT" | sed -nE 's/.*<([^>]+)>.*/\1/p')
+[[ -n "$AUTHOR_EMAIL" ]] || AUTHOR_EMAIL='无法读取'
+if [[ "$AUTHOR_EMAIL" != "$EXPECTED_AUTHOR_EMAIL" ]]; then
+  echo -e "${RED}[拦截]${NC} 作者邮箱必须是 ${EXPECTED_AUTHOR_EMAIL}，当前为 ${AUTHOR_EMAIL}"
+  echo "       → git config user.email ${EXPECTED_AUTHOR_EMAIL}"
+  FAIL=1
+fi
+
+[[ -z "$STAGED" ]] && exit "$FAIL"
 
 # === 1. 大文件检查（>1MB） ===
 while IFS= read -r f; do
   [[ -f "$ROOT/$f" ]] || continue
-  SZ=$(stat -f %z "$ROOT/$f" 2>/dev/null || echo 0)
+  SZ=$(stat -f %z "$ROOT/$f" 2>/dev/null || true)
+  [[ "$SZ" =~ ^[0-9]+$ ]] || SZ=$(stat -c %s "$ROOT/$f" 2>/dev/null || echo 0)
   if [[ $SZ -gt 1048576 ]]; then
     HUMAN=$(awk "BEGIN{printf \"%.1fM\", $SZ/1048576}")
     echo -e "${RED}[拦截]${NC} 大文件 ($HUMAN): $f"
