@@ -137,7 +137,7 @@ Claude 与 Codex 是平级、可独立完成任务的入口，CLAUDE.md 不是 A
 1. **工具按当前入口适配**：先 `command -v rg`，有就用 `rg`、`rg --files`（Pro 没装 `rg`，这时用 `git grep`，或限定到具体子目录的 `grep -r`；不在整个 `~/AI-Agent` 上全盘 grep，会超时），独立只读查询可批量。不假定 Claude 与 Codex 拥有同名工具。
 2. **效率优先、主动并行**：在满足任务正确性和既有门禁的前提下，以端到端完成时间优先，token 消耗其次。主 Agent 和 subagent 应主动使用当前宿主的协作工具：只要有输入已就绪、能独立推进且可节省时间或改善质量的任务，就及时委派并行执行，不等待用户重复要求，不因预计 token 增加而取消有价值的并行。主 Agent 同时推进其他工作并负责整合验收；具体编排遵循下方 Subagent 策略。权限、项目依赖和宿主容量仍按实际约束执行。派工通道、各通道的模型来源、见共用规则「委派」。默认禁做清单和额度接力见 `rules-lib/sessions.md`；native subagent、Orca Worker 与独立 Cindy 会话不互相冒充。
 3. **临时文件有所有权边界**：只清理本任务创建、确认不再需要、且位于允许清理范围内的临时文件；保留验收证据、回滚材料、用户或其他会话产物及未知文件。这不授予运行根清理权限。
-4. **阶段交接带来源**：Codex 生成交接单时加 `--from codex`：`node ~/.claude/scripts/handoff.mjs new <slug> --from codex`。何时交接见共用规则「编码行为」第 10 条，细则见 `rules-lib/context-checkpoint.md`。
+4. **阶段交接带来源**：Codex 生成交接单时加 `--from codex`：`node ~/.claude/scripts/handoff.mjs new <slug> --from codex`。何时交接见共用规则「编码行为」中关于阶段交接的一条，细则见 `rules-lib/context-checkpoint.md`。
 
 ### Cindy 记忆与工作台共享（Codex 补充）
 
