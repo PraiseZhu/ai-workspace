@@ -55,8 +55,9 @@
       "strategy": "cheapest",
       "effort": "high",
       "candidates": [
-        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.2-sol", "at": "M4 PRO" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
+        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
+        { "agentKind": "codex", "providerId": "openai", "model": "gpt-6.3-astra", "at": "GoogleCloud" }
       ]
     },
     {
@@ -75,7 +76,11 @@
       "name": "Tweak Logic",
       "strategy": "cheapest",
       "effort": "medium",
-      "candidatesFrom": "praise-write-logic"
+      "candidates": [
+        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
+        { "agentKind": "codex", "providerId": "openai", "model": "gpt-6.3-astra", "at": "GoogleCloud" }
+      ]
     },
     {
       "id": "praise-review",
@@ -83,7 +88,9 @@
       "strategy": "cheapest",
       "effort": "high",
       "candidates": [
+        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
+        { "agentKind": "codex", "providerId": "openai", "model": "gpt-6.3-astra", "at": "GoogleCloud" },
         { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-flash:discount", "effort": "max" }
       ]
     },
@@ -93,7 +100,9 @@
       "strategy": "cheapest",
       "effort": "xhigh",
       "candidates": [
+        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
+        { "agentKind": "codex", "providerId": "openai", "model": "gpt-6.3-astra", "at": "GoogleCloud" },
         { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-flash:discount", "effort": "max" }
       ]
     },
@@ -104,6 +113,7 @@
       "effort": "high",
       "candidates": [
         { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6-luna", "at": "M4 PRO" },
+        { "agentKind": "codex", "providerId": "xd", "model": "openai/gpt-6-luna" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-hydrogen", "at": "PC" }
       ]
     },
