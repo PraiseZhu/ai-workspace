@@ -1,6 +1,6 @@
 # Agentic 执行标准 — Session 运维模块
 
-- 先读后改（B1.2）：修改文件前先读取。授权边界见 `rules/autonomous-execution.md`，检索与复用见 `global-rules/CLAUDE.md`「编码行为（12 条）」，触发词扫描见 `rules/skill-trigger-scan.md`。
+- 先读后改（B1.2）：修改文件前先读取。授权边界见 `rules/autonomous-execution.md`，检索与复用见 `global-rules/CLAUDE.md`「编码行为」，触发词扫描见 `rules/skill-trigger-scan.md`。
 
 ## 用户反馈响应
 

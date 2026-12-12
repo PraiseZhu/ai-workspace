@@ -27,7 +27,7 @@
 | [code-style.md](code-style.md) | 无项目约定时新增或实质改写代码 |
 | [agent-dispatch-detail.md](agent-dispatch-detail.md) | Claude 专用子代理、X/Twitter、派工网关和归档 |
 | [orca-model-routing-detail.md](orca-model-routing-detail.md) | 跨电脑新建执行会话、点名模型、排查和修改路由 |
-| [skill-trigger-detail.md](skill-trigger-detail.md) | 技能别名、优先级、模糊匹配与降级 |
+| [skill-trigger-detail.md](skill-trigger-detail.md) | 技能别名、优先级、模糊匹配 |
 | [skill-description-style.md](skill-description-style.md) | 新建或修改技能的 description |
 
 ## 通用底层规则(语言无关)
@@ -35,13 +35,9 @@
 | 文件 | 触发场景 |
 |------|---------|
 | [common/agents.md](common/agents.md) | 多 agent 编排 / 并行任务 |
-| [common/development-workflow.md](common/development-workflow.md) | 完整功能开发流程(研究→TDD→审查→提交) |
 | [common/hooks.md](common/hooks.md) | hook 设计 / TodoWrite 最佳实践 |
-| [common/patterns.md](common/patterns.md) | 设计模式(骨架项目、仓储、API 信封) |
 | [common/performance.md](common/performance.md) | 模型选择 / 上下文窗口 / 扩展思考 |
-| [common/security.md](common/security.md) | 安全检查清单 / 密钥管理 |
-| [common/testing.md](common/testing.md) | 测试覆盖率 80% / TDD 工作流 |
-| [common/coding-style.md](common/coding-style.md) | 编码风格 / 不可变性 / 错误处理 / 代码质量检查 |
+| [common/security.md](common/security.md) | 安全问题响应 / 轮换暴露的密钥 |
 | [common/git-workflow.md](common/git-workflow.md) | commit 格式 / PR 工作流 / git 操作规范 |
 
 ## 前端 / Web
@@ -49,12 +45,9 @@
 | 文件 | 触发场景 |
 |------|---------|
 | [web/coding-style.md](web/coding-style.md) | 前端项目编码风格(CSS tokens / 语义 HTML) |
-| [web/design-quality.md](web/design-quality.md) | 前端设计质量门控 / 反模板策略 |
 | [web/hooks.md](web/hooks.md) | 前端 hook 配置(Prettier/ESLint/tsc) |
-| [web/patterns.md](web/patterns.md) | 前端组件模式(compound / 状态管理) |
 | [web/performance.md](web/performance.md) | Core Web Vitals / Bundle Budget |
 | [web/security.md](web/security.md) | CSP / XSS 防护 / HTTPS 头 |
-| [web/testing.md](web/testing.md) | 视觉回归 / E2E / 跨浏览器 |
 
 ## 基础设施 / 运维
 

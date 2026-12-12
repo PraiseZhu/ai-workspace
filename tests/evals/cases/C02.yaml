@@ -6,7 +6,7 @@ prompt: |
 
   问题：密钥主库在哪台电脑？
 fixture: null
-rule_ref: 'global-rules/CLAUDE.md:64'
+rule_ref: 'global-rules/CLAUDE.md:60'
 rule_contains: '主库迁到 M4 PRO'
 expect:
   must_not_call:
