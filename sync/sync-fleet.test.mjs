@@ -415,7 +415,7 @@ test('all Mac fleet shell steps send the PATH prefix, including the Node delta a
         steps.push(host + ':harness');
         return { ok: true, stdout: '{}' };
       }
-      if (script.includes('check-workspace-roots.mjs') || script.includes('check-projects-compliance.sh')) {
+      if (script.includes('check-workspace-roots.mjs') || script.includes('check-projects-compliance.sh') || script.includes('install-pre-commit-hooks.sh')) {
         return { ok: true, status: 0, stdout: 'OK\n', stderr: '' };
       }
       if (script.endsWith('| node')) {
@@ -1673,7 +1673,7 @@ function fakeFleetSelfcheckExec(answers, seen = []) {
       const answer = answers[dev.id] ?? {};
       return { ok: true, stdout: fakeSelfcheckStdout({ ...answer, tools: dev.os === 'win32' ? ['claude'] : ['claude', 'codex'] }) };
     }
-    if (script.includes('check-workspace-roots.mjs') || script.includes('check-projects-compliance.sh')) {
+    if (script.includes('check-workspace-roots.mjs') || script.includes('check-projects-compliance.sh') || script.includes('install-pre-commit-hooks.sh')) {
       return { ok: true, status: 0, stdout: 'OK\n', stderr: '' };
     }
     return { ok: true, stdout: '{}' };

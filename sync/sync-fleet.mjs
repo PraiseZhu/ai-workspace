@@ -273,6 +273,7 @@ export function harnessReportEntry(summary = {}) {
 
 const WORKSPACE_ROOT_CHECK = 'sync/check-workspace-roots.mjs';
 const PROJECT_COMPLIANCE_CHECK = 'claude/scripts/check-projects-compliance.sh';
+const INSTALL_PRE_COMMIT_HOOKS = 'claude/scripts/install-pre-commit-hooks.sh';
 
 function healthCheckEntry(result) {
   return {
@@ -286,18 +287,21 @@ async function runDeviceHealthChecksAsync(dev, selfId) {
   const root = dev.id === selfId ? dev.aiAgentDir : dev.os === 'win32' ? dev.bashAiAgentDir : dev.aiAgentDir;
   const workspaceScript = `${root}/Claude/projects/Project ClaudeHome/${WORKSPACE_ROOT_CHECK}`;
   const complianceScript = `${root}/Claude/projects/Project ClaudeHome/${PROJECT_COMPLIANCE_CHECK}`;
+  const installHooksScript = `${root}/Claude/projects/Project ClaudeHome/${INSTALL_PRE_COMMIT_HOOKS}`;
   const invoke = async (executable, script, args, timeout) => {
     if (dev.id === selfId) return runLocalAsync(executable, [script, ...args], { timeout });
-    if (dev.os === 'win32') return dev.ssh(`bash ${shQuote(script)} ${args.map(shQuote).join(' ')}`, { timeout });
+    if (dev.os === 'win32') return dev.ssh(`${executable} ${shQuote(script)} ${args.map(shQuote).join(' ')}`, { timeout });
     return dev.ssh(`${executable} ${shQuote(script)} ${args.map(shQuote).join(' ')}`, { timeout });
   };
-  const [workspace, compliance] = await Promise.all([
-    invoke(dev.os === 'win32' ? 'bash' : 'node', workspaceScript, ['--root', dev.aiAgentDir], 30_000),
+  const [workspace, compliance, hooksInstall] = await Promise.all([
+    invoke('node', workspaceScript, ['--root', dev.aiAgentDir], 30_000),
     invoke('bash', complianceScript, ['--root', dev.aiAgentDir], 30_000),
+    invoke('bash', installHooksScript, ['--root', dev.aiAgentDir], 30_000),
   ]);
   return {
     workspaceRoots: healthCheckEntry(workspace),
     projectsCompliance: healthCheckEntry(compliance),
+    hooksInstall: healthCheckEntry(hooksInstall),
   };
 }
 
