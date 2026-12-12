@@ -18,6 +18,13 @@
 
 Claude 工具名由 Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关调用同名能力。
 
+## Cindy 记忆与工作台共享
+
+- Pi 与 Claude Code、Codex 和 Cindy 工作台的跨会话用户习惯、长期决定和项目事实统一使用 Cindy 记忆（`cindy_memory` MCP）。不把记忆复制到 Pi 运行根或项目仓运行态目录。
+- 当前任务依赖用户习惯、历史决定或工作台流程时，先读取可用的 Cindy memory；如果 memory 不可用或读取失败，必须停止依赖 memory 的后续动作并报告失败，不能声称已经继承；任务完全不依赖 memory 时，明确标注未加载后再继续，不能静默假定已继承。用户明确形成稳定、跨会话仍有价值的决定或纠正时，再写回 memory。
+- Cindy memory 是被动便签，不会自动触发 skill、同步文件或执行流程；需要实际行为时仍须读取并执行共享 skill、规则、CI、脚本或工作台工具。多步骤进度留在当前 Pi 会话的 plan/todo，不用 memory 代替状态机。
+
+
 ## 输出语言（MANDATORY）
 
 所有面向用户的文字必须中文。

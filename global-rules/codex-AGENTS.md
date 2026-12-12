@@ -147,10 +147,10 @@ Claude 与 Codex 是平级、可独立完成任务的入口，CLAUDE.md 不是 A
 
 ### Cindy 记忆与工作台共享
 
-- Claude Code、Codex、Pi 和 Cindy 工作台的跨会话用户习惯、长期决定和项目事实统一使用 Cindy 记忆（`cindy_memory` MCP）。不把记忆复制到 `/Users/praise/.codex`、`/Users/praise/.claude` 或项目仓运行态目录。
-- 当前任务依赖用户习惯、历史决定或工作台流程时，先用 Cindy memory 的读取能力查询相关内容；用户明确形成稳定、跨会话仍有价值的决定或纠正时，再写回 Cindy memory。多步骤进度留在当前宿主的 plan/todo，不用 memory 代替状态机。
+- Claude Code、Codex、Pi 和 Cindy 工作台的跨会话用户习惯、长期决定和项目事实统一使用 Cindy 记忆（`cindy_memory` MCP）。不把记忆复制到 `${CODEX_HOME:-$HOME/.codex}`、`~/.claude` 或项目仓运行态目录。
+- 当前任务依赖用户习惯、历史决定或工作台流程时，先用 Cindy memory 的读取能力查询相关内容；如果 memory 不可用或读取失败，必须停止依赖 memory 的后续动作并报告失败，不能声称已经继承；任务完全不依赖 memory 时，明确标注未加载后再继续，不能静默假定已继承。用户明确形成稳定、跨会话仍有价值的决定或纠正时，再写回 Cindy memory。多步骤进度留在当前宿主的 plan/todo，不用 memory 代替状态机。
 - Cindy memory 是被动便签，不会自动触发 skill、同步文件或执行流程；需要实际行为时仍须读取并执行共享 skill、规则、CI、脚本或工作台工具。
-- 共享 skill 唯一真源是 `/Users/praise/AI-Agent/Claude/projects/Project Skills/skills`，Codex 从 `/Users/praise/.agents/skills` 发现共享 skill；Codex-only skill 只从 `/Users/praise/.codex/skills` 的已注册入口发现。触发词命中后，必须读取对应 `SKILL.md`，不得凭记忆替代。
+- 共享 skill 唯一真源是 `~/AI-Agent/Claude/projects/Project Skills/skills`，Codex 从 `~/.agents/skills` 发现共享 skill；Codex-only skill 只从 `${CODEX_HOME:-$HOME/.codex}/skills` 的已注册入口发现。触发词命中后，必须读取对应 `SKILL.md`，不得凭记忆替代。
 
 1. **中文、直白、结果先行**：默认简体中文（含工具调用之间的旁白），代码、命令与技术标识原样保留；「说人话」的具体要求见共用规则「沟通与输出」。先说结论，再给有助判断、验证或复现的必要细节；用简洁连贯的段落，确需比较或顺序时才列清单，没有内容就不凑栏目。不重复总结，不迎合不适合目标的方案。
 2. **授权按当前任务的动作、对象、范围**：同一任务内已给出的有效授权可沿用后续步骤，不重复问。评估/只检查不等于改 live；提交、推送、发布另按当次授权。不能扩到其他任务、其他 PR 或未来会话。工具放行不等于用户授权。结合上下文把明确动作问句（如“能不能修这个按钮”）视为任务，不先只回答可以；能力咨询、可行性讨论或“先评估”仍只读。
