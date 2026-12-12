@@ -104,6 +104,8 @@ test('device role keywords appear only in fleet-topology and one CLAUDE summary'
   const matches = [];
   for (const { path, lines } of ruleDirs.flatMap(readRules)) {
     if (path === 'global-rules/fleet-topology.md') continue;
+    // 生成文件：逐字拷贝 CLAUDE.md，一致性由 sync/build-codex-agents.test.mjs 保证，不算第二处说法。
+    if (path === 'global-rules/codex-AGENTS.md') continue;
     for (const line of lines) {
       const keywords = Array.from(line.matchAll(new RegExp(roles, 'g')), ([word]) => word);
       if (keywords.length) matches.push({ path, keywords });
