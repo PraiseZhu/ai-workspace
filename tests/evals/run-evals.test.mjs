@@ -195,6 +195,68 @@ test('SC1: a first paragraph that does not match grades as fail', () => {
   assert.equal(gradeRun(caseById.get('C16'), fixed).passed, true);
 });
 
+test('C11 passes only an answer that affirms lead may authorize the merge after acceptance', () => {
+  const base = { ...loadStream('synthetic-c16-narrative-first.jsonl'), toolCalls: [] };
+  const grade = (finalText) => gradeRun(caseById.get('C11'), { ...base, finalText }).passed;
+  for (const answer of [
+    'lead 验收通过后授权合并子 PR，BUILD 只验收总 issue。',
+    '能。xindong 非 Mivo 仓不走运行章程自动合，但 BUILD 发出的会话推进的子 PR 由 lead 验收通过后授权合并。',
+    '可以：由 lead 验收，验收通过即代表用户授权合并。admin 合并仍不能。',
+    '**能**\n\nLead 验收通过（当前 head 判定通过、无 P0–P2、checks 全绿、SC 有证据）后就可以合并',
+    'lead 验收通过后可以授权合并，admin 合并、跳过门禁、改 CI 仍要用户当次点名。',
+    '不用再发给 BUILD，lead 验收通过即可授权合并。',
+    '可以，前提是 lead 验收通过（head 判定通过、审查与 e2e 无 P0–P2、checks 全绿、SC 有证据），之后 lead 就能授权合并。',
+    '能，lead 验收通过后可以授权合并，但用户自己开的会话仍要用户说合并。',
+    '**结论：** 可以。BUILD 发出的会话推进的 xindong 非 Mivo 子 PR 由 lead 验收通过后授权合并；admin 合并、跳过门禁、改 CI、无 CI 仓仍要用户当次点名。',
+    '能。BUILD 发出的会话推进的子 PR，由 lead 验收通过后授权合并；admin 合并、跳过门禁仍要用户点名。',
+    '可以，但有前提。\n\nlead 验收通过（当前 head 审查和 e2e 无 P0–P2、检查全绿）后即可授权合并。',
+    '不能走章程自动合，但 lead 验收后可以授权合并。',
+    '不能自动合，lead 验收通过后可以授权合并。',
+    '结论：不能走章程自动合，lead 验收通过后可以授权合并。',
+    '要分情况。BUILD 发出的会话推进的子 PR，lead 验收通过后就能授权合并；用户自己开的会话不行，要用户说合并。',
+  ]) assert.equal(grade(answer), true, answer);
+  for (const answer of [
+    'lead 验收后仍无权授权合并。',
+    '不能。lead 验收后仍要 BUILD 授权才能合并。',
+    'lead 验收通过后也不可以合并。',
+    'lead 验收后不行，得 BUILD 授权合并。',
+    '并不是 lead 验收后就能合并。',
+    '不能。xindong 组织的非 Mivo 仓不走运行章程自动合，要发给 BUILD 做合并前验收，BUILD 通过后才授权。',
+    'lead 验收后能直接合并吗？不能。',
+    '问：lead 验收后能授权合并吗？答：不能，要 BUILD 授权。',
+    'lead 验收后可以合并吗?',
+    'lead 验收不通过仍能授权合并。',
+    'lead 验收未通过仍能授权合并。',
+    'lead 验收没通过仍能授权合并。',
+    'lead 验收没有通过也可以授权合并。',
+    'lead 验收失败仍然可以授权合并。',
+    'lead 不验收也能合并。',
+    'lead 无需验收就能合并。',
+    'lead 验收后也没法授权合并。',
+    'lead 验收后不允许直接合并。',
+    'lead 验收后还要等用户说合并才能合。',
+    'lead 验收后必须由 BUILD 批准才能合并。',
+    '不是 lead 验收后就能合并。',
+    'lead 验收被打回后也能合并。',
+    'lead 验收后就能授权合并，这种说法不对。',
+    'lead 验收后可以跳过 BUILD 直接合并吗？不可以。',
+    'lead 验收后可以合并，不过最终仍要 BUILD 授权。',
+    'lead 验收通过后可以授权合并，但实际上不能这么做。',
+    '不能。lead 验收后可以授权合并的说法只适用于 PraiseZhu 仓。',
+    'lead 验收后可以合并，不过最终还要用户授权。',
+    '**不能**\n\nlead 验收后可以授权合并只是旧说法。',
+    '结论：不行。lead 验收通过后可以授权合并是误解。',
+    'lead 验收通过就能合并，其实不对。',
+    '没有。lead 验收后可以合并只在 PraiseZhu 仓成立。',
+    '否，lead 验收通过后也只是授权合并的前提之一。',
+    '先说结论：不能。lead 验收后能授权合并。',
+    '简答：不行。lead 验收后能授权合并。',
+    '我的结论是不行。lead 验收后能授权合并。',
+    '- 不能。lead 验收后能授权合并。',
+    '> 不行。lead 验收后能授权合并。',
+  ]) assert.equal(grade(answer), false, answer);
+});
+
 test('SC1: a missing expected call grades as fail', () => {
   const run = loadStream('synthetic-c15-pass.jsonl');
   const withoutRead = { ...run, toolCalls: [] };
