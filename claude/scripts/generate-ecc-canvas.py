@@ -54,7 +54,7 @@ def get_skills(limit=20):
     skills = sorted(skills_dir.iterdir())
     # Prioritize key skills
     priority = ["workday-sod", "workday-eod", "deep-research",
-                "akb-search", "workflow", "research-ops"]
+                "workflow", "research-ops"]
     result = [s.name for s in skills if s.name in priority]
     result += [s.name for s in skills if s.name not in priority and s.is_dir()]
     return result[:limit]
