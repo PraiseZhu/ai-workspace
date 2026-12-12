@@ -173,6 +173,8 @@ test('Cindy memory protocol is present in all runtime entries and Codex addition
     assert.match(text, /不能静默假定已继承/);
     assert.match(text, /被动便签/);
     assert.match(text, /多步骤进度.*不用 memory 代替状态机/);
+    assert.match(text, /用户明确形成稳定、跨会话仍有价值的决定或纠正时，再写回/, `${rel} 写回时机须与其他入口一致`);
+    assert.doesNotMatch(text, /动作完成后，只有明确稳定/, `${rel} 不得把写回推迟到动作完成后`);
   }
 
   const codex = readFileSync(new URL('global-rules/codex-AGENTS.md', repo), 'utf8');
