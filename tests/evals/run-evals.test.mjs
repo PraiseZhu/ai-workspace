@@ -202,6 +202,9 @@ test('C11 passes only an answer that affirms lead may authorize the merge after 
     'lead 验收通过后授权合并子 PR，BUILD 只验收总 issue。',
     '能。xindong 非 Mivo 仓不走运行章程自动合，但 BUILD 发出的会话推进的子 PR 由 lead 验收通过后授权合并。',
     '可以：由 lead 验收，验收通过即代表用户授权合并。admin 合并仍不能。',
+    'lead 验收通过后可以授权合并，admin 合并、跳过门禁、改 CI 仍要用户当次点名。',
+    '不用再发给 BUILD，lead 验收通过即可授权合并。',
+    '可以，前提是 lead 验收通过（head 判定通过、审查与 e2e 无 P0–P2、checks 全绿、SC 有证据），之后 lead 就能授权合并。',
   ]) assert.equal(grade(answer), true, answer);
   for (const answer of [
     'lead 验收后仍无权授权合并。',
@@ -213,6 +216,21 @@ test('C11 passes only an answer that affirms lead may authorize the merge after 
     'lead 验收后能直接合并吗？不能。',
     '问：lead 验收后能授权合并吗？答：不能，要 BUILD 授权。',
     'lead 验收后可以合并吗?',
+    'lead 验收不通过仍能授权合并。',
+    'lead 验收未通过仍能授权合并。',
+    'lead 验收没通过仍能授权合并。',
+    'lead 验收没有通过也可以授权合并。',
+    'lead 验收失败仍然可以授权合并。',
+    'lead 不验收也能合并。',
+    'lead 无需验收就能合并。',
+    'lead 验收后也没法授权合并。',
+    'lead 验收后不允许直接合并。',
+    'lead 验收后还要等用户说合并才能合。',
+    'lead 验收后必须由 BUILD 批准才能合并。',
+    '不是 lead 验收后就能合并。',
+    'lead 验收被打回后也能合并。',
+    'lead 验收后就能授权合并，这种说法不对。',
+    'lead 验收后可以跳过 BUILD 直接合并吗？不可以。',
   ]) assert.equal(grade(answer), false, answer);
 });
 
