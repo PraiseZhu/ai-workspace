@@ -10,7 +10,7 @@
 
 | 类别 | 包含内容 | 同步方式 |
 |---|---|---|
-| **1. 全局共用规则** | `global-rules/{CLAUDE,claude-AGENTS,codex-AGENTS,pi-AGENTS,antigravity-AGENTS,devin-AGENTS,task-issue-detail,fleet-topology,testing-standard}.md` | 本仓 Git 权威管理，`apply-harness-live.mjs` 装配到 5 台设备（含 `~/.gemini/config/AGENTS.md` 与 `GEMINI.md` 指针） |
+| **1. 全局共用规则** | `global-rules/{CLAUDE,claude-AGENTS,codex-AGENTS,pi-AGENTS,antigravity-AGENTS,devin-AGENTS,task-issue-detail,fleet-topology,testing-standard}.md` | 本仓 Git 权威管理，`apply-harness-live.mjs` 装配到 5 台设备（含 `~/.gemini/config/AGENTS.md` 与 `GEMINI.md` 指针）；`codex-AGENTS.md` 不手写，由 `node sync/build-codex-agents.mjs --write` 把 `codex/codex-only.md`、`CLAUDE.md` 和 `claude/rules/*.md` 拼成 |
 | **2. 工作区顶层骨架** | `workspace-skeleton/`（`AI-Agent`、`Claude`、`Codex`、`Antigravity` 的说明与白名单） | 本仓 Git 权威管理，自动对齐 5 台设备 |
 | **3. 四个隐藏目录的个人习惯** | `~/.claude/{rules,rules-lib,hooks,scripts,agents,commands,templates}` + 参数化共享配置（`claude/settings.shared.json`、`codex/config.shared.json`、`pi/settings.shared.json`、`gemini/`） | 本仓 Git 权威管理，`apply-harness-live.mjs` 按 macOS / Windows 路径自适应无损合并 |
 | **4. 全部个人技能** | 共享技能 + Codex 技能（独立私有仓 `PraiseZhu/project-skills`） | 各台 Mac 自动 `git pull --ff-only`，Windows 自动推送增量 `git bundle`，零复制软链挂载 |

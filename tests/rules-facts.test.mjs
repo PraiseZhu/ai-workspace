@@ -104,6 +104,8 @@ test('device role keywords appear only in fleet-topology and one CLAUDE summary'
   const matches = [];
   for (const { path, lines } of ruleDirs.flatMap(readRules)) {
     if (path === 'global-rules/fleet-topology.md') continue;
+    // 生成文件：逐字拷贝 CLAUDE.md，一致性由 sync/build-codex-agents.test.mjs 保证，不算第二处说法。
+    if (path === 'global-rules/codex-AGENTS.md') continue;
     for (const line of lines) {
       const keywords = Array.from(line.matchAll(new RegExp(roles, 'g')), ([word]) => word);
       if (keywords.length) matches.push({ path, keywords });
@@ -182,7 +184,10 @@ test('Cindy memory protocol is present in all runtime entries and Codex addition
   const memoryEnd = codex.indexOf('\n## ', memoryStart);
   const memorySection = codex.slice(memoryStart, memoryEnd === -1 ? codex.length : memoryEnd);
   assert.ok(memoryStart >= 0, 'Codex memory section must be present');
-  assert.ok(memoryStart > codex.indexOf('\n10. **阶段交接优于中途压缩'), 'Codex memory section must follow the numbered global habits');
+  // 生成后 Codex 习惯在 codex/codex-only.md「Codex 执行习惯」，编号习惯的最后一条是第 4 条「阶段交接带来源」。
+  const habitsEnd = codex.indexOf('\n4. **阶段交接带来源');
+  assert.ok(habitsEnd >= 0, 'Codex numbered habits must be present');
+  assert.ok(memoryStart > habitsEnd, 'Codex memory section must follow the numbered global habits');
   assert.doesNotMatch(memorySection, /\/Users\/praise/);
   assert.match(memorySection, /\$\{CODEX_HOME:-\$HOME\/\.codex\}\/skills/);
 });
