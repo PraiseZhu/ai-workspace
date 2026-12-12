@@ -12,11 +12,21 @@
 set -uo pipefail
 
 FIX=0
-[[ "${1:-}" == "--fix" ]] && FIX=1
+ROOT="${AI_AGENT_ROOT:-$HOME/AI-Agent}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --fix) FIX=1; shift ;;
+    --root)
+      [[ -n "${2:-}" ]] || { echo "--root 缺少路径" >&2; exit 2; }
+      ROOT="$2"; shift 2 ;;
+    --root=*) ROOT="${1#--root=}"; shift ;;
+    *) echo "用法：check-projects-compliance.sh [--fix] [--root <AI-Agent 根>]" >&2; exit 2 ;;
+  esac
+done
 
-WS="/Users/praise/AI-Agent/Claude"
+WS="$ROOT/Claude"
 PROJECTS_ROOT="$WS/projects"
-HOOK_SRC="$HOME/.claude/scripts/pre-commit-generic.sh"
+HOOK_SRC="${CLAUDE_HOME:-$HOME/.claude}/scripts/pre-commit-generic.sh"
 EXCEPTIONS="$WS/reference/project-compliance-exceptions.tsv"
 
 if [[ ! -d "$WS" ]]; then
@@ -73,14 +83,25 @@ for proj in "$PROJECTS_ROOT"/Project*/; do
     d1="✗"; failed+=("无 .git")
   fi
 
-  # D2: .gitignore
-  if [[ -s "$proj/.gitignore" ]]; then d2="✓"; else d2="✗"; failed+=("缺 .gitignore"); fi
+  # D2: .gitignore，且保留基础敏感文件排除
+  if [[ -s "$proj/.gitignore" ]] &&
+    grep -Eq '^[[:space:]]*\.env([[:space:]]|$)' "$proj/.gitignore" &&
+    grep -Eq '^[[:space:]]*\*\.pem([[:space:]]|$)' "$proj/.gitignore" &&
+    grep -Eq '^[[:space:]]*\*\.key([[:space:]]|$)' "$proj/.gitignore" &&
+    grep -Eq '^[[:space:]]*\.DS_Store([[:space:]]|$)' "$proj/.gitignore"; then
+    d2="✓"
+  else
+    d2="✗"; failed+=(".gitignore 缺少 .env、*.pem、*.key 或 .DS_Store")
+  fi
 
   # D3: CLAUDE.md
   if [[ -f "$proj/CLAUDE.md" ]]; then d3="✓"; else d3="✗"; failed+=("缺 CLAUDE.md"); fi
 
   # D4: VERSIONING.md
   if [[ -f "$proj/VERSIONING.md" ]]; then d4="✓"; else d4="✗"; failed+=("缺 VERSIONING.md"); fi
+
+  # D4b: README.md
+  if [[ -f "$proj/README.md" ]]; then d4b="✓"; else d4b="✗"; failed+=("缺 README.md"); fi
 
   # D5: pre-commit hook 存在 + 可执行 + 是通用版
   hook="$proj/.git/hooks/pre-commit"
@@ -99,8 +120,8 @@ for proj in "$PROJECTS_ROOT"/Project*/; do
   fi
 
   # 输出行
-  printf "%-22s %s git %s ignore %s CLAUDE %s VER %s hook" \
-    "$name" "$d1" "$d2" "$d3" "$d4" "$d5"
+  printf "%-22s %s git %s ignore %s CLAUDE %s VER %s README %s hook" \
+    "$name" "$d1" "$d2" "$d3" "$d4" "$d4b" "$d5"
 
   if [[ ${#failed[@]} -eq 0 ]]; then
     echo "    [PASS]"

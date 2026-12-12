@@ -7,11 +7,21 @@
 set -uo pipefail
 
 FORCE=0
-[[ "${1:-}" == "--force" ]] && FORCE=1
+ROOT="${AI_AGENT_ROOT:-$HOME/AI-Agent}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --force) FORCE=1; shift ;;
+    --root)
+      [[ -n "${2:-}" ]] || { echo "--root 缺少路径" >&2; exit 2; }
+      ROOT="$2"; shift 2 ;;
+    --root=*) ROOT="${1#--root=}"; shift ;;
+    *) echo "用法：install-pre-commit-hooks.sh [--force] [--root <AI-Agent 根>]" >&2; exit 2 ;;
+  esac
+done
 
-WS="/Users/praise/AI-Agent/Claude"
+WS="$ROOT/Claude"
 PROJECTS_ROOT="$WS/projects"
-HOOK_SRC="$HOME/.claude/scripts/pre-commit-generic.sh"
+HOOK_SRC="${CLAUDE_HOME:-$HOME/.claude}/scripts/pre-commit-generic.sh"
 
 [[ ! -f "$HOOK_SRC" ]] && { echo "❌ 源 hook 不存在: $HOOK_SRC"; exit 1; }
 [[ ! -d "$WS" ]] && { echo "❌ 工作区不存在: $WS"; exit 1; }
@@ -25,6 +35,8 @@ OVERWROTE=0
 for proj in "$PROJECTS_ROOT"/Project*/; do
   [[ -d "$proj" ]] || continue
   name=$(basename "$proj")
+
+  # Project ClaudeHome 是规则仓，也必须安装通用检查，不因它是同步源而跳过。
 
   # 跳过没 .git 的项目
   if [[ ! -d "$proj/.git" ]]; then

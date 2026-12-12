@@ -415,6 +415,9 @@ test('all Mac fleet shell steps send the PATH prefix, including the Node delta a
         steps.push(host + ':harness');
         return { ok: true, stdout: '{}' };
       }
+      if (script.includes('check-workspace-roots.mjs') || script.includes('check-projects-compliance.sh')) {
+        return { ok: true, status: 0, stdout: 'OK\n', stderr: '' };
+      }
       if (script.endsWith('| node')) {
         steps.push(host + ':manifest');
         return { ok: true, stdout: JSON.stringify(host === 'm3max' ? base : {}) };
@@ -1670,6 +1673,9 @@ function fakeFleetSelfcheckExec(answers, seen = []) {
       const answer = answers[dev.id] ?? {};
       return { ok: true, stdout: fakeSelfcheckStdout({ ...answer, tools: dev.os === 'win32' ? ['claude'] : ['claude', 'codex'] }) };
     }
+    if (script.includes('check-workspace-roots.mjs') || script.includes('check-projects-compliance.sh')) {
+      return { ok: true, status: 0, stdout: 'OK\n', stderr: '' };
+    }
     return { ok: true, stdout: '{}' };
   };
 }
@@ -1950,6 +1956,9 @@ test('full sync writes selfcheck into last_sync_report.json and flips status to 
         assert.match(formatSelfcheckLine(written.selfcheck), /pass=1 fail=1 skip=0\/2 \| 有问题：m3max（claude: Permission rules/);
       }
       assert.equal(report.status, expected);
+      assert.deepEqual(Object.keys(report.healthChecks).sort(), ['m1-max', 'm3max']);
+      assert.equal(report.healthChecks['m1-max'].workspaceRoots.status, 'pass');
+      assert.equal(report.healthChecks.m3max.projectsCompliance.status, 'pass');
     });
   }
 });
