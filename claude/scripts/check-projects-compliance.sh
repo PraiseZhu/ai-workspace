@@ -85,7 +85,7 @@ for proj in "$PROJECTS_ROOT"/Project*/; do
 
   # D2: .gitignore，且保留基础敏感文件排除
   if [[ -s "$proj/.gitignore" ]] &&
-    grep -Eq '^[[:space:]]*(\*\*/)?(\.env(\*|\.[^[:space:]]*)?|\*\.env)([[:space:]]|$)' "$proj/.gitignore" &&
+    grep -Eq '^[[:space:]]*(\*\*/)?(\.env|\.env\*|\*\.env)([[:space:]]|$)' "$proj/.gitignore" &&
     grep -Eq '^[[:space:]]*(\*\*/)?\*\.pem([[:space:]]|$)' "$proj/.gitignore" &&
     grep -Eq '^[[:space:]]*(\*\*/)?\*\.key([[:space:]]|$)' "$proj/.gitignore" &&
     grep -Eq '^[[:space:]]*\.DS_Store([[:space:]]|$)' "$proj/.gitignore"; then
@@ -106,7 +106,11 @@ for proj in "$PROJECTS_ROOT"/Project*/; do
   # D5: pre-commit hook 存在 + 可执行 + 是通用版
   hook="$proj/.git/hooks/pre-commit"
   if [[ -x "$hook" ]] && grep -q "pre-commit-generic.sh" "$hook" 2>/dev/null; then
-    d5="✓"
+    if cmp -s "$HOOK_SRC" "$hook"; then
+      d5="✓"
+    else
+      d5="⚠(本地已改，跳过)"
+    fi
   elif [[ $FIX -eq 1 && -d "$proj/.git" && -f "$HOOK_SRC" ]]; then
     mkdir -p "$proj/.git/hooks"
     if cp "$HOOK_SRC" "$hook" && chmod +x "$hook"; then

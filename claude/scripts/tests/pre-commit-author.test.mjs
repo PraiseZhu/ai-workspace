@@ -93,15 +93,18 @@ test('updates an old generic hook but preserves a custom hook', () => {
     for (const project of [legacy, custom]) mkdirSync(join(project, '.git', 'hooks'), { recursive: true });
     writeFileSync(join(root, 'Claude', '.workspace-allowlist'), 'system_dirs:\n  - projects\n');
     writeFileSync(join(root, '.workspace-allowlist'), 'system_dirs:\n  - Claude\n');
-    writeFileSync(join(legacy, '.git', 'hooks', 'pre-commit'), '# pre-commit-generic.sh\nold\n');
-    writeFileSync(join(custom, '.git', 'hooks', 'pre-commit'), '# custom hook\n');
+    const publishedHook = execFileSync('git', [
+      'show', 'de8f2c5bfae6934f203af85b7ce1d100dc9d66c6:claude/scripts/pre-commit-generic.sh',
+    ], { encoding: 'utf8' });
+    writeFileSync(join(legacy, '.git', 'hooks', 'pre-commit'), publishedHook);
+    writeFileSync(join(custom, '.git', 'hooks', 'pre-commit'), `${publishedHook}\n# local fixture exemption\n`);
     const result = spawnSync('bash', [INSTALLER, '--root', root], {
       encoding: 'utf8',
       env: { ...baseEnv(root), CLAUDE_HOME: join(REPO_ROOT, 'claude'), AI_AGENT_ROOT: root },
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(readFileSync(join(legacy, '.git', 'hooks', 'pre-commit'), 'utf8'), /EXPECTED_AUTHOR_EMAIL/);
-    assert.equal(readFileSync(join(custom, '.git', 'hooks', 'pre-commit'), 'utf8'), '# custom hook\n');
+    assert.match(readFileSync(join(custom, '.git', 'hooks', 'pre-commit'), 'utf8'), /local fixture exemption/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -127,6 +130,29 @@ test('accepts equivalent .gitignore patterns during project compliance checks', 
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.doesNotMatch(result.stdout, /\.gitignore 缺少/);
+    for (const pattern of ['.env.*', '.env.example']) {
+      writeFileSync(join(project, '.gitignore'), `${pattern}\n**/*.pem\n**/*.key\n.DS_Store\n`);
+      const falsePass = spawnSync('bash', [COMPLIANCE, '--root', root], {
+        encoding: 'utf8',
+        env: { ...baseEnv(root), CLAUDE_HOME: join(REPO_ROOT, 'claude'), AI_AGENT_ROOT: root },
+      });
+      assert.equal(falsePass.status, 1, `${pattern}: ${falsePass.stdout}${falsePass.stderr}`);
+      assert.match(falsePass.stdout, /\.gitignore 缺少/);
+    }
+    const customProject = join(root, 'Claude', 'projects', 'Project Custom');
+    writeFileSync(join(project, '.gitignore'), '.env*\n*.pem\n*.key\n.DS_Store\n');
+    mkdirSync(join(customProject, '.git', 'hooks'), { recursive: true });
+    execFileSync('git', ['init', '-q', customProject]);
+    for (const file of ['CLAUDE.md', 'VERSIONING.md', 'README.md']) writeFileSync(join(customProject, file), '');
+    writeFileSync(join(customProject, '.gitignore'), '.env*\n*.pem\n*.key\n.DS_Store\n');
+    writeFileSync(join(customProject, '.git', 'hooks', 'pre-commit'), '# pre-commit-generic.sh\n# local exemption\n');
+    chmodSync(join(customProject, '.git', 'hooks', 'pre-commit'), 0o755);
+    const customReport = spawnSync('bash', [COMPLIANCE, '--root', root], {
+      encoding: 'utf8',
+      env: { ...baseEnv(root), CLAUDE_HOME: join(REPO_ROOT, 'claude'), AI_AGENT_ROOT: root },
+    });
+    assert.equal(customReport.status, 0, customReport.stdout + customReport.stderr);
+    assert.match(customReport.stdout, /Project Custom.*本地已改，跳过/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

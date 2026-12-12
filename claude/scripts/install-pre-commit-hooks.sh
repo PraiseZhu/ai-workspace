@@ -23,6 +23,31 @@ WS="$ROOT/Claude"
 PROJECTS_ROOT="$WS/projects"
 HOOK_SRC="${CLAUDE_HOME:-$HOME/.claude}/scripts/pre-commit-generic.sh"
 
+# 只刷新仓库发布过的通用 hook 副本。带 marker 但不在历史清单中的本地改造保留。
+KNOWN_GENERIC_HOOK_HASHES=(
+  5df4a2830d5bd7aa7c53ade248c120df051a47d551658fb738485c1aa70dae9f
+  59a057fd8532c5e4c5121ead09300397bf608c2b405983a3062e2ce527ae53a4
+  b159587823f9299a4dfe5e9a026bedccc63e59a29a5490eceb4592f21da29556
+  a51ef786ef4b48ba1846eee1dd08a63eba014cad203aca2abddf2541122dc829
+)
+
+hash_file() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    sha256sum "$1" | awk '{print $1}'
+  fi
+}
+
+is_known_hash() {
+  local candidate="$1"
+  local known
+  for known in "${KNOWN_GENERIC_HOOK_HASHES[@]}"; do
+    [[ "$candidate" == "$known" ]] && return 0
+  done
+  return 1
+}
+
 [[ ! -f "$HOOK_SRC" ]] && { echo "❌ 源 hook 不存在: $HOOK_SRC"; exit 1; }
 [[ ! -d "$WS" ]] && { echo "❌ 工作区不存在: $WS"; exit 1; }
 [[ ! -d "$PROJECTS_ROOT" ]] && { echo "❌ projects 目录不存在: $PROJECTS_ROOT"; exit 1; }
@@ -58,14 +83,15 @@ for proj in "$PROJECTS_ROOT"/Project*/; do
   if [[ -f "$HOOK_DST" && $FORCE -eq 0 ]]; then
     # 通用 hook 由源文件内容决定版本，旧副本自动更新；自定义 hook 保留。
     if grep -q "pre-commit-generic.sh" "$HOOK_DST" 2>/dev/null; then
-      if cmp -s "$HOOK_SRC" "$HOOK_DST"; then
+      HOOK_HASH="$(hash_file "$HOOK_DST")"
+      if is_known_hash "$HOOK_HASH" && cmp -s "$HOOK_SRC" "$HOOK_DST"; then
         echo "✓ $name: 已是最新（跳过）"
         SKIPPED=$((SKIPPED+1))
-      elif cp "$HOOK_SRC" "$HOOK_DST" && chmod +x "$HOOK_DST"; then
+      elif is_known_hash "$HOOK_HASH" && cp "$HOOK_SRC" "$HOOK_DST" && chmod +x "$HOOK_DST"; then
         echo "↻ $name: 通用 hook 已更新"
         OVERWROTE=$((OVERWROTE+1))
       else
-        echo "⚠ $name: 通用 hook 更新失败"
+        echo "⚠ $name: 本地已改，跳过（--force 才覆盖）"
         SKIPPED=$((SKIPPED+1))
       fi
     else
