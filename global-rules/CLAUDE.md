@@ -109,3 +109,10 @@
 | `bash ~/.claude/scripts/check-projects-compliance.sh --fix` | 体检并自动补缺失/过期的 pre-commit hook（仅这一项自动修） |
 
 退出码：0 全合规 / 1 有不合规 / 2 脚本错误。
+
+## Cindy 记忆与工作台共享
+
+- Claude Code、Codex、Pi 和 Cindy 工作台的跨会话用户习惯、长期决定和项目事实统一使用 Cindy 记忆（`cindy_memory` MCP）。不把记忆复制到 `~/.codex`、`~/.claude` 或项目仓运行态目录。
+- 当前任务依赖用户习惯、历史决定或工作台流程时，先读可用的 Cindy memory；如果 memory 不可用或读取失败，必须停止依赖 memory 的后续动作并报告失败，不能声称已经继承；任务完全不依赖 memory 时，明确标注未加载后再继续，不能静默假定已继承。动作完成后，只有明确稳定、跨会话仍有价值的决定才写回 memory。多步骤进度留在当前宿主的 plan/todo，不用 memory 代替状态机。
+- Cindy memory 是被动便签，不会自动触发 skill、同步文件或执行流程；需要实际行为时仍须使用共享 skill、规则、CI、脚本或工作台工具。
+- 共享 skill 的唯一真源是 `Project Skills/skills`；各宿主只使用装配后的入口，不创建同名副本或凭记忆重写流程。
