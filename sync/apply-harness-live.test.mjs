@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { GH_BODY_GUARD_MARKER_END, GH_BODY_GUARD_MARKER_START, RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, RM_GUARD_MARKER_END, RM_GUARD_MARKER_START, applyHarnessLive, applyRmGuard, mergeCodexConfigToml, renderClaudeSettings, sanitizeLegacyDenyRules, toShellPosixPath, upsertManagedBlock, validateTomlSyntax } from './apply-harness-live.mjs';
+import { GH_BODY_GUARD_MARKER_END, GH_BODY_GUARD_MARKER_START, GIT_GUARD_MARKER_END, GIT_GUARD_MARKER_START, RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, RM_GUARD_MARKER_END, RM_GUARD_MARKER_START, applyHarnessLive, applyRmGuard, mergeCodexConfigToml, renderClaudeSettings, sanitizeLegacyDenyRules, toShellPosixPath, upsertManagedBlock, validateTomlSyntax } from './apply-harness-live.mjs';
 
 test('backs up and links all nine task workflow entries at their existing paths', (context) => {
   const homeDir = mkdtempSync(join(tmpdir(), 'harness-task-workflow-'));
@@ -615,7 +615,7 @@ test('applyHarnessLive writes Antigravity skills.json with top-level entries key
   }
 });
 
-function createEditableRepoCopy(t, { withGhBodyGuard = false } = {}) {
+function createEditableRepoCopy(t, { withGhBodyGuard = false, withGitGuard = false } = {}) {
   const realRepo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const tempRepo = mkdtempSync(join(tmpdir(), 'harness-repo-copy-'));
   t.after(() => rmSync(tempRepo, { recursive: true, force: true }));
@@ -627,6 +627,9 @@ function createEditableRepoCopy(t, { withGhBodyGuard = false } = {}) {
   copyFileSync(join(realRepo, 'shell', 'rm-guard.sh'), join(tempRepo, 'shell', 'rm-guard.sh'));
   if (withGhBodyGuard) {
     copyFileSync(join(realRepo, 'shell', 'gh-body-guard.sh'), join(tempRepo, 'shell', 'gh-body-guard.sh'));
+  }
+  if (withGitGuard) {
+    copyFileSync(join(realRepo, 'shell', 'git-guard.sh'), join(tempRepo, 'shell', 'git-guard.sh'));
   }
   return tempRepo;
 }
@@ -882,5 +885,85 @@ test('gh-body-guard loads through BASH_ENV on win32 Git Bash startup files next 
   assert.equal(bashCheck.status, 0, `bash -s via BASH_ENV failed: ${bashCheck.stderr}`);
   assert.match(bashCheck.stdout, /^gh is a function$/m);
   assert.match(bashCheck.stdout, /^rm is a function$/m);
+  assert.equal(bashCheck.stderr, '');
+});
+
+test('applyHarnessLive deploys git-guard.sh with its own .zshenv block after the gh one, idempotently, and refreshes it when the source changes', (t) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-git-guard-darwin-'));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = createEditableRepoCopy(t, { withGhBodyGuard: true, withGitGuard: true });
+  const zshenvPath = join(homeDir, '.zshenv');
+  const deployedGuard = join(homeDir, '.claude', 'shell', 'git-guard.sh');
+  const userBefore = '# existing user zshenv\nexport MY_CUSTOM_VAR="keep me"\n';
+  writeFileSync(zshenvPath, userBefore, 'utf8');
+
+  const dry = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'darwin', dryRun: true });
+  assert.equal(dry.gitGuard.rcFiles[0].action, 'would-update');
+  assert.equal(existsSync(deployedGuard), false);
+  assert.equal(readFileSync(zshenvPath, 'utf8'), userBefore);
+
+  const run1 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'darwin' });
+  const run2 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'darwin' });
+  assert.equal(run1.gitGuard.scriptUpdated, true);
+  assert.equal(run1.gitGuard.rcFiles[0].action, 'updated');
+  assert.equal(run2.gitGuard.scriptUpdated, false);
+  assert.equal(run2.gitGuard.rcFiles[0].action, 'unchanged');
+
+  const after = readFileSync(zshenvPath, 'utf8');
+  for (const marker of [RM_GUARD_MARKER_START, GH_BODY_GUARD_MARKER_END, GIT_GUARD_MARKER_START, GIT_GUARD_MARKER_END]) {
+    assert.equal(countOf(after, marker), 1, `${marker} must appear exactly once`);
+  }
+  assert.ok(after.indexOf(GH_BODY_GUARD_MARKER_END) < after.indexOf(GIT_GUARD_MARKER_START), 'git block comes after the gh block');
+  assert.equal(after.slice(0, after.indexOf(RM_GUARD_MARKER_START)), userBefore, 'user content before the blocks is verbatim');
+  const srcGuard = readFileSync(join(repoRoot, 'shell', 'git-guard.sh'), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(readFileSync(deployedGuard, 'utf8'), srcGuard);
+  assert.equal(after.includes(run1.gitGuard.sha256), true);
+
+  // Source change -> only the git block is refreshed.
+  writeFileSync(join(repoRoot, 'shell', 'git-guard.sh'), `${srcGuard}\n# test-version-2\n`, 'utf8');
+  const run3 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'darwin' });
+  assert.equal(run3.gitGuard.rcFiles[0].action, 'updated');
+  assert.equal(run3.ghBodyGuard.rcFiles[0].action, 'unchanged');
+  assert.equal(run3.rmGuard.rcFiles[0].action, 'unchanged');
+  assert.notEqual(run3.gitGuard.sha256, run1.gitGuard.sha256);
+  assert.equal(readFileSync(zshenvPath, 'utf8').includes(run3.gitGuard.sha256), true);
+
+  // A non-interactive zsh with this HOME gets the git, mv and cp functions automatically.
+  const zshCheck = spawnSync('zsh', ['-c', 'type git; type mv; type cp'], { env: { PATH: process.env.PATH, HOME: homeDir }, encoding: 'utf8', timeout: 10000 });
+  if (!zshCheck.error) {
+    assert.equal(zshCheck.status, 0, `zsh -c type git failed: ${zshCheck.stderr}`);
+    assert.match(zshCheck.stdout, /git is a shell function/);
+    assert.match(zshCheck.stdout, /mv is a shell function/);
+    assert.match(zshCheck.stdout, /cp is a shell function/);
+  }
+
+  // Broken git markers: every guard leaves the file alone and says why.
+  const broken = `${userBefore}${GIT_GUARD_MARKER_START}\n# missing end\n`;
+  writeFileSync(zshenvPath, broken, 'utf8');
+  const rBad = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'darwin' });
+  assert.equal(rBad.gitGuard.rcFiles[0].error, 'malformed-git-guard-markers');
+  assert.equal(rBad.rmGuard.rcFiles[0].error, 'malformed-git-guard-markers');
+  assert.equal(readFileSync(zshenvPath, 'utf8'), broken, 'file with a broken block must remain untouched');
+});
+
+test('git-guard loads through BASH_ENV on win32 Git Bash startup files next to rm-guard and gh-body-guard', (t) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-git-guard-win32-'));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const repoRoot = createEditableRepoCopy(t, { withGhBodyGuard: true, withGitGuard: true });
+  const res = applyHarnessLive({ homeDir, aiAgentDir: join(homeDir, 'AI-Agent'), repoRoot, platform: 'win32' });
+  assert.deepEqual(
+    res.gitGuard.rcFiles.map((f) => [f.path, f.action]),
+    [join(homeDir, '.bashenv'), join(homeDir, '.bashrc'), join(homeDir, '.bash_profile')].map((p) => [p, 'updated']),
+  );
+  const bashCheck = spawnSync('bash', ['-s'], {
+    input: 'type git\ntype gh\ntype rm\ntype mv\n',
+    env: { PATH: process.env.PATH, HOME: homeDir, BASH_ENV: join(homeDir, '.bashenv') },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(bashCheck.status, 0, `bash -s via BASH_ENV failed: ${bashCheck.stderr}`);
+  assert.match(bashCheck.stdout, /^git is a function$/m);
+  assert.match(bashCheck.stdout, /^mv is a function$/m);
   assert.equal(bashCheck.stderr, '');
 });
