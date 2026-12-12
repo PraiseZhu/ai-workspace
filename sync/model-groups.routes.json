@@ -33,7 +33,8 @@
         { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "GoogleCloud", "effort": "xhigh" },
         { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "Praise Linux", "effort": "xhigh" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "claude-opus-5-5", "at": "PC", "effort": "xhigh" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC", "effort": "xhigh" }
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC", "effort": "xhigh" },
+        { "agentKind": "codex", "providerId": "openai", "model": "gpt-6.3-astra", "at": "GoogleCloud", "effort": "xhigh" }
       ]
     },
     {
@@ -54,8 +55,9 @@
       "strategy": "cheapest",
       "effort": "high",
       "candidates": [
-        { "agentKind": "pi", "providerId": "art-cindy", "model": "grok-4.6", "at": "M4 PRO" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
+        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
+        { "agentKind": "codex", "providerId": "openai", "model": "gpt-6.3-astra", "at": "GoogleCloud" }
       ]
     },
     {
@@ -74,7 +76,11 @@
       "name": "Tweak Logic",
       "strategy": "cheapest",
       "effort": "medium",
-      "candidatesFrom": "praise-write-logic"
+      "candidates": [
+        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
+        { "agentKind": "codex", "providerId": "openai", "model": "gpt-6.3-astra", "at": "GoogleCloud" }
+      ]
     },
     {
       "id": "praise-review",
@@ -84,6 +90,7 @@
       "candidates": [
         { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
+        { "agentKind": "codex", "providerId": "openai", "model": "gpt-6.3-astra", "at": "GoogleCloud" },
         { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-flash:discount", "effort": "max" }
       ]
     },
@@ -95,6 +102,7 @@
       "candidates": [
         { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO", "effort": "high" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
+        { "agentKind": "codex", "providerId": "openai", "model": "gpt-6.3-astra", "at": "GoogleCloud" },
         { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-flash:discount", "effort": "max" }
       ]
     },
@@ -105,7 +113,8 @@
       "effort": "high",
       "candidates": [
         { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6-luna", "at": "M4 PRO" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-hydrogen", "at": "PC" }
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-hydrogen", "at": "PC" },
+        { "agentKind": "codex", "providerId": "openai", "model": "gpt-6-luna", "at": "GoogleCloud" }
       ]
     },
     {

@@ -125,8 +125,9 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   assert.deepEqual(
     byId['praise-write-logic'].candidates.map((c) => [c.providerId, c.model, c.agentDeviceId]),
     [
-      ['art-cindy', 'grok-4.6', DEV['M4 PRO']],
+      ['art-cindy', 'gpt-6.3-astra', DEV['M4 PRO']],
       [ANTIGRAVITY, 'gemini-4-neon', DEV.PC],
+      ['openai', 'gpt-6.3-astra', DEV.GoogleCloud],
     ],
   );
   for (const id of ['praise-write-ui', 'praise-write-logic', 'praise-small-ui', 'praise-small-logic']) {
@@ -152,6 +153,7 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'], effort: 'xhigh' },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'xhigh' },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'xhigh' },
+      { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.3-astra', agentDeviceId: DEV.GoogleCloud, effort: 'xhigh' },
     ],
     effort: 'xhigh',
   });
@@ -168,6 +170,12 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     agentDeviceId: DEV.PC,
   });
   assert.deepEqual(byId['praise-review'].candidates[2], {
+    agentKind: 'codex',
+    providerId: 'openai',
+    model: 'gpt-6.3-astra',
+    agentDeviceId: DEV.GoogleCloud,
+  });
+  assert.deepEqual(byId['praise-review'].candidates[3], {
     agentKind: 'pi',
     providerId: 'xd',
     model: 'deepseek/deepseek-flash:discount',
@@ -179,6 +187,7 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     assert.deepEqual(byId[id].candidates.map((c) => c.model), [
       'gpt-6.3-astra',
       'gemini-4-neon',
+      'gpt-6.3-astra',
       'deepseek/deepseek-flash:discount',
     ]);
   }
@@ -191,6 +200,7 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     [
       ['gpt-6-luna', DEV['M4 PRO']],
       ['gemini-4-hydrogen', DEV.PC],
+      ['gpt-6-luna', DEV.GoogleCloud],
     ],
   );
   assert.deepEqual(
@@ -206,9 +216,9 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
 test('a source on the target device itself is written without agentDeviceId', () => {
   const m4 = Object.fromEntries(selectRoutesForDevice(SPEC, 'm4-pro').map((r) => [r.id, r]));
   assert.deepEqual(m4['praise-write-logic'].candidates[0], {
-    agentKind: 'pi',
+    agentKind: 'codex',
     providerId: 'art-cindy',
-    model: 'grok-4.6',
+    model: 'gpt-6.3-astra',
   });
   assert.equal(m4['praise-write-ui'].candidates[0].agentDeviceId, DEV.GoogleCloud);
   // A device that lists a route whose source runs on itself still drops agentDeviceId (spec widened on purpose).
