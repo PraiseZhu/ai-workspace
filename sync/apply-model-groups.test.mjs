@@ -119,13 +119,13 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     ],
     effort: 'high',
   });
-  // PraiseZhu/ai-workspace#85 SC2: the user's 2026-12-05 edit on M4 PRO — Tweak UI is Build UI without Neon
+  // Current M4 PRO route definition: Tweak UI is Build UI without Neon.
   assert.deepEqual(byId['praise-small-ui'].candidates, byId['praise-write-ui'].candidates.slice(0, 3));
   assert.equal(byId['praise-small-ui'].effort, 'medium');
   assert.deepEqual(
     byId['praise-write-logic'].candidates.map((c) => [c.providerId, c.model, c.agentDeviceId]),
     [
-      ['art-cindy', 'gpt-6.2-sol', DEV['M4 PRO']],
+      ['art-cindy', 'grok-4.6', DEV['M4 PRO']],
       [ANTIGRAVITY, 'gemini-4-neon', DEV.PC],
     ],
   );
@@ -141,12 +141,13 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   }
   assert.deepEqual(byId['praise-small-logic'].candidates, byId['praise-write-logic'].candidates);
   assert.equal(byId['praise-small-logic'].effort, 'medium');
-  // PraiseZhu/ai-workspace#85 SC1: lead route — the user's own Opus 5.5 and Gemini 4 Neon, highest effort each source allows
+  // Lead route: the local Astra source is first, followed by the remote fallbacks.
   assert.deepEqual(byId['praise-decide'], {
     id: 'praise-decide',
     name: 'Decide',
     strategy: 'cheapest',
     candidates: [
+      { agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.3-astra', agentDeviceId: DEV['M4 PRO'], effort: 'xhigh' },
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud, effort: 'xhigh' },
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'], effort: 'xhigh' },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'xhigh' },
@@ -155,28 +156,36 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     effort: 'xhigh',
   });
   assert.deepEqual(byId['praise-review'].candidates[0], {
+    agentKind: 'codex',
+    providerId: 'art-cindy',
+    model: 'gpt-6.3-astra',
+    agentDeviceId: DEV['M4 PRO'],
+  });
+  assert.deepEqual(byId['praise-review'].candidates[1], {
     agentKind: 'acp',
     providerId: ANTIGRAVITY,
     model: 'gemini-4-neon',
     agentDeviceId: DEV.PC,
   });
-  assert.deepEqual(byId['praise-review'].candidates[1], {
+  assert.deepEqual(byId['praise-review'].candidates[2], {
     agentKind: 'pi',
     providerId: 'xd',
     model: 'deepseek/deepseek-flash:discount',
     effort: 'max',
   });
-  // 2026-12-06 user edit on M4 PRO: every route picks the cheapest source; Gemini 4 Carbon dropped from both
-  // review routes (same subscription as Neon, and slow); Deep Review must run deeper than Review, not shallower
+  // Every route picks the cheapest source; Deep Review keeps a deeper route-level effort than Review.
   for (const route of Object.values(byId)) assert.equal(route.strategy, 'cheapest', `${route.id} 应为最省钱`);
   for (const id of ['praise-review', 'praise-review-deep']) {
-    assert.deepEqual(byId[id].candidates.map((c) => c.model), ['gemini-4-neon', 'deepseek/deepseek-flash:discount']);
+    assert.deepEqual(byId[id].candidates.map((c) => c.model), [
+      'gpt-6.3-astra',
+      'gemini-4-neon',
+      'deepseek/deepseek-flash:discount',
+    ]);
   }
   const RANK = ['low', 'medium', 'high', 'xhigh', 'max'];
-  const neonEffort = (id) => byId[id].candidates[0].effort ?? byId[id].effort;
-  assert.equal(neonEffort('praise-review'), 'high');
-  assert.equal(neonEffort('praise-review-deep'), 'xhigh');
-  assert.ok(RANK.indexOf(neonEffort('praise-review-deep')) > RANK.indexOf(neonEffort('praise-review')));
+  assert.equal(byId['praise-review'].effort, 'high');
+  assert.equal(byId['praise-review-deep'].effort, 'xhigh');
+  assert.ok(RANK.indexOf(byId['praise-review-deep'].effort) > RANK.indexOf(byId['praise-review'].effort));
   assert.deepEqual(
     byId['praise-e2e'].candidates.map((c) => [c.model, c.agentDeviceId ?? 'local']),
     [
@@ -197,14 +206,20 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
 test('a source on the target device itself is written without agentDeviceId', () => {
   const m4 = Object.fromEntries(selectRoutesForDevice(SPEC, 'm4-pro').map((r) => [r.id, r]));
   assert.deepEqual(m4['praise-write-logic'].candidates[0], {
-    agentKind: 'codex',
+    agentKind: 'pi',
     providerId: 'art-cindy',
-    model: 'gpt-6.2-sol',
+    model: 'grok-4.6',
   });
   assert.equal(m4['praise-write-ui'].candidates[0].agentDeviceId, DEV.GoogleCloud);
   // A device that lists a route whose source runs on itself still drops agentDeviceId (spec widened on purpose).
   const widened = structuredClone(SPEC);
   widened.devices['praise-playstation'].routes = ['praise-review'];
+  widened.routes.find((route) => route.id === 'praise-review').candidates.unshift({
+    agentKind: 'acp',
+    providerId: ANTIGRAVITY,
+    model: 'gemini-4-neon',
+    at: 'PC',
+  });
   const pc = selectRoutesForDevice(widened, 'praise-playstation');
   assert.equal(pc[0].candidates[0].agentDeviceId, undefined);
 });
@@ -317,7 +332,7 @@ test('merge keeps Lead Agent verbatim, replaces the old praise-review, adds the 
   // the old praise-review takes the new definition
   const review = after.routes.find((r) => r.id === 'praise-review');
   assert.equal(review.name, 'Review');
-  assert.equal(review.candidates[0].model, 'gemini-4-neon');
+  assert.equal(review.candidates[0].model, 'gpt-6.3-astra');
   assert.equal(after.routes.length, ALL_IDS.length + 1);
 
   const bytes = readFileSync(file);
