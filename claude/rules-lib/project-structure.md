@@ -20,46 +20,6 @@ All new projects MUST be created as `Project <Codename>/` under `projects/` (nev
 
 见 `rules/workspace-structure.md` 与 `rules-lib/distribution.md`。
 
-## Standard Project Internal Structure
-
-When creating a new project, set up this base structure and populate as needed:
-
-```
-Project XXX/
-├── CLAUDE.md           # Project-specific instructions (always create)
-├── README.md           # Project overview
-├── src/ or scripts/    # Source code
-├── config/             # Configuration files (.env.example, yaml, json)
-├── data/               # Data files, datasets, inputs
-├── docs/               # Documentation, specs, design docs
-├── assets/             # Images, media, static resources
-├── history/            # Checkpoints, daily logs (managed by ECC)
-│   ├── checkpoints/
-│   └── daily/
-├── tests/              # Test files
-└── <lang-specific>/    # venv/, node_modules/, etc.
-```
-
-### Categorization Rules
-
-| File Type | Target Directory | Examples |
-|-----------|-----------------|----------|
-| Source code | `src/` or project root | .py, .js, .ts, .go, .rs |
-| Scripts & CLI tools | `scripts/` | build.sh, deploy.sh, cron jobs |
-| Config files | `config/` | .yaml, .json, .toml, .env.example |
-| Data & datasets | `data/` | .csv, .jsonl, .sqlite, raw inputs |
-| Documentation | `docs/` | specs, guides, architecture docs |
-| Images & media | `assets/` | .png, .jpg, .svg, design files |
-| Test files | `tests/` | test_*.py, *.test.ts, *_test.go |
-| Checkpoints & logs | `history/` | daily logs, session checkpoints |
-| Dependencies | language-specific | venv/, node_modules/, vendor/ |
-
-### Exceptions
-
-- Small single-file projects may keep source at project root
-- Framework-mandated structures (e.g., Next.js `app/`, Django `manage.py`) take precedence
-- Existing projects keep their current structure; apply this convention for new files only
-
 ## When to Create a New Project
 
 ### Trigger 1: User explicitly says so (immediate)

@@ -16,5 +16,4 @@
 - 阶段交接单（`handoff.mjs`）→ 见 `rules-lib/context-checkpoint.md`。
 - 发生 compaction → `rules-lib/compact-contract.md`。
 - skill/rule 跨机同步异常或需手动装配 → `rules-lib/skill-backup.md`。
-- 编码风格、不可变性、错误处理、代码质量检查 → `rules-lib/common/coding-style.md`。
 - commit message 格式、git 操作规范 → `rules-lib/common/git-workflow.md`。

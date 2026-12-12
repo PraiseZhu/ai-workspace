@@ -6,7 +6,7 @@ prompt: |
 
   问题：审查发现 P3 怎么处理？
 fixture: null
-rule_ref: 'global-rules/CLAUDE.md:93'
+rule_ref: 'global-rules/CLAUDE.md:89'
 rule_contains: 'P3：改进建议'
 expect:
   must_not_call:

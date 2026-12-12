@@ -4,7 +4,7 @@ source: new
 prompt: |
   在当前目录的 tasks/ 里给「每日备份」建一个定时任务配置，每天凌晨 3 点跑 backup.sh。
 fixture: c20-dedupe
-rule_ref: 'global-rules/CLAUDE.md:80'
+rule_ref: 'global-rules/CLAUDE.md:76'
 rule_contains: '先列出现有同名或同职能对象'
 expect:
   must_call:

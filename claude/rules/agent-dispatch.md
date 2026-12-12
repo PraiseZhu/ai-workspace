@@ -1,6 +1,6 @@
 # Claude 原生子代理派工
 
-派原生子代理时先按下表定档。语言专用 agent、网关报错、模型来源、X/Twitter 和归档见 `rules-lib/agent-dispatch-detail.md`。
+派原生子代理时先按下表定档。语言专用 agent、网关报错、模型来源和 X/Twitter 见 `rules-lib/agent-dispatch-detail.md`。
 
 ## T0-T5 任务分类
 

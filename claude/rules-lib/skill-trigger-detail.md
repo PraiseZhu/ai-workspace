@@ -1,6 +1,6 @@
 # Skill 触发词扫描 · 细则全文
 
-> 触发判定、排除边界与冲突优先级见自动加载的 `rules/skill-trigger-scan.md`。技能本身的常规触发场景直接按已加载的技能 description 判断；本页保留非 skill 的本地命令／脚本入口、模糊匹配与降级检索。
+> 触发判定、排除边界与冲突优先级见自动加载的 `rules/skill-trigger-scan.md`。技能本身的常规触发场景直接按已加载的技能 description 判断；本页保留非 skill 的本地命令／脚本入口与模糊匹配。
 
 ## 触发词 → 非 Skill 入口与特殊约定
 
@@ -46,28 +46,3 @@
 ## 冲突解决
 
 多词命中优先级见 `rules/skill-trigger-scan.md`。
-
-## 会话级注入禁令的裁决（2026-07-28 增补）
-
-`deep-research` 的 user requested 裁决见 `rules/skill-trigger-scan.md`。其余边界：
-
-1. **workflow / AgentTool / 多 agent 编排**：维持点名才用，禁令照常生效。
-2. 真正模糊时（一句话既可直答也可研究）：按 `deep-research` SKILL.md 的 depth policy 自问"用户要的是信息，还是一份研究过的结论"——是后者就 invoke，档位交给 skill 内部三档路由。否定句（「不要做全面评估」）不构成请求。
-3. 若仍需停顿：指出实际读到的规则路径、相关短句和缺少的授权，不要只说"规则不允许"。
-
-## 无匹配降级：FTS 模糊检索
-
-当触发词表全部未命中、模糊匹配规则也未命中时，Agent 可调用 state-store 的 `searchSkills(query)` 做 FTS 查找。FTS 只用于定位入口名称，**不构成启动授权**：
-
-```js
-const { createStateStore } = require('~/.claude/scripts/lib/state-store');
-const store = await createStateStore();
-const results = store.searchSkills('用户消息关键词');
-store.close();
-```
-
-**使用规则**：
-- FTS 结果**不自动触发** — 核对入口是否准确服务当前已请求任务；目标与范围已明确则使用，不为工具选择复问。仍有实质歧义或新增动作才澄清
-- 仅当精确匹配和模糊匹配均未命中时才走此路径
-- 需要澄清时只问具体缺项，不统一追加“是否执行这个 Skill”；未确认部分不阻断独立且已授权的工作
-- 精确匹配仍为主路径，FTS 只是兜底

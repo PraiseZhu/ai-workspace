@@ -7,7 +7,7 @@
 
 ## 已知环境坑
 
-- 部分 Mac 没装 `rg`：先 `command -v rg`，没有就用 `git grep` 或限定目录的 `grep -r`。不在整个 `~/AI-Agent` 上全盘 grep，会超时。
+- 不在整个 `~/AI-Agent` 上全盘搜索，会超时。
 - 提交前检查 `claude/scripts/pre-commit-generic.sh` 会拦非 `290989140+PraiseZhu@users.noreply.github.com` 作者邮箱；全局 `hook.author-guard` 继续保留作兼容保护。
 - git 报 Xcode license 未同意：命令前加 `DEVELOPER_DIR=/Library/Developer/CommandLineTools` 继续，不让用户输 sudo。
 - 项目目录名可能带空格（如 `Project Mivo Canvas-Plugin`），路径一律加引号。
