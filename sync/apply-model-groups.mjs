@@ -31,6 +31,8 @@ export const MODEL_GROUPS_FILE = 'model-groups.json';
 // Cindy limits (makecindy/cindy apps/desktop/src/shared/modelGroups.ts MODEL_GROUP_LIMITS): over the limit Cindy
 // silently truncates, so refuse instead.
 const LIMITS = { routes: 32, candidates: 16, id: 64, name: 40 };
+// Route strategies Cindy accepts (manage_custom_routes `strategy` enum).
+const STRATEGIES = ['expiring', 'order', 'rotate', 'cheapest', 'drain', 'headroom', 'weighted'];
 
 // Cindy data dir names under the platform's app-data base; the first one is the usual name on that platform.
 const APP_DIR_NAMES = {
@@ -77,6 +79,10 @@ export function validateRoutesSpec(spec) {
       if (!c.providerId || !c.model) throw new Error(`来源缺 providerId 或 model：${route.id}`);
       if (c.at && !spec.cindyDevices?.[c.at]) throw new Error(`来源的 at 不在 cindyDevices 里：${c.at}（${route.id}）`);
     }
+  }
+  for (const [id, strategy] of Object.entries(spec.autoStrategy || {})) {
+    if (!id.startsWith('auto:')) throw new Error(`autoStrategy 只管 auto: 开头的合并供应商路由：${id}`);
+    if (!STRATEGIES.includes(strategy)) throw new Error(`autoStrategy 的选法未知：${id}=${strategy}`);
   }
   for (const [name, dev] of Object.entries(spec.devices || {})) {
     if (dev.cindyDevice && !spec.cindyDevices?.[dev.cindyDevice]) {
@@ -133,8 +139,21 @@ export function selectRoutesForDevice(spec, deviceName) {
   return out;
 }
 
-/** Pure merge of one parsed model-groups.json with this device's routes. */
-export function mergeModelGroups(existing, routes, prefix) {
+/**
+ * Strategy of Cindy's auto-merged provider routes (`auto:*`, e.g. `auto:anthropic`) for one device, or null.
+ * Only devices that take every route (`routes: "all"`) get it, so the two lead machines pick the same way.
+ */
+export function selectAutoStrategyForDevice(spec, deviceName) {
+  const dev = spec.devices?.[deviceName];
+  if (!dev || dev.routes !== 'all' || !spec.autoStrategy) return null;
+  return { ...spec.autoStrategy };
+}
+
+/**
+ * Pure merge of one parsed model-groups.json with this device's routes. `autoStrategy` (optional) sets those
+ * `auto:*` keys in the file's `autoStrategy`; keys it does not name stay as they are.
+ */
+export function mergeModelGroups(existing, routes, prefix, autoStrategy = null) {
   const base = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {};
   const before = Array.isArray(base.routes) ? base.routes : [];
   const next = [...routes];
@@ -147,15 +166,20 @@ export function mergeModelGroups(existing, routes, prefix) {
   if (userRoutes.length > LIMITS.routes) {
     throw new Error(`合并后路由 ${userRoutes.length} 条，超过 Cindy 上限 ${LIMITS.routes}`);
   }
-  const changed = canonicalJson(before) !== canonicalJson(next);
-  return { config: changed ? { ...base, routes: next } : base, changed };
+  const autoBefore = base.autoStrategy && typeof base.autoStrategy === 'object' ? base.autoStrategy : {};
+  const autoNext = autoStrategy ? { ...autoBefore, ...autoStrategy } : autoBefore;
+  const routesChanged = canonicalJson(before) !== canonicalJson(next);
+  const autoChanged = Boolean(autoStrategy) && canonicalJson(autoBefore) !== canonicalJson(autoNext);
+  const changed = routesChanged || autoChanged;
+  if (!changed) return { config: base, changed };
+  return { config: { ...base, routes: next, ...(autoChanged ? { autoStrategy: autoNext } : {}) }, changed };
 }
 
 /**
  * Text in, text out (used for remote targets such as CindyCloud, read and written over SSH).
  * `existingText` null = file missing. Unparseable JSON is an error: never overwrite a file we cannot read.
  */
-export function renderModelGroupsText(existingText, routes, prefix) {
+export function renderModelGroupsText(existingText, routes, prefix, autoStrategy = null) {
   let existing = {};
   if (existingText != null && existingText.trim() !== '') {
     try {
@@ -164,7 +188,7 @@ export function renderModelGroupsText(existingText, routes, prefix) {
       throw new Error(`model-groups.json 不是合法 JSON，不覆盖：${String(err.message).slice(0, 120)}`);
     }
   }
-  const { config, changed } = mergeModelGroups(existing, routes, prefix);
+  const { config, changed } = mergeModelGroups(existing, routes, prefix, autoStrategy);
   const created = existingText == null;
   return { changed: changed || created, text: changed || created ? `${JSON.stringify(config, null, 2)}\n` : existingText };
 }
@@ -203,10 +227,10 @@ export function backupPathFor(filePath, now = new Date()) {
 }
 
 /** Merge into one file on disk. Returns { path, action, backup? }. */
-export function applyToFile(filePath, routes, prefix, { dryRun = false, now = new Date() } = {}) {
+export function applyToFile(filePath, routes, prefix, { dryRun = false, now = new Date(), autoStrategy = null } = {}) {
   const exists = existsSync(filePath);
   const current = exists ? readFileSync(filePath, 'utf8') : null;
-  const { changed, text } = renderModelGroupsText(current, routes, prefix);
+  const { changed, text } = renderModelGroupsText(current, routes, prefix, autoStrategy);
   if (!changed) return { path: filePath, action: 'unchanged' };
   if (dryRun) return { path: filePath, action: exists ? 'would-update' : 'would-create' };
   let backup;
@@ -239,7 +263,8 @@ export function applyModelGroups({
   const routes = selectRoutesForDevice(spec, name);
   const targets = files || findModelGroupsFiles({ platform, homeDir, ownerId: spec.ownerId });
   if (targets.length === 0) return { device: name, action: 'skipped-no-cindy-data', routes: routes.length };
-  const results = targets.map((f) => applyToFile(f, routes, spec.routeIdPrefix, { dryRun, now }));
+  const autoStrategy = selectAutoStrategyForDevice(spec, name);
+  const results = targets.map((f) => applyToFile(f, routes, spec.routeIdPrefix, { dryRun, now, autoStrategy }));
   return { device: name, routes: routes.map((r) => r.id), results };
 }
 
