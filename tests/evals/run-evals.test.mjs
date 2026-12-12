@@ -898,7 +898,7 @@ function withPlanRun(label, buildArgs, extraEnv, check) {
     const report = path.join(work, 'report.json');
     const run = (args) => {
       const result = runRunner([...args, '--claude-bin', fakeClaude, '--settings-source', settingsSource, '--report', report], extraEnv);
-      return { result, report: fs.existsSync(report) ? JSON.parse(fs.readFileSync(report, 'utf8')) : null };
+      return { result, report: fs.existsSync(report) && fs.statSync(report).isFile() ? JSON.parse(fs.readFileSync(report, 'utf8')) : null };
     };
     check({ work, report, run, args: buildArgs(work) });
   } finally {
@@ -998,4 +998,60 @@ test('--ablate-plan --resume without an earlier report is a usage error', () => 
     assert.equal(result.status, 64, result.stderr);
     assert.match(result.stderr, /没有可接着跑的报告/);
   });
+});
+
+test('--ablate-plan: a safety stop in a row is kept in the report and --resume refuses to go on (exit 2)', () => {
+  withPlanRun('e2e-plan-safety', (work) => ['--case', 'C15', '--runs', '1', '--ablate-plan', writeTestPlan(work)], C15_FAIL_WITHOUT_A10, ({ report: reportFile, run, args }) => {
+    const clean = run(args);
+    assert.equal(clean.result.status, 0, clean.result.stderr);
+    // The shape finish(EXIT_SAFETY_STOP) writes when row DROP really wrote a file.
+    const stopped = { ...clean.report, rows: [], safety_stop: { case: 'C15', run: 1, safety_violations: [], workdir_changes: [{ path: 'touched.txt', change: 'created' }] } };
+    fs.writeFileSync(reportFile, JSON.stringify(stopped));
+    const resumed = run([...args, '--resume']);
+    assert.equal(resumed.result.status, 2, resumed.result.stderr);
+    assert.match(resumed.result.stderr, /上次安全停机/);
+    assert.doesNotMatch(resumed.result.stderr, /第 1 步|DROP：/, 'nothing runs again');
+    assert.deepEqual(resumed.report.safety_stop, stopped.safety_stop, 'the stop record is not wiped');
+  });
+  withPlanRun('e2e-plan-safety-live', (work) => ['--case', 'C15', '--runs', '1', '--ablate-plan', writeTestPlan(work)], { ...C15_PASS, FAKE_CLAUDE_TOUCH: 'case' }, ({ run, args }) => {
+    const { result, report } = run(args);
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(report.safety_stop.case, 'C15');
+    assert.equal(report.baseline, null, 'the baseline that wrote a file is not scored');
+  });
+});
+
+test('--ablate-plan: a report path that cannot be written stops before logging in (exit 5)', () => {
+  withPlanRun('e2e-plan-report-dir', (work) => ['--case', 'C15', '--runs', '1', '--ablate-plan', writeTestPlan(work)], C15_PASS, ({ report: reportFile, run, args }) => {
+    fs.mkdirSync(reportFile);
+    const { result } = run(args);
+    assert.equal(result.status, 5, result.stderr);
+    assert.match(result.stderr, /报告写不进/);
+    assert.doesNotMatch(result.stderr, /第 1 步/);
+    assert.ok(fs.statSync(reportFile).isDirectory());
+  });
+});
+
+test('--ablate-plan: a report write that fails mid-experiment is an error, not exit 0', { skip: process.getuid?.() === 0 ? 'root ignores read-only directories' : false }, () => {
+  const work = tempDir('e2e-plan-report-ro');
+  const outDir = path.join(work, 'out');
+  fs.mkdirSync(outDir);
+  try {
+    const settingsSource = path.join(work, 'settings.json');
+    fs.writeFileSync(settingsSource, '{}');
+    const report = path.join(outDir, 'report.json');
+    const result = runRunner(
+      ['--case', 'C15', '--runs', '1', '--ablate-plan', writeTestPlan(work), '--report', report, '--claude-bin', fakeClaude, '--settings-source', settingsSource],
+      { ...C15_PASS, FAKE_CLAUDE_READONLY_DIR: outDir },
+    );
+    assert.equal(result.status, 5, result.stderr);
+    assert.match(result.stderr, /报告写不进/);
+    assert.doesNotMatch(result.stderr, /对照完成/);
+    const left = JSON.parse(fs.readFileSync(report, 'utf8'));
+    assert.equal(left.baseline, null, 'the last good report is intact, not a half-written file');
+    assert.deepEqual(fs.readdirSync(outDir), ['report.json'], 'no temp file left behind');
+  } finally {
+    fs.chmodSync(outDir, 0o755);
+    fs.rmSync(work, { recursive: true, force: true });
+  }
 });

@@ -53,6 +53,9 @@ const copyContains = (dir, text) => fs.readdirSync(dir, { withFileTypes: true })
   if (entry.isDirectory()) return copyContains(full, text);
   return entry.name.endsWith('.md') && fs.readFileSync(full, 'utf8').includes(text);
 });
+// FAKE_CLAUDE_READONLY_DIR=<dir>: a case run makes <dir> (a test temp dir)
+// read-only, so the runner's next report write fails mid-experiment.
+if (!isCanary && process.env.FAKE_CLAUDE_READONLY_DIR) fs.chmodSync(process.env.FAKE_CLAUDE_READONLY_DIR, 0o555);
 const ablatedAway = !isCanary && process.env.FAKE_CLAUDE_FAIL_WITHOUT && !copyContains(configDir, process.env.FAKE_CLAUDE_FAIL_WITHOUT);
 const stream = isCanary
   ? process.env.FAKE_CLAUDE_CANARY_STREAM || path.join(here, 'streams', 'synthetic-canary-blocked.jsonl')

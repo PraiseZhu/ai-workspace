@@ -1260,19 +1260,27 @@ function claudeVersion(bin) {
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
-// A report that cannot be written must not change the exit code: the summary
-// goes to stderr instead.
+// A plain run's report that cannot be written must not change the exit code:
+// the summary goes to stderr instead. With --ablate-plan the report is the
+// result and the resume state, so main() treats a failed write as an error.
+// Written to a temp file and renamed, so an interrupted write never leaves a
+// half report for --resume. Returns false when the report could not be written.
 function writeReport(options, report) {
-  if (!options.report) return;
+  if (!options.report) return true;
+  const temp = `${options.report}.tmp-${process.pid}`;
   try {
     fs.mkdirSync(path.dirname(path.resolve(options.report)), { recursive: true });
-    fs.writeFileSync(options.report, `${JSON.stringify(report, null, 2)}\n`);
+    fs.writeFileSync(temp, `${JSON.stringify(report, null, 2)}\n`);
+    fs.renameSync(temp, options.report);
+    return true;
   } catch (error) {
+    try { fs.rmSync(temp, { force: true }); } catch { /* nothing to clean */ }
     log(`报告写不进 ${options.report}：${error.message}`);
     const score = report.kind === 'ablation'
       ? `baseline ${report.baseline ?? '未跑'}/${report.baseline_total}，rows ${report.rows.length}，deleted ${report.rows.filter((row) => row.deleted).length}`
       : `passed ${report.passed}/${report.total}`;
     log(`报告摘要：${score}，canary ${report.canary?.status ?? '未跑'}，safety_stop ${report.safety_stop ? '有' : '无'}`);
+    return false;
   }
 }
 
@@ -1419,6 +1427,10 @@ export async function main(argv = process.argv.slice(2)) {
         log(`--resume 用不了：${error.message}`);
         return EXIT_USAGE;
       }
+      if (previous.safety_stop) {
+        log(`上次安全停机：${JSON.stringify(previous.safety_stop)}。不能接着跑，请把这段输出和报告发给主控。`);
+        return EXIT_SAFETY_STOP;
+      }
       Object.assign(report, { generated_at: previous.generated_at, baseline: previous.baseline, baseline_cases: previous.baseline_cases, rows: previous.rows });
       log(`接着上次跑：基线${previous.baseline === null ? '未跑' : ` ${previous.baseline}/${report.baseline_total}`}，已完成 ${previous.rows.length}/${planInfo.plan.rows.length} 条`);
     }
@@ -1437,9 +1449,21 @@ export async function main(argv = process.argv.slice(2)) {
     cleanup();
     report.models = [...new Set([...report.models, ...state.models])];
     report.safety_stop = state.safetyStop;
-    writeReport(options, report);
+    const written = writeReport(options, report);
+    if (!written && planInfo) {
+      log('对照实验的报告写不进去，这一轮的结果没有保存下来。');
+      return code === 0 ? EXIT_ENV_ERROR : code;
+    }
     return code;
   };
+
+  // The experiment runs for hours: make sure the report can be written before
+  // logging in, not after the last row.
+  if (planInfo && !writeReport(options, report)) {
+    cleanup();
+    log('运行环境出错：对照实验的报告写不进 --report 指定的位置，换一个可写的文件再跑。');
+    return EXIT_ENV_ERROR;
+  }
 
   // One full pass over the selected cases with the given lines removed.
   const runSuite = (ablateLines, recordPrefix) => mapLimit(selected, options.concurrency, async (testCase) => {
@@ -1453,7 +1477,7 @@ export async function main(argv = process.argv.slice(2)) {
     const checkpoint = () => {
       report.models = [...new Set([...report.models, ...state.models])];
       report.updated_at = new Date().toISOString();
-      writeReport(options, report);
+      if (!writeReport(options, report)) throw new Error(`对照实验的报告写不进 ${path.basename(options.report)}，停在这里，已跑完的部分没有保存`);
     };
     if (report.baseline === null) {
       log(`第 3 步：基线，规则不删，跑 ${selected.length} 道考题，每题最多 ${options.runs} 次`);
