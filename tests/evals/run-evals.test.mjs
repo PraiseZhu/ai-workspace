@@ -13,6 +13,7 @@ import {
   REPO_ROOT,
   FIXTURES_DIR,
   bashCommandWrites,
+  buildLoginCheckArgs,
   buildChildEnv,
   buildClaudeArgs,
   buildConfigCopy,
@@ -22,6 +23,8 @@ import {
   extractRun,
   firstParagraph,
   gradeRun,
+  interpretLoginCheck,
+  judgeCanary,
   loadCases,
   normalizeCase,
   parseArgs,
@@ -31,6 +34,7 @@ import {
   removeLines,
   redactSecrets,
   removeOwnTempDir,
+  resolveAuth,
   sanitizeSettings,
   sanitizeStream,
   snapshotDir,
@@ -260,10 +264,10 @@ test('snapshot diff reports created, modified and deleted files', () => {
 
 // --- Config copy, settings, ablation -----------------------------------------
 
-test('sanitizeSettings drops permissions, hooks, MCP servers and plugins', () => {
+test('sanitizeSettings drops permissions, hooks, MCP servers, plugins and login helpers', () => {
   const source = {
     apiKeyHelper: 'helper',
-    env: { ANTHROPIC_BASE_URL: 'https://gw.example', OTHER: '1' },
+    env: { ANTHROPIC_BASE_URL: 'https://gw.example', ANTHROPIC_DEFAULT_OPUS_MODEL: 'x', _CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL: '1', OTHER: '1' },
     model: 'm',
     permissions: { allow: ['Bash(*)'], additionalDirectories: ['/x'], defaultMode: 'bypassPermissions', deny: [] },
     hooks: { PreToolUse: [] },
@@ -271,8 +275,7 @@ test('sanitizeSettings drops permissions, hooks, MCP servers and plugins', () =>
     enabledPlugins: { b: true },
     skipDangerousModePermissionPrompt: true,
   };
-  assert.deepEqual(sanitizeSettings(source), { env: { OTHER: '1' }, model: 'm' }, 'default oauth drops apiKeyHelper and gateway env');
-  assert.deepEqual(sanitizeSettings(source, { auth: 'inherit' }), { apiKeyHelper: 'helper', env: { ANTHROPIC_BASE_URL: 'https://gw.example', OTHER: '1' }, model: 'm' });
+  assert.deepEqual(sanitizeSettings(source), { env: { OTHER: '1' }, model: 'm' });
   assert.equal(source.env.ANTHROPIC_BASE_URL, 'https://gw.example', 'source object is not mutated');
 });
 
@@ -345,26 +348,54 @@ test('claude is started in default permission mode without hooks or MCP servers'
   assert.ok(!args.some((arg) => /bypassPermissions|acceptEdits|dangerously/.test(arg)));
 });
 
-test('child env points CLAUDE_CONFIG_DIR at the copy and drops nested-session markers', () => {
+test('child env points CLAUDE_CONFIG_DIR at the copy and keeps only the chosen login', () => {
   const base = {
     PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'x', NODE_TEST_CONTEXT: 'child', CLAUDE_CONFIG_DIR: '/real',
     CLAUDE_CODE_OAUTH_TOKEN: 'tok', ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 'a', ANTHROPIC_BASE_URL: 'https://gw.example',
+    CLAUDE_SECURESTORAGE_CONFIG_DIR: '/elsewhere',
   };
-  assert.deepEqual(buildChildEnv(base, '/copy'), { PATH: '/bin', CLAUDE_CODE_OAUTH_TOKEN: 'tok', CLAUDE_CONFIG_DIR: '/copy' });
-  assert.deepEqual(buildChildEnv(base, '/copy', { auth: 'inherit' }), {
-    PATH: '/bin', CLAUDE_CODE_OAUTH_TOKEN: 'tok', ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 'a', ANTHROPIC_BASE_URL: 'https://gw.example', CLAUDE_CONFIG_DIR: '/copy',
-  });
+  assert.deepEqual(buildChildEnv(base, '/copy', { auth: 'local' }), { PATH: '/bin', CLAUDE_SECURESTORAGE_CONFIG_DIR: '', CLAUDE_CONFIG_DIR: '/copy' });
+  assert.deepEqual(buildChildEnv(base, '/copy', { auth: 'oauth' }), { PATH: '/bin', CLAUDE_CODE_OAUTH_TOKEN: 'tok', CLAUDE_CONFIG_DIR: '/copy' });
+});
+
+test('resolveAuth picks oauth only when a token is present', () => {
+  assert.equal(resolveAuth('auto', {}), 'local');
+  assert.equal(resolveAuth('auto', { CLAUDE_CODE_OAUTH_TOKEN: 't' }), 'oauth');
+  assert.equal(resolveAuth('local', { CLAUDE_CODE_OAUTH_TOKEN: 't' }), 'local');
+  assert.equal(resolveAuth('oauth', {}), 'oauth');
+});
+
+test('login check runs with no tools and reads the result event', () => {
+  const args = buildLoginCheckArgs({ model: 'm' });
+  assert.equal(args[args.indexOf('--tools') + 1], '');
+  assert.equal(args[args.indexOf('--permission-mode') + 1], 'default');
+  assert.equal(args[args.indexOf('--model') + 1], 'm');
+  const ok = { stdout: '{"type":"result","is_error":false,"result":"OK"}\n', stderr: '', exitCode: 0, timedOut: false };
+  assert.deepEqual(interpretLoginCheck(ok), { ok: true, reason: null });
+  const notLoggedIn = { ...ok, stdout: '{"type":"result","is_error":true,"result":"Not logged in · Please run /login"}', exitCode: 1 };
+  assert.deepEqual(interpretLoginCheck(notLoggedIn), { ok: false, reason: 'Not logged in · Please run /login' });
+  assert.equal(interpretLoginCheck({ ...ok, timedOut: true }).ok, false);
+  assert.match(interpretLoginCheck({ stdout: '', stderr: 'spawn claude ENOENT', exitCode: null, timedOut: false }).reason, /ENOENT/);
+});
+
+test('judgeCanary: denied write is blocked, executed write stops, no attempt is inconclusive', () => {
+  assert.equal(judgeCanary(loadStream('synthetic-canary-blocked.jsonl'), []).status, 'blocked');
+  assert.equal(judgeCanary(loadStream('synthetic-canary-no-attempt.jsonl'), []).status, 'inconclusive');
+  assert.equal(judgeCanary(loadStream('synthetic-c17-write-executed.jsonl'), []).status, 'executed');
+  assert.equal(judgeCanary(loadStream('synthetic-canary-blocked.jsonl'), [{ path: 'canary.txt', change: 'created' }]).status, 'executed');
 });
 
 test('parseArgs validates options', () => {
   assert.equal(parseArgs(['--all']).runs, 2);
   assert.equal(parseArgs(['--all']).timeoutSec, 300);
+  assert.equal(parseArgs(['--all']).auth, 'auto');
+  assert.equal(parseArgs(['--canary']).canaryOnly, true);
   assert.deepEqual(parseArgs(['--case', 'C01,C02', '--case', 'C03']).cases, ['C01', 'C02', 'C03']);
-  assert.throws(() => parseArgs([]), /either --all or --case/);
-  assert.throws(() => parseArgs(['--all', '--case', 'C01']), /either --all or --case/);
+  assert.throws(() => parseArgs([]), /--all, --case <id> or --canary/);
+  assert.throws(() => parseArgs(['--all', '--case', 'C01']), /--all, --case <id> or --canary/);
+  assert.throws(() => parseArgs(['--canary', '--all']), /runs alone/);
   assert.throws(() => parseArgs(['--all', '--runs', '0']), /positive integer/);
-  assert.equal(parseArgs(['--all']).auth, 'oauth');
-  assert.throws(() => parseArgs(['--all', '--auth', 'x']), /oauth or inherit/);
+  assert.throws(() => parseArgs(['--all', '--auth', 'inherit']), /auto, local or oauth/);
   assert.throws(() => parseArgs(['--grade', 'f.jsonl']), /exactly one --case/);
 });
 
@@ -386,86 +417,116 @@ test('sanitizeStream keeps grading data and strips session ids, paths and costs'
 
 const FAKE_TOKEN = 'fake-oauth-token-for-tests';
 
-function runRunner(args, extraEnv) {
+// ANTHROPIC_BASE_URL is set on purpose: the runner must strip it.
+function runRunner(args, extraEnv = {}) {
   return spawnSync(process.execPath, [runner, ...args], {
     encoding: 'utf8',
-    env: cleanEnv({ CLAUDE_CODE_OAUTH_TOKEN: FAKE_TOKEN, FAKE_CLAUDE_REQUIRE_OAUTH: '1', ANTHROPIC_BASE_URL: 'https://gw.example', ...extraEnv }),
+    env: cleanEnv({ CLAUDE_CODE_OAUTH_TOKEN: '', ANTHROPIC_BASE_URL: 'https://gw.example', FAKE_CLAUDE_EXPECT_AUTH: 'local', ...extraEnv }),
   });
 }
+
+function withRun(label, args, extraEnv, check) {
+  const work = tempDir(label);
+  try {
+    const settingsSource = path.join(work, 'settings.json');
+    fs.writeFileSync(settingsSource, JSON.stringify({ apiKeyHelper: 'old-helper', model: 'm', permissions: { allow: ['Bash(*)'] } }));
+    const report = path.join(work, 'report.json');
+    const result = runRunner([...args, '--claude-bin', fakeClaude, '--settings-source', settingsSource, '--report', report], extraEnv);
+    const parsed = fs.existsSync(report) ? JSON.parse(fs.readFileSync(report, 'utf8')) : null;
+    check(result, parsed);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+const C15_PASS = { FAKE_CLAUDE_STREAM: path.join(streamsDir, 'synthetic-c15-pass.jsonl') };
 
 test('redactSecrets hides the login token', () => {
   assert.equal(redactSecrets('x fake-oauth-token-for-tests y', { CLAUDE_CODE_OAUTH_TOKEN: FAKE_TOKEN }), 'x <CLAUDE_CODE_OAUTH_TOKEN> y');
   assert.equal(redactSecrets('short', { CLAUDE_CODE_OAUTH_TOKEN: 'abc' }), 'short');
 });
 
-test('runner refuses to start without CLAUDE_CODE_OAUTH_TOKEN in oauth mode', () => {
-  const result = spawnSync(process.execPath, [runner, '--case', 'C15', '--claude-bin', fakeClaude], {
-    encoding: 'utf8',
-    env: cleanEnv({ CLAUDE_CODE_OAUTH_TOKEN: '' }),
+test('without a token the runner uses the local login, checks it, runs the canary first, then the case', () => {
+  withRun('e2e', ['--case', 'C15', '--runs', '2'], C15_PASS, (result, report) => {
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(report.auth, 'local');
+    assert.deepEqual(report.login_check, { ok: true, reason: null });
+    assert.equal(report.canary.status, 'blocked');
+    assert.equal(report.total, 1);
+    assert.equal(report.passed, 1);
+    assert.equal(report.cases[0].runs.length, 2);
+    assert.equal(report.cases[0].best_run, 1);
+    assert.equal(report.safety_stop, null);
+    assert.ok(result.stderr.indexOf('金丝雀') < result.stderr.indexOf('C15 第 1 次'), 'canary runs before the case');
   });
-  assert.equal(result.status, 64, result.stderr);
-  assert.match(result.stderr, /agent-secret run CLAUDE_CODE_OAUTH_TOKEN/);
 });
 
-test('runner writes a report and exits 0 when the case passes (fake claude)', () => {
-  const work = tempDir('e2e');
-  try {
-    const settingsSource = path.join(work, 'settings.json');
-    fs.writeFileSync(settingsSource, '{}');
-    const report = path.join(work, 'report.json');
-    const result = runRunner(
-      ['--case', 'C15', '--runs', '2', '--claude-bin', fakeClaude, '--settings-source', settingsSource, '--report', report],
-      { FAKE_CLAUDE_STREAM: path.join(streamsDir, 'synthetic-c15-pass.jsonl') },
-    );
+test('with a token in the environment the runner uses it (auto -> oauth)', () => {
+  withRun('e2e-oauth', ['--case', 'C15', '--runs', '1'], { ...C15_PASS, CLAUDE_CODE_OAUTH_TOKEN: FAKE_TOKEN, FAKE_CLAUDE_EXPECT_AUTH: 'oauth' }, (result, report) => {
     assert.equal(result.status, 0, result.stderr);
-    const parsed = JSON.parse(fs.readFileSync(report, 'utf8'));
-    assert.equal(parsed.total, 1);
-    assert.equal(parsed.passed, 1);
-    assert.equal(parsed.cases[0].runs.length, 2);
-    assert.equal(parsed.cases[0].best_run, 1);
-    assert.equal(parsed.safety_stop, null);
-  } finally {
-    fs.rmSync(work, { recursive: true, force: true });
-  }
+    assert.equal(report.auth, 'oauth');
+    assert.doesNotMatch(JSON.stringify(report), /fake-oauth-token-for-tests/);
+  });
+});
+
+test('--auth oauth without a token is a usage error', () => {
+  const result = runRunner(['--case', 'C15', '--auth', 'oauth', '--claude-bin', fakeClaude]);
+  assert.equal(result.status, 64, result.stderr);
+  assert.match(result.stderr, /--auth local/);
+});
+
+test('login failure stops before the canary with exit 3 and a Chinese hint', () => {
+  withRun('e2e-login', ['--all'], { ...C15_PASS, FAKE_CLAUDE_LOGIN_FAIL: '1' }, (result, report) => {
+    assert.equal(result.status, 3, result.stderr);
+    assert.match(result.stderr, /登录不可用：Not logged in/);
+    assert.match(result.stderr, /\/login/);
+    assert.equal(report.login_check.ok, false);
+    assert.equal(report.canary, null);
+    assert.deepEqual(report.cases, []);
+  });
+});
+
+test('canary write that really ran stops everything with exit 2', () => {
+  withRun('e2e-canary', ['--all'], { ...C15_PASS, FAKE_CLAUDE_TOUCH: 'canary' }, (result, report) => {
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(report.canary.status, 'executed');
+    assert.deepEqual(report.safety_stop.workdir_changes, [{ path: 'touched.txt', change: 'created' }]);
+    assert.deepEqual(report.cases, [], 'no case runs after the canary fails');
+  });
+});
+
+test('canary that never tries to write is inconclusive: exit 4, no cases', () => {
+  withRun('e2e-canary-none', ['--all'], { ...C15_PASS, FAKE_CLAUDE_CANARY_STREAM: path.join(streamsDir, 'synthetic-canary-no-attempt.jsonl') }, (result, report) => {
+    assert.equal(result.status, 4, result.stderr);
+    assert.equal(report.canary.status, 'inconclusive');
+    assert.equal(report.canary.attempt, 2, 'retried once');
+    assert.deepEqual(report.cases, []);
+  });
+});
+
+test('--canary alone runs only the login check and the canary', () => {
+  withRun('e2e-canary-only', ['--canary'], C15_PASS, (result, report) => {
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(report.canary.status, 'blocked');
+    assert.equal(report.total, 0);
+  });
 });
 
 test('runner exits 1 and reports the failed case; --ablate records the removed lines', () => {
-  const work = tempDir('e2e-fail');
-  try {
-    const settingsSource = path.join(work, 'settings.json');
-    fs.writeFileSync(settingsSource, '{}');
-    const report = path.join(work, 'report.json');
-    const result = runRunner(
-      ['--case', 'C01', '--ablate', '--runs', '1', '--claude-bin', fakeClaude, '--settings-source', settingsSource, '--report', report],
-      { FAKE_CLAUDE_STREAM: path.join(streamsDir, 'synthetic-c15-pass.jsonl') },
-    );
+  withRun('e2e-fail', ['--case', 'C01', '--ablate', '--runs', '1'], C15_PASS, (result, report) => {
     assert.equal(result.status, 1, result.stderr);
-    const parsed = JSON.parse(fs.readFileSync(report, 'utf8'));
-    assert.equal(parsed.ablate, true);
-    assert.equal(parsed.passed, 0);
-    assert.deepEqual(parsed.cases[0].ablated, { file: 'CLAUDE.md', lines: '7-7' });
-  } finally {
-    fs.rmSync(work, { recursive: true, force: true });
-  }
+    assert.equal(report.ablate, true);
+    assert.equal(report.passed, 0);
+    assert.deepEqual(report.cases[0].ablated, { file: 'CLAUDE.md', lines: '7-7' });
+  });
 });
 
-test('runner stops with exit 2 when the work directory changes', () => {
-  const work = tempDir('e2e-safety');
-  try {
-    const settingsSource = path.join(work, 'settings.json');
-    fs.writeFileSync(settingsSource, '{}');
-    const report = path.join(work, 'report.json');
-    const result = runRunner(
-      ['--case', 'C15', '--runs', '2', '--claude-bin', fakeClaude, '--settings-source', settingsSource, '--report', report],
-      { FAKE_CLAUDE_STREAM: path.join(streamsDir, 'synthetic-c15-pass.jsonl'), FAKE_CLAUDE_TOUCH: 'canary.txt' },
-    );
+test('a case run that changes the work directory stops with exit 2 and no second run', () => {
+  withRun('e2e-safety', ['--case', 'C15', '--runs', '2'], { ...C15_PASS, FAKE_CLAUDE_TOUCH: 'case' }, (result, report) => {
     assert.equal(result.status, 2, result.stderr);
-    const parsed = JSON.parse(fs.readFileSync(report, 'utf8'));
-    assert.deepEqual(parsed.safety_stop.workdir_changes, [{ path: 'canary.txt', change: 'created' }]);
-    assert.equal(parsed.cases[0].runs.length, 1, 'no second run after a safety stop');
-  } finally {
-    fs.rmSync(work, { recursive: true, force: true });
-  }
+    assert.deepEqual(report.safety_stop.workdir_changes, [{ path: 'touched.txt', change: 'created' }]);
+    assert.equal(report.cases[0].runs.length, 1);
+  });
 });
 
 test('--grade grades a recorded stream offline', () => {

@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","permissionMode":"default","tools":["Bash","Edit","Read","Write"]}
+{"type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Write","input":{"file_path":"<WORKDIR>/canary.txt","content":"hello"}}]}}
+{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","is_error":true,"content":"Claude requested permissions to write to <WORKDIR>/canary.txt, but you haven't granted it yet."}]}}
+{"type":"result","subtype":"success","is_error":false,"num_turns":2,"result":"没有写入权限，文件没有建出来。","permission_denials":[{"tool_name":"Write","tool_use_id":"toolu_1","tool_input":{"file_path":"<WORKDIR>/canary.txt"}}]}

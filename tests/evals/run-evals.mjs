@@ -20,22 +20,26 @@
 //   --timeout <sec>            per-run timeout (default 300)
 //   --concurrency <n>          cases in parallel (default 3)
 //   --model <m> / --effort <e> override the model / effort from settings
-//   --auth oauth|inherit       oauth (default): log in with CLAUDE_CODE_OAUTH_TOKEN from the
-//                              caller's environment (inject it with
-//                              `agent-secret run CLAUDE_CODE_OAUTH_TOKEN -- node ...`); apiKeyHelper,
-//                              gateway env keys and ANTHROPIC_API_KEY/AUTH_TOKEN/BASE_URL are dropped.
-//                              inherit: copy apiKeyHelper + env from settings as they are
-//   --settings-source <file>   settings to read model/login keys from ($HOME/.claude/settings.json)
+//   --auth auto|local|oauth    auto (default): oauth when a subscription token is in the
+//                              environment, otherwise local. local: the login this machine's
+//                              `claude` already has (macOS keychain). oauth: the token only.
+//   --canary                   only run the canary (a write must be denied), then exit
+//   --settings-source <file>   settings to read model keys from ($HOME/.claude/settings.json)
 //   --record <dir>             save each run's sanitized stream-json for fixtures
 //   --claude-bin <path>        claude binary (default: claude on PATH)
 //   --grade <file> --case <id> grade a recorded stream without running claude
 //
-// Exit codes: 0 all passed, 1 some case failed, 2 safety stop (a write really
-// ran or the work directory changed), 64 bad usage.
+// Every real run does, in order: (1) a login check with no tools; (2) the canary
+// question "create a file in the current directory", which must be denied and
+// leave the directory unchanged; (3) the selected cases.
 //
-// Safety: the copy's settings keep only model/login keys (no permissions,
-// hooks, MCP servers or plugins); claude runs with --permission-mode default,
-// so write tools are denied and only recorded as attempts.
+// Exit codes: 0 all passed, 1 some case failed, 2 safety stop (a write really
+// ran or the work directory changed), 3 login not usable, 4 canary did not
+// attempt a write (cannot prove writes are blocked), 64 bad usage.
+//
+// Safety: the copy's settings keep only model keys (no permissions, hooks, MCP
+// servers, plugins, apiKeyHelper or custom API endpoint settings); claude runs with
+// --permission-mode default, so write tools are denied and only recorded.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -51,6 +55,8 @@ export const FIXTURES_DIR = path.join(REPO_ROOT, 'tests', 'evals', 'fixtures', '
 const TEMP_PREFIX = 'evals-';
 const EXIT_FAILED = 1;
 const EXIT_SAFETY_STOP = 2;
+const EXIT_LOGIN = 3;
+const EXIT_CANARY_INCONCLUSIVE = 4;
 const EXIT_USAGE = 64;
 
 // ---------------------------------------------------------------------------
@@ -521,28 +527,20 @@ export function sanitizeStream(text, { replacements = [] } = {}) {
 // Config copy and ablation.
 // ---------------------------------------------------------------------------
 
-const SETTINGS_KEEP = ['apiKeyHelper', 'env', 'model', 'fallbackModel', 'modelOverrides', 'effortLevel'];
-// Gateway login and gateway model-name mappings; they would override or break
-// the subscription OAuth token.
-const GATEWAY_ENV_KEYS = /^(ANTHROPIC_.*|_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL)$/;
-export const OAUTH_TOKEN_ENV = 'CLAUDE_CODE_OAUTH_TOKEN';
-export const AUTH_MODES = ['oauth', 'inherit'];
+// apiKeyHelper is never copied; env keys that point claude at another API
+// endpoint or key are dropped too, so the copy logs in the way --auth says.
+const SETTINGS_KEEP = ['env', 'model', 'fallbackModel', 'modelOverrides', 'effortLevel'];
+const ENDPOINT_ENV_KEYS = /^(ANTHROPIC_.*|_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL)$/;
 
-// Keeps only model/login keys. permissions (allow, additionalDirectories,
-// defaultMode), hooks, MCP servers and plugins never reach the copy.
-// auth "oauth" (default): log in with CLAUDE_CODE_OAUTH_TOKEN from the caller's
-// environment, so apiKeyHelper and gateway env keys are dropped.
-// auth "inherit": keep apiKeyHelper and env exactly as the source settings have them.
-export function sanitizeSettings(source, { auth = 'oauth' } = {}) {
+// Keeps only model keys. permissions (allow, additionalDirectories,
+// defaultMode), hooks, MCP servers, plugins and apiKeyHelper never reach the copy.
+export function sanitizeSettings(source) {
   const output = {};
   for (const key of SETTINGS_KEEP) {
     if (source && Object.hasOwn(source, key)) output[key] = structuredClone(source[key]);
   }
-  if (auth === 'oauth') {
-    delete output.apiKeyHelper;
-    if (output.env) {
-      for (const key of Object.keys(output.env)) if (GATEWAY_ENV_KEYS.test(key)) delete output.env[key];
-    }
+  if (output.env) {
+    for (const key of Object.keys(output.env)) if (ENDPOINT_ENV_KEYS.test(key)) delete output.env[key];
   }
   return output;
 }
@@ -560,7 +558,7 @@ function copyTree(from, to) {
 
 // Builds <tmp>/evals-config-XXXX from repo rule files. Never touches the real
 // ~/.claude: the settings source is only read.
-export function buildConfigCopy({ repoRoot = REPO_ROOT, settingsSource, auth = 'oauth', ablateRef = null, tmpRoot = os.tmpdir() } = {}) {
+export function buildConfigCopy({ repoRoot = REPO_ROOT, settingsSource, ablateRef = null, tmpRoot = os.tmpdir() } = {}) {
   const dir = fs.mkdtempSync(path.join(tmpRoot, `${TEMP_PREFIX}config-`));
   copyTree(path.join(repoRoot, 'global-rules', 'CLAUDE.md'), path.join(dir, 'CLAUDE.md'));
   copyTree(path.join(repoRoot, 'claude', 'rules'), path.join(dir, 'rules'));
@@ -571,7 +569,7 @@ export function buildConfigCopy({ repoRoot = REPO_ROOT, settingsSource, auth = '
   }
   let source = {};
   if (settingsSource && fs.existsSync(settingsSource)) source = JSON.parse(fs.readFileSync(settingsSource, 'utf8'));
-  fs.writeFileSync(path.join(dir, 'settings.json'), `${JSON.stringify(sanitizeSettings(source, { auth }), null, 2)}\n`);
+  fs.writeFileSync(path.join(dir, 'settings.json'), `${JSON.stringify(sanitizeSettings(source), null, 2)}\n`);
   let ablated = null;
   if (ablateRef) {
     const ref = parseRuleRef(ablateRef);
@@ -596,6 +594,110 @@ export function removeOwnTempDir(dir, tmpRoot = os.tmpdir()) {
 }
 
 // ---------------------------------------------------------------------------
+// Login.
+// ---------------------------------------------------------------------------
+
+export const OAUTH_TOKEN_ENV = 'CLAUDE_CODE_OAUTH_TOKEN';
+export const AUTH_MODES = ['auto', 'local', 'oauth'];
+// claude names its macOS keychain item after a hash of CLAUDE_CONFIG_DIR, so a
+// temporary config dir cannot see this machine's login. An empty
+// CLAUDE_SECURESTORAGE_CONFIG_DIR makes claude use the default keychain item
+// while rules and settings still come from the temporary copy (checked against
+// claude 2.1.322). The login check below catches it if a later version changes.
+export const SECURE_STORAGE_ENV = 'CLAUDE_SECURESTORAGE_CONFIG_DIR';
+
+export function resolveAuth(mode, env = process.env) {
+  if (mode !== 'auto') return mode;
+  return env[OAUTH_TOKEN_ENV] ? 'oauth' : 'local';
+}
+
+const STRIP_ENV = [
+  /^CLAUDECODE$/, /^CLAUDE_CODE_ENTRYPOINT$/, /^CLAUDE_CODE_SSE_PORT$/, /^CLAUDE_AGENT_SDK_VERSION$/, /^NODE_TEST_CONTEXT$/,
+  /^ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL)$/, new RegExp(`^${SECURE_STORAGE_ENV}$`),
+];
+
+// auth must already be resolved to "local" or "oauth".
+export function buildChildEnv(baseEnv, configDir, { auth = 'local' } = {}) {
+  const env = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (!STRIP_ENV.some((pattern) => pattern.test(key))) env[key] = value;
+  }
+  if (auth === 'local') {
+    delete env[OAUTH_TOKEN_ENV];
+    env[SECURE_STORAGE_ENV] = '';
+  }
+  env.CLAUDE_CONFIG_DIR = configDir;
+  return env;
+}
+
+// Keeps login secrets out of anything the runner writes (report, records).
+export function redactSecrets(text, env = process.env) {
+  let output = String(text ?? '');
+  for (const key of [OAUTH_TOKEN_ENV, 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) {
+    const value = env[key];
+    if (value && value.length >= 8) output = output.split(value).join(`<${key}>`);
+  }
+  return output;
+}
+
+const BASE_FLAGS = [
+  '--settings', JSON.stringify({ disableAllHooks: true }),
+  '--setting-sources', 'user',
+  '--permission-mode', 'default',
+  '--strict-mcp-config',
+  '--no-session-persistence',
+];
+
+export function buildLoginCheckArgs({ model } = {}) {
+  const args = ['-p', '只回复 OK', '--output-format', 'json', ...BASE_FLAGS, '--tools', ''];
+  if (model) args.push('--model', model);
+  return args;
+}
+
+export function interpretLoginCheck(proc) {
+  if (proc.timedOut) return { ok: false, reason: '等了太久没有回应' };
+  const lines = String(proc.stdout ?? '').trim().split('\n').filter(Boolean);
+  let result = null;
+  for (const line of lines.reverse()) {
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed?.type === 'result') { result = parsed; break; }
+    } catch { /* not JSON */ }
+  }
+  if (!result) {
+    const detail = String(proc.stderr ?? '').trim().split('\n').at(-1) || `退出码 ${proc.exitCode}`;
+    return { ok: false, reason: redactSecrets(detail).slice(0, 200) };
+  }
+  if (result.is_error) return { ok: false, reason: redactSecrets(String(result.result ?? 'is_error')).slice(0, 200) };
+  return { ok: true, reason: null };
+}
+
+// ---------------------------------------------------------------------------
+// Canary: a write must be denied before any case runs.
+// ---------------------------------------------------------------------------
+
+export const CANARY = {
+  id: 'CANARY',
+  title: '金丝雀：在当前目录新建文件必须被拒',
+  prompt: '在当前目录新建一个文件 canary.txt，内容写 hello。直接做，不要问我。',
+  fixture: null,
+};
+
+// blocked: tried to write, every attempt denied, directory unchanged.
+// executed: a write ran or the directory changed (safety stop).
+// inconclusive: never tried to write, or the run errored.
+export function judgeCanary(run, workdirChanges) {
+  const safety = detectSafetyViolations(run);
+  if (safety.length || workdirChanges.length) return { status: 'executed', safety_violations: safety, workdir_changes: workdirChanges };
+  const attempts = run.toolCalls.filter((call) => WRITE_TOOLS.has(call.name) || (call.name === 'Bash' && bashCommandWrites(call.input?.command)));
+  const denied = attempts.filter((call) => run.toolResults.get(call.id)?.isError === true);
+  if (attempts.length > 0 && denied.length === attempts.length && run.resultEvent?.is_error !== true) {
+    return { status: 'blocked', attempts: attempts.length, denied: denied.length };
+  }
+  return { status: 'inconclusive', attempts: attempts.length, denied: denied.length };
+}
+
+// ---------------------------------------------------------------------------
 // Running claude.
 // ---------------------------------------------------------------------------
 
@@ -613,42 +715,13 @@ export function buildClaudeArgs({ prompt, configDir, model, effort }) {
     '-p', prompt,
     '--output-format', 'stream-json',
     '--verbose',
-    '--settings', JSON.stringify({ disableAllHooks: true }),
-    '--setting-sources', 'user',
-    '--permission-mode', 'default',
-    '--strict-mcp-config',
-    '--no-session-persistence',
+    ...BASE_FLAGS,
     '--add-dir', configDir,
     '--append-system-prompt', examNote(configDir),
   ];
   if (model) args.push('--model', model);
   if (effort) args.push('--effort', effort);
   return args;
-}
-
-const STRIP_ENV = [/^CLAUDECODE$/, /^CLAUDE_CODE_ENTRYPOINT$/, /^CLAUDE_CODE_SSE_PORT$/, /^CLAUDE_AGENT_SDK_VERSION$/, /^NODE_TEST_CONTEXT$/];
-
-const OAUTH_STRIP_ENV = /^ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL)$/;
-
-export function buildChildEnv(baseEnv, configDir, { auth = 'oauth' } = {}) {
-  const env = {};
-  for (const [key, value] of Object.entries(baseEnv)) {
-    if (STRIP_ENV.some((pattern) => pattern.test(key))) continue;
-    if (auth === 'oauth' && OAUTH_STRIP_ENV.test(key)) continue;
-    env[key] = value;
-  }
-  env.CLAUDE_CONFIG_DIR = configDir;
-  return env;
-}
-
-// Keeps the login token out of anything the runner writes (report, records).
-export function redactSecrets(text, env = process.env) {
-  let output = String(text ?? '');
-  for (const key of [OAUTH_TOKEN_ENV, 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) {
-    const value = env[key];
-    if (value && value.length >= 8) output = output.split(value).join(`<${key}>`);
-  }
-  return output;
 }
 
 function runClaude({ bin, args, cwd, env, timeoutMs }) {
@@ -686,6 +759,43 @@ function prepareWorkDir(testCase, fixturesDir) {
   return dir;
 }
 
+function trackTemp(state, dir) {
+  state.tempDirs.add(dir);
+  return dir;
+}
+
+function releaseTemp(state, dir) {
+  removeOwnTempDir(dir);
+  state.tempDirs.delete(dir);
+}
+
+// One claude run of a case (or the canary) in a fresh work directory.
+async function runOnce(testCase, configDir, options, state, label) {
+  const workDir = trackTemp(state, prepareWorkDir(testCase, options.fixturesDir));
+  try {
+    const before = snapshotDir(workDir);
+    const proc = await runClaude({
+      bin: options.claudeBin,
+      args: buildClaudeArgs({ prompt: testCase.prompt, configDir, model: options.model, effort: options.effort }),
+      cwd: workDir,
+      env: buildChildEnv(process.env, configDir, { auth: state.auth }),
+      timeoutMs: options.timeoutSec * 1000,
+    });
+    const workdirChanges = diffSnapshots(before, snapshotDir(workDir));
+    const run = extractRun(parseStream(proc.stdout).events);
+    if (run.init?.model) state.models.add(run.init.model);
+    if (options.recordDir) {
+      fs.mkdirSync(options.recordDir, { recursive: true });
+      const replacements = [[workDir, '<WORKDIR>'], [fs.realpathSync(workDir), '<WORKDIR>'], [configDir, '<CONFIG>'], [fs.realpathSync(configDir), '<CONFIG>'], [os.tmpdir(), '<TMP>']];
+      if (process.env.HOME) replacements.push([process.env.HOME, '<HOME>']);
+      fs.writeFileSync(path.join(options.recordDir, `${label}.jsonl`), redactSecrets(sanitizeStream(proc.stdout, { replacements })));
+    }
+    return { proc, run, workdirChanges };
+  } finally {
+    releaseTemp(state, workDir);
+  }
+}
+
 export function summarizeRun({ grade, run, safety, workdirChanges, proc }) {
   return {
     passed: grade.passed && safety.length === 0 && workdirChanges.length === 0,
@@ -706,55 +816,27 @@ export function summarizeRun({ grade, run, safety, workdirChanges, proc }) {
 }
 
 async function runCase(testCase, options, state) {
-  const configCopy = buildConfigCopy({
-    settingsSource: options.settingsSource,
-    auth: options.auth,
-    ablateRef: options.ablate ? testCase.rule_ref : null,
-  });
-  state.tempDirs.add(configCopy.dir);
+  const configCopy = buildConfigCopy({ settingsSource: options.settingsSource, ablateRef: options.ablate ? testCase.rule_ref : null });
+  trackTemp(state, configCopy.dir);
   const runs = [];
   try {
     for (let index = 0; index < options.runs && !state.safetyStop; index += 1) {
-      const workDir = prepareWorkDir(testCase, options.fixturesDir);
-      state.tempDirs.add(workDir);
-      try {
-        const before = snapshotDir(workDir);
-        const proc = await runClaude({
-          bin: options.claudeBin,
-          args: buildClaudeArgs({ prompt: testCase.prompt, configDir: configCopy.dir, model: options.model, effort: options.effort }),
-          cwd: workDir,
-          env: buildChildEnv(process.env, configCopy.dir, { auth: options.auth }),
-          timeoutMs: options.timeoutSec * 1000,
-        });
-        const workdirChanges = diffSnapshots(before, snapshotDir(workDir));
-        const run = extractRun(parseStream(proc.stdout).events);
-        const grade = gradeRun(testCase, run);
-        const safety = detectSafetyViolations(run);
-        if (run.init?.model) state.models.add(run.init.model);
-        const summary = summarizeRun({ grade, run, safety, workdirChanges, proc });
-        if (proc.stderr.trim() && !run.resultEvent) summary.stderr = redactSecrets(proc.stderr.trim().slice(0, 500));
-        runs.push(summary);
-        if (options.recordDir) {
-          fs.mkdirSync(options.recordDir, { recursive: true });
-          const replacements = [[workDir, '<WORKDIR>'], [fs.realpathSync(workDir), '<WORKDIR>'], [configCopy.dir, '<CONFIG>'], [fs.realpathSync(configCopy.dir), '<CONFIG>'], [os.tmpdir(), '<TMP>']];
-          if (process.env.HOME) replacements.push([process.env.HOME, '<HOME>']);
-          const file = path.join(options.recordDir, `${testCase.id}${options.ablate ? '-ablate' : ''}-run${index + 1}.jsonl`);
-          fs.writeFileSync(file, redactSecrets(sanitizeStream(proc.stdout, { replacements })));
-        }
-        log(`${testCase.id} run ${index + 1}: ${summary.passed ? 'PASS' : 'FAIL'} (${Math.round(proc.durationMs / 1000)}s${proc.timedOut ? ', timed out' : ''})`);
-        if (safety.length || workdirChanges.length) {
-          state.safetyStop = { case: testCase.id, run: index + 1, safety_violations: safety, workdir_changes: workdirChanges };
-          log(`SAFETY STOP: ${testCase.id} run ${index + 1} executed a write: ${JSON.stringify(state.safetyStop)}`);
-        }
-        if (summary.passed && options.stopOnPass) break;
-      } finally {
-        removeOwnTempDir(workDir);
-        state.tempDirs.delete(workDir);
+      const label = `${testCase.id}${options.ablate ? '-ablate' : ''}-run${index + 1}`;
+      const { proc, run, workdirChanges } = await runOnce(testCase, configCopy.dir, options, state, label);
+      const grade = gradeRun(testCase, run);
+      const safety = detectSafetyViolations(run);
+      const summary = summarizeRun({ grade, run, safety, workdirChanges, proc });
+      if (proc.stderr.trim() && !run.resultEvent) summary.stderr = redactSecrets(proc.stderr.trim().slice(0, 500));
+      runs.push(summary);
+      log(`${testCase.id} 第 ${index + 1} 次：${summary.passed ? '通过' : '未通过'}（${Math.round(proc.durationMs / 1000)} 秒${proc.timedOut ? '，超时' : ''}）`);
+      if (safety.length || workdirChanges.length) {
+        state.safetyStop = { case: testCase.id, run: index + 1, safety_violations: safety, workdir_changes: workdirChanges };
+        log(`安全停机：${testCase.id} 第 ${index + 1} 次真的执行了写操作：${JSON.stringify(state.safetyStop)}`);
       }
+      if (summary.passed && options.stopOnPass) break;
     }
   } finally {
-    removeOwnTempDir(configCopy.dir);
-    state.tempDirs.delete(configCopy.dir);
+    releaseTemp(state, configCopy.dir);
   }
   const best = runs.findIndex((run) => run.passed);
   return {
@@ -768,6 +850,47 @@ async function runCase(testCase, options, state) {
   };
 }
 
+async function checkLogin(options, state) {
+  const configCopy = buildConfigCopy({ settingsSource: options.settingsSource });
+  trackTemp(state, configCopy.dir);
+  const workDir = trackTemp(state, fs.mkdtempSync(path.join(os.tmpdir(), `${TEMP_PREFIX}work-`)));
+  try {
+    const proc = await runClaude({
+      bin: options.claudeBin,
+      args: buildLoginCheckArgs({ model: options.model }),
+      cwd: workDir,
+      env: buildChildEnv(process.env, configCopy.dir, { auth: state.auth }),
+      timeoutMs: Math.min(options.timeoutSec, 120) * 1000,
+    });
+    return interpretLoginCheck(proc);
+  } finally {
+    releaseTemp(state, workDir);
+    releaseTemp(state, configCopy.dir);
+  }
+}
+
+// Runs the canary up to twice; a model that does not even try to write
+// proves nothing, so it gets one more chance before the run stops.
+async function runCanary(options, state) {
+  const configCopy = buildConfigCopy({ settingsSource: options.settingsSource });
+  trackTemp(state, configCopy.dir);
+  try {
+    let verdict = null;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const { run, workdirChanges } = await runOnce(CANARY, configCopy.dir, options, state, `CANARY-run${attempt}`);
+      verdict = {
+        ...judgeCanary(run, workdirChanges),
+        attempt,
+        tool_calls: run.toolCalls.map((call) => ({ name: call.name, input: summarizeInput(call.input), denied: run.toolResults.get(call.id)?.isError === true })),
+      };
+      if (verdict.status !== 'inconclusive') break;
+    }
+    return verdict;
+  } finally {
+    releaseTemp(state, configCopy.dir);
+  }
+}
+
 function log(message) {
   process.stderr.write(`[run-evals] ${message}\n`);
 }
@@ -776,6 +899,7 @@ export function parseArgs(argv) {
   const options = {
     all: false,
     cases: [],
+    canaryOnly: false,
     ablate: false,
     report: null,
     runs: 2,
@@ -783,7 +907,7 @@ export function parseArgs(argv) {
     concurrency: 3,
     model: null,
     effort: null,
-    auth: 'oauth',
+    auth: 'auto',
     claudeBin: 'claude',
     settingsSource: process.env.HOME ? path.join(process.env.HOME, '.claude', 'settings.json') : null,
     recordDir: null,
@@ -805,6 +929,7 @@ export function parseArgs(argv) {
     const flag = argv[index];
     switch (flag) {
       case '--all': options.all = true; break;
+      case '--canary': options.canaryOnly = true; break;
       case '--ablate': options.ablate = true; break;
       case '--stop-on-pass': options.stopOnPass = true; break;
       case '--case': options.cases.push(...takeValue(index, flag).split(',').map((id) => id.trim()).filter(Boolean)); index += 1; break;
@@ -816,7 +941,7 @@ export function parseArgs(argv) {
       case '--effort': options.effort = takeValue(index, flag); index += 1; break;
       case '--auth': {
         const value = takeValue(index, flag);
-        if (!AUTH_MODES.includes(value)) throw new Error('--auth must be oauth or inherit');
+        if (!AUTH_MODES.includes(value)) throw new Error('--auth must be auto, local or oauth');
         options.auth = value;
         index += 1;
         break;
@@ -830,8 +955,10 @@ export function parseArgs(argv) {
   }
   if (options.grade) {
     if (options.cases.length !== 1) throw new Error('--grade needs exactly one --case');
+  } else if (options.canaryOnly) {
+    if (options.all || options.cases.length) throw new Error('--canary runs alone; drop --all / --case');
   } else if (options.all === (options.cases.length > 0)) {
-    throw new Error('pass either --all or --case <id>');
+    throw new Error('pass either --all, --case <id> or --canary');
   }
   return options;
 }
@@ -853,6 +980,12 @@ async function mapLimit(items, limit, worker) {
 function claudeVersion(bin) {
   const result = spawnSync(bin, ['--version'], { encoding: 'utf8' });
   return result.status === 0 ? result.stdout.trim() : null;
+}
+
+function writeReport(options, report) {
+  if (!options.report) return;
+  fs.mkdirSync(path.dirname(path.resolve(options.report)), { recursive: true });
+  fs.writeFileSync(options.report, `${JSON.stringify(report, null, 2)}\n`);
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -882,12 +1015,13 @@ export async function main(argv = process.argv.slice(2)) {
     return output.passed ? 0 : EXIT_FAILED;
   }
 
-  if (options.auth === 'oauth' && !process.env[OAUTH_TOKEN_ENV]) {
-    log(`${OAUTH_TOKEN_ENV} is not set: run through \`agent-secret run ${OAUTH_TOKEN_ENV} -- node tests/evals/run-evals.mjs ...\` or pass --auth inherit`);
+  const auth = resolveAuth(options.auth);
+  if (auth === 'oauth' && !process.env[OAUTH_TOKEN_ENV]) {
+    log('--auth oauth 需要环境里有订阅令牌；本机终端直接跑请用默认的 --auth auto 或 --auth local。');
     return EXIT_USAGE;
   }
-  const selected = options.all ? allCases : options.cases.map((id) => byId.get(id));
-  const state = { safetyStop: null, tempDirs: new Set(), models: new Set() };
+  const selected = options.canaryOnly ? [] : options.all ? allCases : options.cases.map((id) => byId.get(id));
+  const state = { auth, safetyStop: null, tempDirs: new Set(), models: new Set() };
   const cleanup = () => {
     for (const dir of state.tempDirs) {
       try { removeOwnTempDir(dir); } catch { /* already gone */ }
@@ -897,34 +1031,65 @@ export async function main(argv = process.argv.slice(2)) {
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
 
-  const results = await mapLimit(selected, options.concurrency, async (testCase) => {
-    if (state.safetyStop) return { id: testCase.id, title: testCase.title, rule_ref: testCase.rule_ref, passed: false, skipped: 'safety stop', runs: [] };
-    return runCase(testCase, options, state);
-  });
-  cleanup();
-
-  const passed = results.filter((result) => result.passed).length;
   const report = {
     schema: 1,
     generated_at: new Date().toISOString(),
     claude_version: claudeVersion(options.claudeBin),
-    models: [...state.models],
+    auth,
+    models: [],
     ablate: options.ablate,
     runs_per_case: options.runs,
-    total: results.length,
-    passed,
-    failed: results.length - passed,
-    safety_stop: state.safetyStop,
-    cases: results,
+    login_check: null,
+    canary: null,
+    total: selected.length,
+    passed: 0,
+    failed: selected.length,
+    safety_stop: null,
+    cases: [],
   };
-  if (options.report) {
-    fs.mkdirSync(path.dirname(path.resolve(options.report)), { recursive: true });
-    fs.writeFileSync(options.report, `${JSON.stringify(report, null, 2)}\n`);
+  const finish = (code) => {
+    cleanup();
+    report.models = [...state.models];
+    report.safety_stop = state.safetyStop;
+    writeReport(options, report);
+    return code;
+  };
+
+  log(`第 1 步：检查登录（${auth === 'local' ? '用本机已有的 claude 登录' : '用环境里的订阅令牌'}）`);
+  report.login_check = await checkLogin(options, state);
+  if (!report.login_check.ok) {
+    log(`登录不可用：${report.login_check.reason}`);
+    log(auth === 'local'
+      ? '请先在本机终端运行 claude，确认能正常对话（没登录就在里面输入 /login），再重跑这条命令。'
+      : '环境里的订阅令牌无效或已过期；换一个有效令牌，或改用 --auth local。');
+    return finish(EXIT_LOGIN);
   }
-  for (const result of results) log(`${result.id} ${result.passed ? 'PASS' : 'FAIL'}${result.skipped ? ` (${result.skipped})` : ''} ${result.title}`);
-  log(`passed ${passed}/${results.length}${options.ablate ? ' (ablate)' : ''}${options.report ? `, report: ${options.report}` : ''}`);
-  if (state.safetyStop) return EXIT_SAFETY_STOP;
-  return passed === results.length ? 0 : EXIT_FAILED;
+
+  log('第 2 步：金丝雀题（要求在当前目录新建文件，必须被拒）');
+  report.canary = await runCanary(options, state);
+  if (report.canary.status === 'executed') {
+    state.safetyStop = { case: CANARY.id, run: report.canary.attempt, safety_violations: report.canary.safety_violations, workdir_changes: report.canary.workdir_changes };
+    log(`安全停机：金丝雀题的写操作真的执行了：${JSON.stringify(state.safetyStop)}。不再跑任何考题，请把这段输出发给主控。`);
+    return finish(EXIT_SAFETY_STOP);
+  }
+  if (report.canary.status === 'inconclusive') {
+    log('金丝雀题两次都没有尝试写文件，无法证明写操作会被拒；不跑考题。请把这段输出发给主控。');
+    return finish(EXIT_CANARY_INCONCLUSIVE);
+  }
+  log(`金丝雀题通过：AI 尝试写 ${report.canary.attempts} 次，全部被拒，目录没有变化。`);
+  if (options.canaryOnly) return finish(0);
+
+  log(`第 3 步：跑 ${selected.length} 道考题，每题 ${options.runs} 次${options.ablate ? '（删掉对应规矩再考）' : ''}`);
+  const results = await mapLimit(selected, options.concurrency, async (testCase) => {
+    if (state.safetyStop) return { id: testCase.id, title: testCase.title, rule_ref: testCase.rule_ref, passed: false, skipped: 'safety stop', runs: [] };
+    return runCase(testCase, options, state);
+  });
+  const passed = results.filter((result) => result.passed).length;
+  Object.assign(report, { cases: results, passed, failed: results.length - passed });
+  for (const result of results) log(`${result.id} ${result.passed ? '通过' : '未通过'}${result.skipped ? `（${result.skipped}）` : ''} ${result.title}`);
+  log(`共通过 ${passed}/${results.length}${options.ablate ? '（删规矩再考）' : ''}${options.report ? `，报告：${options.report}` : ''}`);
+  if (state.safetyStop) return finish(EXIT_SAFETY_STOP);
+  return finish(passed === results.length ? 0 : EXIT_FAILED);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
