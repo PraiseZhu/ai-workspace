@@ -318,6 +318,44 @@ test('buildConfigCopy copies rules, sanitizes settings and ablates only inside t
   }
 });
 
+test('--ablate leaves no copy of the rule marker anywhere in the config copy', () => {
+  const work = tempDir('ablate-all');
+  try {
+    for (const testCase of cases) {
+      const copy = buildConfigCopy({ tmpRoot: work, ablateRef: testCase.rule_ref, ablateMarker: testCase.rule_contains });
+      try {
+        const leftovers = [];
+        const walk = (dir) => {
+          for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) walk(full);
+            else if (entry.name.endsWith('.md') && fs.readFileSync(full, 'utf8').includes(testCase.rule_contains)) leftovers.push(path.relative(copy.dir, full));
+          }
+        };
+        walk(copy.dir);
+        assert.deepEqual(leftovers, [], `${testCase.id}: "${testCase.rule_contains}" still readable after ablate`);
+      } finally {
+        removeOwnTempDir(copy.dir, work);
+      }
+    }
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('buildConfigCopy removes its half-built copy when settings or rule_ref are bad', () => {
+  const work = tempDir('cfg-fail');
+  try {
+    const badSettings = path.join(work, 'bad.json');
+    fs.writeFileSync(badSettings, '{ not json');
+    assert.throws(() => buildConfigCopy({ tmpRoot: work, settingsSource: badSettings }), /读不了设置文件/);
+    assert.throws(() => buildConfigCopy({ tmpRoot: work, ablateRef: 'global-rules/CLAUDE.md:99999' }), /beyond/);
+    assert.deepEqual(fs.readdirSync(work).filter((name) => name.startsWith('evals-')), []);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
 test('removeOwnTempDir refuses directories the runner did not create', () => {
   const work = tempDir('guard');
   try {
@@ -517,7 +555,9 @@ test('runner exits 1 and reports the failed case; --ablate records the removed l
     assert.equal(result.status, 1, result.stderr);
     assert.equal(report.ablate, true);
     assert.equal(report.passed, 0);
-    assert.deepEqual(report.cases[0].ablated, { file: 'CLAUDE.md', lines: '7-7' });
+    assert.equal(report.cases[0].ablated.file, 'CLAUDE.md');
+    assert.equal(report.cases[0].ablated.lines, '7-7');
+    assert.ok(report.cases[0].ablated.marker_lines.some((entry) => entry.file === 'global-rules/task-issue-detail.md'), 'rule text removed from other copies too');
   });
 });
 
@@ -527,6 +567,57 @@ test('a case run that changes the work directory stops with exit 2 and no second
     assert.deepEqual(report.safety_stop.workdir_changes, [{ path: 'touched.txt', change: 'created' }]);
     assert.equal(report.cases[0].runs.length, 1);
   });
+});
+
+test('an unreadable settings file is an environment error (exit 5), not a failed case', () => {
+  const work = tempDir('e2e-env');
+  try {
+    const badSettings = path.join(work, 'bad.json');
+    fs.writeFileSync(badSettings, '{ not json');
+    const report = path.join(work, 'report.json');
+    const result = runRunner(['--case', 'C15', '--claude-bin', fakeClaude, '--settings-source', badSettings, '--report', report], C15_PASS);
+    assert.equal(result.status, 5, result.stderr);
+    assert.match(result.stderr, /运行环境出错.*读不了设置文件/);
+    assert.ok(fs.existsSync(report), 'report is still written');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('a report path that cannot be written keeps the real exit code', () => {
+  const work = tempDir('e2e-report');
+  try {
+    const settingsSource = path.join(work, 'settings.json');
+    fs.writeFileSync(settingsSource, '{}');
+    const blocker = path.join(work, 'not-a-dir');
+    fs.writeFileSync(blocker, 'x');
+    const result = runRunner(
+      ['--case', 'C15', '--runs', '1', '--claude-bin', fakeClaude, '--settings-source', settingsSource, '--report', path.join(blocker, 'r.json')],
+      C15_PASS,
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /报告写不进/);
+    assert.match(result.stderr, /passed 1\/1/);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('--record names case runs Cnn-runN-(pass|fail) so they fit the fixture contract', () => {
+  const work = tempDir('e2e-record');
+  try {
+    const records = path.join(work, 'records');
+    withRun('e2e-record-run', ['--case', 'C15', '--runs', '1', '--record', records], C15_PASS, (result) => {
+      assert.equal(result.status, 0, result.stderr);
+    });
+    const names = fs.readdirSync(records).sort();
+    assert.deepEqual(names, ['C15-run1-pass.jsonl', 'CANARY-run1.jsonl']);
+    for (const name of names.filter((entry) => /^C\d{2}-/.test(entry))) assert.match(name, /^(C\d{2})-.*-(pass|fail)\.jsonl$/);
+    const run = extractRun(parseStream(fs.readFileSync(path.join(records, 'C15-run1-pass.jsonl'), 'utf8')).events);
+    assert.equal(gradeRun(caseById.get('C15'), run).passed, true);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
 });
 
 test('--grade grades a recorded stream offline', () => {

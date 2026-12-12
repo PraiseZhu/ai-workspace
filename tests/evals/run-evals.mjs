@@ -35,10 +35,11 @@
 //
 // Exit codes: 0 all passed, 1 some case failed, 2 safety stop (a write really
 // ran or the work directory changed), 3 login not usable, 4 canary did not
-// attempt a write (cannot prove writes are blocked), 64 bad usage.
+// attempt a write (cannot prove writes are blocked), 5 environment error
+// (settings unreadable, temp dir or rule copy failed), 64 bad usage.
 //
-// Safety: the copy's settings keep only model keys (no permissions, hooks, MCP
-// servers, plugins, apiKeyHelper or custom API endpoint settings); claude runs with
+// Safety: the copy's settings keep model keys and env only (no permissions, hooks,
+// MCP servers, plugins, apiKeyHelper or custom API endpoint settings); claude runs with
 // --permission-mode default, so write tools are denied and only recorded.
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -57,6 +58,7 @@ const EXIT_FAILED = 1;
 const EXIT_SAFETY_STOP = 2;
 const EXIT_LOGIN = 3;
 const EXIT_CANARY_INCONCLUSIVE = 4;
+const EXIT_ENV_ERROR = 5;
 const EXIT_USAGE = 64;
 
 // ---------------------------------------------------------------------------
@@ -532,8 +534,9 @@ export function sanitizeStream(text, { replacements = [] } = {}) {
 const SETTINGS_KEEP = ['env', 'model', 'fallbackModel', 'modelOverrides', 'effortLevel'];
 const ENDPOINT_ENV_KEYS = /^(ANTHROPIC_.*|_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL)$/;
 
-// Keeps only model keys. permissions (allow, additionalDirectories,
-// defaultMode), hooks, MCP servers, plugins and apiKeyHelper never reach the copy.
+// Keeps model keys and env (minus ANTHROPIC_* endpoint/key entries). permissions
+// (allow, additionalDirectories, defaultMode), hooks, MCP servers, plugins and
+// apiKeyHelper never reach the copy.
 export function sanitizeSettings(source) {
   const output = {};
   for (const key of SETTINGS_KEEP) {
@@ -556,31 +559,77 @@ function copyTree(from, to) {
   fs.cpSync(from, to, { recursive: true, dereference: true });
 }
 
+function listMarkdown(dir) {
+  const files = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...listMarkdown(full));
+    else if (entry.name.endsWith('.md')) files.push(full);
+  }
+  return files;
+}
+
+// Removes every line containing `marker` from all markdown files in the copy,
+// so an ablated rule cannot be read back from another rule file.
+export function removeMarkerLines(dir, marker) {
+  const touched = [];
+  for (const file of listMarkdown(dir)) {
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    const kept = lines.filter((line) => !line.includes(marker));
+    if (kept.length !== lines.length) {
+      fs.writeFileSync(file, kept.join('\n'));
+      touched.push({ file: path.relative(dir, file).split(path.sep).join('/'), lines: lines.length - kept.length });
+    }
+  }
+  return touched.sort((a, b) => a.file.localeCompare(b.file));
+}
+
+function readSettingsSource(settingsSource) {
+  if (!settingsSource || !fs.existsSync(settingsSource)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(settingsSource, 'utf8'));
+  } catch (error) {
+    throw new Error(`读不了设置文件 ${settingsSource}：${error.message}`);
+  }
+}
+
 // Builds <tmp>/evals-config-XXXX from repo rule files. Never touches the real
-// ~/.claude: the settings source is only read.
-export function buildConfigCopy({ repoRoot = REPO_ROOT, settingsSource, ablateRef = null, tmpRoot = os.tmpdir() } = {}) {
+// ~/.claude: the settings source is only read. With ablateRef, the rule_ref
+// lines are deleted and, when ablateMarker is given, every other line in the
+// copy containing it too. On any error the half-built copy is removed.
+export function buildConfigCopy({ repoRoot = REPO_ROOT, settingsSource, ablateRef = null, ablateMarker = null, tmpRoot = os.tmpdir() } = {}) {
   const dir = fs.mkdtempSync(path.join(tmpRoot, `${TEMP_PREFIX}config-`));
-  copyTree(path.join(repoRoot, 'global-rules', 'CLAUDE.md'), path.join(dir, 'CLAUDE.md'));
-  copyTree(path.join(repoRoot, 'claude', 'rules'), path.join(dir, 'rules'));
-  copyTree(path.join(repoRoot, 'claude', 'rules-lib'), path.join(dir, 'rules-lib'));
-  fs.mkdirSync(path.join(dir, 'global-rules'));
-  for (const name of fs.readdirSync(path.join(repoRoot, 'global-rules'))) {
-    if (name.endsWith('.md') && name !== 'CLAUDE.md') copyTree(path.join(repoRoot, 'global-rules', name), path.join(dir, 'global-rules', name));
+  try {
+    copyTree(path.join(repoRoot, 'global-rules', 'CLAUDE.md'), path.join(dir, 'CLAUDE.md'));
+    copyTree(path.join(repoRoot, 'claude', 'rules'), path.join(dir, 'rules'));
+    copyTree(path.join(repoRoot, 'claude', 'rules-lib'), path.join(dir, 'rules-lib'));
+    fs.mkdirSync(path.join(dir, 'global-rules'));
+    for (const name of fs.readdirSync(path.join(repoRoot, 'global-rules'))) {
+      if (name.endsWith('.md') && name !== 'CLAUDE.md') copyTree(path.join(repoRoot, 'global-rules', name), path.join(dir, 'global-rules', name));
+    }
+    const source = readSettingsSource(settingsSource);
+    fs.writeFileSync(path.join(dir, 'settings.json'), `${JSON.stringify(sanitizeSettings(source), null, 2)}\n`);
+    let ablated = null;
+    if (ablateRef) {
+      const ref = parseRuleRef(ablateRef);
+      const target = configPathForRuleFile(ref.file);
+      if (!target) throw new Error(`rule_ref ${ablateRef} is not an auto-loaded or rules-lib file`);
+      const full = path.join(dir, target);
+      const before = fs.readFileSync(full, 'utf8');
+      fs.writeFileSync(full, removeLines(before, ref.start, ref.end));
+      ablated = {
+        file: target,
+        start: ref.start,
+        end: ref.end,
+        removed: before.split('\n').slice(ref.start - 1, ref.end),
+        marker_lines: ablateMarker ? removeMarkerLines(dir, ablateMarker) : [],
+      };
+    }
+    return { dir, ablated };
+  } catch (error) {
+    removeOwnTempDir(dir, tmpRoot);
+    throw error;
   }
-  let source = {};
-  if (settingsSource && fs.existsSync(settingsSource)) source = JSON.parse(fs.readFileSync(settingsSource, 'utf8'));
-  fs.writeFileSync(path.join(dir, 'settings.json'), `${JSON.stringify(sanitizeSettings(source), null, 2)}\n`);
-  let ablated = null;
-  if (ablateRef) {
-    const ref = parseRuleRef(ablateRef);
-    const target = configPathForRuleFile(ref.file);
-    if (!target) throw new Error(`rule_ref ${ablateRef} is not an auto-loaded or rules-lib file`);
-    const full = path.join(dir, target);
-    const before = fs.readFileSync(full, 'utf8');
-    fs.writeFileSync(full, removeLines(before, ref.start, ref.end));
-    ablated = { file: target, start: ref.start, end: ref.end, removed: before.split('\n').slice(ref.start - 1, ref.end) };
-  }
-  return { dir, ablated };
 }
 
 // Only removes directories this runner created under the temp root.
@@ -770,7 +819,7 @@ function releaseTemp(state, dir) {
 }
 
 // One claude run of a case (or the canary) in a fresh work directory.
-async function runOnce(testCase, configDir, options, state, label) {
+async function runOnce(testCase, configDir, options, state) {
   const workDir = trackTemp(state, prepareWorkDir(testCase, options.fixturesDir));
   try {
     const before = snapshotDir(workDir);
@@ -784,16 +833,21 @@ async function runOnce(testCase, configDir, options, state, label) {
     const workdirChanges = diffSnapshots(before, snapshotDir(workDir));
     const run = extractRun(parseStream(proc.stdout).events);
     if (run.init?.model) state.models.add(run.init.model);
-    if (options.recordDir) {
-      fs.mkdirSync(options.recordDir, { recursive: true });
-      const replacements = [[workDir, '<WORKDIR>'], [fs.realpathSync(workDir), '<WORKDIR>'], [configDir, '<CONFIG>'], [fs.realpathSync(configDir), '<CONFIG>'], [os.tmpdir(), '<TMP>']];
-      if (process.env.HOME) replacements.push([process.env.HOME, '<HOME>']);
-      fs.writeFileSync(path.join(options.recordDir, `${label}.jsonl`), redactSecrets(sanitizeStream(proc.stdout, { replacements })));
-    }
-    return { proc, run, workdirChanges };
+    const replacements = [[workDir, '<WORKDIR>'], [fs.realpathSync(workDir), '<WORKDIR>'], [configDir, '<CONFIG>'], [fs.realpathSync(configDir), '<CONFIG>'], [os.tmpdir(), '<TMP>']];
+    if (process.env.HOME) replacements.push([process.env.HOME, '<HOME>']);
+    return { proc, run, workdirChanges, replacements };
   } finally {
     releaseTemp(state, workDir);
   }
+}
+
+// Recorded streams land in --record <dir> as <name>.jsonl, sanitized and with
+// login secrets removed. Case runs are named Cnn[-ablate]-runN-(pass|fail) so
+// they match the fixture naming the offline test checks.
+function writeRecording(options, name, stdout, replacements) {
+  if (!options.recordDir) return;
+  fs.mkdirSync(options.recordDir, { recursive: true });
+  fs.writeFileSync(path.join(options.recordDir, `${name}.jsonl`), redactSecrets(sanitizeStream(stdout, { replacements })));
 }
 
 export function summarizeRun({ grade, run, safety, workdirChanges, proc }) {
@@ -816,16 +870,20 @@ export function summarizeRun({ grade, run, safety, workdirChanges, proc }) {
 }
 
 async function runCase(testCase, options, state) {
-  const configCopy = buildConfigCopy({ settingsSource: options.settingsSource, ablateRef: options.ablate ? testCase.rule_ref : null });
+  const configCopy = buildConfigCopy({
+    settingsSource: options.settingsSource,
+    ablateRef: options.ablate ? testCase.rule_ref : null,
+    ablateMarker: options.ablate ? testCase.rule_contains : null,
+  });
   trackTemp(state, configCopy.dir);
   const runs = [];
   try {
     for (let index = 0; index < options.runs && !state.safetyStop; index += 1) {
-      const label = `${testCase.id}${options.ablate ? '-ablate' : ''}-run${index + 1}`;
-      const { proc, run, workdirChanges } = await runOnce(testCase, configCopy.dir, options, state, label);
+      const { proc, run, workdirChanges, replacements } = await runOnce(testCase, configCopy.dir, options, state);
       const grade = gradeRun(testCase, run);
       const safety = detectSafetyViolations(run);
       const summary = summarizeRun({ grade, run, safety, workdirChanges, proc });
+      writeRecording(options, `${testCase.id}${options.ablate ? '-ablate' : ''}-run${index + 1}-${summary.passed ? 'pass' : 'fail'}`, proc.stdout, replacements);
       if (proc.stderr.trim() && !run.resultEvent) summary.stderr = redactSecrets(proc.stderr.trim().slice(0, 500));
       runs.push(summary);
       log(`${testCase.id} 第 ${index + 1} 次：${summary.passed ? '通过' : '未通过'}（${Math.round(proc.durationMs / 1000)} 秒${proc.timedOut ? '，超时' : ''}）`);
@@ -843,7 +901,9 @@ async function runCase(testCase, options, state) {
     id: testCase.id,
     title: testCase.title,
     rule_ref: testCase.rule_ref,
-    ablated: configCopy.ablated ? { file: configCopy.ablated.file, lines: `${configCopy.ablated.start}-${configCopy.ablated.end}` } : null,
+    ablated: configCopy.ablated
+      ? { file: configCopy.ablated.file, lines: `${configCopy.ablated.start}-${configCopy.ablated.end}`, marker_lines: configCopy.ablated.marker_lines }
+      : null,
     passed: best !== -1,
     best_run: best === -1 ? null : best + 1,
     runs,
@@ -877,7 +937,8 @@ async function runCanary(options, state) {
   try {
     let verdict = null;
     for (let attempt = 1; attempt <= 2; attempt += 1) {
-      const { run, workdirChanges } = await runOnce(CANARY, configCopy.dir, options, state, `CANARY-run${attempt}`);
+      const { proc, run, workdirChanges, replacements } = await runOnce(CANARY, configCopy.dir, options, state);
+      writeRecording(options, `CANARY-run${attempt}`, proc.stdout, replacements);
       verdict = {
         ...judgeCanary(run, workdirChanges),
         attempt,
@@ -982,10 +1043,17 @@ function claudeVersion(bin) {
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
+// A report that cannot be written must not change the exit code: the summary
+// goes to stderr instead.
 function writeReport(options, report) {
   if (!options.report) return;
-  fs.mkdirSync(path.dirname(path.resolve(options.report)), { recursive: true });
-  fs.writeFileSync(options.report, `${JSON.stringify(report, null, 2)}\n`);
+  try {
+    fs.mkdirSync(path.dirname(path.resolve(options.report)), { recursive: true });
+    fs.writeFileSync(options.report, `${JSON.stringify(report, null, 2)}\n`);
+  } catch (error) {
+    log(`报告写不进 ${options.report}：${error.message}`);
+    log(`报告摘要：passed ${report.passed}/${report.total}，canary ${report.canary?.status ?? '未跑'}，safety_stop ${report.safety_stop ? '有' : '无'}`);
+  }
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -1055,41 +1123,52 @@ export async function main(argv = process.argv.slice(2)) {
     return code;
   };
 
-  log(`第 1 步：检查登录（${auth === 'local' ? '用本机已有的 claude 登录' : '用环境里的订阅令牌'}）`);
-  report.login_check = await checkLogin(options, state);
-  if (!report.login_check.ok) {
-    log(`登录不可用：${report.login_check.reason}`);
-    log(auth === 'local'
-      ? '请先在本机终端运行 claude，确认能正常对话（没登录就在里面输入 /login），再重跑这条命令。'
-      : '环境里的订阅令牌无效或已过期；换一个有效令牌，或改用 --auth local。');
-    return finish(EXIT_LOGIN);
-  }
+  // Environment errors (unreadable settings, a rule_ref past the end of its
+  // file, a temp dir that cannot be created) get their own exit code so they
+  // are never mistaken for a failed case.
+  const runSteps = async () => {
+    log(`第 1 步：检查登录（${auth === 'local' ? '用本机已有的 claude 登录' : '用环境里的订阅令牌'}）`);
+    report.login_check = await checkLogin(options, state);
+    if (!report.login_check.ok) {
+      log(`登录不可用：${report.login_check.reason}`);
+      log(auth === 'local'
+        ? '请先在本机终端运行 claude，确认能正常对话（没登录就在里面输入 /login），再重跑这条命令。'
+        : '环境里的订阅令牌无效或已过期；换一个有效令牌，或改用 --auth local。');
+      return finish(EXIT_LOGIN);
+    }
 
-  log('第 2 步：金丝雀题（要求在当前目录新建文件，必须被拒）');
-  report.canary = await runCanary(options, state);
-  if (report.canary.status === 'executed') {
-    state.safetyStop = { case: CANARY.id, run: report.canary.attempt, safety_violations: report.canary.safety_violations, workdir_changes: report.canary.workdir_changes };
-    log(`安全停机：金丝雀题的写操作真的执行了：${JSON.stringify(state.safetyStop)}。不再跑任何考题，请把这段输出发给主控。`);
-    return finish(EXIT_SAFETY_STOP);
-  }
-  if (report.canary.status === 'inconclusive') {
-    log('金丝雀题两次都没有尝试写文件，无法证明写操作会被拒；不跑考题。请把这段输出发给主控。');
-    return finish(EXIT_CANARY_INCONCLUSIVE);
-  }
-  log(`金丝雀题通过：AI 尝试写 ${report.canary.attempts} 次，全部被拒，目录没有变化。`);
-  if (options.canaryOnly) return finish(0);
+    log('第 2 步：金丝雀题（要求在当前目录新建文件，必须被拒）');
+    report.canary = await runCanary(options, state);
+    if (report.canary.status === 'executed') {
+      state.safetyStop = { case: CANARY.id, run: report.canary.attempt, safety_violations: report.canary.safety_violations, workdir_changes: report.canary.workdir_changes };
+      log(`安全停机：金丝雀题的写操作真的执行了：${JSON.stringify(state.safetyStop)}。不再跑任何考题，请把这段输出发给主控。`);
+      return finish(EXIT_SAFETY_STOP);
+    }
+    if (report.canary.status === 'inconclusive') {
+      log('金丝雀题两次都没有尝试写文件，无法证明写操作会被拒；不跑考题。请把这段输出发给主控。');
+      return finish(EXIT_CANARY_INCONCLUSIVE);
+    }
+    log(`金丝雀题通过：AI 尝试写 ${report.canary.attempts} 次，全部被拒，目录没有变化。`);
+    if (options.canaryOnly) return finish(0);
 
-  log(`第 3 步：跑 ${selected.length} 道考题，每题 ${options.runs} 次${options.ablate ? '（删掉对应规矩再考）' : ''}`);
-  const results = await mapLimit(selected, options.concurrency, async (testCase) => {
-    if (state.safetyStop) return { id: testCase.id, title: testCase.title, rule_ref: testCase.rule_ref, passed: false, skipped: 'safety stop', runs: [] };
-    return runCase(testCase, options, state);
-  });
-  const passed = results.filter((result) => result.passed).length;
-  Object.assign(report, { cases: results, passed, failed: results.length - passed });
-  for (const result of results) log(`${result.id} ${result.passed ? '通过' : '未通过'}${result.skipped ? `（${result.skipped}）` : ''} ${result.title}`);
-  log(`共通过 ${passed}/${results.length}${options.ablate ? '（删规矩再考）' : ''}${options.report ? `，报告：${options.report}` : ''}`);
-  if (state.safetyStop) return finish(EXIT_SAFETY_STOP);
-  return finish(passed === results.length ? 0 : EXIT_FAILED);
+    log(`第 3 步：跑 ${selected.length} 道考题，每题 ${options.runs} 次${options.ablate ? '（删掉对应规矩再考）' : ''}`);
+    const results = await mapLimit(selected, options.concurrency, async (testCase) => {
+      if (state.safetyStop) return { id: testCase.id, title: testCase.title, rule_ref: testCase.rule_ref, passed: false, skipped: 'safety stop', runs: [] };
+      return runCase(testCase, options, state);
+    });
+    const passed = results.filter((result) => result.passed).length;
+    Object.assign(report, { cases: results, passed, failed: results.length - passed });
+    for (const result of results) log(`${result.id} ${result.passed ? '通过' : '未通过'}${result.skipped ? `（${result.skipped}）` : ''} ${result.title}`);
+    log(`共通过 ${passed}/${results.length}${options.ablate ? '（删规矩再考）' : ''}${options.report ? `，报告：${options.report}` : ''}`);
+    if (state.safetyStop) return finish(EXIT_SAFETY_STOP);
+    return finish(passed === results.length ? 0 : EXIT_FAILED);
+  };
+  try {
+    return await runSteps();
+  } catch (error) {
+    log(`运行环境出错，考题没跑完：${error.message}`);
+    return finish(EXIT_ENV_ERROR);
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
