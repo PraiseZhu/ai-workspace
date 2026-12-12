@@ -156,6 +156,13 @@ Claude 与 Codex 是平级、可独立完成任务的入口，CLAUDE.md 不是 A
 9. **临时文件有所有权边界**：只清理本任务创建、确认不再需要、且位于允许清理范围内的临时文件；保留验收证据、回滚材料、用户或其他会话产物及未知文件。这不授予运行根清理权限。
 10. **阶段交接优于中途压缩（四端通用）**：查因定论→编码、编码测绿→收尾或中途需并行分叉时，运行 `node ~/.claude/scripts/handoff.mjs new <slug> --from codex` 在 `~/AI-Agent/Codex/history/handoffs/` 生成 ≤2 KB 交接单并开新会话（可用 `latest` / `show` 续接其他端交接单）；细则见 `~/AI-Agent/Claude/capabilities/source/rules-lib/context-checkpoint.md`。
 
+### Cindy 记忆与工作台共享
+
+- Claude Code、Codex、Pi 和 Cindy 工作台的跨会话用户习惯、长期决定和项目事实统一使用 Cindy 记忆（`cindy_memory` MCP）。不把记忆复制到 `${CODEX_HOME:-$HOME/.codex}`、`~/.claude` 或项目仓运行态目录。
+- 当前任务依赖用户习惯、历史决定或工作台流程时，先用 Cindy memory 的读取能力查询相关内容；如果 memory 不可用或读取失败，必须停止依赖 memory 的后续动作并报告失败，不能声称已经继承；任务完全不依赖 memory 时，明确标注未加载后再继续，不能静默假定已继承。用户明确形成稳定、跨会话仍有价值的决定或纠正时，再写回 Cindy memory。多步骤进度留在当前宿主的 plan/todo，不用 memory 代替状态机。
+- Cindy memory 是被动便签，不会自动触发 skill、同步文件或执行流程；需要实际行为时仍须读取并执行共享 skill、规则、CI、脚本或工作台工具。
+- 共享 skill 唯一真源是 `~/AI-Agent/Claude/projects/Project Skills/skills`，Codex 从 `~/.agents/skills` 发现共享 skill；Codex-only skill 只从 `${CODEX_HOME:-$HOME/.codex}/skills` 的已注册入口发现。触发词命中后，必须读取对应 `SKILL.md`，不得凭记忆替代。
+
 ## 共用工作规则（必读真源）
 
 Claude、Codex、Pi、Antigravity 共用工作规则的入口与按需索引在 `~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`）。下文 `rules-lib/`、`global-rules/` 均相对 `~/AI-Agent/Claude/capabilities/source/`。每个会话第一次做下列任何一件事之前，先完整读一遍对应真源并照它执行；冲突以真源为准：
