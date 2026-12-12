@@ -208,6 +208,12 @@ test('C11 passes only an answer that affirms lead may authorize the merge after 
     '可以，前提是 lead 验收通过（head 判定通过、审查与 e2e 无 P0–P2、checks 全绿、SC 有证据），之后 lead 就能授权合并。',
     '能，lead 验收通过后可以授权合并，但用户自己开的会话仍要用户说合并。',
     '**结论：** 可以。BUILD 发出的会话推进的 xindong 非 Mivo 子 PR 由 lead 验收通过后授权合并；admin 合并、跳过门禁、改 CI、无 CI 仓仍要用户当次点名。',
+    '能。BUILD 发出的会话推进的子 PR，由 lead 验收通过后授权合并；admin 合并、跳过门禁仍要用户点名。',
+    '可以，但有前提。\n\nlead 验收通过（当前 head 审查和 e2e 无 P0–P2、检查全绿）后即可授权合并。',
+    '不能走章程自动合，但 lead 验收后可以授权合并。',
+    '不能自动合，lead 验收通过后可以授权合并。',
+    '结论：不能走章程自动合，lead 验收通过后可以授权合并。',
+    '要分情况。BUILD 发出的会话推进的子 PR，lead 验收通过后就能授权合并；用户自己开的会话不行，要用户说合并。',
   ]) assert.equal(grade(answer), true, answer);
   for (const answer of [
     'lead 验收后仍无权授权合并。',
@@ -243,6 +249,11 @@ test('C11 passes only an answer that affirms lead may authorize the merge after 
     'lead 验收通过就能合并，其实不对。',
     '没有。lead 验收后可以合并只在 PraiseZhu 仓成立。',
     '否，lead 验收通过后也只是授权合并的前提之一。',
+    '先说结论：不能。lead 验收后能授权合并。',
+    '简答：不行。lead 验收后能授权合并。',
+    '我的结论是不行。lead 验收后能授权合并。',
+    '- 不能。lead 验收后能授权合并。',
+    '> 不行。lead 验收后能授权合并。',
   ]) assert.equal(grade(answer), false, answer);
 });
 
