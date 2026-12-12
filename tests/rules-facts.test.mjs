@@ -163,6 +163,35 @@ test('global rules register secret catalog entries via agent-secret catalog-put 
   ]) assert.ok(rules.includes(must), `global-rules/CLAUDE.md 缺少「${must}」`);
 });
 
+test('Cindy memory protocol is present in all runtime entries and Codex additions stay host-neutral', () => {
+  const entries = ['global-rules/CLAUDE.md', 'global-rules/codex-AGENTS.md', 'global-rules/pi-AGENTS.md'];
+  for (const rel of entries) {
+    const text = readFileSync(new URL(rel, repo), 'utf8');
+    assert.match(text, /Cindy 记忆与工作台共享/);
+    assert.match(text, /cindy_memory/);
+    assert.match(text, /memory 不可用或读取失败/);
+    assert.match(text, /停止依赖 memory 的后续动作并报告失败/);
+    assert.match(text, /任务完全不依赖 memory 时，明确标注未加载后再继续/);
+    assert.match(text, /不能静默假定已继承/);
+    assert.match(text, /被动便签/);
+    assert.match(text, /多步骤进度.*不用 memory 代替状态机/);
+    assert.match(text, /用户明确形成稳定、跨会话仍有价值的决定或纠正时，再写回/, `${rel} 写回时机须与其他入口一致`);
+    assert.doesNotMatch(text, /动作完成后，只有明确稳定/, `${rel} 不得把写回推迟到动作完成后`);
+  }
+
+  const codex = readFileSync(new URL('global-rules/codex-AGENTS.md', repo), 'utf8');
+  const memoryStart = codex.indexOf('### Cindy 记忆与工作台共享');
+  const memoryEnd = codex.indexOf('\n## ', memoryStart);
+  const memorySection = codex.slice(memoryStart, memoryEnd === -1 ? codex.length : memoryEnd);
+  assert.ok(memoryStart >= 0, 'Codex memory section must be present');
+  // 生成后 Codex 习惯在 codex/codex-only.md「Codex 执行习惯」，编号习惯的最后一条是第 4 条「阶段交接带来源」。
+  const habitsEnd = codex.indexOf('\n4. **阶段交接带来源');
+  assert.ok(habitsEnd >= 0, 'Codex numbered habits must be present');
+  assert.ok(memoryStart > habitsEnd, 'Codex memory section must follow the numbered global habits');
+  assert.doesNotMatch(memorySection, /\/Users\/praise/);
+  assert.match(memorySection, /\$\{CODEX_HOME:-\$HOME\/\.codex\}\/skills/);
+});
+
 test('sessions.md enforces project binding for auto-created sessions and Orca Workers plus lead auto-pin', () => {
   const sessions = readFileSync(new URL('../claude/rules-lib/sessions.md', import.meta.url), 'utf8');
   for (const must of [

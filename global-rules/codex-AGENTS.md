@@ -139,6 +139,13 @@ Claude 与 Codex 是平级、可独立完成任务的入口，CLAUDE.md 不是 A
 3. **临时文件有所有权边界**：只清理本任务创建、确认不再需要、且位于允许清理范围内的临时文件；保留验收证据、回滚材料、用户或其他会话产物及未知文件。这不授予运行根清理权限。
 4. **阶段交接带来源**：Codex 生成交接单时加 `--from codex`：`node ~/.claude/scripts/handoff.mjs new <slug> --from codex`。何时交接见共用规则「编码行为」第 10 条，细则见 `rules-lib/context-checkpoint.md`。
 
+### Cindy 记忆与工作台共享（Codex 补充）
+
+后面拼入的共用规则「Cindy 记忆与工作台共享」同样适用于 Codex，这里只补 Codex 的路径：
+
+- 不把记忆复制到 `${CODEX_HOME:-$HOME/.codex}`。
+- Codex 从 `~/.agents/skills` 发现共享 skill；Codex-only skill 只从 `${CODEX_HOME:-$HOME/.codex}/skills` 的已注册入口发现。触发词命中后，必须读取对应 `SKILL.md`，不得凭记忆替代。
+
 ## 默认 Subagent 策略
 
 - 派工时给出目标、有效决策与用户约束、必要输入、依赖、允许读写的路径及共享资源、预期输出和验收条件。任务表按复杂度使用，不为简单任务强制生成计划文件。独立的确定性工具调用直接并行；需要分别调查、推理或实施的工作用 subagent 并行。
@@ -267,7 +274,6 @@ skill 正文依赖 Claude 专属工具时：仍必须读 skill；能做的做完
 | 爬取、抓取、截图、网页抓取、竞品分析、scrape、crawl、screenshot | `spider` |
 | 研究、调研、research（非 deep） | `research-ops` |
 | 搜索现有方案、有没有现成的、search first | `search-first` |
-| akb、知识库、agent 框架对比、什么是 MCP/A2A/LangGraph | `akb-search` |
 
 ### 工程 / 设计 / 其它 live
 
@@ -402,6 +408,13 @@ skill 正文依赖 Claude 专属工具时：仍必须读 skill；能做的做完
 | `bash ~/.claude/scripts/check-projects-compliance.sh --fix` | 体检并自动补缺失/过期的 pre-commit hook（仅这一项自动修） |
 
 退出码：0 全合规 / 1 有不合规 / 2 脚本错误。
+
+## Cindy 记忆与工作台共享
+
+- Claude Code、Codex、Pi 和 Cindy 工作台的跨会话用户习惯、长期决定和项目事实统一使用 Cindy 记忆（`cindy_memory` MCP）。不把记忆复制到 `~/.codex`、`~/.claude` 或项目仓运行态目录。
+- 当前任务依赖用户习惯、历史决定或工作台流程时，先读可用的 Cindy memory；如果 memory 不可用或读取失败，必须停止依赖 memory 的后续动作并报告失败，不能声称已经继承；任务完全不依赖 memory 时，明确标注未加载后再继续，不能静默假定已继承。用户明确形成稳定、跨会话仍有价值的决定或纠正时，再写回 Cindy memory。多步骤进度留在当前宿主的 plan/todo，不用 memory 代替状态机。
+- Cindy memory 是被动便签，不会自动触发 skill、同步文件或执行流程；需要实际行为时仍须使用共享 skill、规则、CI、脚本或工作台工具。
+- 共享 skill 的唯一真源是 `Project Skills/skills`；各宿主只使用装配后的入口，不创建同名副本或凭记忆重写流程。
 
 <!-- ===== 第三部分：共用规则文件（claude/rules/，9 个） ===== -->
 
