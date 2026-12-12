@@ -27,7 +27,8 @@ fi
 # === 1. 大文件检查（>1MB） ===
 while IFS= read -r f; do
   [[ -f "$ROOT/$f" ]] || continue
-  SZ=$(stat -f %z "$ROOT/$f" 2>/dev/null || echo 0)
+  SZ=$(stat -f %z "$ROOT/$f" 2>/dev/null || true)
+  [[ "$SZ" =~ ^[0-9]+$ ]] || SZ=$(stat -c %s "$ROOT/$f" 2>/dev/null || echo 0)
   if [[ $SZ -gt 1048576 ]]; then
     HUMAN=$(awk "BEGIN{printf \"%.1fM\", $SZ/1048576}")
     echo -e "${RED}[拦截]${NC} 大文件 ($HUMAN): $f"
