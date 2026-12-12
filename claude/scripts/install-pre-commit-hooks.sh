@@ -56,10 +56,18 @@ for proj in "$PROJECTS_ROOT"/Project*/; do
   HOOK_DST="$proj/.git/hooks/pre-commit"
 
   if [[ -f "$HOOK_DST" && $FORCE -eq 0 ]]; then
-    # 检查现有 hook 是否已经是我们的（含识别注释）
+    # 通用 hook 由源文件内容决定版本，旧副本自动更新；自定义 hook 保留。
     if grep -q "pre-commit-generic.sh" "$HOOK_DST" 2>/dev/null; then
-      echo "✓ $name: 已是最新（跳过）"
-      SKIPPED=$((SKIPPED+1))
+      if cmp -s "$HOOK_SRC" "$HOOK_DST"; then
+        echo "✓ $name: 已是最新（跳过）"
+        SKIPPED=$((SKIPPED+1))
+      elif cp "$HOOK_SRC" "$HOOK_DST" && chmod +x "$HOOK_DST"; then
+        echo "↻ $name: 通用 hook 已更新"
+        OVERWROTE=$((OVERWROTE+1))
+      else
+        echo "⚠ $name: 通用 hook 更新失败"
+        SKIPPED=$((SKIPPED+1))
+      fi
     else
       echo "⚠ $name: 已有自定义 hook，跳过（用 --force 覆盖）"
       SKIPPED=$((SKIPPED+1))

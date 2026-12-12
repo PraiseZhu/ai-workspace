@@ -85,9 +85,9 @@ for proj in "$PROJECTS_ROOT"/Project*/; do
 
   # D2: .gitignore，且保留基础敏感文件排除
   if [[ -s "$proj/.gitignore" ]] &&
-    grep -Eq '^[[:space:]]*\.env([[:space:]]|$)' "$proj/.gitignore" &&
-    grep -Eq '^[[:space:]]*\*\.pem([[:space:]]|$)' "$proj/.gitignore" &&
-    grep -Eq '^[[:space:]]*\*\.key([[:space:]]|$)' "$proj/.gitignore" &&
+    grep -Eq '^[[:space:]]*(\*\*/)?(\.env(\*|\.[^[:space:]]*)?|\*\.env)([[:space:]]|$)' "$proj/.gitignore" &&
+    grep -Eq '^[[:space:]]*(\*\*/)?\*\.pem([[:space:]]|$)' "$proj/.gitignore" &&
+    grep -Eq '^[[:space:]]*(\*\*/)?\*\.key([[:space:]]|$)' "$proj/.gitignore" &&
     grep -Eq '^[[:space:]]*\.DS_Store([[:space:]]|$)' "$proj/.gitignore"; then
     d2="✓"
   else

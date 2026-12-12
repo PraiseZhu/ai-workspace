@@ -8,8 +8,6 @@ set -uo pipefail
 RED='\033[0;31m'; YEL='\033[0;33m'; GRN='\033[0;32m'; NC='\033[0m'
 
 STAGED=$(git diff --cached --name-only --diff-filter=ACM)
-[[ -z "$STAGED" ]] && exit 0
-
 FAIL=0
 ROOT=$(git rev-parse --show-toplevel)
 
@@ -23,6 +21,8 @@ if [[ "$AUTHOR_EMAIL" != "$EXPECTED_AUTHOR_EMAIL" ]]; then
   echo "       → git config user.email ${EXPECTED_AUTHOR_EMAIL}"
   FAIL=1
 fi
+
+[[ -z "$STAGED" ]] && exit "$FAIL"
 
 # === 1. 大文件检查（>1MB） ===
 while IFS= read -r f; do
