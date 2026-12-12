@@ -14,6 +14,7 @@ import {
   loadRoutesSpec,
   mergeModelGroups,
   renderModelGroupsText,
+  selectAutoStrategyForDevice,
   selectRoutesForDevice,
   validateRoutesSpec,
 } from './apply-model-groups.mjs';
@@ -119,15 +120,14 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     ],
     effort: 'high',
   });
-  // Current M4 PRO route definition: Tweak UI uses the same four sources as Build UI, Neon included.
-  assert.deepEqual(byId['praise-small-ui'].candidates, byId['praise-write-ui'].candidates);
+  // PraiseZhu/ai-workspace#85 SC2: the user's 2026-12-05 edit on M4 PRO — Tweak UI is Build UI without Neon
+  assert.deepEqual(byId['praise-small-ui'].candidates, byId['praise-write-ui'].candidates.slice(0, 3));
   assert.equal(byId['praise-small-ui'].effort, 'medium');
   assert.deepEqual(
     byId['praise-write-logic'].candidates.map((c) => [c.providerId, c.model, c.agentDeviceId]),
     [
-      ['art-cindy', 'gpt-6.3-astra', DEV['M4 PRO']],
+      ['art-cindy', 'gpt-6.2-sol', DEV['M4 PRO']],
       [ANTIGRAVITY, 'gemini-4-neon', DEV.PC],
-      ['openai', 'gpt-6.3-astra', DEV.GoogleCloud],
     ],
   );
   for (const id of ['praise-write-ui', 'praise-write-logic', 'praise-small-ui', 'praise-small-logic']) {
@@ -142,67 +142,47 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   }
   assert.deepEqual(byId['praise-small-logic'].candidates, byId['praise-write-logic'].candidates);
   assert.equal(byId['praise-small-logic'].effort, 'medium');
-  // Lead route: the local Astra source is first, followed by the remote fallbacks.
+  // PraiseZhu/ai-workspace#85 SC1: lead route — the user's own Opus 5.5 and Gemini 4 Neon, highest effort each source allows
   assert.deepEqual(byId['praise-decide'], {
     id: 'praise-decide',
     name: 'Decide',
     strategy: 'cheapest',
     candidates: [
-      { agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.3-astra', agentDeviceId: DEV['M4 PRO'], effort: 'xhigh' },
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud, effort: 'xhigh' },
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'], effort: 'xhigh' },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'xhigh' },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'xhigh' },
-      { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.3-astra', agentDeviceId: DEV.GoogleCloud, effort: 'xhigh' },
     ],
     effort: 'xhigh',
   });
   assert.deepEqual(byId['praise-review'].candidates[0], {
-    agentKind: 'codex',
-    providerId: 'art-cindy',
-    model: 'gpt-6.3-astra',
-    agentDeviceId: DEV['M4 PRO'],
-  });
-  assert.deepEqual(byId['praise-review'].candidates[1], {
     agentKind: 'acp',
     providerId: ANTIGRAVITY,
     model: 'gemini-4-neon',
     agentDeviceId: DEV.PC,
   });
-  assert.deepEqual(byId['praise-review'].candidates[2], {
-    agentKind: 'codex',
-    providerId: 'openai',
-    model: 'gpt-6.3-astra',
-    agentDeviceId: DEV.GoogleCloud,
-  });
-  assert.deepEqual(byId['praise-review'].candidates[3], {
+  assert.deepEqual(byId['praise-review'].candidates[1], {
     agentKind: 'pi',
     providerId: 'xd',
     model: 'deepseek/deepseek-flash:discount',
     effort: 'max',
   });
-  // Every route picks the cheapest source; Deep Review keeps a deeper route-level effort than Review.
+  // 2026-12-06 user edit on M4 PRO: every route picks the cheapest source; Gemini 4 Carbon dropped from both
+  // review routes (same subscription as Neon, and slow); Deep Review must run deeper than Review, not shallower
   for (const route of Object.values(byId)) assert.equal(route.strategy, 'cheapest', `${route.id} 应为最省钱`);
   for (const id of ['praise-review', 'praise-review-deep']) {
-    assert.deepEqual(byId[id].candidates.map((c) => c.model), [
-      'gpt-6.3-astra',
-      'gemini-4-neon',
-      'gpt-6.3-astra',
-      'deepseek/deepseek-flash:discount',
-    ]);
+    assert.deepEqual(byId[id].candidates.map((c) => c.model), ['gemini-4-neon', 'deepseek/deepseek-flash:discount']);
   }
   const RANK = ['low', 'medium', 'high', 'xhigh', 'max'];
-  assert.equal(byId['praise-review'].effort, 'high');
-  assert.equal(byId['praise-review-deep'].effort, 'xhigh');
-  assert.ok(RANK.indexOf(byId['praise-review-deep'].effort) > RANK.indexOf(byId['praise-review'].effort));
-  // Deep Review's local Astra follows the route's xhigh instead of carrying its own lower effort.
-  assert.equal(byId['praise-review-deep'].candidates[0].effort, undefined);
+  const neonEffort = (id) => byId[id].candidates[0].effort ?? byId[id].effort;
+  assert.equal(neonEffort('praise-review'), 'high');
+  assert.equal(neonEffort('praise-review-deep'), 'xhigh');
+  assert.ok(RANK.indexOf(neonEffort('praise-review-deep')) > RANK.indexOf(neonEffort('praise-review')));
   assert.deepEqual(
     byId['praise-e2e'].candidates.map((c) => [c.model, c.agentDeviceId ?? 'local']),
     [
       ['gpt-6-luna', DEV['M4 PRO']],
       ['gemini-4-hydrogen', DEV.PC],
-      ['gpt-6-luna', DEV.GoogleCloud],
     ],
   );
   assert.deepEqual(
@@ -220,18 +200,12 @@ test('a source on the target device itself is written without agentDeviceId', ()
   assert.deepEqual(m4['praise-write-logic'].candidates[0], {
     agentKind: 'codex',
     providerId: 'art-cindy',
-    model: 'gpt-6.3-astra',
+    model: 'gpt-6.2-sol',
   });
   assert.equal(m4['praise-write-ui'].candidates[0].agentDeviceId, DEV.GoogleCloud);
   // A device that lists a route whose source runs on itself still drops agentDeviceId (spec widened on purpose).
   const widened = structuredClone(SPEC);
   widened.devices['praise-playstation'].routes = ['praise-review'];
-  widened.routes.find((route) => route.id === 'praise-review').candidates.unshift({
-    agentKind: 'acp',
-    providerId: ANTIGRAVITY,
-    model: 'gemini-4-neon',
-    at: 'PC',
-  });
   const pc = selectRoutesForDevice(widened, 'praise-playstation');
   assert.equal(pc[0].candidates[0].agentDeviceId, undefined);
 });
@@ -344,7 +318,7 @@ test('merge keeps Lead Agent verbatim, replaces the old praise-review, adds the 
   // the old praise-review takes the new definition
   const review = after.routes.find((r) => r.id === 'praise-review');
   assert.equal(review.name, 'Review');
-  assert.equal(review.candidates[0].model, 'gpt-6.3-astra');
+  assert.equal(review.candidates[0].model, 'gemini-4-neon');
   assert.equal(after.routes.length, ALL_IDS.length + 1);
 
   const bytes = readFileSync(file);
@@ -383,6 +357,35 @@ test('equal routes in a different key order count as unchanged (Cindy may re-sav
   const out = renderModelGroupsText(text, routes, PREFIX);
   assert.equal(out.changed, false);
   assert.equal(out.text, text);
+});
+
+// 2026-12-12 user request: M3 MAX copies M4 PRO 100%, including the strategy of the auto-merged Anthropic route.
+test('auto-merged route strategy: only M3 MAX and M4 PRO get it; set once, other auto: keys kept, second run unchanged', () => {
+  assert.deepEqual(SPEC.autoStrategy, { 'auto:anthropic': 'cheapest' });
+  for (const dev of ['m3max', 'm4-pro']) assert.deepEqual(selectAutoStrategyForDevice(SPEC, dev), { 'auto:anthropic': 'cheapest' });
+  for (const dev of ['m1-max', 'm2-air', 'praise-playstation', 'cindy-cloud']) assert.equal(selectAutoStrategyForDevice(SPEC, dev), null);
+
+  const routes = selectRoutesForDevice(SPEC, 'm3max');
+  const auto = selectAutoStrategyForDevice(SPEC, 'm3max');
+  // routes already equal, only the strategy is missing: still counts as a change and adds it
+  const equalRoutes = JSON.stringify({ routes: [...routes, LEAD_AGENT], autoStrategy: { 'auto:openai': 'order' } });
+  const first = renderModelGroupsText(equalRoutes, routes, PREFIX, auto);
+  assert.equal(first.changed, true);
+  const written = JSON.parse(first.text);
+  assert.deepEqual(written.autoStrategy, { 'auto:openai': 'order', 'auto:anthropic': 'cheapest' });
+  assert.deepEqual(written.routes.map((r) => r.id).slice(-1), [LEAD_AGENT.id]);
+  const second = renderModelGroupsText(first.text, routes, PREFIX, auto);
+  assert.equal(second.changed, false);
+  assert.equal(second.text, first.text);
+  // a device without the strategy leaves an existing autoStrategy alone
+  const m1 = renderModelGroupsText(JSON.stringify({ routes: [], autoStrategy: { 'auto:anthropic': 'order' } }), [], PREFIX, null);
+  assert.equal(m1.changed, false);
+
+  const bad = structuredClone(SPEC);
+  bad.autoStrategy = { 'auto:anthropic': 'fastest' };
+  assert.throws(() => validateRoutesSpec(bad), /选法未知/);
+  bad.autoStrategy = { 'praise-review': 'cheapest' };
+  assert.throws(() => validateRoutesSpec(bad), /auto: 开头/);
 });
 
 test('more than 32 routes after merge is refused instead of being truncated by Cindy', () => {

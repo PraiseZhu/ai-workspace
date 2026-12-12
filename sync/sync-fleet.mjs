@@ -47,7 +47,13 @@ import { homedir, hostname, tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleepAsync } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { loadRoutesSpec, renderModelGroupsText, selectRoutesForDevice, validateRoutesSpec } from './apply-model-groups.mjs';
+import {
+  loadRoutesSpec,
+  renderModelGroupsText,
+  selectAutoStrategyForDevice,
+  selectRoutesForDevice,
+  validateRoutesSpec,
+} from './apply-model-groups.mjs';
 import { CAPABILITIES_SOURCE, TASK_WORKFLOW_LINKS } from './apply-harness-live.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -2173,6 +2179,7 @@ export async function syncModelGroupsOnlyDeviceAsync(
   const spec = loadRoutesSpec(DEFAULT_REPO_ROOT);
   validateRoutesSpec(spec);
   const routes = selectRoutesForDevice(spec, dev.id);
+  const autoStrategy = selectAutoStrategyForDevice(spec, dev.id);
   const ssh = runRemote;
   const read = await ssh(buildModelGroupsReadScript(dev, spec.ownerId), { timeout: 20_000 });
 
@@ -2202,7 +2209,7 @@ export async function syncModelGroupsOnlyDeviceAsync(
       for (const f of files) {
         let rendered;
         try {
-          rendered = renderModelGroupsText(f.text, routes, spec.routeIdPrefix);
+          rendered = renderModelGroupsText(f.text, routes, spec.routeIdPrefix, autoStrategy);
         } catch (err) {
           const safeErr = err instanceof SyntaxError ? 'invalid-json' : String(err.message || 'render-error').slice(0, 120);
           writeErr = `解析失败，不写入：${safeErr}`;
