@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const GUARD_SCRIPT = join(REPO_ROOT, 'shell', 'gh-body-guard.sh').replaceAll('\\', '/');
@@ -311,6 +311,12 @@ function createRouteSandbox(t, { routeMode = 'ok', originUrl = 'git@github.com:P
         'if (MODE === "sleep10-token" && argv[0] === "token") {',
         '  await new Promise((r) => setTimeout(r, 10000));',
         '}',
+        'if (MODE === "sleep6200-token" && argv[0] === "token") {',
+        '  await new Promise((r) => setTimeout(r, 6200));',
+        '}',
+        'if (MODE === "sleep20-token" && argv[0] === "token") {',
+        '  await new Promise((r) => setTimeout(r, 20000));',
+        '}',
         'if (argv[0] === "classify") {',
         '  const idx = argv.indexOf("--");',
         '  const raw = idx >= 0 ? argv.slice(idx + 1) : argv.slice(1);',
@@ -369,6 +375,16 @@ function createRouteSandbox(t, { routeMode = 'ok', originUrl = 'git@github.com:P
 
   writeFileSync(join(work, 'full-pr.md'), '任务 issue：PraiseZhu/demo-app#1\n\n## 改了什么\n\n测试\n');
   return { sandbox, fakeHome, bin, work, ghRecords, routeCalls, prJson, userJson };
+}
+
+function createPlatformPreloadNodeOptions(sandbox, platform) {
+  const preloadPath = join(sandbox, `force-platform-${platform}.mjs`);
+  writeFileSync(
+    preloadPath,
+    `Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)}, configurable: true });\n`,
+  );
+  const importFlag = `--import=${pathToFileURL(preloadPath).href}`;
+  return [process.env.NODE_OPTIONS, importFlag].filter(Boolean).join(' ');
 }
 
 function runRoute(shellBin, ctx, scriptBody, { extraEnv = {}, timeout = 15000 } = {}) {
@@ -688,5 +704,63 @@ for (const shellBin of getShellsToTest()) {
         assert.equal(statSync(file).mode & 0o777, 0o600, `${routeMode} must tighten file to 0600`);
       }
     }
+  });
+
+  test(`[${shellBin}] #215 SC1: simulated win32 allows >5s cold token mint (~6.2s) and enforces 15s cap`, (t) => {
+    // 1. Cold token mint taking ~6.2s succeeds under simulated win32 (fails if timeout stays at 5s).
+    const okCtx = createRouteSandbox(t, { routeMode: 'sleep6200-token' });
+    const win32NodeOptions = createPlatformPreloadNodeOptions(okCtx.sandbox, 'win32');
+    const t0 = Date.now();
+    const okRes = runRoute(
+      shellBin,
+      okCtx,
+      `${ghLine(['pr', 'view', '12'])}\nprintf 'after=%s\\n' "\${GH_TOKEN:-UNSET}"`,
+      { extraEnv: { NODE_OPTIONS: win32NodeOptions }, timeout: 15000 },
+    );
+    const okElapsed = Date.now() - t0;
+    assert.equal(okRes.status, 0, `win32 cold mint must succeed: stderr=${okRes.stderr}`);
+    assert.equal(okRes.stderr, '');
+    assert.match(okRes.stdout, /^after=UNSET$/m, 'GH_TOKEN must not leak to the caller shell');
+    assertNoTokenLeak(okRes.stdout, 'win32 cold mint stdout');
+    assertNoTokenLeak(okRes.stderr, 'win32 cold mint stderr');
+
+    const okGhCalls = readJsonl(okCtx.ghRecords);
+    assert.equal(okGhCalls.length, 1);
+    assert.equal(okGhCalls[0].token, FAKE_TOKENS.reviewer, 'win32 cold mint must pass App GH_TOKEN');
+    assert.deepEqual(okGhCalls[0].args, ['pr', 'view', '12']);
+
+    const okLog = readRouteLogEntries(okCtx.fakeHome);
+    assert.equal(okLog.entries.length, 1);
+    assert.equal(okLog.entries[0].app, 'Praise Reviewer');
+    assert.equal(okLog.entries[0].category, 'pr_read');
+    assert.equal(okLog.entries[0].reason, 'pr_view');
+    assertNoTokenLeak(okLog.raw, 'win32 cold mint route log');
+    assert.ok(okElapsed >= 6000 && okElapsed < 14000, `win32 cold mint took ${okElapsed}ms, expected 6-14s`);
+
+    // 2. Simulated win32 still enforces the 15s upper bound and falls back with route_error:token_timeout.
+    const capCtx = createRouteSandbox(t, { routeMode: 'sleep20-token' });
+    const capWin32NodeOptions = createPlatformPreloadNodeOptions(capCtx.sandbox, 'win32');
+    const t1 = Date.now();
+    const capRes = runRoute(shellBin, capCtx, ghLine(['pr', 'view', '12']), {
+      extraEnv: { NODE_OPTIONS: capWin32NodeOptions, FAKE_GH_EXIT: '6' },
+      timeout: 25000,
+    });
+    const capElapsed = Date.now() - t1;
+    assert.ok(capElapsed >= 14500 && capElapsed < 18500, `win32 15s cap took ${capElapsed}ms, expected 14.5-18.5s`);
+    assert.equal(capRes.status, 6, 'win32 timeout fallback must keep gh exit code');
+    assert.equal(capRes.stderr, '', 'win32 timeout fallback must not pollute stderr');
+    assertNoTokenLeak(capRes.stdout, 'win32 timeout stdout');
+    assertNoTokenLeak(capRes.stderr, 'win32 timeout stderr');
+
+    const capGhCalls = readJsonl(capCtx.ghRecords);
+    assert.equal(capGhCalls.length, 1);
+    assert.equal(capGhCalls[0].token, null, 'win32 timeout must fall back without GH_TOKEN');
+
+    const capLog = readRouteLogEntries(capCtx.fakeHome);
+    assert.equal(capLog.entries.length, 1);
+    assert.equal(capLog.entries[0].app, 'personal');
+    assert.equal(capLog.entries[0].category, 'route_error');
+    assert.match(capLog.entries[0].reason, /route_error:token_timeout/);
+    assertNoTokenLeak(capLog.raw, 'win32 timeout route log');
   });
 }
