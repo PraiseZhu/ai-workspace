@@ -805,7 +805,7 @@ _gh_route_log_error_sh() {
   ) || true
 }
 
-# Runs gh-route.mjs classify (+ token when routed to an App) under a single 5s wall-clock deadline.
+# Runs gh-route.mjs classify (+ token when routed to an App) under a single wall-clock deadline (15s on win32, 5s on POSIX).
 # Exit codes: 0 = App token on stdout (logged); 10 = personal (logged); 11 = route_error (logged); other = node failed.
 _gh_route_resolve() {
   MSYS_NO_PATHCONV=1 command node -e '
@@ -829,7 +829,8 @@ const home = normPath(process.env.HOME) || homedir();
 const script = join(home, ".claude", "skills", "approve-exec", "scripts", "gh-route.mjs");
 const stateDir = normPath(process.env.GH_ROUTE_STATE_DIR) || join(home, ".claude", "state", "gh-route");
 const host = process.env.HOSTNAME || process.env.COMPUTERNAME || hostname();
-const deadline = Date.now() + 5000;
+const timeoutMs = process.platform === "win32" ? 15000 : 5000;
+const deadline = Date.now() + timeoutMs;
 const APP_READ_CATS = new Set(["read", "pr_read", "issue", "checks", "actions"]);
 const APP_WRITE_CATS = new Set(["pr_write", "issue_write"]);
 const PERSONAL_CATS = new Set(["identity", "write", "unknown", ...APP_READ_CATS, ...APP_WRITE_CATS]);
