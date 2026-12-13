@@ -9,6 +9,8 @@
 # 终端函数拿到的是展开后的参数，看不到 "$(...)" 这种写法本身；本机会话里仍由 hook 在展开前拦。
 # 放行：命令前加 GH_BODY_GUARD_OVERRIDE=1。
 # 正文检查通过后，再过下方的 gh 流程检查（开 PR、转正式、合并、点批准，见 _gh_flow_guard_check）。
+# 放行前在 PraiseZhu、xindong 仓里按 gh-route.mjs 分类给这一次调用带上对应 App 令牌（见 _gh_route_exec）；
+# 身份动作与分流失败时照旧走个人，调用方已设 GH_TOKEN 时不改。
 #
 # 注意：本守卫只防手滑，不防故意绕过（`command gh`、gh 的绝对路径仍可直接调用）。
 
@@ -261,18 +263,19 @@ _gh_flow_gate() {
 # `gh pr view` for the PR the user named. Reads sel / sel_url / repo_flag / repo from _gh_flow_guard_check (bash and
 # zsh locals are dynamically scoped). Every argument is passed on its own and quoted, so the caller's IFS or globbing
 # cannot split or expand it; -R is left out for a PR link because gh takes the repository from the link.
+# Routes through _gh_route_exec so read-only queries use App tokens while mergeStateStatus stays personal.
 _gh_flow_pr_view() {
   # $1 = --json fields
   if [ -n "$sel_url" ]; then
-    command gh pr view "$sel" --json "$1"
+    _gh_route_exec pr view "$sel" --json "$1"
   elif [ -n "$repo_flag" ] && [ -n "$sel" ]; then
-    command gh pr view "$sel" -R "$repo" --json "$1"
+    _gh_route_exec pr view "$sel" -R "$repo" --json "$1"
   elif [ -n "$repo_flag" ]; then
-    command gh pr view -R "$repo" --json "$1"
+    _gh_route_exec pr view -R "$repo" --json "$1"
   elif [ -n "$sel" ]; then
-    command gh pr view "$sel" --json "$1"
+    _gh_route_exec pr view "$sel" --json "$1"
   else
-    command gh pr view --json "$1"
+    _gh_route_exec pr view --json "$1"
   fi
 }
 
@@ -552,6 +555,409 @@ _gh_flow_guard_check() {
   return 0
 }
 
+# ---------------------------------------------------------------------------------------------------------------
+# gh 身份分流（PraiseZhu/ai-workspace#210，2026-12-13）：
+#   - 调用方已设 GH_TOKEN 时原样放行，不调 gh-route.mjs。
+#   - 先解析目标仓与 owner（PR/issue URL > -R/--repo > api repos/... > GitHub URL > GH_REPO > git remote origin）；
+#     owner 不是 PraiseZhu / xindong（或无法判断）时直接放行个人，不调 gh-route.mjs。
+#   - 调 $HOME/.claude/skills/approve-exec/scripts/gh-route.mjs classify（总超时 5 秒）：
+#     判为 personal 放行个人；判为某个 App 再调 gh-route.mjs token（写类加 --write，已知仓加 --repo），
+#     只给这一次 command gh 带上 GH_TOKEN，绝不把令牌写进输出或日志。
+#   - gh-route.mjs 不存在、报错或超时时原样放行个人，并在分流日志记 1 行 route_error。
+
+_gh_route_repo_of() {
+  local _s="$1"
+  local _rest=""
+  local _host=""
+  local _owner=""
+  local _name=""
+  case "$_s" in
+    http://*|https://*)
+      _rest="${_s#*://}"
+      case "$_rest" in
+        */*/*)
+          _host="${_rest%%/*}"
+          case "$(_gh_flow_lower "$_host")" in
+            github.com|api.github.com) ;;
+            *) return 0 ;;
+          esac
+          _rest="${_rest#*/}"
+          case "$_rest" in
+            repos/*/*) _rest="${_rest#repos/}" ;;
+          esac
+          _owner="${_rest%%/*}"
+          _rest="${_rest#*/}"
+          _name="${_rest%%[/?#]*}"
+          _name="${_name%.git}"
+          [ -n "$_owner" ] && [ -n "$_name" ] && printf '%s/%s\n' "$_owner" "$_name"
+          ;;
+      esac
+      return 0
+      ;;
+    ssh://*)
+      _rest="${_s#*://}"
+      case "$_rest" in
+        */*/*)
+          _host="${_rest%%/*}"
+          _host="${_host##*@}"
+          _host="${_host%%:*}"
+          case "$(_gh_flow_lower "$_host")" in
+            github.com) ;;
+            *) return 0 ;;
+          esac
+          _rest="${_rest#*/}"
+          _owner="${_rest%%/*}"
+          _rest="${_rest#*/}"
+          _name="${_rest%%[/?#]*}"
+          _name="${_name%.git}"
+          [ -n "$_owner" ] && [ -n "$_name" ] && printf '%s/%s\n' "$_owner" "$_name"
+          ;;
+      esac
+      return 0
+      ;;
+    /repos/*/*)
+      _rest="${_s#/repos/}"
+      _owner="${_rest%%/*}"
+      _rest="${_rest#*/}"
+      _name="${_rest%%[/?#]*}"
+      _name="${_name%.git}"
+      [ -n "$_owner" ] && [ -n "$_name" ] && printf '%s/%s\n' "$_owner" "$_name"
+      return 0
+      ;;
+    repos/*/*)
+      _rest="${_s#repos/}"
+      _owner="${_rest%%/*}"
+      _rest="${_rest#*/}"
+      _name="${_rest%%[/?#]*}"
+      _name="${_name%.git}"
+      [ -n "$_owner" ] && [ -n "$_name" ] && printf '%s/%s\n' "$_owner" "$_name"
+      return 0
+      ;;
+    *:*/*)
+      _host="${_s%%:*}"
+      _host="${_host##*@}"
+      case "$(_gh_flow_lower "$_host")" in
+        github.com) ;;
+        *) return 0 ;;
+      esac
+      _rest="${_s#*:}"
+      _owner="${_rest%%/*}"
+      _rest="${_rest#*/}"
+      _name="${_rest%%[/?#]*}"
+      _name="${_name%.git}"
+      [ -n "$_owner" ] && [ -n "$_name" ] && printf '%s/%s\n' "$_owner" "$_name"
+      return 0
+      ;;
+    */*/*)
+      _host="${_s%%/*}"
+      case "$(_gh_flow_lower "$_host")" in
+        github.com) ;;
+        *) return 0 ;;
+      esac
+      _rest="${_s#*/}"
+      _owner="${_rest%%/*}"
+      _rest="${_rest#*/}"
+      _name="${_rest%%[/?#]*}"
+      _name="${_name%.git}"
+      [ -n "$_owner" ] && [ -n "$_name" ] && printf '%s/%s\n' "$_owner" "$_name"
+      return 0
+      ;;
+    */*)
+      _owner="${_s%%/*}"
+      _rest="${_s#*/}"
+      _name="${_rest%%[/?#]*}"
+      _name="${_name%.git}"
+      [ -n "$_owner" ] && [ -n "$_name" ] && printf '%s/%s\n' "$_owner" "$_name"
+      return 0
+      ;;
+  esac
+  return 0
+}
+
+_gh_route_resolve_repo() {
+  local _expect=""
+  local _after_dashes=""
+  local _first_cmd=""
+  local _repo_flag=""
+  local _pr_url=""
+  local _api_repo=""
+  local _gh_url=""
+  local _arg=""
+  local _origin=""
+  local _resolved=""
+  for _arg in "$@"; do
+    if [ -n "$_expect" ]; then
+      if [ "$_expect" = "repo" ]; then
+        _repo_flag="$_arg"
+      fi
+      _expect=""
+      continue
+    fi
+    if [ -z "$_after_dashes" ]; then
+      case "$_arg" in
+        --)
+          _after_dashes=1
+          continue
+          ;;
+        --repo|-R)
+          _expect="repo"
+          continue
+          ;;
+        --repo=*)
+          _repo_flag="${_arg#--repo=}"
+          continue
+          ;;
+        -R=*)
+          _repo_flag="${_arg#-R=}"
+          continue
+          ;;
+        -R?*)
+          _repo_flag="${_arg#-R}"
+          continue
+          ;;
+        --body|-b|--title|-t|--body-file|-F|--jq|-q|--template|--field|--raw-field|--header|-H|--subject|--search|-S|--input|--json|--author-email|--match-head-commit|--base|-B|--head|--hostname|--method|-X|--cache|--preview)
+          _expect="skip"
+          continue
+          ;;
+        -*)
+          continue
+          ;;
+      esac
+    fi
+    if [ -z "$_first_cmd" ]; then
+      _first_cmd="$_arg"
+      continue
+    fi
+    case "$_arg" in
+      http://*|https://*)
+        case "$(_gh_flow_lower "$_arg")" in
+          http://github.com/*/pull/*|https://github.com/*/pull/*|http://github.com/*/issues/*|https://github.com/*/issues/*)
+            [ -z "$_pr_url" ] && _pr_url="$_arg"
+            ;;
+          http://api.github.com/repos/*/*|https://api.github.com/repos/*/*)
+            [ "$_first_cmd" = "api" ] && [ -z "$_api_repo" ] && _api_repo="$_arg"
+            ;;
+          http://github.com/*/*|https://github.com/*/*)
+            [ -z "$_gh_url" ] && _gh_url="$_arg"
+            ;;
+        esac
+        ;;
+      repos/*/*|/repos/*/*)
+        [ "$_first_cmd" = "api" ] && [ -z "$_api_repo" ] && _api_repo="$_arg"
+        ;;
+    esac
+  done
+  if [ -n "$_pr_url" ]; then
+    _resolved="$(_gh_route_repo_of "$_pr_url")"
+  elif [ -n "$_repo_flag" ]; then
+    _resolved="$(_gh_route_repo_of "$_repo_flag")"
+  elif [ -n "$_api_repo" ]; then
+    _resolved="$(_gh_route_repo_of "$_api_repo")"
+  elif [ -n "$_gh_url" ]; then
+    _resolved="$(_gh_route_repo_of "$_gh_url")"
+  elif [ -n "${GH_REPO:-}" ]; then
+    _resolved="$(_gh_route_repo_of "$GH_REPO")"
+  else
+    _origin="$(command git config --get remote.origin.url 2>/dev/null || true)"
+    _resolved="$(_gh_route_repo_of "$_origin")"
+  fi
+  [ -n "$_resolved" ] && printf '%s\n' "$_resolved"
+  return 0
+}
+
+_gh_route_json_escape() {
+  printf '%s' "$1" | command tr '\r\n' '  ' | command sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+_gh_route_log_error_sh() {
+  # $1 = detail, $2 = owner, $3 = repo
+  local _dir="${GH_ROUTE_STATE_DIR:-}"
+  local _day=""
+  local _now=""
+  local _host=""
+  local _reason=""
+  local _owner_e=""
+  local _repo_e=""
+  local _host_e=""
+  local _file=""
+  if [ -z "$_dir" ]; then
+    [ -n "${HOME:-}" ] || return 0
+    _dir="$HOME/.claude/state/gh-route"
+  fi
+  _day="$(command date -u +%Y-%m-%d 2>/dev/null)" || return 0
+  _now="$(command date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || return 0
+  _host="${HOSTNAME:-${COMPUTERNAME:-}}"
+  if [ -z "$_host" ]; then
+    _host="$(command hostname 2>/dev/null)" || _host="unknown"
+  fi
+  _reason="$(_gh_route_json_escape "route_error:$1")"
+  _owner_e="$(_gh_route_json_escape "$2")"
+  _repo_e="$(_gh_route_json_escape "$3")"
+  _host_e="$(_gh_route_json_escape "$_host")"
+  _file="$_dir/route-${_day}.jsonl"
+  (
+    umask 077
+    command mkdir -p "$_dir" 2>/dev/null || exit 0
+    command chmod 700 "$_dir" 2>/dev/null || true
+    printf '{"time":"%s","app":"personal","category":"route_error","reason":"%s","owner":"%s","repo":"%s","host":"%s"}\n' \
+      "$_now" "$_reason" "$_owner_e" "$_repo_e" "$_host_e" >> "$_file" 2>/dev/null
+    command chmod 600 "$_file" 2>/dev/null || true
+  ) || true
+}
+
+# Runs gh-route.mjs classify (+ token when routed to an App) under a single 5s wall-clock deadline.
+# Exit codes: 0 = App token on stdout (logged); 10 = personal (logged); 11 = route_error (logged); other = node failed.
+_gh_route_resolve() {
+  MSYS_NO_PATHCONV=1 command node -e '
+const { spawnSync } = require("node:child_process");
+const { appendFileSync, chmodSync, mkdirSync } = require("node:fs");
+const { homedir, hostname } = require("node:os");
+const { join } = require("node:path");
+
+const owner = process.argv[1];
+const repo = process.argv[2];
+const ghArgs = process.argv.slice(3);
+const normPath = (p) => {
+  if (!p) return "";
+  if (process.platform === "win32") {
+    const m = /^\/([a-zA-Z])\/(.*)$/.exec(p);
+    if (m) return `${m[1]}:/${m[2]}`;
+  }
+  return p;
+};
+const home = normPath(process.env.HOME) || homedir();
+const script = join(home, ".claude", "skills", "approve-exec", "scripts", "gh-route.mjs");
+const stateDir = normPath(process.env.GH_ROUTE_STATE_DIR) || join(home, ".claude", "state", "gh-route");
+const host = process.env.HOSTNAME || process.env.COMPUTERNAME || hostname();
+const deadline = Date.now() + 5000;
+const APP_READ_CATS = new Set(["read", "pr_read", "issue", "checks", "actions"]);
+const APP_WRITE_CATS = new Set(["pr_write", "issue_write"]);
+const PERSONAL_CATS = new Set(["identity", "write", "unknown", ...APP_READ_CATS, ...APP_WRITE_CATS]);
+
+function log(app, category, reason) {
+  try {
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") {
+      try { chmodSync(stateDir, 0o700); } catch {}
+    }
+    const now = new Date().toISOString();
+    const logFile = join(stateDir, `route-${now.slice(0, 10)}.jsonl`);
+    const entry = { time: now, app, category, reason, owner, repo, host };
+    appendFileSync(logFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    if (process.platform !== "win32") {
+      try { chmodSync(logFile, 0o600); } catch {}
+    }
+  } catch {}
+}
+
+function fail(detail) {
+  log("personal", "route_error", `route_error:${detail}`);
+  process.exit(11);
+}
+
+function runSub(args) {
+  const rem = deadline - Date.now();
+  if (rem <= 0) return { timedOut: true };
+  const res = spawnSync(process.execPath, [script, ...args], {
+    encoding: "utf8",
+    timeout: rem,
+    killSignal: "SIGKILL",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (res.error) return { timedOut: res.error.code === "ETIMEDOUT" };
+  if (res.status !== 0) return {};
+  return { ok: true, stdout: res.stdout || "" };
+}
+
+const cls = runSub(["classify", "--", ...ghArgs]);
+if (!cls.ok) fail(cls.timedOut ? "classify_timeout" : "classify_failed");
+
+const line = cls.stdout.replace(/\r?\n$/, "");
+const lastSp = line.lastIndexOf(" ");
+const prevSp = lastSp > 0 ? line.lastIndexOf(" ", lastSp - 1) : -1;
+if (!line || /[\r\n]/.test(line) || lastSp <= 0 || prevSp <= 0) fail("invalid_classify");
+
+const app = line.slice(0, prevSp).trim();
+const category = line.slice(prevSp + 1, lastSp).trim();
+const reason = line.slice(lastSp + 1).trim();
+if (!app || !category || !reason || !/^[A-Za-z0-9_:-]+$/.test(reason)) fail("invalid_classify");
+
+if (app === "personal") {
+  if (!PERSONAL_CATS.has(category)) fail("invalid_classify");
+  log("personal", category, reason);
+  process.exit(10);
+}
+
+const isWrite = APP_WRITE_CATS.has(category);
+if (!/^[A-Za-z][A-Za-z0-9 _-]*$/.test(app) || (!isWrite && !APP_READ_CATS.has(category))) {
+  fail("invalid_classify");
+}
+
+const tokArgs = ["token", "--app", app, "--owner", owner];
+if (isWrite) tokArgs.push("--write");
+if (repo) tokArgs.push("--repo", repo);
+
+const tokRes = runSub(tokArgs);
+if (!tokRes.ok) fail(tokRes.timedOut ? "token_timeout" : "token_failed");
+
+const tok = tokRes.stdout.replace(/\r?\n$/, "");
+if (!tok || /[\r\n\s]/.test(tok)) fail("invalid_token");
+
+log(app, category, reason);
+process.stdout.write(tok);
+' -- "$@" 2>/dev/null
+}
+
+_gh_route_exec() {
+  if [ -n "${GH_TOKEN:-}" ]; then
+    command gh "$@"
+    return $?
+  fi
+  local _gh_r_repo=""
+  local _gh_r_owner=""
+  local _gh_r_home="${HOME:-}"
+  local _gh_r_script=""
+  local _gh_r_tok=""
+  local _gh_r_rc=0
+  _gh_r_repo="$(_gh_route_resolve_repo "$@" || true)"
+  [ -n "$_gh_r_repo" ] || { command gh "$@"; return $?; }
+  case "$(_gh_flow_lower "${_gh_r_repo%%/*}")" in
+    praisezhu) _gh_r_owner="PraiseZhu" ;;
+    xindong) _gh_r_owner="xindong" ;;
+    *)
+      command gh "$@"
+      return $?
+      ;;
+  esac
+  if [ -z "$_gh_r_home" ]; then
+    _gh_route_log_error_sh "missing_home" "$_gh_r_owner" "$_gh_r_repo"
+    command gh "$@"
+    return $?
+  fi
+  _gh_r_script="$_gh_r_home/.claude/skills/approve-exec/scripts/gh-route.mjs"
+  if [ ! -f "$_gh_r_script" ]; then
+    _gh_route_log_error_sh "missing_script" "$_gh_r_owner" "$_gh_r_repo"
+    command gh "$@"
+    return $?
+  fi
+  if ! command -v node >/dev/null 2>&1; then
+    _gh_route_log_error_sh "node_missing" "$_gh_r_owner" "$_gh_r_repo"
+    command gh "$@"
+    return $?
+  fi
+  _gh_r_tok="$(_gh_route_resolve "$_gh_r_owner" "$_gh_r_repo" "$@")" || _gh_r_rc=$?
+  if [ "$_gh_r_rc" -eq 0 ] && [ -n "$_gh_r_tok" ]; then
+    GH_TOKEN="$_gh_r_tok" command gh "$@" || _gh_r_rc=$?
+    _gh_r_tok=""
+    return "$_gh_r_rc"
+  fi
+  _gh_r_tok=""
+  if [ "$_gh_r_rc" -ne 10 ] && [ "$_gh_r_rc" -ne 11 ]; then
+    _gh_route_log_error_sh "node_failed" "$_gh_r_owner" "$_gh_r_repo"
+  fi
+  command gh "$@"
+}
+
 gh() {
   if [ -n "${ZSH_VERSION:-}" ]; then
     emulate -L sh
@@ -574,5 +980,5 @@ gh() {
       '确实要跳过时，在命令前加 GH_BODY_GUARD_OVERRIDE=1（会留记录）。' >&2
     return 1
   fi
-  command gh "$@"
+  _gh_route_exec "$@"
 }
