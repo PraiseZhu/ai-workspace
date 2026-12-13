@@ -166,7 +166,28 @@ export const WINDOWS_BUNDLE_REPOS = [
     relPath: 'Claude/capabilities/source/tools/worktree-patrol',
     repoSlug: 'lethe',
   },
+  {
+    // New Mivo repo (2026-12-13, PraiseZhu/ai-workspace#217): lives under the xindong org, not PraiseZhu.
+    key: 'cindy-mivo-plugin',
+    relPath: 'Claude/projects/Project Cindy-Mivo-Plugin',
+    repoSlug: 'cindy-mivo-plugin',
+    owner: 'xindong',
+  },
 ];
+
+/** GitHub origin written into a fresh Windows clone; `owner` defaults to PraiseZhu. */
+export function windowsBundleOriginUrl(repo) {
+  return `https://github.com/${repo.owner || 'PraiseZhu'}/${repo.repoSlug}.git`;
+}
+
+/**
+ * Refs for `git bundle create`. When Windows already has a commit that main descends from, ship only the
+ * commits after it (`main ^<winHead>`); a whole-repo bundle of a large repo does not fit the upload timeout.
+ * Otherwise (fresh clone or unknown head) fall back to the full `HEAD main` bundle.
+ */
+export function windowsBundleRefs(winHead, winHeadIsAncestor) {
+  return /^[0-9a-f]{40}$/.test(winHead) && winHeadIsAncestor ? ['main', `^${winHead}`] : ['HEAD', 'main'];
+}
 
 // Non-Git subdirectories inside AI-Agent that carry personal governance/workflow habits
 export const WORKSPACE_DOC_SUBDIRS = [
@@ -1680,7 +1701,8 @@ for (const repo of repos) {
 process.stdout.write(JSON.stringify(out));
 `.trim();
 
-async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDir, repoSlug, scratchDir, dryRun) {
+async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDir, repo, scratchDir, dryRun) {
+  const { repoSlug } = repo;
   if (!existsSync(join(localRepoDir, '.git'))) return { action: 'missing-local' };
   const localHead = (await runLocalAsync('git', ['-C', localRepoDir, 'rev-parse', 'HEAD'])).stdout.trim();
   const winProbe = await winDev.ssh(
@@ -1693,9 +1715,14 @@ async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDi
   if (dryRun) return { action: 'would-bundle-sync', from: winHead, to: localHead };
 
   const bundleLocal = join(scratchDir, `${repoSlug}.bundle`);
-  const bRes = await runLocalAsync('git', ['-C', localRepoDir, 'bundle', 'create', bundleLocal, 'HEAD', 'main'], {
-    timeout: 45_000,
-  });
+  const winHeadIsAncestor =
+    /^[0-9a-f]{40}$/.test(winHead) &&
+    (await runLocalAsync('git', ['-C', localRepoDir, 'merge-base', '--is-ancestor', winHead, 'main'])).ok;
+  const bRes = await runLocalAsync(
+    'git',
+    ['-C', localRepoDir, 'bundle', 'create', bundleLocal, ...windowsBundleRefs(winHead, winHeadIsAncestor)],
+    { timeout: 45_000 },
+  );
   if (!bRes.ok) return { action: 'bundle-create-failed', error: bRes.stderr.trim() };
 
   const setup = await winDev.ssh(`mkdir -p "${winDev.winTmpBashDir}"`, { timeout: 10_000 });
@@ -1707,7 +1734,7 @@ async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDi
 
   const applyCommand =
     winHead === 'MISSING'
-      ? `mkdir -p "$(dirname "${winBashRepoDir}")" && git clone -b main "${winDev.winTmpBashDir}/${repoSlug}.bundle" "${winBashRepoDir}" && git -C "${winBashRepoDir}" remote set-url origin "https://github.com/PraiseZhu/${repoSlug}.git" && rm -f "${winDev.winTmpBashDir}/${repoSlug}.bundle"`
+      ? `mkdir -p "$(dirname "${winBashRepoDir}")" && git clone -b main "${winDev.winTmpBashDir}/${repoSlug}.bundle" "${winBashRepoDir}" && git -C "${winBashRepoDir}" remote set-url origin "${windowsBundleOriginUrl(repo)}" && rm -f "${winDev.winTmpBashDir}/${repoSlug}.bundle"`
       : `if [ -z "$(git -C "${winBashRepoDir}" status --porcelain)" ]; then git -C "${winBashRepoDir}" fetch "${winDev.winTmpBashDir}/${repoSlug}.bundle" main:refs/remotes/bundle/main && git -C "${winBashRepoDir}" checkout main && git -C "${winBashRepoDir}" merge --ff-only refs/remotes/bundle/main; else echo DIRTY; fi && rm -f "${winDev.winTmpBashDir}/${repoSlug}.bundle"`;
 
   const applyRes = await winDev.ssh(applyCommand, { timeout: 60_000 });
@@ -2505,7 +2532,7 @@ export async function runFleetSync({
           winDev,
           join(selfDev.aiAgentDir, repo.relPath),
           `${winDev.bashAiAgentDir}/${repo.relPath}`,
-          repo.repoSlug,
+          repo,
           scratchDir,
           dryRun,
         );
