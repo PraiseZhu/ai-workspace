@@ -3,7 +3,7 @@
 // its arguments, so the real gh (and GitHub) is never called.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -300,6 +300,14 @@ function createRouteSandbox(t, { routeMode = 'ok', originUrl = 'git@github.com:P
         '}',
         'if (MODE === "fail-classify" && argv[0] === "classify") process.exit(2);',
         'if (MODE === "fail-token" && argv[0] === "token") process.exit(2);',
+        'if (MODE === "garbage-classify" && argv[0] === "classify") {',
+        '  process.stdout.write("PraiseDEVIN garbage_write reason\\n");',
+        '  process.exit(0);',
+        '}',
+        'if (MODE === "flag-app-classify" && argv[0] === "classify") {',
+        '  process.stdout.write("--bad pr_read pr_view\\n");',
+        '  process.exit(0);',
+        '}',
         'if (MODE === "sleep10-token" && argv[0] === "token") {',
         '  await new Promise((r) => setTimeout(r, 10000));',
         '}',
@@ -619,5 +627,66 @@ for (const shellBin of getShellsToTest()) {
     assert.equal(readJsonl(bodyUrl.ghRecords)[0].token, FAKE_TOKENS.triageWrite);
     const tokCall = readJsonl(bodyUrl.routeCalls).find((c) => c[0] === 'token');
     assert.equal(tokCall[tokCall.indexOf('--repo') + 1], 'PraiseZhu/demo-app');
+  });
+
+  test(`[${shellBin}] #210 prereview regressions: invalid 3-token classify, unset HOME under set -u, and tightening log perms`, (t) => {
+    // 1. Semantically invalid 3-field classify output must fall back to personal without calling token.
+    for (const mode of ['garbage-classify', 'flag-app-classify']) {
+      const ctx = createRouteSandbox(t, { routeMode: mode });
+      const res = runRoute(shellBin, ctx, ghLine(['pr', 'view', '12']));
+      assert.equal(res.status, 0, `${mode}: ${res.stderr}`);
+      assert.equal(res.stderr, '');
+      assert.equal(readJsonl(ctx.ghRecords)[0].token, null, `${mode} must not inject GH_TOKEN`);
+      assert.equal(
+        readJsonl(ctx.routeCalls).some((c) => c[0] === 'token'),
+        false,
+        `${mode} must not invoke token`,
+      );
+      const log = readRouteLogEntries(ctx.fakeHome);
+      assert.equal(log.entries.length, 1);
+      assert.equal(log.entries[0].category, 'route_error');
+      assert.match(log.entries[0].reason, /route_error:invalid_classify/);
+    }
+
+    // 2. set -u with unset HOME must still fall back to personal cleanly (with and without GH_ROUTE_STATE_DIR).
+    const noHomeCtx = createRouteSandbox(t);
+    const customStateDir = join(noHomeCtx.sandbox, 'custom-state');
+    const noHomeRes = runRoute(shellBin, noHomeCtx, `set -eu\nunset HOME\n${ghLine(['pr', 'view', '12'])}`, {
+      extraEnv: { GH_ROUTE_STATE_DIR: customStateDir, FAKE_GH_EXIT: '4' },
+    });
+    assert.equal(noHomeRes.status, 4, `unset HOME under set -eu: ${noHomeRes.stderr}`);
+    assert.equal(noHomeRes.stderr, '');
+    assert.equal(readJsonl(noHomeCtx.ghRecords)[0].token, null);
+    const customFile = join(customStateDir, `route-${new Date().toISOString().slice(0, 10)}.jsonl`);
+    assert.equal(existsSync(customFile), true, 'missing_home should still log when GH_ROUTE_STATE_DIR is set');
+    assert.match(readFileSync(customFile, 'utf8'), /route_error:missing_home/);
+
+    const noHomeNoDirCtx = createRouteSandbox(t);
+    const noHomeNoDirRes = runRoute(
+      shellBin,
+      noHomeNoDirCtx,
+      `set -eu\nunset HOME GH_ROUTE_STATE_DIR\n${ghLine(['pr', 'view', '12'])}`,
+      { extraEnv: { FAKE_GH_EXIT: '6' } },
+    );
+    assert.equal(noHomeNoDirRes.status, 6, `unset HOME+GH_ROUTE_STATE_DIR: ${noHomeNoDirRes.stderr}`);
+    assert.equal(noHomeNoDirRes.stderr, '');
+    assert.equal(readJsonl(noHomeNoDirCtx.ghRecords)[0].token, null);
+
+    // 3. Pre-existing loose permissions (0755 dir, 0644 file) are tightened to 0700 / 0600 on both Node and shell paths.
+    if (process.platform !== 'win32') {
+      for (const routeMode of ['ok', 'missing']) {
+        const ctx = createRouteSandbox(t, { routeMode });
+        const dir = join(ctx.fakeHome, '.claude', 'state', 'gh-route');
+        const file = join(dir, `route-${new Date().toISOString().slice(0, 10)}.jsonl`);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(file, '');
+        chmodSync(dir, 0o755);
+        chmodSync(file, 0o644);
+        const res = runRoute(shellBin, ctx, ghLine(['pr', 'view', '12']));
+        assert.equal(res.status, 0, `${routeMode}: ${res.stderr}`);
+        assert.equal(statSync(dir).mode & 0o777, 0o700, `${routeMode} must tighten dir to 0700`);
+        assert.equal(statSync(file).mode & 0o777, 0o600, `${routeMode} must tighten file to 0600`);
+      }
+    }
   });
 }

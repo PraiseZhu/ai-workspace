@@ -771,7 +771,7 @@ _gh_route_json_escape() {
 
 _gh_route_log_error_sh() {
   # $1 = detail, $2 = owner, $3 = repo
-  local _dir="${GH_ROUTE_STATE_DIR:-$HOME/.claude/state/gh-route}"
+  local _dir="${GH_ROUTE_STATE_DIR:-}"
   local _day=""
   local _now=""
   local _host=""
@@ -779,6 +779,11 @@ _gh_route_log_error_sh() {
   local _owner_e=""
   local _repo_e=""
   local _host_e=""
+  local _file=""
+  if [ -z "$_dir" ]; then
+    [ -n "${HOME:-}" ] || return 0
+    _dir="$HOME/.claude/state/gh-route"
+  fi
   _day="$(command date -u +%Y-%m-%d 2>/dev/null)" || return 0
   _now="$(command date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || return 0
   _host="${HOSTNAME:-${COMPUTERNAME:-}}"
@@ -789,11 +794,14 @@ _gh_route_log_error_sh() {
   _owner_e="$(_gh_route_json_escape "$2")"
   _repo_e="$(_gh_route_json_escape "$3")"
   _host_e="$(_gh_route_json_escape "$_host")"
+  _file="$_dir/route-${_day}.jsonl"
   (
     umask 077
     command mkdir -p "$_dir" 2>/dev/null || exit 0
+    command chmod 700 "$_dir" 2>/dev/null || true
     printf '{"time":"%s","app":"personal","category":"route_error","reason":"%s","owner":"%s","repo":"%s","host":"%s"}\n' \
-      "$_now" "$_reason" "$_owner_e" "$_repo_e" "$_host_e" >> "$_dir/route-${_day}.jsonl" 2>/dev/null
+      "$_now" "$_reason" "$_owner_e" "$_repo_e" "$_host_e" >> "$_file" 2>/dev/null
+    command chmod 600 "$_file" 2>/dev/null || true
   ) || true
 }
 
@@ -802,7 +810,7 @@ _gh_route_log_error_sh() {
 _gh_route_resolve() {
   MSYS_NO_PATHCONV=1 command node -e '
 const { spawnSync } = require("node:child_process");
-const { appendFileSync, mkdirSync } = require("node:fs");
+const { appendFileSync, chmodSync, mkdirSync } = require("node:fs");
 const { homedir, hostname } = require("node:os");
 const { join } = require("node:path");
 
@@ -822,13 +830,23 @@ const script = join(home, ".claude", "skills", "approve-exec", "scripts", "gh-ro
 const stateDir = normPath(process.env.GH_ROUTE_STATE_DIR) || join(home, ".claude", "state", "gh-route");
 const host = process.env.HOSTNAME || process.env.COMPUTERNAME || hostname();
 const deadline = Date.now() + 5000;
+const APP_READ_CATS = new Set(["read", "pr_read", "issue", "checks", "actions"]);
+const APP_WRITE_CATS = new Set(["pr_write", "issue_write"]);
+const PERSONAL_CATS = new Set(["identity", "write", "unknown", ...APP_READ_CATS, ...APP_WRITE_CATS]);
 
 function log(app, category, reason) {
   try {
     mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") {
+      try { chmodSync(stateDir, 0o700); } catch {}
+    }
     const now = new Date().toISOString();
+    const logFile = join(stateDir, `route-${now.slice(0, 10)}.jsonl`);
     const entry = { time: now, app, category, reason, owner, repo, host };
-    appendFileSync(join(stateDir, `route-${now.slice(0, 10)}.jsonl`), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    appendFileSync(logFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    if (process.platform !== "win32") {
+      try { chmodSync(logFile, 0o600); } catch {}
+    }
   } catch {}
 }
 
@@ -862,15 +880,21 @@ if (!line || /[\r\n]/.test(line) || lastSp <= 0 || prevSp <= 0) fail("invalid_cl
 const app = line.slice(0, prevSp).trim();
 const category = line.slice(prevSp + 1, lastSp).trim();
 const reason = line.slice(lastSp + 1).trim();
-if (!app || !category || !reason) fail("invalid_classify");
+if (!app || !category || !reason || !/^[A-Za-z0-9_:-]+$/.test(reason)) fail("invalid_classify");
 
 if (app === "personal") {
+  if (!PERSONAL_CATS.has(category)) fail("invalid_classify");
   log("personal", category, reason);
   process.exit(10);
 }
 
+const isWrite = APP_WRITE_CATS.has(category);
+if (!/^[A-Za-z][A-Za-z0-9 _-]*$/.test(app) || (!isWrite && !APP_READ_CATS.has(category))) {
+  fail("invalid_classify");
+}
+
 const tokArgs = ["token", "--app", app, "--owner", owner];
-if (category.endsWith("_write")) tokArgs.push("--write");
+if (isWrite) tokArgs.push("--write");
 if (repo) tokArgs.push("--repo", repo);
 
 const tokRes = runSub(tokArgs);
@@ -891,7 +915,8 @@ _gh_route_exec() {
   fi
   local _gh_r_repo=""
   local _gh_r_owner=""
-  local _gh_r_script="$HOME/.claude/skills/approve-exec/scripts/gh-route.mjs"
+  local _gh_r_home="${HOME:-}"
+  local _gh_r_script=""
   local _gh_r_tok=""
   local _gh_r_rc=0
   _gh_r_repo="$(_gh_route_resolve_repo "$@" || true)"
@@ -904,6 +929,12 @@ _gh_route_exec() {
       return $?
       ;;
   esac
+  if [ -z "$_gh_r_home" ]; then
+    _gh_route_log_error_sh "missing_home" "$_gh_r_owner" "$_gh_r_repo"
+    command gh "$@"
+    return $?
+  fi
+  _gh_r_script="$_gh_r_home/.claude/skills/approve-exec/scripts/gh-route.mjs"
   if [ ! -f "$_gh_r_script" ]; then
     _gh_route_log_error_sh "missing_script" "$_gh_r_owner" "$_gh_r_repo"
     command gh "$@"
