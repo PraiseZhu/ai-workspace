@@ -219,7 +219,7 @@ function makeRestrictedBinDir(baseDir, name, tools) {
 }
 
 test('P1 regression: gh-app.sh and standalone eod-gitlab-common.sh time out even without timeout/gtimeout (python3, node, and pure POSIX watchdog)', (t) => {
-  const baseTools = ['bash', 'sh', 'git', 'jq', 'grep', 'dirname', 'readlink', 'sleep', 'pkill', 'rm'];
+  const baseTools = ['bash', 'sh', 'git', 'jq', 'grep', 'dirname', 'readlink', 'sleep', 'pkill', 'pgrep', 'rm'];
 
   for (const [label, extraTools, standaloneCopy] of [
     ['helper with python3 only (no timeout/gtimeout)', ['python3'], false],
@@ -251,6 +251,137 @@ test('P1 regression: gh-app.sh and standalone eod-gitlab-common.sh time out even
     assert.equal(JSON.parse(res.stdout)[0].number, 42, `${label}: stdout=${res.stdout}`);
     assert.equal(res.stderr.trim(), 'gh_app_error', `${label}: stderr=${res.stderr}`);
     assert.equal(readLines(ctx.appLog).length, 1, `${label}: appLog`);
+    assert.equal(readLines(ctx.ghLog).length, 1, `${label}: ghLog`);
+  }
+});
+
+test('R2-P1 regression: parent exiting on SIGTERM while descendant ignores SIGTERM and holds stdout never hangs', (t) => {
+  const pyReal = spawnSync('python3', ['-c', 'import os, sys; print(os.path.realpath(sys.executable))'], { encoding: 'utf8' });
+  assert.equal(pyReal.status, 0, pyReal.stderr);
+  const pyBin = pyReal.stdout.trim();
+  const baseTools = ['bash', 'sh', 'git', 'jq', 'grep', 'dirname', 'readlink', 'sleep', 'pkill', 'pgrep', 'rm'];
+
+  for (const [label, extraTools, standaloneCopy] of [
+    ['python3 timeout kills SIGTERM-ignoring child', ['python3'], false],
+    ['node timeout kills SIGTERM-ignoring child', ['node'], false],
+    ['pure POSIX watchdog kills SIGTERM-ignoring child', [], false],
+    ['standalone eod pure POSIX watchdog kills SIGTERM-ignoring child', [], true],
+  ]) {
+    const ctx = setupEodSandbox(t, { installGhApp: true, ghAppMode: 'ok' });
+    const ghAppPath = join(ctx.fakeHome, '.claude', 'skills', 'approve-exec', 'scripts', 'bin', 'gh-app');
+    // Parent spawns a child that ignores SIGTERM and sleeps 8s while holding stdout, then parent exits immediately on SIGTERM.
+    writeFileSync(
+      ghAppPath,
+      [
+        `#!${pyBin}`,
+        'import os, signal, subprocess, sys, time',
+        `with open(${JSON.stringify(ctx.appLog)}, "a") as f: f.write(" ".join(sys.argv[1:]) + "\\n")`,
+        `child = subprocess.Popen([${JSON.stringify(pyBin)}, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(8)"])`,
+        'signal.signal(signal.SIGTERM, lambda s, f: os._exit(143))',
+        'time.sleep(8)',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+
+    const restrictedBin = makeRestrictedBinDir(ctx.dir, 'restricted-bin', [...baseTools, ...extraTools]);
+    let scriptPath = EOD_COMMON;
+    const extraEnv = {
+      PATH: `${ctx.binDir}${delimiter}${restrictedBin}`,
+      GH_APP_TIMEOUT_SEC: '1',
+    };
+    if (standaloneCopy) {
+      const isolatedDir = join(ctx.dir, 'isolated');
+      mkdirSync(isolatedDir, { recursive: true });
+      scriptPath = join(isolatedDir, 'eod-gitlab-common.sh');
+      copyFileSync(EOD_COMMON, scriptPath);
+      extraEnv.EOD_SOURCE_ROOT = join(ctx.dir, 'nonexistent-source');
+      extraEnv.EOD_PROJECTS_ROOT = join(ctx.dir, 'nonexistent-projects');
+    }
+
+    const start = Date.now();
+    const res = runEodOpenMrs(ctx, { scriptPath, extraEnv });
+    const elapsed = Date.now() - start;
+    assert.equal(res.status, 0, `${label}: stderr=${res.stderr}`);
+    assert.ok(elapsed < 5000, `${label}: hung waiting on SIGTERM-ignoring child (${elapsed}ms)`);
+    assert.equal(JSON.parse(res.stdout)[0].number, 42, `${label}: stdout=${res.stdout}`);
+    assert.equal(res.stderr.trim(), 'gh_app_error', `${label}: stderr=${res.stderr}`);
+    assert.equal(readLines(ctx.appLog).length, 1, `${label}: appLog`);
+    assert.equal(readLines(ctx.ghLog).length, 1, `${label}: ghLog`);
+  }
+
+  // Also test Python direct path (scripts/gates/lib/gh_app.py) with a SIGTERM-ignoring descendant.
+  const pyCtx = setupEodSandbox(t, { installGhApp: true, ghAppMode: 'ok' });
+  const pyGhApp = join(pyCtx.fakeHome, '.claude', 'skills', 'approve-exec', 'scripts', 'bin', 'gh-app');
+  writeFileSync(
+    pyGhApp,
+    [
+      `#!${pyBin}`,
+      'import os, signal, subprocess, sys, time',
+      `with open(${JSON.stringify(pyCtx.appLog)}, "a") as f: f.write(" ".join(sys.argv[1:]) + "\\n")`,
+      `subprocess.Popen([${JSON.stringify(pyBin)}, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(8)"])`,
+      'signal.signal(signal.SIGTERM, lambda s, f: os._exit(143))',
+      'time.sleep(8)',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  const pyStart = Date.now();
+  const pyRes = spawnSync(
+    'python3',
+    ['-B', '-c', 'import sys; sys.path.insert(0, "scripts/gates/lib"); from gh_app import run_gh; r = run_gh(["pr", "list"]); print(r.stdout.strip())'],
+    {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: pyCtx.fakeHome,
+        USERPROFILE: pyCtx.fakeHome,
+        PATH: `${pyCtx.binDir}${delimiter}${process.env.PATH || ''}`,
+        GH_APP_TIMEOUT_SEC: '1',
+      },
+      timeout: 10_000,
+    },
+  );
+  const pyElapsed = Date.now() - pyStart;
+  assert.equal(pyRes.status, 0, `gh_app.py: stderr=${pyRes.stderr}`);
+  assert.ok(pyElapsed < 5000, `gh_app.py hung waiting on SIGTERM-ignoring child (${pyElapsed}ms)`);
+  assert.equal(JSON.parse(pyRes.stdout)[0].number, 42);
+  assert.equal(pyRes.stderr.trim(), 'gh_app_error');
+  assert.equal(readLines(pyCtx.appLog).length, 1);
+  assert.equal(readLines(pyCtx.ghLog).length, 1);
+});
+
+test('R2-P2 regression: invalid GH_APP_TIMEOUT_SEC falls back safely instead of disabling watchdog', (t) => {
+  const baseTools = ['bash', 'sh', 'git', 'jq', 'grep', 'dirname', 'readlink', 'sleep', 'pkill', 'pgrep', 'rm'];
+  for (const [label, standaloneCopy] of [
+    ['gh-app.sh pure POSIX watchdog with bogus GH_APP_TIMEOUT_SEC', false],
+    ['standalone eod pure POSIX watchdog with bogus GH_APP_TIMEOUT_SEC', true],
+  ]) {
+    const ctx = setupEodSandbox(t, { installGhApp: true, ghAppMode: 'hang' });
+    const restrictedBin = makeRestrictedBinDir(ctx.dir, 'restricted-bin', baseTools);
+    let scriptPath = EOD_COMMON;
+    const extraEnv = {
+      PATH: `${ctx.binDir}${delimiter}${restrictedBin}`,
+      GH_APP_TIMEOUT_SEC: 'bogus',
+      _GH_APP_DEFAULT_TIMEOUT_SEC: '1',
+    };
+    if (standaloneCopy) {
+      const isolatedDir = join(ctx.dir, 'isolated');
+      mkdirSync(isolatedDir, { recursive: true });
+      scriptPath = join(isolatedDir, 'eod-gitlab-common.sh');
+      copyFileSync(EOD_COMMON, scriptPath);
+      extraEnv.EOD_SOURCE_ROOT = join(ctx.dir, 'nonexistent-source');
+      extraEnv.EOD_PROJECTS_ROOT = join(ctx.dir, 'nonexistent-projects');
+    }
+
+    const start = Date.now();
+    const res = runEodOpenMrs(ctx, { scriptPath, extraEnv });
+    const elapsed = Date.now() - start;
+    assert.equal(res.status, 0, `${label}: stderr=${res.stderr}`);
+    assert.ok(elapsed < 4000, `${label}: bogus timeout disabled watchdog (${elapsed}ms)`);
+    assert.equal(JSON.parse(res.stdout)[0].number, 42, `${label}: stdout=${res.stdout}`);
+    assert.equal(res.stderr.trim(), 'gh_app_error', `${label}: stderr=${res.stderr}`);
     assert.equal(readLines(ctx.ghLog).length, 1, `${label}: ghLog`);
   }
 });

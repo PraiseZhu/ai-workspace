@@ -159,15 +159,33 @@ _eod_load_gh_app() {
       printf 'gh_app_missing\n' >&2
     fi
   }
+  _gh_app_parse_timeout() {
+    local raw="${1:-}" fallback="${2:-60}"
+    case "$fallback" in ''|*[!0-9.]*|*.*.*) fallback=60 ;; esac
+    case "$fallback" in .|0|0.*) case "$fallback" in *[1-9]*) ;; *) fallback=60 ;; esac ;; esac
+    case "$raw" in ''|*[!0-9.]*|*.*.*) printf '%s\n' "$fallback"; return 0 ;; esac
+    case "$raw" in .|0|0.*) case "$raw" in *[1-9]*) ;; *) printf '%s\n' "$fallback"; return 0 ;; esac ;; esac
+    printf '%s\n' "$raw"
+  }
+  _gh_app_collect_descendants() {
+    local pid="$1" kids="" kid=""
+    command -v pgrep >/dev/null 2>&1 || return 0
+    kids="$(pgrep -P "$pid" 2>/dev/null || true)"
+    for kid in $kids; do
+      printf '%s\n' "$kid"
+      _gh_app_collect_descendants "$kid"
+    done
+  }
   _gh_app_exec_bin() {
     local bin="$1"
     shift
-    local timeout_sec="${GH_APP_TIMEOUT_SEC:-60}"
+    local timeout_sec=""
+    timeout_sec="$(_gh_app_parse_timeout "${GH_APP_TIMEOUT_SEC:-}" "${_GH_APP_DEFAULT_TIMEOUT_SEC:-60}")"
     if command -v timeout >/dev/null 2>&1; then
-      timeout "$timeout_sec" "$bin" "$@"
+      timeout -k 1 "$timeout_sec" "$bin" "$@"
       return $?
     elif command -v gtimeout >/dev/null 2>&1; then
-      gtimeout "$timeout_sec" "$bin" "$@"
+      gtimeout -k 1 "$timeout_sec" "$bin" "$@"
       return $?
     elif command -v python3 >/dev/null 2>&1; then
       python3 -c '
@@ -177,16 +195,22 @@ p = subprocess.Popen(sys.argv[2:], start_new_session=True)
 try:
     sys.exit(p.wait(timeout=t))
 except subprocess.TimeoutExpired:
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(p.pid, sig)
-        except OSError:
-            p.terminate() if sig == signal.SIGTERM else p.kill()
-        try:
-            p.wait(timeout=1)
-            break
-        except subprocess.TimeoutExpired:
-            pass
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except OSError:
+        p.terminate()
+    try:
+        p.wait(timeout=0.2)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        p.kill()
+    try:
+        p.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        pass
     sys.exit(124)
 ' "$timeout_sec" "$bin" "$@"
       return $?
@@ -196,18 +220,23 @@ const { spawn } = require("node:child_process");
 const ms = Math.max(1, Math.round(Number(process.argv[1]) * 1000));
 const child = spawn(process.argv[2], process.argv.slice(3), { stdio: "inherit", detached: true });
 let timedOut = false;
+const killGroup = (sig) => {
+  try { process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch {} }
+};
 const timer = setTimeout(() => {
   timedOut = true;
-  try { process.kill(-child.pid, "SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch {} }
-  setTimeout(() => {
-    try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} }
-  }, 500).unref();
+  killGroup("SIGTERM");
+  setTimeout(() => killGroup("SIGKILL"), 200).unref();
 }, ms);
 timer.unref();
 child.on("error", () => process.exit(127));
 child.on("exit", (code, sig) => {
   clearTimeout(timer);
-  process.exit(timedOut ? 124 : (code ?? (sig ? 128 : 1)));
+  if (timedOut) {
+    killGroup("SIGKILL");
+    process.exit(124);
+  }
+  process.exit(code ?? (sig ? 128 : 1));
 });
 ' "$timeout_sec" "$bin" "$@"
       return $?
@@ -224,14 +253,23 @@ child.on("exit", (code, sig) => {
       trap 'kill "$_sp" 2>/dev/null || true; exit 0' TERM INT
       wait "$_sp" 2>/dev/null || exit 0
       : > "$timed_out_file"
+      _desc="$(_gh_app_collect_descendants "$child_pid")"
+      for _p in $_desc; do kill -TERM "$_p" 2>/dev/null || true; done
       pkill -TERM -P "$child_pid" 2>/dev/null || true
       kill -TERM "$child_pid" 2>/dev/null || true
-      sleep 1 2>/dev/null || true
+      sleep 0.2 2>/dev/null || sleep 1 2>/dev/null || true
+      _desc2="$(_gh_app_collect_descendants "$child_pid")"
+      for _p in $_desc $_desc2; do kill -KILL "$_p" 2>/dev/null || true; done
       pkill -KILL -P "$child_pid" 2>/dev/null || true
       kill -KILL "$child_pid" 2>/dev/null || true
     ) &
     wd_pid=$!
     wait "$child_pid" 2>/dev/null || rc=$?
+    if [ -e "$timed_out_file" ]; then
+      wait "$wd_pid" 2>/dev/null || true
+      rm -f "$timed_out_file" 2>/dev/null || true
+      return 124
+    fi
     kill "$wd_pid" 2>/dev/null || true
     wait "$wd_pid" 2>/dev/null || true
     if [ -e "$timed_out_file" ]; then

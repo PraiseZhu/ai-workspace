@@ -115,20 +115,28 @@ def run_gh(args, *, check=False, timeout=60, env=None):
                 if proc.returncode == 0:
                     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
             except subprocess.TimeoutExpired:
-                for sig in (signal.SIGTERM, signal.SIGKILL):
-                    try:
-                        os.killpg(proc.pid, sig)
-                    except OSError:
-                        proc.terminate() if sig == signal.SIGTERM else proc.kill()
-                    try:
-                        proc.wait(timeout=1)
-                        break
-                    except subprocess.TimeoutExpired:
-                        pass
                 try:
-                    proc.communicate(timeout=1)
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except OSError:
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=0.2)
                 except subprocess.TimeoutExpired:
                     pass
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    proc.kill()
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
         else:
             res = subprocess.run(
                 cmd,
