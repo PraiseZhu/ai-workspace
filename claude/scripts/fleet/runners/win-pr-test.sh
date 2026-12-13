@@ -12,7 +12,7 @@
 # 退出码：测试命令本身的退出码（0 为通过）；2 参数错误；3 快照包不可读；4 排队超时。
 set -euo pipefail
 
-export PATH="/c/Program Files/Git/bin:/c/Program Files/Git/usr/bin:/c/Program Files/nodejs:/c/Program Files/GitHub CLI:$HOME/AppData/Local/Microsoft/WinGet/Links:$PATH"
+export PATH="/c/Program Files/Git/bin:/c/Program Files/Git/usr/bin:/c/Program Files/nodejs:/c/Program Files/GitHub CLI:$HOME/AppData/Local/Microsoft/WinGet/Links:$HOME/.local/bin:$PATH"
 # 纳入本机真实 Python 3（避开 WindowsApps 商店占位程序）
 for py_dir in "$HOME"/AppData/Local/Programs/Python/Python3* /c/Python3*; do
   if [ -x "$py_dir/python.exe" ]; then
@@ -130,6 +130,10 @@ if [ "${1:-}" = --repo ]; then
         echo "[win-pr-test] 缺少 mise：测试账号的 PATH 中找不到 mise" >&2
         exit 3
       fi
+      if ! command -v agent-secret >/dev/null 2>&1; then
+        echo "[win-pr-test] 缺少 agent-secret：装新仓私有依赖要用它临时注入 GITHUB_PACKAGES_READ_TOKEN" >&2
+        exit 3
+      fi
       ;;
     *) echo "不支持的 --repo：${2:-空}" >&2; exit 2 ;;
   esac
@@ -201,8 +205,15 @@ if [ "$NEW_MIVO" -eq 1 ]; then
     echo "[win-pr-test] 缺少 mise.toml 指定的 Node，请先为测试账号准备好运行环境" >&2
     exit 3
   fi
-  echo "[win-pr-test] 安装依赖（mise run install:canvas）"
-  timeout 600 mise run install:canvas
+  # 私有包 @xindong/* 在 GitHub Packages：令牌只在装依赖这一步经 agent-secret 临时注入，不落地、不进测试步骤。
+  # npm 配置只写环境变量引用，放在本次临时目录，结束随 WORK_DIR 删除。
+  # agent-secret 直接启动 mise，中间不经 bash：Windows 上它找到的 bash 收不到注入的环境变量（2026-12-13 实测）。
+  npmrc="$WORK_DIR/npmrc-github-packages"
+  # shellcheck disable=SC2016 # 写入字面量，由 npm 读取时展开
+  printf '%s\n' '@xindong:registry=https://npm.pkg.github.com' '//npm.pkg.github.com/:_authToken=${GITHUB_PACKAGES_READ_TOKEN}' > "$npmrc"
+  npmrc="$(cygpath -m "$npmrc" 2>/dev/null || printf '%s' "$npmrc")"
+  echo "[win-pr-test] 安装依赖（mise run install:canvas，私有包令牌经 agent-secret 临时注入）"
+  NPM_CONFIG_USERCONFIG="$npmrc" timeout 600 agent-secret run GITHUB_PACKAGES_READ_TOKEN -- mise run install:canvas
 elif [ -f package-lock.json ]; then
   echo "[win-pr-test] 安装依赖（npm ci）"
   timeout 600 npm ci --prefer-offline --no-audit --no-fund
