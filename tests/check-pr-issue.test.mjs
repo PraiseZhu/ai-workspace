@@ -2,9 +2,9 @@
 // 全部用 --file 读本地正文，不调 gh。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -85,4 +85,128 @@ test('trigger words outside 目标 and 范围 do not require the section', () =>
 test('the template example still passes', () => {
   const res = check(EXAMPLE);
   assert.equal(res.status, 0, res.stderr);
+});
+
+// PraiseZhu/ai-workspace#209：不带 --file 时经 gh-app 调 GitHub，缺 gh-app 或出错退回 gh，GH_TOKEN 透传且不泄露令牌。
+const POSIX_SH = ['', 'bin', 'sh'].join('/');
+const FAKE_TOKEN = 'ghs_FAKE_APP_TOKEN_CHECK_ISSUE_112233';
+
+function setupGhSandbox(t, { installGhApp = true, ghAppMode = 'ok' } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'check-pr-issue-ghapp-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fakeHome = join(dir, 'home');
+  const binDir = join(dir, 'bin');
+  mkdirSync(fakeHome, { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  const appLog = join(dir, 'gh-app.log');
+  const ghLog = join(dir, 'gh.log');
+  const issueJson = join(dir, 'issue.json');
+  writeFileSync(issueJson, JSON.stringify({ state: 'OPEN', body: readFileSync(EXAMPLE, 'utf8') }));
+
+  writeFileSync(
+    join(binDir, 'gh'),
+    [
+      `#!${POSIX_SH}`,
+      `printf '%s|%s\\n' "\${GH_TOKEN:-}" "$*" >> "${ghLog}"`,
+      `cat "${issueJson}"`,
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+
+  if (installGhApp) {
+    const ghAppDir = join(fakeHome, '.claude', 'skills', 'approve-exec', 'scripts', 'bin');
+    mkdirSync(ghAppDir, { recursive: true });
+    const ghAppPath = join(ghAppDir, 'gh-app');
+    if (ghAppMode === 'ok') {
+      writeFileSync(
+        ghAppPath,
+        [
+          `#!${POSIX_SH}`,
+          `printf '%s\\n' "$*" >> "${appLog}"`,
+          `cat "${issueJson}"`,
+          '',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+    } else if (ghAppMode === 'error') {
+      writeFileSync(
+        ghAppPath,
+        [
+          `#!${POSIX_SH}`,
+          `printf '%s\\n' "$*" >> "${appLog}"`,
+          `printf 'gh-route: token error %s\\n' "${FAKE_TOKEN}" >&2`,
+          'exit 2',
+          '',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+    }
+  }
+  return { dir, fakeHome, binDir, appLog, ghLog };
+}
+
+function readLogLines(filePath) {
+  return existsSync(filePath) ? readFileSync(filePath, 'utf8').trim().split('\n').filter(Boolean) : [];
+}
+
+function runRemoteCheck(ctx, extraEnv = {}, scriptPath = SCRIPT) {
+  const env = {
+    ...process.env,
+    HOME: ctx.fakeHome,
+    USERPROFILE: ctx.fakeHome,
+    PATH: `${ctx.binDir}${delimiter}${process.env.PATH || ''}`,
+    ...extraEnv,
+  };
+  if (!('GH_TOKEN' in extraEnv)) delete env.GH_TOKEN;
+  const res = spawnSync('bash', [scriptPath, 'PraiseZhu/demo#12'], { encoding: 'utf8', env });
+  assert.ifError(res.error);
+  return res;
+}
+
+test('SC1 & SC3: check-pr-issue.sh calls gh-app when installed (including via symlink) and never leaks tokens', (t) => {
+  const ctx = setupGhSandbox(t, { installGhApp: true });
+  const runtimeDir = join(ctx.dir, 'runtime');
+  mkdirSync(runtimeDir, { recursive: true });
+  const linkedScript = join(runtimeDir, 'check-pr-issue.sh');
+  symlinkSync(SCRIPT, linkedScript);
+
+  const res = runRemoteCheck(ctx, {}, linkedScript);
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.stderr, '');
+  assert.match(res.stdout, /^ok: PraiseZhu\/demo#12/);
+  assert.equal(readLogLines(ctx.appLog).length, 1);
+  assert.match(readLogLines(ctx.appLog)[0], /^issue view 12 -R PraiseZhu\/demo /);
+  assert.equal(readLogLines(ctx.ghLog).length, 0);
+  assert.ok(!res.stdout.includes(FAKE_TOKEN) && !res.stderr.includes(FAKE_TOKEN));
+});
+
+test('SC1 & SC3: check-pr-issue.sh falls back to gh with exactly one gh_app_missing line when absent', (t) => {
+  const ctx = setupGhSandbox(t, { installGhApp: false });
+  const res = runRemoteCheck(ctx);
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.stderr.trim(), 'gh_app_missing');
+  assert.equal(readLogLines(ctx.ghLog).length, 1);
+});
+
+test('SC1 & SC3: check-pr-issue.sh calls gh directly when GH_TOKEN is set and does not leak token', (t) => {
+  const ctx = setupGhSandbox(t, { installGhApp: true });
+  const res = runRemoteCheck(ctx, { GH_TOKEN: FAKE_TOKEN });
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.stderr, '');
+  assert.equal(readLogLines(ctx.appLog).length, 0);
+  const ghCalls = readLogLines(ctx.ghLog);
+  assert.equal(ghCalls.length, 1);
+  assert.ok(ghCalls[0].startsWith(`${FAKE_TOKEN}|issue view 12 `));
+  assert.ok(!res.stdout.includes(FAKE_TOKEN) && !res.stderr.includes(FAKE_TOKEN));
+});
+
+test('SC1 & SC3: check-pr-issue.sh falls back to gh when gh-app errors without leaking token', (t) => {
+  const ctx = setupGhSandbox(t, { installGhApp: true, ghAppMode: 'error' });
+  const res = runRemoteCheck(ctx);
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.stderr.trim(), 'gh_app_error');
+  assert.equal(readLogLines(ctx.appLog).length, 1);
+  assert.equal(readLogLines(ctx.ghLog).length, 1);
+  assert.ok(!res.stdout.includes(FAKE_TOKEN) && !res.stderr.includes(FAKE_TOKEN));
 });

@@ -15,9 +15,20 @@ make-pr-body.sh 和 check-pr-body.sh 都调这里：
 """
 from datetime import datetime
 import json
+import os
 import re
 import subprocess
 import sys
+
+_LIB_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib")
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)
+_PREV_DONT_WRITE_BYTECODE = sys.dont_write_bytecode
+sys.dont_write_bytecode = True
+try:
+    from gh_app import run_gh
+finally:
+    sys.dont_write_bytecode = _PREV_DONT_WRITE_BYTECODE
 
 REF_RE = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]+)$")
 SC_LINE_RE = re.compile(r"^\s*[-*]\s*(?:\[[ xX]\])?\s*(?:\*\*)?(SC([0-9]+)\b.*)$")
@@ -104,9 +115,9 @@ def parse_ref(ref, what):
 def gh_view(kind, ref, fields):
     repo, num = parse_ref(ref, "issue " if kind == "issue" else "PR ")
     try:
-        out = subprocess.run(["gh", kind, "view", num, "-R", repo, "--json", fields], capture_output=True, text=True, check=True).stdout
+        out = run_gh([kind, "view", num, "-R", repo, "--json", fields], check=True).stdout
         return json.loads(out)
-    except (subprocess.CalledProcessError, FileNotFoundError, ValueError):
+    except (subprocess.SubprocessError, OSError, ValueError):
         fail(f"读不到 {kind} {ref}（不存在、无权限或 gh 不可用）")
 
 
@@ -359,12 +370,11 @@ def github_timestamp(value):
 
 def rollout_merged_at():
     try:
-        result = subprocess.run(["gh", "api", "graphql", "-f", f"query={ROLLOUT_QUERY}"],
-                                capture_output=True, text=True, check=True)
+        result = run_gh(["api", "graphql", "-f", f"query={ROLLOUT_QUERY}"], check=True)
         nodes = json.loads(result.stdout)["data"]["repository"]["issue"]["closedByPullRequestsReferences"]["nodes"]
         merged = [github_timestamp(node["mergedAt"]) for node in nodes
                   if node["mergedAt"] and node["repository"]["nameWithOwner"] == ROLLOUT_REPO]
-    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return None
     return merged[0] if len(merged) == 1 else None
 

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { delimiter, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { delimiter, join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 
 const issue = 'example-org/demo-app#12';
@@ -310,4 +311,166 @@ test('the evidence placement rule keeps command output out of the first paragrap
   for (const separator of ['\n\n', '\n```text\n']) {
     assert.equal(findJargon(extractFirstParagraph(conclusion + separator + evidence)).length, 0);
   }
+});
+
+// PraiseZhu/ai-workspace#209：pr-body.py（check-pr-body.sh / make-pr-body.sh）经 gh-app 调 GitHub。
+const POSIX_SH = ['', 'bin', 'sh'].join('/');
+const FAKE_PR_BODY_TOKEN = 'ghs_FAKE_APP_TOKEN_PR_BODY_556677';
+const ISSUE_TEXT = readFileSync(issueFile, 'utf8');
+
+function setupPrBodyGhSandbox(t, { installGhApp = true, ghAppMode = 'ok' } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'pr-body-ghapp-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fakeHome = join(dir, 'home');
+  const binDir = join(dir, 'bin');
+  mkdirSync(fakeHome, { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  const appLog = join(dir, 'gh-app.log');
+  const ghLog = join(dir, 'gh.log');
+  const prJson = join(dir, 'pr.json');
+  const issueJson = join(dir, 'issue.json');
+  const rolloutJson = join(dir, 'rollout.json');
+  writeFileSync(prJson, JSON.stringify({ body: example, createdAt: afterCutoff }));
+  writeFileSync(issueJson, JSON.stringify({ body: ISSUE_TEXT }));
+  writeFileSync(rolloutJson, JSON.stringify({
+    data: { repository: { issue: { closedByPullRequestsReferences: { nodes: [{ mergedAt: cutoff, repository: { nameWithOwner: 'PraiseZhu/ai-workspace' } }] } } } },
+  }));
+
+  const handlerLines = [
+    'case "$1 $2" in',
+    `  'pr view') cat "${prJson}" ;;`,
+    `  'issue view') cat "${issueJson}" ;;`,
+    `  'api graphql') cat "${rolloutJson}" ;;`,
+    '  *) exit 99 ;;',
+    'esac',
+  ];
+
+  writeFileSync(
+    join(binDir, 'gh'),
+    [
+      `#!${POSIX_SH}`,
+      `printf '%s|%s %s\\n' "\${GH_TOKEN:-}" "$1" "$2" >> "${ghLog}"`,
+      ...handlerLines,
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+
+  if (installGhApp) {
+    const ghAppDir = join(fakeHome, '.claude', 'skills', 'approve-exec', 'scripts', 'bin');
+    mkdirSync(ghAppDir, { recursive: true });
+    const ghAppPath = join(ghAppDir, 'gh-app');
+    if (ghAppMode === 'ok') {
+      writeFileSync(
+        ghAppPath,
+        [
+          `#!${POSIX_SH}`,
+          `printf '%s %s\\n' "$1" "$2" >> "${appLog}"`,
+          ...handlerLines,
+          '',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+    } else if (ghAppMode === 'error') {
+      writeFileSync(
+        ghAppPath,
+        [
+          `#!${POSIX_SH}`,
+          `printf '%s %s\\n' "$1" "$2" >> "${appLog}"`,
+          `printf 'gh-route: error %s\\n' "${FAKE_PR_BODY_TOKEN}" >&2`,
+          'exit 2',
+          '',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+    }
+  }
+  return { dir, fakeHome, binDir, appLog, ghLog };
+}
+
+function readLogLines(filePath) {
+  return existsSync(filePath) ? readFileSync(filePath, 'utf8').trim().split('\n').filter(Boolean) : [];
+}
+
+function runPrBodyScript(ctx, scriptPath, scriptArgs, extraEnv = {}) {
+  const env = {
+    ...process.env,
+    HOME: ctx.fakeHome,
+    USERPROFILE: ctx.fakeHome,
+    PATH: `${ctx.binDir}${delimiter}${process.env.PATH || ''}`,
+    ...extraEnv,
+  };
+  if (!('GH_TOKEN' in extraEnv)) delete env.GH_TOKEN;
+  const res = spawnSync('bash', [scriptPath, ...scriptArgs], { encoding: 'utf8', env });
+  assert.ifError(res.error);
+  return res;
+}
+
+test('SC1 & SC3: check-pr-body.sh and make-pr-body.sh route all GitHub calls through gh-app (including via symlink)', (t) => {
+  const ctx = setupPrBodyGhSandbox(t, { installGhApp: true });
+  const runtimeDir = join(ctx.dir, 'runtime');
+  mkdirSync(runtimeDir, { recursive: true });
+  for (const name of ['check-pr-body.sh', 'make-pr-body.sh', 'pr-body.py']) {
+    symlinkSync(resolve('scripts/gates', name), join(runtimeDir, name));
+  }
+
+  const checkRes = runPrBodyScript(ctx, join(runtimeDir, 'check-pr-body.sh'), ['--stage', 'ready', pr, issue]);
+  assert.equal(checkRes.status, 0, checkRes.stderr);
+  assert.equal(checkRes.stderr, '');
+  const makeRes = runPrBodyScript(ctx, join(runtimeDir, 'make-pr-body.sh'), [issue]);
+  assert.equal(makeRes.status, 0, makeRes.stderr);
+  assert.equal(makeRes.stderr, '');
+  assert.match(makeRes.stdout, /^任务 issue：example-org\/demo-app#12/m);
+
+  const appCalls = readLogLines(ctx.appLog);
+  // check-pr-body.sh (pr view + issue view) + make-pr-body.sh (issue view) = 3 calls via gh-app.
+  assert.equal(appCalls.length, 3);
+  assert.equal(readLogLines(ctx.ghLog).length, 0);
+  assert.ok(!checkRes.stdout.includes(FAKE_PR_BODY_TOKEN) && !checkRes.stderr.includes(FAKE_PR_BODY_TOKEN));
+  assert.ok(!makeRes.stdout.includes(FAKE_PR_BODY_TOKEN) && !makeRes.stderr.includes(FAKE_PR_BODY_TOKEN));
+});
+
+test('SC1 & SC3: pr-body.py falls back to gh with exactly one gh_app_missing line across multiple calls', (t) => {
+  const ctx = setupPrBodyGhSandbox(t, { installGhApp: false });
+  const res = runPrBodyScript(ctx, 'scripts/gates/check-pr-body.sh', ['--stage', 'ready', pr, issue]);
+  assert.equal(res.status, 0, res.stderr);
+  const missingLines = res.stderr.trim().split('\n').filter((l) => l === 'gh_app_missing');
+  assert.equal(missingLines.length, 1, `expected exactly 1 gh_app_missing line, got stderr=${JSON.stringify(res.stderr)}`);
+  assert.equal(readLogLines(ctx.ghLog).length, 2);
+});
+
+test('SC1 & SC3: pr-body.py uses gh directly when caller sets GH_TOKEN (compatible with check-pr.mjs) and never leaks token', (t) => {
+  const ctx = setupPrBodyGhSandbox(t, { installGhApp: true });
+  const res = runPrBodyScript(ctx, 'scripts/gates/check-pr-body.sh', ['--stage', 'ready', pr, issue], {
+    GH_TOKEN: FAKE_PR_BODY_TOKEN,
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.stderr, '');
+  assert.equal(readLogLines(ctx.appLog).length, 0);
+  const ghCalls = readLogLines(ctx.ghLog);
+  assert.equal(ghCalls.length, 2);
+  assert.ok(ghCalls.every((line) => line.startsWith(`${FAKE_PR_BODY_TOKEN}|`)));
+  assert.ok(!res.stdout.includes(FAKE_PR_BODY_TOKEN) && !res.stderr.includes(FAKE_PR_BODY_TOKEN));
+});
+
+test('SC1 & SC3: pr-body.py falls back to gh when gh-app errors without leaking token', (t) => {
+  const ctx = setupPrBodyGhSandbox(t, { installGhApp: true, ghAppMode: 'error' });
+  const res = runPrBodyScript(ctx, 'scripts/gates/check-pr-body.sh', ['--stage', 'ready', pr, issue]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.stderr.trim(), 'gh_app_error');
+  assert.ok(readLogLines(ctx.appLog).length >= 1);
+  assert.equal(readLogLines(ctx.ghLog).length, 2);
+  assert.ok(!res.stdout.includes(FAKE_PR_BODY_TOKEN) && !res.stderr.includes(FAKE_PR_BODY_TOKEN));
+});
+
+test('SC1 & SC3: pr-body.py rollout_merged_at graphql call also goes through gh-app', (t) => {
+  const ctx = setupPrBodyGhSandbox(t, { installGhApp: true });
+  writeFileSync(join(ctx.dir, 'pr.json'), JSON.stringify({ body: withoutAgentDecisions, createdAt: before }));
+  const res = runPrBodyScript(ctx, 'scripts/gates/check-pr-body.sh', ['--stage', 'ready', pr, issue]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stderr, /⚠️.*写代码时自己定的/);
+  const appCalls = readLogLines(ctx.appLog);
+  assert.equal(appCalls.length, 3, `expected pr view + issue view + api graphql, got: ${appCalls.join('; ')}`);
+  assert.ok(appCalls.includes('api graphql'));
+  assert.equal(readLogLines(ctx.ghLog).length, 0);
 });
