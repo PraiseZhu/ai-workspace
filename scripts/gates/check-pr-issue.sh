@@ -8,6 +8,18 @@
 # 「目标」或「范围」提到存档、同步、删除、迁移、写锁时，要有「## 绝不能发生的事」段（2026-12-12）。
 set -uo pipefail
 
+_CHECK_PR_ISSUE_PATH="${BASH_SOURCE[0]}"
+while [ -L "$_CHECK_PR_ISSUE_PATH" ]; do
+  _CHECK_PR_ISSUE_TARGET="$(readlink "$_CHECK_PR_ISSUE_PATH")"
+  case "$_CHECK_PR_ISSUE_TARGET" in
+    /*) _CHECK_PR_ISSUE_PATH="$_CHECK_PR_ISSUE_TARGET" ;;
+    *) _CHECK_PR_ISSUE_PATH="$(dirname "$_CHECK_PR_ISSUE_PATH")/$_CHECK_PR_ISSUE_TARGET" ;;
+  esac
+done
+_CHECK_PR_ISSUE_DIR="$(CDPATH= cd -- "$(dirname "$_CHECK_PR_ISSUE_PATH")" && pwd -P)"
+# shellcheck source=lib/gh-app.sh
+. "$_CHECK_PR_ISSUE_DIR/lib/gh-app.sh"
+
 ISSUE="${1:-}"
 ISSUE_FILE=""
 if [ "${2:-}" = "--file" ]; then
@@ -22,7 +34,7 @@ ISSUE_REPO="${BASH_REMATCH[1]}"; ISSUE_NUM="${BASH_REMATCH[2]}"
 if [ -n "$ISSUE_FILE" ]; then
   ISSUE_BODY="$(cat "$ISSUE_FILE")"
 else
-  ISSUE_JSON="$(gh issue view "$ISSUE_NUM" -R "$ISSUE_REPO" --json state,body 2>/dev/null)" || { echo "❌ 读不到 issue $ISSUE（不存在或无权限）" >&2; exit 1; }
+  ISSUE_JSON="$(gh_app_run --quiet-stderr issue view "$ISSUE_NUM" -R "$ISSUE_REPO" --json state,body)" || { echo "❌ 读不到 issue $ISSUE（不存在或无权限）" >&2; exit 1; }
   ISSUE_STATE="$(jq -r .state <<<"$ISSUE_JSON")"
   [ "$ISSUE_STATE" = OPEN ] || { echo "❌ issue $ISSUE 不是打开状态（当前：$ISSUE_STATE）" >&2; exit 1; }
   ISSUE_BODY="$(jq -r .body <<<"$ISSUE_JSON")"

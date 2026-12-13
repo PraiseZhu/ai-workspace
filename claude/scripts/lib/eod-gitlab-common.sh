@@ -84,7 +84,99 @@ eod_has_conflict_state() {
     || [ -e "$repo/$git_dir/CHERRY_PICK_HEAD" ]
 }
 
-# 双栈：github 走 gh pr list，gitlab 走 glab mr list
+_eod_resolve_path() {
+  local p="$1" target=""
+  while [ -L "$p" ]; do
+    target="$(readlink "$p")"
+    case "$target" in
+      /*) p="$target" ;;
+      *) p="$(dirname "$p")/$target" ;;
+    esac
+  done
+  printf '%s\n' "$p"
+}
+
+_eod_load_gh_app() {
+  if command -v gh_app_resolve >/dev/null 2>&1 && command -v gh_app_exec_resolved >/dev/null 2>&1; then
+    return 0
+  fi
+  local self="${BASH_SOURCE[0]:-}"
+  if [ -z "$self" ] && [ -n "${ZSH_VERSION:-}" ]; then
+    eval 'self="${(%):-%N}"'
+  fi
+  local candidate="" resolved="" dir=""
+  if [ -n "$self" ]; then
+    resolved="$(_eod_resolve_path "$self")"
+    dir="$(CDPATH= cd -- "$(dirname "$resolved")" 2>/dev/null && pwd -P)"
+    if [ -n "$dir" ] && [ -r "$dir/../../../scripts/gates/lib/gh-app.sh" ]; then
+      # shellcheck source=../../../scripts/gates/lib/gh-app.sh
+      . "$dir/../../../scripts/gates/lib/gh-app.sh"
+      return 0
+    fi
+  fi
+  if [ -r "$EOD_SOURCE_ROOT/scripts/lib/gh-app.sh" ]; then
+    . "$EOD_SOURCE_ROOT/scripts/lib/gh-app.sh"
+    return 0
+  fi
+  if [ -e "$EOD_SOURCE_ROOT/scripts/check-pr-issue.sh" ]; then
+    resolved="$(_eod_resolve_path "$EOD_SOURCE_ROOT/scripts/check-pr-issue.sh")"
+    dir="$(CDPATH= cd -- "$(dirname "$resolved")" 2>/dev/null && pwd -P)"
+    if [ -n "$dir" ] && [ -r "$dir/lib/gh-app.sh" ]; then
+      . "$dir/lib/gh-app.sh"
+      return 0
+    fi
+  fi
+  candidate="$EOD_PROJECTS_ROOT/Project ClaudeHome/scripts/gates/lib/gh-app.sh"
+  if [ -r "$candidate" ]; then
+    . "$candidate"
+    return 0
+  fi
+  # Standalone fallback if helper file is unavailable in an isolated copy.
+  _GH_APP_MISSING_WARNED="${_GH_APP_MISSING_WARNED:-0}"
+  _GH_APP_ERROR_WARNED="${_GH_APP_ERROR_WARNED:-0}"
+  _GH_APP_BIN=""
+  _GH_APP_MODE=""
+  gh_app_find() {
+    local home="${HOME:-${USERPROFILE:-}}" p=""
+    [ -n "$home" ] || return 1
+    for p in \
+      "$home/.claude/skills/approve-exec/scripts/bin/gh-app" \
+      "$home/.agents/skills/approve-exec/scripts/bin/gh-app" \
+      "$home/AI-Agent/Claude/projects/Project Skills/skills/approve-exec/scripts/bin/gh-app"
+    do
+      if [ -f "$p" ] && [ -x "$p" ]; then printf '%s\n' "$p"; return 0; fi
+    done
+    return 1
+  }
+  gh_app_resolve() {
+    _GH_APP_BIN=""
+    if [ -n "${GH_TOKEN:-}" ]; then _GH_APP_MODE="direct"; return 0; fi
+    local found=""
+    if found="$(gh_app_find)"; then _GH_APP_BIN="$found"; _GH_APP_MODE="app"; return 0; fi
+    _GH_APP_MODE="missing"
+    if [ "${_GH_APP_MISSING_WARNED:-0}" != "1" ]; then
+      _GH_APP_MISSING_WARNED=1
+      printf 'gh_app_missing\n' >&2
+    fi
+  }
+  gh_app_exec_resolved() {
+    local quiet=0
+    if [ "${1:-}" = "--quiet-stderr" ]; then quiet=1; shift; fi
+    if [ "${_GH_APP_MODE:-}" = "app" ] && [ -n "${_GH_APP_BIN:-}" ]; then
+      local out="" rc=0
+      if command -v timeout >/dev/null 2>&1; then
+        out="$(timeout "${GH_APP_TIMEOUT_SEC:-60}" "$_GH_APP_BIN" "$@" 2>/dev/null)" || rc=$?
+      else
+        out="$("$_GH_APP_BIN" "$@" 2>/dev/null)" || rc=$?
+      fi
+      if [ "$rc" -eq 0 ]; then [ -n "$out" ] && printf '%s\n' "$out"; return 0; fi
+      if [ "${_GH_APP_ERROR_WARNED:-0}" != "1" ]; then _GH_APP_ERROR_WARNED=1; printf 'gh_app_error\n' >&2; fi
+    fi
+    if [ "$quiet" -eq 1 ]; then command gh "$@" 2>/dev/null; else command gh "$@"; fi
+  }
+}
+
+# 双栈：github 走 gh-app / gh pr list，gitlab 走 glab mr list
 # 返回 JSON 数组。github 字段：number/title/state/url/createdAt/body；gitlab：iid/title/state/web_url/created_at/description
 eod_open_mrs_json() {
   local repo="$1" branch="$2" platform
@@ -94,10 +186,16 @@ eod_open_mrs_json() {
     return 0
   fi
   if [ "$platform" = "github" ]; then
-    if ! command -v gh >/dev/null 2>&1; then printf '[]\n'; return 0; fi
+    _eod_load_gh_app
+    if [ -n "${GH_TOKEN:-}" ]; then
+      if ! command -v gh >/dev/null 2>&1; then printf '[]\n'; return 0; fi
+    else
+      if ! gh_app_find >/dev/null 2>&1 && ! command -v gh >/dev/null 2>&1; then printf '[]\n'; return 0; fi
+    fi
+    gh_app_resolve
     (
       cd "$repo" 2>/dev/null || exit 1
-      GIT_TERMINAL_PROMPT=0 gh pr list --head "$branch" --json number,title,state,url,createdAt,body 2>/dev/null
+      GIT_TERMINAL_PROMPT=0 gh_app_exec_resolved --quiet-stderr pr list --head "$branch" --json number,title,state,url,createdAt,body
     ) || printf '[]\n'
   else
     if ! command -v glab >/dev/null 2>&1; then printf '[]\n'; return 0; fi

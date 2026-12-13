@@ -13,13 +13,14 @@
 // 退出码：0 全部通过（skipping 算通过）；1 有检查失败；2 到时间还有检查在跑；3 PR 版本变了；4 参数或 gh 出错。
 // 最后一行是结论：「wait-ci: <结果> | <PR> | <版本前 9 位> | 通过 N / 失败 … / 在跑 …」。
 import { spawnSync } from 'node:child_process';
+import { createGhRunner, sanitizeTokens } from './lib/gh-app.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : fallback;
 };
-const die = (msg) => { console.log(`wait-ci: 出错 | ${msg}`); process.exit(4); };
+const die = (msg) => { console.log(`wait-ci: 出错 | ${sanitizeTokens(msg)}`); process.exit(4); };
 
 const repo = opt('repo');
 const pr = opt('pr');
@@ -32,24 +33,34 @@ if (!/^\d+$/.test(String(pr ?? ''))) die(`--pr 要写 PR 号（当前：${pr}）
 if (wantHead !== undefined && !/^[0-9a-f]{7,40}$/.test(wantHead)) die(`--head 要写提交 sha（当前：${wantHead}）`);
 if (!(maxSeconds > 0) || !(interval > 0)) die('--max-seconds 和 --interval 要是正数');
 
-const gh = (ghArgs) => {
-  const r = spawnSync('gh', ghArgs, { encoding: 'utf8', timeout: 60_000 });
+const runGh = createGhRunner();
+const gh = (ghArgs, options) => {
+  const r = runGh(ghArgs, options);
   if (r.error) die(`调用 gh 失败：${r.error.message}`);
   return r;
 };
 
 const readHead = () => {
   const r = gh(['pr', 'view', pr, '--repo', repo, '--json', 'headRefOid', '--jq', '.headRefOid']);
-  if (r.status !== 0) die(`读不到 PR 版本：${String(r.stderr).trim().split('\n')[0]}`);
+  if (r.status !== 0) die(`读不到 PR 版本：${sanitizeTokens(String(r.stderr).trim().split('\n')[0])}`);
   return r.stdout.trim();
 };
 
 // gh pr checks 有检查失败或在跑时退出码非 0，但 stdout 里仍是完整 JSON，只看 stdout。
 const readChecks = () => {
-  const r = gh(['pr', 'checks', pr, '--repo', repo, '--json', 'name,bucket']);
+  const r = gh(
+    ['pr', 'checks', pr, '--repo', repo, '--json', 'name,bucket'],
+    {
+      isValidResult: (res) => !res.error && (
+        res.status === 0
+        || String(res.stdout ?? '').trim().startsWith('[')
+        || /no checks reported/i.test(String(res.stderr ?? ''))
+      ),
+    },
+  );
   const text = String(r.stdout ?? '').trim();
   if (!text.startsWith('[')) {
-    const err = String(r.stderr ?? '').trim().split('\n')[0];
+    const err = sanitizeTokens(String(r.stderr ?? '').trim().split('\n')[0]);
     if (/no checks reported/i.test(err)) return [];
     die(`读不到检查：${err || '空输出'}`);
   }
