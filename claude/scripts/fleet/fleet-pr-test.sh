@@ -7,7 +7,7 @@
 #   bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck win
 #   bash ~/.claude/scripts/fleet/fleet-pr-test.sh install win
 #
-#   --repo-dir 默认当前目录所在仓；--ref 默认 HEAD；--timeout 默认 900 秒。
+#   --repo-dir 默认当前目录所在仓；--ref 默认 HEAD；--timeout 默认 900 秒，新仓 xindong/cindy-mivo-plugin 默认 2400 秒（整套约 20–25 分钟）。
 #   --cmd 默认 npm run test:unit；选中 xindong/cindy-mivo-plugin 时默认 mise run test:canvas。
 #   注：2026-12-09 起 praise-cloud 专职 Claude 网关不再跑 PR 测试；Linux 自动化回归走作者 Mac + GitHub Actions CI，
 #       Linux 国模桌面手测请用 handtest-cindy-cloud.sh。
@@ -135,7 +135,7 @@ run_win() {
 cmd_run() {
   local target="${1:-}"
   [ $# -gt 0 ] && shift
-  local ref="HEAD" cmd="npm run test:unit" cmd_given=0 timeout=900 repo_arg="" repo=""
+  local ref="HEAD" cmd="npm run test:unit" cmd_given=0 timeout=900 timeout_given=0 repo_arg="" repo=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --repo-dir | --repo | --ref | --cmd | --timeout)
@@ -150,7 +150,7 @@ cmd_run() {
             ;;
           --ref) ref="$2" ;;
           --cmd) cmd="$2"; cmd_given=1 ;;
-          --timeout) timeout="$2" ;;
+          --timeout) timeout="$2"; timeout_given=1 ;;
         esac
         shift 2
         ;;
@@ -175,6 +175,8 @@ cmd_run() {
   fi
   if [ "$repo" = xindong/cindy-mivo-plugin ]; then
     repo_opt=" --repo xindong/cindy-mivo-plugin"
+    # 新仓 modules/canvas 约 1200 个测试文件，Windows 上整套约 20–25 分钟，900 秒必然超时（#216）
+    if [ "$timeout_given" -eq 0 ]; then timeout=2400; fi
   fi
   if [ -n "$repo_opt" ] && [ "$cmd_given" -eq 0 ]; then
     cmd="mise run test:canvas"

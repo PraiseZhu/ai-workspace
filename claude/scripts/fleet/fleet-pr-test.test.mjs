@@ -154,6 +154,28 @@ test('sender routes new origin to the base probe and test run, leaving old argum
   assert.match(readFileSync(log, 'utf8'), /--repo xindong\/cindy-mivo-plugin --bundle .* --cmd npm\\ run\\ targeted/);
 });
 
+test('sender defaults the new repo to --timeout 2400, keeps 900 for the old repo, and lets an explicit --timeout win (#216)', t => {
+  const { root, log, bash, shim, repos } = setup(t);
+  shim('scp', 'exit 0');
+  shim('sleep', 'exit 0');
+  shim('ssh', 'while [[ "$1" == -o ]]; do shift 2; done; host="$1"; shift; command="$*"; if [[ "$#" == 0 ]]; then IFS= read -r command; fi; printf "%s %s\\n" "$host" "$command" >> "$TEST_LOG"; if [[ "$command" == *--base-head* ]]; then echo NONE; fi');
+  const sender = join(scripts, 'fleet-pr-test.sh');
+  const timeoutSent = (repo, extra = []) => {
+    writeFileSync(log, '');
+    const raw = bash([sender, 'run', 'win', '--repo-dir', repo.path, ...extra], { TMPDIR: root });
+    assert.equal(raw.status, 0, raw.stdout + raw.stderr);
+    const runs = readFileSync(log, 'utf8').split('\n').filter(line => line.includes('--bundle'));
+    assert.equal(runs.length, 1, runs.join('\n'));
+    return runs[0].match(/--timeout (\d+)/)?.[1];
+  };
+  assert.equal(timeoutSent(repos.new), '2400');
+  assert.equal(timeoutSent(repos.new, ['--cmd', 'npm run targeted']), '2400');
+  assert.equal(timeoutSent(repos.new, ['--timeout', '1200']), '1200');
+  assert.equal(timeoutSent(repos.new, ['--timeout', '900']), '900');
+  assert.equal(timeoutSent(repos.old), '900');
+  assert.equal(timeoutSent(repos.old, ['--timeout', '1500']), '1500');
+});
+
 test('sender gives every ssh and scp to the PC the slow-link ConnectTimeout=30 (#145)', t => {
   const { root, log, bash, shim, repos } = setup(t);
   const logOpts = 'opts=(); while [[ "$1" == -o ]]; do opts+=("$2"); shift 2; done; printf "%s %s\\n" "$(basename "$0")" "${opts[*]}" >> "$TEST_LOG"';
