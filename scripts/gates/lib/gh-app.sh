@@ -54,11 +54,81 @@ _gh_app_exec_bin() {
   local timeout_sec="${GH_APP_TIMEOUT_SEC:-60}"
   if command -v timeout >/dev/null 2>&1; then
     timeout "$timeout_sec" "$bin" "$@"
+    return $?
   elif command -v gtimeout >/dev/null 2>&1; then
     gtimeout "$timeout_sec" "$bin" "$@"
-  else
-    "$bin" "$@"
+    return $?
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c '
+import os, signal, subprocess, sys
+t = float(sys.argv[1])
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=t))
+except subprocess.TimeoutExpired:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(p.pid, sig)
+        except OSError:
+            p.terminate() if sig == signal.SIGTERM else p.kill()
+        try:
+            p.wait(timeout=1)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+    sys.exit(124)
+' "$timeout_sec" "$bin" "$@"
+    return $?
+  elif command -v node >/dev/null 2>&1; then
+    node -e '
+const { spawn } = require("node:child_process");
+const ms = Math.max(1, Math.round(Number(process.argv[1]) * 1000));
+const child = spawn(process.argv[2], process.argv.slice(3), { stdio: "inherit", detached: true });
+let timedOut = false;
+const timer = setTimeout(() => {
+  timedOut = true;
+  try { process.kill(-child.pid, "SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch {} }
+  setTimeout(() => {
+    try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} }
+  }, 500).unref();
+}, ms);
+timer.unref();
+child.on("error", () => process.exit(127));
+child.on("exit", (code, sig) => {
+  clearTimeout(timer);
+  process.exit(timedOut ? 124 : (code ?? (sig ? 128 : 1)));
+});
+' "$timeout_sec" "$bin" "$@"
+    return $?
   fi
+
+  local child_pid="" wd_pid="" rc=0 timed_out_file=""
+  timed_out_file="${TMPDIR:-/tmp}/gh-app-to-$$-${RANDOM:-0}"
+  rm -f "$timed_out_file" 2>/dev/null || true
+  "$bin" "$@" &
+  child_pid=$!
+  (
+    exec >/dev/null 2>&1
+    sleep "$timeout_sec" &
+    _sp=$!
+    trap 'kill "$_sp" 2>/dev/null || true; exit 0' TERM INT
+    wait "$_sp" 2>/dev/null || exit 0
+    : > "$timed_out_file"
+    pkill -TERM -P "$child_pid" 2>/dev/null || true
+    kill -TERM "$child_pid" 2>/dev/null || true
+    sleep 1 2>/dev/null || true
+    pkill -KILL -P "$child_pid" 2>/dev/null || true
+    kill -KILL "$child_pid" 2>/dev/null || true
+  ) &
+  wd_pid=$!
+  wait "$child_pid" 2>/dev/null || rc=$?
+  kill "$wd_pid" 2>/dev/null || true
+  wait "$wd_pid" 2>/dev/null || true
+  if [ -e "$timed_out_file" ]; then
+    rm -f "$timed_out_file" 2>/dev/null || true
+    return 124
+  fi
+  return "$rc"
 }
 
 gh_app_exec_resolved() {

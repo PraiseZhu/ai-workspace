@@ -197,6 +197,64 @@ test('SC4: copied deployed eod-gitlab-common.sh locates helper via EOD_SOURCE_RO
   assert.equal(readLines(ctx.ghLog).length, 0);
 });
 
+function makeRestrictedBinDir(baseDir, name, tools) {
+  const dir = join(baseDir, name);
+  mkdirSync(dir, { recursive: true });
+  for (const tool of tools) {
+    let target = '';
+    if (tool === 'node') {
+      target = process.execPath;
+    } else if (tool === 'python3') {
+      const py = spawnSync('python3', ['-c', 'import os, sys; print(os.path.realpath(sys.executable))'], { encoding: 'utf8' });
+      if (py.status === 0) target = py.stdout.trim();
+    } else {
+      const found = spawnSync('bash', ['-c', `command -v ${tool}`], { encoding: 'utf8' });
+      if (found.status === 0) target = found.stdout.trim();
+    }
+    if (target && target.startsWith('/')) {
+      symlinkSync(target, join(dir, tool));
+    }
+  }
+  return dir;
+}
+
+test('P1 regression: gh-app.sh and standalone eod-gitlab-common.sh time out even without timeout/gtimeout (python3, node, and pure POSIX watchdog)', (t) => {
+  const baseTools = ['bash', 'sh', 'git', 'jq', 'grep', 'dirname', 'readlink', 'sleep', 'pkill', 'rm'];
+
+  for (const [label, extraTools, standaloneCopy] of [
+    ['helper with python3 only (no timeout/gtimeout)', ['python3'], false],
+    ['helper with node only (no timeout/gtimeout/python3)', ['node'], false],
+    ['helper pure POSIX watchdog (no timeout/gtimeout/python3/node)', [], false],
+    ['standalone copied eod-gitlab-common.sh (no timeout/gtimeout/python3/node)', [], true],
+  ]) {
+    const ctx = setupEodSandbox(t, { installGhApp: true, ghAppMode: 'hang' });
+    const restrictedBin = makeRestrictedBinDir(ctx.dir, 'restricted-bin', [...baseTools, ...extraTools]);
+    let scriptPath = EOD_COMMON;
+    const extraEnv = {
+      PATH: `${ctx.binDir}${delimiter}${restrictedBin}`,
+      GH_APP_TIMEOUT_SEC: '1',
+    };
+    if (standaloneCopy) {
+      const isolatedDir = join(ctx.dir, 'isolated');
+      mkdirSync(isolatedDir, { recursive: true });
+      scriptPath = join(isolatedDir, 'eod-gitlab-common.sh');
+      copyFileSync(EOD_COMMON, scriptPath);
+      extraEnv.EOD_SOURCE_ROOT = join(ctx.dir, 'nonexistent-source');
+      extraEnv.EOD_PROJECTS_ROOT = join(ctx.dir, 'nonexistent-projects');
+    }
+
+    const start = Date.now();
+    const res = runEodOpenMrs(ctx, { scriptPath, extraEnv });
+    const elapsed = Date.now() - start;
+    assert.equal(res.status, 0, `${label}: stderr=${res.stderr}`);
+    assert.ok(elapsed < 4000, `${label}: expected fast timeout fallback, took ${elapsed}ms`);
+    assert.equal(JSON.parse(res.stdout)[0].number, 42, `${label}: stdout=${res.stdout}`);
+    assert.equal(res.stderr.trim(), 'gh_app_error', `${label}: stderr=${res.stderr}`);
+    assert.equal(readLines(ctx.appLog).length, 1, `${label}: appLog`);
+    assert.equal(readLines(ctx.ghLog).length, 1, `${label}: ghLog`);
+  }
+});
+
 test('SC5: env-pitfalls.md documents all 8 GitHub Apps, references/github-identity.md, exceptions, and removes placeholder', () => {
   const lines = readFileSync(ENV_PITFALLS, 'utf8').split(/\r?\n/);
   const identityLine = lines.find((line) => line.startsWith('- GitHub 身份：'));

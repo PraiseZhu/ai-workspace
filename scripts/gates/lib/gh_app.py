@@ -8,6 +8,7 @@ Rules:
 """
 import os
 import re
+import signal
 import subprocess
 import sys
 
@@ -100,16 +101,45 @@ def run_gh(args, *, check=False, timeout=60, env=None):
 
     cmd = ["sh", gh_app, *args] if os.name == "nt" else [gh_app, *args]
     try:
-        res = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=app_timeout,
-            env=run_env,
-        )
-        if res.returncode == 0:
-            return res
+        if os.name != "nt":
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=run_env,
+                start_new_session=True,
+            )
+            try:
+                stdout, stderr = proc.communicate(timeout=app_timeout)
+                if proc.returncode == 0:
+                    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+            except subprocess.TimeoutExpired:
+                for sig in (signal.SIGTERM, signal.SIGKILL):
+                    try:
+                        os.killpg(proc.pid, sig)
+                    except OSError:
+                        proc.terminate() if sig == signal.SIGTERM else proc.kill()
+                    try:
+                        proc.wait(timeout=1)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+                try:
+                    proc.communicate(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass
+        else:
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=app_timeout,
+                env=run_env,
+            )
+            if res.returncode == 0:
+                return res
     except (OSError, subprocess.TimeoutExpired):
         pass
 
