@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -26,52 +27,95 @@ function readState(path) {
   }
 }
 
-export function watch(dir, { head, checks, sync }) {
-  // Serialize the read/modify/write even when two scheduler runs start together.
-  // The child engine still owns sync.lock, shared with the morning/evening jobs.
-  const lock = acquireSingleInstanceLock(join(dir, 'merge-watch.lock'));
-  if (!lock.acquired) return { status: 'SKIPPED_LOCKED', notify: false };
+function decide(state, { head, checks, sync }) {
+  const heads = Object.fromEntries(repos.map(repo => [repo, head(repo)]));
+  const result = (status, notify = false) => ({ status, heads, notify });
+  if (repos.every(repo => state.synced[repo] === heads[repo])) return result('UNCHANGED');
+  const key = repos.map(repo => heads[repo]).join('/');
+  if (state.stopped === key) {
+    return { ...result('UNCHANGED'), previous: state.lastAttempt ?? 'ALREADY_ATTEMPTED' };
+  }
+
+  const outcomes = repos.map(repo => checkState(checks(repo, heads[repo])));
+  const failed = repos.filter((_, i) => outcomes[i] === 'FAILED');
+  if (failed.length) {
+    const fresh = failed.filter(repo => state.alerts[repo] !== heads[repo]);
+    for (const repo of failed) state.alerts[repo] = heads[repo];
+    return { ...result('FAILED', fresh.length > 0), failed: fresh };
+  }
+  if (outcomes.includes('PENDING')) return result('PENDING');
+  if (repos.some(repo => head(repo) !== heads[repo])) return result('MOVED');
+
+  const pass = sync(heads);
+  const status = pass.status ?? pass;
+  if (status === 'SKIPPED_LOCKED') return result(status);
+  state.lastAttempt = status;
+  if (status === 'ATTENTION') {
+    // Compare the warning list independently of the commit and device scan order.
+    const warnings = JSON.stringify([...(pass.alerts ?? [])].sort());
+    const notify = state.warnings !== warnings;
+    state.warnings = warnings;
+    state.stopped = key;
+    return result(status, notify);
+  }
+  if (status !== 'OK') {
+    const notify = state.alerts.sync !== key;
+    if (!notify) state.stopped = key;
+    state.alerts.sync = key;
+    return result(status, notify);
+  }
+  state.synced = heads;
+  delete state.stopped;
+  state.alerts = {};
+  return result('OK');
+}
+
+function messageFor(result) {
+  const prefix = '五机自动同步异常，请按既有规则处理并决定是否通知用户。';
+  if (result.status === 'FAILED') {
+    const failed = result.failed.map(repo =>
+      (repo === repos[0] ? '技能仓 ' : '规则仓 ') + result.heads[repo].slice(0, 10));
+    return prefix + failed.join('、') + ' 的主分支检查失败，未启动同步。';
+  }
+  if (result.status === 'ATTENTION') return prefix + '本轮告警清单有变化，请核对最新同步报告。';
+  if (result.status === 'ERROR') return prefix + '同步引擎异常退出或超时，请检查本轮执行情况。';
+  return prefix + '轮询脚本出错，请检查仓库访问及状态目录。';
+}
+
+export async function watch(dir, source, dispatch) {
+  let lock;
   try {
+    lock = acquireSingleInstanceLock(join(dir, 'merge-watch.lock'));
+    if (!lock.acquired) return { status: 'SKIPPED_LOCKED', notify: false };
     const path = join(dir, 'merge-watch.json');
     const state = readState(path);
-    const heads = Object.fromEntries(repos.map(repo => [repo, head(repo)]));
     const save = () => {
       writeFileSync(path + '.tmp', JSON.stringify(state) + '\n', { mode: 0o600 });
       renameSync(path + '.tmp', path);
     };
-    const result = (status, notify = false) => ({ status, heads, notify });
-    if (repos.every(repo => state.synced[repo] === heads[repo])) return result('UNCHANGED');
-    const key = repos.map(repo => heads[repo]).join('/');
-    if (state.stopped === key) return result('ALREADY_ATTEMPTED');
-
-    const outcomes = repos.map(repo => checkState(checks(repo, heads[repo])));
-    const failed = repos.filter((_, i) => outcomes[i] === 'FAILED');
-    if (failed.length) {
-      const notify = failed.some(repo => state.alerts[repo] !== heads[repo]);
-      for (const repo of failed) state.alerts[repo] = heads[repo];
-      if (notify) save();
-      return { ...result('FAILED', notify), failed };
-    }
-    if (outcomes.includes('PENDING')) return result('PENDING');
-    if (repos.some(repo => head(repo) !== heads[repo])) return result('MOVED');
-
-    const status = sync(heads);
-    if (status === 'SKIPPED_LOCKED') return result(status);
-    if (status !== 'OK') {
-      // ATTENTION completed the pass. Only an interrupted pass gets one retry.
-      const notify = state.alerts.sync !== key;
-      if (status === 'ATTENTION' || !notify) state.stopped = key;
-      state.alerts.sync = key;
+    // Persist the decision and message together. Retry delivery without re-running the engine.
+    let result;
+    if (state.pending) {
+      result = { status: 'RETRY_NOTICE', notify: true };
+    } else {
+      try {
+        result = decide(state, await source());
+        delete state.scriptFailed;
+      } catch {
+        result = { status: 'SCRIPT_ERROR', notify: !state.scriptFailed };
+        state.scriptFailed = true;
+      }
+      if (result.notify) state.pending = messageFor(result);
       save();
-      return result(status, notify);
     }
-    state.synced = heads;
-    delete state.stopped;
-    state.alerts = {};
-    save();
-    return result('OK');
+    if (state.pending) {
+      await dispatch(state.pending);
+      delete state.pending;
+      save();
+    }
+    return result;
   } finally {
-    lock.release();
+    if (lock?.acquired) lock.release();
   }
 }
 
@@ -119,38 +163,59 @@ export function runEngine(dir, spawn = spawnSync) {
   if (child.status === 2 && child.stdout.trim() === 'CINDY_PRECHECK_OK') return 'SKIPPED_LOCKED';
   if (child.status !== 0 || child.stdout.trim() !== 'CINDY_PRECHECK_OK') return 'ERROR';
   // --briefing exits 0 for ATTENTION too. Use this process's summary, not a shared file.
-  return child.stderr.match(/^status=(OK|ATTENTION) \|/m)?.[1] ?? 'ERROR';
+  const status = child.stderr.match(/^status=(OK|ATTENTION) \|/m)?.[1] ?? 'ERROR';
+  if (status !== 'ATTENTION') return status;
+  const alerts = child.stderr.match(/^alerts_detail=(.*)$/m)?.[1].split('；') ?? [];
+  const conflicts = Number(child.stderr.match(/conflicts=(\d+)/)?.[1]);
+  if (conflicts) alerts.push('conflicts=' + conflicts);
+  return { status, alerts };
 }
 
 export function completion(result) {
   return { protocol: 'cindy-script/1', type: 'complete', resultText: JSON.stringify(result) };
 }
 
-// Completed passes can carry fleet warnings. Escalate to the scheduler if the
-// host cannot post a local notification, as for other failures.
-export function needsFailureNotice(result, spawn = spawnSync) {
-  if (!result.notify) return false;
-  if (result.status !== 'ATTENTION') return true;
-  const message = '五机同步已运行，有告警，请查看同步报告。';
-  return spawn('/usr/bin/osascript', ['-e', 'display notification "' + message + '" with title "工作台同步"'],
-    { timeout: 10000 }).status !== 0;
+export async function dispatchNotice(target, message, input, write) {
+  if (!target) throw new Error('Missing sync manager destination');
+  write({
+    protocol: 'cindy-script/1', type: 'call', id: 'dispatch-1', method: 'sessions.dispatch',
+    params: { target_session_id: target, message },
+  });
+  const response = JSON.parse((await input.next()).value);
+  const receipt = response.result;
+  if (response.type !== 'call_result' || response.id !== 'dispatch-1' ||
+      response.ok !== true || !receipt || typeof receipt !== 'object' || receipt.ok === false) {
+    throw new Error('Sync manager dispatch failed');
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [, , flag, dir] = process.argv;
-  if (flag !== '--state-dir' || !dir || process.argv.length !== 4) {
-    throw new Error('Usage: node merge-watch.mjs --state-dir <fleet-state-dir>');
-  }
+  const lines = createInterface({ input: process.stdin });
+  const input = lines[Symbol.asyncIterator]();
+  const write = frame => console.log(JSON.stringify(frame));
+  let attempted = false;
+  const dispatch = async message => {
+    attempted = true;
+    await dispatchNotice(process.env.FLEET_MANAGER_SESSION, message, input, write);
+  };
   try {
-    const result = watch(dir, { ...await github(), sync: () => runEngine(dir) });
-    if (needsFailureNotice(result)) {
-      console.error('Fleet sync needs attention: ' + JSON.stringify(result));
-      process.exitCode = 1;
-    } else {
-      console.log(JSON.stringify(completion(result)));
-    }
+    const start = JSON.parse((await input.next()).value);
+    if (start.type !== 'start' || !process.env.FLEET_MANAGER_SESSION) throw new Error('Invalid scheduler context');
+    const [, , flag, dir] = process.argv;
+    if (flag !== '--state-dir' || !dir || process.argv.length !== 4) throw new Error('Invalid arguments');
+    const result = await watch(dir, async () => ({ ...await github(), sync: () => runEngine(dir) }), dispatch);
+    write(completion(result));
   } catch {
-    console.error('Merge watch failed. Check GitHub App access and fleet state directory.');
+    if (!attempted) {
+      try {
+        await dispatch(messageFor({ status: 'SCRIPT_ERROR' }));
+      } catch {
+        console.error('Could not report script error to sync manager.');
+      }
+    }
+    console.error('Merge watch failed. Check scheduler dispatch and fleet state.');
     process.exitCode = 1;
+  } finally {
+    lines.close();
   }
 }
