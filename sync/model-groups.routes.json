@@ -55,7 +55,7 @@
       "strategy": "cheapest",
       "effort": "high",
       "candidates": [
-        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.2-sol", "at": "M4 PRO" },
+        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
       ]
     },
@@ -77,7 +77,7 @@
       "strategy": "cheapest",
       "effort": "medium",
       "candidates": [
-        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.2-sol", "at": "M4 PRO" },
+        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
       ]
     },
@@ -87,8 +87,8 @@
       "strategy": "order",
       "effort": "high",
       "candidates": [
-        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
+        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
         { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-flash:discount", "effort": "max" }
       ]
     },
@@ -98,8 +98,8 @@
       "strategy": "order",
       "effort": "xhigh",
       "candidates": [
-        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
+        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
         { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-flash:discount", "effort": "max" }
       ]
     },
