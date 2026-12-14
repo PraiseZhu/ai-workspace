@@ -20,6 +20,8 @@ import {
   FLEET_DEVICES,
   GATEWAY_DEVICES,
   WINDOWS_BUNDLE_REPOS,
+  windowsBundleOriginUrl,
+  windowsBundleRefs,
   WORKSPACE_DOC_SUBDIRS,
   MAX_WORKSPACE_FILE_BYTES,
   MAC_GIT_SCAN_TIMEOUT_MS,
@@ -1305,15 +1307,80 @@ test('applyHarnessLive removes retired Claude agent and hook files', (t) => {
   }
 });
 
-test('WINDOWS_BUNDLE_REPOS distributes lethe (worktree-patrol) alongside project-skills and ai-workspace', () => {
+test('WINDOWS_BUNDLE_REPOS distributes lethe, project-skills, ai-workspace and the new Mivo repo', () => {
   assert.deepEqual(
-    WINDOWS_BUNDLE_REPOS.map((r) => ({ key: r.key, relPath: r.relPath, repoSlug: r.repoSlug })),
+    WINDOWS_BUNDLE_REPOS.map((r) => ({ key: r.key, relPath: r.relPath, repoSlug: r.repoSlug, owner: r.owner })),
     [
-      { key: 'project-skills', relPath: 'Claude/projects/Project Skills', repoSlug: 'project-skills' },
-      { key: 'ai-workspace', relPath: 'Claude/projects/Project ClaudeHome', repoSlug: 'ai-workspace' },
-      { key: 'lethe', relPath: 'Claude/capabilities/source/tools/worktree-patrol', repoSlug: 'lethe' },
+      { key: 'project-skills', relPath: 'Claude/projects/Project Skills', repoSlug: 'project-skills', owner: undefined },
+      { key: 'ai-workspace', relPath: 'Claude/projects/Project ClaudeHome', repoSlug: 'ai-workspace', owner: undefined },
+      { key: 'lethe', relPath: 'Claude/capabilities/source/tools/worktree-patrol', repoSlug: 'lethe', owner: undefined },
+      { key: 'cindy-mivo-plugin', relPath: 'Claude/projects/Project Cindy-Mivo-Plugin', repoSlug: 'cindy-mivo-plugin', owner: 'xindong' },
     ],
   );
+});
+
+test('windowsBundleOriginUrl writes the repo owner into a fresh Windows clone (PraiseZhu by default)', () => {
+  assert.deepEqual(
+    WINDOWS_BUNDLE_REPOS.map(windowsBundleOriginUrl),
+    [
+      'https://github.com/PraiseZhu/project-skills.git',
+      'https://github.com/PraiseZhu/ai-workspace.git',
+      'https://github.com/PraiseZhu/lethe.git',
+      'https://github.com/xindong/cindy-mivo-plugin.git',
+    ],
+  );
+});
+
+test('windowsBundleRefs ships only new commits when Windows already has an ancestor of main', () => {
+  const head = 'a'.repeat(40);
+  assert.deepEqual(windowsBundleRefs(head, true), ['main', `^${head}`]);
+  assert.deepEqual(windowsBundleRefs(head, false), ['HEAD', 'main']);
+  assert.deepEqual(windowsBundleRefs('MISSING', true), ['HEAD', 'main']);
+  assert.deepEqual(windowsBundleRefs('', true), ['HEAD', 'main']);
+  // Windows already at main's tip (local checkout on another branch): `main ^<tip>` is empty, so go full.
+  assert.deepEqual(windowsBundleRefs(head, true, head), ['HEAD', 'main']);
+  assert.deepEqual(windowsBundleRefs(head, true, 'b'.repeat(40)), ['main', `^${head}`]);
+});
+
+test('an incremental bundle from windowsBundleRefs fast-forwards a clone that only has the old head', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'win-bundle-incr-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (cwd, ...args) => {
+    const r = spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', ...args], { cwd, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  const src = join(root, 'src');
+  mkdirSync(src);
+  git(src, 'init', '-q', '-b', 'main');
+  writeFileSync(join(src, 'a.txt'), 'a\n');
+  git(src, 'add', '.');
+  git(src, 'commit', '-qm', 'a');
+  const oldHead = git(src, 'rev-parse', 'HEAD');
+  const win = join(root, 'win');
+  git(root, 'clone', '-q', src, win);
+  writeFileSync(join(src, 'b.txt'), 'b\n');
+  git(src, 'add', '.');
+  git(src, 'commit', '-qm', 'b');
+  const newHead = git(src, 'rev-parse', 'HEAD');
+  const bundle = join(root, 'incr.bundle');
+  git(src, 'bundle', 'create', bundle, ...windowsBundleRefs(oldHead, true));
+  git(win, 'fetch', '-q', bundle, 'main:refs/remotes/bundle/main');
+  git(win, 'merge', '-q', '--ff-only', 'refs/remotes/bundle/main');
+  assert.equal(git(win, 'rev-parse', 'HEAD'), newHead);
+
+  // PR #219 review: Windows already at main's tip while the local checkout sits on another branch.
+  // The refs must still form a bundle git accepts, and applying it must leave Windows unchanged.
+  git(src, 'checkout', '-q', '-b', 'feature');
+  writeFileSync(join(src, 'c.txt'), 'c\n');
+  git(src, 'add', '.');
+  git(src, 'commit', '-qm', 'c');
+  const atTip = join(root, 'at-tip.bundle');
+  const mainHead = git(src, 'rev-parse', 'main');
+  git(src, 'bundle', 'create', atTip, ...windowsBundleRefs(newHead, true, mainHead));
+  git(win, 'fetch', '-q', atTip, 'main:refs/remotes/bundle/main');
+  git(win, 'merge', '-q', '--ff-only', 'refs/remotes/bundle/main');
+  assert.equal(git(win, 'rev-parse', 'HEAD'), newHead);
 });
 
 test('workspace scan and reconciliation skip all migrated workflow paths and keep their neighbors', (t) => {
