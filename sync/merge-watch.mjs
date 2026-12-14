@@ -118,6 +118,10 @@ export function runEngine(dir, spawn = spawnSync) {
   return child.stderr.match(/^status=(OK|ATTENTION) \|/m)?.[1] ?? 'ERROR';
 }
 
+export function completion(result) {
+  return { protocol: 'cindy-script/1', type: 'complete', resultText: JSON.stringify(result) };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [, , flag, dir] = process.argv;
   if (flag !== '--state-dir' || !dir || process.argv.length !== 4) {
@@ -125,10 +129,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   try {
     const result = watch(dir, { ...await github(), sync: () => runEngine(dir) });
-    console.log(JSON.stringify(result));
     if (result.notify) {
       console.error('Fleet sync needs attention: ' + JSON.stringify(result));
       process.exitCode = 1;
+    } else {
+      console.log(JSON.stringify(completion(result)));
     }
   } catch {
     console.error('Merge watch failed. Check GitHub App access and fleet state directory.');

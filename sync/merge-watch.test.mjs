@@ -2,7 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { runEngine, watch } from './merge-watch.mjs';
+import { completion, runEngine, watch } from './merge-watch.mjs';
+
+test('scheduler receives one complete frame for a silent round', () => {
+  const frame = completion({ status: 'PENDING', notify: false });
+  assert.deepEqual(frame, {
+    protocol: 'cindy-script/1', type: 'complete',
+    resultText: '{"status":"PENDING","notify":false}',
+  });
+});
 
 const skills = 'project-skills';
 const rules = 'ai-workspace';
