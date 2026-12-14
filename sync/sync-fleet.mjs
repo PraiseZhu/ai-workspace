@@ -183,10 +183,13 @@ export function windowsBundleOriginUrl(repo) {
 /**
  * Refs for `git bundle create`. When Windows already has a commit that main descends from, ship only the
  * commits after it (`main ^<winHead>`); a whole-repo bundle of a large repo does not fit the upload timeout.
- * Otherwise (fresh clone or unknown head) fall back to the full `HEAD main` bundle.
+ * Otherwise (fresh clone, unknown head, or Windows already at main's tip, where `main ^<tip>` would be an
+ * empty range that `git bundle create` refuses) fall back to the full `HEAD main` bundle.
  */
-export function windowsBundleRefs(winHead, winHeadIsAncestor) {
-  return /^[0-9a-f]{40}$/.test(winHead) && winHeadIsAncestor ? ['main', `^${winHead}`] : ['HEAD', 'main'];
+export function windowsBundleRefs(winHead, winHeadIsAncestor, mainHead) {
+  return /^[0-9a-f]{40}$/.test(winHead) && winHeadIsAncestor && winHead !== mainHead
+    ? ['main', `^${winHead}`]
+    : ['HEAD', 'main'];
 }
 
 // Non-Git subdirectories inside AI-Agent that carry personal governance/workflow habits
@@ -1718,9 +1721,10 @@ async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDi
   const winHeadIsAncestor =
     /^[0-9a-f]{40}$/.test(winHead) &&
     (await runLocalAsync('git', ['-C', localRepoDir, 'merge-base', '--is-ancestor', winHead, 'main'])).ok;
+  const mainHead = (await runLocalAsync('git', ['-C', localRepoDir, 'rev-parse', 'main'])).stdout.trim();
   const bRes = await runLocalAsync(
     'git',
-    ['-C', localRepoDir, 'bundle', 'create', bundleLocal, ...windowsBundleRefs(winHead, winHeadIsAncestor)],
+    ['-C', localRepoDir, 'bundle', 'create', bundleLocal, ...windowsBundleRefs(winHead, winHeadIsAncestor, mainHead)],
     { timeout: 45_000 },
   );
   if (!bRes.ok) return { action: 'bundle-create-failed', error: bRes.stderr.trim() };

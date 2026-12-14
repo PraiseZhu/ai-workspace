@@ -1337,6 +1337,9 @@ test('windowsBundleRefs ships only new commits when Windows already has an ances
   assert.deepEqual(windowsBundleRefs(head, false), ['HEAD', 'main']);
   assert.deepEqual(windowsBundleRefs('MISSING', true), ['HEAD', 'main']);
   assert.deepEqual(windowsBundleRefs('', true), ['HEAD', 'main']);
+  // Windows already at main's tip (local checkout on another branch): `main ^<tip>` is empty, so go full.
+  assert.deepEqual(windowsBundleRefs(head, true, head), ['HEAD', 'main']);
+  assert.deepEqual(windowsBundleRefs(head, true, 'b'.repeat(40)), ['main', `^${head}`]);
 });
 
 test('an incremental bundle from windowsBundleRefs fast-forwards a clone that only has the old head', (t) => {
@@ -1363,6 +1366,19 @@ test('an incremental bundle from windowsBundleRefs fast-forwards a clone that on
   const bundle = join(root, 'incr.bundle');
   git(src, 'bundle', 'create', bundle, ...windowsBundleRefs(oldHead, true));
   git(win, 'fetch', '-q', bundle, 'main:refs/remotes/bundle/main');
+  git(win, 'merge', '-q', '--ff-only', 'refs/remotes/bundle/main');
+  assert.equal(git(win, 'rev-parse', 'HEAD'), newHead);
+
+  // PR #219 review: Windows already at main's tip while the local checkout sits on another branch.
+  // The refs must still form a bundle git accepts, and applying it must leave Windows unchanged.
+  git(src, 'checkout', '-q', '-b', 'feature');
+  writeFileSync(join(src, 'c.txt'), 'c\n');
+  git(src, 'add', '.');
+  git(src, 'commit', '-qm', 'c');
+  const atTip = join(root, 'at-tip.bundle');
+  const mainHead = git(src, 'rev-parse', 'main');
+  git(src, 'bundle', 'create', atTip, ...windowsBundleRefs(newHead, true, mainHead));
+  git(win, 'fetch', '-q', atTip, 'main:refs/remotes/bundle/main');
   git(win, 'merge', '-q', '--ff-only', 'refs/remotes/bundle/main');
   assert.equal(git(win, 'rev-parse', 'HEAD'), newHead);
 });
