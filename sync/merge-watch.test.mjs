@@ -214,3 +214,26 @@ test('deduplicate actual warning details regardless of job timing', () => {
   }));
   assert.deepEqual(result, { status: 'ATTENTION', alerts: ['first', 'second'] });
 });
+
+test('SC6 recovery ends the current incident', async t => {
+  const f = fixture(t);
+  f.deps.sync = () => ({ status: 'ATTENTION', alerts: ['offline'] });
+  await f.tick();
+  const attention = f.deps.sync;
+  f.deps.sync = () => 'OK';
+  f.heads[rules] = 'd'.repeat(40);
+  await f.tick();
+  assert.equal(f.notices.length, 1);
+  f.heads[rules] = 'e'.repeat(40);
+  f.deps.sync = attention;
+  await f.tick();
+  assert.equal(f.notices.length, 2);
+});
+
+test('SC6 preserve alerts after multiline errors but exclude notices', () => {
+  const result = runEngine('example', () => ({
+    status: 0, stdout: 'CINDY_PRECHECK_OK',
+    stderr: 'status=ATTENTION | duration=1s\nalerts_detail=A\nB；C\nnotices=info\n',
+  }));
+  assert.deepEqual(result.alerts, ['A\nB', 'C']);
+});

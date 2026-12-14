@@ -65,6 +65,7 @@ function decide(state, { head, checks, sync }) {
     return result(status, notify);
   }
   state.synced = heads;
+  delete state.warnings;
   delete state.stopped;
   state.alerts = {};
   return result('OK');
@@ -165,7 +166,8 @@ export function runEngine(dir, spawn = spawnSync) {
   // --briefing exits 0 for ATTENTION too. Use this process's summary, not a shared file.
   const status = child.stderr.match(/^status=(OK|ATTENTION) \|/m)?.[1] ?? 'ERROR';
   if (status !== 'ATTENTION') return status;
-  const alerts = child.stderr.match(/^alerts_detail=(.*)$/m)?.[1].split('；') ?? [];
+  const details = child.stderr.split(/(?:^|\n)alerts_detail=/, 2)[1]?.split('\nnotices=', 1)[0].trim();
+  const alerts = details ? details.split('；') : [];
   const conflicts = Number(child.stderr.match(/conflicts=(\d+)/)?.[1]);
   if (conflicts) alerts.push('conflicts=' + conflicts);
   return { status, alerts };
