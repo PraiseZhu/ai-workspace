@@ -41,6 +41,8 @@ export function watch(dir, { head, checks, sync }) {
     };
     const result = (status, notify = false) => ({ status, heads, notify });
     if (repos.every(repo => state.synced[repo] === heads[repo])) return result('UNCHANGED');
+    const key = repos.map(repo => heads[repo]).join('/');
+    if (state.stopped === key) return result('ALREADY_ATTEMPTED');
 
     const outcomes = repos.map(repo => checkState(checks(repo, heads[repo])));
     const failed = repos.filter((_, i) => outcomes[i] === 'FAILED');
@@ -56,13 +58,15 @@ export function watch(dir, { head, checks, sync }) {
     const status = sync(heads);
     if (status === 'SKIPPED_LOCKED') return result(status);
     if (status !== 'OK') {
-      const key = repos.map(repo => heads[repo]).join('/');
-      if (state.alerts.sync === key) return result(status);
+      // ATTENTION completed the pass. Only an interrupted pass gets one retry.
+      const notify = state.alerts.sync !== key;
+      if (status === 'ATTENTION' || !notify) state.stopped = key;
       state.alerts.sync = key;
       save();
-      return result(status, true);
+      return result(status, notify);
     }
     state.synced = heads;
+    delete state.stopped;
     state.alerts = {};
     save();
     return result('OK');
@@ -122,6 +126,16 @@ export function completion(result) {
   return { protocol: 'cindy-script/1', type: 'complete', resultText: JSON.stringify(result) };
 }
 
+// Completed passes can carry fleet warnings. Escalate to the scheduler if the
+// host cannot post a local notification, as for other failures.
+export function needsFailureNotice(result, spawn = spawnSync) {
+  if (!result.notify) return false;
+  if (result.status !== 'ATTENTION') return true;
+  const message = '五机同步已运行，有告警，请查看同步报告。';
+  return spawn('/usr/bin/osascript', ['-e', 'display notification "' + message + '" with title "工作台同步"'],
+    { timeout: 10000 }).status !== 0;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [, , flag, dir] = process.argv;
   if (flag !== '--state-dir' || !dir || process.argv.length !== 4) {
@@ -129,7 +143,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   try {
     const result = watch(dir, { ...await github(), sync: () => runEngine(dir) });
-    if (result.notify) {
+    if (needsFailureNotice(result)) {
       console.error('Fleet sync needs attention: ' + JSON.stringify(result));
       process.exitCode = 1;
     } else {

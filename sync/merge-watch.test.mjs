@@ -2,7 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { completion, runEngine, watch } from './merge-watch.mjs';
+import { completion, needsFailureNotice, runEngine, watch } from './merge-watch.mjs';
+
+test('attention goes to the local notification service with scheduler fallback', () => {
+  const result = { status: 'ATTENTION', notify: true };
+  assert.equal(needsFailureNotice(result, () => ({ status: 0 })), false);
+  assert.equal(needsFailureNotice(result, () => ({ status: 1 })), true);
+  assert.equal(needsFailureNotice({ status: 'ERROR', notify: true }, assert.fail), true);
+  assert.equal(needsFailureNotice({ ...result, notify: false }, assert.fail), false);
+});
 
 test('scheduler receives one complete frame for a silent round', () => {
   const frame = completion({ status: 'PENDING', notify: false });
@@ -85,18 +93,34 @@ test('SC5 lock contention is silent and leaves the next round runnable', t => {
   assert.equal(f.calls.length, 1);
 });
 
-test('SC6 alert once on ATTENTION or engine error, retry until OK', t => {
+test('SC6 notify once, stop on ATTENTION and limit engine errors to one retry', t => {
   for (const result of ['ATTENTION', 'ERROR']) {
     const f = fixture(t);
     const sync = f.deps.sync;
-    f.deps.sync = () => result;
+    let attempts = 0;
+    f.deps.sync = () => { attempts++; return result; };
     assert.equal(f.tick().notify, true);
-    assert.equal(f.tick().notify, false);
+    for (let i = 0; i < 4; i++) assert.equal(f.tick().notify, false);
+    assert.equal(attempts, result === 'ATTENTION' ? 1 : 2);
+    assert.deepEqual(f.state().synced, {});
+    f.heads[rules] = 'd'.repeat(40);
     f.deps.sync = sync;
     assert.equal(f.tick().notify, false);
     assert.equal(f.calls.length, 1);
     assert.deepEqual(f.state().synced, f.heads);
   }
+});
+
+test('a lock does not consume the retry after an engine failure', t => {
+  const f = fixture(t);
+  const sync = f.deps.sync;
+  f.deps.sync = () => 'ERROR';
+  assert.equal(f.tick().notify, true);
+  f.deps.sync = () => 'SKIPPED_LOCKED';
+  assert.equal(f.tick().notify, false);
+  f.deps.sync = sync;
+  assert.equal(f.tick().status, 'OK');
+  assert.deepEqual(f.state().synced, f.heads);
 });
 
 test('a failing commit status or skipped job never starts the engine', t => {
