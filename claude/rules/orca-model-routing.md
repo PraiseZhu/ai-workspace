@@ -12,6 +12,7 @@
    | developer：写界面或混合 | `praise-write-ui` |
    | developer：写逻辑 | `praise-write-logic` |
    | developer：小改动（单文件、几行、无新逻辑） | `praise-small-ui` / `praise-small-logic`（按界面 / 逻辑分） |
+   | 微信、飞书交来的活 | `praise-im`（只有 Gemini 4 Neon，不可用时报错，不换模型） |
    | reviewer：日常审查 | `praise-review` |
    | reviewer：高风险审查（安全、权限、数据迁移、发布与合并流程、跨仓大改） | `praise-review-deep` |
    | tester：e2e | `praise-e2e` |
