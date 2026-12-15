@@ -52,14 +52,22 @@ exception_reason() {
 }
 
 # realpath 在 Git Bash（Windows）上不会把 `D:/x` 归一成 `/d/x`，
-# 所以先用「进目录 + pwd -P」做主路径，msys 与 POSIX 都能拿到同一种形式；失败再退回 realpath。
+# 而 `pwd -P` 在 Git Bash 上不解开 Windows `<SYMLINKD>`（如 `~/AI-Agent -> D:\...`），
+# 在 macOS Bash 3.2 内建 `pwd -P` 则会保留 APFS 入参大小写。
+# 因此先用物理 `cd -P --` 配合外部 `env pwd -P`（失败退回内建 `pwd -P`）归一盘符与物理路径，
+# 再对结果尝试 `realpath --` 解开 Windows 目录符号链接；若 `realpath` 不可用则保留前者。
 resolve_real_dir() {
-  local path="$1" resolved=""
+  local path="$1" resolved="" canonical=""
   if [[ -n "$path" && -d "$path" ]]; then
-    resolved=$(cd "$path" 2>/dev/null && pwd -P 2>/dev/null || true)
+    resolved=$(unset CDPATH; cd -P -- "$path" >/dev/null 2>&1 && { env pwd -P 2>/dev/null || pwd -P 2>/dev/null; } || true)
   fi
-  if [[ -z "$resolved" ]]; then
-    resolved=$(realpath "$path" 2>/dev/null || echo "")
+  if [[ -n "$resolved" ]]; then
+    canonical=$(realpath -- "$resolved" 2>/dev/null || true)
+    if [[ -n "$canonical" ]]; then
+      resolved="$canonical"
+    fi
+  else
+    resolved=$(realpath -- "$path" 2>/dev/null || echo "")
   fi
   printf '%s' "$resolved"
 }
