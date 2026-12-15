@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
@@ -269,6 +269,115 @@ test('does not inherit a parent repository origin when a project directory lacks
     });
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(result.stdout, /Project Stray.*\[FAIL:.*无 \.git/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('git toplevel check survives a missing realpath and normalizes through pwd -P', () => {
+  const root = mkdtempSync(join(tmpdir(), 'project-compliance-realpath-'));
+  const projects = join(root, 'Claude', 'projects');
+  const project = join(projects, 'Project NoRealpath');
+  const fakeBin = join(root, 'fake-bin');
+  try {
+    mkdirSync(join(project, '.git', 'hooks'), { recursive: true });
+    execFileSync('git', ['init', '-q', project]);
+    for (const file of ['CLAUDE.md', 'VERSIONING.md', 'README.md']) writeFileSync(join(project, file), '');
+    writeFileSync(join(project, '.gitignore'), '.env*\n*.pem\n*.key\n.DS_Store\n');
+    writeFileSync(join(project, '.git', 'hooks', 'pre-commit'), '# pre-commit-generic.sh\n');
+    chmodSync(join(project, '.git', 'hooks', 'pre-commit'), 0o755);
+    writeFileSync(join(root, '.workspace-allowlist'), 'system_dirs:\n  - Claude\n');
+    writeFileSync(join(root, 'Claude', '.workspace-allowlist'), 'system_dirs:\n  - projects\n');
+
+    // Git Bash on Windows has no working `realpath` for drive-letter paths; break it on purpose.
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(join(fakeBin, 'realpath'), '#!/bin/sh\nexit 1\n');
+    chmodSync(join(fakeBin, 'realpath'), 0o755);
+
+    const env = {
+      ...baseEnv(root),
+      CLAUDE_HOME: join(REPO_ROOT, 'claude'),
+      AI_AGENT_ROOT: root,
+    };
+    const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') || 'PATH';
+    env[pathKey] = `${fakeBin}${delimiter}${env[pathKey] || ''}`;
+
+    const result = spawnSync('bash', [COMPLIANCE, '--root', root], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.doesNotMatch(result.stdout, /git toplevel 错位/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('git toplevel check resolves symlink/.. physically instead of logically', () => {
+  const root = mkdtempSync(join(tmpdir(), 'project-compliance-sym-dotdot-'));
+  const realRoot = join(root, 'real');
+  const realSub = join(realRoot, 'sub');
+  const realProject = join(realRoot, 'Claude', 'projects', 'Project Dual');
+  const logicalRoot = join(root, 'logical');
+  const logicalProject = join(logicalRoot, 'Claude', 'projects', 'Project Dual');
+  const linkPath = join(logicalRoot, 'link');
+  try {
+    mkdirSync(realSub, { recursive: true });
+    execFileSync('git', ['init', '-q', realRoot]);
+    mkdirSync(join(realProject, '.git'), { recursive: true });
+
+    mkdirSync(join(logicalProject, '.git', 'hooks'), { recursive: true });
+    execFileSync('git', ['init', '-q', logicalProject]);
+    for (const file of ['CLAUDE.md', 'VERSIONING.md', 'README.md']) writeFileSync(join(logicalProject, file), '');
+    writeFileSync(join(logicalProject, '.gitignore'), '.env*\n*.pem\n*.key\n.DS_Store\n');
+    writeFileSync(join(logicalProject, '.git', 'hooks', 'pre-commit'), '# pre-commit-generic.sh\n');
+    chmodSync(join(logicalProject, '.git', 'hooks', 'pre-commit'), 0o755);
+
+    symlinkSync(realSub, linkPath, 'dir');
+
+    const result = spawnSync('bash', [COMPLIANCE, '--root', `${linkPath}/..`], {
+      encoding: 'utf8',
+      env: {
+        ...baseEnv(root),
+        CLAUDE_HOME: join(REPO_ROOT, 'claude'),
+        AI_AGENT_ROOT: `${linkPath}/..`,
+      },
+    });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /Project Dual.*git toplevel 错位/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('git toplevel check normalizes mismatched root casing on case-insensitive filesystems', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'project-compliance-case-'));
+  const realRoot = join(root, 'CaseRoot');
+  const lowerRoot = join(root, 'caseroot');
+  const project = join(realRoot, 'Claude', 'projects', 'Project MixedCase');
+  try {
+    mkdirSync(join(project, '.git', 'hooks'), { recursive: true });
+    if (!existsSync(lowerRoot)) {
+      t.skip('case-sensitive filesystem');
+      return;
+    }
+    execFileSync('git', ['init', '-q', project]);
+    for (const file of ['CLAUDE.md', 'VERSIONING.md', 'README.md']) writeFileSync(join(project, file), '');
+    writeFileSync(join(project, '.gitignore'), '.env*\n*.pem\n*.key\n.DS_Store\n');
+    writeFileSync(join(project, '.git', 'hooks', 'pre-commit'), '# pre-commit-generic.sh\n');
+    chmodSync(join(project, '.git', 'hooks', 'pre-commit'), 0o755);
+
+    const bashBin = existsSync('/bin/bash') ? '/bin/bash' : 'bash';
+    const result = spawnSync(bashBin, [COMPLIANCE, '--root', lowerRoot], {
+      encoding: 'utf8',
+      env: {
+        ...baseEnv(root),
+        CLAUDE_HOME: join(REPO_ROOT, 'claude'),
+        AI_AGENT_ROOT: lowerRoot,
+      },
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.doesNotMatch(result.stdout, /git toplevel 错位/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

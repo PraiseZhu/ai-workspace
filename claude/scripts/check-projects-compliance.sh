@@ -51,6 +51,27 @@ exception_reason() {
   awk -F '\t' -v name="$project_name" '$1 == name && $2 == "exempt" { print $3; exit }' "$EXCEPTIONS"
 }
 
+# realpath 在 Git Bash（Windows）上不会把 `D:/x` 归一成 `/d/x`，
+# 而 `pwd -P` 在 Git Bash 上不解开 Windows `<SYMLINKD>`（如 `~/AI-Agent -> D:\...`），
+# 在 macOS Bash 3.2 内建 `pwd -P` 则会保留 APFS 入参大小写。
+# 因此先用物理 `cd -P --` 配合外部 `env pwd -P`（失败退回内建 `pwd -P`）归一盘符与物理路径，
+# 再对结果尝试 `realpath --` 解开 Windows 目录符号链接；若 `realpath` 不可用则保留前者。
+resolve_real_dir() {
+  local path="$1" resolved="" canonical=""
+  if [[ -n "$path" && -d "$path" ]]; then
+    resolved=$(unset CDPATH; cd -P -- "$path" >/dev/null 2>&1 && { env pwd -P 2>/dev/null || pwd -P 2>/dev/null; } || true)
+  fi
+  if [[ -n "$resolved" ]]; then
+    canonical=$(realpath -- "$resolved" 2>/dev/null || true)
+    if [[ -n "$canonical" ]]; then
+      resolved="$canonical"
+    fi
+  else
+    resolved=$(realpath -- "$path" 2>/dev/null || echo "")
+  fi
+  printf '%s' "$resolved"
+}
+
 non_personal_origin_reason() {
   local proj="$1"
   [[ -d "$proj/.git" ]] || return 0
@@ -58,8 +79,8 @@ non_personal_origin_reason() {
   local actual actual_real expected_real origin
   actual=$(cd "$proj" && git rev-parse --show-toplevel 2>/dev/null || true)
   [[ -n "$actual" ]] || return 0
-  actual_real=$(realpath "$actual" 2>/dev/null || echo "")
-  expected_real=$(realpath "$proj" 2>/dev/null || echo "")
+  actual_real=$(resolve_real_dir "$actual")
+  expected_real=$(resolve_real_dir "$proj")
   [[ -n "$actual_real" && "$actual_real" == "$expected_real" ]] || return 0
 
   origin=$(git -C "$proj" remote get-url origin 2>/dev/null || true)
@@ -137,8 +158,8 @@ for proj in "$PROJECTS_ROOT"/Project*/; do
   if [[ -d "$proj/.git" ]]; then
     actual=$(cd "$proj" && git rev-parse --show-toplevel 2>/dev/null || true)
     if [[ -n "$actual" ]]; then
-      actual_real=$(realpath "$actual" 2>/dev/null || echo "")
-      expected_real=$(realpath "$proj" 2>/dev/null || echo "")
+      actual_real=$(resolve_real_dir "$actual")
+      expected_real=$(resolve_real_dir "$proj")
       if [[ -n "$actual_real" && "$actual_real" == "$expected_real" ]]; then
         d1="✓"
       else
