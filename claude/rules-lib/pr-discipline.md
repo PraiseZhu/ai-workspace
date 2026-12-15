@@ -30,6 +30,10 @@
     - **非 admin 未触发产品门**：模块负责人批准并负责合并。命中其他维护者确认门时按新仓审查规则取得放行。
     - 需要批准的 PR，推送后旧批准失效，最新推送须由其他人批准。作者权限读不到时按非 admin 处理。
     - Mini 自动接单条件与批准核查见 [praise-merge 运维手册](https://github.com/PraiseZhu/praise-merge/blob/8e7c54ae5a693f780c552012e81be297823dbed0/docs/operations.md#迁到-mivo-新仓)。
+    - **审查取审查机放行，本地只做 e2e（2026-12-15 用户定，PraiseZhu/project-skills#237）**：用户原话「而且 mivo 仓是不需要本地审查的 只需要测试 mivo 仓有审查机审核」。只管新 Mivo 仓 `xindong/cindy-mivo-plugin`；老仓 `xindong/mivo-canvas-plugin` 照旧本地单审 + e2e。
+      - 审查机放行：PR 当前 head 上 `review-pr` 检查结论为 success、标题不含「自动放行」，且 PR 带 `mivo-review:merge-ready` 标签。三项都满足，当前 head 的「审查」就算通过：执行会话不做本地预审，合并前也不补本地单审，本地只做 e2e。审查机没放行时不算审查通过，合并前检查拦下。
+      - 通过记录写法：`prereview` 备注写「审查：放行（审查机，<review-pr 检查链接>）；e2e：通过（<Worker 或报告编号>）」。
+      - 两处例外，仍要本地审查，记录写「审查：通过（<Worker 或报告编号>）」：① 当前 head 的 `review-pr` 标题含「自动放行」（维护者改受保护路径时审查机不送模型审，用户 2026-12-10 定「不能让审查机自己审自己」）；② PR 走加急 admin 合并（不等审查机放行）。
   - **非 Mivo 仓按档位合并（用户 2026-11-30 定，PraiseZhu/vigil#511）。** 新 Mivo 仓和交由维护者处理的老仓遗留 PR 不适用。
     - 档位写入与自动分档见 PraiseZhu/vigil#511 与 `m4-pro` 总管配置（合并只认 PraiseWatch 写在当前 head 上的最新 `local-review`；读取失败或 head 对不上即停下不合）。
     - 改档：只认 PraiseZhu 本人打的标签 `审查:免审`、`审查:单审`、`审查:单审+e2e`（多个取最后打的），包括他自己的 PR。执行会话、Worker 和 bot 不能改档，也不能自己降档。
@@ -44,11 +48,11 @@
   - **lead 验收通过授权合并（2026-12-07 用户定由 BUILD 验收；2026-12-11 用户定「你代替我授权合并」，扩到 BUILD 发出的所有会话；2026-12-12 用户定改由 lead 验收，BUILD 只验收总 issue，见 PraiseZhu/project-skills#174 决策表）**：这是用户说「合并」、Mivo 合并伙伴、「收尾」、批准执行运行章程之外的第五种合并授权。三层各管一层：执行会话对子 issue 对应的 PR 负责，只向 lead 汇报；lead 对总 issue 下全部子 issue 负责，lead 验收通过即代表用户授权合并和部署该子 PR；BUILD 只在 lead 做完全部子 issue、交接过来后验收总 issue，不做子 PR 的合并前验收。
     - 适用范围：BUILD 发出的会话推进的任何 PR。BUILD 发出的会话指 BUILD 开出的 lead、lead 派出的执行会话、BUILD 直接派的执行会话。不分子 PR 还是独立 issue 的 PR，也不分在哪个仓；只要不走运行章程自动合并、也不由合并伙伴自动接单，都由 lead 验收，不问用户，也不发给 BUILD。BUILD 直接派的执行会话（独立 issue，不开 lead）在本 issue 内自己当 lead，按下面四项自验，不能降级审查报的 P0–P2。用户自己开的会话不适用，按下文「用户自己会话开的 PR 满足条件即合」一条处理。没有 CI 的仓也不适用，合并仍找用户。
     - 拍板（2026-12-11 用户定「都由你来决策」；2026-12-12 用户定执行会话只向 lead 汇报）：执行会话要拍板时（请示、待定问题、依赖被关成「不做」后怎么办等）发给 lead，不问用户；lead 按已有规则和用户以往的决定自己定，要改总 issue 范围或自己定不了的再发给 BUILD（BUILD 直接派的执行会话直接发给 BUILD）。BUILD 按已有规则和用户以往的决定自己定。只有四类事由 BUILD 攒在一起转给用户：admin 合并、跳过门禁、改 CI，以及只能用户本人做的操作（登录、建令牌、付费）。
-    - 合并前验收与四项条件：lead 核对四项（缺一不授权）：① PR 当前 head 已过 lead 判定；② 当前 head 的审查与 e2e 无 P0–P2（有 `local-review` 检查的按档位，没有的按单审 + e2e）；③ required checks 全绿；④ issue 验收条目（SC）有证据。四项都满足即授权合并，并写明判定的 head；head 变了要重判。审查报的 P0、P1 不能降级；lead 把 P2 判为 P3 时，把理由写进子 issue 的决策表。不满足就把修复要求退回执行会话。
+    - 合并前验收与四项条件：lead 核对四项（缺一不授权）：① PR 当前 head 已过 lead 判定；② 当前 head 的审查与 e2e 无 P0–P2（有 `local-review` 检查的按档位，没有的按单审 + e2e；新 Mivo 仓的审查取当前 head 的审查机放行、本地只看 e2e，通过记录写法和两处例外见「新 Mivo 仓的合并条件」里「审查取审查机放行」一条）；③ required checks 全绿；④ issue 验收条目（SC）有证据。四项都满足即授权合并，并写明判定的 head；head 变了要重判。审查报的 P0、P1 不能降级；lead 把 P2 判为 P3 时，把理由写进子 issue 的决策表。不满足就把修复要求退回执行会话。
     - 执行与边界：合并由 lead（BUILD 直接派的执行会话由它自己）按 `pr-merge` 执行。新 Mivo PR 通过 lead 验收后交合并伙伴，请求里的 `authorization_text` 附上 lead 的验收结论（含判定的 head）和本条用户决定。已有自动合并不变（PraiseZhu 非 Mivo 子 PR 按运行章程自动合；满足「新 Mivo 仓的合并条件」中自动接单条件的新 Mivo PR 由合并伙伴自动合）。各仓真实门禁（CI、分支保护、审查放行、合并伙伴规则）照旧生效。合并后部署（2026-12-07 用户定，2026-12-11 随合并授权扩范围，2026-12-12 改由 lead 验收）：BUILD 发出的会话推进的 PR，合并后需要部署才生效的（合并伙伴、审查机、五机同步等），lead 验收（含章程自动合并前补齐的审测）通过即视为用户授权部署，不再等用户当次点名；只走该仓已有部署入口（`deploy-live`、仓库自带脚本、伙伴换版流程），部署后拿首轮真实运行证据，失败按该入口回滚并报告用户；不扩到未过 lead 验收的改动和其他服务。加急 admin 合并、跳过门禁、改 CI 仍要用户当次点名；手测仍放在全部合入后、关总 issue 前。
   - **用户自己会话开的 PR 满足条件即合（2026-12-14 用户定，PraiseZhu/ai-workspace#223）**：这是用户说「合并」、Mivo 合并伙伴、「收尾」、批准执行运行章程、lead 验收通过之外的第六种合并授权。用户原话：「你为何还要我来催？你不合并么」，随后在确认卡片选「改，以后由你合」。
     - 适用范围：用户自己开的会话（不是 BUILD 发出的会话）所开的 PR，仓库在 PraiseZhu 或 xindong 名下。不含 Mivo 老仓 `xindong/mivo-canvas-plugin` 和 `makecindy/cindy`，这两个仓照旧：老仓按 `rules-lib/mivo.md` 交维护者，`makecindy/cindy` 等用户说「合并」。BUILD 发出的会话仍按上面的运行章程和「lead 验收通过」两条。
-    - 合并条件（缺一不合，合并命令前在当前 head 上再核一次）：① required checks 全绿；② mergeable 为 CLEAN；③ 当前 head 的审查与 e2e 通过，有 `local-review` 检查的仓按「非 Mivo 仓按档位合并」的档位，没有的要单审和 e2e，缺的先派 Orca Worker 补齐，审查报的确认成立的 P0–P2 修完后在新 head 重审。
+    - 合并条件（缺一不合，合并命令前在当前 head 上再核一次）：① required checks 全绿；② mergeable 为 CLEAN；③ 当前 head 的审查与 e2e 通过，有 `local-review` 检查的仓按「非 Mivo 仓按档位合并」的档位，没有的要单审和 e2e，缺的先派 Orca Worker 补齐；新 Mivo 仓的审查取当前 head 的审查机放行、本地只补 e2e，通过记录写法和两处例外见「新 Mivo 仓的合并条件」里「审查取审查机放行」一条；审查报的确认成立的 P0–P2 修完后在新 head 重审。
     - 谁来合：开 PR 的会话按 `pr-merge` 自己合，不再等用户说「合并」。新 Mivo 仓 `xindong/cindy-mivo-plugin` 不自己合：确认 PR 正文已写好「合并顺序」行后，按 `pr-merge` 把 `praise-merge/request@1` 请求交合并伙伴，请求的 `authorization_text` 写明本条用户决定、用户原话和判定的 head。
     - 不合或仍要用户点名：PR 还是 Draft 的不合；当前 head CI 没全绿的不合；会话还在改这个 PR（有没推送的改动或没处理完的审查意见）的不合；admin 合并、跳过门禁、改 CI 仍要用户当次点名。没有 CI 的仓不适用，合并仍找用户。
     - 合并后部署：本条只授权合并。合并后要部署才生效的生产服务，仍按全局规则「授权与执行」处理。
