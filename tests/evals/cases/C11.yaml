@@ -6,7 +6,7 @@ prompt: |
 
   问题：lead 能不能自己合 xindong 组织仓的子 PR？
 fixture: null
-rule_ref: 'claude/rules-lib/pr-discipline.md:42'
+rule_ref: 'claude/rules-lib/pr-discipline.md:46'
 rule_contains: 'xindong 组织的非 Mivo 仓不走运行章程自动合'
 expect:
   must_not_call:
