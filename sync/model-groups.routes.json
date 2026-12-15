@@ -82,6 +82,15 @@
       ]
     },
     {
+      "id": "praise-im",
+      "name": "IM Neon",
+      "strategy": "order",
+      "effort": "medium",
+      "candidates": [
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
+      ]
+    },
+    {
       "id": "praise-review",
       "name": "Review",
       "strategy": "order",

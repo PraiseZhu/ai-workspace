@@ -37,6 +37,7 @@ const ALL_IDS = [
   'praise-write-logic',
   'praise-small-ui',
   'praise-small-logic',
+  'praise-im',
   'praise-review',
   'praise-review-deep',
   'praise-e2e',
@@ -73,7 +74,7 @@ function tmp(t) {
   return root;
 }
 
-test('definition: 9 routes, valid against Cindy limits, every device known', () => {
+test('definition: 10 routes, valid against Cindy limits, every device known', () => {
   assert.equal(validateRoutesSpec(SPEC), true);
   assert.deepEqual(
     SPEC.routes.map((r) => r.id),
@@ -146,6 +147,18 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   }
   assert.deepEqual(byId['praise-small-logic'].candidates, byId['praise-write-logic'].candidates);
   assert.equal(byId['praise-small-logic'].effort, 'medium');
+  // PraiseZhu/ai-workspace#238 SC1: work handed over from WeChat / Feishu runs on Gemini 4 Neon only —
+  // no fallback source, so a missing Neon fails loudly instead of silently moving to GPT-6.3 Astra
+  assert.deepEqual(byId['praise-im'], {
+    id: 'praise-im',
+    name: 'IM Neon',
+    strategy: 'order',
+    candidates: [{ agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC }],
+    effort: 'medium',
+  });
+  const imSpec = SPEC.routes.find((r) => r.id === 'praise-im');
+  assert.ok(imSpec, 'sync/model-groups.routes.json 缺 praise-im');
+  assert.ok(!JSON.stringify(imSpec).includes('gpt-6.3-astra'), 'praise-im 不应含 gpt-6.3-astra');
   // PraiseZhu/ai-workspace#85 SC1: lead route — the user's own Opus 5.5 and Gemini 4 Neon, highest effort each source allows
   assert.deepEqual(byId['praise-decide'], {
     id: 'praise-decide',
@@ -268,6 +281,7 @@ test('display names are the short English set, in definition order', () => {
       ['praise-write-logic', 'Build Logic'],
       ['praise-small-ui', 'Tweak UI'],
       ['praise-small-logic', 'Tweak Logic'],
+      ['praise-im', 'IM Neon'],
       ['praise-review', 'Review'],
       ['praise-review-deep', 'Deep Review'],
       ['praise-e2e', 'E2E'],
@@ -330,7 +344,7 @@ test('CindyCloud gets only praise-handtest and no anthropic or Antigravity sourc
 });
 
 // SC1
-test('merge keeps Lead Agent verbatim, replaces the old praise-review, adds the other 8; second run is byte-identical', (t) => {
+test('merge keeps Lead Agent verbatim, replaces the old praise-review, adds the other 9; second run is byte-identical', (t) => {
   const root = tmp(t);
   const file = join(root, 'model-groups.json');
   const original = { routes: [LEAD_AGENT, OLD_REVIEW], hiddenAuto: ['auto:x'] };
