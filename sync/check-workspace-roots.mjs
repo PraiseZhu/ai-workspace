@@ -8,9 +8,9 @@ function parseAllowlist(content) {
   let section = null;
   for (const raw of content.split(/\r?\n/)) {
     const line = raw.replace(/#.*/, '').trimEnd();
-    const key = line.match(/^(system_dirs|root_files|patterns):\s*$/);
+    const key = line.match(/^(\w+):\s*(?:\[\s*\])?$/);
     if (key) {
-      section = key[1];
+      section = Object.hasOwn(result, key[1]) ? key[1] : null;
       continue;
     }
     const item = line.match(/^\s*-\s+(.+?)\s*$/);

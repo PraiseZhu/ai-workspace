@@ -1,8 +1,18 @@
+# Claude 层白名单（~/AI-Agent/Claude）— workspace-root-guard.js 读取
+#
+# 2026-12-15: `.claude`（本地旧版 Claude 配置与技能快照）、`.planning`（历史计划归档）、
+# `_backups`（本机备份与冲突留档）、`ops`（运维记录）列入白名单，内容保留不删；
+# `_tmp` / `node_modules` / `.worktrees` 按模式放行，属可再生的临时工作目录。
+
 system_dirs:
   - archive
   - capabilities
   - projects
   - reference
+  - .claude
+  - .planning
+  - _backups
+  - ops
 
 root_files:
   - CLAUDE.md
@@ -11,7 +21,10 @@ root_files:
   - .workspace-allowlist
   - .DS_Store
 
-patterns: []
+patterns:
+  - ^_tmp$
+  - ^node_modules$
+  - ^\.worktrees$
 
 bypass_env:
   - CLAUDE_SKILL_BYPASS_ROOT

@@ -967,3 +967,70 @@ test('git-guard loads through BASH_ENV on win32 Git Bash startup files next to r
   assert.match(bashCheck.stdout, /^mv is a function$/m);
   assert.equal(bashCheck.stderr, '');
 });
+
+test('repo-owned reference files are installed verbatim and stay idempotent', (context) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-reference-files-'));
+  context.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const source = join(repoRoot, 'claude/reference/project-compliance-exceptions.tsv');
+  const dest = join(aiAgentDir, 'Claude/reference/project-compliance-exceptions.tsv');
+
+  const dry = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'linux', dryRun: true });
+  assert.equal(dry.referenceFilesUpdated, 1);
+  assert.equal(existsSync(dest), false);
+
+  const first = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'linux' });
+  assert.equal(first.referenceFilesUpdated, 1);
+  assert.equal(existsSync(dest), true);
+  assert.deepEqual(readFileSync(dest), readFileSync(source));
+
+  const second = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'linux' });
+  assert.equal(second.referenceFilesUpdated, 0);
+
+  // A drifted local copy is repaired from the repo, never the other way round.
+  writeFileSync(dest, '# hand-edited\n');
+  const third = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'linux' });
+  assert.equal(third.referenceFilesUpdated, 1);
+  assert.deepEqual(readFileSync(dest), readFileSync(source));
+
+  // A pre-existing symlink is replaced atomically without modifying its target.
+  const externalTarget = join(homeDir, 'external-sentinel.txt');
+  writeFileSync(externalTarget, 'untouched\n');
+  rmSync(dest);
+  symlinkSync(externalTarget, dest);
+  const fourth = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'linux' });
+  assert.equal(fourth.referenceFilesUpdated, 1);
+  assert.equal(lstatSync(dest).isSymbolicLink(), false);
+  assert.deepEqual(readFileSync(dest), readFileSync(source));
+  assert.equal(readFileSync(externalTarget, 'utf8'), 'untouched\n');
+
+  // A pre-existing non-empty directory at dest is backed up losslessly instead of deleted.
+  rmSync(dest);
+  mkdirSync(dest, { recursive: true });
+  writeFileSync(join(dest, 'user-note.txt'), 'keep me\n');
+  const fifth = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'linux' });
+  assert.equal(fifth.referenceFilesUpdated, 1);
+  assert.equal(lstatSync(dest).isFile(), true);
+  assert.deepEqual(readFileSync(dest), readFileSync(source));
+  const refEntries = readdirSync(dirname(dest));
+  const backupDirs = refEntries.filter((name) => name.startsWith('project-compliance-exceptions.tsv.bak-dir-'));
+  assert.equal(backupDirs.length, 1);
+  assert.equal(readFileSync(join(dirname(dest), backupDirs[0], 'user-note.txt'), 'utf8'), 'keep me\n');
+  assert.deepEqual(refEntries.filter((name) => name.includes('.tmp-')), []);
+
+  // On write failure (read-only parent dir), an existing symlink target is preserved and no .tmp-* leaks.
+  if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+    rmSync(dest);
+    symlinkSync(externalTarget, dest);
+    chmodSync(dirname(dest), 0o555);
+    try {
+      assert.throws(() => applyHarnessLive({ homeDir, aiAgentDir, repoRoot, platform: 'linux' }));
+      assert.equal(lstatSync(dest).isSymbolicLink(), true);
+      assert.equal(readlinkSync(dest), externalTarget);
+      assert.deepEqual(readdirSync(dirname(dest)).filter((name) => name.includes('.tmp-')), []);
+    } finally {
+      chmodSync(dirname(dest), 0o755);
+    }
+  }
+});

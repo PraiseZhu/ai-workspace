@@ -114,28 +114,42 @@ function writeAtomic(targetPath, content, dryRun = false, { mode = null } = {}) 
   }
   if (dryRun) return true;
   mkdirSync(dirname(targetPath), { recursive: true });
-  if (existingStat && (existingStat.isSymbolicLink() || existingStat.isDirectory())) {
-    rmSync(targetPath, { recursive: true, force: true });
-  }
   const finalMode = mode ?? existingMode;
   const tmp = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
-  if (process.platform !== 'win32' && finalMode != null) {
-    // Create temp file with 0600 first so sensitive settings are never briefly world-readable.
-    writeFileSync(tmp, content, { mode: 0o600 });
-    chmodSync(tmp, finalMode);
-  } else {
-    writeFileSync(tmp, content);
+  let movedDirBackup = null;
+  try {
+    if (process.platform !== 'win32' && finalMode != null) {
+      // Create temp file with 0600 first so sensitive settings are never briefly world-readable.
+      writeFileSync(tmp, content, { mode: 0o600 });
+      chmodSync(tmp, finalMode);
+    } else {
+      writeFileSync(tmp, content);
+    }
+    if (existingStat && existingStat.isDirectory() && !existingStat.isSymbolicLink()) {
+      // Preserve an existing directory losslessly via backup rename instead of recursive deletion.
+      movedDirBackup = nextNonCollidingBackupPath(targetPath, 'bak-dir');
+      renameSync(targetPath, movedDirBackup);
+    } else if (process.platform === 'win32' && existingStat && existingStat.isSymbolicLink()) {
+      // On Windows, renameSync onto a symlink can fail; remove only after tmp is fully written.
+      rmSync(targetPath, { force: true });
+    }
+    renameSync(tmp, targetPath);
+    return true;
+  } catch (err) {
+    try { rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
+    if (movedDirBackup && !lstatSync(targetPath, { throwIfNoEntry: false })) {
+      try { renameSync(movedDirBackup, targetPath); } catch { /* best-effort restore */ }
+    }
+    throw err;
   }
-  renameSync(tmp, targetPath);
-  return true;
 }
 
-function nextNonCollidingBackupPath(basePath) {
+function nextNonCollidingBackupPath(basePath, tag = 'bak-pre-symlink') {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  let candidate = `${basePath}.bak-pre-symlink-${stamp}`;
+  let candidate = `${basePath}.${tag}-${stamp}`;
   let idx = 1;
   while (lstatSync(candidate, { throwIfNoEntry: false })) {
-    candidate = `${basePath}.bak-pre-symlink-${stamp}-${idx++}`;
+    candidate = `${basePath}.${tag}-${stamp}-${idx++}`;
   }
   return candidate;
 }
@@ -1172,6 +1186,24 @@ export function applyGitGuard({
   return applyShellGuard(GIT_GUARD, { repoRoot, homeDir, claudeDir, platform, dryRun });
 }
 
+// Repo-owned files that must stay byte-identical on every device (copied by applyHarnessLive).
+// Source path is relative to the repo root; destination is relative to <AI-Agent>.
+export const REFERENCE_FILES = Object.freeze([
+  ['claude/reference/project-compliance-exceptions.tsv', ['Claude', 'reference', 'project-compliance-exceptions.tsv']],
+]);
+
+function syncReferenceFiles({ repoRoot, aiAgentDir, dryRun }) {
+  let updated = 0;
+  for (const [srcRel, destParts] of REFERENCE_FILES) {
+    const src = join(repoRoot, srcRel);
+    if (!existsSync(src)) continue;
+    const dest = join(aiAgentDir, ...destParts);
+    const body = readFileSync(src);
+    if (writeAtomic(dest, body, dryRun)) updated += 1;
+  }
+  return updated;
+}
+
 export function applyHarnessLive(opts = {}) {
   const dryRun = Boolean(opts.dryRun);
   const paths = detectPaths(opts);
@@ -1184,6 +1216,7 @@ export function applyHarnessLive(opts = {}) {
     repoRoot,
     dryRun,
     skeletonUpdated: 0,
+    referenceFilesUpdated: 0,
     globalRulesUpdated: 0,
     links: [],
     claudeFilesUpdated: 0,
@@ -1201,6 +1234,11 @@ export function applyHarnessLive(opts = {}) {
     mirrorDeleteExact: false,
   });
   summary.skeletonUpdated = skelSub.updated;
+
+  // 1b. Repo-owned reference files that every device must share verbatim.
+  // Project compliance exceptions decide which repos are exempt from the house project layout;
+  // keeping them in the repo stops the five machines from drifting apart.
+  summary.referenceFilesUpdated = syncReferenceFiles({ repoRoot, aiAgentDir, dryRun });
 
   // 2. Global rules -> capabilities/source/global-rules + symlinks
   const globalRulesDst = join(aiAgentDir, 'Claude', 'capabilities', 'source', 'global-rules');

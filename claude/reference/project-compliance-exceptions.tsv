@@ -1,0 +1,8 @@
+# project_name	status	reason
+Project Mivo Canvas-Plugin	exempt	独立插件仓：版本随 cindyplugin 走，不用 VERSIONING.md；hooks 用仓内 .githooks/pre-push，不是通用 pre-commit
+Project Cindy-Mivo-Plugin	exempt	团队仓（非个人仓）：不往别人的仓写 CLAUDE.md / VERSIONING.md，也不改它的 .gitignore
+Project CINDY	exempt	公开发布仓的上游 fork，跟随上游基线；住户约定文件只在本地能力目录维护，不写进发布仓
+Project Artifact	exempt	本地单文件工具目录，无远端、不做 git 管理；保留为本地资料
+Project Pstack	exempt	本地插件修正版，无远端、不做 git 管理；保留为本地资料
+Project X	exempt	空仓：工作树无内容、无远端，保留待主人决定是否删除
+Project DoudouGarage	exempt	工作树有未提交改动（角色立绘资源）且无远端基线，等开发完再补 .gitignore 基线
