@@ -2303,15 +2303,36 @@ test('dashboard state cache deletion is broadcast only when the writer removes i
   assert.equal(writerDelete.nextTombstones[rel]?.deletedBy, 'm4-pro');
 });
 
-test('a deferred model-groups device reports its expected outage as a notice, never an alert', () => {
+test('only a confirmed outage of a deferred model-groups device is a notice', async () => {
+  const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
+  const dev = { id: 'cindy-cloud', configDirs: [] };
+  const offline = { ok: false, status: 255, stderr: 'ssh: connect to host example port 22: Operation timed out' };
+  const denied = { ok: false, status: 255, stderr: 'Permission denied (publickey)' };
+  const failed = { ok: false, status: 127, stderr: 'python3: command not found' };
+  const run = (read, deny) => syncModelGroupsOnlyDeviceAsync(dev, {
+    syncDeny: true,
+    runRemote: async (script) => script === 'python3 -' ? deny : read,
+  });
   assert.equal(DEFERRED_MODEL_GROUPS_DEVICES.has('cindy-cloud'), true);
-  const deferred = classifyModelGroupsOnlyFailure('cindy-cloud', 'ssh: connect to host example port 22: Operation timed out');
+  const outage = await run(offline, offline);
+  const deferred = classifyModelGroupsOnlyFailure(dev.id, outage);
   assert.equal(deferred.alert, undefined);
   assert.match(deferred.notice, /暂不可达/);
 
-  const real = classifyModelGroupsOnlyFailure('some-other-device', 'permission denied (publickey)');
+  const real = classifyModelGroupsOnlyFailure('some-other-device', outage);
   assert.equal(real.notice, undefined);
   assert.match(real.alert, /同步未完成/);
 
-  assert.deepEqual(classifyModelGroupsOnlyFailure('cindy-cloud', null), {});
+  for (const result of [
+    await run(denied, denied),
+    await run(offline, failed),
+    await run(denied, offline),
+    await run({ ok: true, stdout: '' }, failed),
+    { error: 'invalid-json' },
+  ]) {
+    const bucket = classifyModelGroupsOnlyFailure(dev.id, result);
+    assert.match(bucket.alert, /同步未完成/);
+    assert.equal(bucket.notice, undefined);
+  }
+  assert.deepEqual(classifyModelGroupsOnlyFailure(dev.id, { online: true }), {});
 });

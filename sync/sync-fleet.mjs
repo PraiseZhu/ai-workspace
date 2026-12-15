@@ -2287,7 +2287,14 @@ export async function syncModelGroupsOnlyDeviceAsync(
   validateRoutesSpec(spec);
   const routes = selectRoutesForDevice(spec, dev.id);
   const autoStrategy = selectAutoStrategyForDevice(spec, dev.id);
-  const ssh = runRemote;
+  // Both the read and the independent deny sync must fail to connect.
+  let connectionFailureOnly = true;
+  const ssh = async (script, opts) => {
+    const result = await runRemote(script, opts);
+    connectionFailureOnly &&= !result.ok && result.status === 255 &&
+      /^ssh: connect to host \S+ port \d+: (?:Operation timed out|Connection timed out|Connection refused|No route to host|Network is unreachable)$/i.test(result.stderr.trim());
+    return result;
+  };
   const read = await ssh(buildModelGroupsReadScript(dev, spec.ownerId), { timeout: 20_000 });
 
   let mgResult = null;
@@ -2360,6 +2367,7 @@ export async function syncModelGroupsOnlyDeviceAsync(
     }
   }
 
+  if (connectionFailureOnly) mgResult.connectionFailureOnly = true;
   return mgResult;
 }
 
@@ -2426,9 +2434,9 @@ export function buildCindyCloudDenySyncScript(wantDeny, { dryRun = false, homeDi
 
 // An expected outage of a deferred device is a notice (visible in the report, no attention needed); any other device
 // or any real failure keeps the alert. Extracted so the classification is testable without SSH.
-export function classifyModelGroupsOnlyFailure(devId, error) {
+export function classifyModelGroupsOnlyFailure(devId, { error, connectionFailureOnly }) {
   if (!error) return {};
-  if (DEFERRED_MODEL_GROUPS_DEVICES.has(devId)) {
+  if (DEFERRED_MODEL_GROUPS_DEVICES.has(devId) && connectionFailureOnly) {
     return { notice: `${devId} 暂不可达（已按预期搁置，到不了就跳过，不写入）：${error}` };
   }
   return { alert: `${devId} 同步未完成：${error}` };
@@ -2444,7 +2452,7 @@ async function syncAllModelGroupsOnlyAsync({ dryRun = false, nowMs = Date.now() 
     } catch (err) {
       summary[dev.id] = { error: String(err.message || err).slice(0, 200) };
     }
-    const bucket = classifyModelGroupsOnlyFailure(dev.id, summary[dev.id].error);
+    const bucket = classifyModelGroupsOnlyFailure(dev.id, summary[dev.id]);
     if (bucket.alert) alerts.push(bucket.alert);
     if (bucket.notice) notices.push(bucket.notice);
   }
