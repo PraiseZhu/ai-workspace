@@ -51,6 +51,19 @@ exception_reason() {
   awk -F '\t' -v name="$project_name" '$1 == name && $2 == "exempt" { print $3; exit }' "$EXCEPTIONS"
 }
 
+# realpath 在 Git Bash（Windows）上不会把 `D:/x` 归一成 `/d/x`，
+# 所以先用「进目录 + pwd -P」做主路径，msys 与 POSIX 都能拿到同一种形式；失败再退回 realpath。
+resolve_real_dir() {
+  local path="$1" resolved=""
+  if [[ -n "$path" && -d "$path" ]]; then
+    resolved=$(cd "$path" 2>/dev/null && pwd -P 2>/dev/null || true)
+  fi
+  if [[ -z "$resolved" ]]; then
+    resolved=$(realpath "$path" 2>/dev/null || echo "")
+  fi
+  printf '%s' "$resolved"
+}
+
 non_personal_origin_reason() {
   local proj="$1"
   [[ -d "$proj/.git" ]] || return 0
@@ -58,8 +71,8 @@ non_personal_origin_reason() {
   local actual actual_real expected_real origin
   actual=$(cd "$proj" && git rev-parse --show-toplevel 2>/dev/null || true)
   [[ -n "$actual" ]] || return 0
-  actual_real=$(realpath "$actual" 2>/dev/null || echo "")
-  expected_real=$(realpath "$proj" 2>/dev/null || echo "")
+  actual_real=$(resolve_real_dir "$actual")
+  expected_real=$(resolve_real_dir "$proj")
   [[ -n "$actual_real" && "$actual_real" == "$expected_real" ]] || return 0
 
   origin=$(git -C "$proj" remote get-url origin 2>/dev/null || true)
@@ -137,8 +150,8 @@ for proj in "$PROJECTS_ROOT"/Project*/; do
   if [[ -d "$proj/.git" ]]; then
     actual=$(cd "$proj" && git rev-parse --show-toplevel 2>/dev/null || true)
     if [[ -n "$actual" ]]; then
-      actual_real=$(realpath "$actual" 2>/dev/null || echo "")
-      expected_real=$(realpath "$proj" 2>/dev/null || echo "")
+      actual_real=$(resolve_real_dir "$actual")
+      expected_real=$(resolve_real_dir "$proj")
       if [[ -n "$actual_real" && "$actual_real" == "$expected_real" ]]; then
         d1="✓"
       else

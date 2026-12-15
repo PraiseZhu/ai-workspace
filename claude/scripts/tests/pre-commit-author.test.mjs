@@ -273,3 +273,39 @@ test('does not inherit a parent repository origin when a project directory lacks
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('git toplevel check survives a missing realpath and normalizes through pwd -P', () => {
+  const root = mkdtempSync(join(tmpdir(), 'project-compliance-realpath-'));
+  const projects = join(root, 'Claude', 'projects');
+  const project = join(projects, 'Project NoRealpath');
+  const fakeBin = join(root, 'fake-bin');
+  try {
+    mkdirSync(join(project, '.git', 'hooks'), { recursive: true });
+    execFileSync('git', ['init', '-q', project]);
+    for (const file of ['CLAUDE.md', 'VERSIONING.md', 'README.md']) writeFileSync(join(project, file), '');
+    writeFileSync(join(project, '.gitignore'), '.env*\n*.pem\n*.key\n.DS_Store\n');
+    writeFileSync(join(project, '.git', 'hooks', 'pre-commit'), '# pre-commit-generic.sh\n');
+    chmodSync(join(project, '.git', 'hooks', 'pre-commit'), 0o755);
+    writeFileSync(join(root, '.workspace-allowlist'), 'system_dirs:\n  - Claude\n');
+    writeFileSync(join(root, 'Claude', '.workspace-allowlist'), 'system_dirs:\n  - projects\n');
+
+    // Git Bash on Windows has no working `realpath` for drive-letter paths; break it on purpose.
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(join(fakeBin, 'realpath'), '#!/bin/sh\nexit 1\n');
+    chmodSync(join(fakeBin, 'realpath'), 0o755);
+
+    const result = spawnSync('bash', [COMPLIANCE, '--root', root], {
+      encoding: 'utf8',
+      env: {
+        ...baseEnv(root),
+        CLAUDE_HOME: join(REPO_ROOT, 'claude'),
+        AI_AGENT_ROOT: root,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+      },
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.doesNotMatch(result.stdout, /git toplevel 错位/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
