@@ -180,3 +180,96 @@ test('accepts equivalent .gitignore patterns during project compliance checks', 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('auto-exempts non-personal git origins while still enforcing personal and local repos', () => {
+  const root = mkdtempSync(join(tmpdir(), 'project-compliance-origin-'));
+  const projects = join(root, 'Claude', 'projects');
+  const reference = join(root, 'Claude', 'reference');
+  const makeGitProject = (name, originUrl) => {
+    const dir = join(projects, name);
+    mkdirSync(dir, { recursive: true });
+    execFileSync('git', ['init', '-q', dir]);
+    if (originUrl) {
+      execFileSync('git', ['-C', dir, 'remote', 'add', 'origin', originUrl]);
+    }
+    return dir;
+  };
+  const runCompliance = () => spawnSync('bash', [COMPLIANCE, '--root', root], {
+    encoding: 'utf8',
+    env: { ...baseEnv(root), CLAUDE_HOME: join(REPO_ROOT, 'claude'), AI_AGENT_ROOT: root },
+  });
+
+  try {
+    mkdirSync(reference, { recursive: true });
+    writeFileSync(join(root, '.workspace-allowlist'), 'system_dirs:\n  - Claude\n');
+    writeFileSync(join(root, 'Claude', '.workspace-allowlist'), 'system_dirs:\n  - projects\n');
+    writeFileSync(
+      join(reference, 'project-compliance-exceptions.tsv'),
+      '# project_name\tstatus\treason\nProject Listed\texempt\t显式例外说明\n',
+    );
+
+    // 1. Non-personal hosted origins should all be auto-exempt without listing in TSV.
+    makeGitProject('Project OrgSsh', 'git@github.com:some-org/private-repo.git');
+    makeGitProject('Project OrgHttps', 'https://github.com/upstream-org/tool.git');
+    makeGitProject('Project OrgSsh443', 'ssh://git@ssh.github.com:443/some-org/private-443.git');
+    makeGitProject('Project OtherHost', 'git@gitlab.example.com:team/sub/repo.git');
+    makeGitProject('Project PrefixTrap', 'git@github.com:PraiseZhu2/not-personal.git');
+    // Explicit TSV entry takes precedence over auto-exemption.
+    makeGitProject('Project Listed', 'git@github.com:some-org/listed.git');
+
+    const externalOnly = runCompliance();
+    assert.equal(externalOnly.status, 0, externalOnly.stdout + externalOnly.stderr);
+    assert.match(externalOnly.stdout, /Project OrgSsh\s+\[EXEMPT: 外部仓/);
+    assert.match(externalOnly.stdout, /Project OrgHttps\s+\[EXEMPT: 外部仓/);
+    assert.match(externalOnly.stdout, /Project OrgSsh443\s+\[EXEMPT: 外部仓/);
+    assert.match(externalOnly.stdout, /Project OtherHost\s+\[EXEMPT: 外部仓/);
+    assert.match(externalOnly.stdout, /Project PrefixTrap\s+\[EXEMPT: 外部仓/);
+    assert.match(externalOnly.stdout, /Project Listed\s+\[EXEMPT: 显式例外说明\]/);
+
+    // 2. Personal origins (various URL formats & case, including ssh.github.com:443) must NOT be auto-exempt.
+    makeGitProject('Project OwnSsh', 'git@github.com:PraiseZhu/own-ssh.git');
+    makeGitProject('Project OwnHttps', 'https://github.com/praisezhu/own-https.git');
+    makeGitProject('Project OwnPort', 'ssh://git@github.com:22/PraiseZhu/own-port.git');
+    makeGitProject('Project OwnSsh443', 'ssh://git@ssh.github.com:443/PraiseZhu/own-443.git');
+    // 3. No origin, malformed URL, and local-path origins must NOT be auto-exempt.
+    makeGitProject('Project NoOrigin', null);
+    makeGitProject('Project MalformedUrl', 'https://broken-no-path');
+    makeGitProject('Project LocalPath', '/tmp/local-bare.git');
+    makeGitProject('Project FileUrl', 'file:///tmp/local-bare.git');
+
+    const mixed = runCompliance();
+    assert.equal(mixed.status, 1, mixed.stdout + mixed.stderr);
+    for (const mustFail of [
+      'Project OwnSsh',
+      'Project OwnHttps',
+      'Project OwnPort',
+      'Project OwnSsh443',
+      'Project NoOrigin',
+      'Project MalformedUrl',
+      'Project LocalPath',
+      'Project FileUrl',
+    ]) {
+      assert.match(mixed.stdout, new RegExp(`${mustFail}.*\\[FAIL:`));
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('does not inherit a parent repository origin when a project directory lacks its own .git', () => {
+  const root = mkdtempSync(join(tmpdir(), 'project-compliance-parent-git-'));
+  const nested = join(root, 'Claude', 'projects', 'Project Stray');
+  try {
+    execFileSync('git', ['init', '-q', root]);
+    execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'git@github.com:some-org/parent.git']);
+    mkdirSync(nested, { recursive: true });
+    const result = spawnSync('bash', [COMPLIANCE, '--root', root], {
+      encoding: 'utf8',
+      env: { ...baseEnv(root), CLAUDE_HOME: join(REPO_ROOT, 'claude'), AI_AGENT_ROOT: root },
+    });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /Project Stray.*\[FAIL:.*无 \.git/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

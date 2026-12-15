@@ -43,10 +43,75 @@ FAIL_COUNT=0
 FIXED_COUNT=0
 declare -a FAIL_DETAIL
 
+PERSONAL_GITHUB_OWNER="${COMPLIANCE_PERSONAL_OWNER:-PraiseZhu}"
+
 exception_reason() {
   local project_name="$1"
   [[ -f "$EXCEPTIONS" ]] || return 0
   awk -F '\t' -v name="$project_name" '$1 == name && $2 == "exempt" { print $3; exit }' "$EXCEPTIONS"
+}
+
+non_personal_origin_reason() {
+  local proj="$1"
+  [[ -d "$proj/.git" ]] || return 0
+  # 仅在项目自身就是独立 git 顶层时读 origin，避免继承上层仓库的远端
+  local actual actual_real expected_real origin
+  actual=$(cd "$proj" && git rev-parse --show-toplevel 2>/dev/null || true)
+  [[ -n "$actual" ]] || return 0
+  actual_real=$(realpath "$actual" 2>/dev/null || echo "")
+  expected_real=$(realpath "$proj" 2>/dev/null || echo "")
+  [[ -n "$actual_real" && "$actual_real" == "$expected_real" ]] || return 0
+
+  origin=$(git -C "$proj" remote get-url origin 2>/dev/null || true)
+  [[ -n "$origin" ]] || return 0
+
+  # 本地路径和 file:// 远端不按外部托管仓豁免
+  case "$origin" in
+    /*|./*|../*|file://*) return 0 ;;
+  esac
+  local drive_re='^[A-Za-z]:[/\\]'
+  if [[ "$origin" =~ $drive_re ]]; then
+    return 0
+  fi
+
+  local host="" path="" owner="" repo_rest=""
+  local url_re='^[a-zA-Z][a-zA-Z0-9+.-]*://([^/]+)/(.+)$'
+  local scp_re='^([^/:]+):(.+)$'
+  if [[ "$origin" == *"://"* ]]; then
+    if [[ "$origin" =~ $url_re ]]; then
+      host="${BASH_REMATCH[1]}"
+      path="${BASH_REMATCH[2]}"
+    else
+      return 0
+    fi
+  elif [[ "$origin" =~ $scp_re ]]; then
+    host="${BASH_REMATCH[1]}"
+    path="${BASH_REMATCH[2]}"
+  else
+    return 0
+  fi
+
+  # 去掉可选的 user@ 和 :port
+  host="${host##*@}"
+  host="${host%%:*}"
+  while [[ "$path" == /* ]]; do path="${path#/}"; done
+  while [[ "$path" == */ ]]; do path="${path%/}"; done
+  [[ "$path" == */* ]] || return 0
+  owner="${path%%/*}"
+  repo_rest="${path#*/}"
+  while [[ "$repo_rest" == /* ]]; do repo_rest="${repo_rest#/}"; done
+  [[ -n "$host" && -n "$owner" && -n "$repo_rest" ]] || return 0
+
+  local host_lc owner_lc personal_lc
+  host_lc=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
+  owner_lc=$(printf '%s' "$owner" | tr '[:upper:]' '[:lower:]')
+  personal_lc=$(printf '%s' "$PERSONAL_GITHUB_OWNER" | tr '[:upper:]' '[:lower:]')
+
+  if [[ ("$host_lc" == "github.com" || "$host_lc" == "ssh.github.com") && "$owner_lc" == "$personal_lc" ]]; then
+    return 0
+  fi
+
+  echo "外部仓（origin 非个人账号 ${PERSONAL_GITHUB_OWNER}，不写入住户约定文件）"
 }
 
 echo "=== 项目合规体检 ($(date +%Y-%m-%d)) ==="
@@ -58,6 +123,9 @@ for proj in "$PROJECTS_ROOT"/Project*/; do
   [[ -d "$proj" ]] || continue
   name=$(basename "$proj")
   exempt="$(exception_reason "$name")"
+  if [[ -z "$exempt" ]]; then
+    exempt="$(non_personal_origin_reason "$proj")"
+  fi
   if [[ -n "$exempt" ]]; then
     printf "%-22s %s\n" "$name" "[EXEMPT: $exempt]"
     PASS_COUNT=$((PASS_COUNT+1))

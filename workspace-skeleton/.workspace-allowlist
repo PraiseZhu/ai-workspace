@@ -5,6 +5,7 @@
 # 2026-10-04: 用户授权本机 TRAE 退役，注册 Cursor 入口。
 # 2026-11-21: 用户授权 Cursor 退役，注册 Antigravity 入口。
 # 2026-11-22: 用户授权全设备卸载退役 Syncthing，移除 .stfolder / .stignore，改由 m4-pro「工作台同步管家」统一同步五机。
+# 2026-12-15: 顶层归档目录 `_archived` 入白名单（2026-12-08 未跟踪文件的归档，不删）；`_tmp` / `node_modules` / `.worktrees` 按模式放行，属可再生的临时工作目录。
 # 新增顶层项前先改 constitution，再改本文件——否则 hook 会拦。
 #
 # 与 ~/AI-Agent/Claude/.workspace-allowlist 同格式，各自管自己那一层。
@@ -13,13 +14,17 @@ system_dirs:
   - Claude
   - Codex
   - Antigravity
+  - _archived
 
 root_files:
   - AGENTS.md
   - .workspace-allowlist
   - .DS_Store
 
-patterns: []
+patterns:
+  - ^_tmp$
+  - ^node_modules$
+  - ^\.worktrees$
 
 bypass_env:
   - CLAUDE_SKILL_BYPASS_ROOT
