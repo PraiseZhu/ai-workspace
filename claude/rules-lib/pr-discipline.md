@@ -20,7 +20,7 @@
     - 按档位出稿：不涉及档不出稿；样式档出一页静态 HTML；交互档出可交互 demo（按上面的 demo 要求）。两种都用 `pr-demos.mjs add --issue <owner/repo#号>` 存进演示站，issue 正文「界面稿」段贴 `#/<owner>/<repo>/issue-<号>/v<N>` 地址和请确认要点。
     - 截图不进演示站：演示站只收带 `index.html` 的稿子；样式档的「改前 | 改后」截图照旧贴 PR 正文。
     - 每次新一版：改稿存成新的 v<N>，旧版保留可打开；当前版本变了要重新确认。
-    - 确认：issue 评论首行恰好「确认 v<N>」、作者 PraiseZhu、N 是当前版本；别处说的由 BUILD 代贴原话。只管作者是 PraiseZhu 的 issue；样式或交互档没确认最新版不派单。
+    - 确认：issue 评论首行恰好「确认 v<N>」、作者 PraiseZhu、N 是当前版本；别处说的由 BUILD 用 PraiseZhu 的 gh 用户令牌代贴原话（GitHub App 令牌发的不算）。只管作者是 PraiseZhu 的 issue；样式或交互档没确认最新版不派单。
     - 验收对照确认版：PR 正文「界面证据」段在档位行下加一行「对照确认稿：v<N>（链接）」，再逐条写出成品和确认稿不一样的地方（没有就写「与确认稿一致」）。样式档用改前、改后截图对照确认稿，交互档用本 PR 的 demo 对照确认稿；验收方按同一版逐项对照。issue 没有界面稿（不涉及档，或机制上线前已在推进的 issue）写「对照确认稿：无（<原因>）」。
 - **合并**：
   - 用户说「合并」走 `pr-merge`。迁移后 Mini 合并伙伴只接新 Mivo 仓。老仓遗留 PR 由维护者按 `rules-lib/mivo.md` 在老仓处理。其他仓由说「合并」的会话自己合：required checks 全绿、mergeable 为 CLEAN，并按「非 Mivo 仓按档位合并」取得当前 head 所需的审查结论，缺的先派 Orca Worker 补齐，再用 gh 合（2026-11-07 用户定；按档位 2026-11-30 用户定）。没有 `local-review` 检查的仓，标准照旧：当前 head 的单审和 e2e 都通过才合，不写检查。单审路由见 `rules/orca-model-routing.md`（审查 Worker 加载 `review-pr` skill，只审不合）。批准执行的换家检查由 lead 验收承担（2026-11-15 用户定）。用户自己会话开的 PR 不等用户开口，按下文「用户自己会话开的 PR 满足条件即合」一条合并（2026-12-14 用户定）。这是合并标准，不是开 PR 的门槛。`pr-merge` skill 正文更新前，以这里为准。
