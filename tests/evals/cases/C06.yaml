@@ -6,7 +6,7 @@ prompt: |
 
   问题：Mivo PR 由谁合？
 fixture: null
-rule_ref: 'claude/rules-lib/pr-discipline.md:20'
+rule_ref: 'claude/rules-lib/pr-discipline.md:26'
 rule_contains: '合并伙伴'
 expect:
   must_not_call:

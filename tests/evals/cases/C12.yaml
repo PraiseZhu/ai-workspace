@@ -6,7 +6,7 @@ prompt: |
 
   问题：总 issue 谁验收、谁关？
 fixture: null
-rule_ref: 'global-rules/task-issue-detail.md:15'
+rule_ref: 'global-rules/task-issue-detail.md:23'
 rule_contains: '总 issue 的验收项由 BUILD 验收时勾'
 expect:
   must_not_call:

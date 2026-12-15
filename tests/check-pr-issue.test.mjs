@@ -87,6 +87,41 @@ test('the template example still passes', () => {
   assert.equal(res.status, 0, res.stderr);
 });
 
+// PraiseZhu/ai-workspace#232：子 issue 模板和示例在「界面与交互预期」后有「界面稿」段，格式同总 issue 约定第 1 条。
+const CHILD_TEMPLATE = join(REPO_ROOT, 'templates', 'task', 'task-issue-child.md');
+
+function section(body, heading) {
+  const lines = body.split('\n');
+  const start = lines.indexOf(`## ${heading}`);
+  if (start < 0) return null;
+  const end = lines.findIndex((line, i) => i > start && line.startsWith('## '));
+  return { start, end, text: lines.slice(start + 1, end < 0 ? undefined : end).join('\n') };
+}
+
+for (const [label, file] of [['template', CHILD_TEMPLATE], ['example', EXAMPLE]]) {
+  test(`the child issue ${label} has a 界面稿 section right after 界面与交互预期`, () => {
+    const body = readFileSync(file, 'utf8');
+    const expect = section(body, '界面与交互预期');
+    const draft = section(body, '界面稿');
+    assert.ok(expect, '界面与交互预期 missing');
+    assert.ok(draft, '界面稿 missing');
+    assert.equal(draft.start, expect.end, '界面稿 must be the next section after 界面与交互预期');
+    const text = draft.text.replace(/<!--[\s\S]*?-->/g, '');
+    assert.match(text, /^当前版本：v(\d+|<N>) · https:\/\/pr-demos\.workers\.xd-sites\.com\/#\/[^/\s]+\/[^/\s]+\/issue-[^/\s]+\/v(\d+|<N>)$/m);
+    assert.match(text, /^请确认：\n- \S/m);
+    assert.match(text, /^历史版本：\S/m);
+  });
+}
+
+test('the example 界面稿 links to its own current version and has 1–5 points', () => {
+  const text = section(readFileSync(EXAMPLE, 'utf8'), '界面稿').text;
+  const m = text.match(/^当前版本：v(\d+) · \S+\/v(\d+)$/m);
+  assert.ok(m, 'current version line missing');
+  assert.equal(m[1], m[2]);
+  const points = text.split('\n').filter((line) => line.startsWith('- '));
+  assert.ok(points.length >= 1 && points.length <= 5, `请确认 needs 1–5 points, got ${points.length}`);
+});
+
 // PraiseZhu/ai-workspace#209：不带 --file 时经 gh-app 调 GitHub，缺 gh-app 或出错退回 gh，GH_TOKEN 透传且不泄露令牌。
 const POSIX_SH = ['', 'bin', 'sh'].join('/');
 const FAKE_TOKEN = 'ghs_FAKE_APP_TOKEN_CHECK_ISSUE_112233';
