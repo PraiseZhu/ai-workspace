@@ -57,9 +57,12 @@ import {
   probeTimeoutMsFor,
   sshConnectTimeoutFor,
   readGatewayAncestry,
+  classifyModelGroupsOnlyFailure,
+  DEFERRED_MODEL_GROUPS_DEVICES,
   reconcileScope,
   runFleetSync,
   shQuote,
+  singleWriterFor,
   toRunnerReport,
 } from './sync-fleet.mjs';
 import { applyHarnessLive, mergeCodexConfigToml, renderClaudeSettings } from './apply-harness-live.mjs';
@@ -2220,4 +2223,141 @@ test('SC7: the sync report keeps each device ghBodyGuard result, including rc-fi
     ghBodyGuard,
   });
   assert.deepEqual(harnessReportEntry({ error: 'ssh timeout', ghBodyGuard }), { error: 'ssh timeout' });
+});
+
+test('dashboard state cache is written by its single writer: stale copies on other devices never conflict and are overwritten', () => {
+  const rel = 'Claude/capabilities/source/scripts/task-dashboard-state/board-sync-state.json';
+  assert.equal(singleWriterFor(rel)?.writerId, 'm4-pro');
+  // The bare directory (no trailing slash, no file) belongs to the same rule.
+  assert.equal(singleWriterFor('Claude/capabilities/source/scripts/task-dashboard-state')?.writerId, 'm4-pro');
+  // A sibling path that merely shares the prefix string is not covered.
+  assert.equal(singleWriterFor('Claude/capabilities/source/scripts/task-dashboard-state.json'), null);
+
+  // Both devices look "edited since baseline": without the writer rule this is a real conflict.
+  const baselines = {
+    'm4-pro': { [rel]: { sha256: 'sha-old', mtimeMs: 1000, size: 10 } },
+    'm1-max': { [rel]: { sha256: 'sha-old', mtimeMs: 1000, size: 10 } },
+  };
+  const manifests = {
+    'm4-pro': { [rel]: { sha256: 'sha-writer', mtimeMs: 7000, size: 12 } },
+    'm1-max': { [rel]: { sha256: 'sha-stale-copy', mtimeMs: 9000, size: 11 } },
+  };
+
+  const res = reconcileScope({
+    onlineIds: ['m1-max', 'm4-pro'],
+    manifests,
+    baselines,
+    tombstones: {},
+    nowMs: 8000,
+  });
+
+  assert.equal(res.conflicts.length, 0);
+  assert.equal(res.canonical[rel].sha256, 'sha-writer');
+  assert.equal(res.canonical[rel].sourceDevice, 'm4-pro');
+  assert.deepEqual(res.actions['m1-max'].toReceive, [{ relPath: rel, fromDevice: 'm4-pro', sha256: 'sha-writer' }]);
+  assert.equal(res.actions['m4-pro'].toReceive.length, 0);
+
+  // A device that deleted its own copy still gets the writer's version back, with no tombstone.
+  const afterDelete = reconcileScope({
+    onlineIds: ['m1-max', 'm4-pro'],
+    manifests: { 'm4-pro': { [rel]: { sha256: 'sha-writer', mtimeMs: 7000, size: 12 } }, 'm1-max': {} },
+    baselines,
+    tombstones: {},
+    nowMs: 9000,
+  });
+  assert.equal(afterDelete.conflicts.length, 0);
+  assert.equal(afterDelete.actions['m1-max'].toDelete.length, 0);
+  assert.equal(afterDelete.actions['m1-max'].toReceive.length, 1);
+  assert.deepEqual(afterDelete.nextTombstones, {});
+});
+
+test('dashboard state cache deletion is broadcast only when the writer removes it', () => {
+  const rel = 'Claude/capabilities/source/scripts/task-dashboard-state/board-sync-state.json';
+  const baselines = {
+    'm4-pro': { [rel]: { sha256: 'sha-v1', mtimeMs: 1000, size: 10 } },
+    'm1-max': { [rel]: { sha256: 'sha-v1', mtimeMs: 1000, size: 10 } },
+  };
+
+  // Even an unchanged writer copy must survive a non-writer deletion.
+  const staleOnly = reconcileScope({
+    onlineIds: ['m1-max', 'm4-pro'],
+    manifests: { 'm4-pro': baselines['m4-pro'], 'm1-max': {} },
+    baselines,
+    tombstones: {},
+    nowMs: 6000,
+  });
+  assert.equal(staleOnly.actions['m4-pro'].toDelete.length, 0);
+  assert.equal(staleOnly.actions['m1-max'].toReceive.length, 1);
+  assert.deepEqual(staleOnly.nextTombstones, {});
+
+  // A newer edit on the replica must not resurrect the writer's deleted file.
+  const writerDelete = reconcileScope({
+    onlineIds: ['m1-max', 'm4-pro'],
+    manifests: { 'm4-pro': {}, 'm1-max': { [rel]: { sha256: 'sha-v2', mtimeMs: 6000, size: 10 } } },
+    baselines,
+    tombstones: {},
+    nowMs: 7000,
+  });
+  assert.equal(writerDelete.conflicts.length, 0);
+  assert.deepEqual(writerDelete.actions['m4-pro'].toReceive, []);
+  assert.deepEqual(writerDelete.actions['m1-max'].toDelete, [rel]);
+  assert.equal(writerDelete.nextTombstones[rel]?.deletedBy, 'm4-pro');
+});
+
+test('dashboard state never propagates a blocked mass deletion or unconfirmed absence', () => {
+  const prefix = 'Claude/capabilities/source/scripts/task-dashboard-state/';
+  const copies = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [
+    prefix + i + '.json', { sha256: 'v1', mtimeMs: 1000, size: 10 },
+  ]));
+  const reconcile = (writerBase, allowMassDelete = false) => reconcileScope({
+    onlineIds: ['m4-pro', 'm1-max'],
+    baselines: { 'm4-pro': writerBase, 'm1-max': copies },
+    manifests: { 'm4-pro': {}, 'm1-max': copies },
+    nowMs: 2000,
+    allowMassDelete,
+  });
+  const blocked = reconcile(copies);
+  assert.deepEqual(blocked.massDeleteBlocked, ['m4-pro']);
+  for (const result of [blocked, reconcile({})]) {
+    assert.deepEqual(result.actions['m1-max'].toDelete, []);
+    assert.deepEqual(result.actions['m4-pro'].toReceive, []);
+    assert.deepEqual(result.nextTombstones, {});
+  }
+  const allowed = reconcile(copies, true);
+  assert.equal(allowed.actions['m1-max'].toDelete.length, 20);
+  assert.equal(Object.keys(allowed.nextTombstones).length, 20);
+});
+
+test('only a confirmed outage of a deferred model-groups device is a notice', async () => {
+  const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
+  const dev = { id: 'cindy-cloud', configDirs: [] };
+  const offline = { ok: false, status: 255, stderr: 'ssh: connect to host example port 22: Operation timed out' };
+  const denied = { ok: false, status: 255, stderr: 'Permission denied (publickey)' };
+  const failed = { ok: false, status: 127, stderr: 'python3: command not found' };
+  const run = (read, deny) => syncModelGroupsOnlyDeviceAsync(dev, {
+    syncDeny: true,
+    runRemote: async (script) => script === 'python3 -' ? deny : read,
+  });
+  assert.equal(DEFERRED_MODEL_GROUPS_DEVICES.has('cindy-cloud'), true);
+  const outage = await run(offline, offline);
+  const deferred = classifyModelGroupsOnlyFailure(dev.id, outage);
+  assert.equal(deferred.alert, undefined);
+  assert.match(deferred.notice, /暂不可达/);
+
+  const real = classifyModelGroupsOnlyFailure('some-other-device', outage);
+  assert.equal(real.notice, undefined);
+  assert.match(real.alert, /同步未完成/);
+
+  for (const result of [
+    await run(denied, denied),
+    await run(offline, failed),
+    await run(denied, offline),
+    await run({ ok: true, stdout: '' }, failed),
+    { error: 'invalid-json' },
+  ]) {
+    const bucket = classifyModelGroupsOnlyFailure(dev.id, result);
+    assert.match(bucket.alert, /同步未完成/);
+    assert.equal(bucket.notice, undefined);
+  }
+  assert.deepEqual(classifyModelGroupsOnlyFailure(dev.id, { online: true }), {});
 });
