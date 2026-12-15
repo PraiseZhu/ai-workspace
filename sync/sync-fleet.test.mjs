@@ -2303,6 +2303,30 @@ test('dashboard state cache deletion is broadcast only when the writer removes i
   assert.equal(writerDelete.nextTombstones[rel]?.deletedBy, 'm4-pro');
 });
 
+test('dashboard state never propagates a blocked mass deletion or unconfirmed absence', () => {
+  const prefix = 'Claude/capabilities/source/scripts/task-dashboard-state/';
+  const copies = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [
+    prefix + i + '.json', { sha256: 'v1', mtimeMs: 1000, size: 10 },
+  ]));
+  const reconcile = (writerBase, allowMassDelete = false) => reconcileScope({
+    onlineIds: ['m4-pro', 'm1-max'],
+    baselines: { 'm4-pro': writerBase, 'm1-max': copies },
+    manifests: { 'm4-pro': {}, 'm1-max': copies },
+    nowMs: 2000,
+    allowMassDelete,
+  });
+  const blocked = reconcile(copies);
+  assert.deepEqual(blocked.massDeleteBlocked, ['m4-pro']);
+  for (const result of [blocked, reconcile({})]) {
+    assert.deepEqual(result.actions['m1-max'].toDelete, []);
+    assert.deepEqual(result.actions['m4-pro'].toReceive, []);
+    assert.deepEqual(result.nextTombstones, {});
+  }
+  const allowed = reconcile(copies, true);
+  assert.equal(allowed.actions['m1-max'].toDelete.length, 20);
+  assert.equal(Object.keys(allowed.nextTombstones).length, 20);
+});
+
 test('only a confirmed outage of a deferred model-groups device is a notice', async () => {
   const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
   const dev = { id: 'cindy-cloud', configDirs: [] };

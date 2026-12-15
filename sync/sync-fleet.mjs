@@ -375,6 +375,7 @@ export function singleWriterFor(relPath) {
 function reconcileSingleWriterPath({
   relPath,
   writerId,
+  massDeleteBlocked,
   orderedOnline,
   manifests,
   baselines,
@@ -387,16 +388,20 @@ function reconcileSingleWriterPath({
   const entry = manifests[writerId]?.[relPath];
   const base = baselines[writerId]?.[relPath];
   if (!entry) {
-    // The writer no longer has the file: broadcast the deletion, never let a stale copy bring it back.
+    // A missing file alone (e.g. after a blocked scan) is not evidence of a deletion.
+    if (massDeleteBlocked.has(writerId)) return;
+    if (!base && nextTombstones[relPath]?.deletedBy !== writerId) return;
     if (base) {
-      nextTombstones[relPath] = nextTombstones[relPath] || {
+      nextTombstones[relPath] = {
         deletedAtMs: nowMs,
         deletedBy: writerId,
         prevSha256: base.sha256 || '',
       };
     }
     for (const devId of orderedOnline) {
-      if (devId !== writerId && manifests[devId]?.[relPath]) actions[devId].toDelete.push(relPath);
+      if (devId !== writerId && !massDeleteBlocked.has(devId) && manifests[devId]?.[relPath]) {
+        actions[devId].toDelete.push(relPath);
+      }
     }
     return;
   }
@@ -612,6 +617,7 @@ export function reconcileScope({
       reconcileSingleWriterPath({
         relPath,
         writerId: singleWriter.writerId,
+        massDeleteBlocked,
         orderedOnline,
         manifests,
         baselines,
