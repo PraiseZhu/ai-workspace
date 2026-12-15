@@ -354,6 +354,61 @@ async function runFleetHealthChecksAsync(onlineDevs, selfId, alerts) {
   return checks;
 }
 
+// Paths with exactly one writer. Their content is taken from the writer only: other devices' copies are never
+// treated as edits, so a stale copy left behind by an earlier round cannot raise a conflict or overwrite the writer.
+// The dashboard state cache is written by the board sync run that is only allowed on m4-pro; everything else is a
+// broadcast copy of what that run produced.
+export const SINGLE_WRITER_PREFIXES = Object.freeze([
+  { prefix: 'Claude/capabilities/source/scripts/task-dashboard-state/', writerId: 'm4-pro' },
+]);
+
+export function singleWriterFor(relPath) {
+  const norm = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
+  return SINGLE_WRITER_PREFIXES.find((entry) => norm === entry.prefix.replace(/\/$/, '') || norm.startsWith(entry.prefix)) || null;
+}
+
+function reconcileSingleWriterPath({
+  relPath,
+  writerId,
+  orderedOnline,
+  manifests,
+  baselines,
+  nextTombstones,
+  canonical,
+  actions,
+  nowMs,
+}) {
+  if (!orderedOnline.includes(writerId)) return;
+  const entry = manifests[writerId]?.[relPath];
+  const base = baselines[writerId]?.[relPath];
+  if (!entry) {
+    // The writer no longer has the file: broadcast the deletion, never let a stale copy bring it back.
+    if (base) {
+      nextTombstones[relPath] = nextTombstones[relPath] || {
+        deletedAtMs: nowMs,
+        deletedBy: writerId,
+        prevSha256: base.sha256 || '',
+      };
+    }
+    for (const devId of orderedOnline) {
+      if (devId !== writerId && manifests[devId]?.[relPath]) actions[devId].toDelete.push(relPath);
+    }
+    return;
+  }
+  delete nextTombstones[relPath];
+  canonical[relPath] = {
+    sha256: entry.sha256,
+    mtimeMs: entry.mtimeMs || 0,
+    size: entry.size || 0,
+    sourceDevice: writerId,
+  };
+  for (const devId of orderedOnline) {
+    if (manifests[devId]?.[relPath]?.sha256 !== entry.sha256) {
+      actions[devId].toReceive.push({ relPath, fromDevice: writerId, sha256: entry.sha256 });
+    }
+  }
+}
+
 export function isIgnoredRelPath(relPath) {
   const norm = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
   if (!norm || isTaskWorkflowPath(norm)) return true;
@@ -547,6 +602,22 @@ export function reconcileScope({
   );
 
   for (const relPath of [...allPaths].sort()) {
+    const singleWriter = singleWriterFor(relPath);
+    if (singleWriter) {
+      reconcileSingleWriterPath({
+        relPath,
+        writerId: singleWriter.writerId,
+        orderedOnline,
+        manifests,
+        baselines,
+        nextTombstones,
+        canonical,
+        actions,
+        nowMs,
+      });
+      continue;
+    }
+
     const presentDevs = orderedOnline.filter((id) => Boolean(manifests[id]?.[relPath]));
     const deletedByDevs = orderedOnline.filter(
       (id) =>

@@ -60,6 +60,7 @@ import {
   reconcileScope,
   runFleetSync,
   shQuote,
+  singleWriterFor,
   toRunnerReport,
 } from './sync-fleet.mjs';
 import { applyHarnessLive, mergeCodexConfigToml, renderClaudeSettings } from './apply-harness-live.mjs';
@@ -2220,4 +2221,82 @@ test('SC7: the sync report keeps each device ghBodyGuard result, including rc-fi
     ghBodyGuard,
   });
   assert.deepEqual(harnessReportEntry({ error: 'ssh timeout', ghBodyGuard }), { error: 'ssh timeout' });
+});
+
+test('dashboard state cache is written by its single writer: stale copies on other devices never conflict and are overwritten', () => {
+  const rel = 'Claude/capabilities/source/scripts/task-dashboard-state/board-sync-state.json';
+  assert.equal(singleWriterFor(rel)?.writerId, 'm4-pro');
+  // The bare directory (no trailing slash, no file) belongs to the same rule.
+  assert.equal(singleWriterFor('Claude/capabilities/source/scripts/task-dashboard-state')?.writerId, 'm4-pro');
+  // A sibling path that merely shares the prefix string is not covered.
+  assert.equal(singleWriterFor('Claude/capabilities/source/scripts/task-dashboard-state.json'), null);
+
+  // Both devices look "edited since baseline": without the writer rule this is a real conflict.
+  const baselines = {
+    'm4-pro': { [rel]: { sha256: 'sha-old', mtimeMs: 1000, size: 10 } },
+    'm1-max': { [rel]: { sha256: 'sha-old', mtimeMs: 1000, size: 10 } },
+  };
+  const manifests = {
+    'm4-pro': { [rel]: { sha256: 'sha-writer', mtimeMs: 7000, size: 12 } },
+    'm1-max': { [rel]: { sha256: 'sha-stale-copy', mtimeMs: 9000, size: 11 } },
+  };
+
+  const res = reconcileScope({
+    onlineIds: ['m1-max', 'm4-pro'],
+    manifests,
+    baselines,
+    tombstones: {},
+    nowMs: 8000,
+  });
+
+  assert.equal(res.conflicts.length, 0);
+  assert.equal(res.canonical[rel].sha256, 'sha-writer');
+  assert.equal(res.canonical[rel].sourceDevice, 'm4-pro');
+  assert.deepEqual(res.actions['m1-max'].toReceive, [{ relPath: rel, fromDevice: 'm4-pro', sha256: 'sha-writer' }]);
+  assert.equal(res.actions['m4-pro'].toReceive.length, 0);
+
+  // A device that deleted its own copy still gets the writer's version back, with no tombstone.
+  const afterDelete = reconcileScope({
+    onlineIds: ['m1-max', 'm4-pro'],
+    manifests: { 'm4-pro': { [rel]: { sha256: 'sha-writer', mtimeMs: 7000, size: 12 } }, 'm1-max': {} },
+    baselines,
+    tombstones: {},
+    nowMs: 9000,
+  });
+  assert.equal(afterDelete.conflicts.length, 0);
+  assert.equal(afterDelete.actions['m1-max'].toDelete.length, 0);
+  assert.equal(afterDelete.actions['m1-max'].toReceive.length, 1);
+  assert.deepEqual(afterDelete.nextTombstones, {});
+});
+
+test('dashboard state cache deletion is broadcast only when the writer removes it', () => {
+  const rel = 'Claude/capabilities/source/scripts/task-dashboard-state/board-sync-state.json';
+  const baselines = {
+    'm4-pro': { [rel]: { sha256: 'sha-v1', mtimeMs: 1000, size: 10 } },
+    'm1-max': { [rel]: { sha256: 'sha-v1', mtimeMs: 1000, size: 10 } },
+  };
+
+  // Non-writer deletion alone must not delete the writer's file.
+  const staleOnly = reconcileScope({
+    onlineIds: ['m1-max', 'm4-pro'],
+    manifests: { 'm4-pro': { [rel]: { sha256: 'sha-v2', mtimeMs: 5000, size: 10 } }, 'm1-max': {} },
+    baselines,
+    tombstones: {},
+    nowMs: 6000,
+  });
+  assert.equal(staleOnly.actions['m4-pro'].toDelete.length, 0);
+  assert.equal(staleOnly.actions['m1-max'].toReceive.length, 1);
+  assert.deepEqual(staleOnly.nextTombstones, {});
+
+  // Writer deletion propagates to the other device and records a tombstone.
+  const writerDelete = reconcileScope({
+    onlineIds: ['m1-max', 'm4-pro'],
+    manifests: { 'm4-pro': {}, 'm1-max': { [rel]: { sha256: 'sha-v1', mtimeMs: 1000, size: 10 } } },
+    baselines,
+    tombstones: {},
+    nowMs: 7000,
+  });
+  assert.equal(writerDelete.conflicts.length, 0);
+  assert.deepEqual(writerDelete.actions['m1-max'].toDelete, [rel]);
+  assert.equal(writerDelete.nextTombstones[rel]?.deletedBy, 'm4-pro');
 });
