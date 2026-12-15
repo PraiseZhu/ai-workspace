@@ -57,6 +57,8 @@ import {
   probeTimeoutMsFor,
   sshConnectTimeoutFor,
   readGatewayAncestry,
+  classifyModelGroupsOnlyFailure,
+  DEFERRED_MODEL_GROUPS_DEVICES,
   reconcileScope,
   runFleetSync,
   shQuote,
@@ -2299,4 +2301,17 @@ test('dashboard state cache deletion is broadcast only when the writer removes i
   assert.equal(writerDelete.conflicts.length, 0);
   assert.deepEqual(writerDelete.actions['m1-max'].toDelete, [rel]);
   assert.equal(writerDelete.nextTombstones[rel]?.deletedBy, 'm4-pro');
+});
+
+test('a deferred model-groups device reports its expected outage as a notice, never an alert', () => {
+  assert.equal(DEFERRED_MODEL_GROUPS_DEVICES.has('cindy-cloud'), true);
+  const deferred = classifyModelGroupsOnlyFailure('cindy-cloud', 'ssh: connect to host example port 22: Operation timed out');
+  assert.equal(deferred.alert, undefined);
+  assert.match(deferred.notice, /暂不可达/);
+
+  const real = classifyModelGroupsOnlyFailure('some-other-device', 'permission denied (publickey)');
+  assert.equal(real.notice, undefined);
+  assert.match(real.alert, /同步未完成/);
+
+  assert.deepEqual(classifyModelGroupsOnlyFailure('cindy-cloud', null), {});
 });

@@ -145,6 +145,11 @@ export const MODEL_GROUPS_ONLY_DEVICES = [
   },
 ];
 
+// Temporarily unreachable model-groups-only devices. Their entry stays (routes must resume unchanged once the host is
+// back), but connection failures are reported as notices instead of alerts so an expected outage does not paint the
+// whole round as needs-attention. Remove the id here as soon as the replacement host is wired in.
+export const DEFERRED_MODEL_GROUPS_DEVICES = new Set(['cindy-cloud']);
+
 const GATEWAY_REPOS = [
   { slug: 'project-skills', dirName: 'Project Skills' },
   { slug: 'ai-workspace', dirName: 'Project ClaudeHome' },
@@ -2419,18 +2424,31 @@ export function buildCindyCloudDenySyncScript(wantDeny, { dryRun = false, homeDi
   ].join('\n') + '\n';
 }
 
+// An expected outage of a deferred device is a notice (visible in the report, no attention needed); any other device
+// or any real failure keeps the alert. Extracted so the classification is testable without SSH.
+export function classifyModelGroupsOnlyFailure(devId, error) {
+  if (!error) return {};
+  if (DEFERRED_MODEL_GROUPS_DEVICES.has(devId)) {
+    return { notice: `${devId} 暂不可达（已按预期搁置，到不了就跳过，不写入）：${error}` };
+  }
+  return { alert: `${devId} 同步未完成：${error}` };
+}
+
 async function syncAllModelGroupsOnlyAsync({ dryRun = false, nowMs = Date.now() } = {}) {
   const summary = {};
   const alerts = [];
+  const notices = [];
   for (const dev of MODEL_GROUPS_ONLY_DEVICES) {
     try {
       summary[dev.id] = await syncModelGroupsOnlyDeviceAsync(dev, { dryRun, nowMs, syncDeny: dev.id === 'cindy-cloud' });
     } catch (err) {
       summary[dev.id] = { error: String(err.message || err).slice(0, 200) };
     }
-    if (summary[dev.id].error) alerts.push(`${dev.id} 同步未完成：${summary[dev.id].error}`);
+    const bucket = classifyModelGroupsOnlyFailure(dev.id, summary[dev.id].error);
+    if (bucket.alert) alerts.push(bucket.alert);
+    if (bucket.notice) notices.push(bucket.notice);
   }
-  return { summary, alerts };
+  return { summary, alerts, notices };
 }
 
 // ── Full Fleet Sync Orchestrator (Parallel) ─────────────────────────────────
@@ -2672,6 +2690,7 @@ export async function runFleetSync({
       const mg = await syncAllModelGroupsOnlyAsync({ dryRun, nowMs });
       modelGroupsOnlySummary = mg.summary;
       alerts.push(...mg.alerts);
+      notices.push(...mg.notices);
     }
 
     // 3d. Post-assembly selfcheck on the 5 personal devices (gateways never run it). A dry run assembles nothing,
@@ -2943,6 +2962,7 @@ export async function runGatewaySync({
     const { summary, alerts } = await syncAllGatewaysAsync(selfDev, scratchDir, { dryRun, nowMs });
     const mg = await syncAllModelGroupsOnlyAsync({ dryRun, nowMs });
     alerts.push(...mg.alerts);
+    const mgNotices = mg.notices || [];
     return {
       status: alerts.length > 0 ? 'ATTENTION' : 'OK',
       timestamp: new Date(nowMs).toISOString(),
@@ -2951,7 +2971,7 @@ export async function runGatewaySync({
       gateways: summary,
       modelGroupsOnly: mg.summary,
       alerts,
-      notices: lock.reclaimed ? [`回收了旧锁（${lock.reclaimed}）`] : [],
+      notices: [...(lock.reclaimed ? [`回收了旧锁（${lock.reclaimed}）`] : []), ...mgNotices],
     };
   } finally {
     rmSync(scratchDir, { recursive: true, force: true });
