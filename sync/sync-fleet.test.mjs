@@ -2278,10 +2278,10 @@ test('dashboard state cache deletion is broadcast only when the writer removes i
     'm1-max': { [rel]: { sha256: 'sha-v1', mtimeMs: 1000, size: 10 } },
   };
 
-  // Non-writer deletion alone must not delete the writer's file.
+  // Even an unchanged writer copy must survive a non-writer deletion.
   const staleOnly = reconcileScope({
     onlineIds: ['m1-max', 'm4-pro'],
-    manifests: { 'm4-pro': { [rel]: { sha256: 'sha-v2', mtimeMs: 5000, size: 10 } }, 'm1-max': {} },
+    manifests: { 'm4-pro': baselines['m4-pro'], 'm1-max': {} },
     baselines,
     tombstones: {},
     nowMs: 6000,
@@ -2290,15 +2290,16 @@ test('dashboard state cache deletion is broadcast only when the writer removes i
   assert.equal(staleOnly.actions['m1-max'].toReceive.length, 1);
   assert.deepEqual(staleOnly.nextTombstones, {});
 
-  // Writer deletion propagates to the other device and records a tombstone.
+  // A newer edit on the replica must not resurrect the writer's deleted file.
   const writerDelete = reconcileScope({
     onlineIds: ['m1-max', 'm4-pro'],
-    manifests: { 'm4-pro': {}, 'm1-max': { [rel]: { sha256: 'sha-v1', mtimeMs: 1000, size: 10 } } },
+    manifests: { 'm4-pro': {}, 'm1-max': { [rel]: { sha256: 'sha-v2', mtimeMs: 6000, size: 10 } } },
     baselines,
     tombstones: {},
     nowMs: 7000,
   });
   assert.equal(writerDelete.conflicts.length, 0);
+  assert.deepEqual(writerDelete.actions['m4-pro'].toReceive, []);
   assert.deepEqual(writerDelete.actions['m1-max'].toDelete, [rel]);
   assert.equal(writerDelete.nextTombstones[rel]?.deletedBy, 'm4-pro');
 });
