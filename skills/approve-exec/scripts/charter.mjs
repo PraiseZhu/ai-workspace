@@ -15,6 +15,14 @@ import { stripBuildDispatchFooterLines } from './lib/build-dispatch-footer.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
 import { parseIssueRef, parseRepairRequest } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readComments } from './lib/github.mjs';
+import {
+  assertNoSensitiveIds,
+  encodeCharterForPublic,
+  isBuildAcceptorRef,
+  isLeadSessionRef,
+  isPublicRepo,
+  resolveCharterSessions,
+} from './lib/session-ref.mjs';
 
 export class CharterError extends Error {}
 const reject = (msg) => { throw new CharterError(msg); };
@@ -54,9 +62,12 @@ export function toCharter(raw) {
   if (!Number.isInteger(raw.max_parallel) || raw.max_parallel < 1 || raw.max_parallel > 12) reject(`max_parallel 要是 1–12 的整数（当前：${raw.max_parallel}）`);
   if (typeof raw.manual_test !== 'string' || !raw.manual_test.trim()) reject('manual_test 要写一句话：谁做实机手测');
   if (typeof raw.user_words !== 'string' || !raw.user_words.trim()) reject('user_words 要原样写用户授权的原话');
-  if (!ADDRESS_RE.test(String(raw.lead_session ?? ''))) reject(`lead_session 要是 <deviceId>::<会话 id>（当前：${raw.lead_session}）`);
-  if (raw.acceptor_session !== undefined && (typeof raw.acceptor_session !== 'string' || !ADDRESS_RE.test(raw.acceptor_session))) {
-    reject('acceptor_session 要是 <64 位十六进制 deviceId>::<会话 id>');
+  const leadValue = String(raw.lead_session ?? '');
+  if (!ADDRESS_RE.test(leadValue) && !isLeadSessionRef(leadValue)) {
+    reject(`lead_session 要是 <deviceId>::<会话 id> 或 local[:设备]@<owner/repo#号>（当前：${raw.lead_session}）`);
+  }
+  if (raw.acceptor_session !== undefined && (typeof raw.acceptor_session !== 'string' || (!ADDRESS_RE.test(raw.acceptor_session) && !isBuildAcceptorRef(raw.acceptor_session)))) {
+    reject('acceptor_session 要是 <64 位十六进制 deviceId>::<会话 id> 或 local:build');
   }
   for (const k of ['manual_test', 'user_words']) if (raw[k].includes('-->')) reject(`${k} 里不能有「-->」`);
   const result = {
@@ -100,7 +111,7 @@ export function parseBuildStart(message, leadSession) {
 }
 
 /** 评论 → 最新一条合法章程（只认 login 本人发的）。没有返回 null。 */
-export function selectCharter(comments, login) {
+export function selectCharter(comments, login, options = {}) {
   let latest = null;
   const sorted = (Array.isArray(comments) ? comments : []).slice().sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
   for (const c of sorted) {
@@ -109,7 +120,7 @@ export function selectCharter(comments, login) {
     if (!m) continue;
     try { latest = toCharter(JSON.parse(m[1])); } catch { /* 坏掉的章程评论不采信，继续找更早或更晚的合法章程 */ }
   }
-  return latest;
+  return latest ? resolveCharterSessions(latest, options) : null;
 }
 
 /** PR 目标分支是否在章程授权自动交合并请求的范围里。 */
@@ -121,16 +132,18 @@ export function baseAllowed(charter, base) {
 // write / read
 
 export function write({ gh, rootRef, raw, now = nowIso() }) {
-  const { ref } = parseIssueRef(rootRef);
+  const { repo, ref } = parseIssueRef(rootRef);
   const charter = toCharter(raw);
-  const body = `批准执行章程：${String(now).slice(0, 10)}\n\n<!-- approve-exec:charter v1 ${JSON.stringify(charter)} -->`;
+  const wireCharter = isPublicRepo(repo, gh) ? encodeCharterForPublic(charter, ref) : charter;
+  const body = `批准执行章程：${String(now).slice(0, 10)}\n\n<!-- approve-exec:charter v1 ${JSON.stringify(wireCharter)} -->`;
+  if (isPublicRepo(repo, gh)) assertNoSensitiveIds(body, '公开仓章程评论');
   const posted = gh(['api', '-X', 'POST', commentsPath(ref), '-f', `body=${body}`]);
-  return { ok: true, root: ref, charter, comment_url: posted?.html_url ?? null };
+  return { ok: true, root: ref, charter: resolveCharterSessions(wireCharter), comment_url: posted?.html_url ?? null };
 }
 
 export function read({ gh, rootRef }) {
   const { ref } = parseIssueRef(rootRef);
-  return { ok: true, root: ref, charter: selectCharter(readComments(gh, commentsPath(ref)), ghAuthors(gh)) };
+  return { ok: true, root: ref, charter: selectCharter(readComments(gh, commentsPath(ref)), ghAuthors(gh), { resolveRemote: true }) };
 }
 
 // cli

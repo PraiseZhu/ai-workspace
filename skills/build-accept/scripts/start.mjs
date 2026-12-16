@@ -7,10 +7,12 @@ import { parseIssueRef } from '../../approve-exec/scripts/lib/issue.mjs';
 import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
 import { normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { leadSessionTitle, sessionTitle } from '../../approve-exec/scripts/lib/session-title.mjs';
+import { BUILD_ACCEPTOR_REF, isBuildAcceptorRef, isKnownPublicRepo, isPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
 
 const SESSION_ADDRESS_RE = /^[a-f0-9]{64}::[\w-]+$/;
-export function defaultCharter({ acceptor, repo } = {}) {
+export function defaultCharter({ acceptor, repo, isPublic } = {}) {
   const isNewMivo = String(repo ?? '').toLowerCase() === MIVO_NEW_REPO;
+  const redactAcceptor = isPublic === true || isKnownPublicRepo(repo);
   return {
     merge: { auto_request: true, bases: ['main'] },
     conflict: { same_file: 'serial' },
@@ -18,7 +20,7 @@ export function defaultCharter({ acceptor, repo } = {}) {
     early_start: true,
     max_parallel: 4,
     manual_test: '用户',
-    acceptor_session: acceptor,
+    acceptor_session: redactAcceptor ? BUILD_ACCEPTOR_REF : acceptor,
   };
 }
 
@@ -30,14 +32,14 @@ function readSubIssueCount(client, repo, number) {
   return subs.length;
 }
 
-export function startRequest({ root, device, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, now = new Date() }) {
+export function startRequest({ root, device, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, isPublic, now = new Date() }) {
   const { repo, ref, number } = parseIssueRef(root);
   if (!Number.isSafeInteger(number) || number < 1) throw new Error('总 issue 号必须是正整数');
   if (device !== 'local' && !/^[a-f0-9]{64}$/.test(device ?? '')) {
     throw new Error('--device 必须是 64 位十六进制 deviceId 或 local');
   }
-  if (!SESSION_ADDRESS_RE.test(acceptor ?? '')) {
-    throw new Error('--acceptor-session 必须是 <deviceId>::<会话 id>');
+  if (!SESSION_ADDRESS_RE.test(acceptor ?? '') && !isBuildAcceptorRef(acceptor)) {
+    throw new Error('--acceptor-session 必须是 <deviceId>::<会话 id> 或 local:build');
   }
   if (project !== undefined && (typeof project !== 'string' || !isAbsolute(project.trim()))) {
     throw new Error('--project 必须是目标仓对应 Cindy 项目的绝对路径');
@@ -78,7 +80,8 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
     try { normalizedKind = normalizeExecKind(execKind); }
     catch (error) { throw new Error(`--kind ${error.message.replace(/^执行类型 /, '')}`); }
   }
-  const charter = defaultCharter({ acceptor, repo });
+  const repoPublic = typeof isPublic === 'boolean' ? isPublic : isKnownPublicRepo(repo);
+  const charter = defaultCharter({ acceptor, repo, isPublic: repoPublic });
   if (standalone) charter.mode = 'direct';
   if (standalone) {
     title = sessionTitle({ ref, number, title: issueTitle }, timestamp, { name });
@@ -131,6 +134,12 @@ if (isMain(import.meta.url)) {
     });
     if (positionals.length !== 1) throw new Error('需要一个总 issue 引用 owner/repo#号');
     const gh = values['gh-fixture'] ? ghRunner(values['gh-fixture']) : undefined;
+    const { repo: cliRepo } = parseIssueRef(positionals[0]);
+    const cliIsPublic = isKnownPublicRepo(cliRepo)
+      ? true
+      : (cliRepo.toLowerCase().startsWith('xindong/')
+        ? false
+        : isPublicRepo(cliRepo, gh ?? ghRunner(null, { owner: cliRepo.split('/')[0], timeout: () => 30_000 })));
     console.log(JSON.stringify(startRequest({
       root: positionals[0],
       device: values.device,
@@ -141,6 +150,7 @@ if (isMain(import.meta.url)) {
       ...(values.name !== undefined ? { name: values.name } : {}),
       ...(values.kind !== undefined ? { execKind: values.kind } : {}),
       ...(gh ? { gh } : {}),
+      isPublic: cliIsPublic,
       ...(values.now !== undefined ? { now: values.now } : {}),
     }), null, 2));
   } catch (error) {

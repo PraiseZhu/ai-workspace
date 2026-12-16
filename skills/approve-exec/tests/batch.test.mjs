@@ -1637,3 +1637,59 @@ test('#261 SC1：mergeDependencyBlockers 把「先合」依赖也列为阻塞，
   assert.equal(unblocked.status, 0, unblocked.stderr);
   assert.equal(JSON.parse(unblocked.stdout).route, 'self');
 });
+
+test('#295 SC2：batch.mjs status / activeDispatch / unarchivedSessions / archived 同时兼容公开仓新写法与旧写法', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'batch-295-'));
+  const storePath = join(dir, 'session-refs.json');
+  const pubRepo = 'PraiseZhu/ai-workspace';
+  const pubRef = (n) => `${pubRepo}#${n}`;
+  const pubComments = (n) => `api repos/${pubRepo}/issues/${n}/comments?per_page=100&page=1`;
+  const uuid1 = '11111111-2222-4333-8444-555555555555';
+  const uuid2 = '66666666-7777-4888-9999-aaaaaaaaaaaa';
+  const prevStore = process.env.APPROVE_EXEC_SESSION_REF_STORE;
+  const prevDb = process.env.APPROVE_EXEC_CINDY_DB;
+  process.env.APPROVE_EXEC_SESSION_REF_STORE = storePath;
+  process.env.APPROVE_EXEC_CINDY_DB = '';
+  try {
+    const pubFixture = JSON.parse(JSON.stringify(parentFixture()).replaceAll(REPO, pubRepo));
+    const gh = ghFrom(pubFixture);
+
+    // 新写法：公开仓 claim -> release -> claim -> 关闭子 issue -> archived
+    claim({ gh, itemRef: pubRef(11), session: uuid1, title: '首次派发丨1217', now: '2026-12-17T01:00:00Z' });
+    assert.equal(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(pubFixture[pubComments(11)][0].body), false);
+    assert.equal(activeDispatch(pubFixture[pubComments(11)], pubRef(11), LOGIN).session, uuid1);
+    const inProg = batchStatus({ gh, issueRef: pubRef(10) }).items.find((i) => i.ref === pubRef(11));
+    assert.equal(inProg.state, 'in_progress');
+    assert.equal(inProg.session, uuid1);
+
+    release({ gh, itemRef: pubRef(11), reason: '会话失联', now: '2026-12-17T01:10:00Z' });
+    assert.equal(activeDispatch(pubFixture[pubComments(11)], pubRef(11), LOGIN), null);
+    claim({ gh, itemRef: pubRef(11), session: uuid2, title: '二次派发丨1217', now: '2026-12-17T01:20:00Z' });
+    assert.equal(activeDispatch(pubFixture[pubComments(11)], pubRef(11), LOGIN).session, uuid2);
+
+    pubFixture[`api repos/${pubRepo}/issues/11`].state = 'closed';
+    pubFixture[`api repos/${pubRepo}/issues/10/sub_issues?per_page=100`][0].state = 'closed';
+    assert.deepEqual(unarchivedSessions(pubFixture[pubComments(11)], pubRef(11), LOGIN), [uuid1, uuid2]);
+    assert.deepEqual(
+      batchStatus({ gh, issueRef: pubRef(10) }).items.find((i) => i.ref === pubRef(11)).sessions_to_archive,
+      [uuid1, uuid2],
+    );
+
+    archived({ gh, itemRef: pubRef(11), session: uuid1, now: '2026-12-17T01:30:00Z' });
+    assert.equal(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(pubFixture[pubComments(11)].at(-1).body), false);
+    assert.deepEqual(unarchivedSessions(pubFixture[pubComments(11)], pubRef(11), LOGIN), [uuid2]);
+
+    // 旧写法夹具：在同一公开仓仍能读出旧派发与旧归档
+    const legacyComments = [
+      { id: 1, user: { login: LOGIN }, body: `批准执行派发：2026-12-10 ${pubRef(12)} → 会话 ${uuid1}（旧派发丨1210）` },
+    ];
+    assert.equal(activeDispatch(legacyComments, pubRef(12), LOGIN).session, uuid1);
+    assert.deepEqual(unarchivedSessions(legacyComments, pubRef(12), LOGIN), [uuid1]);
+  } finally {
+    if (prevStore === undefined) delete process.env.APPROVE_EXEC_SESSION_REF_STORE;
+    else process.env.APPROVE_EXEC_SESSION_REF_STORE = prevStore;
+    if (prevDb === undefined) delete process.env.APPROVE_EXEC_CINDY_DB;
+    else process.env.APPROVE_EXEC_CINDY_DB = prevDb;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

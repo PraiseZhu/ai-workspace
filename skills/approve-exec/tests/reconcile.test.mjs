@@ -2,7 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -2025,4 +2026,276 @@ test('#261 SC2：对账在「先合」依赖未合时不产生 request_merge，�
     dueUnblocked.filter((d) => d.ref === r(12)).map((d) => [d.ref, d.action, d.target]),
     [[r(12), 'request_merge', 'lead']],
   );
+});
+
+test('#295 SC1/SC2：公开仓运行报告不含编号，对账解析同时兼容新写法与旧写法并支持按设备跳过', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reconcile-295-'));
+  const m3Dev = '1'.repeat(64);
+  const m4Dev = '2'.repeat(64);
+  const leadUuid = '11111111-2222-4333-8444-555555555555';
+  const childUuid = '22222222-3333-4444-8555-666666666666';
+  const buildUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const localValuesPath = join(dir, 'local-values.json');
+  const dbPath = join(dir, 'cindy-test.db');
+  writeFileSync(localValuesPath, JSON.stringify({
+    device_ids: { m3max: m3Dev, 'm4-pro': m4Dev },
+    session_ids: { build: buildUuid },
+  }));
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, created_at INTEGER, orca_role TEXT);
+    CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);
+  `);
+  db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run(leadUuid, 'active', 1000, null);
+  db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)').run('m1', leadUuid, 'user', '批准执行 PraiseZhu/ai-workspace#10', 1000);
+  db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run(childUuid, 'active', 2000, null);
+  db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)').run('m2', childUuid, 'user', '批准执行开工：PraiseZhu/ai-workspace#11「测试」', 2000);
+  db.close();
+
+  const prevVals = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  const prevStore = process.env.APPROVE_EXEC_SESSION_REF_STORE;
+  const prevDb = process.env.APPROVE_EXEC_CINDY_DB;
+  const prevSsh = process.env.APPROVE_EXEC_DISABLE_REMOTE_SSH;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = localValuesPath;
+  process.env.APPROVE_EXEC_SESSION_REF_STORE = '';
+  process.env.APPROVE_EXEC_CINDY_DB = dbPath;
+  process.env.APPROVE_EXEC_DISABLE_REMOTE_SSH = '1';
+  try {
+    const pubRoot = 'PraiseZhu/ai-workspace#10';
+    const pubChild = 'PraiseZhu/ai-workspace#11';
+    const newFormatData = {
+      login: 'PraiseZhu',
+      captured_at: T('02:00'),
+      root: {
+        ref: pubRoot,
+        state: 'open',
+        comments: [{
+          id: 1,
+          user: 'PraiseZhu',
+          created_at: T('00:00'),
+          body: `批准执行章程：2026-12-17\n\n<!-- approve-exec:charter v1 ${JSON.stringify({
+            schema: 'approve-exec/charter@1',
+            merge: { auto_request: true, bases: ['main'] },
+            conflict: { same_file: 'serial' },
+            prereview: 'feature',
+            early_start: true,
+            max_parallel: 4,
+            manual_test: '用户',
+            user_words: '批准执行',
+            lead_session: `local:m3max@${pubRoot}`,
+            acceptor_session: 'local:build',
+          })} -->`,
+        }],
+      },
+      children: [{
+        ref: pubChild,
+        closed_at: null,
+        comments: [{
+          id: 2,
+          user: 'PraiseZhu',
+          created_at: T('00:10'),
+          body: `批准执行派发：2026-12-17 ${pubChild} → 本地会话 #1（测试丨1217）\n\n<!-- approve-exec:event v1 ${JSON.stringify({
+            type: 'dispatch',
+            ref: pubChild,
+            pr: null,
+            head: null,
+            session: 'local:1',
+            at: T('00:10'),
+            id: '0123456789abcdef',
+          })} -->`,
+        }],
+      }],
+      prs: [],
+    };
+
+    const newFacts = toFacts(newFormatData, T('02:00'));
+    assert.equal(newFacts.charter.lead_session, `${m3Dev}::${leadUuid}`);
+    assert.equal(newFacts.charter.acceptor_session, `${m4Dev}::${buildUuid}`);
+    assert.equal(newFacts.children[0].events[0].session, childUuid);
+    const stageNew = selectStage(newFacts.children[0], pubRoot, newFacts.charter);
+    assert.equal(stageNew.stage, 'in_dev');
+    assert.equal(stageNew.session, childUuid);
+    assert.equal(shouldReadRootOnThisDevice(newFacts.charter, { selfDevice: m3Dev, reconcileDevices: [m3Dev, m4Dev] }), true);
+    assert.equal(shouldReadRootOnThisDevice(newFacts.charter, { selfDevice: m4Dev, reconcileDevices: [m3Dev, m4Dev] }), false);
+
+    // 公开仓运行报告正文不含 64 位十六进制或 UUID
+    const pubReport = toReport(newFacts);
+    assert.equal(/[0-9a-f]{64}/i.test(pubReport.markdown), false);
+    assert.equal(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(pubReport.markdown), false);
+    assert.match(pubReport.markdown, /本 run 会话：2 个（公开仓不列编号）/);
+
+    // 泛型 repo_public: true 独立测试（使用未脱敏的短会话 ID 夹具，不含 __redacted 或 local:<n>，确保不靠其他分支掩盖）
+    const unredactedFacts = {
+      root: 'acme/open-repo#10',
+      at: T('02:00'),
+      charter: toCharter({
+        merge: { auto_request: true, bases: ['main'] },
+        conflict: { same_file: 'serial' },
+        prereview: 'feature',
+        early_start: true,
+        max_parallel: 4,
+        manual_test: '用户',
+        user_words: '批准执行',
+        lead_session: `${m3Dev}::lead-short`,
+      }),
+      children: [{
+        ref: 'acme/open-repo#11',
+        events: [{ type: 'dispatch', ref: 'acme/open-repo#11', session: 'exec-short', at: T('00:10') }],
+        pr: null,
+      }],
+      notes: [],
+    };
+    const genericPubReport = toReport({ ...unredactedFacts, repo_public: true });
+    assert.match(genericPubReport.markdown, /本 run 会话：2 个（公开仓不列编号）/);
+    assert.doesNotMatch(genericPubReport.markdown, /lead-short|exec-short/);
+    const genericPrivReport = toReport({ ...unredactedFacts, repo_public: false });
+    assert.match(genericPrivReport.markdown, /本 run 会话 ID：lead-short、exec-short/);
+
+    // 非白名单公开仓带旧格式 UUID 评论跑 toReport（未显式传 repo_public）同样不泄露 UUID
+    const unknownPubLegacyFacts = {
+      root: 'acme/open-tool#10',
+      at: T('02:00'),
+      charter: toCharter({
+        merge: { auto_request: true, bases: ['main'] },
+        conflict: { same_file: 'serial' },
+        prereview: 'feature',
+        early_start: true,
+        max_parallel: 4,
+        manual_test: '用户',
+        user_words: '批准执行',
+        lead_session: `${m3Dev}::${leadUuid}`,
+      }),
+      children: [{
+        ref: 'acme/open-tool#11',
+        events: [{ type: 'dispatch', ref: 'acme/open-tool#11', session: childUuid, at: T('00:10') }],
+        pr: null,
+      }],
+      notes: [],
+    };
+    const unknownPubReport = toReport(unknownPubLegacyFacts);
+    assert.equal(/[0-9a-f]{64}/i.test(unknownPubReport.markdown), false);
+    assert.equal(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(unknownPubReport.markdown), false);
+    assert.match(unknownPubReport.markdown, /本 run 会话：2 个（公开仓不列编号）/);
+
+    // P1-3 回归：非对账机（m1-max）由对账集合第一台（m3max）兜底时，不伪造 unresolved-remote / skip-peer-reconcile
+    const m1Dev = '3'.repeat(64);
+    writeFileSync(localValuesPath, JSON.stringify({
+      device_ids: { m3max: m3Dev, 'm4-pro': m4Dev, 'm1-max': m1Dev },
+      session_ids: { build: buildUuid },
+    }));
+    const prevSelf = process.env.APPROVE_EXEC_SELF_DEVICE;
+    const prevRecDevs = process.env.APPROVE_EXEC_RECONCILE_DEVICES;
+    try {
+      process.env.APPROVE_EXEC_SELF_DEVICE = m3Dev;
+      process.env.APPROVE_EXEC_RECONCILE_DEVICES = `${m3Dev},${m4Dev}`;
+      // (a) 另一台在册对账机 m4-pro：跳过占位且 shouldReadRootOnThisDevice 返回 false
+      const m4CommentData = {
+        ...newFormatData,
+        root: {
+          ...newFormatData.root,
+          comments: [{
+            id: 1,
+            user: 'PraiseZhu',
+            created_at: T('00:00'),
+            body: `批准执行章程：2026-12-17\n\n<!-- approve-exec:charter v1 ${JSON.stringify({
+              schema: 'approve-exec/charter@1',
+              merge: { auto_request: true, bases: ['main'] },
+              conflict: { same_file: 'serial' },
+              prereview: 'feature',
+              early_start: true,
+              max_parallel: 4,
+              manual_test: '用户',
+              user_words: '批准执行',
+              lead_session: `local:m4-pro@${pubRoot}`,
+              acceptor_session: 'local:build',
+            })} -->`,
+          }],
+        },
+      };
+      const m4Facts = toFacts(m4CommentData, T('02:00'));
+      assert.equal(shouldReadRootOnThisDevice(m4Facts.charter, { selfDevice: m3Dev, reconcileDevices: [m3Dev, m4Dev] }), false);
+
+      // (b) 非对账机 m1-max，本机是 reconcileDevices[0] 兜底方：不得伪造 unresolved-remote / skip-peer-reconcile
+      const m1CommentData = {
+        ...newFormatData,
+        root: {
+          ...newFormatData.root,
+          comments: [{
+            id: 1,
+            user: 'PraiseZhu',
+            created_at: T('00:00'),
+            body: `批准执行章程：2026-12-17\n\n<!-- approve-exec:charter v1 ${JSON.stringify({
+              schema: 'approve-exec/charter@1',
+              merge: { auto_request: true, bases: ['main'] },
+              conflict: { same_file: 'serial' },
+              prereview: 'feature',
+              early_start: true,
+              max_parallel: 4,
+              manual_test: '用户',
+              user_words: '批准执行',
+              lead_session: `local:m1-max@${pubRoot}`,
+              acceptor_session: 'local:build',
+            })} -->`,
+          }],
+        },
+      };
+      const m1Facts = toFacts(m1CommentData, T('02:00'));
+      assert.equal(String(m1Facts.charter.lead_session).includes('unresolved-remote'), false);
+      assert.equal(String(m1Facts.charter.lead_session).includes('skip-peer-reconcile'), false);
+    } finally {
+      if (prevSelf === undefined) delete process.env.APPROVE_EXEC_SELF_DEVICE;
+      else process.env.APPROVE_EXEC_SELF_DEVICE = prevSelf;
+      if (prevRecDevs === undefined) delete process.env.APPROVE_EXEC_RECONCILE_DEVICES;
+      else process.env.APPROVE_EXEC_RECONCILE_DEVICES = prevRecDevs;
+    }
+
+    // 旧写法（含手写首行无标记）在同一函数下照常解析
+    const legacyData = {
+      ...newFormatData,
+      root: {
+        ...newFormatData.root,
+        comments: [{
+          id: 1,
+          user: 'PraiseZhu',
+          created_at: T('00:00'),
+          body: `批准执行章程：2026-12-10\n\n<!-- approve-exec:charter v1 ${JSON.stringify({
+            schema: 'approve-exec/charter@1',
+            merge: { auto_request: true, bases: ['main'] },
+            conflict: { same_file: 'serial' },
+            prereview: 'feature',
+            early_start: true,
+            max_parallel: 4,
+            manual_test: '用户',
+            user_words: '批准执行',
+            lead_session: `${m3Dev}::${leadUuid}`,
+            acceptor_session: `${m4Dev}::${buildUuid}`,
+          })} -->`,
+        }],
+      },
+      children: [{
+        ref: pubChild,
+        closed_at: null,
+        comments: [{
+          id: 2,
+          user: 'PraiseZhu',
+          created_at: T('00:10'),
+          body: `批准执行派发：2026-12-10 ${pubChild} → 会话 ${childUuid}（旧派发丨1210）`,
+        }],
+      }],
+    };
+    const legacyFacts = toFacts(legacyData, T('02:00'));
+    assert.equal(legacyFacts.charter.lead_session, `${m3Dev}::${leadUuid}`);
+    assert.equal(selectStage(legacyFacts.children[0], pubRoot, legacyFacts.charter).session, childUuid);
+  } finally {
+    if (prevVals === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prevVals;
+    if (prevStore === undefined) delete process.env.APPROVE_EXEC_SESSION_REF_STORE;
+    else process.env.APPROVE_EXEC_SESSION_REF_STORE = prevStore;
+    if (prevDb === undefined) delete process.env.APPROVE_EXEC_CINDY_DB;
+    else process.env.APPROVE_EXEC_CINDY_DB = prevDb;
+    if (prevSsh === undefined) delete process.env.APPROVE_EXEC_DISABLE_REMOTE_SSH;
+    else process.env.APPROVE_EXEC_DISABLE_REMOTE_SSH = prevSsh;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

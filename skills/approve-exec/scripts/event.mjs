@@ -12,6 +12,14 @@
 import { isMain, nowIso, parseArgs, sha256 } from './lib/common.mjs';
 import { parseIssueRef } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readComments } from './lib/github.mjs';
+import {
+  allocateChildSlot,
+  assertNoSensitiveIds,
+  isLocalSlotRef,
+  isPublicRepo,
+  parseLocalSlotRef,
+  resolveChildSession,
+} from './lib/session-ref.mjs';
 
 export class EventError extends Error {}
 const reject = (msg) => { throw new EventError(msg); };
@@ -28,12 +36,21 @@ const dateOf = (now) => String(now).slice(0, 10);
 
 // helpers
 
-/** 事件的第一行人话。派发、撤回、归档沿用 batch.mjs 旧正则认的文案，其余用执行会话和 lead 一直在用的消息首行。 */
+/** 事件的第一行人话。派发、撤回、归档沿用 batch.mjs 旧正则认的文案，公开仓用「本地会话 #<序号>」避免暴露会话编号。 */
 export function toHeadline({ type, ref, pr, head, session, title, note, resolves, at }) {
   const day = dateOf(at);
-  if (type === 'dispatch') return `批准执行派发：${day} ${ref} → 会话 ${session}（${title ?? '执行会话'}）`;
+  const slot = parseLocalSlotRef(session);
+  if (type === 'dispatch') {
+    return slot !== null
+      ? `批准执行派发：${day} ${ref} → 本地会话 #${slot}（${title ?? '执行会话'}）`
+      : `批准执行派发：${day} ${ref} → 会话 ${session}（${title ?? '执行会话'}）`;
+  }
   if (type === 'withdraw') return `批准执行撤回：${day} ${ref}：${note}`;
-  if (type === 'archived') return `批准执行归档：${day} ${ref} 会话 ${session}`;
+  if (type === 'archived') {
+    return slot !== null
+      ? `批准执行归档：${day} ${ref} 本地会话 #${slot}`
+      : `批准执行归档：${day} ${ref} 会话 ${session}`;
+  }
   if (type === 'ready_for_verdict') return `批准执行待验收 ${ref} PR #${pr} head ${head}`;
   if (type === 'verdict_pass') return `批准执行通过 ${ref} PR #${pr}（head ${head}）`;
   if (type === 'verdict_revise') return `批准执行要改 ${ref} PR #${pr}（head ${head}）`;
@@ -53,7 +70,7 @@ export function toEventId({ type, ref, head, session, note, resolves }) {
 }
 
 /** 评论 → 事件数组（按评论 id 升序）。只认 login 本人发的、带合法标记的评论；标记坏了的计入 skipped。 */
-export function parseEvents(comments, login) {
+export function parseEvents(comments, login, options = {}) {
   const events = [];
   let skipped = 0;
   const sorted = (Array.isArray(comments) ? comments : []).slice().sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
@@ -66,7 +83,13 @@ export function parseEvents(comments, login) {
     if (!payload || !EVENT_TYPES.includes(payload.type) || typeof payload.ref !== 'string') { skipped += 1; continue; }
     // 必填的代码版本缺了或不是 40 位 sha：按坏标记处理，不采信。
     if (NEEDS_PR_HEAD.includes(payload.type) && !SHA_RE.test(String(payload.head ?? ''))) { skipped += 1; continue; }
-    events.push({ ...payload, at: payload.at ?? c.created_at ?? null, comment_id: c.id ?? null, url: c.html_url ?? null });
+    const rawSession = payload.session;
+    const resolvedSession = isLocalSlotRef(rawSession)
+      ? resolveChildSession(payload.ref, rawSession, options)
+      : rawSession;
+    const ev = { ...payload, session: resolvedSession, at: payload.at ?? c.created_at ?? null, comment_id: c.id ?? null, url: c.html_url ?? null };
+    if (isLocalSlotRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
+    events.push(ev);
   }
   return { events, skipped };
 }
@@ -75,12 +98,13 @@ export function parseEvents(comments, login) {
 
 export function emit({ gh, type, itemRef, pr = null, head = null, session = null, title = null, note = null, route = null, resolves = null, now = nowIso() }) {
   if (!EVENT_TYPES.includes(type)) reject(`--type 只能是 ${EVENT_TYPES.join(' / ')}（当前：${type ?? '空'}）`);
-  const { ref } = parseIssueRef(itemRef);
+  const { repo, ref } = parseIssueRef(itemRef);
   if (NEEDS_PR_HEAD.includes(type)) {
     if (!Number.isInteger(pr) || pr < 1) reject(`${type} 事件要带 --pr <PR 号>（当前：${pr}）`);
     if (!SHA_RE.test(String(head ?? ''))) reject(`${type} 事件要带 --head <40 位 sha>（当前：${head}）`);
   }
-  if (NEEDS_SESSION.includes(type) && !SESSION_RE.test(String(session ?? ''))) reject(`${type} 事件要带 --session <会话 id>（当前：${session}）`);
+  const sessionStr = String(session ?? '');
+  if (NEEDS_SESSION.includes(type) && !SESSION_RE.test(sessionStr) && !isLocalSlotRef(sessionStr)) reject(`${type} 事件要带 --session <会话 id>（当前：${session}）`);
   if (type === 'withdraw' && !String(note ?? '').trim()) reject('withdraw 事件要用 --note 写撤回原因');
   const text = note == null ? null : String(note).trim();
   if (type === 'ask_lead' && !text) reject('ask_lead 事件要用 --note 写问题或结论');
@@ -96,8 +120,12 @@ export function emit({ gh, type, itemRef, pr = null, head = null, session = null
     }
   }
   const login = ghAuthors(gh);
-  const id = toEventId({ type, ref, head, session, note: text, resolves });
   const { events } = parseEvents(readComments(gh, commentsPath(ref)), login);
+  const publicRepo = isPublicRepo(repo, gh);
+  const wireSession = publicRepo && session && ['dispatch', 'archived', 'withdraw'].includes(type)
+    ? allocateChildSlot({ ref, sessionId: session, existingEvents: events, eventType: type })
+    : session;
+  const id = toEventId({ type, ref, head, session: wireSession, note: text, resolves });
   if (resolves && !events.some((event) => event.type === 'ask_lead' && event.ref === ref && event.id === resolves && !event.resolves)) {
     reject(`${ref} 没有可答复的请示 ${resolves}`);
   }
@@ -106,10 +134,13 @@ export function emit({ gh, type, itemRef, pr = null, head = null, session = null
   if (dup && !(type === 'dispatch' && events.some((e) => e.type === 'withdraw' && (e.comment_id ?? 0) > (dup.comment_id ?? 0)))) {
     return { ok: true, duplicate: true, ref, type, id, comment_url: dup.url ?? null };
   }
-  const payload = { type, ref, pr, head, session, at: now, id, ...(text ? { note: text } : {}), ...(route ? { route } : {}), ...(resolves ? { resolves } : {}) };
-  const headline = toHeadline({ type, ref, pr, head, session, title, note: text, resolves, at: now });
+  const payload = { type, ref, pr, head, session: wireSession, at: now, id, ...(text ? { note: text } : {}), ...(route ? { route } : {}), ...(resolves ? { resolves } : {}) };
+  const headline = toHeadline({ type, ref, pr, head, session: wireSession, title, note: text, resolves, at: now });
   const middle = text && !['withdraw'].includes(type) ? `\n\n${text}` : '';
   const body = `${headline}${middle}\n\n<!-- approve-exec:event v1 ${JSON.stringify(payload)} -->`;
+  if (publicRepo && ['dispatch', 'archived', 'withdraw'].includes(type)) {
+    assertNoSensitiveIds(body, `公开仓 ${type} 事件评论`);
+  }
   const posted = gh(['api', '-X', 'POST', commentsPath(ref), '-f', `body=${body}`]);
   return { ok: true, duplicate: false, ref, type, id, comment_url: posted?.html_url ?? null };
 }

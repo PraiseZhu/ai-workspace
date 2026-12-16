@@ -29,12 +29,13 @@ import { isMain, nowIso, parseArgs } from './lib/common.mjs';
 import { assertChildTemplate, evaluateUiConfirm, markScBody, parseDeps, parseHeader, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readIssue, readIssueComments, readRoot, readComments } from './lib/github.mjs';
 import { sessionTitle } from './lib/session-title.mjs';
-import { emit } from './event.mjs';
+import { EVENT_MARK_RE, emit } from './event.mjs';
 import { baseAllowed, selectCharter } from './charter.mjs';
 import { readRepoCard } from './lib/repo-card.mjs';
 import { isMivoAutoQueued, MIVO_NEW_REPO, MIVO_REPO, MIVO_REPOS, mergeReadyLabelForRepo, mergeRoute, selectChildEvents } from './lib/reconcile-rules.mjs';
 import { checkPr } from './check-pr.mjs';
 import { EXEC_KINDS, normalizeExecKind, classifyExecKind, checkDeclaredKind } from './lib/exec-kind.mjs';
+import { isLocalSlotRef, resolveChildSession } from './lib/session-ref.mjs';
 
 const requireFromHere = createRequire(import.meta.url);
 let cachedValves = null;
@@ -47,9 +48,10 @@ export class BatchError extends Error {}
 const reject = (msg) => { throw new BatchError(msg); };
 
 // 新派发记录的评论首行。2026-11-07 改版前，「批准执行登记：」曾触发验收机等待交接（vigil#140）。
-const DISPATCH_RE = /^批准执行派发：\S+ (\S+#\d+) → 会话 ([\w-]+)/;
+// 同时兼容旧写法（会话 <id>）和公开仓新写法（本地会话 #<序号>）。
+const DISPATCH_RE = /^批准执行派发：\S+ (\S+#\d+) → (?:会话 ([\w-]+)|本地会话 #([1-9]\d*))/;
 const WITHDRAW_RE = /^批准执行撤回：\S+ (\S+#\d+)/;
-const ARCHIVED_RE = /^批准执行归档：\S+ (\S+#\d+) 会话 ([\w-]+)/;
+const ARCHIVED_RE = /^批准执行归档：\S+ (\S+#\d+) (?:会话 ([\w-]+)|本地会话 #([1-9]\d*))/;
 const DEFAULTS_PATH = join(dirname(fileURLToPath(import.meta.url)), '../config/defaults.json');
 const SESSION_RE = /^[\w-]+$/;
 const OPEN_PR_PAGES = 10;
@@ -67,35 +69,74 @@ const directSelfCheckNote = (note) => {
 const commentsPath = (ref) => { const { repo, number } = parseIssueRef(ref); return `repos/${repo}/issues/${number}/comments`; };
 const dateOf = (now) => String(now).slice(0, 10);
 
+function parseDispatchOrArchive(body, ref, options = {}) {
+  const d = DISPATCH_RE.exec(body);
+  if (d && d[1] === ref) {
+    const rawSession = d[2] ?? `local:${d[3]}`;
+    return { type: 'dispatch', rawSession, session: resolveChildSession(ref, rawSession, options) };
+  }
+  const w = WITHDRAW_RE.exec(body);
+  if (w && w[1] === ref) return { type: 'withdraw' };
+  const a = ARCHIVED_RE.exec(body);
+  if (a && a[1] === ref) {
+    const rawSession = a[2] ?? `local:${a[3]}`;
+    return { type: 'archived', rawSession, session: resolveChildSession(ref, rawSession, options) };
+  }
+  const m = EVENT_MARK_RE.exec(body);
+  if (m) {
+    try {
+      const payload = JSON.parse(m[1]);
+      if (payload?.ref === ref && ['dispatch', 'withdraw', 'archived'].includes(payload.type)) {
+        if (payload.type === 'withdraw') return { type: 'withdraw' };
+        if (typeof payload.session === 'string' && payload.session) {
+          return {
+            type: payload.type,
+            rawSession: payload.session,
+            session: resolveChildSession(ref, payload.session, options),
+          };
+        }
+      }
+    } catch { /* 坏标记不采信 */ }
+  }
+  return null;
+}
+
 /** 评论 → 该子 issue 当前有效的派发记录（最后一条派发之后没有撤回）。只认 login 本人发的评论。 */
-export function activeDispatch(comments, ref, login) {
+export function activeDispatch(comments, ref, login, options = {}) {
   let current = null;
   const sorted = (Array.isArray(comments) ? comments : []).slice().sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
   for (const c of sorted) {
     if (!authorAllowed(c.user, login)) continue;
-    const body = String(c.body ?? '');
-    const d = DISPATCH_RE.exec(body);
-    if (d && d[1] === ref) { current = { session: d[2], comment_id: c.id ?? null, url: c.html_url ?? null }; continue; }
-    const w = WITHDRAW_RE.exec(body);
-    if (w && w[1] === ref) current = null;
+    const ev = parseDispatchOrArchive(String(c.body ?? ''), ref, options);
+    if (!ev) continue;
+    if (ev.type === 'dispatch') { current = { session: ev.session, comment_id: c.id ?? null, url: c.html_url ?? null }; continue; }
+    if (ev.type === 'withdraw') current = null;
   }
   return current;
 }
 
 /** 评论 → 这个子 issue 派出过、还没记「批准执行归档」的会话（含已撤回的），按派发先后。lead 收工时据此归档。 */
-export function unarchivedSessions(comments, ref, login) {
-  const sessions = [];
-  const archived = new Set();
+export function unarchivedSessions(comments, ref, login, options = {}) {
+  const entries = [];
+  const seenSessions = new Set();
+  const archivedKeys = new Set();
   const sorted = (Array.isArray(comments) ? comments : []).slice().sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
   for (const c of sorted) {
     if (!authorAllowed(c.user, login)) continue;
-    const body = String(c.body ?? '');
-    const d = DISPATCH_RE.exec(body);
-    if (d && d[1] === ref && !sessions.includes(d[2])) sessions.push(d[2]);
-    const a = ARCHIVED_RE.exec(body);
-    if (a && a[1] === ref) archived.add(a[2]);
+    const ev = parseDispatchOrArchive(String(c.body ?? ''), ref, options);
+    if (!ev) continue;
+    if (ev.type === 'dispatch' && !seenSessions.has(ev.session)) {
+      seenSessions.add(ev.session);
+      entries.push({ rawSession: ev.rawSession, session: ev.session });
+    }
+    if (ev.type === 'archived') {
+      archivedKeys.add(ev.rawSession);
+      archivedKeys.add(ev.session);
+    }
   }
-  return sessions.filter((s) => !archived.has(s));
+  return entries
+    .filter((entry) => !archivedKeys.has(entry.rawSession) && !archivedKeys.has(entry.session))
+    .map((entry) => entry.session);
 }
 
 /** 子 issue 首行「执行类型」的允许值（#111，旧写法由 normalizeExecKind 兼容）。 */
@@ -648,13 +689,16 @@ export function release({ gh, itemRef, reason, now = nowIso() }) {
 
 export function archived({ gh, itemRef, session, now = nowIso() }) {
   const { ref } = parseIssueRef(itemRef);
-  if (!SESSION_RE.test(String(session ?? ''))) reject(`--session 要填已归档的执行会话 id，当前：${session}`);
+  const sessionStr = String(session ?? '');
+  if (!SESSION_RE.test(sessionStr) && !isLocalSlotRef(sessionStr)) reject(`--session 要填已归档的执行会话 id，当前：${session}`);
   const login = ghAuthors(gh);
-  if (!unarchivedSessions(readComments(gh, commentsPath(ref)), ref, login).includes(session)) {
+  const resolved = isLocalSlotRef(sessionStr) ? resolveChildSession(ref, sessionStr) : sessionStr;
+  const unarchived = unarchivedSessions(readComments(gh, commentsPath(ref)), ref, login);
+  if (!unarchived.includes(sessionStr) && !unarchived.includes(resolved)) {
     reject(`${ref} 没有待归档的会话 ${session}（没派过，或已经记过归档）`);
   }
-  const posted = emit({ gh, type: 'archived', itemRef: ref, session, now });
-  return { ok: true, ref, session, comment_url: posted.comment_url };
+  const posted = emit({ gh, type: 'archived', itemRef: ref, session: sessionStr, now });
+  return { ok: true, ref, session: sessionStr, comment_url: posted.comment_url };
 }
 
 // notify
