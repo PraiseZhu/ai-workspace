@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { crc32, planTestPack, runTestPack, testName, testVersion } from '../test-pack.mjs';
+import { crc32, isInside, planTestPack, runTestPack, testName, testVersion } from '../test-pack.mjs';
 
 const SCRIPT = resolve(fileURLToPath(new URL('../test-pack.mjs', import.meta.url)));
 
@@ -394,4 +394,57 @@ test('带签名文件的构建：测试包不带 cindy-signatures.json（改了 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// ── 合并前单审修复的回归（撤掉对应修复就失败）──
+
+const SKILL_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+
+test('经软链路径运行 CLI（各机技能目录是软链装的）：合法参数照常产出，缺参退出码 2', () => {
+  const root = tmp();
+  try {
+    const input = makeFixture(root);
+    const link = join(root, 'skill-link');
+    symlinkSync(SKILL_ROOT, link);
+    const viaLink = join(link, 'scripts', 'test-pack.mjs');
+    const ok = spawnSync(process.execPath, [viaLink, input, '--pr', '248', '--sha', 'abcdef1234', '--out', join(root, 'out')], { encoding: 'utf8' });
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    const json = JSON.parse(ok.stdout.trim());
+    assert.equal(json.id, 'demo-test');
+    assert.equal(existsSync(json.package), true);
+    const bad = spawnSync(process.execPath, [viaLink, input, '--sha', 'abcdef1234', '--out', join(root, 'out2')], { encoding: 'utf8' });
+    assert.equal(bad.status, 2, bad.stdout + bad.stderr);
+    assert.equal(JSON.parse(bad.stdout.trim()).ok, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+for (const [label, outOf] of [
+  ['<输入目录>/..out', (input) => join(input, '..out')],
+  ['<输入目录>/...', (input) => join(input, '...')],
+  ['<指向输入目录的软链>/..out', (input, root) => { const l = join(root, 'link-in'); symlinkSync(input, l); return join(l, '..out'); }],
+]) {
+  test(`输出放在 ${label}（名字以 .. 开头的子目录仍在输入目录里）→ 退出码 2，输入不变`, () => {
+    const root = tmp();
+    try {
+      const input = makeFixture(root);
+      const out = outOf(input, root);
+      const before = treeHashes(input);
+      const res = runCli([input, '--pr', '248', '--sha', 'abcdef1234', '--out', out]);
+      assert.equal(res.status, 2, res.stdout);
+      assert.deepEqual(treeHashes(input), before);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('isInside：.. 开头的子目录名在里面，.. 和 ../x 在外面', () => {
+  assert.equal(isInside('/a/b/..out', '/a/b'), true);
+  assert.equal(isInside('/a/b/...', '/a/b'), true);
+  assert.equal(isInside('/a/b', '/a/b'), true);
+  assert.equal(isInside('/a', '/a/b'), false);
+  assert.equal(isInside('/a/c', '/a/b'), false);
+  assert.equal(isInside('/a/b-out', '/a/b'), false);
 });

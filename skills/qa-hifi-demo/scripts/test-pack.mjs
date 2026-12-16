@@ -19,7 +19,7 @@
 
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import { sha256Buffer } from './lib/fs-utils.mjs';
 
@@ -125,9 +125,10 @@ export function realpathNearest(p) {
   return join(existsSync(cur) ? realpath(cur) : cur, ...rest);
 }
 
-function isInside(child, parent) {
+export function isInside(child, parent) {
   const rel = relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  // 只有 `..` 本身或 `../…` 才是跑出父目录；`..out`、`...` 是父目录里的普通子目录名
+  return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`);
 }
 
 /** Cindy 打包跳过的条目：.git、node_modules、隐藏文件、*.cindy。 */
@@ -393,6 +394,16 @@ function main(argv) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+/** 直接运行判定按真实路径比：import.meta.url 已解开软链，argv[1] 可能经软链（各机 ~/.claude/skills 是软链装的）。 */
+function isDirectRun() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpath(fileURLToPath(import.meta.url)) === realpath(resolve(process.argv[1]));
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectRun()) {
   process.exitCode = main(process.argv.slice(2));
 }
