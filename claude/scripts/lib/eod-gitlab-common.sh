@@ -315,9 +315,21 @@ eod_open_mrs_json() {
     ) || printf '[]\n'
   else
     if ! command -v glab >/dev/null 2>&1; then printf '[]\n'; return 0; fi
+    local gitlab_host="${GITLAB_HOST:-}"
+    if [ -z "$gitlab_host" ]; then
+      local lv_path="${AI_WORKSPACE_LOCAL_VALUES:-$HOME/.config/ai-workspace/local-values.json}"
+      if [ -r "$lv_path" ]; then
+        gitlab_host="$(jq -r '.internal_hosts.company_git_host // empty' "$lv_path" 2>/dev/null || true)"
+      fi
+    fi
+    if [ -z "$gitlab_host" ]; then
+      printf 'eod-gitlab-common: 缺本机配置 internal_hosts.company_git_host（~/.config/ai-workspace/local-values.json 或 GITLAB_HOST）\n' >&2
+      printf '[]\n'
+      return 1
+    fi
     (
       cd "$repo" 2>/dev/null || exit 1
-      GIT_TERMINAL_PROMPT=0 GITLAB_HOST=git.xindong.com \
+      GIT_TERMINAL_PROMPT=0 GITLAB_HOST="$gitlab_host" \
         glab mr list --source-branch "$branch" --output=json 2>/dev/null
     ) || printf '[]\n'
   fi

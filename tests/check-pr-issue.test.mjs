@@ -107,7 +107,7 @@ for (const [label, file] of [['template', CHILD_TEMPLATE], ['example', EXAMPLE]]
     assert.ok(draft, '界面稿 missing');
     assert.equal(draft.start, expect.end, '界面稿 must be the next section after 界面与交互预期');
     const text = draft.text.replace(/<!--[\s\S]*?-->/g, '');
-    assert.match(text, /^当前版本：v(\d+|<N>) · https:\/\/pr-demos\.workers\.xd-sites\.com\/#\/[^/\s]+\/[^/\s]+\/issue-[^/\s]+\/v(\d+|<N>)$/m);
+    assert.match(text, /^当前版本：v(\d+|<N>) · https:\/\/(?:<demo-site-host>|demo\.example\.invalid)\/#\/[^/\s]+\/[^/\s]+\/issue-[^/\s]+\/v(\d+|<N>)$/m);
     assert.match(text, /^请确认：\n- \S/m);
     assert.match(text, /^历史版本：\S/m);
   });

@@ -771,12 +771,37 @@ export function validateTomlSyntax(tomlText) {
   return { ok: true };
 }
 
-export function mergeCodexConfigToml(existingToml, sharedSpec) {
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function readOptionalStaleProxyHosts({ env = process.env, homeDir = homedir() } = {}) {
+  const filePath = env?.AI_WORKSPACE_LOCAL_VALUES || join(homeDir, '.config', 'ai-workspace', 'local-values.json');
+  if (!existsSync(filePath)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    const ih = parsed && typeof parsed === 'object' ? parsed.internal_hosts : null;
+    if (!ih || typeof ih !== 'object') return [];
+    const hosts = [];
+    for (const candidate of [ih.llm_proxy_host, ...(Array.isArray(ih.stale_shell_env_hosts) ? ih.stale_shell_env_hosts : [])]) {
+      if (typeof candidate === 'string' && candidate.trim() && !/^<[^<>]+>$/.test(candidate.trim())) {
+        hosts.push(candidate.trim());
+      }
+    }
+    return hosts;
+  } catch {
+    return [];
+  }
+}
+
+export function mergeCodexConfigToml(existingToml, sharedSpec, { staleHosts = null, env = process.env, homeDir = homedir() } = {}) {
   const topLevel = sharedSpec.topLevel || {};
   const features = sharedSpec.features || {};
   const formatVal = (v) => (typeof v === 'string' ? JSON.stringify(v) : String(v));
 
-  const STALE_SHELL_ENV_RE = /(?:tapsvc\.com|claude-opus-4|claude-fable)/i;
+  const extraHosts = Array.isArray(staleHosts) ? staleHosts : readOptionalStaleProxyHosts({ env, homeDir });
+  const staleParts = ['claude-opus-4', 'claude-fable', ...extraHosts.filter(Boolean).map(escapeRegExp)];
+  const STALE_SHELL_ENV_RE = new RegExp(`(?:${staleParts.join('|')})`, 'i');
   const STALE_MIVO_PR_INST_RE = /满足服务器审查机进场条件|再交\s*mini\s*盯梢/;
 
   const rawLines = existingToml ? existingToml.split(/\r?\n/) : [];
@@ -1778,7 +1803,7 @@ export function applyHarnessLive(opts = {}) {
   const sharedCodexSpec = JSON.parse(readFileSync(join(repoRoot, 'codex', 'config.shared.json'), 'utf8'));
   const codexConfigPath = join(codexDir, 'config.toml');
   const existingToml = existsSync(codexConfigPath) ? readFileSync(codexConfigPath, 'utf8') : '';
-  const nextToml = mergeCodexConfigToml(existingToml, sharedCodexSpec);
+  const nextToml = mergeCodexConfigToml(existingToml, sharedCodexSpec, { homeDir });
   const tomlCheck = validateTomlSyntax(nextToml);
   if (!tomlCheck.ok) {
     summary.codexConfigChanged = false;

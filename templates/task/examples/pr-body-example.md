@@ -22,7 +22,7 @@ Closes example-org/demo-app#12
 
 截图说明：按 `docs/design/filter-menu.md`「状态保留」一节改；在 Mac 版 Cindy 浅色模式截的；没覆盖 Windows 版和深色模式（样式没改，只有状态变化）。
 
-Demo：https://pr-demos.workers.xd-sites.com/#/example-org/demo-app/pr-34
+Demo：https://demo.example.invalid/#/example-org/demo-app/pr-34
 
 - 形态：菜单显示「全部」→ 第 1 页；菜单显示「只看图片」→ 第 2 页；列表只剩图片 → 第 2 页。
 - 流程：从素材库按钮进入 → 选「只看图片」→ 关掉面板再打开，仍是「只看图片」；顶栏切到「存储里有坏值」后打开素材库，菜单回到「全部」。

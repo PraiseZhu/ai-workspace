@@ -27,6 +27,14 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(HERE, '..');
 export const ROUTES_FILE_REL = 'sync/model-groups.routes.json';
 export const MODEL_GROUPS_FILE = 'model-groups.json';
+export const LOCAL_VALUES_ENV = 'AI_WORKSPACE_LOCAL_VALUES';
+
+const PLACEHOLDER_RE = /^<(device-id|owner-id):([a-z0-9_-]+)>$/i;
+const ANY_PLACEHOLDER_RE = /^<[^<>]+>$/;
+const PLACEHOLDER_SECTIONS = {
+  'device-id': 'device_ids',
+  'owner-id': 'owner_ids',
+};
 
 // Cindy limits (makecindy/cindy apps/desktop/src/shared/modelGroups.ts MODEL_GROUP_LIMITS): over the limit Cindy
 // silently truncates, so refuse instead.
@@ -54,14 +62,90 @@ function canonicalJson(value) {
   return JSON.stringify(value);
 }
 
-export function loadRoutesSpec(repoRoot = DEFAULT_REPO_ROOT) {
-  return JSON.parse(readFileSync(join(repoRoot, ROUTES_FILE_REL), 'utf8'));
+export function localValuesPath({ env = process.env, homeDir = homedir() } = {}) {
+  return env?.[LOCAL_VALUES_ENV] || join(homeDir, '.config', 'ai-workspace', 'local-values.json');
+}
+
+export function readLocalValues({ env = process.env, homeDir = homedir() } = {}) {
+  const path = localValuesPath({ env, homeDir });
+  let text;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (err) {
+    throw new Error(
+      `缺本机配置 ${path}（${err.code || err.message}）：apply-model-groups 需要 owner_ids、device_ids 才能运行，不按占位值写路由`,
+    );
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`本机配置 ${path} 不是合法 JSON（${err.message}）`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`本机配置 ${path} 顶层必须是 JSON 对象`);
+  }
+  return { path, values: parsed };
+}
+
+function resolvePlaceholderValue(raw, fieldLabel, getLoaded) {
+  if (typeof raw !== 'string') return raw;
+  const trimmed = raw.trim();
+  const match = PLACEHOLDER_RE.exec(trimmed);
+  if (!match) {
+    if (ANY_PLACEHOLDER_RE.test(trimmed)) {
+      throw new Error(`routes 定义包含未识别的占位值：${fieldLabel}`);
+    }
+    return raw;
+  }
+  const section = PLACEHOLDER_SECTIONS[match[1].toLowerCase()];
+  const key = match[2];
+  const { path, values } = getLoaded();
+  const resolved = values?.[section]?.[key];
+  if (typeof resolved !== 'string' || !resolved.trim() || ANY_PLACEHOLDER_RE.test(resolved.trim())) {
+    throw new Error(`本机配置 ${path} 缺 ${section}.${key}（用于 ${fieldLabel}）`);
+  }
+  return resolved.trim();
+}
+
+export function resolveRoutesSpec(rawSpec, { env = process.env, homeDir = homedir(), localValues = null } = {}) {
+  const spec = structuredClone(rawSpec);
+  let loaded = localValues ? { path: '<memory>', values: localValues } : null;
+  const getLoaded = () => {
+    if (!loaded) loaded = readLocalValues({ env, homeDir });
+    return loaded;
+  };
+  if (spec.ownerId !== undefined) {
+    spec.ownerId = resolvePlaceholderValue(spec.ownerId, 'ownerId', getLoaded);
+  }
+  if (spec.cindyDevices && typeof spec.cindyDevices === 'object') {
+    for (const [devName, id] of Object.entries(spec.cindyDevices)) {
+      spec.cindyDevices[devName] = resolvePlaceholderValue(id, `cindyDevices.${devName}`, getLoaded);
+    }
+  }
+  return spec;
+}
+
+export function loadRoutesSpec(
+  repoRoot = DEFAULT_REPO_ROOT,
+  { env = process.env, homeDir = homedir(), localValues = null, resolveLocalValues = true } = {},
+) {
+  const raw = JSON.parse(readFileSync(join(repoRoot, ROUTES_FILE_REL), 'utf8'));
+  return resolveLocalValues ? resolveRoutesSpec(raw, { env, homeDir, localValues }) : raw;
 }
 
 /** Structural checks on the definition; throws with the offending route / source named. */
 export function validateRoutesSpec(spec) {
   const prefix = spec.routeIdPrefix;
   if (!prefix) throw new Error('routes 定义缺 routeIdPrefix');
+  if (typeof spec.ownerId !== 'string' || !spec.ownerId.trim() || ANY_PLACEHOLDER_RE.test(spec.ownerId.trim())) {
+    throw new Error('routes 定义的 ownerId 缺失或仍为占位值');
+  }
+  for (const [devName, devId] of Object.entries(spec.cindyDevices || {})) {
+    if (typeof devId !== 'string' || !devId.trim() || ANY_PLACEHOLDER_RE.test(devId.trim())) {
+      throw new Error(`routes 定义的 cindyDevices.${devName} 缺失或仍为占位值`);
+    }
+  }
   const ids = new Set();
   for (const route of spec.routes || []) {
     if (!route.id?.startsWith(prefix)) throw new Error(`路由 id 必须以 ${prefix} 开头：${route.id}`);
@@ -246,7 +330,7 @@ export function applyToFile(filePath, routes, prefix, { dryRun = false, now = ne
 
 export function applyModelGroups({
   repoRoot = DEFAULT_REPO_ROOT,
-  spec = loadRoutesSpec(repoRoot),
+  spec,
   device,
   platform = process.platform,
   homeDir = homedir(),
@@ -255,16 +339,18 @@ export function applyModelGroups({
   files,
   dryRun = false,
   now = new Date(),
+  localValues = null,
 } = {}) {
-  validateRoutesSpec(spec);
-  const name = detectDeviceName(spec, { device, env, host });
+  const resolvedSpec = spec ?? loadRoutesSpec(repoRoot, { env, homeDir, localValues });
+  validateRoutesSpec(resolvedSpec);
+  const name = detectDeviceName(resolvedSpec, { device, env, host });
   if (!name) return { device: null, action: 'skipped-unknown-device', host: String(host) };
-  if (!spec.devices[name]) return { device: name, action: 'skipped-unknown-device' };
-  const routes = selectRoutesForDevice(spec, name);
-  const targets = files || findModelGroupsFiles({ platform, homeDir, ownerId: spec.ownerId });
+  if (!resolvedSpec.devices[name]) return { device: name, action: 'skipped-unknown-device' };
+  const routes = selectRoutesForDevice(resolvedSpec, name);
+  const targets = files || findModelGroupsFiles({ platform, homeDir, ownerId: resolvedSpec.ownerId });
   if (targets.length === 0) return { device: name, action: 'skipped-no-cindy-data', routes: routes.length };
-  const autoStrategy = selectAutoStrategyForDevice(spec, name);
-  const results = targets.map((f) => applyToFile(f, routes, spec.routeIdPrefix, { dryRun, now, autoStrategy }));
+  const autoStrategy = selectAutoStrategyForDevice(resolvedSpec, name);
+  const results = targets.map((f) => applyToFile(f, routes, resolvedSpec.routeIdPrefix, { dryRun, now, autoStrategy }));
   return { device: name, routes: routes.map((r) => r.id), results };
 }
 
@@ -275,16 +361,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     return i >= 0 ? args[i + 1] : undefined;
   };
   const file = valueOf('--file');
-  const res = applyModelGroups({
-    device: valueOf('--device'),
-    dryRun: args.includes('--dry-run'),
-    ...(file ? { files: [resolve(file)] } : {}),
-  });
-  if (args.includes('--json')) {
-    console.log(JSON.stringify(res));
-  } else {
-    const detail = (res.results || []).map((r) => `${r.action} ${r.path}${r.backup ? ` (备份 ${r.backup})` : ''}`);
-    console.log(`[apply-model-groups] device=${res.device} ${res.action || ''}`.trim());
-    for (const line of detail) console.log(`  ${line}`);
+  try {
+    const res = applyModelGroups({
+      device: valueOf('--device'),
+      dryRun: args.includes('--dry-run'),
+      ...(file ? { files: [resolve(file)] } : {}),
+    });
+    if (args.includes('--json')) {
+      console.log(JSON.stringify(res));
+    } else {
+      const detail = (res.results || []).map((r) => `${r.action} ${r.path}${r.backup ? ` (备份 ${r.backup})` : ''}`);
+      console.log(`[apply-model-groups] device=${res.device} ${res.action || ''}`.trim());
+      for (const line of detail) console.log(`  ${line}`);
+    }
+  } catch (err) {
+    console.error(`[apply-model-groups] 错误：${err.message || err}`);
+    process.exit(1);
   }
 }

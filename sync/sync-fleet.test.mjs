@@ -465,7 +465,7 @@ test('Windows SSH and SCP retry one connection failure and report the outcome', 
   ];
   const scriptError = { ok: false, status: 1, stderr: 'Error: scan script timed out\nsecond line' };
   const transportErrors = [
-    ['issue #78 timeout', 'Connection to 100.102.118.46 port 22 timed out'],
+    ['issue #78 timeout', 'Connection to 192.0.2.46 port 22 timed out'],
     ['banner timeout', 'Connection timed out during banner exchange'],
     ['key exchange reset', 'kex_exchange_identification: read: Connection reset by peer'],
     ['peer reset', 'Connection reset by 192.0.2.1 port 22'],
@@ -1558,12 +1558,37 @@ test('buildCindyCloudDenySyncScript writes Claude and Antigravity deny locks wit
   assert.match(script, /DRY = True/);
 });
 
+const TEST_MODEL_GROUPS_OWNER_ID = '0000000000000000000a';
+function withTestModelGroupsLocalValues(t, root) {
+  const lvPath = join(root, 'test-local-values.json');
+  writeFileSync(
+    lvPath,
+    JSON.stringify({
+      owner_ids: { cindy: TEST_MODEL_GROUPS_OWNER_ID },
+      device_ids: {
+        'google-cloud': 'a'.repeat(64),
+        'bwh-la': 'b'.repeat(64),
+        'praise-playstation': 'c'.repeat(64),
+        'm4-pro': 'd'.repeat(64),
+      },
+    }),
+    'utf8',
+  );
+  const prev = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = lvPath;
+  t.after(() => {
+    if (prev === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prev;
+  });
+}
+
 test('syncModelGroupsOnlyDeviceAsync with syncDeny writes Claude and Antigravity deny locks into isolated denyHome', async (t) => {
   const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
   const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-deny-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  withTestModelGroupsLocalValues(t, root);
   const cindyDir = join(root, '.config', 'Cindy');
-  const ownerDir = join(cindyDir, 'owners', 'df571e02df2913aaa537');
+  const ownerDir = join(cindyDir, 'owners', TEST_MODEL_GROUPS_OWNER_ID);
   mkdirSync(ownerDir, { recursive: true });
   const dev = { id: 'cindy-cloud', sshHost: 'cindy-cloud', configDirs: [cindyDir] };
   const runRemote = async (script, { input } = {}) => {
@@ -1584,6 +1609,7 @@ test('cindy-cloud deny sync still runs when Cindy owner dir is absent, preserves
   const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
   const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-edge-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  withTestModelGroupsLocalValues(t, root);
   const emptyCindyDir = join(root, 'empty-cindy');
   mkdirSync(emptyCindyDir, { recursive: true });
   const dev = { id: 'cindy-cloud', sshHost: 'cindy-cloud', configDirs: [emptyCindyDir] };
@@ -1619,8 +1645,9 @@ test('cindy-cloud deny sync runs despite model-groups read/JSON failure, tighten
   const { chmodSync } = await import('node:fs');
   const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-r2-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  withTestModelGroupsLocalValues(t, root);
   const cindyDir = join(root, 'cindy-data');
-  const ownerDir = join(cindyDir, 'owners', 'df571e02df2913aaa537');
+  const ownerDir = join(cindyDir, 'owners', TEST_MODEL_GROUPS_OWNER_ID);
   mkdirSync(ownerDir, { recursive: true });
   writeFileSync(join(ownerDir, 'model-groups.json'), '{ corrupt model-groups', 'utf8');
   const dev = { id: 'cindy-cloud', sshHost: 'cindy-cloud', configDirs: [cindyDir] };
@@ -2341,8 +2368,11 @@ test('dashboard state never propagates a blocked mass deletion or unconfirmed ab
   assert.equal(Object.keys(allowed.nextTombstones).length, 20);
 });
 
-test('only a confirmed outage of a deferred model-groups device is a notice', async () => {
+test('only a confirmed outage of a deferred model-groups device is a notice', async (t) => {
   const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-outage-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  withTestModelGroupsLocalValues(t, root);
   const dev = { id: 'cindy-cloud', configDirs: [] };
   const offline = { ok: false, status: 255, stderr: 'ssh: connect to host example port 22: Operation timed out' };
   const denied = { ok: false, status: 255, stderr: 'Permission denied (publickey)' };

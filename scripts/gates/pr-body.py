@@ -281,7 +281,7 @@ def to_ui_block(issue_secs, repo):
              "| 改前 | 改后 |", "|---|---|", "| <截图> | <截图> |", "",
              "截图说明：<按哪条设计规范改的；在什么环境截的；哪些真实场景没覆盖。>"]
     if tier != "样式":
-        lines += ["", f"Demo（只有「交互」档贴）：https://pr-demos.workers.xd-sites.com/#/{repo}/pr-<号>", "",
+        lines += ["", f"Demo（只有「交互」档贴）：https://<demo-site-host>/#/{repo}/pr-<号>", "",
                   "- 形态：<issue 形态清单的每一项各对应 demo 哪一页>",
                   "- 流程：<issue 流程清单的每一条，从哪个真实入口点进去，走到哪个结束态>"]
     return lines

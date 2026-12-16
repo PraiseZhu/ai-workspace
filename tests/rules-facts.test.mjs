@@ -15,7 +15,7 @@ const obsolete = [
   /\b(?:KEEL(?:_\w+)?|JEV(?:_\w+)?|pstack_start|pr_open|pr_wait|pr_threads|pr_status|pr_ready|report_mergeable|stopped_after_handoff|verify_current_head)\b/i,
   /默认不用\s*opus/i,
   /缺\s*GPT\s*单审/,
-  /praisetodesign-stack|zhuzan@xd\.com/,
+  /(?<!\w)(?!290989140\+PraiseZhu@users\.noreply\.github\.com)[A-Za-z0-9._%+-]+@(?!users\.noreply\.github\.com|example\.(?:com|org|net|invalid)\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}/i,
   /\b(?:todo-lifecycle|memory-zones|ingest-routing|akb-ingest-gate|akb-prefetch-protocol)(?:\.md)?\b/i,
   /\b(?:model-switch|project-ingest|file-ingest|research-ingest)\b|vault排版美化/i,
 ];
@@ -43,11 +43,11 @@ test('rules and templates do not revive retired facts or workflows', () => {
   assert.deepEqual(failures, []);
 });
 
-test('bwh-la SSH whitelists include the Aegis vault tunnel', () => {
+test('bwh-la SSH whitelists include the vault read-only tunnel', () => {
   const lines = readFileSync(new URL('global-rules/fleet-topology.md', repo), 'utf8').split(/\r?\n/);
   const whitelists = lines.filter((line) => /SSH 例外仅限|只有上表 `bwh-la` 一行的例外/.test(line));
   assert.equal(whitelists.length, 2);
-  for (const line of whitelists) assert.match(line, /Project Aegis 的密码箱只读通道/);
+  for (const line of whitelists) assert.match(line, /`m4-pro` 上的密码箱只读通道/);
 });
 
 test('cindy-cloud alone may host panoptes post-merge and nightly test timers, within bounds', () => {
@@ -144,7 +144,7 @@ test('env-pitfalls records that deny-read rules do not protect secrets in Cindy 
     '只管 Claude Code 自带的工具',
     '`cindy_exec`',
     '完全访问档（`bypassPermissions`）下整段跳过',
-    '不含 `~/.config/agent-secrets/`',
+    '不含 `<vault-path>`',
     'https://github.com/makecindy/cindy/issues/17331',
     '不用 Read、`cat`、`grep`、`sed`',
     '`.env`',
