@@ -1,0 +1,12 @@
+{
+  "name": "video-studio",
+  "private": true,
+  "version": "0.0.0",
+  "description": "视频工坊技能的本地依赖：做法 C 代码渲染用的 three 与 puppeteer-core（只在本目录 npm ci，不装全局）",
+  "type": "module",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "puppeteer-core": "26.2.0",
+    "three": "0.187.0"
+  }
+}
