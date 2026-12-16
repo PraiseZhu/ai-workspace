@@ -50,7 +50,7 @@ Claude 工具名由 Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关
 
 ## 派 sub / worker 模型（MANDATORY）
 
-派工统一传 Cindy 智能路由 `model_group`（`praise-*`，2026-12-02 用户定）：角色 → 路由的对应表和例外见 `~/.claude/rules/orca-model-routing.md`，路由定义在 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`，禁止凭记忆填模型。未走路由时不用已废弃的 `claude-fable-*`；用户当次点名精确 model id 时改传 `agent` + `model` + `effort`。
+派工统一传 Cindy 智能路由 `model_group`（`praise-*`，2026-12-02 用户定；视频工坊用 `video-*`（`sync/video-routes.json`））：角色 → 路由的对应表和例外见 `~/.claude/rules/orca-model-routing.md`，路由定义在 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`，禁止凭记忆填模型。未走路由时不用已废弃的 `claude-fable-*`；用户当次点名精确 model id 时改传 `agent` + `model` + `effort`。
 
 「Claude / 单审 / 用 Claude 审」不是模型 ID，不覆盖智能路由，照常传对应 `praise-*` 路由；用户当次点名精确 model id 时改传 `agent` + `model` + `effort`，不传 `model_group`。
 

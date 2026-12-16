@@ -22,7 +22,7 @@
 | 关 figma、关掉 figma、禁用 figma、disable figma | `mcp-toggle figma --off` | 关闭 figma MCP 服务端指令注入，重启窗口后生效 |
 | 开 figma、打开 figma、启用 figma、enable figma | `mcp-toggle figma --on` | 重新启用 figma MCP |
 | mcp-toggle、mcp 开关、mcp 状态 | `mcp-toggle` | 查看所有 MCP 服务器开关状态 |
-| 看派工模型、派工模型是什么、当前派工模型、路由档 | 读 `sync/model-groups.routes.json`；看实际生效的在 M3 MAX 或 M4 PRO 上用 `list_available_models` 的 `model_groups` | 9 条 `praise-*` 路由的候选顺序、强度与所在网关 |
+| 看派工模型、派工模型是什么、当前派工模型、路由档 | 读 `sync/model-groups.routes.json` 和 `sync/video-routes.json`；看实际生效的在 M3 MAX 或 M4 PRO 上用 `list_available_models` 的 `model_groups` | 10 条 `praise-*` 和 7 条 `video-*`（只在 M4 PRO）路由的候选顺序、强度与所在网关 |
 
 ### 计划命令区分
 
