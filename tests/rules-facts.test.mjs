@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import { posix } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, posix } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 const repo = new URL('../', import.meta.url);
 const ruleDirs = ['global-rules', 'claude/rules', 'claude/rules-lib', 'workspace-skeleton', 'templates'];
@@ -300,9 +303,21 @@ test('real-device flow runs before merge, asks before install outside approve-ex
   assert.equal(realCheck.includes('由 lead 在交接给 BUILD 前按本流程补齐再交接'), false, 'real-device-check.md 不得让 lead 合并后补跑');
 
   const threadSkill = read('skills/thread-to-pr/SKILL.md');
-  assert.ok(threadSkill.includes('准备段不出测试包、不触发装包、推送或部署'), 'thread-to-pr/SKILL.md 准备段须写明不触发装包、推送或部署');
+  for (const must of [
+    '准备段不出测试包、不触发装包、推送或部署',
+    '把该项状态记为「待验证」，证据栏写明 PR 开出后在 `pr.md` 跟进段按 `global-rules/real-device-check.md` 交付测试包与对照页',
+    '「待验证」（仅限准备段尚无 PR 号的界面档真机项',
+  ]) {
+    assert.ok(threadSkill.includes(must), `thread-to-pr/SKILL.md 缺少「${must}」`);
+  }
   const threadPr = read('skills/thread-to-pr/pr.md');
-  assert.ok(threadPr.includes('装包和操控测试机前先问用户当次确认'), 'thread-to-pr/pr.md 须写明本机模式装包前先问');
+  for (const must of [
+    '装包和操控测试机前先问用户当次确认',
+    'BUILD 分派的执行会话默认不得装包或操控测试机：只有派单明确带「批准执行」或覆盖该仓的看板常设授权时才装包、操控测试机',
+    '否则须经 BUILD 作为「需要拍板」请用户当次确认，未确认不装、不操控，该项标「人工手测」并附脱敏后的测试包 JSON',
+  ]) {
+    assert.ok(threadPr.includes(must), `thread-to-pr/pr.md 缺少「${must}」`);
+  }
 
   const approveExec = read('skills/approve-exec/SKILL.md');
   assert.ok(approveExec.includes('交接时 lead 只核对证据在不在，缺了打回执行会话补齐，不自己补跑'), 'approve-exec/SKILL.md 须写明 lead 交接只核对不补跑');
@@ -316,6 +331,8 @@ test('real-device flow runs before merge, asks before install outside approve-ex
   assert.ok(buildAccept.includes('global-rules/real-device-check.md') && buildAccept.includes('status: "review"'), 'build-accept/SKILL.md 须对齐界面档三层比对「请人看」规则');
 
   for (const [p, stale] of [
+    ['skills/thread-to-pr/pr.md', 'BUILD 分派的执行会话按派单授权执行'],
+    ['skills/thread-to-pr/SKILL.md', '把该项记为待真机验证'],
     ['skills/approve-exec/SKILL.md', '真机自动证据代测'],
     ['skills/approve-exec/references/owner-protocol.md', '真机自动证据代测'],
     ['skills/approve-exec/references/owner-protocol.md', '及未测真机项验证（界面档按'],
@@ -329,5 +346,35 @@ test('real-device flow runs before merge, asks before install outside approve-ex
     ['skills/build-accept/SKILL.md', '只有判据要人看画面的真机项和 `paid` 层记为待人工手测'],
   ]) {
     assert.equal(read(p).includes(stale), false, `${p} 不得保留旧句「${stale}」`);
+  }
+
+  const exampleBody = read('templates/task/examples/pr-body-example.md');
+  const dir = mkdtempSync(join(tmpdir(), 'rules-facts-pr-body-'));
+  try {
+    const validPath = join(dir, 'open-valid.md');
+    const invalidPath = join(dir, 'open-invalid.md');
+    writeFileSync(
+      validPath,
+      exampleBody.replace('| 人工手测 | — |', '| 待验证 | PR 开出后按 `global-rules/real-device-check.md` 交付测试包与对照页 |'),
+      'utf8',
+    );
+    writeFileSync(
+      invalidPath,
+      exampleBody.replace('| 人工手测 | — |', '| 待真机验证 | — |'),
+      'utf8',
+    );
+    const runCheck = (bodyPath) => spawnSync(
+      'python3',
+      ['scripts/gates/pr-body.py', 'check', '--stage', 'open', bodyPath, 'example-org/demo-app#12', '--issue-file', 'templates/task/examples/task-issue-example.md'],
+      { cwd: fileURLToPath(repo), encoding: 'utf8' },
+    );
+    const ok = runCheck(validPath);
+    assert.ifError(ok.error);
+    assert.equal(ok.status, 0, `open 档含「待验证」须退出码 0，实际 ${ok.status}：${ok.stderr}`);
+    const bad = runCheck(invalidPath);
+    assert.ifError(bad.error);
+    assert.equal(bad.status, 1, `open 档含非法状态「待真机验证」须退出码 1，实际 ${bad.status}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
