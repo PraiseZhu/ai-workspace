@@ -13,12 +13,23 @@ import sys
 import webbrowser
 from pathlib import Path
 
-import yaml
-
-from converter import WeChatConverter, preview_html
-from theme import load_theme, list_themes
-from wechat_api import get_access_token, upload_image, upload_thumb
-from publisher import create_draft, create_image_post
+def _load_runtime_imports():
+    global yaml, WeChatConverter, preview_html, load_theme, list_themes
+    global get_access_token, upload_image, upload_thumb, create_draft, create_image_post
+    import yaml as _yaml
+    from converter import WeChatConverter as _WeChatConverter, preview_html as _preview_html
+    from theme import load_theme as _load_theme, list_themes as _list_themes
+    from wechat_api import (
+        get_access_token as _get_access_token,
+        upload_image as _upload_image,
+        upload_thumb as _upload_thumb,
+    )
+    from publisher import create_draft as _create_draft, create_image_post as _create_image_post
+    yaml = _yaml
+    WeChatConverter, preview_html = _WeChatConverter, _preview_html
+    load_theme, list_themes = _load_theme, _list_themes
+    get_access_token, upload_image, upload_thumb = _get_access_token, _upload_image, _upload_thumb
+    create_draft, create_image_post = _create_draft, _create_image_post
 
 # Config file search order
 CONFIG_PATHS = [
@@ -413,6 +424,7 @@ def main():
     p_learn.add_argument("--name", required=True, help="Theme name")
 
     args = parser.parse_args()
+    _load_runtime_imports()
 
     try:
         if args.command == "preview":

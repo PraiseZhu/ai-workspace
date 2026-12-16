@@ -13,15 +13,42 @@ import sys
 import webbrowser
 from pathlib import Path
 
-import yaml
-
-from converter import WeChatConverter, preview_html
-from theme import load_theme, list_themes
-from wechat_api import get_access_token, upload_image, upload_thumb
-from publisher import create_draft, create_image_post
-from x_converter import convert_file as convert_x_file, write_sidecar, fill_media_ids
-from x_api import create_article_draft, verify_me, XApiError, XAuthError
-from x_api import upload_image as x_upload_image
+def _load_runtime_imports():
+    global yaml, WeChatConverter, preview_html, load_theme, list_themes
+    global get_access_token, upload_image, upload_thumb, create_draft, create_image_post
+    global convert_x_file, write_sidecar, fill_media_ids
+    global create_article_draft, verify_me, XApiError, XAuthError, x_upload_image
+    import yaml as _yaml
+    from converter import WeChatConverter as _WeChatConverter, preview_html as _preview_html
+    from theme import load_theme as _load_theme, list_themes as _list_themes
+    from wechat_api import (
+        get_access_token as _get_access_token,
+        upload_image as _upload_image,
+        upload_thumb as _upload_thumb,
+    )
+    from publisher import create_draft as _create_draft, create_image_post as _create_image_post
+    from x_converter import (
+        convert_file as _convert_x_file,
+        write_sidecar as _write_sidecar,
+        fill_media_ids as _fill_media_ids,
+    )
+    from x_api import (
+        create_article_draft as _create_article_draft,
+        verify_me as _verify_me,
+        XApiError as _XApiError,
+        XAuthError as _XAuthError,
+        upload_image as _x_upload_image,
+    )
+    yaml = _yaml
+    WeChatConverter, preview_html = _WeChatConverter, _preview_html
+    load_theme, list_themes = _load_theme, _list_themes
+    get_access_token, upload_image, upload_thumb = _get_access_token, _upload_image, _upload_thumb
+    create_draft, create_image_post = _create_draft, _create_image_post
+    convert_x_file, write_sidecar, fill_media_ids = _convert_x_file, _write_sidecar, _fill_media_ids
+    create_article_draft, verify_me, XApiError, XAuthError = (
+        _create_article_draft, _verify_me, _XApiError, _XAuthError,
+    )
+    x_upload_image = _x_upload_image
 
 # Config file search order
 CONFIG_PATHS = [
@@ -539,6 +566,7 @@ def main():
     p_x.add_argument("--payload-out", default=None, help="Write the JSON payload here (dry-run when no --push)")
 
     args = parser.parse_args()
+    _load_runtime_imports()
 
     try:
         if args.command == "preview":

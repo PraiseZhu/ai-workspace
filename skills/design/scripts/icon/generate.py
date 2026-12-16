@@ -43,13 +43,23 @@ def load_env():
 
 load_env()
 
-try:
-    from google import genai
-    from google.genai import types
-except ImportError:
-    print("Error: google-genai package not installed.")
-    print("Install with: pip install google-genai")
-    sys.exit(1)
+genai = None
+types = None
+
+
+def _load_genai():
+    global genai, types
+    if genai is not None and types is not None:
+        return
+    try:
+        from google import genai as _genai
+        from google.genai import types as _types
+    except ImportError:
+        print("Error: google-genai package not installed.")
+        print("Install with: pip install google-genai")
+        sys.exit(1)
+    genai = _genai
+    types = _types
 
 
 # ============ CONFIGURATION ============
@@ -428,6 +438,7 @@ def main():
                         help="List available icon categories")
 
     args = parser.parse_args()
+    _load_genai()
 
     if args.list_styles:
         print("Available icon styles:")
