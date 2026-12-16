@@ -25,6 +25,19 @@ test('Slack @Cindy 改动需求转交 BUILD 主会话并回帖停住，不再在
   assert.match(skill, /不改代码/);
 });
 
+test('转 BUILD 正文含「分工」字段（说话人、原话、我们的范围只含/不含），字段数文字与条目数一致', () => {
+  const block = /正文写齐以下([一二三四五六七八九十])项\*\*：\n((?:\s{5}- \*\*[^*]+\*\*：.*\n)+)/.exec(skill);
+  assert.ok(block, 'SKILL.md 必须有「正文写齐以下 N 项」字段清单');
+  const fields = [...block[2].matchAll(/- \*\*([^*]+)\*\*：(.*)/g)];
+  const count = '一二三四五六七八九十'.indexOf(block[1]) + 1;
+  assert.equal(fields.length, count, `字段数文字写「${block[1]}项」，实际 ${fields.length} 条`);
+  const division = fields.find(([, name]) => name === '分工');
+  assert.ok(division, '转 BUILD 正文字段必须含「分工」');
+  assert.match(division[2], /说话人/);
+  assert.match(division[2], /原话/);
+  assert.match(division[2], /我们的范围只含：.*不含：/);
+});
+
 test('Slack 线程会话收到 BUILD 回填时原样发进线程，不加工不重做', () => {
   assert.match(skill, /收到 BUILD 回填/);
   assert.match(skill, /原样.*最终回复/);
