@@ -376,7 +376,7 @@ test('order check accepts only mivo ledger and order fail records failure', () =
       runVs(['order', 'fail', '--film', filmDir, '--order', 'ord-fail-1', '--reason', 'service_rejected'], tmp.env).status,
       0,
     );
-    // After failure, same dedupe key may be re-ordered cleanly
+    // After failure, same dedupe key may be re-ordered cleanly with a new order_id
     assert.equal(
       runVs(
         ['order', 'add', '--film', filmDir, '--order', 'ord-fail-2', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'gpt-test'],
@@ -384,6 +384,93 @@ test('order check accepts only mivo ledger and order fail records failure', () =
       ).status,
       0,
     );
+
+    // P2-2 regression: reusing an existing order_id must be rejected with DUPLICATE_ORDER_ID
+    const dupId = runVs(
+      ['order', 'add', '--film', filmDir, '--order', 'ord-fail-1', '--shot', 'S07', '--step', 'keyframe', '--maker-model', 'gpt-test'],
+      tmp.env,
+    );
+    assert.equal(dupId.status, 3);
+    assert.match(dupId.stderr, /DUPLICATE_ORDER_ID/);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('P0-2, P1-1, P2-1 regressions: strict QC input sha256/kind match, missing flag value rejection, and shot duration fallback', () => {
+  const tmp = createTempEnv('vs-order-regressions-');
+  try {
+    const fx = setupCompliantVideoFixture(tmp.root, tmp.env);
+
+    // P1-1: flag without value before --json must NOT become "true"
+    const beforeOrders = readFileSync(join(fx.filmDir, 'orders.jsonl'), 'utf8');
+    const missingVal = runVs(
+      ['order', 'add', '--film', fx.filmDir, '--order', 'ord-p1-1', '--shot', 'S06', '--step', 'keyframe', '--maker-model', '--json'],
+      tmp.env,
+    );
+    assert.equal(missingVal.status, 3);
+    assert.equal(JSON.parse(missingVal.stdout).code, 'MISSING_MAKER_MODEL');
+    assert.equal(readFileSync(join(fx.filmDir, 'orders.jsonl'), 'utf8'), beforeOrders);
+
+    const missingVideoVal = runVs(
+      ['order', 'add', '--film', fx.filmDir, '--order', 'ord-p1-1b', '--shot', 'S06', '--step', 'video', '--maker-model', 'gpt-test', '--video-model', '--json'],
+      tmp.env,
+    );
+    assert.equal(missingVideoVal.status, 3);
+    assert.equal(JSON.parse(missingVideoVal.stdout).code, 'MISSING_VIDEO_MODEL');
+
+    // P0-2a: a different keyframe with full lineage but NO passing QC report for its own sha256 must be rejected
+    const altKf4k = writeSyntheticPng(join(fx.filmDir, 'shots', 'S06', 'v2', 'kf_4k_alt.png'), 3840, 2160, 'alt-4k');
+    assert.equal(
+      runVs(
+        ['order', 'add', '--film', fx.filmDir, '--order', 'ord-4k-alt', '--shot', 'S06', '--version', '2', '--step', 'upscale_4k', '--maker-model', 'gpt-test', '--input', fx.kfPolish],
+        tmp.env,
+      ).status,
+      0,
+    );
+    assert.equal(
+      runVs(['order', 'collect', '--film', fx.filmDir, '--order', 'ord-4k-alt', '--files', altKf4k], tmp.env).status,
+      0,
+    );
+    const mismatchQc = runVs(
+      [
+        'order', 'add', '--film', fx.filmDir, '--order', 'ord-v-mismatch', '--shot', 'S06', '--step', 'video',
+        '--maker-model', 'gpt-test', '--video-model', 'minimax-h3', '--input', altKf4k,
+      ],
+      tmp.env,
+    );
+    assert.equal(mismatchQc.status, 3);
+    assert.match(mismatchQc.stderr, /INPUT_NOT_PASSED/);
+
+    // P0-2b: a report with kind="video" must NOT satisfy keyframe QC check
+    const qcReportPath = join(fx.filmDir, 'qc', 'S06', 'v1', 'report.json');
+    const origReport = JSON.parse(readFileSync(qcReportPath, 'utf8'));
+    writeFileSync(qcReportPath, JSON.stringify({ ...origReport, kind: 'video', result: 'pass' }, null, 2));
+    const videoKindReport = runVs(
+      [
+        'order', 'add', '--film', fx.filmDir, '--order', 'ord-v-wrongkind', '--shot', 'S06', '--step', 'video',
+        '--maker-model', 'gpt-test', '--video-model', 'minimax-h3', '--input', fx.kf4k,
+      ],
+      tmp.env,
+    );
+    assert.equal(videoKindReport.status, 3);
+    assert.match(videoKindReport.stderr, /INPUT_NOT_PASSED/);
+    writeFileSync(qcReportPath, JSON.stringify(origReport, null, 2));
+
+    // P2-1: without explicit --duration, shots.json duration_sec > 15 must trigger MODEL_LIMIT for minimax-h3
+    const shotsPath = join(fx.filmDir, 'shots.json');
+    const shotsDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+    shotsDoc.shots[0].duration_sec = 20;
+    writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
+    const implicitLongDur = runVs(
+      [
+        'order', 'add', '--film', fx.filmDir, '--order', 'ord-v-longshot', '--shot', 'S06', '--step', 'video',
+        '--maker-model', 'gpt-test', '--video-model', 'minimax-h3', '--input', fx.kf4k,
+      ],
+      tmp.env,
+    );
+    assert.equal(implicitLongDur.status, 3);
+    assert.match(implicitLongDur.stderr, /MODEL_LIMIT/);
   } finally {
     tmp.cleanup();
   }

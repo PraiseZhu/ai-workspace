@@ -89,7 +89,9 @@ export function findShot(shots, shotId) {
 }
 
 export function toPosixRel(baseDir, targetPath) {
-  const rel = isAbsolute(targetPath) ? relative(resolve(baseDir), resolve(targetPath)) : targetPath;
+  const base = resolve(baseDir);
+  const abs = isAbsolute(targetPath) ? resolve(targetPath) : resolve(base, targetPath);
+  const rel = relative(base, abs);
   return rel.replace(/\\/g, '/').replace(/^\.\//, '');
 }
 

@@ -13,6 +13,7 @@ import {
   readFilm,
   readImageDimensions,
   readJsonFile,
+  readShots,
   sha256File,
   toPosixRel,
 } from './film.mjs';
@@ -88,7 +89,7 @@ function findLatestKeyframeQcReport(filmDir, shotId, inputSha) {
     .map((d) => ({ name: d.name, num: Number(d.name.slice(1)) }))
     .sort((a, b) => b.num - a.num);
 
-  let fallbackLatest = null;
+  const normalizedSha = String(inputSha ?? '').trim().toLowerCase();
   for (const att of attempts) {
     const reportPath = join(shotQcDir, att.name, 'report.json');
     if (!existsSync(reportPath)) continue;
@@ -98,20 +99,16 @@ function findLatestKeyframeQcReport(filmDir, shotId, inputSha) {
     } catch {
       continue;
     }
-    if (!fallbackLatest) {
-      fallbackLatest = { attempt: att.num, path: reportPath, data };
-    }
-    if (data.kind && data.kind !== 'keyframe') continue;
+    if (!data || data.kind !== 'keyframe') continue;
     if (
-      inputSha &&
+      normalizedSha &&
       Array.isArray(data.inputs) &&
-      data.inputs.some((item) => String(item?.sha256 || '').toLowerCase() === inputSha)
+      data.inputs.some((item) => String(item?.sha256 || '').toLowerCase() === normalizedSha)
     ) {
       return { attempt: att.num, path: reportPath, data };
     }
-    return { attempt: att.num, path: reportPath, data };
   }
-  return fallbackLatest;
+  return null;
 }
 
 function parseInputSize(sizeStr) {
@@ -185,14 +182,14 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   }
 
   // SC3: maker-model is always required; video-model is required for video step.
-  if (!params.makerModel || !String(params.makerModel).trim()) {
+  if (typeof params.makerModel !== 'string' || !params.makerModel.trim()) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'MISSING_MAKER_MODEL',
       'order add 必须提供 --maker-model（读回的实际制作模型）',
     );
   }
-  if (step === 'video' && (!params.videoModel || !String(params.videoModel).trim())) {
+  if (step === 'video' && (typeof params.videoModel !== 'string' || !params.videoModel.trim())) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'MISSING_VIDEO_MODEL',
@@ -253,12 +250,29 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     inputSha = clean;
   }
 
+  let effectiveDurationSec =
+    params.durationSec !== undefined && params.durationSec !== null && params.durationSec !== ''
+      ? Number(params.durationSec)
+      : null;
+
   // Video step input gates (SC2)
   if (step === 'video') {
+    if (effectiveDurationSec === null) {
+      try {
+        const shots = readShots(dir);
+        const shotObj = shots.find((s) => s && s.id === params.shot);
+        if (shotObj && Number.isFinite(Number(shotObj.duration_sec))) {
+          effectiveDurationSec = Number(shotObj.duration_sec);
+        }
+      } catch {
+        // shots.json optional if absent; explicit --duration still applies
+      }
+    }
+
     // 1. Model capability limits
     checkModelLimits(params.videoModel, {
       withAudio: Boolean(params.withAudio),
-      durationSec: params.durationSec,
+      durationSec: effectiveDurationSec,
       editVideo: Boolean(params.editVideo),
       lipSync: Boolean(params.lipSync),
       extendVideo: Boolean(params.extendVideo),
@@ -388,20 +402,34 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     }
   }
 
+  // P2-2: enforce unique order_id in append-only orders.jsonl
+  if (params.orderId) {
+    const cleanOrderId = String(params.orderId).trim();
+    if (orders.some((o) => o.type === 'order' && o.order_id === cleanOrderId)) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'DUPLICATE_ORDER_ID',
+        `订单号已存在，禁止复用单号：${cleanOrderId}`,
+        { order_id: cleanOrderId },
+      );
+    }
+  }
+
   return {
     inputSha,
     refShas,
     dedupeKey,
     version,
+    durationSec: effectiveDurationSec,
   };
 }
 
 export function addOrder(filmDir, params, opts = {}) {
   const dir = resolve(filmDir);
-  if (!params.orderId || !String(params.orderId).trim()) {
+  if (typeof params.orderId !== 'string' || !params.orderId.trim()) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_ORDER_ID', 'order add 需要提供 --order');
   }
-  if (!params.shot || !String(params.shot).trim()) {
+  if (typeof params.shot !== 'string' || !params.shot.trim()) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_SHOT', 'order add 需要提供 --shot');
   }
 
@@ -420,10 +448,7 @@ export function addOrder(filmDir, params, opts = {}) {
     ref_shas: gate.refShas,
     maker_model: String(params.makerModel).trim(),
     video_model: params.videoModel ? String(params.videoModel).trim() : null,
-    duration_sec:
-      params.durationSec !== undefined && params.durationSec !== null
-        ? Number(params.durationSec)
-        : null,
+    duration_sec: gate.durationSec,
     expect_min: Number(params.expectMin ?? 10),
     owner: params.owner ? String(params.owner).trim() : '',
     dedupe_key: gate.dedupeKey,

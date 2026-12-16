@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { FIXTURES_DIR, createTempEnv, runVs } from './fixtures/helpers.mjs';
+import { FIXTURES_DIR, SKILL_ROOT, VS_BIN, createTempEnv, runVs } from './fixtures/helpers.mjs';
 
 test('init creates film template in git project and rejects non-git directory', () => {
   const tmp = createTempEnv('vs-film-init-');
@@ -154,6 +155,32 @@ test('SC8 egress check blocks real photos outside mivo and delivery to google-dr
     assert.equal(deliveryNoGate.status, 3);
     assert.match(deliveryNoGate.stderr, /EGRESS_DENIED/);
 
+    // P1-2 regression: relative paths containing ./ or .. must still be caught by hard egress rules
+    const filmCfg = JSON.parse(readFileSync(join(dir, 'film.json'), 'utf8'));
+    filmCfg.egress_allowlist.push({ pattern: 'refs/**', services: ['google-drive'] });
+    writeFileSync(join(dir, 'film.json'), JSON.stringify(filmCfg, null, 2));
+
+    const photoDot = runVs(
+      ['egress', 'check', '--film', dir, '--asset', 'refs/./photos/portrait.jpg', '--service', 'google-drive'],
+      tmp.env,
+    );
+    assert.equal(photoDot.status, 3);
+    assert.match(photoDot.stderr, /EGRESS_DENIED/);
+
+    const photoParent = runVs(
+      ['egress', 'check', '--film', dir, '--asset', 'refs/sub/../photos/portrait.jpg', '--service', 'google-drive'],
+      tmp.env,
+    );
+    assert.equal(photoParent.status, 3);
+    assert.match(photoParent.stderr, /EGRESS_DENIED/);
+
+    const deliveryDotNoGate = runVs(
+      ['egress', 'check', '--film', dir, '--asset', 'edit/./delivery-v1.mp4', '--service', 'google-drive'],
+      tmp.env,
+    );
+    assert.equal(deliveryDotNoGate.status, 3);
+    assert.match(deliveryDotNoGate.stderr, /EGRESS_DENIED/);
+
     // Add Gate 3 approval file -> allowed (exit 0)
     mkdirSync(join(dir, 'approvals'), { recursive: true });
     writeFileSync(join(dir, 'approvals', 'g3-v1.json'), JSON.stringify({ gate: 'g3', decision: 'pass' }));
@@ -162,6 +189,40 @@ test('SC8 egress check blocks real photos outside mivo and delivery to google-dr
       tmp.env,
     );
     assert.equal(deliveryWithGate.status, 0, deliveryWithGate.stderr);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('P0-1 regression: vs.mjs and run-tests.mjs execute properly when invoked via symlinked path', () => {
+  const tmp = createTempEnv('vs-symlink-');
+  try {
+    const linkedSkill = join(tmp.root, 'linked-video-studio');
+    symlinkSync(SKILL_ROOT, linkedSkill, 'dir');
+
+    const vsViaLink = spawnSync(process.execPath, [join(linkedSkill, 'scripts', 'vs.mjs'), '--help', '--json'], {
+      env: tmp.env,
+      encoding: 'utf8',
+    });
+    assert.equal(vsViaLink.status, 0, vsViaLink.stderr);
+    const parsed = JSON.parse(vsViaLink.stdout);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.commands.length, 10);
+
+    const vsFailViaLink = spawnSync(
+      process.execPath,
+      [join(linkedSkill, 'scripts', 'vs.mjs'), 'validate', '--film', join(tmp.root, 'nonexistent')],
+      { env: tmp.env, encoding: 'utf8' },
+    );
+    assert.notEqual(vsFailViaLink.status, 0);
+
+    const runnerViaLink = spawnSync(
+      process.execPath,
+      [join(linkedSkill, 'scripts', 'run-tests.mjs'), '--help'],
+      { env: tmp.env, encoding: 'utf8' },
+    );
+    assert.equal(runnerViaLink.status, 0, runnerViaLink.stderr);
+    assert.match(runnerViaLink.stdout, /ALL PASS/);
   } finally {
     tmp.cleanup();
   }

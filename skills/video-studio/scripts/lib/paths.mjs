@@ -185,7 +185,7 @@ export function parseCliArgs(argv, { booleanFlags = [], arrayFlags = [] } = {}) 
         } else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
           val = argv[++i];
         } else {
-          val = true;
+          val = '';
         }
       }
       if (arrSet.has(key)) {
