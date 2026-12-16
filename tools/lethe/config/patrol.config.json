@@ -1,0 +1,16 @@
+{
+  "thresholdHours": 48,
+  "scanRoots": [
+    "/Users/praise/AI-Agent/Claude/projects"
+  ],
+  "scanNamePattern": "^Project ",
+  "allowedRoots": [
+    "/Users/praise/AI-Agent/Claude/projects/Project MivoCanvas/.claude/worktrees",
+    "/Users/praise/AI-Agent/Claude/projects/Project MivoCanvas/.worktrees",
+    "/Users/praise/AI-Agent/Claude/projects/Project Mivo Canvas-Plugin/.worktrees",
+    "/Users/praise/AI-Agent/Claude/projects/Project Cindy-Mivo-Plugin/.worktrees"
+  ],
+  "residueMaxBytes": 2147483648,
+  "lsofBin": "/usr/sbin/lsof",
+  "lsofTimeoutMs": 30000
+}

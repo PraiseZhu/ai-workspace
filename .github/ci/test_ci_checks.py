@@ -357,7 +357,8 @@ class ChangePathsTests(RepoCase):
         self.write('README.md', '# r\n')
         base = self.commit('base')
         for path in ['skills/pr-merge/partner.json', 'skills/wewrite/config.yaml', 'skills/wewrite/style.yaml',
-                     'skills/wewrite/writing-config.yaml', 'skills/qa-hifi-demo/evolution/cases/c1/case.json']:
+                     'skills/wewrite/writing-config.yaml', 'skills/qa-hifi-demo/evolution/cases/c1/case.json',
+                     'local-values.json', 'tools/lethe/config/local-values.json', 'tools/lethe/state/ledger.json']:
             with self.subTest(path=path):
                 self.write(path, '{}\n')
                 self.commit(path)
@@ -372,6 +373,7 @@ class ChangePathsTests(RepoCase):
         base = self.commit('base')
         self.write('skills/wewrite/SKILL.md', '# w\n')
         self.write('skills/wewrite/config.example.yaml', 'a: 1\n')
+        self.write('tools/lethe/test/helpers/local-values.fixture.json', '{}\n')
         self.commit('add')
         proc = self.run_check(base)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

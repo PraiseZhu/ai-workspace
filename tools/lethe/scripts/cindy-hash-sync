@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""cindy-hash-sync —— Cindy 升级后自动补引导包哈希。
+
+worktree-patrol 的 session-evidence 用白名单认 Cindy 的 bootstrap 哈希，版本一升级
+就失配，所有工作树都会被判「读不到任务状态」。这个脚本做一件事：
+
+  1. 探一次 inspectHostProtocol；已经认就直接退出（不改任何东西）
+  2. 没认就按同样算法算出当前哈希，并核对协议同代数：
+     - 正在用的会话库（Cindy 或国际版 CindyGlobal 里最近写入的那个）sessions 表带
+       source / worktree_path / remote_host_id / status / updated_at
+     - worktrees.json、worktree-runtime-leases 在两个数据目录任一处存在，
+       shared-worktree-recycle-journals 在 Cindy 目录（session-evidence 按同样范围读它们）
+  3. 三项都过才把哈希写进本机认可名单 state/accepted-bundles.json（不入库），再复验一次
+     （2026-11-09 起不再改 session-evidence.mjs，两台机器的程序文件保持与仓库一致）
+
+两台机器的 ~/.local/bin/cindy-hash-sync 都链接到本文件。
+用法：cindy-hash-sync [--dry-run]
+退出码：0 = 已认可（含本次补入）/ 2 = 无需处理 / 3 = 协议不符不敢补
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HOME = Path.home()
+MOD = Path(__file__).resolve().parent / "session-evidence.mjs"
+ACCEPTED = MOD.parent.parent / "state" / "accepted-bundles.json"
+APP_SUPPORT = HOME / "Library/Application Support"
+PROFILE_NAMES = ("Cindy", "CindyGlobal")  # 国内版 / 国际版数据目录，同 scripts/lib/cindy-profile.mjs
+DRY = "--dry-run" in sys.argv
+REQUIRED_COLS = {"status", "worktree_path", "source", "remote_host_id", "updated_at"}
+REQUIRED_PATHS = ("worktrees.json", "shared-worktree-recycle-journals", "worktree-runtime-leases")
+# session-evidence 的 discoverRoots 只从 Cindy 目录读恢复定位记录，其余两项按每个数据目录读。
+LOCATOR_PATH = "shared-worktree-recycle-journals"
+
+
+def sh(cmd, timeout=60):
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, shell=isinstance(cmd, str))
+    return p.returncode, (p.stdout or "").strip(), (p.stderr or "").strip()
+
+
+def probe(mod: Path) -> dict:
+    code = ('const m = await import(' + json.dumps(str(mod)) + ');'
+            'console.log(JSON.stringify(m.inspectHostProtocol({})));')
+    rc, out, err = sh(["node", "--input-type=module", "-e", code], timeout=60)
+    try:
+        return json.loads(out.splitlines()[-1])
+    except Exception:
+        return {"ok": False, "reason": f"probe-failed:{(err or out)[:120]}"}
+
+
+def compute_hash() -> str:
+    with tempfile.TemporaryDirectory() as td:
+        # 必须整目录复制：session-evidence.mjs 依赖同目录的 repo-worktrees*.mjs
+        dst_dir = Path(td) / "scripts"
+        shutil.copytree(MOD.parent, dst_dir)
+        dst = dst_dir / MOD.name
+        text = dst.read_text()
+        text = text.replace("if (!supportedBundles.has(hash))",
+                            "console.error('HASH=' + hash);\n      if (!supportedBundles.has(hash))")
+        dst.write_text(text)
+        code = 'const m = await import(' + json.dumps(str(dst)) + '); m.inspectHostProtocol({});'
+        rc, out, err = sh(["node", "--input-type=module", "-e", code], timeout=60)
+        m = re.search(r"HASH=([0-9a-f]{64})", err + out)
+        return m.group(1) if m else ""
+
+
+def _written(db: Path) -> float:
+    # Cindy 平时只写 -wal，主库文件要到检查点才变，所以取两者中较新的时间。
+    times = []
+    for f in (db, db.with_name(db.name + "-wal")):
+        try:
+            times.append(f.stat().st_mtime)
+        except OSError:
+            pass
+    return max(times, default=0.0)
+
+
+def live_databases(app_support: Path | None = None) -> list[Path]:
+    """两个数据目录里的 cindy*.db，按最近写入从新到旧排（与 scripts/lib/cindy-profile.mjs 同规则）。"""
+    app_support = app_support or APP_SUPPORT
+    dbs = [f for name in PROFILE_NAMES for f in (app_support / name).glob("cindy*.db") if f.is_file()]
+    return sorted(dbs, key=_written, reverse=True)
+
+
+def live_profile(app_support: Path | None = None) -> Path | None:
+    dbs = live_databases(app_support)
+    return dbs[0].parent if dbs else None
+
+
+def protocol_ok(app_support: Path | None = None) -> tuple[bool, str]:
+    app_support = app_support or APP_SUPPORT
+    dbs = live_databases(app_support)
+    if not dbs:
+        return False, "找不到 Cindy 会话库"
+    try:
+        con = sqlite3.connect(f"file:{dbs[0]}?mode=ro", uri=True, timeout=3)
+        cols = {r[1] for r in con.execute("PRAGMA table_info(sessions)")}
+        con.close()
+    except sqlite3.Error as e:
+        return False, f"sessions 表读不到: {e}"
+    missing = REQUIRED_COLS - cols
+    if missing:
+        return False, "sessions 缺列: " + ",".join(sorted(missing))
+    roots = [app_support / name for name in PROFILE_NAMES if (app_support / name).is_dir()]
+    def present(n: str) -> bool:
+        if n == LOCATOR_PATH:
+            return (app_support / "Cindy" / n).exists()
+        return any((root / n).exists() for root in roots)
+    absent = [n for n in REQUIRED_PATHS if not present(n)]
+    if absent:
+        return False, "缺运行时产物: " + ",".join(absent)
+    return True, "ok"
+
+
+def main() -> int:
+    if not MOD.exists():
+        print(f"找不到 {MOD}")
+        return 1
+    st = probe(MOD)
+    if st.get("ok"):
+        print("已认可当前 Cindy 引导包，无需处理")
+        return 2
+
+    version = ""
+    rc, out, _ = sh(["defaults", "read", "/Applications/Cindy.app/Contents/Info.plist",
+                     "CFBundleShortVersionString"])
+    version = out or "unknown"
+    h = compute_hash()
+    if not h:
+        print("算不出当前引导包哈希（探针失败）")
+        return 3
+    ok, why = protocol_ok()
+    if not ok:
+        print(f"协议不符，不敢补：{why}")
+        return 3
+
+    if DRY:
+        print(f"[dry-run] 会为 Cindy {version} 补入哈希 {h}")
+        return 0
+
+    items = json.loads(ACCEPTED.read_text()) if ACCEPTED.exists() else []
+    if h in MOD.read_text() or any((i if isinstance(i, str) else i.get("hash")) == h for i in items):
+        print("哈希已在认可名单里，但探针仍报不支持，需人工看")
+        return 3
+    items.append({"hash": h, "version": version, "date": time.strftime("%Y-%m-%d"),
+                  "note": "协议同前代：sessions 列齐全，worktrees.json / shared-worktree-recycle-journals / worktree-runtime-leases 均在原位"})
+    ACCEPTED.parent.mkdir(parents=True, exist_ok=True)
+    partial = ACCEPTED.with_name(ACCEPTED.name + ".partial")
+    partial.write_text(json.dumps(items, ensure_ascii=False, indent=2) + "\n")
+    partial.replace(ACCEPTED)
+
+    after = probe(MOD)
+    if after.get("ok"):
+        print(f"已为 Cindy {version}（{live_profile().name}）补入哈希并复验通过")
+        return 0
+    print("补入后复验仍不通过：" + str(after.get("reason")))
+    return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())

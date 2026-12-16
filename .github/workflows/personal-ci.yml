@@ -115,12 +115,33 @@ jobs:
           python3 .github/ci/run-skill-tests.py --base="$CI_BASE"
       - name: Check that approve-exec TEST_FILES lists every test file
         run: node skills/approve-exec/scripts/run-tests.mjs
+  # 扫地僧（tools/lethe/）的检查，原样取自 PraiseZhu/lethe 的 project-checks（npm ci + npm test）。
+  lethe-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: tools/lethe
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Lethe check 1
+        run: |
+          npm ci --no-audit --no-fund
+      - name: Lethe check 2
+        run: |
+          npm test
   personal-ci:
     name: personal-ci
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     if: always()
-    needs: [workflow-validation, credential-scan, project-checks]
+    needs: [workflow-validation, credential-scan, project-checks, lethe-checks]
     steps:
       - name: Require every configured check to succeed
         env:
