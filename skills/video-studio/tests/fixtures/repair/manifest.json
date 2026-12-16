@@ -1,0 +1,30 @@
+{
+  "description": "Synthetic geometric 4-finger vs 5-finger hand fixtures (no real portraits)",
+  "size": [
+    480,
+    360
+  ],
+  "hand_roi": [
+    340,
+    220,
+    52
+  ],
+  "opaque": {
+    "orig": "hand_4fingers_opaque.png",
+    "edited": "hand_5fingers_opaque_shifted.png",
+    "true_transform": {
+      "s": 1.015,
+      "tx": 4.0,
+      "ty": -3.0
+    }
+  },
+  "alpha": {
+    "orig": "hand_4fingers_alpha.png",
+    "edited": "hand_5fingers_alpha_shifted.png",
+    "true_transform": {
+      "s": 1.01,
+      "tx": 3.0,
+      "ty": -2.0
+    }
+  }
+}
