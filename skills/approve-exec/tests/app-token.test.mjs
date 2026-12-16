@@ -757,3 +757,37 @@ test('#240 SC7：缺 local-values.json 时拒绝把 EXAMPLE_APP_* 占位前缀�
     else process.env.AI_WORKSPACE_LOCAL_VALUES = prev;
   }
 });
+
+test('#240 审查回归：curlJson 子进程环境清除非占位真实前缀及任意 *_APP_ID / *_APP_KEY', () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+  const prevId = process.env.TEST_APP_PRAISEBUILD_APP_ID;
+  const prevKey = process.env.TEST_APP_PRAISEBUILD_APP_KEY;
+  const prevOther = process.env.CUSTOM_VAULT_APP_KEY;
+  process.env.TEST_APP_PRAISEBUILD_APP_ID = '5356284';
+  process.env.TEST_APP_PRAISEBUILD_APP_KEY = privateKey;
+  process.env.CUSTOM_VAULT_APP_KEY = 'must-not-leak';
+  const seenEnvs = [];
+  try {
+    const fakeCurl = (cmd, args, opts) => {
+      seenEnvs.push({ ...opts.env });
+      const url = opts.input.match(/^url = "([^"]+)"$/m)?.[1] ?? '';
+      const body = url.includes('/access_tokens')
+        ? { token: 'tok-clean', expires_at: new Date(NOW + 3_600_000).toISOString() }
+        : [{ id: 101, account: { login: 'PraiseZhu' } }];
+      return { status: 0, stdout: `${JSON.stringify(body)}${META}${url.includes('/access_tokens') ? '201' : '200'}` };
+    };
+    const env = { TEST_APP_PRAISEBUILD_APP_ID: '5356284', TEST_APP_PRAISEBUILD_APP_KEY: privateKey };
+    const out = mintBundleLocal('PraiseBuild', 'PraiseZhu', DEFAULT_PERMISSIONS, env, NOW, fakeCurl);
+    assert.equal(out.token, 'tok-clean');
+    assert.ok(seenEnvs.length >= 2);
+    for (const childEnv of seenEnvs) {
+      assert.equal(childEnv.TEST_APP_PRAISEBUILD_APP_ID, undefined);
+      assert.equal(childEnv.TEST_APP_PRAISEBUILD_APP_KEY, undefined);
+      assert.equal(childEnv.CUSTOM_VAULT_APP_KEY, undefined);
+    }
+  } finally {
+    if (prevId === undefined) delete process.env.TEST_APP_PRAISEBUILD_APP_ID; else process.env.TEST_APP_PRAISEBUILD_APP_ID = prevId;
+    if (prevKey === undefined) delete process.env.TEST_APP_PRAISEBUILD_APP_KEY; else process.env.TEST_APP_PRAISEBUILD_APP_KEY = prevKey;
+    if (prevOther === undefined) delete process.env.CUSTOM_VAULT_APP_KEY; else process.env.CUSTOM_VAULT_APP_KEY = prevOther;
+  }
+});

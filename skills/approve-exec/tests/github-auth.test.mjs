@@ -12,7 +12,7 @@ import {
   MISSING_PERMISSION,
   getInstallationToken,
 } from '../scripts/lib/app-token.mjs';
-import { ghAppEnv, ghEnvFor, selectAppForOwner } from '../scripts/lib/github.mjs';
+import { ghAppEnv, ghEnvFor, personalGhEnv, selectAppForOwner } from '../scripts/lib/github.mjs';
 
 test('ghRunner 给每次 gh 调用注入 App GH_TOKEN 并移除其他令牌环境变量', () => {
   const root = mkdtempSync(join(tmpdir(), 'approve-exec-gh-'));
@@ -177,3 +177,39 @@ test('#198 SC2：selectAppForOwner 遇 MISSING_PERMISSION 按 PraiseDEVIN→Prai
   }
 });
 
+
+test('#240 审查回归：ghEnvFor 与 personalGhEnv 清除非占位真实前缀及任意 *_APP_ID / *_APP_KEY', () => {
+  const lvDir = mkdtempSync(join(tmpdir(), 'gh-auth-clear-lv-'));
+  const lvPath = join(lvDir, 'local-values.json');
+  writeFileSync(lvPath, JSON.stringify({
+    secret_names: { github_app_prefix_praisebuild: 'CUSTOM_PROD_BUILD' },
+  }));
+  const prevLv = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = lvPath;
+  try {
+    const dirtyEnv = {
+      HOME: lvDir,
+      CUSTOM_PROD_BUILD_APP_ID: '123456',
+      CUSTOM_PROD_BUILD_APP_KEY: 'secret-pem-body',
+      ANOTHER_SECRET_APP_ID: '999999',
+      ANOTHER_SECRET_APP_KEY: 'another-pem-body',
+      KEEP_ME: 'ok',
+    };
+    const appEnv = ghEnvFor('PraiseZhu', { env: dirtyEnv, token: 'tok-1' });
+    assert.equal(appEnv.CUSTOM_PROD_BUILD_APP_ID, undefined);
+    assert.equal(appEnv.CUSTOM_PROD_BUILD_APP_KEY, undefined);
+    assert.equal(appEnv.ANOTHER_SECRET_APP_ID, undefined);
+    assert.equal(appEnv.ANOTHER_SECRET_APP_KEY, undefined);
+    assert.equal(appEnv.KEEP_ME, 'ok');
+
+    const persEnv = personalGhEnv(dirtyEnv);
+    assert.equal(persEnv.CUSTOM_PROD_BUILD_APP_ID, undefined);
+    assert.equal(persEnv.CUSTOM_PROD_BUILD_APP_KEY, undefined);
+    assert.equal(persEnv.ANOTHER_SECRET_APP_ID, undefined);
+    assert.equal(persEnv.ANOTHER_SECRET_APP_KEY, undefined);
+    assert.equal(persEnv.KEEP_ME, 'ok');
+  } finally {
+    if (prevLv === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLv;
+  }
+});

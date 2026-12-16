@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { parseIssueRef, PlanError } from './issue.mjs';
 import { RunError } from './session-title.mjs';
-import { APP_CONFIG, DEFAULT_APP, DEFAULT_OWNER, FALLBACK_APPS, MISSING_INSTALLATION, MISSING_PERMISSION, getInstallationToken } from './app-token.mjs';
+import { APP_CONFIG, appDefinition, DEFAULT_APP, DEFAULT_OWNER, FALLBACK_APPS, MISSING_INSTALLATION, MISSING_PERMISSION, getInstallationToken } from './app-token.mjs';
 
 const reject = (msg) => { throw new PlanError(msg); };
 const rejectRun = (msg) => { throw new RunError(msg); };
@@ -111,7 +111,12 @@ export function isTransientGhError(error) {
 }
 
 function clearAppCredentials(env) {
-  for (const definition of Object.values(APP_CONFIG)) {
+  for (const key of Object.keys(env)) {
+    if (/_APP_(?:ID|KEY)$/.test(key)) delete env[key];
+  }
+  for (const name of Object.keys(APP_CONFIG)) {
+    const definition = appDefinition(name);
+    if (!definition?.envPrefix) continue;
     delete env[`${definition.envPrefix}_APP_ID`];
     delete env[`${definition.envPrefix}_APP_KEY`];
   }

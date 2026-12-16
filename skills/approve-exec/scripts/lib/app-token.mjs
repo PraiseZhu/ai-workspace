@@ -275,7 +275,12 @@ function curlJson({ url, jwt, method = 'GET', body = null, env = process.env, sp
     ]),
   ].join('\n');
   const childEnv = { ...process.env };
-  for (const definition of Object.values(APP_CONFIG)) {
+  for (const key of Object.keys(childEnv)) {
+    if (/_APP_(?:ID|KEY)$/.test(key)) delete childEnv[key];
+  }
+  for (const name of Object.keys(APP_CONFIG)) {
+    const definition = appDefinition(name);
+    if (!definition?.envPrefix) continue;
     delete childEnv[`${definition.envPrefix}_APP_ID`];
     delete childEnv[`${definition.envPrefix}_APP_KEY`];
   }
