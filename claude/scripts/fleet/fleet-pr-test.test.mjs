@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -220,4 +220,295 @@ test('sender rejects retired cloud targets before contacting SSH', t => {
     }
   }
   assert.equal(readFileSync(log, 'utf8'), '');
+});
+
+// ── #259：轻量通道 + N 个重测试位置 ────────────────────────────────────────────────────────
+// 每个用例在假的临时根目录里跑执行器：位置在 <root>/pc/slots，配置文件在假 HOME 的 .config/fleet-pr-test/heavy-slots。
+
+function runnerFixture(t) {
+  const fx = setup(t);
+  const { root, shim } = fx;
+  const pc = join(root, 'pc');
+  const runner = join(root, 'runner.sh');
+  const script = readFileSync(join(scripts, 'runners', 'win-pr-test.sh'), 'utf8');
+  writeFileSync(runner, script
+    .replace(/^export PATH=.*$/m, '')
+    .replace(/^TMP_ROOT=.*$/m, 'TMP_ROOT="$TEST_ROOT/pc"')
+    .replace(/^POLL_SECS=.*$/m, 'POLL_SECS=1'));
+  for (const name of ['sleep', 'chmod', 'mv']) {
+    const real = spawnSync('/bin/bash', ['-c', 'command -v "$1"', 'bash', name], { encoding: 'utf8' });
+    shim(name, 'exec "' + real.stdout.trim() + '" "$@"');
+  }
+  // 测试命令交给真 bash 跑，写下自己的工作目录，便于核对只删了自己的
+  shim('bash', 'exec /bin/bash "$@"');
+  const env = {
+    HOME: join(root, 'home'), PATH: join(root, 'bin'), LC_ALL: 'C', TMPDIR: root, XDG_CONFIG_HOME: join(root, 'home'),
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', TEST_ROOT: root, TEST_LOG: fx.log,
+    FLEET_PR_TEST_BASE: fx.repos.old.path, FLEET_PR_TEST_CINDY_MIVO_BASE: fx.repos.new.path,
+  };
+  const repo = fx.repos.old;
+  const args = (cmd, extra = []) => [runner, '--bundle', repo.bundle, '--sha', repo.snapshot, '--cmd', cmd, ...extra];
+  const start = (cmd, extra = [], envExtra = {}) => {
+    const child = spawn('/bin/bash', args(cmd, extra), { env: { ...env, ...envExtra }, detached: true });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', d => { stdout += d; });
+    child.stderr.on('data', d => { stderr += d; });
+    const done = new Promise(resolve => child.on('close', (status, signal) => resolve({ status, signal, stdout, stderr })));
+    return { child, done };
+  };
+  const runSync = (cmd, extra = [], envExtra = {}) => {
+    const raw = spawnSync('/bin/bash', args(cmd, extra), { env: { ...env, ...envExtra }, encoding: 'utf8', timeout: 30000 });
+    assert.ifError(raw.error);
+    return raw;
+  };
+  const slots = join(pc, 'slots');
+  const setSlots = value => {
+    mkdirSync(join(root, 'home', '.config', 'fleet-pr-test'), { recursive: true });
+    writeFileSync(join(root, 'home', '.config', 'fleet-pr-test', 'heavy-slots'), value);
+  };
+  // 预先放一个别人的位置：owner 行「进程号 认领时间 令牌」
+  const occupy = (name, pid, since = Math.floor(Date.now() / 1000)) => {
+    mkdirSync(join(slots, name), { recursive: true });
+    const line = `${pid} ${since} other-${name}\n`;
+    writeFileSync(join(slots, name, 'owner'), line);
+    return line;
+  };
+  const slotNames = () => (existsSync(slots) ? readdirSync(slots).filter(n => n.startsWith('heavy-')).sort() : []);
+  const workDirs = () => (existsSync(pc) ? readdirSync(pc).filter(n => n.startsWith('work-')).sort() : []);
+  return { ...fx, pc, slots, start, runSync, setSlots, occupy, slotNames, workDirs };
+}
+
+function deadPid() {
+  const raw = spawnSync('/bin/bash', ['-c', 'true & wait; echo $!'], { encoding: 'utf8' });
+  return Number(raw.stdout.trim());
+}
+
+const claimed = out => [...out.matchAll(/认领重测试位置 (heavy-\d+)/g)].map(m => m[1]);
+
+test('#259 SC4: concurrent heavy runs never claim the same slot and each frees only its own slot and work dir', async t => {
+  const fx = runnerFixture(t);
+  fx.setSlots('5\n');
+  const runs = Array.from({ length: 5 }, () => fx.start('sleep 2'));
+  const results = await Promise.all(runs.map(r => r.done));
+  for (const r of results) assert.equal(r.status, 0, r.stdout + r.stderr);
+  const names = results.flatMap(r => claimed(r.stdout));
+  assert.equal(names.length, 5, names.join(','));
+  assert.equal(new Set(names).size, 5, '同一个位置被认领了两次：' + names.join(','));
+  for (const r of results) assert.doesNotMatch(r.stdout, /排队中/);
+  assert.deepEqual(fx.slotNames(), []);
+  assert.deepEqual(fx.workDirs(), []);
+});
+
+test('#259 SC3/SC4: with one slot the second run queues until the first frees it, then runs', async t => {
+  const fx = runnerFixture(t);
+  fx.setSlots('1');
+  const first = fx.start('echo first-start >> "$TEST_ROOT/order"; sleep 3; echo first-end >> "$TEST_ROOT/order"');
+  // 等第一个认领到位置再发第二个
+  for (let i = 0; i < 100 && !existsSync(join(fx.slots, 'heavy-1', 'owner')); i++) await new Promise(r => setTimeout(r, 50));
+  const second = fx.start('echo second-start >> "$TEST_ROOT/order"');
+  const [a, b] = await Promise.all([first.done, second.done]);
+  assert.equal(a.status, 0, a.stdout + a.stderr);
+  assert.equal(b.status, 0, b.stdout + b.stderr);
+  assert.deepEqual(claimed(a.stdout), ['heavy-1']);
+  assert.deepEqual(claimed(b.stdout), ['heavy-1']);
+  assert.match(b.stdout, /1 个重测试位置都在跑，排队中（已等 \d+s）/);
+  assert.equal(readFileSync(join(fx.root, 'order'), 'utf8'), 'first-start\nfirst-end\nsecond-start\n');
+  assert.deepEqual(fx.slotNames(), []);
+});
+
+test('#259 SC3: when every slot stays busy past --wait the run exits 4 with the original BLOCKED text and touches nothing', t => {
+  const fx = runnerFixture(t);
+  fx.setSlots('2');
+  const one = fx.occupy('heavy-1', process.pid);
+  const two = fx.occupy('heavy-2', process.pid);
+  mkdirSync(join(fx.pc, 'work-other'));
+  const raw = fx.runSync('echo should-not-run >> "$TEST_ROOT/ran"', ['--wait', '0']);
+  assert.equal(raw.status, 4, raw.stdout + raw.stderr);
+  assert.match(raw.stderr, /^BLOCKED: 等测试锁超过 0s（.*slots）$/m);
+  assert.equal(existsSync(join(fx.root, 'ran')), false);
+  assert.equal(readFileSync(join(fx.slots, 'heavy-1', 'owner'), 'utf8'), one);
+  assert.equal(readFileSync(join(fx.slots, 'heavy-2', 'owner'), 'utf8'), two);
+  assert.deepEqual(fx.workDirs(), ['work-other']);
+});
+
+test('#259 SC4: pass, fail and TERM each release only their own slot and work dir', async t => {
+  const fx = runnerFixture(t);
+  fx.setSlots('2');
+  const other = fx.occupy('heavy-2', process.pid);
+  mkdirSync(join(fx.pc, 'work-other'));
+  const untouched = () => {
+    assert.equal(readFileSync(join(fx.slots, 'heavy-2', 'owner'), 'utf8'), other);
+    assert.deepEqual(fx.slotNames(), ['heavy-2']);
+    assert.deepEqual(fx.workDirs(), ['work-other']);
+  };
+  const pass = fx.runSync('true');
+  assert.equal(pass.status, 0, pass.stdout + pass.stderr);
+  assert.deepEqual(claimed(pass.stdout), ['heavy-1']);
+  untouched();
+  const fail = fx.runSync('exit 7');
+  assert.equal(fail.status, 7, fail.stdout + fail.stderr);
+  untouched();
+
+  const run = fx.start('echo "$PWD" > "$TEST_ROOT/term-cwd"; sleep 30');
+  for (let i = 0; i < 200 && !existsSync(join(fx.root, 'term-cwd')); i++) await new Promise(r => setTimeout(r, 50));
+  assert.ok(existsSync(join(fx.slots, 'heavy-1', 'owner')), '没认领到位置');
+  process.kill(-run.child.pid, 'SIGTERM');
+  const term = await run.done;
+  assert.equal(term.status, 143, term.stdout + term.stderr);
+  untouched();
+});
+
+test('#259 SC4: a slot whose owner is gone or older than 90 minutes is reclaimed; live slots are left alone', t => {
+  const fx = runnerFixture(t);
+  fx.setSlots('2');
+  const live = fx.occupy('heavy-1', process.pid);
+  for (const [why, owner] of [
+    ['dead owner', () => fx.occupy('heavy-2', deadPid())],
+    ['91 minutes', () => fx.occupy('heavy-2', process.pid, Math.floor(Date.now() / 1000) - 91 * 60)],
+    ['no owner file', () => mkdirSync(join(fx.slots, 'heavy-2'))],
+  ]) {
+    owner();
+    const raw = fx.runSync('true', ['--wait', '0']);
+    assert.equal(raw.status, 0, why + ': ' + raw.stdout + raw.stderr);
+    assert.match(raw.stdout, /回收陈旧位置 heavy-2/, why);
+    assert.deepEqual(claimed(raw.stdout), ['heavy-2'], why);
+    assert.equal(readFileSync(join(fx.slots, 'heavy-1', 'owner'), 'utf8'), live, why);
+    assert.deepEqual(fx.slotNames(), ['heavy-1'], why);
+  }
+  // 89 分钟、进程还活着：不算陈旧
+  fx.occupy('heavy-2', process.pid, Math.floor(Date.now() / 1000) - 89 * 60);
+  const busy = fx.runSync('true', ['--wait', '0']);
+  assert.equal(busy.status, 4, busy.stdout + busy.stderr);
+  assert.doesNotMatch(busy.stdout, /回收陈旧位置/);
+});
+
+test('#259 SC5: the slot count comes from ~/.config/fleet-pr-test/heavy-slots, defaulting to the measured value', t => {
+  const fx = runnerFixture(t);
+  const runner = readFileSync(join(scripts, 'runners', 'win-pr-test.sh'), 'utf8');
+  const fallback = Number(runner.match(/^DEFAULT_HEAVY_SLOTS=(\d+)$/m)[1]);
+  assert.ok(fallback >= 1);
+  // 占满前 k 个位置，看第 k+1 个能不能认领（--wait 0：占满就退出 4）
+  const probe = k => {
+    rmSync(fx.slots, { recursive: true, force: true });
+    for (let i = 1; i <= k; i++) fx.occupy('heavy-' + i, process.pid);
+    return fx.runSync('true', ['--wait', '0']);
+  };
+  const maxSlots = () => {
+    for (let k = 0; k < 10; k++) if (probe(k).status === 4) return k;
+    return Infinity;
+  };
+  assert.equal(maxSlots(), fallback, '没有配置文件时用默认值');
+  fx.setSlots('3\n');
+  assert.equal(maxSlots(), 3);
+  fx.setSlots('1');
+  assert.equal(maxSlots(), 1);
+  fx.setSlots('abc');
+  assert.equal(maxSlots(), fallback, '内容无效时用默认值');
+  assert.match(probe(0).stderr, /并行数「abc」无效/);
+  fx.setSlots('0');
+  assert.equal(maxSlots(), fallback);
+});
+
+test('#259 SC1: the light lane never queues, even when every heavy slot is busy', t => {
+  const fx = runnerFixture(t);
+  fx.setSlots('1');
+  const busy = fx.occupy('heavy-1', process.pid);
+  for (const [how, extra, envExtra] of [['--lane light', ['--lane', 'light', '--wait', '0'], {}], ['FLEET_PR_TEST_LANE', ['--wait', '0'], { FLEET_PR_TEST_LANE: 'light' }]]) {
+    const raw = fx.runSync('echo ran >> "$TEST_ROOT/light"', extra, envExtra);
+    assert.equal(raw.status, 0, how + ': ' + raw.stdout + raw.stderr);
+    assert.match(raw.stdout, /轻量通道：不排队/, how);
+    assert.doesNotMatch(raw.stdout, /排队中|认领重测试位置/, how);
+    assert.equal(readFileSync(join(fx.slots, 'heavy-1', 'owner'), 'utf8'), busy, how);
+  }
+  assert.equal(readFileSync(join(fx.root, 'light'), 'utf8'), 'ran\nran\n');
+  assert.deepEqual(fx.workDirs(), []);
+  const bad = fx.runSync('true', ['--lane', 'fast']);
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /--lane 只能是 light 或 heavy/);
+});
+
+test('#259: runner --help documents the lanes and the slot-count file', () => {
+  const res = spawnSync('bash', [join(scripts, 'runners', 'win-pr-test.sh'), '--help'], { encoding: 'utf8', timeout: 15000 });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /--lane light\|heavy/);
+  assert.match(res.stdout, /~\/\.config\/fleet-pr-test\/heavy-slots/);
+  assert.match(res.stdout, /FLEET_PR_TEST_LANE/);
+});
+
+test('#259: sender passes the lane to the runner and honours FLEET_PR_TEST_WIN_RUNNER', t => {
+  const { root, log, bash, shim, repos } = setup(t);
+  shim('scp', 'exit 0');
+  shim('sleep', 'exit 0');
+  shim('ssh', 'while [[ "$1" == -o ]]; do shift 2; done; host="$1"; shift; command="$*"; if [[ "$#" == 0 ]]; then IFS= read -r command; fi; printf "%s\\n" "$command" >> "$TEST_LOG"; if [[ "$command" == *--base-head* ]]; then echo NONE; fi');
+  const sender = join(scripts, 'fleet-pr-test.sh');
+  const runLine = (extra = [], envExtra = {}) => {
+    writeFileSync(log, '');
+    const raw = bash([sender, 'run', 'win', '--repo-dir', repos.old.path, ...extra], { TMPDIR: root, ...envExtra });
+    assert.equal(raw.status, 0, raw.stdout + raw.stderr);
+    return readFileSync(log, 'utf8').split('\n').filter(line => /--base-head|--bundle/.test(line));
+  };
+  const lane = lines => lines.find(line => line.includes('--bundle')).match(/FLEET_PR_TEST_LANE=(\S+) bash/)?.[1];
+  assert.equal(lane(runLine()), 'heavy');
+  assert.equal(lane(runLine(['--lane', 'light'])), 'light');
+  assert.equal(lane(runLine([], { FLEET_PR_TEST_LANE: 'light' })), 'light');
+  assert.equal(lane(runLine(['--lane', 'heavy'], { FLEET_PR_TEST_LANE: 'light' })), 'heavy');
+  for (const line of runLine()) assert.match(line, /bash "\$HOME\/\.claude\/scripts\/fleet\/runners\/win-pr-test\.sh"/);
+  const custom = runLine([], { FLEET_PR_TEST_WIN_RUNNER: '/d/Users/praise/_tmp/fleet-pr-test/runner-pr/win-pr-test.sh' });
+  assert.equal(custom.length, 2);
+  for (const line of custom) assert.match(line, /bash "\/d\/Users\/praise\/_tmp\/fleet-pr-test\/runner-pr\/win-pr-test\.sh"/);
+  const bad = bash([sender, 'run', 'win', '--repo-dir', repos.old.path, '--lane', 'fast'], { TMPDIR: root });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /--lane 只能是 light 或 heavy/);
+});
+
+test('#259 SC4 (review P2): two runs that both see a stale scan lock and a stale slot never both claim it', async t => {
+  const fx = runnerFixture(t);
+  fx.setSlots('1');
+  // 让「判陈旧」和「动手收回」之间拉开固定的时间差：对短锁和 heavy-1 的每次 rm / mv 按先后领号，第 k 个等 k×0.3 秒。
+  // 两个进程同时看到陈旧的短锁和陈旧的 heavy-1；只靠「判完就删」时，后动手的那个会删掉先到者刚拿到的新锁和新位置。
+  for (const name of ['rm', 'mv']) {
+    const real = spawnSync('/bin/bash', ['-c', 'command -v "$1"', 'bash', name], { encoding: 'utf8' }).stdout.trim();
+    fx.shim(name, [
+      'for a in "$@"; do case "$a" in */slots/.scan | */slots/heavy-1)',
+      '  i=0; until mkdir "$TEST_ROOT/tickets/$i" 2>/dev/null; do i=$((i + 1)); done',
+      '  sleep "$(awk -v i="$i" \'BEGIN { print i * 0.3 }\')"; break ;;',
+      'esac; done',
+      `exec "${real}" "$@"`,
+    ].join('\n'));
+  }
+  const dead = deadPid();
+  for (let trial = 1; trial <= 3; trial++) {
+    rmSync(fx.pc, { recursive: true, force: true });
+    rmSync(join(fx.root, 'tickets'), { recursive: true, force: true });
+    mkdirSync(join(fx.root, 'tickets'));
+    mkdirSync(join(fx.slots, '.scan'), { recursive: true });
+    writeFileSync(join(fx.slots, '.scan', 'owner'), `${dead} 1700000000 dead-scan\n`);
+    mkdirSync(join(fx.slots, 'heavy-1'));
+    writeFileSync(join(fx.slots, 'heavy-1', 'owner'), `${dead} 1700000000 dead-slot\n`);
+    // 测试命令占着 inuse 目录跑 2 秒：两个同时跑就会有一个建不了它
+    const cmd = 'mkdir "$TEST_ROOT/inuse" || echo overlap >> "$TEST_ROOT/overlap"; sleep 2; rm -r "$TEST_ROOT/inuse"';
+    rmSync(join(fx.root, 'overlap'), { force: true });
+    const runs = [fx.start(cmd, ['--wait', '0']), fx.start(cmd, ['--wait', '0'])];
+    const results = await Promise.all(runs.map(r => r.done));
+    for (const r of results) assert.ok(r.status === 0 || r.status === 4, `trial ${trial}: rc=${r.status} ${r.stderr}`);
+    assert.ok(results.some(r => claimed(r.stdout).length > 0), `trial ${trial}: 没有进程认领到`);
+    assert.equal(existsSync(join(fx.root, 'overlap')), false, `trial ${trial}: 两个进程同时占着 heavy-1 在跑`);
+    assert.deepEqual(fx.slotNames(), [], `trial ${trial}`);
+  }
+});
+
+test('#259 SC4 (review P2): a work dir that cannot be deleted does not stop the slot from being released', { skip: process.getuid?.() === 0 && 'root 能删只读目录，构造不出删不掉的工作目录' }, t => {
+  const fx = runnerFixture(t);
+  fx.setSlots('1');
+  // 模拟 Windows 上文件被占用删不掉：工作目录里留一个只读子目录
+  try {
+    const raw = fx.runSync('mkdir -p locked && : > locked/file && chmod 555 locked; exit 3');
+    assert.equal(raw.status, 3, raw.stdout + raw.stderr);
+    assert.deepEqual(claimed(raw.stdout), ['heavy-1']);
+    assert.equal(fx.workDirs().length, 1, '这个用例的前提：工作目录确实没删掉');
+    assert.deepEqual(fx.slotNames(), [], '删不掉工作目录时位置也要释放');
+  } finally {
+    spawnSync('/bin/bash', ['-c', 'chmod -R u+w "$1" 2>/dev/null; true', 'bash', fx.pc]);
+  }
 });

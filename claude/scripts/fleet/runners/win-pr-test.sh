@@ -3,12 +3,20 @@
 #
 # 真源：PraiseZhu/ai-workspace 的 claude/scripts/fleet/runners/win-pr-test.sh；
 # 工作台同步管家随 ~/.claude/scripts 装到 C:/Users/<用户>/.claude/scripts/fleet/runners/，不在测试机上手改。
-# 锁与临时工作目录在 D:/Users/praise/_tmp/fleet-pr-test/（不放进 AI-Agent 顶层）。
+# 位置占位与临时工作目录在 D:/Users/praise/_tmp/fleet-pr-test/（不放进 AI-Agent 顶层）。
 # 红线：只读核验定位锁；绝不修改、停用或触碰 \Praise\LocationLock 与 C:\ProgramData\LocationLock。
 #
 # 用法（一般由作者 Mac 上的 fleet-pr-test.sh 代调）：
 #   bash ~/.claude/scripts/fleet/runners/win-pr-test.sh [--repo <owner/repo>] --selfcheck | --base-head
-#   bash ~/.claude/scripts/fleet/runners/win-pr-test.sh [--repo <owner/repo>] --bundle <快照包> --sha <提交> [--cmd "<命令>"] [--timeout <秒>] [--wait <秒>]
+#   bash ~/.claude/scripts/fleet/runners/win-pr-test.sh [--repo <owner/repo>] --bundle <快照包> --sha <提交> [--cmd "<命令>"] [--timeout <秒>] [--wait <秒>] [--lane light|heavy]
+#   bash ~/.claude/scripts/fleet/runners/win-pr-test.sh --help
+# 两条通道（PraiseZhu/ai-workspace#259）：
+#   light  轻量空跑（如灰盒 G6 的装配空跑）：不排队，随到随跑。
+#   heavy  重测试（默认）：最多同时跑 N 个，N 个位置都占满时排队，最多等 --wait 秒（默认 600）。
+#   通道也可用环境变量 FLEET_PR_TEST_LANE 指定。作者 Mac 的 fleet-pr-test.sh 用这个变量传，旧执行器会忽略它、照常排队。
+# 并行数 N：读 ~/.config/fleet-pr-test/heavy-slots，文件里只写一个 1–99 的整数；文件不存在或内容无效时用默认值（见 DEFAULT_HEAVY_SLOTS，来自实测）。
+#   改法：在 PC 的 Git Bash 里 mkdir -p ~/.config/fleet-pr-test && echo 3 > ~/.config/fleet-pr-test/heavy-slots
+# 每个重测试位置单独认领、单独释放；占位进程已不存在或占位超过 90 分钟的位置会被回收，其他位置不受影响。
 # 退出码：测试命令本身的退出码（0 为通过）；2 参数错误；3 快照包不可读；4 排队超时。
 set -euo pipefail
 
@@ -21,8 +29,11 @@ for py_dir in "$HOME"/AppData/Local/Programs/Python/Python3* /c/Python3*; do
 done
 
 TMP_ROOT="/d/Users/praise/_tmp/fleet-pr-test"
-LOCK_DIR="$TMP_ROOT/lock"
-LOCK_STALE_MIN=90
+SLOT_STALE_MIN=90
+# 2026-12-16 实测（PraiseZhu/ai-workspace#259 SC2，新 Mivo 仓整套）：同时 6 套全部通过、每套约 30 分钟；
+# 同时 7 套、8 套起有相机帧耗时测试在负载下超时失败。实测表见 PR #262 正文。
+DEFAULT_HEAVY_SLOTS=6
+HEAVY_SLOTS_FILE="$HOME/.config/fleet-pr-test/heavy-slots"
 BASE_REPO="${FLEET_PR_TEST_BASE:-/d/Users/praise/AI-Agent/Claude/projects/Project Mivo Canvas-Plugin}"
 
 row() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }
@@ -106,7 +117,177 @@ selfcheck() {
     row tmp-root MISSING "临时目录不可写：$TMP_ROOT"
     fail=1
   fi
+  row heavy-slots ok "重测试最多同时 $(heavy_slot_count) 个（配置文件 ${HEAVY_SLOTS_FILE}，默认 ${DEFAULT_HEAVY_SLOTS}）；轻量空跑不排队"
   return "$fail"
+}
+
+show_help() {
+  # 打印文件头注释（第 2 行起到第一行非注释为止）
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+}
+
+# ── 重测试位置（PraiseZhu/ai-workspace#259）─────────────────────────────────────────────
+# 每个位置是 $SLOT_ROOT/heavy-<i>/ 目录，靠 mkdir 的原子性认领；里面的 owner 文件写「进程号 认领时间 随机令牌」。
+# 认领、回收和释放都在短锁 $SLOT_ROOT/.scan 里做（只占几毫秒），两个进程不会同时回收同一个陈旧位置后各自认领。
+SLOT_ROOT="$TMP_ROOT/slots"
+POLL_SECS=10
+SLOT_DIR=""
+SLOT_LINE=""
+SCAN_LINE=""
+
+is_uint() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
+pid_alive() { is_uint "${1:-}" && kill -0 "$1" 2>/dev/null; }
+
+# 并行数 N：配置文件里的 1–99 整数，否则用默认值
+heavy_slot_count() {
+  local n=""
+  if [ -r "$HEAVY_SLOTS_FILE" ]; then n=$(tr -d ' \t\r\n' <"$HEAVY_SLOTS_FILE" || true); fi
+  if [[ "$n" =~ ^[1-9][0-9]?$ ]]; then
+    printf '%s' "$n"
+    return 0
+  fi
+  if [ -e "$HEAVY_SLOTS_FILE" ]; then
+    echo "[win-pr-test] ${HEAVY_SLOTS_FILE} 里的并行数「${n}」无效（只认 1–99 的整数），改用默认值 ${DEFAULT_HEAVY_SLOTS}" >&2
+  fi
+  printf '%s' "$DEFAULT_HEAVY_SLOTS"
+}
+
+owner_line() {
+  local line=""
+  IFS= read -r line 2>/dev/null <"$1/owner" || line=""
+  printf '%s' "$line"
+}
+
+# owner 行陈旧：读不出或格式不对、占位进程已不存在、或占位超过 $2 秒
+line_stale() {
+  local line="$1" max="$2" pid since
+  pid=${line%% *}
+  since=${line#* }
+  since=${since%% *}
+  is_uint "$pid" && is_uint "$since" || return 0
+  pid_alive "$pid" || return 0
+  [ $(($(date +%s) - since)) -gt "$max" ]
+}
+
+# 收回陈旧目录：先原子地改名挪走，再核对 owner 仍是判陈旧时读到的那一行，是才删。
+# 不是（同一瞬间别人已收回并重新认领）就原样放回，绝不删别人刚拿到的锁或位置。挪走并删掉返回 0。
+retire_stale_dir() {
+  local dir="$1" seen="$2" moved
+  moved="${dir%/*}/.retired-$$-$RANDOM$RANDOM"
+  mv "$dir" "$moved" 2>/dev/null || return 1
+  if [ "$(owner_line "$moved")" = "$seen" ]; then
+    rm -rf "$moved" 2>/dev/null || true
+    return 0
+  fi
+  if [ ! -e "$dir" ]; then mv "$moved" "$dir" 2>/dev/null || true; fi
+  return 1
+}
+
+# 拿短锁，最多等约 60 秒。持锁进程已不存在、持锁超过 30 秒（正常只占几毫秒），或锁目录 5 秒内一直没写 owner，就收回。
+# 锁里写的是本进程却不在持锁状态（被别人误挪走又放回的旧锁），也收回。
+scan_lock() {
+  local i line blank=0
+  mkdir -p "$SLOT_ROOT"
+  for ((i = 0; i < 600; i++)); do
+    if mkdir "$SLOT_ROOT/.scan" 2>/dev/null; then
+      SCAN_LINE="$$ $(date +%s) $RANDOM$RANDOM"
+      # 写入后读回核对：锁目录在这一瞬间被当成陈旧收走时，不能以为自己拿到了锁
+      if printf '%s\n' "$SCAN_LINE" 2>/dev/null >"$SLOT_ROOT/.scan/owner" && [ "$(owner_line "$SLOT_ROOT/.scan")" = "$SCAN_LINE" ]; then
+        return 0
+      fi
+      SCAN_LINE=""
+      continue
+    fi
+    line=$(owner_line "$SLOT_ROOT/.scan")
+    if [ -n "$line" ]; then
+      blank=0
+      if [ "${line%% *}" = "$$" ] || line_stale "$line" 30; then
+        retire_stale_dir "$SLOT_ROOT/.scan" "$line" || sleep 0.1
+        continue
+      fi
+    else
+      blank=$((blank + 1))
+      if [ "$blank" -ge 50 ]; then
+        retire_stale_dir "$SLOT_ROOT/.scan" "" || sleep 0.1
+        blank=0
+        continue
+      fi
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
+scan_unlock() {
+  if [ -n "$SCAN_LINE" ] && [ "$(owner_line "$SLOT_ROOT/.scan")" = "$SCAN_LINE" ]; then
+    rm -rf "$SLOT_ROOT/.scan" 2>/dev/null || true
+  fi
+  SCAN_LINE=""
+}
+
+claim_heavy_slot() {
+  local n i dir line start=$SECONDS last=-30 waited
+  n=$(heavy_slot_count)
+  while :; do
+    if scan_lock; then
+      for ((i = 1; i <= n; i++)); do
+        dir="$SLOT_ROOT/heavy-$i"
+        if [ -d "$dir" ]; then
+          # 位置陈旧：owner 缺失或读不出、占位进程已不存在、或占位超过 SLOT_STALE_MIN 分钟
+          line=$(owner_line "$dir")
+          if line_stale "$line" $((SLOT_STALE_MIN * 60 - 1)) && retire_stale_dir "$dir" "$line"; then
+            echo "[win-pr-test] 回收陈旧位置 heavy-${i}（占位进程已不存在或超过 ${SLOT_STALE_MIN} 分钟）"
+          fi
+        fi
+        if mkdir "$dir" 2>/dev/null; then
+          SLOT_LINE="$$ $(date +%s) $RANDOM$RANDOM"
+          if printf '%s\n' "$SLOT_LINE" 2>/dev/null >"$dir/owner" && [ "$(owner_line "$dir")" = "$SLOT_LINE" ]; then
+            SLOT_DIR="$dir"
+            scan_unlock
+            echo "[win-pr-test] 认领重测试位置 heavy-${i}（并行上限 ${n}）"
+            return 0
+          fi
+          SLOT_LINE=""
+        fi
+      done
+      scan_unlock
+    fi
+    waited=$((SECONDS - start))
+    if [ "$waited" -ge "$WAIT_SECS" ]; then
+      echo "BLOCKED: 等测试锁超过 ${WAIT_SECS}s（${SLOT_ROOT}）" >&2
+      exit 4
+    fi
+    if [ $((waited - last)) -ge 30 ]; then
+      echo "[win-pr-test] ${n} 个重测试位置都在跑，排队中（已等 ${waited}s）"
+      last=$waited
+    fi
+    sleep "$POLL_SECS"
+  done
+}
+
+# shellcheck disable=SC2329 # 由 cleanup（EXIT 钩子）调用
+# 只释放自己认领的位置：owner 里的令牌不是自己的（已被当作陈旧回收并转给别人）就不动
+release_slot() {
+  [ -n "$SLOT_DIR" ] || return 0
+  if scan_lock; then
+    if [ "$(owner_line "$SLOT_DIR")" = "$SLOT_LINE" ]; then rm -rf "$SLOT_DIR" 2>/dev/null || true; fi
+    scan_unlock
+  fi
+  SLOT_DIR=""
+}
+
+WORK_DIR=""
+# shellcheck disable=SC2329 # EXIT 钩子
+cleanup() {
+  local rc=$?
+  # 收尾每一步都要做到：删工作目录失败（Windows 上文件还被占用）也照样释放位置
+  set +e
+  cd / 2>/dev/null
+  if [ -n "$WORK_DIR" ]; then rm -rf "$WORK_DIR" 2>/dev/null; fi
+  # 拿着短锁时被 TERM：先放掉短锁再释放位置
+  if [ -n "$SCAN_LINE" ]; then scan_unlock; fi
+  release_slot
+  exit "$rc"
 }
 
 BUNDLE=""
@@ -114,6 +295,7 @@ SHA=""
 CMD="npm run test:unit"
 TIMEOUT=900
 WAIT_SECS=600
+LANE="${FLEET_PR_TEST_LANE:-heavy}"
 NEW_MIVO=0
 if [ "${1:-}" = --repo ]; then
   case "${2:-}" in
@@ -152,8 +334,10 @@ while [ $# -gt 0 ]; do
     --cmd) CMD="${2:-}"; shift 2 ;;
     --timeout) TIMEOUT="${2:-900}"; shift 2 ;;
     --wait) WAIT_SECS="${2:-600}"; shift 2 ;;
+    --lane) LANE="${2:-}"; shift 2 ;;
+    -h | --help) show_help; exit 0 ;;
     *)
-      echo "未知参数：$1（用法：--selfcheck | --bundle <快照包> --sha <提交> [--cmd <命令>] [--timeout 秒] [--wait 秒]）" >&2
+      echo "未知参数：$1（用法：--selfcheck | --bundle <快照包> --sha <提交> [--cmd <命令>] [--timeout 秒] [--wait 秒] [--lane light|heavy]）" >&2
       exit 2
       ;;
   esac
@@ -164,27 +348,23 @@ if [ -z "$BUNDLE" ] || [ -z "$SHA" ]; then
 fi
 [ -r "$BUNDLE" ] || { echo "读不到快照包：$BUNDLE" >&2; exit 3; }
 
+case "$LANE" in
+  light | heavy) ;;
+  *) echo "--lane 只能是 light 或 heavy（收到：${LANE:-空}）" >&2; exit 2 ;;
+esac
+is_uint "$WAIT_SECS" || { echo "--wait 必须是秒数（收到：${WAIT_SECS}）" >&2; exit 2; }
+
 mkdir -p "$TMP_ROOT"
-# 目录锁：同一时间只跑一个测试；进程被强杀留下的锁超过 ${LOCK_STALE_MIN} 分钟视为陈旧，自动回收
-waited=0
-until mkdir "$LOCK_DIR" 2>/dev/null; do
-  if [ -n "$(find "$LOCK_DIR" -maxdepth 0 -mmin +"$LOCK_STALE_MIN" 2>/dev/null)" ]; then
-    echo "[win-pr-test] 回收陈旧锁（超过 ${LOCK_STALE_MIN} 分钟）"
-    rm -rf "$LOCK_DIR"
-    continue
-  fi
-  if [ "$waited" -ge "$WAIT_SECS" ]; then
-    echo "BLOCKED: 等测试锁超过 ${WAIT_SECS}s（${LOCK_DIR}）" >&2
-    exit 4
-  fi
-  [ $((waited % 30)) -eq 0 ] && echo "[win-pr-test] 另一个测试在跑，排队中（已等 ${waited}s）"
-  sleep 10
-  waited=$((waited + 10))
-done
-echo "$$" > "$LOCK_DIR/pid"
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+if [ "$LANE" = heavy ]; then
+  claim_heavy_slot
+else
+  echo "[win-pr-test] 轻量通道：不排队，直接开跑"
+fi
 
 WORK_DIR="$(mktemp -d "$TMP_ROOT/work-XXXXXX")"
-trap 'rm -rf "$WORK_DIR" "$LOCK_DIR"' EXIT INT TERM
 if [ "$NEW_MIVO" -eq 1 ] || [ -d "$BASE_REPO/.git" ]; then
   # 共享底仓对象：作者 Mac 送来的增量快照包只带底仓没有的文件
   git clone -q --no-checkout --shared "$BASE_REPO" "$WORK_DIR/repo"

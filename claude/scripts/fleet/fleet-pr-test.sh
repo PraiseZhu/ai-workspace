@@ -3,18 +3,24 @@
 #
 # 用法：
 #   bash ~/.claude/scripts/fleet/fleet-pr-test.sh run win [--repo-dir <仓目录>] [--ref <分支或SHA>]
-#        [--repo <owner/repo>] [--cmd "<测试命令>"] [--timeout <秒>]
+#        [--repo <owner/repo>] [--cmd "<测试命令>"] [--timeout <秒>] [--lane light|heavy]
 #   bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck win
 #   bash ~/.claude/scripts/fleet/fleet-pr-test.sh install win
 #
 #   --repo-dir 默认当前目录所在仓；--ref 默认 HEAD；--timeout 默认 900 秒，新仓 xindong/cindy-mivo-plugin 默认 2400 秒（整套约 20–25 分钟）。
 #   --cmd 默认 npm run test:unit；选中 xindong/cindy-mivo-plugin 时默认 mise run test:canvas。
+#   --lane 默认 heavy（重测试，PC 上最多 N 个同时跑，满了排队）；light 是轻量空跑（如灰盒 G6），不排队、随到随跑。
+#        也可用环境变量 FLEET_PR_TEST_LANE 指定（灰盒 G6 用它，旧版本脚本会忽略它，不会报未知参数）。
+#        N 在 PC 的 ~/.config/fleet-pr-test/heavy-slots 里改，见执行器 win-pr-test.sh --help（PraiseZhu/ai-workspace#259）。
+#   环境变量 FLEET_PR_TEST_WIN_RUNNER：只在合并前实测 PR 版执行器时用，填 PC 上另放的执行器路径（Git Bash 路径），
+#        不覆盖 PC 上正在用的 ~/.claude/scripts/fleet/runners/win-pr-test.sh。
 #   注：2026-12-09 起 praise-cloud 专职 Claude 网关不再跑 PR 测试；Linux 自动化回归走作者 Mac + GitHub Actions CI，
 #       Linux 国模桌面手测请用 handtest-cindy-cloud.sh。
 #
 # 做法：本机把 <ref> 的文件树做成单提交快照（git bundle，带 .git，测试机不需要登录 GitHub）；测试机有底仓时
 #       只打增量包（排除底仓已有的文件）→ scp 到 Windows 临时目录 →
-#       Windows 执行器目录锁排队 → 在独立目录检出、装依赖、跑命令 → 删除临时目录和快照包。
+#       Windows 执行器按通道认领（轻量不排队；重测试认领 N 个位置之一，满了排队）→ 在独立目录检出、装依赖、跑命令 →
+#       删除临时目录和快照包。
 #       完整日志存在 <仓>/_tmp/fleet-pr-test/。
 # 真源：PraiseZhu/ai-workspace 的 claude/scripts/fleet/；工作台同步管家装到各机 ~/.claude/scripts/fleet/。
 # 退出码：0 全部通过；1 有测试失败；2 参数错误；3 测试没跑成（打包、传输或连接失败，测试机排队超时或磁盘不足）。
@@ -24,7 +30,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WIN_BASH_HOST="${FLEET_WIN_BASH_HOST:-praise-win-bash}"
 WIN_TMP_BASH="/d/Users/praise/_tmp/fleet-pr-test"
 WIN_TMP_SCP="D:/Users/praise/_tmp/fleet-pr-test"
-WIN_RUNNER='$HOME/.claude/scripts/fleet/runners/win-pr-test.sh'
+# shellcheck disable=SC2016 # $HOME 在 PC 上展开
+WIN_RUNNER_INSTALLED='$HOME/.claude/scripts/fleet/runners/win-pr-test.sh'
+WIN_RUNNER="${FLEET_PR_TEST_WIN_RUNNER:-$WIN_RUNNER_INSTALLED}"
 # 测试机只有 PC。从 m3max / m4-pro 到 PC 的 Tailscale 建不成直连、走洛杉矶中继，SSH 建连实测 5.3–18.3 秒
 # （PraiseZhu/ai-workspace#145），ConnectTimeout 由 10 放宽到 30，与 sync/sync-fleet.mjs 的 PC 时限一致。
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
@@ -32,12 +40,12 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o Ser
 WIN_SCP_OPTS=(-o RemoteCommand=none -o RequestTTY=no)
 
 usage() {
-  sed -n '4,13p' "$0" | sed -E 's/^# ?//' >&2
+  sed -n '4,18p' "$0" | sed -E 's/^# ?//' >&2
   exit 2
 }
 # --help 按工作台新脚本约定输出用法、退出 0（灰盒 G5 会冒烟它）；不带子命令仍按参数错误退出 2
 show_help() {
-  sed -n '4,13p' "$0" | sed -E 's/^# ?//'
+  sed -n '4,18p' "$0" | sed -E 's/^# ?//'
   FINISHED=1
   exit 0
 }
@@ -124,21 +132,22 @@ make_snapshot_for() {
 }
 
 run_win() {
-  local sha="$1" cmd_opt="$2" timeout="$3" id="$4" bundle="$5" repo_opt="$6"
+  local sha="$1" cmd_opt="$2" timeout="$3" id="$4" bundle="$5" repo_opt="$6" lane="$7"
   local rc=0
   win_bash "mkdir -p '$WIN_TMP_BASH'" >/dev/null || { echo "连不上 $WIN_BASH_HOST"; return 3; }
   scp -q "${SSH_OPTS[@]}" "${WIN_SCP_OPTS[@]}" "$bundle" "$WIN_BASH_HOST:$WIN_TMP_SCP/$id.bundle" || { echo "上传快照包到 $WIN_BASH_HOST 失败"; return 3; }
-  win_bash "bash \"$WIN_RUNNER\"$repo_opt --bundle '$WIN_TMP_BASH/$id.bundle' --sha $sha --timeout $timeout$cmd_opt; rc=\$?; rm -f '$WIN_TMP_BASH/$id.bundle'; exit \$rc" || rc=$?
+  # 通道经环境变量传：旧执行器不认识它，会照常排队，不会因未知参数报错
+  win_bash "FLEET_PR_TEST_LANE=$lane bash \"$WIN_RUNNER\"$repo_opt --bundle '$WIN_TMP_BASH/$id.bundle' --sha $sha --timeout $timeout$cmd_opt; rc=\$?; rm -f '$WIN_TMP_BASH/$id.bundle'; exit \$rc" || rc=$?
   return "$rc"
 }
 
 cmd_run() {
   local target="${1:-}"
   [ $# -gt 0 ] && shift
-  local ref="HEAD" cmd="npm run test:unit" cmd_given=0 timeout=900 timeout_given=0 repo_arg="" repo=""
+  local ref="HEAD" cmd="npm run test:unit" cmd_given=0 timeout=900 timeout_given=0 repo_arg="" repo="" lane="${FLEET_PR_TEST_LANE:-heavy}"
   while [ $# -gt 0 ]; do
     case "$1" in
-      --repo-dir | --repo | --ref | --cmd | --timeout)
+      --repo-dir | --repo | --ref | --cmd | --timeout | --lane)
         [ $# -ge 2 ] || die 2 "${1} 缺少取值"
         case "$1" in
           --repo-dir) repo_arg="$2" ;;
@@ -151,6 +160,7 @@ cmd_run() {
           --ref) ref="$2" ;;
           --cmd) cmd="$2"; cmd_given=1 ;;
           --timeout) timeout="$2"; timeout_given=1 ;;
+          --lane) lane="$2" ;;
         esac
         shift 2
         ;;
@@ -159,6 +169,10 @@ cmd_run() {
   done
   local targets t kind
   targets=$(targets_of "$target")
+  case "$lane" in
+    light | heavy) ;;
+    *) die 2 "--lane 只能是 light 或 heavy（收到：${lane}）" ;;
+  esac
   [[ "$timeout" =~ ^[0-9]+$ ]] || die 2 "--timeout 必须是秒数（收到：${timeout}）"
   REPO_DIR=$(git -C "${repo_arg:-$PWD}" rev-parse --show-toplevel 2>/dev/null) || die 2 "不是 git 仓：${repo_arg:-$PWD}"
   local sha
@@ -192,7 +206,7 @@ cmd_run() {
   mkdir -p "$logdir"
 
   # 变量紧跟中文时一律加花括号：bash 3.2 在 UTF-8 环境下会把中文当成变量名的一部分
-  echo "fleet-pr-test: 提交 ${sha:0:9}，目标 ${targets}，命令：${cmd}"
+  echo "fleet-pr-test: 提交 ${sha:0:9}，目标 ${targets}，通道 ${lane}，命令：${cmd}"
   for t in $targets; do
     make_snapshot_for "$t" "$sha" "$(remote_base_head "$t" "$repo_opt")"
     kind=$(cat "$WORK/$t.kind")
@@ -204,7 +218,7 @@ cmd_run() {
     (
       trap - EXIT
       rc=0
-      "run_$t" "$(cat "$WORK/$t.sha")" "$cmd_opt" "$timeout" "$id" "$WORK/snap-$t.bundle" "$repo_opt" >"$logdir/$id-$t.log" 2>&1 || rc=$?
+      "run_$t" "$(cat "$WORK/$t.sha")" "$cmd_opt" "$timeout" "$id" "$WORK/snap-$t.bundle" "$repo_opt" "$lane" >"$logdir/$id-$t.log" 2>&1 || rc=$?
       echo "$rc" >"$WORK/$t.rc"
     ) &
     pids+=("$!")
