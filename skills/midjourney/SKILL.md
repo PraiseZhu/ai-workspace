@@ -1,6 +1,6 @@
 ---
 name: midjourney
-description: 用户要用 Midjourney、MJ、niji 出图或出视频，或经 Mivo 插件出 MJ 图，要找 MJ 风格、sref、提示词，要按项目风格出图或建风格套装，或要校验 MJ 提示词时触发。统一对接私有资源库 Project Iris，按实时能力与官方规范查资源、做预检并记录实测。
+description: 用户要用 Midjourney、MJ、Niji、Project Iris 查风格、sref、套装或提示词，要给网页垫图、风格图、角色、Omni、编辑图分配用途与权重，或要预检、出图、做视频时触发。也适用于明确指定 Mivo 的 MJ 任务。
 ---
 
 # Midjourney（对接 Project Iris）
@@ -9,18 +9,18 @@ description: 用户要用 Midjourney、MJ、niji 出图或出视频，或经 Miv
 
 ## 基本事实与红线
 
-- **两个出图通道对照**：
-  - **Mivo 通道**：用户当次要出 MJ 图时的**默认通道**。当前电脑是否支持以及开放哪些版本，一律以 `aigc_ability get mivo.image.midjourney` 的实时结果为准，不写死版本号或设备。
-  - **网页通道**：默认 **V9**（二次元 `--niji 8`；视频 Video V1）。具体参数规范见资源库 `docs/spec/`。
-    - **V9 已移除 / 不支持参数**：`--q` / `--quality`（仅 V7 及更早可用）、`--cref`、`--cw`、`--oref`、`--ow`、`--stop`、`--turbo`，以及 `::` 多重提示词权重语法。人物/物体一致性改用 Edit Model（网页 Add 上传参考图或 `--edit`，注意 `--edit` 不兼容 `--tile`）；提质改用 `--hd` / `--thinking` + 4K Upscaler。
+- **默认按网页版准备**。未指定版本用 V9，用户指定 Niji 8 用 `--niji 8`。视频按 Video V1 处理。只查卡或准备配方时不打开网站、不上传图片、不调用 Mivo。
+- **用户明确指定 Mivo 时**才走第 5a 步。版本以 `aigc_ability get mivo.image.midjourney` 当次结果为准。Mivo 和网页不能互相自动回退。
+- **网页模型与张数**见资源库 `docs/spec/`。
+    - V9 不支持 `--q`、`--quality`、`--cref`、`--cw`、`--oref`、`--ow`、`--stop`、`--turbo` 和正文中的 `::` 多重权重。要保持人物或物体一致，使用网页 Edit Model，不能与 `--tile` 共用。
     - **单次任务产出张数（官方文档基准，网页 Draft 开关可持续生效）**：
       - 常规出图（关闭 Draft）：每提交 1 次固定产出 **1 组 4 张图**。
       - Draft 模式（`--draft` 或网页开启 Draft 开关）：V7 产出 **4 张**；V8.X 与 V9 一次产出 **24 张**小图（依据 2026-12-15 官方快照）。
       - Video V1 视频：默认每提交 1 次产出 **4 段视频**，可用 `--bs 1` 或 `--bs 2` 设为 1 段或 2 段。
-- **只在用户当次要求时出图**：用户当次要出图时默认走 Mivo；网页代点只在**用户当次明确要求**时才用 `ego-browser` 操作用户已登录的 `midjourney.com`。未要求出图时，只交付通过预检的 prompt 与候选风格样图路径 / `mj_job_url`。
-- **一次请求只调一次 `aigc_run`，不重试**：Mivo 与网页代点两个通道都只做一次提交，不批量、不循环、不重试；提交前必须通过 `preflight.mjs` 拦截 `--repeat`/`--r`、`{a,b}` 排列组合与不兼容参数。
+- **提交需要当次授权**。默认交付通过预检的提示词、选图步骤和待核对设置。用户当次明确要求网页代点时，才用 `ego-browser` 操作已登录的网页。查资料、预检和“以网页为准”均不授权上传或付费提交。
+- **一次请求最多提交一单**。不批量、不循环、不重试。提交前必须通过 `preflight.mjs` 的单任务检查，禁止 `--repeat`、`--r` 和 `{a,b}` 排列组合。网页路径不调用 `aigc_run`。
 - **伙伴和定时任务永不出图**：定时任务与维护伙伴严禁经 Mivo 或网页提交出图；资源库脚本、定时任务与维护伙伴也一律不抓取或访问 `midjourney.com`、`*.midjourney.com`、`*.mj.run` 与 Discord MJ（唯一例外为官方纯文字文档快照），`mj_job_url` 只作文字链接供用户自己点开。
-- **能力缺失或版本未开放时停下来问用户**：当前电脑的 Mivo 没有 `mivo.image.midjourney` 能力，或用户要的版本在 Mivo 没开放时，立刻停下来说明情况并让用户做决定（见第 5a 步）。
+- **用户指定 Mivo 但能力缺失或版本未开放时**，按第 5a 步说明限制。网页配方无需查询 Mivo 能力。
 - **Mivo 参考图与风格码红线**：
   - 参考图会把图里的人物与画面内容一起带进新图，**不能当纯风格参考**。
   - **不要把图片绑到 sref**（`/modelFormat/sref`），实测插件照常出图但不生效。
@@ -30,7 +30,7 @@ description: 用户要用 Midjourney、MJ、niji 出图或出视频，或经 Miv
 
 ### 1. 定位本机 Project Iris 克隆（或明确远端只读边界）
 
-优先检查本机克隆是否存在：`~/AI-Agent/Claude/projects/Project Iris`。
+优先使用当前任务指定的 Iris 工作树。否则检查 `~/AI-Agent/Claude/projects/Project Iris`。以下命令都在所选 Iris 根目录执行。网页图片流程需要 `scripts/web-recipe.mjs`，缺失时报告版本未同步，不改走 Mivo。
 
 - **有本机克隆**：按下方第 2–6 步完整执行。
 - **本机缺少克隆（远端只读降级边界）**：
@@ -48,6 +48,8 @@ description: 用户要用 Midjourney、MJ、niji 出图或出视频，或经 Miv
 - `AGENTS.md`（检索、校验、入箱与红线）
 - `docs/spec/00-overview.md`（总览、创作流程索引与 `mj-rules` 机器可读规则块）
 
+涉及上传图片、参考图、权重、角色一致性或编辑时，再读 `docs/spec/07-web-references.md`。按用户提供的图片顺序从 1 编号，先确认每张图要借构图、借画风，还是保留主体。用途不清且会影响结果时再问。
+
 按任务需要补读对应专题卡：`docs/spec/01-image-params.md`、`02-style-reference.md`、`03-video.md`、`04-niji.md`、`05-editor.md`、`06-removed-and-pitfalls.md`。用到风格套装时补读 `docs/guide/kits.md`；选用建议见 `docs/guide/tips.md`（经验参考，不是官方规则）。
 
 ### 3. 先查风格套装，没有套装再用 `query.mjs` 挑风格码
@@ -59,11 +61,7 @@ description: 用户要用 Midjourney、MJ、niji 出图或出视频，或经 Miv
 **有套装**：用 `--kit` 查配方骨架，`--use` 填本次用途（如 `首屏`、`社媒`），`--target` 填本次通道与版本：
 
 ```sh
-cd "$HOME/AI-Agent/Claude/projects/Project Iris"
-# Mivo 通道（版本取自第 5a.1 步 aigc_ability 实时结果，如 8.2）
-node scripts/query.mjs --kit <编号> --use 首屏 --target mivo-8.2
-# 网页通道（用户没写版本时按默认版本 9）
-node scripts/query.mjs --kit <编号> --use 首屏 --target mj-web-9 --json
+node scripts/query.mjs --kit "<编号>" --use 首屏 --target mj-web-9 --json
 ```
 
 - 套装通道严格匹配：Mivo 填 `mivo-<版本>`，网页填 `mj-web-<版本>`，网页不写 `--v` 时按默认版本 `mj-web-9`。套装没有这个通道时命令报错并列出可用通道，此时停下来告诉用户，让用户选：改用套装已有的通道，或这次不按套装出。不借用别的通道或版本的风格码。
@@ -74,23 +72,38 @@ node scripts/query.mjs --kit <编号> --use 首屏 --target mj-web-9 --json
 
 #### 3b. 没有套装时检索风格与模板
 
-走 Mivo 通道时，先完成第 5a.1 步实时能力查询拿到目标版本（如 `8.2`），再传 `--target mivo-<版本>`：默认过滤 Mivo 不可用的旧版风格码（sv4），并为每条结果标出 `compat`（`已实测` / `同版本样图` / `未验证`；需排查被拦卡片可加 `--include-blocked`，程序读取加 `--json`）。网页通道或通用检索不传 `--target`。
+网页检索传 `--target mj-web-9`、`mj-web-8.2`、`mj-web-7` 或 `mj-web-niji8`。只有指定 Mivo 时才查实时能力并传 `mivo-<版本>`。优先使用同一通道、同一版本的实测卡。区分 `已实测`、`同版本样图` 与 `未验证`，勿把旧样图当作 V9 实测。
 
 ```sh
-cd "$HOME/AI-Agent/Claude/projects/Project Iris"
-# Mivo 通道（版本取自 aigc_ability 实时结果，如 8.2）
-node scripts/query.mjs "赛博朋克 冷色 人像" --type sref --target mivo-8.2 --limit 10
-
-# 网页通道 / 通用检索
-node scripts/query.mjs "赛博朋克 冷色 人像" --type sref --limit 10
+node scripts/query.mjs "赛博朋克 冷色 人像" --type sref --target mj-web-9 --limit 10 --json
 node scripts/query.mjs "转场" --type keyframe
 node scripts/query.mjs "写实 摄影" --version v9 --has-preview
 node scripts/query.mjs "液态金属" --type lexicon
 ```
 
-### 4. 编写 Prompt 并用 `preflight.mjs` 预检
+### 4. 默认生成网页配方
 
-每次输出或提交 prompt 前必须跑预检（规则唯一来源为 `docs/spec/00-overview.md` 的 `mj-rules` 块）：
+图片优先运行 `web-recipe.mjs`。它在本机调用 `preflightPrompt` 做单任务预检。输入图号对应用户本次给出的图片，命令不会读取或上传图片。下列示例各自独立。
+
+```sh
+# 图 1 借构图，图 2 和图 3 借画风，混合占比 2 比 1
+node scripts/web-recipe.mjs --prompt "A fishing port at dawn" --inspiration 1 --iw 1.5 --style 2:2 --style 3:1 --sw 180 --ratio 16:9
+# 按编号使用库内 V9 风格卡
+node scripts/web-recipe.mjs --prompt "A red lighthouse in the fog" --card sue-mj-v9-sref-3958461332
+# Niji 8 用两张编辑图保留服装和角色特征
+node scripts/web-recipe.mjs --version niji8 --prompt "Keep the coat and face, change the background to a snowy station" --edit 1 --edit 2
+# V7 仅一张全方位参考，可另配风格图
+node scripts/web-recipe.mjs --version 7 --prompt "A silver tram in a mountain town" --omni 1 --ow 200 --style 2
+```
+
+1. 选风格卡用 `--card`。有项目套装时改用 `--kit "<编号>" --use "<用途>"`，按模板填正文，不额外加 `--style` 风格图。配方会补上风格码、相对权重、参数和用途画幅，不手贴上游卡片原文。
+2. `--inspiration` 是垫图，在 Attachments 切换到 Use for inspiration。`--style` 的图片放入 Styles。两者的整组强度分别是 `--iw` 和 `--sw`。风格项的 `share` 是左侧滑杆相对占比。用情绪板时带 `--moodboard`，不要同时设 `--sw` 或 `--sv`。
+3. `--edit`、`--omni`、`--character` 是本地命令的选图选项。不要把图片路径、网址或媒体标识贴到网页提示词。V6 和 Niji 6 仅供旧角色参考核对。退出非零、`ok=false` 或 `prompt=null` 时停止，不提交、不换版。
+4. 交付一段可粘贴的 `prompt`、按图号列出的 `references`、`settings` 和 `checks`。标明 `card.compat` 和未验证项。提醒用户按 `preflight.hints` 选用建议。正文里的数字码和已写入的整组权重只设一次。对加权套装保留原配方，网页文字和滑杆一起构成完整结果。
+
+### 4a. 单独检查草稿、视频或指定的 Mivo 通道
+
+第 4 步的网页图片配方已包含单任务预检。加权套装的相对比例在网页滑杆中，不能用粘贴文本单独复检。输入有变时重跑原配方命令。下列命令仅用于独立检查完整草稿、视频或用户指定的 Mivo 请求。
 
 ```sh
 # Mivo 通道提交前必跑（能力文件来自第 5a 步）
@@ -100,14 +113,13 @@ node scripts/preflight.mjs --target mivo --ability _tmp/mivo-ability.json --json
 node scripts/preflight.mjs "<prompt>"
 node scripts/preflight.mjs --video "<video prompt>"
 
-# 网页代点提交前必跑（仅用户当次明确要求网页代点）
+# 单独检查完整草稿或视频的单任务限制
 node scripts/preflight.mjs --submit "<prompt>"
 node scripts/preflight.mjs --video --submit "<video prompt>"
 
 # 有风格套装时（第 3a 步）加 --kit 与 --use；Mivo 通道必须同时带 --target mivo 与能力文件
-node scripts/preflight.mjs --kit <编号> --use 社媒 "<prompt>"
-node scripts/preflight.mjs --target mivo --ability _tmp/mivo-ability.json --kit <编号> --use 社媒 --json "<prompt>"
-node scripts/preflight.mjs --submit --kit <编号> --use 社媒 "<prompt>"
+node scripts/preflight.mjs --kit "<编号>" --use 社媒 "<含风格权重的完整草稿>"
+node scripts/preflight.mjs --target mivo --ability _tmp/mivo-ability.json --kit "<编号>" --use 社媒 --json "<prompt>"
 ```
 
 **带 `--kit` 的预检**：所有路径都按「模式 + 版本」严格匹配套装通道（网页草稿与 `--submit` 匹配 `mj-web-<版本>`，没写 `--v` 时按默认版本 `mj-web-9`；Mivo 匹配 `mivo-<版本>`），`--json` 输出实际匹配的 `kit_channel`。退出码 `1` 包括：套装缺这个通道（输出列出可用通道）、风格码组合或权重与套装不一致、画幅与用途不一致（未写 `--ar` 按默认 `1:1` 核对）。按报错改回套装配方；套装缺通道时按第 3a 步停下来问用户。不去掉 `--kit` 来绕过拦截。
@@ -121,7 +133,7 @@ Mivo 预检退出码判读：
 
 ### 5. 出图与出视频（仅在用户当次要求时执行）
 
-#### 5a. Mivo 通道（用户当次要出图时的默认通道）
+#### 5a. Mivo 通道（仅用户明确指定时使用）
 
 按顺序做五件事：
 1. 调 `aigc_ability get` 查询 `mivo.image.midjourney`，将返回 JSON 原样存到 `Project Iris/_tmp/mivo-ability.json`（预检能识别插件返回的外壳，包含裸 schema、`{id, schema}` 与 `{ok, result:{id, schema}}`）。
@@ -141,7 +153,9 @@ Mivo 预检退出码判读：
 
 #### 5b. 网页代点（仅用户当次明确要求时使用）
 
-仅当**用户当次明确要求网页代点**时，先用 `node scripts/preflight.mjs --submit "<prompt>"` 校验通过（有风格套装时加 `--kit <编号> --use <用途>`；本机 Iris 尚不支持 `--submit` 则立即停止代点），再用 `ego-browser` 打开用户已登录的 `midjourney.com`。**提交前必须核对网页当前模型版本与 Draft 开关状态**（网页 Draft 开关可持续生效）：关闭 Draft 常规任务每次出 **1 组 4 张图**；开启 Draft 时 V7 出 4 张、V8.X 与 V9 一次出 **24 张**（依据 2026-12-15 官方快照；用户只要常规 4 张须先关闭网页 Draft）。按用户需要的组数逐次单任务提交，禁止 `--repeat`/`--r`、禁止 `{a,b}` 排列组合、不批量循环、不重试。
+1. 仅在用户本次明确要求网页代点时，使用第 4 步返回的完整成功配方。检查 `preflight.submit=true` 和 `preflight.ok=true`。这是单任务校验结果，不代表已经提交。输入变动后重新预检。
+2. 用 `ego-browser` 打开用户已登录的网页。先核对上传范围和图片顺序，再按配方逐项放置。检查是否有上次锁定的图、风格、个性化、速度或 Draft 设置。核对预期模型、画幅、相对占比、强度、张数和可见性。调整与本次任务无关的设置前先停下。
+3. 网页不支持所需设置、附件无法唯一识别或实际张数不符时停止。确认一致后仅提交一次。接单或结果不明时不重试，不切换到 Mivo。记录网页实际结果和用户选用的作品。
 
 #### 5c. 出视频（两条路线）
 
@@ -174,10 +188,11 @@ node scripts/intake.mjs \
   --tags "<中文标签,english-tag>"
 ```
 
-- **网页通道出图 / 出视频**（`--channel` 默认 `mj-web`）：
+- **网页通道出图 / 出视频**。用实际模型填 `--engine`，例如 `9`、`8.2`、`niji8`。选卡时用 `--card` 替代套装选项。将实际参考用途、相对占比和用户反馈写入备注，不记录私密图片地址。
 
 ```sh
 node scripts/intake.mjs \
+  --channel mj-web --engine "<实际版本>" \
   --kit "<套装编号>" \
   --prompt "<完整 prompt>" \
   --params "<参数段>" \
@@ -199,9 +214,9 @@ node scripts/intake.mjs \
 1. **筛候选**（不出图；出图只在用户当次要求时、一次一单）：按项目风格方向和目标通道，从组合卡和兼容风格码里挑 4–6 个候选，把本地样图和参数对比给用户看：
    ```sh
    node scripts/query.mjs "<关键词>" --type combo
-   node scripts/query.mjs "<关键词>" --type sref --target mivo-8.2 --has-preview
+   node scripts/query.mjs "<关键词>" --type sref --target mj-web-9 --has-preview
    ```
 2. **用户挑方向**（不出图；出图只在用户当次要求时、一次一单）：用户从候选里选出 1–2 个方向，并确认通道、常见用途和对应画幅（如首屏 `16:9`、社媒 `3:4`）。
-3. **用户要才出一张，用户打分**（出图只在用户当次要求时、一次一单）：用户当次说要测一张时，才按第 4、5 步预检并提交一单；出完先等用户打分点评，用户再要才出下一张。每张按第 6 步入箱，写明评语、评分和 Mivo 任务号；本机 `data/kits/` 里已有这个套装时带上 `--kit <编号>`。从用户的评价里积累好图坏图编号、好用词和要避开的词。
+3. **用户要求代点时只提交一单**。用第 4 步准备完整配方，再按第 5 步核对网页。用户确认选用并给出评价后按第 6 步记录实际引擎、风格比例和评价。没有代点授权时仅交付配方。
 4. **用户说够了，写套装草稿**（不出图；出图只在用户当次要求时、一次一单）：在 Project Iris 的独立分支里写 `data/kits/<编号>.json`（`data/kits/` 不在日更白名单，只走 PR 修改；不在主检出的 `main` 上改），`status` 先标 `草稿`；字段按 `docs/guide/kits.md` 第 3 节，好图坏图只引用入箱记录编号（`mine-...`）或 Mivo 任务号，不放外部图片链接。写完跑 `node scripts/kits.mjs validate` 和 `npm test`，全绿再往下。
 5. **提 PR 锁定**（不出图；出图只在用户当次要求时、一次一单）：用户确认后，把套装草稿提 PR 到 Project Iris 的 `main`。之后用户在当次出图中确认风格稳定，再经 PR 把 `status` 改成 `已实测` 或 `锁定`。

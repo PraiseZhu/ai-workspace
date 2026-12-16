@@ -97,7 +97,7 @@ node scripts/charter.mjs read  --root <总 issue>
 
 ### 预审和预开工
 
-都由章程开关控制，默认不做。做法见 `references/owner-protocol.md`「预审」「预开工」。预开工时 PR 的目标分支仍是 main 或阶段集成分支，不指向上游 PR 的分支。
+都由章程开关控制：无章程时默认不做；由 BUILD `start.mjs` 生成的默认章程开启 `early_start: true`（允许预开工）与非新 Mivo 仓 `prereview: "feature"`。做法见 `references/owner-protocol.md`「预审」「预开工」。预开工时 PR 的目标分支仍是 main 或阶段集成分支，不指向上游 PR 的分支。
 
 ### 回放数据
 

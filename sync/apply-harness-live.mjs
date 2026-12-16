@@ -39,6 +39,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -1414,9 +1415,22 @@ export function migrateSkillRuntimeState({ legacyRepoDir, newSkillsDir, managedN
         const firstDir = mkdirSync(dirname(dst), { recursive: true });
         if (firstDir) made.push(firstDir);
         made.push(dst);
-        cpSync(join(legacyRepoDir, ...parts), dst, { recursive: true, verbatimSymlinks: true, errorOnExist: false, force: false });
+        const src = join(legacyRepoDir, ...parts);
+        if (lstatSync(src).isSymbolicLink()) {
+          // Move the link itself, dangling or not (wewrite's links into a notes vault this machine may not have);
+          // cpSync stats a top-level link's target and fails with ENOENT when it is missing.
+          const linkTarget = readlinkSync(src);
+          const type = process.platform === 'win32' ? (existsSync(src) && statSync(src).isDirectory() ? 'junction' : 'file') : undefined;
+          symlinkSync(linkTarget, dst, type);
+        } else {
+          cpSync(src, dst, { recursive: true, verbatimSymlinks: true, errorOnExist: false, force: false });
+        }
       } catch (err) {
-        for (const p of made.reverse()) rmSync(p, { recursive: true, force: true });
+        for (const p of made.reverse()) {
+          // rmSync with force stats a link's target and quietly skips a dangling link, so links are unlinked directly.
+          if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(p);
+          else rmSync(p, { recursive: true, force: true });
+        }
         out.copied = [];
         out.error = `copy failed at ${rel} (${err?.code || err?.message}); partial copies removed`;
         return out;
