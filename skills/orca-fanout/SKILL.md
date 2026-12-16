@@ -37,6 +37,8 @@ description: Orca 多 worker 派工约定 — 模型路由入口 + 并行分组�
 
 先调用 `start_team({ worker_permission_mode: "bypassPermissions" })` 并确认返回仍是该权限模式。然后在 `create_worker` 或 `create_workers` 传所选 `model_group`。**Worker 归入项目（2026-12-08 用户定，双场景实测通过）**：建 Worker 时（无论同电脑还是跨电脑 `execution_device_id`，也无论 lead 自己是否在项目里），一律显式传 `working_dir` 为目标仓在 Worker 所在电脑上已登记、未隐藏的 Cindy 项目目录（或该项目目录内的 worktree；先在该电脑用 `list_projects` 查，没有或 `hidden: true` 先 `create_project`），不得省略 `working_dir` 导致跨电脑或对话态 lead 建出的 Worker 落到「对话」（`workspaceKind="dialogue"`）。需要独立本机工作树时，传 `working_dir`（主仓项目目录）加 `new_worktree` 或传项目内绝对 worktree 路径。跨机任务按宿主支持的接口和共用设备分工处理。
 
+给 PR 派审查员和测试员不用常用团队（`saved_team_id`），逐个用 `create_worker` / `create_workers` 显式传 `model_group`。原因有三条：模板只创建成员、不带首条任务，还要再调一次才开工；追加时把模板成员全部当新成员，不和现有成员比对，重复调用会多出重复成员；本机路由检查只看显式参数，只传 `saved_team_id` 时挡不到错路由。
+
 遇到能力缺口、指定路由失败或用户点名模型时，读 `references/routing-detail.md`。需要按 issue 分类或推进独立执行会话时，读 `references/task-kinds.md`。路由定义见 `PraiseZhu/ai-workspace` 的 `sync/model-groups.routes.json`，调度流程遵循 `~/.claude/rules/orca-model-routing.md`。
 
 ---

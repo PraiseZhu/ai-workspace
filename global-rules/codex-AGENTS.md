@@ -523,7 +523,7 @@ skill 正文依赖 Claude 专属工具时：仍必须读 skill；能做的做完
 
 派 Orca Worker 前读本文件。跨电脑新建执行会话、用户点名模型、路由缺失或改派工模型时，先读 `rules-lib/orca-model-routing-detail.md`。
 
-2. **一律传 `model_group`**：每个 Worker 传 `model_group: "<路由 id>"`，不同传 `agent`、`model`、`provider_id`、`agent_device_id`、`execution_device_id`；强度已写在路由里，不另传 `effort`（用户点名强度时除外）。
+2. **一律传 `model_group`**：每个 Worker 传 `model_group: "<路由 id>"`，不同传 `agent`、`model`、`provider_id`、`agent_device_id`；强度已写在路由里，不另传 `effort`（用户点名强度时除外）。`model_group` 可以和 `execution_device_id` 一起传：路由由成员所在电脑解析，那台电脑没有这条路由会报错，不回退。
 
 3. **角色 → 路由**：
 

@@ -63,9 +63,9 @@ flowchart LR
    - **清理**：全设备总扫地僧（工作台仓 `tools/lethe/`，原 `PraiseZhu/lethe` v2 于 PraiseZhu/ai-workspace#241 并入，各机从 `~/AI-Agent/Claude/projects/Project ClaudeHome/tools/lethe` 运行）唯一常驻 `m4-pro`（Cindy `preRunHook` 0-token 调度 + `launchd` 独立 7×24 兜底），统一覆盖 5 台工作机（`m4-pro`、`m1-max`、`m3max`、`m2-air`、`praise-playstation`）的 Claude + Antigravity 仓工作树/分支回收；`bwh-la` 与 `praise-cloud`（已退役 PR 测试）均不纳入扫地僧清理；其他电脑不再各跑一份本机扫地僧（2026-12-03 用户定）。`m3max` 派活前仍核对剩余磁盘，PR 合并后作者会话仍可按 `cleanup-branch` 即时收尾。
 
 3. **Cindy 平台跨机派工约束（必守，避免 `INVALID_PARAMS` 报错）**：
-   - 当主控（lead）自身的模型跑在远程网关（如 `praise-cloud` 或 `bwh-la`）时，Cindy 平台限制该 lead **不能**用 `create_worker(execution_device_id=<另一台机器>)` 把 Orca Worker 放到第三台电脑。
+   - `create_worker` / `create_workers` 的 `model_group` 可以和 `execution_device_id` 一起传：路由由成员所在电脑解析，那台电脑没有这条路由会报错，不回退。lead 的模型跑在远程网关时，也可以这样把 Worker 放到别的电脑，不用先在那台电脑开 lead。唯一限制是 lead 开在 SSH 主机上时，不能把成员放到别的电脑。
    - 因此：
-     - **读本机工作树的审查 / 单测 / 小修改**：用 `create_worker`，只传 `model_group`（`praise-review`、`praise-e2e` 等），不传 `execution_device_id`（留在本机硬盘，宿主也不允许它和 `model_group` 同传）。
+     - **读本机工作树的审查 / 单测 / 小修改**：用 `create_worker`，只传 `model_group`（`praise-review`、`praise-e2e` 等），不传 `execution_device_id`（留在本机硬盘）。
      - **把 PR 开发分流到 `m4-pro`**：`send_to_session` 新建传 `model_group`；从 `m3max` 跨机在 `m4-pro` 上新建要目标电脑的 Cindy 支持，做不到时按 `rules-lib/orca-model-routing-detail.md` 第 6 条的兜底显式传模型，并在派发说明里写明。
      - **把跨机测试送到 `praise-playstation` / `cindy-cloud`**：Windows 在本机跑 `fleet-pr-test.sh run win`，Linux 桌面手测跑 `handtest-cindy-cloud.sh`（确定性脚本，不占模型）；只有需要在测试机上交互排查时，才用 `send_to_session` 在 `Playstation` / `CindyCloud` 上开会话（不在 `praise-cloud` 跑测试）。
 
