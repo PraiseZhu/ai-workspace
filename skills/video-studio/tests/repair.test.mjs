@@ -202,9 +202,47 @@ test('SC2 video defect ladder is EDL -> approved model -> fallback model -> esca
     assert.equal(plan.primary_action.counts_as_repair, false);
     assert.equal(plan.primary_action.paid_retries_used, 0);
 
-    // Subsequent video QC fail on the Seedance attempt still starts at step 1 (EDL),
+    // Subsequent Seedance order + video QC fail still starts at step 1 (EDL),
     // proving the explicit H3 failure was NOT counted as a repair attempt.
-    writeQcReport(filmDir, 'S06', 1, { kind: 'video', defects: ['回跳'] });
+    writeFileSync(
+      join(filmDir, 'orders.jsonl'),
+      [
+        JSON.stringify({
+          type: 'order',
+          order_id: 'ord-h3-1',
+          service: 'mivo',
+          shot: 'S06',
+          version: 1,
+          step: 'video',
+          maker_model: 'video-make',
+          video_model: 'minimax-h3',
+          created_at: '2026-12-16T10:00:00.000Z',
+        }),
+        JSON.stringify({
+          type: 'fail',
+          order_id: 'ord-h3-1',
+          reason: '服务报错：拒绝生成',
+          failed_at: '2026-12-16T10:01:00.000Z',
+        }),
+        JSON.stringify({
+          type: 'order',
+          order_id: 'ord-sd-1',
+          service: 'mivo',
+          shot: 'S06',
+          version: 1,
+          step: 'video',
+          maker_model: 'video-make',
+          video_model: 'seedance-2.5',
+          created_at: '2026-12-16T10:02:00.000Z',
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    writeQcReport(filmDir, 'S06', 1, {
+      kind: 'video',
+      defects: ['回跳'],
+      created_at: '2026-12-16T10:05:00.000Z',
+    });
     const afterQc = planRepair(filmDir, 'S06');
     assert.equal(afterQc.primary_action.step_code, 'adjust_edl');
     assert.equal(afterQc.primary_action.occurrence, 1);
@@ -214,6 +252,112 @@ test('SC2 video defect ladder is EDL -> approved model -> fallback model -> esca
     const av5 = selectRepairAction({ defect: avDefect, occurrence: 5, shotId: 'S06' });
     assert.equal(av5.paid, false);
     assert.equal(av5.fix, '合成时挪音轨');
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('P1-3 & P3-1 regressions: H3 failure after prior video QC report triggers Seedance fallback, import supersedes stale H3 fail, and --report preserves directory attempt', () => {
+  const tmp = createTempEnv('vs-repair-reg-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+
+    // Prior video QC report v1 failed with 白闪 at 10:00
+    writeQcReport(filmDir, 'S06', 1, {
+      kind: 'video',
+      defects: ['白闪'],
+      created_at: '2026-12-16T10:00:00.000Z',
+    });
+
+    // Then H3 retry order (version 2) explicitly fails at 10:05 -> must trigger Seedance fallback
+    writeFileSync(
+      join(filmDir, 'orders.jsonl'),
+      [
+        JSON.stringify({
+          type: 'order',
+          order_id: 'ord-h3-v2',
+          service: 'mivo',
+          shot: 'S06',
+          version: 2,
+          step: 'video',
+          maker_model: 'video-make',
+          video_model: 'minimax-h3',
+          created_at: '2026-12-16T10:04:00.000Z',
+        }),
+        JSON.stringify({
+          type: 'fail',
+          order_id: 'ord-h3-v2',
+          reason: '服务报错：拒绝生成',
+          failed_at: '2026-12-16T10:05:00.000Z',
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    const fallbackPlan = planRepair(filmDir, 'S06');
+    assert.equal(fallbackPlan.ok, true);
+    assert.equal(fallbackPlan.counts_as_repair, false);
+    assert.equal(fallbackPlan.recommended_model, 'seedance-2.5');
+    assert.equal(fallbackPlan.primary_action.step_code, 'switch_to_fallback_no_count');
+
+    // Manual video import after H3 failure + passing video QC v2 -> no stale H3 failure triggered
+    writeFileSync(
+      join(filmDir, 'orders.jsonl'),
+      [
+        JSON.stringify({
+          type: 'order',
+          order_id: 'ord-h3-v2',
+          service: 'mivo',
+          shot: 'S06',
+          version: 2,
+          step: 'video',
+          maker_model: 'video-make',
+          video_model: 'minimax-h3',
+          created_at: '2026-12-16T10:04:00.000Z',
+        }),
+        JSON.stringify({
+          type: 'fail',
+          order_id: 'ord-h3-v2',
+          reason: '服务报错：拒绝生成',
+          failed_at: '2026-12-16T10:05:00.000Z',
+        }),
+        JSON.stringify({
+          type: 'import',
+          source: 'import',
+          import_source: 'manual',
+          shot: 'S06',
+          version: 2,
+          step: 'video',
+          credits: 0,
+          files: [],
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    writeQcReport(filmDir, 'S06', 2, {
+      kind: 'video',
+      result: 'pass',
+      defects: [],
+      created_at: '2026-12-16T10:10:00.000Z',
+    });
+    const passedPlan = planRepair(filmDir, 'S06');
+    assert.equal(passedPlan.ok, true);
+    assert.equal(passedPlan.status, 'no_defects');
+    assert.equal(passedPlan.actions.length, 0);
+
+    // P3-1#3: explicit --report pointing to v1 without attempt field does not count v2 as history
+    const v1NoAttempt = join(filmDir, 'qc', 'S07', 'v1', 'report.json');
+    const v2Report = join(filmDir, 'qc', 'S07', 'v2', 'report.json');
+    mkdirSync(join(filmDir, 'qc', 'S07', 'v1'), { recursive: true });
+    mkdirSync(join(filmDir, 'qc', 'S07', 'v2'), { recursive: true });
+    writeFileSync(v1NoAttempt, JSON.stringify({ schema: 1, shot: 'S07', kind: 'keyframe', result: 'fail', defects: ['手指数不对'] }));
+    writeFileSync(v2Report, JSON.stringify({ schema: 1, shot: 'S07', attempt: 2, kind: 'keyframe', result: 'fail', defects: ['手指数不对'] }));
+
+    const pinned = planRepair(filmDir, 'S07', { reportPath: v1NoAttempt });
+    assert.equal(pinned.attempt, 1);
+    assert.equal(pinned.primary_action.occurrence, 1);
+    assert.equal(pinned.primary_action.fix, '只重画手，对齐后只贴回手');
   } finally {
     tmp.cleanup();
   }

@@ -103,3 +103,34 @@ test('SC6 metrics outputs all 4 numeric metrics and returns UNKNOWN object when 
     tmp.cleanup();
   }
 });
+
+test('P1-2 & P2-2 regressions: metrics --write fails when library dir is unconfigured, and metrics fails on corrupt local-values.json', () => {
+  const tmp = createTempEnv('vs-metrics-reg-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+
+    // Unconfigured local-values -> --write must fail with exit 1 instead of silently skipping write
+    const missingCfg = join(tmp.root, 'does-not-exist.json');
+    const envMissing = { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: missingCfg };
+    delete envMissing.VIDEO_STUDIO_LIB_DIR;
+    const rMissing = runVs(['metrics', '--film', filmDir, '--write', '--json'], envMissing);
+    assert.equal(rMissing.status, 1);
+    const pMissing = JSON.parse(rMissing.stdout);
+    assert.equal(pMissing.ok, false);
+    assert.equal(pMissing.code, 'MISSING_LOCAL_KEY');
+
+    // Corrupt local-values.json -> metrics (even read-only) must fail with INVALID_LOCAL_CONFIG
+    const badCfg = join(tmp.root, 'local-values.json');
+    writeFileSync(badCfg, '{corrupt json', 'utf8');
+    const envCorrupt = { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: badCfg };
+    delete envCorrupt.VIDEO_STUDIO_LIB_DIR;
+    const rCorrupt = runVs(['metrics', '--film', filmDir, '--json'], envCorrupt);
+    assert.equal(rCorrupt.status, 1);
+    const pCorrupt = JSON.parse(rCorrupt.stdout);
+    assert.equal(pCorrupt.ok, false);
+    assert.equal(pCorrupt.code, 'INVALID_LOCAL_CONFIG');
+  } finally {
+    tmp.cleanup();
+  }
+});

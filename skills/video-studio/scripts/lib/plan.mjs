@@ -1,7 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { readFilm, readJsonFile, readShots } from './film.mjs';
-import { EXIT_CODES, SKILL_ROOT, VsError, resolveVideoLibraryDir } from './paths.mjs';
+import {
+  EXIT_CODES,
+  SKILL_ROOT,
+  VsError,
+  expandHome,
+  loadLocalValues,
+} from './paths.mjs';
 
 export const PLAN_WEIGHTS_PATH = join(SKILL_ROOT, 'config', 'plan-weights.json');
 
@@ -19,19 +25,18 @@ export function loadPlanWeights(configPath = PLAN_WEIGHTS_PATH) {
 
 export function resolveOptionalLibraryDir({ libDir, env = process.env, configPath } = {}) {
   if (libDir && String(libDir).trim()) {
-    return resolve(String(libDir).trim());
+    return resolve(expandHome(String(libDir).trim(), env));
   }
-  try {
-    return resolveVideoLibraryDir({ env, configPath });
-  } catch (error) {
-    if (
-      error instanceof VsError &&
-      (error.ruleCode === 'MISSING_LOCAL_KEY' || error.ruleCode === 'MISSING_LOCAL_CONFIG')
-    ) {
-      return null;
-    }
-    throw error;
+  if (env.VIDEO_STUDIO_LIB_DIR && env.VIDEO_STUDIO_LIB_DIR.trim()) {
+    return resolve(expandHome(env.VIDEO_STUDIO_LIB_DIR.trim(), env));
   }
+  // File missing -> {}; corrupt / non-object JSON -> throws INVALID_LOCAL_CONFIG (never swallowed).
+  const values = loadLocalValues({ env, configPath, required: false });
+  const raw = values?.paths?.video_library;
+  if (typeof raw === 'string' && raw.trim()) {
+    return resolve(expandHome(raw.trim(), env));
+  }
+  return null;
 }
 
 export function readRecipes(libDir) {

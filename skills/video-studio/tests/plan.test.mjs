@@ -151,3 +151,23 @@ test('SC5 plan computes exact hand-calculated risk scores, marks top 3 samples, 
     tmp.cleanup();
   }
 });
+
+test('P1-2 regression: plan fails loudly on corrupt local-values.json instead of silently returning empty recipes', () => {
+  const tmp = createTempEnv('vs-plan-corrupt-cfg-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+    const badCfg = join(tmp.root, 'local-values.json');
+    writeFileSync(badCfg, '{corrupt json', 'utf8');
+
+    const env = { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: badCfg };
+    delete env.VIDEO_STUDIO_LIB_DIR;
+    const res = runVs(['plan', '--film', filmDir, '--json'], env);
+    assert.equal(res.status, 1);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.ok, false);
+    assert.equal(parsed.code, 'INVALID_LOCAL_CONFIG');
+  } finally {
+    tmp.cleanup();
+  }
+});

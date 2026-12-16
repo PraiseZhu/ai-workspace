@@ -1,6 +1,6 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { readOrders } from './audit.mjs';
+import { ordersFilePath, readOrders } from './audit.mjs';
 import { findShot, readFilm, readJsonFile, readShots } from './film.mjs';
 import { EXIT_CODES, SKILL_ROOT, VsError } from './paths.mjs';
 
@@ -99,19 +99,25 @@ export function resolveFilmVideoModels(film) {
   return { approvedModel: approved, fallbackModel: fallback };
 }
 
+function parseIsoTimestampMs(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const ms = Date.parse(raw.trim());
+  return Number.isFinite(ms) ? ms : null;
+}
+
 /**
- * Detect whether the shot's latest video order explicitly failed on MiniMax H3
- * (service error / generation rejection). Explicit H3 failure triggers direct
- * fallback to Seedance 2.5 without counting toward repair attempts.
+ * Detect whether the shot's latest video event in orders.jsonl is an explicit MiniMax H3
+ * failure (service error / generation rejection), with no subsequent video order, collect,
+ * import, or render superseding it.
  */
 export function detectExplicitH3Failure(orders, shotId) {
-  const videoOrders = [];
+  const videoEvents = [];
   const orderById = new Map();
   const statusById = new Map();
 
   for (const rec of orders) {
     if (rec.type === 'order' && rec.shot === shotId && rec.step === 'video') {
-      videoOrders.push(rec);
+      videoEvents.push({ kind: 'order', record: rec });
       if (rec.order_id) {
         orderById.set(rec.order_id, rec);
         statusById.set(rec.order_id, { state: 'pending', record: rec });
@@ -120,27 +126,74 @@ export function detectExplicitH3Failure(orders, shotId) {
       statusById.set(rec.order_id, { state: 'collected', record: rec });
     } else if (rec.type === 'fail' && rec.order_id && orderById.has(rec.order_id)) {
       statusById.set(rec.order_id, { state: 'failed', record: rec });
+    } else if (
+      rec.shot === shotId &&
+      (rec.source === 'import' || rec.source === 'render') &&
+      (rec.step === 'video' || rec.step === 'render')
+    ) {
+      videoEvents.push({ kind: rec.source, record: rec });
     }
   }
 
-  if (videoOrders.length === 0) return null;
-  const latestOrder = videoOrders[videoOrders.length - 1];
+  if (videoEvents.length === 0) return null;
+  const latestEvent = videoEvents[videoEvents.length - 1];
+  if (latestEvent.kind !== 'order') return null;
+
+  const latestOrder = latestEvent.record;
   const latestStatus = statusById.get(latestOrder.order_id);
   const model = String(latestOrder.video_model || '').trim().toLowerCase();
 
   if (latestStatus?.state === 'failed' && model === DEFAULT_APPROVED_VIDEO_MODEL) {
     const reason = String(latestStatus.record.reason || '').trim();
     if (reason && !/unknown|不明|超时未知/i.test(reason)) {
+      const version = Number(latestOrder.version);
       return {
         order_id: latestOrder.order_id,
+        version: Number.isInteger(version) && version > 0 ? version : null,
         failed_model: model,
         fallback_model: DEFAULT_FALLBACK_VIDEO_MODEL,
         reason,
+        failed_at: latestStatus.record.failed_at || latestOrder.created_at || null,
         counts_as_repair: false,
       };
     }
   }
   return null;
+}
+
+function isVideoReportNewerThanH3Fail(report, h3Fail, filmDir) {
+  if (!report || report.data?.kind !== 'video') return false;
+  if (report.data?.order_id && h3Fail.order_id && report.data.order_id !== h3Fail.order_id) {
+    // Explicit different order_id on report: compare timestamps/version below
+  }
+
+  const reportTs = parseIsoTimestampMs(
+    report.data?.created_at || report.data?.checked_at || report.data?.timestamp,
+  );
+  const failTs = parseIsoTimestampMs(h3Fail.failed_at);
+  if (reportTs !== null && failTs !== null) {
+    return reportTs > failTs;
+  }
+
+  if (h3Fail.version !== null && Number.isInteger(report.attempt)) {
+    if (h3Fail.version > report.attempt) return false;
+    if (report.attempt > h3Fail.version) return true;
+  }
+
+  // Compare filesystem mtime when explicit timestamps are absent
+  try {
+    const ordersPath = ordersFilePath(filmDir);
+    if (existsSync(ordersPath) && existsSync(report.path)) {
+      const reportMtime = statSync(report.path).mtimeMs;
+      const ordersMtime = failTs ?? statSync(ordersPath).mtimeMs;
+      if (ordersMtime > reportMtime + 1) return false;
+      if (reportMtime > ordersMtime + 1) return true;
+    }
+  } catch {
+    // ignore stat error and fall through
+  }
+
+  return false;
 }
 
 /**
@@ -360,8 +413,9 @@ export function planRepair(filmDir, shotId, { reportPath, configPath } = {}) {
   if (reportPath) {
     const absReport = resolve(reportPath);
     const data = readJsonFile(absReport, '验片报告 report.json');
+    const matched = reports.find((r) => r.path === absReport);
     targetReport = {
-      attempt: Number(data.attempt) || reports.length + 1,
+      attempt: Number(data.attempt) || matched?.attempt || reports.length + 1,
       path: absReport,
       data,
     };
@@ -369,13 +423,11 @@ export function planRepair(filmDir, shotId, { reportPath, configPath } = {}) {
     targetReport = reports[reports.length - 1];
   }
 
-  // Check explicit H3 failure when latest video order failed without a newer video QC report
-  const h3Fail = detectExplicitH3Failure(orders, shotId);
+  // When --report is not explicitly pinned, check if an unhandled explicit H3 failure
+  // is newer than any existing video QC report.
+  const h3Fail = reportPath ? null : detectExplicitH3Failure(orders, shotId);
   const hasVideoReportAfterFail =
-    targetReport &&
-    targetReport.data?.kind === 'video' &&
-    Array.isArray(targetReport.data?.defects) &&
-    targetReport.data.defects.length > 0;
+    h3Fail !== null && isVideoReportNewerThanH3Fail(targetReport, h3Fail, dir);
 
   if (h3Fail && !hasVideoReportAfterFail) {
     const action = selectRepairAction({

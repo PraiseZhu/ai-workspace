@@ -151,3 +151,44 @@ test('SC6 learn record appends a structured recipe line to data/recipes.jsonl wi
     tmp.cleanup();
   }
 });
+
+test('P2-1 regression: Mode A shot passing keyframe v1 and video v2 on first try records attempts=1 and first_pass=true', () => {
+  const tmp = createTempEnv('vs-learn-p2-1-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    const libDir = join(tmp.root, 'lib');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+    mkdirSync(libDir, { recursive: true });
+
+    // One keyframe order + one video order
+    writeFileSync(
+      join(filmDir, 'orders.jsonl'),
+      [
+        JSON.stringify({ type: 'order', order_id: 'kf-1', service: 'mivo', shot: 'S06', version: 1, step: 'keyframe', maker_model: 'sunburst-v1' }),
+        JSON.stringify({ type: 'order', order_id: 'vid-1', service: 'mivo', shot: 'S06', version: 1, step: 'video', maker_model: 'video-make', video_model: 'minimax-h3', duration_sec: 5 }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    // Keyframe v1 pass + Video v2 pass, zero defects
+    mkdirSync(join(filmDir, 'qc', 'S06', 'v1'), { recursive: true });
+    mkdirSync(join(filmDir, 'qc', 'S06', 'v2'), { recursive: true });
+    writeFileSync(
+      join(filmDir, 'qc', 'S06', 'v1', 'report.json'),
+      JSON.stringify({ schema: 1, shot: 'S06', attempt: 1, kind: 'keyframe', result: 'pass', defects: [] }),
+    );
+    writeFileSync(
+      join(filmDir, 'qc', 'S06', 'v2', 'report.json'),
+      JSON.stringify({ schema: 1, shot: 'S06', attempt: 2, kind: 'video', result: 'pass', defects: [] }),
+    );
+
+    const res = runVs(['learn', 'record', '--film', filmDir, '--shot', 'S06', '--lib', libDir, '--json'], tmp.env);
+    assert.equal(res.status, 0, res.stderr);
+    const out = JSON.parse(res.stdout);
+    assert.equal(out.record.attempts, 1);
+    assert.equal(out.record.first_pass, true);
+    assert.deepEqual(out.record.defects, []);
+  } finally {
+    tmp.cleanup();
+  }
+});

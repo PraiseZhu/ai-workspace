@@ -7,6 +7,7 @@ Usage:
     python3 patch_opaque.py <orig> <warped> <output> '[[cx,cy,r],...]' [thr]
 """
 import json
+import os
 import sys
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
@@ -44,7 +45,7 @@ def patch_opaque(src_path, warp_path, out_path, rois, thr=28):
     m = m.filter(ImageFilter.GaussianBlur(2.5))
     m = ImageChops.multiply(m, roi)
 
-    mask_path = out_path.rsplit('.', 1)[0] + '_mask.png'
+    mask_path = os.path.splitext(out_path)[0] + '_mask.png'
     m.save(mask_path)
 
     blended = Image.composite(warp, src, m)

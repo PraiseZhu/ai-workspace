@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from
 import { dirname, join, resolve } from 'node:path';
 import { readOrders } from './audit.mjs';
 import { readFilm, readShots } from './film.mjs';
+import { expandHome, resolveVideoLibraryDir } from './paths.mjs';
 import { resolveOptionalLibraryDir } from './plan.mjs';
 import { listShotQcReports } from './repair.mjs';
 
@@ -98,7 +99,11 @@ export function computeMetrics(
   const film = readFilm(dir);
   const shots = readShots(dir);
   const orders = readOrders(dir);
-  const resolvedLib = resolveOptionalLibraryDir({ libDir, env, configPath });
+  const resolvedLib = write
+    ? libDir && String(libDir).trim()
+      ? resolve(expandHome(String(libDir).trim(), env))
+      : resolveVideoLibraryDir({ env, configPath })
+    : resolveOptionalLibraryDir({ libDir, env, configPath });
 
   const shotCount = shots.length;
   let keyframeFirstPass = 0;
