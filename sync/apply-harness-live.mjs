@@ -1247,7 +1247,8 @@ function linkPointsTo(linkPath, targetPath) {
  * fails the temp link is removed. Windows cannot rename a junction over another one, so there (and when `linkPath`
  * is absent or a real dir) the old entry is moved aside first, as installTaskWorkflowLink does, and moved back when
  * the new link cannot be made. A failure returns `kept` with `error` and `linkPath` resolves to what it did before;
- * a real dir that was replaced stays as `backupPath`. `symlink` and `rename` are injectable for tests.
+ * only when moving the old entry back also fails is the result `error`, naming `backupPath` for a manual restore.
+ * Nothing here throws. A real dir that was replaced stays as `backupPath`. `symlink` and `rename` are injectable.
  */
 export function retargetDirLink(
   targetPath,
@@ -1270,14 +1271,29 @@ export function retargetDirLink(
     }
     return { action: 'linked', linkPath, targetPath, atomic: true };
   }
-  mkdirSync(dirname(linkPath), { recursive: true });
   const realDir = Boolean(st?.isDirectory() && !st.isSymbolicLink());
   const aside = !st ? null : realDir ? nextNonCollidingBackupPath(linkPath) : `${linkPath}.prev-${process.pid}-${randomBytes(3).toString('hex')}`;
-  if (aside) rename(linkPath, aside);
+  try {
+    mkdirSync(dirname(linkPath), { recursive: true });
+    if (aside) rename(linkPath, aside);
+  } catch (err) {
+    // Nothing was moved: the old link is exactly where it was.
+    return kept(err);
+  }
   try {
     symlink(targetPath, linkPath, platform === 'win32' ? 'junction' : undefined);
   } catch (err) {
-    if (aside && !lstatSync(linkPath, { throwIfNoEntry: false })) rename(aside, linkPath);
+    if (aside && !lstatSync(linkPath, { throwIfNoEntry: false })) {
+      try {
+        rename(aside, linkPath);
+      } catch (restoreErr) {
+        return {
+          action: 'error', linkPath, targetPath, backupPath: aside,
+          error: `could not link ${linkPath} -> ${targetPath} (${err?.code || err?.message}) and could not move the old link back `
+            + `(${restoreErr?.code || restoreErr?.message}); ${linkPath} is missing, restore it by hand from ${aside}`,
+        };
+      }
+    }
     return kept(err);
   }
   if (realDir) return { action: 'linked', linkPath, targetPath, backupPath: aside };
@@ -1403,7 +1419,8 @@ export function installSkills({
   skillsSource = 'repo',
   skillsRepoRoot,
   reviewPrRepoDir,
-  symlink, // test hook: how links under installed/ and claude-active are made (see retargetDirLink)
+  symlink, // test hooks: how links under installed/ and claude-active are made and moved (see retargetDirLink)
+  rename,
 }) {
   const links = [];
   const skillsRoot = join(aiAgentDir, ...SKILLS_DIR_REL);
@@ -1441,10 +1458,10 @@ export function installSkills({
       report.errors.push('legacy skills dir missing; kept the current install');
       return result;
     }
-    const active = retargetDirLink(legacySkillsDir, claudeActiveLink, { platform, dryRun, symlink });
+    const active = retargetDirLink(legacySkillsDir, claudeActiveLink, { platform, dryRun, symlink, rename });
     links.push(active);
-    if (active.action === 'kept') {
-      report.errors.push(`${active.error}; kept the current install`);
+    if (active.action === 'kept' || active.action === 'error') {
+      report.errors.push(active.action === 'kept' ? `${active.error}; kept the current install` : active.error);
       return result;
     }
     links.push(ensureSymlinkOrCopy(claudeActiveLink, claudeSkillsLink, { platform, isDir: true, dryRun, backupRealDir: true }));
@@ -1531,9 +1548,10 @@ export function installSkills({
       report.errors.push(`installed/${name} is a real directory; left in place`);
       continue;
     }
-    const linked = retargetDirLink(target, linkPath, { platform, dryRun, symlink });
+    const linked = retargetDirLink(target, linkPath, { platform, dryRun, symlink, rename });
     links.push(linked);
     if (linked.action === 'kept') report.errors.push(`installed/${name} not switched (${linked.error}); kept its current link`);
+    if (linked.action === 'error') report.errors.push(`installed/${name}: ${linked.error}`);
   }
   // Prune links to repo skills that no longer exist; local installs (other targets) are left alone.
   if (existsSync(installedDir)) {
@@ -1554,10 +1572,10 @@ export function installSkills({
   }
   const active = dryRun && !existsSync(installedDir)
     ? { action: 'would-link', linkPath: claudeActiveLink, targetPath: installedDir }
-    : retargetDirLink(installedDir, claudeActiveLink, { platform, dryRun, symlink });
+    : retargetDirLink(installedDir, claudeActiveLink, { platform, dryRun, symlink, rename });
   links.push(active);
-  if (active.action === 'kept') {
-    report.errors.push(`${active.error}; kept the current install`);
+  if (active.action === 'kept' || active.action === 'error') {
+    report.errors.push(active.action === 'kept' ? `${active.error}; kept the current install` : active.error);
     return result;
   }
   links.push(ensureSymlinkOrCopy(claudeActiveLink, claudeSkillsLink, { platform, isDir: true, dryRun, backupRealDir: true }));

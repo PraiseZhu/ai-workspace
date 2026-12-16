@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -1251,6 +1251,64 @@ test('SC2: a failed switch of installed/review-pr keeps its current link on POSI
     installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform });
     assert.equal(readFileSync(join(f.claudeDir, 'skills/review-pr/SKILL.md'), 'utf8'), 'review-pr from Review-PR\n', platform);
   }
+});
+
+test('retargetDirLink on Windows: moving the old junction aside fails -> kept, nothing moved, no throw', (context) => {
+  const f = makeSkillsFixture(context);
+  const lockedRename = (from, to) => {
+    if (from === f.claudeActive) throw Object.assign(new Error('simulated'), { code: 'EPERM' });
+    return renameSync(from, to);
+  };
+  const res = installSkills({
+    aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'win32', rename: lockedRename,
+  });
+  assert.equal(res.report.errors.length, 1);
+  assert.match(res.report.errors[0], /could not link .*claude-active .*\(EPERM\); kept the current install/);
+  assert.equal(readlinkSync(f.claudeActive), join(f.legacyRepo, 'skills'));
+  assert.equal(readFileSync(join(f.claudeDir, 'skills/alpha/SKILL.md'), 'utf8'), 'alpha old\n');
+  assert.deepEqual(readdirSync(dirname(f.claudeActive)).filter((n) => n.startsWith('claude-active.')), []);
+});
+
+test('retargetDirLink on Windows: link fails and moving back fails -> error naming the backup, no throw', (context) => {
+  const root = mkdtempSync(join(tmpdir(), 'retarget-restore-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'old'));
+  mkdirSync(join(root, 'new'));
+  const link = join(root, 'active');
+  symlinkSync(join(root, 'old'), link);
+  let moves = 0;
+  const res = retargetDirLink(join(root, 'new'), link, {
+    platform: 'win32',
+    symlink: () => { throw Object.assign(new Error('simulated'), { code: 'EPERM' }); },
+    rename: (from, to) => {
+      moves += 1;
+      if (moves > 1) throw Object.assign(new Error('simulated'), { code: 'EBUSY' });
+      return renameSync(from, to);
+    },
+  });
+  assert.equal(res.action, 'error');
+  assert.match(res.backupPath, /active\.prev-/);
+  assert.equal(readlinkSync(res.backupPath), join(root, 'old'), 'the old link is kept at the backup path');
+  assert.ok(res.error.includes(res.backupPath));
+  assert.match(res.error, /\(EPERM\) and could not move the old link back \(EBUSY\); .* is missing, restore it by hand from /);
+
+  // Through installSkills the round reports it instead of crashing.
+  const f = makeSkillsFixture(context);
+  let n = 0;
+  const out = installSkills({
+    aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'win32',
+    symlink: (target, path, type) => {
+      if (path.endsWith('claude-active')) throw Object.assign(new Error('simulated'), { code: 'EPERM' });
+      return symlinkSync(target, path, type);
+    },
+    rename: (from, to) => {
+      if (to === f.claudeActive && (n += 1)) throw Object.assign(new Error('simulated'), { code: 'EBUSY' });
+      return renameSync(from, to);
+    },
+  });
+  assert.equal(out.report.errors.length, 1);
+  assert.match(out.report.errors[0], /restore it by hand from .*claude-active\.prev-/);
+  assert.equal(n, 1);
 });
 
 test('retargetDirLink: on POSIX a failed rename removes the temp link and keeps the old one', (context) => {
