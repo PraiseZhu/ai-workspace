@@ -1276,10 +1276,26 @@ function trackedSkillNames(repoDir) {
   return new Set(files.map((p) => p.split('/')[1]).filter(Boolean));
 }
 
+/** Paths (relative to repoDir) that this repo's ignore rules do NOT cover; null when git cannot tell. */
+function notIgnoredPaths(repoDir, rels) {
+  if (rels.length === 0) return [];
+  const r = spawnSync('git', ['-C', repoDir, 'check-ignore', '--no-index', '-z', '--stdin'], {
+    encoding: 'utf8',
+    input: rels.join('\0') + '\0',
+    timeout: 20_000,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  if (r.status !== 0 && r.status !== 1) return null;
+  const ignored = new Set(r.stdout.split('\0').filter(Boolean));
+  return rels.filter((rel) => !ignored.has(rel));
+}
+
 /**
  * Copy machine-local runtime files (untracked or git-ignored, e.g. pr-merge/partner.json, wewrite/config.yaml) from
  * the old skills checkout into the same place in the new one. Copies only what is missing, never overwrites, and
  * leaves the old checkout untouched so a switch back finds everything where it was.
+ * Copies nothing unless every path is covered by the new repo's ignore rules: an unignored copy would leave the live
+ * checkout dirty, and the fleet sync skips dirty checkouts from then on.
  */
 export function migrateSkillRuntimeState({ legacyRepoDir, newSkillsDir, managedNames, dryRun = false }) {
   const out = { copied: [], kept: [], skipped: [], error: '' };
@@ -1288,6 +1304,7 @@ export function migrateSkillRuntimeState({ legacyRepoDir, newSkillsDir, managedN
     out.error = 'git ls-files failed in the old skills checkout';
     return out;
   }
+  const toCopy = [];
   for (const raw of entries) {
     const rel = raw.replace(/\/$/, '');
     const parts = rel.split('/');
@@ -1297,15 +1314,28 @@ export function migrateSkillRuntimeState({ legacyRepoDir, newSkillsDir, managedN
       out.skipped.push(rel);
       continue;
     }
-    const src = join(legacyRepoDir, ...parts);
     const dst = join(newSkillsDir, ...parts.slice(1));
     if (lstatSync(dst, { throwIfNoEntry: false })) {
       out.kept.push(rel);
       continue;
     }
+    // Directory-only ignore rules (`runs/`) need the trailing slash; the path does not exist in the new checkout yet.
+    const isDir = lstatSync(join(legacyRepoDir, ...parts), { throwIfNoEntry: false })?.isDirectory() === true;
+    toCopy.push({ rel, parts, dst, probe: isDir ? `${rel}/` : rel });
+  }
+  const unignored = notIgnoredPaths(dirname(newSkillsDir), toCopy.map((item) => item.probe));
+  if (unignored === null) {
+    out.error = 'git check-ignore failed in the new checkout';
+    return out;
+  }
+  if (unignored.length) {
+    out.error = `not covered by the new repo's ignore rules: ${unignored.join(', ')}`;
+    return out;
+  }
+  for (const { rel, parts, dst } of toCopy) {
     if (!dryRun) {
       mkdirSync(dirname(dst), { recursive: true });
-      cpSync(src, dst, { recursive: true, verbatimSymlinks: true, errorOnExist: false, force: false });
+      cpSync(join(legacyRepoDir, ...parts), dst, { recursive: true, verbatimSymlinks: true, errorOnExist: false, force: false });
     }
     out.copied.push(rel);
   }

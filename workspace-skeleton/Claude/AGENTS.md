@@ -80,7 +80,7 @@
 |------|------|------|
 | `m4-pro` Cindy 伙伴「工作台同步管家」（每日 06:30 / 18:30） | 三段式（采集 → 对账与备份 → 分发）同步全部 5 台个人设备（4 台 Mac + Windows PC，不含 Linux 网关）：对齐 `Project ClaudeHome`、`Review-pr` 与所有干净 `main` 工程仓（`ff-only`）、把 `m4-pro` 的本机配置主份按键合并到各机、同步非 Git 治理文档与 4 台 Mac 的 `Obsidian` 笔记库、无损装配四个 Harness 隐藏目录配置（保留各机本地密钥与会话不动） | 单机 5 秒连不通即跳过不卡死；脏工作树绝不覆盖；带 SHA-256 去重、180 天删除墓碑与防误删安全闸 |
 | `workspace-root-guard.js` PreToolUse hook | 拦截顶层非 allowlist 创建 | regex 不识别 `~/` 简写，命令里用绝对路径；运行时版本在 `~/.claude/scripts/hooks/`，与 `Project ClaudeHome/claude/scripts/hooks/` 对齐 |
-| `workspace-triad-align.mjs`（扫地僧早班子检查） | 检查 `projects/` 顶层目录卫生、公共规则文件一致性及核心工具仓（`Review-pr`、`project-skills`、`ai-workspace`、`Vigil`、`lethe`）`ff-only` 状态 | 某台 SSH 不可达就跳过，不算整轮失败；dirty 仓只报不覆盖 |
+| `workspace-triad-align.mjs`（扫地僧早班子检查） | 检查 `projects/` 顶层目录卫生、公共规则文件一致性及核心工具仓（`Review-pr`、`ai-workspace`、`Vigil`、`lethe`）`ff-only` 状态（脚本在仓外，还会顺带检查已归档的原技能仓，归档后该项只读、不影响结论） | 某台 SSH 不可达就跳过，不算整轮失败；dirty 仓只报不覆盖 |
 
 ## 5. 四个 Root 的关系
 

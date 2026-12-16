@@ -1050,6 +1050,8 @@ function writeSkill(dir, body = 'skill') {
 }
 
 /** A fake machine still on the old layout: claude-active -> Project Skills/skills, plus local installs. */
+const REPO_GITIGNORE = fileURLToPath(new URL('../.gitignore', import.meta.url));
+
 function makeSkillsFixture(context, { reviewPrClone = true } = {}) {
   const homeDir = mkdtempSync(join(tmpdir(), 'harness-skills-'));
   context.after(() => rmSync(homeDir, { recursive: true, force: true }));
@@ -1065,6 +1067,9 @@ function makeSkillsFixture(context, { reviewPrClone = true } = {}) {
   writeSkill(join(workbench, 'skills/alpha'), 'alpha new');
   writeSkill(join(workbench, 'skills/pr-merge'), 'pr-merge new');
   writeSkill(join(workbench, 'codex-skills/cc-x'), 'codex new');
+  // The live checkout is a git repo with this repo's real ignore rules (plus the fixture's own runtime dir).
+  writeFileSync(join(workbench, '.gitignore'), `${readFileSync(REPO_GITIGNORE, 'utf8')}\nskills/alpha/runs/\n`);
+  gitInitCommit(workbench);
 
   writeSkill(join(legacyRepo, 'skills/alpha'), 'alpha old');
   writeSkill(join(legacyRepo, 'skills/pr-merge'), 'pr-merge old');
@@ -1119,6 +1124,8 @@ test('SC1/SC2: skills switch to this repo, review-pr to the Review-PR clone, and
   assert.equal(existsSync(join(f.workbench, 'skills/alpha/runs/r1.json')), true);
   assert.equal(existsSync(join(f.workbench, 'skills/alpha/__pycache__')), false);
   assert.equal(execFileSync('git', ['-C', f.legacyRepo, 'status', '--porcelain', '--ignored'], { encoding: 'utf8' }), legacyBefore);
+  // The live checkout stays clean after the copy, so the fleet sync keeps fast-forwarding it.
+  assert.equal(execFileSync('git', ['-C', f.workbench, 'status', '--porcelain'], { encoding: 'utf8' }), '');
   // ~/.agents/skills: managed skills linked, a tool's real dir (hf-cli) never replaced.
   assert.equal(lstatSync(join(f.agentsSkillsDir, 'alpha')).isSymbolicLink(), true);
   assert.equal(lstatSync(join(f.agentsSkillsDir, 'hf-cli')).isSymbolicLink(), false);
@@ -1193,4 +1200,16 @@ test('SC2: a failed runtime-state migration (old checkout not a git repo) keeps 
   assert.match(res.report.errors.join('\n'), /runtime state not migrated/);
   assert.equal(readlinkSync(f.claudeActive), join(f.legacyRepo, 'skills'));
   assert.equal(readFileSync(join(f.claudeDir, 'skills/pr-merge/SKILL.md'), 'utf8'), 'pr-merge old\n');
+});
+
+test('SC2: runtime files the repo would not ignore are not copied and the machine keeps its current skills', (context) => {
+  const f = makeSkillsFixture(context);
+  // e.g. a wewrite-style symlink whose ignore rule only matches a directory (trailing slash) in the new repo.
+  writeFileSync(join(f.legacyRepo, 'skills/alpha/local-notes.md'), 'machine notes\n');
+  const res = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'linux' });
+  assert.equal(res.report.errors.length, 1);
+  assert.match(res.report.errors[0], /not covered by the new repo's ignore rules: skills\/alpha\/local-notes\.md/);
+  assert.equal(realOf(f.claudeActive), realOf(join(f.legacyRepo, 'skills')), 'claude-active must stay on the old checkout');
+  assert.equal(existsSync(join(f.workbench, 'skills/pr-merge/partner.json')), false, 'nothing is copied when any path is unignored');
+  assert.equal(execFileSync('git', ['-C', f.workbench, 'status', '--porcelain'], { encoding: 'utf8' }), '');
 });
