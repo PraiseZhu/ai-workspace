@@ -393,7 +393,7 @@ export function listGateFilesInDir(dirPath, gate) {
   const entries = readdirSync(dirPath, { withFileTypes: true });
   const matched = [];
   for (const entry of entries) {
-    if (!entry.isFile()) continue;
+    if (!entry.isFile() && !entry.isSymbolicLink()) continue;
     const m = APPROVAL_FILENAME_RE.exec(entry.name);
     if (!m) continue;
     if (m[1].toLowerCase() !== targetGate) continue;
@@ -405,7 +405,7 @@ export function listGateFilesInDir(dirPath, gate) {
       version,
     });
   }
-  matched.sort((a, b) => a.version - b.version || a.name.localeCompare(b.name));
+  matched.sort((a, b) => a.version - b.version || comparePosixPath(a.name, b.name));
   return matched;
 }
 
@@ -415,7 +415,7 @@ export function listAllApprovalFiles(filmDir) {
   const entries = readdirSync(approvalsDir, { withFileTypes: true });
   const out = [];
   for (const entry of entries) {
-    if (!entry.isFile()) continue;
+    if (!entry.isFile() && !entry.isSymbolicLink()) continue;
     const m = APPROVAL_FILENAME_RE.exec(entry.name);
     if (!m) continue;
     const gate = m[1].toLowerCase();
@@ -428,7 +428,7 @@ export function listAllApprovalFiles(filmDir) {
       version,
     });
   }
-  out.sort((a, b) => a.gate.localeCompare(b.gate) || a.version - b.version || a.name.localeCompare(b.name));
+  out.sort((a, b) => comparePosixPath(a.gate, b.gate) || a.version - b.version || comparePosixPath(a.name, b.name));
   return out;
 }
 
