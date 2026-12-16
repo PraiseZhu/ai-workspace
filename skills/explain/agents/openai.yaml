@@ -1,0 +1,5 @@
+interface:
+  display_name: "解释"
+  short_description: "解释，以及评估、调研、方案交付前，按输出阶梯改写成好懂的产出"
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,146 @@
+---
+name: build-accept
+description: BUILD 收到「批准执行 <总 issue>」时开 lead，收到看板派单「补格式」消息时按模板补齐 issue 正文，收到看板派单「补界面稿」消息时按档位出稿进演示站并写界面稿段，收到 lead 的总 issue 交接、用户点名、范围变更或事故卡住消息时处理，收到 Mivo main 变红事故消息时按手册判定偶发或推动修复，收到「[部署漂移]」提醒时按授权部署或攒起来一次问用户，收到总 issue 交接时逐条验收并回查本 run 自动化残留，收到存量扫描提醒时检查可验收的总 issue，修复员会话收到「批准执行对账：疏通」或「批准执行对账：上报」消息时按「会话看护」疏通或转发。
+---
+
+# BUILD 总 issue 验收
+
+四种 BUILD 消息的定义见下表。脚本收集事实并执行 GitHub 写入，BUILD 只验收总 issue，不处理子 PR 合并授权。
+
+| 前缀 | 处理方式 |
+|---|---|
+| `[批准执行] 交接验收` | 按总 issue 验收流程核对全部子 issue 和收尾证据 |
+| `[批准执行] 需要用户点名` | 汇总选项后向用户请求当次授权 |
+| `[批准执行] 改总 issue 范围` | 核对范围变更是否需要用户确认 |
+| `[批准执行] 事故或卡住` | 记录事故或阻塞，推动 lead 恢复 |
+
+## 开 lead
+
+1. 将用户给的号解析成 `owner/repo#号`，在 GitHub 确认为总 issue。开 lead 或直派独立执行会话前，先核对入口 issue（总 issue 含其样式/交互档子 issue）是否已有 PraiseZhu 的首行「确认 v<N>」评论而决策表（总 issue「决策」表）或「待定问题」的「已定」（子 issue / 独立 issue）还没记；有就先补一行「确认界面稿 v<N>（评论链接）」再派。
+2. 用 `list_machines` 按名字找 M3 MAX，取其 `deviceId`。用同一列表取 BUILD 的设备 ID，拼接当前会话 ID，得到 `deviceId::会话 id`。再在目标电脑用 `list_projects` 查目标仓已登记且未隐藏的项目路径（没有或 `hidden: true` 先 `create_project` 登记或恢复）。
+3. 向 `scripts/start.mjs` 提供总 issue、用户原话、`--device <M3 MAX 的 deviceId>`、BUILD 会话地址和 `--project <目标仓项目路径>`（换 lead 时另传 `--replace-lead <旧 lead 的 deviceId::sessionId>`）。总 issue 脚本自动读标题并生成 `lead-<总 issue 功能名>丨<MMDD>`。独立 issue 直接传 `--kind <界面|逻辑|混合>`，脚本按 GitHub 子 issue 数选择 direct 模式和执行路由，必要时用 `--name "<不超过 14 个字的中文短名>"` 重跑。总 issue 使用 `model_group: "praise-decide"`，独立 issue 使用 `praise-write-logic` 或 `praise-write-ui`。输出中的 `title` 与智能路由 `model_group: "praise-decide"` 在总 issue 模式下保持原协议。M3 MAX 离线或路由失败时按现有规则用 `--device local` 回退本机创建。按对应模式把 `title`、`device`、`project_path`、`message` 原样传入 `send_to_session`，不额外传 `agent_kind`、`model`、`provider_id` 或 `provider_device_id`，并按 `pin_action` 置顶。投递结果不明时先查会话是否已创建。
+4. 核对新建回执里的会话 ID 与 `project_path`（与请求的 `project_path` 不一致时按派发失败处理，先归档再重派）。随后按 `start.mjs` 输出的 `pin_action` 执行置顶（2026-12-08 用户定）：
+   - 换 lead（`pin_action.unpin_previous_lead` 非空）时，先调 `cindy_helper` 的 `unpin_sessions` 取消旧 lead 置顶（若 `<deviceId>` 是 BUILD 本机 `deviceId`，去掉 `<deviceId>::` 前缀传裸 `<sessionId>`；跨电脑传 `<deviceId>::<sessionId>`）；
+   - 再对新 lead 调 `cindy_helper` 的 `pin_sessions` 置顶，并用 `get_task_digest` 回读确认 `pinned === true`（跨电脑新建传 `<deviceId>::<sessionId>`；`--device local` 本机新建直接传裸 `target_session_id`，不拼本机 `deviceId::`）；
+   - 完成后等 lead 发回总 issue 交接或四种固定消息。
+
+## 看板派单来的批准执行
+
+1. **识别派单消息格式**：看板派单脚本（`scripts/dispatch.mjs` / 定时任务「BUILD · 看板派单 · M4 PRO」）发来的开工消息，首行是 `批准执行 <owner/repo#号>`，后面附下方常设授权原话（总 issue 与独立 issue 均适用）。
+2. **按常设授权直接派发**：总 issue 仍按上方「开 lead」步骤处理。独立 issue（标题不以 `[总]` 开头且 GitHub 子 issue 为 0）不再开 lead。按 `batch.mjs classify` 的执行类型选择 `praise-write-logic` 或 `praise-write-ui`，先在目标仓项目开一个执行会话，拿到回执的执行会话地址后，用 `charter.mjs parse-start` 和 `charter.mjs write` 将 `mode: "direct"` 章程写入 issue，把该地址写入 `lead_session`，再置顶执行会话。
+3. **章程写法与集成分支默认值**：调用 `scripts/start.mjs` 时，`--user-words`（写入章程的「用户原话」）原样填写下方常设授权原话。独立 issue 的 `mode` 是 `direct`，不改变合并门禁。`start.mjs` 为所有仓生成 `merge.bases: ["main"]`。新 Mivo 仓只有在明确的多人协作同一功能、需要先在独立分支整合完善时，才由 lead 在章程里显式加入 `integration/issue-<总 issue 号>`，不按子 issue 数量自动启用。
+4. **常设授权原话（2026-12-11 用户确认，逐字；2026-12-15 追加）**：
+
+> 看板上我本人建的、开着的、优先级 P0–P2、没挂 hold、没指派给别人的总 issue 和独立 issue，BUILD 不用再逐个问我，直接按批准执行开工，推进到总 issue 验收通过。同时推进几个不设上限，由阀门按机器、模型额度、合并口、代码重叠和验收排队的实际情况决定开不开新的。只限 PraiseZhu 和 xindong 名下的仓，不含 Mivo 旧仓和 makecindy/cindy。合并、部署照现有规则；跳过门禁、admin 合并、改 CI 仍要我当次点名。（2026-12-15 用户追加：P3 以后也自动开工）
+
+5. **仍要找用户的三类事**：常设授权不覆盖以下三类事，遇到时停下请用户当次点名：
+   - 跳过门禁
+   - admin 合并
+   - 改 CI
+6. **BUILD 自己开 issue 时写优先级**：BUILD 自己开总 issue 或独立 issue 时，同样在首行引用块下写一行 `优先级：P<0-3>（依据：…）`（规则见 `open-issue` 第 1 节与 PraiseZhu/vigil#62）。
+
+## 看板派单来的补格式
+
+看板派单发现其余候选条件都满足、只因 `batch.mjs status` 报「存在 invalid 项」被排除的 issue 时，会发来首行为 `补格式 <owner/repo#号>`、第二行起为 invalid 原因原文的消息。BUILD 收到后按以下步骤处理（不直接开 lead，补好后由下一轮看板派单正常派出）：
+
+1. **先存档原文**：先读取目标 issue 完整正文并存档原文（避免改写丢失用户原话、复现步骤与现场数据）。
+2. **核对目标仓当前 `main`，已修好则直接关闭**：按目标仓当前 `main` 核对 issue 描述的问题与代码位置。如果发现问题在目标仓已经修好，直接附证据（commit、代码位置或验证结果）关闭 issue，不再补格式。
+3. **按 `templates/task-issue-child.md` 改写正文**：对照 `~/AI-Agent/Claude/capabilities/source/templates/task-issue-child.md` 补齐缺失段与格式（目标、原因、范围、不做、依赖、界面与交互预期、验收标准、待定问题等；独立 issue 保留首行引用块与「优先级」行），**只补格式，不改问题本身**；代码文件路径与行号按目标仓当前 `main` 核对；总 issue 下有子 issue 报 invalid 时，针对对应的 invalid 子 issue 补齐。
+4. **缺只有用户知道的信息时写进「待定问题」，不自己编**：遇到缺少必须由用户确认的信息（如未定产品方案、外部账号或环境条件）时，如实写进「待定问题」段，不自己编造结论。
+5. **在「变更记录」写明改了什么**：在正文末尾的「变更记录」表写明补格式日期、具体改了什么以及原因。
+6. **用 `batch.mjs status --issue <号>` 确认不再是 invalid**：更新正文后运行 `node ~/.claude/skills/approve-exec/scripts/batch.mjs status --issue <owner/repo#号>`（总 issue 或独立 issue 均适用），确认输出不再存在 `invalid` 项；补齐后等待下一轮看板派单将其列为候选并派出。
+
+## 看板派单来的补界面稿
+
+看板派单发现其余候选条件都满足、但作者为 PraiseZhu 的样式或交互档未派出 issue（含总 issue 下缺稿子 issue）缺少「界面稿」段时，会发来首行为 `补界面稿 <owner/repo#号>`、第二行起为缺稿项说明的消息（24 小时内不重发；已有界面稿、等确认的不发消息，只进 10:00 汇总）。BUILD 收到后按以下步骤处理（不直接开 lead，出稿后等用户确认再由下一轮看板派单派出）：
+
+1. **读 issue 与档位**：读取目标 issue（总 issue 时核对消息列出的缺稿子 issue）的「界面与交互预期」第一行档位（样式 / 交互）、形态清单、流程清单及目标仓当前 `main` 代码。
+2. **出稿**：BUILD 自己出稿，或派一个界面执行会话出稿。按档位走：样式档出一页静态 HTML，交互档出可交互 demo；演示站只放 demo（目录须有 `index.html`），不放截图。
+3. **存进演示站**：用演示站命令把稿子存进 issue 稿位置（每次存新一版 `v<N>`，不覆盖旧版）并发布确认可打开。
+4. **写「界面稿」段**：在对应 issue 的「界面与交互预期」段后写入「界面稿」段（`当前版本：v<N> · https://<demo-site-host>/#/<owner>/<repo>/issue-<号>/v<N>`、`请确认：` 要点 1–5 条、`历史版本：` 如有），不改目标、范围与验收标准，并在「变更记录」写明补稿日期与原因。
+5. **告诉用户**：向用户附上当前版本链接和请确认要点，请用户在对应 issue 回复首行「确认 v<N>」；若用户在 Cindy 或微信里确认，由 BUILD 用 `PraiseZhu` 个人 `gh` 身份（不能用 `praisebuild[bot]` App 令牌，否则派单关卡与演示站均不认）按约定代贴：首行「确认 v<N>」，第二行「由 BUILD 代贴：用户 <YYYY-MM-DD HH:MM> 在 <渠道> 说「<原话>」」。开 lead 或直派前，如确认评论尚未记进决策表或「已定」，先补一行「确认界面稿 v<N>（评论链接）」。
+
+## 处理 lead 消息
+
+BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四种固定消息后，按消息范围处理；涉及 `admin`、跳过门禁、改 CI 或登录、建令牌、付费时，只向用户请求当次授权。lead 负责子 issue 的裁决、合并和执行会话回报，BUILD 只在总 issue 交接后验收整体结果。
+
+1. **核对 `[批准执行] 交接验收`**：确认对应入口 issue 章程由本 BUILD 发起，按验收总 issue流程核对全部子 issue、SC和收尾证据。
+2. **处理 `[批准执行] 需要用户点名`**：核对 lead 提供的问题、选项、推荐与依据，涉及 admin 合并、跳过门禁、改 CI、登录、建令牌或付费时向用户请求当次授权。
+3. **处理 `[批准执行] 改总 issue 范围`**：核对范围或验收标准变更，按任务 issue 规则记录用户决定并通知 lead。
+4. **处理 `[批准执行] 事故或卡住`**：记录事故或阻塞，核对恢复动作，必要时按开工步骤重建 lead，并在三行开工消息末尾附上修复要求。
+
+## 验收总 issue
+
+1. 收到交接或存量扫描提醒后，运行 `accept.mjs <总 issue>`（也接受 BUILD 开出的独立 issue，按无子 issue、PR 直接挂在根上收集事实）。读子 issue、漏挂子 issue（`unlinked_children`）、PR、交接评论和每条 SC。还有子 issue、漏挂子 issue 或关联 PR 打开时，记为未就绪，等待完成；`unlinked_children` 非空时提醒 lead 把这些漏挂的 issue 挂成总 issue 的 GitHub 子 issue。
+2. **回查本 run 自动化残留（2026-12-07 用户定，不计入不通过次数）**：核对运行报告和交接消息是否附有「自动化删除清单」（含 id + 名称 + 设备，或显式 0 条确认）；报告里没有删除清单就直接退回 lead 补齐，不运行 `--apply` 记不通过。再按运行报告里的会话 ID（lead 与全部执行会话）和本 run PR 链接，在 M3 MAX、M4 PRO 两台电脑各跑 `schedule_list`（`device=<对应 deviceId>`、`compact=true`、不按状态筛，含 `paused` / `expired`；按每个会话 ID 用 `targetSessionId` 查、按每个 PR 链接用 `query` 查；排除两条共用的「PR 推进 · 批准执行对账 · M3 MAX / M4 PRO」和 BUILD 会话自己的定时任务）。仍有残留就列出残留 id、名称和设备退回 lead 删除并回查，同样不计入不通过次数。
+3. 逐条核实证据，把判定写入 [结果 JSON](README.md#验收)。交接提供核查线索，BUILD 亲自判断达成条件。真机层（`cindy-mac`、`cindy-windows`、`cindy-linux`）只要 SC 原文未标明「证据：看画面」且证据来自自动化运行结果（如同步管家报告、送测脚本命令与退出码、`local-review` 的 e2e 证据等），在结果行补上 `"evidence_kind": "auto"` 和非空 `"evidence_source"` 按证据直接判「通过」或「不通过」；只有判据要人看画面的真机项和 `paid` 层记为待人工手测。需等上线后由 BUILD 自己核对的验收项（如观察期统计、等下一个总 issue 跑完，且不属 `paid` 或「看画面」），记为 `"result": "上线后核"`，该行必须同时提供非空 `check_at`（ISO 日期或日期时间）和 `check_how`（怎么核），缺了脚本会拒绝写入。
+4. **收尾清单与子 PR 事后核查（2026-12-12 起）**：结果 JSON 必须带 `"closeout_schema": 1` 和 `closeout`，从交接评论「收尾清单」段（`accept.mjs <总 issue>` 输出的 `closeout`）核对后填入：`residual_schedules`（本 run 残留定时任务数）和 `prs`（按 `owner/repo#PR号` 分，每个已合并子 PR 的 `deploy` 部署、`first_run` 首轮证据、`schedules_deleted` 删定时任务、`worktree_cleaned` 清工作树、`archived` 归档，各带 `target` 目标对象、`source` 来源、`checked_at` 查询时间，不需要的步骤写 `"status": "not_needed"`；`schedules_deleted` 的 `items` 每项 `{id, owner}`，`owner` 只能是章程 lead 会话、子 issue 派发过的执行会话或本 run 的子 PR）。`--apply` 时缺字段、缺来源、`residual_schedules > 0` 或删了白名单外的任务，脚本退出码 2 并列出缺哪步，退回 lead 补齐，不计不通过。脚本还逐个核对已合并子 PR：合并 head 要等于子 issue 最新 `verdict_pass`（direct 模式为 `prereview`）的 head，且该 head 上有写明「审查：通过」和「e2e：通过」的判定记录，不符记为「子 PR 核查」不通过项（lead 判漏了算总 issue 不通过）。旧格式结果（没有 `closeout_schema`）只返回迁移提示、退出码 3，不关闭，也不算一次不通过：把提示转给 lead 补收尾清单后重跑。
+5. 运行 `accept.mjs <总 issue> --apply <结果文件>`，检查结果和评论链接。重新验收时结论和证据都不变，就用上次结果原样提交（脚本按重试处理，不新发评论、不增加不通过次数）。子 PR 事后核查确实因历史方案或 PR 替代而与当前事实不符时，结果文件可加入 `audit_overrides`，每项写核查输出中列出的 `pr`、非空 `reason` 和非空 `evidence`。脚本只接受当前列出的核查项，改判内容原样写进验收评论并计入 `decision` 哈希，缺字段、重复项或未列出的 PR 会拒绝写入。通过时确认总 issue 已关闭。只剩「上线后核」（可与「通过」并存，不能有「不通过」「人工手测」）时，评论首行为 `[BUILD] 总 issue 验收 · 第 N 次：待上线后核`，总 issue 保持打开且不进用户手测汇总，脚本同时输出 `lead_cleanup`：BUILD 按 `lead_cleanup` 当场先取消 lead 置顶再归档 lead，并按规则自建核对安排；之后核完重跑 `--apply`（全「通过」即关单，核不过按「不通过」新建 lead）。待人工手测时把清单发给用户，等用户确认所有手测项后运行 `--manual-confirmed` 并确认已关闭（若该轮评论还含「上线后核」项，不能用 `--manual-confirmed` 直接关单，改用 `--apply` 重提）；若用户明确决定不做剩余手测直接关闭，运行 `accept.mjs <总 issue> --apply --waive-manual [--decision "<用户决定说明>"]` 免测关闭。总 issue 关闭或结论为「待上线后核」后按 `lead_cleanup` 执行收尾：先取消 lead 置顶，再归档 lead；归档流程会跳过置顶的会话。
+6. 不通过时，有章程中的 `lead_session` 时直接把输出的修复要求发给它；direct 模式发给执行会话的 `lead_session`，总 issue 模式发给 lead。章程没有 `lead_session`、会话已归档、找不到或设备离线时，按开工步骤新建 lead（走同一个 `scripts/start.mjs`，同样原样传入 `title` 与 `--project`），并在三行开工消息末尾附上 `accept.mjs` 输出的修复要求，保留轮次、未通过 SC、证据和后续动作。第 3 次不通过时停下找用户，带上未通过的 SC 和证据。
+
+## 扫描存量
+
+运行 `scan.mjs`，把返回的每条消息交给 BUILD。脚本每轮最多输出 3 个候选，无候选时返回空列表。总 issue 只在两种情况提醒：① 有比最新 BUILD 验收更新的交接评论（`[BUILD] 存量扫描待验收 …`）；② 子 issue 全关超过 24 小时、没有交接、章程 `lead_session` 已归档或找不到或离线（`[BUILD] 存量扫描 lead 失联 …`）。最新结论已是第 3 次不通过时不提醒。lead 状态由跑扫描的任务提供：脚本在 stderr 列出 `[scan] 需核实 lead <总 issue>：<会话地址>`，用 `get_task_digest` 查这些会话后写成 `{"<会话地址>": "online|offline|archived|not_found"}`，再用 `scan.mjs --lead-status <文件>` 重跑；状态未知时不提醒。
+
+## 手测每日汇总
+
+运行 `node skills/build-accept/scripts/manual-digest.mjs`，扫描所有开着且最新 BUILD 验收结论为「待人工手测」的总 issue，并汇总作者为 PraiseZhu、尚未派出的样式/交互档界面稿状态，输出三节文本（待手测含总 issue 链接、验收评论链接及各自未勾的验收项；「等你确认的界面稿」含编号、标题、当前版本链接与请确认要点；「BUILD 在补稿」列缺界面稿项），供每天 10:00（Asia/Shanghai）的定时汇总提醒使用。最新结论为「待上线后核」的总 issue 不列入本汇总；待手测、「等你确认的界面稿」和「BUILD 在补稿」都为空时脚本输出为空（0 字节），定时任务据此不发提醒。
+
+## 会话看护
+
+不再设常驻修复员会话：每次疏通或跨机上报，由本机对账任务（`modelGroup` 配 `praise-small-logic`、`workingDir` 为技能仓项目目录）按需新建一个一次性静默修复员会话按本节执行（仅部署过渡期设了 `APPROVE_EXEC_FIXER_SESSION` 时发给既有会话）。每次新开的修复员会话只办消息点名的这一件，办完后最后一条回复的最后一行单独写 `【已收尾】`（本轮正常结束后由宿主按静默派发自动归档）。修复员只在收到对账脚本 `reconcile-tick.py` 发来的两种消息时干活，消息格式以该脚本为准：
+
+- 首行 `批准执行对账：疏通 <目标地址>`，后面固定 7 行：`ref：…`、`动作：…`、`角色：lead|owner`、`上一层：<地址|无>`、`派工路由：praise-decide|无`、`首次叫醒：<UTC ISO>`、`原因：…`（按需新建的消息末尾会附一行 `做法：…`）。
+- 首行 `批准执行对账：上报 <上一层地址>`，第 2 行起是要转发的完整正文。
+
+其他消息一律不处理，只回一句「不是对账点名的消息，不处理」。每条消息只处理首行点名的那一个地址，处理完后最后一条回复的最后一行单独写 `【已收尾】` 并结束本轮。修复员不建定时任务，不跑全量名单；`watch-list.mjs` 只留给人手动巡检。
+
+**修复员不做的事**：不验收、不合并、不关 issue、不改配置（不改路由定义、章程和 GitHub 插件的跟进模型设置）、不回答问题、不代 lead 或 BUILD 拍板；不调用 GitHub（不用 `gh`、不用 GitHub 插件），需要的事实只取对账消息里给的内容。修复员绝不取消正在跑的一轮、不删除或清空排队消息、不归档或删除会话，只做设回路由、恢复、重试、插话和转发；绝不把会话切到派工路由以外的模型；绝不对消息没点名的会话动手。
+
+**地址换算（调用任何会话工具前先做）**：对账消息里的地址对本机会话也写成 `<本机 deviceId>::<会话 id>`，而本机地址带本机前缀时 `get_task_digest` 等工具会返回 `REMOTE_UNAVAILABLE`（读不到）。所以修复员对任何地址调 `get_task_digest`、`list_session_queue`、`set_session_runtime`、`control_session`、`steer_session`、`send_to_session`、`move_session_queued_message` 前，先换算一次：本机 deviceId 用 `list_machines` 取 `isSelf` 为真那台的 `deviceId`（同「开 lead」第 2、4 步）；地址前缀是本机 deviceId 就去掉 `<deviceId>::`、传裸会话 id；前缀是别台电脑就保留 `deviceId::会话 id` 原样传；本来就是裸 id 的照传。下文「填目标地址」「发给上一层」都指换算后的值；记录里的「设备」仍按消息里的原地址记。
+
+1. **疏通：读状态**：对目标地址用 `get_task_digest`（`session_id` 填按「地址换算」换算后的目标地址：本机传裸会话 id，跨电脑传 `deviceId::sessionId`）读状态，需要排队内容时再用 `list_session_queue`。读不到时（设备离线、会话已归档或删除、能力缺失）记录失败，按第 4 步上报，不换其他途径猜测。
+2. **疏通：按 ①②③④⑤ 顺序，只做第一条命中的**：
+   - ① **被切到额度用尽的模型，且有排队**（`phase` 为 `usage-limit`，或 `last_route_change` 把会话切到了额度用尽的模型，同时 `queued_count > 0`）：先 `set_session_runtime`（`model_group: null`，`expected_generation` 取 digest 的 `runtime_generation`），再重新读 generation，用 `set_session_runtime` 把 `model_group` 设回派工路由。派工路由先取消息的 `派工路由` 行；为 `无` 时取 `last_route_change` 的旧路线，且必须是 `praise-` 开头的派工路由；两处都拿不到就不设、不猜模型，记录失败并上报。设回后用 `send_to_session` 发一条消息说明刚才的恢复，用 `move_session_queued_message` 把它移到队首（位置 0），再 `control_session` 的 `retry`。
+   - ② **`idle` 且有 `consuming=false` 的 Orca 报告超过 30 分钟**：用 `send_to_session` 发一条消息，点明是哪个 Worker 的报告、何时送达，再移到队首，然后 `retry`。
+   - ③ **`phase=errored`**：`control_session` 的 `retry`。
+   - ④ **队列暂停且有排队**（`queue_paused` 为 `true`，同时 `queued_count > 0`）：`control_session` 的 `resume`，再读一次 digest，确认 `queue_paused` 变回 `false`。
+   - ⑤ **一轮在跑超过 30 分钟且有排队**（`phase=running`、`elapsed_minutes > 30`，同时 `queued_count > 0`）：用 `steer_session` 插一句「先把当前这一步收尾，再处理排队消息」，不停这一轮。
+   - 五条都不满足：不发任何消息，只记录「无可疏通」。
+3. **上报：原样转发**：把消息第 2 行起的正文原样用 `send_to_session` 发给首行点名的上一层地址，不改字、不加话，不读目标状态。
+4. **疏通不了只往上报一层**：疏通时读状态失败、动作回执失败或拿不到派工路由，就发给消息里的 `上一层`；`上一层` 为 `无` 时只记录。首行按上一层是谁来定：
+   - **上一层是 lead**（`角色：owner`，且对 `上一层` 地址（按「地址换算」换算后）用 `get_task_digest` 读到的 `title` 以 `lead-` 开头；lead 标题统一为 `lead-<总 issue 功能名>丨<MMDD>`）：首行 `批准执行对账：<ref> wake_lead`，第二行写 `修复员疏通失败：<目标地址>`、依据和失败原因。
+   - **上一层是 BUILD**（`角色：lead`；或 direct 模式的 `角色：owner`，这时 `上一层` 是 BUILD 的地址，读到的 `title` 不以 `lead-` 开头）：首行 `[批准执行] 事故或卡住`，第二行写 `ref`、目标地址、依据和失败原因。
+   - `角色：owner` 时对 `上一层` 只读这一次 `get_task_digest`、只看 `title`，不对它做别的动作；读不到时只记录「上一层读不到」，不发消息，之后仍到期的升级由对账脚本自己做。
+   「无可疏通」不上报，之后仍到期的升级由对账脚本自己做。
+5. **幂等与记录**：每条消息处理完，在修复员会话自己的回复里记一行：`key`、地址、设备（地址带 `deviceId::` 时取前半段，裸 id 记本机）、原路由、依据（digest 里触发处理的字段和值）、做了什么和回执，不写 Cindy 记忆、不写 GitHub。疏通的 `key` 取 `疏通|<目标地址>|<ref>|<动作>|<首次叫醒>`，上报的 `key` 取 `上报|<上一层地址>|<正文>`。同一 `key` 已经处理过就不再处理；同一条失败只上报一次。能力缺失、跨设备不可控、会话已归档或路由不可用时，只记录失败并按第 4 步上报，不猜模型，不换路由。
+
+## 收到 Mivo main 变红
+
+合并伙伴或 vigil 兜底巡检发来首行为 `[事故] Mivo main 变红 <8 位提交号>`（或 `[事故] Mivo nightly 变红 <8 位提交号>`、`[事故] Mivo main 已转绿 <8 位提交号>`）的消息时，BUILD 按本节处理（`nightly` 变红只通知、不暂停合并，同样先去重再判偶发或真坏）。脚本只收事实、重跑失败作业和生成草稿，不自动开 issue、不自动派会话、不自动发群。
+
+1. **先跑 `facts` 去重并收事实**：从消息读取运行号和尝试号，运行 `node ~/.claude/skills/build-accept/scripts/main-red.mjs facts <运行号> --attempt <尝试号>`（读用 Praise QA，记录落在 `~/.claude/state/build-accept/main-red.json`）。输出里 `duplicate` 为 `true` 时，说明同一「运行号 + 尝试号」已处理过，直接结束、不重复处理。
+2. **偶发（`flaky: true`）**：运行 `node ~/.claude/skills/build-accept/scripts/main-red.mjs rerun <运行号>` 用 Praise QA 重跑失败作业一次（只调 `rerun-failed-jobs`，同一运行号 7 天内最多重跑 1 次，不重跑成功作业）。重跑转绿后，在「Mivo插件开发」群合并伙伴那条暂停通知下，用 `node ~/.claude/skills/build-accept/scripts/main-red.mjs draft <运行号> --kind flaky` 生成草稿并回帖说明「和代码无关、已重跑」，不开修复 PR。同一类偶发 7 天内出现第 2 次（`same_signature_count_7d >= 2` 或 `rerun` 拒绝并提示「同类偶发 7 天内第 2 次，按手册开根治 issue」）时，在 Mivo 新仓（`xindong/cindy-mivo-plugin`）开根治 issue（先例 `#119` → PR `#120`）。
+3. **真坏（`flaky: false`）**：
+   - 在 Mivo 新仓（`xindong/cindy-mivo-plugin`）开 P0 独立 issue（首行引用块下写 `优先级：P0（依据：main 检查变红阻塞合并）`，并把下方修复派单模板写进正文）；
+   - 按「看板派单来的批准执行」的 direct 模式派修复执行会话（`scripts/start.mjs` 传入 `--kind 逻辑` 或 `--kind 界面`，拿回执地址后写入 `mode: "direct"` 章程并置顶）；
+   - 修复 PR 开出后，用 PraiseBuild 给修复 PR 打 `main-fix` 标签放行（合并伙伴只认 `praisebuild[bot]` 打的 `main-fix`，且只跳过「main 红暂停」，其余门禁不变）；
+   - 在「Mivo插件开发」群合并伙伴那条暂停通知下，用 `node ~/.claude/skills/build-accept/scripts/main-red.mjs draft <运行号> --kind broken --fix-pr <号>` 生成一句话草稿并回帖（不贴日志原文、令牌、本机路径或会话 ID）。
+4. **30 分钟复查与超时升级**：建一条 30 分钟后触发的一次性复查任务（`recurring: false`），到点核对重跑或修复进展，没进展就推动；若修复 PR 卡在审查超过 1 小时，BUILD 找用户当次点名要不要 admin 合并（admin 合并照规则必须用户点名）。
+5. **转绿后收尾**：收到 `[事故] Mivo main 已转绿 <8 位提交号>` 或确认 `main` 最新检查转绿后，确认 `plugin-health` 自动开的 issue 和 BUILD 开的 P0 issue 均已关闭，归档修复会话（先取消置顶再归档），删除 30 分钟复查任务；真坏修复转绿后在群里补一句根因和修复 PR 链接。
+6. **修复派单模板**（写进 P0 独立 issue 与 direct 修复会话派单说明）：
+   - 从当前 `main` 开干净工作树，用 CI 同样的命令本机复现并修到全部通过才推分支开 PR；
+   - 本机复现不了先按偶发处理（不硬改代码，回报 BUILD 按偶发重跑一次）；
+   - 30 分钟修不好但能确定是哪个 PR 引起的，先开回退 PR（同样本机先跑绿）让 `main` 恢复，再另开根治 PR；
+   - PR 正文必写三段：**根因**（哪个提交、为何坏、为何当时检查没拦住）、**涉及面**（用 `git grep` 列出同样写法的其他位置、调用方、受影响的其他工作流如 nightly 及开着的 PR）、**防再犯**（撤掉修复就失败的测试或补检查规则）。
+
+## 收到部署漂移提醒
+
+M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`：`node ~/.claude/skills/build-accept/scripts/deploy-drift.mjs --cindy-script`，可选 `--target-session <BUILD 主会话 ID>` 或环境变量 `BUILD_ACCEPT_TARGET_SESSION_ID`，授 `sessions.dispatch` 能力；不带 `--cindy-script` 仅只读输出 JSON、不发消息；目标清单 `~/.claude/skills/build-accept/deploy-targets.json`，状态在 `~/.claude/state/build-accept/deploy-drift-state.json`）对比各服务仓线上版本与 `main`。脚本只发现、只提醒，不自己部署。BUILD 收到首行为 `[部署漂移]` 的消息时按以下口径处理（沿用 2026-12-07、2026-12-11 部署授权口径）：
+
+1. **先核对当下漂移事实**：从消息读出仓名、线上短提交号、main 短提交号、落后 PR 列表与部署入口；必要时在 M4 PRO 跑一次 `node ~/.claude/skills/build-accept/scripts/deploy-drift.mjs --dry-run` 复核是否已经上线。
+2. **区分是否已有部署授权**：
+   - **BUILD 链路已过 lead 验收的 PR**（对应子 issue / 总 issue 或 direct 独立 issue 上有批准执行章程，且对应合并前 head 已有 lead `verdict_pass` 或 direct `prereview` 通过记录）：已有部署授权，按仓内已有部署入口部署并拿首轮真实运行证据（或叫醒合并它的执行会话 / lead 完成）；部署失败按仓内入口回滚并向用户报告。
+   - **用户自己会话合并的 PR 或无 BUILD 链路验收授权的提交**：不自动部署；把同批需要确认的仓和 PR 攒起来，附上仓名、线上与 `main` 提交、涉及 PR 与部署入口，一次问用户是否部署。
+3. **收到「连续 24 小时无法读取线上版本」提醒**：离线不等于漂移，不直接部署；先核对目标电脑 / SSH / 站点连通性，恢复后再跑一次 `--dry-run` 确认是否落后。
+4. **守住红线**：不猜没有核实过的部署命令（无明确部署入口时如实向用户说明）；不把技能仓 / 规则仓（已有五机同步）或 Mivo 插件仓纳入本清单自动处理。

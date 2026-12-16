@@ -1,0 +1,4 @@
+interface:
+  display_name: "闭环工程"
+  short_description: "设计任务闭环、验证标准、偏航检测和停止条件"
+  default_prompt: "使用 $loop-engineering 设计或执行一个带目标、验证、偏航检测和停止条件的任务闭环。"

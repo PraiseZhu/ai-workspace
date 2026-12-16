@@ -1,0 +1,53 @@
+{
+  "schema": "approve-exec/repo-card@1",
+  "repo": "PraiseZhu/panoptes",
+  "post_ready": "session",
+  "always_allowed": [
+    "docs/pr/{pr}/**"
+  ],
+  "hot_files": [],
+  "guards": [
+    {
+      "name": "infrafix 不改 pi/",
+      "rule": "fix/infra-* 分支不得修改 pi/ 下文件（.github/workflows/ci.yml:87-97）"
+    },
+    {
+      "name": "Shell 与脚本语法",
+      "rule": "run-nightly.sh、mini/check-queue.sh、scripts/chromium-linux.sh 须通过 bash/sh -n 与 shellcheck（.github/workflows/ci.yml:45-51）"
+    }
+  ],
+  "setup": "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm --prefix argus ci",
+  "targeted_test": "for f in {files}; do case \"$f\" in *.py) python3 -B \"$f\" || exit 1 ;; *.sh) bash \"$f\" || exit 1 ;; *) node --test \"$f\" || exit 1 ;; esac; done",
+  "verify": [
+    {
+      "name": "Shell 与脚本语法",
+      "command": "bash -n run-nightly.sh && bash -n mini/check-queue.sh && sh -n scripts/chromium-linux.sh && shellcheck run-nightly.sh mini/check-queue.sh scripts/chromium-linux.sh",
+      "ci_check": "test",
+      "source": ".github/workflows/ci.yml:45-59"
+    },
+    {
+      "name": "devin 与 fleet 契约测试",
+      "command": "bash devin/tests/run.sh && node --test scripts/ops/qa-fleet-*.test.mjs argus/tests/fleet-rollback.test.mjs argus/tests/sandbox*.test.mjs",
+      "ci_check": "test",
+      "source": ".github/workflows/ci.yml:61-67"
+    },
+    {
+      "name": "Pi 线自检与隔离测试",
+      "command": "bash pi/bin/selftest.sh",
+      "ci_check": "test",
+      "source": ".github/workflows/ci.yml:71-82"
+    },
+    {
+      "name": "argus 全量测试",
+      "command": "npm --prefix argus test",
+      "ci_check": "test",
+      "source": ".github/workflows/ci.yml:99-105"
+    }
+  ],
+  "review_rules": [
+    "README.md"
+  ],
+  "pitfalls": [
+    "CI 在无 bubblewrap 权限时以 ARGUS_SANDBOX=none ARGUS_ALLOW_UNSANDBOXED=1 跑测试，本地复跑需注意沙盒环境（.github/workflows/ci.yml:31-43）"
+  ]
+}

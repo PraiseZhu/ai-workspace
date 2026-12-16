@@ -1,0 +1,51 @@
+# === Sensitive ===
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.token.json
+.auth.json
+credentials/
+secrets/
+
+# === macOS / iCloud ===
+.DS_Store
+._*
+*.icloud
+*.swp
+
+# === ECC session data ===
+history/checkpoints/
+history/daily/
+.claude/
+
+# === Logs ===
+*.log
+logs/
+
+# === IDE ===
+.idea/
+.vscode/
+
+# === Go ===
+vendor/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+bin/
+go.work
+go.work.sum
+
+# === Agent / Cindy 工作树与本地备份（不入库） ===
+.cindy-worktrees/
+.xdt-worktrees/
+.worktrees/
+_backup/
+_tmp/
+
+# === Tip: 大数据目录建议加 .nosync 后缀 ===

@@ -1,0 +1,502 @@
+// verify-pr.mjs：SC5（CI 检查）、SC6（本机命令 + setup + 清理临时目录）、SC7（反证四态）单测。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { verifyPr } from '../scripts/verify-pr.mjs';
+import { readRepoCard } from '../scripts/lib/repo-card.mjs';
+
+const REPO = 'acme/app';
+const BASE_CARD = {
+  schema: 'approve-exec/repo-card@1',
+  repo: REPO,
+  always_allowed: ['docs/pr/{pr}/**'],
+  hot_files: [],
+  guards: [],
+  verify: [],
+  review_rules: [],
+  pitfalls: [],
+};
+
+function makeFixtureRepo({ baseFiles, prFiles, removeFiles = [] }) {
+  const dir = mkdtempSync(join(tmpdir(), 'verify-pr-fixture-'));
+  const git = (args) => execFileSync('git', ['-C', dir, '-c', 'commit.gpgsign=false', ...args], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  git(['init', '-b', 'main']);
+  git(['config', 'user.email', 'test@example.com']);
+  git(['config', 'user.name', 'Test']);
+  for (const [rel, content] of Object.entries(baseFiles)) {
+    const full = join(dir, rel);
+    mkdirSync(join(full, '..'), { recursive: true });
+    writeFileSync(full, content);
+  }
+  git(['add', '.']);
+  git(['commit', '-m', 'base']);
+  const baseSha = git(['rev-parse', 'HEAD']);
+
+  git(['checkout', '-b', 'pr-branch']);
+  for (const [rel, content] of Object.entries(prFiles)) {
+    const full = join(dir, rel);
+    mkdirSync(join(full, '..'), { recursive: true });
+    writeFileSync(full, content);
+  }
+  for (const rel of removeFiles) {
+    rmSync(join(dir, rel), { force: true });
+  }
+  git(['add', '-A']);
+  git(['commit', '-m', 'pr changes']);
+  const headSha = git(['rev-parse', 'HEAD']);
+  return {
+    dir,
+    baseSha,
+    headSha,
+    git,
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+test('SC5：verify 条目带 ci_check 时不重跑本机命令，仅读 CI 结论并区分 success / missing / pending / failure', () => {
+  const sentinel = join(tmpdir(), `verify-pr-must-not-run-${Date.now()}`);
+  const card = {
+    ...BASE_CARD,
+    verify: [
+      { name: '类型检查', command: `touch ${sentinel}`, ci_check: 'typecheck' },
+      { name: 'lint', command: 'exit 1', ci_check: 'lint' },
+    ],
+  };
+
+  // 全为 success（pass）
+  const passChecks = () => ({
+    status: 0,
+    stdout: JSON.stringify([
+      { name: 'typecheck', bucket: 'pass' },
+      { name: 'lint', bucket: 'pass' },
+    ]),
+  });
+  const okRes = verifyPr({ repo: REPO, pr: 12, head: 'a'.repeat(40), card, checks: passChecks });
+  assert.equal(okRes.ok, true);
+  assert.equal(existsSync(sentinel), false, '带 ci_check 时绝不能在本地执行 command');
+  assert.deepEqual(okRes.items.map((i) => ({ name: i.name, status: i.status, ok: i.ok })), [
+    { name: '类型检查', status: 'success', ok: true },
+    { name: 'lint', status: 'success', ok: true },
+  ]);
+
+  // 检查不存在（missing）
+  const missingRes = verifyPr({
+    repo: REPO,
+    pr: 12,
+    head: 'a'.repeat(40),
+    card,
+    checks: () => ({ status: 0, stdout: JSON.stringify([{ name: 'typecheck', bucket: 'pass' }]) }),
+  });
+  assert.equal(missingRes.ok, false);
+  const missItem = missingRes.items.find((i) => i.name === 'lint');
+  assert.equal(missItem.status, 'missing');
+  assert.match(missItem.detail, /不存在/);
+
+  // 检查还在跑（pending）
+  const pendingRes = verifyPr({
+    repo: REPO,
+    pr: 12,
+    head: 'a'.repeat(40),
+    card,
+    checks: () => ({
+      status: 0,
+      stdout: JSON.stringify([
+        { name: 'typecheck', bucket: 'pass' },
+        { name: 'lint', bucket: 'pending' },
+      ]),
+    }),
+  });
+  assert.equal(pendingRes.ok, false);
+  const pendItem = pendingRes.items.find((i) => i.name === 'lint');
+  assert.equal(pendItem.status, 'pending');
+  assert.match(pendItem.detail, /还在跑/);
+
+  // 检查失败（fail）
+  const failRes = verifyPr({
+    repo: REPO,
+    pr: 12,
+    head: 'a'.repeat(40),
+    card,
+    checks: () => ({
+      status: 0,
+      stdout: JSON.stringify([
+        { name: 'typecheck', bucket: 'pass' },
+        { name: 'lint', bucket: 'fail' },
+      ]),
+    }),
+  });
+  assert.equal(failRes.ok, false);
+  const failItem = failRes.items.find((i) => i.name === 'lint');
+  assert.equal(failItem.status, 'failure');
+  assert.match(failItem.detail, /失败/);
+});
+
+test('新仓真实卡片用当前 PR 的 mivo-verify 和边界检查完成 verifyPr', (t) => {
+  const repo = 'xindong/cindy-mivo-plugin';
+  const fixture = makeFixtureRepo({ baseFiles: { 'a.ts': 'export const a = 1;' }, prFiles: { 'a.ts': 'export const a = 2;' } });
+  t.after(fixture.cleanup);
+  const card = readRepoCard(repo);
+  const options = { repo, pr: 12, head: fixture.headSha, base: fixture.baseSha, repoDir: fixture.dir, card };
+  const checks = (bucket) => (args) => {
+    assert.deepEqual(args, ['pr', 'checks', '12', '--repo', repo, '--json', 'name,bucket']);
+    return [
+      { name: 'mivo-verify', bucket },
+      { name: 'Ownership and import boundaries', bucket: 'pass' },
+      { name: 'Canvas application tests and build', bucket: 'skipping' },
+    ];
+  };
+  const result = verifyPr({ ...options, checks: checks('pass') });
+  assert.equal(result.ok, true, result.detail);
+  assert.deepEqual(result.items.map(({ command, ci_check }) => [command, ci_check]), [
+    ['mise run test:canvas', 'mivo-verify'],
+    ['mise run test:panel', 'mivo-verify'],
+    ['mise run test:shared', 'mivo-verify'],
+    ['mise run verify:canvas', 'mivo-verify'],
+    ['mise run test:design-system', 'mivo-verify'],
+    ['mise run verify:design-system', 'mivo-verify'],
+    ['mise run check:boundaries', 'Ownership and import boundaries'],
+  ]);
+  assert.ok(result.items.every(({ mode, status }) => mode === 'ci' && status === 'success'));
+  assert.equal(verifyPr({ ...options, checks: checks('fail') }).ok, false);
+});
+
+test('SC6：不带 ci_check 的条目在临时 worktree 中先跑 setup 再跑命令，输出命令/退出码/耗时，任一失败则不过，跑完删掉临时目录', () => {
+  const fixture = makeFixtureRepo({
+    baseFiles: { 'README.md': '# base\n' },
+    prFiles: { 'README.md': '# pr\n' },
+  });
+  const tmpBaseDir = mkdtempSync(join(tmpdir(), 'verify-pr-sc6-tmp-'));
+  try {
+    const cardOk = {
+      ...BASE_CARD,
+      setup: 'echo ready > .setup-marker',
+      verify: [
+        { name: '检查 setup 产物', command: 'test -f .setup-marker' },
+        { name: '快速校验', command: 'node -e "process.exit(0)"' },
+      ],
+    };
+    const okRes = verifyPr({ repo: REPO, pr: 7, head: fixture.headSha, base: fixture.baseSha, repoDir: fixture.dir, card: cardOk, tmpBaseDir });
+    assert.equal(okRes.ok, true, JSON.stringify(okRes));
+    assert.equal(okRes.items.length, 2);
+    for (const item of okRes.items) {
+      assert.equal(item.mode, 'local');
+      assert.equal(item.exit_code, 0);
+      assert.equal(typeof item.duration_ms, 'number');
+      assert.ok(item.command.length > 0);
+    }
+    // 确认临时 worktree 与目录已清理
+    assert.deepEqual(readdirSync(tmpBaseDir), [], '成功后临时目录必须被删除');
+    const wtListOk = fixture.git(['worktree', 'list', '--porcelain']);
+    assert.equal((wtListOk.match(/^worktree /gm) ?? []).length, 1, '不应残留临时 worktree');
+
+    // 任一条退出码非零就不过，且同样删掉临时目录
+    const cardFail = {
+      ...BASE_CARD,
+      setup: 'echo ready > .setup-marker',
+      verify: [
+        { name: '通过项', command: 'test -f .setup-marker' },
+        { name: '失败项', command: 'node -e "console.error(\'boom\'); process.exit(3)"' },
+      ],
+    };
+    const failRes = verifyPr({ repo: REPO, pr: 7, head: fixture.headSha, base: fixture.baseSha, repoDir: fixture.dir, card: cardFail, tmpBaseDir });
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.items[0].exit_code, 0);
+    assert.equal(failRes.items[1].exit_code, 3);
+    assert.equal(typeof failRes.items[1].duration_ms, 'number');
+    assert.deepEqual(readdirSync(tmpBaseDir), [], '失败后临时目录也必须被删除');
+  } finally {
+    rmSync(tmpBaseDir, { recursive: true, force: true });
+    fixture.cleanup();
+  }
+});
+
+test('SC7：反证四态（red_then_green / not_red / not_applicable / error）全部覆盖，含 PR 新加代码文件删除与恢复', () => {
+  const card = {
+    ...BASE_CARD,
+    targeted_test: 'node --test {files}',
+  };
+
+  // 1) red_then_green：含既有代码修复 + PR 新加代码文件，撤掉后变红、恢复后变绿
+  const redGreenRepo = makeFixtureRepo({
+    baseFiles: {
+      'src/calc.mjs': 'export function sum(a, b) { return a - b; }\n',
+      'src/calc.test.mjs': 'import { test } from "node:test";\nimport assert from "node:assert/strict";\ntest("placeholder", () => assert.ok(true));\n',
+    },
+    prFiles: {
+      'src/calc.mjs': 'import { clamp } from "./clamp.mjs";\nexport function sum(a, b) { return clamp(a + b); }\n',
+      'src/clamp.mjs': 'export function clamp(n) { return Math.max(0, n); }\n',
+      'src/calc.test.mjs': [
+        'import { test } from "node:test";',
+        'import assert from "node:assert/strict";',
+        'import { sum } from "./calc.mjs";',
+        'test("sum adds and clamps", () => { assert.equal(sum(2, 3), 5); assert.equal(sum(-5, 1), 0); });',
+      ].join('\n'),
+    },
+  });
+  try {
+    const res = verifyPr({ repo: REPO, pr: 1, head: redGreenRepo.headSha, base: redGreenRepo.baseSha, repoDir: redGreenRepo.dir, card });
+    assert.equal(res.ok, true);
+    assert.equal(res.counterexample.status, 'red_then_green', JSON.stringify(res.counterexample));
+    assert.deepEqual(res.counterexample.test_files, ['src/calc.test.mjs']);
+    assert.deepEqual(res.counterexample.reverted_files, ['src/calc.mjs']);
+    assert.deepEqual(res.counterexample.removed_files, ['src/clamp.mjs']);
+    assert.notEqual(res.counterexample.before_exit_code, 0);
+    assert.equal(res.counterexample.after_exit_code, 0);
+    assert.deepEqual(res.judgement, []);
+  } finally {
+    redGreenRepo.cleanup();
+  }
+
+  // 2) not_red：换回前就通过（测试未真正覆盖修复）
+  const notRedRepo = makeFixtureRepo({
+    baseFiles: {
+      'src/calc.mjs': 'export function sum(a, b) { return a - b; }\n',
+      'src/calc.test.mjs': 'import { test } from "node:test";\nimport assert from "node:assert/strict";\ntest("old", () => assert.ok(true));\n',
+    },
+    prFiles: {
+      'src/calc.mjs': 'export function sum(a, b) { return a + b; }\n',
+      'src/calc.test.mjs': 'import { test } from "node:test";\nimport assert from "node:assert/strict";\ntest("weak test", () => assert.equal(2 + 3, 5));\n',
+    },
+  });
+  try {
+    const res = verifyPr({ repo: REPO, pr: 2, head: notRedRepo.headSha, base: notRedRepo.baseSha, repoDir: notRedRepo.dir, card });
+    assert.equal(res.ok, true);
+    assert.equal(res.counterexample.status, 'not_red', JSON.stringify(res.counterexample));
+    assert.equal(res.counterexample.before_exit_code, 0);
+    assert.equal(res.counterexample.after_exit_code, 0);
+    assert.ok(res.judgement.some((j) => j.kind === 'counterexample' && j.status === 'not_red'));
+  } finally {
+    notRedRepo.cleanup();
+  }
+
+  // 3) not_applicable：只改测试不改代码，或只改代码不改测试
+  const testOnlyRepo = makeFixtureRepo({
+    baseFiles: { 'src/calc.test.mjs': '// a\n' },
+    prFiles: { 'src/calc.test.mjs': '// b\n', 'docs/note.md': 'doc\n' },
+  });
+  const codeOnlyRepo = makeFixtureRepo({
+    baseFiles: { 'src/calc.mjs': 'export const x = 1;\n' },
+    prFiles: { 'src/calc.mjs': 'export const x = 2;\n' },
+  });
+  try {
+    const r1 = verifyPr({ repo: REPO, pr: 3, head: testOnlyRepo.headSha, base: testOnlyRepo.baseSha, repoDir: testOnlyRepo.dir, card });
+    assert.equal(r1.counterexample.status, 'not_applicable');
+    assert.deepEqual(r1.judgement, []);
+    const r2 = verifyPr({ repo: REPO, pr: 4, head: codeOnlyRepo.headSha, base: codeOnlyRepo.baseSha, repoDir: codeOnlyRepo.dir, card });
+    assert.equal(r2.counterexample.status, 'not_applicable');
+    assert.deepEqual(r2.judgement, []);
+  } finally {
+    testOnlyRepo.cleanup();
+    codeOnlyRepo.cleanup();
+  }
+
+  // 4) error：装依赖失败、超时、换回 PR 版本后仍失败
+  const brokenPrRepo = makeFixtureRepo({
+    baseFiles: {
+      'src/calc.mjs': 'export function sum(a, b) { return a - b; }\n',
+      'src/calc.test.mjs': 'import { test } from "node:test";\nimport assert from "node:assert/strict";\ntest("old", () => assert.ok(true));\n',
+    },
+    prFiles: {
+      'src/calc.mjs': 'export function sum(a, b) { return a * b; }\n',
+      'src/calc.test.mjs': 'import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { sum } from "./calc.mjs";\ntest("sum", () => assert.equal(sum(2, 3), 5));\n',
+    },
+  });
+  const slowRepo = makeFixtureRepo({
+    baseFiles: {
+      'src/calc.mjs': 'export const v = 1;\n',
+      'src/calc.test.mjs': 'import { test } from "node:test";\ntest("a", () => {});\n',
+    },
+    prFiles: {
+      'src/calc.mjs': 'export const v = 2;\n',
+      'src/calc.test.mjs': 'import { test } from "node:test";\ntest("slow", async () => { await new Promise((r) => setTimeout(r, 3000)); });\n',
+    },
+  });
+  try {
+    // 4a) 装依赖（setup）失败
+    const setupFail = verifyPr({
+      repo: REPO,
+      pr: 5,
+      head: brokenPrRepo.headSha,
+      base: brokenPrRepo.baseSha,
+      repoDir: brokenPrRepo.dir,
+      card: { ...card, setup: 'exit 2' },
+    });
+    assert.equal(setupFail.counterexample.status, 'error');
+    assert.match(setupFail.counterexample.detail, /装依赖失败/);
+    assert.ok(setupFail.judgement.some((j) => j.kind === 'counterexample' && j.status === 'error'));
+
+    // 4b) 超时
+    const timedOut = verifyPr({
+      repo: REPO,
+      pr: 6,
+      head: slowRepo.headSha,
+      base: slowRepo.baseSha,
+      repoDir: slowRepo.dir,
+      card,
+      timeoutMs: 250,
+    });
+    assert.equal(timedOut.counterexample.status, 'error');
+    assert.match(timedOut.counterexample.detail, /超时/);
+
+    // 4c) 换回 PR 版本后仍失败
+    const stillRed = verifyPr({
+      repo: REPO,
+      pr: 7,
+      head: brokenPrRepo.headSha,
+      base: brokenPrRepo.baseSha,
+      repoDir: brokenPrRepo.dir,
+      card,
+    });
+    assert.equal(stillRed.counterexample.status, 'error');
+    assert.match(stillRed.counterexample.detail, /恢复 PR 版本后定向测试仍失败/);
+  } finally {
+    brokenPrRepo.cleanup();
+    slowRepo.cleanup();
+  }
+});
+
+test('#114 单审修复：超时杀掉整个进程组（不留后台子进程），且反证撤回轮超时后不再跑恢复轮', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'verify-pr-timeout-kill-'));
+  const pidFile = join(scratch, 'child.pid');
+  const runsFile = join(scratch, 'runs.log');
+  const fixture = makeFixtureRepo({
+    baseFiles: {
+      'src/calc.mjs': 'export const v = 1;\n',
+      'src/calc.test.mjs': 'import { test } from "node:test";\ntest("old", () => {});\n',
+    },
+    prFiles: {
+      'src/calc.mjs': 'export const v = 2;\n',
+      'src/calc.test.mjs': [
+        'import { appendFileSync } from "node:fs";',
+        'import { test } from "node:test";',
+        `appendFileSync(${JSON.stringify(runsFile)}, "run\\n");`,
+        'test("hang", async () => { await new Promise((r) => setTimeout(r, 10000)); });',
+      ].join('\n'),
+    },
+  });
+  try {
+    // 1) 本机 verify 命令起一个挂住的后台子进程 sleep 120 并把 pid 写进文件；超时后该 pid 必须已被结束
+    const cardHang = {
+      ...BASE_CARD,
+      verify: [{ name: '挂起子进程', command: `sleep 120 & echo $! > '${pidFile}'; wait` }],
+    };
+    const hangRes = verifyPr({
+      repo: REPO,
+      pr: 8,
+      head: fixture.headSha,
+      base: fixture.baseSha,
+      repoDir: fixture.dir,
+      card: cardHang,
+      timeoutMs: 400,
+    });
+    assert.equal(hangRes.ok, false);
+    assert.equal(hangRes.items[0].status, 'timeout');
+    assert.ok(existsSync(pidFile), '后台子进程应已写出 pid 文件');
+    const childPid = Number(readFileSync(pidFile, 'utf8').trim());
+    assert.ok(Number.isInteger(childPid) && childPid > 0, `非法 pid: ${childPid}`);
+    let alive = true;
+    try {
+      process.kill(childPid, 0);
+    } catch (err) {
+      if (err.code === 'ESRCH') alive = false;
+    }
+    if (alive) {
+      try { process.kill(childPid, 'SIGKILL'); } catch {}
+    }
+    assert.equal(alive, false, `超时后后台子进程 ${childPid} 不应残留`);
+
+    // 2) 反证撤掉改动那一轮超时后，不再跑恢复后那一轮（只运行 1 次，总耗时约等于 1 个超时而非 2 个）
+    const cardCe = {
+      ...BASE_CARD,
+      targeted_test: 'node --test {files}',
+    };
+    const t0 = Date.now();
+    const ceRes = verifyPr({
+      repo: REPO,
+      pr: 9,
+      head: fixture.headSha,
+      base: fixture.baseSha,
+      repoDir: fixture.dir,
+      card: cardCe,
+      timeoutMs: 500,
+    });
+    const elapsed = Date.now() - t0;
+    assert.equal(ceRes.counterexample.status, 'error');
+    assert.equal(ceRes.counterexample.after_exit_code, null, '撤回轮超时后不应再跑恢复轮');
+    assert.equal(ceRes.counterexample.after_duration_ms, 0);
+    const runCount = readFileSync(runsFile, 'utf8').trim().split('\n').filter(Boolean).length;
+    assert.equal(runCount, 1, `定向测试应只执行 1 轮，实际执行了 ${runCount} 轮`);
+    assert.ok(elapsed < 1800, `总耗时 ${elapsed}ms 过长，疑似多等了一轮超时`);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+    fixture.cleanup();
+  }
+});
+
+test('#114 复审修复：NODE_OPTIONS 预加载往 stdout 打非 JSON 时，exit 1 命令绝不误判为 pass', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'verify-pr-failclosed-noise-'));
+  const preload = join(scratch, 'noisy-preload.cjs');
+  writeFileSync(preload, 'console.log("PRELOAD_NOISE_NOT_JSON");\n');
+  const fixture = makeFixtureRepo({
+    baseFiles: { 'README.md': '# base\n' },
+    prFiles: { 'README.md': '# pr\n' },
+  });
+  const prevNodeOptions = process.env.NODE_OPTIONS;
+  try {
+    process.env.NODE_OPTIONS = `${prevNodeOptions ? `${prevNodeOptions} ` : ''}--require=${preload}`;
+    const noisyCard = {
+      ...BASE_CARD,
+      verify: [{ name: '失败命令受 stdout 污染', command: 'exit 1' }],
+    };
+    const noisyRes = verifyPr({
+      repo: REPO,
+      pr: 10,
+      head: fixture.headSha,
+      base: fixture.baseSha,
+      repoDir: fixture.dir,
+      card: noisyCard,
+    });
+    assert.equal(noisyRes.ok, false, JSON.stringify(noisyRes));
+    assert.equal(noisyRes.items[0].ok, false);
+    assert.notEqual(noisyRes.items[0].status, 'pass');
+    assert.equal(noisyRes.items[0].exit_code, 1);
+  } finally {
+    if (prevNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = prevNodeOptions;
+    rmSync(scratch, { recursive: true, force: true });
+    fixture.cleanup();
+  }
+});
+
+test('#114 复审修复：以横杠开头的命令（--version）按 shell 命令执行，不被 node 吃掉参数而判 pass', () => {
+  const fixture = makeFixtureRepo({
+    baseFiles: { 'README.md': '# base\n' },
+    prFiles: { 'README.md': '# pr\n' },
+  });
+  try {
+    const dashCard = {
+      ...BASE_CARD,
+      verify: [{ name: '横杠开头命令', command: '--version' }],
+    };
+    const dashRes = verifyPr({
+      repo: REPO,
+      pr: 11,
+      head: fixture.headSha,
+      base: fixture.baseSha,
+      repoDir: fixture.dir,
+      card: dashCard,
+    });
+    assert.equal(dashRes.ok, false, JSON.stringify(dashRes));
+    assert.equal(dashRes.items[0].ok, false);
+    assert.notEqual(dashRes.items[0].status, 'pass');
+    assert.notEqual(dashRes.items[0].exit_code, 0);
+  } finally {
+    fixture.cleanup();
+  }
+});

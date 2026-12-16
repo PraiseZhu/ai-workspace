@@ -1,0 +1,685 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  DEFAULT_TARGETS_PATH,
+  acquireLock,
+  completionFrame,
+  dispatchViaProtocol,
+  evaluateTargets,
+  extractPrNumbersFromMessage,
+  filterRuntimeCommits,
+  isRuntimePath,
+  loadTargetsConfig,
+  parseCliArgs,
+  readLiveVersion,
+  readState,
+  runDeployDrift,
+} from '../scripts/deploy-drift.mjs';
+
+const SKILL_MD = fileURLToPath(new URL('../SKILL.md', import.meta.url));
+const SHA_LIVE = '1111111111111111111111111111111111111111';
+const SHA_MAIN_1 = '2222222222222222222222222222222222222222';
+const SHA_MAIN_2 = '3333333333333333333333333333333333333333';
+const SHA_MAIN_3 = '4444444444444444444444444444444444444444';
+
+function makeTarget(overrides = {}) {
+  return {
+    repo: 'PraiseZhu/praise-merge',
+    branch: 'main',
+    host: 'M4 PRO',
+    versionSource: { type: 'file', path: '~/praise-merge-runtime/VERSION' },
+    paths: ['bin/**', 'src/**', 'scripts/**', 'package.json'],
+    excludePaths: ['**/*.md', '**/*.test.*', '**/tests/**'],
+    deployEntry: 'M4 PRO scripts/deploy.sh --apply',
+    autoDailyUpdate: false,
+    ...overrides,
+  };
+}
+
+function makeTempDir(prefix = 'deploy-drift-test-') {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+test('SC1：线上落后 main、有影响运行的提交且合入超过 30 分钟 → 报一次；同一 main 提交第二轮不再报', async () => {
+  const dir = makeTempDir();
+  try {
+    const targetsPath = join(dir, 'targets.json');
+    const target = makeTarget();
+    writeFileSync(targetsPath, JSON.stringify({ targets: [target] }));
+
+    const t0 = Date.parse('2026-12-15T10:00:00Z');
+    const mergedAt = new Date(t0 - 45 * 60 * 1000).toISOString();
+    const sent = [];
+
+    const probe = async () => ({
+      mainSha: SHA_MAIN_1,
+      live: { ok: true, sha: SHA_LIVE },
+      compare: {
+        status: 'ahead',
+        aheadBy: 1,
+        behindBy: 0,
+        commits: [{
+          sha: SHA_MAIN_1,
+          date: mergedAt,
+          message: 'feat: 修复队列重试 (#74)',
+          files: ['src/lanes/index.mjs'],
+          prs: [74],
+        }],
+      },
+    });
+
+    const r1 = await runDeployDrift({
+      targetsPath,
+      stateDir: dir,
+      nowMs: t0,
+      probeTarget: probe,
+      dispatch: async (msg) => { sent.push(msg); },
+    });
+
+    assert.equal(r1.ok, true);
+    assert.equal(r1.alertsSent, 1);
+    assert.equal(r1.targets[0].status, 'drift_alert');
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /^\[部署漂移\] PraiseZhu\/praise-merge 线上 1111111 落后 main 2222222：PR #74；部署入口：M4 PRO scripts\/deploy\.sh --apply$/);
+
+    // 第二轮同一 main 提交：不再重复报
+    const r2 = await runDeployDrift({
+      targetsPath,
+      stateDir: dir,
+      nowMs: t0 + 15 * 60 * 1000,
+      probeTarget: probe,
+      dispatch: async (msg) => { sent.push(msg); },
+    });
+
+    assert.equal(r2.ok, true);
+    assert.equal(r2.alertsSent, 0);
+    assert.equal(r2.targets[0].status, 'already_alerted');
+    assert.equal(sent.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('SC1/SC2：只改文档或测试的提交 → 不报（依赖 paths 过滤判定）', async () => {
+  const target = makeTarget();
+  const t0 = Date.parse('2026-12-15T12:00:00Z');
+  const mergedAt = new Date(t0 - 90 * 60 * 1000).toISOString();
+
+  // 只改 README.md 与 docs/
+  const resDocs = await evaluateTargets({
+    targets: [target],
+    nowMs: t0,
+    probeTarget: async () => ({
+      mainSha: SHA_MAIN_1,
+      live: { ok: true, sha: SHA_LIVE },
+      compare: {
+        status: 'ahead',
+        aheadBy: 1,
+        behindBy: 0,
+        commits: [{
+          sha: SHA_MAIN_1,
+          date: mergedAt,
+          message: 'docs: 补充说明 (#75)',
+          files: ['README.md', 'docs/guide.md'],
+          prs: [75],
+        }],
+      },
+    }),
+  });
+
+  assert.equal(resDocs.alerts.length, 0);
+  assert.equal(resDocs.targets[0].status, 'non_runtime_only');
+  assert.deepEqual(resDocs.targets[0].runtimeCommits, []);
+
+  // 只改测试文件（即使在 src/ 下命中 excludePaths）
+  const resTests = await evaluateTargets({
+    targets: [target],
+    nowMs: t0,
+    probeTarget: async () => ({
+      mainSha: SHA_MAIN_2,
+      live: { ok: true, sha: SHA_LIVE },
+      compare: {
+        status: 'ahead',
+        aheadBy: 1,
+        behindBy: 0,
+        commits: [{
+          sha: SHA_MAIN_2,
+          date: mergedAt,
+          message: 'test: 补单测 (#76)',
+          files: ['tests/lanes.test.mjs', 'src/lanes.test.mjs'],
+          prs: [76],
+        }],
+      },
+    }),
+  });
+
+  assert.equal(resTests.alerts.length, 0);
+  assert.equal(resTests.targets[0].status, 'non_runtime_only');
+});
+
+test('SC1：合入不到 30 分钟 → 不报；满 30 分钟后报一次', async () => {
+  const target = makeTarget();
+  const mergedTs = Date.parse('2026-12-15T10:00:00Z');
+  const probe = async () => ({
+    mainSha: SHA_MAIN_1,
+    live: { ok: true, sha: SHA_LIVE },
+    compare: {
+      status: 'ahead',
+      aheadBy: 1,
+      behindBy: 0,
+      commits: [{
+        sha: SHA_MAIN_1,
+        date: new Date(mergedTs).toISOString(),
+        message: 'fix: 紧急修复 (#77)',
+        files: ['src/index.mjs'],
+        prs: [77],
+      }],
+    },
+  });
+
+  // 29 分钟：宽限期内不报
+  const early = await evaluateTargets({
+    targets: [target],
+    nowMs: mergedTs + 29 * 60 * 1000,
+    probeTarget: probe,
+  });
+  assert.equal(early.alerts.length, 0);
+  assert.equal(early.targets[0].status, 'grace_period');
+  assert.equal(early.targets[0].thresholdMinutes, 30);
+
+  // 30 分钟：触发告警
+  const due = await evaluateTargets({
+    targets: [target],
+    nowMs: mergedTs + 30 * 60 * 1000,
+    probeTarget: probe,
+  });
+  assert.equal(due.alerts.length, 1);
+  assert.equal(due.targets[0].status, 'drift_alert');
+});
+
+test('SC1：每天自动换版的仓（审查机）落后不到 26 小时 → 不报；超过 26 小时 → 报一次', async () => {
+  const reviewTarget = makeTarget({
+    repo: 'PraiseZhu/Review-PR',
+    paths: ['mivo/**', 'review-pr/**'],
+    deployEntry: '每天自动换版 auto-update.mjs',
+    autoDailyUpdate: true,
+  });
+  const mergedTs = Date.parse('2026-12-14T08:00:00Z');
+  const probe = async () => ({
+    mainSha: SHA_MAIN_1,
+    live: { ok: true, sha: SHA_LIVE },
+    compare: {
+      status: 'ahead',
+      aheadBy: 1,
+      behindBy: 0,
+      commits: [{
+        sha: SHA_MAIN_1,
+        date: new Date(mergedTs).toISOString(),
+        message: 'feat(mivo): 改进换版冒烟 (#299)',
+        files: ['mivo/deploy/auto-update.mjs'],
+        prs: [299],
+      }],
+    },
+  });
+
+  // 25 小时 59 分：不报
+  const before26h = await evaluateTargets({
+    targets: [reviewTarget],
+    nowMs: mergedTs + (26 * 60 - 1) * 60 * 1000,
+    probeTarget: probe,
+  });
+  assert.equal(before26h.alerts.length, 0);
+  assert.equal(before26h.targets[0].status, 'grace_period');
+  assert.equal(before26h.targets[0].thresholdMinutes, 26 * 60);
+
+  // 26 小时整：报一次
+  const at26h = await evaluateTargets({
+    targets: [reviewTarget],
+    nowMs: mergedTs + 26 * 60 * 60 * 1000,
+    probeTarget: probe,
+  });
+  assert.equal(at26h.alerts.length, 1);
+  assert.equal(at26h.targets[0].status, 'drift_alert');
+  assert.match(at26h.alerts[0].message, /^\[部署漂移\] PraiseZhu\/Review-PR 线上 1111111 落后 main 2222222：PR #299/);
+});
+
+test('SC1：读不到线上版本 → 跳过并记录起始时间，连续 24 小时后报一次且不重复，恢复后清零', async () => {
+  const dir = makeTempDir();
+  try {
+    const targetsPath = join(dir, 'targets.json');
+    const target = makeTarget({
+      repo: 'PraiseZhu/panoptes',
+      host: 'CindyCloud',
+      versionSource: { type: 'git-head', path: '/home/ubuntu/panoptes', sshHost: 'cindy-cloud' },
+    });
+    writeFileSync(targetsPath, JSON.stringify({ targets: [target] }));
+
+    const t0 = Date.parse('2026-12-15T00:00:00Z');
+    const sent = [];
+    const unreachableProbe = async () => ({
+      mainSha: SHA_MAIN_1,
+      live: { ok: false, error: 'SSH cindy-cloud 失败：Operation timed out' },
+      compare: null,
+    });
+
+    // 第 0 小时：跳过，不报，记录 unreachableSince
+    const r0 = await runDeployDrift({
+      targetsPath,
+      stateDir: dir,
+      nowMs: t0,
+      probeTarget: unreachableProbe,
+      dispatch: async (msg) => { sent.push(msg); },
+    });
+    assert.equal(r0.alertsSent, 0);
+    assert.equal(r0.targets[0].status, 'unreachable_skipped');
+    assert.equal(readState(join(dir, 'deploy-drift-state.json')).repos['PraiseZhu/panoptes'].unreachableSince, new Date(t0).toISOString());
+
+    // 第 23 小时：仍跳过
+    const r23 = await runDeployDrift({
+      targetsPath,
+      stateDir: dir,
+      nowMs: t0 + 23 * 60 * 60 * 1000,
+      probeTarget: unreachableProbe,
+      dispatch: async (msg) => { sent.push(msg); },
+    });
+    assert.equal(r23.alertsSent, 0);
+    assert.equal(r23.targets[0].status, 'unreachable_skipped');
+
+    // 第 24 小时：报一次
+    const r24 = await runDeployDrift({
+      targetsPath,
+      stateDir: dir,
+      nowMs: t0 + 24 * 60 * 60 * 1000,
+      probeTarget: unreachableProbe,
+      dispatch: async (msg) => { sent.push(msg); },
+    });
+    assert.equal(r24.alertsSent, 1);
+    assert.equal(r24.targets[0].status, 'unreachable_alert');
+    assert.match(sent[0], /^\[部署漂移\] PraiseZhu\/panoptes 连续 24 小时无法读取线上版本/);
+
+    // 第 25 小时：不再重复报
+    const r25 = await runDeployDrift({
+      targetsPath,
+      stateDir: dir,
+      nowMs: t0 + 25 * 60 * 60 * 1000,
+      probeTarget: unreachableProbe,
+      dispatch: async (msg) => { sent.push(msg); },
+    });
+    assert.equal(r25.alertsSent, 0);
+    assert.equal(r25.targets[0].status, 'unreachable_already_alerted');
+    assert.equal(sent.length, 1);
+
+    // 恢复可读并已追平：清空 unreachableSince 与 unreachableAlertedAt
+    const rRecovered = await runDeployDrift({
+      targetsPath,
+      stateDir: dir,
+      nowMs: t0 + 26 * 60 * 60 * 1000,
+      probeTarget: async () => ({
+        mainSha: SHA_MAIN_1,
+        live: { ok: true, sha: SHA_MAIN_1 },
+        compare: { status: 'identical', aheadBy: 0, behindBy: 0, commits: [] },
+      }),
+      dispatch: async (msg) => { sent.push(msg); },
+    });
+    assert.equal(rRecovered.targets[0].status, 'up_to_date');
+    const saved = readState(join(dir, 'deploy-drift-state.json')).repos['PraiseZhu/panoptes'];
+    assert.equal(saved.unreachableSince, undefined);
+    assert.equal(saved.unreachableAlertedAt, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('边界场景：已报过的运行提交后再合并文档提交不重报；合并新运行提交按新提交重算 30 分钟宽限期', async () => {
+  const dir = makeTempDir();
+  try {
+    const targetsPath = join(dir, 'targets.json');
+    const target = makeTarget();
+    writeFileSync(targetsPath, JSON.stringify({ targets: [target] }));
+
+    const t0 = Date.parse('2026-12-15T10:00:00Z');
+    const c1At = new Date(t0 - 40 * 60 * 1000).toISOString();
+    const sent = [];
+
+    // C1（影响运行，40m 前）触发第一次告警
+    await runDeployDrift({
+      targetsPath,
+      stateDir: dir,
+      nowMs: t0,
+      probeTarget: async () => ({
+        mainSha: SHA_MAIN_1,
+        live: { ok: true, sha: SHA_LIVE },
+        compare: {
+          status: 'ahead',
+          aheadBy: 1,
+          behindBy: 0,
+          commits: [{ sha: SHA_MAIN_1, date: c1At, message: 'fix: a (#80)', files: ['src/a.mjs'], prs: [80] }],
+        },
+      }),
+      dispatch: async (msg) => { sent.push(msg); },
+    });
+    assert.equal(sent.length, 1);
+
+    // C2（只改文档）合入 main：最新运行提交仍是 C1，不重报
+    const rDocsAfter = await runDeployDrift({
+      targetsPath,
+      stateDir: dir,
+      nowMs: t0 + 15 * 60 * 1000,
+      probeTarget: async () => ({
+        mainSha: SHA_MAIN_2,
+        live: { ok: true, sha: SHA_LIVE },
+        compare: {
+          status: 'ahead',
+          aheadBy: 2,
+          behindBy: 0,
+          commits: [
+            { sha: SHA_MAIN_1, date: c1At, message: 'fix: a (#80)', files: ['src/a.mjs'], prs: [80] },
+            { sha: SHA_MAIN_2, date: new Date(t0 + 5 * 60 * 1000).toISOString(), message: 'docs: b (#81)', files: ['README.md'], prs: [81] },
+          ],
+        },
+      }),
+      dispatch: async (msg) => { sent.push(msg); },
+    });
+    assert.equal(rDocsAfter.alertsSent, 0);
+    assert.equal(rDocsAfter.targets[0].status, 'already_alerted');
+
+    // C3（新影响运行提交，仅 5 分钟前合入）：宽限期从 C3 起算，暂不报
+    const c3Ts = t0 + 20 * 60 * 1000;
+    const probeWithC3 = async () => ({
+      mainSha: SHA_MAIN_3,
+      live: { ok: true, sha: SHA_LIVE },
+      compare: {
+        status: 'ahead',
+        aheadBy: 3,
+        behindBy: 0,
+        commits: [
+          { sha: SHA_MAIN_1, date: c1At, message: 'fix: a (#80)', files: ['src/a.mjs'], prs: [80] },
+          { sha: SHA_MAIN_2, date: new Date(t0 + 5 * 60 * 1000).toISOString(), message: 'docs: b (#81)', files: ['README.md'], prs: [81] },
+          { sha: SHA_MAIN_3, date: new Date(c3Ts).toISOString(), message: 'feat: c (#82)', files: ['src/c.mjs'], prs: [82] },
+        ],
+      },
+    });
+
+    const rC3Early = await runDeployDrift({
+      targetsPath,
+      stateDir: dir,
+      nowMs: c3Ts + 5 * 60 * 1000,
+      probeTarget: probeWithC3,
+      dispatch: async (msg) => { sent.push(msg); },
+    });
+    assert.equal(rC3Early.alertsSent, 0);
+    assert.equal(rC3Early.targets[0].status, 'grace_period');
+
+    // C3 满 30 分钟后：触发新告警
+    const rC3Due = await runDeployDrift({
+      targetsPath,
+      stateDir: dir,
+      nowMs: c3Ts + 31 * 60 * 1000,
+      probeTarget: probeWithC3,
+      dispatch: async (msg) => { sent.push(msg); },
+    });
+    assert.equal(rC3Due.alertsSent, 1);
+    assert.equal(rC3Due.targets[0].status, 'drift_alert');
+    assert.match(sent[1], /PR #80、#82/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('dispatch 失败不落盘去重标记，下轮可自动重试；--dry-run 不写状态文件', async () => {
+  const dir = makeTempDir();
+  try {
+    const targetsPath = join(dir, 'targets.json');
+    writeFileSync(targetsPath, JSON.stringify({ targets: [makeTarget()] }));
+    const t0 = Date.parse('2026-12-15T10:00:00Z');
+    const probe = async () => ({
+      mainSha: SHA_MAIN_1,
+      live: { ok: true, sha: SHA_LIVE },
+      compare: {
+        status: 'ahead',
+        aheadBy: 1,
+        behindBy: 0,
+        commits: [{ sha: SHA_MAIN_1, date: new Date(t0 - 40 * 60 * 1000).toISOString(), message: 'fix: x (#90)', files: ['src/x.mjs'], prs: [90] }],
+      },
+    });
+
+    // --dry-run 不发消息也不写状态文件
+    const dry = await runDeployDrift({
+      targetsPath,
+      stateDir: dir,
+      dryRun: true,
+      nowMs: t0,
+      probeTarget: probe,
+    });
+    assert.equal(dry.ok, true);
+    assert.equal(dry.alertsSent, 0);
+    assert.equal(dry.pendingAlerts.length, 1);
+    assert.deepEqual(readState(join(dir, 'deploy-drift-state.json')).repos, {});
+
+    // 首次 dispatch 失败：ok=false 且不写 lastAlertedMainSha
+    const failed = await runDeployDrift({
+      targetsPath,
+      stateDir: dir,
+      nowMs: t0,
+      probeTarget: probe,
+      dispatch: async () => { throw new Error('host busy'); },
+    });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.alertsFailed, 1);
+    assert.equal(readState(join(dir, 'deploy-drift-state.json')).repos['PraiseZhu/praise-merge'].lastAlertedMainSha, undefined);
+
+    // 下一轮 dispatch 成功：重试送达并落盘
+    const sent = [];
+    const retried = await runDeployDrift({
+      targetsPath,
+      stateDir: dir,
+      nowMs: t0 + 15 * 60 * 1000,
+      probeTarget: probe,
+      dispatch: async (msg) => { sent.push(msg); },
+    });
+    assert.equal(retried.ok, true);
+    assert.equal(retried.alertsSent, 1);
+    assert.equal(sent.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readLiveVersion 支持 file / git-head / http-json 及失败返回；cindy-script/1 协议收发与单实例锁', async () => {
+  const dir = makeTempDir();
+  try {
+    const versionFile = join(dir, 'VERSION');
+    writeFileSync(versionFile, `${SHA_LIVE}\n`);
+
+    const fRes = await readLiveVersion(makeTarget({ versionSource: { type: 'file', path: versionFile } }));
+    assert.deepEqual(fRes, { ok: true, sha: SHA_LIVE });
+
+    const gRes = await readLiveVersion(
+      makeTarget({ versionSource: { type: 'git-head', path: dir } }),
+      { spawn: () => ({ status: 0, stdout: `${SHA_MAIN_1}\n`, stderr: '' }) },
+    );
+    assert.deepEqual(gRes, { ok: true, sha: SHA_MAIN_1 });
+
+    const hRes = await readLiveVersion(
+      makeTarget({ versionSource: { type: 'http-json', url: 'https://example.invalid/version.json', field: 'sha' } }),
+      { fetchFn: async () => ({ ok: true, status: 200, json: async () => ({ sha: SHA_MAIN_2 }) }) },
+    );
+    assert.deepEqual(hRes, { ok: true, sha: SHA_MAIN_2 });
+
+    const badHttp = await readLiveVersion(
+      makeTarget({ versionSource: { type: 'http-json', url: 'https://example.invalid/version.json', field: 'sha' } }),
+      { fetchFn: async () => ({ ok: false, status: 503 }) },
+    );
+    assert.equal(badHttp.ok, false);
+    assert.match(badHttp.error, /HTTP 503/);
+
+    // cindy-script/1 protocol dispatch & completionFrame
+    const written = [];
+    const replies = [JSON.stringify({ protocol: 'cindy-script/1', type: 'call_result', id: 'drift-1', ok: true, result: { ok: true, wake_kind: 'queued' } })];
+    const input = (async function* () { for (const line of replies) yield line; })();
+    const receipt = await dispatchViaProtocol({
+      targetSessionId: 'sess-1',
+      message: '[部署漂移] test',
+      callId: 'drift-1',
+      input,
+      write: (frame) => written.push(frame),
+    });
+    assert.equal(receipt.ok, true);
+    assert.equal(written[0].method, 'sessions.dispatch');
+    assert.equal(written[0].params.target_session_id, 'sess-1');
+    const done = completionFrame({ ok: true, targets: [] });
+    assert.equal(done.protocol, 'cindy-script/1');
+    assert.equal(done.type, 'complete');
+    assert.equal(JSON.parse(done.resultText).ok, true);
+
+    // 单实例锁
+    const lockPath = join(dir, 'deploy-drift.lock');
+    const l1 = acquireLock(lockPath);
+    const l2 = acquireLock(lockPath);
+    assert.equal(l1.acquired, true);
+    assert.equal(l2.acquired, false);
+    l1.release();
+    const l3 = acquireLock(lockPath);
+    assert.equal(l3.acquired, true);
+    l3.release();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('工具函数：glob、PR 号提取、CLI 参数解析', () => {
+  const t = makeTarget();
+  assert.equal(isRuntimePath('src/a/b.mjs', t), true);
+  assert.equal(isRuntimePath('package.json', t), true);
+  assert.equal(isRuntimePath('README.md', t), false);
+  assert.equal(isRuntimePath('src/a/b.test.mjs', t), false);
+  assert.deepEqual(filterRuntimeCommits([
+    { sha: SHA_MAIN_1, files: ['README.md'] },
+    { sha: SHA_MAIN_2, files: ['scripts/deploy.sh'] },
+  ], t).map((c) => c.sha), [SHA_MAIN_2]);
+
+  assert.deepEqual(extractPrNumbersFromMessage('feat: foo (#123) (#124)\nbody'), [123, 124]);
+  assert.deepEqual(extractPrNumbersFromMessage('Merge pull request #88 from PraiseZhu/fix'), [88]);
+  assert.deepEqual(extractPrNumbersFromMessage('chore: direct commit'), []);
+
+  const parsed = parseCliArgs(['--dry-run', '--state-dir', '/tmp/s']);
+  assert.equal(parsed.dryRun, true);
+  assert.equal(parsed.stateDir, '/tmp/s');
+  assert.throws(() => parseCliArgs(['--unknown']));
+  assert.throws(() => parseCliArgs(['--state-dir']));
+});
+
+test('SC3/SC5：deploy-targets.json 结构合法且覆盖盘点必查仓；SKILL.md 包含「收到部署漂移提醒」一节与 --cindy-script 调用说明', () => {
+  const { targets } = loadTargetsConfig(DEFAULT_TARGETS_PATH);
+  const repos = new Set(targets.map((t) => t.repo));
+  const required = [
+    'PraiseZhu/praise-merge',
+    'PraiseZhu/vigil',
+    'PraiseZhu/lethe',
+    'PraiseZhu/panoptes',
+    'PraiseZhu/Review-PR',
+    'PraiseZhu/pr-demos',
+    'PraiseZhu/project-iris',
+    'PraiseZhu/grok-bot-hub',
+  ];
+  for (const repo of required) {
+    assert.ok(repos.has(repo), `deploy-targets.json 缺少必查仓 ${repo}`);
+  }
+  assert.equal(repos.size, required.length, 'deploy-targets.json 数量应与盘点清单严格一致');
+  const reviewPr = targets.find((t) => t.repo === 'PraiseZhu/Review-PR');
+  assert.equal(reviewPr.autoDailyUpdate, true);
+  // 排除清单不应误入
+  assert.equal(repos.has('PraiseZhu/project-skills'), false);
+  assert.equal(repos.has('PraiseZhu/ai-workspace'), false);
+  assert.equal(repos.has('xindong/cindy-mivo-plugin'), false);
+
+  const skillText = readFileSync(SKILL_MD, 'utf8');
+  assert.ok(skillText.includes('## 收到部署漂移提醒'), 'SKILL.md 缺少「## 收到部署漂移提醒」一节');
+  assert.ok(skillText.includes('[部署漂移]'), 'SKILL.md 缺少 [部署漂移] 前缀说明');
+  assert.ok(skillText.includes('--cindy-script'), 'SKILL.md 缺少定时任务 --cindy-script 调用方式说明');
+  assert.ok(skillText.includes('按仓内已有部署入口部署') || skillText.includes('已有部署入口'), 'SKILL.md 缺少按授权部署说明');
+  assert.ok(skillText.includes('攒起来') && skillText.includes('问用户'), 'SKILL.md 缺少无授权 PR 攒起来问用户说明');
+});
+
+test('审查回归：GitHub API / 令牌失败（github_error）不静默报绿，ok=false 且不阻断其余仓巡检', async () => {
+  const dir = makeTempDir('deploy-drift-gherr-');
+  try {
+    const targetsPath = join(dir, 'targets.json');
+    const t1 = makeTarget({ repo: 'PraiseZhu/praise-merge' });
+    const t2 = makeTarget({ repo: 'PraiseZhu/vigil' });
+    writeFileSync(targetsPath, JSON.stringify({ targets: [t1, t2] }));
+
+    const t0 = Date.parse('2026-12-15T10:00:00Z');
+    const sent = [];
+    const summary = await runDeployDrift({
+      targetsPath,
+      stateDir: dir,
+      nowMs: t0,
+      probeTarget: async (target) => {
+        if (target.repo === 'PraiseZhu/praise-merge') {
+          const err = new Error('无法获取 PraiseZhu 的 GitHub App 令牌');
+          err.liveSha = SHA_LIVE;
+          err.mainSha = SHA_MAIN_1;
+          throw err;
+        }
+        return {
+          mainSha: SHA_MAIN_2,
+          live: { ok: true, sha: SHA_LIVE },
+          compare: {
+            status: 'ahead',
+            aheadBy: 1,
+            behindBy: 0,
+            commits: [{
+              sha: SHA_MAIN_2,
+              date: new Date(t0 - 45 * 60 * 1000).toISOString(),
+              message: 'fix: vigil (#533)',
+              files: ['src/index.mjs'],
+              prs: [533],
+            }],
+          },
+        };
+      },
+      dispatch: async (msg) => { sent.push(msg); },
+    });
+
+    assert.equal(summary.ok, false);
+    assert.equal(summary.githubErrors, 1);
+    assert.equal(summary.alertsSent, 1);
+    assert.equal(sent.length, 1);
+    const errRow = summary.targets.find((r) => r.repo === 'PraiseZhu/praise-merge');
+    assert.equal(errRow.status, 'github_error');
+    assert.equal(errRow.liveSha, SHA_LIVE);
+    assert.equal(errRow.mainSha, SHA_MAIN_1);
+    const okRow = summary.targets.find((r) => r.repo === 'PraiseZhu/vigil');
+    assert.equal(okRow.status, 'drift_alert');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('经软链调用 deploy-drift.mjs（如 ~/.claude/skills/...）正常进入 CLI 并输出单行 JSON', () => {
+  const dir = makeTempDir('deploy-drift-symlink-');
+  try {
+    const scriptReal = fileURLToPath(new URL('../scripts/deploy-drift.mjs', import.meta.url));
+    const linkPath = join(dir, 'deploy-drift-link.mjs');
+    symlinkSync(scriptReal, linkPath);
+    const emptyTargets = join(dir, 'targets.json');
+    writeFileSync(emptyTargets, JSON.stringify({ targets: [] }));
+    const res = spawnSync(process.execPath, [linkPath, '--dry-run', '--targets', emptyTargets, '--state-dir', dir], {
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const parsed = JSON.parse(res.stdout.trim());
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.dryRun, true);
+    assert.deepEqual(parsed.targets, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

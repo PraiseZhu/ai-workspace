@@ -1,0 +1,6 @@
+interface:
+  display_name: "系统化 QA"
+  short_description: "中文入口的系统化 Web QA 工作流"
+  default_prompt: "Use $系统化QA to run the Chinese-named systematic QA workflow for web testing, fixes, and verification."
+policy:
+  allow_implicit_invocation: true

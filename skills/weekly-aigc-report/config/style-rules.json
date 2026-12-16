@@ -1,0 +1,5 @@
+{
+  "bannedJargon": ["赋能", "抓手", "闭环落地", "对齐颗粒度"],
+  "bannedCliches": ["综上所述", "值得一提的是", "在新的一年里"],
+  "bannedAbstractNouns": { "patterns": ["系统性提升", "全面优化"] }
+}

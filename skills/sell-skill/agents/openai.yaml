@@ -1,0 +1,6 @@
+interface:
+  display_name: "卖 skill"
+  short_description: "将本地技能适配上架 WorkBuddy，弹窗定价并自动提交审核，保留失败与续办记录"
+  default_prompt: "用 $sell-skill 把指定技能提交到 WorkBuddy 审核，先通过弹窗确定每款定价。"
+policy:
+  allow_implicit_invocation: true

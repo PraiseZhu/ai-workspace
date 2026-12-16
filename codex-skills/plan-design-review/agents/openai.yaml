@@ -1,0 +1,6 @@
+interface:
+  display_name: "Plan Design Review"
+  short_description: "计划阶段设计方案评审和改写"
+  default_prompt: "Use $plan-design-review to review and improve a UI or UX implementation plan before build work starts."
+policy:
+  allow_implicit_invocation: true

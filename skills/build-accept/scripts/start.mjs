@@ -1,0 +1,148 @@
+import { isAbsolute } from 'node:path';
+import { parseArgs } from 'node:util';
+import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
+import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
+import { parseIssueRef } from '../../approve-exec/scripts/lib/issue.mjs';
+import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
+import { normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
+import { leadSessionTitle, sessionTitle } from '../../approve-exec/scripts/lib/session-title.mjs';
+
+const SESSION_ADDRESS_RE = /^[a-f0-9]{64}::[\w-]+$/;
+export function defaultCharter({ acceptor, repo } = {}) {
+  const isNewMivo = String(repo ?? '').toLowerCase() === MIVO_NEW_REPO;
+  return {
+    merge: { auto_request: true, bases: ['main'] },
+    conflict: { same_file: 'serial' },
+    prereview: isNewMivo ? 'off' : 'feature',
+    early_start: false,
+    max_parallel: 4,
+    manual_test: '用户',
+    acceptor_session: acceptor,
+  };
+}
+
+function readSubIssueCount(client, repo, number) {
+  const subs = client(['api', `repos/${repo}/issues/${number}/sub_issues?per_page=100`]);
+  if (!Array.isArray(subs)) {
+    throw new Error(`读 ${repo}#${number} 子 issue 列表返回的不是数组`);
+  }
+  return subs.length;
+}
+
+export function startRequest({ root, device, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, now = new Date() }) {
+  const { repo, ref, number } = parseIssueRef(root);
+  if (!Number.isSafeInteger(number) || number < 1) throw new Error('总 issue 号必须是正整数');
+  if (device !== 'local' && !/^[a-f0-9]{64}$/.test(device ?? '')) {
+    throw new Error('--device 必须是 64 位十六进制 deviceId 或 local');
+  }
+  if (!SESSION_ADDRESS_RE.test(acceptor ?? '')) {
+    throw new Error('--acceptor-session 必须是 <deviceId>::<会话 id>');
+  }
+  if (project !== undefined && (typeof project !== 'string' || !isAbsolute(project.trim()))) {
+    throw new Error('--project 必须是目标仓对应 Cindy 项目的绝对路径');
+  }
+  if (replaceLead !== undefined && !SESSION_ADDRESS_RE.test(replaceLead ?? '')) {
+    throw new Error('--replace-lead 必须是 <deviceId>::<旧 lead 会话 id>');
+  }
+  if (childCount !== undefined && (!Number.isInteger(childCount) || childCount < 0)) {
+    throw new Error('childCount 必须是非负整数');
+  }
+  if (!userWords?.trim() || /[\r\n]/.test(userWords) || userWords.includes('-->')) {
+    throw new Error('--user-words 必须是一行用户原话，且不含 HTML 注释结束符');
+  }
+  const timestamp = now instanceof Date ? now : new Date(now);
+  if (Number.isNaN(timestamp.getTime())) throw new Error('--now 必须是合法时间');
+  let client = gh;
+  const getClient = () => (client ??= ghRunner(null, { owner: repo.split('/')[0], timeout: () => 30_000 }));
+  let issueTitle = rootTitle;
+  let title;
+  if (name !== undefined) {
+    if (rootTitle === undefined && execKind != null) issueTitle = readIssue(getClient(), repo, number)?.title ?? '';
+    title = leadSessionTitle({ ref, number, title: rootTitle ?? '' }, timestamp, { name });
+  } else {
+    if (issueTitle === undefined) {
+      issueTitle = readIssue(getClient(), repo, number)?.title ?? '';
+    }
+    title = leadSessionTitle({ ref, number, title: issueTitle }, timestamp);
+  }
+  const isParentTitle = /^(?:\[总\]|【总】)/.test(String(issueTitle ?? ''));
+  const nameWithoutTitle = name !== undefined && rootTitle === undefined && execKind == null;
+  const resolvedChildCount = childCount !== undefined
+    ? childCount
+    : (isParentTitle || nameWithoutTitle ? 0 : readSubIssueCount(getClient(), repo, number));
+  const standalone = !nameWithoutTitle
+    && !isParentTitle && resolvedChildCount === 0;
+  let normalizedKind = null;
+  if (execKind != null) {
+    try { normalizedKind = normalizeExecKind(execKind); }
+    catch (error) { throw new Error(`--kind ${error.message.replace(/^执行类型 /, '')}`); }
+  }
+  const charter = defaultCharter({ acceptor, repo });
+  if (standalone) charter.mode = 'direct';
+  if (standalone) {
+    title = sessionTitle({ ref, number, title: issueTitle }, timestamp, { name });
+  }
+  const modelGroup = standalone
+    ? (normalizedKind === '逻辑' ? 'praise-write-logic' : 'praise-write-ui')
+    : 'praise-decide';
+  const pinAction = {
+    ...(replaceLead !== undefined ? { unpin_previous_lead: replaceLead } : {}),
+    pin_new_lead: true,
+    verify_tool: 'get_task_digest',
+    expect_pinned: true,
+  };
+  return {
+    // local = BUILD 本机新建：不带 device，本机新建带路由各版本都支持
+    ...(device === 'local' ? {} : { device }),
+    ...(project !== undefined ? { project_path: project.trim() } : {}),
+    title,
+    model_group: modelGroup,
+    message: [
+      `批准执行 ${ref}`,
+      `章程：${JSON.stringify(charter)}`,
+      `用户原话：${userWords}`,
+    ].join('\n'),
+    pin_action: standalone ? {
+      ...(replaceLead !== undefined ? { unpin_previous_lead: replaceLead } : {}),
+      pin_new_lead: true,
+      verify_tool: 'get_task_digest',
+      expect_pinned: true,
+    } : pinAction,
+  };
+}
+
+if (isMain(import.meta.url)) {
+  try {
+    const { values, positionals } = parseArgs({
+      allowPositionals: true,
+      options: {
+        device: { type: 'string' },
+        'acceptor-session': { type: 'string' },
+        'user-words': { type: 'string' },
+        project: { type: 'string' },
+        'replace-lead': { type: 'string' },
+        name: { type: 'string' },
+        kind: { type: 'string' },
+        'gh-fixture': { type: 'string' },
+        now: { type: 'string' },
+      },
+    });
+    if (positionals.length !== 1) throw new Error('需要一个总 issue 引用 owner/repo#号');
+    const gh = values['gh-fixture'] ? ghRunner(values['gh-fixture']) : undefined;
+    console.log(JSON.stringify(startRequest({
+      root: positionals[0],
+      device: values.device,
+      acceptor: values['acceptor-session'],
+      userWords: values['user-words'],
+      ...(values.project !== undefined ? { project: values.project } : {}),
+      ...(values['replace-lead'] !== undefined ? { replaceLead: values['replace-lead'] } : {}),
+      ...(values.name !== undefined ? { name: values.name } : {}),
+      ...(values.kind !== undefined ? { execKind: values.kind } : {}),
+      ...(gh ? { gh } : {}),
+      ...(values.now !== undefined ? { now: values.now } : {}),
+    }), null, 2));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 2;
+  }
+}

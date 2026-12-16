@@ -1,0 +1,9 @@
+# gitleaks 配置：在默认规则之上，仅精确放行非凭据的飞书官方文档分页游标示例（不含任何密钥或访问令牌）。
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "飞书即时通讯官方文档分页游标示例 page_token"
+condition = "AND"
+paths = ['''^skills/.*/references/lark-im-reactions\.md$''']
+regexes = ['''YhljsPiGfUgnVAg9urvRFd-BvSqRLxxxx''']

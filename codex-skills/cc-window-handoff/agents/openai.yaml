@@ -1,0 +1,7 @@
+interface:
+  display_name: "交接窗口"
+  short_description: "把当前工作状态写成新窗口可继续读取的交接文件。"
+  default_prompt: "使用 $cc-window-handoff 为当前项目生成窗口交接 Markdown，并给出新窗口启动提示词。"
+
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,8 @@
+# 依赖与临时产物
+node_modules/
+_tmp/
+.cindy-worktrees/
+.worktrees/
+_backup/
+.DS_Store
+*.log

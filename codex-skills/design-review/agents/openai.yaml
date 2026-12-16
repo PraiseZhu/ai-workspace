@@ -1,0 +1,6 @@
+interface:
+  display_name: "Design Review"
+  short_description: "视觉 QA、设计修复和复验"
+  default_prompt: "Use $design-review to audit a live site design, fix visual issues, and re-verify with screenshots."
+policy:
+  allow_implicit_invocation: true

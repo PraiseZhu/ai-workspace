@@ -1,0 +1,134 @@
+// repo-card.mjs：仓库卡的读取和校验（PraiseZhu/approve-exec#106 SC2）。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { CARDS_DIR, readRepoCard, selectAlwaysAllowed, selectReadyPendingAllowed, toRepoCard } from '../scripts/lib/repo-card.mjs';
+
+test('仓里每张仓库卡都通过校验，文件名和 repo 字段对得上', () => {
+  const files = readdirSync(CARDS_DIR).filter((f) => f.endsWith('.json'));
+  assert.ok(files.includes('xindong__mivo-canvas-plugin.json'));
+  for (const f of files) {
+    const card = toRepoCard(JSON.parse(readFileSync(join(CARDS_DIR, f), 'utf8')));
+    assert.equal(`${card.repo.toLowerCase().replace('/', '__')}.json`, f);
+  }
+});
+
+test('第一张卡：交接目录自动放行，首屏体积基线是热点文件，审查规则有出处', () => {
+  const card = readRepoCard('xindong/mivo-canvas-plugin');
+  assert.deepEqual(selectAlwaysAllowed(card, 2141), ['docs/pr/2141/**', 'docs/product-rules/**', 'cindyplugin/design-inventory.md', 'scripts/fixtures/canvas-browser/cases/**']);
+  assert.ok(card.hot_files.some((h) => h.path === 'scripts/ci/first-screen-size.baseline.json'));
+  assert.ok(card.review_rules.includes('docs/review/severity.md'));
+  assert.equal(readRepoCard('acme/app'), null, '没有卡的仓返回 null');
+});
+
+test('新仓卡片放行本仓交接和产品规则，验证只调用 mise 任务', () => {
+  const card = readRepoCard('xindong/cindy-mivo-plugin');
+  assert.deepEqual(selectAlwaysAllowed(card, 23), ['modules/canvas/docs/pr/23/**', 'modules/canvas/docs/product-rules/**']);
+  assert.deepEqual(selectReadyPendingAllowed(card), ['review-pr']);
+  assert.equal(card.post_ready, 'session');
+  assert.ok(card.review_rules.includes('modules/canvas/docs/review/severity.md'));
+  assert.ok(card.ui_globs.includes('docs/design-system.md'));
+  assert.ok(!card.ui_globs.some((glob) => /^modules\/canvas\/docs\/.*design\.md$/.test(glob)));
+  const tasks = readFileSync(new URL('./fixtures/cindy-mivo-mise-tasks.txt', import.meta.url), 'utf8').trim().split('\n');
+  assert.ok(card.verify.some(({ command }) => command === 'mise run test:canvas'));
+  for (const { command } of card.verify) {
+    const task = /^mise run ([\w:-]+)$/.exec(command)?.[1];
+    assert.ok(tasks.includes(task), command);
+  }
+  const branchRules = card.pitfalls.filter((p) => p.includes('integration/issue-<总 issue 号>'));
+  assert.ok(branchRules.length > 0, '新仓卡片 pitfalls 应说明集成分支规则');
+  for (const branchRule of branchRules) {
+    assert.match(branchRule, /默认每个子 PR 直接指向 main/);
+    assert.match(branchRule, /只有明确的多人协作整合需求/);
+    assert.match(branchRule, /不按同一总 issue 的子 issue 数量自动启用/);
+    assert.match(branchRule, /阶段 PR 进 main/);
+    assert.match(branchRule, /交合并伙伴/);
+    assert.match(branchRule, /保留仓库现有门禁/);
+    assert.match(branchRule, /每天把最新 main 同步进集成分支/);
+    assert.match(branchRule, /xindong\/cindy-mivo-plugin#166/);
+    assert.match(branchRule, /2026-12-12/);
+    assert.match(branchRule, /maintainer-a/);
+    assert.doesNotMatch(branchRule, /大功能（3 个及以上子 issue）默认走阶段集成分支/);
+  }
+  assert.doesNotMatch(card.pitfalls.join('\n'), /3 个及以上子 PR 必走集成分支/);
+});
+
+test('多一个未知字段、always_allowed 写成字符串、schema 不对都校验失败并指出字段名', () => {
+  const good = JSON.parse(readFileSync(join(CARDS_DIR, 'xindong__mivo-canvas-plugin.json'), 'utf8'));
+  assert.throws(() => toRepoCard({ ...good, owner: 'x' }), /清单外的字段：owner/);
+  assert.throws(() => toRepoCard({ ...good, always_allowed: 'docs/**' }), /always_allowed/);
+  assert.throws(() => toRepoCard({ ...good, schema: 'v0' }), /schema/);
+  assert.throws(() => toRepoCard({ ...good, hot_files: [{ path: 'a' }] }), /hot_files/);
+});
+
+test('#111 ui_globs 可选，存在时必须为字符串数组，Mivo 卡覆盖通用与自有界面路径', () => {
+  const card = readRepoCard('xindong/mivo-canvas-plugin');
+  for (const glob of ['**/*.tsx', '**/*.jsx', '**/*.vue', '**/*.css', '**/*.scss', '**/*.html', '**/locales/**', '**/i18n/**', 'src/render/**', 'src/canvas/**', 'cindyplugin/DESIGN.md', 'docs/design.md']) assert.ok(card.ui_globs.includes(glob), glob);
+  const { ui_globs, ...oldCard } = card;
+  assert.equal(toRepoCard(oldCard).ui_globs, undefined);
+  assert.deepEqual(toRepoCard({ ...card, ui_globs: [] }).ui_globs, []);
+  for (const invalid of ['watcher', 'src/**', null, [1], ['']]) assert.throws(() => toRepoCard({ ...card, ui_globs: invalid }), /ui_globs/);
+});
+
+test('#121 ready_pending_allowed 可选：缺省为空数组，存在时必须为字符串数组；Mivo 卡列出 review-pr', () => {
+  const card = readRepoCard('xindong/mivo-canvas-plugin');
+  assert.deepEqual(selectReadyPendingAllowed(card), ['review-pr']);
+  const { ready_pending_allowed, ...oldCard } = card;
+  assert.deepEqual(selectReadyPendingAllowed(toRepoCard(oldCard)), []);
+  assert.deepEqual(selectReadyPendingAllowed(null), []);
+  for (const invalid of ['review-pr', null, [1], ['']]) assert.throws(() => toRepoCard({ ...card, ready_pending_allowed: invalid }), /ready_pending_allowed/);
+});
+
+test('#41 Mivo 仓库卡由原会话跟进，不再要求 Mini 盯梢', () => {
+  const card = readRepoCard('xindong/mivo-canvas-plugin');
+  assert.equal(card.post_ready, 'session');
+  assert.doesNotMatch(JSON.stringify(card), /Mini 盯梢/);
+});
+
+test('#40 post_ready 只接受 session；非法值报出实际值和允许值', () => {
+  const card = readRepoCard('xindong/mivo-canvas-plugin');
+  assert.equal(toRepoCard({ ...card, post_ready: 'session' }).post_ready, 'session');
+  for (const invalid of ['unknown', '', null, false, 1]) {
+    assert.throws(() => toRepoCard({ ...card, post_ready: invalid }), {
+      message: `post_ready 要是 session（当前：${JSON.stringify(invalid)}）`,
+    });
+  }
+  assert.throws(() => toRepoCard({ ...card, post_ready: {} }), /当前：对象/);
+});
+
+test('#114 SC9：5 张仓库卡齐全且每条 verify 带出处；新字段可选并校验，旧格式卡照常通过', () => {
+  const repos = [
+    'xindong/mivo-canvas-plugin',
+    'PraiseZhu/panoptes',
+    'PraiseZhu/project-skills',
+    'PraiseZhu/ai-workspace',
+    'PraiseZhu/vigil',
+  ];
+  for (const repo of repos) {
+    const card = readRepoCard(repo);
+    assert.ok(card, `缺少仓库卡：${repo}`);
+    assert.ok(card.verify.length > 0, `${repo} 的 verify 不应为空`);
+    assert.ok(typeof card.targeted_test === 'string' && card.targeted_test.includes('{files}'), `${repo} 应有带 {files} 的 targeted_test`);
+    for (const v of card.verify) {
+      assert.ok(typeof v.source === 'string' && v.source.trim().length > 0, `${repo} 的 verify「${v.name}」缺少出处 source`);
+    }
+  }
+  const mivo = readRepoCard('xindong/mivo-canvas-plugin');
+  assert.equal(mivo.setup, 'npm ci');
+  assert.equal(mivo.targeted_test, 'npm run test:unit -- {files}');
+  // 没有新字段的旧格式卡照常通过校验
+  const { setup, targeted_test, ...oldBase } = mivo;
+  const oldCard = { ...oldBase, verify: mivo.verify.map(({ name, command }) => ({ name, command })) };
+  assert.equal(toRepoCard(oldCard).repo, 'xindong/mivo-canvas-plugin');
+  // 非法值校验
+  for (const bad of ['', '   ', 123, null, []]) {
+    assert.throws(() => toRepoCard({ ...oldCard, setup: bad }), /setup/);
+  }
+  for (const bad of ['', 'npm test', 123, null, []]) {
+    assert.throws(() => toRepoCard({ ...oldCard, targeted_test: bad }), /targeted_test/);
+  }
+  for (const bad of [{ name: 'x', command: 'y', ci_check: '' }, { name: 'x', command: 'y', ci_check: 1 }, { name: 'x', command: 'y', source: '' }, { name: 'x', command: 'y', extra: 'z' }]) {
+    assert.throws(() => toRepoCard({ ...oldCard, verify: [bad] }), /verify/);
+  }
+});

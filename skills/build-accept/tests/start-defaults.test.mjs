@@ -1,0 +1,351 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import { baseAllowed, parseBuildStart } from '../../approve-exec/scripts/charter.mjs';
+import { toRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
+import { STANDING_AUTHORIZATION_TEXT } from '../scripts/dispatch.mjs';
+import * as startMod from '../scripts/start.mjs';
+
+const { defaultCharter, startRequest } = startMod;
+
+const DEVICE = 'a'.repeat(64);
+const LEAD = `${'a'.repeat(64)}::lead-145`;
+const ACCEPTOR = `${'b'.repeat(64)}::build-145`;
+const NOW = '2026-12-11T10:00:00Z';
+const MIVO_NEW = 'xindong/cindy-mivo-plugin';
+const MIVO_OLD = 'xindong/mivo-canvas-plugin';
+
+// 总 issue PraiseZhu/project-skills#143/#241「决策」中 2026-12-11 用户确认的常设授权原话 + 2026-12-15 追加（逐字）。
+const STANDING_AUTH_VERBATIM = '看板上我本人建的、开着的、优先级 P0–P2、没挂 hold、没指派给别人的总 issue 和独立 issue，BUILD 不用再逐个问我，直接按批准执行开工，推进到总 issue 验收通过。同时推进几个不设上限，由阀门按机器、模型额度、合并口、代码重叠和验收排队的实际情况决定开不开新的。只限 PraiseZhu 和 xindong 名下的仓，不含 Mivo 旧仓和 makecindy/cindy。合并、部署照现有规则；跳过门禁、admin 合并、改 CI 仍要我当次点名。（2026-12-15 用户追加：P3 以后也自动开工）';
+
+function parseCharterFromMessage(message) {
+  const line = message.split('\n')[1];
+  assert.ok(line?.startsWith('章程：'), `缺少章程行: ${message}`);
+  return JSON.parse(line.slice('章程：'.length));
+}
+
+function makeSubIssues(count) {
+  return Array.from({ length: count }, (_, idx) => ({ number: 100 + idx, state: 'open' }));
+}
+
+function mockGhFor(repo, number, { title = '[总] 画布新能力', subIssues = [] } = {}) {
+  const calls = [];
+  const responses = {
+    [`repos/${repo}/issues/${number}`]: { title, state: 'open' },
+    [`repos/${repo}/issues/${number}/sub_issues?per_page=100`]: subIssues,
+  };
+  const gh = ([cmd, path]) => {
+    assert.equal(cmd, 'api');
+    calls.push(path);
+    assert.ok(Object.hasOwn(responses, path), `未预期请求: ${path}`);
+    return structuredClone(responses[path]);
+  };
+  return { gh, calls };
+}
+
+test('#171 SC3 defaultCharter：新 Mivo 仓无论子 issue 数量都默认进入 main', () => {
+  assert.equal(typeof defaultCharter, 'function', 'start.mjs 应导出 defaultCharter');
+  // 新 Mivo 仓：0、1、2、3、5 个子 issue 都保持 ['main']
+  for (const childCount of [0, 1, 2, 3, 5]) {
+    assert.deepEqual(
+      defaultCharter({ repo: MIVO_NEW, number: 250, acceptor: ACCEPTOR, childCount }).merge,
+      { auto_request: true, bases: ['main'] },
+    );
+  }
+
+  // 其他仓（含老 Mivo 仓、PraiseZhu 仓、其他 xindong 仓）无论子 issue 数多少均为 ['main']
+  for (const repo of [MIVO_OLD, 'PraiseZhu/project-skills', 'xindong/other-repo']) {
+    for (const childCount of [0, 2, 3, 6]) {
+      assert.deepEqual(
+        defaultCharter({ repo, number: 250, acceptor: ACCEPTOR, childCount }).merge,
+        { auto_request: true, bases: ['main'] },
+      );
+    }
+  }
+});
+
+test('#171 SC3 startRequest 与 parseBuildStart 联调：子 issue 数不改变默认 merge.bases', () => {
+  // 3 个子 issue → main，且能通过 charter.mjs parseBuildStart 校验
+  const three = mockGhFor(MIVO_NEW, 88, { subIssues: makeSubIssues(3) });
+  const reqThree = startRequest({
+    root: `${MIVO_NEW}#88`,
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    gh: three.gh,
+    now: NOW,
+  });
+  const charterThree = parseCharterFromMessage(reqThree.message);
+  assert.deepEqual(charterThree.merge, { auto_request: true, bases: ['main'] });
+  const parsed = parseBuildStart(reqThree.message, LEAD);
+  assert.equal(parsed.root, `${MIVO_NEW}#88`);
+  assert.deepEqual(parsed.charter.merge.bases, ['main']);
+  assert.equal(parsed.charter.user_words, STANDING_AUTH_VERBATIM);
+  assert.equal(baseAllowed(parsed.charter, 'main'), true);
+  assert.equal(baseAllowed(parsed.charter, 'integration/issue-89'), false);
+
+  // 传 --name 跳过读标题时，不再查询无消费者的子 issue 数
+  const threeWithName = mockGhFor(MIVO_NEW, 88, { subIssues: makeSubIssues(3) });
+  const reqNamed = startRequest({
+    root: `${MIVO_NEW}#88`,
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    name: '画布新能力',
+    gh: threeWithName.gh,
+    now: NOW,
+  });
+  assert.deepEqual(parseCharterFromMessage(reqNamed.message).merge.bases, ['main']);
+  assert.deepEqual(threeWithName.calls, []);
+
+  // 2 个子 issue → ['main']
+  const two = mockGhFor(MIVO_NEW, 88, { subIssues: makeSubIssues(2) });
+  const reqTwo = startRequest({
+    root: `${MIVO_NEW}#88`,
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    gh: two.gh,
+    now: NOW,
+  });
+  assert.deepEqual(parseCharterFromMessage(reqTwo.message).merge.bases, ['main']);
+
+  // 其他仓不查 sub_issues，直接返回 ['main']
+  const other = mockGhFor('PraiseZhu/project-skills', 143, { subIssues: makeSubIssues(6) });
+  const reqOther = startRequest({
+    root: 'PraiseZhu/project-skills#143',
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    gh: other.gh,
+    now: NOW,
+  });
+  assert.deepEqual(parseCharterFromMessage(reqOther.message).merge.bases, ['main']);
+  assert.deepEqual(other.calls, ['repos/PraiseZhu/project-skills/issues/143']);
+
+  // 总 issue 路径不读取无消费者的子 issue 列表
+  const noSubIssueQuery = startRequest({
+    root: `${MIVO_NEW}#88`,
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    rootTitle: '[总] 画布新能力',
+    gh: () => ({ message: 'Not Found' }),
+    now: NOW,
+  });
+  assert.deepEqual(parseCharterFromMessage(noSubIssueQuery.message).merge.bases, ['main']);
+
+  // 非法 childCount 报错
+  for (const badCount of [-1, 1.5, '3', null]) {
+    assert.throws(
+      () => startRequest({
+        root: `${MIVO_NEW}#88`,
+        device: DEVICE,
+        acceptor: ACCEPTOR,
+        userWords: STANDING_AUTH_VERBATIM,
+        rootTitle: '[总] 画布新能力',
+        childCount: badCount,
+        now: NOW,
+      }),
+      /childCount/,
+    );
+  }
+});
+
+test('#171 SC3 CLI 端到端：--gh-fixture 下新 Mivo 仓 3、5 子 issue 和老 Mivo 仓都走 main', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'build-accept-start-defaults-'));
+  try {
+    const script = fileURLToPath(new URL('../scripts/start.mjs', import.meta.url));
+    const run = (rootRef, fixture) => {
+      const fixturePath = join(dir, `${rootRef.replace(/[^a-z0-9]/gi, '_')}-${Object.keys(fixture).length}.json`);
+      writeFileSync(fixturePath, JSON.stringify(fixture));
+      const res = spawnSync(process.execPath, [
+        script,
+        rootRef,
+        '--device', DEVICE,
+        '--acceptor-session', ACCEPTOR,
+        '--user-words', STANDING_AUTH_VERBATIM,
+        '--gh-fixture', fixturePath,
+        '--now', NOW,
+      ], { encoding: 'utf8' });
+      assert.equal(res.status, 0, res.stderr);
+      return parseCharterFromMessage(JSON.parse(res.stdout).message);
+    };
+
+    const three = run(`${MIVO_NEW}#301`, {
+      [`api repos/${MIVO_NEW}/issues/301`]: { title: '[总] 大功能集成分支' },
+      [`api repos/${MIVO_NEW}/issues/301/sub_issues?per_page=100`]: makeSubIssues(3),
+    });
+    assert.deepEqual(three.merge.bases, ['main']);
+
+    const five = run(`${MIVO_NEW}#302`, {
+      [`api repos/${MIVO_NEW}/issues/302`]: { title: '[总] 多子项仍直进主干' },
+      [`api repos/${MIVO_NEW}/issues/302/sub_issues?per_page=100`]: makeSubIssues(5),
+    });
+    assert.deepEqual(five.merge.bases, ['main']);
+
+    const oldMivo = run(`${MIVO_OLD}#303`, {
+      [`api repos/${MIVO_OLD}/issues/303`]: { title: '[总] 老仓多子项' },
+    });
+    assert.deepEqual(oldMivo.merge.bases, ['main']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#171 SC4 build-accept SKILL.md 写明默认 main 与可选集成分支', () => {
+  const skill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
+  assert.ok(skill.includes('## 看板派单来的批准执行'), '缺少「看板派单来的批准执行」一节');
+  assert.ok(skill.includes(STANDING_AUTH_VERBATIM), '常设授权原话必须与总 issue #143「决策」逐字一致');
+  for (const must of [
+    '批准执行 <owner/repo#号>',
+    '常设授权',
+    '用户原话',
+    '跳过门禁',
+    'admin 合并',
+    '改 CI',
+    'merge.bases: ["main"]',
+    '明确的多人协作同一功能',
+    '不按子 issue 数量自动启用',
+  ]) {
+    assert.ok(skill.includes(must), `build-accept/SKILL.md 缺少「${must}」`);
+  }
+  assert.doesNotMatch(skill, /子 issue 有 3 个及以上时/);
+});
+
+test('#171 SC4 open-issue SKILL.md 与新 Mivo 仓库卡写明默认 main 及可选阶段集成分支', () => {
+  const openIssueSkill = readFileSync(new URL('../../open-issue/SKILL.md', import.meta.url), 'utf8');
+  for (const must of [
+    '优先级：P<0-3>（依据：…）',
+    'P0 马上做',
+    'P1 本周',
+    'P2 排期',
+    'P3 最后做（也会自动开工）',
+    '排在 P0–P2 之后',
+    'PraiseZhu/vigil#62',
+    'xindong/cindy-mivo-plugin',
+    'integration/issue-<总 issue 号>',
+    '阶段 PR',
+    '默认直接进 `main`',
+    '不得按子 issue 数量自动启用集成分支',
+  ]) {
+    assert.ok(openIssueSkill.includes(must), `open-issue/SKILL.md 缺少「${must}」`);
+  }
+  assert.doesNotMatch(openIssueSkill, /3 个及以上子 issue/);
+  assert.doesNotMatch(openIssueSkill, /有空再说/);
+
+  const cardPath = new URL('../../approve-exec/repo-cards/xindong__cindy-mivo-plugin.json', import.meta.url);
+  const rawCard = JSON.parse(readFileSync(cardPath, 'utf8'));
+  const card = toRepoCard(rawCard);
+  const integrationPitfall = card.pitfalls.find((p) => p.includes('integration/issue-') && p.includes('阶段 PR'));
+  assert.ok(integrationPitfall, 'xindong__cindy-mivo-plugin.json pitfalls 缺少集成分支说明');
+  assert.ok(integrationPitfall.includes('合并伙伴'), '集成分支说明需写明阶段 PR 进 main 交合并伙伴');
+  assert.match(integrationPitfall, /默认每个子 PR 直接指向 main/);
+  assert.match(integrationPitfall, /只有明确的多人协作整合需求/);
+  assert.match(integrationPitfall, /不按同一总 issue 的子 issue 数量自动启用/);
+});
+
+test('#163 SC1 独立 issue 直接生成执行会话请求，逻辑走逻辑路由并写 direct 章程', () => {
+  const independent = mockGhFor('PraiseZhu/project-skills', 163, { title: '看板派来的独立 issue', subIssues: [] });
+  const request = startRequest({
+    root: 'PraiseZhu/project-skills#163', device: DEVICE, acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM, execKind: '逻辑', gh: independent.gh, now: NOW,
+  });
+  const charter = parseCharterFromMessage(request.message);
+  assert.equal(request.title, '看板派来的独立 issue丨1211');
+  assert.equal(request.model_group, 'praise-write-logic');
+  assert.equal(charter.mode, 'direct');
+  assert.equal(request.pin_action.pin_new_lead, true);
+
+  const named = mockGhFor('PraiseZhu/project-skills', 163, { title: '标题超过十四字的独立 issue', subIssues: [] });
+  const namedRequest = startRequest({
+    root: 'PraiseZhu/project-skills#163', device: DEVICE, acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM, execKind: '逻辑', name: '独立直派', gh: named.gh, now: NOW,
+  });
+  assert.equal(namedRequest.model_group, 'praise-write-logic');
+  assert.equal(parseCharterFromMessage(namedRequest.message).mode, 'direct');
+
+  const parent = mockGhFor('PraiseZhu/project-skills', 163, { title: '[总] 看板派来的总 issue', subIssues: [] });
+  const lead = startRequest({
+    root: 'PraiseZhu/project-skills#163', device: DEVICE, acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM, gh: parent.gh, now: NOW,
+  });
+  assert.equal(lead.model_group, 'praise-decide');
+  assert.equal(parseCharterFromMessage(lead.message).mode, undefined);
+  assert.equal(lead.title, 'lead-看板派来的总 issue丨1211');
+});
+
+test('#238 SC3：start.mjs 对新 Mivo 仓生成 prereview: off，其他仓（含老仓）保持 feature', () => {
+  // 1) defaultCharter 直接调用：新 Mivo 仓（含大小写不敏感）为 off，老仓与非 Mivo 仓为 feature
+  assert.equal(defaultCharter({ repo: MIVO_NEW, acceptor: ACCEPTOR }).prereview, 'off');
+  assert.equal(defaultCharter({ repo: 'Xindong/Cindy-Mivo-Plugin', acceptor: ACCEPTOR }).prereview, 'off');
+  for (const repo of [MIVO_OLD, 'PraiseZhu/project-skills', 'xindong/other-repo', undefined]) {
+    assert.equal(defaultCharter({ repo, acceptor: ACCEPTOR }).prereview, 'feature', `repo=${repo}`);
+  }
+
+  // 2) startRequest（总 issue 与独立 direct issue）
+  const newMivoParent = mockGhFor(MIVO_NEW, 240, { title: '[总] 新仓功能', subIssues: makeSubIssues(2) });
+  const reqNewParent = startRequest({
+    root: `${MIVO_NEW}#240`, device: DEVICE, acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM, gh: newMivoParent.gh, now: NOW,
+  });
+  assert.equal(parseCharterFromMessage(reqNewParent.message).prereview, 'off');
+
+  const newMivoDirect = mockGhFor(MIVO_NEW, 241, { title: '新仓独立 issue', subIssues: [] });
+  const reqNewDirect = startRequest({
+    root: `${MIVO_NEW}#241`, device: DEVICE, acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM, execKind: '逻辑', gh: newMivoDirect.gh, now: NOW,
+  });
+  const directCharter = parseCharterFromMessage(reqNewDirect.message);
+  assert.equal(directCharter.mode, 'direct');
+  assert.equal(directCharter.prereview, 'off');
+
+  for (const [repo, num] of [[MIVO_OLD, 310], ['PraiseZhu/project-skills', 311], ['xindong/other-repo', 312]]) {
+    const mock = mockGhFor(repo, num, { title: '[总] 其他仓功能', subIssues: makeSubIssues(1) });
+    const req = startRequest({
+      root: `${repo}#${num}`, device: DEVICE, acceptor: ACCEPTOR,
+      userWords: STANDING_AUTH_VERBATIM, gh: mock.gh, now: NOW,
+    });
+    assert.equal(parseCharterFromMessage(req.message).prereview, 'feature', repo);
+  }
+
+  // 3) CLI 端到端
+  const dir = mkdtempSync(join(tmpdir(), 'build-accept-start-prereview-'));
+  try {
+    const script = fileURLToPath(new URL('../scripts/start.mjs', import.meta.url));
+    const run = (rootRef, fixture) => {
+      const fixturePath = join(dir, `${rootRef.replace(/[^a-z0-9]/gi, '_')}.json`);
+      writeFileSync(fixturePath, JSON.stringify(fixture));
+      const res = spawnSync(process.execPath, [
+        script, rootRef, '--device', DEVICE, '--acceptor-session', ACCEPTOR,
+        '--user-words', STANDING_AUTH_VERBATIM, '--gh-fixture', fixturePath, '--now', NOW,
+      ], { encoding: 'utf8' });
+      assert.equal(res.status, 0, res.stderr);
+      return parseCharterFromMessage(JSON.parse(res.stdout).message);
+    };
+    assert.equal(run(`${MIVO_NEW}#401`, { [`api repos/${MIVO_NEW}/issues/401`]: { title: '[总] 新仓' } }).prereview, 'off');
+    assert.equal(run(`${MIVO_OLD}#402`, { [`api repos/${MIVO_OLD}/issues/402`]: { title: '[总] 老仓' } }).prereview, 'feature');
+    assert.equal(run('PraiseZhu/project-skills#403', { 'api repos/PraiseZhu/project-skills/issues/403': { title: '[总] 技能仓' } }).prereview, 'feature');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#242 SC2: dispatch.mjs 的 STANDING_AUTHORIZATION_TEXT 与 SKILL.md 第 34 行逐字一致，含 2026-12-15 追加', () => {
+  const skillLines = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8').split(/\r?\n/);
+  assert.equal(STANDING_AUTHORIZATION_TEXT, STANDING_AUTH_VERBATIM);
+  assert.ok(
+    STANDING_AUTHORIZATION_TEXT.includes('（2026-12-15 用户追加：P3 以后也自动开工）'),
+    'STANDING_AUTHORIZATION_TEXT 必须含 2026-12-15 追加句',
+  );
+  assert.ok(skillLines[31]?.includes('2026-12-15 追加'), `SKILL.md 第 32 行小标题应注明 2026-12-15 追加，实际：${skillLines[31]}`);
+  assert.equal(
+    skillLines[33],
+    `> ${STANDING_AUTHORIZATION_TEXT}`,
+    'dispatch.mjs 的 STANDING_AUTHORIZATION_TEXT 必须与 SKILL.md 第 34 行逐字一致',
+  );
+});

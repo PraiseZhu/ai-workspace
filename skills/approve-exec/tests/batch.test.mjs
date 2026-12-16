@@ -1,0 +1,1569 @@
+// batch.mjs：批准执行 2026-11-07 改版——按依赖一次列出能并行开工的子 issue、派发防重、开工消息。
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { activeDispatch, archived, batchStatus, brief as realBrief, classify, classifyBody, claim, markSc, mergeOrderDeps, notify, release, selectDispatchRoute, sessionRequest, toOwnerMessage, unarchivedSessions } from '../scripts/batch.mjs';
+import { evaluateUiConfirm, findUiConfirmComment, parseUiMockup, parseUiTier } from '../scripts/lib/issue.mjs';
+import { leadSessionTitle, sessionTitle } from '../scripts/lib/session-title.mjs';
+import { REPO, LOGIN, childBody, commentsKey, ghFrom, openPullsKey, parentFixture, standaloneFixture } from './fixtures/issues/build.mjs';
+
+const CLI = fileURLToPath(new URL('../scripts/batch.mjs', import.meta.url));
+const M3_MAX = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const M4_PRO = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+process.env.BUILD_ACCEPT_M3_MAX_DEVICE_ID = M3_MAX;
+process.env.BUILD_ACCEPT_M4_PRO_DEVICE_ID = M4_PRO;
+const HEALTHY_HEADROOM = {
+  ok: true,
+  m3max: { ok: true, freeMemPercent: 50, load1m: 4 },
+  m4pro: { ok: true, freeMemPercent: 60 },
+};
+const brief = (args) => realBrief({ repoFiles: [], machineHeadroom: HEALTHY_HEADROOM, ...args });
+const scratch = fileURLToPath(new URL('../_tmp/', import.meta.url));
+mkdirSync(scratch, { recursive: true });
+const fixtureDirs = [];
+after(() => { for (const dir of fixtureDirs) rmSync(dir, { recursive: true, force: true }); });
+function writeFixture(fixture, headroom = HEALTHY_HEADROOM) {
+  const dir = mkdtempSync(join(scratch, 'batch-fixture-'));
+  fixtureDirs.push(dir);
+  const repoDir = join(dir, 'repo');
+  mkdirSync(repoDir);
+  const ghPath = join(dir, 'gh.json');
+  writeFileSync(ghPath, JSON.stringify(fixture));
+  const headroomPath = join(dir, 'headroom.json');
+  writeFileSync(headroomPath, JSON.stringify(headroom));
+  assert.equal(spawnSync('git', ['init', '-q', repoDir]).status, 0);
+  return { dir, repoDir, ghPath, headroomPath };
+}
+const NOW = '2026-11-07T02:00:00.000Z';
+const ref = (n) => `${REPO}#${n}`;
+const stateOf = (res, n) => res.items.find((i) => i.ref === ref(n));
+
+test('#94 SC5 mark-sc 命令只修改验收段指定的复选框，保留 CRLF、示例与原文', () => {
+  const original = [
+    '## 参考', '- [ ] SC1 参考里的样例', '## 验收标准', '<!--', '- [ ] SC3 隐藏的样例', '-->',
+    '- [ ] SC1 定向测试', '- [ ] SC2 人工手测', '~~~markdown', '- [ ] SC1 代码块样例', '~~~',
+    '- [ ] **SC3** 静态检查  ', '- [X] SC4 已验证', '## 依赖', '- [ ] SC3 下段样例', '',
+  ].join('\r\n');
+  const expected = original.replace('- [ ] SC1 定向测试', '- [x] SC1 定向测试').replace('- [ ] **SC3** 静态检查', '- [x] **SC3** 静态检查');
+  const key = `api repos/${REPO}/issues/11`;
+  const { ghPath } = writeFixture({ [key]: { body: original, state: 'open' } });
+  const run = (sc) => spawnSync(process.execPath, [CLI, 'mark-sc', '--issue', ref(11), '--sc', sc, '--gh-fixture', ghPath], { encoding: 'utf8' });
+  const stored = () => JSON.parse(readFileSync(ghPath, 'utf8'))[key].body;
+  const missing = run('1,9');
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /没有 SC9/);
+  assert.equal(stored(), original);
+  const success = run('1,3,4');
+  assert.equal(success.status, 0, success.stderr);
+  assert.deepEqual(JSON.parse(success.stdout), { ok: true, issue: ref(11), marked: ['SC1', 'SC3'] });
+  assert.equal(stored(), expected);
+  const retry = run('1,3');
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(JSON.parse(retry.stdout).marked, []);
+  assert.equal(stored(), expected);
+});
+
+test('#94 SC5 写入失败可见，再试读取原文；已勾不调用 PATCH', () => {
+  let body = '## 验收标准\n- [ ] SC1 有证据';
+  let patches = 0;
+  const gh = (args) => {
+    if (args[1] !== '-X') return { body };
+    patches++;
+    assert.deepEqual(args.slice(0, 4), ['api', '-X', 'PATCH', `repos/${REPO}/issues/11`]);
+    if (patches === 1) throw new Error('GitHub 暂时不可写');
+    body = args[5].slice('body='.length);
+  };
+  const run = () => markSc({ gh, issueRef: ref(11), sc: '1' });
+  assert.throws(run, /暂时不可写/);
+  assert.match(body, /\[ \] SC1/);
+  assert.deepEqual(run().marked, ['SC1']);
+  assert.deepEqual(run().marked, []);
+  assert.equal(patches, 2);
+});
+
+test('并行：依赖已满足的子 issue 一次全列出；「等 #11 合进 main」的 #13 等着，「#11 先合」的 #14 不挡开工', () => {
+  const res = batchStatus({ gh: ghFrom(parentFixture()), issueRef: ref(10) });
+  assert.equal(res.kind, 'parent');
+  assert.deepEqual(res.dispatchable, [ref(11), ref(12), ref(14)]);
+  assert.equal(stateOf(res, 13).state, 'waiting');
+  assert.deepEqual(stateOf(res, 13).waiting_on, [ref(11)]);
+  assert.equal(res.all_done, false);
+});
+
+/** #11 关闭：sub_issues 列表和单读 issue 两处都改（readRoot 用列表里的正文和状态，依赖查单读）。 */
+function closedA(reason) {
+  const f = parentFixture({ aState: 'closed', aReason: reason });
+  const key = `api repos/${REPO}/issues/10/sub_issues?per_page=100`;
+  f[key] = f[key].map((i) => (i.number === 11 ? { ...i, state: 'closed', state_reason: reason } : i));
+  return f;
+}
+
+test('依赖合入后（#11 关闭）下一批放开；被关成「不做」的依赖要用户决定', () => {
+  const merged = batchStatus({ gh: ghFrom(closedA('completed')), issueRef: ref(10) });
+  assert.equal(stateOf(merged, 11).state, 'done');
+  assert.ok(merged.dispatchable.includes(ref(13)));
+  const dropped = batchStatus({ gh: ghFrom(closedA('not_planned')), issueRef: ref(10) });
+  assert.equal(stateOf(dropped, 13).state, 'waiting');
+  assert.match(stateOf(dropped, 13).reason, /不做，要用户决定/);
+});
+
+test('只剩开着的 PR、没有派发记录：needs_owner（待接手），不当成有人在做；有派发记录才是 in_progress（astra 审查 #1）', () => {
+  const pr = { number: 7, draft: true, body: `任务 issue：${ref(12)}\nCloses ${ref(12)}` };
+  const orphan = batchStatus({ gh: ghFrom(parentFixture({ extra: { [openPullsKey()]: [pr] } })), issueRef: ref(10) });
+  assert.equal(stateOf(orphan, 12).state, 'needs_owner');
+  assert.deepEqual(orphan.needs_owner, [ref(12)]);
+  assert.match(stateOf(orphan, 12).reason, /PR #7 开着，但没有在做的执行会话/);
+  assert.equal(orphan.dispatchable.includes(ref(12)), false);
+  assert.deepEqual(orphan.to_attach, [{ repo: REPO, number: 7 }], 'lead 要把在做的 PR 挂到自己会话顶上');
+  const owned = parentFixture({ extra: { [openPullsKey()]: [pr], [commentsKey(12)]: [{ id: 1, user: { login: LOGIN }, body: `批准执行派发：2026-11-07 ${ref(12)} → 会话 s12（t丨1107）` }] } });
+  const res = batchStatus({ gh: ghFrom(owned), issueRef: ref(10) });
+  assert.equal(stateOf(res, 12).state, 'in_progress');
+  assert.deepEqual(stateOf(res, 12).prs, [{ number: 7, draft: true }]);
+  assert.equal(stateOf(res, 12).session, 's12');
+});
+
+test('issue 关了但 PR 还开着：不算完成、不归档、不放行依赖（astra 审查 #2）', () => {
+  const fixture = closedA('completed');
+  fixture[openPullsKey()] = [{ number: 5, draft: true, body: `任务 issue：${ref(11)}` }];
+  fixture[commentsKey(11)] = [{ id: 1, user: { login: LOGIN }, body: `批准执行派发：2026-11-07 ${ref(11)} → 会话 s11（t丨1107）` }];
+  const res = batchStatus({ gh: ghFrom(fixture), issueRef: ref(10) });
+  assert.equal(stateOf(res, 11).state, 'needs_decision');
+  assert.match(stateOf(res, 11).reason, /PR #5 还开着/);
+  assert.deepEqual(res.to_archive, []);
+  assert.equal(stateOf(res, 13).state, 'waiting', '#13 等 #11：#11 的 PR 还开着就不放行');
+  assert.equal(res.all_done, false);
+});
+
+test('派发防重：claim 后算在做、再 claim 拒绝；release 后可重派；没有派发记录时 release 拒绝', () => {
+  const fixture = parentFixture();
+  const gh = ghFrom(fixture);
+  const c = claim({ gh, itemRef: ref(11), session: 'sess-a', title: '同步状态读取丨1107', now: NOW });
+  assert.equal(c.ok, true);
+  assert.match(fixture[commentsKey(11)][0].body, /^批准执行派发：2026-11-07 acme\/app#11 → 会话 sess-a（同步状态读取丨1107）/);
+  assert.equal(fixture[commentsKey(11)][0].body.startsWith('批准执行登记：'), false, '派发评论沿用 2026-11-07 改版的固定首行');
+  assert.equal(stateOf(batchStatus({ gh, issueRef: ref(10) }), 11).session, 'sess-a');
+  assert.throws(() => claim({ gh, itemRef: ref(11), session: 'sess-b', title: 'x丨1107', now: NOW }), /已派给会话 sess-a/);
+  release({ gh, itemRef: ref(11), reason: '会话已删除', now: NOW });
+  assert.equal(stateOf(batchStatus({ gh, issueRef: ref(10) }), 11).state, 'dispatchable');
+  assert.throws(() => release({ gh, itemRef: ref(11), reason: '再撤一次', now: NOW }), /没有有效的派发记录/);
+});
+
+test('只认当前 gh 账号发的派发评论', () => {
+  const comments = [{ id: 1, user: { login: 'someone-else' }, body: `批准执行派发：2026-11-07 ${ref(11)} → 会话 x（t丨1107）` }];
+  assert.equal(activeDispatch(comments, ref(11), LOGIN), null);
+});
+
+test('待定问题没写「已定」：needs_decision，不派；写了「已定」就放行', () => {
+  const pending = childBody({ pending: '- 图标用哪套？' });
+  const decided = childBody({ pending: '- 图标用哪套？已定：用现有一套' });
+  const base = parentFixture();
+  const withPending = { ...base, [`api repos/${REPO}/issues/10/sub_issues?per_page=100`]: base[`api repos/${REPO}/issues/10/sub_issues?per_page=100`].map((i) => (i.number === 12 ? { ...i, body: pending } : i)) };
+  assert.equal(stateOf(batchStatus({ gh: ghFrom(withPending), issueRef: ref(10) }), 12).state, 'needs_decision');
+  const withDecided = { ...base, [`api repos/${REPO}/issues/10/sub_issues?per_page=100`]: base[`api repos/${REPO}/issues/10/sub_issues?per_page=100`].map((i) => (i.number === 12 ? { ...i, body: decided } : i)) };
+  assert.equal(stateOf(batchStatus({ gh: ghFrom(withDecided), issueRef: ref(10) }), 12).state, 'dispatchable');
+});
+
+test('没按模板写的子 issue 标 invalid，不挡其他子 issue', () => {
+  const base = parentFixture();
+  const key = `api repos/${REPO}/issues/10/sub_issues?per_page=100`;
+  const fixture = { ...base, [key]: base[key].map((i) => (i.number === 12 ? { ...i, body: '随便写的' } : i)) };
+  const res = batchStatus({ gh: ghFrom(fixture), issueRef: ref(10) });
+  assert.equal(stateOf(res, 12).state, 'invalid');
+  assert.match(stateOf(res, 12).reason, /task-issue-child/);
+  assert.deepEqual(res.dispatchable, [ref(11), ref(14)]);
+});
+
+test('「范围」没用反引号写路径、SC 缺验证层：派发前就标 invalid，不等验收时才发现', () => {
+  const base = parentFixture();
+  const key = `api repos/${REPO}/issues/10/sub_issues?per_page=100`;
+  const badScope = childBody({ scope: ['- 相关测试'] });
+  const badSc = childBody({ scs: ['- [ ] SC1 状态显示正确'] });
+  const fixture = { ...base, [key]: base[key].map((i) => (i.number === 12 ? { ...i, body: badScope } : i.number === 14 ? { ...i, body: badSc } : i)) };
+  const res = batchStatus({ gh: ghFrom(fixture), issueRef: ref(10) });
+  assert.equal(stateOf(res, 12).state, 'invalid');
+  assert.match(stateOf(res, 12).reason, /范围/);
+  assert.equal(stateOf(res, 14).state, 'invalid');
+  assert.match(stateOf(res, 14).reason, /验证/);
+  assert.deepEqual(res.dispatchable, [ref(11)]);
+});
+
+test('独立 issue 入口：只有它自己一项', () => {
+  const fixture = { ...standaloneFixture(), [openPullsKey()]: [] };
+  const res = batchStatus({ gh: ghFrom(fixture), issueRef: ref(20) });
+  assert.equal(res.kind, 'single');
+  assert.deepEqual(res.dispatchable, [ref(20)]);
+});
+
+test('brief：开工消息保留原协议，请求只携带智能路由和执行设备', () => {
+  const out = brief({ gh: ghFrom(parentFixture()), itemRef: ref(11), root: ref(10), lead: 'lead-sess-1', leadDevice: M3_MAX, repoDir: '/repos/app', project: '/repos/app', now: NOW });
+  assert.deepEqual(Object.keys(out.request).sort(), ['device', 'message', 'model_group', 'project_path', 'title', 'use_worktree', 'working_dir']);
+  assert.equal(out.request.model_group, 'praise-write-ui');
+  assert.equal(out.request.device, M3_MAX);
+  assert.match(out.request.message, /一个子 issue 只对应这一个 PR、这一个会话/);
+  assert.equal(out.request.title, '同步状态读取丨1107');
+  assert.equal(out.request.use_worktree, true);
+  const m = out.request.message;
+  for (const must of ['推到正式 PR', 'lead-sess-1', `批准执行待验收 ${ref(11)} PR #<号> head`, `批准执行已转正式 ${ref(11)} PR #<号>`, `批准执行卡住 ${ref(11)}`, `批准执行请示 ${ref(11)}`,
+    'timeout 540 gh pr checks', '不直接问用户', 'references/owner-protocol.md', `任务 issue：${ref(11)}`, '`manage_session_prs`（action=attach', '其余命名不变',
+    '总 issue：acme/app#10', '不要 git checkout -b 另开分支', 'git push origin HEAD:<PR 分支名>', '不算越界', '全部检查都跑完且通过', `check-pr-body.sh --stage ready <owner/repo#PR号> ${ref(11)}`,
+    '不要再发「待验收」', '批准执行未送达', 'DELIVERY_UNKNOWN', '指向的 PR 门禁规则（如 docs/dev-rules/ 下的文件）', '都写实际跑的命令和退出码', '只写「通过」不算']) {
+    assert.ok(m.includes(must), `开工消息应写「${must}」`);
+  }
+  assert.equal(m.includes('加急'), false);
+});
+
+test('brief：已有开着的 PR 时标题带 #PR号，消息写明接着那个 PR 做；加急写明转正式后由 lead 合并', () => {
+  const fixture = parentFixture({ extra: { [openPullsKey()]: [{ number: 5, draft: true, body: `任务 issue：${ref(11)}` }] } });
+  const out = brief({ gh: ghFrom(fixture), itemRef: ref(11), root: ref(10), lead: 'L1', leadDevice: M3_MAX, repoDir: '/repos/app', project: '/repos/app', urgent: true, now: NOW });
+  assert.equal(out.request.title, '#5-同步状态读取丨1107');
+  assert.match(out.request.message, /已经有开着的 PR #5.*不开新 PR/s);
+  assert.match(out.request.message, /git reset --hard origin\/<PR #5 的分支>/);
+  assert.match(out.request.message, /加急任务/);
+  assert.match(out.request.message, /发完「已转正式」就收工，之后由 lead/);
+  assert.doesNotMatch(out.request.message, /跟进本 PR，直到合并或关闭/);
+});
+
+test('brief 拒绝旧的手动备选和网关参数', () => {
+  const args = { gh: ghFrom(parentFixture()), itemRef: ref(11), root: ref(10), lead: 'L', leadDevice: M3_MAX, repoDir: '/r', project: '/r', now: NOW };
+  assert.throws(() => brief({ ...args, routeIndex: 0 }), /--route-index 已删除/);
+  assert.throws(() => brief({ ...args, gateway: 'Personal' }), /--gateway.*已删除/);
+});
+/** #11 首行加上「执行类型 <类型>」（brief 单读这个 issue）。 */
+function fixtureWithKind(kindText) {
+  const f = parentFixture();
+  const key = `api repos/${REPO}/issues/11`;
+  const body = f[key].body.replace('验证：browser-fixture', '验证：unit').replace('· 并行组 A ·', `· 并行组 A · 执行类型 ${kindText} ·`);
+  assert.notEqual(body, f[key].body, '夹具首行应含「· 并行组 A ·」');
+  return { ...f, [key]: { ...f[key], body } };
+}
+const briefOf = (fixture, extra = {}) => brief({ gh: ghFrom(fixture), itemRef: ref(11), root: ref(10), lead: 'L', leadDevice: M3_MAX, repoDir: '/r', project: '/r', now: NOW, ...extra });
+
+test('#79 开工消息写明清理结束后的通知步骤和固定首行', () => {
+  const lines = briefOf(parentFixture()).request.message.split('\n');
+  const followUp = lines.find((line) => line.startsWith('6. '));
+  assert.match(followUp, /清理检查后，最后给 lead 发「已合并 PR #N」或「PR #N 已关闭未合并」/);
+  assert.ok(lines.includes('- `已合并 PR #<号>`'));
+  assert.ok(lines.includes('- `PR #<号> 已关闭未合并`'));
+});
+
+test('brief：Mivo 与无仓库卡的仓逐字使用同一条原会话跟进指令', () => {
+  const step = (out) => out.request.message.split('\n').find((line) => line.startsWith('6. '));
+  const session = step(briefOf(parentFixture()));
+  assert.match(session, /跟进.*直到合并或关闭/);
+  assert.doesNotMatch(session, /不再推送/);
+  const mivo = 'xindong/mivo-canvas-plugin';
+  const fixture = JSON.parse(JSON.stringify(parentFixture()).replaceAll(REPO, mivo));
+  const mivoRefs = { itemRef: `${mivo}#11`, root: `${mivo}#10` };
+  assert.equal(step(briefOf(fixture, mivoRefs)), session);
+});
+
+test('#120 复盘：开工消息先接好 pr 技能跟进、拿到回执，再发「已转正式」；加急不加载 pr 技能', () => {
+  const step = (out) => out.request.message.split('\n').find((line) => line.startsWith('6. '));
+  const normal = step(briefOf(parentFixture()));
+  const load = normal.indexOf('加载 GitHub 插件的 pr 技能');
+  const send = normal.indexOf('拿到技能的回执后再给 lead 发「已转正式」');
+  assert.ok(load >= 0 && send > load, '开工消息应先加载 pr 技能、拿到回执，再发「已转正式」');
+  assert.ok(normal.includes('会话链接写在第二行，发完就结束本轮'), '开工消息应写独立任务链接放第二行');
+  assert.equal(normal.includes('确认 CI 仍全绿，给 lead 发「已转正式」'), false, '不得在加载 pr 技能前就发「已转正式」');
+  const urgent = step(briefOf(parentFixture(), { urgent: true }));
+  assert.ok(urgent.includes('给 lead 发「已转正式」'), '加急也要发「已转正式」');
+  assert.equal(urgent.includes('pr 技能'), false, '加急不加载 pr 技能');
+});
+
+const routeOf = (out) => out.request.model_group;
+
+test('brief：逻辑及旧写法后端用逻辑智能路由', () => {
+  const out = briefOf(fixtureWithKind('后端'));
+  assert.equal(routeOf(out), 'praise-write-logic');
+  assert.equal(out.request.device, M3_MAX);
+  assert.equal(out.exec_kind, '逻辑');
+  assert.equal(routeOf(briefOf(fixtureWithKind('逻辑'))), 'praise-write-logic');
+});
+
+test('#100 单审 P2-1：只认首行的执行类型，首段其他行的备注不换路线', () => {
+  const f = parentFixture();
+  const key = `api repos/${REPO}/issues/11`;
+  const body = f[key].body.replace('\n\n## 目标', '\n备注：执行类型 后端\n\n## 目标');
+  assert.notEqual(body, f[key].body, '夹具应有「## 目标」段');
+  const out = briefOf({ ...f, [key]: { ...f[key], body } });
+  assert.equal(out.exec_kind, '混合');
+  // 第 2 轮单审：说明行插在引用行前面也不算
+  const before = `说明：执行类型 后端\n${f[key].body}`;
+  const outBefore = briefOf({ ...f, [key]: { ...f[key], body: before } });
+  assert.equal(outBefore.exec_kind, '混合');
+  assert.equal(routeOf(outBefore), 'praise-write-ui');
+  // 独立 issue 的引用行照样认
+  const standalone = f[key].body.replace('验证：browser-fixture', '验证：unit').replace(/^> 子 issue · 总 issue \S+ · /, '> 独立 issue · 执行类型 后端 · ');
+  assert.notEqual(standalone, f[key].body, '夹具首行应以「> 子 issue · 总 issue」开头');
+  assert.equal(briefOf({ ...f, [key]: { ...f[key], body: standalone } }).exec_kind, '逻辑');
+  assert.equal(routeOf(out), 'praise-write-ui');
+  assert.equal(out.request.device, M3_MAX);
+});
+
+test('brief：界面、前端、混合及未声明用界面智能路由', () => {
+  for (const fixture of [parentFixture(), fixtureWithKind('界面'), fixtureWithKind('前端'), fixtureWithKind('混合')]) {
+    const out = briefOf(fixture);
+    assert.equal(routeOf(out), 'praise-write-ui');
+    assert.equal(out.request.device, M3_MAX);
+  }
+  assert.equal(briefOf(parentFixture()).exec_kind, '混合');
+});
+
+test('#99 SC3 brief：--kind 优先于 issue 上写的类型；不认识的类型拒绝，报错写明允许值和实际值', () => {
+  assert.equal(routeOf(briefOf(fixtureWithKind('混合'), { kind: '后端' })), 'praise-write-logic');
+  assert.equal(routeOf(briefOf(fixtureWithKind('后端'), { kind: '前端' })), 'praise-write-ui');
+  assert.throws(() => briefOf(fixtureWithKind('全栈')), /#11 首行的执行类型 只能是 界面 \/ 逻辑 \/ 混合.*当前：全栈/);
+  assert.throws(() => briefOf(parentFixture(), { kind: '全栈' }), /--kind 只能是 界面 \/ 逻辑 \/ 混合.*当前：全栈/);
+  // --kind 合法也要拒绝首行写错的类型（#100 单审 P2-2）
+  assert.throws(() => briefOf(fixtureWithKind('全栈'), { kind: '后端' }), /#11 首行的执行类型 只能是 界面 \/ 逻辑 \/ 混合.*当前：全栈/);
+  const { ghPath, repoDir, headroomPath } = writeFixture(fixtureWithKind('混合'));
+  const args = [CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L', '--lead-device', M3_MAX, '--repo-dir', repoDir, '--project', '/r', '--gh-fixture', ghPath, '--headroom-fixture', headroomPath, '--now', NOW];
+  const bad = spawnSync(process.execPath, [...args, '--kind', '全栈'], { encoding: 'utf8' });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /--kind 只能是/);
+  const ok = spawnSync(process.execPath, [...args, '--kind', '后端'], { encoding: 'utf8' });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(JSON.parse(ok.stdout).request.model_group, 'praise-write-logic');
+});
+
+test('brief 余量采集失败时退回使用传入的 lead 设备', () => {
+  const out = briefOf(parentFixture(), { leadDevice: M4_PRO, machineHeadroom: { ok: false, error: 'ssh timeout' } });
+  assert.equal(out.request.device, M4_PRO);
+  assert.equal(out.machine_check_unknown, true);
+});
+
+test('brief 的设备覆盖优先于 lead 设备', () => {
+  const config = JSON.parse(readFileSync(new URL('../config/defaults.json', import.meta.url), 'utf8'));
+  assert.equal(briefOf(parentFixture(), { config: { ...config, executionDevice: M4_PRO } }).request.device, M4_PRO);
+});
+
+test('brief CLI 缺少 lead 设备和配置覆盖时报错', () => {
+  const { ghPath } = writeFixture(parentFixture());
+  const result = spawnSync(process.execPath, [CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L',
+    '--repo-dir', scratch, '--project', scratch, '--gh-fixture', ghPath], { encoding: 'utf8' });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /--lead-device/);
+});
+
+test('可配置 M4 PRO，设备或任一类型的路由配置无效时拒绝', () => {
+  const defaults = JSON.parse(readFileSync(new URL('../config/defaults.json', import.meta.url), 'utf8'));
+  assert.deepEqual(selectDispatchRoute('逻辑', { ...defaults, executionDevice: M4_PRO }, M3_MAX),
+    { device: M4_PRO, model_group: 'praise-write-logic' });
+  assert.throws(() => selectDispatchRoute(null, { ...defaults, executionDevice: 'm3max' }), /executionDevice/);
+  for (const key of ['ui', 'logic', 'mixed']) {
+    assert.throws(() => selectDispatchRoute(null, { ...defaults, modelGroups: { ...defaults.modelGroups, [key]: '' } }, M3_MAX),
+      new RegExp(`modelGroups\\.${key}`));
+  }
+});
+
+test('brief CLI 在旧路线文件不存在时仍生成智能路由请求', () => {
+  const { dir, ghPath, repoDir, headroomPath } = writeFixture(parentFixture());
+  const args = [CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L', '--lead-device', M3_MAX, '--repo-dir', repoDir, '--project', repoDir, '--gh-fixture', ghPath, '--headroom-fixture', headroomPath];
+  const result = spawnSync(process.execPath, args, { encoding: 'utf8', env: { ...process.env, APPROVE_EXEC_ROUTING: join(dir, 'missing') } });
+  assert.equal(result.status, 0, result.stderr);
+  const { request } = JSON.parse(result.stdout);
+  assert.equal(request.model_group, 'praise-write-ui');
+  assert.equal(request.device, M3_MAX);
+});
+
+test('PR 合入、子 issue 关闭后：status 列出该归档的执行会话（含撤回过的）；记过「批准执行归档」就不再列', () => {
+  const fixture = closedA('completed');
+  fixture[commentsKey(11)] = [
+    { id: 1, user: { login: LOGIN }, body: `批准执行派发：2026-11-07 ${ref(11)} → 会话 sess-old（t丨1107）` },
+    { id: 2, user: { login: LOGIN }, body: `批准执行撤回：2026-11-07 ${ref(11)}：会话崩了` },
+    { id: 3, user: { login: LOGIN }, body: `批准执行派发：2026-11-07 ${ref(11)} → 会话 sess-new（t丨1107）` },
+  ];
+  const gh = ghFrom(fixture);
+  const res = batchStatus({ gh, issueRef: ref(10) });
+  assert.deepEqual(stateOf(res, 11).sessions_to_archive, ['sess-old', 'sess-new']);
+  assert.deepEqual(res.to_archive, [{ ref: ref(11), session: 'sess-old' }, { ref: ref(11), session: 'sess-new' }]);
+  archived({ gh, itemRef: ref(11), session: 'sess-old', now: NOW });
+  assert.match(fixture[commentsKey(11)].at(-1).body, /^批准执行归档：2026-11-07 acme\/app#11 会话 sess-old/);
+  assert.deepEqual(batchStatus({ gh, issueRef: ref(10) }).to_archive, [{ ref: ref(11), session: 'sess-new' }]);
+  assert.throws(() => archived({ gh, itemRef: ref(11), session: 'sess-old', now: NOW }), /没有待归档的会话 sess-old/);
+  assert.deepEqual(unarchivedSessions(fixture[commentsKey(11)], ref(11), 'someone-else'), []);
+});
+
+test('brief 拒绝：lead 不是会话 id、主目录不是绝对路径、没给项目', () => {
+  const gh = ghFrom(parentFixture());
+  assert.throws(() => brief({ gh, itemRef: ref(11), root: ref(10), lead: 'a b', repoDir: '/r', project: '/r', now: NOW }), /--lead/);
+  assert.throws(() => brief({ gh, itemRef: ref(11), root: ref(10), lead: 'L', leadDevice: M3_MAX, repoDir: 'r', project: '/r', now: NOW }), /--repo-dir/);
+  assert.throws(() => brief({ gh, itemRef: ref(11), root: ref(10), lead: 'L', leadDevice: M3_MAX, repoDir: '/r', project: '', now: NOW }), /--project/);
+});
+
+test('brief --root：只派入口 issue 范围内的子 issue；别的 issue、缺 --root 都拒绝（2026-11-07 复盘：#1839 越界派发）', () => {
+  const fixture = { ...parentFixture(), ...standaloneFixture() };
+  const gh = ghFrom(fixture);
+  assert.throws(() => brief({ gh, itemRef: ref(20), root: ref(10), lead: 'L', leadDevice: M3_MAX, repoDir: '/r', project: '/r', now: NOW }), /acme\/app#20 不是 acme\/app#10 的子 issue/);
+  assert.throws(() => brief({ gh, itemRef: ref(11), lead: 'L', leadDevice: M3_MAX, repoDir: '/r', project: '/r', now: NOW }), /--root/);
+  assert.equal(brief({ gh, itemRef: ref(20), root: ref(20), lead: 'L', leadDevice: M3_MAX, repoDir: '/r', project: '/r', now: NOW }).ref, ref(20), '入口就是这个独立 issue 时照常派');
+});
+
+test('toOwnerMessage 不带 url 也能生成', () => {
+  assert.match(toOwnerMessage({ ref: ref(11), title: 't', url: null, lead: 'L' }), /^批准执行开工：acme\/app#11「t」\n\n/);
+});
+
+test('CLI：status 走夹具 exit 0，未知子命令 exit 2', () => {
+  const { ghPath } = writeFixture(parentFixture());
+  const ok = spawnSync(process.execPath, [CLI, 'status', '--issue', ref(10), '--gh-fixture', ghPath], { encoding: 'utf8' });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.deepEqual(JSON.parse(ok.stdout).dispatchable, [ref(11), ref(12), ref(14)]);
+  const bad = spawnSync(process.execPath, [CLI, 'nope', '--gh-fixture', ghPath], { encoding: 'utf8' });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /子命令只能是/);
+});
+
+// notify：Mivo PR 转正式后 lead 把地址登记给合并伙伴（#97）
+
+const MIVO = 'xindong/mivo-canvas-plugin';
+const DEV = 'a'.repeat(64);
+const LEAD = `${DEV}::lead-1`;
+const PARTNER = `${'b'.repeat(64)}::partner-1`;
+const pullKey = (n) => `api repos/${MIVO}/pulls/${n}`;
+function partnerFile(content = { session: PARTNER }) {
+  const path = join(mkdtempSync(join(tmpdir(), 'partner-')), 'partner.json');
+  writeFileSync(path, typeof content === 'string' ? content : JSON.stringify(content));
+  return path;
+}
+
+test('#97 SC1 notify：开着的 Mivo PR → 发给伙伴的登记消息，首行固定、JSON 带 lead 地址和这个 PR', () => {
+  const gh = ghFrom({ [pullKey(2017)]: { state: 'open', merged_at: null } });
+  const out = notify({ gh, prRef: `${MIVO}#2017`, leadAddress: LEAD, partnerPath: partnerFile(), now: NOW });
+  assert.equal(out.already_merged, false);
+  assert.equal(out.target_session_id, PARTNER);
+  const [first, ...rest] = out.message.split('\n');
+  assert.equal(first, 'praise-merge 通知登记');
+  const json = JSON.parse(rest.join('\n').replace(/^```json\n/, '').replace(/\n```$/, ''));
+  assert.deepEqual(json, { schema: 'praise-merge/notify@1', notify_session: LEAD, prs: [{ repo: MIVO, number: 2017 }], registered_at: NOW });
+});
+
+test('#97 SC2 notify：PR 已合入 → already_merged，不生成消息；其余情况都拒绝并说明原因', () => {
+  const gh = ghFrom({ [pullKey(1)]: { state: 'closed', merged_at: '2026-11-08T00:00:00Z' }, [pullKey(2)]: { state: 'closed', merged_at: null }, [pullKey(3)]: { state: 'open', merged_at: null } });
+  const merged = notify({ gh, prRef: `${MIVO}#1`, leadAddress: LEAD, partnerPath: partnerFile(), now: NOW });
+  assert.deepEqual(merged, { ok: true, ref: `${MIVO}#1`, already_merged: true });
+  assert.throws(() => notify({ gh, prRef: `${MIVO}#2`, leadAddress: LEAD, partnerPath: partnerFile(), now: NOW }), /已关闭且没合入（state=closed）/);
+  assert.throws(() => notify({ gh, prRef: 'PraiseZhu/approve-exec#3', leadAddress: LEAD, partnerPath: partnerFile(), now: NOW }), /只有 Mivo（xindong\/mivo-canvas-plugin、xindong\/cindy-mivo-plugin）的 PR 要登记合入通知，当前：PraiseZhu\/approve-exec#3/);
+  assert.throws(() => notify({ gh, prRef: `${MIVO}#3`, leadAddress: 'lead-1', partnerPath: partnerFile(), now: NOW }), /--lead-address 要填 <deviceId>::<lead 会话 id>.*当前：lead-1/);
+  assert.throws(() => notify({ gh, prRef: `${MIVO}#3`, leadAddress: LEAD, partnerPath: join(tmpdir(), 'no-such-dir-97', 'partner.json'), now: NOW }), /读不到合并伙伴地址 .*（ENOENT）：伙伴没部署，不登记/);
+  assert.throws(() => notify({ gh, prRef: `${MIVO}#3`, leadAddress: LEAD, partnerPath: partnerFile({ session: 'partner-1' }), now: NOW }), /里的 session 应是 <deviceId>::<会话 id>，当前：partner-1/);
+});
+
+test('新 Mivo PR 的通知登记保留新仓名', () => {
+  const repo = 'xindong/cindy-mivo-plugin';
+  const gh = ghFrom({ [`api repos/${repo}/pulls/23`]: { state: 'open' } });
+  const out = notify({ gh, prRef: `${repo}#23`, leadAddress: LEAD, partnerPath: partnerFile(), now: NOW });
+  assert.deepEqual(JSON.parse(out.message.split('\n')[2]).prs, [{ repo, number: 23 }]);
+});
+
+test('#97 notify CLI：走夹具 exit 0 输出一行 JSON；缺 --lead-address exit 2', () => {
+  const { ghPath } = writeFixture({ [pullKey(2017)]: { state: 'open', merged_at: null } });
+  const partner = partnerFile();
+  const ok = spawnSync(process.execPath, [CLI, 'notify', '--pr', `${MIVO}#2017`, '--lead-address', LEAD, '--partner', partner, '--gh-fixture', ghPath, '--now', NOW], { encoding: 'utf8' });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(JSON.parse(ok.stdout).target_session_id, PARTNER);
+  const bad = spawnSync(process.execPath, [CLI, 'notify', '--pr', `${MIVO}#2017`, '--partner', partner, '--gh-fixture', ghPath], { encoding: 'utf8' });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /--lead-address/);
+});
+
+// v3：预开工（#107）与开工消息新增内容（#106）
+
+const CHARTER_COMMENT = (over = {}) => ({ id: 500, user: { login: LOGIN }, body: `批准执行章程：2026-11-14\n\n<!-- approve-exec:charter v1 ${JSON.stringify({
+  schema: 'approve-exec/charter@1', merge: { auto_request: false, bases: ['main'] }, conflict: { same_file: 'parallel' }, prereview: 'feature', early_start: true,
+  max_parallel: 4, manual_test: 'x', user_words: 'x', lead_session: `${'a'.repeat(64)}::lead-1`, ...over,
+})} -->` });
+const passEvent = (n) => ({ id: 600 + n, user: { login: LOGIN }, created_at: '2026-11-14T02:00:00Z', body: `批准执行通过 ${ref(n)} PR #7（head ${'a'.repeat(40)}）\n\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'verdict_pass', ref: ref(n), pr: 7, head: 'a'.repeat(40), at: '2026-11-14T02:00:00Z', id: 'p' })} -->` });
+const reviseEvent = (n) => ({ id: 700 + n, user: { login: LOGIN }, created_at: '2026-11-14T03:00:00Z', body: `批准执行要改 ${ref(n)} PR #7（head ${'a'.repeat(40)}）\n\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'verdict_revise', ref: ref(n), pr: 7, head: 'a'.repeat(40), at: '2026-11-14T03:00:00Z', id: 'r' })} -->` });
+const upstreamPr = { number: 7, draft: true, body: `任务 issue：${ref(11)}` };
+
+function earlyFixture({ charter = CHARTER_COMMENT(), aComments = [passEvent(11)], prs = [upstreamPr] } = {}) {
+  return parentFixture({ extra: {
+    [commentsKey(10)]: charter ? [charter] : [],
+    [commentsKey(11)]: [{ id: 1, user: { login: LOGIN }, body: `批准执行派发：2026-11-14 ${ref(11)} → 会话 s11（t丨1114）` }, ...aComments],
+    [openPullsKey()]: prs,
+    [`api repos/${REPO}/pulls/7`]: { number: 7, head: { ref: 'feat/status-read' } },
+  } });
+}
+
+test('预开工：章程允许、上游有唯一开着的 PR 且最新裁决是通过，等上游的 #13 进 early_dispatchable（状态仍是 waiting）', () => {
+  const res = batchStatus({ gh: ghFrom(earlyFixture()), issueRef: ref(10) });
+  assert.deepEqual(res.early_dispatchable, [ref(13)]);
+  assert.equal(stateOf(res, 13).state, 'waiting');
+  assert.equal(res.dispatchable.includes(ref(13)), false);
+});
+
+test('预开工不成立的四种情况：章程不允许、没有章程、上游最新裁决是要改、上游有两个开着的 PR', () => {
+  const none = (fixture) => assert.deepEqual(batchStatus({ gh: ghFrom(fixture), issueRef: ref(10) }).early_dispatchable, []);
+  none(earlyFixture({ charter: CHARTER_COMMENT({ early_start: false }) }));
+  none(earlyFixture({ charter: null }));
+  none(earlyFixture({ aComments: [passEvent(11), reviseEvent(11)] }));
+  none(earlyFixture({ prs: [upstreamPr, { number: 8, draft: true, body: `任务 issue：${ref(11)}` }] }));
+  none(earlyFixture({ aComments: [] }));
+});
+
+test('brief --early：开工消息写明上游 PR 号、分支名、PR 保持 Draft；不在 early_dispatchable 里的拒绝', () => {
+  const { repoDir } = writeFixture({});
+  const args = { root: ref(10), lead: 'lead-1', leadDevice: M3_MAX, repoDir, project: repoDir, now: NOW };
+  const out = brief({ gh: ghFrom(earlyFixture()), itemRef: ref(13), early: true, ...args });
+  assert.deepEqual(out.early_upstreams, [{ ref: ref(11), pr: 7, branch: 'feat/status-read' }]);
+  for (const must of ['预开工：', 'PR #7', 'feat/status-read', 'PR 保持 Draft', '上游全部合入前不发「待验收」']) assert.ok(out.request.message.includes(must), must);
+  assert.throws(() => brief({ gh: ghFrom(earlyFixture()), itemRef: ref(12), early: true, ...args }), /不在 early_dispatchable 里/);
+  assert.throws(() => brief({ gh: ghFrom(earlyFixture({ charter: null })), itemRef: ref(13), early: true, ...args }), /不在 early_dispatchable 里/);
+});
+
+test('开工消息带用户原话、章程三项、运行笔记读法；没有章程写「无章程」；有仓库卡带热点文件', () => {
+  const { repoDir } = writeFixture({});
+  const args = { root: ref(10), lead: 'lead-1', leadDevice: M3_MAX, repoDir, project: repoDir, now: NOW };
+  const withCharter = brief({ gh: ghFrom(earlyFixture()), itemRef: ref(12), userWords: '先做 A 组，基线文件冲突不要串行', ...args }).request.message;
+  for (const must of ['先做 A 组，基线文件冲突不要串行', '同文件冲突 不串行', '预审 feature', '预开工 允许', `note.mjs list --root ${ref(10)}`, 'event.mjs emit --type ready_for_verdict']) {
+    assert.ok(withCharter.includes(must), must);
+  }
+  const plain = brief({ gh: ghFrom(parentFixture()), itemRef: ref(12), ...args }).request.message;
+  assert.ok(plain.includes('运行章程：无章程。'));
+  assert.equal(plain.includes('用户原话'), false);
+  const card = { repo: REPO, hot_files: [{ path: 'scripts/ci/size.baseline.json', why: '每个加首屏 JS 的 PR 都要改' }], guards: [{ name: 'structure guard', rule: '单文件不超过 1200 行' }], pitfalls: ['集成分支 PR 不会被自动接单'] };
+  const msg = toOwnerMessage({ ref: ref(12), title: 't', url: null, lead: 'lead-1', parent: ref(10), charter: null, card });
+  for (const must of ['仓库卡（acme/app）', 'scripts/ci/size.baseline.json', '单文件不超过 1200 行', '集成分支 PR 不会被自动接单']) assert.ok(msg.includes(must), must);
+});
+
+test('并行上限：章程写了 max_parallel，名额用完时 brief 拒绝；status 给出还能派几个（单审 P2）', () => {
+  const { repoDir } = writeFixture({});
+  const args = { root: ref(10), lead: 'lead-1', leadDevice: M3_MAX, repoDir, project: repoDir, now: NOW };
+  const full = () => ghFrom(earlyFixture({ charter: CHARTER_COMMENT({ max_parallel: 1 }) }));
+  const st = batchStatus({ gh: full(), issueRef: ref(10) });
+  assert.deepEqual([st.max_parallel, st.dispatch_budget], [1, 0]);
+  assert.throws(() => brief({ gh: full(), itemRef: ref(12), ...args }), /限制在 1 个，现在已经有 1 个在跑/);
+  const roomy = batchStatus({ gh: ghFrom(earlyFixture()), issueRef: ref(10) });
+  assert.deepEqual([roomy.max_parallel, roomy.dispatch_budget], [4, 3]);
+  assert.equal(batchStatus({ gh: ghFrom(parentFixture()), issueRef: ref(10) }).dispatch_budget, null, '没有章程不限');
+});
+
+test('并行上限在登记时再核一次：名额已满时 claim 拒绝，提示归档刚建的会话（单审第 2 轮 P2）', () => {
+  const gh = ghFrom(earlyFixture({ charter: CHARTER_COMMENT({ max_parallel: 1 }) }));
+  assert.throws(() => claim({ gh, itemRef: ref(12), session: 's12', title: 't丨1114', now: NOW }), /已经派满：归档刚建的会话 s12/);
+  const ok = claim({ gh: ghFrom(earlyFixture()), itemRef: ref(12), session: 's12', title: 't丨1114', now: NOW });
+  assert.equal(ok.session, 's12');
+});
+
+test('#111 brief 拒绝逻辑/旧后端碰界面或视觉层，覆盖参数不能绕过首行', () => {
+  for (const declared of ['逻辑', '后端']) {
+    const f = fixtureWithKind(declared);
+    const key = `api repos/${REPO}/issues/11`;
+    f[key].body = f[key].body.replace('src/sync/status.ts', 'src/canvas/view.tsx');
+    assert.throws(() => briefOf(f), /声明逻辑但判定为界面.*src\/canvas\/view.tsx/);
+    assert.throws(() => briefOf(f, { kind: '混合' }), /src\/canvas\/view.tsx/);
+    f[key].body = fixtureWithKind(declared)[key].body.replace('验证：unit', '验证：cindy-windows');
+    assert.throws(() => briefOf(f), /cindy-windows/);
+  }
+});
+
+test('#111 brief 保留保守声明并输出提示理由；缺声明走混合', () => {
+  for (const declared of ['混合', '界面', '前端']) {
+    const out = briefOf(fixtureWithKind(declared));
+    assert.equal(out.exec_kind, declared === '混合' ? '混合' : '界面');
+    assert.equal(out.kind_hint, '逻辑');
+    assert.ok(out.kind_hint_reasons.some((s) => s.includes('逻辑文件 1 个')));
+    assert.equal(out.request.model_group, 'praise-write-ui');
+  }
+  const f = fixtureWithKind('混合');
+  const key = `api repos/${REPO}/issues/11`;
+  f[key].body = f[key].body.replace('执行类型 混合 · ', '');
+  const out = briefOf(f);
+  assert.equal(out.exec_kind, '混合');
+  assert.equal(out.kind_hint, '逻辑');
+});
+
+test('#111 classify CLI 展开 git ls-files、读取卡片，item/body-file 都只读', () => {
+  const f = parentFixture();
+  const key = `api repos/${REPO}/issues/11`;
+  f[key].body = childBody({ scope: ['- `src/canvas/**`：界面', '- `src/new.vue`：新界面'], scs: ['- [ ] SC1 看界面。验证：browser-fixture'] });
+  const { dir, ghPath, repoDir } = writeFixture(f);
+  mkdirSync(join(repoDir, 'src/canvas'), { recursive: true });
+  writeFileSync(join(repoDir, 'src/canvas/view.tsx'), 'export default 1;');
+  assert.equal(spawnSync('git', ['-C', repoDir, 'add', '.']).status, 0);
+  const calls = [];
+  const fake = ghFrom(f);
+  const result = classify({ gh: (args) => { calls.push(args); return fake(args); }, repo: REPO, repoDir, itemRef: ref(11) });
+  assert.deepEqual(Object.keys(result).sort(), ['kind', 'ui_files', 'logic_files', 'visual_layers', 'reasons'].sort());
+  assert.deepEqual(result.ui_files, ['src/canvas/view.tsx', 'src/new.vue']);
+  assert.equal(result.kind, '界面');
+  assert.deepEqual(calls, [['api', `repos/${REPO}/issues/11`]]);
+  const bodyFile = join(dir, 'body.md');
+  writeFileSync(bodyFile, f[key].body);
+  const cli = (...tail) => spawnSync(process.execPath, [CLI, 'classify', '--repo', REPO, '--repo-dir', repoDir, '--gh-fixture', ghPath, ...tail], { encoding: 'utf8' });
+  const fixtureBefore = readFileSync(ghPath, 'utf8');
+  for (const tail of [['--item', ref(11)], ['--body-file', bodyFile]]) {
+    const out = cli(...tail);
+    assert.equal(out.status, 0, out.stderr);
+    assert.deepEqual(JSON.parse(out.stdout), result);
+  }
+  assert.equal(readFileSync(ghPath, 'utf8'), fixtureBefore, '只读分类不写 gh 夹具');
+  for (const tail of [[], ['--item', ref(11), '--body-file', bodyFile], ['--item', 'other/repo#11']]) assert.equal(cli(...tail).status, 2);
+  const blocked = spawnSync(process.execPath, [CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L', '--lead-device', M3_MAX, '--repo-dir', repoDir, '--project', repoDir, '--kind', '逻辑', '--gh-fixture', ghPath], { encoding: 'utf8' });
+  assert.equal(blocked.status, 2);
+  assert.match(blocked.stderr, /src\/canvas\/view.tsx/);
+  assert.throws(() => classifyBody({ body: f[key].body, repo: REPO, repoDir: join(dir, 'missing') }), /git ls-files/);
+});
+
+test('新老 Mivo 仓分类：画布界面与 tooling 脚本保持分开', () => {
+  const { dir, repoDir } = writeFixture({});
+  const bodyFile = join(dir, 'mivo-scope.md');
+  for (const [scope, path, kind] of [
+    ['modules/canvas/src/workspace/**/*.tsx', 'modules/canvas/src/workspace/editor/view.tsx', '界面'],
+    ['modules/canvas/tooling/**/*.mjs', 'modules/canvas/tooling/ci/check.mjs', '逻辑'],
+    ['modules/canvas/src/workspace/editor/draw.ts', 'modules/canvas/src/workspace/editor/draw.ts', '界面'],
+  ]) {
+    mkdirSync(join(repoDir, path, '..'), { recursive: true });
+    writeFileSync(join(repoDir, path), 'export {};');
+    assert.equal(spawnSync('git', ['-C', repoDir, 'add', path]).status, 0);
+    writeFileSync(bodyFile, childBody({ scope: [`- \`${scope}\`：目标文件`], scs: ['- [ ] SC1 验证目标文件。验证：unit'] }));
+    for (const repo of [MIVO, 'xindong/cindy-mivo-plugin']) {
+      const result = spawnSync(process.execPath, [CLI, 'classify', '--repo', repo, '--repo-dir', repoDir, '--body-file', bodyFile], { encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      const classified = JSON.parse(result.stdout);
+      const expected = repo === MIVO && path.endsWith('/draw.ts') ? '逻辑' : kind;
+      assert.equal(classified.kind, expected, `${repo}: ${scope}`);
+      assert.deepEqual(expected === '界面' ? classified.ui_files : classified.logic_files, [path]);
+    }
+  }
+});
+
+test('回归：brief 分类错误带子 issue 引用', () => {
+  const f = parentFixture();
+  const key = `api repos/${REPO}/issues/11`;
+  f[key].body = f[key].body.replace('- `src/sync/status.ts`：读状态', '');
+  f[key].body = f[key].body.replace('- `tests/sync/*.test.ts`：相关测试', '');
+  assert.throws(() => briefOf(f), /acme\/app#11 「范围」段没有任何文件路径列表项/);
+});
+
+test('#112 claim route 写入事件，status 仍识别旧派发', () => {
+  const fixture = parentFixture(); const gh = ghFrom(fixture);
+  const route = { agent: 'codex', model: 'gpt-6.1-sol', kind: '逻辑', route_index: 1 };
+  claim({ gh, itemRef: ref(11), session: 'routed', title: '路线测试丨1115', route, now: NOW });
+  const body = fixture[commentsKey(11)].at(-1).body;
+  const payload = JSON.parse(/<!-- approve-exec:event v1 (.*) -->/.exec(body)[1]);
+  assert.deepEqual(payload.route, route);
+  assert.equal(stateOf(batchStatus({ gh, issueRef: ref(10) }), 11).state, 'in_progress');
+  const legacy = parentFixture({ extra: { [commentsKey(11)]: [{ id: 1, user: { login: LOGIN }, body: `批准执行派发：2026-11-15 ${ref(11)} → 会话 old（旧）` }] } });
+  assert.equal(stateOf(batchStatus({ gh: ghFrom(legacy), issueRef: ref(10) }), 11).state, 'in_progress');
+});
+
+test('#112 claim CLI --route-json 持久化成功路线，不合法 JSON 拒绝', () => {
+  const { ghPath } = writeFixture(parentFixture());
+  const route = { agent: 'codex', model: 'gpt-6.1-sol', kind: '逻辑', route_index: 1 };
+  const args = [CLI, 'claim', '--item', ref(11), '--session', 'cli-route', '--title', '路线丨1115', '--gh-fixture', ghPath];
+  const bad = spawnSync(process.execPath, [...args, '--route-json', '{'], { encoding: 'utf8' });
+  assert.equal(bad.status, 2);
+  const ok = spawnSync(process.execPath, [...args, '--route-json', JSON.stringify(route)], { encoding: 'utf8' });
+  assert.equal(ok.status, 0, ok.stderr);
+  const persisted = JSON.parse(readFileSync(ghPath, 'utf8'));
+  const comments = persisted[commentsKey(11)];
+  assert.equal(comments.length, 1);
+  const payload = JSON.parse(/<!-- approve-exec:event v1 (.*) -->/.exec(comments[0].body)[1]);
+  assert.deepEqual(payload.route, route);
+});
+
+test('claim CLI 记录 ACP 回执的实际模型并拒绝未知引擎', () => {
+  const { ghPath } = writeFixture(parentFixture());
+  const route = { agent: 'acp', model: 'antigravity-fixture-model', kind: '逻辑', route_index: 0 };
+  const args = [CLI, 'claim', '--item', ref(11), '--session', 'acp-route', '--title', 'ACP 路线丨1115', '--gh-fixture', ghPath];
+  const unknown = spawnSync(process.execPath, [...args, '--route-json', JSON.stringify({ ...route, agent: 'unknown' })], { encoding: 'utf8' });
+  assert.equal(unknown.status, 2);
+  assert.match(unknown.stderr, /dispatch route/);
+  assert.deepEqual(JSON.parse(readFileSync(ghPath, 'utf8'))[commentsKey(11)], []);
+
+  const accepted = spawnSync(process.execPath, [...args, '--route-json', JSON.stringify(route)], { encoding: 'utf8' });
+  assert.equal(accepted.status, 0, accepted.stderr);
+  const comments = JSON.parse(readFileSync(ghPath, 'utf8'))[commentsKey(11)];
+  assert.equal(comments.length, 1);
+  const payload = JSON.parse(/<!-- approve-exec:event v1 (.*) -->/.exec(comments[0].body)[1]);
+  assert.equal(payload.type, 'dispatch');
+  assert.equal(payload.session, 'acp-route');
+  assert.deepEqual(payload.route, route);
+});
+
+function runMergeRequest({
+  repo = 'PraiseZhu/app', order = '', hard = false, changes = {},
+  issuePrMerged = null, orderPrMerged = null, task = ref(13), labels = [], charterOver = {},
+  labelActor = 'praisebuild[bot]', pushedAt = '2026-11-13T11:00:00Z', removed = false,
+} = {}) {
+  const fixture = parentFixture({ cBody: childBody({ deps: hard ? '等 #11 合进 main' : '无' }) });
+  const mergedAt = '2026-11-13T12:00:00Z';
+  fixture[commentsKey(10)] = [CHARTER_COMMENT({ merge: { auto_request: true, bases: ['main'] }, ...charterOver })];
+  fixture[commentsKey(13)] = [passEvent(13)];
+  fixture[`api repos/${REPO}/pulls/7`] = {
+    state: 'open', draft: false, base: { ref: 'main' }, head: { sha: 'a'.repeat(40), ref: 'feature' },
+    user: { login: 'PraiseZhu' },
+    body: `任务 issue：${task}\n${order}`, labels, ...changes,
+  };
+  fixture[`api repos/${REPO}/issues/7/events?per_page=100&page=1`] = [
+    { event: 'labeled', label: { name: 'mivo-review:merge-ready' }, actor: { login: labelActor }, created_at: mergedAt },
+    ...(removed ? [{ event: 'unlabeled', label: { name: 'mivo-review:merge-ready' }, actor: { login: labelActor }, created_at: '2026-11-13T12:01:00Z' }] : []),
+  ];
+  if (pushedAt !== null) {
+    fixture[`api repos/${REPO}/activity?ref=refs%2Fheads%2Ffeature&per_page=100`] = [
+      { after: 'a'.repeat(40), timestamp: pushedAt },
+    ];
+  }
+  fixture[`api repos/${REPO}/issues/11/timeline?per_page=100&page=1`] = [{
+    event: 'cross-referenced',
+    source: { issue: { repository_url: `https://api.github.com/repos/${REPO}`, body: `任务 issue：${ref(11)}`, pull_request: { merged_at: issuePrMerged ? mergedAt : null } } },
+  }];
+  fixture[`api repos/${repo.toLowerCase()}/pulls/8`] = { merged_at: orderPrMerged ? mergedAt : null };
+  const { ghPath } = writeFixture(JSON.parse(JSON.stringify(fixture).replaceAll(REPO, repo)));
+  return spawnSync(process.execPath, [CLI, 'merge-request', '--pr', `${repo}#7`, '--root', `${repo}#10`, '--lead', 'lead-1', '--gh-fixture', ghPath], { encoding: 'utf8' });
+}
+
+test('merge-request：章程授权的 PraiseZhu 子 PR 不需放行标签，其他 owner 仍须用户授权', () => {
+  const self = runMergeRequest({ hard: true, issuePrMerged: true });
+  assert.equal(self.status, 0, self.stderr);
+  const out = JSON.parse(self.stdout);
+  assert.equal(out.route, 'self');
+  assert.equal(out.head, 'a'.repeat(40));
+  assert.equal(out.pr_merge_input.authorization_text, '批准执行运行章程（PraiseZhu/app#10）：x');
+
+  const other = runMergeRequest({ repo: 'otherorg/app' });
+  assert.equal(other.status, 2);
+  assert.match(other.stderr, /等用户说「合并」/);
+});
+
+test('merge-request：列出未合入的硬依赖和 PR 依赖，全部合入才发请求', () => {
+  for (const repo of ['PraiseZhu/app', 'xindong/mivo-canvas-plugin']) {
+    const options = { repo, hard: true, order: '合并顺序：等 #8 合入后', labels: [{ name: 'review:merge-ready' }] };
+    const blocked = runMergeRequest(options);
+    assert.equal(blocked.status, 2);
+    assert.match(blocked.stderr, /等依赖合入.+issue .*#11.+PR .*#8/);
+    const passed = runMergeRequest({ ...options, issuePrMerged: true, orderPrMerged: true });
+    assert.equal(passed.status, 0, passed.stderr);
+    const out = JSON.parse(passed.stdout);
+    assert.equal(out.route, repo.startsWith('PraiseZhu/') ? 'self' : 'partner');
+    if (out.route === 'partner') {
+      assert.deepEqual(out, {
+        ok: true, pr: `${repo}#7`, already_merged: false, route: 'partner',
+        pr_merge_input: { session_id: 'lead-1', notify_session: `${'a'.repeat(64)}::lead-1`, authorization_text: 'x', prs: [{ repo, number: 7 }] },
+      });
+    }
+  }
+  const none = runMergeRequest({ order: '合并顺序：无' });
+  assert.equal(none.status, 0, none.stderr);
+});
+
+test('merge-request：head 更新或正文冒认任务 issue 时拒绝', () => {
+  const changed = runMergeRequest({ changes: { head: { sha: 'b'.repeat(40) } } });
+  assert.equal(changed.status, 2);
+  assert.match(changed.stderr, /lead 要重新判/);
+  const unrelated = runMergeRequest({ task: ref(99) });
+  assert.equal(unrelated.status, 2);
+  assert.match(unrelated.stderr, /不是 .*#10 的子 issue/);
+  const comment = runMergeRequest({ changes: { body: `<!--\n任务 issue：${ref(13)}\n-->` } });
+  assert.equal(comment.status, 2);
+  assert.match(comment.stderr, /正文「任务 issue」是 空/);
+});
+
+test('合并顺序解析与 praise-merge toMergeOrder 的约定一致，缺行视为无依赖', () => {
+  const repo = 'PraiseZhu/App';
+  for (const [body, expected] of [
+    ['合并顺序：无', []],
+    ['合并顺序：无依赖', []],
+    ['- 合并顺序: 等 #8、#8 合入后', ['praisezhu/app#8']],
+    ['* 合并顺序：等 Xindong/Other#9 合入后', ['xindong/other#9']],
+    ['<!--\n合并顺序：#404\n-->\n合并顺序：无', []],
+    ['<!--\n合并顺序：#404\n-->', []],
+    ['', []],
+  ]) assert.deepEqual(mergeOrderDeps(body, repo, 7), expected, body);
+  for (const body of ['合并顺序：稍后', '合并顺序：#7', '合并顺序：无\n合并顺序：#8']) {
+    assert.throws(() => mergeOrderDeps(body, repo, 7), /合并顺序/);
+  }
+});
+
+test('#122 merge-request：xindong 非 Mivo 走 lead 授权，Mivo 未写顺序交 lead 做合并前验收；既有自动合并不变', () => {
+  const acceptor = `${'b'.repeat(64)}::build-1`;
+  // 1) xindong 非 Mivo 子 PR：有 acceptor_session → lead 授权路径
+  const xindongNonMivo = runMergeRequest({ repo: 'xindong/example', charterOver: { acceptor_session: acceptor } });
+  assert.equal(xindongNonMivo.status, 0, xindongNonMivo.stderr);
+  assert.equal(JSON.parse(xindongNonMivo.stdout).route, 'self');
+
+  // 2) Mivo 子 PR 无「合并顺序」+ 有 acceptor_session → 不走自动合并，交 lead 做合并前验收
+  // 3) Mivo 子 PR 有合法「合并顺序」+ 有 acceptor_session → 仍走自动合并（partner）
+  for (const [mivoRepo, label] of [
+    ['xindong/mivo-canvas-plugin', 'review:merge-ready'],
+    ['xindong/cindy-mivo-plugin', 'mivo-review:merge-ready'],
+  ]) {
+    const mivoNoOrder = runMergeRequest({
+      repo: mivoRepo,
+      order: '',
+      labels: [{ name: label }],
+      charterOver: { acceptor_session: acceptor },
+    });
+    assert.equal(mivoNoOrder.status, 2, mivoRepo);
+    assert.match(mivoNoOrder.stderr, /不走自动合并，由 lead.*做合并前验收/, mivoRepo);
+    assert.doesNotMatch(mivoNoOrder.stderr, /acceptor_session|等用户说「合并」/, mivoRepo);
+
+    const mivoWithOrder = runMergeRequest({
+      repo: mivoRepo,
+      order: '合并顺序：无',
+      labels: [{ name: label }],
+      charterOver: { acceptor_session: acceptor },
+    });
+    assert.equal(mivoWithOrder.status, 0, `${mivoRepo}: ${mivoWithOrder.stderr}`);
+    assert.equal(JSON.parse(mivoWithOrder.stdout).route, 'partner', mivoRepo);
+  }
+
+  // 4) PraiseZhu 非 Mivo 子 PR + 有 acceptor_session → 仍走章程自动合并（self）
+  const personal = runMergeRequest({ repo: 'PraiseZhu/app', charterOver: { acceptor_session: acceptor } });
+  assert.equal(personal.status, 0, personal.stderr);
+  assert.equal(JSON.parse(personal.stdout).route, 'self');
+
+  // 5) 排除名单与其他 owner 仓仍需用户授权；BUILD 的 Mivo PR 交 lead 验收
+  for (const otherRepo of ['xindong/mivo-canvas', 'xindong/xdmaker', 'makecindy/cindy', 'otherorg/app']) {
+    const withBuild = runMergeRequest({ repo: otherRepo, charterOver: { acceptor_session: acceptor } });
+    assert.equal(withBuild.status, 2, otherRepo);
+    assert.match(withBuild.stderr, /等用户说「合并」/, otherRepo);
+
+    const withoutBuild = runMergeRequest({ repo: otherRepo });
+    assert.equal(withoutBuild.status, 2, otherRepo);
+    assert.match(withoutBuild.stderr, /所在仓需要等用户说「合并」/, otherRepo);
+    assert.doesNotMatch(withoutBuild.stderr, /发给 BUILD/, otherRepo);
+  }
+});
+
+test('merge-request：新仓已有效放行但作者或目标分支不符合伙伴条件时交 lead 验收', () => {
+  const options = {
+    repo: 'xindong/cindy-mivo-plugin',
+    order: '合并顺序：无',
+    labels: [{ name: 'mivo-review:merge-ready' }],
+    charterOver: { acceptor_session: `${'b'.repeat(64)}::build-1`, merge: { auto_request: true, bases: ['main', 'integration/*'] } },
+  };
+  const prevAuthors = process.env.MIVO_NO_ORDER_AUTHORS;
+  process.env.MIVO_NO_ORDER_AUTHORS = 'maintainer-c';
+  try {
+  for (const overrides of [
+    { changes: { user: { login: 'praise-qa[bot]' } } },
+    { changes: { user: { login: 'maintainer-c' } } },
+    { changes: { base: { ref: 'integration/s1' } } },
+  ]) {
+    const out = runMergeRequest({ ...options, ...overrides });
+    assert.equal(out.status, 2, out.stderr);
+    assert.match(out.stderr, /未满足新仓自动接单条件，不走自动合并，由 lead.*做合并前验收/);
+  }
+  } finally {
+    if (prevAuthors === undefined) delete process.env.MIVO_NO_ORDER_AUTHORS;
+    else process.env.MIVO_NO_ORDER_AUTHORS = prevAuthors;
+  }
+});
+
+for (const [name, overrides, reason] of [
+  ['非 PraiseBuild 挂标', { labelActor: 'github-actions[bot]' }, /最后一次.*须由 praisebuild/],
+  ['最后一次标签事件是撤标', { removed: true }, /最后一次.*须由 praisebuild/],
+  ['放行标签过期', { pushedAt: '2026-11-13T12:01:00Z' }, /挂标时间未晚于/],
+  ['挂标与推送同一秒', { pushedAt: '2026-11-13T12:00:00Z' }, /挂标时间未晚于/],
+  ['读不到推送时间', { pushedAt: null }, /读不到当前 head 的推送时间/],
+]) {
+  test(`merge-request：新仓${name}时拒绝放行，不转 BUILD 或伙伴`, () => {
+    for (const charterOver of [{}, { acceptor_session: `${'b'.repeat(64)}::build-1` }]) {
+      const out = runMergeRequest({
+        repo: 'xindong/cindy-mivo-plugin',
+        // 缺少合并顺序的 PR 若已放行，会走 BUILD 分支。
+        order: '',
+        labels: [{ name: 'mivo-review:merge-ready' }],
+        charterOver,
+        ...overrides,
+      });
+      assert.equal(out.status, 2, out.stderr);
+      assert.equal(out.stdout, '');
+      assert.match(out.stderr, reason);
+      assert.match(out.stderr, /等审查机在当前提交重新放行/);
+      assert.doesNotMatch(out.stderr, /发给 BUILD/);
+    }
+  });
+}
+
+test('merge-request：新仓有效放行但不符合自动接单条件且没有 BUILD 章程时等用户授权', () => {
+  const out = runMergeRequest({
+    repo: 'xindong/cindy-mivo-plugin',
+    labels: [{ name: 'mivo-review:merge-ready' }],
+  });
+  assert.equal(out.status, 2, out.stderr);
+  assert.match(out.stderr, /未满足新仓自动接单条件.*等用户说「合并」/);
+});
+
+test('#124 SC2 执行会话标题格式保持 #<PR号>-<人话任务名>丨<MMDD> 不变，leadSessionTitle 带 lead- 前缀', () => {
+  const item = { ref: 'acme/app#11', number: 11, title: '[子1/3] 画布丢失彻底修复：兼容细节（含备份）' };
+  assert.equal(sessionTitle(item, '2026-12-07T16:00:00Z'), '画布丢失彻底修复丨1208');
+  assert.equal(sessionTitle(item, '2026-12-07T16:00:00Z', { pr: 42 }), '#42-画布丢失彻底修复丨1208');
+  assert.equal(sessionTitle(item, '2026-12-07T15:59:59Z', { pr: 42 }), '#42-画布丢失彻底修复丨1207');
+  assert.equal(sessionTitle(item, '2026-12-07T16:00:00Z', { pr: 42, name: '短名覆盖' }), '#42-短名覆盖丨1208');
+  assert.equal(leadSessionTitle({ ref: 'acme/app#10', number: 10, title: '[总] 画布丢失彻底修复：兼容细节' }, '2026-12-07T16:00:00Z'), 'lead-画布丢失彻底修复丨1208');
+  assert.equal(leadSessionTitle({ ref: 'acme/app#10', number: 10, title: '[总] english only' }, '2026-12-07T16:00:00Z', { name: '画布修复' }), 'lead-画布修复丨1208');
+  assert.throws(() => leadSessionTitle({ ref: 'acme/app#10', number: 10, title: '[总] english only' }, '2026-12-07T16:00:00Z'), /--name/);
+});
+
+test('#126 SC2 session-request 为非 brief 场景生成带 project_path 的请求，缺绝对路径或非法参数退出 2', () => {
+  const out = sessionRequest({
+    title: '#61-同步主干解冲突丨1208',
+    message: '同步 origin/main 并解决冲突后推送。',
+    repoDir: '/repos/praise-merge',
+    project: '/repos/praise-merge',
+    leadDevice: M3_MAX,
+    kind: '逻辑',
+    baseRef: 'origin/main',
+  });
+  assert.deepEqual(out, {
+    ok: true,
+    exec_kind: '逻辑',
+    request: {
+      title: '#61-同步主干解冲突丨1208',
+      message: '同步 origin/main 并解决冲突后推送。',
+      working_dir: '/repos/praise-merge',
+      project_path: '/repos/praise-merge',
+      use_worktree: true,
+      base_ref: 'origin/main',
+      device: M3_MAX,
+      model_group: 'praise-write-logic',
+    },
+  });
+
+  // --no-worktree 场景（不带 base_ref）；--no-worktree 与 --base-ref 互斥
+  const noWt = sessionRequest({
+    title: '临时只读排查丨1208',
+    message: '检查配置。',
+    repoDir: '/repos/app',
+    project: '/repos/app',
+    leadDevice: M3_MAX,
+    useWorktree: false,
+  });
+  assert.equal(noWt.request.use_worktree, false);
+  assert.equal('base_ref' in noWt.request, false);
+  assert.equal(noWt.request.model_group, 'praise-write-ui');
+  assert.throws(() => sessionRequest({
+    title: 'x', message: 'y', repoDir: '/repos/app', project: '/repos/app', leadDevice: M3_MAX, useWorktree: false, baseRef: 'origin/main',
+  }), /--base-ref/);
+
+  // 缺/相对路径 --project 或 --repo-dir 或缺消息均拒绝；brief 同样拒绝相对路径 --project
+  for (const badProject of ['', '   ', 'relative/proj', null, undefined]) {
+    assert.throws(() => sessionRequest({
+      title: 'x', message: 'y', repoDir: '/repos/app', project: badProject, leadDevice: M3_MAX,
+    }), /--project/);
+  }
+  assert.throws(() => briefOf(parentFixture(), { project: 'relative/proj' }), /--project/);
+  assert.throws(() => sessionRequest({ title: 'a\nb', message: 'y', repoDir: '/r', project: '/r', leadDevice: M3_MAX }), /--title/);
+  assert.throws(() => sessionRequest({ title: 'a', message: '', repoDir: '/r', project: '/r', leadDevice: M3_MAX }), /--message/);
+
+  // CLI 支持 --message-file 与 --no-worktree，并拒绝同时传 --message 与 --message-file
+  const msgPath = join(scratch, 'session-msg.txt');
+  writeFileSync(msgPath, '第一行\n第二行');
+  const cliOk = spawnSync(process.execPath, [
+    CLI, 'session-request',
+    '--title', '#61-同步主干解冲突丨1208',
+    '--message-file', msgPath,
+    '--repo-dir', '/repos/praise-merge',
+    '--project', '/repos/praise-merge',
+    '--lead-device', M3_MAX,
+    '--kind', '逻辑',
+    '--no-worktree',
+  ], { encoding: 'utf8' });
+  assert.equal(cliOk.status, 0, cliOk.stderr);
+  const parsed = JSON.parse(cliOk.stdout);
+  assert.equal(parsed.request.project_path, '/repos/praise-merge');
+  assert.equal(parsed.request.working_dir, '/repos/praise-merge');
+  assert.equal(parsed.request.use_worktree, false);
+  assert.equal(parsed.request.message, '第一行\n第二行');
+  assert.equal(parsed.request.model_group, 'praise-write-logic');
+
+  const cliConflict = spawnSync(process.execPath, [
+    CLI, 'session-request',
+    '--title', 'x', '--message', 'a', '--message-file', msgPath,
+    '--repo-dir', '/r', '--project', '/r', '--lead-device', M3_MAX,
+  ], { encoding: 'utf8' });
+  assert.equal(cliConflict.status, 2);
+  assert.match(cliConflict.stderr, /不能同时传/);
+});
+
+test('#126 SC2 claim 核对回执 project_path 与请求一致，缺失/null/不符拒绝并不写派发评论', () => {
+  const { ghPath } = writeFixture(parentFixture());
+  const baseArgs = [CLI, 'claim', '--item', ref(11), '--session', 'proj-sess', '--title', '项目校验丨1208', '--gh-fixture', ghPath];
+
+  // 回执 project_path 为 null、空串、省略或不同项目 → 均退出 2，提示先归档再重派，且不写评论
+  for (const extra of [
+    ['--expected-project', '/repos/app', '--actual-project', 'null'],
+    ['--expected-project', '/repos/app', '--actual-project', ''],
+    ['--expected-project', '/repos/app'],
+    ['--expected-project', '/repos/app', '--actual-project', '/repos/other'],
+    ['--actual-project', '/repos/app'],
+  ]) {
+    const res = spawnSync(process.execPath, [...baseArgs, ...extra], { encoding: 'utf8' });
+    assert.equal(res.status, 2, `${extra.join(' ')}: ${res.stderr}`);
+    assert.equal(res.stdout, '');
+    assert.deepEqual(JSON.parse(readFileSync(ghPath, 'utf8'))[commentsKey(11)], []);
+  }
+  const mismatch = spawnSync(process.execPath, [
+    ...baseArgs, '--expected-project', '/repos/app', '--actual-project', 'null',
+  ], { encoding: 'utf8' });
+  assert.match(mismatch.stderr, /按派发失败处理，先归档刚建的会话 proj-sess，再重派/);
+
+  // 路径一致（含尾斜杠归一化）→ 登记成功
+  const ok = spawnSync(process.execPath, [
+    ...baseArgs, '--expected-project', '/repos/app', '--actual-project', '/repos/app/',
+  ], { encoding: 'utf8' });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(JSON.parse(readFileSync(ghPath, 'utf8'))[commentsKey(11)].length, 1);
+});
+
+test('#148 SC1 brief 按机器余量选 M3 MAX、分流 M4 PRO，两台都不满足时返回 wait: true 且不给 device', () => {
+  // 1) M3 MAX 可用内存 20%、负载 6 → 即使 lead 在 M4 PRO 也选 M3 MAX
+  const pickM3 = briefOf(parentFixture(), {
+    leadDevice: M4_PRO,
+    machineHeadroom: {
+      ok: true,
+      m3max: { ok: true, freeMemPercent: 20, load1m: 6 },
+      m4pro: { ok: true, freeMemPercent: 50 },
+    },
+  });
+  assert.equal(pickM3.ok, true);
+  assert.equal(pickM3.wait, undefined);
+  assert.equal(pickM3.machine, 'M3 MAX');
+  assert.equal(pickM3.request.device, M3_MAX);
+  assert.match(pickM3.machine_reason, /20%/);
+  assert.match(pickM3.machine_reason, /6/);
+
+  // 2) M3 MAX 可用内存 10%、M4 PRO 40% → 即使 lead 在 M3 MAX 也分流 M4 PRO
+  const pickM4 = briefOf(parentFixture(), {
+    leadDevice: M3_MAX,
+    machineHeadroom: {
+      ok: true,
+      m3max: { ok: true, freeMemPercent: 10, load1m: 6 },
+      m4pro: { ok: true, freeMemPercent: 40 },
+    },
+  });
+  assert.equal(pickM4.ok, true);
+  assert.equal(pickM4.wait, undefined);
+  assert.equal(pickM4.machine, 'M4 PRO');
+  assert.equal(pickM4.request.device, M4_PRO);
+  assert.match(pickM4.machine_reason, /10%/);
+  assert.match(pickM4.machine_reason, /40%/);
+
+  // 2b) M3 MAX 内存够但 1 分钟负载超 12，M4 PRO 40% → 分流 M4 PRO
+  const pickM4ByLoad = briefOf(parentFixture(), {
+    leadDevice: M3_MAX,
+    machineHeadroom: {
+      ok: true,
+      m3max: { ok: true, freeMemPercent: 35, load1m: 13 },
+      m4pro: { ok: true, freeMemPercent: 40 },
+    },
+  });
+  assert.equal(pickM4ByLoad.request.device, M4_PRO);
+
+  // 3) 两台都不满足 → 输出 wait: true，不给 device/request，reason 写两台实测值
+  const waiting = briefOf(parentFixture(), {
+    leadDevice: M3_MAX,
+    machineHeadroom: {
+      ok: true,
+      m3max: { ok: true, freeMemPercent: 10, load1m: 14 },
+      m4pro: { ok: true, freeMemPercent: 20 },
+    },
+  });
+  assert.equal(waiting.ok, true);
+  assert.equal(waiting.wait, true);
+  assert.equal(waiting.device, undefined);
+  assert.equal(waiting.request, undefined);
+  assert.match(waiting.reason, /10%/);
+  assert.match(waiting.reason, /14/);
+  assert.match(waiting.reason, /20%/);
+
+  // CLI --headroom-fixture 端到端返回 wait: true 且 exit 0
+  const { ghPath, repoDir, headroomPath } = writeFixture(parentFixture(), {
+    ok: true,
+    m3max: { ok: true, freeMemPercent: 11, load1m: 15 },
+    m4pro: { ok: true, freeMemPercent: 22 },
+  });
+  const cliWait = spawnSync(process.execPath, [
+    CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L',
+    '--lead-device', M3_MAX, '--repo-dir', repoDir, '--project', repoDir,
+    '--gh-fixture', ghPath, '--headroom-fixture', headroomPath, '--now', NOW,
+  ], { encoding: 'utf8' });
+  assert.equal(cliWait.status, 0, cliWait.stderr);
+  const cliOut = JSON.parse(cliWait.stdout);
+  assert.equal(cliOut.wait, true);
+  assert.equal(cliOut.device, undefined);
+  assert.equal(cliOut.request, undefined);
+  assert.match(cliOut.reason, /11%/);
+  assert.match(cliOut.reason, /15/);
+  assert.match(cliOut.reason, /22%/);
+});
+
+test('#148 SC2 配了 executionDevice 时照旧用它，不查机器余量', () => {
+  const defaults = JSON.parse(readFileSync(new URL('../config/defaults.json', import.meta.url), 'utf8'));
+  let headroomCalls = 0;
+  const out = realBrief({
+    gh: ghFrom(parentFixture()),
+    itemRef: ref(11),
+    root: ref(10),
+    lead: 'L',
+    leadDevice: M3_MAX,
+    config: { ...defaults, executionDevice: M4_PRO },
+    repoDir: '/r',
+    project: '/r',
+    repoFiles: [],
+    collectHeadroom: () => {
+      headroomCalls++;
+      throw new Error('配了 executionDevice 时不得调用余量采集');
+    },
+    now: NOW,
+  });
+  assert.equal(headroomCalls, 0);
+  assert.equal(out.wait, undefined);
+  assert.equal(out.machine_check_unknown, undefined);
+  assert.equal(out.request.device, M4_PRO);
+});
+
+test('#148 SC3 余量采集失败时退回 lead 所在电脑，输出带 machine_check_unknown，不卡住派发', () => {
+  // 1) 采集函数返回 ok: false
+  const failedSnapshot = realBrief({
+    gh: ghFrom(parentFixture()),
+    itemRef: ref(11),
+    root: ref(10),
+    lead: 'L',
+    leadDevice: M4_PRO,
+    repoDir: '/r',
+    project: '/r',
+    repoFiles: [],
+    collectHeadroom: () => ({ ok: false, error: 'ssh m3max timeout' }),
+    now: NOW,
+  });
+  assert.equal(failedSnapshot.ok, true);
+  assert.equal(failedSnapshot.wait, undefined);
+  assert.equal(failedSnapshot.request.device, M4_PRO);
+  assert.equal(failedSnapshot.machine_check_unknown, true);
+  assert.match(failedSnapshot.machine_reason, /machine_check_unknown/);
+
+  // 2) 采集函数直接抛异常
+  const thrown = realBrief({
+    gh: ghFrom(parentFixture()),
+    itemRef: ref(11),
+    root: ref(10),
+    lead: 'L',
+    leadDevice: M3_MAX,
+    repoDir: '/r',
+    project: '/r',
+    repoFiles: [],
+    collectHeadroom: () => { throw new Error('memory_pressure ENOENT'); },
+    now: NOW,
+  });
+  assert.equal(thrown.ok, true);
+  assert.equal(thrown.wait, undefined);
+  assert.equal(thrown.request.device, M3_MAX);
+  assert.equal(thrown.machine_check_unknown, true);
+  assert.match(thrown.machine_reason, /machine_check_unknown/);
+
+  // 3) 两台分别采集失败
+  const bothFailed = briefOf(parentFixture(), {
+    leadDevice: M4_PRO,
+    machineHeadroom: {
+      ok: true,
+      m3max: { ok: false, error: 'ssh failed' },
+      m4pro: { ok: false, error: 'memory_pressure failed' },
+    },
+  });
+  assert.equal(bothFailed.request.device, M4_PRO);
+  assert.equal(bothFailed.machine_check_unknown, true);
+  assert.match(bothFailed.machine_reason, /machine_check_unknown/);
+
+  // 4) M3 MAX 紧张且 M4 PRO 采集失败
+  const partialFailed = briefOf(parentFixture(), {
+    leadDevice: M4_PRO,
+    machineHeadroom: {
+      ok: true,
+      m3max: { ok: true, freeMemPercent: 10, load1m: 6 },
+      m4pro: { ok: false, error: 'ssh timeout' },
+    },
+  });
+  assert.equal(partialFailed.request.device, M4_PRO);
+  assert.equal(partialFailed.machine_check_unknown, true);
+  assert.match(partialFailed.machine_reason, /machine_check_unknown/);
+});
+
+test('#148 预审回归(P2-1)：brief CLI --headroom-fixture 拒绝裸标志、空路径、缺文件、非法 JSON 及非对象内容', () => {
+  const { dir, ghPath, repoDir } = writeFixture(parentFixture());
+  const baseArgs = [
+    CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L',
+    '--lead-device', M3_MAX, '--repo-dir', repoDir, '--project', repoDir,
+    '--gh-fixture', ghPath, '--now', NOW,
+  ];
+  const run = (extra) => spawnSync(process.execPath, [...baseArgs, ...extra], { encoding: 'utf8' });
+
+  // 裸标志与空串
+  for (const extra of [['--headroom-fixture'], ['--headroom-fixture', ''], ['--headroom-fixture', '   ']]) {
+    const res = run(extra);
+    assert.equal(res.status, 2, `${extra.join(' ')}: ${res.stderr}`);
+    assert.equal(res.stdout, '');
+    assert.match(res.stderr, /--headroom-fixture 要填可读的 JSON 文件路径/);
+  }
+
+  // 缺文件与语法错误 JSON
+  const missing = run(['--headroom-fixture', join(dir, 'missing.json')]);
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /读不到或无法解析 --headroom-fixture/);
+
+  const badJsonPath = join(dir, 'bad.json');
+  writeFileSync(badJsonPath, '{');
+  const badJson = run(['--headroom-fixture', badJsonPath]);
+  assert.equal(badJson.status, 2);
+  assert.match(badJson.stderr, /读不到或无法解析 --headroom-fixture/);
+
+  // null / 数组 / 原始值 JSON 必须 fail-closed 退出 2，不得静默 exit 0 退回 machine_check_unknown
+  for (const [name, raw] of [['null', 'null'], ['array', '[]'], ['string', '"ok"'], ['number', '123'], ['bool', 'true']]) {
+    const p = join(dir, `non-obj-${name}.json`);
+    writeFileSync(p, raw);
+    const res = run(['--headroom-fixture', p]);
+    assert.equal(res.status, 2, `${name}: ${res.stdout} ${res.stderr}`);
+    assert.equal(res.stdout, '');
+    assert.match(res.stderr, /内容必须是 JSON 对象/);
+  }
+
+  // 路径前后空白自动 trim 后正常读取
+  const okPath = join(dir, 'ok-headroom.json');
+  writeFileSync(okPath, JSON.stringify({
+    ok: true,
+    m3max: { ok: true, freeMemPercent: 10, load1m: 6 },
+    m4pro: { ok: true, freeMemPercent: 45 },
+  }));
+  const trimmed = run(['--headroom-fixture', ` ${okPath} `]);
+  assert.equal(trimmed.status, 0, trimmed.stderr);
+  assert.equal(JSON.parse(trimmed.stdout).request.device, M4_PRO);
+});
+
+function runStandaloneMergeRequest({
+  repo = 'PraiseZhu/project-skills', order = '', changes = {}, labels = [], charterOver = {},
+  rootRepo = repo,
+  task = null, hasCharter = true, hasVerdict = true, directPrereview = false, checksGreen = true, issueTitle = '独立任务：合并改找 BUILD 决策',
+  labelActor = 'praisebuild[bot]', pushedAt = '2026-11-13T11:00:00Z',
+} = {}) {
+  const rootNum = 10;
+  const rootRef = `${rootRepo}#${rootNum}`;
+  const taskRef = task ?? rootRef;
+  const mergedAt = '2026-11-13T12:00:00Z';
+  const comments = [];
+  if (hasCharter) {
+    comments.push(CHARTER_COMMENT({ merge: { auto_request: true, bases: ['main'] }, ...charterOver }));
+  }
+  if (hasVerdict) {
+    comments.push({
+      id: 2,
+      user: { login: LOGIN },
+      body: `批准执行通过：${rootRef}\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'verdict_pass', ref: rootRef, pr: 7, head: 'a'.repeat(40), at: '2026-11-13T10:00:00Z', id: '0000000000000002' })} -->`,
+    });
+  }
+  if (directPrereview) {
+    comments.push({
+      id: 3,
+      user: { login: LOGIN },
+      body: `批准执行预审：${rootRef}\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'prereview', ref: rootRef, pr: 7, head: 'a'.repeat(40), note: '审查通过；e2e 通过', at: '2026-11-13T10:00:00Z', id: '0000000000000003' })} -->`,
+    });
+  }
+  const fixture = {
+    'api user': { login: LOGIN },
+    [`api repos/${rootRepo}/issues/${rootNum}`]: { number: rootNum, state: 'open', title: issueTitle, body: childBody({ deps: '无' }) },
+    [`api repos/${rootRepo}/issues/${rootNum}/sub_issues?per_page=100`]: [],
+    [`api repos/${rootRepo}/issues/${rootNum}/comments?per_page=100&page=1`]: comments,
+    [`api repos/${repo}/pulls/7`]: {
+      state: 'open', draft: false, base: { ref: 'main' }, head: { sha: 'a'.repeat(40), ref: 'feature' },
+      user: { login: 'PraiseZhu' },
+      body: `任务 issue：${taskRef}\n${order}`, labels, ...changes,
+    },
+    [`api repos/${repo}/issues/7/events?per_page=100&page=1`]: [
+      { event: 'labeled', label: { name: 'mivo-review:merge-ready' }, actor: { login: labelActor }, created_at: mergedAt },
+    ],
+    [`api repos/${repo}/activity?ref=refs%2Fheads%2Ffeature&per_page=100`]: [
+      { after: 'a'.repeat(40), timestamp: pushedAt },
+    ],
+    [`pr checks 7 --repo ${repo} --json name,bucket`]: [
+      { name: 'ci', bucket: checksGreen ? 'pass' : 'fail' },
+    ],
+  };
+  const { ghPath } = writeFixture(fixture);
+  return spawnSync(process.execPath, [CLI, 'merge-request', '--pr', `${repo}#7`, '--root', rootRef, '--lead', 'lead-1', '--gh-fixture', ghPath], { encoding: 'utf8' });
+}
+
+test('#156 SC1 merge-request：PraiseZhu 非 Mivo 独立 issue（无子 issue）按 route self 输出 pr-merge 输入', () => {
+  const acceptor = `${'b'.repeat(64)}::build-1`;
+  for (const charterOver of [{}, { acceptor_session: acceptor }]) {
+    const out = runStandaloneMergeRequest({ repo: 'PraiseZhu/project-skills', charterOver });
+    assert.equal(out.status, 0, out.stderr);
+    const parsed = JSON.parse(out.stdout);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.route, 'self');
+    assert.equal(parsed.pr, 'PraiseZhu/project-skills#7');
+    assert.equal(parsed.head, 'a'.repeat(40));
+    assert.equal(parsed.pr_merge_input.authorization_text, '批准执行运行章程（PraiseZhu/project-skills#10）：x');
+    assert.deepEqual(parsed.pr_merge_input.prs, [{ repo: 'PraiseZhu/project-skills', number: 7 }]);
+  }
+});
+
+test('#175 SC2 direct：当前 head 有 prereview 且 ready 门禁通过才放行，缺失或 CI 红均拒绝', () => {
+  const ok = runStandaloneMergeRequest({ charterOver: { mode: 'direct' }, hasVerdict: false, directPrereview: true });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(JSON.parse(ok.stdout).route, 'self');
+
+  const missing = runStandaloneMergeRequest({ charterOver: { mode: 'direct' }, hasVerdict: false });
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /prereview/);
+
+  const redCi = runStandaloneMergeRequest({ charterOver: { mode: 'direct' }, hasVerdict: false, directPrereview: true, checksGreen: false });
+  assert.equal(redCi.status, 2);
+  assert.match(redCi.stderr, /CI|检查没过/);
+
+  const wrongRepo = runStandaloneMergeRequest({ repo: 'xindong/example', charterOver: { mode: 'direct' }, hasVerdict: false, directPrereview: true });
+  assert.equal(wrongRepo.status, 0, wrongRepo.stderr);
+  const wrongTask = runStandaloneMergeRequest({ repo: 'PraiseZhu/project-skills', rootRepo: 'xindong/example', charterOver: { mode: 'direct' }, hasVerdict: false, directPrereview: true });
+  assert.equal(wrongTask.status, 2);
+  assert.match(wrongTask.stderr, /direct 任务 issue 仓库与 PR 仓库不一致/);
+});
+
+test('#156 SC2 merge-request：独立 issue 与子 issue 的非授权仓仍需用户点名', () => {
+  const acceptor = `${'b'.repeat(64)}::build-1`;
+  for (const repo of ['xindong/mivo-canvas', 'xindong/xdmaker', 'makecindy/cindy', 'otherorg/app']) {
+    for (const [label, out] of [
+      ['子 issue', runMergeRequest({ repo, charterOver: { acceptor_session: acceptor } })],
+      ['独立 issue', runStandaloneMergeRequest({ repo, charterOver: { acceptor_session: acceptor } })],
+    ]) {
+      assert.equal(out.status, 2, `${repo} ${label}`);
+      assert.match(out.stderr, /等用户说「合并」/, `${repo} ${label}`);
+    }
+  }
+  // Mivo 独立 issue 未满足自动接单条件时交 lead 验收
+  for (const [mivoRepo, labelName] of [
+    ['xindong/mivo-canvas-plugin', 'review:merge-ready'],
+    ['xindong/cindy-mivo-plugin', 'mivo-review:merge-ready'],
+  ]) {
+    const out = runStandaloneMergeRequest({
+      repo: mivoRepo,
+      order: '',
+      labels: [{ name: labelName }],
+      charterOver: { acceptor_session: acceptor },
+    });
+    assert.equal(out.status, 2, mivoRepo);
+    assert.match(out.stderr, /不走自动合并，由 lead.*做合并前验收/, mivoRepo);
+  }
+});
+
+test('#156 SC3 merge-request：拒绝路径统一保留用户授权门禁', () => {
+  const acceptor = `${'b'.repeat(64)}::build-1`;
+
+  // 含 acceptor_session 的各拒绝路径仍不得自动放行。
+  const buildRejections = [
+    ['auto_request=false (PraiseZhu)', runMergeRequest({ repo: 'PraiseZhu/app', charterOver: { acceptor_session: acceptor, merge: { auto_request: false, bases: ['main'] } } }), /等用户说「合并」/],
+    ['auto_request=false (独立 issue)', runStandaloneMergeRequest({ repo: 'PraiseZhu/project-skills', charterOver: { acceptor_session: acceptor, merge: { auto_request: false, bases: ['main'] } } }), /等用户说「合并」/],
+    ['base 不在 merge.bases', runMergeRequest({ repo: 'PraiseZhu/app', changes: { base: { ref: 'release' } }, charterOver: { acceptor_session: acceptor } }), /等用户说「合并」/],
+    ['!route (makecindy/cindy)', runMergeRequest({ repo: 'makecindy/cindy', charterOver: { acceptor_session: acceptor } }), /等用户说「合并」/],
+    ['!route 带未合入依赖', runMergeRequest({ repo: 'makecindy/cindy', hard: true, issuePrMerged: false, charterOver: { acceptor_session: acceptor } }), /等用户说「合并」/],
+    ['Mivo 老仓缺合并顺序', runMergeRequest({ repo: 'xindong/mivo-canvas-plugin', labels: [{ name: 'review:merge-ready' }], charterOver: { acceptor_session: acceptor } }), /不走自动合并，由 lead.*做合并前验收/],
+    ['Mivo 新仓不满足自动接单', runMergeRequest({ repo: 'xindong/cindy-mivo-plugin', labels: [{ name: 'mivo-review:merge-ready' }], charterOver: { acceptor_session: acceptor } }), /不走自动合并，由 lead.*做合并前验收/],
+    ['Draft PR', runMergeRequest({ repo: 'PraiseZhu/app', changes: { draft: true }, charterOver: { acceptor_session: acceptor } }), /不是开着的正式 PR/],
+    ['任务 issue 不匹配', runStandaloneMergeRequest({ repo: 'PraiseZhu/project-skills', task: 'PraiseZhu/project-skills#99', charterOver: { acceptor_session: acceptor } }), /正文「任务 issue」/],
+    ['Mivo 缺放行标签', runMergeRequest({ repo: 'xindong/mivo-canvas-plugin', labels: [], charterOver: { acceptor_session: acceptor } }), /没有审查放行标签/],
+    ['缺通过裁决', runStandaloneMergeRequest({ repo: 'PraiseZhu/project-skills', hasVerdict: false, charterOver: { acceptor_session: acceptor } }), /最新的裁决不是通过/],
+  ];
+  for (const [label, out, expectedRe] of buildRejections) {
+    assert.equal(out.status, 2, label);
+    assert.match(out.stderr, expectedRe, label);
+  }
+
+  // 无 acceptor_session 的对应拒绝路径：仍保留「等用户说「合并」」且不提发给 BUILD
+  const userRejections = [
+    ['无章程', runStandaloneMergeRequest({ repo: 'PraiseZhu/project-skills', hasCharter: false })],
+    ['auto_request=false', runMergeRequest({ repo: 'PraiseZhu/app', charterOver: { merge: { auto_request: false, bases: ['main'] } } })],
+    ['base 不在 merge.bases', runMergeRequest({ repo: 'PraiseZhu/app', changes: { base: { ref: 'release' } } })],
+    ['xindong/example 走 lead 授权', runMergeRequest({ repo: 'xindong/example' })],
+    ['!route (makecindy/cindy 独立 issue)', runStandaloneMergeRequest({ repo: 'makecindy/cindy' })],
+    ['Mivo 新仓不满足自动接单', runMergeRequest({ repo: 'xindong/cindy-mivo-plugin', labels: [{ name: 'mivo-review:merge-ready' }] })],
+  ];
+  for (const [label, out] of userRejections) {
+    if (label === 'xindong/example 走 lead 授权') {
+      assert.equal(out.status, 0, label);
+      assert.equal(JSON.parse(out.stdout).route, 'self');
+    } else {
+      assert.equal(out.status, 2, label);
+      assert.match(out.stderr, /等用户说「合并」/, label);
+      assert.doesNotMatch(out.stderr, /发给 BUILD/, label);
+    }
+  }
+});
+
+test('#156 预审回归(P2-2)：merge-request 拒绝未挂子 issue 的空 [总] 单被 PR 冒认为独立任务', () => {
+  const acceptor = `${'b'.repeat(64)}::build-1`;
+  for (const repo of ['PraiseZhu/project-skills', 'makecindy/cindy']) {
+    const out = runStandaloneMergeRequest({
+      repo,
+      issueTitle: '[总] 尚未挂子 issue 的总单',
+      charterOver: { acceptor_session: acceptor },
+    });
+    assert.equal(out.status, 2, repo);
+    assert.match(out.stderr, /不是 .*#10 的子 issue/, repo);
+    assert.doesNotMatch(out.stderr, /发给 BUILD/, repo);
+    assert.doesNotMatch(out.stderr, /等用户说「合并」/, repo);
+  }
+});
+
+function uiChildBody({ tierLine = '交互', mockupSection = '' } = {}) {
+  return [
+    childBody(),
+    '## 界面与交互预期',
+    '',
+    tierLine,
+    '',
+    ...(mockupSection ? ['## 界面稿', '', mockupSection, ''] : []),
+  ].join('\n');
+}
+
+function uiSingleFixture({ author = 'PraiseZhu', body, comments = [], openPrs = [] } = {}) {
+  const item = {
+    number: 20,
+    title: '面板改版',
+    body,
+    state: 'open',
+    state_reason: null,
+    user: { login: author },
+    html_url: `https://github.com/${REPO}/issues/20`,
+    repository_url: `https://api.github.com/repos/${REPO}`,
+  };
+  return {
+    [`api repos/${REPO}/issues/20`]: item,
+    [`api repos/${REPO}/issues/20/sub_issues?per_page=100`]: [],
+    'api user': { login: 'PraiseZhu' },
+    [commentsKey(20)]: comments,
+    [openPullsKey()]: openPrs,
+  };
+}
+
+test('#229 SC1/SC2：lib/issue.mjs 解析档位、界面稿当前版本与确认评论，batch.mjs status 判 needs_ui_confirm / dispatchable', () => {
+  // 档位解析
+  assert.equal(parseUiTier('交互\n\n三问：1. 是'), 'interaction');
+  assert.equal(parseUiTier('样式档：只改配色'), 'style');
+  assert.equal(parseUiTier('不涉及：只改脚本'), 'none');
+  assert.equal(parseUiTier(''), null);
+
+  // 界面稿段解析
+  const mockupText = [
+    '当前版本：v2 · https://demo.example.invalid/#/acme/app/issue-20/v2',
+    '请确认：',
+    '- 顶部操作栏按钮顺序',
+    '- 空状态提示文案',
+    '历史版本：v1 https://demo.example.invalid/#/acme/app/issue-20/v1（初稿）',
+  ].join('\n');
+  assert.deepEqual(parseUiMockup(mockupText), {
+    version: 2,
+    url: 'https://demo.example.invalid/#/acme/app/issue-20/v2',
+    points: ['顶部操作栏按钮顺序', '空状态提示文案'],
+  });
+  assert.equal(parseUiMockup('不涉及'), null);
+  assert.equal(parseUiMockup('当前版本：v<N> · https://example.com'), null);
+
+  // SC1：作者 PraiseZhu、档位交互、没有「界面稿」段、没有 PR → needs_ui_confirm + 缺界面稿
+  const missingRes = batchStatus({
+    gh: ghFrom(uiSingleFixture({ body: uiChildBody({ tierLine: '交互', mockupSection: '' }) })),
+    issueRef: ref(20),
+  });
+  assert.equal(stateOf(missingRes, 20).state, 'needs_ui_confirm');
+  assert.equal(stateOf(missingRes, 20).reason, '缺界面稿');
+  assert.deepEqual(missingRes.needs_ui_confirm, [ref(20)]);
+  assert.equal(missingRes.summary.needs_ui_confirm, 1);
+  assert.deepEqual(missingRes.dispatchable, []);
+
+  // SC2：当前 v2、无确认 → 等确认 v2
+  const v2Body = uiChildBody({ tierLine: '样式', mockupSection: mockupText });
+  const noConfirm = batchStatus({
+    gh: ghFrom(uiSingleFixture({ body: v2Body, comments: [] })),
+    issueRef: ref(20),
+  });
+  assert.equal(stateOf(noConfirm, 20).state, 'needs_ui_confirm');
+  assert.equal(stateOf(noConfirm, 20).reason, '等确认 v2');
+
+  // SC2：只有「确认 v1」→ 仍是「等确认 v2」
+  const oldConfirm = batchStatus({
+    gh: ghFrom(uiSingleFixture({
+      body: v2Body,
+      comments: [{ id: 1, user: { login: 'PraiseZhu' }, body: '确认 v1', html_url: `https://github.com/${REPO}/issues/20#issuecomment-1` }],
+    })),
+    issueRef: ref(20),
+  });
+  assert.equal(stateOf(oldConfirm, 20).state, 'needs_ui_confirm');
+  assert.equal(stateOf(oldConfirm, 20).reason, '等确认 v2');
+
+  // SC2：首行「确认 v2 吧」或作者是别人（含 bot）→ 不算
+  for (const badComment of [
+    { id: 2, user: { login: 'PraiseZhu' }, body: '确认 v2 吧' },
+    { id: 3, user: { login: 'PraiseZhu' }, body: '确认v2' },
+    { id: 4, user: { login: 'teammate' }, body: '确认 v2' },
+    { id: 5, user: { login: 'praisebuild[bot]' }, body: '确认 v2' },
+  ]) {
+    assert.equal(findUiConfirmComment([badComment], 2), null);
+    const badRes = batchStatus({
+      gh: ghFrom(uiSingleFixture({ body: v2Body, comments: [badComment] })),
+      issueRef: ref(20),
+    });
+    assert.equal(stateOf(badRes, 20).state, 'needs_ui_confirm');
+    assert.equal(stateOf(badRes, 20).reason, '等确认 v2');
+  }
+
+  // SC2：PraiseZhu 评论首行恰好「确认 v2」（含 BUILD 代贴第二行）→ dispatchable
+  const confirmedComment = {
+    id: 6,
+    user: { login: 'PraiseZhu' },
+    body: '确认 v2\n由 BUILD 代贴：用户 2026-12-15 10:00 在 Cindy 说「就按 v2 做」',
+    html_url: `https://github.com/${REPO}/issues/20#issuecomment-6`,
+  };
+  assert.equal(findUiConfirmComment([confirmedComment], 2)?.url, confirmedComment.html_url);
+  assert.equal(evaluateUiConfirm({ issue: { user: { login: 'PraiseZhu' }, body: v2Body }, comments: [confirmedComment] }), null);
+  const okRes = batchStatus({
+    gh: ghFrom(uiSingleFixture({ body: v2Body, comments: [confirmedComment] })),
+    issueRef: ref(20),
+  });
+  assert.equal(stateOf(okRes, 20).state, 'dispatchable');
+  assert.deepEqual(okRes.dispatchable, [ref(20)]);
+  assert.deepEqual(okRes.needs_ui_confirm, []);
+});
+
+test('#229 SC3：不涉及档、作者不是 PraiseZhu、已有 PR、已有派发记录，四种夹具判定和改前一致', () => {
+  const noMockupInteractive = uiChildBody({ tierLine: '交互', mockupSection: '' });
+  const noneTierBody = uiChildBody({ tierLine: '不涉及：只改后台脚本', mockupSection: '' });
+
+  // 1) 档位「不涉及」→ dispatchable
+  const resNone = batchStatus({
+    gh: ghFrom(uiSingleFixture({ author: 'PraiseZhu', body: noneTierBody })),
+    issueRef: ref(20),
+  });
+  assert.equal(stateOf(resNone, 20).state, 'dispatchable');
+
+  // 2) 作者不是 PraiseZhu → dispatchable
+  const resOtherAuthor = batchStatus({
+    gh: ghFrom(uiSingleFixture({ author: 'collaborator', body: noMockupInteractive })),
+    issueRef: ref(20),
+  });
+  assert.equal(stateOf(resOtherAuthor, 20).state, 'dispatchable');
+
+  // 3) 已有开着的 PR → needs_owner（与改前一致）
+  const resWithPr = batchStatus({
+    gh: ghFrom(uiSingleFixture({
+      author: 'PraiseZhu',
+      body: noMockupInteractive,
+      openPrs: [{ number: 77, draft: true, body: `任务 issue：${ref(20)}` }],
+    })),
+    issueRef: ref(20),
+  });
+  assert.equal(stateOf(resWithPr, 20).state, 'needs_owner');
+
+  // 4) 已有派发记录 → in_progress（与改前一致）
+  const resDispatched = batchStatus({
+    gh: ghFrom(uiSingleFixture({
+      author: 'PraiseZhu',
+      body: noMockupInteractive,
+      comments: [{ id: 10, user: { login: 'PraiseZhu' }, body: `批准执行派发：2026-12-15 ${ref(20)} → 会话 sess-ui（面板改版丨1215）` }],
+    })),
+    issueRef: ref(20),
+  });
+  assert.equal(stateOf(resDispatched, 20).state, 'in_progress');
+});

@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "skillDir": "/Users/praise/AI-Agent/Claude/capabilities/source/skills/claude-active/weekly-aigc-report",
+  "timezone": "Asia/Shanghai",
+  "locate": {
+    "strategy": "mention_only",
+    "mention_open_id": "<feishu-open-id>",
+    "mention_name": "<company-account>",
+    "target": "right_of_mention",
+    "if_images_exist": "append_below"
+  },
+  "feishu": {
+    "parent_node_token": "<wiki-node-token>",
+    "space_id": "<feishu-space-id>",
+    "title_template": "{Y}/{M}/{D} AIGC周会会议纪要",
+    "tools": {
+      "read_node": "wiki.v2.space.getNode",
+      "read_doc": "docx_read",
+      "list_blocks": "docx.v1.documentBlock.list",
+      "append_blocks": "docx_append_blocks",
+      "upload_image": "docx_upload_image",
+      "forbidden": ["wiki_search", "wiki_list_nodes", "docx_insert_image", "wiki.v2.space.listChild"]
+    }
+  },
+  "research": {
+    "plugin_repo_names": ["mivo-canvas-plugin", "cindy-mivo-plugin"],
+    "filter": "symlink:idea-outline/scripts/filter_sessions.py"
+  },
+  "models": {
+    "humanize": {
+      "model": "deepseek/deepseek-v4-flash",
+      "effort": "max"
+    }
+  },
+  "schedule": {
+    "cron": "5-59/5 9-18 * * 1",
+    "timezone": "Asia/Shanghai",
+    "silentWhenIdle": true,
+    "hook": {
+      "exit_run": 0,
+      "exit_skip": 2
+    },
+    "create_requires_user_auth": true
+  }
+}

@@ -1,0 +1,224 @@
+#!/usr/bin/env node
+// 全部子 PR 合入后，lead 贴交接评论，BUILD 按总 issue 逐条验收。
+// CLI: node scripts/render-acceptance-handoff.mjs post --root <总 issue> --round <n> --json <交接证据文件>
+import { readFileSync } from 'node:fs';
+import { selectCharter } from './charter.mjs';
+import { isMain, nowIso, parseArgs } from './lib/common.mjs';
+import { authorAllowed, ghAuthors, ghRunner, readComments, readIssue } from './lib/github.mjs';
+import { parseIssueRef, sectionText, splitSections } from './lib/issue.mjs';
+
+/** 八个二级标题，顺序固定。 */
+export const HANDOFF_SECTIONS = Object.freeze(['结论', '子 PR', '整体验收项', '请重点查', 'lead 没验到的', '上线后验证', '范围核对', '收尾清单']);
+/** 收尾清单五步：键名与 build-accept/scripts/accept.mjs 的 CLOSEOUT_STEPS 一致。 */
+export const CLOSEOUT_STEPS = Object.freeze({
+  deploy: '部署', first_run: '首轮证据', schedules_deleted: '删定时任务', worktree_cleaned: '清工作树', archived: '归档',
+});
+/** lead 对总 issue 每条 SC 的结论。「未通过」不交接：先补子 issue。 */
+export const SC_RESULTS = Object.freeze(['通过', '未通过', '人工手测']);
+/**
+ * 本机绝对路径：交接发到 GitHub，不能带。只认独立出现的路径开头（前面不是字母、数字、`.`、`/`、`:`、`-`），
+ * URL 里的 `/tmp/` 这类不算；盘符 `C:\` 和 `C:/` 都算（review-pr82）。
+ */
+export const LOCAL_PATH_RE = /(?<![\w.\/:-])(?:\/Users\/|\/home\/|\/tmp\/|\/private\/|\/var\/folders\/|[A-Za-z]:[\\/])/;
+
+const SC_LINE = /^\s*[-*]\s*\[[ xX]\]\s*(?:\*\*)?(SC\d+)\b(?:\*\*)?\s*(.*)$/;
+
+export function handoffFirstLine(n) {
+  return `[批准执行] 交接验收 · 第 ${n} 次`;
+}
+
+/** 总 issue（或独立 issue）正文里的验收项：`- [ ] SC<n> …` 行。 */
+export function rootScs(body) {
+  const out = [];
+  for (const line of String(body ?? '').replace(/<!--[\s\S]*?-->/g, '').split('\n')) {
+    const m = SC_LINE.exec(line);
+    if (m && !out.some((s) => s.id === m[1])) out.push({ id: m[1], text: m[2].trim() });
+  }
+  return out;
+}
+
+const list = (v) => (Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).filter(Boolean) : null);
+
+/** lead 填的结果：结论、每条 SC 一行（覆盖总 issue 的全部 SC、没有「未通过」）、其余几节是字符串数组。返回不合格的地方。 */
+export function validateResult({ result, scs }) {
+  const problems = [];
+  if (!result || typeof result !== 'object') return ['结果文件不是 JSON 对象'];
+  if (!String(result.conclusion ?? '').trim()) problems.push('缺 conclusion（结论）');
+  const rows = Array.isArray(result.sc) ? result.sc : [];
+  if (!Array.isArray(result.sc)) problems.push('sc 必须是数组 [{"id":"SC1","result":"通过","evidence":"…"}]');
+  const want = scs.map((s) => s.id);
+  const got = rows.map((r) => r?.id);
+  const missing = want.filter((id) => !got.includes(id));
+  const extra = got.filter((id) => !want.includes(id));
+  if (missing.length) problems.push(`缺总 issue 的 ${missing.join('、')}`);
+  if (extra.length) problems.push(`总 issue 没有 ${extra.join('、')}`);
+  if (new Set(got).size !== got.length) problems.push('sc 有重复的 SC');
+  for (const r of rows) {
+    if (!SC_RESULTS.includes(r?.result)) problems.push(`${r?.id} 的 result 只能是 ${SC_RESULTS.join(' / ')}（当前: ${r?.result}）`);
+    else if (r.result === '未通过') problems.push(`${r.id} 未通过：总 issue 没验过就补子 issue，不交接`);
+    if (!String(r?.evidence ?? '').trim()) problems.push(`${r?.id} 缺 evidence（lead 的证据或亲眼看到的情况）`);
+  }
+  for (const key of ['focus', 'not_verified', 'post_launch', 'scope']) {
+    if (result[key] !== undefined && list(result[key]) === null) problems.push(`${key} 必须是字符串数组`);
+  }
+  if (result.closeout !== undefined) {
+    const c = result.closeout;
+    if (!c || typeof c !== 'object' || Array.isArray(c)) problems.push('closeout 必须是对象 {"residual_schedules":0,"prs":{…}}');
+    else {
+      if (!Number.isSafeInteger(c.residual_schedules) || c.residual_schedules < 0) problems.push('closeout.residual_schedules 必须是非负整数');
+      if (!c.prs || typeof c.prs !== 'object' || Array.isArray(c.prs)) problems.push('closeout.prs 必须是按 owner/repo#PR号 分的对象');
+    }
+  }
+  return problems;
+}
+
+const stepCell = (step) => {
+  if (!step || typeof step !== 'object') return '缺';
+  const status = step.status === 'not_needed' ? '不需要；' : '';
+  return cell(`${status}${step.target ?? '缺目标'}（来源：${step.source ?? '缺'}，${step.checked_at ?? '缺查询时间'}）`);
+};
+
+/** 收尾清单：lead 填 result.closeout，表格给人看，标记给 accept.mjs 读；没填时只留待填说明、不带标记。 */
+function closeoutLines(closeout) {
+  if (!closeout || typeof closeout !== 'object') {
+    return [
+      '- lead 待填：每个已合并子 PR 的部署、首轮证据、删定时任务、清工作树、归档，各带目标对象、来源和查询时间（`closeout_schema: 1`）。',
+    ];
+  }
+  const rows = Object.entries(closeout.prs ?? {}).map(([pr, entry]) => (
+    `| ${cell(pr)} | ${Object.keys(CLOSEOUT_STEPS).map((key) => stepCell(entry?.[key])).join(' | ')} |`
+  ));
+  return [
+    `| 子 PR | ${Object.values(CLOSEOUT_STEPS).join(' | ')} |`,
+    `|---|${Object.keys(CLOSEOUT_STEPS).map(() => '---').join('|')}|`,
+    ...rows,
+    '',
+    `本 run 残留定时任务：${closeout.residual_schedules} 个`,
+    '',
+    `<!-- approve-exec:closeout v1 ${JSON.stringify({ closeout_schema: 1, closeout }).replace(/-->/g, '--\\u003e')} -->`,
+  ];
+}
+
+function beijing(iso) {
+  return new Date(Date.parse(iso) + 8 * 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, '+08:00');
+}
+
+const cell = (s) => String(s ?? '').replace(/\|/g, '\\|').replace(/\n+/g, ' ').trim() || '—';
+
+function prRows(check) {
+  return check.rows.map((r) => {
+    if (r.state === 'closed') return `| ${r.ref} | — | — | — | — | 计划时已关闭 |`;
+    const pr = `#${r.pr}${r.merged ? '（已合并）' : ''}`;
+    const current = `${r.current_head}${r.head_moved ? '（之后有新提交）' : ''}`;
+    const pushers = r.pushed_after_ready ? '会（盯梢按审查意见推）' : '否';
+    return `| ${r.ref} | ${pr} | ${r.accepted_head} | ${current} | ${r.lane ?? '—'} | ${pushers} |`;
+  });
+}
+
+const bullets = (items, numbered = false) => {
+  const xs = list(items) ?? [];
+  if (!xs.length) return ['- 无'];
+  return xs.map((x, i) => (numbered ? `${i + 1}. ${x}` : `- ${x}`));
+};
+
+/** 交接评论正文。调用前先过 validateResult；调用后再查一遍 LOCAL_PATH_RE。 */
+export function renderAcceptanceHandoff({ ledger, check, result, scs, n, now }) {
+  const byId = new Map((result.sc ?? []).map((r) => [r.id, r]));
+  const moved = check.rows.filter((r) => r.head_moved).map((r) => `#${r.pr}`);
+  return [
+    handoffFirstLine(n),
+    `总 issue：${ledger.root.ref} · lead 验收：${beijing(now)} · 台账 ${ledger.run_id}`,
+    '',
+    '## 结论',
+    '',
+    String(result.conclusion).trim(),
+    '',
+    '## 子 PR',
+    '',
+    '| 子 issue | PR | lead 通过时的 head | 当前 head | 车道 | Ready 后还会有人推送吗 |',
+    '|---|---|---|---|---|---|',
+    ...prRows(check),
+    ...(moved.length ? ['', `${moved.join('、')} 在 lead 通过之后又有提交（交接车道，盯梢推的）：这些提交 lead 没看过，请重点查。`] : []),
+    '',
+    '## 整体验收项',
+    '',
+    '| SC | lead 结果 | lead 证据 | 给验收机的提示 |', // 2026-10-30 交接表头，沿用既有正文格式。
+    '|---|---|---|---|',
+    ...scs.map((s) => {
+      const r = byId.get(s.id);
+      return `| ${s.id} | ${cell(r.result)} | ${cell(r.evidence)} | ${cell(r.hint)} |`;
+    }),
+    '',
+    '## 请重点查',
+    '',
+    ...bullets(result.focus, true),
+    '',
+    '## lead 没验到的',
+    '',
+    ...bullets(result.not_verified),
+    '',
+    '## 上线后验证',
+    '',
+    ...bullets(result.post_launch),
+    '',
+    '## 范围核对',
+    '',
+    ...bullets(result.scope),
+    '',
+    '## 收尾清单',
+    '',
+    ...closeoutLines(result.closeout),
+    '',
+  ].join('\n');
+}
+
+/** 先贴评论，再返回可原样发送的 BUILD 消息。同一轮重试复用已发的交接。 */
+export function postHandoff({ gh, rootRef, round, check, result, now = nowIso() }) {
+  const root = parseIssueRef(rootRef);
+  if (!Number.isSafeInteger(round) || round < 1) throw new Error('--round 要填正整数');
+  const path = `repos/${root.repo}/issues/${root.number}/comments`;
+  const comments = readComments(gh, path);
+  const authors = ghAuthors(gh);
+  const charter = selectCharter(comments, authors);
+  if (!charter?.acceptor_session) return { ok: true, root: root.ref };
+
+  const firstLine = handoffFirstLine(round);
+  const existing = comments.find((c) => authorAllowed(c.user, authors) && c.body?.split(/\r?\n/, 1)[0] === firstLine);
+  let commentUrl = existing?.html_url;
+  if (!existing) {
+    const issue = readIssue(gh, root.repo, root.number);
+    const sections = splitSections(issue.body);
+    const scs = rootScs(sectionText(sections, '整体验收') ?? sectionText(sections, '验收标准'));
+    if (!scs.length) throw new Error(`${root.ref} 没有带编号的整体验收项`);
+    const problems = validateResult({ result, scs });
+    if (problems.length) throw new Error(problems.join('；'));
+    if (!Array.isArray(check?.rows) || !check.rows.length) throw new Error('证据文件缺 check.rows（子 PR 核对结果）');
+    if (check.rows.some((row) => row?.state !== 'closed' && row?.merged !== true)) throw new Error('还有子 PR 未合入');
+    const body = renderAcceptanceHandoff({ ledger: { root, run_id: '—' }, check, result, scs, n: round, now });
+    if (LOCAL_PATH_RE.test(body)) throw new Error('交接正文含本机绝对路径');
+    commentUrl = gh(['api', '-X', 'POST', path, '-f', `body=${body}`])?.html_url;
+  }
+  if (!commentUrl) throw new Error(`${root.ref} 第 ${round} 次交接评论缺链接，请核对 GitHub 回执`);
+  return {
+    ok: true,
+    root: root.ref,
+    comment_url: commentUrl,
+    target_session_id: charter.acceptor_session,
+    message: `${firstLine} ${root.ref}\n${commentUrl}`,
+  };
+}
+
+if (isMain(import.meta.url)) {
+  try {
+    const args = parseArgs(process.argv.slice(2));
+    if (args._[0] !== 'post' || typeof args.json !== 'string' || !/^[1-9]\d*$/.test(args.round)) {
+      throw new Error('用法：post --root <总 issue> --round <n> --json <交接证据文件>');
+    }
+    const { check, result } = JSON.parse(readFileSync(args.json, 'utf8'));
+    const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null);
+    console.log(JSON.stringify(postHandoff({ gh, rootRef: args.root, round: Number(args.round), check, result })));
+  } catch (error) {
+    console.error(`[REJECT] ${error.message}`);
+    process.exitCode = 2;
+  }
+}

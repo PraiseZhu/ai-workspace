@@ -1,0 +1,121 @@
+{
+  "has_more": false,
+  "items": [
+    {
+      "block_id": "doc-root-example",
+      "block_type": 1,
+      "children": [
+        "table-example"
+      ]
+    },
+    {
+      "block_id": "table-example",
+      "block_type": 31,
+      "parent_id": "doc-root-example",
+      "table": {
+        "cells": [
+          "cell-attendees-label",
+          "cell-attendees-example",
+          "cell-name-example",
+          "cell-work-example"
+        ],
+        "property": {
+          "row_size": 2,
+          "column_size": 2
+        }
+      }
+    },
+    {
+      "block_id": "cell-attendees-label",
+      "block_type": 32,
+      "parent_id": "table-example",
+      "children": [
+        "text-attendees-label"
+      ]
+    },
+    {
+      "block_id": "text-attendees-label",
+      "block_type": 2,
+      "parent_id": "cell-attendees-label",
+      "text": {
+        "elements": [
+          {
+            "text_run": {
+              "content": "参会人"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "block_id": "cell-attendees-example",
+      "block_type": 32,
+      "parent_id": "table-example",
+      "children": [
+        "text-attendees-example"
+      ]
+    },
+    {
+      "block_id": "text-attendees-example",
+      "block_type": 2,
+      "parent_id": "cell-attendees-example",
+      "text": {
+        "elements": [
+          {
+            "mention_user": {
+              "user_id": "ou_example0001"
+            }
+          },
+          {
+            "mention_user": {
+              "user_id": "ou_example0002"
+            }
+          },
+          {
+            "mention_user": {
+              "user_id": "ou_example0003"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "block_id": "cell-name-example",
+      "block_type": 32,
+      "parent_id": "table-example",
+      "children": [
+        "text-name-example"
+      ]
+    },
+    {
+      "block_id": "text-name-example",
+      "block_type": 2,
+      "parent_id": "cell-name-example",
+      "text": {
+        "elements": [
+          {
+            "mention_user": {
+              "user_id": "ou_example0001"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "block_id": "cell-work-example",
+      "block_type": 32,
+      "parent_id": "table-example",
+      "children": [
+        "img-existing-example"
+      ]
+    },
+    {
+      "block_id": "img-existing-example",
+      "block_type": 27,
+      "parent_id": "cell-work-example",
+      "image": {
+        "token": "img-token-example-0001"
+      }
+    }
+  ]
+}

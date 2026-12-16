@@ -1,0 +1,57 @@
+{
+  "schema": "approve-exec/repo-card@1",
+  "repo": "PraiseZhu/ai-workspace",
+  "post_ready": "session",
+  "always_allowed": [
+    "docs/pr/{pr}/**"
+  ],
+  "hot_files": [
+    {
+      "path": "sync/model-groups.routes.json",
+      "why": "跨设备智能路由唯一定义，多条路由改动会同时修改它（.github/workflows/personal-ci.yml:64-68）"
+    }
+  ],
+  "guards": [
+    {
+      "name": "敏感路径检查",
+      "rule": "CI_BACKUP=1 下执行 .github/ci/check-change-paths.py 拦截凭证文件（.github/workflows/personal-ci.yml:41,47-49）"
+    },
+    {
+      "name": "权威配置校验",
+      "rule": "python3 .github/ci/check-content.py backup 校验配置与同步测试（.github/workflows/personal-ci.yml:61-63）"
+    }
+  ],
+  "targeted_test": "for f in {files}; do case \"$f\" in *.py) python3 -B \"$f\" || exit 1 ;; *) node --test \"$f\" || exit 1 ;; esac; done",
+  "verify": [
+    {
+      "name": "workflow 校验",
+      "command": "actionlint -color -shellcheck='' -pyflakes=''",
+      "ci_check": "workflow-validation",
+      "source": ".github/workflows/personal-ci.yml:33-35"
+    },
+    {
+      "name": "敏感路径检查",
+      "command": "python3 .github/ci/check-change-paths.py",
+      "ci_check": "credential-scan",
+      "source": ".github/workflows/personal-ci.yml:47-49"
+    },
+    {
+      "name": "权威配置与同步单测",
+      "command": "python3 .github/ci/check-content.py backup",
+      "ci_check": "project-checks",
+      "source": ".github/workflows/personal-ci.yml:61-63"
+    },
+    {
+      "name": "智能路由定义与合并测试",
+      "command": "node --check sync/apply-model-groups.mjs && node --test sync/apply-model-groups.test.mjs",
+      "ci_check": "project-checks",
+      "source": ".github/workflows/personal-ci.yml:64-68"
+    }
+  ],
+  "review_rules": [
+    "README.md"
+  ],
+  "pitfalls": [
+    "5 台个人工作设备的权威配置总仓，改动智能路由须保证 sync/apply-model-groups.test.mjs 通过（README.md；.github/workflows/personal-ci.yml:64-68）"
+  ]
+}

@@ -1,0 +1,89 @@
+{
+  "run": {
+    "id": 49100000101,
+    "workflow_id": 990000001,
+    "name": "Mivo checks",
+    "event": "push",
+    "head_branch": "main",
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "run_number": 310,
+    "run_attempt": 1,
+    "status": "completed",
+    "conclusion": "failure",
+    "html_url": "https://github.com/xindong/cindy-mivo-plugin/actions/runs/49100000101",
+    "created_at": "2026-12-13T10:00:00Z",
+    "updated_at": "2026-12-13T10:12:00Z"
+  },
+  "jobs": {
+    "total_count": 3,
+    "jobs": [
+      {
+        "id": 150000000001,
+        "name": "Changed scopes",
+        "status": "completed",
+        "conclusion": "success",
+        "html_url": "https://github.com/xindong/cindy-mivo-plugin/actions/runs/49100000101/job/150000000001"
+      },
+      {
+        "id": 150000000002,
+        "name": "Canvas application tests and build",
+        "status": "completed",
+        "conclusion": "failure",
+        "html_url": "https://github.com/xindong/cindy-mivo-plugin/actions/runs/49100000101/job/150000000002"
+      },
+      {
+        "id": 150000000003,
+        "name": "mivo-verify",
+        "status": "completed",
+        "conclusion": "failure",
+        "html_url": "https://github.com/xindong/cindy-mivo-plugin/actions/runs/49100000101/job/150000000003"
+      }
+    ]
+  },
+  "workflow_runs": [
+    {
+      "id": 49099999000,
+      "workflow_id": 990000001,
+      "name": "Mivo checks",
+      "event": "push",
+      "head_branch": "main",
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "conclusion": "success",
+      "created_at": "2026-12-13T08:00:00Z"
+    }
+  ],
+  "compare": {
+    "commits": [
+      {
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "commit": { "message": "feat(canvas): add layer filter (#201)" }
+      },
+      {
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "commit": { "message": "fix(canvas): update toolbar state (#202)" }
+      }
+    ]
+  },
+  "commit_pulls": {
+    "cccccccccccccccccccccccccccccccccccccccc": [
+      {
+        "number": 201,
+        "title": "feat(canvas): add layer filter",
+        "state": "closed",
+        "merged_at": "2026-12-13T09:10:00Z",
+        "html_url": "https://github.com/xindong/cindy-mivo-plugin/pull/201",
+        "user": { "login": "alice" }
+      }
+    ],
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
+      {
+        "number": 202,
+        "title": "fix(canvas): update toolbar state",
+        "state": "closed",
+        "merged_at": "2026-12-13T09:45:00Z",
+        "html_url": "https://github.com/xindong/cindy-mivo-plugin/pull/202",
+        "user": { "login": "bob" }
+      }
+    ]
+  }
+}

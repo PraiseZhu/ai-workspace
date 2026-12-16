@@ -1,0 +1,6 @@
+2026-12-13T10:08:11.100Z > tsc --noEmit -p tsconfig.json
+2026-12-13T10:08:14.230Z src/toolbar/LayerFilter.tsx(42,15): error TS2322: Type 'string | undefined' is not assignable to type 'LayerFilterMode'.
+2026-12-13T10:08:14.231Z   Type 'undefined' is not assignable to type 'LayerFilterMode'.
+2026-12-13T10:08:14.232Z src/toolbar/LayerFilter.tsx(67,9): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+2026-12-13T10:08:14.310Z Found 2 errors in 1 file.
+2026-12-13T10:08:14.400Z ##[error]Process completed with exit code 2.

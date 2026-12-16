@@ -1,0 +1,8 @@
+#!/bin/sh
+SCRIPT_PATH="$0"
+while [ -L "$SCRIPT_PATH" ]; do
+  TARGET=$(readlink "$SCRIPT_PATH")
+  case "$TARGET" in /*) SCRIPT_PATH="$TARGET" ;; *) SCRIPT_PATH="$(dirname "$SCRIPT_PATH")/$TARGET" ;; esac
+done
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$SCRIPT_PATH")" && pwd -P)
+exec node "$SCRIPT_DIR/../gh-route.mjs" exec -- "$@"

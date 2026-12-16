@@ -1,0 +1,15 @@
+{
+  "_comments": {
+    "goalSkillRoot": "goal skill 目录绝对路径（skill live 源在 capabilities/source/skills/claude-active/goal）；selfcheck 用它推导 skills/claude-active/approve-exec 的 live 链接位置",
+    "skillTriggerScanPath": "selfcheck --live 校验 live approve-exec 技能描述的文件路径（~ 前缀，消费脚本内展开 HOME，不写死用户主目录）；真源是 ~/.claude/skills/approve-exec/SKILL.md 的 frontmatter description",
+    "executionDevice": "可选的执行电脑 deviceId 覆盖，省略时用 --lead-device",
+    "modelGroups": "执行类型对应的 Cindy 智能路由 id，定义见 ai-workspace/sync/model-groups.routes.json"
+  },
+  "goalSkillRoot": "/Users/praise/AI-Agent/Claude/capabilities/source/skills/claude-active/goal",
+  "skillTriggerScanPath": "~/.claude/skills/approve-exec/SKILL.md",
+  "modelGroups": {
+    "ui": "praise-write-ui",
+    "logic": "praise-write-logic",
+    "mixed": "praise-write-ui"
+  }
+}

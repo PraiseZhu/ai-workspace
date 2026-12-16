@@ -1,0 +1,31 @@
+{
+  "target_slug": "cc-skill-index",
+  "original_name": "Codex skill index helper",
+  "metadata_name": "Codex Skill Index",
+  "metadata_description": "Find installed and reference-only migrated Claude skills by alias, tag, dependency, risk, or installation status.",
+  "source_hash": "generated",
+  "source_rel": "generated/cc-skill-index",
+  "source_copy_path": "/Users/praise/Library/Mobile Documents/com~apple~CloudDocs/Codex/ai-infra/skill-index/index.json",
+  "install_status": "direct_install",
+  "risk": "low",
+  "allow_implicit_invocation": true,
+  "classification_reason": "Generated helper skill for navigating the migrated skill library.",
+  "flags": [],
+  "dependencies": [],
+  "tags": [
+    "index",
+    "skill-library"
+  ],
+  "aliases": [
+    "cc-skill-index",
+    "skill index",
+    "技能索引",
+    "skill库",
+    "skill library"
+  ],
+  "line_count": 0,
+  "bytes": 0,
+  "resource_inventory": [],
+  "install_path": "/Users/praise/.codex/skills/cc-skill-index",
+  "ui_visible": true
+}

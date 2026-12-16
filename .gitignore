@@ -34,3 +34,8 @@ token.json
 
 # Behavioral eval reports (tests/evals/run-evals.mjs --report)
 tests/evals/reports/
+
+# Weekly AIGC report runtime artifacts & Python bytecode
+skills/weekly-aigc-report/runs/
+__pycache__/
+*.pyc

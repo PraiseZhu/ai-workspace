@@ -1,0 +1,2230 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import {
+  DEDUPE_WINDOW_MS,
+  STANDING_AUTHORIZATION_TEXT,
+  defaultGhFactory,
+  formatDispatchMessage,
+  formatDispatchSummary,
+  formatNeedsFormatMessage,
+  formatNeedsFormatReason,
+  formatNeedsUiMockupMessage,
+  formatNeedsUiMockupReason,
+  markDispatched,
+  markNeedsFormat,
+  markNeedsUiMockup,
+  planDispatch,
+  readDispatchState,
+  runDispatch,
+  selectCandidates,
+  sortCandidates,
+  stateFilePath,
+} from '../scripts/dispatch.mjs';
+import { ghAuthors } from '../../approve-exec/scripts/lib/github.mjs';
+import {
+  checkBuildPendingAcceptValve,
+  checkGithubRateLimitValve,
+  checkMachineHeadroomValve,
+  checkOpusQuotaValve,
+  checkPraiseCloudSessionsValve,
+  checkRepoMergeQueueValve,
+} from '../scripts/lib/valves.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SKILL_MD_PATH = join(HERE, '..', 'SKILL.md');
+const README_MD_PATH = join(HERE, '..', 'README.md');
+const DISPATCH_RUN_PY = join(HERE, '..', 'scripts', 'dispatch-run.py');
+
+function makeTempDir(prefix = 'dispatch-test-') {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+function makeBoardItem(overrides = {}) {
+  return {
+    itemId: 'PVTI_1',
+    url: 'https://github.com/PraiseZhu/project-skills/issues/500',
+    title: '[总] 示例功能',
+    state: 'OPEN',
+    createdAt: '2026-12-10T08:00:00Z',
+    updatedAt: '2026-12-11T08:00:00Z',
+    author: 'PraiseZhu',
+    assignees: [],
+    labels: ['总issue'],
+    kind: '总issue',
+    status: 'Todo',
+    group: 'grp-praise',
+    groupName: 'Praise Issue',
+    prs: '',
+    priority: 'P1',
+    acceptance: null,
+    verdict: '',
+    ...overrides,
+  };
+}
+
+function allGlobalValvesOpen() {
+  return [
+    checkPraiseCloudSessionsValve({ ok: true, count: 10 }),
+    checkOpusQuotaValve({ ok: true, remainingPercent: 60 }),
+    checkMachineHeadroomValve({
+      ok: true,
+      m3max: { ok: true, freeMemPercent: 30, load1m: 5 },
+      m4pro: { ok: true, freeMemPercent: 70 },
+    }),
+    checkBuildPendingAcceptValve({ ok: true, count: 1 }),
+    checkGithubRateLimitValve({ ok: true, limit: 5000, remaining: 4500 }),
+  ];
+}
+
+test('SC1: 候选条件逐条生效，每个排除条件均有对应反例', () => {
+  const now = Date.parse('2026-12-11T12:00:00Z');
+  const items = [
+    // 正例 1：总 issue，PraiseZhu 仓，无指派人，P1
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/101',
+      title: '[总] 合法总 issue',
+      priority: 'P1',
+    }),
+    // 正例 2：独立 issue，xindong/cindy-mivo-plugin，指派含 PraiseZhu，P2
+    makeBoardItem({
+      url: 'https://github.com/xindong/cindy-mivo-plugin/issues/102',
+      title: '独立小需求',
+      kind: null,
+      labels: [],
+      assignees: ['PraiseZhu', 'teammate'],
+      priority: 'P2',
+    }),
+    // 正例 3：超过 24 小时的历史派单记录可重新入选
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/vigil/issues/103',
+      title: '[总] 25 小时前派过但未建章程',
+      priority: 'P0',
+    }),
+    // 反例 1：非本人建
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/201',
+      author: 'other-user',
+    }),
+    // 反例 2：已关闭
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/202',
+      state: 'CLOSED',
+    }),
+    // 反例 3：子 issue
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/203',
+      title: '[子1/2] 子任务',
+      kind: '子issue',
+      labels: ['子issue'],
+    }),
+    // 反例 4a：非法优先级 P4
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/204',
+      priority: 'P4',
+    }),
+    // 反例 4b：优先级为空
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/205',
+      priority: null,
+    }),
+    // 反例 5：挂有 hold 标签
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/206',
+      labels: ['总issue', 'hold'],
+    }),
+    // 反例 6：指派给他人且不含 PraiseZhu
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/207',
+      assignees: ['teammate'],
+    }),
+    // 反例 7：已有批准执行章程
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/208',
+    }),
+    // 反例 8a：batch.mjs status 含 invalid 项
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/209',
+    }),
+    // 反例 8b：batch.mjs status 抛错（如总 issue 无子 issue）
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/210',
+    }),
+    // 反例 9a：排除仓 xindong/mivo-canvas-plugin
+    makeBoardItem({
+      url: 'https://github.com/xindong/mivo-canvas-plugin/issues/211',
+    }),
+    // 反例 9b：排除仓 makecindy/cindy
+    makeBoardItem({
+      url: 'https://github.com/makecindy/cindy/issues/212',
+    }),
+    // 反例 9c：非 PraiseZhu/xindong 组织仓
+    makeBoardItem({
+      url: 'https://github.com/other-org/repo/issues/213',
+    }),
+    // 反例 10：24 小时内已派单
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/214',
+    }),
+  ];
+
+  const { candidates, excluded, activeRoots } = selectCandidates(items, {
+    now,
+    dispatchedCache: {
+      'PraiseZhu/project-skills#214': now - 2 * 3600_000,
+      'PraiseZhu/vigil#103': now - (DEDUPE_WINDOW_MS + 60_000),
+    },
+    readCharter: (ref) => ({
+      ok: true,
+      root: ref,
+      charter: ref === 'PraiseZhu/project-skills#208' ? { schema: 'approve-exec/charter@1' } : null,
+    }),
+    readBatchStatus: (ref) => {
+      if (ref === 'PraiseZhu/project-skills#209') {
+        return { ok: true, items: [{ ref: 'PraiseZhu/project-skills#999', state: 'invalid', reason: '缺少验收标准' }] };
+      }
+      if (ref === 'PraiseZhu/project-skills#210') {
+        throw new Error('总 issue 没有挂子 issue');
+      }
+      return { ok: true, items: [{ ref, state: 'dispatchable' }] };
+    },
+  });
+
+  assert.deepEqual(
+    candidates.map((c) => c.ref),
+    ['PraiseZhu/project-skills#101', 'xindong/cindy-mivo-plugin#102', 'PraiseZhu/vigil#103'],
+  );
+  assert.deepEqual(activeRoots.map((r) => r.ref), ['PraiseZhu/project-skills#208']);
+
+  const reasonByRef = Object.fromEntries(excluded.map((e) => [e.ref, e.reason]));
+  assert.equal(reasonByRef['PraiseZhu/project-skills#201'], 'not_owner_author');
+  assert.equal(reasonByRef['PraiseZhu/project-skills#202'], 'not_open');
+  assert.equal(reasonByRef['PraiseZhu/project-skills#203'], 'child_issue');
+  assert.equal(reasonByRef['PraiseZhu/project-skills#204'], 'priority_excluded');
+  assert.equal(reasonByRef['PraiseZhu/project-skills#205'], 'priority_excluded');
+  assert.equal(reasonByRef['PraiseZhu/project-skills#206'], 'hold_label');
+  assert.equal(reasonByRef['PraiseZhu/project-skills#207'], 'assigned_to_others');
+  assert.equal(reasonByRef['PraiseZhu/project-skills#208'], 'has_charter');
+  assert.equal(reasonByRef['PraiseZhu/project-skills#209'], 'batch_status_invalid');
+  assert.equal(reasonByRef['PraiseZhu/project-skills#210'], 'batch_status_invalid');
+  assert.equal(reasonByRef['xindong/mivo-canvas-plugin#211'], 'repo_excluded');
+  assert.equal(reasonByRef['makecindy/cindy#212'], 'repo_excluded');
+  assert.equal(reasonByRef['other-org/repo#213'], 'repo_excluded');
+  assert.equal(reasonByRef['PraiseZhu/project-skills#214'], 'recently_dispatched');
+});
+
+test('SC2: 阀门全开、候选 5 个时同轮输出全部 5 条批准执行，常设授权原话逐字一致', () => {
+  const skillDoc = readFileSync(SKILL_MD_PATH, 'utf8');
+  assert.ok(
+    skillDoc.includes(`> ${STANDING_AUTHORIZATION_TEXT}`),
+    'STANDING_AUTHORIZATION_TEXT 必须与 skills/build-accept/SKILL.md 的常设授权原话逐字一致',
+  );
+
+  const candidates = [1, 2, 3, 4, 5].map((i) => ({
+    ref: `PraiseZhu/repo-${i}#${i}`,
+    repo: `PraiseZhu/repo-${i}`,
+    title: `[总] 任务 ${i}`,
+    priority: 'P1',
+    createdAt: `2026-12-10T0${i}:00:00Z`,
+    scopesByRepo: { [`praisezhu/repo-${i}`]: [`src/mod-${i}.mjs`] },
+    dependencies: [],
+  }));
+  const repoValves = Object.fromEntries(
+    candidates.map((c) => [c.repo.toLowerCase(), checkRepoMergeQueueValve({ ok: true, repo: c.repo, openNonDraftToMainCount: 2 })]),
+  );
+
+  const plan = planDispatch({
+    candidates,
+    activeRoots: [],
+    globalValves: allGlobalValvesOpen(),
+    repoValves,
+  });
+
+  assert.equal(plan.toDispatch.length, 5);
+  assert.equal(plan.queued.length, 0);
+  for (const item of plan.toDispatch) {
+    assert.equal(item.target, 'BUILD');
+    assert.equal(item.message, formatDispatchMessage(item.ref));
+    const [firstLine, secondLine, ...rest] = item.message.split('\n');
+    assert.equal(firstLine, `批准执行 ${item.ref}`);
+    assert.equal(secondLine, STANDING_AUTHORIZATION_TEXT);
+    assert.equal(rest.length, 0);
+  }
+});
+
+test('SC3: 阀门①只挡超限的那一个仓，同轮其他仓照常派单；同轮重叠候选高优先开、低优等待', () => {
+  const plan = planDispatch({
+    candidates: [
+      {
+        ref: 'xindong/cindy-mivo-plugin#301',
+        repo: 'xindong/cindy-mivo-plugin',
+        title: '[总] Mivo 堵住',
+        priority: 'P0',
+        createdAt: '2026-12-10T01:00:00Z',
+        scopesByRepo: { 'xindong/cindy-mivo-plugin': ['src/a.ts'] },
+        dependencies: [],
+      },
+      {
+        ref: 'PraiseZhu/project-skills#302',
+        repo: 'PraiseZhu/project-skills',
+        title: '[总] Skills 高优',
+        priority: 'P1',
+        createdAt: '2026-12-10T02:00:00Z',
+        scopesByRepo: { 'praisezhu/project-skills': ['skills/foo/a.mjs'] },
+        dependencies: [],
+      },
+      {
+        ref: 'PraiseZhu/project-skills#303',
+        repo: 'PraiseZhu/project-skills',
+        title: '[总] Skills 同文件低优',
+        priority: 'P2',
+        createdAt: '2026-12-10T01:00:00Z',
+        scopesByRepo: { 'praisezhu/project-skills': ['skills/foo/a.mjs'] },
+        dependencies: [],
+      },
+    ],
+    activeRoots: [],
+    globalValves: allGlobalValvesOpen(),
+    repoValves: {
+      'xindong/cindy-mivo-plugin': checkRepoMergeQueueValve({ ok: true, repo: 'xindong/cindy-mivo-plugin', openNonDraftToMainCount: 6 }),
+      'praisezhu/project-skills': checkRepoMergeQueueValve({ ok: true, repo: 'PraiseZhu/project-skills', openNonDraftToMainCount: 5 }),
+    },
+  });
+
+  assert.deepEqual(plan.toDispatch.map((d) => d.ref), ['PraiseZhu/project-skills#302']);
+  assert.deepEqual(plan.queued.map((q) => q.ref), ['xindong/cindy-mivo-plugin#301', 'PraiseZhu/project-skills#303']);
+  assert.equal(plan.queued[0].blockedBy[0].valve, 'repo_merge_queue');
+  assert.equal(plan.queued[1].blockedBy[0].valve, 'code_overlap');
+});
+
+test('SC4: 有阀门关闭时按 P0→P1→P2、同档被依赖优先、创建时间早优先排队，且不给在推进总 issue 或 lead 发消息', () => {
+  const ordered = sortCandidates([
+    { ref: 'PraiseZhu/r#401', priority: 'P2', createdAt: '2026-12-01T00:00:00Z', dependencies: [] },
+    { ref: 'PraiseZhu/r#402', priority: 'P1', createdAt: '2026-12-02T00:00:00Z', dependencies: ['PraiseZhu/r#403'] },
+    { ref: 'PraiseZhu/r#403', priority: 'P1', createdAt: '2026-12-09T00:00:00Z', dependencies: [] },
+    { ref: 'PraiseZhu/r#404', priority: 'P1', createdAt: '2026-12-03T00:00:00Z', dependencies: [] },
+    { ref: 'PraiseZhu/r#405', priority: 'P0', createdAt: '2026-12-10T00:00:00Z', dependencies: [] },
+  ]);
+  // P0 (#405) → P1 被依赖的 (#403) → P1 较早的 (#402) → P1 较晚的 (#404) → P2 (#401)
+  assert.deepEqual(
+    ordered.map((c) => c.ref),
+    ['PraiseZhu/r#405', 'PraiseZhu/r#403', 'PraiseZhu/r#402', 'PraiseZhu/r#404', 'PraiseZhu/r#401'],
+  );
+
+  const closedValves = [
+    checkPraiseCloudSessionsValve({ ok: true, count: 36 }),
+    checkOpusQuotaValve({ enabled: false, reason: '未开 usage.read' }),
+    checkMachineHeadroomValve({ ok: true, m3max: { ok: true, freeMemPercent: 30, load1m: 4 }, m4pro: { ok: true, freeMemPercent: 60 } }),
+    checkBuildPendingAcceptValve({ ok: true, count: 2 }),
+    checkGithubRateLimitValve({ ok: true, limit: 5000, remaining: 4000 }),
+  ];
+
+  const plan = planDispatch({
+    candidates: [
+      { ref: 'PraiseZhu/r#401', repo: 'PraiseZhu/r', title: '[总] P2', priority: 'P2', createdAt: '2026-12-01T00:00:00Z', dependencies: [] },
+      { ref: 'PraiseZhu/r#402', repo: 'PraiseZhu/r', title: '[总] P1 依赖 403', priority: 'P1', createdAt: '2026-12-02T00:00:00Z', dependencies: ['PraiseZhu/r#403'] },
+      { ref: 'PraiseZhu/r#403', repo: 'PraiseZhu/r', title: '[总] P1 被依赖', priority: 'P1', createdAt: '2026-12-09T00:00:00Z', dependencies: [] },
+      { ref: 'PraiseZhu/r#405', repo: 'PraiseZhu/r', title: '[总] P0', priority: 'P0', createdAt: '2026-12-10T00:00:00Z', dependencies: [] },
+      // 误传入的已在推进总 issue 也必须被过滤，绝不发消息
+      { ref: 'PraiseZhu/r#999', repo: 'PraiseZhu/r', title: '[总] 已在跑', priority: 'P0', createdAt: '2026-11-01T00:00:00Z', dependencies: [] },
+    ],
+    activeRoots: [{ ref: 'PraiseZhu/r#999', repo: 'PraiseZhu/r', leadSession: 'dev::lead-999' }],
+    globalValves: closedValves,
+  });
+
+  assert.equal(plan.toDispatch.length, 0);
+  assert.deepEqual(
+    plan.queued.map((q) => q.ref),
+    ['PraiseZhu/r#405', 'PraiseZhu/r#403', 'PraiseZhu/r#402', 'PraiseZhu/r#401'],
+  );
+  assert.ok(!plan.queued.some((q) => q.ref === 'PraiseZhu/r#999'));
+  assert.equal(plan.valves.closed[0].id, 'praise_cloud_sessions');
+  assert.match(formatDispatchSummary(plan), /praise_cloud_sessions/);
+  assert.match(formatDispatchSummary(plan), /opus_quota 未启用/);
+});
+
+test('SC5: 已启用阀门采集失败阻断并报 <阀门>_unknown；未启用阀门不阻断且写明未启用', () => {
+  const candidate = {
+    ref: 'PraiseZhu/r#501',
+    repo: 'PraiseZhu/r',
+    title: '[总] 候选',
+    priority: 'P1',
+    createdAt: '2026-12-10T00:00:00Z',
+    scopesByRepo: { 'praisezhu/r': ['src/a.mjs'] },
+    dependencies: [],
+  };
+
+  // 1) 未启用 opus_quota，其余全开 → 照常派单，摘要写明未启用
+  const withDisabled = planDispatch({
+    candidates: [candidate],
+    globalValves: [
+      checkPraiseCloudSessionsValve({ ok: true, count: 5 }),
+      checkOpusQuotaValve({ enabled: false, reason: '无 usage.read' }),
+      checkMachineHeadroomValve({ ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 3 }, m4pro: { ok: true, freeMemPercent: 70 } }),
+      checkBuildPendingAcceptValve({ ok: true, count: 0 }),
+      checkGithubRateLimitValve({ ok: true, limit: 5000, remaining: 4900 }),
+    ],
+    repoValves: {
+      'praisezhu/r': checkRepoMergeQueueValve({ ok: true, repo: 'PraiseZhu/r', openNonDraftToMainCount: 1 }),
+    },
+  });
+  assert.equal(withDisabled.toDispatch.length, 1);
+  assert.equal(withDisabled.valves.disabled.length, 1);
+  assert.match(formatDispatchSummary(withDisabled), /opus_quota 未启用/);
+
+  // 2) 已启用 praise_cloud_sessions 采集失败 → 阻断并写 praise_cloud_sessions_unknown
+  const withUnknown = planDispatch({
+    candidates: [candidate],
+    globalValves: [
+      checkPraiseCloudSessionsValve({ ok: false, error: 'ssh unreachable' }),
+      checkOpusQuotaValve({ enabled: false, reason: '无 usage.read' }),
+      checkMachineHeadroomValve({ ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 3 }, m4pro: { ok: true, freeMemPercent: 70 } }),
+      checkBuildPendingAcceptValve({ ok: true, count: 0 }),
+      checkGithubRateLimitValve({ ok: true, limit: 5000, remaining: 4900 }),
+    ],
+  });
+  assert.equal(withUnknown.toDispatch.length, 0);
+  assert.equal(withUnknown.queued.length, 1);
+  assert.match(withUnknown.queued[0].blockedBy[0].reason, /^praise_cloud_sessions_unknown/);
+});
+
+test('状态文件读写、24 小时去重与 --dry-run 不写盘', () => {
+  const dir = makeTempDir();
+  try {
+    const file = stateFilePath(dir);
+    const t0 = Date.parse('2026-12-11T00:00:00Z');
+    assert.deepEqual(readDispatchState(file), { ok: true, dispatched: {}, needs_format: {}, needs_ui_mockup: {} });
+
+    markDispatched(file, ['PraiseZhu/project-skills#1'], { now: t0 });
+    assert.equal(existsSync(file), true);
+    const loaded1 = readDispatchState(file);
+    assert.equal(loaded1.ok, true);
+    assert.equal(loaded1.dispatched['PraiseZhu/project-skills#1'], t0);
+
+    // 25 小时后写新项应清理过期项
+    const t1 = t0 + 25 * 3600_000;
+    markDispatched(file, ['PraiseZhu/project-skills#2'], { now: t1 });
+    const loaded2 = readDispatchState(file);
+    assert.equal(loaded2.dispatched['PraiseZhu/project-skills#1'], undefined);
+    assert.equal(loaded2.dispatched['PraiseZhu/project-skills#2'], t1);
+
+    // 损坏的状态文件报错（不静默吞错）
+    writeFileSync(file, '{bad json', 'utf8');
+    assert.equal(readDispatchState(file).ok, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', () => {
+  const dir = makeTempDir();
+  try {
+    const fakeBoardClient = {
+      graphql: (query) => {
+        if (query.includes('projectV2')) {
+          return {
+            user: {
+              projectV2: {
+                id: 'PVT_1',
+                fields: { nodes: [] },
+              },
+            },
+          };
+        }
+        return {
+          node: {
+            items: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  id: 'PVTI_1',
+                  content: {
+                    url: 'https://github.com/PraiseZhu/project-skills/issues/601',
+                    title: '独立小改',
+                    state: 'OPEN',
+                    createdAt: '2026-12-10T01:00:00Z',
+                    updatedAt: '2026-12-11T01:00:00Z',
+                    author: { login: 'PraiseZhu' },
+                    assignees: { nodes: [] },
+                    labels: { nodes: [] },
+                  },
+                  kind: null,
+                  status: { name: 'Todo' },
+                  group: { optionId: 'g1', name: 'Praise Issue' },
+                  prs: { text: '' },
+                  priority: { name: 'P1' },
+                  acceptance: null,
+                  verdict: { text: '' },
+                },
+              ],
+            },
+          },
+        };
+      },
+    };
+
+    const childBody = [
+      '> 独立 issue · 执行类型 逻辑',
+      '## 目标\n目标',
+      '## 范围\n- `skills/demo/a.mjs`：新增',
+      '## 不做\n- 无',
+      '## 依赖\n无',
+      '## 验收标准\n- [ ] SC1 通过。验证：unit',
+    ].join('\n\n');
+    const ghFixtures = {
+      'api user': { login: 'PraiseZhu' },
+      'api repos/PraiseZhu/project-skills/issues/601': {
+        number: 601,
+        state: 'open',
+        title: '独立小改',
+        body: childBody,
+        html_url: 'https://github.com/PraiseZhu/project-skills/issues/601',
+      },
+      'api repos/PraiseZhu/project-skills/issues/601/sub_issues?per_page=100': [],
+      'api repos/PraiseZhu/project-skills/issues/601/comments?per_page=100&page=1': [],
+      'api repos/PraiseZhu/project-skills/pulls?state=open&per_page=100&page=1': [],
+      'api repos/PraiseZhu/project-skills/pulls?state=open&per_page=100': [],
+    };
+    const fakeGh = (args) => {
+      const key = args.join(' ');
+      if (key in ghFixtures) return ghFixtures[key];
+      throw new Error(`unexpected gh: ${key}`);
+    };
+
+    const report = runDispatch({
+      dryRun: true,
+      stateDir: dir,
+      boardClient: fakeBoardClient,
+      ghForOwner: () => fakeGh,
+      collectors: {
+        repoMergeQueue: (repo) => ({ ok: true, repo, openNonDraftToMainCount: 1 }),
+        praiseCloudSessions: () => ({ ok: true, count: 6 }),
+        machineHeadroom: () => ({ ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 3 }, m4pro: { ok: true, freeMemPercent: 80 } }),
+        buildPendingAccept: () => ({ ok: true, count: 0, pendingHandoffs: [], pendingPremergePrs: [] }),
+        githubRateLimit: () => ({ ok: true, core: { limit: 5000, remaining: 4900 } }),
+      },
+    });
+
+    assert.equal(report.dryRun, true);
+    assert.equal(report.toDispatch.length, 1);
+    assert.equal(report.toDispatch[0].ref, 'PraiseZhu/project-skills#601');
+    assert.equal(existsSync(stateFilePath(dir)), false, '--dry-run 不得写状态文件');
+    assert.match(report.summaryText, /opus_quota 未启用/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('dispatch-run.py: 经 DuplexClient 透传 usage.read 并按条调用 sessions.dispatch 写 24h 去重状态', () => {
+  const dir = makeTempDir('dispatch-run-py-');
+  try {
+    const pyScript = `
+import importlib.util, json, sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("dispatch_run", ${JSON.stringify(DISPATCH_RUN_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+calls = []
+class FakeClient:
+    def call(self, method, params):
+        calls.append((method, params))
+        if method == "host.capabilities":
+            return {"granted": ["sessions.dispatch", "usage.read"]}
+        if method == "usage.get_subscription_usage":
+            return {"ok": True, "accounts": [{"providerId": "anthropic", "status": "connected", "plan": {"tier": "max_20x"}, "windows": [{"id": "five_hour", "usedPercent": 10}]}]}
+        if method == "sessions.dispatch":
+            return {"ok": True, "wake_kind": "queued"}
+        raise AssertionError(f"unexpected {method}")
+
+seen_cmd = []
+class FakeProc:
+    returncode = 0
+    stderr = ""
+    stdout = json.dumps({
+        "candidates": [{"ref": "PraiseZhu/project-skills#700"}],
+        "toDispatch": [{"ref": "PraiseZhu/project-skills#700", "message": "批准执行 PraiseZhu/project-skills#700\\n授权"}],
+        "queued": [],
+        "valves": {"closed": [], "disabled": []},
+        "summaryText": "ok",
+    })
+
+def fake_runner(cmd, **kwargs):
+    seen_cmd.extend(cmd)
+    return FakeProc()
+
+sdir = Path(${JSON.stringify(dir)})
+res = mod.run_once(client=FakeClient(), dry_run=False, target_session_id="build-sess", state_dir_path=sdir, runner=fake_runner)
+print(json.dumps({"res": res, "calls": calls, "cmd": seen_cmd}, ensure_ascii=False))
+`;
+    const out = execFileSync('python3', ['-B', '-c', pyScript], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: dir },
+    });
+    const parsed = JSON.parse(out);
+    assert.deepEqual(parsed.res.dispatched, ['PraiseZhu/project-skills#700']);
+    assert.equal(parsed.res.failed.length, 0);
+    assert.ok(parsed.cmd.includes('--opus-quota-json'));
+    assert.ok(parsed.calls.some(([m, p]) => m === 'sessions.dispatch' && p.target_session_id === 'build-sess'));
+    const saved = readDispatchState(stateFilePath(dir));
+    assert.equal(saved.ok, true);
+    assert.ok(saved.dispatched['PraiseZhu/project-skills#700'] > 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('预审回归(P1-2/P1-3/P1-4/P2-3): xindong 作者过滤、章程/仓库卡 fail-closed 与 dispatch-run 严格回执校验', () => {
+  // P1-2: defaultGhFactory 对组织仓 xindong 仍保留 PraiseZhu 作为可信评论作者
+  const ghByOwner = defaultGhFactory('PraiseZhu');
+  const xindongGh = ghByOwner('xindong');
+  assert.equal(xindongGh.owner, 'xindong');
+  assert.equal(xindongGh.__login, 'PraiseZhu');
+  const authors = ghAuthors(xindongGh);
+  assert.equal(authors.has('praisezhu'), true);
+  assert.equal(authors.has('praisebuild[bot]'), true);
+
+  // P1-4: 读章程失败或仓库卡损坏时，阀门⑤/⑥一律 fail-closed，不静默放行
+  const dir = makeTempDir('dispatch-p14-');
+  try {
+    const fakeBoardClient = {
+      graphql: (query) => {
+        if (query.includes('projectV2')) {
+          return { user: { projectV2: { id: 'PVT_1', fields: { nodes: [] } } } };
+        }
+        return {
+          node: {
+            items: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  id: 'PVTI_CAND',
+                  content: {
+                    url: 'https://github.com/PraiseZhu/project-skills/issues/801',
+                    title: '候选独立项',
+                    state: 'OPEN',
+                    createdAt: '2026-12-10T01:00:00Z',
+                    updatedAt: '2026-12-11T01:00:00Z',
+                    author: { login: 'PraiseZhu' },
+                    assignees: { nodes: [] },
+                    labels: { nodes: [] },
+                  },
+                  kind: null,
+                  status: { name: 'Todo' },
+                  group: { optionId: 'g1', name: 'Praise Issue' },
+                  prs: { text: '' },
+                  priority: { name: 'P1' },
+                  acceptance: null,
+                  verdict: { text: '' },
+                },
+                {
+                  id: 'PVTI_ACTIVE_ERR',
+                  content: {
+                    url: 'https://github.com/PraiseZhu/project-skills/issues/802',
+                    title: '[总] 正在推进但读章程报错',
+                    state: 'OPEN',
+                    createdAt: '2026-12-09T01:00:00Z',
+                    updatedAt: '2026-12-11T01:00:00Z',
+                    author: { login: 'PraiseZhu' },
+                    assignees: { nodes: [] },
+                    labels: { nodes: ['总issue'] },
+                  },
+                  kind: '总issue',
+                  status: { name: 'In Progress' },
+                  group: { optionId: 'g1', name: 'Praise Issue' },
+                  prs: { text: '' },
+                  priority: null,
+                  acceptance: null,
+                  verdict: { text: '' },
+                },
+              ],
+            },
+          },
+        };
+      },
+    };
+    const childBody = [
+      '> 独立 issue · 执行类型 逻辑',
+      '## 目标\n目标',
+      '## 范围\n- `skills/demo/a.mjs`：新增',
+      '## 不做\n- 无',
+      '## 依赖\n无',
+      '## 验收标准\n- [ ] SC1 通过。验证：unit',
+    ].join('\n\n');
+    const makeFakeGh = (fail802) => (args) => {
+      const key = args.join(' ');
+      if (key === 'api repos/PraiseZhu/project-skills/issues/802/comments?per_page=100&page=1') {
+        if (fail802) throw new Error('simulated 502');
+        return [];
+      }
+      if (key === 'api repos/PraiseZhu/project-skills/issues/801') {
+        return { number: 801, state: 'open', title: '候选独立项', body: childBody, html_url: 'https://github.com/PraiseZhu/project-skills/issues/801' };
+      }
+      if (key === 'api repos/PraiseZhu/project-skills/issues/801/sub_issues?per_page=100') return [];
+      if (key === 'api repos/PraiseZhu/project-skills/issues/801/comments?per_page=100&page=1') return [];
+      if (key === 'api repos/PraiseZhu/project-skills/pulls?state=open&per_page=100&page=1') return [];
+      if (key === 'api repos/PraiseZhu/project-skills/pulls?state=open&per_page=100') return [];
+      throw new Error(`unexpected gh: ${key}`);
+    };
+
+    // 1) 补充扫描总 issue 读章程失败 → 阀门⑥ build_pending_accept_unknown 阻断派单
+    const charterErrReport = runDispatch({
+      dryRun: true,
+      stateDir: dir,
+      boardClient: fakeBoardClient,
+      ghForOwner: () => makeFakeGh(true),
+      collectors: {
+        repoMergeQueue: (repo) => ({ ok: true, repo, openNonDraftToMainCount: 0 }),
+        praiseCloudSessions: () => ({ ok: true, count: 2 }),
+        machineHeadroom: () => ({ ok: true, m3max: { ok: true, freeMemPercent: 60, load1m: 2 }, m4pro: { ok: true, freeMemPercent: 80 } }),
+        githubRateLimit: () => ({ ok: true, core: { limit: 5000, remaining: 4900 } }),
+      },
+    });
+    assert.equal(charterErrReport.toDispatch.length, 0);
+    assert.ok(charterErrReport.valves.closed.some((v) => v.id === 'build_pending_accept' && v.reason.startsWith('build_pending_accept_unknown')));
+
+    // 2) 仓库卡损坏抛错 → 阀门⑤ code_overlap_unknown 阻断该仓候选
+    const cardErrReport = runDispatch({
+      dryRun: true,
+      stateDir: dir,
+      boardClient: fakeBoardClient,
+      ghForOwner: () => makeFakeGh(false),
+      collectors: {
+        readRepoCard: () => { throw new Error('corrupted repo card json'); },
+        repoMergeQueue: (repo) => ({ ok: true, repo, openNonDraftToMainCount: 0 }),
+        praiseCloudSessions: () => ({ ok: true, count: 2 }),
+        machineHeadroom: () => ({ ok: true, m3max: { ok: true, freeMemPercent: 60, load1m: 2 }, m4pro: { ok: true, freeMemPercent: 80 } }),
+        buildPendingAccept: () => ({ ok: true, count: 0, pendingHandoffs: [], pendingPremergePrs: [] }),
+        githubRateLimit: () => ({ ok: true, core: { limit: 5000, remaining: 4900 } }),
+      },
+    });
+    assert.equal(cardErrReport.toDispatch.length, 0);
+    assert.equal(cardErrReport.queued.length, 1);
+    assert.match(cardErrReport.queued[0].blockedBy[0].reason, /^code_overlap_unknown/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // P1-3 & P2-3: dispatch-run.py 在 host.capabilities 报错、granted 为空、或 sessions.dispatch 返回非 dict 时 fail-closed
+  const pyDir = makeTempDir('dispatch-run-p13-');
+  try {
+    const pyScript = `
+import importlib.util, json
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("dispatch_run", ${JSON.stringify(DISPATCH_RUN_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+sdir = Path(${JSON.stringify(pyDir)})
+
+class CapErrClient:
+    def call(self, method, params):
+        raise RuntimeError("rpc down")
+
+err1 = None
+try:
+    mod.run_once(client=CapErrClient(), dry_run=False, state_dir_path=sdir)
+except Exception as e:
+    err1 = str(e)
+
+class EmptyCapClient:
+    def call(self, method, params):
+        return {"granted": []}
+
+err2 = None
+try:
+    mod.run_once(client=EmptyCapClient(), dry_run=False, state_dir_path=sdir)
+except Exception as e:
+    err2 = str(e)
+
+class NonDictReceiptClient:
+    def call(self, method, params):
+        if method == "host.capabilities":
+            return {"granted": ["sessions.dispatch"]}
+        if method == "sessions.dispatch":
+            return None
+        raise AssertionError(method)
+
+class FakeProc:
+    returncode = 0
+    stderr = ""
+    stdout = json.dumps({
+        "candidates": [{"ref": "PraiseZhu/project-skills#701"}],
+        "toDispatch": [{"ref": "PraiseZhu/project-skills#701", "message": "批准执行 PraiseZhu/project-skills#701\\n授权"}],
+        "queued": [],
+        "valves": {"closed": [], "disabled": []},
+        "summaryText": "ok",
+    })
+
+res3 = mod.run_once(client=NonDictReceiptClient(), dry_run=False, target_session_id="build-sess", state_dir_path=sdir, runner=lambda *a, **k: FakeProc())
+print(json.dumps({"err1": err1, "err2": err2, "res3": res3}, ensure_ascii=False))
+`;
+    const out = execFileSync('python3', ['-B', '-c', pyScript], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: pyDir },
+    });
+    const parsed = JSON.parse(out);
+    assert.match(parsed.err1, /rpc down/);
+    assert.match(parsed.err2, /sessions\.dispatch/);
+    assert.deepEqual(parsed.res3.dispatched, []);
+    assert.equal(parsed.res3.failed.length, 1);
+    assert.equal(existsSync(stateFilePath(pyDir)), false, '非 dict 回执不得写入 24h 去重状态');
+  } finally {
+    rmSync(pyDir, { recursive: true, force: true });
+  }
+});
+
+test('正式档审查回归(P2-1): dispatch.mjs 与 dispatch-run.py 对损坏/null/非法时间戳状态文件统一 fail-closed 且兼容合法 ISO at', () => {
+  const dir = makeTempDir('dispatch-p21-');
+  try {
+    const path = stateFilePath(dir);
+    const badPayloads = [
+      '[]',
+      '{"dispatched": null}',
+      '{"dispatched": "bad"}',
+      '{"dispatched": {"a/b#1": true}}',
+      '{"dispatched": {"a/b#1": 0}}',
+      '{"dispatched": {"a/b#1": -100}}',
+      '{"dispatched": {"a/b#1": {"ts": null, "at": "2026-12-11T00:00:00Z"}}}',
+      '{"dispatched": {"a/b#1": {"ts": true}}}',
+      '{"dispatched": {"a/b#1": {"at": "not-a-date"}}}',
+      '{"dispatched": {"a/b#1": {}}}',
+    ];
+    for (const raw of badPayloads) {
+      writeFileSync(path, raw, 'utf8');
+      const res = readDispatchState(path);
+      assert.equal(res.ok, false, `dispatch.mjs 应拒绝损坏状态：${raw}`);
+    }
+
+    // 兼容仅有合法 ISO at 的条目
+    const isoOnly = JSON.stringify({ dispatched: { 'PraiseZhu/project-skills#900': { at: '2026-12-11T00:00:00Z' } } });
+    writeFileSync(path, isoOnly, 'utf8');
+    const okRes = readDispatchState(path);
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.dispatched['PraiseZhu/project-skills#900'], Date.parse('2026-12-11T00:00:00Z'));
+
+    // dispatch-run.py 同样对全部坏样本（含 NaN/bool/null）抛 DispatchRunError 且不覆写原文件，并保留合法 ISO at 条目
+    const pyScript = `
+import importlib.util, json
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("dispatch_run", ${JSON.stringify(DISPATCH_RUN_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+sdir = Path(${JSON.stringify(dir)})
+sf = sdir / mod.STATE_FILE_NAME
+bad_payloads = ${JSON.stringify([...badPayloads, '{"dispatched": {"a/b#1": {"ts": NaN}}}'])}
+rejected = []
+preserved = []
+for raw in bad_payloads:
+    sf.write_text(raw, encoding="utf-8")
+    try:
+        mod.mark_dispatched_refs(["PraiseZhu/project-skills#999"], state_dir_path=sdir, now_ms=1796990000000)
+        rejected.append(False)
+    except mod.DispatchRunError:
+        rejected.append(True)
+    preserved.append(sf.read_text(encoding="utf-8") == raw)
+
+# 合法 ISO-only at 在 24h 窗口内应被保留并补全 ts
+sf.write_text(json.dumps({"dispatched": {"PraiseZhu/project-skills#900": {"at": "2026-12-11T00:00:00Z"}}}), encoding="utf-8")
+now_ms = int(mod._parse_iso_ms("2026-12-11T01:00:00Z"))
+mod.mark_dispatched_refs(["PraiseZhu/project-skills#901"], state_dir_path=sdir, now_ms=now_ms)
+after = json.loads(sf.read_text(encoding="utf-8"))
+print(json.dumps({"rejected": rejected, "preserved": preserved, "after": after}, ensure_ascii=False))
+`;
+    const out = execFileSync('python3', ['-B', '-c', pyScript], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: dir },
+    });
+    const parsed = JSON.parse(out);
+    assert.ok(parsed.rejected.every(Boolean), 'dispatch-run.py 必须对所有损坏样本抛 DispatchRunError');
+    assert.ok(parsed.preserved.every(Boolean), 'dispatch-run.py 报错时不得覆写原状态文件');
+    assert.equal(parsed.after.dispatched['PraiseZhu/project-skills#900'].ts, Date.parse('2026-12-11T00:00:00Z'));
+    assert.ok(parsed.after.dispatched['PraiseZhu/project-skills#901'].ts > 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('正式档审查回归(P2-4): 候选范围与外部依赖提取排除已关闭子 issue，避免误阻断派发', () => {
+  const dir = makeTempDir('dispatch-p24-');
+  try {
+    const fakeBoardClient = {
+      graphql: (query) => {
+        if (query.includes('projectV2')) {
+          return { user: { projectV2: { id: 'PVT_1', fields: { nodes: [] } } } };
+        }
+        return {
+          node: {
+            items: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  id: 'PVTI_CAND',
+                  content: {
+                    url: 'https://github.com/PraiseZhu/project-skills/issues/910',
+                    title: '[总] 含已关闭子项的候选',
+                    state: 'OPEN',
+                    createdAt: '2026-12-10T01:00:00Z',
+                    updatedAt: '2026-12-11T01:00:00Z',
+                    author: { login: 'PraiseZhu' },
+                    assignees: { nodes: [] },
+                    labels: { nodes: [{ name: '总issue' }] },
+                  },
+                  kind: { name: '总issue' },
+                  status: { name: 'Todo' },
+                  group: { optionId: 'g1', name: 'Praise Issue' },
+                  prs: { text: '' },
+                  priority: { name: 'P1' },
+                  acceptance: null,
+                  verdict: { text: '' },
+                },
+                {
+                  id: 'PVTI_ACTIVE',
+                  content: {
+                    url: 'https://github.com/PraiseZhu/project-skills/issues/920',
+                    title: '[总] 正在推进占用热点文件',
+                    state: 'OPEN',
+                    createdAt: '2026-12-09T01:00:00Z',
+                    updatedAt: '2026-12-11T01:00:00Z',
+                    author: { login: 'PraiseZhu' },
+                    assignees: { nodes: [] },
+                    labels: { nodes: [{ name: '总issue' }] },
+                  },
+                  kind: { name: '总issue' },
+                  status: { name: 'In Progress' },
+                  group: { optionId: 'g1', name: 'Praise Issue' },
+                  prs: { text: '' },
+                  priority: { name: 'P1' },
+                  acceptance: null,
+                  verdict: { text: '' },
+                },
+              ],
+            },
+          },
+        };
+      },
+    };
+    const closedChildBody = [
+      '> 属于总 issue PraiseZhu/project-skills#910 · 执行类型 逻辑',
+      '## 目标\n旧子项',
+      '## 范围\n- `skills/approve-exec/SKILL.md`：已关闭子项曾碰热点文件',
+      '## 不做\n- 无',
+      '## 依赖\n等 PraiseZhu/project-skills#999 合入后再开工',
+      '## 验收标准\n- [x] SC1 完成。验证：unit',
+    ].join('\n\n');
+    const openChildBody = [
+      '> 属于总 issue PraiseZhu/project-skills#910 · 执行类型 逻辑',
+      '## 目标\n新子项',
+      '## 范围\n- `skills/demo-isolated/a.mjs`：不冲突',
+      '## 不做\n- 无',
+      '## 依赖\n无',
+      '## 验收标准\n- [ ] SC1 通过。验证：unit',
+    ].join('\n\n');
+    const activeChildBody = [
+      '> 属于总 issue PraiseZhu/project-skills#920 · 执行类型 逻辑',
+      '## 目标\n活跃子项',
+      '## 范围\n- `skills/approve-exec/SKILL.md`：正在改热点文件',
+      '## 不做\n- 无',
+      '## 依赖\n无',
+      '## 验收标准\n- [ ] SC1 通过。验证：unit',
+    ].join('\n\n');
+    const activeCharterPayload = {
+      schema: 'approve-exec/charter@1',
+      lead_session: `${'a'.repeat(64)}::sess-920`,
+      merge: { auto_request: true, bases: ['main'] },
+      conflict: { same_file: 'serial' },
+      prereview: 'feature',
+      early_start: false,
+      max_parallel: 4,
+      manual_test: '用户',
+      user_words: '批准执行',
+    };
+    const activeCharterComment = {
+      id: 1,
+      user: { login: 'PraiseZhu' },
+      body: `批准执行运行章程\n<!-- approve-exec:charter v1 ${JSON.stringify(activeCharterPayload)} -->`,
+    };
+    const fixtures = {
+      'api repos/PraiseZhu/project-skills/issues/910': { number: 910, state: 'open', title: '[总] 含已关闭子项的候选', body: '## 目标\nx\n## 并行与合并顺序\n串行' },
+      'api repos/PraiseZhu/project-skills/issues/910/sub_issues?per_page=100': [
+        { number: 911, state: 'closed', body: closedChildBody, repository_url: 'https://api.github.com/repos/PraiseZhu/project-skills' },
+        { number: 912, state: 'open', body: openChildBody, repository_url: 'https://api.github.com/repos/PraiseZhu/project-skills' },
+      ],
+      'api repos/PraiseZhu/project-skills/issues/910/comments?per_page=100&page=1': [],
+      'api repos/PraiseZhu/project-skills/issues/911/comments?per_page=100&page=1': [],
+      'api repos/PraiseZhu/project-skills/issues/912/comments?per_page=100&page=1': [],
+      'api repos/PraiseZhu/project-skills/issues/920': { number: 920, state: 'open', title: '[总] 正在推进占用热点文件', body: '## 目标\nx' },
+      'api repos/PraiseZhu/project-skills/issues/920/sub_issues?per_page=100': [
+        { number: 921, state: 'open', body: activeChildBody, repository_url: 'https://api.github.com/repos/PraiseZhu/project-skills' },
+      ],
+      'api repos/PraiseZhu/project-skills/issues/920/comments?per_page=100&page=1': [activeCharterComment],
+      'api repos/PraiseZhu/project-skills/pulls?state=open&per_page=100&page=1': [],
+      'api repos/PraiseZhu/project-skills/pulls?state=open&per_page=100': [],
+      // 外部依赖 #999 是开着的，如果错误包含已关闭子 issue #911 就会在这里触发阻断
+      'api repos/PraiseZhu/project-skills/issues/999': { number: 999, state: 'open', title: '外部未关依赖', body: '' },
+    };
+    const fakeGh = (args) => {
+      const key = args.join(' ');
+      if (!(key in fixtures)) throw new Error(`unexpected gh: ${key}`);
+      return fixtures[key];
+    };
+    const report = runDispatch({
+      dryRun: true,
+      stateDir: dir,
+      boardClient: fakeBoardClient,
+      ghForOwner: () => fakeGh,
+      collectors: {
+        readRepoCard: () => ({ hot_files: [{ path: 'skills/approve-exec/SKILL.md', why: '热点文件' }] }),
+        repoMergeQueue: (repo) => ({ ok: true, repo, openNonDraftToMainCount: 0 }),
+        praiseCloudSessions: () => ({ ok: true, count: 2 }),
+        machineHeadroom: () => ({ ok: true, m3max: { ok: true, freeMemPercent: 60, load1m: 2 }, m4pro: { ok: true, freeMemPercent: 80 } }),
+        buildPendingAccept: () => ({ ok: true, count: 0, pendingHandoffs: [], pendingPremergePrs: [] }),
+        githubRateLimit: () => ({ ok: true, core: { limit: 5000, remaining: 4900 } }),
+      },
+    });
+    assert.deepEqual(report.activeRoots, ['PraiseZhu/project-skills#920']);
+    assert.deepEqual(report.candidates[0].dependencies, []);
+    assert.deepEqual(report.toDispatch.map((d) => d.ref), ['PraiseZhu/project-skills#910']);
+    assert.equal(report.queued.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#157 SC1: 仅因 batch.mjs status 存在 invalid 项被排除的 issue 进入 needs_format，dispatch-run.py 拼装并发送补格式消息', () => {
+  const standaloneReason = 'xindong/cindy-mivo-plugin#134 没按 task-issue-child.md 写：缺「## 目标」段。先补齐 issue（「开 issue」）再批准执行';
+  const childReason1 = 'PraiseZhu/project-skills#161 「范围」这一行没有反引号包住的文件路径或 glob';
+  const childReason2 = '缺少验收标准';
+  const items = [
+    makeBoardItem({
+      url: 'https://github.com/xindong/cindy-mivo-plugin/issues/134',
+      title: '方向键微移撤销异常',
+      kind: null,
+      labels: [],
+      priority: 'P2',
+    }),
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/160',
+      title: '[总] 含多个格式错误子 issue 的总项',
+      priority: 'P1',
+    }),
+  ];
+
+  const { candidates, excluded, needs_format } = selectCandidates(items, {
+    now: Date.parse('2026-12-11T12:00:00Z'),
+    readCharter: (ref) => ({ ok: true, root: ref, charter: null }),
+    readBatchStatus: (ref) => {
+      if (ref === 'xindong/cindy-mivo-plugin#134') {
+        return { ok: true, items: [{ ref, state: 'invalid', reason: standaloneReason }] };
+      }
+      return {
+        ok: true,
+        items: [
+          { ref: 'PraiseZhu/project-skills#161', state: 'invalid', reason: childReason1 },
+          { ref: 'PraiseZhu/project-skills#162', state: 'invalid', reason: childReason2 },
+        ],
+      };
+    },
+  });
+
+  assert.equal(candidates.length, 0);
+  assert.equal(excluded.length, 2);
+  assert.ok(excluded.every((e) => e.reason === 'batch_status_invalid'));
+  assert.equal(needs_format.length, 2);
+
+  // 独立 issue：原 reason 已含 ref 时不重复拼接前缀
+  const nf1 = needs_format[0];
+  assert.equal(nf1.ref, 'xindong/cindy-mivo-plugin#134');
+  assert.equal(nf1.target, 'BUILD');
+  assert.equal(nf1.reason, standaloneReason);
+  assert.equal(nf1.message, `补格式 xindong/cindy-mivo-plugin#134\n${standaloneReason}`);
+  assert.equal(formatNeedsFormatReason([{ ref: nf1.ref, reason: standaloneReason }]), standaloneReason);
+  assert.equal(formatNeedsFormatMessage(nf1.ref, nf1.reason), nf1.message);
+
+  // 总 issue 多条 invalid 子项：逐行保留原因原文，未自带 ref 的补上子 issue 引用
+  const nf2 = needs_format[1];
+  assert.equal(nf2.ref, 'PraiseZhu/project-skills#160');
+  assert.equal(nf2.reason, `${childReason1}\nPraiseZhu/project-skills#162: ${childReason2}`);
+  assert.equal(nf2.message, `补格式 PraiseZhu/project-skills#160\n${childReason1}\nPraiseZhu/project-skills#162: ${childReason2}`);
+
+  // 摘要文本包含待补格式条数
+  const summary = formatDispatchSummary({
+    candidates: [],
+    toDispatch: [],
+    queued: [],
+    needs_format,
+    valves: { closed: [], disabled: [] },
+  });
+  assert.match(summary, /待补格式 2 条/);
+
+  // dispatch-run.py 拼装消息并逐条调用 sessions.dispatch，成功落盘 needs_format、失败不落盘、dry-run 不发送
+  const dir = makeTempDir('dispatch-nf-sc1-');
+  try {
+    const pyScript = `
+import importlib.util, json
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("dispatch_run", ${JSON.stringify(DISPATCH_RUN_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+sdir = Path(${JSON.stringify(dir)})
+
+# 直接单测消息拼装：只给 ref + reason（不预传 message）
+ref_a, msg_a = mod.format_needs_format_message({
+    "ref": "xindong/cindy-mivo-plugin#134",
+    "reason": ${JSON.stringify(standaloneReason)},
+})
+# 只给 ref + reasons 数组
+ref_b, msg_b = mod.format_needs_format_message({
+    "ref": "PraiseZhu/project-skills#160",
+    "reasons": [
+        {"ref": "PraiseZhu/project-skills#161", "reason": ${JSON.stringify(childReason1)}},
+        {"ref": "PraiseZhu/project-skills#162", "reason": ${JSON.stringify(childReason2)}},
+    ],
+})
+
+calls = []
+class FakeClient:
+    def call(self, method, params):
+        calls.append((method, params))
+        if method == "host.capabilities":
+            return {"granted": ["sessions.dispatch"]}
+        if method == "sessions.dispatch":
+            if "PraiseZhu/project-skills#160" in params["message"]:
+                return {"ok": False, "error": "temporary_failure"}
+            return {"ok": True, "wake_kind": "queued"}
+        raise AssertionError(method)
+
+class FakeProc:
+    returncode = 0
+    stderr = ""
+    stdout = json.dumps({
+        "candidates": [],
+        "toDispatch": [],
+        "queued": [],
+        "needs_format": [
+            {"ref": "xindong/cindy-mivo-plugin#134", "reason": ${JSON.stringify(standaloneReason)}},
+            {"ref": "PraiseZhu/project-skills#160", "reason": ${JSON.stringify(`${childReason1}\nPraiseZhu/project-skills#162: ${childReason2}`)}},
+        ],
+        "valves": {"closed": [], "disabled": []},
+        "summaryText": "待补格式 2 条",
+    }, ensure_ascii=False)
+
+dry_res = mod.run_once(client=FakeClient(), dry_run=True, target_session_id="build-sess", state_dir_path=sdir, runner=lambda *a, **k: FakeProc())
+dry_calls = list(calls)
+calls.clear()
+
+live_res = mod.run_once(client=FakeClient(), dry_run=False, target_session_id="build-sess", state_dir_path=sdir, runner=lambda *a, **k: FakeProc())
+state_raw = json.loads((sdir / mod.STATE_FILE_NAME).read_text(encoding="utf-8"))
+print(json.dumps({
+    "ref_a": ref_a, "msg_a": msg_a,
+    "ref_b": ref_b, "msg_b": msg_b,
+    "dry_res": dry_res, "dry_calls": dry_calls,
+    "live_res": live_res, "calls": calls, "state": state_raw,
+}, ensure_ascii=False))
+`;
+    const out = execFileSync('python3', ['-B', '-c', pyScript], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: dir },
+    });
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.ref_a, 'xindong/cindy-mivo-plugin#134');
+    assert.equal(parsed.msg_a, `补格式 xindong/cindy-mivo-plugin#134\n${standaloneReason}`);
+    assert.equal(parsed.ref_b, 'PraiseZhu/project-skills#160');
+    assert.equal(parsed.msg_b, `补格式 PraiseZhu/project-skills#160\n${childReason1}\nPraiseZhu/project-skills#162: ${childReason2}`);
+
+    // dry-run 不发消息、不写状态
+    assert.equal(parsed.dry_calls.filter(([m]) => m === 'sessions.dispatch').length, 0);
+    assert.deepEqual(parsed.dry_res.needs_format, []);
+
+    // 正式跑：1 条成功落盘 needs_format（不进 dispatched），1 条失败不落盘
+    const dispatchCalls = parsed.calls.filter(([m]) => m === 'sessions.dispatch');
+    assert.equal(dispatchCalls.length, 2);
+    assert.equal(dispatchCalls[0][1].target_session_id, 'build-sess');
+    assert.equal(dispatchCalls[0][1].message, `补格式 xindong/cindy-mivo-plugin#134\n${standaloneReason}`);
+    assert.deepEqual(parsed.live_res.needs_format, ['xindong/cindy-mivo-plugin#134']);
+    assert.equal(parsed.live_res.failed.length, 1);
+    assert.equal(parsed.live_res.failed[0].ref, 'PraiseZhu/project-skills#160');
+    assert.equal(parsed.live_res.failed[0].kind, 'needs_format');
+    assert.ok(parsed.state.needs_format['xindong/cindy-mivo-plugin#134'].ts > 0);
+    assert.equal(parsed.state.needs_format['PraiseZhu/project-skills#160'], undefined);
+    assert.deepEqual(parsed.state.dispatched, {});
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#157 SC2: 同一 issue 24 小时内只发一次补格式，超过 24 小时可再发，且与派单去重互不阻塞', () => {
+  const dir = makeTempDir('dispatch-nf-sc2-');
+  try {
+    const file = stateFilePath(dir);
+    const t0 = Date.parse('2026-12-11T00:00:00Z');
+    const ref = 'xindong/cindy-mivo-plugin#134';
+    const otherRef = 'PraiseZhu/project-skills#888';
+
+    // 写入补格式与派单记录，两者在同一状态文件里互相保留
+    markNeedsFormat(file, [ref], { now: t0 });
+    markDispatched(file, [otherRef], { now: t0 + 1000 });
+    const loaded = readDispatchState(file);
+    assert.equal(loaded.ok, true);
+    assert.equal(loaded.needs_format[ref], t0);
+    assert.equal(loaded.dispatched[otherRef], t0 + 1000);
+
+    const item = makeBoardItem({
+      url: 'https://github.com/xindong/cindy-mivo-plugin/issues/134',
+      title: '方向键微移撤销异常',
+      kind: null,
+      labels: [],
+      priority: 'P2',
+    });
+
+    // 1) 12 小时后仍 invalid → 24h 内不再列进 needs_format
+    const within24h = selectCandidates([item], {
+      now: t0 + 12 * 3600_000,
+      dispatchedCache: loaded.dispatched,
+      needsFormatCache: loaded.needs_format,
+      readCharter: (r) => ({ ok: true, root: r, charter: null }),
+      readBatchStatus: (r) => ({ ok: true, items: [{ ref: r, state: 'invalid', reason: '缺「## 目标」段' }] }),
+    });
+    assert.equal(within24h.needs_format.length, 0);
+    assert.equal(within24h.excluded[0].reason, 'batch_status_invalid');
+
+    // 2) 10 分钟后 BUILD 已补好格式 → 虽然在 needs_format 状态里，但不影响正常入选候选
+    const afterFixed = selectCandidates([item], {
+      now: t0 + 10 * 60_000,
+      dispatchedCache: loaded.dispatched,
+      needsFormatCache: loaded.needs_format,
+      readCharter: (r) => ({ ok: true, root: r, charter: null }),
+      readBatchStatus: (r) => ({ ok: true, items: [{ ref: r, state: 'dispatchable' }] }),
+    });
+    assert.deepEqual(afterFixed.candidates.map((c) => c.ref), [ref]);
+    assert.equal(afterFixed.needs_format.length, 0);
+
+    // 3) 24 小时后（24h + 1ms）仍不合格 → 可再发一次补格式
+    const after24h = selectCandidates([item], {
+      now: t0 + DEDUPE_WINDOW_MS + 1,
+      dispatchedCache: loaded.dispatched,
+      needsFormatCache: loaded.needs_format,
+      readCharter: (r) => ({ ok: true, root: r, charter: null }),
+      readBatchStatus: (r) => ({ ok: true, items: [{ ref: r, state: 'invalid', reason: '缺「## 目标」段' }] }),
+    });
+    assert.deepEqual(after24h.needs_format.map((n) => n.ref), [ref]);
+
+    // 4) 超过 24h 写入新记录时清理过期 needs_format，且 dispatch-run.py 与 dispatch.mjs 对损坏 needs_format 均 fail-closed
+    markNeedsFormat(file, ['PraiseZhu/project-skills#199'], { now: t0 + 25 * 3600_000 });
+    const pruned = readDispatchState(file);
+    assert.equal(pruned.ok, true);
+    assert.equal(pruned.needs_format[ref], undefined);
+    assert.equal(pruned.needs_format['PraiseZhu/project-skills#199'], t0 + 25 * 3600_000);
+    assert.equal(pruned.dispatched[otherRef], undefined);
+
+    const badNfPayloads = [
+      '{"dispatched": {}, "needs_format": null}',
+      '{"dispatched": {}, "needs_format": []}',
+      '{"dispatched": {}, "needs_format": {"a/b#1": {"ts": 0}}}',
+      '{"dispatched": {}, "needs_format": {"a/b#1": {"at": "bad"}}}',
+    ];
+    for (const raw of badNfPayloads) {
+      writeFileSync(file, raw, 'utf8');
+      assert.equal(readDispatchState(file).ok, false, `dispatch.mjs 应拒绝损坏 needs_format：${raw}`);
+    }
+
+    const pyScript = `
+import importlib.util, json
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("dispatch_run", ${JSON.stringify(DISPATCH_RUN_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+sdir = Path(${JSON.stringify(dir)})
+sf = sdir / mod.STATE_FILE_NAME
+bad = ${JSON.stringify(badNfPayloads)}
+rejected = []
+for raw in bad:
+    sf.write_text(raw, encoding="utf-8")
+    try:
+        mod.mark_needs_format_refs(["a/b#2"], state_dir_path=sdir, now_ms=1796990000000)
+        rejected.append(False)
+    except mod.DispatchRunError:
+        rejected.append(True)
+
+# 互不覆盖验证：先写 dispatched 再写 needs_format，两者均保留
+sf.unlink()
+t0 = 1796990000000
+mod.mark_dispatched_refs(["PraiseZhu/project-skills#10"], state_dir_path=sdir, now_ms=t0)
+mod.mark_needs_format_refs(["xindong/cindy-mivo-plugin#134"], state_dir_path=sdir, now_ms=t0 + 1000)
+after = json.loads(sf.read_text(encoding="utf-8"))
+print(json.dumps({"rejected": rejected, "after": after}, ensure_ascii=False))
+`;
+    const out = execFileSync('python3', ['-B', '-c', pyScript], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: dir },
+    });
+    const pyRes = JSON.parse(out);
+    assert.ok(pyRes.rejected.every(Boolean));
+    assert.equal(pyRes.after.dispatched['PraiseZhu/project-skills#10'].ts, 1796990000000);
+    assert.equal(pyRes.after.needs_format['xindong/cindy-mivo-plugin#134'].ts, 1796990001000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#157 SC3: 优先级不符、hold、指派他人、仓库不在范围、已有章程、24h 已派、batch.mjs status 报错都不发补格式', () => {
+  const now = Date.parse('2026-12-11T12:00:00Z');
+  const items = [
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/301', priority: 'P4' }),
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/302', priority: null }),
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/303', labels: ['总issue', 'hold'] }),
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/304', assignees: ['teammate'] }),
+    makeBoardItem({ url: 'https://github.com/xindong/mivo-canvas-plugin/issues/305' }),
+    makeBoardItem({ url: 'https://github.com/makecindy/cindy/issues/306' }),
+    makeBoardItem({ url: 'https://github.com/other-org/repo/issues/307' }),
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/308' }), // 已有章程
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/309' }), // 24h 内已派
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/310' }), // batch.mjs status 抛错（网络/gh）
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/311' }), // batch.mjs status 返回 ok: false
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/312' }), // batch.mjs status 缺少 items
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/313', author: 'other-user' }),
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/314', state: 'CLOSED' }),
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/315', title: '[子1/2] 子项', kind: '子issue', labels: ['子issue'] }),
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/316' }), // readCharter 报错
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/317' }), // 子项全部 done
+  ];
+
+  const { candidates, excluded, needs_format } = selectCandidates(items, {
+    now,
+    dispatchedCache: { 'PraiseZhu/project-skills#309': now - 3600_000 },
+    readCharter: (ref) => {
+      if (ref === 'PraiseZhu/project-skills#308') return { ok: true, root: ref, charter: { schema: 'approve-exec/charter@1' } };
+      if (ref === 'PraiseZhu/project-skills#316') throw new Error('gh 502');
+      return { ok: true, root: ref, charter: null };
+    },
+    readBatchStatus: (ref) => {
+      if (ref === 'PraiseZhu/project-skills#310') throw new Error('network timeout');
+      if (ref === 'PraiseZhu/project-skills#311') return { ok: false, error: 'gh api failed', items: [{ ref, state: 'invalid', reason: '不应触发' }] };
+      if (ref === 'PraiseZhu/project-skills#312') return { ok: true };
+      if (ref === 'PraiseZhu/project-skills#317') return { ok: true, items: [{ ref, state: 'done' }] };
+      // 即使前面排除的项不小心走到这里，也故意返回 invalid 以证明它们被前置排除拦截
+      return { ok: true, items: [{ ref, state: 'invalid', reason: '不应到达这里' }] };
+    },
+  });
+
+  assert.equal(candidates.length, 0);
+  assert.equal(needs_format.length, 0, '所有非「存在 invalid 项」排除原因都不得发补格式消息');
+  assert.equal(excluded.length, items.length);
+});
+
+test('#157 SC4: SKILL.md 写明 BUILD 收到「补格式」消息后的全部步骤，README.md 同步说明', () => {
+  const skill = readFileSync(SKILL_MD_PATH, 'utf8');
+  const readme = readFileSync(README_MD_PATH, 'utf8');
+
+  const requiredSkillPhrases = [
+    '## 看板派单来的补格式',
+    '补格式 <owner/repo#号>',
+    '先存档原文',
+    'templates/task-issue-child.md',
+    '只补格式，不改问题本身',
+    '当前 `main` 核对',
+    '变更记录',
+    '待定问题',
+    '不自己编',
+    'batch.mjs status --issue',
+    '不再是 invalid',
+    '已经修好',
+    '关闭 issue，不再补格式',
+  ];
+  for (const phrase of requiredSkillPhrases) {
+    assert.ok(skill.includes(phrase), `skills/build-accept/SKILL.md 缺少「${phrase}」`);
+  }
+
+  const requiredReadmePhrases = [
+    'needs_format',
+    '补格式 <owner/repo#号>',
+    '24 小时内只列一次',
+    'dispatch-state.json',
+  ];
+  for (const phrase of requiredReadmePhrases) {
+    assert.ok(readme.includes(phrase), `skills/build-accept/README.md 缺少「${phrase}」`);
+  }
+});
+
+test('#191 SC2: 看板派单一轮里，个人客户端只记录到看板读取，其余读取仍经 App', () => {
+  const dir = makeTempDir('dispatch-sc2-191-');
+  try {
+    const boardCalls = [];
+    const appCalls = [];
+    const candidateUrl = 'https://github.com/PraiseZhu/project-skills/issues/950';
+    const depRef = 'PraiseZhu/project-skills#951';
+    const activeUrl = 'https://github.com/PraiseZhu/project-skills/issues/952';
+
+    const fakeBoardClient = {
+      gh(args) {
+        boardCalls.push({ method: 'gh', args });
+        throw new Error(`看板派单个人客户端不应调 gh: ${JSON.stringify(args)}`);
+      },
+      ghJson(args) {
+        boardCalls.push({ method: 'ghJson', args });
+        throw new Error(`看板派单个人客户端不应调 ghJson: ${JSON.stringify(args)}`);
+      },
+      graphqlInput(query, variables) {
+        boardCalls.push({ method: 'graphqlInput', query, variables });
+        throw new Error(`看板派单个人客户端不应写看板: ${query}`);
+      },
+      graphql(query, vars = {}) {
+        boardCalls.push({ method: 'graphql', query, vars });
+        if (query.includes('projectV2(number:$n)')) {
+          return { user: { projectV2: { id: 'PROJ_SC2', updatedAt: '2026-12-13T00:00:00Z', fields: { nodes: [] } } } };
+        }
+        if (query.includes('items(first:100')) {
+          return {
+            node: {
+              items: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [
+                  {
+                    id: 'PVTI_950',
+                    content: {
+                      url: candidateUrl,
+                      title: '可派单独立 issue',
+                      state: 'OPEN',
+                      createdAt: '2026-12-10T00:00:00Z',
+                      updatedAt: '2026-12-11T00:00:00Z',
+                      author: { login: 'PraiseZhu' },
+                      assignees: { nodes: [] },
+                      labels: { nodes: [] },
+                    },
+                    kind: null,
+                    status: { name: 'Todo' },
+                    group: { optionId: 'g1', name: 'Praise Issue' },
+                    prs: { text: '' },
+                    priority: { name: 'P1' },
+                    acceptance: null,
+                    verdict: { text: '' },
+                  },
+                  {
+                    id: 'PVTI_952',
+                    content: {
+                      url: activeUrl,
+                      title: '[总] 已在推进的总 issue',
+                      state: 'OPEN',
+                      createdAt: '2026-12-09T00:00:00Z',
+                      updatedAt: '2026-12-11T00:00:00Z',
+                      author: { login: 'PraiseZhu' },
+                      assignees: { nodes: [] },
+                      labels: { nodes: [{ name: '总issue' }] },
+                    },
+                    kind: { name: '总issue' },
+                    status: { name: 'In Progress' },
+                    group: { optionId: 'g1', name: 'Praise Issue' },
+                    prs: { text: '' },
+                    priority: { name: 'P1' },
+                    acceptance: null,
+                    verdict: { text: '' },
+                  },
+                ],
+              },
+            },
+          };
+        }
+        throw new Error(`未 mock 的看板 graphql: ${query}`);
+      },
+    };
+
+    const standaloneBody = [
+      '> 独立 issue · 执行类型 逻辑',
+      '',
+      '## 目标',
+      '完成测试任务',
+      '',
+      '## 范围（可改）',
+      '- `skills/build-accept/scripts/board-sync.mjs`：测试改动',
+      '',
+      '## 不做',
+      '- 无',
+      '',
+      '## 依赖',
+      `等 ${depRef} 合进 main 再开工`,
+      '',
+      '## 验收标准',
+      '- [ ] SC1 通过。验证：unit',
+    ].join('\n');
+
+    const activeBody = [
+      '> 总 issue',
+      '',
+      '## 目标',
+      '已推进总 issue',
+      '',
+      '## 范围（可改）',
+      '- `skills/other/scripts/unrelated.mjs`',
+    ].join('\n');
+
+    const makeAppGh = (targetOwner) => {
+      const gh = (args) => {
+        appCalls.push({ owner: targetOwner, args });
+        const path = args[1] ?? '';
+        if (path === 'repos/PraiseZhu/project-skills/issues/950') {
+          return { number: 950, state: 'open', title: '可派单独立 issue', body: standaloneBody, user: { login: 'PraiseZhu' } };
+        }
+        if (path === 'repos/PraiseZhu/project-skills/issues/951') {
+          return { number: 951, state: 'closed', title: '已完成依赖', body: '', user: { login: 'PraiseZhu' } };
+        }
+        if (path === 'repos/PraiseZhu/project-skills/issues/952') {
+          return { number: 952, state: 'open', title: '[总] 已在推进的总 issue', body: activeBody, user: { login: 'PraiseZhu' } };
+        }
+        if (path.endsWith('/sub_issues?per_page=100')) return [];
+        if (path.startsWith('repos/PraiseZhu/project-skills/issues/952/comments')) {
+          return [{
+            id: 101,
+            user: { login: 'praisebuild[bot]' },
+            body: '<!-- approve-exec:charter:v1 {"schema":"approve-exec-charter/v1","root":"PraiseZhu/project-skills#952","lead_session":"lead-952","acceptor_session":"build-1"} -->',
+          }];
+        }
+        if (path.includes('/comments')) return [];
+        if (path.startsWith('repos/PraiseZhu/project-skills/pulls?state=open')) return [];
+        if (path === 'rate_limit') {
+          return { resources: { core: { limit: 5950, remaining: 5800 }, graphql: { limit: 5000, remaining: 4900 } } };
+        }
+        throw new Error(`未 mock 的 App 调用: ${JSON.stringify(args)}`);
+      };
+      gh.owner = targetOwner;
+      gh.__login = 'PraiseZhu';
+      return gh;
+    };
+
+    const report = runDispatch({
+      dryRun: true,
+      stateDir: dir,
+      boardClient: fakeBoardClient,
+      ghForOwner: makeAppGh,
+      collectors: {
+        readRepoCard: () => null,
+        praiseCloudSessions: () => ({ ok: true, count: 1 }),
+        machineHeadroom: () => ({ ok: true, m3max: { ok: true, freeMemPercent: 60, load1m: 1 }, m4pro: { ok: true, freeMemPercent: 80 } }),
+      },
+    });
+
+    assert.deepEqual(report.toDispatch.map((d) => d.ref), ['PraiseZhu/project-skills#950']);
+    assert.ok(boardCalls.length >= 2, '应通过个人看板客户端读取项目元信息与条目');
+    assert.ok(
+      boardCalls.every((c) => c.method === 'graphql' && /projectV2/i.test(c.query) && !/^\s*mutation\b/i.test(c.query)),
+      `个人客户端只应记录看板只读 GraphQL 调用，实际：${JSON.stringify(boardCalls)}`,
+    );
+    assert.ok(appCalls.length > 0, '非看板读取应全部经 App 客户端');
+    assert.ok(appCalls.some((c) => c.args[1] === 'repos/PraiseZhu/project-skills/issues/950'), '候选 issue 读取应走 App');
+    assert.ok(appCalls.some((c) => c.args[1] === 'repos/PraiseZhu/project-skills/issues/951'), '依赖 issue 读取应走 App');
+    assert.ok(appCalls.some((c) => c.args[1]?.includes('/comments')), '章程/交接评论读取应走 App');
+    assert.ok(appCalls.some((c) => c.args[1]?.startsWith('repos/PraiseZhu/project-skills/pulls?')), '合并口队列读取应走 App');
+    assert.ok(appCalls.some((c) => c.args[1] === 'rate_limit'), 'GitHub 额度读取应走 App');
+
+    // 静态核对 dispatch.mjs 默认使用 createPersonalBoardClient 并写明 Projects v2 原因
+    const dispatchSrc = readFileSync(join(HERE, '..', 'scripts', 'dispatch.mjs'), 'utf8');
+    assert.match(dispatchSrc, /createPersonalBoardClient\(\)/);
+    assert.match(dispatchSrc, /Projects v2/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处理，子 issue 全关无开着 PR 时放行热点文件候选', () => {
+  const dir = makeTempDir('dispatch-209-');
+  try {
+    const charterPayload = {
+      schema: 'approve-exec/charter@1',
+      lead_session: `${'a'.repeat(64)}::sess-174`,
+      merge: { auto_request: true, bases: ['main'] },
+      conflict: { same_file: 'serial' },
+      prereview: 'feature',
+      early_start: false,
+      max_parallel: 4,
+      manual_test: '用户',
+      user_words: '批准执行',
+    };
+    const charterComment = {
+      id: 1,
+      user: { login: 'PraiseZhu' },
+      body: `批准执行运行章程\n<!-- approve-exec:charter v1 ${JSON.stringify(charterPayload)} -->`,
+    };
+    const candBody = [
+      '> 独立 issue · 执行类型 逻辑',
+      '## 目标\n碰热点文件的候选',
+      '## 范围\n- `skills/approve-exec/SKILL.md`：更新',
+      '## 不做\n- 无',
+      '## 依赖\n无',
+      '## 验收标准\n- [ ] SC1 通过。验证：unit',
+    ].join('\n\n');
+    const closedChildBody = [
+      '> 属于总 issue PraiseZhu/project-skills#174 · 执行类型 逻辑',
+      '## 目标\n已完成子项',
+      '## 范围\n- `skills/approve-exec/SKILL.md`：已合入',
+      '## 不做\n- 无',
+      '## 依赖\n无',
+      '## 验收标准\n- [x] SC1 通过。验证：unit',
+    ].join('\n\n');
+
+    const makeBoard = (activeUrl, activeTitle) => ({
+      graphql: (query) => {
+        if (query.includes('projectV2')) {
+          return { user: { projectV2: { id: 'PVT_1', fields: { nodes: [] } } } };
+        }
+        return {
+          node: {
+            items: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  id: 'PVTI_CAND',
+                  content: {
+                    url: 'https://github.com/PraiseZhu/project-skills/issues/187',
+                    title: '候选：碰热点文件',
+                    state: 'OPEN',
+                    createdAt: '2026-12-13T01:00:00Z',
+                    updatedAt: '2026-12-13T01:00:00Z',
+                    author: { login: 'PraiseZhu' },
+                    assignees: { nodes: [] },
+                    labels: { nodes: [] },
+                  },
+                  kind: null,
+                  status: { name: 'Todo' },
+                  group: { optionId: 'g1', name: 'Praise Issue' },
+                  prs: { text: '' },
+                  priority: { name: 'P1' },
+                  acceptance: null,
+                  verdict: { text: '' },
+                },
+                {
+                  id: 'PVTI_ACTIVE',
+                  content: {
+                    url: activeUrl,
+                    title: activeTitle,
+                    state: 'OPEN',
+                    createdAt: '2026-12-10T01:00:00Z',
+                    updatedAt: '2026-12-12T01:00:00Z',
+                    author: { login: 'PraiseZhu' },
+                    assignees: { nodes: [] },
+                    labels: { nodes: [] },
+                  },
+                  kind: null,
+                  status: { name: 'In Progress' },
+                  group: { optionId: 'g1', name: 'Praise Issue' },
+                  prs: { text: '' },
+                  priority: { name: 'P1' },
+                  acceptance: null,
+                  verdict: { text: '' },
+                },
+              ],
+            },
+          },
+        };
+      },
+    });
+
+    const commonCollectors = {
+      readRepoCard: () => ({ hot_files: [{ path: 'skills/approve-exec/SKILL.md', why: '热点文件' }] }),
+      repoMergeQueue: (repo) => ({ ok: true, repo, openNonDraftToMainCount: 0 }),
+      praiseCloudSessions: () => ({ ok: true, count: 2 }),
+      machineHeadroom: () => ({ ok: true, m3max: { ok: true, freeMemPercent: 60, load1m: 2 }, m4pro: { ok: true, freeMemPercent: 80 } }),
+      buildPendingAccept: () => ({ ok: true, count: 0, pendingHandoffs: [], pendingPremergePrs: [] }),
+      githubRateLimit: () => ({ ok: true, core: { limit: 5000, remaining: 4900 } }),
+    };
+
+    const runWithMode = (mode) => {
+      const gh = (args) => {
+        const key = args.join(' ');
+        if (key === 'api repos/PraiseZhu/project-skills/issues/187') {
+          return { number: 187, state: 'open', title: '候选：碰热点文件', body: candBody };
+        }
+        if (key === 'api repos/PraiseZhu/project-skills/issues/187/sub_issues?per_page=100') return [];
+        if (key === 'api repos/PraiseZhu/project-skills/issues/187/comments?per_page=100&page=1') return [];
+        if (key === 'api repos/PraiseZhu/project-skills/issues/174') {
+          return { number: 174, state: 'open', title: '[总] 只剩统计的总 issue', body: '## 目标\nx' };
+        }
+        if (key === 'api repos/PraiseZhu/project-skills/issues/174/comments?per_page=100&page=1') return [charterComment];
+        if (key === 'api repos/PraiseZhu/project-skills/issues/174/sub_issues?per_page=100') {
+          if (mode === 'sub_issues_error') throw new Error('simulated sub_issues 502');
+          return [
+            { number: 175, state: 'closed', body: closedChildBody, repository_url: 'https://api.github.com/repos/PraiseZhu/project-skills' },
+          ];
+        }
+        if (key === 'api repos/PraiseZhu/project-skills/issues/174/timeline?per_page=100&page=1') {
+          return [];
+        }
+        if (key === 'api repos/PraiseZhu/project-skills/issues/175/timeline?per_page=100&page=1') {
+          if (mode === 'pr_timeline_error') throw new Error('simulated timeline 503');
+          return [
+            {
+              event: 'cross-referenced',
+              source: {
+                issue: {
+                  body: '任务 issue：PraiseZhu/project-skills#175',
+                  pull_request: { url: 'https://api.github.com/repos/PraiseZhu/project-skills/pulls/301' },
+                },
+              },
+            },
+          ];
+        }
+        if (key === 'api repos/PraiseZhu/project-skills/pulls/301') {
+          if (mode === 'pr_fetch_error') throw new Error('simulated pr 500');
+          if (mode === 'open_pr') {
+            return { number: 301, state: 'open', merged_at: null, head: { sha: 'a'.repeat(40) }, html_url: 'https://github.com/PraiseZhu/project-skills/pull/301' };
+          }
+          return { number: 301, state: 'closed', merged_at: '2026-12-12T00:00:00Z', head: { sha: 'a'.repeat(40) }, html_url: 'https://github.com/PraiseZhu/project-skills/pull/301' };
+        }
+        if (key.startsWith('api repos/PraiseZhu/project-skills/pulls?state=open')) return [];
+        throw new Error(`unexpected gh: ${key}`);
+      };
+      gh.__login = 'PraiseZhu';
+      return runDispatch({
+        dryRun: true,
+        stateDir: dir,
+        boardClient: makeBoard('https://github.com/PraiseZhu/project-skills/issues/174', '[总] 只剩统计的总 issue'),
+        ghForOwner: () => gh,
+        collectors: commonCollectors,
+      });
+    };
+
+    // SC4a: 读 sub_issues 抛错 → fail-closed 记 code_overlap_unknown，绝不放行
+    const subErr = runWithMode('sub_issues_error');
+    assert.equal(subErr.toDispatch.length, 0);
+    assert.equal(subErr.queued.length, 1);
+    assert.match(subErr.queued[0].blockedBy[0].reason, /^code_overlap_unknown/);
+
+    // SC4b: 读关联 PR 时间线抛错 → 按仍在推进处理，候选被热点文件挡住，绝不放行
+    const tlErr = runWithMode('pr_timeline_error');
+    assert.equal(tlErr.toDispatch.length, 0);
+    assert.equal(tlErr.queued.length, 1);
+    assert.match(tlErr.queued[0].blockedBy[0].reason, /热点文件/);
+
+    // SC4c: 读关联 PR 详情抛错 → 按仍在推进处理，候选被热点文件挡住，绝不放行
+    const prErr = runWithMode('pr_fetch_error');
+    assert.equal(prErr.toDispatch.length, 0);
+    assert.equal(prErr.queued.length, 1);
+    assert.match(prErr.queued[0].blockedBy[0].reason, /热点文件/);
+
+    // 关联 PR 仍开着 → 照旧挡住
+    const openPr = runWithMode('open_pr');
+    assert.equal(openPr.toDispatch.length, 0);
+    assert.equal(openPr.queued.length, 1);
+    assert.match(openPr.queued[0].blockedBy[0].reason, /热点文件/);
+
+    // 子 issue 全关且关联 PR 已合并无开着 PR → 放行，并在 candidate valve metrics 列出 #174
+    const acceptOnly = runWithMode('all_merged');
+    assert.deepEqual(acceptOnly.toDispatch.map((d) => d.ref), ['PraiseZhu/project-skills#187']);
+    assert.equal(acceptOnly.queued.length, 0);
+    assert.deepEqual(
+      acceptOnly.valves.byCandidate['PraiseZhu/project-skills#187'].metrics.skippedAcceptOnly.map((s) => s.ref),
+      ['PraiseZhu/project-skills#174'],
+    );
+
+    // 独立 issue 端到端：已有已合并 PR 且无开着 PR → 跳过范围重叠和热点文件；尚无 PR 或读 timeline 失败 → 仍阻断
+    const standaloneBody = [
+      '> 独立 issue · 执行类型 逻辑',
+      '## 目标\n独立项',
+      '## 范围\n- `skills/approve-exec/SKILL.md`：同范围',
+      '## 不做\n- 无',
+      '## 依赖\n无',
+      '## 验收标准\n- [ ] SC1 通过。验证：unit',
+    ].join('\n\n');
+    const runStandalone = (stMode) => {
+      const gh = (args) => {
+        const key = args.join(' ');
+        if (key === 'api repos/PraiseZhu/project-skills/issues/187') {
+          return { number: 187, state: 'open', title: '候选：碰热点文件', body: candBody };
+        }
+        if (key === 'api repos/PraiseZhu/project-skills/issues/187/sub_issues?per_page=100') return [];
+        if (key === 'api repos/PraiseZhu/project-skills/issues/187/comments?per_page=100&page=1') return [];
+        if (key === 'api repos/PraiseZhu/project-skills/issues/205') {
+          return { number: 205, state: 'open', title: '独立在推进项', body: standaloneBody };
+        }
+        if (key === 'api repos/PraiseZhu/project-skills/issues/205/sub_issues?per_page=100') return [];
+        if (key === 'api repos/PraiseZhu/project-skills/issues/205/comments?per_page=100&page=1') return [charterComment];
+        if (key === 'api repos/PraiseZhu/project-skills/issues/205/timeline?per_page=100&page=1') {
+          if (stMode === 'timeline_error') throw new Error('simulated standalone timeline 502');
+          if (stMode === 'no_pr') return [];
+          return [
+            {
+              event: 'cross-referenced',
+              source: {
+                issue: {
+                  body: '任务 issue：PraiseZhu/project-skills#205',
+                  pull_request: { url: 'https://api.github.com/repos/PraiseZhu/project-skills/pulls/305' },
+                },
+              },
+            },
+          ];
+        }
+        if (key === 'api repos/PraiseZhu/project-skills/pulls/305') {
+          return { number: 305, state: 'closed', merged_at: '2026-12-13T00:00:00Z', head: { sha: 'b'.repeat(40) }, html_url: 'https://github.com/PraiseZhu/project-skills/pull/305' };
+        }
+        if (key.startsWith('api repos/PraiseZhu/project-skills/pulls?state=open')) return [];
+        throw new Error(`unexpected gh: ${key}`);
+      };
+      gh.__login = 'PraiseZhu';
+      return runDispatch({
+        dryRun: true,
+        stateDir: dir,
+        boardClient: makeBoard('https://github.com/PraiseZhu/project-skills/issues/205', '独立在推进项'),
+        ghForOwner: () => gh,
+        collectors: commonCollectors,
+      });
+    };
+
+    const stMerged = runStandalone('merged');
+    assert.deepEqual(stMerged.toDispatch.map((d) => d.ref), ['PraiseZhu/project-skills#187']);
+    assert.deepEqual(
+      stMerged.valves.byCandidate['PraiseZhu/project-skills#187'].metrics.skippedAcceptOnly.map((s) => s.ref),
+      ['PraiseZhu/project-skills#205'],
+    );
+    const stNoPr = runStandalone('no_pr');
+    assert.equal(stNoPr.toDispatch.length, 0);
+    assert.equal(stNoPr.queued.length, 1);
+    const stErr = runStandalone('timeline_error');
+    assert.equal(stErr.toDispatch.length, 0);
+    assert.equal(stErr.queued.length, 1);
+
+    // GraphQL 批量路径（gh.__supportsGraphql = true）：正常返回全合并时放行，GraphQL 抛错或 errors 非空时仍按占用处理
+    const runGraphql = (gqlMode) => {
+      const gh = (args) => {
+        const key = args.join(' ');
+        if (key === 'api repos/PraiseZhu/project-skills/issues/187') {
+          return { number: 187, state: 'open', title: '候选：碰热点文件', body: candBody };
+        }
+        if (key === 'api repos/PraiseZhu/project-skills/issues/187/sub_issues?per_page=100') return [];
+        if (key === 'api repos/PraiseZhu/project-skills/issues/187/comments?per_page=100&page=1') return [];
+        if (key === 'api repos/PraiseZhu/project-skills/issues/174') {
+          return { number: 174, state: 'open', title: '[总] 只剩统计的总 issue', body: '## 目标\nx' };
+        }
+        if (key === 'api repos/PraiseZhu/project-skills/issues/174/comments?per_page=100&page=1') return [charterComment];
+        if (key === 'api repos/PraiseZhu/project-skills/issues/174/sub_issues?per_page=100') {
+          return [
+            { number: 175, state: 'closed', body: closedChildBody, repository_url: 'https://api.github.com/repos/PraiseZhu/project-skills' },
+          ];
+        }
+        if (args[0] === 'api' && args[1] === 'graphql') {
+          if (gqlMode === 'error') throw new Error('simulated graphql 502');
+          if (gqlMode === 'gql_errors') return { errors: [{ message: 'partial error' }], data: null };
+          return {
+            data: {
+              repository: {
+                issue: {
+                  timelineItems: { pageInfo: { hasNextPage: false }, nodes: [] },
+                  subIssues: {
+                    pageInfo: { hasNextPage: false },
+                    nodes: [
+                      {
+                        number: 175,
+                        repository: { nameWithOwner: 'PraiseZhu/project-skills' },
+                        timelineItems: {
+                          pageInfo: { hasNextPage: false },
+                          nodes: [
+                            {
+                              source: {
+                                __typename: 'PullRequest',
+                                number: 301,
+                                state: gqlMode === 'open_pr' ? 'OPEN' : 'MERGED',
+                                merged: gqlMode !== 'open_pr',
+                                headRefOid: 'a'.repeat(40),
+                                url: 'https://github.com/PraiseZhu/project-skills/pull/301',
+                                body: '任务 issue：PraiseZhu/project-skills#175',
+                                repository: { nameWithOwner: 'PraiseZhu/project-skills' },
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          };
+        }
+        if (key.startsWith('api repos/PraiseZhu/project-skills/pulls?state=open')) return [];
+        throw new Error(`unexpected gh: ${key}`);
+      };
+      gh.__login = 'PraiseZhu';
+      gh.__supportsGraphql = true;
+      return runDispatch({
+        dryRun: true,
+        stateDir: dir,
+        boardClient: makeBoard('https://github.com/PraiseZhu/project-skills/issues/174', '[总] 只剩统计的总 issue'),
+        ghForOwner: () => gh,
+        collectors: commonCollectors,
+      });
+    };
+
+    const gqlOk = runGraphql('merged');
+    assert.deepEqual(gqlOk.toDispatch.map((d) => d.ref), ['PraiseZhu/project-skills#187']);
+    const gqlOpen = runGraphql('open_pr');
+    assert.equal(gqlOpen.toDispatch.length, 0);
+    assert.match(gqlOpen.queued[0].blockedBy[0].reason, /热点文件/);
+    const gqlErr = runGraphql('error');
+    assert.equal(gqlErr.toDispatch.length, 0);
+    assert.match(gqlErr.queued[0].blockedBy[0].reason, /热点文件/);
+    const gqlErrorsField = runGraphql('gql_errors');
+    assert.equal(gqlErrorsField.toDispatch.length, 0);
+    assert.match(gqlErrorsField.queued[0].blockedBy[0].reason, /热点文件/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#229 SC1/SC2: 缺界面稿发 1 条补界面稿并 24h 去重（同状态文件），等确认 v2 不发消息，dispatch-run.py 与 SKILL.md 同步', () => {
+  const dir = makeTempDir('dispatch-ui-confirm-');
+  try {
+    const file = stateFilePath(dir);
+    const t0 = Date.now() - 60_000;
+    const missingRef = 'xindong/cindy-mivo-plugin#301';
+    const waitingRef = 'xindong/cindy-mivo-plugin#302';
+    const parentRef = 'PraiseZhu/project-skills#310';
+
+    const items = [
+      makeBoardItem({
+        url: 'https://github.com/xindong/cindy-mivo-plugin/issues/301',
+        title: '交互弹窗改版',
+        kind: null,
+        labels: [],
+        priority: 'P1',
+      }),
+      makeBoardItem({
+        url: 'https://github.com/xindong/cindy-mivo-plugin/issues/302',
+        title: '已有 v2 稿等确认',
+        kind: null,
+        labels: [],
+        priority: 'P1',
+      }),
+      makeBoardItem({
+        url: 'https://github.com/PraiseZhu/project-skills/issues/310',
+        title: '[总] 含缺稿子 issue 的总任务',
+        priority: 'P2',
+      }),
+    ];
+
+    const readBatchStatus = (ref) => {
+      if (ref === missingRef) {
+        return { ok: true, items: [{ ref, state: 'needs_ui_confirm', reason: '缺界面稿' }] };
+      }
+      if (ref === waitingRef) {
+        return { ok: true, items: [{ ref, state: 'needs_ui_confirm', reason: '等确认 v2' }] };
+      }
+      return {
+        ok: true,
+        items: [
+          { ref: 'PraiseZhu/project-skills#311', state: 'needs_ui_confirm', reason: '缺界面稿' },
+          { ref: 'PraiseZhu/project-skills#312', state: 'needs_ui_confirm', reason: '等确认 v1' },
+        ],
+      };
+    };
+
+    const first = selectCandidates(items, {
+      now: t0,
+      readCharter: (ref) => ({ ok: true, root: ref, charter: null }),
+      readBatchStatus,
+    });
+    assert.equal(first.candidates.length, 0);
+    assert.equal(first.needs_format.length, 0);
+    assert.deepEqual(first.excluded.map((e) => [e.ref, e.reason]), [
+      [missingRef, 'needs_ui_confirm'],
+      [waitingRef, 'needs_ui_confirm'],
+      [parentRef, 'needs_ui_confirm'],
+    ]);
+    // 只有缺界面稿的 2 条进 needs_ui_mockup，等确认 v2 不发消息
+    assert.deepEqual(first.needs_ui_mockup.map((n) => n.ref), [missingRef, parentRef]);
+    assert.equal(first.needs_ui_mockup[0].target, 'BUILD');
+    assert.equal(first.needs_ui_mockup[0].message, `补界面稿 ${missingRef}\n${missingRef}: 缺界面稿`);
+    assert.equal(first.needs_ui_mockup[1].message, `补界面稿 ${parentRef}\nPraiseZhu/project-skills#311: 缺界面稿`);
+    assert.equal(formatNeedsUiMockupReason([{ ref: missingRef, reason: '缺界面稿' }]), `${missingRef}: 缺界面稿`);
+    assert.equal(formatNeedsUiMockupMessage(missingRef, `${missingRef}: 缺界面稿`), first.needs_ui_mockup[0].message);
+
+    const summary = formatDispatchSummary({
+      candidates: [],
+      toDispatch: [],
+      queued: [],
+      needs_format: [],
+      needs_ui_mockup: first.needs_ui_mockup,
+      valves: { closed: [], disabled: [] },
+    });
+    assert.match(summary, /待补界面稿 2 条/);
+
+    // 写同一个 dispatch-state.json：与 dispatched、needs_format 互不覆盖
+    markNeedsFormat(file, ['PraiseZhu/project-skills#901'], { now: t0 });
+    markDispatched(file, ['PraiseZhu/project-skills#902'], { now: t0 + 1000 });
+    markNeedsUiMockup(file, [missingRef], { now: t0 + 2000 });
+    const loaded = readDispatchState(file);
+    assert.equal(loaded.ok, true);
+    assert.equal(loaded.needs_format['PraiseZhu/project-skills#901'], t0);
+    assert.equal(loaded.dispatched['PraiseZhu/project-skills#902'], t0 + 1000);
+    assert.equal(loaded.needs_ui_mockup[missingRef], t0 + 2000);
+
+    // 24 小时内再跑不重发
+    const within24h = selectCandidates([items[0]], {
+      now: t0 + 12 * 3600_000,
+      dispatchedCache: loaded.dispatched,
+      needsFormatCache: loaded.needs_format,
+      needsUiMockupCache: loaded.needs_ui_mockup,
+      readCharter: (ref) => ({ ok: true, root: ref, charter: null }),
+      readBatchStatus,
+    });
+    assert.equal(within24h.needs_ui_mockup.length, 0);
+    assert.equal(within24h.excluded[0].reason, 'needs_ui_confirm');
+    assert.match(within24h.excluded[0].detail, /24 小时内已通知补界面稿/);
+
+    // 超过 24 小时可再发
+    const after24h = selectCandidates([items[0]], {
+      now: t0 + 2000 + DEDUPE_WINDOW_MS + 1,
+      dispatchedCache: loaded.dispatched,
+      needsFormatCache: loaded.needs_format,
+      needsUiMockupCache: loaded.needs_ui_mockup,
+      readCharter: (ref) => ({ ok: true, root: ref, charter: null }),
+      readBatchStatus,
+    });
+    assert.deepEqual(after24h.needs_ui_mockup.map((n) => n.ref), [missingRef]);
+
+    // 确认后变为 dispatchable → 即使在 needs_ui_mockup 24h 状态里也能正常入选
+    const confirmed = selectCandidates([items[0]], {
+      now: t0 + 10 * 60_000,
+      dispatchedCache: loaded.dispatched,
+      needsFormatCache: loaded.needs_format,
+      needsUiMockupCache: loaded.needs_ui_mockup,
+      readCharter: (ref) => ({ ok: true, root: ref, charter: null }),
+      readBatchStatus: (ref) => ({ ok: true, items: [{ ref, state: 'dispatchable' }] }),
+    });
+    assert.deepEqual(confirmed.candidates.map((c) => c.ref), [missingRef]);
+    assert.equal(confirmed.needs_ui_mockup.length, 0);
+
+    // dispatch-run.py 发送「补界面稿」并落盘 needs_ui_mockup，保留已有 needs_format / dispatched
+    const pyScript = `
+import importlib.util, json
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("dispatch_run", ${JSON.stringify(DISPATCH_RUN_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+sdir = Path(${JSON.stringify(dir)})
+calls = []
+class FakeClient:
+    def call(self, method, params):
+        calls.append((method, params))
+        if method == "host.capabilities":
+            return {"granted": ["sessions.dispatch"]}
+        if method == "sessions.dispatch":
+            return {"ok": True}
+        raise AssertionError(method)
+
+class FakeProc:
+    def __init__(self, stdout):
+        self.returncode = 0
+        self.stdout = json.dumps(stdout, ensure_ascii=False)
+        self.stderr = ""
+
+fake_report = {
+    "candidates": [],
+    "toDispatch": [],
+    "needs_format": [],
+    "needs_ui_mockup": [
+        {
+            "ref": ${JSON.stringify(parentRef)},
+            "reason": "PraiseZhu/project-skills#311: 缺界面稿",
+        },
+    ],
+    "queued": [],
+    "valves": {"closed": [], "disabled": []},
+    "summaryText": "待补界面稿 1 条",
+}
+
+res = mod.run_once(
+    client=FakeClient(),
+    dry_run=False,
+    target_session_id="build-session",
+    state_dir_path=sdir,
+    runner=lambda *a, **kw: FakeProc(fake_report),
+)
+state = json.loads((sdir / mod.STATE_FILE_NAME).read_text(encoding="utf-8"))
+print(json.dumps({"res": res, "calls": calls, "state": state}, ensure_ascii=False))
+`;
+    const pyOut = execFileSync('python3', ['-c', pyScript], { encoding: 'utf8' });
+    const parsed = JSON.parse(pyOut);
+    assert.deepEqual(parsed.res.needs_ui_mockup, [parentRef]);
+    const dispatchCalls = parsed.calls.filter(([m]) => m === 'sessions.dispatch');
+    assert.equal(dispatchCalls.length, 1);
+    assert.equal(dispatchCalls[0][1].message, `补界面稿 ${parentRef}\nPraiseZhu/project-skills#311: 缺界面稿`);
+    assert.ok(parsed.state.needs_ui_mockup[parentRef].ts > 0);
+    assert.ok(parsed.state.needs_format['PraiseZhu/project-skills#901'].ts > 0, '写 needs_ui_mockup 时须保留 needs_format');
+
+    // 损坏的 needs_ui_mockup 字段 fail-closed
+    writeFileSync(file, '{"dispatched": {}, "needs_format": {}, "needs_ui_mockup": null}', 'utf8');
+    assert.equal(readDispatchState(file).ok, false);
+
+    // SKILL.md 同步写明补界面稿和开 lead / 直派前补记决策表
+    const skill = readFileSync(SKILL_MD_PATH, 'utf8');
+    for (const phrase of [
+      '## 看板派单来的补界面稿',
+      '补界面稿 <owner/repo#号>',
+      'BUILD 自己出稿，或派一个界面执行会话出稿',
+      '存进演示站',
+      '写「界面稿」段',
+      '确认界面稿 v<N>（评论链接）',
+      '等你确认的界面稿',
+      'BUILD 在补稿',
+    ]) {
+      assert.ok(skill.includes(phrase), `skills/build-accept/SKILL.md 缺少「${phrase}」`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#242 SC1: P3 独立 issue 与总 issue 进候选且排在 P0–P2 之后；P0–P2 结果不变；挂 hold、指派他人的 P3 仍排除', () => {
+  const now = Date.parse('2026-12-15T15:00:00Z');
+  const items = [
+    // P3 总 issue（创建时间最早，用于证明排序仍按 P0→P1→P2→P3，P3 排最后）
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/401',
+      title: '[总] P3 总任务',
+      priority: 'P3',
+      createdAt: '2026-12-01T00:00:00Z',
+    }),
+    // P3 独立 issue
+    makeBoardItem({
+      url: 'https://github.com/xindong/cindy-mivo-plugin/issues/402',
+      title: 'P3 独立任务',
+      kind: null,
+      labels: [],
+      priority: 'P3',
+      createdAt: '2026-12-02T00:00:00Z',
+    }),
+    // P0–P2 保持不变
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/403',
+      title: '[总] P2 总任务',
+      priority: 'P2',
+      createdAt: '2026-12-05T00:00:00Z',
+    }),
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/404',
+      title: '[总] P1 总任务',
+      priority: 'P1',
+      createdAt: '2026-12-06T00:00:00Z',
+    }),
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/405',
+      title: '[总] P0 总任务',
+      priority: 'P0',
+      createdAt: '2026-12-07T00:00:00Z',
+    }),
+    // 挂 hold 的 P3 仍排除
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/406',
+      title: '[总] 挂 hold 的 P3',
+      priority: 'P3',
+      labels: ['总issue', 'hold'],
+    }),
+    // 指派给他人的 P3 仍排除
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/407',
+      title: '指派给别人的 P3',
+      kind: null,
+      labels: [],
+      priority: 'P3',
+      assignees: ['teammate'],
+    }),
+    // 非用户本人建的 P3 仍排除
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/409',
+      title: '他人建的 P3',
+      kind: null,
+      labels: [],
+      priority: 'P3',
+      author: 'other-user',
+    }),
+    // 不在授权仓范围内的 P3 仍排除
+    makeBoardItem({
+      url: 'https://github.com/xindong/mivo-canvas-plugin/issues/410',
+      title: '旧仓 P3',
+      kind: null,
+      labels: [],
+      priority: 'P3',
+    }),
+    // 未填优先级仍按 priority_excluded 排除，说明写 P0–P3
+    makeBoardItem({
+      url: 'https://github.com/PraiseZhu/project-skills/issues/408',
+      title: '空优先级任务',
+      kind: null,
+      labels: [],
+      priority: null,
+    }),
+  ];
+
+  const { candidates, excluded } = selectCandidates(items, {
+    now,
+    readCharter: (ref) => ({ ok: true, root: ref, charter: null }),
+    readBatchStatus: (ref) => ({ ok: true, items: [{ ref, state: 'dispatchable' }] }),
+  });
+
+  assert.deepEqual(
+    candidates.map((c) => c.ref),
+    [
+      'PraiseZhu/project-skills#401',
+      'xindong/cindy-mivo-plugin#402',
+      'PraiseZhu/project-skills#403',
+      'PraiseZhu/project-skills#404',
+      'PraiseZhu/project-skills#405',
+    ],
+  );
+
+  const excludedByRef = Object.fromEntries(excluded.map((e) => [e.ref, e]));
+  assert.equal(excludedByRef['PraiseZhu/project-skills#406']?.reason, 'hold_label');
+  assert.equal(excludedByRef['PraiseZhu/project-skills#407']?.reason, 'assigned_to_others');
+  assert.equal(excludedByRef['PraiseZhu/project-skills#409']?.reason, 'not_owner_author');
+  assert.equal(excludedByRef['xindong/mivo-canvas-plugin#410']?.reason, 'repo_excluded');
+  assert.equal(excludedByRef['PraiseZhu/project-skills#408']?.reason, 'priority_excluded');
+  assert.match(excludedByRef['PraiseZhu/project-skills#408']?.detail ?? '', /P0–P3/);
+  assert.doesNotMatch(excludedByRef['PraiseZhu/project-skills#408']?.detail ?? '', /P0–P2/);
+
+  // 排序：P0 → P1 → P2 → P3（P3 同档按创建时间早优先，且排在所有 P0–P2 之后）
+  const ordered = sortCandidates(candidates);
+  assert.deepEqual(
+    ordered.map((c) => c.ref),
+    [
+      'PraiseZhu/project-skills#405',
+      'PraiseZhu/project-skills#404',
+      'PraiseZhu/project-skills#403',
+      'PraiseZhu/project-skills#401',
+      'xindong/cindy-mivo-plugin#402',
+    ],
+  );
+
+  // 阀门全开时同轮按 P0→P1→P2→P3 顺序输出，派单消息附 2026-12-15 追加句
+  const repoValves = {
+    'praisezhu/project-skills': checkRepoMergeQueueValve({ ok: true, repo: 'PraiseZhu/project-skills', openNonDraftToMainCount: 0 }),
+    'xindong/cindy-mivo-plugin': checkRepoMergeQueueValve({ ok: true, repo: 'xindong/cindy-mivo-plugin', openNonDraftToMainCount: 0 }),
+  };
+  const openPlan = planDispatch({
+    candidates,
+    activeRoots: [],
+    globalValves: allGlobalValvesOpen(),
+    repoValves,
+  });
+  assert.deepEqual(
+    openPlan.toDispatch.map((d) => d.ref),
+    [
+      'PraiseZhu/project-skills#405',
+      'PraiseZhu/project-skills#404',
+      'PraiseZhu/project-skills#403',
+      'PraiseZhu/project-skills#401',
+      'xindong/cindy-mivo-plugin#402',
+    ],
+  );
+  assert.ok(openPlan.toDispatch[3].message.includes('（2026-12-15 用户追加：P3 以后也自动开工）'));
+});

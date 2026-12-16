@@ -1,0 +1,6 @@
+{
+  "humanize": {
+    "model": "deepseek/deepseek-v4-flash",
+    "effort": "max"
+  }
+}

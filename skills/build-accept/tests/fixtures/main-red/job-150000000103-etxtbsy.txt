@@ -1,0 +1,5 @@
+2026-12-10T10:03:00.100Z npm error code ETXTBSY
+2026-12-10T10:03:00.200Z npm error syscall spawnSync /work/example-org/example-app/node_modules/.bin/tool
+2026-12-10T10:03:00.300Z Error: spawnSync /work/example-org/example-app/node_modules/.bin/tool ETXTBSY
+2026-12-10T10:03:00.400Z     at Object.spawnSync (node:internal/child_process:1120:20)
+2026-12-10T10:03:01.100Z ##[error]Process completed with exit code 1.

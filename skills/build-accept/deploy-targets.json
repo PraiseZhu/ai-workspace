@@ -1,0 +1,208 @@
+{
+  "schema": "build-accept/deploy-targets@1",
+  "defaults": {
+    "branch": "main",
+    "graceMinutes": 30,
+    "dailyAutoUpdateGraceHours": 26,
+    "unreachableAlertHours": 24
+  },
+  "targets": [
+    {
+      "repo": "PraiseZhu/praise-merge",
+      "branch": "main",
+      "host": "M4 PRO",
+      "versionSource": {
+        "type": "file",
+        "path": "~/praise-merge-runtime/VERSION"
+      },
+      "paths": [
+        "bin/**",
+        "src/**",
+        "scripts/**",
+        "config/**",
+        "package.json"
+      ],
+      "excludePaths": [
+        "**/*.md",
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/tests/**"
+      ],
+      "deployEntry": "M4 PRO ~/AI-Agent/Claude/projects/Project PraiseMerge: git pull --ff-only origin main && scripts/deploy.sh --apply",
+      "autoDailyUpdate": false
+    },
+    {
+      "repo": "PraiseZhu/vigil",
+      "branch": "main",
+      "host": "M4 PRO",
+      "versionSource": {
+        "type": "git-head",
+        "path": "~/AI-Agent/Claude/projects/Project Vigil"
+      },
+      "paths": [
+        "watchers/steward/bin/**",
+        "watchers/steward/deploy.mjs",
+        "watchers/mivo/bin/**",
+        "watchers/cindy/bin/**",
+        "watchers/acceptance/bin/**",
+        "src/**",
+        "scripts/**",
+        "package.json"
+      ],
+      "excludePaths": [
+        "**/*.md",
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/fixtures/**",
+        "**/tests/**"
+      ],
+      "deployEntry": "M4 PRO ~/AI-Agent/Claude/projects/Project Vigil: git pull --ff-only origin main && node watchers/steward/deploy.mjs --check",
+      "autoDailyUpdate": false
+    },
+    {
+      "repo": "PraiseZhu/lethe",
+      "branch": "main",
+      "host": "M4 PRO",
+      "versionSource": {
+        "type": "git-head",
+        "path": "~/AI-Agent/Claude/capabilities/source/tools/worktree-patrol"
+      },
+      "paths": [
+        "scripts/**",
+        "config/**",
+        "package.json"
+      ],
+      "excludePaths": [
+        "**/*.md",
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/test/**"
+      ],
+      "deployEntry": "M4 PRO ~/AI-Agent/Claude/capabilities/source/tools/worktree-patrol: git pull --ff-only origin main",
+      "autoDailyUpdate": false
+    },
+    {
+      "repo": "PraiseZhu/Review-PR",
+      "branch": "main",
+      "host": "M4 PRO",
+      "versionSource": {
+        "type": "git-head",
+        "path": "~/mivo-prereview/skill"
+      },
+      "paths": [
+        "mivo/**",
+        "review-pr/**",
+        "review-pr-auto/**",
+        "agent-use/**",
+        "generate-update-notice/**",
+        "tools/**"
+      ],
+      "excludePaths": [
+        "**/*.md",
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/fixtures/**",
+        "**/cutover-rehearsal/**"
+      ],
+      "deployEntry": "每天自动换版（M4 PRO node ~/mivo-prereview/skill/mivo/deploy/auto-update.mjs --cindy-script）；手动整组换版走 deploy-tuple.mjs --on mini --stop hold",
+      "autoDailyUpdate": true
+    },
+    {
+      "repo": "PraiseZhu/pr-demos",
+      "branch": "main",
+      "host": "XD Sites",
+      "versionSource": {
+        "type": "http-json",
+        "url": "https://<demo-site-host>/version.json",
+        "field": "sha"
+      },
+      "paths": [
+        "bin/**",
+        "src/**",
+        "site/**",
+        "entries/**",
+        "demos/**",
+        "package.json"
+      ],
+      "excludePaths": [
+        "**/*.md",
+        "**/*.test.*",
+        "**/tests/**"
+      ],
+      "deployEntry": "在 Project PR Demos 拉取 main 后跑 node bin/pr-demos.mjs build --out <相对目录>，再经 xd-sites 插件发布到 pr-demos 站点",
+      "autoDailyUpdate": false
+    },
+    {
+      "repo": "PraiseZhu/panoptes",
+      "branch": "main",
+      "host": "CindyCloud",
+      "versionSource": {
+        "type": "git-head",
+        "path": "/home/ubuntu/panoptes",
+        "sshHost": "cindy-cloud"
+      },
+      "paths": [
+        "argus/src/**",
+        "argus/config/**",
+        "scripts/**",
+        "report/**",
+        "mini/**",
+        "run-nightly.sh",
+        "llm-models.json"
+      ],
+      "excludePaths": [
+        "**/*.md",
+        "**/*.test.*",
+        "**/test_*.py",
+        "**/*_test.py",
+        "**/tests/**"
+      ],
+      "deployEntry": "CindyCloud scripts/auto-deploy.py（每 10 分钟 cron，或 SSH cindy-cloud 在 /home/ubuntu/panoptes 执行 git pull --ff-only origin main）",
+      "autoDailyUpdate": false
+    },
+    {
+      "repo": "PraiseZhu/project-iris",
+      "branch": "main",
+      "host": "M4 PRO",
+      "versionSource": {
+        "type": "git-head",
+        "path": "~/AI-Agent/Claude/projects/Project Iris"
+      },
+      "paths": [
+        "scripts/**",
+        "src/**",
+        "data/**",
+        "docs/spec/**",
+        "config/**",
+        "package.json"
+      ],
+      "excludePaths": [
+        "**/*.test.*",
+        "**/tests/**"
+      ],
+      "deployEntry": "M4 PRO ~/AI-Agent/Claude/projects/Project Iris: git pull --ff-only origin main",
+      "autoDailyUpdate": false
+    },
+    {
+      "repo": "PraiseZhu/grok-bot-hub",
+      "branch": "main",
+      "host": "M4 PRO",
+      "versionSource": {
+        "type": "git-head",
+        "path": "~/AI-Agent/Claude/projects/Project GrokBotHub"
+      },
+      "paths": [
+        "Sources/**",
+        "Resources/**",
+        "scripts/**",
+        "Package.swift"
+      ],
+      "excludePaths": [
+        "**/*.md",
+        "**/Tests/**"
+      ],
+      "deployEntry": "M4 PRO ~/AI-Agent/Claude/projects/Project GrokBotHub: git pull --ff-only origin main && scripts/build.sh",
+      "autoDailyUpdate": false
+    }
+  ]
+}

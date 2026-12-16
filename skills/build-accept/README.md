@@ -1,0 +1,154 @@
+# build-accept
+
+BUILD 用这个技能发起总 issue 的执行、验收交付和扫描存量。操作顺序见 [SKILL.md](SKILL.md)。
+
+看板派来的独立 issue 不开 lead。标题不以 `[总]` 开头且没有 GitHub 子 issue 时，调用 `start.mjs` 生成 `mode: "direct"` 章程和执行会话请求，逻辑走 `praise-write-logic`，界面或混合走 `praise-write-ui`，执行会话地址填 `lead_session` 供对账叫醒，BUILD 地址填 `acceptor_session` 供最终交接，并置顶执行会话。
+
+独立 issue 示例：`node skills/build-accept/scripts/start.mjs 'owner/repo#123' --kind 逻辑 --device '<设备 ID>' --acceptor-session '<设备 ID>::<BUILD 会话 ID>' --user-words '批准执行 123' --project '<目标仓项目路径>'`。
+
+## 开 lead
+
+```sh
+node skills/build-accept/scripts/start.mjs 'owner/repo#123' \
+  --device '<设备 ID>' --acceptor-session '<设备 ID>::<会话 ID>' \
+  --user-words '批准执行 123' [--project '<目标仓项目路径>'] \
+  [--replace-lead '<旧 lead 的 deviceId::sessionId>'] [--name '<不超过 14 个字的中文短名>']
+```
+
+脚本自动读取总 issue 标题并输出 `send_to_session` 的参数：`device`（`--device local` 时省略）、`project_path`（传 `--project` 时输出）、`title`（`lead-<总 issue 功能名>丨<MMDD>`，日期按 `Asia/Shanghai`，提不出不超过 14 个字的中文短名时退出码 2 并提示 `--name`）、`model_group`、`message`，以及建后置顶动作 `pin_action`（不传给 `send_to_session`；新建 lead 后按 `pin_action` 先在换 lead 时 `unpin_sessions` 旧 lead，再对新 lead 调 `pin_sessions` 并用 `get_task_digest` 回读 `pinned=true`——跨电脑传 `deviceId::sessionId`，本机直接传裸 `sessionId`、不拼本机 `deviceId::`）。由 BUILD 选择项目和设备并核对新建回执里的 `project_path`。
+
+## 子 PR 事实（只读）
+
+```sh
+node skills/build-accept/scripts/accept.mjs 'owner/repo#123' --pr 'owner/repo#456'
+```
+
+只读收集总 issue 与子 PR 事实（不写 GitHub），返回 `lead_session`、PR 状态/head、lead 判定是否匹配当前 head、required checks 与未合入依赖。与 `--apply`、`--manual-confirmed` 互斥。
+
+## 验收
+
+运行 `node skills/build-accept/scripts/accept.mjs 'owner/repo#123'` 读取 GitHub 状态、同 owner 下正文声明归属但未挂载的开着子 issue（`unlinked_children`）、交接评论、验收层次和先前验收次数。总 issue 验收前先核对运行报告是否附有自动化删除清单，并按报告中的会话 ID 和 PR 链接在 M3 MAX / M4 PRO 两台电脑回查无残留（残留或缺清单退回 lead 删除，不计入不通过次数）。保留输出中的 `revision`，给每个 SC 填一条结论和证据。
+
+```json
+{
+  "revision": "<读取时返回的 revision>",
+  "sc": [
+    {"id": "SC1", "result": "通过", "evidence": "node --test tests/example.test.mjs → exit 0"},
+    {"id": "SC2", "result": "不通过", "problem": "操作结束后缺少结果", "evidence": "复跑 exit 1，预期有结果，实际为空"},
+    {"id": "SC3", "result": "通过", "evidence_kind": "auto", "evidence_source": "M4 PRO 同步管家 state/last_sync_report.json", "evidence": "status OK，5 台在线，5 台自检 pass"},
+    {"id": "SC4", "result": "人工手测", "evidence": "请在指定设备确认画面后回复"},
+    {"id": "SC5", "result": "上线后核", "check_at": "2026-12-20T10:00:00+08:00", "check_how": "读两台 due-log.jsonl 24h rate_limit 行", "evidence": "待上线观察满 24 小时后由 BUILD 自核"}
+  ]
+}
+```
+
+直接判「通过」与「上线后核」的条件：
+- `static`、`unit`、`contract`、`browser-fixture`、`github-live` 层：填 `"result": "通过"` 和 `evidence` 即可。
+- 真机层（`cindy-mac`、`cindy-windows`、`cindy-linux`）：当 SC 原文未标明「证据：看画面」且验证层未并列 `paid`、证据来自自动化运行结果（如同步管家报告、送测脚本命令与退出码、`local-review` 的 e2e 证据等）时，结果行补上 `"evidence_kind": "auto"` 和非空 `"evidence_source"`（自动化运行来源），即可直接判「通过」，验收评论会标出「自动化证据」与来源；若缺少这两个字段，仍只能填「人工手测」或「不通过」。为避免漏拦（宁可多问一次用户，也不放过一个看画面），真机层 SC 原文只要出现「看画面」（不论是否带引号、反引号、粗体，也不论写在验证层前后），一律不许自动通过。
+- `paid` 层：涉及付费操作，验证层单列或与其它层并列（如 `验证：cindy-mac、paid`）只要包含 `paid`，不论是否带 `evidence_kind`，始终只能填「人工手测」或「不通过」。
+- `上线后核`：用于上线后由 BUILD 自己按期核对的验收项（不适用于 `paid` 或「看画面」），该行必须提供非空 `check_at`（ISO 日期或日期时间，如 `2026-12-20` 或 `2026-12-20T10:00:00+08:00`）和 `check_how`（怎么核），缺了或时间格式非法时脚本拒绝写入；验收评论会逐条写出核对时间和核对方式。
+
+评论首行按以下优先级生成：`不通过` > `待人工手测` > `待上线后核` > `通过`。只有全部未通过项为空且无「人工手测」项、仅剩「上线后核」（可与「通过」并存）时，首行才写成 `[BUILD] 总 issue 验收 · 第 N 次：待上线后核`；此时总 issue 保持打开、不进 `manual-digest.mjs` 每日手测汇总，且输出附带 `lead_cleanup` 让 BUILD 当场先取消置顶再归档 lead。后续核对完成后重跑 `--apply`（全部「通过」即关单并输出 `lead_cleanup`；有项「不通过」则按不通过新建 lead）。
+
+运行 `node skills/build-accept/scripts/accept.mjs 'owner/repo#123' --apply <结果文件>` 提交验收。用户确认手测后运行 `node skills/build-accept/scripts/accept.mjs 'owner/repo#123' --manual-confirmed`。脚本写入总 issue 时使用该 owner 的 PraiseBuild App 安装令牌。总 issue 关闭（`state: "closed"`）或结论为「待上线后核」且章程记录了 `lead_session` 时，输出附带 `lead_cleanup`（`unpin_first: true`、`archive_after_unpin: true`），BUILD 先调 `unpin_sessions` 取消 lead 置顶再归档。
+
+当子 PR 事后核查确实因历史方案或 PR 替代而与当前事实不符时，可在结果文件加入 `audit_overrides`。每项必须写被脚本列出的 `pr`、非空 `reason` 和非空 `evidence`，例如 `{"audit_overrides":[{"pr":"owner/repo#456","reason":"旧集成分支的提交已由后续 PR 原样带入 main","evidence":"PR #456 当时的合并前验收评论链接"}]}`。脚本只接受当前核查列出的 PR，改判会在验收评论中原样记录，并计入 `decision` 哈希。缺字段、重复项或指向未列出的 PR 会拒绝写评论和关闭 issue。
+
+## 扫描存量
+
+运行 `node skills/build-accept/scripts/scan.mjs`。扫描范围包括：
+- 开着且已挂子 issue 全部关闭的 `[总]` issue；
+- BUILD 开出的独立 issue（无子 issue、评论含带 `acceptor_session` 的运行章程、关联 PR 已合并、有交接评论且尚未验收，覆盖开着以及被 PR `Closes` 自动关闭但未验收的独立 issue）。
+
+结果包含每个候选的 issue 引用和要送给 BUILD 的消息（每轮最多 3 条）。
+
+## 看板同步
+
+```sh
+node skills/build-accept/scripts/board-sync.mjs [--dry-run] [--cindy-script]
+```
+
+由 M4 PRO 定时任务每 8 分钟把 PraiseZhu 建的 30 天内有动静的 issue（以及 handoff 仓带 `handoff` 标签的 issue）同步进任务看板（GitHub Project #1），不调用模型。看门狗状态类 issue（正文首行以 `这个 issue 由 \`.github/workflows/<文件>\` 自动维护` 开头）不上看板，已在看板上的自动归档。指派人非空且不含 PraiseZhu 的 issue 归入「交给别人」分组。每周一第一轮（`Asia/Shanghai`）列出 60 天没动静的总 issue 和独立 issue，同一条 60 天内只列一次。
+
+四栏数据来源：
+- **优先级**：解析 issue 正文行首 `优先级：P<0-3>`；缺行填 `P2`；看板当前值与状态文件里脚本上次写入的值不同（或脚本从未写过）时视作用户手动修改，不覆盖。
+- **关联 PR**：按 `closedByPullRequestsReferences` 与跨引用时间线汇总并写入，格式 `🟣` 已合并 / `🟢` 开着 / `⚪` 草稿 / `🔴` 关了没合（跨仓带 `owner/repo` 前缀）；总 issue 并上子 issue 的 PR。
+- **验收**：读取 `praisebuild[bot]` 最新一条 `[BUILD] 总 issue 验收 · 第 N 次：(通过|不通过|待人工手测|待上线后核)` 评论首行，分别映射为 `通过` / `要修` / `待手测` / `待上线后核`；字段缺 `待手测` 或 `待上线后核` 选项时自动补齐并保留已有选项 id。非 BUILD 账号的同格式评论不认。
+- **裁决**：按同一条 BUILD 验收评论写成 `第 N 次：<结论>（YYYY-MM-DD）`（日期按 `Asia/Shanghai`）。
+
+状态文件位置：默认 `~/AI-Agent/Claude/capabilities/source/scripts/task-dashboard-state/`（可用环境变量 `TASK_DASHBOARD_STATE_DIR` 覆盖），与兜底任务「PR 关了没合 · 判断（看板兜底）」共用：
+- `pending.json` / `handled.json`：PR 关了没合待判断清单与已处理记录（沿用既有格式）。
+- `board-sync-state.json`：记录脚本对每条写过的优先级与每周一 60 天没动静清单的去重记录。这个目录在五机同步范围内，只有 M4 PRO 会写；在其他电脑上运行 `board-sync.mjs` 会自动按只读试跑，不改看板也不写状态（设了 `TASK_DASHBOARD_STATE_DIR` 自定义目录时不受限，#215）。
+
+上线方法：PR 合入并五机同步后，在 M4 PRO 用 `schedule_update` 把定时任务 `<task-id:board-sync>` 改跑 `~/.claude/skills/build-accept/scripts/board-sync.mjs --cindy-script`，旧脚本 `~/AI-Agent/Claude/capabilities/source/scripts/task-dashboard-sync.mjs` 改名备份；连跑两轮 `schedule_run_now`，确认第二轮写入为 0 且单轮耗时不超过 120 秒。
+
+## 看板派单
+
+```sh
+node skills/build-accept/scripts/dispatch.mjs [--dry-run] [--opus-quota-json <json>]
+python3 skills/build-accept/scripts/dispatch-run.py [--dry-run]
+```
+
+由 M4 PRO 定时任务「BUILD · 看板派单 · M4 PRO」每 8 分钟运行，不调用模型：读取任务看板（复用 `board-sync.mjs` 的 `readBoard`），选出符合常设授权的总 issue 与独立 issue，按 6 个自动阀门与 GitHub 额度判断是否放行。**不设同时推进个数的硬上限**——阀门全开时同轮把全部候选交给 BUILD；有阀门关闭时按优先级排队等待，绝不打断已在推进的总 issue 或它的 lead。
+
+### 候选条件（全部满足才入选）
+
+- 创建人是 `PraiseZhu`，状态为 `OPEN`；
+- 标题以 `[总]` 开头（总 issue）或独立 issue（排除子 issue）；
+- 看板「优先级」为 `P0`、`P1`、`P2` 或 `P3`（排除未填或非法优先级）；
+- 未挂 `hold` 标签；指派人为空或包含 `PraiseZhu`；
+- 仓库属于 `PraiseZhu/*` 或 `xindong/*`，且不含 `xindong/mivo-canvas-plugin`、`makecindy/cindy`；
+- 没有批准执行章程（以 `skills/approve-exec/scripts/charter.mjs` 的 `read` 为准），且 24 小时内未由本脚本派发过（状态文件 `~/.claude/state/build-accept/dispatch-state.json`，可用 `BUILD_ACCEPT_STATE_DIR` 覆盖）；
+- `skills/approve-exec/scripts/batch.mjs status` 无 `invalid` 项且未全部关闭。
+
+### 阀门表与起步阈值（集中在 `scripts/lib/valves.mjs` 的 `VALVE_THRESHOLDS`）
+
+| 阀门 | ID | 作用范围 | 采集方式 | 起步阈值（开 / 关） | 采集失败 / 未启用 |
+|---|---|---|---|---|---|
+| ① 同仓合并口 | `repo_merge_queue` | 单仓 | `gh api repos/<r>/pulls?state=open&base=main` 统计非草稿 PR | ≤ 5 开，≥ 6 关（只挡该仓） | `repo_merge_queue_unknown`（关） |
+| ② Claude 托管云主机 | `praise_cloud_sessions` | 全局 | SSH `praise-cloud` 跑 `ps -eo pid,user,args`，统计 `cindy` 的 Claude 引擎进程并按 `--resume`/`--session-id` 去重 | ≤ 35 开，≥ 36 关 | `praise_cloud_sessions_unknown`（关） |
+| ③ Opus 订阅额度 | `opus_quota` | 全局 | 经 `dispatch-run.py` 调 Cindy `usage.get_subscription_usage`（需 `usage.read` 能力，查 GoogleCloud `<device-id:google-cloud>` Ultra 20× / Max 5× 加权剩余） | ≥ 20% 开，< 20% 关 | 开启 `usage.read` 失败报 `opus_quota_unknown`（关）；未授 `usage.read` 或独立 CLI 跑时写 `opus_quota 未启用`（不挡） |
+| ④ 执行机内存与负载 | `machine_headroom` | 全局 | 本机 + SSH 跑 `memory_pressure` 与 `sysctl -n vm.loadavg`（导出 `selectExecutionMachine` 供 `#148` 复用） | M3 MAX 可用内存 ≥ 15% 且 1 分钟负载 ≤ 12 开；否则 M4 PRO 可用内存 ≥ 30% 开；两台都不满足才关 | `machine_headroom_unknown`（关） |
+| ⑤ 同一块代码与依赖 | `code_overlap` | 单候选 | 对比候选与同仓在推进总 issue 的「范围」、仓库卡 `hot_files` 及外部依赖 issue 开关状态（子 issue 全关且无开着关联 PR 的总 issue，或已有已合并关联 PR 且无开着关联 PR 的独立 issue，视为只剩验收或统计，跳过代码重叠与热点文件判断） | 无重叠且外部依赖已关闭开；任一重叠或依赖未关则该候选等待 | `code_overlap_unknown`（关） |
+| ⑥ BUILD 验收排队 | `build_pending_accept` | 全局 | 按 GitHub 推算已贴交接评论尚未有更新验收评论的开着总 issue 数 | ≤ 5 开，≥ 6 关 | `build_pending_accept_unknown`（关） |
+| GitHub API 额度 | `github_rate_limit` | 全局 | `gh api rate_limit`（取 `core` 与 `graphql` 较低剩余占比） | ≥ 20% 开，< 20% 关 | `github_rate_limit_unknown`（关） |
+
+排队顺序（有阀门关闭或同轮冲突时）：`P0 → P1 → P2 → P3`；同档内被其他候选依赖的先开，再按创建时间早的先开。
+
+每条派发消息首行为 `批准执行 <owner/repo#号>`，第二行附 2026-12-11 用户确认的常设授权原话（含 2026-12-15 追加），经 `dispatch-run.py` 调 `sessions.dispatch` 发给 BUILD 主会话（`<session-id:build>`）。
+
+### 格式不对的 issue（`needs_format`）
+
+- 其余候选条件都满足、只因 `batch.mjs status` 报「存在 invalid 项」被排除的 issue，不再静默跳过：`dispatch.mjs` 除将其记入 `excluded`（`batch_status_invalid`）外，单独列在输出的 `needs_format` 数组中（附 invalid 原因原文）；
+- 同一 issue 24 小时内只列一次，复用状态文件 `dispatch-state.json` 的 `needs_format` 字段（与 `dispatched` 分开记录，BUILD 补好格式后下一轮即可正常派出；超过 24 小时仍不合格可再提醒一次）；
+- `batch.mjs status` 自身报错（网络、gh 失败或缺少 `items`）以及其他排除原因（优先级不符、挂 `hold`、指派他人、仓库不在范围、已有章程、24 小时内已派）照旧只记录在 `excluded`，不进入 `needs_format`、不发提醒；
+- `dispatch-run.py` 逐条经 `sessions.dispatch` 发给 BUILD 主会话，首行是 `补格式 <owner/repo#号>`，第二行起是 invalid 原因原文；投递成功后原子写入 `dispatch-state.json` 的 `needs_format` 字段，失败不落盘；
+- BUILD 按 [SKILL.md](SKILL.md)「看板派单来的补格式」存档原文、核对目标仓当前 `main`（已修好则附证据关闭）并按 `templates/task-issue-child.md` 补齐正文后，下一轮派单即会将其正常纳入候选。
+
+### 上线方法
+
+`#146` 与 `#145` 都合入并五机同步后，在 M4 PRO 新建脚本模式定时任务「BUILD · 看板派单 · M4 PRO」：
+- 周期：每 8 分钟（`Asia/Shanghai`），绑定 BUILD 主会话 `<session-id:build>`；
+- 命令：`python3 ~/.claude/skills/build-accept/scripts/dispatch-run.py`；
+- 能力：`["sessions.dispatch"]`（若同步启用阀门③ Opus 订阅池额度保护，加开 `"usage.read"`）；
+- 启用前先跑一轮 `node ~/.claude/skills/build-accept/scripts/dispatch.mjs --dry-run` 核对候选与阀门，再切正常触发，首轮派单后核对 BUILD 开出 lead。
+
+## Mivo main 变红处理（`main-red.mjs`）
+
+BUILD 收到 `[事故] Mivo main 变红`（或 `nightly` 变红）消息时，用 `scripts/main-red.mjs` 收集事实、判定偶发、重跑失败作业并生成群回帖草稿（处理步骤见 [SKILL.md](SKILL.md#收到-mivo-main-变红)）。状态文件默认写在 `~/.claude/state/build-accept/main-red.json`（可用 `BUILD_ACCEPT_STATE_DIR` 或 `--state-dir` 覆盖），默认目标仓 `xindong/cindy-mivo-plugin`（可用 `--repo` 覆盖）。
+
+```sh
+# 1. 收事实与偶发判定（Praise QA 只读令牌；同运行号 + 尝试号第二次调用输出 duplicate: true）
+node skills/build-accept/scripts/main-red.mjs facts <运行号> [--attempt <n>] [--repo <owner/repo>] [--state-dir <目录>]
+
+# 2. 偶发时重跑失败作业（Praise QA Actions 写令牌；只调 rerun-failed-jobs，同一运行号 7 天内只允许 1 次）
+node skills/build-accept/scripts/main-red.mjs rerun <运行号> [--repo <owner/repo>] [--state-dir <目录>]
+
+# 3. 生成群回帖一句话草稿（不含日志原文、令牌、本机路径或会话 ID）
+node skills/build-accept/scripts/main-red.mjs draft <运行号> --kind flaky [--reason <人话原因>]
+node skills/build-accept/scripts/main-red.mjs draft <运行号> --kind broken --fix-pr <PR号> [--reason <人话原因>]
+```
+
+- **偶发特征表**（`scripts/lib/main-red-signatures.mjs`）：覆盖 `startup_failure`、`ETXTBSY`、`runner_lost`（运行机失联/关机信号）、`network_disconnect`（`ECONNRESET`/`ETIMEDOUT` 等）和 `registry_transient`（上游 502/503/504/429）。存在非汇总失败作业时，要求所有非汇总失败作业都命中已知偶发特征才判 `flaky: true`。
+- **防重跑红线**：`rerun` 只调 `POST /repos/{repo}/actions/runs/{id}/rerun-failed-jobs`（绝不重跑成功作业）；同一运行号 7 天内第二次调用不发任何请求，退出码 2，stderr 提示「同类偶发 7 天内第 2 次，按手册开根治 issue」。
+- **输出脱敏**：`facts` 与 `draft` 输出不带令牌；`draft` 仅使用结构化摘要或经校验的人话原因，拒绝令牌、本机路径与会话 ID，不引用任何作业日志原文。
