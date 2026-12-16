@@ -107,6 +107,7 @@ jobs:
       - name: Check skill frontmatter, links and machine-specific paths
         run: |
           python3 -B -m unittest discover -s .github/ci -p 'test_*.py'
+          python3 .github/ci/check-workflow-triggers.py
           python3 .github/ci/check-skills.py . --only skills codex-skills README.md CLAUDE.md VERSIONING.md
       - name: Run every skill test file (known failures in .github/ci/test-quarantine.txt)
         env:

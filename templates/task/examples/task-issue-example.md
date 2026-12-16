@@ -44,11 +44,11 @@
 
 ## 界面稿
 
-当前版本：v2 · https://pr-demos.workers.xd-sites.com/#/example-org/demo-app/issue-11/v2
+当前版本：v2 · https://demo.example.invalid/#/example-org/demo-app/issue-11/v2
 请确认：
 - 重开素材库后，筛选菜单显示上次选的「只看图片」，列表只剩图片
 - 存的值读不出来时，菜单回到「全部」，不弹错误提示
-历史版本：v1 https://pr-demos.workers.xd-sites.com/#/example-org/demo-app/issue-11/v1（第一版只演了正常记住，没有坏值那一页）
+历史版本：v1 https://demo.example.invalid/#/example-org/demo-app/issue-11/v1（第一版只演了正常记住，没有坏值那一页）
 
 ## 验收标准
 

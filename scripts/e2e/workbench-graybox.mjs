@@ -23,6 +23,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, posix, resolve } from 'node:path';
@@ -40,7 +41,7 @@ export function detectDefaultDevice({
   routesRepoRoot = DEFAULT_AI_WORKSPACE_ROOT,
 } = {}) {
   try {
-    const spec = loadRoutesSpec(routesRepoRoot);
+    const spec = loadRoutesSpec(routesRepoRoot, { resolveLocalValues: false });
     const detected = detectDeviceName(spec, { env, host });
     if (detected) return detected;
   } catch {
@@ -1804,22 +1805,46 @@ export function runWorkbenchGraybox(rawOptions = {}) {
     baseApplyScript = join(baseRepoDir, 'sync', 'apply-harness-live.mjs');
     codexSharedDir = repoDir;
     // Skills install from the live checkout <AI-Agent>/Claude/projects/Project ClaudeHome: point it at each checkout.
+    const grayboxLocalValues = JSON.stringify({
+      owner_ids: { cindy: '0000000000000000000a' },
+      device_ids: {
+        'google-cloud': 'a'.repeat(64),
+        'bwh-la': 'b'.repeat(64),
+        'praise-playstation': 'c'.repeat(64),
+        'm4-pro': 'd'.repeat(64),
+      },
+    });
     for (const [home, checkout] of [[prHome, repoDir], [baseHome, baseRepoDir]]) {
       const projectsDir = join(home, 'AI-Agent', 'Claude', 'projects');
       mkdirSync(projectsDir, { recursive: true });
       symlinkSync(checkout, join(projectsDir, 'Project ClaudeHome'));
+      const lvDir = join(home, '.config', 'ai-workspace');
+      mkdirSync(lvDir, { recursive: true });
+      writeFileSync(join(lvDir, 'local-values.json'), `${grayboxLocalValues}\n`, { mode: 0o600 });
     }
 
     // --- G1: Temp HOME assembly (PR vs base) ---
     const prApplyRes = spawnSync(nodeBin, [prApplyScript, '--json', '--device', device], {
       cwd: repoDir,
-      env: { ...env, HOME: prHome, CLAUDE_CONFIG_DIR: join(prHome, '.claude'), CODEX_HOME: join(prHome, '.codex') },
+      env: {
+        ...env,
+        HOME: prHome,
+        CLAUDE_CONFIG_DIR: join(prHome, '.claude'),
+        CODEX_HOME: join(prHome, '.codex'),
+        AI_WORKSPACE_LOCAL_VALUES: join(prHome, '.config', 'ai-workspace', 'local-values.json'),
+      },
       encoding: 'utf8',
       timeout: 60000,
     });
     const baseApplyRes = spawnSync(nodeBin, [baseApplyScript, '--json', '--device', device], {
       cwd: baseRepoDir,
-      env: { ...env, HOME: baseHome, CLAUDE_CONFIG_DIR: join(baseHome, '.claude'), CODEX_HOME: join(baseHome, '.codex') },
+      env: {
+        ...env,
+        HOME: baseHome,
+        CLAUDE_CONFIG_DIR: join(baseHome, '.claude'),
+        CODEX_HOME: join(baseHome, '.codex'),
+        AI_WORKSPACE_LOCAL_VALUES: join(baseHome, '.config', 'ai-workspace', 'local-values.json'),
+      },
       encoding: 'utf8',
       timeout: 60000,
     });

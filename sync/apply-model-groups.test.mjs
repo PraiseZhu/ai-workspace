@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -28,6 +28,39 @@ import {
 } from './sync-fleet.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const FAKE_OWNER_ID = '0000000000000000000a';
+const DEV = {
+  GoogleCloud: 'a'.repeat(64),
+  'Praise Linux': 'b'.repeat(64),
+  PC: 'c'.repeat(64),
+  'M4 PRO': 'd'.repeat(64),
+};
+const FAKE_LOCAL_VALUES = {
+  owner_ids: { cindy: FAKE_OWNER_ID },
+  device_ids: {
+    'google-cloud': DEV.GoogleCloud,
+    'bwh-la': DEV['Praise Linux'],
+    'praise-playstation': DEV.PC,
+    'm4-pro': DEV['M4 PRO'],
+  },
+};
+const FIXTURE_LV_DIR = mkdtempSync(join(tmpdir(), 'model-groups-lv-'));
+const FIXTURE_LV_PATH = join(FIXTURE_LV_DIR, 'local-values.json');
+writeFileSync(FIXTURE_LV_PATH, `${JSON.stringify(FAKE_LOCAL_VALUES, null, 2)}\n`);
+const PREV_LOCAL_VALUES_ENV = process.env.AI_WORKSPACE_LOCAL_VALUES;
+process.env.AI_WORKSPACE_LOCAL_VALUES = FIXTURE_LV_PATH;
+after(() => {
+  if (PREV_LOCAL_VALUES_ENV === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+  else process.env.AI_WORKSPACE_LOCAL_VALUES = PREV_LOCAL_VALUES_ENV;
+  rmSync(FIXTURE_LV_DIR, { recursive: true, force: true });
+});
+
+function writeHomeLocalValues(home, values = FAKE_LOCAL_VALUES) {
+  const lvDir = join(home, '.config', 'ai-workspace');
+  mkdirSync(lvDir, { recursive: true });
+  writeFileSync(join(lvDir, 'local-values.json'), `${JSON.stringify(values, null, 2)}\n`);
+}
+
 const SPEC = loadRoutesSpec(REPO_ROOT);
 const PREFIX = SPEC.routeIdPrefix;
 const ANTIGRAVITY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
@@ -43,12 +76,6 @@ const ALL_IDS = [
   'praise-e2e',
   'praise-handtest',
 ];
-const DEV = {
-  GoogleCloud: '6bb941d285b1eb9d01fd5dd6646561da18169bdb9a01411227853bf40e4d8774',
-  'Praise Linux': '223920802ba780898ce76a84ca31b1cef79d37a1c67bf77f3967f51b1ee4492c',
-  PC: 'a2bd68643993d5249c010391da20a0af6dd292c6cfad8267f1dfb2bcb3e80701',
-  'M4 PRO': '3413b2125731cc24445e82ffa2b91338f8272dbc2df89ff2c92ca7bfc05f5817',
-};
 
 // The user's own route on M3 MAX / M4 PRO, copied as it is stored by Cindy.
 const LEAD_AGENT = {
@@ -521,6 +548,7 @@ test('device name: --device wins, then FLEET_SELF_ID, then hostname; unknown hos
   assert.equal(detectDeviceName(SPEC, { env: {}, host: 'runner-abc' }), null);
 
   const home = tmp(t);
+  writeHomeLocalValues(home);
   const dir = join(home, 'Library', 'Application Support', 'Cindy', 'owners', SPEC.ownerId);
   mkdirSync(dir, { recursive: true });
   const skipped = applyModelGroups({ repoRoot: REPO_ROOT, platform: 'darwin', homeDir: home, env: {}, host: 'runner-abc' });
@@ -655,4 +683,82 @@ test('CindyCloud: a readable file is merged with a backup; a missing file is sti
 
   const again = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: localRemote() });
   assert.deepEqual(again.results.map((r) => r.action), ['unchanged']);
+});
+
+// PraiseZhu/ai-workspace#243 SC5: local-values.json 缺失或缺键时退出码非 0 且绝不把占位值写入文件。
+test('SC5: routes file on disk uses placeholders, and missing/incomplete local-values exits non-zero without writing files', (t) => {
+  const rawSpec = loadRoutesSpec(REPO_ROOT, { resolveLocalValues: false });
+  assert.equal(rawSpec.ownerId, '<owner-id:cindy>');
+  assert.deepEqual(rawSpec.cindyDevices, {
+    GoogleCloud: '<device-id:google-cloud>',
+    'Praise Linux': '<device-id:bwh-la>',
+    PC: '<device-id:praise-playstation>',
+    'M4 PRO': '<device-id:m4-pro>',
+  });
+  assert.throws(() => validateRoutesSpec(rawSpec), /占位值/);
+
+  const root = tmp(t);
+  const existingFile = join(root, 'existing-model-groups.json');
+  const original = `${JSON.stringify({ routes: [LEAD_AGENT] }, null, 2)}\n`;
+  writeFileSync(existingFile, original);
+  const absentFile = join(root, 'absent-model-groups.json');
+  const missingLv = join(root, 'does-not-exist-local-values.json');
+
+  // 1) Missing local-values.json via API and CLI: non-zero exit, existing untouched, absent not created.
+  assert.throws(
+    () => applyModelGroups({ repoRoot: REPO_ROOT, device: 'm3max', files: [existingFile], env: { AI_WORKSPACE_LOCAL_VALUES: missingLv } }),
+    /缺本机配置/,
+  );
+  assert.equal(readFileSync(existingFile, 'utf8'), original);
+
+  const cliMissing = spawnSync(
+    process.execPath,
+    [join(REPO_ROOT, 'sync', 'apply-model-groups.mjs'), '--device', 'm3max', '--file', absentFile],
+    { encoding: 'utf8', env: { ...process.env, HOME: root, AI_WORKSPACE_LOCAL_VALUES: missingLv } },
+  );
+  assert.notEqual(cliMissing.status, 0, 'missing local-values.json must exit non-zero');
+  assert.match(cliMissing.stderr, /缺本机配置/);
+  assert.equal(existsSync(absentFile), false, 'must not create target file when local-values.json is missing');
+
+  // 2) Missing key in local-values.json: non-zero exit, existing untouched.
+  const partialLv = join(root, 'partial-local-values.json');
+  writeFileSync(partialLv, JSON.stringify({ owner_ids: { cindy: FAKE_OWNER_ID }, device_ids: { 'm4-pro': DEV['M4 PRO'] } }));
+  const cliPartial = spawnSync(
+    process.execPath,
+    [join(REPO_ROOT, 'sync', 'apply-model-groups.mjs'), '--device', 'm3max', '--file', existingFile],
+    { encoding: 'utf8', env: { ...process.env, HOME: root, AI_WORKSPACE_LOCAL_VALUES: partialLv } },
+  );
+  assert.notEqual(cliPartial.status, 0, 'incomplete local-values.json must exit non-zero');
+  assert.match(cliPartial.stderr, /缺 device_ids\./);
+  assert.equal(readFileSync(existingFile, 'utf8'), original, 'must not overwrite existing file when keys are missing');
+  assert.equal(readdirSync(root).filter((n) => n.includes('.bak-') || n.includes('.tmp-')).length, 0);
+
+  // 3) Placeholder value inside local-values.json is rejected too.
+  const placeholderLv = join(root, 'placeholder-local-values.json');
+  writeFileSync(
+    placeholderLv,
+    JSON.stringify({
+      owner_ids: { cindy: '<owner-id:cindy>' },
+      device_ids: FAKE_LOCAL_VALUES.device_ids,
+    }),
+  );
+  assert.throws(
+    () => applyModelGroups({ repoRoot: REPO_ROOT, device: 'm3max', files: [existingFile], env: { AI_WORKSPACE_LOCAL_VALUES: placeholderLv } }),
+    /缺 owner_ids\.cindy/,
+  );
+  assert.equal(readFileSync(existingFile, 'utf8'), original);
+
+  // 4) Malformed local-values.json must fail without leaking raw content snippets from V8 SyntaxError.
+  const sentinel = 'SECRET_LOCAL_VALUE_SENTINEL_98765';
+  const corruptLv = join(root, 'corrupt-local-values.json');
+  writeFileSync(corruptLv, `{ "owner_ids": "${sentinel} `);
+  const cliCorrupt = spawnSync(
+    process.execPath,
+    [join(REPO_ROOT, 'sync', 'apply-model-groups.mjs'), '--device', 'm3max', '--file', existingFile],
+    { encoding: 'utf8', env: { ...process.env, HOME: root, AI_WORKSPACE_LOCAL_VALUES: corruptLv } },
+  );
+  assert.notEqual(cliCorrupt.status, 0);
+  assert.match(cliCorrupt.stderr, /不是合法 JSON/);
+  assert.equal(cliCorrupt.stderr.includes(sentinel), false, 'corrupt JSON error must never leak raw secret snippets');
+  assert.equal(readFileSync(existingFile, 'utf8'), original);
 });

@@ -85,8 +85,9 @@ test('block-no-verify-scoped.mjs is self-contained and passes self-test', () => 
 
 test('git-safe-commit.sh defaults to PraiseZhu noreply identity and forbids company email', () => {
   const body = readFileSync(join(repo, 'claude/scripts/lib/git-safe-commit.sh'), 'utf8');
-  assert.equal(body.includes('praisetodesign-stack'), false);
-  assert.equal(body.includes('zhuzan@xd.com'), false);
+  const emails = body.match(/(?<![A-Za-z0-9._%+])[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || [];
+  assert.equal(emails.every((e) => e === '290989140+PraiseZhu@users.noreply.github.com'), true);
+  assert.equal(/GIT_(?:AUTHOR|COMMITTER)_NAME="\$\{GIT_(?:AUTHOR|COMMITTER)_NAME:-PraiseZhu\}"/.test(body), true);
   assert.ok(body.includes('290989140+PraiseZhu@users.noreply.github.com'));
 });
 
