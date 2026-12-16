@@ -1557,7 +1557,11 @@ test('SC3 CLI integration: G1 fails when the PR deploy skips a guard or reports 
     rmSync(base, { recursive: true, force: true });
     const repoDir = createMockAiWorkspaceRepo(root, { prApplyOverride: applyText });
     const fake = createFakeToolBin(root, { claudeBody: GOOD_CLAUDE_SH, codexBody: GOOD_CODEX_SH });
-    const report = runWorkbenchGraybox({ repoDir, kind: 'ai-workspace', base: 'main', claudeBin: fake.claudeBin, codexBin: fake.codexBin });
+    // The PR changes sync/, so G6 runs: give it the fake sender, never the installed one that reaches the real PC (#259).
+    const report = runWorkbenchGraybox({
+      repoDir, kind: 'ai-workspace', base: 'main', claudeBin: fake.claudeBin, codexBin: fake.codexBin,
+      fleetPrTestScript: createFakeFleetPrTest(root).script,
+    });
     assert.equal(report.checks.G1.status, 'fail', JSON.stringify(report.checks.G1));
     assert.match(report.checks.G1.reason, why);
   }
