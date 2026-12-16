@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import { posix } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, posix } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 const repo = new URL('../', import.meta.url);
 const ruleDirs = ['global-rules', 'claude/rules', 'claude/rules-lib', 'workspace-skeleton', 'templates'];
@@ -212,5 +215,166 @@ test('sessions.md enforces project binding for auto-created sessions and Orca Wo
     'unpin_sessions',
   ]) {
     assert.ok(sessions.includes(must), `claude/rules-lib/sessions.md 缺少「${must}」`);
+  }
+});
+
+test('real-device-check.md documents all 6 steps plus uninstall and all entry points point to it without legacy contradictions (#248)', () => {
+  const realCheck = readFileSync(new URL('global-rules/real-device-check.md', repo), 'utf8');
+  for (const must of [
+    '第 1 步：何时启用',
+    '第 2 步：出测试包',
+    '第 3 步：安装到测试机',
+    '第 4 步：按清单逐项截图并存界面结构',
+    '第 5 步：三层比对与随 PR 演示发布对照页',
+    '第 6 步：结果写入 PR 正文与交接',
+    '合并后卸载测试包',
+    'skills/qa-hifi-demo/scripts/test-pack.mjs',
+    'skills/qa-hifi-demo/scripts/real-compare.mjs',
+    'list_machines',
+    'ghost_forge_install',
+    '权限清单',
+    '形态清单',
+    '流程清单',
+    '只留插件区域',
+    'pr-demos.mjs',
+    'sites_publish_plan',
+    'sites_static_deploy',
+    'real/result.json',
+    'real/index.html',
+    '证据：自动',
+    '请人看',
+    '证据：看画面',
+    '人工手测',
+    'ghost_plugin_uninstall',
+    'MUTATION_CANCELLED',
+    '先在根目录放置入口 `index.html`',
+    '脱敏后的 `test-pack.mjs` 输出 JSON',
+  ]) {
+    assert.ok(realCheck.includes(must), `global-rules/real-device-check.md 缺少「${must}」`);
+  }
+
+  const testingStandard = readFileSync(new URL('global-rules/testing-standard.md', repo), 'utf8');
+  const sec2 = testingStandard.slice(
+    testingStandard.indexOf('## 二、测试用例七要素契约'),
+    testingStandard.indexOf('## 三、自动化测试编写'),
+  );
+  const sec5 = testingStandard.slice(testingStandard.indexOf('## 五、电脑操控手测'));
+  assert.ok(sec2.includes('global-rules/real-device-check.md'), 'testing-standard.md 第二节缺少 real-device-check.md 指针');
+  assert.ok(sec5.includes('global-rules/real-device-check.md'), 'testing-standard.md 第五节缺少 real-device-check.md 指针');
+
+  const approveExec = readFileSync(new URL('skills/approve-exec/SKILL.md', repo), 'utf8');
+  const markScStart = approveExec.indexOf('**勾选子 issue 验收项。**');
+  const markScEnd = approveExec.indexOf('**收到修复要求。**', markScStart);
+  const markSc = approveExec.slice(markScStart, markScEnd);
+  for (const must of ['global-rules/real-device-check.md', '对照页地址', '测试包路径']) {
+    assert.ok(markSc.includes(must), `skills/approve-exec/SKILL.md 交接段缺少「${must}」`);
+  }
+  assert.equal(approveExec.includes('只有代测也做不到时才在交接评论里标'), false, 'SKILL.md 不得保留旧句');
+  assert.equal(approveExec.includes('只有判据要人看画面的真机项和 `paid` 层才走人工验收'), false, 'SKILL.md 第 2 步不得保留旧分流句');
+
+  const ownerProtocol = readFileSync(new URL('skills/approve-exec/references/owner-protocol.md', repo), 'utf8');
+  assert.ok(ownerProtocol.includes('global-rules/real-device-check.md'), 'owner-protocol.md 缺少 real-device-check.md 指针');
+  assert.equal(ownerProtocol.includes('标了「证据：看画面」的真机项和 `paid` 层照旧留给用户'), false, 'owner-protocol.md 不得保留旧句');
+
+  const threadSkill = readFileSync(new URL('skills/thread-to-pr/SKILL.md', repo), 'utf8');
+  assert.ok(threadSkill.includes('global-rules/real-device-check.md'), 'thread-to-pr/SKILL.md 准备段缺少 real-device-check.md 指针');
+
+  const threadPr = readFileSync(new URL('skills/thread-to-pr/pr.md', repo), 'utf8');
+  const followUp = threadPr.slice(threadPr.indexOf('## 6. 跟进轮'));
+  for (const must of ['global-rules/real-device-check.md', '对照页地址', 'test-pack.mjs']) {
+    assert.ok(followUp.includes(must), `skills/thread-to-pr/pr.md 跟进段缺少「${must}」`);
+  }
+});
+
+test('real-device flow runs before merge, asks before install outside approve-exec, and drops stale wording (#248 review)', () => {
+  const read = (p) => readFileSync(new URL(p, repo), 'utf8');
+  const realCheck = read('global-rules/real-device-check.md');
+  for (const must of [
+    '一律在合并前做完第 2–5 步',
+    '准备段不做',
+    '先问用户当次确认',
+    '没有批准执行授权的会话先问',
+    '跨机路由限制',
+    'orca-model-routing-detail.md` 第 6 条',
+  ]) {
+    assert.ok(realCheck.includes(must), `global-rules/real-device-check.md 缺少「${must}」`);
+  }
+  assert.equal(realCheck.includes('在 PR 准备/跟进阶段完成第 2–6 步'), false, 'real-device-check.md 不得让准备段出测试包');
+  assert.equal(realCheck.includes('由 lead 在交接给 BUILD 前按本流程补齐再交接'), false, 'real-device-check.md 不得让 lead 合并后补跑');
+
+  const threadSkill = read('skills/thread-to-pr/SKILL.md');
+  for (const must of [
+    '准备段不出测试包、不触发装包、推送或部署',
+    '把该项状态记为「待验证」，证据栏写明 PR 开出后在 `pr.md` 跟进段按 `global-rules/real-device-check.md` 交付测试包与对照页',
+    '「待验证」（仅限准备段尚无 PR 号的界面档真机项',
+  ]) {
+    assert.ok(threadSkill.includes(must), `thread-to-pr/SKILL.md 缺少「${must}」`);
+  }
+  const threadPr = read('skills/thread-to-pr/pr.md');
+  for (const must of [
+    '装包和操控测试机前先问用户当次确认',
+    'BUILD 分派的执行会话默认不得装包或操控测试机：只有派单明确带「批准执行」或覆盖该仓的看板常设授权时才装包、操控测试机',
+    '否则须经 BUILD 作为「需要拍板」请用户当次确认，未确认不装、不操控，该项标「人工手测」并附脱敏后的测试包 JSON',
+  ]) {
+    assert.ok(threadPr.includes(must), `thread-to-pr/pr.md 缺少「${must}」`);
+  }
+
+  const approveExec = read('skills/approve-exec/SKILL.md');
+  assert.ok(approveExec.includes('交接时 lead 只核对证据在不在，缺了打回执行会话补齐，不自己补跑'), 'approve-exec/SKILL.md 须写明 lead 交接只核对不补跑');
+
+  const ownerProtocol = read('skills/approve-exec/references/owner-protocol.md');
+  assert.ok(ownerProtocol.includes('**合并前、清工作树前**'), 'owner-protocol.md 须写明真机比对在合并前做完');
+
+  const childTemplate = read('templates/task/task-issue-child.md');
+  assert.ok(childTemplate.includes('global-rules/real-device-check.md'), 'task-issue-child.md 须指向 real-device-check.md');
+  const buildAccept = read('skills/build-accept/SKILL.md');
+  assert.ok(buildAccept.includes('global-rules/real-device-check.md') && buildAccept.includes('status: "review"'), 'build-accept/SKILL.md 须对齐界面档三层比对「请人看」规则');
+
+  for (const [p, stale] of [
+    ['skills/thread-to-pr/pr.md', 'BUILD 分派的执行会话按派单授权执行'],
+    ['skills/thread-to-pr/SKILL.md', '把该项记为待真机验证'],
+    ['skills/approve-exec/SKILL.md', '真机自动证据代测'],
+    ['skills/approve-exec/references/owner-protocol.md', '真机自动证据代测'],
+    ['skills/approve-exec/references/owner-protocol.md', '及未测真机项验证（界面档按'],
+    ['skills/thread-to-pr/ui-evidence.md', '总站只放交互档的 demo。'],
+    ['skills/qa-hifi-demo/SKILL.md', '总站只放交互档的 demo。'],
+    ['global-rules/task-issue-detail.md', '判据属于看画面）和 `paid` 层才留给用户确认'],
+    ['skills/spec/SKILL.md', '只有判据要人看画面的真机项和 paid 层才找用户'],
+    ['skills/open-issue/SKILL.md', '只有判据要人看画面的真机项和 `paid` 层才交用户确认'],
+    ['templates/task/task-issue-parent.md', '只有「看画面」的项和 paid 层等用户确认'],
+    ['templates/task/task-issue-child.md', '验收方按证据判、不找用户；要人眼判断外观'],
+    ['skills/build-accept/SKILL.md', '只有判据要人看画面的真机项和 `paid` 层记为待人工手测'],
+  ]) {
+    assert.equal(read(p).includes(stale), false, `${p} 不得保留旧句「${stale}」`);
+  }
+
+  const exampleBody = read('templates/task/examples/pr-body-example.md');
+  const dir = mkdtempSync(join(tmpdir(), 'rules-facts-pr-body-'));
+  try {
+    const validPath = join(dir, 'open-valid.md');
+    const invalidPath = join(dir, 'open-invalid.md');
+    writeFileSync(
+      validPath,
+      exampleBody.replace('| 人工手测 | — |', '| 待验证 | PR 开出后按 `global-rules/real-device-check.md` 交付测试包与对照页 |'),
+      'utf8',
+    );
+    writeFileSync(
+      invalidPath,
+      exampleBody.replace('| 人工手测 | — |', '| 待真机验证 | — |'),
+      'utf8',
+    );
+    const runCheck = (bodyPath) => spawnSync(
+      'python3',
+      ['scripts/gates/pr-body.py', 'check', '--stage', 'open', bodyPath, 'example-org/demo-app#12', '--issue-file', 'templates/task/examples/task-issue-example.md'],
+      { cwd: fileURLToPath(repo), encoding: 'utf8' },
+    );
+    const ok = runCheck(validPath);
+    assert.ifError(ok.error);
+    assert.equal(ok.status, 0, `open 档含「待验证」须退出码 0，实际 ${ok.status}：${ok.stderr}`);
+    const bad = runCheck(invalidPath);
+    assert.ifError(bad.error);
+    assert.equal(bad.status, 1, `open 档含非法状态「待真机验证」须退出码 1，实际 ${bad.status}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
