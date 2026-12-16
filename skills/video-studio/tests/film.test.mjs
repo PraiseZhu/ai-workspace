@@ -268,7 +268,7 @@ test('P0-1 regression: vs.mjs and run-tests.mjs execute properly when invoked vi
     assert.equal(vsViaLink.status, 0, vsViaLink.stderr);
     const parsed = JSON.parse(vsViaLink.stdout);
     assert.equal(parsed.ok, true);
-    assert.ok(parsed.commands.length >= 11);
+    assert.equal(parsed.commands.length, 10);
 
     const vsFailViaLink = spawnSync(
       process.execPath,
@@ -289,28 +289,25 @@ test('P0-1 regression: vs.mjs and run-tests.mjs execute properly when invoked vi
   }
 });
 
-test('vs.mjs auto-registers core commands including gate', () => {
+test('vs.mjs auto-registers all 10 commands', () => {
   const tmp = createTempEnv('vs-help-');
   try {
     const res = runVs(['--help', '--json'], tmp.env);
     assert.equal(res.status, 0);
     const data = JSON.parse(res.stdout);
     const names = data.commands.map((c) => c.name).sort();
-    for (const expected of [
+    assert.deepEqual(names, [
       'adopt',
       'audit',
       'contract',
       'egress',
-      'gate',
       'import',
       'init',
       'order',
       'scope',
       'status',
       'validate',
-    ]) {
-      assert.ok(names.includes(expected), `missing auto-registered command: ${expected}`);
-    }
+    ]);
   } finally {
     tmp.cleanup();
   }

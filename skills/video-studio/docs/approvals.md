@@ -27,7 +27,7 @@
      - `INVALID_SIGNATURE`：签名算法、公钥指纹或 `crypto.verify` 校验失败
      - `DECISION_NOT_PASS`：批准决定不是 `pass`
      - `APPROVAL_MISMATCH`：批准文件的关卡名或片子代号不匹配
-     - `REPLICA_MISMATCH`：批准副本目录 `<codename>/` 缺少对应副本或与片子目录文件存在字节差异
+     - `REPLICA_MISMATCH`：批准目录/文件为符号链接或硬链接、批准文件位于 `approvals/` 之外、批准副本目录 `<codename>/` 缺少对应副本、字节不一致，或副本目录存在更高版本的同关卡记录（防回滚）
      - `FINGERPRINT_MISMATCH`：签名覆盖的文件或预览包内容与磁盘当前 SHA-256 不一致
 
 ## 2. 关卡现状现算（`gate status`）
@@ -55,4 +55,4 @@
 ### `order add` 门禁规则（退出码 `3`）
 
 - **`NO_BUDGET`**：出图（`gen` / `keyframe`）、润色（`polish` / `polish_sunburst` 等）、超分（`upscale` / `upscale_4k`）、视频（`video`）以及补单（`--supersedes`）5 类付费单下单前先查对应余额；无签批预算或余额不足（含视频件数或视频秒数任一不足）一律拒绝。
-- **`MODEL_NOT_APPROVED`**：视频单（`--step video`）核对 `--video-model` 是否等于本片签批写定的模型（以已验签批准的 `video_model` 及 `film.json.video.approved_model` 为准，且两者同时存在时必须一致）。工坊默认值 `film.json.video.default_model`（`minimax-h3`）绝不当作本片批准。
+- **`MODEL_NOT_APPROVED`**：视频单（`--step video`）必须存在已验签批准中写定的 `video_model`，且 `--video-model`（以及 `film.json.video.approved_model` 若已设置）均必须与之严格一致。工坊默认值 `film.json.video.default_model`（`minimax-h3`）或未签名的手改 `film.json.video` 绝不当作本片批准。

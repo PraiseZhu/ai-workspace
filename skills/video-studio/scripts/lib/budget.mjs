@@ -207,15 +207,16 @@ export function assertOrderBudgetAndModel(
     const filmModel = extractFilmApprovedVideoModel(filmDoc);
     const signedModel = extractSignedVideoModel(balance.verified_approvals);
 
-    if (!signedModel && !filmModel) {
+    // P0-1: video model MUST come from a BUILD-signed approval; hand-editing film.json or relying on default_model (H3) never authorizes a video model.
+    if (!signedModel) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'MODEL_NOT_APPROVED',
-        '本片尚未签批视频模型，工坊默认值（minimax-h3）不当作本片批准',
-        { requested_model: reqModel, approved_model: null },
+        '本片尚未经 BUILD 签名批准视频模型，手改 film.json.video 或工坊默认值（minimax-h3）均不当作本片批准',
+        { requested_model: reqModel, approved_model: null, film_model: filmModel },
       );
     }
-    if (signedModel && filmModel && signedModel !== filmModel) {
+    if (filmModel && signedModel !== filmModel) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'MODEL_NOT_APPROVED',
@@ -223,17 +224,16 @@ export function assertOrderBudgetAndModel(
         { requested_model: reqModel, film_model: filmModel, signed_model: signedModel },
       );
     }
-    const approvedModel = signedModel || filmModel;
-    if (reqModel !== approvedModel) {
+    if (reqModel !== signedModel) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'MODEL_NOT_APPROVED',
-        `请求的视频模型（${reqModel}）与本片签批写定的模型（${approvedModel}）不一致`,
-        { requested_model: reqModel, approved_model: approvedModel },
+        `请求的视频模型（${reqModel}）与本片签批写定的模型（${signedModel}）不一致`,
+        { requested_model: reqModel, approved_model: signedModel },
       );
     }
 
-    return { balance: summary, approved_model: approvedModel };
+    return { balance: summary, approved_model: signedModel };
   }
 
   // Paid image steps (gen, keyframe, polish, polish_sunburst, upscale, upscale_4k, and supersedes re-orders)

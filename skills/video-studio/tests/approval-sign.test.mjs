@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, scanDirForPattern } from './fixtures/approvals/signing-helpers.mjs';
@@ -199,6 +199,112 @@ test('SC2 gate sign returns exit 3 NO_SIGNING_KEY when local config or env key m
 
     const leakedFiles = scanDirForPattern(tmp.root, 'PRIVATE KEY');
     assert.deepEqual(leakedFiles, [], `Found PRIVATE KEY leaked into files: ${leakedFiles.join(', ')}`);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('P1-1, P1-2, P1-3 regressions: anti-rollback, same-prefix pack sorting, and symlink/hardlink/--file replica escape', () => {
+  const tmp = createTempEnv('vs-approval-regressions-');
+  try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const { filmDir, packDir } = setupGateFilm(tmp.root);
+
+    // P1-2: preview pack containing both shots/S06.txt and shots.json (same prefix dir + file)
+    mkdirSync(join(packDir, 'shots'), { recursive: true });
+    writeFileSync(join(packDir, 'shots', 'S06.txt'), 'shot-s06-detail', 'utf8');
+    writeFileSync(join(packDir, 'shots.json'), JSON.stringify({ shots: ['S06'] }), 'utf8');
+
+    const req1Res = runVs(
+      ['gate', 'request', '--film', filmDir, '--gate', 'g1', '--pack', packDir, '--images', '20', '--json'],
+      signing.envVerify,
+    );
+    assert.equal(req1Res.status, 0, req1Res.stderr);
+    const req1 = JSON.parse(req1Res.stdout);
+
+    const sign1Res = runVs(
+      ['gate', 'sign', '--request', req1.request_path, '--decision', 'pass', '--words', '首批通过', '--json'],
+      signing.envSign,
+    );
+    assert.equal(sign1Res.status, 0, sign1Res.stderr);
+    const sign1 = JSON.parse(sign1Res.stdout);
+    assert.equal(runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1'], signing.envVerify).status, 0);
+
+    // P1-3a: passing --file pointing directly at the replica path after deleting film's approval file MUST fail
+    const origBytes = readFileSync(sign1.approval_path);
+    rmSync(sign1.approval_path);
+    const viaReplicaFile = runVs(
+      ['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--file', sign1.replica_path, '--json'],
+      signing.envVerify,
+    );
+    assert.equal(viaReplicaFile.status, 2);
+    assert.equal(JSON.parse(viaReplicaFile.stdout).code, 'NOT_APPROVED');
+    assert.equal(JSON.parse(viaReplicaFile.stdout).reason, 'REPLICA_MISMATCH');
+
+    // P1-3b: symlinking film's approval file to replica path MUST fail
+    symlinkSync(sign1.replica_path, sign1.approval_path);
+    const viaFileSymlink = runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], signing.envVerify);
+    assert.equal(viaFileSymlink.status, 2);
+    assert.equal(JSON.parse(viaFileSymlink.stdout).code, 'NOT_APPROVED');
+    assert.equal(JSON.parse(viaFileSymlink.stdout).reason, 'REPLICA_MISMATCH');
+    rmSync(sign1.approval_path);
+
+    // P1-3c: hardlinking film's approval file to replica path MUST fail
+    linkSync(sign1.replica_path, sign1.approval_path);
+    const viaHardlink = runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], signing.envVerify);
+    assert.equal(viaHardlink.status, 2);
+    assert.equal(JSON.parse(viaHardlink.stdout).code, 'NOT_APPROVED');
+    assert.equal(JSON.parse(viaHardlink.stdout).reason, 'REPLICA_MISMATCH');
+    rmSync(sign1.approval_path);
+
+    // P1-3d: symlinking the entire <filmDir>/approvals dir to <video_approvals>/<codename> MUST fail
+    rmSync(join(filmDir, 'approvals'), { recursive: true, force: true });
+    symlinkSync(join(signing.approvalsDir, 'synth-film'), join(filmDir, 'approvals'), 'dir');
+    const viaDirSymlink = runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], signing.envVerify);
+    assert.equal(viaDirSymlink.status, 2);
+    assert.equal(JSON.parse(viaDirSymlink.stdout).code, 'NOT_APPROVED');
+    assert.equal(JSON.parse(viaDirSymlink.stdout).reason, 'REPLICA_MISMATCH');
+    rmSync(join(filmDir, 'approvals'));
+
+    // Restore independent film approvals dir & g1-v1.json
+    mkdirSync(join(filmDir, 'approvals'), { recursive: true });
+    writeFileSync(sign1.approval_path, origBytes);
+    assert.equal(runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1'], signing.envVerify).status, 0);
+
+    // P1-1: anti-rollback: sign g1-v2 as "change", then delete g1-v2.json from film/approvals -> MUST NOT roll back to g1-v1!
+    const req2Res = runVs(
+      ['gate', 'request', '--film', filmDir, '--gate', 'g1', '--pack', packDir, '--images', '20', '--json'],
+      signing.envVerify,
+    );
+    assert.equal(req2Res.status, 0, req2Res.stderr);
+    const req2 = JSON.parse(req2Res.stdout);
+    assert.equal(req2.version, 2);
+
+    const sign2Res = runVs(
+      ['gate', 'sign', '--request', req2.request_path, '--decision', 'change', '--words', '撤回重改', '--json'],
+      signing.envSign,
+    );
+    assert.equal(sign2Res.status, 0, sign2Res.stderr);
+    const sign2 = JSON.parse(sign2Res.stdout);
+
+    // Verify fails with DECISION_NOT_PASS while g1-v2.json is present
+    const v2Change = runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], signing.envVerify);
+    assert.equal(v2Change.status, 2);
+    assert.equal(JSON.parse(v2Change.stdout).reason, 'DECISION_NOT_PASS');
+
+    // Deleting g1-v2.json from film dir MUST NOT allow rolling back to g1-v1.json (neither gate verify nor order add!)
+    rmSync(sign2.approval_path);
+    const rollbackVerify = runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], signing.envVerify);
+    assert.equal(rollbackVerify.status, 2);
+    assert.equal(JSON.parse(rollbackVerify.stdout).code, 'NOT_APPROVED');
+    assert.equal(JSON.parse(rollbackVerify.stdout).reason, 'REPLICA_MISMATCH');
+
+    const rollbackOrder = runVs(
+      ['order', 'add', '--film', filmDir, '--order', 'ord-after-rollback', '--shot', 'S06', '--step', 'gen', '--maker-model', 'm', '--json'],
+      signing.envVerify,
+    );
+    assert.equal(rollbackOrder.status, 3);
+    assert.equal(JSON.parse(rollbackOrder.stdout).code, 'NO_BUDGET');
   } finally {
     tmp.cleanup();
   }

@@ -251,11 +251,15 @@ function resolveFilmSubpath(filmDir, relOrAbs, { allowRoot = false } = {}) {
   return candidate;
 }
 
+function comparePosixPath(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function walkPackFiles(filmDir, absPackDir) {
   const out = [];
   const visit = (cur) => {
     const entries = readdirSync(cur, { withFileTypes: true }).sort((a, b) =>
-      a.name.localeCompare(b.name),
+      comparePosixPath(a.name, b.name),
     );
     for (const entry of entries) {
       const full = join(cur, entry.name);
@@ -278,6 +282,7 @@ function walkPackFiles(filmDir, absPackDir) {
     }
   };
   visit(absPackDir);
+  out.sort((a, b) => comparePosixPath(a.path, b.path));
   return out;
 }
 
@@ -318,7 +323,7 @@ export function collectCoveredFiles(filmDir, { packDir = null, files = [] } = {}
   }
 
   const sorted = Array.from(byPath.entries())
-    .sort((a, b) => a[0].localeCompare(b[0]))
+    .sort((a, b) => comparePosixPath(a[0], b[0]))
     .map(([path, sha256]) => ({ path, sha256 }));
 
   return {
@@ -562,7 +567,7 @@ function verifyFilesMatchDisk(filmDir, files, packDirRel) {
     const recordedPackFiles = files
       .filter((f) => f.path.startsWith(prefix))
       .map((f) => ({ path: f.path, sha256: f.sha256.toLowerCase() }))
-      .sort((a, b) => a.path.localeCompare(b.path));
+      .sort((a, b) => comparePosixPath(a.path, b.path));
     if (sha256Json(currentPackFiles) !== sha256Json(recordedPackFiles)) {
       return { ok: false, detail: `当前预览包（${packDirRel}）文件清单与签名覆盖不一致` };
     }
@@ -696,6 +701,15 @@ export function signGateRequest(
   const filename = `${cleanGate}-v${version}.json`;
   const filmApprovalsDir = join(dir, 'approvals');
   const replicaFilmDir = join(replicaRoot, codename);
+  if (existsSync(filmApprovalsDir) && lstatSync(filmApprovalsDir).isSymbolicLink()) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'SYMLINK_FORBIDDEN', '片子 approvals 目录不允许为符号链接');
+  }
+  if (existsSync(replicaRoot) && lstatSync(replicaRoot).isSymbolicLink()) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'SYMLINK_FORBIDDEN', '批准副本根目录不允许为符号链接');
+  }
+  if (existsSync(replicaFilmDir) && lstatSync(replicaFilmDir).isSymbolicLink()) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'SYMLINK_FORBIDDEN', '批准副本片子目录不允许为符号链接');
+  }
   mkdirSync(filmApprovalsDir, { recursive: true });
   mkdirSync(replicaFilmDir, { recursive: true });
 
@@ -767,15 +781,45 @@ export function verifyApprovalFile(
 
   const film = readFilm(dir);
   const codename = assertSafeCodename(film.codename);
+  const filmApprovalsDir = join(dir, 'approvals');
   const absApproval = resolve(approvalPath);
   const relApproval = toPosixRel(dir, absApproval);
 
-  // 2. Approval file must exist.
-  if (!existsSync(absApproval) || !lstatSync(absApproval).isFile()) {
+  // 2. Approval directory and file must exist inside <filmDir>/approvals and must not be symlinks (P1-3).
+  if (!existsSync(filmApprovalsDir)) {
+    throw notApproved('APPROVAL_FILE_MISSING', `找不到片子 approvals 目录：${relApproval}`, {
+      gate: expectedGate,
+      approval_file: relApproval,
+    });
+  }
+  const approvalsDirStat = lstatSync(filmApprovalsDir);
+  if (approvalsDirStat.isSymbolicLink() || !approvalsDirStat.isDirectory()) {
+    throw notApproved('REPLICA_MISMATCH', '片子 approvals 目录不允许为符号链接或非目录', {
+      gate: expectedGate,
+      approval_file: relApproval,
+    });
+  }
+  if (!existsSync(absApproval)) {
     throw notApproved('APPROVAL_FILE_MISSING', `找不到批准文件：${relApproval}`, {
       gate: expectedGate,
       approval_file: relApproval,
     });
+  }
+  const approvalStat = lstatSync(absApproval);
+  if (approvalStat.isSymbolicLink() || !approvalStat.isFile()) {
+    throw notApproved('REPLICA_MISMATCH', `批准文件不允许为符号链接或非普通文件：${relApproval}`, {
+      gate: expectedGate,
+      approval_file: relApproval,
+    });
+  }
+  const approvalsDirReal = realpathSync(filmApprovalsDir);
+  const approvalReal = realpathSync(absApproval);
+  if (!isInsideDir(approvalsDirReal, approvalReal)) {
+    throw notApproved(
+      'REPLICA_MISMATCH',
+      `批准文件必须位于片子 approvals/ 目录内，禁止指向外部路径或副本：${relApproval}`,
+      { gate: expectedGate, approval_file: relApproval },
+    );
   }
 
   // 3. Read raw bytes and parse JSON (syntax corruption => APPROVAL_TAMPERED).
@@ -894,7 +938,8 @@ export function verifyApprovalFile(
     );
   }
 
-  // 9. Replica check: film's approval file must be byte-identical to <video_approvals>/<codename>/<filename>.
+  // 9. Replica check: film's approval file must be byte-identical to an independent
+  //    non-symlink replica in <video_approvals>/<codename>/<filename>, with no rollback to older versions (P1-1, P1-3).
   let replicaRoot;
   try {
     replicaRoot = resolveVideoApprovalsDir({ env, configPath });
@@ -905,12 +950,46 @@ export function verifyApprovalFile(
       { gate: effectiveGate, approval_file: relApproval },
     );
   }
+  if (!existsSync(replicaRoot) || lstatSync(replicaRoot).isSymbolicLink() || !lstatSync(replicaRoot).isDirectory()) {
+    throw notApproved(
+      'REPLICA_MISMATCH',
+      '批准副本根目录不存在或为符号链接，无法核对批准副本',
+      { gate: effectiveGate, approval_file: relApproval },
+    );
+  }
+  const replicaFilmDir = join(replicaRoot, codename);
+  if (!existsSync(replicaFilmDir) || lstatSync(replicaFilmDir).isSymbolicLink() || !lstatSync(replicaFilmDir).isDirectory()) {
+    throw notApproved(
+      'REPLICA_MISMATCH',
+      `批准副本目录缺少片子目录或为符号链接：${codename}/`,
+      { gate: effectiveGate, approval_file: relApproval },
+    );
+  }
   const filename = absApproval.split(/[\\/]/).pop();
-  const replicaPath = join(replicaRoot, codename, filename);
-  if (!existsSync(replicaPath) || !lstatSync(replicaPath).isFile()) {
+  const replicaPath = join(replicaFilmDir, filename);
+  if (!existsSync(replicaPath)) {
     throw notApproved(
       'REPLICA_MISMATCH',
       `批准副本目录缺少对应副本：${codename}/${filename}`,
+      { gate: effectiveGate, approval_file: relApproval, replica_file: `${codename}/${filename}` },
+    );
+  }
+  const replicaStat = lstatSync(replicaPath);
+  if (replicaStat.isSymbolicLink() || !replicaStat.isFile()) {
+    throw notApproved(
+      'REPLICA_MISMATCH',
+      `批准副本不允许为符号链接或非普通文件：${codename}/${filename}`,
+      { gate: effectiveGate, approval_file: relApproval, replica_file: `${codename}/${filename}` },
+    );
+  }
+  const replicaReal = realpathSync(replicaPath);
+  if (
+    approvalReal === replicaReal ||
+    (approvalStat.dev === replicaStat.dev && approvalStat.ino === replicaStat.ino && approvalStat.ino !== 0)
+  ) {
+    throw notApproved(
+      'REPLICA_MISMATCH',
+      `片子批准文件与批准副本指向同一底层文件，违反副本独立性：${codename}/${filename}`,
       { gate: effectiveGate, approval_file: relApproval, replica_file: `${codename}/${filename}` },
     );
   }
@@ -921,6 +1000,23 @@ export function verifyApprovalFile(
       `片子批准文件与批准副本目录 ${codename}/${filename} 字节不一致`,
       { gate: effectiveGate, approval_file: relApproval, replica_file: `${codename}/${filename}` },
     );
+  }
+  if (effectiveGate !== 'budget') {
+    const replicaGateFiles = listGateFilesInDir(replicaFilmDir, effectiveGate);
+    const currentVersion = Number(payload.version) || 0;
+    const higherReplica = replicaGateFiles.find((item) => item.version > currentVersion);
+    if (higherReplica) {
+      throw notApproved(
+        'REPLICA_MISMATCH',
+        `批准副本目录存在更新版本的关卡记录（${codename}/${higherReplica.name}），禁止回滚到 v${currentVersion}`,
+        {
+          gate: effectiveGate,
+          approval_file: relApproval,
+          replica_file: `${codename}/${higherReplica.name}`,
+          latest_replica_version: higherReplica.version,
+        },
+      );
+    }
   }
 
   // 10. Covered file fingerprints and preview pack check.

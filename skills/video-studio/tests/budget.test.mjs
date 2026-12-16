@@ -282,6 +282,19 @@ test('SC4 order add rejects --video-model differing from signed film.json.video 
     assert.equal(defaultH3.status, 3);
     assert.equal(JSON.parse(defaultH3.stdout).code, 'MODEL_NOT_APPROVED');
 
+    // P0-1 regression: hand-editing film.json.video.approved_model WITHOUT a BUILD-signed video_model MUST STILL be rejected
+    const handEdited = JSON.parse(readFileSync(fx.filmPath, 'utf8'));
+    handEdited.video.approved_model = 'minimax-h3';
+    writeFileSync(fx.filmPath, JSON.stringify(handEdited, null, 2), 'utf8');
+    const unsignedFilmModel = runVs(
+      ['order', 'add', '--film', fx.filmDir, '--order', 'v-h3-handedit', '--shot', 'S06', '--step', 'video', '--maker-model', 'm', '--video-model', 'minimax-h3', '--input', fx.kf4k, '--json'],
+      signing.envVerify,
+    );
+    assert.equal(unsignedFilmModel.status, 3);
+    assert.equal(JSON.parse(unsignedFilmModel.stdout).code, 'MODEL_NOT_APPROVED');
+    handEdited.video.approved_model = null;
+    writeFileSync(fx.filmPath, JSON.stringify(handEdited, null, 2), 'utf8');
+
     // Now sign G1 approving seedance-2.5 (writes film.json.video.approved_model = "seedance-2.5")
     grantSignedBudget(fx.filmDir, signing, {
       gate: 'g1',
