@@ -1,114 +1,20 @@
 ---
 name: research-ops
-description: Evidence-first current-state research workflow for ECC. Use when the user wants fresh facts, comparisons, enrichment, or a recommendation built from current public evidence and any supplied local context.
+description: 普通调研、事实更新、对象调查和方案比较。结合已有资料与当前证据给出判断。深入评估走 deep-research。
 origin: ECC
 ---
 
-# Research Ops
+# 普通调研
 
-Use this when the user asks to research something current, compare options, enrich people or companies, or turn repeated lookups into a monitored workflow.
+先确定这次要核实的事实或支持的决策。沿用用户提供的材料和已验证结果，只补影响判断的缺口。用户要求深入评估、或多方证据冲突需要综合判断时，按 `deep-research` 处理。
 
-This is the operator wrapper around the repo's research stack. It is not a replacement for `deep-research`, `exa-search`, or `market-research`; it tells you when and how to use them together.
+## 查证
 
-## Skill Stack
+- 本地问题先看当前代码、文档或实测。资料已足够就回答。
+- 涉及时效时通过当前可用且获授权的工具查原始来源，核对日期、版本和适用范围。检索摘要只用于找线索。工具缺失就换可用渠道，无法核实的部分明确标出。
+- 比较选项时用相同标准，说明影响选择的取舍和反例。调查人物或机构时核对对象身份、公开依据和时效，不推断私人关系。
+- 区分用户提供的材料、已核实的事实、推断与建议。关键结论可回溯到来源。证据不足时说明还缺什么，不虚构出处。
 
-Pull these ECC-native skills into the workflow when relevant:
+## 交付
 
-- `exa-search` for fast current-web discovery
-- `deep-research` for multi-source synthesis with citations
-- `market-research` when the end result should be a recommendation or ranked decision
-- `lead-intelligence` when the task is people/company targeting instead of generic research
-- `knowledge-ops` when the result should be stored in durable context afterward
-
-## When to Use
-
-- user says "research", "look up", "compare", "who should I talk to", or "what's the latest"
-- the answer depends on current public information
-- the user already supplied evidence and wants it factored into a fresh recommendation
-- the task may be recurring enough that it should become a monitor instead of a one-off lookup
-
-## Guardrails
-
-- do not answer current questions from stale memory when fresh search is cheap
-- separate:
-  - sourced fact
-  - user-provided evidence
-  - inference
-  - recommendation
-- do not spin up a heavyweight research pass if the answer is already in local code or docs
-
-## Workflow
-
-### 1. Start from what the user already gave you
-
-Normalize any supplied material into:
-
-- already-evidenced facts
-- needs verification
-- open questions
-
-Do not restart the analysis from zero if the user already built part of the model.
-
-### 2. Classify the ask
-
-Choose the right lane before searching:
-
-- quick factual answer
-- comparison or decision memo
-- lead/enrichment pass
-- recurring monitoring candidate
-
-### 3. Take the lightest useful evidence path first
-
-- use `exa-search` for fast discovery
-- escalate to `deep-research` when synthesis or multiple sources matter
-- use `market-research` when the outcome should end in a recommendation
-- hand off to `lead-intelligence` when the real ask is target ranking or warm-path discovery
-
-### 4. Report with explicit evidence boundaries
-
-For important claims, say whether they are:
-
-- sourced facts
-- user-supplied context
-- inference
-- recommendation
-
-Freshness-sensitive answers should include concrete dates.
-
-### 5. Decide whether the task should stay manual
-
-If the user is likely to ask the same research question repeatedly, say so explicitly and recommend a monitoring or workflow layer instead of repeating the same manual search forever.
-
-## Output Format
-
-```text
-QUESTION TYPE
-- factual / comparison / enrichment / monitoring
-
-EVIDENCE
-- sourced facts
-- user-provided context
-
-INFERENCE
-- what follows from the evidence
-
-RECOMMENDATION
-- answer or next move
-- whether this should become a monitor
-```
-
-Before delivering, rewrite the answer with the `explain` skill: keep the four labeled sections, pick the lowest output-ladder level that makes it readable (text, diagram, disposable HTML), and pass its self-check.
-
-## Pitfalls
-
-- do not mix inference into sourced facts without labeling it
-- do not ignore user-provided evidence
-- do not use a heavy research lane for a question local repo context can answer
-- do not give freshness-sensitive answers without dates
-
-## Verification
-
-- important claims are labeled by evidence type
-- freshness-sensitive outputs include dates
-- the final recommendation matches the actual research mode used
+遵守指定格式。普通答复先说结论，再给影响判断的依据、日期和局限。用 `explain` 检查是否清楚，简单问题直接回答。只有反复查询确有价值时才建议持续关注，未经授权不建监控、不入库、不外发。

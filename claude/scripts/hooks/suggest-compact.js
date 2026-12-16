@@ -4,9 +4,7 @@
  *
  * Cross-platform (Windows, macOS, Linux)
  *
- * Runs on PreToolUse (Edit|Write) to remind the agent at long-session
- * milestones to write a short phase handoff note and start a fresh/forked
- * session rather than triggering lossy mid-task /compact.
+ * Remind long-running sessions to preserve progress when a transfer is needed.
  */
 
 'use strict';
@@ -63,18 +61,10 @@ function incrementCounter(counterFile) {
 }
 
 function formatHandoffSuggestion(count, threshold = DEFAULT_THRESHOLD, interval = DEFAULT_INTERVAL) {
-  if (count === threshold) {
+  if (count === threshold || (count > threshold && (count - threshold) % interval === 0)) {
     return (
-      `[PhaseHandoff] 已累计 ${threshold} 次编辑——若刚结束一个阶段（如查因→编码、编码→收尾），` +
-      '请先运行 `node ~/.claude/scripts/handoff.mjs new <slug>` 写 ≤2 KB 交接单后开新会话，' +
-      '避免中途压缩丢细节；仍在同一阶段请继续。'
-    );
-  }
-  if (count > threshold && (count - threshold) % interval === 0) {
-    return (
-      `[PhaseHandoff] 已累计 ${count} 次编辑——切换阶段或出现支线任务时，` +
-      '优先运行 `node ~/.claude/scripts/handoff.mjs new <slug>` 写交接单开新会话/分叉，' +
-      '减少长会话自动压缩损耗。'
+      `[PhaseHandoff] 已累计 ${count} 次编辑。默认在当前会话继续。\n` +
+      '用户要求保存进度或确需交接时，用 `node ~/.claude/scripts/handoff.mjs new <slug>` 记录进展和验证结果。'
     );
   }
   return null;
