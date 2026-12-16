@@ -282,3 +282,41 @@ test('real-device-check.md documents all 6 steps plus uninstall and all entry po
     assert.ok(followUp.includes(must), `skills/thread-to-pr/pr.md 跟进段缺少「${must}」`);
   }
 });
+
+test('real-device flow runs before merge, asks before install outside approve-exec, and drops stale wording (#248 review)', () => {
+  const read = (p) => readFileSync(new URL(p, repo), 'utf8');
+  const realCheck = read('global-rules/real-device-check.md');
+  for (const must of [
+    '一律在合并前做完第 2–5 步',
+    '准备段不做',
+    '先问用户当次确认',
+    '没有批准执行授权的会话先问',
+    '跨机路由限制',
+    'orca-model-routing-detail.md` 第 6 条',
+  ]) {
+    assert.ok(realCheck.includes(must), `global-rules/real-device-check.md 缺少「${must}」`);
+  }
+  assert.equal(realCheck.includes('在 PR 准备/跟进阶段完成第 2–6 步'), false, 'real-device-check.md 不得让准备段出测试包');
+  assert.equal(realCheck.includes('由 lead 在交接给 BUILD 前按本流程补齐再交接'), false, 'real-device-check.md 不得让 lead 合并后补跑');
+
+  const threadSkill = read('skills/thread-to-pr/SKILL.md');
+  assert.ok(threadSkill.includes('准备段不出测试包、不装测试机'), 'thread-to-pr/SKILL.md 准备段须写明不出测试包');
+  const threadPr = read('skills/thread-to-pr/pr.md');
+  assert.ok(threadPr.includes('装包和操控测试机前先问用户当次确认'), 'thread-to-pr/pr.md 须写明本机模式装包前先问');
+
+  const ownerProtocol = read('skills/approve-exec/references/owner-protocol.md');
+  assert.ok(ownerProtocol.includes('**合并前、清工作树前**'), 'owner-protocol.md 须写明真机比对在合并前做完');
+  for (const [p, stale] of [
+    ['skills/approve-exec/SKILL.md', '真机自动证据代测'],
+    ['skills/approve-exec/references/owner-protocol.md', '真机自动证据代测'],
+    ['skills/approve-exec/references/owner-protocol.md', '及未测真机项验证（界面档按'],
+    ['skills/thread-to-pr/ui-evidence.md', '总站只放交互档的 demo。'],
+    ['skills/qa-hifi-demo/SKILL.md', '总站只放交互档的 demo。'],
+    ['global-rules/task-issue-detail.md', '和 `paid` 层才留给用户确认。其余'],
+    ['skills/spec/SKILL.md', '只有判据要人看画面的真机项和 paid 层才找用户'],
+    ['skills/open-issue/SKILL.md', '只有判据要人看画面的真机项和 `paid` 层才交用户确认'],
+    ['templates/task/task-issue-parent.md', '只有「看画面」的项和 paid 层等用户确认'],
+  ]) {
+    assert.equal(read(p).includes(stale), false, `${p} 不得保留旧句「${stale}」`);
+  }
+});

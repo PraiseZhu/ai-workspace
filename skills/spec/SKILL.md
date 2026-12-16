@@ -60,7 +60,7 @@ node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" check --
 
 1. 要改哪些仓，每个仓大致改哪些模块。
 2. 各部分之间的依赖：要用另一部分新写的代码，还是只是上线有先后。
-3. 每项怎么算做完，验到哪一层：static / unit / contract / browser-fixture / cindy-mac / cindy-windows / cindy-linux / paid / github-live（上线后才能验的用 github-live；真机层 cindy-mac / cindy-windows / cindy-linux 的 SC 在验证层后写明「证据：自动（来源）」或「证据：看画面」，有自动化运行证据的按证据判，只有判据要人看画面的真机项和 paid 层才找用户）。
+3. 每项怎么算做完，验到哪一层：static / unit / contract / browser-fixture / cindy-mac / cindy-windows / cindy-linux / paid / github-live（上线后才能验的用 github-live；真机层 cindy-mac / cindy-windows / cindy-linux 的 SC 在验证层后写明「证据：自动（来源）」或「证据：看画面」，有自动化运行证据的按证据判，只有判据要人看画面的真机项、界面档三层比对结果「请人看」的项和 paid 层才找用户，见 `global-rules/real-device-check.md`）。
 4. 哪些只能上线后验证、谁来验；上线时有没有先后操作（例如先上线配置再打开开关）。
 
 ## 3. 结束

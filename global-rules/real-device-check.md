@@ -18,9 +18,10 @@
 - `paid` 层不分档，照旧留给用户确认。
 
 执行时机：
-- **批准执行（总 issue 模式）**：执行会话在提审（叫 lead 验收）前优先跑完第 2–5 步，把测试包脱敏 JSON 与对照页地址写入 PR 正文；提审前未完成的真机项，由 lead 在交接给 BUILD 前按本流程补齐再交接。
-- **批准执行（direct 独立 issue 模式）**：执行会话在交接给 BUILD 前自己完成第 2–6 步。
-- **用户自己会话推进 PR（`thread-to-pr`）**：在 PR 准备/跟进阶段完成第 2–6 步，把测试包脱敏 JSON 与对照页地址交给用户确认。
+- **一律在合并前做完第 2–5 步**：第 2–5 步要用 PR 号，要用 PR 工作树里的演示目录，`fail` 也要在合并前拦下。所以第 2–5 步在 PR 开出后、合并前、清工作树前做完。合并后只做卸载测试包和交接。合并后再补跑第 5 步会用对照页覆盖总站上本 PR 已发布的交互演示，所以不在合并后补跑。
+- **批准执行（总 issue 模式）**：执行会话在提审（叫 lead 验收）前跑完第 2–5 步，把测试包脱敏 JSON 与对照页地址写入 PR 正文。提审时还没做完的，lead 判「要改」，打回执行会话做完，不合并。
+- **批准执行（direct 独立 issue 模式）**：执行会话在合并前完成第 2–5 步，合并后完成第 6 步交接和卸载。
+- **用户自己会话推进 PR（`thread-to-pr`）**：准备段不做（这时还没有 PR 号，第 2、5 步的命令会报错）。PR 开出后，在 `pr.md` 跟进段完成第 2–6 步，把测试包脱敏 JSON 与对照页地址交给用户确认。这类会话没有「批准执行」与常设授权，第 3 步装包和操控测试机前，先问用户当次确认；用户没确认就不装，把该项标「人工手测」并附测试包脱敏 JSON。
 
 ---
 
@@ -55,9 +56,11 @@ node ~/.claude/skills/qa-hifi-demo/scripts/test-pack.mjs <插件构建目录> --
    - **装包必须由测试机上的主会话（普通 Cindy 会话，不是 Orca Worker）执行**：Orca Worker 调用 `ghost_forge_install` 会被系统直接拒绝（`MUTATION_CANCELLED`，见 `skills/orca-fanout/references/handtest-mac.md`），且 `ghost_forge_install` 不支持 `device` 参数、只能在当前电脑的主会话调用。
    - **同机场景**（当前会话就在目标测试机上）：先由本主会话调用 `ghost_forge_pack({ dir: "<测试输出目录>", intent: "check" })` 做只读预检，再调用 `ghost_forge_install({ dir: "<测试输出目录的绝对路径>" })` 装成本地副本（`namespace: "local"`），记下回执里的 `instanceId` / `instance_id` 和版本号；装好后再派 `praise-handtest` 代测（或在同机完成第 4 步）。
    - **跨机场景**（当前会话不在目标测试机上）：先把测试输出目录（或 `.cindy` 包）拷到目标测试机的临时目录（如经 `scp` 或跨机送测工作目录，不覆盖主工作树），再经 `send_to_session` 在目标测试机新建或唤醒带 `project_path` 的主会话（路由 `praise-handtest`；Linux 走 `handtest-cindy-cloud.sh`），由该目标机主会话在本机执行 `ghost_forge_pack` 预检 + `ghost_forge_install`（或导入 `.cindy` 本地插件包）并继续完成第 4 步。
+   - **跨机路由限制**：只有 `m3max`、`m4-pro` 与 `cindy-cloud` 本机有 `praise-handtest` 路由（见 `sync/model-groups.routes.json`）。向 `praise-playstation`（`cindy-windows`）等没有这条路由的测试机跨机新建会话时，传 `model_group` 会建不起来，改按 `claude/rules-lib/orca-model-routing-detail.md` 第 6 条显式传第一个可用候选，或请用户在目标测试机本机新建会话。
 3. **安装红线**：
    - **装前截权限清单**：首次安装弹出权限确认卡时，点确认前必须先截图保存权限清单。
    - **只装本 PR 这一个测试包**：用户「批准执行」与常设授权仅覆盖「为验收本 issue 装一次本 PR 对应的测试包」，只限那一个插件、那一个版本、那一次安装；装其他插件、迁移作品库、退出 Cindy 一律不做。
+   - **没有批准执行授权的会话先问**：用户自己会话推进 PR（`thread-to-pr`）等不是「批准执行」派出、也不在 BUILD 看板常设授权范围的会话，装包和操控测试机前先取得用户当次确认。
    - **装完核对并存**：在插件列表确认正式版和测试版同时存在、显示名带「（测试 #<PR号>）」清晰区分、正式版版本未变。
 
 ---
@@ -91,7 +94,7 @@ node ~/.claude/skills/qa-hifi-demo/scripts/test-pack.mjs <插件构建目录> --
    - 产物写入 `<PR 演示目录>/real/`：`real/index.html`（逐状态并排「确认稿 | 真机」和三层结果）、`real/result.json`（`tool: "qa-hifi-demo/real-compare"`，含 `summary` 与各状态 `status: pass|fail|review` 和 `layers.{presence,position,similarity}`）、`real/img/<状态>.mock.png` 与 `real/img/<状态>.real.png`。
    - 退出码判读：
      - `0`：没有判不过（`summary.fail === 0`），可能有「请人看」（看 `summary.review`）；
-     - `1`：至少一个状态判不过（`status === "fail"`），**不得报通过或带 fail 交接**，须回修代码后重走第 2–5 步；
+     - `1`：至少一个状态判不过（`status === "fail"`），**不得报通过、不得合并、不得带 fail 交接**，须回修代码后重走第 2–5 步；
      - `2`：清单或输入不合格，未生成产物（包括：字段或文件缺失、裁剪区宽高比偏差超 2%、`mask` 总面积超 25%、`--out` 是文件或 `real/` 是软链/文件、`real/` 已存在且不是本工具生成的），按输出 `problems` 修后重跑。
 3. **随 PR 演示发布到总站**：
    - 登记进 PR demo 总站（`PraiseZhu/pr-demos`；`--task` 须为 1–14 字简短中文任务名，不含 `[` `]` `#` `丨`）：
