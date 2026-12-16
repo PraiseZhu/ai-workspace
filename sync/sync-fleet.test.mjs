@@ -64,6 +64,16 @@ import {
   shQuote,
   singleWriterFor,
   toRunnerReport,
+  GATEWAY_REPOS,
+  LOCAL_VALUES_MASTER_DEVICE,
+  MAC_GIT_SCAN_SCRIPT,
+  buildLocalValuesApplySource,
+  buildWindowsPublicCloneCommand,
+  distributeLocalValuesAsync,
+  mergeLocalValues,
+  readLocalValuesMaster,
+  sanitizeLocalValues,
+  skillsAlerts,
 } from './sync-fleet.mjs';
 import { applyHarnessLive, mergeCodexConfigToml, renderClaudeSettings } from './apply-harness-live.mjs';
 
@@ -931,21 +941,21 @@ test('renderClaudeSettings drops the tab-title hook on the Linux gateway and kee
 
 test('gateway finalize plan keeps newer gateway repos, still applies rules, and only reinstalls the runner from a current ai-workspace', () => {
   const skillsNewer = planGatewayFinalize({
-    'project-skills': { action: 'local-behind' },
+    'Review-PR': { action: 'local-behind' },
     'ai-workspace': { action: 'synced' },
   });
   assert.equal(skillsNewer.apply, true);
   assert.equal(skillsNewer.installRunner, true);
-  assert.deepEqual(skillsNewer.notes, ['project-skills 网关上的版本比本机 main 新，本轮保留网关版本']);
+  assert.deepEqual(skillsNewer.notes, ['Review-PR 网关上的版本比本机 main 新，本轮保留网关版本']);
 
   const workspaceNewer = planGatewayFinalize({
-    'project-skills': { action: 'uptodate' },
+    'Review-PR': { action: 'uptodate' },
     'ai-workspace': { action: 'local-behind' },
   });
   assert.equal(workspaceNewer.apply, true);
   assert.equal(workspaceNewer.installRunner, false);
 
-  const dirty = planGatewayFinalize({ 'project-skills': { action: 'uptodate' }, 'ai-workspace': { action: 'dirty' } });
+  const dirty = planGatewayFinalize({ 'Review-PR': { action: 'uptodate' }, 'ai-workspace': { action: 'dirty' } });
   assert.equal(dirty.apply, false);
   assert.equal(dirty.installRunner, false);
   assert.equal(dirty.error, '规则仓未同步（ai-workspace=dirty），本轮跳过装配');
@@ -1139,13 +1149,13 @@ test('gateway ancestry tells fast-forward, gateway-newer and forked histories ap
   assert.equal(previewOf(0, false), 'diverged', 'a real sync never reports would-fetch');
   assert.throws(() => execFileSync('git', ['-C', dryClone, 'cat-file', '-e', `${c3}^{commit}`], { stdio: 'ignore' }));
   assert.equal(existsSync(fetchHead) ? readFileSync(fetchHead, 'utf8') : null, fetchHeadBefore);
-  const preview = planGatewayFinalize({ 'project-skills': { action: 'would-fetch' }, 'ai-workspace': { action: 'uptodate' } });
+  const preview = planGatewayFinalize({ 'Review-PR': { action: 'would-fetch' }, 'ai-workspace': { action: 'uptodate' } });
   assert.equal(preview.apply, true);
-  assert.deepEqual(preview.notes, ['project-skills 本机没有网关上那一版，预演不拉取；正式同步会先从 origin 取再判断']);
+  assert.deepEqual(preview.notes, ['Review-PR 本机没有网关上那一版，预演不拉取；正式同步会先从 origin 取再判断']);
 
-  const forked = planGatewayFinalize({ 'project-skills': { action: 'diverged' }, 'ai-workspace': { action: 'uptodate' } });
+  const forked = planGatewayFinalize({ 'Review-PR': { action: 'diverged' }, 'ai-workspace': { action: 'uptodate' } });
   assert.equal(forked.apply, false);
-  assert.equal(forked.error, '规则仓未同步（project-skills=diverged），本轮跳过装配');
+  assert.equal(forked.error, '规则仓未同步（Review-PR=diverged），本轮跳过装配');
 });
 
 test('a legacy runner link that cannot be made on the gateway warns but does not fail an installed runner', (t) => {
@@ -1214,7 +1224,7 @@ test('applyHarnessLive preserves local-only skills by backing up an existing rea
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const homeDir = join(root, 'home');
   const aiAgentDir = join(homeDir, 'AI-Agent');
-  const sharedSkillDir = join(aiAgentDir, 'Claude', 'projects', 'Project Skills', 'skills', 'shared-skill');
+  const sharedSkillDir = join(aiAgentDir, 'Claude', 'projects', 'Project ClaudeHome', 'skills', 'shared-skill');
   const localSkillDir = join(homeDir, '.claude', 'skills', 'gateway-local');
   mkdirSync(sharedSkillDir, { recursive: true });
   mkdirSync(localSkillDir, { recursive: true });
@@ -1310,14 +1320,14 @@ test('applyHarnessLive removes retired Claude agent and hook files', (t) => {
   }
 });
 
-test('WINDOWS_BUNDLE_REPOS distributes lethe, project-skills, ai-workspace and the new Mivo repo', () => {
+test('WINDOWS_BUNDLE_REPOS distributes ai-workspace, lethe, the new Mivo repo and Review-PR, no longer the old skills repo', () => {
   assert.deepEqual(
-    WINDOWS_BUNDLE_REPOS.map((r) => ({ key: r.key, relPath: r.relPath, repoSlug: r.repoSlug, owner: r.owner })),
+    WINDOWS_BUNDLE_REPOS.map((r) => ({ key: r.key, relPath: r.relPath, repoSlug: r.repoSlug, owner: r.owner, publicClone: r.publicClone })),
     [
-      { key: 'project-skills', relPath: 'Claude/projects/Project Skills', repoSlug: 'project-skills', owner: undefined },
-      { key: 'ai-workspace', relPath: 'Claude/projects/Project ClaudeHome', repoSlug: 'ai-workspace', owner: undefined },
-      { key: 'lethe', relPath: 'Claude/capabilities/source/tools/worktree-patrol', repoSlug: 'lethe', owner: undefined },
-      { key: 'cindy-mivo-plugin', relPath: 'Claude/projects/Project Cindy-Mivo-Plugin', repoSlug: 'cindy-mivo-plugin', owner: 'xindong' },
+      { key: 'ai-workspace', relPath: 'Claude/projects/Project ClaudeHome', repoSlug: 'ai-workspace', owner: undefined, publicClone: undefined },
+      { key: 'lethe', relPath: 'Claude/capabilities/source/tools/worktree-patrol', repoSlug: 'lethe', owner: undefined, publicClone: undefined },
+      { key: 'cindy-mivo-plugin', relPath: 'Claude/projects/Project Cindy-Mivo-Plugin', repoSlug: 'cindy-mivo-plugin', owner: 'xindong', publicClone: undefined },
+      { key: 'review-pr', relPath: 'Claude/capabilities/source/Review-pr', repoSlug: 'Review-PR', owner: undefined, publicClone: true },
     ],
   );
 });
@@ -1326,10 +1336,10 @@ test('windowsBundleOriginUrl writes the repo owner into a fresh Windows clone (P
   assert.deepEqual(
     WINDOWS_BUNDLE_REPOS.map(windowsBundleOriginUrl),
     [
-      'https://github.com/PraiseZhu/project-skills.git',
       'https://github.com/PraiseZhu/ai-workspace.git',
       'https://github.com/PraiseZhu/lethe.git',
       'https://github.com/xindong/cindy-mivo-plugin.git',
+      'https://github.com/PraiseZhu/Review-PR.git',
     ],
   );
 });
@@ -1518,7 +1528,7 @@ test('git scan failures turn into device alerts, per-repo fetch failures do not'
   assert.deepEqual(
     collectGitScanAlerts({
       'praise-playstation': {
-        'project-skills': { action: 'uptodate', head: 'abc' },
+        'review-pr': { action: 'uptodate', head: 'abc' },
         'ai-workspace': { action: 'bundle-scp-failed', error: 'scp: timeout' },
       },
     }),
@@ -2360,4 +2370,176 @@ test('only a confirmed outage of a deferred model-groups device is a notice', as
     assert.equal(bucket.notice, undefined);
   }
   assert.deepEqual(classifyModelGroupsOnlyFailure(dev.id, { online: true }), {});
+});
+
+
+// ── PraiseZhu/ai-workspace#242: skills source switch, Review-PR clone, local values ──
+
+test('SC3: no sync list names the old skills repo; Review-PR is a gateway repo that never blocks the harness', () => {
+  assert.deepEqual(GATEWAY_REPOS, [
+    { slug: 'ai-workspace', relPath: 'Claude/projects/Project ClaudeHome' },
+    { slug: 'Review-PR', relPath: 'Claude/capabilities/source/Review-pr', optional: true },
+  ]);
+  const lists = JSON.stringify([GATEWAY_REPOS, WINDOWS_BUNDLE_REPOS, MAC_GIT_SCAN_SCRIPT]);
+  assert.doesNotMatch(lists, /project-skills|Project Skills/);
+
+  const failed = planGatewayFinalize(
+    { 'ai-workspace': { action: 'synced' }, 'Review-PR': { action: 'bundle-scp-failed' } },
+    { optional: ['Review-PR'] },
+  );
+  assert.equal(failed.apply, true, 'an unsynced Review-PR keeps the gateway copy and still applies the rules');
+  assert.deepEqual(failed.notes, ['Review-PR 本轮没同步（bundle-scp-failed），网关保留现有版本，不挡装配']);
+  const workspaceFailed = planGatewayFinalize(
+    { 'ai-workspace': { action: 'bundle-scp-failed' }, 'Review-PR': { action: 'synced' } },
+    { optional: ['Review-PR'] },
+  );
+  assert.equal(workspaceFailed.apply, false);
+});
+
+test('a missing public repo on Windows is cloned from GitHub and a half-made clone is removed', () => {
+  const cmd = buildWindowsPublicCloneCommand('/d/Users/praise/AI-Agent/Claude/capabilities/source/Review-pr', WINDOWS_BUNDLE_REPOS.find((r) => r.key === 'review-pr'));
+  assert.match(cmd, /git clone -q -b main 'https:\/\/github\.com\/PraiseZhu\/Review-PR\.git' '\/d\/Users\/praise\/AI-Agent\/Claude\/capabilities\/source\/Review-pr'/);
+  assert.match(cmd, /\|\| \{ rm -rf '\/d\/Users\/praise\/AI-Agent\/Claude\/capabilities\/source\/Review-pr'; exit 1; \}/);
+  assert.match(cmd, /rev-parse HEAD$/);
+});
+
+test('the Mac git scan plans a Review-pr clone when it is missing and leaves an existing one alone', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'fleet-mac-clone-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const run = () => JSON.parse(execFileSync(process.execPath, ['-e', MAC_GIT_SCAN_SCRIPT], {
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home, USERPROFILE: home, FLEET_GIT_APPLY: '0' },
+  }));
+  assert.deepEqual(run().cloned, [{ name: 'Review-pr', action: 'would-clone' }]);
+  mkdirSync(join(home, 'AI-Agent/Claude/capabilities/source/Review-pr'), { recursive: true });
+  assert.deepEqual(run().cloned, []);
+});
+
+test('skillsAlerts reports a skills install kept as is and a review-pr kept from before', () => {
+  assert.deepEqual(skillsAlerts('m1-max', { errors: [], reviewPr: { action: 'from-review-pr' } }), []);
+  assert.deepEqual(skillsAlerts('m1-max', { errors: [], reviewPr: { action: 'kept-existing' } }), [
+    'm1-max 读不到 Review-PR 克隆，review-pr 保留该机现有安装',
+  ]);
+  assert.deepEqual(skillsAlerts('m2-air', { errors: ['skills/ missing in the workbench checkout; kept the current install'], reviewPr: null }), [
+    'm2-air 技能安装保留了原样：skills/ missing in the workbench checkout; kept the current install',
+  ]);
+  assert.equal(harnessReportEntry({ skills: { mode: 'repo', activeTarget: '/x/installed', reviewPr: { action: 'from-review-pr', target: '/r' }, carried: ['hf-cli'], migrated: { copied: ['a'], kept: [] }, errors: [] } }).skills.migrated.copied, 1);
+});
+
+test('local values merge only adds: existing non-empty values stay, keys the master lacks stay, placeholders never ship', () => {
+  const existing = { device_ids: { m4: 'keep-me', blank: '' }, internal_hosts: { company_git_host: 'existing-host' }, only_here: { x: 'y' } };
+  const master = { device_ids: { m4: 'master-value', blank: 'filled', m1: 'new' }, internal_hosts: { company_git_host: 'master-host' }, people: { list: ['a'] } };
+  const r = mergeLocalValues(existing, master);
+  assert.equal(r.merged.device_ids.m4, 'keep-me');
+  assert.equal(r.merged.device_ids.blank, 'filled');
+  assert.equal(r.merged.device_ids.m1, 'new');
+  assert.equal(r.merged.internal_hosts.company_git_host, 'existing-host');
+  assert.deepEqual(r.merged.only_here, { x: 'y' });
+  assert.deepEqual(r.added.sort(), ['device_ids.blank', 'device_ids.m1', 'people']);
+  assert.deepEqual(r.kept.sort(), ['device_ids.m4', 'internal_hosts.company_git_host']);
+  assert.deepEqual(r.extra, ['only_here']);
+  assert.equal(existing.device_ids.blank, '', 'input is not mutated');
+
+  const { clean, dropped } = sanitizeLocalValues({ a: { ok: 'v', ph: '<device-id:m3max>', empty: '', arr: [], phArr: ['x', '<people:maintainer-c>'] }, b: {}, c: 'v' });
+  assert.deepEqual(clean, { a: { ok: 'v' }, c: 'v' });
+  assert.deepEqual(dropped.sort(), ['a.arr', 'a.empty', 'a.ph', 'a.phArr', 'b']);
+});
+
+test('readLocalValuesMaster never returns values in errors and rejects missing, broken or empty masters', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-lv-master-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const f = join(dir, 'local-values.json');
+  assert.deepEqual(readLocalValuesMaster(f), { ok: false, error: 'missing' });
+  writeFileSync(f, '{"secret-looking": ');
+  assert.deepEqual(readLocalValuesMaster(f), { ok: false, error: 'unreadable' });
+  writeFileSync(f, '[]');
+  assert.deepEqual(readLocalValuesMaster(f), { ok: false, error: 'not-an-object' });
+  writeFileSync(f, '{"a":{"b":""}}');
+  assert.equal(readLocalValuesMaster(f).error, 'empty');
+  writeFileSync(f, '{"a":{"b":"v","c":"<device-id:x>"}}');
+  assert.deepEqual(readLocalValuesMaster(f), { ok: true, values: { a: { b: 'v' } }, dropped: ['a.c'] });
+});
+
+test('SC2: the device-side local values script merges, writes 0600, deletes the upload and prints key names only', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'fleet-lv-device-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const target = join(home, '.config/ai-workspace/local-values.json');
+  const run = (mode, body) => {
+    const incoming = join(home, `incoming-${mode}.json`);
+    writeFileSync(incoming, JSON.stringify(body));
+    const out = execFileSync(process.execPath, ['-', incoming, mode], {
+      input: buildLocalValuesApplySource(),
+      encoding: 'utf8',
+      env: { ...process.env, HOME: home, USERPROFILE: home, AI_WORKSPACE_LOCAL_VALUES: '' },
+    });
+    assert.equal(existsSync(incoming), false, 'the uploaded master is always deleted');
+    return { out, res: JSON.parse(out) };
+  };
+  const master = { device_ids: { m1: 'VALUE-ONE' }, internal_hosts: { company_git_host: 'VALUE-HOST' } };
+
+  const dry = run('dry', master);
+  assert.equal(dry.res.action, 'would-write');
+  assert.equal(existsSync(target), false);
+
+  const first = run('apply', master);
+  assert.equal(first.res.action, 'written');
+  assert.deepEqual(first.res.added.sort(), ['device_ids', 'internal_hosts']);
+  assert.doesNotMatch(first.out, /VALUE-/, 'output carries key names, never values');
+  assert.deepEqual(JSON.parse(readFileSync(target, 'utf8')), master);
+  if (process.platform !== 'win32') assert.equal(statSync(target).mode & 0o777, 0o600);
+
+  // A device value set by someone else (#241) stays; only the missing key is added; nothing is removed.
+  writeFileSync(target, JSON.stringify({ internal_hosts: { company_git_host: 'DEVICE-OWN' }, extra_key: { k: 'v' } }), { mode: 0o644 });
+  const second = run('apply', master);
+  assert.equal(second.res.action, 'written');
+  assert.deepEqual(second.res.added, ['device_ids']);
+  assert.deepEqual(second.res.extra, ['extra_key']);
+  const after = JSON.parse(readFileSync(target, 'utf8'));
+  assert.equal(after.internal_hosts.company_git_host, 'DEVICE-OWN');
+  assert.deepEqual(after.extra_key, { k: 'v' });
+  if (process.platform !== 'win32') assert.equal(statSync(target).mode & 0o777, 0o600);
+
+  assert.equal(run('apply', master).res.action, 'unchanged');
+
+  // An unreadable device file is never overwritten.
+  writeFileSync(target, '{broken');
+  assert.equal(run('apply', master).res.action, 'error');
+  assert.equal(readFileSync(target, 'utf8'), '{broken');
+});
+
+test('SC2: a missing master writes nothing anywhere and raises one alert; only the master device distributes', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-lv-dist-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const calls = [];
+  const distribute = async (dev) => {
+    calls.push(dev.id);
+    return { action: 'written', added: ['device_ids'], kept: [], extra: dev.id === 'm2-air' ? ['only_on_m2'] : [] };
+  };
+  const onlineDevs = [{ id: 'm4-pro' }, { id: 'm1-max' }, { id: 'm2-air' }];
+  const masterPath = join(dir, 'local-values.json');
+
+  const missing = await distributeLocalValuesAsync({ onlineDevs, selfId: LOCAL_VALUES_MASTER_DEVICE, masterPath, scratchDir: dir, distribute });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(missing.alerts, ['本机配置主份不可用（missing），本轮没有分发，各机配置保持原样']);
+
+  writeFileSync(masterPath, JSON.stringify({ device_ids: { m1: 'v' }, people: { x: '<people:maintainer-c>' } }));
+  const notMaster = await distributeLocalValuesAsync({ onlineDevs, selfId: 'm3max', masterPath, scratchDir: dir, distribute });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(notMaster.summary, { skipped: 'not-master-device' });
+
+  const ok = await distributeLocalValuesAsync({ onlineDevs, selfId: LOCAL_VALUES_MASTER_DEVICE, masterPath, scratchDir: dir, distribute });
+  assert.deepEqual(calls, ['m1-max', 'm2-air']);
+  assert.equal(ok.summary.devices['m4-pro'].action, 'master');
+  assert.deepEqual(ok.alerts, ['本机配置主份里有空值或占位值，没有分发：people.x']);
+  assert.deepEqual(ok.notices, ['m2-air 本机配置有主份没有的键（主份请补齐）：only_on_m2']);
+  assert.equal(existsSync(join(dir, 'local-values-master.json')), false, 'the staged copy is removed');
+});
+
+test('--skills-source passes a rollback through to every device and rejects unknown sources', () => {
+  assert.equal(parseCliArgs(['sync', '--skills-source', 'legacy']).skillsSource, 'legacy');
+  assert.equal(parseCliArgs(['sync']).skillsSource, null);
+  assert.throws(() => parseCliArgs(['sync', '--skills-source', 'other']), /--skills-source must be one of repo, legacy/);
+  const gw = GATEWAY_DEVICES[0];
+  assert.match(buildGatewayFinalizeScript(gw, { skillsSource: 'legacy' }), /--skip-claude-md --skills-source 'legacy'$/m);
+  assert.doesNotMatch(buildGatewayFinalizeScript(gw), /--skills-source/);
 });
