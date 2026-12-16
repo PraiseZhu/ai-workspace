@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "shots": [
+    { "id": "S01", "owner": "sess-exec-a" },
+    { "id": "S02", "owner": "dev-other::sess-exec-remote" }
+  ]
+}

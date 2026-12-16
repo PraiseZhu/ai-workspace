@@ -1,0 +1,330 @@
+import { strict as assert } from 'node:assert';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import {
+  classifyLateOriginals,
+  computeDue,
+  DEADLINE_TABLE,
+  indexOrders,
+  ruleById,
+  SUPERSEDE_POLICY,
+} from '../scripts/lib/reconcile-rules.mjs';
+import { collectFilmSnapshot } from '../scripts/vs-reconcile.mjs';
+import { FIXTURES_DIR, SKILL_ROOT } from './fixtures/helpers.mjs';
+
+const RECONCILE = join(SKILL_ROOT, 'scripts', 'vs-reconcile.mjs');
+const FIX = join(FIXTURES_DIR, 'reconcile');
+const REPLAY = join(FIX, 'snapshot-replay.json');
+const AT = '2026-12-16T12:00:00.000Z';
+const OPTS = { at: AT, directorDevice: 'dev-local', buildSession: 'sess-build' };
+
+function runCli(args) {
+  return spawnSync(process.execPath, [RECONCILE, ...args], { encoding: 'utf8', env: { ...process.env } });
+}
+
+function replaySnapshot() {
+  return JSON.parse(readFileSync(REPLAY, 'utf8'));
+}
+
+function dueByKey(result) {
+  return new Map(result.due.map((a) => [a.key, a]));
+}
+
+function film(overrides = {}) {
+  return {
+    codename: 'unit',
+    status: 'active',
+    director_session: 'sess-director',
+    shots: [],
+    orders: [],
+    qc: [],
+    approvals: { requests: [], decisions: [] },
+    master: null,
+    acceptance: { requests: [], results: [] },
+    disk_free_gb: 500,
+    ...overrides,
+  };
+}
+
+// ---------------------------------------------------------------- SC1：回放同输入同输出
+test('SC1 回放夹具：同一份输入跑两遍，输出逐字节相同，且等于存档的期望输出', () => {
+  const args = ['--replay', REPLAY, '--at', AT, '--director-device', 'dev-local', '--build-session', 'sess-build'];
+  const first = runCli(args);
+  const second = runCli(args);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(second.status, 0, second.stderr);
+  assert.ok(first.stdout.length > 0);
+  assert.equal(first.stdout, second.stdout);
+  assert.equal(first.stdout, readFileSync(join(FIX, 'expected-due.json'), 'utf8'));
+});
+
+test('SC1 动作列表按 key 排序、不重复，每条动作都带 target 与 target_device', () => {
+  const result = computeDue(replaySnapshot(), OPTS);
+  const keys = result.due.map((a) => a.key);
+  assert.deepEqual(keys, [...keys].sort());
+  assert.equal(new Set(keys).size, keys.length);
+  for (const a of result.due) {
+    for (const field of ['key', 'film', 'rule', 'action', 'role', 'target', 'target_device', 'reason']) {
+      assert.ok(Object.prototype.hasOwnProperty.call(a, field), `${a.key} 缺 ${field}`);
+    }
+  }
+  // 只算 active 的片子
+  assert.deepEqual(result.films, ['fixture-3shots', 'fixture-done']);
+  assert.ok(!keys.some((k) => k.startsWith('fixture-draft|')));
+});
+
+test('SC1 vs-reconcile 不改快照对象（纯计算）', () => {
+  const snap = replaySnapshot();
+  const before = JSON.stringify(snap);
+  computeDue(snap, OPTS);
+  assert.equal(JSON.stringify(snap), before);
+});
+
+// ---------------------------------------------------------------- 期限表
+test('期限表共 13 行：上一版 12 行删 2 行（Colab、渲染心跳）、加 2 行、再加排队超时', () => {
+  assert.equal(DEADLINE_TABLE.length, 13);
+  const ids = DEADLINE_TABLE.map((r) => r.id);
+  assert.equal(new Set(ids).size, 13);
+  assert.ok(!ids.some((id) => /colab|render_heartbeat/.test(id)));
+  for (const rule of DEADLINE_TABLE) {
+    assert.ok(['owner', 'producer', 'director', 'build'].includes(rule.role), rule.id);
+    assert.ok(Number.isFinite(rule.deadline_sec) && rule.deadline_sec >= 0, rule.id);
+    assert.ok(rule.action && rule.action_zh && rule.wait, rule.id);
+  }
+});
+
+test('SC4 关卡 0 裁定卡 24 小时没回复 → 导演，经 BUILD 提醒 1 次', () => {
+  const rule = ruleById('g0_ruling_pending');
+  assert.equal(rule.role, 'director');
+  assert.equal(rule.deadline_sec, 24 * 3600);
+  assert.equal(rule.once, true);
+  assert.match(rule.action_zh, /BUILD/);
+
+  const req = (created) => film({ approvals: { requests: [{ gate: 'g0', version: 1, created_at: created }], decisions: [] } });
+  const at = '2026-12-16T12:00:00.000Z';
+  const fresh = computeDue({ films: [req('2026-12-15T12:00:01.000Z')] }, { ...OPTS, at });
+  assert.equal(fresh.due.length, 0, '不足 24 小时不提醒');
+  const due = computeDue({ films: [req('2026-12-15T12:00:00.000Z')] }, { ...OPTS, at });
+  assert.equal(due.due.length, 1);
+  const [a] = due.due;
+  assert.equal(a.rule, 'g0_ruling_pending');
+  assert.equal(a.role, 'director');
+  assert.equal(a.target, 'sess-director');
+  assert.equal(a.once, true);
+  assert.equal(a.upper_role, 'build');
+
+  const answered = film({
+    approvals: {
+      requests: [{ gate: 'g0', version: 1, created_at: '2026-12-10T00:00:00.000Z' }],
+      decisions: [{ gate: 'g0', version: 1, decision: 'change', budget: null }],
+    },
+  });
+  assert.equal(computeDue({ films: [answered] }, OPTS).due.length, 0, '有裁定（不论过没过）就不再催');
+});
+
+test('SC4 验片报告无效后 30 分钟没有新报告 → 导演换候选重验；有新报告就不提醒', () => {
+  const rule = ruleById('qc_report_invalid');
+  assert.equal(rule.role, 'director');
+  assert.equal(rule.deadline_sec, 30 * 60);
+  assert.equal(rule.action, 'requeue_qc');
+  assert.match(rule.action_zh, /换候选重验/);
+
+  const invalid = { shot: 'S01', attempt: 2, kind: 'video', result: 'invalid', valid: false, invalid_reason: 'CANARY_MISSED', at: '2026-12-16T11:30:00.000Z' };
+  const due = computeDue({ films: [film({ qc: [invalid] })] }, OPTS);
+  assert.deepEqual(due.due.map((a) => a.key), ['unit|qc_report_invalid|S01@v2']);
+  assert.equal(due.due[0].action, 'requeue_qc');
+
+  const notYet = computeDue({ films: [film({ qc: [{ ...invalid, at: '2026-12-16T11:30:01.000Z' }] })] }, OPTS);
+  assert.equal(notYet.due.length, 0);
+
+  const renewed = film({ qc: [invalid, { shot: 'S01', attempt: 3, kind: 'video', result: 'fail', valid: true, at: '2026-12-16T11:45:00.000Z' }] });
+  assert.equal(computeDue({ films: [renewed] }, OPTS).due.filter((a) => a.rule === 'qc_report_invalid').length, 0);
+});
+
+// ---------------------------------------------------------------- SC3：排队超时与补单
+test('SC3 已接单但排队超过 30 分钟 → 导演查同一单和素材库，动作带补单约束', () => {
+  const rule = ruleById('queue_timeout');
+  assert.equal(rule.deadline_sec, 30 * 60);
+  assert.equal(rule.role, 'director');
+  assert.equal(rule.action, 'check_same_order_and_library');
+  assert.equal(rule.action_zh, '导演查同一单和素材库');
+
+  const order = { type: 'order', order_id: 'ord-a', shot: 'S01', step: 'video', duration_sec: 5, owner: 'sess-exec', created_at: '2026-12-16T11:30:00.000Z' };
+  const due = computeDue({ films: [film({ orders: [order] })] }, OPTS);
+  const q = due.due.find((a) => a.rule === 'queue_timeout');
+  assert.ok(q, '30 分钟整到期');
+  assert.equal(q.target, 'sess-director');
+  assert.equal(q.details.order_id, 'ord-a');
+  assert.deepEqual(q.details.supersede, SUPERSEDE_POLICY);
+  assert.equal(q.details.supersede.requires_approved_budget, true);
+  assert.equal(q.details.supersede.record_field, 'supersedes');
+  assert.equal(q.details.supersede.late_original, 'store_separately');
+
+  const early = computeDue({ films: [film({ orders: [{ ...order, created_at: '2026-12-16T11:30:01.000Z' }] })] }, OPTS);
+  assert.equal(early.due.filter((a) => a.rule === 'queue_timeout').length, 0, '不足 30 分钟不算排队超时');
+
+  const started = computeDue({
+    films: [film({ orders: [order, { type: 'progress', order_id: 'ord-a', state: 'running', progress: 10, at: '2026-12-16T11:40:00.000Z' }] })],
+  }, OPTS);
+  assert.equal(started.due.filter((a) => a.rule === 'queue_timeout').length, 0, '已开始生成的单不算排队');
+
+  const local = computeDue({ films: [film({ orders: [{ ...order, step: 'render' }] })] }, OPTS);
+  assert.equal(local.due.filter((a) => a.rule === 'queue_timeout').length, 0, '本机渲染不是外部排队');
+
+  const custom = computeDue({ films: [film({ orders: [{ ...order, created_at: '2026-12-16T11:50:00.000Z' }] })] }, { ...OPTS, queueTimeoutSec: 600 });
+  assert.equal(custom.due.filter((a) => a.rule === 'queue_timeout').length, 1, '期限可调（试跑后调）');
+});
+
+test('SC3 补单动用已批件数：补单计入已用件数；记了 supersedes 的原单不再催收取和排队', () => {
+  const orders = [
+    { type: 'order', order_id: 'ord-a', shot: 'S01', step: 'video', duration_sec: 5, owner: 'sess-exec', created_at: '2026-12-16T09:00:00.000Z' },
+    { type: 'order', order_id: 'ord-b', shot: 'S01', step: 'video', duration_sec: 5, owner: 'sess-exec', supersedes: 'ord-a', created_at: '2026-12-16T11:55:00.000Z' },
+  ];
+  const decisions = [{ gate: 'g2', version: 1, decision: 'pass', budget: { images: 0, videos: 2, video_sec: 10 } }];
+  const due = computeDue({ films: [film({ orders, approvals: { requests: [], decisions } })] }, OPTS);
+  const keys = due.due.map((a) => a.key);
+  assert.ok(!keys.some((k) => k.includes('|ord-a')), `原单已被取代，不再催：${keys.join(', ')}`);
+  const budget = due.due.find((a) => a.key === 'unit|budget_80|videos@2');
+  assert.ok(budget, '补单占用已批件数：2 段都算已用');
+  assert.equal(budget.details.used, 2);
+});
+
+test('SC3 原单晚到另存：和补单同路径或同指纹 → 立即叫导演另存；不撞也提醒一次「不当同一张」', () => {
+  const base = [
+    { type: 'order', order_id: 'ord-a', shot: 'S01', step: 'video', created_at: '2026-12-16T08:00:00.000Z' },
+    { type: 'order', order_id: 'ord-b', shot: 'S01', step: 'video', supersedes: 'ord-a', created_at: '2026-12-16T08:40:00.000Z' },
+    { type: 'collect', source: 'collect', order_id: 'ord-b', shot: 'S01', step: 'video', files: [{ path: 'shots/S01/v1/clip.mp4', sha256: 'bbb' }], collected_at: '2026-12-16T08:50:00.000Z' },
+  ];
+  const lateSamePath = { type: 'collect', source: 'collect', order_id: 'ord-a', shot: 'S01', step: 'video', files: [{ path: 'shots/S01/v1/clip.mp4', sha256: 'aaa' }], collected_at: '2026-12-16T11:00:00.000Z' };
+  const lateSameSha = { ...lateSamePath, files: [{ path: 'shots/S01/v1/late/ord-a.mp4', sha256: 'bbb' }] };
+  const lateApart = { ...lateSamePath, files: [{ path: 'shots/S01/v1/late/ord-a.mp4', sha256: 'aaa' }] };
+
+  const clash = classifyLateOriginals(indexOrders([...base, lateSamePath]));
+  assert.equal(clash.length, 1);
+  assert.equal(clash[0].superseded_by, 'ord-b');
+  assert.deepEqual(clash[0].clashes, [{ path: 'shots/S01/v1/clip.mp4', kind: 'same_path' }]);
+  assert.deepEqual(classifyLateOriginals(indexOrders([...base, lateSameSha]))[0].clashes, [{ path: 'shots/S01/v1/late/ord-a.mp4', kind: 'same_sha256' }]);
+  assert.deepEqual(classifyLateOriginals(indexOrders([...base, lateApart]))[0].clashes, []);
+
+  const dueClash = computeDue({ films: [film({ orders: [...base, lateSamePath] })] }, OPTS).due.filter((a) => a.rule === 'queue_timeout');
+  assert.deepEqual(dueClash.map((a) => a.key), ['unit|queue_timeout|ord-a>late>clash']);
+  assert.equal(dueClash[0].once, false, '撞了就每轮都提醒，直到另存');
+  assert.equal(dueClash[0].details.policy, 'store_separately');
+
+  const dueApart = computeDue({ films: [film({ orders: [...base, lateApart] })] }, OPTS).due.filter((a) => a.rule === 'queue_timeout');
+  assert.deepEqual(dueApart.map((a) => a.key), ['unit|queue_timeout|ord-a>late']);
+  assert.equal(dueApart[0].once, true);
+
+  // 晚到的原单不是这一镜的片段：不因它要求验片（补单已验过）。
+  const qcPassed = [{ shot: 'S01', attempt: 1, kind: 'video', result: 'pass', valid: true, at: '2026-12-16T09:00:00.000Z' }];
+  const due = computeDue({ films: [film({ orders: [...base, lateApart], qc: qcPassed })] }, OPTS);
+  assert.equal(due.due.filter((a) => a.rule === 'qc_missing').length, 0);
+});
+
+// ---------------------------------------------------------------- 其他行
+test('回放夹具覆盖期限表的每条规则（除只在子 9 起用的以外）且目标正确', () => {
+  const m = dueByKey(computeDue(replaySnapshot(), OPTS));
+  const rulesHit = new Set([...m.values()].map((a) => a.rule));
+  for (const rule of DEADLINE_TABLE) assert.ok(rulesHit.has(rule.id), `夹具没有覆盖 ${rule.id}`);
+
+  assert.equal(m.get('fixture-3shots|image_uncollected|ord-img-1').target, 'sess-exec-a');
+  assert.equal(m.get('fixture-3shots|image_uncollected|ord-img-1').target_device, 'dev-local', '只写会话号 → 导演电脑');
+  const remote = m.get('fixture-3shots|media_uncollected|ord-vid-2|r6');
+  assert.equal(remote.target_device, 'dev-other');
+  assert.equal(remote.upper, 'sess-director');
+  assert.ok(!m.has('fixture-3shots|queue_timeout|ord-vid-2'), '已在生成（progress）的单不算排队');
+  assert.equal(m.get('fixture-3shots|qc_missing|S01@2026-12-16T11:30:00.000Z').role, 'producer');
+  assert.equal(m.get('fixture-3shots|acceptance_pending|delivery-v1').role, 'build');
+  assert.equal(m.get('fixture-3shots|acceptance_pending|delivery-v1').target, 'sess-build');
+  assert.equal(m.get('fixture-done|assemble_due|master@2026-12-16T10:00:00.000Z').target_device, 'dev-local');
+  assert.ok(!m.has('fixture-3shots|gate_pending|g2-v1'), '不足 24 小时的关卡请求不催');
+  assert.ok(!m.has('fixture-3shots|gate_pending|g1-v1'), '有批准的关卡不催');
+});
+
+test('视频收取每 20 分钟再提醒一次（key 换轮次），出图只提醒一档', () => {
+  const order = { type: 'order', order_id: 'ord-v', shot: 'S01', step: 'video', owner: 'sess-exec', created_at: '2026-12-16T11:40:00.000Z' };
+  const at = (iso) => computeDue({ films: [film({ orders: [order] })] }, { ...OPTS, at: iso }).due.filter((a) => a.rule === 'media_uncollected').map((a) => a.key);
+  assert.deepEqual(at('2026-12-16T11:59:59.000Z'), []);
+  assert.deepEqual(at('2026-12-16T12:00:00.000Z'), ['unit|media_uncollected|ord-v|r0']);
+  assert.deepEqual(at('2026-12-16T12:19:59.000Z'), ['unit|media_uncollected|ord-v|r0']);
+  assert.deepEqual(at('2026-12-16T12:20:00.000Z'), ['unit|media_uncollected|ord-v|r1']);
+});
+
+test('收取、失败后不再催；没写执行会话的单回落到导演并标 NO_OWNER_SESSION', () => {
+  const order = { type: 'order', order_id: 'ord-i', shot: 'S01', step: 'keyframe', created_at: '2026-12-16T11:00:00.000Z' };
+  const due = computeDue({ films: [film({ orders: [order] })] }, OPTS).due.find((a) => a.rule === 'image_uncollected');
+  assert.equal(due.role, 'director');
+  assert.equal(due.target, 'sess-director');
+  assert.equal(due.fallback, 'NO_OWNER_SESSION');
+  const collected = [order, { type: 'collect', source: 'collect', order_id: 'ord-i', shot: 'S01', step: 'keyframe', files: [], collected_at: '2026-12-16T11:05:00.000Z' }];
+  assert.equal(computeDue({ films: [film({ orders: collected })] }, OPTS).due.length, 0);
+  const failed = [order, { type: 'fail', order_id: 'ord-i', reason: 'x', failed_at: '2026-12-16T11:05:00.000Z' }];
+  assert.equal(computeDue({ films: [film({ orders: failed })] }, OPTS).due.length, 0);
+});
+
+test('导演电脑未知时只写会话号的目标 target_device 为 null（tick 会当成不是本机）', () => {
+  const due = computeDue({ films: [film({ disk_free_gb: 1 })] }, { ...OPTS, directorDevice: null });
+  assert.equal(due.due.length, 1);
+  assert.equal(due.due[0].target, 'sess-director');
+  assert.equal(due.due[0].target_device, null);
+});
+
+// ---------------------------------------------------------------- 读片子目录
+test('从片子目录采集快照：读 film.json、shots.json、orders.jsonl、qc/、approvals/、acceptance/，只读不写', () => {
+  const dir = join(FIX, 'films', 'fixture-disk');
+  const listing = () => readdirSync(dir, { recursive: true }).sort().map((p) => `${p}:${statSync(join(dir, p)).mtimeMs}`);
+  const before = listing();
+  const snap = collectFilmSnapshot(dir, { diskFreeGb: () => 321.04 });
+  assert.deepEqual(listing(), before, '采集不改任何文件');
+  assert.equal(snap.codename, 'fixture-disk');
+  assert.equal(snap.status, 'active');
+  assert.equal(snap.disk_free_gb, 321);
+  assert.equal(snap.orders.length, 2);
+  assert.deepEqual(snap.qc, [{ shot: 'S01', attempt: 1, kind: 'keyframe', result: 'pass', valid: true, invalid_reason: null, at: '2026-12-16T10:00:00.000Z' }]);
+  assert.deepEqual(snap.approvals.requests.map((r) => `${r.gate}-v${r.version}`), ['g0-v1', 'g1-v1']);
+  assert.deepEqual(snap.approvals.decisions, [{ gate: 'g1', version: 1, decision: 'pass', budget: { images: 10, videos: 2, video_sec: 10 } }]);
+  assert.deepEqual(snap.acceptance, { requests: [{ name: 'delivery-v1', created_at: '2026-12-16T11:50:00.000Z' }], results: [] });
+  assert.equal(snap.master, null);
+
+  const due = computeDue({ films: [snap] }, OPTS);
+  assert.deepEqual(due.due.map((a) => a.key), [
+    'fixture-disk|g0_ruling_pending|g0-v1',
+    'fixture-disk|image_uncollected|ord-1',
+    'fixture-disk|media_uncollected|ord-2|r0',
+    'fixture-disk|queue_timeout|ord-1',
+    'fixture-disk|queue_timeout|ord-2',
+  ]);
+});
+
+test('CLI 读片子根目录；坏的 orders.jsonl 判失败（退出码 1），不输出半截结果', () => {
+  const ok = runCli(['--films-root', join(FIX, 'films'), '--at', AT, '--director-device', 'dev-local']);
+  assert.equal(ok.status, 0, ok.stderr);
+  const parsed = JSON.parse(ok.stdout);
+  assert.deepEqual(parsed.films, ['fixture-disk']);
+  assert.ok(parsed.due.some((a) => a.key === 'fixture-disk|g0_ruling_pending|g0-v1'));
+
+  const missing = runCli(['--at', AT]);
+  assert.equal(missing.status, 1);
+  assert.equal(missing.stdout, '');
+  assert.match(missing.stderr, /NO_FILMS_ROOT/);
+
+  const bad = runCli(['--replay', join(FIX, 'does-not-exist.json'), '--at', AT]);
+  assert.equal(bad.status, 1);
+  assert.equal(bad.stdout, '');
+
+  const tmp = mkdtempSync(join(tmpdir(), 'vs-reconcile-'));
+  try {
+    cpSync(join(FIX, 'films', 'fixture-disk'), join(tmp, 'broken'), { recursive: true });
+    writeFileSync(join(tmp, 'broken', 'orders.jsonl'), '{"type":"order","order_id":"x"\n');
+    const broken = runCli(['--films-root', tmp, '--at', AT, '--director-device', 'dev-local']);
+    assert.equal(broken.status, 1);
+    assert.equal(broken.stdout, '');
+    assert.match(broken.stderr, /BAD_JSON/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

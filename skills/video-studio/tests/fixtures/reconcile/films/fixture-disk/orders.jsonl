@@ -1,0 +1,2 @@
+{"type":"order","order_id":"ord-1","shot":"S01","step":"keyframe","owner":"sess-exec-a","created_at":"2026-12-16T11:00:00.000Z"}
+{"type":"order","order_id":"ord-2","shot":"S02","step":"video","duration_sec":5,"owner":"dev-other::sess-exec-remote","created_at":"2026-12-16T11:30:00.000Z"}
