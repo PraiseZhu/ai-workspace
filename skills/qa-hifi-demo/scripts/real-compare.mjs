@@ -14,7 +14,7 @@
 // 结果里只出现清单点名的部件名，不抄界面结构 JSON 里的其他字段，也不写输入文件的路径。
 // 格式说明见 ../references/real-compare.md。
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
@@ -556,8 +556,25 @@ export function renderHtml(result) {
 
 // ─────────────────────────── 主流程 ───────────────────────────
 
-function prepareOutDir(realDir) {
-  if (!existsSync(realDir)) return null;
+/**
+ * 写产物前检查输出位置。返回 null 表示可以写，否则返回问题文案（调用方退出码 2、不写任何东西）。
+ * real/ 用 lstat 看本身：软链（指向哪里、断没断都一样）、普通文件一律拒，免得写穿 --out 或崩溃。
+ */
+function prepareOutDir(outDir, realDir) {
+  try {
+    if (!statSync(outDir).isDirectory()) return `--out 不是目录：${outDir}`;
+  } catch (err) {
+    if (err.code !== 'ENOENT') return `--out 读不了（${err.code}）：${outDir}`;
+  }
+  let st;
+  try {
+    st = lstatSync(realDir);
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    return `输出目录 real/ 读不了（${err.code}）：${realDir}`;
+  }
+  if (st.isSymbolicLink()) return `输出目录 real/ 是软链，不往里写：${realDir}`;
+  if (!st.isDirectory()) return `输出目录 real/ 已存在但不是目录：${realDir}`;
   const names = readdirSync(realDir);
   if (names.length === 0) return null;
   const resultFile = join(realDir, 'result.json');
@@ -586,7 +603,7 @@ export function runRealCompare({ manifestPath, outDir }) {
   }
   if (problems.length) return { code: 2, problems };
   const realDir = join(outDir, 'real');
-  const dirProblem = prepareOutDir(realDir);
+  const dirProblem = prepareOutDir(outDir, realDir);
   if (dirProblem) return { code: 2, problems: [dirProblem] };
 
   const summary = {
