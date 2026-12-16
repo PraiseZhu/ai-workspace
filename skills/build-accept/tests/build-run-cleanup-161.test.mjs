@@ -82,15 +82,15 @@ test('#161 SC2 isPreMergeEligible 与 accept.mjs 的 preMergeScope.eligible 在 
     },
     {
       label: 'BUILD run 且章程没开 auto_request 的 PraiseZhu PR',
-      repo: 'PraiseZhu/project-skills',
-      pr: { base: { ref: 'main' }, body: '任务 issue：PraiseZhu/project-skills#101', user: { login: 'PraiseZhu' } },
+      repo: 'PraiseZhu/ai-workspace',
+      pr: { base: { ref: 'main' }, body: '任务 issue：PraiseZhu/ai-workspace#101', user: { login: 'PraiseZhu' } },
       charter: mkCharter({ merge: { auto_request: false, bases: ['main'] } }),
       expected: true,
     },
     {
       label: 'BUILD run 且章程开了 auto_request 的 PraiseZhu PR',
-      repo: 'PraiseZhu/project-skills',
-      pr: { base: { ref: 'main' }, body: '任务 issue：PraiseZhu/project-skills#101', user: { login: 'PraiseZhu' } },
+      repo: 'PraiseZhu/ai-workspace',
+      pr: { base: { ref: 'main' }, body: '任务 issue：PraiseZhu/ai-workspace#101', user: { login: 'PraiseZhu' } },
       charter: mkCharter({ merge: { auto_request: true, bases: ['main'] } }),
       expected: false,
     },
@@ -104,8 +104,8 @@ test('#161 SC2 isPreMergeEligible 与 accept.mjs 的 preMergeScope.eligible 在 
     // 边界回归：base 不在 merge.bases 的 PraiseZhu PR、xindong/mivo-canvas、非 BUILD run 的排除仓
     {
       label: 'BUILD run 且 base 不在 merge.bases 的 PraiseZhu PR',
-      repo: 'PraiseZhu/project-skills',
-      pr: { base: { ref: 'release' }, body: '任务 issue：PraiseZhu/project-skills#101', user: { login: 'PraiseZhu' } },
+      repo: 'PraiseZhu/ai-workspace',
+      pr: { base: { ref: 'release' }, body: '任务 issue：PraiseZhu/ai-workspace#101', user: { login: 'PraiseZhu' } },
       charter: mkCharter({ merge: { auto_request: true, bases: ['main'] } }),
       expected: true,
     },
@@ -151,18 +151,18 @@ test('#161 SC2 isPreMergeEligible 与 accept.mjs 的 preMergeScope.eligible 在 
     ],
     'api repos/xindong/xdmaker/issues/51/comments?per_page=100&page=1': [],
 
-    'api repos/PraiseZhu/project-skills/issues/20': { number: 20, state: 'open', title: '手合 PraiseZhu 项', body: '## 验收标准\n- [ ] SC1。验证：unit\n' },
-    'api repos/PraiseZhu/project-skills/issues/20/sub_issues?per_page=100': [],
-    'api repos/PraiseZhu/project-skills/issues/20/comments?per_page=100&page=1': [readyEvent('PraiseZhu/project-skills#20', 61)],
-    'api repos/PraiseZhu/project-skills/issues/21': { number: 21, state: 'open', title: '自合 PraiseZhu 项', body: '## 验收标准\n- [ ] SC1。验证：unit\n' },
-    'api repos/PraiseZhu/project-skills/issues/21/sub_issues?per_page=100': [],
-    'api repos/PraiseZhu/project-skills/issues/21/comments?per_page=100&page=1': [readyEvent('PraiseZhu/project-skills#21', 62)],
-    'api repos/PraiseZhu/project-skills/pulls?state=open&per_page=100&page=1': [
-      { number: 61, draft: false, base: { ref: 'main' }, head: { sha: HEAD }, user: { login: 'PraiseZhu' }, body: '任务 issue：PraiseZhu/project-skills#20' },
-      { number: 62, draft: false, base: { ref: 'main' }, head: { sha: HEAD }, user: { login: 'PraiseZhu' }, body: '任务 issue：PraiseZhu/project-skills#21' },
+    'api repos/PraiseZhu/ai-workspace/issues/20': { number: 20, state: 'open', title: '手合 PraiseZhu 项', body: '## 验收标准\n- [ ] SC1。验证：unit\n' },
+    'api repos/PraiseZhu/ai-workspace/issues/20/sub_issues?per_page=100': [],
+    'api repos/PraiseZhu/ai-workspace/issues/20/comments?per_page=100&page=1': [readyEvent('PraiseZhu/ai-workspace#20', 61)],
+    'api repos/PraiseZhu/ai-workspace/issues/21': { number: 21, state: 'open', title: '自合 PraiseZhu 项', body: '## 验收标准\n- [ ] SC1。验证：unit\n' },
+    'api repos/PraiseZhu/ai-workspace/issues/21/sub_issues?per_page=100': [],
+    'api repos/PraiseZhu/ai-workspace/issues/21/comments?per_page=100&page=1': [readyEvent('PraiseZhu/ai-workspace#21', 62)],
+    'api repos/PraiseZhu/ai-workspace/pulls?state=open&per_page=100&page=1': [
+      { number: 61, draft: false, base: { ref: 'main' }, head: { sha: HEAD }, user: { login: 'PraiseZhu' }, body: '任务 issue：PraiseZhu/ai-workspace#20' },
+      { number: 62, draft: false, base: { ref: 'main' }, head: { sha: HEAD }, user: { login: 'PraiseZhu' }, body: '任务 issue：PraiseZhu/ai-workspace#21' },
     ],
-    'api repos/PraiseZhu/project-skills/issues/61/comments?per_page=100&page=1': [],
-    'api repos/PraiseZhu/project-skills/issues/62/comments?per_page=100&page=1': [],
+    'api repos/PraiseZhu/ai-workspace/issues/61/comments?per_page=100&page=1': [],
+    'api repos/PraiseZhu/ai-workspace/issues/62/comments?per_page=100&page=1': [],
   };
   const gh = (args) => {
     const key = args.join(' ');
@@ -173,8 +173,8 @@ test('#161 SC2 isPreMergeEligible 与 accept.mjs 的 preMergeScope.eligible 在 
     ghForOwner: () => gh,
     activeRoots: [
       { ref: 'xindong/xdmaker#10', charter: mkCharter() },
-      { ref: 'PraiseZhu/project-skills#20', charter: mkCharter({ merge: { auto_request: false, bases: ['main'] } }) },
-      { ref: 'PraiseZhu/project-skills#21', charter: mkCharter({ merge: { auto_request: true, bases: ['main'] } }) },
+      { ref: 'PraiseZhu/ai-workspace#20', charter: mkCharter({ merge: { auto_request: false, bases: ['main'] } }) },
+      { ref: 'PraiseZhu/ai-workspace#21', charter: mkCharter({ merge: { auto_request: true, bases: ['main'] } }) },
     ],
   });
   assert.equal(snap.ok, true);
@@ -184,7 +184,7 @@ test('#161 SC2 isPreMergeEligible 与 accept.mjs 的 preMergeScope.eligible 在 
 
 test('#163 direct 章程下阀门⑥不计入合并前验收子 PR', () => {
   const direct = mkCharter({ mode: 'direct' });
-  for (const repo of ['PraiseZhu/project-skills', 'xindong/cindy-mivo-plugin', 'xindong/example']) {
+  for (const repo of ['PraiseZhu/ai-workspace', 'xindong/cindy-mivo-plugin', 'xindong/example']) {
     assert.equal(isPreMergeEligible(repo, 201, { base: { ref: 'main' }, body: '合并顺序：无' }, direct), true, repo);
   }
 });
@@ -195,21 +195,21 @@ test('#163 direct 最新 prereview 失败时阀门⑥与 accept.mjs 同步拒绝
     id,
     user: { login: 'PraiseZhu' },
     created_at: at,
-    body: `批准执行预审 PraiseZhu/project-skills#10 PR #51（head ${HEAD}）\n${note}\n<!-- approve-exec:event v1 ${JSON.stringify({
-      type: 'prereview', ref: 'PraiseZhu/project-skills#10', pr: 51, head: HEAD, at, note,
+    body: `批准执行预审 PraiseZhu/ai-workspace#10 PR #51（head ${HEAD}）\n${note}\n<!-- approve-exec:event v1 ${JSON.stringify({
+      type: 'prereview', ref: 'PraiseZhu/ai-workspace#10', pr: 51, head: HEAD, at, note,
     })} -->`,
   });
   const fixtures = {
-    'api repos/PraiseZhu/project-skills/issues/10': { number: 10, state: 'open', title: '独立项', body: '## 验收标准\n- [ ] SC1。验证：unit\n' },
-    'api repos/PraiseZhu/project-skills/issues/10/sub_issues?per_page=100': [],
-    'api repos/PraiseZhu/project-skills/issues/10/comments?per_page=100&page=1': [
+    'api repos/PraiseZhu/ai-workspace/issues/10': { number: 10, state: 'open', title: '独立项', body: '## 验收标准\n- [ ] SC1。验证：unit\n' },
+    'api repos/PraiseZhu/ai-workspace/issues/10/sub_issues?per_page=100': [],
+    'api repos/PraiseZhu/ai-workspace/issues/10/comments?per_page=100&page=1': [
       pass(1, '审查通过；e2e 通过', '2026-12-12T12:00:00Z'),
       pass(2, '审查失败；e2e 失败', '2026-12-12T12:05:00Z'),
     ],
-    'api repos/PraiseZhu/project-skills/pulls?state=open&per_page=100&page=1': [
-      { number: 51, draft: false, base: { ref: 'main' }, head: { sha: HEAD }, user: { login: 'PraiseZhu' }, body: '任务 issue：PraiseZhu/project-skills#10' },
+    'api repos/PraiseZhu/ai-workspace/pulls?state=open&per_page=100&page=1': [
+      { number: 51, draft: false, base: { ref: 'main' }, head: { sha: HEAD }, user: { login: 'PraiseZhu' }, body: '任务 issue：PraiseZhu/ai-workspace#10' },
     ],
-    'api repos/PraiseZhu/project-skills/issues/51/comments?per_page=100&page=1': [],
+    'api repos/PraiseZhu/ai-workspace/issues/51/comments?per_page=100&page=1': [],
   };
   const gh = (args) => {
     const key = args.join(' ');
@@ -219,7 +219,7 @@ test('#163 direct 最新 prereview 失败时阀门⑥与 accept.mjs 同步拒绝
   gh.__login = 'PraiseZhu';
   const snap = collectBuildPendingAccept({
     ghForOwner: () => gh,
-    activeRoots: [{ ref: 'PraiseZhu/project-skills#10', charter: direct }],
+    activeRoots: [{ ref: 'PraiseZhu/ai-workspace#10', charter: direct }],
   });
   assert.equal(snap.ok, true);
   assert.deepEqual(snap.pendingPremergePrs, []);
@@ -227,7 +227,7 @@ test('#163 direct 最新 prereview 失败时阀门⑥与 accept.mjs 同步拒绝
 });
 
 test('#161 SC3 scan：BUILD 开出的独立 issue（含开着与 Closes 自动关闭）进候选；无章程/无 acceptor_session/未交接/PR未合/已验收均不进；[总] issue 行为不变', () => {
-  const repo = 'PraiseZhu/project-skills';
+  const repo = 'PraiseZhu/ai-workspace';
   const repoUrl = `https://api.github.com/repos/${repo}`;
   const buildCharterComment = (id) => ({
     id,
@@ -344,13 +344,13 @@ test('#161 SC3 scan：BUILD 开出的独立 issue（含开着与 Closes 自动�
           : list.filter((e) => e.item.state === 'open').map((e) => e.item);
         return { items: structuredClone(filtered), total_count: filtered.length, incomplete_results: false };
       }
-      const prMatch = /^repos\/PraiseZhu\/project-skills\/pulls\/(\d+)$/.exec(path);
+      const prMatch = /^repos\/PraiseZhu\/ai-workspace\/pulls\/(\d+)$/.exec(path);
       if (prMatch) {
         const entry = [...issues.values()].find((e) => e.pr?.number === Number(prMatch[1]));
         assert.ok(entry, `unexpected PR ${path}`);
         return structuredClone(entry.pr);
       }
-      const timelineMatch = /^repos\/PraiseZhu\/project-skills\/issues\/(\d+)\/timeline\?/.exec(path);
+      const timelineMatch = /^repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)\/timeline\?/.exec(path);
       if (timelineMatch) {
         const entry = issues.get(Number(timelineMatch[1]));
         if (!entry?.pr) return [];
@@ -359,7 +359,7 @@ test('#161 SC3 scan：BUILD 开出的独立 issue（含开着与 Closes 自动�
           source: { issue: { body: entry.pr.body, pull_request: { url: `https://api.github.com/repos/${repo}/pulls/${entry.pr.number}` } } },
         }];
       }
-      const numMatch = /^repos\/PraiseZhu\/project-skills\/issues\/(\d+)/.exec(path);
+      const numMatch = /^repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)/.exec(path);
       assert.ok(numMatch, `unexpected path ${path}`);
       const entry = issues.get(Number(numMatch[1]));
       if (path.endsWith('/sub_issues?per_page=100')) return structuredClone(entry.subIssues);

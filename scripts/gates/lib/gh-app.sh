@@ -18,7 +18,7 @@ gh_app_find() {
   for candidate in \
     "$home/.claude/skills/approve-exec/scripts/bin/gh-app" \
     "$home/.agents/skills/approve-exec/scripts/bin/gh-app" \
-    "$home/AI-Agent/Claude/projects/Project Skills/skills/approve-exec/scripts/bin/gh-app"
+    "$home/AI-Agent/Claude/projects/Project ClaudeHome/skills/approve-exec/scripts/bin/gh-app"
   do
     if [ -f "$candidate" ] && [ -x "$candidate" ]; then
       printf '%s\n' "$candidate"

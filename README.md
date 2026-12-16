@@ -13,7 +13,8 @@
 | **1. 全局共用规则** | `global-rules/{CLAUDE,claude-AGENTS,codex-AGENTS,pi-AGENTS,antigravity-AGENTS,devin-AGENTS,task-issue-detail,fleet-topology,testing-standard}.md` | 本仓 Git 权威管理，`apply-harness-live.mjs` 装配到 5 台设备（含 `~/.gemini/config/AGENTS.md` 与 `GEMINI.md` 指针）；`codex-AGENTS.md` 不手写，由 `node sync/build-codex-agents.mjs --write` 把 `codex/codex-only.md`、`CLAUDE.md` 和 `claude/rules/*.md` 拼成 |
 | **2. 工作区顶层骨架** | `workspace-skeleton/`（`AI-Agent`、`Claude`、`Codex`、`Antigravity` 的说明与白名单） | 本仓 Git 权威管理，自动对齐 5 台设备 |
 | **3. 四个隐藏目录的个人习惯** | `~/.claude/{rules,rules-lib,hooks,scripts,agents,commands,templates}` + 参数化共享配置（`claude/settings.shared.json`、`codex/config.shared.json`、`pi/settings.shared.json`、`gemini/`） | 本仓 Git 权威管理，`apply-harness-live.mjs` 按 macOS / Windows 路径自适应无损合并 |
-| **4. 全部个人技能** | 共享技能 + Codex 技能（独立私有仓 `PraiseZhu/project-skills`） | 各台 Mac 自动 `git pull --ff-only`，Windows 自动推送增量 `git bundle`，零复制软链挂载 |
+| **4. 全部个人技能** | 本仓 `skills/`、`codex-skills/`；`review-pr` 从公开的 `PraiseZhu/Review-PR` 克隆（`Claude/capabilities/source/Review-pr`）安装 | `apply-harness-live.mjs` 在 `Claude/capabilities/source/skills/installed/` 逐个技能建软链（本仓技能 + review-pr + 本机自装的技能），`claude-active` 指向它；Review-PR 克隆读不到时保留该机现有 review-pr 并在同步报告里写明；`--skills-source legacy` 可整体切回旧技能仓检出 |
+| **4b. 本机配置（真实值）** | `~/.config/ai-workspace/local-values.json`：设备编号、内部域名等运行时要读、但不进任何仓的值（权限 600） | 主份只在 `m4-pro`；`sync-fleet.mjs` 每轮按键合并到其余 4 台：只补缺的键，不覆盖已有非空值、不删键；主份缺失时不写任何文件并告警 |
 | **5. 独立 Git 工程仓** | `Claude/projects/Project *`、`Antigravity/projects/Project *`、工具仓 | 仅对**干净的默认分支（`main`）**自动 `ff-only` 拉齐；有未提交改动或切在开发分支的工程**原样保留、绝不覆盖** |
 | **6. 非 Git 治理文档与笔记** | `Codex/{plans,reviews,references,history,templates,ai-infra}`、`Antigravity/{workflows,tasks,.agents}`、4 台 Mac 的 `Obsidian` 笔记库 | 「工作台同步管家」三段式（采集 → SHA-256 指纹去重与对账 → 增量分发）双向同步，带 180 天删除墓碑与冲突双版本留档 |
 | **🚫 绝不同步（仅留本机）** | 各机密钥/Token（`.credentials.json`、`auth.json`、`agent-secrets` 密码箱只在 `m4-pro`、其他设备远程取用、`.ssh` 私钥、`.env`）、本机历史会话与数据库（`sessions/`、`*.jsonl`、`*.sqlite*`）、依赖与构建产物（`node_modules/`、`.venv/`、`dist/`、`.worktrees/`、`_tmp/`） | 硬编码黑名单隔离，永不读取、不上传、不跨机覆盖 |
@@ -31,6 +32,8 @@ Project ClaudeHome/
 ├── pi/                         # ~/.pi/agent 共享配置（settings.shared.json）
 ├── gemini/                     # ~/.gemini/config 共享配置与跨平台技能挂载模板
 ├── skills/                     # 共享技能源码（清理后并入本仓，运行时真实值从 ~/.config/ai-workspace/local-values.json 读取）
+│                               # 迁移说明：原技能仓 PraiseZhu/project-skills 2026-12 并入本仓后只读归档；
+│                               # 文中「原技能仓 #N」指它的 issue / PR 编号（PraiseZhu/ai-workspace#242）
 ├── codex-skills/               # Codex 端技能源码
 └── sync/
     ├── apply-harness-live.mjs  # 本机幂等装配脚本（支持 macOS 与 Windows，无损合并配置）

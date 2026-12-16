@@ -15,7 +15,7 @@ test('#192 SC1 collect-prs 对 PraiseZhu、xindong 走 PraiseTriage，makecindy/
   const spawn = (bin, args, opts) => {
     seen.push({ bin, args, env: opts.env });
     if (args.includes('--owner=PraiseZhu')) {
-      return { status: 0, stdout: JSON.stringify([{ number: 1, title: 'ps', repository: { nameWithOwner: 'PraiseZhu/project-skills' }, state: 'MERGED', url: 'https://github.com/PraiseZhu/project-skills/pull/1', createdAt: '2026-12-08T01:00:00Z' }]) };
+      return { status: 0, stdout: JSON.stringify([{ number: 1, title: 'ps', repository: { nameWithOwner: 'PraiseZhu/ai-workspace' }, state: 'MERGED', url: 'https://github.com/PraiseZhu/ai-workspace/pull/1', createdAt: '2026-12-08T01:00:00Z' }]) };
     }
     if (args.includes('--owner=xindong')) {
       return { status: 0, stdout: JSON.stringify([{ number: 2, title: 'mivo', repository: { nameWithOwner: 'xindong/mivo-canvas-plugin' }, state: 'MERGED', url: 'https://github.com/xindong/mivo-canvas-plugin/pull/2', createdAt: '2026-12-09T01:00:00Z' }]) };
@@ -61,7 +61,7 @@ test('#192 SC1 collect-prs 对 PraiseZhu、xindong 走 PraiseTriage，makecindy/
   assert.deepEqual(fallbackLines, ['personal_fallback: makecindy']);
 
   // 单次 ghSearch 传 repo 也支持
-  const single = ghSearch('2026-12-07..2026-12-13', { repo: 'PraiseZhu/project-skills', spawn, env: { PATH: process.env.PATH }, getToken });
+  const single = ghSearch('2026-12-07..2026-12-13', { repo: 'PraiseZhu/ai-workspace', spawn, env: { PATH: process.env.PATH }, getToken });
   assert.equal(single.length, 1);
   assert.equal(seen[3].env.GH_APP, 'PraiseTriage');
   assert.equal(seen[3].env.GH_TOKEN, 'PraiseTriage-PraiseZhu-token');
@@ -73,7 +73,7 @@ test('#192 预审回归：默认周报不漏第四仓主与未装仓，且重叠
   const spawn = (bin, args, opts) => {
     seen.push({ args, env: opts.env });
     if (args.includes('--owner=PraiseZhu')) {
-      return { status: 0, stdout: JSON.stringify([{ number: 1, title: 'p1', repository: { nameWithOwner: 'PraiseZhu/project-skills' }, state: 'MERGED', url: 'https://github.com/PraiseZhu/project-skills/pull/1', createdAt: '2026-12-08T01:00:00Z' }]) };
+      return { status: 0, stdout: JSON.stringify([{ number: 1, title: 'p1', repository: { nameWithOwner: 'PraiseZhu/ai-workspace' }, state: 'MERGED', url: 'https://github.com/PraiseZhu/ai-workspace/pull/1', createdAt: '2026-12-08T01:00:00Z' }]) };
     }
     if (args.includes('--owner=xindong')) {
       return { status: 0, stdout: JSON.stringify([{ number: 2, title: 'x1', repository: { nameWithOwner: 'xindong/mivo-canvas-plugin' }, state: 'MERGED', url: 'https://github.com/xindong/mivo-canvas-plugin/pull/2', createdAt: '2026-12-09T01:00:00Z' }]) };
@@ -104,7 +104,7 @@ test('#192 预审回归：默认周报不漏第四仓主与未装仓，且重叠
     process.stderr.write = origWrite;
   }
   assert.deepEqual(live.rows.map((r) => r.repository.nameWithOwner), [
-    'PraiseZhu/project-skills',
+    'PraiseZhu/ai-workspace',
     'xindong/mivo-canvas-plugin',
     'makecindy/cindy',
     'makecindy/cindy',
@@ -126,17 +126,17 @@ test('#192 预审回归：默认周报不漏第四仓主与未装仓，且重叠
   const page1 = Array.from({ length: 100 }, (_, i) => ({
     number: i + 1,
     title: `pr-${i + 1}`,
-    repository: { nameWithOwner: 'PraiseZhu/project-skills' },
+    repository: { nameWithOwner: 'PraiseZhu/ai-workspace' },
     state: 'MERGED',
-    url: `https://github.com/PraiseZhu/project-skills/pull/${i + 1}`,
+    url: `https://github.com/PraiseZhu/ai-workspace/pull/${i + 1}`,
     createdAt: i < 50 ? '2026-12-08T01:00:00Z' : '2026-12-09T01:00:00Z',
   }));
   const page2 = [{
     number: 101,
     title: 'pr-101',
-    repository: { nameWithOwner: 'PraiseZhu/project-skills' },
+    repository: { nameWithOwner: 'PraiseZhu/ai-workspace' },
     state: 'MERGED',
-    url: 'https://github.com/PraiseZhu/project-skills/pull/101',
+    url: 'https://github.com/PraiseZhu/ai-workspace/pull/101',
     createdAt: '2026-12-10T01:00:00Z',
   }];
   const overlapSpawn = (bin, args) => {
@@ -146,7 +146,7 @@ test('#192 预审回归：默认周报不漏第四仓主与未装仓，且重叠
   };
   const overlap = collectLive(
     { start: '2026-12-07T00:00:00.000Z', end: '2026-12-14T00:00:00.000Z' },
-    { owners: ['PraiseZhu', 'PraiseZhu/project-skills'], spawn: overlapSpawn, env: { PATH: process.env.PATH }, getToken },
+    { owners: ['PraiseZhu', 'PraiseZhu/ai-workspace'], spawn: overlapSpawn, env: { PATH: process.env.PATH }, getToken },
   );
   assert.equal(overlap.rows.length, 101);
 });

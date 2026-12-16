@@ -13,10 +13,10 @@
 - 项目清单以 `ls projects/` 为准；技术栈和关键命令看各项目自己的 `CLAUDE.md` / `AGENTS.md`（`VERSIONING.md` 以仓内约定为准，明确不设的仓不要补）。
 - 几条容易踩错的：
   - 迁移后，Mivo 插件的日常源码在 `Project Cindy-Mivo-Plugin`。老仓的未结 PR 按共用规则收尾；`Project MivoCanvas` 是跟随仓，日常不改。
-  - `Project Skills` 是个人全部技能的唯一私有总仓（`PraiseZhu/project-skills`）。`capabilities/source/skills/claude-active` 直接软链指向 `projects/Project Skills/skills`（`~/.claude/skills` 同源指向此处，单源无双份）。
+  - 个人全部技能在工作台仓 `Project ClaudeHome` 的 `skills/`、`codex-skills/`（PraiseZhu/ai-workspace#240 并入）；review-pr 从 `capabilities/source/Review-pr`（`PraiseZhu/Review-PR` 克隆）安装。`capabilities/source/skills/claude-active` 指向 `installed/`，里面逐个技能软链到这些来源（`~/.claude/skills` 同源指向此处，单源无双份）。原技能仓 `Project Skills`（`PraiseZhu/project-skills`）已只读归档，不再改。
   - `Project ClaudeHome` 是个人跨设备习惯、全局规则、工作区骨架与四大 Harness（Claude / Codex / Pi / Antigravity）共享配置的唯一私有总仓（`PraiseZhu/ai-workspace`）。Syncthing 与旧 `com.claude.skill-rule-backup` LaunchAgent 已于 2026-11-22 退役卸载，统一由 `m4-pro` 上的 Cindy 伙伴「工作台同步管家」完成五机（`m1-max` / `m2-air` / `m4-pro` / `m3max` / `praise-playstation`）同步与对齐。
   - `Project MivoSentry` 只发现不修改。
-  - `capabilities/source/tools/workday/` 保留 SOD/EOD 脚本仓，`workday-sod`／`workday-eod` skill 已移出 claude-active、不可调用。`worktree-patrol` 在 `capabilities/source/tools/worktree-patrol/`。
+  - `capabilities/source/tools/workday/` 保留 SOD/EOD 脚本仓，`workday-sod`／`workday-eod` skill 已移出 claude-active、不可调用。扫地僧在工作台仓 `projects/Project ClaudeHome/tools/lethe/`（PraiseZhu/ai-workspace#241 并入）。
   - `reference/` 与 `archive/` 只读，不在里面运行构建。归档记录见 `archive/projects/`；已归档的 submit-pr / pr-autopilot 在 `archive/projects/pr-autopilot*`，Mini 的 `~/pr-autopilot-runtime/state` 由 approve-exec 盯梢占用，不要清。
 
 ## 1. 顶层目录（严格 allowlist）
@@ -52,7 +52,7 @@
 |----------|--------|
 | 活跃项目源码 | `projects/Project <Name>/` |
 | 参考-only 项目 / 归档项目 | `reference/projects/` / `archive/projects/` |
-| Skill 唯一真源（`~/.claude/skills` → `claude-active` → 本目录） | `projects/Project Skills/skills/<name>/` |
+| Skill 唯一真源（`~/.claude/skills` → `claude-active` → `installed/<name>` → 本目录） | `projects/Project ClaudeHome/skills/<name>/`（review-pr 在 `capabilities/source/Review-pr/review-pr/`） |
 | Agent / Command / Hook / Script / Rule 源 | `capabilities/source/<type>/` |
 | MCP server / config 源 | `capabilities/source/mcp{,-configs,-servers}/` |
 | 模板 | `capabilities/source/templates/` |
@@ -76,14 +76,14 @@
 
 | 机制 | 行为 | 注意 |
 |------|------|------|
-| `m4-pro` Cindy 伙伴「工作台同步管家」（每日 06:30 / 18:30） | 三段式（采集 → 对账与备份 → 分发）同步全部 5 台个人设备（4 台 Mac + Windows PC，不含 Linux 网关）：对齐 `Project ClaudeHome` / `Project Skills` 与所有干净 `main` 工程仓（`ff-only`）、同步非 Git 治理文档与 4 台 Mac 的 `Obsidian` 笔记库、无损装配四个 Harness 隐藏目录配置（保留各机本地密钥与会话不动） | 单机 5 秒连不通即跳过不卡死；脏工作树绝不覆盖；带 SHA-256 去重、180 天删除墓碑与防误删安全闸 |
+| `m4-pro` Cindy 伙伴「工作台同步管家」（每日 06:30 / 18:30） | 三段式（采集 → 对账与备份 → 分发）同步全部 5 台个人设备（4 台 Mac + Windows PC，不含 Linux 网关）：对齐 `Project ClaudeHome`、`Review-pr` 与所有干净 `main` 工程仓（`ff-only`）、把 `m4-pro` 的本机配置主份按键合并到各机、同步非 Git 治理文档与 4 台 Mac 的 `Obsidian` 笔记库、无损装配四个 Harness 隐藏目录配置（保留各机本地密钥与会话不动） | 单机 5 秒连不通即跳过不卡死；脏工作树绝不覆盖；带 SHA-256 去重、180 天删除墓碑与防误删安全闸 |
 | `workspace-root-guard.js` PreToolUse hook | 拦截顶层非 allowlist 创建 | regex 不识别 `~/` 简写，命令里用绝对路径；运行时版本在 `~/.claude/scripts/hooks/`，与 `Project ClaudeHome/claude/scripts/hooks/` 对齐 |
 | `workspace-triad-align.mjs`（扫地僧早班子检查） | 检查 `projects/` 顶层目录卫生、公共规则文件一致性及核心工具仓（`Review-pr`、`project-skills`、`ai-workspace`、`Vigil`、`lethe`）`ff-only` 状态 | 某台 SSH 不可达就跳过，不算整轮失败；dirty 仓只报不覆盖 |
 
 ## 5. 四个 Root 的关系
 
 ```
-~/AI-Agent/Claude/        ← Claude 主工作区（唯一业务源码树 + Project Skills / Project ClaudeHome 权威总仓）
+~/AI-Agent/Claude/        ← Claude 主工作区（唯一业务源码树 + Project ClaudeHome 权威总仓，含技能与扫地僧）
 ~/AI-Agent/Codex/         ← Codex 工作区（治理产物；实施仍进 Claude/projects）
 ~/AI-Agent/Antigravity/   ← Antigravity 工作区（Google Ultra 算力/并行编排/多模态；规则见 Antigravity/AGENTS.md）
 ~/.claude/                ← Claude 运行时配置（本机；共享项由 Project ClaudeHome + 工作台同步管家装配，密钥与会话仅留本机）
@@ -96,12 +96,12 @@
 | 能力 | live（运行时真正读取） | 权威源与跨机同步方式 |
 |------|----------------------|-------------|
 | 全局规则 `CLAUDE.md` / `AGENTS.md` | `capabilities/source/global-rules/`（`~/.claude/{CLAUDE,AGENTS}.md`、`~/.codex/AGENTS.md` 软链指向它） | 权威源在 `projects/Project ClaudeHome/global-rules/`；由 `apply-harness-live.mjs` 与「工作台同步管家」分发五机 |
-| Skills | `capabilities/source/skills/claude-active/<name>/`（`~/.claude/skills` 软链同源） | 唯一总仓 `projects/Project Skills/skills/`（`PraiseZhu/project-skills`），改技能走 PR |
+| Skills | `capabilities/source/skills/claude-active/<name>/`（`~/.claude/skills` 软链同源，`claude-active` → `installed/`） | 工作台仓 `projects/Project ClaudeHome/skills/`（`PraiseZhu/ai-workspace`），改技能走该仓 PR；review-pr 改动走 `PraiseZhu/Review-PR` |
 | Rules / rules-lib | `~/.claude/rules/`、`~/.claude/rules-lib/` | 权威源在 `projects/Project ClaudeHome/claude/rules{,-lib}/`（同步镜像至 `capabilities/source/rules{,-lib}/`），五机自动对齐 |
 | 记忆 | Cindy 记忆（`cindy_memory`，2026-11-01 起） | `~/.claude/projects/*/memory/` 与 `reference/memory/` 是旧文件记忆和它的备份，只作历史参考 |
 | Agents / Commands / Hooks / Scripts / Shared Settings | `~/.claude/<type>/` 及 `~/.codex` / `~/.pi` / `~/.gemini` 共享字段 | 权威源在 `projects/Project ClaudeHome/`，由 `apply-harness-live.mjs` 无损合并到本机（绝不覆盖本机密钥、Token、认证库与会话记录） |
 
-口诀：**改技能进 `Project Skills` 提 PR；改跨机规则、hook、命令进 `Project ClaudeHome`（并跑 `node sync/apply-harness-live.mjs` 立即生效），由 `m4-pro`「工作台同步管家」同步五机。**
+口诀：**改技能、跨机规则、hook、命令都进 `Project ClaudeHome`（并跑 `node sync/apply-harness-live.mjs` 立即生效），由 `m4-pro`「工作台同步管家」同步五机。**
 
 ## 7. 权威源
 
