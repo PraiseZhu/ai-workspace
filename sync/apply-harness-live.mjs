@@ -1432,8 +1432,13 @@ export function installSkills({
   const repoRoot = skillsRepoRoot || join(aiAgentDir, ...SKILLS_REPO_REL);
   const repoSkillsDir = join(repoRoot, 'skills');
   const reviewPrSrc = join(reviewPrRepoDir || join(aiAgentDir, ...REVIEW_PR_REPO_REL), REVIEW_PR_SKILL);
-  const report = { mode: skillsSource, activeTarget: null, reviewPr: null, carried: [], migrated: null, errors: [] };
+  // needsRestore: links that are now missing because moving the old one back failed; each names the backup to restore.
+  const report = { mode: skillsSource, activeTarget: null, reviewPr: null, carried: [], migrated: null, errors: [], needsRestore: [] };
   const result = { report, links, agentsSkillLinks: 0, codexSkillsSrc: null };
+  const noteRestore = (r, message) => {
+    report.errors.push(message);
+    report.needsRestore.push({ linkPath: r.linkPath, backupPath: r.backupPath, error: message });
+  };
 
   const linkAgentsSkills = (names) => {
     if (!dryRun) mkdirSync(agentsSkillsDir, { recursive: true });
@@ -1461,7 +1466,8 @@ export function installSkills({
     const active = retargetDirLink(legacySkillsDir, claudeActiveLink, { platform, dryRun, symlink, rename });
     links.push(active);
     if (active.action === 'kept' || active.action === 'error') {
-      report.errors.push(active.action === 'kept' ? `${active.error}; kept the current install` : active.error);
+      if (active.action === 'kept') report.errors.push(`${active.error}; kept the current install`);
+      else noteRestore(active, active.error);
       return result;
     }
     links.push(ensureSymlinkOrCopy(claudeActiveLink, claudeSkillsLink, { platform, isDir: true, dryRun, backupRealDir: true }));
@@ -1551,7 +1557,7 @@ export function installSkills({
     const linked = retargetDirLink(target, linkPath, { platform, dryRun, symlink, rename });
     links.push(linked);
     if (linked.action === 'kept') report.errors.push(`installed/${name} not switched (${linked.error}); kept its current link`);
-    if (linked.action === 'error') report.errors.push(`installed/${name}: ${linked.error}`);
+    if (linked.action === 'error') noteRestore(linked, `installed/${name}: ${linked.error}`);
   }
   // Prune links to repo skills that no longer exist; local installs (other targets) are left alone.
   if (existsSync(installedDir)) {
@@ -1575,7 +1581,8 @@ export function installSkills({
     : retargetDirLink(installedDir, claudeActiveLink, { platform, dryRun, symlink, rename });
   links.push(active);
   if (active.action === 'kept' || active.action === 'error') {
-    report.errors.push(active.action === 'kept' ? `${active.error}; kept the current install` : active.error);
+    if (active.action === 'kept') report.errors.push(`${active.error}; kept the current install`);
+    else noteRestore(active, active.error);
     return result;
   }
   links.push(ensureSymlinkOrCopy(claudeActiveLink, claudeSkillsLink, { platform, isDir: true, dryRun, backupRealDir: true }));

@@ -1309,6 +1309,12 @@ test('retargetDirLink on Windows: link fails and moving back fails -> error nami
   assert.equal(out.report.errors.length, 1);
   assert.match(out.report.errors[0], /restore it by hand from .*claude-active\.prev-/);
   assert.equal(n, 1);
+  // Recorded as structured data so the fleet alert does not have to parse the message.
+  assert.equal(out.report.needsRestore.length, 1);
+  assert.equal(out.report.needsRestore[0].linkPath, f.claudeActive);
+  assert.match(out.report.needsRestore[0].backupPath, /claude-active\.prev-/);
+  assert.equal(readlinkSync(out.report.needsRestore[0].backupPath), join(f.legacyRepo, 'skills'));
+  assert.equal(out.report.needsRestore[0].error, out.report.errors[0]);
 });
 
 test('retargetDirLink: on POSIX a failed rename removes the temp link and keeps the old one', (context) => {

@@ -76,6 +76,7 @@ import {
   readLocalValuesMaster,
   sanitizeLocalValues,
   skillsAlerts,
+  skillsReportEntry,
 } from './sync-fleet.mjs';
 import { applyHarnessLive, mergeCodexConfigToml, renderClaudeSettings } from './apply-harness-live.mjs';
 
@@ -2464,6 +2465,24 @@ test('skillsAlerts reports a skills install kept as is and a review-pr kept from
     'm2-air 技能安装保留了原样：skills/ missing in the workbench checkout; kept the current install',
   ]);
   assert.equal(harnessReportEntry({ skills: { mode: 'repo', activeTarget: '/x/installed', reviewPr: { action: 'from-review-pr', target: '/r' }, carried: ['hf-cli'], migrated: { copied: ['a'], kept: [] }, errors: [] } }).skills.migrated.copied, 1);
+});
+
+test('skillsAlerts: a link left missing gets its own alert with the full backup path, never "kept as is"', () => {
+  // Real-length Windows paths: the error message alone is well over 200 characters.
+  const base = 'C:/Users/praise/AI-Agent/Claude/capabilities/source/skills';
+  const linkPath = `${base}/claude-active`;
+  const backupPath = `${linkPath}.prev-123456-a1b2c3`;
+  const error = `could not link ${linkPath} -> ${base}/installed (EPERM) and could not move the old link back (EBUSY); `
+    + `${linkPath} is missing, restore it by hand from ${backupPath}`;
+  assert.ok(error.length > 200);
+  const skills = { errors: [error, 'installed/x is a real directory; left in place'], needsRestore: [{ linkPath, backupPath, error }], reviewPr: null };
+  for (const entry of [skills, skillsReportEntry(skills)]) {
+    const alerts = skillsAlerts('praise-playstation', entry);
+    assert.equal(alerts.length, 2);
+    assert.equal(alerts[0], `praise-playstation 技能链接缺失，需要手动恢复：把备份 ${backupPath} 改名回 ${linkPath}`);
+    assert.doesNotMatch(alerts[0], /保留了原样/);
+    assert.equal(alerts[1], 'praise-playstation 技能安装保留了原样：installed/x is a real directory; left in place');
+  }
 });
 
 test('local values merge only adds: existing non-empty values stay, keys the master lacks stay, placeholders never ship', () => {

@@ -325,14 +325,24 @@ export function skillsReportEntry(skills = {}) {
       ? { copied: (skills.migrated.copied || []).length, kept: (skills.migrated.kept || []).length }
       : null,
     errors: skills.errors || [],
+    needsRestore: (skills.needsRestore || []).map(({ linkPath, backupPath, error }) => ({ linkPath, backupPath, error })),
   };
 }
 
-/** Alerts for a device's skills install: not switched, or review-pr kept from before / missing. */
+/**
+ * Alerts for a device's skills install. A link left missing (moving the old one back failed) gets its own alert that
+ * leads with what to do and keeps both paths whole; every other error means nothing was switched ("kept as is").
+ */
 export function skillsAlerts(devId, skills) {
   if (!skills) return [];
   const alerts = [];
-  if (skills.errors?.length) alerts.push(`${devId} 技能安装保留了原样：${skills.errors.join('；').slice(0, 200)}`);
+  const restore = skills.needsRestore || [];
+  for (const r of restore) {
+    alerts.push(`${devId} 技能链接缺失，需要手动恢复：把备份 ${r.backupPath} 改名回 ${r.linkPath}`);
+  }
+  const restoreErrors = new Set(restore.map((r) => r.error));
+  const kept = (skills.errors || []).filter((e) => !restoreErrors.has(e));
+  if (kept.length) alerts.push(`${devId} 技能安装保留了原样：${kept.join('；').slice(0, 200)}`);
   if (skills.reviewPr?.action === 'kept-existing') {
     alerts.push(`${devId} 读不到 Review-PR 克隆，review-pr 保留该机现有安装`);
   } else if (skills.reviewPr?.action === 'missing') {
