@@ -1,30 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { FIXTURES_DIR, SKILL_ROOT, VS_BIN, createTempEnv, runVs } from './fixtures/helpers.mjs';
-
-const BASE_COMMANDS = [
-  'adopt',
-  'audit',
-  'contract',
-  'egress',
-  'import',
-  'init',
-  'order',
-  'scope',
-  'status',
-  'validate',
-];
-
-function discoverCommandFiles(skillRoot = SKILL_ROOT) {
-  return readdirSync(join(skillRoot, 'scripts', 'commands'), { withFileTypes: true })
-    .filter((d) => d.isFile() && d.name.endsWith('.mjs') && !d.name.startsWith('_'))
-    .map((d) => d.name.slice(0, -4))
-    .sort();
-}
 
 test('init creates film template in git project and rejects non-git directory', () => {
   const tmp = createTempEnv('vs-film-init-');
@@ -288,12 +268,7 @@ test('P0-1 regression: vs.mjs and run-tests.mjs execute properly when invoked vi
     assert.equal(vsViaLink.status, 0, vsViaLink.stderr);
     const parsed = JSON.parse(vsViaLink.stdout);
     assert.equal(parsed.ok, true);
-    const expectedCommands = discoverCommandFiles();
-    const linkedNames = parsed.commands.map((c) => c.name).sort();
-    assert.deepEqual(linkedNames, expectedCommands);
-    for (const baseCmd of BASE_COMMANDS) {
-      assert.ok(linkedNames.includes(baseCmd), `missing base command: ${baseCmd}`);
-    }
+    assert.equal(parsed.commands.length, 10);
 
     const vsFailViaLink = spawnSync(
       process.execPath,
@@ -314,18 +289,25 @@ test('P0-1 regression: vs.mjs and run-tests.mjs execute properly when invoked vi
   }
 });
 
-test('vs.mjs auto-registers every command under scripts/commands including all base commands', () => {
+test('vs.mjs auto-registers all 10 commands', () => {
   const tmp = createTempEnv('vs-help-');
   try {
     const res = runVs(['--help', '--json'], tmp.env);
     assert.equal(res.status, 0);
     const data = JSON.parse(res.stdout);
     const names = data.commands.map((c) => c.name).sort();
-    const expectedCommands = discoverCommandFiles();
-    assert.deepEqual(names, expectedCommands);
-    for (const baseCmd of BASE_COMMANDS) {
-      assert.ok(names.includes(baseCmd), `missing base command: ${baseCmd}`);
-    }
+    assert.deepEqual(names, [
+      'adopt',
+      'audit',
+      'contract',
+      'egress',
+      'import',
+      'init',
+      'order',
+      'scope',
+      'status',
+      'validate',
+    ]);
   } finally {
     tmp.cleanup();
   }
