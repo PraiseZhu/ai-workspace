@@ -91,6 +91,11 @@ export function manualItems(resultJson, issueBody) {
   return manual;
 }
 
+/** 交接里的测试包路径按 #248 脱敏成 ~/...，查文件前展开成本机家目录；显示给用户时仍用原文。 */
+export function expandHome(path) {
+  return /^~(?=\/|$)/.test(path) ? join(homedir(), path.slice(1)) : path;
+}
+
 function readPack(path) {
   let pack;
   try { pack = JSON.parse(readFileSync(path, 'utf8')); } catch (error) { reject(`--pack 读不了：${path}（${error.message}）`); }
@@ -200,7 +205,7 @@ export async function main(argv = process.argv.slice(2), { fetchImpl = globalThi
   }
 
   const pack = values.pack && client === 'desktop' ? readPack(values.pack) : null;
-  if (pack && !existsSync(pack.package)) console.error(`[confirm-pack] 本机找不到测试包文件：${pack.package}，发出前确认路径在用户那台电脑上存在`);
+  if (pack && !existsSync(expandHome(pack.package))) console.error(`[confirm-pack] 本机找不到测试包文件：${pack.package}，发出前确认路径在用户那台电脑上存在`);
 
   return renderConfirmPack({ issueRef: ref, title: issue?.title ?? '', items, compares, client, pack });
 }

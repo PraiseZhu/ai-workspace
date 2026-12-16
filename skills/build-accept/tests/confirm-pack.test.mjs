@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { comparePageFor, main, NO_PAGE_LINE, renderConfirmPack } from '../scripts/confirm-pack.mjs';
+import { comparePageFor, expandHome, main, NO_PAGE_LINE, renderConfirmPack } from '../scripts/confirm-pack.mjs';
+import { homedir } from 'node:os';
 
 const script = fileURLToPath(new URL('../scripts/confirm-pack.mjs', import.meta.url));
 const PAGE = 'https://demo.example.invalid/demos/xindong/example/pr-88/real/index.html';
@@ -185,4 +186,19 @@ test('renderConfirmPack 直接调用：unknown 与 phone 相同，desktop 缺测
   const desktop = renderConfirmPack({ issueRef: 'a/b#1', items, client: 'desktop' });
   assert.ok(desktop.includes('这一项没有测试包'));
   assert.equal(comparePageFor(null, 'a/b#1'), null);
+});
+
+test('测试包路径按交接脱敏写成 ~/... 时，查文件前展开成家目录，显示给用户仍用 ~/...', async () => {
+  assert.equal(expandHome('~/AI-Agent/x.cindy'), join(homedir(), 'AI-Agent/x.cindy'));
+  assert.equal(expandHome('/abs/x.cindy'), '/abs/x.cindy');
+  assert.equal(expandHome('~other/x.cindy'), '~other/x.cindy');
+  const { dir, files } = setup();
+  try {
+    writeFileSync(files.pack, JSON.stringify({ ...pack, package: '~/test-pack-pr88/mivo-test.cindy' }));
+    const res = run([...base(files), '--pack', files.pack, '--client', 'desktop']);
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(res.stdout.includes('- 文件：`~/test-pack-pr88/mivo-test.cindy`'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
