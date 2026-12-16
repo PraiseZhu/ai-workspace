@@ -95,10 +95,11 @@ test('SC3 自检：版本落后、doctor 失败、授权 24 小时内过期都�
     { id: 'praisezhu/a#2', status: 'queued', reason: 'r2', authorizedAt: new Date(NOW - 5 * 24 * HOUR).toISOString() },
     { id: 'praisezhu/a#3', status: 'merged', reason: 'm', authorizedAt: new Date(NOW - 6.9 * 24 * HOUR).toISOString() },
   ] }
-  const problems = toDailyProblems({ doctorResults: [{ name: 'key_mode_600', ok: false, detail: '实际 644' }, { name: 'config', ok: true }], version: 'b'.repeat(40), mainSha: SHA, queue, now: NOW })
+  // PraiseZhu/ai-workspace#260：落后改看 VERSION 之后改了运行文件的提交（lag.commits），不再和 main 头比
+  const problems = toDailyProblems({ doctorResults: [{ name: 'key_mode_600', ok: false, detail: '实际 644' }, { name: 'config', ok: true }], version: 'b'.repeat(40), lag: { commits: [SHA] }, queue, now: NOW })
   assert.equal(problems.length, 3)
   assert.match(problems[0], /doctor 未通过：key_mode_600 实际 644/)
-  assert.match(problems[1], /运行目录落后：VERSION bbbbbbb，main aaaaaaa/)
+  assert.match(problems[1], /运行目录落后：VERSION bbbbbbb 之后 main 上有 1 个提交改了合并伙伴运行文件（最新 aaaaaaa）/)
   assert.match(problems[2], /授权快过期：praisezhu\/a#1/)
-  assert.deepEqual(toDailyProblems({ doctorResults: [{ name: 'config', ok: true }], version: SHA, mainSha: SHA, queue: { items: [] }, now: NOW }), [])
+  assert.deepEqual(toDailyProblems({ doctorResults: [{ name: 'config', ok: true }], version: SHA, lag: { commits: [] }, queue: { items: [] }, now: NOW }), [])
 })
