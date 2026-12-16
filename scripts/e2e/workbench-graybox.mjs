@@ -89,8 +89,8 @@ export function formatHelp() {
     '  G3  Codex config selfcheck (codex doctor --json non-network checks + top-level model)',
     '  G4  Antigravity config (skip: covered by W2 unit tests)',
     '  G5  PR-changed script execute-bit check + installed --help smoke / syntax check',
-    '  G6  PC (praise-playstation) dry-run assembly via ~/.claude/scripts/fleet/fleet-pr-test.sh when the PR',
-    '      touches sync/, codex/, gemini/, pi/ or claude/settings* (skip otherwise; ai-workspace only)',
+    '  G6  PC (praise-playstation) dry-run assembly via ~/.claude/scripts/fleet/fleet-pr-test.sh (light lane, no',
+    '      queueing) when the PR touches sync/, codex/, gemini/, pi/ or claude/settings* (skip otherwise; ai-workspace only)',
     '',
     'Exit codes:',
     '  0   All executed checks passed (skip allowed)',
@@ -1510,6 +1510,10 @@ export const GRAYBOX_BUDGET_MS = 280 * 1000;
 export const G6_MAX_TIMEOUT_MS = 200 * 1000;
 export const G6_MIN_TIMEOUT_MS = 30 * 1000;
 export const G6_PC_CMD_TIMEOUT_S = 120;
+// G6 is a light dry-run: it takes the runner's light lane, which never queues behind heavy Windows suites
+// (PraiseZhu/ai-workspace#259). Passed as an env var, not `--lane`, so an older installed fleet-pr-test.sh ignores
+// it and keeps the old queueing behaviour instead of rejecting an unknown argument.
+export const G6_LANE = 'light';
 // On timeout the whole process group gets SIGTERM, then SIGKILL after this grace (fleet-pr-test.sh cleans up on TERM).
 export const G6_KILL_GRACE_MS = 2000;
 
@@ -1642,7 +1646,7 @@ export function runG6WindowsDryRun(ctx = {}) {
   const script = ctx.fleetPrTestScript
     || env.WORKBENCH_GRAYBOX_FLEET_PR_TEST
     || join(env.HOME || homedir(), '.claude', 'scripts', 'fleet', 'fleet-pr-test.sh');
-  const details = { triggers, script, cmd: G6_DRY_RUN_CMD };
+  const details = { triggers, script, cmd: G6_DRY_RUN_CMD, lane: G6_LANE };
   if (!existsSync(script)) {
     return { id: 'G6', status: 'fail', reason: `找不到 fleet-pr-test.sh：${script}`, details };
   }
@@ -1664,7 +1668,9 @@ export function runG6WindowsDryRun(ctx = {}) {
   try {
     const fd = openSync(outFile, 'w');
     try {
-      res = runInProcessGroupSync('bash', args, { cwd: repoDir, env, outFd: fd, timeoutMs, runner: spawn });
+      res = runInProcessGroupSync('bash', args, {
+        cwd: repoDir, env: { ...env, FLEET_PR_TEST_LANE: G6_LANE }, outFd: fd, timeoutMs, runner: spawn,
+      });
     } finally {
       closeSync(fd);
     }

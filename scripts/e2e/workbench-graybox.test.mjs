@@ -139,12 +139,14 @@ function createFakeFleetPrTest(rootDir, { summary = { platform: 'win32', dryRun:
   const dir = join(rootDir, 'fake-fleet');
   mkdirSync(dir, { recursive: true });
   const argsFile = join(dir, 'args.txt');
+  const laneFile = join(dir, 'lane.txt');
   const logFile = join(dir, 'run-win.log');
   const summaryLine = summary === null ? '' : JSON.stringify(summary);
   const script = join(dir, 'fleet-pr-test.sh');
   writeExecutable(script, [
     '#!/usr/bin/env bash',
     `printf '%s\n' "$@" > ${JSON.stringify(argsFile)}`,
+    `printf '%s\n' "\${FLEET_PR_TEST_LANE:-unset}" > ${JSON.stringify(laneFile)}`,
     `{ echo '[win-pr-test] 运行：node sync/apply-harness-live.mjs --dry-run'; printf '%s\n' ${JSON.stringify(summaryLine)}; echo '[win-pr-test] done'; } > ${JSON.stringify(logFile)}`,
     `echo "fleet-pr-test: 提交 abc，目标 win"`,
     `echo "===== win（完整日志：${logFile}）====="`,
@@ -152,7 +154,7 @@ function createFakeFleetPrTest(rootDir, { summary = { platform: 'win32', dryRun:
     `exit ${exitCode}`,
     '',
   ].join('\n'));
-  return { script, argsFile, logFile };
+  return { script, argsFile, laneFile, logFile };
 }
 
 /**
@@ -1135,6 +1137,9 @@ test('G6 integration (#145 SC3): PR touching sync/ runs fleet-pr-test.sh on the 
       '--cmd', 'node sync/apply-harness-live.mjs --dry-run --json --device praise-playstation',
       '--timeout', '120',
     ]);
+    // #259 SC1: G6 takes the light lane (env var, so an older installed fleet-pr-test.sh just ignores it).
+    assert.equal(readFileSync(fleet.laneFile, 'utf8').trim(), 'light');
+    assert.equal(report.checks.G6.details.lane, 'light');
   }
 
   // Not installed: a PR that needs G6 must not silently pass.
