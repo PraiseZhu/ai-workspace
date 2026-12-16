@@ -999,6 +999,8 @@ function makeFleetRunFixture(t) {
   git('commit', '-q', '-m', 'init');
 
   // The stub answers the remote calls run_win sends via stdin to praise-win-bash plus scp.
+  // Like the real alias (PowerShell in front of Git Bash), ssh reports any non-zero as 1; the runner's
+  // real code only comes back through the __FLEET_PR_TEST_RC__= line the remote command prints (#279).
   const bin = join(root, 'bin');
   mkdirSync(bin);
   writeFileSync(
@@ -1009,7 +1011,7 @@ function makeFleetRunFixture(t) {
       'case "$cmd" in',
       '  *--base-head*) exit 0 ;;',
       '  *"mkdir -p"*) exit 0 ;;',
-      '  *--bundle*) echo "stub runner exit=$STUB_RUNNER_RC"; exit "$STUB_RUNNER_RC" ;;',
+      '  *--bundle*) echo "stub runner exit=$STUB_RUNNER_RC"; echo "__FLEET_PR_TEST_RC__=$STUB_RUNNER_RC"; [ "$STUB_RUNNER_RC" = 0 ] || exit 1; exit 0 ;;',
       '  *) echo "unexpected remote command: $cmd" >&2; exit 99 ;;',
       'esac',
       '',
