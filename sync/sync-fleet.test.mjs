@@ -465,7 +465,7 @@ test('Windows SSH and SCP retry one connection failure and report the outcome', 
   ];
   const scriptError = { ok: false, status: 1, stderr: 'Error: scan script timed out\nsecond line' };
   const transportErrors = [
-    ['issue #78 timeout', 'Connection to 100.102.118.46 port 22 timed out'],
+    ['issue #78 timeout', 'Connection to 192.0.2.46 port 22 timed out'],
     ['banner timeout', 'Connection timed out during banner exchange'],
     ['key exchange reset', 'kex_exchange_identification: read: Connection reset by peer'],
     ['peer reset', 'Connection reset by 192.0.2.1 port 22'],
@@ -1558,12 +1558,37 @@ test('buildCindyCloudDenySyncScript writes Claude and Antigravity deny locks wit
   assert.match(script, /DRY = True/);
 });
 
+const TEST_MODEL_GROUPS_OWNER_ID = '0000000000000000000a';
+function withTestModelGroupsLocalValues(t, root) {
+  const lvPath = join(root, 'test-local-values.json');
+  writeFileSync(
+    lvPath,
+    JSON.stringify({
+      owner_ids: { cindy: TEST_MODEL_GROUPS_OWNER_ID },
+      device_ids: {
+        'google-cloud': 'a'.repeat(64),
+        'bwh-la': 'b'.repeat(64),
+        'praise-playstation': 'c'.repeat(64),
+        'm4-pro': 'd'.repeat(64),
+      },
+    }),
+    'utf8',
+  );
+  const prev = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = lvPath;
+  t.after(() => {
+    if (prev === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prev;
+  });
+}
+
 test('syncModelGroupsOnlyDeviceAsync with syncDeny writes Claude and Antigravity deny locks into isolated denyHome', async (t) => {
   const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
   const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-deny-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  withTestModelGroupsLocalValues(t, root);
   const cindyDir = join(root, '.config', 'Cindy');
-  const ownerDir = join(cindyDir, 'owners', 'df571e02df2913aaa537');
+  const ownerDir = join(cindyDir, 'owners', TEST_MODEL_GROUPS_OWNER_ID);
   mkdirSync(ownerDir, { recursive: true });
   const dev = { id: 'cindy-cloud', sshHost: 'cindy-cloud', configDirs: [cindyDir] };
   const runRemote = async (script, { input } = {}) => {
@@ -1584,6 +1609,7 @@ test('cindy-cloud deny sync still runs when Cindy owner dir is absent, preserves
   const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
   const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-edge-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  withTestModelGroupsLocalValues(t, root);
   const emptyCindyDir = join(root, 'empty-cindy');
   mkdirSync(emptyCindyDir, { recursive: true });
   const dev = { id: 'cindy-cloud', sshHost: 'cindy-cloud', configDirs: [emptyCindyDir] };
@@ -1619,8 +1645,9 @@ test('cindy-cloud deny sync runs despite model-groups read/JSON failure, tighten
   const { chmodSync } = await import('node:fs');
   const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-r2-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  withTestModelGroupsLocalValues(t, root);
   const cindyDir = join(root, 'cindy-data');
-  const ownerDir = join(cindyDir, 'owners', 'df571e02df2913aaa537');
+  const ownerDir = join(cindyDir, 'owners', TEST_MODEL_GROUPS_OWNER_ID);
   mkdirSync(ownerDir, { recursive: true });
   writeFileSync(join(ownerDir, 'model-groups.json'), '{ corrupt model-groups', 'utf8');
   const dev = { id: 'cindy-cloud', sshHost: 'cindy-cloud', configDirs: [cindyDir] };
@@ -2341,8 +2368,11 @@ test('dashboard state never propagates a blocked mass deletion or unconfirmed ab
   assert.equal(Object.keys(allowed.nextTombstones).length, 20);
 });
 
-test('only a confirmed outage of a deferred model-groups device is a notice', async () => {
+test('only a confirmed outage of a deferred model-groups device is a notice', async (t) => {
   const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-outage-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  withTestModelGroupsLocalValues(t, root);
   const dev = { id: 'cindy-cloud', configDirs: [] };
   const offline = { ok: false, status: 255, stderr: 'ssh: connect to host example port 22: Operation timed out' };
   const denied = { ok: false, status: 255, stderr: 'Permission denied (publickey)' };
@@ -2687,4 +2717,100 @@ test('--skills-source reaches the harness apply on a remote Mac, on Windows and 
   assert.equal(calls[0][0], process.execPath);
   assert.match(calls[0][1], /sync\/apply-harness-live\.mjs$/);
   assert.deepEqual(calls[0].slice(2), ['--json', '--device', mac.id, '--skills-source', 'legacy']);
+});
+
+test('PraiseZhu/ai-workspace#243 P1: gateway local-values sync ships only owner_ids/device_ids via stdin at 0600 and unblocks gateway apply-harness-live', async (t) => {
+  const { selectGatewayLocalValues, buildGatewayLocalValuesApplySource, runGatewaySshAsync } = await import('./sync-fleet.mjs');
+  const { applyHarnessLive } = await import('./apply-harness-live.mjs');
+  const fullMaster = {
+    owner_ids: { cindy: TEST_MODEL_GROUPS_OWNER_ID },
+    device_ids: {
+      'google-cloud': 'a'.repeat(64),
+      'bwh-la': 'b'.repeat(64),
+      'praise-playstation': 'c'.repeat(64),
+      'm4-pro': 'd'.repeat(64),
+    },
+    secret_names: { vault_key: 'TOP_SECRET_KEY_NAME' },
+    people: { alice: 'alice-real' },
+    session_ids: { build: '00000000-0000-4000-8000-000000000001' },
+    internal_hosts: { company_git_host: 'git.example.invalid' },
+  };
+  const gwOnly = selectGatewayLocalValues(fullMaster);
+  assert.deepEqual(Object.keys(gwOnly).sort(), ['device_ids', 'owner_ids']);
+  assert.equal('secret_names' in gwOnly, false);
+  assert.equal('people' in gwOnly, false);
+  assert.equal('session_ids' in gwOnly, false);
+
+  const root = mkdtempSync(join(tmpdir(), 'gateway-lv-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const lvPath = join(root, '.config', 'ai-workspace', 'local-values.json');
+  const runApply = (payload) => spawnSync(process.execPath, ['-e', buildGatewayLocalValuesApplySource()], {
+    encoding: 'utf8',
+    input: JSON.stringify(payload),
+    env: { ...process.env, HOME: root, AI_WORKSPACE_LOCAL_VALUES: '' },
+  });
+
+  const first = runApply(gwOnly);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.stdout.includes(TEST_MODEL_GROUPS_OWNER_ID), false, 'stdout must never leak values');
+  const parsedFirst = JSON.parse(first.stdout);
+  assert.equal(parsedFirst.action, 'created');
+  assert.deepEqual(parsedFirst.added.sort(), ['device_ids', 'owner_ids']);
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(lvPath).mode & 0o777, 0o600);
+  }
+
+  // Idempotent second run reports unchanged
+  const second = runApply(gwOnly);
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(JSON.parse(second.stdout).action, 'unchanged');
+
+  // Verify runGatewaySshAsync actually forwards `input` to the underlying exec/SSH runner and reaches remote stdin.
+  const forwarded = [];
+  const rootViaSsh = mkdtempSync(join(tmpdir(), 'gateway-lv-ssh-'));
+  t.after(() => rmSync(rootViaSsh, { recursive: true, force: true }));
+  const lvViaSsh = join(rootViaSsh, '.config', 'ai-workspace', 'local-values.json');
+  const sq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+  const sshRes = await runGatewaySshAsync(
+    { sshHost: 'praise-cloud' },
+    `node -e ${sq(buildGatewayLocalValuesApplySource())}`,
+    {
+      timeout: 30_000,
+      input: JSON.stringify(gwOnly),
+      execFile: async (cmd, args, opts) => {
+        forwarded.push({ cmd, args, opts });
+        const r = spawnSync('sh', ['-c', args.at(-1)], {
+          encoding: 'utf8',
+          input: opts.input,
+          env: { ...process.env, HOME: rootViaSsh, AI_WORKSPACE_LOCAL_VALUES: '' },
+        });
+        return { ok: r.status === 0, status: r.status, stdout: r.stdout, stderr: r.stderr };
+      },
+    },
+  );
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].cmd, 'ssh');
+  assert.equal(forwarded[0].opts.input, JSON.stringify(gwOnly), 'runGatewaySshAsync must forward input option');
+  assert.equal(sshRes.ok, true, sshRes.stderr);
+  assert.equal(JSON.parse(sshRes.stdout).action, 'created');
+  assert.equal(existsSync(lvViaSsh), true);
+
+  // With minimal gateway local-values in place, applyHarnessLive on praise-cloud succeeds with no modelGroups.error
+  const prevLv = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+  t.after(() => {
+    if (prevLv === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLv;
+  });
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const res = applyHarnessLive({
+    repoRoot,
+    homeDir: root,
+    aiAgentDir: join(root, 'AI-Agent'),
+    platform: 'linux',
+    device: 'praise-cloud',
+    skipClaudeMd: true,
+  });
+  assert.equal(res.modelGroups.error, undefined, `unexpected modelGroups.error: ${res.modelGroups.error}`);
+  assert.equal(res.modelGroups.device, 'praise-cloud');
 });

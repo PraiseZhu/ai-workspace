@@ -2364,6 +2364,79 @@ export function planGatewayFinalize(repos, { optional = [] } = {}) {
  * service user cannot write, never from the service user's own checkout: the runner is later started as root.
  */
 const GATEWAY_LEGACY_LINK_WARNING = 'fleet-gateway: 旧路径兼容入口没建成（不影响正式入口）';
+export const GATEWAY_LOCAL_VALUES_SECTIONS = ['owner_ids', 'device_ids'];
+
+/** Minimal subset of master local-values needed by Linux gateways (model-groups only; never ship secrets/people/sessions). */
+export function selectGatewayLocalValues(masterValues) {
+  const out = {};
+  if (!isPlainObject(masterValues)) return out;
+  for (const section of GATEWAY_LOCAL_VALUES_SECTIONS) {
+    if (isPlainObject(masterValues[section]) && Object.keys(masterValues[section]).length > 0) {
+      out[section] = masterValues[section];
+    }
+  }
+  return out;
+}
+
+/**
+ * Self-contained Node script run as the gateway service user with minimal local-values JSON on stdin:
+ * merges into ~/.config/ai-workspace/local-values.json (mode 0600, atomic rename, zero temp files outside target dir)
+ * and prints one JSON line with key names only.
+ */
+export function buildGatewayLocalValuesApplySource() {
+  return `
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+${mergeLocalValues.toString()}
+const target = process.env.AI_WORKSPACE_LOCAL_VALUES || path.join(os.homedir(), '.config', 'ai-workspace', 'local-values.json');
+const say = (o) => process.stdout.write(JSON.stringify(o));
+let incoming;
+try {
+  incoming = JSON.parse(fs.readFileSync(0, 'utf8'));
+  if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) throw new Error('shape');
+} catch {
+  say({ action: 'error', error: 'stdin unreadable' });
+  process.exit(1);
+}
+let existing = {};
+let existed = false;
+if (fs.existsSync(target)) {
+  existed = true;
+  try {
+    existing = JSON.parse(fs.readFileSync(target, 'utf8'));
+    if (!existing || typeof existing !== 'object' || Array.isArray(existing)) throw new Error('shape');
+  } catch {
+    say({ action: 'error', error: 'existing file unreadable; left untouched' });
+    process.exit(1);
+  }
+}
+const r = mergeLocalValues(existing, incoming);
+let modeFixed = false;
+if (r.added.length === 0) {
+  if (existed && process.platform !== 'win32' && (fs.statSync(target).mode & 0o777) !== 0o600) {
+    fs.chmodSync(target, 0o600);
+    modeFixed = true;
+  }
+  say({ action: 'unchanged', added: [], kept: r.kept, extra: r.extra, modeFixed });
+  process.exit(0);
+}
+const dir = path.dirname(target);
+fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+const tmp = path.join(dir, '.local-values.json.tmp-' + process.pid + '-' + Date.now());
+try {
+  fs.writeFileSync(tmp, JSON.stringify(r.merged, null, 2) + '\\n', { mode: 0o600 });
+  if (process.platform !== 'win32') fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, target);
+  if (process.platform !== 'win32') fs.chmodSync(target, 0o600);
+} catch {
+  try { fs.rmSync(tmp, { force: true }); } catch {}
+  say({ action: 'error', error: 'write failed' });
+  process.exit(1);
+}
+say({ action: existed ? 'updated' : 'created', added: r.added, kept: r.kept, extra: r.extra, modeFixed });
+`.trim();
+}
 
 export function buildGatewayFinalizeScript(
   { id, serviceUser, aiAgentDir, testRunner },
@@ -2389,8 +2462,11 @@ export function buildGatewayFinalizeScript(
   return lines.join('\n');
 }
 
-function runGatewaySshAsync(gw, script, { timeout = 60_000 } = {}) {
-  return runAsync('ssh', [...SSH_COMMON_ARGS, gw.sshHost, script], { timeout });
+export function runGatewaySshAsync(gw, script, { timeout = 60_000, input, execFile = runAsync } = {}) {
+  return execFile('ssh', [...SSH_COMMON_ARGS, gw.sshHost, script], {
+    timeout,
+    ...(input !== undefined ? { input } : {}),
+  });
 }
 
 async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs = Date.now(), skillsSource = null } = {}) {
@@ -2511,6 +2587,35 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
           reason: show.ok ? 'main 上的执行器为空' : `main 上读不到执行器：${show.stderr.trim().slice(0, 120)}`,
         };
       }
+    }
+
+    // Sync minimal local-values (owner_ids + device_ids only) to the gateway service user before apply-harness-live
+    // so apply-model-groups can resolve placeholders without copying secrets/people/sessions to cloud gateways.
+    const masterLv = readLocalValuesMaster(localValuesMasterPath());
+    if (masterLv.ok) {
+      const gwValues = selectGatewayLocalValues(masterLv.values);
+      if (Object.keys(gwValues).length > 0) {
+        const lvCmd = `sudo -n -u ${shQuote(gw.serviceUser)} -H node -e ${shQuote(buildGatewayLocalValuesApplySource())}`;
+        const lvRes = await runGatewaySshAsync(gw, lvCmd, { timeout: 30_000, input: JSON.stringify(gwValues) });
+        const lvLine = lvRes.stdout.trim().split('\n').filter(Boolean).pop() || '';
+        if (!lvRes.ok) {
+          out.error = `本机配置分发失败：${(lvRes.stderr || lvLine || 'ssh-error').trim().slice(0, 160)}`;
+          return out;
+        }
+        try {
+          const parsedLv = JSON.parse(lvLine);
+          if (parsedLv.action === 'error') {
+            out.error = `本机配置分发失败：${parsedLv.error || 'unknown'}`;
+            return out;
+          }
+          out.localValues = parsedLv;
+        } catch {
+          out.error = `本机配置分发输出不是 JSON`;
+          return out;
+        }
+      }
+    } else {
+      out.localValues = { action: 'skipped', reason: masterLv.error };
     }
 
     const fin = await runGatewaySshAsync(gw, buildGatewayFinalizeScript(gw, { runnerStagePath, skillsSource }), {

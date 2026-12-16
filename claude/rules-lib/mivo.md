@@ -4,7 +4,7 @@
 
 ## Mivo PR 生命周期门禁
 
-- 新 Mivo 仓的 PR 默认各自直接进 `main`。只有多人协作同一功能、需要先在独立分支整合完善时，才显式选择阶段集成分支 `integration/issue-<总 issue 号>`；是否使用不按同一总 issue 的子 PR 数量强制决定。采用阶段集成方案时，子 PR 指向该集成分支，最后用 1 个阶段 PR 进 `main`（2026-12-12 Jochen.He 决定，见 `rules-lib/pr-discipline.md`「PR 不叠」）。提前开 PR 默认保持 Draft。作者要把当前 head 的 `mivo-policy`、`mivo-verify` 和适用的作者 CI（含 `pr-handoff-gate`）推进到全绿。满足这些检查后，按当次授权转 Ready for review；无需先等 `review-pr` 或代码负责人批准。
+- 新 Mivo 仓的 PR 默认各自直接进 `main`。只有多人协作同一功能、需要先在独立分支整合完善时，才显式选择阶段集成分支 `integration/issue-<总 issue 号>`；是否使用不按同一总 issue 的子 PR 数量强制决定。采用阶段集成方案时，子 PR 指向该集成分支，最后用 1 个阶段 PR 进 `main`（2026-12-12 maintainer-a 决定，见 `rules-lib/pr-discipline.md`「PR 不叠」）。提前开 PR 默认保持 Draft。作者要把当前 head 的 `mivo-policy`、`mivo-verify` 和适用的作者 CI（含 `pr-handoff-gate`）推进到全绿。满足这些检查后，按当次授权转 Ready for review；无需先等 `review-pr` 或代码负责人批准。
 - 审查取审查机放行，本地只做 e2e（2026-12-15 用户定，原技能仓 #237）：新仓 PR 当前 head 上 `review-pr` 检查结论为 success、标题不含「自动放行」，且 PR 带 `mivo-review:merge-ready` 标签，就算审查通过；执行会话不做本地预审，合并前也不补本地单审，本地只做 e2e。通过记录写法和两处例外（`review-pr` 标题含「自动放行」、加急 admin 合并，仍要本地审查）见 `rules-lib/pr-discipline.md`「新 Mivo 仓的合并条件」里「审查取审查机放行」一条。老仓照旧本地单审 + e2e。
 - 总 issue 验收不通过后的修复 PR 由该总 issue 的 lead 派执行会话做，按所属仓的门禁推到 CI 绿再转 Ready（验收机和它的 prbot 已归档，2026-12-04 起总 issue 验收归 BUILD，见 `global-rules/task-issue-detail.md` 第 7 条）。转 Ready 后按 `rules-lib/pr-discipline.md` 由原会话跟进到底；交接证据（PR 状态和 CI 证据）仍然要报。
 - 转 Ready 后继续负责（2026-11-26 用户定，PraiseZhu/vigil#488）：作者 session 转 Ready 后继续负责 CI 失败和确认成立的 P0/P1/P2 意见（含 Greptile / 服务器审查 `review-pr` 的意见），只修这些，作者不为它们转回 Draft。每次推送前跑仓库门禁和受影响的测试；一轮只推一次。只有作者自己决定要大改时，才按仓库规则转回 Draft 收回 PR；改完重新推到 CI 绿、转 Ready，并重新报告交接证据。
@@ -15,7 +15,7 @@
 来源：服务器管理员 2026-10-19/20 的说明。在 Mivo 服务器上执行任何命令前对照：
 
 1. 不在个人目录安装软件、放缓存或任何内容；硬盘不够，内容一律写到 `/AIGC_Group` 下。
-2. mivo-canvas-plugin 与 mivo-canvas 都由服务账号 `mivo-svc` 运行，项目操作一律 `sudo -H -u mivo-svc …`，不再用 yanjian / zhuzan 身份。部署：`sudo -H -u mivo-svc /AIGC_Group/mivo-canvas-plugin/scripts/ops/auto-deploy.sh`；重启：`sudo -H -u mivo-svc pm2 restart mivo-canvas-plugin`（网页版换 `mivo-canvas`）；看进程：`sudo -H -u mivo-svc pm2 ls`，日志在 `/AIGC_Group/mivo-canvas-plugin-data/pm2/`、`/AIGC_Group/mivo-canvas-data/pm2/`；装审查工具：`sudo /usr/local/sbin/mivo-review-install`（不带参数）。项目目录用 git 前先 `git config --global --add safe.directory <项目目录>`。
+2. mivo-canvas-plugin 与 mivo-canvas 都由服务账号 `mivo-svc` 运行，项目操作一律 `sudo -H -u mivo-svc …`，不再用 maintainer-b / <company-account> 身份。部署：`sudo -H -u mivo-svc /AIGC_Group/mivo-canvas-plugin/scripts/ops/auto-deploy.sh`；重启：`sudo -H -u mivo-svc pm2 restart mivo-canvas-plugin`（网页版换 `mivo-canvas`）；看进程：`sudo -H -u mivo-svc pm2 ls`，日志在 `/AIGC_Group/mivo-canvas-plugin-data/pm2/`、`/AIGC_Group/mivo-canvas-data/pm2/`；装审查工具：`sudo /usr/local/sbin/mivo-review-install`（不带参数）。项目目录用 git 前先 `git config --global --add safe.directory <项目目录>`。
 3. 不在服务器上直接改代码或切分支，改代码一律走 GitHub PR。
 4. 绝不碰 `/AIGC_Group/mivo-canvas-data/pg`（数据库数据）。
 5. 网页版每日自动部署已停；插件每天 9:00 / 17:00 自动部署，不另行手动打乱。

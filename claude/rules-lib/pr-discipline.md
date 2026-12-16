@@ -13,7 +13,7 @@
   - demo 要求：用产品真实的样式和部件，看起来像真界面。每条流程从真实入口点进去，不用旁边一排测试按钮代替。版本、开关这类环境条件放在画面外的顶栏。issue 里列的每种部件样子都有对应一页。
   - 例子（xindong/mivo-canvas-plugin）：PR #3012 只是按钮挪位置，交截图；PR #3065 新开关改变切换行为，交 demo；PR #3059 组员多了自己的加号，交 demo。反例：PR #3087 的 demo 是一排控制按钮加示意图，看不出真实界面和完整流程，不合格。
   - 定档时机：写 issue 的一方（开 issue、批准执行的 lead、自己开 issue 的执行会话）开工前在子 issue「界面与交互预期」写定档位、形态清单、流程清单。执行方照单交付。做完发现档位不对，先改 issue 再改 PR（见 `global-rules/task-issue-detail.md` 第 6 条）。验收方拿这张单逐项对照。
-  - demo 一律用 `node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" add ...` 存进总站，按它打印的步骤用 XD Sites 发布。PR 里贴它打印的本 PR 地址（`https://pr-demos.workers.xd-sites.com/#/<owner>/<repo>/pr-<号>`），不贴总站首页。
+  - demo 一律用 `node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" add ...` 存进总站，按它打印的步骤用 XD Sites 发布。PR 里贴它打印的本 PR 地址（`https://<demo-site-host>/#/<owner>/<repo>/pr-<号>`），不贴总站首页。
   - 没有实机时，截图可以用 HTML 模拟：样式、颜色、文案取代码里的真实值，注明出处（文件:行），写明「HTML 模拟，非实机截图」。它不代替 issue 里要求的实机截图。
   - `scripts/gates/check-pr-body.sh --stage ready` 在转 Ready 前复核验收证据。
   - **issue 阶段与对照确认稿（2026-12-15 用户定，原技能仓 #227）。** 开工前就按同样三档出界面稿，让用户在 issue 上确认，细则见 `global-rules/task-issue-detail.md` 第 4 条「界面稿与确认」。
@@ -24,7 +24,7 @@
     - 验收对照确认版：PR 正文「界面证据」段在档位行下加一行「对照确认稿：v<N>（链接）」，再逐条写出成品和确认稿不一样的地方（没有就写「与确认稿一致」）。样式档用改前、改后截图对照确认稿，交互档用本 PR 的 demo 对照确认稿；验收方按同一版逐项对照。不涉及档照旧只写「不涉及：<原因>」，不加这一行；样式或交互档但 issue 没有界面稿（机制上线前已在推进、或协作者建的 issue）写「对照确认稿：无（<原因>）」。
 - **合并**：
   - 用户说「合并」走 `pr-merge`。迁移后 Mini 合并伙伴只接新 Mivo 仓。老仓遗留 PR 由维护者按 `rules-lib/mivo.md` 在老仓处理。其他仓由说「合并」的会话自己合：required checks 全绿、mergeable 为 CLEAN，并按「非 Mivo 仓按档位合并」取得当前 head 所需的审查结论，缺的先派 Orca Worker 补齐，再用 gh 合（2026-11-07 用户定；按档位 2026-11-30 用户定）。没有 `local-review` 检查的仓，标准照旧：当前 head 的单审和 e2e 都通过才合，不写检查。单审路由见 `rules/orca-model-routing.md`（审查 Worker 加载 `review-pr` skill，只审不合）。批准执行的换家检查由 lead 验收承担（2026-11-15 用户定）。用户自己会话开的 PR 不等用户开口，按下文「用户自己会话开的 PR 满足条件即合」一条合并（2026-12-14 用户定）。这是合并标准，不是开 PR 的门槛。`pr-merge` skill 正文更新前，以这里为准。
-  - **新 Mivo 仓的合并条件（用户 2026-12-02 定）**：PR 默认各自直接指向 `main`。只有多人协作同一功能、需要先在独立分支整合完善时，才显式选择阶段集成分支 `integration/issue-<总 issue 号>`；采用该方案时，子 PR 指向该集成分支，最后用 1 个阶段 PR 进 `main`，且不按同一总 issue 的子 PR 数量强制启用（2026-12-12 Jochen.He 决定，见本文件「PR 不叠」）。合并前跟上 `main` 并解决审查讨论，当前 head 须通过 `mivo-policy`（GitHub Actions 提交状态）、`mivo-verify` 和 `review-pr`（检查运行）。授权后按本节走 squash 合并。批准分三种：
+  - **新 Mivo 仓的合并条件（用户 2026-12-02 定）**：PR 默认各自直接指向 `main`。只有多人协作同一功能、需要先在独立分支整合完善时，才显式选择阶段集成分支 `integration/issue-<总 issue 号>`；采用该方案时，子 PR 指向该集成分支，最后用 1 个阶段 PR 进 `main`，且不按同一总 issue 的子 PR 数量强制启用（2026-12-12 maintainer-a 决定，见本文件「PR 不叠」）。合并前跟上 `main` 并解决审查讨论，当前 head 须通过 `mivo-policy`（GitHub Actions 提交状态）、`mivo-verify` 和 `review-pr`（检查运行）。授权后按本节走 squash 合并。批准分三种：
     - **仓库 admin 改自己负责的模块**：自己负责到底，不要求别人批准或做维护者确认。
     - **非 admin 触发产品门**：由仓库 admin 在 GitHub 确认 issue 或 Slack 讨论串回复「同意放行」。Slack 同步的 GitHub 署名须能核对。由代码负责人提交所需批准。
     - **非 admin 未触发产品门**：模块负责人批准并负责合并。命中其他维护者确认门时按新仓审查规则取得放行。
@@ -65,3 +65,7 @@
 ## 等待 CI
 
 - 等 CI、本地预检、长测试时，在本轮前台等到结果（或用工具自带的等待），不把等待放进后台后就结束本轮。等 GitHub CI 用 `node ~/AI-Agent/Claude/capabilities/source/scripts/wait-ci.mjs --repo <owner/name> --pr <号> [--head <sha>] [--allow-pending <检查名,…>]`，不手写 `for … sleep` 轮询（2026-11-18 用户定，全入口通用）：单次最多等 270 秒、每 30 秒打一行进度，最后只回一行结论；退出码 0 全过、1 有失败、2 还没跑完（再调一次接着等）、3 PR 版本变了、4 参数或 gh 出错。
+
+## 公开仓开 PR 与写评论
+
+- **公开仓脱敏红线（2026-12-16 定，PraiseZhu/ai-workspace#243）。** 在公开仓（含 `PraiseZhu/ai-workspace`、`PraiseZhu/Review-PR` 等）开 PR、建改 issue、写评论或贴验证输出前，先确认不写会话编号、设备编号、内网地址、个人邮箱、私有仓内部细节（以及账号编号、同事账号、飞书编号、内部域名、密钥键名与路径）；真实值只放本机配置 `~/.config/ai-workspace/local-values.json`，不进代码、文档或正文；要引用私有信息时只写私有仓 issue 链接。推送前确认密钥扫描与敏感路径检查通过。

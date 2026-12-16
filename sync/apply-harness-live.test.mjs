@@ -244,7 +244,7 @@ test('sanitizeLegacyDenyRules drops broken single-slash paths and legacy Bash fi
   ]);
 });
 
-test('mergeCodexConfigToml handles [[array_table]], deduplicates [desktop], and strips tapsvc/opus-4 shell env', () => {
+test('mergeCodexConfigToml handles [[array_table]], deduplicates [desktop], and strips stale proxy/opus-4 shell env', () => {
   const input = [
     'model = "gpt-5.6-sol"',
     '',
@@ -252,7 +252,7 @@ test('mergeCodexConfigToml handles [[array_table]], deduplicates [desktop], and 
     'git-pr-instructions = "满足服务器审查机进场条件并完成规定审查才转 Ready，再交 mini 盯梢"',
     '',
     '[shell_environment_policy.set]',
-    'ANTHROPIC_BASE_URL = "https://llm-proxy.tapsvc.com"',
+    'ANTHROPIC_BASE_URL = "https://llm-proxy.example.invalid"',
     'ANTHROPIC_DEFAULT_OPUS_MODEL = "claude-opus-4-8"',
     'KEEP_ME = "ok"',
     '',
@@ -265,10 +265,14 @@ test('mergeCodexConfigToml handles [[array_table]], deduplicates [desktop], and 
     '[features]',
     'hooks = false',
   ].join('\n');
-  const out = mergeCodexConfigToml(input, { topLevel: { model: 'gpt-6.2-sol' }, features: { hooks: true } });
+  const out = mergeCodexConfigToml(
+    input,
+    { topLevel: { model: 'gpt-6.2-sol' }, features: { hooks: true } },
+    { staleHosts: ['llm-proxy.example.invalid'] },
+  );
   assert.match(out, /^model = "gpt-6\.2-sol"/m);
   assert.equal((out.match(/^\[desktop\]/gm) || []).length, 1);
-  assert.equal(out.includes('tapsvc.com'), false);
+  assert.equal(out.includes('llm-proxy.example.invalid'), false);
   assert.equal(out.includes('claude-opus-4'), false);
   assert.equal(out.includes('KEEP_ME = "ok"'), true);
   assert.equal(out.includes('满足服务器审查机进场条件'), false);
@@ -377,15 +381,19 @@ test('round-2 hardening: safe JSON errors (no raw secret leak), chmod 0644->0600
   const aiAgentDir = join(homeDir, 'AI-Agent');
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-  // 1) Inline comment mentioning tapsvc.com must NOT delete valid shell env var
+  // 1) Inline comment mentioning stale proxy host must NOT delete valid shell env var
   const commentToml = [
     '[shell_environment_policy.set]',
-    'KEEP_VAR = "safe" # migrated away from tapsvc.com',
-    'ANTHROPIC_BASE_URL = "https://llm-proxy.tapsvc.com"',
+    'KEEP_VAR = "safe" # migrated away from llm-proxy.example.invalid',
+    'ANTHROPIC_BASE_URL = "https://llm-proxy.example.invalid"',
   ].join('\n');
-  const cleanedToml = mergeCodexConfigToml(commentToml, { topLevel: { model: 'gpt-6.2-sol' }, features: { hooks: true } });
-  assert.ok(cleanedToml.includes('KEEP_VAR = "safe"'), 'valid var with tapsvc comment must be preserved');
-  assert.equal(cleanedToml.includes('ANTHROPIC_BASE_URL'), false, 'retired tapsvc value must be removed');
+  const cleanedToml = mergeCodexConfigToml(
+    commentToml,
+    { topLevel: { model: 'gpt-6.2-sol' }, features: { hooks: true } },
+    { staleHosts: ['llm-proxy.example.invalid'] },
+  );
+  assert.ok(cleanedToml.includes('KEEP_VAR = "safe"'), 'valid var with stale proxy comment must be preserved');
+  assert.equal(cleanedToml.includes('ANTHROPIC_BASE_URL'), false, 'retired proxy value must be removed');
 
   // 2) Duplicate key inside TOML table must be rejected in pure JS even without Python
   const dupKeyToml = '[other]\nfoo = 1\nfoo = 2\n';
