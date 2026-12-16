@@ -2,7 +2,8 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { readOrders } from './audit.mjs';
 import { findShot, readFilm, readShots } from './film.mjs';
-import { EXIT_CODES, VsError, resolveVideoLibraryDir } from './paths.mjs';
+import { EXIT_CODES, VsError } from './paths.mjs';
+import { resolveRequiredLibraryDir } from './plan.mjs';
 import { extractDefectLabel, listShotQcReports } from './repair.mjs';
 
 export function recipesFilePath(libDir) {
@@ -171,10 +172,7 @@ export function recordRecipe(
   const reports = listShotQcReports(dir, shot.id);
   const orderSummary = inferShotOrderSummary(orders, shot.id);
 
-  const resolvedLib =
-    libDir && String(libDir).trim()
-      ? resolve(String(libDir).trim())
-      : resolveVideoLibraryDir({ env, configPath });
+  const resolvedLib = resolveRequiredLibraryDir({ libDir, env, configPath });
 
   const resolvedMode = String(mode || shot.mode || 'A').trim().toUpperCase();
   if (resolvedMode !== 'A' && resolvedMode !== 'C') {

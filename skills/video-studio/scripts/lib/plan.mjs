@@ -7,6 +7,7 @@ import {
   VsError,
   expandHome,
   loadLocalValues,
+  resolveVideoLibraryDir,
 } from './paths.mjs';
 
 export const PLAN_WEIGHTS_PATH = join(SKILL_ROOT, 'config', 'plan-weights.json');
@@ -21,6 +22,13 @@ export function loadPlanWeights(configPath = PLAN_WEIGHTS_PATH) {
     );
   }
   return data;
+}
+
+export function resolveRequiredLibraryDir({ libDir, env = process.env, configPath } = {}) {
+  if (libDir && String(libDir).trim()) {
+    return resolve(expandHome(String(libDir).trim(), env));
+  }
+  return resolveVideoLibraryDir({ env, configPath });
 }
 
 export function resolveOptionalLibraryDir({ libDir, env = process.env, configPath } = {}) {

@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { FIXTURES_DIR, createTempEnv, runVs } from './fixtures/helpers.mjs';
+import { FIXTURES_DIR, VS_BIN, createTempEnv, runVs } from './fixtures/helpers.mjs';
 
 test('SC6 learn record appends a structured recipe line to data/recipes.jsonl with all required fields', () => {
   const tmp = createTempEnv('vs-learn-sc6-');
@@ -188,6 +189,47 @@ test('P2-1 regression: Mode A shot passing keyframe v1 and video v2 on first try
     assert.equal(out.record.attempts, 1);
     assert.equal(out.record.first_pass, true);
     assert.deepEqual(out.record.defects, []);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('P2 regression: learn record expands ~ in --lib=~/... consistently with plan and leaves no literal ~ directory', () => {
+  const tmp = createTempEnv('vs-learn-tilde-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    const fakeHome = join(tmp.root, 'home');
+    const workDir = join(tmp.root, 'cwd');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+    mkdirSync(fakeHome, { recursive: true });
+    mkdirSync(workDir, { recursive: true });
+
+    const env = {
+      ...tmp.env,
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+    };
+    delete env.VIDEO_STUDIO_LIB_DIR;
+
+    const rLearn = spawnSync(
+      process.execPath,
+      [VS_BIN, 'learn', 'record', '--film', filmDir, '--shot', 'S06', '--lib=~/my-lib', '--json'],
+      { cwd: workDir, env, encoding: 'utf8' },
+    );
+    assert.equal(rLearn.status, 0, rLearn.stderr);
+    const expectedRecipes = join(fakeHome, 'my-lib', 'data', 'recipes.jsonl');
+    assert.equal(existsSync(expectedRecipes), true, `expected recipe at ${expectedRecipes}`);
+    assert.equal(existsSync(join(workDir, '~')), false, 'must not create literal ./~ directory in cwd');
+
+    const rPlan = spawnSync(
+      process.execPath,
+      [VS_BIN, 'plan', '--film', filmDir, '--lib=~/my-lib', '--json'],
+      { cwd: workDir, env, encoding: 'utf8' },
+    );
+    assert.equal(rPlan.status, 0, rPlan.stderr);
+    const planned = JSON.parse(rPlan.stdout);
+    assert.equal(planned.recipe_count_loaded, 1);
+    assert.equal(planned.shots.find((s) => s.id === 'S06').recipe_stats.count, 1);
   } finally {
     tmp.cleanup();
   }

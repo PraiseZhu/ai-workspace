@@ -2,8 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from
 import { dirname, join, resolve } from 'node:path';
 import { readOrders } from './audit.mjs';
 import { readFilm, readShots } from './film.mjs';
-import { expandHome, resolveVideoLibraryDir } from './paths.mjs';
-import { resolveOptionalLibraryDir } from './plan.mjs';
+import { resolveOptionalLibraryDir, resolveRequiredLibraryDir } from './plan.mjs';
 import { listShotQcReports } from './repair.mjs';
 
 function countNonEmptyLines(filePath) {
@@ -100,9 +99,7 @@ export function computeMetrics(
   const shots = readShots(dir);
   const orders = readOrders(dir);
   const resolvedLib = write
-    ? libDir && String(libDir).trim()
-      ? resolve(expandHome(String(libDir).trim(), env))
-      : resolveVideoLibraryDir({ env, configPath })
+    ? resolveRequiredLibraryDir({ libDir, env, configPath })
     : resolveOptionalLibraryDir({ libDir, env, configPath });
 
   const shotCount = shots.length;
