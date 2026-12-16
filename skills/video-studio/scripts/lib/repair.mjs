@@ -163,34 +163,26 @@ export function detectExplicitH3Failure(orders, shotId) {
 
 function isVideoReportNewerThanH3Fail(report, h3Fail, filmDir) {
   if (!report || report.data?.kind !== 'video') return false;
-  if (report.data?.order_id && h3Fail.order_id && report.data.order_id !== h3Fail.order_id) {
-    // Explicit different order_id on report: compare timestamps/version below
-  }
 
   const reportTs = parseIsoTimestampMs(
     report.data?.created_at || report.data?.checked_at || report.data?.timestamp,
   );
   const failTs = parseIsoTimestampMs(h3Fail.failed_at);
-  if (reportTs !== null && failTs !== null) {
-    return reportTs > failTs;
-  }
 
-  if (h3Fail.version !== null && Number.isInteger(report.attempt)) {
-    if (h3Fail.version > report.attempt) return false;
-    if (report.attempt > h3Fail.version) return true;
-  }
-
-  // Compare filesystem mtime when explicit timestamps are absent
+  let reportMtime = null;
+  let ordersMtime = null;
   try {
     const ordersPath = ordersFilePath(filmDir);
-    if (existsSync(ordersPath) && existsSync(report.path)) {
-      const reportMtime = statSync(report.path).mtimeMs;
-      const ordersMtime = failTs ?? statSync(ordersPath).mtimeMs;
-      if (ordersMtime > reportMtime + 1) return false;
-      if (reportMtime > ordersMtime + 1) return true;
-    }
+    if (existsSync(report.path)) reportMtime = statSync(report.path).mtimeMs;
+    if (existsSync(ordersPath)) ordersMtime = statSync(ordersPath).mtimeMs;
   } catch {
     // ignore stat error and fall through
+  }
+
+  const effectiveReportMs = reportTs ?? reportMtime;
+  const effectiveFailMs = failTs ?? ordersMtime;
+  if (effectiveReportMs !== null && effectiveFailMs !== null) {
+    return effectiveReportMs > effectiveFailMs + 1;
   }
 
   return false;

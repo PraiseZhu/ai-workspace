@@ -358,6 +358,42 @@ test('P1-3 & P3-1 regressions: H3 failure after prior video QC report triggers S
     assert.equal(pinned.attempt, 1);
     assert.equal(pinned.primary_action.occurrence, 1);
     assert.equal(pinned.primary_action.fix, '只重画手，对齐后只贴回手');
+
+    // R2-P2 regression: Mode A shared qc/v1..v3 (v3 without created_at, attempt=3) + H3 video retry
+    // with lower order.version=2 and failed_at later than v3 mtime must still switch to Seedance 2.5.
+    const filmDir2 = join(tmp.root, 'film-r2');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir2, { recursive: true });
+    writeQcReport(filmDir2, 'S06', 1, { kind: 'keyframe', result: 'pass', defects: [] });
+    writeQcReport(filmDir2, 'S06', 2, { kind: 'video', result: 'fail', defects: ['白闪'] });
+    writeQcReport(filmDir2, 'S06', 3, { kind: 'video', result: 'fail', defects: ['白闪'] });
+    const futureFailAt = new Date(Date.now() + 5000).toISOString();
+    writeFileSync(
+      join(filmDir2, 'orders.jsonl'),
+      [
+        JSON.stringify({
+          type: 'order',
+          order_id: 'ord-h3-r2',
+          service: 'mivo',
+          shot: 'S06',
+          version: 2,
+          step: 'video',
+          maker_model: 'video-make',
+          video_model: 'minimax-h3',
+        }),
+        JSON.stringify({
+          type: 'fail',
+          order_id: 'ord-h3-r2',
+          reason: '服务报错：拒绝生成',
+          failed_at: futureFailAt,
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const r2Fallback = planRepair(filmDir2, 'S06');
+    assert.equal(r2Fallback.ok, true);
+    assert.equal(r2Fallback.counts_as_repair, false);
+    assert.equal(r2Fallback.recommended_model, 'seedance-2.5');
+    assert.equal(r2Fallback.primary_action.step_code, 'switch_to_fallback_no_count');
   } finally {
     tmp.cleanup();
   }
