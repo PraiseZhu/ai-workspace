@@ -1401,7 +1401,11 @@ export function migrateSkillRuntimeState({ legacyRepoDir, newSkillsDir, managedN
           cpSync(src, dst, { recursive: true, verbatimSymlinks: true, errorOnExist: false, force: false });
         }
       } catch (err) {
-        for (const p of made.reverse()) rmSync(p, { recursive: true, force: true });
+        for (const p of made.reverse()) {
+          // rmSync with force stats a link's target and quietly skips a dangling link, so links are unlinked directly.
+          if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(p);
+          else rmSync(p, { recursive: true, force: true });
+        }
         out.copied = [];
         out.error = `copy failed at ${rel} (${err?.code || err?.message}); partial copies removed`;
         return out;
