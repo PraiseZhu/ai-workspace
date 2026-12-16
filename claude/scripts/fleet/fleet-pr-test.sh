@@ -57,6 +57,9 @@ die() {
 }
 
 # praise-win-bash 配了 RemoteCommand（进入 Git Bash），命令只能经标准输入送过去
+# 它在 PC 上先进 PowerShell 再起 Git Bash，PowerShell 把 bash 的非 0 退出码一律报成 1：要真实退出码的调用
+# 让远端最后打印 RC_MARK 加退出码，从输出里取（见 run_win，PraiseZhu/ai-workspace#279）
+RC_MARK='__FLEET_PR_TEST_RC__='
 win_bash() { printf '%s\n' "$1" | ssh "${SSH_OPTS[@]}" "$WIN_BASH_HOST"; }
 
 targets_of() {
@@ -133,12 +136,24 @@ make_snapshot_for() {
 
 run_win() {
   local sha="$1" cmd_opt="$2" timeout="$3" id="$4" bundle="$5" repo_opt="$6" lane="$7"
-  local rc=0
+  local rc="" line
   win_bash "mkdir -p '$WIN_TMP_BASH'" >/dev/null || { echo "连不上 $WIN_BASH_HOST"; return 3; }
   scp -q "${SSH_OPTS[@]}" "${WIN_SCP_OPTS[@]}" "$bundle" "$WIN_BASH_HOST:$WIN_TMP_SCP/$id.bundle" || { echo "上传快照包到 $WIN_BASH_HOST 失败"; return 3; }
+  # ssh 的退出码不可信（见 win_bash 上方注释），执行器的真实退出码从远端最后一行标记取回，标记行不进日志；
+  # 取不到标记（断线、远端中途被杀）按「测试没跑成」记 3。
   # 通道经环境变量传：旧执行器不认识它，会照常排队，不会因未知参数报错
-  win_bash "FLEET_PR_TEST_LANE=$lane bash \"$WIN_RUNNER\"$repo_opt --bundle '$WIN_TMP_BASH/$id.bundle' --sha $sha --timeout $timeout$cmd_opt; rc=\$?; rm -f '$WIN_TMP_BASH/$id.bundle'; exit \$rc" || rc=$?
-  return "$rc"
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ "${line%$'\r'}" =~ ^${RC_MARK}([0-9]+)$ ]]; then
+      rc="${BASH_REMATCH[1]}"
+    else
+      printf '%s\n' "$line"
+    fi
+  done < <(win_bash "FLEET_PR_TEST_LANE=$lane bash \"$WIN_RUNNER\"$repo_opt --bundle '$WIN_TMP_BASH/$id.bundle' --sha $sha --timeout $timeout$cmd_opt; rc=\$?; rm -f '$WIN_TMP_BASH/$id.bundle'; printf '\\n${RC_MARK}%s\\n' \"\$rc\"; exit \$rc" 2>&1)
+  if [ -z "$rc" ]; then
+    echo "fleet-pr-test: 没收到 Windows 端的退出码标记（连接中断或远端中途退出），按测试没跑成记 3"
+    return 3
+  fi
+  return "$((10#$rc))"
 }
 
 cmd_run() {

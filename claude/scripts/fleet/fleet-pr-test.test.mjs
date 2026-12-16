@@ -8,6 +8,8 @@ import { test } from 'node:test';
 const scripts = fileURLToPath(new URL('.', import.meta.url));
 const oldRepo = 'xindong/mivo-canvas-plugin';
 const newRepo = 'xindong/cindy-mivo-plugin';
+// 只记录不执行的 ssh 桩：收到送测命令（--bundle）时补一行远端退出码 0 的标记，模拟执行器跑通（#279）
+const bundleRcMark = '; if [[ "$command" == *--bundle* ]]; then echo __FLEET_PR_TEST_RC__=0; fi';
 
 function setup(t) {
   mkdirSync('_tmp', { recursive: true });
@@ -154,7 +156,7 @@ test('sender routes new origin to the base probe and test run, leaving old argum
   const { root, log, bash, ok, shim, repos } = setup(t);
   shim('scp', 'exit 0');
   shim('sleep', 'exit 0');
-  shim('ssh', 'while [[ "$1" == -o ]]; do shift 2; done; host="$1"; shift; command="$*"; if [[ "$#" == 0 ]]; then IFS= read -r command; fi; printf "%s %s\\n" "$host" "$command" >> "$TEST_LOG"; if [[ "$command" == *--base-head* ]]; then echo NONE; fi');
+  shim('ssh', 'while [[ "$1" == -o ]]; do shift 2; done; host="$1"; shift; command="$*"; if [[ "$#" == 0 ]]; then IFS= read -r command; fi; printf "%s %s\\n" "$host" "$command" >> "$TEST_LOG"; if [[ "$command" == *--base-head* ]]; then echo NONE; fi' + bundleRcMark);
   const sender = join(scripts, 'fleet-pr-test.sh');
   for (const [kind, repo] of Object.entries(repos)) {
     writeFileSync(log, '');
@@ -178,7 +180,7 @@ test('sender defaults the new repo to --timeout 2400, keeps 900 for the old repo
   const { root, log, bash, shim, repos } = setup(t);
   shim('scp', 'exit 0');
   shim('sleep', 'exit 0');
-  shim('ssh', 'while [[ "$1" == -o ]]; do shift 2; done; host="$1"; shift; command="$*"; if [[ "$#" == 0 ]]; then IFS= read -r command; fi; printf "%s %s\\n" "$host" "$command" >> "$TEST_LOG"; if [[ "$command" == *--base-head* ]]; then echo NONE; fi');
+  shim('ssh', 'while [[ "$1" == -o ]]; do shift 2; done; host="$1"; shift; command="$*"; if [[ "$#" == 0 ]]; then IFS= read -r command; fi; printf "%s %s\\n" "$host" "$command" >> "$TEST_LOG"; if [[ "$command" == *--base-head* ]]; then echo NONE; fi' + bundleRcMark);
   const sender = join(scripts, 'fleet-pr-test.sh');
   const timeoutSent = (repo, extra = []) => {
     writeFileSync(log, '');
@@ -202,7 +204,7 @@ test('sender gives every ssh and scp to the PC the slow-link ConnectTimeout=30 (
   shim('basename', 'echo "${1##*/}"');
   shim('scp', '[[ "$1" != -q ]] || shift; ' + logOpts);
   shim('sleep', 'exit 0');
-  shim('ssh', logOpts + '; read -r command || true; if [[ "$command" == *--base-head* ]]; then echo NONE; fi');
+  shim('ssh', logOpts + '; read -r command || true; if [[ "$command" == *--base-head* ]]; then echo NONE; fi' + bundleRcMark);
   const raw = bash([join(scripts, 'fleet-pr-test.sh'), 'run', 'win', '--repo-dir', repos.old.path], { TMPDIR: root });
   assert.equal(raw.status, 0, raw.stdout + raw.stderr);
   const calls = readFileSync(log, 'utf8').split('\n').filter(line => /^(ssh|scp) /.test(line));
@@ -460,7 +462,7 @@ test('#259: sender passes the lane to the runner and honours FLEET_PR_TEST_WIN_R
   const { root, log, bash, shim, repos } = setup(t);
   shim('scp', 'exit 0');
   shim('sleep', 'exit 0');
-  shim('ssh', 'while [[ "$1" == -o ]]; do shift 2; done; host="$1"; shift; command="$*"; if [[ "$#" == 0 ]]; then IFS= read -r command; fi; printf "%s\\n" "$command" >> "$TEST_LOG"; if [[ "$command" == *--base-head* ]]; then echo NONE; fi');
+  shim('ssh', 'while [[ "$1" == -o ]]; do shift 2; done; host="$1"; shift; command="$*"; if [[ "$#" == 0 ]]; then IFS= read -r command; fi; printf "%s\\n" "$command" >> "$TEST_LOG"; if [[ "$command" == *--base-head* ]]; then echo NONE; fi' + bundleRcMark);
   const sender = join(scripts, 'fleet-pr-test.sh');
   const runLine = (extra = [], envExtra = {}) => {
     writeFileSync(log, '');
@@ -480,6 +482,46 @@ test('#259: sender passes the lane to the runner and honours FLEET_PR_TEST_WIN_R
   const bad = bash([sender, 'run', 'win', '--repo-dir', repos.old.path, '--lane', 'fast'], { TMPDIR: root });
   assert.equal(bad.status, 2);
   assert.match(bad.stderr, /--lane 只能是 light 或 heavy/);
+});
+
+test('#279 SC1: the real runner exit code survives an ssh that reports every non-zero as 1', t => {
+  const { root, bash, shim, repos } = setup(t);
+  shim('scp', 'exit 0');
+  shim('sleep', 'exit 0');
+  const realBash = spawnSync('/usr/bin/env', ['bash', '-c', 'printf %s "$BASH"'], { encoding: 'utf8' }).stdout;
+  assert.ok(realBash, '找不到 bash');
+  // 远端的 bash：送测命令里的 `bash "$WIN_RUNNER" …` 落到这个假执行器，按 FAKE_REMOTE_RC 退出
+  const remoteBin = join(root, 'remote-bin');
+  mkdirSync(remoteBin);
+  writeFileSync(join(remoteBin, 'bash'), '#!' + realBash + '\necho "runner: fake test output"\nexit "$FAKE_REMOTE_RC"\n');
+  chmodSync(join(remoteBin, 'bash'), 0o755);
+  // 模拟 praise-win-bash：真跑标准输入里的命令，输出按 Windows 换行（CRLF）回来；
+  // 像 PowerShell 一样把非 0 退出码一律报成 1。FAKE_DROP_MARK=1 时吞掉标记行且报 0（ssh 说成功也不能信）
+  shim('ssh', [
+    'while [[ "$1" == -o ]]; do shift 2; done',
+    'script="$(cat)"',
+    'if [[ "$script" == *--base-head* ]]; then echo NONE; exit 0; fi',
+    'if [[ "$script" == "mkdir -p "* ]]; then exit 0; fi',
+    'rc=0; PATH="$TEST_ROOT/remote-bin:$PATH" "$TEST_REAL_BASH" -c "$script" > "$TEST_ROOT/remote.out" 2>&1 || rc=$?',
+    'while IFS= read -r l; do [[ "${FAKE_DROP_MARK:-0}" == 1 && "$l" == __FLEET_PR_TEST_RC__=* ]] || printf "%s\\r\\n" "$l"; done < "$TEST_ROOT/remote.out"',
+    'if [[ "${FAKE_DROP_MARK:-0}" == 1 ]]; then exit 0; fi',
+    '[[ "$rc" == 0 ]] || exit 1',
+  ].join('\n'));
+  const sender = join(scripts, 'fleet-pr-test.sh');
+  const send = (rc, extra = {}) => bash([sender, 'run', 'win', '--repo-dir', repos.old.path], {
+    TMPDIR: root, TEST_REAL_BASH: realBash, FAKE_REMOTE_RC: String(rc), ...extra,
+  });
+  for (const [rc, summary, overall] of [[0, 'win=PASS', 0], [1, 'win=FAIL(1)', 1], [4, 'win=FAIL(4)', 3]]) {
+    const raw = send(rc);
+    assert.equal(raw.status, overall, `远端 ${rc}：` + raw.stdout + raw.stderr);
+    assert.match(raw.stdout, new RegExp('结论：' + summary.replace(/[()]/g, '\\$&') + ' '), raw.stdout);
+    assert.match(raw.stdout, /runner: fake test output/);
+    assert.doesNotMatch(raw.stdout, /__FLEET_PR_TEST_RC__/, '标记行不进日志');
+  }
+  const noMark = send(0, { FAKE_DROP_MARK: '1' });
+  assert.equal(noMark.status, 3, noMark.stdout + noMark.stderr);
+  assert.match(noMark.stdout, /没收到 Windows 端的退出码标记/);
+  assert.match(noMark.stdout, /结论：win=FAIL\(3\) /);
 });
 
 test('#259 SC4 (review P2): two runs that both see a stale scan lock and a stale slot never both claim it', async t => {
