@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
@@ -12,6 +12,7 @@ import { CLOCK_APIS, installVsBootstrap } from '../scripts/render/bootstrap.mjs'
 import {
   DEFAULT_CHROME_PATH,
   READY_TIMEOUT_MS,
+  assertNoSceneSymlinks,
   buildIndexHtml,
   buildLaunchOptions,
   buildProResArgs,
@@ -28,6 +29,7 @@ import {
 } from '../scripts/lib/render.mjs';
 import {
   appendRenderRecord,
+  buildRenderRecord,
   normalizeChromeVersion,
   sceneSourceSha256,
 } from '../scripts/lib/render-record.mjs';
@@ -222,7 +224,8 @@ test('SC5 Chrome 用户目录、临时目录、截图都在片子 tmp/ 下，启
   const filmDir = resolve('/srv/films/demo');
   const paths = renderTmpPaths(filmDir, 'S07');
   const filmTmp = join(filmDir, 'tmp');
-  for (const p of Object.values(paths)) {
+  for (const [key, p] of Object.entries(paths)) {
+    if (key === 'runId') continue;
     assert.ok(p.startsWith(filmTmp + '/'), `${p} 不在 ${filmTmp} 下`);
   }
   const opts = buildLaunchOptions({
@@ -245,6 +248,16 @@ test('SC5 Chrome 用户目录、临时目录、截图都在片子 tmp/ 下，启
   assert.ok(opts.args.includes('--window-size=640,360'));
   assert.ok(opts.args.some((a) => a.startsWith('--crash-dumps-dir=')));
   assert.ok(opts.args.some((a) => a.startsWith('--disk-cache-dir=')));
+});
+
+test('同一镜头每次渲染用各自的 Chrome 用户目录和临时目录，并发时互不删除、互不误杀', () => {
+  const a = renderTmpPaths('/srv/films/demo', 'S07');
+  const b = renderTmpPaths('/srv/films/demo', 'S07');
+  assert.notEqual(a.runId, b.runId);
+  assert.notEqual(a.chromeProfile, b.chromeProfile);
+  assert.notEqual(a.chromeTmp, b.chromeTmp);
+  assert.ok(!a.chromeProfile.startsWith(b.chromeProfile) && !b.chromeProfile.startsWith(a.chromeProfile), '一个目录名不能是另一个的前缀');
+  assert.equal(a.frames, b.frames);
 });
 
 test('ProRes 编码参数：从 0 号帧起、帧数固定、ProRes 422 HQ、去掉时间戳元数据', () => {
@@ -364,6 +377,31 @@ test('静态服务：只听 127.0.0.1，关掉后端口不再接受连接', asyn
   await assert.rejects(() => httpGet(srv.port, '/'), /ECONNREFUSED/);
 });
 
+test('场景目录里的符号链接：静态服务不给越界文件，渲染前报 SCENE_SYMLINK，指纹拒绝计算', () => {
+  const tmp = createTempEnv('vs-render-symlink-');
+  try {
+    const filmDir = copyRenderFilm(tmp);
+    const sceneDir = join(filmDir, 'shots', 'R01', 'scene');
+    symlinkSync('../../../film.json', join(sceneDir, 'leak.json'));
+    symlinkSync('../../../film.json', join(sceneDir, 'bad.js'));
+    const ctx = { sceneDir, threeDir: sceneDir };
+    assert.equal(resolveServedFile('/scene/leak.json', ctx), null);
+    assert.equal(resolveServedFile('/scene/bad.js', ctx), null);
+    assert.notEqual(resolveServedFile('/scene/scene.js', ctx), null);
+    assert.throws(
+      () => assertNoSceneSymlinks(sceneDir),
+      (e) => e.ruleCode === 'SCENE_SYMLINK' && e.exitCode === 2 && e.details.symlinks.sort().join(',') === 'bad.js,leak.json',
+    );
+    assert.throws(() => sceneSourceSha256(sceneDir), (e) => e.ruleCode === 'SCENE_SYMLINK');
+    const res = runVs(['render', '--film', filmDir, '--shot', 'R01', '--json'], tmp.env);
+    assert.equal(res.status, 2, res.stdout + res.stderr);
+    assert.equal(parseJsonOut(res).code, 'SCENE_SYMLINK');
+    assert.deepEqual(assertNoSceneSymlinks(join(filmDir, 'shots', 'R02', 'scene')), { ok: true });
+  } finally {
+    tmp.cleanup();
+  }
+});
+
 // ---------- PNG 解码与帧校验 ----------
 
 test('PNG 解码：5 种过滤类型都能还原，全黑判得出', () => {
@@ -465,6 +503,20 @@ test('SC4 渲染记录：来源 render、积分 0、带场景源码 sha256、Chr
   }
 });
 
+test('预览渲染记成 step render_preview，全片记成 render', () => {
+  const tmp = createTempEnv('vs-render-record-step-');
+  try {
+    const filmDir = copyRenderFilm(tmp);
+    const file = join(filmDir, 'shots', 'R01', 'scene', 'scene.js');
+    const base = { shot: 'R01', files: [file], sceneSha256: 'a'.repeat(64), chromeVersion: '1', threeVersion: '0.187.0' };
+    assert.equal(buildRenderRecord(filmDir, { ...base, preview: true }).step, 'render_preview');
+    assert.equal(buildRenderRecord(filmDir, { ...base, preview: false }).step, 'render');
+    assert.equal(buildRenderRecord(filmDir, { ...base, preview: true }).source, 'render');
+  } finally {
+    tmp.cleanup();
+  }
+});
+
 test('渲染记录缺 Chrome 版本、three 版本或场景指纹时拒绝写入', () => {
   const tmp = createTempEnv('vs-render-record-bad-');
   try {
@@ -534,8 +586,14 @@ test('--frames 只出预览帧：PNG 放到 shots/<镜>/v1/preview/，不编中�
     const rec = readOrders(filmDir);
     assert.equal(rec.length, 1);
     assert.equal(rec[0].preview, true);
+    assert.equal(rec[0].step, 'render_preview');
     assert.deepEqual(rec[0].frames, [0, 5, 9]);
     assert.equal(runVs(['audit', '--film', filmDir], tmp.env).status, 0);
+    // 只出了预览，status 不能把这个镜头当成已出片待验
+    const status = runVs(['status', '--film', filmDir, '--json'], tmp.env);
+    assert.equal(status.status, 0, status.stderr);
+    const r01 = parseJsonOut(status).shots.find((x) => x.id === 'R01');
+    assert.notEqual(r01.stage, 'pending_qc');
   } finally {
     tmp.cleanup();
   }
@@ -582,6 +640,25 @@ test('SC3 场景不给 ready：超时退出码 2、报 READY_TIMEOUT，本次 Ch
     assert.equal(pgrep.status, 1, `pgrep 还能查到本次 Chrome：${pgrep.stdout}`);
     await assert.rejects(() => httpGet(out.port, '/'), /ECONNREFUSED/);
     assert.equal(existsSync(out.user_data_dir), false, '本次 Chrome 用户目录应已清掉');
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC3 场景加载后主线程卡死：仍在超时内退出码 2、报 READY_TIMEOUT，Chrome 和端口都关掉', { skip: BROWSER_SKIP }, async () => {
+  const tmp = createTempEnv('vs-render-hang-');
+  try {
+    const filmDir = copyRenderFilm(tmp);
+    const env = { ...tmp.env, VIDEO_STUDIO_READY_TIMEOUT_MS: '2000' };
+    const started = Date.now();
+    const res = runVs(['render', '--film', filmDir, '--shot', 'R06', '--json'], env);
+    const elapsed = Date.now() - started;
+    assert.equal(res.status, 2, res.stdout + res.stderr);
+    const out = parseJsonOut(res);
+    assert.equal(out.code, 'READY_TIMEOUT');
+    assert.ok(elapsed < 2000 + 15000, `卡死场景应在超时后很快退出，实际 ${elapsed}ms`);
+    assert.deepEqual(findProcessesUsing(out.user_data_dir), []);
+    await assert.rejects(() => httpGet(out.port, '/'), /ECONNREFUSED/);
   } finally {
     tmp.cleanup();
   }

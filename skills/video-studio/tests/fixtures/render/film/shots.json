@@ -168,6 +168,34 @@
         "warmth_rb": null,
         "palette": []
       }
+    },
+    {
+      "id": "R06",
+      "act": 1,
+      "scene": "SC01",
+      "start_sec": 6,
+      "end_sec": 7,
+      "duration_sec": 1,
+      "title": "坏场景：加载后主线程卡死",
+      "shot_type": "wide",
+      "camera": "static",
+      "mode": "C",
+      "frames": "first",
+      "hands_visible": false,
+      "face_closeup": false,
+      "camera_move": false,
+      "version": 1,
+      "owner": "",
+      "props": [],
+      "must_keep": [],
+      "intentional": [],
+      "expected_events": [],
+      "targets": {
+        "hero_image": "",
+        "avg_luma": null,
+        "warmth_rb": null,
+        "palette": []
+      }
     }
   ]
 }

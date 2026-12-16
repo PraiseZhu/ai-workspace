@@ -18,7 +18,7 @@
 
 ## 场景放哪
 
-每个镜头的场景代码放在片子目录的 `shots/<镜头号>/scene/`，入口固定是 `scene.js`。同目录可以再拆别的模块，用相对路径 `import`。
+每个镜头的场景代码放在片子目录的 `shots/<镜头号>/scene/`，入口固定是 `scene.js`。同目录可以再拆别的模块，用相对路径 `import`。场景目录里不许有符号链接（会报 `SCENE_SYMLINK`），要用的文件直接放进来。
 
 页面已经配好导入映射，直接写：
 
@@ -68,7 +68,7 @@ vs.ready = true;
 
 1. **时间只按帧号算**：`t = i / vs.fps`。画帧时读 `Date.now()`、`performance.now()`、`new Date()`、`Date()` 会被发现，`render` 退出码 2、报 `CLOCK_USED`。不要用 `THREE.Clock`、`setAnimationLoop` 或 `requestAnimationFrame` 推进动画。
 2. **随机数可以用，但每次一样**：`Math.random` 已换成固定种子的伪随机数，同一份场景每次出的帧一样。不要依赖别的随机来源。
-3. **30 秒内给出 `ready`**：页面打开 30 秒内 `window.__vs.ready` 还不是 `true`（或 `frame` 没设成函数），`render` 退出码 2、报 `READY_TIMEOUT`，浏览器和服务都会关掉。
+3. **30 秒内给出 `ready`**：从打开页面算起（加载和等待共用这 30 秒），`window.__vs.ready` 还不是 `true`（或 `frame` 没设成函数），`render` 退出码 2、报 `READY_TIMEOUT`，浏览器和服务都会关掉；页面卡死不响应也一样按时报。
 4. **严格模式写法**：场景按 ES 模块加载，属于严格模式。`04`、`08` 这种带前导零的数字写法会报错；开浏览器前会先做语法检查，没过就退出码 2、报 `SCENE_SYNTAX` 并指出文件和行号。
 5. **只用代码生成**：模型、材质、纹理都用代码生成（几何体、程序纹理、画布纹理等）。参考图只用来目测对照，不当贴图加载；也不下载模型、贴图、HDR。
 6. **先出 3 帧预览**：正式渲染前先出开头、中间、结尾 3 帧看效果，例如 120 帧的镜头：
@@ -87,10 +87,10 @@ node scripts/vs.mjs render --film <片子目录> --shot <镜头号> [--frames 0,
 
 - 不给 `--frames`：渲全部帧 → 帧校验（编号连续、能解码、尺寸对、不是全黑）→ 编 ProRes 422 HQ 中间片 `shots/<镜>/v<版本>/<镜>-render.mov` → 用 `ffprobe` 解码确认帧数和尺寸。
 - 给 `--frames`：只出这几帧，PNG 复制到 `shots/<镜>/v<版本>/preview/`，不编中间片。
-- 每次成功渲染往 `orders.jsonl` 追加一行：`source: "render"`、`credits: 0`、`scene_sha256`（场景目录全部文件的指纹）、`chrome_version`、`three_version`、产物文件和 sha256。所以 `vs.mjs audit` 认得渲染产物。失败的渲染不记。
+- 每次成功渲染往 `orders.jsonl` 追加一行：`source: "render"`、`credits: 0`、`step`（全片是 `render`，预览是 `render_preview`，`status` 不会把只出了预览的镜头当成已出片）、`scene_sha256`（场景目录全部文件的指纹）、`chrome_version`、`three_version`、产物文件和 sha256。所以 `vs.mjs audit` 认得渲染产物。失败的渲染不记。
 - `--json` 输出每帧的 sha256，可以用来核对两遍渲染是否逐帧相同。
 
-渲染全程不写 `/tmp`：Chrome 用户目录、Chrome 临时目录、截图和编码中间文件都在片子的 `tmp/render/<镜>/` 下（片子模板已忽略 `tmp/`）。结束时关浏览器、关服务，并删掉本次的 Chrome 用户目录；截图留在 `tmp/render/<镜>/frames/`（预览在 `preview/`），可以随时删。
+渲染全程不写 `/tmp`：Chrome 用户目录、Chrome 临时目录、截图和编码中间文件都在片子的 `tmp/render/<镜>/` 下（片子模板已忽略 `tmp/`）。Chrome 用户目录和临时目录每次运行单独一份（`chrome-profile-<进程号>-<随机串>`），结束时关浏览器、关服务，并删掉本次的这两个目录；截图留在 `tmp/render/<镜>/frames/`（预览在 `preview/`），可以随时删。
 
 为了每次出的像素一样，Chrome 用软件渲染（SwiftShader）。同一台机器、同一版 Chrome 和 three，同一份场景每次逐帧相同；换机器或升级 Chrome 后像素可能变，记录里的版本号就是用来查这个的。
 
@@ -100,5 +100,5 @@ node scripts/vs.mjs render --film <片子目录> --shot <镜头号> [--frames 0,
 |---|---|---|
 | 0 | — | 渲染成功 |
 | 1 | `MISSING_DEPS`、`MISSING_CHROME`、`MISSING_FFMPEG`、`CHROME_LAUNCH_FAILED`、`BAD_FRAMES` 等 | 没装依赖、缺工具、参数不对 |
-| 2 | `SHOT_NOT_FOUND`、`SCENE_SYNTAX`、`READY_TIMEOUT`、`CLOCK_USED`、`SCENE_ERROR`、`FRAME_CHECK_FAILED`、`ENCODE_CHECK_FAILED`、`MISSING_SCENE` | 场景或产物没过检查 |
+| 2 | `SHOT_NOT_FOUND`、`SCENE_SYMLINK`、`SCENE_SYNTAX`、`READY_TIMEOUT`、`CLOCK_USED`、`SCENE_ERROR`、`FRAME_CHECK_FAILED`、`ENCODE_CHECK_FAILED`、`MISSING_SCENE` | 场景或产物没过检查 |
 | 3 | `NOT_CODE_SHOT` | 镜头 `mode` 不是 `C` |

@@ -16,6 +16,9 @@ function listFilesSorted(rootDir) {
     for (const entry of entries) {
       if (entry.name === '.DS_Store') continue;
       const full = join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'SCENE_SYMLINK', `场景目录里不许有符号链接：${full}`);
+      }
       if (entry.isDirectory()) walk(full);
       else if (entry.isFile()) out.push(full);
     }
@@ -103,7 +106,8 @@ export function buildRenderRecord(filmDir, {
     source: 'render',
     shot: String(shot).trim(),
     version: Number(version) || 1,
-    step: 'render',
+    // 预览只出了几张图，还没有中间片，单独记成 render_preview，status 不会把它当成已出片
+    step: preview ? 'render_preview' : 'render',
     credits: 0,
     preview: Boolean(preview),
     files: fileEntries,

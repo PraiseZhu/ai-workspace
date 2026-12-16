@@ -4,8 +4,9 @@
 // → 等 window.__vs.ready → 逐帧调 window.__vs.frame(i) 并截图 → 帧校验 → 编 ProRes 中间片
 // → 往 orders.jsonl 记来路 → 关浏览器、关服务。
 import { spawnSync } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { installVsBootstrap } from '../render/bootstrap.mjs';
@@ -192,12 +193,14 @@ export function resolveRenderPlan(filmDir, shotId, { frames } = {}) {
 }
 
 // 渲染全程只写片子 tmp/ 下（Chrome 用户目录、Chrome 临时目录、截图）。
-export function renderTmpPaths(filmDir, shotId) {
+// Chrome 用户目录和临时目录按本次运行区分（runId），同一镜头并发渲染时互不删除、互不误杀。
+export function renderTmpPaths(filmDir, shotId, runId = `${process.pid}-${randomBytes(4).toString('hex')}`) {
   const root = join(resolve(filmDir), 'tmp', 'render', shotId);
   return {
     root,
-    chromeProfile: join(root, 'chrome-profile'),
-    chromeTmp: join(root, 'chrome-tmp'),
+    runId,
+    chromeProfile: join(root, `chrome-profile-${runId}`),
+    chromeTmp: join(root, `chrome-tmp-${runId}`),
     frames: join(root, 'frames'),
     preview: join(root, 'preview'),
     encode: join(root, 'encode'),
@@ -256,6 +259,30 @@ function listSceneFiles(sceneDir) {
   }
   walk(sceneDir);
   return out;
+}
+
+// 场景目录里不许有符号链接：链接可能指到目录外，而且语法检查和场景指纹都不跟随链接，
+// 放进来就会出现「浏览器执行了、指纹却没算进去」的代码。
+export function assertNoSceneSymlinks(sceneDir) {
+  const found = [];
+  function walk(dir) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isSymbolicLink()) found.push(relative(sceneDir, full).split(sep).join('/'));
+      else if (entry.isDirectory()) walk(full);
+    }
+  }
+  if (lstatSync(sceneDir).isSymbolicLink()) found.push('.');
+  else walk(sceneDir);
+  if (found.length > 0) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'SCENE_SYMLINK',
+      `场景目录里不许有符号链接，请改成真实文件：${found.join('、')}`,
+      { symlinks: found },
+    );
+  }
+  return { ok: true };
 }
 
 // 页面按 ES 模块（严格模式）加载场景，所以按模块语法检查，例如 04 这种旧八进制写法会在这里报出来。
@@ -350,7 +377,17 @@ export function resolveServedFile(urlPath, { sceneDir, threeDir }) {
   const ext = extname(target).toLowerCase();
   if (!allowed.includes(ext)) return null;
   if (!existsSync(target) || !statSync(target).isFile()) return null;
-  return { kind: 'file', path: target, contentType: CONTENT_TYPES[ext] || 'application/octet-stream' };
+  // 按真实路径再查一遍：经符号链接指到目录外的文件一律不给
+  let realTarget;
+  let realBase;
+  try {
+    realTarget = realpathSync(target);
+    realBase = realpathSync(base);
+  } catch {
+    return null;
+  }
+  if (!realTarget.startsWith(realBase + sep)) return null;
+  return { kind: 'file', path: realTarget, contentType: CONTENT_TYPES[ext] || 'application/octet-stream' };
 }
 
 export async function startStaticServer({ sceneDir, threeDir, host = '127.0.0.1' }) {
@@ -636,7 +673,7 @@ export function encodeProRes({ framesDir, outPath, fps, frameCount, width, heigh
 // 找命令行里带着本次 Chrome 用户目录的进程（主进程和子进程都会带）。
 // 读不到进程表时抛错，不当成「没有残留」。
 export function findProcessesUsing(marker) {
-  const res = spawnSync('ps', ['-A', '-o', 'pid=,command='], { encoding: 'utf8' });
+  const res = spawnSync('ps', ['-A', '-ww', '-o', 'pid=,command='], { encoding: 'utf8' });
   if (res.error || res.status !== 0) {
     throw new VsError(
       EXIT_CODES.ERROR,
@@ -695,8 +732,36 @@ function describeConsole(messages) {
   return messages.slice(-10).map((m) => `[${m.type}] ${m.text}`);
 }
 
-async function waitForReady(page, { timeoutMs, pageErrors, badRequests, ctxDetails }) {
-  const deadline = Date.now() + timeoutMs;
+// 页面卡死（主线程死循环）时 page.evaluate 不会自己返回，所以每次都用剩余时间截断。
+function evaluateBefore(page, fn, deadline) {
+  let timer;
+  const timeout = new Promise((resolveTimeout) => {
+    timer = setTimeout(() => resolveTimeout({ timedOut: true }), Math.max(1, deadline - Date.now()));
+  });
+  // 超时后这次 evaluate 会在关浏览器时迟到地失败，先接住，免得成为未处理的拒绝
+  const evaluation = page.evaluate(fn).then(
+    (value) => ({ value }),
+    (error) => ({ error }),
+  );
+  return Promise.race([evaluation, timeout])
+    .finally(() => clearTimeout(timer))
+    .then((res) => {
+      if (res.error) throw res.error;
+      return res;
+    });
+}
+
+function readyTimeoutError(timeoutMs, badRequests, ctxDetails, extra = '') {
+  const hint = badRequests.length > 0 ? `；这些请求没拿到文件：${badRequests.slice(0, 5).join('、')}` : '';
+  return new VsError(
+    EXIT_CODES.CHECK_FAILED,
+    'READY_TIMEOUT',
+    `场景 ${Math.round(timeoutMs / 1000)} 秒内没给出 window.__vs.ready（同时要设好 window.__vs.frame）${extra}${hint}`,
+    { ...ctxDetails(), bad_requests: badRequests.slice(0, 20), timeout_ms: timeoutMs },
+  );
+}
+
+async function waitForReady(page, { deadline, timeoutMs, pageErrors, badRequests, ctxDetails }) {
   for (;;) {
     if (pageErrors.length > 0) {
       throw new VsError(EXIT_CODES.CHECK_FAILED, 'SCENE_ERROR', `场景加载出错：${pageErrors[0]}`, {
@@ -704,26 +769,22 @@ async function waitForReady(page, { timeoutMs, pageErrors, badRequests, ctxDetai
         page_errors: pageErrors.slice(0, 5),
       });
     }
-    const ready = await page.evaluate(
+    const res = await evaluateBefore(
+      page,
       () => Boolean(window.__vs && window.__vs.ready === true && typeof window.__vs.frame === 'function'),
+      deadline,
     );
-    if (ready) return;
-    if (Date.now() >= deadline) {
-      const hint = badRequests.length > 0 ? `；这些请求没拿到文件：${badRequests.slice(0, 5).join('、')}` : '';
-      throw new VsError(
-        EXIT_CODES.CHECK_FAILED,
-        'READY_TIMEOUT',
-        `场景 ${Math.round(timeoutMs / 1000)} 秒内没给出 window.__vs.ready（同时要设好 window.__vs.frame）${hint}`,
-        { ...ctxDetails(), bad_requests: badRequests.slice(0, 20), timeout_ms: timeoutMs },
-      );
-    }
-    await sleep(100);
+    if (res.timedOut) throw readyTimeoutError(timeoutMs, badRequests, ctxDetails, '（页面没有响应）');
+    if (res.value) return;
+    if (Date.now() >= deadline) throw readyTimeoutError(timeoutMs, badRequests, ctxDetails);
+    await sleep(Math.min(100, Math.max(1, deadline - Date.now())));
   }
 }
 
 export async function renderShot(filmDir, shotId, { frames, env = process.env, log = () => {} } = {}) {
   const plan = resolveRenderPlan(filmDir, shotId, { frames });
-  // 语法检查放在找依赖之前：没装依赖的机器也能先查出场景写法问题
+  // 符号链接和语法检查放在找依赖之前：没装依赖的机器也能先查出场景写法问题
+  assertNoSceneSymlinks(plan.sceneDir);
   checkSceneSyntax(plan.sceneDir);
   const threeDir = resolveThreeDir();
   const threeVersion = readThreeVersion(join(threeDir, 'package.json'));
@@ -784,6 +845,8 @@ export async function renderShot(filmDir, shotId, { frames, env = process.env, l
       frames: plan.frameCount,
       seed: 1,
     });
+    // 页面加载和等 ready 共用一个 30 秒预算
+    const deadline = Date.now() + readyTimeoutMs;
     try {
       await page.goto(server.url, { waitUntil: 'load', timeout: readyTimeoutMs });
     } catch (error) {
@@ -792,7 +855,7 @@ export async function renderShot(filmDir, shotId, { frames, env = process.env, l
         timeout_ms: readyTimeoutMs,
       });
     }
-    await waitForReady(page, { timeoutMs: readyTimeoutMs, pageErrors, badRequests, ctxDetails });
+    await waitForReady(page, { deadline, timeoutMs: readyTimeoutMs, pageErrors, badRequests, ctxDetails });
     log(`READY shot=${plan.shot} frames=${plan.indices.length} size=${plan.width}x${plan.height}`);
 
     for (const i of plan.indices) {
