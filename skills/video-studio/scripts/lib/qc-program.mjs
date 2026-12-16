@@ -10,7 +10,7 @@ import {
   decodeImageRgb,
   detectAudioOnset,
 } from './frames.mjs';
-import { EXIT_CODES, VsError, resolveVideoLibraryDir } from './paths.mjs';
+import { EXIT_CODES, VsError, expandHome, loadLocalValues } from './paths.mjs';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_THRESHOLDS_PATH = resolve(LIB_DIR, '..', '..', 'config', 'thresholds.default.json');
@@ -64,21 +64,25 @@ export function loadThresholds({ thresholdsPath, env = process.env, configPath }
   }
 
   let libDir = null;
-  try {
-    libDir = resolveVideoLibraryDir({ env, configPath });
-  } catch (error) {
-    if (
-      error instanceof VsError &&
-      (error.ruleCode === 'MISSING_LOCAL_KEY' || error.ruleCode === 'LOCAL_CONFIG_MISSING')
-    ) {
-      return {
-        source: 'default',
-        path: DEFAULT_THRESHOLDS_PATH,
-        thresholds: defaults,
-        default_fallback: true,
-      };
+  if (env.VIDEO_STUDIO_LIB_DIR && env.VIDEO_STUDIO_LIB_DIR.trim()) {
+    libDir = resolve(expandHome(env.VIDEO_STUDIO_LIB_DIR.trim(), env));
+  } else {
+    // Use loadLocalValues directly so malformed local-values.json throws INVALID_LOCAL_CONFIG
+    // instead of being swallowed as a missing key.
+    const values = loadLocalValues({ env, configPath, required: false });
+    const rawLib = values?.paths?.video_library;
+    if (typeof rawLib === 'string' && rawLib.trim()) {
+      libDir = resolve(expandHome(rawLib.trim(), env));
     }
-    throw error;
+  }
+
+  if (!libDir) {
+    return {
+      source: 'default',
+      path: DEFAULT_THRESHOLDS_PATH,
+      thresholds: defaults,
+      default_fallback: true,
+    };
   }
 
   const libThresholdsPath = join(libDir, 'data', 'thresholds.json');
@@ -102,7 +106,7 @@ export function loadThresholds({ thresholdsPath, env = process.env, configPath }
 }
 
 export function isItemUncalibrated(thresholds, source, itemKey) {
-  const section = thresholds?.[itemKey];
+  const section = itemKey === 'edge' ? (thresholds?.edge ?? thresholds?.event) : thresholds?.[itemKey];
   if (itemKey === 'grain' && (section?.threshold === null || section?.threshold === undefined)) {
     return true;
   }
@@ -114,7 +118,7 @@ export function isItemUncalibrated(thresholds, source, itemKey) {
   ) {
     return true;
   }
-  if (section && section.calibrated === true && section.calibration !== 'uncalibrated') {
+  if (section && section.calibrated === true) {
     return false;
   }
   return (
@@ -400,8 +404,12 @@ export function analyzeDecodedFrames(
 ) {
   const { buffer: buf, frameCount: n, pixelsPerFrame, frameBytes, fps } = decoded;
   const flashLuma = thresholds?.flash?.luma_diff ?? 20.0;
-  const jumpRatio = thresholds?.jump?.ratio ?? 6.0;
-  const jumpFloor = thresholds?.jump?.floor ?? 1.0;
+  const spikeRatio = thresholds?.spike?.ratio ?? 6.0;
+  const spikeFloor = thresholds?.spike?.floor ?? 1.0;
+  const spikeWin = thresholds?.spike?.win ?? thresholds?.cut?.win ?? 24;
+  const jumpRatio = thresholds?.jump?.ratio ?? spikeRatio;
+  const jumpFloor = thresholds?.jump?.floor ?? spikeFloor;
+  const jumpWin = thresholds?.jump?.win ?? spikeWin;
   const jumpBack = thresholds?.jump?.back_ratio ?? 0.35;
   const jumpMinK = thresholds?.jump?.back_min_k ?? 2;
   const jumpMaxK = thresholds?.jump?.back_max_k ?? 12;
@@ -472,9 +480,9 @@ export function analyzeDecodedFrames(
     (a, b) => a - b,
   );
 
-  for (let t = 1; t < n; t += 1) {
-    const lo = Math.max(1, t - cutWin);
-    const hi = Math.min(n, t + cutWin + 1);
+  const windowStats = (t, winRadius) => {
+    const lo = Math.max(1, t - winRadius);
+    const hi = Math.min(n, t + winRadius + 1);
     const winLen = hi - lo;
     const win = new Float64Array(winLen);
     for (let i = 0; i < winLen; i += 1) {
@@ -484,8 +492,24 @@ export function analyzeDecodedFrames(
     const topHalf = sortedWin.subarray(Math.floor(winLen / 2));
     const topMed = topHalf.length > 0 ? medianOf(topHalf) : 0;
     const holdThreshold = holdRatio * topMed;
+    const moving = [];
+    for (let i = 0; i < winLen; i += 1) {
+      if (!(win[i] < holdThreshold)) {
+        moving.push(win[i]);
+      }
+    }
+    return {
+      holdThreshold,
+      med: moving.length > 0 ? medianOf(moving) : 0,
+    };
+  };
 
-    const isHeld = d1[t] < holdThreshold;
+  for (let t = 1; t < n; t += 1) {
+    const spikeStats = windowStats(t, spikeWin);
+    const jumpStats = jumpWin === spikeWin ? spikeStats : windowStats(t, jumpWin);
+    const cutStats = cutWin === spikeWin ? spikeStats : cutWin === jumpWin ? jumpStats : windowStats(t, cutWin);
+
+    const isHeld = d1[t] < spikeStats.holdThreshold;
     if (isHeld) {
       heldFrames.push(t);
     }
@@ -494,28 +518,25 @@ export function analyzeDecodedFrames(
       continue;
     }
 
-    const moving = [];
-    for (let i = 0; i < winLen; i += 1) {
-      if (!(win[i] < holdThreshold)) {
-        moving.push(win[i]);
-      }
-    }
-    const med = moving.length > 0 ? medianOf(moving) : 0;
-    const spikeThr = Math.max(jumpFloor, jumpRatio * med);
-    const cutThr = Math.max(cutFloor, cutRatio * med);
+    const spikeMed = spikeStats.med;
+    const jumpMed = jumpStats.med;
+    const cutMed = cutStats.med;
+    const spikeThr = Math.max(spikeFloor, spikeRatio * spikeMed);
+    const jumpThr = Math.max(jumpFloor, jumpRatio * jumpMed);
+    const cutThr = Math.max(cutFloor, cutRatio * cutMed);
 
     // Recovery guard: if t-1 was a single-frame spike/jump and frame t smoothly resumes from t-2,
     // do not double-flag frame t as a second defect.
     if (t >= 2 && prevSingleFrameAnomaly === t - 1) {
       const resumeDiff = frameMeanAbsDiff(buf, frameBytes, t, t - 2);
-      if (resumeDiff <= spikeThr) {
+      if (resumeDiff <= Math.min(spikeThr, jumpThr)) {
         continue;
       }
     }
 
     const nearKnownCut = sortedKnownCuts.some((c) => Math.abs(t - c) <= 1);
 
-    if (d1[t] > spikeThr && t >= jumpMinK && !nearKnownCut) {
+    if (d1[t] > jumpThr && t >= jumpMinK && !nearKnownCut) {
       const maxK = Math.min(jumpMaxK, t);
       let minBack = Infinity;
       let bestK = -1;
@@ -533,7 +554,7 @@ export function analyzeDecodedFrames(
           back_k: bestK,
           d1: roundTo(d1[t], 3),
           back_min: roundTo(minBack, 3),
-          med: roundTo(med, 3),
+          med: roundTo(jumpMed, 3),
         });
         prevSingleFrameAnomaly = t;
         continue;
@@ -546,7 +567,7 @@ export function analyzeDecodedFrames(
           type: 'edit_cut',
           frame: t,
           d1: roundTo(d1[t], 3),
-          med: roundTo(med, 3),
+          med: roundTo(cutMed, 3),
         });
         continue;
       }
@@ -556,8 +577,8 @@ export function analyzeDecodedFrames(
           type: 'spike',
           frame: t,
           d1: roundTo(d1[t], 3),
-          med: roundTo(med, 3),
-          ratio: roundTo(d1[t] / Math.max(med, 1e-6), 1),
+          med: roundTo(spikeMed, 3),
+          ratio: roundTo(d1[t] / Math.max(spikeMed, 1e-6), 1),
         });
         prevSingleFrameAnomaly = t;
         continue;
@@ -566,16 +587,16 @@ export function analyzeDecodedFrames(
         type: 'cut',
         frame: t,
         d1: roundTo(d1[t], 3),
-        med: roundTo(med, 3),
-        ratio: roundTo(d1[t] / Math.max(med, 1e-6), 1),
+        med: roundTo(cutMed, 3),
+        ratio: roundTo(d1[t] / Math.max(cutMed, 1e-6), 1),
       });
     } else if (d1[t] > spikeThr && !nearKnownCut) {
       spikeFindings.push({
         type: 'spike',
         frame: t,
         d1: roundTo(d1[t], 3),
-        med: roundTo(med, 3),
-        ratio: roundTo(d1[t] / Math.max(med, 1e-6), 1),
+        med: roundTo(spikeMed, 3),
+        ratio: roundTo(d1[t] / Math.max(spikeMed, 1e-6), 1),
       });
       prevSingleFrameAnomaly = t;
     }

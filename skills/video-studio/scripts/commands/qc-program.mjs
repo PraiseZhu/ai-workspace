@@ -7,26 +7,42 @@ export const summary = '逐帧程序检查与颗粒分数（输出 program.json�
 export const usage =
   'vs.mjs qc-program [--film <目录> --shot <镜头号>] [--video <原始片段>] [--image <关键帧>] [--attempt <N>] [--out <program.json>] [--cuts <帧号,…>] [--expected-events <JSON或文件>] [--expected-audio-onset <秒>] [--expected-frames <帧数>] [--thresholds <阈值.json>] [--json]';
 
+function assertNoEmptyValueFlags(flags, valueFlags) {
+  for (const name of valueFlags) {
+    if (!Object.prototype.hasOwnProperty.call(flags, name)) continue;
+    const raw = flags[name];
+    const items = Array.isArray(raw) ? raw : [raw];
+    if (items.some((v) => typeof v !== 'string' || !v.trim())) {
+      throw new VsError(EXIT_CODES.ERROR, 'MISSING_FLAG_VALUE', `参数 --${name} 缺少有效值`);
+    }
+  }
+}
+
 function parseKnownCuts(raw) {
-  if (!raw) return [];
+  if (raw === undefined) return [];
   const values = Array.isArray(raw) ? raw.join(',') : String(raw);
-  return values
+  const parts = values
     .split(',')
     .map((s) => s.trim())
-    .filter(Boolean)
-    .map((s) => {
-      const n = Number(s);
-      if (!Number.isInteger(n) || n < 0) {
-        throw new VsError(EXIT_CODES.ERROR, 'INVALID_CUTS', `--cuts 包含无效帧号：${s}`);
-      }
-      return n;
-    });
+    .filter(Boolean);
+  if (parts.length === 0) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_CUTS', '--cuts 不能为空');
+  }
+  return parts.map((s) => {
+    const n = Number(s);
+    if (!Number.isInteger(n) || n < 0) {
+      throw new VsError(EXIT_CODES.ERROR, 'INVALID_CUTS', `--cuts 包含无效帧号：${s}`);
+    }
+    return n;
+  });
 }
 
 function parseExpectedEventsArg(raw) {
   if (raw === undefined) return undefined;
   const text = String(raw).trim();
-  if (!text) return [];
+  if (!text) {
+    throw new VsError(EXIT_CODES.ERROR, 'MISSING_FLAG_VALUE', '--expected-events 缺少值');
+  }
   let source = text;
   if (!text.startsWith('[') && existsSync(resolve(text))) {
     source = readFileSync(resolve(text), 'utf8');
@@ -48,7 +64,10 @@ function parseExpectedEventsArg(raw) {
 }
 
 function parseOptionalNumber(raw, flagName) {
-  if (raw === undefined || raw === '') return undefined;
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw new VsError(EXIT_CODES.ERROR, 'MISSING_FLAG_VALUE', `${flagName} 缺少数值`);
+  }
   const n = Number(raw);
   if (!Number.isFinite(n)) {
     throw new VsError(EXIT_CODES.ERROR, 'INVALID_NUMBER', `${flagName} 必须是数字：${raw}`);
@@ -62,6 +81,21 @@ export async function run(argv, ctx = {}) {
     process.stdout.write(`${usage}\n`);
     return EXIT_CODES.OK;
   }
+
+  assertNoEmptyValueFlags(flags, [
+    'film',
+    'shot',
+    'video',
+    'image',
+    'role',
+    'attempt',
+    'out',
+    'cuts',
+    'expected-events',
+    'expected-audio-onset',
+    'expected-frames',
+    'thresholds',
+  ]);
 
   const knownCuts = parseKnownCuts(flags.cuts);
   const expectedEvents = parseExpectedEventsArg(flags['expected-events']);

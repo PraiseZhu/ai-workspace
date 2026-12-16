@@ -469,6 +469,7 @@ export function detectAudioOnset(filePath, { silenceDb = -45, minDurationSec = 0
   const res = runFfmpegCommand('ffmpeg', [
     '-v',
     'info',
+    '-xerror',
     '-i',
     abs,
     '-af',

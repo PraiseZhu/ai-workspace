@@ -165,6 +165,74 @@ test('pure-Node qc-program core: flash, jump, on-2s hold/spike, expected_events,
       () => loadThresholds({ env: { ...tmp.env, VIDEO_STUDIO_LIB_DIR: badLib } }),
       (err) => err?.ruleCode === 'INVALID_JSON',
     );
+
+    // P1-1 regression: malformed local-values.json must throw INVALID_LOCAL_CONFIG instead of silently falling back
+    const brokenLocal = join(tmp.root, 'broken-local.json');
+    writeFileSync(brokenLocal, '{ broken json');
+    assert.throws(
+      () =>
+        loadThresholds({
+          env: { ...tmp.env, VIDEO_STUDIO_LIB_DIR: '', AI_WORKSPACE_LOCAL_VALUES: brokenLocal },
+        }),
+      (err) => err?.ruleCode === 'INVALID_LOCAL_CONFIG',
+    );
+
+    // P1-2 & P2-3 regressions: calibrating grain with { threshold, calibrated: true } clears uncalibrated,
+    // and edge inherits event.calibrated when top-level calibrated is false.
+    const partialLib = join(tmp.root, 'partial-lib');
+    mkdirSync(join(partialLib, 'data'), { recursive: true });
+    writeFileSync(
+      join(partialLib, 'data', 'thresholds.json'),
+      JSON.stringify({
+        calibrated: false,
+        event: { calibrated: true },
+        grain: { threshold: 3.5, calibrated: true },
+      }),
+    );
+    const partialLoaded = loadThresholds({ env: { ...tmp.env, VIDEO_STUDIO_LIB_DIR: partialLib } });
+    assert.equal(isItemUncalibrated(partialLoaded.thresholds, partialLoaded.source, 'grain'), false);
+    assert.equal(isItemUncalibrated(partialLoaded.thresholds, partialLoaded.source, 'edge'), false);
+    assert.equal(isItemUncalibrated(partialLoaded.thresholds, partialLoaded.source, 'flash'), true);
+
+    // P1-3 regression: thresholds.spike.ratio takes effect independently of thresholds.jump.ratio
+    const customSpikeFrames = makeSyntheticRgbFrames({ onTwos: true });
+    // Perturb frame 50 with zero-mean luma change so d1[50] ≈ 4.0 (~2.9x med): caught by spike.ratio=2.0, ignored by jump.ratio=9.0
+    const fb = customSpikeFrames.frameBytes;
+    const f50Base = 50 * fb;
+    const f49Base = 49 * fb;
+    customSpikeFrames.buffer.set(customSpikeFrames.buffer.subarray(f49Base, f49Base + fb), f50Base);
+    for (let i = 0; i < Math.floor(fb * 0.24); i += 6) {
+      customSpikeFrames.buffer[f50Base + i] = Math.min(255, customSpikeFrames.buffer[f50Base + i] + 50);
+      customSpikeFrames.buffer[f50Base + i + 3] = Math.max(0, customSpikeFrames.buffer[f50Base + i + 3] - 50);
+    }
+    const tightSpikeThr = {
+      ...thr,
+      spike: { ratio: 2.0, floor: 0.5, win: 24, calibrated: true },
+      jump: { ...thr.jump, ratio: 9.0, floor: 5.0 },
+    };
+    const tightRes = analyzeDecodedFrames(customSpikeFrames, { thresholds: tightSpikeThr });
+    assert.ok(
+      tightRes.spikeFindings.some((s) => s.frame === 50),
+      `expected custom thresholds.spike to flag frame 50, got ${JSON.stringify(tightRes.spikeFindings)}`,
+    );
+    // Under default spike.ratio=6.0, this 2.9x perturbation is NOT flagged
+    const defaultRes = analyzeDecodedFrames(customSpikeFrames, { thresholds: thr });
+    assert.equal(defaultRes.spikeFindings.length, 0);
+
+    // P2-1 regression: missing flag values on CLI must exit 1 (MISSING_FLAG_VALUE), not silently ignore
+    const rMissingVal = runVs(
+      ['qc-program', '--video', join(tmp.root, 'a.mp4'), '--expected-frames', '--json'],
+      envNoLib,
+    );
+    assert.equal(rMissingVal.status, 1);
+    assert.equal(JSON.parse(rMissingVal.stdout).code, 'MISSING_FLAG_VALUE');
+
+    const rMissingEv = runVs(
+      ['qc-program', '--video', join(tmp.root, 'a.mp4'), '--expected-events', '--json'],
+      envNoLib,
+    );
+    assert.equal(rMissingEv.status, 1);
+    assert.equal(JSON.parse(rMissingEv.stdout).code, 'MISSING_FLAG_VALUE');
   } finally {
     tmp.cleanup();
   }

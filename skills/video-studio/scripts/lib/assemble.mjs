@@ -55,8 +55,6 @@ export function extractTransitionWindows(masterPath, cutPoints, fps, transitions
       'passthrough',
       '-vf',
       `select='between(n\\,${startFrame}\\,${endFrame})'`,
-      '-vsync',
-      '0',
       join(cutDir, 'frame-%04d.png'),
     ]);
 

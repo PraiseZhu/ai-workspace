@@ -1,15 +1,25 @@
 import { assembleFilm } from '../lib/assemble.mjs';
-import { EXIT_CODES, parseCliArgs } from '../lib/paths.mjs';
+import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
 export const summary = '按剪辑表拼接 ProRes 422 HQ 母版与 H.264 交付版（只用配乐轨，按契约裁帧）';
 export const usage =
   'vs.mjs assemble [--film <目录>] [--edl <剪辑表.json>] [--audio <配乐>] [--master <母版.mov>] [--delivery <交付版.mp4>] [--master-only] [--transitions-dir <目录>] [--json]';
+
+const VALUE_FLAGS = ['film', 'edl', 'audio', 'master', 'delivery', 'transitions-dir', 'thresholds'];
 
 export async function run(argv, ctx = {}) {
   const { flags } = parseCliArgs(argv, { booleanFlags: ['json', 'help', 'master-only'] });
   if (flags.help) {
     process.stdout.write(`${usage}\n`);
     return EXIT_CODES.OK;
+  }
+  for (const name of VALUE_FLAGS) {
+    if (!Object.prototype.hasOwnProperty.call(flags, name)) continue;
+    const raw = flags[name];
+    const items = Array.isArray(raw) ? raw : [raw];
+    if (items.some((v) => typeof v !== 'string' || !v.trim())) {
+      throw new VsError(EXIT_CODES.ERROR, 'MISSING_FLAG_VALUE', `参数 --${name} 缺少有效值`);
+    }
   }
 
   const result = assembleFilm({
