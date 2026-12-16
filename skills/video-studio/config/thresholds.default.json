@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "calibration": "uncalibrated",
+  "calibrated": false,
+  "notes": "附 D.3 实测初值；颗粒阈值留空由考卷校准，未校准项一律不自动放行。",
+  "decode": {
+    "width": 160,
+    "fps_mode": "passthrough"
+  },
+  "flash": {
+    "luma_diff": 20.0,
+    "calibrated": false
+  },
+  "spike": {
+    "ratio": 6.0,
+    "floor": 1.0,
+    "win": 24,
+    "calibrated": false
+  },
+  "jump": {
+    "ratio": 6.0,
+    "floor": 1.0,
+    "back_ratio": 0.35,
+    "back_min_k": 2,
+    "back_max_k": 12,
+    "win": 24,
+    "calibrated": false
+  },
+  "cut": {
+    "ratio": 6.0,
+    "floor": 18.0,
+    "win": 24,
+    "calibrated": false
+  },
+  "hold": {
+    "dup_diff": 0.05,
+    "hold_ratio": 0.35,
+    "calibrated": false
+  },
+  "event": {
+    "win": 12,
+    "pix_diff": 40.0,
+    "frac_floor": 0.004,
+    "rel_ratio": 2.5,
+    "max_len_sec": 0.5,
+    "edge_frames": 6,
+    "calibrated": false
+  },
+  "av": {
+    "silence_db": -45,
+    "silence_min_duration_sec": 0.2,
+    "max_offset_frames": 1,
+    "calibrated": false
+  },
+  "grain": {
+    "target_width": 2048,
+    "flat_window_radius": 3,
+    "flat_percentile": 25,
+    "threshold": null,
+    "calibrated": false
+  },
+  "ref_stats": {
+    "luma_rel_tolerance": 0.15,
+    "warmth_rb_abs_tolerance": 0.1,
+    "calibrated": false
+  },
+  "spec": {
+    "max_extra_frames": 1,
+    "max_missing_frames": 0,
+    "black_luma_max": 12.0,
+    "black_min_ratio": 0.98,
+    "freeze_max_ratio": 0.9,
+    "calibrated": false
+  }
+}
