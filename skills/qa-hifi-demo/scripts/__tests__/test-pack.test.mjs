@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, lstatSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, lstatSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -287,4 +287,111 @@ test('planTestPack 只校验不写盘', () => {
 
 test('crc32 与标准值一致', () => {
   assert.equal(crc32(Buffer.from('123456789')), 0xcbf43926);
+});
+
+// ── 预审修复的回归（撤掉对应修复就失败）──
+
+test('输出目录经软链指到输入目录里尚不存在的子目录 → 退出码 2，输入不变', () => {
+  const root = tmp();
+  try {
+    const input = makeFixture(root);
+    symlinkSync(input, join(root, 'link-to-plugin'));
+    const before = treeHashes(input);
+    const res = runCli([input, '--pr', '248', '--sha', 'abcdef1234', '--out', join(root, 'link-to-plugin', 'newsub')]);
+    assert.equal(res.status, 2, res.stdout);
+    assert.deepEqual(treeHashes(input), before);
+    assert.equal(existsSync(join(input, 'newsub')), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('输入目录走真实路径、输出用软链别名落进输入目录 → 退出码 2（同 macOS /tmp 与 /private/tmp 混用）', () => {
+  const root = tmp();
+  try {
+    makeFixture(root);
+    const alias = `${root}-alias`;
+    symlinkSync(root, alias);
+    try {
+      const input = join(realpathSync.native(root), 'plugin');
+      const before = treeHashes(input);
+      const res = runCli([input, '--pr', '248', '--sha', 'abcdef1234', '--out', join(alias, 'plugin', 'a', 'b')]);
+      assert.equal(res.status, 2, res.stdout);
+      assert.deepEqual(treeHashes(input), before);
+    } finally {
+      unlinkSync(alias);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+for (const version of ['0.1.0/../../pwn', '0.1.0/sub', '1.0.0-', 'v1.0.0']) {
+  test(`版本不是 SemVer（${version}）→ 退出码 2，不写任何文件`, () => {
+    const root = tmp();
+    try {
+      makeFixture(root, { id: 'demo', name: 'Demo', version });
+      const before = treeHashes(root);
+      const res = runCli([join(root, 'plugin'), '--pr', '1', '--sha', 'abcdef1234', '--out', join(root, 'out', 'nested')]);
+      assert.equal(res.status, 2, res.stdout);
+      assert.deepEqual(treeHashes(root), before);
+      assert.deepEqual(readdirSync(root), ['plugin']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const target of ['ghost.json', './ghost.json']) {
+  test(`locale 指向 ghost.json（${target}）→ 退出码 2，不会产出原编号的包`, () => {
+    const root = tmp();
+    try {
+      makeFixture(root, { id: 'demo', name: 'Demo', version: '0.1.0', locales: { en: target } });
+      const before = treeHashes(root);
+      const res = runCli([join(root, 'plugin'), '--pr', '1', '--sha', 'abcdef1234', '--out', join(root, 'out')]);
+      assert.equal(res.status, 2, res.stdout);
+      assert.deepEqual(treeHashes(root), before);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('面板/主视图/任务页标题也加测试后缀（「添加面板」里分得清），没写 title 的不动', () => {
+  const root = tmp();
+  try {
+    const input = makeFixture(root, {
+      id: 'demo', name: 'Demo', version: '0.1.0',
+      panel: { title: 'Demo', html: 'ui/index.html' },
+      mainView: { title: 'Demo', html: 'ui/index.html' },
+      taskView: { html: 'ui/index.html' },
+      locales: { en: 'locales/en.json' },
+    });
+    mkdirSync(join(input, 'locales'));
+    writeFileSync(join(input, 'locales', 'en.json'), JSON.stringify({ panel: { title: 'Demo' } }));
+    const res = runTestPack({ input, pr: '248', sha: 'abcdef1234', out: join(root, 'out') });
+    const manifest = JSON.parse(readFileSync(join(res.dir, 'ghost.json'), 'utf8'));
+    assert.equal(manifest.panel.title, 'Demo（测试 #248）');
+    assert.equal(manifest.panel.html, 'ui/index.html');
+    assert.equal(manifest.mainView.title, 'Demo（测试 #248）');
+    assert.deepEqual(manifest.taskView, { html: 'ui/index.html' });
+    assert.deepEqual(JSON.parse(readFileSync(join(res.dir, 'locales', 'en.json'), 'utf8')), { panel: { title: 'Demo (Test #248)' } });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('带签名文件的构建：测试包不带 cindy-signatures.json（改了 ghost.json 签名必然对不上）', () => {
+  const root = tmp();
+  try {
+    const input = makeFixture(root);
+    writeFileSync(join(input, 'cindy-signatures.json'), '{}');
+    const res = runTestPack({ input, pr: '248', sha: 'abcdef1234', out: join(root, 'out') });
+    assert.ok(res.removed.includes('cindy-signatures.json'));
+    assert.equal(existsSync(join(res.dir, 'cindy-signatures.json')), false);
+    assert.equal('cindy-signatures.json' in readZipWithPython(res.package).entries, false);
+    assert.equal(existsSync(join(input, 'cindy-signatures.json')), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

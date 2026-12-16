@@ -8,8 +8,11 @@
 //   <out>/<编号>-test-<新版本>.cindy     同一份内容打成的 zip 包
 // 测试身份：编号加 -test，显示名加「（测试 #<PR号>）」，版本加 -pr<PR号>.<7 位提交>，
 // 有 command 的加 -test（Cindy 对 command 查重，同名会拒装），去掉 githubRelease
-// （测试包不该去正式版仓库找更新）。locale 文件里的 name 同样加后缀，否则切语言后看不出是测试版。
+// （测试包不该去正式版仓库找更新）。显式写了 title 的 panel / mainView / taskView 标题也加后缀，
+// 否则「添加面板」和页签里仍与正式版同名。locale 文件里的 name 和这些标题同样加后缀。
+// 改了 ghost.json 原签名必然对不上，测试包不带 cindy-signatures.json。
 // 打包跳过的文件与 Cindy 打包一致：.git、node_modules、隐藏文件、*.cindy。
+// 输入目录只读：输出位置按真实路径（解开软链）核对，落进输入目录就拒绝；版本须是 SemVer。
 //
 // 退出码：0 成功；2 参数或输入不合格（不写任何文件）；1 其他错误。
 // stdout 打印一行 JSON：{ok, id, name, version, command, dir, package, sha256, files, skipped, ...}
@@ -26,6 +29,13 @@ const NAME_MAX = 64;
 const VERSION_MAX = 32;
 const COMMAND_PATTERN = /^[^\s/]{1,32}$/;
 const TEST_SUFFIX = '-test';
+const SIGNATURE_FILE = 'cindy-signatures.json';
+// 显式声明后会作为面板/页签/导航标题显示的字段；不加后缀时「添加面板」里仍和正式版同名
+const TITLED_VIEWS = ['panel', 'mainView', 'taskView'];
+const IDENT = '(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)';
+export const SEMVER = new RegExp(
+  `^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-${IDENT}(?:\\.${IDENT})*)?(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?$`,
+);
 
 export class UsageError extends Error {
   constructor(message) {
@@ -82,6 +92,37 @@ function readJson(file, label) {
   } catch (err) {
     throw new UsageError(`${label} 不是合法 JSON：${err.message}`);
   }
+}
+
+/** panel / mainView / taskView 里显式写了 title 的，标题加测试后缀；没有可改的就原样返回同一个对象。 */
+function withTestTitles(obj, pr, locale, label) {
+  let next = obj;
+  for (const key of TITLED_VIEWS) {
+    const view = obj[key];
+    if (!view || typeof view !== 'object' || Array.isArray(view) || typeof view.title !== 'string' || !view.title) continue;
+    const title = testName(view.title, pr, locale);
+    if (title.length > NAME_MAX) throw new UsageError(`${label} 的 ${key}.title 加后缀后超过 ${NAME_MAX} 字：${title}`);
+    if (next === obj) next = { ...obj };
+    next[key] = { ...view, title };
+  }
+  return next;
+}
+
+function realpath(p) {
+  return realpathSync.native(p);
+}
+
+/** 真实路径：从 p 往上找到第一个已存在的目录取真实路径，再接回还没建出来的那几段。 */
+export function realpathNearest(p) {
+  let cur = resolve(p);
+  const rest = [];
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    rest.unshift(basename(cur));
+    cur = parent;
+  }
+  return join(existsSync(cur) ? realpath(cur) : cur, ...rest);
 }
 
 function isInside(child, parent) {
@@ -143,8 +184,11 @@ export function planTestPack({ input, pr, sha, out }) {
   const newName = testName(name, pr);
   if (newName.length > NAME_MAX) throw new UsageError(`测试显示名超过 ${NAME_MAX} 字：${newName}`);
   if (typeof version !== 'string' || !version.trim()) throw new UsageError('ghost.json 缺版本（version）');
+  // 版本要拼进输出路径：先按 SemVer 校验，挡住 / 和 .. 这类能让产物跑出 --out 的写法
+  if (!SEMVER.test(version)) throw new UsageError(`ghost.json 的版本不是 SemVer：${version}`);
   const newVersion = testVersion(version, pr, sha);
   if (newVersion.length > VERSION_MAX) throw new UsageError(`测试版本超过 ${VERSION_MAX} 字：${newVersion}`);
+  if (!SEMVER.test(newVersion)) throw new UsageError(`测试版本不是 SemVer：${newVersion}`);
   let newCommand;
   if (command !== undefined) {
     if (typeof command !== 'string') throw new UsageError('ghost.json 的 command 要是字符串');
@@ -153,7 +197,7 @@ export function planTestPack({ input, pr, sha, out }) {
     if (!COMMAND_PATTERN.test(newCommand)) throw new UsageError(`测试 command 不合 Cindy 规则（无空白和 /，最长 32 位）：${newCommand}`);
   }
 
-  const newManifest = { ...manifest, id: newId, name: newName, version: newVersion };
+  const newManifest = withTestTitles({ ...manifest, id: newId, name: newName, version: newVersion }, pr, 'zh-CN', 'ghost.json');
   if (newCommand !== undefined) newManifest.command = newCommand;
   const removed = [];
   if ('githubRelease' in newManifest) {
@@ -161,32 +205,47 @@ export function planTestPack({ input, pr, sha, out }) {
     removed.push('githubRelease');
   }
 
-  // locale 里覆盖的 name 也要加后缀；其他字段不动
+  // locale 里覆盖的 name 和面板标题也要加后缀；其他字段不动
+  const realInput = realpath(inputDir);
+  const realManifest = realpath(manifestFile);
   const rewrites = new Map([['ghost.json', `${JSON.stringify(newManifest, null, 2)}\n`]]);
   const locales = manifest.locales && typeof manifest.locales === 'object' && !Array.isArray(manifest.locales) ? manifest.locales : {};
   for (const [locale, relPath] of Object.entries(locales)) {
     if (typeof relPath !== 'string') continue;
     const abs = resolve(inputDir, relPath);
-    if (!isInside(abs, inputDir) || !existsSync(abs)) continue;
+    if (!existsSync(abs)) continue;
+    const realAbs = realpath(abs);
+    if (!isInside(realAbs, realInput)) continue;
+    // locale 指回 ghost.json 时按 locale 改写会把测试编号盖回原编号，直接拒收
+    if (realAbs === realManifest) throw new UsageError(`locales.${locale} 指向 ghost.json，拒收：${relPath}`);
     const data = readJson(abs, `locale 文件 ${relPath}`);
-    if (data && typeof data === 'object' && typeof data.name === 'string') {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) continue;
+    let next = withTestTitles(data, pr, locale, relPath);
+    if (typeof data.name === 'string') {
       const localName = testName(data.name, pr, locale);
       if (localName.length > NAME_MAX) throw new UsageError(`${relPath} 的测试显示名超过 ${NAME_MAX} 字：${localName}`);
-      rewrites.set(relative(inputDir, abs).split(sep).join('/'), `${JSON.stringify({ ...data, name: localName }, null, 2)}\n`);
+      next = { ...next, name: localName };
     }
+    if (next !== data) rewrites.set(relative(realInput, realAbs).split(sep).join('/'), `${JSON.stringify(next, null, 2)}\n`);
   }
 
   const outRoot = resolve(out ?? join(dirname(inputDir), `test-pack-pr${pr}`));
   const outDir = join(outRoot, `${newId}-${newVersion}`);
   const packageFile = join(outRoot, `${newId}-${newVersion}.cindy`);
-  const realInput = realpathSync(inputDir);
-  const probe = existsSync(outRoot) ? realpathSync(outRoot) : outRoot;
-  if (isInside(probe, realInput) || isInside(outDir, inputDir)) throw new UsageError(`输出目录不能放在输入目录里面：${outDir}`);
-  if (isInside(inputDir, outDir)) throw new UsageError(`输入目录不能在输出目录里面：${inputDir}`);
+  if (dirname(outDir) !== outRoot || dirname(packageFile) !== outRoot) throw new UsageError(`输出路径跑出了输出目录：${outDir}`);
+  // 按真实路径比：输出目录或它尚未建出的上级经软链（或 macOS 的 /tmp → /private/tmp）落进输入目录，也要拦
+  const realOutRoot = realpathNearest(outRoot);
+  const realOutDir = realpathNearest(outDir);
+  if (isInside(realOutRoot, realInput) || isInside(realOutDir, realInput)) throw new UsageError(`输出目录不能放在输入目录里面：${outDir}`);
+  if (isInside(realInput, realOutDir)) throw new UsageError(`输入目录不能在输出目录里面：${inputDir}`);
   if (existsSync(outDir)) throw new UsageError(`输出目录已存在，不覆盖：${outDir}`);
   if (existsSync(packageFile)) throw new UsageError(`包文件已存在，不覆盖：${packageFile}`);
 
-  const { files, skipped } = listPluginFiles(inputDir);
+  const listed = listPluginFiles(inputDir);
+  const skipped = listed.skipped;
+  // 改了 ghost.json，原签名必然对不上；测试包不带签名文件
+  const files = listed.files.filter((f) => f.rel !== SIGNATURE_FILE);
+  if (files.length !== listed.files.length) removed.push(SIGNATURE_FILE);
   return {
     inputDir,
     outRoot,
