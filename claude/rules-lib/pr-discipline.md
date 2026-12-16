@@ -29,7 +29,7 @@
     - **非 admin 触发产品门**：由仓库 admin 在 GitHub 确认 issue 或 Slack 讨论串回复「同意放行」。Slack 同步的 GitHub 署名须能核对。由代码负责人提交所需批准。
     - **非 admin 未触发产品门**：模块负责人批准并负责合并。命中其他维护者确认门时按新仓审查规则取得放行。
     - 需要批准的 PR，推送后旧批准失效，最新推送须由其他人批准。作者权限读不到时按非 admin 处理。
-    - Mini 自动接单条件与批准核查见 [praise-merge 运维手册](https://github.com/PraiseZhu/praise-merge/blob/8e7c54ae5a693f780c552012e81be297823dbed0/docs/operations.md#迁到-mivo-新仓)。
+    - Mini 自动接单条件与批准核查见 [praise-merge 运维手册](https://github.com/PraiseZhu/ai-workspace/blob/main/tools/praise-merge/docs/operations.md#迁到-mivo-新仓)。
     - **审查取审查机放行，本地只做 e2e（2026-12-15 用户定，原技能仓 #237）**：用户原话「而且 mivo 仓是不需要本地审查的 只需要测试 mivo 仓有审查机审核」。只管新 Mivo 仓 `xindong/cindy-mivo-plugin`；老仓 `xindong/mivo-canvas-plugin` 照旧本地单审 + e2e。
       - 审查机放行：PR 当前 head 上 `review-pr` 检查结论为 success、标题不含「自动放行」，且 PR 带 `mivo-review:merge-ready` 标签。三项都满足，当前 head 的「审查」就算通过：执行会话不做本地预审，合并前也不补本地单审，本地只做 e2e。审查机没放行时不算审查通过，合并前检查拦下。
       - 通过记录写法：`prereview` 备注写「审查：放行（审查机，<review-pr 检查链接>）；e2e：通过（<Worker 或报告编号>）」。

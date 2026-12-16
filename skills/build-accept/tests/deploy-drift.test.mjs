@@ -19,6 +19,7 @@ import {
   readLiveVersion,
   readState,
   runDeployDrift,
+  targetKey,
 } from '../scripts/deploy-drift.mjs';
 
 const SKILL_MD = fileURLToPath(new URL('../SKILL.md', import.meta.url));
@@ -585,8 +586,10 @@ test('SC3/SC5：deploy-targets.json 结构合法且覆盖盘点必查仓；SKILL
     else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLv;
   }
   const repos = new Set(targets.map((t) => t.repo));
+  // 按部署目标核对：工作台仓有两条目标（扫地僧、合并伙伴），PraiseZhu/ai-workspace#260
+  const keys = new Set(targets.map((t) => targetKey(t)));
   const required = [
-    'PraiseZhu/praise-merge',
+    'PraiseZhu/ai-workspace:tools/praise-merge',
     'PraiseZhu/vigil',
     'PraiseZhu/ai-workspace',
     'PraiseZhu/panoptes',
@@ -596,15 +599,22 @@ test('SC3/SC5：deploy-targets.json 结构合法且覆盖盘点必查仓；SKILL
     'PraiseZhu/grok-bot-hub',
   ];
   for (const repo of required) {
-    assert.ok(repos.has(repo), `deploy-targets.json 缺少必查仓 ${repo}`);
+    assert.ok(keys.has(repo), `deploy-targets.json 缺少必查仓 ${repo}`);
   }
-  assert.equal(repos.size, required.length, 'deploy-targets.json 数量应与盘点清单严格一致');
+  assert.equal(keys.size, required.length, 'deploy-targets.json 数量应与盘点清单严格一致');
+  assert.equal(targets.length, required.length, '每条部署目标的状态键都不重复');
+  assert.equal(repos.has('PraiseZhu/praise-merge'), false, '合并伙伴已并入工作台仓 tools/praise-merge（PraiseZhu/ai-workspace#260）');
+  const merger = targets.find((t) => targetKey(t) === 'PraiseZhu/ai-workspace:tools/praise-merge');
+  assert.equal(merger.repo, 'PraiseZhu/ai-workspace');
+  assert.ok(merger.paths.every((p) => p.startsWith('tools/praise-merge/')), '合并伙伴一条只盯 tools/praise-merge/ 下的运行文件');
+  assert.equal(merger.versionSource.path, '~/praise-merge-runtime/VERSION');
+  assert.match(merger.deployEntry, /Project ClaudeHome: git pull --ff-only origin main && tools\/praise-merge\/scripts\/deploy\.sh --apply/);
   const reviewPr = targets.find((t) => t.repo === 'PraiseZhu/Review-PR');
   assert.equal(reviewPr.autoDailyUpdate, true);
   // 排除清单不应误入
   assert.equal(repos.has('PraiseZhu/project-skills'), false);
   assert.equal(repos.has('PraiseZhu/lethe'), false, '扫地僧已并入工作台仓 tools/lethe（PraiseZhu/ai-workspace#241）');
-  const sweeper = targets.find((t) => t.repo === 'PraiseZhu/ai-workspace');
+  const sweeper = targets.find((t) => targetKey(t) === 'PraiseZhu/ai-workspace');
   assert.ok(sweeper.paths.every((p) => p.startsWith('tools/lethe/')), '工作台仓只盯扫地僧运行文件，不把整仓当部署目标');
   assert.match(sweeper.versionSource.path, /Project ClaudeHome$/);
   assert.equal(repos.has('xindong/cindy-mivo-plugin'), false);
@@ -735,6 +745,56 @@ test('#240 SC7：缺 local-values.json 时拦截占位 URL 不调 fetchFn；配�
   } finally {
     if (prevLv === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
     else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLv;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#260 SC6：同一个仓有两条部署目标时各自存状态，互不覆盖；没写不同 id 的同仓目标在读清单时报错', async () => {
+  const lethe = makeTarget({ repo: 'PraiseZhu/ai-workspace', paths: ['tools/lethe/scripts/**'], deployEntry: 'sync-fleet' });
+  const merger = makeTarget({ id: 'PraiseZhu/ai-workspace:tools/praise-merge', repo: 'PraiseZhu/ai-workspace', paths: ['tools/praise-merge/src/**'], deployEntry: 'tools/praise-merge/scripts/deploy.sh --apply' });
+  assert.equal(targetKey(lethe), 'PraiseZhu/ai-workspace');
+  assert.equal(targetKey(merger), 'PraiseZhu/ai-workspace:tools/praise-merge');
+
+  const t0 = Date.parse('2026-12-17T10:00:00Z');
+  const oldMerge = new Date(t0 - 45 * 60 * 1000).toISOString();
+  const commits = [
+    { sha: SHA_MAIN_1, date: oldMerge, files: ['tools/lethe/scripts/sweep.mjs'], prs: [241] },
+    { sha: SHA_MAIN_2, date: oldMerge, files: ['tools/praise-merge/src/tick.mjs'], prs: [260] },
+  ];
+  // 第一轮：扫地僧已是最新，合并伙伴落后 → 只给合并伙伴一条报警，状态记在它自己的键下
+  const probe1 = async (target) => ({
+    mainSha: SHA_MAIN_2,
+    live: { ok: true, sha: target.id ? SHA_LIVE : SHA_MAIN_2 },
+    compare: { status: 'ahead', aheadBy: 2, behindBy: 0, commits },
+  });
+  const r1 = await evaluateTargets({ targets: [lethe, merger], nowMs: t0, probeTarget: probe1 });
+  assert.deepEqual(r1.targets.map((r) => [r.target, r.status]), [['PraiseZhu/ai-workspace', 'up_to_date'], ['PraiseZhu/ai-workspace:tools/praise-merge', 'drift_alert']]);
+  assert.equal(r1.alerts.length, 1);
+  assert.match(r1.alerts[0].message, /^\[部署漂移\] PraiseZhu\/ai-workspace:tools\/praise-merge 线上 1111111 落后 main 3333333：PR #260；/);
+  for (const alert of r1.alerts) alert.commitState(r1.nextState);
+  assert.equal(r1.nextState.repos['PraiseZhu/ai-workspace:tools/praise-merge'].lastAlertedMainSha, SHA_MAIN_2);
+  assert.equal(r1.nextState.repos['PraiseZhu/ai-workspace'].lastAlertedMainSha, undefined, '合并伙伴的报警不写进扫地僧的状态');
+
+  // 第二轮：扫地僧也落后到同一个 main 提交 → 仍要报（不被合并伙伴已报的状态挡住）；合并伙伴不重复报
+  const probe2 = async () => ({
+    mainSha: SHA_MAIN_2,
+    live: { ok: true, sha: SHA_LIVE },
+    compare: { status: 'ahead', aheadBy: 2, behindBy: 0, commits },
+  });
+  const r2 = await evaluateTargets({ targets: [lethe, merger], state: r1.nextState, nowMs: t0 + 60_000, probeTarget: probe2 });
+  assert.deepEqual(r2.targets.map((r) => [r.target, r.status]), [['PraiseZhu/ai-workspace', 'drift_alert'], ['PraiseZhu/ai-workspace:tools/praise-merge', 'already_alerted']]);
+  for (const alert of r2.alerts) alert.commitState(r2.nextState);
+  assert.equal(r2.nextState.repos['PraiseZhu/ai-workspace'].lastAlertedRuntimeSha, SHA_MAIN_1);
+  assert.equal(r2.nextState.repos['PraiseZhu/ai-workspace:tools/praise-merge'].lastAlertedRuntimeSha, SHA_MAIN_2);
+
+  const dir = makeTempDir('deploy-drift-dup-');
+  try {
+    const targetsPath = join(dir, 'targets.json');
+    writeFileSync(targetsPath, JSON.stringify({ targets: [lethe, { ...merger, id: undefined }] }));
+    assert.throws(() => loadTargetsConfig(targetsPath), /部署目标重复：PraiseZhu\/ai-workspace；同一个仓有多条部署目标时，给每条写不同的 id/);
+    writeFileSync(targetsPath, JSON.stringify({ targets: [lethe, merger] }));
+    assert.deepEqual(loadTargetsConfig(targetsPath).targets.map(targetKey), ['PraiseZhu/ai-workspace', 'PraiseZhu/ai-workspace:tools/praise-merge']);
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

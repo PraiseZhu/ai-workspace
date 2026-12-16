@@ -163,6 +163,8 @@ bin/praise-merge attest --repo PraiseZhu/project-keel --pr 12 --head <审查实�
 
 ## 部署与运维
 
+源码在工作台仓 `PraiseZhu/ai-workspace` 的 `tools/praise-merge/`（2026-12-17 起，PraiseZhu/ai-workspace#260），在 M4 PRO 的工作台仓目录跑 `tools/praise-merge/scripts/deploy.sh --apply` 部署到 `~/praise-merge-runtime/`。
+
 Mini 上的部署、Cindy 定时任务、合并伙伴、影子模式切换、停止与回滚：见 [docs/operations.md](docs/operations.md)。
 
 ## 开发

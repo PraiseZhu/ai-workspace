@@ -91,6 +91,8 @@ if kind == 'backup':
     # Skill tests under skills/ and codex-skills/ are executed by .github/ci/run-skill-tests.py
     # (which also runs Python unit tests and enforces .github/ci/test-quarantine.txt).
     # tools/lethe/ tests are vitest suites run by the lethe-checks job (npm test in tools/lethe).
+    # tools/praise-merge/ tests run in the praise-merge-checks job (npm test in tools/praise-merge),
+    # the same way the old PraiseZhu/praise-merge CI ran them (PraiseZhu/ai-workspace#260).
     test_files = sorted(
         {
             rel
@@ -111,7 +113,7 @@ if kind == 'backup':
                 text=True,
                 encoding='utf-8',
             ).split('\0')
-            if rel and not rel.startswith(('skills/', 'codex-skills/', 'tools/lethe/'))
+            if rel and not rel.startswith(('skills/', 'codex-skills/', 'tools/lethe/', 'tools/praise-merge/'))
         }
     )
     assert test_files, 'No test files found'

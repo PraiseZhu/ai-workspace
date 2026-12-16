@@ -16,12 +16,20 @@ Cindy 里还有一个伙伴「合并伙伴」（主力电脑 Mini）。它负责
 
 ## 部署与更新
 
+源码在工作台仓 `PraiseZhu/ai-workspace` 的 `tools/praise-merge/`（2026-12-17 起，PraiseZhu/ai-workspace#260；之前在已停用的旧仓 `PraiseZhu/praise-merge`）。在 M4 PRO 的工作台仓目录部署：
+
 ```sh
-cd <本仓>
-scripts/deploy.sh                 # 演练：列出会改什么
-scripts/deploy.sh --apply         # 真的拷到 ~/praise-merge-runtime/
+cd ~/AI-Agent/Claude/projects/Project\ ClaudeHome
+git pull --ff-only origin main
+tools/praise-merge/scripts/deploy.sh                 # 演练：列出会改什么
+tools/praise-merge/scripts/deploy.sh --apply         # 真的拷到 ~/praise-merge-runtime/
 node ~/praise-merge-runtime/scripts/doctor.mjs --config ~/praise-merge-runtime/config
+node ~/praise-merge-runtime/scripts/daily-check.mjs --config ~/praise-merge-runtime/config
 ```
+
+- 受管文件按 `tools/praise-merge/` 算，拷到运行目录后的路径不变（`tools/praise-merge/src/tick.mjs` 拷成 `~/praise-merge-runtime/src/tick.mjs`）。工作台仓里别的文件不拷。
+- **一次性接管**：运行目录 `VERSION` 还是旧仓提交时，`deploy.sh` 按 `scripts/deploy-takeover.txt` 记的旧仓快照对齐：快照里有、本仓已没有的受管文件会列成 `deleting …` 并删掉，其余照常同步，部署成功后 `VERSION` 改记工作台仓提交。`VERSION` 不等于快照提交时会报错，加 `--old-repo <旧仓目录>` 才继续，用来找出旧版本到快照之间删掉的文件。接管记录只供 `deploy.sh` 读，不拷进运行目录。
+- **退回旧版本**：接管后出问题时，在旧仓目录跑旧仓自己的 `scripts/deploy.sh --apply` 退回快照版本（旧仓删除前有效）；之后再从工作台仓部署时又会走一次接管。
 
 - 从干净的 Git 工作树部署。脚本只同步受管文件；根据运行目录 `VERSION` 对应的源提交，只清理上一版受管、当前提交已移除且仍存在的文件。预览逐个列出 `deleting …`，没有旧文件要清理时不会列删除。不会递归删除目录或清理非受管文件。
 - 不同步或清理整个 `config/`（包括示例和备份）、`state/`、`DISABLED`、`*.bak` / `*.bak-*` 备份，以及宿主管理的调度前置检查目录 `scripts/schedule-checks/`。首次部署时从源仓 `config/*.example.json` 参考创建运行配置；已有配置无需重建。
@@ -49,7 +57,7 @@ node ~/praise-merge-runtime/scripts/doctor.mjs --config ~/praise-merge-runtime/c
 |---|---|
 | 伙伴 | 「合并伙伴」，botId `bot_1793971930675_jl0cwg`，主力电脑 Mini |
 | 模型 | 主模型 `deepseek/deepseek-v4.1-flash`（Pi，档位 medium）；备用 `claude-sonnet-5-5`（档位 medium），主模型不可用时自动接上。理由：工作只是跑命令、转述结果；2026-11-06 实测主模型每轮巡检约 $0.005、4 秒，入队和巡检都按手册做对了 |
-| 关联项目 | Project PraiseMerge |
+| 关联项目 | Project ClaudeHome（工作台仓，源码在 `tools/praise-merge/`；2026-12-17 前是 Project PraiseMerge） |
 | 例行任务 | 见下表；巡检不在这里，由脚本调度 `12fe125a` 跑 |
 | skill 投递地址 | live skill 目录 `pr-merge/partner.json` 里写的是伙伴主聊天的会话 id |
 
@@ -61,7 +69,7 @@ node ~/praise-merge-runtime/scripts/doctor.mjs --config ~/praise-merge-runtime/c
 |---|---|---|---|
 | ~~合并引擎巡检~~ | 已停用（2026-11-08） | 改由脚本调度 `12fe125a` 跑 `scripts/cindy-tick.mjs`，每 1 分钟 | 脚本发现要人看的事件（自动接单、合入、入队、移出队列、过期、拒收、冻结、暂停）或健康告警时叫醒伙伴；伙伴按下文「巡检发现事件时」回复。只有 `would_*` 或没有事件时不叫醒 |
 | 影子对账日报 | 每天 21:30 | `node scripts/shadow-report.mjs` | 每天都发：原样转述脚本输出。第一行带 ⚠️ 时放在最前面醒目提示 |
-| 每日自检 | 每天 09:00 | `node scripts/daily-check.mjs` | 输出 `ok` 时安静结束；否则逐条转述 |
+| 每日自检 | 每天 09:00 | `node scripts/daily-check.mjs` | 输出 `ok` 时安静结束；否则逐条转述。落后只看工作台仓 main 上 `VERSION` 之后改了 `tools/praise-merge/` 下 `bin/`、`src/`、`scripts/` 或 `package.json` 的提交，工作台仓别的提交不算 |
 
 脚本调度的运行记录在 Cindy 定时任务列表里看（调度 `12fe125a` 的最近一次 run 的状态和结果）。
 
