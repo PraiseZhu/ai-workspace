@@ -91,6 +91,18 @@ test('ghAppEnv 缺装时保持原行为并抛错，ghEnvFor 才允许个人回�
 });
 
 test('#198 SC2：selectAppForOwner 遇 MISSING_PERMISSION 按 PraiseDEVIN→PraiseBuild→PraiseTriage 换 App，其他错误照旧抛出', () => {
+  const lvDir = mkdtempSync(join(tmpdir(), 'approve-exec-sc2-lv-'));
+  const lvPath = join(lvDir, 'local-values.json');
+  writeFileSync(lvPath, JSON.stringify({
+    secret_names: {
+      github_app_prefix_praisedevin: 'TEST_DEVIN',
+      github_app_prefix_praisebuild: 'TEST_BUILD',
+      github_app_prefix_praisetriage: 'TEST_TRIAGE',
+    },
+  }));
+  const prevLv = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = lvPath;
+  try {
   const makeFakeGetToken = (tag) => {
     const stateDir = mkdtempSync(join(tmpdir(), `approve-exec-sc2-${tag}-`));
     const minted = [];
@@ -159,5 +171,9 @@ test('#198 SC2：selectAppForOwner 遇 MISSING_PERMISSION 按 PraiseDEVIN→Prai
     /network ECONNRESET/,
   );
   assert.deepEqual(errorTried, ['Praise Reviewer']);
+  } finally {
+    if (prevLv === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLv;
+  }
 });
 

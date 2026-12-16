@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -147,34 +150,61 @@ test('阀门③ Opus 订阅额度：加权计算、20% 边界、未启用不挡�
 });
 
 test('SC3: 阀门④ 双机内存与负载边界、分流 M4 PRO、两台都紧张关闭与导出给 #148 的选机函数', () => {
-  // 边界：M3 MAX 可用内存 15% 且负载 12 → 开，选 M3 MAX
-  const m3Edge = checkMachineHeadroomValve({
-    ok: true,
-    m3max: { ok: true, freeMemPercent: 15, load1m: 12 },
-    m4pro: { ok: true, freeMemPercent: 10 },
-  });
-  assert.equal(m3Edge.open, true);
-  assert.equal(m3Edge.device, M3_MAX_DEVICE_ID);
-  assert.equal(m3Edge.machine, 'M3 MAX');
+  const prevLv = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  const prevM3 = process.env.BUILD_ACCEPT_M3_MAX_DEVICE_ID;
+  const prevM4 = process.env.BUILD_ACCEPT_M4_PRO_DEVICE_ID;
+  const lvDir = mkdtempSync(join(tmpdir(), 'valves-sc3-lv-'));
+  const lvPath = join(lvDir, 'local-values.json');
+  const fakeM3 = 'a'.repeat(64);
+  const fakeM4 = 'b'.repeat(64);
+  try {
+    // 缺本机配置时 device 为 null 且给出提示，不返回空串或硬编码真值
+    delete process.env.BUILD_ACCEPT_M3_MAX_DEVICE_ID;
+    delete process.env.BUILD_ACCEPT_M4_PRO_DEVICE_ID;
+    process.env.AI_WORKSPACE_LOCAL_VALUES = join(lvDir, 'missing.json');
+    if (!M3_MAX_DEVICE_ID) {
+      const noCfg = checkMachineHeadroomValve({ ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 1 }, m4pro: { ok: true, freeMemPercent: 50 } });
+      assert.equal(noCfg.device, null);
+      assert.match(noCfg.reason, /缺少本机 device_ids/);
+    }
 
-  // M3 MAX 内存低于 15%，M4 PRO 刚好 30% → 开，分流 M4 PRO
-  const m4MemFallback = selectExecutionMachine({
-    ok: true,
-    m3max: { ok: true, freeMemPercent: 14.9, load1m: 6 },
-    m4pro: { ok: true, freeMemPercent: 30 },
-  });
-  assert.equal(m4MemFallback.wait, false);
-  assert.equal(m4MemFallback.device, M4_PRO_DEVICE_ID);
-  assert.equal(m4MemFallback.machine, 'M4 PRO');
+    // 写入本机配置（兼容连字符 m4-pro 别名）
+    writeFileSync(lvPath, JSON.stringify({ device_ids: { m3max: fakeM3, 'm4-pro': fakeM4 } }));
+    process.env.AI_WORKSPACE_LOCAL_VALUES = lvPath;
 
-  // M3 MAX 负载高于 12，M4 PRO 30% → 开，分流 M4 PRO
-  const m4LoadFallback = selectExecutionMachine({
-    ok: true,
-    m3max: { ok: true, freeMemPercent: 40, load1m: 12.1 },
-    m4pro: { ok: true, freeMemPercent: 30 },
-  });
-  assert.equal(m4LoadFallback.wait, false);
-  assert.equal(m4LoadFallback.device, M4_PRO_DEVICE_ID);
+    // 边界：M3 MAX 可用内存 15% 且负载 12 → 开，选 M3 MAX
+    const m3Edge = checkMachineHeadroomValve({
+      ok: true,
+      m3max: { ok: true, freeMemPercent: 15, load1m: 12 },
+      m4pro: { ok: true, freeMemPercent: 10 },
+    });
+    assert.equal(m3Edge.open, true);
+    assert.equal(m3Edge.device, fakeM3);
+    assert.equal(m3Edge.machine, 'M3 MAX');
+
+    // M3 MAX 内存低于 15%，M4 PRO 刚好 30% → 开，分流 M4 PRO
+    const m4MemFallback = selectExecutionMachine({
+      ok: true,
+      m3max: { ok: true, freeMemPercent: 14.9, load1m: 6 },
+      m4pro: { ok: true, freeMemPercent: 30 },
+    });
+    assert.equal(m4MemFallback.wait, false);
+    assert.equal(m4MemFallback.device, fakeM4);
+    assert.equal(m4MemFallback.machine, 'M4 PRO');
+
+    // M3 MAX 负载高于 12，M4 PRO 30% → 开，分流 M4 PRO
+    const m4LoadFallback = selectExecutionMachine({
+      ok: true,
+      m3max: { ok: true, freeMemPercent: 40, load1m: 12.1 },
+      m4pro: { ok: true, freeMemPercent: 30 },
+    });
+    assert.equal(m4LoadFallback.wait, false);
+    assert.equal(m4LoadFallback.device, fakeM4);
+  } finally {
+    if (prevLv === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES; else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLv;
+    if (prevM3 === undefined) delete process.env.BUILD_ACCEPT_M3_MAX_DEVICE_ID; else process.env.BUILD_ACCEPT_M3_MAX_DEVICE_ID = prevM3;
+    if (prevM4 === undefined) delete process.env.BUILD_ACCEPT_M4_PRO_DEVICE_ID; else process.env.BUILD_ACCEPT_M4_PRO_DEVICE_ID = prevM4;
+  }
 
   // 两台都不满足 → 关，reason 含两台实测值
   const bothTight = selectExecutionMachine({

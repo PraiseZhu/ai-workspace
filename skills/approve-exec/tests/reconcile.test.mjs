@@ -382,8 +382,10 @@ printf 'HTTP/2.0 200 OK\\r\\nx-ratelimit-resource: %s\\r\\nX-Ratelimit-Remaining
 `;
   writeFileSync(join(temp, 'gh'), script, { mode: 0o700 });
   writeFileSync(join(temp, 'agent-secret'), '#!/bin/sh\ncat >/dev/null\nprintf \'%s\\n\' \'{"token":"fixture-token","expiresAt":4102444800000}\'\n', { mode: 0o700 });
+  const sc3LvPath = join(temp, 'local-values.json');
+  writeFileSync(sc3LvPath, JSON.stringify({ secret_names: { github_app_prefix_praisebuild: 'TEST_BUILD' } }));
   const run = spawnSync(process.execPath, [CLI, '--roots-from-search', '--now', T('02:00')], {
-    encoding: 'utf8', env: { ...process.env, APPROVE_EXEC_OWNER: 'lead-account', APPROVE_EXEC_STATE_DIR: join(temp, 'state'), EXAMPLE_APP_BUILD_APP_ID: '', EXAMPLE_APP_BUILD_APP_KEY: '', PATH: `${temp}:${process.env.PATH}` },
+    encoding: 'utf8', env: { ...process.env, AI_WORKSPACE_LOCAL_VALUES: sc3LvPath, APPROVE_EXEC_OWNER: 'lead-account', APPROVE_EXEC_STATE_DIR: join(temp, 'state'), TEST_BUILD_APP_ID: '', TEST_BUILD_APP_KEY: '', PATH: `${temp}:${process.env.PATH}` },
   });
   assert.equal(run.status, 0, run.stderr);
   const out = JSON.parse(run.stdout);
