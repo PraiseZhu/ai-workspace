@@ -61,6 +61,7 @@ import {
   DEFERRED_MODEL_GROUPS_DEVICES,
   reconcileScope,
   runFleetSync,
+  runHarnessApplyOnDeviceAsync,
   shQuote,
   singleWriterFor,
   toRunnerReport,
@@ -2542,4 +2543,44 @@ test('--skills-source passes a rollback through to every device and rejects unkn
   const gw = GATEWAY_DEVICES[0];
   assert.match(buildGatewayFinalizeScript(gw, { skillsSource: 'legacy' }), /--skip-claude-md --skills-source 'legacy'$/m);
   assert.doesNotMatch(buildGatewayFinalizeScript(gw), /--skills-source/);
+});
+
+test('--skills-source reaches the harness apply on a remote Mac, on Windows and on the local device', async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'fleet-skills-source-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const mac = FLEET_DEVICES.find((d) => d.id === 'm1-max');
+  const windows = FLEET_DEVICES.find((d) => d.os === 'win32');
+  const harness = {};
+  const run = (skillsSource) => runFleetSync({
+    stateDir, devices: [mac, windows], selfId: 'fixture', dryRun: true, skipGateways: true, skipObsidian: true, skillsSource,
+    sleep: async () => {},
+    execFile: async (command, args, options = {}) => {
+      const script = command === 'ssh' ? (options.input ?? args.at(-1)) : '';
+      if (script.includes('apply-harness-live.mjs')) {
+        const host = command === 'ssh' ? args.find((a) => FLEET_DEVICES.some((d) => d.sshHost === a)) : '';
+        harness[host] = script;
+      }
+      return { ok: true, stdout: script.includes('echo READY') ? 'READY' : '{}' };
+    },
+  });
+
+  await run('legacy');
+  assert.deepEqual(Object.keys(harness).sort(), [mac.sshHost, windows.sshHost].sort());
+  for (const [host, script] of Object.entries(harness)) {
+    assert.match(script, /apply-harness-live\.mjs" --json --dry-run --device \S+ --skills-source legacy/, host);
+  }
+  for (const key of Object.keys(harness)) delete harness[key];
+  await run(null);
+  for (const [host, script] of Object.entries(harness)) assert.doesNotMatch(script, /--skills-source/, host);
+
+  // The device running the sync applies locally (no ssh); the rollback must reach that call too.
+  const calls = [];
+  const local = await runHarnessApplyOnDeviceAsync(mac, mac.id, false, 'legacy', {
+    execFile: async (command, args) => { calls.push([command, ...args]); return { ok: true, stdout: '{"ok":true}' }; },
+  });
+  assert.deepEqual(local, { ok: true });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], process.execPath);
+  assert.match(calls[0][1], /sync\/apply-harness-live\.mjs$/);
+  assert.deepEqual(calls[0].slice(2), ['--json', '--device', mac.id, '--skills-source', 'legacy']);
 });

@@ -1243,20 +1243,40 @@ function linkPointsTo(linkPath, targetPath) {
 
 /**
  * Point the directory link `linkPath` at `targetPath`. On POSIX an existing symlink is replaced with rename(2), so
- * the link never disappears for readers; other cases fall back to ensureSymlinkOrCopy (real dirs are backed up).
+ * the link never disappears for readers. Windows cannot rename a junction over another one, so there (and for a real
+ * dir, which is kept as a backup) the old entry is moved aside first and moved back when the new link cannot be made:
+ * the result is then `kept` and `linkPath` still resolves to what it did before. `symlink` is injectable for tests.
  */
-export function retargetDirLink(targetPath, linkPath, { platform = process.platform, dryRun = false } = {}) {
+export function retargetDirLink(targetPath, linkPath, { platform = process.platform, dryRun = false, symlink = symlinkSync } = {}) {
   if (!existsSync(targetPath)) return { action: 'skipped-missing-target', linkPath, targetPath };
   if (linkPointsTo(linkPath, targetPath)) return { action: 'unchanged', linkPath, targetPath };
   if (dryRun) return { action: 'would-link', linkPath, targetPath };
   const st = lstatSync(linkPath, { throwIfNoEntry: false });
   if (platform !== 'win32' && st?.isSymbolicLink()) {
     const tmp = `${linkPath}.next-${process.pid}-${randomBytes(3).toString('hex')}`;
-    symlinkSync(targetPath, tmp);
+    symlink(targetPath, tmp);
     renameSync(tmp, linkPath);
     return { action: 'linked', linkPath, targetPath, atomic: true };
   }
-  return ensureSymlinkOrCopy(targetPath, linkPath, { platform, isDir: true, dryRun, backupRealDir: true });
+  mkdirSync(dirname(linkPath), { recursive: true });
+  const realDir = Boolean(st?.isDirectory() && !st.isSymbolicLink());
+  const aside = !st ? null : realDir ? nextNonCollidingBackupPath(linkPath) : `${linkPath}.prev-${process.pid}-${randomBytes(3).toString('hex')}`;
+  if (aside) renameSync(linkPath, aside);
+  try {
+    symlink(targetPath, linkPath, platform === 'win32' ? 'junction' : undefined);
+  } catch (err) {
+    if (aside) renameSync(aside, linkPath);
+    return { action: 'kept', linkPath, targetPath, error: `could not link ${linkPath} -> ${targetPath} (${err?.code || err?.message})` };
+  }
+  if (realDir) return { action: 'linked', linkPath, targetPath, backupPath: aside };
+  if (aside) {
+    try {
+      unlinkSync(aside);
+    } catch {
+      return { action: 'linked', linkPath, targetPath, leftover: aside };
+    }
+  }
+  return { action: 'linked', linkPath, targetPath };
 }
 
 function gitLines(repoDir, args) {
@@ -1359,6 +1379,7 @@ export function installSkills({
   skillsSource = 'repo',
   skillsRepoRoot,
   reviewPrRepoDir,
+  symlink, // test hook: how the claude-active switch creates its link (see retargetDirLink)
 }) {
   const links = [];
   const skillsRoot = join(aiAgentDir, ...SKILLS_DIR_REL);
@@ -1396,7 +1417,12 @@ export function installSkills({
       report.errors.push('legacy skills dir missing; kept the current install');
       return result;
     }
-    links.push(retargetDirLink(legacySkillsDir, claudeActiveLink, { platform, dryRun }));
+    const active = retargetDirLink(legacySkillsDir, claudeActiveLink, { platform, dryRun, symlink });
+    links.push(active);
+    if (active.action === 'kept') {
+      report.errors.push(`${active.error}; kept the current install`);
+      return result;
+    }
     links.push(ensureSymlinkOrCopy(claudeActiveLink, claudeSkillsLink, { platform, isDir: true, dryRun, backupRealDir: true }));
     report.activeTarget = legacySkillsDir;
     linkAgentsSkills(
@@ -1500,11 +1526,14 @@ export function installSkills({
       return result;
     }
   }
-  links.push(
-    dryRun && !existsSync(installedDir)
-      ? { action: 'would-link', linkPath: claudeActiveLink, targetPath: installedDir }
-      : retargetDirLink(installedDir, claudeActiveLink, { platform, dryRun }),
-  );
+  const active = dryRun && !existsSync(installedDir)
+    ? { action: 'would-link', linkPath: claudeActiveLink, targetPath: installedDir }
+    : retargetDirLink(installedDir, claudeActiveLink, { platform, dryRun, symlink });
+  links.push(active);
+  if (active.action === 'kept') {
+    report.errors.push(`${active.error}; kept the current install`);
+    return result;
+  }
   links.push(ensureSymlinkOrCopy(claudeActiveLink, claudeSkillsLink, { platform, isDir: true, dryRun, backupRealDir: true }));
   report.activeTarget = installedDir;
   linkAgentsSkills([...managed, ...carriedDirs]);

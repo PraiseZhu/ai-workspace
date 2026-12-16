@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { GH_BODY_GUARD_MARKER_END, GH_BODY_GUARD_MARKER_START, GIT_GUARD_MARKER_END, GIT_GUARD_MARKER_START, RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, RM_GUARD_MARKER_END, RM_GUARD_MARKER_START, applyHarnessLive, applyRmGuard, installSkills, mergeCodexConfigToml, renderClaudeSettings, sanitizeLegacyDenyRules, toShellPosixPath, upsertManagedBlock, validateTomlSyntax } from './apply-harness-live.mjs';
+import { GH_BODY_GUARD_MARKER_END, GH_BODY_GUARD_MARKER_START, GIT_GUARD_MARKER_END, GIT_GUARD_MARKER_START, RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, RM_GUARD_MARKER_END, RM_GUARD_MARKER_START, applyHarnessLive, applyRmGuard, installSkills, mergeCodexConfigToml, retargetDirLink, renderClaudeSettings, sanitizeLegacyDenyRules, toShellPosixPath, upsertManagedBlock, validateTomlSyntax } from './apply-harness-live.mjs';
 
 test('backs up and links all nine task workflow entries at their existing paths', (context) => {
   const homeDir = mkdtempSync(join(tmpdir(), 'harness-task-workflow-'));
@@ -1200,6 +1200,48 @@ test('SC2: a failed runtime-state migration (old checkout not a git repo) keeps 
   assert.match(res.report.errors.join('\n'), /runtime state not migrated/);
   assert.equal(readlinkSync(f.claudeActive), join(f.legacyRepo, 'skills'));
   assert.equal(readFileSync(join(f.claudeDir, 'skills/pr-merge/SKILL.md'), 'utf8'), 'pr-merge old\n');
+});
+
+test('SC2: on Windows a failed junction switch moves the old claude-active link back and reports it', (context) => {
+  const f = makeSkillsFixture(context);
+  const failingJunction = (target, path, type) => {
+    assert.equal(type, 'junction');
+    throw Object.assign(new Error('simulated junction failure'), { code: 'EPERM' });
+  };
+  const res = installSkills({
+    aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'win32', symlink: failingJunction,
+  });
+  assert.equal(res.report.errors.length, 1);
+  assert.match(res.report.errors[0], /could not link .*claude-active .*\(EPERM\); kept the current install/);
+  assert.equal(res.report.activeTarget, null);
+  assert.equal(readlinkSync(f.claudeActive), join(f.legacyRepo, 'skills'), 'the old link is back');
+  assert.equal(readFileSync(join(f.claudeDir, 'skills/alpha/SKILL.md'), 'utf8'), 'alpha old\n', '~/.claude/skills still resolves');
+  assert.deepEqual(readdirSync(dirname(f.claudeActive)).filter((n) => n.startsWith('claude-active.')), [], 'no moved-aside entry left');
+
+  // The same rollback path for skillsSource legacy, and a working junction afterwards switches and leaves nothing behind.
+  const ok = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'win32' });
+  assert.deepEqual(ok.report.errors, []);
+  assert.equal(readlinkSync(f.claudeActive), f.installed);
+  const back = installSkills({
+    aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'win32', skillsSource: 'legacy', symlink: failingJunction,
+  });
+  assert.match(back.report.errors.join('\n'), /kept the current install/);
+  assert.equal(readlinkSync(f.claudeActive), f.installed);
+  assert.deepEqual(readdirSync(dirname(f.claudeActive)).filter((n) => n.startsWith('claude-active.')), []);
+});
+
+test('retargetDirLink: a failed link over a real directory puts the directory back untouched', (context) => {
+  const root = mkdtempSync(join(tmpdir(), 'retarget-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const target = join(root, 'new');
+  const link = join(root, 'active');
+  mkdirSync(target);
+  mkdirSync(link);
+  writeFileSync(join(link, 'keep.txt'), 'local\n');
+  const res = retargetDirLink(target, link, { platform: 'win32', symlink: () => { throw new Error('nope'); } });
+  assert.equal(res.action, 'kept');
+  assert.equal(readFileSync(join(link, 'keep.txt'), 'utf8'), 'local\n');
+  assert.deepEqual(readdirSync(root).sort(), ['active', 'new']);
 });
 
 test('SC2: runtime files the repo would not ignore are not copied and the machine keeps its current skills', (context) => {

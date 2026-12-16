@@ -2124,12 +2124,12 @@ export async function distributeLocalValuesAsync({
   };
 }
 
-async function runHarnessApplyOnDeviceAsync(dev, selfId, dryRun, skillsSource = null) {
+export async function runHarnessApplyOnDeviceAsync(dev, selfId, dryRun, skillsSource = null, { execFile = runLocalAsync } = {}) {
   const sourceArgs = skillsSource ? ['--skills-source', skillsSource] : [];
   const flag = `${dryRun ? ' --dry-run' : ''} --device ${dev.id}${sourceArgs.length ? ` ${sourceArgs.join(' ')}` : ''}`;
   if (dev.id === selfId) {
     const script = join(dev.aiAgentDir, 'Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs');
-    const r = await runLocalAsync(process.execPath, [script, '--json', ...(dryRun ? ['--dry-run'] : []), '--device', dev.id, ...sourceArgs], {
+    const r = await execFile(process.execPath, [script, '--json', ...(dryRun ? ['--dry-run'] : []), '--device', dev.id, ...sourceArgs], {
       timeout: 60_000,
     });
     return r.ok ? JSON.parse(r.stdout) : { error: r.stderr.trim().slice(0, 200) };
