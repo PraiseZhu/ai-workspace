@@ -1,0 +1,46 @@
+{
+  "title": "夹具：三层比对",
+  "similarityThreshold": 0.9,
+  "states": [
+    {
+      "key": "all-good",
+      "label": "部件齐、位置偏 1px、相似度高",
+      "mock": "mock.png",
+      "real": "real-ok.png",
+      "structure": "structure-ok.json",
+      "crop": { "x": 16, "y": 0, "width": 48, "height": 40 },
+      "expect": ["tab-canvas", "filter"],
+      "absent": ["tab-generate"],
+      "positions": [
+        { "part": "tab-canvas", "x": 10, "y": 7, "tolerance": 2 },
+        { "part": "filter", "x": 37, "y": 7, "tolerance": 2 }
+      ]
+    },
+    {
+      "key": "missing-filter",
+      "label": "少一个应出现的部件",
+      "mock": "mock.png",
+      "real": "real-missing.png",
+      "structure": "structure-missing.json",
+      "crop": { "x": 16, "y": 0, "width": 48, "height": 40 },
+      "expect": ["tab-canvas", "filter"],
+      "absent": ["tab-generate"],
+      "positions": [
+        { "part": "tab-canvas", "x": 10, "y": 7, "tolerance": 2 }
+      ]
+    },
+    {
+      "key": "tab-shifted",
+      "label": "位置偏 5px、容差 2px",
+      "mock": "mock.png",
+      "real": "real-shifted.png",
+      "structure": "structure-shifted.json",
+      "crop": { "x": 16, "y": 0, "width": 48, "height": 40 },
+      "expect": ["tab-canvas", "filter"],
+      "positions": [
+        { "part": "tab-canvas", "x": 10, "y": 7, "tolerance": 2 },
+        { "part": "filter", "x": 37, "y": 7, "tolerance": 2 }
+      ]
+    }
+  ]
+}
