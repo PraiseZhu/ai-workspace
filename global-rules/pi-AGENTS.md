@@ -62,7 +62,7 @@ Claude 工具名由 Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关
 
 Think before coding。最小改动。先读邻近代码。失败要看得见。测试断言行为，不断言形状。
 
-阶段切换（查因→编码、编码→收尾）或需并行分叉时，优先运行 `node ~/.claude/scripts/handoff.mjs new <slug> --from pi` 在 `~/AI-Agent/Codex/history/handoffs/`（跨端交接单白名单目录）生成 ≤2 KB 交接单并开新会话，代替中途压缩；新会话可用 `latest` / `show` 续接 Claude / Codex / Antigravity / Pi 的交接单，细则见 `~/AI-Agent/Claude/capabilities/source/rules-lib/context-checkpoint.md`。
+同一任务默认在当前会话完成。用户要求保存进度或确需交接时，用 `node ~/.claude/scripts/handoff.mjs new <slug> --from pi` 写入 `~/AI-Agent/Codex/history/handoffs/`。续接方法见 `rules-lib/context-checkpoint.md`。
 
 ## PR 提交纪律
 
