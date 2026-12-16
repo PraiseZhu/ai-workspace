@@ -17,7 +17,7 @@
 
 | 要素 | 填写标准 |
 |---|---|
-| **1. `层次`** | 只能取固定 9 个枚举之一：`static` \| `unit` \| `contract` \| `browser-fixture` \| `cindy-mac` \| `cindy-windows` \| `cindy-linux` \| `paid` \| `github-live`（`cindy-linux` = Linux 实机，在 `cindy-cloud` 上测）。其中 **`unit`、`contract`、`browser-fixture` 三层是验收方（lead 验子 PR、BUILD 验总 issue）可以直接拉起复跑的层**；`cindy-mac` / `cindy-windows` / `cindy-linux` / `paid` / `github-live` 属实机或外网黑盒层，需写明实机证据或标明人工手测范围。<br>**真机层（`cindy-mac` / `cindy-windows` / `cindy-linux`）的证据分「自动」和「看画面」**（2026-12-10 用户定，PraiseZhu/project-skills#138）。写 SC 时在验证层后接「，证据：自动（<来源>）」或「，证据：看画面」：<br>· **自动**：判据能由程序或测试 Worker 按写明的条件判对错，例如退出码、字段值、计数、日志行、界面元素是否出现及其文字。证据要附运行来源（报告文件、命令与退出码、检查结果链接）。常见来源：同步管家报告 `last_sync_report.json`（status、在线台数、各机自检结果）；送测脚本（`fleet-pr-test.sh`、`handtest-cindy-cloud.sh`）的命令、退出码与日志；`local-review` 里灰盒 e2e 脚本的退出码与完整 JSON。验收方（lead、BUILD）按证据直接判通过或不通过，不找用户确认；BUILD 在结果行写 `"evidence_kind": "auto"` 和非空的 `"evidence_source"`。<br>· **看画面**：判据是外观、观感、是否符合设计稿这类要人眼判断的，留给用户确认。<br>界面档（样式档或交互档）涉及真机层验收项时，不论标「证据：自动」还是「证据：看画面」，均按 `global-rules/real-device-check.md` 出测试包、按清单截图并做三层比对发布对照页，再按比对结果与证据标记分流。<br>SC 没写标记的旧 issue 由验收方按上面的判据定。`paid` 层不分，仍由用户确认 |
+| **1. `层次`** | 只能取固定 9 个枚举之一：`static` \| `unit` \| `contract` \| `browser-fixture` \| `cindy-mac` \| `cindy-windows` \| `cindy-linux` \| `paid` \| `github-live`（`cindy-linux` = Linux 实机，在 `cindy-cloud` 上测）。其中 **`unit`、`contract`、`browser-fixture` 三层是验收方（lead 验子 PR、BUILD 验总 issue）可以直接拉起复跑的层**；`cindy-mac` / `cindy-windows` / `cindy-linux` / `paid` / `github-live` 属实机或外网黑盒层，需写明实机证据或标明人工手测范围。<br>**真机层（`cindy-mac` / `cindy-windows` / `cindy-linux`）的证据分「自动」和「看画面」**（2026-12-10 用户定，原技能仓 #138）。写 SC 时在验证层后接「，证据：自动（<来源>）」或「，证据：看画面」：<br>· **自动**：判据能由程序或测试 Worker 按写明的条件判对错，例如退出码、字段值、计数、日志行、界面元素是否出现及其文字。证据要附运行来源（报告文件、命令与退出码、检查结果链接）。常见来源：同步管家报告 `last_sync_report.json`（status、在线台数、各机自检结果）；送测脚本（`fleet-pr-test.sh`、`handtest-cindy-cloud.sh`）的命令、退出码与日志；`local-review` 里灰盒 e2e 脚本的退出码与完整 JSON。验收方（lead、BUILD）按证据直接判通过或不通过，不找用户确认；BUILD 在结果行写 `"evidence_kind": "auto"` 和非空的 `"evidence_source"`。<br>· **看画面**：判据是外观、观感、是否符合设计稿这类要人眼判断的，留给用户确认。<br>界面档（样式档或交互档）涉及真机层验收项时，不论标「证据：自动」还是「证据：看画面」，均按 `global-rules/real-device-check.md` 出测试包、按清单截图并做三层比对发布对照页，再按比对结果与证据标记分流。<br>SC 没写标记的旧 issue 由验收方按上面的判据定。`paid` 层不分，仍由用户确认 |
 | **2. `前置`** | 测试启动前必须满足的精确数据、夹具（fixture）、权限状态或服务条件（不写「正常环境」） |
 | **3. `步骤`** | 具体调用的入口函数、CLI 命令或浏览器交互动作序列 |
 | **4. `期望（看得见）`** | 用户界面、接口返回值、DOM 节点、截图或终端可见输出的精确断言 |
@@ -93,9 +93,9 @@
 
 - grokbot-box 已于 2026-12-09 退役；panoptes 的合并后测试（补漏）与夜间测试改在 `cindy-cloud` 跑，只测新仓 `xindong/cindy-mivo-plugin`，审查与摘要用 `deepseek/deepseek-flash:discount`（定时例外、白名单、密钥与安装配置见 `global-rules/fleet-topology.md`、`global-rules/CLAUDE.md` 与 PraiseZhu/panoptes#339）。
 
-### 工作台两仓（`PraiseZhu/ai-workspace`、`PraiseZhu/project-skills`）灰盒 e2e
+### 工作台仓（`PraiseZhu/ai-workspace`，含 `skills/`、`codex-skills/`）灰盒 e2e
 
-- **PR e2e 跑灰盒脚本并原样贴 JSON**：`PraiseZhu/ai-workspace` 与 `PraiseZhu/project-skills` 的 PR 合并前 e2e 统一执行 `scripts/e2e/workbench-graybox.mjs`（`ai-workspace` 跑 `--kind ai-workspace --repo-dir <PR 工作树> --json`；`project-skills` 用本机 `Project ClaudeHome` main 上的同一脚本并传 `--kind project-skills --repo-dir <PR 工作树> --json`），把退出码与完整 JSON 原样贴进 `local-review` 的 e2e 证据，不再用重跑单元测试代替 e2e。
+- **PR e2e 跑灰盒脚本并原样贴 JSON**：`PraiseZhu/ai-workspace` 的 PR 合并前 e2e 统一在 PR 工作树执行 `scripts/e2e/workbench-graybox.mjs --kind ai-workspace --repo-dir <PR 工作树> --json`（改到 `skills/` 的 PR 同样走它，临时家目录里的技能链接解析到 PR 检出），把退出码与完整 JSON 原样贴进 `local-review` 的 e2e 证据，不再用重跑单元测试代替 e2e。
 
 ### 什么时候必须同时跑齐 Linux（GitHub CI / `cindy-cloud`）+ `praise-playstation`？
 

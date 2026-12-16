@@ -16,7 +16,7 @@
 ## 2. 测试与 PR 交付铁律
 
 - 执行 PR 的 Agent 按 `global-rules/testing-standard.md` 写清测试用例七要素，验证修复前后差异，并使用目标仓测试入口。
-- 习惯配置仓（`PraiseZhu/ai-workspace`）与技能总仓（`PraiseZhu/project-skills`）改动同样必须先建任务 issue、开分支提 PR，禁止直推 `main`；提交 PR 不等于授权合并。
+- 习惯配置与技能仓（`PraiseZhu/ai-workspace`）和 review-pr 所在的 `PraiseZhu/Review-PR` 改动同样必须先建任务 issue、开分支提 PR，禁止直推 `main`；提交 PR 不等于授权合并。
 
 ## 3. Antigravity 专属执行护栏（防卡死与工具映射）
 

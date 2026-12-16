@@ -11,7 +11,7 @@
 
 | 路径 | 角色 |
 |------|------|
-| `~/AI-Agent/Claude/projects/Project Skills/skills/goal` | 唯一真源（`PraiseZhu/project-skills`） |
+| `~/AI-Agent/Claude/projects/Project ClaudeHome/skills/goal` | 唯一真源（`PraiseZhu/ai-workspace`） |
 | `capabilities/source/skills/claude-active/goal` / `~/.claude/skills/goal` | 软链直连本目录（单源无双份，改动走总仓 PR） |
 
 状态：v1.2.1 五场景路由（`.goal` 清单是 forbidden_paths / GD 不写 ~/.claude 的唯一例外）。

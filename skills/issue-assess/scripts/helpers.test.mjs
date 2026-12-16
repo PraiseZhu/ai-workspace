@@ -354,7 +354,7 @@ test('#192 SC1 collect-context 全部 gh 读取走 PraiseTriage，makecindy/cind
   const api = createGhRunner({ spawn, env: { PATH: process.env.PATH, GH_TOKEN: 'personal', GITHUB_TOKEN: 'personal2' }, getToken });
   const gitFor = (repo) => (bin, args) => args.includes('rev-parse') ? sha : args.includes('get-url') ? `https://github.com/${repo}.git` : '';
 
-  collectContext({ issueUrl: 'https://github.com/PraiseZhu/project-skills/issues/192', repoDir: '/unused' }, api, gitFor('PraiseZhu/project-skills'));
+  collectContext({ issueUrl: 'https://github.com/PraiseZhu/ai-workspace/issues/192', repoDir: '/unused' }, api, gitFor('PraiseZhu/ai-workspace'));
   const praiseCount = seen.length;
   assert.ok(praiseCount >= 4);
   for (const call of seen) {
@@ -403,11 +403,11 @@ test('#192 SC1 collect-context 全部 gh 读取走 PraiseTriage，makecindy/cind
     },
   });
   assert.throws(
-    () => collectContext({ issueUrl: 'https://github.com/PraiseZhu/project-skills/issues/192', repoDir: '/unused', codeRepo: 'xindong/cindy-mivo-plugin' }, failingApi, gitFor('xindong/cindy-mivo-plugin')),
+    () => collectContext({ issueUrl: 'https://github.com/PraiseZhu/ai-workspace/issues/192', repoDir: '/unused', codeRepo: 'xindong/cindy-mivo-plugin' }, failingApi, gitFor('xindong/cindy-mivo-plugin')),
     /令牌签发失败/,
   );
   assert.throws(
-    () => collectContext({ issueUrl: 'https://github.com/PraiseZhu/project-skills/issues/192', repoDir: '/unused', relatedUrls: ['https://github.com/xindong/cindy-mivo-plugin/issues/1'] }, failingApi, gitFor('PraiseZhu/project-skills')),
+    () => collectContext({ issueUrl: 'https://github.com/PraiseZhu/ai-workspace/issues/192', repoDir: '/unused', relatedUrls: ['https://github.com/xindong/cindy-mivo-plugin/issues/1'] }, failingApi, gitFor('PraiseZhu/ai-workspace')),
     /令牌签发失败/,
   );
 });

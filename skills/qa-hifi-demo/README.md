@@ -65,7 +65,7 @@ node scripts/truth.mjs --check --all <previews-root>
 - **proposal**：**任何放宽验收口径的改动**（容差/阈值/白名单/跳门）——永不自动落地,等维护者拍板;
 - **by-design**：本来就该人来的(人工裁决/产品拍板)——只计数观察。
 
-条目按根因 fingerprint 去重,同一坑第二次出现只自增计数。**台账条目统一经总仓（`PraiseZhu/project-skills`）PR 更新**（只动 `evolution/ledger.json`，经脚本 `add` 生成，不改判定脚本）——让每次踩过的坑变成可复用的护栏。
+条目按根因 fingerprint 去重,同一坑第二次出现只自增计数。**台账条目统一经工作台仓（`PraiseZhu/ai-workspace`）PR 更新**（只动 `evolution/ledger.json`，经脚本 `add` 生成，不改判定脚本）——让每次踩过的坑变成可复用的护栏。
 
 ## 目录结构
 

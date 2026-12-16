@@ -392,7 +392,7 @@ test('章程授权合并前查依赖，三个技能的授权和范围一致', ()
   assert.match(openIssue, /PraiseZhu 名下非 Mivo 仓[^\n]+运行章程授权[^\n]+其他非 Mivo 仓等用户说「合并」/);
 });
 
-test('project-skills#100：pr-merge 单审按智能路由取，合并后确认行不重复', () => {
+test('原技能仓 #100：pr-merge 单审按智能路由取，合并后确认行不重复', () => {
   const merge = readFileSync(join(root, '../pr-merge/SKILL.md'), 'utf8');
   // SC1：不再按 lead 的 harness 取单审模型，与上一条智能路由一致。
   assert.ok(!merge.includes('按 lead 的 harness 取'), 'pr-merge 不应再写「按 lead 的 harness 取」');
@@ -404,7 +404,7 @@ test('project-skills#100：pr-merge 单审按智能路由取，合并后确认�
   assert.ok(confirms[0].includes('其他仓随后按目标仓已有部署入口执行部署并核对结果'), '保留的确认条目应含部署说明');
 });
 
-test('project-skills#114 SC12：撞车检查与 verify-pr.mjs 说明在五份文档里保持一致', () => {
+test('原技能仓 #114 SC12：撞车检查与 verify-pr.mjs 说明在五份文档里保持一致', () => {
   const protocol = readFileSync(join(root, 'references/owner-protocol.md'), 'utf8');
   for (const must of [
     '要改范围外文件时，在 PR 正文「范围对照」逐个列出文件并写清原因后直接改，不为此发「卡住」',
@@ -470,8 +470,8 @@ test('#120 复盘：回放类验收要反证、插件另开的跟进会话要归
   assert.ok(load >= 0 && send > load, '「日常跟进」应先加载 pr 技能、拿到回执，再发「已转正式」');
   assert.equal(protocol.includes('发完「已转正式」，在本会话加载'), false, '不得再写先发「已转正式」再加载 pr 技能');
   // SC4：仓库卡仍能读出，并写明检查脚本出错判不通过。
-  const card = readRepoCard('PraiseZhu/project-skills');
-  assert.ok(card.pitfalls.some((p) => p.includes('任一步出错都判不通过') && p.includes('不从包装层的退出码推断结果')), 'project-skills 仓库卡 pitfalls 应写出错判不通过');
+  const card = readRepoCard('PraiseZhu/ai-workspace');
+  assert.ok(card.pitfalls.some((p) => p.includes('任一步出错都判不通过') && p.includes('不从包装层的退出码推断结果')), '工作台仓仓库卡 pitfalls 应写出错判不通过');
   // SC5：审查派工包要求每条 P0–P2 给调用路径和触发环境，否则标待核实。
   const fanout = readFileSync(join(root, '../orca-fanout/SKILL.md'), 'utf8');
   const reviewRow = fanout.split('\n').find((l) => l.startsWith('| 审查类的完成标准（reviewer） |'));
@@ -574,8 +574,7 @@ test('#134 SC3：SKILL.md 第 5 步「收工」写明工作台 run 合并后立�
   const step5 = flow.slice(step5Start, step5End);
 
   for (const must of [
-    'PraiseZhu/ai-workspace',
-    'PraiseZhu/project-skills',
+    'PraiseZhu/ai-workspace`（含技能）',
     'M4 PRO',
     '<task-id:fleet-sync>',
     'schedule_run_now',
@@ -640,7 +639,7 @@ const directDocs = () => ({
   'references/owner-protocol.md': readFileSync(join(root, 'references/owner-protocol.md'), 'utf8'),
 });
 
-test('#208 SC1、project-skills#248：两份文件里提到 acceptor_session 的行只在交接验收、需要用户点名、改总 issue 范围、事故或卡住的上下文', () => {
+test('#208 SC1、原技能仓 #248：两份文件里提到 acceptor_session 的行只在交接验收、需要用户点名、改总 issue 范围、事故或卡住的上下文', () => {
   const allowed = ['交接验收', '交接给 BUILD', '需要用户点名', '改总 issue 范围', '事故或卡住'];
   for (const [name, text] of Object.entries(directDocs())) {
     const lines = text.split('\n').map((line, index) => ({ line, no: index + 1 })).filter(({ line }) => line.includes('`acceptor_session`'));
@@ -921,7 +920,7 @@ test('#236 SC1–SC3：收工加清工作树（删旧不删分支规定）、真
   }
 });
 
-test('project-skills#248：SC 按原文做不到时不交简化版；direct 自己裁决等价替代；lead 核对证据对得上 SC 原文', () => {
+test('原技能仓 #248：SC 按原文做不到时不交简化版；direct 自己裁决等价替代；lead 核对证据对得上 SC 原文', () => {
   const protocol = readFileSync(join(root, 'references/owner-protocol.md'), 'utf8');
 
   // SC1：「不做的事」新增「不交简化版」，列四种简化方式，写「未达成」并附四项，发「卡住」。
@@ -948,7 +947,7 @@ test('project-skills#248：SC 按原文做不到时不交简化版；direct 自�
   }
 });
 
-test('project-skills#252 SC4：SKILL.md 第 5 步与 owner-protocol.md direct 模式均写明交接前只读自检与退回后重交规范', () => {
+test('原技能仓 #252 SC4：SKILL.md 第 5 步与 owner-protocol.md direct 模式均写明交接前只读自检与退回后重交规范', () => {
   const flow = section('## ⓪ issue 入口');
   const handoffStart = flow.indexOf('**交接给 BUILD。**');
   const markScStart = flow.indexOf('**勾选子 issue 验收项。**', handoffStart);

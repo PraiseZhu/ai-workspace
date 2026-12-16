@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { completion, dispatchNotice, runEngine, watch } from './merge-watch.mjs';
+import { WATCHED_REPOS, completion, dispatchNotice, runEngine, watch } from './merge-watch.mjs';
 
 test('scheduler receives one complete frame for a silent round', () => {
   const frame = completion({ status: 'PENDING', notify: false });
@@ -12,8 +12,13 @@ test('scheduler receives one complete frame for a silent round', () => {
   });
 });
 
-const skills = 'project-skills';
+// The watch logic handles any number of repos; production watches only this repo (WATCHED_REPOS).
+const skills = 'second-repo';
 const rules = 'ai-workspace';
+
+test('the merge watch follows only this repo since skills moved in (PraiseZhu/ai-workspace#242)', () => {
+  assert.deepEqual(WATCHED_REPOS, ['ai-workspace']);
+});
 const green = { name: 'personal-ci', status: 'completed', conclusion: 'success' };
 
 function fixture(t) {
@@ -31,7 +36,7 @@ function fixture(t) {
   };
   return {
     dir, heads, runs, calls, deps, notices,
-    tick: (send = msg => notices.push(msg)) => watch(dir, () => deps, send),
+    tick: (send = msg => notices.push(msg)) => watch(dir, () => deps, send, { repos: [skills, rules] }),
     state: () => JSON.parse(readFileSync(join(dir, 'merge-watch.json'), 'utf8')),
   };
 }
@@ -236,4 +241,16 @@ test('SC6 preserve alerts after multiline errors but exclude notices', () => {
     stderr: 'status=ATTENTION | duration=1s\nalerts_detail=A\nB；C\nnotices=info\n',
   }));
   assert.deepEqual(result.alerts, ['A\nB', 'C']);
+});
+
+test('with the default list a new ai-workspace head alone starts one sync, and a red ai-workspace head names the workbench repo', async t => {
+  const f = fixture(t);
+  const tick = () => watch(f.dir, () => f.deps, msg => f.notices.push(msg));
+  assert.equal((await tick()).status, 'OK');
+  assert.deepEqual(f.calls.splice(0), [{ [rules]: f.heads[rules] }]);
+  f.heads[rules] = 'e'.repeat(40);
+  f.runs[rules] = [green, { ...green, name: 'scan', conclusion: 'failure' }];
+  assert.equal((await tick()).status, 'FAILED');
+  assert.match(f.notices.at(-1), /工作台仓 eeeeeeeeee 的主分支检查失败/);
+  assert.equal(f.calls.length, 0);
 });

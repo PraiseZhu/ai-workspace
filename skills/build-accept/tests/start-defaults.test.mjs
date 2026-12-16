@@ -21,7 +21,7 @@ const NOW = '2026-12-11T10:00:00Z';
 const MIVO_NEW = 'xindong/cindy-mivo-plugin';
 const MIVO_OLD = 'xindong/mivo-canvas-plugin';
 
-// 总 issue PraiseZhu/project-skills#143/#241「决策」中 2026-12-11 用户确认的常设授权原话 + 2026-12-15 追加（逐字）。
+// 总 issue PraiseZhu/ai-workspace#143/#241「决策」中 2026-12-11 用户确认的常设授权原话 + 2026-12-15 追加（逐字）。
 const STANDING_AUTH_VERBATIM = '看板上我本人建的、开着的、优先级 P0–P2、没挂 hold、没指派给别人的总 issue 和独立 issue，BUILD 不用再逐个问我，直接按批准执行开工，推进到总 issue 验收通过。同时推进几个不设上限，由阀门按机器、模型额度、合并口、代码重叠和验收排队的实际情况决定开不开新的。只限 PraiseZhu 和 xindong 名下的仓，不含 Mivo 旧仓和 makecindy/cindy。合并、部署照现有规则；跳过门禁、admin 合并、改 CI 仍要我当次点名。（2026-12-15 用户追加：P3 以后也自动开工）';
 
 function parseCharterFromMessage(message) {
@@ -60,7 +60,7 @@ test('#171 SC3 defaultCharter：新 Mivo 仓无论子 issue 数量都默认进�
   }
 
   // 其他仓（含老 Mivo 仓、PraiseZhu 仓、其他 xindong 仓）无论子 issue 数多少均为 ['main']
-  for (const repo of [MIVO_OLD, 'PraiseZhu/project-skills', 'xindong/other-repo']) {
+  for (const repo of [MIVO_OLD, 'PraiseZhu/ai-workspace', 'xindong/other-repo']) {
     for (const childCount of [0, 2, 3, 6]) {
       assert.deepEqual(
         defaultCharter({ repo, number: 250, acceptor: ACCEPTOR, childCount }).merge,
@@ -117,9 +117,9 @@ test('#171 SC3 startRequest 与 parseBuildStart 联调：子 issue 数不改变�
   assert.deepEqual(parseCharterFromMessage(reqTwo.message).merge.bases, ['main']);
 
   // 其他仓不查 sub_issues，直接返回 ['main']
-  const other = mockGhFor('PraiseZhu/project-skills', 143, { subIssues: makeSubIssues(6) });
+  const other = mockGhFor('PraiseZhu/ai-workspace', 143, { subIssues: makeSubIssues(6) });
   const reqOther = startRequest({
-    root: 'PraiseZhu/project-skills#143',
+    root: 'PraiseZhu/ai-workspace#143',
     device: DEVICE,
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
@@ -127,7 +127,7 @@ test('#171 SC3 startRequest 与 parseBuildStart 联调：子 issue 数不改变�
     now: NOW,
   });
   assert.deepEqual(parseCharterFromMessage(reqOther.message).merge.bases, ['main']);
-  assert.deepEqual(other.calls, ['repos/PraiseZhu/project-skills/issues/143']);
+  assert.deepEqual(other.calls, ['repos/PraiseZhu/ai-workspace/issues/143']);
 
   // 总 issue 路径不读取无消费者的子 issue 列表
   const noSubIssueQuery = startRequest({
@@ -252,9 +252,9 @@ test('#171 SC4 open-issue SKILL.md 与新 Mivo 仓库卡写明默认 main 及可
 });
 
 test('#163 SC1 独立 issue 直接生成执行会话请求，逻辑走逻辑路由并写 direct 章程', () => {
-  const independent = mockGhFor('PraiseZhu/project-skills', 163, { title: '看板派来的独立 issue', subIssues: [] });
+  const independent = mockGhFor('PraiseZhu/ai-workspace', 163, { title: '看板派来的独立 issue', subIssues: [] });
   const request = startRequest({
-    root: 'PraiseZhu/project-skills#163', device: DEVICE, acceptor: ACCEPTOR,
+    root: 'PraiseZhu/ai-workspace#163', device: DEVICE, acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM, execKind: '逻辑', gh: independent.gh, now: NOW,
   });
   const charter = parseCharterFromMessage(request.message);
@@ -263,17 +263,17 @@ test('#163 SC1 独立 issue 直接生成执行会话请求，逻辑走逻辑路�
   assert.equal(charter.mode, 'direct');
   assert.equal(request.pin_action.pin_new_lead, true);
 
-  const named = mockGhFor('PraiseZhu/project-skills', 163, { title: '标题超过十四字的独立 issue', subIssues: [] });
+  const named = mockGhFor('PraiseZhu/ai-workspace', 163, { title: '标题超过十四字的独立 issue', subIssues: [] });
   const namedRequest = startRequest({
-    root: 'PraiseZhu/project-skills#163', device: DEVICE, acceptor: ACCEPTOR,
+    root: 'PraiseZhu/ai-workspace#163', device: DEVICE, acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM, execKind: '逻辑', name: '独立直派', gh: named.gh, now: NOW,
   });
   assert.equal(namedRequest.model_group, 'praise-write-logic');
   assert.equal(parseCharterFromMessage(namedRequest.message).mode, 'direct');
 
-  const parent = mockGhFor('PraiseZhu/project-skills', 163, { title: '[总] 看板派来的总 issue', subIssues: [] });
+  const parent = mockGhFor('PraiseZhu/ai-workspace', 163, { title: '[总] 看板派来的总 issue', subIssues: [] });
   const lead = startRequest({
-    root: 'PraiseZhu/project-skills#163', device: DEVICE, acceptor: ACCEPTOR,
+    root: 'PraiseZhu/ai-workspace#163', device: DEVICE, acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM, gh: parent.gh, now: NOW,
   });
   assert.equal(lead.model_group, 'praise-decide');
@@ -285,7 +285,7 @@ test('#238 SC3：start.mjs 对新 Mivo 仓生成 prereview: off，其他仓（�
   // 1) defaultCharter 直接调用：新 Mivo 仓（含大小写不敏感）为 off，老仓与非 Mivo 仓为 feature
   assert.equal(defaultCharter({ repo: MIVO_NEW, acceptor: ACCEPTOR }).prereview, 'off');
   assert.equal(defaultCharter({ repo: 'Xindong/Cindy-Mivo-Plugin', acceptor: ACCEPTOR }).prereview, 'off');
-  for (const repo of [MIVO_OLD, 'PraiseZhu/project-skills', 'xindong/other-repo', undefined]) {
+  for (const repo of [MIVO_OLD, 'PraiseZhu/ai-workspace', 'xindong/other-repo', undefined]) {
     assert.equal(defaultCharter({ repo, acceptor: ACCEPTOR }).prereview, 'feature', `repo=${repo}`);
   }
 
@@ -306,7 +306,7 @@ test('#238 SC3：start.mjs 对新 Mivo 仓生成 prereview: off，其他仓（�
   assert.equal(directCharter.mode, 'direct');
   assert.equal(directCharter.prereview, 'off');
 
-  for (const [repo, num] of [[MIVO_OLD, 310], ['PraiseZhu/project-skills', 311], ['xindong/other-repo', 312]]) {
+  for (const [repo, num] of [[MIVO_OLD, 310], ['PraiseZhu/ai-workspace', 311], ['xindong/other-repo', 312]]) {
     const mock = mockGhFor(repo, num, { title: '[总] 其他仓功能', subIssues: makeSubIssues(1) });
     const req = startRequest({
       root: `${repo}#${num}`, device: DEVICE, acceptor: ACCEPTOR,
@@ -331,7 +331,7 @@ test('#238 SC3：start.mjs 对新 Mivo 仓生成 prereview: off，其他仓（�
     };
     assert.equal(run(`${MIVO_NEW}#401`, { [`api repos/${MIVO_NEW}/issues/401`]: { title: '[总] 新仓' } }).prereview, 'off');
     assert.equal(run(`${MIVO_OLD}#402`, { [`api repos/${MIVO_OLD}/issues/402`]: { title: '[总] 老仓' } }).prereview, 'feature');
-    assert.equal(run('PraiseZhu/project-skills#403', { 'api repos/PraiseZhu/project-skills/issues/403': { title: '[总] 技能仓' } }).prereview, 'feature');
+    assert.equal(run('PraiseZhu/ai-workspace#403', { 'api repos/PraiseZhu/ai-workspace/issues/403': { title: '[总] 技能仓' } }).prereview, 'feature');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -365,9 +365,9 @@ test('#252 SC6：BUILD 直派会话统一尾注单一真源覆盖 start（lead/d
   }
 
   // 2) start.mjs 总 issue lead 与 direct 两种开工消息都带尾注，且都能过 parseBuildStart
-  const leadMock = mockGhFor('PraiseZhu/project-skills', 501, { title: '[总] 统一尾注测试', subIssues: makeSubIssues(2) });
+  const leadMock = mockGhFor('PraiseZhu/ai-workspace', 501, { title: '[总] 统一尾注测试', subIssues: makeSubIssues(2) });
   const leadReq = startRequest({
-    root: 'PraiseZhu/project-skills#501',
+    root: 'PraiseZhu/ai-workspace#501',
     device: DEVICE,
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
@@ -377,9 +377,9 @@ test('#252 SC6：BUILD 直派会话统一尾注单一真源覆盖 start（lead/d
   assert.ok(leadReq.message.includes(BUILD_DISPATCH_FOOTER), 'start.mjs lead 模式消息必须含统一尾注');
   assert.equal(parseBuildStart(leadReq.message, LEAD).repair, null);
 
-  const directMock = mockGhFor('PraiseZhu/project-skills', 502, { title: '独立尾注测试', subIssues: [] });
+  const directMock = mockGhFor('PraiseZhu/ai-workspace', 502, { title: '独立尾注测试', subIssues: [] });
   const directReq = startRequest({
-    root: 'PraiseZhu/project-skills#502',
+    root: 'PraiseZhu/ai-workspace#502',
     device: DEVICE,
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,

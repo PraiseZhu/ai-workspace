@@ -15,7 +15,7 @@
 | 内容 | live（运行时读取） | 权威源与跨机同步方式 |
 |------|------------------|-------------|
 | `CLAUDE.md`、`AGENTS.md`、设备群与测试标准（`fleet-topology.md`、`testing-standard.md`） | `~/AI-Agent/Claude/capabilities/source/global-rules/`（`~/.claude/{CLAUDE,AGENTS}.md`、`~/.codex/AGENTS.md`、`~/.pi/agent/AGENTS.md`、`~/.gemini/config/AGENTS.md` 软链指向此处） | 唯一真源在 `Project ClaudeHome/global-rules/`（`PraiseZhu/ai-workspace`）；Syncthing 已于 2026-11-22 退役，由 `m4-pro`「工作台同步管家」同步五机 |
-| Skills | `~/AI-Agent/Claude/projects/Project Skills/skills/`（`~/.claude/skills` 与 `claude-active` 均软链指向此处） | 唯一私有总仓 `PraiseZhu/project-skills`，skill 改动统一走该仓 PR |
+| Skills | `~/AI-Agent/Claude/projects/Project ClaudeHome/skills/`（`~/.claude/skills` → `claude-active` → `installed/`，逐个技能软链到此处；review-pr 来自 `capabilities/source/Review-pr`） | 工作台仓 `PraiseZhu/ai-workspace`，skill 改动统一走该仓 PR；review-pr 走 `PraiseZhu/Review-PR` |
 | `rules/`、`rules-lib/` | `~/.claude/rules*`（本机） | 唯一真源在 `Project ClaudeHome/claude/rules*`（旧 2 小时 LaunchAgent 已退役），由 `apply-harness-live.mjs` 与同步管家同步五机 |
 | hooks、scripts、agents、commands | `~/.claude/<type>/` | 唯一真源在 `Project ClaudeHome/claude/<type>/`；改后同步进 `Project ClaudeHome` 提 PR，或在交付里写明 |
 | `settings.json` | `~/.claude/settings.json`（本机） | 共享 hooks 与权限黑名单模板在 `Project ClaudeHome/claude/settings.shared.json`（无损合并）；本机密钥、`env`、账号配置永不同步，改它要用户授权 |

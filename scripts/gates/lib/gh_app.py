@@ -25,7 +25,7 @@ def gh_app_candidates(env=None):
     return [
         os.path.join(home, ".claude", "skills", "approve-exec", "scripts", "bin", "gh-app"),
         os.path.join(home, ".agents", "skills", "approve-exec", "scripts", "bin", "gh-app"),
-        os.path.join(home, "AI-Agent", "Claude", "projects", "Project Skills", "skills", "approve-exec", "scripts", "bin", "gh-app"),
+        os.path.join(home, "AI-Agent", "Claude", "projects", "Project ClaudeHome", "skills", "approve-exec", "scripts", "bin", "gh-app"),
     ]
 
 

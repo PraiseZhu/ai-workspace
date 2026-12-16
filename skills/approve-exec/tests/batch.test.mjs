@@ -1237,7 +1237,7 @@ test('#148 预审回归(P2-1)：brief CLI --headroom-fixture 拒绝裸标志、�
 });
 
 function runStandaloneMergeRequest({
-  repo = 'PraiseZhu/project-skills', order = '', changes = {}, labels = [], charterOver = {},
+  repo = 'PraiseZhu/ai-workspace', order = '', changes = {}, labels = [], charterOver = {},
   rootRepo = repo,
   task = null, hasCharter = true, hasVerdict = true, directPrereview = false, checksGreen = true, issueTitle = '独立任务：合并改找 BUILD 决策',
   labelActor = 'praisebuild[bot]', pushedAt = '2026-11-13T11:00:00Z',
@@ -1291,15 +1291,15 @@ function runStandaloneMergeRequest({
 test('#156 SC1 merge-request：PraiseZhu 非 Mivo 独立 issue（无子 issue）按 route self 输出 pr-merge 输入', () => {
   const acceptor = `${'b'.repeat(64)}::build-1`;
   for (const charterOver of [{}, { acceptor_session: acceptor }]) {
-    const out = runStandaloneMergeRequest({ repo: 'PraiseZhu/project-skills', charterOver });
+    const out = runStandaloneMergeRequest({ repo: 'PraiseZhu/ai-workspace', charterOver });
     assert.equal(out.status, 0, out.stderr);
     const parsed = JSON.parse(out.stdout);
     assert.equal(parsed.ok, true);
     assert.equal(parsed.route, 'self');
-    assert.equal(parsed.pr, 'PraiseZhu/project-skills#7');
+    assert.equal(parsed.pr, 'PraiseZhu/ai-workspace#7');
     assert.equal(parsed.head, 'a'.repeat(40));
-    assert.equal(parsed.pr_merge_input.authorization_text, '批准执行运行章程（PraiseZhu/project-skills#10）：x');
-    assert.deepEqual(parsed.pr_merge_input.prs, [{ repo: 'PraiseZhu/project-skills', number: 7 }]);
+    assert.equal(parsed.pr_merge_input.authorization_text, '批准执行运行章程（PraiseZhu/ai-workspace#10）：x');
+    assert.deepEqual(parsed.pr_merge_input.prs, [{ repo: 'PraiseZhu/ai-workspace', number: 7 }]);
   }
 });
 
@@ -1318,7 +1318,7 @@ test('#175 SC2 direct：当前 head 有 prereview 且 ready 门禁通过才放�
 
   const wrongRepo = runStandaloneMergeRequest({ repo: 'xindong/example', charterOver: { mode: 'direct' }, hasVerdict: false, directPrereview: true });
   assert.equal(wrongRepo.status, 0, wrongRepo.stderr);
-  const wrongTask = runStandaloneMergeRequest({ repo: 'PraiseZhu/project-skills', rootRepo: 'xindong/example', charterOver: { mode: 'direct' }, hasVerdict: false, directPrereview: true });
+  const wrongTask = runStandaloneMergeRequest({ repo: 'PraiseZhu/ai-workspace', rootRepo: 'xindong/example', charterOver: { mode: 'direct' }, hasVerdict: false, directPrereview: true });
   assert.equal(wrongTask.status, 2);
   assert.match(wrongTask.stderr, /direct 任务 issue 仓库与 PR 仓库不一致/);
 });
@@ -1356,16 +1356,16 @@ test('#156 SC3 merge-request：拒绝路径统一保留用户授权门禁', () =
   // 含 acceptor_session 的各拒绝路径仍不得自动放行。
   const buildRejections = [
     ['auto_request=false (PraiseZhu)', runMergeRequest({ repo: 'PraiseZhu/app', charterOver: { acceptor_session: acceptor, merge: { auto_request: false, bases: ['main'] } } }), /等用户说「合并」/],
-    ['auto_request=false (独立 issue)', runStandaloneMergeRequest({ repo: 'PraiseZhu/project-skills', charterOver: { acceptor_session: acceptor, merge: { auto_request: false, bases: ['main'] } } }), /等用户说「合并」/],
+    ['auto_request=false (独立 issue)', runStandaloneMergeRequest({ repo: 'PraiseZhu/ai-workspace', charterOver: { acceptor_session: acceptor, merge: { auto_request: false, bases: ['main'] } } }), /等用户说「合并」/],
     ['base 不在 merge.bases', runMergeRequest({ repo: 'PraiseZhu/app', changes: { base: { ref: 'release' } }, charterOver: { acceptor_session: acceptor } }), /等用户说「合并」/],
     ['!route (makecindy/cindy)', runMergeRequest({ repo: 'makecindy/cindy', charterOver: { acceptor_session: acceptor } }), /等用户说「合并」/],
     ['!route 带未合入依赖', runMergeRequest({ repo: 'makecindy/cindy', hard: true, issuePrMerged: false, charterOver: { acceptor_session: acceptor } }), /等用户说「合并」/],
     ['Mivo 老仓缺合并顺序', runMergeRequest({ repo: 'xindong/mivo-canvas-plugin', labels: [{ name: 'review:merge-ready' }], charterOver: { acceptor_session: acceptor } }), /不走自动合并，由 lead.*做合并前验收/],
     ['Mivo 新仓不满足自动接单', runMergeRequest({ repo: 'xindong/cindy-mivo-plugin', labels: [{ name: 'mivo-review:merge-ready' }], charterOver: { acceptor_session: acceptor } }), /不走自动合并，由 lead.*做合并前验收/],
     ['Draft PR', runMergeRequest({ repo: 'PraiseZhu/app', changes: { draft: true }, charterOver: { acceptor_session: acceptor } }), /不是开着的正式 PR/],
-    ['任务 issue 不匹配', runStandaloneMergeRequest({ repo: 'PraiseZhu/project-skills', task: 'PraiseZhu/project-skills#99', charterOver: { acceptor_session: acceptor } }), /正文「任务 issue」/],
+    ['任务 issue 不匹配', runStandaloneMergeRequest({ repo: 'PraiseZhu/ai-workspace', task: 'PraiseZhu/ai-workspace#99', charterOver: { acceptor_session: acceptor } }), /正文「任务 issue」/],
     ['Mivo 缺放行标签', runMergeRequest({ repo: 'xindong/mivo-canvas-plugin', labels: [], charterOver: { acceptor_session: acceptor } }), /没有审查放行标签/],
-    ['缺通过裁决', runStandaloneMergeRequest({ repo: 'PraiseZhu/project-skills', hasVerdict: false, charterOver: { acceptor_session: acceptor } }), /最新的裁决不是通过/],
+    ['缺通过裁决', runStandaloneMergeRequest({ repo: 'PraiseZhu/ai-workspace', hasVerdict: false, charterOver: { acceptor_session: acceptor } }), /最新的裁决不是通过/],
   ];
   for (const [label, out, expectedRe] of buildRejections) {
     assert.equal(out.status, 2, label);
@@ -1374,7 +1374,7 @@ test('#156 SC3 merge-request：拒绝路径统一保留用户授权门禁', () =
 
   // 无 acceptor_session 的对应拒绝路径：仍保留「等用户说「合并」」且不提发给 BUILD
   const userRejections = [
-    ['无章程', runStandaloneMergeRequest({ repo: 'PraiseZhu/project-skills', hasCharter: false })],
+    ['无章程', runStandaloneMergeRequest({ repo: 'PraiseZhu/ai-workspace', hasCharter: false })],
     ['auto_request=false', runMergeRequest({ repo: 'PraiseZhu/app', charterOver: { merge: { auto_request: false, bases: ['main'] } } })],
     ['base 不在 merge.bases', runMergeRequest({ repo: 'PraiseZhu/app', changes: { base: { ref: 'release' } } })],
     ['xindong/example 走 lead 授权', runMergeRequest({ repo: 'xindong/example' })],
@@ -1395,7 +1395,7 @@ test('#156 SC3 merge-request：拒绝路径统一保留用户授权门禁', () =
 
 test('#156 预审回归(P2-2)：merge-request 拒绝未挂子 issue 的空 [总] 单被 PR 冒认为独立任务', () => {
   const acceptor = `${'b'.repeat(64)}::build-1`;
-  for (const repo of ['PraiseZhu/project-skills', 'makecindy/cindy']) {
+  for (const repo of ['PraiseZhu/ai-workspace', 'makecindy/cindy']) {
     const out = runStandaloneMergeRequest({
       repo,
       issueTitle: '[总] 尚未挂子 issue 的总单',
