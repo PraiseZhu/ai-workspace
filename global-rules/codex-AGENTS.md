@@ -541,6 +541,20 @@ skill 正文依赖 Claude 专属工具时：仍必须读 skill；能做的做完
 
    合并不派 Orca（交合并伙伴或按 `rules-lib/pr-discipline.md`「合并」处理）。没有裁决档：修复会话与审查意见各执一词时由主控自己判。不按主控用的引擎、也不按作者换审查路由。
 
+4. **视频工坊只用 `video-*`**（2026-12-14 用户定，不与 PR 路由混用；定义在 `sync/video-routes.json`，只装在 M4 PRO）：
+
+   | 视频角色 | 路由 id |
+   |---|---|
+   | 导演会话（每部片子一个；开会话时另传 `effort: "persistent"`） | `video-director` |
+   | 编剧：故事、剧本、对白、分镜文字 | `video-story` |
+   | 美术：Mivo 出图、挑图、对照角色设定、首尾帧 | `video-art` |
+   | 制作：出视频、代码动效、three.js 代码渲染、剪辑合成、配乐 | `video-make` |
+   | 验片 | `video-qc` |
+   | 第二位验片：主角脸部特写的双人复核（和 `video-qc` 都过才算过） | `video-qc-b` |
+   | 小改：字幕、参数、单镜头小修、素材打标签 | `video-tweak` |
+
+   视频会话和它派的 Worker 只用上表，PR 流程只用第 3 条。视频工坊自己的代码改动走 PR 流程。表里没有的视频活停下问，不借 `praise-*`。
+
 7. **Worker 权限**：一律 `bypassPermissions`，禁止默认 `auto`。改默认必须 `start_team({ worker_permission_mode: "bypassPermissions" })` 显式传（已是 Lead 也要传）。
 
 10. **静默降档禁令**：没有用户本次点名，就不得换路由、不得调低强度、不得改走 Orca 以外的通道。

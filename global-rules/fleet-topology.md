@@ -52,7 +52,7 @@ flowchart LR
 ```
 
 1. **模型网关位置（`agent_device_id` / `provider_device_id`）——决定「大模型进程跑在哪台机器的订阅/通道上」**：
-   - 派工统一传智能路由 `praise-*`（`model_group`），路由的候选模型、顺序和所在网关都写在 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`，由同步脚本写进主控所在的 M3 MAX、M4 PRO 的 Cindy（其他电脑在模型选择器「其他电脑」一栏远程用）；派工时不另传网关位置。规则见 `~/.claude/rules/orca-model-routing.md`。
+   - 派工统一传智能路由 `praise-*`（`model_group`）；视频工坊用 `video-*`（`sync/video-routes.json`，只装在 M4 PRO）。路由的候选模型、顺序和所在网关都写在 `Project ClaudeHome` 仓 `sync/model-groups.routes.json`，由同步脚本写进主控所在的 M3 MAX、M4 PRO 的 Cindy（其他电脑在模型选择器「其他电脑」一栏远程用）；派工时不另传网关位置。规则见 `~/.claude/rules/orca-model-routing.md`。
    - 网关分工：Claude 订阅首选 `praise-cloud`（`<device-id:google-cloud>`，`ULTRA / MAX` 25× 主力池，Ultra 与 Max 双号不限制）→ `bwh-la`（`<device-id:bwh-la>`，`PRO` 1× 纯兜底，上限 4）→ PC Antigravity 的 Claude（PC 不挂 Anthropic Claude 账号）；GPT 走 `m4-pro` 的 `art-cindy`（`<device-id:m4-pro>`），不走 `xd`；Gemini 4 Neon / Carbon / Hydrogen 走 PC 的 Antigravity（`<device-id:praise-playstation>`）；DeepSeek、MiMo、千问走各电脑本机的 `xd`。Cindy AI（`xd`）只用国模，Claude、GPT、Gemini、Grok 不走它（2026-12-05 用户定）。
    - 改派工模型：改路由定义（走 PR），合入后跑 `node sync/apply-model-groups.mjs` 或等工作台同步管家下一轮；不在 Cindy 设置里手改 `praise-*` 路由。整套路由只放在主控所在的 M3 MAX、M4 PRO，CindyCloud 只放 `praise-handtest`，其他电脑在模型选择器「其他电脑」一栏远程用（2026-12-03 用户定，PraiseZhu/ai-workspace#61）。
 

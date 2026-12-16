@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,11 +12,14 @@ import {
   detectDeviceName,
   findModelGroupsFiles,
   loadRoutesSpec,
+  loadVideoRoutesSpec,
   mergeModelGroups,
   renderModelGroupsText,
   selectAutoStrategyForDevice,
   selectRoutesForDevice,
+  selectVideoRoutesForDevice,
   validateRoutesSpec,
+  validateVideoRoutesSpec,
 } from './apply-model-groups.mjs';
 import { applyHarnessLive } from './apply-harness-live.mjs';
 import {
@@ -75,6 +78,16 @@ const ALL_IDS = [
   'praise-review-deep',
   'praise-e2e',
   'praise-handtest',
+];
+const VIDEO = loadVideoRoutesSpec(REPO_ROOT);
+const VIDEO_IDS = [
+  'video-director',
+  'video-story',
+  'video-art',
+  'video-make',
+  'video-qc',
+  'video-qc-b',
+  'video-tweak',
 ];
 
 // The user's own route on M3 MAX / M4 PRO, copied as it is stored by Cindy.
@@ -571,9 +584,10 @@ test('apply-harness-live writes the device routes when called with a device', (t
   assert.equal(res.modelGroups.results[0].action, 'updated');
   const stored = JSON.parse(readFileSync(join(ownerDir, 'model-groups.json'), 'utf8'));
   assert.deepEqual(stored.routes.at(-1), LEAD_AGENT);
+  // PraiseZhu/ai-workspace#268: M4 PRO also takes the 7 video-* routes, right after the praise-* ones
   assert.deepEqual(
     stored.routes.slice(0, -1).map((r) => r.id),
-    ALL_IDS,
+    [...ALL_IDS, ...VIDEO_IDS],
   );
   const logic = stored.routes.find((r) => r.id === 'praise-write-logic');
   assert.equal(logic.candidates[0].agentDeviceId, undefined); // its first source runs on M4 PRO itself
@@ -761,4 +775,289 @@ test('SC5: routes file on disk uses placeholders, and missing/incomplete local-v
   assert.match(cliCorrupt.stderr, /不是合法 JSON/);
   assert.equal(cliCorrupt.stderr.includes(sentinel), false, 'corrupt JSON error must never leak raw secret snippets');
   assert.equal(readFileSync(existingFile, 'utf8'), original);
+});
+
+// PraiseZhu/ai-workspace#268: video studio routes (`video-*`), never mixed with the PR routes, only on M4 PRO.
+
+const VIDEO_STORED_ON_M4 = () => selectVideoRoutesForDevice(VIDEO, SPEC, 'm4-pro');
+
+// A throwaway repo root holding only the PR definition (and, optionally, a video definition text).
+function fakeRepo(t, videoText) {
+  const root = tmp(t);
+  mkdirSync(join(root, 'sync'));
+  writeFileSync(join(root, 'sync', 'model-groups.routes.json'), readFileSync(join(REPO_ROOT, 'sync', 'model-groups.routes.json')));
+  if (videoText !== undefined) writeFileSync(join(root, 'sync', 'video-routes.json'), videoText);
+  return root;
+}
+
+function writeModelGroups(t, routes) {
+  const file = join(tmp(t), 'model-groups.json');
+  writeFileSync(file, `${JSON.stringify({ routes, hiddenAuto: ['auto:x'] }, null, 2)}\n`);
+  return file;
+}
+
+const SRC_ROUTE = {
+  id: 'src:38fd8c3da9aa0a91022919ef476660cdaf3153d4',
+  name: 'GPT-6.2-Sol',
+  strategy: 'expiring',
+  candidates: [{ agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.2-sol', agentDeviceId: DEV['M4 PRO'] }],
+};
+
+test('video definition: 7 routes, all video-, every source on the vision-verified list', () => {
+  assert.equal(validateVideoRoutesSpec(VIDEO, SPEC), true);
+  assert.equal(VIDEO.routeIdPrefix, 'video-');
+  assert.deepEqual(VIDEO.routes.map((r) => r.id), VIDEO_IDS);
+  assert.deepEqual(
+    VIDEO.routes.map((r) => `${r.id}:${r.effort}`),
+    ['video-director:xhigh', 'video-story:xhigh', 'video-art:high', 'video-make:high', 'video-qc:high', 'video-qc-b:high', 'video-tweak:medium'],
+  );
+  assert.ok(VIDEO.routes.every((r) => r.strategy === 'order'));
+  // 2026-12-16 user: the whole video studio runs on M4 PRO only
+  assert.deepEqual(VIDEO.devices, { 'm4-pro': 'all' });
+  const verified = new Set(VIDEO.visionVerified);
+  for (const route of VIDEO.routes) {
+    assert.ok(route.note && route.note.length <= 300, `${route.id} note`);
+    for (const c of route.candidates) {
+      assert.ok(verified.has(`${c.model}@${c.at}`), `${route.id} ${c.model}@${c.at}`);
+      assert.notEqual(c.providerId, 'xd', `${route.id} 不放 Cindy AI`);
+    }
+  }
+  // 2026-12-16 user: three.js code rendering replaces Blender
+  const make = VIDEO.routes.find((r) => r.id === 'video-make');
+  assert.match(make.note, /three\.js/);
+  assert.doesNotMatch(make.note, /Blender/);
+  // ids never collide with the PR routes
+  assert.deepEqual(VIDEO_IDS.filter((id) => ALL_IDS.includes(id)), []);
+});
+
+test('video definition: rejects persistent or ultra, an unverified source, a Cindy AI source, a praise- id and a device that does not take every PR route', () => {
+  const mutate = (fn) => {
+    const v = structuredClone(VIDEO);
+    fn(v);
+    return () => validateVideoRoutesSpec(v, SPEC);
+  };
+  assert.throws(mutate((v) => { v.routes[0].effort = 'persistent'; }), /video-director 写了 persistent：持久档只能在开会话时按任务设/);
+  assert.throws(mutate((v) => { v.routes[1].effort = 'ultra'; }), /video-story 写了 ultra：持久档只能在开会话时按任务设/);
+  assert.throws(mutate((v) => { v.routes[2].candidates[0].effort = 'persistent'; }), /持久档只能在开会话时按任务设/);
+  assert.throws(mutate((v) => { v.routes[0].effort = 'huge'; }), /档位未知：huge/);
+  // Opus through Antigravity on the PC did not pass the vision test
+  assert.throws(
+    mutate((v) => { v.routes[1].candidates.push({ agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', at: 'PC' }); }),
+    /不在看图通过名单 visionVerified 里：claude-opus-5-5@PC（video-story）/,
+  );
+  assert.throws(
+    mutate((v) => { v.routes[6].candidates.push({ agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-flash:discount', at: 'M4 PRO' }); }),
+    /不放 Cindy AI 来源：deepseek\/deepseek-flash:discount@M4 PRO（video-tweak）/,
+  );
+  assert.throws(mutate((v) => { v.routes[0].candidates[0].at = 'Nowhere'; }), /at 不在 PR 定义的 cindyDevices 里：gpt-6.3-astra@Nowhere/);
+  assert.throws(mutate((v) => { delete v.routes[0].candidates[0].at; }), /at 不在 PR 定义的 cindyDevices 里/);
+  assert.throws(mutate((v) => { v.routes[0].candidates[0].agentKind = 'gpt'; }), /未知 agentKind gpt/);
+  assert.throws(mutate((v) => { v.routes[0].id = 'praise-decide'; }), /视频路由 id 必须以 video- 开头：praise-decide/);
+  assert.throws(mutate((v) => { v.routes[1].id = 'video-director'; }), /视频路由 id 重复：video-director/);
+  assert.throws(mutate((v) => { v.routeIdPrefix = 'praise-'; }), /routeIdPrefix 必须是 video-/);
+  assert.throws(mutate((v) => { v.routes[0].name = ''; }), /路由名为空/);
+  assert.throws(mutate((v) => { v.routes[0].note = 'x'.repeat(301); }), /note 超过 300 字：video-director/);
+  assert.throws(mutate((v) => { v.routes[0].strategy = 'fastest'; }), /选法未知：video-director=fastest/);
+  assert.throws(mutate((v) => { v.routes[0].candidates = []; }), /视频路由没有来源：video-director/);
+  // only computers that take every PR route may carry video routes
+  for (const name of ['m1-max', 'm2-air', 'praise-playstation', 'praise-cloud', 'bwh-la', 'cindy-cloud']) {
+    assert.throws(mutate((v) => { v.devices[name] = 'all'; }), new RegExp(`routes 为 all 的电脑：${name}`), name);
+  }
+  assert.throws(mutate((v) => { v.devices.nowhere = 'all'; }), /不在 PR 定义的 devices 里：nowhere/);
+  assert.throws(mutate((v) => { v.devices['m4-pro'] = ['video-missing']; }), /不存在的视频路由：video-missing/);
+  assert.throws(mutate((v) => { v.devices['m4-pro'] = 'some'; }), /只能是 "all" 或路由 id 列表/);
+  // a narrower list on M4 PRO is valid
+  assert.equal(mutate((v) => { v.devices['m4-pro'] = ['video-qc']; })(), true);
+});
+
+test('video definition: video-qc and video-qc-b share no model with the first video-director source', () => {
+  const byId = Object.fromEntries(VIDEO.routes.map((r) => [r.id, r]));
+  const directorFirst = byId['video-director'].candidates[0].model;
+  assert.equal(directorFirst, 'gpt-6.3-astra');
+  for (const id of ['video-qc', 'video-qc-b']) {
+    assert.equal(byId[id].independentOf, 'video-director', id);
+    assert.ok(byId[id].candidates.every((c) => c.model !== directorFirst), id);
+  }
+  // the second checker starts from a different model than the first one
+  assert.equal(byId['video-qc'].candidates[0].model, 'gemini-4-neon');
+  assert.equal(byId['video-qc-b'].candidates[0].model, 'claude-opus-5-5');
+  // video-qc-b sits right after video-qc
+  assert.equal(VIDEO_IDS.indexOf('video-qc-b'), VIDEO_IDS.indexOf('video-qc') + 1);
+
+  const withAstra = structuredClone(VIDEO);
+  withAstra.routes.find((r) => r.id === 'video-qc-b').candidates.push(
+    { agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.3-astra', at: 'M4 PRO' },
+  );
+  assert.throws(() => validateVideoRoutesSpec(withAstra, SPEC), /video-qc-b 要独立于 video-director，却含它的首选模型 gpt-6.3-astra@M4 PRO/);
+  const dangling = structuredClone(VIDEO);
+  dangling.routes.find((r) => r.id === 'video-qc').independentOf = 'video-nobody';
+  assert.throws(() => validateVideoRoutesSpec(dangling, SPEC), /independentOf 指向的路由不存在：video-qc → video-nobody/);
+  // independentOf is a definition-only check and never reaches Cindy
+  assert.ok(VIDEO_STORED_ON_M4().every((r) => !('independentOf' in r)));
+});
+
+test('video apply: M4 PRO gets every praise-* then 7 video-*, Lead Agent and src: routes kept after them; second run unchanged', (t) => {
+  const file = writeModelGroups(t, [LEAD_AGENT, OLD_REVIEW, SRC_ROUTE]);
+  const first = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file] });
+  assert.equal(first.device, 'm4-pro');
+  assert.deepEqual(first.routes, [...ALL_IDS, ...VIDEO_IDS]);
+  assert.deepEqual(first.video, VIDEO_IDS);
+  assert.equal(first.videoError, undefined);
+  assert.deepEqual(first.results.map((r) => r.action), ['updated']);
+  const stored = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(stored.routes.map((r) => r.id), [...ALL_IDS, ...VIDEO_IDS, LEAD_AGENT.id, SRC_ROUTE.id]);
+  assert.deepEqual(stored.routes.at(-2), LEAD_AGENT);
+  assert.deepEqual(stored.routes.at(-1), SRC_ROUTE);
+  assert.deepEqual(stored.hiddenAuto, ['auto:x']);
+  const byId = Object.fromEntries(stored.routes.map((r) => [r.id, r]));
+  // Astra runs on M4 PRO itself: no agentDeviceId; the other sources point at their computers
+  assert.deepEqual(byId['video-director'], {
+    id: 'video-director',
+    name: 'Video Director',
+    strategy: 'order',
+    candidates: [
+      { agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.3-astra' },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'] },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
+    ],
+    effort: 'xhigh',
+    note: VIDEO.routes[0].note,
+  });
+  assert.deepEqual(
+    byId['video-qc-b'].candidates.map((c) => [c.model, c.agentDeviceId]),
+    [
+      ['claude-opus-5-5', DEV.GoogleCloud],
+      ['claude-opus-5-5', DEV['Praise Linux']],
+      ['gemini-4-neon', DEV.PC],
+    ],
+  );
+  // the PR routes carry no note
+  assert.ok(ALL_IDS.every((id) => !('note' in byId[id])));
+
+  const bytes = readFileSync(file);
+  const second = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file] });
+  assert.deepEqual(second.results.map((r) => r.action), ['unchanged']);
+  assert.equal(readFileSync(file).equals(bytes), true);
+  assert.equal(readdirSync(dirname(file)).filter((n) => n.includes('.bak-')).length, 1);
+});
+
+test('video apply: praise-* output is byte-identical with or without video-routes.json', (t) => {
+  const start = [LEAD_AGENT, OLD_REVIEW, SRC_ROUTE];
+  const withVideo = writeModelGroups(t, start);
+  const without = writeModelGroups(t, start);
+  const res = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [withVideo] });
+  assert.deepEqual(res.video, VIDEO_IDS);
+  // the real "file missing" path: a repo root that has no sync/video-routes.json
+  const absent = applyModelGroups({ repoRoot: fakeRepo(t), device: 'm4-pro', files: [without] });
+  assert.equal(absent.video, 'absent');
+  assert.deepEqual(absent.routes, ALL_IDS);
+
+  const withText = readFileSync(withVideo, 'utf8');
+  const withoutText = readFileSync(without, 'utf8');
+  const parsed = JSON.parse(withText);
+  const praiseOnly = { ...parsed, routes: parsed.routes.filter((r) => !r.id.startsWith('video-')) };
+  // drop the video routes and the two files are the same, byte for byte
+  assert.equal(`${JSON.stringify(praiseOnly, null, 2)}\n`, withoutText);
+  const praiseJson = (text) => JSON.stringify(JSON.parse(text).routes.filter((r) => r.id.startsWith(PREFIX)), null, 2);
+  assert.equal(praiseJson(withText), praiseJson(withoutText));
+  // and equal to what the PR-only selection stores on M4 PRO
+  assert.equal(praiseJson(withoutText), JSON.stringify(selectRoutesForDevice(SPEC, 'm4-pro'), null, 2));
+});
+
+test('video apply: M1 MAX and M3 MAX drop stale video-* copies', (t) => {
+  const staleVideo = VIDEO_STORED_ON_M4();
+  for (const device of ['m1-max', 'm3max']) {
+    const file = writeModelGroups(t, [LEAD_AGENT, ...selectRoutesForDevice(SPEC, 'm3max'), ...staleVideo, SRC_ROUTE]);
+    const res = applyModelGroups({ repoRoot: REPO_ROOT, device, files: [file] });
+    assert.deepEqual(res.video, [], device);
+    assert.deepEqual(res.results.map((r) => r.action), ['updated'], device);
+    const ids = JSON.parse(readFileSync(file, 'utf8')).routes.map((r) => r.id);
+    assert.deepEqual(ids.filter((id) => id.startsWith('video-')), [], device);
+    const expectedPraise = device === 'm3max' ? ALL_IDS : [];
+    assert.deepEqual(ids, [...expectedPraise, LEAD_AGENT.id, SRC_ROUTE.id], device);
+    assert.deepEqual(selectVideoRoutesForDevice(VIDEO, SPEC, device), [], device);
+  }
+});
+
+test('video apply: a broken video file still writes praise-*, keeps existing video-*, reports videoError', (t) => {
+  const existingVideo = VIDEO_STORED_ON_M4().slice(0, 2);
+  const start = [LEAD_AGENT, OLD_REVIEW, ...existingVideo];
+  const check = (file, res, pattern) => {
+    assert.match(res.videoError, pattern);
+    assert.equal(res.video, undefined);
+    assert.deepEqual(res.routes, ALL_IDS);
+    assert.deepEqual(res.results.map((r) => r.action), ['updated']);
+    const stored = JSON.parse(readFileSync(file, 'utf8')).routes;
+    assert.deepEqual(stored.map((r) => r.id), [...ALL_IDS, LEAD_AGENT.id, ...existingVideo.map((r) => r.id)]);
+    assert.deepEqual(stored.slice(-2), existingVideo);
+    assert.equal(stored.find((r) => r.id === 'praise-review').name, 'Review');
+  };
+  // 1) unreadable JSON
+  const brokenRepo = fakeRepo(t, '{ broken');
+  const f1 = writeModelGroups(t, start);
+  check(f1, applyModelGroups({ repoRoot: brokenRepo, device: 'm4-pro', files: [f1] }), /不是合法 JSON/);
+  // 2) valid JSON that fails the checks
+  const bad = structuredClone(VIDEO);
+  bad.routes[0].effort = 'persistent';
+  const f2 = writeModelGroups(t, start);
+  check(f2, applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [f2], videoSpec: bad }), /持久档只能在开会话时按任务设/);
+  // 2b) a file whose content is JSON null / an array is broken, not "absent"
+  for (const text of ['null\n', '[]\n']) {
+    const fn = writeModelGroups(t, start);
+    check(fn, applyModelGroups({ repoRoot: fakeRepo(t, text), device: 'm4-pro', files: [fn] }), /顶层必须是 JSON 对象/);
+  }
+  // 2c) video routes that would push the file over Cindy's 32-route limit (10 praise + 7 video + Lead Agent + 15
+  // user = 33): praise-* is still written, the existing video-* stay as they are, the run reports videoError
+  const userRoutes = Array.from({ length: 15 }, (_, i) => ({ id: `user-${i}`, name: `u${i}`, strategy: 'order', candidates: [] }));
+  const f4 = writeModelGroups(t, [LEAD_AGENT, OLD_REVIEW, ...userRoutes, ...existingVideo]);
+  const over = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [f4] });
+  assert.match(over.videoError, /超过 Cindy 上限 32，这台只更新了 praise-\* 路由/);
+  assert.equal(over.video, undefined);
+  assert.deepEqual(over.routes, ALL_IDS);
+  assert.deepEqual(over.results.map((r) => r.action), ['updated']);
+  const crowded = JSON.parse(readFileSync(f4, 'utf8')).routes;
+  assert.deepEqual(crowded.map((r) => r.id), [
+    ...ALL_IDS,
+    LEAD_AGENT.id,
+    ...userRoutes.map((r) => r.id),
+    ...existingVideo.map((r) => r.id),
+  ]);
+  assert.equal(crowded.find((r) => r.id === 'praise-review').name, 'Review');
+  // a file that is over the limit without any video route still fails loudly, as before
+  const full = writeModelGroups(t, Array.from({ length: 30 }, (_, i) => ({ id: `u-${i}`, name: `u${i}`, strategy: 'order', candidates: [] })));
+  assert.throws(() => applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [full] }), /超过 Cindy 上限 32/);
+  // 3) CLI: says so on stderr, exits 1, the PR routes are written anyway
+  const cliRepo = fakeRepo(t, JSON.stringify(bad));
+  // real path: the CLI only runs when argv[1] matches its own module URL (macOS tmpdir sits behind a /var symlink)
+  const script = join(realpathSync(cliRepo), 'sync', 'apply-model-groups.mjs');
+  writeFileSync(script, readFileSync(join(REPO_ROOT, 'sync', 'apply-model-groups.mjs')));
+  const f3 = writeModelGroups(t, start);
+  const cli = spawnSync(process.execPath, [script, '--device', 'm4-pro', '--file', f3, '--json'], {
+    encoding: 'utf8',
+    env: { ...process.env, AI_WORKSPACE_LOCAL_VALUES: FIXTURE_LV_PATH },
+  });
+  assert.equal(cli.status, 1, cli.stderr);
+  assert.match(cli.stderr, /视频路由定义有误，视频路由未更新：.*持久档只能在开会话时按任务设/);
+  assert.match(JSON.parse(cli.stdout).videoError, /持久档/);
+  assert.deepEqual(JSON.parse(readFileSync(f3, 'utf8')).routes.map((r) => r.id).slice(0, ALL_IDS.length), ALL_IDS);
+});
+
+test('video apply: routes [] removes every video-* route; a missing file leaves them untouched', (t) => {
+  const existingVideo = VIDEO_STORED_ON_M4();
+  const start = [LEAD_AGENT, ...selectRoutesForDevice(SPEC, 'm4-pro'), ...existingVideo];
+  // routes [] = remove them all
+  const emptied = writeModelGroups(t, start);
+  const res = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [emptied], videoSpec: { ...VIDEO, routes: [] } });
+  assert.deepEqual(res.video, []);
+  assert.deepEqual(res.results.map((r) => r.action), ['updated']);
+  assert.deepEqual(JSON.parse(readFileSync(emptied, 'utf8')).routes.map((r) => r.id), [...ALL_IDS, LEAD_AGENT.id]);
+  // no definition file = video routes are not managed at all
+  const kept = writeModelGroups(t, start);
+  const absent = applyModelGroups({ repoRoot: fakeRepo(t), device: 'm4-pro', files: [kept] });
+  assert.equal(absent.video, 'absent');
+  const ids = JSON.parse(readFileSync(kept, 'utf8')).routes.map((r) => r.id);
+  assert.deepEqual(ids.filter((id) => id.startsWith('video-')), VIDEO_IDS);
+  assert.deepEqual(ids, [...ALL_IDS, LEAD_AGENT.id, ...VIDEO_IDS]);
+  assert.equal(loadVideoRoutesSpec(fakeRepo(t)), null);
 });
