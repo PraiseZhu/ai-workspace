@@ -1362,6 +1362,42 @@ test('SC2: a runtime file that cannot be copied removes the partial copies and k
   assert.equal(readFileSync(join(f.legacyRepo, 'skills/pr-merge/partner.json'), 'utf8'), '{"partner":"old"}\n', 'the old checkout is untouched');
 });
 
+test('SC1: ignored dangling links in the old checkout (wewrite notes vault absent) move as the same links', (context) => {
+  const f = makeSkillsFixture(context);
+  const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  writeSkill(join(f.workbench, 'skills/wewrite'), 'wewrite new');
+  writeSkill(join(f.workbench, 'skills/wewrite/references'), 'tracked reference');
+  git(f.workbench, 'add', '-A');
+  git(f.workbench, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'wewrite');
+  writeSkill(join(f.legacyRepo, 'skills/wewrite'), 'wewrite old');
+  writeSkill(join(f.legacyRepo, 'skills/wewrite/references'), 'tracked reference');
+  git(f.legacyRepo, 'add', '-A');
+  git(f.legacyRepo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'wewrite');
+  // Links into a notes vault this machine does not have, plus a virtualenv whose interpreter is gone.
+  const vault = join(f.homeDir, 'Obsidian', 'missing-vault');
+  const links = { corpus: join(vault, 'corpus'), lessons: join(vault, 'lessons'), 'references/exemplars': join(vault, 'exemplars') };
+  for (const [rel, target] of Object.entries(links)) {
+    mkdirSync(dirname(join(f.legacyRepo, 'skills/wewrite', rel)), { recursive: true });
+    symlinkSync(target, join(f.legacyRepo, 'skills/wewrite', rel));
+  }
+  mkdirSync(join(f.legacyRepo, 'skills/wewrite/.venv/bin'), { recursive: true });
+  symlinkSync(join(vault, 'python3.13'), join(f.legacyRepo, 'skills/wewrite/.venv/bin/python'));
+
+  const res = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'linux' });
+  assert.deepEqual(res.report.errors, []);
+  assert.equal(readlinkSync(f.claudeActive), f.installed, 'the machine switches');
+  for (const [rel, target] of Object.entries(links)) {
+    const moved = join(f.workbench, 'skills/wewrite', rel);
+    assert.ok(lstatSync(moved).isSymbolicLink(), rel);
+    assert.equal(readlinkSync(moved), target, `${rel} is the same link`);
+    assert.ok(res.report.migrated.copied.includes(`skills/wewrite/${rel}`), rel);
+  }
+  assert.equal(readlinkSync(join(f.workbench, 'skills/wewrite/.venv/bin/python')), join(vault, 'python3.13'));
+  assert.equal(readFileSync(join(f.claudeDir, 'skills/wewrite/SKILL.md'), 'utf8'), 'wewrite new\n');
+  assert.equal(git(f.workbench, 'status', '--porcelain'), '', 'the live checkout stays clean');
+  assert.ok(lstatSync(join(f.legacyRepo, 'skills/wewrite/corpus')).isSymbolicLink(), 'the old checkout keeps its links');
+});
+
 test('SC2: runtime files the repo would not ignore are not copied and the machine keeps its current skills', (context) => {
   const f = makeSkillsFixture(context);
   // e.g. a wewrite-style symlink whose ignore rule only matches a directory (trailing slash) in the new repo.
