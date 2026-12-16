@@ -237,47 +237,47 @@ function within(rect, img) {
 
 function loadImage(base, rel, label, problems) {
   if (typeof rel !== 'string' || !rel) {
-    problems.push(`${label} 没写路径`);
+    problems.push(`${label}没写路径`);
     return null;
   }
   const file = isAbsolute(rel) ? rel : resolve(base, rel);
   if (!existsSync(file) || !statSync(file).isFile()) {
-    problems.push(`${label} 不存在：${rel}`);
+    problems.push(`${label}不存在：${rel}`);
     return null;
   }
   try {
     return decodePng(readFileSync(file));
   } catch (err) {
-    problems.push(`${label} 读不了：${rel}（${err.message}）`);
+    problems.push(`${label}读不了：${rel}（${err.message}）`);
     return null;
   }
 }
 
 function loadStructure(base, rel, label, problems) {
   if (typeof rel !== 'string' || !rel) {
-    problems.push(`${label} 没写路径（部件有无和位置两层要读它）`);
+    problems.push(`${label}没写路径（部件有无和位置两层要读它）`);
     return null;
   }
   const file = isAbsolute(rel) ? rel : resolve(base, rel);
   if (!existsSync(file)) {
-    problems.push(`${label} 不存在：${rel}`);
+    problems.push(`${label}不存在：${rel}`);
     return null;
   }
   let json;
   try {
     json = JSON.parse(readFileSync(file, 'utf8'));
   } catch (err) {
-    problems.push(`${label} 不是合法 JSON：${rel}（${err.message}）`);
+    problems.push(`${label}不是合法 JSON：${rel}（${err.message}）`);
     return null;
   }
   if (!isObj(json) || !Array.isArray(json.parts)) {
-    problems.push(`${label} 要有 parts 数组：${rel}`);
+    problems.push(`${label}要有 parts 数组：${rel}`);
     return null;
   }
   const parts = [];
   for (const [i, p] of json.parts.entries()) {
     if (!isObj(p) || typeof p.name !== 'string' || !['x', 'y', 'width', 'height'].every((f) => isNum(p[f]))) {
-      problems.push(`${label} 的 parts[${i}] 要有 name 和数值 x/y/width/height`);
+      problems.push(`${label}的 parts[${i}] 要有 name 和数值 x/y/width/height`);
       return null;
     }
     // 只留比对要用的字段：结构 JSON 里可能有界面文字、账号名，一律不往下传
@@ -289,7 +289,7 @@ function loadStructure(base, rel, label, problems) {
 function checkNames(list, label, problems) {
   if (list === undefined) return [];
   if (!Array.isArray(list) || list.some((n) => typeof n !== 'string' || !n)) {
-    problems.push(`${label} 必须是部件名（非空字符串）数组`);
+    problems.push(`${label}必须是部件名（非空字符串）数组`);
     return [];
   }
   return list;
@@ -331,7 +331,7 @@ export function loadManifest(manifestPath) {
     const key = s.key;
     const tag = typeof key === 'string' && key ? `状态「${key}」` : `states[${i}]`;
     if (typeof key !== 'string' || !KEY_RE.test(key)) {
-      problems.push(`${tag} 的 key 只能用字母、数字、- 和 _（1-64 个字符）`);
+      problems.push(`${tag}的 key 只能用字母、数字、- 和 _（1-64 个字符）`);
       continue;
     }
     if (seen.has(key)) {
@@ -339,48 +339,48 @@ export function loadManifest(manifestPath) {
       continue;
     }
     seen.add(key);
-    if (s.label !== undefined && typeof s.label !== 'string') problems.push(`${tag} 的 label 必须是字符串`);
+    if (s.label !== undefined && typeof s.label !== 'string') problems.push(`${tag}的 label 必须是字符串`);
     const before = problems.length;
-    if (s.crop === undefined) problems.push(`${tag} 缺裁剪区域 crop`);
-    else checkRect(s.crop, `${tag} 的 crop`, problems);
-    if (s.mockCrop !== undefined) checkRect(s.mockCrop, `${tag} 的 mockCrop`, problems);
-    const mock = loadImage(base, s.mock, `${tag} 的确认稿帧图`, problems);
-    const real = loadImage(base, s.real, `${tag} 的真机截图`, problems);
-    const parts = loadStructure(base, s.structure, `${tag} 的界面结构`, problems);
-    const expect = checkNames(s.expect, `${tag} 的 expect`, problems);
-    const absent = checkNames(s.absent, `${tag} 的 absent`, problems);
+    if (s.crop === undefined) problems.push(`${tag}缺裁剪区域 crop`);
+    else checkRect(s.crop, `${tag}的 crop`, problems);
+    if (s.mockCrop !== undefined) checkRect(s.mockCrop, `${tag}的 mockCrop`, problems);
+    const mock = loadImage(base, s.mock, `${tag}的确认稿帧图`, problems);
+    const real = loadImage(base, s.real, `${tag}的真机截图`, problems);
+    const parts = loadStructure(base, s.structure, `${tag}的界面结构`, problems);
+    const expect = checkNames(s.expect, `${tag}的 expect`, problems);
+    const absent = checkNames(s.absent, `${tag}的 absent`, problems);
     const both = expect.filter((n) => absent.includes(n));
-    if (both.length) problems.push(`${tag} 的部件 ${both.join('、')} 同时写在 expect 和 absent 里`);
+    if (both.length) problems.push(`${tag}的部件 ${both.join('、')} 同时写在 expect 和 absent 里`);
     const positions = s.positions ?? [];
-    if (!Array.isArray(positions)) problems.push(`${tag} 的 positions 必须是数组`);
+    if (!Array.isArray(positions)) problems.push(`${tag}的 positions 必须是数组`);
     else {
       for (const [j, p] of positions.entries()) {
         if (!isObj(p) || typeof p.part !== 'string' || !p.part || !isNum(p.x) || !isNum(p.y) || !isNum(p.tolerance) || p.tolerance < 0)
-          problems.push(`${tag} 的 positions[${j}] 要写 part、x、y 和不小于 0 的 tolerance`);
+          problems.push(`${tag}的 positions[${j}] 要写 part、x、y 和不小于 0 的 tolerance`);
       }
     }
     const structureScale = s.structureScale ?? manifest.structureScale ?? 1;
-    if (!isNum(structureScale) || structureScale <= 0) problems.push(`${tag} 的 structureScale 必须是正数`);
+    if (!isNum(structureScale) || structureScale <= 0) problems.push(`${tag}的 structureScale 必须是正数`);
     const similarityThreshold = s.similarityThreshold ?? defaults.similarityThreshold;
     if (!isNum(similarityThreshold) || similarityThreshold < 0 || similarityThreshold > 1)
-      problems.push(`${tag} 的 similarityThreshold 必须是 0 到 1 之间的数`);
+      problems.push(`${tag}的 similarityThreshold 必须是 0 到 1 之间的数`);
     const mask = s.mask ?? [];
     if (!Array.isArray(mask) || mask.some((m) => !Array.isArray(m) || m.length !== 4 || !m.every(isNum)))
-      problems.push(`${tag} 的 mask 必须是 [x, y, width, height] 数组的列表（确认稿坐标）`);
+      problems.push(`${tag}的 mask 必须是 [x, y, width, height] 数组的列表（确认稿坐标）`);
     if (problems.length > before) continue;
     if (!within(s.crop, real)) {
-      problems.push(`${tag} 的 crop 超出真机截图（截图 ${real.width}x${real.height}）`);
+      problems.push(`${tag}的 crop 超出真机截图（截图 ${real.width}x${real.height}）`);
       continue;
     }
     const mockRect = s.mockCrop ?? { x: 0, y: 0, width: mock.width, height: mock.height };
     if (!within(mockRect, mock)) {
-      problems.push(`${tag} 的 mockCrop 超出确认稿帧图（帧图 ${mock.width}x${mock.height}）`);
+      problems.push(`${tag}的 mockCrop 超出确认稿帧图（帧图 ${mock.width}x${mock.height}）`);
       continue;
     }
     const aspectMock = mockRect.width / mockRect.height;
     const aspectCrop = s.crop.width / s.crop.height;
     if (Math.abs(aspectMock / aspectCrop - 1) > ASPECT_TOLERANCE) {
-      problems.push(`${tag} 的确认稿区域（${mockRect.width}x${mockRect.height}）和裁剪区域（${s.crop.width}x${s.crop.height}）宽高比不一致，裁的不是同一块`);
+      problems.push(`${tag}的确认稿区域（${mockRect.width}x${mockRect.height}）和裁剪区域（${s.crop.width}x${s.crop.height}）宽高比不一致，裁的不是同一块`);
       continue;
     }
     states.push({
