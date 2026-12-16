@@ -1,0 +1,12 @@
+{
+  "device_ids": {
+    "m4-pro": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "m1-max": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "m3max": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "m2-air": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "praise-playstation": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  },
+  "internal_hosts": {
+    "company_git_host": "git.example.invalid"
+  }
+}

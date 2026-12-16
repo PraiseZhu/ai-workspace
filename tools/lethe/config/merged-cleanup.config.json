@@ -1,0 +1,41 @@
+{
+  "version": 2,
+  "scanRoots": [
+    "AI-Agent"
+  ],
+  "scanDepth": 8,
+  "statePath": "Library/Application Support/Cindy/worktree-recycle/patrol-runtime/state.json",
+  "recoveryRoot": "Library/Application Support/Cindy/worktree-recycle/patrol-recovery",
+  "retentionRoots": [
+    "Library/Application Support/Cindy/worktree-recycle/session-cleanup",
+    "Library/Application Support/Cindy/worktree-recycle/keel-branches"
+  ],
+  "recoveryRetentionDays": 30,
+  "scratchIdleHours": 24,
+  "maxRecoveryBytes": 2147483648,
+  "maxActions": 40,
+  "maxRunMs": 600000,
+  "protectedBranches": [
+    "main",
+    "master",
+    "develop",
+    "development",
+    "release"
+  ],
+  "sessionEvidence": {},
+  "runtimeReferences": [
+    {
+      "file": "/Users/praise/AI-Agent/Claude/archive/projects/Project Mivo Canvas-Plugin/history/loops/issue-agent/runtime-primary.json",
+      "fields": [
+        "skill.path"
+      ]
+    },
+    {
+      "file": "/Users/praise/AI-Agent/Claude/archive/projects/Project Mivo Canvas-Plugin/history/loops/issue-agent/runtime-fallback.json",
+      "fields": [
+        "skill.path"
+      ]
+    }
+  ],
+  "mergedHeadEvidence": true
+}

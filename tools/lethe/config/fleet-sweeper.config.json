@@ -1,0 +1,85 @@
+{
+  "version": 2,
+  "hubDevice": "m4-pro",
+  "stateDir": "state",
+  "daemonCooldownMinutes": 25,
+  "alertCooldownHours": 24,
+  "dailyBriefingHour": 9,
+  "dailyBriefingMinuteWindow": 30,
+  "consecutiveBlockAlertThreshold": 3,
+  "archivePolicy": {
+    "scheduledQuietMinutes": 5,
+    "scheduledNotifiedMinutes": 30,
+    "dispatchedMinutes": 10,
+    "workerFallbackMinutes": 120
+  },
+  "sshConnectTimeoutSec": 5,
+  "deviceStepTimeoutMs": 240000,
+  "archiveDeviceTimeoutMs": 60000,
+  "policy": {
+    "scratchIdleHours": 24,
+    "equivalentBranchIdleHours": 48,
+    "emptyBranchProtectHours": 72,
+    "protectedBranches": ["main", "master", "develop", "development", "release"]
+  },
+  "thresholds": {
+    "defaultMinFreeGb": 30,
+    "maxRecoveryGb": 25,
+    "staleDirtyBacklogDays": 7
+  },
+  "workstations": [
+    {
+      "id": "m4-pro",
+      "cindyDeviceId": "<device-id:m4-pro>",
+      "os": "darwin",
+      "sshHost": "Praise-Mini",
+      "sshHostAlt": "m4-pro",
+      "aiAgentDir": "/Users/praise/AI-Agent",
+      "agentScript": "/Users/praise/AI-Agent/Claude/projects/Project ClaudeHome/tools/lethe/scripts/lethe-agent.mjs",
+      "minFreeGb": 30
+    },
+    {
+      "id": "m1-max",
+      "cindyDeviceId": "<device-id:m1-max>",
+      "os": "darwin",
+      "sshHost": "m1-max",
+      "aiAgentDir": "/Users/praise/AI-Agent",
+      "agentScript": "/Users/praise/AI-Agent/Claude/projects/Project ClaudeHome/tools/lethe/scripts/lethe-agent.mjs",
+      "minFreeGb": 30
+    },
+    {
+      "id": "m3max",
+      "cindyDeviceId": "<device-id:m3max>",
+      "os": "darwin",
+      "sshHost": "Praise-M3Max",
+      "sshHostAlt": "m3max",
+      "aiAgentDir": "/Users/praise/AI-Agent",
+      "agentScript": "/Users/praise/AI-Agent/Claude/projects/Project ClaudeHome/tools/lethe/scripts/lethe-agent.mjs",
+      "minFreeGb": 50
+    },
+    {
+      "id": "m2-air",
+      "cindyDeviceId": "<device-id:m2-air>",
+      "os": "darwin",
+      "sshHost": "Praise-MacAir",
+      "sshHostAlt": "m2-air",
+      "aiAgentDir": "/Users/praise/AI-Agent",
+      "agentScript": "/Users/praise/AI-Agent/Claude/projects/Project ClaudeHome/tools/lethe/scripts/lethe-agent.mjs",
+      "minFreeGb": 30
+    },
+    {
+      "id": "praise-playstation",
+      "cindyDeviceId": "<device-id:praise-playstation>",
+      "os": "win32",
+      "sshHost": "praise-win-bash",
+      "scpHost": "praise-playstation",
+      "aiAgentDir": "D:/Users/praise/AI-Agent",
+      "agentScript": "D:/Users/praise/AI-Agent/Claude/projects/Project ClaudeHome/tools/lethe/scripts/lethe-agent.mjs",
+      "winTmpScpDir": "D:/Users/praise/_tmp/lethe-fleet",
+      "winTmpBashDir": "/d/Users/praise/_tmp/lethe-fleet",
+      "minFreeGb": 30
+    }
+  ],
+  "cloudCleaner": null,
+  "excludedDevices": ["bwh-la"]
+}

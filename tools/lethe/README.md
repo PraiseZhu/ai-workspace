@@ -1,0 +1,195 @@
+# lethe（忘川）
+
+**PR 合并或关闭后，自动清掉 Pro / Mini 本地留下的分支和工作树。** 扫地僧伙伴的清理引擎，原名 worktree-patrol。2026-12-16 起源码在工作台仓 `PraiseZhu/ai-workspace` 的 `tools/lethe/`（原 `PraiseZhu/lethe` 仓 `c10dbae` 的当前文件，不带历史），各机从工作台仓主检出 `~/AI-Agent/Claude/projects/Project ClaudeHome/tools/lethe` 运行；旧位置 `~/AI-Agent/Claude/capabilities/source/tools/worktree-patrol` 只留作回退，不再运行。设备编号和内部域名不进仓，运行时从本机配置读取，见下面「本机配置」。
+
+## 什么会被清（2026-11-09 用户定）
+
+| 对象 | 怎么判断 | 删除前 |
+|---|---|---|
+| 分支对应的 PR 已合并或已关闭（没合并） | 依次按本地分支名、跟踪的远端分支名（读跟踪配置，远端分支删了也认）、名字里的 3–5 位编号（是 PR 就看这个 PR；是 issue 就看引用它、且分支名带同一编号的 PR）、`cindy/<名>` 会话工作树对应会话记下的 PR 找；有一个开着的 PR 就等待 | 存恢复包，可恢复 30 天 |
+| 所属会话已归档或已删除、且没有 PR 的本地分支和工作树 | 由全设备扫地僧 `fleet-sweeper.mjs` 每轮巡检所有工作站时顺带处理（复用 `session-evidence.mjs` / `merged-cleanup.mjs` 同一套判定）：删除授权只认托管会话工作树（`worktree_path` 非空且匹配 `.cindy-worktrees/<名>` 对应 `cindy/<名>` 或 `.xdt-worktrees/<名>` 对应 `xdt/<名>`）或 Cindy 的工作树/回收记录明确绑定的分支；活跃保护宽匹配 `working_dir`、工作树及其子目录和子会话，且无任何 PR；会话状态读不到或会话 ID 对不上时阻断 | 内容已全在默认分支且工作树干净（或已被收回）时直接删；有独有提交或未提交改动时先存恢复包并复验（保留 30 天）再删 |
+| 没有 PR 的临时工作树（detached） | 提交已全在默认分支上、24 小时没有改动、没有进程占用、没有未归档会话引用、不在上锁目录里、不在 `_ops`/`state` 这类自动化目录下 | 不存备份，直接删 |
+| 恢复材料 | 超过 `recoveryRetentionDays`（30 天），且没有未完成的清理记录在用 | — |
+
+一律不动：PR 还开着的；名字里写了 `keep` 的；有 `.worktree-keep` 或上了锁的；还被未归档会话引用的（会话由你或派它的会话自己归档）；主检出当前所在的无 PR 分支与默认分支；找不到所属会话且没有 PR 的本地分支（报告里只给数量）；远端分支。
+
+## 归档闸门（2026-11-09 用户定）
+
+扫地僧用 `scripts/archive-gate.mjs` 核对候选会话。用户自己开的、置顶的、正在运行的、伙伴主会话或被任一定时任务绑定的会话始终保留。绑定检查包含已暂停的任务。会话关联 PR 有一条仍开着或状态读不到，就保留。被同 PR 新会话接替的退役盯梢会话沿用原规则。
+
+| 会话来源 | 可以归档的条件 |
+|---|---|
+| 定时任务每轮新开的会话 | 本轮结束、确认静默且空闲 5 分钟。发过通知或通知状态未知时等 30 分钟。用户已接续的会话保留。 |
+| 派发会话 | 空闲 10 分钟，且所有关联 PR 已结束。没有 PR 时，最后一条助手消息的最后一个非空行须正好是 `【已收尾】`。引用、代码块内的标记或之后又收到用户消息时保留。 |
+| Orca worker | 空闲 10 分钟，且所有关联 PR 已结束。自己没记 PR 时查 lead 的 PR。双方都没记 PR 时，最后一条助手消息末行是完整的 `【已收尾】` 且之后无用户消息即可，或 lead 已归档，或 lead 与 worker 都空闲满 2 小时。 |
+| 盯梢会话 | 沿用 2 小时。PR 只认 Mivo、Cindy 盯梢登记的当前、退役和前任 lead，以及已完成名单里写有会话 ID 的条目。 |
+
+读不到会话库、查不到 PR、GitHub 连不上时一律不放行。PR 状态只缓存不会再变的「已合并」（24 小时）和「开着」（10 分钟）；「已关闭」可能被重新打开，每次都重查。排查单个会话：`node scripts/archive-gate.mjs check <会话 id>`。
+
+自 2026-11-09 起，扫地僧的旧脚本（`cindy-worktree-clean`、`cindy-keel-clean`、`watch-cleanup.mjs`、`dispatched-sessions.mjs branches --apply`）不再删除分支和工作树，删除只走本仓库的 `merged-cleanup.mjs`。
+
+Cindy 升级后，`scripts/cindy-hash-sync`（两台的 `~/.local/bin/cindy-hash-sync` 都链接到它）把新引导包哈希写进本机 `state/accepted-bundles.json`，不再改程序文件，两台代码保持一致。
+
+装 Cindy 国际版的电脑会话库在 `~/Library/Application Support/CindyGlobal`，旧目录 `Cindy` 可能还留着但已停写。`cindy-hash-sync`、`merged-cleanup.mjs`、`archive-gate.mjs` 都用 `scripts/lib/cindy-profile.mjs` 的同一规则选库：在两个目录里取库文件和 `-wal` 中最近写入的那个。
+
+## 当前每日自动化（2026-09-30 起）
+
+每小时的「全设备会话归档」并发在各工作站的当前活动主库发现已达到门槛的会话，工作树巡检报告无需参与；已归档会话留下的无 PR 本地分支与工作树由全设备扫地僧每轮巡检顺带清理（`last_fleet_report.json` 与每日简报均分设备汇报清理数、恢复包数和保留原因）。（可选）如需让本机在下一次两分钟调度就更早发现归档候选，可将「worktree 与历史会话秒清」的前置命令接到 `node scripts/schedule-checks/session-archive-hook.mjs <原前置脚本绝对路径>`，每轮运行原前置脚本并合并本机候选名单，同一个仍未归档的会话最多每 30 分钟重报一次。后续巡检的 `observedSessionArchives` 会列出两种入口已报告、且 Cindy 已记录归档的本机会话。
+
+两分钟调度接通后，正常下一轮会在会话空闲满 5、30 或 10 分钟后最多再等约两分钟给出名单。实际归档还受宿主排队和 GitHub 查询可用性影响。派发方完成无 PR 的任务时，把 `【已收尾】` 单独放在最终回复的末行。
+
+本机与 Mini 的 `Worktree 清理` 调度已改为 `scripts/merged-cleanup.mjs`，下面的 v1 链路只供历史审计。新调度每天 06:00 先只读 `check`；没有变化直接跳过，有变化由脚本 `run` 自动收尾，不启动模型、不要求通知后的 ack。
+
+```bash
+node scripts/merged-cleanup.mjs preview
+```
+
+删除入口 `run` 由 Cindy 调度宿主执行，共享资源锁需要继承宿主的临时目录环境；独立 SSH 环境仅使用 `preview`，不要直接调用删除入口。
+
+新配置是 `config/merged-cleanup.config.json`。默认发现 `~/AI-Agent` 下的仓库，并检查各仓登记的所有工作树和本地任务分支；默认分支、主检出、人工 keep 和有效锁保留。只有明确合并的 PR 与已结束的关联任务才进入删除：工作树先保存并独立恢复验证，再预约到已验证宿主会共同加锁的 `.cindy-worktrees` 容器；重验内容、任务和占用后删除。本地分支在保存独立恢复包后按预期 OID 删除，远端分支不动。
+
+私密恢复材料位于 `~/Library/Application Support/Cindy/worktree-recycle/patrol-recovery`，权限 `700`/`600`；运行状态位于同一回收根的 `patrol-runtime/state.json`。两机各自建账，不能跨机同步恢复材料或状态。完整工作树回执可用 `scripts/cleanup-recovery.mjs` 的 `verify`/`restore` 命令验证与恢复；孤立分支的 `branch.bundle` 可在独立仓库 fetch 恢复。
+
+来源不完整、找不到 owner、恢复预算超限或正在进行 Git 操作时保留该对象。首次报告具体原因，同样的结果下轮静默；真实执行失败采用有限重试和 24 小时退避。旧的 `state/ledger.json`、回执和 Mini `mini-hygiene.mjs` 保留作历史证据，新调度不调用旧删除入口。
+
+合并时间、文件多久没被编辑，都不能替代任务已结束的证据；有分支或有独有提交的无 owner 工作树不会因闲置自动删除（提交已全在默认分支上的临时工作树按上表处理）。`runtimeReferences` 显式登记运行依赖，格式为 `[{"file":"/absolute/runtime.json","fields":["skill.path"]}]`；只读取指定 JSON 的指定路径字段，不扫描其他配置或凭据。当前登记 issue-agent 主备配置的技能路径。运行依赖与工作树路径重叠时，即使关联任务已经结束也保留；已登记文件缺失、损坏、字段缺失或不是绝对路径时拒绝清理。预览、执行前、预约目录之后及删除前均重新核对，不复用旧结论。新增长期运行依赖时须同步登记，未登记依赖不能宣称已被此检查覆盖。
+
+## v1 三条硬原则（历史）
+
+1. **存证优先于判断**:不猜"删了有没有损失",先把每项变成"删了零损失"再删(cindy 模式)。脏内容 stash 成快照 ref、未推送提交打 immutable 归档 ref + bundle、ignored 残渣独立归档,全部复验通过才允许删除层碰它。
+2. **硬保留门独立求 OR**:主仓根(按仓身份非分支名)/`.worktree-keep` 哨兵/locked/在途 PR(分支名或 detached HEAD OID 双通道)/lsof 观察到进程占用/近 T 小时(默认 48h)内有活动且带损失内容——任一命中即保留,收集全部理由不短路。
+3. **fail-closed**:任一探针失败、gh 通道不完整、config 非法、身份漂移 → 一律不删。「不知道」永远不等于「可以删」。
+
+## 组件
+
+| 脚本 | 职责 |
+|---|---|
+| `scripts/ledger-bootstrap.mjs`(+`ledger-core.mjs`) | 建账器:冻结 cohort(porcelain 原文+hash+run_id)→ 逐项探针(身份/损失清单/活动时间/PR/哨兵)→ 判决式台账(`state/ledger.json`,O_EXCL 锁 + 原子写,幂等) |
+| `scripts/preserve.mjs` | 存证与恢复原语(**永不删除**):归档 ref(expected-old=zero 不可覆盖)/bundle(verify+list-heads+隔离空仓 fetch 复验)/stash 快照(唯一 marker,失败 apply --index 回滚)/残渣 tar(-n 显式清单含空目录,解包逐 hash 复验)。产出一次写入的 receipt + 结构化 recoveryArgv。`rehearse` 子命令按 recoveryArgv 实际恢复并逐字段全等校验 |
+| `scripts/reclaim.mjs` | 删除器:只消费「schema-valid + config/source hash 匹配 + receipt 复读逐 artifact 重验」的项;身份重验×2 + 末刻重验(HEAD/status/哨兵/locked/PR/lsof);durable removing intent 先落账;唯一破坏动作 `git worktree remove` **无 --force**;四象限处置;分支永不删 |
+| `scripts/worktree-patrol.mjs` | 调度链:`hook`(纯只读判定,零写)→ `report`(建账→存证→回收→post-reclaim 复采→写 pending+通知文本)→ `ack`(绑定 run_id+registry hash+台账 hash,漂移即拒) |
+| `scripts/repo-worktrees.mjs`(+core) | 只读巡检器(16 分类风险报告,独立可用):`npm run repo:worktrees` |
+
+## 每天 06:00 发生什么
+
+扫描的是各仓 `git worktree list` 注册表,不是最近改过的目录。发现范围是 `scanRoots` 下一层名字匹配 `scanNamePattern` 的 git 仓根;`allowedRoots` 只授权删除,不会扩大扫描面。
+
+调度器实际入口 `/Users/praise/AI-Agent/Claude/capabilities/source/scripts/worktree-patrol.mjs` 只是转发器,执行本目录 `scripts/worktree-patrol.mjs`;不要再维护第二份巡检逻辑。
+
+```
+hook(零 token 判定) ── 无变化且无到期项 → exit 2,直接睡
+   │ pending 未确认 / 首轮 / source|config 指纹变化 / 多仓 registry 组合 hash 变化 / 48h 保护窗到期 / 目标仓消失
+   ▼
+report:发现 Project * 仓 → 逐仓建账 → 存证(全部复验) → 回收(重验×3,按 commonDir 隔离) → 复采 → 通知四分区
+   已清 N(恢复台账路径) / 保留 M(逐条理由) / 建不了账 K(探针原因) / 失败·漂移·冲突 F
+   │ F>0 或通知失败 → 不 ack,pending 保留,次轮必重报
+   ▼
+ack:多仓 registry/台账 hash 仍与 run 结束时一致才晋升基线
+```
+
+## 恢复(每个已清项都有可粘贴命令)
+
+receipt 在 `state/receipts/<entryId>.json`,含 `recoveryText`:
+```
+DEST=<目标目录>; git -C <repo> worktree add --detach "$DEST" <head> && git -C "$DEST" stash apply --index <sha> && tar -x -f <residue.tar> -C "$DEST"
+```
+首轮实机 40/40 按此演练恢复,与删除前逐字段(类型/mode/size/sha256/软链目标/index 状态)全等。
+
+## 明确不做
+
+- **不删分支、不 prune、不 unlock、无远端写**(分支清理走 cleanup-branch 人工路径)
+- 嵌套 git 仓 / 脏 submodule:v1 无等价归档 → unledgerable,零动作
+- 目录已消失的注册残根:v1 零 prune,只报告
+
+## 本机配置
+
+真实设备编号和公司 Git 域名不进仓。仓里 `config/fleet-sweeper.config.json` 的 `cindyDeviceId` 写占位 `<device-id:设备别名>`，运行时从本机配置读真实值：
+
+- 文件：`~/.config/ai-workspace/local-values.json`（Windows 是 `node -e "console.log(require('os').homedir())"` 打印的家目录下同一路径）；环境变量 `AI_WORKSPACE_LOCAL_VALUES` 可改成别的路径。只放本机，不进任何仓。
+- 扫地僧要读的键：
+  - `device_ids.<设备别名>`：64 位 Cindy 设备编号。设备别名就是配置里 `workstations[].id`：`m4-pro`、`m1-max`、`m3max`、`m2-air`、`praise-playstation`。只有中枢（`m4-pro`）读这一组。
+  - `internal_hosts.company_git_host`：公司 Git 域名，远端主机名含它时按 GitLab 查 PR 状态。5 台机都读。
+
+```json
+{
+  "device_ids": { "m4-pro": "<64 位编号>", "m1-max": "…", "m3max": "…", "m2-air": "…", "praise-playstation": "…" },
+  "internal_hosts": { "company_git_host": "<公司 Git 域名>" }
+}
+```
+
+缺文件、文件不是 JSON 对象或缺键时，`fleet-sweeper.mjs`、`lethe-agent.mjs`、`merged-cleanup.mjs` 在动手前报错退出（stderr 写「缺本机配置 …」），不按空配置清理；中枢读不到某台代理的结果时按原逻辑跳过该设备。测试读假值夹具 `test/helpers/local-values.fixture.json`（`vitest.config.ts` 设好），不碰本机真实配置。工作台仓的 CI 拦截任何路径下名为 `local-values.json` 的文件和 `tools/lethe/state/` 被提交。
+
+## 部署与切换运行位置
+
+PR 合入工作台仓 `main` 后，在 `m4-pro` 上跑 `bash tools/lethe/scripts/deploy-fleet.sh`（预演加 `--dry-run`），把 5 台机的工作台仓主检出快进到 `main`。主检出也是 live 规则源：只做 ff-only，脏、不在 `main`、不能快进都跳过并报告，不切分支、不改跟踪文件。扫地僧运行时只用 Node 内置模块，不用装依赖（`npm ci` 只给测试用）。
+
+运行状态（`state/`，含 `last_fleet_report.json`、账本和冷却记录）仍在扫地僧根目录下，被 `.gitignore` 忽略；`merged-cleanup.mjs` 的状态和恢复材料仍在 `~/Library/Application Support/Cindy/worktree-recycle/`，位置不变。
+
+从旧位置切到新位置（一次性，绝不能两份同时运行）：
+
+1. 在要用的机器写本机配置：5 台都写 `internal_hosts.company_git_host`；`m4-pro` 再写 `device_ids`。值取自旧位置的现有配置，不打印到对话、日志或 PR。
+2. 停旧位置：`m4-pro` 上 `launchctl bootout gui/$(id -u)/com.praise.lethe-fleet`，并确认没有正在跑的 `fleet-sweeper.mjs` 进程；调用旧位置 `scripts/schedule-checks/*.mjs` 的 Cindy 定时任务同时改指新位置。
+3. 把旧位置的 `state/` 复制到 `tools/lethe/state/`（保留账本、冷却记录和上一轮报告），旧目录原样保留作回退。
+4. 起新位置：用 `config/com.praise.lethe-fleet.plist.template` 生成 `~/Library/LaunchAgents/com.praise.lethe-fleet.plist`（把 `__HOME__` 换成家目录），再 `launchctl bootstrap gui/$(id -u) <plist>`。
+5. 看首轮：`node scripts/fleet-sweeper.mjs status` 与 `state/launchd.*.log`。覆盖设备数要和切换前相同，本轮正常结束，误删 0。
+6. 失败就回退：bootout 新位置，用旧位置的 plist 重新 bootstrap，旧位置照旧运行。
+
+## 配置
+
+`config/patrol.config.json`:`thresholdHours`(默认 48,0 合法)/`scanRoots`(发现根,只扫下一层)/`scanNamePattern`(默认 `^Project `)/`allowedRoots`(删除白名单,路径不在里面只 keep 不删)/`residueMaxBytes`/`lsofBin`/`lsofTimeoutMs`。config 非法 → 整轮拒绝 reclaim。`WORKTREE_PATROL_TARGET_REPO` 若设置则只扫那一个仓(测试开关),忽略 `scanRoots`。
+
+### GitHub 查询走 App（2026-11-13，#7）
+
+扫地僧的 GitHub 调用改走 GitHub App PraiseSweepingMonk（只读），不再占 PraiseZhu 个人额度。换令牌由调用方负责：伙伴脚本和例行任务把 `~/.local/share/sweeper-gh/bin` 放在 PATH 最前面，那里的 `gh` 包装器按仓库所属账号换安装令牌（源码 `~/AI-Agent/Claude/capabilities/source/scripts/sweeper-gh.mjs`）。`merged-cleanup.mjs` 作为入口运行时，本机装了这个包装器且不在测试里，就自己把它放到 PATH 最前（`toSweeperPath`），伙伴例行任务直接跑它也走 App。本仓库同时保证在安装令牌下能用：
+
+- 不再在 GraphQL 限流时改走 REST，查询失败就按查不到处理，分支保留。
+- `recent` 搜最近合并的 PR 时写明作者、按账号逐个查：`LETHE_GH_AUTHOR`（默认 `PraiseZhu`）、`LETHE_GH_OWNERS`（逗号分隔，默认 `PraiseZhu,xindong,makecindy`）。App 没装到的账号查不到，按失败处理。
+
+## 测试
+
+```bash
+npm install && npm test
+```
+覆盖:分类矩阵与策略矩阵(含反向变异/组合门/边界 T)、真 fixture 仓 E2E(零写 argv 级断言、幂等、并发锁、gh 仓级故障、真 lsof 真进程、deferred-next-run)、存证全形态演练全等 + 五路故障注入回滚、删除器三窗口 TOCTOU/四象限/崩溃收敛/hostile env/台账伪造拒绝、调度链四分区/ack 绑定/指纹触发。
+
+### 平台限制
+
+- **Windows（`win32`）**：生产端清理走 `scripts/lethe-agent.mjs` 与 `scripts/archive-gate.mjs`（支持 `node:sqlite` 回退、`PATHEXT` 安全解析 `.exe`/`.cmd`/`.bat` 包装器、以及 Windows 专用 `Get-CimInstance Win32_Process` 与 `captureWindowsWorktreeRecovery`）。以下依赖 POSIX 原语的旧链路与模块在 Windows 上明确 fail-closed 拒绝，对应测试在 Windows 上跳过并附有 fail-closed 断言：
+  - `scripts/cleanup-recovery.mjs`：依赖 POSIX `0o700`/`0o600` 权限位、目录 `fsync` 与 POSIX `tar -p`，Windows 明确以 `RECOVERY_UNSAFE_DIRECTORY` 拒绝。
+  - `scripts/session-evidence.mjs` 的 `resolveRecordedOwnership`：依赖 POSIX `uid` 与 `0o700`/`0o600` 权限位，Windows 明确以 `session-owner-binding-uid-unavailable` 拒绝。
+  - `scripts/merged-cleanup.mjs` 的 `--apply` 删除路径：依赖 POSIX `lsof` 与 `cleanup-recovery.mjs`，Windows 明确阻断不删（只读 `preview` / `recent-check` 与 `toSweeperPath` 跨平台可用）。
+  - `scripts/cindy-hash-sync`：macOS 专属 Python 3 工具（依赖 `defaults` / `Cindy.app` / `python3`）。
+  - v1 历史链路（`ledger-core.mjs` / `ledger-bootstrap.mjs` / `live-probe.mjs` / `preserve.mjs` / `reclaim.mjs` / `worktree-patrol.mjs`）：`validateConfig` 明确只接受 POSIX 绝对路径（`/` 开头）且依赖 `lsof`。
+- **Linux（`cloud`）**：`lsof` 对无关挂载点（如 `fuse.portal` `/run/user/.../doc`）输出 `can't stat()` 警告时自动忽略，仅当无进程记录且 stderr 无其他错误/重叠挂载点警告时判空闲；缺 `sqlite3` CLI 时自动回退到 Node 内置 `node:sqlite` 只读查询。
+
+## Fleet-Sweeper v2（全设备单一中枢扫地僧，2026-11-24）
+
+全设备工作树与分支清理统一收敛到 `m4-pro` 单一中枢，不再在各工作机维护平行扫地僧与同步伙伴群：
+
+| 组件 | 职责 |
+|---|---|
+| `scripts/fleet-sweeper.mjs` | `m4-pro` 总控编排器（`preview` / `tick` / `status`、`--daemon`、`--self-heal-cindy`）：共享 PID 锁防重入、SSH/SCP 双主机容错、中央 `sweeper-gh` GitHub App 跨机 PR 去重查询、按需唤醒判定（0-token vs 告警/09:00 简报） |
+| `scripts/lethe-agent.mjs` | 跨平台单机探针/执行器（macOS + Windows）：发现 Claude + Antigravity 仓（硬红线过滤 `LocationLock` / `.gemini`）、`node:sqlite` 读取 `cindy*.db` 并自校表结构、Orca `worktree-ledger` 活跃路径保护、跨平台进程占用探测（macOS `lsof` + `ps` / Windows 单次 `Get-CimInstance Win32_Process`）、本机 30 天回收存证与 CAS 删分支 |
+| `scripts/lib/branch-equivalence.mjs` | 防误删 8 道硬门 + 防漏删 6 路收口：含 `git merge-tree --write-tree` 探测 `/swarm` / squash 无 PR 等价合入、空分支、失联 detached worktree、僵尸 `prunable` 记录与默认保护脏工作树 |
+| `scripts/cloud-tmp-reclaim.mjs` | 历史云端 `/tmp/fleet-pr-test-*` 与 `/tmp/fleet-install-*` 超时孤儿清理器（2026-12-09 `praise-cloud` 退役 PR 测试后已通过 `cloudCleaner: null` 停用） |
+| `scripts/schedule-checks/fleet-sweeper-hook.mjs` | Cindy `preRunHook` 0-token 门：无异常/无简报时输出 `CINDY_PRECHECK_OK` 并 `exit 2` |
+| `config/fleet-sweeper.config.json` & `config/com.praise.lethe-fleet.plist.template` | 5 台工作机配置（明文排除 `bwh-la`，`cloudCleaner` 已置 `null` 停用）与 `m4-pro` `launchd` 7×24 独立保活模板 |
+
+### 深度版（2026-11-29，#17）
+
+判断更准，删除范围不变（8 道硬门和保留红线照旧）：
+
+1. **认出已结束的 PR。** 按分支名查 PR 时，只认「合并或关闭时的最新提交就是本地最新提交」的 PR；本地在 PR 结束后又提交过的，交给等价性判断。分支名查不到时（Cindy 会话分支本地叫 `cindy/<名>`，PR 可能用别的名字），按本地最新提交再查一次。按提交查到的开着的 PR，只有 head 分支名是本分支、或 head 提交是本地提交时才算本分支的 PR，碰巧包含这个提交的其他 PR 不算。
+2. **提交不在 GitHub 不算失败。** `commits/<sha>/pulls` 返回 422 时按「没有关联 PR」处理：没有其他证据的本地工作照旧保留，不再让整轮报阻断。
+3. **本地已证明并入就不卡 GitHub。** PR 因固定原因查不到（App 未装、仓库认不出、没有查询通道）时，如果本地 git 已证明内容在默认分支上（detached 在主线上、0 独有提交、`merge-tree` 等价），且工作树干净，就按原有冷却规则回收；网络、限流这类临时故障照旧阻断，下一轮再查；证明不了的照旧阻断或保留。按「PR 已关闭」判回收的对象，删除前再查一次 PR，已被重新打开或查不到的这一轮不删。没挂分支的临时检出（detached）删的时候不留恢复包，所以只认已合并的 PR（关闭未合并的不算），删之前还会核对它仍停在判定时的那个提交上。
+   - 与 `origin` 默认分支没有可见共同祖先的浅克隆分支，可以通过隔离的 Git 仓验证祖先。每次最多取 128 层提交历史，相同分支尖端和默认分支尖端复用已有结果。默认分支推进后可延续已证实的祖先关系，或在每仓累计四次的预算内重新验证。达到上限的保留原因按仓报告一次。直接 fork parent 关系由 `sweeper-gh` 查询并缓存 24 小时。只有该关系和 `origin` 无开放 PR 的查询结果均明确时，才可凭 `upstream` 的祖先证据回收。`--no-fetch` 只用已跟踪的 upstream 默认分支名保护同名本地分支。
+4. **跨机归档已结束的会话。** 对象只因为还有活跃会话而保留时，中心把这些会话设成已结束、再过一遍全部硬门。能回收的，才按归档闸门同一套规则（`archive-gate.mjs` 的 `toSessionKind` / `toGateDecision`）判断这些会话，全部能归档才进入报告的 `sessionsToArchive`（`<Cindy 设备 id>::<会话 id>`，本机用 `local::<会话 id>`）。设备端上报会话事实（`scripts/session-evidence.mjs` 的 `readSessionFacts`，只读）；PR 状态由中心统一查。
+   - `node scripts/fleet-sweeper.mjs archive-list` 是「全设备会话归档」的前置检查。各工作站执行同一份归档闸门，读取本机 Cindy 库并核对各项保护。需要 PR 证明的候选由中枢用 `sweeper-gh` 去重、现查。每个放行的会话输出一行 `ARCHIVE_SESSION|<目标>|<设备>|<标题>|<理由>`。中枢本机的目标是裸会话 ID，其他设备的目标是 `<Cindy 设备 ID>::<会话 ID>`。有名单 exit 0，唤醒模型调用 `archive_sessions`。名单为空 exit 2，零 token 跳过。
+   - 远端工作站的 `cindyDeviceId` 在 `config/fleet-sweeper.config.json` 里写占位 `<device-id:设备别名>`，真实值放本机配置 `device_ids`（见「本机配置」）。单台设备的读取预算由 `archiveDeviceTimeoutMs` 指定（默认 60 秒），整轮含中枢查 PR 共用 `deviceStepTimeoutMs`。设备超时或无法给出完整证据时跳过，原因写到标准错误。Windows 上相同原因最多每 24 小时记一次。工作站需同步本版本的归档闸门，具备 Node.js（优先用 SQLite CLI，缺 CLI 时自动改用 Node 内置 `node:sqlite` 只读读库）。中枢需能查询相关 PR。
+5. **恢复包瘦身。** 存恢复包时跳过被 git 忽略、且下面没有被跟踪文件的 `node_modules`、`.vite`、`.turbo`、`.next` 目录，回执的 `preState.excludedRegenerable` 写明跳过了哪些。`dist`、`build` 这类通用名字的目录可能混进手放的文件，照常打包；被跟踪文件、未跟踪文件和其他被忽略文件（如 `.env.local`）也照旧打包。
+6. **两个回收目录都清。** 过期恢复包清理与 `recoveryBytes` 统计同时覆盖 `Cindy` 和 `CindyGlobal` 下的 `worktree-recycle/patrol-recovery`（`scripts/lib/cindy-profile.mjs` 的 `listRecoveryRoots`）。
+7. **顺带清理已归档会话的无 PR 分支（#29）。** `lethe-agent.mjs` 在 `inventory` 阶段复用 `session-evidence.mjs` 的 `lookupSessionBranchOwnership` 与 `merged-cleanup.mjs` 的 `allCommitsOnDefault` / `isWorktreeCleanForDirectDelete`，由 `fleet-sweeper.mjs` 统一核对 PR 与门禁后下发执行：内容已全在默认分支且工作树干净的直接删除不存恢复包；有独有提交或未提交改动的先存恢复包并独立复验再删除。`last_fleet_report.json` 与 `pending_briefing.json`（及 09:00 摘要）按设备列明清理数、恢复包数和保留/阻断原因。
+
+## 共识记录
+
+方案经 gpt-5.6-sol 对抗审核达成共识(2026-08-05,AMEND 全盘采用 + 阈值 48h、lsof 三态两参数 ACK),SC 全文见 `~/.claude/.goal/worktree-patrol-autoclean.md`。与 ACK 文本的唯一实测偏差已注记于 `live-probe.mjs`(真实 lsof 的 exit 1+p 记录 = observed-live,方向只更保守)。
