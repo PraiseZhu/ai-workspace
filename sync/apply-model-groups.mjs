@@ -14,6 +14,11 @@
  * Nothing is written when the routes are already equal, so a second run leaves the file byte-for-byte unchanged.
  * Before overwriting an existing file a copy is kept next to it as `model-groups.json.bak-<time>`.
  *
+ * Video studio routes (`video-*`, 2026-12-14 user rule: never mixed with the PR routes) come from a second
+ * definition, sync/video-routes.json. They are written right after the `praise-*` routes on the devices it lists.
+ * A broken video definition never blocks the PR routes: they are still written, existing `video-*` routes stay as
+ * they are, and the result carries `videoError` (CLI exit code 1).
+ *
  * CLI: node sync/apply-model-groups.mjs [--device <name>] [--dry-run] [--json] [--file <model-groups.json>]
  * Device: --device > FLEET_SELF_ID > hostname (see `devices[].hostnames` in the definition). Unknown device = skip.
  */
@@ -26,6 +31,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(HERE, '..');
 export const ROUTES_FILE_REL = 'sync/model-groups.routes.json';
+export const VIDEO_ROUTES_FILE_REL = 'sync/video-routes.json';
 export const MODEL_GROUPS_FILE = 'model-groups.json';
 export const LOCAL_VALUES_ENV = 'AI_WORKSPACE_LOCAL_VALUES';
 
@@ -38,9 +44,16 @@ const PLACEHOLDER_SECTIONS = {
 
 // Cindy limits (makecindy/cindy apps/desktop/src/shared/modelGroups.ts MODEL_GROUP_LIMITS): over the limit Cindy
 // silently truncates, so refuse instead.
-const LIMITS = { routes: 32, candidates: 16, id: 64, name: 40 };
+const LIMITS = { routes: 32, candidates: 16, id: 64, name: 40, note: 300 };
 // Route strategies Cindy accepts (manage_custom_routes `strategy` enum).
 const STRATEGIES = ['expiring', 'order', 'rotate', 'cheapest', 'drain', 'headroom', 'weighted'];
+const AGENT_KINDS = ['cc', 'codex', 'pi', 'acp'];
+// Efforts a route may carry. Cindy silently lowers `persistent` in a route to `max` (sanitizeModelGroupRouteEffort),
+// so the director's persistent effort is set per task when the session is opened, never in the definition.
+const ROUTE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const TASK_ONLY_EFFORTS = ['persistent', 'ultra'];
+const VIDEO_ROUTE_PREFIX = 'video-';
+const CINDY_AI_PROVIDER = 'xd';
 
 // Cindy data dir names under the platform's app-data base; the first one is the usual name on that platform.
 const APP_DIR_NAMES = {
@@ -186,6 +199,122 @@ function resolveCandidates(spec, route) {
   return base.candidates || [];
 }
 
+/** sync/video-routes.json as parsed JSON, or null when the file does not exist. Unreadable JSON throws. */
+export function loadVideoRoutesSpec(repoRoot = DEFAULT_REPO_ROOT) {
+  const path = join(repoRoot, VIDEO_ROUTES_FILE_REL);
+  let text;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw new Error(`读不到视频路由定义 ${VIDEO_ROUTES_FILE_REL}（${err.code || err.message}）`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    throw new Error(`视频路由定义 ${VIDEO_ROUTES_FILE_REL} 不是合法 JSON：${String(err.message).slice(0, 120)}`);
+  }
+}
+
+function checkVideoEffort(effort, label) {
+  if (effort === undefined) return;
+  if (TASK_ONLY_EFFORTS.includes(effort)) {
+    throw new Error(`${label} 写了 ${effort}：持久档只能在开会话时按任务设，路由里不写`);
+  }
+  if (!ROUTE_EFFORTS.includes(effort)) throw new Error(`${label} 的档位未知：${effort}`);
+}
+
+/**
+ * Checks on the video definition against the (resolved) PR definition; throws with the offending route id or
+ * source named. Video routes may only live on devices that take every PR route, only use sources on the
+ * vision-verified list, and never carry a task-only effort.
+ */
+export function validateVideoRoutesSpec(video, pr) {
+  if (!video || typeof video !== 'object' || Array.isArray(video)) throw new Error('视频路由定义顶层必须是 JSON 对象');
+  const prefix = video.routeIdPrefix;
+  if (prefix !== VIDEO_ROUTE_PREFIX) throw new Error(`视频路由定义的 routeIdPrefix 必须是 ${VIDEO_ROUTE_PREFIX}：${prefix}`);
+  if (prefix === pr.routeIdPrefix) throw new Error(`视频路由的前缀不能和 PR 路由相同：${prefix}`);
+  if (!Array.isArray(video.routes)) throw new Error('视频路由定义缺 routes 列表');
+  if (!Array.isArray(video.visionVerified)) throw new Error('视频路由定义缺 visionVerified 列表');
+  const verified = new Set(video.visionVerified);
+  const prIds = new Set((pr.routes || []).map((r) => r.id));
+  const ids = new Set();
+  for (const route of video.routes) {
+    const id = route?.id;
+    if (typeof id !== 'string' || !id.startsWith(prefix)) throw new Error(`视频路由 id 必须以 ${prefix} 开头：${id}`);
+    if (id.length > LIMITS.id) throw new Error(`视频路由 id 超过 ${LIMITS.id} 字：${id}`);
+    if (ids.has(id)) throw new Error(`视频路由 id 重复：${id}`);
+    if (prIds.has(id)) throw new Error(`视频路由 id 和 PR 路由重名：${id}`);
+    ids.add(id);
+    if (typeof route.name !== 'string' || !route.name.trim() || route.name.length > LIMITS.name) {
+      throw new Error(`视频路由名为空或超过 ${LIMITS.name} 字：${id}`);
+    }
+    if (route.note !== undefined && (typeof route.note !== 'string' || route.note.length > LIMITS.note)) {
+      throw new Error(`视频路由 note 超过 ${LIMITS.note} 字：${id}`);
+    }
+    if (!STRATEGIES.includes(route.strategy)) throw new Error(`视频路由的选法未知：${id}=${route.strategy}`);
+    checkVideoEffort(route.effort, `视频路由 ${id}`);
+    const candidates = route.candidates;
+    if (!Array.isArray(candidates) || candidates.length === 0) throw new Error(`视频路由没有来源：${id}`);
+    if (candidates.length > LIMITS.candidates) throw new Error(`视频路由来源超过 ${LIMITS.candidates} 个：${id}`);
+    for (const c of candidates) {
+      const label = `${c?.model}@${c?.at}（${id}）`;
+      if (!AGENT_KINDS.includes(c?.agentKind)) throw new Error(`未知 agentKind ${c?.agentKind}：${label}`);
+      if (!c.providerId || !c.model) throw new Error(`来源缺 providerId 或 model：${label}`);
+      if (c.providerId === CINDY_AI_PROVIDER) throw new Error(`视频路由不放 Cindy AI 来源：${label}`);
+      if (!c.at || !pr.cindyDevices?.[c.at]) throw new Error(`来源的 at 不在 PR 定义的 cindyDevices 里：${label}`);
+      if (!verified.has(`${c.model}@${c.at}`)) throw new Error(`来源不在看图通过名单 visionVerified 里：${label}`);
+      checkVideoEffort(c.effort, `来源 ${label}`);
+    }
+  }
+  for (const route of video.routes) {
+    if (route.independentOf === undefined) continue;
+    const other = video.routes.find((r) => r.id === route.independentOf);
+    if (!other || other.id === route.id) throw new Error(`independentOf 指向的路由不存在：${route.id} → ${route.independentOf}`);
+    const firstModel = other.candidates[0].model;
+    const clash = route.candidates.find((c) => c.model === firstModel);
+    if (clash) {
+      throw new Error(`${route.id} 要独立于 ${other.id}，却含它的首选模型 ${firstModel}@${clash.at}`);
+    }
+  }
+  const devices = video.devices;
+  if (!devices || typeof devices !== 'object' || Array.isArray(devices)) throw new Error('视频路由定义缺 devices');
+  for (const [name, wanted] of Object.entries(devices)) {
+    const prDev = pr.devices?.[name];
+    if (!prDev) throw new Error(`视频路由的电脑不在 PR 定义的 devices 里：${name}`);
+    if (prDev.routes !== 'all') throw new Error(`视频路由只能装在 PR 定义里 routes 为 all 的电脑：${name}`);
+    if (wanted === 'all') continue;
+    if (!Array.isArray(wanted)) throw new Error(`视频路由 devices.${name} 只能是 "all" 或路由 id 列表`);
+    for (const id of wanted) if (!ids.has(id)) throw new Error(`电脑 ${name} 引用了不存在的视频路由：${id}`);
+  }
+  return true;
+}
+
+/** One definition route as stored on a device (see selectRoutesForDevice). Null when no source is left. */
+function toDeviceRoute(route, candidates, { cindyDevices, selfCindyId, forbidden }) {
+  const out = candidates
+    .filter((c) => !forbidden.has(c.providerId))
+    .map((c) => {
+      const agentDeviceId = c.at ? cindyDevices[c.at] : null;
+      return {
+        agentKind: c.agentKind,
+        providerId: c.providerId,
+        model: c.model,
+        ...(agentDeviceId && agentDeviceId !== selfCindyId ? { agentDeviceId } : {}),
+        ...(c.effort ? { effort: c.effort } : {}),
+      };
+    });
+  if (out.length === 0) return null;
+  return {
+    id: route.id,
+    name: route.name,
+    strategy: route.strategy,
+    candidates: out,
+    ...(route.effort ? { effort: route.effort } : {}),
+    ...(route.note ? { note: route.note } : {}),
+  };
+}
+
 /**
  * Routes as they are stored on one device: `at` becomes `agentDeviceId`, except when the source runs on that device
  * itself; sources whose provider the device forbids are dropped (a route left without sources is dropped too).
@@ -193,32 +322,41 @@ function resolveCandidates(spec, route) {
 export function selectRoutesForDevice(spec, deviceName) {
   const dev = spec.devices?.[deviceName];
   if (!dev) throw new Error(`routes 定义里没有设备：${deviceName}`);
-  const selfCindyId = dev.cindyDevice ? spec.cindyDevices[dev.cindyDevice] : null;
-  const forbidden = new Set(dev.forbiddenProviders || []);
+  const ctx = {
+    cindyDevices: spec.cindyDevices || {},
+    selfCindyId: dev.cindyDevice ? spec.cindyDevices[dev.cindyDevice] : null,
+    forbidden: new Set(dev.forbiddenProviders || []),
+  };
   const wanted = dev.routes === 'all' ? null : new Set(dev.routes || []);
   const out = [];
   for (const route of spec.routes || []) {
     if (wanted && !wanted.has(route.id)) continue;
-    const candidates = resolveCandidates(spec, route)
-      .filter((c) => !forbidden.has(c.providerId))
-      .map((c) => {
-        const agentDeviceId = c.at ? spec.cindyDevices[c.at] : null;
-        return {
-          agentKind: c.agentKind,
-          providerId: c.providerId,
-          model: c.model,
-          ...(agentDeviceId && agentDeviceId !== selfCindyId ? { agentDeviceId } : {}),
-          ...(c.effort ? { effort: c.effort } : {}),
-        };
-      });
-    if (candidates.length === 0) continue;
-    out.push({
-      id: route.id,
-      name: route.name,
-      strategy: route.strategy,
-      candidates,
-      ...(route.effort ? { effort: route.effort } : {}),
-    });
+    const stored = toDeviceRoute(route, resolveCandidates(spec, route), ctx);
+    if (stored) out.push(stored);
+  }
+  return out;
+}
+
+/**
+ * Video routes as stored on one device, resolved with the PR definition's device ids. A device the video
+ * definition does not list gets none. `independentOf` is a definition-only check and is not written to Cindy.
+ */
+export function selectVideoRoutesForDevice(video, pr, deviceName) {
+  const wantedSpec = video.devices?.[deviceName];
+  if (wantedSpec === undefined) return [];
+  const dev = pr.devices?.[deviceName];
+  if (!dev) throw new Error(`routes 定义里没有设备：${deviceName}`);
+  const ctx = {
+    cindyDevices: pr.cindyDevices || {},
+    selfCindyId: dev.cindyDevice ? pr.cindyDevices[dev.cindyDevice] : null,
+    forbidden: new Set(dev.forbiddenProviders || []),
+  };
+  const wanted = wantedSpec === 'all' ? null : new Set(wantedSpec);
+  const out = [];
+  for (const route of video.routes || []) {
+    if (wanted && !wanted.has(route.id)) continue;
+    const stored = toDeviceRoute(route, route.candidates || [], ctx);
+    if (stored) out.push(stored);
   }
   return out;
 }
@@ -234,16 +372,19 @@ export function selectAutoStrategyForDevice(spec, deviceName) {
 }
 
 /**
- * Pure merge of one parsed model-groups.json with this device's routes. `autoStrategy` (optional) sets those
- * `auto:*` keys in the file's `autoStrategy`; keys it does not name stay as they are.
+ * Pure merge of one parsed model-groups.json with this device's routes. `prefix` is one managed id prefix or a list
+ * of them: existing routes whose id starts with any of them are replaced by `routes` (in the given order, first in
+ * the file). `autoStrategy` (optional) sets those `auto:*` keys in the file's `autoStrategy`; keys it does not name
+ * stay as they are.
  */
 export function mergeModelGroups(existing, routes, prefix, autoStrategy = null) {
+  const prefixes = Array.isArray(prefix) ? prefix : [prefix];
   const base = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {};
   const before = Array.isArray(base.routes) ? base.routes : [];
   const next = [...routes];
   for (const route of before) {
     const id = route && typeof route === 'object' ? route.id : undefined;
-    if (typeof id === 'string' && id.startsWith(prefix)) continue;
+    if (typeof id === 'string' && prefixes.some((p) => id.startsWith(p))) continue;
     next.push(route);
   }
   const userRoutes = next.filter((r) => !(r && typeof r === 'object' && r.parent));
@@ -340,18 +481,40 @@ export function applyModelGroups({
   dryRun = false,
   now = new Date(),
   localValues = null,
+  videoSpec,
 } = {}) {
   const resolvedSpec = spec ?? loadRoutesSpec(repoRoot, { env, homeDir, localValues });
   validateRoutesSpec(resolvedSpec);
   const name = detectDeviceName(resolvedSpec, { device, env, host });
   if (!name) return { device: null, action: 'skipped-unknown-device', host: String(host) };
   if (!resolvedSpec.devices[name]) return { device: name, action: 'skipped-unknown-device' };
-  const routes = selectRoutesForDevice(resolvedSpec, name);
+  const prRoutes = selectRoutesForDevice(resolvedSpec, name);
+  const video = selectVideoPart(videoSpec, { repoRoot, pr: resolvedSpec, deviceName: name });
+  const routes = [...prRoutes, ...video.routes];
+  const prefixes = [resolvedSpec.routeIdPrefix, ...video.prefixes];
   const targets = files || findModelGroupsFiles({ platform, homeDir, ownerId: resolvedSpec.ownerId });
-  if (targets.length === 0) return { device: name, action: 'skipped-no-cindy-data', routes: routes.length };
+  if (targets.length === 0) return { device: name, action: 'skipped-no-cindy-data', routes: routes.length, ...video.field };
   const autoStrategy = selectAutoStrategyForDevice(resolvedSpec, name);
-  const results = targets.map((f) => applyToFile(f, routes, resolvedSpec.routeIdPrefix, { dryRun, now, autoStrategy }));
-  return { device: name, routes: routes.map((r) => r.id), results };
+  const results = targets.map((f) => applyToFile(f, routes, prefixes, { dryRun, now, autoStrategy }));
+  return { device: name, routes: routes.map((r) => r.id), results, ...video.field };
+}
+
+/**
+ * The video half of one apply: `videoSpec` undefined = read sync/video-routes.json, null = no definition.
+ *   no definition -> no video routes, only the PR prefix is managed, `{ video: "absent" }`;
+ *   invalid       -> no video routes, only the PR prefix is managed (existing video-* stay), `{ videoError }`;
+ *   valid         -> this device's video routes, both prefixes managed, `{ video: [ids] }`.
+ */
+function selectVideoPart(videoSpec, { repoRoot, pr, deviceName }) {
+  try {
+    const video = videoSpec === undefined ? loadVideoRoutesSpec(repoRoot) : videoSpec;
+    if (video == null) return { routes: [], prefixes: [], field: { video: 'absent' } };
+    validateVideoRoutesSpec(video, pr);
+    const routes = selectVideoRoutesForDevice(video, pr, deviceName);
+    return { routes, prefixes: [video.routeIdPrefix], field: { video: routes.map((r) => r.id) } };
+  } catch (err) {
+    return { routes: [], prefixes: [], field: { videoError: String(err.message || err) } };
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -373,6 +536,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const detail = (res.results || []).map((r) => `${r.action} ${r.path}${r.backup ? ` (备份 ${r.backup})` : ''}`);
       console.log(`[apply-model-groups] device=${res.device} ${res.action || ''}`.trim());
       for (const line of detail) console.log(`  ${line}`);
+    }
+    if (res.videoError) {
+      console.error(`[apply-model-groups] 视频路由定义有误，视频路由未更新：${res.videoError}`);
+      process.exitCode = 1;
     }
   } catch (err) {
     console.error(`[apply-model-groups] 错误：${err.message || err}`);
