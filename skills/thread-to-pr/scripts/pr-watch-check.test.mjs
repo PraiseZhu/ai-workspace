@@ -115,7 +115,7 @@ test('#192 SC1 pr-watch-check 对 PraiseZhu、xindong 走 PraiseDEVIN（未装�
   };
   const baseEnv = { PATH: process.env.PATH, GH_TOKEN: 'personal', GITHUB_TOKEN: 'personal2' };
 
-  readPr({ repo: 'PraiseZhu/project-skills', pr: 12, exec, env: baseEnv, getToken });
+  readPr({ repo: 'PraiseZhu/ai-workspace', pr: 12, exec, env: baseEnv, getToken });
   readPr({ repo: 'xindong/mivo-canvas-plugin', pr: 34, exec, env: baseEnv, getToken });
   readPr({ repo: 'xindong/cindy-mivo-plugin', pr: 56, exec, env: baseEnv, getToken });
 

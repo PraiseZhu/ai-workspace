@@ -49,7 +49,7 @@ function makeTempDir(prefix = 'dispatch-test-') {
 function makeBoardItem(overrides = {}) {
   return {
     itemId: 'PVTI_1',
-    url: 'https://github.com/PraiseZhu/project-skills/issues/500',
+    url: 'https://github.com/PraiseZhu/ai-workspace/issues/500',
     title: '[总] 示例功能',
     state: 'OPEN',
     createdAt: '2026-12-10T08:00:00Z',
@@ -88,7 +88,7 @@ test('SC1: 候选条件逐条生效，每个排除条件均有对应反例', () 
   const items = [
     // 正例 1：总 issue，PraiseZhu 仓，无指派人，P1
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/101',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/101',
       title: '[总] 合法总 issue',
       priority: 'P1',
     }),
@@ -109,52 +109,52 @@ test('SC1: 候选条件逐条生效，每个排除条件均有对应反例', () 
     }),
     // 反例 1：非本人建
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/201',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/201',
       author: 'other-user',
     }),
     // 反例 2：已关闭
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/202',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/202',
       state: 'CLOSED',
     }),
     // 反例 3：子 issue
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/203',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/203',
       title: '[子1/2] 子任务',
       kind: '子issue',
       labels: ['子issue'],
     }),
     // 反例 4a：非法优先级 P4
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/204',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/204',
       priority: 'P4',
     }),
     // 反例 4b：优先级为空
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/205',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/205',
       priority: null,
     }),
     // 反例 5：挂有 hold 标签
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/206',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/206',
       labels: ['总issue', 'hold'],
     }),
     // 反例 6：指派给他人且不含 PraiseZhu
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/207',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/207',
       assignees: ['teammate'],
     }),
     // 反例 7：已有批准执行章程
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/208',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/208',
     }),
     // 反例 8a：batch.mjs status 含 invalid 项
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/209',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/209',
     }),
     // 反例 8b：batch.mjs status 抛错（如总 issue 无子 issue）
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/210',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/210',
     }),
     // 反例 9a：排除仓 xindong/mivo-canvas-plugin
     makeBoardItem({
@@ -170,26 +170,26 @@ test('SC1: 候选条件逐条生效，每个排除条件均有对应反例', () 
     }),
     // 反例 10：24 小时内已派单
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/214',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/214',
     }),
   ];
 
   const { candidates, excluded, activeRoots } = selectCandidates(items, {
     now,
     dispatchedCache: {
-      'PraiseZhu/project-skills#214': now - 2 * 3600_000,
+      'PraiseZhu/ai-workspace#214': now - 2 * 3600_000,
       'PraiseZhu/vigil#103': now - (DEDUPE_WINDOW_MS + 60_000),
     },
     readCharter: (ref) => ({
       ok: true,
       root: ref,
-      charter: ref === 'PraiseZhu/project-skills#208' ? { schema: 'approve-exec/charter@1' } : null,
+      charter: ref === 'PraiseZhu/ai-workspace#208' ? { schema: 'approve-exec/charter@1' } : null,
     }),
     readBatchStatus: (ref) => {
-      if (ref === 'PraiseZhu/project-skills#209') {
-        return { ok: true, items: [{ ref: 'PraiseZhu/project-skills#999', state: 'invalid', reason: '缺少验收标准' }] };
+      if (ref === 'PraiseZhu/ai-workspace#209') {
+        return { ok: true, items: [{ ref: 'PraiseZhu/ai-workspace#999', state: 'invalid', reason: '缺少验收标准' }] };
       }
-      if (ref === 'PraiseZhu/project-skills#210') {
+      if (ref === 'PraiseZhu/ai-workspace#210') {
         throw new Error('总 issue 没有挂子 issue');
       }
       return { ok: true, items: [{ ref, state: 'dispatchable' }] };
@@ -198,25 +198,25 @@ test('SC1: 候选条件逐条生效，每个排除条件均有对应反例', () 
 
   assert.deepEqual(
     candidates.map((c) => c.ref),
-    ['PraiseZhu/project-skills#101', 'xindong/cindy-mivo-plugin#102', 'PraiseZhu/vigil#103'],
+    ['PraiseZhu/ai-workspace#101', 'xindong/cindy-mivo-plugin#102', 'PraiseZhu/vigil#103'],
   );
-  assert.deepEqual(activeRoots.map((r) => r.ref), ['PraiseZhu/project-skills#208']);
+  assert.deepEqual(activeRoots.map((r) => r.ref), ['PraiseZhu/ai-workspace#208']);
 
   const reasonByRef = Object.fromEntries(excluded.map((e) => [e.ref, e.reason]));
-  assert.equal(reasonByRef['PraiseZhu/project-skills#201'], 'not_owner_author');
-  assert.equal(reasonByRef['PraiseZhu/project-skills#202'], 'not_open');
-  assert.equal(reasonByRef['PraiseZhu/project-skills#203'], 'child_issue');
-  assert.equal(reasonByRef['PraiseZhu/project-skills#204'], 'priority_excluded');
-  assert.equal(reasonByRef['PraiseZhu/project-skills#205'], 'priority_excluded');
-  assert.equal(reasonByRef['PraiseZhu/project-skills#206'], 'hold_label');
-  assert.equal(reasonByRef['PraiseZhu/project-skills#207'], 'assigned_to_others');
-  assert.equal(reasonByRef['PraiseZhu/project-skills#208'], 'has_charter');
-  assert.equal(reasonByRef['PraiseZhu/project-skills#209'], 'batch_status_invalid');
-  assert.equal(reasonByRef['PraiseZhu/project-skills#210'], 'batch_status_invalid');
+  assert.equal(reasonByRef['PraiseZhu/ai-workspace#201'], 'not_owner_author');
+  assert.equal(reasonByRef['PraiseZhu/ai-workspace#202'], 'not_open');
+  assert.equal(reasonByRef['PraiseZhu/ai-workspace#203'], 'child_issue');
+  assert.equal(reasonByRef['PraiseZhu/ai-workspace#204'], 'priority_excluded');
+  assert.equal(reasonByRef['PraiseZhu/ai-workspace#205'], 'priority_excluded');
+  assert.equal(reasonByRef['PraiseZhu/ai-workspace#206'], 'hold_label');
+  assert.equal(reasonByRef['PraiseZhu/ai-workspace#207'], 'assigned_to_others');
+  assert.equal(reasonByRef['PraiseZhu/ai-workspace#208'], 'has_charter');
+  assert.equal(reasonByRef['PraiseZhu/ai-workspace#209'], 'batch_status_invalid');
+  assert.equal(reasonByRef['PraiseZhu/ai-workspace#210'], 'batch_status_invalid');
   assert.equal(reasonByRef['xindong/mivo-canvas-plugin#211'], 'repo_excluded');
   assert.equal(reasonByRef['makecindy/cindy#212'], 'repo_excluded');
   assert.equal(reasonByRef['other-org/repo#213'], 'repo_excluded');
-  assert.equal(reasonByRef['PraiseZhu/project-skills#214'], 'recently_dispatched');
+  assert.equal(reasonByRef['PraiseZhu/ai-workspace#214'], 'recently_dispatched');
 });
 
 test('SC2: 阀门全开、候选 5 个时同轮输出全部 5 条批准执行，常设授权原话逐字一致', () => {
@@ -271,21 +271,21 @@ test('SC3: 阀门①只挡超限的那一个仓，同轮其他仓照常派单；
         dependencies: [],
       },
       {
-        ref: 'PraiseZhu/project-skills#302',
-        repo: 'PraiseZhu/project-skills',
+        ref: 'PraiseZhu/ai-workspace#302',
+        repo: 'PraiseZhu/ai-workspace',
         title: '[总] Skills 高优',
         priority: 'P1',
         createdAt: '2026-12-10T02:00:00Z',
-        scopesByRepo: { 'praisezhu/project-skills': ['skills/foo/a.mjs'] },
+        scopesByRepo: { 'praisezhu/ai-workspace': ['skills/foo/a.mjs'] },
         dependencies: [],
       },
       {
-        ref: 'PraiseZhu/project-skills#303',
-        repo: 'PraiseZhu/project-skills',
+        ref: 'PraiseZhu/ai-workspace#303',
+        repo: 'PraiseZhu/ai-workspace',
         title: '[总] Skills 同文件低优',
         priority: 'P2',
         createdAt: '2026-12-10T01:00:00Z',
-        scopesByRepo: { 'praisezhu/project-skills': ['skills/foo/a.mjs'] },
+        scopesByRepo: { 'praisezhu/ai-workspace': ['skills/foo/a.mjs'] },
         dependencies: [],
       },
     ],
@@ -293,12 +293,12 @@ test('SC3: 阀门①只挡超限的那一个仓，同轮其他仓照常派单；
     globalValves: allGlobalValvesOpen(),
     repoValves: {
       'xindong/cindy-mivo-plugin': checkRepoMergeQueueValve({ ok: true, repo: 'xindong/cindy-mivo-plugin', openNonDraftToMainCount: 6 }),
-      'praisezhu/project-skills': checkRepoMergeQueueValve({ ok: true, repo: 'PraiseZhu/project-skills', openNonDraftToMainCount: 5 }),
+      'praisezhu/ai-workspace': checkRepoMergeQueueValve({ ok: true, repo: 'PraiseZhu/ai-workspace', openNonDraftToMainCount: 5 }),
     },
   });
 
-  assert.deepEqual(plan.toDispatch.map((d) => d.ref), ['PraiseZhu/project-skills#302']);
-  assert.deepEqual(plan.queued.map((q) => q.ref), ['xindong/cindy-mivo-plugin#301', 'PraiseZhu/project-skills#303']);
+  assert.deepEqual(plan.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#302']);
+  assert.deepEqual(plan.queued.map((q) => q.ref), ['xindong/cindy-mivo-plugin#301', 'PraiseZhu/ai-workspace#303']);
   assert.equal(plan.queued[0].blockedBy[0].valve, 'repo_merge_queue');
   assert.equal(plan.queued[1].blockedBy[0].valve, 'code_overlap');
 });
@@ -401,18 +401,18 @@ test('状态文件读写、24 小时去重与 --dry-run 不写盘', () => {
     const t0 = Date.parse('2026-12-11T00:00:00Z');
     assert.deepEqual(readDispatchState(file), { ok: true, dispatched: {}, needs_format: {}, needs_ui_mockup: {} });
 
-    markDispatched(file, ['PraiseZhu/project-skills#1'], { now: t0 });
+    markDispatched(file, ['PraiseZhu/ai-workspace#1'], { now: t0 });
     assert.equal(existsSync(file), true);
     const loaded1 = readDispatchState(file);
     assert.equal(loaded1.ok, true);
-    assert.equal(loaded1.dispatched['PraiseZhu/project-skills#1'], t0);
+    assert.equal(loaded1.dispatched['PraiseZhu/ai-workspace#1'], t0);
 
     // 25 小时后写新项应清理过期项
     const t1 = t0 + 25 * 3600_000;
-    markDispatched(file, ['PraiseZhu/project-skills#2'], { now: t1 });
+    markDispatched(file, ['PraiseZhu/ai-workspace#2'], { now: t1 });
     const loaded2 = readDispatchState(file);
-    assert.equal(loaded2.dispatched['PraiseZhu/project-skills#1'], undefined);
-    assert.equal(loaded2.dispatched['PraiseZhu/project-skills#2'], t1);
+    assert.equal(loaded2.dispatched['PraiseZhu/ai-workspace#1'], undefined);
+    assert.equal(loaded2.dispatched['PraiseZhu/ai-workspace#2'], t1);
 
     // 损坏的状态文件报错（不静默吞错）
     writeFileSync(file, '{bad json', 'utf8');
@@ -445,7 +445,7 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
                 {
                   id: 'PVTI_1',
                   content: {
-                    url: 'https://github.com/PraiseZhu/project-skills/issues/601',
+                    url: 'https://github.com/PraiseZhu/ai-workspace/issues/601',
                     title: '独立小改',
                     state: 'OPEN',
                     createdAt: '2026-12-10T01:00:00Z',
@@ -479,17 +479,17 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
     ].join('\n\n');
     const ghFixtures = {
       'api user': { login: 'PraiseZhu' },
-      'api repos/PraiseZhu/project-skills/issues/601': {
+      'api repos/PraiseZhu/ai-workspace/issues/601': {
         number: 601,
         state: 'open',
         title: '独立小改',
         body: childBody,
-        html_url: 'https://github.com/PraiseZhu/project-skills/issues/601',
+        html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/601',
       },
-      'api repos/PraiseZhu/project-skills/issues/601/sub_issues?per_page=100': [],
-      'api repos/PraiseZhu/project-skills/issues/601/comments?per_page=100&page=1': [],
-      'api repos/PraiseZhu/project-skills/pulls?state=open&per_page=100&page=1': [],
-      'api repos/PraiseZhu/project-skills/pulls?state=open&per_page=100': [],
+      'api repos/PraiseZhu/ai-workspace/issues/601/sub_issues?per_page=100': [],
+      'api repos/PraiseZhu/ai-workspace/issues/601/comments?per_page=100&page=1': [],
+      'api repos/PraiseZhu/ai-workspace/pulls?state=open&per_page=100&page=1': [],
+      'api repos/PraiseZhu/ai-workspace/pulls?state=open&per_page=100': [],
     };
     const fakeGh = (args) => {
       const key = args.join(' ');
@@ -513,7 +513,7 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
 
     assert.equal(report.dryRun, true);
     assert.equal(report.toDispatch.length, 1);
-    assert.equal(report.toDispatch[0].ref, 'PraiseZhu/project-skills#601');
+    assert.equal(report.toDispatch[0].ref, 'PraiseZhu/ai-workspace#601');
     assert.equal(existsSync(stateFilePath(dir)), false, '--dry-run 不得写状态文件');
     assert.match(report.summaryText, /opus_quota 未启用/);
   } finally {
@@ -549,8 +549,8 @@ class FakeProc:
     returncode = 0
     stderr = ""
     stdout = json.dumps({
-        "candidates": [{"ref": "PraiseZhu/project-skills#700"}],
-        "toDispatch": [{"ref": "PraiseZhu/project-skills#700", "message": "批准执行 PraiseZhu/project-skills#700\\n授权"}],
+        "candidates": [{"ref": "PraiseZhu/ai-workspace#700"}],
+        "toDispatch": [{"ref": "PraiseZhu/ai-workspace#700", "message": "批准执行 PraiseZhu/ai-workspace#700\\n授权"}],
         "queued": [],
         "valves": {"closed": [], "disabled": []},
         "summaryText": "ok",
@@ -569,13 +569,13 @@ print(json.dumps({"res": res, "calls": calls, "cmd": seen_cmd}, ensure_ascii=Fal
       env: { ...process.env, HOME: dir },
     });
     const parsed = JSON.parse(out);
-    assert.deepEqual(parsed.res.dispatched, ['PraiseZhu/project-skills#700']);
+    assert.deepEqual(parsed.res.dispatched, ['PraiseZhu/ai-workspace#700']);
     assert.equal(parsed.res.failed.length, 0);
     assert.ok(parsed.cmd.includes('--opus-quota-json'));
     assert.ok(parsed.calls.some(([m, p]) => m === 'sessions.dispatch' && p.target_session_id === 'build-sess'));
     const saved = readDispatchState(stateFilePath(dir));
     assert.equal(saved.ok, true);
-    assert.ok(saved.dispatched['PraiseZhu/project-skills#700'] > 0);
+    assert.ok(saved.dispatched['PraiseZhu/ai-workspace#700'] > 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -607,7 +607,7 @@ test('预审回归(P1-2/P1-3/P1-4/P2-3): xindong 作者过滤、章程/仓库卡
                 {
                   id: 'PVTI_CAND',
                   content: {
-                    url: 'https://github.com/PraiseZhu/project-skills/issues/801',
+                    url: 'https://github.com/PraiseZhu/ai-workspace/issues/801',
                     title: '候选独立项',
                     state: 'OPEN',
                     createdAt: '2026-12-10T01:00:00Z',
@@ -627,7 +627,7 @@ test('预审回归(P1-2/P1-3/P1-4/P2-3): xindong 作者过滤、章程/仓库卡
                 {
                   id: 'PVTI_ACTIVE_ERR',
                   content: {
-                    url: 'https://github.com/PraiseZhu/project-skills/issues/802',
+                    url: 'https://github.com/PraiseZhu/ai-workspace/issues/802',
                     title: '[总] 正在推进但读章程报错',
                     state: 'OPEN',
                     createdAt: '2026-12-09T01:00:00Z',
@@ -660,17 +660,17 @@ test('预审回归(P1-2/P1-3/P1-4/P2-3): xindong 作者过滤、章程/仓库卡
     ].join('\n\n');
     const makeFakeGh = (fail802) => (args) => {
       const key = args.join(' ');
-      if (key === 'api repos/PraiseZhu/project-skills/issues/802/comments?per_page=100&page=1') {
+      if (key === 'api repos/PraiseZhu/ai-workspace/issues/802/comments?per_page=100&page=1') {
         if (fail802) throw new Error('simulated 502');
         return [];
       }
-      if (key === 'api repos/PraiseZhu/project-skills/issues/801') {
-        return { number: 801, state: 'open', title: '候选独立项', body: childBody, html_url: 'https://github.com/PraiseZhu/project-skills/issues/801' };
+      if (key === 'api repos/PraiseZhu/ai-workspace/issues/801') {
+        return { number: 801, state: 'open', title: '候选独立项', body: childBody, html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/801' };
       }
-      if (key === 'api repos/PraiseZhu/project-skills/issues/801/sub_issues?per_page=100') return [];
-      if (key === 'api repos/PraiseZhu/project-skills/issues/801/comments?per_page=100&page=1') return [];
-      if (key === 'api repos/PraiseZhu/project-skills/pulls?state=open&per_page=100&page=1') return [];
-      if (key === 'api repos/PraiseZhu/project-skills/pulls?state=open&per_page=100') return [];
+      if (key === 'api repos/PraiseZhu/ai-workspace/issues/801/sub_issues?per_page=100') return [];
+      if (key === 'api repos/PraiseZhu/ai-workspace/issues/801/comments?per_page=100&page=1') return [];
+      if (key === 'api repos/PraiseZhu/ai-workspace/pulls?state=open&per_page=100&page=1') return [];
+      if (key === 'api repos/PraiseZhu/ai-workspace/pulls?state=open&per_page=100') return [];
       throw new Error(`unexpected gh: ${key}`);
     };
 
@@ -757,8 +757,8 @@ class FakeProc:
     returncode = 0
     stderr = ""
     stdout = json.dumps({
-        "candidates": [{"ref": "PraiseZhu/project-skills#701"}],
-        "toDispatch": [{"ref": "PraiseZhu/project-skills#701", "message": "批准执行 PraiseZhu/project-skills#701\\n授权"}],
+        "candidates": [{"ref": "PraiseZhu/ai-workspace#701"}],
+        "toDispatch": [{"ref": "PraiseZhu/ai-workspace#701", "message": "批准执行 PraiseZhu/ai-workspace#701\\n授权"}],
         "queued": [],
         "valves": {"closed": [], "disabled": []},
         "summaryText": "ok",
@@ -805,11 +805,11 @@ test('正式档审查回归(P2-1): dispatch.mjs 与 dispatch-run.py 对损坏/nu
     }
 
     // 兼容仅有合法 ISO at 的条目
-    const isoOnly = JSON.stringify({ dispatched: { 'PraiseZhu/project-skills#900': { at: '2026-12-11T00:00:00Z' } } });
+    const isoOnly = JSON.stringify({ dispatched: { 'PraiseZhu/ai-workspace#900': { at: '2026-12-11T00:00:00Z' } } });
     writeFileSync(path, isoOnly, 'utf8');
     const okRes = readDispatchState(path);
     assert.equal(okRes.ok, true);
-    assert.equal(okRes.dispatched['PraiseZhu/project-skills#900'], Date.parse('2026-12-11T00:00:00Z'));
+    assert.equal(okRes.dispatched['PraiseZhu/ai-workspace#900'], Date.parse('2026-12-11T00:00:00Z'));
 
     // dispatch-run.py 同样对全部坏样本（含 NaN/bool/null）抛 DispatchRunError 且不覆写原文件，并保留合法 ISO at 条目
     const pyScript = `
@@ -828,16 +828,16 @@ preserved = []
 for raw in bad_payloads:
     sf.write_text(raw, encoding="utf-8")
     try:
-        mod.mark_dispatched_refs(["PraiseZhu/project-skills#999"], state_dir_path=sdir, now_ms=1796990000000)
+        mod.mark_dispatched_refs(["PraiseZhu/ai-workspace#999"], state_dir_path=sdir, now_ms=1796990000000)
         rejected.append(False)
     except mod.DispatchRunError:
         rejected.append(True)
     preserved.append(sf.read_text(encoding="utf-8") == raw)
 
 # 合法 ISO-only at 在 24h 窗口内应被保留并补全 ts
-sf.write_text(json.dumps({"dispatched": {"PraiseZhu/project-skills#900": {"at": "2026-12-11T00:00:00Z"}}}), encoding="utf-8")
+sf.write_text(json.dumps({"dispatched": {"PraiseZhu/ai-workspace#900": {"at": "2026-12-11T00:00:00Z"}}}), encoding="utf-8")
 now_ms = int(mod._parse_iso_ms("2026-12-11T01:00:00Z"))
-mod.mark_dispatched_refs(["PraiseZhu/project-skills#901"], state_dir_path=sdir, now_ms=now_ms)
+mod.mark_dispatched_refs(["PraiseZhu/ai-workspace#901"], state_dir_path=sdir, now_ms=now_ms)
 after = json.loads(sf.read_text(encoding="utf-8"))
 print(json.dumps({"rejected": rejected, "preserved": preserved, "after": after}, ensure_ascii=False))
 `;
@@ -848,8 +848,8 @@ print(json.dumps({"rejected": rejected, "preserved": preserved, "after": after},
     const parsed = JSON.parse(out);
     assert.ok(parsed.rejected.every(Boolean), 'dispatch-run.py 必须对所有损坏样本抛 DispatchRunError');
     assert.ok(parsed.preserved.every(Boolean), 'dispatch-run.py 报错时不得覆写原状态文件');
-    assert.equal(parsed.after.dispatched['PraiseZhu/project-skills#900'].ts, Date.parse('2026-12-11T00:00:00Z'));
-    assert.ok(parsed.after.dispatched['PraiseZhu/project-skills#901'].ts > 0);
+    assert.equal(parsed.after.dispatched['PraiseZhu/ai-workspace#900'].ts, Date.parse('2026-12-11T00:00:00Z'));
+    assert.ok(parsed.after.dispatched['PraiseZhu/ai-workspace#901'].ts > 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -871,7 +871,7 @@ test('正式档审查回归(P2-4): 候选范围与外部依赖提取排除已关
                 {
                   id: 'PVTI_CAND',
                   content: {
-                    url: 'https://github.com/PraiseZhu/project-skills/issues/910',
+                    url: 'https://github.com/PraiseZhu/ai-workspace/issues/910',
                     title: '[总] 含已关闭子项的候选',
                     state: 'OPEN',
                     createdAt: '2026-12-10T01:00:00Z',
@@ -891,7 +891,7 @@ test('正式档审查回归(P2-4): 候选范围与外部依赖提取排除已关
                 {
                   id: 'PVTI_ACTIVE',
                   content: {
-                    url: 'https://github.com/PraiseZhu/project-skills/issues/920',
+                    url: 'https://github.com/PraiseZhu/ai-workspace/issues/920',
                     title: '[总] 正在推进占用热点文件',
                     state: 'OPEN',
                     createdAt: '2026-12-09T01:00:00Z',
@@ -915,15 +915,15 @@ test('正式档审查回归(P2-4): 候选范围与外部依赖提取排除已关
       },
     };
     const closedChildBody = [
-      '> 属于总 issue PraiseZhu/project-skills#910 · 执行类型 逻辑',
+      '> 属于总 issue PraiseZhu/ai-workspace#910 · 执行类型 逻辑',
       '## 目标\n旧子项',
       '## 范围\n- `skills/approve-exec/SKILL.md`：已关闭子项曾碰热点文件',
       '## 不做\n- 无',
-      '## 依赖\n等 PraiseZhu/project-skills#999 合入后再开工',
+      '## 依赖\n等 PraiseZhu/ai-workspace#999 合入后再开工',
       '## 验收标准\n- [x] SC1 完成。验证：unit',
     ].join('\n\n');
     const openChildBody = [
-      '> 属于总 issue PraiseZhu/project-skills#910 · 执行类型 逻辑',
+      '> 属于总 issue PraiseZhu/ai-workspace#910 · 执行类型 逻辑',
       '## 目标\n新子项',
       '## 范围\n- `skills/demo-isolated/a.mjs`：不冲突',
       '## 不做\n- 无',
@@ -931,7 +931,7 @@ test('正式档审查回归(P2-4): 候选范围与外部依赖提取排除已关
       '## 验收标准\n- [ ] SC1 通过。验证：unit',
     ].join('\n\n');
     const activeChildBody = [
-      '> 属于总 issue PraiseZhu/project-skills#920 · 执行类型 逻辑',
+      '> 属于总 issue PraiseZhu/ai-workspace#920 · 执行类型 逻辑',
       '## 目标\n活跃子项',
       '## 范围\n- `skills/approve-exec/SKILL.md`：正在改热点文件',
       '## 不做\n- 无',
@@ -955,23 +955,23 @@ test('正式档审查回归(P2-4): 候选范围与外部依赖提取排除已关
       body: `批准执行运行章程\n<!-- approve-exec:charter v1 ${JSON.stringify(activeCharterPayload)} -->`,
     };
     const fixtures = {
-      'api repos/PraiseZhu/project-skills/issues/910': { number: 910, state: 'open', title: '[总] 含已关闭子项的候选', body: '## 目标\nx\n## 并行与合并顺序\n串行' },
-      'api repos/PraiseZhu/project-skills/issues/910/sub_issues?per_page=100': [
-        { number: 911, state: 'closed', body: closedChildBody, repository_url: 'https://api.github.com/repos/PraiseZhu/project-skills' },
-        { number: 912, state: 'open', body: openChildBody, repository_url: 'https://api.github.com/repos/PraiseZhu/project-skills' },
+      'api repos/PraiseZhu/ai-workspace/issues/910': { number: 910, state: 'open', title: '[总] 含已关闭子项的候选', body: '## 目标\nx\n## 并行与合并顺序\n串行' },
+      'api repos/PraiseZhu/ai-workspace/issues/910/sub_issues?per_page=100': [
+        { number: 911, state: 'closed', body: closedChildBody, repository_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace' },
+        { number: 912, state: 'open', body: openChildBody, repository_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace' },
       ],
-      'api repos/PraiseZhu/project-skills/issues/910/comments?per_page=100&page=1': [],
-      'api repos/PraiseZhu/project-skills/issues/911/comments?per_page=100&page=1': [],
-      'api repos/PraiseZhu/project-skills/issues/912/comments?per_page=100&page=1': [],
-      'api repos/PraiseZhu/project-skills/issues/920': { number: 920, state: 'open', title: '[总] 正在推进占用热点文件', body: '## 目标\nx' },
-      'api repos/PraiseZhu/project-skills/issues/920/sub_issues?per_page=100': [
-        { number: 921, state: 'open', body: activeChildBody, repository_url: 'https://api.github.com/repos/PraiseZhu/project-skills' },
+      'api repos/PraiseZhu/ai-workspace/issues/910/comments?per_page=100&page=1': [],
+      'api repos/PraiseZhu/ai-workspace/issues/911/comments?per_page=100&page=1': [],
+      'api repos/PraiseZhu/ai-workspace/issues/912/comments?per_page=100&page=1': [],
+      'api repos/PraiseZhu/ai-workspace/issues/920': { number: 920, state: 'open', title: '[总] 正在推进占用热点文件', body: '## 目标\nx' },
+      'api repos/PraiseZhu/ai-workspace/issues/920/sub_issues?per_page=100': [
+        { number: 921, state: 'open', body: activeChildBody, repository_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace' },
       ],
-      'api repos/PraiseZhu/project-skills/issues/920/comments?per_page=100&page=1': [activeCharterComment],
-      'api repos/PraiseZhu/project-skills/pulls?state=open&per_page=100&page=1': [],
-      'api repos/PraiseZhu/project-skills/pulls?state=open&per_page=100': [],
+      'api repos/PraiseZhu/ai-workspace/issues/920/comments?per_page=100&page=1': [activeCharterComment],
+      'api repos/PraiseZhu/ai-workspace/pulls?state=open&per_page=100&page=1': [],
+      'api repos/PraiseZhu/ai-workspace/pulls?state=open&per_page=100': [],
       // 外部依赖 #999 是开着的，如果错误包含已关闭子 issue #911 就会在这里触发阻断
-      'api repos/PraiseZhu/project-skills/issues/999': { number: 999, state: 'open', title: '外部未关依赖', body: '' },
+      'api repos/PraiseZhu/ai-workspace/issues/999': { number: 999, state: 'open', title: '外部未关依赖', body: '' },
     };
     const fakeGh = (args) => {
       const key = args.join(' ');
@@ -992,9 +992,9 @@ test('正式档审查回归(P2-4): 候选范围与外部依赖提取排除已关
         githubRateLimit: () => ({ ok: true, core: { limit: 5000, remaining: 4900 } }),
       },
     });
-    assert.deepEqual(report.activeRoots, ['PraiseZhu/project-skills#920']);
+    assert.deepEqual(report.activeRoots, ['PraiseZhu/ai-workspace#920']);
     assert.deepEqual(report.candidates[0].dependencies, []);
-    assert.deepEqual(report.toDispatch.map((d) => d.ref), ['PraiseZhu/project-skills#910']);
+    assert.deepEqual(report.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#910']);
     assert.equal(report.queued.length, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1003,7 +1003,7 @@ test('正式档审查回归(P2-4): 候选范围与外部依赖提取排除已关
 
 test('#157 SC1: 仅因 batch.mjs status 存在 invalid 项被排除的 issue 进入 needs_format，dispatch-run.py 拼装并发送补格式消息', () => {
   const standaloneReason = 'xindong/cindy-mivo-plugin#134 没按 task-issue-child.md 写：缺「## 目标」段。先补齐 issue（「开 issue」）再批准执行';
-  const childReason1 = 'PraiseZhu/project-skills#161 「范围」这一行没有反引号包住的文件路径或 glob';
+  const childReason1 = 'PraiseZhu/ai-workspace#161 「范围」这一行没有反引号包住的文件路径或 glob';
   const childReason2 = '缺少验收标准';
   const items = [
     makeBoardItem({
@@ -1014,7 +1014,7 @@ test('#157 SC1: 仅因 batch.mjs status 存在 invalid 项被排除的 issue 进
       priority: 'P2',
     }),
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/160',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/160',
       title: '[总] 含多个格式错误子 issue 的总项',
       priority: 'P1',
     }),
@@ -1030,8 +1030,8 @@ test('#157 SC1: 仅因 batch.mjs status 存在 invalid 项被排除的 issue 进
       return {
         ok: true,
         items: [
-          { ref: 'PraiseZhu/project-skills#161', state: 'invalid', reason: childReason1 },
-          { ref: 'PraiseZhu/project-skills#162', state: 'invalid', reason: childReason2 },
+          { ref: 'PraiseZhu/ai-workspace#161', state: 'invalid', reason: childReason1 },
+          { ref: 'PraiseZhu/ai-workspace#162', state: 'invalid', reason: childReason2 },
         ],
       };
     },
@@ -1053,9 +1053,9 @@ test('#157 SC1: 仅因 batch.mjs status 存在 invalid 项被排除的 issue 进
 
   // 总 issue 多条 invalid 子项：逐行保留原因原文，未自带 ref 的补上子 issue 引用
   const nf2 = needs_format[1];
-  assert.equal(nf2.ref, 'PraiseZhu/project-skills#160');
-  assert.equal(nf2.reason, `${childReason1}\nPraiseZhu/project-skills#162: ${childReason2}`);
-  assert.equal(nf2.message, `补格式 PraiseZhu/project-skills#160\n${childReason1}\nPraiseZhu/project-skills#162: ${childReason2}`);
+  assert.equal(nf2.ref, 'PraiseZhu/ai-workspace#160');
+  assert.equal(nf2.reason, `${childReason1}\nPraiseZhu/ai-workspace#162: ${childReason2}`);
+  assert.equal(nf2.message, `补格式 PraiseZhu/ai-workspace#160\n${childReason1}\nPraiseZhu/ai-workspace#162: ${childReason2}`);
 
   // 摘要文本包含待补格式条数
   const summary = formatDispatchSummary({
@@ -1087,10 +1087,10 @@ ref_a, msg_a = mod.format_needs_format_message({
 })
 # 只给 ref + reasons 数组
 ref_b, msg_b = mod.format_needs_format_message({
-    "ref": "PraiseZhu/project-skills#160",
+    "ref": "PraiseZhu/ai-workspace#160",
     "reasons": [
-        {"ref": "PraiseZhu/project-skills#161", "reason": ${JSON.stringify(childReason1)}},
-        {"ref": "PraiseZhu/project-skills#162", "reason": ${JSON.stringify(childReason2)}},
+        {"ref": "PraiseZhu/ai-workspace#161", "reason": ${JSON.stringify(childReason1)}},
+        {"ref": "PraiseZhu/ai-workspace#162", "reason": ${JSON.stringify(childReason2)}},
     ],
 })
 
@@ -1101,7 +1101,7 @@ class FakeClient:
         if method == "host.capabilities":
             return {"granted": ["sessions.dispatch"]}
         if method == "sessions.dispatch":
-            if "PraiseZhu/project-skills#160" in params["message"]:
+            if "PraiseZhu/ai-workspace#160" in params["message"]:
                 return {"ok": False, "error": "temporary_failure"}
             return {"ok": True, "wake_kind": "queued"}
         raise AssertionError(method)
@@ -1115,7 +1115,7 @@ class FakeProc:
         "queued": [],
         "needs_format": [
             {"ref": "xindong/cindy-mivo-plugin#134", "reason": ${JSON.stringify(standaloneReason)}},
-            {"ref": "PraiseZhu/project-skills#160", "reason": ${JSON.stringify(`${childReason1}\nPraiseZhu/project-skills#162: ${childReason2}`)}},
+            {"ref": "PraiseZhu/ai-workspace#160", "reason": ${JSON.stringify(`${childReason1}\nPraiseZhu/ai-workspace#162: ${childReason2}`)}},
         ],
         "valves": {"closed": [], "disabled": []},
         "summaryText": "待补格式 2 条",
@@ -1141,8 +1141,8 @@ print(json.dumps({
     const parsed = JSON.parse(out);
     assert.equal(parsed.ref_a, 'xindong/cindy-mivo-plugin#134');
     assert.equal(parsed.msg_a, `补格式 xindong/cindy-mivo-plugin#134\n${standaloneReason}`);
-    assert.equal(parsed.ref_b, 'PraiseZhu/project-skills#160');
-    assert.equal(parsed.msg_b, `补格式 PraiseZhu/project-skills#160\n${childReason1}\nPraiseZhu/project-skills#162: ${childReason2}`);
+    assert.equal(parsed.ref_b, 'PraiseZhu/ai-workspace#160');
+    assert.equal(parsed.msg_b, `补格式 PraiseZhu/ai-workspace#160\n${childReason1}\nPraiseZhu/ai-workspace#162: ${childReason2}`);
 
     // dry-run 不发消息、不写状态
     assert.equal(parsed.dry_calls.filter(([m]) => m === 'sessions.dispatch').length, 0);
@@ -1155,10 +1155,10 @@ print(json.dumps({
     assert.equal(dispatchCalls[0][1].message, `补格式 xindong/cindy-mivo-plugin#134\n${standaloneReason}`);
     assert.deepEqual(parsed.live_res.needs_format, ['xindong/cindy-mivo-plugin#134']);
     assert.equal(parsed.live_res.failed.length, 1);
-    assert.equal(parsed.live_res.failed[0].ref, 'PraiseZhu/project-skills#160');
+    assert.equal(parsed.live_res.failed[0].ref, 'PraiseZhu/ai-workspace#160');
     assert.equal(parsed.live_res.failed[0].kind, 'needs_format');
     assert.ok(parsed.state.needs_format['xindong/cindy-mivo-plugin#134'].ts > 0);
-    assert.equal(parsed.state.needs_format['PraiseZhu/project-skills#160'], undefined);
+    assert.equal(parsed.state.needs_format['PraiseZhu/ai-workspace#160'], undefined);
     assert.deepEqual(parsed.state.dispatched, {});
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1171,7 +1171,7 @@ test('#157 SC2: 同一 issue 24 小时内只发一次补格式，超过 24 小�
     const file = stateFilePath(dir);
     const t0 = Date.parse('2026-12-11T00:00:00Z');
     const ref = 'xindong/cindy-mivo-plugin#134';
-    const otherRef = 'PraiseZhu/project-skills#888';
+    const otherRef = 'PraiseZhu/ai-workspace#888';
 
     // 写入补格式与派单记录，两者在同一状态文件里互相保留
     markNeedsFormat(file, [ref], { now: t0 });
@@ -1222,11 +1222,11 @@ test('#157 SC2: 同一 issue 24 小时内只发一次补格式，超过 24 小�
     assert.deepEqual(after24h.needs_format.map((n) => n.ref), [ref]);
 
     // 4) 超过 24h 写入新记录时清理过期 needs_format，且 dispatch-run.py 与 dispatch.mjs 对损坏 needs_format 均 fail-closed
-    markNeedsFormat(file, ['PraiseZhu/project-skills#199'], { now: t0 + 25 * 3600_000 });
+    markNeedsFormat(file, ['PraiseZhu/ai-workspace#199'], { now: t0 + 25 * 3600_000 });
     const pruned = readDispatchState(file);
     assert.equal(pruned.ok, true);
     assert.equal(pruned.needs_format[ref], undefined);
-    assert.equal(pruned.needs_format['PraiseZhu/project-skills#199'], t0 + 25 * 3600_000);
+    assert.equal(pruned.needs_format['PraiseZhu/ai-workspace#199'], t0 + 25 * 3600_000);
     assert.equal(pruned.dispatched[otherRef], undefined);
 
     const badNfPayloads = [
@@ -1263,7 +1263,7 @@ for raw in bad:
 # 互不覆盖验证：先写 dispatched 再写 needs_format，两者均保留
 sf.unlink()
 t0 = 1796990000000
-mod.mark_dispatched_refs(["PraiseZhu/project-skills#10"], state_dir_path=sdir, now_ms=t0)
+mod.mark_dispatched_refs(["PraiseZhu/ai-workspace#10"], state_dir_path=sdir, now_ms=t0)
 mod.mark_needs_format_refs(["xindong/cindy-mivo-plugin#134"], state_dir_path=sdir, now_ms=t0 + 1000)
 after = json.loads(sf.read_text(encoding="utf-8"))
 print(json.dumps({"rejected": rejected, "after": after}, ensure_ascii=False))
@@ -1274,7 +1274,7 @@ print(json.dumps({"rejected": rejected, "after": after}, ensure_ascii=False))
     });
     const pyRes = JSON.parse(out);
     assert.ok(pyRes.rejected.every(Boolean));
-    assert.equal(pyRes.after.dispatched['PraiseZhu/project-skills#10'].ts, 1796990000000);
+    assert.equal(pyRes.after.dispatched['PraiseZhu/ai-workspace#10'].ts, 1796990000000);
     assert.equal(pyRes.after.needs_format['xindong/cindy-mivo-plugin#134'].ts, 1796990001000);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1284,38 +1284,38 @@ print(json.dumps({"rejected": rejected, "after": after}, ensure_ascii=False))
 test('#157 SC3: 优先级不符、hold、指派他人、仓库不在范围、已有章程、24h 已派、batch.mjs status 报错都不发补格式', () => {
   const now = Date.parse('2026-12-11T12:00:00Z');
   const items = [
-    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/301', priority: 'P4' }),
-    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/302', priority: null }),
-    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/303', labels: ['总issue', 'hold'] }),
-    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/304', assignees: ['teammate'] }),
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/301', priority: 'P4' }),
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/302', priority: null }),
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/303', labels: ['总issue', 'hold'] }),
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/304', assignees: ['teammate'] }),
     makeBoardItem({ url: 'https://github.com/xindong/mivo-canvas-plugin/issues/305' }),
     makeBoardItem({ url: 'https://github.com/makecindy/cindy/issues/306' }),
     makeBoardItem({ url: 'https://github.com/other-org/repo/issues/307' }),
-    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/308' }), // 已有章程
-    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/309' }), // 24h 内已派
-    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/310' }), // batch.mjs status 抛错（网络/gh）
-    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/311' }), // batch.mjs status 返回 ok: false
-    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/312' }), // batch.mjs status 缺少 items
-    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/313', author: 'other-user' }),
-    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/314', state: 'CLOSED' }),
-    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/315', title: '[子1/2] 子项', kind: '子issue', labels: ['子issue'] }),
-    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/316' }), // readCharter 报错
-    makeBoardItem({ url: 'https://github.com/PraiseZhu/project-skills/issues/317' }), // 子项全部 done
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/308' }), // 已有章程
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/309' }), // 24h 内已派
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/310' }), // batch.mjs status 抛错（网络/gh）
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/311' }), // batch.mjs status 返回 ok: false
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/312' }), // batch.mjs status 缺少 items
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/313', author: 'other-user' }),
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/314', state: 'CLOSED' }),
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/315', title: '[子1/2] 子项', kind: '子issue', labels: ['子issue'] }),
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/316' }), // readCharter 报错
+    makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/317' }), // 子项全部 done
   ];
 
   const { candidates, excluded, needs_format } = selectCandidates(items, {
     now,
-    dispatchedCache: { 'PraiseZhu/project-skills#309': now - 3600_000 },
+    dispatchedCache: { 'PraiseZhu/ai-workspace#309': now - 3600_000 },
     readCharter: (ref) => {
-      if (ref === 'PraiseZhu/project-skills#308') return { ok: true, root: ref, charter: { schema: 'approve-exec/charter@1' } };
-      if (ref === 'PraiseZhu/project-skills#316') throw new Error('gh 502');
+      if (ref === 'PraiseZhu/ai-workspace#308') return { ok: true, root: ref, charter: { schema: 'approve-exec/charter@1' } };
+      if (ref === 'PraiseZhu/ai-workspace#316') throw new Error('gh 502');
       return { ok: true, root: ref, charter: null };
     },
     readBatchStatus: (ref) => {
-      if (ref === 'PraiseZhu/project-skills#310') throw new Error('network timeout');
-      if (ref === 'PraiseZhu/project-skills#311') return { ok: false, error: 'gh api failed', items: [{ ref, state: 'invalid', reason: '不应触发' }] };
-      if (ref === 'PraiseZhu/project-skills#312') return { ok: true };
-      if (ref === 'PraiseZhu/project-skills#317') return { ok: true, items: [{ ref, state: 'done' }] };
+      if (ref === 'PraiseZhu/ai-workspace#310') throw new Error('network timeout');
+      if (ref === 'PraiseZhu/ai-workspace#311') return { ok: false, error: 'gh api failed', items: [{ ref, state: 'invalid', reason: '不应触发' }] };
+      if (ref === 'PraiseZhu/ai-workspace#312') return { ok: true };
+      if (ref === 'PraiseZhu/ai-workspace#317') return { ok: true, items: [{ ref, state: 'done' }] };
       // 即使前面排除的项不小心走到这里，也故意返回 invalid 以证明它们被前置排除拦截
       return { ok: true, items: [{ ref, state: 'invalid', reason: '不应到达这里' }] };
     },
@@ -1365,9 +1365,9 @@ test('#191 SC2: 看板派单一轮里，个人客户端只记录到看板读取�
   try {
     const boardCalls = [];
     const appCalls = [];
-    const candidateUrl = 'https://github.com/PraiseZhu/project-skills/issues/950';
-    const depRef = 'PraiseZhu/project-skills#951';
-    const activeUrl = 'https://github.com/PraiseZhu/project-skills/issues/952';
+    const candidateUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/950';
+    const depRef = 'PraiseZhu/ai-workspace#951';
+    const activeUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/952';
 
     const fakeBoardClient = {
       gh(args) {
@@ -1475,25 +1475,25 @@ test('#191 SC2: 看板派单一轮里，个人客户端只记录到看板读取�
       const gh = (args) => {
         appCalls.push({ owner: targetOwner, args });
         const path = args[1] ?? '';
-        if (path === 'repos/PraiseZhu/project-skills/issues/950') {
+        if (path === 'repos/PraiseZhu/ai-workspace/issues/950') {
           return { number: 950, state: 'open', title: '可派单独立 issue', body: standaloneBody, user: { login: 'PraiseZhu' } };
         }
-        if (path === 'repos/PraiseZhu/project-skills/issues/951') {
+        if (path === 'repos/PraiseZhu/ai-workspace/issues/951') {
           return { number: 951, state: 'closed', title: '已完成依赖', body: '', user: { login: 'PraiseZhu' } };
         }
-        if (path === 'repos/PraiseZhu/project-skills/issues/952') {
+        if (path === 'repos/PraiseZhu/ai-workspace/issues/952') {
           return { number: 952, state: 'open', title: '[总] 已在推进的总 issue', body: activeBody, user: { login: 'PraiseZhu' } };
         }
         if (path.endsWith('/sub_issues?per_page=100')) return [];
-        if (path.startsWith('repos/PraiseZhu/project-skills/issues/952/comments')) {
+        if (path.startsWith('repos/PraiseZhu/ai-workspace/issues/952/comments')) {
           return [{
             id: 101,
             user: { login: 'praisebuild[bot]' },
-            body: '<!-- approve-exec:charter:v1 {"schema":"approve-exec-charter/v1","root":"PraiseZhu/project-skills#952","lead_session":"lead-952","acceptor_session":"build-1"} -->',
+            body: '<!-- approve-exec:charter:v1 {"schema":"approve-exec-charter/v1","root":"PraiseZhu/ai-workspace#952","lead_session":"lead-952","acceptor_session":"build-1"} -->',
           }];
         }
         if (path.includes('/comments')) return [];
-        if (path.startsWith('repos/PraiseZhu/project-skills/pulls?state=open')) return [];
+        if (path.startsWith('repos/PraiseZhu/ai-workspace/pulls?state=open')) return [];
         if (path === 'rate_limit') {
           return { resources: { core: { limit: 5950, remaining: 5800 }, graphql: { limit: 5000, remaining: 4900 } } };
         }
@@ -1516,17 +1516,17 @@ test('#191 SC2: 看板派单一轮里，个人客户端只记录到看板读取�
       },
     });
 
-    assert.deepEqual(report.toDispatch.map((d) => d.ref), ['PraiseZhu/project-skills#950']);
+    assert.deepEqual(report.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#950']);
     assert.ok(boardCalls.length >= 2, '应通过个人看板客户端读取项目元信息与条目');
     assert.ok(
       boardCalls.every((c) => c.method === 'graphql' && /projectV2/i.test(c.query) && !/^\s*mutation\b/i.test(c.query)),
       `个人客户端只应记录看板只读 GraphQL 调用，实际：${JSON.stringify(boardCalls)}`,
     );
     assert.ok(appCalls.length > 0, '非看板读取应全部经 App 客户端');
-    assert.ok(appCalls.some((c) => c.args[1] === 'repos/PraiseZhu/project-skills/issues/950'), '候选 issue 读取应走 App');
-    assert.ok(appCalls.some((c) => c.args[1] === 'repos/PraiseZhu/project-skills/issues/951'), '依赖 issue 读取应走 App');
+    assert.ok(appCalls.some((c) => c.args[1] === 'repos/PraiseZhu/ai-workspace/issues/950'), '候选 issue 读取应走 App');
+    assert.ok(appCalls.some((c) => c.args[1] === 'repos/PraiseZhu/ai-workspace/issues/951'), '依赖 issue 读取应走 App');
     assert.ok(appCalls.some((c) => c.args[1]?.includes('/comments')), '章程/交接评论读取应走 App');
-    assert.ok(appCalls.some((c) => c.args[1]?.startsWith('repos/PraiseZhu/project-skills/pulls?')), '合并口队列读取应走 App');
+    assert.ok(appCalls.some((c) => c.args[1]?.startsWith('repos/PraiseZhu/ai-workspace/pulls?')), '合并口队列读取应走 App');
     assert.ok(appCalls.some((c) => c.args[1] === 'rate_limit'), 'GitHub 额度读取应走 App');
 
     // 静态核对 dispatch.mjs 默认使用 createPersonalBoardClient 并写明 Projects v2 原因
@@ -1566,7 +1566,7 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
       '## 验收标准\n- [ ] SC1 通过。验证：unit',
     ].join('\n\n');
     const closedChildBody = [
-      '> 属于总 issue PraiseZhu/project-skills#174 · 执行类型 逻辑',
+      '> 属于总 issue PraiseZhu/ai-workspace#174 · 执行类型 逻辑',
       '## 目标\n已完成子项',
       '## 范围\n- `skills/approve-exec/SKILL.md`：已合入',
       '## 不做\n- 无',
@@ -1587,7 +1587,7 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
                 {
                   id: 'PVTI_CAND',
                   content: {
-                    url: 'https://github.com/PraiseZhu/project-skills/issues/187',
+                    url: 'https://github.com/PraiseZhu/ai-workspace/issues/187',
                     title: '候选：碰热点文件',
                     state: 'OPEN',
                     createdAt: '2026-12-13T01:00:00Z',
@@ -1643,53 +1643,53 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
     const runWithMode = (mode) => {
       const gh = (args) => {
         const key = args.join(' ');
-        if (key === 'api repos/PraiseZhu/project-skills/issues/187') {
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/187') {
           return { number: 187, state: 'open', title: '候选：碰热点文件', body: candBody };
         }
-        if (key === 'api repos/PraiseZhu/project-skills/issues/187/sub_issues?per_page=100') return [];
-        if (key === 'api repos/PraiseZhu/project-skills/issues/187/comments?per_page=100&page=1') return [];
-        if (key === 'api repos/PraiseZhu/project-skills/issues/174') {
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/187/sub_issues?per_page=100') return [];
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/187/comments?per_page=100&page=1') return [];
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/174') {
           return { number: 174, state: 'open', title: '[总] 只剩统计的总 issue', body: '## 目标\nx' };
         }
-        if (key === 'api repos/PraiseZhu/project-skills/issues/174/comments?per_page=100&page=1') return [charterComment];
-        if (key === 'api repos/PraiseZhu/project-skills/issues/174/sub_issues?per_page=100') {
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/174/comments?per_page=100&page=1') return [charterComment];
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/174/sub_issues?per_page=100') {
           if (mode === 'sub_issues_error') throw new Error('simulated sub_issues 502');
           return [
-            { number: 175, state: 'closed', body: closedChildBody, repository_url: 'https://api.github.com/repos/PraiseZhu/project-skills' },
+            { number: 175, state: 'closed', body: closedChildBody, repository_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace' },
           ];
         }
-        if (key === 'api repos/PraiseZhu/project-skills/issues/174/timeline?per_page=100&page=1') {
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/174/timeline?per_page=100&page=1') {
           return [];
         }
-        if (key === 'api repos/PraiseZhu/project-skills/issues/175/timeline?per_page=100&page=1') {
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/175/timeline?per_page=100&page=1') {
           if (mode === 'pr_timeline_error') throw new Error('simulated timeline 503');
           return [
             {
               event: 'cross-referenced',
               source: {
                 issue: {
-                  body: '任务 issue：PraiseZhu/project-skills#175',
-                  pull_request: { url: 'https://api.github.com/repos/PraiseZhu/project-skills/pulls/301' },
+                  body: '任务 issue：PraiseZhu/ai-workspace#175',
+                  pull_request: { url: 'https://api.github.com/repos/PraiseZhu/ai-workspace/pulls/301' },
                 },
               },
             },
           ];
         }
-        if (key === 'api repos/PraiseZhu/project-skills/pulls/301') {
+        if (key === 'api repos/PraiseZhu/ai-workspace/pulls/301') {
           if (mode === 'pr_fetch_error') throw new Error('simulated pr 500');
           if (mode === 'open_pr') {
-            return { number: 301, state: 'open', merged_at: null, head: { sha: 'a'.repeat(40) }, html_url: 'https://github.com/PraiseZhu/project-skills/pull/301' };
+            return { number: 301, state: 'open', merged_at: null, head: { sha: 'a'.repeat(40) }, html_url: 'https://github.com/PraiseZhu/ai-workspace/pull/301' };
           }
-          return { number: 301, state: 'closed', merged_at: '2026-12-12T00:00:00Z', head: { sha: 'a'.repeat(40) }, html_url: 'https://github.com/PraiseZhu/project-skills/pull/301' };
+          return { number: 301, state: 'closed', merged_at: '2026-12-12T00:00:00Z', head: { sha: 'a'.repeat(40) }, html_url: 'https://github.com/PraiseZhu/ai-workspace/pull/301' };
         }
-        if (key.startsWith('api repos/PraiseZhu/project-skills/pulls?state=open')) return [];
+        if (key.startsWith('api repos/PraiseZhu/ai-workspace/pulls?state=open')) return [];
         throw new Error(`unexpected gh: ${key}`);
       };
       gh.__login = 'PraiseZhu';
       return runDispatch({
         dryRun: true,
         stateDir: dir,
-        boardClient: makeBoard('https://github.com/PraiseZhu/project-skills/issues/174', '[总] 只剩统计的总 issue'),
+        boardClient: makeBoard('https://github.com/PraiseZhu/ai-workspace/issues/174', '[总] 只剩统计的总 issue'),
         ghForOwner: () => gh,
         collectors: commonCollectors,
       });
@@ -1721,11 +1721,11 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
 
     // 子 issue 全关且关联 PR 已合并无开着 PR → 放行，并在 candidate valve metrics 列出 #174
     const acceptOnly = runWithMode('all_merged');
-    assert.deepEqual(acceptOnly.toDispatch.map((d) => d.ref), ['PraiseZhu/project-skills#187']);
+    assert.deepEqual(acceptOnly.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#187']);
     assert.equal(acceptOnly.queued.length, 0);
     assert.deepEqual(
-      acceptOnly.valves.byCandidate['PraiseZhu/project-skills#187'].metrics.skippedAcceptOnly.map((s) => s.ref),
-      ['PraiseZhu/project-skills#174'],
+      acceptOnly.valves.byCandidate['PraiseZhu/ai-workspace#187'].metrics.skippedAcceptOnly.map((s) => s.ref),
+      ['PraiseZhu/ai-workspace#174'],
     );
 
     // 独立 issue 端到端：已有已合并 PR 且无开着 PR → 跳过范围重叠和热点文件；尚无 PR 或读 timeline 失败 → 仍阻断
@@ -1740,17 +1740,17 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
     const runStandalone = (stMode) => {
       const gh = (args) => {
         const key = args.join(' ');
-        if (key === 'api repos/PraiseZhu/project-skills/issues/187') {
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/187') {
           return { number: 187, state: 'open', title: '候选：碰热点文件', body: candBody };
         }
-        if (key === 'api repos/PraiseZhu/project-skills/issues/187/sub_issues?per_page=100') return [];
-        if (key === 'api repos/PraiseZhu/project-skills/issues/187/comments?per_page=100&page=1') return [];
-        if (key === 'api repos/PraiseZhu/project-skills/issues/205') {
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/187/sub_issues?per_page=100') return [];
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/187/comments?per_page=100&page=1') return [];
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/205') {
           return { number: 205, state: 'open', title: '独立在推进项', body: standaloneBody };
         }
-        if (key === 'api repos/PraiseZhu/project-skills/issues/205/sub_issues?per_page=100') return [];
-        if (key === 'api repos/PraiseZhu/project-skills/issues/205/comments?per_page=100&page=1') return [charterComment];
-        if (key === 'api repos/PraiseZhu/project-skills/issues/205/timeline?per_page=100&page=1') {
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/205/sub_issues?per_page=100') return [];
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/205/comments?per_page=100&page=1') return [charterComment];
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/205/timeline?per_page=100&page=1') {
           if (stMode === 'timeline_error') throw new Error('simulated standalone timeline 502');
           if (stMode === 'no_pr') return [];
           return [
@@ -1758,34 +1758,34 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
               event: 'cross-referenced',
               source: {
                 issue: {
-                  body: '任务 issue：PraiseZhu/project-skills#205',
-                  pull_request: { url: 'https://api.github.com/repos/PraiseZhu/project-skills/pulls/305' },
+                  body: '任务 issue：PraiseZhu/ai-workspace#205',
+                  pull_request: { url: 'https://api.github.com/repos/PraiseZhu/ai-workspace/pulls/305' },
                 },
               },
             },
           ];
         }
-        if (key === 'api repos/PraiseZhu/project-skills/pulls/305') {
-          return { number: 305, state: 'closed', merged_at: '2026-12-13T00:00:00Z', head: { sha: 'b'.repeat(40) }, html_url: 'https://github.com/PraiseZhu/project-skills/pull/305' };
+        if (key === 'api repos/PraiseZhu/ai-workspace/pulls/305') {
+          return { number: 305, state: 'closed', merged_at: '2026-12-13T00:00:00Z', head: { sha: 'b'.repeat(40) }, html_url: 'https://github.com/PraiseZhu/ai-workspace/pull/305' };
         }
-        if (key.startsWith('api repos/PraiseZhu/project-skills/pulls?state=open')) return [];
+        if (key.startsWith('api repos/PraiseZhu/ai-workspace/pulls?state=open')) return [];
         throw new Error(`unexpected gh: ${key}`);
       };
       gh.__login = 'PraiseZhu';
       return runDispatch({
         dryRun: true,
         stateDir: dir,
-        boardClient: makeBoard('https://github.com/PraiseZhu/project-skills/issues/205', '独立在推进项'),
+        boardClient: makeBoard('https://github.com/PraiseZhu/ai-workspace/issues/205', '独立在推进项'),
         ghForOwner: () => gh,
         collectors: commonCollectors,
       });
     };
 
     const stMerged = runStandalone('merged');
-    assert.deepEqual(stMerged.toDispatch.map((d) => d.ref), ['PraiseZhu/project-skills#187']);
+    assert.deepEqual(stMerged.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#187']);
     assert.deepEqual(
-      stMerged.valves.byCandidate['PraiseZhu/project-skills#187'].metrics.skippedAcceptOnly.map((s) => s.ref),
-      ['PraiseZhu/project-skills#205'],
+      stMerged.valves.byCandidate['PraiseZhu/ai-workspace#187'].metrics.skippedAcceptOnly.map((s) => s.ref),
+      ['PraiseZhu/ai-workspace#205'],
     );
     const stNoPr = runStandalone('no_pr');
     assert.equal(stNoPr.toDispatch.length, 0);
@@ -1798,18 +1798,18 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
     const runGraphql = (gqlMode) => {
       const gh = (args) => {
         const key = args.join(' ');
-        if (key === 'api repos/PraiseZhu/project-skills/issues/187') {
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/187') {
           return { number: 187, state: 'open', title: '候选：碰热点文件', body: candBody };
         }
-        if (key === 'api repos/PraiseZhu/project-skills/issues/187/sub_issues?per_page=100') return [];
-        if (key === 'api repos/PraiseZhu/project-skills/issues/187/comments?per_page=100&page=1') return [];
-        if (key === 'api repos/PraiseZhu/project-skills/issues/174') {
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/187/sub_issues?per_page=100') return [];
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/187/comments?per_page=100&page=1') return [];
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/174') {
           return { number: 174, state: 'open', title: '[总] 只剩统计的总 issue', body: '## 目标\nx' };
         }
-        if (key === 'api repos/PraiseZhu/project-skills/issues/174/comments?per_page=100&page=1') return [charterComment];
-        if (key === 'api repos/PraiseZhu/project-skills/issues/174/sub_issues?per_page=100') {
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/174/comments?per_page=100&page=1') return [charterComment];
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/174/sub_issues?per_page=100') {
           return [
-            { number: 175, state: 'closed', body: closedChildBody, repository_url: 'https://api.github.com/repos/PraiseZhu/project-skills' },
+            { number: 175, state: 'closed', body: closedChildBody, repository_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace' },
           ];
         }
         if (args[0] === 'api' && args[1] === 'graphql') {
@@ -1825,7 +1825,7 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
                     nodes: [
                       {
                         number: 175,
-                        repository: { nameWithOwner: 'PraiseZhu/project-skills' },
+                        repository: { nameWithOwner: 'PraiseZhu/ai-workspace' },
                         timelineItems: {
                           pageInfo: { hasNextPage: false },
                           nodes: [
@@ -1836,9 +1836,9 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
                                 state: gqlMode === 'open_pr' ? 'OPEN' : 'MERGED',
                                 merged: gqlMode !== 'open_pr',
                                 headRefOid: 'a'.repeat(40),
-                                url: 'https://github.com/PraiseZhu/project-skills/pull/301',
-                                body: '任务 issue：PraiseZhu/project-skills#175',
-                                repository: { nameWithOwner: 'PraiseZhu/project-skills' },
+                                url: 'https://github.com/PraiseZhu/ai-workspace/pull/301',
+                                body: '任务 issue：PraiseZhu/ai-workspace#175',
+                                repository: { nameWithOwner: 'PraiseZhu/ai-workspace' },
                               },
                             },
                           ],
@@ -1851,7 +1851,7 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
             },
           };
         }
-        if (key.startsWith('api repos/PraiseZhu/project-skills/pulls?state=open')) return [];
+        if (key.startsWith('api repos/PraiseZhu/ai-workspace/pulls?state=open')) return [];
         throw new Error(`unexpected gh: ${key}`);
       };
       gh.__login = 'PraiseZhu';
@@ -1859,14 +1859,14 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
       return runDispatch({
         dryRun: true,
         stateDir: dir,
-        boardClient: makeBoard('https://github.com/PraiseZhu/project-skills/issues/174', '[总] 只剩统计的总 issue'),
+        boardClient: makeBoard('https://github.com/PraiseZhu/ai-workspace/issues/174', '[总] 只剩统计的总 issue'),
         ghForOwner: () => gh,
         collectors: commonCollectors,
       });
     };
 
     const gqlOk = runGraphql('merged');
-    assert.deepEqual(gqlOk.toDispatch.map((d) => d.ref), ['PraiseZhu/project-skills#187']);
+    assert.deepEqual(gqlOk.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#187']);
     const gqlOpen = runGraphql('open_pr');
     assert.equal(gqlOpen.toDispatch.length, 0);
     assert.match(gqlOpen.queued[0].blockedBy[0].reason, /热点文件/);
@@ -1888,7 +1888,7 @@ test('#229 SC1/SC2: 缺界面稿发 1 条补界面稿并 24h 去重（同状态�
     const t0 = Date.now() - 60_000;
     const missingRef = 'xindong/cindy-mivo-plugin#301';
     const waitingRef = 'xindong/cindy-mivo-plugin#302';
-    const parentRef = 'PraiseZhu/project-skills#310';
+    const parentRef = 'PraiseZhu/ai-workspace#310';
 
     const items = [
       makeBoardItem({
@@ -1906,7 +1906,7 @@ test('#229 SC1/SC2: 缺界面稿发 1 条补界面稿并 24h 去重（同状态�
         priority: 'P1',
       }),
       makeBoardItem({
-        url: 'https://github.com/PraiseZhu/project-skills/issues/310',
+        url: 'https://github.com/PraiseZhu/ai-workspace/issues/310',
         title: '[总] 含缺稿子 issue 的总任务',
         priority: 'P2',
       }),
@@ -1922,8 +1922,8 @@ test('#229 SC1/SC2: 缺界面稿发 1 条补界面稿并 24h 去重（同状态�
       return {
         ok: true,
         items: [
-          { ref: 'PraiseZhu/project-skills#311', state: 'needs_ui_confirm', reason: '缺界面稿' },
-          { ref: 'PraiseZhu/project-skills#312', state: 'needs_ui_confirm', reason: '等确认 v1' },
+          { ref: 'PraiseZhu/ai-workspace#311', state: 'needs_ui_confirm', reason: '缺界面稿' },
+          { ref: 'PraiseZhu/ai-workspace#312', state: 'needs_ui_confirm', reason: '等确认 v1' },
         ],
       };
     };
@@ -1944,7 +1944,7 @@ test('#229 SC1/SC2: 缺界面稿发 1 条补界面稿并 24h 去重（同状态�
     assert.deepEqual(first.needs_ui_mockup.map((n) => n.ref), [missingRef, parentRef]);
     assert.equal(first.needs_ui_mockup[0].target, 'BUILD');
     assert.equal(first.needs_ui_mockup[0].message, `补界面稿 ${missingRef}\n${missingRef}: 缺界面稿\n派界面执行会话出稿时须附尾注：${BUILD_DISPATCH_FOOTER}`);
-    assert.equal(first.needs_ui_mockup[1].message, `补界面稿 ${parentRef}\nPraiseZhu/project-skills#311: 缺界面稿\n派界面执行会话出稿时须附尾注：${BUILD_DISPATCH_FOOTER}`);
+    assert.equal(first.needs_ui_mockup[1].message, `补界面稿 ${parentRef}\nPraiseZhu/ai-workspace#311: 缺界面稿\n派界面执行会话出稿时须附尾注：${BUILD_DISPATCH_FOOTER}`);
     assert.equal(formatNeedsUiMockupReason([{ ref: missingRef, reason: '缺界面稿' }]), `${missingRef}: 缺界面稿`);
     assert.equal(formatNeedsUiMockupMessage(missingRef, `${missingRef}: 缺界面稿`), first.needs_ui_mockup[0].message);
 
@@ -1959,13 +1959,13 @@ test('#229 SC1/SC2: 缺界面稿发 1 条补界面稿并 24h 去重（同状态�
     assert.match(summary, /待补界面稿 2 条/);
 
     // 写同一个 dispatch-state.json：与 dispatched、needs_format 互不覆盖
-    markNeedsFormat(file, ['PraiseZhu/project-skills#901'], { now: t0 });
-    markDispatched(file, ['PraiseZhu/project-skills#902'], { now: t0 + 1000 });
+    markNeedsFormat(file, ['PraiseZhu/ai-workspace#901'], { now: t0 });
+    markDispatched(file, ['PraiseZhu/ai-workspace#902'], { now: t0 + 1000 });
     markNeedsUiMockup(file, [missingRef], { now: t0 + 2000 });
     const loaded = readDispatchState(file);
     assert.equal(loaded.ok, true);
-    assert.equal(loaded.needs_format['PraiseZhu/project-skills#901'], t0);
-    assert.equal(loaded.dispatched['PraiseZhu/project-skills#902'], t0 + 1000);
+    assert.equal(loaded.needs_format['PraiseZhu/ai-workspace#901'], t0);
+    assert.equal(loaded.dispatched['PraiseZhu/ai-workspace#902'], t0 + 1000);
     assert.equal(loaded.needs_ui_mockup[missingRef], t0 + 2000);
 
     // 24 小时内再跑不重发
@@ -2037,7 +2037,7 @@ fake_report = {
     "needs_ui_mockup": [
         {
             "ref": ${JSON.stringify(parentRef)},
-            "reason": "PraiseZhu/project-skills#311: 缺界面稿",
+            "reason": "PraiseZhu/ai-workspace#311: 缺界面稿",
         },
     ],
     "queued": [],
@@ -2060,9 +2060,9 @@ print(json.dumps({"res": res, "calls": calls, "state": state}, ensure_ascii=Fals
     assert.deepEqual(parsed.res.needs_ui_mockup, [parentRef]);
     const dispatchCalls = parsed.calls.filter(([m]) => m === 'sessions.dispatch');
     assert.equal(dispatchCalls.length, 1);
-    assert.equal(dispatchCalls[0][1].message, `补界面稿 ${parentRef}\nPraiseZhu/project-skills#311: 缺界面稿`);
+    assert.equal(dispatchCalls[0][1].message, `补界面稿 ${parentRef}\nPraiseZhu/ai-workspace#311: 缺界面稿`);
     assert.ok(parsed.state.needs_ui_mockup[parentRef].ts > 0);
-    assert.ok(parsed.state.needs_format['PraiseZhu/project-skills#901'].ts > 0, '写 needs_ui_mockup 时须保留 needs_format');
+    assert.ok(parsed.state.needs_format['PraiseZhu/ai-workspace#901'].ts > 0, '写 needs_ui_mockup 时须保留 needs_format');
 
     // 损坏的 needs_ui_mockup 字段 fail-closed
     writeFileSync(file, '{"dispatched": {}, "needs_format": {}, "needs_ui_mockup": null}', 'utf8');
@@ -2092,7 +2092,7 @@ test('#242 SC1: P3 独立 issue 与总 issue 进候选且排在 P0–P2 之后�
   const items = [
     // P3 总 issue（创建时间最早，用于证明排序仍按 P0→P1→P2→P3，P3 排最后）
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/401',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/401',
       title: '[总] P3 总任务',
       priority: 'P3',
       createdAt: '2026-12-01T00:00:00Z',
@@ -2108,33 +2108,33 @@ test('#242 SC1: P3 独立 issue 与总 issue 进候选且排在 P0–P2 之后�
     }),
     // P0–P2 保持不变
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/403',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/403',
       title: '[总] P2 总任务',
       priority: 'P2',
       createdAt: '2026-12-05T00:00:00Z',
     }),
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/404',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/404',
       title: '[总] P1 总任务',
       priority: 'P1',
       createdAt: '2026-12-06T00:00:00Z',
     }),
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/405',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/405',
       title: '[总] P0 总任务',
       priority: 'P0',
       createdAt: '2026-12-07T00:00:00Z',
     }),
     // 挂 hold 的 P3 仍排除
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/406',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/406',
       title: '[总] 挂 hold 的 P3',
       priority: 'P3',
       labels: ['总issue', 'hold'],
     }),
     // 指派给他人的 P3 仍排除
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/407',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/407',
       title: '指派给别人的 P3',
       kind: null,
       labels: [],
@@ -2143,7 +2143,7 @@ test('#242 SC1: P3 独立 issue 与总 issue 进候选且排在 P0–P2 之后�
     }),
     // 非用户本人建的 P3 仍排除
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/409',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/409',
       title: '他人建的 P3',
       kind: null,
       labels: [],
@@ -2160,7 +2160,7 @@ test('#242 SC1: P3 独立 issue 与总 issue 进候选且排在 P0–P2 之后�
     }),
     // 未填优先级仍按 priority_excluded 排除，说明写 P0–P3
     makeBoardItem({
-      url: 'https://github.com/PraiseZhu/project-skills/issues/408',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/408',
       title: '空优先级任务',
       kind: null,
       labels: [],
@@ -2177,39 +2177,39 @@ test('#242 SC1: P3 独立 issue 与总 issue 进候选且排在 P0–P2 之后�
   assert.deepEqual(
     candidates.map((c) => c.ref),
     [
-      'PraiseZhu/project-skills#401',
+      'PraiseZhu/ai-workspace#401',
       'xindong/cindy-mivo-plugin#402',
-      'PraiseZhu/project-skills#403',
-      'PraiseZhu/project-skills#404',
-      'PraiseZhu/project-skills#405',
+      'PraiseZhu/ai-workspace#403',
+      'PraiseZhu/ai-workspace#404',
+      'PraiseZhu/ai-workspace#405',
     ],
   );
 
   const excludedByRef = Object.fromEntries(excluded.map((e) => [e.ref, e]));
-  assert.equal(excludedByRef['PraiseZhu/project-skills#406']?.reason, 'hold_label');
-  assert.equal(excludedByRef['PraiseZhu/project-skills#407']?.reason, 'assigned_to_others');
-  assert.equal(excludedByRef['PraiseZhu/project-skills#409']?.reason, 'not_owner_author');
+  assert.equal(excludedByRef['PraiseZhu/ai-workspace#406']?.reason, 'hold_label');
+  assert.equal(excludedByRef['PraiseZhu/ai-workspace#407']?.reason, 'assigned_to_others');
+  assert.equal(excludedByRef['PraiseZhu/ai-workspace#409']?.reason, 'not_owner_author');
   assert.equal(excludedByRef['xindong/mivo-canvas-plugin#410']?.reason, 'repo_excluded');
-  assert.equal(excludedByRef['PraiseZhu/project-skills#408']?.reason, 'priority_excluded');
-  assert.match(excludedByRef['PraiseZhu/project-skills#408']?.detail ?? '', /P0–P3/);
-  assert.doesNotMatch(excludedByRef['PraiseZhu/project-skills#408']?.detail ?? '', /P0–P2/);
+  assert.equal(excludedByRef['PraiseZhu/ai-workspace#408']?.reason, 'priority_excluded');
+  assert.match(excludedByRef['PraiseZhu/ai-workspace#408']?.detail ?? '', /P0–P3/);
+  assert.doesNotMatch(excludedByRef['PraiseZhu/ai-workspace#408']?.detail ?? '', /P0–P2/);
 
   // 排序：P0 → P1 → P2 → P3（P3 同档按创建时间早优先，且排在所有 P0–P2 之后）
   const ordered = sortCandidates(candidates);
   assert.deepEqual(
     ordered.map((c) => c.ref),
     [
-      'PraiseZhu/project-skills#405',
-      'PraiseZhu/project-skills#404',
-      'PraiseZhu/project-skills#403',
-      'PraiseZhu/project-skills#401',
+      'PraiseZhu/ai-workspace#405',
+      'PraiseZhu/ai-workspace#404',
+      'PraiseZhu/ai-workspace#403',
+      'PraiseZhu/ai-workspace#401',
       'xindong/cindy-mivo-plugin#402',
     ],
   );
 
   // 阀门全开时同轮按 P0→P1→P2→P3 顺序输出，派单消息附 2026-12-15 追加句
   const repoValves = {
-    'praisezhu/project-skills': checkRepoMergeQueueValve({ ok: true, repo: 'PraiseZhu/project-skills', openNonDraftToMainCount: 0 }),
+    'praisezhu/ai-workspace': checkRepoMergeQueueValve({ ok: true, repo: 'PraiseZhu/ai-workspace', openNonDraftToMainCount: 0 }),
     'xindong/cindy-mivo-plugin': checkRepoMergeQueueValve({ ok: true, repo: 'xindong/cindy-mivo-plugin', openNonDraftToMainCount: 0 }),
   };
   const openPlan = planDispatch({
@@ -2221,10 +2221,10 @@ test('#242 SC1: P3 独立 issue 与总 issue 进候选且排在 P0–P2 之后�
   assert.deepEqual(
     openPlan.toDispatch.map((d) => d.ref),
     [
-      'PraiseZhu/project-skills#405',
-      'PraiseZhu/project-skills#404',
-      'PraiseZhu/project-skills#403',
-      'PraiseZhu/project-skills#401',
+      'PraiseZhu/ai-workspace#405',
+      'PraiseZhu/ai-workspace#404',
+      'PraiseZhu/ai-workspace#403',
+      'PraiseZhu/ai-workspace#401',
       'xindong/cindy-mivo-plugin#402',
     ],
   );

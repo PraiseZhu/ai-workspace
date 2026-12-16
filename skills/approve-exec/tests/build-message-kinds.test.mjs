@@ -25,7 +25,7 @@ test('#175 SC6：BUILD 只接收四种固定消息，执行会话只向 lead_ses
   }
 });
 
-test('#208、project-skills#248：direct 执行会话发给 BUILD 的只有交接验收、需要用户点名、改总 issue 范围、事故或卡住 4 种', () => {
+test('#208、原技能仓 #248：direct 执行会话发给 BUILD 的只有交接验收、需要用户点名、改总 issue 范围、事故或卡住 4 种', () => {
   const protocol = readFileSync(join(root, 'references/owner-protocol.md'), 'utf8');
   const skill = readFileSync(join(root, 'SKILL.md'), 'utf8');
   const start = protocol.indexOf('| direct 时机 | 第一行 |');

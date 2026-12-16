@@ -142,7 +142,7 @@ _eod_load_gh_app() {
     for p in \
       "$home/.claude/skills/approve-exec/scripts/bin/gh-app" \
       "$home/.agents/skills/approve-exec/scripts/bin/gh-app" \
-      "$home/AI-Agent/Claude/projects/Project Skills/skills/approve-exec/scripts/bin/gh-app"
+      "$home/AI-Agent/Claude/projects/Project ClaudeHome/skills/approve-exec/scripts/bin/gh-app"
     do
       if [ -f "$p" ] && [ -x "$p" ]; then printf '%s\n' "$p"; return 0; fi
     done

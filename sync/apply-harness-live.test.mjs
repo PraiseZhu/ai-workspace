@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { GH_BODY_GUARD_MARKER_END, GH_BODY_GUARD_MARKER_START, GIT_GUARD_MARKER_END, GIT_GUARD_MARKER_START, RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, RM_GUARD_MARKER_END, RM_GUARD_MARKER_START, applyHarnessLive, applyRmGuard, mergeCodexConfigToml, renderClaudeSettings, sanitizeLegacyDenyRules, toShellPosixPath, upsertManagedBlock, validateTomlSyntax } from './apply-harness-live.mjs';
+import { GH_BODY_GUARD_MARKER_END, GH_BODY_GUARD_MARKER_START, GIT_GUARD_MARKER_END, GIT_GUARD_MARKER_START, RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, RM_GUARD_MARKER_END, RM_GUARD_MARKER_START, applyHarnessLive, applyRmGuard, installSkills, mergeCodexConfigToml, retargetDirLink, renderClaudeSettings, sanitizeLegacyDenyRules, toShellPosixPath, upsertManagedBlock, validateTomlSyntax } from './apply-harness-live.mjs';
 
 test('backs up and links all nine task workflow entries at their existing paths', (context) => {
   const homeDir = mkdtempSync(join(tmpdir(), 'harness-task-workflow-'));
@@ -1033,4 +1033,343 @@ test('repo-owned reference files are installed verbatim and stay idempotent', (c
       chmodSync(dirname(dest), 0o755);
     }
   }
+});
+
+// ── Skills install source switch (PraiseZhu/ai-workspace#242) ───────────────
+
+function gitInitCommit(dir) {
+  const run = (...args) => execFileSync('git', ['-C', dir, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+  run('init', '-q', '-b', 'main');
+  run('add', '-A');
+  run('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'init');
+}
+
+function writeSkill(dir, body = 'skill') {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'SKILL.md'), `${body}\n`);
+}
+
+/** A fake machine still on the old layout: claude-active -> Project Skills/skills, plus local installs. */
+const REPO_GITIGNORE = fileURLToPath(new URL('../.gitignore', import.meta.url));
+
+function makeSkillsFixture(context, { reviewPrClone = true } = {}) {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-skills-'));
+  context.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const claudeDir = join(homeDir, '.claude');
+  const agentsSkillsDir = join(homeDir, '.agents', 'skills');
+  const workbench = join(aiAgentDir, 'Claude/projects/Project ClaudeHome');
+  const legacyRepo = join(aiAgentDir, 'Claude/projects/Project Skills');
+  const reviewPrRepo = join(aiAgentDir, 'Claude/capabilities/source/Review-pr');
+  const claudeActive = join(aiAgentDir, 'Claude/capabilities/source/skills/claude-active');
+  const installed = join(aiAgentDir, 'Claude/capabilities/source/skills/installed');
+
+  writeSkill(join(workbench, 'skills/alpha'), 'alpha new');
+  writeSkill(join(workbench, 'skills/pr-merge'), 'pr-merge new');
+  writeSkill(join(workbench, 'codex-skills/cc-x'), 'codex new');
+  // The live checkout is a git repo with this repo's real ignore rules (plus the fixture's own runtime dir).
+  writeFileSync(join(workbench, '.gitignore'), `${readFileSync(REPO_GITIGNORE, 'utf8')}\nskills/alpha/runs/\n`);
+  gitInitCommit(workbench);
+
+  writeSkill(join(legacyRepo, 'skills/alpha'), 'alpha old');
+  writeSkill(join(legacyRepo, 'skills/pr-merge'), 'pr-merge old');
+  writeSkill(join(legacyRepo, 'skills/review-pr'), 'review-pr old');
+  writeSkill(join(legacyRepo, 'skills/retired-skill'), 'tracked in the old repo only');
+  writeSkill(join(legacyRepo, 'codex-skills/cc-x'), 'codex old');
+  gitInitCommit(legacyRepo);
+  // Machine-local state the old checkout kept inside tracked skills (untracked or ignored there).
+  writeFileSync(join(legacyRepo, 'skills/pr-merge/partner.json'), '{"partner":"old"}\n');
+  mkdirSync(join(legacyRepo, 'skills/alpha/__pycache__'), { recursive: true });
+  writeFileSync(join(legacyRepo, 'skills/alpha/__pycache__/x.pyc'), 'bytecode');
+  mkdirSync(join(legacyRepo, 'skills/alpha/runs'), { recursive: true });
+  writeFileSync(join(legacyRepo, 'skills/alpha/runs/r1.json'), '{}\n');
+  // Skills this machine installed by itself: a link into a tool's own dir, and an untracked real dir.
+  const toolSkill = join(agentsSkillsDir, 'hf-cli');
+  writeSkill(toolSkill, 'hf-cli');
+  symlinkSync(toolSkill, join(legacyRepo, 'skills/hf-cli'));
+  writeSkill(join(legacyRepo, 'skills/learned'), 'learned');
+
+  if (reviewPrClone) writeSkill(join(reviewPrRepo, 'review-pr'), 'review-pr from Review-PR');
+
+  mkdirSync(dirname(claudeActive), { recursive: true });
+  symlinkSync(join(legacyRepo, 'skills'), claudeActive);
+  mkdirSync(claudeDir, { recursive: true });
+  symlinkSync(claudeActive, join(claudeDir, 'skills'));
+  return { homeDir, aiAgentDir, claudeDir, agentsSkillsDir, workbench, legacyRepo, reviewPrRepo, claudeActive, installed };
+}
+
+const realOf = (p) => execFileSync('node', ['-e', 'process.stdout.write(require("fs").realpathSync(process.argv[1]))', p], { encoding: 'utf8' });
+
+test('SC1/SC2: skills switch to this repo, review-pr to the Review-PR clone, and local installs and runtime files survive', (context) => {
+  const f = makeSkillsFixture(context);
+  const legacyBefore = execFileSync('git', ['-C', f.legacyRepo, 'status', '--porcelain', '--ignored'], { encoding: 'utf8' });
+
+  const dry = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'linux', dryRun: true });
+  assert.deepEqual(dry.report.errors, []);
+  assert.equal(realOf(f.claudeActive), realOf(join(f.legacyRepo, 'skills')), 'dry run must not switch');
+  assert.equal(existsSync(join(f.workbench, 'skills/pr-merge/partner.json')), false, 'dry run must not copy');
+
+  const res = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'linux' });
+  assert.deepEqual(res.report.errors, []);
+  assert.equal(readlinkSync(f.claudeActive), f.installed);
+  const skills = join(f.claudeDir, 'skills');
+  assert.equal(realOf(join(skills, 'alpha')), realOf(join(f.workbench, 'skills/alpha')));
+  assert.equal(realOf(join(skills, 'review-pr')), realOf(join(f.reviewPrRepo, 'review-pr')));
+  assert.equal(res.report.reviewPr.action, 'from-review-pr');
+  assert.deepEqual(res.report.carried.sort(), ['hf-cli', 'learned']);
+  assert.equal(realOf(join(skills, 'hf-cli')), realOf(join(f.agentsSkillsDir, 'hf-cli')));
+  assert.equal(existsSync(join(skills, 'retired-skill')), false, 'a skill only the old repo tracked is not carried over');
+  // Runtime state copied, bytecode skipped, the old checkout untouched (a switch back finds everything).
+  assert.equal(readFileSync(join(skills, 'pr-merge/partner.json'), 'utf8'), '{"partner":"old"}\n');
+  assert.equal(existsSync(join(f.workbench, 'skills/alpha/runs/r1.json')), true);
+  assert.equal(existsSync(join(f.workbench, 'skills/alpha/__pycache__')), false);
+  assert.equal(execFileSync('git', ['-C', f.legacyRepo, 'status', '--porcelain', '--ignored'], { encoding: 'utf8' }), legacyBefore);
+  // The live checkout stays clean after the copy, so the fleet sync keeps fast-forwarding it.
+  assert.equal(execFileSync('git', ['-C', f.workbench, 'status', '--porcelain'], { encoding: 'utf8' }), '');
+  // ~/.agents/skills: managed skills linked, a tool's real dir (hf-cli) never replaced.
+  assert.equal(lstatSync(join(f.agentsSkillsDir, 'alpha')).isSymbolicLink(), true);
+  assert.equal(lstatSync(join(f.agentsSkillsDir, 'hf-cli')).isSymbolicLink(), false);
+  assert.equal(readFileSync(join(f.agentsSkillsDir, 'hf-cli/SKILL.md'), 'utf8'), 'hf-cli\n');
+  assert.equal(res.codexSkillsSrc, join(f.workbench, 'codex-skills'));
+
+  // Second run: nothing to switch or migrate; a tool's later install in installed/ is left alone;
+  // a repo skill removed from the repo loses its link; user edits to runtime files are never overwritten.
+  writeFileSync(join(f.workbench, 'skills/pr-merge/partner.json'), '{"partner":"edited"}\n');
+  writeSkill(join(f.installed, 'tool-installed'), 'tool');
+  rmSync(join(f.workbench, 'skills/alpha'), { recursive: true });
+  const again = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'linux' });
+  assert.deepEqual(again.report.errors, []);
+  assert.equal(again.report.migrated, null);
+  assert.equal(existsSync(join(f.installed, 'tool-installed/SKILL.md')), true);
+  assert.equal(lstatSync(join(f.installed, 'alpha'), { throwIfNoEntry: false }), undefined);
+  assert.equal(existsSync(join(f.installed, 'hf-cli/SKILL.md')), true, 'carried local installs stay after the switch');
+  assert.equal(readFileSync(join(skills, 'pr-merge/partner.json'), 'utf8'), '{"partner":"edited"}\n');
+});
+
+test('SC2: rollback with skillsSource legacy points claude-active back at the old checkout', (context) => {
+  const f = makeSkillsFixture(context);
+  installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'linux' });
+  assert.equal(readlinkSync(f.claudeActive), f.installed);
+
+  const back = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'linux', skillsSource: 'legacy' });
+  assert.deepEqual(back.report.errors, []);
+  assert.equal(readlinkSync(f.claudeActive), join(f.legacyRepo, 'skills'));
+  assert.equal(readFileSync(join(f.claudeDir, 'skills/alpha/SKILL.md'), 'utf8'), 'alpha old\n');
+  assert.equal(readFileSync(join(f.claudeDir, 'skills/review-pr/SKILL.md'), 'utf8'), 'review-pr old\n');
+  assert.equal(back.codexSkillsSrc, join(f.legacyRepo, 'codex-skills'));
+
+  // The same rollback through the CLI-facing entry point (applyHarnessLive) and back to the repo again.
+  const viaApply = applyHarnessLive({ homeDir: f.homeDir, aiAgentDir: f.aiAgentDir, platform: 'linux', skillsSource: 'repo' });
+  assert.deepEqual(viaApply.skills.errors, []);
+  assert.equal(readlinkSync(f.claudeActive), f.installed);
+  assert.equal(readFileSync(join(f.homeDir, '.codex/skills/cc-x/SKILL.md'), 'utf8'), 'codex new\n');
+});
+
+test('SC2: an unreadable Review-PR clone keeps the machine\'s current review-pr and reports it', (context) => {
+  const f = makeSkillsFixture(context, { reviewPrClone: false });
+  const res = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'linux' });
+  assert.deepEqual(res.report.errors, []);
+  assert.equal(res.report.reviewPr.action, 'kept-existing');
+  assert.equal(readFileSync(join(f.claudeDir, 'skills/review-pr/SKILL.md'), 'utf8'), 'review-pr old\n');
+  assert.equal(realOf(join(f.claudeDir, 'skills/alpha')), realOf(join(f.workbench, 'skills/alpha')));
+
+  // Still unreadable on the next round: the kept install stays; once the clone appears it takes over.
+  const again = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'linux' });
+  assert.equal(again.report.reviewPr.action, 'kept-existing');
+  assert.equal(readFileSync(join(f.claudeDir, 'skills/review-pr/SKILL.md'), 'utf8'), 'review-pr old\n');
+  writeSkill(join(f.reviewPrRepo, 'review-pr'), 'review-pr from Review-PR');
+  const later = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'linux' });
+  assert.equal(later.report.reviewPr.action, 'from-review-pr');
+  assert.equal(readFileSync(join(f.claudeDir, 'skills/review-pr/SKILL.md'), 'utf8'), 'review-pr from Review-PR\n');
+});
+
+test('SC2: without skills/ in the workbench checkout nothing is switched and the skills dir keeps resolving', (context) => {
+  const f = makeSkillsFixture(context);
+  rmSync(join(f.workbench, 'skills'), { recursive: true });
+  const res = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'linux' });
+  assert.match(res.report.errors.join('\n'), /skills\/ missing/);
+  assert.equal(readlinkSync(f.claudeActive), join(f.legacyRepo, 'skills'));
+  assert.equal(readFileSync(join(f.claudeDir, 'skills/alpha/SKILL.md'), 'utf8'), 'alpha old\n');
+  assert.equal(existsSync(f.installed), false);
+});
+
+test('SC2: a failed runtime-state migration (old checkout not a git repo) keeps the current install', (context) => {
+  const f = makeSkillsFixture(context);
+  rmSync(join(f.legacyRepo, '.git'), { recursive: true, force: true });
+  const res = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'linux' });
+  assert.match(res.report.errors.join('\n'), /runtime state not migrated/);
+  assert.equal(readlinkSync(f.claudeActive), join(f.legacyRepo, 'skills'));
+  assert.equal(readFileSync(join(f.claudeDir, 'skills/pr-merge/SKILL.md'), 'utf8'), 'pr-merge old\n');
+});
+
+test('SC2: on Windows a failed junction switch moves the old claude-active link back and reports it', (context) => {
+  const f = makeSkillsFixture(context);
+  // Only the claude-active switch fails; the per-skill links under installed/ are made normally.
+  const failingJunction = (target, path, type) => {
+    assert.equal(type, 'junction');
+    if (!path.endsWith('claude-active')) return symlinkSync(target, path, type);
+    throw Object.assign(new Error('simulated junction failure'), { code: 'EPERM' });
+  };
+  const res = installSkills({
+    aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'win32', symlink: failingJunction,
+  });
+  assert.equal(res.report.errors.length, 1);
+  assert.match(res.report.errors[0], /could not link .*claude-active .*\(EPERM\); kept the current install/);
+  assert.equal(res.report.activeTarget, null);
+  assert.equal(readlinkSync(f.claudeActive), join(f.legacyRepo, 'skills'), 'the old link is back');
+  assert.equal(readFileSync(join(f.claudeDir, 'skills/alpha/SKILL.md'), 'utf8'), 'alpha old\n', '~/.claude/skills still resolves');
+  assert.deepEqual(readdirSync(dirname(f.claudeActive)).filter((n) => n.startsWith('claude-active.')), [], 'no moved-aside entry left');
+
+  // The same rollback path for skillsSource legacy, and a working junction afterwards switches and leaves nothing behind.
+  const ok = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'win32' });
+  assert.deepEqual(ok.report.errors, []);
+  assert.equal(readlinkSync(f.claudeActive), f.installed);
+  const back = installSkills({
+    aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'win32', skillsSource: 'legacy', symlink: failingJunction,
+  });
+  assert.match(back.report.errors.join('\n'), /kept the current install/);
+  assert.equal(readlinkSync(f.claudeActive), f.installed);
+  assert.deepEqual(readdirSync(dirname(f.claudeActive)).filter((n) => n.startsWith('claude-active.')), []);
+});
+
+test('SC2: a failed switch of installed/review-pr keeps its current link on POSIX and on Windows', (context) => {
+  for (const platform of ['linux', 'win32']) {
+    const f = makeSkillsFixture(context, { reviewPrClone: false });
+    const first = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform });
+    assert.equal(first.report.reviewPr.action, 'kept-existing', platform);
+    writeSkill(join(f.reviewPrRepo, 'review-pr'), 'review-pr from Review-PR');
+    const failReviewPr = (target, path, type) => {
+      if (path.includes(`${join('installed', 'review-pr')}`)) throw Object.assign(new Error('simulated'), { code: 'EPERM' });
+      return symlinkSync(target, path, type);
+    };
+    const res = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform, symlink: failReviewPr });
+    assert.equal(res.report.errors.length, 1, platform);
+    assert.match(res.report.errors[0], /installed\/review-pr not switched \(could not link .*\(EPERM\)\); kept its current link/, platform);
+    assert.equal(readFileSync(join(f.claudeDir, 'skills/review-pr/SKILL.md'), 'utf8'), 'review-pr old\n', platform);
+    assert.deepEqual(readdirSync(f.installed).filter((n) => /\.(next|prev)-/.test(n)), [], `${platform}: no temp or moved-aside link left`);
+    // Next round without the fault the link switches.
+    installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform });
+    assert.equal(readFileSync(join(f.claudeDir, 'skills/review-pr/SKILL.md'), 'utf8'), 'review-pr from Review-PR\n', platform);
+  }
+});
+
+test('retargetDirLink on Windows: moving the old junction aside fails -> kept, nothing moved, no throw', (context) => {
+  const f = makeSkillsFixture(context);
+  const lockedRename = (from, to) => {
+    if (from === f.claudeActive) throw Object.assign(new Error('simulated'), { code: 'EPERM' });
+    return renameSync(from, to);
+  };
+  const res = installSkills({
+    aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'win32', rename: lockedRename,
+  });
+  assert.equal(res.report.errors.length, 1);
+  assert.match(res.report.errors[0], /could not link .*claude-active .*\(EPERM\); kept the current install/);
+  assert.equal(readlinkSync(f.claudeActive), join(f.legacyRepo, 'skills'));
+  assert.equal(readFileSync(join(f.claudeDir, 'skills/alpha/SKILL.md'), 'utf8'), 'alpha old\n');
+  assert.deepEqual(readdirSync(dirname(f.claudeActive)).filter((n) => n.startsWith('claude-active.')), []);
+});
+
+test('retargetDirLink on Windows: link fails and moving back fails -> error naming the backup, no throw', (context) => {
+  const root = mkdtempSync(join(tmpdir(), 'retarget-restore-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'old'));
+  mkdirSync(join(root, 'new'));
+  const link = join(root, 'active');
+  symlinkSync(join(root, 'old'), link);
+  let moves = 0;
+  const res = retargetDirLink(join(root, 'new'), link, {
+    platform: 'win32',
+    symlink: () => { throw Object.assign(new Error('simulated'), { code: 'EPERM' }); },
+    rename: (from, to) => {
+      moves += 1;
+      if (moves > 1) throw Object.assign(new Error('simulated'), { code: 'EBUSY' });
+      return renameSync(from, to);
+    },
+  });
+  assert.equal(res.action, 'error');
+  assert.match(res.backupPath, /active\.prev-/);
+  assert.equal(readlinkSync(res.backupPath), join(root, 'old'), 'the old link is kept at the backup path');
+  assert.ok(res.error.includes(res.backupPath));
+  assert.match(res.error, /\(EPERM\) and could not move the old link back \(EBUSY\); .* is missing, restore it by hand from /);
+
+  // Through installSkills the round reports it instead of crashing.
+  const f = makeSkillsFixture(context);
+  let n = 0;
+  const out = installSkills({
+    aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'win32',
+    symlink: (target, path, type) => {
+      if (path.endsWith('claude-active')) throw Object.assign(new Error('simulated'), { code: 'EPERM' });
+      return symlinkSync(target, path, type);
+    },
+    rename: (from, to) => {
+      if (to === f.claudeActive && (n += 1)) throw Object.assign(new Error('simulated'), { code: 'EBUSY' });
+      return renameSync(from, to);
+    },
+  });
+  assert.equal(out.report.errors.length, 1);
+  assert.match(out.report.errors[0], /restore it by hand from .*claude-active\.prev-/);
+  assert.equal(n, 1);
+  // Recorded as structured data so the fleet alert does not have to parse the message.
+  assert.equal(out.report.needsRestore.length, 1);
+  assert.equal(out.report.needsRestore[0].linkPath, f.claudeActive);
+  assert.match(out.report.needsRestore[0].backupPath, /claude-active\.prev-/);
+  assert.equal(readlinkSync(out.report.needsRestore[0].backupPath), join(f.legacyRepo, 'skills'));
+  assert.equal(out.report.needsRestore[0].error, out.report.errors[0]);
+});
+
+test('retargetDirLink: on POSIX a failed rename removes the temp link and keeps the old one', (context) => {
+  const root = mkdtempSync(join(tmpdir(), 'retarget-posix-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'old'));
+  mkdirSync(join(root, 'new'));
+  const link = join(root, 'active');
+  symlinkSync(join(root, 'old'), link);
+  const res = retargetDirLink(join(root, 'new'), link, {
+    platform: 'linux', rename: () => { throw Object.assign(new Error('simulated'), { code: 'EBUSY' }); },
+  });
+  assert.equal(res.action, 'kept');
+  assert.match(res.error, /EBUSY/);
+  assert.equal(readlinkSync(link), join(root, 'old'));
+  assert.deepEqual(readdirSync(root).sort(), ['active', 'new', 'old']);
+});
+
+test('retargetDirLink: a failed link over a real directory puts the directory back untouched', (context) => {
+  const root = mkdtempSync(join(tmpdir(), 'retarget-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const target = join(root, 'new');
+  const link = join(root, 'active');
+  mkdirSync(target);
+  mkdirSync(link);
+  writeFileSync(join(link, 'keep.txt'), 'local\n');
+  const res = retargetDirLink(target, link, { platform: 'win32', symlink: () => { throw new Error('nope'); } });
+  assert.equal(res.action, 'kept');
+  assert.equal(readFileSync(join(link, 'keep.txt'), 'utf8'), 'local\n');
+  assert.deepEqual(readdirSync(root).sort(), ['active', 'new']);
+});
+
+test('SC2: a runtime file that cannot be copied removes the partial copies and keeps the current install', { skip: process.getuid?.() === 0 }, (context) => {
+  const f = makeSkillsFixture(context);
+  // An unreadable file inside an ignored runtime dir: cpSync throws EACCES partway through the copies.
+  const secret = join(f.legacyRepo, 'skills/alpha/runs/r2.json');
+  writeFileSync(secret, '{}\n');
+  chmodSync(secret, 0o000);
+  context.after(() => { try { chmodSync(secret, 0o600); } catch { /* fixture already removed */ } });
+  const res = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'linux' });
+  assert.equal(res.report.errors.length, 1);
+  assert.match(res.report.errors[0], /runtime state not migrated \(copy failed at skills\/alpha\/runs \(EACCES\); partial copies removed\); kept the current install/);
+  assert.equal(realOf(f.claudeActive), realOf(join(f.legacyRepo, 'skills')), 'claude-active stays on the old checkout');
+  assert.equal(execFileSync('git', ['-C', f.workbench, 'status', '--porcelain', '--ignored'], { encoding: 'utf8' }), '', 'no partial copy left in the new checkout');
+  assert.equal(readFileSync(join(f.legacyRepo, 'skills/pr-merge/partner.json'), 'utf8'), '{"partner":"old"}\n', 'the old checkout is untouched');
+});
+
+test('SC2: runtime files the repo would not ignore are not copied and the machine keeps its current skills', (context) => {
+  const f = makeSkillsFixture(context);
+  // e.g. a wewrite-style symlink whose ignore rule only matches a directory (trailing slash) in the new repo.
+  writeFileSync(join(f.legacyRepo, 'skills/alpha/local-notes.md'), 'machine notes\n');
+  const res = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'linux' });
+  assert.equal(res.report.errors.length, 1);
+  assert.match(res.report.errors[0], /not covered by the new repo's ignore rules: skills\/alpha\/local-notes\.md/);
+  assert.equal(realOf(f.claudeActive), realOf(join(f.legacyRepo, 'skills')), 'claude-active must stay on the old checkout');
+  assert.equal(existsSync(join(f.workbench, 'skills/pr-merge/partner.json')), false, 'nothing is copied when any path is unignored');
+  assert.equal(execFileSync('git', ['-C', f.workbench, 'status', '--porcelain'], { encoding: 'utf8' }), '');
 });

@@ -477,7 +477,7 @@
       "proposal": "默认由原会话通过 GitHub 插件持续跟进；仓库卡设为 watcher 时保留旧流程。",
       "status": "adopted",
       "commit": null,
-      "note": "PraiseZhu/project-skills#40：Mivo 显式保留 watcher；后续切换由 PraiseZhu/project-skills#41 执行。",
+      "note": "原技能仓 #40：Mivo 显式保留 watcher；后续切换由 原技能仓 #41 执行。",
       "occurrences": 1,
       "firstSeen": "2026-11-26T12:35:49.359Z",
       "lastSeen": "2026-11-26T12:35:49.359Z"
@@ -486,11 +486,11 @@
       "fingerprint": "mivo-post-ready-handoff-cutover",
       "tier": "proposal",
       "title": "Mivo 技能侧切换必须与停用老盯梢配合",
-      "detail": "PraiseZhu/project-skills#41：技能先切会让原会话和老盯梢同时修，技能后切会留下无人跟进的空档。",
+      "detail": "原技能仓 #41：技能先切会让原会话和老盯梢同时修，技能后切会留下无人跟进的空档。",
       "proposal": "Mivo 改由原会话跟进到合并或关闭；没有原会话或原电脑离线满 15 分钟时，由常驻机总管安排专属会话接管。",
       "status": "adopted",
       "commit": null,
-      "note": "PraiseZhu/project-skills#41：转正式后保留不合并，待用户点名切换 Mivo 并暂停老盯梢定时任务后再合入；合并职责不变。",
+      "note": "原技能仓 #41：转正式后保留不合并，待用户点名切换 Mivo 并暂停老盯梢定时任务后再合入；合并职责不变。",
       "occurrences": 1,
       "firstSeen": "2026-11-26T16:34:50.000Z",
       "lastSeen": "2026-11-26T16:34:50.000Z"

@@ -260,19 +260,19 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
   // 1) 与同仓在推进的总 issue 范围重叠 → 等
   const overlapScope = checkCodeOverlapValve({
     candidate: {
-      ref: 'PraiseZhu/project-skills#200',
-      repo: 'PraiseZhu/project-skills',
+      ref: 'PraiseZhu/ai-workspace#200',
+      repo: 'PraiseZhu/ai-workspace',
       scopes: ['skills/build-accept/README.md'],
       dependencies: [],
     },
     activeRoots: [
       {
-        ref: 'PraiseZhu/project-skills#143',
-        repo: 'PraiseZhu/project-skills',
+        ref: 'PraiseZhu/ai-workspace#143',
+        repo: 'PraiseZhu/ai-workspace',
         scopes: ['skills/build-accept/README.md'],
       },
     ],
-    repoCardsByRepo: { 'PraiseZhu/project-skills': repoCard },
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(overlapScope.open, false);
   assert.match(overlapScope.reason, /范围重叠/);
@@ -280,19 +280,19 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
   // 2) 与同仓在推进的总 issue 范围不重叠，但触碰仓库卡 hot_files → 等
   const overlapHot = checkCodeOverlapValve({
     candidate: {
-      ref: 'PraiseZhu/project-skills#201',
-      repo: 'PraiseZhu/project-skills',
+      ref: 'PraiseZhu/ai-workspace#201',
+      repo: 'PraiseZhu/ai-workspace',
       scopes: ['skills/approve-exec/SKILL.md'],
       dependencies: [],
     },
     activeRoots: [
       {
-        ref: 'PraiseZhu/project-skills#143',
-        repo: 'PraiseZhu/project-skills',
+        ref: 'PraiseZhu/ai-workspace#143',
+        repo: 'PraiseZhu/ai-workspace',
         scopes: ['skills/build-accept/scripts/board-sync.mjs'],
       },
     ],
-    repoCardsByRepo: { 'PraiseZhu/project-skills': repoCard },
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(overlapHot.open, false);
   assert.match(overlapHot.reason, /热点文件/);
@@ -300,26 +300,26 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
   // 3) 仓库当前没有在推进的总 issue，触碰 hot_files 不死锁 → 开
   const hotNoActive = checkCodeOverlapValve({
     candidate: {
-      ref: 'PraiseZhu/project-skills#201',
-      repo: 'PraiseZhu/project-skills',
+      ref: 'PraiseZhu/ai-workspace#201',
+      repo: 'PraiseZhu/ai-workspace',
       scopes: ['skills/approve-exec/SKILL.md'],
       dependencies: [],
     },
     activeRoots: [],
-    repoCardsByRepo: { 'PraiseZhu/project-skills': repoCard },
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(hotNoActive.open, true);
 
   // 4) 候选写的外部依赖 issue 没关 → 等
   const openDep = checkCodeOverlapValve({
     candidate: {
-      ref: 'PraiseZhu/project-skills#202',
-      repo: 'PraiseZhu/project-skills',
+      ref: 'PraiseZhu/ai-workspace#202',
+      repo: 'PraiseZhu/ai-workspace',
       scopes: ['skills/other/a.mjs'],
-      dependencies: ['PraiseZhu/project-skills#199'],
+      dependencies: ['PraiseZhu/ai-workspace#199'],
     },
     activeRoots: [],
-    openIssueRefs: new Set(['PraiseZhu/project-skills#199']),
+    openIssueRefs: new Set(['PraiseZhu/ai-workspace#199']),
   });
   assert.equal(openDep.open, false);
   assert.match(openDep.reason, /依赖 issue 未关闭/);
@@ -327,10 +327,10 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
   // 5) 依赖已关闭且无重叠 → 开
   const clean = checkCodeOverlapValve({
     candidate: {
-      ref: 'PraiseZhu/project-skills#202',
-      repo: 'PraiseZhu/project-skills',
+      ref: 'PraiseZhu/ai-workspace#202',
+      repo: 'PraiseZhu/ai-workspace',
       scopes: ['skills/other/a.mjs'],
-      dependencies: ['PraiseZhu/project-skills#199'],
+      dependencies: ['PraiseZhu/ai-workspace#199'],
     },
     activeRoots: [],
     openIssueRefs: new Set(),
@@ -348,10 +348,10 @@ test('SC3: 阀门⑥只统计总 issue 交接，5 开、6 关', () => {
   const headSha = 'a'.repeat(40);
   const fixtures = {
     'api user': { login: 'PraiseZhu' },
-    'api repos/PraiseZhu/project-skills/issues/10/comments?per_page=100&page=1': [
+    'api repos/PraiseZhu/ai-workspace/issues/10/comments?per_page=100&page=1': [
       { id: 1, user: { login: 'PraiseZhu' }, body: '[批准执行] 交接验收 · 第 1 次\n详情' },
     ],
-    'api repos/PraiseZhu/project-skills/issues/11/comments?per_page=100&page=1': [
+    'api repos/PraiseZhu/ai-workspace/issues/11/comments?per_page=100&page=1': [
       { id: 1, user: { login: 'PraiseZhu' }, body: '[批准执行] 交接验收 · 第 1 次\n详情' },
       { id: 2, user: { login: 'praisebuild[bot]' }, body: '[BUILD] 总 issue 验收 · 第 1 次：通过' },
     ],
@@ -405,10 +405,10 @@ test('SC3: 阀门⑥只统计总 issue 交接，5 开、6 关', () => {
         charter: { acceptor_session: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb::00000000-0000-4000-8000-000000000001' },
       },
     ],
-    openRootRefs: ['PraiseZhu/project-skills#10', 'PraiseZhu/project-skills#11'],
+    openRootRefs: ['PraiseZhu/ai-workspace#10', 'PraiseZhu/ai-workspace#11'],
   });
   assert.equal(snap.ok, true);
-  assert.deepEqual(snap.pendingHandoffs, ['PraiseZhu/project-skills#10']);
+  assert.deepEqual(snap.pendingHandoffs, ['PraiseZhu/ai-workspace#10']);
   assert.deepEqual(snap.pendingPremergePrs, []);
   assert.equal(snap.count, 1);
 });
@@ -438,11 +438,11 @@ test('SC3: GitHub 剩余额度低于 20% 关、等于或高于 20% 开', () => {
 
 test('SC5: 全部已启用阀门在采集失败时一律按关处理并输出 <阀门>_unknown，未启用阀门不挡且标未启用', () => {
   const unknownCases = [
-    ['repo_merge_queue', checkRepoMergeQueueValve({ ok: false, repo: 'PraiseZhu/project-skills', error: 'e' })],
+    ['repo_merge_queue', checkRepoMergeQueueValve({ ok: false, repo: 'PraiseZhu/ai-workspace', error: 'e' })],
     ['praise_cloud_sessions', checkPraiseCloudSessionsValve({ ok: false, error: 'e' })],
     ['opus_quota', checkOpusQuotaValve({ ok: false, error: 'e' })],
     ['machine_headroom', checkMachineHeadroomValve({ ok: false, error: 'e' })],
-    ['code_overlap', checkCodeOverlapValve({ candidate: { ref: 'PraiseZhu/project-skills#1', repo: 'PraiseZhu/project-skills' }, depLookupFailed: true, depLookupError: 'e' })],
+    ['code_overlap', checkCodeOverlapValve({ candidate: { ref: 'PraiseZhu/ai-workspace#1', repo: 'PraiseZhu/ai-workspace' }, depLookupFailed: true, depLookupError: 'e' })],
     ['build_pending_accept', checkBuildPendingAcceptValve({ ok: false, error: 'e' })],
     ['github_rate_limit', checkGithubRateLimitValve({ ok: false, error: 'e' })],
   ];
@@ -661,8 +661,8 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     hot_files: [{ path: 'skills/approve-exec/SKILL.md', why: '热点文件' }],
   };
   const hotCandidate = {
-    ref: 'PraiseZhu/project-skills#187',
-    repo: 'PraiseZhu/project-skills',
+    ref: 'PraiseZhu/ai-workspace#187',
+    repo: 'PraiseZhu/ai-workspace',
     scopes: ['skills/approve-exec/SKILL.md'],
     dependencies: [],
   };
@@ -672,24 +672,24 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     candidate: hotCandidate,
     activeRoots: [
       {
-        ref: 'PraiseZhu/project-skills#174',
-        repo: 'PraiseZhu/project-skills',
+        ref: 'PraiseZhu/ai-workspace#174',
+        repo: 'PraiseZhu/ai-workspace',
         scopes: [],
         workStatus: { childCount: 6, openChildCount: 0, openPrCount: 0, mergedPrCount: 6, lookupFailed: false },
       },
       {
-        ref: 'PraiseZhu/project-skills#190',
-        repo: 'PraiseZhu/project-skills',
+        ref: 'PraiseZhu/ai-workspace#190',
+        repo: 'PraiseZhu/ai-workspace',
         scopes: [],
         workStatus: { childCount: 9, openChildCount: 0, openPrCount: 0, mergedPrCount: 9, lookupFailed: false },
       },
     ],
-    repoCardsByRepo: { 'PraiseZhu/project-skills': repoCard },
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(sc1.open, true);
   assert.deepEqual(
     sc1.metrics.skippedAcceptOnly.map((item) => item.ref),
-    ['PraiseZhu/project-skills#174', 'PraiseZhu/project-skills#190'],
+    ['PraiseZhu/ai-workspace#174', 'PraiseZhu/ai-workspace#190'],
   );
   for (const skipped of sc1.metrics.skippedAcceptOnly) {
     assert.ok(typeof skipped.reason === 'string' && skipped.reason.length > 0, '被跳过的总 issue 须带依据');
@@ -700,18 +700,18 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     candidate: hotCandidate,
     activeRoots: [
       {
-        ref: 'PraiseZhu/project-skills#174',
-        repo: 'PraiseZhu/project-skills',
+        ref: 'PraiseZhu/ai-workspace#174',
+        repo: 'PraiseZhu/ai-workspace',
         scopes: ['skills/build-accept/README.md'],
         workStatus: { childCount: 6, openChildCount: 1, openPrCount: null, mergedPrCount: null, lookupFailed: false },
       },
     ],
-    repoCardsByRepo: { 'PraiseZhu/project-skills': repoCard },
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(sc2OpenChild.open, false);
   assert.equal(
     sc2OpenChild.reason,
-    '与在推进的总 issue（PraiseZhu/project-skills#174）同仓且触碰仓库卡热点文件 skills/approve-exec/SKILL.md',
+    '与在推进的总 issue（PraiseZhu/ai-workspace#174）同仓且触碰仓库卡热点文件 skills/approve-exec/SKILL.md',
   );
 
   // SC2b: 子 issue 全关但还有 1 个开着的关联 PR → 照旧关，原因文字与现在一致
@@ -719,18 +719,18 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     candidate: hotCandidate,
     activeRoots: [
       {
-        ref: 'PraiseZhu/project-skills#190',
-        repo: 'PraiseZhu/project-skills',
+        ref: 'PraiseZhu/ai-workspace#190',
+        repo: 'PraiseZhu/ai-workspace',
         scopes: [],
         workStatus: { childCount: 9, openChildCount: 0, openPrCount: 1, mergedPrCount: 8, lookupFailed: false },
       },
     ],
-    repoCardsByRepo: { 'PraiseZhu/project-skills': repoCard },
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(sc2OpenPr.open, false);
   assert.equal(
     sc2OpenPr.reason,
-    '与在推进的总 issue（PraiseZhu/project-skills#190）同仓且触碰仓库卡热点文件 skills/approve-exec/SKILL.md',
+    '与在推进的总 issue（PraiseZhu/ai-workspace#190）同仓且触碰仓库卡热点文件 skills/approve-exec/SKILL.md',
   );
 
   // SC3a: 独立 issue 已有已合并关联 PR 且无开着关联 PR → 不算占用（放行热点文件）
@@ -738,17 +738,17 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     candidate: hotCandidate,
     activeRoots: [
       {
-        ref: 'PraiseZhu/project-skills#209',
-        repo: 'PraiseZhu/project-skills',
+        ref: 'PraiseZhu/ai-workspace#209',
+        repo: 'PraiseZhu/ai-workspace',
         scopes: ['skills/build-accept/scripts/dispatch.mjs'],
         workStatus: { childCount: 0, openChildCount: 0, openPrCount: 0, mergedPrCount: 1, lookupFailed: false },
       },
     ],
-    repoCardsByRepo: { 'PraiseZhu/project-skills': repoCard },
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(sc3Merged.open, true);
   assert.equal(sc3Merged.metrics.skippedAcceptOnly.length, 1);
-  assert.equal(sc3Merged.metrics.skippedAcceptOnly[0].ref, 'PraiseZhu/project-skills#209');
+  assert.equal(sc3Merged.metrics.skippedAcceptOnly[0].ref, 'PraiseZhu/ai-workspace#209');
   assert.match(sc3Merged.metrics.skippedAcceptOnly[0].reason, /已合并关联 PR/);
 
   // SC3b: 独立 issue 还没有任何 PR → 照旧算占用
@@ -756,13 +756,13 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     candidate: hotCandidate,
     activeRoots: [
       {
-        ref: 'PraiseZhu/project-skills#209',
-        repo: 'PraiseZhu/project-skills',
+        ref: 'PraiseZhu/ai-workspace#209',
+        repo: 'PraiseZhu/ai-workspace',
         scopes: ['skills/build-accept/scripts/dispatch.mjs'],
         workStatus: { childCount: 0, openChildCount: 0, openPrCount: 0, mergedPrCount: 0, lookupFailed: false },
       },
     ],
-    repoCardsByRepo: { 'PraiseZhu/project-skills': repoCard },
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(sc3NoPr.open, false);
   assert.match(sc3NoPr.reason, /热点文件/);
@@ -772,21 +772,21 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     candidate: hotCandidate,
     activeRoots: [
       {
-        ref: 'PraiseZhu/project-skills#209',
-        repo: 'PraiseZhu/project-skills',
+        ref: 'PraiseZhu/ai-workspace#209',
+        repo: 'PraiseZhu/ai-workspace',
         scopes: ['skills/build-accept/scripts/dispatch.mjs'],
         workStatus: { childCount: 0, openChildCount: 0, openPrCount: 1, mergedPrCount: 1, lookupFailed: false },
       },
     ],
-    repoCardsByRepo: { 'PraiseZhu/project-skills': repoCard },
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(sc3OpenPr.open, false);
   assert.match(sc3OpenPr.reason, /热点文件/);
 
   // SC5: 范围重叠那一支同样适用 — 只剩验收的独立 issue 正文范围与候选重叠时不挡；还在推进的照旧挡
   const scopeCandidate = {
-    ref: 'PraiseZhu/project-skills#210',
-    repo: 'PraiseZhu/project-skills',
+    ref: 'PraiseZhu/ai-workspace#210',
+    repo: 'PraiseZhu/ai-workspace',
     scopes: ['skills/build-accept/scripts/dispatch.mjs'],
     dependencies: [],
   };
@@ -794,28 +794,28 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     candidate: scopeCandidate,
     activeRoots: [
       {
-        ref: 'PraiseZhu/project-skills#209',
-        repo: 'PraiseZhu/project-skills',
+        ref: 'PraiseZhu/ai-workspace#209',
+        repo: 'PraiseZhu/ai-workspace',
         scopes: ['skills/build-accept/scripts/dispatch.mjs'],
         workStatus: { childCount: 0, openChildCount: 0, openPrCount: 0, mergedPrCount: 1, lookupFailed: false },
       },
     ],
-    repoCardsByRepo: { 'PraiseZhu/project-skills': repoCard },
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(sc5AcceptOnly.open, true);
-  assert.deepEqual(sc5AcceptOnly.metrics.skippedAcceptOnly.map((item) => item.ref), ['PraiseZhu/project-skills#209']);
+  assert.deepEqual(sc5AcceptOnly.metrics.skippedAcceptOnly.map((item) => item.ref), ['PraiseZhu/ai-workspace#209']);
 
   const sc5Active = checkCodeOverlapValve({
     candidate: scopeCandidate,
     activeRoots: [
       {
-        ref: 'PraiseZhu/project-skills#209',
-        repo: 'PraiseZhu/project-skills',
+        ref: 'PraiseZhu/ai-workspace#209',
+        repo: 'PraiseZhu/ai-workspace',
         scopes: ['skills/build-accept/scripts/dispatch.mjs'],
         workStatus: { childCount: 0, openChildCount: 0, openPrCount: 1, mergedPrCount: 0, lookupFailed: false },
       },
     ],
-    repoCardsByRepo: { 'PraiseZhu/project-skills': repoCard },
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(sc5Active.open, false);
   assert.match(sc5Active.reason, /范围重叠/);
@@ -825,13 +825,13 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     candidate: hotCandidate,
     activeRoots: [
       {
-        ref: 'PraiseZhu/project-skills#174',
-        repo: 'PraiseZhu/project-skills',
+        ref: 'PraiseZhu/ai-workspace#174',
+        repo: 'PraiseZhu/ai-workspace',
         scopes: [],
         workStatus: { childCount: 6, openChildCount: 0, openPrCount: null, mergedPrCount: null, lookupFailed: true, lookupError: 'simulated 502' },
       },
     ],
-    repoCardsByRepo: { 'PraiseZhu/project-skills': repoCard },
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(failedLookup.open, false);
   assert.match(failedLookup.reason, /热点文件/);

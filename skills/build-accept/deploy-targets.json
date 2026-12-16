@@ -60,17 +60,17 @@
       "autoDailyUpdate": false
     },
     {
-      "repo": "PraiseZhu/lethe",
+      "repo": "PraiseZhu/ai-workspace",
       "branch": "main",
       "host": "M4 PRO",
       "versionSource": {
         "type": "git-head",
-        "path": "~/AI-Agent/Claude/capabilities/source/tools/worktree-patrol"
+        "path": "~/AI-Agent/Claude/projects/Project ClaudeHome"
       },
       "paths": [
-        "scripts/**",
-        "config/**",
-        "package.json"
+        "tools/lethe/scripts/**",
+        "tools/lethe/config/**",
+        "tools/lethe/package.json"
       ],
       "excludePaths": [
         "**/*.md",
@@ -78,7 +78,7 @@
         "**/*.spec.*",
         "**/test/**"
       ],
-      "deployEntry": "M4 PRO ~/AI-Agent/Claude/capabilities/source/tools/worktree-patrol: git pull --ff-only origin main",
+      "deployEntry": "M4 PRO ~/AI-Agent/Claude/projects/Project ClaudeHome: node sync/sync-fleet.mjs（扫地僧 tools/lethe 随工作台仓五机同步更新，PraiseZhu/ai-workspace#241）",
       "autoDailyUpdate": false
     },
     {

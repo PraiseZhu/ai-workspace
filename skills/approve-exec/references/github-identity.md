@@ -24,7 +24,7 @@
 - `api user`、认证、仓库创建或删除、fork、secret、variable 和管理接口
 
 ```sh
-node skills/approve-exec/scripts/gh-route.mjs classify -- pr view 1 --repo PraiseZhu/project-skills
+node skills/approve-exec/scripts/gh-route.mjs classify -- pr view 1 --repo PraiseZhu/ai-workspace
 node skills/approve-exec/scripts/gh-route.mjs quota
 ```
 

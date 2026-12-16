@@ -11,7 +11,7 @@ export function ghAppCandidates(env = process.env) {
   return [
     join(home, '.claude', 'skills', 'approve-exec', 'scripts', 'bin', 'gh-app'),
     join(home, '.agents', 'skills', 'approve-exec', 'scripts', 'bin', 'gh-app'),
-    join(home, 'AI-Agent', 'Claude', 'projects', 'Project Skills', 'skills', 'approve-exec', 'scripts', 'bin', 'gh-app'),
+    join(home, 'AI-Agent', 'Claude', 'projects', 'Project ClaudeHome', 'skills', 'approve-exec', 'scripts', 'bin', 'gh-app'),
   ];
 }
 

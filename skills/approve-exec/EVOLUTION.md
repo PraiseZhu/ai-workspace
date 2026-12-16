@@ -74,8 +74,8 @@
 - `child-scope-misses-necessary-files` 子 issue 范围清单反复漏列必要文件，每个 PR 验收都要 lead 补范围 — status: landed，#106：范围三档 + 仓库卡 always_allowed/hot_files；开 issue 时预查范围属于 open-issue，留到下一期
 - `post-ready-fix-breaks-child-sc` 转正式后盯梢的修复可能破坏子 issue 验收项，lead 没有合并前复核 — status: landed，#104：对账器发现判通过后代码变了就产生 recheck；recheck 检查存量测试有没有被删行
 - `routing-entry-without-device` routing.json 的 Worker 条目没写运行位置，派工方换了电脑就派不出去 — status: landed，model-route 2026-11-15：每条 Worker 与 session 条目必须有 agent_device_id，set 必须带 --device；routing.json 已全部补齐
-- `post-ready-fix-loses-owner-context` 转正式后换会话修复会丢失原 PR 的设计取舍 — status: adopted，PraiseZhu/project-skills#40：Mivo 显式保留 watcher；后续切换由 PraiseZhu/project-skills#41 执行。
-- `mivo-post-ready-handoff-cutover` Mivo 技能侧切换必须与停用老盯梢配合 — status: adopted，PraiseZhu/project-skills#41：转正式后保留不合并，待用户点名切换 Mivo 并暂停老盯梢定时任务后再合入；合并职责不变。
+- `post-ready-fix-loses-owner-context` 转正式后换会话修复会丢失原 PR 的设计取舍 — status: adopted，原技能仓 #40：Mivo 显式保留 watcher；后续切换由 原技能仓 #41 执行。
+- `mivo-post-ready-handoff-cutover` Mivo 技能侧切换必须与停用老盯梢配合 — status: adopted，原技能仓 #41：转正式后保留不合并，待用户点名切换 Mivo 并暂停老盯梢定时任务后再合入；合并职责不变。
 
 ## 已否决的提案(留档防止重复提出)
 

@@ -1,6 +1,6 @@
 # issue-assess 工程约定
 
-本技能位于唯一技能总仓 Project Skills（`PraiseZhu/project-skills`）下的 `skills/issue-assess/`，改动统一在总仓开分支提 PR。
+本技能位于工作台仓 Project ClaudeHome（`PraiseZhu/ai-workspace`）下的 `skills/issue-assess/`，改动统一在该仓开分支提 PR。
 
 - 入口是 SKILL.md，触发短语为“issue 评估”。行为契约见 references/assessment-contract.md。
 - 只用 Node 内置模块；验证运行 npm test。修改技能后另做独立真实 issue 回放，明确它不是产品运行验证。

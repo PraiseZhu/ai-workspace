@@ -12,7 +12,7 @@ project: global
 
 一键同步本机所有 `~/AI-Agent/Claude/projects/Project*/` 中 **origin 是 github.com** 的项目本地 `main` 追上远端（日常自动同步已由 `m4-pro` 上的 Cindy 伙伴「工作台同步管家」每日 06:30 / 18:30 自动完成；本 skill 供本机手动即刻拉齐使用）。
 
-> 说明：习惯配置总仓 `Project ClaudeHome`（`PraiseZhu/ai-workspace`）与技能总仓 `Project Skills`（`PraiseZhu/project-skills`）均为标准 GitHub 仓，随本流程一并快进拉齐。
+> 说明：习惯配置与技能总仓 `Project ClaudeHome`（`PraiseZhu/ai-workspace`）是标准 GitHub 仓，随本流程一并快进拉齐。
 
 ## 触发条件
 

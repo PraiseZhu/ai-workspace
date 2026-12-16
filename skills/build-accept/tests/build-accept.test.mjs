@@ -171,7 +171,7 @@ test('SC1 开工参数精确匹配三行消息和 lead 标题，缺任一输入�
   }
 });
 
-// PraiseZhu/project-skills#102：M3 MAX 不支持跨电脑新建带路由时，BUILD 改在本机新建
+// PraiseZhu/ai-workspace#102：M3 MAX 不支持跨电脑新建带路由时，BUILD 改在本机新建
 test('开工参数 --device local 时不带 device，保留标题、路由和消息；其他非法值仍退出 2', () => {
   const local = startRequest({ root, device: 'local', acceptor: address, userWords: words, rootTitle: title, now });
   assert.deepEqual(Object.keys(local), ['title', 'model_group', 'message', 'pin_action']);
@@ -965,11 +965,11 @@ test('#122 SC2 inspectPr 只读收集子 PR 事实：章程、归属、lead 判�
     assert.equal(outNonBuild.premerge_scope.kind, repo === 'otherorg/app' ? 'other_owner' : 'excluded', repo);
   }
   const personal = prFixture({
-    repo: 'PraiseZhu/project-skills',
-    prBody: '任务 issue：PraiseZhu/project-skills#11',
+    repo: 'PraiseZhu/ai-workspace',
+    prBody: '任务 issue：PraiseZhu/ai-workspace#11',
     checkRuns: [{ id: 1, name: 'ci', status: 'completed', conclusion: 'success', head_sha: head, app: { id: 15368 } }],
   });
-  const personalOut = inspectPr(personal.gh, 'PraiseZhu/project-skills#10', 'PraiseZhu/project-skills#12');
+  const personalOut = inspectPr(personal.gh, 'PraiseZhu/ai-workspace#10', 'PraiseZhu/ai-workspace#12');
   assert.equal(personalOut.premerge_scope.eligible, false);
   assert.equal(personalOut.premerge_scope.kind, 'praisezhu_charter');
 });
@@ -1014,7 +1014,7 @@ test('#122 SC2/SC3 CLI --pr 参数互斥与空值拒绝，SKILL.md 与 README.md
 
 test('#126 SC1 lead 自动置顶、换 lead 先取消旧置顶、关总 issue 输出 lead_cleanup（先取消置顶再归档）且文档同步', () => {
   const oldLead = `${'d'.repeat(64)}::lead-old-1`;
-  const projectPath = '/repos/project-skills';
+  const projectPath = '/repos/ai-workspace';
 
   // startRequest 带 --project 与 --replace-lead 时输出 project_path 和 pin_action.unpin_previous_lead
   const replaced = startRequest({
@@ -1845,8 +1845,8 @@ test('#156 SC4/SC6 inspectPr 支持独立 issue 根、BUILD 开出的 run 不按
   }
 
   const direct = inspectPr(
-    standalonePrGh({ repo: 'PraiseZhu/project-skills', charterExtra: { mode: 'direct' }, directCheck: true }),
-    'PraiseZhu/project-skills#156', 'PraiseZhu/project-skills#157',
+    standalonePrGh({ repo: 'PraiseZhu/ai-workspace', charterExtra: { mode: 'direct' }, directCheck: true }),
+    'PraiseZhu/ai-workspace#156', 'PraiseZhu/ai-workspace#157',
   );
   assert.equal(direct.lead_verdict.matches_current_head, true);
   assert.equal(direct.self_check.present, true);
@@ -1865,17 +1865,17 @@ test('#156 SC4/SC6 inspectPr 支持独立 issue 根、BUILD 开出的 run 不按
 
   // 2) PraiseZhu 仓独立 issue：章程不允许自动合并（auto_request=false 或 base 不在 merge.bases）时也进 BUILD 合并前验收
   const pzManual = inspectPr(
-    standalonePrGh({ repo: 'PraiseZhu/project-skills', charterExtra: { merge: { auto_request: false, bases: ['main'] } } }),
-    'PraiseZhu/project-skills#156',
-    'PraiseZhu/project-skills#157',
+    standalonePrGh({ repo: 'PraiseZhu/ai-workspace', charterExtra: { merge: { auto_request: false, bases: ['main'] } } }),
+    'PraiseZhu/ai-workspace#156',
+    'PraiseZhu/ai-workspace#157',
   );
   assert.equal(pzManual.belongs_to_root, true);
   assert.equal(pzManual.premerge_scope.eligible, true);
 
   const pzOtherBase = inspectPr(
-    standalonePrGh({ repo: 'PraiseZhu/project-skills', prBase: 'release' }),
-    'PraiseZhu/project-skills#156',
-    'PraiseZhu/project-skills#157',
+    standalonePrGh({ repo: 'PraiseZhu/ai-workspace', prBase: 'release' }),
+    'PraiseZhu/ai-workspace#156',
+    'PraiseZhu/ai-workspace#157',
   );
   assert.equal(pzOtherBase.belongs_to_root, true);
   assert.equal(pzOtherBase.premerge_scope.eligible, true);
@@ -1917,7 +1917,7 @@ test('#156 SC4/SC6 inspectPr 支持独立 issue 根、BUILD 开出的 run 不按
 });
 
 test('#156 SC4b accept.mjs 验收模式接受 BUILD 开出的独立 issue：收集事实、--apply 关闭并输出 lead_cleanup', async (t) => {
-  const repo = 'PraiseZhu/project-skills';
+  const repo = 'PraiseZhu/ai-workspace';
   const ref = `${repo}#154`;
   const prHead = 'd'.repeat(40);
   const prRef = `${repo}#155`;
@@ -2120,7 +2120,7 @@ test('#156 SC4b accept.mjs 验收模式接受 BUILD 开出的独立 issue：收�
   assert.throws(() => inspect(nonBuild.gh, ref), /需要是 \[总\] issue/);
 
   const childIssue = standaloneAcceptFixture({
-    issueBody: '> 总 issue：PraiseZhu/project-skills#10\n\n## 验收标准\n- [ ] SC1。验证：unit\n',
+    issueBody: '> 总 issue：PraiseZhu/ai-workspace#10\n\n## 验收标准\n- [ ] SC1。验证：unit\n',
   });
   assert.throws(() => inspect(childIssue.gh, ref), /需要是 \[总\] issue/);
 
@@ -2414,21 +2414,21 @@ test('#156 SC4b accept.mjs 验收模式接受 BUILD 开出的独立 issue：收�
           { id: 'SC2', result: '通过', evidence: 'CI green' },
         ],
       }, [prRef]), unlinkedCase.writer),
-      /发现漏挂的开着子 issue：PraiseZhu\/project-skills#161/,
+      /发现漏挂的开着子 issue：PraiseZhu\/ai-workspace#161/,
     );
     assert.equal(unlinkedCase.writes.length, 0, '存在漏挂子 issue 时 apply 不得写入 GitHub');
   });
 });
 
 test('#229 SC5 accept.mjs 输出里样式或交互档子 issue 带 ui_mockup，不涉及档不带且 revision 不变', () => {
-  const repo = 'PraiseZhu/project-skills';
+  const repo = 'PraiseZhu/ai-workspace';
   const rootRef = `${repo}#227`;
   const styleChildBody = [
     '## 界面与交互预期',
     '样式',
     '',
     '## 界面稿',
-    '当前版本：v1 · https://demo.example.invalid/#/PraiseZhu/project-skills/issue-228/v1',
+    '当前版本：v1 · https://demo.example.invalid/#/PraiseZhu/ai-workspace/issue-228/v1',
     '请确认：',
     '- 配色对比度',
   ].join('\n');
@@ -2437,7 +2437,7 @@ test('#229 SC5 accept.mjs 输出里样式或交互档子 issue 带 ui_mockup，�
     '交互',
     '',
     '## 界面稿',
-    '当前版本：v2 · https://demo.example.invalid/#/PraiseZhu/project-skills/issue-229/v2',
+    '当前版本：v2 · https://demo.example.invalid/#/PraiseZhu/ai-workspace/issue-229/v2',
     '请确认：',
     '- 弹窗打开和关闭流程',
   ].join('\n');
@@ -2545,12 +2545,12 @@ test('#229 SC5 accept.mjs 输出里样式或交互档子 issue 带 ui_mockup，�
 
   assert.deepEqual(byRef.get(`${repo}#228`).ui_mockup, {
     version: 1,
-    url: 'https://demo.example.invalid/#/PraiseZhu/project-skills/issue-228/v1',
+    url: 'https://demo.example.invalid/#/PraiseZhu/ai-workspace/issue-228/v1',
     confirm_comment: `https://github.com/${repo}/issues/228#issuecomment-11`,
   });
   assert.deepEqual(byRef.get(`${repo}#229`).ui_mockup, {
     version: 2,
-    url: 'https://demo.example.invalid/#/PraiseZhu/project-skills/issue-229/v2',
+    url: 'https://demo.example.invalid/#/PraiseZhu/ai-workspace/issue-229/v2',
     confirm_comment: `https://github.com/${repo}/issues/229#issuecomment-22`,
   });
   assert.equal(Object.hasOwn(byRef.get(`${repo}#230`), 'ui_mockup'), false, '不涉及档子 issue 不带 ui_mockup');
