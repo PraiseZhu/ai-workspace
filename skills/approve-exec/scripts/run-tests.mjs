@@ -37,6 +37,7 @@ export const TEST_FILES = [
   'recheck.test.mjs',
   'reconcile.test.mjs',
   'render-acceptance-handoff.test.mjs',
+  'replay-2089.test.mjs',
   'replay-capture.test.mjs',
   'repo-card.test.mjs',
   'run-tests.test.mjs',

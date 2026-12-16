@@ -96,7 +96,8 @@ def check(root, md_prefixes=None):
             if path.count('/') != 2:
                 continue
             skill_dir = os.path.dirname(path)
-            text = open(os.path.join(root, path), encoding='utf-8').read()
+            with open(os.path.join(root, path), encoding='utf-8') as fh:
+                text = fh.read()
             try:
                 fm = parse_frontmatter(text)
             except FrontmatterError as exc:

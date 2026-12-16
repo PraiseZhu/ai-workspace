@@ -575,7 +575,15 @@ test('工具函数：glob、PR 号提取、CLI 参数解析', () => {
 });
 
 test('SC3/SC5：deploy-targets.json 结构合法且覆盖盘点必查仓；SKILL.md 包含「收到部署漂移提醒」一节与 --cindy-script 调用说明', () => {
-  const { targets } = loadTargetsConfig(DEFAULT_TARGETS_PATH);
+  const prevLv = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = join(tmpdir(), 'deploy-drift-nonexistent-local-values.json');
+  let targets;
+  try {
+    ({ targets } = loadTargetsConfig(DEFAULT_TARGETS_PATH));
+  } finally {
+    if (prevLv === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLv;
+  }
   const repos = new Set(targets.map((t) => t.repo));
   const required = [
     'PraiseZhu/praise-merge',
@@ -680,6 +688,50 @@ test('经软链调用 deploy-drift.mjs（如 ~/.claude/skills/...）正常进入
     assert.equal(parsed.dryRun, true);
     assert.deepEqual(parsed.targets, []);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#240 SC7：缺 local-values.json 时拦截占位 URL 不调 fetchFn；配置后相对路径也替换并校验 vault_deploy_target', async () => {
+  const dir = makeTempDir('deploy-drift-sc7-');
+  const prevLv = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  try {
+    process.env.AI_WORKSPACE_LOCAL_VALUES = join(dir, 'missing.json');
+    const { targets } = loadTargetsConfig(DEFAULT_TARGETS_PATH);
+    const prDemos = targets.find((t) => t.repo === 'PraiseZhu/pr-demos');
+    assert.ok(prDemos.versionSource.url.includes('<demo-site-host>'));
+    let fetchCalled = 0;
+    const res = await readLiveVersion(prDemos, {
+      fetchFn: async () => { fetchCalled += 1; return { ok: true, json: async () => ({ sha: 'a'.repeat(40) }) }; },
+    });
+    assert.equal(res.ok, false);
+    assert.match(res.error, /demo_site_host.*local-values\.json/);
+    assert.equal(fetchCalled, 0, '未配置 demo_site_host 时绝不能对占位 URL 发起 fetch');
+
+    const lvPath = join(dir, 'local-values.json');
+    writeFileSync(lvPath, JSON.stringify({
+      internal_hosts: { demo_site_host: 'demo.example.invalid' },
+      secret_names: {
+        vault_deploy_target: {
+          repo: 'PraiseZhu/example-vault',
+          paths: ['scripts/'],
+          deployEntry: 'echo ok',
+          versionSource: { type: 'http-json', url: 'https://demo.example.invalid/v.json' },
+        },
+      },
+    }));
+    process.env.AI_WORKSPACE_LOCAL_VALUES = lvPath;
+    const relTargets = loadTargetsConfig('skills/build-accept/deploy-targets.json').targets;
+    assert.equal(relTargets.find((t) => t.repo === 'PraiseZhu/pr-demos').versionSource.url, 'https://demo.example.invalid/version.json');
+    assert.ok(relTargets.some((t) => t.repo === 'PraiseZhu/example-vault'));
+
+    writeFileSync(lvPath, JSON.stringify({
+      secret_names: { vault_deploy_target: { repo: 'bad-repo-format' } },
+    }));
+    assert.throws(() => loadTargetsConfig(DEFAULT_TARGETS_PATH), /无效的 repo/);
+  } finally {
+    if (prevLv === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLv;
     rmSync(dir, { recursive: true, force: true });
   }
 });

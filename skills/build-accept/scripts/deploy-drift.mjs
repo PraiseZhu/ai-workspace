@@ -25,7 +25,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
@@ -170,7 +170,18 @@ export function loadTargetsConfig(filePath = DEFAULT_TARGETS_PATH) {
     throw new Error(`无效的部署目标清单：${filePath}`);
   }
   const defaults = raw.defaults && typeof raw.defaults === 'object' ? raw.defaults : {};
-  for (const t of raw.targets) {
+  const lv = loadLocalValues();
+  const demoHost = String(lv.internal_hosts?.demo_site_host ?? '').trim();
+  let targets = raw.targets.map((t) => (
+    demoHost && t?.versionSource?.type === 'http-json' && typeof t.versionSource.url === 'string' && t.versionSource.url.includes('<demo-site-host>')
+      ? { ...t, versionSource: { ...t.versionSource, url: t.versionSource.url.replace('<demo-site-host>', demoHost) } }
+      : t
+  ));
+  if (resolve(filePath) === resolve(DEFAULT_TARGETS_PATH)) {
+    const vaultTarget = lv.secret_names?.vault_deploy_target;
+    if (vaultTarget && typeof vaultTarget === 'object') targets = [...targets, vaultTarget];
+  }
+  for (const t of targets) {
     if (!t || typeof t !== 'object') throw new Error('清单项必须为对象');
     if (typeof t.repo !== 'string' || !/^[^/\s]+\/[^/\s]+$/.test(t.repo)) {
       throw new Error(`无效的 repo：${t.repo}`);
@@ -184,20 +195,6 @@ export function loadTargetsConfig(filePath = DEFAULT_TARGETS_PATH) {
     if (typeof t.deployEntry !== 'string' || !t.deployEntry.trim()) {
       throw new Error(`${t.repo} 缺少 deployEntry`);
     }
-  }
-  let targets = raw.targets;
-  if (filePath === DEFAULT_TARGETS_PATH) {
-    const lv = loadLocalValues();
-    const demoHost = String(lv.internal_hosts?.demo_site_host ?? '').trim();
-    if (demoHost) {
-      targets = targets.map((t) => (
-        t.versionSource?.type === 'http-json' && typeof t.versionSource.url === 'string' && t.versionSource.url.includes('<demo-site-host>')
-          ? { ...t, versionSource: { ...t.versionSource, url: t.versionSource.url.replace('<demo-site-host>', demoHost) } }
-          : t
-      ));
-    }
-    const vaultTarget = lv.secret_names?.vault_deploy_target;
-    if (vaultTarget && typeof vaultTarget === 'object') targets = [...targets, vaultTarget];
   }
   return { defaults, targets };
 }
@@ -332,6 +329,9 @@ export async function readLiveVersion(target, {
     }
 
     if (src.type === 'http-json') {
+      if (typeof src.url !== 'string' || !src.url.trim() || /<[^>]+>/.test(src.url)) {
+        return { ok: false, error: '未配置本机 internal_hosts.demo_site_host（~/.config/ai-workspace/local-values.json），跳过占位 URL 请求' };
+      }
       if (typeof fetchFn !== 'function') {
         return { ok: false, error: '当前运行环境缺少 fetch' };
       }

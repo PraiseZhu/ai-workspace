@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -2227,4 +2228,47 @@ test('#242 SC1: P3 独立 issue 与总 issue 进候选且排在 P0–P2 之后�
     ],
   );
   assert.ok(openPlan.toDispatch[3].message.includes('（2026-12-15 用户追加：P3 以后也自动开工）'));
+});
+
+test('#240 SC7：dispatch-run.py 缺 local-values.json 时拒绝缺 BUILD 会话 ID，且绝不把空 device_id 发给 RPC', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dispatch-run-sc7-'));
+  try {
+    const pyScript = [
+      'import importlib.util, sys',
+      'spec = importlib.util.spec_from_file_location("dispatch_run", sys.argv[1])',
+      'mod = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(mod)',
+      'calls = []',
+      'class FakeClient:',
+      '    def call(self, method, params=None):',
+      '        calls.append((method, params))',
+      '        if method == "host.capabilities": return {"granted": ["usage.read", "sessions.dispatch"]}',
+      '        return {"ok": True}',
+      'c = FakeClient()',
+      'quota = mod.fetch_opus_quota_snapshot(c, {"usage.read"}, "")',
+      'assert quota and quota["ok"] is False and "device_ids" in quota["error"], quota',
+      'assert len(calls) == 0, f"should not call RPC with empty device_id, got {calls}"',
+      'try:',
+      '    mod.run_once(client=c, dry_run=False, target_session_id="", opus_device_id="")',
+      '    raise SystemExit("expected DispatchRunError")',
+      'except mod.DispatchRunError as e:',
+      '    assert "local-values.json" in str(e), str(e)',
+      'print("SC7_DISPATCH_OK")',
+    ].join('\n');
+    const dispatchRunPy = fileURLToPath(new URL('../scripts/dispatch-run.py', import.meta.url));
+    const proc = spawnSync('python3', ['-c', pyScript, dispatchRunPy], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: dir,
+        AI_WORKSPACE_LOCAL_VALUES: join(dir, 'missing.json'),
+        BUILD_ACCEPT_TARGET_SESSION_ID: '',
+        BUILD_ACCEPT_OPUS_DEVICE_ID: '',
+      },
+    });
+    assert.equal(proc.status, 0, proc.stderr + proc.stdout);
+    assert.match(proc.stdout, /SC7_DISPATCH_OK/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

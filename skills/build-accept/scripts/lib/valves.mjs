@@ -20,10 +20,19 @@ function loadLocalValues() {
   } catch {}
   return {};
 }
-const _localDevices = loadLocalValues().device_ids ?? {};
-export const M3_MAX_DEVICE_ID = String(process.env.BUILD_ACCEPT_M3_MAX_DEVICE_ID || _localDevices.m3max || '').trim();
-export const M4_PRO_DEVICE_ID = String(process.env.BUILD_ACCEPT_M4_PRO_DEVICE_ID || _localDevices.m4pro || '').trim();
-export const GOOGLE_CLOUD_DEVICE_ID = String(process.env.BUILD_ACCEPT_GOOGLE_CLOUD_DEVICE_ID || _localDevices.google_cloud || '').trim();
+function resolveDeviceId(envKey, localKeys, fallback = '') {
+  const fromEnv = String(process.env[envKey] || '').trim();
+  if (fromEnv) return fromEnv;
+  const devs = loadLocalValues().device_ids ?? {};
+  for (const k of localKeys) {
+    const v = String(devs[k] || '').trim();
+    if (v) return v;
+  }
+  return String(fallback || '').trim();
+}
+export const M3_MAX_DEVICE_ID = resolveDeviceId('BUILD_ACCEPT_M3_MAX_DEVICE_ID', ['m3max', 'm3-max']);
+export const M4_PRO_DEVICE_ID = resolveDeviceId('BUILD_ACCEPT_M4_PRO_DEVICE_ID', ['m4-pro', 'm4pro']);
+export const GOOGLE_CLOUD_DEVICE_ID = resolveDeviceId('BUILD_ACCEPT_GOOGLE_CLOUD_DEVICE_ID', ['google-cloud', 'google_cloud']);
 
 // 保留只读报告 API，实际阀门计数不再使用子 PR 预审状态。
 export function isPreMergeEligible(repo, number, pr = {}, charter = null) {
@@ -395,6 +404,8 @@ export function checkMachineHeadroomValve(
   };
 
   if (m3.ok && m3.freeMemPercent >= thresholds.m3maxMinFreeMemPercent && m3.load1m <= thresholds.m3maxMaxLoad1m) {
+    const m3Device = resolveDeviceId('BUILD_ACCEPT_M3_MAX_DEVICE_ID', ['m3max', 'm3-max'], M3_MAX_DEVICE_ID) || null;
+    const missingHint = m3Device ? '' : '（缺少本机 device_ids.m3max 配置）';
     return {
       id,
       name,
@@ -402,10 +413,10 @@ export function checkMachineHeadroomValve(
       enabled: true,
       open: true,
       unknown: false,
-      device: String(process.env.BUILD_ACCEPT_M3_MAX_DEVICE_ID || M3_MAX_DEVICE_ID).trim(),
+      device: m3Device,
       host: 'm3max',
       machine: 'M3 MAX',
-      reason: `M3 MAX 有余量（可用内存 ${m3.freeMemPercent}% ≥ ${thresholds.m3maxMinFreeMemPercent}%，1 分钟负载 ${m3.load1m} ≤ ${thresholds.m3maxMaxLoad1m}）`,
+      reason: `M3 MAX 有余量（可用内存 ${m3.freeMemPercent}% ≥ ${thresholds.m3maxMinFreeMemPercent}%，1 分钟负载 ${m3.load1m} ≤ ${thresholds.m3maxMaxLoad1m}）${missingHint}`,
       metrics,
     };
   }
@@ -414,6 +425,8 @@ export function checkMachineHeadroomValve(
     const m3Summary = m3.ok
       ? `可用内存 ${m3.freeMemPercent}%、1 分钟负载 ${m3.load1m}`
       : `采集失败（${m3.error}）`;
+    const m4Device = resolveDeviceId('BUILD_ACCEPT_M4_PRO_DEVICE_ID', ['m4-pro', 'm4pro'], M4_PRO_DEVICE_ID) || null;
+    const missingHint = m4Device ? '' : '（缺少本机 device_ids.m4-pro 配置）';
     return {
       id,
       name,
@@ -421,10 +434,10 @@ export function checkMachineHeadroomValve(
       enabled: true,
       open: true,
       unknown: false,
-      device: String(process.env.BUILD_ACCEPT_M4_PRO_DEVICE_ID || M4_PRO_DEVICE_ID).trim(),
+      device: m4Device,
       host: 'm4-pro',
       machine: 'M4 PRO',
-      reason: `M3 MAX 不满足（${m3Summary}），分流 M4 PRO（可用内存 ${m4.freeMemPercent}% ≥ ${thresholds.m4proMinFreeMemPercent}%）`,
+      reason: `M3 MAX 不满足（${m3Summary}），分流 M4 PRO（可用内存 ${m4.freeMemPercent}% ≥ ${thresholds.m4proMinFreeMemPercent}%）${missingHint}`,
       metrics,
     };
   }

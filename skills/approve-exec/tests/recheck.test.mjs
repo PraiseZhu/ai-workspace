@@ -1,5 +1,5 @@
 // check-pr.mjs --stage recheck：判通过后代码变了，只查新增改动（PraiseZhu/approve-exec#104 SC5、SC6）。
-// 场景取自 xindong/mivo-canvas-plugin PR 2204：判通过的版本是合成基线提交，之后盯梢的新提交改了一行存量测试，
+// 场景取自 xindong/mivo-canvas-plugin PR 2204：判通过的版本是 1000000000000000000000000000000000000036…，之后盯梢的提交 1000000000000000000000000000000000000038 改了一行存量测试，
 // 违反子 issue「存量测试只增不改」，当时没人复核（evolution/ledger.json 的 post-ready-fix-breaks-child-sc）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,10 +8,10 @@ import { readFileSync } from 'node:fs';
 import { REPO, childBody, ghFrom, issue, parentFixture } from './fixtures/issues/build.mjs';
 
 const A = `${REPO}#11`;
-const ACCEPTED = 'a'.repeat(40);
+const ACCEPTED = '1000000000000000000000000000000000000036';
 // PR 2204 里盯梢改存量测试的那个真实提交（回放数据里有它，排在判通过的版本之后）。回放数据是瘦身版、不带文件名，
 // 所以改动文件清单是手写的，文件名用合成的（本仓公开，不带出来源仓的真实路径），保留「存量测试被删 1 行」这个情形。
-const NOW_HEAD = 'b'.repeat(40);
+const NOW_HEAD = '1000000000000000000000000000000000000038';
 const SCOPE = ['- `src/canvas/**`：边界逻辑', '- `src/canvas/**/*.test.ts`：相关测试'];
 
 function setup({ head = NOW_HEAD, compare, baseCompare, ci = [{ name: 'test', bucket: 'pass' }] } = {}) {
@@ -68,8 +68,8 @@ test('recheck 不带 --accepted-head 直接报错', () => {
   assert.throws(() => checkPr({ ...setup({ compare: { status: 'ahead', files: [] } }), ref: A, pr: 5, stage: 'recheck' }), /--accepted-head/);
 });
 
-test('合成回放夹具：PR 2204 的提交列表里 NOW_HEAD 排在判通过的 ACCEPTED 之后', () => {
-  const data = { prs: [{ number: 2204, commits: [{ sha: ACCEPTED }, { sha: NOW_HEAD }] }] };
+test('场景里的两个版本来自编造回放：PR 2204 的提交列表里 1000000000000000000000000000000000000038 排在判通过的 1000000000000000000000000000000000000036 之后', () => {
+  const data = JSON.parse(readFileSync(new URL('./fixtures/replay/xindong__mivo-canvas-plugin__2089.json', import.meta.url), 'utf8'));
   const shas = data.prs.find((p) => p.number === 2204).commits.map((c) => c.sha);
   assert.ok(shas.indexOf(ACCEPTED) >= 0 && shas.indexOf(NOW_HEAD) > shas.indexOf(ACCEPTED));
 });

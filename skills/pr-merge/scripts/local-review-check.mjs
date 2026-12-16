@@ -112,18 +112,27 @@ async function github(fetcher, method, path, token, body) {
 }
 
 async function appToken(fetcher, env, repo) {
-  for (const name of [APP_ID_ENV, APP_KEY_ENV]) {
-    if (!env[name]?.trim()) throw new Error(`缺少环境变量 ${name}`)
+  const prefix = appDefinition(GH_APP)?.envPrefix ?? 'EXAMPLE_APP_WATCH'
+  const idEnv = `${prefix}_APP_ID`
+  const keyEnv = `${prefix}_APP_KEY`
+  const isPlaceholder = !prefix || /<[^>]+>/.test(prefix) || prefix.startsWith('EXAMPLE_APP_')
+  for (const name of [idEnv, keyEnv]) {
+    if (!env[name]?.trim()) {
+      if (isPlaceholder) {
+        throw new Error('未配置 PraiseWatch 凭证键名前缀（请在本机 ~/.config/ai-workspace/local-values.json 的 secret_names.github_app_prefix_praisewatch 中设置）')
+      }
+      throw new Error(`缺少环境变量 ${name}`)
+    }
   }
-  if (env[APP_ID_ENV] !== String(APP_ID)) throw new Error(`${APP_ID_ENV} 必须是 PraiseWatch App ID ${APP_ID}`)
+  if (env[idEnv] !== String(APP_ID)) throw new Error(`${idEnv} 必须是 PraiseWatch App ID ${APP_ID}`)
   const now = Math.floor(Date.now() / 1000)
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
   const payload = `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode({ iat: now - 60, exp: now + 540, iss: APP_ID })}`
   let jwt
   try {
-    jwt = `${payload}.${sign('RSA-SHA256', Buffer.from(payload), env[APP_KEY_ENV]).toString('base64url')}`
+    jwt = `${payload}.${sign('RSA-SHA256', Buffer.from(payload), env[keyEnv]).toString('base64url')}`
   } catch {
-    throw new Error(`${APP_KEY_ENV} 无法签发 GitHub App JWT`)
+    throw new Error(`${keyEnv} 无法签发 GitHub App JWT`)
   }
   const installation = await github(fetcher, 'GET', `/repos/${repo}/installation`, jwt)
   if (!Number.isSafeInteger(installation?.id) || installation.id <= 0) {

@@ -8,66 +8,25 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { REPLAY_SCHEMA, capture, checkDir, toFileName, toSafeText } from '../scripts/replay-capture.mjs';
 
+const DIR = fileURLToPath(new URL('./fixtures/replay/', import.meta.url));
 const CLI = fileURLToPath(new URL('../scripts/replay-capture.mjs', import.meta.url));
-const M = 'acme/app';
-const SYNTH_SHA = 'a'.repeat(40);
-const SYNTH_2089 = {
-  schema: REPLAY_SCHEMA,
-  slim: true,
-  captured_at: '2026-11-11T16:00:00Z',
-  root: { ref: `${M}#2089`, title: '', body: '', state: 'closed', comments: [] },
-  children: [{ ref: `${M}#2092`, title: '', body: '', state: 'closed', comments: [] }],
-  prs: [
-    {
-      number: 2141, task_ref: `${M}#2092`, title: '', state: 'closed', draft: false, base: 'integration/sample-s1',
-      head: SYNTH_SHA, created_at: '2026-11-11T08:00:00Z', merged_at: '2026-11-11T15:00:00Z',
-      events: [
-        { event: 'ready_for_review', at: '2026-11-11T09:02:00Z' },
-        { event: 'labeled', at: '2026-11-11T10:00:00Z', label: 'review:merge-ready' },
-        { event: 'labeled', at: '2026-11-11T12:00:00Z', label: 'review:merge-ready' },
-      ],
-      commits: [{ sha: SYNTH_SHA, at: '2026-11-11T08:30:00Z', merge: false }],
-      reviews: [],
-    },
-    ...[2142, 2184, 2204, 2246].map((n) => ({
-      number: n, task_ref: `${M}#${n}`, title: '', state: 'closed', draft: false, base: 'main',
-      head: SYNTH_SHA, created_at: '2026-11-11T08:00:00Z', merged_at: '2026-11-11T15:00:00Z', events: [], commits: [], reviews: [],
-    })),
-  ],
-};
-const SYNTH_2214 = {
-  schema: REPLAY_SCHEMA,
-  slim: true,
-  captured_at: '2026-11-12T16:00:00Z',
-  root: { ref: `${M}#2214`, title: '', body: '', state: 'closed', comments: [] },
-  children: [],
-  prs: [2224, 2225, 2226, 2227, 2228, 2229, 2230].map((n) => ({
-    number: n, task_ref: `${M}#${n}`, title: '', state: 'closed', draft: false, base: 'main',
-    head: SYNTH_SHA, created_at: '2026-11-12T08:00:00Z', merged_at: '2026-11-12T12:00:00Z', events: [], commits: [], reviews: [],
-  })),
-};
-const load = (n) => (n === 2089 ? SYNTH_2089 : SYNTH_2214);
-function makeSynthReplayDir() {
-  const d = mkdtempSync(join(tmpdir(), 'replay-synth-'));
-  writeFileSync(join(d, 'acme__app__2089.json'), JSON.stringify(SYNTH_2089));
-  writeFileSync(join(d, 'acme__app__2214.json'), JSON.stringify(SYNTH_2214));
-  return d;
-}
+const load = (n) => JSON.parse(readFileSync(join(DIR, `xindong__mivo-canvas-plugin__${n}.json`), 'utf8'));
+const M = 'xindong/mivo-canvas-plugin';
 
-test('合成回放数据：5 个子 PR 都在，PR 2141 的转正式时间和两次审查放行标签都录到了', () => {
+test('画布边界那次 run 的回放数据：5 个子 PR 都在，PR 2141 的转正式时间和两次审查放行标签都录到了', () => {
   const data = load(2089);
   assert.equal(data.schema, REPLAY_SCHEMA);
   const numbers = data.prs.map((p) => p.number);
   for (const n of [2141, 2142, 2184, 2204, 2246]) assert.ok(numbers.includes(n), `缺 PR ${n}`);
   const pr = data.prs.find((p) => p.number === 2141);
   assert.equal(pr.task_ref, `${M}#2092`);
-  assert.equal(pr.base, 'integration/sample-s1');
+  assert.equal(pr.base, 'integration/canvas-bounds-s1');
   assert.ok(pr.events.some((e) => e.event === 'ready_for_review' && e.at.startsWith('2026-11-11T09:02')));
   assert.ok(pr.events.filter((e) => e.event === 'labeled' && e.label === 'review:merge-ready').length >= 2);
-  assert.ok(pr.commits.some((c) => c.sha === SYNTH_SHA), '判通过时的版本在提交列表里');
+  assert.ok(pr.commits.some((c) => c.sha === '1000000000000000000000000000000000000021'), '判通过时的版本在提交列表里');
 });
 
-test('合成回放数据：7 个拆文件的 PR 都有合并时间', () => {
+test('单文件 1200 行那次 run 的回放数据：7 个拆文件的 PR 都有合并时间', () => {
   const data = load(2214);
   for (const n of [2224, 2225, 2226, 2227, 2228, 2229, 2230]) {
     const pr = data.prs.find((p) => p.number === n);
@@ -76,12 +35,11 @@ test('合成回放数据：7 个拆文件的 PR 都有合并时间', () => {
   }
 });
 
-test('--check：合成数据通过；塞进邮箱样式或密钥样式的字符串后退出码 2 并指出文件', () => {
-  const DIR = makeSynthReplayDir();
+test('--check：仓里的数据通过；塞进邮箱样式或密钥样式的字符串后退出码 2 并指出文件', () => {
   assert.deepEqual(checkDir(DIR), []);
   assert.equal(spawnSync(process.execPath, [CLI, '--check', DIR], { encoding: 'utf8' }).status, 0);
   const tmp = mkdtempSync(join(tmpdir(), 'replay-'));
-  cpSync(join(DIR, 'acme__app__2214.json'), join(tmp, 'a.json'));
+  cpSync(join(DIR, 'xindong__mivo-canvas-plugin__2214.json'), join(tmp, 'a.json'));
   const text = readFileSync(join(tmp, 'a.json'), 'utf8');
   writeFileSync(join(tmp, 'a.json'), text.replace('"schema"', `"leak":"someone${'@'}example.com","schema"`));
   const bad = spawnSync(process.execPath, [CLI, '--check', tmp], { encoding: 'utf8' });

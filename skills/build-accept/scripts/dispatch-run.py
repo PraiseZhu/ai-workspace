@@ -39,8 +39,9 @@ def _load_local_values() -> dict:
         pass
     return {}
 _LOCAL_VALUES = _load_local_values()
+_LOCAL_DEVICES = _LOCAL_VALUES.get("device_ids") or {}
 DEFAULT_BUILD_SESSION_ID = str((_LOCAL_VALUES.get("session_ids") or {}).get("build") or "").strip()
-DEFAULT_OPUS_DEVICE_ID = str((_LOCAL_VALUES.get("device_ids") or {}).get("google_cloud") or "").strip()
+DEFAULT_OPUS_DEVICE_ID = str(_LOCAL_DEVICES.get("google-cloud") or _LOCAL_DEVICES.get("google_cloud") or "").strip()
 DEDUPE_WINDOW_SEC = 24 * 3600
 STATE_FILE_NAME = "dispatch-state.json"
 LOCK_FILE_NAME = "dispatch.lock"
@@ -86,6 +87,8 @@ def read_granted_capabilities(client: Any) -> set[str]:
 def fetch_opus_quota_snapshot(client: Any, granted: set[str], device_id: str) -> dict[str, Any] | None:
     if "usage.read" not in granted:
         return None
+    if not str(device_id or "").strip():
+        return {"ok": False, "error": "未配置 device_ids.google-cloud / device_ids.google_cloud（或 BUILD_ACCEPT_OPUS_DEVICE_ID）"}
     try:
         resp = client.call(
             "usage.get_subscription_usage",

@@ -34,6 +34,11 @@ SCOPES = "tweet.read tweet.write users.read media.write offline.access"
 
 
 def main() -> None:
+    if not all((KEY_CLIENT_ID, KEY_CLIENT_SEC, KEY_ACCESS, KEY_REFRESH)):
+        sys.exit(
+            "未配置 X Articles 钥匙串服务名（请在本机 ~/.config/ai-workspace/local-values.json 的 secret_names 中设置 "
+            "x_articles_client_id / x_articles_client_secret / x_articles_access_token / x_articles_refresh_token，或设置 WEWRITE_X_KEY_* 环境变量）"
+        )
     client_id = input("X Client ID: ").strip()
     client_sec = getpass.getpass("X Client Secret (hidden): ").strip()
     if not client_id or not client_sec:

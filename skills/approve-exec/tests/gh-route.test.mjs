@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, statSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, statSync, symlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -115,20 +115,37 @@ test('ghEnvFor 缺装时按备选 App 回退，全部缺装时返回个人环境
 });
 
 test('子进程签发的缺装错误保留 MISSING_INSTALLATION 供回退使用', () => {
-  const calls = [];
-  const getToken = (owner, options) => getInstallationToken(owner, {
-    ...options,
-    stateDir: mkdtempSync(join(tmpdir(), 'gh-route-token-')),
-    env: {},
-    spawnImpl(command, args) {
-      calls.push(args[1]);
-      if (args[1] === 'EXAMPLE_APP_DEVIN_APP_ID') return { status: 0, stdout: JSON.stringify({ token: 'devin-token', expiresAt: Date.now() + 3600000 }) };
-      return { status: 10, stderr: 'APP_MINT: Praise Reviewer App 没有 owner xindong 的安装' };
+  const lvDir = mkdtempSync(join(tmpdir(), 'gh-route-lv-'));
+  const lvPath = join(lvDir, 'local-values.json');
+  writeFileSync(lvPath, JSON.stringify({
+    secret_names: {
+      github_app_prefix_praise_reviewer: 'TEST_REVIEWER',
+      github_app_prefix_praisedevin: 'TEST_DEVIN',
+      github_app_prefix_praisebuild: 'TEST_BUILD',
+      github_app_prefix_praisetriage: 'TEST_TRIAGE',
     },
-  });
-  const result = routeCommand(['pr', 'view', '1', '--repo', 'xindong/mivo-canvas-plugin'], { env: {}, getToken });
-  assert.equal(result.app, 'PraiseDEVIN');
-  assert.ok(calls.includes('EXAMPLE_APP_DEVIN_APP_ID'));
+  }));
+  const prevLv = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = lvPath;
+  try {
+    const calls = [];
+    const getToken = (owner, options) => getInstallationToken(owner, {
+      ...options,
+      stateDir: mkdtempSync(join(tmpdir(), 'gh-route-token-')),
+      env: {},
+      spawnImpl(command, args) {
+        calls.push(args[1]);
+        if (args[1] === 'TEST_DEVIN_APP_ID') return { status: 0, stdout: JSON.stringify({ token: 'devin-token', expiresAt: Date.now() + 3600000 }) };
+        return { status: 10, stderr: 'APP_MINT: Praise Reviewer App 没有 owner xindong 的安装' };
+      },
+    });
+    const result = routeCommand(['pr', 'view', '1', '--repo', 'xindong/mivo-canvas-plugin'], { env: {}, getToken });
+    assert.equal(result.app, 'PraiseDEVIN');
+    assert.ok(calls.includes('TEST_DEVIN_APP_ID'));
+  } finally {
+    if (prevLv === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLv;
+  }
 });
 
 test('quota 按 App × owner 输出 REST 与 GraphQL 用量且不暴露令牌', () => {
@@ -244,6 +261,11 @@ test('#198 SC6：token 子命令支持 --write 与 --repo 回退，不传参数�
 
   // 1) --write 申请写权限（验证真实 resolveRequestedPermissions 含 issues/pull_requests write）
   const stateDir = mkdtempSync(join(tmpdir(), 'gh-route-sc6-'));
+  const sc6LvPath = join(stateDir, 'local-values.json');
+  writeFileSync(sc6LvPath, JSON.stringify({ secret_names: { github_app_prefix_praisedevin: 'TEST_DEVIN' } }));
+  const prevSc6Lv = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = sc6LvPath;
+  try {
   let writeRequestPermissions = null;
   let writeOut = '';
   let writeErr = '';
@@ -266,6 +288,10 @@ test('#198 SC6：token 子命令支持 --write 与 --repo 回退，不传参数�
   assert.equal(writeOut, 'devin-write-tok\n');
   assert.equal(writeErr, '');
   assert.deepEqual(writeRequestPermissions, WRITE_PERMISSIONS);
+  } finally {
+    if (prevSc6Lv === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prevSc6Lv;
+  }
 
   // 2) --repo 仓库缺装时按备选顺序换到 PraiseTriage
   calls.length = 0;

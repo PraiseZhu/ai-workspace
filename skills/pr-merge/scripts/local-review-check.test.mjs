@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { generateKeyPairSync, verify } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createGhGet, main } from './local-review-check.mjs'
@@ -148,10 +150,16 @@ test('read fails closed if timestamps cannot establish the order of a tier label
   }
 })
 
+const testLvDir = mkdtempSync(join(tmpdir(), 'local-review-check-lv-'))
+const testLvPath = join(testLvDir, 'local-values.json')
+writeFileSync(testLvPath, JSON.stringify({ secret_names: { github_app_prefix_praisewatch: 'TEST_WATCH' } }))
+process.env.AI_WORKSPACE_LOCAL_VALUES = testLvPath
+
 const testKeys = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const env = {
-  EXAMPLE_APP_WATCH_APP_ID: String(APP_ID),
-  EXAMPLE_APP_WATCH_APP_KEY: testKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+  AI_WORKSPACE_LOCAL_VALUES: testLvPath,
+  TEST_WATCH_APP_ID: String(APP_ID),
+  TEST_WATCH_APP_KEY: testKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }),
 }
 const PASS = { review: { model: 'reviewer-model', conclusion: 'success' }, findings: { P0: 0, P1: 0, P2: 0 } }
 const E2E = { conclusion: 'success', commands: [{ command: 'node --test', exitCode: 0 }] }
@@ -265,12 +273,13 @@ test('write propagates a rejected GitHub update without reporting success', asyn
 test('CLI credential errors identify the variable, never echo the secret, and exit nonzero', () => {
   const script = fileURLToPath(new URL('./local-review-check.mjs', import.meta.url))
   const sentinel = 'unprintable-fixture-key-value'
-  for (const [env, expected] of [
-    [{ EXAMPLE_APP_WATCH_APP_KEY: sentinel }, 'EXAMPLE_APP_WATCH_APP_ID'],
-    [{ EXAMPLE_APP_WATCH_APP_ID: String(APP_ID) }, 'EXAMPLE_APP_WATCH_APP_KEY'],
-    [{ EXAMPLE_APP_WATCH_APP_ID: String(APP_ID), EXAMPLE_APP_WATCH_APP_KEY: sentinel }, 'EXAMPLE_APP_WATCH_APP_KEY'],
+  for (const [caseEnv, expected] of [
+    [{ AI_WORKSPACE_LOCAL_VALUES: testLvPath, TEST_WATCH_APP_KEY: sentinel }, 'TEST_WATCH_APP_ID'],
+    [{ AI_WORKSPACE_LOCAL_VALUES: testLvPath, TEST_WATCH_APP_ID: String(APP_ID) }, 'TEST_WATCH_APP_KEY'],
+    [{ AI_WORKSPACE_LOCAL_VALUES: testLvPath, TEST_WATCH_APP_ID: String(APP_ID), TEST_WATCH_APP_KEY: sentinel }, 'TEST_WATCH_APP_KEY'],
+    [{ AI_WORKSPACE_LOCAL_VALUES: join(testLvDir, 'missing.json') }, 'local-values\\.json'],
   ]) {
-    const child = spawnSync(process.execPath, [script, ...writeArgs()], { env, encoding: 'utf8', timeout: 10_000 })
+    const child = spawnSync(process.execPath, [script, ...writeArgs()], { env: caseEnv, encoding: 'utf8', timeout: 10_000 })
     assert.equal(child.status, 2)
     assert.equal(child.stdout, '')
     assert.match(child.stderr, new RegExp(expected))

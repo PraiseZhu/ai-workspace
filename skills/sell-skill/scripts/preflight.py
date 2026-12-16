@@ -58,6 +58,11 @@ def inspect(root, max_bytes, max_source_bytes):
                 kept.append(dirname)
         directories[:] = kept
         entries.extend(Path(current) / filename for filename in sorted(filenames))
+    _raw_extra = (_load_local_values().get("internal_hosts") or {}).get("preflight_internal_domains")
+    _extra_hosts = [str(item).strip() for item in _raw_extra if str(item).strip()] if isinstance(_raw_extra, list) else []
+    _env_hosts = [item.strip() for item in os.environ.get("SELL_SKILL_INTERNAL_DOMAIN_PATTERNS", "").split(",") if item.strip()]
+    _host_pats = [re.escape(item).encode("utf-8") for item in (*_extra_hosts, *_env_hosts)]
+    _internal_dep_pat = re.compile(b"|".join([rb"/Users/[^/\s]+/", rb"mcp__cindy_orca__", *_host_pats]))
     source_bytes = 0
     for entry in sorted(entries):
         rel = entry.relative_to(root)
@@ -83,11 +88,7 @@ def inspect(root, max_bytes, max_source_bytes):
         for kind, pattern in TOKEN_PATTERNS.items():
             if pattern.search(data):
                 errors.append(f"疑似凭证模式 {kind}：{name}（不输出匹配值）")
-        _extra_hosts = (_load_local_values().get("internal_hosts") or {}).get("preflight_internal_domains") or []
-        _env_hosts = [p.strip() for p in os.environ.get("SELL_SKILL_INTERNAL_DOMAIN_PATTERNS", "").split(",") if p.strip()]
-        _host_pats = [re.escape(str(p)).encode("utf-8") for p in (*_extra_hosts, *_env_hosts) if str(p).strip()]
-        _pat = b"|".join([rb"/Users/[^/\s]+/", rb"mcp__cindy_orca__", *_host_pats])
-        if re.search(_pat, data):
+        if _internal_dep_pat.search(data):
             warnings.append(f"需复核个人路径或内部宿主依赖：{name}")
         files.append((name, data))
     sources = dict(files)

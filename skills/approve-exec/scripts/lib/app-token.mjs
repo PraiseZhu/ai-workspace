@@ -15,20 +15,14 @@ function loadLocalValues() {
   } catch {}
   return {};
 }
+function isPlaceholderPrefix(prefix) {
+  const s = String(prefix ?? '').trim();
+  return !s || /<[^>]+>/.test(s) || s.startsWith('EXAMPLE_APP_');
+}
 function loadAppConfig() {
-  let base;
-  try { base = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../config/github-apps.json'), 'utf8')); } catch {
+  try { return JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../config/github-apps.json'), 'utf8')); } catch {
     return { defaultApp: 'PraiseBuild', fallbackApps: ['PraiseDEVIN', 'PraiseBuild', 'PraiseTriage'], apps: {} };
   }
-  const secretNames = loadLocalValues().secret_names;
-  if (secretNames && typeof secretNames === 'object' && base?.apps) {
-    for (const [name, def] of Object.entries(base.apps)) {
-      const key = `github_app_prefix_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
-      const ov = secretNames[key];
-      if (typeof ov === 'string' && ov.trim()) def.envPrefix = ov.trim();
-    }
-  }
-  return base;
 }
 const appConfig = loadAppConfig();
 
@@ -97,7 +91,16 @@ const resolveApp = (app = DEFAULT_APP) => {
   if (!found) throw new AppTokenError(`不支持的 GitHub App：${app}`);
   return found;
 };
-export function appDefinition(app = DEFAULT_APP) { return APP_CONFIG[resolveApp(app)]; }
+export function appDefinition(app = DEFAULT_APP) {
+  const name = resolveApp(app);
+  const baseDef = APP_CONFIG[name];
+  if (!baseDef) return baseDef;
+  const secretNames = loadLocalValues().secret_names;
+  const localKey = `github_app_prefix_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+  const ov = secretNames && typeof secretNames === 'object' ? secretNames[localKey] : null;
+  const envPrefix = typeof ov === 'string' && ov.trim() ? ov.trim() : baseDef.envPrefix;
+  return envPrefix === baseDef.envPrefix ? baseDef : { ...baseDef, envPrefix };
+}
 
 function permissionCovers(granted, required) {
   if (!granted || typeof granted !== 'object' || !required || typeof required !== 'object') return false;
@@ -626,10 +629,22 @@ function mintForOwner(app, owner, permissions, env, nowMs, spawnImpl, runtime = 
       entries: [{ permissions, token: single.token, expiresAt: single.expiresAt }],
     };
   }
+  const resolvedApp = resolveApp(app);
+  if (isPlaceholderPrefix(definition.envPrefix)) {
+    const localKey = `github_app_prefix_${resolvedApp.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+    throw new AppTokenError(
+      `未配置 ${resolvedApp} 凭证键名前缀（请在本机 ~/.config/ai-workspace/local-values.json 的 secret_names.${localKey} 中设置）`,
+      { owner, app: resolvedApp },
+    );
+  }
   assertMintAllowed({ app, owner, env, spawnImpl, command: 'agent-secret' });
+  const resolvedConfig = {
+    ...appConfig,
+    apps: { ...appConfig.apps, [resolvedApp]: { ...appConfig.apps[resolvedApp], envPrefix: definition.envPrefix } },
+  };
   const sourceText = readFileSync(new URL(import.meta.url), 'utf8').replace(
     /const appConfig = loadAppConfig\(\);/,
-    `const appConfig = ${JSON.stringify(appConfig)};`,
+    `const appConfig = ${JSON.stringify(resolvedConfig)};`,
   );
   const input = sourceText + `
 try {

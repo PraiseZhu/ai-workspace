@@ -1,3 +1,5 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -60,8 +62,37 @@ if (hookHit.status !== 0) {
   fails.push(`hook hit: status=${hookHit.status} stdout=${hookHit.stdout} stderr=${hookHit.stderr}`);
 }
 
+const missingLv = join(fixtures, '__nonexistent_local_values__.json');
+const liveNoLv = spawnSync(process.execPath, [poll, '--now', now], {
+  encoding: 'utf8',
+  env: { ...process.env, AI_WORKSPACE_LOCAL_VALUES: missingLv },
+});
+if (liveNoLv.status === 0 || !String(liveNoLv.stderr).includes('local-values.json')) {
+  fails.push(`sc7 poll live without local-values: status=${liveNoLv.status} stderr=${liveNoLv.stderr}`);
+}
+const locateScript = join(dirname(poll), 'locate-mention.mjs');
+const minutesFixture = join(fixtures, 'week-minutes.json');
+const locNoLv = spawnSync(process.execPath, [locateScript, '--from', minutesFixture], {
+  encoding: 'utf8',
+  env: { ...process.env, AI_WORKSPACE_LOCAL_VALUES: missingLv },
+});
+if (locNoLv.status === 0 || !String(locNoLv.stderr).includes('local-values.json')) {
+  fails.push(`sc7 locate without local-values: status=${locNoLv.status} stderr=${locNoLv.stderr}`);
+}
+const tmpLvDir = mkdtempSync(join(tmpdir(), 'weekly-aigc-sc7-'));
+const tmpLv = join(tmpLvDir, 'local-values.json');
+writeFileSync(tmpLv, JSON.stringify({ feishu_ids: { mention_open_id: 'ou_example0001' } }));
+const locWithLv = spawnSync(process.execPath, [locateScript, '--from', minutesFixture], {
+  encoding: 'utf8',
+  env: { ...process.env, AI_WORKSPACE_LOCAL_VALUES: tmpLv },
+});
+rmSync(tmpLvDir, { recursive: true, force: true });
+if (locWithLv.status !== 0 || !String(locWithLv.stdout).includes('cell-work-example')) {
+  fails.push(`sc7 locate with local-values: status=${locWithLv.status} stdout=${locWithLv.stdout} stderr=${locWithLv.stderr}`);
+}
+
 if (fails.length) {
   console.error(fails.join('\n'));
   process.exit(1);
 }
-console.log(JSON.stringify({ ok: true, cases: 6 }));
+console.log(JSON.stringify({ ok: true, cases: 9 }));

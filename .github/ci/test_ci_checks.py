@@ -377,5 +377,28 @@ class ChangePathsTests(RepoCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
+    def test_only_flag_filters_markdown_paths_without_skipping_skill_frontmatter(self):
+        self.write('claude/legacy.md', 'see /Users/alice/old.md\n')
+        self.write('skills/alpha/SKILL.md', '---\nname: alpha\ndescription: ok\n---\n# alpha\n')
+        self.commit('add legacy and valid skill')
+        proc = subprocess.run(
+            [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'check-skills.py'), self.root, '--only', 'skills', 'codex-skills'],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_only_flag_still_catches_skill_frontmatter_and_selected_md_violations(self):
+        self.write('claude/legacy.md', 'see /Users/alice/old.md\n')
+        self.write('skills/alpha/SKILL.md', '---\nname: wrong-name\ndescription: bad\n---\nsee /Users/alice/bad.md\n')
+        self.commit('add broken skill')
+        proc = subprocess.run(
+            [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'check-skills.py'), self.root, '--only', 'skills', 'codex-skills'],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn('skills/alpha/SKILL.md', proc.stdout)
+        self.assertNotIn('claude/legacy.md', proc.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()

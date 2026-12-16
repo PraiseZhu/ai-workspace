@@ -13,6 +13,7 @@ import {
   MISSING_PERMISSION,
   TEST_LIVE_MINT_FORBIDDEN,
   WRITE_PERMISSIONS,
+  appDefinition,
   appReadPermissions,
   findInstallationId,
   getInstallationToken,
@@ -22,6 +23,16 @@ import {
 import config from '../config/github-apps.json' with { type: 'json' };
 
 const META = '\n__APPROVE_EXEC_GITHUB_HTTP__';
+const TEST_LOCAL_VALUES_DIR = mkdtempSync(join(tmpdir(), 'approve-exec-local-values-'));
+const TEST_LOCAL_VALUES_PATH = join(TEST_LOCAL_VALUES_DIR, 'local-values.json');
+const TEST_SECRET_PREFIXES = Object.fromEntries(
+  Object.keys(config.apps).map((name) => [
+    `github_app_prefix_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+    `TEST_APP_${name.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`,
+  ]),
+);
+writeFileSync(TEST_LOCAL_VALUES_PATH, JSON.stringify({ secret_names: TEST_SECRET_PREFIXES }));
+process.env.AI_WORKSPACE_LOCAL_VALUES = TEST_LOCAL_VALUES_PATH;
 const NOW = Date.parse('2026-12-04T00:00:00Z');
 
 function setup(expiresAt = NOW + 60 * 60 * 1000) {
@@ -32,8 +43,8 @@ function setup(expiresAt = NOW + 60 * 60 * 1000) {
     ...process.env,
     HOME: root,
     APPROVE_EXEC_STATE_DIR: stateDir,
-    EXAMPLE_APP_BUILD_APP_ID: '5356284',
-    EXAMPLE_APP_BUILD_APP_KEY: privateKey,
+    TEST_APP_PRAISEBUILD_APP_ID: '5356284',
+    TEST_APP_PRAISEBUILD_APP_KEY: privateKey,
   };
   const calls = [];
   const spawnImpl = (command, args, options) => {
@@ -124,7 +135,7 @@ for (const unavailable of [{ error: { code: 'ENOENT' } }, { status: 1 }, { statu
     });
     assert.equal(token, 'remote-token');
     assert.deepEqual(calls, [
-      ['agent-secret', 'run', 'EXAMPLE_APP_BUILD_APP_ID', 'EXAMPLE_APP_BUILD_APP_KEY'],
+      ['agent-secret', 'run', 'TEST_APP_PRAISEBUILD_APP_ID', 'TEST_APP_PRAISEBUILD_APP_KEY'],
       ['ssh', '-o', 'BatchMode=yes', 'm4-pro'],
     ]);
   });
@@ -178,7 +189,8 @@ test('#198 SC1：PraiseSweepingMonk 读请求只申 4 项读权限；权限够�
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
   const root = mkdtempSync(join(tmpdir(), 'approve-exec-sc1-'));
   const env = { HOME: root };
-  for (const definition of Object.values(APP_CONFIG)) {
+  for (const name of Object.keys(APP_CONFIG)) {
+    const definition = appDefinition(name);
     env[`${definition.envPrefix}_APP_ID`] = String(definition.appId);
     env[`${definition.envPrefix}_APP_KEY`] = privateKey;
   }
@@ -249,7 +261,7 @@ test('#198 SC7：同进程与两个独立进程共用状态目录，8 App × 2 o
   const makeFakeBundleSpawn = (onMint) => (command, args) => {
     assert.equal(command, 'agent-secret');
     const envPrefix = args[1].replace(/_APP_ID$/, '');
-    const app = Object.keys(APP_CONFIG).find((name) => APP_CONFIG[name].envPrefix === envPrefix);
+    const app = Object.keys(APP_CONFIG).find((name) => appDefinition(name).envPrefix === envPrefix);
     assert.ok(app, `unknown envPrefix ${envPrefix}`);
     onMint(app);
     const localEnv = {
@@ -718,3 +730,30 @@ test('#201 SC2：POSIX 平台安全检查不放松（0o777 目录、0o644 缓存
   assert.equal(calls, 3);
 });
 
+
+test('#240 SC7：缺 local-values.json 时拒绝把 EXAMPLE_APP_* 占位前缀传给 agent-secret / ssh；配置后生效', () => {
+  const prev = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  const stateDir = mkdtempSync(join(tmpdir(), 'approve-exec-sc7-missing-lv-'));
+  let spawnCalls = 0;
+  try {
+    process.env.AI_WORKSPACE_LOCAL_VALUES = join(stateDir, 'does-not-exist.json');
+    assert.equal(appDefinition('PraiseBuild').envPrefix, 'EXAMPLE_APP_BUILD');
+    assert.throws(
+      () => getInstallationToken('xindong', {
+        app: 'PraiseBuild',
+        env: {},
+        stateDir,
+        nowMs: NOW,
+        spawnImpl() { spawnCalls += 1; return { status: 0, stdout: '{}' }; },
+      }),
+      /未配置 PraiseBuild 凭证键名前缀.*local-values\.json/,
+    );
+    assert.equal(spawnCalls, 0, '占位前缀绝不能调用 agent-secret 或 ssh');
+
+    process.env.AI_WORKSPACE_LOCAL_VALUES = TEST_LOCAL_VALUES_PATH;
+    assert.equal(appDefinition('PraiseBuild').envPrefix, 'TEST_APP_PRAISEBUILD');
+  } finally {
+    if (prev === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prev;
+  }
+});

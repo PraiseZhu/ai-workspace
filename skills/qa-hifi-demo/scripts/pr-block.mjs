@@ -95,6 +95,9 @@ const urlHostOk = (h) => DEPLOY_DOMAINS.some((d) => h === d || h.endsWith(`.${d}
 const hub = url ? parsePrDemosUrl(url) : null;
 if (url) {
   const u = parseUrl(url, '--url');
+  if (DEPLOY_DOMAINS.length === 0 && extraHosts.length === 0) {
+    die('未配置内网部署域名（请在本机 ~/.config/ai-workspace/local-values.json 的 internal_hosts.demo_deploy_domains 或环境变量 QA_HIFI_DEPLOY_DOMAINS 中设置）', 2);
+  }
   if (!urlHostOk(u.hostname)) die(`--url 只允许 ${DEPLOY_DOMAINS.join(' / ')} 内网域(含子域),当前:${u.hostname}`, 2);
   if (hub?.home)
     die('--url 是 PR demo 总站首页——贴本 PR 自己的 demo 页:https://<demo-site-host>/#/<owner>/<repo>/pr-<号>(pr-demos.mjs add 会打印)', 2);
