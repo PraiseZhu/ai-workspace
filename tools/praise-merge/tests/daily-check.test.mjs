@@ -1,7 +1,7 @@
 // PraiseZhu/ai-workspace#260 SC5：源码搬进 ai-workspace 后，每日自检只在 VERSION 之后有提交改了合并伙伴运行文件时报落后
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { findUndeployedCommits, isRuntimeFile, toDailyProblems, SOURCE_REPO } from '../scripts/daily-check.mjs'
+import { findUndeployedCommits, isRuntimeFile, toDailyProblems, toLagError, SOURCE_REPO } from '../scripts/daily-check.mjs'
 import { createClient } from '../src/github.mjs'
 
 const sha = (c) => c.repeat(40)
@@ -82,8 +82,21 @@ test('SC5 部署后（VERSION 等于最新运行改动或在它之后）不再�
 
 test('SC5 VERSION 不是本仓提交（还没接管）时说不清是否落后，报出来而不是当成 ok', async () => {
   const { request } = fakeMain([{ sha: sha('1'), files: ['tools/praise-merge/src/a.mjs'] }])
-  await assert.rejects(findUndeployedCommits({ request, version: sha('f') }), (err) => err.status === 404)
-  const problems = daily({ error: `VERSION 不是 ${SOURCE_REPO} 的提交` }, sha('f'))
+  let caught
+  await assert.rejects(findUndeployedCommits({ request, version: sha('f') }), (err) => { caught = err; return err.status === 404 })
+  assert.match(toLagError(caught), /^VERSION 不是 PraiseZhu\/ai-workspace 的提交，需要在本仓执行/)
+  const problems = daily({ error: toLagError(caught) }, sha('f'))
   assert.equal(problems.length, 1)
   assert.match(problems[0], /^说不清运行目录是否落后：VERSION fffffff，VERSION 不是 PraiseZhu\/ai-workspace 的提交/)
+})
+
+test('SC5 读不到本仓（如 App 没有本仓权限，提交列表报 404）时报读失败和原始错误，不说成 VERSION 不对', async () => {
+  const fetchImpl = async () => json(404, { message: 'Not Found' })
+  const { request } = { request: createClient({ getToken: async () => 't', fetchImpl, shadow: true }).request }
+  let caught
+  await assert.rejects(findUndeployedCommits({ request, version: sha('1') }), (err) => { caught = err; return err.status === 404 })
+  const text = toLagError(caught)
+  assert.match(text, /^读 PraiseZhu\/ai-workspace 失败：GET \/repos\/PraiseZhu\/ai-workspace\/commits\?sha=main&path=tools\/praise-merge&per_page=100 -> 404 Not Found$/)
+  assert.doesNotMatch(text, /VERSION 不是/)
+  assert.match(daily({ error: text }, sha('1'))[0], /^说不清运行目录是否落后：VERSION 1111111，读 PraiseZhu\/ai-workspace 失败/)
 })

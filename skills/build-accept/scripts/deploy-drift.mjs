@@ -911,7 +911,7 @@ export async function runDeployDrift({
         const alert = evaluation.alerts[idx];
         if (!dispatch) {
           alertsFailed += 1;
-          dispatchErrors.push({ repo: alert.repo, error: '未提供 dispatch 通道' });
+          dispatchErrors.push({ repo: alert.repo, target: alert.target, error: '未提供 dispatch 通道' });
           continue;
         }
         try {
@@ -919,10 +919,10 @@ export async function runDeployDrift({
           alert.commitState(workingState);
           writeStateAtomic(statePath, workingState);
           alertsSent += 1;
-          dispatched.push({ repo: alert.repo, kind: alert.kind, message: alert.message });
+          dispatched.push({ repo: alert.repo, target: alert.target, kind: alert.kind, message: alert.message });
         } catch (error) {
           alertsFailed += 1;
-          dispatchErrors.push({ repo: alert.repo, error: error?.message || String(error) });
+          dispatchErrors.push({ repo: alert.repo, target: alert.target, error: error?.message || String(error) });
         }
       }
     }
@@ -932,7 +932,7 @@ export async function runDeployDrift({
       at: evaluation.at,
       dryRun,
       targets: evaluation.targets,
-      pendingAlerts: evaluation.alerts.map((a) => ({ repo: a.repo, kind: a.kind, message: a.message })),
+      pendingAlerts: evaluation.alerts.map((a) => ({ repo: a.repo, target: a.target, kind: a.kind, message: a.message })),
       alertsSent,
       alertsFailed,
       githubErrors: evaluation.githubErrors,

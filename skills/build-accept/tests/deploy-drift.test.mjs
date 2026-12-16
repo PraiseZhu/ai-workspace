@@ -787,6 +787,21 @@ test('#260 SC6：同一个仓有两条部署目标时各自存状态，互不覆
   assert.equal(r2.nextState.repos['PraiseZhu/ai-workspace'].lastAlertedRuntimeSha, SHA_MAIN_1);
   assert.equal(r2.nextState.repos['PraiseZhu/ai-workspace:tools/praise-merge'].lastAlertedRuntimeSha, SHA_MAIN_2);
 
+  // runDeployDrift 的汇总（待发、已发、投递失败）也带目标键，分得清是扫地僧还是合并伙伴
+  const sumDir = makeTempDir('deploy-drift-sum-');
+  try {
+    const targetsPath = join(sumDir, 'targets.json');
+    writeFileSync(targetsPath, JSON.stringify({ targets: [lethe, merger] }));
+    const dry = await runDeployDrift({ targetsPath, stateDir: sumDir, nowMs: t0, probeTarget: probe1, dryRun: true });
+    assert.deepEqual(dry.pendingAlerts.map((a) => a.target), ['PraiseZhu/ai-workspace:tools/praise-merge']);
+    const failed = await runDeployDrift({ targetsPath, stateDir: sumDir, nowMs: t0, probeTarget: probe1, dispatch: async () => { throw new Error('session offline'); } });
+    assert.deepEqual(failed.dispatchErrors, [{ repo: 'PraiseZhu/ai-workspace', target: 'PraiseZhu/ai-workspace:tools/praise-merge', error: 'session offline' }]);
+    const sent = await runDeployDrift({ targetsPath, stateDir: sumDir, nowMs: t0, probeTarget: probe1, dispatch: async () => {} });
+    assert.deepEqual(sent.dispatched.map((a) => [a.repo, a.target]), [['PraiseZhu/ai-workspace', 'PraiseZhu/ai-workspace:tools/praise-merge']]);
+  } finally {
+    rmSync(sumDir, { recursive: true, force: true });
+  }
+
   const dir = makeTempDir('deploy-drift-dup-');
   try {
     const targetsPath = join(dir, 'targets.json');

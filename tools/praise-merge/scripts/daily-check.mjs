@@ -39,6 +39,12 @@ export async function findUndeployedCommits({ request, version, limit = 100 }) {
   return undeployed
 }
 
+// 读 GitHub 出错时的说法：只有 compare 报 404 才说明 VERSION 不是本仓提交；别的 404（如 App 读不到本仓）原样报读失败
+export function toLagError(err) {
+  if (err?.status === 404 && String(err.path ?? '').includes('/compare/')) return `VERSION 不是 ${SOURCE_REPO} 的提交，${DEPLOY_HINT}`
+  return `读 ${SOURCE_REPO} 失败：${err?.message ?? err}`
+}
+
 // lag：{ commits: [未部署的提交] } 或 { error: '读不到的原因' }
 export function toDailyProblems({ doctorResults, version, lag, queue, now = Date.now() }) {
   const problems = doctorResults.filter((r) => !r.ok).map((r) => `doctor 未通过：${r.name} ${r.detail}`)
@@ -66,7 +72,7 @@ if (isMain()) {
     let lag = { commits: [] }
     if (version) {
       try { lag = { commits: await findUndeployedCommits({ request: client.request, version }) } }
-      catch (err) { lag = { error: err.status === 404 ? `VERSION 不是 ${SOURCE_REPO} 的提交，${DEPLOY_HINT}` : `读 ${SOURCE_REPO} 失败：${err.message}` } }
+      catch (err) { lag = { error: toLagError(err) } }
     }
     const problems = toDailyProblems({ doctorResults, version, lag, queue: createStore(selectStateDir()).loadQueue() })
     process.stdout.write(problems.length ? `${problems.map((p) => `- ${p}`).join('\n')}\n` : 'ok\n')
