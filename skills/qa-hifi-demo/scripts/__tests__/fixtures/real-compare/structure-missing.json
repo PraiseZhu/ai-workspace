@@ -1,0 +1,8 @@
+{
+  "parts": [
+    { "name": "sidebar-account", "text": "private-account@example.invalid", "x": 2, "y": 2, "width": 12, "height": 4 },
+    { "name": "filter", "text": "侧栏里同名的部件，不在裁剪区域内，不算数", "x": 0, "y": 20, "width": 16, "height": 6 },
+    { "name": "tab-canvas", "text": "画布", "x": 21, "y": 4, "width": 12, "height": 6 },
+    { "name": "content", "x": 20, "y": 16, "width": 40, "height": 20 }
+  ]
+}

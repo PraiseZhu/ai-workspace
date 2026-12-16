@@ -31,7 +31,8 @@ description: 高保真可交互 QA demo 工作流——从产品源码提取带 
 ├─ index.html           # 单文件 demo(内嵌 truth + 标准 qa-chrome 运行时,见「demo 合约」)
 ├─ report.json          # verify.mjs 输出的 A/B/C/D/F/X 报告(部署前必须存在且阻断门 PASS)
 ├─ report-pixel.json    # pixel-compare.mjs 输出的门 E 报告(有基准时必须无未裁决 WARN/ERROR/MISSING)
-└─ verify-artifacts/    # verify 失败现场截图(生成产物,不入库)
+├─ verify-artifacts/    # verify 失败现场截图(生成产物,不入库)
+└─ real/                # real-compare.mjs 输出的真机对照页(只含裁剪区域,见「真机对照」)
 ```
 
 ## 执行流（P0→P7，顺序硬性）
@@ -881,6 +882,17 @@ demo 一律存 PR demo 总站，**不再要求提交进目标仓**；PR 正文�
 样式档不用本 skill 出稿：一页静态 HTML（改前 | 改后并排，亮暗两版）同样用 `add --issue … --tier style` 存进演示站。
 
 到了 PR 阶段，`add`（`--pr` 或自动识别 PR）会读 PR 关闭的 issue，把用户确认的版本写进 PR 条目，PR 的 demo 页显示「对照确认稿 v<N>」并链到那一版；确认晚于登记时重跑一次 `add` 即可补上。
+
+### 真机对照（确认稿 | 真机）
+
+界面 PR 里要「在真机上看画面」的验收项，拿真机截图和确认稿（演示页帧）分三层比，不靠印象判断：
+
+1. 装好本 PR 的测试包（测试包怎么打见 `references/test-pack.md`），按流程清单在真机上走到每个状态，存整屏 PNG 截图和同一时刻的界面结构 JSON。原始截图放 `_tmp/`，不放进演示目录。
+2. 写清单：每个状态一条，写确认稿帧图、真机截图、界面结构、裁剪区域（只框插件自己的区域）、应出现和不应出现的部件、位置断言和容差。格式见 [references/real-compare.md](references/real-compare.md)。
+3. 跑 `node scripts/real-compare.mjs --manifest <清单.json> --out <demo-dir>`：① 部件有无 ② 位置偏差（超容差判不过）③ 裁剪区域相似度（低于阈值标「请人看」，不判不过）。退出码 0 没有判不过，1 有判不过，2 清单有错、不生成页面。
+4. 产物在 `<demo-dir>/real/`：`index.html` 逐状态并排「确认稿 | 真机」并列出三层结果，`result.json` 给真机项流程和最终确认包读。随 P4 的 `pr-demos.mjs add` 一起发布，地址是演示目录下的 `real/index.html`。
+
+红线：对照页会发到演示站。裁剪区域不能框进 Cindy 侧栏、任务标题、伙伴头像、账号信息；工具只把裁剪后的像素和清单点名的部件名写进 `real/`。
 
 ### P5 漂移守护
 
