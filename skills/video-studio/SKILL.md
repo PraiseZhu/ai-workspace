@@ -1,0 +1,91 @@
+---
+name: video-studio
+description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁、来路审计、外传白名单与视频专用路由（video-*）管理 2D/3D 短视频片子项目。覆盖片子初始化与接管、镜头契约生成、付费下单门禁、回执通道漂移检测与手工片段登记，供导演 lead、执行会话与 BUILD 按统一契约协作。
+---
+
+# video-studio — 视频工坊
+
+目标见 [PROJECT_GOAL.md](PROJECT_GOAL.md)，目录结构与下单说明见 [README.md](README.md)。模块细节见 [docs/film.md](docs/film.md)、[docs/contract.md](docs/contract.md)、[docs/orders.md](docs/orders.md)。
+
+## 退出码约定
+
+- `0`：成功
+- `1`：程序错误或参数缺失
+- `2`：校验或检查不通过（如 `validate`、来路扫描发现未知文件、验签不通过）
+- `3`：被规则门禁拒绝（如 `order add` 拒绝、重复下单、外传被拒、`ALREADY_FILM`）
+
+## 命令总表
+
+入口为 `node scripts/vs.mjs <命令> [参数]`，从 `scripts/commands/*.mjs` 自动注册子命令（文件名即命令名）。
+
+| 命令 | 用途 | 状态 |
+|---|---|---|
+| `init --project <目录> --title <片名>` | 在已有 git 项目铺片子目录模板 | 已实现（子 1） |
+| `validate --film <目录>` | 校验 `film.json` 与 `shots.json` 字段、重叠、总时长（±1 帧）、模式（`A`/`C`）与外传白名单 | 已实现（子 1） |
+| `status --film <目录> [--json]` | 从片子文件现算各镜头阶段与在途单数（只读，不写状态文件） | 已实现（子 1） |
+| `scope --film <目录> [--json]` | 计算批准范围指纹 `scope_sha256` | 已实现（子 1） |
+| `adopt --project <目录> --asset-list <清单>` | 接管已有项目为片子，只新增文件不改已有文件 | 已实现（子 1） |
+| `contract --film <目录> --shot <镜头> [--json]` | 合并设定卡、片子铁律与镜头字段，输出镜头契约与 `contract_sha256` | 已实现（子 1） |
+| `order check --film <目录> --ledger mivo [--est <数>]` | 按 `orders.jsonl` 汇总检查 mivo 预算上限 | 已实现（子 1） |
+| `order add --film <目录> --order <号> --shot <镜> --step <步> --maker-model <模型> …` | 经输入门禁校验后追加下单记录到 `orders.jsonl` | 已实现（子 1） |
+| `order collect --film <目录> --order <号> --files <路径,…> [--route <实际通道>]` | 收取产物计算 sha256，实际通道与声明不同时写 `route_drift: true` | 已实现（子 1） |
+| `order fail --film <目录> --order <号> --reason <原因>` | 外部服务明确失败时记录失败 | 已实现（子 1） |
+| `audit --film <目录> [--sha <sha或文件>]` | 列出镜头目录查不到来路的文件，或打印完整来路链 | 已实现（子 1） |
+| `import --film <目录> --shot <镜> --file <文件> --source flow\|manual` | 登记手工片段，来路记 `import`、积分记 `0` | 已实现（子 1） |
+| `egress check --film <目录> --asset <路径> --service <服务>` | 检查素材是否允许发往目标服务与是否具备关卡批准 | 已实现（子 1） |
+| `gate request\|sign\|verify\|status` | 关卡请求、BUILD Ed25519 签名、验签与关卡状态现算 | 未实现，见子 3 |
+| `qc-program --film <目录> --shot <镜>` | 逐帧程序检查（闪白、突变/回跳、停帧、短时事件、音画差、颗粒分数、参考帧统计） | 未实现，见子 4 |
+| `assemble --film <目录> --edl <剪辑表>` | 按剪辑表拼出母版（ProRes 422 HQ）与交付版（H.264），仅用配乐轨 | 未实现，见子 4 |
+| `repair plan --film <目录> --shot <镜>` | 读取验片报告并按缺陷表给出下一步对症修法 | 未实现，见子 5 |
+| `plan --film <目录> [--json]` | 计算每镜风险分、标出 3 个样片镜头与推荐做法（A/C） | 未实现，见子 5 |
+| `learn record --film <目录> --shot <镜>` | 向资料库追加配方记录 | 未实现，见子 5 |
+| `metrics --film <目录> [--json]` | 现算 5 项过程指标 | 未实现，见子 5 |
+| `render --film <目录> --shot <镜> [--frames <帧号,…>]` | 做法 C：本机 three.js + 无头 Chrome 确定性逐帧渲染 | 未实现，见子 6 |
+| `vs-reconcile.mjs` / `vs-tick.py` | 视频对账纯计算与 M4 本机脚本模式定时叫醒 | 未实现，见子 7 |
+| `qc pack\|record\|report` | 生成看图验片包（白边编号、2×2 放大、对照图）与校验验片报告 | 未实现，见子 8 |
+| `exam run\|pack\|grade\|status` | 考卷运行、出卷、判分与可信表 `trust.json` | 未实现，见子 8 |
+| `escape add --film <目录> --shot <镜> --file <文件> --defect <类> --words "<原话>"` | 漏检回灌：把用户发现的漏检收入考卷并标记待重考 | 未实现，见子 8 |
+| `accept --film <目录>` | BUILD 交片终验 10 项 | 未实现，见子 9 |
+| `cloud plan\|record` | 关卡 3 批准后云端归档清单与回读 md5 校验 | 未实现，见子 9 |
+
+## 角色与路由约定
+
+视频工坊会话和 Worker 统一使用 `video-*` 路由，不借用 `praise-*`：
+
+- 导演 lead：`video-director`（开会话另设 `effort: "persistent"`，部署在配置键 `device_ids["m4-pro"]` 指定的设备）
+- 编剧：`video-story`
+- 美术：`video-art`
+- 制作：`video-make`
+- 看图验片：`video-qc`（脸部特写双人复核加派 `video-qc-b`）
+- 小改：`video-tweak`
+
+派活模板由 `scripts/lib/dispatch.mjs` 生成，运行前从本机配置 `~/.config/ai-workspace/local-values.json`（可用 `AI_WORKSPACE_LOCAL_VALUES` 覆盖）读取真实路径与设备标识，缺键直接报错，不使用默认值兜底。
+
+## 三方协作规矩
+
+### 导演 lead
+
+1. 每次被叫醒只处理消息点名的一件事；进度永远从片子目录文件现算，不另建进度台账文件。
+2. 每次开工或恢复量产前先比对 `vs.mjs scope` 批准范围指纹，不符即停止量产并向 BUILD 发起改范围确认。
+3. 不亲手批量出图或出视频，按场或角色派发 `video-story` / `video-art` / `video-make` / `video-qc` 执行会话与 Worker。
+4. 涉及 Mivo 出图与视频时只用正式版插件，参考图通过显式绑定传入且不超过 4 张、全部须在设定卡 `bible.json` 登记。
+
+### 执行会话
+
+1. 下单前必须通过 `vs.mjs order check` 与 `vs.mjs egress check`；调用 `vs.mjs order add` 通过门禁并登记后立即结束本轮，不挂轮询。
+2. 收到「收取」叫醒后再执行 `vs.mjs order collect`；若同一去重键存在状态不明的在途单，先查单不重发。
+3. 同一镜头同一种缺陷自动返修最多 2 次，第 3 次失败立即上报导演 lead。
+4. 场次完成后回复最后一行写 `【已收尾】`。
+
+### BUILD 伙伴
+
+1. BUILD 是唯一的用户入口、关卡确认中转、签名方与终验方。
+2. 关卡签名与交片终验的详细操作见子 3 与子 9 落地后的 BUILD 视频一节。
+
+## 状态目录与本机配置
+
+- 默认运行状态目录：`~/.local/state/video-studio`（可用环境变量 `VIDEO_STUDIO_STATE_DIR` 覆盖）；绝不写入 `~/.claude/`。
+- 本机配置 `~/.config/ai-workspace/local-values.json`（可用 `AI_WORKSPACE_LOCAL_VALUES` 覆盖）提供：
+  - `paths.video_library`（环境变量 `VIDEO_STUDIO_LIB_DIR` 优先）
+  - `paths.video_approvals`（环境变量 `VIDEO_STUDIO_APPROVALS_DIR` 优先）
+  - `device_ids["m4-pro"]`（导演会话所在设备）

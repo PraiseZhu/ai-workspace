@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "shots": [
+    {
+      "id": "S06",
+      "act": 1,
+      "scene": "SC02",
+      "start_sec": 0,
+      "end_sec": 5,
+      "duration_sec": 5,
+      "title": "Synthetic character shot",
+      "shot_type": "medium_closeup",
+      "camera": "static",
+      "mode": "A",
+      "frames": "first_last",
+      "hands_visible": true,
+      "face_closeup": true,
+      "camera_move": false,
+      "version": 1,
+      "owner": "",
+      "action_by_sec": 2.5,
+      "props": [
+        { "name": "cap", "detail": "brim facing back" },
+        { "name": "scarf", "detail": "light knit" }
+      ],
+      "must_keep": ["双手动作自然且五指清晰"],
+      "intentional": [],
+      "targets": {
+        "hero_image": "refs/keyframes/S06.png",
+        "avg_luma": 142.0,
+        "warmth_rb": 1.09,
+        "palette": ["#f5e8d6", "#2c3e50"]
+      }
+    },
+    {
+      "id": "S07",
+      "act": 1,
+      "scene": "SC02",
+      "start_sec": 5,
+      "end_sec": 10,
+      "duration_sec": 5,
+      "title": "Synthetic threejs transition shot",
+      "shot_type": "wide",
+      "camera": "low pan right",
+      "mode": "C",
+      "frames": "first",
+      "hands_visible": false,
+      "face_closeup": false,
+      "camera_move": true,
+      "version": 1,
+      "owner": "",
+      "props": [],
+      "must_keep": ["转场过程无穿插"],
+      "intentional": [],
+      "expected_events": [
+        { "start_frame": 16, "end_frame": 25, "label": "vehicle_enter" },
+        { "start_frame": 42, "end_frame": 45, "label": "headlight_flash" }
+      ],
+      "targets": {
+        "hero_image": "refs/keyframes/S07.png",
+        "avg_luma": 110.0,
+        "warmth_rb": 0.98,
+        "palette": ["#1e293b", "#facc15"]
+      }
+    }
+  ]
+}
