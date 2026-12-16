@@ -493,3 +493,62 @@ test('#267 SC1/SC3：默认章程 early_start 为 true，且 open-issue 依赖�
   assert.ok(sameFilesRow.includes('基于上游 PR 分支开工，上游先合'), '「只是改到同一批文件」行应写明「基于上游 PR 分支开工，上游先合」');
   assert.notEqual(codeDepRow, sameFilesRow, '「只是改到同一批文件」与「要用上游新写的代码」必须是两行');
 });
+
+test('#295 SC1：start.mjs 为公开仓生成脱敏 acceptor_session（local:build），不含 64 位设备号或 UUID', () => {
+  const realUuidAcceptor = `${'b'.repeat(64)}::11111111-2222-4333-8444-555555555555`;
+  const pubMock = mockGhFor('PraiseZhu/ai-workspace', 295, { title: '公开仓评论去编号', subIssues: [] });
+  const req = startRequest({
+    root: 'PraiseZhu/ai-workspace#295',
+    device: DEVICE,
+    acceptor: realUuidAcceptor,
+    userWords: STANDING_AUTH_VERBATIM,
+    execKind: '逻辑',
+    gh: pubMock.gh,
+    now: NOW,
+  });
+  const charterLine = req.message.split('\n')[1];
+  const charter = parseCharterFromMessage(req.message);
+  assert.equal(charter.acceptor_session, 'local:build');
+  assert.equal(/[0-9a-f]{64}/i.test(charterLine), false);
+  assert.equal(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(charterLine), false);
+
+  // 直接传 local:build 同样通过校验，且 parseBuildStart 可解析
+  const reqSymbolic = startRequest({
+    root: 'PraiseZhu/ai-workspace#295',
+    device: DEVICE,
+    acceptor: 'local:build',
+    userWords: STANDING_AUTH_VERBATIM,
+    rootTitle: '公开仓评论去编号',
+    childCount: 0,
+    execKind: '逻辑',
+    now: NOW,
+  });
+  const parsed = parseBuildStart(reqSymbolic.message, LEAD);
+  assert.equal(parsed.charter.acceptor_session, 'local:build');
+
+  // CLI 配合 private: false 夹具对未知公开仓也输出 local:build
+  const dir = mkdtempSync(join(tmpdir(), 'build-accept-start-295-'));
+  try {
+    const script = fileURLToPath(new URL('../scripts/start.mjs', import.meta.url));
+    const fixturePath = join(dir, 'pub.json');
+    writeFileSync(fixturePath, JSON.stringify({
+      'api repos/acme/open-pub': { private: false, visibility: 'public' },
+      'api repos/acme/open-pub/issues/1': { title: '公开仓独立单' },
+      'api repos/acme/open-pub/issues/1/sub_issues?per_page=100': [],
+    }));
+    const cli = spawnSync(process.execPath, [
+      script, 'acme/open-pub#1',
+      '--device', DEVICE,
+      '--acceptor-session', realUuidAcceptor,
+      '--user-words', STANDING_AUTH_VERBATIM,
+      '--kind', '逻辑',
+      '--gh-fixture', fixturePath,
+      '--now', NOW,
+    ], { encoding: 'utf8' });
+    assert.equal(cli.status, 0, cli.stderr);
+    const outCharter = parseCharterFromMessage(JSON.parse(cli.stdout).message);
+    assert.equal(outCharter.acceptor_session, 'local:build');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

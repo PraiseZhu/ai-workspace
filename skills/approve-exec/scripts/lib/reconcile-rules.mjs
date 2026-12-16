@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { EVENT_MARK_RE, parseEvents } from '../event.mjs';
 import { CHARTER_MARK_RE, baseAllowed, selectCharter, toCharter } from '../charter.mjs';
 import { authorAllowed } from './github.mjs';
+import { isKnownPublicRepo, isLocalSlotRef, resolveChildSession } from './session-ref.mjs';
 
 // 每个等待阶段的期限（分钟）、在等谁和到期负责方（lead / owner）。改期限只改这张表。
 export const DEADLINES = Object.freeze({
@@ -148,9 +149,21 @@ export function toLegacyEvent(comment, ref) {
   const head = /head ([0-9a-f]{40})/.exec(first)?.[1] ?? null;
   const pr = Number(/PR #(\d+)/.exec(first)?.[1]) || null;
   const base = { ref, pr, head, at: comment.created_at ?? null, legacy: true, comment_id: comment.id ?? null };
-  const d = /^批准执行派发：\S+ (\S+#\d+) → 会话 ([\w-]+)/.exec(first);
-  if (d && d[1] === ref) return { ...base, type: 'dispatch', session: d[2] };
+  const d = /^批准执行派发：\S+ (\S+#\d+) → (?:会话 ([\w-]+)|本地会话 #([1-9]\d*))/.exec(first);
+  if (d && d[1] === ref) {
+    const rawSession = d[2] ?? `local:${d[3]}`;
+    const ev = { ...base, type: 'dispatch', session: resolveChildSession(ref, rawSession) };
+    if (isLocalSlotRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
+    return ev;
+  }
   if (/^批准执行撤回：/.test(first)) return { ...base, type: 'withdraw' };
+  const a = /^批准执行归档：\S+ (\S+#\d+) (?:会话 ([\w-]+)|本地会话 #([1-9]\d*))/.exec(first);
+  if (a && a[1] === ref) {
+    const rawSession = a[2] ?? `local:${a[3]}`;
+    const ev = { ...base, type: 'archived', session: resolveChildSession(ref, rawSession) };
+    if (isLocalSlotRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
+    return ev;
+  }
   if (/^批准执行归档：/.test(first)) return { ...base, type: 'archived' };
   if (/^批准执行验收：通过/.test(first) || /^批准执行通过 /.test(first)) return { ...base, type: 'verdict_pass' };
   if (/^批准执行验收：要改/.test(first) || /^批准执行要改 /.test(first)) return { ...base, type: 'verdict_revise' };
@@ -276,6 +289,7 @@ export function toFacts(data, at, { charter } = {}) {
       ...(child.ui_confirmed_at !== undefined ? { ui_confirmed_at: child.ui_confirmed_at } : {}),
     };
   });
+  const repoPublic = data.repo_public === true || data.root?.private === false;
   return {
     root: data.root?.ref ?? null,
     root_closed: rootClosed,
@@ -285,6 +299,7 @@ export function toFacts(data, at, { charter } = {}) {
     handoff_at: selectHandoffAt(rootComments, login),
     children,
     notes: selectNotes(rootComments, login),
+    ...(repoPublic ? { repo_public: true } : {}),
   };
 }
 
@@ -621,12 +636,20 @@ export function toReport(facts) {
   const prs = [...new Set(
     rows.filter((r) => r.pr).map((r) => `https://github.com/${r.ref.split('#')[0]}/pull/${r.pr}`),
   )];
+  const rootRepo = typeof facts.root === 'string' && facts.root.includes('#') ? facts.root.split('#')[0] : null;
+  const redactSessions = facts.repo_public === true
+    || isKnownPublicRepo(rootRepo)
+    || Boolean(facts.charter?.__redacted)
+    || (facts.children ?? []).some((c) => (c.events ?? []).some((e) => e.type === 'dispatch' && isLocalSlotRef(e.raw_session ?? e.session)));
+  const sessionLine = redactSessions
+    ? `- 本 run 会话：${sessions.length ? `${sessions.length} 个（公开仓不列编号）` : '无记录'}`
+    : `- 本 run 会话 ID：${sessions.length ? sessions.join('、') : '无记录'}`;
   const lines = [
     `批准执行运行报告：${facts.root}`,
     '',
     `- 从第一次派发到最后一次合入：${cell(hours(start, end), ' 小时')}`,
     `- 运行笔记：${(facts.notes ?? []).length} 条`,
-    `- 本 run 会话 ID：${sessions.length ? sessions.join('、') : '无记录'}`,
+    sessionLine,
     `- 本 run PR 链接：${prs.length ? prs.join('、') : '无记录'}`,
     '',
     '| 子 issue | PR | 类型 | 模型 | 派发到判通过 | 判通过到转正式 | 转正式到审查放行 | 审查放行到合入 | 审查轮数 | 判通过后新增提交 | 范围外文件 | 预审轮数 |',

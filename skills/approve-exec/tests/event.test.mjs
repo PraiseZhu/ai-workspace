@@ -1,6 +1,10 @@
 // event.mjs：v3 协议事件的唯一写通道（PraiseZhu/approve-exec#104 SC1–SC4，#107 的 prereview 类型）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { EVENT_TYPES, emit, list, parseEvents } from '../scripts/event.mjs';
 import { activeDispatch, batchStatus, claim, release, unarchivedSessions } from '../scripts/batch.mjs';
 import { REPO, LOGIN, commentsKey, ghFrom, parentFixture } from './fixtures/issues/build.mjs';
@@ -113,4 +117,72 @@ test('#112 dispatch 可选 route 原样往返；拒绝坏字段且兼容无 rout
   }
   emit({ gh, type: 'dispatch', itemRef: A, session: 'old-route', now: NOW });
   assert.equal(list({ gh, itemRef: A }).events.at(-1).route, undefined);
+});
+
+test('#295 SC1/SC2：公开仓派发/撤回/归档事件不写会话 UUID，且本机映射与 Cindy 库均能还原并去重', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'event-295-'));
+  const storePath = join(dir, 'session-refs.json');
+  const dbPath = join(dir, 'cindy-test.db');
+  const uuid1 = '11111111-2222-4333-8444-555555555555';
+  const uuid2 = '66666666-7777-4888-9999-aaaaaaaaaaaa';
+  const pubRepo = 'PraiseZhu/ai-workspace';
+  const pubItem = `${pubRepo}#301`;
+  const pubKey = `api repos/${pubRepo}/issues/301/comments?per_page=100&page=1`;
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, created_at INTEGER, orca_role TEXT);
+    CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);
+  `);
+  db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run(uuid1, 'active', 1000, null);
+  db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)').run('m1', uuid1, 'user', `批准执行开工：${pubItem}「同步状态」`, 1000);
+  db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run(uuid2, 'active', 2000, null);
+  db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)').run('m2', uuid2, 'user', `批准执行开工：${pubItem}「同步状态重派」`, 2000);
+  db.close();
+
+  const prevStore = process.env.APPROVE_EXEC_SESSION_REF_STORE;
+  const prevDb = process.env.APPROVE_EXEC_CINDY_DB;
+  process.env.APPROVE_EXEC_SESSION_REF_STORE = storePath;
+  process.env.APPROVE_EXEC_CINDY_DB = dbPath;
+  try {
+    const fixture = { 'api user': { login: LOGIN }, [pubKey]: [] };
+    const gh = ghFrom(fixture);
+
+    const d1 = emit({ gh, type: 'dispatch', itemRef: pubItem, session: uuid1, title: '同步状态丨1217', now: NOW });
+    assert.equal(d1.duplicate, false);
+    const d1Dup = emit({ gh, type: 'dispatch', itemRef: pubItem, session: uuid1, title: '同步状态丨1217', now: NOW });
+    assert.equal(d1Dup.duplicate, true);
+    emit({ gh, type: 'withdraw', itemRef: pubItem, session: uuid1, note: '会话已删除', now: NOW });
+    emit({ gh, type: 'dispatch', itemRef: pubItem, session: uuid2, title: '同步状态重派丨1217', now: NOW });
+    emit({ gh, type: 'archived', itemRef: pubItem, session: uuid1, now: NOW });
+
+    const hex64 = /[0-9a-f]{64}/i;
+    const uuidRe = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+    for (const comment of fixture[pubKey]) {
+      assert.equal(hex64.test(comment.body), false, `公开仓评论不应含 64 位十六进制：${comment.body}`);
+      assert.equal(uuidRe.test(comment.body), false, `公开仓评论不应含 UUID：${comment.body}`);
+    }
+    assert.match(fixture[pubKey][0].body, /^批准执行派发：2026-11-14 PraiseZhu\/ai-workspace#301 → 本地会话 #1（同步状态丨1217）/);
+    assert.match(fixture[pubKey][2].body, /^批准执行派发：2026-11-14 PraiseZhu\/ai-workspace#301 → 本地会话 #2（同步状态重派丨1217）/);
+    assert.match(fixture[pubKey][3].body, /^批准执行归档：2026-11-14 PraiseZhu\/ai-workspace#301 本地会话 #1/);
+
+    // 经本机映射读回真实 UUID
+    const parsedViaStore = list({ gh, itemRef: pubItem }).events;
+    assert.equal(parsedViaStore[0].session, uuid1);
+    assert.equal(parsedViaStore[2].session, uuid2);
+    assert.equal(parsedViaStore[3].session, uuid1);
+
+    // 关闭映射文件后，经 Cindy SQLite 会话库仍按槽位顺序还原真实 UUID
+    process.env.APPROVE_EXEC_SESSION_REF_STORE = '';
+    const parsedViaDb = list({ gh, itemRef: pubItem }).events;
+    assert.equal(parsedViaDb[0].session, uuid1);
+    assert.equal(parsedViaDb[2].session, uuid2);
+    assert.equal(parsedViaDb[3].session, uuid1);
+  } finally {
+    if (prevStore === undefined) delete process.env.APPROVE_EXEC_SESSION_REF_STORE;
+    else process.env.APPROVE_EXEC_SESSION_REF_STORE = prevStore;
+    if (prevDb === undefined) delete process.env.APPROVE_EXEC_CINDY_DB;
+    else process.env.APPROVE_EXEC_CINDY_DB = prevDb;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -215,7 +215,7 @@ function leadCharter(comments) {
       }
     }),
   }));
-  const charter = selectCharter(compatible, TRUSTED_AUTHORS);
+  const charter = selectCharter(compatible, TRUSTED_AUTHORS, { resolveRemote: true });
   return charter ? { lead_session: charter.lead_session, user_words: charter.user_words } : null;
 }
 
@@ -640,7 +640,7 @@ function mergedTaskPrs(report) {
 /** 本 run 的白名单：章程 lead 会话、各子 issue 派发过的会话，以及本 run 的已合并子 PR。 */
 function runWhitelist(report, merged, eventsFor) {
   return buildRunWhitelist({
-    charter: selectCharter(report.comments, TRUSTED_AUTHORS),
+    charter: selectCharter(report.comments, TRUSTED_AUTHORS, { resolveRemote: true }),
     merged,
     eventsFor,
   });
@@ -1258,7 +1258,7 @@ export function inspectPr(gh, rootRef, prRef) {
   if (root.issue.pull_request) throw new Error(`${parsedRoot.ref} 不是 issue`);
   const isParentRoot = /^\[总\]/.test(root.issue.title ?? '') || children.length > 0;
   const rootComments = readComments(gh, `${issuePath(root)}/comments`);
-  const charter = selectCharter(rootComments, TRUSTED_AUTHORS);
+  const charter = selectCharter(rootComments, TRUSTED_AUTHORS, { resolveRemote: true });
 
   const pr = gh(['api', `repos/${parsedPr.repo}/pulls/${parsedPr.number}`]);
   const head = SHA_RE.test(String(pr?.head?.sha ?? '')) ? pr.head.sha : null;
