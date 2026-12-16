@@ -53,6 +53,7 @@ const AGENT_KINDS = ['cc', 'codex', 'pi', 'acp'];
 const ROUTE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const TASK_ONLY_EFFORTS = ['persistent', 'ultra'];
 const VIDEO_ROUTE_PREFIX = 'video-';
+const ROUTE_LIMIT_ERROR = 'ROUTE_LIMIT';
 const CINDY_AI_PROVIDER = 'xd';
 
 // Cindy data dir names under the platform's app-data base; the first one is the usual name on that platform.
@@ -199,7 +200,10 @@ function resolveCandidates(spec, route) {
   return base.candidates || [];
 }
 
-/** sync/video-routes.json as parsed JSON, or null when the file does not exist. Unreadable JSON throws. */
+/**
+ * sync/video-routes.json as a parsed object, or null only when the file does not exist. Unreadable JSON, or JSON
+ * whose top level is not an object (e.g. `null` written by a broken script), throws.
+ */
 export function loadVideoRoutesSpec(repoRoot = DEFAULT_REPO_ROOT) {
   const path = join(repoRoot, VIDEO_ROUTES_FILE_REL);
   let text;
@@ -209,11 +213,16 @@ export function loadVideoRoutesSpec(repoRoot = DEFAULT_REPO_ROOT) {
     if (err.code === 'ENOENT') return null;
     throw new Error(`读不到视频路由定义 ${VIDEO_ROUTES_FILE_REL}（${err.code || err.message}）`);
   }
+  let parsed;
   try {
-    return JSON.parse(text);
+    parsed = JSON.parse(text);
   } catch (err) {
     throw new Error(`视频路由定义 ${VIDEO_ROUTES_FILE_REL} 不是合法 JSON：${String(err.message).slice(0, 120)}`);
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`视频路由定义 ${VIDEO_ROUTES_FILE_REL} 顶层必须是 JSON 对象`);
+  }
+  return parsed;
 }
 
 function checkVideoEffort(effort, label) {
@@ -389,7 +398,9 @@ export function mergeModelGroups(existing, routes, prefix, autoStrategy = null) 
   }
   const userRoutes = next.filter((r) => !(r && typeof r === 'object' && r.parent));
   if (userRoutes.length > LIMITS.routes) {
-    throw new Error(`合并后路由 ${userRoutes.length} 条，超过 Cindy 上限 ${LIMITS.routes}`);
+    const err = new Error(`合并后路由 ${userRoutes.length} 条，超过 Cindy 上限 ${LIMITS.routes}`);
+    err.code = ROUTE_LIMIT_ERROR;
+    throw err;
   }
   const autoBefore = base.autoStrategy && typeof base.autoStrategy === 'object' ? base.autoStrategy : {};
   const autoNext = autoStrategy ? { ...autoBefore, ...autoStrategy } : autoBefore;
@@ -495,7 +506,26 @@ export function applyModelGroups({
   const targets = files || findModelGroupsFiles({ platform, homeDir, ownerId: resolvedSpec.ownerId });
   if (targets.length === 0) return { device: name, action: 'skipped-no-cindy-data', routes: routes.length, ...video.field };
   const autoStrategy = selectAutoStrategyForDevice(resolvedSpec, name);
-  const results = targets.map((f) => applyToFile(f, routes, prefixes, { dryRun, now, autoStrategy }));
+  const opts = { dryRun, now, autoStrategy };
+  // When the video routes would push a file over Cindy's route limit, that file still gets the PR routes alone
+  // (existing video-* stay as they are) and the run reports videoError: video routes never block praise-*.
+  let limitError = null;
+  let fellBack = 0;
+  const results = targets.map((f) => {
+    if (video.routes.length === 0) return applyToFile(f, routes, prefixes, opts);
+    try {
+      return applyToFile(f, routes, prefixes, opts);
+    } catch (err) {
+      if (err.code !== ROUTE_LIMIT_ERROR) throw err;
+      limitError = `加上视频路由后${err.message}，这台只更新了 ${resolvedSpec.routeIdPrefix}* 路由`;
+      fellBack += 1;
+      return applyToFile(f, prRoutes, [resolvedSpec.routeIdPrefix], opts);
+    }
+  });
+  if (limitError) {
+    const written = fellBack === targets.length ? prRoutes : routes;
+    return { device: name, routes: written.map((r) => r.id), results, videoError: limitError };
+  }
   return { device: name, routes: routes.map((r) => r.id), results, ...video.field };
 }
 

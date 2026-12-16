@@ -1002,6 +1002,31 @@ test('video apply: a broken video file still writes praise-*, keeps existing vid
   bad.routes[0].effort = 'persistent';
   const f2 = writeModelGroups(t, start);
   check(f2, applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [f2], videoSpec: bad }), /持久档只能在开会话时按任务设/);
+  // 2b) a file whose content is JSON null / an array is broken, not "absent"
+  for (const text of ['null\n', '[]\n']) {
+    const fn = writeModelGroups(t, start);
+    check(fn, applyModelGroups({ repoRoot: fakeRepo(t, text), device: 'm4-pro', files: [fn] }), /顶层必须是 JSON 对象/);
+  }
+  // 2c) video routes that would push the file over Cindy's 32-route limit (10 praise + 7 video + Lead Agent + 15
+  // user = 33): praise-* is still written, the existing video-* stay as they are, the run reports videoError
+  const userRoutes = Array.from({ length: 15 }, (_, i) => ({ id: `user-${i}`, name: `u${i}`, strategy: 'order', candidates: [] }));
+  const f4 = writeModelGroups(t, [LEAD_AGENT, OLD_REVIEW, ...userRoutes, ...existingVideo]);
+  const over = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [f4] });
+  assert.match(over.videoError, /超过 Cindy 上限 32，这台只更新了 praise-\* 路由/);
+  assert.equal(over.video, undefined);
+  assert.deepEqual(over.routes, ALL_IDS);
+  assert.deepEqual(over.results.map((r) => r.action), ['updated']);
+  const crowded = JSON.parse(readFileSync(f4, 'utf8')).routes;
+  assert.deepEqual(crowded.map((r) => r.id), [
+    ...ALL_IDS,
+    LEAD_AGENT.id,
+    ...userRoutes.map((r) => r.id),
+    ...existingVideo.map((r) => r.id),
+  ]);
+  assert.equal(crowded.find((r) => r.id === 'praise-review').name, 'Review');
+  // a file that is over the limit without any video route still fails loudly, as before
+  const full = writeModelGroups(t, Array.from({ length: 30 }, (_, i) => ({ id: `u-${i}`, name: `u${i}`, strategy: 'order', candidates: [] })));
+  assert.throws(() => applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [full] }), /超过 Cindy 上限 32/);
   // 3) CLI: says so on stderr, exits 1, the PR routes are written anyway
   const cliRepo = fakeRepo(t, JSON.stringify(bad));
   // real path: the CLI only runs when argv[1] matches its own module URL (macOS tmpdir sits behind a /var symlink)
