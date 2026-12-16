@@ -183,13 +183,13 @@ def append_log(path: Path, row: dict[str, Any]) -> None:
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def run_reconcile(at_iso: str) -> dict[str, Any]:
+def run_reconcile(at_iso: str, env: dict[str, str]) -> dict[str, Any]:
     command = ["node", str(RECONCILE), "--at", at_iso]
-    queue_min = os.environ.get("VIDEO_STUDIO_QUEUE_TIMEOUT_MIN", "").strip()
+    queue_min = env.get("VIDEO_STUDIO_QUEUE_TIMEOUT_MIN", "").strip()
     if queue_min:
         command.extend(["--queue-timeout-min", queue_min])
     try:
-        res = subprocess.run(command, capture_output=True, text=True, timeout=240)
+        res = subprocess.run(command, capture_output=True, text=True, timeout=240, env=env)
     except (OSError, subprocess.SubprocessError) as exc:
         raise TickError(f"运行 vs-reconcile.mjs 失败：{exc}") from exc
     if res.returncode != 0:
@@ -387,7 +387,7 @@ class Tick:
                          message=message, error=error)
 
 
-def run_once(*, client: Any, reconcile: Callable[[str], dict[str, Any]] = run_reconcile, mode: str | None = None,
+def run_once(*, client: Any, reconcile: Callable[[str, dict[str, str]], dict[str, Any]] = run_reconcile, mode: str | None = None,
              now: float | None = None, directory: Path | None = None, env: dict[str, str] | None = None) -> dict[str, Any]:
     env = dict(os.environ) if env is None else env
     mode = mode or env.get("VIDEO_STUDIO_TICK_MODE") or "record"
@@ -407,7 +407,7 @@ def run_once(*, client: Any, reconcile: Callable[[str], dict[str, Any]] = run_re
         k: v for k, v in read_cache(cache_path).items()
         if v.get("once") or v["first_at"] == PERMANENT or now - v["first_at"] < DEDUPE_SEC
     }
-    result = reconcile(iso_utc(now))
+    result = reconcile(iso_utc(now), env)
     tick = Tick(client=client, mode=mode, self_device=self_device, now=now, directory=directory, fixer=fixer)
     summary = tick.summary
     summary["films"] = result.get("films", [])
