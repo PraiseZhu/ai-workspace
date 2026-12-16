@@ -2720,7 +2720,7 @@ test('--skills-source reaches the harness apply on a remote Mac, on Windows and 
 });
 
 test('PraiseZhu/ai-workspace#243 P1: gateway local-values sync ships only owner_ids/device_ids via stdin at 0600 and unblocks gateway apply-harness-live', async (t) => {
-  const { selectGatewayLocalValues, buildGatewayLocalValuesApplySource } = await import('./sync-fleet.mjs');
+  const { selectGatewayLocalValues, buildGatewayLocalValuesApplySource, runGatewaySshAsync } = await import('./sync-fleet.mjs');
   const { applyHarnessLive } = await import('./apply-harness-live.mjs');
   const fullMaster = {
     owner_ids: { cindy: TEST_MODEL_GROUPS_OWNER_ID },
@@ -2764,6 +2764,36 @@ test('PraiseZhu/ai-workspace#243 P1: gateway local-values sync ships only owner_
   const second = runApply(gwOnly);
   assert.equal(second.status, 0, second.stderr);
   assert.equal(JSON.parse(second.stdout).action, 'unchanged');
+
+  // Verify runGatewaySshAsync actually forwards `input` to the underlying exec/SSH runner and reaches remote stdin.
+  const forwarded = [];
+  const rootViaSsh = mkdtempSync(join(tmpdir(), 'gateway-lv-ssh-'));
+  t.after(() => rmSync(rootViaSsh, { recursive: true, force: true }));
+  const lvViaSsh = join(rootViaSsh, '.config', 'ai-workspace', 'local-values.json');
+  const sq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+  const sshRes = await runGatewaySshAsync(
+    { sshHost: 'praise-cloud' },
+    `node -e ${sq(buildGatewayLocalValuesApplySource())}`,
+    {
+      timeout: 30_000,
+      input: JSON.stringify(gwOnly),
+      execFile: async (cmd, args, opts) => {
+        forwarded.push({ cmd, args, opts });
+        const r = spawnSync('sh', ['-c', args.at(-1)], {
+          encoding: 'utf8',
+          input: opts.input,
+          env: { ...process.env, HOME: rootViaSsh, AI_WORKSPACE_LOCAL_VALUES: '' },
+        });
+        return { ok: r.status === 0, status: r.status, stdout: r.stdout, stderr: r.stderr };
+      },
+    },
+  );
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].cmd, 'ssh');
+  assert.equal(forwarded[0].opts.input, JSON.stringify(gwOnly), 'runGatewaySshAsync must forward input option');
+  assert.equal(sshRes.ok, true, sshRes.stderr);
+  assert.equal(JSON.parse(sshRes.stdout).action, 'created');
+  assert.equal(existsSync(lvViaSsh), true);
 
   // With minimal gateway local-values in place, applyHarnessLive on praise-cloud succeeds with no modelGroups.error
   const prevLv = process.env.AI_WORKSPACE_LOCAL_VALUES;

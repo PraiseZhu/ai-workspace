@@ -2462,8 +2462,11 @@ export function buildGatewayFinalizeScript(
   return lines.join('\n');
 }
 
-function runGatewaySshAsync(gw, script, { timeout = 60_000 } = {}) {
-  return runAsync('ssh', [...SSH_COMMON_ARGS, gw.sshHost, script], { timeout });
+export function runGatewaySshAsync(gw, script, { timeout = 60_000, input, execFile = runAsync } = {}) {
+  return execFile('ssh', [...SSH_COMMON_ARGS, gw.sshHost, script], {
+    timeout,
+    ...(input !== undefined ? { input } : {}),
+  });
 }
 
 async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs = Date.now(), skillsSource = null } = {}) {
