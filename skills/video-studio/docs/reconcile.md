@@ -16,7 +16,7 @@
 - `film.json`：`codename`、`status`、`director_session`（导演会话）。
 - `shots.json`：每镜的 `owner`（负责的执行会话）。
 - `orders.jsonl`：下单 `order`、收取 `collect`、失败 `fail`、手工导入 `import`、代码渲染 `render`，以及可选的进度行 `progress`（`{"type":"progress","order_id":…,"state":"queued|running|done","progress":0-100,"at":…}`；有 `running`、`done` 或进度大于 0 的单不算排队）。
-- `qc/<镜头>/v<N>/report.json`：`kind`、`result`、时间（`recorded_at`、`created_at` 或 `at`，都没有时用文件修改时间）。`result` 为 `invalid` 或 `valid: false` 的报告算无效报告，原因读 `invalid_reason`。
+- `qc/<镜头>/v<N>/report.json`：`kind`、`result`、时间（`recorded_at`、`created_at` 或 `at`，都没有时用文件修改时间）。`result` 为 `invalid` 或 `valid: false` 的报告算无效报告，原因读 `invalid_reason`；无效报告不算通过。「最新一份」取时间最晚的，时间相同取版本号大的。
 - `approvals/requests/<关卡>-v<N>.json` 的 `created_at`；`approvals/<关卡>-v<N>.json` 存在即算这一版请求有了结果（不论过没过）。预算提醒读批准文件里的 `budget`，只用于提醒，不验签；下单时真正的门禁仍是 `order add` 的 `NO_BUDGET`。
 - `edit/master*.mov|mp4|mkv` 的修改时间（判断有没有新母版）。
 - `acceptance/requests/*.json` 的 `created_at`（交片验收请求）；`acceptance/*.json` 的 `decided_at`、`accepted_at`、`created_at` 或 `at`（验收结果）。
@@ -34,7 +34,7 @@
 | `media_uncollected` | 视频、配音、转写已下单、没收取 | 下单的执行会话 | 20 分钟，之后每 20 分钟 | 收取 |
 | `external_stale` | 任一外部任务超过 2 小时没结果 | 导演 | 2 小时 | 查单（不重发） |
 | `queue_timeout` | 已接单但排队超过 30 分钟（初值，试跑后调） | 导演 | 30 分钟 | 导演查同一单和素材库 |
-| `qc_missing` | 片段已到、没有验片报告 | 产出它的会话 | 10 分钟 | 验片 |
+| `qc_missing` | 片段已到、没有验片报告（预览渲染 `render_preview` 不算片段） | 产出它的会话 | 10 分钟 | 验片 |
 | `owner_idle` | 执行会话 6 小时没有新产物 | 该执行会话 | 6 小时 | 探活 |
 | `assemble_due` | 全部镜头验片通过、没有新母版 | 导演 | 30 分钟 | 合成 |
 | `gate_pending` | 关卡请求（关卡 1、2、3 与预算、外传、改范围）24 小时没结果 | 导演 | 24 小时，只 1 次 | 催关卡（经 BUILD 提醒用户 1 次） |
@@ -59,6 +59,7 @@
 - 和补单结果同路径或同 sha256：每轮都叫导演「立即另存原单，恢复补单结果」，直到不撞为止。
 - 不撞：提醒导演 1 次「另存为原单结果，不当作补单的同一张」。
 - 晚到的原单不算这一镜的片段，不会因它要求验片。
+- 撞车检查对照取代原单的全部后继补单：补单的补单（补单链）、首张补单失败后再补的单都算。
 
 ## 3. 会话地址与「只叫醒本机」
 
@@ -74,7 +75,8 @@
 | 2 上报 | 叫醒 40 分钟后仍到期；目标不在本机；目标送不到（`ARCHIVED`、`DELETED`、`NOT_FOUND`、`AGENT_NOT_READY`） | 上一层：执行会话 → 导演；导演 → BUILD（经修复员转发） | `视频对账：<代号> … 上报`；报 BUILD 时修复员收到 `视频对账：上报 <BUILD 地址>`，正文首行 `[视频] 事故或卡住 <代号>` |
 
 - 每级只发 1 次，24 小时内不重复；期限表里标「只 1 次」的动作永久只发 1 次。
-- 临时错误（不在上面 4 个错误码里）不写缓存，下一轮重试。
+- 期限表写了「之后每 N 分钟」的动作（视频、配音、转写收取，动作里带 `repeat_sec`）：动作 key 固定不变，升级照常按首次叫醒时间走；目标在本机时，距上次敲门满 N 分钟再敲一次（日志 `outcome: rewoke`，同一轮已升级就不重敲）。目标不在本机时只上报 1 次，24 小时内不重复。
+- 临时错误（不在上面 4 个错误码里）不写缓存、不推进级别，下一轮重试；叫醒、疏通、上报都一样。
 - 修复员：`VIDEO_STUDIO_FIXER_SESSION` 指定本机常驻修复员；写了别台设备号的不用。未设时按需新建一次性静默修复员会话。修复员怎么处理 `视频对账：疏通` 和 `视频对账：上报` 写在 `build-accept` 技能「会话看护」（子 9 加这一句）。
 - `record` 模式只记日志，不升级、不调用任何宿主方法。
 

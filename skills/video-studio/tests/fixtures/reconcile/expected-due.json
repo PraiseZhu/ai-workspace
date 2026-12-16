@@ -23,6 +23,7 @@
       "since": "2026-12-16T09:00:00.000Z",
       "due_at": "2026-12-16T11:00:00.000Z",
       "once": false,
+      "repeat_sec": null,
       "reason": "交片验收 delivery-v1 发出 3 小时 0 分钟 没有结果"
     },
     {
@@ -42,6 +43,7 @@
       "since": null,
       "due_at": "2026-12-16T12:00:00.000Z",
       "once": true,
+      "repeat_sec": null,
       "reason": "已批 video_sec 20，已用 20（100%）",
       "details": {
         "dimension": "video_sec",
@@ -66,6 +68,7 @@
       "since": null,
       "due_at": "2026-12-16T12:00:00.000Z",
       "once": true,
+      "repeat_sec": null,
       "reason": "已批 videos 4，已用 4（100%）",
       "details": {
         "dimension": "videos",
@@ -90,6 +93,7 @@
       "since": null,
       "due_at": "2026-12-16T12:00:00.000Z",
       "once": false,
+      "repeat_sec": null,
       "reason": "片子所在磁盘剩余 42.5 GB，不足 50 GB",
       "details": {
         "free_gb": 42.5
@@ -112,6 +116,7 @@
       "since": "2026-12-16T09:30:00.000Z",
       "due_at": "2026-12-16T11:30:00.000Z",
       "once": false,
+      "repeat_sec": null,
       "reason": "外部任务 ord-vid-2（video）2 小时 30 分钟 没结果：查单，不重发"
     },
     {
@@ -131,6 +136,7 @@
       "since": "2026-12-15T10:00:00.000Z",
       "due_at": "2026-12-16T10:00:00.000Z",
       "once": true,
+      "repeat_sec": null,
       "reason": "关卡 0 裁定卡 g0-v1 发出 26 小时 0 分钟 没有回复：经 BUILD 提醒用户 1 次",
       "details": {
         "gate": "g0",
@@ -154,6 +160,7 @@
       "since": "2026-12-15T06:00:00.000Z",
       "due_at": "2026-12-16T06:00:00.000Z",
       "once": true,
+      "repeat_sec": null,
       "reason": "关卡请求 egress-v1 发出 30 小时 0 分钟 没有结果：经 BUILD 提醒用户 1 次",
       "details": {
         "gate": "egress",
@@ -177,10 +184,11 @@
       "since": "2026-12-16T11:45:00.000Z",
       "due_at": "2026-12-16T11:55:00.000Z",
       "once": false,
+      "repeat_sec": null,
       "reason": "单 ord-img-1（keyframe）下单 15 分钟 还没收取"
     },
     {
-      "key": "fixture-3shots|media_uncollected|ord-vid-1|r1",
+      "key": "fixture-3shots|media_uncollected|ord-vid-1",
       "film": "fixture-3shots",
       "rule": "media_uncollected",
       "action": "collect",
@@ -196,10 +204,11 @@
       "since": "2026-12-16T11:15:00.000Z",
       "due_at": "2026-12-16T11:35:00.000Z",
       "once": false,
+      "repeat_sec": 1200,
       "reason": "单 ord-vid-1（video）下单 45 分钟 还没收取"
     },
     {
-      "key": "fixture-3shots|media_uncollected|ord-vid-2|r6",
+      "key": "fixture-3shots|media_uncollected|ord-vid-2",
       "film": "fixture-3shots",
       "rule": "media_uncollected",
       "action": "collect",
@@ -215,6 +224,7 @@
       "since": "2026-12-16T09:30:00.000Z",
       "due_at": "2026-12-16T09:50:00.000Z",
       "once": false,
+      "repeat_sec": 1200,
       "reason": "单 ord-vid-2（video）下单 2 小时 30 分钟 还没收取"
     },
     {
@@ -234,6 +244,7 @@
       "since": "2026-12-16T04:10:00.000Z",
       "due_at": "2026-12-16T10:10:00.000Z",
       "once": false,
+      "repeat_sec": null,
       "reason": "执行会话负责的镜头 S04 还没过，7 小时 50 分钟 没有新产物",
       "details": {
         "shots": [
@@ -258,6 +269,7 @@
       "since": "2026-12-16T11:30:00.000Z",
       "due_at": "2026-12-16T11:40:00.000Z",
       "once": false,
+      "repeat_sec": null,
       "reason": "镜头 S01 的片段 30 分钟 前已到，还没有验片报告"
     },
     {
@@ -277,6 +289,7 @@
       "since": "2026-12-16T11:20:00.000Z",
       "due_at": "2026-12-16T11:50:00.000Z",
       "once": false,
+      "repeat_sec": null,
       "reason": "镜头 S02 第 1 份验片报告无效（CODE_MISMATCH），40 分钟 没有新报告：换候选重验",
       "details": {
         "attempt": 1,
@@ -300,6 +313,7 @@
       "since": "2026-12-16T11:15:00.000Z",
       "due_at": "2026-12-16T11:45:00.000Z",
       "once": false,
+      "repeat_sec": null,
       "reason": "单 ord-vid-1（video）已接单、排队 45 分钟 仍未开始：查同一单和素材库，补单须动用已批件数并记 supersedes，原单晚到另存",
       "details": {
         "order_id": "ord-vid-1",
@@ -334,11 +348,15 @@
       "since": "2026-12-16T11:00:00.000Z",
       "due_at": "2026-12-16T11:00:00.000Z",
       "once": false,
+      "repeat_sec": null,
       "reason": "原单 ord-vid-3 晚到，和补单 ord-vid-3b 的结果撞了（same_path:shots/S03/v1/clip.mp4）：立即另存原单，恢复补单结果",
       "details": {
         "late_original": {
           "original": "ord-vid-3",
           "superseded_by": "ord-vid-3b",
+          "superseded_by_all": [
+            "ord-vid-3b"
+          ],
           "shot": "S03",
           "arrived_at": "2026-12-16T11:00:00.000Z",
           "files": [
@@ -371,6 +389,7 @@
       "since": "2026-12-16T10:00:00.000Z",
       "due_at": "2026-12-16T10:30:00.000Z",
       "once": false,
+      "repeat_sec": null,
       "reason": "全部 1 个镜头验片已过，2 小时 0 分钟 没有新母版"
     }
   ],

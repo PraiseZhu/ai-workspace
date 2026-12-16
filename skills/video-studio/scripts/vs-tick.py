@@ -166,6 +166,9 @@ def read_cache(path: Path) -> dict[str, dict[str, Any]]:
             entry: dict[str, Any] = {"level": level, "first_at": float(first_at)}
             if value.get("once") is True:
                 entry["once"] = True
+            last_at = value.get("last_at")
+            if isinstance(last_at, (int, float)) and not isinstance(last_at, bool):
+                entry["last_at"] = float(last_at)
             out[key] = entry
     return out
 
@@ -319,8 +322,22 @@ class Tick:
         mmdd = datetime.fromtimestamp(self.now, tz=SHANGHAI_TZ).strftime("%m%d")
         return self._dispatch("", message, title=f"修复员 · 视频对账{kind} {film}丨{mmdd}")
 
-    def report(self, action: dict[str, Any], why: str, first_at: float | None) -> None:
-        """level 2：上报上一层。上一层不在本机或不存在时只记日志，不跨机叫醒。"""
+    @staticmethod
+    def _transient(error: str | None) -> bool:
+        return error is not None and error not in UNDELIVERABLE
+
+    def _sent(self, action: dict[str, Any], level: int, error: str | None, ok_outcome: str, fail_outcome: str,
+              **extra: Any) -> bool:
+        """记一行投递结果；返回 True 表示临时错误、调用方不要推进缓存，下一轮重试。"""
+        retry = self._transient(error)
+        outcome = ok_outcome if error is None else ("retry_next_round" if retry else fail_outcome)
+        self.log(action, level=level, ok=error is None, outcome=outcome, **extra, **({"error": error} if error else {}))
+        return retry
+
+    def report(self, action: dict[str, Any], why: str, first_at: float | None) -> bool:
+        """level 2：上报上一层。上一层不在本机或不存在时只记日志，不跨机叫醒。
+
+        返回 True 表示投递遇到临时错误，调用方不写缓存，下一轮重试。"""
         self.summary["reported"] += 1
         upper_role = action.get("upper_role")
         upper, upper_device = action.get("upper"), action.get("upper_device")
@@ -329,58 +346,68 @@ class Tick:
         if self.mode == "record":
             self.log(action, level=LEVEL_REPORT, ok=None, outcome="recorded",
                      deliver_to=addr(upper_device, upper), message=message, **base)
-            return
+            return False
         if action.get("role") == "build" or upper_role == "build":
             # 报 BUILD 一律经本机修复员转发（`视频对账：上报 <BUILD 地址>`）。
             build_addr = addr(upper_device, upper) if upper_role == "build" else addr(action.get("target_device"), action.get("target"))
             build_device = upper_device if upper_role == "build" else action.get("target_device")
             if not (upper if upper_role == "build" else action.get("target")):
                 self.log(action, level=LEVEL_REPORT, ok=False, outcome="no_upper", deliver_to="无", message=message, **base)
-                return
+                return False
             if not self.is_local(build_device):
                 self.log(action, level=LEVEL_REPORT, ok=False, outcome="upper_not_local",
                          deliver_to=build_addr, message=message, **base)
-                return
+                return False
             forward = f"视频对账：上报 {build_addr}\n{message}"
             delivered, error = self.fixer_deliver(forward, "上报", str(action.get("film")))
-            self.log(action, level=LEVEL_REPORT, ok=error is None, outcome="reported" if error is None else "report_failed",
-                     deliver_to=addr(self.self_device, delivered) if delivered else "NEW_FIXER_SESSION",
-                     forward_to=build_addr, message=forward, **({"error": error} if error else {}), **base)
-            return
+            return self._sent(action, LEVEL_REPORT, error, "reported", "report_failed",
+                              deliver_to=addr(self.self_device, delivered) if delivered else "NEW_FIXER_SESSION",
+                              forward_to=build_addr, message=forward, **base)
         if not upper:
             self.log(action, level=LEVEL_REPORT, ok=False, outcome="no_upper", deliver_to="无", message=message, **base)
-            return
+            return False
         if not self.is_local(upper_device):
             self.log(action, level=LEVEL_REPORT, ok=False, outcome="upper_not_local",
                      deliver_to=addr(upper_device, upper), message=message, **base)
-            return
+            return False
         _, error = self._dispatch(upper, message)
-        self.log(action, level=LEVEL_REPORT, ok=error is None, outcome="reported" if error is None else "report_failed",
-                 deliver_to=addr(upper_device, upper), message=message, **({"error": error} if error else {}), **base)
+        return self._sent(action, LEVEL_REPORT, error, "reported", "report_failed",
+                          deliver_to=addr(upper_device, upper), message=message, **base)
 
-    def unstick(self, action: dict[str, Any], first_at: float) -> None:
+    def unstick(self, action: dict[str, Any], first_at: float) -> bool:
+        """level 1：交本机修复员疏通。返回 True 表示临时错误，下一轮重试。"""
         self.summary["unstuck"] += 1
         message = compose_unstick(action, first_at)
         delivered, error = self.fixer_deliver(message, "疏通", str(action.get("film")))
-        self.log(action, level=LEVEL_UNSTICK, ok=error is None, outcome="unstuck" if error is None else "unstick_failed",
-                 deliver_to=addr(self.self_device, delivered) if delivered else "NEW_FIXER_SESSION",
-                 message=message, **({"error": error} if error else {}))
+        return self._sent(action, LEVEL_UNSTICK, error, "unstuck", "unstick_failed",
+                          deliver_to=addr(self.self_device, delivered) if delivered else "NEW_FIXER_SESSION",
+                          message=message)
 
     def wake_group(self, session: str, device: str, items: list[dict[str, Any]],
-                   cache: dict[str, dict[str, Any]]) -> None:
+                   cache: dict[str, dict[str, Any]], *, repeat: bool = False) -> None:
+        """level 0：叫醒本机目标。repeat=True 是「每 N 分钟再提醒」的重敲，只更新 last_at，不动升级级别。"""
         message = compose_group(items)
         _, error = self._dispatch(session, message)
         for action in items:
             key = f"{self.mode}|{action['key']}"
+            once_flag = {"once": True} if action.get("once") else {}
             if error is None:
                 self.summary["rung"] += 1
-                self.log(action, level=LEVEL_WAKE, ok=True, outcome="rung", deliver_to=addr(device, session), message=message)
-                cache[key] = {"level": LEVEL_WAKE, "first_at": self.now, **({"once": True} if action.get("once") else {})}
+                self.log(action, level=LEVEL_WAKE, ok=True, outcome="rewoke" if repeat else "rung",
+                         deliver_to=addr(device, session), message=message)
+                if repeat:
+                    cache[key]["last_at"] = self.now
+                else:
+                    cache[key] = {"level": LEVEL_WAKE, "first_at": self.now, "last_at": self.now, **once_flag}
+            elif repeat:
+                # 重敲失败不改缓存：升级照常按首次时间走，下一轮再敲。
+                self.log(action, level=LEVEL_WAKE, ok=False, outcome="retry_next_round", deliver_to=addr(device, session),
+                         message=message, error=error)
             elif error in UNDELIVERABLE:
                 self.log(action, level=LEVEL_WAKE, ok=False, outcome="undeliverable", deliver_to=addr(device, session),
                          message=message, error=error)
-                self.report(action, f"叫不醒：{error}", self.now)
-                cache[key] = {"level": LEVEL_REPORT, "first_at": self.now, **({"once": True} if action.get("once") else {})}
+                if not self.report(action, f"叫不醒：{error}", self.now):
+                    cache[key] = {"level": LEVEL_REPORT, "first_at": self.now, **once_flag}
             else:
                 # 临时错误：不写缓存，下一轮重试。
                 self.log(action, level=LEVEL_WAKE, ok=False, outcome="retry_next_round", deliver_to=addr(device, session),
@@ -416,6 +443,7 @@ def run_once(*, client: Any, reconcile: Callable[[str, dict[str, str]], dict[str
 
     active: set[str] = set()
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    repeats: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for action in result["due"]:
         if not isinstance(action, dict) or not isinstance(action.get("key"), str):
             raise TickError("vs-reconcile.mjs 的动作缺少 key")
@@ -428,11 +456,22 @@ def run_once(*, client: Any, reconcile: Callable[[str, dict[str, str]], dict[str
                 continue
             elapsed = now - cached["first_at"]
             if cached["level"] < LEVEL_REPORT and elapsed >= ESCALATE_UPPER_SEC:
-                tick.report(action, "叫醒 40 分钟仍到期", cached["first_at"])
-                cached["level"] = LEVEL_REPORT
-            elif cached["level"] < LEVEL_UNSTICK and elapsed >= ESCALATE_FIXER_SEC:
-                tick.unstick(action, cached["first_at"])
-                cached["level"] = LEVEL_UNSTICK
+                if not tick.report(action, "叫醒 40 分钟仍到期", cached["first_at"]):
+                    cached["level"] = LEVEL_REPORT
+                continue
+            if cached["level"] < LEVEL_UNSTICK and elapsed >= ESCALATE_FIXER_SEC:
+                if not tick.unstick(action, cached["first_at"]):
+                    cached["level"] = LEVEL_UNSTICK
+                continue
+            # 期限表写了「之后每 N 分钟」的动作：目标在本机就按间隔再敲一次（升级仍按首次时间算）。
+            repeat_sec = action.get("repeat_sec")
+            target, device = action.get("target"), action.get("target_device")
+            if (
+                isinstance(repeat_sec, (int, float)) and repeat_sec > 0
+                and "last_at" in cached and now - cached["last_at"] >= repeat_sec
+                and target and tick.is_local(device) and action.get("role") != "build"
+            ):
+                repeats.setdefault((device, target), []).append(action)
             continue
 
         summary["fresh"] += 1
@@ -441,13 +480,13 @@ def run_once(*, client: Any, reconcile: Callable[[str, dict[str, str]], dict[str
         if not target or not tick.is_local(device):
             # 不是本机（或不知道在哪台）：绝不叫醒，直接记 level 2 上报。
             summary["not_local"] += 1
-            tick.report(action, "目标会话不在本机，不跨机叫醒" if target else "没有目标会话", None)
-            cache[key] = {"level": LEVEL_REPORT, "first_at": now, **once_flag}
+            if not tick.report(action, "目标会话不在本机，不跨机叫醒" if target else "没有目标会话", None):
+                cache[key] = {"level": LEVEL_REPORT, "first_at": now, **once_flag}
             continue
         if action.get("role") == "build":
             # 找 BUILD 的动作（交片验收超时）按期限表经本机修复员上报，不直接敲 BUILD。
-            tick.report(action, "经修复员上报 BUILD", None)
-            cache[key] = {"level": LEVEL_REPORT, "first_at": now, **once_flag}
+            if not tick.report(action, "经修复员上报 BUILD", None):
+                cache[key] = {"level": LEVEL_REPORT, "first_at": now, **once_flag}
             continue
         if mode == "record":
             summary["recorded"] += 1
@@ -459,6 +498,8 @@ def run_once(*, client: Any, reconcile: Callable[[str, dict[str, str]], dict[str
 
     for (device, session), items in groups.items():
         tick.wake_group(session, device, items, cache)
+    for (device, session), items in repeats.items():
+        tick.wake_group(session, device, items, cache, repeat=True)
 
     # 只清理本轮不再到期的键；「只 1 次」的键永久保留。
     for key in list(cache):

@@ -13,6 +13,7 @@ export const BUDGET_WARN_RATIO = 0.8;
 const IMAGE_STEP_RE = /^(gen|keyframe|polish|upscale)([_-].*)?$/;
 const MEDIA_STEP_RE = /^(video|voice|tts|transcribe|audio)([_-].*)?$/;
 const CLIP_STEP_RE = /^(video|render)([_-].*)?$/;
+const PREVIEW_STEP_RE = /preview/;
 const LOCAL_STEPS = new Set(['render']);
 const STARTED_STATES = new Set(['running', 'started', 'generating', 'done']);
 
@@ -232,14 +233,31 @@ export function indexOrders(lines) {
       arrivals.push(line);
     }
   }
+  // 原单号 → 直接取代它的全部补单号（按下单顺序）；同一原单可以补多次（首张补单失败再补）。
   const supersededBy = new Map();
   for (const order of orders.values()) {
     if (typeof order.supersedes === 'string' && order.supersedes.trim()) {
       const orig = order.supersedes.trim();
-      if (!supersededBy.has(orig)) supersededBy.set(orig, order.order_id);
+      if (!supersededBy.has(orig)) supersededBy.set(orig, []);
+      supersededBy.get(orig).push(order.order_id);
     }
   }
   return { orders, collects, fails, progress, arrivals, supersededBy };
+}
+
+// 沿补单链找出取代某单的全部后继补单（含补单的补单），按发现顺序去重。
+export function supersedeDescendants(index, orderId) {
+  const out = [];
+  const seen = new Set([orderId]);
+  const queue = [...(index.supersededBy.get(orderId) || [])];
+  while (queue.length > 0) {
+    const id = queue.shift();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    queue.push(...(index.supersededBy.get(id) || []));
+  }
+  return out;
 }
 
 function hasStarted(progressLines) {
@@ -255,12 +273,15 @@ function hasStarted(progressLines) {
 // 撞了就是「原单覆盖补单结果」或「被当成同一张」，导演必须立即另存并恢复补单结果。
 export function classifyLateOriginals(index) {
   const out = [];
-  for (const [origId, supersedeId] of index.supersededBy) {
+  for (const [origId, direct] of index.supersededBy) {
     const origCollect = index.collects.get(origId);
     if (!origCollect) continue;
-    const supCollect = index.collects.get(supersedeId) || null;
+    const descendants = supersedeDescendants(index, origId);
     const origFiles = Array.isArray(origCollect.files) ? origCollect.files : [];
-    const supFiles = supCollect && Array.isArray(supCollect.files) ? supCollect.files : [];
+    const supFiles = descendants.flatMap((id) => {
+      const c = index.collects.get(id);
+      return c && Array.isArray(c.files) ? c.files : [];
+    });
     const supPaths = new Set(supFiles.map((f) => f && f.path).filter(Boolean));
     const supShas = new Set(supFiles.map((f) => f && f.sha256).filter(Boolean));
     const clashes = [];
@@ -271,7 +292,8 @@ export function classifyLateOriginals(index) {
     }
     out.push({
       original: origId,
-      superseded_by: supersedeId,
+      superseded_by: direct[0],
+      superseded_by_all: descendants,
       shot: index.orders.get(origId)?.shot ?? origCollect.shot ?? null,
       arrived_at: origCollect.collected_at ?? null,
       files: origFiles.map((f) => f?.path ?? null),
@@ -337,7 +359,6 @@ function makeAction(ctx, rule, fields) {
       ? resolveAddress(film.director_session, directorDevice)
       : null;
   const keyParts = [film.codename, rule.id, fields.subject];
-  if (fields.bucket !== undefined) keyParts.push(`r${fields.bucket}`);
   const action = {
     key: keyParts.join('|'),
     film: film.codename,
@@ -355,6 +376,7 @@ function makeAction(ctx, rule, fields) {
     since: fields.since != null ? iso(fields.since) : null,
     due_at: fields.since != null ? iso(fields.since + rule.deadline_sec * 1000) : iso(at),
     once: Boolean(rule.once),
+    repeat_sec: rule.repeat_sec ?? null,
     reason: fields.reason,
   };
   if (fallback) action.fallback = fallback;
@@ -392,8 +414,7 @@ function evaluateOrders(ctx, index, push) {
     } else if (MEDIA_STEP_RE.test(step)) {
       const rule = ruleById('media_uncollected');
       if (ruleOrderAge(ctx, rule, since)) {
-        const bucket = Math.floor((elapsedSec(ctx.at, since) - rule.deadline_sec) / rule.repeat_sec);
-        push(makeAction(ctx, rule, { ...base, bucket, reason: `单 ${id}（${step}）下单 ${fmtAge(ctx.at, since)} 还没收取` }));
+        push(makeAction(ctx, rule, { ...base, reason: `单 ${id}（${step}）下单 ${fmtAge(ctx.at, since)} 还没收取` }));
       }
     }
 
@@ -452,6 +473,16 @@ function isInvalidReport(r) {
   return r.result === 'invalid' || r.valid === false;
 }
 
+// 最新一份报告：时间最晚的；时间相同取版本号大的（reports 已按 attempt 升序）。
+function latestReport(reports) {
+  if (reports.length === 0) return null;
+  return reports.reduce((a, b) => (b.at >= a.at ? b : a));
+}
+
+function isValidVideoPass(r) {
+  return Boolean(r) && r.kind === 'video' && r.result === 'pass' && !isInvalidReport(r);
+}
+
 function evaluateQc(ctx, index, push) {
   const { film } = ctx;
   const lateOriginals = new Set([...index.supersededBy.keys()].filter((id) => index.collects.has(id)));
@@ -460,7 +491,9 @@ function evaluateQc(ctx, index, push) {
   // 片段已到、没有验片报告：每个镜头只看最新到达的片段。
   const latestClip = new Map();
   for (const line of index.arrivals) {
-    if (!CLIP_STEP_RE.test(String(line.step || ''))) continue;
+    const step = String(line.step || '');
+    if (!CLIP_STEP_RE.test(step)) continue;
+    if (line.preview === true || PREVIEW_STEP_RE.test(step)) continue; // 预览渲染只有几张图，不是片段
     if (line.order_id && lateOriginals.has(line.order_id)) continue;
     const t = orderTime(line);
     if (t == null || !line.shot) continue;
@@ -488,7 +521,7 @@ function evaluateQc(ctx, index, push) {
   for (const shotId of shotIds) {
     const reports = qcAttemptsFor(film, shotId).filter((r) => r.at != null);
     if (reports.length === 0) continue;
-    const latest = reports.reduce((a, b) => (b.at > a.at ? b : a));
+    const latest = latestReport(reports);
     if (!isInvalidReport(latest)) continue;
     if (!ruleOrderAge(ctx, invalidRule, latest.at)) continue;
     push(makeAction(ctx, invalidRule, {
@@ -507,8 +540,7 @@ function evaluateOwners(ctx, index, push) {
   const passed = new Set();
   for (const shot of film.shots || []) {
     const reports = qcAttemptsFor(film, shot.id).filter((r) => r.at != null);
-    const latest = reports.length ? reports.reduce((a, b) => (b.at > a.at ? b : a)) : null;
-    if (latest && latest.kind === 'video' && latest.result === 'pass') passed.add(shot.id);
+    if (isValidVideoPass(latestReport(reports))) passed.add(shot.id);
   }
   const owners = new Map();
   for (const shot of film.shots || []) {
@@ -546,7 +578,7 @@ function evaluateAssemble(ctx, passed, push) {
   let lastPass = null;
   for (const shot of shots) {
     for (const r of qcAttemptsFor(film, shot.id)) {
-      if (r.at != null && r.kind === 'video' && r.result === 'pass' && (lastPass == null || r.at > lastPass)) lastPass = r.at;
+      if (r.at != null && isValidVideoPass(r) && (lastPass == null || r.at > lastPass)) lastPass = r.at;
     }
   }
   if (lastPass == null) return;

@@ -43,13 +43,13 @@ class FakeClient:
 
 
 def action(key, *, target="sess-exec", device="dev-local", role="owner", upper="sess-director",
-           upper_device="dev-local", upper_role="director", once=False, film="film-a"):
+           upper_device="dev-local", upper_role="director", once=False, film="film-a", repeat_sec=None):
     return {
         "key": f"{film}|rule|{key}", "film": film, "rule": "image_uncollected", "action": "collect",
         "action_zh": "收取", "role": role, "target": target, "target_device": device,
         "upper_role": upper_role, "upper": upper, "upper_device": upper_device,
         "subject": key, "shot": "S01", "since": None, "due_at": "2026-12-16T12:00:00.000Z",
-        "once": once, "reason": f"测试 {key}",
+        "once": once, "repeat_sec": repeat_sec, "reason": f"测试 {key}",
     }
 
 
@@ -214,6 +214,61 @@ class RingTests(TickTestBase):
         self.assertIn("[视频] 事故或卡住 film-a", client.calls[1][1]["message"])
 
 
+class ReviewRegressionTests(TickTestBase):
+    """预审回归（PR #304 第 1 轮）。"""
+
+    def test_transient_unstick_and_report_errors_retry_next_round(self):
+        env = {**self.env, "VIDEO_STUDIO_FIXER_SESSION": "sess-fixer"}
+        due = [action("a")]
+        client = FakeClient()
+        self.tick(client, due, mode="ring", now=T0, env=env)
+        client.errors = {"sess-fixer": "TIMEOUT"}
+        self.tick(client, due, mode="ring", now=T0 + 20 * 60, env=env)
+        client.errors = {}
+        self.tick(client, due, mode="ring", now=T0 + 25 * 60, env=env)
+        client.errors = {"sess-director": "TIMEOUT"}
+        self.tick(client, due, mode="ring", now=T0 + 40 * 60, env=env)
+        client.errors = {}
+        self.tick(client, due, mode="ring", now=T0 + 45 * 60, env=env)
+        self.tick(client, due, mode="ring", now=T0 + 50 * 60, env=env)
+        self.assertEqual(client.dispatched_to(),
+                         ["sess-exec", "sess-fixer", "sess-fixer", "sess-director", "sess-director"])
+        self.assertEqual([(r["level"], r["outcome"]) for r in self.rows()], [
+            (0, "rung"), (1, "retry_next_round"), (1, "unstuck"), (2, "retry_next_round"), (2, "reported"),
+        ])
+
+    def test_once_report_with_transient_error_is_not_swallowed(self):
+        client = FakeClient(errors={"sess-director": "TIMEOUT"})
+        a = action("g0", target="sess-far", device="dev-other", once=True)
+        self.tick(client, [a], mode="ring", now=T0)
+        client.errors = {}
+        self.tick(client, [a], mode="ring", now=T0 + 300)
+        self.tick(client, [a], mode="ring", now=T0 + 2 * 86400)
+        self.assertEqual(client.dispatched_to(), ["sess-director", "sess-director"])
+        self.assertEqual([r["outcome"] for r in self.rows()], ["retry_next_round", "reported"])
+
+    def test_repeat_action_rewakes_local_target_every_interval_and_still_escalates(self):
+        env = {**self.env, "VIDEO_STUDIO_FIXER_SESSION": "sess-fixer"}
+        a = action("vid", repeat_sec=1200)
+        client = FakeClient()
+        for minutes in (0, 5, 15, 20, 25, 40, 45, 60, 65, 80):
+            self.tick(client, [a], mode="ring", now=T0 + minutes * 60, env=env)
+        # 0 叫醒；20 疏通（同一轮先升级，不重敲）；25 距上次敲门满 20 分钟重敲；40 上报；45、65 再重敲
+        self.assertEqual(client.dispatched_to(),
+                         ["sess-exec", "sess-fixer", "sess-exec", "sess-director", "sess-exec", "sess-exec"])
+        self.assertEqual([(r["level"], r["outcome"]) for r in self.rows()], [
+            (0, "rung"), (1, "unstuck"), (0, "rewoke"), (2, "reported"), (0, "rewoke"), (0, "rewoke"),
+        ])
+
+    def test_repeat_action_on_remote_target_reports_once_per_day(self):
+        a = action("vid", target="sess-far", device="dev-other", repeat_sec=1200)
+        client = FakeClient()
+        for minutes in (0, 20, 40, 60, 120):
+            self.tick(client, [a], mode="ring", now=T0 + minutes * 60)
+        self.assertEqual(client.dispatched_to(), ["sess-director"])
+        self.assertNotIn("sess-far", client.dispatched_to())
+
+
 class GuardTests(TickTestBase):
     def test_self_device_required(self):
         with self.assertRaises(vs_tick.TickError):
@@ -263,7 +318,7 @@ class GuardTests(TickTestBase):
             for field in FIELDS:
                 self.assertIn(field, row)
         levels = {r["key"]: r["level"] for r in rows}
-        self.assertEqual(levels["fixture-disk|media_uncollected|ord-2|r0"], 2, "执行会话在别台电脑：记上报")
+        self.assertEqual(levels["fixture-disk|media_uncollected|ord-2"], 2, "执行会话在别台电脑：记上报")
         self.assertEqual(levels["fixture-disk|image_uncollected|ord-1"], 0)
 
 
