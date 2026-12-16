@@ -130,8 +130,39 @@ jobs:
     steps: []
 """,
         )
+        self.write_workflow(
+            'sh-matrix-list.yml',
+            """\
+name: SelfHostedMatrixList
+on: [push]
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, self-hosted]
+    runs-on:
+      - ${{ matrix.os }}
+      - linux
+    steps: []
+""",
+        )
+        self.write_workflow(
+            'sh-matrix-dict.yml',
+            """\
+name: SelfHostedMatrixDict
+on: [push]
+jobs:
+  build:
+    strategy:
+      matrix:
+        lbl: [self-hosted]
+    runs-on:
+      labels: ${{ matrix.lbl }}
+    steps: []
+""",
+        )
         errors = checker.check_workflows(self.root)
-        self.assertEqual(len(errors), 4, errors)
+        self.assertEqual(len(errors), 6, errors)
         for err in errors:
             self.assertIn('self-hosted', err)
         res = subprocess.run([sys.executable, str(SCRIPT), str(self.root)], capture_output=True, text=True)

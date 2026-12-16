@@ -79,8 +79,8 @@ export function readLocalValues({ env = process.env, homeDir = homedir() } = {})
   let parsed;
   try {
     parsed = JSON.parse(text);
-  } catch (err) {
-    throw new Error(`本机配置 ${path} 不是合法 JSON（${err.message}）`);
+  } catch {
+    throw new Error(`本机配置 ${path} 不是合法 JSON（内容已隐藏）`);
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`本机配置 ${path} 顶层必须是 JSON 对象`);

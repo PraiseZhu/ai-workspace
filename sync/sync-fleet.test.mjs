@@ -2718,3 +2718,69 @@ test('--skills-source reaches the harness apply on a remote Mac, on Windows and 
   assert.match(calls[0][1], /sync\/apply-harness-live\.mjs$/);
   assert.deepEqual(calls[0].slice(2), ['--json', '--device', mac.id, '--skills-source', 'legacy']);
 });
+
+test('PraiseZhu/ai-workspace#243 P1: gateway local-values sync ships only owner_ids/device_ids via stdin at 0600 and unblocks gateway apply-harness-live', async (t) => {
+  const { selectGatewayLocalValues, buildGatewayLocalValuesApplySource } = await import('./sync-fleet.mjs');
+  const { applyHarnessLive } = await import('./apply-harness-live.mjs');
+  const fullMaster = {
+    owner_ids: { cindy: TEST_MODEL_GROUPS_OWNER_ID },
+    device_ids: {
+      'google-cloud': 'a'.repeat(64),
+      'bwh-la': 'b'.repeat(64),
+      'praise-playstation': 'c'.repeat(64),
+      'm4-pro': 'd'.repeat(64),
+    },
+    secret_names: { vault_key: 'TOP_SECRET_KEY_NAME' },
+    people: { alice: 'alice-real' },
+    session_ids: { build: '00000000-0000-4000-8000-000000000001' },
+    internal_hosts: { company_git_host: 'git.example.invalid' },
+  };
+  const gwOnly = selectGatewayLocalValues(fullMaster);
+  assert.deepEqual(Object.keys(gwOnly).sort(), ['device_ids', 'owner_ids']);
+  assert.equal('secret_names' in gwOnly, false);
+  assert.equal('people' in gwOnly, false);
+  assert.equal('session_ids' in gwOnly, false);
+
+  const root = mkdtempSync(join(tmpdir(), 'gateway-lv-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const lvPath = join(root, '.config', 'ai-workspace', 'local-values.json');
+  const runApply = (payload) => spawnSync(process.execPath, ['-e', buildGatewayLocalValuesApplySource()], {
+    encoding: 'utf8',
+    input: JSON.stringify(payload),
+    env: { ...process.env, HOME: root, AI_WORKSPACE_LOCAL_VALUES: '' },
+  });
+
+  const first = runApply(gwOnly);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.stdout.includes(TEST_MODEL_GROUPS_OWNER_ID), false, 'stdout must never leak values');
+  const parsedFirst = JSON.parse(first.stdout);
+  assert.equal(parsedFirst.action, 'created');
+  assert.deepEqual(parsedFirst.added.sort(), ['device_ids', 'owner_ids']);
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(lvPath).mode & 0o777, 0o600);
+  }
+
+  // Idempotent second run reports unchanged
+  const second = runApply(gwOnly);
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(JSON.parse(second.stdout).action, 'unchanged');
+
+  // With minimal gateway local-values in place, applyHarnessLive on praise-cloud succeeds with no modelGroups.error
+  const prevLv = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+  t.after(() => {
+    if (prevLv === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLv;
+  });
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const res = applyHarnessLive({
+    repoRoot,
+    homeDir: root,
+    aiAgentDir: join(root, 'AI-Agent'),
+    platform: 'linux',
+    device: 'praise-cloud',
+    skipClaudeMd: true,
+  });
+  assert.equal(res.modelGroups.error, undefined, `unexpected modelGroups.error: ${res.modelGroups.error}`);
+  assert.equal(res.modelGroups.device, 'praise-cloud');
+});

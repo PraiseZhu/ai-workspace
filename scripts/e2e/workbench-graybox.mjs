@@ -1826,13 +1826,25 @@ export function runWorkbenchGraybox(rawOptions = {}) {
     // --- G1: Temp HOME assembly (PR vs base) ---
     const prApplyRes = spawnSync(nodeBin, [prApplyScript, '--json', '--device', device], {
       cwd: repoDir,
-      env: { ...env, HOME: prHome, CLAUDE_CONFIG_DIR: join(prHome, '.claude'), CODEX_HOME: join(prHome, '.codex') },
+      env: {
+        ...env,
+        HOME: prHome,
+        CLAUDE_CONFIG_DIR: join(prHome, '.claude'),
+        CODEX_HOME: join(prHome, '.codex'),
+        AI_WORKSPACE_LOCAL_VALUES: join(prHome, '.config', 'ai-workspace', 'local-values.json'),
+      },
       encoding: 'utf8',
       timeout: 60000,
     });
     const baseApplyRes = spawnSync(nodeBin, [baseApplyScript, '--json', '--device', device], {
       cwd: baseRepoDir,
-      env: { ...env, HOME: baseHome, CLAUDE_CONFIG_DIR: join(baseHome, '.claude'), CODEX_HOME: join(baseHome, '.codex') },
+      env: {
+        ...env,
+        HOME: baseHome,
+        CLAUDE_CONFIG_DIR: join(baseHome, '.claude'),
+        CODEX_HOME: join(baseHome, '.codex'),
+        AI_WORKSPACE_LOCAL_VALUES: join(baseHome, '.config', 'ai-workspace', 'local-values.json'),
+      },
       encoding: 'utf8',
       timeout: 60000,
     });

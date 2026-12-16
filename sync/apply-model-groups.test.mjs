@@ -747,4 +747,18 @@ test('SC5: routes file on disk uses placeholders, and missing/incomplete local-v
     /缺 owner_ids\.cindy/,
   );
   assert.equal(readFileSync(existingFile, 'utf8'), original);
+
+  // 4) Malformed local-values.json must fail without leaking raw content snippets from V8 SyntaxError.
+  const sentinel = 'SECRET_LOCAL_VALUE_SENTINEL_98765';
+  const corruptLv = join(root, 'corrupt-local-values.json');
+  writeFileSync(corruptLv, `{ "owner_ids": "${sentinel} `);
+  const cliCorrupt = spawnSync(
+    process.execPath,
+    [join(REPO_ROOT, 'sync', 'apply-model-groups.mjs'), '--device', 'm3max', '--file', existingFile],
+    { encoding: 'utf8', env: { ...process.env, HOME: root, AI_WORKSPACE_LOCAL_VALUES: corruptLv } },
+  );
+  assert.notEqual(cliCorrupt.status, 0);
+  assert.match(cliCorrupt.stderr, /不是合法 JSON/);
+  assert.equal(cliCorrupt.stderr.includes(sentinel), false, 'corrupt JSON error must never leak raw secret snippets');
+  assert.equal(readFileSync(existingFile, 'utf8'), original);
 });

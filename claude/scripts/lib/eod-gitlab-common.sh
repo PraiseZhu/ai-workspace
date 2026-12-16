@@ -322,11 +322,14 @@ eod_open_mrs_json() {
         gitlab_host="$(jq -r '.internal_hosts.company_git_host // empty' "$lv_path" 2>/dev/null || true)"
       fi
     fi
-    if [ -z "$gitlab_host" ]; then
-      printf 'eod-gitlab-common: 缺本机配置 internal_hosts.company_git_host（~/.config/ai-workspace/local-values.json 或 GITLAB_HOST）\n' >&2
-      printf '[]\n'
-      return 1
-    fi
+    gitlab_host="$(printf '%s' "$gitlab_host" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    case "$gitlab_host" in
+      ''|'<'*'>'|*'<company-git-host>'*)
+        printf 'eod-gitlab-common: 缺有效本机配置 internal_hosts.company_git_host（~/.config/ai-workspace/local-values.json 或 GITLAB_HOST）\n' >&2
+        printf '[]\n'
+        return 1
+        ;;
+    esac
     (
       cd "$repo" 2>/dev/null || exit 1
       GIT_TERMINAL_PROMPT=0 GITLAB_HOST="$gitlab_host" \

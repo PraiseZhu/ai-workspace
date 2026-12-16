@@ -98,7 +98,7 @@ def check_workflow_file(path: Path, rel: str | None = None) -> list[str]:
         if runs_on is not None and _contains_self_hosted(runs_on):
             errors.append(f'{label}: job `{job_name}` uses forbidden `self-hosted` runner in `runs-on`')
             continue
-        if isinstance(runs_on, str) and '${{' in runs_on and 'matrix' in runs_on:
+        if runs_on is not None and any('${{' in s and 'matrix' in s for s in _walk_strings(runs_on)):
             strategy = job.get('strategy')
             matrix = strategy.get('matrix') if isinstance(strategy, dict) else None
             if matrix is not None and _contains_self_hosted(matrix):
