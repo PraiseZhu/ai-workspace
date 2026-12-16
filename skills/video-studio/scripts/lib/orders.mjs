@@ -7,6 +7,7 @@ import {
   readOrders,
   traceLineage,
 } from './audit.mjs';
+import { assertOrderBudgetAndModel } from './budget.mjs';
 import { buildShotContract, extractBibleRefShas, loadBible } from './contract.mjs';
 import {
   parseAspectRatio,
@@ -224,6 +225,48 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     );
   }
 
+  const version =
+    params.version !== undefined && params.version !== null
+      ? parsePositiveInteger(params.version, '--version', 'INVALID_VERSION')
+      : 1;
+  const expectMin =
+    params.expectMin !== undefined && params.expectMin !== null
+      ? parsePositiveNumber(params.expectMin, '--expect-min', 'INVALID_EXPECT_MIN')
+      : 10;
+  let effectiveDurationSec =
+    params.durationSec !== undefined && params.durationSec !== null
+      ? parsePositiveNumber(params.durationSec, '--duration', 'INVALID_DURATION')
+      : null;
+
+  if (step === 'video' && effectiveDurationSec === null) {
+    try {
+      const shots = readShots(dir);
+      const shotObj = shots.find((s) => s && s.id === params.shot);
+      if (shotObj && Number.isFinite(Number(shotObj.duration_sec))) {
+        effectiveDurationSec = Number(shotObj.duration_sec);
+      }
+    } catch {
+      // shots.json optional if absent; explicit --duration still applies
+    }
+  }
+
+  // Signed budget balance (NO_BUDGET) and approved video model (MODEL_NOT_APPROVED) gate (issue #284)
+  assertOrderBudgetAndModel(
+    dir,
+    {
+      film,
+      step,
+      videoModel: params.videoModel,
+      durationSec: effectiveDurationSec,
+      supersedes: params.supersedes,
+    },
+    {
+      env: opts.env,
+      configPath: opts.configPath,
+      pubPath: opts.pubPath,
+    },
+  );
+
   // Reference image checks (REF_LIMIT & REF_NOT_IN_BIBLE)
   const rawRefs = Array.isArray(params.refs) ? params.refs.filter(Boolean) : [];
   if (rawRefs.length > 4) {
@@ -277,33 +320,8 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     inputSha = clean;
   }
 
-  const version =
-    params.version !== undefined && params.version !== null
-      ? parsePositiveInteger(params.version, '--version', 'INVALID_VERSION')
-      : 1;
-  const expectMin =
-    params.expectMin !== undefined && params.expectMin !== null
-      ? parsePositiveNumber(params.expectMin, '--expect-min', 'INVALID_EXPECT_MIN')
-      : 10;
-  let effectiveDurationSec =
-    params.durationSec !== undefined && params.durationSec !== null
-      ? parsePositiveNumber(params.durationSec, '--duration', 'INVALID_DURATION')
-      : null;
-
   // Video step input gates (SC2)
   if (step === 'video') {
-    if (effectiveDurationSec === null) {
-      try {
-        const shots = readShots(dir);
-        const shotObj = shots.find((s) => s && s.id === params.shot);
-        if (shotObj && Number.isFinite(Number(shotObj.duration_sec))) {
-          effectiveDurationSec = Number(shotObj.duration_sec);
-        }
-      } catch {
-        // shots.json optional if absent; explicit --duration still applies
-      }
-    }
-
     // 1. Model capability limits
     checkModelLimits(params.videoModel, {
       withAudio: Boolean(params.withAudio),

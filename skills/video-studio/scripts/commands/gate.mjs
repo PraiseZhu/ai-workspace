@@ -1,0 +1,165 @@
+import {
+  computeGateStatus,
+  createGateRequest,
+  signGateRequest,
+  verifyGate,
+} from '../lib/approvals.mjs';
+import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
+
+export const summary = '管理关卡签名批准：request / sign / verify / status';
+export const usage = [
+  'vs.mjs gate request --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope> [--pack <预览包目录>] [--file <路径> ...] [--samples <S06,S15,S20>] [--animatic <路径>] [--images <N>] [--videos <N>] [--video-sec <N>] [--video-model <模型>] [--note <说明>] [--json]',
+  'vs.mjs gate sign --request <请求文件> --decision <pass|change> --words "<用户原话>" [--film <目录>] [--images <N>] [--videos <N>] [--video-sec <N>] [--video-model <模型>] [--json]',
+  'vs.mjs gate verify --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope> [--file <批准文件>] [--pub <公钥文件>] [--check-scope] [--json]',
+  'vs.mjs gate status --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope> [--pub <公钥文件>] [--json]',
+].join('\n');
+
+function collectList(singleVal, multiVal) {
+  const out = [];
+  const pushSplit = (val) => {
+    if (!val || val === true) return;
+    for (const part of String(val).split(',')) {
+      const trimmed = part.trim();
+      if (trimmed) out.push(trimmed);
+    }
+  };
+  if (Array.isArray(singleVal)) singleVal.forEach(pushSplit);
+  else pushSplit(singleVal);
+  if (Array.isArray(multiVal)) multiVal.forEach(pushSplit);
+  else pushSplit(multiVal);
+  return out;
+}
+
+function extractBudgetFlags(flags) {
+  const hasAny =
+    Object.prototype.hasOwnProperty.call(flags, 'images') ||
+    Object.prototype.hasOwnProperty.call(flags, 'videos') ||
+    Object.prototype.hasOwnProperty.call(flags, 'video-sec');
+  if (!hasAny) return null;
+  const out = {};
+  if (Object.prototype.hasOwnProperty.call(flags, 'images')) out.images = flags.images;
+  if (Object.prototype.hasOwnProperty.call(flags, 'videos')) out.videos = flags.videos;
+  if (Object.prototype.hasOwnProperty.call(flags, 'video-sec')) out.video_sec = flags['video-sec'];
+  return out;
+}
+
+export async function run(argv, ctx = {}) {
+  const [sub, ...rest] = argv;
+  if (!sub || sub === '--help' || sub === '-h') {
+    process.stdout.write(`${usage}\n`);
+    return EXIT_CODES.OK;
+  }
+
+  const { flags } = parseCliArgs(rest, {
+    booleanFlags: ['json', 'help', 'check-scope'],
+    arrayFlags: ['file', 'files', 'sample', 'samples'],
+  });
+  if (flags.help) {
+    process.stdout.write(`${usage}\n`);
+    return EXIT_CODES.OK;
+  }
+
+  const asJson = Boolean(flags.json || ctx.json);
+  const env = ctx.env || process.env;
+
+  if (sub === 'request') {
+    if (!flags.film) {
+      throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILM', 'gate request 需要提供 --film <目录>');
+    }
+    if (!flags.gate) {
+      throw new VsError(EXIT_CODES.ERROR, 'MISSING_GATE', 'gate request 需要提供 --gate <关卡>');
+    }
+    const files = collectList(flags.file, flags.files);
+    const samples = collectList(flags.sample, flags.samples);
+    const res = createGateRequest(flags.film, {
+      gate: flags.gate,
+      packDir: flags.pack || null,
+      files,
+      samples,
+      animatic: flags.animatic || null,
+      budget: extractBudgetFlags(flags),
+      videoModel: flags['video-model'] || null,
+      note: flags.note || '',
+    });
+    if (asJson) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else {
+      process.stdout.write(
+        `GATE_REQUEST ${res.request_file} gate=${res.gate} v${res.version} files=${res.files_count} sha=${res.request_sha256}\n`,
+      );
+    }
+    return EXIT_CODES.OK;
+  }
+
+  if (sub === 'sign') {
+    const res = signGateRequest(
+      {
+        requestPath: flags.request,
+        filmDir: flags.film || null,
+        decision: flags.decision,
+        words: flags.words,
+        budget: extractBudgetFlags(flags),
+        videoModel: flags['video-model'] || null,
+      },
+      { env },
+    );
+    if (asJson) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else {
+      process.stdout.write(
+        `GATE_SIGNED ${res.approval_file} gate=${res.gate} v${res.version} decision=${res.decision} key=${res.key_fingerprint.slice(0, 12)}\n`,
+      );
+    }
+    return EXIT_CODES.OK;
+  }
+
+  if (sub === 'verify') {
+    if (!flags.film) {
+      throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILM', 'gate verify 需要提供 --film <目录>');
+    }
+    if (!flags.gate) {
+      throw new VsError(EXIT_CODES.ERROR, 'MISSING_GATE', 'gate verify 需要提供 --gate <关卡>');
+    }
+    const res = verifyGate(flags.film, flags.gate, {
+      file: Array.isArray(flags.file) ? flags.file[0] : flags.file || null,
+      env,
+      pubPath: flags.pub || null,
+      checkScope: Boolean(flags['check-scope']),
+    });
+    if (asJson) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else {
+      process.stdout.write(
+        `GATE_VERIFIED ${res.approval_file} gate=${res.gate} v${res.version} key=${res.key_fingerprint.slice(0, 12)}\n`,
+      );
+    }
+    return EXIT_CODES.OK;
+  }
+
+  if (sub === 'status') {
+    if (!flags.film) {
+      throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILM', 'gate status 需要提供 --film <目录>');
+    }
+    if (!flags.gate) {
+      throw new VsError(EXIT_CODES.ERROR, 'MISSING_GATE', 'gate status 需要提供 --gate <关卡>');
+    }
+    const res = computeGateStatus(flags.film, flags.gate, {
+      env,
+      pubPath: flags.pub || null,
+    });
+    if (asJson) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else {
+      process.stdout.write(
+        `GATE_STATUS gate=${res.gate} approved=${res.approved}${res.verify_reason ? ` reason=${res.verify_reason}` : ''}\n`,
+      );
+    }
+    return EXIT_CODES.OK;
+  }
+
+  throw new VsError(
+    EXIT_CODES.ERROR,
+    'UNKNOWN_SUBCOMMAND',
+    `gate 不支持子动作：${sub}（支持 request|sign|verify|status）`,
+  );
+}

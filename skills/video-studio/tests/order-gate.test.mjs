@@ -4,11 +4,22 @@ import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
+import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
 
-function setupCompliantVideoFixture(root, env) {
+function setupCompliantVideoFixture(root, baseEnv, { videoModel = 'minimax-h3' } = {}) {
+  const signing = createTestSigningEnv(root, baseEnv);
+  Object.assign(baseEnv, signing.envVerify);
+  const env = baseEnv;
   const filmDir = join(root, 'film');
   cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
   writeFileSync(join(filmDir, 'orders.jsonl'), '', 'utf8');
+  grantSignedBudget(filmDir, signing, {
+    gate: 'g1',
+    images: 40,
+    videos: 10,
+    videoSec: 50,
+    videoModel,
+  });
 
   // Create 4 approved reference images registered in bible.json + 1 unapproved ref
   const approvedRefs = [];
@@ -284,7 +295,7 @@ test('SC3 order add rejects missing --maker-model and video order missing --vide
 test('SC4 order collect writes route_drift: true only when actual channel differs from declared channel', () => {
   const tmp = createTempEnv('vs-order-sc4-');
   try {
-    const fx = setupCompliantVideoFixture(tmp.root, tmp.env);
+    const fx = setupCompliantVideoFixture(tmp.root, tmp.env, { videoModel: 'seedance-2.5' });
     const clip1 = join(fx.filmDir, 'shots', 'S06', 'v1', 'clip_drift.mp4');
     const clip2 = join(fx.filmDir, 'shots', 'S06', 'v2', 'clip_match.mp4');
     mkdirSync(join(fx.filmDir, 'shots', 'S06', 'v2'), { recursive: true });
@@ -356,9 +367,12 @@ test('SC4 order collect writes route_drift: true only when actual channel differ
 test('order check accepts only mivo ledger and order fail records failure', () => {
   const tmp = createTempEnv('vs-order-misc-');
   try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    Object.assign(tmp.env, signing.envVerify);
     const filmDir = join(tmp.root, 'film');
     cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
     writeFileSync(join(filmDir, 'orders.jsonl'), '', 'utf8');
+    grantSignedBudget(filmDir, signing, { gate: 'g1', images: 10, videos: 0, videoSec: 0 });
 
     assert.equal(runVs(['order', 'check', '--film', filmDir, '--ledger', 'mivo', '--est', '5'], tmp.env).status, 0);
     const badLedger = runVs(['order', 'check', '--film', filmDir, '--ledger', 'colab', '--est', '1'], tmp.env);

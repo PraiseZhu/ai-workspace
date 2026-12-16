@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "codename": "g2-synth-film",
+  "animatic": "edit/animatic.mp4",
+  "samples": [
+    {
+      "shot": "S06",
+      "attempt": 1,
+      "qc": "pass",
+      "evidence": [
+        "qc/S06/v1/program.json",
+        "qc/S06/v1/contact.jpg",
+        "shots/S06/v1/sample.mp4"
+      ]
+    },
+    {
+      "shot": "S15",
+      "attempt": 1,
+      "qc": "pass",
+      "evidence": [
+        "qc/S15/v1/program.json",
+        "qc/S15/v1/contact.jpg",
+        "shots/S15/v1/sample.mp4"
+      ]
+    },
+    {
+      "shot": "S20",
+      "attempt": 1,
+      "qc": "pass",
+      "evidence": [
+        "qc/S20/v1/program.json",
+        "qc/S20/v1/contact.jpg",
+        "shots/S20/v1/sample.mp4"
+      ]
+    }
+  ]
+}
