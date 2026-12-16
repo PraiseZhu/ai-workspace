@@ -1899,3 +1899,130 @@ test('#229 验收修复：对账认 needs_ui_confirm，未确认界面稿不出 
   assert.equal(laterWakeRefs.includes(ref(11)), false);
   assert.equal(laterWakeRefs.includes(ref(12)), false);
 });
+
+test('#261 SC2：对账在「先合」依赖未合时不产生 request_merge，合入后下一轮产生；未开工子 issue 不挡派发', () => {
+  const repo = 'PraiseZhu/app';
+  const r = (n) => `${repo}#${n}`;
+  const mark = (payload) => `x\n\n<!-- approve-exec:event v1 ${JSON.stringify(payload)} -->`;
+  const mergedAt = T('01:10');
+  let bMerged = false;
+
+  const sub11 = {
+    number: 11, title: '[子1/3] 先合上游', state: 'open', state_reason: null,
+    user: { login: 'PraiseZhu' }, created_at: T('00:00'), closed_at: null,
+    repository_url: `https://api.github.com/repos/${repo}`,
+    body: '## 依赖\n\n无\n',
+  };
+  const sub12 = {
+    number: 12, title: '[子2/3] 等先合再合', state: 'open', state_reason: null,
+    user: { login: 'PraiseZhu' }, created_at: T('00:00'), closed_at: null,
+    repository_url: `https://api.github.com/repos/${repo}`,
+    body: '## 依赖\n\n#11 先合\n',
+  };
+  const sub13 = {
+    number: 13, title: '[子3/3] 未开工但只写了先合', state: 'open', state_reason: null,
+    user: { login: 'PraiseZhu' }, created_at: T('00:00'), closed_at: null,
+    repository_url: `https://api.github.com/repos/${repo}`,
+    body: '## 依赖\n\n#11 先合\n',
+  };
+  const pr5 = {
+    number: 5, title: 'feat: sub12', state: 'open', draft: false,
+    user: { login: 'PraiseZhu' }, body: `任务 issue：${r(12)}\n`,
+    base: { ref: 'main' }, head: { sha: H1, ref: 'feat/12' },
+    created_at: T('00:20'), closed_at: null, merged_at: null, labels: [],
+  };
+
+  const gh = Object.assign((args) => {
+    const key = args.join(' ');
+    if (key === `api repos/${repo}/issues/11/timeline?per_page=100&page=1`) {
+      return bMerged
+        ? [{
+          event: 'cross-referenced',
+          source: {
+            issue: {
+              number: 4,
+              repository_url: `https://api.github.com/repos/${repo}`,
+              body: `任务 issue：${r(11)}`,
+              pull_request: { merged_at: mergedAt },
+            },
+          },
+        }]
+        : [];
+    }
+    const fixture = {
+      [`api repos/${repo}/issues/10`]: {
+        number: 10, title: '[总] 先合依赖对账', state: 'open', state_reason: null,
+        user: { login: 'PraiseZhu' }, created_at: T('00:00'), closed_at: null,
+        repository_url: `https://api.github.com/repos/${repo}`, body: '总 issue',
+      },
+      [`api repos/${repo}/issues/10/sub_issues?per_page=100`]: [sub11, sub12, sub13],
+      [`api repos/${repo}/issues/10/comments?per_page=100&page=1`]: [
+        { id: 1, user: { login: 'PraiseZhu' }, created_at: T('00:00'), body: `<!-- approve-exec:charter v1 ${JSON.stringify(CHARTER)} -->` },
+      ],
+      [`api repos/${repo}/issues/11/comments?per_page=100&page=1`]: [
+        { id: 2, user: { login: 'PraiseZhu' }, created_at: T('00:05'), body: mark({ type: 'dispatch', ref: r(11), session: 's11', at: T('00:05'), id: 'd11' }) },
+      ],
+      [`api repos/${repo}/issues/12/comments?per_page=100&page=1`]: [
+        { id: 3, user: { login: 'PraiseZhu' }, created_at: T('00:10'), body: mark({ type: 'dispatch', ref: r(12), session: 's12', at: T('00:10'), id: 'd12' }) },
+        { id: 4, user: { login: 'PraiseZhu' }, created_at: T('01:00'), body: mark({ type: 'verdict_pass', ref: r(12), pr: 5, head: H1, at: T('01:00'), id: 'v12' }) },
+      ],
+      [`api repos/${repo}/issues/13/comments?per_page=100&page=1`]: [],
+      [`api repos/${repo}/issues/12/timeline?per_page=100&page=1`]: [{
+        event: 'cross-referenced',
+        created_at: T('00:20'),
+        source: { issue: { number: 5, pull_request: {}, repository_url: `https://api.github.com/repos/${repo}` } },
+      }],
+      [`api repos/${repo}/issues/13/timeline?per_page=100&page=1`]: [],
+      [`api repos/${repo}/pulls/4`]: {
+        number: 4, title: 'feat: sub11', state: 'closed', draft: false,
+        user: { login: 'PraiseZhu' }, body: `任务 issue：${r(11)}\n`,
+        base: { ref: 'main' }, head: { sha: H1, ref: 'feat/11' },
+        created_at: T('00:10'), closed_at: mergedAt, merged_at: mergedAt, labels: [],
+      },
+      [`api repos/${repo}/issues/4/timeline?per_page=100&page=1`]: [
+        { event: 'merged', created_at: mergedAt },
+      ],
+      [`api repos/${repo}/pulls/4/commits?per_page=100&page=1`]: [
+        { sha: H1, parents: [{}], commit: { committer: { date: T('00:20') }, message: 'feat: sub11' } },
+      ],
+      [`api repos/${repo}/pulls/4/reviews?per_page=100&page=1`]: [],
+      [`api repos/${repo}/pulls/5`]: pr5,
+      [`api repos/${repo}/issues/5/timeline?per_page=100&page=1`]: [
+        { event: 'ready_for_review', created_at: T('01:05') },
+      ],
+      [`api repos/${repo}/pulls/5/commits?per_page=100&page=1`]: [
+        { sha: H1, parents: [{}], commit: { committer: { date: T('00:30') }, message: 'feat: sub12' } },
+      ],
+      [`api repos/${repo}/pulls/5/reviews?per_page=100&page=1`]: [],
+      [`api repos/${repo}/commits/${H1}/check-runs?per_page=100`]: {
+        total_count: 1,
+        check_runs: [{ status: 'completed', conclusion: 'success', completed_at: T('01:02') }],
+      },
+      [`api repos/${repo}/commits/${H1}/status`]: { total_count: 0, state: 'pending', statuses: [] },
+      [`api repos/${repo}/issues/12`]: sub12,
+    };
+    assert.ok(Object.hasOwn(fixture, key), `missing ${key}`);
+    return fixture[key];
+  }, { __login: 'PraiseZhu', owner: 'PraiseZhu' });
+
+  // 1) #11 未合入：#12 阻塞在 merge_blockers，本轮不产生 request_merge；#13（未开工）仍可派发
+  const factsBlocked = readFacts({ gh, rootRef: r(10), now: T('01:20') });
+  const c12Blocked = factsBlocked.children.find((c) => c.ref === r(12));
+  const c13Blocked = factsBlocked.children.find((c) => c.ref === r(13));
+  assert.deepEqual(c12Blocked.pr.merge_blockers, [`issue ${r(11)}`]);
+  assert.equal(c13Blocked.deps?.ready, true, '未开工子 issue 的「先合」依赖不应阻塞派发');
+  const dueBlocked = reconcile(factsBlocked).due;
+  assert.equal(dueBlocked.some((d) => d.ref === r(12) && d.action === 'request_merge'), false);
+  assert.equal(dueBlocked.some((d) => d.ref === r(13) && d.action === 'wake_lead'), true);
+
+  // 2) #11 合入后的下一轮：#12 不再阻塞，产生 request_merge
+  bMerged = true;
+  const factsUnblocked = readFacts({ gh, rootRef: r(10), now: T('01:25') });
+  const c12Unblocked = factsUnblocked.children.find((c) => c.ref === r(12));
+  assert.deepEqual(c12Unblocked.pr.merge_blockers, []);
+  const dueUnblocked = reconcile(factsUnblocked).due;
+  assert.deepEqual(
+    dueUnblocked.filter((d) => d.ref === r(12)).map((d) => [d.ref, d.action, d.target]),
+    [[r(12), 'request_merge', 'lead']],
+  );
+});

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { activeDispatch, archived, batchStatus, brief as realBrief, classify, classifyBody, claim, markSc, mergeOrderDeps, notify, release, selectDispatchRoute, sessionRequest, toOwnerMessage, unarchivedSessions } from '../scripts/batch.mjs';
+import { activeDispatch, archived, batchStatus, brief as realBrief, classify, classifyBody, claim, markSc, mergeDependencyBlockers, mergeOrderDeps, notify, release, selectDispatchRoute, sessionRequest, toOwnerMessage, unarchivedSessions } from '../scripts/batch.mjs';
 import { evaluateUiConfirm, findUiConfirmComment, parseUiMockup, parseUiTier } from '../scripts/lib/issue.mjs';
 import { leadSessionTitle, sessionTitle } from '../scripts/lib/session-title.mjs';
 import { REPO, LOGIN, childBody, commentsKey, ghFrom, openPullsKey, parentFixture, standaloneFixture } from './fixtures/issues/build.mjs';
@@ -1566,4 +1566,74 @@ test('#229 SC3：不涉及档、作者不是 PraiseZhu、已有 PR、已有派�
     issueRef: ref(20),
   });
   assert.equal(stateOf(resDispatched, 20).state, 'in_progress');
+});
+
+test('#261 SC1：mergeDependencyBlockers 把「先合」依赖也列为阻塞，合入后解除；硬依赖判断与 merge-request 拒绝一致', () => {
+  const taskBody = childBody({ deps: '等 #11 合进 main 再开工；#12 先合' });
+  const mergedAt = '2026-12-16T12:00:00Z';
+  const makeGh = ({ aMerged, bMerged }) => (args) => {
+    const key = args.join(' ');
+    if (key === `api repos/${REPO}/issues/11/timeline?per_page=100&page=1`) {
+      return aMerged
+        ? [{ event: 'cross-referenced', source: { issue: { repository_url: `https://api.github.com/repos/${REPO}`, body: `任务 issue：${ref(11)}`, pull_request: { merged_at: mergedAt } } } }]
+        : [];
+    }
+    if (key === `api repos/${REPO}/issues/12/timeline?per_page=100&page=1`) {
+      return bMerged
+        ? [{ event: 'cross-referenced', source: { issue: { repository_url: `https://api.github.com/repos/${REPO}`, body: `任务 issue：${ref(12)}`, pull_request: { merged_at: mergedAt } } } }]
+        : [];
+    }
+    throw new Error(`unexpected gh call: ${key}`);
+  };
+
+  // 1) #11 已合、#12 未合：返回值含 issue acme/app#12，不含 #11
+  assert.deepEqual(
+    mergeDependencyBlockers({ gh: makeGh({ aMerged: true, bMerged: false }), repo: REPO, number: 7, body: '', taskRef: ref(13), taskBody }),
+    [`issue ${ref(12)}`],
+  );
+  // 2) #11 未合、#12 未合：两者都阻塞
+  assert.deepEqual(
+    mergeDependencyBlockers({ gh: makeGh({ aMerged: false, bMerged: false }), repo: REPO, number: 7, body: '', taskRef: ref(13), taskBody }),
+    [`issue ${ref(11)}`, `issue ${ref(12)}`],
+  );
+  // 3) #11 已合、#12 已合：均解除
+  assert.deepEqual(
+    mergeDependencyBlockers({ gh: makeGh({ aMerged: true, bMerged: true }), repo: REPO, number: 7, body: '', taskRef: ref(13), taskBody }),
+    [],
+  );
+  // 4) #11 未合、#12 已合：#11 硬依赖判断不变
+  assert.deepEqual(
+    mergeDependencyBlockers({ gh: makeGh({ aMerged: false, bMerged: true }), repo: REPO, number: 7, body: '', taskRef: ref(13), taskBody }),
+    [`issue ${ref(11)}`],
+  );
+  // 5) includeAfter: false（供未开工派发核对）：只核对硬依赖 #11，不被 #12 先合阻塞
+  assert.deepEqual(
+    mergeDependencyBlockers({ gh: makeGh({ aMerged: true, bMerged: false }), repo: REPO, number: 7, body: '', taskRef: ref(13), taskBody, includeAfter: false }),
+    [],
+  );
+
+  // 6) merge-request CLI：任务 issue 写「#11 先合」时，未合入被拒，合入后放行
+  const runAfterMergeRequest = (afterMerged) => {
+    const repo = 'PraiseZhu/app';
+    const fixture = parentFixture({ cBody: childBody({ deps: '#11 先合' }) });
+    fixture[commentsKey(10)] = [CHARTER_COMMENT({ merge: { auto_request: true, bases: ['main'] } })];
+    fixture[commentsKey(13)] = [passEvent(13)];
+    fixture[`api repos/${REPO}/pulls/7`] = {
+      state: 'open', draft: false, base: { ref: 'main' }, head: { sha: 'a'.repeat(40), ref: 'feature' },
+      user: { login: 'PraiseZhu' }, body: `任务 issue：${ref(13)}\n`, labels: [],
+    };
+    fixture[`api repos/${REPO}/issues/11/timeline?per_page=100&page=1`] = afterMerged
+      ? [{ event: 'cross-referenced', source: { issue: { repository_url: `https://api.github.com/repos/${REPO}`, body: `任务 issue：${ref(11)}`, pull_request: { merged_at: mergedAt } } } }]
+      : [];
+    const { ghPath } = writeFixture(JSON.parse(JSON.stringify(fixture).replaceAll(REPO, repo)));
+    return spawnSync(process.execPath, [CLI, 'merge-request', '--pr', `${repo}#7`, '--root', `${repo}#10`, '--lead', 'lead-1', '--gh-fixture', ghPath], { encoding: 'utf8' });
+  };
+
+  const blocked = runAfterMergeRequest(false);
+  assert.equal(blocked.status, 2);
+  assert.match(blocked.stderr, /等依赖合入.+issue PraiseZhu\/app#11/);
+
+  const unblocked = runAfterMergeRequest(true);
+  assert.equal(unblocked.status, 0, unblocked.stderr);
+  assert.equal(JSON.parse(unblocked.stdout).route, 'self');
 });
