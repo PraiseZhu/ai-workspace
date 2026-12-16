@@ -1,0 +1,48 @@
+{
+  "source_video": "refs/source-clip.mp4",
+  "shots": [
+    {
+      "id": "S01",
+      "act": 1,
+      "start_sec": 0,
+      "end_sec": 3.5,
+      "duration_sec": 3.5,
+      "title": "Synthetic opening scene",
+      "shot_type": "wide",
+      "camera": "static",
+      "hero_image": "refs/keyframes/S01.png",
+      "palette": ["#f2e6d8", "#3a4f63"],
+      "warmth_rb": 1.12,
+      "avg_luma": 148.5
+    },
+    {
+      "id": "S02",
+      "act": 1,
+      "start_sec": 3.5,
+      "end_sec": 7.0,
+      "duration_sec": 3.5,
+      "title": "Synthetic middle action",
+      "shot_type": "medium",
+      "camera": "slow push",
+      "hero_image": "refs/keyframes/S02.png",
+      "palette": ["#e8d2b8", "#2d3b4e"],
+      "warmth_rb": 1.08,
+      "avg_luma": 135.0
+    },
+    {
+      "id": "S03",
+      "act": 2,
+      "start_sec": 7.0,
+      "end_sec": 10.0,
+      "duration_sec": 3.0,
+      "title": "Synthetic ending transition",
+      "shot_type": "wide",
+      "camera": "pan right",
+      "mode": "C",
+      "hero_image": "refs/keyframes/S03.png",
+      "palette": ["#1c2430", "#f4b942"],
+      "warmth_rb": 0.96,
+      "avg_luma": 92.4
+    }
+  ]
+}

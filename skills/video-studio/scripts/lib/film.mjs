@@ -1,0 +1,819 @@
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { EXIT_CODES, SKILL_ROOT, VsError } from './paths.mjs';
+
+export const VALID_MODES = Object.freeze(['A', 'C']);
+export const VALID_STATUSES = Object.freeze(['draft', 'active', 'delivered', 'closed']);
+
+export const DEFAULT_EGRESS_ALLOWLIST = Object.freeze([
+  { pattern: 'refs/photos/**', services: ['mivo'] },
+  { pattern: 'edit/delivery*', services: ['google-drive'], requires_gate: 'g3' },
+  { pattern: 'delivery/**', services: ['google-drive'], requires_gate: 'g3' },
+  { pattern: 'series/**', services: ['google-drive'], requires_gate: 'g0' },
+]);
+
+export function canonicalJson(value) {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+  }
+  const keys = Object.keys(value)
+    .filter((k) => value[k] !== undefined)
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+}
+
+export function sha256Buffer(buf) {
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+export function sha256File(filePath) {
+  return sha256Buffer(readFileSync(filePath));
+}
+
+export function sha256Json(value) {
+  return sha256Buffer(Buffer.from(canonicalJson(value), 'utf8'));
+}
+
+export function readJsonFile(filePath, label = 'JSON 文件') {
+  if (!existsSync(filePath)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'FILE_NOT_FOUND', `找不到${label}：${filePath}`);
+  }
+  try {
+    return JSON.parse(readFileSync(filePath, 'utf8'));
+  } catch (error) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'INVALID_JSON',
+      `${label}不是合法 JSON（${filePath}）：${error.message}`,
+    );
+  }
+}
+
+export function writeJsonFile(filePath, data) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+}
+
+export function readFilm(filmDir) {
+  const dir = resolve(filmDir);
+  return readJsonFile(join(dir, 'film.json'), 'film.json');
+}
+
+export function readShots(filmDir) {
+  const dir = resolve(filmDir);
+  const parsed = readJsonFile(join(dir, 'shots.json'), 'shots.json');
+  if (Array.isArray(parsed)) return parsed;
+  if (parsed && Array.isArray(parsed.shots)) return parsed.shots;
+  throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_SHOTS', 'shots.json 缺少 shots 数组');
+}
+
+export function findShot(shots, shotId) {
+  const shot = shots.find((item) => item && item.id === shotId);
+  if (!shot) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'SHOT_NOT_FOUND', `找不到镜头：${shotId}`);
+  }
+  return shot;
+}
+
+export function toPosixRel(baseDir, targetPath) {
+  const rel = isAbsolute(targetPath) ? relative(resolve(baseDir), resolve(targetPath)) : targetPath;
+  return rel.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+export function globMatch(pattern, target) {
+  const normPattern = String(pattern).replace(/\\/g, '/').replace(/^\.\//, '');
+  const normTarget = String(target).replace(/\\/g, '/').replace(/^\.\//, '');
+  let regexStr = '^';
+  for (let i = 0; i < normPattern.length; i += 1) {
+    const ch = normPattern[i];
+    if (ch === '*') {
+      if (normPattern[i + 1] === '*') {
+        if (normPattern[i + 2] === '/') {
+          regexStr += '(?:.*/)?';
+          i += 2;
+        } else {
+          regexStr += '.*';
+          i += 1;
+        }
+      } else {
+        regexStr += '[^/]*';
+      }
+    } else if (ch === '?') {
+      regexStr += '[^/]';
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      regexStr += `\\${ch}`;
+    } else {
+      regexStr += ch;
+    }
+  }
+  regexStr += '$';
+  return new RegExp(regexStr).test(normTarget);
+}
+
+export function parseAspectRatio(aspect, resolution) {
+  if (typeof aspect === 'string' && aspect.includes(':')) {
+    const [w, h] = aspect.split(':').map(Number);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      return w / h;
+    }
+  }
+  if (typeof resolution === 'string' && /[x×]/i.test(resolution)) {
+    const [w, h] = resolution.split(/[x×]/i).map(Number);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      return w / h;
+    }
+  }
+  throw new VsError(
+    EXIT_CODES.CHECK_FAILED,
+    'INVALID_ASPECT',
+    `无法解析片子画幅：aspect=${aspect}, resolution=${resolution}`,
+  );
+}
+
+function readPngSize(buf) {
+  if (buf.length < 24) return null;
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  return null;
+}
+
+function readJpegSize(buf) {
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 8 < buf.length) {
+    if (buf[offset] !== 0xff) {
+      offset += 1;
+      continue;
+    }
+    while (offset < buf.length && buf[offset] === 0xff) offset += 1;
+    if (offset >= buf.length) break;
+    const marker = buf[offset++];
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (offset + 2 > buf.length) break;
+    const segLen = buf.readUInt16BE(offset);
+    if (segLen < 2 || offset + segLen > buf.length) break;
+    const isSof =
+      marker >= 0xc0 &&
+      marker <= 0xcf &&
+      marker !== 0xc4 &&
+      marker !== 0xc8 &&
+      marker !== 0xcc;
+    if (isSof && offset + 7 <= buf.length) {
+      const height = buf.readUInt16BE(offset + 3);
+      const width = buf.readUInt16BE(offset + 5);
+      return { width, height };
+    }
+    offset += segLen;
+  }
+  return null;
+}
+
+function readWebpSize(buf) {
+  if (buf.length < 30) return null;
+  if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WEBP') {
+    return null;
+  }
+  const chunk = buf.toString('ascii', 12, 16);
+  if (chunk === 'VP8X' && buf.length >= 30) {
+    const width = 1 + buf.readUIntLE(24, 3);
+    const height = 1 + buf.readUIntLE(27, 3);
+    return { width, height };
+  }
+  if (chunk === 'VP8 ' && buf.length >= 30) {
+    const width = buf.readUInt16LE(26) & 0x3fff;
+    const height = buf.readUInt16LE(28) & 0x3fff;
+    return { width, height };
+  }
+  if (chunk === 'VP8L' && buf.length >= 25) {
+    const bits = buf.readUInt32LE(21);
+    const width = (bits & 0x3fff) + 1;
+    const height = ((bits >> 14) & 0x3fff) + 1;
+    return { width, height };
+  }
+  return null;
+}
+
+export function readImageDimensions(filePath) {
+  if (!existsSync(filePath)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'FILE_NOT_FOUND', `找不到图片文件：${filePath}`);
+  }
+  const buf = readFileSync(filePath);
+  const parsed = readPngSize(buf) || readJpegSize(buf) || readWebpSize(buf);
+  if (parsed && parsed.width > 0 && parsed.height > 0) {
+    return parsed;
+  }
+  const probe = spawnSync(
+    'ffprobe',
+    ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', filePath],
+    { encoding: 'utf8' },
+  );
+  if (probe.status === 0) {
+    try {
+      const data = JSON.parse(probe.stdout);
+      const stream = data?.streams?.[0];
+      if (stream?.width > 0 && stream?.height > 0) {
+        return { width: Number(stream.width), height: Number(stream.height) };
+      }
+    } catch {
+      // fall through to error
+    }
+  }
+  throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNREADABLE_IMAGE', `无法读取图片尺寸：${filePath}`);
+}
+
+function slugifyCodename(input) {
+  const cleaned = String(input ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || 'untitled-film';
+}
+
+const TEMPLATE_DIR = join(SKILL_ROOT, 'templates', 'film');
+
+function ensureDirWithGitignore(projectDir, relDir) {
+  const absDir = join(projectDir, relDir);
+  if (!existsSync(absDir)) {
+    mkdirSync(absDir, { recursive: true });
+  }
+  const tplGitignore = existsSync(join(TEMPLATE_DIR, relDir, 'gitignore.template'))
+    ? join(TEMPLATE_DIR, relDir, 'gitignore.template')
+    : join(TEMPLATE_DIR, relDir, '.gitignore');
+  const destGitignore = join(absDir, '.gitignore');
+  if (existsSync(tplGitignore) && !existsSync(destGitignore)) {
+    copyFileSync(tplGitignore, destGitignore);
+  }
+}
+
+export function initFilm({
+  projectDir,
+  title,
+  codename,
+  series = '',
+  durationSec = 10,
+  aspect = '16:9',
+  fps = 24,
+  resolution = '1920x1080',
+}) {
+  const dir = resolve(projectDir);
+  if (!existsSync(dir) || !statSync(dir).isDirectory() || !existsSync(join(dir, '.git'))) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'NOT_A_PROJECT',
+      `目录不存在或不是 git 项目：${dir}`,
+    );
+  }
+  if (existsSync(join(dir, 'film.json'))) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'ALREADY_FILM', `目录已是片子项目（已存在 film.json）：${dir}`);
+  }
+  if (!title || !String(title).trim()) {
+    throw new VsError(EXIT_CODES.ERROR, 'MISSING_TITLE', 'init 需要提供 --title');
+  }
+
+  const filmTpl = readJsonFile(join(TEMPLATE_DIR, 'film.json'), '模板 film.json');
+  const shotsTpl = readJsonFile(join(TEMPLATE_DIR, 'shots.json'), '模板 shots.json');
+  const edlTpl = readJsonFile(join(TEMPLATE_DIR, 'edit', 'edl.json'), '模板 edl.json');
+
+  const film = {
+    ...filmTpl,
+    title: String(title).trim(),
+    codename: codename ? String(codename).trim() : slugifyCodename(basename(dir)),
+    series: String(series || '').trim(),
+    duration_sec: Number(durationSec),
+    aspect: String(aspect),
+    fps: Number(fps),
+    resolution: String(resolution),
+  };
+
+  const dirs = [
+    'approvals',
+    'approvals/requests',
+    'prompts',
+    'refs',
+    'refs/photos',
+    'characters',
+    'shots',
+    'renders',
+    'audio',
+    'edit',
+    'qc',
+    'review',
+    'acceptance',
+    'tmp',
+  ];
+  for (const d of dirs) {
+    ensureDirWithGitignore(dir, d);
+  }
+
+  writeJsonFile(join(dir, 'film.json'), film);
+  writeJsonFile(join(dir, 'shots.json'), shotsTpl);
+  if (!existsSync(join(dir, 'edit', 'edl.json'))) {
+    writeJsonFile(join(dir, 'edit', 'edl.json'), {
+      ...edlTpl,
+      fps: film.fps,
+      resolution: film.resolution,
+    });
+  }
+  if (!existsSync(join(dir, 'orders.jsonl'))) {
+    writeFileSync(join(dir, 'orders.jsonl'), '', 'utf8');
+  }
+  const rootGitignore = join(dir, '.gitignore');
+  const rootTplGitignore = existsSync(join(TEMPLATE_DIR, 'gitignore.template'))
+    ? join(TEMPLATE_DIR, 'gitignore.template')
+    : join(TEMPLATE_DIR, '.gitignore');
+  if (!existsSync(rootGitignore) && existsSync(rootTplGitignore)) {
+    copyFileSync(rootTplGitignore, rootGitignore);
+  }
+
+  return { ok: true, film_dir: dir, film };
+}
+
+function normalizeAdoptedShot(raw, index, prevEndSec) {
+  const id = String(raw.id || `S${String(index + 1).padStart(2, '0')}`);
+  const startSec = Number.isFinite(Number(raw.start_sec)) ? Number(raw.start_sec) : prevEndSec;
+  const durationSec = Number.isFinite(Number(raw.duration_sec))
+    ? Number(raw.duration_sec)
+    : Number.isFinite(Number(raw.end_sec))
+      ? Number((Number(raw.end_sec) - startSec).toFixed(3))
+      : 4;
+  const endSec = Number.isFinite(Number(raw.end_sec))
+    ? Number(raw.end_sec)
+    : Number((startSec + durationSec).toFixed(3));
+  const mode = raw.mode && VALID_MODES.includes(raw.mode) ? raw.mode : 'A';
+
+  const shot = {
+    id,
+    act: raw.act ?? 1,
+    scene: raw.scene || `SC${String(raw.act ?? 1).padStart(2, '0')}`,
+    start_sec: startSec,
+    end_sec: endSec,
+    duration_sec: durationSec,
+    title: raw.title || id,
+    shot_type: raw.shot_type || 'medium',
+    camera: raw.camera || 'static',
+    mode,
+    frames: raw.frames || 'first_last',
+    hands_visible: Boolean(raw.hands_visible ?? false),
+    face_closeup: Boolean(raw.face_closeup ?? false),
+    camera_move: Boolean(raw.camera_move ?? false),
+    version: Number(raw.version ?? 1),
+    owner: raw.owner || '',
+    props: Array.isArray(raw.props) ? raw.props : [],
+    must_keep: Array.isArray(raw.must_keep) ? raw.must_keep : [],
+    intentional: Array.isArray(raw.intentional) ? raw.intentional : [],
+    targets: {
+      hero_image: raw.hero_image ?? raw.targets?.hero_image ?? '',
+      avg_luma: raw.avg_luma ?? raw.targets?.avg_luma ?? null,
+      warmth_rb: raw.warmth_rb ?? raw.targets?.warmth_rb ?? null,
+      palette: Array.isArray(raw.palette)
+        ? raw.palette
+        : Array.isArray(raw.targets?.palette)
+          ? raw.targets.palette
+          : [],
+    },
+  };
+  if (Array.isArray(raw.sub_images)) {
+    shot.sub_images = raw.sub_images;
+  }
+  if (mode === 'C' || Array.isArray(raw.expected_events)) {
+    shot.expected_events = Array.isArray(raw.expected_events) ? raw.expected_events : [];
+  }
+  return shot;
+}
+
+export function adoptProject({
+  projectDir,
+  assetListPath,
+  title,
+  codename,
+  series = '',
+  aspect = '16:9',
+  fps = 24,
+  resolution = '1920x1080',
+}) {
+  const dir = resolve(projectDir);
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'NOT_A_PROJECT', `目标目录不存在：${dir}`);
+  }
+  if (existsSync(join(dir, 'film.json'))) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'ALREADY_FILM',
+      `目标项目已有 film.json，拒绝重复接管：${dir}`,
+    );
+  }
+  if (!assetListPath) {
+    throw new VsError(EXIT_CODES.ERROR, 'MISSING_ASSET_LIST', 'adopt 需要提供 --asset-list');
+  }
+  const absAssetList = resolve(assetListPath);
+  const rawList = readJsonFile(absAssetList, '分镜资产清单');
+  const sourceShots = Array.isArray(rawList)
+    ? rawList
+    : Array.isArray(rawList?.shots)
+      ? rawList.shots
+      : null;
+  if (!sourceShots) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_ASSET_LIST', '分镜资产清单缺少 shots 数组');
+  }
+
+  let cursor = 0;
+  const shots = sourceShots.map((item, idx) => {
+    const normalized = normalizeAdoptedShot(item, idx, cursor);
+    cursor = normalized.end_sec;
+    return normalized;
+  });
+
+  const totalDuration =
+    shots.length > 0
+      ? Number(
+          shots.reduce((acc, s) => acc + (Number(s.duration_sec) || 0), 0).toFixed(3),
+        )
+      : 0;
+
+  const filmTpl = readJsonFile(join(TEMPLATE_DIR, 'film.json'), '模板 film.json');
+  const film = {
+    ...filmTpl,
+    title: title ? String(title).trim() : basename(dir),
+    codename: codename ? String(codename).trim() : slugifyCodename(basename(dir)),
+    series: String(series || '').trim(),
+    duration_sec: totalDuration,
+    aspect: String(aspect),
+    fps: Number(fps),
+    resolution: String(resolution),
+    status: 'draft',
+  };
+  if (rawList && !Array.isArray(rawList) && rawList.source_video) {
+    film.replicate = {
+      source_video: rawList.source_video,
+      asset_list: toPosixRel(dir, absAssetList),
+    };
+  }
+
+  // Only create new directories and their own .gitignore; never touch existing files or root .gitignore.
+  const newDirs = [
+    'approvals',
+    'approvals/requests',
+    'prompts',
+    'shots',
+    'renders',
+    'edit',
+    'qc',
+    'review',
+    'acceptance',
+    'tmp',
+  ];
+  for (const d of newDirs) {
+    ensureDirWithGitignore(dir, d);
+  }
+
+  writeJsonFile(join(dir, 'film.json'), film);
+  if (!existsSync(join(dir, 'shots.json'))) {
+    writeJsonFile(join(dir, 'shots.json'), { schema: 1, shots });
+  }
+  if (!existsSync(join(dir, 'orders.jsonl'))) {
+    writeFileSync(join(dir, 'orders.jsonl'), '', 'utf8');
+  }
+  if (!existsSync(join(dir, 'edit', 'edl.json'))) {
+    writeJsonFile(join(dir, 'edit', 'edl.json'), {
+      schema: 1,
+      fps: film.fps,
+      resolution: film.resolution,
+      audio_track: '',
+      clips: [],
+    });
+  }
+
+  return { ok: true, film_dir: dir, shot_count: shots.length, film };
+}
+
+export function validateFilm(filmDir) {
+  const film = readFilm(filmDir);
+  const shots = readShots(filmDir);
+  const errors = [];
+
+  if (film.schema !== 1) {
+    errors.push({ code: 'BAD_SCHEMA', message: `film.json schema 必须为 1，当前：${film.schema}` });
+  }
+  for (const field of ['title', 'codename', 'aspect', 'resolution']) {
+    if (typeof film[field] !== 'string' || !film[field].trim()) {
+      errors.push({ code: 'MISSING_FIELD', message: `film.json 缺少字段 ${field}` });
+    }
+  }
+  if (!Number.isFinite(Number(film.duration_sec)) || Number(film.duration_sec) < 0) {
+    errors.push({ code: 'MISSING_FIELD', message: 'film.json duration_sec 无效' });
+  }
+  if (!Number.isFinite(Number(film.fps)) || Number(film.fps) <= 0) {
+    errors.push({ code: 'MISSING_FIELD', message: 'film.json fps 无效' });
+  }
+  if (!VALID_STATUSES.includes(film.status)) {
+    errors.push({ code: 'BAD_STATUS', message: `film.json status 无效：${film.status}` });
+  }
+
+  if (!Array.isArray(film.egress_allowlist) || film.egress_allowlist.length === 0) {
+    errors.push({ code: 'BAD_EGRESS', message: 'film.json 缺少合法的 egress_allowlist' });
+  } else {
+    for (const rule of film.egress_allowlist) {
+      if (
+        !rule ||
+        typeof rule.pattern !== 'string' ||
+        !rule.pattern.trim() ||
+        !Array.isArray(rule.services) ||
+        rule.services.length === 0 ||
+        rule.services.some((s) => typeof s !== 'string' || !s.trim())
+      ) {
+        errors.push({ code: 'BAD_EGRESS', message: `外传白名单条目格式无效：${JSON.stringify(rule)}` });
+        break;
+      }
+      if (rule.pattern.startsWith('refs/photos') && rule.services.some((s) => s !== 'mivo')) {
+        errors.push({ code: 'BAD_EGRESS', message: '真人照片白名单仅允许 mivo' });
+      }
+    }
+  }
+
+  const seenIds = new Set();
+  for (const shot of shots) {
+    if (!shot || typeof shot.id !== 'string' || !shot.id.trim()) {
+      errors.push({ code: 'MISSING_FIELD', message: 'shots.json 存在缺少 id 的镜头' });
+      continue;
+    }
+    if (seenIds.has(shot.id)) {
+      errors.push({ code: 'DUPLICATE_SHOT', message: `镜头编号重复：${shot.id}` });
+    }
+    seenIds.add(shot.id);
+    if (!VALID_MODES.includes(shot.mode)) {
+      errors.push({
+        code: 'BAD_MODE',
+        message: `镜头 ${shot.id} 的 mode 无效（仅允许 A 或 C）：${shot.mode}`,
+      });
+    }
+  }
+
+  // Check shot overlap
+  const timed = shots
+    .filter((s) => Number.isFinite(Number(s.start_sec)) && Number.isFinite(Number(s.end_sec)))
+    .map((s) => ({ id: s.id, start: Number(s.start_sec), end: Number(s.end_sec) }))
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+
+  const eps = 1e-6;
+  for (let i = 0; i < timed.length; i += 1) {
+    if (timed[i].end < timed[i].start - eps) {
+      errors.push({
+        code: 'SHOT_OVERLAP',
+        message: `镜头 ${timed[i].id} 的 end_sec 小于 start_sec`,
+      });
+    }
+    if (i > 0 && timed[i].start < timed[i - 1].end - eps) {
+      errors.push({
+        code: 'SHOT_OVERLAP',
+        message: `镜头 ${timed[i - 1].id}（end=${timed[i - 1].end}）与 ${timed[i].id}（start=${timed[i].start}）时间重叠`,
+      });
+    }
+  }
+
+  // Check total duration within +-1 frame
+  const fps = Number(film.fps) || 24;
+  const frameTolerance = 1 / fps + 1e-6;
+  const sumDuration = shots.reduce((acc, s) => acc + (Number(s.duration_sec) || 0), 0);
+  if (Math.abs(sumDuration - Number(film.duration_sec)) > frameTolerance) {
+    errors.push({
+      code: 'DURATION_MISMATCH',
+      message: `镜头总时长 ${sumDuration.toFixed(3)}s 与 film.json duration_sec ${film.duration_sec}s 偏差超过 1 帧（±${(1 / fps).toFixed(4)}s）`,
+    });
+  }
+
+  if (errors.length > 0) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      errors[0].code,
+      errors.map((e) => `${e.code}: ${e.message}`).join('; '),
+      { errors },
+    );
+  }
+  return { ok: true, film_dir: resolve(filmDir), shot_count: shots.length, total_duration_sec: sumDuration };
+}
+
+export function computeScope(filmDir) {
+  const film = readFilm(filmDir);
+  const shots = readShots(filmDir);
+  const payload = {
+    aspect: film.aspect,
+    budget: film.budget || {},
+    egress_allowlist: film.egress_allowlist || [],
+    shots: shots.map((s) => ({
+      id: s.id,
+      duration_sec: s.duration_sec,
+      mode: s.mode,
+    })),
+  };
+  return {
+    scope_sha256: sha256Json(payload),
+    payload,
+  };
+}
+
+function hasGateApprovalFile(filmDir, gate) {
+  const approvalsDir = join(resolve(filmDir), 'approvals');
+  if (!existsSync(approvalsDir)) return false;
+  const entries = readdirSync(approvalsDir, { withFileTypes: true });
+  const prefix = `${gate.toLowerCase()}`;
+  return entries.some((entry) => {
+    if (!entry.isFile()) return false;
+    const lower = entry.name.toLowerCase();
+    return (lower === `${prefix}.json` || lower.startsWith(`${prefix}-`)) && lower.endsWith('.json');
+  });
+}
+
+export function checkEgress(filmDir, { asset, service }) {
+  if (!asset || !String(asset).trim()) {
+    throw new VsError(EXIT_CODES.ERROR, 'MISSING_ASSET', 'egress check 需要提供 --asset');
+  }
+  if (!service || !String(service).trim()) {
+    throw new VsError(EXIT_CODES.ERROR, 'MISSING_SERVICE', 'egress check 需要提供 --service');
+  }
+  const film = readFilm(filmDir);
+  const normAsset = toPosixRel(filmDir, asset);
+  const svc = String(service).trim();
+
+  // Hard privacy rule: real photos may ONLY go to mivo.
+  if (globMatch('refs/photos/**', normAsset) || /(^|\/)refs\/photos\//.test(normAsset)) {
+    if (svc !== 'mivo') {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'EGRESS_DENIED',
+        `真人照片（${normAsset}）只允许发往 mivo，禁止发往 ${svc}`,
+        { asset: normAsset, service: svc },
+      );
+    }
+    return { ok: true, allowed: true, asset: normAsset, service: svc, matched_rule: 'refs/photos/**' };
+  }
+
+  const allowlist = Array.isArray(film.egress_allowlist) ? film.egress_allowlist : [];
+  const matched = allowlist.find((rule) => rule && globMatch(rule.pattern, normAsset));
+  if (!matched || !Array.isArray(matched.services) || !matched.services.includes(svc)) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'EGRESS_DENIED',
+      `素材 ${normAsset} 不在发往 ${svc} 的外传白名单中`,
+      { asset: normAsset, service: svc },
+    );
+  }
+
+  const isDelivery =
+    globMatch('edit/delivery*', normAsset) ||
+    globMatch('delivery/**', normAsset) ||
+    globMatch('edit/master*', normAsset);
+  const requiredGate = matched.requires_gate || (svc === 'google-drive' && isDelivery ? 'g3' : null);
+
+  if (requiredGate && !hasGateApprovalFile(filmDir, requiredGate)) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'EGRESS_DENIED',
+      `素材 ${normAsset} 发往 ${svc} 需要先通过关卡 ${requiredGate}（缺少 approvals/${requiredGate}*.json）`,
+      { asset: normAsset, service: svc, missing_gate: requiredGate },
+    );
+  }
+
+  return {
+    ok: true,
+    allowed: true,
+    asset: normAsset,
+    service: svc,
+    matched_rule: matched.pattern,
+    required_gate: requiredGate || null,
+  };
+}
+
+function readOrdersRaw(filmDir) {
+  const p = join(resolve(filmDir), 'orders.jsonl');
+  if (!existsSync(p)) return [];
+  const lines = readFileSync(p, 'utf8').split(/\r?\n/).filter((l) => l.trim());
+  return lines.map((line) => JSON.parse(line));
+}
+
+function listShotQcReports(filmDir, shotId) {
+  const shotQcDir = join(resolve(filmDir), 'qc', shotId);
+  if (!existsSync(shotQcDir)) return [];
+  const dirs = readdirSync(shotQcDir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && /^v\d+$/.test(d.name))
+    .map((d) => ({ name: d.name, num: Number(d.name.slice(1)) }))
+    .sort((a, b) => a.num - b.num);
+  const reports = [];
+  for (const d of dirs) {
+    const rp = join(shotQcDir, d.name, 'report.json');
+    if (existsSync(rp)) {
+      try {
+        reports.push({ attempt: d.num, path: rp, data: JSON.parse(readFileSync(rp, 'utf8')) });
+      } catch {
+        // ignore unreadable report in status view
+      }
+    }
+  }
+  return reports;
+}
+
+export function computeStatus(filmDir) {
+  const dir = resolve(filmDir);
+  const film = readFilm(dir);
+  const shots = readShots(dir);
+  const orders = readOrdersRaw(dir);
+
+  const collectedIds = new Set(
+    orders.filter((o) => o.type === 'collect' || o.source === 'collect').map((o) => o.order_id),
+  );
+  const failedIds = new Set(orders.filter((o) => o.type === 'fail').map((o) => o.order_id));
+
+  let pendingOrdersCount = 0;
+  const shotStatuses = shots.map((shot) => {
+    const shotOrders = orders.filter((o) => o.shot === shot.id);
+    const pending = shotOrders.filter(
+      (o) => o.type === 'order' && !collectedIds.has(o.order_id) && !failedIds.has(o.order_id),
+    );
+    pendingOrdersCount += pending.length;
+
+    const reports = listShotQcReports(dir, shot.id);
+    const latestReport = reports.length > 0 ? reports[reports.length - 1] : null;
+    const failReports = reports.filter((r) => r.data?.result === 'fail').length;
+    const hasVideoCollect = shotOrders.some(
+      (o) =>
+        (o.source === 'collect' || o.source === 'import' || o.source === 'render') &&
+        (o.step === 'video' || o.step === 'render'),
+    );
+    const hasKeyframeCollect = shotOrders.some(
+      (o) =>
+        (o.source === 'collect' || o.source === 'import') &&
+        (o.step === 'keyframe' || o.step === 'gen'),
+    );
+    const promptDir = join(dir, 'prompts', shot.id);
+    const hasPrompt = existsSync(promptDir) && readdirSync(promptDir).length > 0;
+
+    let stage;
+    if (latestReport?.data?.result === 'pass' && (hasVideoCollect || latestReport.data?.kind === 'video')) {
+      stage = 'passed';
+    } else if (latestReport?.data?.result === 'needs_human') {
+      stage = 'needs_human';
+    } else if (failReports >= 3) {
+      stage = 'escalated';
+    } else if (latestReport?.data?.result === 'fail') {
+      stage = `repairing_round_${failReports}`;
+    } else if (pending.length > 0) {
+      const step = pending[pending.length - 1].step;
+      if (step === 'video') stage = 'awaiting_video';
+      else if (step === 'render') stage = 'awaiting_render';
+      else if (step === 'keyframe' || step === 'gen') stage = 'awaiting_keyframe';
+      else stage = 'awaiting_post';
+    } else if (hasVideoCollect) {
+      stage = 'pending_qc';
+    } else if (hasKeyframeCollect) {
+      stage = 'pending_select_or_post';
+    } else if (hasPrompt) {
+      stage = 'ready_to_order';
+    } else {
+      stage = 'pending_prompt';
+    }
+
+    return {
+      id: shot.id,
+      mode: shot.mode,
+      stage,
+      pending_orders: pending.length,
+      qc_attempts: reports.length,
+      latest_qc: latestReport?.data?.result ?? null,
+    };
+  });
+
+  return {
+    ok: true,
+    film_dir: dir,
+    codename: film.codename,
+    status: film.status,
+    shot_count: shots.length,
+    pending_orders: pendingOrdersCount,
+    passed_shots: shotStatuses.filter((s) => s.stage === 'passed').length,
+    shots: shotStatuses,
+  };
+}

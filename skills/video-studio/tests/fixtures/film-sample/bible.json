@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "series": "synth-series",
+  "approval_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "items": [
+    {
+      "id": "hero.silhouette",
+      "kind": "must",
+      "detector": "vision",
+      "text": "主角身形比例与设定图一致",
+      "question": "主角的头身比与轮廓是否与设定图一致？"
+    },
+    {
+      "id": "style.flat_cel",
+      "kind": "never",
+      "detector": "vision",
+      "text": "不得退化为干净描边加平涂",
+      "question": "画面是否退化为干净描边加平涂？"
+    }
+  ],
+  "approved_refs": []
+}

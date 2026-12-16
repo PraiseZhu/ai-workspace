@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "title": "Synthetic Test Film",
+  "codename": "synth-film",
+  "series": "synth-series",
+  "duration_sec": 10,
+  "aspect": "16:9",
+  "fps": 24,
+  "resolution": "1920x1080",
+  "required_chain": ["polish_sunburst", "upscale_4k"],
+  "video": {
+    "approved_model": "minimax-h3",
+    "default_model": "minimax-h3",
+    "fallback_model": "seedance-2.5",
+    "resolution": "2K"
+  },
+  "style": {
+    "anchor_image": "refs/style-anchor.png",
+    "prompt_zh": "温暖厚涂手绘质感，柔和自然光",
+    "prompt_en": "warm painterly illustration, soft natural daylight",
+    "negative_prompt": "flat cel shading, harsh outlines",
+    "iron_rules": [
+      "保持厚涂质感，不得退化为描边平涂",
+      "主光源方向与参考帧保持一致"
+    ]
+  },
+  "characters": [
+    {
+      "id": "hero",
+      "iron_rules": ["主角外套固定为藏青色"]
+    }
+  ],
+  "budget": {
+    "mivo": {
+      "images": 40,
+      "videos": 10,
+      "video_sec": 50
+    }
+  },
+  "egress_allowlist": [
+    { "pattern": "refs/photos/**", "services": ["mivo"] },
+    { "pattern": "edit/delivery*", "services": ["google-drive"], "requires_gate": "g3" },
+    { "pattern": "delivery/**", "services": ["google-drive"], "requires_gate": "g3" },
+    { "pattern": "series/**", "services": ["google-drive"], "requires_gate": "g0" }
+  ],
+  "status": "active",
+  "director_session": ""
+}

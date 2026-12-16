@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "title": "Sample Film",
+  "codename": "sample-film",
+  "series": "",
+  "duration_sec": 10,
+  "aspect": "16:9",
+  "fps": 24,
+  "resolution": "1920x1080",
+  "required_chain": [],
+  "video": {
+    "approved_model": null,
+    "default_model": "minimax-h3",
+    "fallback_model": "seedance-2.5",
+    "resolution": "2K"
+  },
+  "style": {
+    "anchor_image": "",
+    "prompt_zh": "",
+    "prompt_en": "",
+    "negative_prompt": "",
+    "iron_rules": []
+  },
+  "characters": [],
+  "budget": {
+    "mivo": {
+      "images": 0,
+      "videos": 0,
+      "video_sec": 0
+    }
+  },
+  "egress_allowlist": [
+    {
+      "pattern": "refs/photos/**",
+      "services": ["mivo"]
+    },
+    {
+      "pattern": "edit/delivery*",
+      "services": ["google-drive"],
+      "requires_gate": "g3"
+    },
+    {
+      "pattern": "delivery/**",
+      "services": ["google-drive"],
+      "requires_gate": "g3"
+    },
+    {
+      "pattern": "series/**",
+      "services": ["google-drive"],
+      "requires_gate": "g0"
+    }
+  ],
+  "status": "draft",
+  "director_session": ""
+}

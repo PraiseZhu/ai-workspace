@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "shots": [
+    {
+      "id": "S01",
+      "act": 1,
+      "scene": "SC01",
+      "start_sec": 0,
+      "end_sec": 5,
+      "duration_sec": 5,
+      "title": "Opening shot",
+      "shot_type": "medium",
+      "camera": "static",
+      "mode": "A",
+      "frames": "first_last",
+      "hands_visible": false,
+      "face_closeup": false,
+      "camera_move": false,
+      "version": 1,
+      "owner": "",
+      "props": [],
+      "must_keep": [],
+      "intentional": [],
+      "targets": {
+        "hero_image": "",
+        "avg_luma": null,
+        "warmth_rb": null,
+        "palette": []
+      }
+    },
+    {
+      "id": "S02",
+      "act": 1,
+      "scene": "SC01",
+      "start_sec": 5,
+      "end_sec": 10,
+      "duration_sec": 5,
+      "title": "Closing shot",
+      "shot_type": "wide",
+      "camera": "slow pan",
+      "mode": "C",
+      "frames": "first",
+      "hands_visible": false,
+      "face_closeup": false,
+      "camera_move": true,
+      "version": 1,
+      "owner": "",
+      "props": [],
+      "must_keep": [],
+      "intentional": [],
+      "expected_events": [],
+      "targets": {
+        "hero_image": "",
+        "avg_luma": null,
+        "warmth_rb": null,
+        "palette": []
+      }
+    }
+  ]
+}

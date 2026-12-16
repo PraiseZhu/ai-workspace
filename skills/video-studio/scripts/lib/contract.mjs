@@ -1,0 +1,254 @@
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import {
+  findShot,
+  readFilm,
+  readJsonFile,
+  readShots,
+  sha256Json,
+} from './film.mjs';
+import { EXIT_CODES, VsError, resolveSeriesBiblePath } from './paths.mjs';
+
+export function loadBible(filmDir, film, { biblePath, env = process.env, configPath, requireBible = false } = {}) {
+  const dir = resolve(filmDir);
+  if (biblePath) {
+    const abs = resolve(biblePath);
+    return { path: abs, data: readJsonFile(abs, '设定卡 bible.json') };
+  }
+  const localBible = join(dir, 'bible.json');
+  if (existsSync(localBible)) {
+    return { path: localBible, data: readJsonFile(localBible, '设定卡 bible.json') };
+  }
+  if (film?.series) {
+    let seriesBiblePath = null;
+    try {
+      seriesBiblePath = resolveSeriesBiblePath(film.series, { env, configPath });
+    } catch (error) {
+      if (requireBible) throw error;
+      return null;
+    }
+    if (existsSync(seriesBiblePath)) {
+      return { path: seriesBiblePath, data: readJsonFile(seriesBiblePath, '系列设定卡 bible.json') };
+    }
+  }
+  if (requireBible) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'REF_NOT_IN_BIBLE',
+      '找不到设定卡 bible.json，无法校验参考图白名单',
+    );
+  }
+  return null;
+}
+
+function collectShaEntries(list, targetSet) {
+  if (!Array.isArray(list)) return;
+  for (const entry of list) {
+    if (typeof entry === 'string' && /^[0-9a-f]{64}$/i.test(entry.trim())) {
+      targetSet.add(entry.trim().toLowerCase());
+    } else if (entry && typeof entry === 'object') {
+      for (const field of ['sha256', 'ref_sha256', 'hash']) {
+        if (typeof entry[field] === 'string' && /^[0-9a-f]{64}$/i.test(entry[field].trim())) {
+          targetSet.add(entry[field].trim().toLowerCase());
+        }
+      }
+      collectShaEntries(entry.approved_refs, targetSet);
+      collectShaEntries(entry.refs, targetSet);
+      collectShaEntries(entry.crops, targetSet);
+    }
+  }
+}
+
+export function extractBibleRefShas(bible) {
+  const shas = new Set();
+  if (!bible || typeof bible !== 'object') return shas;
+  collectShaEntries(bible.approved_refs, shas);
+  collectShaEntries(bible.refs, shas);
+  collectShaEntries(bible.style_refs, shas);
+  if (Array.isArray(bible.characters)) {
+    collectShaEntries(bible.characters, shas);
+  } else if (bible.characters && typeof bible.characters === 'object') {
+    collectShaEntries(Object.values(bible.characters), shas);
+  }
+  return shas;
+}
+
+function normalizeContractItem(raw, fallbackId, defaultKind = 'must', defaultDetector = 'vision') {
+  if (typeof raw === 'string') {
+    const text = raw.trim();
+    if (!text) return null;
+    return {
+      id: fallbackId,
+      kind: defaultKind,
+      detector: defaultDetector,
+      text,
+      question:
+        defaultKind === 'never'
+          ? `画面是否存在以下禁止项：${text}？`
+          : `画面是否满足以下要求：${text}？`,
+    };
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || fallbackId).trim();
+  const kind = raw.kind === 'never' ? 'never' : 'must';
+  const detector = raw.detector === 'program' ? 'program' : 'vision';
+  const text = String(raw.text || raw.rule || raw.question || id).trim();
+  const question = String(
+    raw.question ||
+      (kind === 'never' ? `画面是否存在以下禁止项：${text}？` : `画面是否满足以下要求：${text}？`),
+  ).trim();
+  return { id, kind, detector, text, question };
+}
+
+function addItemsFromSource(list, prefix, defaultKind, defaultDetector, itemMap) {
+  if (!Array.isArray(list)) return;
+  list.forEach((raw, idx) => {
+    const item = normalizeContractItem(raw, `${prefix}.${idx + 1}`, defaultKind, defaultDetector);
+    if (item) {
+      itemMap.set(item.id, item);
+    }
+  });
+}
+
+export function buildShotContract(filmDir, shotId, opts = {}) {
+  const dir = resolve(filmDir);
+  const film = readFilm(dir);
+  const shots = readShots(dir);
+  const shot = findShot(shots, shotId);
+  const loadedBible = loadBible(dir, film, opts);
+  const bible = loadedBible?.data || null;
+
+  const itemMap = new Map();
+
+  // 1. Series bible rules / traits
+  if (bible) {
+    addItemsFromSource(bible.items, 'bible.item', 'must', 'vision', itemMap);
+    addItemsFromSource(bible.rules, 'bible.rule', 'must', 'vision', itemMap);
+    addItemsFromSource(bible.traits, 'bible.trait', 'must', 'vision', itemMap);
+    addItemsFromSource(bible.never, 'bible.never', 'never', 'vision', itemMap);
+    if (Array.isArray(bible.characters)) {
+      bible.characters.forEach((char, cIdx) => {
+        const prefix = `bible.${char.id || `char${cIdx + 1}`}`;
+        addItemsFromSource(char.traits, prefix, 'must', 'vision', itemMap);
+        addItemsFromSource(char.iron_rules, `${prefix}.rule`, 'must', 'vision', itemMap);
+        addItemsFromSource(char.never, `${prefix}.never`, 'never', 'vision', itemMap);
+      });
+    }
+  }
+
+  // 2. Film iron rules
+  const ironRules = Array.isArray(film?.style?.iron_rules) ? film.style.iron_rules : [];
+  addItemsFromSource(ironRules, 'film.iron_rule', 'must', 'vision', itemMap);
+  addItemsFromSource(film?.style?.must, 'film.must', 'must', 'vision', itemMap);
+  addItemsFromSource(film?.style?.never, 'film.never', 'never', 'vision', itemMap);
+
+  if (Array.isArray(film?.characters)) {
+    film.characters.forEach((char, cIdx) => {
+      const prefix = `film.char.${char.id || char.name || cIdx + 1}`;
+      addItemsFromSource(char.iron_rules, prefix, 'must', 'vision', itemMap);
+    });
+  }
+
+  // 3. Shot-level rules & derived detectors
+  addItemsFromSource(shot.must_keep, `shot.${shot.id}.must`, 'must', 'vision', itemMap);
+  addItemsFromSource(shot.never, `shot.${shot.id}.never`, 'never', 'vision', itemMap);
+
+  if (shot.hands_visible) {
+    itemMap.set('hands.count', {
+      id: 'hands.count',
+      kind: 'never',
+      detector: 'vision',
+      text: '不得出现多余、缺失或畸形手指',
+      question: '逐只数手指，写出位置和根数；是否存在多余、缺失或畸形手指？',
+    });
+  }
+
+  if (shot.face_closeup) {
+    itemMap.set('face.closeup', {
+      id: 'face.closeup',
+      kind: 'must',
+      detector: 'vision',
+      text: '主角脸部特写须与设定卡一致并通过双人复核',
+      question: '主角脸部特写的五官、脸型与年龄感是否与设定卡逐条一致？',
+    });
+  }
+
+  const props = Array.isArray(shot.props) ? shot.props : [];
+  if (props.length > 0) {
+    const propsText = props
+      .map((p) => (typeof p === 'string' ? p : `${p.name || ''}${p.detail ? `(${p.detail})` : ''}`))
+      .filter(Boolean)
+      .join('、');
+    itemMap.set('props.continuity', {
+      id: 'props.continuity',
+      kind: 'must',
+      detector: 'vision',
+      text: `服饰与道具保持连续：${propsText}`,
+      question: `画面中的服饰与道具是否与契约列表一致（${propsText}）？`,
+    });
+  }
+
+  if (shot.targets && (shot.targets.hero_image || shot.targets.avg_luma !== null || shot.targets.warmth_rb !== null)) {
+    itemMap.set('ref_stats', {
+      id: 'ref_stats',
+      kind: 'must',
+      detector: 'program',
+      text: '平均亮度与冷暖 R/B 比在参考帧容差范围内',
+      question: '画面平均亮度与冷暖 R/B 比是否落在参考帧容差内？',
+    });
+  }
+
+  const requiredChain = Array.isArray(film.required_chain) ? film.required_chain : [];
+  if (requiredChain.length > 0) {
+    itemMap.set('chain.required', {
+      id: 'chain.required',
+      kind: 'must',
+      detector: 'program',
+      text: `必做后期链路完整：${requiredChain.join(' → ')}`,
+      question: `输入关键帧是否已完成必做后期链路（${requiredChain.join(' → ')}）？`,
+    });
+  }
+
+  // Ensure every contract has at least one baseline item if all lists were empty
+  if (itemMap.size === 0) {
+    itemMap.set('shot.baseline', {
+      id: 'shot.baseline',
+      kind: 'must',
+      detector: 'program',
+      text: `镜头 ${shot.id} 规格与片子设定一致`,
+      question: `镜头 ${shot.id} 的画幅、帧率与时长是否符合 film.json 与 shots.json？`,
+    });
+  }
+
+  const items = Array.from(itemMap.values());
+  const durationSec = Number(shot.duration_sec || 0);
+  const actionBySec =
+    typeof shot.action_by_sec === 'number' && Number.isFinite(shot.action_by_sec)
+      ? shot.action_by_sec
+      : Number((durationSec * 1.25).toFixed(2));
+
+  const payload = {
+    schema: 1,
+    shot: shot.id,
+    mode: shot.mode,
+    frames: shot.frames || 'first_last',
+    duration_sec: durationSec,
+    action_by_sec: actionBySec,
+    props,
+    targets: shot.targets || null,
+    iron_rules: ironRules,
+    required_chain: requiredChain,
+    bible_sha256: bible ? sha256Json(bible) : null,
+    items,
+  };
+
+  if (shot.mode === 'C' || Array.isArray(shot.expected_events)) {
+    payload.expected_events = Array.isArray(shot.expected_events) ? shot.expected_events : [];
+  }
+
+  const contractSha256 = sha256Json(payload);
+  return {
+    ...payload,
+    contract_sha256: contractSha256,
+  };
+}

@@ -1,0 +1,390 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { sha256File } from '../scripts/lib/film.mjs';
+import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
+
+function setupCompliantVideoFixture(root, env) {
+  const filmDir = join(root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+  writeFileSync(join(filmDir, 'orders.jsonl'), '', 'utf8');
+
+  // Create 4 approved reference images registered in bible.json + 1 unapproved ref
+  const approvedRefs = [];
+  for (let i = 1; i <= 4; i += 1) {
+    const p = writeSyntheticPng(join(filmDir, 'characters', `ref-${i}.png`), 1024, 1024, `approved-${i}`);
+    approvedRefs.push({ path: p, sha256: sha256File(p) });
+  }
+  const extraApproved = writeSyntheticPng(join(filmDir, 'characters', 'ref-5.png'), 1024, 1024, 'approved-5');
+  const unapprovedRef = writeSyntheticPng(join(filmDir, 'characters', 'rogue.png'), 1024, 1024, 'rogue');
+
+  const biblePath = join(filmDir, 'bible.json');
+  const bible = JSON.parse(readFileSync(biblePath, 'utf8'));
+  bible.approved_refs = [
+    ...approvedRefs.map((r) => ({ sha256: r.sha256 })),
+    { sha256: sha256File(extraApproved) },
+  ];
+  writeFileSync(biblePath, JSON.stringify(bible, null, 2));
+
+  // Build valid lineage chain: gen -> polish_sunburst -> upscale_4k (16:9 keyframe)
+  const kfGen = writeSyntheticPng(join(filmDir, 'shots', 'S06', 'v1', 'kf_gen.png'), 1920, 1080, 'gen');
+  const kfPolish = writeSyntheticPng(join(filmDir, 'shots', 'S06', 'v1', 'kf_polish.png'), 1920, 1080, 'polish');
+  const kf4k = writeSyntheticPng(join(filmDir, 'shots', 'S06', 'v1', 'kf_4k.png'), 3840, 2160, '4k');
+
+  assert.equal(
+    runVs(
+      ['order', 'add', '--film', filmDir, '--order', 'ord-gen', '--shot', 'S06', '--step', 'gen', '--maker-model', 'gpt-test', '--capability', 'mivo.image.gen'],
+      env,
+    ).status,
+    0,
+  );
+  assert.equal(
+    runVs(
+      ['order', 'collect', '--film', filmDir, '--order', 'ord-gen', '--files', kfGen, '--route', 'mivo.image.gen'],
+      env,
+    ).status,
+    0,
+  );
+
+  assert.equal(
+    runVs(
+      ['order', 'add', '--film', filmDir, '--order', 'ord-polish', '--shot', 'S06', '--step', 'polish_sunburst', '--maker-model', 'gpt-test', '--input', kfGen],
+      env,
+    ).status,
+    0,
+  );
+  assert.equal(
+    runVs(
+      ['order', 'collect', '--film', filmDir, '--order', 'ord-polish', '--files', kfPolish],
+      env,
+    ).status,
+    0,
+  );
+
+  assert.equal(
+    runVs(
+      ['order', 'add', '--film', filmDir, '--order', 'ord-4k', '--shot', 'S06', '--step', 'upscale_4k', '--maker-model', 'gpt-test', '--input', kfPolish],
+      env,
+    ).status,
+    0,
+  );
+  assert.equal(
+    runVs(
+      ['order', 'collect', '--film', filmDir, '--order', 'ord-4k', '--files', kf4k],
+      env,
+    ).status,
+    0,
+  );
+
+  // Compute current contract sha256 and write passing QC report
+  const cRes = runVs(['contract', '--film', filmDir, '--shot', 'S06', '--json'], env);
+  assert.equal(cRes.status, 0, cRes.stderr);
+  const contractSha = JSON.parse(cRes.stdout).contract_sha256;
+
+  const qcDir = join(filmDir, 'qc', 'S06', 'v1');
+  mkdirSync(qcDir, { recursive: true });
+  writeFileSync(
+    join(qcDir, 'report.json'),
+    JSON.stringify(
+      {
+        schema: 1,
+        shot: 'S06',
+        attempt: 1,
+        kind: 'keyframe',
+        contract_sha256: contractSha,
+        inputs: [{ sha256: sha256File(kf4k), lineage: ['gen', 'polish_sunburst', 'upscale_4k'] }],
+        result: 'pass',
+        defects: [],
+        needs_human: [],
+      },
+      null,
+      2,
+    ),
+  );
+
+  return {
+    filmDir,
+    kfGen,
+    kfPolish,
+    kf4k,
+    approvedRefs: approvedRefs.map((r) => r.path),
+    extraApproved,
+    unapprovedRef,
+    contractSha,
+  };
+}
+
+test('SC2 order add --step video rejects all 8 invalid conditions with exit 3 and passes when compliant', () => {
+  const tmp = createTempEnv('vs-order-gate-');
+  try {
+    const fx = setupCompliantVideoFixture(tmp.root, tmp.env);
+    const baseArgs = (orderId) => [
+      'order',
+      'add',
+      '--film',
+      fx.filmDir,
+      '--order',
+      orderId,
+      '--shot',
+      'S06',
+      '--step',
+      'video',
+      '--maker-model',
+      'gpt-test',
+      '--video-model',
+      'minimax-h3',
+      '--capability',
+      'mivo.video.minimax-h3',
+      '--input',
+      fx.kf4k,
+      '--ref',
+      fx.approvedRefs[0],
+      '--ref',
+      fx.approvedRefs[1],
+    ];
+
+    // 1. NO_LINEAGE: untraced image
+    const untracedImg = writeSyntheticPng(join(fx.filmDir, 'shots', 'S06', 'v1', 'rogue_kf.png'), 1920, 1080, 'rogue-kf');
+    const rNoLineage = runVs(
+      [
+        'order', 'add', '--film', fx.filmDir, '--order', 'ord-v-1', '--shot', 'S06', '--step', 'video',
+        '--maker-model', 'gpt-test', '--video-model', 'minimax-h3', '--input', untracedImg,
+      ],
+      tmp.env,
+    );
+    assert.equal(rNoLineage.status, 3);
+    assert.match(rNoLineage.stderr, /NO_LINEAGE/);
+
+    // 2. CHAIN_INCOMPLETE: image missing polish_sunburst & upscale_4k
+    const rChain = runVs(
+      [
+        'order', 'add', '--film', fx.filmDir, '--order', 'ord-v-2', '--shot', 'S06', '--step', 'video',
+        '--maker-model', 'gpt-test', '--video-model', 'minimax-h3', '--input', fx.kfGen,
+      ],
+      tmp.env,
+    );
+    assert.equal(rChain.status, 3);
+    assert.match(rChain.stderr, /CHAIN_INCOMPLETE/);
+
+    // 3. MODEL_LIMIT: H3 with audio, >15s, and edit-video
+    const rAudio = runVs([...baseArgs('ord-v-3a'), '--with-audio'], tmp.env);
+    assert.equal(rAudio.status, 3);
+    assert.match(rAudio.stderr, /MODEL_LIMIT/);
+
+    const rDur = runVs([...baseArgs('ord-v-3b'), '--duration', '20'], tmp.env);
+    assert.equal(rDur.status, 3);
+    assert.match(rDur.stderr, /MODEL_LIMIT/);
+
+    const rEdit = runVs([...baseArgs('ord-v-3c'), '--edit-video'], tmp.env);
+    assert.equal(rEdit.status, 3);
+    assert.match(rEdit.stderr, /MODEL_LIMIT/);
+
+    // 4. ASPECT_MISMATCH: 4:3 keyframe on 16:9 film (diff > 1%)
+    const wrongAspect = writeSyntheticPng(join(fx.filmDir, 'shots', 'S06', 'v1', 'kf_4x3.png'), 1440, 1080, '4x3');
+    assert.equal(
+      runVs(
+        ['order', 'add', '--film', fx.filmDir, '--order', 'ord-4x3', '--shot', 'S06', '--step', 'upscale_4k', '--maker-model', 'gpt-test', '--input', fx.kfPolish, '--version', '2'],
+        tmp.env,
+      ).status,
+      0,
+    );
+    assert.equal(
+      runVs(['order', 'collect', '--film', fx.filmDir, '--order', 'ord-4x3', '--files', wrongAspect], tmp.env).status,
+      0,
+    );
+    const rAspect = runVs(
+      [
+        'order', 'add', '--film', fx.filmDir, '--order', 'ord-v-4', '--shot', 'S06', '--step', 'video',
+        '--maker-model', 'gpt-test', '--video-model', 'minimax-h3', '--input', wrongAspect,
+      ],
+      tmp.env,
+    );
+    assert.equal(rAspect.status, 3);
+    assert.match(rAspect.stderr, /ASPECT_MISMATCH/);
+
+    // 5. REF_LIMIT: 5 reference images (> 4)
+    const rRefLimit = runVs(
+      [
+        ...baseArgs('ord-v-5'),
+        '--ref', fx.approvedRefs[2],
+        '--ref', fx.approvedRefs[3],
+        '--ref', fx.extraApproved,
+      ],
+      tmp.env,
+    );
+    assert.equal(rRefLimit.status, 3);
+    assert.match(rRefLimit.stderr, /REF_LIMIT/);
+
+    // 6. REF_NOT_IN_BIBLE: reference image not registered in bible.json
+    const rRefBible = runVs([...baseArgs('ord-v-6'), '--ref', fx.unapprovedRef], tmp.env);
+    assert.equal(rRefBible.status, 3);
+    assert.match(rRefBible.stderr, /REF_NOT_IN_BIBLE/);
+
+    // 7. INPUT_NOT_PASSED: latest QC report is fail
+    const qcReportPath = join(fx.filmDir, 'qc', 'S06', 'v1', 'report.json');
+    const origReport = JSON.parse(readFileSync(qcReportPath, 'utf8'));
+    writeFileSync(qcReportPath, JSON.stringify({ ...origReport, result: 'fail' }, null, 2));
+    const rNotPassed = runVs(baseArgs('ord-v-7'), tmp.env);
+    assert.equal(rNotPassed.status, 3);
+    assert.match(rNotPassed.stderr, /INPUT_NOT_PASSED/);
+
+    // 8. CONTRACT_CHANGED: latest QC report is pass, but contract_sha256 is stale
+    writeFileSync(qcReportPath, JSON.stringify({ ...origReport, result: 'pass', contract_sha256: 'a'.repeat(64) }, null, 2));
+    const rContractChanged = runVs(baseArgs('ord-v-8'), tmp.env);
+    assert.equal(rContractChanged.status, 3);
+    assert.match(rContractChanged.stderr, /CONTRACT_CHANGED/);
+
+    // Restore compliant QC report -> SAME fixture MUST pass with exit 0!
+    writeFileSync(qcReportPath, JSON.stringify(origReport, null, 2));
+    const beforeLines = readFileSync(join(fx.filmDir, 'orders.jsonl'), 'utf8').trim().split('\n');
+    const rOk = runVs(baseArgs('ord-v-ok'), tmp.env);
+    assert.equal(rOk.status, 0, rOk.stderr);
+
+    // Append-only check: previous lines are byte-for-byte intact and exactly 1 line appended
+    const afterLines = readFileSync(join(fx.filmDir, 'orders.jsonl'), 'utf8').trim().split('\n');
+    assert.equal(afterLines.length, beforeLines.length + 1);
+    assert.deepEqual(afterLines.slice(0, beforeLines.length), beforeLines);
+
+    // Dedupe: repeating same key while pending returns CHECK_ORDER_FIRST (exit 3)
+    const rPending = runVs(baseArgs('ord-v-dup-pending'), tmp.env);
+    assert.equal(rPending.status, 3);
+    assert.match(rPending.stderr, /CHECK_ORDER_FIRST/);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC3 order add rejects missing --maker-model and video order missing --video-model with exit 3', () => {
+  const tmp = createTempEnv('vs-order-sc3-');
+  try {
+    const fx = setupCompliantVideoFixture(tmp.root, tmp.env);
+
+    const noMaker = runVs(
+      ['order', 'add', '--film', fx.filmDir, '--order', 'ord-no-maker', '--shot', 'S06', '--step', 'keyframe'],
+      tmp.env,
+    );
+    assert.equal(noMaker.status, 3);
+    assert.match(noMaker.stderr, /MISSING_MAKER_MODEL/);
+
+    const noVideoModel = runVs(
+      [
+        'order', 'add', '--film', fx.filmDir, '--order', 'ord-no-vmodel', '--shot', 'S06', '--step', 'video',
+        '--maker-model', 'gpt-test', '--input', fx.kf4k,
+      ],
+      tmp.env,
+    );
+    assert.equal(noVideoModel.status, 3);
+    assert.match(noVideoModel.stderr, /MISSING_VIDEO_MODEL/);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC4 order collect writes route_drift: true only when actual channel differs from declared channel', () => {
+  const tmp = createTempEnv('vs-order-sc4-');
+  try {
+    const fx = setupCompliantVideoFixture(tmp.root, tmp.env);
+    const clip1 = join(fx.filmDir, 'shots', 'S06', 'v1', 'clip_drift.mp4');
+    const clip2 = join(fx.filmDir, 'shots', 'S06', 'v2', 'clip_match.mp4');
+    mkdirSync(join(fx.filmDir, 'shots', 'S06', 'v2'), { recursive: true });
+    writeFileSync(clip1, 'synthetic-video-drift');
+    writeFileSync(clip2, 'synthetic-video-match');
+
+    // Order 1: declared mivo.video.seedance-2.5, receipt cindy.video.seedance-2.5 -> route_drift: true
+    assert.equal(
+      runVs(
+        [
+          'order', 'add', '--film', fx.filmDir, '--order', 'ord-drift-1', '--shot', 'S06', '--version', '1',
+          '--step', 'video', '--maker-model', 'gpt-test', '--video-model', 'seedance-2.5',
+          '--capability', 'mivo.video.seedance-2.5', '--input', fx.kf4k,
+        ],
+        tmp.env,
+      ).status,
+      0,
+    );
+    const cDrift = runVs(
+      [
+        'order', 'collect', '--film', fx.filmDir, '--order', 'ord-drift-1',
+        '--files', clip1, '--receipt', join(FIXTURES_DIR, 'receipt-drift.json'), '--json',
+      ],
+      tmp.env,
+    );
+    assert.equal(cDrift.status, 0, cDrift.stderr);
+
+    // Order 2: declared mivo.video.seedance-2.5, receipt mivo.video.seedance-2.5 -> no route_drift
+    assert.equal(
+      runVs(
+        [
+          'order', 'add', '--film', fx.filmDir, '--order', 'ord-match-1', '--shot', 'S06', '--version', '2',
+          '--step', 'video', '--maker-model', 'gpt-test', '--video-model', 'seedance-2.5',
+          '--capability', 'mivo.video.seedance-2.5', '--input', fx.kf4k,
+        ],
+        tmp.env,
+      ).status,
+      0,
+    );
+    const cMatch = runVs(
+      [
+        'order', 'collect', '--film', fx.filmDir, '--order', 'ord-match-1',
+        '--files', clip2, '--receipt', join(FIXTURES_DIR, 'receipt-match.json'), '--json',
+      ],
+      tmp.env,
+    );
+    assert.equal(cMatch.status, 0, cMatch.stderr);
+
+    // Verify directly in orders.jsonl
+    const lines = readFileSync(join(fx.filmDir, 'orders.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    const driftLine = lines.find((l) => l.type === 'collect' && l.order_id === 'ord-drift-1');
+    const matchLine = lines.find((l) => l.type === 'collect' && l.order_id === 'ord-match-1');
+
+    assert.equal(driftLine.route_declared, 'mivo.video.seedance-2.5');
+    assert.equal(driftLine.route_actual, 'cindy.video.seedance-2.5');
+    assert.equal(driftLine.route_drift, true);
+
+    assert.equal(matchLine.route_declared, 'mivo.video.seedance-2.5');
+    assert.equal(matchLine.route_actual, 'mivo.video.seedance-2.5');
+    assert.equal(Object.prototype.hasOwnProperty.call(matchLine, 'route_drift'), false);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('order check accepts only mivo ledger and order fail records failure', () => {
+  const tmp = createTempEnv('vs-order-misc-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+    writeFileSync(join(filmDir, 'orders.jsonl'), '', 'utf8');
+
+    assert.equal(runVs(['order', 'check', '--film', filmDir, '--ledger', 'mivo', '--est', '5'], tmp.env).status, 0);
+    const badLedger = runVs(['order', 'check', '--film', filmDir, '--ledger', 'colab', '--est', '1'], tmp.env);
+    assert.equal(badLedger.status, 3);
+    assert.match(badLedger.stderr, /BAD_LEDGER/);
+
+    assert.equal(
+      runVs(
+        ['order', 'add', '--film', filmDir, '--order', 'ord-fail-1', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'gpt-test'],
+        tmp.env,
+      ).status,
+      0,
+    );
+    assert.equal(
+      runVs(['order', 'fail', '--film', filmDir, '--order', 'ord-fail-1', '--reason', 'service_rejected'], tmp.env).status,
+      0,
+    );
+    // After failure, same dedupe key may be re-ordered cleanly
+    assert.equal(
+      runVs(
+        ['order', 'add', '--film', filmDir, '--order', 'ord-fail-2', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'gpt-test'],
+        tmp.env,
+      ).status,
+      0,
+    );
+  } finally {
+    tmp.cleanup();
+  }
+});

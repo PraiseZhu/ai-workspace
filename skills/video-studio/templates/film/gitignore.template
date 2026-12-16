@@ -1,0 +1,8 @@
+refs/photos/**
+shots/*/v*/
+renders/*/frames/
+review/
+edit/*.mov
+edit/*.mp4
+tmp/
+.DS_Store

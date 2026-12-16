@@ -1,0 +1,140 @@
+import {
+  addOrder,
+  checkBudgetLedger,
+  collectOrder,
+  failOrder,
+} from '../lib/orders.mjs';
+import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
+
+export const summary = '管理付费下单：check / add / collect / fail（orders.jsonl 只追加）';
+export const usage = [
+  'vs.mjs order check --film <目录> --ledger mivo [--est <数>] [--json]',
+  'vs.mjs order add --film <目录> --order <任务号> --shot <镜头号> --step <步骤> --maker-model <模型> [--video-model <视频模型>] [--input <图>] [--input-sha <sha>] [--ref <参考图> ...] [--refs <逗号分隔>] [--bible <设定卡>] [--duration <秒>] [--with-audio] [--edit-video] [--capability <通道>] [--route <通道>] [--version <N>] [--expect-min <分钟>] [--owner <会话>] [--supersedes <原单号>] [--json]',
+  'vs.mjs order collect --film <目录> --order <任务号> [--files <路径,…>] [--file <路径> ...] [--route <实际通道>] [--receipt <回执.json>] [--cost <数>] [--json]',
+  'vs.mjs order fail --film <目录> --order <任务号> --reason <原因> [--json]',
+].join('\n');
+
+function collectList(singleVal, multiVal) {
+  const out = [];
+  const pushSplit = (val) => {
+    if (!val || val === true) return;
+    for (const part of String(val).split(',')) {
+      const trimmed = part.trim();
+      if (trimmed) out.push(trimmed);
+    }
+  };
+  if (Array.isArray(singleVal)) singleVal.forEach(pushSplit);
+  else pushSplit(singleVal);
+  if (Array.isArray(multiVal)) multiVal.forEach(pushSplit);
+  else pushSplit(multiVal);
+  return out;
+}
+
+export async function run(argv, ctx = {}) {
+  const [sub, ...rest] = argv;
+  if (!sub || sub === '--help' || sub === '-h') {
+    process.stdout.write(`${usage}\n`);
+    return EXIT_CODES.OK;
+  }
+
+  const { flags } = parseCliArgs(rest, {
+    booleanFlags: ['json', 'help', 'with-audio', 'edit-video', 'lip-sync', 'extend-video', 'audio-input'],
+    arrayFlags: ['ref', 'refs', 'file', 'files'],
+  });
+  if (flags.help) {
+    process.stdout.write(`${usage}\n`);
+    return EXIT_CODES.OK;
+  }
+  if (!flags.film) {
+    throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILM', `order ${sub} 需要提供 --film <目录>`);
+  }
+
+  const asJson = Boolean(flags.json || ctx.json);
+
+  if (sub === 'check') {
+    const res = checkBudgetLedger(flags.film, {
+      ledger: flags.ledger || 'mivo',
+      est: flags.est !== undefined ? Number(flags.est) : 0,
+    });
+    if (asJson) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else {
+      process.stdout.write(`BUDGET_OK ledger=${res.ledger} spent=${res.spent} est=${res.est} limit=${res.limit}\n`);
+    }
+    return EXIT_CODES.OK;
+  }
+
+  if (sub === 'add') {
+    const refs = collectList(flags.ref, flags.refs);
+    const res = addOrder(
+      flags.film,
+      {
+        orderId: flags.order,
+        service: flags.service || 'mivo',
+        capability: flags.capability,
+        routeDeclared: flags.route || flags.capability,
+        shot: flags.shot,
+        version: flags.version !== undefined ? Number(flags.version) : 1,
+        step: flags.step,
+        inputFile: flags.input,
+        inputSha: flags['input-sha'],
+        inputSize: flags['input-size'],
+        refs,
+        biblePath: flags.bible,
+        makerModel: flags['maker-model'],
+        videoModel: flags['video-model'],
+        durationSec: flags.duration !== undefined ? Number(flags.duration) : undefined,
+        withAudio: Boolean(flags['with-audio']),
+        editVideo: Boolean(flags['edit-video'] || flags['source-video']),
+        lipSync: Boolean(flags['lip-sync']),
+        extendVideo: Boolean(flags['extend-video']),
+        audioInput: Boolean(flags['audio-input']),
+        expectMin: flags['expect-min'] !== undefined ? Number(flags['expect-min']) : 10,
+        owner: flags.owner,
+        supersedes: flags.supersedes,
+      },
+      { env: ctx.env },
+    );
+    if (asJson) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else {
+      process.stdout.write(`ORDER_ADDED ${res.order.order_id} shot=${res.order.shot} step=${res.order.step}\n`);
+    }
+    return EXIT_CODES.OK;
+  }
+
+  if (sub === 'collect') {
+    const files = collectList(flags.file, flags.files);
+    const res = collectOrder(flags.film, {
+      orderId: flags.order,
+      files,
+      routeActual: flags.route,
+      receiptPath: flags.receipt,
+      cost: flags.cost,
+    });
+    if (asJson) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else {
+      const driftTag = res.record.route_drift ? ' route_drift=true' : '';
+      process.stdout.write(
+        `ORDER_COLLECTED ${res.record.order_id} files=${res.record.files.length}${driftTag}\n`,
+      );
+    }
+    return EXIT_CODES.OK;
+  }
+
+  if (sub === 'fail') {
+    const res = failOrder(flags.film, {
+      orderId: flags.order,
+      reason: flags.reason,
+    });
+    if (asJson) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else {
+      process.stdout.write(`ORDER_FAILED ${res.record.order_id} reason=${res.record.reason}\n`);
+    }
+    return EXIT_CODES.OK;
+  }
+
+  throw new VsError(EXIT_CODES.ERROR, 'UNKNOWN_SUBCOMMAND', `order 不支持子动作：${sub}（支持 check|add|collect|fail）`);
+}
