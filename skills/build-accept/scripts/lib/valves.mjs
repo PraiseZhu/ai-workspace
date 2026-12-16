@@ -404,7 +404,7 @@ export function checkMachineHeadroomValve(
   };
 
   if (m3.ok && m3.freeMemPercent >= thresholds.m3maxMinFreeMemPercent && m3.load1m <= thresholds.m3maxMaxLoad1m) {
-    const m3Device = resolveDeviceId('BUILD_ACCEPT_M3_MAX_DEVICE_ID', ['m3max', 'm3-max'], M3_MAX_DEVICE_ID) || null;
+    const m3Device = resolveDeviceId('BUILD_ACCEPT_M3_MAX_DEVICE_ID', ['m3max', 'm3-max']) || null;
     const missingHint = m3Device ? '' : '（缺少本机 device_ids.m3max 配置）';
     return {
       id,
@@ -425,7 +425,7 @@ export function checkMachineHeadroomValve(
     const m3Summary = m3.ok
       ? `可用内存 ${m3.freeMemPercent}%、1 分钟负载 ${m3.load1m}`
       : `采集失败（${m3.error}）`;
-    const m4Device = resolveDeviceId('BUILD_ACCEPT_M4_PRO_DEVICE_ID', ['m4-pro', 'm4pro'], M4_PRO_DEVICE_ID) || null;
+    const m4Device = resolveDeviceId('BUILD_ACCEPT_M4_PRO_DEVICE_ID', ['m4-pro', 'm4pro']) || null;
     const missingHint = m4Device ? '' : '（缺少本机 device_ids.m4-pro 配置）';
     return {
       id,

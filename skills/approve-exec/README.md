@@ -17,7 +17,7 @@
 ```sh
 node scripts/reconcile.mjs --root <owner/repo#号>            # 现读一个总 issue：每个子 issue 在等谁、等了多久、该叫醒谁
 node scripts/reconcile.mjs --root <owner/repo#号> --report   # 运行报告（Markdown）
-`tests/fixtures/replay/` 放按两次 run 的结构编造的瘦身时间线（`2089`、`2214`），不含真实标题、正文、提交号或会话内容，供 `tests/replay-2089.test.mjs`、`tests/replay-capture.test.mjs` 和 `tests/recheck.test.mjs` 复跑对账器。
+node scripts/reconcile.mjs --replay tests/fixtures/replay/xindong__mivo-canvas-plugin__2089.json --at 2026-11-11T16:00:00Z
 ```
 
 只读 GitHub，不写 GitHub、不发消息、不写本地文件；同一份事实永远得到同一份输出。期限表在 `scripts/lib/reconcile-rules.mjs` 顶部。判停滞只看提交、检查、标签和 review，不看多久没有评论。
@@ -101,7 +101,7 @@ node scripts/charter.mjs read  --root <总 issue>
 
 ### 回放数据
 
-`tests/fixtures/replay/` 是两次真实 run 的 GitHub 时间线，测试在上面重跑对账器。重录：`node scripts/replay-capture.mjs --root <owner/repo#号> --out tests/fixtures/replay --slim`（只发读请求，一次约 300–500 个请求，几分钟）；校验：`node scripts/replay-capture.mjs --check tests/fixtures/replay`。不录会话聊天记录；邮箱和密钥样式的内容会被替换。进仓库的数据一律带 `--slim`：评论只留第一行和机器标记，issue 正文清空，目标仓的讨论内容不随测试数据带出来。
+`tests/fixtures/replay/` 存放按两次 run 的结构编造的瘦身时间线（非真实记录，标题和正文为空，提交号、会话编号与评论编号均为合成值），供测试重跑对账器；校验：`node scripts/replay-capture.mjs --check tests/fixtures/replay`。公开仓禁止将 `replay-capture.mjs` 对真实仓库录制的结果直接放入 `tests/fixtures/replay/`。
 
 
 ## 执行类型与分类

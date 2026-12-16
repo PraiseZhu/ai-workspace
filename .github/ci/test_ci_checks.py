@@ -389,10 +389,11 @@ class ChangePathsTests(RepoCase):
 
     def test_only_flag_still_catches_skill_frontmatter_and_selected_md_violations(self):
         self.write('claude/legacy.md', 'see /Users/alice/old.md\n')
-        self.write('skills/alpha/SKILL.md', '---\nname: wrong-name\ndescription: bad\n---\nsee /Users/alice/bad.md\n')
-        self.commit('add broken skill')
+        self.write('README.md', '# ok\n')
+        self.write('skills/alpha/SKILL.md', '---\nname: alpha\ndescription: ""\n---\n# alpha\n')
+        self.commit('add broken skill frontmatter')
         proc = subprocess.run(
-            [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'check-skills.py'), self.root, '--only', 'skills', 'codex-skills'],
+            [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'check-skills.py'), self.root, '--only', 'README.md'],
             capture_output=True, text=True,
         )
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)

@@ -162,11 +162,9 @@ test('SC3: 阀门④ 双机内存与负载边界、分流 M4 PRO、两台都紧�
     delete process.env.BUILD_ACCEPT_M3_MAX_DEVICE_ID;
     delete process.env.BUILD_ACCEPT_M4_PRO_DEVICE_ID;
     process.env.AI_WORKSPACE_LOCAL_VALUES = join(lvDir, 'missing.json');
-    if (!M3_MAX_DEVICE_ID) {
-      const noCfg = checkMachineHeadroomValve({ ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 1 }, m4pro: { ok: true, freeMemPercent: 50 } });
-      assert.equal(noCfg.device, null);
-      assert.match(noCfg.reason, /缺少本机 device_ids/);
-    }
+    const noCfg = checkMachineHeadroomValve({ ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 1 }, m4pro: { ok: true, freeMemPercent: 50 } });
+    assert.equal(noCfg.device, null);
+    assert.match(noCfg.reason, /缺少本机 device_ids/);
 
     // 写入本机配置（兼容连字符 m4-pro 别名）
     writeFileSync(lvPath, JSON.stringify({ device_ids: { m3max: fakeM3, 'm4-pro': fakeM4 } }));
