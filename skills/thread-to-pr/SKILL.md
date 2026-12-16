@@ -37,10 +37,11 @@ description: 两种情况使用：(1) Slack 线程里 @Cindy 提改动需求（�
 2. **获取本线程会话 ID**：调用 `cindy_helper` 的 `get_current_session_id` 取 `session_id`。若本机不是 M4 PRO，再查 `list_machines` 取本机 `deviceId` 拼成 `<deviceId>::<session_id>`（同在 M4 PRO 上时也一并注明所在设备名与裸 `session_id`），供 BUILD 回填进展用。
 3. **发给 BUILD 主会话**：用 `cindy_helper` 的 `send_to_session` 发给 BUILD 主会话 `<device-id:m4-pro>::<session-id:build>`（若本线程就在 M4 PRO 本机运行且带设备前缀报错，去掉前缀传裸 `<session-id:build>`，或先用 `list_agents` 取 BUILD 的 `session_id`）：
    - **首行**：`[转 BUILD] 新需求 <一句话>`
-   - **正文写齐以下六项**：
+   - **正文写齐以下七项**：
      - **来源**：Slack 频道、thread_ts、线程链接（拿不到的字段如实写「未提供」）
      - **需求摘要**：读完整条线程后整理出的完整改动需求
      - **已定事项**：线程里已经定下来的结论或约束
+     - **分工**：线程里每个人认领了哪块，一人一行写「说话人：原话」（只认明说「我们来做」这类认领，没有人认领写「无」）；再加一行「我们的范围只含：…；不含：…」，别人认领的部分写进「不含」。BUILD 和开 issue 时按这一栏把别人认领的部分放进「不做」，不建成我们的子 issue
      - **待定问题**：尚未确定的问题（没有写「无」）
      - **提需求的人**：发起或 @ 的人（名字 / Slack 用户标识）
      - **本线程会话 ID**：本线程的 `session_id`（含所在设备及跨机地址 `<deviceId>::<session_id>`，供 BUILD 回填用）
