@@ -1242,31 +1242,43 @@ function linkPointsTo(linkPath, targetPath) {
 }
 
 /**
- * Point the directory link `linkPath` at `targetPath`. On POSIX an existing symlink is replaced with rename(2), so
- * the link never disappears for readers. Windows cannot rename a junction over another one, so there (and for a real
- * dir, which is kept as a backup) the old entry is moved aside first and moved back when the new link cannot be made:
- * the result is then `kept` and `linkPath` still resolves to what it did before. `symlink` is injectable for tests.
+ * Point the directory link `linkPath` at `targetPath` without ever leaving `linkPath` missing or dangling.
+ * On POSIX an existing symlink is replaced with rename(2) from a temp link, so readers never see a gap; if that
+ * fails the temp link is removed. Windows cannot rename a junction over another one, so there (and when `linkPath`
+ * is absent or a real dir) the old entry is moved aside first, as installTaskWorkflowLink does, and moved back when
+ * the new link cannot be made. A failure returns `kept` with `error` and `linkPath` resolves to what it did before;
+ * a real dir that was replaced stays as `backupPath`. `symlink` and `rename` are injectable for tests.
  */
-export function retargetDirLink(targetPath, linkPath, { platform = process.platform, dryRun = false, symlink = symlinkSync } = {}) {
+export function retargetDirLink(
+  targetPath,
+  linkPath,
+  { platform = process.platform, dryRun = false, symlink = symlinkSync, rename = renameSync } = {},
+) {
   if (!existsSync(targetPath)) return { action: 'skipped-missing-target', linkPath, targetPath };
   if (linkPointsTo(linkPath, targetPath)) return { action: 'unchanged', linkPath, targetPath };
   if (dryRun) return { action: 'would-link', linkPath, targetPath };
+  const kept = (err) => ({ action: 'kept', linkPath, targetPath, error: `could not link ${linkPath} -> ${targetPath} (${err?.code || err?.message})` });
   const st = lstatSync(linkPath, { throwIfNoEntry: false });
   if (platform !== 'win32' && st?.isSymbolicLink()) {
     const tmp = `${linkPath}.next-${process.pid}-${randomBytes(3).toString('hex')}`;
-    symlink(targetPath, tmp);
-    renameSync(tmp, linkPath);
+    try {
+      symlink(targetPath, tmp);
+      rename(tmp, linkPath);
+    } catch (err) {
+      try { unlinkSync(tmp); } catch { /* never made */ }
+      return kept(err);
+    }
     return { action: 'linked', linkPath, targetPath, atomic: true };
   }
   mkdirSync(dirname(linkPath), { recursive: true });
   const realDir = Boolean(st?.isDirectory() && !st.isSymbolicLink());
   const aside = !st ? null : realDir ? nextNonCollidingBackupPath(linkPath) : `${linkPath}.prev-${process.pid}-${randomBytes(3).toString('hex')}`;
-  if (aside) renameSync(linkPath, aside);
+  if (aside) rename(linkPath, aside);
   try {
     symlink(targetPath, linkPath, platform === 'win32' ? 'junction' : undefined);
   } catch (err) {
-    if (aside) renameSync(aside, linkPath);
-    return { action: 'kept', linkPath, targetPath, error: `could not link ${linkPath} -> ${targetPath} (${err?.code || err?.message})` };
+    if (aside && !lstatSync(linkPath, { throwIfNoEntry: false })) rename(aside, linkPath);
+    return kept(err);
   }
   if (realDir) return { action: 'linked', linkPath, targetPath, backupPath: aside };
   if (aside) {
@@ -1352,10 +1364,22 @@ export function migrateSkillRuntimeState({ legacyRepoDir, newSkillsDir, managedN
     out.error = `not covered by the new repo's ignore rules: ${unignored.join(', ')}`;
     return out;
   }
+  // An unreadable file, a socket or a full disk must not crash the whole apply: undo what this call made and report,
+  // so installSkills takes its "kept the current install" path.
+  const made = [];
   for (const { rel, parts, dst } of toCopy) {
     if (!dryRun) {
-      mkdirSync(dirname(dst), { recursive: true });
-      cpSync(join(legacyRepoDir, ...parts), dst, { recursive: true, verbatimSymlinks: true, errorOnExist: false, force: false });
+      try {
+        const firstDir = mkdirSync(dirname(dst), { recursive: true });
+        if (firstDir) made.push(firstDir);
+        made.push(dst);
+        cpSync(join(legacyRepoDir, ...parts), dst, { recursive: true, verbatimSymlinks: true, errorOnExist: false, force: false });
+      } catch (err) {
+        for (const p of made.reverse()) rmSync(p, { recursive: true, force: true });
+        out.copied = [];
+        out.error = `copy failed at ${rel} (${err?.code || err?.message}); partial copies removed`;
+        return out;
+      }
     }
     out.copied.push(rel);
   }
@@ -1379,7 +1403,7 @@ export function installSkills({
   skillsSource = 'repo',
   skillsRepoRoot,
   reviewPrRepoDir,
-  symlink, // test hook: how the claude-active switch creates its link (see retargetDirLink)
+  symlink, // test hook: how links under installed/ and claude-active are made (see retargetDirLink)
 }) {
   const links = [];
   const skillsRoot = join(aiAgentDir, ...SKILLS_DIR_REL);
@@ -1507,7 +1531,9 @@ export function installSkills({
       report.errors.push(`installed/${name} is a real directory; left in place`);
       continue;
     }
-    links.push(ensureSymlinkOrCopy(target, linkPath, { platform, isDir: true, dryRun }));
+    const linked = retargetDirLink(target, linkPath, { platform, dryRun, symlink });
+    links.push(linked);
+    if (linked.action === 'kept') report.errors.push(`installed/${name} not switched (${linked.error}); kept its current link`);
   }
   // Prune links to repo skills that no longer exist; local installs (other targets) are left alone.
   if (existsSync(installedDir)) {

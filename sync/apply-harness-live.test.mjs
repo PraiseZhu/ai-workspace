@@ -1204,8 +1204,10 @@ test('SC2: a failed runtime-state migration (old checkout not a git repo) keeps 
 
 test('SC2: on Windows a failed junction switch moves the old claude-active link back and reports it', (context) => {
   const f = makeSkillsFixture(context);
+  // Only the claude-active switch fails; the per-skill links under installed/ are made normally.
   const failingJunction = (target, path, type) => {
     assert.equal(type, 'junction');
+    if (!path.endsWith('claude-active')) return symlinkSync(target, path, type);
     throw Object.assign(new Error('simulated junction failure'), { code: 'EPERM' });
   };
   const res = installSkills({
@@ -1230,6 +1232,43 @@ test('SC2: on Windows a failed junction switch moves the old claude-active link 
   assert.deepEqual(readdirSync(dirname(f.claudeActive)).filter((n) => n.startsWith('claude-active.')), []);
 });
 
+test('SC2: a failed switch of installed/review-pr keeps its current link on POSIX and on Windows', (context) => {
+  for (const platform of ['linux', 'win32']) {
+    const f = makeSkillsFixture(context, { reviewPrClone: false });
+    const first = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform });
+    assert.equal(first.report.reviewPr.action, 'kept-existing', platform);
+    writeSkill(join(f.reviewPrRepo, 'review-pr'), 'review-pr from Review-PR');
+    const failReviewPr = (target, path, type) => {
+      if (path.includes(`${join('installed', 'review-pr')}`)) throw Object.assign(new Error('simulated'), { code: 'EPERM' });
+      return symlinkSync(target, path, type);
+    };
+    const res = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform, symlink: failReviewPr });
+    assert.equal(res.report.errors.length, 1, platform);
+    assert.match(res.report.errors[0], /installed\/review-pr not switched \(could not link .*\(EPERM\)\); kept its current link/, platform);
+    assert.equal(readFileSync(join(f.claudeDir, 'skills/review-pr/SKILL.md'), 'utf8'), 'review-pr old\n', platform);
+    assert.deepEqual(readdirSync(f.installed).filter((n) => /\.(next|prev)-/.test(n)), [], `${platform}: no temp or moved-aside link left`);
+    // Next round without the fault the link switches.
+    installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform });
+    assert.equal(readFileSync(join(f.claudeDir, 'skills/review-pr/SKILL.md'), 'utf8'), 'review-pr from Review-PR\n', platform);
+  }
+});
+
+test('retargetDirLink: on POSIX a failed rename removes the temp link and keeps the old one', (context) => {
+  const root = mkdtempSync(join(tmpdir(), 'retarget-posix-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'old'));
+  mkdirSync(join(root, 'new'));
+  const link = join(root, 'active');
+  symlinkSync(join(root, 'old'), link);
+  const res = retargetDirLink(join(root, 'new'), link, {
+    platform: 'linux', rename: () => { throw Object.assign(new Error('simulated'), { code: 'EBUSY' }); },
+  });
+  assert.equal(res.action, 'kept');
+  assert.match(res.error, /EBUSY/);
+  assert.equal(readlinkSync(link), join(root, 'old'));
+  assert.deepEqual(readdirSync(root).sort(), ['active', 'new', 'old']);
+});
+
 test('retargetDirLink: a failed link over a real directory puts the directory back untouched', (context) => {
   const root = mkdtempSync(join(tmpdir(), 'retarget-'));
   context.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1242,6 +1281,21 @@ test('retargetDirLink: a failed link over a real directory puts the directory ba
   assert.equal(res.action, 'kept');
   assert.equal(readFileSync(join(link, 'keep.txt'), 'utf8'), 'local\n');
   assert.deepEqual(readdirSync(root).sort(), ['active', 'new']);
+});
+
+test('SC2: a runtime file that cannot be copied removes the partial copies and keeps the current install', { skip: process.getuid?.() === 0 }, (context) => {
+  const f = makeSkillsFixture(context);
+  // An unreadable file inside an ignored runtime dir: cpSync throws EACCES partway through the copies.
+  const secret = join(f.legacyRepo, 'skills/alpha/runs/r2.json');
+  writeFileSync(secret, '{}\n');
+  chmodSync(secret, 0o000);
+  context.after(() => { try { chmodSync(secret, 0o600); } catch { /* fixture already removed */ } });
+  const res = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'linux' });
+  assert.equal(res.report.errors.length, 1);
+  assert.match(res.report.errors[0], /runtime state not migrated \(copy failed at skills\/alpha\/runs \(EACCES\); partial copies removed\); kept the current install/);
+  assert.equal(realOf(f.claudeActive), realOf(join(f.legacyRepo, 'skills')), 'claude-active stays on the old checkout');
+  assert.equal(execFileSync('git', ['-C', f.workbench, 'status', '--porcelain', '--ignored'], { encoding: 'utf8' }), '', 'no partial copy left in the new checkout');
+  assert.equal(readFileSync(join(f.legacyRepo, 'skills/pr-merge/partner.json'), 'utf8'), '{"partner":"old"}\n', 'the old checkout is untouched');
 });
 
 test('SC2: runtime files the repo would not ignore are not copied and the machine keeps its current skills', (context) => {

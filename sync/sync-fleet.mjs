@@ -1836,10 +1836,23 @@ for (const repo of repos) {
 process.stdout.write(JSON.stringify(out));
 `.trim();
 
-/** Fresh clone of a public repo on Windows (Git Bash); removes a half-made clone and prints the new HEAD. */
+export const WINDOWS_CLONE_TARGET_EXISTS = '__FLEET_CLONE_TARGET_EXISTS__';
+
+/**
+ * Fresh clone of a public repo on Windows (Git Bash), printing the new HEAD. Never deletes anything it did not make:
+ * an existing target (e.g. a non-git copy) is reported and left alone, and the clone goes to a sibling temp dir that
+ * is moved into place only once it is complete; a failed clone removes only that temp dir.
+ */
 export function buildWindowsPublicCloneCommand(winBashRepoDir, repo) {
   const dir = shQuote(winBashRepoDir);
-  return `mkdir -p "$(dirname ${dir})" && { git clone -q -b main ${shQuote(windowsBundleOriginUrl(repo))} ${dir} || { rm -rf ${dir}; exit 1; }; } && git -C ${dir} rev-parse HEAD`;
+  return [
+    `if [ -e ${dir} ] || [ -L ${dir} ]; then echo ${WINDOWS_CLONE_TARGET_EXISTS}; exit 3; fi`,
+    `mkdir -p "$(dirname ${dir})" || exit 1`,
+    `tmp=${dir}.clone-$$`,
+    `git clone -q -b main ${shQuote(windowsBundleOriginUrl(repo))} "$tmp" || { rm -rf "$tmp"; exit 1; }`,
+    `mv "$tmp" ${dir} || { rm -rf "$tmp"; exit 1; }`,
+    `git -C ${dir} rev-parse HEAD`,
+  ].join('\n');
 }
 
 async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDir, repo, scratchDir, dryRun) {
@@ -1857,7 +1870,10 @@ async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDi
   if (winHead === 'MISSING' && repo.publicClone) {
     const cloned = await winDev.ssh(buildWindowsPublicCloneCommand(winBashRepoDir, repo), { timeout: 180_000 });
     if (cloned.ok) return { action: 'cloned-from-github', head: cloned.stdout.trim().split(/\r?\n/).pop() };
-    // Fall through to the bundle path; a half-made clone is removed by the clone command itself.
+    if (cloned.stdout?.includes(WINDOWS_CLONE_TARGET_EXISTS)) {
+      return { action: 'clone-failed', error: `${winBashRepoDir} 已存在但不是 git 仓，没有克隆也没有删除，请人工处理` };
+    }
+    // Fall through to the bundle path; the clone command only ever removes its own temp dir.
   }
 
   const bundleLocal = join(scratchDir, `${repoSlug}.bundle`);
@@ -1987,9 +2003,10 @@ export function readLocalValuesMaster(filePath) {
 }
 
 /**
- * Node source run on a device as `node - <incoming.json> <apply|dry>`: merges the uploaded master into
- * ~/.config/ai-workspace/local-values.json (or $AI_WORKSPACE_LOCAL_VALUES), writes 0600 via temp file + rename,
- * always deletes the upload, and prints one JSON line with key names only.
+ * Node source run on a device as `node <script.cjs> <incoming.json> <apply|dry>`: merges the uploaded master into
+ * ~/.config/ai-workspace/local-values.json (or $AI_WORKSPACE_LOCAL_VALUES), writes 0600 via temp file + rename
+ * (a failed write or rename removes the temp file and exits 1), always deletes the upload, and prints one JSON line
+ * with key names only.
  */
 export function buildLocalValuesApplySource() {
   return `
@@ -2036,37 +2053,68 @@ if (mode !== 'apply') {
   say({ action: 'would-write', added: r.added, kept: r.kept, extra: r.extra });
   process.exit(0);
 }
-fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
 const tmp = target + '.tmp-' + process.pid;
-fs.writeFileSync(tmp, JSON.stringify(r.merged, null, 2) + '\\n', { mode: 0o600 });
-fs.renameSync(tmp, target);
+try {
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(tmp, JSON.stringify(r.merged, null, 2) + '\\n', { mode: 0o600 });
+  if (process.platform !== 'win32') fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, target);
+} catch (e) {
+  // The temp file holds every real value: never leave it behind.
+  try { fs.rmSync(tmp, { force: true }); } catch {}
+  process.stderr.write('local values not written: ' + (e && e.code ? e.code : 'error') + '\\n');
+  process.exit(1);
+}
 if (process.platform !== 'win32') fs.chmodSync(target, 0o600);
 say({ action: 'written', added: r.added, kept: r.kept, extra: r.extra });
 `.trim();
 }
 
-async function distributeLocalValuesToDeviceAsync(dev, masterFile, dryRun) {
+/**
+ * Run the merge on one device. Both the master copy and the apply script are uploaded as files (the same way the
+ * Windows manifest scan ships its script), and the remote command removes both on exit whatever happens; when ssh
+ * itself fails, one more best-effort ssh removes them. Exit codes and stderr reach the report instead of being lost.
+ */
+export async function distributeLocalValuesToDeviceAsync(dev, masterFile, dryRun) {
   const tag = `${process.pid}-${randomUUID().slice(0, 8)}`;
   const name = `local-values-incoming-${tag}.json`;
-  const [scpPath, shellPath] = dev.os === 'win32'
-    ? [`${dev.winTmpScpDir}/${name}`, `${dev.winTmpBashDir}/${name}`]
-    : [`/tmp/${name}`, `/tmp/${name}`];
-  if (dev.os === 'win32') {
-    const mk = await dev.ssh(`mkdir -p "${dev.winTmpBashDir}"`, { timeout: 15_000 });
-    if (!mk.ok) return { action: 'error', error: describeScanFailure(mk) };
-  }
-  const up = await dev.upload(masterFile, scpPath, { timeout: 60_000 });
-  if (!up.ok) return { action: 'error', error: `upload failed: ${describeScanFailure(up)}` };
-  const b64 = Buffer.from(buildLocalValuesApplySource(), 'utf8').toString('base64');
-  const r = await dev.ssh(
-    `echo '${b64}' | base64 -d | node - ${shQuote(shellPath)} ${dryRun ? 'dry' : 'apply'}; rm -f ${shQuote(shellPath)}`,
-    { timeout: 30_000 },
-  );
-  if (!r.ok) return { action: 'error', error: describeScanFailure(r) };
+  const scriptName = `local-values-apply-${tag}.cjs`;
+  const [scpDir, shellDir] = dev.os === 'win32' ? [dev.winTmpScpDir, dev.winTmpBashDir] : ['/tmp', '/tmp'];
+  const remoteJson = `${shellDir}/${name}`;
+  const remoteScript = `${shellDir}/${scriptName}`;
+  const cleanup = `rm -f ${shQuote(remoteJson)} ${shQuote(remoteScript)}`;
+  const localScript = join(dirname(masterFile), scriptName);
+  writeFileSync(localScript, buildLocalValuesApplySource());
   try {
-    return JSON.parse(r.stdout.trim().split(/\r?\n/).pop());
-  } catch {
-    return { action: 'error', error: 'output is not JSON' };
+    if (dev.os === 'win32') {
+      const mk = await dev.ssh(`mkdir -p "${dev.winTmpBashDir}"`, { timeout: 15_000 });
+      if (!mk.ok) return { action: 'error', error: describeScanFailure(mk) };
+    }
+    const up = await dev.upload(masterFile, `${scpDir}/${name}`, { timeout: 60_000 });
+    const upScript = up.ok ? await dev.upload(localScript, `${scpDir}/${scriptName}`, { timeout: 60_000 }) : up;
+    if (!up.ok || !upScript.ok) {
+      await dev.ssh(cleanup, { timeout: 15_000 }).catch(() => {});
+      return { action: 'error', error: `upload failed: ${describeScanFailure(up.ok ? upScript : up)}` };
+    }
+    const r = await dev.ssh(
+      [
+        'set -eo pipefail',
+        `trap ${shQuote(cleanup)} EXIT`,
+        `node ${shQuote(remoteScript)} ${shQuote(remoteJson)} ${dryRun ? 'dry' : 'apply'}`,
+      ].join('\n'),
+      { timeout: 30_000 },
+    );
+    if (!r.ok) {
+      await dev.ssh(cleanup, { timeout: 15_000 }).catch(() => {});
+      return { action: 'error', error: describeScanFailure(r) };
+    }
+    try {
+      return JSON.parse(r.stdout.trim().split(/\r?\n/).pop());
+    } catch {
+      return { action: 'error', error: 'output is not JSON' };
+    }
+  } finally {
+    rmSync(localScript, { force: true });
   }
 }
 

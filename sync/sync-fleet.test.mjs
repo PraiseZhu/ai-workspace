@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, posix, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -71,6 +71,7 @@ import {
   buildLocalValuesApplySource,
   buildWindowsPublicCloneCommand,
   distributeLocalValuesAsync,
+  distributeLocalValuesToDeviceAsync,
   mergeLocalValues,
   readLocalValuesMaster,
   sanitizeLocalValues,
@@ -2397,11 +2398,49 @@ test('SC3: no sync list names the old skills repo; Review-PR is a gateway repo t
   assert.equal(workspaceFailed.apply, false);
 });
 
-test('a missing public repo on Windows is cloned from GitHub and a half-made clone is removed', () => {
-  const cmd = buildWindowsPublicCloneCommand('/d/Users/praise/AI-Agent/Claude/capabilities/source/Review-pr', WINDOWS_BUNDLE_REPOS.find((r) => r.key === 'review-pr'));
-  assert.match(cmd, /git clone -q -b main 'https:\/\/github\.com\/PraiseZhu\/Review-PR\.git' '\/d\/Users\/praise\/AI-Agent\/Claude\/capabilities\/source\/Review-pr'/);
-  assert.match(cmd, /\|\| \{ rm -rf '\/d\/Users\/praise\/AI-Agent\/Claude\/capabilities\/source\/Review-pr'; exit 1; \}/);
-  assert.match(cmd, /rev-parse HEAD$/);
+test('a missing public repo on Windows is cloned from GitHub; an existing directory is never deleted', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'win-clone-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  // Fake git: `clone <url> <dest>` makes a half-written dest and fails when FAKE_CLONE_FAIL=1; rev-parse prints a sha.
+  writeFileSync(join(bin, 'git'), [
+    '#!/bin/bash',
+    'if [ "$1" = clone ]; then dest="${@: -1}"; mkdir -p "$dest/.git"; echo half > "$dest/partial";',
+    '  [ "$FAKE_CLONE_FAIL" = 1 ] && exit 128; exit 0; fi',
+    'if [ "$1" = -C ] && [ "$3" = rev-parse ]; then echo 0123456789abcdef0123456789abcdef01234567; exit 0; fi',
+    'exit 2',
+  ].join('\n'), { mode: 0o755 });
+  const repo = WINDOWS_BUNDLE_REPOS.find((r) => r.key === 'review-pr');
+  const run = (dir, env = {}) => spawnSync('bash', ['-c', buildWindowsPublicCloneCommand(dir, repo)], {
+    encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env },
+  });
+  const left = (parent) => readdirSync(parent).filter((n) => n.includes('.clone-'));
+
+  // An existing non-git directory: reported, untouched, nothing cloned.
+  const existing = join(root, 'src', 'Review-pr');
+  mkdirSync(existing, { recursive: true });
+  writeFileSync(join(existing, 'notes.md'), 'local\n');
+  const kept = run(existing);
+  assert.equal(kept.status, 3);
+  assert.match(kept.stdout, /__FLEET_CLONE_TARGET_EXISTS__/);
+  assert.equal(readFileSync(join(existing, 'notes.md'), 'utf8'), 'local\n');
+  assert.deepEqual(readdirSync(existing), ['notes.md']);
+
+  // A failed clone removes only its own temp dir.
+  const fresh = join(root, 'other', 'Review-pr');
+  const failed = run(fresh, { FAKE_CLONE_FAIL: '1' });
+  assert.equal(failed.status, 1);
+  assert.equal(existsSync(fresh), false);
+  assert.deepEqual(left(dirname(fresh)), []);
+
+  // A good clone is moved into place and prints HEAD.
+  const ok = run(fresh);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(ok.stdout.trim(), '0123456789abcdef0123456789abcdef01234567');
+  assert.ok(existsSync(join(fresh, '.git')));
+  assert.deepEqual(left(dirname(fresh)), []);
+  assert.match(buildWindowsPublicCloneCommand(fresh, repo), /git clone -q -b main 'https:\/\/github\.com\/PraiseZhu\/Review-PR\.git' "\$tmp"/);
 });
 
 test('the Mac git scan plans a Review-pr clone when it is missing and leaves an existing one alone', (t) => {
@@ -2459,6 +2498,52 @@ test('readLocalValuesMaster never returns values in errors and rejects missing, 
   assert.equal(readLocalValuesMaster(f).error, 'empty');
   writeFileSync(f, '{"a":{"b":"v","c":"<device-id:x>"}}');
   assert.deepEqual(readLocalValuesMaster(f), { ok: true, values: { a: { b: 'v' } }, dropped: ['a.c'] });
+});
+
+test('local values to a device: failures are reported and no file with real values is left behind', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-lv-ship-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const target = join(root, 'device-home', '.config', 'ai-workspace', 'local-values.json');
+  const masterFile = join(root, 'scratch', 'local-values-master.json');
+  mkdirSync(dirname(masterFile), { recursive: true });
+  writeFileSync(masterFile, JSON.stringify({ device_ids: { m1: 'VALUE-ONE' } }), { mode: 0o600 });
+  // Test-only preload that makes the device-side rename fail, as a full disk or a locked file would.
+  const failRename = join(root, 'fail-rename.cjs');
+  writeFileSync(failRename, "require('fs').renameSync = () => { throw Object.assign(new Error('simulated'), { code: 'EXDEV' }); };\n");
+  const uploads = [];
+  const fakeMac = ({ sshFails = false, env = {} } = {}) => {
+    let first = true;
+    return {
+      id: 'm1-max', os: 'darwin',
+      upload: async (local, remote) => { copyFileSync(local, remote); uploads.push(remote); return { ok: true }; },
+      ssh: async (script) => {
+        if (sshFails && first) { first = false; return { ok: false, status: 255, stderr: 'ssh: connect to host x port 22: Connection refused' }; }
+        const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, AI_WORKSPACE_LOCAL_VALUES: target, ...env } });
+        return { ok: r.status === 0, status: r.status, stdout: r.stdout, stderr: r.stderr };
+      },
+    };
+  };
+  const leftovers = () => uploads.filter((p) => existsSync(p));
+  const tmpFiles = () => (existsSync(dirname(target)) ? readdirSync(dirname(target)).filter((n) => n.includes('.tmp-')) : []);
+
+  const ok = await distributeLocalValuesToDeviceAsync(fakeMac(), masterFile, false);
+  assert.equal(ok.action, 'written');
+  assert.deepEqual(JSON.parse(readFileSync(target, 'utf8')), { device_ids: { m1: 'VALUE-ONE' } });
+  assert.deepEqual(leftovers(), [], 'upload and script are removed');
+
+  rmSync(target);
+  const renameFails = await distributeLocalValuesToDeviceAsync(fakeMac({ env: { NODE_OPTIONS: `--require ${failRename}` } }), masterFile, false);
+  assert.equal(renameFails.action, 'error');
+  assert.match(renameFails.error, /local values not written: EXDEV/);
+  assert.deepEqual(tmpFiles(), [], 'the temp file with real values is removed');
+  assert.equal(existsSync(target), false);
+  assert.deepEqual(leftovers(), []);
+
+  const sshFails = await distributeLocalValuesToDeviceAsync(fakeMac({ sshFails: true }), masterFile, false);
+  assert.equal(sshFails.action, 'error');
+  assert.match(sshFails.error, /Connection refused/);
+  assert.deepEqual(leftovers(), [], 'a failed ssh still gets the uploads removed');
+  assert.deepEqual(readdirSync(dirname(masterFile)), ['local-values-master.json'], 'the local copy of the script is removed');
 });
 
 test('SC2: the device-side local values script merges, writes 0600, deletes the upload and prints key names only', (t) => {
