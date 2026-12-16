@@ -321,6 +321,40 @@ test('输出目录 real/ 已有别的东西时不覆盖；本工具上次的产�
   assert.equal(existsSync(join(out2, 'real', 'img', 'stale-full-screen.png')), false, '旧产物不残留');
 });
 
+test('输出位置不对时退出码 2、输出 problems、不写任何产物：real/ 是文件、断链软链、指向外部的软链，--out 是文件', (t) => {
+  const manifest = join(FIX, 'manifest.json');
+  const cli = (out) => {
+    const r = runCli(['--manifest', manifest, '--out', out]);
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    const body = JSON.parse(r.stdout);
+    assert.equal(body.ok, false);
+    return body.problems.join(' | ');
+  };
+
+  const fileOut = tmp(t);
+  writeFileSync(join(fileOut, 'real'), 'not a dir');
+  assert.match(cli(fileOut), /real\/ 已存在但不是目录/);
+  assert.equal(readFileSync(join(fileOut, 'real'), 'utf8'), 'not a dir');
+
+  const brokenOut = tmp(t);
+  const missingTarget = join(tmp(t), 'gone');
+  symlinkSync(missingTarget, join(brokenOut, 'real'), 'dir');
+  assert.match(cli(brokenOut), /real\/ 是软链/);
+  assert.equal(existsSync(missingTarget), false, '不能顺着断链把目标建出来');
+
+  const linkOut = tmp(t);
+  const outside = tmp(t);
+  symlinkSync(outside, join(linkOut, 'real'), 'dir');
+  assert.match(cli(linkOut), /real\/ 是软链/);
+  assert.deepEqual(readdirSync(outside), [], '不能写穿到 --out 外面');
+
+  const parent = tmp(t);
+  const outFile = join(parent, 'out-is-file');
+  writeFileSync(outFile, 'x');
+  assert.match(cli(outFile), /--out 不是目录/);
+  assert.equal(readFileSync(outFile, 'utf8'), 'x');
+});
+
 test('PNG 读写往返一致', () => {
   const img = { width: 3, height: 2, data: Buffer.from([...Array(24).keys()].map((i) => (i * 37) & 0xff)) };
   const back = decodePng(encodePng(img));
