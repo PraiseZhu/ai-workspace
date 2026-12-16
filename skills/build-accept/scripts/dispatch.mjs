@@ -9,6 +9,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain, parseArgs } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
 import { parseDeps, parseIssueRef, sectionText, splitSections, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
@@ -90,7 +91,7 @@ export function formatNeedsUiMockupReason(missingItems) {
 
 export function formatNeedsUiMockupMessage(ref, reasonText) {
   const body = String(reasonText ?? '').trim() || '缺界面稿';
-  return `补界面稿 ${ref}\n${body}`;
+  return `补界面稿 ${ref}\n${body}\n派界面执行会话出稿时须附尾注：${BUILD_DISPATCH_FOOTER}`;
 }
 
 export function stateFilePath(stateDir = process.env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR) {

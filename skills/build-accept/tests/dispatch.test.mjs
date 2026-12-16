@@ -27,6 +27,7 @@ import {
   stateFilePath,
 } from '../scripts/dispatch.mjs';
 import { ghAuthors } from '../../approve-exec/scripts/lib/github.mjs';
+import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import {
   checkBuildPendingAcceptValve,
   checkGithubRateLimitValve,
@@ -1942,8 +1943,8 @@ test('#229 SC1/SC2: 缺界面稿发 1 条补界面稿并 24h 去重（同状态�
     // 只有缺界面稿的 2 条进 needs_ui_mockup，等确认 v2 不发消息
     assert.deepEqual(first.needs_ui_mockup.map((n) => n.ref), [missingRef, parentRef]);
     assert.equal(first.needs_ui_mockup[0].target, 'BUILD');
-    assert.equal(first.needs_ui_mockup[0].message, `补界面稿 ${missingRef}\n${missingRef}: 缺界面稿`);
-    assert.equal(first.needs_ui_mockup[1].message, `补界面稿 ${parentRef}\nPraiseZhu/project-skills#311: 缺界面稿`);
+    assert.equal(first.needs_ui_mockup[0].message, `补界面稿 ${missingRef}\n${missingRef}: 缺界面稿\n派界面执行会话出稿时须附尾注：${BUILD_DISPATCH_FOOTER}`);
+    assert.equal(first.needs_ui_mockup[1].message, `补界面稿 ${parentRef}\nPraiseZhu/project-skills#311: 缺界面稿\n派界面执行会话出稿时须附尾注：${BUILD_DISPATCH_FOOTER}`);
     assert.equal(formatNeedsUiMockupReason([{ ref: missingRef, reason: '缺界面稿' }]), `${missingRef}: 缺界面稿`);
     assert.equal(formatNeedsUiMockupMessage(missingRef, `${missingRef}: 缺界面稿`), first.needs_ui_mockup[0].message);
 

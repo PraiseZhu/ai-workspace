@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { parseArgs } from 'node:util';
+import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
 import { parseIssueRef } from '../../approve-exec/scripts/lib/issue.mjs';
@@ -101,6 +102,7 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
       `批准执行 ${ref}`,
       `章程：${JSON.stringify(charter)}`,
       `用户原话：${userWords}`,
+      BUILD_DISPATCH_FOOTER,
     ].join('\n'),
     pin_action: standalone ? {
       ...(replaceLead !== undefined ? { unpin_previous_lead: replaceLead } : {}),

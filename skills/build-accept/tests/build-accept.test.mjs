@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { hashObject } from '../../approve-exec/scripts/lib/common.mjs';
 import { renderAcceptanceHandoff } from '../../approve-exec/scripts/render-acceptance-handoff.mjs';
+import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { apply, appWriter, auditMergedPrs, confirmManual, inspect, inspectPr, waiveManual } from '../scripts/accept.mjs';
 import { checkPr } from '../../approve-exec/scripts/check-pr.mjs';
 import { scan } from '../scripts/scan.mjs';
@@ -138,6 +139,7 @@ test('SC1 开工参数精确匹配三行消息和 lead 标题，缺任一输入�
       '批准执行 xindong/example#10',
       `章程：{"merge":{"auto_request":true,"bases":["main"]},"conflict":{"same_file":"serial"},"prereview":"feature","early_start":false,"max_parallel":4,"manual_test":"用户","acceptor_session":"${address}"}`,
       '用户原话：批准执行 10，等我手测',
+      BUILD_DISPATCH_FOOTER,
     ].join('\n'),
     pin_action: {
       pin_new_lead: true,

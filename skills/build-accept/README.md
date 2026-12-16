@@ -15,7 +15,7 @@ node skills/build-accept/scripts/start.mjs 'owner/repo#123' \
   [--replace-lead '<旧 lead 的 deviceId::sessionId>'] [--name '<不超过 14 个字的中文短名>']
 ```
 
-脚本自动读取总 issue 标题并输出 `send_to_session` 的参数：`device`（`--device local` 时省略）、`project_path`（传 `--project` 时输出）、`title`（`lead-<总 issue 功能名>丨<MMDD>`，日期按 `Asia/Shanghai`，提不出不超过 14 个字的中文短名时退出码 2 并提示 `--name`）、`model_group`、`message`，以及建后置顶动作 `pin_action`（不传给 `send_to_session`；新建 lead 后按 `pin_action` 先在换 lead 时 `unpin_sessions` 旧 lead，再对新 lead 调 `pin_sessions` 并用 `get_task_digest` 回读 `pinned=true`——跨电脑传 `deviceId::sessionId`，本机直接传裸 `sessionId`、不拼本机 `deviceId::`）。由 BUILD 选择项目和设备并核对新建回执里的 `project_path`。
+脚本自动读取总 issue 标题并输出 `send_to_session` 的参数：`device`（`--device local` 时省略）、`project_path`（传 `--project` 时输出）、`title`（`lead-<总 issue 功能名>丨<MMDD>`，日期按 `Asia/Shanghai`，提不出不超过 14 个字的中文短名时退出码 2 并提示 `--name`）、`model_group`、`message`（末尾已附 BUILD 直派会话统一尾注：`发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。`；BUILD 手写派单不走批准执行的合并、出稿、代测、试跑时照抄这段原文），以及建后置顶动作 `pin_action`（不传给 `send_to_session`；新建 lead 后按 `pin_action` 先在换 lead 时 `unpin_sessions` 旧 lead，再对新 lead 调 `pin_sessions` 并用 `get_task_digest` 回读 `pinned=true`——跨电脑传 `deviceId::sessionId`，本机直接传裸 `sessionId`、不拼本机 `deviceId::`）。由 BUILD 选择项目和设备并核对新建回执里的 `project_path`。
 
 ## 子 PR 事实（只读）
 
@@ -27,7 +27,7 @@ node skills/build-accept/scripts/accept.mjs 'owner/repo#123' --pr 'owner/repo#45
 
 ## 验收
 
-运行 `node skills/build-accept/scripts/accept.mjs 'owner/repo#123'` 读取 GitHub 状态、同 owner 下正文声明归属但未挂载的开着子 issue（`unlinked_children`）、交接评论、验收层次和先前验收次数。总 issue 验收前先核对运行报告是否附有自动化删除清单，并按报告中的会话 ID 和 PR 链接在 M3 MAX / M4 PRO 两台电脑回查无残留（残留或缺清单退回 lead 删除，不计入不通过次数）。保留输出中的 `revision`，给每个 SC 填一条结论和证据。
+运行 `node skills/build-accept/scripts/accept.mjs 'owner/repo#123'` 读取 GitHub 状态、同 owner 下正文声明归属但未挂载的开着子 issue（`unlinked_children`）、交接评论、验收层次和先前验收次数。总 issue 验收前先核对运行报告是否附有自动化删除清单，并按报告中的会话 ID 和 PR 链接在 M3 MAX / M4 PRO 两台电脑回查无残留（残留或缺清单退回 lead 删除，不计入不通过次数；退回时原样带上重交说明：「补证写进 issue 评论，再只发一条 `[批准执行] 交接验收 · 第 N 次 <ref>` 重交；不发没带 4 种前缀的消息，每次退回后只发这一条」）。保留输出中的 `revision`，给每个 SC 填一条结论和证据。
 
 ```json
 {
@@ -144,9 +144,10 @@ node skills/build-accept/scripts/main-red.mjs facts <运行号> [--attempt <n>] 
 # 2. 偶发时重跑失败作业（Praise QA Actions 写令牌；只调 rerun-failed-jobs，同一运行号 7 天内只允许 1 次）
 node skills/build-accept/scripts/main-red.mjs rerun <运行号> [--repo <owner/repo>] [--state-dir <目录>]
 
-# 3. 生成群回帖一句话草稿（不含日志原文、令牌、本机路径或会话 ID）
+# 3. 生成群回帖一句话草稿或修复派单模板（不含日志原文、令牌、本机路径或会话 ID）
 node skills/build-accept/scripts/main-red.mjs draft <运行号> --kind flaky [--reason <人话原因>]
 node skills/build-accept/scripts/main-red.mjs draft <运行号> --kind broken --fix-pr <PR号> [--reason <人话原因>]
+node skills/build-accept/scripts/main-red.mjs draft <运行号> --kind dispatch [--reason <人话原因>]
 ```
 
 - **偶发特征表**（`scripts/lib/main-red-signatures.mjs`）：覆盖 `startup_failure`、`ETXTBSY`、`runner_lost`（运行机失联/关机信号）、`network_disconnect`（`ECONNRESET`/`ETIMEDOUT` 等）和 `registry_transient`（上游 502/503/504/429）。存在非汇总失败作业时，要求所有非汇总失败作业都命中已知偶发特征才判 `flaky: true`。
