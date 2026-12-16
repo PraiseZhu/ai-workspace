@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { collectDigest, collectManualPending, formatManualDigest } from '../scripts/manual-digest.mjs';
+import { attachComparePages, collectDigest, collectManualPending, formatManualDigest } from '../scripts/manual-digest.mjs';
 
 const digestScript = fileURLToPath(new URL('../scripts/manual-digest.mjs', import.meta.url));
 const repoApiUrl = 'https://api.github.com/repos/xindong/example';
@@ -423,6 +424,132 @@ test('#229 SC4 汇总含「等你确认的界面稿」和「BUILD 在补稿」�
     assert.equal(emptyRes.status, 0, emptyRes.stderr);
     assert.equal(emptyRes.stdout, '', '稿、补稿和待手测都没有时必须输出 0 字节');
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const charterComment = (id, number, mode) => comment(id, number, `批准执行章程：2026-12-16\n\n<!-- approve-exec:charter v1 ${JSON.stringify({
+  schema: 'approve-exec/charter@1',
+  ...(mode ? { mode } : {}),
+  merge: { auto_request: true, bases: ['main'] },
+  conflict: { same_file: 'serial' },
+  prereview: 'feature',
+  early_start: false,
+  max_parallel: 1,
+  manual_test: '用户',
+  user_words: '看板常设授权',
+  lead_session: `${'a'.repeat(64)}::owner-session`,
+  acceptor_session: `${'b'.repeat(64)}::build-session`,
+})} -->`, '2026-12-14T00:00:00Z');
+
+const standaloneFixture = () => {
+  const direct = makeRootIssue(60, '去掉生成页签', '## 验收标准\n- [x] SC1 单测。验证：unit\n- [ ] SC2 重新打开默认进画布（证据：看画面）。验证：cindy-mac', { comments: 2 });
+  const noCharter = makeRootIssue(61, '没有章程的独立 issue', '## 验收标准\n- [ ] SC1 看画面。验证：cindy-mac', { comments: 1 });
+  const leadCharter = makeRootIssue(62, '只有 lead 章程的独立 issue', '## 验收标准\n- [ ] SC1 看画面。验证：cindy-mac', { comments: 2 });
+  const subIssue = makeRootIssue(63, '[子1/2] 子 issue 不单独进汇总', '## 验收标准\n- [ ] SC1 看画面。验证：cindy-mac', { comments: 1 });
+  const root = makeRootIssue(64, '[总] 原有总 issue 照旧', '## 整体验收\n- [ ] SC1 Mac 看画面。验证：cindy-mac');
+  const manual = (id, number) => comment(id, number, '[BUILD] 总 issue 验收 · 第 1 次：待人工手测\n- SC2 人工手测：看画面', '2026-12-15T02:00:00Z');
+  return {
+    [`api ${searchPath('xindong')}`]: {
+      items: [direct, noCharter, leadCharter, subIssue, root],
+      total_count: 5,
+      incomplete_results: false,
+    },
+    'api repos/xindong/example/issues/60/comments?per_page=100&page=1': [charterComment(201, 60, 'direct'), manual(202, 60)],
+    'api repos/xindong/example/issues/61/comments?per_page=100&page=1': [manual(203, 61)],
+    'api repos/xindong/example/issues/62/comments?per_page=100&page=1': [charterComment(204, 62), manual(205, 62)],
+    'api repos/xindong/example/issues/63/comments?per_page=100&page=1': [manual(206, 63)],
+    'api repos/xindong/example/issues/64/comments?per_page=100&page=1': [manual(207, 64)],
+    'api repos/xindong/example/issues/60/timeline?per_page=100&page=1': [{
+      event: 'cross-referenced',
+      source: { issue: { body: '任务 issue：xindong/example#60', pull_request: { url: 'https://api.github.com/repos/xindong/example/pulls/88' } } },
+    }],
+    'api repos/xindong/example/pulls/88': { state: 'closed', merged_at: '2026-12-15T01:00:00Z', head: { sha: 'c'.repeat(40) }, html_url: 'https://github.com/xindong/example/pull/88' },
+    'api repos/xindong/example/issues/64': { body: '## 整体验收\n- [ ] SC1 Mac 看画面。验证：cindy-mac' },
+    'api repos/xindong/example/issues/64/sub_issues?per_page=100': [],
+  };
+};
+
+test('#249 SC3 独立 issue 有 direct 章程且最新验收为待人工手测时列出；无章程、lead 章程和 [子] 不列；总 issue 照旧', () => {
+  const fixture = standaloneFixture();
+  const read = [];
+  const pending = collectManualPending(
+    () => ([, path]) => {
+      read.push(path);
+      return fixture[`api ${path}`];
+    },
+    { owners: ['xindong'] },
+  );
+  assert.deepEqual(pending.map((item) => [item.root, item.kind]), [
+    ['xindong/example#60', 'standalone'],
+    ['xindong/example#64', 'root'],
+  ]);
+  assert.deepEqual(pending[0].unchecked, [{ id: 'SC2', text: 'SC2 重新打开默认进画布（证据：看画面）。验证：cindy-mac' }]);
+  assert.equal(read.some((p) => p.includes('issues/63/')), false, '[子] 开头的子 issue 不读评论');
+
+  const text = formatManualDigest(pending, { now: new Date('2026-12-16T02:00:00Z') });
+  assert.ok(text.includes('xindong/example#60 去掉生成页签'));
+  assert.ok(text.includes('  独立 issue：https://github.com/xindong/example/issues/60'));
+  assert.ok(text.includes('  总 issue：https://github.com/xindong/example/issues/64'));
+  for (const ref of ['#61', '#62', '#63']) assert.equal(text.includes(`xindong/example${ref}`), false, `${ref} 不得列入`);
+});
+
+test('#249 SC3 待手测项有对照页结果文件时附对照页链接，没有就不附；CLI 用 --demo-base 端到端', async () => {
+  const pending = [
+    { root: 'xindong/example#60', kind: 'standalone', title: 't', url: null, verdict_number: 1, verdict_url: null, verdict_at: null, unchecked: [] },
+    { root: 'xindong/example#64', kind: 'root', title: 't', url: null, verdict_number: 1, verdict_url: null, verdict_at: null, unchecked: [] },
+  ];
+  const skipped = [];
+  await attachComparePages(pending, {
+    base: 'https://demo.example.invalid',
+    prsFor: (item) => {
+      if (item.kind === 'root') throw new Error('HTTP 502');
+      return ['xindong/example#88', 'xindong/example#89'];
+    },
+    probe: async (url) => url.includes('/pr-88/'),
+    onSkip: (s) => skipped.push(s),
+  });
+  assert.deepEqual(pending[0].compare_pages, ['https://demo.example.invalid/demos/xindong/example/pr-88/real/index.html']);
+  assert.equal(pending[1].compare_pages, undefined);
+  assert.deepEqual(skipped, [{ root: 'xindong/example#64', reason: '对照页：HTTP 502' }]);
+  const text = formatManualDigest(pending, { now: new Date('2026-12-16T02:00:00Z') });
+  assert.ok(text.includes('  对照页：https://demo.example.invalid/demos/xindong/example/pr-88/real/index.html'));
+
+  // 没有演示站地址时不查、不附
+  const untouched = [{ ...pending[1] }];
+  await attachComparePages(untouched, { base: null, prsFor: () => { throw new Error('不该调用'); }, probe: async () => true });
+  assert.equal(untouched[0].compare_pages, undefined);
+
+  const server = createServer((req, res) => {
+    if (req.url === '/demos/xindong/example/pr-88/real/result.json') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ tool: 'qa-hifi-demo/real-compare', states: [{ key: 'a', images: { mock: 'img/a.mock.png', real: 'img/a.real.png' } }] }));
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const dir = mkdtempSync(join(tmpdir(), 'manual-digest-standalone-'));
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const fixturePath = join(dir, 'standalone.json');
+    writeFileSync(fixturePath, JSON.stringify(standaloneFixture()));
+    const res = await new Promise((resolveRun) => {
+      const child = spawn(process.execPath, [digestScript, '--owner', 'xindong', '--gh-fixture', fixturePath, '--now', '2026-12-16T02:00:00Z', '--demo-base', origin]);
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (d) => { stdout += d; });
+      child.stderr.on('data', (d) => { stderr += d; });
+      child.on('close', (status) => resolveRun({ status, stdout, stderr }));
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(res.stdout.includes('xindong/example#60'));
+    assert.ok(res.stdout.includes(`  对照页：${origin}/demos/xindong/example/pr-88/real/index.html`));
+    assert.ok(res.stdout.includes('xindong/example#64'));
+    assert.equal(res.stdout.split('对照页：').length - 1, 1, '只有 #60 有对照页');
+  } finally {
+    server.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
