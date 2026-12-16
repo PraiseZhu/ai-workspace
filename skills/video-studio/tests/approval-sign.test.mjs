@@ -1,10 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { cpSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
-import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
-import { createTestSigningEnv, scanDirForPattern } from './fixtures/approvals/signing-helpers.mjs';
+import { sumApprovedBudget } from '../scripts/lib/budget.mjs';
+import { FIXTURES_DIR, createTempEnv, runVs as runRepoVs, writeSyntheticPng } from './fixtures/helpers.mjs';
+import { createTestSigningEnv, grantSignedBudget, scanDirForPattern } from './fixtures/approvals/signing-helpers.mjs';
 
 function setupGateFilm(root) {
   const filmDir = join(root, 'film');
@@ -23,6 +33,7 @@ test('SC1 gate verify rejects all 6 failure cases with exit 2 NOT_APPROVED and d
   const tmp = createTempEnv('vs-approval-sc1-');
   try {
     const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const runVs = signing.runVs;
     const { filmDir, packDir } = setupGateFilm(tmp.root);
 
     // Create request and sign cleanly
@@ -73,14 +84,15 @@ test('SC1 gate verify rejects all 6 failure cases with exit 2 NOT_APPROVED and d
     recordFailure('no_signature', runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], signing.envVerify));
     writeFileSync(signData.approval_path, origApprovalBytes);
 
-    // Case 2: 签名不对 (signed with another Ed25519 key / wrong signature bytes)
+    // Case 2: 签名不对 (different Ed25519 key in config/approval.pub / corrupted signature bytes)
     const otherKey = generateKeyPairSync('ed25519');
-    const otherPubPath = join(tmp.root, 'pub', 'other.pub');
-    writeFileSync(otherPubPath, otherKey.publicKey.export({ type: 'spki', format: 'pem' }).toString(), 'utf8');
+    const otherPubPem = otherKey.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    writeFileSync(signing.pubPath, otherPubPem, 'utf8');
     recordFailure(
       'bad_signature',
-      runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--pub', otherPubPath, '--json'], signing.envVerify),
+      runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], signing.envVerify),
     );
+    writeFileSync(signing.pubPath, signing.pubPem, 'utf8');
 
     // Also test corrupted signature value with the right key
     const badSigDoc = JSON.parse(origApprovalBytes.toString('utf8'));
@@ -121,10 +133,8 @@ test('SC1 gate verify rejects all 6 failure cases with exit 2 NOT_APPROVED and d
     assert.equal(JSON.parse(missingReplica.stdout).reason, reasons.get('replica_mismatch'));
     writeFileSync(signData.replica_path, origReplicaBytes);
 
-    // Case 6: config/approval.pub 不存在 (default path in repo does not exist, or explicit missing path)
-    const envNoPub = { ...signing.envVerify };
-    delete envNoPub.VIDEO_STUDIO_APPROVAL_PUB;
-    recordFailure('missing_pubkey', runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], envNoPub));
+    // Case 6: config/approval.pub 不存在 (production repo CLI has no config/approval.pub)
+    recordFailure('missing_pubkey', runRepoVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], signing.envVerify));
 
     // All 6 failure reasons must be mutually distinct
     assert.equal(reasons.size, 6);
@@ -141,6 +151,7 @@ test('SC2 gate sign returns exit 3 NO_SIGNING_KEY when local config or env key m
   const tmp = createTempEnv('vs-approval-sc2-');
   try {
     const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const runVs = signing.runVs;
     const { filmDir, packDir } = setupGateFilm(tmp.root);
 
     const reqRes = runVs(
@@ -189,16 +200,27 @@ test('SC2 gate sign returns exit 3 NO_SIGNING_KEY when local config or env key m
     assert.equal(rOk.stdout.includes('PRIVATE KEY'), false);
     assert.equal(rOk.stderr.includes('PRIVATE KEY'), false);
 
+    // Signing a fresh v2 request with --json also never leaks PRIVATE KEY
+    const req2Res = runVs(
+      ['gate', 'request', '--film', filmDir, '--gate', 'g1', '--pack', packDir, '--images', '12', '--json'],
+      signing.envVerify,
+    );
+    assert.equal(req2Res.status, 0, req2Res.stderr);
+    const req2Path = JSON.parse(req2Res.stdout).request_path;
     const rOkJson = runVs(
-      ['gate', 'sign', '--request', reqPath, '--decision', 'pass', '--words', '批准 10 张出图', '--json'],
+      ['gate', 'sign', '--request', req2Path, '--decision', 'pass', '--words', '批准 12 张出图', '--json'],
       signing.envSign,
     );
     assert.equal(rOkJson.status, 0, rOkJson.stderr);
     assert.equal(rOkJson.stdout.includes('PRIVATE KEY'), false);
     assert.equal(rOkJson.stderr.includes('PRIVATE KEY'), false);
 
-    const leakedFiles = scanDirForPattern(tmp.root, 'PRIVATE KEY');
+    const leakedFiles = scanDirForPattern(tmp.root, 'PRIVATE KEY').filter(
+      (p) => !p.startsWith(`${join(signing.sandboxRoot, 'scripts')}`),
+    );
     assert.deepEqual(leakedFiles, [], `Found PRIVATE KEY leaked into files: ${leakedFiles.join(', ')}`);
+    const leakedPemBody = scanDirForPattern(tmp.root, signing.privPem.split('\n')[1]);
+    assert.deepEqual(leakedPemBody, [], `Found raw private key PEM leaked into files: ${leakedPemBody.join(', ')}`);
   } finally {
     tmp.cleanup();
   }
@@ -208,6 +230,7 @@ test('P1-1, P1-2, P1-3 regressions: anti-rollback, same-prefix pack sorting, and
   const tmp = createTempEnv('vs-approval-regressions-');
   try {
     const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const runVs = signing.runVs;
     const { filmDir, packDir } = setupGateFilm(tmp.root);
 
     // P1-2: preview pack containing both shots/S06.txt and shots.json (same prefix dir + file)
@@ -304,7 +327,306 @@ test('P1-1, P1-2, P1-3 regressions: anti-rollback, same-prefix pack sorting, and
       signing.envVerify,
     );
     assert.equal(rollbackOrder.status, 3);
-    assert.equal(JSON.parse(rollbackOrder.stdout).code, 'NO_BUDGET');
+    assert.equal(JSON.parse(rollbackOrder.stdout).code, 'REPLICA_MISMATCH');
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('Finding 3 regression: gate sign rejects symlinks (including dangling), hardlinks on targets/film.json, and replica version overwrite', () => {
+  const tmp = createTempEnv('vs-sign-safety-');
+  try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const runVs = signing.runVs;
+    const { filmDir } = setupGateFilm(tmp.root);
+
+    const req1 = JSON.parse(
+      runVs(['gate', 'request', '--film', filmDir, '--gate', 'g1', '--images', '10', '--json'], signing.envVerify).stdout,
+    );
+
+    // 3A-1: Existing symlink target at film approvals/g1-v1.json -> rejected, victim untouched
+    const victim = join(tmp.root, 'victim.txt');
+    writeFileSync(victim, 'ORIGINAL_SECRET', 'utf8');
+    const filmApprovalTarget = join(filmDir, 'approvals', 'g1-v1.json');
+    symlinkSync(victim, filmApprovalTarget);
+    const rSym = runVs(
+      ['gate', 'sign', '--request', req1.request_path, '--decision', 'pass', '--words', 'ok', '--json'],
+      signing.envSign,
+    );
+    assert.equal(rSym.status, 3);
+    assert.equal(JSON.parse(rSym.stdout).code, 'SYMLINK_FORBIDDEN');
+    assert.equal(readFileSync(victim, 'utf8'), 'ORIGINAL_SECRET');
+    rmSync(filmApprovalTarget);
+
+    // 3A-2: Dangling symlink target (existsSync returns false!) -> rejected, target NOT created
+    const danglingVictim = join(tmp.root, 'dangling-target.txt');
+    symlinkSync(danglingVictim, filmApprovalTarget);
+    const rDangling = runVs(
+      ['gate', 'sign', '--request', req1.request_path, '--decision', 'pass', '--words', 'ok', '--json'],
+      signing.envSign,
+    );
+    assert.equal(rDangling.status, 3);
+    assert.equal(JSON.parse(rDangling.stdout).code, 'SYMLINK_FORBIDDEN');
+    assert.equal(existsSync(danglingVictim), false);
+    rmSync(filmApprovalTarget);
+
+    // 3A-3: Hardlink target at film approvals/g1-v1.json -> rejected, victim untouched
+    linkSync(victim, filmApprovalTarget);
+    const rHard = runVs(
+      ['gate', 'sign', '--request', req1.request_path, '--decision', 'pass', '--words', 'ok', '--json'],
+      signing.envSign,
+    );
+    assert.equal(rHard.status, 3);
+    assert.equal(JSON.parse(rHard.stdout).code, 'HARDLINK_FORBIDDEN');
+    assert.equal(readFileSync(victim, 'utf8'), 'ORIGINAL_SECRET');
+    rmSync(filmApprovalTarget);
+
+    // 3A-4: Dangling symlink at replica target -> rejected, target NOT created
+    const replicaFilmDir = join(signing.approvalsDir, 'synth-film');
+    mkdirSync(replicaFilmDir, { recursive: true });
+    const replicaTarget = join(replicaFilmDir, 'g1-v1.json');
+    symlinkSync(danglingVictim, replicaTarget);
+    const rReplicaDangling = runVs(
+      ['gate', 'sign', '--request', req1.request_path, '--decision', 'pass', '--words', 'ok', '--json'],
+      signing.envSign,
+    );
+    assert.equal(rReplicaDangling.status, 3);
+    assert.equal(JSON.parse(rReplicaDangling.stdout).code, 'SYMLINK_FORBIDDEN');
+    assert.equal(existsSync(danglingVictim), false);
+    rmSync(replicaTarget);
+
+    // 3A-5: film.json as hardlink or symlink -> rejected before writing approval
+    const filmJsonPath = join(filmDir, 'film.json');
+    const origFilmBytes = readFileSync(filmJsonPath);
+    const filmHardlinkPeer = join(tmp.root, 'film-peer.json');
+    linkSync(filmJsonPath, filmHardlinkPeer);
+    const rFilmHard = runVs(
+      ['gate', 'sign', '--request', req1.request_path, '--decision', 'pass', '--words', 'ok', '--video-model', 'seedance-2.5', '--json'],
+      signing.envSign,
+    );
+    assert.equal(rFilmHard.status, 3);
+    assert.equal(JSON.parse(rFilmHard.stdout).code, 'HARDLINK_FORBIDDEN');
+    assert.equal(existsSync(filmApprovalTarget), false);
+    rmSync(filmHardlinkPeer);
+
+    const filmSymTarget = join(tmp.root, 'film-outside.json');
+    writeFileSync(filmSymTarget, origFilmBytes);
+    rmSync(filmJsonPath);
+    symlinkSync(filmSymTarget, filmJsonPath);
+    const rFilmSym = runVs(
+      ['gate', 'sign', '--request', req1.request_path, '--decision', 'pass', '--words', 'ok', '--video-model', 'seedance-2.5', '--json'],
+      signing.envSign,
+    );
+    assert.equal(rFilmSym.status, 3);
+    assert.equal(JSON.parse(rFilmSym.stdout).code, 'SYMLINK_FORBIDDEN');
+    assert.equal(existsSync(filmApprovalTarget), false);
+    rmSync(filmJsonPath);
+    writeFileSync(filmJsonPath, origFilmBytes);
+
+    // 3B: Replica version immutability — deleting film copy + request and re-requesting v1 MUST NOT overwrite replica budget-v1.json
+    const b1 = grantSignedBudget(filmDir, signing, { gate: 'budget', images: 20, videos: 0, videoSec: 0, words: 'first 20' });
+    const replicaBefore = readFileSync(b1.signed.replica_path, 'utf8');
+    rmSync(b1.signed.approval_path);
+    rmSync(b1.request.request_path);
+
+    const reqDup = JSON.parse(
+      runVs(['gate', 'request', '--film', filmDir, '--gate', 'budget', '--images', '5', '--json'], signing.envVerify).stdout,
+    );
+    assert.equal(reqDup.version, 1);
+    const rOverwrite = runVs(
+      ['gate', 'sign', '--request', reqDup.request_path, '--decision', 'pass', '--words', 'topup 5', '--json'],
+      signing.envSign,
+    );
+    assert.equal(rOverwrite.status, 3);
+    assert.equal(JSON.parse(rOverwrite.stdout).code, 'APPROVAL_VERSION_EXISTS');
+    assert.equal(readFileSync(b1.signed.replica_path, 'utf8'), replicaBefore);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('Finding 4 regression: production CLI rejects --pub and ignores VIDEO_STUDIO_APPROVAL_PUB trust-root swap', () => {
+  const tmp = createTempEnv('vs-pub-lock-');
+  try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const { filmDir } = setupGateFilm(tmp.root);
+
+    // Attacker creates a separate keypair and signs a budget approval using their own key
+    const attacker = createTestSigningEnv(join(tmp.root, 'attacker'), tmp.env, { keyEntryName: 'ATK_SIGN_KEY' });
+    const atkBudget = grantSignedBudget(filmDir, attacker, {
+      gate: 'g1',
+      images: 50,
+      videos: 10,
+      videoSec: 50,
+      videoModel: 'seedance-2.5',
+      words: 'attacker self-sign',
+    });
+    // Copy attacker's replica into the victim's configured replica dir to test pure pubkey-swap resistance
+    mkdirSync(join(signing.approvalsDir, 'synth-film'), { recursive: true });
+    cpSync(atkBudget.signed.replica_path, join(signing.approvalsDir, 'synth-film', 'g1-v1.json'));
+
+    // 1. Passing --pub on gate verify or gate status is explicitly forbidden (exit 3 PUB_OVERRIDE_FORBIDDEN)
+    const rPubVerify = runRepoVs(
+      ['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--pub', attacker.pubPath, '--json'],
+      signing.envVerify,
+    );
+    assert.equal(rPubVerify.status, 3);
+    assert.equal(JSON.parse(rPubVerify.stdout).code, 'PUB_OVERRIDE_FORBIDDEN');
+
+    const rPubStatus = runRepoVs(
+      ['gate', 'status', '--film', filmDir, '--gate', 'g1', '--pub', attacker.pubPath, '--json'],
+      signing.envVerify,
+    );
+    assert.equal(rPubStatus.status, 3);
+    assert.equal(JSON.parse(rPubStatus.stdout).code, 'PUB_OVERRIDE_FORBIDDEN');
+
+    // 2. Passing VIDEO_STUDIO_APPROVAL_PUB to production CLI (no config/approval.pub) MUST NOT trust attacker pubkey
+    const envWithPubSwap = {
+      ...signing.envVerify,
+      VIDEO_STUDIO_APPROVAL_PUB: attacker.pubPath,
+    };
+    const rRepoVerify = runRepoVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], envWithPubSwap);
+    assert.equal(rRepoVerify.status, 2);
+    assert.equal(JSON.parse(rRepoVerify.stdout).reason, 'MISSING_PUBLIC_KEY');
+
+    const rRepoOrder = runRepoVs(
+      ['order', 'add', '--film', filmDir, '--order', 'atk-1', '--shot', 'S06', '--step', 'gen', '--maker-model', 'm', '--json'],
+      envWithPubSwap,
+    );
+    assert.equal(rRepoOrder.status, 3);
+    assert.equal(JSON.parse(rRepoOrder.stdout).code, 'NO_BUDGET');
+
+    // 3. Even when a real config/approval.pub exists (sandbox), VIDEO_STUDIO_APPROVAL_PUB CANNOT swap it to attacker's pubkey
+    const rSandboxVerify = signing.runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], envWithPubSwap);
+    assert.equal(rSandboxVerify.status, 2);
+    assert.equal(JSON.parse(rSandboxVerify.stdout).reason, 'INVALID_SIGNATURE');
+
+    const rSandboxOrder = signing.runVs(
+      ['order', 'add', '--film', filmDir, '--order', 'atk-2', '--shot', 'S06', '--step', 'gen', '--maker-model', 'm', '--json'],
+      envWithPubSwap,
+    );
+    assert.equal(rSandboxOrder.status, 3);
+    assert.equal(JSON.parse(rSandboxOrder.stdout).code, 'REPLICA_MISMATCH');
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('Finding 5 regression: gate verify --file rejects approvals/ subdirectories and filename mismatch; budget sums deduplicate (gate, version)', () => {
+  const tmp = createTempEnv('vs-file-strict-');
+  try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const runVs = signing.runVs;
+    const { filmDir } = setupGateFilm(tmp.root);
+
+    const g1 = grantSignedBudget(filmDir, signing, { gate: 'g1', images: 10, videos: 0, videoSec: 0, words: 'ok' });
+
+    // 5A: Subdirectory inside approvals/ MUST be rejected
+    mkdirSync(join(filmDir, 'approvals', 'sub'), { recursive: true });
+    const subCopy = join(filmDir, 'approvals', 'sub', 'g1-v1.json');
+    cpSync(g1.signed.approval_path, subCopy);
+    rmSync(g1.signed.approval_path);
+    const rSub = runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--file', subCopy, '--json'], signing.envVerify);
+    assert.equal(rSub.status, 2);
+    assert.equal(JSON.parse(rSub.stdout).code, 'NOT_APPROVED');
+    assert.equal(JSON.parse(rSub.stdout).reason, 'REPLICA_MISMATCH');
+
+    // 5B: Top-level filename not matching <gate>-v<version>.json MUST be rejected
+    for (const badName of ['g1.json', 'g1-v2.json', 'g1-v01.json', 'custom.json']) {
+      const badPath = join(filmDir, 'approvals', badName);
+      cpSync(subCopy, badPath);
+      const rBadName = runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--file', badPath, '--json'], signing.envVerify);
+      assert.equal(rBadName.status, 2, `${badName} must fail`);
+      assert.equal(JSON.parse(rBadName.stdout).code, 'NOT_APPROVED');
+      assert.equal(JSON.parse(rBadName.stdout).reason, 'APPROVAL_MISMATCH');
+      rmSync(badPath);
+    }
+
+    // Restore canonical top-level g1-v1.json -> passes
+    cpSync(subCopy, g1.signed.approval_path);
+    assert.equal(
+      runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--file', g1.signed.approval_path, '--json'], signing.envVerify).status,
+      0,
+    );
+
+    // 5C: Budget accumulation deduplicates identical (gate, version)
+    const dupSum = sumApprovedBudget([
+      { gate: 'budget', version: 1, payload: { gate: 'budget', version: 1, budget: { images: 10, videos: 2, video_sec: 10 } } },
+      { gate: 'budget', version: 1, payload: { gate: 'budget', version: 1, budget: { images: 10, videos: 2, video_sec: 10 } } },
+      { gate: 'budget', version: 2, payload: { gate: 'budget', version: 2, budget: { images: 5, videos: 1, video_sec: 5 } } },
+    ]);
+    assert.deepEqual(dupSum, { images: 15, videos: 3, video_sec: 15 });
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('Finding 6 regression: locking film.json with a conflicting video.approved_model is rejected at request and sign time', () => {
+  const tmp = createTempEnv('vs-film-model-conflict-');
+  try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const runVs = signing.runVs;
+    const { filmDir } = setupGateFilm(tmp.root);
+    // film-sample has film.json.video.approved_model === 'minimax-h3'
+
+    // 1. Rejected immediately at gate request
+    const rReq = runVs(
+      [
+        'gate', 'request', '--film', filmDir, '--gate', 'g1',
+        '--file', 'film.json',
+        '--images', '10', '--videos', '5', '--video-sec', '25', '--video-model', 'seedance-2.5', '--json',
+      ],
+      signing.envVerify,
+    );
+    assert.equal(rReq.status, 3);
+    const reqErr = JSON.parse(rReq.stdout);
+    assert.equal(reqErr.code, 'FILM_MODEL_CONFLICT');
+    assert.match(reqErr.message, /同步 film\.json/);
+
+    // 2. Request without --video-model succeeds, then passing conflicting --video-model at gate sign is ALSO rejected
+    const rReqNoModel = runVs(
+      ['gate', 'request', '--film', filmDir, '--gate', 'g1', '--file', 'film.json', '--images', '10', '--json'],
+      signing.envVerify,
+    );
+    assert.equal(rReqNoModel.status, 0, rReqNoModel.stderr);
+    const reqData = JSON.parse(rReqNoModel.stdout);
+
+    const rSignConflict = runVs(
+      [
+        'gate', 'sign', '--request', reqData.request_path,
+        '--decision', 'pass', '--words', 'approve seedance-2.5', '--video-model', 'seedance-2.5', '--json',
+      ],
+      signing.envSign,
+    );
+    assert.equal(rSignConflict.status, 3);
+    const signErr = JSON.parse(rSignConflict.stdout);
+    assert.equal(signErr.code, 'FILM_MODEL_CONFLICT');
+    assert.match(signErr.message, /同步 film\.json/);
+    assert.equal(existsSync(join(filmDir, 'approvals', 'g1-v1.json')), false);
+
+    // 3. After syncing film.json.video.approved_model to seedance-2.5, request + sign + verify succeed cleanly
+    const filmPath = join(filmDir, 'film.json');
+    const filmDoc = JSON.parse(readFileSync(filmPath, 'utf8'));
+    filmDoc.video.approved_model = 'seedance-2.5';
+    writeFileSync(filmPath, `${JSON.stringify(filmDoc, null, 2)}\n`, 'utf8');
+
+    const rSyncedReq = runVs(
+      [
+        'gate', 'request', '--film', filmDir, '--gate', 'g1',
+        '--file', 'film.json',
+        '--images', '10', '--videos', '5', '--video-sec', '25', '--video-model', 'seedance-2.5', '--json',
+      ],
+      signing.envVerify,
+    );
+    assert.equal(rSyncedReq.status, 0, rSyncedReq.stderr);
+    const syncedReq = JSON.parse(rSyncedReq.stdout);
+
+    const rSyncedSign = runVs(
+      ['gate', 'sign', '--request', syncedReq.request_path, '--decision', 'pass', '--words', 'synced ok', '--json'],
+      signing.envSign,
+    );
+    assert.equal(rSyncedSign.status, 0, rSyncedSign.stderr);
+    assert.equal(runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1'], signing.envVerify).status, 0);
   } finally {
     tmp.cleanup();
   }

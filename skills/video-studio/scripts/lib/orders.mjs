@@ -238,7 +238,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
       ? parsePositiveNumber(params.durationSec, '--duration', 'INVALID_DURATION')
       : null;
 
-  if (step === 'video' && effectiveDurationSec === null) {
+  if ((step === 'video' || Boolean(params.videoModel)) && effectiveDurationSec === null) {
     try {
       const shots = readShots(dir);
       const shotObj = shots.find((s) => s && s.id === params.shot);
@@ -255,10 +255,19 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     dir,
     {
       film,
+      shot: params.shot,
       step,
+      service: String(params.service || 'mivo').trim(),
+      capability: params.capability ? String(params.capability).trim() : null,
+      routeDeclared: String(params.routeDeclared || params.capability || '').trim() || null,
       videoModel: params.videoModel,
       durationSec: effectiveDurationSec,
       supersedes: params.supersedes,
+      withAudio: Boolean(params.withAudio),
+      editVideo: Boolean(params.editVideo),
+      lipSync: Boolean(params.lipSync),
+      extendVideo: Boolean(params.extendVideo),
+      audioInput: Boolean(params.audioInput),
     },
     {
       env: opts.env,

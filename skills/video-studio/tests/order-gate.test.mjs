@@ -8,6 +8,7 @@ import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/si
 
 function setupCompliantVideoFixture(root, baseEnv, { videoModel = 'minimax-h3' } = {}) {
   const signing = createTestSigningEnv(root, baseEnv);
+  const runVs = signing.runVs;
   Object.assign(baseEnv, signing.envVerify);
   const env = baseEnv;
   const filmDir = join(root, 'film');
@@ -123,6 +124,7 @@ function setupCompliantVideoFixture(root, baseEnv, { videoModel = 'minimax-h3' }
     extraApproved,
     unapprovedRef,
     contractSha,
+    runVs: signing.runVs,
   };
 }
 
@@ -130,6 +132,7 @@ test('SC2 order add --step video rejects all 8 invalid conditions with exit 3 an
   const tmp = createTempEnv('vs-order-gate-');
   try {
     const fx = setupCompliantVideoFixture(tmp.root, tmp.env);
+    const runVs = fx.runVs;
     const baseArgs = (orderId) => [
       'order',
       'add',
@@ -270,6 +273,7 @@ test('SC3 order add rejects missing --maker-model and video order missing --vide
   const tmp = createTempEnv('vs-order-sc3-');
   try {
     const fx = setupCompliantVideoFixture(tmp.root, tmp.env);
+    const runVs = fx.runVs;
 
     const noMaker = runVs(
       ['order', 'add', '--film', fx.filmDir, '--order', 'ord-no-maker', '--shot', 'S06', '--step', 'keyframe'],
@@ -296,6 +300,7 @@ test('SC4 order collect writes route_drift: true only when actual channel differ
   const tmp = createTempEnv('vs-order-sc4-');
   try {
     const fx = setupCompliantVideoFixture(tmp.root, tmp.env, { videoModel: 'seedance-2.5' });
+    const runVs = fx.runVs;
     const clip1 = join(fx.filmDir, 'shots', 'S06', 'v1', 'clip_drift.mp4');
     const clip2 = join(fx.filmDir, 'shots', 'S06', 'v2', 'clip_match.mp4');
     mkdirSync(join(fx.filmDir, 'shots', 'S06', 'v2'), { recursive: true });
@@ -368,6 +373,7 @@ test('order check accepts only mivo ledger and order fail records failure', () =
   const tmp = createTempEnv('vs-order-misc-');
   try {
     const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const runVs = signing.runVs;
     Object.assign(tmp.env, signing.envVerify);
     const filmDir = join(tmp.root, 'film');
     cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
@@ -415,6 +421,7 @@ test('P0-2, P1-1, P2-1 regressions: strict QC input sha256/kind match, missing f
   const tmp = createTempEnv('vs-order-regressions-');
   try {
     const fx = setupCompliantVideoFixture(tmp.root, tmp.env);
+    const runVs = fx.runVs;
 
     // P1-1: flag without value before --json must NOT become "true"
     const beforeOrders = readFileSync(join(fx.filmDir, 'orders.jsonl'), 'utf8');

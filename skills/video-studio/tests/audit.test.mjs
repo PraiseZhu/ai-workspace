@@ -10,6 +10,7 @@ test('SC7 audit lists untraced files, traces full gen -> polish_sunburst -> upsc
   const tmp = createTempEnv('vs-audit-');
   try {
     const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const runVs = signing.runVs;
     const filmDir = join(tmp.root, 'film');
     cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
     writeFileSync(join(filmDir, 'orders.jsonl'), '', 'utf8');

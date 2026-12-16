@@ -6,15 +6,18 @@ import {
   verify as cryptoVerify,
 } from 'node:crypto';
 import {
+  closeSync,
+  constants as fsConstants,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
-  writeFileSync,
+  writeSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { readOrders } from './audit.mjs';
 import {
   canonicalJson,
@@ -31,7 +34,6 @@ import {
   EXIT_CODES,
   SKILL_ROOT,
   VsError,
-  expandHome,
   loadLocalValues,
   resolveVideoApprovalsDir,
 } from './paths.mjs';
@@ -41,9 +43,145 @@ export const VALID_DECISIONS = Object.freeze(['pass', 'change']);
 export const SIGNING_DOMAIN = 'video-studio-approval-v1';
 export const SUPPORTED_APPROVAL_VIDEO_MODELS = Object.freeze(['minimax-h3', 'seedance-2.5']);
 
-const APPROVAL_FILENAME_RE = /^([a-z0-9]+)(?:-v(\d+))?\.json$/i;
+const STRICT_APPROVAL_FILENAME_RE = /^([a-z0-9]+)-v([1-9]\d*)\.json$/;
+const LOOSE_APPROVAL_FILENAME_RE = /^([a-z0-9]+)(?:-v(\d+))?\.json$/i;
 const SAFE_CODENAME_RE = /^[A-Za-z0-9._-]+$/;
 const SAFE_ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+export function safeLstat(targetPath) {
+  try {
+    return lstatSync(targetPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+export function extractFilmApprovedVideoModel(film) {
+  if (!film || film.video === undefined || film.video === null) return null;
+  if (typeof film.video === 'string') {
+    const clean = film.video.trim().toLowerCase();
+    return clean || null;
+  }
+  if (typeof film.video === 'object' && typeof film.video.approved_model === 'string') {
+    const clean = film.video.approved_model.trim().toLowerCase();
+    return clean || null;
+  }
+  // Never treat default_model or fallback_model as film-level approval.
+  return null;
+}
+
+function assertNoSymlinkDir(dirPath, label) {
+  const st = safeLstat(dirPath);
+  if (!st) return;
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'SYMLINK_FORBIDDEN',
+      `${label}不允许为符号链接或非目录：${dirPath}`,
+      { path: dirPath },
+    );
+  }
+}
+
+function assertSafeNewFileTarget(filePath, label) {
+  const st = safeLstat(filePath);
+  if (!st) return;
+  if (st.isSymbolicLink()) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'SYMLINK_FORBIDDEN',
+      `${label}目标为符号链接（含悬空链），拒绝写入：${filePath}`,
+      { path: filePath },
+    );
+  }
+  if (!st.isFile()) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'UNSAFE_WRITE_TARGET',
+      `${label}目标不是普通文件，拒绝写入：${filePath}`,
+      { path: filePath },
+    );
+  }
+  if (st.nlink > 1) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'HARDLINK_FORBIDDEN',
+      `${label}目标为硬链接（nlink=${st.nlink}），拒绝写入：${filePath}`,
+      { path: filePath, nlink: st.nlink },
+    );
+  }
+  throw new VsError(
+    EXIT_CODES.RULE_REJECTED,
+    'APPROVAL_VERSION_EXISTS',
+    `${label}已存在，禁止覆盖已有记录：${filePath}`,
+    { path: filePath },
+  );
+}
+
+function assertSafeExistingRegularFile(filePath, label) {
+  const st = safeLstat(filePath);
+  if (!st) {
+    throw new VsError(
+      EXIT_CODES.ERROR,
+      'FILE_NOT_FOUND',
+      `找不到${label}：${filePath}`,
+      { path: filePath },
+    );
+  }
+  if (st.isSymbolicLink()) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'SYMLINK_FORBIDDEN',
+      `${label}为符号链接，拒绝写入：${filePath}`,
+      { path: filePath },
+    );
+  }
+  if (!st.isFile()) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'UNSAFE_WRITE_TARGET',
+      `${label}不是普通文件，拒绝写入：${filePath}`,
+      { path: filePath },
+    );
+  }
+  if (st.nlink > 1) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'HARDLINK_FORBIDDEN',
+      `${label}为硬链接（nlink=${st.nlink}），拒绝写入：${filePath}`,
+      { path: filePath, nlink: st.nlink },
+    );
+  }
+}
+
+function writeNewFileExclusive(filePath, content) {
+  const flags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_CREAT |
+    fsConstants.O_EXCL |
+    (fsConstants.O_NOFOLLOW || 0);
+  const fd = openSync(filePath, flags, 0o644);
+  try {
+    writeSync(fd, Buffer.from(content, 'utf8'));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function writeExistingFileNoFollow(filePath, content) {
+  assertSafeExistingRegularFile(filePath, 'film.json');
+  const flags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_TRUNC |
+    (fsConstants.O_NOFOLLOW || 0);
+  const fd = openSync(filePath, flags);
+  try {
+    writeSync(fd, Buffer.from(content, 'utf8'));
+  } finally {
+    closeSync(fd);
+  }
+}
 
 function assertValidGate(gate) {
   const clean = String(gate ?? '').trim().toLowerCase();
@@ -71,12 +209,12 @@ function assertSafeCodename(codename) {
   return clean;
 }
 
-export function resolveApprovalPubPath({ env = process.env, pubPath } = {}) {
+// Production trust root is strictly <SKILL_ROOT>/config/approval.pub.
+// Never honor VIDEO_STUDIO_APPROVAL_PUB or CLI --pub overrides so an execution session
+// cannot swap the verification root of trust during order add / gate verify.
+export function resolveApprovalPubPath({ pubPath } = {}) {
   if (pubPath && String(pubPath).trim()) {
-    return resolve(expandHome(String(pubPath).trim(), env));
-  }
-  if (env.VIDEO_STUDIO_APPROVAL_PUB && env.VIDEO_STUDIO_APPROVAL_PUB.trim()) {
-    return resolve(expandHome(env.VIDEO_STUDIO_APPROVAL_PUB.trim(), env));
+    return resolve(String(pubPath).trim());
   }
   return join(SKILL_ROOT, 'config', 'approval.pub');
 }
@@ -175,12 +313,21 @@ export function loadSigningPrivateKey({ env = process.env, configPath } = {}) {
 
 export function loadVerificationPublicKey({ env = process.env, pubPath } = {}) {
   const target = resolveApprovalPubPath({ env, pubPath });
-  if (!existsSync(target)) {
+  const st = safeLstat(target);
+  if (!st) {
     throw new VsError(
       EXIT_CODES.CHECK_FAILED,
       'NOT_APPROVED',
       '未通过批准校验（MISSING_PUBLIC_KEY）：签名公钥 config/approval.pub 不存在，按未批准处理',
       { reason: 'MISSING_PUBLIC_KEY', pub_path: target },
+    );
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'NOT_APPROVED',
+      '未通过批准校验（INVALID_PUBLIC_KEY）：签名公钥不允许为符号链接或非普通文件',
+      { reason: 'INVALID_PUBLIC_KEY', pub_path: target },
     );
   }
   let publicKey;
@@ -387,55 +534,93 @@ function normalizeVideoModel(raw) {
   return clean;
 }
 
-export function listGateFilesInDir(dirPath, gate) {
-  if (!existsSync(dirPath)) return [];
+export function listGateFilesInDir(dirPath, gate, { includeLoose = false } = {}) {
+  const dirStat = safeLstat(dirPath);
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return [];
   const targetGate = gate.toLowerCase();
   const entries = readdirSync(dirPath, { withFileTypes: true });
   const matched = [];
   for (const entry of entries) {
     if (!entry.isFile() && !entry.isSymbolicLink()) continue;
-    const m = APPROVAL_FILENAME_RE.exec(entry.name);
-    if (!m) continue;
-    if (m[1].toLowerCase() !== targetGate) continue;
-    const version = m[2] ? Number(m[2]) : 0;
-    matched.push({
-      name: entry.name,
-      path: join(dirPath, entry.name),
-      gate: targetGate,
-      version,
-    });
+    const strictMatch = STRICT_APPROVAL_FILENAME_RE.exec(entry.name);
+    if (strictMatch) {
+      if (strictMatch[1] !== targetGate) continue;
+      matched.push({
+        name: entry.name,
+        path: join(dirPath, entry.name),
+        gate: targetGate,
+        version: Number(strictMatch[2]),
+        strict: true,
+        isSymlink: entry.isSymbolicLink(),
+      });
+      continue;
+    }
+    if (includeLoose) {
+      const looseMatch = LOOSE_APPROVAL_FILENAME_RE.exec(entry.name);
+      if (!looseMatch || looseMatch[1].toLowerCase() !== targetGate) continue;
+      const version = looseMatch[2] ? Number(looseMatch[2]) : 0;
+      matched.push({
+        name: entry.name,
+        path: join(dirPath, entry.name),
+        gate: targetGate,
+        version,
+        strict: false,
+        isSymlink: entry.isSymbolicLink(),
+      });
+    }
   }
   matched.sort((a, b) => a.version - b.version || comparePosixPath(a.name, b.name));
   return matched;
 }
 
-export function listAllApprovalFiles(filmDir) {
-  const approvalsDir = join(resolve(filmDir), 'approvals');
-  if (!existsSync(approvalsDir)) return [];
-  const entries = readdirSync(approvalsDir, { withFileTypes: true });
+export function listAllApprovalFilesInDir(dirPath, { includeLoose = false } = {}) {
+  const dirStat = safeLstat(dirPath);
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return [];
+  const entries = readdirSync(dirPath, { withFileTypes: true });
   const out = [];
   for (const entry of entries) {
     if (!entry.isFile() && !entry.isSymbolicLink()) continue;
-    const m = APPROVAL_FILENAME_RE.exec(entry.name);
-    if (!m) continue;
-    const gate = m[1].toLowerCase();
-    if (!VALID_GATES.includes(gate)) continue;
-    const version = m[2] ? Number(m[2]) : 0;
-    out.push({
-      name: entry.name,
-      path: join(approvalsDir, entry.name),
-      gate,
-      version,
-    });
+    const strictMatch = STRICT_APPROVAL_FILENAME_RE.exec(entry.name);
+    if (strictMatch) {
+      const gate = strictMatch[1];
+      if (!VALID_GATES.includes(gate)) continue;
+      out.push({
+        name: entry.name,
+        path: join(dirPath, entry.name),
+        gate,
+        version: Number(strictMatch[2]),
+        strict: true,
+        isSymlink: entry.isSymbolicLink(),
+      });
+      continue;
+    }
+    if (includeLoose) {
+      const looseMatch = LOOSE_APPROVAL_FILENAME_RE.exec(entry.name);
+      if (!looseMatch) continue;
+      const gate = looseMatch[1].toLowerCase();
+      if (!VALID_GATES.includes(gate)) continue;
+      out.push({
+        name: entry.name,
+        path: join(dirPath, entry.name),
+        gate,
+        version: looseMatch[2] ? Number(looseMatch[2]) : 0,
+        strict: false,
+        isSymlink: entry.isSymbolicLink(),
+      });
+    }
   }
   out.sort((a, b) => comparePosixPath(a.gate, b.gate) || a.version - b.version || comparePosixPath(a.name, b.name));
   return out;
 }
 
+export function listAllApprovalFiles(filmDir) {
+  return listAllApprovalFilesInDir(join(resolve(filmDir), 'approvals'));
+}
+
 function nextGateVersion(filmDir, gate) {
   const dir = resolve(filmDir);
-  const reqs = listGateFilesInDir(join(dir, 'approvals', 'requests'), gate);
-  const apps = listGateFilesInDir(join(dir, 'approvals'), gate);
+  const reqs = listGateFilesInDir(join(dir, 'approvals', 'requests'), gate, { includeLoose: true });
+  const apps = listGateFilesInDir(join(dir, 'approvals'), gate, { includeLoose: true });
   let maxVer = 0;
   for (const item of [...reqs, ...apps]) {
     if (item.version > maxVer) maxVer = item.version;
@@ -474,6 +659,19 @@ export function createGateRequest(
   const covered = collectCoveredFiles(dir, { packDir, files: effectiveExtraFiles });
   const normalizedBudget = normalizeBudgetSpec(budget);
   const normalizedVideoModel = normalizeVideoModel(videoModel);
+
+  // Finding 6: reject locking film.json in manifest when it already carries a conflicting video.approved_model.
+  if (normalizedVideoModel && covered.files.some((f) => f.path === 'film.json')) {
+    const existingFilmModel = extractFilmApprovedVideoModel(film);
+    if (existingFilmModel && existingFilmModel !== normalizedVideoModel) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'FILM_MODEL_CONFLICT',
+        `film.json 已列入签名清单且其 video.approved_model（${existingFilmModel}）与请求的 video_model（${normalizedVideoModel}）不一致，请先同步 film.json 或将 film.json 移出签名清单后再发起请求`,
+        { film_model: existingFilmModel, requested_video_model: normalizedVideoModel },
+      );
+    }
+  }
 
   let scopeSha = null;
   if (existsSync(join(dir, 'shots.json'))) {
@@ -637,8 +835,17 @@ export function signGateRequest(
     );
   }
 
-  // Ensure approvals replica directory is configured before writing anything.
+  // Ensure approvals replica directory is configured and safe before writing anything.
   const replicaRoot = resolveVideoApprovalsDir({ env, configPath });
+  const filmApprovalsDir = join(dir, 'approvals');
+  const replicaFilmDir = join(replicaRoot, codename);
+  const filmJsonPath = join(dir, 'film.json');
+
+  // Finding 3: reject symlink (including dangling) or hardlink on film.json and approval directories before any write.
+  assertSafeExistingRegularFile(filmJsonPath, 'film.json');
+  assertNoSymlinkDir(filmApprovalsDir, '片子 approvals 目录');
+  assertNoSymlinkDir(replicaRoot, '批准副本根目录');
+  assertNoSymlinkDir(replicaFilmDir, '批准副本片子目录');
 
   // Verify request files haven't drifted since gate request.
   const requestFiles = Array.isArray(request.files) ? request.files : [];
@@ -658,9 +865,62 @@ export function signGateRequest(
     : baseBudget;
   const mergedBudget = normalizeBudgetSpec(combinedBudgetInput);
   const mergedVideoModel = normalizeVideoModel(videoModel) ?? normalizeVideoModel(request.video_model);
-  const version = Number.isSafeInteger(Number(request.version)) && Number(request.version) > 0
-    ? Number(request.version)
-    : nextGateVersion(dir, cleanGate);
+
+  // Finding 6: reject signing a pass approval that locks film.json with a conflicting video.approved_model.
+  if (
+    cleanDecision === 'pass' &&
+    mergedVideoModel &&
+    requestFiles.some((f) => f.path === 'film.json')
+  ) {
+    const existingFilmModel = extractFilmApprovedVideoModel(film);
+    if (existingFilmModel && existingFilmModel !== mergedVideoModel) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'FILM_MODEL_CONFLICT',
+        `film.json 已列入签名清单且其 video.approved_model（${existingFilmModel}）与本次签批的 video_model（${mergedVideoModel}）不一致，签出后将无法下单；请先同步 film.json 或将其移出签名清单后再重新请求与签名`,
+        { film_model: existingFilmModel, video_model: mergedVideoModel },
+      );
+    }
+  }
+
+  // Finding 3: never trust request.version to overwrite or downgrade an existing replica/film record.
+  const replicaGateFiles = listGateFilesInDir(replicaFilmDir, cleanGate, { includeLoose: true });
+  const filmGateFiles = listGateFilesInDir(filmApprovalsDir, cleanGate, { includeLoose: true });
+  const maxReplicaVer = replicaGateFiles.reduce((m, item) => (item.version > m ? item.version : m), 0);
+  const maxFilmVer = filmGateFiles.reduce((m, item) => (item.version > m ? item.version : m), 0);
+  const minAllowedVer = Math.max(maxReplicaVer, maxFilmVer) + 1;
+
+  let version;
+  if (request.version !== undefined && request.version !== null) {
+    if (typeof request.version !== 'number' || !Number.isSafeInteger(request.version) || request.version <= 0) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'INVALID_VERSION',
+        `请求文件的 version 必须是正整数，收到：${String(request.version)}`,
+      );
+    }
+    version = request.version;
+  } else {
+    version = minAllowedVer;
+  }
+
+  const filename = `${cleanGate}-v${version}.json`;
+  const filmApprovalPath = join(filmApprovalsDir, filename);
+  const replicaApprovalPath = join(replicaFilmDir, filename);
+
+  // Check target paths FIRST so symlinks (including dangling) and hardlinks produce explicit link errors,
+  // and existing replica/film files are never overwritten.
+  assertSafeNewFileTarget(filmApprovalPath, '片子批准文件');
+  assertSafeNewFileTarget(replicaApprovalPath, '批准副本文件');
+
+  if (version < minAllowedVer) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'APPROVAL_VERSION_EXISTS',
+      `拒绝签发 ${cleanGate}-v${version}：副本或片子目录已存在同版本或更高版本记录（当前最高 v${minAllowedVer - 1}），不得覆盖或回退版本号`,
+      { gate: cleanGate, requested_version: version, min_allowed_version: minAllowedVer },
+    );
+  }
 
   const payload = {
     gate: cleanGate,
@@ -698,26 +958,13 @@ export function signGateRequest(
     throw new VsError(EXIT_CODES.ERROR, 'INTERNAL_ERROR', '签名输出安全自检失败');
   }
 
-  const filename = `${cleanGate}-v${version}.json`;
-  const filmApprovalsDir = join(dir, 'approvals');
-  const replicaFilmDir = join(replicaRoot, codename);
-  if (existsSync(filmApprovalsDir) && lstatSync(filmApprovalsDir).isSymbolicLink()) {
-    throw new VsError(EXIT_CODES.RULE_REJECTED, 'SYMLINK_FORBIDDEN', '片子 approvals 目录不允许为符号链接');
-  }
-  if (existsSync(replicaRoot) && lstatSync(replicaRoot).isSymbolicLink()) {
-    throw new VsError(EXIT_CODES.RULE_REJECTED, 'SYMLINK_FORBIDDEN', '批准副本根目录不允许为符号链接');
-  }
-  if (existsSync(replicaFilmDir) && lstatSync(replicaFilmDir).isSymbolicLink()) {
-    throw new VsError(EXIT_CODES.RULE_REJECTED, 'SYMLINK_FORBIDDEN', '批准副本片子目录不允许为符号链接');
-  }
   mkdirSync(filmApprovalsDir, { recursive: true });
   mkdirSync(replicaFilmDir, { recursive: true });
+  assertNoSymlinkDir(filmApprovalsDir, '片子 approvals 目录');
+  assertNoSymlinkDir(replicaFilmDir, '批准副本片子目录');
 
-  const filmApprovalPath = join(filmApprovalsDir, filename);
-  const replicaApprovalPath = join(replicaFilmDir, filename);
-
-  writeFileSync(filmApprovalPath, serialized, 'utf8');
-  writeFileSync(replicaApprovalPath, serialized, 'utf8');
+  writeNewFileExclusive(filmApprovalPath, serialized);
+  writeNewFileExclusive(replicaApprovalPath, serialized);
 
   // If signing passes with an explicit video_model and film.json itself is not locked in payload.files,
   // persist film.json.video.approved_model so film.json reflects the signed decision.
@@ -734,7 +981,7 @@ export function signGateRequest(
           ? { ...film.video, approved_model: mergedVideoModel }
           : { approved_model: mergedVideoModel, default_model: 'minimax-h3', fallback_model: 'seedance-2.5' },
     };
-    writeJsonFile(join(dir, 'film.json'), updatedFilm);
+    writeExistingFileNoFollow(filmJsonPath, `${JSON.stringify(updatedFilm, null, 2)}\n`);
     filmModelUpdated = true;
   }
 
@@ -771,6 +1018,9 @@ export function verifyApprovalFile(
     configPath,
     pubPath,
     checkScope = false,
+    allowOlderVersion = false,
+    allowNonPass = false,
+    checkCoveredFiles = true,
   } = {},
 ) {
   const dir = resolve(filmDir);
@@ -785,39 +1035,55 @@ export function verifyApprovalFile(
   const absApproval = resolve(approvalPath);
   const relApproval = toPosixRel(dir, absApproval);
 
-  // 2. Approval directory and file must exist inside <filmDir>/approvals and must not be symlinks (P1-3).
-  if (!existsSync(filmApprovalsDir)) {
+  // 2. Approval directory and file must be a direct non-symlink, non-hardlink child of <filmDir>/approvals/
+  //    with a strict canonical filename <gate>-v<version>.json (Findings 2 & 5).
+  const approvalsDirStat = safeLstat(filmApprovalsDir);
+  if (!approvalsDirStat) {
     throw notApproved('APPROVAL_FILE_MISSING', `找不到片子 approvals 目录：${relApproval}`, {
       gate: expectedGate,
       approval_file: relApproval,
     });
   }
-  const approvalsDirStat = lstatSync(filmApprovalsDir);
   if (approvalsDirStat.isSymbolicLink() || !approvalsDirStat.isDirectory()) {
     throw notApproved('REPLICA_MISMATCH', '片子 approvals 目录不允许为符号链接或非目录', {
       gate: expectedGate,
       approval_file: relApproval,
     });
   }
-  if (!existsSync(absApproval)) {
+  const approvalStat = safeLstat(absApproval);
+  if (!approvalStat) {
     throw notApproved('APPROVAL_FILE_MISSING', `找不到批准文件：${relApproval}`, {
       gate: expectedGate,
       approval_file: relApproval,
     });
   }
-  const approvalStat = lstatSync(absApproval);
   if (approvalStat.isSymbolicLink() || !approvalStat.isFile()) {
     throw notApproved('REPLICA_MISMATCH', `批准文件不允许为符号链接或非普通文件：${relApproval}`, {
       gate: expectedGate,
       approval_file: relApproval,
     });
   }
+  if (approvalStat.nlink > 1) {
+    throw notApproved('REPLICA_MISMATCH', `批准文件不允许为硬链接（nlink=${approvalStat.nlink}）：${relApproval}`, {
+      gate: expectedGate,
+      approval_file: relApproval,
+    });
+  }
   const approvalsDirReal = realpathSync(filmApprovalsDir);
   const approvalReal = realpathSync(absApproval);
-  if (!isInsideDir(approvalsDirReal, approvalReal)) {
+  if (dirname(absApproval) !== resolve(filmApprovalsDir) || dirname(approvalReal) !== approvalsDirReal) {
     throw notApproved(
       'REPLICA_MISMATCH',
-      `批准文件必须位于片子 approvals/ 目录内，禁止指向外部路径或副本：${relApproval}`,
+      `批准文件必须直接位于片子 approvals/ 顶层目录，禁止子目录或外部路径：${relApproval}`,
+      { gate: expectedGate, approval_file: relApproval },
+    );
+  }
+  const filename = basename(absApproval);
+  const filenameMatch = STRICT_APPROVAL_FILENAME_RE.exec(filename);
+  if (!filenameMatch || !VALID_GATES.includes(filenameMatch[1])) {
+    throw notApproved(
+      'APPROVAL_MISMATCH',
+      `批准文件名不符合 <gate>-v<version>.json 规范：${filename}`,
       { gate: expectedGate, approval_file: relApproval },
     );
   }
@@ -913,14 +1179,37 @@ export function verifyApprovalFile(
     });
   }
 
-  // 8. Check decision, gate, and film codename.
+  // 8. Check decision, gate, version, filename match, and film codename.
   const payload = doc.payload;
-  const effectiveGate = expectedGate || String(payload.gate || '').toLowerCase();
-  if (expectedGate && String(payload.gate || '').toLowerCase() !== expectedGate) {
+  const payloadGate = String(payload.gate || '').trim().toLowerCase();
+  const effectiveGate = expectedGate || payloadGate;
+  if (!VALID_GATES.includes(payloadGate)) {
+    throw notApproved(
+      'APPROVAL_MISMATCH',
+      `批准文件关卡无效：${String(payload.gate)}`,
+      { gate: expectedGate, approval_file: relApproval },
+    );
+  }
+  if (expectedGate && payloadGate !== expectedGate) {
     throw notApproved(
       'APPROVAL_MISMATCH',
       `批准文件关卡（${payload.gate}）与期望关卡（${expectedGate}）不一致`,
       { gate: expectedGate, approval_file: relApproval },
+    );
+  }
+  if (typeof payload.version !== 'number' || !Number.isSafeInteger(payload.version) || payload.version <= 0) {
+    throw notApproved(
+      'APPROVAL_MISMATCH',
+      `批准文件版本号无效：${String(payload.version)}`,
+      { gate: effectiveGate, approval_file: relApproval },
+    );
+  }
+  const expectedFilename = `${effectiveGate}-v${payload.version}.json`;
+  if (filename !== expectedFilename) {
+    throw notApproved(
+      'APPROVAL_MISMATCH',
+      `批准文件名（${filename}）与内容声明的 ${expectedFilename} 不一致`,
+      { gate: effectiveGate, approval_file: relApproval, expected_filename: expectedFilename },
     );
   }
   if (payload.film_codename !== codename) {
@@ -930,7 +1219,7 @@ export function verifyApprovalFile(
       { gate: effectiveGate, approval_file: relApproval },
     );
   }
-  if (payload.decision !== 'pass') {
+  if (!allowNonPass && payload.decision !== 'pass') {
     throw notApproved(
       'DECISION_NOT_PASS',
       `批准决定为 ${String(payload.decision)}，未放行`,
@@ -939,7 +1228,8 @@ export function verifyApprovalFile(
   }
 
   // 9. Replica check: film's approval file must be byte-identical to an independent
-  //    non-symlink replica in <video_approvals>/<codename>/<filename>, with no rollback to older versions (P1-1, P1-3).
+  //    non-symlink replica in <video_approvals>/<codename>/<filename>, with no rollback to older versions
+  //    (applies to ALL gates including budget unless allowOlderVersion is explicitly requested for historical reconciliation).
   let replicaRoot;
   try {
     replicaRoot = resolveVideoApprovalsDir({ env, configPath });
@@ -950,7 +1240,8 @@ export function verifyApprovalFile(
       { gate: effectiveGate, approval_file: relApproval },
     );
   }
-  if (!existsSync(replicaRoot) || lstatSync(replicaRoot).isSymbolicLink() || !lstatSync(replicaRoot).isDirectory()) {
+  const replicaRootStat = safeLstat(replicaRoot);
+  if (!replicaRootStat || replicaRootStat.isSymbolicLink() || !replicaRootStat.isDirectory()) {
     throw notApproved(
       'REPLICA_MISMATCH',
       '批准副本根目录不存在或为符号链接，无法核对批准副本',
@@ -958,23 +1249,23 @@ export function verifyApprovalFile(
     );
   }
   const replicaFilmDir = join(replicaRoot, codename);
-  if (!existsSync(replicaFilmDir) || lstatSync(replicaFilmDir).isSymbolicLink() || !lstatSync(replicaFilmDir).isDirectory()) {
+  const replicaFilmStat = safeLstat(replicaFilmDir);
+  if (!replicaFilmStat || replicaFilmStat.isSymbolicLink() || !replicaFilmStat.isDirectory()) {
     throw notApproved(
       'REPLICA_MISMATCH',
       `批准副本目录缺少片子目录或为符号链接：${codename}/`,
       { gate: effectiveGate, approval_file: relApproval },
     );
   }
-  const filename = absApproval.split(/[\\/]/).pop();
   const replicaPath = join(replicaFilmDir, filename);
-  if (!existsSync(replicaPath)) {
+  const replicaStat = safeLstat(replicaPath);
+  if (!replicaStat) {
     throw notApproved(
       'REPLICA_MISMATCH',
       `批准副本目录缺少对应副本：${codename}/${filename}`,
       { gate: effectiveGate, approval_file: relApproval, replica_file: `${codename}/${filename}` },
     );
   }
-  const replicaStat = lstatSync(replicaPath);
   if (replicaStat.isSymbolicLink() || !replicaStat.isFile()) {
     throw notApproved(
       'REPLICA_MISMATCH',
@@ -1001,9 +1292,9 @@ export function verifyApprovalFile(
       { gate: effectiveGate, approval_file: relApproval, replica_file: `${codename}/${filename}` },
     );
   }
-  if (effectiveGate !== 'budget') {
-    const replicaGateFiles = listGateFilesInDir(replicaFilmDir, effectiveGate);
-    const currentVersion = Number(payload.version) || 0;
+  if (!allowOlderVersion) {
+    const replicaGateFiles = listGateFilesInDir(replicaFilmDir, effectiveGate, { includeLoose: true });
+    const currentVersion = payload.version;
     const higherReplica = replicaGateFiles.find((item) => item.version > currentVersion);
     if (higherReplica) {
       throw notApproved(
@@ -1020,18 +1311,20 @@ export function verifyApprovalFile(
   }
 
   // 10. Covered file fingerprints and preview pack check.
-  if (payload.manifest_sha256 && sha256Json(Array.isArray(payload.files) ? payload.files : []) !== payload.manifest_sha256) {
-    throw notApproved('FINGERPRINT_MISMATCH', '批准文件 manifest_sha256 与 files 列表不匹配', {
-      gate: effectiveGate,
-      approval_file: relApproval,
-    });
-  }
-  const filesCheck = verifyFilesMatchDisk(dir, payload.files || [], payload.pack_dir || null);
-  if (!filesCheck.ok) {
-    throw notApproved('FINGERPRINT_MISMATCH', filesCheck.detail, {
-      gate: effectiveGate,
-      approval_file: relApproval,
-    });
+  if (checkCoveredFiles) {
+    if (payload.manifest_sha256 && sha256Json(Array.isArray(payload.files) ? payload.files : []) !== payload.manifest_sha256) {
+      throw notApproved('FINGERPRINT_MISMATCH', '批准文件 manifest_sha256 与 files 列表不匹配', {
+        gate: effectiveGate,
+        approval_file: relApproval,
+      });
+    }
+    const filesCheck = verifyFilesMatchDisk(dir, payload.files || [], payload.pack_dir || null);
+    if (!filesCheck.ok) {
+      throw notApproved('FINGERPRINT_MISMATCH', filesCheck.detail, {
+        gate: effectiveGate,
+        approval_file: relApproval,
+      });
+    }
   }
 
   // 11. Scope fingerprint check when requested or for scope gate.
@@ -1075,8 +1368,29 @@ export function verifyGate(
   if (file) {
     targetPath = isAbsolute(file) ? resolve(file) : resolve(dir, file);
   } else {
+    const film = readFilm(dir);
+    const codename = assertSafeCodename(film.codename);
     const files = listGateFilesInDir(join(dir, 'approvals'), cleanGate);
     if (files.length === 0) {
+      // Check whether the replica directory has records for this gate that were deleted on the film side.
+      let replicaRoot = null;
+      try {
+        replicaRoot = resolveVideoApprovalsDir({ env, configPath });
+      } catch {
+        replicaRoot = null;
+      }
+      if (replicaRoot) {
+        const replicaFilmDir = join(replicaRoot, codename);
+        const replicaFiles = listGateFilesInDir(replicaFilmDir, cleanGate, { includeLoose: true });
+        if (replicaFiles.length > 0) {
+          const latest = replicaFiles[replicaFiles.length - 1];
+          throw notApproved(
+            'REPLICA_MISMATCH',
+            `批准副本目录存在关卡 ${cleanGate} 的记录（${codename}/${latest.name}），但片子 approvals/ 下缺失，禁止删除回滚`,
+            { gate: cleanGate, replica_file: `${codename}/${latest.name}` },
+          );
+        }
+      }
       throw notApproved(
         'APPROVAL_FILE_MISSING',
         `片子缺少关卡 ${cleanGate} 的签名批准文件（approvals/${cleanGate}-v*.json）`,

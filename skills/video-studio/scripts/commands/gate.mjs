@@ -10,8 +10,8 @@ export const summary = '管理关卡签名批准：request / sign / verify / sta
 export const usage = [
   'vs.mjs gate request --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope> [--pack <预览包目录>] [--file <路径> ...] [--samples <S06,S15,S20>] [--animatic <路径>] [--images <N>] [--videos <N>] [--video-sec <N>] [--video-model <模型>] [--note <说明>] [--json]',
   'vs.mjs gate sign --request <请求文件> --decision <pass|change> --words "<用户原话>" [--film <目录>] [--images <N>] [--videos <N>] [--video-sec <N>] [--video-model <模型>] [--json]',
-  'vs.mjs gate verify --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope> [--file <批准文件>] [--pub <公钥文件>] [--check-scope] [--json]',
-  'vs.mjs gate status --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope> [--pub <公钥文件>] [--json]',
+  'vs.mjs gate verify --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope> [--file <批准文件>] [--check-scope] [--json]',
+  'vs.mjs gate status --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope> [--json]',
 ].join('\n');
 
 function collectList(singleVal, multiVal) {
@@ -61,6 +61,14 @@ export async function run(argv, ctx = {}) {
 
   const asJson = Boolean(flags.json || ctx.json);
   const env = ctx.env || process.env;
+
+  if (Object.prototype.hasOwnProperty.call(flags, 'pub')) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'PUB_OVERRIDE_FORBIDDEN',
+      '正式入口禁止通过 --pub 替换验签公钥，仅认 skills/video-studio/config/approval.pub',
+    );
+  }
 
   if (sub === 'request') {
     if (!flags.film) {
@@ -123,7 +131,6 @@ export async function run(argv, ctx = {}) {
     const res = verifyGate(flags.film, flags.gate, {
       file: Array.isArray(flags.file) ? flags.file[0] : flags.file || null,
       env,
-      pubPath: flags.pub || null,
       checkScope: Boolean(flags['check-scope']),
     });
     if (asJson) {
@@ -145,7 +152,6 @@ export async function run(argv, ctx = {}) {
     }
     const res = computeGateStatus(flags.film, flags.gate, {
       env,
-      pubPath: flags.pub || null,
     });
     if (asJson) {
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);

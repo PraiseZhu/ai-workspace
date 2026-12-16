@@ -1,20 +1,29 @@
+import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { runVs } from '../helpers.mjs';
+import { SKILL_ROOT } from '../helpers.mjs';
 
 export function createTestSigningEnv(root, baseEnv = process.env, { keyEntryName = 'TEST_VS_SIGN_KEY' } = {}) {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
   const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
 
-  const pubDir = join(root, 'pub');
-  const approvalsDir = join(root, 'video-approvals');
-  mkdirSync(pubDir, { recursive: true });
-  mkdirSync(approvalsDir, { recursive: true });
+  // Stage an isolated copy of the skill runtime with a test config/approval.pub so
+  // production CLI (vs.mjs) never needs --pub or VIDEO_STUDIO_APPROVAL_PUB overrides.
+  const sandboxRoot = join(root, 'skill-sandbox');
+  mkdirSync(join(sandboxRoot, 'config'), { recursive: true });
+  cpSync(join(SKILL_ROOT, 'scripts'), join(sandboxRoot, 'scripts'), { recursive: true });
+  if (existsSync(join(SKILL_ROOT, 'templates'))) {
+    cpSync(join(SKILL_ROOT, 'templates'), join(sandboxRoot, 'templates'), { recursive: true });
+  }
 
-  const pubPath = join(pubDir, 'approval.pub');
+  const pubPath = join(sandboxRoot, 'config', 'approval.pub');
   writeFileSync(pubPath, pubPem, 'utf8');
+  const vsBin = join(sandboxRoot, 'scripts', 'vs.mjs');
+
+  const approvalsDir = join(root, 'video-approvals');
+  mkdirSync(approvalsDir, { recursive: true });
 
   const localValuesPath = join(root, 'local-values.json');
   writeFileSync(
@@ -34,13 +43,13 @@ export function createTestSigningEnv(root, baseEnv = process.env, { keyEntryName
     'utf8',
   );
 
-  // Environment for verification/ordering (NO private key present)
+  // Environment for verification/ordering (NO private key present, NO pubkey env override)
   const envVerify = {
     ...baseEnv,
     AI_WORKSPACE_LOCAL_VALUES: localValuesPath,
-    VIDEO_STUDIO_APPROVAL_PUB: pubPath,
   };
   delete envVerify[keyEntryName];
+  delete envVerify.VIDEO_STUDIO_APPROVAL_PUB;
 
   // Environment for BUILD gate sign (private key injected in memory via env, never written to disk)
   const envSign = {
@@ -48,7 +57,17 @@ export function createTestSigningEnv(root, baseEnv = process.env, { keyEntryName
     [keyEntryName]: privPem,
   };
 
+  function runSandboxVs(args, env = envVerify) {
+    return spawnSync(process.execPath, [vsBin, ...args], {
+      cwd: sandboxRoot,
+      env,
+      encoding: 'utf8',
+    });
+  }
+
   return {
+    sandboxRoot,
+    vsBin,
     pubPath,
     approvalsDir,
     localValuesPath,
@@ -57,6 +76,7 @@ export function createTestSigningEnv(root, baseEnv = process.env, { keyEntryName
     privPem,
     envVerify,
     envSign,
+    runVs: runSandboxVs,
   };
 }
 
@@ -80,13 +100,13 @@ export function grantSignedBudget(
   if (videoSec !== null && videoSec !== undefined) reqArgs.push('--video-sec', String(videoSec));
   if (videoModel) reqArgs.push('--video-model', videoModel);
 
-  const reqRes = runVs(reqArgs, signing.envVerify);
+  const reqRes = signing.runVs(reqArgs, signing.envVerify);
   if (reqRes.status !== 0) {
     throw new Error(`gate request failed (${reqRes.status}): ${reqRes.stderr || reqRes.stdout}`);
   }
   const reqData = JSON.parse(reqRes.stdout);
 
-  const signRes = runVs(
+  const signRes = signing.runVs(
     [
       'gate',
       'sign',
