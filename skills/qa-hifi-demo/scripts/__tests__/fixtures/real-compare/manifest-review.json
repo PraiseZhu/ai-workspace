@@ -1,0 +1,26 @@
+{
+  "title": "夹具：相似度低于阈值",
+  "similarityThreshold": 0.9,
+  "states": [
+    {
+      "key": "all-good",
+      "label": "对照行：相似度高",
+      "mock": "mock.png",
+      "real": "real-ok.png",
+      "structure": "structure-ok.json",
+      "crop": { "x": 16, "y": 0, "width": 48, "height": 40 },
+      "expect": ["tab-canvas", "filter"],
+      "positions": [{ "part": "tab-canvas", "x": 10, "y": 7, "tolerance": 2 }]
+    },
+    {
+      "key": "dark-theme",
+      "label": "部件和位置都对，但画面差很多",
+      "mock": "mock.png",
+      "real": "real-dark.png",
+      "structure": "structure-ok.json",
+      "crop": { "x": 16, "y": 0, "width": 48, "height": 40 },
+      "expect": ["tab-canvas", "filter"],
+      "positions": [{ "part": "tab-canvas", "x": 10, "y": 7, "tolerance": 2 }]
+    }
+  ]
+}
