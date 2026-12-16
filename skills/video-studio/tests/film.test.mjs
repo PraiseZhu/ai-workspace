@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { sha256File } from '../scripts/lib/film.mjs';
 import { FIXTURES_DIR, SKILL_ROOT, VS_BIN, createTempEnv, runVs } from './fixtures/helpers.mjs';
 
 test('init creates film template in git project and rejects non-git directory', () => {
@@ -27,6 +28,20 @@ test('init creates film template in git project and rejects non-git directory', 
 
     const val = runVs(['validate', '--film', repoDir, '--json'], tmp.env);
     assert.equal(val.status, 0, val.stderr);
+
+    // P2 regression: init must NOT overwrite a pre-existing shots.json
+    const preRepoDir = join(tmp.root, 'film-repo-with-shots');
+    mkdirSync(join(preRepoDir, '.git'), { recursive: true });
+    const shotsPath = join(preRepoDir, 'shots.json');
+    writeFileSync(
+      shotsPath,
+      JSON.stringify({ schema: 1, shots: [{ id: 'CUSTOM01', mode: 'A', start_sec: 0, end_sec: 10, duration_sec: 10 }] }, null, 2),
+      'utf8',
+    );
+    const beforeSha = sha256File(shotsPath);
+    const okPre = runVs(['init', '--project', preRepoDir, '--title', 'Keep Custom Shots', '--json'], tmp.env);
+    assert.equal(okPre.status, 0, okPre.stderr);
+    assert.equal(sha256File(shotsPath), beforeSha);
   } finally {
     tmp.cleanup();
   }

@@ -333,7 +333,9 @@ export function initFilm({
   }
 
   writeJsonFile(join(dir, 'film.json'), film);
-  writeJsonFile(join(dir, 'shots.json'), shotsTpl);
+  if (!existsSync(join(dir, 'shots.json'))) {
+    writeJsonFile(join(dir, 'shots.json'), shotsTpl);
+  }
   if (!existsSync(join(dir, 'edit', 'edl.json'))) {
     writeJsonFile(join(dir, 'edit', 'edl.json'), {
       ...edlTpl,
