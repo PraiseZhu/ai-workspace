@@ -2,11 +2,11 @@
 
 目的：开工前定清范围、顺序和验收标准，让作者、审查机和自动化 QA 对照同一份目标。条目编号沿用旧版（会话和 skill 里常按「第 N 条」引用）。
 
-1. **按触发词，不自动判断；有 PR 就必须先有 issue（2026-10-26 定）。** 「spec」用 `spec` skill 聊需求；「开 issue」用 `open-issue` 建总 issue 和子 issue，先建总 issue 再开第一个 PR。没说「开 issue」时只建这一个 issue，不主动拆总 issue。修 bug、小任务也要先有 issue：属于已有总 issue 范围的挂成它的子 issue，不属于的建独立 issue。总 issue 按 `~/AI-Agent/Claude/capabilities/source/templates/task-issue-parent.md` 写，标题以 `[总]` 开头，首行引用块下写一行 `优先级：P<0-3>（依据：…）`（2026-12-11 用户定，PraiseZhu/project-skills#143；四档：P0 马上做 / P1 本周 / P2 排期 / P3 最后做（也会自动开工），依据不够写 P2；独立 issue 同样写这一行；看板按它填「优先级」，见第 10 条），含目标与背景、范围与不做的事、**并行/串行原则**（合并顺序和原因）、子 issue 勾选清单、已定决策（日期 + 谁定 + 依据）与待定决策、上线后验证、整体验收标准。所有验收项一行一条：`- [ ] SC<n> <内容>。验证：<层>`，编号从 SC1 连续编；验收方（lead 和 BUILD）只认带 `SC<n>` 的行。不按模板写的 issue 不算数，先补齐再开 PR。
+1. **按触发词，不自动判断；有 PR 就必须先有 issue（2026-10-26 定）。** 「spec」用 `spec` skill 聊需求；「开 issue」用 `open-issue` 建总 issue 和子 issue，先建总 issue 再开第一个 PR。没说「开 issue」时只建这一个 issue，不主动拆总 issue。修 bug、小任务也要先有 issue：属于已有总 issue 范围的挂成它的子 issue，不属于的建独立 issue。总 issue 按 `~/AI-Agent/Claude/capabilities/source/templates/task-issue-parent.md` 写，标题以 `[总]` 开头，首行引用块下写一行 `优先级：P<0-3>（依据：…）`（2026-12-11 用户定，原技能仓 #143；四档：P0 马上做 / P1 本周 / P2 排期 / P3 最后做（也会自动开工），依据不够写 P2；独立 issue 同样写这一行；看板按它填「优先级」，见第 10 条），含目标与背景、范围与不做的事、**并行/串行原则**（合并顺序和原因）、子 issue 勾选清单、已定决策（日期 + 谁定 + 依据）与待定决策、上线后验证、整体验收标准。所有验收项一行一条：`- [ ] SC<n> <内容>。验证：<层>`，编号从 SC1 连续编；验收方（lead 和 BUILD）只认带 `SC<n>` 的行。不按模板写的 issue 不算数，先补齐再开 PR。
 2. **最多一层子 issue。** 子 issue 下不再挂子 issue；还要拆，就在总 issue 下另开子 issue。
 3. **一个子 issue 对应一个 PR；PR 正文和 issue 逐段对应。** 开 PR 前先跑 `bash ~/AI-Agent/Claude/capabilities/source/scripts/check-pr-issue.sh <owner/repo#号>`，不通过就先补 issue。PR 正文写一行 `任务 issue：<owner>/<repo>#<号>`（审查机和 QA 读这一行）；目标仓允许随合并自动关闭的再写 `Closes <owner>/<repo>#<号>`，Mivo 也写（关闭方式见第 7 条）。一个 PR 不跨多个子 issue；要做的超出子 issue 范围时，先改 issue 或另开子 issue。正文按 `templates/pr-body.md`（task-pr/v1）写，按人读的顺序排：改了什么（一句话结论和用户能看到的变化）、界面证据（三档见 `rules-lib/pr-discipline.md`）、验收对照（每条 SC 一行，写状态和证据）、未执行的验证、风险与回滚（含已知缺口）、范围对照、定下的决定；填好的例子在 `templates/examples/`。先跑 `bash ~/AI-Agent/Claude/capabilities/source/scripts/make-pr-body.sh <owner/repo#号>` 生成骨架再补内容；开 PR 前跑 `check-pr-body.sh --stage open <正文文件> <owner/repo#号>`，转 Ready 前跑 `--stage ready <owner/repo#PR号> <owner/repo#号>`；不通过就不开、不转。目标仓有自己 PR 模板的（如 Mivo）用目标仓模板，只在开头写 issue 两行、在验证那一节下加 `### 验收对照` 表（`make-pr-body.sh <owner/repo#号> --repo-template <模板文件>`）。**Mivo PR 正文开头还要一行 `合并顺序：`（2026-11-08 用户定，PraiseZhu/praise-merge#38）**：没有依赖写 `合并顺序：无`，要等别的 PR 先合写 `合并顺序：等 #PR号 合入后`（写 PR 号不是 issue 号，跨仓写 `owner/repo#号`）。合并伙伴按这一行自动排队合本人 PR，不用再说「合并」；`make-pr-body.sh` 会带出占位，`check-pr-body.sh` 缺行或写不对就不通过。依赖变了就改正文。
 4. **子 issue 写清。** 按 `templates/task-issue-child.md`（task-issue/v1）写：目标、范围（可改的文件或模块）、不做、依赖（前置依赖与所属并行组）、验收标准五段必需（`check-pr-issue.sh` 校验这五个二级标题）；原因（含现场证据）、界面与交互预期、参考、待定问题四段补充。验收标准每条可验证并写到能判对错，写明怎么验证、验证到哪一层。待定问题开工后一次问一个，定了写回 issue。涉及界面的子 issue，在「界面与交互预期」写档位、形态清单、流程清单（见 `rules-lib/pr-discipline.md`「PR 按三档附界面证据」）。审查机与自动化 QA 以子 issue 为任务目标和验收依据。
-   - **界面稿与确认（2026-12-15 用户定，PraiseZhu/project-skills#227）。** issue 阶段照搬 PR 阶段的界面证据规矩，档位取「界面与交互预期」第一行：
+   - **界面稿与确认（2026-12-15 用户定，原技能仓 #227）。** issue 阶段照搬 PR 阶段的界面证据规矩，档位取「界面与交互预期」第一行：
      - 按档位出稿：不涉及档不出稿，「界面稿」段可以不写或只写「不涉及」；样式档出一页静态 HTML；交互档出可交互 demo（做法同 `qa-hifi-demo`）。两种都用演示站的 `pr-demos.mjs add --issue <owner/repo#号> --demo <目录> --task "<任务名>" --tier style|interaction --note "<这版改了什么>"` 存进 issue 稿位置（`--demo` 每次必给，`--task` 第二版起可省），地址是 `https://pr-demos.workers.xd-sites.com/#/<owner>/<repo>/issue-<号>/v<N>`。
      - 截图不进演示站：演示站只放带 `index.html` 的稿子；截图只贴在 issue 或 PR 正文里。
      - 每次新一版：改稿就存成 v<N+1>，不覆盖旧版。issue 正文「界面稿」段（放在「界面与交互预期」后面，格式见子 issue 模板）只放当前版本链接、1–5 条请确认要点和历史版本，不贴整页内容；当前版本变了，旧的确认不再算数。
@@ -20,7 +20,7 @@
 8. **与其他流程衔接。** 批准执行见 `approve-exec` 技能；目标仓自有 PR 门禁照常执行。
 9. **建、改 issue 不需要再问用户**（2026-10-26 用户定：issue 是给验收方验收、审查机审核用的），自己的仓、组织仓和别人的仓都一样；skill 里「先问」或「不替用户补 issue」的写法以本条为准。
 10. **任务看板。** 改看板同步或处理看板字段前读下方「第 10 条」。
-12. **验收项由验收方打勾（2026-12-04 用户定）。** 子 issue 的验收项由 lead 合并后勾掉自己验证过的项；总 issue 的验收项由 BUILD 验收时勾。真机层（cindy-mac、cindy-windows、cindy-linux）有自动化运行证据的（同步管家报告、送测脚本的退出码与日志、local-review 里的 e2e 证据等），验收方按证据判并勾选，不标「人工手测」，不再找用户确认；BUILD 验收时在这一项的结果行写 `"evidence_kind": "auto"` 和非空的 `"evidence_source"`（证据来源原文）（2026-12-10 用户定，PraiseZhu/project-skills#138）。只有判据要人看画面的真机项（SC 写了「证据：看画面」，或没写标记、按 `global-rules/testing-standard.md` 第二节判据属于看画面）和 `paid` 层才留给用户确认。其余没验到的黑盒层（cindy-mac、cindy-windows、cindy-linux、paid、github-live）在行尾标「人工手测」，不留空白。写总 issue 和子 issue 时，真机层的 SC 在验证层后写明「证据：自动（<来源>）」或「证据：看画面」。执行会话不手工勾验收项。
+12. **验收项由验收方打勾（2026-12-04 用户定）。** 子 issue 的验收项由 lead 合并后勾掉自己验证过的项；总 issue 的验收项由 BUILD 验收时勾。真机层（cindy-mac、cindy-windows、cindy-linux）有自动化运行证据的（同步管家报告、送测脚本的退出码与日志、local-review 里的 e2e 证据等），验收方按证据判并勾选，不标「人工手测」，不再找用户确认；BUILD 验收时在这一项的结果行写 `"evidence_kind": "auto"` 和非空的 `"evidence_source"`（证据来源原文）（2026-12-10 用户定，原技能仓 #138）。只有判据要人看画面的真机项（SC 写了「证据：看画面」，或没写标记、按 `global-rules/testing-standard.md` 第二节判据属于看画面）和 `paid` 层才留给用户确认。其余没验到的黑盒层（cindy-mac、cindy-windows、cindy-linux、paid、github-live）在行尾标「人工手测」，不留空白。写总 issue 和子 issue 时，真机层的 SC 在验证层后写明「证据：自动（<来源>）」或「证据：看画面」。执行会话不手工勾验收项。
 13. **上线后才能验的项，开工前写明。** 写进总 issue「上线后验证」一节：谁验、怎么验、什么时候验（需要时设定时任务）。
 14. **PR 没合就关了，要判断错在 PR 还是 issue（2026-10-26 用户定）。** 谁关的 PR 谁当场归入四类之一：换 PR 重做、PR 做错了、issue 本身错了、不做了/说不清（最后一类问用户）。处理方式见下方「第 14 条」。
 
@@ -32,9 +32,9 @@
 
 ## 第 10 条 · 任务看板
 
-看板同步与看板派单的脚本行为、各栏来源、阀门起步值与消息格式，以 `PraiseZhu/project-skills` 的 `skills/build-accept/README.md`「看板同步」「看板派单」两节为准。
+看板同步与看板派单的脚本行为、各栏来源、阀门起步值与消息格式，以本仓（`PraiseZhu/ai-workspace`）的 `skills/build-accept/README.md`「看板同步」「看板派单」两节为准。
 
-- **常设授权：** 用户 2026-12-11 定，2026-12-15 追加「P3 以后也自动开工」（PraiseZhu/project-skills#143、#241「决策」），BUILD 照 `skills/build-accept/SKILL.md`「看板派单来的批准执行」一节处理。看板上用户本人建的、开着的、P0–P3（P3 排在 P0–P2 之后）、没挂 hold、没指派给别人的总 issue 和独立 issue，BUILD 不再逐个问用户，直接按批准执行开工，推进到总 issue 验收通过；只限 PraiseZhu 和 xindong 名下的仓，不含 Mivo 旧仓和 makecindy/cindy。合并、部署照现有规则；跳过门禁、admin 合并、改 CI 仍要用户当次点名。原话（逐字，与 `skills/build-accept/SKILL.md`、`dispatch.mjs` 一致）：
+- **常设授权：** 用户 2026-12-11 定，2026-12-15 追加「P3 以后也自动开工」（原技能仓 #143、#241「决策」），BUILD 照 `skills/build-accept/SKILL.md`「看板派单来的批准执行」一节处理。看板上用户本人建的、开着的、P0–P3（P3 排在 P0–P2 之后）、没挂 hold、没指派给别人的总 issue 和独立 issue，BUILD 不再逐个问用户，直接按批准执行开工，推进到总 issue 验收通过；只限 PraiseZhu 和 xindong 名下的仓，不含 Mivo 旧仓和 makecindy/cindy。合并、部署照现有规则；跳过门禁、admin 合并、改 CI 仍要用户当次点名。原话（逐字，与 `skills/build-accept/SKILL.md`、`dispatch.mjs` 一致）：
 
   > 看板上我本人建的、开着的、优先级 P0–P2、没挂 hold、没指派给别人的总 issue 和独立 issue，BUILD 不用再逐个问我，直接按批准执行开工，推进到总 issue 验收通过。同时推进几个不设上限，由阀门按机器、模型额度、合并口、代码重叠和验收排队的实际情况决定开不开新的。只限 PraiseZhu 和 xindong 名下的仓，不含 Mivo 旧仓和 makecindy/cindy。合并、部署照现有规则；跳过门禁、admin 合并、改 CI 仍要我当次点名。（2026-12-15 用户追加：P3 以后也自动开工）
 

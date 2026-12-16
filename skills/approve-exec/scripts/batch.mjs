@@ -128,7 +128,7 @@ export function selectDispatchRoute(kind = null, config, leadDevice) {
 }
 
 /**
- * brief 选执行电脑（PraiseZhu/project-skills#148）：
+ * brief 选执行电脑（原技能仓 #148）：
  * - 配了 executionDevice 时直接用它，不查机器余量；
  * - 未配时调用 valves.mjs 机器余量函数选 M3 MAX 或 M4 PRO；
  * - 两台都不满足时返回 { wait: true, reason }（不给 device）；

@@ -8,20 +8,36 @@
   "hot_files": [
     {
       "path": "sync/model-groups.routes.json",
-      "why": "跨设备智能路由唯一定义，多条路由改动会同时修改它（.github/workflows/personal-ci.yml:64-68）"
+      "why": "跨设备智能路由唯一定义，多条路由改动会同时修改它（.github/workflows/personal-ci.yml:86-90）"
+    },
+    {
+      "path": "skills/approve-exec/scripts/run-tests.mjs",
+      "why": "新增或删除 approve-exec 测试文件都必须同步更新 TEST_FILES 枚举（.github/workflows/personal-ci.yml:116-117；技能自 PraiseZhu/ai-workspace#240 并入本仓）"
+    },
+    {
+      "path": "skills/approve-exec/SKILL.md",
+      "why": "批准执行协议核心文档，多个改进 PR 常同时修改（skills/approve-exec/evolution/ledger.json；技能自 PraiseZhu/ai-workspace#240 并入本仓）"
     }
   ],
   "guards": [
     {
       "name": "敏感路径检查",
-      "rule": "CI_BACKUP=1 下执行 .github/ci/check-change-paths.py 拦截凭证文件（.github/workflows/personal-ci.yml:41,47-49）"
+      "rule": "CI_BACKUP=0 下执行 .github/ci/check-change-paths.py 拦截凭证文件，并用 gitleaks 只扫本次改动（.github/workflows/personal-ci.yml:41,47-65）"
     },
     {
       "name": "权威配置校验",
-      "rule": "python3 .github/ci/check-content.py backup 校验配置与同步测试（.github/workflows/personal-ci.yml:61-63）"
+      "rule": "python3 .github/ci/check-content.py backup 校验配置与同步测试（.github/workflows/personal-ci.yml:83-85）"
+    },
+    {
+      "name": "approve-exec 测试枚举",
+      "rule": "skills/approve-exec/tests/ 顶层 *.test.mjs 必须与 scripts/run-tests.mjs 的 TEST_FILES 一致（.github/workflows/personal-ci.yml:116-117）"
+    },
+    {
+      "name": "禁止软链与子模块",
+      "rule": "已跟踪文件里不许有 symlink/gitlink，每个技能目录要有非空 SKILL.md（.github/workflows/personal-ci.yml:91-106）"
     }
   ],
-  "targeted_test": "for f in {files}; do case \"$f\" in *.py) python3 -B \"$f\" || exit 1 ;; *) node --test \"$f\" || exit 1 ;; esac; done",
+  "targeted_test": "for f in {files}; do case \"$f\" in *.py) python3 -B \"$f\" || exit 1 ;; *) node --test --test-force-exit \"$f\" || exit 1 ;; esac; done",
   "verify": [
     {
       "name": "workflow 校验",
@@ -30,28 +46,51 @@
       "source": ".github/workflows/personal-ci.yml:33-35"
     },
     {
-      "name": "敏感路径检查",
+      "name": "敏感路径与密钥扫描",
       "command": "python3 .github/ci/check-change-paths.py",
       "ci_check": "credential-scan",
-      "source": ".github/workflows/personal-ci.yml:47-49"
+      "source": ".github/workflows/personal-ci.yml:47-65"
     },
     {
       "name": "权威配置与同步单测",
       "command": "python3 .github/ci/check-content.py backup",
       "ci_check": "project-checks",
-      "source": ".github/workflows/personal-ci.yml:61-63"
+      "source": ".github/workflows/personal-ci.yml:83-85"
     },
     {
       "name": "智能路由定义与合并测试",
       "command": "node --check sync/apply-model-groups.mjs && node --test sync/apply-model-groups.test.mjs",
       "ci_check": "project-checks",
-      "source": ".github/workflows/personal-ci.yml:64-68"
+      "source": ".github/workflows/personal-ci.yml:86-90"
+    },
+    {
+      "name": "技能结构与链接检查",
+      "command": "python3 .github/ci/check-content.py docs && python3 .github/ci/check-skills.py . --only skills codex-skills README.md CLAUDE.md VERSIONING.md",
+      "ci_check": "project-checks",
+      "source": ".github/workflows/personal-ci.yml:91-110"
+    },
+    {
+      "name": "全仓技能测试与枚举检查",
+      "command": "python3 .github/ci/run-skill-tests.py && node skills/approve-exec/scripts/run-tests.mjs",
+      "ci_check": "project-checks",
+      "source": ".github/workflows/personal-ci.yml:111-117"
+    },
+    {
+      "name": "扫地僧测试",
+      "command": "cd tools/lethe && npm ci --no-audit --no-fund && npm test",
+      "ci_check": "lethe-checks",
+      "source": ".github/workflows/personal-ci.yml:119-138"
     }
   ],
   "review_rules": [
+    "CLAUDE.md",
     "README.md"
   ],
   "pitfalls": [
-    "5 台个人工作设备的权威配置总仓，改动智能路由须保证 sync/apply-model-groups.test.mjs 通过（README.md；.github/workflows/personal-ci.yml:64-68）"
+    "5 台个人工作设备的权威配置总仓，改动智能路由须保证 sync/apply-model-groups.test.mjs 通过（README.md；.github/workflows/personal-ci.yml:86-90）",
+    "skills/ 是各机 ~/.claude/skills 逐个技能链接的来源，主检出就是 live，改动须在工作树内进行，不直接改主检出（CLAUDE.md；PraiseZhu/ai-workspace#242）",
+    "已知失败测试列在 .github/ci/test-quarantine.txt，不为让 PR 变绿新增条目（.github/ci/run-skill-tests.py）",
+    "本仓公开，推上去即公开：真实设备编号、内网地址、会话编号、同事账号、工作邮箱、飞书编号、内部域名和密钥键名不进仓，运行时读本机配置 ~/.config/ai-workspace/local-values.json（PraiseZhu/ai-workspace#240）",
+    "检查脚本里子进程、解析、读文件任一步出错都判不通过，不从包装层的退出码推断结果（原技能仓 #120：PR #115 修复轮把读不到的退出码当成 0）"
   ]
 }

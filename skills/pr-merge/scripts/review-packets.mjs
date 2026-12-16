@@ -87,26 +87,19 @@ const RUN_RULE = '每条测试和脚本命令都加 timeout 300；超时就停�
 const SKILL_RULE = '开工先读 ~/AI-Agent/Claude/capabilities/source/skills/claude-active/review-pr/SKILL.md，按它的审查流程和分级审当前 head；只审查、只把结论回给 lead：不发评论、不 Approve、不合并、不代修、不 resolve 讨论（这个 skill 默认审过就合并，这里必须关掉）。'
 const DONT_RULE = '不在主检出跑 git clean / reset --hard / stash / checkout -- .，不切主检出分支；不删未入库文件；只写自己建的工作树和仓内 _tmp/；kill 只针对自己启动的进程；不改代码、不推送、不在 GitHub 发评论或 review、不改 PR 状态。最后确认自己建的工作树已移除、主检出干净。'
 
+// Skills live in PraiseZhu/ai-workspace since PraiseZhu/ai-workspace#242: every workbench PR runs its own graybox.
 const WORKBENCH_KINDS = {
   'praisezhu/ai-workspace': 'ai-workspace',
-  'praisezhu/project-skills': 'project-skills',
 }
-const CLAUDEHOME_GRAYBOX_SCRIPT = '$HOME/AI-Agent/Claude/projects/Project ClaudeHome/scripts/e2e/workbench-graybox.mjs'
 
 function workbenchGrayboxStep(repo, number, base) {
   const kind = WORKBENCH_KINDS[String(repo).toLowerCase()]
   if (!kind) return null
   const prWorktree = `.worktrees/test/e2e-${number}`
   const baseFlag = base && base !== 'main' ? ` --base "origin/${base}"` : ''
-  if (kind === 'ai-workspace') {
-    return {
-      cmd: `(cd ${prWorktree} && timeout 300 node scripts/e2e/workbench-graybox.mjs --repo-dir . --kind ai-workspace${baseFlag} --json)`,
-      note: `在 PR 工作树（${prWorktree}）内跑 PR 自己的灰盒脚本`,
-    }
-  }
   return {
-    cmd: `timeout 300 node "${CLAUDEHOME_GRAYBOX_SCRIPT}" --kind project-skills --repo-dir "${prWorktree}"${baseFlag} --json`,
-    note: '跑本机 Project ClaudeHome main 上的灰盒脚本',
+    cmd: `(cd ${prWorktree} && timeout 300 node scripts/e2e/workbench-graybox.mjs --repo-dir . --kind ${kind}${baseFlag} --json)`,
+    note: `在 PR 工作树（${prWorktree}）内跑 PR 自己的灰盒脚本`,
   }
 }
 

@@ -21,7 +21,10 @@
  *     every step +25s; see SLOW_LINK_CONNECT_TIMEOUT_S) (`stdio: ['ignore', 'pipe', 'pipe']`)
  *   - Windows PC uses standalone tar + script via `scp` (`praise-playstation`) + `ssh praise-win-bash` (zero binary stdin piping)
  *   - Clean `main`/`master` Git repos fast-forwarded (`git pull --ff-only`); dirty/branch repos untouched & preserved
- *   - Private GitHub repos (`Project Skills`, `Project ClaudeHome`) pushed to Windows via incremental `git bundle`
+ *   - GitHub repos (`Project ClaudeHome`, `Review-pr`, ...) pushed to Windows via incremental `git bundle`;
+ *     a public repo missing on Windows is cloned straight from GitHub instead of shipping a whole-repo bundle
+ *   - This machine's local values (`~/.config/ai-workspace/local-values.json`, real ids that never enter a repo)
+ *     merged into every personal device's copy: keys are only added, existing non-empty values are never replaced
  *   - Non-Git workspace docs + 4-Mac `Obsidian` synced via 3-phase `Collect -> Reconcile -> Distribute`
  *     with SHA-256 deduplication, 180-day tombstones, lossless conflict archiving, and mass-delete safety gate.
  */
@@ -150,17 +153,14 @@ export const MODEL_GROUPS_ONLY_DEVICES = [
 // whole round as needs-attention. Remove the id here as soon as the replacement host is wired in.
 export const DEFERRED_MODEL_GROUPS_DEVICES = new Set(['cindy-cloud']);
 
-const GATEWAY_REPOS = [
-  { slug: 'project-skills', dirName: 'Project Skills' },
-  { slug: 'ai-workspace', dirName: 'Project ClaudeHome' },
+// Skills live in this repo since PraiseZhu/ai-workspace#242; review-pr is installed from the Review-PR clone.
+// `optional` repos never block the gateway harness apply: when one cannot be synced the gateway keeps what it has.
+export const GATEWAY_REPOS = [
+  { slug: 'ai-workspace', relPath: 'Claude/projects/Project ClaudeHome' },
+  { slug: 'Review-PR', relPath: 'Claude/capabilities/source/Review-pr', optional: true },
 ];
 
 export const WINDOWS_BUNDLE_REPOS = [
-  {
-    key: 'project-skills',
-    relPath: 'Claude/projects/Project Skills',
-    repoSlug: 'project-skills',
-  },
   {
     key: 'ai-workspace',
     relPath: 'Claude/projects/Project ClaudeHome',
@@ -177,6 +177,13 @@ export const WINDOWS_BUNDLE_REPOS = [
     relPath: 'Claude/projects/Project Cindy-Mivo-Plugin',
     repoSlug: 'cindy-mivo-plugin',
     owner: 'xindong',
+  },
+  {
+    // review-pr skill source (PraiseZhu/ai-workspace#242). Public, so a missing clone comes straight from GitHub.
+    key: 'review-pr',
+    relPath: 'Claude/capabilities/source/Review-pr',
+    repoSlug: 'Review-PR',
+    publicClone: true,
   },
 ];
 
@@ -303,7 +310,45 @@ export function harnessReportEntry(summary = {}) {
     agentsSkillLinks: summary.agentsSkillLinks,
     modelGroups: summary.modelGroups,
     ghBodyGuard: summary.ghBodyGuard,
+    ...(summary.skills ? { skills: skillsReportEntry(summary.skills) } : {}),
   };
+}
+
+// 技能装在哪（PraiseZhu/ai-workspace#242）：只留判断切换是否成功要看的字段。
+export function skillsReportEntry(skills = {}) {
+  return {
+    mode: skills.mode,
+    activeTarget: skills.activeTarget,
+    reviewPr: skills.reviewPr ? { action: skills.reviewPr.action, target: skills.reviewPr.target } : null,
+    carried: skills.carried || [],
+    migrated: skills.migrated
+      ? { copied: (skills.migrated.copied || []).length, kept: (skills.migrated.kept || []).length }
+      : null,
+    errors: skills.errors || [],
+    needsRestore: (skills.needsRestore || []).map(({ linkPath, backupPath, error }) => ({ linkPath, backupPath, error })),
+  };
+}
+
+/**
+ * Alerts for a device's skills install. A link left missing (moving the old one back failed) gets its own alert that
+ * leads with what to do and keeps both paths whole; every other error means nothing was switched ("kept as is").
+ */
+export function skillsAlerts(devId, skills) {
+  if (!skills) return [];
+  const alerts = [];
+  const restore = skills.needsRestore || [];
+  for (const r of restore) {
+    alerts.push(`${devId} 技能链接缺失，需要手动恢复：把备份 ${r.backupPath} 改名回 ${r.linkPath}`);
+  }
+  const restoreErrors = new Set(restore.map((r) => r.error));
+  const kept = (skills.errors || []).filter((e) => !restoreErrors.has(e));
+  if (kept.length) alerts.push(`${devId} 技能安装保留了原样：${kept.join('；').slice(0, 200)}`);
+  if (skills.reviewPr?.action === 'kept-existing') {
+    alerts.push(`${devId} 读不到 Review-PR 克隆，review-pr 保留该机现有安装`);
+  } else if (skills.reviewPr?.action === 'missing') {
+    alerts.push(`${devId} 读不到 Review-PR 克隆，该机也没有现成的 review-pr`);
+  }
+  return alerts;
 }
 
 const WORKSPACE_ROOT_CHECK = 'sync/check-workspace-roots.mjs';
@@ -1721,7 +1766,7 @@ async function pushDeltaToDeviceAsync(
 
 // ── Git Repositories Alignment & Harness Wiring ─────────────────────────────
 
-const MAC_GIT_SCAN_SCRIPT = `
+export const MAC_GIT_SCAN_SCRIPT = `
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
@@ -1733,6 +1778,24 @@ const roots = [
   path.join(ai, 'Claude/capabilities/source/tools'),
 ];
 const direct = [path.join(ai, 'Claude/capabilities/source/Review-pr')];
+// review-pr is installed from this clone (PraiseZhu/ai-workspace#242): a Mac without it gets a fresh public clone.
+const ensureClones = [{ dir: direct[0], url: 'https://github.com/PraiseZhu/Review-PR.git' }];
+const apply = process.env.FLEET_GIT_APPLY === '1';
+const out = { ffUpdated: [], cleanUpToDate: 0, dirtySkipped: [], branchSkipped: [], errors: [], cloned: [] };
+for (const c of ensureClones) {
+  if (fs.existsSync(c.dir)) continue;
+  if (!apply) {
+    out.cloned.push({ name: path.basename(c.dir), action: 'would-clone' });
+    continue;
+  }
+  fs.mkdirSync(path.dirname(c.dir), { recursive: true });
+  const cl = spawnSync('git', ['clone', '-q', '-b', 'main', c.url, c.dir], { encoding: 'utf8', timeout: 180000, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (cl.status === 0) out.cloned.push({ name: path.basename(c.dir), action: 'cloned' });
+  else {
+    fs.rmSync(c.dir, { recursive: true, force: true });
+    out.errors.push({ name: path.basename(c.dir), reason: 'clone-failed' });
+  }
+}
 const repos = [];
 for (const r of roots) {
   if (!fs.existsSync(r)) continue;
@@ -1744,9 +1807,6 @@ for (const r of roots) {
   }
 }
 for (const d of direct) if (fs.existsSync(path.join(d, '.git'))) repos.push(d);
-
-const apply = process.env.FLEET_GIT_APPLY === '1';
-const out = { ffUpdated: [], cleanUpToDate: 0, dirtySkipped: [], branchSkipped: [], errors: [] };
 
 for (const repo of repos) {
   const name = path.basename(repo);
@@ -1786,6 +1846,25 @@ for (const repo of repos) {
 process.stdout.write(JSON.stringify(out));
 `.trim();
 
+export const WINDOWS_CLONE_TARGET_EXISTS = '__FLEET_CLONE_TARGET_EXISTS__';
+
+/**
+ * Fresh clone of a public repo on Windows (Git Bash), printing the new HEAD. Never deletes anything it did not make:
+ * an existing target (e.g. a non-git copy) is reported and left alone, and the clone goes to a sibling temp dir that
+ * is moved into place only once it is complete; a failed clone removes only that temp dir.
+ */
+export function buildWindowsPublicCloneCommand(winBashRepoDir, repo) {
+  const dir = shQuote(winBashRepoDir);
+  return [
+    `if [ -e ${dir} ] || [ -L ${dir} ]; then echo ${WINDOWS_CLONE_TARGET_EXISTS}; exit 3; fi`,
+    `mkdir -p "$(dirname ${dir})" || exit 1`,
+    `tmp=${dir}.clone-$$`,
+    `git clone -q -b main ${shQuote(windowsBundleOriginUrl(repo))} "$tmp" || { rm -rf "$tmp"; exit 1; }`,
+    `mv "$tmp" ${dir} || { rm -rf "$tmp"; exit 1; }`,
+    `git -C ${dir} rev-parse HEAD`,
+  ].join('\n');
+}
+
 async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDir, repo, scratchDir, dryRun) {
   const { repoSlug } = repo;
   if (!existsSync(join(localRepoDir, '.git'))) return { action: 'missing-local' };
@@ -1798,6 +1877,14 @@ async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDi
   const winHead = winProbe.stdout.trim();
   if (winHead === localHead) return { action: 'uptodate', head: localHead };
   if (dryRun) return { action: 'would-bundle-sync', from: winHead, to: localHead };
+  if (winHead === 'MISSING' && repo.publicClone) {
+    const cloned = await winDev.ssh(buildWindowsPublicCloneCommand(winBashRepoDir, repo), { timeout: 180_000 });
+    if (cloned.ok) return { action: 'cloned-from-github', head: cloned.stdout.trim().split(/\r?\n/).pop() };
+    if (cloned.stdout?.includes(WINDOWS_CLONE_TARGET_EXISTS)) {
+      return { action: 'clone-failed', error: `${winBashRepoDir} 已存在但不是 git 仓，没有克隆也没有删除，请人工处理` };
+    }
+    // Fall through to the bundle path; the clone command only ever removes its own temp dir.
+  }
 
   const bundleLocal = join(scratchDir, `${repoSlug}.bundle`);
   const winHeadIsAncestor =
@@ -1829,11 +1916,278 @@ async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDi
   return { action: 'bundle-synced', head: localHead };
 }
 
-async function runHarnessApplyOnDeviceAsync(dev, selfId, dryRun) {
-  const flag = `${dryRun ? ' --dry-run' : ''} --device ${dev.id}`;
+export const SKILLS_SOURCES = ['repo', 'legacy'];
+
+// ── Local values (PraiseZhu/ai-workspace#242) ────────────────────────────────
+// Real ids that public code reads at run time (device ids, hosts, accounts) never enter a repo. The master copy lives
+// on LOCAL_VALUES_MASTER_DEVICE; every round merges it into each personal device's own copy. Keys are only added:
+// an existing non-empty value is never replaced and keys the master lacks are never removed. A missing master writes
+// nothing. Reports carry key names only, never values.
+
+export const LOCAL_VALUES_MASTER_DEVICE = 'm4-pro';
+export const LOCAL_VALUES_REL = ['.config', 'ai-workspace', 'local-values.json'];
+
+export function localValuesMasterPath(env = process.env, home = homedir()) {
+  return env.AI_WORKSPACE_LOCAL_VALUES || join(home, ...LOCAL_VALUES_REL);
+}
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+// Placeholders as written in public files, e.g. <device-id:m3max>; they must never reach a device's real config.
+const LOCAL_VALUE_PLACEHOLDER_RE = /^<[a-z][a-z0-9-]*:[^<>]*>$/i;
+
+export function isUsableLocalValue(v) {
+  if (v === null || v === undefined) return false;
+  if (typeof v === 'string') return v.trim() !== '' && !LOCAL_VALUE_PLACEHOLDER_RE.test(v.trim());
+  if (Array.isArray(v)) return v.length > 0 && v.every(isUsableLocalValue);
+  if (isPlainObject(v)) return Object.keys(v).length > 0;
+  return true;
+}
+
+/** Drop empty or placeholder leaves from the master; returns the cleaned copy and the dropped key paths. */
+export function sanitizeLocalValues(values, prefix = '') {
+  const clean = {};
+  const dropped = [];
+  for (const [k, v] of Object.entries(values || {})) {
+    const keyPath = prefix ? `${prefix}.${k}` : k;
+    if (isPlainObject(v)) {
+      const sub = sanitizeLocalValues(v, keyPath);
+      dropped.push(...sub.dropped);
+      if (Object.keys(sub.clean).length > 0) clean[k] = sub.clean;
+      else if (!sub.dropped.length) dropped.push(keyPath);
+    } else if (isUsableLocalValue(v)) clean[k] = v;
+    else dropped.push(keyPath);
+  }
+  return { clean, dropped };
+}
+
+/**
+ * Merge `master` into `existing` without losing anything: missing or empty leaves are filled, everything else stays.
+ * Returns key paths only: `added` (filled from the master), `kept` (existing value differs, left as is) and `extra`
+ * (present on the device, absent from the master, so the master is not yet a superset).
+ * Self-contained: its source is shipped to the devices (buildLocalValuesApplySource).
+ */
+export function mergeLocalValues(existing, master, prefix = '') {
+  const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const isEmpty = (v) =>
+    v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0) || (isObj(v) && Object.keys(v).length === 0);
+  const merged = isObj(existing) ? { ...existing } : {};
+  const out = { merged, added: [], kept: [], extra: [] };
+  for (const [k, mv] of Object.entries(master || {})) {
+    const keyPath = prefix ? `${prefix}.${k}` : k;
+    const ev = merged[k];
+    if (isObj(mv) && isObj(ev)) {
+      const sub = mergeLocalValues(ev, mv, keyPath);
+      merged[k] = sub.merged;
+      out.added.push(...sub.added);
+      out.kept.push(...sub.kept);
+      out.extra.push(...sub.extra);
+    } else if (isEmpty(ev)) {
+      merged[k] = mv;
+      out.added.push(keyPath);
+    } else if (JSON.stringify(ev) !== JSON.stringify(mv)) {
+      out.kept.push(keyPath);
+    }
+  }
+  for (const k of Object.keys(merged)) {
+    if (!(k in (master || {}))) out.extra.push(prefix ? `${prefix}.${k}` : k);
+  }
+  return out;
+}
+
+/** Read the master; never throws, never returns values in `error`. */
+export function readLocalValuesMaster(filePath) {
+  if (!existsSync(filePath)) return { ok: false, error: 'missing' };
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+  } catch {
+    return { ok: false, error: 'unreadable' };
+  }
+  if (!isPlainObject(parsed)) return { ok: false, error: 'not-an-object' };
+  const { clean, dropped } = sanitizeLocalValues(parsed);
+  if (Object.keys(clean).length === 0) return { ok: false, error: 'empty', dropped };
+  return { ok: true, values: clean, dropped };
+}
+
+/**
+ * Node source run on a device as `node <script.cjs> <incoming.json> <apply|dry>`: merges the uploaded master into
+ * ~/.config/ai-workspace/local-values.json (or $AI_WORKSPACE_LOCAL_VALUES), writes 0600 via temp file + rename
+ * (a failed write or rename removes the temp file and exits 1), always deletes the upload, and prints one JSON line
+ * with key names only.
+ */
+export function buildLocalValuesApplySource() {
+  return `
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+${mergeLocalValues.toString()}
+const args = process.argv.slice(2).filter((a) => a !== '-');
+const [incoming, mode] = args;
+const target = process.env.AI_WORKSPACE_LOCAL_VALUES || path.join(os.homedir(), '.config', 'ai-workspace', 'local-values.json');
+const say = (o) => process.stdout.write(JSON.stringify(o));
+let master;
+try {
+  master = JSON.parse(fs.readFileSync(incoming, 'utf8'));
+} catch (e) {
+  say({ action: 'error', error: 'upload unreadable' });
+  process.exit(0);
+} finally {
+  try { fs.rmSync(incoming, { force: true }); } catch {}
+}
+let existing = {};
+let existed = false;
+if (fs.existsSync(target)) {
+  existed = true;
+  try {
+    existing = JSON.parse(fs.readFileSync(target, 'utf8'));
+    if (existing === null || typeof existing !== 'object' || Array.isArray(existing)) throw new Error('shape');
+  } catch {
+    say({ action: 'error', error: 'existing file unreadable; left untouched' });
+    process.exit(0);
+  }
+}
+const r = mergeLocalValues(existing, master);
+let modeFixed = false;
+if (r.added.length === 0) {
+  if (existed && mode === 'apply' && process.platform !== 'win32' && (fs.statSync(target).mode & 0o777) !== 0o600) {
+    fs.chmodSync(target, 0o600);
+    modeFixed = true;
+  }
+  say({ action: 'unchanged', added: [], kept: r.kept, extra: r.extra, modeFixed });
+  process.exit(0);
+}
+if (mode !== 'apply') {
+  say({ action: 'would-write', added: r.added, kept: r.kept, extra: r.extra });
+  process.exit(0);
+}
+const tmp = target + '.tmp-' + process.pid;
+try {
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(tmp, JSON.stringify(r.merged, null, 2) + '\\n', { mode: 0o600 });
+  if (process.platform !== 'win32') fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, target);
+} catch (e) {
+  // The temp file holds every real value: never leave it behind.
+  try { fs.rmSync(tmp, { force: true }); } catch {}
+  process.stderr.write('local values not written: ' + (e && e.code ? e.code : 'error') + '\\n');
+  process.exit(1);
+}
+if (process.platform !== 'win32') fs.chmodSync(target, 0o600);
+say({ action: 'written', added: r.added, kept: r.kept, extra: r.extra });
+`.trim();
+}
+
+/**
+ * Run the merge on one device. Both the master copy and the apply script are uploaded as files (the same way the
+ * Windows manifest scan ships its script), and the remote command removes both on exit whatever happens; when ssh
+ * itself fails, one more best-effort ssh removes them. Exit codes and stderr reach the report instead of being lost.
+ */
+export async function distributeLocalValuesToDeviceAsync(dev, masterFile, dryRun) {
+  const tag = `${process.pid}-${randomUUID().slice(0, 8)}`;
+  const name = `local-values-incoming-${tag}.json`;
+  const scriptName = `local-values-apply-${tag}.cjs`;
+  const [scpDir, shellDir] = dev.os === 'win32' ? [dev.winTmpScpDir, dev.winTmpBashDir] : ['/tmp', '/tmp'];
+  const remoteJson = `${shellDir}/${name}`;
+  const remoteScript = `${shellDir}/${scriptName}`;
+  const cleanup = `rm -f ${shQuote(remoteJson)} ${shQuote(remoteScript)}`;
+  const localScript = join(dirname(masterFile), scriptName);
+  writeFileSync(localScript, buildLocalValuesApplySource());
+  try {
+    if (dev.os === 'win32') {
+      const mk = await dev.ssh(`mkdir -p "${dev.winTmpBashDir}"`, { timeout: 15_000 });
+      if (!mk.ok) return { action: 'error', error: describeScanFailure(mk) };
+    }
+    const up = await dev.upload(masterFile, `${scpDir}/${name}`, { timeout: 60_000 });
+    const upScript = up.ok ? await dev.upload(localScript, `${scpDir}/${scriptName}`, { timeout: 60_000 }) : up;
+    if (!up.ok || !upScript.ok) {
+      await dev.ssh(cleanup, { timeout: 15_000 }).catch(() => {});
+      return { action: 'error', error: `upload failed: ${describeScanFailure(up.ok ? upScript : up)}` };
+    }
+    const r = await dev.ssh(
+      [
+        'set -eo pipefail',
+        `trap ${shQuote(cleanup)} EXIT`,
+        `node ${shQuote(remoteScript)} ${shQuote(remoteJson)} ${dryRun ? 'dry' : 'apply'}`,
+      ].join('\n'),
+      { timeout: 30_000 },
+    );
+    if (!r.ok) {
+      await dev.ssh(cleanup, { timeout: 15_000 }).catch(() => {});
+      return { action: 'error', error: describeScanFailure(r) };
+    }
+    try {
+      return JSON.parse(r.stdout.trim().split(/\r?\n/).pop());
+    } catch {
+      return { action: 'error', error: 'output is not JSON' };
+    }
+  } finally {
+    rmSync(localScript, { force: true });
+  }
+}
+
+/**
+ * Distribute the master to every online personal device other than the master's own. Only runs on the master
+ * device; a missing or unusable master writes nothing and raises one alert.
+ */
+export async function distributeLocalValuesAsync({
+  onlineDevs,
+  selfId,
+  masterPath,
+  scratchDir,
+  dryRun = false,
+  distribute = distributeLocalValuesToDeviceAsync,
+}) {
+  const alerts = [];
+  const notices = [];
+  // Only the master device distributes (a run elsewhere would spread a partial copy), and only when there is a target.
+  if (selfId !== LOCAL_VALUES_MASTER_DEVICE) return { summary: { skipped: 'not-master-device' }, alerts, notices };
+  if (!onlineDevs.some((d) => d.id !== selfId)) return { summary: { skipped: 'no-target-device' }, alerts, notices };
+  const master = readLocalValuesMaster(masterPath);
+  if (!master.ok) {
+    alerts.push(`本机配置主份不可用（${master.error}），本轮没有分发，各机配置保持原样`);
+    return { summary: { master: { ok: false, error: master.error } }, alerts, notices };
+  }
+  if (master.dropped.length) {
+    alerts.push(`本机配置主份里有空值或占位值，没有分发：${master.dropped.join('、')}`);
+  }
+  const masterFile = join(scratchDir, 'local-values-master.json');
+  writeFileSync(masterFile, JSON.stringify(master.values), { mode: 0o600 });
+  const devices = {};
+  try {
+    for (const dev of onlineDevs) {
+      if (dev.id === selfId) {
+        devices[dev.id] = { action: 'master' };
+        continue;
+      }
+      let res;
+      try {
+        res = await distribute(dev, masterFile, dryRun);
+      } catch (err) {
+        res = { action: 'error', error: String(err.message || err).slice(0, 200) };
+      }
+      devices[dev.id] = res;
+      if (res.action === 'error') alerts.push(`${dev.id} 本机配置分发失败：${String(res.error || '').slice(0, 160)}`);
+      if (res.extra?.length) notices.push(`${dev.id} 本机配置有主份没有的键（主份请补齐）：${res.extra.join('、')}`);
+    }
+  } finally {
+    rmSync(masterFile, { force: true });
+  }
+  return {
+    summary: { master: { ok: true, keys: Object.keys(master.values), dropped: master.dropped }, devices },
+    alerts,
+    notices,
+  };
+}
+
+export async function runHarnessApplyOnDeviceAsync(dev, selfId, dryRun, skillsSource = null, { execFile = runLocalAsync } = {}) {
+  const sourceArgs = skillsSource ? ['--skills-source', skillsSource] : [];
+  const flag = `${dryRun ? ' --dry-run' : ''} --device ${dev.id}${sourceArgs.length ? ` ${sourceArgs.join(' ')}` : ''}`;
   if (dev.id === selfId) {
     const script = join(dev.aiAgentDir, 'Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs');
-    const r = await runLocalAsync(process.execPath, [script, '--json', ...(dryRun ? ['--dry-run'] : []), '--device', dev.id], {
+    const r = await execFile(process.execPath, [script, '--json', ...(dryRun ? ['--dry-run'] : []), '--device', dev.id, ...sourceArgs], {
       timeout: 60_000,
     });
     return r.ok ? JSON.parse(r.stdout) : { error: r.stderr.trim().slice(0, 200) };
@@ -1976,10 +2330,14 @@ export function toRunnerReport(runner, finalizeOk) {
  * gateway version and does not block the harness; any other state (dirty, diverged, failures) blocks it. The root-run test runner comes from the
  * sync machine's ai-workspace main, so it is installed only when that repo is not newer on the gateway.
  */
-export function planGatewayFinalize(repos) {
+export function planGatewayFinalize(repos, { optional = [] } = {}) {
   const applicable = new Set(['uptodate', 'synced', 'cloned', 'would-bundle-sync', 'would-fetch', 'local-behind']);
+  const optionalSet = new Set(optional);
   const entries = Object.entries(repos);
   const notes = [
+    ...entries
+      .filter(([k, v]) => optionalSet.has(k) && !applicable.has(v.action))
+      .map(([k, v]) => `${k} 本轮没同步（${v.action}），网关保留现有版本，不挡装配`),
     ...entries
       .filter(([, v]) => v.action === 'local-behind')
       .map(([k]) => `${k} 网关上的版本比本机 main 新，本轮保留网关版本`),
@@ -1987,7 +2345,7 @@ export function planGatewayFinalize(repos) {
       .filter(([, v]) => v.action === 'would-fetch')
       .map(([k]) => `${k} 本机没有网关上那一版，预演不拉取；正式同步会先从 origin 取再判断`),
   ];
-  const blocked = entries.filter(([, v]) => !applicable.has(v.action));
+  const blocked = entries.filter(([k, v]) => !applicable.has(v.action) && !optionalSet.has(k));
   if (blocked.length > 0) {
     return {
       apply: false,
@@ -2007,11 +2365,15 @@ export function planGatewayFinalize(repos) {
  */
 const GATEWAY_LEGACY_LINK_WARNING = 'fleet-gateway: 旧路径兼容入口没建成（不影响正式入口）';
 
-export function buildGatewayFinalizeScript({ id, serviceUser, aiAgentDir, testRunner }, { runnerStagePath = '' } = {}) {
+export function buildGatewayFinalizeScript(
+  { id, serviceUser, aiAgentDir, testRunner },
+  { runnerStagePath = '', skillsSource = null } = {},
+) {
   const repoRoot = `${aiAgentDir}/Claude/projects/Project ClaudeHome`;
+  const sourceFlag = skillsSource ? ` --skills-source ${shQuote(skillsSource)}` : '';
   const lines = [
     'set -e',
-    `sudo -n -u ${shQuote(serviceUser)} -H node ${shQuote(`${repoRoot}/sync/apply-harness-live.mjs`)} --json --device ${shQuote(id)} --skip-claude-md`,
+    `sudo -n -u ${shQuote(serviceUser)} -H node ${shQuote(`${repoRoot}/sync/apply-harness-live.mjs`)} --json --device ${shQuote(id)} --skip-claude-md${sourceFlag}`,
   ];
   if (testRunner && runnerStagePath) {
     const src = shQuote(runnerStagePath);
@@ -2031,7 +2393,7 @@ function runGatewaySshAsync(gw, script, { timeout = 60_000 } = {}) {
   return runAsync('ssh', [...SSH_COMMON_ARGS, gw.sshHost, script], { timeout });
 }
 
-async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs = Date.now() } = {}) {
+async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs = Date.now(), skillsSource = null } = {}) {
   const t0 = Date.now();
   const probe = await runGatewaySshAsync(gw, 'echo READY', { timeout: 10_000 });
   if (!probe.ok || !probe.stdout.includes('READY')) {
@@ -2053,9 +2415,9 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
       }
       staged = true;
     }
-    for (const { slug, dirName } of GATEWAY_REPOS) {
-      const localRepo = join(selfDev.aiAgentDir, 'Claude/projects', dirName);
-      const remoteRepo = `${gw.aiAgentDir}/Claude/projects/${dirName}`;
+    for (const { slug, relPath } of GATEWAY_REPOS) {
+      const localRepo = join(selfDev.aiAgentDir, relPath);
+      const remoteRepo = `${gw.aiAgentDir}/${relPath}`;
       if (!existsSync(join(localRepo, '.git'))) {
         out.repos[slug] = { action: 'missing-local' };
         continue;
@@ -2113,7 +2475,9 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
           : { action: 'apply-failed', error: (r.stderr || r.stdout).trim().slice(0, 200) };
     }
 
-    const plan = planGatewayFinalize(out.repos);
+    const plan = planGatewayFinalize(out.repos, {
+      optional: GATEWAY_REPOS.filter((r) => r.optional).map((r) => r.slug),
+    });
     if (plan.notes.length > 0) out.notes = plan.notes;
     if (!plan.apply) {
       out.error = plan.error;
@@ -2149,7 +2513,7 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
       }
     }
 
-    const fin = await runGatewaySshAsync(gw, buildGatewayFinalizeScript(gw, { runnerStagePath }), {
+    const fin = await runGatewaySshAsync(gw, buildGatewayFinalizeScript(gw, { runnerStagePath, skillsSource }), {
       timeout: 120_000,
     });
     const lastLine = fin.stdout.trim().split('\n').filter(Boolean).pop() || '';
@@ -2168,8 +2532,9 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
         claudeSettingsChanged: h.claudeSettingsChanged,
         agentsSkillLinks: h.agentsSkillLinks,
         modelGroups: h.modelGroups,
+        ...(h.skills ? { skills: skillsReportEntry(h.skills) } : {}),
       };
-      const hErrors = [];
+      const hErrors = [...skillsAlerts('网关', h.skills)];
       if (h.modelGroups?.error) hErrors.push(`智能路由写入失败：${h.modelGroups.error}`);
       if (h.antigravitySettingsError) hErrors.push(`Antigravity 配置读取失败（已保留原文件）：${h.antigravitySettingsError}`);
       if (h.codexConfigError) hErrors.push(`Codex config.toml 校验失败（已保留原文件）：${h.codexConfigError}`);
@@ -2184,12 +2549,12 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
   }
 }
 
-async function syncAllGatewaysAsync(selfDev, scratchDir, { dryRun = false, nowMs = Date.now() } = {}) {
+async function syncAllGatewaysAsync(selfDev, scratchDir, { dryRun = false, nowMs = Date.now(), skillsSource = null } = {}) {
   const summary = {};
   const alerts = [];
   for (const gw of GATEWAY_DEVICES) {
     try {
-      summary[gw.id] = await syncGatewayAsync(gw, selfDev, scratchDir, { dryRun, nowMs });
+      summary[gw.id] = await syncGatewayAsync(gw, selfDev, scratchDir, { dryRun, nowMs, skillsSource });
     } catch (err) {
       summary[gw.id] = { online: false, error: String(err.message || err).slice(0, 200) };
     }
@@ -2537,6 +2902,8 @@ export async function runFleetSync({
   selfId = detectSelfDeviceId(),
   execFile = runAsync,
   sleep = sleepAsync,
+  skillsSource = null,
+  localValuesPath = localValuesMasterPath(),
 } = {}) {
   const tStart = Date.now();
   const nowMs = tStart;
@@ -2651,13 +3018,26 @@ export async function runFleetSync({
     alerts.push(...collectGitScanAlerts(gitSummary));
     timingsMs.git = Date.now() - tGit;
 
+    // 2b. Local values: merge the master into every personal device's copy before skills read them.
+    const tLocalValues = Date.now();
+    const localValues = await distributeLocalValuesAsync({
+      onlineDevs,
+      selfId,
+      masterPath: localValuesPath,
+      scratchDir,
+      dryRun,
+    });
+    alerts.push(...localValues.alerts);
+    notices.push(...localValues.notices);
+    timingsMs.localValues = Date.now() - tLocalValues;
+
     // 3. Harness Live Wiring in parallel across all reachable devices
     const tHarness = Date.now();
     const harnessSummary = {};
     await Promise.all(
       onlineDevs.map(async (dev) => {
         try {
-          harnessSummary[dev.id] = await runHarnessApplyOnDeviceAsync(dev, selfId, dryRun);
+          harnessSummary[dev.id] = await runHarnessApplyOnDeviceAsync(dev, selfId, dryRun, skillsSource);
           if (harnessSummary[dev.id]?.error) {
             alerts.push(`${dev.id} 装配隐藏目录配置报错：${harnessSummary[dev.id].error}`);
           }
@@ -2670,6 +3050,7 @@ export async function runFleetSync({
           if (harnessSummary[dev.id]?.codexConfigError) {
             alerts.push(`${dev.id} Codex config.toml 校验失败（已保留原文件）：${harnessSummary[dev.id].codexConfigError}`);
           }
+          alerts.push(...skillsAlerts(dev.id, harnessSummary[dev.id]?.skills));
         } catch (err) {
           const msg = String(err.message || err).slice(0, 200);
           harnessSummary[dev.id] = { error: msg };
@@ -2692,7 +3073,7 @@ export async function runFleetSync({
     const tGateways = Date.now();
     let gatewaySummary = {};
     if (!skipGateways && selfDev) {
-      const gw = await syncAllGatewaysAsync(selfDev, scratchDir, { dryRun, nowMs });
+      const gw = await syncAllGatewaysAsync(selfDev, scratchDir, { dryRun, nowMs, skillsSource });
       gatewaySummary = gw.summary;
       alerts.push(...gw.alerts);
     }
@@ -2928,6 +3309,7 @@ export async function runFleetSync({
       alerts,
       notices,
       git: gitSummary,
+      localValues: localValues.summary,
       harness: Object.fromEntries(Object.entries(harnessSummary).map(([k, v]) => [k, harnessReportEntry(v)])),
       healthChecks,
       gateways: gatewaySummary,
@@ -2961,6 +3343,7 @@ export async function runFleetSync({
 export async function runGatewaySync({
   stateDir = join(DEFAULT_REPO_ROOT, '_tmp', 'fleet-state'),
   dryRun = false,
+  skillsSource = null,
 } = {}) {
   const nowMs = Date.now();
   const lock = acquireSingleInstanceLock(join(stateDir, 'sync.lock'), nowMs);
@@ -2973,7 +3356,7 @@ export async function runGatewaySync({
     const selfId = detectSelfDeviceId();
     const selfDev = FLEET_DEVICES.find((d) => d.id === selfId);
     if (!selfDev) return { status: 'ATTENTION', gateways: {}, alerts: [`无法识别本机设备：${selfId}`] };
-    const { summary, alerts } = await syncAllGatewaysAsync(selfDev, scratchDir, { dryRun, nowMs });
+    const { summary, alerts } = await syncAllGatewaysAsync(selfDev, scratchDir, { dryRun, nowMs, skillsSource });
     const mg = await syncAllModelGroupsOnlyAsync({ dryRun, nowMs });
     alerts.push(...mg.alerts);
     const mgNotices = mg.notices || [];
@@ -3002,6 +3385,7 @@ export function parseCliArgs(argv) {
   let skipGateways = false;
   let briefing = false;
   let json = false;
+  let skillsSource = null;
 
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -3016,9 +3400,13 @@ export function parseCliArgs(argv) {
     else if (a === '--state-dir' && argv[i + 1]) {
       stateDir = resolve(argv[i + 1]);
       i += 1;
+    } else if (a === '--skills-source' && argv[i + 1]) {
+      if (!SKILLS_SOURCES.includes(argv[i + 1])) throw new Error(`--skills-source must be one of ${SKILLS_SOURCES.join(', ')}`);
+      skillsSource = argv[i + 1];
+      i += 1;
     }
   }
-  return { mode, stateDir, dryRun, allowMassDelete, skipObsidian, skipGateways, briefing, json };
+  return { mode, stateDir, dryRun, allowMassDelete, skipObsidian, skipGateways, briefing, json, skillsSource };
 }
 
 export const CLI_HELP = `Usage: node sync/sync-fleet.mjs [mode] [options]
@@ -3038,6 +3426,8 @@ Options:
   --skip-gateways      Skip gateways and CindyCloud routes
   --allow-mass-delete  Lift the mass-delete safety gate
   --state-dir <dir>    State directory (default _tmp/fleet-state or $FLEET_STATE_DIR)
+  --skills-source <s>  repo (default): skills from this repo + review-pr from Review-PR;
+                       legacy: roll every device back to the old Project Skills checkout
   --help, -h           Print this message and exit 0`;
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

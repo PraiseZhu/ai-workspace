@@ -57,6 +57,7 @@
     "AGENTS.md"
   ],
   "pitfalls": [
+    "已归档（PraiseZhu/ai-workspace#242）：技能已并入 PraiseZhu/ai-workspace 的 skills/、codex-skills/，本仓只读不再收 PR；新改动开到工作台仓，用 praisezhu__ai-workspace.json 这张卡",
     "skills/ 是 ~/.claude/skills 的 live 软链源，改动须在工作树内进行，不直接改主检出（CLAUDE.md）",
     "已知失败测试列在 .github/ci/test-quarantine.txt，不为让 PR 变绿新增条目（CLAUDE.md）",
     "检查脚本里子进程、解析、读文件任一步出错都判不通过，不从包装层的退出码推断结果（PraiseZhu/project-skills#120：PR #115 修复轮把读不到的退出码当成 0）"

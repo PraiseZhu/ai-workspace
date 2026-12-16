@@ -18,8 +18,8 @@
 | 数据 (`*.csv/jsonl/sqlite`) | `projects/<project>/data/` |
 | 临时调试文件 | `projects/<project>/_tmp/debug/`（**项目内**，不是工作区根级） |
 | 项目 git 工作树 | `projects/<project>/.worktrees/`（Cindy 会话树用 `.cindy-worktrees/`；禁止 `projects/*-worktrees/`） |
-| 工具仓（workday / worktree-patrol） | `capabilities/source/tools/<name>/`（禁止占 `projects/` 顶层） |
-| 个人技能唯一总仓 | `projects/Project Skills/skills/<skill>/`（`capabilities/source/skills/claude-active` 软链指向此处，单源无双份） |
+| 工具仓（workday 等） | `capabilities/source/tools/<name>/`（禁止占 `projects/` 顶层）。扫地僧已并入工作台仓 `projects/Project ClaudeHome/tools/lethe/`（PraiseZhu/ai-workspace#241） |
+| 个人技能唯一来源 | 工作台仓 `projects/Project ClaudeHome/skills/<skill>/`、`codex-skills/`；review-pr 来自 `capabilities/source/Review-pr/review-pr/`（`PraiseZhu/Review-PR` 克隆）。`capabilities/source/skills/claude-active` → `installed/`，`installed/` 里逐个技能软链到上述来源，单源无双份（PraiseZhu/ai-workspace#242） |
 | 已归档 submit-pr / pr-autopilot | `archive/projects/pr-autopilot/`（工程仓）与 `archive/projects/pr-autopilot-live/`（原 live clone）。Mini 盯梢名册仍用 `~/pr-autopilot-runtime/state`（approve-exec 占用，不要当 skill runtime 清掉） |
 | 归档 | `archive/projects/` |
 | 新项目 | `new-project` skill → `projects/Project <Codename>/`（**不是**根级 `Project <Name>/`） |
@@ -30,7 +30,7 @@
 
 | 内容类别 | 权威真源 | 本机挂载 / 同步方式 |
 |------|------|------|
-| 全部共享技能 + Codex 技能备份 | `~/AI-Agent/Claude/projects/Project Skills/`（`PraiseZhu/project-skills`） | `~/.claude/skills` → `claude-active` → `Project Skills/skills`；`~/.agents/skills/*` 逐项软链。`~/.gemini/config/skills.json` 与 `Antigravity/.agents/skills.json` 只挂 `Antigravity/capabilities/source/skills`，共享技能由 Cindy 宿主注入（2026-12-03 用户定，避免重复注入） |
+| 全部共享技能 + Codex 技能 | `~/AI-Agent/Claude/projects/Project ClaudeHome/skills/`、`codex-skills/`（`PraiseZhu/ai-workspace`）；review-pr 来自 `~/AI-Agent/Claude/capabilities/source/Review-pr`（`PraiseZhu/Review-PR`） | `~/.claude/skills` → `claude-active` → `installed/`，`installed/<技能>` 逐个软链到本仓技能、Review-PR 的 review-pr 和本机自装技能；`~/.agents/skills/*` 逐项软链；Codex 技能复制到 `~/.codex/skills`。Review-PR 克隆读不到时保留该机现有 review-pr 并写进同步报告；`node sync/sync-fleet.mjs --skills-source legacy` 整体切回旧技能仓检出。`~/.gemini/config/skills.json` 与 `Antigravity/.agents/skills.json` 只挂 `Antigravity/capabilities/source/skills`，共享技能由 Cindy 宿主注入（2026-12-03 用户定，避免重复注入） |
 | 全局规则（`CLAUDE.md`、`{claude,codex,pi,antigravity,devin}-AGENTS.md`、`task-issue-detail.md`、`fleet-topology.md`、`testing-standard.md`） | `~/AI-Agent/Claude/projects/Project ClaudeHome/global-rules/`（`PraiseZhu/ai-workspace`） | 同步至 `capabilities/source/global-rules/`，`~/.claude/{CLAUDE,AGENTS}.md`、`~/.codex/AGENTS.md`、`~/.pi/agent/AGENTS.md`、`~/.gemini/config/AGENTS.md`（附 `GEMINI.md` 指针）指向同一真源 |
 | Claude 规则、hooks、scripts、agents、commands 与四个 Harness 共享配置 | `~/AI-Agent/Claude/projects/Project ClaudeHome/` | 由 `sync/apply-harness-live.mjs` 幂等装配到 `~/.claude/`、`~/.codex/`、`~/.pi/`、`~/.gemini/`（仅合并共享配置项，本机密钥、`env`、认证与会话记录绝不触碰） |
 | 独立 Git 业务工程与工具仓（`projects/Project *`、`capabilities/source/tools/*`） | 各自 Git 远端 | 各机独立 clone；干净 `main` 分支由「工作台同步管家」自动 `git pull --ff-only`（Windows 无 GitHub 登录的私有仓由 `m4-pro` 推送增量 `git bundle`），脏工作树绝不覆盖 |

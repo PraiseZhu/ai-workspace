@@ -164,6 +164,7 @@ function createMockAiWorkspaceRepo(rootDir, {
   baseModel = 'gpt-6.2-sol',
   prApplyOverride = null,
   prFiles = [],
+  baseFiles = [],
 } = {}) {
   const repoDir = join(rootDir, 'mock-ai-workspace');
   mkdirSync(join(repoDir, 'sync'), { recursive: true });
@@ -201,7 +202,7 @@ if (existsSync(srcScripts)) {
 
 let agentsSkillLinks = 0;
 const links = [];
-const projectSkillsDir = join(aiAgentDir, 'Claude', 'projects', 'Project Skills', 'skills');
+const projectSkillsDir = join(aiAgentDir, 'Claude', 'projects', 'Project ClaudeHome', 'skills');
 if (existsSync(projectSkillsDir)) {
   const claudeActive = join(aiAgentDir, 'Claude', 'capabilities', 'source', 'skills', 'claude-active');
   mkdirSync(dirname(claudeActive), { recursive: true });
@@ -240,6 +241,11 @@ console.log(JSON.stringify({
   );
   writeFileSync(join(repoDir, 'global-rules', 'base.md'), '# base\n');
   writeExecutable(join(repoDir, 'sync', 'apply-harness-live.mjs'), defaultApplyScript, 0o755);
+  for (const f of baseFiles) {
+    const full = join(repoDir, f.path);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, f.content, 'utf8');
+  }
 
   git(repoDir, ['init', '-b', 'main']);
   git(repoDir, ['add', '.']);
@@ -624,25 +630,16 @@ test('SC3 G5: missing execute bit fails; script without --help is syntax-checked
   assert.equal(withHelpEntry.status, 'pass');
 });
 
-test('project-skills fixture: symlinks .claude/skills/thread-to-pr into PR checkout and runs G5 via installed symlink', (t) => {
+test('skills in this repo: .claude/skills/thread-to-pr resolves into the PR checkout and G5 runs a skill script via the installed link', (t) => {
   const root = makeTempDir(t, 'graybox-skills-');
-  const claudeHomeDir = createMockAiWorkspaceRepo(root);
-  const skillsRepo = join(root, 'mock-project-skills');
-  mkdirSync(join(skillsRepo, 'skills', 'thread-to-pr', 'scripts'), { recursive: true });
-  writeFileSync(join(skillsRepo, 'skills', 'thread-to-pr', 'SKILL.md'), '# thread-to-pr\n');
-
-  git(skillsRepo, ['init', '-b', 'main']);
-  git(skillsRepo, ['add', '.']);
-  git(skillsRepo, ['commit', '-m', 'base skills']);
-
-  git(skillsRepo, ['checkout', '-b', 'pr-skill']);
-  writeExecutable(
-    join(skillsRepo, 'skills', 'thread-to-pr', 'scripts', 'demo-tool.mjs'),
-    "#!/usr/bin/env node\nif (process.argv.includes('--help')) { console.log('demo-tool help'); process.exit(0); }\nprocess.exit(1);\n",
-    0o755,
-  );
-  git(skillsRepo, ['add', '.']);
-  git(skillsRepo, ['commit', '-m', 'add demo tool']);
+  const repoDir = createMockAiWorkspaceRepo(root, {
+    baseFiles: [{ path: 'skills/thread-to-pr/SKILL.md', content: '# thread-to-pr\n' }],
+    prFiles: [{
+      path: 'skills/thread-to-pr/scripts/demo-tool.mjs',
+      content: "#!/usr/bin/env node\nif (process.argv.includes('--help')) { console.log('demo-tool help'); process.exit(0); }\nprocess.exit(1);\n",
+      mode: 0o755,
+    }],
+  });
 
   const fake = createFakeToolBin(root, {
     claudeBody: GOOD_CLAUDE_SH,
@@ -650,26 +647,26 @@ test('project-skills fixture: symlinks .claude/skills/thread-to-pr into PR check
   });
 
   const report = runWorkbenchGraybox({
-    repoDir: skillsRepo,
-    kind: 'project-skills',
+    repoDir,
+    kind: 'ai-workspace',
     base: 'main',
-    claudeHomeDir,
     claudeBin: fake.claudeBin,
     codexBin: fake.codexBin,
   });
-  assert.equal(report.ok, true);
-  assert.equal(report.checks.G1.status, 'pass');
+  assert.equal(report.checks.G1.status, 'pass', report.checks.G1.reason);
   assert.equal(report.checks.G1.details.skillLinkCheck.skillName, 'thread-to-pr');
   assert.equal(report.checks.G1.details.skillLinkCheck.insideRepoDir, true);
   assert.equal(report.checks.G2.status, 'pass');
   assert.equal(report.checks.G3.status, 'pass');
-  assert.equal(report.checks.G4.status, 'skip');
-  assert.equal(report.checks.G4.reason, 'Antigravity 没有自检命令，由 W2 单测兜底');
   assert.equal(report.checks.G5.status, 'pass');
   assert.equal(report.checks.G5.details.checked[0].viaInstalled, true);
   assert.equal(report.checks.G5.details.checked[0].mode, 'help-smoke');
-  assert.equal(report.checks.G6.status, 'skip');
-  assert.match(report.checks.G6.reason, /只对 ai-workspace/);
+  assert.equal(report.ok, true);
+});
+
+test('--kind accepts only ai-workspace now that the skills repo is merged in', () => {
+  assert.throws(() => parseArgs(['--kind', 'project-skills']), /expected "ai-workspace"/);
+  assert.throws(() => parseArgs(['--claudehome-dir', '/x']), /Unknown option/);
 });
 
 test('SC3 CLI integration: G1 fails on unexplained JSON diff not matching changed files', (t) => {
@@ -1518,7 +1515,7 @@ test('G1: a guard file change explains only its own <name>Guard.sha256', () => {
   ]) {
     assert.equal(isDiffExplainedByChangedFiles(field, files), false, `${field} must not be explained by ${files.join(', ')}`);
   }
-  assert.equal(isDiffExplainedByChangedFiles('ghBodyGuard.sha256', ['shell/gh-body-guard.sh'], 'project-skills'), false);
+  assert.equal(isDiffExplainedByChangedFiles('ghBodyGuard.sha256', ['shell/gh-body-guard.sh'], 'other-kind'), false);
   const diff = diffNormalizedApplySummary(
     { ghBodyGuard: { sha256: 'a', deployedPath: '/h/.claude/shell/gh-body-guard.sh' }, rmGuard: { sha256: 'b' } },
     { ghBodyGuard: { sha256: 'c', deployedPath: null, skipped: 'missing-source' }, rmGuard: { sha256: 'd' } },

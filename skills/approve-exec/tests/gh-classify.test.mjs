@@ -72,7 +72,7 @@ test('未明确列出的写命令走个人，label 和 pr status 遵守分配表
   assert.equal(classifyGhArgs(['issue', '-R', 'o/r', 'list']).app, 'PraiseTriage');
   assert.equal(classifyGhArgs(['run', '-R', 'o/r', 'list']).app, 'Praise QA');
   assert.equal(classifyGhArgs(['pr', '-R', 'o/r', 'merge', '1']).reason, 'pr_merge');
-  for (const [args, app] of [[['repo', 'view', 'PraiseZhu/project-skills'], 'PraiseDEVIN'], [['repo', 'list'], 'personal'], [['search', 'repos', 'foo'], 'personal'], [['search', 'prs', 'foo'], 'personal'], [['status'], 'personal'], [['org', 'list'], 'personal'], [['gist', 'list'], 'personal'], [['codespace', 'list'], 'personal'], [['extension', 'list'], 'PraiseDEVIN'], [['config', 'list'], 'PraiseDEVIN']]) assert.equal(classifyGhArgs(args).app, app, args.join(' '));
+  for (const [args, app] of [[['repo', 'view', 'PraiseZhu/ai-workspace'], 'PraiseDEVIN'], [['repo', 'list'], 'personal'], [['search', 'repos', 'foo'], 'personal'], [['search', 'prs', 'foo'], 'personal'], [['status'], 'personal'], [['org', 'list'], 'personal'], [['gist', 'list'], 'personal'], [['codespace', 'list'], 'personal'], [['extension', 'list'], 'PraiseDEVIN'], [['config', 'list'], 'PraiseDEVIN']]) assert.equal(classifyGhArgs(args).app, app, args.join(' '));
 });
 
 test('前置仓库选项、文件 GraphQL、hostname/header endpoint 和 ssh URL 都安全解析', () => {
@@ -135,13 +135,13 @@ test('#201 SC3：完整 api.github.com URL 归一化为身份判定、App 路由
     assert.equal(result.personal, true, args.join(' '));
   }
 
-  const pulls = classifyGhArgs(['api', 'https://api.github.com/repos/PraiseZhu/project-skills/pulls']);
+  const pulls = classifyGhArgs(['api', 'https://api.github.com/repos/PraiseZhu/ai-workspace/pulls']);
   assert.equal(pulls.app, 'Praise Reviewer');
   assert.equal(pulls.personal, false);
   assert.equal(pulls.write, false);
 
   assert.equal(
-    classifyGhArgs(['api', 'https://api.github.com/repos/PraiseZhu/project-skills/issues/201']).app,
+    classifyGhArgs(['api', 'https://api.github.com/repos/PraiseZhu/ai-workspace/issues/201']).app,
     'PraiseTriage',
   );
   assert.equal(
@@ -150,12 +150,12 @@ test('#201 SC3：完整 api.github.com URL 归一化为身份判定、App 路由
   );
 
   assert.equal(
-    ownerRepo(['api', 'https://api.github.com/repos/PraiseZhu/project-skills/pulls'], { env: {}, cwd: tmpdir() }),
-    'PraiseZhu/project-skills',
+    ownerRepo(['api', 'https://api.github.com/repos/PraiseZhu/ai-workspace/pulls'], { env: {}, cwd: tmpdir() }),
+    'PraiseZhu/ai-workspace',
   );
   assert.equal(
-    ownerRepo(['api', 'https://api.github.com/repos/PraiseZhu/project-skills?foo=bar'], { env: {}, cwd: tmpdir() }),
-    'PraiseZhu/project-skills',
+    ownerRepo(['api', 'https://api.github.com/repos/PraiseZhu/ai-workspace?foo=bar'], { env: {}, cwd: tmpdir() }),
+    'PraiseZhu/ai-workspace',
   );
   assert.equal(
     ownerRepo(['api', 'HTTPS://API.GITHUB.COM/repos/xindong/mivo-canvas-plugin/pulls?state=open'], { env: {}, cwd: tmpdir() }),

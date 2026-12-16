@@ -588,7 +588,7 @@ test('SC3/SC5：deploy-targets.json 结构合法且覆盖盘点必查仓；SKILL
   const required = [
     'PraiseZhu/praise-merge',
     'PraiseZhu/vigil',
-    'PraiseZhu/lethe',
+    'PraiseZhu/ai-workspace',
     'PraiseZhu/panoptes',
     'PraiseZhu/Review-PR',
     'PraiseZhu/pr-demos',
@@ -603,7 +603,10 @@ test('SC3/SC5：deploy-targets.json 结构合法且覆盖盘点必查仓；SKILL
   assert.equal(reviewPr.autoDailyUpdate, true);
   // 排除清单不应误入
   assert.equal(repos.has('PraiseZhu/project-skills'), false);
-  assert.equal(repos.has('PraiseZhu/ai-workspace'), false);
+  assert.equal(repos.has('PraiseZhu/lethe'), false, '扫地僧已并入工作台仓 tools/lethe（PraiseZhu/ai-workspace#241）');
+  const sweeper = targets.find((t) => t.repo === 'PraiseZhu/ai-workspace');
+  assert.ok(sweeper.paths.every((p) => p.startsWith('tools/lethe/')), '工作台仓只盯扫地僧运行文件，不把整仓当部署目标');
+  assert.match(sweeper.versionSource.path, /Project ClaudeHome$/);
   assert.equal(repos.has('xindong/cindy-mivo-plugin'), false);
 
   const skillText = readFileSync(SKILL_MD, 'utf8');

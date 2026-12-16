@@ -1065,7 +1065,7 @@ commit + push 本仓 main（best-effort：断网/非 main 分支不阻塞，失�
 **收尾摘要**：本轮有新条目时向用户报一组「自进化」——auto 已落地的写一句话 + commit 短 sha；
 proposal 点名维护者看 EVOLUTION.md；全是 isNew=false 时整组省略。
 
-**台账回流**：本 skill 已归入个人技能唯一总仓（`PraiseZhu/project-skills` 的 `skills/qa-hifi-demo/`）。台账条目通过总仓 PR 更新——只动 `evolution/ledger.json`（经 `evolution-note.mjs add` 生成），不改判定脚本。
+**台账回流**：本 skill 在工作台仓（`PraiseZhu/ai-workspace` 的 `skills/qa-hifi-demo/`）。台账条目通过该仓 PR 更新——只动 `evolution/ledger.json`（经 `evolution-note.mjs add` 生成），不改判定脚本。
 
 ## demo 合约（index.html 必须实现）
 

@@ -715,7 +715,7 @@ test('#192 SC1 progress 的 GraphQL 与章程评论读取走 PraiseBuild，makec
     getToken,
   });
 
-  client.gql('query { viewer { login } }', { owner: 'PraiseZhu', repo: 'PraiseZhu/project-skills' });
+  client.gql('query { viewer { login } }', { owner: 'PraiseZhu', repo: 'PraiseZhu/ai-workspace' });
   client.fetchCharterComments('xindong/mivo-canvas-plugin', 190);
   assert.equal(seen[0].env.GH_APP, 'PraiseBuild');
   assert.equal(seen[0].env.GH_TOKEN, 'PraiseBuild-PraiseZhu-token');
@@ -824,7 +824,7 @@ test('#192 预审回归：fetchCharterRoots 仅排除已授权仓、不漏 xindo
   try {
     roots = fetchCharterRoots(leadId, { gh, env: {} });
     meta = fetchIssueMeta('makecindy/cindy', [9], { gh, env: {} });
-    repoRes = fetchRepo('PraiseZhu/project-skills', [1], [], { gh, env: {} });
+    repoRes = fetchRepo('PraiseZhu/ai-workspace', [1], [], { gh, env: {} });
   } finally {
     process.stderr.write = origWrite;
   }
@@ -861,8 +861,8 @@ test('#192 预审回归：--issue 跳过章程搜索时，App 仓与个人回退
     return JSON.stringify({ data: { repository: { m9: { number: 9, title: 'app-issue', state: 'OPEN', createdAt: '2026-12-13T00:00:30Z', author: { login: 'AltHuman' }, parent: null, timelineItems: { nodes: [] } } } } });
   };
   for (const order of [
-    ['PraiseZhu/project-skills', 'makecindy/cindy'],
-    ['makecindy/cindy', 'PraiseZhu/project-skills'],
+    ['PraiseZhu/ai-workspace', 'makecindy/cindy'],
+    ['makecindy/cindy', 'PraiseZhu/ai-workspace'],
   ]) {
     const gh = createGhClient({ exec: makeExec(), env: { PATH: process.env.PATH }, getToken });
     const origWrite = process.stderr.write;

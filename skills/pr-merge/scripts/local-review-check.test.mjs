@@ -319,7 +319,7 @@ test('#192 SC1/SC4 local-review-check 读取走 PraiseWatch，makecindy/cindy �
   }
   const get = createGhGet({ exec, env: { PATH: process.env.PATH, GH_TOKEN: 'personal', GITHUB_TOKEN: 'personal2' }, getToken })
 
-  const praiseRes = await main(['read', '--repo', 'PraiseZhu/project-skills', '--pr', '12'], { get })
+  const praiseRes = await main(['read', '--repo', 'PraiseZhu/ai-workspace', '--pr', '12'], { get })
   const xindongRes = await main(['read', '--repo', 'xindong/mivo-canvas-plugin', '--pr', '34'], { get })
   assert.equal(praiseRes.tier, 'single')
   assert.equal(xindongRes.tier, 'single')

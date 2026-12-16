@@ -215,8 +215,8 @@ Codex 自己的 `model`、`review_model`、native subagent 默认值以及父会
 本段管「用户说了触发词之后读哪份 skill」。上面各节仍管 `/Users/praise/.codex` 运行根，不要用本段当清理授权。
 
 Skill 按当前会话的活动入口分层发现，不以单一 Claude 目录判断全部技能是否存在：
-- 共享 Skill 的唯一真源在 `~/AI-Agent/Claude/projects/Project Skills/skills`（GitHub 私有总仓 `PraiseZhu/project-skills`；`~/.claude/skills` 与 `claude-active` 均软链指向此处），Codex 经 `~/.agents/skills` 发现；改共享 Skill 统一在 `Project Skills` 仓开分支提 PR，不要复制成 Codex 副本或另加 `cc-` 前缀。
-- Codex-only 与 system Skill 按本轮可用 Skills 清单给出的路径解析；活动根为 `${CODEX_HOME:-$HOME/.codex}/skills`（仓库备份源在 `~/AI-Agent/Claude/projects/Project Skills/codex-skills/`），允许其已注册的软链入口（如 `xdt-codex`）。软链指向同一 realpath 不算另一份。
+- 共享 Skill 的唯一真源在 `~/AI-Agent/Claude/projects/Project ClaudeHome/skills`（GitHub 工作台仓 `PraiseZhu/ai-workspace`；`~/.claude/skills` → `claude-active` → `installed/`，逐个技能软链到此处；review-pr 来自 `PraiseZhu/Review-PR` 克隆），Codex 经 `~/.agents/skills` 发现；改共享 Skill 统一在工作台仓开分支提 PR，不要复制成 Codex 副本或另加 `cc-` 前缀。
+- Codex-only 与 system Skill 按本轮可用 Skills 清单给出的路径解析；活动根为 `${CODEX_HOME:-$HOME/.codex}/skills`（仓库源在 `~/AI-Agent/Claude/projects/Project ClaudeHome/codex-skills/`），允许其已注册的软链入口（如 `xdt-codex`）。软链指向同一 realpath 不算另一份。
 - 已注册 Codex-only Skill 不因 Claude live 缺同名目录而停；未注册历史 wrapper、失效入口和其他 CODEX_HOME 下的旧副本不得自动启用。若多个活动入口同名但内容不同，以宿主清单标识的来源和平台优先级区分；仍无法唯一定位时只澄清具体 Skill。
 - 本段只改变发现方式，不授权复制、安装、注册、修改配置或 Claude live；这类写入仍须匹配用户授权。
 
@@ -410,7 +410,7 @@ skill 正文依赖 Claude 专属工具时：仍必须读 skill；能做的做完
 - Claude Code、Codex、Pi 和 Cindy 工作台的跨会话用户习惯、长期决定和项目事实统一使用 Cindy 记忆（`cindy_memory` MCP）。不把记忆复制到 `~/.codex`、`~/.claude` 或项目仓运行态目录。
 - 当前任务依赖用户习惯、历史决定或工作台流程时，先读可用的 Cindy memory；如果 memory 不可用或读取失败，必须停止依赖 memory 的后续动作并报告失败，不能声称已经继承；任务完全不依赖 memory 时，明确标注未加载后再继续，不能静默假定已继承。用户明确形成稳定、跨会话仍有价值的决定或纠正时，再写回 Cindy memory。多步骤进度留在当前宿主的 plan/todo，不用 memory 代替状态机。
 - Cindy memory 是被动便签，不会自动触发 skill、同步文件或执行流程；需要实际行为时仍须使用共享 skill、规则、CI、脚本或工作台工具。
-- 共享 skill 的唯一真源是 `Project Skills/skills`；各宿主只使用装配后的入口，不创建同名副本或凭记忆重写流程。
+- 共享 skill 的唯一真源是工作台仓 `Project ClaudeHome/skills`（review-pr 在 `PraiseZhu/Review-PR`）；各宿主只使用装配后的入口，不创建同名副本或凭记忆重写流程。
 
 <!-- ===== 第三部分：共用规则文件（claude/rules/，9 个） ===== -->
 

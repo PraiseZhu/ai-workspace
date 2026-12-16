@@ -7,4 +7,4 @@
 ## Agent 禁止行为
 
 - ❌ 不要在 `~/AI-Agent/Claude/` 顶层新建 `skills/` 目录（不在 `.workspace-allowlist`，会被 `workspace-root-guard.js` 拦截）。
-- ❌ 不要把技能或规则复制成多份孤立副本，不要直接往 `Project Skills` 或 `Project ClaudeHome` 的 `main` 分支裸推提交，也不要重新安装或启动 Syncthing。
+- ❌ 不要把技能或规则复制成多份孤立副本，不要直接往 `Project ClaudeHome`（含技能）或 `Review-PR` 的 `main` 分支裸推提交，也不要重新安装或启动 Syncthing。
