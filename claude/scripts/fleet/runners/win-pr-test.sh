@@ -150,27 +150,63 @@ heavy_slot_count() {
   printf '%s' "$DEFAULT_HEAVY_SLOTS"
 }
 
-# 拿短锁，最多等约 60 秒。持锁进程已不存在、持锁超过 120 秒，或锁目录 5 秒内一直没写 owner，就收回。
+owner_line() {
+  local line=""
+  IFS= read -r line 2>/dev/null <"$1/owner" || line=""
+  printf '%s' "$line"
+}
+
+# owner 行陈旧：读不出或格式不对、占位进程已不存在、或占位超过 $2 秒
+line_stale() {
+  local line="$1" max="$2" pid since
+  pid=${line%% *}
+  since=${line#* }
+  since=${since%% *}
+  is_uint "$pid" && is_uint "$since" || return 0
+  pid_alive "$pid" || return 0
+  [ $(($(date +%s) - since)) -gt "$max" ]
+}
+
+# 收回陈旧目录：先原子地改名挪走，再核对 owner 仍是判陈旧时读到的那一行，是才删。
+# 不是（同一瞬间别人已收回并重新认领）就原样放回，绝不删别人刚拿到的锁或位置。挪走并删掉返回 0。
+retire_stale_dir() {
+  local dir="$1" seen="$2" moved
+  moved="${dir%/*}/.retired-$$-$RANDOM$RANDOM"
+  mv "$dir" "$moved" 2>/dev/null || return 1
+  if [ "$(owner_line "$moved")" = "$seen" ]; then
+    rm -rf "$moved" 2>/dev/null || true
+    return 0
+  fi
+  if [ ! -e "$dir" ]; then mv "$moved" "$dir" 2>/dev/null || true; fi
+  return 1
+}
+
+# 拿短锁，最多等约 60 秒。持锁进程已不存在、持锁超过 30 秒（正常只占几毫秒），或锁目录 5 秒内一直没写 owner，就收回。
+# 锁里写的是本进程却不在持锁状态（被别人误挪走又放回的旧锁），也收回。
 scan_lock() {
-  local i pid since blank=0
+  local i line blank=0
   mkdir -p "$SLOT_ROOT"
   for ((i = 0; i < 600; i++)); do
     if mkdir "$SLOT_ROOT/.scan" 2>/dev/null; then
       SCAN_LINE="$$ $(date +%s) $RANDOM$RANDOM"
-      printf '%s\n' "$SCAN_LINE" >"$SLOT_ROOT/.scan/owner"
-      return 0
+      # 写入后读回核对：锁目录在这一瞬间被当成陈旧收走时，不能以为自己拿到了锁
+      if printf '%s\n' "$SCAN_LINE" 2>/dev/null >"$SLOT_ROOT/.scan/owner" && [ "$(owner_line "$SLOT_ROOT/.scan")" = "$SCAN_LINE" ]; then
+        return 0
+      fi
+      SCAN_LINE=""
+      continue
     fi
-    pid="" since=""
-    if read -r pid since _ 2>/dev/null <"$SLOT_ROOT/.scan/owner" && is_uint "$pid" && is_uint "$since"; then
+    line=$(owner_line "$SLOT_ROOT/.scan")
+    if [ -n "$line" ]; then
       blank=0
-      if ! pid_alive "$pid" || [ $(($(date +%s) - since)) -gt 120 ]; then
-        rm -rf "$SLOT_ROOT/.scan"
+      if [ "${line%% *}" = "$$" ] || line_stale "$line" 30; then
+        retire_stale_dir "$SLOT_ROOT/.scan" "$line" || sleep 0.1
         continue
       fi
     else
       blank=$((blank + 1))
       if [ "$blank" -ge 50 ]; then
-        rm -rf "$SLOT_ROOT/.scan"
+        retire_stale_dir "$SLOT_ROOT/.scan" "" || sleep 0.1
         blank=0
         continue
       fi
@@ -181,39 +217,35 @@ scan_lock() {
 }
 
 scan_unlock() {
-  local line=""
-  IFS= read -r line 2>/dev/null <"$SLOT_ROOT/.scan/owner" || true
-  if [ -n "$SCAN_LINE" ] && [ "$line" = "$SCAN_LINE" ]; then rm -rf "$SLOT_ROOT/.scan"; fi
+  if [ -n "$SCAN_LINE" ] && [ "$(owner_line "$SLOT_ROOT/.scan")" = "$SCAN_LINE" ]; then
+    rm -rf "$SLOT_ROOT/.scan" 2>/dev/null || true
+  fi
   SCAN_LINE=""
 }
 
-# 位置陈旧：owner 缺失或读不出、占位进程已不存在、或占位超过 SLOT_STALE_MIN 分钟。只在持有短锁时调用。
-slot_stale() {
-  local pid="" since=""
-  read -r pid since _ 2>/dev/null <"$1/owner" || return 0
-  is_uint "$pid" && is_uint "$since" || return 0
-  pid_alive "$pid" || return 0
-  [ $(($(date +%s) - since)) -ge $((SLOT_STALE_MIN * 60)) ]
-}
-
 claim_heavy_slot() {
-  local n i dir start=$SECONDS last=-30 waited
+  local n i dir line start=$SECONDS last=-30 waited
   n=$(heavy_slot_count)
   while :; do
     if scan_lock; then
       for ((i = 1; i <= n; i++)); do
         dir="$SLOT_ROOT/heavy-$i"
-        if [ -d "$dir" ] && slot_stale "$dir"; then
-          echo "[win-pr-test] 回收陈旧位置 heavy-${i}（占位进程已不存在或超过 ${SLOT_STALE_MIN} 分钟）"
-          rm -rf "$dir"
+        if [ -d "$dir" ]; then
+          # 位置陈旧：owner 缺失或读不出、占位进程已不存在、或占位超过 SLOT_STALE_MIN 分钟
+          line=$(owner_line "$dir")
+          if line_stale "$line" $((SLOT_STALE_MIN * 60 - 1)) && retire_stale_dir "$dir" "$line"; then
+            echo "[win-pr-test] 回收陈旧位置 heavy-${i}（占位进程已不存在或超过 ${SLOT_STALE_MIN} 分钟）"
+          fi
         fi
         if mkdir "$dir" 2>/dev/null; then
           SLOT_LINE="$$ $(date +%s) $RANDOM$RANDOM"
-          printf '%s\n' "$SLOT_LINE" >"$dir/owner"
-          SLOT_DIR="$dir"
-          scan_unlock
-          echo "[win-pr-test] 认领重测试位置 heavy-${i}（并行上限 ${n}）"
-          return 0
+          if printf '%s\n' "$SLOT_LINE" 2>/dev/null >"$dir/owner" && [ "$(owner_line "$dir")" = "$SLOT_LINE" ]; then
+            SLOT_DIR="$dir"
+            scan_unlock
+            echo "[win-pr-test] 认领重测试位置 heavy-${i}（并行上限 ${n}）"
+            return 0
+          fi
+          SLOT_LINE=""
         fi
       done
       scan_unlock
@@ -234,11 +266,9 @@ claim_heavy_slot() {
 # shellcheck disable=SC2329 # 由 cleanup（EXIT 钩子）调用
 # 只释放自己认领的位置：owner 里的令牌不是自己的（已被当作陈旧回收并转给别人）就不动
 release_slot() {
-  local line=""
   [ -n "$SLOT_DIR" ] || return 0
   if scan_lock; then
-    IFS= read -r line 2>/dev/null <"$SLOT_DIR/owner" || true
-    if [ "$line" = "$SLOT_LINE" ]; then rm -rf "$SLOT_DIR"; fi
+    if [ "$(owner_line "$SLOT_DIR")" = "$SLOT_LINE" ]; then rm -rf "$SLOT_DIR" 2>/dev/null || true; fi
     scan_unlock
   fi
   SLOT_DIR=""
@@ -248,8 +278,10 @@ WORK_DIR=""
 # shellcheck disable=SC2329 # EXIT 钩子
 cleanup() {
   local rc=$?
-  cd / 2>/dev/null || true
-  if [ -n "$WORK_DIR" ]; then rm -rf "$WORK_DIR"; fi
+  # 收尾每一步都要做到：删工作目录失败（Windows 上文件还被占用）也照样释放位置
+  set +e
+  cd / 2>/dev/null
+  if [ -n "$WORK_DIR" ]; then rm -rf "$WORK_DIR" 2>/dev/null; fi
   # 拿着短锁时被 TERM：先放掉短锁再释放位置
   if [ -n "$SCAN_LINE" ]; then scan_unlock; fi
   release_slot

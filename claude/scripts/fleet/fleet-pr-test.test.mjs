@@ -235,7 +235,7 @@ function runnerFixture(t) {
     .replace(/^export PATH=.*$/m, '')
     .replace(/^TMP_ROOT=.*$/m, 'TMP_ROOT="$TEST_ROOT/pc"')
     .replace(/^POLL_SECS=.*$/m, 'POLL_SECS=1'));
-  for (const name of ['sleep']) {
+  for (const name of ['sleep', 'chmod', 'mv']) {
     const real = spawnSync('/bin/bash', ['-c', 'command -v "$1"', 'bash', name], { encoding: 'utf8' });
     shim(name, 'exec "' + real.stdout.trim() + '" "$@"');
   }
@@ -460,4 +460,55 @@ test('#259: sender passes the lane to the runner and honours FLEET_PR_TEST_WIN_R
   const bad = bash([sender, 'run', 'win', '--repo-dir', repos.old.path, '--lane', 'fast'], { TMPDIR: root });
   assert.equal(bad.status, 2);
   assert.match(bad.stderr, /--lane 只能是 light 或 heavy/);
+});
+
+test('#259 SC4 (review P2): two runs that both see a stale scan lock and a stale slot never both claim it', async t => {
+  const fx = runnerFixture(t);
+  fx.setSlots('1');
+  // 让「判陈旧」和「动手收回」之间拉开固定的时间差：对短锁和 heavy-1 的每次 rm / mv 按先后领号，第 k 个等 k×0.3 秒。
+  // 两个进程同时看到陈旧的短锁和陈旧的 heavy-1；只靠「判完就删」时，后动手的那个会删掉先到者刚拿到的新锁和新位置。
+  for (const name of ['rm', 'mv']) {
+    const real = spawnSync('/bin/bash', ['-c', 'command -v "$1"', 'bash', name], { encoding: 'utf8' }).stdout.trim();
+    fx.shim(name, [
+      'for a in "$@"; do case "$a" in */slots/.scan | */slots/heavy-1)',
+      '  i=0; until mkdir "$TEST_ROOT/tickets/$i" 2>/dev/null; do i=$((i + 1)); done',
+      '  sleep "$(awk -v i="$i" \'BEGIN { print i * 0.3 }\')"; break ;;',
+      'esac; done',
+      `exec "${real}" "$@"`,
+    ].join('\n'));
+  }
+  const dead = deadPid();
+  for (let trial = 1; trial <= 3; trial++) {
+    rmSync(fx.pc, { recursive: true, force: true });
+    rmSync(join(fx.root, 'tickets'), { recursive: true, force: true });
+    mkdirSync(join(fx.root, 'tickets'));
+    mkdirSync(join(fx.slots, '.scan'), { recursive: true });
+    writeFileSync(join(fx.slots, '.scan', 'owner'), `${dead} 1700000000 dead-scan\n`);
+    mkdirSync(join(fx.slots, 'heavy-1'));
+    writeFileSync(join(fx.slots, 'heavy-1', 'owner'), `${dead} 1700000000 dead-slot\n`);
+    // 测试命令占着 inuse 目录跑 2 秒：两个同时跑就会有一个建不了它
+    const cmd = 'mkdir "$TEST_ROOT/inuse" || echo overlap >> "$TEST_ROOT/overlap"; sleep 2; rm -r "$TEST_ROOT/inuse"';
+    rmSync(join(fx.root, 'overlap'), { force: true });
+    const runs = [fx.start(cmd, ['--wait', '0']), fx.start(cmd, ['--wait', '0'])];
+    const results = await Promise.all(runs.map(r => r.done));
+    for (const r of results) assert.ok(r.status === 0 || r.status === 4, `trial ${trial}: rc=${r.status} ${r.stderr}`);
+    assert.ok(results.some(r => claimed(r.stdout).length > 0), `trial ${trial}: 没有进程认领到`);
+    assert.equal(existsSync(join(fx.root, 'overlap')), false, `trial ${trial}: 两个进程同时占着 heavy-1 在跑`);
+    assert.deepEqual(fx.slotNames(), [], `trial ${trial}`);
+  }
+});
+
+test('#259 SC4 (review P2): a work dir that cannot be deleted does not stop the slot from being released', { skip: process.getuid?.() === 0 && 'root 能删只读目录，构造不出删不掉的工作目录' }, t => {
+  const fx = runnerFixture(t);
+  fx.setSlots('1');
+  // 模拟 Windows 上文件被占用删不掉：工作目录里留一个只读子目录
+  try {
+    const raw = fx.runSync('mkdir -p locked && : > locked/file && chmod 555 locked; exit 3');
+    assert.equal(raw.status, 3, raw.stdout + raw.stderr);
+    assert.deepEqual(claimed(raw.stdout), ['heavy-1']);
+    assert.equal(fx.workDirs().length, 1, '这个用例的前提：工作目录确实没删掉');
+    assert.deepEqual(fx.slotNames(), [], '删不掉工作目录时位置也要释放');
+  } finally {
+    spawnSync('/bin/bash', ['-c', 'chmod -R u+w "$1" 2>/dev/null; true', 'bash', fx.pc]);
+  }
 });
