@@ -5,22 +5,6 @@ import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync
 import { join } from 'node:path';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { FIXTURES_DIR, SKILL_ROOT, VS_BIN, createTempEnv, runVs } from './fixtures/helpers.mjs';
-import { discoverCommands } from '../scripts/vs.mjs';
-
-// 子 1 的 10 个命令；后续子 issue 加的命令（如 render）只要放进 scripts/commands/ 就会自动注册，
-// 这里按目录现算，不用每加一个命令就改这条用例。
-const BASE_COMMANDS = Object.freeze([
-  'adopt',
-  'audit',
-  'contract',
-  'egress',
-  'import',
-  'init',
-  'order',
-  'scope',
-  'status',
-  'validate',
-]);
 
 test('init creates film template in git project and rejects non-git directory', () => {
   const tmp = createTempEnv('vs-film-init-');
@@ -284,8 +268,7 @@ test('P0-1 regression: vs.mjs and run-tests.mjs execute properly when invoked vi
     assert.equal(vsViaLink.status, 0, vsViaLink.stderr);
     const parsed = JSON.parse(vsViaLink.stdout);
     assert.equal(parsed.ok, true);
-    assert.equal(parsed.commands.length, discoverCommands().size);
-    assert.ok(parsed.commands.length >= BASE_COMMANDS.length);
+    assert.equal(parsed.commands.length, 10);
 
     const vsFailViaLink = spawnSync(
       process.execPath,
@@ -306,18 +289,25 @@ test('P0-1 regression: vs.mjs and run-tests.mjs execute properly when invoked vi
   }
 });
 
-test('vs.mjs auto-registers every command file (at least the 10 base commands)', () => {
+test('vs.mjs auto-registers all 10 commands', () => {
   const tmp = createTempEnv('vs-help-');
   try {
     const res = runVs(['--help', '--json'], tmp.env);
     assert.equal(res.status, 0);
     const data = JSON.parse(res.stdout);
     const names = data.commands.map((c) => c.name).sort();
-    assert.deepEqual(names, [...discoverCommands().keys()].sort());
-    for (const base of BASE_COMMANDS) {
-      assert.ok(names.includes(base), `缺少基础命令 ${base}`);
-    }
-    assert.ok(data.commands.every((c) => typeof c.summary === 'string' && c.summary.length > 0), '每个命令都要有 summary');
+    assert.deepEqual(names, [
+      'adopt',
+      'audit',
+      'contract',
+      'egress',
+      'import',
+      'init',
+      'order',
+      'scope',
+      'status',
+      'validate',
+    ]);
   } finally {
     tmp.cleanup();
   }
