@@ -164,6 +164,11 @@ export function extractPrNumbersFromMessage(message) {
   return [...found].sort((a, b) => a - b);
 }
 
+/** 部署目标的状态键：写了 id 用 id，否则用仓名。同一个仓有多条目标时每条都要写不同的 id。 */
+export function targetKey(target) {
+  return typeof target?.id === 'string' && target.id.trim() ? target.id.trim() : target?.repo;
+}
+
 export function loadTargetsConfig(filePath = DEFAULT_TARGETS_PATH) {
   const raw = JSON.parse(readFileSync(filePath, 'utf8'));
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.targets)) {
@@ -195,6 +200,17 @@ export function loadTargetsConfig(filePath = DEFAULT_TARGETS_PATH) {
     if (typeof t.deployEntry !== 'string' || !t.deployEntry.trim()) {
       throw new Error(`${t.repo} 缺少 deployEntry`);
     }
+    if (t.id !== undefined && (typeof t.id !== 'string' || !t.id.trim())) {
+      throw new Error(`${t.repo} 的 id 必须是非空字符串`);
+    }
+  }
+  const seen = new Set();
+  for (const t of targets) {
+    const key = targetKey(t);
+    if (seen.has(key)) {
+      throw new Error(`部署目标重复：${key}；同一个仓有多条部署目标时，给每条写不同的 id`);
+    }
+    seen.add(key);
   }
   return { defaults, targets };
 }
@@ -533,7 +549,9 @@ export async function evaluateTargets({
 
   for (const target of targets) {
     const repo = target.repo;
-    const prev = nextState.repos[repo] || {};
+    // 状态按部署目标存：同一个仓可以有多条目标（如工作台仓的扫地僧和合并伙伴），各自记各自的
+    const key = targetKey(target);
+    const prev = nextState.repos[key] || {};
     const repoState = { ...prev };
 
     let probe;
@@ -542,6 +560,7 @@ export async function evaluateTargets({
     } catch (error) {
       results.push({
         repo,
+        target: key,
         host: target.host,
         status: 'github_error',
         liveSha: typeof error?.liveSha === 'string' ? error.liveSha : null,
@@ -563,7 +582,8 @@ export async function evaluateTargets({
 
       if (elapsedMs >= unreachableWindowMs && !repoState.unreachableAlertedAt) {
         const message = formatUnreachableAlert({
-          repo,
+          repo: key,
+          target: key,
           host: target.host,
           mainSha,
           error: errorMsg,
@@ -571,12 +591,13 @@ export async function evaluateTargets({
         });
         alerts.push({
           repo,
+          target: key,
           kind: 'unreachable',
           mainSha,
           message,
           commitState(st) {
-            st.repos[repo] = {
-              ...(st.repos[repo] || {}),
+            st.repos[key] = {
+              ...(st.repos[key] || {}),
               unreachableSince: since,
               unreachableAlertedAt: nowIso,
             };
@@ -584,6 +605,7 @@ export async function evaluateTargets({
         });
         results.push({
           repo,
+          target: key,
           host: target.host,
           status: 'unreachable_alert',
           liveSha: null,
@@ -594,6 +616,7 @@ export async function evaluateTargets({
       } else {
         results.push({
           repo,
+          target: key,
           host: target.host,
           status: repoState.unreachableAlertedAt ? 'unreachable_already_alerted' : 'unreachable_skipped',
           liveSha: null,
@@ -602,7 +625,7 @@ export async function evaluateTargets({
           error: errorMsg,
         });
       }
-      nextState.repos[repo] = repoState;
+      nextState.repos[key] = repoState;
       continue;
     }
 
@@ -615,9 +638,10 @@ export async function evaluateTargets({
     if (liveSha === mainSha) {
       delete repoState.lastAlertedMainSha;
       delete repoState.lastAlertedRuntimeSha;
-      nextState.repos[repo] = repoState;
+      nextState.repos[key] = repoState;
       results.push({
         repo,
+        target: key,
         host: target.host,
         status: 'up_to_date',
         liveSha,
@@ -633,9 +657,10 @@ export async function evaluateTargets({
     if (compare.status === 'identical' || compare.status === 'behind' || compare.aheadBy <= 0) {
       delete repoState.lastAlertedMainSha;
       delete repoState.lastAlertedRuntimeSha;
-      nextState.repos[repo] = repoState;
+      nextState.repos[key] = repoState;
       results.push({
         repo,
+        target: key,
         host: target.host,
         status: compare.status === 'behind' ? 'live_ahead' : 'up_to_date',
         liveSha,
@@ -653,9 +678,10 @@ export async function evaluateTargets({
     const prs = [...new Set(runtimeCommits.flatMap((c) => c.prs || []))].sort((a, b) => a - b);
 
     if (runtimeCommits.length === 0) {
-      nextState.repos[repo] = repoState;
+      nextState.repos[key] = repoState;
       results.push({
         repo,
+        target: key,
         host: target.host,
         status: 'non_runtime_only',
         liveSha,
@@ -670,9 +696,10 @@ export async function evaluateTargets({
     // 4. 去重：同一个 main 提交或最后一条影响运行的提交已报过，不再重复报
     const latestRuntimeSha = runtimeCommits[runtimeCommits.length - 1]?.sha || mainSha;
     if (repoState.lastAlertedMainSha === mainSha || repoState.lastAlertedRuntimeSha === latestRuntimeSha) {
-      nextState.repos[repo] = repoState;
+      nextState.repos[key] = repoState;
       results.push({
         repo,
+        target: key,
         host: target.host,
         status: 'already_alerted',
         liveSha,
@@ -699,9 +726,10 @@ export async function evaluateTargets({
     const ageMs = oldestRuntimeTs !== null ? Math.max(0, nowMs - oldestRuntimeTs) : thresholdMs;
 
     if (ageMs < thresholdMs) {
-      nextState.repos[repo] = repoState;
+      nextState.repos[key] = repoState;
       results.push({
         repo,
+        target: key,
         host: target.host,
         status: 'grace_period',
         liveSha,
@@ -717,7 +745,7 @@ export async function evaluateTargets({
 
     // 6. 触发漂移提醒
     const message = formatDriftAlert({
-      repo,
+      repo: key,
       liveSha,
       mainSha,
       prs,
@@ -726,22 +754,24 @@ export async function evaluateTargets({
     });
     alerts.push({
       repo,
+      target: key,
       kind: 'drift',
       mainSha,
       latestRuntimeSha,
       message,
       commitState(st) {
-        st.repos[repo] = {
-          ...(st.repos[repo] || {}),
+        st.repos[key] = {
+          ...(st.repos[key] || {}),
           lastAlertedMainSha: mainSha,
           lastAlertedRuntimeSha: latestRuntimeSha,
           lastAlertedAt: nowIso,
         };
       },
     });
-    nextState.repos[repo] = repoState;
+    nextState.repos[key] = repoState;
     results.push({
       repo,
+      target: key,
       host: target.host,
       status: 'drift_alert',
       liveSha,
@@ -881,7 +911,7 @@ export async function runDeployDrift({
         const alert = evaluation.alerts[idx];
         if (!dispatch) {
           alertsFailed += 1;
-          dispatchErrors.push({ repo: alert.repo, error: '未提供 dispatch 通道' });
+          dispatchErrors.push({ repo: alert.repo, target: alert.target, error: '未提供 dispatch 通道' });
           continue;
         }
         try {
@@ -889,10 +919,10 @@ export async function runDeployDrift({
           alert.commitState(workingState);
           writeStateAtomic(statePath, workingState);
           alertsSent += 1;
-          dispatched.push({ repo: alert.repo, kind: alert.kind, message: alert.message });
+          dispatched.push({ repo: alert.repo, target: alert.target, kind: alert.kind, message: alert.message });
         } catch (error) {
           alertsFailed += 1;
-          dispatchErrors.push({ repo: alert.repo, error: error?.message || String(error) });
+          dispatchErrors.push({ repo: alert.repo, target: alert.target, error: error?.message || String(error) });
         }
       }
     }
@@ -902,7 +932,7 @@ export async function runDeployDrift({
       at: evaluation.at,
       dryRun,
       targets: evaluation.targets,
-      pendingAlerts: evaluation.alerts.map((a) => ({ repo: a.repo, kind: a.kind, message: a.message })),
+      pendingAlerts: evaluation.alerts.map((a) => ({ repo: a.repo, target: a.target, kind: a.kind, message: a.message })),
       alertsSent,
       alertsFailed,
       githubErrors: evaluation.githubErrors,

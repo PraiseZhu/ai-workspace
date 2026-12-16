@@ -137,12 +137,32 @@ jobs:
       - name: Lethe check 2
         run: |
           npm test
+  # 合并伙伴（tools/praise-merge/）的检查，原样取自 PraiseZhu/praise-merge 的 ci.yml（npm test + 密钥字面量扫描），
+  # 扫描范围是 tools/praise-merge/（PraiseZhu/ai-workspace#260）。
+  praise-merge-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tools/praise-merge
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: node --version
+      - run: npm test
+      - name: No key or token literals
+        run: |
+          if git grep -nE "BEGIN (RSA )?PRIVATE KEY|ghs_[A-Za-z0-9]{20}|eyJ[A-Za-z0-9_-]{10,}\." -- . ':!tests/no-secrets.test.mjs'; then
+            echo "::error::仓里出现了私钥或令牌形态的字面量"
+            exit 1
+          fi
   personal-ci:
     name: personal-ci
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     if: always()
-    needs: [workflow-validation, credential-scan, project-checks, lethe-checks]
+    needs: [workflow-validation, credential-scan, project-checks, lethe-checks, praise-merge-checks]
     steps:
       - name: Require every configured check to succeed
         env:

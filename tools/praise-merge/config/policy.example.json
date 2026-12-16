@@ -1,0 +1,60 @@
+{
+  "repos": {
+    "xindong/mivo-canvas-plugin": {
+      "lane": "mivo",
+      "required_checks": [
+        "lint + tsc + unit + logging",
+        "structure guard (anti-regression)",
+        "secret scan (gitleaks)",
+        "cindyplugin build",
+        "pr-format-gate (title/body template)",
+        "verify",
+        "pr-ci-freshness",
+        "review-pr"
+      ],
+      "checks_integration_id": 15368,
+      "auto_intake": {
+        "authors": [
+          "praise-qa[bot]",
+          "PraiseZhu",
+          "huangkexin-commits",
+          "shaoshenze-rgb",
+          "zhanxinyi-lab"
+        ],
+        "label": "review:merge-ready",
+        "base": ["main", "integration/*"],
+        "label_actors": [
+          "praisebuild[bot]",
+          "PraiseZhu"
+        ],
+        "order_line_authors": [
+          "PraiseZhu"
+        ]
+      }
+    },
+    "xindong/cindy-mivo-plugin": {
+      "lane": "mivo",
+      "mivo_integration": true,
+      "mivo_ci_workflow": "checks.yml",
+      "mivo_require_non_admin_approval": true,
+      "mivo_integration_id": null,
+      "mivo_integration_ci_required": false,
+      "mivo_integration_merge_method": "squash",
+      "merge_method": "squash",
+      "required_checks": ["mivo-policy", "mivo-verify", "review-pr"],
+      "checks_integration_id": 15368,
+      "checks_status_creators": {
+        "mivo-policy": "github-actions[bot]",
+        "review-pr (integration)": "github-actions[bot]"
+      },
+      "auto_intake": {
+        "authors": ["PraiseZhu"],
+        "label": "mivo-review:merge-ready",
+        "base": ["main", "integration/*"],
+        "label_actors": ["praisebuild[bot]"],
+        "order_line_authors": ["PraiseZhu"],
+        "order_line_evidence_authors": ["praisebuild[bot]"]
+      }
+    }
+  }
+}

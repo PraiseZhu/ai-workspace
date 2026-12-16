@@ -8,7 +8,8 @@
   },
   "targets": [
     {
-      "repo": "PraiseZhu/praise-merge",
+      "id": "PraiseZhu/ai-workspace:tools/praise-merge",
+      "repo": "PraiseZhu/ai-workspace",
       "branch": "main",
       "host": "M4 PRO",
       "versionSource": {
@@ -16,11 +17,11 @@
         "path": "~/praise-merge-runtime/VERSION"
       },
       "paths": [
-        "bin/**",
-        "src/**",
-        "scripts/**",
-        "config/**",
-        "package.json"
+        "tools/praise-merge/bin/**",
+        "tools/praise-merge/src/**",
+        "tools/praise-merge/scripts/**",
+        "tools/praise-merge/config/**",
+        "tools/praise-merge/package.json"
       ],
       "excludePaths": [
         "**/*.md",
@@ -28,7 +29,7 @@
         "**/*.spec.*",
         "**/tests/**"
       ],
-      "deployEntry": "M4 PRO ~/AI-Agent/Claude/projects/Project PraiseMerge: git pull --ff-only origin main && scripts/deploy.sh --apply",
+      "deployEntry": "M4 PRO ~/AI-Agent/Claude/projects/Project ClaudeHome: git pull --ff-only origin main && tools/praise-merge/scripts/deploy.sh --apply（合并伙伴源码在工作台仓 tools/praise-merge，PraiseZhu/ai-workspace#260）",
       "autoDailyUpdate": false
     },
     {

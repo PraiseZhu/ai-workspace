@@ -18,7 +18,7 @@ else:
     changed = [('A', p) for p in subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', head], text=True).splitlines()]
 pattern = re.compile(r'(^|/)(auth[.]json|credentials?[^/]*[.](json|ya?ml)|id_(rsa|ed25519)[^/]*|[.]env([.][^/]*)?)$|[.](pem|key|sqlite(-wal|-shm)?|token[.]json|auth[.]json)$', re.I)
 # Machine-local private files that .gitignore already excludes; block a forced add too.
-private = re.compile(r'(^|/)partner[.]json$|^skills/wewrite/(config|style|writing-config)[.]yaml$|^skills/qa-hifi-demo/evolution/cases/|(^|/)local-values[.]json$|^tools/lethe/state/')
+private = re.compile(r'(^|/)partner[.]json$|^skills/wewrite/(config|style|writing-config)[.]yaml$|^skills/qa-hifi-demo/evolution/cases/|(^|/)local-values[.]json$|^tools/lethe/state/|^tools/praise-merge/(state/|config/(app|policy)[.]json$|DISABLED$|VERSION$)')
 backup = os.environ.get('CI_BACKUP') == '1'
 hits = [p for status, p in changed if status != 'D' and (not backup or status == 'A')
         and (pattern.search(p) or private.search(p)) and not p.endswith(('.example', '.sample', '.template'))]
