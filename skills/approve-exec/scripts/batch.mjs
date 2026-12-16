@@ -725,11 +725,19 @@ function hasMergedTaskPr(gh, repo, number, ref) {
 }
 
 /** 批准执行和对账共用依赖读法。每轮可复用已经读过的依赖。 */
-export function mergeDependencyBlockers({ gh, repo, number, body, taskRef, taskBody, cache = new Map() }) {
-  const hard = parseDeps(sectionText(splitSections(stripComments(taskBody)), '依赖'), parseIssueRef(taskRef).repo, taskRef).hard;
+export function mergeDependencyBlockers({ gh, repo, number, body, taskRef, taskBody, cache = new Map(), includeAfter = true }) {
+  const deps = parseDeps(sectionText(splitSections(stripComments(taskBody)), '依赖'), parseIssueRef(taskRef).repo, taskRef);
+  const issueDeps = [];
+  const seenIssue = new Set();
+  for (const dep of includeAfter ? [...deps.hard, ...deps.after] : deps.hard) {
+    const key = dep.toLowerCase();
+    if (seenIssue.has(key)) continue;
+    seenIssue.add(key);
+    issueDeps.push(dep);
+  }
   const order = mergeOrderDeps(body, repo, number);
   const blockers = [];
-  for (const [kind, refs] of [['issue', hard], ['PR', order]]) {
+  for (const [kind, refs] of [['issue', issueDeps], ['PR', order]]) {
     for (const dep of refs) {
       const key = kind + ':' + dep.toLowerCase();
       if (!cache.has(key)) {

@@ -228,7 +228,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         }
         const hard = parseDeps(sectionText(sections, '依赖'), repo, child.ref).hard;
         const blockers = mergeDependencyBlockers({
-          gh: memoGh, repo, number: issueNumber, body: '', taskRef: child.ref, taskBody, cache: dependencyCache,
+          gh: memoGh, repo, number: issueNumber, body: '', taskRef: child.ref, taskBody, cache: dependencyCache, includeAfter: false,
         });
         if (blockers.length > 0) {
           child.deps = { ready: false, blockers, last_merged_at: null };
