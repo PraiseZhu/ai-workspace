@@ -1,9 +1,69 @@
-import { existsSync, mkdirSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { readFilm, readJsonFile, readShots } from './film.mjs';
 import { countPassthroughFrames, probeMedia, runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 import { loadThresholds } from './qc-program.mjs';
+
+function resolveCanonicalPath(p) {
+  const abs = resolve(p);
+  if (existsSync(abs)) {
+    try {
+      return realpathSync(abs);
+    } catch {
+      return abs;
+    }
+  }
+  const trailing = [];
+  let cur = abs;
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) return abs;
+    trailing.unshift(basename(cur));
+    cur = parent;
+  }
+  try {
+    return join(realpathSync(cur), ...trailing);
+  } catch {
+    return abs;
+  }
+}
+
+function sameFilePath(a, b) {
+  if (!a || !b) return false;
+  if (resolveCanonicalPath(a) === resolveCanonicalPath(b)) return true;
+  if (existsSync(a) && existsSync(b)) {
+    try {
+      const sa = statSync(a);
+      const sb = statSync(b);
+      if (sa.dev === sb.dev && sa.ino === sb.ino) return true;
+    } catch {
+      // fall through
+    }
+  }
+  return false;
+}
+
+function makeTempOutputPath(targetPath) {
+  const dir = dirname(targetPath);
+  const ext = extname(targetPath);
+  const stem = basename(targetPath, ext) || 'output';
+  const token = `${process.pid}-${randomBytes(6).toString('hex')}`;
+  return join(dir, `.${stem}.tmp-${token}${ext}`);
+}
+
+function sanitizeDirSegment(raw, fallback = 'shot') {
+  const cleaned = String(raw ?? '')
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || fallback;
+}
+
+function isStrictlyInsideDir(parentRealDir, childPath) {
+  const rel = relative(parentRealDir, resolveCanonicalPath(childPath)).replace(/\\/g, '/');
+  return Boolean(rel && rel !== '.' && rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel));
+}
 
 function parseResolution(resStr) {
   const m = String(resStr || '').trim().match(/^(\d+)x(\d+)$/i);
@@ -34,6 +94,7 @@ export function extractTransitionWindows(masterPath, cutPoints, fps, transitions
   const absMaster = resolve(masterPath);
   const absOut = resolve(transitionsDir);
   mkdirSync(absOut, { recursive: true });
+  const realOut = realpathSync(absOut);
   const halfFrames = Math.max(1, Math.round(fps * windowSec));
   const windows = [];
 
@@ -41,22 +102,49 @@ export function extractTransitionWindows(masterPath, cutPoints, fps, transitions
     const cut = cutPoints[i];
     const startFrame = Math.max(0, cut.frame - halfFrames);
     const endFrame = cut.frame + halfFrames - 1;
-    const cutDir = join(absOut, `cut-${String(i + 1).padStart(2, '0')}-${cut.from_shot}-to-${cut.to_shot}`);
-    mkdirSync(cutDir, { recursive: true });
+    const fromSlug = sanitizeDirSegment(cut.from_shot, 'from');
+    const toSlug = sanitizeDirSegment(cut.to_shot, 'to');
+    const dirName = `cut-${String(i + 1).padStart(2, '0')}-${fromSlug}-to-${toSlug}`;
+    const cutDir = resolve(absOut, dirName);
 
-    runFfmpegCommand('ffmpeg', [
-      '-v',
-      'error',
-      '-xerror',
-      '-y',
-      '-i',
-      absMaster,
-      '-fps_mode',
-      'passthrough',
-      '-vf',
-      `select='between(n\\,${startFrame}\\,${endFrame})'`,
-      join(cutDir, 'frame-%04d.png'),
-    ]);
+    if (!isStrictlyInsideDir(realOut, cutDir)) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'TRANSITION_DIR_ESCAPE',
+        `交接窗口输出目录越界：${cutDir}`,
+        { transitions_dir: absOut, cut_dir: cutDir, from_shot: cut.from_shot, to_shot: cut.to_shot },
+      );
+    }
+
+    mkdirSync(cutDir, { recursive: true });
+    if (!isStrictlyInsideDir(realOut, cutDir)) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'TRANSITION_DIR_ESCAPE',
+        `交接窗口输出目录经软链越界：${cutDir}`,
+        { transitions_dir: absOut, cut_dir: cutDir, from_shot: cut.from_shot, to_shot: cut.to_shot },
+      );
+    }
+
+    // Run ffmpeg with cwd=cutDir and pass only the filename template so '%' in directory
+    // paths is never interpreted as an image2 printf format specifier.
+    runFfmpegCommand(
+      'ffmpeg',
+      [
+        '-v',
+        'error',
+        '-xerror',
+        '-y',
+        '-i',
+        absMaster,
+        '-fps_mode',
+        'passthrough',
+        '-vf',
+        `select='between(n\\,${startFrame}\\,${endFrame})'`,
+        'frame-%04d.png',
+      ],
+      { cwd: cutDir },
+    );
 
     windows.push({
       index: i + 1,
@@ -78,6 +166,7 @@ export function assembleFilm({
   masterOut,
   deliveryOut,
   masterOnly = false,
+  overwrite = false,
   transitionsDir,
   thresholdsPath,
   env = process.env,
@@ -275,144 +364,225 @@ export function assembleFilm({
       ? resolve(deliveryOut)
       : join(dirname(resolvedMasterOut), 'delivery.mp4');
 
+  // Guard 1: output paths must never collide with any input (clip, audio track, EDL) or each other
+  const inputTargets = [
+    { role: 'audio_track', path: resolvedAudioPath },
+    { role: 'edl', path: resolvedEdlPath },
+    ...preparedClips
+      .filter((c) => c.type !== 'black' && c.file)
+      .map((c) => ({ role: `clip:${c.shot}`, path: c.file })),
+  ];
+  for (const inp of inputTargets) {
+    if (sameFilePath(resolvedMasterOut, inp.path)) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'OUTPUT_CONFLICTS_INPUT',
+        `母版输出路径与输入文件（${inp.role}）相同，拒绝覆盖输入：${resolvedMasterOut}`,
+        { target: 'master', output: resolvedMasterOut, input_role: inp.role, input: inp.path },
+      );
+    }
+    if (resolvedDeliveryOut && sameFilePath(resolvedDeliveryOut, inp.path)) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'OUTPUT_CONFLICTS_INPUT',
+        `交付版输出路径与输入文件（${inp.role}）相同，拒绝覆盖输入：${resolvedDeliveryOut}`,
+        { target: 'delivery', output: resolvedDeliveryOut, input_role: inp.role, input: inp.path },
+      );
+    }
+  }
+  if (resolvedDeliveryOut && sameFilePath(resolvedDeliveryOut, resolvedMasterOut)) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'OUTPUT_CONFLICTS_INPUT',
+      `交付版输出路径不能与母版输出路径相同：${resolvedDeliveryOut}`,
+      { target: 'delivery', output: resolvedDeliveryOut, input_role: 'master', input: resolvedMasterOut },
+    );
+  }
+
+  // Guard 2: refuse to overwrite existing master/delivery unless --overwrite is explicitly set
+  if (!overwrite) {
+    if (existsSync(resolvedMasterOut)) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'OUTPUT_EXISTS',
+        `母版输出文件已存在，为防误覆盖默认拒绝；确认覆盖请加 --overwrite：${resolvedMasterOut}`,
+        { target: 'master', path: resolvedMasterOut },
+      );
+    }
+    if (resolvedDeliveryOut && existsSync(resolvedDeliveryOut)) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'OUTPUT_EXISTS',
+        `交付版输出文件已存在，为防误覆盖默认拒绝；确认覆盖请加 --overwrite：${resolvedDeliveryOut}`,
+        { target: 'delivery', path: resolvedDeliveryOut },
+      );
+    }
+  }
+
   mkdirSync(dirname(resolvedMasterOut), { recursive: true });
   if (resolvedDeliveryOut) {
     mkdirSync(dirname(resolvedDeliveryOut), { recursive: true });
   }
 
-  // Build FFmpeg command:
-  // - All clip audio tracks are explicitly ignored (concat a=0; only the single music track is mapped).
-  // - Each clip is trimmed to exact expected_frames and normalized to uniform resolution + constant fps.
-  const ffmpegArgs = ['-v', 'error', '-xerror', '-y'];
-  const filterParts = [];
-  const concatInputs = [];
+  const tmpMasterPath = makeTempOutputPath(resolvedMasterOut);
+  const tmpDeliveryPath = resolvedDeliveryOut ? makeTempOutputPath(resolvedDeliveryOut) : null;
+  let masterCommitted = false;
+  let deliveryCommitted = false;
 
-  for (let i = 0; i < preparedClips.length; i += 1) {
-    const clip = preparedClips[i];
-    if (clip.type === 'black') {
-      const dur = (clip.expected_frames / fps).toFixed(6);
-      ffmpegArgs.push('-f', 'lavfi', '-i', `color=c=black:s=${outW}x${outH}:r=${fps}:d=${dur}`);
-    } else {
-      ffmpegArgs.push('-i', clip.file);
-    }
-    const vLabel = `v${i}`;
-    filterParts.push(
-      `[${i}:v:0]trim=start_frame=0:end_frame=${clip.expected_frames},setpts=N/(${fps}*TB),scale=${outW}:${outH}:force_original_aspect_ratio=decrease,pad=${outW}:${outH}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[${vLabel}]`,
-    );
-    concatInputs.push(`[${vLabel}]`);
-  }
-
-  const audioInputIdx = preparedClips.length;
-  ffmpegArgs.push('-i', resolvedAudioPath);
-
-  filterParts.push(`${concatInputs.join('')}concat=n=${preparedClips.length}:v=1:a=0[vout]`);
-  filterParts.push(
-    `[${audioInputIdx}:a:0]atrim=start=0:duration=${totalDurationSec.toFixed(6)},asetpts=PTS-STARTPTS[aout]`,
-  );
-
-  ffmpegArgs.push(
-    '-filter_complex',
-    filterParts.join(';'),
-    '-map',
-    '[vout]',
-    '-map',
-    '[aout]',
-    '-r',
-    String(fps),
-    '-c:v',
-    'prores_ks',
-    '-profile:v',
-    '3',
-    '-pix_fmt',
-    'yuv422p10le',
-    '-c:a',
-    'pcm_s16le',
-    '-movflags',
-    '+faststart',
-    resolvedMasterOut,
-  );
-
-  runFfmpegCommand('ffmpeg', ffmpegArgs);
-
-  // Verify master output specs without running frame-by-frame QC on master
-  const masterCount = countPassthroughFrames(resolvedMasterOut);
-  const masterProbe = masterCount.probe;
-  if (masterProbe.audio_tracks !== 1) {
-    throw new VsError(
-      EXIT_CODES.CHECK_FAILED,
-      'MASTER_AUDIO_TRACKS',
-      `母版音轨数必须为 1，实际为 ${masterProbe.audio_tracks}`,
-      { master: resolvedMasterOut, audio_tracks: masterProbe.audio_tracks },
-    );
-  }
-  if (masterCount.frameCount !== totalExpectedFrames) {
-    throw new VsError(
-      EXIT_CODES.CHECK_FAILED,
-      'MASTER_FRAME_COUNT',
-      `母版总帧数与契约不符：实际 ${masterCount.frameCount}，期望 ${totalExpectedFrames}`,
-      {
-        master: resolvedMasterOut,
-        actual_frames: masterCount.frameCount,
-        expected_frames: totalExpectedFrames,
-      },
-    );
-  }
-
+  let masterCount;
+  let masterProbe;
   let deliveryInfo = null;
-  if (resolvedDeliveryOut) {
-    runFfmpegCommand('ffmpeg', [
-      '-v',
-      'error',
-      '-xerror',
-      '-y',
-      '-i',
-      resolvedMasterOut,
+  let transitionWindows = [];
+
+  try {
+    // Build FFmpeg command:
+    // - All clip audio tracks are explicitly ignored (concat a=0; only the single music track is mapped).
+    // - Each clip is trimmed to exact expected_frames and normalized to uniform resolution + constant fps.
+    // - Always write to a same-directory temp file first and atomically replace only after all checks pass.
+    const ffmpegArgs = ['-v', 'error', '-xerror', '-y'];
+    const filterParts = [];
+    const concatInputs = [];
+
+    for (let i = 0; i < preparedClips.length; i += 1) {
+      const clip = preparedClips[i];
+      if (clip.type === 'black') {
+        const dur = (clip.expected_frames / fps).toFixed(6);
+        ffmpegArgs.push('-f', 'lavfi', '-i', `color=c=black:s=${outW}x${outH}:r=${fps}:d=${dur}`);
+      } else {
+        ffmpegArgs.push('-i', clip.file);
+      }
+      const vLabel = `v${i}`;
+      filterParts.push(
+        `[${i}:v:0]trim=start_frame=0:end_frame=${clip.expected_frames},setpts=N/(${fps}*TB),scale=${outW}:${outH}:force_original_aspect_ratio=decrease,pad=${outW}:${outH}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[${vLabel}]`,
+      );
+      concatInputs.push(`[${vLabel}]`);
+    }
+
+    const audioInputIdx = preparedClips.length;
+    ffmpegArgs.push('-i', resolvedAudioPath);
+
+    filterParts.push(`${concatInputs.join('')}concat=n=${preparedClips.length}:v=1:a=0[vout]`);
+    filterParts.push(
+      `[${audioInputIdx}:a:0]atrim=start=0:duration=${totalDurationSec.toFixed(6)},asetpts=PTS-STARTPTS[aout]`,
+    );
+
+    ffmpegArgs.push(
+      '-filter_complex',
+      filterParts.join(';'),
       '-map',
-      '0:v:0',
+      '[vout]',
       '-map',
-      '0:a:0',
+      '[aout]',
+      '-r',
+      String(fps),
       '-c:v',
-      'libx264',
+      'prores_ks',
+      '-profile:v',
+      '3',
       '-pix_fmt',
-      'yuv420p',
-      '-crf',
-      '18',
-      '-preset',
-      'medium',
+      'yuv422p10le',
       '-c:a',
-      'aac',
-      '-b:a',
-      '192k',
+      'pcm_s16le',
       '-movflags',
       '+faststart',
-      resolvedDeliveryOut,
-    ]);
-    const deliveryProbe = probeMedia(resolvedDeliveryOut);
-    if (deliveryProbe.audio_tracks !== 1) {
+      tmpMasterPath,
+    );
+
+    runFfmpegCommand('ffmpeg', ffmpegArgs);
+
+    // Verify temp master output specs without running frame-by-frame QC on master
+    masterCount = countPassthroughFrames(tmpMasterPath);
+    masterProbe = masterCount.probe;
+    if (masterProbe.audio_tracks !== 1) {
       throw new VsError(
         EXIT_CODES.CHECK_FAILED,
-        'DELIVERY_AUDIO_TRACKS',
-        `交付版音轨数必须为 1，实际为 ${deliveryProbe.audio_tracks}`,
-        { delivery: resolvedDeliveryOut, audio_tracks: deliveryProbe.audio_tracks },
+        'MASTER_AUDIO_TRACKS',
+        `母版音轨数必须为 1，实际为 ${masterProbe.audio_tracks}`,
+        { master: resolvedMasterOut, audio_tracks: masterProbe.audio_tracks },
       );
     }
-    deliveryInfo = {
-      path: resolvedDeliveryOut,
-      codec: deliveryProbe.video?.codec_name || null,
-      audio_tracks: deliveryProbe.audio_tracks,
-      audio_codec: deliveryProbe.audio_streams[0]?.codec_name || null,
-      duration_sec: deliveryProbe.duration_sec,
-    };
-  }
+    if (masterCount.frameCount !== totalExpectedFrames) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'MASTER_FRAME_COUNT',
+        `母版总帧数与契约不符：实际 ${masterCount.frameCount}，期望 ${totalExpectedFrames}`,
+        {
+          master: resolvedMasterOut,
+          actual_frames: masterCount.frameCount,
+          expected_frames: totalExpectedFrames,
+        },
+      );
+    }
 
-  let transitionWindows = [];
-  if (transitionsDir && cutPoints.length > 0) {
-    transitionWindows = extractTransitionWindows(
-      resolvedMasterOut,
-      cutPoints,
-      fps,
-      transitionsDir,
-    );
+    if (resolvedDeliveryOut) {
+      runFfmpegCommand('ffmpeg', [
+        '-v',
+        'error',
+        '-xerror',
+        '-y',
+        '-i',
+        tmpMasterPath,
+        '-map',
+        '0:v:0',
+        '-map',
+        '0:a:0',
+        '-c:v',
+        'libx264',
+        '-pix_fmt',
+        'yuv420p',
+        '-crf',
+        '18',
+        '-preset',
+        'medium',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '192k',
+        '-movflags',
+        '+faststart',
+        tmpDeliveryPath,
+      ]);
+      const deliveryProbe = probeMedia(tmpDeliveryPath);
+      if (deliveryProbe.audio_tracks !== 1) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'DELIVERY_AUDIO_TRACKS',
+          `交付版音轨数必须为 1，实际为 ${deliveryProbe.audio_tracks}`,
+          { delivery: resolvedDeliveryOut, audio_tracks: deliveryProbe.audio_tracks },
+        );
+      }
+      deliveryInfo = {
+        path: resolvedDeliveryOut,
+        codec: deliveryProbe.video?.codec_name || null,
+        audio_tracks: deliveryProbe.audio_tracks,
+        audio_codec: deliveryProbe.audio_streams[0]?.codec_name || null,
+        duration_sec: deliveryProbe.duration_sec,
+      };
+    }
+
+    if (transitionsDir && cutPoints.length > 0) {
+      transitionWindows = extractTransitionWindows(
+        tmpMasterPath,
+        cutPoints,
+        fps,
+        transitionsDir,
+      );
+    }
+
+    renameSync(tmpMasterPath, resolvedMasterOut);
+    masterCommitted = true;
+    if (resolvedDeliveryOut) {
+      renameSync(tmpDeliveryPath, resolvedDeliveryOut);
+      deliveryCommitted = true;
+    }
+  } catch (err) {
+    if (!masterCommitted) {
+      rmSync(tmpMasterPath, { force: true });
+    }
+    if (tmpDeliveryPath && !deliveryCommitted) {
+      rmSync(tmpDeliveryPath, { force: true });
+    }
+    throw err;
   }
 
   return {

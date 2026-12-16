@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, relative } from 'node:path';
+import { extractTransitionWindows } from '../scripts/lib/assemble.mjs';
 import { countPassthroughFrames, probeMedia, runFfmpegCommand } from '../scripts/lib/frames.mjs';
 import { createTempEnv, runVs } from './fixtures/helpers.mjs';
 import { generateAudioTrack, generateSmoothClip, skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
@@ -313,6 +321,247 @@ test('assemble supports multi-clip concat with black tail card, transition windo
     const resNoAudio = runVs(['assemble', '--edl', edlNoAudio, '--master-only', '--json'], env);
     assert.equal(resNoAudio.status, 2);
     assert.equal(JSON.parse(resNoAudio.stdout).code, 'MISSING_AUDIO_TRACK');
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('assemble protects inputs/existing outputs and atomically preserves old master on mid-run failure', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const tmp = createTempEnv('vs-assemble-safety-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    const editDir = join(filmDir, 'edit');
+    mkdirSync(editDir, { recursive: true });
+    mkdirSync(join(filmDir, 'shots', 'S01'), { recursive: true });
+    mkdirSync(join(filmDir, 'audio'), { recursive: true });
+
+    const musicPath = generateAudioTrack(join(filmDir, 'audio', 'music.wav'), {
+      freqHz: 880,
+      durationSec: 3,
+    });
+    const clipPath = generateSmoothClip(join(filmDir, 'shots', 'S01', 'clip.mp4'), {
+      frames: 48,
+      fps: 24,
+      audioFreqHz: 440,
+    });
+    const edlPath = join(editDir, 'edl.json');
+    writeFileSync(
+      edlPath,
+      JSON.stringify(
+        {
+          schema: 1,
+          fps: 24,
+          resolution: '320x180',
+          audio_track: musicPath,
+          clips: [{ shot: 'S01', file: clipPath, expected_frames: 48 }],
+        },
+        null,
+        2,
+      ),
+    );
+    const env = { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: join(tmp.root, 'missing-local.json') };
+
+    const origClipBytes = readFileSync(clipPath);
+    const origMusicBytes = readFileSync(musicPath);
+
+    // 1. Output colliding with input clip or audio or master==delivery MUST be rejected even with --overwrite
+    const resClipCol = runVs(
+      ['assemble', '--edl', edlPath, '--master', clipPath, '--master-only', '--overwrite', '--json'],
+      env,
+    );
+    assert.equal(resClipCol.status, 3);
+    assert.equal(JSON.parse(resClipCol.stdout).code, 'OUTPUT_CONFLICTS_INPUT');
+    assert.deepEqual(readFileSync(clipPath), origClipBytes);
+
+    const resAudioCol = runVs(
+      ['assemble', '--edl', edlPath, '--master', musicPath, '--master-only', '--overwrite', '--json'],
+      env,
+    );
+    assert.equal(resAudioCol.status, 3);
+    assert.equal(JSON.parse(resAudioCol.stdout).code, 'OUTPUT_CONFLICTS_INPUT');
+    assert.deepEqual(readFileSync(musicPath), origMusicBytes);
+
+    const masterPath = join(editDir, 'master.mov');
+    const deliveryPath = join(editDir, 'delivery.mp4');
+    const resSameOut = runVs(
+      ['assemble', '--edl', edlPath, '--master', masterPath, '--delivery', masterPath, '--overwrite', '--json'],
+      env,
+    );
+    assert.equal(resSameOut.status, 3);
+    assert.equal(JSON.parse(resSameOut.stdout).code, 'OUTPUT_CONFLICTS_INPUT');
+
+    // 2. Initial assemble succeeds
+    const resInit = runVs(
+      ['assemble', '--edl', edlPath, '--master', masterPath, '--delivery', deliveryPath, '--json'],
+      env,
+    );
+    assert.equal(resInit.status, 0, resInit.stderr || resInit.stdout);
+    const masterBefore = readFileSync(masterPath);
+    const deliveryBefore = readFileSync(deliveryPath);
+
+    // 3. Re-running without --overwrite must refuse with OUTPUT_EXISTS and keep existing files intact
+    const resNoOverwrite = runVs(
+      ['assemble', '--edl', edlPath, '--master', masterPath, '--delivery', deliveryPath, '--json'],
+      env,
+    );
+    assert.equal(resNoOverwrite.status, 3);
+    assert.equal(JSON.parse(resNoOverwrite.stdout).code, 'OUTPUT_EXISTS');
+    assert.deepEqual(readFileSync(masterPath), masterBefore);
+    assert.deepEqual(readFileSync(deliveryPath), deliveryBefore);
+
+    // 4. Re-running WITH --overwrite using a different 24f EDL when delivery encode fails
+    // (bad muxer ext) after temp master is written must preserve original 48f master byte-for-byte
+    // and delete all temp files.
+    const edl24Path = join(editDir, 'edl-24.json');
+    writeFileSync(
+      edl24Path,
+      JSON.stringify(
+        {
+          schema: 1,
+          fps: 24,
+          resolution: '320x180',
+          audio_track: musicPath,
+          clips: [{ shot: 'S01', type: 'black', expected_frames: 24 }],
+        },
+        null,
+        2,
+      ),
+    );
+    const badDelivery = join(editDir, 'delivery.unsupported_container_ext');
+    const resFailDelivery = runVs(
+      [
+        'assemble',
+        '--edl',
+        edl24Path,
+        '--master',
+        masterPath,
+        '--delivery',
+        badDelivery,
+        '--overwrite',
+        '--json',
+      ],
+      env,
+    );
+    assert.notEqual(resFailDelivery.status, 0);
+    assert.deepEqual(readFileSync(masterPath), masterBefore);
+    assert.equal(countPassthroughFrames(masterPath).frameCount, 48);
+    assert.equal(existsSync(badDelivery), false);
+    const leftoversAfterDeliveryFail = readdirSync(editDir).filter((f) => f.includes('.tmp-'));
+    assert.deepEqual(leftoversAfterDeliveryFail, []);
+
+    // 5. Re-running WITH --overwrite when master encode itself fails (bad master muxer ext / sentinel)
+    // must keep existing sentinel file intact and leave zero temp files.
+    const sentinelMaster = join(editDir, 'sentinel.unsupported_container_ext');
+    writeFileSync(sentinelMaster, 'KEEP-OLD-MASTER-BYTES');
+    const resFailMaster = runVs(
+      ['assemble', '--edl', edlPath, '--master', sentinelMaster, '--master-only', '--overwrite', '--json'],
+      env,
+    );
+    assert.notEqual(resFailMaster.status, 0);
+    assert.equal(readFileSync(sentinelMaster, 'utf8'), 'KEEP-OLD-MASTER-BYTES');
+    const leftoversAfterMasterFail = readdirSync(editDir).filter((f) => f.includes('.tmp-'));
+    assert.deepEqual(leftoversAfterMasterFail, []);
+
+    // 6. Re-running WITH --overwrite and valid targets replaces cleanly with zero leftover temp files
+    const resOverwriteOk = runVs(
+      ['assemble', '--edl', edlPath, '--master', masterPath, '--delivery', deliveryPath, '--overwrite', '--json'],
+      env,
+    );
+    assert.equal(resOverwriteOk.status, 0, resOverwriteOk.stderr || resOverwriteOk.stdout);
+    assert.equal(countPassthroughFrames(masterPath).frameCount, 48);
+    assert.deepEqual(
+      readdirSync(editDir).filter((f) => f.includes('.tmp-')),
+      [],
+    );
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('assemble sanitizes transition window shot names against path traversal and handles % in transitions-dir', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const tmp = createTempEnv('vs-assemble-trans-safe-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    mkdirSync(join(filmDir, 'edit'), { recursive: true });
+    mkdirSync(join(filmDir, 'shots', 'S01'), { recursive: true });
+    mkdirSync(join(filmDir, 'audio'), { recursive: true });
+
+    const musicPath = generateAudioTrack(join(filmDir, 'audio', 'music.wav'), {
+      freqHz: 880,
+      durationSec: 3,
+    });
+    const clipPath = generateSmoothClip(join(filmDir, 'shots', 'S01', 'clip.mp4'), {
+      frames: 24,
+      fps: 24,
+      audioFreqHz: 440,
+    });
+    const edlPath = join(filmDir, 'edit', 'edl-traversal.json');
+    writeFileSync(
+      edlPath,
+      JSON.stringify(
+        {
+          schema: 1,
+          fps: 24,
+          resolution: '320x180',
+          audio_track: musicPath,
+          clips: [
+            { shot: 'S01', file: clipPath, expected_frames: 24 },
+            { shot: '../../escaped-out', type: 'black', expected_frames: 24 },
+          ],
+        },
+        null,
+        2,
+      ),
+    );
+    const env = { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: join(tmp.root, 'missing-local.json') };
+
+    // Transitions dir itself contains '%' (which previously broke ffmpeg image2 with FFMPEG_NONZERO)
+    const transParent = join(tmp.root, 'a', '100%dir');
+    const transDir = join(transParent, 'trans');
+    const masterPath = join(filmDir, 'edit', 'master.mov');
+
+    const res = runVs(
+      [
+        'assemble',
+        '--edl',
+        edlPath,
+        '--master',
+        masterPath,
+        '--master-only',
+        '--transitions-dir',
+        transDir,
+        '--json',
+      ],
+      env,
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    const data = JSON.parse(res.stdout);
+    assert.equal(data.transition_windows.length, 1);
+    const outDir = data.transition_windows[0].dir;
+    const rel = relative(transDir, outDir).replace(/\\/g, '/');
+    assert.ok(rel && !rel.startsWith('..') && !rel.includes('/'), `expected cut dir strictly inside transDir, got ${outDir}`);
+    assert.equal(existsSync(join(tmp.root, 'a', 'escaped-out')), false);
+    assert.equal(existsSync(join(transParent, 'escaped-out')), false);
+    assert.ok(existsSync(join(outDir, 'frame-0001.png')));
+
+    // Pre-existing symlink inside transitionsDir pointing outside must be rejected with TRANSITION_DIR_ESCAPE
+    const outsideDir = join(tmp.root, 'outside-target');
+    mkdirSync(outsideDir, { recursive: true });
+    const symlinkTransDir = join(tmp.root, 'symlink-trans');
+    mkdirSync(symlinkTransDir, { recursive: true });
+    symlinkSync(outsideDir, join(symlinkTransDir, 'cut-01-S01-to-S02'), 'dir');
+    assert.throws(
+      () =>
+        extractTransitionWindows(
+          masterPath,
+          [{ frame: 24, from_shot: 'S01', to_shot: 'S02' }],
+          24,
+          symlinkTransDir,
+        ),
+      (err) => err?.exitCode === 3 && err?.ruleCode === 'TRANSITION_DIR_ESCAPE',
+    );
   } finally {
     tmp.cleanup();
   }

@@ -3,12 +3,12 @@ import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
 export const summary = '按剪辑表拼接 ProRes 422 HQ 母版与 H.264 交付版（只用配乐轨，按契约裁帧）';
 export const usage =
-  'vs.mjs assemble [--film <目录>] [--edl <剪辑表.json>] [--audio <配乐>] [--master <母版.mov>] [--delivery <交付版.mp4>] [--master-only] [--transitions-dir <目录>] [--json]';
+  'vs.mjs assemble [--film <目录>] [--edl <剪辑表.json>] [--audio <配乐>] [--master <母版.mov>] [--delivery <交付版.mp4>] [--master-only] [--overwrite] [--transitions-dir <目录>] [--json]';
 
 const VALUE_FLAGS = ['film', 'edl', 'audio', 'master', 'delivery', 'transitions-dir', 'thresholds'];
 
 export async function run(argv, ctx = {}) {
-  const { flags } = parseCliArgs(argv, { booleanFlags: ['json', 'help', 'master-only'] });
+  const { flags } = parseCliArgs(argv, { booleanFlags: ['json', 'help', 'master-only', 'overwrite'] });
   if (flags.help) {
     process.stdout.write(`${usage}\n`);
     return EXIT_CODES.OK;
@@ -29,6 +29,7 @@ export async function run(argv, ctx = {}) {
     masterOut: flags.master,
     deliveryOut: flags.delivery,
     masterOnly: Boolean(flags['master-only']),
+    overwrite: Boolean(flags.overwrite),
     transitionsDir: flags['transitions-dir'],
     thresholdsPath: flags.thresholds,
     env: ctx.env,

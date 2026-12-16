@@ -5,10 +5,15 @@ import { EXIT_CODES, VsError } from './paths.mjs';
 
 const DEFAULT_MAX_BUFFER = 512 * 1024 * 1024;
 
-export function runFfmpegCommand(bin, args, { encoding = 'utf8', maxBuffer = DEFAULT_MAX_BUFFER } = {}) {
+export function runFfmpegCommand(
+  bin,
+  args,
+  { encoding = 'utf8', maxBuffer = DEFAULT_MAX_BUFFER, cwd } = {},
+) {
   const res = spawnSync(bin, args, {
     encoding,
     maxBuffer,
+    ...(cwd ? { cwd } : {}),
   });
   if (res.error) {
     throw new VsError(
@@ -461,10 +466,58 @@ export function decodeImageRgb(filePath, { width = 160 } = {}) {
   };
 }
 
-export function detectAudioOnset(filePath, { silenceDb = -45, minDurationSec = 0.2 } = {}) {
+function parseFfmpegDurationSec(stderr) {
+  const m = String(stderr || '').match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  const sec = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+  return Number.isFinite(sec) && sec > 0 ? sec : null;
+}
+
+export function classifySilenceOnset({
+  starts = [],
+  ends = [],
+  durationSec = null,
+  startTolSec = 0.05,
+  endTolSec = 0.05,
+} = {}) {
+  if (starts.length > 0 && starts[0] <= startTolSec) {
+    if (ends.length === 0) {
+      return { onset_sec: null, all_silent: true };
+    }
+    const firstEnd = ends[0];
+    // FFmpeg 8.x flushes silencedetect at EOF and emits `silence_end: <duration>`
+    // (sometimes slightly beyond container duration due to codec padding, e.g. AAC).
+    if (
+      typeof durationSec === 'number' &&
+      Number.isFinite(durationSec) &&
+      durationSec > 0 &&
+      firstEnd >= durationSec - endTolSec
+    ) {
+      return { onset_sec: null, all_silent: true };
+    }
+    return { onset_sec: firstEnd, all_silent: false };
+  }
+  return { onset_sec: 0.0, all_silent: false };
+}
+
+export function detectAudioOnset(
+  filePath,
+  { silenceDb = -45, minDurationSec = 0.2, audioDurationSec = null } = {},
+) {
   const abs = resolve(filePath);
   if (!existsSync(abs)) {
     throw new VsError(EXIT_CODES.ERROR, 'FILE_NOT_FOUND', `找不到媒体文件：${abs}`, { file: abs });
+  }
+  let resolvedDuration =
+    typeof audioDurationSec === 'number' && Number.isFinite(audioDurationSec) && audioDurationSec > 0
+      ? audioDurationSec
+      : null;
+  if (resolvedDuration === null) {
+    const probe = probeMedia(abs);
+    const audioDur = probe.audio_streams?.[0]?.duration_sec ?? probe.duration_sec ?? null;
+    if (typeof audioDur === 'number' && Number.isFinite(audioDur) && audioDur > 0) {
+      resolvedDuration = audioDur;
+    }
   }
   const res = runFfmpegCommand('ffmpeg', [
     '-v',
@@ -479,6 +532,9 @@ export function detectAudioOnset(filePath, { silenceDb = -45, minDurationSec = 0
     '-',
   ]);
   const stderr = String(res.stderr || '');
+  if (resolvedDuration === null) {
+    resolvedDuration = parseFfmpegDurationSec(stderr);
+  }
   const starts = [];
   const ends = [];
   for (const m of stderr.matchAll(/silence_start:\s*([-+]?\d+(?:\.\d+)?)/g)) {
@@ -487,11 +543,15 @@ export function detectAudioOnset(filePath, { silenceDb = -45, minDurationSec = 0
   for (const m of stderr.matchAll(/silence_end:\s*([-+]?\d+(?:\.\d+)?)/g)) {
     ends.push(Number(m[1]));
   }
-  if (starts.length > 0 && starts[0] <= 0.05) {
-    if (ends.length > 0) {
-      return { onset_sec: ends[0], all_silent: false, starts, ends };
-    }
-    return { onset_sec: null, all_silent: true, starts, ends };
-  }
-  return { onset_sec: 0.0, all_silent: false, starts, ends };
+  const classified = classifySilenceOnset({
+    starts,
+    ends,
+    durationSec: resolvedDuration,
+  });
+  return {
+    ...classified,
+    duration_sec: resolvedDuration,
+    starts,
+    ends,
+  };
 }

@@ -10,8 +10,8 @@
 
 ## 适用边界
 
-- **只查原始片段**：`qc-program` 仅用于每段生成片的原始视频和关键帧图片；母版、交付版和原片录屏禁止跑逐帧检查（传入 `--role master|delivery|screenrec` 或片子 `edit/`、`delivery/` 下路径时以退出码 `3` `RAW_CLIP_ONLY` 拒绝）。
-- **母版只抽交接窗口**：`assemble` 拼完母版后不跑逐帧检查；如需给看图验片提供镜头交接检查素材，传入 `--transitions-dir <目录>` 抽取每个剪辑点前后各 0.5 秒的帧。
+- **只查原始片段**：`qc-program` 仅用于每段生成片的原始视频和关键帧图片；母版、交付版和原片录屏禁止跑逐帧检查（传入 `--role master|delivery|screenrec` 或片子 `edit/`、`delivery/` 下路径时以退出码 `3` `RAW_CLIP_ONLY` 拒绝；路径判断会同时检查词法路径与软链解析后的真实路径，经软链指向 `edit/`、`delivery/` 一律拒绝）。
+- **母版只抽交接窗口**：`assemble` 拼完母版后不跑逐帧检查；如需给看图验片提供镜头交接检查素材，传入 `--transitions-dir <目录>` 抽取每个剪辑点前后各 0.5 秒的帧。交接目录名会对镜头号做安全字符过滤并校验最终真实路径严格位于 `--transitions-dir` 之内（防止 `../` 或软链越界），且通过切换工作目录仅传文件名模板避免目录中的 `%` 被 FFmpeg 误展开。
 
 ## 逐帧解码约定
 
@@ -40,10 +40,15 @@
 
 1. 优先读取资料库目录下的 `data/thresholds.json`（资料库目录取自 `VIDEO_STUDIO_LIB_DIR` 或本机配置 `paths.video_library`）。
 2. 当资料库目录未配置，或资料库中不存在 `data/thresholds.json` 时，自动回退到 `config/thresholds.default.json`。
-3. 凡使用默认初值或单项 `threshold === null` / `calibrated === false` 的项目，在 `program.json` 中标 `calibration: "uncalibrated"`、`uncalibrated: true`、`auto_pass: false`，并且顶层 `auto_pass` 为 `false`，确保未校准项一律不自动放行。
+3. 凡使用默认初值、单项 `calibrated === false`，或数值阈值（如 `grain.threshold`）为空串 / `null` / 非有限数字的项目，均按未校准处理：该检查项标 `calibration: "uncalibrated"`、`uncalibrated: true`、`auto_pass: false`，并计入 `uncalibrated_items`，顶层 `calibration` 为 `"uncalibrated"`、`auto_pass` 为 `false`，未校准项一律不自动放行。
+4. 仅查视频（未传 `--image`）时，颗粒检查（`grain`）不适用且未执行，`checks.grain` 标 `status: "not_run"`、`skipped: true`、`applicable: false`、`calibration: "not_applicable"`、`uncalibrated: false`、`auto_pass: null`，不计入 `uncalibrated_items`。顶层 `auto_pass` 严格要求：所有实际运行的检查项全部 `pass === true`、`uncalibrated === false` 且 `auto_pass === true`，且没有任何未校准检查项或 `vision_questions`。
 
 ## 合成规则（`vs.mjs assemble`）
 
 - **单配乐音轨**：必须指定有效的片子配乐（`edl.audio_track` 或 `--audio`）；所有输入片段自带音轨全部丢弃（`concat=v=1:a=0`），母版与交付版仅映射这 1 条配乐轨。
 - **规格与裁帧**：按 `-fps_mode passthrough` 精确计帧；比契约多 1 帧（如 121 帧对 120 帧）在入剪辑前统一裁到契约帧数；多 2 帧及以上（如 122 帧）或少于契约帧数直接以退出码 `2`（`SPEC_FRAME_COUNT`）拒绝。
 - **输出格式**：母版为 ProRes 422 HQ（`prores_ks -profile:v 3 -pix_fmt yuv422p10le` + `pcm_s16le`，`.mov`）；交付版为 H.264（`libx264 -pix_fmt yuv420p` + `aac`，`.mp4`）。
+- **防误覆盖与原子替换**：
+  - 母版或交付版输出路径与任一输入文件（片段、配乐、`edl.json`）相同，或母版与交付版输出路径相同时，无论是否传 `--overwrite`，一律以退出码 `3`（`OUTPUT_CONFLICTS_INPUT`）拒绝且不改动任何文件。
+  - 目标母版或交付版文件已存在时，默认以退出码 `3`（`OUTPUT_EXISTS`）拒绝；确认覆盖时显式传 `--overwrite`。
+  - 合成始终先写入同目录隐藏临时文件，待母版/交付版帧数与音轨自检（以及交接窗口抽帧）全部通过后再原子改名替换目标；任意步骤失败时自动清理临时文件，原有母版与交付版保持原样。

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildShotContract } from './contract.mjs';
@@ -105,9 +105,42 @@ export function loadThresholds({ thresholdsPath, env = process.env, configPath }
   };
 }
 
+const NON_THRESHOLD_META_KEYS = new Set(['calibrated', 'calibration', 'status', 'notes']);
+
+function parseFiniteNumber(raw) {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function parseGrainThreshold(raw) {
+  const n = parseFiniteNumber(raw);
+  return n !== null && n >= 0 ? n : null;
+}
+
+function hasInvalidNumericThreshold(section) {
+  if (!section || typeof section !== 'object' || Array.isArray(section)) return false;
+  for (const [k, v] of Object.entries(section)) {
+    if (NON_THRESHOLD_META_KEYS.has(k)) continue;
+    if (v === null || v === undefined || typeof v === 'object') continue;
+    if (parseFiniteNumber(v) === null) return true;
+  }
+  return false;
+}
+
 export function isItemUncalibrated(thresholds, source, itemKey) {
   const section = itemKey === 'edge' ? (thresholds?.edge ?? thresholds?.event) : thresholds?.[itemKey];
-  if (itemKey === 'grain' && (section?.threshold === null || section?.threshold === undefined)) {
+  if (itemKey === 'grain' && parseGrainThreshold(section?.threshold) === null) {
+    return true;
+  }
+  if (hasInvalidNumericThreshold(section)) {
     return true;
   }
   if (
@@ -767,6 +800,40 @@ export function analyzeDecodedFrames(
   };
 }
 
+function resolveCanonicalPath(p) {
+  const abs = resolve(p);
+  if (existsSync(abs)) {
+    try {
+      return realpathSync(abs);
+    } catch {
+      return abs;
+    }
+  }
+  const trailing = [];
+  let cur = abs;
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) return abs;
+    trailing.unshift(basename(cur));
+    cur = parent;
+  }
+  try {
+    return join(realpathSync(cur), ...trailing);
+  } catch {
+    return abs;
+  }
+}
+
+function isMasterOrDeliveryRelPath(rel) {
+  const normalized = String(rel || '').replace(/\\/g, '/').toLowerCase();
+  return (
+    normalized === 'edit' ||
+    normalized.startsWith('edit/') ||
+    normalized === 'delivery' ||
+    normalized.startsWith('delivery/')
+  );
+}
+
 function assertRawClipAllowed(filePath, { filmDir, role } = {}) {
   const normalizedRole = String(role || '').trim().toLowerCase();
   if (normalizedRole === 'master' || normalizedRole === 'delivery' || normalizedRole === 'screenrec') {
@@ -778,14 +845,20 @@ function assertRawClipAllowed(filePath, { filmDir, role } = {}) {
     );
   }
   if (filmDir) {
-    const rel = relative(resolve(filmDir), resolve(filePath)).replace(/\\/g, '/');
-    if (rel === 'edit' || rel.startsWith('edit/') || rel === 'delivery' || rel.startsWith('delivery/')) {
-      throw new VsError(
-        EXIT_CODES.RULE_REJECTED,
-        'RAW_CLIP_ONLY',
-        `逐帧程序检查只查原始片段，不允许对母版或交付目录文件执行：${rel}`,
-        { file: rel },
-      );
+    const lexicalRel = relative(resolve(filmDir), resolve(filePath)).replace(/\\/g, '/');
+    const canonicalRel = relative(
+      resolveCanonicalPath(filmDir),
+      resolveCanonicalPath(filePath),
+    ).replace(/\\/g, '/');
+    for (const rel of [lexicalRel, canonicalRel]) {
+      if (isMasterOrDeliveryRelPath(rel)) {
+        throw new VsError(
+          EXIT_CODES.RULE_REJECTED,
+          'RAW_CLIP_ONLY',
+          `逐帧程序检查只查原始片段，不允许对母版或交付目录文件执行：${rel}`,
+          { file: rel },
+        );
+      }
     }
   }
 }
@@ -954,7 +1027,9 @@ export function runProgramQc({
     });
 
     inputInfo = {
-      file: filmDir ? relative(resolve(filmDir), absVideo).replace(/\\/g, '/') : basename(absVideo),
+      file: filmDir
+        ? relative(resolveCanonicalPath(filmDir), resolveCanonicalPath(absVideo)).replace(/\\/g, '/')
+        : basename(absVideo),
       sha256: sha256File(absVideo),
       decoded_frames: decoded.frameCount,
       fps: roundTo(decoded.fps, 4),
@@ -1071,6 +1146,8 @@ export function runProgramQc({
       const onsetInfo = detectAudioOnset(absVideo, {
         silenceDb: thresholds?.av?.silence_db ?? -45,
         minDurationSec: thresholds?.av?.silence_min_duration_sec ?? 0.2,
+        audioDurationSec:
+          decoded.probe.audio_streams?.[0]?.duration_sec ?? decoded.probe.duration_sec ?? null,
       });
       const offsetSec =
         onsetInfo.onset_sec !== null ? onsetInfo.onset_sec - expectedOnset : null;
@@ -1153,17 +1230,15 @@ export function runProgramQc({
   // Image checks: grain + ref_stats (when --image is provided)
   if (imagePath) {
     const absImage = resolve(imagePath);
+    assertRawClipAllowed(absImage, { filmDir, role });
     const grainCfg = thresholds?.grain || {};
     const grainInfo = computeGrainScore(absImage, {
       targetWidth: grainCfg.target_width ?? 2048,
       flatRadius: grainCfg.flat_window_radius ?? 3,
       flatPercentile: grainCfg.flat_percentile ?? 25,
     });
-    const grainThr =
-      grainCfg.threshold !== null && grainCfg.threshold !== undefined && Number.isFinite(Number(grainCfg.threshold))
-        ? Number(grainCfg.threshold)
-        : null;
-    const grainUncal = isItemUncalibrated(thresholds, thresholdSource, 'grain');
+    const grainThr = parseGrainThreshold(grainCfg.threshold);
+    const grainUncal = isItemUncalibrated(thresholds, thresholdSource, 'grain') || grainThr === null;
     let grainPass = null;
     const grainFindings = [];
     if (!grainUncal && grainThr !== null) {
@@ -1183,6 +1258,9 @@ export function runProgramQc({
       uncalibratedItems.push('grain');
     }
     checks.grain = {
+      status: 'ran',
+      skipped: false,
+      applicable: true,
       pass: grainPass,
       score: grainInfo.score,
       width: grainInfo.width,
@@ -1199,7 +1277,9 @@ export function runProgramQc({
     if (!videoPath) {
       const imgRgb = decodeImageRgb(absImage, { width: thresholds?.decode?.width ?? 160 });
       inputInfo = {
-        file: filmDir ? relative(resolve(filmDir), absImage).replace(/\\/g, '/') : basename(absImage),
+        file: filmDir
+          ? relative(resolveCanonicalPath(filmDir), resolveCanonicalPath(absImage)).replace(/\\/g, '/')
+          : basename(absImage),
         sha256: sha256File(absImage),
         size: grainInfo.source_size,
       };
@@ -1209,23 +1289,34 @@ export function runProgramQc({
       visionQuestions.push(...refEval.vision_questions);
     }
   } else {
-    // Video-only run: record grain check explicitly as not-run / uncalibrated if threshold empty
-    const grainUncal = isItemUncalibrated(thresholds, thresholdSource, 'grain');
+    // Video-only run: grain applies only to keyframe images, so record it explicitly as
+    // not_run / not_applicable (neither uncalibrated nor blocking top-level auto_pass).
     checks.grain = {
-      pass: null,
+      status: 'not_run',
       skipped: true,
+      applicable: false,
+      reason: 'video_only_no_image',
+      pass: null,
       score: null,
-      threshold: thresholds?.grain?.threshold ?? null,
-      calibration: grainUncal ? 'uncalibrated' : 'calibrated',
-      uncalibrated: grainUncal,
-      auto_pass: false,
+      threshold: parseGrainThreshold(thresholds?.grain?.threshold),
+      calibration: 'not_applicable',
+      uncalibrated: false,
+      auto_pass: null,
     };
   }
 
+  const executedChecks = Object.values(checks).filter(
+    (c) => c && c.applicable !== false && c.status !== 'not_run',
+  );
+  const anyCheckUncalibrated = Object.values(checks).some((c) => c && c.uncalibrated === true);
   const uniqueUncalibrated = [...new Set(uncalibratedItems)];
-  const anyUncalibrated = loadedThr.default_fallback || uniqueUncalibrated.length > 0;
-  const checksPass = defects.length === 0;
-  const autoPass = checksPass && !anyUncalibrated && visionQuestions.length === 0;
+  const anyUncalibrated =
+    loadedThr.default_fallback || uniqueUncalibrated.length > 0 || anyCheckUncalibrated;
+  const allExecutedPassed =
+    executedChecks.length > 0 &&
+    executedChecks.every((c) => c.pass === true && c.uncalibrated === false && c.auto_pass === true);
+  const checksPass = defects.length === 0 && executedChecks.every((c) => c.pass !== false);
+  const autoPass = checksPass && allExecutedPassed && !anyUncalibrated && visionQuestions.length === 0;
 
   const resolvedAttempt =
     Number.isInteger(Number(attempt)) && Number(attempt) > 0

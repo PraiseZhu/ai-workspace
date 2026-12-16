@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { decodeFramesRgb } from '../scripts/lib/frames.mjs';
+import {
+  classifySilenceOnset,
+  decodeFramesRgb,
+  detectAudioOnset,
+  runFfmpegCommand,
+} from '../scripts/lib/frames.mjs';
 import {
   analyzeDecodedFrames,
   isItemUncalibrated,
@@ -15,6 +20,7 @@ import {
   generateSmoothClip,
   generateUnevenTimestampsClip,
   skipIfCiMissingFfmpeg,
+  writeGrayPng,
 } from './fixtures/qc/make-fixtures.mjs';
 
 function makeSyntheticRgbFrames({
@@ -424,8 +430,11 @@ test('SC7 missing library thresholds or unconfigured library falls back to thres
     assert.equal(r1.auto_pass, false);
     assert.equal(r1.checks.flash.uncalibrated, true);
     assert.equal(r1.checks.flash.auto_pass, false);
-    assert.equal(r1.checks.grain.uncalibrated, true);
-    assert.equal(r1.checks.grain.auto_pass, false);
+    assert.equal(r1.checks.grain.status, 'not_run');
+    assert.equal(r1.checks.grain.applicable, false);
+    assert.equal(r1.checks.grain.calibration, 'not_applicable');
+    assert.equal(r1.checks.grain.uncalibrated, false);
+    assert.equal(r1.checks.grain.auto_pass, null);
 
     // Case 2: Library dir configured, but data/thresholds.json does not exist
     const emptyLib = join(tmp.root, 'empty-lib');
@@ -436,7 +445,8 @@ test('SC7 missing library thresholds or unconfigured library falls back to thres
     assert.equal(r2.calibration, 'uncalibrated');
     assert.equal(r2.auto_pass, false);
 
-    // Case 3: Library data/thresholds.json exists with calibrated motion checks -> auto_pass true on clean video
+    // Case 3: Library data/thresholds.json exists with calibrated motion checks ->
+    // on video-only runs grain is marked not_run/not_applicable so top-level and sub-checks agree.
     const calLib = join(tmp.root, 'cal-lib');
     mkdirSync(join(calLib, 'data'), { recursive: true });
     writeFileSync(
@@ -463,10 +473,16 @@ test('SC7 missing library thresholds or unconfigured library falls back to thres
     const envCalLib = { ...tmp.env, VIDEO_STUDIO_LIB_DIR: calLib };
     const r3 = runProgramQc({ videoPath: cleanPath, env: envCalLib }).report;
     assert.equal(r3.threshold_source, 'library');
+    assert.equal(r3.calibration, 'calibrated');
+    assert.equal(r3.uncalibrated, false);
+    assert.deepEqual(r3.uncalibrated_items, []);
     assert.equal(r3.checks.flash.uncalibrated, false);
     assert.equal(r3.checks.flash.auto_pass, true);
-    assert.equal(r3.checks.grain.uncalibrated, true);
-    assert.equal(r3.checks.grain.auto_pass, false);
+    assert.equal(r3.checks.grain.status, 'not_run');
+    assert.equal(r3.checks.grain.applicable, false);
+    assert.equal(r3.checks.grain.calibration, 'not_applicable');
+    assert.equal(r3.checks.grain.uncalibrated, false);
+    assert.equal(r3.checks.grain.auto_pass, null);
     assert.equal(r3.auto_pass, true);
 
     // Rule 6: master / screenrec rejected with exit 3 RAW_CLIP_ONLY
@@ -545,6 +561,233 @@ test('cut, edit_cut, edge events, and ref_stats vision question behavior', (t) =
       refRep.vision_questions.some((q) => q.id === 'ref_stats' && q.question.includes('亮度冷暖')),
       `expected ref_stats vision question, got ${JSON.stringify(refRep.vision_questions)}`,
     );
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('RAW_CLIP_ONLY blocks edit/ and delivery/ files even when filmDir or videoPath goes through symlinks', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const tmp = createTempEnv('vs-qc-symlink-');
+  try {
+    const env = { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: join(tmp.root, 'missing-local.json') };
+    const filmReal = join(tmp.root, 'film-real');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmReal, { recursive: true });
+    mkdirSync(join(filmReal, 'edit'), { recursive: true });
+    mkdirSync(join(filmReal, 'delivery'), { recursive: true });
+    mkdirSync(join(filmReal, 'shots', 'S01'), { recursive: true });
+
+    const masterClip = generateSmoothClip(join(filmReal, 'edit', 'master.mov'), {
+      frames: 24,
+      audioFreqHz: null,
+    });
+    const deliveryClip = generateSmoothClip(join(filmReal, 'delivery', 'delivery.mp4'), {
+      frames: 24,
+      audioFreqHz: null,
+    });
+
+    const filmLink = join(tmp.root, 'film-link');
+    symlinkSync(filmReal, filmLink, 'dir');
+
+    // Case 1: --film is symlink, --video points to real edit/master.mov
+    assert.throws(
+      () => runProgramQc({ filmDir: filmLink, videoPath: masterClip, env }),
+      (err) => err?.exitCode === 3 && err?.ruleCode === 'RAW_CLIP_ONLY',
+    );
+
+    // Case 2: --film is real dir, --video goes through symlink into delivery/
+    assert.throws(
+      () => runProgramQc({ filmDir: filmReal, videoPath: join(filmLink, 'delivery', 'delivery.mp4'), env }),
+      (err) => err?.exitCode === 3 && err?.ruleCode === 'RAW_CLIP_ONLY',
+    );
+
+    // Case 3: symlink inside shots/ pointing into edit/master.mov
+    const sneakyLink = join(filmReal, 'shots', 'S01', 'sneaky-master.mov');
+    symlinkSync(masterClip, sneakyLink);
+    assert.throws(
+      () => runProgramQc({ filmDir: filmReal, videoPath: sneakyLink, env }),
+      (err) => err?.exitCode === 3 && err?.ruleCode === 'RAW_CLIP_ONLY',
+    );
+
+    // Sanity: deliveryClip directly under real filmDir is still rejected
+    const cliRes = runVs(['qc-program', '--film', filmLink, '--video', deliveryClip, '--json'], env);
+    assert.equal(cliRes.status, 3);
+    assert.equal(JSON.parse(cliRes.stdout).code, 'RAW_CLIP_ONLY');
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('auto_pass and calibration stay consistent for empty/non-numeric grain thresholds and video-only vs image runs', (t) => {
+  const tmp = createTempEnv('vs-qc-cal-consistency-');
+  try {
+    // Pure-Node checks: empty string and non-numeric grain threshold must be treated as uncalibrated
+    // even when calibrated: true is set.
+    const emptyThr = {
+      calibration: 'calibrated',
+      calibrated: true,
+      grain: { calibrated: true, threshold: '' },
+    };
+    const badStrThr = {
+      calibration: 'calibrated',
+      calibrated: true,
+      grain: { calibrated: true, threshold: 'not-a-number' },
+    };
+    assert.equal(isItemUncalibrated(emptyThr, 'custom', 'grain'), true);
+    assert.equal(isItemUncalibrated(badStrThr, 'custom', 'grain'), true);
+
+    if (skipIfCiMissingFfmpeg(t)) return;
+
+    const env = { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: join(tmp.root, 'missing-local.json') };
+    const flatImg = writeGrayPng(join(tmp.root, 'flat.png'), 256, 128, new Uint8Array(256 * 128).fill(128));
+    const cleanClip = generateSmoothClip(join(tmp.root, 'clean.mp4'), { frames: 48, audioFreqHz: null });
+
+    const calibratedVideoBase = {
+      calibration: 'calibrated',
+      calibrated: true,
+      flash: { calibrated: true },
+      spike: { calibrated: true },
+      jump: { calibrated: true },
+      cut: { calibrated: true },
+      hold: { calibrated: true },
+      event: { calibrated: true },
+      av: { calibrated: true },
+      ref_stats: { calibrated: true },
+      spec: { calibrated: true },
+    };
+
+    // Case A1: grain.calibrated=true with threshold="" -> uncalibrated, auto_pass=false
+    const emptyThrFile = join(tmp.root, 'thr-empty-grain.json');
+    writeFileSync(
+      emptyThrFile,
+      JSON.stringify({ ...calibratedVideoBase, grain: { calibrated: true, threshold: '' } }, null, 2),
+    );
+    const repEmpty = runProgramQc({ imagePath: flatImg, thresholdsPath: emptyThrFile, env }).report;
+    assert.equal(repEmpty.checks.grain.threshold, null);
+    assert.equal(repEmpty.checks.grain.pass, null);
+    assert.equal(repEmpty.checks.grain.uncalibrated, true);
+    assert.equal(repEmpty.checks.grain.auto_pass, false);
+    assert.equal(repEmpty.calibration, 'uncalibrated');
+    assert.equal(repEmpty.uncalibrated, true);
+    assert.ok(repEmpty.uncalibrated_items.includes('grain'));
+    assert.equal(repEmpty.auto_pass, false);
+
+    // Case A2: grain.calibrated=true with threshold="bad" -> uncalibrated, auto_pass=false
+    const badThrFile = join(tmp.root, 'thr-bad-grain.json');
+    writeFileSync(
+      badThrFile,
+      JSON.stringify({ ...calibratedVideoBase, grain: { calibrated: true, threshold: 'bad' } }, null, 2),
+    );
+    const repBad = runProgramQc({ imagePath: flatImg, thresholdsPath: badThrFile, env }).report;
+    assert.equal(repBad.checks.grain.threshold, null);
+    assert.equal(repBad.checks.grain.pass, null);
+    assert.equal(repBad.checks.grain.uncalibrated, true);
+    assert.equal(repBad.checks.grain.auto_pass, false);
+    assert.equal(repBad.calibration, 'uncalibrated');
+    assert.equal(repBad.auto_pass, false);
+
+    // Case B: calibrated video + uncalibrated grain
+    const uncalGrainFile = join(tmp.root, 'thr-uncal-grain.json');
+    writeFileSync(
+      uncalGrainFile,
+      JSON.stringify(
+        { ...calibratedVideoBase, grain: { calibrated: false, calibration: 'uncalibrated', threshold: null } },
+        null,
+        2,
+      ),
+    );
+    // Video-only: grain is not_run / not_applicable, zero contradiction with top-level auto_pass=true
+    const repVidOnly = runProgramQc({ videoPath: cleanClip, thresholdsPath: uncalGrainFile, env }).report;
+    assert.equal(repVidOnly.checks.grain.status, 'not_run');
+    assert.equal(repVidOnly.checks.grain.applicable, false);
+    assert.equal(repVidOnly.checks.grain.uncalibrated, false);
+    assert.equal(repVidOnly.checks.grain.auto_pass, null);
+    assert.equal(repVidOnly.calibration, 'calibrated');
+    assert.deepEqual(repVidOnly.uncalibrated_items, []);
+    assert.equal(repVidOnly.auto_pass, true);
+    assert.equal(
+      Object.values(repVidOnly.checks).some((c) => c.uncalibrated === true),
+      false,
+    );
+
+    // Video + image: grain runs and is uncalibrated, so top-level MUST be uncalibrated & auto_pass=false
+    const repBoth = runProgramQc({
+      videoPath: cleanClip,
+      imagePath: flatImg,
+      thresholdsPath: uncalGrainFile,
+      env,
+    }).report;
+    assert.equal(repBoth.checks.grain.status, 'ran');
+    assert.equal(repBoth.checks.grain.uncalibrated, true);
+    assert.equal(repBoth.checks.grain.auto_pass, false);
+    assert.equal(repBoth.calibration, 'uncalibrated');
+    assert.deepEqual(repBoth.uncalibrated_items, ['grain']);
+    assert.equal(repBoth.auto_pass, false);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('detectAudioOnset and qc-program report AUDIO_ALL_SILENT on FFmpeg 8.x anullsrc full-silence clip', (t) => {
+  // Pure-Node verification of FFmpeg 8.x EOF silence_end flush semantics
+  const ff8AllSilent = classifySilenceOnset({
+    starts: [0],
+    ends: [2.005333],
+    durationSec: 2.0,
+  });
+  assert.equal(ff8AllSilent.all_silent, true);
+  assert.equal(ff8AllSilent.onset_sec, null);
+
+  const delayedSound = classifySilenceOnset({
+    starts: [0],
+    ends: [0.4],
+    durationSec: 2.0,
+  });
+  assert.equal(delayedSound.all_silent, false);
+  assert.equal(delayedSound.onset_sec, 0.4);
+
+  if (skipIfCiMissingFfmpeg(t)) return;
+
+  const tmp = createTempEnv('vs-qc-all-silent-');
+  try {
+    const env = { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: join(tmp.root, 'missing-local.json') };
+    const silentMp4 = join(tmp.root, 'all-silent.mp4');
+    // Generate a 2s clip with pure silence via ffmpeg -f lavfi anullsrc
+    runFfmpegCommand('ffmpeg', [
+      '-v',
+      'error',
+      '-xerror',
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=#404448:s=320x180:r=24:d=2.0',
+      '-f',
+      'lavfi',
+      '-i',
+      'anullsrc=r=48000:cl=mono:d=2.0',
+      '-shortest',
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '128k',
+      silentMp4,
+    ]);
+
+    const onset = detectAudioOnset(silentMp4);
+    assert.equal(onset.all_silent, true, `expected all_silent=true, got ${JSON.stringify(onset)}`);
+    assert.equal(onset.onset_sec, null);
+
+    const { report } = runProgramQc({ videoPath: silentMp4, env });
+    assert.equal(report.checks.av.pass, false);
+    assert.equal(report.checks.av.all_silent, true);
+    assert.equal(report.checks.av.findings.length, 1);
+    assert.equal(report.checks.av.findings[0].reason, 'AUDIO_ALL_SILENT');
+    assert.ok(report.defects.some((d) => d.type === 'av' && d.reason === 'AUDIO_ALL_SILENT'));
   } finally {
     tmp.cleanup();
   }
