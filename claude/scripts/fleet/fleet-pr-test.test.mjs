@@ -18,9 +18,14 @@ function setup(t) {
   const log = join(root, 'commands');
   mkdirSync(home);
   mkdirSync(bin);
+  const lvDir = join(home, '.config', 'ai-workspace');
+  const lvPath = join(lvDir, 'local-values.json');
+  mkdirSync(lvDir, { recursive: true });
+  writeFileSync(lvPath, JSON.stringify({ secret_names: { github_packages_read_token: 'FIXTURE_PACKAGES_TOKEN' } }, null, 2) + '\n');
   writeFileSync(log, '');
   const env = {
     HOME: home, PATH: bin, LC_ALL: 'C', TMPDIR: root, XDG_CONFIG_HOME: home,
+    AI_WORKSPACE_LOCAL_VALUES: lvPath,
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', TEST_ROOT: root, TEST_LOG: log,
   };
   function bash(args, overrides = {}) {
@@ -43,6 +48,7 @@ function setup(t) {
     assert.equal(real.status, 0);
     shim(name, 'exec "' + real.stdout.trim() + '" "$@"');
   }
+  shim('node', 'exec "' + process.execPath + '" "$@"');
   shim('find', 'exit 0');
   shim('timeout', '[[ "$1" != --kill-after=* ]] || shift; printf "timeout %s\\n" "$1" >> "$TEST_LOG"; shift; "$@"');
   shim('bash', 'printf "bash <%s> <%s>\\n" "$1" "$2" >> "$TEST_LOG"; [[ "$2" == "npm run test:unit" ]]');
@@ -93,7 +99,7 @@ test('win: incremental bundles choose the matching checkout and command', t => {
 
   shim('mise', [
     // 令牌只在装依赖这一步出现，查 Node 和跑测试时都不能有
-    '{ [[ "$*" == "run install:canvas" && "\u0024{GITHUB_PACKAGES_READ_TOKEN:-}" == fixture-token ]] || [[ "$*" != "run install:canvas" && -z "\u0024{GITHUB_PACKAGES_READ_TOKEN:-}" ]]; } || exit 1',
+    '{ [[ "$*" == "run install:canvas" && "\u0024{FIXTURE_PACKAGES_TOKEN:-}" == fixture-token ]] || [[ "$*" != "run install:canvas" && -z "\u0024{FIXTURE_PACKAGES_TOKEN:-}" ]]; } || exit 1',
     'printf "mise %s\\n" "$*" >> "$TEST_LOG"; [[ -f mise.toml && "$PWD" == "$MISE_TRUSTED_CONFIG_PATHS" && "$MISE_AUTO_INSTALL" == 0 ]]; [[ "$1" != where || "\u0024{TEST_MISSING_NODE:-0}" != 1 ]]',
   ].join('\n'));
   const missingSecret = run(repos.new, args);
@@ -102,14 +108,14 @@ test('win: incremental bundles choose the matching checkout and command', t => {
   assert.equal(readFileSync(log, 'utf8'), '');
   shim('agent-secret', [
     'printf "agent-secret %s\\n" "$*" >> "$TEST_LOG"',
-    '[[ "$1" == run && "$2" == GITHUB_PACKAGES_READ_TOKEN && "$3" == -- ]] || exit 1',
+    '[[ "$1" == run && "$2" == FIXTURE_PACKAGES_TOKEN && "$3" == -- ]] || exit 1',
     // 临时 npm 配置只写变量引用，不含令牌值
     'npmrc="$(< "$NPM_CONFIG_USERCONFIG")"',
-    "want='//npm.pkg.github.com/:_authToken=\u0024{GITHUB_PACKAGES_READ_TOKEN}'",
+    "want='//npm.pkg.github.com/:_authToken=\u0024{FIXTURE_PACKAGES_TOKEN}'",
     '[[ "$npmrc" == *"$want"* ]] || exit 1',
     '[[ "$npmrc" == *"@xindong:registry=https://npm.pkg.github.com"* && "$npmrc" != *fixture-token* ]] || exit 1',
     'shift 3',
-    'GITHUB_PACKAGES_READ_TOKEN=fixture-token exec "$@"',
+    'FIXTURE_PACKAGES_TOKEN=fixture-token exec "$@"',
   ].join('\n'));
   const baseHead = bash([runner, ...args, '--base-head']);
   assert.equal(baseHead.status, 0, baseHead.stderr);
@@ -120,9 +126,23 @@ test('win: incremental bundles choose the matching checkout and command', t => {
   assert.equal(readFileSync(log, 'utf8'), 'mise where node\n');
 
   writeFileSync(log, '');
+  const missingLv = run(repos.new, args, { AI_WORKSPACE_LOCAL_VALUES: join(root, 'missing-local-values.json') });
+  assert.equal(missingLv.status, 3);
+  assert.match(missingLv.stderr, /secret_names\.github_packages_read_token/);
+  assert.equal(readFileSync(log, 'utf8'), 'mise where node\n');
+
+  const placeholderLv = join(root, 'placeholder-local-values.json');
+  writeFileSync(placeholderLv, JSON.stringify({ secret_names: { github_packages_read_token: '<github-packages-read-token>' } }) + '\n');
+  writeFileSync(log, '');
+  const badLv = run(repos.new, args, { AI_WORKSPACE_LOCAL_VALUES: placeholderLv });
+  assert.equal(badLv.status, 3);
+  assert.match(badLv.stderr, /secret_names\.github_packages_read_token/);
+  assert.equal(readFileSync(log, 'utf8'), 'mise where node\n');
+
+  writeFileSync(log, '');
   const migrated = run(repos.new, args);
   assert.equal(migrated.status, 0, migrated.stdout + migrated.stderr);
-  assert.equal(readFileSync(log, 'utf8'), 'mise where node\ntimeout 600\nagent-secret run GITHUB_PACKAGES_READ_TOKEN -- mise run install:canvas\nmise run install:canvas\ntimeout 900\nmise run test:canvas\n');
+  assert.equal(readFileSync(log, 'utf8'), 'mise where node\ntimeout 600\nagent-secret run FIXTURE_PACKAGES_TOKEN -- mise run install:canvas\nmise run install:canvas\ntimeout 900\nmise run test:canvas\n');
 
   writeFileSync(log, '');
   const custom = run(repos.new, [...args, '--cmd', 'npm run targeted -- test-file']);

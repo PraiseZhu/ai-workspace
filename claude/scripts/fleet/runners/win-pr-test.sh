@@ -290,6 +290,30 @@ cleanup() {
   exit "$rc"
 }
 
+resolve_packages_token_key() {
+  local lv_path="${AI_WORKSPACE_LOCAL_VALUES:-$HOME/.config/ai-workspace/local-values.json}"
+  local key=""
+  if [ ! -r "$lv_path" ]; then
+    echo "[win-pr-test] 缺少本机配置文件：${lv_path}（需配置 secret_names.github_packages_read_token）" >&2
+    return 1
+  fi
+  if command -v jq >/dev/null 2>&1; then
+    key="$(jq -r '(.secret_names.github_packages_read_token | strings) // empty' < "$lv_path" 2>/dev/null | tr -d '\r' || true)"
+  elif command -v node >/dev/null 2>&1; then
+    key="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(0,"utf8"));const v=d&&d.secret_names&&d.secret_names.github_packages_read_token;if(typeof v==="string")process.stdout.write(v);}catch{}' < "$lv_path" 2>/dev/null | tr -d '\r' || true)"
+  else
+    echo "[win-pr-test] 缺少 jq 或 node，无法读取本机配置 secret_names.github_packages_read_token" >&2
+    return 1
+  fi
+  key="${key#"${key%%[![:space:]]*}"}"
+  key="${key%"${key##*[![:space:]]}"}"
+  if [[ ! "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    echo "[win-pr-test] 缺少有效本机配置 secret_names.github_packages_read_token（${lv_path}）" >&2
+    return 1
+  fi
+  printf '%s' "$key"
+}
+
 BUNDLE=""
 SHA=""
 CMD="npm run test:unit"
@@ -313,7 +337,7 @@ if [ "${1:-}" = --repo ]; then
         exit 3
       fi
       if ! command -v agent-secret >/dev/null 2>&1; then
-        echo "[win-pr-test] 缺少 agent-secret：装新仓私有依赖要用它临时注入 GITHUB_PACKAGES_READ_TOKEN" >&2
+        echo "[win-pr-test] 缺少 agent-secret：装新仓私有依赖要用它临时注入 GitHub Packages 读令牌" >&2
         exit 3
       fi
       ;;
@@ -386,14 +410,15 @@ if [ "$NEW_MIVO" -eq 1 ]; then
     exit 3
   fi
   # 私有包 @xindong/* 在 GitHub Packages：令牌只在装依赖这一步经 agent-secret 临时注入，不落地、不进测试步骤。
+  # 密码箱条目名从本机 ~/.config/ai-workspace/local-values.json 的 secret_names.github_packages_read_token 读取。
   # npm 配置只写环境变量引用，放在本次临时目录，结束随 WORK_DIR 删除。
   # agent-secret 直接启动 mise，中间不经 bash：Windows 上它找到的 bash 收不到注入的环境变量（2026-12-13 实测）。
+  PACKAGES_TOKEN_KEY="$(resolve_packages_token_key)" || exit 3
   npmrc="$WORK_DIR/npmrc-github-packages"
-  # shellcheck disable=SC2016 # 写入字面量，由 npm 读取时展开
-  printf '%s\n' '@xindong:registry=https://npm.pkg.github.com' '//npm.pkg.github.com/:_authToken=${GITHUB_PACKAGES_READ_TOKEN}' > "$npmrc"
+  printf '%s\n' '@xindong:registry=https://npm.pkg.github.com' "//npm.pkg.github.com/:_authToken=\${${PACKAGES_TOKEN_KEY}}" > "$npmrc"
   npmrc="$(cygpath -m "$npmrc" 2>/dev/null || printf '%s' "$npmrc")"
   echo "[win-pr-test] 安装依赖（mise run install:canvas，私有包令牌经 agent-secret 临时注入）"
-  NPM_CONFIG_USERCONFIG="$npmrc" timeout 600 agent-secret run GITHUB_PACKAGES_READ_TOKEN -- mise run install:canvas
+  NPM_CONFIG_USERCONFIG="$npmrc" timeout 600 agent-secret run "$PACKAGES_TOKEN_KEY" -- mise run install:canvas
 elif [ -f package-lock.json ]; then
   echo "[win-pr-test] 安装依赖（npm ci）"
   timeout 600 npm ci --prefer-offline --no-audit --no-fund
