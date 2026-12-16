@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { computeGrainScore, runProgramQc } from '../scripts/lib/qc-program.mjs';
+import {
+  computeGrainScore,
+  computeGrainScoreFromGray,
+  runProgramQc,
+} from '../scripts/lib/qc-program.mjs';
 import { createTempEnv } from './fixtures/helpers.mjs';
-import { writeGrayPng } from './fixtures/qc/make-fixtures.mjs';
+import { skipIfCiMissingFfmpeg, writeGrayPng } from './fixtures/qc/make-fixtures.mjs';
 
 function makePrng(seed) {
   let state = seed >>> 0;
@@ -47,7 +51,62 @@ function legacyFormulaA(buf, width, height) {
   return sorted[Math.floor(sorted.length / 2)];
 }
 
-test('SC5 grain score: Gaussian noise raises score above clean original', () => {
+test('SC5 pure-Node grain core: Gaussian noise and 8-bit 1/9-quantized separation without ffmpeg', () => {
+  const w = 512;
+  const h = 128;
+  const clean = new Float64Array(w * h);
+  const noisy = new Float64Array(w * h);
+  const rand = makePrng(20261217);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const base = y < h * 0.6
+        ? 120 + Math.round((x / w) * 30)
+        : 90 + Math.round(40 * Math.sin(x * 0.15) * Math.cos(y * 0.15));
+      const idx = y * w + x;
+      clean[idx] = Math.max(0, Math.min(255, base));
+      noisy[idx] = Math.max(0, Math.min(255, Math.round(base + boxMuller(rand) * 6.0)));
+    }
+  }
+  const sClean = computeGrainScoreFromGray(clean, w, h);
+  const sNoisy = computeGrainScoreFromGray(noisy, w, h);
+  assert.ok(sNoisy.score > sClean.score + 1.0, `expected noisy (${sNoisy.score}) > clean (${sClean.score})`);
+
+  const lightU8 = new Uint8Array(w * h);
+  const heavierU8 = new Uint8Array(w * h);
+  const randA = makePrng(1001);
+  const randB = makePrng(2002);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const idx = y * w + x;
+      const base = y < h / 2 ? 128 : 128 + ((x + y) % 2 === 0 ? 40 : -40);
+      const pA = randA();
+      let dA = 0;
+      if (y < h / 2) {
+        if (pA < 0.28) dA = 1;
+        else if (pA < 0.56) dA = -1;
+      }
+      lightU8[idx] = base + dA;
+      const pB = randB();
+      let dB = 0;
+      if (y < h / 2) {
+        if (pB < 0.25) dB = 1;
+        else if (pB < 0.50) dB = -1;
+        else if (pB < 0.53) dB = 2;
+        else if (pB < 0.56) dB = -2;
+      }
+      heavierU8[idx] = base + dB;
+    }
+  }
+  const legLight = legacyFormulaA(lightU8.subarray(0, w * (h / 2)), w, h / 2);
+  const legHeavier = legacyFormulaA(heavierU8.subarray(0, w * (h / 2)), w, h / 2);
+  assert.ok(Math.abs(legLight - legHeavier) < 1e-9);
+  const mLight = computeGrainScoreFromGray(Float64Array.from(lightU8), w, h);
+  const mHeavier = computeGrainScoreFromGray(Float64Array.from(heavierU8), w, h);
+  assert.ok(mHeavier.score > mLight.score);
+});
+
+test('SC5 grain score: Gaussian noise raises score above clean original', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-grain-gauss-');
   try {
     // Use native 2048px width (same working scale as grain scoring) so pixel-level Gaussian noise
@@ -95,7 +154,8 @@ test('SC5 grain score: Gaussian noise raises score above clean original', () => 
   }
 });
 
-test('SC5 grain score separates two images that tie on 8-bit 1/9-quantized median steps', () => {
+test('SC5 grain score separates two images that tie on 8-bit 1/9-quantized median steps', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-grain-quant-');
   try {
     // Use native 2048x256 so no resize changes the 8-bit pixel grid when checking legacy formula A

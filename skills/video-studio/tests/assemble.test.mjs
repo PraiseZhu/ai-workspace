@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { countPassthroughFrames, probeMedia, runFfmpegCommand } from '../scripts/lib/frames.mjs';
 import { createTempEnv, runVs } from './fixtures/helpers.mjs';
-import { generateAudioTrack, generateSmoothClip } from './fixtures/qc/make-fixtures.mjs';
+import { generateAudioTrack, generateSmoothClip, skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
 
 /**
  * Computes Goertzel DFT magnitude squared at a specific frequency from mono 48kHz f32le PCM.
@@ -51,7 +51,41 @@ function decodeMonoFloatAudio(mediaPath, sampleRate = 48000) {
   return out;
 }
 
-test('SC6 assemble keeps only music audio track, discards clip audio, trims 121f->120f, rejects 122f', () => {
+test('pure-Node assemble gates: rejects missing EDL, empty clips, and missing audio track without ffmpeg', () => {
+  const tmp = createTempEnv('vs-assemble-pure-');
+  try {
+    const env = { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: join(tmp.root, 'missing-local.json') };
+    const rMissing = runVs(['assemble', '--json'], env);
+    assert.equal(rMissing.status, 1);
+    assert.equal(JSON.parse(rMissing.stdout).code, 'MISSING_EDL');
+
+    const emptyEdl = join(tmp.root, 'empty-edl.json');
+    writeFileSync(emptyEdl, JSON.stringify({ schema: 1, fps: 24, resolution: '320x180', audio_track: '', clips: [] }));
+    const rEmpty = runVs(['assemble', '--edl', emptyEdl, '--json'], env);
+    assert.equal(rEmpty.status, 2);
+    assert.equal(JSON.parse(rEmpty.stdout).code, 'EMPTY_EDL');
+
+    const noAudioEdl = join(tmp.root, 'no-audio-edl.json');
+    writeFileSync(
+      noAudioEdl,
+      JSON.stringify({
+        schema: 1,
+        fps: 24,
+        resolution: '320x180',
+        audio_track: '',
+        clips: [{ shot: 'S01', type: 'black', expected_frames: 24 }],
+      }),
+    );
+    const rNoAudio = runVs(['assemble', '--edl', noAudioEdl, '--json'], env);
+    assert.equal(rNoAudio.status, 2);
+    assert.equal(JSON.parse(rNoAudio.stdout).code, 'MISSING_AUDIO_TRACK');
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC6 assemble keeps only music audio track, discards clip audio, trims 121f->120f, rejects 122f', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-assemble-sc6-');
   try {
     const filmDir = join(tmp.root, 'film');
@@ -198,7 +232,8 @@ test('SC6 assemble keeps only music audio track, discards clip audio, trims 121f
   }
 });
 
-test('assemble supports multi-clip concat with black tail card, transition window extraction, and rejects missing audio', () => {
+test('assemble supports multi-clip concat with black tail card, transition window extraction, and rejects missing audio', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-assemble-multi-');
   try {
     const filmDir = join(tmp.root, 'film');

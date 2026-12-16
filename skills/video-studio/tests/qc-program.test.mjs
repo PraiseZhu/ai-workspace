@@ -3,15 +3,175 @@ import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decodeFramesRgb } from '../scripts/lib/frames.mjs';
-import { runProgramQc } from '../scripts/lib/qc-program.mjs';
+import {
+  analyzeDecodedFrames,
+  isItemUncalibrated,
+  loadThresholds,
+  runProgramQc,
+} from '../scripts/lib/qc-program.mjs';
 import { FIXTURES_DIR, createTempEnv, runVs } from './fixtures/helpers.mjs';
 import {
   generateOnTwosClip,
   generateSmoothClip,
   generateUnevenTimestampsClip,
+  skipIfCiMissingFfmpeg,
 } from './fixtures/qc/make-fixtures.mjs';
 
-test('SC1 synthetic 120f/24fps fixtures: flash@101, jump/spike@48, av offset 12f(±1), and clean clip 0 defects', () => {
+function makeSyntheticRgbFrames({
+  frames = 120,
+  width = 160,
+  height = 90,
+  fps = 24,
+  onTwos = false,
+  flashFrame = null,
+  replaceFrame = null,
+  spikeFrame = null,
+  shortEvents = [],
+} = {}) {
+  const pixelsPerFrame = width * height;
+  const frameBytes = pixelsPerFrame * 3;
+  const buffer = new Uint8Array(frames * frameBytes);
+  const bg = [64, 68, 72];
+  const fg = [232, 236, 240];
+
+  for (let t = 0; t < frames; t += 1) {
+    const base = t * frameBytes;
+    if (flashFrame === t) {
+      buffer.fill(250, base, base + frameBytes);
+      continue;
+    }
+    for (let i = 0; i < frameBytes; i += 3) {
+      buffer[base + i] = bg[0];
+      buffer[base + i + 1] = bg[1];
+      buffer[base + i + 2] = bg[2];
+    }
+
+    let x;
+    let y = 30;
+    if (onTwos) {
+      x = spikeFrame === t ? 120 : 5 + 2 * Math.floor(t / 2);
+      if (spikeFrame === t) y = 55;
+    } else {
+      const idx = replaceFrame && replaceFrame.at === t ? replaceFrame.withFrame : t;
+      x = 5 + idx;
+    }
+
+    for (let dy = 0; dy < 30; dy += 1) {
+      const py = y + dy;
+      if (py < 0 || py >= height) continue;
+      for (let dx = 0; dx < 30; dx += 1) {
+        const px = x + dx;
+        if (px < 0 || px >= width) continue;
+        const off = base + (py * width + px) * 3;
+        buffer[off] = fg[0];
+        buffer[off + 1] = fg[1];
+        buffer[off + 2] = fg[2];
+      }
+    }
+
+    for (const ev of shortEvents) {
+      if (t >= ev.start && t <= ev.end) {
+        for (let py = ev.y; py < ev.y + ev.h && py < height; py += 1) {
+          for (let px = ev.x; px < ev.x + ev.w && px < width; px += 1) {
+            const off = base + (py * width + px) * 3;
+            buffer[off] = 250;
+            buffer[off + 1] = 24;
+            buffer[off + 2] = 24;
+          }
+        }
+      }
+    }
+  }
+
+  return { width, height, frameCount: frames, pixelsPerFrame, frameBytes, buffer, fps };
+}
+
+test('pure-Node qc-program core: flash, jump, on-2s hold/spike, expected_events, thresholds fallback, and RAW_CLIP_ONLY without ffmpeg', () => {
+  const tmp = createTempEnv('vs-qc-pure-');
+  try {
+    const envNoLib = {
+      ...tmp.env,
+      VIDEO_STUDIO_LIB_DIR: '',
+      AI_WORKSPACE_LOCAL_VALUES: join(tmp.root, 'no-such-local.json'),
+    };
+    const loaded = loadThresholds({ env: envNoLib });
+    assert.equal(loaded.source, 'default');
+    assert.equal(loaded.default_fallback, true);
+    assert.equal(isItemUncalibrated(loaded.thresholds, loaded.source, 'flash'), true);
+    assert.equal(isItemUncalibrated(loaded.thresholds, loaded.source, 'grain'), true);
+
+    const thr = loaded.thresholds;
+
+    // Clean smooth motion -> 0 defects
+    const clean = analyzeDecodedFrames(makeSyntheticRgbFrames(), { thresholds: thr });
+    assert.equal(clean.flashFindings.length, 0);
+    assert.equal(clean.jumpFindings.length, 0);
+    assert.equal(clean.spikeFindings.length, 0);
+    assert.equal(clean.cutFindings.length, 0);
+    assert.equal(clean.eventFindings.length, 0);
+
+    // Flash at frame 101
+    const flash = analyzeDecodedFrames(makeSyntheticRgbFrames({ flashFrame: 101 }), { thresholds: thr });
+    assert.ok(flash.flashFindings.some((f) => f.frame === 101));
+
+    // Frame 48 replaced by frame 40 -> jump@48
+    const jump = analyzeDecodedFrames(
+      makeSyntheticRgbFrames({ replaceFrame: { at: 48, withFrame: 40 } }),
+      { thresholds: thr },
+    );
+    assert.ok(jump.jumpFindings.some((f) => f.frame === 48 && f.back_k === 8));
+    assert.equal(jump.spikeFindings.length, 0);
+
+    // On-2s holds -> 0 spikes clean, 1 spike@50 when mutated
+    const twosClean = analyzeDecodedFrames(makeSyntheticRgbFrames({ onTwos: true }), { thresholds: thr });
+    assert.equal(twosClean.holdSummary.is_on_twos, true);
+    assert.equal(twosClean.spikeFindings.length, 0);
+    const twosMut = analyzeDecodedFrames(makeSyntheticRgbFrames({ onTwos: true, spikeFrame: 50 }), {
+      thresholds: thr,
+    });
+    assert.equal(twosMut.spikeFindings.length, 1);
+    assert.equal(twosMut.spikeFindings[0].frame, 50);
+
+    // expected_events filtering
+    const evRes = analyzeDecodedFrames(
+      makeSyntheticRgbFrames({
+        shortEvents: [
+          { start: 42, end: 44, x: 10, y: 5, w: 35, h: 18 },
+          { start: 76, end: 78, x: 110, y: 60, w: 35, h: 18 },
+        ],
+      }),
+      {
+        thresholds: thr,
+        expectedEvents: [{ start_frame: 42, end_frame: 45, label: 'headlight_flash' }],
+      },
+    );
+    assert.equal(evRes.expectedEventFindings.length, 1);
+    assert.equal(evRes.eventFindings.length, 1);
+    assert.equal(evRes.eventFindings[0].frames[0], 76);
+
+    // RAW_CLIP_ONLY guard without invoking ffmpeg
+    const rMaster = runVs(
+      ['qc-program', '--video', join(tmp.root, 'master.mov'), '--role', 'master', '--json'],
+      envNoLib,
+    );
+    assert.equal(rMaster.status, 3);
+    assert.equal(JSON.parse(rMaster.stdout).code, 'RAW_CLIP_ONLY');
+
+    // Malformed data/thresholds.json throws
+    const badLib = join(tmp.root, 'bad-lib');
+    mkdirSync(join(badLib, 'data'), { recursive: true });
+    writeFileSync(join(badLib, 'data', 'thresholds.json'), '{ broken json');
+    assert.throws(
+      () => loadThresholds({ env: { ...tmp.env, VIDEO_STUDIO_LIB_DIR: badLib } }),
+      (err) => err?.ruleCode === 'INVALID_JSON',
+    );
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC1 synthetic 120f/24fps fixtures: flash@101, jump/spike@48, av offset 12f(±1), and clean clip 0 defects', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-qc-sc1-');
   try {
     const cleanPath = generateSmoothClip(join(tmp.root, 'clean.mp4'));
@@ -82,7 +242,8 @@ test('SC1 synthetic 120f/24fps fixtures: flash@101, jump/spike@48, av offset 12f
   }
 });
 
-test('SC2 animation on 2s (一拍二): 0 spikes on normal holds, 1 spike on single-frame mutation', () => {
+test('SC2 animation on 2s (一拍二): 0 spikes on normal holds, 1 spike on single-frame mutation', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-qc-sc2-');
   try {
     const env = { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: join(tmp.root, 'missing-local.json') };
@@ -111,7 +272,8 @@ test('SC2 animation on 2s (一拍二): 0 spikes on normal holds, 1 spike on sing
   }
 });
 
-test('SC3 uneven timestamps (360 raw frames) decode to exactly 360 frames with -fps_mode passthrough', () => {
+test('SC3 uneven timestamps (360 raw frames) decode to exactly 360 frames with -fps_mode passthrough', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-qc-sc3-');
   try {
     const vfrPath = generateUnevenTimestampsClip(join(tmp.root, 'vfr-360.mp4'), { frames: 360 });
@@ -127,7 +289,8 @@ test('SC3 uneven timestamps (360 raw frames) decode to exactly 360 frames with -
   }
 });
 
-test('SC4 expected_events inside contract range are marked expected (not suspicious); events outside are flagged', () => {
+test('SC4 expected_events inside contract range are marked expected (not suspicious); events outside are flagged', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-qc-sc4-');
   try {
     const env = { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: join(tmp.root, 'missing-local.json') };
@@ -174,7 +337,8 @@ test('SC4 expected_events inside contract range are marked expected (not suspici
   }
 });
 
-test('SC7 missing library thresholds or unconfigured library falls back to thresholds.default.json and blocks auto_pass', () => {
+test('SC7 missing library thresholds or unconfigured library falls back to thresholds.default.json and blocks auto_pass', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-qc-sc7-');
   try {
     const cleanPath = generateSmoothClip(join(tmp.root, 'clean.mp4'));
@@ -267,7 +431,8 @@ test('SC7 missing library thresholds or unconfigured library falls back to thres
   }
 });
 
-test('cut, edit_cut, edge events, and ref_stats vision question behavior', () => {
+test('cut, edit_cut, edge events, and ref_stats vision question behavior', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-qc-extra-');
   try {
     const env = { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: join(tmp.root, 'missing-local.json') };

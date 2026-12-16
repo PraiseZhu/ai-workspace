@@ -8,6 +8,28 @@ function ensureParent(filePath) {
   return resolve(filePath);
 }
 
+let cachedHasFfmpeg = null;
+
+export function hasFfmpegTools() {
+  if (cachedHasFfmpeg !== null) return cachedHasFfmpeg;
+  const f1 = spawnSync('ffmpeg', ['-version'], { encoding: 'utf8' });
+  const f2 = spawnSync('ffprobe', ['-version'], { encoding: 'utf8' });
+  cachedHasFfmpeg = !f1.error && f1.status === 0 && !f2.error && f2.status === 0;
+  return cachedHasFfmpeg;
+}
+
+/**
+ * Only skip ffmpeg-dependent tests when running in GitHub Actions and ffmpeg/ffprobe are absent.
+ * Outside CI, missing ffmpeg/ffprobe still fails loudly.
+ */
+export function skipIfCiMissingFfmpeg(t) {
+  if (process.env.GITHUB_ACTIONS === 'true' && !hasFfmpegTools()) {
+    t.skip('CI 未装 ffmpeg');
+    return true;
+  }
+  return false;
+}
+
 /**
  * Generates a synthetic smooth-motion clip (default 120 frames, 24fps, 320x180)
  * using ffmpeg -f lavfi. Optional defects can be injected cleanly:
