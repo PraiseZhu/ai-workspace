@@ -7,3 +7,9 @@ description = "飞书即时通讯官方文档分页游标示例 page_token"
 condition = "AND"
 paths = ['''^skills/.*/references/lark-im-reactions\.md$''']
 regexes = ['''YhljsPiGfUgnVAg9urvRFd-BvSqRLxxxx''']
+
+[[allowlists]]
+description = "合并伙伴 README 合并请求示例里的占位提交号 head_sha_at_auth（PraiseZhu/ai-workspace#260，不是凭据）"
+condition = "AND"
+paths = ['''^tools/praise-merge/README\.md$''']
+regexes = ['''0123456789abcdef0123456789abcdef01234567''', '''89abcdef0123456789abcdef0123456789abcdef''']
