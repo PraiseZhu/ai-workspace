@@ -20,6 +20,10 @@ except ImportError as exc:  # pragma: no cover - fail closed if PyYAML is missin
 
 FORBIDDEN_TRIGGER = 'pull_request_target'
 FORBIDDEN_RUNNER_RE = re.compile(r'(?<![a-z0-9_-])self-hosted(?![a-z0-9_-])', re.IGNORECASE)
+PURE_MATRIX_EXPR_RE = re.compile(
+    r'^\s*\$\{\{\s*matrix(?:\.[A-Za-z_][A-Za-z0-9_-]*|\[\s*(?:\'[^\']*\'|"[^"]*"|[0-9]+)\s*\])+\s*\}\}\s*$',
+    re.IGNORECASE,
+)
 
 
 def _extract_triggers(on_value) -> list[str]:
@@ -53,6 +57,10 @@ def _walk_strings(value):
 
 def _contains_self_hosted(value) -> bool:
     return any(FORBIDDEN_RUNNER_RE.search(s) for s in _walk_strings(value))
+
+
+def _contains_expr(value) -> bool:
+    return any('${{' in s for s in _walk_strings(value))
 
 
 def check_workflow_file(path: Path, rel: str | None = None) -> list[str]:
@@ -98,13 +106,25 @@ def check_workflow_file(path: Path, rel: str | None = None) -> list[str]:
         if runs_on is not None and _contains_self_hosted(runs_on):
             errors.append(f'{label}: job `{job_name}` uses forbidden `self-hosted` runner in `runs-on`')
             continue
-        if runs_on is not None and any('${{' in s and 'matrix' in s for s in _walk_strings(runs_on)):
-            strategy = job.get('strategy')
-            matrix = strategy.get('matrix') if isinstance(strategy, dict) else None
-            if matrix is not None and _contains_self_hosted(matrix):
-                errors.append(
-                    f'{label}: job `{job_name}` references matrix in `runs-on` containing forbidden `self-hosted` runner'
-                )
+        if runs_on is not None:
+            expr_strings = [s for s in _walk_strings(runs_on) if '${{' in s]
+            if expr_strings:
+                if not all(PURE_MATRIX_EXPR_RE.match(s) for s in expr_strings):
+                    errors.append(
+                        f'{label}: job `{job_name}` 动态 runs-on 无法静态确认不是 self-hosted'
+                    )
+                    continue
+                strategy = job.get('strategy')
+                matrix = strategy.get('matrix') if isinstance(strategy, dict) else None
+                if not isinstance(matrix, dict) or _contains_expr(matrix):
+                    errors.append(
+                        f'{label}: job `{job_name}` 动态 runs-on 无法静态确认不是 self-hosted（strategy.matrix 缺失或含动态表达式）'
+                    )
+                    continue
+                if _contains_self_hosted(matrix):
+                    errors.append(
+                        f'{label}: job `{job_name}` references matrix in `runs-on` containing forbidden `self-hosted` runner'
+                    )
 
     return errors
 

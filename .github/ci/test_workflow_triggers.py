@@ -168,6 +168,158 @@ jobs:
         res = subprocess.run([sys.executable, str(SCRIPT), str(self.root)], capture_output=True, text=True)
         self.assertEqual(res.returncode, 1)
 
+    def test_allows_static_matrix_runs_on(self):
+        self.write_workflow(
+            'safe-matrix.yml',
+            """\
+name: SafeMatrix
+on: [push]
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps: []
+""",
+        )
+        self.assertEqual(checker.check_workflows(self.root), [])
+
+    def test_rejects_dynamic_and_case_insensitive_matrix_runs_on(self):
+        # 1) Uppercase MATRIX context referencing self-hosted in static matrix
+        self.write_workflow(
+            'dyn-1-upper-matrix.yml',
+            """\
+name: UpperMatrix
+on: [push]
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, self-hosted]
+    runs-on: ${{ MATRIX.os }}
+    steps: []
+""",
+        )
+        # 2) workflow_dispatch inputs.runner
+        self.write_workflow(
+            'dyn-2-dispatch-inputs.yml',
+            """\
+name: DispatchInputs
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        type: string
+        default: self-hosted
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    steps: []
+""",
+        )
+        # 3) workflow_call inputs.runner
+        self.write_workflow(
+            'dyn-3-call-inputs.yml',
+            """\
+name: CallInputs
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: self-hosted
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    steps: []
+""",
+        )
+        # 4) needs job output
+        self.write_workflow(
+            'dyn-4-needs-outputs.yml',
+            """\
+name: NeedsOutputs
+on: [push]
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      r: ${{ steps.s.outputs.r }}
+    steps:
+      - id: s
+        run: echo ok
+  build:
+    needs: prep
+    runs-on: ${{ needs.prep.outputs.r }}
+    steps: []
+""",
+        )
+        # 5) github.event.inputs.runner
+        self.write_workflow(
+            'dyn-5-github-event-inputs.yml',
+            """\
+name: EventInputs
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        default: self-hosted
+jobs:
+  build:
+    runs-on: ${{ github.event.inputs.runner }}
+    steps: []
+""",
+        )
+        # 6a) dynamic expression nested inside strategy.matrix
+        self.write_workflow(
+            'dyn-6a-dynamic-matrix.yml',
+            """\
+name: DynamicMatrix
+on:
+  workflow_dispatch:
+    inputs:
+      runners:
+        default: '["self-hosted"]'
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: ${{ fromJSON(inputs.runners) }}
+    runs-on: ${{ matrix.os }}
+    steps: []
+""",
+        )
+        # 6b) string-formatting expression in runs-on
+        self.write_workflow(
+            'dyn-6b-format-expr.yml',
+            """\
+name: FormatExpr
+on: [push]
+jobs:
+  build:
+    runs-on: ${{ format('{0}-{1}', 'self', 'hosted') }}
+    steps: []
+""",
+        )
+        errors = checker.check_workflows(self.root)
+        self.assertEqual(len(errors), 7, errors)
+        by_file = {e.split(':', 1)[0]: e for e in errors}
+        self.assertIn('self-hosted', by_file['.github/workflows/dyn-1-upper-matrix.yml'])
+        for fname in (
+            'dyn-2-dispatch-inputs.yml',
+            'dyn-3-call-inputs.yml',
+            'dyn-4-needs-outputs.yml',
+            'dyn-5-github-event-inputs.yml',
+            'dyn-6a-dynamic-matrix.yml',
+            'dyn-6b-format-expr.yml',
+        ):
+            self.assertIn(
+                '动态 runs-on 无法静态确认不是 self-hosted',
+                by_file[f'.github/workflows/{fname}'],
+                errors,
+            )
+
     def test_fails_closed_on_invalid_yaml_or_missing_workflows(self):
         self.assertTrue(checker.check_workflows(self.root))
         self.write_workflow('broken.yml', 'on: [\n  unclosed')
