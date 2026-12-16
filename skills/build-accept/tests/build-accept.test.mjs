@@ -137,7 +137,7 @@ test('SC1 开工参数精确匹配三行消息和 lead 标题，缺任一输入�
     model_group: 'praise-decide',
     message: [
       '批准执行 xindong/example#10',
-      `章程：{"merge":{"auto_request":true,"bases":["main"]},"conflict":{"same_file":"serial"},"prereview":"feature","early_start":false,"max_parallel":4,"manual_test":"用户","acceptor_session":"${address}"}`,
+      `章程：{"merge":{"auto_request":true,"bases":["main"]},"conflict":{"same_file":"serial"},"prereview":"feature","early_start":true,"max_parallel":4,"manual_test":"用户","acceptor_session":"${address}"}`,
       '用户原话：批准执行 10，等我手测',
       BUILD_DISPATCH_FOOTER,
     ].join('\n'),

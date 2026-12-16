@@ -422,3 +422,74 @@ test('#252 SC6：BUILD 直派会话统一尾注单一真源覆盖 start（lead/d
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   assert.ok(readme.includes(BUILD_DISPATCH_FOOTER), 'build-accept README.md 必须同步列出统一尾注原文');
 });
+
+test('#267 SC1/SC3：默认章程 early_start 为 true，且 open-issue 依赖表区分硬依赖与同文件上游先合', () => {
+  // 1) defaultCharter 直接调用：各仓均默认允许预开工
+  for (const repo of [MIVO_NEW, MIVO_OLD, 'PraiseZhu/ai-workspace', 'xindong/other-repo', undefined]) {
+    assert.equal(defaultCharter({ repo, acceptor: ACCEPTOR }).early_start, true, `repo=${repo}`);
+  }
+
+  // 2) startRequest 不带额外参数生成总 issue 与独立 issue 开工消息，章程 early_start 均为 true 且通过 parseBuildStart
+  const parentMock = mockGhFor('PraiseZhu/ai-workspace', 267, { title: '[总] 默认允许预开工', subIssues: makeSubIssues(2) });
+  const parentReq = startRequest({
+    root: 'PraiseZhu/ai-workspace#267',
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    gh: parentMock.gh,
+    now: NOW,
+  });
+  assert.equal(parseCharterFromMessage(parentReq.message).early_start, true);
+  assert.equal(parseBuildStart(parentReq.message, LEAD).charter.early_start, true);
+
+  const directMock = mockGhFor('PraiseZhu/ai-workspace', 268, { title: '独立预开工默认值', subIssues: [] });
+  const directReq = startRequest({
+    root: 'PraiseZhu/ai-workspace#268',
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    execKind: '逻辑',
+    gh: directMock.gh,
+    now: NOW,
+  });
+  assert.equal(parseCharterFromMessage(directReq.message).early_start, true);
+
+  // 3) CLI 不带额外参数运行 start.mjs 生成总 issue 开工消息，章程里的 early_start 是 true
+  const dir = mkdtempSync(join(tmpdir(), 'build-accept-start-early-'));
+  try {
+    const script = fileURLToPath(new URL('../scripts/start.mjs', import.meta.url));
+    const fixturePath = join(dir, 'parent.json');
+    writeFileSync(fixturePath, JSON.stringify({
+      'api repos/PraiseZhu/ai-workspace/issues/267': { title: '[总] 默认允许预开工' },
+      'api repos/PraiseZhu/ai-workspace/issues/267/sub_issues?per_page=100': makeSubIssues(2),
+    }));
+    const res = spawnSync(process.execPath, [
+      script,
+      'PraiseZhu/ai-workspace#267',
+      '--device', DEVICE,
+      '--acceptor-session', ACCEPTOR,
+      '--user-words', STANDING_AUTH_VERBATIM,
+      '--gh-fixture', fixturePath,
+      '--now', NOW,
+    ], { encoding: 'utf8' });
+    assert.equal(res.status, 0, res.stderr);
+    const cliCharter = parseCharterFromMessage(JSON.parse(res.stdout).message);
+    assert.equal(cliCharter.early_start, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 4) SC3：open-issue/SKILL.md 第 2 节依赖表区分「只是改到同一批文件」与「要用上游新写的代码」
+  const openIssueSkill = readFileSync(new URL('../../open-issue/SKILL.md', import.meta.url), 'utf8');
+  const sec2Match = /## 2\. 依赖、并行组和合并顺序([\s\S]*?)^## 3\./m.exec(openIssueSkill);
+  assert.ok(sec2Match, 'open-issue/SKILL.md 缺少第 2 节');
+  const sec2 = sec2Match[1];
+  const rows = sec2.split('\n').filter((l) => l.trim().startsWith('|'));
+  const codeDepRow = rows.find((r) => r.includes('要用上游新写的代码'));
+  const sameFilesRow = rows.find((r) => r.includes('只是改到同一批文件'));
+  assert.ok(codeDepRow, '第 2 节依赖表缺少「要用上游新写的代码」行');
+  assert.ok(codeDepRow.includes('等 #X 合进 main 再开工'), '「要用上游新写的代码」行应写明「等 #X 合进 main 再开工」');
+  assert.ok(sameFilesRow, '第 2 节依赖表缺少「只是改到同一批文件」行');
+  assert.ok(sameFilesRow.includes('基于上游 PR 分支开工，上游先合'), '「只是改到同一批文件」行应写明「基于上游 PR 分支开工，上游先合」');
+  assert.notEqual(codeDepRow, sameFilesRow, '「只是改到同一批文件」与「要用上游新写的代码」必须是两行');
+});
