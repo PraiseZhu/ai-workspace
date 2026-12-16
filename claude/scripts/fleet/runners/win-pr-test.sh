@@ -30,7 +30,9 @@ done
 
 TMP_ROOT="/d/Users/praise/_tmp/fleet-pr-test"
 SLOT_STALE_MIN=90
-DEFAULT_HEAVY_SLOTS=2
+# 2026-12-16 实测（PraiseZhu/ai-workspace#259 SC2，新 Mivo 仓整套）：同时 6 套全部通过、每套约 30 分钟；
+# 同时 7 套、8 套起有相机帧耗时测试在负载下超时失败。实测表见 PR #262 正文。
+DEFAULT_HEAVY_SLOTS=6
 HEAVY_SLOTS_FILE="$HOME/.config/fleet-pr-test/heavy-slots"
 BASE_REPO="${FLEET_PR_TEST_BASE:-/d/Users/praise/AI-Agent/Claude/projects/Project Mivo Canvas-Plugin}"
 
