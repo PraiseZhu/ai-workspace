@@ -243,6 +243,9 @@ test('real-device-check.md documents all 6 steps plus uninstall and all entry po
     '证据：看画面',
     '人工手测',
     'ghost_plugin_uninstall',
+    'MUTATION_CANCELLED',
+    '先在根目录放置入口 `index.html`',
+    '脱敏后的 `test-pack.mjs` 输出 JSON',
   ]) {
     assert.ok(realCheck.includes(must), `global-rules/real-device-check.md 缺少「${must}」`);
   }
@@ -264,14 +267,18 @@ test('real-device-check.md documents all 6 steps plus uninstall and all entry po
     assert.ok(markSc.includes(must), `skills/approve-exec/SKILL.md 交接段缺少「${must}」`);
   }
   assert.equal(approveExec.includes('只有代测也做不到时才在交接评论里标'), false, 'SKILL.md 不得保留旧句');
+  assert.equal(approveExec.includes('只有判据要人看画面的真机项和 `paid` 层才走人工验收'), false, 'SKILL.md 第 2 步不得保留旧分流句');
 
   const ownerProtocol = readFileSync(new URL('skills/approve-exec/references/owner-protocol.md', repo), 'utf8');
   assert.ok(ownerProtocol.includes('global-rules/real-device-check.md'), 'owner-protocol.md 缺少 real-device-check.md 指针');
   assert.equal(ownerProtocol.includes('标了「证据：看画面」的真机项和 `paid` 层照旧留给用户'), false, 'owner-protocol.md 不得保留旧句');
 
+  const threadSkill = readFileSync(new URL('skills/thread-to-pr/SKILL.md', repo), 'utf8');
+  assert.ok(threadSkill.includes('global-rules/real-device-check.md'), 'thread-to-pr/SKILL.md 准备段缺少 real-device-check.md 指针');
+
   const threadPr = readFileSync(new URL('skills/thread-to-pr/pr.md', repo), 'utf8');
   const followUp = threadPr.slice(threadPr.indexOf('## 6. 跟进轮'));
-  for (const must of ['global-rules/real-device-check.md', '对照页地址', '测试包']) {
+  for (const must of ['global-rules/real-device-check.md', '对照页地址', 'test-pack.mjs']) {
     assert.ok(followUp.includes(must), `skills/thread-to-pr/pr.md 跟进段缺少「${must}」`);
   }
 });
