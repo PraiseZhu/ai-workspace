@@ -1,0 +1,171 @@
+{
+  "schema": 1,
+  "single_change_rule": "每次返修只改一样东西（一个提示词片段、一张参考图、一个模型或一个构图参数），并记录改动内容",
+  "video_repair_ladder": [
+    "adjust_edl",
+    "retry_approved_model",
+    "retry_fallback_model",
+    "escalate_to_human"
+  ],
+  "defects": [
+    {
+      "id": "grain",
+      "name": "颗粒感",
+      "aliases": ["颗粒", "噪点", "画面颗粒", "film_grain"],
+      "stage": "keyframe",
+      "category": "image",
+      "detect": "程序：颗粒分数 + 来路链",
+      "fix_1": "补走润色和超分",
+      "fix_2": null,
+      "max_attempts": 1,
+      "paid_retries": true,
+      "video_ladder": false
+    },
+    {
+      "id": "hands_count",
+      "name": "手指数不对",
+      "aliases": ["hands.count", "手指", "指头数量不对", "手部畸形", "fingers"],
+      "stage": "keyframe",
+      "category": "image",
+      "detect": "看图：放大裁图逐只数",
+      "fix_1": "只重画手，对齐后只贴回手",
+      "fix_2": "重出这张关键帧",
+      "max_attempts": 2,
+      "paid_retries": true,
+      "video_ladder": false
+    },
+    {
+      "id": "character_drift",
+      "name": "角色走样",
+      "aliases": [
+        "角色走样（脸型、嘴、显老、通用萌娃）",
+        "人物走样",
+        "脸型走样",
+        "likeness",
+        "face_drift"
+      ],
+      "stage": "keyframe",
+      "category": "image",
+      "detect": "看图：逐条对特征清单，两位验片都过",
+      "fix_1": "设定图当参考，只改出错的那一条",
+      "fix_2": "换出图模型（Sunburst 与 Nano Banana 互换）",
+      "max_attempts": 2,
+      "paid_retries": true,
+      "video_ladder": false
+    },
+    {
+      "id": "style_drift",
+      "name": "画风跑偏",
+      "aliases": [
+        "画风跑偏（描边平涂 vs 厚涂）",
+        "style.flat_cel",
+        "画风不一致",
+        "描边平涂"
+      ],
+      "stage": "keyframe",
+      "category": "image",
+      "detect": "看图：和原片参考帧并排；程序：亮度冷暖差",
+      "fix_1": "加参考帧重出",
+      "fix_2": "换出图模型",
+      "max_attempts": 2,
+      "paid_retries": true,
+      "video_ladder": false
+    },
+    {
+      "id": "motion_distortion",
+      "name": "远近变形、转场破绽、手被切",
+      "aliases": ["远近变形", "转场破绽", "手被切", "spike", "镜头内突变"],
+      "stage": "video",
+      "category": "video",
+      "detect": "程序：镜头内突变；看图：运动段密抽",
+      "fix_1": "车辆或场景转场镜头改用做法 C（three.js）；其他镜头先调剪辑表入出点避开（不花积分）",
+      "fix_2": "改首尾帧构图、缩短运动后重出：先本片批准模型，再备用模型",
+      "max_attempts": 2,
+      "paid_retries": true,
+      "video_ladder": true
+    },
+    {
+      "id": "foreground_occlusion",
+      "name": "前景压住角色",
+      "aliases": ["前景遮挡", "角色被遮挡", "occlusion"],
+      "stage": "keyframe",
+      "category": "image",
+      "detect": "看图：契约写明角色前不得有遮挡",
+      "fix_1": "改分层位置重出关键帧",
+      "fix_2": null,
+      "max_attempts": 2,
+      "paid_retries": true,
+      "video_ladder": false
+    },
+    {
+      "id": "flash",
+      "name": "白闪、黑闪",
+      "aliases": ["白闪", "黑闪", "white_flash", "black_flash", "闪帧"],
+      "stage": "video",
+      "category": "video",
+      "detect": "程序：逐帧亮度",
+      "fix_1": "调剪辑表入出点避开（不花积分）",
+      "fix_2": "重出：先本片批准模型，再备用模型",
+      "max_attempts": 2,
+      "paid_retries": true,
+      "video_ladder": true
+    },
+    {
+      "id": "jump",
+      "name": "回跳",
+      "aliases": ["jump_back", "画面回跳", "帧回跳"],
+      "stage": "video",
+      "category": "video",
+      "detect": "程序：帧相似度（突变 / 回跳）",
+      "fix_1": "调剪辑表入出点避开（不花积分）",
+      "fix_2": "重出：先本片批准模型，再备用模型",
+      "max_attempts": 2,
+      "paid_retries": true,
+      "video_ladder": true
+    },
+    {
+      "id": "video_action_drift",
+      "name": "动作里角色走样、手出错（视频）",
+      "aliases": [
+        "动作里角色走样",
+        "视频手出错",
+        "视频动作走样",
+        "video_hands_error"
+      ],
+      "stage": "video",
+      "category": "video",
+      "detect": "看图：每 12 帧放大裁图；脸部特写两位验片",
+      "fix_1": "调剪辑表入出点避开（不花积分）",
+      "fix_2": "重出：先本片批准模型（提示词加「手保持静止或出画」），再备用模型",
+      "max_attempts": 2,
+      "paid_retries": true,
+      "video_ladder": true
+    },
+    {
+      "id": "av_sync",
+      "name": "音画差",
+      "aliases": ["音画不同步", "音轨偏移", "audio_sync"],
+      "stage": "edit",
+      "category": "audio",
+      "detect": "程序：音频起点、镜头起止时间",
+      "fix_1": "合成时挪音轨",
+      "fix_2": null,
+      "max_attempts": null,
+      "paid_retries": false,
+      "video_ladder": false
+    },
+    {
+      "id": "props_continuity",
+      "name": "服饰道具连续性",
+      "aliases": ["props.continuity", "服饰道具", "道具连续性", "服饰连续性"],
+      "stage": "keyframe",
+      "category": "image",
+      "detect": "看图：逐条对契约 props",
+      "fix_1": "只重画道具区域并贴回",
+      "fix_2": "加道具参考重出",
+      "max_attempts": 2,
+      "paid_retries": true,
+      "video_ladder": false
+    }
+  ]
+}

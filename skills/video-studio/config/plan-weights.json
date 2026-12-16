@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "sample_count": 3,
+  "recipe_min_records": 5,
+  "low_first_pass_threshold": 0.5,
+  "duration_threshold_sec": 8,
+  "weights": {
+    "hands_visible": 2,
+    "face_closeup": 2,
+    "camera_move": 2,
+    "extra_character": 1,
+    "long_duration": 1,
+    "low_recipe_first_pass": 1
+  },
+  "mode_c_shot_types": [
+    "vehicle",
+    "transition",
+    "scene_transition",
+    "garage_transition",
+    "vehicle_transition"
+  ],
+  "mode_c_keywords": [
+    "车辆",
+    "转场",
+    "场景转场",
+    "vehicle",
+    "transition"
+  ]
+}
