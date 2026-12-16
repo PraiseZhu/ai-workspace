@@ -119,6 +119,52 @@ test('scope ignores prompt edits and changes when duration or mode changes; stat
   }
 });
 
+test('P1 regression: status reports pending_qc when keyframe passed and video collected without video QC report, then passed after video QC pass', () => {
+  const tmp = createTempEnv('vs-film-status-p1-');
+  try {
+    const dir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
+
+    // Keyframe QC passed (v1)
+    mkdirSync(join(dir, 'qc', 'S06', 'v1'), { recursive: true });
+    writeFileSync(
+      join(dir, 'qc', 'S06', 'v1', 'report.json'),
+      JSON.stringify({ schema: 1, shot: 'S06', attempt: 1, kind: 'keyframe', result: 'pass' }),
+    );
+
+    // Video order collected for S06 (no video QC report yet)
+    writeFileSync(
+      join(dir, 'orders.jsonl'),
+      `${JSON.stringify({ type: 'order', order_id: 'v-1', shot: 'S06', version: 1, step: 'video' })}\n` +
+        `${JSON.stringify({ type: 'collect', source: 'collect', order_id: 'v-1', shot: 'S06', version: 1, step: 'video', files: [{ path: 'shots/S06/v1/clip.mp4', sha256: 'a'.repeat(64) }] })}\n`,
+    );
+
+    // Must be pending_qc (NOT passed) before video QC report exists
+    const stBefore = runVs(['status', '--film', dir, '--json'], tmp.env);
+    assert.equal(stBefore.status, 0, stBefore.stderr);
+    const beforeData = JSON.parse(stBefore.stdout);
+    const s06Before = beforeData.shots.find((s) => s.id === 'S06');
+    assert.equal(s06Before.stage, 'pending_qc');
+    assert.equal(beforeData.passed_shots, 0);
+
+    // Add video QC pass report (v2, kind: "video") -> must become passed
+    mkdirSync(join(dir, 'qc', 'S06', 'v2'), { recursive: true });
+    writeFileSync(
+      join(dir, 'qc', 'S06', 'v2', 'report.json'),
+      JSON.stringify({ schema: 1, shot: 'S06', attempt: 2, kind: 'video', result: 'pass' }),
+    );
+
+    const stAfter = runVs(['status', '--film', dir, '--json'], tmp.env);
+    assert.equal(stAfter.status, 0, stAfter.stderr);
+    const afterData = JSON.parse(stAfter.stdout);
+    const s06After = afterData.shots.find((s) => s.id === 'S06');
+    assert.equal(s06After.stage, 'passed');
+    assert.equal(afterData.passed_shots, 1);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
 test('SC8 egress check blocks real photos outside mivo and delivery to google-drive without g3 approval', () => {
   const tmp = createTempEnv('vs-film-egress-');
   try {

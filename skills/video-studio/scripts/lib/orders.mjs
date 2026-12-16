@@ -120,6 +120,33 @@ function parseInputSize(sizeStr) {
   return null;
 }
 
+function parsePositiveNumber(raw, flagName, code) {
+  let num;
+  if (typeof raw === 'number') {
+    num = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, code, `${flagName} 必须是正数，收到空值`);
+    }
+    num = Number(trimmed);
+  } else {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, code, `${flagName} 必须是正数，收到：${String(raw)}`);
+  }
+  if (!Number.isFinite(num) || num <= 0) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, code, `${flagName} 必须是正数，收到：${String(raw)}`);
+  }
+  return num;
+}
+
+function parsePositiveInteger(raw, flagName, code) {
+  const num = parsePositiveNumber(raw, flagName, code);
+  if (!Number.isSafeInteger(num)) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, code, `${flagName} 必须是正整数，收到：${String(raw)}`);
+  }
+  return num;
+}
+
 function checkModelLimits(videoModel, { withAudio, durationSec, editVideo, lipSync, extendVideo, audioInput }) {
   const model = String(videoModel || '').trim().toLowerCase();
   if (!SUPPORTED_VIDEO_MODELS.includes(model)) {
@@ -250,9 +277,17 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     inputSha = clean;
   }
 
+  const version =
+    params.version !== undefined && params.version !== null
+      ? parsePositiveInteger(params.version, '--version', 'INVALID_VERSION')
+      : 1;
+  const expectMin =
+    params.expectMin !== undefined && params.expectMin !== null
+      ? parsePositiveNumber(params.expectMin, '--expect-min', 'INVALID_EXPECT_MIN')
+      : 10;
   let effectiveDurationSec =
-    params.durationSec !== undefined && params.durationSec !== null && params.durationSec !== ''
-      ? Number(params.durationSec)
+    params.durationSec !== undefined && params.durationSec !== null
+      ? parsePositiveNumber(params.durationSec, '--duration', 'INVALID_DURATION')
       : null;
 
   // Video step input gates (SC2)
@@ -374,7 +409,6 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   }
 
   // Dedupe check (when not superseding a timed-out order)
-  const version = Number(params.version ?? 1);
   const dedupeKey = `${params.shot}|${version}|${step}|${inputSha || ''}`;
   if (!params.supersedes) {
     const collectedIds = new Set(
@@ -421,6 +455,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     dedupeKey,
     version,
     durationSec: effectiveDurationSec,
+    expectMin,
   };
 }
 
@@ -449,7 +484,7 @@ export function addOrder(filmDir, params, opts = {}) {
     maker_model: String(params.makerModel).trim(),
     video_model: params.videoModel ? String(params.videoModel).trim() : null,
     duration_sec: gate.durationSec,
-    expect_min: Number(params.expectMin ?? 10),
+    expect_min: gate.expectMin,
     owner: params.owner ? String(params.owner).trim() : '',
     dedupe_key: gate.dedupeKey,
     supersedes: params.supersedes ? String(params.supersedes).trim() : null,

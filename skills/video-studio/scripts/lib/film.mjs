@@ -759,7 +759,7 @@ export function computeStatus(filmDir) {
 
     const reports = listShotQcReports(dir, shot.id);
     const latestReport = reports.length > 0 ? reports[reports.length - 1] : null;
-    const failReports = reports.filter((r) => r.data?.result === 'fail').length;
+    const videoReports = reports.filter((r) => r.data?.kind === 'video');
     const hasVideoCollect = shotOrders.some(
       (o) =>
         (o.source === 'collect' || o.source === 'import' || o.source === 'render') &&
@@ -773,21 +773,27 @@ export function computeStatus(filmDir) {
     const promptDir = join(dir, 'prompts', shot.id);
     const hasPrompt = existsSync(promptDir) && readdirSync(promptDir).length > 0;
 
+    // Once video/render output is collected, stage progression depends on video QC reports (kind === 'video'),
+    // never treating an earlier keyframe pass report as a video pass.
+    const activeReports = hasVideoCollect ? videoReports : reports;
+    const activeLatest = activeReports.length > 0 ? activeReports[activeReports.length - 1] : null;
+    const activeFails = activeReports.filter((r) => r.data?.result === 'fail').length;
+
     let stage;
-    if (latestReport?.data?.result === 'pass' && (hasVideoCollect || latestReport.data?.kind === 'video')) {
+    if (latestReport?.data?.kind === 'video' && latestReport?.data?.result === 'pass') {
       stage = 'passed';
-    } else if (latestReport?.data?.result === 'needs_human') {
+    } else if (activeLatest?.data?.result === 'needs_human') {
       stage = 'needs_human';
-    } else if (failReports >= 3) {
+    } else if (activeFails >= 3) {
       stage = 'escalated';
-    } else if (latestReport?.data?.result === 'fail') {
-      stage = `repairing_round_${failReports}`;
     } else if (pending.length > 0) {
       const step = pending[pending.length - 1].step;
       if (step === 'video') stage = 'awaiting_video';
       else if (step === 'render') stage = 'awaiting_render';
       else if (step === 'keyframe' || step === 'gen') stage = 'awaiting_keyframe';
       else stage = 'awaiting_post';
+    } else if (activeLatest?.data?.result === 'fail') {
+      stage = `repairing_round_${activeFails}`;
     } else if (hasVideoCollect) {
       stage = 'pending_qc';
     } else if (hasKeyframeCollect) {
@@ -804,7 +810,7 @@ export function computeStatus(filmDir) {
       stage,
       pending_orders: pending.length,
       qc_attempts: reports.length,
-      latest_qc: latestReport?.data?.result ?? null,
+      latest_qc: activeLatest?.data?.result ?? null,
     };
   });
 

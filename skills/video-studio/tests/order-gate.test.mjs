@@ -471,6 +471,65 @@ test('P0-2, P1-1, P2-1 regressions: strict QC input sha256/kind match, missing f
     );
     assert.equal(implicitLongDur.status, 3);
     assert.match(implicitLongDur.stderr, /MODEL_LIMIT/);
+
+    // P2 regression: non-numeric / non-positive --duration, --version, --expect-min must exit 3 without appending orders.jsonl
+    shotsDoc.shots[0].duration_sec = 5;
+    writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
+    const ordersPath = join(fx.filmDir, 'orders.jsonl');
+    const lineCountBefore = readFileSync(ordersPath, 'utf8').trim().split('\n').length;
+
+    const badDur = runVs(
+      [
+        'order', 'add', '--film', fx.filmDir, '--order', 'ord-bad-dur', '--shot', 'S06', '--step', 'video',
+        '--maker-model', 'gpt-test', '--video-model', 'minimax-h3', '--input', fx.kf4k, '--duration', '20s',
+      ],
+      tmp.env,
+    );
+    assert.equal(badDur.status, 3);
+    assert.match(badDur.stderr, /INVALID_DURATION/);
+
+    const badDurEmpty = runVs(
+      [
+        'order', 'add', '--film', fx.filmDir, '--order', 'ord-bad-dur-empty', '--shot', 'S06', '--step', 'video',
+        '--maker-model', 'gpt-test', '--video-model', 'minimax-h3', '--input', fx.kf4k, '--duration', '--json',
+      ],
+      tmp.env,
+    );
+    assert.equal(badDurEmpty.status, 3);
+    assert.equal(JSON.parse(badDurEmpty.stdout).code, 'INVALID_DURATION');
+
+    const badVer = runVs(
+      [
+        'order', 'add', '--film', fx.filmDir, '--order', 'ord-bad-ver', '--shot', 'S06', '--step', 'keyframe',
+        '--maker-model', 'gpt-test', '--version', 'v2',
+      ],
+      tmp.env,
+    );
+    assert.equal(badVer.status, 3);
+    assert.match(badVer.stderr, /INVALID_VERSION/);
+
+    const badVerFloat = runVs(
+      [
+        'order', 'add', '--film', fx.filmDir, '--order', 'ord-bad-ver-float', '--shot', 'S06', '--step', 'keyframe',
+        '--maker-model', 'gpt-test', '--version', '1.5',
+      ],
+      tmp.env,
+    );
+    assert.equal(badVerFloat.status, 3);
+    assert.match(badVerFloat.stderr, /INVALID_VERSION/);
+
+    const badExpect = runVs(
+      [
+        'order', 'add', '--film', fx.filmDir, '--order', 'ord-bad-expect', '--shot', 'S06', '--step', 'keyframe',
+        '--maker-model', 'gpt-test', '--expect-min', 'abc',
+      ],
+      tmp.env,
+    );
+    assert.equal(badExpect.status, 3);
+    assert.match(badExpect.stderr, /INVALID_EXPECT_MIN/);
+
+    const lineCountAfter = readFileSync(ordersPath, 'utf8').trim().split('\n').length;
+    assert.equal(lineCountAfter, lineCountBefore);
   } finally {
     tmp.cleanup();
   }
