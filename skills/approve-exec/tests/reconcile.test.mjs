@@ -1,0 +1,1901 @@
+// reconcile-rules.mjs：阶段判定、期限、幂等、章程分路、广播、运行报告（PraiseZhu/approve-exec#103、#105、#108）。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ACTIONS, DEADLINES, ROOT_STAGES, STAGES, TERMINAL_STAGES, findUncoveredStages, hasValidMergeOrder, isMivoAutoQueued, reconcile, selectStage, toFacts, toReport } from '../scripts/lib/reconcile-rules.mjs';
+import { toCharter } from '../scripts/charter.mjs';
+import { capture } from '../scripts/replay-capture.mjs';
+import { parseReconcileDevices, readFacts, reconcileSearch, shouldReadRootOnThisDevice } from '../scripts/reconcile.mjs';
+import { DEFAULT_PERMISSIONS } from '../scripts/lib/app-token.mjs';
+
+const CLI = fileURLToPath(new URL('../scripts/reconcile.mjs', import.meta.url));
+const R = 'acme/app';
+const ref = (n) => `${R}#${n}`;
+const H1 = '1'.repeat(40);
+const H2 = '2'.repeat(40);
+const T = (hhmm) => `2026-11-14T${hhmm}:00Z`;
+const CHARTER = toCharter({
+  merge: { auto_request: true, bases: ['main', 'integration/*'] }, conflict: { same_file: 'parallel' }, prereview: 'feature',
+  early_start: true, max_parallel: 6, manual_test: 'x', user_words: 'x', lead_session: `${'a'.repeat(64)}::lead-1`,
+});
+
+const ev = (type, at, extra = {}) => ({ type, ref: ref(11), at, pr: 5, head: H1, ...extra });
+const pr = (over = {}) => ({ number: 5, base: 'main', draft: true, merged: false, merged_at: null, head: H1, ready_at: null, label_at: null, first_label_at: null, commits: [{ sha: H1, at: T('01:00') }], reviews: [], pending_checks: false, ...over });
+const child = (over = {}) => ({ ref: ref(11), closed: false, closed_at: null, events: [], pr: null, ...over });
+const facts = (children, over = {}) => ({ root: ref(10), at: T('12:00'), charter: null, children, notes: [], ...over });
+const stageOf = (c) => selectStage(c).stage;
+const dueOf = (f) => reconcile(f).due.map((d) => `${d.action}@${d.ref.split('#')[1]}`);
+
+test('9 种阶段各判一次', () => {
+  const dispatch = ev('dispatch', T('00:00'), { session: 's11' });
+  const cases = {
+    not_started: child(),
+    in_dev: child({ events: [dispatch] }),
+    awaiting_verdict: child({ events: [dispatch, ev('ready_for_verdict', T('02:00'))], pr: pr() }),
+    revising: child({ events: [dispatch, ev('ready_for_verdict', T('02:00')), ev('verdict_revise', T('02:10'))], pr: pr() }),
+    accepted_draft: child({ events: [dispatch, ev('verdict_pass', T('02:10'))], pr: pr() }),
+    in_review: child({ events: [dispatch, ev('verdict_pass', T('02:10'))], pr: pr({ draft: false, ready_at: T('02:20') }) }),
+    merge_ready: child({ events: [dispatch, ev('verdict_pass', T('02:10'))], pr: pr({ draft: false, ready_at: T('02:20'), label_at: T('03:00') }) }),
+    merged: child({ events: [dispatch], pr: pr({ draft: false, merged: true, merged_at: T('04:00') }) }),
+    closed: child({ closed: true, closed_at: T('04:05'), events: [dispatch] }),
+  };
+  assert.deepEqual(Object.keys(cases), STAGES);
+  for (const [want, c] of Object.entries(cases)) assert.equal(stageOf(c), want, want);
+  // 要改之后又发了待验收 → 回到等 lead
+  assert.equal(stageOf(child({ events: [dispatch, ev('verdict_revise', T('02:10')), ev('ready_for_verdict', T('03:00'))], pr: pr() })), 'awaiting_verdict');
+  // 撤回后没有 PR → 回到没开始
+  assert.equal(stageOf(child({ events: [dispatch, ev('withdraw', T('01:00'))] })), 'not_started');
+});
+
+test('SC9 对账按 PR 仓认放行与撤回，别仓的同类标签不改变阶段', () => {
+  const readyAt = T('02:20');
+  const labeledAt = T('03:00');
+  const revokedAt = T('03:10');
+  const oldLabel = 'review:merge-ready';
+  const newLabel = 'mivo-review:merge-ready';
+  const timeline = (label, event = 'labeled', at = labeledAt) => ({ event, at, label });
+  const state = (repo, events, at = T('03:05'), mergeReady = null) => {
+    const data = {
+      root: { ref: ref(10) },
+      children: [{ ref: ref(11) }],
+      prs: [{ repo, task_ref: ref(11), number: 5, base: 'main', created_at: T('01:00'), head_sha: H1,
+        events: [{ event: 'ready_for_review', at: readyAt }, ...events], merge_ready: mergeReady }],
+    };
+    const [item] = toFacts(data, at).children;
+    const { stage, since } = selectStage(item);
+    return { stage, since, firstLabel: item.pr.first_label_at };
+  };
+  const reviewing = { stage: 'in_review', since: readyAt, firstLabel: null };
+  const ready = { stage: 'merge_ready', since: labeledAt, firstLabel: labeledAt };
+  const oldRepo = 'xindong/mivo-canvas-plugin';
+  const newRepo = 'Xindong/Cindy-Mivo-Plugin';
+  const approval = { at: labeledAt, reason: null };
+  assert.deepEqual(state(newRepo, [timeline(newLabel)], T('03:05'), approval), ready);
+  assert.deepEqual(state(newRepo, [timeline(newLabel)]), { ...reviewing, firstLabel: labeledAt });
+  assert.deepEqual(state(newRepo, [timeline(newLabel)], T('02:55'), approval), reviewing);
+  assert.deepEqual(state(newRepo, [timeline(oldLabel)]), reviewing);
+  assert.deepEqual(state(oldRepo, [timeline(oldLabel)]), ready);
+  assert.deepEqual(state(oldRepo, [timeline(newLabel)]), reviewing);
+  assert.deepEqual(state(newRepo, [timeline(newLabel), timeline(oldLabel, 'unlabeled', revokedAt)], T('03:15'), approval), ready);
+  assert.deepEqual(state(newRepo, [timeline(newLabel), timeline(newLabel, 'unlabeled', revokedAt)], T('03:15')), {
+    ...reviewing, firstLabel: labeledAt,
+  });
+});
+
+test('期限：到期才产生动作，动作只有四种，等谁写得对', () => {
+  const dispatch = ev('dispatch', T('00:00'), { session: 's11' });
+  const waiting = child({ events: [dispatch, ev('ready_for_verdict', T('11:50'))], pr: pr() });
+  assert.deepEqual(dueOf(facts([waiting])), [], '待验收 10 分钟，没到 15 分钟期限');
+  assert.deepEqual(dueOf(facts([waiting], { at: T('12:06') })), ['wake_lead@11']);
+  const accepted = child({ events: [dispatch, ev('verdict_pass', T('11:00'), { legacy: true })], pr: pr() });
+  const out = reconcile(facts([accepted]));
+  assert.deepEqual(out.due.map((d) => [d.action, d.target]), [['wake_owner', 'owner']]);
+  assert.equal(out.children[0].waiting_on, 'owner');
+  assert.equal(out.children[0].waited_min, 60);
+  assert.equal(out.children[0].session, 's11');
+  for (const d of out.due) assert.ok(ACTIONS.includes(d.action));
+  assert.equal(DEADLINES.accepted_draft.minutes, 30);
+});
+
+test('#163 SC4 direct 模式只叫醒执行会话，不生成 lead 重判或派下一批提醒', () => {
+  const direct = toCharter({ ...CHARTER, mode: 'direct', lead_session: `${'b'.repeat(64)}::owner-1` });
+  const h = child({
+    ref: ref(10),
+    events: [ev('dispatch', T('00:00'), { ref: ref(10), session: 'owner-1' }), ev('ready_for_verdict', T('02:00'), { ref: ref(10) })],
+    pr: pr({ number: 5 }),
+  });
+  const due = reconcile(facts([h], { root: ref(10), charter: direct, at: T('03:00') })).due;
+  assert.deepEqual(due.map(({ action, target }) => [action, target]), [['wake_owner', 'owner']]);
+  assert.doesNotMatch(due[0].reason, /lead|派下一批|重新判/);
+});
+
+test('#163 direct 对账从章程回退执行会话地址，并拒绝失败的自检记录', () => {
+  const direct = toCharter({ ...CHARTER, mode: 'direct', lead_session: `${'b'.repeat(64)}::owner-1` });
+  const h = child({
+    ref: ref(10),
+    events: [
+      { type: 'prereview', ref: ref(10), pr: 5, head: H1, at: T('02:00'), note: '审查未通过；e2e 失败' },
+    ],
+    pr: pr({ number: 5, draft: false, ready_at: T('01:00'), checks_green: true }),
+  });
+  assert.equal(selectStage(h, ref(10), direct).stage, 'in_review');
+
+  h.events[0].note = '审查通过；e2e 通过';
+  assert.equal(selectStage(h, ref(10), direct).stage, 'merge_ready');
+  const out = reconcile(facts([h], { root: ref(10), charter: direct, at: T('03:00') }));
+  assert.equal(out.children[0].session, 'owner-1');
+  assert.deepEqual(out.due.map(({ action, target }) => [action, target]), [['request_merge', 'owner']]);
+});
+
+test('开发中：6 小时内有新提交不算停滞；有在跑的检查、或发过「卡住」也不算', () => {
+  const dispatch = ev('dispatch', T('00:00'), { session: 's11' });
+  const at = T('07:00');
+  assert.deepEqual(dueOf(facts([child({ events: [dispatch] })], { at })), ['wake_owner@11'], '7 小时没有任何动静');
+  assert.deepEqual(dueOf(facts([child({ events: [dispatch], pr: pr({ commits: [{ sha: H1, at: T('05:00') }] }) })], { at })), []);
+  assert.deepEqual(dueOf(facts([child({ events: [dispatch], pr: pr({ pending_checks: true }) })], { at })), []);
+  assert.deepEqual(dueOf(facts([child({ events: [dispatch, ev('blocked', T('00:30'))] })], { at })), []);
+});
+
+test('审查中：2 小时内有新提交或新审查结论不算停滞', () => {
+  const events = [ev('dispatch', T('00:00'), { session: 's11' }), ev('verdict_pass', T('02:10'), { legacy: true })];
+  const quiet = child({ events, pr: pr({ draft: false, ready_at: T('02:20') }) });
+  assert.deepEqual(dueOf(facts([quiet], { at: T('04:30') })), ['wake_lead@11']);
+  const active = child({ events, pr: pr({ draft: false, ready_at: T('02:20'), reviews: [{ at: T('03:30') }] }) });
+  assert.deepEqual(dueOf(facts([active], { at: T('04:30') })), []);
+});
+
+test('审查停滞：Mivo 与默认提示一致', () => {
+  const at = T('04:30');
+  const factsFor = (ref) => toFacts({
+    children: [{ ref }],
+    prs: [{ task_ref: ref, number: 5, created_at: T('01:00'), events: [{ event: 'ready_for_review', at: T('02:20') }] }],
+  }, at);
+  const session = reconcile(factsFor(ref(11))).due;
+  assert.equal(session.length, 1);
+  assert.equal(session[0].reason, 'PR #5 转正式后 130 分钟没有新提交也没有新的审查结论（期限 120）：查审查机和本 PR 的跟进会话');
+  const mivo = factsFor('xindong/mivo-canvas-plugin#11');
+  assert.equal(reconcile(mivo).due[0].reason, session[0].reason);
+});
+
+test('幂等：同一份事实算两遍，输出逐字节相同', () => {
+  const f = facts([
+    child({ events: [ev('dispatch', T('00:00'), { session: 's11' }), ev('verdict_pass', T('02:00'), { legacy: true })], pr: pr() }),
+    child({ ref: ref(12), events: [{ type: 'dispatch', ref: ref(12), at: T('00:00'), session: 's12' }] }),
+  ]);
+  assert.equal(JSON.stringify(reconcile(f)), JSON.stringify(reconcile(structuredClone(f))));
+});
+
+test('请示满 15 分钟叫醒 lead，答复只关闭对应的请示', () => {
+  const request = ev('ask_lead', T('11:45'), { id: 'question-1' });
+  const recent = ev('ask_lead', T('11:46'), { id: 'question-2' });
+  const otherReply = ev('ask_lead', T('11:48'), { id: 'reply-2', resolves: recent.id });
+  const reply = ev('ask_lead', T('12:00'), { id: 'reply-1', resolves: request.id });
+  const pending = child({ events: [request, recent, otherReply] });
+  assert.deepEqual(dueOf(facts([pending], { at: T('11:59') })), []);
+  assert.deepEqual(dueOf(facts([pending])), ['wake_lead@11']);
+  assert.deepEqual(dueOf(facts([{ ...pending, events: [...pending.events, reply] }])), []);
+});
+
+test('复核：只认 v3 事件里记的版本；旧手写裁决不产生复核；重新判通过后消失', () => {
+  const dispatch = ev('dispatch', T('00:00'), { session: 's11' });
+  const moved = pr({ draft: false, ready_at: T('02:20'), head: H2, commits: [{ sha: H1, at: T('01:00') }, { sha: H2, at: T('11:30') }] });
+  assert.deepEqual(dueOf(facts([child({ events: [dispatch, ev('verdict_pass', T('02:10'))], pr: moved })])), ['recheck@11']);
+  assert.deepEqual(dueOf(facts([child({ events: [dispatch, ev('verdict_pass', T('02:10'), { legacy: true })], pr: moved })])), []);
+  assert.deepEqual(dueOf(facts([child({ events: [dispatch, ev('verdict_pass', T('02:10')), ev('verdict_pass', T('11:40'), { head: H2 })], pr: moved })])), []);
+});
+
+test('章程分路：没有章程任何时候都不交合并请求；授权且目标分支在范围内才交；有未复核的改动不交', () => {
+  const events = [ev('dispatch', T('00:00'), { session: 's11' }), ev('verdict_pass', T('02:10'))];
+  const ready = (over = {}) => child({ ref: 'xindong/mivo-canvas-plugin#11', events, pr: pr({ draft: false, ready_at: T('02:20'), label_at: T('11:00'), ...over }) });
+  assert.deepEqual(dueOf(facts([ready()])), ['wake_lead@11']);
+  assert.match(reconcile(facts([ready()])).due[0].reason, /没有运行章程/);
+  assert.deepEqual(dueOf(facts([ready()], { charter: CHARTER })), ['request_merge@11']);
+  assert.deepEqual(dueOf(facts([ready({ base: 'integration/s1' })], { charter: CHARTER })), ['request_merge@11']);
+  const mainOnly = toCharter({ ...CHARTER, merge: { auto_request: true, bases: ['main'] } });
+  const out = reconcile(facts([ready({ base: 'integration/s1' })], { charter: mainOnly }));
+  assert.deepEqual(out.due.map((d) => d.action), ['wake_lead']);
+  assert.match(out.due[0].reason, /integration\/s1/);
+  const stale = ready({ head: H2, commits: [{ sha: H1, at: T('01:00') }, { sha: H2, at: T('10:00') }] });
+  assert.deepEqual(dueOf(facts([stale], { charter: CHARTER })).sort(), ['recheck@11', 'wake_lead@11']);
+});
+
+test('暂缓转正式：章程是串行（或没有章程）时 lead 写了暂缓就不催；章程是并行时照常催', () => {
+  const events = [ev('dispatch', T('00:00'), { session: 's11' }), ev('verdict_pass', T('02:10'), { note: '暂缓转正式：等 #12 先合，两个 PR 都改了基线文件' })];
+  const held = child({ events, pr: pr() });
+  assert.deepEqual(dueOf(facts([held])), []);
+  assert.deepEqual(dueOf(facts([held], { charter: toCharter({ ...CHARTER, conflict: { same_file: 'serial' } }) })), []);
+  assert.deepEqual(dueOf(facts([held], { charter: CHARTER })), ['wake_owner@11']);
+});
+
+test('广播笔记：敲还在开发或返工的兄弟会话各一次，发笔记的自己不敲，已转正式的不敲', () => {
+  const d = (n) => ({ type: 'dispatch', ref: ref(n), at: T('11:00'), session: `s${n}` });
+  const children = [
+    child({ events: [d(11)] }),
+    child({ ref: ref(12), events: [d(12)] }),
+    child({ ref: ref(13), events: [d(13), { type: 'verdict_pass', ref: ref(13), at: T('11:30'), legacy: true }], pr: pr({ draft: false, ready_at: T('11:40') }) }),
+  ];
+  const note = { from: ref(11), kind: 'pitfall', broadcast: true, at: T('11:50'), id: 900 };
+  const out = reconcile(facts(children, { notes: [note, { ...note, id: 901, broadcast: false }] }));
+  assert.deepEqual(out.due.map((x) => [x.ref, x.action]), [[ref(12), 'wake_owner']]);
+  assert.match(out.due[0].reason, /note\.mjs list/);
+});
+
+test('运行报告：各段用时、审查轮数、判通过后新增提交；没有数据的格子写「无记录」不写 0', () => {
+  const c = child({
+    events: [ev('dispatch', T('00:00'), { session: 's11' }), ev('verdict_pass', T('01:30')), ev('prereview', T('01:20'), { note: '2 轮，修了 3 条' })],
+    pr: pr({ draft: false, merged: true, merged_at: T('09:00'), ready_at: T('02:00'), first_label_at: T('06:00'), reviews: [{ at: T('03:00') }, { at: T('05:00') }], commits: [{ sha: H1, at: T('01:00') }, { sha: H2, at: T('04:00') }] }),
+  });
+  const { rows, markdown } = toReport(facts([c, child({ ref: ref(12) })]));
+  assert.deepEqual({ dev: rows[0].dev_h, ready: rows[0].to_ready_h, review: rows[0].review_h, merge: rows[0].merge_h }, { dev: 1.5, ready: 0.5, review: 4, merge: 3 });
+  assert.equal(rows[0].review_rounds, 2);
+  assert.equal(rows[0].commits_after_pass, 1);
+  assert.equal(rows[0].prereview_rounds, 2);
+  const emptyRow = markdown.split('\n').find((l) => l.startsWith(`| ${ref(12)} `));
+  assert.equal((emptyRow.match(/无记录/g) ?? []).length, 9);
+  assert.match(markdown, /从第一次派发到最后一次合入：9 小时/);
+});
+
+// 现读模式：只读 GitHub
+
+function liveFixture() {
+  const issue = (n, extra = {}) => ({ number: n, title: `t${n}`, body: 'b', state: 'open', state_reason: null, created_at: T('00:00'), closed_at: null, repository_url: `https://api.github.com/repos/${R}`, ...extra });
+  const mark = (payload) => `x\n\n<!-- approve-exec:event v1 ${JSON.stringify(payload)} -->`;
+  return {
+    [`api repos/${R}/issues/10`]: issue(10, { title: '[总] x' }),
+    [`api repos/${R}/issues/10/sub_issues?per_page=100`]: [issue(11)],
+    'api user': { login: 'lead-account' },
+    [`api repos/${R}/issues/10/comments?per_page=100&page=1`]: [],
+    [`api repos/${R}/issues/11/comments?per_page=100&page=1`]: [
+      { id: 1, user: { login: 'lead-account' }, created_at: T('00:10'), body: mark({ type: 'dispatch', ref: ref(11), session: 's11', at: T('00:10'), id: 'd' }) },
+      { id: 2, user: { login: 'lead-account' }, created_at: T('01:00'), body: mark({ type: 'verdict_pass', ref: ref(11), pr: 5, head: H1, at: T('01:00'), id: 'v' }) },
+    ],
+    [`api repos/${R}/issues/11/timeline?per_page=100&page=1`]: [{ event: 'cross-referenced', created_at: T('00:20'), source: { issue: { number: 5, pull_request: {}, repository_url: `https://api.github.com/repos/${R}` } } }],
+    [`api repos/${R}/pulls/5`]: { number: 5, title: 'pr', state: 'open', draft: true, body: `任务 issue：${ref(11)}`, base: { ref: 'main' }, head: { sha: H1 }, created_at: T('00:20'), closed_at: null, merged_at: null },
+    [`api repos/${R}/issues/5/timeline?per_page=100&page=1`]: [],
+    [`api repos/${R}/pulls/5/commits?per_page=100&page=1`]: [{ sha: H1, parents: [{}], commit: { committer: { date: T('00:30') }, message: 'feat: x' } }],
+    [`api repos/${R}/pulls/5/reviews?per_page=100&page=1`]: [],
+    [`api repos/${R}/commits/${H1}/check-runs?per_page=100`]: { check_runs: [{ status: 'completed' }] },
+  };
+}
+
+test('现读：对账器只发读请求，一次写请求都没有；判出阶段和到期动作', () => {
+  const fixture = liveFixture();
+  const calls = [];
+  const gh = (args) => {
+    calls.push(args.join(' '));
+    const key = args.join(' ');
+    if (!Object.hasOwn(fixture, key)) throw new Error(`gh 夹具缺少: ${key}`);
+    return fixture[key];
+  };
+  gh.__login = 'lead-account';
+  gh.owner = 'lead-account';
+  const f = readFacts({ gh, rootRef: ref(10), now: T('02:00') });
+  const out = reconcile(f);
+  assert.equal(out.children[0].stage, 'accepted_draft');
+  assert.deepEqual(out.due.map((d) => d.action), ['wake_owner']);
+  assert.ok(calls.length > 5);
+  assert.deepEqual(calls.filter((c) => /-X (POST|PATCH|PUT|DELETE)/.test(c)), []);
+  // 轻量现读不逐个读提交的改动文件
+  assert.equal(calls.some((c) => c === `api repos/${R}/commits/${H1}`), false);
+  // 回放路径和现读路径是同一份数据结构
+  assert.equal(toFacts(capture({ gh, rootRef: ref(10), light: true, now: T('02:00') }), T('02:00')).children[0].pr.number, 5);
+});
+
+const commentsKey = (repo, number) => `api repos/${repo}/issues/${number}/comments?per_page=100&page=1`;
+const timelineKey = (repo, number) => `api repos/${repo}/issues/${number}/timeline?per_page=100&page=1`;
+const listedIssue = (repo, number, extra = {}) => ({
+  number, repository_url: `https://api.github.com/repos/${repo}`, state: 'open', body: '', ...extra,
+});
+const charterComment = { id: 1, user: { login: 'lead-account' }, created_at: T('00:01'), body: `<!-- approve-exec:charter v1 ${JSON.stringify(CHARTER)} -->` };
+const searchKey = `api search/issues?q=${encodeURIComponent('is:issue is:open author:lead-account label:总issue')}&per_page=100`;
+const standaloneSearchKey = `api search/issues?q=${encodeURIComponent('is:issue is:open author:lead-account -label:总issue "批准执行章程" in:comments')}&per_page=100`;
+
+function searchFixture() {
+  return {
+    ...liveFixture(),
+    'api rate_limit': { resources: { core: { remaining: 500, reset: Date.parse(T('04:00')) / 1000 }, graphql: { remaining: 0 } } },
+    [searchKey]: { items: [listedIssue(R, 10)] },
+    [standaloneSearchKey]: { items: [] },
+    [commentsKey(R, 10)]: [charterComment],
+  };
+}
+
+function runSearch(fixture, now = T('02:00')) {
+  const filename = join(mkdtempSync(join(tmpdir(), 'reconcile-')), 'fixture.json');
+  writeFileSync(filename, JSON.stringify(fixture));
+  return spawnSync(process.execPath, [CLI, '--roots-from-search', '--now', now, '--gh-fixture', filename], { encoding: 'utf8' });
+}
+
+test('#88 SC3：搜索结果带搁置标签时整根跳过，去掉标签后恢复到期动作', () => {
+  const active = searchFixture();
+  const parked = {
+    ...active,
+    [searchKey]: { items: [listedIssue(R, 10, { labels: [{ name: '总issue' }, { name: '批准执行:搁置' }] })] },
+  };
+  delete parked[`api repos/${R}/issues/10/sub_issues?per_page=100`];
+  const skipped = runSearch(parked);
+  assert.equal(skipped.status, 0, skipped.stderr);
+  const skippedRound = JSON.parse(skipped.stdout);
+  assert.equal(skippedRound.parked, 1);
+  assert.deepEqual(skippedRound.runs, []);
+  assert.deepEqual(skippedRound.skipped, []);
+
+  const resumed = runSearch(active);
+  assert.equal(resumed.status, 0, resumed.stderr);
+  const resumedRound = JSON.parse(resumed.stdout);
+  assert.equal(resumedRound.parked, 0);
+  assert.deepEqual(resumedRound.runs.flatMap((run) => run.due.map((action) => action.action)), ['wake_owner']);
+});
+
+test('SC1：仓读取失败和总 issue 读失败各自跳过，其余照常输出', () => {
+  const fixture = searchFixture();
+  const denied = 'acme/aborted';
+  fixture[searchKey].items.push(listedIssue(denied, 20), listedIssue(R, 9));
+  fixture[commentsKey(denied, 20)] = [charterComment];
+  fixture[commentsKey(R, 9)] = [charterComment];
+  fixture[`api repos/${denied}/issues/20/sub_issues?per_page=100`] = [listedIssue(denied, 21)];
+  fixture[commentsKey(denied, 21)] = [];
+  fixture[timelineKey(denied, 21)] = [
+    { event: 'cross-referenced', source: { issue: listedIssue(denied, 5, { pull_request: {}, body: `任务 issue：${denied}#21` }) } },
+  ];
+  const run = runSearch(fixture);
+  assert.equal(run.status, 0, run.stderr);
+  const out = JSON.parse(run.stdout);
+  assert.deepEqual(out.runs.map((item) => item.root), [ref(10)]);
+  assert.deepEqual(out.runs[0].due.map((item) => item.action), ['wake_owner']);
+  assert.deepEqual(out.skipped.map((item) => item.root).sort(), [ref(9), `${denied}#20`].sort());
+  const reasons = Object.fromEntries(out.skipped.map((item) => [item.root, item.reason]));
+  assert.match(reasons[`${denied}#20`], /gh 夹具缺少: api repos\/acme\/aborted\/pulls\?state=open/);
+  assert.match(reasons[ref(9)], /gh 夹具缺少: api repos\/acme\/app\/issues\/9\/sub_issues/);
+});
+
+test('SC3：core 低于阈值时只读一次 rate_limit，哪怕 GraphQL 额度充足', () => {
+  const fixture = {
+    'api rate_limit': { resources: { core: { remaining: 499, reset: Date.parse(T('04:00')) / 1000 }, graphql: { remaining: 5000 } } },
+  };
+  const run = runSearch(fixture);
+  assert.equal(run.status, 0, run.stderr);
+  const out = JSON.parse(run.stdout);
+  assert.deepEqual(out.calls, { total: 1, by_repo: {}, other: 1 });
+  assert.deepEqual(out.runs, []);
+  assert.deepEqual(out.rate_limit, { remaining: 499, threshold: 500, reset_at: '2026-11-14T04:00:00.000Z' });
+});
+
+test('SC3：HTTP 响应头显示共享 core 已到预留线时停止后续读取', { skip: process.platform === 'win32' }, () => {
+  const temp = mkdtempSync(join(tmpdir(), 'reconcile-core-'));
+  const script = `#!/bin/sh
+set -eu
+test "$1" = api
+test "$3" = --include
+case "$2" in
+  rate_limit) remaining=500; resource=core; body='{"resources":{"core":{"remaining":500,"reset":1796304032}}}' ;;
+  search/issues*user%3APraiseZhu*) test "$GH_TOKEN" = fixture-token; remaining=27; resource=search; body='{"items":[{"repository_url":"https://api.github.com/repos/PraiseZhu/app","number":10}]}' ;;
+  search/issues*org%3Axindong*) test "$GH_TOKEN" = fixture-token; remaining=27; resource=search; body='{"items":[]}' ;;
+  repos/PraiseZhu/app/issues/10/comments*) remaining=200; resource=core; body='${JSON.stringify([charterComment])}' ;;
+  *) exit 23 ;;
+esac
+printf 'HTTP/2.0 200 OK\\r\\nx-ratelimit-resource: %s\\r\\nX-Ratelimit-Remaining: %s\\r\\n\\r\\n%s\\n' "$resource" "$remaining" "$body"
+`;
+  writeFileSync(join(temp, 'gh'), script, { mode: 0o700 });
+  writeFileSync(join(temp, 'agent-secret'), '#!/bin/sh\ncat >/dev/null\nprintf \'%s\\n\' \'{"token":"fixture-token","expiresAt":4102444800000}\'\n', { mode: 0o700 });
+  const sc3LvPath = join(temp, 'local-values.json');
+  writeFileSync(sc3LvPath, JSON.stringify({ secret_names: { github_app_prefix_praisebuild: 'TEST_BUILD' } }));
+  const run = spawnSync(process.execPath, [CLI, '--roots-from-search', '--now', T('02:00')], {
+    encoding: 'utf8', env: { ...process.env, AI_WORKSPACE_LOCAL_VALUES: sc3LvPath, APPROVE_EXEC_OWNER: 'lead-account', APPROVE_EXEC_STATE_DIR: join(temp, 'state'), TEST_BUILD_APP_ID: '', TEST_BUILD_APP_KEY: '', PATH: `${temp}:${process.env.PATH}` },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const out = JSON.parse(run.stdout);
+  assert.deepEqual(out.runs, []);
+  assert.deepEqual(out.calls, { total: 7, by_repo: { 'PraiseZhu/app': 1 }, other: 6 });
+  assert.deepEqual(out.skipped.map((item) => item.root), ['PraiseZhu/app#10']);
+  assert.match(out.skipped[0].reason, /200 次/);
+});
+
+test('#84 SC4：两个安装分别搜索，额度不足只跳过该安装', { skip: process.platform === 'win32' }, () => {
+  const temp = mkdtempSync(join(tmpdir(), 'reconcile-installations-'));
+  const owners = ['PraiseZhu', 'xindong'];
+  const repos = ['PraiseZhu/app', 'xindong/mivo-canvas-plugin'];
+  const scopes = ['user:PraiseZhu', 'org:xindong'];
+  const permissionsKey = JSON.stringify(Object.fromEntries(Object.entries(DEFAULT_PERMISSIONS).sort()));
+  const fixtures = Object.fromEntries(owners.map((owner, index) => {
+    const repo = repos[index];
+    const cache = `token-${owner.toLowerCase()}-${Buffer.from(permissionsKey).toString('base64url')}.json`;
+    writeFileSync(join(temp, cache), JSON.stringify({ owner, permissionsKey, token: owner, expiresAt: Date.now() + 3_600_000 }), { mode: 0o600 });
+    const query = encodeURIComponent(`is:issue is:open author:lead-account label:总issue ${scopes[index]}`);
+    const standaloneQuery = encodeURIComponent(`is:issue is:open author:lead-account -label:总issue "批准执行章程" in:comments ${scopes[index]}`);
+    return [owner, {
+      [`search/issues?q=${query}&per_page=100`]: { items: [listedIssue(repo, 10)] },
+      [`search/issues?q=${standaloneQuery}&per_page=100`]: { items: [] },
+      [commentsKey(repo, 10).slice(4)]: [charterComment],
+      [`repos/${repo}/issues/10/sub_issues?per_page=100`]: [listedIssue(repo, 11)],
+      [commentsKey(repo, 11).slice(4)]: [],
+      [timelineKey(repo, 11).slice(4)]: [],
+    }];
+  }));
+  writeFileSync(join(temp, 'gh'), '#!/bin/sh\nexec node "$FAKE_GH" "$@"\n', { mode: 0o700 });
+  const fakeGh = join(temp, 'fake-gh.mjs');
+  writeFileSync(fakeGh, [
+    `const fixtures = ${JSON.stringify(fixtures)};`,
+    'const owner = process.env.GH_TOKEN;',
+    'const [, , command, endpoint, flag] = process.argv;',
+    'if (command !== "api" || flag !== "--include" || !fixtures[owner]) process.exit(20);',
+    'if (process.env.FAIL_OWNER === owner || process.env.FAIL_OWNER === "both") {',
+    '  if (endpoint.startsWith(process.env.FAIL_ENDPOINT)) { console.error("fixture unavailable"); process.exit(22); }',
+    '}',
+    'const remaining = owner === process.env.LOW_OWNER ? 199 : 500;',
+    'const body = endpoint === "rate_limit" ? { resources: { core: { remaining, reset: 1796304032 } } } : fixtures[owner][endpoint];',
+    'if (body === undefined) process.exit(21);',
+    'process.stdout.write("HTTP/2 200 OK\\r\\nx-ratelimit-resource: core\\r\\nx-ratelimit-remaining: " + remaining + "\\r\\n\\r\\n" + JSON.stringify(body));',
+  ].join('\n'));
+  for (const lowOwner of ['', ...owners]) {
+    const run = spawnSync(process.execPath, [CLI, '--roots-from-search', '--owner', 'lead-account', '--now', T('02:00')], {
+      encoding: 'utf8',
+      env: { ...process.env, APPROVE_EXEC_STATE_DIR: temp, FAKE_GH: fakeGh, LOW_OWNER: lowOwner, PATH: `${temp}:${process.env.PATH}` },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const result = JSON.parse(run.stdout);
+    assert.deepEqual(result.runs.map((item) => item.root), repos.filter((_, index) => owners[index] !== lowOwner).map((repo) => `${repo}#10`));
+    assert.deepEqual(result.skipped.map((item) => item.owner), lowOwner ? [lowOwner] : []);
+    assert.equal(result.calls.other, lowOwner ? 4 : 6);
+  }
+  for (const endpoint of ['rate_limit', 'search/issues']) {
+    for (const failedOwner of [...owners, 'both']) {
+      const run = spawnSync(process.execPath, [CLI, '--roots-from-search', '--owner', 'lead-account', '--now', T('02:00')], {
+        encoding: 'utf8',
+        env: { ...process.env, APPROVE_EXEC_STATE_DIR: temp, FAKE_GH: fakeGh, FAIL_OWNER: failedOwner, FAIL_ENDPOINT: endpoint, PATH: `${temp}:${process.env.PATH}` },
+      });
+      if (failedOwner === 'both') {
+        assert.equal(run.status, 2, run.stderr);
+        assert.match(run.stderr, /PraiseZhu.*xindong/);
+        continue;
+      }
+      assert.equal(run.status, 0, run.stderr);
+      const result = JSON.parse(run.stdout);
+      assert.deepEqual(result.runs.map((item) => item.root), repos.filter((_, index) => owners[index] !== failedOwner).map((repo) => `${repo}#10`));
+      assert.equal(result.skipped.length, 1);
+      assert.equal(result.skipped[0].owner, failedOwner);
+      assert.match(result.skipped[0].reason, /fixture unavailable/);
+    }
+  }
+});
+
+test('SC4：同一仓的开放 PR 共用列表，已关闭 PR 不补历史，结果和逐 PR 读取一致', () => {
+  const fixture = searchFixture();
+  const root = listedIssue(R, 20);
+  const first = listedIssue(R, 11);
+  const second = listedIssue(R, 21);
+  const closedAt = T('01:20');
+  const closed = listedIssue(R, 12, { state: 'closed', closed_at: closedAt });
+  const reference = (pr) => ({ event: 'cross-referenced', source: { issue: pr } });
+  const openPr = fixture[`api repos/${R}/pulls/5`];
+  const otherPr = { ...openPr, number: 7, body: `任务 issue：${ref(21)}`, draft: false };
+  const closedPr = { ...openPr, number: 6, body: `任务 issue：${ref(12)}`, state: 'closed', closed_at: closedAt, merged_at: closedAt };
+  fixture[searchKey].items.push(root, listedIssue(R, 99));
+  fixture[commentsKey(R, 99)] = [];
+  fixture[`api repos/${R}/issues/20`] = root;
+  fixture[`api repos/${R}/issues/10/sub_issues?per_page=100`] = [first, closed];
+  fixture[`api repos/${R}/issues/20/sub_issues?per_page=100`] = [second];
+  fixture[commentsKey(R, 20)] = [charterComment];
+  fixture[commentsKey(R, 21)] = [];
+  fixture[commentsKey(R, 12)] = [];
+  fixture[timelineKey(R, 11)] = [reference(listedIssue(R, 5, { pull_request: {}, body: openPr.body }))];
+  fixture[timelineKey(R, 21)] = [reference(listedIssue(R, 7, { pull_request: {}, body: otherPr.body }))];
+  fixture[timelineKey(R, 12)] = [reference(listedIssue(R, 6, { ...closedPr, pull_request: { merged_at: closedAt } }))];
+  fixture[`api repos/${R}/pulls?state=open&per_page=100&page=1`] = [openPr, otherPr];
+  for (const pr of [closedPr, otherPr]) {
+    fixture[`api repos/${R}/pulls/${pr.number}`] = pr;
+    fixture[timelineKey(R, pr.number)] = [];
+    fixture[`api repos/${R}/pulls/${pr.number}/commits?per_page=100&page=1`] = [];
+    fixture[`api repos/${R}/pulls/${pr.number}/reviews?per_page=100&page=1`] = [];
+  }
+  let baselineCalls = 5;
+  const gh = (args) => {
+    baselineCalls++;
+    assert.ok(Object.hasOwn(fixture, args.join(' ')), args.join(' '));
+    return fixture[args.join(' ')];
+  };
+  gh.__login = 'lead-account';
+  gh.owner = 'lead-account';
+  const baseline = [10, 20].map((number) => {
+    const facts = readFacts({ gh, rootRef: ref(number), now: T('02:00') });
+    return {
+      ...reconcile(facts),
+      mode: facts.charter.mode ?? 'lead',
+      lead_session: facts.charter.lead_session,
+      acceptor_session: facts.charter.acceptor_session ?? null,
+    };
+  });
+  const run = runSearch(fixture);
+  assert.equal(run.status, 0, run.stderr);
+  const out = JSON.parse(run.stdout);
+  assert.deepEqual(out.skipped, []);
+  assert.deepEqual(out.runs, baseline);
+  assert.deepEqual([baselineCalls, out.calls.total], [31, 22]);
+});
+
+test('发过「卡住」之后又有新提交、再停滞：照常探活（单审 P2）', () => {
+  const c = child({ events: [ev('dispatch', T('00:00'), { session: 's11' }), ev('blocked', T('01:00'))], pr: pr({ commits: [{ sha: H1, at: T('02:00') }] }) });
+  assert.deepEqual(dueOf(facts([c], { at: T('10:00') })), ['wake_owner@11']);
+});
+
+test('唯一的 PR 关掉没合、标签还留着：不当成审查放行，不产生合并类动作（单审 P2）', () => {
+  const data = {
+    login: 'u', root: { ref: ref(10), comments: [] },
+    children: [{ ref: ref(11), closed_at: null, comments: [
+      { id: 1, user: 'u', created_at: T('00:00'), body: `批准执行派发：2026-11-14 ${ref(11)} → 会话 s11（t）` },
+      { id: 2, user: 'u', created_at: T('01:00'), body: `批准执行通过 ${ref(11)} PR #5（head ${H1}）` },
+    ] }],
+    prs: [{ number: 5, task_ref: ref(11), base: 'main', draft: false, created_at: T('00:10'), closed_at: T('03:00'), merged_at: null,
+      events: [{ event: 'ready_for_review', at: T('01:10') }, { event: 'labeled', at: T('02:00'), label: 'review:merge-ready' }], commits: [{ sha: H1, at: T('00:30') }], reviews: [] }],
+  };
+  const out = reconcile(toFacts(data, T('12:00'), { charter: CHARTER }));
+  assert.equal(out.children[0].pr, null);
+  assert.notEqual(out.children[0].stage, 'merge_ready');
+  assert.equal(out.due.some((d) => d.action === 'request_merge'), false);
+});
+
+test('#112 运行报告使用最新一次派发的实际类型模型，旧事件未记录不倒推', () => {
+  const events = [ev('dispatch', T('00:00'), { session: 'failed', route: { agent: 'claude-code', kind: '混合', model: 'old-model', route_index: 0 } }), ev('withdraw', T('00:01')), ev('dispatch', T('00:02'), { session: 'fallback', route: { agent: 'codex', kind: '逻辑', model: 'gpt-6.1-sol', route_index: 1 } })];
+  const { rows, markdown } = toReport(facts([child({ events }), child({ ref: ref(12), events: [ev('dispatch', T('00:00'))] })]));
+  assert.equal(rows[0].kind, '逻辑'); assert.equal(rows[0].model, 'gpt-6.1-sol');
+  assert.equal(rows[1].model, '未记录'); assert.equal(rows[1].kind, '未记录');
+  assert.match(markdown, /类型 \| 模型/); assert.match(markdown, /逻辑 \| gpt-6.1-sol/);
+  const latestOld = toReport(facts([child({ events: [...events, ev('dispatch', T('00:03'))] })]));
+  assert.equal(latestOld.rows[0].model, '未记录');
+});
+
+test('现读：当前 head 的 CI 和两类依赖共同决定是否叫醒 lead 交合并请求', () => {
+  const repo = 'PraiseZhu/app';
+  const item = `${repo}#11`;
+  const fixture = JSON.parse(JSON.stringify(liveFixture()).replaceAll(R, repo));
+  fixture[commentsKey(repo, 10)] = [charterComment];
+  fixture[`api repos/${repo}/issues/11`] = { body: '## 依赖\n\n等 #12 合入 main' };
+  const live = fixture[`api repos/${repo}/pulls/5`];
+  live.draft = false;
+  live.body = `任务 issue：${item}\n合并顺序：等 #8 合入后`;
+  const upstream = { merged_at: null };
+  fixture[`api repos/${repo.toLowerCase()}/pulls/8`] = { merged_at: null };
+  fixture[timelineKey(repo, 12)] = [{ event: 'cross-referenced', source: { issue: {
+    repository_url: `https://api.github.com/repos/${repo}`, body: `任务 issue：${repo}#12`, pull_request: upstream,
+  } } }];
+  const check = { status: 'completed', conclusion: 'success' };
+  fixture[`api repos/${repo}/commits/${H1}/check-runs?per_page=100`] = { total_count: 1, check_runs: [check] };
+  const status = { total_count: 0, state: 'pending' };
+  fixture[`api repos/${repo}/commits/${H1}/status`] = status;
+  const gh = (args) => {
+    assert.ok(Object.hasOwn(fixture, args.join(' ')), args.join(' '));
+    return fixture[args.join(' ')];
+  };
+  gh.__login = 'lead-account';
+  const due = () => reconcile(readFacts({ gh, rootRef: `${repo}#10`, now: T('02:00') })).due;
+  assert.deepEqual(due(), []);
+  upstream.merged_at = T('01:15');
+  assert.deepEqual(due(), [], '只合入硬依赖，PR 依赖仍阻塞');
+  fixture[`api repos/${repo.toLowerCase()}/pulls/8`].merged_at = T('01:30');
+  check.conclusion = 'failure';
+  assert.deepEqual(due(), [], 'CI 失败');
+  check.conclusion = 'success';
+  status.total_count = 1;
+  assert.deepEqual(due(), [], '旧式 commit status 仍在等待');
+  status.state = 'success';
+  assert.deepEqual(due().map((d) => d.action), ['request_merge']);
+
+  const localReview = { name: 'local-review', app: { id: 5356740 }, head_sha: H1, external_id: 'tier=full', status: 'queued', conclusion: null };
+  const runs = fixture[`api repos/${repo}/commits/${H1}/check-runs?per_page=100`];
+  const setRuns = (...entries) => Object.assign(runs, { total_count: entries.length, check_runs: entries });
+  status.total_count = 0;
+  setRuns(check, localReview);
+  assert.deepEqual(due().map((d) => d.action), ['request_merge'], 'CI 绿，lead 接手待写回的 full 审查');
+  setRuns(check, { ...localReview, external_id: 'tier=single' });
+  assert.deepEqual(due().map((d) => d.action), ['request_merge'], 'single 审查同样由 lead 接手');
+  for (const [waitingCheck, reason] of [
+    [{ ...localReview, app: { id: 123 } }, '其他 App 的同名检查'],
+    [{ ...localReview, head_sha: H2 }, '另一 head 的同名检查'],
+    [{ ...localReview, external_id: 'tier=none' }, '免审档仍排队'],
+    [{ ...localReview, external_id: 'tier=none', status: 'completed', conclusion: 'neutral' }, '免审档没有成功'],
+    [{ ...localReview, external_id: 'tier=single', status: 'completed', conclusion: 'neutral' }, '单审档没有成功'],
+    [{ ...localReview, status: 'completed', conclusion: 'skipped' }, '全量审查被跳过'],
+    [{ ...localReview, external_id: 'tier=unknown', status: 'completed', conclusion: 'success' }, '未知档位即使成功也不放行'],
+    [{ ...localReview, external_id: 'tier=unknown', status: 'completed', conclusion: 'neutral' }, '未知档位未成功'],
+    [{ ...localReview, status: 'completed', conclusion: 'failure' }, '本地审查已失败'],
+  ]) {
+    setRuns(check, waitingCheck);
+    assert.deepEqual(due(), [], reason);
+  }
+  for (const tier of ['none', 'single', 'full']) {
+    setRuns(check, { ...localReview, external_id: 'tier=' + tier, status: 'completed', conclusion: 'success' });
+    assert.deepEqual(due().map((d) => d.action), ['request_merge'], tier + ' 档审核成功');
+  }
+  setRuns({ ...check, status: 'in_progress', conclusion: null }, localReview);
+  assert.deepEqual(due(), [], '还有 CI 在跑');
+  setRuns(localReview);
+  assert.deepEqual(due(), [], '没有可核实的 CI');
+  status.total_count = 1;
+  assert.deepEqual(due().map((d) => d.action), ['request_merge'], '只用 commit status 报告 CI 的仓库');
+
+  live.head.sha = H2;
+  fixture[`api repos/${repo}/commits/${H2}/check-runs?per_page=100`] = { total_count: 0, check_runs: [] };
+  fixture[`api repos/${repo}/commits/${H2}/status`] = { total_count: 0, state: 'pending' };
+  assert.deepEqual(due().map((d) => d.action), ['wake_lead']);
+  assert.match(due()[0].reason, /重新判/);
+});
+
+test('对账：head 更新的复核提醒按 head 去重，与章程阻断提醒互不影响', () => {
+  const c = child({ ref: 'PraiseZhu/app#11', events: [ev('verdict_pass', T('01:00'))],
+    pr: pr({ draft: false, ready_at: T('01:05'), checks_green: true }) });
+  const charter = toCharter({ ...CHARTER, merge: { auto_request: false, bases: ['main'] } });
+  const reminder = () => {
+    const [action] = reconcile(facts([c], { charter })).due;
+    assert.equal(action.action, 'wake_lead');
+    return action;
+  };
+  const noAuth = reminder();
+  assert.match(noAuth.reason, /章程没有授权/);
+  c.pr.head = H2;
+  c.pr.checks_green = false;
+  const first = reminder();
+  assert.match(first.reason, /重新判/);
+  assert.notEqual(first.key, noAuth.key);
+  assert.equal(reminder().key, first.key, '同一 head 的复核只提醒一次');
+  c.pr.head = '3'.repeat(40);
+  assert.notEqual(reminder().key, first.key, '再推新提交后可以重新提醒');
+});
+
+test('对账：自合子 PR 的 CI 全绿后才提醒章程缺项', () => {
+  const disabled = toCharter({ ...CHARTER, merge: { auto_request: false, bases: ['main'] } });
+  const cases = [
+    [null, 'main', /没有运行章程/],
+    [disabled, 'main', /章程没有授权/],
+    [CHARTER, 'release/s1', /merge\.bases 不含目标分支/],
+  ];
+  for (const [charter, base, reason] of cases) {
+    const c = child({ ref: 'PraiseZhu/app#11', events: [ev('verdict_pass', T('01:00'))],
+      pr: pr({ base, draft: false, ready_at: T('01:05') }) });
+    const due = () => reconcile(facts([c], { charter })).due;
+    assert.deepEqual(due(), [], 'CI 状态未知');
+    c.pr.checks_green = false;
+    assert.deepEqual(due(), [], 'CI 未全绿');
+    c.pr.checks_green = true;
+    const [action] = due();
+    assert.equal(action.action, 'wake_lead');
+    assert.match(action.reason, reason);
+  }
+});
+
+test('对账：Mivo 和 xindong 非 Mivo 的依赖没合入时不叫醒 lead', () => {
+  for (const [repo, expected] of [['xindong/mivo-canvas-plugin', 'request_merge@11'], ['xindong/other', 'request_merge@11']]) {
+    const c = child({ ref: `${repo}#11`, events: [ev('verdict_pass', T('01:00'))],
+      pr: pr({ draft: false, label_at: T('11:00'), checks_green: true, merge_blockers: ['PR #8'] }) });
+    assert.deepEqual(dueOf(facts([c], { charter: CHARTER })), []);
+    c.pr.merge_blockers = [];
+    assert.deepEqual(dueOf(facts([c], { charter: CHARTER })), [expected]);
+  }
+});
+
+test('#118 Mivo PR 已交合并请求或带 review:merge-ready 自动进队列超 30 分钟仍未合入，叫醒 lead 并按起始时间去重', () => {
+  assert.equal(DEADLINES.merge_queued.minutes, 30);
+  const M = 'xindong/mivo-canvas-plugin';
+  const mRef = `${M}#3145`;
+  const pass = ev('verdict_pass', T('08:16'), { ref: mRef, pr: 3147, head: H1 });
+
+  // 1) 仅带 review:merge-ready + auto_queued（类似 PR #3146 自动接单）：30 分钟内不敲，超 30 分钟叫醒 lead
+  const autoPr = (over = {}) => child({
+    ref: mRef,
+    events: [ev('dispatch', T('07:46'), { ref: mRef, session: 's1' }), pass],
+    pr: pr({ number: 3147, draft: false, ready_at: T('08:16'), label_at: T('08:27'), auto_queued: true, ...over }),
+  });
+  assert.deepEqual(reconcile(facts([autoPr()], { at: T('08:57'), charter: CHARTER })).due, [], '恰好 30 分钟不敲');
+  const autoDue = reconcile(facts([autoPr()], { at: T('08:58'), charter: CHARTER })).due;
+  assert.equal(autoDue.length, 1);
+  assert.equal(autoDue[0].action, 'wake_lead');
+  assert.equal(autoDue[0].target, 'lead');
+  assert.equal(autoDue[0].key, `${mRef}|wake_lead|merge_queued:${T('08:27')}`);
+  assert.match(autoDue[0].reason, /进入合并伙伴队列 31 分钟仍未合入.*查合并伙伴队列与车道状态/);
+  // 后续轮次 key 保持不变，供 reconcile-tick.py「已敲过门」缓存去重，不每轮重复敲
+  const autoLater = reconcile(facts([autoPr()], { at: T('09:20'), charter: CHARTER })).due;
+  assert.equal(autoLater[0].key, autoDue[0].key);
+  // 无章程时自动接单超时同样叫醒 lead
+  assert.equal(reconcile(facts([autoPr()], { at: T('08:58'), charter: null })).due[0].key, autoDue[0].key);
+
+  // 2) 已交合并请求（merge_requested）且同时自动接单（类似 PR #3147：08:27 进队、08:42 交请求）：从较早时间起算
+  const both = autoPr();
+  both.events.push(ev('merge_requested', T('08:42'), { ref: mRef, pr: 3147, head: H1 }));
+  const bothDue = reconcile(facts([both], { at: T('08:58'), charter: CHARTER })).due;
+  assert.equal(bothDue.length, 1);
+  assert.equal(bothDue[0].action, 'wake_lead');
+  assert.equal(bothDue[0].key, `${mRef}|wake_lead|merge_queued:${T('08:27')}`);
+  assert.match(bothDue[0].reason, /已交合并请求并进入合并伙伴队列 31 分钟仍未合入/);
+
+  // 3) 仅已交合并请求（无 auto_queued）：未满 30 分钟不敲、也不重发 request_merge；超 30 分钟叫醒 lead
+  const reqOnly = child({
+    ref: mRef,
+    events: [pass, ev('merge_requested', T('08:42'), { ref: mRef, pr: 3147, head: H1 })],
+    pr: pr({ number: 3147, draft: false, ready_at: T('08:16'), label_at: T('08:27') }),
+  });
+  assert.deepEqual(reconcile(facts([reqOnly], { at: T('09:12'), charter: CHARTER })).due, [], '交合并请求恰好 30 分钟不敲');
+  const reqDue = reconcile(facts([reqOnly], { at: T('09:13'), charter: CHARTER })).due;
+  assert.equal(reqDue.length, 1);
+  assert.equal(reqDue[0].action, 'wake_lead');
+  assert.equal(reqDue[0].key, `${mRef}|wake_lead|merge_queued:${T('08:42')}`);
+  assert.match(reqDue[0].reason, /已交合并请求 31 分钟仍未合入/);
+
+  // 4) 已交合并请求后标签被摘（如冲突态回到 in_review，head 未变且仍 OPEN）：超 30 分钟仍叫醒 lead
+  const unlabeled = child({
+    ref: mRef,
+    events: [pass, ev('merge_requested', T('08:42'), { ref: mRef, pr: 3147, head: H1 })],
+    pr: pr({ number: 3147, draft: false, ready_at: T('08:16'), label_at: null }),
+  });
+  assert.equal(reconcile(facts([unlabeled], { at: T('09:13'), charter: CHARTER })).due[0].key, `${mRef}|wake_lead|merge_queued:${T('08:42')}`);
+
+  // 5) 边界不误报：有依赖、已合入、已关闭、head 变更、非 Mivo 仓
+  assert.deepEqual(reconcile(facts([autoPr({ merge_blockers: ['PR #3100'] })], { at: T('09:30'), charter: CHARTER })).due, []);
+  assert.deepEqual(reconcile(facts([autoPr({ merged: true, merged_at: T('08:50') })], { at: T('09:30'), charter: CHARTER })).due, []);
+  assert.deepEqual(reconcile(facts([autoPr({ closed_unmerged: true })], { at: T('09:30'), charter: CHARTER })).due, []);
+  assert.deepEqual(reconcile(facts([{ ...autoPr(), closed: true, closed_at: T('08:50') }], { at: T('09:30'), charter: CHARTER })).due.filter((d) => d.ref === mRef), []);
+  const movedHead = child({
+    ref: mRef,
+    events: [pass, ev('merge_requested', T('08:42'), { ref: mRef, pr: 3147, head: H1 })],
+    pr: pr({ number: 3147, draft: false, ready_at: T('08:16'), label_at: null, head: H2 }),
+  });
+  assert.deepEqual(reconcile(facts([movedHead], { at: T('09:30'), charter: CHARTER })).due.map((d) => d.action), ['recheck']);
+  const nonMivo = child({
+    ref: 'PraiseZhu/app#11',
+    events: [ev('verdict_pass', T('08:16'), { ref: 'PraiseZhu/app#11', pr: 5, head: H1 }), ev('merge_requested', T('08:42'), { ref: 'PraiseZhu/app#11', pr: 5, head: H1 })],
+    pr: pr({ draft: false, ready_at: T('08:16'), checks_green: true }),
+  });
+  assert.deepEqual(reconcile(facts([nonMivo], { at: T('09:30'), charter: CHARTER })).due.map((d) => d.action), ['request_merge']);
+});
+
+test('#118 现读路径：Mivo PR 带 review:merge-ready 与合法「合并顺序」自动识别为 auto_queued 并超 30 分钟叫醒 lead', async (t) => {
+  const M = 'xindong/mivo-canvas-plugin';
+  assert.equal(hasValidMergeOrder('任务 issue：x#1\n合并顺序：无\n', M, 5), true);
+  assert.equal(hasValidMergeOrder('合并顺序：#4\n', M, 5), true);
+  assert.equal(hasValidMergeOrder('合并顺序：#5\n', M, 5), false, '依赖自己无效');
+  assert.equal(hasValidMergeOrder('<!-- 合并顺序：无 -->\n', M, 5), false, '注释里的不算');
+  assert.equal(isMivoAutoQueued({ repo: M, number: 5, base: 'main', body: '合并顺序：无', author: 'PraiseZhu' }), true);
+  assert.equal(isMivoAutoQueued({ repo: M, number: 5, base: 'integration/s1', body: '', author: 'praise-qa[bot]' }), true);
+  assert.equal(isMivoAutoQueued({ repo: M, number: 5, base: 'release/1.0', body: '合并顺序：无', author: 'PraiseZhu' }), false);
+  assert.equal(isMivoAutoQueued({ repo: M, number: 5, base: 'main', body: '合并顺序：无', author: 'outsider' }), false);
+  assert.equal(isMivoAutoQueued({ repo: 'PraiseZhu/app', number: 5, base: 'main', body: '合并顺序：无', author: 'PraiseZhu' }), false);
+
+  const issue = (n, extra = {}) => ({ number: n, title: `t${n}`, body: '## 依赖\n无', state: 'open', state_reason: null, created_at: T('00:00'), closed_at: null, repository_url: `https://api.github.com/repos/${M}`, ...extra });
+  const mark = (payload) => `x\n\n<!-- approve-exec:event v1 ${JSON.stringify(payload)} -->`;
+  const fixture = {
+    [`api repos/${M}/issues/10`]: issue(10, { title: '[总] mivo' }),
+    [`api repos/${M}/issues/10/sub_issues?per_page=100`]: [issue(11)],
+    'api user': { login: 'PraiseZhu' },
+    [`api repos/${M}/issues/10/comments?per_page=100&page=1`]: [
+      { id: 1, user: { login: 'PraiseZhu' }, created_at: T('00:01'), body: `<!-- approve-exec:charter v1 ${JSON.stringify(CHARTER)} -->` },
+    ],
+    [`api repos/${M}/issues/11/comments?per_page=100&page=1`]: [
+      { id: 2, user: { login: 'PraiseZhu' }, created_at: T('00:10'), body: mark({ type: 'dispatch', ref: `${M}#11`, session: 's11', at: T('00:10'), id: 'd' }) },
+      { id: 3, user: { login: 'PraiseZhu' }, created_at: T('01:00'), body: mark({ type: 'verdict_pass', ref: `${M}#11`, pr: 5, head: H1, at: T('01:00'), id: 'v' }) },
+    ],
+    [`api repos/${M}/issues/11/timeline?per_page=100&page=1`]: [{ event: 'cross-referenced', created_at: T('00:20'), source: { issue: { number: 5, pull_request: {}, repository_url: `https://api.github.com/repos/${M}` } } }],
+    [`api repos/${M}/pulls/5`]: { number: 5, title: 'pr', state: 'open', draft: false, user: { login: 'PraiseZhu' }, body: `任务 issue：${M}#11\n合并顺序：无`, base: { ref: 'main' }, head: { sha: H1 }, created_at: T('00:20'), closed_at: null, merged_at: null },
+    [`api repos/${M}/issues/5/timeline?per_page=100&page=1`]: [
+      { event: 'ready_for_review', created_at: T('01:05') },
+      { event: 'labeled', created_at: T('01:10'), label: { name: 'review:merge-ready' } },
+    ],
+    [`api repos/${M}/pulls/5/commits?per_page=100&page=1`]: [{ sha: H1, parents: [{}], commit: { committer: { date: T('00:30') }, message: 'feat: x' } }],
+    [`api repos/${M}/pulls/5/reviews?per_page=100&page=1`]: [],
+    [`api repos/${M}/commits/${H1}/check-runs?per_page=100`]: { check_runs: [{ status: 'completed' }] },
+    [`api repos/${M}/issues/11`]: issue(11),
+  };
+  const gh = (args) => {
+    const key = args.join(' ');
+    if (!Object.hasOwn(fixture, key)) throw new Error(`gh 夹具缺少: ${key}`);
+    return fixture[key];
+  };
+  gh.__login = 'PraiseZhu';
+  gh.owner = 'xindong';
+  const liveFacts = readFacts({ gh, rootRef: `${M}#10`, now: T('01:45') });
+  assert.equal(liveFacts.children[0].pr.auto_queued, true);
+  const due = reconcile(liveFacts).due;
+  assert.equal(due.length, 1);
+  assert.equal(due[0].action, 'wake_lead');
+  assert.equal(due[0].key, `${M}#11|wake_lead|merge_queued:${T('01:10')}`);
+
+
+  const newRepo = 'xindong/cindy-mivo-plugin';
+  const label = 'mivo-review:merge-ready';
+  const modern = JSON.parse(JSON.stringify(fixture).replaceAll(M, newRepo).replaceAll('review:merge-ready', label));
+  const charterComment = modern[`api repos/${newRepo}/issues/10/comments?per_page=100&page=1`][0];
+  const buildCharter = { ...CHARTER, acceptor_session: `${'b'.repeat(64)}::build-1`, merge: { auto_request: true, bases: ['main', 'integration/*'] } };
+  charterComment.body = `<!-- approve-exec:charter v1 ${JSON.stringify(buildCharter)} -->`;
+  const pull = modern[`api repos/${newRepo}/pulls/5`];
+  pull.labels = [{ name: label }];
+  pull.head.ref = 'feature';
+  const labeled = { event: 'labeled', label: { name: label }, actor: { login: 'praisebuild[bot]' }, created_at: T('01:10') };
+  const activity = { after: H1, timestamp: T('00:30') };
+  const eventsKey = `api repos/${newRepo}/issues/5/events?per_page=100&page=1`;
+  const activityKey = `api repos/${newRepo}/activity?ref=refs%2Fheads%2Ffeature&per_page=100`;
+  modern[eventsKey] = [labeled];
+  modern[activityKey] = [activity];
+  const modernGh = Object.assign((args) => {
+    const key = args.join(' ');
+    assert.ok(Object.hasOwn(modern, key), key);
+    return modern[key];
+  }, { __login: 'PraiseZhu', owner: 'xindong' });
+  const prevAuthors = process.env.MIVO_NO_ORDER_AUTHORS;
+  process.env.MIVO_NO_ORDER_AUTHORS = 'maintainer-c';
+  try {
+  for (const [author, base, autoQueued] of [
+    ['PraiseZhu', 'main', true],
+    ['praise-qa[bot]', 'main', false],
+    ['maintainer-c', 'main', false],
+    ['PraiseZhu', 'integration/s1', false],
+  ]) {
+    pull.user.login = author;
+    pull.base.ref = base;
+    const current = readFacts({ gh: modernGh, rootRef: `${newRepo}#10`, now: T('01:45') });
+    assert.equal(current.children[0].pr.auto_queued, autoQueued, `${author} ${base}`);
+    const [action] = reconcile(current).due;
+    assert.equal(action.action, 'wake_lead');
+    if (autoQueued) assert.match(action.key, /merge_queued:/);
+    else assert.match(action.reason, /未满足新仓自动接单条件，等用户说「合并」/);
+  }
+  } finally {
+    if (prevAuthors === undefined) delete process.env.MIVO_NO_ORDER_AUTHORS;
+    else process.env.MIVO_NO_ORDER_AUTHORS = prevAuthors;
+  }
+
+  pull.base.ref = 'main';
+  for (const [name, actor, pushedAt, reason] of [
+    ['过期挂标', 'praisebuild[bot]', T('01:11'), /挂标时间未晚于/],
+    ['非 PraiseBuild 挂标', 'github-actions[bot]', T('00:30'), /须由 praisebuild/],
+    ['读不到推送时间', 'praisebuild[bot]', null, /读不到当前 head 的推送时间/],
+  ]) {
+    await t.test(`对账现读：新仓${name}时留在 in_review 且不催 BUILD`, () => {
+      modern[eventsKey] = [{ ...labeled, actor: { login: actor } }];
+      modern[activityKey] = [{ ...activity, timestamp: pushedAt }];
+      const current = readFacts({ gh: modernGh, rootRef: `${newRepo}#10`, now: T('01:45') });
+      const result = reconcile(current);
+      assert.equal(result.children[0].stage, 'in_review');
+      assert.match(result.children[0].merge_ready_label_reason, reason);
+      assert.deepEqual(result.due, []);
+    });
+  }
+});
+
+test('#122 对账与运行报告：lead 章程下 xindong 非 Mivo 进入授权合并，Mivo 缺少顺序仍等用户', () => {
+  const buildCharter = toCharter({
+    ...CHARTER,
+    acceptor_session: `${'b'.repeat(64)}::build-1`,
+  });
+
+  // 1) xindong 非 Mivo 子 PR（无 label_at，CI 绿）：进入 merge_ready 并交给 lead 授权合并
+  const xindongRef = 'xindong/example#11';
+  const xindongChild = child({
+    ref: xindongRef,
+    events: [ev('dispatch', T('00:00'), { ref: xindongRef, session: 's-exec-1' }), ev('verdict_pass', T('01:00'), { ref: xindongRef, pr: 5, head: H1 })],
+    pr: pr({ draft: false, ready_at: T('01:05'), label_at: null, checks_green: true }),
+  });
+  const xindongDue = reconcile(facts([xindongChild], { root: 'xindong/example#10', at: T('01:20'), charter: buildCharter })).due;
+  assert.equal(xindongDue.length, 1);
+  assert.equal(xindongDue[0].action, 'request_merge');
+
+  // 1b) 非 BUILD 章程下同 PR 保持原「等用户说「合并」」行为（有 label_at 时）
+  const nonBuildDue = reconcile(facts([child({
+    ref: xindongRef,
+    events: [ev('verdict_pass', T('01:00'), { ref: xindongRef, pr: 5, head: H1 })],
+    pr: pr({ draft: false, ready_at: T('01:05'), label_at: T('01:05'), checks_green: true }),
+  })], { root: 'xindong/example#10', at: T('01:20'), charter: CHARTER })).due;
+  assert.equal(nonBuildDue.length, 1);
+  assert.equal(nonBuildDue[0].action, 'request_merge');
+
+  // 2) Mivo 子 PR（新老两代仓）带各自放行标签但未写「合并顺序」（auto_queued=false）→ 等用户授权
+  for (const mivoRepo of ['xindong/mivo-canvas-plugin', 'xindong/cindy-mivo-plugin']) {
+    const mRef = `${mivoRepo}#11`;
+    const mivoNoOrder = child({
+      ref: mRef,
+      events: [ev('dispatch', T('00:00'), { ref: mRef, session: 's-mivo-1' }), ev('verdict_pass', T('01:00'), { ref: mRef, pr: 6, head: H1 })],
+      pr: pr({ number: 6, draft: false, ready_at: T('01:05'), label_at: T('01:06'), auto_queued: false }),
+    });
+    const mivoDue = reconcile(facts([mivoNoOrder], { root: `${mivoRepo}#10`, at: T('01:20'), charter: buildCharter })).due;
+    assert.equal(mivoDue.length, 1, mivoRepo);
+    assert.equal(mivoDue[0].action, 'wake_lead', mivoRepo);
+    assert.match(mivoDue[0].reason, /等用户说「合并」/, mivoRepo);
+  }
+
+  // 3) 现读路径：BUILD 章程下 xindong 非 Mivo 子 PR（无 label）自动读 CI checks 并唤醒 lead 发给 BUILD
+  const XR = 'xindong/example';
+  const issue = (n, extra = {}) => ({ number: n, title: `t${n}`, body: '## 依赖\n无', state: 'open', state_reason: null, created_at: T('00:00'), closed_at: null, repository_url: `https://api.github.com/repos/${XR}`, ...extra });
+  const mark = (payload) => `x\n\n<!-- approve-exec:event v1 ${JSON.stringify(payload)} -->`;
+  const fixture = {
+    [`api repos/${XR}/issues/10`]: issue(10, { title: '[总] cindy' }),
+    [`api repos/${XR}/issues/10/sub_issues?per_page=100`]: [issue(11)],
+    'api user': { login: 'PraiseZhu' },
+    [`api repos/${XR}/issues/10/comments?per_page=100&page=1`]: [
+      { id: 1, user: { login: 'PraiseZhu' }, created_at: T('00:01'), body: `<!-- approve-exec:charter v1 ${JSON.stringify(buildCharter)} -->` },
+    ],
+    [`api repos/${XR}/issues/11/comments?per_page=100&page=1`]: [
+      { id: 2, user: { login: 'PraiseZhu' }, created_at: T('00:10'), body: mark({ type: 'dispatch', ref: `${XR}#11`, session: 's-exec-2', at: T('00:10'), id: 'd' }) },
+      { id: 3, user: { login: 'PraiseZhu' }, created_at: T('01:00'), body: mark({ type: 'verdict_pass', ref: `${XR}#11`, pr: 5, head: H1, at: T('01:00'), id: 'v' }) },
+    ],
+    [`api repos/${XR}/issues/11/timeline?per_page=100&page=1`]: [{ event: 'cross-referenced', created_at: T('00:20'), source: { issue: { number: 5, pull_request: {}, repository_url: `https://api.github.com/repos/${XR}` } } }],
+    [`api repos/${XR}/pulls/5`]: { number: 5, title: 'pr', state: 'open', draft: false, user: { login: 'PraiseZhu' }, body: `任务 issue：${XR}#11`, base: { ref: 'main' }, head: { sha: H1 }, created_at: T('00:20'), closed_at: null, merged_at: null },
+    [`api repos/${XR}/issues/5/timeline?per_page=100&page=1`]: [{ event: 'ready_for_review', created_at: T('01:05') }],
+    [`api repos/${XR}/pulls/5/commits?per_page=100&page=1`]: [{ sha: H1, parents: [{}], commit: { committer: { date: T('00:30') }, message: 'feat: x' } }],
+    [`api repos/${XR}/pulls/5/reviews?per_page=100&page=1`]: [],
+    [`api repos/${XR}/commits/${H1}/check-runs?per_page=100`]: { total_count: 1, check_runs: [{ status: 'completed', conclusion: 'success' }] },
+    [`api repos/${XR}/commits/${H1}/status`]: { total_count: 0, state: 'pending' },
+    [`api repos/${XR}/issues/11`]: issue(11),
+  };
+  const gh = (args) => {
+    const key = args.join(' ');
+    if (!Object.hasOwn(fixture, key)) throw new Error(`gh 夹具缺少: ${key}`);
+    return fixture[key];
+  };
+  gh.__login = 'PraiseZhu';
+  gh.owner = 'xindong';
+  const liveFacts = readFacts({ gh, rootRef: `${XR}#10`, now: T('01:20') });
+  assert.equal(liveFacts.children[0].pr.checks_green, true);
+  const liveDue = reconcile(liveFacts).due;
+  assert.equal(liveDue.length, 1);
+  assert.equal(liveDue[0].action, 'request_merge');
+
+  // 4) 运行报告包含本 run 会话 ID（lead + 执行会话）与 PR 链接
+  const report = toReport(liveFacts);
+  assert.deepEqual(report.sessions, ['lead-1', 's-exec-2']);
+  assert.deepEqual(report.prs, [`https://github.com/${XR}/pull/5`]);
+  assert.match(report.markdown, /本 run 会话 ID：lead-1、s-exec-2/);
+  assert.match(report.markdown, new RegExp(`本 run PR 链接：https://github\\.com/${XR}/pull/5`));
+
+  // 5) 排除名单仓与非 xindong 其他 owner 仓，即使带 BUILD 章程也不进 merge_ready 捷径、且仍提示「等用户说「合并」」
+  for (const blockedRepo of ['xindong/mivo-canvas', 'xindong/xdmaker', 'makecindy/cindy', 'otherorg/app']) {
+    const blockedRef = `${blockedRepo}#11`;
+    const blockedRoot = `${blockedRepo}#10`;
+    const noLabelChild = child({
+      ref: blockedRef,
+      events: [ev('dispatch', T('00:00'), { ref: blockedRef, session: 's-ex' }), ev('verdict_pass', T('01:00'), { ref: blockedRef, pr: 5, head: H1 })],
+      pr: pr({ draft: false, ready_at: T('01:05'), checks_green: true }),
+    });
+    assert.equal(selectStage(noLabelChild, blockedRoot, buildCharter).stage, 'in_review', blockedRepo);
+    const labeledChild = child({
+      ref: blockedRef,
+      events: [ev('dispatch', T('00:00'), { ref: blockedRef, session: 's-ex' }), ev('verdict_pass', T('01:00'), { ref: blockedRef, pr: 5, head: H1 })],
+      pr: pr({ draft: false, ready_at: T('01:05'), label_at: T('01:05'), checks_green: true }),
+    });
+    const blockedDue = reconcile(facts([labeledChild], { root: blockedRoot, at: T('01:20'), charter: buildCharter })).due;
+    assert.equal(blockedDue.length, 1, blockedRepo);
+    assert.equal(blockedDue[0].action, 'wake_lead', blockedRepo);
+    assert.match(blockedDue[0].reason, /等用户说「合并」/, blockedRepo);
+    assert.doesNotMatch(blockedDue[0].reason, /发给 BUILD/, blockedRepo);
+  }
+});
+
+test('#154 SC1：无「总issue」标签且评论有有效章程的独立 issue 进入对账，开发停滞产出与总 issue 子项相同类型的提醒', () => {
+  const mark = (payload) => `x\n\n<!-- approve-exec:event v1 ${JSON.stringify(payload)} -->`;
+  const standaloneCharter = {
+    id: 101,
+    user: { login: 'praisebuild[bot]' },
+    created_at: T('00:00'),
+    body: `批准执行章程：2026-11-14\n\n<!-- approve-exec:charter v1 ${JSON.stringify(CHARTER)} -->`,
+  };
+  const fixture = searchFixture();
+  // 总 issue #10 的子项 #11 与独立 issue #30 同样在 00:00 派发、无提交，到 07:00 均停滞 420 分钟（> 360）
+  fixture[commentsKey(R, 11)] = [
+    { id: 11, user: { login: 'lead-account' }, created_at: T('00:00'), body: mark({ type: 'dispatch', ref: ref(11), session: 's11', at: T('00:00'), id: 'd11' }) },
+  ];
+  fixture[timelineKey(R, 11)] = [];
+  fixture[standaloneSearchKey] = {
+    items: [
+      listedIssue(R, 30, { labels: [] }),
+      listedIssue(R, 31, { labels: [] }),
+    ],
+  };
+  fixture[`api repos/${R}/issues/30`] = listedIssue(R, 30, { labels: [] });
+  fixture[`api repos/${R}/issues/30/sub_issues?per_page=100`] = [];
+  fixture[commentsKey(R, 30)] = [
+    standaloneCharter,
+    { id: 102, user: { login: 'praisebuild[bot]' }, created_at: T('00:00'), body: mark({ type: 'dispatch', ref: ref(30), session: 's30', at: T('00:00'), id: 'd30' }) },
+  ];
+  fixture[timelineKey(R, 30)] = [];
+
+  // 独立 issue #31：已提待验收超过 15 分钟，产出 wake_lead
+  fixture[`api repos/${R}/issues/31`] = listedIssue(R, 31, { labels: [] });
+  fixture[`api repos/${R}/issues/31/sub_issues?per_page=100`] = [];
+  fixture[commentsKey(R, 31)] = [
+    standaloneCharter,
+    { id: 103, user: { login: 'praisebuild[bot]' }, created_at: T('00:00'), body: mark({ type: 'dispatch', ref: ref(31), session: 's31', at: T('00:00'), id: 'd31' }) },
+    { id: 104, user: { login: 'praisebuild[bot]' }, created_at: T('06:30'), body: mark({ type: 'ready_for_verdict', ref: ref(31), pr: 310, head: H1, at: T('06:30'), id: 'rv31' }) },
+  ];
+  fixture[timelineKey(R, 31)] = [];
+
+  const run = runSearch(fixture, T('07:00'));
+  assert.equal(run.status, 0, run.stderr);
+  const out = JSON.parse(run.stdout);
+  assert.deepEqual(out.skipped, []);
+  assert.deepEqual(out.runs.map((item) => item.root), [ref(10), ref(30), ref(31)]);
+
+  const rootRun = out.runs.find((item) => item.root === ref(10));
+  const standaloneRun = out.runs.find((item) => item.root === ref(30));
+  const verdictRun = out.runs.find((item) => item.root === ref(31));
+
+  assert.equal(standaloneRun.lead_session, CHARTER.lead_session);
+  assert.equal(standaloneRun.children.length, 1);
+  assert.equal(standaloneRun.children[0].ref, ref(30));
+  assert.equal(standaloneRun.children[0].stage, 'in_dev');
+  assert.equal(standaloneRun.children[0].session, 's30');
+  assert.equal(standaloneRun.due.length, 1);
+  assert.equal(standaloneRun.due[0].action, rootRun.due[0].action);
+  assert.equal(standaloneRun.due[0].target, rootRun.due[0].target);
+  assert.equal(standaloneRun.due[0].reason, rootRun.due[0].reason);
+  assert.equal(standaloneRun.due[0].action, 'wake_owner');
+
+  assert.equal(verdictRun.children[0].stage, 'awaiting_verdict');
+  assert.deepEqual(verdictRun.due.map((item) => [item.action, item.target]), [['wake_lead', 'lead']]);
+
+  // 直接走 readFacts 路径：capture() 把独立 issue 评论放在 children[0].comments、root.comments 为空时，readFacts 仍能读出章程
+  const gh = Object.assign((args) => {
+    const key = args.join(' ');
+    assert.ok(Object.hasOwn(fixture, key), key);
+    return fixture[key];
+  }, { __login: 'lead-account', owner: 'lead-account' });
+  const rawCaptured = capture({ gh, rootRef: ref(30), light: true, now: T('07:00') });
+  assert.deepEqual(rawCaptured.root.comments, []);
+  assert.equal(rawCaptured.children.length, 1);
+  assert.equal(rawCaptured.children[0].comments.length, 2);
+  const directFacts = readFacts({ gh, rootRef: ref(30), now: T('07:00') });
+  assert.deepEqual(directFacts.charter, CHARTER);
+  assert.deepEqual(reconcile(directFacts).due.map((item) => item.action), ['wake_owner']);
+});
+
+test('#154 SC2：第二次搜索命中但评论读不到有效章程的 issue 记入 skipped 并写明原因，不进入对账', () => {
+  const fixture = searchFixture();
+  fixture[searchKey].items.push(listedIssue(R, 99));
+  fixture[commentsKey(R, 99)] = [];
+  fixture[standaloneSearchKey] = {
+    items: [
+      listedIssue(R, 41, { labels: [] }),
+      listedIssue(R, 42, { labels: [] }),
+      listedIssue(R, 43, { labels: [] }),
+    ],
+  };
+  fixture[commentsKey(R, 41)] = [
+    { id: 201, user: { login: 'lead-account' }, created_at: T('00:05'), body: '这里只是引用了「批准执行章程」几个字，没有机器标记' },
+  ];
+  fixture[commentsKey(R, 42)] = [
+    { id: 202, user: { login: 'praisebuild[bot]' }, created_at: T('00:05'), body: '批准执行章程：2026-11-14\n\n<!-- approve-exec:charter v1 {broken json} -->' },
+  ];
+  fixture[commentsKey(R, 43)] = [
+    { id: 203, user: { login: 'outsider' }, created_at: T('00:05'), body: `批准执行章程：2026-11-14\n\n<!-- approve-exec:charter v1 ${JSON.stringify(CHARTER)} -->` },
+  ];
+
+  const run = runSearch(fixture);
+  assert.equal(run.status, 0, run.stderr);
+  const out = JSON.parse(run.stdout);
+  assert.deepEqual(out.runs.map((item) => item.root), [ref(10)]);
+  assert.deepEqual(out.skipped.map((item) => item.root), [ref(41), ref(42), ref(43)]);
+  for (const item of out.skipped) {
+    assert.match(item.reason, /章程/);
+  }
+});
+
+test('#154 SC3：同一个 issue 被两次搜索都命中时只处理一次，带「总issue」标签行为不变', () => {
+  const fixture = searchFixture();
+  fixture[searchKey].items.push(listedIssue(R, 99));
+  fixture[commentsKey(R, 99)] = [];
+  // 同一个 #10 与无章程的 #99 同时出现在第二次搜索中（含大小写差异）
+  fixture[standaloneSearchKey] = {
+    items: [
+      listedIssue('Acme/App', 10),
+      listedIssue(R, 99),
+    ],
+  };
+
+  const baseline = runSearch(searchFixture());
+  assert.equal(baseline.status, 0, baseline.stderr);
+  const baseOut = JSON.parse(baseline.stdout);
+
+  const run = runSearch(fixture);
+  assert.equal(run.status, 0, run.stderr);
+  const out = JSON.parse(run.stdout);
+  assert.deepEqual(out.runs, baseOut.runs);
+  assert.deepEqual(out.skipped, []);
+  assert.equal(out.calls.by_repo[R], baseOut.calls.by_repo[R] + 1); // 只多读了 #99 一次评论，#10 未重复处理
+});
+
+test('#154 SC4：独立 issue 挂 批准执行:搁置 标签时不发提醒，计入 parked', () => {
+  const fixture = searchFixture();
+  fixture[searchKey] = { items: [] };
+  fixture[standaloneSearchKey] = {
+    items: [listedIssue(R, 30, { labels: [{ name: '批准执行:搁置' }] })],
+  };
+
+  const run = runSearch(fixture, T('07:00'));
+  assert.equal(run.status, 0, run.stderr);
+  const out = JSON.parse(run.stdout);
+  assert.equal(out.parked, 1);
+  assert.deepEqual(out.runs, []);
+  assert.deepEqual(out.skipped, []);
+});
+
+test('#188 SC1：可派未派在最后一个依赖合入（无依赖取章程时间）满 15 分钟产出 wake_lead，第 14 分钟与依赖未合入不产出', () => {
+  assert.equal(DEADLINES.not_started.minutes, 15);
+  assert.equal(DEADLINES.not_started.target, 'lead');
+
+  // 1) 有依赖且全部合入：最后合入时间 01:00
+  const withDeps = child({ ref: ref(12), deps: { ready: true, last_merged_at: T('01:00') } });
+  assert.deepEqual(reconcile(facts([withDeps], { at: T('01:14'), charter: CHARTER, charter_at: T('00:00') })).due, []);
+  const due15 = reconcile(facts([withDeps], { at: T('01:15'), charter: CHARTER, charter_at: T('00:00') })).due;
+  assert.equal(due15.length, 1);
+  assert.equal(due15[0].action, 'wake_lead');
+  assert.equal(due15[0].target, 'lead');
+  assert.equal(due15[0].ref, ref(12));
+  assert.ok(due15[0].key.includes(T('01:00')), `key 应含最后依赖合入时间：${due15[0].key}`);
+
+  // 2) 无依赖：取章程时间 00:30
+  const noDeps = child({ ref: ref(13), deps: { ready: true, last_merged_at: null } });
+  assert.deepEqual(reconcile(facts([noDeps], { at: T('00:44'), charter: CHARTER, charter_at: T('00:30') })).due, []);
+  const dueCharter = reconcile(facts([noDeps], { at: T('00:45'), charter: CHARTER, charter_at: T('00:30') })).due;
+  assert.equal(dueCharter.length, 1);
+  assert.equal(dueCharter[0].action, 'wake_lead');
+  assert.ok(dueCharter[0].key.includes(T('00:30')), `key 应含章程时间：${dueCharter[0].key}`);
+
+  // 3) 仍有依赖未合入：永远不产出
+  const blocked = child({ ref: ref(14), deps: { ready: false, blockers: [`issue ${ref(11)}`], last_merged_at: null } });
+  assert.deepEqual(reconcile(facts([blocked], { at: T('12:00'), charter: CHARTER, charter_at: T('00:00') })).due, []);
+
+  // 3b) 依赖早于章程合入（如跨总 issue 前置依赖或换 lead 写新章程）：取较晚的章程时间起算，满 15 分钟前不误报
+  const preMerged = child({ ref: ref(15), deps: { ready: true, last_merged_at: T('00:00') } });
+  assert.deepEqual(reconcile(facts([preMerged], { at: T('02:14'), charter: CHARTER, charter_at: T('02:00') })).due, []);
+  const preMergedDue = reconcile(facts([preMerged], { at: T('02:15'), charter: CHARTER, charter_at: T('02:00') })).due;
+  assert.equal(preMergedDue.length, 1);
+  assert.ok(preMergedDue[0].key.includes(T('02:00')), `key 应取较晚的章程时间：${preMergedDue[0].key}`);
+
+  // 4) 现读路径：readFacts 用 parseDeps / mergeDependencyBlockers 读依赖并算出最后合入时间
+  const mergedAt = T('01:00');
+  const fixture = {
+    [`api repos/${R}/issues/10`]: listedIssue(R, 10),
+    [`api repos/${R}/issues/10/sub_issues?per_page=100`]: [
+      listedIssue(R, 11, { state: 'closed', closed_at: mergedAt, body: '## 依赖\n\n无\n' }),
+      listedIssue(R, 12, { body: `## 依赖\n\n等 #11 合进 main 再开工\n` }),
+      listedIssue(R, 13, { body: `## 依赖\n\n等 #99 合进 main 再开工\n` }),
+    ],
+    [commentsKey(R, 10)]: [{ ...charterComment, created_at: T('00:00') }],
+    [commentsKey(R, 11)]: [],
+    [commentsKey(R, 12)]: [],
+    [commentsKey(R, 13)]: [],
+    [timelineKey(R, 11)]: [{
+      event: 'cross-referenced',
+      source: {
+        issue: {
+          number: 5,
+          repository_url: `https://api.github.com/repos/${R}`,
+          body: `任务 issue：${ref(11)}`,
+          state: 'closed',
+          created_at: T('00:10'),
+          closed_at: mergedAt,
+          pull_request: { merged_at: mergedAt },
+        },
+      },
+    }],
+    [timelineKey(R, 12)]: [],
+    [timelineKey(R, 13)]: [],
+    [timelineKey(R, 99)]: [],
+    [`api repos/${R}/pulls/5`]: {
+      number: 5, state: 'closed', draft: false, body: `任务 issue：${ref(11)}`,
+      base: { ref: 'main' }, head: { sha: H1 },
+      created_at: T('00:10'), closed_at: mergedAt, merged_at: mergedAt,
+    },
+    [timelineKey(R, 5)]: [{ event: 'merged', created_at: mergedAt }],
+    [`api repos/${R}/pulls/5/commits?per_page=100&page=1`]: [{ sha: H1, commit: { committer: { date: T('00:20') }, message: 'c1' }, parents: [{}] }],
+    [`api repos/${R}/pulls/5/reviews?per_page=100&page=1`]: [],
+  };
+  const gh = Object.assign((args) => {
+    const key = args.join(' ');
+    assert.ok(Object.hasOwn(fixture, key), `缺少夹具：${key}`);
+    return fixture[key];
+  }, { __login: 'lead-account', owner: 'lead-account' });
+  const liveAt14 = readFacts({ gh, rootRef: ref(10), now: T('01:14') });
+  assert.deepEqual(reconcile(liveAt14).due, []);
+  const liveAt15 = readFacts({ gh, rootRef: ref(10), now: T('01:15') });
+  const liveDue = reconcile(liveAt15).due;
+  assert.deepEqual(liveDue.map((d) => [d.ref, d.action, d.target]), [[ref(12), 'wake_lead', 'lead']]);
+  assert.ok(liveDue[0].key.includes(mergedAt));
+});
+
+test('#188 SC2：开发中空闲（in_dev / revising / direct）在检查完成满 30 分钟产出 wake_owner，第 29 分钟与有在跑检查不产出', () => {
+  assert.equal(DEADLINES.in_dev_idle.minutes, 30);
+  assert.equal(DEADLINES.in_dev_idle.target, 'owner');
+  const dispatch = ev('dispatch', T('00:00'), { session: 's11' });
+
+  // 1) in_dev：最后提交 01:00，最后检查完成 01:05
+  const inDevChild = child({
+    events: [dispatch],
+    pr: pr({ commits: [{ sha: H1, at: T('01:00') }], pending_checks: false, last_check_completed_at: T('01:05') }),
+  });
+  assert.deepEqual(reconcile(facts([inDevChild], { at: T('01:34') })).due, []);
+  const dueInDev = reconcile(facts([inDevChild], { at: T('01:35') })).due;
+  assert.equal(dueInDev.length, 1);
+  assert.equal(dueInDev[0].action, 'wake_owner');
+  assert.equal(dueInDev[0].target, 'owner');
+  assert.ok(dueInDev[0].key.includes(T('01:05')));
+
+  // 有在跑检查不产出
+  const pendingChild = child({
+    events: [dispatch],
+    pr: pr({ commits: [{ sha: H1, at: T('01:00') }], pending_checks: true, last_check_completed_at: T('01:05') }),
+  });
+  assert.deepEqual(reconcile(facts([pendingChild], { at: T('02:00') })).due, []);
+
+  // 2) revising：02:00 要改，02:10 提交，02:15 检查完成
+  const revisingChild = child({
+    events: [dispatch, ev('verdict_revise', T('02:00'))],
+    pr: pr({ commits: [{ sha: H1, at: T('02:10') }], pending_checks: false, last_check_completed_at: T('02:15') }),
+  });
+  assert.deepEqual(reconcile(facts([revisingChild], { at: T('02:44') })).due, []);
+  const dueRevising = reconcile(facts([revisingChild], { at: T('02:45') })).due;
+  assert.equal(dueRevising.length, 1);
+  assert.equal(dueRevising[0].action, 'wake_owner');
+
+  // 3) 已有待验收：进入 awaiting_verdict，不走开发中空闲
+  const awaitingChild = child({
+    events: [dispatch, ev('ready_for_verdict', T('01:30'))],
+    pr: pr({ commits: [{ sha: H1, at: T('01:00') }], pending_checks: false, last_check_completed_at: T('01:05') }),
+  });
+  assert.equal(selectStage(awaitingChild).stage, 'awaiting_verdict');
+  assert.deepEqual(reconcile(facts([awaitingChild], { at: T('01:35') })).due, []);
+
+  // 4) direct 模式同样适用
+  const directCharter = toCharter({ ...CHARTER, mode: 'direct', lead_session: `${'b'.repeat(64)}::owner-1` });
+  const directChild = child({
+    ref: ref(10),
+    events: [ev('dispatch', T('00:00'), { ref: ref(10), session: 'owner-1' })],
+    pr: pr({ commits: [{ sha: H1, at: T('01:00') }], pending_checks: false, last_check_completed_at: T('01:05') }),
+  });
+  assert.deepEqual(reconcile(facts([directChild], { root: ref(10), charter: directCharter, at: T('01:34') })).due, []);
+  const dueDirect = reconcile(facts([directChild], { root: ref(10), charter: directCharter, at: T('01:35') })).due;
+  assert.deepEqual(dueDirect.map((d) => [d.ref, d.action, d.target]), [[ref(10), 'wake_owner', 'owner']]);
+});
+
+test('#188 SC3：总 issue 开着且全部子 issue 关闭满 30 分钟无交接评论时产出 wake_lead，有交接或总 issue 已关不产出', () => {
+  assert.equal(DEADLINES.root_handoff.minutes, 30);
+  assert.equal(DEADLINES.root_handoff.target, 'lead');
+  const closedChildren = [
+    child({ ref: ref(11), closed: true, closed_at: T('02:00') }),
+    child({ ref: ref(12), closed: true, closed_at: T('03:00') }),
+  ];
+
+  // 第 29 分钟不产出
+  assert.deepEqual(reconcile(facts(closedChildren, { at: T('03:29'), root_closed: false })).due, []);
+  // 满 30 分钟产出 ref=总 issue、key=<总 issue>|handoff|<最后关闭时间>
+  const due = reconcile(facts(closedChildren, { at: T('03:30'), root_closed: false })).due;
+  assert.equal(due.length, 1);
+  assert.equal(due[0].ref, ref(10));
+  assert.equal(due[0].action, 'wake_lead');
+  assert.equal(due[0].target, 'lead');
+  assert.equal(due[0].key, `${ref(10)}|handoff|${T('03:00')}`);
+
+  // 之后有「[批准执行] 交接验收」评论不产出
+  assert.deepEqual(reconcile(facts(closedChildren, { at: T('04:00'), root_closed: false, handoff_at: T('03:05') })).due, []);
+  // 之前的交接评论（第一轮退回后再关新子 issue）不阻断新一轮交接提醒
+  const dueRound2 = reconcile(facts(closedChildren, { at: T('03:30'), root_closed: false, handoff_at: T('02:30') })).due;
+  assert.equal(dueRound2.length, 1);
+  assert.equal(dueRound2[0].key, `${ref(10)}|handoff|${T('03:00')}`);
+
+  // 总 issue 已关不产出；0 个子 issue 不产出；还有未关子 issue 不产出
+  assert.deepEqual(reconcile(facts(closedChildren, { at: T('04:00'), root_closed: true })).due, []);
+  assert.deepEqual(reconcile(facts([], { at: T('04:00'), root_closed: false })).due, []);
+  assert.deepEqual(reconcile(facts([closedChildren[0], child({ ref: ref(12), closed: false })], { at: T('04:00'), root_closed: false })).due, []);
+
+  // toFacts 从 root.comments 提取交接评论
+  const replayData = {
+    login: 'lead-account',
+    root: {
+      ref: ref(10),
+      state: 'open',
+      closed_at: null,
+      comments: [{ id: 1, user: 'lead-account', created_at: T('03:10'), body: '[批准执行] 交接验收 · 第 1 次\n\n验收清单' }],
+    },
+    children: [
+      { ref: ref(11), closed_at: T('02:00'), comments: [] },
+      { ref: ref(12), closed_at: T('03:00'), comments: [] },
+    ],
+    prs: [],
+  };
+  assert.equal(toFacts(replayData, T('03:40')).handoff_at, T('03:10'));
+  assert.deepEqual(reconcile(toFacts(replayData, T('03:40'))).due, []);
+});
+
+test('#188 SC4：STAGES 除 merged/closed 外的每个阶段与总 issue 收尾都有期限和负责人，新增未配期限阶段会失败', () => {
+  const activeStages = STAGES.filter((stage) => !TERMINAL_STAGES.includes(stage));
+  for (const stage of [...activeStages, ...ROOT_STAGES]) {
+    const rule = DEADLINES[stage];
+    assert.ok(rule, `阶段 ${stage} 缺少 DEADLINES 配置`);
+    assert.ok(Number.isFinite(rule.minutes) && rule.minutes > 0, `阶段 ${stage} 期限须为正数`);
+    assert.ok(['lead', 'owner'].includes(rule.target), `阶段 ${stage} 负责人须为 lead 或 owner`);
+  }
+  assert.deepEqual(findUncoveredStages(STAGES, DEADLINES), []);
+  assert.deepEqual(findUncoveredStages([...STAGES, 'phantom_stage'], DEADLINES), ['phantom_stage']);
+});
+
+test('#188 SC8：设 APPROVE_EXEC_SELF_DEVICE 时跳过异机总 issue（子 issue 和 PR 读取为 0），非对账集合设备由集合第一台读，未设时全读', () => {
+  const devM3 = '1'.repeat(64);
+  const devM4 = '2'.repeat(64);
+  const devOther = '9'.repeat(64);
+  const acceptor = `${devM4}::build-1`;
+  const charterOn = (dev) => toCharter({ ...CHARTER, lead_session: `${dev}::lead-1`, acceptor_session: acceptor });
+  const commentFor = (dev) => ({
+    id: 100,
+    user: { login: 'lead-account' },
+    created_at: T('00:00'),
+    body: `批准执行章程：2026-11-14\n\n<!-- approve-exec:charter v1 ${JSON.stringify(charterOn(dev))} -->`,
+  });
+
+  const makeFixture = () => {
+    const base = searchFixture();
+    base[searchKey] = { items: [listedIssue(R, 10), listedIssue(R, 20), listedIssue(R, 30)] };
+    base[commentsKey(R, 10)] = [commentFor(devM3)];
+    base[commentsKey(R, 20)] = [commentFor(devM4)];
+    base[commentsKey(R, 30)] = [commentFor(devOther)];
+    base[`api repos/${R}/issues/20`] = listedIssue(R, 20);
+    base[`api repos/${R}/issues/20/sub_issues?per_page=100`] = [];
+    base[timelineKey(R, 20)] = [];
+    base[`api repos/${R}/issues/30`] = listedIssue(R, 30);
+    base[`api repos/${R}/issues/30/sub_issues?per_page=100`] = [];
+    base[timelineKey(R, 30)] = [];
+    return base;
+  };
+
+  // 1) M4 PRO：只读 #20（本机），跳过 #10（M3）和 #30（不在对账集合，由集合第一台 M3 读）
+  const callsM4 = [];
+  const fixtureM4 = makeFixture();
+  const ghM4 = Object.assign((args) => {
+    const key = args.join(' ');
+    callsM4.push(key);
+    assert.ok(Object.hasOwn(fixtureM4, key), key);
+    return fixtureM4[key];
+  }, { __login: 'lead-account', owner: 'lead-account' });
+  const resM4 = reconcileSearch({
+    gh: ghM4,
+    login: 'lead-account',
+    installationOwner: null,
+    now: T('02:00'),
+    selfDevice: devM4,
+    reconcileDevices: parseReconcileDevices(`${devM4},${devM3}`),
+  });
+  assert.deepEqual(resM4.runs.map((r) => r.root), [ref(20)]);
+  assert.equal(resM4.runs[0].acceptor_session, acceptor);
+  assert.deepEqual(resM4.other_device_roots, [ref(10), ref(30)]);
+  assert.deepEqual(resM4.skipped, []);
+  // #10 和 #30 只读了评论（章程），绝不读 sub_issues 或 PR
+  assert.equal(callsM4.filter((c) => c.includes('/issues/10/sub_issues') || c.includes('/pulls')).length, 0);
+  assert.equal(callsM4.filter((c) => c.includes('/issues/30/sub_issues')).length, 0);
+
+  // 2) M3 MAX（集合第一台）：读 #10（本机）和 #30（不在对账集合的兜底），跳过 #20（M4）
+  const callsM3 = [];
+  const fixtureM3 = makeFixture();
+  const ghM3 = Object.assign((args) => {
+    const key = args.join(' ');
+    callsM3.push(key);
+    assert.ok(Object.hasOwn(fixtureM3, key), key);
+    return fixtureM3[key];
+  }, { __login: 'lead-account', owner: 'lead-account' });
+  const resM3 = reconcileSearch({
+    gh: ghM3,
+    login: 'lead-account',
+    installationOwner: null,
+    now: T('02:00'),
+    selfDevice: devM3,
+    reconcileDevices: parseReconcileDevices(`${devM4},${devM3}`),
+  });
+  assert.deepEqual(resM3.runs.map((r) => r.root), [ref(10), ref(30)]);
+  assert.deepEqual(resM3.other_device_roots, [ref(20)]);
+  assert.equal(callsM3.filter((c) => c.includes('/issues/20/sub_issues')).length, 0);
+  // 两个机器合起来全覆盖、零遗漏
+  assert.deepEqual([...resM3.runs.map((r) => r.root), ...resM4.runs.map((r) => r.root)].sort(), [ref(10), ref(20), ref(30)]);
+
+  // 3) CLI：未设 APPROVE_EXEC_SELF_DEVICE 时读全部且输出不含 other_device_roots；设了之后包含 other_device_roots
+  const fixtureFile = join(mkdtempSync(join(tmpdir(), 'reconcile-sc8-')), 'fixture.json');
+  writeFileSync(fixtureFile, JSON.stringify(makeFixture()));
+  const envUnset = { ...process.env };
+  delete envUnset.APPROVE_EXEC_SELF_DEVICE;
+  delete envUnset.APPROVE_EXEC_RECONCILE_DEVICES;
+  const runAll = spawnSync(process.execPath, [CLI, '--roots-from-search', '--now', T('02:00'), '--gh-fixture', fixtureFile], {
+    encoding: 'utf8',
+    env: envUnset,
+  });
+  assert.equal(runAll.status, 0, runAll.stderr);
+  const outAll = JSON.parse(runAll.stdout);
+  assert.equal(Object.hasOwn(outAll, 'other_device_roots'), false);
+  assert.deepEqual(outAll.runs.map((r) => r.root), [ref(10), ref(20), ref(30)]);
+
+  const runM4Cli = spawnSync(process.execPath, [CLI, '--roots-from-search', '--now', T('02:00'), '--gh-fixture', fixtureFile], {
+    encoding: 'utf8',
+    env: { ...envUnset, APPROVE_EXEC_SELF_DEVICE: devM4, APPROVE_EXEC_RECONCILE_DEVICES: `${devM4},${devM3}` },
+  });
+  assert.equal(runM4Cli.status, 0, runM4Cli.stderr);
+  const outM4 = JSON.parse(runM4Cli.stdout);
+  assert.deepEqual(outM4.runs.map((r) => r.root), [ref(20)]);
+  assert.deepEqual(outM4.other_device_roots, [ref(10), ref(30)]);
+  assert.deepEqual(outM4.skipped, []);
+  assert.equal(shouldReadRootOnThisDevice(charterOn(devM3), { selfDevice: devM4, reconcileDevices: [devM3, devM4] }), false);
+});
+
+test('#188 SC11：新增的依赖状态、交接评论与章程 acceptor_session 读取全部经 ghRunner 注入 PraiseBuild App 令牌', { skip: process.platform === 'win32' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reconcile-sc11-'));
+  const bin = join(dir, 'bin');
+  const state = join(dir, 'state');
+  const logFile = join(dir, 'gh-env.log');
+  mkdirSync(bin);
+  mkdirSync(state, { mode: 0o700 });
+
+  const permissionsKey = JSON.stringify(Object.fromEntries(Object.entries(DEFAULT_PERMISSIONS).sort()));
+  const tokenCache = (owner, token) => writeFileSync(
+    join(state, `token-${owner.toLowerCase()}-${Buffer.from(permissionsKey).toString('base64url')}.json`),
+    JSON.stringify({ owner, permissionsKey, token, expiresAt: Date.now() + 3_600_000 }),
+    { mode: 0o600 },
+  );
+  tokenCache('PraiseZhu', 'fake-app-token-praisezhu');
+  tokenCache('xindong', 'fake-app-token-xindong');
+
+  const acceptor = `${'b'.repeat(64)}::build-1`;
+  const charter = toCharter({ ...CHARTER, acceptor_session: acceptor });
+  const rootComments = JSON.stringify([
+    { id: 1, user: { login: 'PraiseZhu' }, created_at: T('00:00'), body: `批准执行章程：2026-11-14\n\n<!-- approve-exec:charter v1 ${JSON.stringify(charter)} -->` },
+    { id: 2, user: { login: 'PraiseZhu' }, created_at: T('01:30'), body: '[批准执行] 交接验收 · 第 1 次\n\n收尾完成' },
+  ]);
+  const subIssues = JSON.stringify([
+    { number: 11, repository_url: 'https://api.github.com/repos/PraiseZhu/app', state: 'closed', closed_at: T('01:00'), body: '## 依赖\n\n无\n' },
+    { number: 12, repository_url: 'https://api.github.com/repos/PraiseZhu/app', state: 'open', closed_at: null, body: '## 依赖\n\n等 #11 合进 main 再开工\n' },
+  ]);
+  const timeline11 = JSON.stringify([{
+    event: 'cross-referenced',
+    source: {
+      issue: {
+        number: 5,
+        repository_url: 'https://api.github.com/repos/PraiseZhu/app',
+        body: '任务 issue：PraiseZhu/app#11',
+        state: 'closed',
+        created_at: T('00:10'),
+        closed_at: T('01:00'),
+        pull_request: { merged_at: T('01:00') },
+      },
+    },
+  }]);
+  const searchResp = JSON.stringify({
+    items: [{ number: 10, repository_url: 'https://api.github.com/repos/PraiseZhu/app', state: 'open', labels: [{ name: '总issue' }], body: '总 issue' }],
+  });
+
+  const ghScript = [
+    '#!/bin/sh',
+    'set -eu',
+    `printf '%s|%s|%s\\n' "\${GH_TOKEN:-}" "\${GITHUB_TOKEN:-}" "$*" >> "${logFile}"`,
+    'endpoint="$2"',
+    'headers="HTTP/2 200\r\nx-ratelimit-resource: core\r\nx-ratelimit-remaining: 4500\r\n\r\n"',
+    'case "$endpoint" in',
+    '  rate_limit) body=\'{"resources":{"core":{"remaining":4500,"reset":1893456000}}}\' ;;',
+    `  search/issues*label%3A*user%3APraiseZhu*) body='${searchResp}' ;;`,
+    '  search/issues*) body=\'{"items":[]}\' ;;',
+    `  repos/PraiseZhu/app/issues/10/comments*) body='${rootComments}' ;;`,
+    `  repos/PraiseZhu/app/issues/10/sub_issues*) body='${subIssues}' ;;`,
+    `  repos/PraiseZhu/app/issues/11/timeline*) body='${timeline11}' ;;`,
+    '  repos/PraiseZhu/app/issues/*/comments*) body=\'[]\' ;;',
+    '  repos/PraiseZhu/app/issues/*/timeline*) body=\'[]\' ;;',
+    '  *) echo "unexpected endpoint: $endpoint" >&2; exit 2 ;;',
+    'esac',
+    'printf "%b%s" "$headers" "$body"',
+  ].join('\n');
+  writeFileSync(join(bin, 'gh'), ghScript, { mode: 0o700 });
+
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+    APPROVE_EXEC_STATE_DIR: state,
+    GH_TOKEN: 'personal-token-must-not-be-used',
+    GITHUB_TOKEN: 'personal-github-token-must-not-be-used',
+  };
+  delete env.APPROVE_EXEC_SELF_DEVICE;
+  delete env.APPROVE_EXEC_RECONCILE_DEVICES;
+
+  const run = spawnSync(process.execPath, [CLI, '--roots-from-search', '--now', T('01:20')], { encoding: 'utf8', env });
+  assert.equal(run.status, 0, run.stderr);
+  const out = JSON.parse(run.stdout);
+  assert.equal(out.runs.length, 1);
+  assert.equal(out.runs[0].acceptor_session, acceptor);
+  assert.deepEqual(out.runs[0].due.map((d) => [d.ref, d.action]), [['PraiseZhu/app#12', 'wake_lead']]);
+
+  const lines = readFileSync(logFile, 'utf8').trim().split('\n');
+  assert.ok(lines.length >= 6, `应记录全部 gh 调用（实际 ${lines.length}）`);
+  for (const line of lines) {
+    const [ghToken, githubToken, cmd] = line.split('|');
+    assert.equal(githubToken, '', `不应透传 GITHUB_TOKEN：${cmd}`);
+    if (cmd.startsWith('api rate_limit')) {
+      assert.ok(['fake-app-token-praisezhu', 'fake-app-token-xindong'].includes(ghToken), `调用 ${cmd} 必须使用 App 令牌`);
+    } else {
+      const expected = cmd.includes('org%3Axindong') || cmd.includes('repos/xindong/') ? 'fake-app-token-xindong' : 'fake-app-token-praisezhu';
+      assert.equal(ghToken, expected, `调用 ${cmd} 必须使用 App 令牌`);
+    }
+  }
+});
+
+test('#188 预审回归：readFacts 遇 GitHub/额度异常时不吞错，reconcileSearch 将该总 issue 记入 skipped 保护门铃缓存', () => {
+  const fixture = searchFixture();
+  fixture[`api repos/${R}/issues/10/sub_issues?per_page=100`] = [
+    listedIssue(R, 12, { body: '## 依赖\n\n等 #99 合进 main 再开工\n' }),
+  ];
+  fixture[commentsKey(R, 12)] = [];
+  fixture[timelineKey(R, 12)] = [];
+  const gh = Object.assign((args) => {
+    const key = args.join(' ');
+    if (key === timelineKey(R, 99)) throw new Error('API rate limit exceeded');
+    assert.ok(Object.hasOwn(fixture, key), key);
+    return fixture[key];
+  }, { __login: 'lead-account', owner: 'lead-account' });
+  const res = reconcileSearch({ gh, login: 'lead-account', installationOwner: null, now: T('02:00') });
+  assert.deepEqual(res.runs, []);
+  assert.equal(res.skipped.length, 1);
+  assert.equal(res.skipped[0].root, ref(10));
+  assert.match(res.skipped[0].reason, /API rate limit exceeded/);
+
+  // 单条 PR「合并顺序」格式错（BatchError）只记该 PR 的 merge_blockers，不跳过整棵总 issue
+  const badOrderFixture = searchFixture();
+  const readyPr = {
+    ...badOrderFixture[`api repos/${R}/pulls/5`],
+    draft: false,
+    body: `任务 issue：${ref(11)}\n合并顺序：TBD\n`,
+  };
+  badOrderFixture[`api repos/${R}/pulls/5`] = readyPr;
+  badOrderFixture[`api repos/${R}/pulls?state=open&per_page=100&page=1`] = [readyPr];
+  badOrderFixture[timelineKey(R, 5)] = [
+    { event: 'ready_for_review', created_at: T('01:00') },
+    { event: 'labeled', created_at: T('01:10'), label: { name: 'review:merge-ready' } },
+  ];
+  badOrderFixture[`api repos/${R}/issues/11`] = listedIssue(R, 11, { body: '## 依赖\n\n无\n' });
+  const badOrderGh = Object.assign((args) => {
+    const key = args.join(' ');
+    assert.ok(Object.hasOwn(badOrderFixture, key), key);
+    return badOrderFixture[key];
+  }, { __login: 'lead-account', owner: 'lead-account' });
+  const badOrderRes = reconcileSearch({ gh: badOrderGh, login: 'lead-account', installationOwner: null, now: T('02:00') });
+  assert.deepEqual(badOrderRes.skipped, []);
+  assert.equal(badOrderRes.runs.length, 1);
+  assert.match(badOrderRes.runs[0].children[0].merge_blockers[0], /合并顺序/);
+});
+
+test('#188 回归2：可派未派遵守章程 max_parallel，名额满时不催，名额空出后从空出时间起算 15 分钟', () => {
+  const limit2 = toCharter({ ...CHARTER, max_parallel: 2 });
+  const running11 = child({ ref: ref(11), events: [ev('dispatch', T('00:01'), { ref: ref(11), session: 's11' })] });
+  const running12 = child({ ref: ref(12), events: [ev('dispatch', T('00:01'), { ref: ref(12), session: 's12' })] });
+  const ready13 = child({ ref: ref(13), deps: { ready: true, last_merged_at: null } });
+
+  // 1) 在跑数已达 max_parallel=2：满 15 分钟也不产出 not_started wake_lead
+  assert.deepEqual(reconcile(facts([running11, running12, ready13], { at: T('00:15'), charter: limit2, charter_at: T('00:00') })).due, []);
+  assert.deepEqual(reconcile(facts([running11, running12, ready13], { at: T('00:45'), charter: limit2, charter_at: T('00:00') })).due, []);
+
+  // 2) #11 在 01:00 关闭释放名额：空出当刻及第 14 分钟不催，满 15 分钟（01:15）才催且 key 含 01:00
+  const closed11 = child({
+    ref: ref(11),
+    closed: true,
+    closed_at: T('01:00'),
+    events: [ev('dispatch', T('00:01'), { ref: ref(11), session: 's11' })],
+  });
+  assert.deepEqual(reconcile(facts([closed11, running12, ready13], { at: T('01:00'), charter: limit2, charter_at: T('00:00') })).due, []);
+  assert.deepEqual(reconcile(facts([closed11, running12, ready13], { at: T('01:14'), charter: limit2, charter_at: T('00:00') })).due, []);
+  const freedDue = reconcile(facts([closed11, running12, ready13], { at: T('01:15'), charter: limit2, charter_at: T('00:00') })).due;
+  assert.equal(freedDue.length, 1);
+  assert.equal(freedDue[0].ref, ref(13));
+  assert.equal(freedDue[0].action, 'wake_lead');
+  assert.ok(freedDue[0].key.includes(T('01:00')), `key 应从名额空出时间 01:00 起算：${freedDue[0].key}`);
+
+  // 3) #11 在 00:40 撤回释放名额：从 00:40 起算 15 分钟（00:54 不催，00:55 催）
+  const withdrawn11 = child({
+    ref: ref(11),
+    events: [
+      ev('dispatch', T('00:01'), { ref: ref(11), session: 's11' }),
+      ev('withdraw', T('00:40'), { ref: ref(11) }),
+    ],
+  });
+  assert.deepEqual(reconcile(facts([withdrawn11, running12, ready13], { at: T('00:54'), charter: limit2, charter_at: T('00:00') })).due, []);
+  const withdrawFreed = reconcile(facts([withdrawn11, running12, ready13], { at: T('00:55'), charter: limit2, charter_at: T('00:00') })).due;
+  assert.equal(withdrawFreed.length, 1);
+  assert.ok(withdrawFreed[0].key.includes(T('00:40')), `撤回释放名额应从 00:40 起算：${withdrawFreed[0].key}`);
+
+  // 4) 与 batch.mjs in_progress 一致：有开着 PR 但无有效 dispatch（needs_owner）不占名额；已合 PR 但子 issue 未关闭且有 dispatch 仍占名额
+  const needsOwner11 = child({ ref: ref(11), pr: pr({ draft: true }) });
+  const dueWithNeedsOwner = reconcile(facts([needsOwner11, running12, ready13], { at: T('00:15'), charter: limit2, charter_at: T('00:00') })).due;
+  assert.equal(dueWithNeedsOwner.length, 1);
+  assert.equal(dueWithNeedsOwner[0].ref, ref(13));
+
+  const openMerged11 = child({
+    ref: ref(11),
+    closed: false,
+    events: [ev('dispatch', T('00:01'), { ref: ref(11), session: 's11' })],
+    pr: pr({ merged: true, merged_at: T('00:10'), draft: false }),
+  });
+  assert.deepEqual(reconcile(facts([openMerged11, running12, ready13], { at: T('00:30'), charter: limit2, charter_at: T('00:00') })).due, []);
+
+  // 5) 名额从未满过（1 < max_parallel=2）：#11 关闭不重置 #13 的计时
+  const neverFullClosed = child({
+    ref: ref(11),
+    closed: true,
+    closed_at: T('00:10'),
+    events: [ev('dispatch', T('00:01'), { ref: ref(11), session: 's11' })],
+  });
+  const neverFullDue = reconcile(facts([neverFullClosed, ready13], { at: T('00:15'), charter: limit2, charter_at: T('00:00') })).due;
+  assert.equal(neverFullDue.length, 1);
+  assert.ok(neverFullDue[0].key.includes(T('00:00')), `从未满额时应保持章程时间 00:00：${neverFullDue[0].key}`);
+});
+
+test('#188 回归3：新 Mivo 仓 readNewMivoMergeReady 内部 gh 读错或额度停读时，总 issue 进 skipped 不进 runs，正常 200 不受影响', () => {
+  const newRepo = 'xindong/cindy-mivo-plugin';
+  const label = 'mivo-review:merge-ready';
+  const mivoCharter = toCharter({
+    ...CHARTER,
+    merge: { auto_request: true, bases: ['main', 'integration/*'] },
+    acceptor_session: `${'b'.repeat(64)}::build-1`,
+  });
+  const eventsKey = `api repos/${newRepo}/issues/5/events?per_page=100&page=1`;
+  const activityKey = `api repos/${newRepo}/activity?ref=refs%2Fheads%2Ffeature&per_page=100`;
+  const prObj = {
+    number: 5, state: 'open', draft: false,
+    body: `任务 issue：${newRepo}#11\n合并顺序：无\n`,
+    user: { login: 'PraiseZhu' },
+    base: { ref: 'main' },
+    head: { sha: H1, ref: 'feature', repo: { full_name: newRepo } },
+    labels: [{ name: label }],
+    created_at: T('00:10'), closed_at: null, merged_at: null,
+  };
+  const baseFixture = {
+    [`api search/issues?q=${encodeURIComponent('is:issue is:open author:PraiseZhu label:总issue')}&per_page=100`]: {
+      items: [listedIssue(newRepo, 10, { labels: [{ name: '总issue' }] })],
+    },
+    [`api search/issues?q=${encodeURIComponent('is:issue is:open author:PraiseZhu -label:总issue "批准执行章程" in:comments')}&per_page=100`]: { items: [] },
+    [`api repos/${newRepo}/issues/10`]: listedIssue(newRepo, 10, { labels: [{ name: '总issue' }] }),
+    [`api repos/${newRepo}/issues/10/sub_issues?per_page=100`]: [listedIssue(newRepo, 11, { body: '## 依赖\n\n无\n' })],
+    [`api repos/${newRepo}/issues/11`]: listedIssue(newRepo, 11, { body: '## 依赖\n\n无\n' }),
+    [commentsKey(newRepo, 10)]: [{ id: 1, user: { login: 'PraiseZhu' }, created_at: T('00:00'), body: `<!-- approve-exec:charter v1 ${JSON.stringify(mivoCharter)} -->` }],
+    [commentsKey(newRepo, 11)]: [{
+      id: 2, user: { login: 'PraiseZhu' }, created_at: T('00:05'),
+      body: `<!-- approve-exec:event v1 {"type":"dispatch","ref":"${newRepo}#11","pr":null,"head":null,"session":"s11","at":"${T('00:05')}","id":"d1"} -->`,
+    }],
+    [timelineKey(newRepo, 11)]: [{
+      event: 'cross-referenced',
+      source: { issue: { ...prObj, repository_url: `https://api.github.com/repos/${newRepo}`, pull_request: { merged_at: null } } },
+    }],
+    [`api repos/${newRepo}/pulls?state=open&per_page=100&page=1`]: [prObj],
+    [`api repos/${newRepo}/pulls/5`]: prObj,
+    [timelineKey(newRepo, 5)]: [
+      { event: 'ready_for_review', created_at: T('00:20') },
+      { event: 'labeled', created_at: T('01:00'), label: { name: label } },
+    ],
+    [`api repos/${newRepo}/pulls/5/commits?per_page=100&page=1`]: [{ sha: H1, commit: { committer: { date: T('00:15') }, message: 'c1' }, parents: [{}] }],
+    [`api repos/${newRepo}/pulls/5/reviews?per_page=100&page=1`]: [],
+    [`api repos/${newRepo}/commits/${H1}/check-runs?per_page=100`]: {
+      total_count: 1,
+      check_runs: [{ status: 'completed', conclusion: 'success', completed_at: T('00:25') }],
+    },
+    [eventsKey]: [{ event: 'labeled', label: { name: label }, actor: { login: 'praisebuild[bot]' }, created_at: T('01:00') }],
+    [activityKey]: [{ after: H1, timestamp: T('00:30') }],
+  };
+
+  let failEndpoint = null;
+  let failMessage = 'API rate limit exceeded';
+  const gh = Object.assign((args) => {
+    const key = args.join(' ');
+    if (failEndpoint && key === failEndpoint) throw new Error(failMessage);
+    assert.ok(Object.hasOwn(baseFixture, key), `missing ${key}`);
+    return baseFixture[key];
+  }, { __login: 'PraiseZhu', owner: 'xindong' });
+
+  // 1) 正常 200：进入 runs 并产出 merge_queued 提醒
+  const rOk = reconcileSearch({ gh, login: 'PraiseZhu', installationOwner: null, now: T('01:40') });
+  assert.deepEqual(rOk.skipped, []);
+  assert.equal(rOk.runs.length, 1);
+  assert.match(rOk.runs[0].due[0].key, /merge_queued:/);
+
+  // 2) events 读错（readNewMivoMergeReady 内部吞掉）：总 issue 必须进 skipped，不能进 runs 清门铃缓存
+  failEndpoint = eventsKey;
+  failMessage = 'API rate limit exceeded';
+  const rEventsErr = reconcileSearch({ gh, login: 'PraiseZhu', installationOwner: null, now: T('01:55') });
+  assert.deepEqual(rEventsErr.runs, []);
+  assert.equal(rEventsErr.skipped.length, 1);
+  assert.equal(rEventsErr.skipped[0].root, `${newRepo}#10`);
+  assert.match(rEventsErr.skipped[0].reason, /API rate limit exceeded/);
+
+  // 3) activity 额度停读（readNewMivoMergeReady 内部吞掉）：同样进 skipped 不进 runs
+  failEndpoint = activityKey;
+  failMessage = 'owner xindong 接近 GitHub core 额度预留线（200 次），停止读取';
+  const rActivityErr = reconcileSearch({ gh, login: 'PraiseZhu', installationOwner: null, now: T('01:55') });
+  assert.deepEqual(rActivityErr.runs, []);
+  assert.equal(rActivityErr.skipped.length, 1);
+  assert.equal(rActivityErr.skipped[0].root, `${newRepo}#10`);
+  assert.match(rActivityErr.skipped[0].reason, /预留线/);
+
+  // 4) 正常 200 但 activity 为空数组（合法业务结果，不是 gh 报错）：仍进 runs，不进 skipped
+  failEndpoint = null;
+  baseFixture[activityKey] = [];
+  const rNormalEmpty = reconcileSearch({ gh, login: 'PraiseZhu', installationOwner: null, now: T('01:55') });
+  assert.deepEqual(rNormalEmpty.skipped, []);
+  assert.equal(rNormalEmpty.runs.length, 1);
+  assert.equal(rNormalEmpty.runs[0].children[0].stage, 'in_review');
+});
+
+test('#188 回归4：子 issue 正文被 toSafeText 脱敏（[REDACTED]）或截断时改读原始正文解析依赖，不误判可派', () => {
+  const redactedBody = `## 背景\n示例密钥 ${'sk'}-${'1234567890abcdef1234'}\n\n## 依赖\n\n等 #99 合进 main 再开工\n`;
+  const longBody = `## 背景\n${'a'.repeat(4200)}\n\n## 依赖\n\n等 #99 合进 main 再开工\n`;
+  const fixture = {
+    [`api repos/${R}/issues/10`]: listedIssue(R, 10),
+    [`api repos/${R}/issues/10/sub_issues?per_page=100`]: [
+      listedIssue(R, 12, { body: redactedBody }),
+      listedIssue(R, 13, { body: longBody }),
+    ],
+    [commentsKey(R, 10)]: [{ ...charterComment, created_at: T('00:00') }],
+    [commentsKey(R, 12)]: [],
+    [commentsKey(R, 13)]: [],
+    [timelineKey(R, 12)]: [],
+    [timelineKey(R, 13)]: [],
+    [timelineKey(R, 99)]: [],
+    [`api repos/${R}/issues/12`]: listedIssue(R, 12, { body: redactedBody }),
+    [`api repos/${R}/issues/13`]: listedIssue(R, 13, { body: longBody }),
+  };
+  const gh = Object.assign((args) => {
+    const key = args.join(' ');
+    assert.ok(Object.hasOwn(fixture, key), `missing ${key}`);
+    return fixture[key];
+  }, { __login: 'lead-account', owner: 'lead-account' });
+
+  const f = readFacts({ gh, rootRef: ref(10), now: T('00:20') });
+  const c12 = f.children.find((c) => c.ref === ref(12));
+  const c13 = f.children.find((c) => c.ref === ref(13));
+  assert.equal(c12.deps.ready, false);
+  assert.ok(c12.deps.blockers.some((b) => b.includes(`${R}#99`)), `脱敏正文应读原正文识别 #99 阻塞：${JSON.stringify(c12.deps)}`);
+  assert.equal(c13.deps.ready, false);
+  assert.ok(c13.deps.blockers.some((b) => b.includes(`${R}#99`)), `截断正文应读原正文识别 #99 阻塞：${JSON.stringify(c13.deps)}`);
+  assert.deepEqual(reconcile(f).due, []);
+});
+
+test('#188 回归5：设了 APPROVE_EXEC_SELF_DEVICE 但 APPROVE_EXEC_RECONCILE_DEVICES 为空时，不漏读第三台设备的总 issue', () => {
+  const devM3 = '1'.repeat(64);
+  const devM4 = '2'.repeat(64);
+  const dev3 = '3'.repeat(64);
+  const charterOn = (dev) => toCharter({ ...CHARTER, lead_session: `${dev}::lead-1` });
+
+  // 1) 纯函数：集合为空时退回读全部，第三台设备的总 issue 不会被两台同时跳过
+  assert.equal(shouldReadRootOnThisDevice(charterOn(dev3), { selfDevice: devM3, reconcileDevices: [] }), true);
+  assert.equal(shouldReadRootOnThisDevice(charterOn(dev3), { selfDevice: devM4, reconcileDevices: [] }), true);
+  assert.equal(shouldReadRootOnThisDevice(charterOn(devM3), { selfDevice: devM4, reconcileDevices: [] }), true);
+
+  // 2) CLI 路径：设了 APPROVE_EXEC_SELF_DEVICE 但未设 APPROVE_EXEC_RECONCILE_DEVICES，仍能读到第三台设备的总 issue
+  const makeComment = (dev) => [{ id: 1, user: { login: 'lead-account' }, created_at: T('00:00'), body: `<!-- approve-exec:charter v1 ${JSON.stringify(charterOn(dev))} -->` }];
+  const fixture = {
+    'api rate_limit': { resources: { core: { remaining: 4000, reset: 1893456000 } } },
+    [searchKey]: { items: [listedIssue(R, 10), listedIssue(R, 20), listedIssue(R, 30)] },
+    [standaloneSearchKey]: { items: [] },
+    [commentsKey(R, 10)]: makeComment(devM3),
+    [commentsKey(R, 20)]: makeComment(devM4),
+    [commentsKey(R, 30)]: makeComment(dev3),
+    [`api repos/${R}/issues/10/sub_issues?per_page=100`]: [],
+    [`api repos/${R}/issues/20/sub_issues?per_page=100`]: [],
+    [`api repos/${R}/issues/30/sub_issues?per_page=100`]: [],
+    [timelineKey(R, 10)]: [],
+    [timelineKey(R, 20)]: [],
+    [timelineKey(R, 30)]: [],
+  };
+  const fixtureFile = join(mkdtempSync(join(tmpdir(), 'reconcile-reg5-')), 'fixture.json');
+  writeFileSync(fixtureFile, JSON.stringify(fixture));
+
+  for (const selfDevice of [devM3, devM4]) {
+    const env = { ...process.env, APPROVE_EXEC_SELF_DEVICE: selfDevice, APPROVE_EXEC_OWNER: 'lead-account' };
+    delete env.APPROVE_EXEC_RECONCILE_DEVICES;
+    const run = spawnSync(process.execPath, [CLI, '--roots-from-search', '--now', T('02:00'), '--gh-fixture', fixtureFile], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const out = JSON.parse(run.stdout);
+    assert.deepEqual(out.runs.map((r) => r.root), [ref(10), ref(20), ref(30)]);
+    assert.deepEqual(out.other_device_roots, []);
+  }
+});
+
+test('#229 验收修复：对账认 needs_ui_confirm，未确认界面稿不出 not_started wake_lead，确认后或不受关卡管照旧出', () => {
+  const charterComment = {
+    id: 1,
+    user: { login: 'PraiseZhu' },
+    created_at: T('00:00'),
+    body: `批准执行章程\n\n<!-- approve-exec:charter v1 ${JSON.stringify(CHARTER)} -->`,
+  };
+  const makeChildIssue = (number, { author = 'PraiseZhu', tierLine = '交互', mockup = '' } = {}) => ({
+    number,
+    title: `[子] 任务 ${number}`,
+    state: 'open',
+    user: { login: author },
+    created_at: T('00:00'),
+    closed_at: null,
+    repository_url: `https://api.github.com/repos/${R}`,
+    body: [
+      '## 依赖',
+      '无，随时可开工',
+      '',
+      '## 界面与交互预期',
+      tierLine,
+      ...(mockup ? ['', '## 界面稿', mockup] : []),
+    ].join('\n'),
+  });
+  const v2Mockup = [
+    '当前版本：v2 · https://demo.example.invalid/#/acme/app/issue-12/v2',
+    '请确认：',
+    '- 按钮排布',
+  ].join('\n');
+
+  const sub11Missing = makeChildIssue(11, { tierLine: '交互', mockup: '' });
+  const sub12OnlyV1 = makeChildIssue(12, { tierLine: '交互', mockup: v2Mockup });
+  const sub13ConfirmedV2 = makeChildIssue(13, { tierLine: '交互', mockup: v2Mockup });
+  const sub14NoneTier = makeChildIssue(14, { tierLine: '不涉及：纯逻辑', mockup: '' });
+  const sub15OtherAuthor = makeChildIssue(15, { author: 'collaborator', tierLine: '交互', mockup: '' });
+  const sub16JustConfirmed = makeChildIssue(16, { tierLine: '样式', mockup: v2Mockup });
+
+  const fixture = {
+    [`api repos/${R}/issues/10`]: {
+      number: 10,
+      title: '[总] 界面稿对账测试',
+      state: 'open',
+      user: { login: 'PraiseZhu' },
+      created_at: T('00:00'),
+      closed_at: null,
+      repository_url: `https://api.github.com/repos/${R}`,
+      body: '总 issue',
+    },
+    [`api repos/${R}/issues/10/sub_issues?per_page=100`]: [
+      sub11Missing,
+      sub12OnlyV1,
+      sub13ConfirmedV2,
+      sub14NoneTier,
+      sub15OtherAuthor,
+      sub16JustConfirmed,
+    ],
+    [`api repos/${R}/issues/10/comments?per_page=100&page=1`]: [charterComment],
+    [`api repos/${R}/issues/11/comments?per_page=100&page=1`]: [],
+    [`api repos/${R}/issues/12/comments?per_page=100&page=1`]: [
+      { id: 121, user: { login: 'PraiseZhu' }, created_at: T('00:02'), body: '确认 v1' },
+    ],
+    [`api repos/${R}/issues/13/comments?per_page=100&page=1`]: [
+      { id: 131, user: { login: 'PraiseZhu' }, created_at: T('00:02'), body: '确认 v2' },
+    ],
+    [`api repos/${R}/issues/14/comments?per_page=100&page=1`]: [],
+    [`api repos/${R}/issues/15/comments?per_page=100&page=1`]: [],
+    [`api repos/${R}/issues/16/comments?per_page=100&page=1`]: [
+      { id: 161, user: { login: 'PraiseZhu' }, created_at: T('00:25'), body: '确认 v2' },
+    ],
+    [`api repos/${R}/issues/11/timeline?per_page=100&page=1`]: [],
+    [`api repos/${R}/issues/12/timeline?per_page=100&page=1`]: [],
+    [`api repos/${R}/issues/13/timeline?per_page=100&page=1`]: [],
+    [`api repos/${R}/issues/14/timeline?per_page=100&page=1`]: [],
+    [`api repos/${R}/issues/15/timeline?per_page=100&page=1`]: [],
+    [`api repos/${R}/issues/16/timeline?per_page=100&page=1`]: [],
+  };
+  const gh = Object.assign((args) => {
+    const key = args.join(' ');
+    assert.ok(Object.hasOwn(fixture, key), `missing ${key}`);
+    return fixture[key];
+  }, { __login: 'PraiseZhu', owner: 'PraiseZhu' });
+
+  // T('00:30')：距章程 30 分钟（> 15 分钟期限）；#16 在 00:25 刚确认（仅 5 分钟）
+  const f = readFacts({ gh, rootRef: ref(10), now: T('00:30') });
+  const out = reconcile(f);
+  const wakeRefs = out.due.filter((d) => d.action === 'wake_lead').map((d) => d.ref);
+
+  assert.equal(wakeRefs.includes(ref(11)), false, '① 交互档缺稿不出 wake_lead');
+  assert.equal(wakeRefs.includes(ref(12)), false, '② 稿 v2 只有确认 v1 不出 wake_lead');
+  assert.equal(wakeRefs.includes(ref(13)), true, '③ PraiseZhu 确认 v2 满 15 分钟照旧出 wake_lead');
+  assert.equal(wakeRefs.includes(ref(14)), true, '④ 不涉及档照旧出 wake_lead');
+  assert.equal(wakeRefs.includes(ref(15)), true, '⑤ 作者不是 PraiseZhu 照旧出 wake_lead');
+  assert.equal(wakeRefs.includes(ref(16)), false, '刚确认不满 15 分钟从确认时间起算，不提前误报');
+  assert.equal(f.children.find((c) => c.ref === ref(11)).ui_confirm?.reason, '缺界面稿');
+  assert.equal(f.children.find((c) => c.ref === ref(12)).ui_confirm?.reason, '等确认 v2');
+
+  // 到 T('00:40')：#16 确认已满 15 分钟，应出 wake_lead；#11、#12 仍不出
+  const later = reconcile(readFacts({ gh, rootRef: ref(10), now: T('00:40') }));
+  const laterWakeRefs = later.due.filter((d) => d.action === 'wake_lead').map((d) => d.ref);
+  assert.equal(laterWakeRefs.includes(ref(16)), true, '确认满 15 分钟后出 wake_lead');
+  assert.equal(laterWakeRefs.includes(ref(11)), false);
+  assert.equal(laterWakeRefs.includes(ref(12)), false);
+});

@@ -1,0 +1,63 @@
+{
+  "defaultApp": "PraiseBuild",
+  "fallbackApps": ["PraiseDEVIN", "PraiseBuild", "PraiseTriage"],
+  "owners": ["PraiseZhu", "xindong"],
+  "apps": {
+    "PraiseBuild": {
+      "envPrefix": "EXAMPLE_APP_BUILD",
+      "appId": 5356284,
+      "role": "BUILD、lead、批准执行脚本和进展汇总",
+      "repositories": {"PraiseZhu": "*", "xindong": ["xindong/mivo-canvas-plugin", "xindong/cindy-mivo-plugin"]},
+      "permissions": {"actions": "read", "checks": "read", "contents": "read", "issues": "write", "metadata": "read", "pull_requests": "write", "statuses": "read"}
+    },
+    "PraiseDEVIN": {
+      "envPrefix": "EXAMPLE_APP_DEVIN",
+      "appId": 5815034,
+      "role": "执行会话的 PR 写入、检查读取和其他只读调用",
+      "repositories": {"PraiseZhu": "*", "xindong": ["xindong/mivo-canvas-plugin"]},
+      "permissions": {"actions": "read", "checks": "read", "contents": "read", "issues": "write", "metadata": "read", "pull_requests": "write", "statuses": "read"}
+    },
+    "PraiseTriage": {
+      "envPrefix": "EXAMPLE_APP_TRIAGE",
+      "appId": 5356532,
+      "role": "issue 读取与写入",
+      "repositories": {"PraiseZhu": "*", "xindong": ["xindong/mivo-canvas-plugin", "xindong/cindy-mivo-plugin", "xindong/mivo-canvas"]},
+      "permissions": {"actions": "read", "checks": "read", "contents": "read", "issues": "write", "metadata": "read", "pull_requests": "write", "statuses": "read"}
+    },
+    "PraiseWatch": {
+      "envPrefix": "EXAMPLE_APP_WATCH",
+      "appId": 5356740,
+      "role": "本地审查结果和盯梢读取",
+      "repositories": {"PraiseZhu": "*", "xindong": ["xindong/mivo-canvas-plugin", "xindong/cindy-mivo-plugin"]},
+      "permissions": {"actions": "read", "checks": "read", "contents": "read", "issues": "write", "metadata": "read", "pull_requests": "write", "statuses": "read"}
+    },
+    "Praise Merge": {
+      "envPrefix": "EXAMPLE_APP_MERGE",
+      "appId": 5642127,
+      "role": "合并前核对脚本",
+      "repositories": {"PraiseZhu": "*", "xindong": ["xindong/mivo-canvas-plugin", "xindong/cindy-mivo-plugin"]},
+      "permissions": {"actions": "read", "checks": "read", "contents": "read", "issues": "write", "metadata": "read", "pull_requests": "write", "statuses": "read"}
+    },
+    "Praise QA": {
+      "envPrefix": "EXAMPLE_APP_QA",
+      "appId": 5055491,
+      "role": "Actions 读取与失败作业重跑",
+      "repositories": {"PraiseZhu": "*", "xindong": ["xindong/mivo-canvas-plugin", "xindong/cindy-mivo-plugin"]},
+      "permissions": {"actions": "write", "checks": "read", "contents": "read", "issues": "write", "metadata": "read", "pull_requests": "write", "statuses": "read"}
+    },
+    "Praise Reviewer": {
+      "envPrefix": "EXAMPLE_APP_REVIEWER",
+      "appId": 5491236,
+      "role": "PR 读取",
+      "repositories": {"PraiseZhu": "*", "xindong": ["xindong/mivo-canvas-plugin", "xindong/cindy-mivo-plugin"]},
+      "permissions": {"actions": "read", "checks": "read", "contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"}
+    },
+    "PraiseSweepingMonk": {
+      "envPrefix": "EXAMPLE_APP_SWEEPER",
+      "appId": 5743824,
+      "role": "合并后清理",
+      "repositories": {"PraiseZhu": "*", "xindong": ["xindong/mivo-canvas-plugin", "xindong/cindy-mivo-plugin"]},
+      "permissions": {"contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read"}
+    }
+  }
+}

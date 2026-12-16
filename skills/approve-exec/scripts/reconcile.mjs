@@ -1,0 +1,505 @@
+#!/usr/bin/env node
+// reconcile.mjs — 批准执行 v3 的对账器（PraiseZhu/approve-exec#103）。
+// 给它一个总 issue，它只读 GitHub，算出每个子 issue 走到哪一步、在等谁、等了多久，以及现在该叫醒谁做什么。
+// 不存进度状态、不写 GitHub、不发消息、不写本地文件：同一份事实永远得到同一份输出。
+// 判定规则在 lib/reconcile-rules.mjs（纯函数）；敲门由 reconcile-tick.py 做。
+//
+// CLI:
+//   node scripts/reconcile.mjs --root <owner/repo#号> [--report]
+//   node scripts/reconcile.mjs --replay <回放文件> --at <ISO 时间> [--report] [--charter <章程文件>]
+//   node scripts/reconcile.mjs --roots-from-search [--owner <账号>]
+//   公共：[--now <ISO>] [--gh-fixture <夹具.json>]
+// 输出：stdout 一行 JSON（--report 时是 {ok, root, markdown}）；exit 0 成功（含局部跳过和额度不足）/ 2 参数或全局读取失败。
+import { readFileSync } from 'node:fs';
+import { isMain, nowIso, parseArgs } from './lib/common.mjs';
+import { evaluateUiConfirm, findUiConfirmComment, isUiConfirmOwner, parseDeps, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections } from './lib/issue.mjs';
+import { countGhCalls, ghAuthors, ghLogin, ghRunner, githubOwner, readComments, readIssue, readIssueComments } from './lib/github.mjs';
+import { DEFAULT_OWNER, INSTALLATION_OWNERS } from './lib/app-token.mjs';
+import { capture, openPullsByRepo } from './replay-capture.mjs';
+import { selectCharter, toCharter } from './charter.mjs';
+import { currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
+import { BatchError, mergeDependencyBlockers } from './batch.mjs';
+
+export class ReconcileError extends Error {}
+const reject = (msg) => { throw new ReconcileError(msg); };
+const CORE_THRESHOLD = 500;
+const CORE_RESERVE = 200;
+const ROUND_BUDGET_MS = 520_000;
+const REQUEST_TIMEOUT_MS = 12_000;
+const PRAISEWATCH_APP_ID = 5356740;
+const TIMELINE_PAGES = 10;
+
+const stripHtmlComments = (text) => String(text ?? '').replace(/<!--[\s\S]*?-->/g, '');
+const taskRefsInBody = (body) => stripHtmlComments(body).split(/\r?\n/)
+  .map((line) => /^任务 issue：(\S+#\d+)$/.exec(line.trim())?.[1]).filter(Boolean);
+
+/** 逗号分隔的对账设备号集合（去重、字典序排序，与 reconcile-tick.py 保持一致）。 */
+export function parseReconcileDevices(raw) {
+  if (!raw) return [];
+  return [...new Set(String(raw).split(',').map((item) => item.trim()).filter(Boolean))].sort();
+}
+
+/** 根据 APPROVE_EXEC_SELF_DEVICE 和 APPROVE_EXEC_RECONCILE_DEVICES 判断本机是否负责读这个总 issue。 */
+export function shouldReadRootOnThisDevice(charter, { selfDevice = null, reconcileDevices = [] } = {}) {
+  if (!selfDevice || reconcileDevices.length === 0) return true;
+  const leadSession = String(charter?.lead_session ?? '');
+  if (!leadSession.includes('::')) return true;
+  const leadDevice = leadSession.split('::')[0];
+  if (!leadDevice || leadDevice === selfDevice) return true;
+  if (!reconcileDevices.includes(leadDevice)) {
+    return selfDevice === reconcileDevices[0];
+  }
+  return false;
+}
+
+// helpers
+
+function checkRunsState(runs) {
+  const list = Array.isArray(runs?.check_runs) ? runs.check_runs : [];
+  const pending = list.some((run) => run.status !== 'completed');
+  const completedAts = list
+    .filter((run) => run.status === 'completed' && run.completed_at)
+    .map((run) => run.completed_at)
+    .sort((a, b) => Date.parse(a) - Date.parse(b));
+  return { pending, lastCompletedAt: completedAts.at(-1) ?? null };
+}
+
+/** 每个开着 PR 的子 issue 补「有没有还在跑的检查」和「最后一次检查完成时间」（只在现读时有意义）。 */
+function withPendingChecks(data, readState, online) {
+  const closed = new Set(online ? data.children.filter((child) => Date.parse(child.closed_at) <= Date.parse(data.captured_at)).map((child) => child.ref) : []);
+  for (const pr of data.prs) {
+    if (pr.state !== 'open' || !pr.head_sha || closed.has(pr.task_ref)) continue;
+    const endpoint = `repos/${pr.repo}/commits/${pr.head_sha}/check-runs?per_page=100`;
+    if (online) {
+      const state = readState(endpoint);
+      pr.pending_checks = state.pending;
+      pr.last_check_completed_at = state.lastCompletedAt;
+    } else {
+      try {
+        const state = readState(endpoint);
+        pr.pending_checks = state.pending;
+        pr.last_check_completed_at = state.lastCompletedAt;
+      } catch {
+        pr.pending_checks = false;
+        pr.last_check_completed_at = null;
+      }
+    }
+  }
+  return data;
+}
+
+function checksGreen(gh, repo, head, readCheckRuns) {
+  const runs = readCheckRuns(`repos/${repo}/commits/${head}/check-runs?per_page=100`);
+  if (!Number.isInteger(runs.total_count) || runs.total_count !== runs.check_runs.length) return false;
+  const isLocalReview = (run) => run.app?.id === PRAISEWATCH_APP_ID && run.name === 'local-review' && run.head_sha === head;
+  // 单审和全量审查排队时由 lead 接手。实际合并前仍由 pr-merge 核对全部检查。
+  const ci = runs.check_runs.filter((run) => !(isLocalReview(run) && run.status === 'queued'
+    && run.conclusion === null && ['tier=single', 'tier=full'].includes(run.external_id)));
+  const ciPassed = ci.every((run) => {
+    if (run.status !== 'completed') return false;
+    if (isLocalReview(run)) {
+      return ['tier=none', 'tier=single', 'tier=full'].includes(run.external_id) && run.conclusion === 'success';
+    }
+    return ['success', 'skipped', 'neutral'].includes(run.conclusion);
+  });
+  if (!ciPassed) return false;
+  const status = gh(['api', `repos/${repo}/commits/${head}/status`]);
+  return status.total_count === 0 ? ci.length > 0 : status.total_count > 0 && status.state === 'success';
+}
+
+function readMergedDepAt(gh, depRef, data, depMergedAtCache, timelineCache) {
+  const key = depRef.toLowerCase();
+  if (depMergedAtCache.has(key)) return depMergedAtCache.get(key);
+  const siblingMerged = (data.prs ?? [])
+    .filter((pr) => pr.task_ref?.toLowerCase() === key && pr.merged_at)
+    .map((pr) => pr.merged_at)
+    .sort((a, b) => Date.parse(a) - Date.parse(b))
+    .at(-1) ?? null;
+  if (siblingMerged) {
+    depMergedAtCache.set(key, siblingMerged);
+    return siblingMerged;
+  }
+  const { repo, number, ref } = parseIssueRef(depRef);
+  const mergedAts = [];
+  for (let page = 1; page <= TIMELINE_PAGES; page++) {
+    const endpoint = `repos/${repo}/issues/${number}/timeline?per_page=100&page=${page}`;
+    if (!timelineCache.has(endpoint)) timelineCache.set(endpoint, gh(['api', endpoint]));
+    const timeline = timelineCache.get(endpoint);
+    if (!Array.isArray(timeline)) break;
+    for (const event of timeline) {
+      const source = event.source?.issue;
+      if (event.event !== 'cross-referenced' || !source?.pull_request?.merged_at) continue;
+      if (!String(source.repository_url ?? '').toLowerCase().endsWith(`/${repo.toLowerCase()}`)) continue;
+      if (taskRefsInBody(source.body).some((task) => task.toLowerCase() === ref.toLowerCase())) {
+        mergedAts.push(source.pull_request.merged_at);
+      }
+    }
+    if (timeline.length < 100) break;
+  }
+  const latestAt = mergedAts.sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null;
+  depMergedAtCache.set(key, latestAt);
+  return latestAt;
+}
+
+/** 现读一个总 issue（或独立 issue）→ 事实。 */
+export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
+  let onlineGhError = null;
+  const activeGh = online
+    ? Object.assign((args) => {
+      try {
+        return gh(args);
+      } catch (error) {
+        if (!onlineGhError) onlineGhError = error;
+        throw error;
+      }
+    }, { owner: gh.owner, __login: gh.__login })
+    : gh;
+  const checksByHead = new Map();
+  const readCheckRuns = online?.checkRuns ?? ((endpoint) => {
+    if (!checksByHead.has(endpoint)) checksByHead.set(endpoint, activeGh(['api', endpoint]));
+    return checksByHead.get(endpoint);
+  });
+  const readCheckState = (endpoint) => checkRunsState(readCheckRuns(endpoint));
+  const captured = capture({ gh: activeGh, rootRef, light: true, now, online });
+  if (onlineGhError) throw onlineGhError;
+  const data = withPendingChecks(captured, readCheckState, Boolean(online));
+  // 独立 issue 无 sub_issues 时 capture() 把评论放在 children[0].comments、root.comments 留空；
+  // 复用同一份评论供 toFacts 解析章程与笔记，不新增 API 调用。
+  const standalone = !data.root?.comments?.length
+    && data.children?.length === 1
+    && data.children[0].ref?.toLowerCase() === data.root?.ref?.toLowerCase();
+  const facts = toFacts(standalone ? { ...data, root: { ...data.root, comments: data.children[0].comments } } : data, now);
+  const dependencyCache = online?.dependencyCache ?? new Map();
+  const timelineCache = online?.timelineCache ?? new Map();
+  const depMergedAtCache = online?.depMergedAtCache ?? new Map();
+  const memoGh = Object.assign((args) => {
+    if (args[0] === 'api' && args.length === 2 && /\/timeline\?/.test(args[1])) {
+      if (!timelineCache.has(args[1])) timelineCache.set(args[1], activeGh(args));
+      return timelineCache.get(args[1]);
+    }
+    return activeGh(args);
+  }, { owner: activeGh.owner, __login: activeGh.__login });
+
+  for (const child of facts.children) {
+    const { repo, number: issueNumber } = parseIssueRef(child.ref);
+    const stage = selectStage(child, facts.root, facts.charter);
+    const direct = facts.charter?.mode === 'direct' && facts.root?.toLowerCase() === child.ref?.toLowerCase();
+    if (stage.stage === 'not_started' && !direct) {
+      try {
+        const rawChild = data.children.find((entry) => entry.ref === child.ref);
+        const isSafeRawBody = rawChild
+          && !rawChild.truncated
+          && typeof rawChild.body === 'string'
+          && rawChild.body !== '[REDACTED]'
+          && !rawChild.body.includes('[EMAIL]');
+        const hasRawUser = Boolean(rawChild && Object.hasOwn(rawChild, 'user'));
+        let taskBody;
+        let taskUser;
+        if (isSafeRawBody && hasRawUser) {
+          taskBody = rawChild.body;
+          taskUser = rawChild.user;
+        } else {
+          const liveIssue = readIssue(activeGh, repo, issueNumber);
+          taskBody = liveIssue.body;
+          taskUser = liveIssue.user?.login ?? null;
+        }
+        const sections = splitSections(taskBody);
+        const rawComments = Array.isArray(rawChild?.comments) && !rawChild.comments.some((c) => c?.body === '[REDACTED]')
+          ? rawChild.comments
+          : readIssueComments(activeGh, repo, issueNumber);
+        const nowMs = Date.parse(now);
+        const taskComments = Number.isFinite(nowMs)
+          ? rawComments.filter((c) => !c?.created_at || Date.parse(c.created_at) <= nowMs)
+          : rawComments;
+        const uiConfirm = evaluateUiConfirm({
+          issue: { user: taskUser, body: taskBody },
+          sections,
+          comments: taskComments,
+        });
+        if (uiConfirm) {
+          child.ui_confirm = { tier: uiConfirm.tier, missing: uiConfirm.missing, reason: uiConfirm.reason };
+        } else if (isUiConfirmOwner(taskUser)) {
+          const uiTier = parseUiTier(sectionText(sections, '界面与交互预期'));
+          if (uiTier === 'style' || uiTier === 'interaction') {
+            const mockup = parseUiMockup(sectionText(sections, '界面稿'));
+            const confirm = mockup ? findUiConfirmComment(taskComments, mockup.version) : null;
+            if (confirm?.created_at) child.ui_confirmed_at = confirm.created_at;
+          }
+        }
+        const hard = parseDeps(sectionText(sections, '依赖'), repo, child.ref).hard;
+        const blockers = mergeDependencyBlockers({
+          gh: memoGh, repo, number: issueNumber, body: '', taskRef: child.ref, taskBody, cache: dependencyCache,
+        });
+        if (blockers.length > 0) {
+          child.deps = { ready: false, blockers, last_merged_at: null };
+        } else if (hard.length === 0) {
+          child.deps = { ready: true, last_merged_at: null };
+        } else {
+          const mergedTimes = hard
+            .map((dep) => readMergedDepAt(memoGh, dep, data, depMergedAtCache, timelineCache))
+            .filter(Boolean)
+            .sort((a, b) => Date.parse(a) - Date.parse(b));
+          child.deps = { ready: true, last_merged_at: mergedTimes.at(-1) ?? null };
+        }
+      } catch (error) {
+        if (error instanceof PlanError) {
+          child.deps = { ready: false, blockers: [`无法解析依赖：${error.message}`], last_merged_at: null };
+        } else {
+          throw error;
+        }
+      }
+      continue;
+    }
+    if (!child.pr || child.pr.draft || child.closed || child.pr.merged) continue;
+    const { pr } = child;
+    // 现读以 GitHub 的 PR head 为准，提交时间线可能含时间晚于本轮的提交。
+    pr.head = data.prs.find((p) => p.task_ref === child.ref && p.number === pr.number)?.head_sha ?? null;
+    const route = mergeRoute(repo);
+    const hasMergeRequest = route === 'partner' && Boolean(currentMergeRequest(child, pr));
+    if (stage.stage !== 'merge_ready' && !hasMergeRequest) continue;
+    try {
+      const live = online?.openPull(repo, pr.number) ?? activeGh(['api', `repos/${repo}/pulls/${pr.number}`]);
+      if (live.state !== 'open' || live.draft || live.head?.sha !== pr.head || live.base?.ref !== pr.base) {
+        pr.merge_blockers = ['本轮读取期间 PR 状态变化'];
+        continue;
+      }
+      const task = readIssue(activeGh, repo, issueNumber);
+      pr.merge_blockers = mergeDependencyBlockers({ gh: memoGh, repo, number: pr.number, body: live.body, taskRef: child.ref, taskBody: task.body, cache: dependencyCache });
+      if (route === 'partner') {
+        pr.auto_queued = Boolean(pr.label_at) && isMivoAutoQueued({
+          repo, number: pr.number, base: pr.base, body: live.body, author: live.user?.login,
+        });
+      }
+      const latestSelfCheck = direct
+        ? child.events.filter((event) => event.type === 'prereview'
+          && event.head && event.head === pr.head).at(-1)
+        : null;
+      const selfCheck = latestSelfCheck
+        && /(?:审查\s*[:：]?\s*(?:通过|放行)|review\s*:?\s*(?:pass|passed|success))/i.test(String(latestSelfCheck.note ?? ''))
+        && /e2e\s*[:：]?\s*(?:通过|pass(?:ed)?|success)/i.test(String(latestSelfCheck.note ?? ''))
+        && !/(?:审查|review)[^；;。\n]*(?:不通过|未通过|失败|fail(?:ed)?)|e2e[^；;。\n]*(?:不通过|未通过|失败|fail(?:ed)?)/i.test(String(latestSelfCheck.note ?? ''))
+        ? latestSelfCheck : null;
+      if ((direct || route === 'self')
+        && !pr.merge_blockers.length && pr.head && (direct ? Boolean(selfCheck) : stage.pass?.head === pr.head)) {
+        pr.checks_green = checksGreen(activeGh, repo, pr.head, readCheckRuns);
+      }
+    } catch (error) {
+      const syntaxError = error instanceof PlanError || (error instanceof BatchError && /合并顺序/.test(error.message));
+      if (online && !syntaxError) throw error;
+      pr.merge_blockers = [`无法确认合并条件：${error.message}`];
+    }
+  }
+  if (onlineGhError) throw onlineGhError;
+  return facts;
+}
+
+function searchRoots(gh, login, installationOwner) {
+  const scope = installationOwner === 'xindong' ? ' org:xindong' : installationOwner ? ' user:PraiseZhu' : '';
+  const queries = [
+    { q: `is:issue is:open author:${login} label:总issue${scope}`, fromCharterSearch: false },
+    { q: `is:issue is:open author:${login} -label:总issue "批准执行章程" in:comments${scope}`, fromCharterSearch: true },
+  ];
+  const byRef = new Map();
+  for (const { q, fromCharterSearch } of queries) {
+    const res = gh(['api', `search/issues?q=${encodeURIComponent(q)}&per_page=100`]);
+    for (const issue of res?.items ?? []) {
+      const ref = `${String(issue.repository_url ?? '').split('/').slice(-2).join('/')}#${issue.number}`;
+      const key = ref.toLowerCase();
+      if (!byRef.has(key)) byRef.set(key, { ref, issue, fromCharterSearch });
+    }
+  }
+  return [...byRef.values()].sort((left, right) => (left.ref < right.ref ? -1 : Number(left.ref > right.ref)));
+}
+
+function installationBudget(counted, calls, deadline, coreRemaining) {
+  const core = counted(['api', 'rate_limit'])?.resources?.core;
+  if (!Number.isSafeInteger(core?.remaining) || !Number.isSafeInteger(core?.reset) || core.remaining < 0 || core.reset <= 0) {
+    reject(`读不到 owner ${counted.owner} 的 GitHub REST core 额度或重置时间`);
+  }
+  const quota = core.remaining < CORE_THRESHOLD
+    ? { remaining: core.remaining, threshold: CORE_THRESHOLD, reset_at: new Date(core.reset * 1000).toISOString() }
+    : null;
+  let stopReason;
+  const gh = (args) => {
+    if (quota) reject(`owner ${counted.owner} 安装额度低于 ${CORE_THRESHOLD} 次，跳过该安装覆盖的仓`);
+    if (stopReason) reject(stopReason);
+    if (performance.now() >= deadline) reject('本轮 GitHub 读取已到 520 秒上限');
+    if (coreRemaining() <= CORE_RESERVE || core.remaining - (calls.total - 1) <= CORE_RESERVE) {
+      reject(`owner ${counted.owner} 接近 GitHub core 额度预留线（${CORE_RESERVE} 次），停止读取`);
+    }
+    try {
+      return counted(args);
+    } catch (error) {
+      if (/API rate limit exceeded|secondary rate limit/i.test(error.message)) stopReason = error.message;
+      throw error;
+    }
+  };
+  return { gh, quota, login: ghLogin(counted) };
+}
+
+export function reconcileSearch({ gh, login, installationOwner, now, selfDevice = null, reconcileDevices = [] }) {
+  const runs = [];
+  const skipped = [];
+  const otherDeviceRoots = [];
+  let parked = 0;
+  const authors = ghAuthors(gh, login);
+  const openPull = openPullsByRepo(gh);
+  const checksByHead = new Map();
+  const checkRuns = (endpoint) => {
+    if (!checksByHead.has(endpoint)) checksByHead.set(endpoint, gh(['api', endpoint]));
+    return checksByHead.get(endpoint);
+  };
+  const dependencyCache = new Map();
+  const timelineCache = new Map();
+  const depMergedAtCache = new Map();
+  for (const { ref, issue, fromCharterSearch } of searchRoots(gh, login, installationOwner)) {
+    if (isParked(issue.labels)) {
+      parked += 1;
+      continue;
+    }
+    try {
+      const { repo, number } = parseIssueRef(ref);
+      const comments = readComments(gh, `repos/${repo}/issues/${number}/comments`);
+      const charter = selectCharter(comments, authors);
+      if (!charter) {
+        if (fromCharterSearch) skipped.push({ root: ref, reason: '评论中未读到有效运行章程' });
+        continue;
+      }
+      if (!shouldReadRootOnThisDevice(charter, { selfDevice, reconcileDevices })) {
+        otherDeviceRoots.push(ref);
+        continue;
+      }
+      const listedIssue = typeof issue.body === 'string' || issue.body === null ? issue : null;
+      const facts = readFacts({
+        gh, rootRef: ref, now,
+        online: { login, issue: listedIssue, comments, openPull, checkRuns, dependencyCache, timelineCache, depMergedAtCache },
+      });
+      if (facts.charter) {
+        runs.push({
+          ...reconcile(facts),
+          mode: facts.charter.mode ?? 'lead',
+          lead_session: facts.charter.lead_session,
+          acceptor_session: facts.charter.acceptor_session ?? null,
+        });
+      } else if (fromCharterSearch) skipped.push({ root: ref, reason: '评论中未读到有效运行章程' });
+    } catch (error) {
+      skipped.push({ root: ref, reason: error.message });
+    }
+  }
+  return { runs, skipped, parked, other_device_roots: otherDeviceRoots };
+}
+
+// cli
+
+export function main(argv = process.argv.slice(2)) {
+  const args = parseArgs(argv);
+  const fixture = typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null;
+  const now = typeof args.now === 'string' ? args.now : nowIso();
+  try {
+    if (args['roots-from-search'] === true) {
+      const deadline = performance.now() + ROUND_BUDGET_MS;
+      const timeout = () => Math.max(1, Math.min(REQUEST_TIMEOUT_MS, Math.ceil(deadline - performance.now())));
+      const selfDevice = String(process.env.APPROVE_EXEC_SELF_DEVICE ?? '').trim() || null;
+      const reconcileDevices = parseReconcileDevices(process.env.APPROVE_EXEC_RECONCILE_DEVICES);
+      const requestedOwner = typeof args.owner === 'string'
+        ? args.owner
+        : (process.env.APPROVE_EXEC_OWNER || null);
+      const searchOwner = fixture ? null : (requestedOwner ?? DEFAULT_OWNER);
+      const installationOwners = fixture ? [null] : INSTALLATION_OWNERS;
+      const budgets = new Map();
+      const installationCalls = [];
+      const failures = new Map();
+      const result = {
+        ok: true,
+        at: now,
+        runs: [],
+        skipped: [],
+        parked: 0,
+        ...(selfDevice ? { other_device_roots: [] } : {}),
+        calls: { total: 0, by_repo: {}, other: 0 },
+      };
+      const recordFailure = (installationOwner, error) => {
+        if (fixture) throw error;
+        failures.set(installationOwner, error.message);
+        result.skipped.push({ owner: installationOwner, reason: error.message });
+      };
+      for (const installationOwner of installationOwners) {
+        let remaining = Infinity;
+        const { gh, calls } = countGhCalls(ghRunner(fixture, {
+          timeout,
+          ...(installationOwner ? { owner: installationOwner } : {}),
+          onCoreRemaining: (value) => { remaining = value; },
+        }));
+        installationCalls.push(calls);
+        try {
+          budgets.set(installationOwner, installationBudget(gh, calls, deadline, () => remaining));
+        } catch (error) {
+          recordFailure(installationOwner, error);
+        }
+      }
+      const rateLimits = [];
+      for (const [installationOwner, budget] of budgets) {
+        if (budget.quota) {
+          rateLimits.push(installationOwner ? { owner: installationOwner, ...budget.quota } : budget.quota);
+          result.skipped.push({ owner: installationOwner ?? budget.login, reason: `安装额度低于 ${CORE_THRESHOLD}，跳过该安装覆盖的仓` });
+          continue;
+        }
+        const gh = (command) => {
+          const target = installationOwner ? githubOwner(command, installationOwner) : null;
+          const match = installationOwners.find((candidate) => candidate?.toLowerCase() === target?.toLowerCase());
+          const selected = budgets.get(match ?? target);
+          if (!selected) reject(failures.get(match ?? target) ?? `对账未配置 owner ${target} 的安装额度`);
+          return selected.gh(command);
+        };
+        try {
+          const run = reconcileSearch({
+            gh,
+            login: searchOwner ?? budget.login,
+            installationOwner,
+            now,
+            selfDevice,
+            reconcileDevices,
+          });
+          result.runs.push(...run.runs);
+          result.skipped.push(...run.skipped);
+          result.parked += run.parked;
+          if (selfDevice) result.other_device_roots.push(...run.other_device_roots);
+        } catch (error) {
+          recordFailure(installationOwner, error);
+        }
+      }
+      if (failures.size === installationOwners.length) {
+        reject(installationOwners.map((owner) => `owner ${owner}：${failures.get(owner)}`).join('；'));
+      }
+      for (const calls of installationCalls) {
+        result.calls.total += calls.total;
+        result.calls.other += calls.other;
+        for (const [repo, count] of Object.entries(calls.by_repo)) {
+          result.calls.by_repo[repo] = (result.calls.by_repo[repo] ?? 0) + count;
+        }
+      }
+      if (fixture && rateLimits.length) result.rate_limit = rateLimits[0];
+      if (!fixture && rateLimits.length) result.rate_limits = rateLimits;
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+      return 0;
+    }
+    let facts;
+    if (typeof args.replay === 'string') {
+      if (typeof args.at !== 'string' || Number.isNaN(Date.parse(args.at))) reject('--replay 要配 --at <ISO 时间>');
+      let data;
+      try { data = JSON.parse(readFileSync(args.replay, 'utf8')); } catch (err) { reject(`读不了回放文件 ${args.replay}（${err.code ?? err.message}）`); }
+      const charter = typeof args.charter === 'string' ? toCharter(JSON.parse(readFileSync(args.charter, 'utf8'))) : undefined;
+      facts = toFacts(data, args.at, { charter });
+    } else if (typeof args.root === 'string') {
+      facts = readFacts({ gh: ghRunner(fixture, { owner: typeof args.owner === 'string' ? args.owner : undefined }), rootRef: args.root, now });
+    } else reject('要填 --root <owner/repo#号>、--replay <回放文件> --at <ISO> 或 --roots-from-search');
+    const out = args.report === true ? { ok: true, root: facts.root, markdown: toReport(facts).markdown } : reconcile(facts);
+    process.stdout.write(`${JSON.stringify(out)}\n`);
+    return 0;
+  } catch (err) {
+    process.stderr.write(`[REJECT] ${err.message}\n`);
+    return 2;
+  }
+}
+
+if (isMain(import.meta.url)) process.exitCode = main();

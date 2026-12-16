@@ -1,0 +1,151 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createGhRunner, main, readPr } from './review-packets.mjs'
+
+const HEAD = 'a'.repeat(40)
+const PREV = 'b'.repeat(40)
+const fakeGh = (head = HEAD) => (args) => {
+  assert.deepEqual(args, ['api', 'repos/PraiseZhu/panoptes/pulls/299'])
+  return JSON.stringify({ head: { sha: head }, base: { ref: 'main' }, title: 't', body: '任务 issue：PraiseZhu/panoptes#292', html_url: 'https://github.com/PraiseZhu/panoptes/pull/299' })
+}
+
+test('取现 head 和任务 issue，两份包都带固定口径', () => {
+  const out = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: fakeGh() })
+  assert.equal(out.head, HEAD)
+  assert.equal(out.issue, 'PraiseZhu/panoptes#292')
+  for (const p of [out.review, out.e2e]) {
+    assert.match(p, new RegExp(`head ${HEAD}`))
+    assert.match(p, /timeout 300/)
+    assert.match(p, /不在主检出跑 git clean/)
+  }
+  assert.match(out.review, /既有问题/)
+  assert.match(out.review, /review-pr\/SKILL\.md/)
+  assert.match(out.review, /不 Approve、不合并/)
+  assert.doesNotMatch(out.review, /GPT 单审/)
+  assert.match(out.e2e, /e2e-299-main/)
+})
+
+test('复审带上轮 head、上轮问题和已裁定不修', () => {
+  const files = { f: '1. prretro 缺指纹', s: 'rollback 证据可手写' }
+  const out = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299', '--prev-head', PREV, '--prev-findings', 'f', '--settled', 's'], { gh: fakeGh(), read: (k) => files[k] })
+  assert.match(out.review, /取代你针对 bbbbbbbb/)
+  assert.match(out.review, /prretro 缺指纹/)
+  assert.match(out.e2e, /本轮不要再报：\nrollback 证据可手写/)
+})
+
+test('head 读不到或 prev-head 不是 40 位就拒绝', () => {
+  assert.throws(() => main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: fakeGh('xyz') }), /读不到/)
+  assert.throws(() => main(['--repo', 'PraiseZhu/panoptes', '--pr', '299', '--prev-head', 'abc'], { gh: fakeGh() }), /40 位/)
+})
+
+const fakeRepoGh = (repo, pr, { head = HEAD, base = 'main', title = 't', body = `任务 issue：${repo}#1` } = {}) => (args) => {
+  assert.deepEqual(args, ['api', `repos/${repo}/pulls/${pr}`])
+  return JSON.stringify({ head: { sha: head }, base: { ref: base }, title, body, html_url: `https://github.com/${repo}/pull/${pr}` })
+}
+
+test('#134 SC1：PraiseZhu/ai-workspace 的 e2e 派工包在 PR 工作树跑自身 workbench-graybox.mjs（--kind ai-workspace），原样贴 JSON 并保留 SC 演示', () => {
+  const out = main(['--repo', 'PraiseZhu/ai-workspace', '--pr', '149'], { gh: fakeRepoGh('PraiseZhu/ai-workspace', 149) })
+  assert.match(out.e2e, /\(cd \.worktrees\/test\/e2e-149 && timeout 300 node scripts\/e2e\/workbench-graybox\.mjs --repo-dir \. --kind ai-workspace --json\)/)
+  assert.match(out.e2e, /原样贴 JSON 和退出码，不做判断/)
+  assert.match(out.e2e, /在真实入口上演示每条 SC 和上轮修复的场景/)
+  assert.doesNotMatch(out.e2e, /Project ClaudeHome/)
+  assert.doesNotMatch(out.review, /workbench-graybox\.mjs/)
+
+  const nonMain = main(['--repo', 'PraiseZhu/ai-workspace', '--pr', '149'], { gh: fakeRepoGh('PraiseZhu/ai-workspace', 149, { base: 'release/v1' }) })
+  assert.match(nonMain.e2e, /--kind ai-workspace --base "origin\/release\/v1" --json/)
+})
+
+test('#134 SC1：PraiseZhu/project-skills 的 e2e 派工包跑本机 Project ClaudeHome main 的 workbench-graybox.mjs（--kind project-skills），原样贴 JSON 并保留 SC 演示', () => {
+  const out = main(['--repo', 'PraiseZhu/project-skills', '--pr', '134'], { gh: fakeRepoGh('PraiseZhu/project-skills', 134) })
+  assert.match(out.e2e, /Project ClaudeHome\/scripts\/e2e\/workbench-graybox\.mjs/)
+  assert.match(out.e2e, /--kind project-skills --repo-dir "\.worktrees\/test\/e2e-134" --json/)
+  assert.match(out.e2e, /原样贴 JSON 和退出码，不做判断/)
+  assert.match(out.e2e, /在真实入口上演示每条 SC 和上轮修复的场景/)
+  assert.doesNotMatch(out.review, /workbench-graybox\.mjs/)
+})
+
+test('#134 SC1：非工作台仓（xindong/cindy-mivo-plugin）的 e2e 派工包与 main 版逐字相同', () => {
+  const out = main(['--repo', 'xindong/cindy-mivo-plugin', '--pr', '42'], {
+    gh: fakeRepoGh('xindong/cindy-mivo-plugin', 42, { body: '任务 issue：xindong/cindy-mivo-plugin#40' }),
+  })
+  const expectedE2e = [
+    `e2e PR #42（xindong/cindy-mivo-plugin），head ${HEAD}。首轮：完整审查 origin/main...<head>。`,
+    'Intent：合并前的独立检查。PR：https://github.com/xindong/cindy-mivo-plugin/pull/42；任务 issue：xindong/cindy-mivo-plugin#40（按它的范围、不做和验收标准 SC 对照）。PR 标题：t',
+    '\nDecisions：同一套测试在 PR head 和 origin/main 上各跑一次，只有 PR 上失败、main 上通过的才算 PR 问题。只报本 PR 引入的 P0–P2（P2 含误导性测试、SC 没达成、声称的验证实际没做）。',
+    '\nTask：git fetch origin pull/42/head；当前工作目录就是 xindong/cindy-mivo-plugin 主检出。在 .worktrees/test/e2e-42（PR head）和 .worktrees/test/e2e-42-main（origin/main）各建 detached 树，测完都移除。跑受影响的测试，并在真实入口上演示每条 SC 和上轮修复的场景。交付：每条 SC 的实测结论、演示结果、PR 独有失败清单、P0–P2。每条测试和脚本命令都加 timeout 300；超时就停掉自己启动的进程，把这一项记为「本机未跑成」并写原因，接着做下一项。验证命令只写一行 pass/fail（命令、结果、日志路径），失败附一行最相关错误；完整输出写进仓内 _tmp/ 的日志文件。日志放仓内 _tmp/e2e-42/。',
+    '\nBoundaries：不在主检出跑 git clean / reset --hard / stash / checkout -- .，不切主检出分支；不删未入库文件；只写自己建的工作树和仓内 _tmp/；kill 只针对自己启动的进程；不改代码、不推送、不在 GitHub 发评论或 review、不改 PR 状态。最后确认自己建的工作树已移除、主检出干净。不跑会对外发消息或推送的入口。',
+  ].join('')
+  assert.equal(out.e2e, expectedE2e)
+  assert.doesNotMatch(out.e2e, /workbench-graybox\.mjs/)
+})
+
+test('#134 P2 修复：小写 --repo（praisezhu/ai-workspace、praisezhu/project-skills）仍带灰盒命令', () => {
+  const aiOut = main(['--repo', 'praisezhu/ai-workspace', '--pr', '149'], { gh: fakeRepoGh('praisezhu/ai-workspace', 149) })
+  assert.match(aiOut.e2e, /\(cd \.worktrees\/test\/e2e-149 && timeout 300 node scripts\/e2e\/workbench-graybox\.mjs --repo-dir \. --kind ai-workspace --json\)/)
+  assert.match(aiOut.e2e, /原样贴 JSON 和退出码，不做判断/)
+  assert.doesNotMatch(aiOut.review, /workbench-graybox\.mjs/)
+
+  const skillsOut = main(['--repo', 'praisezhu/project-skills', '--pr', '135'], { gh: fakeRepoGh('praisezhu/project-skills', 135) })
+  assert.match(skillsOut.e2e, /Project ClaudeHome\/scripts\/e2e\/workbench-graybox\.mjs/)
+  assert.match(skillsOut.e2e, /--kind project-skills --repo-dir "\.worktrees\/test\/e2e-135" --json/)
+  assert.match(skillsOut.e2e, /原样贴 JSON 和退出码，不做判断/)
+  assert.doesNotMatch(skillsOut.review, /workbench-graybox\.mjs/)
+})
+
+test('#192 SC1/SC2 review-packets 读取走 Praise Merge；mergeStateStatus/mergeable 保留个人；makecindy 回退个人留 1 行', () => {
+  const seen = []
+  const tokenCalls = []
+  const getToken = (owner, opts) => {
+    tokenCalls.push({ owner, app: opts.app, repository: opts.repository })
+    if (owner === 'makecindy') {
+      const err = new Error(`没有 owner ${owner} 的安装`)
+      err.code = 'MISSING_INSTALLATION'
+      throw err
+    }
+    return `${opts.app}-${owner}-token`
+  }
+  const exec = (bin, args, opts) => {
+    seen.push({ bin, args, env: opts.env })
+    return JSON.stringify({ head: { sha: HEAD }, base: { ref: 'main' }, title: 't', body: '任务 issue：PraiseZhu/project-skills#192', html_url: 'https://github.com/PraiseZhu/project-skills/pull/1' })
+  }
+  const gh = createGhRunner({ exec, env: { PATH: process.env.PATH, GH_TOKEN: 'personal', GITHUB_TOKEN: 'personal2' }, getToken })
+
+  readPr({ repo: 'PraiseZhu/project-skills', pr: 12 }, { gh })
+  readPr({ repo: 'xindong/mivo-canvas-plugin', pr: 34 }, { gh })
+  assert.equal(seen[0].env.GH_APP, 'Praise Merge')
+  assert.equal(seen[0].env.GH_TOKEN, 'Praise Merge-PraiseZhu-token')
+  assert.equal(seen[0].env.GITHUB_TOKEN, undefined)
+  assert.equal(seen[1].env.GH_APP, 'Praise Merge')
+  assert.equal(seen[1].env.GH_TOKEN, 'Praise Merge-xindong-token')
+
+  // SC2：读 mergeStateStatus / mergeable 不带 App 令牌
+  const beforeTokens = tokenCalls.length
+  gh(['pr', 'view', '12', '-R', 'PraiseZhu/project-skills', '--json', 'mergeStateStatus,mergeable'])
+  gh(['api', 'repos/PraiseZhu/project-skills/pulls/12', '--jq', '{mergeStateStatus: .mergeable_state, mergeable: .mergeable}'])
+  assert.equal(tokenCalls.length, beforeTokens)
+  assert.equal(seen[2].env.GH_TOKEN, undefined)
+  assert.equal(seen[2].env.GH_APP, undefined)
+  assert.equal(seen[3].env.GH_TOKEN, undefined)
+  assert.equal(seen[3].env.GH_APP, undefined)
+
+  // SC1：makecindy/cindy 回退个人且留 1 行 personal_fallback
+  let stderrText = ''
+  const origWrite = process.stderr.write
+  process.stderr.write = (chunk) => { stderrText += String(chunk); return true }
+  try {
+    readPr({ repo: 'makecindy/cindy', pr: 9 }, { gh })
+    readPr({ repo: 'makecindy/cindy', pr: 10 }, { gh })
+  } finally {
+    process.stderr.write = origWrite
+  }
+  assert.equal(seen[4].env.GH_TOKEN, undefined)
+  assert.equal(seen[4].env.GH_APP, undefined)
+  assert.equal(seen[5].env.GH_TOKEN, undefined)
+  const fallbackLines = stderrText.trim().split('\n').filter((line) => line.includes('personal_fallback'))
+  assert.deepEqual(fallbackLines, ['personal_fallback: makecindy'])
+
+  // 仓名含 viewer 不得误判为个人身份字段，仍走 Praise Merge
+  readPr({ repo: 'PraiseZhu/viewer-tools', pr: 1 }, { gh })
+  assert.equal(seen[6].env.GH_APP, 'Praise Merge')
+  assert.equal(seen[6].env.GH_TOKEN, 'Praise Merge-PraiseZhu-token')
+})

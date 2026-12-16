@@ -1,0 +1,8 @@
+{
+  "read_node": "wiki.v2.space.getNode",
+  "read_doc": "docx_read",
+  "list_blocks": "docx.v1.documentBlock.list",
+  "append_blocks": "docx_append_blocks",
+  "upload_image": "docx_upload_image",
+  "forbidden": ["wiki_search", "wiki_list_nodes", "docx_insert_image", "wiki.v2.space.listChild"]
+}

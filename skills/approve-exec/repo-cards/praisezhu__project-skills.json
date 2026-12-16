@@ -1,0 +1,64 @@
+{
+  "schema": "approve-exec/repo-card@1",
+  "repo": "PraiseZhu/project-skills",
+  "post_ready": "session",
+  "always_allowed": [
+    "docs/pr/{pr}/**"
+  ],
+  "hot_files": [
+    {
+      "path": "skills/approve-exec/scripts/run-tests.mjs",
+      "why": "新增或删除 approve-exec 测试文件都必须同步更新 TEST_FILES 枚举（CLAUDE.md；skills/approve-exec/scripts/run-tests.mjs:18-43）"
+    },
+    {
+      "path": "skills/approve-exec/SKILL.md",
+      "why": "批准执行协议核心文档，多个改进 PR 常同时修改（PraiseZhu/project-skills#114）"
+    }
+  ],
+  "guards": [
+    {
+      "name": "approve-exec 测试枚举",
+      "rule": "skills/approve-exec/tests/ 顶层 *.test.mjs 必须与 scripts/run-tests.mjs 的 TEST_FILES 一致（.github/workflows/personal-ci.yml:108-109）"
+    },
+    {
+      "name": "禁止软链与敏感文件",
+      "rule": "仓库禁止入库 symlink/gitlink 及 .gitignore 列出的本机私有文件（CLAUDE.md；.github/workflows/personal-ci.yml:89-91）"
+    }
+  ],
+  "targeted_test": "for f in {files}; do case \"$f\" in *.py) python3 -B \"$f\" || exit 1 ;; *) node --test --test-force-exit \"$f\" || exit 1 ;; esac; done",
+  "verify": [
+    {
+      "name": "workflow 校验",
+      "command": "actionlint -color -shellcheck='' -pyflakes=''",
+      "ci_check": "workflow-validation",
+      "source": ".github/workflows/personal-ci.yml:33-35"
+    },
+    {
+      "name": "敏感路径与密钥扫描",
+      "command": "python3 .github/ci/check-change-paths.py",
+      "ci_check": "credential-scan",
+      "source": ".github/workflows/personal-ci.yml:47-65"
+    },
+    {
+      "name": "技能结构与链接检查",
+      "command": "python3 .github/ci/check-content.py docs && python3 .github/ci/check-skills.py .",
+      "ci_check": "project-checks",
+      "source": ".github/workflows/personal-ci.yml:83-102"
+    },
+    {
+      "name": "全仓技能测试与枚举检查",
+      "command": "python3 .github/ci/run-skill-tests.py && node skills/approve-exec/scripts/run-tests.mjs",
+      "ci_check": "project-checks",
+      "source": ".github/workflows/personal-ci.yml:103-109"
+    }
+  ],
+  "review_rules": [
+    "CLAUDE.md",
+    "AGENTS.md"
+  ],
+  "pitfalls": [
+    "skills/ 是 ~/.claude/skills 的 live 软链源，改动须在工作树内进行，不直接改主检出（CLAUDE.md）",
+    "已知失败测试列在 .github/ci/test-quarantine.txt，不为让 PR 变绿新增条目（CLAUDE.md）",
+    "检查脚本里子进程、解析、读文件任一步出错都判不通过，不从包装层的退出码推断结果（PraiseZhu/project-skills#120：PR #115 修复轮把读不到的退出码当成 0）"
+  ]
+}

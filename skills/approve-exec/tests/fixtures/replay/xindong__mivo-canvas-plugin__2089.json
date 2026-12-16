@@ -1,0 +1,3893 @@
+{
+  "schema": "approve-exec/replay@1",
+  "slim": true,
+  "captured_at": "2026-11-14T19:25:59.927Z",
+  "login": "PraiseZhu",
+  "root": {
+    "ref": "xindong/mivo-canvas-plugin#2089",
+    "state": "open",
+    "state_reason": null,
+    "comments": [
+      {
+        "id": 900000001,
+        "user": "github-actions[bot]",
+        "created_at": "2026-11-10T07:36:49Z",
+        "body": "",
+        "truncated": false
+      },
+      {
+        "id": 900000002,
+        "user": "praiseautomation[bot]",
+        "created_at": "2026-11-12T13:18:53Z",
+        "body": "",
+        "truncated": false
+      },
+      {
+        "id": 900000003,
+        "user": "PraiseZhu",
+        "created_at": "2026-11-12T14:24:44Z",
+        "body": "",
+        "truncated": false
+      },
+      {
+        "id": 900000004,
+        "user": "PraiseZhu",
+        "created_at": "2026-11-12T16:40:31Z",
+        "body": "",
+        "truncated": false
+      },
+      {
+        "id": 900000005,
+        "user": "PraiseZhu",
+        "created_at": "2026-11-13T04:30:17Z",
+        "body": "",
+        "truncated": false
+      },
+      {
+        "id": 900000006,
+        "user": "PraiseZhu",
+        "created_at": "2026-11-14T16:42:22Z",
+        "body": "",
+        "truncated": false
+      }
+    ],
+    "title": "",
+    "body": "",
+    "truncated": false
+  },
+  "children": [
+    {
+      "ref": "xindong/mivo-canvas-plugin#2090",
+      "state": "closed",
+      "state_reason": "completed",
+      "comments": [
+        {
+          "id": 900000007,
+          "user": "github-actions[bot]",
+          "created_at": "2026-11-10T07:37:18Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000008,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-10T10:14:03Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000009,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-10T13:17:08Z",
+          "body": "",
+          "truncated": false
+        }
+      ],
+      "title": "",
+      "body": "",
+      "truncated": false
+    },
+    {
+      "ref": "xindong/mivo-canvas-plugin#2091",
+      "state": "closed",
+      "state_reason": "completed",
+      "comments": [
+        {
+          "id": 900000010,
+          "user": "github-actions[bot]",
+          "created_at": "2026-11-10T07:38:03Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000011,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-10T15:32:37Z",
+          "body": "",
+          "truncated": false
+        }
+      ],
+      "title": "",
+      "body": "",
+      "truncated": false
+    },
+    {
+      "ref": "xindong/mivo-canvas-plugin#2092",
+      "state": "closed",
+      "state_reason": "completed",
+      "comments": [
+        {
+          "id": 900000012,
+          "user": "github-actions[bot]",
+          "created_at": "2026-11-10T07:38:50Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000013,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-10T17:15:50Z",
+          "body": "批准执行派发：2026-11-10 xindong/mivo-canvas-plugin#2092 → 会话 00000000-0000-4000-8000-000000000001（会话标题已去掉）",
+          "truncated": false
+        },
+        {
+          "id": 900000014,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-10T17:30:04Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000015,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-10T17:54:32Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000016,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-10T18:29:36Z",
+          "body": "批准执行验收：通过（会话标题已去掉）。",
+          "truncated": false
+        },
+        {
+          "id": 900000017,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T05:45:41Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000018,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T05:46:16Z",
+          "body": "批准执行归档：2026-11-12 xindong/mivo-canvas-plugin#2092 会话 00000000-0000-4000-8000-000000000001",
+          "truncated": false
+        }
+      ],
+      "title": "",
+      "body": "",
+      "truncated": false
+    },
+    {
+      "ref": "xindong/mivo-canvas-plugin#2093",
+      "state": "closed",
+      "state_reason": "completed",
+      "comments": [
+        {
+          "id": 900000019,
+          "user": "github-actions[bot]",
+          "created_at": "2026-11-10T07:39:36Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000020,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-11T11:58:19Z",
+          "body": "批准执行派发：2026-11-11 xindong/mivo-canvas-plugin#2093 → 会话 00000000-0000-4000-8000-000000000002（会话标题已去掉）",
+          "truncated": false
+        },
+        {
+          "id": 900000021,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-11T14:00:36Z",
+          "body": "批准执行验收：要改（会话标题已去掉）",
+          "truncated": false
+        },
+        {
+          "id": 900000022,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-11T14:21:15Z",
+          "body": "批准执行验收：通过（会话标题已去掉）",
+          "truncated": false
+        },
+        {
+          "id": 900000023,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T04:55:26Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000024,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T04:55:52Z",
+          "body": "批准执行归档：2026-11-12 xindong/mivo-canvas-plugin#2093 会话 00000000-0000-4000-8000-000000000002",
+          "truncated": false
+        }
+      ],
+      "title": "",
+      "body": "",
+      "truncated": false
+    },
+    {
+      "ref": "xindong/mivo-canvas-plugin#2094",
+      "state": "closed",
+      "state_reason": "completed",
+      "comments": [
+        {
+          "id": 900000025,
+          "user": "github-actions[bot]",
+          "created_at": "2026-11-10T07:40:38Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000026,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T05:47:58Z",
+          "body": "批准执行派发：2026-11-12 xindong/mivo-canvas-plugin#2094 → 会话 00000000-0000-4000-8000-000000000003（会话标题已去掉）",
+          "truncated": false
+        },
+        {
+          "id": 900000027,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T07:08:21Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000028,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T07:13:24Z",
+          "body": "批准执行验收：通过（会话标题已去掉）",
+          "truncated": false
+        },
+        {
+          "id": 900000029,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T11:47:12Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000030,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T11:47:53Z",
+          "body": "批准执行归档：2026-11-12 xindong/mivo-canvas-plugin#2094 会话 00000000-0000-4000-8000-000000000003",
+          "truncated": false
+        }
+      ],
+      "title": "",
+      "body": "",
+      "truncated": false
+    },
+    {
+      "ref": "xindong/mivo-canvas-plugin#2095",
+      "state": "closed",
+      "state_reason": "completed",
+      "comments": [
+        {
+          "id": 900000031,
+          "user": "github-actions[bot]",
+          "created_at": "2026-11-10T07:40:58Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000032,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T05:44:06Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000033,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T11:49:05Z",
+          "body": "批准执行派发：2026-11-12 xindong/mivo-canvas-plugin#2095 → 会话 00000000-0000-4000-8000-000000000004（会话标题已去掉）",
+          "truncated": false
+        },
+        {
+          "id": 900000034,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T12:17:25Z",
+          "body": "批准执行验收：通过（会话标题已去掉）",
+          "truncated": false
+        },
+        {
+          "id": 900000035,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T13:16:52Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000036,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T13:17:33Z",
+          "body": "批准执行归档：2026-11-12 xindong/mivo-canvas-plugin#2095 会话 00000000-0000-4000-8000-000000000004",
+          "truncated": false
+        }
+      ],
+      "title": "",
+      "body": "",
+      "truncated": false
+    },
+    {
+      "ref": "xindong/mivo-canvas-plugin#2100",
+      "state": "closed",
+      "state_reason": "completed",
+      "comments": [
+        {
+          "id": 900000037,
+          "user": "github-actions[bot]",
+          "created_at": "2026-11-10T09:00:05Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000038,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-10T17:15:47Z",
+          "body": "批准执行派发：2026-11-10 xindong/mivo-canvas-plugin#2100 → 会话 00000000-0000-4000-8000-000000000005（会话标题已去掉）",
+          "truncated": false
+        },
+        {
+          "id": 900000039,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-10T18:09:39Z",
+          "body": "批准执行验收：通过（会话标题已去掉）。",
+          "truncated": false
+        },
+        {
+          "id": 900000040,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-11T11:56:59Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000041,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-11T11:58:16Z",
+          "body": "批准执行归档：2026-11-11 xindong/mivo-canvas-plugin#2100 会话 00000000-0000-4000-8000-000000000005",
+          "truncated": false
+        }
+      ],
+      "title": "",
+      "body": "",
+      "truncated": false
+    },
+    {
+      "ref": "xindong/mivo-canvas-plugin#2251",
+      "state": "closed",
+      "state_reason": "not_planned",
+      "comments": [
+        {
+          "id": 900000042,
+          "user": "praiseautomation[bot]",
+          "created_at": "2026-11-12T13:39:35Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000043,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T17:48:01Z",
+          "body": "",
+          "truncated": false
+        }
+      ],
+      "title": "",
+      "body": "",
+      "truncated": false
+    },
+    {
+      "ref": "xindong/mivo-canvas-plugin#2252",
+      "state": "open",
+      "state_reason": null,
+      "comments": [
+        {
+          "id": 900000044,
+          "user": "praiseautomation[bot]",
+          "created_at": "2026-11-12T14:02:13Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000045,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T17:48:04Z",
+          "body": "",
+          "truncated": false
+        }
+      ],
+      "title": "",
+      "body": "",
+      "truncated": false
+    },
+    {
+      "ref": "xindong/mivo-canvas-plugin#2253",
+      "state": "open",
+      "state_reason": null,
+      "comments": [
+        {
+          "id": 900000046,
+          "user": "praiseautomation[bot]",
+          "created_at": "2026-11-12T14:32:27Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000047,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T17:48:06Z",
+          "body": "",
+          "truncated": false
+        }
+      ],
+      "title": "",
+      "body": "",
+      "truncated": false
+    },
+    {
+      "ref": "xindong/mivo-canvas-plugin#2258",
+      "state": "closed",
+      "state_reason": "completed",
+      "comments": [
+        {
+          "id": 900000048,
+          "user": "github-actions[bot]",
+          "created_at": "2026-11-12T14:14:16Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000049,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T15:13:14Z",
+          "body": "",
+          "truncated": false
+        }
+      ],
+      "title": "",
+      "body": "",
+      "truncated": false
+    },
+    {
+      "ref": "xindong/mivo-canvas-plugin#2264",
+      "state": "open",
+      "state_reason": null,
+      "comments": [
+        {
+          "id": 900000050,
+          "user": "github-actions[bot]",
+          "created_at": "2026-11-12T15:14:40Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000051,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-12T16:44:43Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000052,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-13T18:32:22Z",
+          "body": "",
+          "truncated": false
+        },
+        {
+          "id": 900000053,
+          "user": "PraiseZhu",
+          "created_at": "2026-11-14T02:01:13Z",
+          "body": "",
+          "truncated": false
+        }
+      ],
+      "title": "",
+      "body": "",
+      "truncated": false
+    }
+  ],
+  "prs": [
+    {
+      "number": 2106,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2090",
+      "state": "closed",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000001",
+      "created_at": "2026-11-10T10:15:49Z",
+      "merged_at": "2026-11-10T13:16:04Z",
+      "merged_by": "praise-merge[bot]",
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000002",
+          "at": "2026-11-10T10:14:14Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000003",
+          "at": "2026-11-10T10:17:26Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000004",
+          "at": "2026-11-10T10:46:06Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000005",
+          "at": "2026-11-10T10:46:31Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000006",
+          "at": "2026-11-10T11:05:40Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000007",
+          "at": "2026-11-10T11:29:21Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000001",
+          "at": "2026-11-10T12:20:28Z",
+          "merge": false
+        }
+      ],
+      "events": [
+        {
+          "event": "ready_for_review",
+          "at": "2026-11-10T10:33:44Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-10T10:35:34Z",
+          "label": "touches:core"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-10T10:35:34Z",
+          "label": "touches:redline"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-10T10:37:58Z",
+          "label": null
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-10T10:56:11Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-10T10:58:45Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-10T11:49:49Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-10T12:12:28Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-10T12:16:57Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-10T13:14:33Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-10T13:14:36Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "merged",
+          "at": "2026-11-10T13:16:04Z",
+          "label": null
+        },
+        {
+          "event": "closed",
+          "at": "2026-11-10T13:16:04Z",
+          "label": null
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-10T13:22:02Z",
+          "label": "status:threads-open"
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-10T10:37:58Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-10T10:56:11Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-10T11:24:32Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-10T11:24:36Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-10T11:48:57Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-10T12:12:28Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-10T13:04:53Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-10T13:14:33Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2112,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2091",
+      "state": "closed",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000008",
+      "created_at": "2026-11-10T13:37:54Z",
+      "merged_at": "2026-11-10T15:31:32Z",
+      "merged_by": "praise-merge[bot]",
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000009",
+          "at": "2026-11-10T13:35:25Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000010",
+          "at": "2026-11-10T13:39:58Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000011",
+          "at": "2026-11-10T14:15:47Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000008",
+          "at": "2026-11-10T14:37:45Z",
+          "merge": false
+        }
+      ],
+      "events": [
+        {
+          "event": "ready_for_review",
+          "at": "2026-11-10T14:01:42Z",
+          "label": null
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-10T14:06:14Z",
+          "label": null
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-10T14:21:32Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-10T14:24:32Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-10T15:12:56Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-10T15:30:10Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-10T15:30:13Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "merged",
+          "at": "2026-11-10T15:31:32Z",
+          "label": null
+        },
+        {
+          "event": "closed",
+          "at": "2026-11-10T15:31:33Z",
+          "label": null
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-10T14:06:14Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-10T14:21:32Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-10T14:56:59Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-10T14:57:03Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-10T15:30:10Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2141,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2092",
+      "state": "closed",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000012",
+      "created_at": "2026-11-10T17:29:40Z",
+      "merged_at": "2026-11-12T05:44:57Z",
+      "merged_by": "praise-merge[bot]",
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000013",
+          "at": "2026-11-10T17:25:23Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000014",
+          "at": "2026-11-10T17:25:58Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000015",
+          "at": "2026-11-10T17:28:23Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000016",
+          "at": "2026-11-10T17:34:36Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000017",
+          "at": "2026-11-10T17:35:52Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000018",
+          "at": "2026-11-10T17:39:28Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000019",
+          "at": "2026-11-10T17:46:46Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000020",
+          "at": "2026-11-10T17:50:14Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000021",
+          "at": "2026-11-10T17:54:33Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000022",
+          "at": "2026-11-11T09:51:24Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000023",
+          "at": "2026-11-11T11:38:55Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000024",
+          "at": "2026-11-11T12:04:16Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000025",
+          "at": "2026-11-11T14:11:31Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000026",
+          "at": "2026-11-11T15:34:02Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000012",
+          "at": "2026-11-12T05:23:02Z",
+          "merge": true
+        }
+      ],
+      "events": [
+        {
+          "event": "ready_for_review",
+          "at": "2026-11-11T09:02:29Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-11T09:06:55Z",
+          "label": "touches:core"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-11T09:07:48Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-11T09:24:28Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-11T11:07:32Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-11T11:42:34Z",
+          "label": "touches:large-diff"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-11T11:57:12Z",
+          "label": "status:conflict"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-11T11:57:13Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-11T12:13:59Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-11T12:14:01Z",
+          "label": "status:conflict"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-11T12:28:43Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-11T13:13:40Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-11T13:23:12Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-11T15:16:51Z",
+          "label": null
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-11T16:47:45Z",
+          "label": null
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-11T16:52:35Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-11T16:55:08Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-11T16:55:11Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T05:24:51Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-12T05:24:53Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-12T05:41:01Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-12T05:43:27Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T05:43:31Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "merged",
+          "at": "2026-11-12T05:44:57Z",
+          "label": null
+        },
+        {
+          "event": "closed",
+          "at": "2026-11-12T05:44:57Z",
+          "label": null
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T09:07:48Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T10:08:55Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T10:08:59Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T10:09:03Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T10:09:07Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T10:09:11Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T10:09:15Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T11:07:32Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T12:00:29Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T12:00:33Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T12:00:38Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T13:13:40Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T14:32:59Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T14:33:03Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T15:16:51Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T15:56:55Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T15:57:01Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T15:57:05Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T16:47:45Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T16:55:08Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T05:43:27Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2184,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2093",
+      "state": "closed",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000027",
+      "created_at": "2026-11-11T12:05:13Z",
+      "merged_at": "2026-11-12T04:54:29Z",
+      "merged_by": "praise-merge[bot]",
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000028",
+          "at": "2026-11-11T12:02:13Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000029",
+          "at": "2026-11-11T12:24:21Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000030",
+          "at": "2026-11-11T14:02:13Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000031",
+          "at": "2026-11-11T14:34:22Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000032",
+          "at": "2026-11-11T14:42:41Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000027",
+          "at": "2026-11-11T15:02:14Z",
+          "merge": false
+        }
+      ],
+      "events": [
+        {
+          "event": "ready_for_review",
+          "at": "2026-11-11T14:21:16Z",
+          "label": null
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-11T14:27:42Z",
+          "label": null
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-11T14:41:02Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-11T14:43:34Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-11T15:22:34Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-11T15:38:05Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-11T15:38:08Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "merged",
+          "at": "2026-11-12T04:54:29Z",
+          "label": null
+        },
+        {
+          "event": "closed",
+          "at": "2026-11-12T04:54:29Z",
+          "label": null
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T14:27:42Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T14:41:02Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T15:01:20Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T15:22:01Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T15:38:05Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2204,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2094",
+      "state": "closed",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000033",
+      "created_at": "2026-11-12T06:23:58Z",
+      "merged_at": "2026-11-12T11:46:13Z",
+      "merged_by": "praise-merge[bot]",
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000034",
+          "at": "2026-11-12T06:22:13Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000035",
+          "at": "2026-11-12T06:28:49Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000036",
+          "at": "2026-11-12T06:49:04Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000037",
+          "at": "2026-11-12T07:25:50Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000038",
+          "at": "2026-11-12T07:47:31Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000039",
+          "at": "2026-11-12T08:11:45Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000040",
+          "at": "2026-11-12T08:13:24Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000041",
+          "at": "2026-11-12T09:08:40Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000042",
+          "at": "2026-11-12T10:21:31Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000033",
+          "at": "2026-11-12T11:19:21Z",
+          "merge": true
+        }
+      ],
+      "events": [
+        {
+          "event": "ready_for_review",
+          "at": "2026-11-12T07:13:31Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T07:16:01Z",
+          "label": "touches:core"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-12T07:18:02Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T07:33:22Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-12T08:08:08Z",
+          "label": null
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-12T08:08:56Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T08:18:13Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-12T08:32:48Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-12T08:52:39Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T09:13:17Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-12T09:39:49Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-12T10:12:20Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T10:24:28Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-12T10:42:25Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-12T11:10:14Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T11:10:18Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T11:21:35Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-12T11:21:37Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-12T11:36:52Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-12T11:39:09Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T11:39:12Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "merged",
+          "at": "2026-11-12T11:46:13Z",
+          "label": null
+        },
+        {
+          "event": "closed",
+          "at": "2026-11-12T11:46:13Z",
+          "label": null
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T07:18:02Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T08:08:08Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T08:09:06Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T08:32:55Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T08:52:39Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T09:36:29Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T10:12:20Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T10:40:56Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T10:41:00Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T11:10:14Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T11:39:09Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2246,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2095",
+      "state": "closed",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000043",
+      "created_at": "2026-11-12T11:55:03Z",
+      "merged_at": "2026-11-12T13:16:03Z",
+      "merged_by": "praise-merge[bot]",
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000044",
+          "at": "2026-11-12T11:52:54Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000045",
+          "at": "2026-11-12T11:53:57Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000046",
+          "at": "2026-11-12T11:57:22Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000043",
+          "at": "2026-11-12T12:34:31Z",
+          "merge": false
+        }
+      ],
+      "events": [
+        {
+          "event": "ready_for_review",
+          "at": "2026-11-12T12:17:24Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T12:20:57Z",
+          "label": "touches:docs-only"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T12:20:57Z",
+          "label": "touches:rules"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-12T12:31:33Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T12:35:28Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-12T13:02:49Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-12T13:13:55Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T13:13:59Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "merged",
+          "at": "2026-11-12T13:16:03Z",
+          "label": null
+        },
+        {
+          "event": "closed",
+          "at": "2026-11-12T13:16:03Z",
+          "label": null
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T12:31:33Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T13:00:54Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T13:13:55Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2142,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2100",
+      "state": "closed",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000047",
+      "created_at": "2026-11-10T17:31:33Z",
+      "merged_at": "2026-11-11T11:55:59Z",
+      "merged_by": "praise-merge[bot]",
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000048",
+          "at": "2026-11-10T17:30:40Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000049",
+          "at": "2026-11-10T17:39:31Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000050",
+          "at": "2026-11-10T17:42:37Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000051",
+          "at": "2026-11-10T17:46:11Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000052",
+          "at": "2026-11-10T18:27:00Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000053",
+          "at": "2026-11-10T18:31:18Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000054",
+          "at": "2026-11-11T09:16:19Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000055",
+          "at": "2026-11-11T10:16:08Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000047",
+          "at": "2026-11-11T10:25:37Z",
+          "merge": false
+        }
+      ],
+      "events": [
+        {
+          "event": "ready_for_review",
+          "at": "2026-11-10T18:10:06Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-10T18:14:41Z",
+          "label": "touches:core"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-10T18:14:41Z",
+          "label": "touches:redline"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-10T18:15:01Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-10T18:23:19Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-11T07:48:12Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-11T08:30:15Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-11T08:33:05Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-11T09:20:59Z",
+          "label": "touches:large-diff"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-11T09:36:12Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-11T10:02:18Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-11T10:18:16Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-11T11:21:23Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-11T11:44:18Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-11T11:44:21Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "merged",
+          "at": "2026-11-11T11:55:59Z",
+          "label": null
+        },
+        {
+          "event": "closed",
+          "at": "2026-11-11T11:55:59Z",
+          "label": null
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-10T18:15:01Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T07:45:59Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T07:46:03Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T08:30:15Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T09:33:59Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T09:34:03Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T10:02:18Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T11:00:31Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T11:00:35Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-11T11:44:18Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2260,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2258",
+      "state": "closed",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000056",
+      "created_at": "2026-11-12T14:20:22Z",
+      "merged_at": "2026-11-12T15:12:26Z",
+      "merged_by": "praise-merge[bot]",
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000057",
+          "at": "2026-11-10T13:54:46Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000058",
+          "at": "2026-11-10T17:33:19Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000059",
+          "at": "2026-11-10T20:48:36Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000060",
+          "at": "2026-11-10T21:16:29Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000061",
+          "at": "2026-11-11T02:26:27Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000062",
+          "at": "2026-11-11T03:31:46Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000063",
+          "at": "2026-11-11T03:54:41Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000064",
+          "at": "2026-11-11T05:57:30Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000065",
+          "at": "2026-11-11T06:26:47Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000066",
+          "at": "2026-11-11T07:21:35Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000067",
+          "at": "2026-11-11T08:54:03Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000068",
+          "at": "2026-11-11T11:04:27Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000069",
+          "at": "2026-11-11T11:31:52Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000070",
+          "at": "2026-11-11T13:43:31Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000071",
+          "at": "2026-11-12T03:08:28Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000072",
+          "at": "2026-11-12T03:52:37Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000073",
+          "at": "2026-11-12T05:03:21Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000074",
+          "at": "2026-11-12T06:09:45Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000075",
+          "at": "2026-11-12T07:14:55Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000076",
+          "at": "2026-11-12T07:42:50Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000077",
+          "at": "2026-11-12T09:00:38Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000078",
+          "at": "2026-11-12T09:43:03Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000079",
+          "at": "2026-11-12T10:56:23Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000080",
+          "at": "2026-11-12T11:21:05Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000081",
+          "at": "2026-11-12T11:54:25Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000082",
+          "at": "2026-11-12T12:10:24Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000083",
+          "at": "2026-11-12T14:18:37Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000056",
+          "at": "2026-11-12T14:21:18Z",
+          "merge": false
+        }
+      ],
+      "events": [
+        {
+          "event": "ready_for_review",
+          "at": "2026-11-12T14:43:35Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T14:46:21Z",
+          "label": "touches:core"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T14:46:21Z",
+          "label": "touches:large-diff"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T14:46:21Z",
+          "label": "touches:redline"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T14:46:21Z",
+          "label": "touches:rules"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T14:46:21Z",
+          "label": "touches:security"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-12T15:09:42Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T15:09:46Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "merged",
+          "at": "2026-11-12T15:12:26Z",
+          "label": null
+        },
+        {
+          "event": "closed",
+          "at": "2026-11-12T15:12:26Z",
+          "label": null
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T15:09:42Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2342,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2258",
+      "state": "closed",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000084",
+      "created_at": "2026-11-13T16:25:52Z",
+      "merged_at": "2026-11-13T18:22:46Z",
+      "merged_by": "PraiseZhu",
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000085",
+          "at": "2026-11-13T01:53:12Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000086",
+          "at": "2026-11-13T02:55:40Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000087",
+          "at": "2026-11-13T03:16:51Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000088",
+          "at": "2026-11-13T04:50:58Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000089",
+          "at": "2026-11-13T04:51:22Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000090",
+          "at": "2026-11-13T08:26:47Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000091",
+          "at": "2026-11-13T08:45:42Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000092",
+          "at": "2026-11-13T09:33:07Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000093",
+          "at": "2026-11-13T10:05:05Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000094",
+          "at": "2026-11-13T11:13:40Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000095",
+          "at": "2026-11-13T11:45:26Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000096",
+          "at": "2026-11-13T14:19:06Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000097",
+          "at": "2026-11-13T14:47:04Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000098",
+          "at": "2026-11-13T16:23:19Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000099",
+          "at": "2026-11-13T16:28:08Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000084",
+          "at": "2026-11-13T17:20:47Z",
+          "merge": false
+        }
+      ],
+      "events": [
+        {
+          "event": "labeled",
+          "at": "2026-11-13T16:28:46Z",
+          "label": "status:ci-failed"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T16:28:46Z",
+          "label": "touches:core"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T16:28:46Z",
+          "label": "touches:large-diff"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T16:28:46Z",
+          "label": "touches:redline"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T16:28:46Z",
+          "label": "touches:rules"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T16:28:46Z",
+          "label": "touches:security"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-13T16:30:43Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T16:35:49Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T16:35:50Z",
+          "label": "status:ci-failed"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T17:22:41Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T17:22:43Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T17:43:34Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T17:52:44Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T17:59:17Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "merged",
+          "at": "2026-11-13T18:22:46Z",
+          "label": null
+        },
+        {
+          "event": "closed",
+          "at": "2026-11-13T18:22:47Z",
+          "label": null
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T16:30:43Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T17:21:46Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2351,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2258",
+      "state": "closed",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000100",
+      "created_at": "2026-11-13T18:44:19Z",
+      "merged_at": "2026-11-13T20:15:28Z",
+      "merged_by": "PraiseZhu",
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000085",
+          "at": "2026-11-13T01:53:12Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000086",
+          "at": "2026-11-13T02:55:40Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000087",
+          "at": "2026-11-13T03:16:51Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000088",
+          "at": "2026-11-13T04:50:58Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000089",
+          "at": "2026-11-13T04:51:22Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000090",
+          "at": "2026-11-13T08:26:47Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000091",
+          "at": "2026-11-13T08:45:42Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000092",
+          "at": "2026-11-13T09:33:07Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000093",
+          "at": "2026-11-13T10:05:05Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000094",
+          "at": "2026-11-13T11:13:40Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000095",
+          "at": "2026-11-13T11:45:26Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000096",
+          "at": "2026-11-13T14:19:06Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000097",
+          "at": "2026-11-13T14:47:04Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000101",
+          "at": "2026-11-13T17:26:20Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000102",
+          "at": "2026-11-13T17:45:10Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000103",
+          "at": "2026-11-13T18:05:59Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000100",
+          "at": "2026-11-13T19:41:10Z",
+          "merge": true
+        }
+      ],
+      "events": [
+        {
+          "event": "labeled",
+          "at": "2026-11-13T18:47:36Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T18:47:36Z",
+          "label": "touches:core"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T18:47:36Z",
+          "label": "touches:redline"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T19:19:39Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-13T19:38:54Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T19:45:36Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T20:02:27Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-13T20:14:21Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T20:14:24Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "merged",
+          "at": "2026-11-13T20:15:28Z",
+          "label": null
+        },
+        {
+          "event": "closed",
+          "at": "2026-11-13T20:15:28Z",
+          "label": null
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T19:38:54Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T19:42:34Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T20:14:21Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2265,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2264",
+      "state": "open",
+      "draft": false,
+      "base": "main",
+      "head_sha": "1000000000000000000000000000000000000104",
+      "created_at": "2026-11-12T15:15:09Z",
+      "merged_at": null,
+      "merged_by": null,
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000002",
+          "at": "2026-11-10T10:14:14Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000003",
+          "at": "2026-11-10T10:17:26Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000004",
+          "at": "2026-11-10T10:46:06Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000005",
+          "at": "2026-11-10T10:46:31Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000006",
+          "at": "2026-11-10T11:05:40Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000007",
+          "at": "2026-11-10T11:29:21Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000001",
+          "at": "2026-11-10T12:20:28Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000105",
+          "at": "2026-11-10T13:16:03Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000009",
+          "at": "2026-11-10T13:35:25Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000010",
+          "at": "2026-11-10T13:39:58Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000011",
+          "at": "2026-11-10T14:15:47Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000008",
+          "at": "2026-11-10T14:37:45Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000106",
+          "at": "2026-11-10T15:31:31Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000013",
+          "at": "2026-11-10T17:25:23Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000014",
+          "at": "2026-11-10T17:25:58Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000015",
+          "at": "2026-11-10T17:28:23Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000048",
+          "at": "2026-11-10T17:30:40Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000016",
+          "at": "2026-11-10T17:34:36Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000017",
+          "at": "2026-11-10T17:35:52Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000018",
+          "at": "2026-11-10T17:39:28Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000049",
+          "at": "2026-11-10T17:39:31Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000050",
+          "at": "2026-11-10T17:42:37Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000051",
+          "at": "2026-11-10T17:46:11Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000019",
+          "at": "2026-11-10T17:46:46Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000020",
+          "at": "2026-11-10T17:50:14Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000021",
+          "at": "2026-11-10T17:54:33Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000052",
+          "at": "2026-11-10T18:27:00Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000053",
+          "at": "2026-11-10T18:31:18Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000054",
+          "at": "2026-11-11T09:16:19Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000022",
+          "at": "2026-11-11T09:51:24Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000055",
+          "at": "2026-11-11T10:16:08Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000047",
+          "at": "2026-11-11T10:25:37Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000023",
+          "at": "2026-11-11T11:38:55Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000107",
+          "at": "2026-11-11T11:55:58Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000028",
+          "at": "2026-11-11T12:02:13Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000024",
+          "at": "2026-11-11T12:04:16Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000029",
+          "at": "2026-11-11T12:24:21Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000030",
+          "at": "2026-11-11T14:02:13Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000025",
+          "at": "2026-11-11T14:11:31Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000031",
+          "at": "2026-11-11T14:34:22Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000032",
+          "at": "2026-11-11T14:42:41Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000027",
+          "at": "2026-11-11T15:02:14Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000026",
+          "at": "2026-11-11T15:34:02Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000108",
+          "at": "2026-11-12T04:54:28Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000012",
+          "at": "2026-11-12T05:23:02Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000109",
+          "at": "2026-11-12T05:44:56Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000034",
+          "at": "2026-11-12T06:22:13Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000035",
+          "at": "2026-11-12T06:28:49Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000036",
+          "at": "2026-11-12T06:49:04Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000110",
+          "at": "2026-11-12T07:00:08Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000037",
+          "at": "2026-11-12T07:25:50Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000038",
+          "at": "2026-11-12T07:47:31Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000111",
+          "at": "2026-11-12T08:06:09Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000039",
+          "at": "2026-11-12T08:11:45Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000040",
+          "at": "2026-11-12T08:13:24Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000041",
+          "at": "2026-11-12T09:08:40Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000042",
+          "at": "2026-11-12T10:21:31Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000033",
+          "at": "2026-11-12T11:19:21Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000112",
+          "at": "2026-11-12T11:46:12Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000044",
+          "at": "2026-11-12T11:52:54Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000045",
+          "at": "2026-11-12T11:53:57Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000046",
+          "at": "2026-11-12T11:57:22Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000043",
+          "at": "2026-11-12T12:34:31Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000113",
+          "at": "2026-11-12T13:16:02Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000083",
+          "at": "2026-11-12T14:18:37Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000056",
+          "at": "2026-11-12T14:21:18Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000114",
+          "at": "2026-11-12T15:12:25Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000115",
+          "at": "2026-11-12T16:44:57Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000116",
+          "at": "2026-11-12T16:45:45Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000117",
+          "at": "2026-11-12T16:47:28Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000118",
+          "at": "2026-11-12T17:15:51Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000119",
+          "at": "2026-11-12T17:45:51Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000120",
+          "at": "2026-11-12T19:10:10Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000121",
+          "at": "2026-11-12T19:32:12Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000122",
+          "at": "2026-11-13T02:05:50Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000123",
+          "at": "2026-11-13T18:01:28Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000124",
+          "at": "2026-11-13T18:06:17Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000125",
+          "at": "2026-11-13T18:06:22Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000126",
+          "at": "2026-11-13T18:08:58Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000127",
+          "at": "2026-11-13T18:11:49Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000128",
+          "at": "2026-11-13T18:22:46Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000129",
+          "at": "2026-11-13T18:28:11Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000130",
+          "at": "2026-11-13T18:28:54Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000131",
+          "at": "2026-11-13T18:29:00Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000132",
+          "at": "2026-11-13T18:31:41Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000133",
+          "at": "2026-11-13T18:37:06Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000134",
+          "at": "2026-11-13T19:33:31Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000100",
+          "at": "2026-11-13T19:41:10Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000135",
+          "at": "2026-11-13T20:15:27Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000136",
+          "at": "2026-11-13T20:16:36Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000137",
+          "at": "2026-11-13T20:44:58Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000138",
+          "at": "2026-11-13T20:45:14Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000139",
+          "at": "2026-11-14T06:19:07Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000140",
+          "at": "2026-11-14T06:29:14Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000141",
+          "at": "2026-11-14T06:29:43Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000142",
+          "at": "2026-11-14T07:39:29Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000143",
+          "at": "2026-11-14T08:01:17Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000144",
+          "at": "2026-11-14T08:01:17Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000145",
+          "at": "2026-11-14T08:14:11Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000146",
+          "at": "2026-11-14T08:16:10Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000147",
+          "at": "2026-11-14T08:19:28Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000148",
+          "at": "2026-11-14T08:20:36Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000149",
+          "at": "2026-11-14T09:37:50Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000150",
+          "at": "2026-11-14T12:05:21Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000151",
+          "at": "2026-11-14T12:05:33Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000152",
+          "at": "2026-11-14T12:12:34Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000153",
+          "at": "2026-11-14T12:49:56Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000154",
+          "at": "2026-11-14T14:50:07Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000155",
+          "at": "2026-11-14T15:18:57Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000104",
+          "at": "2026-11-14T15:55:35Z",
+          "merge": true
+        }
+      ],
+      "events": [
+        {
+          "event": "reviewed",
+          "at": "2026-11-12T15:22:14Z",
+          "label": null
+        },
+        {
+          "event": "ready_for_review",
+          "at": "2026-11-12T18:05:50Z",
+          "label": null
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-12T18:11:58Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T18:12:03Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T18:12:03Z",
+          "label": "touches:core"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T18:12:03Z",
+          "label": "touches:large-diff"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T18:12:03Z",
+          "label": "touches:redline"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T18:12:03Z",
+          "label": "touches:rules"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-12T18:45:23Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T03:23:45Z",
+          "label": "status:conflict"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T03:23:47Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T18:25:53Z",
+          "label": "touches:security"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T20:17:36Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T20:17:37Z",
+          "label": "status:conflict"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T20:17:39Z",
+          "label": "touches:security"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-13T21:37:12Z",
+          "label": null
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T06:48:54Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-14T07:48:43Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T07:58:30Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T08:56:59Z",
+          "label": "touches:security"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T12:09:39Z",
+          "label": "status:conflict"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T12:09:40Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T12:51:09Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T12:51:11Z",
+          "label": "status:conflict"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T13:03:36Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T13:03:38Z",
+          "label": "status:ci-running"
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T15:22:14Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T18:11:58Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T18:45:23Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T21:37:12Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-14T06:45:14Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-14T06:45:17Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-14T06:45:22Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-14T06:45:25Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-14T06:45:29Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-14T06:45:33Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-14T07:48:43Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2269,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2264",
+      "state": "closed",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000118",
+      "created_at": "2026-11-12T16:47:05Z",
+      "merged_at": "2026-11-12T17:45:51Z",
+      "merged_by": "praise-merge[bot]",
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000156",
+          "at": "2026-11-12T14:32:58Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000157",
+          "at": "2026-11-12T15:49:16Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000115",
+          "at": "2026-11-12T16:44:57Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000116",
+          "at": "2026-11-12T16:45:45Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000117",
+          "at": "2026-11-12T16:47:28Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000118",
+          "at": "2026-11-12T17:15:51Z",
+          "merge": false
+        }
+      ],
+      "events": [
+        {
+          "event": "ready_for_review",
+          "at": "2026-11-12T17:07:20Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T17:09:05Z",
+          "label": "touches:security"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-12T17:10:47Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T17:16:48Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-12T17:42:35Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "merged",
+          "at": "2026-11-12T17:45:51Z",
+          "label": null
+        },
+        {
+          "event": "closed",
+          "at": "2026-11-12T17:45:52Z",
+          "label": null
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T17:10:47Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T17:40:58Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2280,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2264",
+      "state": "closed",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000158",
+      "created_at": "2026-11-12T18:13:12Z",
+      "merged_at": "2026-11-13T18:01:29Z",
+      "merged_by": "PraiseZhu",
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000159",
+          "at": "2026-11-12T18:11:28Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000158",
+          "at": "2026-11-12T18:13:14Z",
+          "merge": false
+        }
+      ],
+      "events": [
+        {
+          "event": "labeled",
+          "at": "2026-11-12T18:17:09Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-12T18:37:42Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-12T18:45:37Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-12T18:45:40Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "merged",
+          "at": "2026-11-13T18:01:29Z",
+          "label": null
+        },
+        {
+          "event": "closed",
+          "at": "2026-11-13T18:01:29Z",
+          "label": null
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-12T18:45:37Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2349,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2264",
+      "state": "closed",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000138",
+      "created_at": "2026-11-13T18:08:57Z",
+      "merged_at": "2026-11-14T06:29:15Z",
+      "merged_by": "PraiseZhu",
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000085",
+          "at": "2026-11-13T01:53:12Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000086",
+          "at": "2026-11-13T02:55:40Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000087",
+          "at": "2026-11-13T03:16:51Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000088",
+          "at": "2026-11-13T04:50:58Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000089",
+          "at": "2026-11-13T04:51:22Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000090",
+          "at": "2026-11-13T08:26:47Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000091",
+          "at": "2026-11-13T08:45:42Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000092",
+          "at": "2026-11-13T09:33:07Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000093",
+          "at": "2026-11-13T10:05:05Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000094",
+          "at": "2026-11-13T11:13:40Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000095",
+          "at": "2026-11-13T11:45:26Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000096",
+          "at": "2026-11-13T14:19:06Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000097",
+          "at": "2026-11-13T14:47:04Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000101",
+          "at": "2026-11-13T17:26:20Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000102",
+          "at": "2026-11-13T17:45:10Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000124",
+          "at": "2026-11-13T18:06:17Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000125",
+          "at": "2026-11-13T18:06:22Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000126",
+          "at": "2026-11-13T18:08:58Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000127",
+          "at": "2026-11-13T18:11:49Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000129",
+          "at": "2026-11-13T18:28:11Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000132",
+          "at": "2026-11-13T18:31:41Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000134",
+          "at": "2026-11-13T19:33:31Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000138",
+          "at": "2026-11-13T20:45:14Z",
+          "merge": false
+        }
+      ],
+      "events": [
+        {
+          "event": "labeled",
+          "at": "2026-11-13T18:11:20Z",
+          "label": "status:ci-failed"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T18:11:20Z",
+          "label": "touches:core"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T18:11:20Z",
+          "label": "touches:large-diff"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T18:11:20Z",
+          "label": "touches:redline"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T18:11:20Z",
+          "label": "touches:rules"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T18:11:20Z",
+          "label": "touches:security"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-13T18:13:54Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T18:16:42Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T18:16:44Z",
+          "label": "status:ci-failed"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T18:25:36Z",
+          "label": "status:conflict"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T18:25:38Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T19:07:42Z",
+          "label": "status:conflict"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T19:07:44Z",
+          "label": "touches:security"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T19:07:45Z",
+          "label": "touches:rules"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T19:07:47Z",
+          "label": "touches:large-diff"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-13T19:26:30Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T19:42:11Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T20:17:50Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-13T20:36:11Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T20:41:51Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-13T21:32:35Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-13T21:32:38Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-13T21:35:44Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "merged",
+          "at": "2026-11-14T06:29:15Z",
+          "label": null
+        },
+        {
+          "event": "closed",
+          "at": "2026-11-14T06:29:15Z",
+          "label": null
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T18:13:54Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T18:54:03Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T18:54:06Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T18:54:10Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T18:54:14Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T19:26:30Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T20:16:28Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T20:36:11Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T21:09:01Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-13T21:32:35Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2371,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2264",
+      "state": "closed",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000147",
+      "created_at": "2026-11-14T08:14:10Z",
+      "merged_at": "2026-11-14T12:05:22Z",
+      "merged_by": "PraiseZhu",
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000143",
+          "at": "2026-11-14T08:01:17Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000144",
+          "at": "2026-11-14T08:01:17Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000145",
+          "at": "2026-11-14T08:14:11Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000147",
+          "at": "2026-11-14T08:19:28Z",
+          "merge": false
+        }
+      ],
+      "events": [
+        {
+          "event": "labeled",
+          "at": "2026-11-14T08:57:19Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T08:59:43Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-14T09:14:43Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T09:14:47Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "merged",
+          "at": "2026-11-14T12:05:22Z",
+          "label": null
+        },
+        {
+          "event": "closed",
+          "at": "2026-11-14T12:05:22Z",
+          "label": null
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-14T09:14:43Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2379,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2264",
+      "state": "closed",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000152",
+      "created_at": "2026-11-14T12:09:55Z",
+      "merged_at": "2026-11-14T12:49:57Z",
+      "merged_by": "PraiseZhu",
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000160",
+          "at": "2026-11-13T20:21:59Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000161",
+          "at": "2026-11-13T21:18:54Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000162",
+          "at": "2026-11-13T21:48:44Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000163",
+          "at": "2026-11-14T00:53:18Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000164",
+          "at": "2026-11-14T06:32:24Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000165",
+          "at": "2026-11-14T07:01:34Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000166",
+          "at": "2026-11-14T07:02:49Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000167",
+          "at": "2026-11-14T07:32:22Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000168",
+          "at": "2026-11-14T08:14:09Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000169",
+          "at": "2026-11-14T09:29:11Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000152",
+          "at": "2026-11-14T12:12:34Z",
+          "merge": true
+        }
+      ],
+      "events": [
+        {
+          "event": "labeled",
+          "at": "2026-11-14T12:13:00Z",
+          "label": "status:ci-failed"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T12:13:00Z",
+          "label": "touches:core"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T12:13:00Z",
+          "label": "touches:large-diff"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T12:13:00Z",
+          "label": "touches:redline"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T12:15:17Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T12:15:18Z",
+          "label": "status:ci-failed"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T12:30:10Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-14T12:43:05Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T12:43:08Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "merged",
+          "at": "2026-11-14T12:49:57Z",
+          "label": null
+        },
+        {
+          "event": "closed",
+          "at": "2026-11-14T12:49:57Z",
+          "label": null
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-14T12:43:05Z"
+        }
+      ],
+      "title": ""
+    },
+    {
+      "number": 2382,
+      "repo": "xindong/mivo-canvas-plugin",
+      "task_ref": "xindong/mivo-canvas-plugin#2264",
+      "state": "open",
+      "draft": false,
+      "base": "integration/canvas-bounds-s1",
+      "head_sha": "1000000000000000000000000000000000000170",
+      "created_at": "2026-11-14T12:30:24Z",
+      "merged_at": null,
+      "merged_by": null,
+      "commits": [
+        {
+          "sha": "1000000000000000000000000000000000000171",
+          "at": "2026-11-14T12:14:14Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000172",
+          "at": "2026-11-14T12:28:58Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000173",
+          "at": "2026-11-14T12:30:25Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000174",
+          "at": "2026-11-14T12:35:27Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000175",
+          "at": "2026-11-14T15:58:29Z",
+          "merge": true
+        },
+        {
+          "sha": "1000000000000000000000000000000000000176",
+          "at": "2026-11-14T16:03:40Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000177",
+          "at": "2026-11-14T16:34:34Z",
+          "merge": false
+        },
+        {
+          "sha": "1000000000000000000000000000000000000170",
+          "at": "2026-11-14T17:10:58Z",
+          "merge": false
+        }
+      ],
+      "events": [
+        {
+          "event": "labeled",
+          "at": "2026-11-14T12:34:49Z",
+          "label": "status:ci-failed"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T12:34:49Z",
+          "label": "touches:core"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T12:34:49Z",
+          "label": "touches:large-diff"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T12:34:49Z",
+          "label": "touches:redline"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T12:39:11Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T12:39:13Z",
+          "label": "status:ci-failed"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T12:54:09Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-14T13:14:02Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T13:14:05Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T15:57:51Z",
+          "label": "status:conflict"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T15:57:52Z",
+          "label": "review:merge-ready"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T16:06:36Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T16:06:36Z",
+          "label": "touches:docs-only"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T16:06:38Z",
+          "label": "status:conflict"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T16:06:40Z",
+          "label": "touches:redline"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T16:06:41Z",
+          "label": "touches:core"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T16:06:43Z",
+          "label": "touches:large-diff"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T16:24:11Z",
+          "label": "status:ci-running"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-14T16:31:35Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T16:37:24Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T16:55:10Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-14T17:05:19Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T17:24:38Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "unlabeled",
+          "at": "2026-11-14T17:35:24Z",
+          "label": "status:threads-open"
+        },
+        {
+          "event": "reviewed",
+          "at": "2026-11-14T17:47:42Z",
+          "label": null
+        },
+        {
+          "event": "labeled",
+          "at": "2026-11-14T17:47:45Z",
+          "label": "review:merge-ready"
+        }
+      ],
+      "reviews": [
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-14T13:14:02Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-14T16:31:35Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-14T16:52:56Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-14T17:05:19Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-14T17:28:54Z"
+        },
+        {
+          "state": "COMMENTED",
+          "at": "2026-11-14T17:47:42Z"
+        }
+      ],
+      "title": ""
+    }
+  ]
+}

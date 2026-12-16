@@ -1,0 +1,13 @@
+install:canvas
+build:canvas
+build:plugin
+test:canvas
+test:panel
+test:slack-automation
+test:shared
+test:design-system
+verify:design-system
+verify:canvas
+check:boundaries
+test:ci
+test:review

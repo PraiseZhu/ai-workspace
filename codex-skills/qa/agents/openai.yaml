@@ -1,0 +1,6 @@
+interface:
+  display_name: "QA"
+  short_description: "系统化测试 Web 应用并修复问题"
+  default_prompt: "Use $qa to QA test a web application, fix issues iteratively, and produce before-after verification evidence."
+policy:
+  allow_implicit_invocation: true

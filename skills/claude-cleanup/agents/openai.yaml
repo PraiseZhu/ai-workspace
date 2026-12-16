@@ -1,0 +1,7 @@
+interface:
+  display_name: "清理 Claude"
+  short_description: "清本机 Claude 缓存和日志，保护会话与登录"
+  default_prompt: "Use $claude-cleanup to audit and clean this Mac's Claude cache and logs."
+
+policy:
+  allow_implicit_invocation: true

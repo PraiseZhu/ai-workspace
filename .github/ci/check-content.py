@@ -1,3 +1,4 @@
+import ast
 import json
 import subprocess
 from pathlib import Path
@@ -6,8 +7,42 @@ import sys
 kind = sys.argv[1] if len(sys.argv) > 1 else 'backup'
 root = Path('.')
 
+if kind in {'skill', 'idea'}:
+    import yaml
+    source = (root / 'SKILL.md').read_text(encoding='utf-8')
+    assert source.splitlines()[0] == '---', 'SKILL frontmatter missing'
+    metadata = yaml.safe_load(source.split('---', 2)[1])
+    assert isinstance(metadata, dict) and metadata.get('name') and metadata.get('description'), 'SKILL identity missing'
+
+if kind == 'docs':
+    paths = [
+        Path(p)
+        for p in subprocess.check_output(['git', '-c', 'core.quotePath=false', 'ls-files', '*.md'], text=True).splitlines()
+    ]
+    assert paths, 'No Markdown source exists'
+    for path in paths:
+        assert not path.is_symlink(), f'Document symlinks are not followed: {path}'
+        assert path.read_text(encoding='utf-8').strip(), f'Empty document: {path}'
+    print(f'Validated {len(paths)} UTF-8 Markdown sources; this is not model execution.')
+
+if kind == 'idea':
+    for path in (root / 'scripts').glob('*.mjs'):
+        assert not path.is_symlink()
+        subprocess.run(['node', '--check', str(path)], check=True)
+    for path in (root / 'scripts').glob('*.py'):
+        assert not path.is_symlink()
+        ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+    for path in (root / 'config').glob('*.json'):
+        assert not path.is_symlink()
+        json.loads(path.read_text(encoding='utf-8'))
+    print('Skill metadata and source syntax passed; no session or publishing workflow was executed.')
+
+if kind == 'skill':
+    assert (root / 'README.md').read_text(encoding='utf-8').strip()
+    print('Skill package metadata passed; live agent protocol remains outside CI.')
+
 if kind == 'backup':
-    tracked = subprocess.check_output(['git', 'ls-files'], text=True).splitlines()
+    tracked = subprocess.check_output(['git', '-c', 'core.quotePath=false', 'ls-files'], text=True).splitlines()
     assert tracked, 'Repository has no tracked files'
     for rel in tracked:
         p = root / rel
@@ -53,12 +88,16 @@ if kind == 'backup':
     subprocess.run(['bash', '-n', 'claude/scripts/fleet/orphan-chrome-check.sh'], check=True)
     subprocess.run(['bash', '-n', 'claude/scripts/fleet/handtest-cindy-cloud.sh'], check=True)
 
+    # Skill tests under skills/ and codex-skills/ are executed by .github/ci/run-skill-tests.py
+    # (which also runs Python unit tests and enforces .github/ci/test-quarantine.txt).
     test_files = sorted(
         {
             rel
             for rel in subprocess.check_output(
                 [
                     'git',
+                    '-c',
+                    'core.quotePath=false',
                     'ls-files',
                     '-z',
                     '--cached',
@@ -71,7 +110,7 @@ if kind == 'backup':
                 text=True,
                 encoding='utf-8',
             ).split('\0')
-            if rel
+            if rel and not rel.startswith(('skills/', 'codex-skills/'))
         }
     )
     assert test_files, 'No test files found'

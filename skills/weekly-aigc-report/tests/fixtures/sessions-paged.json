@@ -1,0 +1,7 @@
+{
+  "query": { "from": "a", "to": "b" },
+  "hasMore": true,
+  "pages": 1,
+  "sessions": [{ "title": "hello", "source": "user", "messageCount": 20, "workingDir": "/x", "createdAt": "2026-08-12" }],
+  "expect_coverage_suspect": true
+}

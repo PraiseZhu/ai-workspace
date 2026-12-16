@@ -1,0 +1,9 @@
+{
+  "name": "issue-assess",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "有事实和固定源码依据的 GitHub issue 评估技能",
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test scripts/helpers.test.mjs" }
+}

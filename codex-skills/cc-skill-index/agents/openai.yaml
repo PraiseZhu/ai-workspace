@@ -1,0 +1,7 @@
+interface:
+  display_name: "Codex Skill Index"
+  short_description: "Find installed and reference-only migrated Claude skills by alias, tag, dependency, risk, or ins"
+  default_prompt: "Use $cc-skill-index for Codex Skill Index."
+
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,42 @@
+{
+  "schema": "approve-exec/repo-card@1",
+  "repo": "PraiseZhu/vigil",
+  "post_ready": "session",
+  "always_allowed": [
+    "docs/pr/{pr}/**"
+  ],
+  "hot_files": [],
+  "guards": [
+    {
+      "name": "脱敏守卫",
+      "rule": "提交前须通过 node scripts/check-sanitized.mjs，不得写入真实仓库名、路径或 token（AGENTS.md；.github/workflows/test.yml:39-40）"
+    },
+    {
+      "name": "fail-closed 配置机制",
+      "rule": "必填配置使用 requireConfig，不得为必填项提供个人路径默认值（AGENTS.md）"
+    }
+  ],
+  "targeted_test": "for f in {files}; do case \"$f\" in *.py) python3 -B \"$f\" || exit 1 ;; watchers/*/*.test.mjs) d=\"$(dirname \"$f\")\"; node --env-file=\"$d/test.env\" --test \"$f\" || exit 1 ;; *) node --test \"$f\" || exit 1 ;; esac; done",
+  "verify": [
+    {
+      "name": "全量 watcher 与 steward 测试",
+      "command": "npm test",
+      "ci_check": "test",
+      "source": ".github/workflows/test.yml:27-38"
+    },
+    {
+      "name": "脱敏检查",
+      "command": "node scripts/check-sanitized.mjs",
+      "ci_check": "test",
+      "source": ".github/workflows/test.yml:39-40"
+    }
+  ],
+  "review_rules": [
+    "AGENTS.md",
+    "CLAUDE.md"
+  ],
+  "pitfalls": [
+    "各 watcher 单测需带对应目录的 --env-file=watchers/<name>/test.env（AGENTS.md；.github/workflows/test.yml:28-36）",
+    "测试夹具数据一律用占位符，避免 url.*.insteadOf 带出真实凭证（AGENTS.md）"
+  ]
+}

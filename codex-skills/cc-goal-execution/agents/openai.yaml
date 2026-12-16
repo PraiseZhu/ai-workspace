@@ -1,0 +1,4 @@
+interface:
+  display_name: "Goal Execution Prompts"
+  short_description: "Generate compact Claude /goal prompts"
+  default_prompt: "goal"

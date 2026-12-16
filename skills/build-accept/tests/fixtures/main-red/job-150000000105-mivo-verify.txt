@@ -1,0 +1,3 @@
+2026-12-10T10:04:00.100Z Complete job name: mivo-verify
+2026-12-10T10:04:00.500Z Error: boundaries: failure
+2026-12-10T10:04:01.100Z ##[error]Process completed with exit code 1.

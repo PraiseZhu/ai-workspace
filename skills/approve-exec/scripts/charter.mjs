@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+// charter.mjs — 批准执行 v3 的运行章程（PraiseZhu/approve-exec#105）。
+// 开工时把用户的授权和取舍一次问清，写成总 issue 下一条固定格式的评论。对账器和 lead 只在章程写明的范围内自动做事；
+// 没写的照旧问用户。章程不存本地文件。
+//
+// CLI:
+//   node scripts/charter.mjs write --root <总 issue> --json <章程文件>
+//   node scripts/charter.mjs read  --root <总 issue>
+//   node scripts/charter.mjs parse-start --message <开工消息文件> --lead-session <deviceId>::<会话 id>
+//   node scripts/charter.mjs parse-repair --message <修复要求文件>
+//   公共：[--now <ISO>] [--gh-fixture <夹具.json>]
+// 输出：stdout 一行 JSON；exit 0 成功 / 2 拒绝（stderr 写原因）。
+import { readFileSync } from 'node:fs';
+import { isMain, nowIso, parseArgs } from './lib/common.mjs';
+import { parseIssueRef, parseRepairRequest } from './lib/issue.mjs';
+import { authorAllowed, ghAuthors, ghRunner, readComments } from './lib/github.mjs';
+
+export class CharterError extends Error {}
+const reject = (msg) => { throw new CharterError(msg); };
+
+export const CHARTER_SCHEMA = 'approve-exec/charter@1';
+export const CHARTER_MARK_RE = /<!-- approve-exec:charter v1 (\{.*?\}) -->/s;
+const TOP_KEYS = ['schema', 'mode', 'merge', 'conflict', 'prereview', 'early_start', 'max_parallel', 'manual_test', 'user_words', 'lead_session', 'acceptor_session'];
+const BASES = ['main', 'integration/*'];
+const INTEGRATION_BASE_RE = /^integration\/[A-Za-z0-9._-]+$/;
+const isAllowedBaseSpec = (b) => typeof b === 'string'
+  && (BASES.includes(b) || (INTEGRATION_BASE_RE.test(b) && b !== 'integration/.' && b !== 'integration/..' && !b.includes('..')));
+const ADDRESS_RE = /^[0-9a-f]{64}::[\w-]+$/;
+
+const commentsPath = (ref) => { const { repo, number } = parseIssueRef(ref); return `repos/${repo}/issues/${number}/comments`; };
+
+// helpers
+
+/** 校验章程；返回规范化后的对象。字段缺失、类型不对、出现清单外的字段都拒绝，消息里写字段名。 */
+export function toCharter(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) reject('章程要是一个 JSON 对象');
+  const unknown = Object.keys(raw).filter((k) => !TOP_KEYS.includes(k));
+  if (unknown.length) reject(`章程里有清单外的字段：${unknown.join('、')}（允许：${TOP_KEYS.join('、')}）`);
+  if (raw.schema !== undefined && raw.schema !== CHARTER_SCHEMA) reject(`schema 要是 ${CHARTER_SCHEMA}（当前：${raw.schema}）`);
+  const mode = raw.mode === undefined ? 'lead' : raw.mode;
+  if (!['lead', 'direct'].includes(mode)) reject(`mode 只能是 lead 或 direct（当前：${raw.mode}）`);
+  const merge = raw.merge;
+  if (!merge || typeof merge !== 'object' || Array.isArray(merge)) reject('merge 要是对象 {auto_request, bases}');
+  const mergeUnknown = Object.keys(merge).filter((k) => !['auto_request', 'bases'].includes(k));
+  if (mergeUnknown.length) reject(`merge 里有清单外的字段：${mergeUnknown.join('、')}`);
+  if (typeof merge.auto_request !== 'boolean') reject(`merge.auto_request 要是 true 或 false（当前：${merge.auto_request}）`);
+  if (!Array.isArray(merge.bases) || merge.bases.some((b) => !isAllowedBaseSpec(b))) reject(`merge.bases 只能含 ${BASES.join('、')} 或单层 integration/<分支名>（当前：${JSON.stringify(merge.bases)}）`);
+  const conflict = raw.conflict;
+  if (!conflict || typeof conflict !== 'object' || !['serial', 'parallel'].includes(conflict.same_file)) reject(`conflict.same_file 只能是 serial 或 parallel（当前：${conflict?.same_file}）`);
+  if (Object.keys(conflict).some((k) => k !== 'same_file')) reject('conflict 里只能有 same_file');
+  if (!['feature', 'all', 'off'].includes(raw.prereview)) reject(`prereview 只能是 feature / all / off（当前：${raw.prereview}）`);
+  if (typeof raw.early_start !== 'boolean') reject(`early_start 要是 true 或 false（当前：${raw.early_start}）`);
+  if (!Number.isInteger(raw.max_parallel) || raw.max_parallel < 1 || raw.max_parallel > 12) reject(`max_parallel 要是 1–12 的整数（当前：${raw.max_parallel}）`);
+  if (typeof raw.manual_test !== 'string' || !raw.manual_test.trim()) reject('manual_test 要写一句话：谁做实机手测');
+  if (typeof raw.user_words !== 'string' || !raw.user_words.trim()) reject('user_words 要原样写用户授权的原话');
+  if (!ADDRESS_RE.test(String(raw.lead_session ?? ''))) reject(`lead_session 要是 <deviceId>::<会话 id>（当前：${raw.lead_session}）`);
+  if (raw.acceptor_session !== undefined && (typeof raw.acceptor_session !== 'string' || !ADDRESS_RE.test(raw.acceptor_session))) {
+    reject('acceptor_session 要是 <64 位十六进制 deviceId>::<会话 id>');
+  }
+  for (const k of ['manual_test', 'user_words']) if (raw[k].includes('-->')) reject(`${k} 里不能有「-->」`);
+  const result = {
+    schema: CHARTER_SCHEMA,
+    merge: { auto_request: merge.auto_request, bases: [...merge.bases] },
+    conflict: { same_file: conflict.same_file },
+    prereview: raw.prereview,
+    early_start: raw.early_start,
+    max_parallel: raw.max_parallel,
+    manual_test: raw.manual_test.trim(),
+    user_words: raw.user_words,
+    lead_session: raw.lead_session,
+    ...(raw.acceptor_session === undefined ? {} : { acceptor_session: raw.acceptor_session }),
+  };
+  if (raw.mode === undefined || !Object.prototype.propertyIsEnumerable.call(raw, 'mode')) Object.defineProperty(result, 'mode', { value: 'lead', enumerable: false });
+  else result.mode = mode;
+  return result;
+}
+
+/** BUILD 开工消息 → 待写入的章程，另带失联重开时附上的修复要求。 */
+export function parseBuildStart(message, leadSession) {
+  const [header, charterLine, userLine, ...tail] = String(message ?? '').split(/\r?\n/);
+  const malformed = (line, reason) => reject(`BUILD 开工消息第 ${line} 行：${reason}`);
+  const ref = /^批准执行 ([\w.-]+\/[\w.-]+#[1-9]\d*)$/.exec(header)?.[1];
+  if (!ref || !Number.isSafeInteger(parseIssueRef(ref).number)) malformed(1, '应为「批准执行 owner/repo#号」');
+  if (!charterLine?.startsWith('章程：')) malformed(2, '缺「章程：」行');
+  let raw;
+  try { raw = JSON.parse(charterLine.slice('章程：'.length)); }
+  catch { malformed(2, '「章程：」后应为合法 JSON'); }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) malformed(2, '章程要是 JSON 对象');
+  if (!raw.acceptor_session) malformed(2, '缺 acceptor_session');
+  const words = userLine?.startsWith('用户原话：') ? userLine.slice('用户原话：'.length) : '';
+  if (!words.trim() || words.includes('-->')) malformed(3, '需要一行「用户原话：」，内容非空且不含 HTML 注释结束符');
+  let charter;
+  try { charter = toCharter({ ...raw, lead_session: leadSession, user_words: words }); }
+  catch (error) { malformed(2, error.message); }
+  const repairText = tail.join('\n').trim();
+  const repair = repairText ? parseRepairRequest(repairText) : null;
+  if (repair && repair.root.toLowerCase() !== ref.toLowerCase()) reject('BUILD 开工消息附带的修复要求与第 1 行不是同一个总 issue');
+  return { root: ref, charter, repair };
+}
+
+/** 评论 → 最新一条合法章程（只认 login 本人发的）。没有返回 null。 */
+export function selectCharter(comments, login) {
+  let latest = null;
+  const sorted = (Array.isArray(comments) ? comments : []).slice().sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+  for (const c of sorted) {
+    if (!authorAllowed(c.user, login)) continue;
+    const m = CHARTER_MARK_RE.exec(String(c.body ?? ''));
+    if (!m) continue;
+    try { latest = toCharter(JSON.parse(m[1])); } catch { /* 坏掉的章程评论不采信，继续找更早或更晚的合法章程 */ }
+  }
+  return latest;
+}
+
+/** PR 目标分支是否在章程授权自动交合并请求的范围里。 */
+export function baseAllowed(charter, base) {
+  if (!charter?.merge?.auto_request) return false;
+  return charter.merge.bases.some((b) => (b === 'integration/*' ? /^integration\/[^/]+$/.test(String(base)) : b === base));
+}
+
+// write / read
+
+export function write({ gh, rootRef, raw, now = nowIso() }) {
+  const { ref } = parseIssueRef(rootRef);
+  const charter = toCharter(raw);
+  const body = `批准执行章程：${String(now).slice(0, 10)}\n\n<!-- approve-exec:charter v1 ${JSON.stringify(charter)} -->`;
+  const posted = gh(['api', '-X', 'POST', commentsPath(ref), '-f', `body=${body}`]);
+  return { ok: true, root: ref, charter, comment_url: posted?.html_url ?? null };
+}
+
+export function read({ gh, rootRef }) {
+  const { ref } = parseIssueRef(rootRef);
+  return { ok: true, root: ref, charter: selectCharter(readComments(gh, commentsPath(ref)), ghAuthors(gh)) };
+}
+
+// cli
+
+export function main(argv = process.argv.slice(2)) {
+  const args = parseArgs(argv);
+  const [cmd] = args._;
+  const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null, { owner: typeof args.owner === 'string' ? args.owner : undefined });
+  try {
+    let out;
+    if (cmd === 'write') {
+      if (typeof args.json !== 'string') reject('--json 要填章程文件路径');
+      let raw;
+      try { raw = JSON.parse(readFileSync(args.json, 'utf8')); } catch (err) { reject(`读不了章程文件 ${args.json}（${err.code ?? err.message}）`); }
+      out = write({ gh, rootRef: args.root, raw, now: typeof args.now === 'string' ? args.now : nowIso() });
+    } else if (cmd === 'read') out = read({ gh, rootRef: args.root });
+    else if (cmd === 'parse-start') {
+      if (typeof args.message !== 'string') reject('--message 要填开工消息文件路径');
+      out = parseBuildStart(readFileSync(args.message, 'utf8'), args['lead-session']);
+    } else if (cmd === 'parse-repair') {
+      if (typeof args.message !== 'string') reject('--message 要填修复要求文件路径');
+      out = parseRepairRequest(readFileSync(args.message, 'utf8'));
+    } else reject(`子命令只能是 write / read / parse-start / parse-repair（当前：${cmd ?? '空'}）`);
+    process.stdout.write(`${JSON.stringify(out)}\n`);
+    return 0;
+  } catch (err) {
+    process.stderr.write(`[REJECT] ${err.message}\n`);
+    return 2;
+  }
+}
+
+if (isMain(import.meta.url)) process.exit(main());

@@ -1,0 +1,9 @@
+{
+  "ok": false,
+  "identity": "bot",
+  "error": {
+    "type": "api_error",
+    "code": 131006,
+    "message": "permission denied: node permission denied, tenant needs read permission."
+  }
+}

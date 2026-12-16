@@ -1,0 +1,1266 @@
+#!/usr/bin/env node
+// dispatch.mjs — 看板派单脚本：从项目 #1 选出符合常设授权的总 issue 和独立 issue，
+// 检查 6 个自动阀门 + GitHub 额度阀门，阀门全开时全部输出给 BUILD（不限个数），
+// 有阀门关闭时按优先级排队等待；支持 --dry-run 只输出不写状态文件。
+//
+// 用法：
+//   node skills/build-accept/scripts/dispatch.mjs [--dry-run] [--opus-quota-json <json>]
+//                                                 [--state-dir <目录>] [--owner <登录名>] [--project <号>]
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { isMain, parseArgs } from '../../approve-exec/scripts/lib/common.mjs';
+import { ghRunner, readIssue, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
+import { parseDeps, parseIssueRef, sectionText, splitSections, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
+import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
+import { read as readCharterApi } from '../../approve-exec/scripts/charter.mjs';
+import { batchStatus } from '../../approve-exec/scripts/batch.mjs';
+import { linkedPulls, linkedPullsFromGraphql } from './accept.mjs';
+import { createPersonalBoardClient, OWNER as DEFAULT_OWNER, PROJECT_NUMBER as DEFAULT_PROJECT_NUMBER, readBoard } from './board-sync.mjs';
+import { isAssignedToOthers, normalizePriority } from './lib/board-fields.mjs';
+import {
+  VALVE_THRESHOLDS,
+  checkBuildPendingAcceptValve,
+  checkCodeOverlapValve,
+  checkGithubRateLimitValve,
+  checkMachineHeadroomValve,
+  checkOpusQuotaValve,
+  checkPraiseCloudSessionsValve,
+  checkRepoMergeQueueValve,
+  collectBuildPendingAccept,
+  collectGithubRateLimit,
+  collectMachineHeadroom,
+  collectPraiseCloudSessions,
+  collectRepoMergeQueue,
+} from './lib/valves.mjs';
+
+/** 2026-12-11 用户确认的常设授权原话 + 2026-12-15 追加（与总 issue #143/#241「决策」及 SKILL.md 逐字一致）。 */
+export const STANDING_AUTHORIZATION_TEXT = '看板上我本人建的、开着的、优先级 P0–P2、没挂 hold、没指派给别人的总 issue 和独立 issue，BUILD 不用再逐个问我，直接按批准执行开工，推进到总 issue 验收通过。同时推进几个不设上限，由阀门按机器、模型额度、合并口、代码重叠和验收排队的实际情况决定开不开新的。只限 PraiseZhu 和 xindong 名下的仓，不含 Mivo 旧仓和 makecindy/cindy。合并、部署照现有规则；跳过门禁、admin 合并、改 CI 仍要我当次点名。（2026-12-15 用户追加：P3 以后也自动开工）';
+
+export const ALLOWED_REPO_OWNERS = new Set(['praisezhu', 'xindong']);
+export const EXCLUDED_REPOS = new Set(['xindong/mivo-canvas-plugin', 'makecindy/cindy']);
+export const ALLOWED_PRIORITIES = new Set(['P0', 'P1', 'P2', 'P3']);
+export const PRIORITY_RANK = Object.freeze({ P0: 0, P1: 1, P2: 2, P3: 3 });
+export const DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_STATE_DIR = join(homedir(), '.claude', 'state', 'build-accept');
+export const STATE_FILE_NAME = 'dispatch-state.json';
+
+const ROOT_TITLE_RE = /^\s*\[总\]/;
+const CHILD_TITLE_RE = /^\s*\[子[^\]]*\]/;
+const EXPLICIT_DEP_REF_RE = /(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)/g;
+
+export function formatDispatchMessage(ref) {
+  return `批准执行 ${ref}\n${STANDING_AUTHORIZATION_TEXT}`;
+}
+
+export function formatNeedsFormatReason(invalidItems) {
+  const items = Array.isArray(invalidItems) ? invalidItems : [];
+  const lines = [];
+  for (const it of items) {
+    const rawReason = String(it?.reason ?? 'invalid').trim() || 'invalid';
+    const itemRef = typeof it?.ref === 'string' ? it.ref.trim() : '';
+    if (itemRef && !rawReason.includes(itemRef)) {
+      lines.push(`${itemRef}: ${rawReason}`);
+    } else {
+      lines.push(rawReason);
+    }
+  }
+  return lines.join('\n') || 'invalid';
+}
+
+export function formatNeedsFormatMessage(ref, reasonText) {
+  const body = String(reasonText ?? '').trim() || 'invalid';
+  return `补格式 ${ref}\n${body}`;
+}
+
+export function formatNeedsUiMockupReason(missingItems) {
+  const items = Array.isArray(missingItems) ? missingItems : [];
+  const lines = [];
+  for (const it of items) {
+    const rawReason = String(it?.reason ?? '缺界面稿').trim() || '缺界面稿';
+    const itemRef = typeof it?.ref === 'string' ? it.ref.trim() : '';
+    if (itemRef && !rawReason.includes(itemRef)) {
+      lines.push(`${itemRef}: ${rawReason}`);
+    } else {
+      lines.push(rawReason);
+    }
+  }
+  return lines.join('\n') || '缺界面稿';
+}
+
+export function formatNeedsUiMockupMessage(ref, reasonText) {
+  const body = String(reasonText ?? '').trim() || '缺界面稿';
+  return `补界面稿 ${ref}\n${body}`;
+}
+
+export function stateFilePath(stateDir = process.env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR) {
+  return join(stateDir, STATE_FILE_NAME);
+}
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function parseDispatchedEntryTs(entry) {
+  if (typeof entry === 'number') {
+    return Number.isFinite(entry) && entry > 0 ? entry : null;
+  }
+  if (!isPlainObject(entry)) return null;
+  const hasTs = Object.hasOwn(entry, 'ts');
+  const hasAt = Object.hasOwn(entry, 'at');
+  if (!hasTs && !hasAt) return null;
+  if (hasTs) {
+    if (typeof entry.ts !== 'number' || !Number.isFinite(entry.ts) || entry.ts <= 0) return null;
+    if (hasAt) {
+      if (typeof entry.at !== 'string' || !entry.at.trim()) return null;
+      const atTs = Date.parse(entry.at);
+      if (!Number.isFinite(atTs) || atTs <= 0) return null;
+    }
+    return entry.ts;
+  }
+  if (typeof entry.at !== 'string' || !entry.at.trim()) return null;
+  const atTs = Date.parse(entry.at);
+  return Number.isFinite(atTs) && atTs > 0 ? atTs : null;
+}
+
+function parseTimestampMap(rawMap, fieldName, filePath) {
+  if (!isPlainObject(rawMap)) {
+    return { ok: false, error: `状态文件 ${fieldName} 字段无效: ${filePath}` };
+  }
+  const normalized = {};
+  for (const [ref, entry] of Object.entries(rawMap)) {
+    const ts = parseDispatchedEntryTs(entry);
+    if (ts === null) {
+      return { ok: false, error: `状态文件 ${fieldName} 条目时间戳无效（${ref}）: ${filePath}` };
+    }
+    normalized[ref] = ts;
+  }
+  return { ok: true, map: normalized };
+}
+
+/** 读取 24 小时防重发状态文件；不存在返回空映射，损坏、dispatched/needs_format/needs_ui_mockup 非对象或任一条目时间戳非法均报错（fail-closed）。 */
+export function readDispatchState(filePath) {
+  if (!existsSync(filePath)) return { ok: true, dispatched: {}, needs_format: {}, needs_ui_mockup: {} };
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    if (!isPlainObject(parsed)) return { ok: false, error: `状态文件结构无效: ${filePath}` };
+    const dispatchedRes = Object.hasOwn(parsed, 'dispatched')
+      ? parseTimestampMap(parsed.dispatched, 'dispatched', filePath)
+      : { ok: true, map: {} };
+    if (!dispatchedRes.ok) return dispatchedRes;
+    const needsFormatRes = Object.hasOwn(parsed, 'needs_format')
+      ? parseTimestampMap(parsed.needs_format, 'needs_format', filePath)
+      : { ok: true, map: {} };
+    if (!needsFormatRes.ok) return needsFormatRes;
+    const needsUiMockupRes = Object.hasOwn(parsed, 'needs_ui_mockup')
+      ? parseTimestampMap(parsed.needs_ui_mockup, 'needs_ui_mockup', filePath)
+      : { ok: true, map: {} };
+    if (!needsUiMockupRes.ok) return needsUiMockupRes;
+    return {
+      ok: true,
+      dispatched: dispatchedRes.map,
+      needs_format: needsFormatRes.map,
+      needs_ui_mockup: needsUiMockupRes.map,
+    };
+  } catch (error) {
+    return { ok: false, error: `读取状态文件失败 ${filePath}: ${error.message}` };
+  }
+}
+
+function pruneAndMergeTimestampMap(existingMap, refs, { now, dedupeWindowMs }) {
+  const next = {};
+  const lowerToKey = new Map();
+  for (const [ref, ts] of Object.entries(existingMap ?? {})) {
+    if (now - ts < dedupeWindowMs) {
+      const lower = ref.toLowerCase();
+      if (!lowerToKey.has(lower) || next[lowerToKey.get(lower)].ts < ts) {
+        if (lowerToKey.has(lower)) delete next[lowerToKey.get(lower)];
+        next[ref] = { ts, at: new Date(ts).toISOString() };
+        lowerToKey.set(lower, ref);
+      }
+    }
+  }
+  for (const ref of refs) {
+    if (typeof ref === 'string' && ref.trim()) {
+      const trimmed = ref.trim();
+      const lower = trimmed.toLowerCase();
+      if (lowerToKey.has(lower)) delete next[lowerToKey.get(lower)];
+      next[trimmed] = { ts: now, at: new Date(now).toISOString() };
+      lowerToKey.set(lower, trimmed);
+    }
+  }
+  return next;
+}
+
+function writeDispatchState(filePath, payload) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}`;
+  writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  renameSync(tmp, filePath);
+  return payload;
+}
+
+/** 原子写回 24 小时防重发状态文件（派单记录），保留未过期的补格式与补界面稿记录并清理过期旧记录。 */
+export function markDispatched(filePath, refs, { now = Date.now(), dedupeWindowMs = DEDUPE_WINDOW_MS } = {}) {
+  const loaded = readDispatchState(filePath);
+  if (!loaded.ok) throw new Error(loaded.error);
+  const payload = {
+    schemaVersion: 1,
+    dispatched: pruneAndMergeTimestampMap(loaded.dispatched, refs, { now, dedupeWindowMs }),
+    needs_format: pruneAndMergeTimestampMap(loaded.needs_format, [], { now, dedupeWindowMs }),
+    needs_ui_mockup: pruneAndMergeTimestampMap(loaded.needs_ui_mockup, [], { now, dedupeWindowMs }),
+  };
+  return writeDispatchState(filePath, payload);
+}
+
+/** 原子写回 24 小时防重发状态文件（补格式通知记录），保留未过期的派单与补界面稿记录并清理过期旧记录。 */
+export function markNeedsFormat(filePath, refs, { now = Date.now(), dedupeWindowMs = DEDUPE_WINDOW_MS } = {}) {
+  const loaded = readDispatchState(filePath);
+  if (!loaded.ok) throw new Error(loaded.error);
+  const payload = {
+    schemaVersion: 1,
+    dispatched: pruneAndMergeTimestampMap(loaded.dispatched, [], { now, dedupeWindowMs }),
+    needs_format: pruneAndMergeTimestampMap(loaded.needs_format, refs, { now, dedupeWindowMs }),
+    needs_ui_mockup: pruneAndMergeTimestampMap(loaded.needs_ui_mockup, [], { now, dedupeWindowMs }),
+  };
+  return writeDispatchState(filePath, payload);
+}
+
+/** 原子写回 24 小时防重发状态文件（补界面稿通知记录），保留未过期的派单与补格式记录并清理过期旧记录。 */
+export function markNeedsUiMockup(filePath, refs, { now = Date.now(), dedupeWindowMs = DEDUPE_WINDOW_MS } = {}) {
+  const loaded = readDispatchState(filePath);
+  if (!loaded.ok) throw new Error(loaded.error);
+  const payload = {
+    schemaVersion: 1,
+    dispatched: pruneAndMergeTimestampMap(loaded.dispatched, [], { now, dedupeWindowMs }),
+    needs_format: pruneAndMergeTimestampMap(loaded.needs_format, [], { now, dedupeWindowMs }),
+    needs_ui_mockup: pruneAndMergeTimestampMap(loaded.needs_ui_mockup, refs, { now, dedupeWindowMs }),
+  };
+  return writeDispatchState(filePath, payload);
+}
+
+function lookupStateTs(stateMap, ref) {
+  if (!stateMap || typeof stateMap !== 'object') return null;
+  if (Object.hasOwn(stateMap, ref)) return stateMap[ref];
+  const lower = ref.toLowerCase();
+  for (const [k, v] of Object.entries(stateMap)) {
+    if (k.toLowerCase() === lower) return v;
+  }
+  return null;
+}
+
+function isAllowedRepo(repo) {
+  const lower = String(repo ?? '').toLowerCase();
+  const [repoOwner] = lower.split('/');
+  if (!ALLOWED_REPO_OWNERS.has(repoOwner)) return false;
+  if (EXCLUDED_REPOS.has(lower)) return false;
+  return true;
+}
+
+function isChildBoardItem(item) {
+  const title = String(item?.title ?? '');
+  const isRootTitle = ROOT_TITLE_RE.test(title);
+  if (item?.kind === '子issue') return true;
+  if (item?.parent || item?.parent_issue_url) return true;
+  const labels = Array.isArray(item?.labels) ? item.labels : [];
+  if (!isRootTitle && labels.some((l) => String(l).trim().toLowerCase() === '子issue')) return true;
+  if (!isRootTitle && CHILD_TITLE_RE.test(title)) return true;
+  return false;
+}
+
+/**
+ * SC1 选候选纯函数（可注入 readCharter / readBatchStatus 做完整单测）。
+ * 返回 { candidates, excluded, activeRoots, needs_format, needs_ui_mockup }。
+ */
+export function selectCandidates(
+  boardItems,
+  {
+    owner = DEFAULT_OWNER,
+    readCharter,
+    readBatchStatus,
+    dispatchedCache = {},
+    needsFormatCache = {},
+    needsUiMockupCache = {},
+    now = Date.now(),
+    dedupeWindowMs = DEDUPE_WINDOW_MS,
+  } = {},
+) {
+  const list = boardItems instanceof Map ? [...boardItems.values()] : (Array.isArray(boardItems) ? boardItems : []);
+  const ownerLower = String(owner).toLowerCase();
+  const candidates = [];
+  const excluded = [];
+  const activeRoots = [];
+  const needsFormat = [];
+  const needsUiMockup = [];
+  const seenRefs = new Set();
+
+  for (const item of list) {
+    const rawRef = item?.url ?? item?.ref;
+    let parsed;
+    try {
+      parsed = parseIssueRef(rawRef);
+    } catch {
+      excluded.push({ ref: String(rawRef ?? ''), reason: 'invalid_ref', detail: '无效 issue 引用' });
+      continue;
+    }
+    const { repo, number, ref } = parsed;
+    if (seenRefs.has(ref.toLowerCase())) continue;
+    seenRefs.add(ref.toLowerCase());
+
+    const title = String(item?.title ?? '');
+    const isRoot = ROOT_TITLE_RE.test(title);
+
+    if (String(item?.author ?? '').toLowerCase() !== ownerLower) {
+      excluded.push({ ref, title, reason: 'not_owner_author', detail: `创建人不是 ${owner}（实际：${item?.author ?? '空'}）` });
+      continue;
+    }
+    if (String(item?.state ?? '').toUpperCase() !== 'OPEN') {
+      excluded.push({ ref, title, reason: 'not_open', detail: `状态不是 OPEN（实际：${item?.state ?? '空'}）` });
+      continue;
+    }
+    if (isChildBoardItem(item)) {
+      excluded.push({ ref, title, reason: 'child_issue', detail: '子 issue 由所属总 issue 推进，不单独派单' });
+      continue;
+    }
+    if (!isAllowedRepo(repo)) {
+      excluded.push({ ref, title, reason: 'repo_excluded', detail: `仓库不在常设授权范围内（${repo}）` });
+      continue;
+    }
+
+    const labels = Array.isArray(item?.labels) ? item.labels : [];
+    if (labels.some((l) => String(l).trim().toLowerCase() === 'hold')) {
+      excluded.push({ ref, title, reason: 'hold_label', detail: '挂有 hold 标签' });
+      continue;
+    }
+    if (isAssignedToOthers(item?.assignees ?? [], owner)) {
+      excluded.push({ ref, title, reason: 'assigned_to_others', detail: `已指派给他人（${(item?.assignees ?? []).join(', ')}）` });
+      continue;
+    }
+
+    const priority = normalizePriority(item?.priority);
+    if (!priority || !ALLOWED_PRIORITIES.has(priority)) {
+      excluded.push({ ref, title, reason: 'priority_excluded', detail: `优先级不在 P0–P3（实际：${item?.priority ?? '空'}）` });
+      continue;
+    }
+
+    if (typeof readCharter !== 'function') {
+      throw new Error('selectCandidates 必须传入 readCharter');
+    }
+    let charterRes;
+    try {
+      charterRes = readCharter(ref, item);
+    } catch (error) {
+      excluded.push({ ref, title, reason: 'charter_check_failed', detail: `读取章程失败：${error?.message ?? String(error)}` });
+      continue;
+    }
+    const charter = charterRes?.charter ?? (charterRes && charterRes.schema ? charterRes : null);
+    if (charter) {
+      activeRoots.push({ ref, repo, number, title, charter, item });
+      excluded.push({ ref, title, reason: 'has_charter', detail: '已有批准执行章程（已在推进中）' });
+      continue;
+    }
+
+    const lastDispatchedTs = lookupStateTs(dispatchedCache, ref);
+    if (typeof lastDispatchedTs === 'number' && Number.isFinite(lastDispatchedTs) && now - lastDispatchedTs < dedupeWindowMs) {
+      excluded.push({
+        ref,
+        title,
+        reason: 'recently_dispatched',
+        detail: `24 小时内已派单（上次：${new Date(lastDispatchedTs).toISOString()}）`,
+      });
+      continue;
+    }
+
+    if (typeof readBatchStatus !== 'function') {
+      throw new Error('selectCandidates 必须传入 readBatchStatus');
+    }
+    let statusRes;
+    try {
+      statusRes = readBatchStatus(ref, item);
+    } catch (error) {
+      excluded.push({ ref, title, reason: 'batch_status_invalid', detail: `batch.mjs status 报错：${error?.message ?? String(error)}` });
+      continue;
+    }
+    const statusItems = Array.isArray(statusRes?.items) ? statusRes.items : null;
+    if (statusRes?.ok === false || !statusItems) {
+      excluded.push({
+        ref,
+        title,
+        reason: 'batch_status_invalid',
+        detail: statusRes?.ok === false
+          ? `batch.mjs status 返回失败：${statusRes?.error ?? 'ok=false'}`
+          : 'batch.mjs status 缺少 items 数组',
+      });
+      continue;
+    }
+    const invalidItems = statusItems.filter((it) => it?.state === 'invalid');
+    if (invalidItems.length > 0) {
+      const detail = invalidItems.map((it) => `${it.ref}: ${it.reason ?? 'invalid'}`).join('；');
+      const lastFormatTs = lookupStateTs(needsFormatCache, ref);
+      const recentlyNotified = typeof lastFormatTs === 'number'
+        && Number.isFinite(lastFormatTs)
+        && now - lastFormatTs < dedupeWindowMs;
+      if (!recentlyNotified) {
+        const reasonText = formatNeedsFormatReason(invalidItems);
+        needsFormat.push({
+          ref,
+          repo,
+          title,
+          priority,
+          createdAt: item?.createdAt ?? null,
+          target: 'BUILD',
+          reasons: invalidItems.map((it) => ({
+            ref: it.ref ?? ref,
+            reason: String(it.reason ?? 'invalid'),
+          })),
+          reason: reasonText,
+          message: formatNeedsFormatMessage(ref, reasonText),
+        });
+      }
+      excluded.push({
+        ref,
+        title,
+        reason: 'batch_status_invalid',
+        detail: recentlyNotified
+          ? `存在 invalid 项（${detail}）；24 小时内已通知补格式（上次：${new Date(lastFormatTs).toISOString()}）`
+          : `存在 invalid 项（${detail}）`,
+      });
+      continue;
+    }
+    const uiConfirmItems = statusItems.filter((it) => it?.state === 'needs_ui_confirm');
+    if (uiConfirmItems.length > 0) {
+      const missingItems = uiConfirmItems.filter((it) => String(it?.reason ?? '').trim() === '缺界面稿');
+      const detail = uiConfirmItems.map((it) => `${it.ref ?? ref}: ${it.reason ?? 'needs_ui_confirm'}`).join('；');
+      let notifiedSuffix = '';
+      if (missingItems.length > 0) {
+        const lastUiTs = lookupStateTs(needsUiMockupCache, ref);
+        const recentlyNotified = typeof lastUiTs === 'number'
+          && Number.isFinite(lastUiTs)
+          && now - lastUiTs < dedupeWindowMs;
+        if (!recentlyNotified) {
+          const reasonText = formatNeedsUiMockupReason(missingItems);
+          needsUiMockup.push({
+            ref,
+            repo,
+            title,
+            priority,
+            createdAt: item?.createdAt ?? null,
+            target: 'BUILD',
+            reasons: missingItems.map((it) => ({
+              ref: it.ref ?? ref,
+              reason: String(it.reason ?? '缺界面稿'),
+            })),
+            reason: reasonText,
+            message: formatNeedsUiMockupMessage(ref, reasonText),
+          });
+        } else {
+          notifiedSuffix = `；24 小时内已通知补界面稿（上次：${new Date(lastUiTs).toISOString()}）`;
+        }
+      }
+      excluded.push({
+        ref,
+        title,
+        reason: 'needs_ui_confirm',
+        detail: `存在 needs_ui_confirm 项（${detail}）${notifiedSuffix}`,
+      });
+      continue;
+    }
+    if (statusItems.length > 0 && statusItems.every((it) => it?.state === 'done')) {
+      excluded.push({ ref, title, reason: 'all_done', detail: '子项已全部关闭，待验收而非新开' });
+      continue;
+    }
+
+    candidates.push({
+      ref,
+      repo,
+      number,
+      url: item?.url ?? `https://github.com/${repo}/issues/${number}`,
+      title,
+      kind: isRoot ? 'parent' : 'single',
+      priority,
+      createdAt: item?.createdAt ?? null,
+      scopesByRepo: item?.scopesByRepo ?? null,
+      scopes: item?.scopes ?? null,
+      dependencies: Array.isArray(item?.dependencies) ? item.dependencies : [],
+      batchStatus: statusRes,
+    });
+  }
+
+  return { candidates, excluded, activeRoots, needs_format: needsFormat, needs_ui_mockup: needsUiMockup };
+}
+
+/**
+ * SC4 候选排序纯函数：
+ * 1) P0 → P1 → P2；
+ * 2) 同一档里，被别的候选依赖的先开（传递闭包的被依赖数多的先开，直接/传递依赖方向上游优先）；
+ * 3) 再按创建时间早的先开；
+ * 4) 兜底按 ref 字典序保证稳定。
+ */
+export function sortCandidates(candidates) {
+  const list = Array.isArray(candidates) ? [...candidates] : [];
+  if (list.length <= 1) return list;
+
+  const byKey = new Map(list.map((c) => [c.ref.toLowerCase(), c]));
+  const directDeps = new Map();
+  const reverseDeps = new Map();
+  for (const c of list) {
+    const key = c.ref.toLowerCase();
+    directDeps.set(key, new Set());
+    reverseDeps.set(key, new Set());
+  }
+  for (const c of list) {
+    const from = c.ref.toLowerCase();
+    for (const depRef of Array.isArray(c.dependencies) ? c.dependencies : []) {
+      const depKey = String(depRef).toLowerCase();
+      if (depKey !== from && byKey.has(depKey)) {
+        directDeps.get(from).add(depKey);
+        reverseDeps.get(depKey).add(from);
+      }
+    }
+  }
+
+  const transitiveDependents = new Map();
+  for (const key of byKey.keys()) {
+    const visited = new Set();
+    const stack = [...reverseDeps.get(key)];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      if (cur === key || visited.has(cur)) continue;
+      visited.add(cur);
+      for (const nxt of reverseDeps.get(cur) ?? []) {
+        if (!visited.has(nxt)) stack.push(nxt);
+      }
+    }
+    transitiveDependents.set(key, visited);
+  }
+
+  const createdMs = (c) => {
+    const ts = Date.parse(c?.createdAt ?? '');
+    return Number.isFinite(ts) ? ts : Number.MAX_SAFE_INTEGER;
+  };
+  const prioRank = (c) => PRIORITY_RANK[c?.priority] ?? 99;
+
+  return list.sort((a, b) => {
+    const pr = prioRank(a) - prioRank(b);
+    if (pr !== 0) return pr;
+
+    const aKey = a.ref.toLowerCase();
+    const bKey = b.ref.toLowerCase();
+    const bDependsOnA = transitiveDependents.get(aKey)?.has(bKey) ?? false;
+    const aDependsOnB = transitiveDependents.get(bKey)?.has(aKey) ?? false;
+    if (bDependsOnA !== aDependsOnB) return bDependsOnA ? -1 : 1;
+
+    const depDiff = (transitiveDependents.get(bKey)?.size ?? 0) - (transitiveDependents.get(aKey)?.size ?? 0);
+    if (depDiff !== 0) return depDiff;
+
+    const timeDiff = createdMs(a) - createdMs(b);
+    if (timeDiff !== 0) return timeDiff;
+
+    return a.ref.localeCompare(b.ref);
+  });
+}
+
+function extractRootBodyDeps(body, repo, selfRef) {
+  const sections = splitSections(body ?? '');
+  const depText = sectionText(sections, '依赖');
+  if (!depText) return [];
+  try {
+    return parseDeps(depText, repo, selfRef).hard;
+  } catch {
+    const out = [];
+    for (const clause of depText.split(/[；;。\n，,]/)) {
+      if (/(不需要|不用|无需|不必|不)\s*等/.test(clause)) continue;
+      if (!/(等|依赖)/.test(clause)) continue;
+      for (const m of clause.matchAll(EXPLICIT_DEP_REF_RE)) {
+        const depRef = `${m[1] ?? repo}#${m[2]}`;
+        if (depRef.toLowerCase() !== selfRef.toLowerCase() && !out.includes(depRef)) {
+          out.push(depRef);
+        }
+      }
+    }
+    return out;
+  }
+}
+
+function extractScopesAndDepsFromRoot(root, children, { includeClosedChildren = false } = {}) {
+  const internalRefs = new Set([
+    root.ref.toLowerCase(),
+    ...children.map((c) => `${c.repo}#${c.issue.number}`.toLowerCase()),
+  ]);
+  const scopesByRepo = {};
+  const externalDeps = [];
+
+  const addScope = (repo, list) => {
+    if (!list.length) return;
+    const key = repo.toLowerCase();
+    if (!scopesByRepo[key]) scopesByRepo[key] = [];
+    for (const pattern of list) {
+      if (!scopesByRepo[key].includes(pattern)) scopesByRepo[key].push(pattern);
+    }
+  };
+  const addExternalDep = (depRef) => {
+    const lower = depRef.toLowerCase();
+    if (internalRefs.has(lower)) return;
+    if (!externalDeps.some((d) => d.toLowerCase() === lower)) externalDeps.push(depRef);
+  };
+
+  for (const dep of extractRootBodyDeps(root.issue.body, root.repo, root.ref)) {
+    addExternalDep(dep);
+  }
+
+  const targets = children.length
+    ? children.filter((c) => includeClosedChildren || c.issue?.state !== 'closed')
+    : [{ repo: root.repo, issue: root.issue }];
+
+  for (const { repo, issue } of targets) {
+    const itemRef = `${repo}#${issue.number}`;
+    const sections = splitSections(issue.body ?? '');
+    const scopeText = sectionText(sections, '范围');
+    if (scopeText) {
+      try {
+        addScope(repo, toScope(scopeText, itemRef));
+      } catch {
+        // 已推进的旧 issue 若未严格按范围模板写，不中断其他仓分析；候选自身已由 batch.mjs status 校验过。
+      }
+    }
+    const depText = sectionText(sections, '依赖');
+    if (depText) {
+      try {
+        const parsed = parseDeps(depText, repo, itemRef);
+        for (const dep of parsed.hard) addExternalDep(dep);
+      } catch {
+        // 同上
+      }
+    }
+  }
+
+  return {
+    rootRef: root.ref,
+    repo: root.repo,
+    scopesByRepo,
+    dependencies: externalDeps,
+  };
+}
+
+/** 从总 issue / 独立 issue 提取按仓归类的「范围」与外部依赖（不含本总 issue 内部子 issue 互依）。 */
+export function extractIssueScopesAndDeps(gh, ref, { includeClosedChildren = false } = {}) {
+  const { root, children } = readRoot(gh, ref);
+  return extractScopesAndDepsFromRoot(root, children, { includeClosedChildren });
+}
+
+const ACTIVE_ROOT_PRS_GRAPHQL = `query($owner:String!,$name:String!,$number:Int!){
+  repository(owner:$owner,name:$name){
+    issue(number:$number){
+      timelineItems(first:100,itemTypes:[CROSS_REFERENCED_EVENT]){
+        pageInfo{hasNextPage}
+        nodes{
+          ... on CrossReferencedEvent{
+            source{
+              __typename
+              ... on PullRequest{
+                number
+                state
+                merged
+                headRefOid
+                url
+                body
+                repository{nameWithOwner}
+              }
+            }
+          }
+        }
+      }
+      subIssues(first:100){
+        pageInfo{hasNextPage}
+        nodes{
+          number
+          repository{nameWithOwner}
+          timelineItems(first:100,itemTypes:[CROSS_REFERENCED_EVENT]){
+            pageInfo{hasNextPage}
+            nodes{
+              ... on CrossReferencedEvent{
+                source{
+                  __typename
+                  ... on PullRequest{
+                    number
+                    state
+                    merged
+                    headRefOid
+                    url
+                    body
+                    repository{nameWithOwner}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+function readActiveRootLinkedPulls(ghByOwner, root, children) {
+  const rootTarget = { repo: root.repo, number: root.number, ref: root.ref };
+  const childTargets = children.map((c) => ({
+    repo: c.repo,
+    number: c.issue.number,
+    ref: `${c.repo}#${c.issue.number}`,
+  }));
+  const rootGh = ghByOwner(root.repo.split('/')[0]);
+
+  if (rootGh.__supportsGraphql === true) {
+    const [owner, name] = root.repo.split('/');
+    const gql = rootGh([
+      'api',
+      'graphql',
+      '-f',
+      `query=${ACTIVE_ROOT_PRS_GRAPHQL}`,
+      '-f',
+      `owner=${owner}`,
+      '-f',
+      `name=${name}`,
+      '-F',
+      `number=${root.number}`,
+    ]);
+    if (Array.isArray(gql?.errors) && gql.errors.length > 0) {
+      throw new Error(`读取 ${root.ref} 关联 PR 失败（GraphQL errors）`);
+    }
+    const issueNode = gql?.data?.repository?.issue;
+    if (!issueNode) {
+      throw new Error(`读取 ${root.ref} 关联 PR 失败（缺少 issue 节点）`);
+    }
+    const rootPrs = linkedPullsFromGraphql(rootGh, rootTarget, issueNode.timelineItems);
+    const subNodes = issueNode.subIssues?.pageInfo?.hasNextPage
+      ? null
+      : new Map(
+        (Array.isArray(issueNode.subIssues?.nodes) ? issueNode.subIssues.nodes : [])
+          .filter((n) => n?.repository?.nameWithOwner && Number.isInteger(n?.number))
+          .map((n) => [`${n.repository.nameWithOwner}#${n.number}`.toLowerCase(), n]),
+      );
+    const allPrs = [...rootPrs];
+    for (const childTarget of childTargets) {
+      const childGh = ghByOwner(childTarget.repo.split('/')[0]);
+      const subNode = subNodes?.get(childTarget.ref.toLowerCase());
+      const prs = subNode
+        ? linkedPullsFromGraphql(childGh, childTarget, subNode.timelineItems)
+        : linkedPulls(childGh, childTarget);
+      allPrs.push(...prs);
+    }
+    return allPrs;
+  }
+
+  const allPrs = [];
+  for (const target of [rootTarget, ...childTargets]) {
+    const gh = ghByOwner(target.repo.split('/')[0]);
+    allPrs.push(...linkedPulls(gh, target));
+  }
+  return allPrs;
+}
+
+/**
+ * 采集在推进总 issue / 独立 issue 的子 issue 与关联 PR 状态，供阀门⑤判断是否「只剩验收或统计」：
+ * - 有 GitHub 子 issue 且仍有未关子 issue → 短路返回（无需查 PR）；
+ * - 有 GitHub 子 issue 且子 issue 全关 → 复用 accept.mjs 的 linkedPulls / linkedPullsFromGraphql 检查总 issue 与各子 issue 是否还有开着的关联 PR；
+ * - 无子 issue 的独立 issue（非 [总] 标题）→ 检查自身关联 PR 是否有已合并 PR 且无开着 PR。
+ * 任一 GitHub 读取失败由调用方捕获并标 lookupFailed=true，按仍在推进处理（fail-closed）。
+ */
+export function collectActiveRootWorkStatus(ghByOwner, root, children) {
+  const childCount = children.length;
+  const openChildCount = children.filter((c) => String(c.issue?.state ?? '').toLowerCase() !== 'closed').length;
+  if (childCount > 0 && openChildCount > 0) {
+    return {
+      childCount,
+      openChildCount,
+      openPrCount: null,
+      mergedPrCount: null,
+      lookupFailed: false,
+    };
+  }
+  if (childCount === 0 && ROOT_TITLE_RE.test(String(root?.issue?.title ?? ''))) {
+    return {
+      childCount: 0,
+      openChildCount: 0,
+      openPrCount: null,
+      mergedPrCount: null,
+      isParentWithoutChildren: true,
+      lookupFailed: false,
+    };
+  }
+
+  const allPrs = readActiveRootLinkedPulls(ghByOwner, root, children);
+  const seenPrs = new Map();
+  let openPrCount = 0;
+  let mergedPrCount = 0;
+  for (const pr of allPrs) {
+    const key = String(pr.ref ?? '').toLowerCase();
+    if (!key || seenPrs.has(key)) continue;
+    seenPrs.set(key, pr);
+    const isClosed = String(pr.state ?? '').toLowerCase() === 'closed';
+    if (!isClosed) {
+      openPrCount += 1;
+    } else if (pr.merged === true) {
+      mergedPrCount += 1;
+    }
+  }
+
+  return {
+    childCount,
+    openChildCount,
+    openPrCount,
+    mergedPrCount,
+    lookupFailed: false,
+  };
+}
+
+/**
+ * 纯函数编排：结合排序后的候选、全局阀门、每仓阀门与代码重叠/依赖阀门，产出本轮派单与排队结果。
+ */
+export function planDispatch({
+  candidates = [],
+  activeRoots = [],
+  globalValves = [],
+  repoValves = {},
+  repoCardsByRepo = {},
+  openIssueRefs = new Set(),
+  depLookupFailedByRef = {},
+  activeScopeFailedRepos = new Set(),
+  codeOverlapEnabled = true,
+  codeOverlapDisabledReason = null,
+} = {}) {
+  const sorted = sortCandidates(candidates);
+  const activeRefSet = new Set(activeRoots.map((r) => String(r?.ref ?? '').toLowerCase()).filter(Boolean));
+  const eligibleSorted = sorted.filter((c) => !activeRefSet.has(c.ref.toLowerCase()));
+
+  const closedGlobal = globalValves.filter((v) => v.enabled !== false && !v.open);
+  const disabledValves = globalValves.filter((v) => v.enabled === false);
+
+  const repoValveMap = new Map();
+  for (const [repo, verdict] of Object.entries(repoValves ?? {})) {
+    repoValveMap.set(repo.toLowerCase(), verdict);
+  }
+
+  const toDispatch = [];
+  const queued = [];
+  const candidateValves = {};
+  const closedValves = [...closedGlobal];
+
+  if (closedGlobal.length > 0) {
+    for (const c of eligibleSorted) {
+      queued.push({
+        ref: c.ref,
+        title: c.title,
+        priority: c.priority,
+        createdAt: c.createdAt,
+        blockedBy: closedGlobal.map((v) => ({ valve: v.id, reason: v.reason })),
+      });
+    }
+  } else {
+    const effectiveActiveRoots = [...activeRoots];
+    for (const c of eligibleSorted) {
+      const blockers = [];
+
+      const touchedRepos = new Set([String(c.repo).toLowerCase()]);
+      for (const r of Object.keys(c.scopesByRepo ?? {})) touchedRepos.add(r.toLowerCase());
+
+      for (const repo of touchedRepos) {
+        const rv = repoValveMap.get(repo);
+        if (rv && rv.enabled !== false && !rv.open) {
+          blockers.push({ valve: rv.id, repo, reason: rv.reason });
+          if (!closedValves.some((v) => v.id === rv.id && v.repo?.toLowerCase() === repo)) {
+            closedValves.push(rv);
+          }
+        }
+      }
+
+      const depErr = depLookupFailedByRef[c.ref] ?? depLookupFailedByRef[c.ref.toLowerCase()] ?? null;
+      const overlapVerdict = checkCodeOverlapValve({
+        candidate: c,
+        activeRoots: effectiveActiveRoots,
+        repoCardsByRepo,
+        openIssueRefs,
+        depLookupFailed: Boolean(depErr),
+        depLookupError: typeof depErr === 'string' ? depErr : null,
+        activeScopeFailedRepos,
+        enabled: codeOverlapEnabled,
+        disabledReason: codeOverlapDisabledReason,
+      });
+      candidateValves[c.ref] = overlapVerdict;
+      if (overlapVerdict.enabled !== false && !overlapVerdict.open) {
+        blockers.push({ valve: overlapVerdict.id, reason: overlapVerdict.reason });
+        closedValves.push({ ...overlapVerdict, ref: c.ref });
+      }
+
+      if (blockers.length > 0) {
+        queued.push({
+          ref: c.ref,
+          title: c.title,
+          priority: c.priority,
+          createdAt: c.createdAt,
+          blockedBy: blockers,
+        });
+      } else {
+        toDispatch.push({
+          ref: c.ref,
+          repo: c.repo,
+          title: c.title,
+          priority: c.priority,
+          createdAt: c.createdAt,
+          target: 'BUILD',
+          message: formatDispatchMessage(c.ref),
+        });
+        effectiveActiveRoots.push({
+          ref: c.ref,
+          repo: c.repo,
+          scopesByRepo: c.scopesByRepo ?? (c.scopes ? { [c.repo.toLowerCase()]: c.scopes } : {}),
+        });
+      }
+    }
+  }
+
+  return {
+    candidates: eligibleSorted.map((c) => ({
+      ref: c.ref,
+      repo: c.repo,
+      title: c.title,
+      priority: c.priority,
+      createdAt: c.createdAt,
+      dependencies: c.dependencies ?? [],
+    })),
+    toDispatch,
+    queued,
+    valves: {
+      global: globalValves,
+      byRepo: Object.fromEntries([...repoValveMap.entries()]),
+      byCandidate: candidateValves,
+      closed: closedValves,
+      disabled: disabledValves,
+    },
+  };
+}
+
+export function formatDispatchSummary(report) {
+  const parts = [
+    `候选 ${report.candidates.length} 条`,
+    `本轮派发 ${report.toDispatch.length} 条${report.toDispatch.length ? `（${report.toDispatch.map((d) => d.ref).join('、')}）` : ''}`,
+    `排队等待 ${report.queued.length} 条`,
+  ];
+  const needsFormat = Array.isArray(report.needs_format) ? report.needs_format : [];
+  if (needsFormat.length > 0) {
+    parts.push(`待补格式 ${needsFormat.length} 条（${needsFormat.map((n) => n.ref).join('、')}）`);
+  }
+  const needsUiMockup = Array.isArray(report.needs_ui_mockup) ? report.needs_ui_mockup : [];
+  if (needsUiMockup.length > 0) {
+    parts.push(`待补界面稿 ${needsUiMockup.length} 条（${needsUiMockup.map((n) => n.ref).join('、')}）`);
+  }
+  const closed = report.valves?.closed ?? [];
+  if (closed.length > 0) {
+    parts.push(`关闭阀门：${closed.map((v) => `${v.id}${v.repo ? `[${v.repo}]` : ''}${v.ref ? `[${v.ref}]` : ''}=${v.reason}`).join('；')}`);
+  }
+  const disabled = report.valves?.disabled ?? [];
+  if (disabled.length > 0) {
+    parts.push(`未启用：${disabled.map((v) => v.reason).join('；')}`);
+  }
+  return parts.join(' | ');
+}
+
+export function defaultGhFactory(authorOwner = DEFAULT_OWNER) {
+  const cache = new Map();
+  return (targetOwner = authorOwner) => {
+    const key = String(targetOwner ?? authorOwner).toLowerCase();
+    if (!cache.has(key)) {
+      const gh = ghRunner(null, { owner: targetOwner ?? authorOwner, timeout: () => 30_000 });
+      // 评论可信人类作者始终是任务发起人（如 PraiseZhu），不因组织仓（如 xindong）覆盖 __login。
+      gh.__login = authorOwner;
+      cache.set(key, gh);
+    }
+    return cache.get(key);
+  };
+}
+
+/** 端到端执行一轮看板派单计算（默认只输出不发消息，发消息由 dispatch-run.py 经 sessions.dispatch 完成）。 */
+export function runDispatch({
+  dryRun = false,
+  owner = DEFAULT_OWNER,
+  projectNumber = DEFAULT_PROJECT_NUMBER,
+  stateDir = process.env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR,
+  now = Date.now(),
+  boardClient = null,
+  ghForOwner = null,
+  opusQuotaSnapshot = null,
+  collectors = {},
+  thresholds = VALVE_THRESHOLDS,
+} = {}) {
+  const stateFile = stateFilePath(stateDir);
+  const stateRead = readDispatchState(stateFile);
+  if (!stateRead.ok) {
+    throw new Error(stateRead.error);
+  }
+
+  const ghByOwner = ghForOwner ?? defaultGhFactory(owner);
+  // GitHub App 安装令牌无法读取用户个人名下的 Projects v2（2026-12-13 实测报 Could not resolve to a ProjectV2 with the number 1），
+  // 因此看板读取必须使用个人身份客户端；其余 issue、章程、阀门与额度读取均经 ghByOwner（App 安装令牌）。
+  const projectClient = boardClient ?? createPersonalBoardClient();
+  const board = readBoard(projectClient, { owner, projectNumber });
+
+  const readCharter = (ref) => {
+    const repoOwner = parseIssueRef(ref).repo.split('/')[0];
+    return readCharterApi({ gh: ghByOwner(repoOwner), rootRef: ref });
+  };
+  const readBatchStatusFn = (ref) => {
+    const repoOwner = parseIssueRef(ref).repo.split('/')[0];
+    return batchStatus({ gh: ghByOwner(repoOwner), issueRef: ref });
+  };
+
+  const selection = selectCandidates(board.items, {
+    owner,
+    readCharter,
+    readBatchStatus: readBatchStatusFn,
+    dispatchedCache: stateRead.dispatched,
+    needsFormatCache: stateRead.needs_format,
+    needsUiMockupCache: stateRead.needs_ui_mockup,
+    now,
+  });
+
+  // 额外发现：看板上优先级尚未同步（或被其它条件跳过）但已有章程的开着总 issue，也纳入 activeRoots 供阀门⑤⑥核查。
+  // 任一读章程失败一律 fail-closed：记入 activeScopeFailedRepos（挡同仓阀门⑤）与 activeDiscoveryErrors（挡阀门⑥）。
+  const activeRoots = [...selection.activeRoots];
+  const seenActive = new Set(activeRoots.map((r) => r.ref.toLowerCase()));
+  const activeScopeFailedRepos = new Set();
+  const activeDiscoveryErrors = [];
+  for (const ex of selection.excluded) {
+    if (ex.reason === 'charter_check_failed') {
+      try {
+        activeScopeFailedRepos.add(parseIssueRef(ex.ref).repo.toLowerCase());
+      } catch { /* ignore */ }
+      activeDiscoveryErrors.push(`${ex.ref}: ${ex.detail}`);
+    }
+  }
+  const openRootRefs = [];
+  for (const item of board.items.values()) {
+    if (String(item?.state ?? '').toUpperCase() !== 'OPEN') continue;
+    if (isChildBoardItem(item)) continue;
+    let parsed;
+    try { parsed = parseIssueRef(item.url); } catch { continue; }
+    if (!isAllowedRepo(parsed.repo)) continue;
+    if (ROOT_TITLE_RE.test(String(item.title ?? ''))) openRootRefs.push(parsed.ref);
+    if (seenActive.has(parsed.ref.toLowerCase())) continue;
+    if (item.status === 'In Progress' || ROOT_TITLE_RE.test(String(item.title ?? ''))) {
+      try {
+        const res = readCharter(parsed.ref);
+        if (res?.charter) {
+          seenActive.add(parsed.ref.toLowerCase());
+          activeRoots.push({ ref: parsed.ref, repo: parsed.repo, number: parsed.number, title: item.title, charter: res.charter, item });
+        }
+      } catch (error) {
+        activeScopeFailedRepos.add(parsed.repo.toLowerCase());
+        activeDiscoveryErrors.push(`${parsed.ref}: 读取章程失败（${error?.message ?? String(error)}）`);
+      }
+    }
+  }
+
+  // 为候选和在推进的总 issue 提取范围、依赖与子 issue / PR 完成状态
+  for (const active of activeRoots) {
+    let root;
+    let children;
+    try {
+      ({ root, children } = readRoot(ghByOwner(active.repo.split('/')[0]), active.ref));
+      const extracted = extractScopesAndDepsFromRoot(root, children, { includeClosedChildren: false });
+      active.scopesByRepo = extracted.scopesByRepo;
+    } catch (error) {
+      activeScopeFailedRepos.add(active.repo.toLowerCase());
+      active.workStatus = {
+        lookupFailed: true,
+        lookupError: error?.message ?? String(error),
+      };
+      continue;
+    }
+
+    try {
+      active.workStatus = collectActiveRootWorkStatus(ghByOwner, root, children);
+    } catch (error) {
+      const childCount = children.length;
+      const openChildCount = children.filter((c) => String(c.issue?.state ?? '').toLowerCase() !== 'closed').length;
+      active.workStatus = {
+        childCount,
+        openChildCount,
+        openPrCount: null,
+        mergedPrCount: null,
+        lookupFailed: true,
+        lookupError: error?.message ?? String(error),
+      };
+    }
+  }
+
+  const openIssueRefs = new Set();
+  const depLookupFailedByRef = {};
+  const depStateCache = new Map();
+  const checkDepOpen = (depRef) => {
+    const key = depRef.toLowerCase();
+    if (depStateCache.has(key)) return depStateCache.get(key);
+    const { repo, number } = parseIssueRef(depRef);
+    const issue = readIssue(ghByOwner(repo.split('/')[0]), repo, number);
+    const isOpen = String(issue?.state ?? '').toLowerCase() !== 'closed';
+    depStateCache.set(key, isOpen);
+    return isOpen;
+  };
+
+  const enrichedCandidates = selection.candidates.map((cand) => {
+    let extracted;
+    try {
+      extracted = extractIssueScopesAndDeps(ghByOwner(cand.repo.split('/')[0]), cand.ref, { includeClosedChildren: false });
+    } catch (error) {
+      depLookupFailedByRef[cand.ref] = `读取候选范围/依赖失败：${error?.message ?? String(error)}`;
+      return cand;
+    }
+    const mergedDeps = [...new Set([...(cand.dependencies ?? []), ...extracted.dependencies])];
+    for (const depRef of mergedDeps) {
+      try {
+        if (checkDepOpen(depRef)) openIssueRefs.add(depRef);
+      } catch (error) {
+        depLookupFailedByRef[cand.ref] = `查询依赖 ${depRef} 失败：${error?.message ?? String(error)}`;
+        break;
+      }
+    }
+    return {
+      ...cand,
+      scopesByRepo: extracted.scopesByRepo,
+      dependencies: mergedDeps,
+    };
+  });
+
+  // 加载候选涉及仓库的仓库卡（热文件）与每仓合并口阀门①（按小写去重，保留原始大小写展示）
+  const candidateRepos = new Map();
+  for (const c of enrichedCandidates) {
+    const key = c.repo.toLowerCase();
+    if (!candidateRepos.has(key)) candidateRepos.set(key, c.repo);
+    for (const r of Object.keys(c.scopesByRepo ?? {})) {
+      const rKey = r.toLowerCase();
+      if (!candidateRepos.has(rKey)) candidateRepos.set(rKey, r);
+    }
+  }
+  const repoCardsByRepo = {};
+  const repoValves = {};
+  const readRepoCardFn = collectors.readRepoCard ?? readRepoCard;
+  const collectRepoQueueFn = collectors.repoMergeQueue ?? ((repo) => collectRepoMergeQueue(ghByOwner(repo.split('/')[0]), repo));
+  for (const [repoKey, repoName] of candidateRepos.entries()) {
+    try {
+      const card = readRepoCardFn(repoName);
+      if (card) repoCardsByRepo[repoKey] = card;
+    } catch {
+      // 仓库卡存在但损坏或读取失败时 fail-closed，阻断该仓阀门⑤，不静默跳过 hot_files 检查。
+      activeScopeFailedRepos.add(repoKey);
+    }
+    const snap = collectRepoQueueFn(repoName);
+    repoValves[repoKey] = checkRepoMergeQueueValve(snap, thresholds.repoMergeQueue);
+  }
+
+  // 采集并评估全部全局阀门
+  const praiseCloudSnap = (collectors.praiseCloudSessions ?? collectPraiseCloudSessions)();
+  const praiseCloudVerdict = checkPraiseCloudSessionsValve(praiseCloudSnap, thresholds.praiseCloudSessions);
+
+  const opusSnap = opusQuotaSnapshot ?? (collectors.opusQuota ? collectors.opusQuota() : {
+    enabled: false,
+    reason: '独立 CLI 运行无 Cindy usage.read 宿主通道；经 dispatch-run.py 并授予 usage.read 能力后启用，get_session_quota 与路由回落遥测不在定时脚本 RPC 目录中',
+  });
+  const opusVerdict = checkOpusQuotaValve(opusSnap, thresholds.opusQuota, { now });
+
+  const machineSnap = (collectors.machineHeadroom ?? collectMachineHeadroom)();
+  const machineVerdict = checkMachineHeadroomValve(machineSnap, thresholds.machineHeadroom);
+
+  const buildPendingSnap = activeDiscoveryErrors.length > 0 && !collectors.buildPendingAccept
+    ? { ok: false, error: `在推进总 issue 章程扫描失败：${activeDiscoveryErrors.join('；')}` }
+    : (collectors.buildPendingAccept ?? (() => collectBuildPendingAccept({
+      ghForOwner: ghByOwner,
+      activeRoots,
+      openRootRefs,
+    })))();
+  const buildPendingVerdict = checkBuildPendingAcceptValve(buildPendingSnap, thresholds.buildPendingAccept);
+
+  const githubRateSnap = (collectors.githubRateLimit ?? (() => collectGithubRateLimit(ghByOwner(owner))))();
+  const githubRateVerdict = checkGithubRateLimitValve(githubRateSnap, thresholds.githubRateLimit);
+
+  const globalValves = [
+    praiseCloudVerdict,
+    opusVerdict,
+    machineVerdict,
+    buildPendingVerdict,
+    githubRateVerdict,
+  ];
+
+  const plan = planDispatch({
+    candidates: enrichedCandidates,
+    activeRoots,
+    globalValves,
+    repoValves,
+    repoCardsByRepo,
+    openIssueRefs,
+    depLookupFailedByRef,
+    activeScopeFailedRepos,
+  });
+
+  const report = {
+    dryRun,
+    at: new Date(now).toISOString(),
+    stateFile,
+    activeRoots: activeRoots.map((r) => r.ref),
+    excluded: selection.excluded,
+    needs_format: selection.needs_format,
+    needs_ui_mockup: selection.needs_ui_mockup,
+    ...plan,
+  };
+  report.summaryText = formatDispatchSummary(report);
+  return report;
+}
+
+if (isMain(import.meta.url)) {
+  try {
+    const args = parseArgs(process.argv.slice(2));
+    const dryRun = args['dry-run'] === true;
+    const stateDir = typeof args['state-dir'] === 'string'
+      ? args['state-dir']
+      : (process.env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR);
+
+    if (typeof args['mark-dispatched'] === 'string') {
+      const refs = args['mark-dispatched'].split(',').map((s) => s.trim()).filter(Boolean);
+      const updated = markDispatched(stateFilePath(stateDir), refs);
+      process.stdout.write(`${JSON.stringify({ ok: true, marked: refs, count: Object.keys(updated.dispatched).length })}\n`);
+      process.exit(0);
+    }
+
+    if (typeof args['mark-needs-format'] === 'string') {
+      const refs = args['mark-needs-format'].split(',').map((s) => s.trim()).filter(Boolean);
+      const updated = markNeedsFormat(stateFilePath(stateDir), refs);
+      process.stdout.write(`${JSON.stringify({ ok: true, marked: refs, count: Object.keys(updated.needs_format).length })}\n`);
+      process.exit(0);
+    }
+
+    if (typeof args['mark-needs-ui-mockup'] === 'string') {
+      const refs = args['mark-needs-ui-mockup'].split(',').map((s) => s.trim()).filter(Boolean);
+      const updated = markNeedsUiMockup(stateFilePath(stateDir), refs);
+      process.stdout.write(`${JSON.stringify({ ok: true, marked: refs, count: Object.keys(updated.needs_ui_mockup).length })}\n`);
+      process.exit(0);
+    }
+
+    let opusQuotaSnapshot = null;
+    if (typeof args['opus-quota-json'] === 'string') {
+      try {
+        opusQuotaSnapshot = JSON.parse(args['opus-quota-json']);
+      } catch (err) {
+        opusQuotaSnapshot = { ok: false, error: `解析 --opus-quota-json 失败: ${err.message}` };
+      }
+    }
+
+    const report = runDispatch({
+      dryRun,
+      owner: typeof args.owner === 'string' ? args.owner : DEFAULT_OWNER,
+      projectNumber: typeof args.project === 'string' ? Number(args.project) : DEFAULT_PROJECT_NUMBER,
+      stateDir,
+      opusQuotaSnapshot,
+    });
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } catch (error) {
+    process.stderr.write(`${error?.stack || error?.message || String(error)}\n`);
+    process.exit(1);
+  }
+}

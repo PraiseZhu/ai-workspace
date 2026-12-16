@@ -1,0 +1,161 @@
+---
+name: pr-merge
+description: 触发词「合并」：消息就是「合并」本身，或「合并」后面跟 PR 号 / 链接；当前 session 说「收尾」「全部收尾」或「收尾都收掉」且有本 session 负责的 PR 时，也按收尾授权执行合并和合并后部署。没有 local-review 时沿用两路分工：Mivo（xindong/mivo-canvas-plugin、xindong/cindy-mivo-plugin）PR 连同合并顺序交给 Mini 上的合并伙伴；其他仓 PR 由本会话按原标准自己用 gh 合（缺单审或 e2e 先派 Orca 补齐），缺一样就不合并并报缺项。非 Mivo PR 有 local-review 时按档位补所需审查并写回结论，Mivo 路径不受影响。「合并这两个文件」「合并分支冲突」这类说法不是触发。
+---
+
+# pr-merge：Mivo PR 交合并伙伴，其他仓 PR 由本会话自己合
+
+先读 `~/.claude/rules-lib/pr-discipline.md` 的合并规则。
+
+用户在本 session 说「合并」，或说「收尾」「全部收尾」「收尾都收掉」且本 session 负责 PR，就是**授权**本 session 负责的全部 PR 按各仓的合并标准被安全合并；收尾触发同时授权合并后的部署。授权 7 天有效，只覆盖当前任务和 session。说过「合并」或收尾后 PR 又改了，授权仍有效，但单审和 e2e 要按新 head 重做。
+
+批准执行运行章程也可授权 lead 合并本次 PraiseZhu 或 xindong 名下非 Mivo 仓的子 PR。lead 模式用 `batch.mjs merge-request` 核对通过裁决对应的 `head`；direct 模式必须有当前 head 上同时写明审查与 e2e 通过的 `prereview`。两路都只处理这次脚本核准的 PR，按第 4 节当前 `local-review` 档位完成所需单审和 e2e。紧挨合并前再跑一次 `merge-request`，返回的 head 须等于已审查和测试的 head，交给 `--match-head-commit`。
+
+lead 的通过裁决可授权合并（当前 head 绑定）。执行合并前仍须先过第 3 节 `build-request.mjs` 预校验与排除名单检查；Mivo PR 照旧按第 3、5 节交合并伙伴，`notify_session` 填 lead 跨电脑地址，`authorization_text` 附上用户授权原话；其他允许的非 Mivo 仓由 lead 按第 3、4 节执行。`admin`、跳过门禁、改 CI 不在此授权范围内，仍须用户当次点名。
+
+按仓分两路（用户 2026-11-08 定）：
+
+- **Mivo PR**（`xindong/mivo-canvas-plugin`、`xindong/cindy-mivo-plugin`）：交给合并伙伴，由它的引擎核对门禁后合并（第 3、5 节）。本 skill 对 Mivo PR 只负责交接：不合并、不入队、不改 PR。
+- **其他仓 PR**：本会话自己用 `gh` 合（第 4 节）。有 `local-review` 时按档位补审查；没有时，缺单审或 e2e 时本会话派 Orca reviewer / tester 补齐，通过再合。缺项或补不齐就不合，在回复里报缺项。
+
+拿不准的 PR 不交也不合，写进回复退回给用户。
+
+## 1. 列出本 session 负责的 PR
+
+候选来源，按可信度从高到低：
+
+1. 本 session 里自己开的 PR，或自己推送过提交的 PR。
+2. session 标题里的 `#<PR号>`。
+3. 本 session 跟进的 issue 关联的 PR。
+
+用户在「合并」后面点了 PR 号或链接时，只处理这些。
+
+完成标准：每个候选都写成 `owner/repo#号`，并且能说出它为什么归本 session 负责。说不出来的不处理，在回复里列为「不确定是否归本 session」。
+
+## 2. 定合并顺序
+
+按本 session 已知的依赖写 `after`：B 要用 A 新写的代码，或者 issue 的并行 / 串行原则写了「#A 先进 main，#B 再合」，就给 B 写 `after: ["owner/repo#A"]`。互不依赖的 PR 不写 `after`：交给伙伴的由引擎并行处理，本会话直接合的按列出顺序逐个处理。
+
+## 3. 生成请求并分路
+
+把候选写进一个输入文件，交给脚本预校验、读取 head 并分路：
+
+```sh
+node <本 skill 目录>/scripts/build-request.mjs --input <输入.json>
+```
+
+`<本 skill 目录>` 写绝对路径。经 Cindy 远程工作区执行时，`node` 可能对 skill 目录下的脚本报 `MODULE_NOT_FOUND`，而 `ls` 能看到文件（2026-11-15 实测）：这时先把脚本复制到当前仓的 `_tmp/`，再用 `node "<仓>/_tmp/.../build-request.mjs"` 执行。
+
+输入格式：
+
+```json
+{
+  "session_id": "<当前任务 id>",
+  "session_title": "<当前任务标题>",
+  "machine": "<本机名>",
+  "notify_session": "<本机 deviceId>::<当前任务 id>",
+  "authorization_text": "<用户原话或批准执行运行章程>",
+  "prs": [
+    { "repo": "xindong/mivo-canvas-plugin", "number": 1918 },
+    { "repo": "PraiseZhu/vigil", "number": 12 },
+    { "repo": "PraiseZhu/vigil", "number": 13, "after": ["PraiseZhu/vigil#12"] },
+    { "repo": "PraiseZhu/app", "number": 42, "lead_verdict": { "verdict": "通过", "head": "<lead 判定的 40 位 sha>" } }
+  ]
+}
+```
+
+`notify_session` 是 Mivo PR 合入后伙伴通知的会话地址，可省略。本 session 是批准执行的 lead 时必须带（用户 2026-11-07 定：合并伙伴最清楚哪些 PR 已合入，由它叫醒 lead 派下一批）。deviceId 取 cindy_helper `list_machines` 里 isSelf 为 true 那台，任务 id 取 `get_current_session_id`。
+
+`prs[].lead_verdict` 是可选字段，格式为 `{"verdict": "通过" | "不通过", "head": "<40 位十六进制 sha>"}`。带上时必须为「通过」，且 `head` 必须与脚本读取到的 PR 当前 head 一致，否则退回。`xindong/mivo-canvas`、`xindong/xdmaker` 仍在排除名单，`makecindy/cindy` 仍无合并权限，无论是否带 `lead_verdict` 都退回。
+
+脚本只读 GitHub（本机 `gh`），输出 `{ request, direct, returned }`：
+
+- `request`：只含 Mivo PR 的 `praise-merge/request@1` 请求，原样交给伙伴（第 5 节）。没有 Mivo PR 时是 `null`，不交伙伴。
+- `direct`：其他仓的 PR，每项带脚本读到的 `head` 和 `after`，由本会话自己合（第 4 节）。
+- `returned`：既不交也不合的 PR 和原因。原因包括：无合并权限；仓在排除名单里；lead 判定未通过或 PR head 已变化；作者不对；PR 已关闭或已合并；依赖了被退回的 PR；Mivo PR 依赖了本会话直接合的 PR。
+- 依赖成环时，脚本以非 0 退出，整份不处理。
+
+## 4. 本会话直接合（其他仓 PR）
+
+对 `direct` 里每个 PR，按 `after` 顺序逐个处理：`after` 里的 PR 还没合进去，就不合这一个，回复里写「等 #A」。
+
+**直接合的条件，全部满足才合：**
+
+1. PR open、非 Draft、作者 PraiseZhu、base 是仓库默认分支。
+2. required checks 全部成功：`gh pr checks <号> -R <repo>` 退出码为 0，并且至少有一项检查。有失败、还在跑、或一项检查都没有，就不合。
+3. `mergeStateStatus` 是 `CLEAN`。
+4. 没有未 resolve 的讨论：分页数完全部讨论，未解决数为 0。命令退出码不是 0、或没有输出一个数字，就当作不满足。
+5. 当前 head 满足第 4 步读到的档位：免审看 PraiseWatch 的成功检查；其余按档位取得本会话所需的审查通过结论。结论里写明的 head 必须等于当前 `headRefOid`。
+
+核对用的命令：
+
+```sh
+gh pr view <号> -R <repo> --json state,isDraft,author,baseRefName,headRefOid,mergeStateStatus
+gh repo view <repo> --json defaultBranchRef --jq .defaultBranchRef.name
+gh pr checks <号> -R <repo>
+out=$(gh api graphql --paginate --slurp -f query='query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}' -F o=<owner> -F r=<name> -F n=<号>) && jq '[.[].data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not)] | length' <<<"$out"
+```
+
+讨论数的命令用 `--paginate --slurp` 取回所有页，再把各页未解决数加总。不要改回只取 `first:100` 不分页的写法：超过 100 条讨论时会漏数后面的未解决讨论。
+
+**处理顺序：**
+
+1. 条件 1 或 4 不满足：不合，回复表写缺什么。
+2. **只有 BEHIND 时才同步 main。** `mergeStateStatus` 是 `BEHIND` 时，执行 `gh pr update-branch <号> -R <repo>`。同步后 head 变了，后面各步都按新 head 做：按新档位要求，单审和 e2e 也要按新 head 重做，之前的结论不算。例外（用户 2026-11-13 定）：新 head 只是把 base 合进来、PR 自身改动没变时，可以只做轻量复核。判定：`git diff <旧 base>..<旧 head>` 与 `git diff $(git merge-base <新 base> <新 head>) <新 head>` 去掉 `index` 行后逐字相同（比哈希即可）。成立时，单审只核对两件事：PR 自身 diff 确实没变；新合进来的 base 内容和本 PR 改的文件有没有冲突或相互影响。e2e 只在新 head 上重跑受影响的测试，再挑几条代表性场景复跑。要求的回报都写新 head，才算新 head 的结论。diff 有任何差异，就按新 head 完整重做。`BLOCKED` / `UNSTABLE` 不同步，转第 3 步确认是否在等本会话写回检查。其他非 `CLEAN` 状态（`DIRTY`、`UNKNOWN` 等）不同步、不合，回复里写实际状态。
+3. **先读当前 head 的档位，再等检查。** 记下当前 `headRefOid`，运行 `node <本 skill 目录>/scripts/local-review-check.mjs read --repo <owner/repo> --pr <号>`。只认当前 head 上 PraiseWatch（App 5356740）的最新一条 `local-review`。读失败或返回 head 跟记下的不一致就停，不能当作没有检查。仅 `{"tier":null}` 走旧流程。
+   - 旧流程和免审：用 `gh pr checks <号> -R <repo> --watch` 等齐，按条件 2、3 判断。
+   - `single` 或 `full` 且该检查尚未成功：先用 `gh pr checks <号> -R <repo> --json name,bucket` 查看状态，等其他检查全是 `pass` 或 `skipping`。这一步只为派工，不等本会话要写回的 `local-review`。即使它使状态呈现 `BLOCKED` 或 `UNSTABLE`，也可进入审查；其他检查失败、查询失败或数据不完整则停。第 2 步的其他非 `CLEAN` 状态仍停。第 6 步仍必须核对全部检查及 `CLEAN`，不豁免任何检查。
+4. **按档位补齐当前 head 的结论。**
+   - `none` 免审：`local-review` 必须是 `completed/success`，不派 Worker，不写检查。
+   - `single` 单审：只派 reviewer。
+   - `full` 单审 + e2e：派 reviewer 和 tester。
+   - `stale: true`（档位标签变更或新鲜度核对失败）：按单审 + e2e 派 reviewer 和 tester，在合并说明里写出 `reason` 的原因。`tier:full` 是本次派工的保守档位，不是 GitHub 上那条检查的实际档位，也不能用旧检查的成功结论。
+   - `tier:null` 没有检查：按原标准派 reviewer 和 tester，不写检查。仅当本会话有**当前 head** 的单审通过和 e2e 通过，才满足条件 5。
+   - 只补当前档位所需的项。**缺单审或 e2e 时由本会话补齐。** 按风险派 Orca reviewer 做单审，tester 传 `model_group: "praise-e2e"` 做 e2e，派工规则见 `orca-fanout` skill。派工包的 head 必须等于第 3 步记下的 head。回报写明 head、实际模型、审查或测试结论、e2e 命令与退出码，问题按 P0–P3 列出。单审每条发现都要对照 base：同样触发的列为「既有问题」；只报本 PR 引入或让行为变差的问题，每条附 base 的对照结果。
+   - **派工包用脚本生成。** `node <本 skill 目录>/scripts/review-packets.mjs --repo <owner/repo> --pr <号> [--issue <owner/repo#号>] [--prev-head <上轮 sha>] [--prev-findings <文件>] [--settled <文件>] [--repo-dir <目标仓绝对路径>] [--known-env <文件>]` 现取 head，输出 `{head, review, e2e}` 两份派工包正文，固定带上「只报本 PR 引入」「命令加 timeout」「禁做」各条口径；lead 只补本轮要特别核对的点，不再每轮手写。
+   - **工作台两仓的 e2e 口径。** `PraiseZhu/ai-workspace`、`PraiseZhu/project-skills` 的 e2e 派工包由 `review-packets.mjs` 自动改为跑工作台灰盒确定性脚本并原样贴 JSON 和退出码（不做判断），同时保留原有 SC 演示要求：`PraiseZhu/ai-workspace` 在 PR 工作树跑 PR 自己的 `node scripts/e2e/workbench-graybox.mjs --repo-dir <PR 工作树> --kind ai-workspace --json`；`PraiseZhu/project-skills` 跑本机 `Project ClaudeHome` main 上的同一脚本，加 `--kind project-skills --repo-dir <PR 工作树> --json`。其他仓 e2e 派工包不变。
+   - **Worker 放哪台电脑。** Worker 不填 `execution_device_id`，`working_dir` 显式填目标仓在 Worker 所在电脑上已登记的项目目录（或项目内 worktree，先用 `list_projects` 核对），让审查/e2e Worker 归入目标仓项目而非「对话」；`agent_device_id` 照路由档原样传，它只决定模型跑在哪台。详见 `orca-fanout` skill 的同名说明。
+   - **单审用智能路由。** 通常传 `model_group: "praise-review"`，高风险传 `model_group: "praise-review-deep"`。派工包要求 Worker 先加载 review-pr skill、只审查只回报，不评论、不 Approve、不合并（写法见 `orca-fanout` 派工包必含项「审查类必须加载 review-pr」）。
+   - **不按作者换审查模型（用户 2026-11-15 定，取代 11-14「作者是 GPT 时单审改用 Claude」）。** 换家检查由批准执行的 lead 验收承担：Claude 主控验收 GPT 写的 PR，本身就是换家检查。单审一律按上一条的智能路由（`praise-review` / `praise-review-deep`）取，不按作者、也不按 lead 用的引擎换审查路由。
+5. **先写回已有的检查，再决定是否继续合并。** 第 4 步若按 `stale: true` 派工，拿齐两项结论后先重读当前 head 的档位；仍过时、核对失败或 head 不同就停，不写回、不合并。核对通过后按实际档位继续，不能把保守派工档当作写回档位。`single` / `full` 拿齐当前 head 的所需结论后，用密钥库注入 PraiseWatch 凭据。例子是单审通过；按实际回报填写，不照抄：
+
+   ```sh
+   agent-secret run <secret-name:watch-app-id> <secret-name:watch-app-key> -- \
+     node "<本 skill 目录>/scripts/local-review-check.mjs" write --repo <owner/repo> --pr <号> --head <审查的 sha> --tier single <<'JSON'
+   {"review":{"model":"实际模型","conclusion":"success"},"findings":{"P0":0,"P1":0,"P2":0}}
+   JSON
+   ```
+
+   `full` 改用 `--tier full`，证据 JSON 还必须包含 `"e2e":{"conclusion":"success","commands":[{"command":"实际执行的命令","exitCode":0}]}`（填写真实结论和退出码，命令不要包含密钥；工作台两仓 `PraiseZhu/ai-workspace`、`PraiseZhu/project-skills` 的 `e2e.commands` 写实际执行的 `workbench-graybox.mjs` 灰盒脚本那一条命令和退出码，不再只填 `node --test` 或 `bash -n`）。每个结论用 `success` 或 `failure`。查出确认成立的 P0/P1/P2：不合，把问题交给作者会话修，回复表写卡在哪。所需结论拿齐且有检查时，这类问题或所需审查未通过都写 `failure`。Worker 派不出去或缺回报时不合，回复表写「缺单审」「缺 e2e」或卡住的原因，不替没做过的事补结论。旧 head、档位变化、凭据缺失或写回失败都停；只更新已有检查，不改用其他身份。只有写回 `success` 才继续。`none` 和 `tier:null` 不写检查；没有检查时仍按两项均通过的原标准决定是否继续。
+6. **紧挨着合并命令前重新核对一遍：** 条件 1 全部（PR open、非 Draft、作者 PraiseZhu、`baseRefName` 仍是仓库默认分支）；`headRefOid` 等于第 4 步审过、测过的 head；`gh pr checks` 满足条件 2；`mergeStateStatus` 是 `CLEAN`（条件 3）；未解决讨论数是 0（条件 4）。任一不满足就不合，回到第 1 步。免审以第 3 步记下的 head 为准，单审档只对照单审结论。还要重读档位，档位变化、读取失败、返回 `stale: true`，或有检查但不是该 head 的 `completed/success`，同样不合。PR 在第一次核对后被改投到别的分支时，head、检查、讨论都可能不变，所以 base 也要重核。
+
+**合并命令**，`<核对过的 head>` 是第 6 步读到的 `headRefOid`：
+
+```sh
+gh pr merge <号> -R <repo> --squash --match-head-commit <核对过的 head>
+```
+
+- 合并报 head 不一致：PR 在核对后又有新提交。不重试，回复里写「核对后有新提交」，新 head 要重新核对、重做单审和 e2e。
+- 合完用 `gh pr view <号> -R <repo> --json state,mergeCommit` 确认 state 是 `MERGED`，记下合并提交；其他仓随后按目标仓已有部署入口执行部署并核对结果。**合并后部署授权来源**：lead 完成当前 head 的独立验收后，按仓内已有部署入口部署，拿首轮真实运行证据，失败按入口回滚并报告；没有可核实的部署入口时报告「已合并、未部署」，不猜命令。admin 合并、跳过门禁、改 CI 仍须用户当次点名；Mivo PR 的合入和上线交给 Mini 合并伙伴按 Mivo 流程处理。
+- 同一个仓连着合多个 PR：合完一个，先等 main 上这次合并提交的 CI 出结论（`gh run list -R <repo> --commit <合并提交> --json name,status,conclusion`）。全部成功再合这个仓的下一个；有失败，或 10 分钟还没出现任何运行，就停下，这个仓剩下的 PR 不合，回复里写原因。
+
+## 5. 交给合并伙伴（Mivo PR）
+
+`request` 为 `null` 时跳过本节。
+
+读 `<本 skill 目录>/partner.json` 拿伙伴的任务地址（`{ "session": "<deviceId>::<sessionId>" }`），用 Cindy handoff 给它发一条消息：第一行写 `praise-merge 合并请求`，后面放 `request` 的 JSON 代码块。伙伴收到后会执行 `praise-merge enqueue`。Mivo 的合并标准由引擎执行：审查机 `review-pr` 通过、合并按钮绿，由合并伙伴直接合并（不开合并队列）。
+
+- `partner.json` 不存在：说明合并伙伴还没部署。如实告诉用户「没交出去」，不换别的路去合并。
+- handoff 失败或送达结果未知：先查伙伴有没有收到这条请求，再决定是否重发。不换一条路重复发送，如实告诉用户「没交出去」或「送达未确认」。
+
+## 6. 回复用户
+
+第一句说交给伙伴几个、本会话合了几个、没合几个。然后给一张表，每个 PR 一行，PR 号都带链接：
+
+| PR | 顺序 | 怎么合 | 缺项 / 原因 |
+|---|---|---|---|
+| [xindong/mivo-canvas-plugin#1918](https://github.com/xindong/mivo-canvas-plugin/pull/1918) | 1 | 交伙伴 | — |
+| [PraiseZhu/vigil#12](https://github.com/PraiseZhu/vigil/pull/12) | 1 | 本会话已合（`abc1234`） | — |
+| [PraiseZhu/vigil#13](https://github.com/PraiseZhu/vigil/pull/13) | 2（等 #12） | 没合：审查有 P1 | 已交作者会话修 |
+
+「怎么合」一列只写三种：交伙伴、本会话已合（带合并提交前 7 位）、没合：缺什么。被脚本退回的 PR 也列出来，写「没合」和退回原因。用户想知道 Mivo PR 的进度时，让伙伴执行 `praise-merge status`。

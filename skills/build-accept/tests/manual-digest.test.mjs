@@ -1,0 +1,428 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import { collectDigest, collectManualPending, formatManualDigest } from '../scripts/manual-digest.mjs';
+
+const digestScript = fileURLToPath(new URL('../scripts/manual-digest.mjs', import.meta.url));
+const repoApiUrl = 'https://api.github.com/repos/xindong/example';
+const bot = { login: 'praisebuild[bot]' };
+const user = { login: 'PraiseZhu' };
+
+const comment = (id, number, body, created_at, author = bot) => ({
+  id,
+  body,
+  created_at,
+  user: author,
+  html_url: `https://github.com/xindong/example/issues/${number}#issuecomment-${id}`,
+});
+
+const makeRootIssue = (number, title, body, extra = {}) => ({
+  number,
+  state: 'open',
+  title,
+  body,
+  user,
+  repository_url: repoApiUrl,
+  html_url: `https://github.com/xindong/example/issues/${number}`,
+  comments: 1,
+  ...extra,
+});
+
+const searchPath = (owner) => {
+  const scope = owner.toLowerCase() === 'praisezhu' ? 'user' : 'org';
+  const q = encodeURIComponent(`author:PraiseZhu ${scope}:${owner} is:issue is:open`);
+  return `search/issues?q=${q}&sort=updated&order=asc&per_page=100&page=1`;
+};
+
+test('SC4 3 个总 issue 里 2 个最新结论为待人工手测、1 个为通过时，只列那 2 个及各自未勾验收项', () => {
+  const issue10 = makeRootIssue(10, '[总] 性能优化', [
+    '## 整体验收',
+    '- [ ] SC1 Mac 真机拖动 60fps（证据：看画面）。验证：cindy-mac',
+    '- [ ] SC2 Windows 真机拖动 60fps（证据：看画面）。验证：cindy-windows',
+    '- [x] SC3 单测全绿。验证：unit',
+    '## 子 issue',
+    '- [ ] xindong/example#101',
+  ].join('\n'));
+  const issue20 = makeRootIssue(20, '[总] 导出弹窗改版', [
+    '## 验收标准',
+    '- [x] SC1 按钮位置正确。验证：static',
+    '- [ ] SC2 付费导出通道实测。验证：paid',
+  ].join('\n'));
+  const issue30 = makeRootIssue(30, '[总] 已验收通过但尚未关的示例', [
+    '## 整体验收',
+    '- [x] SC1 所有检查通过。验证：unit',
+  ].join('\n'));
+
+  const commentsByIssue = {
+    10: [
+      comment(1, 10, '[BUILD] 总 issue 验收 · 第 1 次：不通过\n- SC3 不通过：失败', '2026-12-05T02:00:00Z'),
+      comment(2, 10, '[BUILD] 总 issue 验收 · 第 2 次：待人工手测\n- SC1 人工手测：待测\n- SC2 人工手测：待测\n- SC3 通过：ok', '2026-12-06T02:00:00Z'),
+    ],
+    20: [
+      comment(3, 20, '[BUILD] 总 issue 验收 · 第 1 次：待人工手测\n- SC1 通过：ok\n- SC2 人工手测：付费实测', '2026-12-09T02:00:00Z'),
+    ],
+    30: [
+      comment(4, 30, '[BUILD] 总 issue 验收 · 第 1 次：待人工手测\n- SC1 人工手测：待测', '2026-12-07T02:00:00Z'),
+      comment(5, 30, '[BUILD] 总 issue 验收 · 第 2 次：通过\n- SC1 通过：已验证', '2026-12-08T02:00:00Z'),
+    ],
+  };
+
+  const clientFor = (owner) => ([, path]) => {
+    assert.equal(owner, 'xindong');
+    if (path === searchPath('xindong')) {
+      return { items: [issue10, issue20, issue30], total_count: 3, incomplete_results: false };
+    }
+    const m = /^repos\/xindong\/example\/issues\/(\d+)\/comments\?/.exec(path);
+    assert.ok(m, `unexpected path: ${path}`);
+    return commentsByIssue[Number(m[1])];
+  };
+
+  const pending = collectManualPending(clientFor, { owners: ['xindong'] });
+  assert.deepEqual(pending.map((item) => item.root), ['xindong/example#10', 'xindong/example#20']);
+  assert.deepEqual(pending[0].unchecked, [
+    { id: 'SC1', text: 'SC1 Mac 真机拖动 60fps（证据：看画面）。验证：cindy-mac' },
+    { id: 'SC2', text: 'SC2 Windows 真机拖动 60fps（证据：看画面）。验证：cindy-windows' },
+  ]);
+  assert.deepEqual(pending[1].unchecked, [
+    { id: 'SC2', text: 'SC2 付费导出通道实测。验证：paid' },
+  ]);
+
+  const text = formatManualDigest(pending, { now: new Date('2026-12-11T02:00:00Z') });
+  assert.ok(text.includes('xindong/example#10'));
+  assert.ok(text.includes('xindong/example#20'));
+  assert.equal(text.includes('xindong/example#30'), false, '最新结论为通过的总 issue 不得出现在汇总中');
+  assert.ok(text.includes('- [ ] SC1 Mac 真机拖动 60fps（证据：看画面）。验证：cindy-mac'));
+  assert.ok(text.includes('- [ ] SC2 Windows 真机拖动 60fps（证据：看画面）。验证：cindy-windows'));
+  assert.ok(text.includes('- [ ] SC2 付费导出通道实测。验证：paid'));
+  assert.equal(text.includes('SC3 单测全绿'), false, '已勾的验收项不得列在未勾清单里');
+  assert.equal(text.includes('xindong/example#101'), false, '子 issue 段的未勾项不得混入验收项');
+
+  // CLI 端到端验证
+  const dir = mkdtempSync(join(tmpdir(), 'manual-digest-'));
+  try {
+    const fixturePath = join(dir, 'three-roots.json');
+    writeFileSync(fixturePath, JSON.stringify({
+      [`api ${searchPath('xindong')}`]: { items: [issue10, issue20, issue30], total_count: 3, incomplete_results: false },
+      'api repos/xindong/example/issues/10/comments?per_page=100&page=1': commentsByIssue[10],
+      'api repos/xindong/example/issues/20/comments?per_page=100&page=1': commentsByIssue[20],
+      'api repos/xindong/example/issues/30/comments?per_page=100&page=1': commentsByIssue[30],
+    }));
+    const res = spawnSync(
+      process.execPath,
+      [digestScript, '--owner', 'xindong', '--gh-fixture', fixturePath, '--now', '2026-12-11T02:00:00Z'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(res.stdout.includes('xindong/example#10'));
+    assert.ok(res.stdout.includes('xindong/example#20'));
+    assert.equal(res.stdout.includes('xindong/example#30'), false);
+    assert.ok(res.stdout.includes('SC1 Mac 真机拖动 60fps'));
+    assert.ok(res.stdout.includes('SC2 付费导出通道实测'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#218 SC4 最新结论为「待上线后核」时不进手测汇总、输出为空；「待人工手测」照旧列出', () => {
+  const postLaunchOnly = makeRootIssue(40, '[总] 仅上线后核', [
+    '## 整体验收',
+    '- [x] SC1 单测。验证：unit',
+    '- [ ] SC2 上线观察 24 小时。验证：github-live',
+  ].join('\n'));
+  const switchedToPostLaunch = makeRootIssue(41, '[总] 第2次改待上线后核', [
+    '## 整体验收',
+    '- [ ] SC1 等下一个总 issue 跑完。验证：github-live',
+  ].join('\n'));
+  const manualIssue = makeRootIssue(42, '[总] 仍需人工手测', [
+    '## 整体验收',
+    '- [ ] SC1 看画面确认。验证：cindy-mac',
+  ].join('\n'));
+
+  // 1) 只有「待上线后核」（含从待人工手测改判为待上线后核）时，输出必须为空（0 字节）
+  const postLaunchOnlyFixture = {
+    [`api ${searchPath('xindong')}`]: {
+      items: [postLaunchOnly, switchedToPostLaunch],
+      total_count: 2,
+      incomplete_results: false,
+    },
+    'api repos/xindong/example/issues/40/comments?per_page=100&page=1': [
+      comment(1, 40, '[BUILD] 总 issue 验收 · 第 1 次：待上线后核\n- SC1 通过：ok\n- SC2 上线后核（核对时间：2026-12-20；核对方式：读日志）：待观察', '2026-12-14T00:00:00Z'),
+    ],
+    'api repos/xindong/example/issues/41/comments?per_page=100&page=1': [
+      comment(2, 41, '[BUILD] 总 issue 验收 · 第 1 次：待人工手测\n- SC1 人工手测：旧记法', '2026-12-13T00:00:00Z'),
+      comment(3, 41, '[BUILD] 总 issue 验收 · 第 2 次：待上线后核\n- SC1 上线后核（核对时间：2026-12-20；核对方式：看下一个总 issue）：改由 BUILD 自核', '2026-12-14T01:00:00Z'),
+    ],
+  };
+
+  const emptyPending = collectManualPending(
+    () => ([, path]) => postLaunchOnlyFixture[`api ${path}`],
+    { owners: ['xindong'] },
+  );
+  assert.deepEqual(emptyPending, []);
+  assert.equal(formatManualDigest(emptyPending), '');
+
+  const dir = mkdtempSync(join(tmpdir(), 'manual-digest-post-launch-'));
+  try {
+    const emptyFixturePath = join(dir, 'post-launch-only.json');
+    writeFileSync(emptyFixturePath, JSON.stringify(postLaunchOnlyFixture));
+    const emptyRes = spawnSync(
+      process.execPath,
+      [digestScript, '--owner', 'xindong', '--gh-fixture', emptyFixturePath],
+      { encoding: 'utf8' },
+    );
+    assert.equal(emptyRes.status, 0, emptyRes.stderr);
+    assert.equal(emptyRes.stdout, '', '仅含待上线后核时 CLI 输出必须为空');
+
+    // 2) 同时存在「待上线后核」与「待人工手测」时，只列出「待人工手测」
+    const mixedFixture = {
+      ...postLaunchOnlyFixture,
+      [`api ${searchPath('xindong')}`]: {
+        items: [postLaunchOnly, switchedToPostLaunch, manualIssue],
+        total_count: 3,
+        incomplete_results: false,
+      },
+      'api repos/xindong/example/issues/42/comments?per_page=100&page=1': [
+        comment(4, 42, '[BUILD] 总 issue 验收 · 第 1 次：待人工手测\n- SC1 人工手测：看画面', '2026-12-14T02:00:00Z'),
+      ],
+    };
+    const mixedFixturePath = join(dir, 'mixed.json');
+    writeFileSync(mixedFixturePath, JSON.stringify(mixedFixture));
+    const mixedRes = spawnSync(
+      process.execPath,
+      [digestScript, '--owner', 'xindong', '--gh-fixture', mixedFixturePath, '--now', '2026-12-14T04:00:00Z'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(mixedRes.status, 0, mixedRes.stderr);
+    assert.ok(mixedRes.stdout.includes('xindong/example#42'));
+    assert.equal(mixedRes.stdout.includes('xindong/example#40'), false);
+    assert.equal(mixedRes.stdout.includes('xindong/example#41'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('SC4 没有待手测项时，formatManualDigest 返回空串且 CLI 输出为空（0 字节）', () => {
+  const passedIssue = makeRootIssue(30, '[总] 已通过', '## 整体验收\n- [x] SC1 通过。验证：unit');
+  const failedIssue = makeRootIssue(31, '[总] 不通过', '## 整体验收\n- [ ] SC1 未过。验证：unit');
+  const spoofedIssue = makeRootIssue(32, '[总] 非 BUILD 伪造评论', '## 整体验收\n- [ ] SC1 手测。验证：paid');
+  const noCommentsIssue = makeRootIssue(33, '[总] 尚无评论', '## 整体验收\n- [ ] SC1。验证：unit', { comments: 0 });
+
+  const fixture = {
+    [`api ${searchPath('xindong')}`]: {
+      items: [passedIssue, failedIssue, spoofedIssue, noCommentsIssue],
+      total_count: 4,
+      incomplete_results: false,
+    },
+    'api repos/xindong/example/issues/30/comments?per_page=100&page=1': [
+      comment(1, 30, '[BUILD] 总 issue 验收 · 第 1 次：通过\n- SC1 通过：ok', '2026-12-10T00:00:00Z'),
+    ],
+    'api repos/xindong/example/issues/31/comments?per_page=100&page=1': [
+      comment(2, 31, '[BUILD] 总 issue 验收 · 第 1 次：不通过\n- SC1 不通过：fail', '2026-12-10T00:00:00Z'),
+    ],
+    'api repos/xindong/example/issues/32/comments?per_page=100&page=1': [
+      comment(3, 32, '[BUILD] 总 issue 验收 · 第 1 次：待人工手测\n- SC1 人工手测：wait', '2026-12-10T00:00:00Z', { login: 'other-user' }),
+    ],
+  };
+
+  const pending = collectManualPending(
+    () => ([, path]) => fixture[`api ${path}`],
+    { owners: ['xindong'] },
+  );
+  assert.deepEqual(pending, []);
+  assert.equal(formatManualDigest(pending), '');
+
+  const dir = mkdtempSync(join(tmpdir(), 'manual-digest-empty-'));
+  try {
+    const fixturePath = join(dir, 'empty.json');
+    writeFileSync(fixturePath, JSON.stringify(fixture));
+    const res = spawnSync(
+      process.execPath,
+      [digestScript, '--owner', 'xindong', '--gh-fixture', fixturePath],
+      { encoding: 'utf8' },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout, '', '没有待手测项时 stdout 必须为空');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('单个总 issue 读评论失败隔离跳过，全部失败或搜索未完成时报错', () => {
+  const issue10 = makeRootIssue(10, '[总] 读取失败', '## 整体验收\n- [ ] SC1。验证：paid');
+  const issue20 = makeRootIssue(20, '[总] 读取正常', undefined);
+  const skipped = [];
+
+  const pending = collectManualPending(() => ([, path]) => {
+    if (path === searchPath('xindong')) {
+      return { items: [issue10, issue20], total_count: 2, incomplete_results: false };
+    }
+    if (path.includes('issues/10/comments')) throw new Error('HTTP 502');
+    if (path.includes('issues/20/comments')) {
+      return [comment(1, 20, '[BUILD] 总 issue 验收 · 第 1 次：待人工手测\n- SC1 人工手测：wait', '2026-12-10T00:00:00Z')];
+    }
+    if (path === 'repos/xindong/example/issues/20') {
+      return { body: '## 整体验收\n- [ ] SC1 回退补读正文。验证：paid' };
+    }
+    throw new Error(`unexpected ${path}`);
+  }, { owners: ['xindong'], onSkip: (s) => skipped.push(s) });
+
+  assert.deepEqual(skipped, [{ root: 'xindong/example#10', reason: 'HTTP 502' }]);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].root, 'xindong/example#20');
+  assert.deepEqual(pending[0].unchecked, [{ id: 'SC1', text: 'SC1 回退补读正文。验证：paid' }]);
+
+  // 全部失败抛错
+  assert.throws(
+    () => collectManualPending(() => ([, path]) => {
+      if (path === searchPath('xindong')) return { items: [issue10], total_count: 1, incomplete_results: false };
+      throw new Error('HTTP 503');
+    }, { owners: ['xindong'] }),
+    /全部 1 个总 issue 读取失败/,
+  );
+
+  // 搜索未完成抛错
+  assert.throws(
+    () => collectManualPending(() => () => ({ items: [], total_count: 0, incomplete_results: true }), { owners: ['xindong'] }),
+    /搜索未完成/,
+  );
+
+  // CLI 拒绝空 --gh-fixture / --now / --owner
+  for (const [args, pattern] of [
+    [['--gh-fixture', ''], /--gh-fixture 需要非空的夹具文件路径/],
+    [['--now', ''], /--now 必须是合法时间/],
+    [['--owner', '  '], /--owner 需要非空的组织或用户名/],
+  ]) {
+    const res = spawnSync(process.execPath, [digestScript, ...args], { encoding: 'utf8' });
+    assert.equal(res.status, 2, `${args.join(' ')} -> ${res.stderr}`);
+    assert.equal(res.stdout, '');
+    assert.match(res.stderr, pattern);
+  }
+});
+
+test('#229 SC4 汇总含「等你确认的界面稿」和「BUILD 在补稿」两节；全为空时输出 0 字节', () => {
+  const waitingUiIssue = makeRootIssue(51, '[子1/2] 侧边栏面板改版', [
+    '## 界面与交互预期',
+    '交互',
+    '',
+    '## 界面稿',
+    '当前版本：v2 · https://demo.example.invalid/#/xindong/example/issue-51/v2',
+    '请确认：',
+    '- 折叠按钮在窄屏下的位置',
+    '- 空状态引导文案',
+    '历史版本：v1 https://demo.example.invalid/#/xindong/example/issue-51/v1（初稿）',
+  ].join('\n'), { comments: 1, updated_at: '2026-12-14T08:00:00Z' });
+
+  const missingUiIssue = makeRootIssue(52, '[子2/2] 工具栏配色微调', [
+    '## 界面与交互预期',
+    '样式',
+  ].join('\n'), { comments: 0, updated_at: '2026-12-14T09:00:00Z' });
+
+  const confirmedUiIssue = makeRootIssue(53, '已确认界面稿的独立 issue', [
+    '## 界面与交互预期',
+    '交互',
+    '',
+    '## 界面稿',
+    '当前版本：v1 · https://demo.example.invalid/#/xindong/example/issue-53/v1',
+  ].join('\n'), { comments: 1, updated_at: '2026-12-14T07:00:00Z' });
+
+  const inProgressUiIssue = makeRootIssue(54, '已有 PR 的界面 issue', [
+    '## 界面与交互预期',
+    '交互',
+  ].join('\n'), { comments: 0, updated_at: '2026-12-14T06:00:00Z' });
+
+  const noneTierIssue = makeRootIssue(55, '后台逻辑 issue', [
+    '## 界面与交互预期',
+    '不涉及：纯逻辑',
+  ].join('\n'), { comments: 0, updated_at: '2026-12-14T05:00:00Z' });
+
+  const rootWithUiSection = makeRootIssue(56, '[总] 含界面与交互预期段的总 issue', [
+    '## 界面与交互预期',
+    '交互',
+  ].join('\n'), { comments: 0, updated_at: '2026-12-14T04:00:00Z' });
+
+  const fixture = {
+    [`api ${searchPath('xindong')}`]: {
+      items: [waitingUiIssue, missingUiIssue, confirmedUiIssue, inProgressUiIssue, noneTierIssue, rootWithUiSection],
+      total_count: 6,
+      incomplete_results: false,
+    },
+    'api repos/xindong/example/pulls?state=open&per_page=100&page=1': [
+      { number: 99, draft: true, body: '任务 issue：xindong/example#54' },
+    ],
+    'api repos/xindong/example/issues/51/comments?per_page=100&page=1': [
+      comment(101, 51, '确认 v1', '2026-12-13T00:00:00Z', user),
+    ],
+    'api repos/xindong/example/issues/53/comments?per_page=100&page=1': [
+      comment(103, 53, '确认 v1', '2026-12-14T00:00:00Z', user),
+    ],
+  };
+
+  const digest = collectDigest(
+    () => ([, path]) => fixture[`api ${path}`],
+    { owners: ['xindong'] },
+  );
+  assert.deepEqual(digest.manual_pending, []);
+  assert.equal(digest.ui_waiting_confirm.length, 1);
+  assert.equal(digest.ui_waiting_confirm[0].ref, 'xindong/example#51');
+  assert.equal(digest.ui_waiting_confirm[0].version, 2);
+  assert.equal(digest.ui_waiting_confirm[0].mockup_url, 'https://demo.example.invalid/#/xindong/example/issue-51/v2');
+  assert.deepEqual(digest.ui_waiting_confirm[0].points, ['折叠按钮在窄屏下的位置', '空状态引导文案']);
+  assert.equal(digest.ui_missing_mockup.length, 1);
+  assert.equal(digest.ui_missing_mockup[0].ref, 'xindong/example#52');
+
+  const text = formatManualDigest(digest, { now: new Date('2026-12-15T02:00:00Z') });
+  assert.ok(text.includes('等你确认的界面稿'));
+  assert.ok(text.includes('xindong/example#51'));
+  assert.ok(text.includes('侧边栏面板改版'));
+  assert.ok(text.includes('https://demo.example.invalid/#/xindong/example/issue-51/v2'));
+  assert.ok(text.includes('折叠按钮在窄屏下的位置'));
+  assert.ok(text.includes('BUILD 在补稿'));
+  assert.ok(text.includes('xindong/example#52'));
+  assert.equal(text.includes('xindong/example#53'), false, '已确认的界面稿不得出现在汇总中');
+  assert.equal(text.includes('xindong/example#54'), false, '已有 PR 的界面 issue 不得出现在汇总中');
+  assert.equal(text.includes('xindong/example#55'), false, '不涉及档不得出现在汇总中');
+
+  // CLI 端到端：有等确认稿和补稿时输出对应段落；全部为空时输出 0 字节
+  const dir = mkdtempSync(join(tmpdir(), 'manual-digest-ui-'));
+  try {
+    const withUiPath = join(dir, 'with-ui.json');
+    writeFileSync(withUiPath, JSON.stringify(fixture));
+    const withUiRes = spawnSync(
+      process.execPath,
+      [digestScript, '--owner', 'xindong', '--gh-fixture', withUiPath, '--now', '2026-12-15T02:00:00Z'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(withUiRes.status, 0, withUiRes.stderr);
+    assert.ok(withUiRes.stdout.includes('等你确认的界面稿'));
+    assert.ok(withUiRes.stdout.includes('https://demo.example.invalid/#/xindong/example/issue-51/v2'));
+    assert.ok(withUiRes.stdout.includes('BUILD 在补稿'));
+
+    const allEmptyPath = join(dir, 'all-empty.json');
+    writeFileSync(allEmptyPath, JSON.stringify({
+      [`api ${searchPath('xindong')}`]: {
+        items: [confirmedUiIssue, inProgressUiIssue, noneTierIssue],
+        total_count: 3,
+        incomplete_results: false,
+      },
+      'api repos/xindong/example/pulls?state=open&per_page=100&page=1': [
+        { number: 99, draft: true, body: '任务 issue：xindong/example#54' },
+      ],
+      'api repos/xindong/example/issues/53/comments?per_page=100&page=1': [
+        comment(103, 53, '确认 v1', '2026-12-14T00:00:00Z', user),
+      ],
+    }));
+    const emptyRes = spawnSync(
+      process.execPath,
+      [digestScript, '--owner', 'xindong', '--gh-fixture', allEmptyPath],
+      { encoding: 'utf8' },
+    );
+    assert.equal(emptyRes.status, 0, emptyRes.stderr);
+    assert.equal(emptyRes.stdout, '', '稿、补稿和待手测都没有时必须输出 0 字节');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

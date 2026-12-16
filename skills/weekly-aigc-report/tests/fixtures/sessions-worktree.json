@@ -1,0 +1,7 @@
+{
+  "query": {},
+  "sessions": [
+    { "title": "调研 worktree 无 remote", "source": "user", "messageCount": 20, "workingDir": "/tmp/no-remote-wt", "createdAt": "2026-08-12", "project": "mivo-canvas-plugin", "force_no_remote": true },
+    { "title": "调研 plugin lead", "source": "user", "messageCount": 22, "workingDir": "/repos/mivo-canvas-plugin", "createdAt": "2026-08-12" }
+  ]
+}

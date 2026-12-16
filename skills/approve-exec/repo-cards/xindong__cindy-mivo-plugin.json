@@ -1,0 +1,53 @@
+{
+  "schema": "approve-exec/repo-card@1",
+  "repo": "xindong/cindy-mivo-plugin",
+  "post_ready": "session",
+  "ui_globs": [
+    "**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.css", "**/*.scss", "**/*.html", "**/locales/**", "**/i18n/**",
+    "modules/canvas/src/workspace/editor/**", "modules/canvas/src/cindy/**", "modules/canvas/public/**",
+    "docs/design-system.md"
+  ],
+  "always_allowed": [
+    "modules/canvas/docs/pr/{pr}/**",
+    "modules/canvas/docs/product-rules/**"
+  ],
+  "ready_pending_allowed": ["review-pr"],
+  "hot_files": [],
+  "guards": [
+    {
+      "name": "mivo-policy",
+      "rule": "PR 正文按 .github/pull_request_template.md 声明变更范围；分工和允许的路径见 docs/team-collaboration.md"
+    },
+    {
+      "name": "pr-handoff-gate",
+      "rule": "canvas、joint PR 在 modules/canvas/docs/pr/<PR号>/ 附 review.md 和 qa.md；mivo、docs 仅提示（审查机新仓档案）"
+    },
+    {
+      "name": "合并顺序",
+      "rule": "PR 正文开头写「合并顺序：」，依赖写实际 PR 号"
+    }
+  ],
+  "verify": [
+    { "name": "画布单测", "command": "mise run test:canvas", "ci_check": "mivo-verify", "source": ".github/workflows/checks.yml jobs.canvas → jobs.verify" },
+    { "name": "面板单测", "command": "mise run test:panel", "ci_check": "mivo-verify", "source": ".github/workflows/checks.yml jobs.canvas → jobs.verify" },
+    { "name": "共享模块单测", "command": "mise run test:shared", "ci_check": "mivo-verify", "source": ".github/workflows/checks.yml jobs.canvas → jobs.verify" },
+    { "name": "画布日志与翻译检查", "command": "mise run verify:canvas", "ci_check": "mivo-verify", "source": ".github/workflows/checks.yml jobs.canvas → jobs.verify" },
+    { "name": "设计系统单测", "command": "mise run test:design-system", "ci_check": "mivo-verify", "source": ".github/workflows/checks.yml jobs.canvas → jobs.verify" },
+    { "name": "设计系统约束检查", "command": "mise run verify:design-system", "ci_check": "mivo-verify", "source": ".github/workflows/checks.yml jobs.canvas → jobs.verify" },
+    { "name": "分工与导入边界", "command": "mise run check:boundaries", "ci_check": "Ownership and import boundaries", "source": ".github/workflows/checks.yml jobs.boundaries" }
+  ],
+  "review_rules": [
+    "AGENTS.md",
+    "docs/team-collaboration.md",
+    "docs/repository-checks.md",
+    "modules/canvas/AGENTS.md",
+    "modules/canvas/docs/review/severity.md"
+  ],
+  "pitfalls": [
+    "画布和面板任务由 Canvas application tests and build 按变更范围运行。mivo-verify 核对命中范围的作业通过，以及未命中作业按预期跳过。边界检查使用常跑的 Ownership and import boundaries，其导入边界步骤也按范围启用",
+    "M3 MAX 没有新仓 @xindong GitHub Packages 私有包读取权限，仓库卡通过 CI 取验证结果。本机反证由有依赖权限的验收方执行",
+    "在仓根用 mise run 调用仓内任务；直接运行 node 不一定使用仓内钉住的 Node 版本",
+    "不要把老仓的独立画布后端迁进来；画布宿主后台位于 plugin/runtime/canvas/",
+    "默认每个子 PR 直接指向 main；只有明确的多人协作整合需求、需要先在独立分支整合完善时，才使用 integration/issue-<总 issue 号>。不按同一总 issue 的子 issue 数量自动启用；采用集成分支时，每天把最新 main 同步进集成分支，全部协作 PR 合齐后仍需由阶段 PR 进 main 并交合并伙伴，同时保留仓库现有门禁。（xindong/cindy-mivo-plugin#166，2026-12-12 maintainer-a 定）"
+  ]
+}

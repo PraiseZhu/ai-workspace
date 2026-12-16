@@ -1,0 +1,24 @@
+{
+  "at": 1796366637,
+  "ok": true,
+  "runs": [{
+    "root": "fixture/app#2639",
+    "lead_session": "fixture-device::lead",
+    "children": [{ "ref": "fixture/app#2650", "session": "owner-2650" }],
+    "due": [
+      {"key":"fixture/app#2650|note|fixture-1","ref":"fixture/app#2650","action":"wake_owner","target":"owner","reason":"fixture/app#2649 记了一条坑，可能和你有关：node scripts/note.mjs list --root fixture/app#2639"},
+      {"key":"fixture/app#2650|note|fixture-2","ref":"fixture/app#2650","action":"wake_owner","target":"owner","reason":"fixture/app#2649 记了一条坑，可能和你有关：node scripts/note.mjs list --root fixture/app#2639"},
+      {"key":"fixture/app#2650|note|fixture-3","ref":"fixture/app#2650","action":"wake_owner","target":"owner","reason":"fixture/app#2649 记了一条坑，可能和你有关：node scripts/note.mjs list --root fixture/app#2639"},
+      {"key":"fixture/app#2650|note|fixture-4","ref":"fixture/app#2650","action":"wake_owner","target":"owner","reason":"fixture/app#2649 记了一条坑，可能和你有关：node scripts/note.mjs list --root fixture/app#2639"},
+      {"key":"fixture/app#2650|note|fixture-6","ref":"fixture/app#2650","action":"wake_owner","target":"owner","reason":"fixture/app#2942 记了一条坑，可能和你有关：node scripts/note.mjs list --root fixture/app#2639"},
+      {"key":"fixture/app#2650|note|fixture-7","ref":"fixture/app#2650","action":"wake_owner","target":"owner","reason":"fixture/app#2942 记了一条坑，可能和你有关：node scripts/note.mjs list --root fixture/app#2639"},
+      {"key":"fixture/app#2650|note|fixture-8","ref":"fixture/app#2650","action":"wake_owner","target":"owner","reason":"fixture/app#2784 记了一条坑，可能和你有关：node scripts/note.mjs list --root fixture/app#2639"},
+      {"key":"fixture/app#2650|note|fixture-9","ref":"fixture/app#2650","action":"wake_owner","target":"owner","reason":"fixture/app#2947 记了一条坑，可能和你有关：node scripts/note.mjs list --root fixture/app#2639"},
+      {"key":"fixture/app#2650|note|fixture-10","ref":"fixture/app#2650","action":"wake_owner","target":"owner","reason":"fixture/app#2952 记了一条坑，可能和你有关：node scripts/note.mjs list --root fixture/app#2639"},
+      {"key":"fixture/app#2650|note|fixture-11","ref":"fixture/app#2650","action":"wake_owner","target":"owner","reason":"fixture/app#2965 记了一条坑，可能和你有关：node scripts/note.mjs list --root fixture/app#2639"},
+      {"key":"fixture/app#2650|note|fixture-12","ref":"fixture/app#2650","action":"wake_owner","target":"owner","reason":"fixture/app#2977 记了一条坑，可能和你有关：node scripts/note.mjs list --root fixture/app#2639"},
+      {"key":"fixture/app#2650|note|fixture-13","ref":"fixture/app#2650","action":"wake_owner","target":"owner","reason":"fixture/app#2980 记了一条坑，可能和你有关：node scripts/note.mjs list --root fixture/app#2639"},
+      {"key":"fixture/app#2650|note|fixture-5","ref":"fixture/app#2650","action":"wake_owner","target":"owner","reason":"fixture/app#2983 记了一条坑，可能和你有关：node scripts/note.mjs list --root fixture/app#2639"}
+    ]
+  }]
+}

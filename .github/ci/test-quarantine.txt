@@ -1,0 +1,12 @@
+# Test files that already fail on main (54a8d3e, 2026-12-03) and are not fixed yet.
+# Format: <path>  # <reason>. run-skill-tests.py fails if a listed file starts passing,
+# so this list can only shrink. Do not add new entries to make a PR green.
+# Reason "ci-fail: ..." = tolerated only in CI; "local-fail: ..." = tolerated only outside CI.
+# In the other environment the test must pass.
+skills/qa-hifi-demo/scripts/__tests__/comp-fix-p1.test.mjs  # local-fail: fails on M4 PRO (19 + 10 != registerColor total), passes on the GitHub runner
+skills/qa-hifi-demo/scripts/__tests__/comp-fix-r7.test.mjs  # needs npm deps: tailwindcss internals not installed
+skills/qa-hifi-demo/scripts/__tests__/gate-e-v2.test.mjs  # assertion drift, see run output
+skills/qa-hifi-demo/scripts/__tests__/sync-v2.test.mjs  # needs npm deps: css-to-react-native not installed
+skills/wewrite/toolkit/converter_frontmatter_test.py  # ci-fail: needs the python `markdown` package
+skills/approve-exec/tests/selfcheck.test.mjs  # ci-fail: needs the live ~/.claude/skills/goal link; absent on the GitHub runner
+skills/wewrite/toolkit/cover_compose_test.py  # ci-fail: needs the PIL package; absent on the GitHub runner

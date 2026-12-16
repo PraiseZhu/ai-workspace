@@ -30,6 +30,8 @@ Project ClaudeHome/
 ├── codex/                      # ~/.codex 共享偏好配置（config.shared.json）
 ├── pi/                         # ~/.pi/agent 共享配置（settings.shared.json）
 ├── gemini/                     # ~/.gemini/config 共享配置与跨平台技能挂载模板
+├── skills/                     # 共享技能源码（清理后并入本仓，运行时真实值从 ~/.config/ai-workspace/local-values.json 读取）
+├── codex-skills/               # Codex 端技能源码
 └── sync/
     ├── apply-harness-live.mjs  # 本机幂等装配脚本（支持 macOS 与 Windows，无损合并配置）
     ├── sync-fleet.mjs          # m4-pro 伙伴运行的五机三段式自动同步引擎（防卡死、去重、墓碑、防误删）

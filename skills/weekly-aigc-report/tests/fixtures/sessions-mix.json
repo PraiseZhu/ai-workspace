@@ -1,0 +1,10 @@
+{
+  "query": { "from": "a", "to": "b" },
+  "sessions": [
+    { "title": "Worker · foo", "source": "user", "messageCount": 20, "workingDir": "/repos/mivo-canvas-plugin", "createdAt": "2026-08-12" },
+    { "title": "调研 plugin", "source": "scheduler", "messageCount": 30, "workingDir": "/repos/mivo-canvas-plugin", "createdAt": "2026-08-12" },
+    { "title": "调研 plugin", "source": "user", "messageCount": 3, "workingDir": "/repos/mivo-canvas-plugin", "createdAt": "2026-08-12" },
+    { "title": "调研 Slack 通报 PR", "source": "user", "messageCount": 40, "workingDir": "/repos/approve-exec", "createdAt": "2026-08-12" },
+    { "title": "调研画布能力边界", "source": "user", "messageCount": 40, "workingDir": "/repos/mivo-canvas-plugin", "createdAt": "2026-08-12" }
+  ]
+}
