@@ -69,18 +69,18 @@ const directSelfCheckNote = (note) => {
 const commentsPath = (ref) => { const { repo, number } = parseIssueRef(ref); return `repos/${repo}/issues/${number}/comments`; };
 const dateOf = (now) => String(now).slice(0, 10);
 
-function parseDispatchOrArchive(body, ref) {
+function parseDispatchOrArchive(body, ref, options = {}) {
   const d = DISPATCH_RE.exec(body);
   if (d && d[1] === ref) {
     const rawSession = d[2] ?? `local:${d[3]}`;
-    return { type: 'dispatch', rawSession, session: resolveChildSession(ref, rawSession) };
+    return { type: 'dispatch', rawSession, session: resolveChildSession(ref, rawSession, options) };
   }
   const w = WITHDRAW_RE.exec(body);
   if (w && w[1] === ref) return { type: 'withdraw' };
   const a = ARCHIVED_RE.exec(body);
   if (a && a[1] === ref) {
     const rawSession = a[2] ?? `local:${a[3]}`;
-    return { type: 'archived', rawSession, session: resolveChildSession(ref, rawSession) };
+    return { type: 'archived', rawSession, session: resolveChildSession(ref, rawSession, options) };
   }
   const m = EVENT_MARK_RE.exec(body);
   if (m) {
@@ -92,7 +92,7 @@ function parseDispatchOrArchive(body, ref) {
           return {
             type: payload.type,
             rawSession: payload.session,
-            session: resolveChildSession(ref, payload.session),
+            session: resolveChildSession(ref, payload.session, options),
           };
         }
       }
@@ -102,12 +102,12 @@ function parseDispatchOrArchive(body, ref) {
 }
 
 /** 评论 → 该子 issue 当前有效的派发记录（最后一条派发之后没有撤回）。只认 login 本人发的评论。 */
-export function activeDispatch(comments, ref, login) {
+export function activeDispatch(comments, ref, login, options = {}) {
   let current = null;
   const sorted = (Array.isArray(comments) ? comments : []).slice().sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
   for (const c of sorted) {
     if (!authorAllowed(c.user, login)) continue;
-    const ev = parseDispatchOrArchive(String(c.body ?? ''), ref);
+    const ev = parseDispatchOrArchive(String(c.body ?? ''), ref, options);
     if (!ev) continue;
     if (ev.type === 'dispatch') { current = { session: ev.session, comment_id: c.id ?? null, url: c.html_url ?? null }; continue; }
     if (ev.type === 'withdraw') current = null;
@@ -116,14 +116,14 @@ export function activeDispatch(comments, ref, login) {
 }
 
 /** 评论 → 这个子 issue 派出过、还没记「批准执行归档」的会话（含已撤回的），按派发先后。lead 收工时据此归档。 */
-export function unarchivedSessions(comments, ref, login) {
+export function unarchivedSessions(comments, ref, login, options = {}) {
   const entries = [];
   const seenSessions = new Set();
   const archivedKeys = new Set();
   const sorted = (Array.isArray(comments) ? comments : []).slice().sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
   for (const c of sorted) {
     if (!authorAllowed(c.user, login)) continue;
-    const ev = parseDispatchOrArchive(String(c.body ?? ''), ref);
+    const ev = parseDispatchOrArchive(String(c.body ?? ''), ref, options);
     if (!ev) continue;
     if (ev.type === 'dispatch' && !seenSessions.has(ev.session)) {
       seenSessions.add(ev.session);

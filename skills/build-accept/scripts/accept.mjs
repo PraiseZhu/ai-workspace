@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { mergeDependencyBlockers, readNewMivoMergeReady } from '../../approve-exec/scripts/batch.mjs';
 import { baseAllowed, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
+import { deviceAliasForId, isRawAddress, parseLeadSessionRef } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { DEFAULT_OWNER, getInstallationToken } from '../../approve-exec/scripts/lib/app-token.mjs';
 import { ghRunner, readComments, readIssue, readIssueComments, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
@@ -681,15 +682,37 @@ function formatAuditOverride(override) {
   return `- ${AUDIT_ID} 通过（BUILD 改判）：${override.pr}；理由：${override.reason}；证据：${override.evidence}`;
 }
 
+function charterRemoteDeviceAlias(comments, charter) {
+  let rawAlias = null;
+  const sorted = (Array.isArray(comments) ? comments : []).slice().sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+  for (const c of sorted) {
+    const m = CHARTER_MARK_RE.exec(String(c.body ?? ''));
+    if (!m) continue;
+    try {
+      const parsed = JSON.parse(m[1]);
+      const alias = parseLeadSessionRef(parsed?.lead_session)?.deviceAlias;
+      if (alias) rawAlias = alias;
+    } catch { /* ignore */ }
+  }
+  if (rawAlias) return rawAlias;
+  if (isRawAddress(charter?.lead_session)) {
+    return deviceAliasForId(charter.lead_session.split('::')[0]);
+  }
+  return null;
+}
+
 function childEventsReader(gh, report) {
   const cache = new Map();
+  const charter = selectCharter(report.comments, TRUSTED_AUTHORS, { resolveRemote: true });
+  const remoteDeviceAlias = charterRemoteDeviceAlias(report.comments, charter);
+  const childOpts = { resolveRemote: true, ...(remoteDeviceAlias ? { remoteDeviceAlias } : {}) };
   return (item) => {
     const key = item.toLowerCase();
     if (!cache.has(key)) {
       const comments = key === report.root.ref.toLowerCase()
         ? report.comments
         : readComments(gh, `${issuePath(parseIssueRef(item))}/comments`);
-      cache.set(key, selectChildEvents(comments, item, TRUSTED_AUTHORS));
+      cache.set(key, selectChildEvents(comments, item, TRUSTED_AUTHORS, childOpts));
     }
     return cache.get(key);
   };
@@ -1289,7 +1312,13 @@ export function inspectPr(gh, rootRef, prRef) {
     const childComments = childRef.toLowerCase() === root.ref.toLowerCase()
       ? rootComments
       : readComments(gh, `repos/${matchedChild.repo}/issues/${matchedChild.issue.number}/comments`);
-    const childEvents = selectChildEvents(childComments, childRef, TRUSTED_AUTHORS);
+    const remoteDeviceAlias = charterRemoteDeviceAlias(rootComments, charter);
+    const childEvents = selectChildEvents(
+      childComments,
+      childRef,
+      TRUSTED_AUTHORS,
+      { resolveRemote: true, ...(remoteDeviceAlias ? { remoteDeviceAlias } : {}) },
+    );
     const direct = charter?.mode === 'direct';
     latestVerdict = childEvents.filter((event) => event.type === 'verdict_pass' || event.type === 'verdict_revise').at(-1) ?? null;
     if (direct) {

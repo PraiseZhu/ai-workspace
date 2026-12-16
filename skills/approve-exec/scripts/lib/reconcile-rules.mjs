@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { EVENT_MARK_RE, parseEvents } from '../event.mjs';
 import { CHARTER_MARK_RE, baseAllowed, selectCharter, toCharter } from '../charter.mjs';
 import { authorAllowed } from './github.mjs';
-import { isKnownPublicRepo, isLocalSlotRef, resolveChildSession } from './session-ref.mjs';
+import { containsSensitiveId, deviceAliasForId, isKnownPublicRepo, isLocalSlotRef, isRawAddress, parseLeadSessionRef, resolveChildSession } from './session-ref.mjs';
 
 // 每个等待阶段的期限（分钟）、在等谁和到期负责方（lead / owner）。改期限只改这张表。
 export const DEADLINES = Object.freeze({
@@ -142,7 +142,7 @@ const selfCheckNote = (note) => {
 // helpers
 
 /** 改版前手写的评论首行 → 事件（legacy: true）。带 v3 标记的评论不走这里。 */
-export function toLegacyEvent(comment, ref) {
+export function toLegacyEvent(comment, ref, options = {}) {
   const body = String(comment.body ?? '');
   if (EVENT_MARK_RE.test(body)) return null;
   const first = body.split('\n')[0];
@@ -152,7 +152,7 @@ export function toLegacyEvent(comment, ref) {
   const d = /^批准执行派发：\S+ (\S+#\d+) → (?:会话 ([\w-]+)|本地会话 #([1-9]\d*))/.exec(first);
   if (d && d[1] === ref) {
     const rawSession = d[2] ?? `local:${d[3]}`;
-    const ev = { ...base, type: 'dispatch', session: resolveChildSession(ref, rawSession) };
+    const ev = { ...base, type: 'dispatch', session: resolveChildSession(ref, rawSession, options) };
     if (isLocalSlotRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
     return ev;
   }
@@ -160,7 +160,7 @@ export function toLegacyEvent(comment, ref) {
   const a = /^批准执行归档：\S+ (\S+#\d+) (?:会话 ([\w-]+)|本地会话 #([1-9]\d*))/.exec(first);
   if (a && a[1] === ref) {
     const rawSession = a[2] ?? `local:${a[3]}`;
-    const ev = { ...base, type: 'archived', session: resolveChildSession(ref, rawSession) };
+    const ev = { ...base, type: 'archived', session: resolveChildSession(ref, rawSession, options) };
     if (isLocalSlotRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
     return ev;
   }
@@ -171,10 +171,10 @@ export function toLegacyEvent(comment, ref) {
 }
 
 /** 子 issue 的评论 → 按时间排好的事件（v3 标记优先，认不到再认旧手写首行）。只认 login 本人发的。 */
-export function selectChildEvents(comments, ref, login) {
+export function selectChildEvents(comments, ref, login, options = {}) {
   const own = (Array.isArray(comments) ? comments : []).filter((c) => authorAllowed(c.user, login));
-  const marked = parseEvents(own, login).events.filter((e) => e.ref === ref);
-  const legacy = own.map((c) => toLegacyEvent(c, ref)).filter(Boolean);
+  const marked = parseEvents(own, login, options).events.filter((e) => e.ref === ref);
+  const legacy = own.map((c) => toLegacyEvent(c, ref, options)).filter(Boolean);
   return [...marked, ...legacy].sort((a, b) => (ms(a.at) - ms(b.at)) || ((a.comment_id ?? 0) - (b.comment_id ?? 0)));
 }
 
@@ -271,6 +271,11 @@ export function toFacts(data, at, { charter } = {}) {
   const rootClosed = Boolean(
     data.root?.closed_at ? ms(data.root.closed_at) <= ms(at) : data.root?.state === 'closed',
   );
+  const resolvedCharter = charter === undefined ? selectCharter(rootComments, login) : charter;
+  const leadRaw = resolvedCharter?.lead_session;
+  const remoteDeviceAlias = parseLeadSessionRef(leadRaw)?.deviceAlias
+    ?? (isRawAddress(leadRaw) ? deviceAliasForId(leadRaw.split('::')[0]) : null);
+  const childOpts = remoteDeviceAlias ? { resolveRemote: true, remoteDeviceAlias } : {};
   const children = (data.children ?? []).map((child) => {
     const closed = Boolean(child.closed_at) && ms(child.closed_at) <= ms(at);
     const prs = (data.prs ?? []).filter((p) => p.task_ref === child.ref)
@@ -282,7 +287,7 @@ export function toFacts(data, at, { charter } = {}) {
       ref: child.ref,
       closed,
       closed_at: closed ? child.closed_at : null,
-      events: selectChildEvents(upTo(child.comments), child.ref, login),
+      events: selectChildEvents(upTo(child.comments), child.ref, login, childOpts),
       pr,
       ...(child.deps !== undefined ? { deps: child.deps } : {}),
       ...(child.ui_confirm !== undefined ? { ui_confirm: child.ui_confirm } : {}),
@@ -294,7 +299,7 @@ export function toFacts(data, at, { charter } = {}) {
     root: data.root?.ref ?? null,
     root_closed: rootClosed,
     at,
-    charter: charter === undefined ? selectCharter(rootComments, login) : charter,
+    charter: resolvedCharter,
     charter_at: selectCharterAt(rootComments, login),
     handoff_at: selectHandoffAt(rootComments, login),
     children,
@@ -637,10 +642,12 @@ export function toReport(facts) {
     rows.filter((r) => r.pr).map((r) => `https://github.com/${r.ref.split('#')[0]}/pull/${r.pr}`),
   )];
   const rootRepo = typeof facts.root === 'string' && facts.root.includes('#') ? facts.root.split('#')[0] : null;
+  const isPrivateOrg = String(rootRepo ?? '').toLowerCase().startsWith('xindong/');
   const redactSessions = facts.repo_public === true
     || isKnownPublicRepo(rootRepo)
     || Boolean(facts.charter?.__redacted)
-    || (facts.children ?? []).some((c) => (c.events ?? []).some((e) => e.type === 'dispatch' && isLocalSlotRef(e.raw_session ?? e.session)));
+    || (facts.children ?? []).some((c) => (c.events ?? []).some((e) => e.type === 'dispatch' && isLocalSlotRef(e.raw_session ?? e.session)))
+    || (facts.repo_public !== false && !isPrivateOrg && sessions.some((s) => containsSensitiveId(s)));
   const sessionLine = redactSessions
     ? `- 本 run 会话：${sessions.length ? `${sessions.length} 个（公开仓不列编号）` : '无记录'}`
     : `- 本 run 会话 ID：${sessions.length ? sessions.join('、') : '无记录'}`;

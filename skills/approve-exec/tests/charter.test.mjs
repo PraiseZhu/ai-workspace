@@ -1,11 +1,13 @@
 // charter.mjs：运行章程的校验、写入、读取，以及按章程交合并请求（PraiseZhu/approve-exec#105）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { baseAllowed, parseBuildStart, read, selectCharter, toCharter, write } from '../scripts/charter.mjs';
+import { REMOTE_LOOKUP_SCRIPT } from '../scripts/lib/session-ref.mjs';
 import { mergeRequest } from '../scripts/batch.mjs';
 import { parseRepairRequest } from '../scripts/lib/issue.mjs';
 import { startRequest } from '../../build-accept/scripts/start.mjs';
@@ -331,6 +333,80 @@ test('#295 SC1/SC2：公开仓章程不写 64 位设备编号与 UUID，本机�
       const legacy = selectCharter(legacyComments, LOGIN);
       assert.equal(legacy.lead_session, leadAddr);
       assert.equal(legacy.acceptor_session, buildAddr);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#295 审查回归(P1-1)：REMOTE_LOOKUP_SCRIPT 通过 stdin node - 正确读取参数，覆盖映射文件与 Cindy DB', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'remote-script-295-'));
+  const m3Dev = '1'.repeat(64);
+  const m4Dev = '2'.repeat(64);
+  const leadUuid = '11111111-2222-4333-8444-555555555555';
+  const childUuid = '22222222-3333-4444-8555-666666666666';
+  const leadAddr = `${m3Dev}::${leadUuid}`;
+  const storePath = join(dir, 'session-refs.json');
+  const dbPath = join(dir, 'cindy-test.db');
+  const localValuesPath = join(dir, 'local-values.json');
+  writeFileSync(localValuesPath, JSON.stringify({ device_ids: { m3max: m3Dev, 'm4-pro': m4Dev } }));
+  writeFileSync(storePath, JSON.stringify({
+    schema: 'approve-exec/session-refs@1',
+    charters: { 'praisezhu/ai-workspace#295': { lead_session: leadAddr } },
+    children: { 'praisezhu/ai-workspace#301': { 'local:1': childUuid } },
+  }));
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, created_at INTEGER, orca_role TEXT);
+    CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);
+  `);
+  db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run(leadUuid, 'active', 1000, null);
+  db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)').run('m1', leadUuid, 'user', '批准执行 PraiseZhu/ai-workspace#295', 1000);
+  db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run(childUuid, 'active', 2000, null);
+  db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)').run('m2', childUuid, 'user', '批准执行开工：PraiseZhu/ai-workspace#301「任务」', 2000);
+  db.close();
+
+  const execRemote = (args, envExtra) => {
+    const r = spawnSync(process.execPath, ['-', ...args], {
+      input: REMOTE_LOOKUP_SCRIPT,
+      encoding: 'utf8',
+      env: { ...process.env, ...envExtra },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+
+  try {
+    // 1) 命中远端映射文件
+    assert.equal(execRemote(['lead', 'PraiseZhu/ai-workspace#295'], { APPROVE_EXEC_SESSION_REF_STORE: storePath, APPROVE_EXEC_CINDY_DB: '' }), leadAddr);
+    assert.equal(execRemote(['child', 'PraiseZhu/ai-workspace#301', 'local:1'], { APPROVE_EXEC_SESSION_REF_STORE: storePath, APPROVE_EXEC_CINDY_DB: '' }), childUuid);
+    // 2) 无映射文件时退回远端 Cindy DB
+    assert.equal(execRemote(['lead', 'PraiseZhu/ai-workspace#295'], { APPROVE_EXEC_SESSION_REF_STORE: '', APPROVE_EXEC_CINDY_DB: dbPath }), leadUuid);
+    assert.equal(execRemote(['child', 'PraiseZhu/ai-workspace#301', 'local:1'], { APPROVE_EXEC_SESSION_REF_STORE: '', APPROVE_EXEC_CINDY_DB: dbPath }), childUuid);
+    // 3) selectCharter 通过 remoteRunner 真正跑 REMOTE_LOOKUP_SCRIPT 还原 lead_session
+    const comment = [{
+      id: 1,
+      user: { login: LOGIN },
+      body: `批准执行章程：2026-12-17\n\n<!-- approve-exec:charter v1 ${JSON.stringify({ ...CHARTER, lead_session: 'local:m3max@PraiseZhu/ai-workspace#295' })} -->`,
+    }];
+    withEnv({
+      AI_WORKSPACE_LOCAL_VALUES: localValuesPath,
+      APPROVE_EXEC_SESSION_REF_STORE: '',
+      APPROVE_EXEC_CINDY_DB: '',
+    }, () => {
+      const resolved = selectCharter(comment, LOGIN, {
+        resolveRemote: true,
+        remoteRunner: ({ kind, ref, slotRef, script }) => {
+          const r = spawnSync(process.execPath, ['-', kind, ref, ...(slotRef ? [slotRef] : [])], {
+            input: script,
+            encoding: 'utf8',
+            env: { ...process.env, APPROVE_EXEC_SESSION_REF_STORE: '', APPROVE_EXEC_CINDY_DB: dbPath },
+          });
+          return r.stdout;
+        },
+      });
+      assert.equal(resolved.lead_session, leadAddr);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });

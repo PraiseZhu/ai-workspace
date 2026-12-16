@@ -70,7 +70,7 @@ export function toEventId({ type, ref, head, session, note, resolves }) {
 }
 
 /** 评论 → 事件数组（按评论 id 升序）。只认 login 本人发的、带合法标记的评论；标记坏了的计入 skipped。 */
-export function parseEvents(comments, login) {
+export function parseEvents(comments, login, options = {}) {
   const events = [];
   let skipped = 0;
   const sorted = (Array.isArray(comments) ? comments : []).slice().sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
@@ -85,7 +85,7 @@ export function parseEvents(comments, login) {
     if (NEEDS_PR_HEAD.includes(payload.type) && !SHA_RE.test(String(payload.head ?? ''))) { skipped += 1; continue; }
     const rawSession = payload.session;
     const resolvedSession = isLocalSlotRef(rawSession)
-      ? resolveChildSession(payload.ref, rawSession)
+      ? resolveChildSession(payload.ref, rawSession, options)
       : rawSession;
     const ev = { ...payload, session: resolvedSession, at: payload.at ?? c.created_at ?? null, comment_id: c.id ?? null, url: c.html_url ?? null };
     if (isLocalSlotRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
@@ -123,7 +123,7 @@ export function emit({ gh, type, itemRef, pr = null, head = null, session = null
   const { events } = parseEvents(readComments(gh, commentsPath(ref)), login);
   const publicRepo = isPublicRepo(repo, gh);
   const wireSession = publicRepo && session && ['dispatch', 'archived', 'withdraw'].includes(type)
-    ? allocateChildSlot({ ref, sessionId: session, existingEvents: events })
+    ? allocateChildSlot({ ref, sessionId: session, existingEvents: events, eventType: type })
     : session;
   const id = toEventId({ type, ref, head, session: wireSession, note: text, resolves });
   if (resolves && !events.some((event) => event.type === 'ask_lead' && event.ref === ref && event.id === resolves && !event.resolves)) {

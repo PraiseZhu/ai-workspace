@@ -186,3 +186,63 @@ test('#295 SC1/SC2：公开仓派发/撤回/归档事件不写会话 UUID，且�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('#295 审查回归(P2-4)：重派且本机映射缺失时，allocateChildSlot 不得复用已被历史事件占用的 local:1 槽位', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'event-295-slot-'));
+  const storePath = join(dir, 'session-refs.json');
+  const dbPath = join(dir, 'cindy-test.db');
+  const uuid2 = '77777777-8888-4999-8aaa-bbbbbbbbbbbb';
+  const pubRepo = 'PraiseZhu/ai-workspace';
+  const pubItem = `${pubRepo}#302`;
+  const pubKey = `api repos/${pubRepo}/issues/302/comments?per_page=100&page=1`;
+  // 模拟旧会话 uuid1 已从 Cindy DB 删掉，新会话 uuid2 在 DB 排第 0 位（dbIdx=0）
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, created_at INTEGER, orca_role TEXT);
+    CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);
+  `);
+  db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run(uuid2, 'active', 2000, null);
+  db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)').run('m2', uuid2, 'user', `批准执行开工：${pubItem}「重派」`, 2000);
+  db.close();
+
+  const prevStore = process.env.APPROVE_EXEC_SESSION_REF_STORE;
+  const prevDb = process.env.APPROVE_EXEC_CINDY_DB;
+  process.env.APPROVE_EXEC_SESSION_REF_STORE = storePath;
+  process.env.APPROVE_EXEC_CINDY_DB = dbPath;
+  try {
+    // 评论区已有旧会话的 local:1 派发 + 撤回 + 归档记录，但本机映射文件为空
+    const fixture = {
+      'api user': { login: LOGIN },
+      [pubKey]: [
+        {
+          id: 1,
+          user: { login: LOGIN },
+          body: `批准执行派发：2026-12-16 ${pubItem} → 本地会话 #1（旧丨1216）\n\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'dispatch', ref: pubItem, pr: null, head: null, session: 'local:1', at: NOW, id: '1111111111111111' })} -->`,
+        },
+        {
+          id: 2,
+          user: { login: LOGIN },
+          body: `批准执行撤回：2026-12-16 ${pubItem}：会话已删除\n\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'withdraw', ref: pubItem, pr: null, head: null, session: 'local:1', at: NOW, id: '2222222222222222', note: '会话已删除' })} -->`,
+        },
+        {
+          id: 3,
+          user: { login: LOGIN },
+          body: `批准执行归档：2026-12-16 ${pubItem} 本地会话 #1\n\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'archived', ref: pubItem, pr: null, head: null, session: 'local:1', at: NOW, id: '3333333333333333' })} -->`,
+        },
+      ],
+    };
+    const gh = ghFrom(fixture);
+    const res = emit({ gh, type: 'dispatch', itemRef: pubItem, session: uuid2, title: '重派丨1217', now: NOW });
+    assert.equal(res.duplicate, false);
+    assert.match(fixture[pubKey].at(-1).body, /本地会话 #2/);
+    assert.match(fixture[pubKey].at(-1).body, /"session":"local:2"/);
+    assert.deepEqual(unarchivedSessions(fixture[pubKey], pubItem, LOGIN), [uuid2]);
+  } finally {
+    if (prevStore === undefined) delete process.env.APPROVE_EXEC_SESSION_REF_STORE;
+    else process.env.APPROVE_EXEC_SESSION_REF_STORE = prevStore;
+    if (prevDb === undefined) delete process.env.APPROVE_EXEC_CINDY_DB;
+    else process.env.APPROVE_EXEC_CINDY_DB = prevDb;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

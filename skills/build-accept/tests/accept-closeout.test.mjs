@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -554,6 +554,163 @@ test('#295 SC2：accept.mjs 读新写法与旧写法章程均能识别 BUILD 并
     else process.env.APPROVE_EXEC_CINDY_DB = prevDb;
     if (prevSsh === undefined) delete process.env.APPROVE_EXEC_DISABLE_REMOTE_SSH;
     else process.env.APPROVE_EXEC_DISABLE_REMOTE_SSH = prevSsh;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#295 审查/e2e 回归(P1-2)：跨机 BUILD 验收公开仓多子 issue，经 SSH 还原远端 lead 与 local:1 子会话，白名单通过', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'accept-295-xmachine-'));
+  const m3Dev = '1'.repeat(64);
+  const m4Dev = '2'.repeat(64);
+  const leadUuid = '11111111-2222-4333-8444-555555555555';
+  const childUuid = '22222222-3333-4444-8555-666666666666';
+  const buildUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const leadAddr = `${m3Dev}::${leadUuid}`;
+  const pubRoot = 'PraiseZhu/ai-workspace#410';
+  const pubChild = 'PraiseZhu/ai-workspace#411';
+  const pubPr = 'PraiseZhu/ai-workspace#412';
+
+  const localValuesPath = join(dir, 'local-values.json');
+  const remoteStorePath = join(dir, 'remote-session-refs.json');
+  const fakeBinDir = join(dir, 'bin');
+  const fakeSshPath = join(fakeBinDir, 'ssh');
+  writeFileSync(localValuesPath, JSON.stringify({
+    device_ids: { m3max: m3Dev, 'm4-pro': m4Dev },
+    session_ids: { build: buildUuid },
+  }));
+  writeFileSync(remoteStorePath, JSON.stringify({
+    schema: 'approve-exec/session-refs@1',
+    charters: { [pubRoot.toLowerCase()]: { lead_session: leadAddr } },
+    children: { [pubChild.toLowerCase()]: { 'local:1': childUuid } },
+  }));
+  // 假 ssh 垫片：提取传给 ssh 的最后一段远端命令并在隔离环境下执行（测试真实的 stdin REMOTE_LOOKUP_SCRIPT 与 argv 协议）
+  const { mkdirSync } = createRequire(import.meta.url)('node:fs');
+  mkdirSync(fakeBinDir, { recursive: true });
+  writeFileSync(fakeSshPath, [
+    '#!/bin/sh',
+    'cmd=""',
+    'for a in "$@"; do cmd="$a"; done',
+    `APPROVE_EXEC_SESSION_REF_STORE='${remoteStorePath}' APPROVE_EXEC_CINDY_DB='' /bin/sh -c "$cmd"`,
+  ].join('\n'));
+  chmodSync(fakeSshPath, 0o755);
+
+  const fixturePath = join(dir, 'gh.json');
+  const inputPath = join(dir, 'input.json');
+  const rootPath = 'repos/PraiseZhu/ai-workspace/issues/410';
+  const childPath411 = 'repos/PraiseZhu/ai-workspace/issues/411';
+  const pullPath412 = 'repos/PraiseZhu/ai-workspace/pulls/412';
+  const pubUrl = 'https://api.github.com/repos/PraiseZhu/ai-workspace';
+  const fixture = {
+    [`api ${rootPath}`]: {
+      title: '[总] 跨机公开仓子会话验收',
+      state: 'open',
+      body: ['## 整体验收', '- [ ] SC1 通过。验证：unit', '## 子 issue', `- [ ] ${pubChild}`, ''].join('\n'),
+    },
+    [`api ${rootPath}/sub_issues?per_page=100`]: [
+      { number: 411, state: 'closed', body: '', repository_url: pubUrl },
+    ],
+    [`api ${rootPath}/comments?per_page=100&page=1`]: [
+      {
+        id: 1,
+        created_at: now,
+        user: bot,
+        html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/410#issuecomment-1',
+        body: `批准执行章程：2026-12-17\n\n<!-- approve-exec:charter v1 ${JSON.stringify({
+          schema: 'approve-exec/charter@1',
+          merge: { auto_request: true, bases: ['main'] },
+          conflict: { same_file: 'serial' },
+          prereview: 'feature',
+          early_start: true,
+          max_parallel: 4,
+          manual_test: '用户',
+          user_words: '批准执行',
+          lead_session: `local:m3max@${pubRoot}`,
+          acceptor_session: 'local:build',
+        })} -->`,
+      },
+    ],
+    [`api ${childPath411}/comments?per_page=100&page=1`]: [
+      {
+        id: 10,
+        created_at: now,
+        user,
+        html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/411#issuecomment-10',
+        body: `批准执行派发：2026-12-17 ${pubChild} → 本地会话 #1（子任务丨1217）\n\n<!-- approve-exec:event v1 ${JSON.stringify({
+          type: 'dispatch', ref: pubChild, pr: null, head: null, session: 'local:1', at: now, id: '1000000000000001',
+        })} -->`,
+      },
+      {
+        id: 11,
+        created_at: now,
+        user,
+        html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/411#issuecomment-11',
+        body: `批准执行通过 ${pubChild} PR #412（head ${head}）\n\n${OK_NOTE}\n\n<!-- approve-exec:event v1 ${JSON.stringify({
+          type: 'verdict_pass', ref: pubChild, pr: 412, head, session: null, at: now, id: '1000000000000002', note: OK_NOTE,
+        })} -->`,
+      },
+    ],
+    [`api ${childPath411}/timeline?per_page=100&page=1`]: [{
+      event: 'cross-referenced',
+      source: { issue: { body: `任务 issue：${pubChild}`, pull_request: { url: `${pubUrl}/pulls/412` } } },
+    }],
+    [`api ${pullPath412}`]: {
+      state: 'closed', merged_at: now, head: { sha: head }, html_url: 'https://github.com/PraiseZhu/ai-workspace/pull/412',
+    },
+    [`api search/issues?q=${encodeURIComponent('is:issue is:open user:PraiseZhu in:body "总 issue" 410')}&per_page=100&page=1`]: {
+      items: [], total_count: 0, incomplete_results: false,
+    },
+  };
+  writeFileSync(fixturePath, JSON.stringify(fixture));
+
+  const script = fileURLToPath(new URL('../scripts/accept.mjs', import.meta.url));
+  // 模拟在 M4 PRO（APPROVE_EXEC_SELF_DEVICE=m4Dev）上跑 accept.mjs，本机映射为空、本机无 Cindy DB
+  const childEnv = {
+    ...process.env,
+    PATH: `${fakeBinDir}:${process.env.PATH ?? ''}`,
+    AI_WORKSPACE_LOCAL_VALUES: localValuesPath,
+    APPROVE_EXEC_SESSION_REF_STORE: '',
+    APPROVE_EXEC_SELF_DEVICE: m4Dev,
+    APPROVE_EXEC_DISABLE_REMOTE_SSH: '0',
+  };
+  delete childEnv.APPROVE_EXEC_CINDY_DB;
+  // 让本机 HOME 指向空临时目录，确保本地没有 Cindy DB，只能靠假 ssh 远端回查
+  childEnv.HOME = join(dir, 'empty-m4-home');
+  mkdirSync(childEnv.HOME, { recursive: true });
+
+  try {
+    const ins = spawnSync(process.execPath, [script, pubRoot, '--gh-fixture', fixturePath], {
+      encoding: 'utf8',
+      env: childEnv,
+    });
+    assert.equal(ins.status, 0, ins.stderr);
+    const report = JSON.parse(ins.stdout);
+    assert.equal(report.lead.lead_session, leadAddr);
+
+    const entry = Object.fromEntries(Object.keys(CLOSEOUT_STEPS).map((k) => [k, step(`${k} 目标`)]));
+    entry.schedules_deleted = {
+      ...step('删定时任务目标'),
+      items: [{ id: 'sched-child-1', owner: childUuid }],
+    };
+    writeFileSync(inputPath, JSON.stringify({
+      revision: report.revision,
+      closeout_schema: 1,
+      closeout: { residual_schedules: 0, prs: { [pubPr]: entry } },
+      sc: [{ id: 'SC1', result: '通过', evidence: 'node --test → exit 0' }],
+    }));
+
+    const app = spawnSync(process.execPath, [script, pubRoot, '--apply', inputPath, '--gh-fixture', fixturePath], {
+      encoding: 'utf8',
+      env: childEnv,
+    });
+    assert.equal(app.status, 0, app.stderr);
+    const out = JSON.parse(app.stdout);
+    assert.equal(out.state, 'closed');
+    assert.deepEqual(out.lead_cleanup, {
+      lead_session: leadAddr,
+      unpin_first: true,
+      archive_after_unpin: true,
+    });
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
