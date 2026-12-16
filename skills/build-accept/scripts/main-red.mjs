@@ -3,7 +3,7 @@
 // 用法：
 //   node skills/build-accept/scripts/main-red.mjs facts <运行号> [--attempt <n>] [--repo <owner/repo>] [--state-dir <目录>]
 //   node skills/build-accept/scripts/main-red.mjs rerun <运行号> [--repo <owner/repo>] [--state-dir <目录>]
-//   node skills/build-accept/scripts/main-red.mjs draft <运行号> --kind flaky|broken [--fix-pr <号>] [--reason <人话原因>] [--repo <owner/repo>] [--state-dir <目录>]
+//   node skills/build-accept/scripts/main-red.mjs draft <运行号> --kind flaky|broken|dispatch [--fix-pr <号>] [--reason <人话原因>] [--repo <owner/repo>] [--state-dir <目录>]
 
 import { createHash, randomBytes } from 'node:crypto';
 import {
@@ -24,6 +24,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getInstallationToken } from '../../approve-exec/scripts/lib/app-token.mjs';
+import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { classifyFlaky, draftReasonForSignature } from './lib/main-red-signatures.mjs';
 
 export const DEFAULT_REPO = 'xindong/cindy-mivo-plugin';
@@ -856,6 +857,37 @@ export async function rerunFailedJobs({
   });
 }
 
+export const MAIN_RED_FIX_DISPATCH_RULES = Object.freeze([
+  '从当前 main 开干净工作树，用 CI 同样的命令本机复现并修到全部通过才推分支开 PR；',
+  '本机复现不了先按偶发处理（不硬改代码，回报 BUILD 按偶发重跑一次）；',
+  '30 分钟修不好但能确定是哪个 PR 引起的，先开回退 PR（同样本机先跑绿）让 main 恢复，再另开根治 PR；',
+  'PR 正文必写三段：根因（哪个提交、为何坏、为何当时检查没拦住）、涉及面（用 git grep 列出同样写法的其他位置、调用方、受影响的其他工作流如 nightly 及开着的 PR）、防再犯（撤掉修复就失败的测试或补检查规则）。',
+]);
+
+export function buildFixDispatchPrompt({
+  runId,
+  reason = null,
+  repo = DEFAULT_REPO,
+  fact = null,
+} = {}) {
+  const parsedRunId = parsePositiveInt(runId, '运行号');
+  const parsedRepo = parseRepo(repo);
+  const sanitizedReason = reason !== null && reason !== undefined
+    ? sanitizeDraftText(reason, { logLineFingerprints: fact?.log_line_fingerprints ?? [], checkLogContent: true })
+    : null;
+  if (sanitizedReason !== null && sanitizedReason.length === 0) {
+    throw new MainRedError('--reason 不能为空');
+  }
+  const head = [
+    `修复 ${parsedRepo} main 变红（run ${parsedRunId}）`,
+    ...(sanitizedReason ? [`背景：${sanitizedReason}`] : []),
+    '修复要求：',
+    ...MAIN_RED_FIX_DISPATCH_RULES.map((rule) => `- ${rule}`),
+    BUILD_DISPATCH_FOOTER,
+  ];
+  return head.map((line) => sanitizeDraftText(line)).join('\n');
+}
+
 export function buildDraft({
   runId,
   kind,
@@ -867,14 +899,17 @@ export function buildDraft({
 }) {
   const parsedRunId = parsePositiveInt(runId, '运行号');
   const parsedRepo = parseRepo(repo);
-  if (kind !== 'flaky' && kind !== 'broken') {
-    throw new MainRedError(`--kind 必须是 flaky 或 broken，当前为：${kind || '空'}`);
+  if (kind !== 'flaky' && kind !== 'broken' && kind !== 'dispatch') {
+    throw new MainRedError(`--kind 必须是 flaky、broken 或 dispatch，当前为：${kind || '空'}`);
   }
   const parsedFixPr = fixPr === null || fixPr === undefined ? null : parsePositiveInt(fixPr, '--fix-pr');
 
   const filePath = stateFilePath(stateDir, env);
   const state = readState(filePath);
   const fact = latestFactForRun(state, parsedRepo, parsedRunId);
+  if (kind === 'dispatch') {
+    return buildFixDispatchPrompt({ runId: parsedRunId, reason, repo: parsedRepo, fact });
+  }
   const sanitizedReason = reason !== null && reason !== undefined
     ? sanitizeDraftText(reason, { logLineFingerprints: fact?.log_line_fingerprints ?? [], checkLogContent: true })
     : null;

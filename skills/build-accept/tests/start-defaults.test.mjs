@@ -6,8 +6,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { baseAllowed, parseBuildStart } from '../../approve-exec/scripts/charter.mjs';
+import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { toRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
-import { STANDING_AUTHORIZATION_TEXT } from '../scripts/dispatch.mjs';
+import { STANDING_AUTHORIZATION_TEXT, formatNeedsUiMockupMessage } from '../scripts/dispatch.mjs';
+import { buildDraft, buildFixDispatchPrompt } from '../scripts/main-red.mjs';
 import * as startMod from '../scripts/start.mjs';
 
 const { defaultCharter, startRequest } = startMod;
@@ -348,4 +350,75 @@ test('#242 SC2: dispatch.mjs 的 STANDING_AUTHORIZATION_TEXT 与 SKILL.md 第 34
     `> ${STANDING_AUTHORIZATION_TEXT}`,
     'dispatch.mjs 的 STANDING_AUTHORIZATION_TEXT 必须与 SKILL.md 第 34 行逐字一致',
   );
+});
+
+test('#252 SC6：BUILD 直派会话统一尾注单一真源覆盖 start（lead/direct）、main-red、dispatch 与 build-accept 文档', () => {
+  // 1) 尾注原文列出 4 种前缀并写明其余自己拍板与不发给 BUILD
+  for (const must of [
+    '[批准执行] 交接验收',
+    '[批准执行] 需要用户点名',
+    '[批准执行] 改总 issue 范围',
+    '[批准执行] 事故或卡住',
+    '其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD',
+  ]) {
+    assert.ok(BUILD_DISPATCH_FOOTER.includes(must), `统一尾注应含「${must}」`);
+  }
+
+  // 2) start.mjs 总 issue lead 与 direct 两种开工消息都带尾注，且都能过 parseBuildStart
+  const leadMock = mockGhFor('PraiseZhu/project-skills', 501, { title: '[总] 统一尾注测试', subIssues: makeSubIssues(2) });
+  const leadReq = startRequest({
+    root: 'PraiseZhu/project-skills#501',
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    gh: leadMock.gh,
+    now: NOW,
+  });
+  assert.ok(leadReq.message.includes(BUILD_DISPATCH_FOOTER), 'start.mjs lead 模式消息必须含统一尾注');
+  assert.equal(parseBuildStart(leadReq.message, LEAD).repair, null);
+
+  const directMock = mockGhFor('PraiseZhu/project-skills', 502, { title: '独立尾注测试', subIssues: [] });
+  const directReq = startRequest({
+    root: 'PraiseZhu/project-skills#502',
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    execKind: '逻辑',
+    gh: directMock.gh,
+    now: NOW,
+  });
+  assert.equal(parseCharterFromMessage(directReq.message).mode, 'direct');
+  assert.ok(directReq.message.includes(BUILD_DISPATCH_FOOTER), 'start.mjs direct 模式消息必须含统一尾注');
+  assert.equal(parseBuildStart(directReq.message, LEAD).repair, null);
+
+  // 3) main-red.mjs 修复派单模板与 draft --kind dispatch 都带尾注
+  const fixPrompt = buildFixDispatchPrompt({ runId: 49100000101, reason: '主干类型检查失败' });
+  assert.ok(fixPrompt.includes(BUILD_DISPATCH_FOOTER), 'main-red.mjs buildFixDispatchPrompt 必须含统一尾注');
+  const dir = mkdtempSync(join(tmpdir(), 'main-red-dispatch-252-'));
+  try {
+    const draftDispatch = buildDraft({ runId: 49100000101, kind: 'dispatch', reason: '主干单测失败', stateDir: dir });
+    assert.ok(draftDispatch.includes(BUILD_DISPATCH_FOOTER), 'main-red.mjs draft --kind dispatch 必须含统一尾注');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 4) dispatch.mjs 出稿类派单要求带尾注
+  const uiMsg = formatNeedsUiMockupMessage('xindong/cindy-mivo-plugin#301', 'xindong/cindy-mivo-plugin#301: 缺界面稿');
+  assert.ok(uiMsg.includes(BUILD_DISPATCH_FOOTER), 'dispatch.mjs formatNeedsUiMockupMessage 必须含统一尾注');
+
+  // 5) 单一真源校验：build-accept/scripts 里的消费脚本不得硬编码重复尾注正文
+  for (const rel of ['../scripts/start.mjs', '../scripts/dispatch.mjs', '../scripts/main-red.mjs']) {
+    const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.equal(src.includes('其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD'), false, `${rel} 不得硬编码重复尾注`);
+    assert.ok(src.includes('build-dispatch-footer.mjs'), `${rel} 必须从唯一真源导入尾注`);
+  }
+
+  // 6) build-accept SKILL.md 与 README.md 列出统一尾注原文，并写明 BUILD 手写派单照抄
+  const skill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
+  assert.ok(skill.includes(`> ${BUILD_DISPATCH_FOOTER}`), 'build-accept SKILL.md 必须逐字给出统一尾注原文');
+  for (const must of ['合并、出稿、代测、试跑', '逐字照抄', 'main-red.mjs draft <运行号> --kind dispatch']) {
+    assert.ok(skill.includes(must), `build-accept SKILL.md 应写「${must}」`);
+  }
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  assert.ok(readme.includes(BUILD_DISPATCH_FOOTER), 'build-accept README.md 必须同步列出统一尾注原文');
 });

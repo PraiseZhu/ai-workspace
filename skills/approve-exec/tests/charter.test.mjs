@@ -75,6 +75,11 @@ test('#94 SC4 修复要求解析全部 SC，新 lead 接续时替换原地址并
   const next = parseBuildStart(restart, nextLead);
   assert.deepEqual(next.repair, { root: ROOT, round: 2, sc: SC_FAILURES });
   assert.equal(next.charter.lead_session, nextLead);
+  // #252：startRequest 输出自带统一尾注，末尾直接追加修复要求时 parseBuildStart 仍可正确剥离尾注并解析修复要求
+  const restartWithFooter = `${START}\n\n${REPAIR}`;
+  const parsedWithFooter = parseBuildStart(restartWithFooter, nextLead);
+  assert.deepEqual(parsedWithFooter.repair, { root: ROOT, round: 2, sc: SC_FAILURES });
+  assert.equal(parsedWithFooter.charter.lead_session, nextLead);
   assert.throws(() => parseBuildStart(restart.replace(`修复要求 ${ROOT}`, '修复要求 acme/app#8'), nextLead), /不是同一个总 issue/);
   assert.throws(() => parseRepairRequest(REPAIR.replace('第 2 次', '第 0 次')), /第 1 行/);
   assert.throws(() => parseRepairRequest(REPAIR.replace('；证据：node test → exit 1', '')), /第 2 行/);

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveRequestedPermissions } from '../../approve-exec/scripts/lib/app-token.mjs';
+import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { classifyFlaky, FLAKY_SIGNATURES } from '../scripts/lib/main-red-signatures.mjs';
 import {
   buildDraft,
@@ -959,5 +960,29 @@ test('预审回归(P1/P2)：并发 rerun 仅发一次 POST、损坏状态文件 
   } finally {
     await draftGh.close();
     rmSync(draftStateDir, { recursive: true, force: true });
+  }
+});
+
+test('#252 SC6：main-red.mjs draft --kind dispatch 输出修复派单模板并带 BUILD 统一尾注，且仍拒绝敏感信息', async () => {
+  const stateDir = makeTempStateDir();
+  try {
+    const cli = await runCliAsync(
+      ['draft', '49100000101', '--kind', 'dispatch', '--reason', '主干构建类型错误', '--state-dir', stateDir],
+      process.env,
+    );
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.ok(cli.stdout.includes('49100000101'), cli.stdout);
+    assert.ok(cli.stdout.includes('从当前 main 开干净工作树'), cli.stdout);
+    assert.ok(cli.stdout.includes('PR 正文必写三段：根因'), cli.stdout);
+    assert.ok(cli.stdout.includes(BUILD_DISPATCH_FOOTER), cli.stdout);
+
+    const bad = await runCliAsync(
+      ['draft', '49100000101', '--kind', 'dispatch', '--reason', '会话 00000000-0000-4000-8000-000000000001', '--state-dir', stateDir],
+      process.env,
+    );
+    assert.notEqual(bad.status, 0);
+    assert.ok(bad.stderr.includes('会话 ID'), bad.stderr);
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
   }
 });

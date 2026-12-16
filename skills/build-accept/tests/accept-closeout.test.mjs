@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { renderAcceptanceHandoff } from '../../approve-exec/scripts/render-acceptance-handoff.mjs';
-import { apply, CLOSEOUT_STEPS, inspect } from '../scripts/accept.mjs';
+import { apply, CLOSEOUT_STEPS, inspect, RESUBMIT_INSTRUCTION } from '../scripts/accept.mjs';
 
 const root = 'xindong/example#10';
 const rootPath = 'repos/xindong/example/issues/10';
@@ -371,4 +371,49 @@ test('#238 SC2 apply 端到端：新 Mivo 仓子 PR 认审查机放行 + e2e，�
   const errEventsOut = apply(errEventsCase.gh, mivoRoot, errEventsCase.input, errEventsCase.writer);
   assert.equal(errEventsOut.result, '不通过');
   assert.match(errEventsCase.comments.at(-1).body, /读不到 PR #22 的事件列表/);
+});
+
+test('#252 SC5：accept.mjs 退回输出（退出码 2 缺收尾项、退出码 3 旧格式）与 build-accept SKILL.md 第 2、4 步均含退回重交说明', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'accept-resubmit-252-'));
+  try {
+    const f = github();
+    const fixture = Object.fromEntries(Object.entries(f.responses).map(([path, value]) => [`api ${path}`, value]));
+    const fixturePath = join(dir, 'gh.json');
+    writeFileSync(fixturePath, JSON.stringify(fixture));
+    const script = fileURLToPath(new URL('../scripts/accept.mjs', import.meta.url));
+    const run = (input) => {
+      const inputPath = join(dir, 'result.json');
+      writeFileSync(inputPath, JSON.stringify(input));
+      return spawnSync(process.execPath, [script, root, '--apply', inputPath, '--gh-fixture', fixturePath], { encoding: 'utf8' });
+    };
+
+    const base = resultFor(f);
+    // 退出码 2：缺收尾项
+    const missingCloseout = fullCloseout();
+    delete missingCloseout.prs[prRef].worktree_cleaned;
+    const exit2 = run({ ...base, closeout: missingCloseout });
+    assert.equal(exit2.status, 2, exit2.stdout);
+    assert.ok(exit2.stderr.includes(RESUBMIT_INSTRUCTION), `退出码 2 stderr 应含重交说明：${exit2.stderr}`);
+
+    // 退出码 3：旧格式缺 closeout_schema
+    const { closeout_schema: _s, closeout: _c, ...legacy } = base;
+    const exit3 = run(legacy);
+    assert.equal(exit3.status, 3, exit3.stderr);
+    const parsed3 = JSON.parse(exit3.stdout);
+    assert.equal(parsed3.migration_required, true);
+    assert.ok(parsed3.message.includes(RESUBMIT_INSTRUCTION), `退出码 3 message 应含重交说明：${parsed3.message}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // build-accept SKILL.md 验收总 issue 第 2、4 步都写明退回时把重交说明原样带给 lead
+  const skill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
+  const acceptStart = skill.indexOf('## 验收总 issue');
+  const scanStart = skill.indexOf('## 扫描存量', acceptStart);
+  assert.ok(acceptStart >= 0 && scanStart > acceptStart, 'build-accept SKILL.md 缺少「验收总 issue」段');
+  const acceptSection = skill.slice(acceptStart, scanStart);
+  const step2 = acceptSection.split('\n').find((line) => line.startsWith('2. **回查本 run 自动化残留'));
+  const step4 = acceptSection.split('\n').find((line) => line.startsWith('4. **收尾清单与子 PR 事后核查'));
+  assert.ok(step2 && step2.includes(RESUBMIT_INSTRUCTION), 'build-accept SKILL.md 验收第 2 步必须含退回重交说明');
+  assert.ok(step4 && step4.includes(RESUBMIT_INSTRUCTION), 'build-accept SKILL.md 验收第 4 步必须含退回重交说明');
 });

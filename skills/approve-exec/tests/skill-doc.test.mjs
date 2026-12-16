@@ -6,6 +6,7 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readRepoCard } from '../scripts/lib/repo-card.mjs';
+import { RESUBMIT_INSTRUCTION } from '../scripts/lib/closeout.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -944,5 +945,30 @@ test('project-skills#248：SC 按原文做不到时不交简化版；direct 自�
   assert.ok(pending, 'SKILL.md 缺「待验收」那条');
   for (const must of ['对得上 SC 原文', '同一输入、同一对象、同一判据', '简化版', '判要改', '状态列填「未通过」', '证据栏写「未达成」']) {
     assert.ok(pending.includes(must), `SKILL.md「待验收」应写「${must}」`);
+  }
+});
+
+test('project-skills#252 SC4：SKILL.md 第 5 步与 owner-protocol.md direct 模式均写明交接前只读自检与退回后重交规范', () => {
+  const flow = section('## ⓪ issue 入口');
+  const handoffStart = flow.indexOf('**交接给 BUILD。**');
+  const markScStart = flow.indexOf('**勾选子 issue 验收项。**', handoffStart);
+  assert.ok(handoffStart >= 0 && markScStart > handoffStart, 'SKILL.md 第 5 步缺少「交接给 BUILD」段');
+  const handoffSection = flow.slice(handoffStart, markScStart);
+  assert.ok(
+    handoffSection.includes(RESUBMIT_INSTRUCTION),
+    `SKILL.md 第 5 步「交接给 BUILD」必须写明退回重交说明：${RESUBMIT_INSTRUCTION}`,
+  );
+  for (const must of ['只读自检', 'result.closeout', 'result.automation_cleanup', '--resubmit', '--supplement-url', '补证评论', '已更新的交接评论']) {
+    assert.ok(handoffSection.includes(must), `SKILL.md 第 5 步「交接给 BUILD」应写「${must}」`);
+  }
+
+  const protocol = readFileSync(join(root, 'references/owner-protocol.md'), 'utf8');
+  const direct = protocol.slice(protocol.indexOf('## direct 模式'), protocol.indexOf('## 红线'));
+  assert.ok(
+    direct.includes(RESUBMIT_INSTRUCTION),
+    `owner-protocol.md「direct 模式」必须写明退回重交说明：${RESUBMIT_INSTRUCTION}`,
+  );
+  for (const must of ['只读自检', 'result.closeout', 'result.automation_cleanup', '--resubmit', '--supplement-url', '补证评论', '已更新的交接评论']) {
+    assert.ok(direct.includes(must), `owner-protocol.md「direct 模式」应写「${must}」`);
   }
 });

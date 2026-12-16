@@ -7,7 +7,13 @@ import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { DEFAULT_OWNER, getInstallationToken } from '../../approve-exec/scripts/lib/app-token.mjs';
 import { ghRunner, readComments, readIssue, readIssueComments, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
 import { findUiConfirmComment, LAYER_LEVEL, MANUAL_LAYERS, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections, toScList } from '../../approve-exec/scripts/lib/issue.mjs';
-import { checkPassRecord, isNewMivoRepo, readNewMivoReviewMachine } from '../../approve-exec/scripts/lib/pass-record.mjs';
+import {
+  CLOSEOUT_STEPS,
+  RESUBMIT_INSTRUCTION,
+  auditMergedPrEntries,
+  buildRunWhitelist,
+  closeoutProblems,
+} from '../../approve-exec/scripts/lib/closeout.mjs';
 import {
   BUILD_PREMERGE_EXCLUDED_REPOS,
   hasValidMergeOrder,
@@ -613,17 +619,12 @@ function leadCleanupOf(lead) {
   };
 }
 
-/** 收尾清单的五步，顺序即 lead 的收尾顺序。 */
-export const CLOSEOUT_STEPS = Object.freeze({
-  deploy: '部署',
-  first_run: '首轮证据',
-  schedules_deleted: '删定时任务',
-  worktree_cleaned: '清工作树',
-  archived: '归档',
-});
+/** 收尾清单的五步，顺序即 lead 的收尾顺序（与 approve-exec/scripts/lib/closeout.mjs 共用）。 */
+export { CLOSEOUT_STEPS, RESUBMIT_INSTRUCTION, closeoutProblems };
 export const CLOSEOUT_MIGRATION = '旧格式结果：缺 closeout_schema: 1。请 lead 按 render-acceptance-handoff.mjs 的「收尾清单」补齐 closeout'
   + '（每个已合并子 PR 的部署、首轮证据、删定时任务、清工作树、归档，各带 target、source、checked_at，另填 residual_schedules），'
-  + '再带 closeout_schema: 1 和 closeout 重跑 --apply；本次未关闭，也不计一次不通过';
+  + '再带 closeout_schema: 1 和 closeout 重跑 --apply；本次未关闭，也不计一次不通过。'
+  + `退回重交说明：${RESUBMIT_INSTRUCTION}`;
 const CLOSEOUT_MARK_RE = /<!-- approve-exec:closeout v1 (\{.*?\}) -->/s;
 const AUDIT_ID = '子 PR 核查';
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== '';
@@ -638,113 +639,17 @@ function mergedTaskPrs(report) {
 
 /** 本 run 的白名单：章程 lead 会话、各子 issue 派发过的会话，以及本 run 的已合并子 PR。 */
 function runWhitelist(report, merged, eventsFor) {
-  const sessions = new Set();
-  const charter = selectCharter(report.comments, TRUSTED_AUTHORS);
-  if (charter?.lead_session) {
-    // 章程存 <deviceId>::<会话 id>，派发事件和定时任务里常是裸会话 id，两种都认。
-    sessions.add(charter.lead_session);
-    sessions.add(charter.lead_session.split('::').at(-1));
-  }
-  for (const item of new Set(merged.map(({ item: ref }) => ref))) {
-    for (const event of eventsFor(item)) if (event.type === 'dispatch' && event.session) sessions.add(event.session);
-  }
-  return { sessions, prs: new Set(merged.map(({ ref: prRef }) => prRef.toLowerCase())) };
-}
-
-function stepProblems(prRef, key, step) {
-  const name = CLOSEOUT_STEPS[key];
-  if (!step || typeof step !== 'object' || Array.isArray(step)) return [`${prRef} 缺「${name}」（closeout.prs["${prRef}"].${key}）`];
-  const problems = [];
-  if (step.status !== undefined && !['done', 'not_needed'].includes(step.status)) {
-    problems.push(`${prRef} 的「${name}」status 只能是 done 或 not_needed`);
-  }
-  if (!nonEmpty(step.target)) problems.push(`${prRef} 的「${name}」缺目标对象 target`);
-  if (!nonEmpty(step.source)) problems.push(`${prRef} 的「${name}」缺来源 source`);
-  if (!nonEmpty(step.checked_at) || Number.isNaN(Date.parse(step.checked_at))) {
-    problems.push(`${prRef} 的「${name}」缺查询时间 checked_at（ISO 时间）`);
-  }
-  return problems;
-}
-
-/** schema 1 收尾清单：缺字段、缺来源、残留定时任务或删了白名单外的定时任务，都列出来。 */
-export function closeoutProblems(closeout, merged, whitelist) {
-  if (!closeout || typeof closeout !== 'object' || Array.isArray(closeout)) return ['缺 closeout（收尾清单）'];
-  const problems = [];
-  if (!Number.isSafeInteger(closeout.residual_schedules) || closeout.residual_schedules < 0) {
-    problems.push('缺 residual_schedules（本 run 残留定时任务数，非负整数）');
-  } else if (closeout.residual_schedules > 0) {
-    problems.push(`还有 ${closeout.residual_schedules} 个本 run 定时任务没删（residual_schedules > 0）`);
-  }
-  const prs = closeout.prs && typeof closeout.prs === 'object' && !Array.isArray(closeout.prs) ? closeout.prs : null;
-  if (!prs) problems.push('缺 closeout.prs（按 owner/repo#PR号 填每个已合并子 PR 的五步）');
-  const byRef = new Map(Object.entries(prs ?? {}).map(([key, value]) => [key.toLowerCase(), value]));
-  for (const { ref: prRef } of merged) {
-    const entry = byRef.get(prRef.toLowerCase());
-    if (!entry || typeof entry !== 'object') {
-      problems.push(`${prRef} 缺收尾记录（${Object.values(CLOSEOUT_STEPS).join('、')}）`);
-      continue;
-    }
-    for (const [key, step] of Object.entries(CLOSEOUT_STEPS).map(([k]) => [k, entry[k]])) {
-      problems.push(...stepProblems(prRef, key, step));
-    }
-    const deleted = entry.schedules_deleted;
-    if (deleted && typeof deleted === 'object' && deleted.status !== 'not_needed') {
-      if (!Array.isArray(deleted.items) || deleted.items.length === 0) {
-        problems.push(`${prRef} 的「删定时任务」缺 items（[{ "id": 任务 id, "owner": 会话 id 或 PR }]），没有要删的就填 status: "not_needed"`);
-      } else {
-        for (const item of deleted.items) {
-          const owner = String(item?.owner ?? '').trim();
-          if (!nonEmpty(item?.id) || !owner) {
-            problems.push(`${prRef} 的「删定时任务」每项要有 id 和 owner`);
-          } else if (!whitelist.sessions.has(owner) && !whitelist.prs.has(owner.toLowerCase())) {
-            problems.push(`${prRef} 的「删定时任务」${item.id} 的 owner ${owner} 不在本 run 的会话和 PR 白名单里`);
-          }
-        }
-      }
-    }
-  }
-  return problems;
+  return buildRunWhitelist({
+    charter: selectCharter(report.comments, TRUSTED_AUTHORS),
+    merged,
+    eventsFor,
+  });
 }
 
 /** 已合并子 PR 事后核查：合并 head 等于 lead 最新判定（direct 为 prereview）的 head，且该 head 有审查与 e2e 通过的记录。 */
 export function auditMergedPrs(report, merged, eventsFor, gh = null) {
   const direct = selectCharter(report.comments, TRUSTED_AUTHORS)?.mode === 'direct';
-  const kind = direct ? 'prereview' : 'verdict_pass';
-  const problems = [];
-  for (const { item, ref: prRef, head } of merged) {
-    const { repo, number } = parseIssueRef(prRef);
-    const events = eventsFor(item);
-    const verdict = events.filter((event) => event.type === kind && event.pr === number).at(-1) ?? null;
-    if (!verdict) {
-      problems.push({ pr: prRef, problem: `${item} 没有 ${kind} 记录`, evidence: `合并 head ${head ?? '未知'}` });
-      continue;
-    }
-    if (verdict.pr !== number || !head || verdict.head !== head) {
-      problems.push({
-        pr: prRef,
-        problem: `合并 head ${head ?? '未知'} 不等于 ${item} 最新 ${kind} 的 PR #${verdict.pr} head ${verdict.head}`,
-        evidence: verdict.url ?? `${item} 的 ${kind} 事件`,
-      });
-      continue;
-    }
-    const newMivo = isNewMivoRepo(repo);
-    const reviewMachine = newMivo
-      ? readNewMivoReviewMachine(gh, { repo, pr: number, head, atMerge: true })
-      : null;
-    const pass = checkPassRecord(events, { pr: number, head, repo, reviewMachine });
-    if (!pass.ok) {
-      problems.push({
-        pr: prRef,
-        problem: newMivo
-          ? `合并 head ${head} 上审查与 e2e 核查不通过`
-          : `合并 head ${head} 上没有审查与 e2e 通过的记录`,
-        evidence: newMivo
-          ? pass.detail
-          : `${item} 在该 head 上的事件备注都没写「审查：通过」和「e2e：通过」`,
-      });
-    }
-  }
-  return problems;
+  return auditMergedPrEntries({ merged, direct, eventsFor, gh });
 }
 
 function auditOverrides(input, audit) {
@@ -816,7 +721,7 @@ export function apply(gh, ref, input, writer = appWriter) {
   const merged = mergedTaskPrs(report);
   const eventsFor = childEventsReader(gh, report);
   const missing = closeoutProblems(input.closeout, merged, runWhitelist(report, merged, eventsFor));
-  if (missing.length) throw new Error(`收尾清单不全，不关闭：\n- ${missing.join('\n- ')}`);
+  if (missing.length) throw new Error(`收尾清单不全，不关闭：\n- ${missing.join('\n- ')}\n退回重交说明：${RESUBMIT_INSTRUCTION}`);
   const auditProblems = auditMergedPrs(report, merged, eventsFor, gh);
   const overrides = auditOverrides(input, auditProblems);
   const audit = auditProblems.map(({ pr, problem, evidence }) => {

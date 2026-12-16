@@ -1,18 +1,24 @@
 #!/usr/bin/env node
 // 全部子 PR 合入后，lead 贴交接评论，BUILD 按总 issue 逐条验收。
-// CLI: node scripts/render-acceptance-handoff.mjs post --root <总 issue> --round <n> --json <交接证据文件>
+// CLI: node scripts/render-acceptance-handoff.mjs post --root <总 issue> --round <n> --json <交接证据文件> [--resubmit] [--supplement-url <补证评论链接>]
 import { readFileSync } from 'node:fs';
 import { selectCharter } from './charter.mjs';
+import {
+  CLOSEOUT_STEPS,
+  auditMergedPrEntries,
+  buildRunWhitelist,
+  closeoutProblems,
+  normalizeAutomationCleanup,
+} from './lib/closeout.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readComments, readIssue } from './lib/github.mjs';
 import { parseIssueRef, sectionText, splitSections } from './lib/issue.mjs';
+import { selectChildEvents } from './lib/reconcile-rules.mjs';
+
+export { CLOSEOUT_STEPS };
 
 /** 八个二级标题，顺序固定。 */
 export const HANDOFF_SECTIONS = Object.freeze(['结论', '子 PR', '整体验收项', '请重点查', 'lead 没验到的', '上线后验证', '范围核对', '收尾清单']);
-/** 收尾清单五步：键名与 build-accept/scripts/accept.mjs 的 CLOSEOUT_STEPS 一致。 */
-export const CLOSEOUT_STEPS = Object.freeze({
-  deploy: '部署', first_run: '首轮证据', schedules_deleted: '删定时任务', worktree_cleaned: '清工作树', archived: '归档',
-});
 /** lead 对总 issue 每条 SC 的结论。「未通过」不交接：先补子 issue。 */
 export const SC_RESULTS = Object.freeze(['通过', '未通过', '人工手测']);
 /**
@@ -79,10 +85,12 @@ const stepCell = (step) => {
 };
 
 /** 收尾清单：lead 填 result.closeout，表格给人看，标记给 accept.mjs 读；没填时只留待填说明、不带标记。 */
-function closeoutLines(closeout) {
+function closeoutLines(closeout, automationCleanup = null) {
+  const cleanup = normalizeAutomationCleanup(automationCleanup);
   if (!closeout || typeof closeout !== 'object') {
     return [
       '- lead 待填：每个已合并子 PR 的部署、首轮证据、删定时任务、清工作树、归档，各带目标对象、来源和查询时间（`closeout_schema: 1`）。',
+      ...(cleanup ? ['', `自动化删除清单：${cleanup}`] : []),
     ];
   }
   const rows = Object.entries(closeout.prs ?? {}).map(([pr, entry]) => (
@@ -94,6 +102,7 @@ function closeoutLines(closeout) {
     ...rows,
     '',
     `本 run 残留定时任务：${closeout.residual_schedules} 个`,
+    ...(cleanup ? ['', `自动化删除清单：${cleanup}`] : []),
     '',
     `<!-- approve-exec:closeout v1 ${JSON.stringify({ closeout_schema: 1, closeout }).replace(/-->/g, '--\\u003e')} -->`,
   ];
@@ -167,44 +176,173 @@ export function renderAcceptanceHandoff({ ledger, check, result, scs, n, now }) 
     '',
     '## 收尾清单',
     '',
-    ...closeoutLines(result.closeout),
+    ...closeoutLines(result.closeout, result.automation_cleanup),
     '',
   ].join('\n');
 }
 
-/** 先贴评论，再返回可原样发送的 BUILD 消息。同一轮重试复用已发的交接。 */
-export function postHandoff({ gh, rootRef, round, check, result, now = nowIso() }) {
+const SHA_RE = /^[0-9a-f]{40}$/;
+
+function readGithubOrThrow(label, fn) {
+  try {
+    return fn();
+  } catch (error) {
+    throw new Error(`读不到${label}：${error?.message ?? error}`);
+  }
+}
+
+function validateSupplementUrl(supplementUrl, root, comments, authors) {
+  const url = String(supplementUrl ?? '').trim();
+  const escapedRepo = root.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`^https://github\\.com/${escapedRepo}/issues/${root.number}#issuecomment-(\\d+)$`, 'i').exec(url);
+  if (!match) {
+    throw new Error(`--supplement-url 必须指向 ${root.ref} 的评论链接（https://github.com/${root.repo}/issues/${root.number}#issuecomment-<id>），当前：${url}`);
+  }
+  const commentId = Number(match[1]);
+  const found = (Array.isArray(comments) ? comments : []).find(
+    (c) => c?.id === commentId && authorAllowed(c.user, authors),
+  );
+  if (!found) {
+    throw new Error(`在 ${root.ref} 上找不到对应的补证评论 #issuecomment-${commentId}（或作者不在受信任列表）`);
+  }
+  return found.html_url || url;
+}
+
+/**
+ * 交接前只读自检（绝不写 GitHub、不改任何状态）：
+ * 核对总 issue SC、子 PR 合并状态与审测记录、收尾清单、自动化删除清单及无本机路径。
+ * 任一 GitHub 读取失败或任一缺项都返回错误，绝不放行。
+ */
+export function preflightHandoff({ gh, root, comments, authors, charter, check, result }) {
+  const issue = readGithubOrThrow(`总 issue ${root.ref}`, () => readIssue(gh, root.repo, root.number));
+  if (!issue || typeof issue !== 'object' || typeof issue.body !== 'string') {
+    throw new Error(`读不到总 issue ${root.ref} 正文`);
+  }
+  const sections = splitSections(issue.body);
+  const scs = rootScs(sectionText(sections, '整体验收') ?? sectionText(sections, '验收标准'));
+  if (!scs.length) throw new Error(`${root.ref} 没有带编号的整体验收项`);
+
+  const problems = [...validateResult({ result, scs })];
+
+  if (!Array.isArray(check?.rows) || !check.rows.length) {
+    throw new Error('证据文件缺 check.rows（子 PR 核对结果）');
+  }
+  if (check.rows.some((row) => row?.state !== 'closed' && row?.merged !== true)) {
+    throw new Error('还有子 PR 未合入');
+  }
+
+  // 只读核实每个已合并子 PR 的 GitHub 真值与对应子 issue 事件。
+  const merged = [];
+  const eventsCache = new Map();
+  const eventsFor = (itemRef) => {
+    const key = itemRef.toLowerCase();
+    if (!eventsCache.has(key)) {
+      const parsed = parseIssueRef(itemRef);
+      const itemComments = key === root.ref.toLowerCase()
+        ? comments
+        : readGithubOrThrow(`子 issue ${parsed.ref} 评论`, () => readComments(gh, `repos/${parsed.repo}/issues/${parsed.number}/comments`));
+      eventsCache.set(key, selectChildEvents(itemComments, parsed.ref, authors));
+    }
+    return eventsCache.get(key);
+  };
+
+  for (const row of check.rows) {
+    if (row?.state === 'closed' && row?.pr == null) continue;
+    const item = parseIssueRef(row?.ref);
+    const prNumber = Number(row?.pr);
+    if (!Number.isSafeInteger(prNumber) || prNumber < 1) {
+      problems.push(`${item.ref} 缺有效的 PR 编号`);
+      continue;
+    }
+    const prRepo = typeof row?.pr_repo === 'string' && row.pr_repo.trim() ? row.pr_repo.trim() : item.repo;
+    const prRef = `${prRepo}#${prNumber}`;
+    const pull = readGithubOrThrow(`PR ${prRef}`, () => gh(['api', `repos/${prRepo}/pulls/${prNumber}`]));
+    if (!pull || typeof pull !== 'object' || Array.isArray(pull)) {
+      throw new Error(`读不到 PR ${prRef} 详情`);
+    }
+    if (!pull.merged_at) {
+      problems.push(`PR ${prRef} 在 GitHub 上尚未合并`);
+      continue;
+    }
+    const head = typeof pull.head?.sha === 'string' && SHA_RE.test(pull.head.sha) ? pull.head.sha : null;
+    if (!head) {
+      throw new Error(`读不到 PR ${prRef} 的合并 head`);
+    }
+    merged.push({ item: item.ref, ref: prRef, head, pull });
+    // 立即预读子 issue 评论，确保任何 GitHub 读失败在此 fail-closed 暴露读不到的对象。
+    eventsFor(item.ref);
+  }
+
+  const direct = charter?.mode === 'direct';
+  const auditIssues = auditMergedPrEntries({ merged, direct, eventsFor, gh });
+  for (const entry of auditIssues) {
+    problems.push(`子 PR 审测记录缺失：${entry.pr}：${entry.problem}（${entry.evidence}）`);
+  }
+
+  const whitelist = buildRunWhitelist({ charter, merged, eventsFor });
+  problems.push(...closeoutProblems(result?.closeout, merged, whitelist));
+
+  const cleanupText = normalizeAutomationCleanup(result?.automation_cleanup);
+  if (!cleanupText) {
+    problems.push('缺自动化删除清单（result.automation_cleanup）：请逐条写明已删定时任务的 id + 名称 + 设备，或显式写「已核查 M3 MAX / M4 PRO，本 run 无残留自动化（0 条）」');
+  } else if (LOCAL_PATH_RE.test(cleanupText)) {
+    problems.push('自动化删除清单含本机绝对路径');
+  }
+
+  const latestRunReport = (Array.isArray(comments) ? comments : [])
+    .filter((c) => authorAllowed(c.user, authors) && /^批准执行运行报告[：:]/.test(String(c.body ?? '').trim()))
+    .at(-1);
+  if (latestRunReport && !String(latestRunReport.body ?? '').includes('自动化删除清单')) {
+    problems.push('运行报告缺自动化删除清单：请在总 issue 运行报告补上自动化删除清单后再交接');
+  }
+
+  return { scs, merged, cleanupText, problems };
+}
+
+/** 先做只读自检，全齐后贴（或重交更新）评论，再返回可原样发送的 BUILD 消息。同一轮重试复用已发的交接。 */
+export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(), resubmit = false, supplementUrl = null }) {
   const root = parseIssueRef(rootRef);
   if (!Number.isSafeInteger(round) || round < 1) throw new Error('--round 要填正整数');
   const path = `repos/${root.repo}/issues/${root.number}/comments`;
-  const comments = readComments(gh, path);
+  const comments = readGithubOrThrow(`总 issue ${root.ref} 评论`, () => readComments(gh, path));
   const authors = ghAuthors(gh);
   const charter = selectCharter(comments, authors);
   if (!charter?.acceptor_session) return { ok: true, root: root.ref };
 
+  const preflight = preflightHandoff({ gh, root, comments, authors, charter, check, result });
+  if (preflight.problems.length) {
+    throw new Error(`交接前只读自检不通过，未发交接评论：\n- ${preflight.problems.join('\n- ')}`);
+  }
+
+  const verifiedSupplementUrl = supplementUrl !== null && supplementUrl !== undefined
+    ? validateSupplementUrl(supplementUrl, root, comments, authors)
+    : null;
+
   const firstLine = handoffFirstLine(round);
-  const existing = comments.find((c) => authorAllowed(c.user, authors) && c.body?.split(/\r?\n/, 1)[0] === firstLine);
+  const existing = comments
+    .filter((c) => authorAllowed(c.user, authors) && c.body?.split(/\r?\n/, 1)[0] === firstLine)
+    .at(-1);
+  const body = renderAcceptanceHandoff({ ledger: { root, run_id: '—' }, check, result, scs: preflight.scs, n: round, now });
+  if (LOCAL_PATH_RE.test(body)) throw new Error('交接正文含本机绝对路径');
+
   let commentUrl = existing?.html_url;
   if (!existing) {
-    const issue = readIssue(gh, root.repo, root.number);
-    const sections = splitSections(issue.body);
-    const scs = rootScs(sectionText(sections, '整体验收') ?? sectionText(sections, '验收标准'));
-    if (!scs.length) throw new Error(`${root.ref} 没有带编号的整体验收项`);
-    const problems = validateResult({ result, scs });
-    if (problems.length) throw new Error(problems.join('；'));
-    if (!Array.isArray(check?.rows) || !check.rows.length) throw new Error('证据文件缺 check.rows（子 PR 核对结果）');
-    if (check.rows.some((row) => row?.state !== 'closed' && row?.merged !== true)) throw new Error('还有子 PR 未合入');
-    const body = renderAcceptanceHandoff({ ledger: { root, run_id: '—' }, check, result, scs, n: round, now });
-    if (LOCAL_PATH_RE.test(body)) throw new Error('交接正文含本机绝对路径');
     commentUrl = gh(['api', '-X', 'POST', path, '-f', `body=${body}`])?.html_url;
+  } else if (resubmit) {
+    if (!Number.isSafeInteger(existing.id) || existing.id < 1) {
+      throw new Error(`无法更新 ${root.ref} 第 ${round} 次交接评论：缺少有效的评论 id`);
+    }
+    const updated = gh(['api', '-X', 'PATCH', `repos/${root.repo}/issues/comments/${existing.id}`, '-f', `body=${body}`]);
+    commentUrl = updated?.html_url || existing.html_url;
   }
-  if (!commentUrl) throw new Error(`${root.ref} 第 ${round} 次交接评论缺链接，请核对 GitHub 回执`);
+  const targetUrl = verifiedSupplementUrl || commentUrl;
+  if (!targetUrl) throw new Error(`${root.ref} 第 ${round} 次交接评论缺链接，请核对 GitHub 回执`);
   return {
     ok: true,
     root: root.ref,
-    comment_url: commentUrl,
+    comment_url: targetUrl,
     target_session_id: charter.acceptor_session,
-    message: `${firstLine} ${root.ref}\n${commentUrl}`,
+    message: `${firstLine} ${root.ref}\n${targetUrl}\n自动化删除清单：${preflight.cleanupText}`,
   };
 }
 
@@ -212,11 +350,29 @@ if (isMain(import.meta.url)) {
   try {
     const args = parseArgs(process.argv.slice(2));
     if (args._[0] !== 'post' || typeof args.json !== 'string' || !/^[1-9]\d*$/.test(args.round)) {
-      throw new Error('用法：post --root <总 issue> --round <n> --json <交接证据文件>');
+      throw new Error('用法：post --root <总 issue> --round <n> --json <交接证据文件> [--resubmit] [--supplement-url <补证评论链接>]');
+    }
+    if (Object.hasOwn(args, 'resubmit') && args.resubmit !== true) {
+      throw new Error('--resubmit 是开关参数，不接受值');
+    }
+    let supplementUrl = null;
+    if (Object.hasOwn(args, 'supplement-url')) {
+      if (typeof args['supplement-url'] !== 'string' || !args['supplement-url'].trim()) {
+        throw new Error('--supplement-url 需要非空的评论链接');
+      }
+      supplementUrl = args['supplement-url'];
     }
     const { check, result } = JSON.parse(readFileSync(args.json, 'utf8'));
     const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null);
-    console.log(JSON.stringify(postHandoff({ gh, rootRef: args.root, round: Number(args.round), check, result })));
+    console.log(JSON.stringify(postHandoff({
+      gh,
+      rootRef: args.root,
+      round: Number(args.round),
+      check,
+      result,
+      resubmit: args.resubmit === true,
+      supplementUrl,
+    })));
   } catch (error) {
     console.error(`[REJECT] ${error.message}`);
     process.exitCode = 2;

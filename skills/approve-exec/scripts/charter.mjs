@@ -11,6 +11,7 @@
 //   公共：[--now <ISO>] [--gh-fixture <夹具.json>]
 // 输出：stdout 一行 JSON；exit 0 成功 / 2 拒绝（stderr 写原因）。
 import { readFileSync } from 'node:fs';
+import { stripBuildDispatchFooterLines } from './lib/build-dispatch-footer.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
 import { parseIssueRef, parseRepairRequest } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readComments } from './lib/github.mjs';
@@ -92,7 +93,7 @@ export function parseBuildStart(message, leadSession) {
   let charter;
   try { charter = toCharter({ ...raw, lead_session: leadSession, user_words: words }); }
   catch (error) { malformed(2, error.message); }
-  const repairText = tail.join('\n').trim();
+  const repairText = stripBuildDispatchFooterLines(tail).join('\n').trim();
   const repair = repairText ? parseRepairRequest(repairText) : null;
   if (repair && repair.root.toLowerCase() !== ref.toLowerCase()) reject('BUILD 开工消息附带的修复要求与第 1 行不是同一个总 issue');
   return { root: ref, charter, repair };

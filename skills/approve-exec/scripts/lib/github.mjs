@@ -29,11 +29,27 @@ export function fixturePost(fixture, args) {
   return comment;
 }
 
-/** 夹具里的 `gh api -X PATCH repos/<r>/issues/<n> -f body=…`：改写那条 issue 的正文。 */
+/** 夹具里的 `gh api -X PATCH repos/<r>/issues/<n>` 或 `repos/<r>/issues/comments/<id>`：改写正文。 */
 export function fixturePatch(fixture, args) {
-  const key = `api ${args[3]}`;
-  if (!Object.hasOwn(fixture, key)) throw new Error(`gh 夹具缺少: ${key}`);
+  const path = args[3];
   const body = (args.find((a) => a.startsWith('body=')) ?? 'body=').slice(5);
+  const commentMatch = /^(repos\/[^/]+\/[^/]+)\/issues\/comments\/(\d+)$/.exec(String(path ?? ''));
+  if (commentMatch) {
+    const [, repoPrefix, rawId] = commentMatch;
+    const targetId = Number(rawId);
+    for (const [key, list] of Object.entries(fixture)) {
+      if (!key.startsWith(`api ${repoPrefix}/issues/`) || !key.includes('/comments?per_page=100&page=') || !Array.isArray(list)) continue;
+      const idx = list.findIndex((item) => item?.id === targetId);
+      if (idx >= 0) {
+        const updated = { ...list[idx], body };
+        list[idx] = updated;
+        return updated;
+      }
+    }
+    throw new Error(`gh 夹具缺少评论: ${path}`);
+  }
+  const key = `api ${path}`;
+  if (!Object.hasOwn(fixture, key)) throw new Error(`gh 夹具缺少: ${key}`);
   fixture[key] = { ...fixture[key], body };
   return fixture[key];
 }
