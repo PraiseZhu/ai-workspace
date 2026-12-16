@@ -128,7 +128,7 @@ export function selectDispatchRoute(kind = null, config, leadDevice) {
 }
 
 /**
- * brief 选执行电脑（PraiseZhu/project-skills#148）：
+ * brief 选执行电脑（原技能仓 #148）：
  * - 配了 executionDevice 时直接用它，不查机器余量；
  * - 未配时调用 valves.mjs 机器余量函数选 M3 MAX 或 M4 PRO；
  * - 两台都不满足时返回 { wait: true, reason }（不给 device）；
@@ -725,11 +725,19 @@ function hasMergedTaskPr(gh, repo, number, ref) {
 }
 
 /** 批准执行和对账共用依赖读法。每轮可复用已经读过的依赖。 */
-export function mergeDependencyBlockers({ gh, repo, number, body, taskRef, taskBody, cache = new Map() }) {
-  const hard = parseDeps(sectionText(splitSections(stripComments(taskBody)), '依赖'), parseIssueRef(taskRef).repo, taskRef).hard;
+export function mergeDependencyBlockers({ gh, repo, number, body, taskRef, taskBody, cache = new Map(), includeAfter = true }) {
+  const deps = parseDeps(sectionText(splitSections(stripComments(taskBody)), '依赖'), parseIssueRef(taskRef).repo, taskRef);
+  const issueDeps = [];
+  const seenIssue = new Set();
+  for (const dep of includeAfter ? [...deps.hard, ...deps.after] : deps.hard) {
+    const key = dep.toLowerCase();
+    if (seenIssue.has(key)) continue;
+    seenIssue.add(key);
+    issueDeps.push(dep);
+  }
   const order = mergeOrderDeps(body, repo, number);
   const blockers = [];
-  for (const [kind, refs] of [['issue', hard], ['PR', order]]) {
+  for (const [kind, refs] of [['issue', issueDeps], ['PR', order]]) {
     for (const dep of refs) {
       const key = kind + ':' + dep.toLowerCase();
       if (!cache.has(key)) {

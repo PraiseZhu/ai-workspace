@@ -8,7 +8,11 @@
  *   3) ~/.codex (AGENTS.md symlink, codex-skills sync, non-destructive config.toml shared preferences merge)
  *   4) ~/.pi/agent (AGENTS.md symlink, non-destructive settings.json merge)
  *   5) ~/.gemini/config (config.json plugins merge, OS-adapted skills.json)
- *   6) ~/.agents/skills (per-skill symlinks to Claude shared skills, zero broken links)
+ *   6) Skills: <AI-Agent>/Claude/capabilities/source/skills/installed holds one link per skill (this repo's
+ *      skills/, review-pr from the Review-PR clone, skills the machine installed itself); claude-active ->
+ *      installed, ~/.claude/skills -> claude-active, ~/.agents/skills/* per-skill links (zero broken links).
+ *      `--skills-source legacy` (or AI_WORKSPACE_SKILLS_SOURCE=legacy) points claude-active back at the old
+ *      Project Skills checkout.
  *   7) Cindy smart routes `praise-*` in this device's model-groups.json (apply-model-groups.mjs)
  *   8) Shell rm-guard (~/.claude/shell/rm-guard.sh + managed source block in ~/.zshenv or Git Bash startup files)
  *   9) Shell gh-body-guard (~/.claude/shell/gh-body-guard.sh + its own managed source block, same startup files)
@@ -25,6 +29,7 @@ import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   copyFileSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -34,11 +39,12 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
@@ -1204,6 +1210,402 @@ function syncReferenceFiles({ repoRoot, aiAgentDir, dryRun }) {
   return updated;
 }
 
+// ── Skills installation (PraiseZhu/ai-workspace#242) ────────────────────────
+// Skills come from the live checkout of this repo, never from the worktree a script happens to run in: a worktree
+// is removed after its PR and would leave every skill link dangling. review-pr comes from the Review-PR clone.
+export const SKILLS_REPO_REL = ['Claude', 'projects', 'Project ClaudeHome'];
+export const LEGACY_SKILLS_REPO_REL = ['Claude', 'projects', 'Project Skills'];
+export const REVIEW_PR_REPO_REL = ['Claude', 'capabilities', 'source', 'Review-pr'];
+export const REVIEW_PR_SKILL = 'review-pr';
+const SKILLS_DIR_REL = ['Claude', 'capabilities', 'source', 'skills'];
+// Regenerated on demand; copying them only slows the switch down.
+const RUNTIME_STATE_SKIP = new Set(['__pycache__', '.DS_Store']);
+
+function safeRealpath(p) {
+  try {
+    return realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
+function isInsideDir(child, parent) {
+  const rel = relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+function linkPointsTo(linkPath, targetPath) {
+  const st = lstatSync(linkPath, { throwIfNoEntry: false });
+  if (!st?.isSymbolicLink()) return false;
+  if (resolve(dirname(linkPath), readlinkSync(linkPath)) === resolve(targetPath)) return true;
+  const a = safeRealpath(linkPath);
+  return Boolean(a) && a === safeRealpath(targetPath);
+}
+
+/**
+ * Point the directory link `linkPath` at `targetPath` without ever leaving `linkPath` missing or dangling.
+ * On POSIX an existing symlink is replaced with rename(2) from a temp link, so readers never see a gap; if that
+ * fails the temp link is removed. Windows cannot rename a junction over another one, so there (and when `linkPath`
+ * is absent or a real dir) the old entry is moved aside first, as installTaskWorkflowLink does, and moved back when
+ * the new link cannot be made. A failure returns `kept` with `error` and `linkPath` resolves to what it did before;
+ * only when moving the old entry back also fails is the result `error`, naming `backupPath` for a manual restore.
+ * Nothing here throws. A real dir that was replaced stays as `backupPath`. `symlink` and `rename` are injectable.
+ */
+export function retargetDirLink(
+  targetPath,
+  linkPath,
+  { platform = process.platform, dryRun = false, symlink = symlinkSync, rename = renameSync } = {},
+) {
+  if (!existsSync(targetPath)) return { action: 'skipped-missing-target', linkPath, targetPath };
+  if (linkPointsTo(linkPath, targetPath)) return { action: 'unchanged', linkPath, targetPath };
+  if (dryRun) return { action: 'would-link', linkPath, targetPath };
+  const kept = (err) => ({ action: 'kept', linkPath, targetPath, error: `could not link ${linkPath} -> ${targetPath} (${err?.code || err?.message})` });
+  const st = lstatSync(linkPath, { throwIfNoEntry: false });
+  if (platform !== 'win32' && st?.isSymbolicLink()) {
+    const tmp = `${linkPath}.next-${process.pid}-${randomBytes(3).toString('hex')}`;
+    try {
+      symlink(targetPath, tmp);
+      rename(tmp, linkPath);
+    } catch (err) {
+      try { unlinkSync(tmp); } catch { /* never made */ }
+      return kept(err);
+    }
+    return { action: 'linked', linkPath, targetPath, atomic: true };
+  }
+  const realDir = Boolean(st?.isDirectory() && !st.isSymbolicLink());
+  const aside = !st ? null : realDir ? nextNonCollidingBackupPath(linkPath) : `${linkPath}.prev-${process.pid}-${randomBytes(3).toString('hex')}`;
+  try {
+    mkdirSync(dirname(linkPath), { recursive: true });
+    if (aside) rename(linkPath, aside);
+  } catch (err) {
+    // Nothing was moved: the old link is exactly where it was.
+    return kept(err);
+  }
+  try {
+    symlink(targetPath, linkPath, platform === 'win32' ? 'junction' : undefined);
+  } catch (err) {
+    if (aside && !lstatSync(linkPath, { throwIfNoEntry: false })) {
+      try {
+        rename(aside, linkPath);
+      } catch (restoreErr) {
+        return {
+          action: 'error', linkPath, targetPath, backupPath: aside,
+          error: `could not link ${linkPath} -> ${targetPath} (${err?.code || err?.message}) and could not move the old link back `
+            + `(${restoreErr?.code || restoreErr?.message}); ${linkPath} is missing, restore it by hand from ${aside}`,
+        };
+      }
+    }
+    return kept(err);
+  }
+  if (realDir) return { action: 'linked', linkPath, targetPath, backupPath: aside };
+  if (aside) {
+    try {
+      unlinkSync(aside);
+    } catch {
+      return { action: 'linked', linkPath, targetPath, leftover: aside };
+    }
+  }
+  return { action: 'linked', linkPath, targetPath };
+}
+
+function gitLines(repoDir, args) {
+  const r = spawnSync('git', ['-C', repoDir, ...args], {
+    encoding: 'utf8',
+    timeout: 20_000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (r.status !== 0) return null;
+  return r.stdout.split('\0').filter(Boolean);
+}
+
+/** Skill names that have at least one tracked file under `<repoDir>/skills`; null when git cannot tell. */
+function trackedSkillNames(repoDir) {
+  const files = gitLines(repoDir, ['ls-files', '-z', '--', 'skills']);
+  if (!files) return null;
+  return new Set(files.map((p) => p.split('/')[1]).filter(Boolean));
+}
+
+/** Paths (relative to repoDir) that this repo's ignore rules do NOT cover; null when git cannot tell. */
+function notIgnoredPaths(repoDir, rels) {
+  if (rels.length === 0) return [];
+  const r = spawnSync('git', ['-C', repoDir, 'check-ignore', '--no-index', '-z', '--stdin'], {
+    encoding: 'utf8',
+    input: rels.join('\0') + '\0',
+    timeout: 20_000,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  if (r.status !== 0 && r.status !== 1) return null;
+  const ignored = new Set(r.stdout.split('\0').filter(Boolean));
+  return rels.filter((rel) => !ignored.has(rel));
+}
+
+/**
+ * Copy machine-local runtime files (untracked or git-ignored, e.g. pr-merge/partner.json, wewrite/config.yaml) from
+ * the old skills checkout into the same place in the new one. Copies only what is missing, never overwrites, and
+ * leaves the old checkout untouched so a switch back finds everything where it was.
+ * Copies nothing unless every path is covered by the new repo's ignore rules: an unignored copy would leave the live
+ * checkout dirty, and the fleet sync skips dirty checkouts from then on.
+ */
+export function migrateSkillRuntimeState({ legacyRepoDir, newSkillsDir, managedNames, dryRun = false }) {
+  const out = { copied: [], kept: [], skipped: [], error: '' };
+  const entries = gitLines(legacyRepoDir, ['ls-files', '-z', '--others', '--directory', '--', 'skills']);
+  if (!entries) {
+    out.error = 'git ls-files failed in the old skills checkout';
+    return out;
+  }
+  const toCopy = [];
+  for (const raw of entries) {
+    const rel = raw.replace(/\/$/, '');
+    const parts = rel.split('/');
+    // parts[0] === 'skills'; whole untracked skill dirs are local installs, carried over as links instead.
+    if (parts.length < 3 || !managedNames.has(parts[1])) continue;
+    if (parts.some((seg) => RUNTIME_STATE_SKIP.has(seg))) {
+      out.skipped.push(rel);
+      continue;
+    }
+    const dst = join(newSkillsDir, ...parts.slice(1));
+    if (lstatSync(dst, { throwIfNoEntry: false })) {
+      out.kept.push(rel);
+      continue;
+    }
+    // Directory-only ignore rules (`runs/`) need the trailing slash; the path does not exist in the new checkout yet.
+    const isDir = lstatSync(join(legacyRepoDir, ...parts), { throwIfNoEntry: false })?.isDirectory() === true;
+    toCopy.push({ rel, parts, dst, probe: isDir ? `${rel}/` : rel });
+  }
+  const unignored = notIgnoredPaths(dirname(newSkillsDir), toCopy.map((item) => item.probe));
+  if (unignored === null) {
+    out.error = 'git check-ignore failed in the new checkout';
+    return out;
+  }
+  if (unignored.length) {
+    out.error = `not covered by the new repo's ignore rules: ${unignored.join(', ')}`;
+    return out;
+  }
+  // An unreadable file, a socket or a full disk must not crash the whole apply: undo what this call made and report,
+  // so installSkills takes its "kept the current install" path.
+  const made = [];
+  for (const { rel, parts, dst } of toCopy) {
+    if (!dryRun) {
+      try {
+        const firstDir = mkdirSync(dirname(dst), { recursive: true });
+        if (firstDir) made.push(firstDir);
+        made.push(dst);
+        const src = join(legacyRepoDir, ...parts);
+        if (lstatSync(src).isSymbolicLink()) {
+          // Move the link itself, dangling or not (wewrite's links into a notes vault this machine may not have);
+          // cpSync stats a top-level link's target and fails with ENOENT when it is missing.
+          const linkTarget = readlinkSync(src);
+          const type = process.platform === 'win32' ? (existsSync(src) && statSync(src).isDirectory() ? 'junction' : 'file') : undefined;
+          symlinkSync(linkTarget, dst, type);
+        } else {
+          cpSync(src, dst, { recursive: true, verbatimSymlinks: true, errorOnExist: false, force: false });
+        }
+      } catch (err) {
+        for (const p of made.reverse()) {
+          // rmSync with force stats a link's target and quietly skips a dangling link, so links are unlinked directly.
+          if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(p);
+          else rmSync(p, { recursive: true, force: true });
+        }
+        out.copied = [];
+        out.error = `copy failed at ${rel} (${err?.code || err?.message}); partial copies removed`;
+        return out;
+      }
+    }
+    out.copied.push(rel);
+  }
+  return out;
+}
+
+/**
+ * Assemble `capabilities/source/skills/installed` (one link per skill) and point claude-active at it:
+ *   - every skill dir in this repo's skills/
+ *   - review-pr from the Review-PR clone; when that clone is unreadable the machine keeps its current review-pr
+ *   - skills this machine installed by itself (links or untracked dirs in the old skills dir) are carried over
+ * `skillsSource: 'legacy'` points claude-active back at the old Project Skills checkout (rollback).
+ * Nothing is switched unless every link resolves, so the skills dir is never empty or dangling.
+ */
+export function installSkills({
+  aiAgentDir,
+  claudeDir,
+  agentsSkillsDir,
+  platform = process.platform,
+  dryRun = false,
+  skillsSource = 'repo',
+  skillsRepoRoot,
+  reviewPrRepoDir,
+  symlink, // test hooks: how links under installed/ and claude-active are made and moved (see retargetDirLink)
+  rename,
+}) {
+  const links = [];
+  const skillsRoot = join(aiAgentDir, ...SKILLS_DIR_REL);
+  const claudeActiveLink = join(skillsRoot, 'claude-active');
+  const installedDir = join(skillsRoot, 'installed');
+  const claudeSkillsLink = join(claudeDir, 'skills');
+  const legacyRepoDir = join(aiAgentDir, ...LEGACY_SKILLS_REPO_REL);
+  const legacySkillsDir = join(legacyRepoDir, 'skills');
+  const repoRoot = skillsRepoRoot || join(aiAgentDir, ...SKILLS_REPO_REL);
+  const repoSkillsDir = join(repoRoot, 'skills');
+  const reviewPrSrc = join(reviewPrRepoDir || join(aiAgentDir, ...REVIEW_PR_REPO_REL), REVIEW_PR_SKILL);
+  // needsRestore: links that are now missing because moving the old one back failed; each names the backup to restore.
+  const report = { mode: skillsSource, activeTarget: null, reviewPr: null, carried: [], migrated: null, errors: [], needsRestore: [] };
+  const result = { report, links, agentsSkillLinks: 0, codexSkillsSrc: null };
+  const noteRestore = (r, message) => {
+    report.errors.push(message);
+    report.needsRestore.push({ linkPath: r.linkPath, backupPath: r.backupPath, error: message });
+  };
+
+  const linkAgentsSkills = (names) => {
+    if (!dryRun) mkdirSync(agentsSkillsDir, { recursive: true });
+    if (existsSync(agentsSkillsDir)) {
+      for (const entry of readdirSync(agentsSkillsDir)) {
+        const entryPath = join(agentsSkillsDir, entry);
+        const st = lstatSync(entryPath, { throwIfNoEntry: false });
+        if (st?.isSymbolicLink() && !existsSync(entryPath) && !dryRun) unlinkSync(entryPath);
+      }
+    }
+    for (const name of names) {
+      // A real dir already there is a tool's own install (hf-*), which the skills dir links to; never replace it.
+      const st = lstatSync(join(agentsSkillsDir, name), { throwIfNoEntry: false });
+      if (st && !st.isSymbolicLink()) continue;
+      ensureSymlinkOrCopy(join(claudeSkillsLink, name), join(agentsSkillsDir, name), { platform, isDir: true, dryRun });
+      result.agentsSkillLinks += 1;
+    }
+  };
+
+  if (skillsSource === 'legacy') {
+    if (!existsSync(legacySkillsDir)) {
+      report.errors.push('legacy skills dir missing; kept the current install');
+      return result;
+    }
+    const active = retargetDirLink(legacySkillsDir, claudeActiveLink, { platform, dryRun, symlink, rename });
+    links.push(active);
+    if (active.action === 'kept' || active.action === 'error') {
+      if (active.action === 'kept') report.errors.push(`${active.error}; kept the current install`);
+      else noteRestore(active, active.error);
+      return result;
+    }
+    links.push(ensureSymlinkOrCopy(claudeActiveLink, claudeSkillsLink, { platform, isDir: true, dryRun, backupRealDir: true }));
+    report.activeTarget = legacySkillsDir;
+    linkAgentsSkills(
+      readdirSync(legacySkillsDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+        .map((d) => d.name),
+    );
+    result.codexSkillsSrc = join(legacyRepoDir, 'codex-skills');
+    return result;
+  }
+  if (skillsSource !== 'repo') {
+    report.errors.push(`unknown skills source "${skillsSource}"; kept the current install`);
+    return result;
+  }
+  if (!existsSync(repoSkillsDir)) {
+    report.errors.push('skills/ missing in the workbench checkout; kept the current install');
+    return result;
+  }
+
+  const currentActive = safeRealpath(claudeActiveLink);
+  const switching = !currentActive || currentActive !== safeRealpath(installedDir);
+  const repoNames = readdirSync(repoSkillsDir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+    .map((d) => d.name);
+  const desired = new Map(repoNames.map((name) => [name, join(repoSkillsDir, name)]));
+
+  // review-pr: the Review-PR clone, or whatever this machine has now when the clone is unreadable.
+  if (existsSync(join(reviewPrSrc, 'SKILL.md'))) {
+    desired.set(REVIEW_PR_SKILL, reviewPrSrc);
+    report.reviewPr = { action: 'from-review-pr', target: reviewPrSrc };
+  } else {
+    const existing = currentActive ? safeRealpath(join(currentActive, REVIEW_PR_SKILL)) : null;
+    if (existing && existsSync(join(existing, 'SKILL.md'))) {
+      desired.set(REVIEW_PR_SKILL, existing);
+      report.reviewPr = { action: 'kept-existing', target: existing, reason: 'Review-PR clone unreadable' };
+    } else {
+      report.reviewPr = { action: 'missing', reason: 'Review-PR clone unreadable and no existing review-pr' };
+    }
+  }
+
+  // Skills this machine installed by itself in the old skills dir (links, or dirs git does not track).
+  const carriedDirs = [];
+  if (switching && currentActive && existsSync(currentActive)) {
+    const tracked = currentActive === safeRealpath(legacySkillsDir) ? trackedSkillNames(legacyRepoDir) : null;
+    for (const entry of readdirSync(currentActive, { withFileTypes: true })) {
+      if (entry.name.startsWith('.') || desired.has(entry.name)) continue;
+      const entryPath = join(currentActive, entry.name);
+      let target = null;
+      if (entry.isSymbolicLink()) target = safeRealpath(entryPath);
+      else if (entry.isDirectory() && !(tracked && tracked.has(entry.name))) {
+        target = entryPath;
+        carriedDirs.push(entry.name);
+      }
+      if (!target || !existsSync(target)) continue;
+      desired.set(entry.name, target);
+      report.carried.push(entry.name);
+    }
+  }
+
+  // Runtime files the old checkout kept inside tracked skills (partner.json, wewrite data, ...).
+  if (switching && currentActive && currentActive === safeRealpath(legacySkillsDir)) {
+    report.migrated = migrateSkillRuntimeState({
+      legacyRepoDir,
+      newSkillsDir: repoSkillsDir,
+      managedNames: new Set(repoNames),
+      dryRun,
+    });
+    if (report.migrated.error) {
+      report.errors.push(`runtime state not migrated (${report.migrated.error}); kept the current install`);
+      return result;
+    }
+  }
+
+  if (!dryRun) mkdirSync(installedDir, { recursive: true });
+  const managed = new Set(repoNames);
+  if (report.reviewPr.action !== 'missing') managed.add(REVIEW_PR_SKILL);
+  for (const [name, target] of desired) {
+    const linkPath = join(installedDir, name);
+    const st = lstatSync(linkPath, { throwIfNoEntry: false });
+    if (st && !st.isSymbolicLink()) {
+      // A real dir here was written by a tool through ~/.claude/skills; keep it and leave the name to it.
+      report.errors.push(`installed/${name} is a real directory; left in place`);
+      continue;
+    }
+    const linked = retargetDirLink(target, linkPath, { platform, dryRun, symlink, rename });
+    links.push(linked);
+    if (linked.action === 'kept') report.errors.push(`installed/${name} not switched (${linked.error}); kept its current link`);
+    if (linked.action === 'error') noteRestore(linked, `installed/${name}: ${linked.error}`);
+  }
+  // Prune links to repo skills that no longer exist; local installs (other targets) are left alone.
+  if (existsSync(installedDir)) {
+    for (const entry of readdirSync(installedDir)) {
+      const linkPath = join(installedDir, entry);
+      const st = lstatSync(linkPath, { throwIfNoEntry: false });
+      if (!st?.isSymbolicLink() || desired.has(entry) || existsSync(linkPath)) continue;
+      if (isInsideDir(resolve(dirname(linkPath), readlinkSync(linkPath)), repoSkillsDir) && !dryRun) unlinkSync(linkPath);
+    }
+  }
+
+  if (!dryRun) {
+    const broken = [...desired.keys()].filter((name) => !existsSync(join(installedDir, name, 'SKILL.md')) && managed.has(name));
+    if (broken.length) {
+      report.errors.push(`skills not readable after linking: ${broken.join(', ')}; kept the current install`);
+      return result;
+    }
+  }
+  const active = dryRun && !existsSync(installedDir)
+    ? { action: 'would-link', linkPath: claudeActiveLink, targetPath: installedDir }
+    : retargetDirLink(installedDir, claudeActiveLink, { platform, dryRun, symlink, rename });
+  links.push(active);
+  if (active.action === 'kept' || active.action === 'error') {
+    if (active.action === 'kept') report.errors.push(`${active.error}; kept the current install`);
+    else noteRestore(active, active.error);
+    return result;
+  }
+  links.push(ensureSymlinkOrCopy(claudeActiveLink, claudeSkillsLink, { platform, isDir: true, dryRun, backupRealDir: true }));
+  report.activeTarget = installedDir;
+  linkAgentsSkills([...managed, ...carriedDirs]);
+  result.codexSkillsSrc = join(repoRoot, 'codex-skills');
+  return result;
+}
+
 export function applyHarnessLive(opts = {}) {
   const dryRun = Boolean(opts.dryRun);
   const paths = detectPaths(opts);
@@ -1305,51 +1707,26 @@ export function applyHarnessLive(opts = {}) {
   }
   writeAtomic(geminiPointerPath, geminiPointerMd, dryRun);
 
-  // 3. Skills symlinks (Project Skills -> claude-active -> ~/.claude/skills -> ~/.agents/skills/*)
-  const projectSkillsDir = join(aiAgentDir, 'Claude', 'projects', 'Project Skills', 'skills');
-  const claudeActiveLink = join(aiAgentDir, 'Claude', 'capabilities', 'source', 'skills', 'claude-active');
-  const claudeSkillsLink = join(claudeDir, 'skills');
-  if (existsSync(projectSkillsDir)) {
-    summary.links.push(
-      ensureSymlinkOrCopy(projectSkillsDir, claudeActiveLink, { platform, isDir: true, dryRun, backupRealDir: true }),
-    );
-    summary.links.push(
-      ensureSymlinkOrCopy(claudeActiveLink, claudeSkillsLink, { platform, isDir: true, dryRun, backupRealDir: true }),
-    );
+  // 3. Skills: this repo's skills/ + review-pr from the Review-PR clone, assembled per skill in
+  //    capabilities/source/skills/installed -> claude-active -> ~/.claude/skills -> ~/.agents/skills/*
+  const skillsSource = opts.skillsSource || process.env.AI_WORKSPACE_SKILLS_SOURCE || 'repo';
+  const skillsRes = installSkills({
+    aiAgentDir,
+    claudeDir,
+    agentsSkillsDir,
+    platform,
+    dryRun,
+    skillsSource,
+    skillsRepoRoot: opts.skillsRepoRoot,
+    reviewPrRepoDir: opts.reviewPrRepoDir,
+  });
+  summary.skills = skillsRes.report;
+  summary.links.push(...skillsRes.links);
+  summary.agentsSkillLinks = skillsRes.agentsSkillLinks;
 
-    if (!dryRun) mkdirSync(agentsSkillsDir, { recursive: true });
-    const skillDirs = readdirSync(projectSkillsDir, { withFileTypes: true }).filter(
-      (d) => d.isDirectory() && !d.name.startsWith('.'),
-    );
-    const validSkillNames = new Set(skillDirs.map((d) => d.name));
-
-    if (existsSync(agentsSkillsDir)) {
-      for (const entry of readdirSync(agentsSkillsDir, { withFileTypes: true })) {
-        const entryPath = join(agentsSkillsDir, entry.name);
-        try {
-          const st = lstatSync(entryPath);
-          if (st.isSymbolicLink() && !existsSync(entryPath)) {
-            if (!dryRun) unlinkSync(entryPath);
-          }
-        } catch {
-          // ignore
-        }
-      }
-    }
-    for (const name of validSkillNames) {
-      ensureSymlinkOrCopy(join(claudeSkillsLink, name), join(agentsSkillsDir, name), {
-        platform,
-        isDir: true,
-        dryRun,
-      });
-      summary.agentsSkillLinks += 1;
-    }
-  }
-
-  // Sync codex-skills from Project Skills & prune retired codex skills
-  const codexSkillsSrc = join(aiAgentDir, 'Claude', 'projects', 'Project Skills', 'codex-skills');
-  if (existsSync(codexSkillsSrc)) {
-    syncDirFiles(codexSkillsSrc, join(codexDir, 'skills'), { dryRun, mirrorDeleteExact: false });
+  // Sync codex-skills from the same source & prune retired codex skills
+  if (skillsRes.codexSkillsSrc && existsSync(skillsRes.codexSkillsSrc)) {
+    syncDirFiles(skillsRes.codexSkillsSrc, join(codexDir, 'skills'), { dryRun, mirrorDeleteExact: false });
   }
   summary.retiredCodexSkillsRemoved = [];
   for (const name of RETIRED_CODEX_SKILLS) {
@@ -1514,7 +1891,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const deviceIdx = args.indexOf('--device');
   const device = deviceIdx >= 0 ? args[deviceIdx + 1] : undefined;
   const skipClaudeMd = args.includes('--skip-claude-md');
-  const res = applyHarnessLive({ dryRun, device, skipClaudeMd });
+  const sourceIdx = args.indexOf('--skills-source');
+  const skillsSource = sourceIdx >= 0 ? args[sourceIdx + 1] : undefined;
+  const res = applyHarnessLive({ dryRun, device, skipClaudeMd, skillsSource });
   if (asJson) {
     console.log(JSON.stringify(res));
   } else {

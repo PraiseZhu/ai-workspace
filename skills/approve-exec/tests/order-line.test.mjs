@@ -259,7 +259,7 @@ test('#250 SC1 新 Mivo 仓 lead 模式只有 verdict_pass 缺 e2e 记录时 exi
     assert.equal(afterBody, before, `${label} 正文应不变`);
   }
   // 跨仓总 issue（例如总 issue 在另一个仓）同样拦截新 Mivo 仓子 PR
-  const cross = runForRepo(NEW_MIVO, { rootRepo: 'PraiseZhu/project-skills', body: '正文', comments: [{ type: 'verdict_pass', id: 1 }] });
+  const cross = runForRepo(NEW_MIVO, { rootRepo: 'PraiseZhu/ai-workspace', body: '正文', comments: [{ type: 'verdict_pass', id: 1 }] });
   assert.equal(cross.result.status, 2);
   assert.match(cross.result.stderr, /e2e/i);
   assert.equal(cross.afterBody, '正文');

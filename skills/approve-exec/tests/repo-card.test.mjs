@@ -132,3 +132,14 @@ test('#114 SC9：5 张仓库卡齐全且每条 verify 带出处；新字段可�
     assert.throws(() => toRepoCard({ ...oldCard, verify: [bad] }), /verify/);
   }
 });
+
+test('PraiseZhu/ai-workspace#242：旧技能仓卡标已归档，工作台仓卡带上技能和扫地僧的检查', () => {
+  const old = readRepoCard('PraiseZhu/project-skills');
+  assert.match(old.pitfalls[0], /^已归档（PraiseZhu\/ai-workspace#242）/);
+  const card = readRepoCard('PraiseZhu/ai-workspace');
+  const checks = card.verify.map((v) => v.ci_check);
+  for (const c of ['workflow-validation', 'credential-scan', 'project-checks', 'lethe-checks']) assert.ok(checks.includes(c), `缺 ${c}`);
+  assert.ok(card.verify.some((v) => v.command.includes('skills/approve-exec/scripts/run-tests.mjs')));
+  assert.ok(card.hot_files.some((h) => h.path === 'skills/approve-exec/scripts/run-tests.mjs'));
+  assert.ok(card.targeted_test.includes('{files}'));
+});

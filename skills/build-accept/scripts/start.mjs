@@ -15,7 +15,7 @@ export function defaultCharter({ acceptor, repo } = {}) {
     merge: { auto_request: true, bases: ['main'] },
     conflict: { same_file: 'serial' },
     prereview: isNewMivo ? 'off' : 'feature',
-    early_start: false,
+    early_start: true,
     max_parallel: 4,
     manual_test: '用户',
     acceptor_session: acceptor,

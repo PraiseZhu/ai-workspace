@@ -32,7 +32,7 @@ export function outOfScope(files, scope) {
 }
 
 /**
- * 范围外且已写说明的文件做撞车判定（纯函数，PraiseZhu/project-skills#114）：
+ * 范围外且已写说明的文件做撞车判定（纯函数，原技能仓 #114）：
  * 三种撞车来源：1) 同一总 issue 下未关闭兄弟子 issue 的范围；2) 同仓另一个开着的任务 PR 改动文件；3) 仓库卡 hot_files。
  * 任一来源读不到（lookupErrors 非空）时 fail-closed，所有待判文件都进 colliding 交 lead。
  */
@@ -74,7 +74,7 @@ function normalizePatch(patch) {
 const fileRecordKey = (f) => `${f.filename}\0${f.previous_filename ?? ''}`;
 
 /**
- * 复核档只算 PR 自己相对目标分支的改动（PraiseZhu/project-skills#114 SC1）：
+ * 复核档只算 PR 自己相对目标分支的改动（原技能仓 #114 SC1）：
  * 过滤掉同步目标分支带进来的其他 PR 的文件；prOwnFiles 读不到时保守回退到全量 comparedFiles。
  * 只有路径完全一致（改动后路径一致，改名时改名前路径也一致）的记录才用于「与 acceptedHead 一致」排除或给删行数封顶；
  * 路径记录对不上的（例如 compare 报 removed+added 而 PR 整体报 renamed）按对比条目原样保留，不封顶删行数。

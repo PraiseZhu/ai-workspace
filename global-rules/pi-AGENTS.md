@@ -2,8 +2,8 @@
 
 适用：所有 Pi 会话。本文件是行为与触发入口，不是 skill 正文。
 
-技能文件唯一真源在 `~/AI-Agent/Claude/projects/Project Skills/skills/`（GitHub 私有总仓 `PraiseZhu/project-skills`；`~/.claude/skills` 与 `~/AI-Agent/Claude/capabilities/source/skills/claude-active` 均软链指向此处）。
-`~/.agents/skills` 里的条目是指向该真源的软链。改技能统一在 `Project Skills` 仓开分支提 PR；不要拷贝、不要加 `cc-` 前缀。
+技能文件唯一真源在 `~/AI-Agent/Claude/projects/Project ClaudeHome/skills/`（GitHub 工作台仓 `PraiseZhu/ai-workspace`；`~/.claude/skills` → `~/AI-Agent/Claude/capabilities/source/skills/claude-active` → `installed/`，逐个技能软链到此处；review-pr 来自 `PraiseZhu/Review-PR` 克隆）。
+`~/.agents/skills` 里的条目是指向该真源的软链。改技能统一在工作台仓（`Project ClaudeHome`）开分支提 PR；不要拷贝、不要加 `cc-` 前缀。
 
 本机没有 Claude 那种 Skill 工具或 Stop hook。命中触发词后，必须立刻 Read 对应 `SKILL.md` 并按其正文执行。不要凭记忆复述流程。
 

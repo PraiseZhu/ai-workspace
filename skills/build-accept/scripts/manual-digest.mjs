@@ -1,10 +1,12 @@
 import { parseArgs } from 'node:util';
 import { activeDispatch, selectOpenTaskPrs } from '../../approve-exec/scripts/batch.mjs';
+import { selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { DEFAULT_OWNER, INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
-import { ghRunner, readIssue, readIssueComments } from '../../approve-exec/scripts/lib/github.mjs';
-import { evaluateUiConfirm, parseUiTier, sectionText, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
-import { history, readAcceptanceCheckboxes } from './accept.mjs';
+import { ghRunner, readIssue, readIssueComments, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
+import { evaluateUiConfirm, parseIssueRef, parseUiTier, sectionText, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
+import { history, linkedPulls, readAcceptanceCheckboxes } from './accept.mjs';
+import { comparePageFor, demoBase, loadRealResult } from './confirm-pack.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -72,7 +74,9 @@ export function collectDigest(clientFor, { owners = INSTALLATION_OWNERS, onSkip 
         if (issue.pull_request || (issue.state && issue.state !== 'open')) continue;
         if (issue.user?.login?.toLowerCase() !== DEFAULT_OWNER.toLowerCase()) continue;
         const isRoot = /^\[总\]/.test(issue.title ?? '');
-        if (!isRoot && !includeUi) continue;
+        // 独立 issue（不是总 issue、也不是 [子…] 子 issue）可能带 direct 章程，读评论后再确认
+        const maybeStandalone = !isRoot && !/^\[子/.test(issue.title ?? '') && issue.comments !== 0;
+        if (!isRoot && !includeUi && !maybeStandalone) continue;
         const repo = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)$/.exec(issue.repository_url)?.[1];
         if (!repo) throw new Error(`总 issue #${issue.number} 的仓库地址无效`);
         const ref = `${repo}#${issue.number}`;
@@ -83,7 +87,7 @@ export function collectDigest(clientFor, { owners = INSTALLATION_OWNERS, onSkip 
         let body = hasInlineBody ? issue.body : null;
         let sections = hasInlineBody ? splitSections(body) : null;
         let uiTier = sections ? parseUiTier(sectionText(sections, '界面与交互预期')) : null;
-        const needsManualCheck = isRoot && issue.comments !== 0;
+        const needsManualCheck = (isRoot && issue.comments !== 0) || maybeStandalone;
         let needsUiCheck = includeUi && !isRoot && (uiTier === 'style' || uiTier === 'interaction');
         const needsLazyBodyForUi = includeUi && !hasInlineBody && !isRoot;
 
@@ -96,7 +100,7 @@ export function collectDigest(clientFor, { owners = INSTALLATION_OWNERS, onSkip 
             sections = splitSections(body);
             uiTier = parseUiTier(sectionText(sections, '界面与交互预期'));
             needsUiCheck = uiTier === 'style' || uiTier === 'interaction';
-            if (!needsUiCheck) {
+            if (!needsUiCheck && !needsManualCheck) {
               attempted -= 1;
               continue;
             }
@@ -104,7 +108,10 @@ export function collectDigest(clientFor, { owners = INSTALLATION_OWNERS, onSkip 
 
           const comments = issue.comments === 0 ? [] : readIssueComments(gh, repo, issue.number);
 
-          if (needsManualCheck) {
+          // 独立 issue 只认 BUILD 或本人写的 direct 章程，其余独立 issue 不进手测汇总
+          const manualScope = needsManualCheck
+            && (isRoot || selectCharter(comments, trustedDispatchAuthors)?.mode === 'direct');
+          if (manualScope) {
             const { verdicts } = history(comments);
             const latest = verdicts.at(-1);
             // 只列最新结论为「待人工手测」的 issue，「待上线后核」由 BUILD 自己按期核对，不进用户手测汇总
@@ -119,6 +126,7 @@ export function collectDigest(clientFor, { owners = INSTALLATION_OWNERS, onSkip 
 
               manualPending.push({
                 root: ref,
+                kind: isRoot ? 'root' : 'standalone',
                 title: issue.title ?? '',
                 url: issue.html_url ?? `https://github.com/${repo}/issues/${issue.number}`,
                 verdict_number: latest.number,
@@ -196,6 +204,48 @@ export function collectDigest(clientFor, { owners = INSTALLATION_OWNERS, onSkip 
   };
 }
 
+/**
+ * 给每个待手测项附对照页链接：取该项的 PR（总 issue 取各子 issue 的关联 PR，独立 issue 取它自己的关联 PR），
+ * 演示站上有 real/result.json 的才附。读不到的项只跳过链接，不影响汇总。
+ */
+export async function attachComparePages(digest, { base, prsFor, probe, onSkip = null }) {
+  const items = Array.isArray(digest) ? digest : (digest?.manual_pending ?? []);
+  if (!base) return digest;
+  const skip = (root, reason) => { if (typeof onSkip === 'function') onSkip({ root, reason: `对照页：${reason}` }); };
+  for (const item of items) {
+    let prs;
+    try {
+      prs = [...new Set(await prsFor(item))];
+    } catch (error) {
+      skip(item.root, error.message);
+      continue;
+    }
+    // 每个 PR 单独隔离：一个读不到不影响其他 PR 的链接
+    const pages = [];
+    for (const pr of prs) {
+      const target = comparePageFor(base, pr);
+      if (!target) continue;
+      try {
+        if (await probe(target.result)) pages.push(target.page);
+      } catch (error) {
+        skip(item.root, `${pr}：${error.message}`);
+      }
+    }
+    if (pages.length) item.compare_pages = pages;
+  }
+  return digest;
+}
+
+/** 命令行用：按 GitHub 关联 PR 找待手测项的 PR 号。 */
+export function prsForItem(gh, item) {
+  const target = parseIssueRef(item.root);
+  const tasks = item.kind === 'standalone'
+    ? [target]
+    : readRoot(gh, target.ref).children.map(({ repo, issue }) => parseIssueRef(`${repo}#${issue.number}`));
+  // 关了没合的 PR 不算：它的对照页不代表最终交付
+  return tasks.flatMap((task) => linkedPulls(gh, task).filter((pr) => pr.state !== 'closed' || pr.merged).map((pr) => pr.ref));
+}
+
 export function collectManualPending(clientFor, { owners = INSTALLATION_OWNERS, onSkip = null } = {}) {
   return collectDigest(clientFor, { owners, onSkip, includeUi: false }).manual_pending;
 }
@@ -218,7 +268,7 @@ export function formatManualDigest(input, { now = new Date() } = {}) {
   const blocks = [];
 
   if (manualPending.length > 0) {
-    const lines = [`待人工手测总 issue 汇总（共 ${manualPending.length} 个）`];
+    const lines = [`待人工手测 issue 汇总（共 ${manualPending.length} 个）`];
     for (const item of manualPending) {
       const dateStr = formatShanghaiDate(item.verdict_at);
       const waitText = formatWaitDays(item.verdict_at, now);
@@ -229,8 +279,9 @@ export function formatManualDigest(input, { now = new Date() } = {}) {
       ].join('，');
       lines.push('');
       lines.push(`- ${item.root} ${item.title}（${meta}）`);
-      if (item.url) lines.push(`  总 issue：${item.url}`);
+      if (item.url) lines.push(`  ${item.kind === 'standalone' ? '独立 issue' : '总 issue'}：${item.url}`);
       if (item.verdict_url) lines.push(`  验收评论：${item.verdict_url}`);
+      for (const page of item.compare_pages ?? []) lines.push(`  对照页：${page}`);
       if (item.unchecked.length > 0) {
         lines.push('  未勾验收项：');
         for (const sc of item.unchecked) {
@@ -241,7 +292,7 @@ export function formatManualDigest(input, { now = new Date() } = {}) {
       }
     }
     lines.push('');
-    lines.push('操作：手测通过执行 `accept.mjs <总 issue> --manual-confirmed`；决定免测执行 `accept.mjs <总 issue> --apply --waive-manual`。');
+    lines.push('操作：手测通过执行 `accept.mjs <issue> --manual-confirmed`；决定免测执行 `accept.mjs <issue> --apply --waive-manual`。');
     blocks.push(lines.join('\n'));
   }
 
@@ -278,7 +329,7 @@ export function formatManualDigest(input, { now = new Date() } = {}) {
   return blocks.join('\n\n');
 }
 
-if (isMain(import.meta.url)) {
+async function cli() {
   try {
     const { values, positionals } = parseArgs({
       allowPositionals: true,
@@ -287,10 +338,11 @@ if (isMain(import.meta.url)) {
         'gh-fixture': { type: 'string' },
         now: { type: 'string' },
         json: { type: 'boolean' },
+        'demo-base': { type: 'string' },
       },
     });
     if (positionals.length > 0) {
-      throw new Error('用法：manual-digest.mjs [--owner <owner>] [--json] [--gh-fixture <路径>] [--now <时间>]');
+      throw new Error('用法：manual-digest.mjs [--owner <owner>] [--json] [--gh-fixture <路径>] [--now <时间>] [--demo-base <演示站根地址>]');
     }
     if (values.owner?.some((o) => !o.trim())) {
       throw new Error('--owner 需要非空的组织或用户名');
@@ -301,13 +353,22 @@ if (isMain(import.meta.url)) {
     if (values.now !== undefined && (!values.now.trim() || Number.isNaN(Date.parse(values.now)))) {
       throw new Error('--now 必须是合法时间');
     }
+    if (values['demo-base'] !== undefined && !/^https?:\/\/\S+$/.test(values['demo-base'].trim())) {
+      throw new Error('--demo-base 需要 http(s) 开头的演示站根地址');
+    }
     const owners = values.owner?.length ? values.owner.map((o) => o.trim()) : INSTALLATION_OWNERS;
     const fixtureClient = values['gh-fixture'] !== undefined ? ghRunner(values['gh-fixture'].trim()) : null;
     const now = values.now !== undefined ? new Date(values.now.trim()) : new Date();
-    const digest = collectDigest(
-      (owner) => fixtureClient ?? ghRunner(null, { owner, timeout: () => 30_000 }),
-      { owners, onSkip: ({ root, reason }) => console.error(`[manual-digest] 跳过 ${root}：${reason}`) },
-    );
+    const clientFor = (owner) => fixtureClient ?? ghRunner(null, { owner, timeout: () => 30_000 });
+    const onSkip = ({ root, reason }) => console.error(`[manual-digest] 跳过 ${root}：${reason}`);
+    const digest = collectDigest(clientFor, { owners, onSkip });
+    await attachComparePages(digest, {
+      // 夹具模式只认显式 --demo-base，不读本机配置、不访问真实演示站
+      base: fixtureClient ? (values['demo-base']?.trim() || null) : demoBase(values['demo-base']),
+      prsFor: (item) => prsForItem(clientFor(item.root.split('/')[0]), item),
+      probe: async (url) => Boolean(await loadRealResult(url, { onWarn: (msg) => { throw new Error(msg); } })),
+      onSkip,
+    });
     if (values.json) {
       console.log(JSON.stringify(digest, null, 2));
     } else {
@@ -319,3 +380,5 @@ if (isMain(import.meta.url)) {
     process.exitCode = 2;
   }
 }
+
+if (isMain(import.meta.url)) await cli();

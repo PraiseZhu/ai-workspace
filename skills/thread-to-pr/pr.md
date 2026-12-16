@@ -69,13 +69,14 @@ bash "$S/check-pr-body.sh" --stage open .pr-prep/pr-body.md <owner/repo>#<号>
    - CI 失败：读失败日志，修代码，本地重验，提交推送。
    - 审查（AI 或人）提出问题：核实真实性，按 P0–P3 定级；P0/P1/P2 修完重验后推送，P3 不改。
    - 和主干冲突：rebase 后重验再推。
+   - 界面档真机项（样式档或交互档且有 `cindy-mac` / `cindy-windows` / `cindy-linux` 验收项）：在合并前按 `global-rules/real-device-check.md` 执行（出测试包 → 装到测试机 → 按清单只截插件区域并存界面结构 → 跑三层比对并随 PR 演示发布对照页）。本机模式没有「批准执行」授权：装包和操控测试机前先问用户当次确认，作为「需要拍板」通知；用户没确认就不装，该项标「人工手测」并附脱敏后的测试包 JSON。BUILD 分派的执行会话默认不得装包或操控测试机：只有派单明确带「批准执行」或覆盖该仓的看板常设授权时才装包、操控测试机；否则须经 BUILD 作为「需要拍板」请用户当次确认，未确认不装、不操控，该项标「人工手测」并附脱敏后的测试包 JSON。「证据：自动」且三层全过记为自动通过并附对照页地址，「请人看」和「证据：看画面」项把对照页地址（`.../real/index.html`、`.../real/result.json`）与脱敏后的 `test-pack.mjs` 输出 JSON（含 `name`、`package`、`sha256`）交给用户确认。
    - 仓库文件里写的其他跟进动作（如 cindy 的 Codex 重请）。
 3. 决定要不要通知。只在下列时刻通知，每种情况对同一个提交只通知一次（记在 `.pr-prep/notified.json`）：
-   - **推进完成**：完成条件见仓库文件。
+   - **推进完成**：完成条件见仓库文件；界面档真机项一并附上对照页地址与脱敏后的 `test-pack.mjs` 输出 JSON（含 `name`、`package`、`sha256`）。
    - **需要拍板**：修不好，或审查意见涉及取舍。写清卡在哪、有哪些选项。
    - **PR 已合并或已关闭**。
    要通知时：本机模式直接把通知内容作为这一轮的最终回复输出；BUILD 分派的执行会话用 `send_to_session` 发给 BUILD（由 BUILD 统一回填原线程）。不通知时调用 `schedule_silence_current_run`，最终回复只写一句内部进展。
-4. 结束跟进：PR 已合并或已关闭（包括 Cindy 和 Mivo）。先通知，再用 `schedule_delete` 删掉 `watch-schedule.txt` 里的那条定时任务，并说明跟进已结束。
+4. 结束跟进：PR 已合并或已关闭（包括 Cindy 和 Mivo）。先通知，再用 `schedule_delete` 删掉 `watch-schedule.txt` 里的那条定时任务，装过测试包的按 `global-rules/real-device-check.md`「合并后卸载测试包」卸载测试版，并说明跟进已结束。
 
 ## 硬规则
 

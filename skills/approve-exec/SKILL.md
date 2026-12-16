@@ -6,7 +6,7 @@ trigger: 批准执行
 
 # approve-exec — 批准执行
 
-独立 issue 采用 `mode: "direct"` 时不创建 lead。BUILD 先直接派一个执行会话，拿到执行会话地址后再按 `charter.mjs parse-start` 与 `charter.mjs write` 落盘章程，并置顶该会话。执行会话自己当 lead、自己判定合并，负责登记 dispatch 事件、Draft PR、CI、审查与 e2e、自检、转正式、合并、部署、首轮证据、自动化清理、清工作树和真机自动证据代测：自检后直接转正式，不发「批准执行待验收」；合并前、合并后都不向 BUILD 发进展或合并结果，闭环做完只把一条 `[批准执行] 交接验收` 发给章程的 `acceptor_session`。
+独立 issue 采用 `mode: "direct"` 时不创建 lead。BUILD 先直接派一个执行会话，拿到执行会话地址后再按 `charter.mjs parse-start` 与 `charter.mjs write` 落盘章程，并置顶该会话。执行会话自己当 lead、自己判定合并，负责登记 dispatch 事件、Draft PR、CI、审查与 e2e、自检、转正式、合并、部署、首轮证据、自动化清理、清工作树和真机项收尾（界面档真机项的出测试包与三层比对在合并前做完）：自检后直接转正式，不发「批准执行待验收」；合并前、合并后都不向 BUILD 发进展或合并结果，闭环做完只把一条 `[批准执行] 交接验收` 发给章程的 `acceptor_session`。
 
 总 issue 模式的执行会话向章程中的 `lead_session` 汇报。direct 模式的执行会话不能向自己回报，发给 BUILD 的 `acceptor_session` 只有交接验收、需要用户点名、改总 issue 范围、事故或卡住 4 种（见 [owner-protocol.md「direct 模式」](references/owner-protocol.md)）。BUILD 只接收消息表中的四种固定前缀。
 
@@ -84,7 +84,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
    - `AGENT_NOT_READY`、`PROVIDER_ROUTE_UNAVAILABLE`、设备离线或路由耗尽时，记录错误并停下检查该设备的路由接线。`DELIVERY_UNKNOWN` 时先核对会话有没有建出，再决定是否重试。
    - 执行类型（#111）：认「界面 / 逻辑 / 混合」，旧写法前端→界面、后端→逻辑。先用 `node scripts/batch.mjs classify --repo <owner/repo> --repo-dir <目标仓主目录> --item <子 issue>` 看范围和验收层的判定；本地正文用 `--body-file <文件>` 代替 `--item`。分类只读，不派发。`brief` 会再检查一次：首行写逻辑（或后端）而判定不是逻辑就拒绝，错误列出界面文件或看画面的验收层；首行写界面/混合而判为逻辑，照首行派发并给 `kind_hint` 和理由；没写首行类型仍走混合路线并给提示。`--kind` 覆盖派发类型时也要通过检查，不能绕过首行的逻辑安全检查。
      分类用目标仓 `git ls-files` 展开范围 glob，新文件按路径判断。仓库卡的 `ui_globs` 替换通用界面表；未写时用 `**/*.tsx`、`**/*.jsx`、`**/*.vue`、`**/*.css`、`**/*.scss`、`**/*.html`、`**/locales/**`、`**/i18n/**`。测试/夹具始终不计，普通文档不计；卡片明确列出的设计文档算界面。已识别的代码和配置文件算逻辑；图片、字体等资源及未知扩展名保守不计。裸目录按索引里的子文件展开。界面与逻辑都有→混合；只有界面→界面；只有逻辑且有 browser-fixture/cindy-mac/cindy-windows/cindy-linux 验收→混合，否则逻辑；没有代码文件→混合。
-     真机层（`cindy-mac`、`cindy-windows`、`cindy-linux`）在执行类型判定里仍按看画面的层算，但验收时只要 SC 未标明「证据：看画面」且有自动化运行证据（如同步管家报告、送测脚本命令与退出码、`local-review` 的 e2e 证据），按证据直接判；只有判据要人看画面的真机项和 `paid` 层才走人工验收（`cindy-linux` 需人看画面时由 `cindy-cloud` 承担国模桌面手测）。跨机 PR 自动化测试按 `global-rules/testing-standard.md` 派往 Windows 测试机（`praise-playstation`）；Linux 自动化单测回归走 GitHub Actions CI（`praise-cloud` 已退役测试角色）。派发说明写每个子 issue 的 `exec_kind`、实际设备和智能路由 id。
+     真机层（`cindy-mac`、`cindy-windows`、`cindy-linux`）在执行类型判定里仍按看画面的层算；验收时，界面档的真机层 SC 按 `global-rules/real-device-check.md` 走测试包与三层比对（对应状态全 pass 且 SC 标「证据：自动」才自动判，含「请人看」或「证据：看画面」的标人工手测并附对照页地址与脱敏测试包 JSON），非界面档真机层只要 SC 未标明「证据：看画面」且有自动化运行证据（如同步管家报告、送测脚本命令与退出码、`local-review` 的 e2e 证据），按证据直接判；`paid` 层和非界面档「证据：看画面」项走人工验收（`cindy-linux` 需人看画面时由 `cindy-cloud` 承担国模桌面手测）。跨机 PR 自动化测试按 `global-rules/testing-standard.md` 派往 Windows 测试机（`praise-playstation`）；Linux 自动化单测回归走 GitHub Actions CI（`praise-cloud` 已退役测试角色）。派发说明写每个子 issue 的 `exec_kind`、实际设备和智能路由 id。
    - `node scripts/batch.mjs brief --item <子 issue> --root <入口 issue> --lead <lead 会话 id> --lead-device <本机 deviceId> --repo-dir <目标仓主目录> --project <项目路径> [--name "<人话任务名>"] [--urgent] [--kind <界面|逻辑|混合>]`，拿到 `request`。会话标题是 `#<PR号>-<人话任务名>丨<MMDD>`（还没有 PR 时不带 `#<PR号>-`，执行会话开出 PR 后自己补）。人话任务名从子 issue 标题提，提不出不超过 14 个字的中文短名时退出码 2，用 --name 给一个。已有开着的 PR 时，开工消息写明接着那个 PR 做。未配 `executionDevice` 时，`brief` 先按机器余量选 M3 MAX 或 M4 PRO（采集失败时退回 lead 所在电脑并在输出里写 `machine_check_unknown`）；`brief` 返回等待（`wait: true`）时不派，在子 issue 评论写原因，等对账叫醒。
    - **lead 新建任何会话都必须经脚本带 `project_path`（2026-12-08 用户定）**：包括执行、接手、修复、同步解冲突、重派。有子 issue 时走上面的 `batch.mjs brief`；`brief` 不适用的场景（如临时同步主干解冲突、辅助修复等）用 `node scripts/batch.mjs session-request --title "<标题>" (--message "<首条消息>" | --message-file <文件>) --lead-device <本机 deviceId> --repo-dir <目标仓主目录> --project <项目路径> [--kind <界面|逻辑|混合>] [--no-worktree] [--base-ref <源分支>]` 生成带 `project_path` 的 `request`，不手工直调无 `project_path` 的 `send_to_session`（会话建好后改不了所属项目，只能在新建时带上）。用户自己建的会话不动。
    - 用 cindy_helper 的 `send_to_session` 原样提交 `request`，项目和工作树路径取执行电脑上的实际路径。新建后同时核对回执的 `model_group` 与 `project_path` 均与请求一致才登记（`project_path` 缺失、为 `null` 或与请求不符均按派发失败处理：先 `archive_sessions` 归档刚建的会话，再重派）。`session-request` 新建的非子 issue 会话同样核对回执 `project_path` 一致，不符即先归档再重派。
@@ -107,7 +107,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
    - **已合并 PR #N**（执行会话发来）、**praise-merge 已合并**（只有 Mivo PR 有）或 lead 按 `pr-merge` 自己合完非 Mivo PR 后，按同一顺序处理。确认 GitHub 上 PR 已合入后，lead 关闭仍开着的对应子 issue。再跑第 1 步的 `batch.mjs status`。`to_archive` 不带 `pinned` 字段，归档前用 cindy_helper `list_sessions` 在会话所在电脑按 id 核对置顶状态，跳过置顶和无法确认状态的会话。对其余会话逐个用 `archive_sessions` 归档。每成功归档一个，就用 `node scripts/batch.mjs archived --item <子 issue> --session <会话 id>` 记下来。GitHub 插件为这个 PR 另开的跟进会话不在 `to_archive` 里：再用 cindy_helper `find_pr_sessions`（参数 `{"pr":{"repo":"owner/repo","number":N}}`）查这个 PR 的关联会话，标题以 `#<号> ` 或 `#<号>-` 开头、仍活跃、未置顶（同样用 `list_sessions` 核对）、不是 lead 自己的，也用 `archive_sessions` 归档，不记 `batch.mjs archived`；只提到过 PR 链接的会话标题不带这个前缀，不动（2026-12-07 复盘：PR #115 合并后，插件开的「#115 …」跟进会话仍活跃）。最后派新放开的子 issue。用户说「继续」时也按这个流程对账。
    - **PR #N 已关闭未合并**。按共用规则「任务 issue 范式」第 14 条「PR 没合就关了」归类处理。
 5. **收工。** `all_done` 为真：按「先部署、拿到证据，再清理、交接」的顺序收尾（有 `acceptor_session` 时交接给 BUILD，无 `acceptor_session` 时向用户报告全部合入）：
-   - **工作台 run 合并后立即五机同步（B2，2026-12-09 用户定）**：本 run 有 `PraiseZhu/ai-workspace` 或 `PraiseZhu/project-skills` 的子 PR 合入时，先在 M4 PRO 上对「五机工作台与配置同步（早班 06:30）」（任务 id `<task-id:fleet-sync>`）跑一次 `schedule_run_now`（调用前确认该任务当前不在运行）。等跑完后读同步管家工作区的 `state/last_sync_report.json`，把 `status`、在线设备数、B1 自检结果写进总 issue「上线后验证」；`status` 不是 `OK` 时按报告里的 `ATTENTION` 内容如实报给 BUILD。
+   - **工作台 run 合并后立即五机同步（B2，2026-12-09 用户定）**：本 run 有 `PraiseZhu/ai-workspace`（含技能）的子 PR 合入时，先在 M4 PRO 上对「五机工作台与配置同步（早班 06:30）」（任务 id `<task-id:fleet-sync>`）跑一次 `schedule_run_now`（调用前确认该任务当前不在运行）。等跑完后读同步管家工作区的 `state/last_sync_report.json`，把 `status`、在线设备数、B1 自检结果写进总 issue「上线后验证」；`status` 不是 `OK` 时按报告里的 `ATTENTION` 内容如实报给 BUILD。
    - **先清理本 run 的自动化（2026-12-07 用户定，放在归档会话之前）**：
      - 收集 lead 自己和它派出的全部执行会话的会话 ID（覆盖 `to_archive` 那批及本 run 已归档的执行会话再加 lead），以及本 run 全部子 PR 链接（`node scripts/reconcile.mjs --root <总 issue> --report` 已汇总本 run 会话 ID 和 PR 链接）。
      - 在 M3 MAX、M4 PRO 两台电脑各跑 `schedule_list`（`device=<对应 deviceId>`、`compact=true`、不按状态筛，含 `paused` / `expired`）：按每个会话 ID 用 `targetSessionId` 查，按每个 PR 链接用 `query` 查。
@@ -127,7 +127,12 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
 
 **勾选子 issue 验收项。**
 
-lead 判通过时，把当前 head 有证据的子 issue SC 编号交给 `node scripts/batch.mjs mark-sc --issue <子 issue> --sc 1,3`。没有可勾项时跳过命令；脚本报错就先核对正文和裁决再继续。未实测的 `cindy-mac`、`cindy-windows`、`cindy-linux`、`paid` 项留空，交接前按两类分流：其中真机层（`cindy-mac` / `cindy-windows` / `cindy-linux`）标了「证据：自动」却未实测的项，先派一个 `praise-handtest` 代测会话拿到自动证据再交接——选有所需数据的电脑，操控前用 `list_machines` 确认 idleSeconds ≥ 1800（闲置 ≥ 1800 秒）且不是用户所在电脑，屏幕操作限时 15 分钟，不发起计费生成，装插件只装本 PR 对应的这一个构建并在点确认前先截图权限清单（用户「批准执行」与常设授权覆盖「为验收本 issue 装一次本 PR 对应构建」，只限那一个插件、那一个版本、那一次安装；装别的、迁移作品库、退出 Cindy 仍不做）；拿到自动证据后按实测结果填交接，只有代测也做不到时才在交接评论里标「人工手测」，并写明代测卡在哪以及谁测、何时测、怎么测。标了「证据：看画面」的真机项和 `paid` 层照旧留给用户，在交接评论里标「人工手测」，写明谁测、何时测、怎么测。若未实测项属于子 issue 而非总 issue 的 SC，把子 issue 与编号列进 `result.not_verified`。
+lead 判通过时，把当前 head 有证据的子 issue SC 编号交给 `node scripts/batch.mjs mark-sc --issue <子 issue> --sc 1,3`。没有可勾项时跳过命令；脚本报错就先核对正文和裁决再继续。未实测的 `cindy-mac`、`cindy-windows`、`cindy-linux`、`paid` 项留空，交接前按以下流程分流：
+- **界面档真机项**（样式档或交互档且有 `cindy-mac` / `cindy-windows` / `cindy-linux` SC，不论标「证据：自动」还是「证据：看画面」）：执行会话在提审前、合并前按 `global-rules/real-device-check.md` 做完；提审时没做完的，lead 判「要改」打回；交接时 lead 只核对证据在不在，缺了打回执行会话补齐，不自己补跑，也不在合并或清工作树后补跑（补跑会用对照页覆盖总站上已发布的交互演示，`fail` 也拦不住已合入的 PR）。流程是：出测试包、装到测试机、按形态清单和流程清单只截插件区域并存界面结构、跑三层比对并随 PR 演示发布对照页；「证据：自动」且三层全过写「证据：自动」与对照页地址，「请人看」、标了「证据：看画面」或代测卡住未能完成的项，在交接评论里标「人工手测」，写明谁测、何时测、怎么测（卡住时写明代测卡在哪），并附**对照页地址**（`.../real/index.html` 与 `.../real/result.json`）和**测试包路径**（附脱敏后的 `test-pack.mjs` 输出 JSON，含 `name`、`package`、`sha256`，`package` 把家目录前缀替换为 `~/` 或相对路径，不含本机绝对路径）；合并后卸载测试包。
+- **非界面档真机「证据：自动」项**：先派一个 `praise-handtest` 代测会话拿到自动证据再交接——选有所需数据的电脑，操控前用 `list_machines` 确认 idleSeconds ≥ 1800（闲置 ≥ 1800 秒）且不是用户所在电脑，屏幕操作限时 15 分钟，不发起计费生成，装插件只装本 PR 对应的这一个构建（界面档用测试包）并在点确认前先截图权限清单（用户「批准执行」与常设授权覆盖「为验收本 issue 装一次本 PR 对应构建」，只限那一个插件、那一个版本、那一次安装；装别的、迁移作品库、退出 Cindy 仍不做）；拿到自动证据后按实测结果填交接，代测无法完成时在交接评论里标「人工手测」，并写明代测卡在哪以及谁测、何时测、怎么测。
+- **`paid` 层与非界面档「证据：看画面」项**：留给用户确认，在交接评论里标「人工手测」，写明谁测、何时测、怎么测。
+
+若未实测项属于子 issue 而非总 issue 的 SC，把子 issue 与编号列进 `result.not_verified`（界面档真机项同样附对照页地址和测试包路径）。
 
 **收到修复要求。**
 

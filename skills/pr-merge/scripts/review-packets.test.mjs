@@ -55,13 +55,9 @@ test('#134 SC1：PraiseZhu/ai-workspace 的 e2e 派工包在 PR 工作树跑自�
   assert.match(nonMain.e2e, /--kind ai-workspace --base "origin\/release\/v1" --json/)
 })
 
-test('#134 SC1：PraiseZhu/project-skills 的 e2e 派工包跑本机 Project ClaudeHome main 的 workbench-graybox.mjs（--kind project-skills），原样贴 JSON 并保留 SC 演示', () => {
+test('#242：技能并入工作台仓后，旧技能仓不再带灰盒命令（PR 已不再开到那里）', () => {
   const out = main(['--repo', 'PraiseZhu/project-skills', '--pr', '134'], { gh: fakeRepoGh('PraiseZhu/project-skills', 134) })
-  assert.match(out.e2e, /Project ClaudeHome\/scripts\/e2e\/workbench-graybox\.mjs/)
-  assert.match(out.e2e, /--kind project-skills --repo-dir "\.worktrees\/test\/e2e-134" --json/)
-  assert.match(out.e2e, /原样贴 JSON 和退出码，不做判断/)
-  assert.match(out.e2e, /在真实入口上演示每条 SC 和上轮修复的场景/)
-  assert.doesNotMatch(out.review, /workbench-graybox\.mjs/)
+  assert.doesNotMatch(out.e2e, /workbench-graybox\.mjs/)
 })
 
 test('#134 SC1：非工作台仓（xindong/cindy-mivo-plugin）的 e2e 派工包与 main 版逐字相同', () => {
@@ -79,17 +75,11 @@ test('#134 SC1：非工作台仓（xindong/cindy-mivo-plugin）的 e2e 派工包
   assert.doesNotMatch(out.e2e, /workbench-graybox\.mjs/)
 })
 
-test('#134 P2 修复：小写 --repo（praisezhu/ai-workspace、praisezhu/project-skills）仍带灰盒命令', () => {
+test('#134 P2 修复：小写 --repo（praisezhu/ai-workspace）仍带灰盒命令', () => {
   const aiOut = main(['--repo', 'praisezhu/ai-workspace', '--pr', '149'], { gh: fakeRepoGh('praisezhu/ai-workspace', 149) })
   assert.match(aiOut.e2e, /\(cd \.worktrees\/test\/e2e-149 && timeout 300 node scripts\/e2e\/workbench-graybox\.mjs --repo-dir \. --kind ai-workspace --json\)/)
   assert.match(aiOut.e2e, /原样贴 JSON 和退出码，不做判断/)
   assert.doesNotMatch(aiOut.review, /workbench-graybox\.mjs/)
-
-  const skillsOut = main(['--repo', 'praisezhu/project-skills', '--pr', '135'], { gh: fakeRepoGh('praisezhu/project-skills', 135) })
-  assert.match(skillsOut.e2e, /Project ClaudeHome\/scripts\/e2e\/workbench-graybox\.mjs/)
-  assert.match(skillsOut.e2e, /--kind project-skills --repo-dir "\.worktrees\/test\/e2e-135" --json/)
-  assert.match(skillsOut.e2e, /原样贴 JSON 和退出码，不做判断/)
-  assert.doesNotMatch(skillsOut.review, /workbench-graybox\.mjs/)
 })
 
 test('#192 SC1/SC2 review-packets 读取走 Praise Merge；mergeStateStatus/mergeable 保留个人；makecindy 回退个人留 1 行', () => {
@@ -106,11 +96,11 @@ test('#192 SC1/SC2 review-packets 读取走 Praise Merge；mergeStateStatus/merg
   }
   const exec = (bin, args, opts) => {
     seen.push({ bin, args, env: opts.env })
-    return JSON.stringify({ head: { sha: HEAD }, base: { ref: 'main' }, title: 't', body: '任务 issue：PraiseZhu/project-skills#192', html_url: 'https://github.com/PraiseZhu/project-skills/pull/1' })
+    return JSON.stringify({ head: { sha: HEAD }, base: { ref: 'main' }, title: 't', body: '任务 issue：PraiseZhu/ai-workspace#192', html_url: 'https://github.com/PraiseZhu/ai-workspace/pull/1' })
   }
   const gh = createGhRunner({ exec, env: { PATH: process.env.PATH, GH_TOKEN: 'personal', GITHUB_TOKEN: 'personal2' }, getToken })
 
-  readPr({ repo: 'PraiseZhu/project-skills', pr: 12 }, { gh })
+  readPr({ repo: 'PraiseZhu/ai-workspace', pr: 12 }, { gh })
   readPr({ repo: 'xindong/mivo-canvas-plugin', pr: 34 }, { gh })
   assert.equal(seen[0].env.GH_APP, 'Praise Merge')
   assert.equal(seen[0].env.GH_TOKEN, 'Praise Merge-PraiseZhu-token')
@@ -120,8 +110,8 @@ test('#192 SC1/SC2 review-packets 读取走 Praise Merge；mergeStateStatus/merg
 
   // SC2：读 mergeStateStatus / mergeable 不带 App 令牌
   const beforeTokens = tokenCalls.length
-  gh(['pr', 'view', '12', '-R', 'PraiseZhu/project-skills', '--json', 'mergeStateStatus,mergeable'])
-  gh(['api', 'repos/PraiseZhu/project-skills/pulls/12', '--jq', '{mergeStateStatus: .mergeable_state, mergeable: .mergeable}'])
+  gh(['pr', 'view', '12', '-R', 'PraiseZhu/ai-workspace', '--json', 'mergeStateStatus,mergeable'])
+  gh(['api', 'repos/PraiseZhu/ai-workspace/pulls/12', '--jq', '{mergeStateStatus: .mergeable_state, mergeable: .mergeable}'])
   assert.equal(tokenCalls.length, beforeTokens)
   assert.equal(seen[2].env.GH_TOKEN, undefined)
   assert.equal(seen[2].env.GH_APP, undefined)

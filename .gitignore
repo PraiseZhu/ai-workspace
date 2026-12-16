@@ -35,6 +35,17 @@ token.json
 # Behavioral eval reports (tests/evals/run-evals.mjs --report)
 tests/evals/reports/
 
+# Skills' machine-local runtime data (carried over from the old skills checkout on switch, never tracked)
+**/partner.json
+.venv/
+skills/qa-hifi-demo/evolution/cases/
+skills/wewrite/runs/
+# wewrite links these to the Obsidian vault; no trailing slash so the symlinks themselves are ignored
+/skills/wewrite/corpus
+/skills/wewrite/lessons
+/skills/wewrite/output
+/skills/wewrite/references/exemplars
+
 # Weekly AIGC report runtime artifacts & Python bytecode
 skills/weekly-aigc-report/runs/
 __pycache__/

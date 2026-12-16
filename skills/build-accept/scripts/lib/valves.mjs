@@ -1,5 +1,5 @@
 // valves.mjs — 看板派单的 6 个自动阀门 + GitHub 额度阀门（纯函数判据 + 采集函数）。
-// 阈值集中放在 VALVE_THRESHOLDS；机器余量函数导出供 PraiseZhu/project-skills#148 复用。
+// 阈值集中放在 VALVE_THRESHOLDS；机器余量函数导出供 原技能仓 #148 复用。
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
@@ -469,7 +469,7 @@ export function checkMachineHeadroomValve(
   };
 }
 
-/** 导出给 PraiseZhu/project-skills#148 复用：根据双机余量选择 M3 MAX、M4 PRO 或返回等待。 */
+/** 导出给 原技能仓 #148 复用：根据双机余量选择 M3 MAX、M4 PRO 或返回等待。 */
 export function selectExecutionMachine(
   snapshot,
   thresholds = VALVE_THRESHOLDS.machineHeadroom,
@@ -632,7 +632,7 @@ function normalizeRepoKeyMap(mapLike) {
 
 /**
  * 判断在推进的总 issue / 独立 issue 是否「只剩验收或统计」（不再占用代码重叠与热点文件）。
- * 规则（PraiseZhu/project-skills#209）：
+ * 规则（原技能仓 #209）：
  * - 缺少状态信息、字段非法、标题为 [总] 但无子 issue，或读取失败（lookupFailed）→ 否（按仍在推进处理）；
  * - 有 GitHub 子 issue（childCount > 0）：openChildCount === 0 且 openPrCount === 0 → 是；
  * - 无子 issue 的独立 issue（childCount === 0）：mergedPrCount >= 1 且 openPrCount === 0 → 是；

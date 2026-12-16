@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * workbench-graybox.mjs — Deterministic graybox e2e verifier for PraiseZhu/ai-workspace
- * and PraiseZhu/project-skills pull requests (G1-G6).
+ * workbench-graybox.mjs — Deterministic graybox e2e verifier for PraiseZhu/ai-workspace pull requests (G1-G6).
+ * Skills (skills/, codex-skills/) live in this repo since PraiseZhu/ai-workspace#242, so one kind covers them too.
  *
  * Exports pure judgment helpers (`evaluateClaudeDoctorOutput`, `evaluateCodexDoctorOutput`,
  * `extractTomlTopLevelString`, `evaluateApplyPaths`, `diffNormalizedApplySummary`, etc.)
@@ -51,7 +51,7 @@ export function detectDefaultDevice({
 
 export const CLAUDE_PERMISSION_RULE_MARKER = 'Permission rules that may not work as written';
 
-const VALID_KINDS = new Set(['ai-workspace', 'project-skills']);
+const VALID_KINDS = new Set(['ai-workspace']);
 
 const TASK_WORKFLOW_REPO_TO_RUNTIME = new Map(
   Object.entries(TASK_WORKFLOW_LINKS).map(([runtimePath, repoPath]) => [repoPath, runtimePath]),
@@ -72,14 +72,13 @@ export function formatHelp() {
   return [
     'Usage: node scripts/e2e/workbench-graybox.mjs [options]',
     '',
-    'Deterministic graybox e2e runner for PraiseZhu/ai-workspace and PraiseZhu/project-skills.',
+    'Deterministic graybox e2e runner for PraiseZhu/ai-workspace (rules, sync, skills).',
     '',
     'Options:',
     '  --repo-dir <dir>         Target PR worktree or checkout directory (default: cwd)',
-    '  --kind <kind>            Repository kind: ai-workspace | project-skills (default: ai-workspace)',
+    '  --kind <kind>            Repository kind: ai-workspace (default; skills/ and codex-skills/ included)',
     '  --base <ref>             Git base ref for diff/comparison (default: origin/main)',
     '  --device <name>          Device passed to apply-harness-live.mjs (default: auto-detected from host, fallback m3max)',
-    '  --claudehome-dir <dir>   Override Project ClaudeHome path when --kind project-skills',
     '  --json                   Print machine-readable JSON report to stdout',
     '  --help, -h               Print this usage message and exit 0',
     '',
@@ -105,7 +104,6 @@ export function parseArgs(argv = process.argv.slice(2)) {
     kind: 'ai-workspace',
     base: 'origin/main',
     device: null,
-    claudeHomeDir: null,
     json: false,
     help: false,
   };
@@ -120,7 +118,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
       opts.json = true;
       continue;
     }
-    if (arg === '--repo-dir' || arg === '--kind' || arg === '--base' || arg === '--device' || arg === '--claudehome-dir') {
+    if (arg === '--repo-dir' || arg === '--kind' || arg === '--base' || arg === '--device') {
       const next = argv[i + 1];
       if (!next || next.startsWith('--')) {
         throw new Error(`Missing value for ${arg}`);
@@ -130,14 +128,13 @@ export function parseArgs(argv = process.argv.slice(2)) {
       else if (arg === '--kind') opts.kind = next;
       else if (arg === '--base') opts.base = next;
       else if (arg === '--device') opts.device = next;
-      else if (arg === '--claudehome-dir') opts.claudeHomeDir = next;
       continue;
     }
     throw new Error(`Unknown option: ${arg}`);
   }
 
   if (!opts.help && !VALID_KINDS.has(opts.kind)) {
-    throw new Error(`Invalid --kind "${opts.kind}"; expected "ai-workspace" or "project-skills"`);
+    throw new Error(`Invalid --kind "${opts.kind}"; expected "ai-workspace"`);
   }
 
   return opts;
@@ -924,15 +921,15 @@ export function isDiffExplainedByChangedFiles(diffPath, changedFiles, kind = 'ai
     case 'globalRulesUpdated':
       return kind === 'ai-workspace' && anyMatch((f) => f.startsWith('global-rules/'));
     case 'links':
-      if (kind === 'project-skills') {
-        return anyMatch((f) => f.startsWith('skills/'));
-      }
       return anyMatch(
         (f) =>
           f.startsWith('global-rules/') ||
           f.startsWith('templates/task/') ||
-          f.startsWith('scripts/gates/'),
+          f.startsWith('scripts/gates/') ||
+          f.startsWith('skills/'),
       );
+    case 'skills':
+      return kind === 'ai-workspace' && anyMatch((f) => f.startsWith('skills/') || f.startsWith('codex-skills/'));
     case 'claudeFilesUpdated':
       return (
         kind === 'ai-workspace' &&
@@ -960,9 +957,9 @@ export function isDiffExplainedByChangedFiles(diffPath, changedFiles, kind = 'ai
     case 'antigravitySettingsError':
       return kind === 'ai-workspace' && anyMatch((f) => f === 'gemini/antigravity-settings.shared.json');
     case 'agentsSkillLinks':
-      return kind === 'project-skills' && anyMatch((f) => f.startsWith('skills/'));
+      return kind === 'ai-workspace' && anyMatch((f) => f.startsWith('skills/'));
     case 'retiredCodexSkillsRemoved':
-      return kind === 'project-skills' && anyMatch((f) => f.startsWith('codex-skills/'));
+      return kind === 'ai-workspace' && anyMatch((f) => f.startsWith('codex-skills/'));
     case 'retiredClaudeFilesRemoved':
       return kind === 'ai-workspace' && anyMatch((f) => f.startsWith('claude/'));
     case 'modelGroups':
@@ -1206,7 +1203,8 @@ export function isSourceOnlyShellLibrary(relPath, sourceText, sourcedGuardNames 
 
 export function resolveInstalledScriptPath(relPath, { kind, prHome, repoDir }) {
   const norm = String(relPath).replace(/\\/g, '/');
-  if (kind === 'project-skills') {
+  // Skills are installed per skill under ~/.claude/skills and copied into ~/.codex/skills.
+  if (kind === 'ai-workspace' && (norm.startsWith('skills/') || norm.startsWith('codex-skills/'))) {
     if (norm.startsWith('skills/')) {
       const candidate = join(prHome, '.claude', norm);
       const installedExists = existsSync(candidate);
@@ -1737,25 +1735,6 @@ function extractGitRefToDir(repoDir, ref, destDir, tarPath) {
   }
 }
 
-function resolveClaudeHomeSource(explicitDir, realHome) {
-  if (explicitDir) return realpathSync(resolve(explicitDir));
-  const localClaudeHome = join(realHome, 'AI-Agent', 'Claude', 'projects', 'Project ClaudeHome');
-  if (existsSync(join(localClaudeHome, 'sync', 'apply-harness-live.mjs'))) {
-    return realpathSync(localClaudeHome);
-  }
-  return realpathSync(DEFAULT_AI_WORKSPACE_ROOT);
-}
-
-function prepareClaudeHomeMain(sourceDir, runTmp) {
-  const gitCheck = runGit(sourceDir, ['rev-parse', '--verify', 'main']);
-  if (!gitCheck.error && gitCheck.status === 0) {
-    const dest = join(runTmp, 'claudehome-main');
-    extractGitRefToDir(sourceDir, 'main', dest, join(runTmp, 'claudehome-main.tar'));
-    return dest;
-  }
-  return sourceDir;
-}
-
 function parseJsonFromStdout(stdout) {
   const trimmed = String(stdout || '').trim();
   if (!trimmed) throw new Error('empty stdout');
@@ -1774,7 +1753,6 @@ export function runWorkbenchGraybox(rawOptions = {}) {
   const codexBin = rawOptions.codexBin || 'codex';
   const bashBin = rawOptions.bashBin || 'bash';
   const pythonBin = rawOptions.pythonBin || 'python3';
-  const realHome = env.HOME || homedir();
 
   if (!VALID_KINDS.has(kind)) {
     throw new Error(`Invalid kind: ${kind}`);
@@ -1827,36 +1805,26 @@ export function runWorkbenchGraybox(rawOptions = {}) {
     let prApplyScript;
     let baseApplyScript;
     let codexSharedDir;
-    let claudeHomeRunDir = null;
 
-    if (kind === 'project-skills') {
-      const claudeHomeSrc = resolveClaudeHomeSource(rawOptions.claudeHomeDir, realHome);
-      claudeHomeRunDir = prepareClaudeHomeMain(claudeHomeSrc, runTmp);
-      prApplyScript = join(claudeHomeRunDir, 'sync', 'apply-harness-live.mjs');
-      baseApplyScript = prApplyScript;
-      codexSharedDir = claudeHomeRunDir;
-
-      const prProjectsDir = join(prHome, 'AI-Agent', 'Claude', 'projects');
-      const baseProjectsDir = join(baseHome, 'AI-Agent', 'Claude', 'projects');
-      mkdirSync(prProjectsDir, { recursive: true });
-      mkdirSync(baseProjectsDir, { recursive: true });
-      symlinkSync(repoDir, join(prProjectsDir, 'Project Skills'));
-      symlinkSync(baseRepoDir, join(baseProjectsDir, 'Project Skills'));
-    } else {
-      prApplyScript = join(repoDir, 'sync', 'apply-harness-live.mjs');
-      baseApplyScript = join(baseRepoDir, 'sync', 'apply-harness-live.mjs');
-      codexSharedDir = repoDir;
+    prApplyScript = join(repoDir, 'sync', 'apply-harness-live.mjs');
+    baseApplyScript = join(baseRepoDir, 'sync', 'apply-harness-live.mjs');
+    codexSharedDir = repoDir;
+    // Skills install from the live checkout <AI-Agent>/Claude/projects/Project ClaudeHome: point it at each checkout.
+    for (const [home, checkout] of [[prHome, repoDir], [baseHome, baseRepoDir]]) {
+      const projectsDir = join(home, 'AI-Agent', 'Claude', 'projects');
+      mkdirSync(projectsDir, { recursive: true });
+      symlinkSync(checkout, join(projectsDir, 'Project ClaudeHome'));
     }
 
     // --- G1: Temp HOME assembly (PR vs base) ---
     const prApplyRes = spawnSync(nodeBin, [prApplyScript, '--json', '--device', device], {
-      cwd: kind === 'ai-workspace' ? repoDir : claudeHomeRunDir,
+      cwd: repoDir,
       env: { ...env, HOME: prHome, CLAUDE_CONFIG_DIR: join(prHome, '.claude'), CODEX_HOME: join(prHome, '.codex') },
       encoding: 'utf8',
       timeout: 60000,
     });
     const baseApplyRes = spawnSync(nodeBin, [baseApplyScript, '--json', '--device', device], {
-      cwd: kind === 'ai-workspace' ? baseRepoDir : claudeHomeRunDir,
+      cwd: baseRepoDir,
       env: { ...env, HOME: baseHome, CLAUDE_CONFIG_DIR: join(baseHome, '.claude'), CODEX_HOME: join(baseHome, '.codex') },
       encoding: 'utf8',
       timeout: 60000,
@@ -1897,13 +1865,13 @@ export function runWorkbenchGraybox(rawOptions = {}) {
       if (prJson.modelGroups && prJson.modelGroups.error) g1Failures.push(`PR 装配报 modelGroups.error: ${prJson.modelGroups.error}`);
       if (kind === 'ai-workspace') g1Failures.push(...selectGuardApplyErrors(prJson));
 
-      const prAllowed = [runTmp, prHome, repoDir, ...(claudeHomeRunDir ? [claudeHomeRunDir] : [])];
+      const prAllowed = [runTmp, prHome, repoDir];
       const prPathEval = evaluateApplyPaths(prJson, prAllowed);
       outsidePaths.push(...prPathEval.outsidePaths);
     }
 
     if (baseJson) {
-      const baseAllowed = [runTmp, baseHome, baseRepoDir, ...(claudeHomeRunDir ? [claudeHomeRunDir] : [])];
+      const baseAllowed = [runTmp, baseHome, baseRepoDir];
       const basePathEval = evaluateApplyPaths(baseJson, baseAllowed);
       outsidePaths.push(...basePathEval.outsidePaths);
     }
@@ -1912,7 +1880,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
       g1Failures.push(`存在 ${outsidePaths.length} 个超出临时家目录/仓库的绝对路径: ${outsidePaths.slice(0, 5).join(', ')}`);
     }
 
-    if (kind === 'project-skills') {
+    {
       const prSkillsRoot = join(repoDir, 'skills');
       const baseSkillsRoot = join(baseRepoDir, 'skills');
       if (existsSync(prSkillsRoot)) {
@@ -1930,12 +1898,10 @@ export function runWorkbenchGraybox(rawOptions = {}) {
         baseRoots: {
           '<TMP_HOME>': baseHome,
           '<REPO_ROOT>': baseRepoDir,
-          '<CLAUDEHOME_ROOT>': claudeHomeRunDir,
         },
         prRoots: {
           '<TMP_HOME>': prHome,
           '<REPO_ROOT>': repoDir,
-          '<CLAUDEHOME_ROOT>': claudeHomeRunDir,
         },
         changedFiles,
         kind,
@@ -1960,7 +1926,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
       }
     }
 
-    if (kind === 'project-skills' && prJson) {
+    if (prJson && existsSync(join(repoDir, 'skills'))) {
       const skillsLink = join(prHome, '.claude', 'skills');
       const preferredSkill = existsSync(join(repoDir, 'skills', 'thread-to-pr'))
         ? 'thread-to-pr'

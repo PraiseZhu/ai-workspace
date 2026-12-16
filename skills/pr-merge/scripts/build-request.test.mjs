@@ -74,10 +74,10 @@ test('#11 SC1 Mivo PR 进 request.prs，其他仓 PR 进 direct（带 head 和 a
 test('#11 SC1 只有非 Mivo PR 时 request 为 null，PR 全在 direct', () => {
   const { request, direct } = buildRequest(input([
     { repo: 'PraiseZhu/vigil', number: 12 },
-    { repo: 'PraiseZhu/project-skills', number: 11 },
+    { repo: 'PraiseZhu/ai-workspace', number: 11 },
   ]), { gh: fakeGh(), now: () => NOW })
   assert.equal(request, null)
-  assert.deepEqual(direct.map((d) => `${d.repo}#${d.number}`), ['PraiseZhu/vigil#12', 'PraiseZhu/project-skills#11'])
+  assert.deepEqual(direct.map((d) => `${d.repo}#${d.number}`), ['PraiseZhu/vigil#12', 'PraiseZhu/ai-workspace#11'])
 })
 
 test('#11 SC1 只有 Mivo PR 时 direct 为空', () => {
@@ -397,7 +397,7 @@ test('#192 SC1/SC2 build-request 读取走 Praise Merge；mergeStateStatus/merge
   const gh = createGhRunner({ exec, env: { PATH: process.env.PATH, GH_TOKEN: 'personal', GITHUB_TOKEN: 'personal2' }, getToken })
 
   buildRequest(input([
-    { repo: 'PraiseZhu/project-skills', number: 12 },
+    { repo: 'PraiseZhu/ai-workspace', number: 12 },
     { repo: MIVO_REPO, number: 1918 },
   ]), { gh, now: () => NOW })
 
@@ -410,8 +410,8 @@ test('#192 SC1/SC2 build-request 读取走 Praise Merge；mergeStateStatus/merge
 
   // SC2：读 mergeStateStatus / mergeable 不带 App 令牌，不触发签发
   const beforeTokens = tokenCalls.length
-  gh(['pr', 'view', '12', '-R', 'PraiseZhu/project-skills', '--json', 'mergeStateStatus,mergeable'])
-  gh(['api', 'repos/PraiseZhu/project-skills/pulls/12', '--jq', '{mergeable: .mergeable}'])
+  gh(['pr', 'view', '12', '-R', 'PraiseZhu/ai-workspace', '--json', 'mergeStateStatus,mergeable'])
+  gh(['api', 'repos/PraiseZhu/ai-workspace/pulls/12', '--jq', '{mergeable: .mergeable}'])
   assert.equal(tokenCalls.length, beforeTokens)
   assert.equal(seen[2].env.GH_TOKEN, undefined)
   assert.equal(seen[2].env.GH_APP, undefined)

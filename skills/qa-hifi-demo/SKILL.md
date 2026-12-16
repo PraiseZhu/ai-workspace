@@ -31,7 +31,8 @@ description: 高保真可交互 QA demo 工作流——从产品源码提取带 
 ├─ index.html           # 单文件 demo(内嵌 truth + 标准 qa-chrome 运行时,见「demo 合约」)
 ├─ report.json          # verify.mjs 输出的 A/B/C/D/F/X 报告(部署前必须存在且阻断门 PASS)
 ├─ report-pixel.json    # pixel-compare.mjs 输出的门 E 报告(有基准时必须无未裁决 WARN/ERROR/MISSING)
-└─ verify-artifacts/    # verify 失败现场截图(生成产物,不入库)
+├─ verify-artifacts/    # verify 失败现场截图(生成产物,不入库)
+└─ real/                # real-compare.mjs 输出的真机对照页(只含裁剪区域,见「真机对照」)
 ```
 
 ## 执行流（P0→P7，顺序硬性）
@@ -229,7 +230,7 @@ adapter 必须在 bundle **之后**（它读装配好的 `mount`/`states`）、q
 | 档位 | 什么时候 | 证据 | 本 skill |
 |---|---|---|---|
 | 不涉及 | 用户看不到、也操作不到任何变化 | PR 写「不涉及」+ 一句原因 | 不用 |
-| `style` 样式 | 只改静态外观（颜色、间距、字号、图标、文案、固定布局），三问全否 | 「改前 \| 改后」并排截图 | 不用（截图直接贴 PR 正文，不进 demo 总站） |
+| `style` 样式 | 只改静态外观（颜色、间距、字号、图标、文案、固定布局），三问全否 | 「改前 \| 改后」并排截图 | 不用（截图直接贴 PR 正文，不进 demo 总站；带真机层验收项时，对照页按 `global-rules/real-device-check.md` 第 5 步进总站） |
 | `interaction` 交互 | 三问任一为是 | 改前/改后对比截图 + 完整流程 demo | 必用，`meta.tier:"interaction"` + 形态清单 + 流程清单必填 |
 
 **三问**（只要有一问答「是」就是交互档）：
@@ -243,7 +244,7 @@ adapter 必须在 bundle **之后**（它读装配好的 `mount`/`states`）、q
 例子（xindong/mivo-canvas-plugin）：#3012 是样式档，贴截图就够；#3065、#3059 是交互档，要 demo。
 反例：#3087 的旧 demo 是「测试台式」——在产品画面里摆一排 demo 自己加的测试按钮直接切状态，按钮文案不在产品源码里，用户在真实产品里根本不是这样走的，按本标准不合格。
 
-对比截图直接贴进 PR 正文的界面证据段，改前 | 改后并排，不进 demo 总站；总站只放交互档的 demo。交互档的对比截图同样贴在 PR 正文里，demo 链接附在截图下面。
+对比截图直接贴进 PR 正文的界面证据段，改前 | 改后并排，不进 demo 总站；总站只放交互档的 demo，和带真机层验收项的界面档 PR 的「确认稿 | 真机」对照页（见 `global-rules/real-device-check.md` 第 5 步）。交互档的对比截图同样贴在 PR 正文里，demo 链接附在截图下面。
 
 **先读 issue 的两张清单**（交互档开工第一步）：
 
@@ -882,6 +883,17 @@ demo 一律存 PR demo 总站，**不再要求提交进目标仓**；PR 正文�
 
 到了 PR 阶段，`add`（`--pr` 或自动识别 PR）会读 PR 关闭的 issue，把用户确认的版本写进 PR 条目，PR 的 demo 页显示「对照确认稿 v<N>」并链到那一版；确认晚于登记时重跑一次 `add` 即可补上。
 
+### 真机对照（确认稿 | 真机）
+
+界面 PR 里要「在真机上看画面」的验收项，拿真机截图和确认稿（演示页帧）分三层比，不靠印象判断：
+
+1. 装好本 PR 的测试包（测试包怎么打见 `references/test-pack.md`），按流程清单在真机上走到每个状态，存整屏 PNG 截图和同一时刻的界面结构 JSON。原始截图放 `_tmp/`，不放进演示目录。
+2. 写清单：每个状态一条，写确认稿帧图、真机截图、界面结构、裁剪区域（只框插件自己的区域）、应出现和不应出现的部件、位置断言和容差。格式见 [references/real-compare.md](references/real-compare.md)。
+3. 跑 `node scripts/real-compare.mjs --manifest <清单.json> --out <demo-dir>`：① 部件有无 ② 位置偏差（超容差判不过）③ 裁剪区域相似度（低于阈值标「请人看」，不判不过）。退出码 0 没有判不过，1 有判不过，2 清单有错、不生成页面。
+4. 产物在 `<demo-dir>/real/`：`index.html` 逐状态并排「确认稿 | 真机」并列出三层结果，`result.json` 给真机项流程和最终确认包读。随 P4 的 `pr-demos.mjs add` 一起发布，地址是演示目录下的 `real/index.html`。
+
+红线：对照页会发到演示站。裁剪区域不能框进 Cindy 侧栏、任务标题、伙伴头像、账号信息；工具只把裁剪后的像素和清单点名的部件名写进 `real/`。
+
 ### P5 漂移守护
 
 - 产品常量/文案变更后，在宿主项目 `_tmp/<name>-hifi/` 目录上跑 `node scripts/truth.mjs --demo <dir> --check`：
@@ -1053,7 +1065,7 @@ commit + push 本仓 main（best-effort：断网/非 main 分支不阻塞，失�
 **收尾摘要**：本轮有新条目时向用户报一组「自进化」——auto 已落地的写一句话 + commit 短 sha；
 proposal 点名维护者看 EVOLUTION.md；全是 isNew=false 时整组省略。
 
-**台账回流**：本 skill 已归入个人技能唯一总仓（`PraiseZhu/project-skills` 的 `skills/qa-hifi-demo/`）。台账条目通过总仓 PR 更新——只动 `evolution/ledger.json`（经 `evolution-note.mjs add` 生成），不改判定脚本。
+**台账回流**：本 skill 在工作台仓（`PraiseZhu/ai-workspace` 的 `skills/qa-hifi-demo/`）。台账条目通过该仓 PR 更新——只动 `evolution/ledger.json`（经 `evolution-note.mjs add` 生成），不改判定脚本。
 
 ## demo 合约（index.html 必须实现）
 

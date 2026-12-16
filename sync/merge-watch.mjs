@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { acquireSingleInstanceLock } from './sync-fleet.mjs';
 
-const repos = ['project-skills', 'ai-workspace'];
+// Skills, the sweeper and the rules all live in this repo since PraiseZhu/ai-workspace#242.
+export const WATCHED_REPOS = ['ai-workspace'];
 
 function checkState({ runs, statuses }) {
   if (runs.some(r => r.status === 'completed' && r.conclusion !== 'success') ||
@@ -27,7 +28,7 @@ function readState(path) {
   }
 }
 
-function decide(state, { head, checks, sync }) {
+function decide(state, { head, checks, sync }, repos) {
   const heads = Object.fromEntries(repos.map(repo => [repo, head(repo)]));
   const result = (status, notify = false) => ({ status, heads, notify });
   if (repos.every(repo => state.synced[repo] === heads[repo])) return result('UNCHANGED');
@@ -75,7 +76,7 @@ function messageFor(result) {
   const prefix = '五机自动同步异常，请按既有规则处理并决定是否通知用户。';
   if (result.status === 'FAILED') {
     const failed = result.failed.map(repo =>
-      (repo === repos[0] ? '技能仓 ' : '规则仓 ') + result.heads[repo].slice(0, 10));
+      (repo === 'ai-workspace' ? '工作台仓 ' : `${repo} `) + result.heads[repo].slice(0, 10));
     return prefix + failed.join('、') + ' 的主分支检查失败，未启动同步。';
   }
   if (result.status === 'ATTENTION') return prefix + '本轮告警清单有变化，请核对最新同步报告。';
@@ -83,7 +84,7 @@ function messageFor(result) {
   return prefix + '轮询脚本出错，请检查仓库访问及状态目录。';
 }
 
-export async function watch(dir, source, dispatch) {
+export async function watch(dir, source, dispatch, { repos = WATCHED_REPOS } = {}) {
   let lock;
   try {
     lock = acquireSingleInstanceLock(join(dir, 'merge-watch.lock'));
@@ -100,7 +101,7 @@ export async function watch(dir, source, dispatch) {
       result = { status: 'RETRY_NOTICE', notify: true };
     } else {
       try {
-        result = decide(state, await source());
+        result = decide(state, await source(), repos);
         delete state.scriptFailed;
       } catch {
         result = { status: 'SCRIPT_ERROR', notify: !state.scriptFailed };

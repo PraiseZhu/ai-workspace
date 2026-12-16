@@ -416,20 +416,20 @@ test('SC2: parseBuildVerdictLine、extractLatestBuildVerdict 与 alignSingleSele
 });
 
 test('SC3: formatLinkedPrs 格式化四种状态、跨仓前缀与去重排序', () => {
-  const issueUrl = 'https://github.com/PraiseZhu/project-skills/issues/143';
+  const issueUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/143';
   const prs = [
-    { number: 149, state: 'OPEN', isDraft: true, url: 'https://github.com/PraiseZhu/project-skills/pull/149', repository: { nameWithOwner: 'PraiseZhu/project-skills' } },
-    { number: 142, state: 'MERGED', isDraft: false, url: 'https://github.com/PraiseZhu/project-skills/pull/142', repository: { nameWithOwner: 'PraiseZhu/project-skills' } },
-    { number: 145, state: 'OPEN', isDraft: false, url: 'https://github.com/PraiseZhu/project-skills/pull/145', repository: { nameWithOwner: 'PraiseZhu/project-skills' } },
-    { number: 140, state: 'CLOSED', isDraft: false, url: 'https://github.com/PraiseZhu/project-skills/pull/140', repository: { nameWithOwner: 'PraiseZhu/project-skills' } },
+    { number: 149, state: 'OPEN', isDraft: true, url: 'https://github.com/PraiseZhu/ai-workspace/pull/149', repository: { nameWithOwner: 'PraiseZhu/ai-workspace' } },
+    { number: 142, state: 'MERGED', isDraft: false, url: 'https://github.com/PraiseZhu/ai-workspace/pull/142', repository: { nameWithOwner: 'PraiseZhu/ai-workspace' } },
+    { number: 145, state: 'OPEN', isDraft: false, url: 'https://github.com/PraiseZhu/ai-workspace/pull/145', repository: { nameWithOwner: 'PraiseZhu/ai-workspace' } },
+    { number: 140, state: 'CLOSED', isDraft: false, url: 'https://github.com/PraiseZhu/ai-workspace/pull/140', repository: { nameWithOwner: 'PraiseZhu/ai-workspace' } },
     // 重复条目应去重
-    { number: 142, state: 'MERGED', isDraft: false, url: 'https://github.com/PraiseZhu/project-skills/pull/142', repository: { nameWithOwner: 'PraiseZhu/project-skills' } },
+    { number: 142, state: 'MERGED', isDraft: false, url: 'https://github.com/PraiseZhu/ai-workspace/pull/142', repository: { nameWithOwner: 'PraiseZhu/ai-workspace' } },
     // 跨仓 PR 带 owner/repo 前缀
-    { number: 168, state: 'OPEN', isDraft: false, url: 'https://github.com/PraiseZhu/ai-workspace/pull/168', repository: { nameWithOwner: 'PraiseZhu/ai-workspace' } },
+    { number: 168, state: 'OPEN', isDraft: false, url: 'https://github.com/PraiseZhu/Review-PR/pull/168', repository: { nameWithOwner: 'PraiseZhu/Review-PR' } },
   ];
   assert.equal(
     formatLinkedPrs(issueUrl, prs),
-    'PraiseZhu/ai-workspace#168🟢 #140🔴 #142🟣 #145🟢 #149⚪',
+    '#140🔴 #142🟣 #145🟢 #149⚪ PraiseZhu/Review-PR#168🟢',
   );
   assert.equal(formatLinkedPrs(issueUrl, []), '');
 });
@@ -441,9 +441,9 @@ test('SC4: 分组「交给别人」与看门狗状态类 issue 识别', () => {
   assert.equal(isAssignedToOthers(['alice']), true);
   assert.equal(isAssignedToOthers([{ login: 'alice' }, { login: 'bob' }]), true);
 
-  assert.equal(computeGroup({ repo: 'PraiseZhu/project-skills', assignees: ['alice'] }), '交给别人');
-  assert.equal(computeGroup({ repo: 'PraiseZhu/project-skills', assignees: [] }), 'Praise Issue');
-  assert.equal(computeGroup({ repo: 'PraiseZhu/project-skills', assignees: ['PraiseZhu'] }), 'Praise Issue');
+  assert.equal(computeGroup({ repo: 'PraiseZhu/ai-workspace', assignees: ['alice'] }), '交给别人');
+  assert.equal(computeGroup({ repo: 'PraiseZhu/ai-workspace', assignees: [] }), 'Praise Issue');
+  assert.equal(computeGroup({ repo: 'PraiseZhu/ai-workspace', assignees: ['PraiseZhu'] }), 'Praise Issue');
   assert.equal(computeGroup({ repo: 'maintainer-d/handoff-a', assignees: ['maintainer-d'], handoffRepos: TEST_HANDOFF_REPOS }), 'Grok Bot Handoff');
 
   // 看门狗状态类 issue：真实两例均命中，正文后续行提及不误判
@@ -487,7 +487,7 @@ test('SC5: 每周一第一轮列出 60 天没动静的总 issue 和独立 issue�
 
   const candidates = [
     {
-      url: 'https://github.com/PraiseZhu/project-skills/issues/10',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/10',
       title: '[总] 很老的总 issue',
       state: 'OPEN',
       parent: null,
@@ -495,7 +495,7 @@ test('SC5: 每周一第一轮列出 60 天没动静的总 issue 和独立 issue�
       updatedAt: '2026-09-01T00:00:00Z',
     },
     {
-      url: 'https://github.com/PraiseZhu/project-skills/issues/11',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/11',
       title: '很老的独立 issue',
       state: 'OPEN',
       parent: null,
@@ -504,16 +504,16 @@ test('SC5: 每周一第一轮列出 60 天没动静的总 issue 和独立 issue�
     },
     {
       // 子 issue 不列
-      url: 'https://github.com/PraiseZhu/project-skills/issues/12',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/12',
       title: '[子1/2] 很老的子 issue',
       state: 'OPEN',
-      parent: 'https://github.com/PraiseZhu/project-skills/issues/10',
+      parent: 'https://github.com/PraiseZhu/ai-workspace/issues/10',
       body: '普通正文',
       updatedAt: '2026-09-01T00:00:00Z',
     },
     {
       // 不足 60 天不列
-      url: 'https://github.com/PraiseZhu/project-skills/issues/13',
+      url: 'https://github.com/PraiseZhu/ai-workspace/issues/13',
       title: '最近更新过的 issue',
       state: 'OPEN',
       parent: null,
@@ -542,7 +542,7 @@ test('SC5: 每周一第一轮列出 60 天没动静的总 issue 和独立 issue�
   assert.equal(res1.checked, true);
   assert.deepEqual(
     res1.items.map((x) => x.ref),
-    ['PraiseZhu/project-skills/issues/10', 'PraiseZhu/project-skills/issues/11'],
+    ['PraiseZhu/ai-workspace/issues/10', 'PraiseZhu/ai-workspace/issues/11'],
   );
 
   // 同一个周一第二轮：跳过
@@ -561,9 +561,9 @@ test('SC5: 每周一第一轮列出 60 天没动静的总 issue 和独立 issue�
   assert.deepEqual(
     res3.items.map((x) => x.ref),
     [
-      'PraiseZhu/project-skills/issues/10',
-      'PraiseZhu/project-skills/issues/11',
-      'PraiseZhu/project-skills/issues/13',
+      'PraiseZhu/ai-workspace/issues/10',
+      'PraiseZhu/ai-workspace/issues/11',
+      'PraiseZhu/ai-workspace/issues/13',
     ],
   );
 });
@@ -571,11 +571,11 @@ test('SC5: 每周一第一轮列出 60 天没动静的总 issue 和独立 issue�
 test('SC1-SC5 端到端 syncBoard：四栏写入、手动优先级保护、看门狗归档、交给别人分组、周一 60 天清单与 --dry-run 不落盘', () => {
   const dir = makeTempDir();
   try {
-    const rootUrl = 'https://github.com/PraiseZhu/project-skills/issues/143';
-    const childUrl = 'https://github.com/PraiseZhu/project-skills/issues/144';
-    const assignedOutUrl = 'https://github.com/PraiseZhu/project-skills/issues/200';
+    const rootUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/143';
+    const childUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/144';
+    const assignedOutUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/200';
     const watchdogUrl = 'https://github.com/xindong/mivo-canvas-plugin/issues/976';
-    const staleOldUrl = 'https://github.com/PraiseZhu/project-skills/issues/10';
+    const staleOldUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/10';
     const mon1 = Date.parse('2026-12-14T00:08:00Z'); // 周一 Asia/Shanghai 08:08
 
     const boardItems = [
@@ -641,7 +641,7 @@ test('SC1-SC5 端到端 syncBoard：四栏写入、手动优先级保护、看�
         state: 'open',
         title: '[子1/6] 看板同步脚本入库',
         body: '没有写优先级行',
-        parent_issue_url: 'https://api.github.com/repos/PraiseZhu/project-skills/issues/143',
+        parent_issue_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace/issues/143',
         assignees: [],
         updated_at: '2026-12-11T00:00:00Z',
         user: { login: 'PraiseZhu' },
@@ -703,8 +703,8 @@ test('SC1-SC5 端到端 syncBoard：四栏写入、手动优先级保护、看�
               number: 149,
               state: 'OPEN',
               isDraft: true,
-              url: 'https://github.com/PraiseZhu/project-skills/pull/149',
-              repository: { nameWithOwner: 'PraiseZhu/project-skills' },
+              url: 'https://github.com/PraiseZhu/ai-workspace/pull/149',
+              repository: { nameWithOwner: 'PraiseZhu/ai-workspace' },
             },
           ],
         },
@@ -733,17 +733,17 @@ test('SC1-SC5 端到端 syncBoard：四栏写入、手动优先级保护、看�
     assert.equal(existsSync(join(dir, 'pending.json')), false);
     assert.equal(dryReport.groupsUpdated, true);
     assert.equal(dryReport.acceptanceOptionsUpdated, true);
-    assert.ok(dryReport.prioritySet.includes('PraiseZhu/project-skills/issues/143: 空 -> P1'));
-    assert.ok(dryReport.prioritySet.includes('PraiseZhu/project-skills/issues/144: 空 -> P2'));
-    assert.ok(dryReport.prsSet.includes('PraiseZhu/project-skills/issues/143 -> #149⚪'));
-    assert.ok(dryReport.prsSet.includes('PraiseZhu/project-skills/issues/144 -> #149⚪'));
-    assert.ok(dryReport.acceptanceSet.includes('PraiseZhu/project-skills/issues/143: 空 -> 待手测'));
-    assert.ok(dryReport.verdictSet.includes('PraiseZhu/project-skills/issues/143 -> 第 2 次：待人工手测（2026-12-11）'));
-    assert.ok(dryReport.groupSet.includes('PraiseZhu/project-skills/issues/200 -> 交给别人'));
+    assert.ok(dryReport.prioritySet.includes('PraiseZhu/ai-workspace/issues/143: 空 -> P1'));
+    assert.ok(dryReport.prioritySet.includes('PraiseZhu/ai-workspace/issues/144: 空 -> P2'));
+    assert.ok(dryReport.prsSet.includes('PraiseZhu/ai-workspace/issues/143 -> #149⚪'));
+    assert.ok(dryReport.prsSet.includes('PraiseZhu/ai-workspace/issues/144 -> #149⚪'));
+    assert.ok(dryReport.acceptanceSet.includes('PraiseZhu/ai-workspace/issues/143: 空 -> 待手测'));
+    assert.ok(dryReport.verdictSet.includes('PraiseZhu/ai-workspace/issues/143 -> 第 2 次：待人工手测（2026-12-11）'));
+    assert.ok(dryReport.groupSet.includes('PraiseZhu/ai-workspace/issues/200 -> 交给别人'));
     assert.ok(dryReport.watchdogExcluded.includes('xindong/mivo-canvas-plugin/issues/976'));
     assert.ok(dryReport.archived.includes('xindong/mivo-canvas-plugin/issues/976'));
     assert.equal(dryReport.stale60Checked, true);
-    assert.deepEqual(dryReport.stale60.map((s) => s.ref), ['PraiseZhu/project-skills/issues/10']);
+    assert.deepEqual(dryReport.stale60.map((s) => s.ref), ['PraiseZhu/ai-workspace/issues/10']);
 
     // 2. 真实写入第一轮
     const liveClient = makeFakeBoardClient({
@@ -797,7 +797,7 @@ test('SC1-SC5 端到端 syncBoard：四栏写入、手动优先级保护、看�
 test('损坏或结构非法的状态文件报错、跳过优先级与 stale60 写入且不覆盖原文件', () => {
   const dir = makeTempDir();
   try {
-    const issueUrl = 'https://github.com/PraiseZhu/project-skills/issues/300';
+    const issueUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/300';
     const mon1 = Date.parse('2026-12-14T00:08:00Z');
     const makeFixtures = () => ({
       boardItems: [{
@@ -822,7 +822,7 @@ test('损坏或结构非法的状态文件报错、跳过优先级与 stale60 �
         user: { login: 'PraiseZhu' },
       }],
       stale60SearchItems: [{
-        html_url: 'https://github.com/PraiseZhu/project-skills/issues/10',
+        html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/10',
         state: 'open',
         title: '老 issue',
         body: '',
@@ -852,7 +852,7 @@ test('损坏或结构非法的状态文件报错、跳过优先级与 stale60 �
 test('预审 P2-1：子 issue 所在批次 GraphQL 失败时，不覆盖或清空父 issue 既有关联 PR', () => {
   const dir = makeTempDir();
   try {
-    const rootUrl = 'https://github.com/PraiseZhu/project-skills/issues/400';
+    const rootUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/400';
     // 造 26 条活跃条目，使父 issue 在第 1 批（0..24），其子 issue 落在第 2 批（25）
     const boardItems = [];
     const authorSearchItems = [];
@@ -878,7 +878,7 @@ test('预审 P2-1：子 issue 所在批次 GraphQL 失败时，不覆盖或清�
       user: { login: 'PraiseZhu' },
     });
     for (let i = 1; i <= 24; i++) {
-      const u = `https://github.com/PraiseZhu/project-skills/issues/${410 + i}`;
+      const u = `https://github.com/PraiseZhu/ai-workspace/issues/${410 + i}`;
       boardItems.push({
         id: `PVTI_FILL_${i}`,
         content: { url: u, title: `占位 ${i}`, state: 'OPEN', createdAt: '2026-12-11T00:00:00Z', updatedAt: '2026-12-11T00:00:00Z', author: { login: 'PraiseZhu' }, assignees: { nodes: [] }, labels: { nodes: [] } },
@@ -901,7 +901,7 @@ test('预审 P2-1：子 issue 所在批次 GraphQL 失败时，不覆盖或清�
         user: { login: 'PraiseZhu' },
       });
     }
-    const childUrl = 'https://github.com/PraiseZhu/project-skills/issues/499';
+    const childUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/499';
     boardItems.push({
       id: 'PVTI_CHILD_499',
       content: { url: childUrl, title: '[子1/1] 落在第二批的子 issue', state: 'OPEN', createdAt: '2026-12-11T00:00:00Z', updatedAt: '2026-12-11T00:00:00Z', author: { login: 'PraiseZhu' }, assignees: { nodes: [] }, labels: { nodes: [] } },
@@ -918,7 +918,7 @@ test('预审 P2-1：子 issue 所在批次 GraphQL 失败时，不覆盖或清�
       state: 'open',
       title: '[子1/1] 落在第二批的子 issue',
       body: '',
-      parent_issue_url: 'https://api.github.com/repos/PraiseZhu/project-skills/issues/400',
+      parent_issue_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace/issues/400',
       assignees: [],
       updated_at: '2026-12-11T00:00:00Z',
       user: { login: 'PraiseZhu' },
@@ -948,7 +948,7 @@ test('预审 P2-2：周一遇到前置错误时不提前落盘 stale60，下一�
   const dir = makeTempDir();
   try {
     const mon1 = Date.parse('2026-12-14T00:08:00Z');
-    const staleOldUrl = 'https://github.com/PraiseZhu/project-skills/issues/10';
+    const staleOldUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/10';
     const stale60SearchItems = [{
       html_url: staleOldUrl,
       state: 'open',
@@ -980,7 +980,7 @@ test('预审 P2-2：周一遇到前置错误时不提前落盘 stale60，下一�
     const r2 = syncBoard({ client: c2, dryRun: false, now: mon1 + 8 * 60 * 1000, stateDir: dir });
     assert.deepEqual(r2.errors, []);
     assert.equal(r2.stale60Checked, true);
-    assert.deepEqual(r2.stale60.map((s) => s.ref), ['PraiseZhu/project-skills/issues/10']);
+    assert.deepEqual(r2.stale60.map((s) => s.ref), ['PraiseZhu/ai-workspace/issues/10']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1005,9 +1005,9 @@ test('边界回归：超 100 条评论回溯、incomplete_results 抛错、readB
     assert.throws(() => syncBoard({ client: incompleteClient, dryRun: true, stateDir: dir }), /结果不完整/);
 
     // 3. 超过 100 条评论回溯找到 BUILD 验收评论 + 非活动子 issue 归档例外（正常子 issue 留着，看门狗子 issue 仍归档）
-    const rootUrl = 'https://github.com/PraiseZhu/project-skills/issues/500';
-    const oldNormalChildUrl = 'https://github.com/PraiseZhu/project-skills/issues/501';
-    const oldWatchdogChildUrl = 'https://github.com/PraiseZhu/project-skills/issues/502';
+    const rootUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/500';
+    const oldNormalChildUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/501';
+    const oldWatchdogChildUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/502';
     const client = makeFakeBoardClient({
       boardItems: [
         {
@@ -1059,7 +1059,7 @@ test('边界回归：超 100 条评论回溯、incomplete_results 抛错、readB
           state: 'closed',
           title: '[子1/2] 30 天没动静的正常子 issue',
           body: '普通正文',
-          parent_issue_url: 'https://api.github.com/repos/PraiseZhu/project-skills/issues/500',
+          parent_issue_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace/issues/500',
           assignees: [],
           updated_at: '2026-10-02T00:00:00Z',
           user: { login: 'PraiseZhu' },
@@ -1068,7 +1068,7 @@ test('边界回归：超 100 条评论回溯、incomplete_results 抛错、readB
           state: 'open',
           title: '误挂成子 issue 的看门狗',
           body: '这个 issue 由 `.github/workflows/review-watchdog.yml` 自动维护',
-          parent_issue_url: 'https://api.github.com/repos/PraiseZhu/project-skills/issues/500',
+          parent_issue_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace/issues/500',
           assignees: [],
           updated_at: '2026-10-02T00:00:00Z',
           user: { login: 'PraiseZhu' },
@@ -1114,7 +1114,7 @@ test('边界回归：超 100 条评论回溯、incomplete_results 抛错、readB
     // 正常非活动子 issue 因父 issue 还开着而保留；看门狗子 issue 仍被归档
     assert.equal(client.itemsState.has(oldNormalChildUrl), true);
     assert.equal(client.itemsState.has(oldWatchdogChildUrl), false);
-    assert.deepEqual(report.archived, ['PraiseZhu/project-skills/issues/502']);
+    assert.deepEqual(report.archived, ['PraiseZhu/ai-workspace/issues/502']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1214,12 +1214,12 @@ test('#191 SC1: 看板同步中所有非看板读取经 PraiseTriage，个人客
   const dir = makeTempDir();
   try {
     const mon1 = Date.parse('2026-12-14T00:08:00Z');
-    const rootUrl = 'https://github.com/PraiseZhu/project-skills/issues/600';
-    const childUrl = 'https://github.com/PraiseZhu/project-skills/issues/601';
+    const rootUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/600';
+    const childUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/601';
     const xindongUrl = 'https://github.com/xindong/cindy-mivo-plugin/issues/602';
-    const newUrl = 'https://github.com/PraiseZhu/project-skills/issues/603';
-    const inactiveChildUrl = 'https://github.com/PraiseZhu/project-skills/issues/604';
-    const obsoleteUrl = 'https://github.com/PraiseZhu/project-skills/issues/605';
+    const newUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/603';
+    const inactiveChildUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/604';
+    const obsoleteUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/605';
 
     const fixtures = {
       boardItems: [
@@ -1259,7 +1259,7 @@ test('#191 SC1: 看板同步中所有非看板读取经 PraiseTriage，个人客
       ],
       authorSearchItems: [
         { html_url: rootUrl, state: 'open', title: '[总] 身份拆分', body: '优先级：P1', parent_issue_url: null, assignees: [], updated_at: '2026-12-12T00:00:00Z', user: { login: 'PraiseZhu' } },
-        { html_url: childUrl, state: 'open', title: '[子1/2] 子项', body: '优先级：P2', parent_issue_url: 'https://api.github.com/repos/PraiseZhu/project-skills/issues/600', assignees: [], updated_at: '2026-12-12T00:00:00Z', user: { login: 'PraiseZhu' } },
+        { html_url: childUrl, state: 'open', title: '[子1/2] 子项', body: '优先级：P2', parent_issue_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace/issues/600', assignees: [], updated_at: '2026-12-12T00:00:00Z', user: { login: 'PraiseZhu' } },
         { html_url: xindongUrl, state: 'open', title: 'Mivo 仓任务', body: '优先级：P1', parent_issue_url: null, assignees: [], updated_at: '2026-12-12T00:00:00Z', user: { login: 'PraiseZhu' } },
         { html_url: newUrl, state: 'open', title: '新加入任务', body: '优先级：P2', parent_issue_url: null, assignees: [], updated_at: '2026-12-12T00:00:00Z', user: { login: 'PraiseZhu' } },
       ],
@@ -1268,7 +1268,7 @@ test('#191 SC1: 看板同步中所有非看板读取经 PraiseTriage，个人客
           state: 'open',
           title: '[子] 老子项',
           body: '正文',
-          parent_issue_url: 'https://api.github.com/repos/PraiseZhu/project-skills/issues/600',
+          parent_issue_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace/issues/600',
           assignees: [],
           updated_at: '2026-10-02T00:00:00Z',
           user: { login: 'PraiseZhu' },
@@ -1291,7 +1291,7 @@ test('#191 SC1: 看板同步中所有非看板读取经 PraiseTriage，个人客
         },
       },
       stale60SearchItems: [{
-        html_url: 'https://github.com/PraiseZhu/project-skills/issues/10',
+        html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/10',
         state: 'open',
         title: '60 天没动静',
         body: '',
@@ -1489,8 +1489,8 @@ test('#191 SC3: App 令牌取不到时非 0 退出、stderr 写明 owner、看�
     }
 
     // 4) 绝不能发生的事：App 读取失败（如批量 GraphQL / getInfo 报错）时整轮不写看板、不归档、不改状态
-    const keepUrl = 'https://github.com/PraiseZhu/project-skills/issues/610';
-    const obsoleteUrl = 'https://github.com/PraiseZhu/project-skills/issues/611';
+    const keepUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/610';
+    const obsoleteUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/611';
     const { boardClient: bc3, triageClient: tc3 } = makeSplitFakeClients({
       boardItems: [
         {
@@ -1540,10 +1540,10 @@ test('#191 SC4: 相同夹具输入下，拆分后看板写入调用序列（含�
   const dirSplit = makeTempDir();
   try {
     const now = Date.parse('2026-12-13T04:00:00Z');
-    const rootUrl = 'https://github.com/PraiseZhu/project-skills/issues/700';
-    const newUrl = 'https://github.com/PraiseZhu/project-skills/issues/701';
-    const unarchiveUrl = 'https://github.com/PraiseZhu/project-skills/issues/702';
-    const archiveUrl = 'https://github.com/PraiseZhu/project-skills/issues/703';
+    const rootUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/700';
+    const newUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/701';
+    const unarchiveUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/702';
+    const archiveUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/703';
     const xindongUrl = 'https://github.com/xindong/cindy-mivo-plugin/issues/704';
 
     // 模拟真实安装隔离：PraiseZhu 搜索只返回 PraiseZhu 仓，xindong 搜索只返回 xindong 仓，
@@ -1575,7 +1575,7 @@ test('#191 SC4: 相同夹具输入下，拆分后看板写入调用序列（含�
       ],
       authorSearchItems: [
         { html_url: unarchiveUrl, state: 'open', title: '重新活跃的归档条目', body: '优先级：P2', parent_issue_url: null, assignees: [], updated_at: '2026-12-12T02:00:00Z', user: { login: 'PraiseZhu' } },
-        { html_url: newUrl, state: 'open', title: '[子1/2] 新增条目', body: '优先级：P1', parent_issue_url: 'https://api.github.com/repos/PraiseZhu/project-skills/issues/700', assignees: [{ login: 'teammate' }], updated_at: '2026-12-12T01:00:00Z', user: { login: 'PraiseZhu' } },
+        { html_url: newUrl, state: 'open', title: '[子1/2] 新增条目', body: '优先级：P1', parent_issue_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace/issues/700', assignees: [{ login: 'teammate' }], updated_at: '2026-12-12T01:00:00Z', user: { login: 'PraiseZhu' } },
         { html_url: rootUrl, state: 'open', title: '[总] 序列一致性测试', body: '优先级：P0', parent_issue_url: null, assignees: [], updated_at: '2026-12-12T00:00:00Z', user: { login: 'PraiseZhu' } },
       ],
       xindongSearchItems: [
@@ -1598,7 +1598,7 @@ test('#191 SC4: 相同夹具输入下，拆分后看板写入调用序列（含�
       batchResourceMap: {
         [rootUrl]: {
           closedByPullRequestsReferences: {
-            nodes: [{ number: 710, state: 'OPEN', isDraft: false, url: 'https://github.com/PraiseZhu/project-skills/pull/710', repository: { nameWithOwner: 'PraiseZhu/project-skills' } }],
+            nodes: [{ number: 710, state: 'OPEN', isDraft: false, url: 'https://github.com/PraiseZhu/ai-workspace/pull/710', repository: { nameWithOwner: 'PraiseZhu/ai-workspace' } }],
           },
           timelineItems: { nodes: [] },
           comments: {
@@ -1653,7 +1653,7 @@ test('#191 SC5: 无变化的一轮个人调用 <= 1 次且写入 0 次；issue/P
   const dir = makeTempDir();
   try {
     const t1 = Date.parse('2026-12-13T04:00:00Z');
-    const issueUrl = 'https://github.com/PraiseZhu/project-skills/issues/800';
+    const issueUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/800';
     const authorSearchItems = [{
       html_url: issueUrl,
       state: 'open',
@@ -1668,8 +1668,8 @@ test('#191 SC5: 无变化的一轮个人调用 <= 1 次且写入 0 次；issue/P
       number: 810,
       state: 'OPEN',
       isDraft: false,
-      url: 'https://github.com/PraiseZhu/project-skills/pull/810',
-      repository: { nameWithOwner: 'PraiseZhu/project-skills' },
+      url: 'https://github.com/PraiseZhu/ai-workspace/pull/810',
+      repository: { nameWithOwner: 'PraiseZhu/ai-workspace' },
     };
 
     const backing = makeSplitFakeClients({
@@ -1801,7 +1801,7 @@ test('#191 SC5: 无变化的一轮个人调用 <= 1 次且写入 0 次；issue/P
     });
     assert.deepEqual(r4.errors, []);
     assert.equal(r4.skippedNoChange, false);
-    assert.ok(r4.prioritySet.includes('PraiseZhu/project-skills/issues/800: P1 -> P0'));
+    assert.ok(r4.prioritySet.includes('PraiseZhu/ai-workspace/issues/800: P1 -> P0'));
 
     // 第 5 轮（issue/PR 未变，但看板 projectV2.updatedAt 变化）：照常全量同步
     backing.boardClient.setProjectUpdatedAt('2026-12-13T04:30:00Z');
@@ -1845,8 +1845,8 @@ test('#191 预审回归(P1-1/P1-2/P1-3/P2-5): 周一 stale60 前置、私仓本�
   try {
     // 1) P1-1: 周一首轮 stale60 搜索失败时（incomplete_results），在首次看板写入前中止，0 次看板写入、0 归档、不写 pending.json
     const mon1 = Date.parse('2026-12-14T00:08:00Z');
-    const keepUrl = 'https://github.com/PraiseZhu/project-skills/issues/850';
-    const obsoleteUrl = 'https://github.com/PraiseZhu/project-skills/issues/851';
+    const keepUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/850';
+    const obsoleteUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/851';
     const p11 = makeSplitFakeClients({
       boardItems: [
         {
@@ -1973,8 +1973,8 @@ test('#191 预审回归(P1-1/P1-2/P1-3/P2-5): 周一 stale60 前置、私仓本�
     assert.equal(p12.boardClient.itemsState.has(otherPrivateUrl), true);
 
     // 3) P1-3: GraphQL 返回 data.i0=null（无 errors）时视为读不全，整轮 0 写入、不清空既有 PR、不归档
-    const prRootUrl = 'https://github.com/PraiseZhu/project-skills/issues/860';
-    const prOldUrl = 'https://github.com/PraiseZhu/project-skills/issues/861';
+    const prRootUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/860';
+    const prOldUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/861';
     const p13 = makeSplitFakeClients({
       boardItems: [
         {
@@ -2023,7 +2023,7 @@ test('#191 预审回归(P1-1/P1-2/P1-3/P2-5): 周一 stale60 前置、私仓本�
     assert.equal(p13.boardClient.itemsState.has(prOldUrl), true);
 
     // 4) P2-5: 写入期间若发生外部并发改动（写后重读快照与预期状态不一致），不得把外部改动后的 updatedAt 记入缓存
-    const raceUrl = 'https://github.com/PraiseZhu/project-skills/issues/870';
+    const raceUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/870';
     const p25 = makeSplitFakeClients({
       projectUpdatedAt: '2026-12-13T01:00:00Z',
       boardItems: [{
@@ -2090,7 +2090,7 @@ test('#191 预审回归(P1-1/P1-2/P1-3/P2-5): 周一 stale60 前置、私仓本�
       exec: () => { throw new Error('不应执行 gh'); },
     });
     assert.throws(
-      () => nullTokenClient.ghJson(['api', 'repos/PraiseZhu/project-skills/issues/1']),
+      () => nullTokenClient.ghJson(['api', 'repos/PraiseZhu/ai-workspace/issues/1']),
       (err) => err.name === 'AppTokenError' && /PraiseZhu/.test(err.message),
     );
 
@@ -2099,7 +2099,7 @@ test('#191 预审回归(P1-1/P1-2/P1-3/P2-5): 周一 stale60 前置、私仓本�
       if (args[3] === 'search/issues') {
         const page = Number((args.find((a) => a.startsWith('page=')) ?? 'page=1').slice(5));
         const items = Array.from({ length: 100 }, (_, idx) => ({
-          html_url: `https://github.com/PraiseZhu/project-skills/issues/${(page - 1) * 100 + idx + 1}`,
+          html_url: `https://github.com/PraiseZhu/ai-workspace/issues/${(page - 1) * 100 + idx + 1}`,
           state: 'open',
           title: 't',
           body: '',
@@ -2133,7 +2133,7 @@ test('#191 预审第 2 轮回归: 搜索去重数校验、GraphQL 内层空数�
             total_count: 101,
             incomplete_results: false,
             items: Array.from({ length: 100 }, (_, idx) => ({
-              html_url: `https://github.com/PraiseZhu/project-skills/issues/${idx + 1}`,
+              html_url: `https://github.com/PraiseZhu/ai-workspace/issues/${idx + 1}`,
               state: 'open',
               title: 't',
               body: '',
@@ -2146,7 +2146,7 @@ test('#191 预审第 2 轮回归: 搜索去重数校验、GraphQL 内层空数�
           total_count: 101,
           incomplete_results: false,
           items: [{
-            html_url: 'https://github.com/PraiseZhu/project-skills/issues/1',
+            html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/1',
             state: 'open',
             title: 'dup',
             body: '',
@@ -2169,7 +2169,7 @@ test('#191 预审第 2 轮回归: 搜索去重数校验、GraphQL 内层空数�
         return {
           total_count: 2,
           incomplete_results: false,
-          items: [{ html_url: 'https://github.com/PraiseZhu/project-skills/issues/1', state: 'open', title: 'only-one', body: '', updated_at: '2026-12-12T00:00:00Z', user: { login: 'PraiseZhu' } }],
+          items: [{ html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/1', state: 'open', title: 'only-one', body: '', updated_at: '2026-12-12T00:00:00Z', user: { login: 'PraiseZhu' } }],
         };
       }
       throw new Error(`unexpected ${JSON.stringify(args)}`);
@@ -2181,8 +2181,8 @@ test('#191 预审第 2 轮回归: 搜索去重数校验、GraphQL 内层空数�
     assert.equal(shortPageClient.boardClient.calls.length, 0);
 
     // 2) R2 P1-2: closedByPullRequestsReferences.nodes=null 以及评论回溯返回 comments=null → 均视为读不全，0 写入、不清空 PR、不归档
-    const uNullNodes = 'https://github.com/PraiseZhu/project-skills/issues/901';
-    const uObs = 'https://github.com/PraiseZhu/project-skills/issues/902';
+    const uNullNodes = 'https://github.com/PraiseZhu/ai-workspace/issues/901';
+    const uObs = 'https://github.com/PraiseZhu/ai-workspace/issues/902';
     const nullNodes = makeSplitFakeClients({
       boardItems: [
         {
@@ -2343,7 +2343,7 @@ test('#191 预审第 2 轮回归: 搜索去重数校验、GraphQL 内层空数�
     assert.ok(rExt.prioritySet.includes('externalorg/private-repo/issues/71: 空 -> P1'), '外部私仓本人子条目也应恢复同步优先级');
 
     // 4) R2 P2-5: 写后重读时若外部删掉了「验收」中的「待手测」选项并推进项目时间，核验必须失败、清 lastSync，下一轮全量补回
-    const optUrl = 'https://github.com/PraiseZhu/project-skills/issues/910';
+    const optUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/910';
     const optClient = makeSplitFakeClients({
       projectUpdatedAt: '2026-12-13T01:00:00Z',
       boardItems: [{
@@ -2648,7 +2648,7 @@ test('#191 预审第3轮回归：交接仓旧子项个人读取、非交接私�
               total_count: 101,
               incomplete_results: false,
               items: Array.from({ length: 100 }, (_, i) => ({
-                html_url: `https://github.com/PraiseZhu/project-skills/issues/${i + 1}`,
+                html_url: `https://github.com/PraiseZhu/ai-workspace/issues/${i + 1}`,
                 title: `Item ${i + 1}`,
                 state: 'open',
                 updated_at: '2026-12-12T00:00:00Z',
@@ -2694,9 +2694,9 @@ test('#191 预审第3轮回归：交接仓旧子项个人读取、非交接私�
     assert.equal(driftBoardCalls, 0);
 
     // 4) R3 P1-4: timelineItems.nodes=[null]、comments.pageInfo={}、回溯 comments.pageInfo={} 均视为读不全且 0 写入；合法非 PR source={} 正常通过
-    const uGood = 'https://github.com/PraiseZhu/project-skills/issues/501';
-    const uBad = 'https://github.com/PraiseZhu/project-skills/issues/502';
-    const uStale = 'https://github.com/PraiseZhu/project-skills/issues/503';
+    const uGood = 'https://github.com/PraiseZhu/ai-workspace/issues/501';
+    const uBad = 'https://github.com/PraiseZhu/ai-workspace/issues/502';
+    const uStale = 'https://github.com/PraiseZhu/ai-workspace/issues/503';
     for (const badKind of ['timelineNullNode', 'missingHasPreviousPage', 'earlierMissingHasPreviousPage']) {
       const fBad = makeSplitFakeClients({
         authorSearchItems: [{
@@ -3026,7 +3026,7 @@ test('#191 预审第4轮回归：外部私仓三级父子链无序保活、归�
     assert.ok(rReopen.added.includes('externalorg/private-repo/issues/88'), '外部私仓新建本人任务应自动加入看板');
 
     // 3) R4 P2-3: search/issues 缺 total_count 或条目缺 state → 直接抛错、0 看板调用、0 归档；REST 详情缺 state → readIncomplete 且 0 看板写入
-    const uLive = 'https://github.com/PraiseZhu/project-skills/issues/601';
+    const uLive = 'https://github.com/PraiseZhu/ai-workspace/issues/601';
     for (const badSearchPayload of [
       { items: [], incomplete_results: false },
       { total_count: 1, items: [{ html_url: uLive }], incomplete_results: false },
@@ -3061,12 +3061,12 @@ test('#191 预审第4轮回归：外部私仓三级父子链无序保活、归�
     }
 
     // REST 详情缺少 state 时记 readIncomplete 且 0 看板写入
-    const uChildNoStateParent = 'https://github.com/PraiseZhu/project-skills/issues/602';
-    const uParentNoState = 'https://github.com/PraiseZhu/project-skills/issues/600';
+    const uChildNoStateParent = 'https://github.com/PraiseZhu/ai-workspace/issues/602';
+    const uParentNoState = 'https://github.com/PraiseZhu/ai-workspace/issues/600';
     const badRest = makeSplitFakeClients({
       boardItems: [
         mkBoardNode({ id: 'IT_602', url: uChildNoStateParent, title: '[子1/1] 查父缺 state', kind: '子issue' }),
-        mkBoardNode({ id: 'IT_609', url: 'https://github.com/PraiseZhu/project-skills/issues/609', title: '不该被归档', state: 'CLOSED', updatedAt: '2026-10-01T00:00:00Z', status: 'Done' }),
+        mkBoardNode({ id: 'IT_609', url: 'https://github.com/PraiseZhu/ai-workspace/issues/609', title: '不该被归档', state: 'CLOSED', updatedAt: '2026-10-01T00:00:00Z', status: 'Done' }),
       ],
       authorSearchItems: [{
         html_url: uChildNoStateParent,
@@ -3075,7 +3075,7 @@ test('#191 预审第4轮回归：外部私仓三级父子链无序保活、归�
         created_at: '2026-12-10T00:00:00Z',
         updated_at: '2026-12-12T00:00:00Z',
         body: '优先级：P1',
-        parent_issue_url: 'https://api.github.com/repos/PraiseZhu/project-skills/issues/600',
+        parent_issue_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace/issues/600',
         user: { login: 'PraiseZhu' },
         labels: [],
         assignees: [],
@@ -3442,7 +3442,7 @@ test('#191 预审第6轮回归：外仓旧子项 502/缺state 绝不回退个人
     }
 
     // 对照：未识别的跨仓私有旧子项在 App 明确报 HTTP 404 时，允许个人补查一次并正常保留
-    const crossParent = 'https://github.com/PraiseZhu/project-skills/issues/950';
+    const crossParent = 'https://github.com/PraiseZhu/ai-workspace/issues/950';
     const crossPrivateChild = 'https://github.com/otherpriv/secret-repo/issues/101';
     const crossBacking = makeSplitFakeClients({
       boardItems: [
@@ -3479,7 +3479,7 @@ test('#191 预审第6轮回归：外仓旧子项 502/缺state 绝不回退个人
             state: 'open',
             updated_at: '2026-10-01T00:00:00Z',
             body: '优先级：P1',
-            parent_issue_url: 'https://api.github.com/repos/PraiseZhu/project-skills/issues/950',
+            parent_issue_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace/issues/950',
             user: { login: 'PraiseZhu' },
             assignees: [],
           });
@@ -3507,7 +3507,7 @@ test('#191 预审第6轮回归：外仓旧子项 502/缺state 绝不回退个人
     // 2) R6 P2: 窗口外父项预拉返回残缺对象 p0:{state:'OPEN'} 或 URL 不匹配 → 视为读不全、0 看板写入、0 归档
     const extParent70 = 'https://github.com/externalorg/private-repo/issues/70';
     const extChild71 = 'https://github.com/externalorg/private-repo/issues/71';
-    const extOld102 = 'https://github.com/PraiseZhu/project-skills/issues/102';
+    const extOld102 = 'https://github.com/PraiseZhu/ai-workspace/issues/102';
     for (const [label, badNode] of [
       ['partialOnlyState', { state: 'OPEN' }],
       ['urlMismatch', {
@@ -3629,24 +3629,24 @@ test('#239 SC1: Status 识别批准执行章程、已合并关联 PR、BUILD 验
       user: { login: 'PraiseZhu' },
     });
 
-    const uCharterBot = 'https://github.com/PraiseZhu/project-skills/issues/236';
-    const uCharterUser = 'https://github.com/PraiseZhu/project-skills/issues/2361';
-    const uCharterEarlier = 'https://github.com/PraiseZhu/project-skills/issues/2362';
-    const uCharterFake = 'https://github.com/PraiseZhu/project-skills/issues/2363';
+    const uCharterBot = 'https://github.com/PraiseZhu/ai-workspace/issues/236';
+    const uCharterUser = 'https://github.com/PraiseZhu/ai-workspace/issues/2361';
+    const uCharterEarlier = 'https://github.com/PraiseZhu/ai-workspace/issues/2362';
+    const uCharterFake = 'https://github.com/PraiseZhu/ai-workspace/issues/2363';
     const uMergedTimeline = 'https://github.com/PraiseZhu/praise-merge/issues/82';
     const uMergedClosing = 'https://github.com/PraiseZhu/praise-merge/issues/820';
-    const uMentionedMergedPr = 'https://github.com/PraiseZhu/project-skills/issues/2382';
+    const uMentionedMergedPr = 'https://github.com/PraiseZhu/ai-workspace/issues/2382';
     const uClosedPrOnly = 'https://github.com/PraiseZhu/praise-merge/issues/821';
-    const uAccBoard = 'https://github.com/PraiseZhu/project-skills/issues/2364';
-    const uAccComment = 'https://github.com/PraiseZhu/project-skills/issues/2365';
-    const uNoneTodo = 'https://github.com/PraiseZhu/project-skills/issues/2366';
-    const uKeepInProgress = 'https://github.com/PraiseZhu/project-skills/issues/2367';
-    const uParentWithCharter = 'https://github.com/PraiseZhu/project-skills/issues/237';
-    const uChildNoSign = 'https://github.com/PraiseZhu/project-skills/issues/238';
-    const uParentWithClosedChild = 'https://github.com/PraiseZhu/project-skills/issues/2370';
-    const uChildClosed = 'https://github.com/PraiseZhu/project-skills/issues/2380';
-    const uParentNoCharter = 'https://github.com/PraiseZhu/project-skills/issues/2371';
-    const uChildOwnCharter = 'https://github.com/PraiseZhu/project-skills/issues/2381';
+    const uAccBoard = 'https://github.com/PraiseZhu/ai-workspace/issues/2364';
+    const uAccComment = 'https://github.com/PraiseZhu/ai-workspace/issues/2365';
+    const uNoneTodo = 'https://github.com/PraiseZhu/ai-workspace/issues/2366';
+    const uKeepInProgress = 'https://github.com/PraiseZhu/ai-workspace/issues/2367';
+    const uParentWithCharter = 'https://github.com/PraiseZhu/ai-workspace/issues/237';
+    const uChildNoSign = 'https://github.com/PraiseZhu/ai-workspace/issues/238';
+    const uParentWithClosedChild = 'https://github.com/PraiseZhu/ai-workspace/issues/2370';
+    const uChildClosed = 'https://github.com/PraiseZhu/ai-workspace/issues/2380';
+    const uParentNoCharter = 'https://github.com/PraiseZhu/ai-workspace/issues/2371';
+    const uChildOwnCharter = 'https://github.com/PraiseZhu/ai-workspace/issues/2381';
 
     const emptyRes = () => ({
       closedByPullRequestsReferences: { nodes: [] },
@@ -3796,7 +3796,7 @@ test('#239 SC1: Status 识别批准执行章程、已合并关联 PR、BUILD 验
                 state: 'MERGED',
                 isDraft: false,
                 url: 'https://github.com/PraiseZhu/ai-workspace/pull/235',
-                body: '任务 issue：PraiseZhu/ai-workspace#234\n\n## 范围对照\n- 明确不包含：PraiseZhu/project-skills#2382',
+                body: '任务 issue：PraiseZhu/ai-workspace#234\n\n## 范围对照\n- 明确不包含：PraiseZhu/ai-workspace#2382',
                 repository: { nameWithOwner: 'PraiseZhu/ai-workspace' },
               },
             },
@@ -3806,7 +3806,7 @@ test('#239 SC1: Status 识别批准执行章程、已合并关联 PR、BUILD 验
                 state: 'MERGED',
                 isDraft: false,
                 url: 'https://github.com/PraiseZhu/other-repo/pull/99',
-                body: 'Closes #2382\n<!--\n任务 issue：PraiseZhu/project-skills#2382\n-->',
+                body: 'Closes #2382\n<!--\n任务 issue：PraiseZhu/ai-workspace#2382\n-->',
                 repository: { nameWithOwner: 'PraiseZhu/other-repo' },
               },
             },
@@ -3927,7 +3927,7 @@ test('#239 SC1: Status 识别批准执行章程、已合并关联 PR、BUILD 验
 
     // 验证指纹：已合并 timeline PR 事后补写「任务 issue」声明（PR 状态/号和 issue updated_at 均未变），下一轮不被短路并推到 In Progress
     batchResourceMap[uMentionedMergedPr].timelineItems.nodes[0].source.body =
-      '任务 issue：PraiseZhu/project-skills#2382\n\n## 改了什么\n补齐归属声明';
+      '任务 issue：PraiseZhu/ai-workspace#2382\n\n## 改了什么\n补齐归属声明';
     const report3 = syncBoard({ boardClient, triageClient, dryRun: false, now: now + 16 * 60 * 1000, stateDir: dir, handoffRepos: [] });
     assert.deepEqual(report3.errors, []);
     assert.equal(report3.skippedNoChange, false, '已合并 timeline PR 补声明任务归属必须使指纹变化，不能跳过同步');

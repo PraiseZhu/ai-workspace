@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// verify-pr.mjs — 按仓库卡执行 PR 完成证明与自动反证（PraiseZhu/project-skills#114）。
+// verify-pr.mjs — 按仓库卡执行 PR 完成证明与自动反证（原技能仓 #114）。
 //   - verify 条目带 ci_check：只读 PR 当前版本对应 CI 检查的结论，不重跑命令。
 //   - verify 条目不带 ci_check：在 PR 当前版本的临时 worktree 中先跑 setup，再逐条跑命令并记录退出码和耗时，跑完删掉临时目录。
 //   - 反证：PR 同时改了测试文件与非测试代码文件时，将非测试代码撤回到分叉点（新加代码删除），跑 targeted_test，
