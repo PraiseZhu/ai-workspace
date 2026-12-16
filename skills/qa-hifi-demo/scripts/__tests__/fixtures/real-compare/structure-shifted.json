@@ -1,0 +1,8 @@
+{
+  "parts": [
+    { "name": "sidebar-account", "text": "private-account@example.invalid", "x": 2, "y": 2, "width": 12, "height": 4 },
+    { "name": "tab-canvas", "text": "画布", "x": 25, "y": 4, "width": 12, "height": 6 },
+    { "name": "filter", "text": "筛选", "x": 46, "y": 4, "width": 14, "height": 6 },
+    { "name": "content", "x": 20, "y": 16, "width": 40, "height": 20 }
+  ]
+}
