@@ -57,7 +57,7 @@ test('#94 SC2 BUILD 的真实开工消息可直接写章程，保留用户原话
   write({ gh, rootRef: start.root, raw: start.charter });
   assert.deepEqual(read({ gh, rootRef: ROOT }).charter, {
     schema: 'approve-exec/charter@1', merge: { auto_request: true, bases: ['main'] },
-    conflict: { same_file: 'serial' }, prereview: 'feature', early_start: false, max_parallel: 4,
+    conflict: { same_file: 'serial' }, prereview: 'feature', early_start: true, max_parallel: 4,
     manual_test: '用户', user_words: USER_WORDS, lead_session: LEAD, acceptor_session: BUILD,
   });
   const [header, , words] = START.split('\n');
