@@ -14,7 +14,7 @@
 // 结果里只出现清单点名的部件名，不抄界面结构 JSON 里的其他字段，也不写输入文件的路径。
 // 格式说明见 ../references/real-compare.md。
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
@@ -364,6 +364,9 @@ export function loadManifest(manifestPath) {
     const similarityThreshold = s.similarityThreshold ?? defaults.similarityThreshold;
     if (!isNum(similarityThreshold) || similarityThreshold < 0 || similarityThreshold > 1)
       problems.push(`${tag}的 similarityThreshold 必须是 0 到 1 之间的数`);
+    const pixelThreshold = s.pixelThreshold ?? defaults.pixelThreshold;
+    if (!isNum(pixelThreshold) || pixelThreshold < 0 || pixelThreshold > 1)
+      problems.push(`${tag}的 pixelThreshold 必须是 0 到 1 之间的数`);
     const mask = s.mask ?? [];
     if (!Array.isArray(mask) || mask.some((m) => !Array.isArray(m) || m.length !== 4 || !m.every(isNum)))
       problems.push(`${tag}的 mask 必须是 [x, y, width, height] 数组的列表（确认稿坐标）`);
@@ -395,7 +398,7 @@ export function loadManifest(manifestPath) {
       absent,
       positions,
       similarityThreshold,
-      pixelThreshold: s.pixelThreshold ?? defaults.pixelThreshold,
+      pixelThreshold,
       mask,
     });
   }
@@ -625,7 +628,9 @@ function parseArgs(argv) {
 
 const USAGE = '用法：node real-compare.mjs --manifest <清单.json> --out <PR 演示目录>（产物写到 <out>/real/）';
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// 经软链调用（如 ~/.claude/skills/...）时 argv[1] 是软链路径、import.meta.url 是真实路径，两边都解析成真实路径再比
+const realOrSelf = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+if (process.argv[1] && realOrSelf(process.argv[1]) === realOrSelf(fileURLToPath(import.meta.url))) {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     console.log(USAGE);

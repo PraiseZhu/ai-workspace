@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -118,6 +118,16 @@ test('SC1 命令行：判不过时退出码 1，输出摘要', (t) => {
   const r = runCli(['--manifest', join(FIX, 'manifest.json'), '--out', out]);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.deepEqual(JSON.parse(r.stdout).summary, { total: 3, pass: 1, fail: 2, review: 0 });
+});
+
+test('经软链路径调用命令行（如 ~/.claude/skills 下）也照常执行，不静默退出 0', (t) => {
+  const dir = tmp(t);
+  const link = join(dir, 'skill-link');
+  symlinkSync(resolve(HERE, '..', '..'), link, 'dir');
+  const out = join(dir, 'out');
+  const r = spawnSync(process.execPath, [join(link, 'scripts', 'real-compare.mjs'), '--manifest', join(FIX, 'manifest.json'), '--out', out], { encoding: 'utf8' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.ok(existsSync(join(out, 'real', 'index.html')));
 });
 
 test('确认稿是 2 倍图时，位置按比例换算到确认稿坐标、相似度先缩放再比', (t) => {
@@ -253,8 +263,9 @@ test('SC3 浏览器打开对照页：图都加载出来、真机图是裁剪尺�
     for (const u of requests) assert.ok(u.startsWith(base), `请求了 real/ 以外的地址：${u}`);
     if (process.env.REAL_COMPARE_SCREENSHOT) await page.screenshot({ path: process.env.REAL_COMPARE_SCREENSHOT, fullPage: true });
   } finally {
-    await server.close();
+    // 先关浏览器断开长连接，再关服务；反过来 server.close 会等浏览器的 keep-alive 连接而挂住
     await browser.close();
+    await server.close();
   }
 });
 
@@ -285,11 +296,13 @@ test('SC4 状态重复 → 退出码 2，写明重复的状态名', (t) => {
   expectInputError(t, (m) => { m.states[2].key = 'all-good'; }, '状态重复：「all-good」');
 });
 
-test('清单其他错误同样退出码 2：裁剪区域超出截图、宽高比对不上、结构文件缺失', (t) => {
+test('清单其他错误同样退出码 2：裁剪区域超出截图、宽高比对不上、结构文件缺失、像素门槛越界', (t) => {
   expectInputError(t, (m) => { m.states[0].crop = { x: 32, y: 0, width: 48, height: 40 }; }, 'crop 超出真机截图');
   expectInputError(t, (m) => { m.states[0].crop = { x: 16, y: 0, width: 48, height: 20 }; }, '宽高比不一致');
   expectInputError(t, (m) => { delete m.states[0].structure; }, '界面结构没写路径');
   expectInputError(t, (m) => { m.states = []; }, 'states 必须是非空数组');
+  expectInputError(t, (m) => { m.states[2].pixelThreshold = 5; }, '状态「tab-shifted」的 pixelThreshold 必须是 0 到 1 之间的数');
+  expectInputError(t, (m) => { m.states[0].pixelThreshold = 'abc'; }, '状态「all-good」的 pixelThreshold 必须是 0 到 1 之间的数');
 });
 
 test('输出目录 real/ 已有别的东西时不覆盖；本工具上次的产物会整个换掉', (t) => {
