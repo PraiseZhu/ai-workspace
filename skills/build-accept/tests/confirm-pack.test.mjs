@@ -202,3 +202,38 @@ test('测试包路径按交接脱敏写成 ~/... 时，查文件前展开成家�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('审查修复：缺对照页或缺测试包时清单不再要求打开对照页 / 装测试包', () => {
+  const items = [{ id: 'SC2', text: 'SC2 看画面', how: '' }];
+  const bare = renderConfirmPack({ issueRef: 'a/b#1', items, client: 'desktop', pack: null });
+  assert.equal(bare.includes('打开对照页'), false);
+  assert.equal(bare.includes('装上下面的测试包'), false);
+  assert.ok(bare.includes('这一项没有测试包：请按上面的清单确认。'));
+  assert.equal(bare.includes('请只看对照页和图'), false);
+  const withPage = renderConfirmPack({ issueRef: 'a/b#1', items, client: 'phone', compares: [{ result: realResult, page: PAGE }] });
+  assert.ok(withPage.includes('打开对照页'));
+});
+
+test('审查修复：演示站非 404 错误或返回的不是对照结果时按没有对照页处理，exit 0；目录形式 --page 不丢 real/', async () => {
+  const { dir, files } = setup();
+  const server = createServer((req, res) => {
+    if (req.url.includes('/pr-502/')) { res.writeHead(502); res.end(); return; }
+    if (req.url.includes('/pr-html/')) { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<html>spa</html>'); return; }
+    res.writeHead(404); res.end();
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    for (const pr of ['pr-502', 'pr-html']) {
+      const text = await main([...base(files), '--real', `${origin}/demos/x/y/${pr}/real/result.json`, '--client', 'phone']);
+      assert.ok(text.includes(NO_PAGE_LINE), pr);
+    }
+    const res = run([...base(files), '--real', files.real, '--page', 'https://demo.example.invalid/demos/xindong/example/pr-88/real', '--client', 'phone']);
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(res.stdout.includes('(https://demo.example.invalid/demos/xindong/example/pr-88/real/img/assets.mock.png)'));
+    assert.ok(res.stdout.includes('对照页：https://demo.example.invalid/demos/xindong/example/pr-88/real/（'));
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

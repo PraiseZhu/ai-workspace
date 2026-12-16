@@ -211,17 +211,27 @@ export function collectDigest(clientFor, { owners = INSTALLATION_OWNERS, onSkip 
 export async function attachComparePages(digest, { base, prsFor, probe, onSkip = null }) {
   const items = Array.isArray(digest) ? digest : (digest?.manual_pending ?? []);
   if (!base) return digest;
+  const skip = (root, reason) => { if (typeof onSkip === 'function') onSkip({ root, reason: `对照页：${reason}` }); };
   for (const item of items) {
+    let prs;
     try {
-      const pages = [];
-      for (const pr of await prsFor(item)) {
-        const target = comparePageFor(base, pr);
-        if (target && await probe(target.result)) pages.push(target.page);
-      }
-      if (pages.length) item.compare_pages = pages;
+      prs = [...new Set(await prsFor(item))];
     } catch (error) {
-      if (typeof onSkip === 'function') onSkip({ root: item.root, reason: `对照页：${error.message}` });
+      skip(item.root, error.message);
+      continue;
     }
+    // 每个 PR 单独隔离：一个读不到不影响其他 PR 的链接
+    const pages = [];
+    for (const pr of prs) {
+      const target = comparePageFor(base, pr);
+      if (!target) continue;
+      try {
+        if (await probe(target.result)) pages.push(target.page);
+      } catch (error) {
+        skip(item.root, `${pr}：${error.message}`);
+      }
+    }
+    if (pages.length) item.compare_pages = pages;
   }
   return digest;
 }
@@ -232,7 +242,8 @@ export function prsForItem(gh, item) {
   const tasks = item.kind === 'standalone'
     ? [target]
     : readRoot(gh, target.ref).children.map(({ repo, issue }) => parseIssueRef(`${repo}#${issue.number}`));
-  return tasks.flatMap((task) => linkedPulls(gh, task).map((pr) => pr.ref));
+  // 关了没合的 PR 不算：它的对照页不代表最终交付
+  return tasks.flatMap((task) => linkedPulls(gh, task).filter((pr) => pr.state !== 'closed' || pr.merged).map((pr) => pr.ref));
 }
 
 export function collectManualPending(clientFor, { owners = INSTALLATION_OWNERS, onSkip = null } = {}) {
@@ -342,6 +353,9 @@ async function cli() {
     if (values.now !== undefined && (!values.now.trim() || Number.isNaN(Date.parse(values.now)))) {
       throw new Error('--now 必须是合法时间');
     }
+    if (values['demo-base'] !== undefined && !/^https?:\/\/\S+$/.test(values['demo-base'].trim())) {
+      throw new Error('--demo-base 需要 http(s) 开头的演示站根地址');
+    }
     const owners = values.owner?.length ? values.owner.map((o) => o.trim()) : INSTALLATION_OWNERS;
     const fixtureClient = values['gh-fixture'] !== undefined ? ghRunner(values['gh-fixture'].trim()) : null;
     const now = values.now !== undefined ? new Date(values.now.trim()) : new Date();
@@ -349,9 +363,10 @@ async function cli() {
     const onSkip = ({ root, reason }) => console.error(`[manual-digest] 跳过 ${root}：${reason}`);
     const digest = collectDigest(clientFor, { owners, onSkip });
     await attachComparePages(digest, {
-      base: demoBase(values['demo-base']),
+      // 夹具模式只认显式 --demo-base，不读本机配置、不访问真实演示站
+      base: fixtureClient ? (values['demo-base']?.trim() || null) : demoBase(values['demo-base']),
       prsFor: (item) => prsForItem(clientFor(item.root.split('/')[0]), item),
-      probe: async (url) => Boolean(await loadRealResult(url)),
+      probe: async (url) => Boolean(await loadRealResult(url, { onWarn: (msg) => { throw new Error(msg); } })),
       onSkip,
     });
     if (values.json) {

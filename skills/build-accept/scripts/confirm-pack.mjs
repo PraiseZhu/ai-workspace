@@ -45,6 +45,13 @@ export function demoBase(explicit = null) {
   return host ? `https://${host}` : null;
 }
 
+/** 对照页地址规范化：目录形式补上结尾的 /，免得拼图片地址时丢掉 real/ 这一段。 */
+export function normalizePage(page) {
+  const url = new URL(page);
+  if (!url.pathname.endsWith('/') && !/\.[^/]+$/.test(url.pathname)) url.pathname += '/';
+  return url.href;
+}
+
 /** PR 的对照页与结果文件地址（qa-hifi-demo references/real-compare.md「发布」）。 */
 export function comparePageFor(base, prRef) {
   const m = /^([\w.-]+)\/([\w.-]+)#([1-9]\d*)$/.exec(String(prRef ?? '').trim());
@@ -65,13 +72,22 @@ export function checkRealResult(json, label) {
   return json;
 }
 
-/** 读一份 real/result.json：本地路径或网址。文件不存在（本地没有或 HTTP 404）返回 null。 */
-export async function loadRealResult(source, { fetchImpl = globalThis.fetch } = {}) {
+/**
+ * 读一份 real/result.json：本地路径或网址。文件不存在（本地没有或 HTTP 404）返回 null。
+ * 网址读不到（断网、超时、非 404 的错误码、返回的不是对照结果）也返回 null，原因交给 onWarn：
+ * 确认包退回只发清单，不因演示站临时不可达而发不出去。本地文件内容不合格仍报错。
+ */
+export async function loadRealResult(source, { fetchImpl = globalThis.fetch, onWarn = null } = {}) {
   if (/^https?:\/\//i.test(source)) {
-    const res = await fetchImpl(source, { signal: AbortSignal.timeout(15_000) });
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error(`读对照结果失败：${source}（HTTP ${res.status}）`);
-    return checkRealResult(await res.json(), source);
+    try {
+      const res = await fetchImpl(source, { signal: AbortSignal.timeout(15_000) });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return checkRealResult(await res.json(), source);
+    } catch (error) {
+      if (typeof onWarn === 'function') onWarn(`读对照结果失败，按没有对照页处理：${source}（${error.message}）`);
+      return null;
+    }
   }
   if (!existsSync(source)) return null;
   let json;
@@ -129,11 +145,12 @@ export function renderConfirmPack({ issueRef, title = '', items, compares = [], 
   if (!CLIENTS.includes(client)) reject(`--client 只能是 ${CLIENTS.join(' / ')}（当前：${client}）`);
   // 判断不了设备按手机处理：不发测试包
   const desktop = client === 'desktop';
+  const hasPage = compares.some((c) => c.result);
   const out = [`**请你最终确认：${issueRef}${title ? ` ${title}` : ''}**`, ''];
 
   out.push('### 1 分钟检查清单', '');
-  if (desktop) out.push('- [ ] 装上下面的测试包，在电脑上按以下各项走一遍');
-  out.push('- [ ] 打开对照页，逐个状态看左边确认稿和右边真机是否一致');
+  if (desktop && pack) out.push('- [ ] 装上下面的测试包，在电脑上按以下各项走一遍');
+  if (hasPage) out.push('- [ ] 打开对照页，逐个状态看左边确认稿和右边真机是否一致');
   for (const item of items) {
     out.push(`- [ ] ${item.text}${item.how ? `（看什么：${item.how}）` : ''}`);
   }
@@ -156,7 +173,7 @@ export function renderConfirmPack({ issueRef, title = '', items, compares = [], 
         '- 看完：在插件详情页卸载测试版；只卸名字带「测试」的那个，正式版不动。',
       );
     } else {
-      out.push('这一项没有测试包：请只看对照页和图。');
+      out.push(hasPage ? '这一项没有测试包：请只看对照页和图。' : '这一项没有测试包：请按上面的清单确认。');
     }
   }
 
@@ -201,7 +218,8 @@ export async function main(argv = process.argv.slice(2), { fetchImpl = globalThi
     const remote = /^https?:\/\//i.test(source);
     const page = remote ? new URL('index.html', source).href : pages[pageIndex++];
     if (!/^https?:\/\//i.test(page)) reject(`--page 要是 http(s) 地址（当前：${page}）`);
-    compares.push({ result: await loadRealResult(source, { fetchImpl }), page });
+    const onWarn = (msg) => console.error(`[confirm-pack] ${msg}`);
+    compares.push({ result: await loadRealResult(source, { fetchImpl, onWarn }), page: normalizePage(page) });
   }
 
   const pack = values.pack && client === 'desktop' ? readPack(values.pack) : null;

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { attachComparePages, collectDigest, collectManualPending, formatManualDigest } from '../scripts/manual-digest.mjs';
+import { attachComparePages, collectDigest, collectManualPending, formatManualDigest, prsForItem } from '../scripts/manual-digest.mjs';
 
 const digestScript = fileURLToPath(new URL('../scripts/manual-digest.mjs', import.meta.url));
 const repoApiUrl = 'https://api.github.com/repos/xindong/example';
@@ -550,6 +550,52 @@ test('#249 SC3 待手测项有对照页结果文件时附对照页链接，没�
     assert.equal(res.stdout.split('对照页：').length - 1, 1, '只有 #60 有对照页');
   } finally {
     server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('审查修复：对照页按 PR 单独隔离并去重；关了没合的 PR 不算；夹具模式不读本机演示站配置；空 --demo-base 拒绝', async () => {
+  const items = [{ root: 'xindong/example#10', kind: 'root', title: 't', url: null, verdict_number: 1, verdict_url: null, verdict_at: null, unchecked: [] }];
+  const skipped = [];
+  await attachComparePages(items, {
+    base: 'https://demo.example.invalid',
+    prsFor: () => ['xindong/example#1', 'xindong/example#2', 'xindong/example#1', 'xindong/example#3'],
+    probe: async (url) => {
+      if (url.includes('/pr-2/')) throw new Error('HTTP 502');
+      return true;
+    },
+    onSkip: (s) => skipped.push(s),
+  });
+  assert.deepEqual(items[0].compare_pages, [
+    'https://demo.example.invalid/demos/xindong/example/pr-1/real/index.html',
+    'https://demo.example.invalid/demos/xindong/example/pr-3/real/index.html',
+  ]);
+  assert.deepEqual(skipped, [{ root: 'xindong/example#10', reason: '对照页：xindong/example#2：HTTP 502' }]);
+
+  const fixture = standaloneFixture();
+  fixture['api repos/xindong/example/issues/60/timeline?per_page=100&page=1'].push({
+    event: 'cross-referenced',
+    source: { issue: { body: '任务 issue：xindong/example#60', pull_request: { url: 'https://api.github.com/repos/xindong/example/pulls/90' } } },
+  });
+  fixture['api repos/xindong/example/pulls/90'] = { state: 'closed', merged_at: null, head: { sha: 'd'.repeat(40) }, html_url: 'https://github.com/xindong/example/pull/90' };
+  const gh = ([, path]) => fixture[`api ${path}`];
+  assert.deepEqual(prsForItem(gh, { root: 'xindong/example#60', kind: 'standalone' }), ['xindong/example#88']);
+
+  const dir = mkdtempSync(join(tmpdir(), 'manual-digest-offline-'));
+  try {
+    const fixturePath = join(dir, 'standalone.json');
+    const localValues = join(dir, 'local-values.json');
+    writeFileSync(fixturePath, JSON.stringify(standaloneFixture()));
+    writeFileSync(localValues, JSON.stringify({ internal_hosts: { demo_site_host: '127.0.0.1:1' } }));
+    const env = { ...process.env, AI_WORKSPACE_LOCAL_VALUES: localValues };
+    const res = spawnSync(process.execPath, [digestScript, '--owner', 'xindong', '--gh-fixture', fixturePath, '--now', '2026-12-16T02:00:00Z'], { encoding: 'utf8', env });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stderr, '', '夹具模式不得读本机演示站配置、不得发请求');
+    assert.equal(res.stdout.includes('对照页：'), false);
+    const empty = spawnSync(process.execPath, [digestScript, '--demo-base', ' '], { encoding: 'utf8', env });
+    assert.equal(empty.status, 2);
+    assert.match(empty.stderr, /--demo-base 需要 http\(s\) 开头/);
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
