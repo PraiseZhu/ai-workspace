@@ -300,22 +300,33 @@ test('real-device flow runs before merge, asks before install outside approve-ex
   assert.equal(realCheck.includes('由 lead 在交接给 BUILD 前按本流程补齐再交接'), false, 'real-device-check.md 不得让 lead 合并后补跑');
 
   const threadSkill = read('skills/thread-to-pr/SKILL.md');
-  assert.ok(threadSkill.includes('准备段不出测试包、不装测试机'), 'thread-to-pr/SKILL.md 准备段须写明不出测试包');
+  assert.ok(threadSkill.includes('准备段不出测试包、不触发装包、推送或部署'), 'thread-to-pr/SKILL.md 准备段须写明不触发装包、推送或部署');
   const threadPr = read('skills/thread-to-pr/pr.md');
   assert.ok(threadPr.includes('装包和操控测试机前先问用户当次确认'), 'thread-to-pr/pr.md 须写明本机模式装包前先问');
 
+  const approveExec = read('skills/approve-exec/SKILL.md');
+  assert.ok(approveExec.includes('交接时 lead 只核对证据在不在，缺了打回执行会话补齐，不自己补跑'), 'approve-exec/SKILL.md 须写明 lead 交接只核对不补跑');
+
   const ownerProtocol = read('skills/approve-exec/references/owner-protocol.md');
   assert.ok(ownerProtocol.includes('**合并前、清工作树前**'), 'owner-protocol.md 须写明真机比对在合并前做完');
+
+  const childTemplate = read('templates/task/task-issue-child.md');
+  assert.ok(childTemplate.includes('global-rules/real-device-check.md'), 'task-issue-child.md 须指向 real-device-check.md');
+  const buildAccept = read('skills/build-accept/SKILL.md');
+  assert.ok(buildAccept.includes('global-rules/real-device-check.md') && buildAccept.includes('status: "review"'), 'build-accept/SKILL.md 须对齐界面档三层比对「请人看」规则');
+
   for (const [p, stale] of [
     ['skills/approve-exec/SKILL.md', '真机自动证据代测'],
     ['skills/approve-exec/references/owner-protocol.md', '真机自动证据代测'],
     ['skills/approve-exec/references/owner-protocol.md', '及未测真机项验证（界面档按'],
     ['skills/thread-to-pr/ui-evidence.md', '总站只放交互档的 demo。'],
     ['skills/qa-hifi-demo/SKILL.md', '总站只放交互档的 demo。'],
-    ['global-rules/task-issue-detail.md', '和 `paid` 层才留给用户确认。其余'],
+    ['global-rules/task-issue-detail.md', '判据属于看画面）和 `paid` 层才留给用户确认'],
     ['skills/spec/SKILL.md', '只有判据要人看画面的真机项和 paid 层才找用户'],
     ['skills/open-issue/SKILL.md', '只有判据要人看画面的真机项和 `paid` 层才交用户确认'],
     ['templates/task/task-issue-parent.md', '只有「看画面」的项和 paid 层等用户确认'],
+    ['templates/task/task-issue-child.md', '验收方按证据判、不找用户；要人眼判断外观'],
+    ['skills/build-accept/SKILL.md', '只有判据要人看画面的真机项和 `paid` 层记为待人工手测'],
   ]) {
     assert.equal(read(p).includes(stale), false, `${p} 不得保留旧句「${stale}」`);
   }
