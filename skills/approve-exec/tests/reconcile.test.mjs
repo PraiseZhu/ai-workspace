@@ -2983,3 +2983,128 @@ test('#327 SC2/SC3/SC4：lead 在 A、执行会话在 B 时，B 只算本机 own
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('#327 审查回归(P1-1/P1-2)：公开仓 owner_only 远端还原真实 lead_session（不泄 skip-peer-reconcile）及重派 slot>=2 子会话', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reconcile-327-p1-'));
+  const localValuesPath = join(dir, 'local-values.json');
+  const dbPath = join(dir, 'cindy-b.db');
+  const devA = '4'.repeat(64);
+  const devB = '3'.repeat(64);
+  const leadUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const childUuid2 = '22222222-3333-4444-8555-666666666666';
+  writeFileSync(localValuesPath, JSON.stringify({ device_ids: { 'm4-pro': devA, m3max: devB }, session_ids: { build: 'build-1' } }));
+
+  const pubRepo = 'PraiseZhu/ai-workspace';
+  const pubRef = (n) => `${pubRepo}#${n}`;
+  // 设备 B 的本地 SQLite 只有 1 条会话（local:1 在 A，重派给 B 的是 local:2）
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, created_at INTEGER, orca_role TEXT);
+    CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);
+  `);
+  db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run(childUuid2, 'active', 2000, null);
+  db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)').run('m2', childUuid2, 'user', `批准执行开工：${pubRef(11)}「重派」`, 2000);
+  db.close();
+
+  const prevLocalValues = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  const prevDb = process.env.APPROVE_EXEC_CINDY_DB;
+  const prevStore = process.env.APPROVE_EXEC_SESSION_REF_STORE;
+  const prevSelf = process.env.APPROVE_EXEC_SELF_DEVICE;
+  const prevDevs = process.env.APPROVE_EXEC_RECONCILE_DEVICES;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = localValuesPath;
+  process.env.APPROVE_EXEC_CINDY_DB = dbPath;
+  process.env.APPROVE_EXEC_SESSION_REF_STORE = join(dir, 'empty-store.json');
+  process.env.APPROVE_EXEC_SELF_DEVICE = devB;
+  process.env.APPROVE_EXEC_RECONCILE_DEVICES = `${devA},${devB}`;
+  try {
+    const fixture = searchFixture();
+    fixture[searchKey] = { items: [listedIssue(pubRepo, 10)] };
+    fixture[commentsKey(pubRepo, 10)] = [{
+      id: 100,
+      user: { login: 'lead-account' },
+      created_at: T('00:00'),
+      body: `批准执行章程：2026-11-14\n\n<!-- approve-exec:charter v1 ${JSON.stringify({
+        ...CHARTER,
+        lead_session: `local:m4-pro@${pubRef(10)}`,
+        acceptor_session: 'local:build',
+      })} -->`,
+    }];
+    fixture[`api repos/${pubRepo}/issues/10/sub_issues?per_page=100`] = [
+      { number: 11, title: 'reassigned', state: 'open', repository_url: `https://api.github.com/repos/${pubRepo}`, created_at: T('00:00'), closed_at: null, body: '' },
+    ];
+    fixture[commentsKey(pubRepo, 11)] = [
+      {
+        id: 110,
+        user: { login: 'lead-account' },
+        created_at: T('00:00'),
+        body: `批准执行派发：2026-11-14 ${pubRef(11)} → local:m4-pro@本地会话 #1（旧丨1114）\n\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'dispatch', ref: pubRef(11), pr: null, head: null, session: 'local:m4-pro@local:1', at: T('00:00'), id: '110'.padStart(16, '0') })} -->`,
+      },
+      {
+        id: 111,
+        user: { login: 'lead-account' },
+        created_at: T('00:05'),
+        body: `批准执行撤回：2026-11-14 ${pubRef(11)}：重派\n\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'withdraw', ref: pubRef(11), pr: null, head: null, session: 'local:m4-pro@local:1', at: T('00:05'), id: '111'.padStart(16, '0'), note: '重派' })} -->`,
+      },
+      {
+        id: 112,
+        user: { login: 'lead-account' },
+        created_at: T('00:10'),
+        body: `批准执行派发：2026-11-14 ${pubRef(11)} → local:m3max@本地会话 #2（重派丨1114）\n\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'dispatch', ref: pubRef(11), pr: null, head: null, session: 'local:m3max@local:2', at: T('00:10'), id: '112'.padStart(16, '0') })} -->`,
+      },
+    ];
+    fixture[timelineKey(pubRepo, 11)] = [];
+
+    const gh = Object.assign((args) => {
+      const key = args.join(' ');
+      assert.ok(Object.hasOwn(fixture, key), `unexpected gh call: ${key}`);
+      return fixture[key];
+    }, { __login: 'lead-account', owner: 'lead-account' });
+
+    // 1) 远端回查成功：lead_session 还原为真实 UUID，子会话 local:2 经 m4-pro 还原为真实 UUID
+    const remoteCalls = [];
+    const res = reconcileSearch({
+      gh,
+      login: 'lead-account',
+      installationOwner: null,
+      now: T('07:00'),
+      selfDevice: devB,
+      reconcileDevices: parseReconcileDevices(`${devA},${devB}`),
+      remoteRunner: ({ deviceAlias, kind, ref: r, slotRef }) => {
+        remoteCalls.push({ deviceAlias, kind, ref: r, slotRef });
+        if (deviceAlias === 'm4-pro' && kind === 'lead' && r === pubRef(10)) return `${devA}::${leadUuid}`;
+        if (deviceAlias === 'm4-pro' && kind === 'child' && r === pubRef(11) && slotRef === 'local:2') return `${devB}::${childUuid2}`;
+        return '';
+      },
+    });
+    assert.equal(res.runs.length, 1);
+    assert.equal(res.runs[0].lead_session, `${devA}::${leadUuid}`);
+    assert.equal(res.runs[0].children[0].session, `${devB}::${childUuid2}`);
+    assert.ok(remoteCalls.some((c) => c.deviceAlias === 'm4-pro' && c.kind === 'child' && c.slotRef === 'local:2'));
+
+    // 2) 远端回查失败：绝不泄露 ::skip-peer-reconcile 或 local:m4-pro@... 占位符
+    const resOffline = reconcileSearch({
+      gh,
+      login: 'lead-account',
+      installationOwner: null,
+      now: T('07:00'),
+      selfDevice: devB,
+      reconcileDevices: parseReconcileDevices(`${devA},${devB}`),
+      remoteRunner: () => '',
+    });
+    assert.equal(resOffline.runs.length, 1);
+    assert.equal(resOffline.runs[0].lead_session, null);
+  } finally {
+    if (prevLocalValues === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLocalValues;
+    if (prevDb === undefined) delete process.env.APPROVE_EXEC_CINDY_DB;
+    else process.env.APPROVE_EXEC_CINDY_DB = prevDb;
+    if (prevStore === undefined) delete process.env.APPROVE_EXEC_SESSION_REF_STORE;
+    else process.env.APPROVE_EXEC_SESSION_REF_STORE = prevStore;
+    if (prevSelf === undefined) delete process.env.APPROVE_EXEC_SELF_DEVICE;
+    else process.env.APPROVE_EXEC_SELF_DEVICE = prevSelf;
+    if (prevDevs === undefined) delete process.env.APPROVE_EXEC_RECONCILE_DEVICES;
+    else process.env.APPROVE_EXEC_RECONCILE_DEVICES = prevDevs;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

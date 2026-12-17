@@ -18,7 +18,7 @@ import { DEFAULT_OWNER, INSTALLATION_OWNERS } from './lib/app-token.mjs';
 import { capture, openPullsByRepo } from './replay-capture.mjs';
 import { selectCharter, toCharter } from './charter.mjs';
 import { EVENT_MARK_RE } from './event.mjs';
-import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isRawAddress } from './lib/session-ref.mjs';
+import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress } from './lib/session-ref.mjs';
 import { currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
 import { BatchError, mergeDependencyBlockers } from './batch.mjs';
 
@@ -215,7 +215,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
   const childOptions = {
     ...(online?.selfDevice ? { selfDevice: online.selfDevice } : {}),
     ...(online?.reconcileDevices?.length ? { reconcileDevices: online.reconcileDevices } : {}),
-    ...(online?.ownerOnly ? { resolveRemote: false } : {}),
+    ...(online?.remoteRunner ? { remoteRunner: online.remoteRunner } : {}),
   };
   const facts = toFacts(standalone ? {
     ...data,
@@ -226,7 +226,10 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
       closed_at: data.root.closed_at ?? data.children[0].closed_at,
       comments: data.children[0].comments,
     },
-  } : data, now, { childOptions });
+  } : data, now, {
+    ...(online?.charter !== undefined ? { charter: online.charter } : {}),
+    childOptions,
+  });
   const dependencyCache = online?.dependencyCache ?? new Map();
   const timelineCache = online?.timelineCache ?? new Map();
   const depMergedAtCache = online?.depMergedAtCache ?? new Map();
@@ -434,7 +437,7 @@ function installationBudget(counted, calls, deadline, coreRemaining) {
   return { gh, quota, login: ghLogin(counted) };
 }
 
-export function reconcileSearch({ gh, login, installationOwner, now, selfDevice = null, reconcileDevices = [] }) {
+export function reconcileSearch({ gh, login, installationOwner, now, selfDevice = null, reconcileDevices = [], remoteRunner = undefined }) {
   const runs = [];
   const skipped = [];
   const otherDeviceRoots = [];
@@ -517,6 +520,9 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
         }
       }
       const listedIssue = typeof issue.body === 'string' || issue.body === null ? issue : null;
+      const ownerOnlyCharter = ownerOnly
+        ? selectCharter(comments, authors, { resolveRemote: true, ...(remoteRunner ? { remoteRunner } : {}) })
+        : undefined;
       const facts = fromClosedCharterSearch
         ? closedRootFacts({ ref, number, issue, comments, login, now, charter })
         : readFacts({
@@ -525,6 +531,8 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
             login, issue: listedIssue, comments, openPull, checkRuns,
             dependencyCache, timelineCache, depMergedAtCache,
             selfDevice, reconcileDevices, ownerOnly,
+            ...(ownerOnly ? { charter: ownerOnlyCharter } : {}),
+            ...(remoteRunner ? { remoteRunner } : {}),
           },
         });
       if (facts.charter) {
@@ -536,13 +544,19 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
         const filteredDue = ownerOnly
           ? reconciled.due.filter((item) => item.target === 'owner' && localChildRefs.has(String(item.ref ?? '').toLowerCase()))
           : reconciled.due;
+        const rawLeadSession = facts.charter.lead_session;
+        const safeLeadSession = ownerOnly && (
+          typeof rawLeadSession !== 'string'
+          || rawLeadSession.endsWith('::skip-peer-reconcile')
+          || isLeadSessionRef(rawLeadSession)
+        ) ? null : rawLeadSession;
         runs.push({
           ...reconciled,
           children: filteredChildren,
           due: filteredDue,
           ...(ownerOnly ? { owner_only: true } : {}),
           mode: facts.charter.mode ?? 'lead',
-          lead_session: facts.charter.lead_session,
+          lead_session: safeLeadSession,
           acceptor_session: facts.charter.acceptor_session ?? null,
         });
       } else if (fromCharterSearch) skipped.push({ root: ref, reason: '评论中未读到有效运行章程' });

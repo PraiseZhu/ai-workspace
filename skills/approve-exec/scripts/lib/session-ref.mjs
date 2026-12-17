@@ -886,8 +886,13 @@ export function resolveChildSession(ref, sessionToken, {
       if (typeof remoteRunner !== 'function' && isCurrentHostAlias(norm, localValues, selfDeviceOpt)) return;
       candidates.push(norm);
     };
-    addCandidate(deviceAlias);
-    addCandidate(remoteDeviceAlias);
+    if (deviceAlias && isCurrentHostAlias(deviceAlias, localValues, selfDeviceOpt)) {
+      addCandidate(remoteDeviceAlias);
+      addCandidate(deviceAlias);
+    } else {
+      addCandidate(deviceAlias);
+      addCandidate(remoteDeviceAlias);
+    }
     addCandidate('m3max');
     addCandidate('m4-pro');
     for (const alias of candidates) {
