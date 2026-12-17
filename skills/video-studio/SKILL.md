@@ -23,11 +23,11 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 | `init --project <目录> --title <片名>` | 在已有 git 项目铺片子目录模板 | 已实现（子 1） |
 | `validate --film <目录>` | 校验 `film.json` 与 `shots.json` 字段、重叠、总时长（±1 帧）、模式（`A`/`C`）与外传白名单 | 已实现（子 1） |
 | `status --film <目录> [--json]` | 从片子文件现算各镜头阶段与在途单数（只读，不写状态文件） | 已实现（子 1） |
-| `scope --film <目录> [--json]` | 计算批准范围指纹 `scope_sha256` | 已实现（子 1） |
-| `adopt --project <目录> --asset-list <清单>` | 接管已有项目为片子，只新增文件不改已有文件 | 已实现（子 1） |
+| `scope --film <目录> [--check] [--json]` | 计算批准范围指纹 `scope_sha256`；`--check` 核对当前指纹是否被最新一版带范围的已签批准覆盖，不覆盖退出码 `3` | 已实现（子 1；`--check` 子 12） |
+| `adopt --project <目录> --asset-list <清单> [--warmth-unit ratio\|diff]` | 接管已有项目为片子，只新增文件不改已有文件；`--warmth-unit` 声明资产清单冷暖值的单位 | 已实现（子 1；`--warmth-unit` 子 12） |
 | `contract --film <目录> --shot <镜头> [--json]` | 合并设定卡、片子铁律与镜头字段，输出镜头契约与 `contract_sha256` | 已实现（子 1） |
 | `order check --film <目录> --ledger mivo [--est <张>] [--est-videos <段>] [--est-sec <秒>]` | 输出已验签余额（和 `order add` 同一份计算，不读 `film.json` 未签名预算），预计用量超出余额时拒绝 | 已实现（子 1；子 9 改走验签） |
-| `order add --film <目录> --order <号> --shot <镜> --step <步> --maker-model <模型> …` | 经输入门禁校验后追加下单记录到 `orders.jsonl` | 已实现（子 1） |
+| `order add --film <目录> --order <号> --shot <镜> --step <步> --maker-model <模型> …` | 经输入门禁与范围门（同 `scope --check`，含本地 render 单）校验后追加下单记录到 `orders.jsonl` | 已实现（子 1；范围门子 12） |
 | `order collect --film <目录> --order <号> --files <路径,…> [--route <实际通道>]` | 收取产物计算 sha256，实际通道与声明不同时写 `route_drift: true` | 已实现（子 1） |
 | `order fail --film <目录> --order <号> --reason <原因>` | 外部服务明确失败时记录失败 | 已实现（子 1） |
 | `audit --film <目录> [--sha <sha或文件>]` | 列出镜头目录查不到来路的文件，或打印完整来路链 | 已实现（子 1） |
@@ -43,7 +43,7 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 | `render --film <目录> --shot <镜> [--frames <帧号,…>]` | 做法 C：本机 three.js + 无头 Chrome 确定性逐帧渲染 | 已实现（子 6），见 [docs/render.md](docs/render.md) |
 | `vs-reconcile.mjs` / `vs-tick.py` | 视频对账纯计算与 M4 本机脚本模式定时叫醒 | 已实现（子 7），见 [docs/reconcile.md](docs/reconcile.md) |
 | `qc pack\|record\|report` | 生成看图验片包（白边编号、2×2 放大、对照图）与校验验片报告 | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
-| `exam run\|pack\|grade\|status` | 考卷运行、出卷、判分与可信表 `trust.json` | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
+| `exam run\|pack\|grade\|status` | 考卷运行、出卷、判分与可信表 `trust.json`；`exam pack --suite likeness-<系列>` 必须带 `--film <同系列片子目录>`，角色设定从片子设定卡读、和正式验片同源 | 已实现（子 8；`--film` 子 12），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `escape add --film <目录> --shot <镜> --file <文件> --defect <类> --words "<原话>"` | 漏检回灌：把用户发现的漏检收入考卷并标记待重考 | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `accept --film <目录> [--sessions-closed]`、`accept files\|waive` | BUILD 交片终验 10 项、关卡 3 覆盖清单、签名免检记录 | 已实现（子 9），见 [docs/accept.md](docs/accept.md) |
 | `cloud plan\|record` | 关卡 3 批准后云端归档清单与回读 md5 校验 | 已实现（子 9），见 [docs/accept.md](docs/accept.md) |
