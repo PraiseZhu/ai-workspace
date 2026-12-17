@@ -538,9 +538,10 @@ export function reconcile(facts) {
     }
 
     // 判通过后代码变了：只认 v3 事件里记的版本（旧手写评论不产生复核）。
+    // 合并伙伴路线（route === 'partner'）在审查中不每推一次就复核，等进入 merge_ready 再复核最终要合入的版本（#319）。
     const isSubIssue = Boolean(facts.root && facts.root.toLowerCase() !== child.ref.toLowerCase());
     const stale = Boolean(s.pass && !s.pass.legacy && s.pass.head && pr && !pr.merged && pr.head && pr.head !== s.pass.head);
-    if (stale && !direct && !(route === 'self' && s.stage === 'merge_ready')) add(child.ref, 'recheck', 'lead', s.pass.at, `判通过时的版本是 ${s.pass.head.slice(0, 7)}，PR #${pr.number} 现在是 ${pr.head.slice(0, 7)}：对新增改动跑一次 check-pr.mjs --stage recheck`);
+    if (stale && !direct && !(route === 'self' && s.stage === 'merge_ready') && !(route === 'partner' && s.stage === 'in_review')) add(child.ref, 'recheck', 'lead', s.pass.at, `判通过时的版本是 ${s.pass.head.slice(0, 7)}，PR #${pr.number} 现在是 ${pr.head.slice(0, 7)}：对新增改动跑一次 check-pr.mjs --stage recheck`);
 
     const lastCommit = pr?.commits.at(-1)?.at ?? null;
     const mergeReq = route === 'partner' ? currentMergeRequest(child, pr) : null;
@@ -571,7 +572,7 @@ export function reconcile(facts) {
       if (idle > rule.minutes && !pr.pending_checks) {
         add(child.ref, direct ? 'wake_owner' : 'wake_lead', direct ? 'owner' : 'lead', active, `PR #${pr.number} 转正式后 ${idle} 分钟没有新提交也没有新的审查结论（期限 ${rule.minutes}）：${direct ? '执行会话继续跟进本 PR' : '查审查机和本 PR 的跟进会话'}`);
       }
-    } else if (s.stage === 'merge_ready' && waited > rule.minutes) {
+    } else if (s.stage === 'merge_ready' && (route === 'self' ? waited >= 0 : waited > rule.minutes)) {
       if (pr.merge_blockers?.length) continue;
       const currentPass = s.pass?.pr === pr.number && pr.head && s.pass.head === pr.head;
       if (route === 'self' && s.pass?.pr === pr.number && !currentPass) {
