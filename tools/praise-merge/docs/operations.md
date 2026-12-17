@@ -320,7 +320,7 @@ Mivo CI 变红：integration/generation-recovery
 `merged` 事件除了告诉用户，还要通知发起这次合并的会话：「批准执行」的 lead 收到通知才会派下一批（用户 2026-11-07 定）。合并请求或通知登记里的 `notify_session` 就是这个会话的地址（`<deviceId>::<会话 id>`），伙伴把它们原样存在 `requests/` 下。自动接单合入的本人 PR 没有合并请求，地址来自 lead 发的通知登记（2026-11-08 起，PraiseZhu/praise-merge#40）。
 
 - **本机目标与异机目标的写法（2026-12-17 起，PraiseZhu/ai-workspace#321）**：**本机目标必须用裸 `sessionId`**（去掉当前运行机的 `<selfDeviceId>::` 前缀），**异机目标才带 `<deviceId>::<sessionId>`**。带本机设备前缀调 `send_to_session` 会触发同机跨设备回环，返回 `DELIVERY_UNKNOWN` 或 `REMOTE_DEVICE_OFFLINE` 导致失联；`merged` 与 `lane_pause_reminder` 两条通知路径均遵守同一规范化口径。
-- **脚本直发同机合入通知**：`scripts/cindy-tick.mjs` 捕获 `merged` 事件时，按最新一份包含该 PR 的 `requests/*.json` 解析 `notify_session`；若解析为本机目标，脚本会先调用 `closeLinkedIssues` 补关关联 issue，再直接用裸 `<sessionId>` 调 `sessions.dispatch` 发送 `praise-merge 已合并 <owner/repo>#<号>`（带去重与失败重试队列），并在给伙伴的唤醒消息中写明补关与直发结果。**唤醒消息已写明「已由脚本直发通知本机 lead 会话，伙伴无需重复发送」或「已加入待重试队列下轮补发，伙伴无需重复发送」时，伙伴只需向用户汇报合入与补关结果，不再重复补关、不再重复调用 `send_to_session`。**
+- **脚本直发同机合入通知**：`scripts/cindy-tick.mjs` 捕获 `merged` 事件时，按最新一份包含该 PR 的 `requests/*.json` 解析 `notify_session`；若解析为本机目标，脚本会先调用 `closeLinkedIssues` 补关关联 issue，再直接用裸 `<sessionId>` 调 `sessions.dispatch` 发送 `praise-merge 已合并 <owner/repo>#<号>`（带去重与有上限的失败重试队列），并在给伙伴的唤醒消息中写明补关与直发结果。**唤醒消息已写明「已由脚本直发通知本机 lead 会话（`<sessionId>`），伙伴无需重复发送」、「此前已由脚本完成补关检查并直发通知本机 lead 会话（`<sessionId>`），伙伴无需重复发送」或「已加入待重试队列下轮补发，伙伴无需重复发送」时，伙伴只需向用户汇报合入与补关结果，不再重复补关、不再重复调用 `send_to_session`。**
 - **跨机目标与未登记 PR**：若 `notify_session` 解析为异机 `<otherDeviceId>::<sessionId>`，脚本不调本机 `sessions.dispatch`，会在唤醒消息里附带解析好的跨机地址；伙伴按下面步骤先补关关联 issue，再通过 `send_to_session` 投递。未登记或最新一份请求不含 `notify_session` 的 PR 仍按第 1 步补关 issue，不发通知。
 
 对需要由伙伴处理的 `merged` 事件（跨机目标、未登记 PR 或脚本未代发的场景），按顺序做：

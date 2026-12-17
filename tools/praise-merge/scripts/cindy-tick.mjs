@@ -20,7 +20,7 @@ import { readConfig, resolveSelfDeviceId, toBuildNotifyConfig, toCindyGroupConfi
 import { FEISHU_API, openFeishuSender } from '../src/feishu.mjs'
 import { sendRedNotices, toFeishuNote, toRedNoticePlan, toRoundFailure } from '../src/red-notice.mjs'
 import { PAUSE_REMINDER_TYPE, sendPauseReminders, toPauseFeishuNote, toPauseRoundFailure } from '../src/pause-notice.mjs'
-import { lookupNotifyTarget, readRequestFiles, toMergeDedupKey, toMergeNotifyMessage } from '../src/merge-notify.mjs'
+import { coalesceMergedEvents, lookupNotifyTarget, readRequestFiles, toMergeDedupKey, toMergeNotifyMessage } from '../src/merge-notify.mjs'
 import { isGroupEvent, isMainResume, MAIN_RED_TYPE, toGroupBroadcast, toGroupSection } from '../src/group-notice.mjs'
 import { selectStateDir, createStore } from '../src/queue.mjs'
 import { createClientFactory } from '../src/cli.mjs'
@@ -349,6 +349,8 @@ const MERGE_NOTIFY_SENT_FILE = 'merge-notify-sent.json'
 const MERGE_NOTIFY_SENT_LIMIT = 200
 const MERGE_NOTIFY_PENDING_FILE = 'pending-merge-notify.json'
 const MERGE_NOTIFY_PENDING_LIMIT = 50
+export const MERGE_NOTIFY_MAX_ATTEMPTS = 10
+export const MERGE_NOTIFY_RETRY_TTL_MS = 30 * 60_000
 
 export const isMergedEvent = (ev) => ev?.type === 'merged' && typeof ev.repo === 'string' && Boolean(ev.repo.trim()) && Number.isInteger(Number(ev.pr)) && Number(ev.pr) > 0
 
@@ -447,45 +449,70 @@ async function runCloseLinkedIssues({ env = process.env, repo, pr, fetchImpl = f
   }
 }
 
-export async function dispatchMergeNotifications({ channel, stateDir, events = [], partnerEvents = [], selfDeviceId = null, env = process.env, closeIssuesImpl = null, fetchImpl = fetch }) {
+export async function dispatchMergeNotifications({
+  channel,
+  stateDir,
+  events = [],
+  partnerEvents = [],
+  selfDeviceId = null,
+  env = process.env,
+  closeIssuesImpl = null,
+  fetchImpl = fetch,
+  now = Date.now(),
+  maxAttempts = MERGE_NOTIFY_MAX_ATTEMPTS,
+  retryTtlMs = MERGE_NOTIFY_RETRY_TTL_MS,
+}) {
   const entries = readRequestFiles(stateDir)
   const sentList = readMergeNotifySent(stateDir)
   const sent = new Set(sentList)
   const pendingList = readMergeNotifyPending(stateDir)
-  const work = [...pendingList, ...events.filter(isMergedEvent)]
-  const seenInRound = new Set()
+  const work = coalesceMergedEvents([...pendingList, ...events.filter(isMergedEvent)])
   const handledNotesByPr = new Map()
   const failed = []
   const errors = []
   let notified = 0
+  let dropped = 0
 
   for (const ev of work) {
     const dedupKey = toMergeDedupKey(ev)
-    if (seenInRound.has(dedupKey)) continue
-    seenInRound.add(dedupKey)
+    const prKey = `${ev.repo.toLowerCase()}#${ev.pr}`
 
     const resolved = lookupNotifyTarget({ entries, repo: ev.repo, number: ev.pr, selfDeviceId })
     if (!resolved) continue
-    const prKey = `${ev.repo.toLowerCase()}#${ev.pr}`
 
     if (resolved.mode === 'remote') {
       handledNotesByPr.set(prKey, `合入通知（${ev.repo}#${ev.pr}）：跨机 lead 会话，请先补关关联 issue 再用 send_to_session 通知 ${resolved.target}（正文：${toMergeNotifyMessage(ev.repo, ev.pr)}）。`)
       continue
     }
 
-    if (sent.has(dedupKey)) continue
+    if (sent.has(dedupKey) || (dedupKey.endsWith('@') && sentList.some((k) => k.startsWith(`${prKey}@`)))) continue
 
-    let closeOutcome
-    try {
-      const rawOutcome = closeIssuesImpl
-        ? await closeIssuesImpl({ repo: ev.repo, pr: Number(ev.pr), ev })
-        : await runCloseLinkedIssues({ env, repo: ev.repo, pr: Number(ev.pr), fetchImpl })
-      closeOutcome = normalizeCloseOutcome(rawOutcome)
-    } catch (err) {
-      closeOutcome = { ok: false, error: String(err?.message ?? err).trim().split('\n').pop().slice(0, 200) }
+    const prevAttempts = Number(ev.attempts ?? 0)
+    const firstFailedAt = ev.firstFailedAt != null ? Number(ev.firstFailedAt) : null
+    if (prevAttempts >= maxAttempts || (firstFailedAt != null && now - firstFailedAt >= retryTtlMs)) {
+      dropped += 1
+      process.stderr.write(`cindy-tick: merge_notify dropped after retry limit (${ev.repo}#${ev.pr}, attempts=${prevAttempts})\n`)
+      continue
     }
 
-    const closeSummary = formatCloseSummary(closeOutcome)
+    let issuesClosed = ev.issuesClosed === true
+    let closeSummary
+    if (issuesClosed) {
+      closeSummary = '关联 issue 此前已补关检查'
+    } else {
+      let closeOutcome
+      try {
+        const rawOutcome = closeIssuesImpl
+          ? await closeIssuesImpl({ repo: ev.repo, pr: Number(ev.pr), ev })
+          : await runCloseLinkedIssues({ env, repo: ev.repo, pr: Number(ev.pr), fetchImpl })
+        closeOutcome = normalizeCloseOutcome(rawOutcome)
+      } catch (err) {
+        closeOutcome = { ok: false, error: String(err?.message ?? err).trim().split('\n').pop().slice(0, 200) }
+      }
+      issuesClosed = Boolean(closeOutcome.ok && (closeOutcome.result?.failed?.length ?? 0) === 0)
+      closeSummary = formatCloseSummary(closeOutcome)
+    }
+
     const message = toMergeNotifyMessage(ev.repo, ev.pr)
     try {
       const receipt = await channel.call('sessions.dispatch', { target_session_id: resolved.target, message })
@@ -496,16 +523,28 @@ export async function dispatchMergeNotifications({ channel, stateDir, events = [
       notified += 1
       handledNotesByPr.set(prKey, `合入通知（${ev.repo}#${ev.pr}）：${closeSummary}；已由脚本直发通知本机 lead 会话（${resolved.target}），伙伴无需重复发送。`)
     } catch (err) {
-      failed.push({
-        type: 'merged',
-        repo: ev.repo,
-        pr: Number(ev.pr),
-        ...(ev.head ? { head: ev.head } : {}),
-        ...(ev.mergeSha ? { mergeSha: ev.mergeSha } : {}),
-      })
+      const nextAttempts = prevAttempts + 1
+      const failedAt = firstFailedAt ?? now
+      const exhausted = nextAttempts >= maxAttempts || now - failedAt >= retryTtlMs
       errors.push(err.message)
       process.stderr.write(`cindy-tick: merge_notify dispatch failed: ${err.message}\n`)
-      handledNotesByPr.set(prKey, `合入通知（${ev.repo}#${ev.pr}）：${closeSummary}；脚本直发本机 lead 会话（${resolved.target}）失败（${err.message}），已加入待重试队列下轮补发，伙伴无需重复发送。`)
+      if (exhausted) {
+        dropped += 1
+        process.stderr.write(`cindy-tick: merge_notify retry exhausted for ${ev.repo}#${ev.pr} (attempts=${nextAttempts})\n`)
+        handledNotesByPr.set(prKey, `合入通知（${ev.repo}#${ev.pr}）：${closeSummary}；脚本直发本机 lead 会话（${resolved.target}）失败（${err.message}），已达重试上限停止补发，请人工确认该会话状态。`)
+      } else {
+        failed.push({
+          type: 'merged',
+          repo: ev.repo,
+          pr: Number(ev.pr),
+          ...(ev.head ? { head: ev.head } : {}),
+          ...(ev.mergeSha ? { mergeSha: ev.mergeSha } : {}),
+          ...(issuesClosed ? { issuesClosed: true } : {}),
+          attempts: nextAttempts,
+          firstFailedAt: failedAt,
+        })
+        handledNotesByPr.set(prKey, `合入通知（${ev.repo}#${ev.pr}）：${closeSummary}；脚本直发本机 lead 会话（${resolved.target}）失败（${err.message}），已加入待重试队列下轮补发，伙伴无需重复发送。`)
+      }
     }
   }
 
@@ -530,7 +569,7 @@ export async function dispatchMergeNotifications({ channel, stateDir, events = [
     }
   }
 
-  return { notified, errors, notes }
+  return { notified, errors, dropped, notes }
 }
 
 const POS_INT = /^[1-9]\d*$/

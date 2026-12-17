@@ -64,3 +64,39 @@ export function toMergeDedupKey(ev) {
   const sha = ev?.mergeSha || ev?.head || ''
   return `${repo}#${pr}@${sha}`
 }
+
+// runTick 单次合入可能先后产出车道事件（带 head/mergeSha）与 setStatus 事件（仅带 reason、无 sha）；
+// 按 repo#pr 归并，优先保留含 mergeSha/head 的事件并合并重试元数据，避免同轮重复补关与双发通知。
+export function coalesceMergedEvents(events = []) {
+  const byPr = new Map()
+  for (const ev of events) {
+    if (!ev || typeof ev !== 'object') continue
+    const repo = typeof ev.repo === 'string' ? ev.repo.trim() : ''
+    const pr = Number(ev.pr)
+    if (!repo || !Number.isInteger(pr) || pr < 1) continue
+    const prKey = `${repo.toLowerCase()}#${pr}`
+    const prev = byPr.get(prKey)
+    if (!prev) {
+      byPr.set(prKey, { ...ev, repo, pr })
+      continue
+    }
+    const prevScore = (prev.mergeSha ? 2 : 0) + (prev.head ? 1 : 0)
+    const nextScore = (ev.mergeSha ? 2 : 0) + (ev.head ? 1 : 0)
+    const primary = nextScore > prevScore ? ev : prev
+    const secondary = nextScore > prevScore ? prev : ev
+    byPr.set(prKey, {
+      ...secondary,
+      ...primary,
+      repo: primary.repo || secondary.repo,
+      pr,
+      ...(primary.head || secondary.head ? { head: primary.head || secondary.head } : {}),
+      ...(primary.mergeSha || secondary.mergeSha ? { mergeSha: primary.mergeSha || secondary.mergeSha } : {}),
+      ...(prev.issuesClosed || ev.issuesClosed ? { issuesClosed: true } : {}),
+      ...(prev.attempts != null || ev.attempts != null ? { attempts: Math.max(Number(prev.attempts ?? 0), Number(ev.attempts ?? 0)) } : {}),
+      ...(prev.firstFailedAt != null || ev.firstFailedAt != null
+        ? { firstFailedAt: Math.min(Number(prev.firstFailedAt ?? Infinity), Number(ev.firstFailedAt ?? Infinity)) }
+        : {}),
+    })
+  }
+  return [...byPr.values()]
+}

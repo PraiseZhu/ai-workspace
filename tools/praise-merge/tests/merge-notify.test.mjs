@@ -411,3 +411,156 @@ test('#321 SC3 跨机目标不调本机 sessions.dispatch，保留前缀写入�
   assert.ok(!partnerMsg.includes(`${REPO}#81）：`), '被无地址请求覆盖的 PR 不产出通知指令')
   assert.ok(!partnerMsg.includes(`${REPO}#82）：`), '未登记 PR 不产出通知指令')
 })
+
+// ---------- 审查回归：runTick 双 merged 事件归并、重试跳过重复补关与上限/TTL、env.HOME 与 FLEET_SELF_ID ----------
+
+test('#321 回归：runTick 单次合入产出的双 merged 事件（车道事件 + setStatus 无 sha 事件）只补关 1 次、直发 1 次、保留首次补关摘要', async () => {
+  const stateDir = makeTempDir()
+  writeReqFile(stateDir, '1-notify.json', {
+    schema: 'praise-merge/notify@1',
+    notify_session: `${SELF_DEV}::${LOCAL_LEAD}`,
+    prs: [{ repo: REPO, number: 91 }],
+  }, T0)
+
+  const laneEv = { type: 'merged', repo: REPO, pr: 91, head: '1'.repeat(40), mergeSha: '2'.repeat(40) }
+  const statusEv = { type: 'merged', repo: REPO, pr: 91, reason: `merged ${'2'.repeat(40)}` }
+
+  let closeCount = 0
+  const dispatched = []
+  const fakeChannel = {
+    async call(_method, params) {
+      dispatched.push(params)
+      return { target_session_id: params.target_session_id }
+    },
+  }
+
+  const res = await dispatchMergeNotifications({
+    channel: fakeChannel,
+    stateDir,
+    events: [laneEv, statusEv],
+    partnerEvents: [laneEv],
+    selfDeviceId: SELF_DEV,
+    closeIssuesImpl: async ({ repo, pr }) => {
+      closeCount += 1
+      return closeCount === 1
+        ? { repo, pr, closed: [`${repo}#910`], already_closed: [], failed: [] }
+        : { repo, pr, closed: [], already_closed: [`${repo}#910`], failed: [] }
+    },
+  })
+
+  assert.equal(closeCount, 1, '双 merged 事件只补关 1 次')
+  assert.equal(dispatched.length, 1, '双 merged 事件只直发 1 次')
+  assert.equal(res.notified, 1)
+  assert.match(res.notes[0], /已补关 issue owner\/demo-repo#910/, '保留首次补关摘要不被覆盖')
+
+  // 下轮即使再来一条无 sha 的伴生 merged 事件，也命中跨轮去重不再重发
+  const r2 = await dispatchMergeNotifications({
+    channel: fakeChannel,
+    stateDir,
+    events: [statusEv],
+    partnerEvents: [statusEv],
+    selfDeviceId: SELF_DEV,
+    closeIssuesImpl: async () => {
+      closeCount += 1
+      return { closed: [], already_closed: [], failed: [] }
+    },
+  })
+  assert.equal(closeCount, 1)
+  assert.equal(dispatched.length, 1)
+  assert.equal(r2.notified, 0)
+
+  // 失败场景下双 merged 事件落盘 pending-merge-notify.json 也只有 1 条
+  const failState = makeTempDir()
+  writeReqFile(failState, '1-notify.json', { notify_session: `${SELF_DEV}::${LOCAL_LEAD}`, prs: [{ repo: REPO, number: 92 }] }, T0)
+  const failLane = { type: 'merged', repo: REPO, pr: 92, head: '3'.repeat(40), mergeSha: '4'.repeat(40) }
+  const failStatus = { type: 'merged', repo: REPO, pr: 92, reason: 'merged 4444' }
+  const failChannel = { async call() { throw new Error('boom') } }
+  await dispatchMergeNotifications({
+    channel: failChannel,
+    stateDir: failState,
+    events: [failLane, failStatus],
+    partnerEvents: [failLane],
+    selfDeviceId: SELF_DEV,
+    closeIssuesImpl: async () => ({ closed: [], already_closed: [], failed: [] }),
+  })
+  const pending = JSON.parse(readFileSync(join(failState, 'pending-merge-notify.json'), 'utf8'))
+  assert.equal(pending.length, 1)
+  assert.equal(pending[0].mergeSha, '4'.repeat(40))
+  assert.equal(pending[0].issuesClosed, true)
+  assert.equal(pending[0].attempts, 1)
+})
+
+test('#321 回归：重试跳过已成功的 closeLinkedIssues，且达到重试上限或 TTL 后停止重试并移出 pending', async () => {
+  const stateDir = makeTempDir()
+  writeReqFile(stateDir, '1-notify.json', {
+    notify_session: `${SELF_DEV}::${LOCAL_LEAD}`,
+    prs: [{ repo: REPO, number: 93 }],
+  }, T0)
+  const ev = { type: 'merged', repo: REPO, pr: 93, head: '5'.repeat(40), mergeSha: '6'.repeat(40) }
+  let closeCalls = 0
+  let dispatchCalls = 0
+  const failingChannel = {
+    async call() {
+      dispatchCalls += 1
+      throw new Error('ARCHIVED')
+    },
+  }
+  const closeOk = async () => {
+    closeCalls += 1
+    return { closed: [`${REPO}#930`], already_closed: [], failed: [] }
+  }
+
+  // 第 1 次失败：调用 close 1 次，attempts=1，落盘 issuesClosed=true
+  await dispatchMergeNotifications({ channel: failingChannel, stateDir, events: [ev], partnerEvents: [ev], selfDeviceId: SELF_DEV, closeIssuesImpl: closeOk, now: T0, maxAttempts: 3, retryTtlMs: 10 * MIN })
+  assert.equal(closeCalls, 1)
+  assert.equal(dispatchCalls, 1)
+  assert.equal(existsSync(join(stateDir, 'pending-merge-notify.json')), true)
+
+  // 第 2 次重试失败：跳过 closeLinkedIssues，attempts=2
+  await dispatchMergeNotifications({ channel: failingChannel, stateDir, events: [], selfDeviceId: SELF_DEV, closeIssuesImpl: closeOk, now: T0 + MIN, maxAttempts: 3, retryTtlMs: 10 * MIN })
+  assert.equal(closeCalls, 1, '首轮补关已成功，重试不再重复调 closeLinkedIssues')
+  assert.equal(dispatchCalls, 2)
+  assert.equal(existsSync(join(stateDir, 'pending-merge-notify.json')), true)
+
+  // 第 3 次重试失败：达到 maxAttempts=3，移出 pending 不再无限重放
+  const r3 = await dispatchMergeNotifications({ channel: failingChannel, stateDir, events: [], selfDeviceId: SELF_DEV, closeIssuesImpl: closeOk, now: T0 + 2 * MIN, maxAttempts: 3, retryTtlMs: 10 * MIN })
+  assert.equal(closeCalls, 1)
+  assert.equal(dispatchCalls, 3)
+  assert.equal(r3.dropped, 1)
+  assert.equal(existsSync(join(stateDir, 'pending-merge-notify.json')), false, '达重试上限后清空 pending')
+
+  // TTL 过期场景
+  const ttlState = makeTempDir()
+  writeReqFile(ttlState, '1-notify.json', { notify_session: `${SELF_DEV}::${LOCAL_LEAD}`, prs: [{ repo: REPO, number: 94 }] }, T0)
+  const ev94 = { type: 'merged', repo: REPO, pr: 94, head: '7'.repeat(40), mergeSha: '8'.repeat(40) }
+  await dispatchMergeNotifications({ channel: failingChannel, stateDir: ttlState, events: [ev94], selfDeviceId: SELF_DEV, closeIssuesImpl: closeOk, now: T0, maxAttempts: 10, retryTtlMs: 5 * MIN })
+  const before = dispatchCalls
+  const rExpired = await dispatchMergeNotifications({ channel: failingChannel, stateDir: ttlState, events: [], selfDeviceId: SELF_DEV, closeIssuesImpl: closeOk, now: T0 + 6 * MIN, maxAttempts: 10, retryTtlMs: 5 * MIN })
+  assert.equal(dispatchCalls, before, '超过 TTL 后不再调用 sessions.dispatch')
+  assert.equal(rExpired.dropped, 1)
+  assert.equal(existsSync(join(ttlState, 'pending-merge-notify.json')), false)
+})
+
+test('#321 回归：resolveSelfDeviceId 遵循 env.HOME，且显式 FLEET_SELF_ID 大小写不敏感、缺失时不误退回本机 host', () => {
+  const fakeHome = makeTempDir()
+  const cfgDir = makeConfigDir()
+  const lvDir = join(fakeHome, '.config', 'ai-workspace')
+  mkdirSync(lvDir, { recursive: true })
+  writeFileSync(join(lvDir, 'local-values.json'), JSON.stringify({
+    device_ids: { 'm4-pro': 'home-m4-id', m3max: 'home-m3-id' },
+  }))
+
+  assert.equal(
+    resolveSelfDeviceId({ env: { HOME: fakeHome }, configDir: cfgDir, host: 'M4-PRO.local' }),
+    'home-m4-id',
+  )
+  assert.equal(
+    resolveSelfDeviceId({ env: { HOME: fakeHome, FLEET_SELF_ID: 'M3-MAX' }, configDir: cfgDir, host: 'M4-PRO.local' }),
+    'home-m3-id',
+  )
+  assert.equal(
+    resolveSelfDeviceId({ env: { HOME: fakeHome, FLEET_SELF_ID: 'unknown-device' }, configDir: cfgDir, host: 'M4-PRO.local' }),
+    null,
+    '显式 FLEET_SELF_ID 不在设备表时不误退回 host',
+  )
+})

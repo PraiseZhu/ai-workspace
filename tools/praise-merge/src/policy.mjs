@@ -198,11 +198,30 @@ function toUsableDeviceId(raw) {
   return trimmed
 }
 
+function lookupDeviceByName(deviceIds, rawName) {
+  const short = String(rawName ?? '').replace(/\.local$/i, '').trim().toLowerCase()
+  if (!short) return null
+  for (const [key, val] of Object.entries(deviceIds)) {
+    if (key.toLowerCase() === short) {
+      const id = toUsableDeviceId(val)
+      if (id) return id
+    }
+  }
+  const compact = short.replace(/[-_]/g, '')
+  for (const [key, val] of Object.entries(deviceIds)) {
+    if (key.toLowerCase().replace(/[-_]/g, '') === compact) {
+      const id = toUsableDeviceId(val)
+      if (id) return id
+    }
+  }
+  return null
+}
+
 // 解析当前运行机本机设备号（PraiseZhu/ai-workspace#321）：
 // 优先级：1. 环境变量 PRAISE_MERGE_SELF_DEVICE；2. app.json 可选 self_device；
 // 3. 本地私有配置文件（默认 ~/.config/ai-workspace/local-values.json，可用 AI_WORKSPACE_LOCAL_VALUES 覆盖）中的设备表。
 // 均无配置或读不到时返回 null，保持向后兼容。
-export function resolveSelfDeviceId({ env = process.env, app = null, configDir = null, homeDir = homedir(), host = hostname(), localValuesPath = null } = {}) {
+export function resolveSelfDeviceId({ env = process.env, app = null, configDir = null, homeDir, host = hostname(), localValuesPath = null } = {}) {
   const fromEnv = toUsableDeviceId(env?.PRAISE_MERGE_SELF_DEVICE)
   if (fromEnv) return fromEnv
 
@@ -223,7 +242,8 @@ export function resolveSelfDeviceId({ env = process.env, app = null, configDir =
     }
   }
 
-  const lvFile = localValuesPath || env?.AI_WORKSPACE_LOCAL_VALUES || join(homeDir, '.config', 'ai-workspace', 'local-values.json')
+  const effectiveHome = homeDir ?? env?.HOME ?? homedir()
+  const lvFile = localValuesPath || env?.AI_WORKSPACE_LOCAL_VALUES || join(effectiveHome, '.config', 'ai-workspace', 'local-values.json')
   if (!existsSync(lvFile)) return null
   let lv
   try {
@@ -238,25 +258,9 @@ export function resolveSelfDeviceId({ env = process.env, app = null, configDir =
   if (!deviceIds || typeof deviceIds !== 'object' || Array.isArray(deviceIds)) return null
   const fleetSelf = typeof env?.FLEET_SELF_ID === 'string' && env.FLEET_SELF_ID.trim() ? env.FLEET_SELF_ID.trim() : null
   if (fleetSelf) {
-    const byFleet = toUsableDeviceId(deviceIds[fleetSelf])
-    if (byFleet) return byFleet
+    return lookupDeviceByName(deviceIds, fleetSelf)
   }
-  const short = String(host ?? '').replace(/\.local$/i, '').trim().toLowerCase()
-  if (!short) return null
-  for (const [key, val] of Object.entries(deviceIds)) {
-    if (key.toLowerCase() === short) {
-      const id = toUsableDeviceId(val)
-      if (id) return id
-    }
-  }
-  const compact = short.replace(/[-_]/g, '')
-  for (const [key, val] of Object.entries(deviceIds)) {
-    if (key.toLowerCase().replace(/[-_]/g, '') === compact) {
-      const id = toUsableDeviceId(val)
-      if (id) return id
-    }
-  }
-  return null
+  return lookupDeviceByName(deviceIds, host)
 }
 
 // app.json 可选的 feishu 段（#48）：CI 变红时用飞书「Mivo」机器人发私聊。不写就是 null（不发飞书）；
