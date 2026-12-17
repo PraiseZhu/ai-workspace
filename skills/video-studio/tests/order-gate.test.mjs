@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256File } from '../scripts/lib/film.mjs';
@@ -304,8 +305,11 @@ test('SC4 order collect writes route_drift: true only when actual channel differ
     const clip1 = join(fx.filmDir, 'shots', 'S06', 'v1', 'clip_drift.mp4');
     const clip2 = join(fx.filmDir, 'shots', 'S06', 'v2', 'clip_match.mp4');
     mkdirSync(join(fx.filmDir, 'shots', 'S06', 'v2'), { recursive: true });
-    writeFileSync(clip1, 'synthetic-video-drift');
-    writeFileSync(clip2, 'synthetic-video-match');
+    // 视频单回执要解码登记实出时长（#341），片段用 ffmpeg 生成的真视频
+    for (const [clip, color] of [[clip1, 'red'], [clip2, 'blue']]) {
+      const made = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=${color}:size=64x36:rate=24`, '-frames:v', '24', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', clip], { encoding: 'utf8' });
+      assert.equal(made.status, 0, made.stderr);
+    }
 
     // Order 1: declared mivo.video.seedance-2.5, receipt cindy.video.seedance-2.5 -> route_drift: true
     assert.equal(

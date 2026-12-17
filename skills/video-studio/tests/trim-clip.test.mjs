@@ -1,0 +1,276 @@
+// 子 14（PraiseZhu/ai-workspace#341）：短镜头带来路裁帧、按实出时长记账。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { computeBudgetUsage } from '../scripts/lib/budget.mjs';
+import { sha256File } from '../scripts/lib/film.mjs';
+import { countPassthroughFrames } from '../scripts/lib/frames.mjs';
+import { appendOrderRecord, readOrders } from '../scripts/lib/orders.mjs';
+import { billedVideoSec, budgetUsage } from '../scripts/lib/reconcile-rules.mjs';
+import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
+
+const CONTRACT_FRAMES = 50;
+
+function makeClip(path, frames, { fps = 24, color = 'gray', withAudio = false } = {}) {
+  mkdirSync(join(path, '..'), { recursive: true });
+  const args = ['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=${color}:size=320x180:rate=${fps}`];
+  if (withAudio) args.push('-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000');
+  args.push('-frames:v', String(frames), '-c:v', 'libx264', '-pix_fmt', 'yuv420p');
+  if (withAudio) args.push('-c:a', 'aac', '-shortest');
+  args.push(path);
+  const res = spawnSync('ffmpeg', args, { encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr);
+  return path;
+}
+
+// 片子：S06 契约 50 帧（2.0833 秒 × 24fps），一张视频单 v-1 请求 3 秒、交回 97 帧（4.04 秒）
+function setupFilm(root, { withAudio = false } = {}) {
+  const filmDir = join(root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+  const shotsPath = join(filmDir, 'shots.json');
+  const shotsDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+  const list = Array.isArray(shotsDoc) ? shotsDoc : shotsDoc.shots;
+  list.find((s) => s.id === 'S06').duration_sec = CONTRACT_FRAMES / 24;
+  writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
+  writeFileSync(join(filmDir, 'orders.jsonl'), '', 'utf8');
+
+  const kf = writeSyntheticPng(join(filmDir, 'shots', 'S06', 'v1', 'kf_4k.png'), 3840, 2160, '4k');
+  appendOrderRecord(filmDir, { type: 'import', source: 'import', import_source: 'flow', shot: 'S06', version: 1, step: 'upscale_4k', credits: 0, files: [{ path: 'shots/S06/v1/kf_4k.png', sha256: sha256File(kf) }] });
+  appendOrderRecord(filmDir, {
+    type: 'order',
+    order_id: 'v-1',
+    service: 'mivo',
+    shot: 'S06',
+    version: 1,
+    step: 'video',
+    input_sha: sha256File(kf),
+    maker_model: 'm',
+    video_model: 'seedance-2.5',
+    duration_sec: 3,
+    dedupe_key: `S06|1|video|${sha256File(kf)}`,
+    created_at: new Date().toISOString(),
+  });
+  const clip = makeClip(join(filmDir, 'shots', 'S06', 'v1', 'clip.mp4'), 97, { withAudio });
+  return { filmDir, kf, clip };
+}
+
+function collect(filmDir, env, files) {
+  const res = runVs(['order', 'collect', '--film', filmDir, '--order', 'v-1', '--files', files, '--json'], env);
+  assert.equal(res.status, 0, res.stdout || res.stderr);
+  return JSON.parse(res.stdout).record;
+}
+
+function trim(filmDir, env, extra = []) {
+  return runVs(['order', 'trim', '--film', filmDir, '--order', 'v-1', '--json', ...extra], env);
+}
+
+test('SC3 视频单回执解码登记实出时长；已用秒数按请求与实出取大，旧回执按请求时长', () => {
+  const tmp = createTempEnv('vs-trim-sc3-');
+  try {
+    const fx = setupFilm(tmp.root);
+    const rec = collect(fx.filmDir, tmp.env, fx.clip);
+    assert.equal(rec.actual_frames, 97);
+    assert.equal(rec.actual_duration_sec, Number((97 / 24).toFixed(4)));
+    assert.equal(rec.actual_files.length, 1);
+
+    // budget.mjs（order add 余额检查、order check 余额输出）与 reconcile-rules（对账）同一口径
+    const orders = readOrders(fx.filmDir);
+    assert.equal(computeBudgetUsage(orders).video_sec, Number((97 / 24).toFixed(4)));
+    assert.equal(budgetUsage({ orders, approvals: { decisions: [] } }).used.video_sec, Number((97 / 24).toFixed(4)));
+
+    // 请求 3 秒、实出 4.04 秒时已用秒数为 4.04
+    const order = { type: 'order', order_id: 'x', step: 'video', duration_sec: 3 };
+    const receipt = { type: 'collect', source: 'collect', order_id: 'x', actual_duration_sec: 4.04 };
+    assert.equal(billedVideoSec(order, receipt), 4.04);
+    assert.equal(computeBudgetUsage([order, receipt]).video_sec, 4.04);
+    assert.equal(budgetUsage({ orders: [order, receipt], approvals: { decisions: [] } }).used.video_sec, 4.04);
+    // 实出比请求短：仍按请求计，余额不会因改口径变多
+    const shortReceipt = { ...receipt, actual_duration_sec: 2.5 };
+    assert.equal(computeBudgetUsage([order, shortReceipt]).video_sec, 3);
+    assert.equal(budgetUsage({ orders: [order, shortReceipt], approvals: { decisions: [] } }).used.video_sec, 3);
+    // 旧回执没有实出时长：按请求时长
+    const oldReceipt = { type: 'collect', source: 'collect', order_id: 'x' };
+    assert.equal(computeBudgetUsage([order, oldReceipt]).video_sec, 3);
+    assert.equal(budgetUsage({ orders: [order, oldReceipt], approvals: { decisions: [] } }).used.video_sec, 3);
+    // 在途未收取：按请求时长
+    assert.equal(computeBudgetUsage([order]).video_sec, 3);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC3 视频单回执的片段解码不了：拒绝登记，不回退成按请求时长', () => {
+  const tmp = createTempEnv('vs-trim-sc3b-');
+  try {
+    const fx = setupFilm(tmp.root);
+    const bogus = join(fx.filmDir, 'shots', 'S06', 'v1', 'bogus.mp4');
+    writeFileSync(bogus, 'not a video');
+    const res = runVs(['order', 'collect', '--film', fx.filmDir, '--order', 'v-1', '--files', bogus, '--json'], tmp.env);
+    assert.equal(res.status, 2, res.stdout);
+    assert.equal(JSON.parse(res.stdout).code, 'ACTUAL_DURATION_UNREADABLE');
+    assert.equal(readOrders(fx.filmDir).filter((o) => o.type === 'collect').length, 0);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC1 短镜头带来路裁帧：裁出正好契约帧数，记在原视频单下；qc-program spec 通过；audit 追到原视频单', () => {
+  const tmp = createTempEnv('vs-trim-sc1-');
+  try {
+    const fx = setupFilm(tmp.root, { withAudio: true });
+    collect(fx.filmDir, tmp.env, fx.clip);
+    const srcSha = sha256File(fx.clip);
+
+    // 原片段直接跑 qc-program：多 47 帧，spec 不过（门禁不放松）
+    const rawQc = runVs(['qc-program', '--film', fx.filmDir, '--shot', 'S06', '--video', fx.clip, '--out', join(tmp.root, 'raw.json'), '--json'], tmp.env);
+    assert.equal(rawQc.status, 2);
+    assert.equal(JSON.parse(rawQc.stdout).checks.spec.pass, false);
+
+    const res = trim(fx.filmDir, tmp.env, ['--start', '0', '--end', '49']);
+    assert.equal(res.status, 0, res.stdout || res.stderr);
+    const out = JSON.parse(res.stdout);
+    const rec = out.record;
+    assert.equal(rec.type, 'trim');
+    assert.equal(rec.source, 'trim');
+    assert.equal(rec.order_id, 'v-1');
+    assert.equal(rec.shot, 'S06');
+    assert.equal(rec.input_sha, srcSha);
+    assert.equal(rec.credits, 0);
+    assert.deepEqual(
+      { from_order: rec.trim.from_order, source_sha256: rec.trim.source_sha256, start: rec.trim.start_frame, end: rec.trim.end_frame, frames: rec.trim.frames, source_frames: rec.trim.source_frames },
+      { from_order: 'v-1', source_sha256: srcSha, start: 0, end: 49, frames: 50, source_frames: 97 },
+    );
+    const derived = join(fx.filmDir, rec.files[0].path);
+    assert.equal(rec.files[0].path, 'shots/S06/v1/clip.trim-f0-f49.mp4');
+    assert.equal(countPassthroughFrames(derived).frameCount, CONTRACT_FRAMES);
+    assert.equal(sha256File(derived), rec.files[0].sha256);
+    // 原片段不动
+    assert.equal(sha256File(fx.clip), srcSha);
+    // 派生片段不算新的一张单：已用视频件数、秒数不变
+    assert.equal(computeBudgetUsage(readOrders(fx.filmDir)).videos, 1);
+
+    // 同单同区间重跑：不重复登记
+    const again = trim(fx.filmDir, tmp.env, ['--start', '0', '--end', '49']);
+    assert.equal(again.status, 0, again.stdout);
+    assert.equal(JSON.parse(again.stdout).already_trimmed, true);
+    assert.equal(readOrders(fx.filmDir).filter((o) => o.type === 'trim').length, 1);
+
+    // 程序初筛：spec 通过，program.json 记来路
+    const qc = runVs(['qc-program', '--film', fx.filmDir, '--shot', 'S06', '--video', derived, '--json'], tmp.env);
+    const qcOut = JSON.parse(qc.stdout);
+    assert.equal(qcOut.checks.spec.pass, true, qc.stdout);
+    assert.equal(qcOut.checks.spec.actual_frames, 50);
+    assert.equal(qcOut.checks.spec.expected_frames, 50);
+    assert.deepEqual(qcOut.input.trimmed_from, { order_id: 'v-1', source_file: 'shots/S06/v1/clip.mp4', source_sha256: srcSha, start_frame: 0, end_frame: 49 });
+
+    // 来路审计：派生片段 → 原片段（视频单 v-1）→ 关键帧
+    const trace = runVs(['audit', '--film', fx.filmDir, '--sha', derived, '--json'], tmp.env);
+    assert.equal(trace.status, 0, trace.stdout);
+    const chain = JSON.parse(trace.stdout).chain;
+    assert.deepEqual(chain.map((n) => n.step), ['upscale_4k', 'video', 'trim']);
+    assert.equal(chain[2].order_id, 'v-1');
+    assert.equal(chain[1].order_id, 'v-1');
+    assert.equal(chain[1].sha256, srcSha);
+    assert.equal(chain[2].trim.start_frame, 0);
+    const scan = runVs(['audit', '--film', fx.filmDir, '--json'], tmp.env);
+    assert.equal(scan.status, 0, scan.stdout);
+    assert.ok(JSON.parse(scan.stdout).traced.some((t) => t.path === rec.files[0].path && t.source === 'trim'));
+
+    // 合成：assemble 接受派生片段；原片段多 47 帧仍以 SPEC_FRAME_COUNT 拒绝
+    const music = join(fx.filmDir, 'audio', 'music.wav');
+    mkdirSync(join(fx.filmDir, 'audio'), { recursive: true });
+    assert.equal(spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000:duration=3', music]).status, 0);
+    mkdirSync(join(fx.filmDir, 'edit'), { recursive: true });
+    const edl = (file) => JSON.stringify({ fps: 24, resolution: '320x180', audio_track: 'audio/music.wav', clips: [{ shot: 'S06', file }] });
+    writeFileSync(join(fx.filmDir, 'edit', 'edl.json'), edl(rec.files[0].path));
+    const asm = runVs(['assemble', '--film', fx.filmDir, '--master-only', '--json'], tmp.env);
+    assert.equal(asm.status, 0, asm.stdout || asm.stderr);
+    assert.equal(JSON.parse(asm.stdout).master.frames, 50);
+    writeFileSync(join(fx.filmDir, 'edit', 'edl-raw.json'), edl('shots/S06/v1/clip.mp4'));
+    const asmRaw = runVs(['assemble', '--film', fx.filmDir, '--edl', join(fx.filmDir, 'edit', 'edl-raw.json'), '--master', join(fx.filmDir, 'edit', 'raw.mov'), '--master-only', '--json'], tmp.env);
+    assert.equal(asmRaw.status, 2);
+    assert.equal(JSON.parse(asmRaw.stdout).code, 'SPEC_FRAME_COUNT');
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC1 手工 import 的片段行为不变：裁帧入口不收，来路仍是 import', () => {
+  const tmp = createTempEnv('vs-trim-import-');
+  try {
+    const fx = setupFilm(tmp.root);
+    collect(fx.filmDir, tmp.env, fx.clip);
+    const manual = makeClip(join(fx.filmDir, 'shots', 'S06', 'v2', 'manual.mp4'), CONTRACT_FRAMES, { color: 'white' });
+    const imp = runVs(['import', '--film', fx.filmDir, '--shot', 'S06', '--file', manual, '--source', 'manual', '--json'], tmp.env);
+    assert.equal(imp.status, 0, imp.stdout || imp.stderr);
+    const res = trim(fx.filmDir, tmp.env, ['--file', manual]);
+    assert.equal(res.status, 3);
+    assert.equal(JSON.parse(res.stdout).code, 'NOT_ORDER_OUTPUT');
+    const trace = runVs(['audit', '--film', fx.filmDir, '--sha', manual, '--json'], tmp.env);
+    assert.deepEqual(JSON.parse(trace.stdout).chain.map((n) => n.source), ['import']);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC2 裁帧不放松：帧数不等于契约、越界、原片段 sha256 不符、不是本镜视频单产物都拒绝，原片段不变', () => {
+  const tmp = createTempEnv('vs-trim-sc2-');
+  try {
+    const fx = setupFilm(tmp.root);
+    collect(fx.filmDir, tmp.env, fx.clip);
+    const srcSha = sha256File(fx.clip);
+    const before = readOrders(fx.filmDir).length;
+    const expectReject = (extra, code, exit = 3) => {
+      const res = trim(fx.filmDir, tmp.env, extra);
+      assert.equal(res.status, exit, `${code}: ${res.stdout}${res.stderr}`);
+      assert.equal(JSON.parse(res.stdout).code, code);
+      assert.equal(sha256File(fx.clip), srcSha);
+      assert.equal(readOrders(fx.filmDir).length, before);
+    };
+
+    // 裁出帧数不等于契约（51 帧、49 帧）
+    expectReject(['--start', '0', '--end', '50'], 'TRIM_FRAME_COUNT');
+    expectReject(['--start', '1', '--end', '49'], 'TRIM_FRAME_COUNT');
+    // 起点或终点越界
+    expectReject(['--start', '60', '--end', '109'], 'TRIM_OUT_OF_RANGE');
+    expectReject(['--start', '50'], 'TRIM_OUT_OF_RANGE');
+    expectReject(['--start', '-1', '--end', '48'], 'TRIM_OUT_OF_RANGE');
+    expectReject(['--start', '10', '--end', '5'], 'TRIM_OUT_OF_RANGE');
+    // 不是这一镜视频单的产物：别的文件、别的镜头号
+    const stray = makeClip(join(fx.filmDir, 'shots', 'S06', 'v1', 'stray.mp4'), 97, { color: 'blue' });
+    expectReject(['--file', stray], 'NOT_ORDER_OUTPUT');
+    expectReject(['--shot', 'S07'], 'NOT_SHOT_ORDER');
+    // 不是视频单
+    appendOrderRecord(fx.filmDir, { type: 'order', order_id: 'img-1', shot: 'S06', version: 1, step: 'gen', maker_model: 'm' });
+    const notVideo = runVs(['order', 'trim', '--film', fx.filmDir, '--order', 'img-1', '--json'], tmp.env);
+    assert.equal(notVideo.status, 3);
+    assert.equal(JSON.parse(notVideo.stdout).code, 'NOT_VIDEO_ORDER');
+    // 输出不覆盖已有文件、不写到 shots/ 以外
+    const occupied = join(fx.filmDir, 'shots', 'S06', 'v1', 'clip.trim-f0-f49.mp4');
+    writeFileSync(occupied, 'occupied');
+    const before2 = readOrders(fx.filmDir).length;
+    const occ = trim(fx.filmDir, tmp.env);
+    assert.equal(occ.status, 3);
+    assert.equal(JSON.parse(occ.stdout).code, 'OUTPUT_EXISTS');
+    assert.equal(readFileSync(occupied, 'utf8'), 'occupied');
+    const outside = trim(fx.filmDir, tmp.env, ['--out', join(fx.filmDir, 'edit', 'x.mp4')]);
+    assert.equal(outside.status, 3);
+    assert.equal(JSON.parse(outside.stdout).code, 'TRIM_OUT_PATH');
+    assert.equal(existsSync(join(fx.filmDir, 'edit', 'x.mp4')), false);
+    assert.equal(readOrders(fx.filmDir).length, before2);
+
+    // 原片段 sha256 与回执不符（交回后被改过）：拒绝
+    writeFileSync(occupied, '');
+    const tampered = makeClip(join(tmp.root, 'tampered.mp4'), 97, { color: 'red' });
+    cpSync(tampered, fx.clip);
+    const res = trim(fx.filmDir, tmp.env, ['--out', 'shots/S06/v1/other.mp4']);
+    assert.equal(res.status, 3, res.stdout);
+    assert.equal(JSON.parse(res.stdout).code, 'SOURCE_SHA_MISMATCH');
+    assert.equal(existsSync(join(fx.filmDir, 'shots', 'S06', 'v1', 'other.mp4')), false);
+    assert.equal(readOrders(fx.filmDir).filter((o) => o.type === 'trim').length, 0);
+  } finally {
+    tmp.cleanup();
+  }
+});

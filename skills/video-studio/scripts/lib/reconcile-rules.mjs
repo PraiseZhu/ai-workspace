@@ -216,6 +216,16 @@ function orderTime(line) {
   );
 }
 
+// 视频单计入预算的秒数：请求时长与回执登记的实出时长（order collect 解码得出）取大。
+// 旧回执没有实出时长时按请求时长计；改口径只会让已用秒数变多、不会变少。budget.mjs 与本文件共用这一份。
+export function billedVideoSec(order, collect) {
+  const requested = Number(order?.duration_sec);
+  const actual = Number(collect?.actual_duration_sec);
+  const req = Number.isFinite(requested) && requested > 0 ? requested : 0;
+  const act = Number.isFinite(actual) && actual > 0 ? actual : 0;
+  return Math.max(req, act);
+}
+
 function isPaidStep(step) {
   return typeof step === 'string' && !LOCAL_STEPS.has(step);
 }
@@ -346,7 +356,7 @@ export function budgetUsage(film) {
     if (index.fails.has(order.order_id) && !index.collects.has(order.order_id)) continue;
     if (/^video([_-].*)?$/.test(order.step)) {
       used.videos += 1;
-      used.video_sec += Number(order.duration_sec) || 0;
+      used.video_sec += billedVideoSec(order, index.collects.get(order.order_id));
     } else if (IMAGE_STEP_RE.test(order.step)) {
       used.images += 1;
     }

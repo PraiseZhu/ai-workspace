@@ -1,5 +1,6 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   VALID_LINEAGE_SOURCES,
   appendOrderRecord,
@@ -19,6 +20,7 @@ import {
   sha256File,
   toPosixRel,
 } from './film.mjs';
+import { countPassthroughFrames, runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 
 export { VALID_LINEAGE_SOURCES, appendOrderRecord, readOrders };
@@ -622,6 +624,10 @@ export function collectOrder(filmDir, params) {
     };
   });
 
+  // 视频单：逐个解码交回的片段，登记实出帧数与时长（预算按「请求与实出取大」记，见 budget.mjs）。
+  // 解码不了就不登记回执，不回退成按请求时长记。
+  const actual = orig.step === 'video' ? measureVideoFiles(dir, fileEntries) : null;
+
   const routeDeclared = orig.route_declared || orig.capability || null;
   const routeActual =
     String(
@@ -650,6 +656,13 @@ export function collectOrder(filmDir, params) {
     route_declared: routeDeclared,
     route_actual: routeActual,
     credits,
+    ...(actual
+      ? {
+          actual_frames: actual.frames,
+          actual_duration_sec: actual.duration_sec,
+          actual_files: actual.files,
+        }
+      : {}),
     collected_at: new Date().toISOString(),
   };
 
@@ -684,4 +697,340 @@ export function failOrder(filmDir, { orderId, reason }) {
   };
   appendOrderRecord(dir, record);
   return { ok: true, record };
+}
+
+function roundTo(value, digits) {
+  const f = 10 ** digits;
+  return Math.round(value * f) / f;
+}
+
+function decodedClipInfo(absPath) {
+  const counted = countPassthroughFrames(absPath);
+  const fps = Number(counted.probe.video?.fps);
+  if (!Number.isFinite(fps) || fps <= 0) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'VIDEO_FPS_UNKNOWN', `读不出片段帧率，无法算实出时长：${absPath}`, {
+      file: absPath,
+    });
+  }
+  return {
+    frames: counted.frameCount,
+    fps,
+    duration_sec: roundTo(counted.frameCount / fps, 4),
+    audio_tracks: counted.probe.audio_tracks,
+  };
+}
+
+// 视频单回执的实出时长：逐个解码交回的片段（精确计帧 ÷ 帧率），多个片段相加。
+// 任一片段找不到或解码失败都整单报错，不登记回执。
+export function measureVideoFiles(filmDir, fileEntries) {
+  const dir = resolve(filmDir);
+  const files = [];
+  let frames = 0;
+  let duration = 0;
+  for (const entry of fileEntries) {
+    const rel = String(entry?.path || '').trim();
+    const abs = rel ? (isAbsolute(rel) ? resolve(rel) : resolve(dir, rel)) : null;
+    if (!abs || !existsSync(abs)) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'ACTUAL_DURATION_UNREADABLE',
+        `视频单回执要解码片段登记实出时长，找不到文件：${rel || `(sha256=${entry?.sha256})`}`,
+        { path: rel || null, sha256: entry?.sha256 || null },
+      );
+    }
+    let info;
+    try {
+      info = decodedClipInfo(abs);
+    } catch (error) {
+      if (error instanceof VsError && error.ruleCode === 'VIDEO_FPS_UNKNOWN') throw error;
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'ACTUAL_DURATION_UNREADABLE',
+        `视频单回执要解码片段登记实出时长，解码失败：${rel}（${error.message}）`,
+        { path: rel },
+      );
+    }
+    frames += info.frames;
+    duration += info.duration_sec;
+    files.push({ path: entry.path, frames: info.frames, fps: roundTo(info.fps, 4), duration_sec: info.duration_sec });
+  }
+  return { frames, duration_sec: roundTo(duration, 4), files };
+}
+
+function parseFrameIndex(raw, flagName) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const text = typeof raw === 'number' ? String(raw) : String(raw).trim();
+  if (!/^\d+$/.test(text)) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'TRIM_OUT_OF_RANGE', `${flagName} 必须是从 0 起的整数帧号，收到：${String(raw)}`);
+  }
+  const n = Number(text);
+  if (!Number.isSafeInteger(n)) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'TRIM_OUT_OF_RANGE', `${flagName} 超出范围：${String(raw)}`);
+  }
+  return n;
+}
+
+function contractFramesForShot(dir, film, shotId) {
+  const shots = readShots(dir);
+  const shot = shots.find((s) => s && s.id === shotId);
+  const fps = Number(film.fps);
+  const dur = Number(shot?.duration_sec);
+  if (!shot || !Number.isFinite(fps) || fps <= 0 || !Number.isFinite(dur) || dur <= 0) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'MISSING_CONTRACT_FRAMES',
+      `镜头 ${shotId} 缺少契约时长或片子帧率，算不出契约帧数`,
+      { shot: shotId },
+    );
+  }
+  // 与 qc-program 的 spec 检查同一算法：契约秒数 × 片子帧率，四舍五入
+  return { frames: Math.round(dur * fps), fps, duration_sec: dur };
+}
+
+function isInsideDir(parent, child) {
+  const rel = relative(parent, child).replace(/\\/g, '/');
+  return Boolean(rel) && rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel);
+}
+
+// 短镜头裁帧：视频单交回的片段比契约长时，按契约帧数裁出派生片段，记在原视频单下。
+// 只收这张视频单回执里登记过、sha256 对得上的片段；裁出帧数必须正好等于契约帧数；
+// 原片段只读不动（先写同目录临时文件，自检通过再改名，裁完复核原片段 sha256）。
+export function trimOrderClip(filmDir, params = {}) {
+  const dir = resolve(filmDir);
+  const orderId = String(params.orderId ?? '').trim();
+  if (!orderId) {
+    throw new VsError(EXIT_CODES.ERROR, 'MISSING_ORDER_ID', 'order trim 需要提供 --order <视频单号>');
+  }
+  const film = readFilm(dir);
+  const orders = readOrders(dir);
+  const orig = orders.find((o) => o.type === 'order' && o.order_id === orderId);
+  if (!orig) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'ORDER_NOT_FOUND', `找不到订单：${orderId}`);
+  }
+  if (orig.step !== 'video') {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'NOT_VIDEO_ORDER',
+      `订单 ${orderId} 不是视频单（step=${orig.step}），裁帧只收视频单交回的片段`,
+      { order_id: orderId, step: orig.step },
+    );
+  }
+  const shotParam = params.shot !== undefined && params.shot !== null ? String(params.shot).trim() : '';
+  if (shotParam && shotParam !== orig.shot) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'NOT_SHOT_ORDER',
+      `视频单 ${orderId} 属于镜头 ${orig.shot}，不是 ${shotParam}`,
+      { order_id: orderId, order_shot: orig.shot, shot: shotParam },
+    );
+  }
+  const collect = orders.find((o) => (o.type === 'collect' || o.source === 'collect') && o.order_id === orderId);
+  if (!collect || !Array.isArray(collect.files) || collect.files.length === 0) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'NOT_COLLECTED',
+      `视频单 ${orderId} 还没有收取回执，先 order collect 再裁帧`,
+      { order_id: orderId },
+    );
+  }
+
+  // 原片段：不传 --file 时只在回执恰好一个片段时取它
+  let rawFile = params.file !== undefined && params.file !== null ? String(params.file).trim() : '';
+  if (!rawFile) {
+    if (collect.files.length !== 1) {
+      throw new VsError(
+        EXIT_CODES.ERROR,
+        'MISSING_FILE',
+        `视频单 ${orderId} 回执里有 ${collect.files.length} 个片段，请用 --file 指定要裁的那一个`,
+      );
+    }
+    rawFile = collect.files[0].path;
+  }
+  const srcAbs = isAbsolute(rawFile)
+    ? resolve(rawFile)
+    : existsSync(resolve(dir, rawFile))
+      ? resolve(dir, rawFile)
+      : resolve(rawFile);
+  if (!existsSync(srcAbs)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'FILE_NOT_FOUND', `找不到原片段：${rawFile}`);
+  }
+  const srcRel = toPosixRel(dir, srcAbs);
+  const srcSha = sha256File(srcAbs);
+  const bySha = collect.files.find((f) => String(f?.sha256 || '').toLowerCase() === srcSha);
+  if (!bySha) {
+    const byPath = collect.files.find((f) => f?.path && toPosixRel(dir, resolve(dir, f.path)) === srcRel);
+    if (byPath) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'SOURCE_SHA_MISMATCH',
+        `原片段 sha256 与视频单 ${orderId} 回执登记的不符（回执 ${byPath.sha256}，现在 ${srcSha}），文件交回后被改过`,
+        { order_id: orderId, file: srcRel, receipt_sha256: byPath.sha256, sha256: srcSha },
+      );
+    }
+    const owner = orders.find(
+      (o) =>
+        VALID_LINEAGE_SOURCES.includes(o.source) &&
+        Array.isArray(o.files) &&
+        o.files.some((f) => String(f?.sha256 || '').toLowerCase() === srcSha),
+    );
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'NOT_ORDER_OUTPUT',
+      `片段不是视频单 ${orderId}（镜头 ${orig.shot}）交回的产物：${srcRel}`,
+      {
+        order_id: orderId,
+        file: srcRel,
+        sha256: srcSha,
+        registered_as: owner ? { source: owner.source, order_id: owner.order_id || null, shot: owner.shot || null } : null,
+      },
+    );
+  }
+
+  const contract = contractFramesForShot(dir, film, orig.shot);
+  const src = decodedClipInfo(srcAbs);
+  const start = parseFrameIndex(params.start, '--start') ?? 0;
+  const endParam = parseFrameIndex(params.end, '--end');
+  const end = endParam ?? start + contract.frames - 1;
+  if (start > end || end > src.frames - 1) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'TRIM_OUT_OF_RANGE',
+      `裁剪区间越界：起点 ${start}、终点 ${end}，原片段只有第 0–${src.frames - 1} 帧`,
+      { start_frame: start, end_frame: end, source_frames: src.frames },
+    );
+  }
+  const frames = end - start + 1;
+  if (frames !== contract.frames) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'TRIM_FRAME_COUNT',
+      `裁出帧数 ${frames} 不等于契约帧数 ${contract.frames}（第 ${start}–${end} 帧）`,
+      { start_frame: start, end_frame: end, frames, contract_frames: contract.frames },
+    );
+  }
+
+  const ext = extname(srcAbs) || '.mp4';
+  const defaultName = `${basename(srcAbs, ext)}.trim-f${start}-f${end}.mp4`;
+  const outRaw = params.out !== undefined && params.out !== null && String(params.out).trim()
+    ? String(params.out).trim()
+    : join(dirname(srcAbs), defaultName);
+  const outAbs = isAbsolute(outRaw) ? resolve(outRaw) : resolve(dir, outRaw);
+  if (!isInsideDir(join(dir, 'shots'), outAbs)) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'TRIM_OUT_PATH',
+      `裁出的片段必须放在片子 shots/ 目录下（来路审计只扫这里）：${outRaw}`,
+      { out: outRaw },
+    );
+  }
+  if (outAbs === srcAbs) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'OUTPUT_CONFLICTS_INPUT', `输出路径不能是原片段：${srcRel}`);
+  }
+  const outRel = toPosixRel(dir, outAbs);
+  const trimInfo = {
+    from_order: orderId,
+    source_file: srcRel,
+    source_sha256: srcSha,
+    source_frames: src.frames,
+    start_frame: start,
+    end_frame: end,
+    frames,
+    contract_frames: contract.frames,
+    fps: roundTo(src.fps, 4),
+  };
+
+  // 同一单、同一原片段、同一区间已裁过且文件还在：直接返回，不重复登记
+  const prior = orders.find(
+    (o) =>
+      o.source === 'trim' &&
+      o.order_id === orderId &&
+      o.trim?.source_sha256 === srcSha &&
+      o.trim?.start_frame === start &&
+      o.trim?.end_frame === end &&
+      Array.isArray(o.files) &&
+      o.files[0]?.path === outRel,
+  );
+  if (prior && existsSync(outAbs) && sha256File(outAbs) === prior.files[0].sha256) {
+    return { ok: true, already_trimmed: true, record: prior };
+  }
+  if (existsSync(outAbs)) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'OUTPUT_EXISTS',
+      `输出文件已存在，裁帧不覆盖任何文件：${outRel}`,
+      { out: outRel },
+    );
+  }
+
+  const token = `${process.pid}-${randomBytes(6).toString('hex')}`;
+  const tmpAbs = join(dirname(outAbs), `.${basename(outAbs, extname(outAbs))}.tmp-${token}.mp4`);
+  const fps = src.fps;
+  const ffArgs = ['-v', 'error', '-xerror', '-y', '-i', srcAbs, '-map', '0:v:0'];
+  if (src.audio_tracks > 0) ffArgs.push('-map', '0:a:0');
+  ffArgs.push(
+    '-vf',
+    `trim=start_frame=${start}:end_frame=${end + 1},setpts=PTS-STARTPTS`,
+    '-fps_mode',
+    'passthrough',
+    '-c:v',
+    'libx264',
+    '-crf',
+    '12',
+    '-preset',
+    'medium',
+    '-pix_fmt',
+    'yuv420p',
+  );
+  if (src.audio_tracks > 0) {
+    ffArgs.push(
+      '-af',
+      `atrim=start=${(start / fps).toFixed(6)}:end=${((end + 1) / fps).toFixed(6)},asetpts=PTS-STARTPTS`,
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+    );
+  }
+  ffArgs.push('-movflags', '+faststart', tmpAbs);
+
+  let outSha;
+  try {
+    runFfmpegCommand('ffmpeg', ffArgs);
+    const check = countPassthroughFrames(tmpAbs);
+    if (check.frameCount !== contract.frames) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'TRIM_VERIFY_FAILED',
+        `裁出的片段自检帧数 ${check.frameCount} 不等于契约帧数 ${contract.frames}，已丢弃`,
+        { frames: check.frameCount, contract_frames: contract.frames },
+      );
+    }
+    if (sha256File(srcAbs) !== srcSha) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'SOURCE_CHANGED', `裁帧过程中原片段被改动：${srcRel}`);
+    }
+    if (existsSync(outAbs)) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'OUTPUT_EXISTS', `输出文件已存在，裁帧不覆盖任何文件：${outRel}`);
+    }
+    outSha = sha256File(tmpAbs);
+    renameSync(tmpAbs, outAbs);
+  } catch (error) {
+    rmSync(tmpAbs, { force: true });
+    throw error;
+  }
+
+  const record = {
+    type: 'trim',
+    source: 'trim',
+    order_id: orderId,
+    shot: orig.shot,
+    version: orig.version,
+    step: 'trim',
+    input_sha: srcSha,
+    trim: trimInfo,
+    files: [{ path: outRel, sha256: outSha }],
+    credits: 0,
+    trimmed_at: new Date().toISOString(),
+  };
+  appendOrderRecord(dir, record);
+  return { ok: true, already_trimmed: false, record };
 }

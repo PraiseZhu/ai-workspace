@@ -745,13 +745,13 @@ function resolveShotInputs(filmDir, shotId, kind, explicit) {
   const stepOk = (step) => {
     const st = String(step || '');
     if (kind === 'keyframe') return ['gen', 'keyframe'].includes(st) || st.startsWith('polish') || st.startsWith('upscale');
-    // render_preview 是预览 PNG，不是视频
-    return st === 'video' || st === 'render';
+    // render_preview 是预览 PNG，不是视频；trim 是视频单片段按契约帧数裁出的派生片段（order trim）
+    return st === 'video' || st === 'render' || st === 'trim';
   };
   const collects = orders.filter(
     (o) =>
       o.shot === shotId &&
-      ['collect', 'import', 'render'].includes(o.source) &&
+      ['collect', 'import', 'render', ...(kind === 'keyframe' ? [] : ['trim'])].includes(o.source) &&
       stepOk(o.step) &&
       Array.isArray(o.files) &&
       o.files.length > 0,
