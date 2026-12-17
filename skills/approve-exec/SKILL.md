@@ -28,7 +28,7 @@ trigger: 批准执行
 | `[批准执行] 交接验收 <owner/repo#号>` | lead | BUILD | lead 完成全部子 issue 后交接总 issue |
 | `[批准执行] 需要用户点名 <owner/repo#号>` | lead | BUILD | 需要用户当次授权的操作 |
 | `[批准执行] 改总 issue 范围 <owner/repo#号>` | lead | BUILD | 总 issue 的范围或验收标准必须调整 |
-| `[批准执行] 事故或卡住 <owner/repo#号>` | lead | BUILD | 发生事故、缺权限或无法继续 |
+| `[批准执行] 事故或卡住 <owner/repo#号>` | lead | BUILD | 发生事故、缺权限或无法继续；含公开仓推送前的放行申请，第二行格式见 [owner-protocol.md「给 lead 发消息」](references/owner-protocol.md) |
 | `已合并 PR #N` | 执行会话 | lead | PR 合并且 GitHub 插件清理检查完成后 |
 | `PR #N 已关闭未合并` | 执行会话 | lead | PR 关闭未合并且 GitHub 插件清理检查完成后 |
 

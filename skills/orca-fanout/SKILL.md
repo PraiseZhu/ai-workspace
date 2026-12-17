@@ -31,7 +31,7 @@ description: Orca 多 worker 派工约定 — 模型路由入口 + 并行分组�
 |---|---|
 | 开发 Worker，界面或混合 | `praise-write-ui` |
 | 开发 Worker，逻辑 | `praise-write-logic` |
-| 小改动，界面或混合 / 逻辑 | `praise-small-ui` / `praise-small-logic` |
+| 小改动，界面或混合 / 逻辑 | `praise-small-ui` / `praise-small-logic`；只用于不走批准执行的临时小改 Worker 和定时任务（例如对账任务的修复员）。批准执行的执行会话按执行类型用写档（`praise-write-ui` / `praise-write-logic`），不按改动大小降到小档 |
 | 审查 / 高风险审查 | `praise-review` / `praise-review-deep` |
 | 端到端验证 / 电脑操控手测 | `praise-e2e` / `praise-handtest` |
 

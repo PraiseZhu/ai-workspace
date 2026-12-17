@@ -37,3 +37,22 @@ test('#208、原技能仓 #248：direct 执行会话发给 BUILD 的只有交接
   assert.match(protocol, /direct 模式没有 lead，上表的消息一条都不发/);
   assert.match(skill, /发给 BUILD 的 `acceptor_session` 只有交接验收、需要用户点名、改总 issue 范围、事故或卡住 4 种/);
 });
+
+test('#316 SC1：公开仓推送放行走「事故或卡住」，第二行格式固定写在 owner-protocol 两张消息表和 build-accept', () => {
+  const protocol = readFileSync(join(root, 'references/owner-protocol.md'), 'utf8');
+  const buildAccept = readFileSync(join(root, '../build-accept/SKILL.md'), 'utf8');
+  const line = '推送放行 <owner/repo> <分支> <40 位 head>';
+  const tableRow = (header, keyword) => {
+    const start = protocol.indexOf(header);
+    assert.ok(start >= 0, `owner-protocol.md 缺消息表：${header}`);
+    return protocol.slice(start).split('\n\n')[0].split('\n').find((row) => row.includes(keyword)) ?? '';
+  };
+  assert.ok(tableRow('| 时机 | 第一行 |', '`批准执行卡住 <子 issue>`').includes(line), 'lead 表「卡住」一行缺推送放行格式');
+  assert.ok(tableRow('| direct 时机 | 第一行 |', '`[批准执行] 事故或卡住 <独立 issue>`').includes(line), 'direct 表「事故或卡住」一行缺推送放行格式');
+  assert.match(protocol, /每个 head 只发一条/);
+  assert.match(protocol, /新 head 只是把 main 合进来、PR 自身改动的文件集合不变时，不用再请求/);
+  assert.ok(buildAccept.includes(line), 'build-accept 缺推送放行处理');
+  for (const invented of ['推送放行' + '请求', '请' + '放行']) {
+    assert.equal(docs.includes(invented), false, `不应出现自编格式：${invented}`);
+  }
+});
