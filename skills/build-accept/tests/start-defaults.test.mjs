@@ -261,7 +261,11 @@ test('#163 SC1 独立 issue 直接生成执行会话请求，逻辑走逻辑路�
   assert.equal(request.title, '看板派来的独立 issue丨1211');
   assert.equal(request.model_group, 'praise-write-logic');
   assert.equal(charter.mode, 'direct');
-  assert.equal(request.pin_action.pin_new_lead, true);
+  assert.equal(request.pin_action.pin_new_lead, false);
+  assert.equal(typeof request.pin_action.reason, 'string');
+  assert.ok(request.pin_action.reason.trim().length > 0);
+  assert.equal('expect_pinned' in request.pin_action, false);
+  assert.equal('verify_tool' in request.pin_action, false);
 
   const named = mockGhFor('PraiseZhu/ai-workspace', 163, { title: '标题超过十四字的独立 issue', subIssues: [] });
   const namedRequest = startRequest({
@@ -551,4 +555,107 @@ test('#295 SC1：start.mjs 为公开仓生成脱敏 acceptor_session（local:bui
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('#311 SC1/SC2：独立 issue 输出 pin_new_lead: false 与非空 reason，总 issue（含换 lead）保持原 pin_action，文档同步删去独立置顶句', () => {
+  const oldLead = `${'d'.repeat(64)}::lead-old-311`;
+
+  // 1) 独立 issue（startRequest + CLI --kind 逻辑）：pin_new_lead 为 false 且带非空 reason，不含 verify_tool/expect_pinned
+  const standaloneMock = mockGhFor('PraiseZhu/ai-workspace', 311, { title: '开工脚本：独立 issue 的执行会话不再输出置顶', subIssues: [] });
+  const standaloneReq = startRequest({
+    root: 'PraiseZhu/ai-workspace#311',
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    execKind: '逻辑',
+    name: '独立单不出置顶',
+    gh: standaloneMock.gh,
+    now: NOW,
+  });
+  assert.equal(parseCharterFromMessage(standaloneReq.message).mode, 'direct');
+  assert.equal(standaloneReq.pin_action.pin_new_lead, false);
+  assert.equal(typeof standaloneReq.pin_action.reason, 'string');
+  assert.ok(standaloneReq.pin_action.reason.trim().length > 0);
+  assert.deepEqual(Object.keys(standaloneReq.pin_action).sort(), ['pin_new_lead', 'reason']);
+
+  // 2) 总 issue（无换 lead 与有 --replace-lead）：pin_action 与改动前逐字一致
+  const parentMock = mockGhFor('PraiseZhu/ai-workspace', 911, { title: '[总] 保持总 issue 置顶', subIssues: makeSubIssues(2) });
+  const parentReq = startRequest({
+    root: 'PraiseZhu/ai-workspace#911',
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    gh: parentMock.gh,
+    now: NOW,
+  });
+  assert.deepEqual(parentReq.pin_action, {
+    pin_new_lead: true,
+    verify_tool: 'get_task_digest',
+    expect_pinned: true,
+  });
+  const replacedParentReq = startRequest({
+    root: 'PraiseZhu/ai-workspace#911',
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    replaceLead: oldLead,
+    gh: parentMock.gh,
+    now: NOW,
+  });
+  assert.deepEqual(replacedParentReq.pin_action, {
+    unpin_previous_lead: oldLead,
+    pin_new_lead: true,
+    verify_tool: 'get_task_digest',
+    expect_pinned: true,
+  });
+
+  // 3) CLI 端到端：独立 issue（--kind 逻辑）不置顶；总 issue（含 --replace-lead）照旧置顶
+  const dir = mkdtempSync(join(tmpdir(), 'build-accept-start-311-'));
+  try {
+    const script = fileURLToPath(new URL('../scripts/start.mjs', import.meta.url));
+    const fixturePath = join(dir, 'gh.json');
+    writeFileSync(fixturePath, JSON.stringify({
+      'api repos/PraiseZhu/ai-workspace/issues/311': { title: '独立 issue 不置顶' },
+      'api repos/PraiseZhu/ai-workspace/issues/311/sub_issues?per_page=100': [],
+      'api repos/PraiseZhu/ai-workspace/issues/911': { title: '[总] 总 issue 仍置顶' },
+      'api repos/PraiseZhu/ai-workspace/issues/911/sub_issues?per_page=100': makeSubIssues(2),
+    }));
+    const run = (ref, extra = []) => {
+      const res = spawnSync(process.execPath, [
+        script, ref,
+        '--device', DEVICE,
+        '--acceptor-session', ACCEPTOR,
+        '--user-words', STANDING_AUTH_VERBATIM,
+        '--gh-fixture', fixturePath,
+        '--now', NOW,
+        ...extra,
+      ], { encoding: 'utf8' });
+      assert.equal(res.status, 0, res.stderr);
+      return JSON.parse(res.stdout);
+    };
+    const cliStandalone = run('PraiseZhu/ai-workspace#311', ['--kind', '逻辑']);
+    assert.equal(cliStandalone.pin_action.pin_new_lead, false);
+    assert.equal(typeof cliStandalone.pin_action.reason, 'string');
+    assert.ok(cliStandalone.pin_action.reason.trim().length > 0);
+    assert.deepEqual(Object.keys(cliStandalone.pin_action).sort(), ['pin_new_lead', 'reason']);
+
+    const cliParent = run('PraiseZhu/ai-workspace#911', ['--replace-lead', oldLead]);
+    assert.deepEqual(cliParent.pin_action, {
+      unpin_previous_lead: oldLead,
+      pin_new_lead: true,
+      verify_tool: 'get_task_digest',
+      expect_pinned: true,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 4) SC2：技能文档删去独立置顶句，并写明 pin_new_lead 为 false 时不置顶
+  const buildSkill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
+  const approveSkill = readFileSync(new URL('../../approve-exec/SKILL.md', import.meta.url), 'utf8');
+  for (const banned of ['再置顶执行会话', '章程并置顶', '并置顶该会话']) {
+    assert.equal(buildSkill.includes(banned), false, `build-accept/SKILL.md 不应再含「${banned}」`);
+    assert.equal(approveSkill.includes(banned), false, `approve-exec/SKILL.md 不应再含「${banned}」`);
+  }
+  assert.ok(buildSkill.includes('`pin_action.pin_new_lead` 为 `false` 时（独立 issue 执行会话）不置顶'), 'build-accept/SKILL.md 第 4 步应写明 pin_new_lead 为 false 时不置顶');
 });

@@ -18,16 +18,16 @@ description: BUILD 收到「批准执行 <总 issue>」时开 lead，收到看�
 
 1. 将用户给的号解析成 `owner/repo#号`，在 GitHub 确认为总 issue。开 lead 或直派独立执行会话前，先核对入口 issue（总 issue 含其样式/交互档子 issue）是否已有 PraiseZhu 的首行「确认 v<N>」评论而决策表（总 issue「决策」表）或「待定问题」的「已定」（子 issue / 独立 issue）还没记；有就先补一行「确认界面稿 v<N>（评论链接）」再派。
 2. 用 `list_machines` 按名字找 M3 MAX，取其 `deviceId`。用同一列表取 BUILD 的设备 ID，拼接当前会话 ID，得到 `deviceId::会话 id`。再在目标电脑用 `list_projects` 查目标仓已登记且未隐藏的项目路径（没有或 `hidden: true` 先 `create_project` 登记或恢复）。
-3. 向 `scripts/start.mjs` 提供总 issue、用户原话、`--device <M3 MAX 的 deviceId>`、BUILD 会话地址和 `--project <目标仓项目路径>`（换 lead 时另传 `--replace-lead <旧 lead 的 deviceId::sessionId>`）。总 issue 脚本自动读标题并生成 `lead-<总 issue 功能名>丨<MMDD>`。独立 issue 直接传 `--kind <界面|逻辑|混合>`，脚本按 GitHub 子 issue 数选择 direct 模式和执行路由，必要时用 `--name "<不超过 14 个字的中文短名>"` 重跑。总 issue 使用 `model_group: "praise-decide"`，独立 issue 使用 `praise-write-logic` 或 `praise-write-ui`。输出中的 `title` 与智能路由 `model_group: "praise-decide"` 在总 issue 模式下保持原协议。M3 MAX 离线或路由失败时按现有规则用 `--device local` 回退本机创建。按对应模式把 `title`、`device`、`project_path`、`message` 原样传入 `send_to_session`，不额外传 `agent_kind`、`model`、`provider_id` 或 `provider_device_id`，并按 `pin_action` 置顶。投递结果不明时先查会话是否已创建。
+3. 向 `scripts/start.mjs` 提供总 issue、用户原话、`--device <M3 MAX 的 deviceId>`、BUILD 会话地址和 `--project <目标仓项目路径>`（换 lead 时另传 `--replace-lead <旧 lead 的 deviceId::sessionId>`）。总 issue 脚本自动读标题并生成 `lead-<总 issue 功能名>丨<MMDD>`。独立 issue 直接传 `--kind <界面|逻辑|混合>`，脚本按 GitHub 子 issue 数选择 direct 模式和执行路由，必要时用 `--name "<不超过 14 个字的中文短名>"` 重跑。总 issue 使用 `model_group: "praise-decide"`，独立 issue 使用 `praise-write-logic` 或 `praise-write-ui`。输出中的 `title` 与智能路由 `model_group: "praise-decide"` 在总 issue 模式下保持原协议。M3 MAX 离线或路由失败时按现有规则用 `--device local` 回退本机创建。按对应模式把 `title`、`device`、`project_path`、`message` 原样传入 `send_to_session`，不额外传 `agent_kind`、`model`、`provider_id` 或 `provider_device_id`，并按 `pin_action` 处理置顶。投递结果不明时先查会话是否已创建。
 4. 核对新建回执里的会话 ID 与 `project_path`（与请求的 `project_path` 不一致时按派发失败处理，先归档再重派）。随后按 `start.mjs` 输出的 `pin_action` 执行置顶（2026-12-08 用户定）：
    - 换 lead（`pin_action.unpin_previous_lead` 非空）时，先调 `cindy_helper` 的 `unpin_sessions` 取消旧 lead 置顶（若 `<deviceId>` 是 BUILD 本机 `deviceId`，去掉 `<deviceId>::` 前缀传裸 `<sessionId>`；跨电脑传 `<deviceId>::<sessionId>`）；
-   - 再对新 lead 调 `cindy_helper` 的 `pin_sessions` 置顶，并用 `get_task_digest` 回读确认 `pinned === true`（跨电脑新建传 `<deviceId>::<sessionId>`；`--device local` 本机新建直接传裸 `target_session_id`，不拼本机 `deviceId::`）；
+   - `pin_action.pin_new_lead` 为 `true` 时再对新 lead 调 `cindy_helper` 的 `pin_sessions` 置顶，并用 `get_task_digest` 回读确认 `pinned === true`（跨电脑新建传 `<deviceId>::<sessionId>`；`--device local` 本机新建直接传裸 `target_session_id`，不拼本机 `deviceId::`）；`pin_action.pin_new_lead` 为 `false` 时（独立 issue 执行会话）不置顶；
    - 完成后等 lead 发回总 issue 交接或四种固定消息。
 
 ## 看板派单来的批准执行
 
 1. **识别派单消息格式**：看板派单脚本（`scripts/dispatch.mjs` / 定时任务「BUILD · 看板派单 · M4 PRO」）发来的开工消息，首行是 `批准执行 <owner/repo#号>`，后面附下方常设授权原话（总 issue 与独立 issue 均适用）。
-2. **按常设授权直接派发**：总 issue 仍按上方「开 lead」步骤处理。独立 issue（标题不以 `[总]` 开头且 GitHub 子 issue 为 0）不再开 lead。按 `batch.mjs classify` 的执行类型选择 `praise-write-logic` 或 `praise-write-ui`，先在目标仓项目开一个执行会话，拿到回执的执行会话地址后，用 `charter.mjs parse-start` 和 `charter.mjs write` 将 `mode: "direct"` 章程写入 issue，把该地址写入 `lead_session`，再置顶执行会话。
+2. **按常设授权直接派发**：总 issue 仍按上方「开 lead」步骤处理。独立 issue（标题不以 `[总]` 开头且 GitHub 子 issue 为 0）不再开 lead。按 `batch.mjs classify` 的执行类型选择 `praise-write-logic` 或 `praise-write-ui`，先在目标仓项目开一个执行会话，拿到回执的执行会话地址后，用 `charter.mjs parse-start` 和 `charter.mjs write` 将 `mode: "direct"` 章程写入 issue，把该地址写入 `lead_session`（独立 issue 执行会话不置顶）。
 3. **章程写法与集成分支默认值**：调用 `scripts/start.mjs` 时，`--user-words`（写入章程的「用户原话」）原样填写下方常设授权原话。独立 issue 的 `mode` 是 `direct`，不改变合并门禁。`start.mjs` 为所有仓生成 `merge.bases: ["main"]`。新 Mivo 仓只有在明确的多人协作同一功能、需要先在独立分支整合完善时，才由 lead 在章程里显式加入 `integration/issue-<总 issue 号>`，不按子 issue 数量自动启用。
 4. **常设授权原话（2026-12-11 用户确认，逐字；2026-12-15 追加）**：
 
@@ -134,7 +134,7 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
 2. **偶发（`flaky: true`）**：运行 `node ~/.claude/skills/build-accept/scripts/main-red.mjs rerun <运行号>` 用 Praise QA 重跑失败作业一次（只调 `rerun-failed-jobs`，同一运行号 7 天内最多重跑 1 次，不重跑成功作业）。重跑转绿后，在「Mivo插件开发」群合并伙伴那条暂停通知下，用 `node ~/.claude/skills/build-accept/scripts/main-red.mjs draft <运行号> --kind flaky` 生成草稿并回帖说明「和代码无关、已重跑」，不开修复 PR。同一类偶发 7 天内出现第 2 次（`same_signature_count_7d >= 2` 或 `rerun` 拒绝并提示「同类偶发 7 天内第 2 次，按手册开根治 issue」）时，在 Mivo 新仓（`xindong/cindy-mivo-plugin`）开根治 issue（先例 `#119` → PR `#120`）。
 3. **真坏（`flaky: false`）**：
    - 在 Mivo 新仓（`xindong/cindy-mivo-plugin`）开 P0 独立 issue（首行引用块下写 `优先级：P0（依据：main 检查变红阻塞合并）`，并把下方修复派单模板写进正文）；
-   - 按「看板派单来的批准执行」的 direct 模式派修复执行会话（`scripts/start.mjs` 传入 `--kind 逻辑` 或 `--kind 界面`，拿回执地址后写入 `mode: "direct"` 章程并置顶）；
+   - 按「看板派单来的批准执行」的 direct 模式派修复执行会话（`scripts/start.mjs` 传入 `--kind 逻辑` 或 `--kind 界面`，拿回执地址后写入 `mode: "direct"` 章程，不置顶）；
    - 修复 PR 开出后，用 PraiseBuild 给修复 PR 打 `main-fix` 标签放行（合并伙伴只认 `praisebuild[bot]` 打的 `main-fix`，且只跳过「main 红暂停」，其余门禁不变）；
    - 在「Mivo插件开发」群合并伙伴那条暂停通知下，用 `node ~/.claude/skills/build-accept/scripts/main-red.mjs draft <运行号> --kind broken --fix-pr <号>` 生成一句话草稿并回帖（不贴日志原文、令牌、本机路径或会话 ID）。
 4. **30 分钟复查与超时升级**：建一条 30 分钟后触发的一次性复查任务（`recurring: false`），到点核对重跑或修复进展，没进展就推动；若修复 PR 卡在审查超过 1 小时，BUILD 找用户当次点名要不要 admin 合并（admin 合并照规则必须用户点名）。

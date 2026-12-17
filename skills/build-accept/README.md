@@ -2,7 +2,7 @@
 
 BUILD 用这个技能发起总 issue 的执行、验收交付和扫描存量。操作顺序见 [SKILL.md](SKILL.md)。
 
-看板派来的独立 issue 不开 lead。标题不以 `[总]` 开头且没有 GitHub 子 issue 时，调用 `start.mjs` 生成 `mode: "direct"` 章程和执行会话请求，逻辑走 `praise-write-logic`，界面或混合走 `praise-write-ui`，执行会话地址填 `lead_session` 供对账叫醒，BUILD 地址填 `acceptor_session` 供最终交接，并置顶执行会话。
+看板派来的独立 issue 不开 lead。标题不以 `[总]` 开头且没有 GitHub 子 issue 时，调用 `start.mjs` 生成 `mode: "direct"` 章程和执行会话请求，逻辑走 `praise-write-logic`，界面或混合走 `praise-write-ui`，执行会话地址填 `lead_session` 供对账叫醒，BUILD 地址填 `acceptor_session` 供最终交接（独立 issue 执行会话不置顶）。
 
 独立 issue 示例：`node skills/build-accept/scripts/start.mjs 'owner/repo#123' --kind 逻辑 --device '<设备 ID>' --acceptor-session '<设备 ID>::<BUILD 会话 ID>' --user-words '批准执行 123' --project '<目标仓项目路径>'`。
 
@@ -15,7 +15,7 @@ node skills/build-accept/scripts/start.mjs 'owner/repo#123' \
   [--replace-lead '<旧 lead 的 deviceId::sessionId>'] [--name '<不超过 14 个字的中文短名>']
 ```
 
-脚本自动读取总 issue 标题并输出 `send_to_session` 的参数：`device`（`--device local` 时省略）、`project_path`（传 `--project` 时输出）、`title`（`lead-<总 issue 功能名>丨<MMDD>`，日期按 `Asia/Shanghai`，提不出不超过 14 个字的中文短名时退出码 2 并提示 `--name`）、`model_group`、`message`（末尾已附 BUILD 直派会话统一尾注：`发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。`；BUILD 手写派单不走批准执行的合并、出稿、代测、试跑时照抄这段原文），以及建后置顶动作 `pin_action`（不传给 `send_to_session`；新建 lead 后按 `pin_action` 先在换 lead 时 `unpin_sessions` 旧 lead，再对新 lead 调 `pin_sessions` 并用 `get_task_digest` 回读 `pinned=true`——跨电脑传 `deviceId::sessionId`，本机直接传裸 `sessionId`、不拼本机 `deviceId::`）。由 BUILD 选择项目和设备并核对新建回执里的 `project_path`。
+脚本自动读取总 issue 标题并输出 `send_to_session` 的参数：`device`（`--device local` 时省略）、`project_path`（传 `--project` 时输出）、`title`（`lead-<总 issue 功能名>丨<MMDD>`，日期按 `Asia/Shanghai`，提不出不超过 14 个字的中文短名时退出码 2 并提示 `--name`）、`model_group`、`message`（末尾已附 BUILD 直派会话统一尾注：`发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。`；BUILD 手写派单不走批准执行的合并、出稿、代测、试跑时照抄这段原文），以及建后置顶动作 `pin_action`（不传给 `send_to_session`；新建 lead 后按 `pin_action` 先在换 lead 时 `unpin_sessions` 旧 lead，`pin_new_lead` 为 `true` 时对新 lead 调 `pin_sessions` 并用 `get_task_digest` 回读 `pinned=true`——跨电脑传 `deviceId::sessionId`，本机直接传裸 `sessionId`、不拼本机 `deviceId::`；独立 issue 输出 `pin_new_lead: false` 不置顶）。由 BUILD 选择项目和设备并核对新建回执里的 `project_path`。
 
 ## 子 PR 事实（只读）
 
