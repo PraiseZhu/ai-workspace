@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { FIXTURES_DIR, writeSyntheticPng } from '../helpers.mjs';
+import { FIXTURES_DIR, makeSyntheticVideo, writeSyntheticPng } from '../helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget } from '../approvals/signing-helpers.mjs';
 
 function sha256(buf) {
@@ -88,9 +88,9 @@ export function makeAcceptReadyFilm(root, baseEnv, { needsHuman = false, waive =
   mustRun(signing, ['order', 'collect', '--film', filmDir, '--order', 'acc-1', '--files', 'shots/S06/v1/kf.png']);
 
   // 母版、剪辑表、交付版
-  const master = writeFile(join(filmDir, 'edit', 'master.mov'), Buffer.from('synthetic prores master v1\n'));
+  const master = writeFile(join(filmDir, 'edit', 'master.mov'), makeSyntheticVideo('synthetic prores master v1\n'));
   writeJson(join(filmDir, 'edit', 'edl.json'), { schema: 1, fps: 24, audio_track: 'audio/score.wav', clips: [{ shot: 'S06' }, { shot: 'S07' }] });
-  writeFile(join(filmDir, 'edit', 'delivery.mp4'), Buffer.from('synthetic h264 delivery v1\n'));
+  writeFile(join(filmDir, 'edit', 'delivery.mp4'), makeSyntheticVideo('synthetic h264 delivery v1\n'));
   const masterSha = sha256(readFileSync(master));
 
   // 每镜验片报告 + 母版交接处报告（交接窗口包的输入是母版本身）

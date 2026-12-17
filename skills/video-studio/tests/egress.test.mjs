@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { FIXTURES_DIR, createTempEnv } from './fixtures/helpers.mjs';
+import { FIXTURES_DIR, createTempEnv, makeSyntheticVideo } from './fixtures/helpers.mjs';
 import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
 import { signGate } from './fixtures/accept/make-film.mjs';
 
@@ -13,7 +13,7 @@ function setup(root, baseEnv) {
   const filmDir = join(root, 'film');
   cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
   mkdirSync(join(filmDir, 'edit'), { recursive: true });
-  writeFileSync(join(filmDir, DELIVERY), 'synthetic delivery\n');
+  writeFileSync(join(filmDir, DELIVERY), makeSyntheticVideo('synthetic delivery\n'));
   return { signing, filmDir };
 }
 
@@ -75,7 +75,7 @@ test('SC7 egress check：测试密钥正确签名 → exit 0；签完改交付�
     assert.equal(ok.status, 0, ok.raw.stdout + ok.raw.stderr);
     assert.equal(ok.data.allowed, true);
     assert.equal(ok.data.gate_approval.gate, 'g3');
-    writeFileSync(join(d.filmDir, DELIVERY), 'synthetic delivery!\n');
+    writeFileSync(join(d.filmDir, DELIVERY), makeSyntheticVideo('synthetic delivery!\n'));
     const tampered = egress(d.signing, d.filmDir);
     assert.equal(tampered.status, 3);
     assert.equal(tampered.data.reason, 'FINGERPRINT_MISMATCH');

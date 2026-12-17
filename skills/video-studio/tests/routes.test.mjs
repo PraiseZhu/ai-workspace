@@ -10,7 +10,7 @@ import {
 } from '../scripts/lib/dispatch.mjs';
 import { createTempEnv } from './fixtures/helpers.mjs';
 
-test('SC9 all dispatch templates use video-* routes, never praise-*, only director has persistent effort and device from local-values', () => {
+test('SC9 all dispatch templates use video-* routes, never praise-*, no role sets effort (#338: director follows the route), director device from local-values', () => {
   const tmp = createTempEnv('vs-routes-');
   try {
     const localCfgPath = join(tmp.root, 'local-values.json');
@@ -49,15 +49,9 @@ test('SC9 all dispatch templates use video-* routes, never praise-*, only direct
         false,
         `role ${role} must not use praise-* route`,
       );
+      assert.equal(tpl.effort, undefined, `role ${role} must not set effort; 档位以路由为准`);
       if (role === 'director') {
-        assert.equal(tpl.effort, 'persistent');
         assert.equal(tpl.device, 'test-device-m4-001');
-      } else {
-        assert.equal(
-          tpl.effort,
-          undefined,
-          `non-director role ${role} must not set effort: persistent`,
-        );
       }
     }
 

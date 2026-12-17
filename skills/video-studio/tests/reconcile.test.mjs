@@ -86,10 +86,10 @@ test('SC1 vs-reconcile 不改快照对象（纯计算）', () => {
 });
 
 // ---------------------------------------------------------------- 期限表
-test('期限表共 13 行：上一版 12 行删 2 行（Colab、渲染心跳）、加 2 行、再加排队超时', () => {
-  assert.equal(DEADLINE_TABLE.length, 13);
+test('期限表共 14 行：上一版 12 行删 2 行（Colab、渲染心跳）、加 2 行、再加排队超时和没登记的会话（#338）', () => {
+  assert.equal(DEADLINE_TABLE.length, 14);
   const ids = DEADLINE_TABLE.map((r) => r.id);
-  assert.equal(new Set(ids).size, 13);
+  assert.equal(new Set(ids).size, 14);
   assert.ok(!ids.some((id) => /colab|render_heartbeat/.test(id)));
   for (const rule of DEADLINE_TABLE) {
     assert.ok(['owner', 'producer', 'director', 'build'].includes(rule.role), rule.id);

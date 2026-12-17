@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { sumApprovedBudget } from '../scripts/lib/budget.mjs';
-import { FIXTURES_DIR, createTempEnv, runVs as runRepoVs, writeSyntheticPng } from './fixtures/helpers.mjs';
+import { FIXTURES_DIR, createTempEnv, runVs as runRepoVs, writeFixturePreview, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget, scanDirForPattern } from './fixtures/approvals/signing-helpers.mjs';
 
 // 仓库已提交真实公钥（PraiseZhu/ai-workspace#290），「公钥不存在」改在沙盒里临时挪走公钥来测。
@@ -442,7 +442,7 @@ test('Finding 3 regression: gate sign rejects symlinks (including dangling), har
     rmSync(b1.request.request_path);
 
     const reqDup = JSON.parse(
-      runVs(['gate', 'request', '--film', filmDir, '--gate', 'budget', '--images', '5', '--json'], signing.envVerify).stdout,
+      runVs(['gate', 'request', '--film', filmDir, '--gate', 'budget', '--file', writeFixturePreview(filmDir), '--images', '5', '--json'], signing.envVerify).stdout,
     );
     assert.equal(reqDup.version, 1);
     const rOverwrite = runVs(

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   extractFilmApprovedVideoModel,
@@ -8,8 +9,8 @@ import {
   verifyApprovalFile,
 } from './approvals.mjs';
 import { readOrders } from './audit.mjs';
-import { readFilm, readShots } from './film.mjs';
-import { EXIT_CODES, VsError, resolveVideoApprovalsDir } from './paths.mjs';
+import { readFilm, readJsonFile, readShots } from './film.mjs';
+import { EXIT_CODES, SKILL_ROOT, VsError, resolveVideoApprovalsDir } from './paths.mjs';
 
 export { extractFilmApprovedVideoModel };
 
@@ -625,4 +626,71 @@ export function assertOrderBudgetAndModel(
   }
 
   return { balance: summary, billing };
+}
+
+// ---------------------------------------------------------------- 关卡 1 默认上限
+
+export const DEFAULT_BUDGET_CONFIG_PATH = join(SKILL_ROOT, 'config', 'budget.default.json');
+
+function readDefaultBudgetConfig(configFile = DEFAULT_BUDGET_CONFIG_PATH) {
+  const cfg = readJsonFile(configFile, '默认上限 config/budget.default.json');
+  const g1 = cfg && typeof cfg.g1 === 'object' && cfg.g1 ? cfg.g1 : null;
+  const num = (v, label) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) {
+      throw new VsError(EXIT_CODES.ERROR, 'BAD_BUDGET_CONFIG', `config/budget.default.json 的 g1.${label} 必须是非负数`);
+    }
+    return n;
+  };
+  if (!g1) throw new VsError(EXIT_CODES.ERROR, 'BAD_BUDGET_CONFIG', 'config/budget.default.json 缺少 g1');
+  const model = typeof g1.video_model === 'string' ? g1.video_model.trim().toLowerCase() : '';
+  if (!model) throw new VsError(EXIT_CODES.ERROR, 'BAD_BUDGET_CONFIG', 'config/budget.default.json 缺少 g1.video_model');
+  return {
+    images_per_shot: num(g1.images_per_shot, 'images_per_shot'),
+    videos: num(g1.videos, 'videos'),
+    video_sec: num(g1.video_sec, 'video_sec'),
+    video_model: model,
+  };
+}
+
+// 按片子现算关卡 1 的默认上限：出图张数 = 镜头数 ×（每镜出图次数 + 必做后期链步数）。
+export function computeDefaultG1Limits(filmDir, { configFile } = {}) {
+  const dir = resolve(filmDir);
+  const cfg = readDefaultBudgetConfig(configFile);
+  const film = readFilm(dir);
+  let shots = [];
+  if (existsSync(join(dir, 'shots.json'))) shots = readShots(dir);
+  const chainSteps = Array.isArray(film.required_chain) ? film.required_chain.length : 0;
+  const perShot = cfg.images_per_shot + chainSteps;
+  return {
+    shots: shots.length,
+    required_chain_steps: chainSteps,
+    images_per_shot: perShot,
+    images: shots.length * perShot,
+    videos: cfg.videos,
+    video_sec: cfg.video_sec,
+    video_model: cfg.video_model,
+  };
+}
+
+// 关卡 1 请求是否要用户拍板：任一项超默认上限（或算不出上限）就 needs_user: true 并写原因。
+export function assessG1Request(filmDir, { budget = null, videoModel = null, configFile } = {}) {
+  const limits = computeDefaultG1Limits(filmDir, { configFile });
+  const reasons = [];
+  if (limits.shots === 0) reasons.push('还没有镜头契约（shots.json 里 0 个镜头），算不出出图上限');
+  const b = budget || { images: 0, videos: 0, video_sec: 0 };
+  if (Number(b.images) > limits.images) {
+    reasons.push(`出图 ${b.images} 张超过默认上限 ${limits.images} 张（${limits.shots} 镜 × 每镜 ${limits.images_per_shot} 张）`);
+  }
+  if (Number(b.videos) > limits.videos) {
+    reasons.push(`视频 ${b.videos} 段超过关卡 1 默认上限 ${limits.videos} 段（量产视频预算放关卡 2）`);
+  }
+  if (Number(b.video_sec) > limits.video_sec + SEC_EPSILON) {
+    reasons.push(`视频 ${b.video_sec} 秒超过关卡 1 默认上限 ${limits.video_sec} 秒`);
+  }
+  const model = videoModel ? String(videoModel).trim().toLowerCase() : null;
+  if (model && model !== limits.video_model) {
+    reasons.push(`视频模型 ${model} 不是默认模型 ${limits.video_model}`);
+  }
+  return { needs_user: reasons.length > 0, reasons, limits };
 }

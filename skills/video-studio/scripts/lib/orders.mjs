@@ -441,15 +441,18 @@ export function validateOrderGate(filmDir, params, opts = {}) {
       );
     }
 
-    // 5. Latest QC must be pass (INPUT_NOT_PASSED)
+    // 5. Latest QC must be pass (INPUT_NOT_PASSED); candidate-stage face_closeup pass requires final double-QC first.
     const latestQc = findLatestKeyframeQcReport(dir, params.shot, inputSha);
-    if (!latestQc || latestQc.data?.result !== 'pass') {
-      throw new VsError(
-        EXIT_CODES.RULE_REJECTED,
-        'INPUT_NOT_PASSED',
-        `镜头 ${params.shot} 输入图最新验片结论不是 pass（当前：${latestQc?.data?.result ?? '无验片记录'}）`,
-        { shot: params.shot, latest_result: latestQc?.data?.result ?? null },
-      );
+    if (!latestQc || latestQc.data?.result !== 'pass' || latestQc.data?.final_review_required === true) {
+      const reason =
+        latestQc?.data?.final_review_required === true
+          ? `镜头 ${params.shot} 输入图只有候选版单路验片（只过 video-qc），须按 --stage final --force 补齐双人复核后再下视频单`
+          : `镜头 ${params.shot} 输入图最新验片结论不是 pass（当前：${latestQc?.data?.result ?? '无验片记录'}）`;
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'INPUT_NOT_PASSED', reason, {
+        shot: params.shot,
+        latest_result: latestQc?.data?.result ?? null,
+        ...(latestQc?.data?.final_review_required === true ? { final_review_required: true } : {}),
+      });
     }
 
     // 6. Contract sha256 must match current contract (CONTRACT_CHANGED)

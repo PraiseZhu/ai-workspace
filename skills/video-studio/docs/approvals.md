@@ -1,6 +1,31 @@
 # 签名批准、验签与预算余额
 
-模块文件：`scripts/lib/approvals.mjs`、`scripts/lib/budget.mjs`、`scripts/commands/gate.mjs`、`scripts/lib/orders.mjs`。
+模块文件：`scripts/lib/approvals.mjs`、`scripts/lib/budget.mjs`、`scripts/commands/gate.mjs`、`scripts/lib/orders.mjs`、`config/budget.default.json`。
+
+## 0. 用户只在看得到画面时拍板（#338）
+
+一部片子最多发 3 张卡给用户，每张都带画面：
+
+| 关卡 | 卡片 | 必带画面 |
+|---|---|---|
+| `g0` 定画风 | 2–3 张候选设定图 + 逐条核对表，选一张或说要改 | 候选设定图 |
+| `g2` 看样 | 关键帧总览图、3 段样片视频、视频预算，逐镜选「过 / 要改」 | 总览图与样片视频 |
+| `g3` 交片 | 成片视频 + 归档清单，选「收 / 要改」 | 成片（母版或交付版） |
+| `budget` 加预算（唯一的例外卡） | 为什么要加（例如返修前后对比图）、加多少、批 / 不批 | 说明为什么要加的画面 |
+
+这四类请求（`USER_GATES`）在 `gate request` 时必须带图片或视频：`--file` 或 `--pack` 覆盖的文件里至少有一个按扩展名和文件头认得出的图片（png、jpg、webp、gif）或视频（mp4、mov、m4v、webm、mkv），否则退出码 `2`、规则码 `NO_MEDIA`，不写请求文件。改了扩展名的文本文件不算画面。请求文件写 `media`（每条 `path`、`sha256`、`kind`）和 `needs_user: true`；`gate status` 现算每条媒体是否还在、是否变了。
+
+其余确认不发给用户：
+
+- **关卡 1**（镜头契约、出图预算、视频模型）：`gate request --gate g1` 按 `config/budget.default.json` 算默认上限，请求文件和输出都带 `needs_user`、`needs_user_reasons`、`default_limits`。上限内（`needs_user: false`）由 BUILD 直接签；任一项超上限为 `true`，原因逐条写明，BUILD 发卡请用户定。默认上限：
+  - 出图张数 = 镜头数 ×（`g1.images_per_shot` + `film.json` 的 `required_chain` 步数）：每镜给几次关键帧出图，必做后期链每步每镜 1 张；
+  - 视频段数、秒数：`g1.videos`、`g1.video_sec`（关卡 1 顺带签的样片额度；量产视频预算在关卡 2 由用户定）；
+  - 视频模型：只认 `g1.video_model`（默认 `minimax-h3`），换别的模型要用户定；
+  - 还没有镜头（`shots.json` 0 镜）时算不出上限，按 `needs_user: true` 处理。
+- **关卡 0 的设定矛盾**（以前的「裁定卡」，没有画面）：导演按已有设定和系列库自己定，写进片子决策记录；导演定不了的交 BUILD 定，不发给用户。`g0` 请求只用于定画风卡。
+- **外传**（`egress`）：模板已放行本片 AI 资产发 Mivo，只有要用新外部服务时才发卡。
+- **改范围**（`scope`）：不增加花费的由 BUILD 定；增加花费的并进「加预算」。
+- **「待你看」的镜头**：不单独发卡，放大裁图并进下一张「看样」或「交片」卡。
 
 ## 1. 签名批准机制（Ed25519）
 

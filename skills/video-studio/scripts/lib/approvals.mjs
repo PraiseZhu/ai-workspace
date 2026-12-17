@@ -14,11 +14,13 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   writeSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { readOrders } from './audit.mjs';
+import { assessG1Request } from './budget.mjs';
 import {
   canonicalJson,
   computeScope,
@@ -42,6 +44,60 @@ export const VALID_GATES = Object.freeze(['g0', 'g1', 'g2', 'g3', 'budget', 'egr
 export const VALID_DECISIONS = Object.freeze(['pass', 'change']);
 export const SIGNING_DOMAIN = 'video-studio-approval-v1';
 export const SUPPORTED_APPROVAL_VIDEO_MODELS = Object.freeze(['minimax-h3', 'seedance-2.5']);
+
+// 发给用户拍板的四类请求：定画风（g0）、看样（g2）、交片（g3）、加预算（budget）。必须带图片或视频。
+export const USER_GATES = Object.freeze(['g0', 'g2', 'g3', 'budget']);
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']);
+const VIDEO_EXTS = new Set(['mp4', 'mov', 'm4v', 'webm', 'mkv']);
+
+// 按扩展名和文件头认图片、视频：改了扩展名的文本文件不算画面。
+export function detectMediaKind(absPath) {
+  const ext = String(absPath).split('.').pop().toLowerCase();
+  const isImage = IMAGE_EXTS.has(ext);
+  const isVideo = VIDEO_EXTS.has(ext);
+  if (!isImage && !isVideo) return null;
+  let head;
+  try {
+    const fd = openSync(absPath, 'r');
+    try {
+      head = Buffer.alloc(16);
+      const n = readSync(fd, head, 0, 16, 0);
+      head = head.subarray(0, n);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+  const ascii = (from, to) => head.subarray(from, to).toString('latin1');
+  if (isImage) {
+    if (head.length >= 8 && head[0] === 0x89 && ascii(1, 4) === 'PNG') return 'image';
+    if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'image';
+    if (ascii(0, 4) === 'GIF8') return 'image';
+    if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image';
+    return null;
+  }
+  if (ascii(4, 8) === 'ftyp') return 'video';
+  if (head.length >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return 'video';
+  return null;
+}
+
+export function collectRequestMedia(filmDir, files) {
+  const dir = resolve(filmDir);
+  const out = [];
+  for (const f of files || []) {
+    if (!f || typeof f.path !== 'string') continue;
+    let abs;
+    try {
+      abs = resolveFilmSubpath(dir, f.path);
+    } catch {
+      continue;
+    }
+    const kind = detectMediaKind(abs);
+    if (kind) out.push({ path: f.path, sha256: f.sha256, kind });
+  }
+  return out;
+}
 
 const STRICT_APPROVAL_FILENAME_RE = /^([a-z0-9]+)-v([1-9]\d*)\.json$/;
 const LOOSE_APPROVAL_FILENAME_RE = /^([a-z0-9]+)(?:-v(\d+))?\.json$/i;
@@ -660,6 +716,24 @@ export function createGateRequest(
   const normalizedBudget = normalizeBudgetSpec(budget);
   const normalizedVideoModel = normalizeVideoModel(videoModel);
 
+  // 发给用户的卡必须带画面：没有图片或视频就不写请求。
+  const media = collectRequestMedia(dir, covered.files);
+  if (USER_GATES.includes(cleanGate) && media.length === 0) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'NO_MEDIA',
+      `${cleanGate} 请求要发给用户拍板，必须带图片或视频（--file 或 --pack 里的 png/jpg/webp/gif/mp4/mov/webm）；用户看不到画面没法决定`,
+      { gate: cleanGate, files: covered.files.map((f) => f.path) },
+    );
+  }
+  let userCheck = null;
+  if (USER_GATES.includes(cleanGate)) {
+    userCheck = { needs_user: true, reasons: ['用户拍板关卡：发带画面的卡'] };
+  } else if (cleanGate === 'g1') {
+    const assessed = assessG1Request(dir, { budget: normalizedBudget, videoModel: normalizedVideoModel });
+    userCheck = { needs_user: assessed.needs_user, reasons: assessed.reasons, default_limits: assessed.limits };
+  }
+
   // Finding 6: reject locking film.json in manifest when it already carries a conflicting video.approved_model.
   if (normalizedVideoModel && covered.files.some((f) => f.path === 'film.json')) {
     const existingFilmModel = extractFilmApprovedVideoModel(film);
@@ -694,6 +768,14 @@ export function createGateRequest(
     pack_dir: covered.packDirRel,
     files: covered.files,
     manifest_sha256: covered.manifestSha256,
+    media,
+    ...(userCheck
+      ? {
+          needs_user: userCheck.needs_user,
+          needs_user_reasons: userCheck.reasons,
+          ...(userCheck.default_limits ? { default_limits: userCheck.default_limits } : {}),
+        }
+      : {}),
     ...(normalizedBudget ? { budget: normalizedBudget } : {}),
     ...(normalizedVideoModel ? { video_model: normalizedVideoModel } : {}),
     ...(cleanSamples.length > 0 ? { samples: cleanSamples } : {}),
@@ -717,6 +799,8 @@ export function createGateRequest(
     manifest_sha256: covered.manifestSha256,
     scope_sha256: scopeSha,
     files_count: covered.files.length,
+    media_count: media.length,
+    ...(userCheck ? { needs_user: userCheck.needs_user, needs_user_reasons: userCheck.reasons } : {}),
     request,
   };
 }
@@ -857,6 +941,41 @@ export function signGateRequest(
       `请求文件已过期：${freshness.detail}`,
       { request_file: toPosixRel(dir, absReq) },
     );
+  }
+
+  // Recompute media from verified covered files for user gates: reject empty/tampered media.
+  if (USER_GATES.includes(cleanGate)) {
+    const recomputedMedia = collectRequestMedia(dir, requestFiles);
+    if (recomputedMedia.length === 0) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'NO_MEDIA',
+        `${cleanGate} 签名失败：请求覆盖的文件里没有真实图片或视频（不能签不带画面的用户卡）`,
+        { gate: cleanGate, request_file: toPosixRel(dir, absReq) },
+      );
+    }
+    const normalizeMediaList = (list) => {
+      if (!Array.isArray(list)) return null;
+      const out = [];
+      for (const m of list) {
+        if (!m || typeof m.path !== 'string' || typeof m.sha256 !== 'string' || typeof m.kind !== 'string') {
+          return null;
+        }
+        out.push({ path: m.path, sha256: m.sha256.toLowerCase(), kind: m.kind });
+      }
+      out.sort((a, b) => comparePosixPath(a.path, b.path));
+      return out;
+    };
+    const declaredMedia = normalizeMediaList(request.media);
+    const actualMedia = normalizeMediaList(recomputedMedia);
+    if (!declaredMedia || sha256Json(declaredMedia) !== sha256Json(actualMedia)) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'MEDIA_MISMATCH',
+        `${cleanGate} 签名失败：请求里的 media 清单与实际覆盖文件不一致，请重新运行 gate request`,
+        { gate: cleanGate, request_file: toPosixRel(dir, absReq) },
+      );
+    }
   }
 
   const baseBudget = request.budget && typeof request.budget === 'object' ? request.budget : null;
@@ -1816,14 +1935,118 @@ export function computeGateStatus(
 
   const missingPackFiles = [];
   const changedPackFiles = [];
+  const coveredFilesByPath = new Map();
   if (Array.isArray(requestData?.files)) {
     for (const item of requestData.files) {
-      if (!item?.path) continue;
-      const abs = resolve(dir, item.path);
-      if (!existsSync(abs) || !lstatSync(abs).isFile()) {
+      if (!item || typeof item.path !== 'string' || !item.path) continue;
+      let abs;
+      try {
+        abs = resolveFilmSubpath(dir, item.path);
+      } catch {
         missingPackFiles.push(item.path);
-      } else if (item.sha256 && sha256File(abs) !== String(item.sha256).toLowerCase()) {
-        changedPackFiles.push(item.path);
+        continue;
+      }
+      const st = safeLstat(abs);
+      if (!st || st.isSymbolicLink() || !st.isFile()) {
+        missingPackFiles.push(item.path);
+      } else {
+        const diskSha = sha256File(abs);
+        const recordedSha = typeof item.sha256 === 'string' ? item.sha256.toLowerCase() : null;
+        if (recordedSha && diskSha !== recordedSha) {
+          changedPackFiles.push(item.path);
+        }
+        coveredFilesByPath.set(toPosixRel(dir, abs), {
+          path: item.path,
+          recordedSha,
+          diskSha,
+        });
+      }
+    }
+  }
+
+  const mediaStatus = (Array.isArray(requestData?.media) ? requestData.media : []).map((m) => {
+    const rawPath = typeof m?.path === 'string' ? m.path : '';
+    const declaredKind = typeof m?.kind === 'string' ? m.kind : null;
+    const recordedMediaSha = typeof m?.sha256 === 'string' ? m.sha256.toLowerCase() : null;
+    let abs = null;
+    let relPath = null;
+    if (rawPath) {
+      try {
+        abs = resolveFilmSubpath(dir, rawPath);
+        relPath = toPosixRel(dir, abs);
+      } catch {
+        abs = null;
+      }
+    }
+    const st = abs ? safeLstat(abs) : null;
+    const exists = Boolean(abs && st && !st.isSymbolicLink() && st.isFile());
+    const fileEntry = relPath ? coveredFilesByPath.get(relPath) : null;
+    const inFiles = Boolean(fileEntry && fileEntry.path === rawPath);
+    if (!exists) {
+      return {
+        path: rawPath,
+        kind: null,
+        declared_kind: declaredKind,
+        sha256: null,
+        recorded_sha256: recordedMediaSha,
+        exists: false,
+        in_files: inFiles,
+        changed: true,
+      };
+    }
+    const diskSha = sha256File(abs);
+    const actualKind = detectMediaKind(abs);
+    const threeWayMatch =
+      Boolean(actualKind) &&
+      (!declaredKind || actualKind === declaredKind) &&
+      Boolean(recordedMediaSha) &&
+      diskSha === recordedMediaSha &&
+      inFiles &&
+      Boolean(fileEntry.recordedSha) &&
+      diskSha === fileEntry.recordedSha;
+    return {
+      path: rawPath,
+      kind: actualKind,
+      declared_kind: declaredKind,
+      sha256: diskSha,
+      recorded_sha256: recordedMediaSha,
+      exists: true,
+      in_files: inFiles,
+      changed: !threeWayMatch,
+    };
+  });
+
+  // 现算 needs_user，不透传未签名请求文件里的值。
+  let needsUser = null;
+  let needsUserReasons = [];
+  if (requestData) {
+    if (USER_GATES.includes(cleanGate)) {
+      needsUser = true;
+      needsUserReasons = ['用户拍板关卡：发带画面的卡'];
+    } else if (cleanGate === 'g1') {
+      try {
+        if (
+          requestData.budget !== undefined &&
+          requestData.budget !== null &&
+          (typeof requestData.budget !== 'object' || Array.isArray(requestData.budget))
+        ) {
+          throw new Error('budget 必须是对象');
+        }
+        if (
+          requestData.video_model !== undefined &&
+          requestData.video_model !== null &&
+          typeof requestData.video_model !== 'string'
+        ) {
+          throw new Error('video_model 必须是字符串');
+        }
+        const liveBudget = normalizeBudgetSpec(requestData.budget);
+        const liveVideoModel = normalizeVideoModel(requestData.video_model);
+        const assessed = assessG1Request(dir, { budget: liveBudget, videoModel: liveVideoModel });
+        needsUser = assessed.needs_user;
+        needsUserReasons = assessed.reasons;
+      } catch (err) {
+        needsUser = true;
+        needsUserReasons = [`关卡 1 请求字段或片子配置非法（${err?.message || String(err)}），须由用户确认`];
       }
     }
   }
@@ -1836,6 +2059,9 @@ export function computeGateStatus(
     files_count: Array.isArray(requestData?.files) ? requestData.files.length : 0,
     missing_pack_files: missingPackFiles,
     changed_pack_files: changedPackFiles,
+    media: mediaStatus,
+    needs_user: needsUser,
+    needs_user_reasons: needsUserReasons,
   };
 
   if (cleanGate === 'g2' || Array.isArray(requestData?.samples) || requestData?.animatic) {
@@ -1852,9 +2078,12 @@ export function computeGateStatus(
       const missingEvidence = evidenceList
         .filter((e) => !existsSync(e.abs) || !lstatSync(e.abs).isFile())
         .map((e) => e.rel);
+      // 脸部特写样片只过了候选版验片（单路）不算 pass：样片要双人复核。
       const qcResult =
         reportInfo && reportInfo.data && typeof reportInfo.data.result === 'string'
-          ? reportInfo.data.result
+          ? reportInfo.data.final_review_required === true && reportInfo.data.result === 'pass'
+            ? 'candidate_pass'
+            : reportInfo.data.result
           : 'missing';
       return {
         shot: shotId,

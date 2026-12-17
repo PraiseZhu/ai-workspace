@@ -11,6 +11,7 @@
 ├── film.json              片子总表（画幅、帧率、必做链路、视频模型、铁律、预算、外传白名单）
 ├── shots.json             镜头表（时间区间、做法 A/C、手部/特写标记、道具、参考目标）
 ├── orders.jsonl           只追加的下单、收取、失败、手工导入与代码渲染来路记录
+├── workers.jsonl          只追加的派工登记（vs.mjs dispatch record 写，对账用它查谁没登记）
 ├── approvals/             关卡批准文件（由 BUILD 签名落盘）
 │   └── requests/          关卡请求包清单
 ├── prompts/<镜头>/        分镜与出图提示词
@@ -73,6 +74,14 @@
    node scripts/vs.mjs audit --film <片子目录> --sha shots/S06/v1/keyframe_4k.png
    node scripts/vs.mjs import --film <片子目录> --shot S06 --file shots/S06/v1/manual.mp4 --source manual --note "手工导入"
    ```
+
+## 派工与关卡（#338）
+
+- **派工只走模板**：`node scripts/vs.mjs dispatch <director|story|art|make|qc|qc-b|tweak> --film <片子目录>` 输出该角色的 `send_to_session` / `create_worker` 参数，只带 `video-*` 的 `model_group`，不带 `model`、`agent`、模型所在电脑和 `effort`（导演也不另设档位，以路由为准）。
+- **派完登记**：对新会话或 Worker 跑 `get_session_runtime`，把读回存成 JSON，`node scripts/vs.mjs dispatch record --film <片子目录> --role <角色> --receipt <读回文件>`。读回的 `model_group` 不是该角色的 `video-*` 路由，或 `managed_by` 为空（模型或电脑被写死）、不是 `model-group`，退出码 `2`，不登记；这时按模板重派。`create_worker` 的返回没有 `managed_by`，不能直接拿来登记。
+- **对账查登记**：`shots.json`、`orders.jsonl` 里的 `owner` 不在 `workers.jsonl` 里，视频对账按 `worker_unregistered` 叫醒导演（见 [docs/reconcile.md](docs/reconcile.md)）。
+- **用户只在看得到画面时拍板**：定画风（`g0`）、看样（`g2`）、交片（`g3`）、加预算（`budget`）的请求必须带图片或视频；关卡 1 在 `config/budget.default.json` 的默认上限内由 BUILD 直接签（见 [docs/approvals.md](docs/approvals.md)）。
+- **双人验片只看定稿那一版**：`qc pack --stage candidate|final|sample`，候选版只过 `video-qc`（见 [docs/qc-vision.md](docs/qc-vision.md)）。
 
 ## 本机配置与环境变量
 

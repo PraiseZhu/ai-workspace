@@ -149,6 +149,10 @@ function checkWaiver(report, g3) {
 function judgeReport(report, g3) {
   if (report.error) return { ok: false, detail: report.error };
   const result = report.data?.result;
+  // 脸部特写候选版单路验片不可借 needs_human 免检绕过定稿双人复核，必须在免检之前拦截。
+  if (report.data?.final_review_required === true) {
+    return { ok: false, result: result ?? null, detail: '脸部特写只有候选版验片（只过 video-qc）：定稿版要按 --stage final 重出包，video-qc 与 video-qc-b 都验' };
+  }
   // needs_human 先走免检：qc-vision 连续 2 份无效会升级成 needs_human + valid:false（needs_human: vision_report），
   // 用户看过放大图后可签名免检放行；没有有效免检时照样不通过。
   if (result === 'needs_human') {
