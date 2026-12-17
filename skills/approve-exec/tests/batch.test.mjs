@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { activeDispatch, archived, batchStatus, brief as realBrief, classify, classifyBody, claim, markSc, mergeDependencyBlockers, mergeOrderDeps, notify, release, selectDispatchRoute, sessionRequest, toOwnerMessage, unarchivedSessions } from '../scripts/batch.mjs';
-import { evaluateUiConfirm, findUiConfirmComment, parseUiMockup, parseUiTier } from '../scripts/lib/issue.mjs';
+import { assertRealEnv, evaluateUiConfirm, findUiConfirmComment, isRealEnvRequired, parseRealEnv, parseUiMockup, parseUiTier, REAL_ENV_CUTOFF } from '../scripts/lib/issue.mjs';
 import { leadSessionTitle, sessionTitle } from '../scripts/lib/session-title.mjs';
 import { REPO, LOGIN, childBody, commentsKey, ghFrom, openPullsKey, parentFixture, standaloneFixture } from './fixtures/issues/build.mjs';
 
@@ -1692,4 +1692,174 @@ test('#295 SC2：batch.mjs status / activeDispatch / unarchivedSessions / archiv
     else process.env.APPROVE_EXEC_CINDY_DB = prevDb;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// PraiseZhu/ai-workspace#310：真实环境声明与真实环境验收项校验（SC1–SC5）
+function realEnvStandalone({ realEnv = null, scs, createdAt = '2026-12-18T00:00:00+08:00' } = {}) {
+  const baseBody = childBody({
+    scs: scs ?? [
+      '- [ ] SC1 纯逻辑单测通过。验证：unit（测试点：`runCheck`）',
+      '- [ ] SC2 目标仓测试与 CI 全绿。验证：static',
+    ],
+  });
+  const body = realEnv === null
+    ? baseBody
+    : baseBody.replace('## 验收标准', `## 真实环境\n\n${realEnv}\n\n## 验收标准`);
+  const fixture = standaloneFixture(body);
+  fixture[openPullsKey()] = [];
+  if (createdAt !== undefined) {
+    fixture[`api repos/${REPO}/issues/20`].created_at = createdAt;
+  }
+  return fixture;
+}
+
+test('#310 SC1：截止时间及之后创建且缺少「真实环境」段的 issue 返回 invalid，reason 含「真实环境」', () => {
+  assert.equal(REAL_ENV_CUTOFF, '2026-12-18T00:00:00+08:00');
+  for (const createdAt of ['2026-12-18T00:00:00+08:00', '2026-12-17T16:00:00Z', '2026-12-19T03:00:00Z', 'bad-timestamp']) {
+    const res = batchStatus({ gh: ghFrom(realEnvStandalone({ realEnv: null, createdAt })), issueRef: ref(20) });
+    assert.equal(res.items[0].state, 'invalid', `createdAt=${createdAt} 应为 invalid`);
+    assert.match(res.items[0].reason, /真实环境/);
+  }
+});
+
+test('#310 SC2：「真实环境」以涉及开头但缺真实环境 SC 返回 invalid；补任一真实环境层 SC 后放行', () => {
+  const missing = batchStatus({
+    gh: ghFrom(realEnvStandalone({ realEnv: '涉及：外部服务（调用模型结构化输出接口）' })),
+    issueRef: ref(20),
+  });
+  assert.equal(missing.items[0].state, 'invalid');
+  assert.match(missing.items[0].reason, /真实环境/);
+  assert.match(missing.items[0].reason, /缺真实环境验收项/);
+
+  // 截止时间前按新模板写的 issue（显式含「真实环境」段）同样拦下缺 SC
+  const preCutoffNewTemplate = batchStatus({
+    gh: ghFrom(realEnvStandalone({
+      realEnv: '涉及：线上状态（看板派单脚本）',
+      createdAt: '2026-12-17T05:00:00Z',
+    })),
+    issueRef: ref(20),
+  });
+  assert.equal(preCutoffNewTemplate.items[0].state, 'invalid');
+  assert.match(preCutoffNewTemplate.items[0].reason, /真实环境/);
+
+  for (const layer of ['github-live', 'cindy-mac', 'cindy-windows', 'cindy-linux', 'paid']) {
+    const withRealEnvSc = batchStatus({
+      gh: ghFrom(realEnvStandalone({
+        realEnv: '涉及：外部服务（调用模型接口）',
+        scs: [
+          '- [ ] SC1 单测通过。验证：unit（测试点：`runCheck`）',
+          `- [ ] SC2 真实环境验证。验证：${layer}（测试点：线上接口）`,
+          '- [ ] SC3 目标仓测试与 CI 全绿。验证：static',
+        ],
+      })),
+      issueRef: ref(20),
+    });
+    assert.equal(withRealEnvSc.items[0].state, 'dispatchable', `补 ${layer} 后应放行`);
+  }
+});
+
+test('#310 SC3：「涉及」含 Windows 但无 cindy-windows SC 返回 invalid；补 cindy-windows 后放行', () => {
+  const noWinSc = batchStatus({
+    gh: ghFrom(realEnvStandalone({
+      realEnv: '涉及：Windows（令牌缓存目录属主判断）',
+      scs: [
+        '- [ ] SC1 单测通过。验证：unit（测试点：`checkDir`）',
+        '- [ ] SC2 线上检查。验证：github-live（测试点：GitHub API）',
+        '- [ ] SC3 Mac 真机检查。验证：cindy-mac，证据：自动（m3max）',
+        '- [ ] SC4 目标仓测试与 CI 全绿。验证：static',
+      ],
+    })),
+    issueRef: ref(20),
+  });
+  assert.equal(noWinSc.items[0].state, 'invalid');
+  assert.match(noWinSc.items[0].reason, /真实环境/);
+  assert.match(noWinSc.items[0].reason, /cindy-windows/);
+
+  const lowercaseWin = batchStatus({
+    gh: ghFrom(realEnvStandalone({
+      realEnv: '涉及：外部服务 / windows（跨平台路径）',
+      scs: [
+        '- [ ] SC1 线上检查。验证：github-live（测试点：GitHub API）',
+      ],
+    })),
+    issueRef: ref(20),
+  });
+  assert.equal(lowercaseWin.items[0].state, 'invalid');
+  assert.match(lowercaseWin.items[0].reason, /cindy-windows/);
+
+  const withWinSc = batchStatus({
+    gh: ghFrom(realEnvStandalone({
+      realEnv: '涉及：Windows（令牌缓存目录属主判断）',
+      scs: [
+        '- [ ] SC1 单测通过。验证：unit（测试点：`checkDir`）',
+        '- [ ] SC2 Windows 实机跑通。验证：cindy-windows，证据：自动（praise-playstation 送测脚本）',
+        '- [ ] SC3 目标仓测试与 CI 全绿。验证：static',
+      ],
+    })),
+    issueRef: ref(20),
+  });
+  assert.equal(withWinSc.items[0].state, 'dispatchable');
+});
+
+test('#310 SC4：「不涉及：<原因>」无真实环境 SC 放行；首行格式不对返回 invalid', () => {
+  const notInvolved = batchStatus({
+    gh: ghFrom(realEnvStandalone({ realEnv: '不涉及：只改纯函数与本地单测' })),
+    issueRef: ref(20),
+  });
+  assert.equal(notInvolved.items[0].state, 'dispatchable');
+
+  const asciiColon = batchStatus({
+    gh: ghFrom(realEnvStandalone({ realEnv: '不涉及: 纯文档调整' })),
+    issueRef: ref(20),
+  });
+  assert.equal(asciiColon.items[0].state, 'dispatchable');
+
+  for (const bad of [
+    '外部服务（忘了写涉及开头）',
+    '无',
+    '可能涉及线上状态',
+    '不涉及',
+    '不涉及：',
+    '涉及',
+    '涉及：',
+    '涉及方面：外部服务',
+    '<二选一：涉及：<外部服务 / Windows / 线上状态，可多选>（<一句话说明>） / 不涉及：<原因>>',
+    '',
+  ]) {
+    const res = batchStatus({ gh: ghFrom(realEnvStandalone({ realEnv: bad })), issueRef: ref(20) });
+    assert.equal(res.items[0].state, 'invalid', `bad="${bad}" 应返回 invalid`);
+    assert.match(res.items[0].reason, /真实环境/);
+  }
+  assert.throws(() => parseRealEnv('未知格式', ref(20)), /真实环境/);
+  assert.equal(assertRealEnv({ sections: [], manual: [], createdAt: '2026-12-17T23:59:59+08:00', ref: ref(20) }), null);
+});
+
+test('#310 SC5：截止时间前创建、没有「真实环境」段的旧 issue 判定结果不变，过截止时间才拦', () => {
+  assert.equal(isRealEnvRequired(undefined), false);
+  assert.equal(isRealEnvRequired('2026-12-17T23:59:59+08:00'), false);
+  assert.equal(isRealEnvRequired('2026-12-17T15:59:59Z'), false);
+  assert.equal(isRealEnvRequired('2026-12-18T00:00:00+08:00'), true);
+  assert.equal(isRealEnvRequired('2026-12-17T16:00:00Z'), true);
+
+  for (const createdAt of [undefined, '2026-12-17T23:59:59+08:00', '2026-12-17T15:59:59Z']) {
+    const f = parentFixture();
+    if (createdAt !== undefined) {
+      for (const n of [11, 12, 13, 14]) f[`api repos/${REPO}/issues/${n}`].created_at = createdAt;
+      f[`api repos/${REPO}/issues/10/sub_issues?per_page=100`] =
+        f[`api repos/${REPO}/issues/10/sub_issues?per_page=100`].map((item) => ({ ...item, created_at: createdAt }));
+    }
+    const res = batchStatus({ gh: ghFrom(f), issueRef: ref(10) });
+    assert.deepEqual(res.dispatchable, [ref(11), ref(12), ref(14)]);
+    assert.equal(stateOf(res, 13).state, 'waiting');
+    assert.equal(res.summary.invalid, 0);
+  }
+
+  // 反证对照：同一批旧夹具仅把 created_at 改到截止时间，全部变成 invalid
+  const postCutoff = parentFixture();
+  for (const n of [11, 12, 13, 14]) postCutoff[`api repos/${REPO}/issues/${n}`].created_at = '2026-12-18T00:00:00+08:00';
+  postCutoff[`api repos/${REPO}/issues/10/sub_issues?per_page=100`] =
+    postCutoff[`api repos/${REPO}/issues/10/sub_issues?per_page=100`].map((item) => ({ ...item, created_at: '2026-12-18T00:00:00+08:00' }));
+  const postRes = batchStatus({ gh: ghFrom(postCutoff), issueRef: ref(10) });
+  assert.equal(postRes.summary.invalid, 4);
+  for (const item of postRes.items) assert.match(item.reason, /真实环境/);
 });

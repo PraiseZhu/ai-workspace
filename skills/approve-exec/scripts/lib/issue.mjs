@@ -438,3 +438,85 @@ export function evaluateUiConfirm({ issue, sections, comments, owner = UI_CONFIR
   }
   return null;
 }
+
+export const REAL_ENV_CUTOFF = '2026-12-18T00:00:00+08:00';
+export const REAL_ENV_LAYERS = MANUAL_LAYERS;
+
+const REAL_ENV_PLACEHOLDER_RE = /<(?:二选一|外部服务|原因|一句话说明)/;
+
+/**
+ * 判断 issue 是否达到「真实环境」段必填截止时间（PraiseZhu/ai-workspace#310）。
+ * 缺失 created_at（旧单测夹具）视为未到截止时间；非空但无法解析时按保守策略视为必填。
+ */
+export function isRealEnvRequired(createdAt, cutoff = REAL_ENV_CUTOFF) {
+  if (createdAt == null || String(createdAt).trim() === '') return false;
+  const createdMs = Date.parse(String(createdAt));
+  if (!Number.isFinite(createdMs)) return true;
+  const cutoffMs = typeof cutoff === 'number' ? cutoff : Date.parse(String(cutoff));
+  return createdMs >= cutoffMs;
+}
+
+/**
+ * 解析「真实环境」段第一行：
+ * - 「涉及：<外部服务 / Windows / 线上状态>（<说明>）」→ { involved: true, windows, detail, raw }
+ * - 「不涉及：<原因>」→ { involved: false, windows: false, detail, raw }
+ * 其余格式抛 PlanError。
+ */
+export function parseRealEnv(text, ref) {
+  const firstLine = String(text ?? '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .find(Boolean) ?? '';
+  if (!firstLine) {
+    reject(`${ref} 的「真实环境」段不能为空：第一行须写「涉及：<外部服务 / Windows / 线上状态>（<一句话说明>）」或「不涉及：<原因>」`);
+  }
+  if (REAL_ENV_PLACEHOLDER_RE.test(firstLine)) {
+    reject(`${ref} 的「真实环境」段仍是模板占位文字，请改写为「涉及：…」或「不涉及：<原因>」`);
+  }
+  const normalized = firstLine.replace(/^[*_`]+(不?涉及)[*_`]+/, '$1').trim();
+  if (/^不涉及(?=$|[\s：:])/.test(normalized)) {
+    const m = /^不涉及\s*[：:]\s*(.+)$/.exec(normalized);
+    const detail = m ? m[1].trim() : '';
+    if (!detail) {
+      reject(`${ref} 的「真实环境」第一行写「不涉及」时须写明原因（格式：「不涉及：<原因>」）`);
+    }
+    return { involved: false, windows: false, detail, raw: firstLine };
+  }
+  if (/^涉及(?=$|[\s：:])/.test(normalized)) {
+    const m = /^涉及(?:\s*[：:]\s*|\s+)(.+)$/.exec(normalized);
+    const detail = m ? m[1].trim() : '';
+    if (!detail) {
+      reject(`${ref} 的「真实环境」第一行写「涉及」时须写明涉及项（外部服务 / Windows / 线上状态）`);
+    }
+    return { involved: true, windows: /\bwindows\b/i.test(detail), detail, raw: firstLine };
+  }
+  reject(`${ref} 的「真实环境」第一行必须以「涉及：…」或「不涉及：<原因>」开头（当前：${firstLine}）`);
+}
+
+/**
+ * 校验「真实环境」段及对应的真实环境验收项（PraiseZhu/ai-workspace#310）：
+ * - 截止时间前创建且正文无「真实环境」段的旧 issue 不校验，保持旧判定逐字一致；
+ * - 截止时间及之后创建的 issue 缺「真实环境」段直接拒；
+ * - 凡正文已写「真实环境」段（含新模板新建的 issue）均按首行格式和 SC 验证层校验。
+ */
+export function assertRealEnv({ sections, manual, createdAt, ref, cutoff = REAL_ENV_CUTOFF }) {
+  const text = sectionText(sections, '真实环境');
+  const required = isRealEnvRequired(createdAt, cutoff);
+  if (text === null) {
+    if (!required) return null;
+    reject(`${ref} 没按 task-issue-child.md 写：缺「## 真实环境」段（${cutoff} 及之后创建的 issue 须声明「涉及：…」或「不涉及：<原因>」）`);
+  }
+  const parsed = parseRealEnv(text, ref);
+  if (!parsed.involved) return parsed;
+  const layers = (Array.isArray(manual) ? manual : [])
+    .map((item) => item?.layer)
+    .filter((layer) => REAL_ENV_LAYERS.includes(layer));
+  if (layers.length === 0) {
+    reject(`${ref} 的「真实环境」声明涉及真实环境，但「验收标准」缺真实环境验收项（至少 1 条验证层为 ${REAL_ENV_LAYERS.join(' / ')} 的 SC）`);
+  }
+  if (parsed.windows && !layers.includes('cindy-windows')) {
+    reject(`${ref} 的「真实环境」涉及 Windows，但「验收标准」缺验证层为 cindy-windows 的真实环境验收项`);
+  }
+  return parsed;
+}
