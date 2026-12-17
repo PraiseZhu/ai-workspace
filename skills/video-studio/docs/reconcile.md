@@ -44,7 +44,7 @@
 | `acceptance_pending` | 交片验收发出 2 小时没结果 | BUILD（经修复员上报） | 2 小时 | 验收 |
 | `g0_ruling_pending` | 关卡 0 定画风卡 24 小时没回复（#338 起设定矛盾由导演自己定，关卡 0 只剩定画风卡；规则 id 沿用） | 导演 | 24 小时，只 1 次 | 经 BUILD 提醒用户 1 次 |
 | `qc_report_invalid` | 验片报告无效后 30 分钟没有新报告 | 导演 | 30 分钟 | 换候选重验 |
-| `worker_unregistered` | `shots.json` 或 `orders.jsonl` 里的 `owner` 不在 `workers.jsonl` 里（按会话号比，`<设备号>::` 前缀不影响） | 导演 | 立即，之后每 30 分钟 | 补登记（`vs.mjs dispatch record`）；登记被拒（不是该角色的 `video-*` 路由，或 `managed_by` 为空）就按 `vs.mjs dispatch <角色>` 的模板重派 |
+| `worker_unregistered` | 还在进行的对象的 `owner` 不在 `workers.jsonl` 里（按会话号比，`<设备号>::` 前缀不影响）：只查 `orders.jsonl` 里还没收货、也没失败的单，和 `shots.json` 里最新视频验片还没 pass 的镜头（候选版只过单路、带 `final_review_required` 的不算 pass）；已收货或已失败的单、已定稿的镜头不查，`orders.jsonl` 只能追加，历史单上旧的 `owner` 不会反复叫醒导演 | 导演 | 立即，之后每 30 分钟 | 补登记（`vs.mjs dispatch record`）；登记被拒（不是该角色的 `video-*` 路由，或 `managed_by` 为空）就按 `vs.mjs dispatch <角色>` 的模板重派 |
 
 「下单的执行会话」取订单的 `owner`，没写就回落到导演并在动作里标 `fallback: NO_OWNER_SESSION`。「产出它的会话」取片段对应订单的 `owner`，再取镜头的 `owner`。
 

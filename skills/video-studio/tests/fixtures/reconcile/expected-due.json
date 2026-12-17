@@ -390,15 +390,13 @@
       "due_at": "2026-12-16T12:00:00.000Z",
       "once": false,
       "repeat_sec": 1800,
-      "reason": "会话 sess-exec-b 负责镜头 S04，下单 ord-img-old，但 workers.jsonl 里没有它的派工登记：用 vs.mjs dispatch record 补登记；登记被拒（不是 video-* 路由或 managed_by 为空）就按 vs.mjs dispatch <角色> 的模板重派",
+      "reason": "会话 sess-exec-b 负责镜头 S04，但 workers.jsonl 里没有它的派工登记：用 vs.mjs dispatch record 补登记；登记被拒（不是 video-* 路由或 managed_by 为空）就按 vs.mjs dispatch <角色> 的模板重派",
       "details": {
         "owner": "sess-exec-b",
         "shots": [
           "S04"
         ],
-        "orders": [
-          "ord-img-old"
-        ]
+        "orders": []
       }
     },
     {

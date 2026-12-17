@@ -34,7 +34,7 @@
 | `av` | 用 `silencedetect` 测音轨起点，与期望起点（默认 `0s`）比较；偏差超过 `max_offset_frames` 报音画差 | `silence_db = -45`，`silence_min_duration_sec = 0.2`，`max_offset_frames = 1` | 是 |
 | `grain` | 16 位灰度 Lanczos 缩放到宽 2048；7×7 局部标准差低于第 25 百分位的平坦区像素上计算 3×3 拉普拉斯组合核均值再乘 `sqrt(pi/2)/6` | `target_width = 2048`，`flat_window_radius = 3`，`flat_percentile = 25`，`threshold = null`（未校准） | 校准后超阈值算缺陷 |
 | `ref_stats` | 对比平均亮度与冷暖比（`mean(R) / mean(B)`）和参考目标；超出容差不直接判不过，向 `vision_questions` 写入看图确认题。冷暖只在目标值也是比值时比较：契约 `targets.warmth_rb_unit` 写了 `diff`，或没写单位但数值为负、大于 4（只能是 R − B 差值），就不算 `warmth_rb_diff`、不出冷暖的看图题，`warmth_compare` 记 `UNIT_MISMATCH`「单位不符、未比较」；目标为空时用参考帧现算的比值 | `luma_rel_tolerance = 0.15`，`warmth_rb_abs_tolerance = 0.1` | 否（加看图题） |
-| `spec` | 对比原始片段解码帧数与契约帧数：允许比契约多 1 帧（标 `needs_trim: true`），超出容差报 `FRAME_COUNT_MISMATCH` | `max_extra_frames = 1`，`max_missing_frames = 0` | 是 |
+| `spec` | 对比原始片段解码帧数与契约帧数（镜头 `duration_sec` × 片子 `fps` 四舍五入，或 `--expected-frames`）：允许比契约多 1 帧（标 `needs_trim: true`），超出容差报 `FRAME_COUNT_MISMATCH`。视频单交回的片段比契约长 2 帧及以上时，先用 `order trim` 带来路裁到契约帧数，再拿派生片段跑本检查（见下文「短镜头裁帧」）；输入是派生片段时 `program.json` 的 `input.trimmed_from` 记原视频单号、原片段、裁剪起止帧和原片段 sha256 | `max_extra_frames = 1`，`max_missing_frames = 0` | 是 |
 
 ## 阈值来源与 `uncalibrated` 保护
 
@@ -43,12 +43,32 @@
 3. 凡使用默认初值、单项 `calibrated === false`，或数值阈值（如 `grain.threshold`）为空串 / `null` / 非有限数字的项目，均按未校准处理：该检查项标 `calibration: "uncalibrated"`、`uncalibrated: true`、`auto_pass: false`，并计入 `uncalibrated_items`，顶层 `calibration` 为 `"uncalibrated"`、`auto_pass` 为 `false`，未校准项一律不自动放行。
 4. 仅查视频（未传 `--image`）时，颗粒检查（`grain`）不适用且未执行，`checks.grain` 标 `status: "not_run"`、`skipped: true`、`applicable: false`、`calibration: "not_applicable"`、`uncalibrated: false`、`auto_pass: null`，不计入 `uncalibrated_items`。顶层 `auto_pass` 严格要求：所有实际运行的检查项全部 `pass === true`、`uncalibrated === false` 且 `auto_pass === true`，且没有任何未校准检查项或 `vision_questions`。
 
+5. 看图确认题（`vision_questions`）不让程序检查自动放行，但会进这一次的验片包：`qc pack --attempt <N>` 与本次 `qc-program` 用同一个 `<N>` 时，每道题变成验片题，所有必需路由都答「过」、程序检查又没有未校准项、判不过或缺陷时，`qc report` 不再因此记 `needs_human: ["program"]`；任一路答「不过」记缺陷。细节见 `docs/qc-vision.md`「程序检查的看图确认题」。
+
+### `ref_stats` 的手工校准
+
+`ref_stats`（亮度冷暖）没有考卷校准路径（`exam run` 只校 `grain` 和逐帧动作各项）。不校准时这一项永远 `uncalibrated`，没有一镜能 `auto_pass`，视频单的输入门禁会以 `INPUT_NOT_PASSED` 拦住所有样片。按片子实测手工校准，做法：
+
+1. 只改资料库 `$LIB/data/thresholds.json` 的 `ref_stats` 一节，写数值和 `calibrated: true`，例如 `"ref_stats": { "luma_rel_tolerance": 0.35, "warmth_rb_abs_tolerance": 0.1, "calibrated": true }`。节里只放数值和 `calibrated`：放进说明文字、日期一类非数值键，这一项会被当成坏阈值判未校准。
+2. 来历写在顶层 `exam_calibration.ref_stats`（和考卷写的 `grain`、`motion` 并列），写明是手工校准、依据的实测（片子、镜头数、相对差的中位数和分位）、谁定的、出处（决策表或请示编号）和日期，例如 `"exam_calibration": { "ref_stats": { "status": "manual", "by": "lead", "basis": "<片子代号> 22 镜已验实测：中位 0.12，第 21 名 0.332", "source": "<总 issue 决策表行>", "tested_at": "2026-12-18" } }`。
+3. 不改工具自带的 `config/thresholds.default.json`：新资料库默认仍是未校准。容差定得越宽，出看图确认题的镜头越少；超出容差的镜头照样出题、由看图验片判，所以容差按已验镜头的实测分布定，不凭感觉放宽。
+
+
 ## 合成规则（`vs.mjs assemble`）
 
 - **单配乐音轨**：必须指定有效的片子配乐（`edl.audio_track` 或 `--audio`）；所有输入片段自带音轨全部丢弃（`concat=v=1:a=0`），母版与交付版仅映射这 1 条配乐轨。
-- **规格与裁帧**：按 `-fps_mode passthrough` 精确计帧；比契约多 1 帧（如 121 帧对 120 帧）在入剪辑前统一裁到契约帧数；多 2 帧及以上（如 122 帧）或少于契约帧数直接以退出码 `2`（`SPEC_FRAME_COUNT`）拒绝。
+- **规格与裁帧**：按 `-fps_mode passthrough` 精确计帧；比契约多 1 帧（如 121 帧对 120 帧）在入剪辑前统一裁到契约帧数；多 2 帧及以上（如 122 帧）或少于契约帧数直接以退出码 `2`（`SPEC_FRAME_COUNT`）拒绝。剪辑表里填 `order trim` 裁出的派生片段（已正好等于契约帧数），不填视频单交回的原片段；合成不放宽这条。
 - **输出格式**：母版为 ProRes 422 HQ（`prores_ks -profile:v 3 -pix_fmt yuv422p10le` + `pcm_s16le`，`.mov`）；交付版为 H.264（`libx264 -pix_fmt yuv420p` + `aac`，`.mp4`）。
 - **防误覆盖与原子替换**：
   - 母版或交付版输出路径与任一输入文件（片段、配乐、`edl.json`）相同，或母版与交付版输出路径相同时，无论是否传 `--overwrite`，一律以退出码 `3`（`OUTPUT_CONFLICTS_INPUT`）拒绝且不改动任何文件。
   - 目标母版或交付版文件已存在时，默认以退出码 `3`（`OUTPUT_EXISTS`）拒绝；确认覆盖时显式传 `--overwrite`。
   - 合成始终先写入同目录隐藏临时文件，待母版/交付版帧数与音轨自检（以及交接窗口抽帧）全部通过后再原子改名替换目标；任意步骤失败时自动清理临时文件，原有母版与交付版保持原样。
+
+## 短镜头裁帧
+
+视频生成服务最短出片常比短镜头契约长（实测请求 3 秒、实出 97 帧 24fps，而契约只要 50 帧）。不放宽 `spec` 容差，改成带来路裁帧：
+
+1. `vs.mjs order collect` 收视频单，回执登记实出帧数和时长（预算按请求与实出取大记，见 `docs/orders.md`）。
+2. `vs.mjs order trim --film <片> --order <视频单号> --start <起始帧> [--end <结束帧>]` 裁出正好等于契约帧数的派生片段，记在原视频单下（原视频单号、裁剪起止帧、原片段 sha256）；裁出帧数不等于契约、越界、原片段被改过、不是这一镜这张视频单的产物都拒绝，原片段不动。
+3. 派生片段跑 `qc-program`（`spec` 按契约帧数比，不需要 `--expected-frames`）、出看图验片包，剪辑表里也填派生片段；`audit` 能从它追到原视频单和关键帧。
+4. 手工裁剪后 `import --source manual` 登记的片段来路断在 `import`，关卡 3 照旧走免检；能用 `order trim` 的不要走这条路。

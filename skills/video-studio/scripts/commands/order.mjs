@@ -3,14 +3,16 @@ import {
   checkBudgetLedger,
   collectOrder,
   failOrder,
+  trimOrderClip,
 } from '../lib/orders.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
-export const summary = '管理付费下单：check / add / collect / fail（orders.jsonl 只追加）';
+export const summary = '管理付费下单：check / add / collect / trim / fail（orders.jsonl 只追加）';
 export const usage = [
   'vs.mjs order check --film <目录> --ledger mivo [--est <张数>] [--est-videos <段数>] [--est-sec <秒数>] [--json]',
   'vs.mjs order add --film <目录> --order <任务号> --shot <镜头号> --step <步骤> --maker-model <模型> [--video-model <视频模型>] [--input <图>] [--input-sha <sha>] [--ref <参考图> ...] [--refs <逗号分隔>] [--bible <设定卡>] [--duration <秒>] [--with-audio] [--edit-video] [--capability <通道>] [--route <通道>] [--version <N>] [--expect-min <分钟>] [--owner <会话>] [--supersedes <原单号>] [--json]',
   'vs.mjs order collect --film <目录> --order <任务号> [--files <路径,…>] [--file <路径> ...] [--route <实际通道>] [--receipt <回执.json>] [--cost <数>] [--json]',
+  'vs.mjs order trim --film <目录> --order <视频单号> [--file <原片段>] [--shot <镜头号>] [--start <起始帧，默认 0>] [--end <结束帧，含>] [--out <shots/ 下输出路径>] [--json]',
   'vs.mjs order fail --film <目录> --order <任务号> --reason <原因> [--json]',
 ].join('\n');
 
@@ -132,6 +134,35 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
 
+  if (sub === 'trim') {
+    const trimFiles = collectList(flags.file, undefined);
+    if (trimFiles.length > 1) {
+      throw new VsError(EXIT_CODES.ERROR, 'TOO_MANY_FILES', 'order trim 一次只裁 1 个片段（--file 只给一个）');
+    }
+    for (const name of ['start', 'end', 'out', 'shot']) {
+      if (Array.isArray(flags[name]) || flags[name] === '') {
+        throw new VsError(EXIT_CODES.ERROR, 'MISSING_FLAG_VALUE', `参数 --${name} 只能给一个有效值`);
+      }
+    }
+    const res = trimOrderClip(flags.film, {
+      orderId: flags.order,
+      file: trimFiles[0],
+      shot: flags.shot,
+      start: flags.start,
+      end: flags.end,
+      out: flags.out,
+    });
+    if (asJson) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else {
+      const t = res.record.trim;
+      process.stdout.write(
+        `ORDER_TRIMMED ${res.record.order_id} shot=${res.record.shot} frames=${t.start_frame}-${t.end_frame} (${t.frames}/${t.source_frames}) out=${res.record.files[0].path}${res.already_trimmed ? ' already_trimmed=true' : ''}\n`,
+      );
+    }
+    return EXIT_CODES.OK;
+  }
+
   if (sub === 'fail') {
     const res = failOrder(flags.film, {
       orderId: flags.order,
@@ -145,5 +176,5 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
 
-  throw new VsError(EXIT_CODES.ERROR, 'UNKNOWN_SUBCOMMAND', `order 不支持子动作：${sub}（支持 check|add|collect|fail）`);
+  throw new VsError(EXIT_CODES.ERROR, 'UNKNOWN_SUBCOMMAND', `order 不支持子动作：${sub}（支持 check|add|collect|trim|fail）`);
 }

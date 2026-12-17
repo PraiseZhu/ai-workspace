@@ -20,6 +20,7 @@
 每镜支持字段：
 
 - 时间与基础信息：`id`、`act`、`scene`、`start_sec`、`end_sec`、`duration_sec`、`title`、`shot_type`、`camera`
+- 契约帧数：`duration_sec` × `film.json.fps` 四舍五入。程序初筛 `qc-program` 的 `spec`、`assemble` 和短镜头裁帧 `order trim` 用同一算法；视频单交回的片段比它长时用 `order trim` 带来路裁到这个帧数（见 `docs/orders.md`「短镜头裁帧」）
 - 制作方式与验片标记：`mode`（仅允许 `A` AI 出片或 `C` three.js 代码渲染）、`frames`（`first` 或 `first_last`）、`hands_visible`、`face_closeup`、`camera_move`
 - 契约补充：`action_by_sec`、`props`、`must_keep`、`never`、`intentional`、`expected_events`（做法 C 镜头）、`targets`（`hero_image`、`avg_luma`、`warmth_rb`（冷暖 R/B 比值）、可选 `warmth_rb_unit`、`warmth_r_minus_b`（拆解清单的 R − B 差值，只作记录）、`palette`）
 
@@ -30,7 +31,7 @@
   - 冷暖口径：契约和 `qc-program` 的 `warmth_rb` 是比值 `mean(R) / mean(B)`。拆解清单的 `warmth_rb` 是 R − B 差值时，`adopt` 把它写进 `targets.warmth_r_minus_b`，`targets.warmth_rb` 留空（`qc-program` 改用参考帧现算的比值）。口径按这个顺序定：每镜的 `warmth_rb_unit`、命令行 `--warmth-unit ratio|diff`、清单顶层的 `warmth_rb_unit`；都没写时只要有一镜的值为负或大于 4，整份按差值，否则按比值。输出 `warmth_unit` 写明这次按哪种口径。
 - `scope --check`：核对当前范围指纹有没有被有效批准覆盖（最新的带范围批准验签通过、签的就是当前指纹）（规则见 `docs/approvals.md`「范围核对」），没被覆盖返回退出码 `2`（`SCOPE_MISMATCH`）。
 - `scope`：仅对镜头顺序/时长/模式、画幅、预算与外传白名单计算 `scope_sha256`，修改提示词或重做镜头不会改变范围指纹。
-- `status`：纯只读，从 `shots.json`、`orders.jsonl` 与 `qc/` 现算各镜头阶段。
+- `status`：纯只读，从 `shots.json`、`orders.jsonl` 与 `qc/` 现算各镜头阶段。`order trim` 裁出的派生片段记在原视频单下、不算新单，镜头阶段仍按视频单的收取和视频验片结论算。
 
 ## 外传白名单（`egress check`）
 
