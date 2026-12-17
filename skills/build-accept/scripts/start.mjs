@@ -95,6 +95,11 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
     verify_tool: 'get_task_digest',
     expect_pinned: true,
   };
+  const standalonePinAction = {
+    ...(replaceLead !== undefined ? { unpin_previous_lead: replaceLead } : {}),
+    pin_new_lead: false,
+    reason: '独立 issue 执行会话不置顶，后台归档按 BUILD 验收结论保留',
+  };
   return {
     // local = BUILD 本机新建：不带 device，本机新建带路由各版本都支持
     ...(device === 'local' ? {} : { device }),
@@ -107,12 +112,7 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
       `用户原话：${userWords}`,
       BUILD_DISPATCH_FOOTER,
     ].join('\n'),
-    pin_action: standalone ? {
-      ...(replaceLead !== undefined ? { unpin_previous_lead: replaceLead } : {}),
-      pin_new_lead: true,
-      verify_tool: 'get_task_digest',
-      expect_pinned: true,
-    } : pinAction,
+    pin_action: standalone ? standalonePinAction : pinAction,
   };
 }
 
