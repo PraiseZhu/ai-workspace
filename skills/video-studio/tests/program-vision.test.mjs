@@ -197,3 +197,33 @@ test('SC4 没有参考帧文件时题面仍中性；只取 id 去重', () => {
   assert.ok(!/\d/.test(qs[0].question));
   assert.deepEqual(programVisionQuestions({}), []);
 });
+
+test('SC5 文档里 ref_stats 手工校准的写法确实生效：节里只放数值和 calibrated，来历写顶层 exam_calibration', async () => {
+  const { isItemUncalibrated, loadThresholds } = await import('../scripts/lib/qc-program.mjs');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const lib = mkdtempSync(join(tmpdir(), 'vs-refcal-'));
+  try {
+    mkdirSync(join(lib, 'data'), { recursive: true });
+    const write = (doc) => writeFileSync(join(lib, 'data', 'thresholds.json'), JSON.stringify(doc));
+    const env = { ...process.env, VIDEO_STUDIO_LIB_DIR: lib };
+    write({
+      schema: 1,
+      ref_stats: { luma_rel_tolerance: 0.35, warmth_rb_abs_tolerance: 0.1, calibrated: true },
+      exam_calibration: { ref_stats: { status: 'manual', by: 'lead', basis: '22 镜实测', source: '决策表', tested_at: '2026-12-18' } },
+    });
+    let t = loadThresholds({ env });
+    assert.equal(t.source, 'library');
+    assert.equal(isItemUncalibrated(t.thresholds, t.source, 'ref_stats'), false);
+    assert.equal(t.thresholds.ref_stats.luma_rel_tolerance, 0.35);
+    // 来历写进节里（非数值键）会被当成坏阈值，判未校准
+    write({ schema: 1, ref_stats: { luma_rel_tolerance: 0.35, warmth_rb_abs_tolerance: 0.1, calibrated: true, basis: '22 镜实测' } });
+    t = loadThresholds({ env });
+    assert.equal(isItemUncalibrated(t.thresholds, t.source, 'ref_stats'), true);
+    // 工具默认值仍是未校准
+    const d = loadThresholds({ env: { ...process.env, VIDEO_STUDIO_LIB_DIR: join(lib, 'none') } });
+    assert.equal(isItemUncalibrated(d.thresholds, d.source, 'ref_stats'), true);
+  } finally {
+    rmSync(lib, { recursive: true, force: true });
+  }
+});

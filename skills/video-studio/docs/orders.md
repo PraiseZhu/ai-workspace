@@ -6,11 +6,12 @@
 
 所有下单、收取、失败、手工导入与代码渲染记录统一按行追加到片子根目录的 `orders.jsonl`；任何命令都不得修改或删除历史行。
 
-合法产物来路 `source` 仅认三种：
+合法产物来路 `source` 仅认四种：
 
 - `collect`：由 `vs.mjs order collect` 收取的外部生成产物
 - `import`：由 `vs.mjs import --source flow|manual` 登记的手工或外部导入产物（`credits: 0`）
 - `render`：由做法 C 代码渲染登记的本机渲染产物（`credits: 0`）
+- `trim`：由 `vs.mjs order trim` 从视频单交回的片段按契约帧数裁出的派生片段（`credits: 0`，记在原视频单号下，`input_sha` 指向原片段，见下文「短镜头裁帧」）
 
 其他任意 `source` 值在来路索引中均不被认可。
 
@@ -46,7 +47,46 @@
 - 两者不同（例如声明 `mivo.video.seedance-2.5`、回执 `cindy.video.seedance-2.5`）：在 `orders.jsonl` 该收取行写入 `route_drift: true`，退出码 `0`。
 - 两者相同：不写 `route_drift` 字段。
 
+## 实出时长与预算记账（`order collect`）
+
+视频生成服务最短出片常比短镜头契约长（实测请求 3 秒、实出 4.04 秒即 97 帧 24fps），账本按实际出片记：
+
+- `order collect` 收视频单（`step: video`）时逐个解码交回的片段，精确计帧（`-fps_mode passthrough`）÷ 帧率，在收取行登记 `actual_frames`、`actual_duration_sec`（多个片段相加）和每个文件的明细 `actual_files`。
+- 任一片段找不到或解码失败，以退出码 `2`（`ACTUAL_DURATION_UNREADABLE`）拒绝，不写收取行；不回退成按请求时长记。
+- 预算已用秒数每张视频单按「请求时长 `duration_sec` 与实出时长 `actual_duration_sec` 取大」计；还没收取、或旧收取行没有实出时长时按请求时长计。实出比请求短时仍按请求计，改口径只会让已用秒数变多、余额不会变多。
+- 同一口径用于 `order add` 的余额检查（`NO_BUDGET`）、`order check` 的余额输出，以及视频对账的预算提醒（`reconcile-rules.mjs` 的 `budgetUsage`）；计算在 `reconcile-rules.mjs` 的 `billedVideoSec` 一处。
+
+## 短镜头裁帧（`order trim`）
+
+程序初筛 `spec` 只容许比契约多 1 帧，`assemble` 多 2 帧及以上直接拒绝（见 `docs/qc-program.md`）。视频单交回的片段比契约长时，先用 `order trim` 带来路裁到契约帧数，再拿裁出的派生片段走程序初筛、看图验片和合成：
+
+```bash
+vs.mjs order collect --film <片> --order <视频单号> --files shots/S02/v1/clip.mp4   # 登记回执和实出时长
+vs.mjs order trim --film <片> --order <视频单号> [--file shots/S02/v1/clip.mp4] --start 0 [--end 49] [--out shots/S02/v1/clip.trim-f0-f49.mp4]
+vs.mjs qc-program --film <片> --shot S02 --video shots/S02/v1/clip.trim-f0-f49.mp4   # spec 按契约帧数比，不另传 --expected-frames
+```
+
+- 帧号从 0 起，`--start` 默认 `0`，`--end`（含）默认 `start + 契约帧数 − 1`；契约帧数 = 镜头 `duration_sec` × 片子 `fps` 四舍五入，与 `qc-program` 的 `spec` 同一算法。从哪一段裁由导演按画面定（缺陷落在后段时取前段）。
+- 输出默认放在原片段同目录、名为 `<原名>.trim-f<起>-f<止>.mp4`，必须在片子 `shots/` 下（来路审计只扫这里），已存在就拒绝、不覆盖任何文件。
+- 先写同目录临时文件，自检帧数等于契约帧数、原片段 sha256 没变，才改名落盘；原片段只读不动。
+- 账本追加一行 `{"type":"trim","source":"trim","order_id":"<原视频单号>","step":"trim","input_sha":"<原片段 sha256>","trim":{"from_order","source_file","source_sha256","source_frames","start_frame","end_frame","frames","contract_frames","fps"},"files":[{"path","sha256"}],"credits":0}`；不算一张新单，不占预算。同单、同原片段、同区间重跑且文件还在时直接返回 `already_trimmed: true`，不重复登记。
+- 以下情况都拒绝，不写账本、不动原片段：
+
+| 规则码 | 退出码 | 拦截条件 |
+|---|---|---|
+| `NOT_VIDEO_ORDER` | `3` | 订单不是视频单 |
+| `NOT_SHOT_ORDER` | `3` | 传了 `--shot`，但视频单属于别的镜头 |
+| `NOT_COLLECTED` | `3` | 视频单还没有收取回执 |
+| `NOT_ORDER_OUTPUT` | `3` | 片段不是这张视频单回执登记的产物（别的单、手工 `import` 的片段、未登记文件都算） |
+| `SOURCE_SHA_MISMATCH` | `3` | 片段路径是回执登记的，但 sha256 与回执不符（交回后被改过） |
+| `TRIM_OUT_OF_RANGE` | `3` | 起点或终点越界（负数、起点大于终点、终点超出原片段最后一帧） |
+| `TRIM_FRAME_COUNT` | `3` | 裁出帧数不等于契约帧数 |
+| `TRIM_OUT_PATH` / `OUTPUT_EXISTS` | `3` | 输出不在 `shots/` 下，或目标文件已存在 |
+| `TRIM_VERIFY_FAILED` | `2` | 裁出后自检帧数不对（临时文件已删） |
+
+- 手工 `import --source manual` 的片段不经裁帧入口，来路规则不变，照旧在关卡 3 走免检。
+
 ## 来路审计（`audit`）
 
 - `vs.mjs audit --film <目录>`：扫描 `shots/` 目录并列出所有查不到合法来路的文件；存在未知来路文件时返回退出码 `2`。
-- `vs.mjs audit --film <目录> --sha <sha256或文件>`：沿 `input_sha` 回溯完整来路链并打印（例如 `gen → polish_sunburst → upscale_4k`）；查不到时返回退出码 `3`（`NO_LINEAGE`）。
+- `vs.mjs audit --film <目录> --sha <sha256或文件>`：沿 `input_sha` 回溯完整来路链并打印（例如 `gen → polish_sunburst → upscale_4k`）；查不到时返回退出码 `3`（`NO_LINEAGE`）。裁出的派生片段打印为 `… → upscale_4k → video → trim`，`--json` 的 `chain` 里 `trim` 节点带原视频单号和 `trim` 明细（裁剪起止帧、原片段 sha256），上一节点就是原视频单交回的片段。
