@@ -824,8 +824,12 @@ export function checkCodeOverlapValve({
     const matchedActives = activeRoots.filter((active) => {
       const aScopes = normalizeScopesByRepo(active);
       const aPrFiles = normalizeOpenPrFilesByRepo(active);
+      const aChildRepos = Array.isArray(active?.childRepos)
+        ? active.childRepos.map((r) => String(r ?? '').toLowerCase())
+        : [];
       return Boolean(aScopes[repo]?.length)
         || Boolean(aPrFiles[repo]?.length)
+        || aChildRepos.includes(repo)
         || String(active?.repo ?? '').toLowerCase() === repo;
     });
     if (matchedActives.length === 0) continue;

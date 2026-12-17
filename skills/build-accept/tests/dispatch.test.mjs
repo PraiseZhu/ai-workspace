@@ -1990,7 +1990,12 @@ test('#326 SC1/SC3/SC4 端到端: 跨仓在推总 issue 按开着 PR 改动文�
       githubRateLimit: () => ({ ok: true, core: { limit: 5000, remaining: 4900 } }),
     };
 
-    const runScenario = ({ candScope = 'skills/approve-exec/SKILL.md', prFilesMode = 'unrelated' } = {}) => {
+    const runScenario = ({
+      candScope = 'skills/approve-exec/SKILL.md',
+      prFilesMode = 'unrelated',
+      childState = 'open',
+      childBodyText = childBody,
+    } = {}) => {
       let prFilesCalls = 0;
       const gh = (args) => {
         const key = args.join(' ');
@@ -2004,7 +2009,7 @@ test('#326 SC1/SC3/SC4 端到端: 跨仓在推总 issue 按开着 PR 改动文�
         }
         if (key === 'api repos/PraiseZhu/project-skills/issues/255/comments?per_page=100&page=1') return [charterComment];
         if (key === 'api repos/PraiseZhu/project-skills/issues/255/sub_issues?per_page=100') {
-          return [{ number: 291, state: 'open', body: childBody, repository_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace' }];
+          return [{ number: 291, state: childState, body: childBodyText, repository_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace' }];
         }
         if (key === 'api repos/PraiseZhu/project-skills/issues/255/timeline?per_page=100&page=1') return [];
         if (key === 'api repos/PraiseZhu/ai-workspace/issues/291/timeline?per_page=100&page=1') {
@@ -2059,6 +2064,25 @@ test('#326 SC1/SC3/SC4 端到端: 跨仓在推总 issue 按开着 PR 改动文�
     assert.equal(err.report.toDispatch.length, 0);
     assert.equal(err.report.valves.byCandidate['PraiseZhu/ai-workspace#314'].unknown, true);
     assert.match(err.report.queued[0].blockedBy[0].reason, /^code_overlap_unknown/);
+
+    // 审查 P2 回归：跨仓子 issue 已关闭（scopesByRepo 为空）但 PR #325 仍开着
+    const closedChildErr = runScenario({ childState: 'closed', prFilesMode: 'error' });
+    assert.equal(closedChildErr.report.toDispatch.length, 0);
+    assert.equal(closedChildErr.report.valves.byCandidate['PraiseZhu/ai-workspace#314'].unknown, true);
+    assert.match(closedChildErr.report.queued[0].blockedBy[0].reason, /^code_overlap_unknown/);
+
+    const closedChildUnrelated = runScenario({ childState: 'closed', prFilesMode: 'unrelated' });
+    assert.deepEqual(closedChildUnrelated.report.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#314']);
+
+    // 审查 P2 回归：跨仓开着的子 issue 缺少「范围」段且 PR #325 文件读取失败 → 仍 fail-closed 记 unknown
+    const noScopeChildErr = runScenario({
+      childState: 'open',
+      childBodyText: '> 属于总 issue PraiseZhu/project-skills#255\n\n## 目标\n无范围子项',
+      prFilesMode: 'error',
+    });
+    assert.equal(noScopeChildErr.report.toDispatch.length, 0);
+    assert.equal(noScopeChildErr.report.valves.byCandidate['PraiseZhu/ai-workspace#314'].unknown, true);
+    assert.match(noScopeChildErr.report.queued[0].blockedBy[0].reason, /^code_overlap_unknown/);
 
     // 候选不碰热点文件 → 不拉取 PR 改动文件，直接放行
     const noHot = runScenario({ candScope: 'skills/other/a.mjs' });

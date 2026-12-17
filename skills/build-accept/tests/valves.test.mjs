@@ -1019,4 +1019,40 @@ test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条
   assert.equal(sc4.unknown, true);
   assert.match(sc4.reason, /^code_overlap_unknown/);
   assert.match(sc4.reason, /热点文件/);
+
+  // SC4 跨仓回归：子 issue 已关或无范围（scopesByRepo 为空），但 childRepos 含目标仓且 PR 文件读取失败 → 仍须记 unknown 并关
+  const sc4CrossRepoEmptyScope = checkCodeOverlapValve({
+    candidate,
+    activeRoots: [
+      {
+        ref: 'PraiseZhu/project-skills#255',
+        repo: 'PraiseZhu/project-skills',
+        scopesByRepo: {},
+        childRepos: ['PraiseZhu/ai-workspace'],
+        openPrFilesLookupFailed: true,
+        openPrFilesLookupError: 'simulated 503',
+      },
+    ],
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
+  });
+  assert.equal(sc4CrossRepoEmptyScope.open, false);
+  assert.equal(sc4CrossRepoEmptyScope.unknown, true);
+  assert.match(sc4CrossRepoEmptyScope.reason, /^code_overlap_unknown/);
+  assert.match(sc4CrossRepoEmptyScope.reason, /热点文件/);
+
+  // 同上场景若读取成功且未改热点文件 → 正常放行
+  const sc4CrossRepoEmptyScopeOk = checkCodeOverlapValve({
+    candidate,
+    activeRoots: [
+      {
+        ref: 'PraiseZhu/project-skills#255',
+        repo: 'PraiseZhu/project-skills',
+        scopesByRepo: {},
+        childRepos: ['PraiseZhu/ai-workspace'],
+        openPrFilesByRepo: { 'PraiseZhu/ai-workspace': ['skills/video-studio/SKILL.md'] },
+      },
+    ],
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
+  });
+  assert.equal(sc4CrossRepoEmptyScopeOk.open, true);
 });

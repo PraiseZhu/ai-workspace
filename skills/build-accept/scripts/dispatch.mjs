@@ -1119,6 +1119,7 @@ export function runDispatch({
       ({ root, children } = readRoot(ghByOwner(active.repo.split('/')[0]), active.ref));
       const extracted = extractScopesAndDepsFromRoot(root, children, { includeClosedChildren: false });
       active.scopesByRepo = extracted.scopesByRepo;
+      active.childRepos = [...new Set(children.map((child) => String(child.repo ?? '').toLowerCase()).filter(Boolean))];
     } catch (error) {
       activeScopeFailedRepos.add(active.repo.toLowerCase());
       active.workStatus = {
@@ -1232,7 +1233,7 @@ export function runDispatch({
       const activeRepos = new Set([
         String(active.repo ?? '').toLowerCase(),
         ...Object.keys(active.scopesByRepo ?? {}),
-        ...ctx.children.map((child) => String(child.repo ?? '').toLowerCase()),
+        ...(active.childRepos ?? []),
       ]);
       if (![...activeRepos].some((r) => reposWithCandidateHotFile.has(r))) continue;
       try {
