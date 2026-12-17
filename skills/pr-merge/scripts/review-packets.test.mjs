@@ -4,9 +4,13 @@ import { createGhRunner, main, readPr } from './review-packets.mjs'
 
 const HEAD = 'a'.repeat(40)
 const PREV = 'b'.repeat(40)
-const fakeGh = (head = HEAD) => (args) => {
-  assert.deepEqual(args, ['api', 'repos/PraiseZhu/panoptes/pulls/299'])
-  return JSON.stringify({ head: { sha: head }, base: { ref: 'main' }, title: 't', body: '任务 issue：PraiseZhu/panoptes#292', html_url: 'https://github.com/PraiseZhu/panoptes/pull/299' })
+const fakeGh = (head = HEAD, pages = [[]]) => (args) => {
+  if (args[0] === 'api' && args[1] === 'repos/PraiseZhu/panoptes/pulls/299') {
+    return JSON.stringify({ head: { sha: head }, base: { ref: 'main' }, title: 't', body: '任务 issue：PraiseZhu/panoptes#292', html_url: 'https://github.com/PraiseZhu/panoptes/pull/299' })
+  }
+  const match = args[0] === 'api' && /^repos\/PraiseZhu\/panoptes\/pulls\/299\/files\?per_page=100&page=(\d+)$/.exec(args[1] ?? '')
+  if (match) return JSON.stringify(pages[Number(match[1]) - 1] ?? [])
+  assert.fail(`unexpected gh args: ${JSON.stringify(args)}`)
 }
 
 test('取现 head 和任务 issue，两份包都带固定口径', () => {
@@ -38,9 +42,16 @@ test('head 读不到或 prev-head 不是 40 位就拒绝', () => {
   assert.throws(() => main(['--repo', 'PraiseZhu/panoptes', '--pr', '299', '--prev-head', 'abc'], { gh: fakeGh() }), /40 位/)
 })
 
-const fakeRepoGh = (repo, pr, { head = HEAD, base = 'main', title = 't', body = `任务 issue：${repo}#1` } = {}) => (args) => {
-  assert.deepEqual(args, ['api', `repos/${repo}/pulls/${pr}`])
-  return JSON.stringify({ head: { sha: head }, base: { ref: base }, title, body, html_url: `https://github.com/${repo}/pull/${pr}` })
+const fakeRepoGh = (repo, pr, { head = HEAD, base = 'main', title = 't', body = `任务 issue：${repo}#1`, pages = [[]] } = {}) => (args) => {
+  if (args[0] === 'api' && args[1] === `repos/${repo}/pulls/${pr}`) {
+    return JSON.stringify({ head: { sha: head }, base: { ref: base }, title, body, html_url: `https://github.com/${repo}/pull/${pr}` })
+  }
+  const prefix = `repos/${repo}/pulls/${pr}/files?per_page=100&page=`
+  if (args[0] === 'api' && String(args[1] ?? '').startsWith(prefix)) {
+    const page = Number(args[1].slice(prefix.length))
+    return JSON.stringify(pages[page - 1] ?? [])
+  }
+  assert.fail(`unexpected gh args: ${JSON.stringify(args)}`)
 }
 
 test('#134 SC1：PraiseZhu/ai-workspace 的 e2e 派工包在 PR 工作树跑自身 workbench-graybox.mjs（--kind ai-workspace），原样贴 JSON 并保留 SC 演示', () => {
@@ -138,4 +149,50 @@ test('#192 SC1/SC2 review-packets 读取走 Praise Merge；mergeStateStatus/merg
   readPr({ repo: 'PraiseZhu/viewer-tools', pr: 1 }, { gh })
   assert.equal(seen[6].env.GH_APP, 'Praise Merge')
   assert.equal(seen[6].env.GH_TOKEN, 'Praise Merge-PraiseZhu-token')
+})
+
+test('#314 SC3：2 页改动文件、高风险文件只在第 2 页时返回 praise-review-deep，原 4 字段逐字不变', () => {
+  const page1 = Array.from({ length: 100 }, (_, i) => ({ filename: `src/feature-${i}.mjs` }))
+  const page2 = [{ filename: 'sync/apply-model-groups.mjs' }]
+  const requestedPages = []
+  const gh = (args) => {
+    if (args[0] === 'api' && args[1] === 'repos/PraiseZhu/panoptes/pulls/299') {
+      return JSON.stringify({ head: { sha: HEAD }, base: { ref: 'main' }, title: 't', body: '任务 issue：PraiseZhu/panoptes#292', html_url: 'https://github.com/PraiseZhu/panoptes/pull/299' })
+    }
+    const match = /^repos\/PraiseZhu\/panoptes\/pulls\/299\/files\?per_page=100&page=(\d+)$/.exec(args[1] ?? '')
+    assert.ok(match, `unexpected args: ${JSON.stringify(args)}`)
+    const page = Number(match[1])
+    requestedPages.push(page)
+    return JSON.stringify(page === 1 ? page1 : page === 2 ? page2 : [])
+  }
+  const baseOut = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: fakeGh(HEAD, [[{ filename: 'src/plain.mjs' }]]) })
+  const pagedOut = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh })
+
+  assert.deepEqual(requestedPages, [1, 2])
+  assert.equal(baseOut.review_route, 'praise-review')
+  assert.deepEqual(baseOut.review_risk, { classes: [], files: [] })
+  assert.equal(pagedOut.review_route, 'praise-review-deep')
+  assert.deepEqual(pagedOut.review_risk, { classes: ['发布与合并流程'], files: ['sync/apply-model-groups.mjs'] })
+
+  // 原有 4 字段逐字一致
+  assert.equal(pagedOut.head, baseOut.head)
+  assert.equal(pagedOut.issue, baseOut.issue)
+  assert.equal(pagedOut.review, baseOut.review)
+  assert.equal(pagedOut.e2e, baseOut.e2e)
+})
+
+test('#314 边界：重命名文件的 previous_filename 纳入风险判定；文件列表非数组时报错不降档', () => {
+  const renamedOut = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeGh(HEAD, [[{ filename: 'docs/notes.md', previous_filename: 'sync/old-fleet.mjs', status: 'renamed' }]]),
+  })
+  assert.equal(renamedOut.review_route, 'praise-review-deep')
+  assert.deepEqual(renamedOut.review_risk, { classes: ['发布与合并流程'], files: ['sync/old-fleet.mjs'] })
+
+  const badGh = (args) => {
+    if (args[1] === 'repos/PraiseZhu/panoptes/pulls/299') {
+      return JSON.stringify({ head: { sha: HEAD }, base: { ref: 'main' }, title: 't', body: '', html_url: 'https://github.com/PraiseZhu/panoptes/pull/299' })
+    }
+    return JSON.stringify({ message: 'Not Found' })
+  }
+  assert.throws(() => main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: badGh }), /不是数组/)
 })

@@ -203,7 +203,7 @@ M3 MAX 和 M4 PRO 各建一条「PR 推进」任务，独立运行，不绑会�
 
 只有入口消息（或之后用户的当次消息）明确授权对哪些 PR（或本次全部子 issue）做 admin 合并时才走这里。没写就不走，只报告可合并。
 
-1. 执行会话发来「已转正式」、`check-pr.mjs --stage ready` 通过后，按 `orca-fanout` 派两个 Orca Worker。单审使用 `praise-review`，高风险使用 `praise-review-deep`，端到端验证使用 `praise-e2e`；建 Worker 时 `working_dir` 显式传目标仓在 Worker 所在电脑上已登记的项目目录（或项目内 worktree），让 Worker 归到目标仓项目。具体审查门禁见 `pr-merge` 第 4 步。
+1. 执行会话发来「已转正式」、`check-pr.mjs --stage ready` 通过后，按 `orca-fanout` 派两个 Orca Worker。单审的 `model_group` 取 `review-packets.mjs` 输出的 `review_route`（`praise-review` 或 `praise-review-deep`，只能升不能降），端到端验证使用 `praise-e2e`；建 Worker 时 `working_dir` 显式传目标仓在 Worker 所在电脑上已登记的项目目录（或项目内 worktree），让 Worker 归到目标仓项目。具体审查门禁见 `pr-merge` 第 4 步。
 2. 单审没有确认成立的 P0/P1/P2、e2e 通过后，先在当前 head 用 `node scripts/event.mjs emit --type prereview --item <子 issue> --pr <号> --head <审过的 head> --note "审查：通过（Worker 或报告编号）；e2e：通过（Worker 或报告编号）"` 记一条事件并跑 `node scripts/check-pr.mjs --item <子 issue> --pr <号> --stage merge` 通过，才合并：`gh pr merge <号> --repo <owner/repo> --admin --match-head-commit <审过的 head> --squash`（仓库不允许 squash 时用它允许的方式）。有问题就发给执行会话修，修完重新单审和 e2e。
 3. 合入后回到第 1 步派下一批。
 

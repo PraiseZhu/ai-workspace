@@ -1,0 +1,81 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { DEEP_REVIEW_ROUTE, DEFAULT_REVIEW_ROUTE, classifyReviewRisk } from './review-risk.mjs'
+
+test('SC1：高风险样本各自返回 praise-review-deep 且 classes 含对应风险类', () => {
+  const cases = [
+    ['sync/sync-fleet.mjs', '发布与合并流程'],
+    ['sync/apply-model-groups.mjs', '发布与合并流程'],
+    ['skills/pr-merge/scripts/review-packets.mjs', '发布与合并流程'],
+    ['src/merge-order.mjs', '发布与合并流程'],
+    ['.github/workflows/test.yml', '发布与合并流程'],
+    ['publish/redaction-rules.md', '发布与合并流程'],
+    ['skills/approve-exec/scripts/lib/app-token.mjs', '安全与权限'],
+    ['skills/review-pr/scripts/pr-write-guard.mjs', '安全与权限'],
+    ['.gitleaks.toml', '安全与权限'],
+    ['docs/canvas-save-format.schema.json', '数据迁移'],
+  ]
+  for (const [file, expectedClass] of cases) {
+    const out = classifyReviewRisk([file])
+    assert.equal(out.route, DEEP_REVIEW_ROUTE, `${file} 应判为深审`)
+    assert.ok(out.classes.includes(expectedClass), `${file} 应命中「${expectedClass}」，实际：${JSON.stringify(out.classes)}`)
+    assert.deepEqual(out.files, [file], `${file} 应出现在命中 files`)
+  }
+})
+
+test('SC2：普通样本、普通 .md、测试文件与空列表返回 praise-review 且 classes/files 为空', () => {
+  const cases = [
+    ['skills/approve-exec/scripts/batch.mjs', 'skills/approve-exec/scripts/lib/issue.mjs', 'skills/open-issue/SKILL.md'],
+    ['claude/rules/output-language.md'],
+    ['skills/pr-merge/scripts/review-packets.test.mjs'],
+    [],
+  ]
+  for (const files of cases) {
+    assert.deepEqual(classifyReviewRisk(files), {
+      route: DEFAULT_REVIEW_ROUTE,
+      classes: [],
+      files: [],
+    })
+  }
+})
+
+test('边界：SKILL.md 例外与 publish/ 例外、测试目录排除、路径归一化与去重排序', () => {
+  // 高风险目录下的 SKILL.md 计入风险
+  const mergeSkill = classifyReviewRisk(['skills/pr-merge/SKILL.md'])
+  assert.equal(mergeSkill.route, DEEP_REVIEW_ROUTE)
+  assert.deepEqual(mergeSkill.classes, ['发布与合并流程'])
+  assert.deepEqual(mergeSkill.files, ['skills/pr-merge/SKILL.md'])
+
+  // 嵌套 publish/ 下的 .md 计入风险
+  const nestedPublish = classifyReviewRisk(['packages/app/publish/notes.md'])
+  assert.equal(nestedPublish.route, DEEP_REVIEW_ROUTE)
+  assert.deepEqual(nestedPublish.classes, ['发布与合并流程'])
+
+  // 普通 .md 含高风险关键词仍不计入
+  assert.equal(classifyReviewRisk(['docs/token-guide.md']).route, DEFAULT_REVIEW_ROUTE)
+  assert.equal(classifyReviewRisk(['docs/sync/README.md']).route, DEFAULT_REVIEW_ROUTE)
+
+  // sops 文件计入安全与权限
+  const sops = classifyReviewRisk(['config/prod.sops.yaml'])
+  assert.equal(sops.route, DEEP_REVIEW_ROUTE)
+  assert.deepEqual(sops.classes, ['安全与权限'])
+
+  // 测试目录与测试文件排除
+  assert.equal(classifyReviewRisk([
+    'tools/praise-merge/tests/merge-order.test.mjs',
+    'tools/lethe/test/deploy-fleet.test.mjs',
+    'skills/approve-exec/scripts/__tests__/app-token.mjs',
+    'scripts/test_secret_scan.py',
+    'scripts/vault_test.py',
+    'src/auth.spec.ts',
+  ]).route, DEFAULT_REVIEW_ROUTE)
+
+  // 非数组输入报错，不静默降档
+  assert.throws(() => classifyReviewRisk(null), TypeError)
+
+  // 多类命中去重、排序，兼容 ./ 与反斜杠
+  const multi = classifyReviewRisk(['./sync/sync-fleet.mjs', 'sync\\sync-fleet.mjs', '.gitleaks.toml', 'db/migrations/001.sql'])
+  assert.equal(multi.route, DEEP_REVIEW_ROUTE)
+  assert.deepEqual(multi.classes, ['安全与权限', '数据迁移', '发布与合并流程'])
+  assert.deepEqual(multi.files, ['.gitleaks.toml', 'db/migrations/001.sql', 'sync/sync-fleet.mjs'])
+})

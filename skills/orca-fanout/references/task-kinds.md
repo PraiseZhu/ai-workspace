@@ -43,7 +43,7 @@ node ~/.claude/skills/approve-exec/scripts/batch.mjs classify --repo <owner/repo
 
 ## 换家检查
 
-审查 Worker 按风险传 `praise-review` 或 `praise-review-deep`，选择由 Cindy 处理。派工记录保留实际模型和来源，供 lead 核对。
+审查 Worker 按 `review-packets.mjs` 输出的 `review_route` 传 `model_group`（`praise-review` 或 `praise-review-deep`，只能升不能降），选择由 Cindy 处理。派工记录保留实际模型和来源，供 lead 核对。
 
 ## 依据
 
