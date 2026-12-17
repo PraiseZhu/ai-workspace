@@ -1682,6 +1682,9 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
           }
           return { number: 301, state: 'closed', merged_at: '2026-12-12T00:00:00Z', head: { sha: 'a'.repeat(40) }, html_url: 'https://github.com/PraiseZhu/ai-workspace/pull/301' };
         }
+        if (key === 'api repos/PraiseZhu/ai-workspace/pulls/301/files?per_page=100&page=1') {
+          return [{ filename: 'skills/approve-exec/SKILL.md' }];
+        }
         if (key.startsWith('api repos/PraiseZhu/ai-workspace/pulls?state=open')) return [];
         throw new Error(`unexpected gh: ${key}`);
       };
@@ -1713,10 +1716,11 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
     assert.equal(prErr.queued.length, 1);
     assert.match(prErr.queued[0].blockedBy[0].reason, /热点文件/);
 
-    // 关联 PR 仍开着 → 照旧挡住
+    // 关联 PR 仍开着且改动文件含热点文件 → 照旧挡住（非 unknown）
     const openPr = runWithMode('open_pr');
     assert.equal(openPr.toDispatch.length, 0);
     assert.equal(openPr.queued.length, 1);
+    assert.equal(openPr.valves.byCandidate['PraiseZhu/ai-workspace#187'].unknown, false);
     assert.match(openPr.queued[0].blockedBy[0].reason, /热点文件/);
 
     // 子 issue 全关且关联 PR 已合并无开着 PR → 放行，并在 candidate valve metrics 列出 #174
@@ -1851,6 +1855,9 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
             },
           };
         }
+        if (key === 'api repos/PraiseZhu/ai-workspace/pulls/301/files?per_page=100&page=1') {
+          return [{ filename: 'skills/approve-exec/SKILL.md' }];
+        }
         if (key.startsWith('api repos/PraiseZhu/ai-workspace/pulls?state=open')) return [];
         throw new Error(`unexpected gh: ${key}`);
       };
@@ -1869,6 +1876,7 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
     assert.deepEqual(gqlOk.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#187']);
     const gqlOpen = runGraphql('open_pr');
     assert.equal(gqlOpen.toDispatch.length, 0);
+    assert.equal(gqlOpen.valves.byCandidate['PraiseZhu/ai-workspace#187'].unknown, false);
     assert.match(gqlOpen.queued[0].blockedBy[0].reason, /热点文件/);
     const gqlErr = runGraphql('error');
     assert.equal(gqlErr.toDispatch.length, 0);
@@ -1876,6 +1884,210 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
     const gqlErrorsField = runGraphql('gql_errors');
     assert.equal(gqlErrorsField.toDispatch.length, 0);
     assert.match(gqlErrorsField.queued[0].blockedBy[0].reason, /热点文件/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#326 SC1/SC3/SC4 端到端: 跨仓在推总 issue 按开着 PR 改动文件核对热点文件，读取失败 fail-closed 记 unknown，无热点候选不拉 PR 文件', () => {
+  const dir = makeTempDir('dispatch-hot-file-326-');
+  try {
+    const charterPayload = {
+      schema: 'approve-exec/charter@1',
+      lead_session: `${'a'.repeat(64)}::sess-255`,
+      merge: { auto_request: true, bases: ['main'] },
+      conflict: { same_file: 'serial' },
+      prereview: 'feature',
+      early_start: false,
+      max_parallel: 4,
+      manual_test: '用户',
+      user_words: '批准执行',
+    };
+    const charterComment = {
+      id: 1,
+      user: { login: 'PraiseZhu' },
+      body: `批准执行章程\n<!-- approve-exec:charter v1 ${JSON.stringify(charterPayload)} -->`,
+    };
+    const childBody = [
+      '> 属于总 issue PraiseZhu/project-skills#255 · 执行类型 逻辑',
+      '## 目标\n视频工坊试片',
+      '## 范围\n- `skills/video-studio/**`：试片脚本',
+      '## 不做\n- 无',
+      '## 依赖\n无',
+      '## 验收标准\n- [ ] SC1 通过。验证：unit',
+    ].join('\n\n');
+    const makeCandBody = (scope) => [
+      '> 独立 issue · 执行类型 逻辑',
+      '## 目标\n候选改动',
+      `## 范围\n- \`${scope}\`：改动`,
+      '## 不做\n- 无',
+      '## 依赖\n无',
+      '## 验收标准\n- [ ] SC1 通过。验证：unit',
+    ].join('\n\n');
+
+    const boardClient = {
+      graphql: (query) => {
+        if (query.includes('projectV2')) return { user: { projectV2: { id: 'PVT_1', fields: { nodes: [] } } } };
+        return {
+          node: {
+            items: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  id: 'PVTI_CAND',
+                  content: {
+                    url: 'https://github.com/PraiseZhu/ai-workspace/issues/314',
+                    title: '候选：改 approve-exec 文档',
+                    state: 'OPEN',
+                    createdAt: '2026-12-17T01:00:00Z',
+                    updatedAt: '2026-12-17T01:00:00Z',
+                    author: { login: 'PraiseZhu' },
+                    assignees: { nodes: [] },
+                    labels: { nodes: [] },
+                  },
+                  kind: null,
+                  status: { name: 'Todo' },
+                  group: { optionId: 'g1', name: 'Praise Issue' },
+                  prs: { text: '' },
+                  priority: { name: 'P2' },
+                  acceptance: null,
+                  verdict: { text: '' },
+                },
+                {
+                  id: 'PVTI_ACTIVE',
+                  content: {
+                    url: 'https://github.com/PraiseZhu/project-skills/issues/255',
+                    title: '[总] 视频工坊终版',
+                    state: 'OPEN',
+                    createdAt: '2026-12-10T01:00:00Z',
+                    updatedAt: '2026-12-17T00:00:00Z',
+                    author: { login: 'PraiseZhu' },
+                    assignees: { nodes: [] },
+                    labels: { nodes: [] },
+                  },
+                  kind: null,
+                  status: { name: 'In Progress' },
+                  group: { optionId: 'g1', name: 'Praise Issue' },
+                  prs: { text: '' },
+                  priority: { name: 'P1' },
+                  acceptance: null,
+                  verdict: { text: '' },
+                },
+              ],
+            },
+          },
+        };
+      },
+    };
+    const collectors = {
+      readRepoCard: (repo) => (repo.toLowerCase() === 'praisezhu/ai-workspace'
+        ? { hot_files: [{ path: 'skills/approve-exec/SKILL.md', why: '热点文件' }] }
+        : null),
+      repoMergeQueue: (repo) => ({ ok: true, repo, openNonDraftToMainCount: 0 }),
+      praiseCloudSessions: () => ({ ok: true, count: 2 }),
+      machineHeadroom: () => ({ ok: true, m3max: { ok: true, freeMemPercent: 60, load1m: 2 }, m4pro: { ok: true, freeMemPercent: 80 } }),
+      buildPendingAccept: () => ({ ok: true, count: 0, pendingHandoffs: [], pendingPremergePrs: [] }),
+      githubRateLimit: () => ({ ok: true, core: { limit: 5000, remaining: 4900 } }),
+    };
+
+    const runScenario = ({
+      candScope = 'skills/approve-exec/SKILL.md',
+      prFilesMode = 'unrelated',
+      childState = 'open',
+      childBodyText = childBody,
+    } = {}) => {
+      let prFilesCalls = 0;
+      const gh = (args) => {
+        const key = args.join(' ');
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/314') {
+          return { number: 314, state: 'open', title: '候选', body: makeCandBody(candScope) };
+        }
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/314/sub_issues?per_page=100') return [];
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/314/comments?per_page=100&page=1') return [];
+        if (key === 'api repos/PraiseZhu/project-skills/issues/255') {
+          return { number: 255, state: 'open', title: '[总] 视频工坊终版', body: '## 目标\nx' };
+        }
+        if (key === 'api repos/PraiseZhu/project-skills/issues/255/comments?per_page=100&page=1') return [charterComment];
+        if (key === 'api repos/PraiseZhu/project-skills/issues/255/sub_issues?per_page=100') {
+          return [{ number: 291, state: childState, body: childBodyText, repository_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace' }];
+        }
+        if (key === 'api repos/PraiseZhu/project-skills/issues/255/timeline?per_page=100&page=1') return [];
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/291/timeline?per_page=100&page=1') {
+          return [{
+            event: 'cross-referenced',
+            source: {
+              issue: {
+                body: '任务 issue：PraiseZhu/ai-workspace#291',
+                pull_request: { url: 'https://api.github.com/repos/PraiseZhu/ai-workspace/pulls/325' },
+              },
+            },
+          }];
+        }
+        if (key === 'api repos/PraiseZhu/ai-workspace/pulls/325') {
+          return { number: 325, state: 'open', merged_at: null, head: { sha: 'c'.repeat(40) }, html_url: 'https://github.com/PraiseZhu/ai-workspace/pull/325' };
+        }
+        if (key === 'api repos/PraiseZhu/ai-workspace/pulls/325/files?per_page=100&page=1') {
+          prFilesCalls += 1;
+          if (prFilesMode === 'error') throw new Error('simulated pr files 503');
+          if (prFilesMode === 'hot') return [{ filename: 'skills/video-studio/SKILL.md' }, { filename: 'skills/approve-exec/SKILL.md' }];
+          if (prFilesMode === 'renamed') return [{ filename: 'skills/approve-exec/SKILL-new.md', previous_filename: 'skills/approve-exec/SKILL.md', status: 'renamed' }];
+          return [{ filename: 'skills/video-studio/SKILL.md' }];
+        }
+        if (key.startsWith('api repos/PraiseZhu/ai-workspace/pulls?state=open')) return [];
+        if (key.startsWith('api repos/PraiseZhu/project-skills/pulls?state=open')) return [];
+        throw new Error(`unexpected gh: ${key}`);
+      };
+      gh.__login = 'PraiseZhu';
+      const report = runDispatch({ dryRun: true, stateDir: dir, boardClient, ghForOwner: () => gh, collectors });
+      return { report, prFilesCalls };
+    };
+
+    // SC1: 开着 PR #325 只改 video-studio → 放行 #314
+    const unrelated = runScenario({ prFilesMode: 'unrelated' });
+    assert.deepEqual(unrelated.report.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#314']);
+    assert.equal(unrelated.prFilesCalls, 1);
+
+    // SC3: 开着 PR #325 改到热点文件 → 拦下并命中 (c)
+    const hot = runScenario({ prFilesMode: 'hot' });
+    assert.equal(hot.report.toDispatch.length, 0);
+    assert.equal(hot.report.valves.byCandidate['PraiseZhu/ai-workspace#314'].unknown, false);
+    assert.match(hot.report.queued[0].blockedBy[0].reason, /热点文件/);
+    assert.match(hot.report.queued[0].blockedBy[0].reason, /\(c\)/);
+
+    // 重命名热点文件（previous_filename）→ 同样命中 (c)
+    const renamed = runScenario({ prFilesMode: 'renamed' });
+    assert.equal(renamed.report.toDispatch.length, 0);
+    assert.match(renamed.report.queued[0].blockedBy[0].reason, /\(c\)/);
+
+    // SC4: 拉取 PR #325 改动文件失败 → fail-closed 记 unknown 并关
+    const err = runScenario({ prFilesMode: 'error' });
+    assert.equal(err.report.toDispatch.length, 0);
+    assert.equal(err.report.valves.byCandidate['PraiseZhu/ai-workspace#314'].unknown, true);
+    assert.match(err.report.queued[0].blockedBy[0].reason, /^code_overlap_unknown/);
+
+    // 审查 P2 回归：跨仓子 issue 已关闭（scopesByRepo 为空）但 PR #325 仍开着
+    const closedChildErr = runScenario({ childState: 'closed', prFilesMode: 'error' });
+    assert.equal(closedChildErr.report.toDispatch.length, 0);
+    assert.equal(closedChildErr.report.valves.byCandidate['PraiseZhu/ai-workspace#314'].unknown, true);
+    assert.match(closedChildErr.report.queued[0].blockedBy[0].reason, /^code_overlap_unknown/);
+
+    const closedChildUnrelated = runScenario({ childState: 'closed', prFilesMode: 'unrelated' });
+    assert.deepEqual(closedChildUnrelated.report.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#314']);
+
+    // 审查 P2 回归：跨仓开着的子 issue 缺少「范围」段且 PR #325 文件读取失败 → 仍 fail-closed 记 unknown
+    const noScopeChildErr = runScenario({
+      childState: 'open',
+      childBodyText: '> 属于总 issue PraiseZhu/project-skills#255\n\n## 目标\n无范围子项',
+      prFilesMode: 'error',
+    });
+    assert.equal(noScopeChildErr.report.toDispatch.length, 0);
+    assert.equal(noScopeChildErr.report.valves.byCandidate['PraiseZhu/ai-workspace#314'].unknown, true);
+    assert.match(noScopeChildErr.report.queued[0].blockedBy[0].reason, /^code_overlap_unknown/);
+
+    // 候选不碰热点文件 → 不拉取 PR 改动文件，直接放行
+    const noHot = runScenario({ candScope: 'skills/other/a.mjs' });
+    assert.deepEqual(noHot.report.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#314']);
+    assert.equal(noHot.prFilesCalls, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

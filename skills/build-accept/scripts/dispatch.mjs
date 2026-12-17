@@ -11,7 +11,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain, parseArgs } from '../../approve-exec/scripts/lib/common.mjs';
-import { ghRunner, readIssue, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
+import { ghRunner, readIssue, readPrFileEntries, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
 import { parseDeps, parseIssueRef, sectionText, splitSections, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { read as readCharterApi } from '../../approve-exec/scripts/charter.mjs';
@@ -33,6 +33,8 @@ import {
   collectMachineHeadroom,
   collectPraiseCloudSessions,
   collectRepoMergeQueue,
+  evaluateAcceptOnlyActiveRoot,
+  scopesOverlap,
 } from './lib/valves.mjs';
 
 /** 2026-12-11 用户确认的常设授权原话 + 2026-12-15 追加（与总 issue #143/#241「决策」及 SKILL.md 逐字一致）。 */
@@ -766,26 +768,32 @@ function readActiveRootLinkedPulls(ghByOwner, root, children) {
  * - 无子 issue 的独立 issue（非 [总] 标题）→ 检查自身关联 PR 是否有已合并 PR 且无开着 PR。
  * 任一 GitHub 读取失败由调用方捕获并标 lookupFailed=true，按仍在推进处理（fail-closed）。
  */
-export function collectActiveRootWorkStatus(ghByOwner, root, children) {
+function collectActiveRootWorkStatusWithPrs(ghByOwner, root, children) {
   const childCount = children.length;
   const openChildCount = children.filter((c) => String(c.issue?.state ?? '').toLowerCase() !== 'closed').length;
   if (childCount > 0 && openChildCount > 0) {
     return {
-      childCount,
-      openChildCount,
-      openPrCount: null,
-      mergedPrCount: null,
-      lookupFailed: false,
+      workStatus: {
+        childCount,
+        openChildCount,
+        openPrCount: null,
+        mergedPrCount: null,
+        lookupFailed: false,
+      },
+      prs: null,
     };
   }
   if (childCount === 0 && ROOT_TITLE_RE.test(String(root?.issue?.title ?? ''))) {
     return {
-      childCount: 0,
-      openChildCount: 0,
-      openPrCount: null,
-      mergedPrCount: null,
-      isParentWithoutChildren: true,
-      lookupFailed: false,
+      workStatus: {
+        childCount: 0,
+        openChildCount: 0,
+        openPrCount: null,
+        mergedPrCount: null,
+        isParentWithoutChildren: true,
+        lookupFailed: false,
+      },
+      prs: null,
     };
   }
 
@@ -806,12 +814,54 @@ export function collectActiveRootWorkStatus(ghByOwner, root, children) {
   }
 
   return {
-    childCount,
-    openChildCount,
-    openPrCount,
-    mergedPrCount,
-    lookupFailed: false,
+    workStatus: {
+      childCount,
+      openChildCount,
+      openPrCount,
+      mergedPrCount,
+      lookupFailed: false,
+    },
+    prs: [...seenPrs.values()],
   };
+}
+
+export function collectActiveRootWorkStatus(ghByOwner, root, children) {
+  return collectActiveRootWorkStatusWithPrs(ghByOwner, root, children).workStatus;
+}
+
+/**
+ * 采集在推进总 issue / 独立 issue 开着的关联 PR 的改动文件列表（按仓小写键去重，重命名同时保留新旧路径），
+ * 供阀门⑤热点文件规则 (c) 使用；任一 GitHub 读取失败由调用方捕获并按 fail-closed 记为 unknown。
+ */
+export function collectActiveRootOpenPrFiles(ghByOwner, root, children, { linkedPullsList = null } = {}) {
+  const allPrs = linkedPullsList ?? readActiveRootLinkedPulls(ghByOwner, root, children);
+  const seenPrs = new Set();
+  const filesByRepo = {};
+  const seenFilesByRepo = new Map();
+  for (const pr of allPrs) {
+    const key = String(pr?.ref ?? '').toLowerCase();
+    if (!key || seenPrs.has(key)) continue;
+    seenPrs.add(key);
+    if (String(pr.state ?? '').toLowerCase() === 'closed') continue;
+    const { repo, number } = parseIssueRef(pr.ref);
+    const repoKey = repo.toLowerCase();
+    const entries = readPrFileEntries(ghByOwner(repo.split('/')[0]), repo, number);
+    let fileSet = seenFilesByRepo.get(repoKey);
+    if (!fileSet) {
+      fileSet = new Set();
+      seenFilesByRepo.set(repoKey, fileSet);
+      filesByRepo[repoKey] = [];
+    }
+    for (const entry of entries) {
+      for (const name of [entry?.filename, entry?.previous_filename]) {
+        if (typeof name === 'string' && name.trim() && !fileSet.has(name)) {
+          fileSet.add(name);
+          filesByRepo[repoKey].push(name);
+        }
+      }
+    }
+  }
+  return filesByRepo;
 }
 
 /**
@@ -1061,6 +1111,7 @@ export function runDispatch({
   }
 
   // 为候选和在推进的总 issue 提取范围、依赖与子 issue / PR 完成状态
+  const activeRootContexts = new Map();
   for (const active of activeRoots) {
     let root;
     let children;
@@ -1068,6 +1119,7 @@ export function runDispatch({
       ({ root, children } = readRoot(ghByOwner(active.repo.split('/')[0]), active.ref));
       const extracted = extractScopesAndDepsFromRoot(root, children, { includeClosedChildren: false });
       active.scopesByRepo = extracted.scopesByRepo;
+      active.childRepos = [...new Set(children.map((child) => String(child.repo ?? '').toLowerCase()).filter(Boolean))];
     } catch (error) {
       activeScopeFailedRepos.add(active.repo.toLowerCase());
       active.workStatus = {
@@ -1078,7 +1130,9 @@ export function runDispatch({
     }
 
     try {
-      active.workStatus = collectActiveRootWorkStatus(ghByOwner, root, children);
+      const { workStatus, prs } = collectActiveRootWorkStatusWithPrs(ghByOwner, root, children);
+      active.workStatus = workStatus;
+      activeRootContexts.set(active.ref.toLowerCase(), { root, children, prs });
     } catch (error) {
       const childCount = children.length;
       const openChildCount = children.filter((c) => String(c.issue?.state ?? '').toLowerCase() !== 'closed').length;
@@ -1154,6 +1208,43 @@ export function runDispatch({
     }
     const snap = collectRepoQueueFn(repoName);
     repoValves[repoKey] = checkRepoMergeQueueValve(snap, thresholds.repoMergeQueue);
+  }
+
+  // 仅当有候选触碰某仓热点文件时，为该仓在推进且非「只剩验收」的总 issue 拉取开着关联 PR 的改动文件列表（供阀门⑤规则 (c) 使用）；
+  // 读取失败按 fail-closed 标记，由 checkCodeOverlapValve 返回 code_overlap_unknown。
+  const reposWithCandidateHotFile = new Set();
+  for (const c of enrichedCandidates) {
+    const scopesByRepo = c.scopesByRepo ?? (c.scopes ? { [String(c.repo ?? '').toLowerCase()]: c.scopes } : {});
+    for (const [rKey, candScopes] of Object.entries(scopesByRepo)) {
+      const repoKey = rKey.toLowerCase();
+      if (activeScopeFailedRepos.has(repoKey) || !Array.isArray(candScopes) || candScopes.length === 0) continue;
+      const hotFiles = repoCardsByRepo[repoKey]?.hot_files ?? [];
+      if (hotFiles.some((hot) => hot?.path && candScopes.some((cs) => scopesOverlap(cs, hot.path)))) {
+        reposWithCandidateHotFile.add(repoKey);
+      }
+    }
+  }
+  if (reposWithCandidateHotFile.size > 0) {
+    for (const active of activeRoots) {
+      if (evaluateAcceptOnlyActiveRoot(active).acceptOnly) continue;
+      if (active.workStatus?.lookupFailed === true) continue;
+      const ctx = activeRootContexts.get(active.ref.toLowerCase());
+      if (!ctx) continue;
+      const activeRepos = new Set([
+        String(active.repo ?? '').toLowerCase(),
+        ...Object.keys(active.scopesByRepo ?? {}),
+        ...(active.childRepos ?? []),
+      ]);
+      if (![...activeRepos].some((r) => reposWithCandidateHotFile.has(r))) continue;
+      try {
+        active.openPrFilesByRepo = collectActiveRootOpenPrFiles(ghByOwner, ctx.root, ctx.children, {
+          linkedPullsList: ctx.prs,
+        });
+      } catch (error) {
+        active.openPrFilesLookupFailed = true;
+        active.openPrFilesLookupError = error?.message ?? String(error);
+      }
+    }
   }
 
   // 采集并评估全部全局阀门
