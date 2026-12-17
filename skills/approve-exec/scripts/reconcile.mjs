@@ -413,6 +413,9 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
         if (fromCharterSearch) skipped.push({ root: ref, reason: '评论中未读到有效运行章程' });
         continue;
       }
+      if (fromClosedCharterSearch && charter.mode !== 'direct') {
+        continue;
+      }
       if (!shouldReadRootOnThisDevice(charter, { selfDevice, reconcileDevices })) {
         otherDeviceRoots.push(ref);
         continue;

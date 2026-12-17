@@ -2512,7 +2512,8 @@ test('#315 SC3：searchRoots 只带回 7 天内关闭的带章程 issue，排除
   assert.match(directRun.due[0].reason, /交接验收/);
 
   const closedRootRun = out.runs.find((r) => r.root === ref(303));
-  assert.deepEqual(closedRootRun?.due ?? [], []);
+  assert.equal(closedRootRun, undefined, '已关闭总 issue 不应进入 runs 干扰 watch-list 或触发开发规则');
+  assert.equal(out.runs.flatMap((r) => r.due).some((d) => ['wake_lead', 'recheck', 'request_merge'].includes(d.action)), false);
 
   // 3) 防御校验：即便直接对已关闭总 issue 传入带未关子项的 facts，也不触发 wake_lead / recheck / request_merge
   const closedRootWithActiveChildren = facts([
