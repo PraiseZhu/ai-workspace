@@ -746,7 +746,9 @@ test('#118 Mivo PR 已交合并请求或带 review:merge-ready 自动进队列�
     events: [pass, ev('merge_requested', T('08:42'), { ref: mRef, pr: 3147, head: H1 })],
     pr: pr({ number: 3147, draft: false, ready_at: T('08:16'), label_at: null, head: H2 }),
   });
-  assert.deepEqual(reconcile(facts([movedHead], { at: T('09:30'), charter: CHARTER })).due.map((d) => d.action), ['recheck']);
+  assert.deepEqual(reconcile(facts([movedHead], { at: T('09:30'), charter: CHARTER })).due, [], 'head 变更且在 in_review：不误报 merge_queued，也不在审查中反复 recheck');
+  const movedHeadReady = { ...movedHead, pr: { ...movedHead.pr, label_at: T('09:25') } };
+  assert.deepEqual(reconcile(facts([movedHeadReady], { at: T('09:30'), charter: CHARTER })).due.map((d) => d.action), ['recheck'], 'head 变更进入 merge_ready 后只触发 recheck，不误报 merge_queued');
   const nonMivo = child({
     ref: 'PraiseZhu/app#11',
     events: [ev('verdict_pass', T('08:16'), { ref: 'PraiseZhu/app#11', pr: 5, head: H1 }), ev('merge_requested', T('08:42'), { ref: 'PraiseZhu/app#11', pr: 5, head: H1 })],
@@ -2560,5 +2562,213 @@ test('#315 SC3：searchRoots 只带回 7 天内关闭的带章程 issue，排除
   assert.deepEqual(closedRootDue, []);
   for (const forbidden of ['wake_lead', 'recheck', 'request_merge']) {
     assert.equal(closedRootDue.some((d) => d.action === forbidden), false);
+  }
+});
+
+test('#319 SC1：合并伙伴路线在 in_review 推新提交不产出 recheck，审查停滞超 120 分钟照常 wake_lead', () => {
+  const H3 = '3'.repeat(40);
+  for (const repo of ['xindong/mivo-canvas-plugin', 'xindong/cindy-mivo-plugin']) {
+    const itemRef = `${repo}#11`;
+    const rootRef = `${repo}#10`;
+    const events = [
+      ev('dispatch', T('00:00'), { ref: itemRef, session: 's11' }),
+      ev('verdict_pass', T('02:10'), { ref: itemRef, pr: 5, head: H1 }),
+    ];
+    const inReviewMoved = child({
+      ref: itemRef,
+      events,
+      pr: pr({
+        number: 5,
+        draft: false,
+        ready_at: T('02:20'),
+        label_at: null,
+        head: H2,
+        commits: [{ sha: H1, at: T('01:00') }, { sha: H2, at: T('03:00') }],
+      }),
+    });
+    const out1 = reconcile(facts([inReviewMoved], { root: rootRef, at: T('03:05'), charter: CHARTER }));
+    assert.equal(out1.children[0].stage, 'in_review', repo);
+    assert.equal(out1.due.some((d) => d.action === 'recheck'), false, `${repo}: in_review 推新提交不应产出 recheck`);
+    assert.deepEqual(out1.due, [], repo);
+
+    // 连续再推一次提交仍不产出 recheck
+    const inReviewMovedAgain = {
+      ...inReviewMoved,
+      pr: {
+        ...inReviewMoved.pr,
+        head: H3,
+        commits: [...inReviewMoved.pr.commits, { sha: H3, at: T('03:30') }],
+      },
+    };
+    const out2 = reconcile(facts([inReviewMovedAgain], { root: rootRef, at: T('04:00'), charter: CHARTER }));
+    assert.deepEqual(out2.due, [], `${repo}: 多次中间提交不触发 recheck`);
+
+    // 停滞恰好 120 分钟不敲；超 120 分钟且无运行中检查照常触发 wake_lead 停滞提醒（不含 recheck）
+    const atLimit = reconcile(facts([inReviewMovedAgain], { root: rootRef, at: T('05:30'), charter: CHARTER }));
+    assert.deepEqual(atLimit.due, [], `${repo}: 恰好 120 分钟不触发停滞`);
+    const stalled = reconcile(facts([inReviewMovedAgain], { root: rootRef, at: T('05:31'), charter: CHARTER }));
+    assert.equal(stalled.due.some((d) => d.action === 'recheck'), false, `${repo}: 停滞时仍不附带 recheck`);
+    assert.deepEqual(stalled.due.map(({ action, target }) => [action, target]), [['wake_lead', 'lead']], repo);
+    assert.match(stalled.due[0].reason, /121 分钟没有新提交/);
+
+    // 有在跑检查时不触发停滞
+    const runningChecks = { ...inReviewMovedAgain, pr: { ...inReviewMovedAgain.pr, pending_checks: true } };
+    assert.deepEqual(reconcile(facts([runningChecks], { root: rootRef, at: T('05:31'), charter: CHARTER })).due, [], repo);
+  }
+});
+
+test('#319 SC2：合并伙伴路线进入 merge_ready 且 stale 立即 recheck 并阻断 request_merge；accepted_draft 照常 recheck', () => {
+  for (const repo of ['xindong/mivo-canvas-plugin', 'xindong/cindy-mivo-plugin']) {
+    const itemRef = `${repo}#11`;
+    const rootRef = `${repo}#10`;
+    const events = [
+      ev('dispatch', T('00:00'), { ref: itemRef, session: 's11' }),
+      ev('verdict_pass', T('02:10'), { ref: itemRef, pr: 5, head: H1 }),
+    ];
+    const readyStale = child({
+      ref: itemRef,
+      events,
+      pr: pr({
+        number: 5,
+        draft: false,
+        ready_at: T('02:20'),
+        label_at: T('04:00'),
+        head: H2,
+        commits: [{ sha: H1, at: T('01:00') }, { sha: H2, at: T('03:00') }],
+      }),
+    });
+
+    // 刚拿到审查放行（waited === 0）立即产出 recheck，不产出 request_merge
+    const immediate = reconcile(facts([readyStale], { root: rootRef, at: T('04:00'), charter: CHARTER }));
+    assert.equal(immediate.children[0].stage, 'merge_ready', repo);
+    assert.deepEqual(immediate.due.map(({ action, target }) => [action, target]), [['recheck', 'lead']], repo);
+
+    // 超过 10 分钟仍未重新 verdict_pass：照常 recheck，且不产出 request_merge，wake_lead 原因含未复核阻断
+    const afterDeadline = reconcile(facts([readyStale], { root: rootRef, at: T('04:11'), charter: CHARTER }));
+    assert.equal(afterDeadline.due.some((d) => d.action === 'request_merge'), false, `${repo}: 未复核不得 request_merge`);
+    assert.deepEqual(afterDeadline.due.map((d) => d.action).sort(), ['recheck', 'wake_lead'], repo);
+    const wake = afterDeadline.due.find((d) => d.action === 'wake_lead');
+    assert.match(wake.reason, /判通过后的改动还没复核/, repo);
+
+    // 重新 verdict_pass 覆盖新 head 后，recheck 消失并按原 10 分钟期限产出 request_merge
+    const rePassed = {
+      ...readyStale,
+      events: [...events, ev('verdict_pass', T('04:05'), { ref: itemRef, pr: 5, head: H2 })],
+    };
+    const afterRepass = reconcile(facts([rePassed], { root: rootRef, at: T('04:11'), charter: CHARTER }));
+    assert.deepEqual(afterRepass.due.map((d) => d.action), ['request_merge'], repo);
+
+    // accepted_draft 阶段 stale 照常产出 recheck
+    const draftStale = child({
+      ref: itemRef,
+      events,
+      pr: pr({
+        number: 5,
+        draft: true,
+        head: H2,
+        commits: [{ sha: H1, at: T('01:00') }, { sha: H2, at: T('02:15') }],
+      }),
+    });
+    const draftOut = reconcile(facts([draftStale], { root: rootRef, at: T('02:16'), charter: CHARTER }));
+    assert.equal(draftOut.children[0].stage, 'accepted_draft', repo);
+    assert.deepEqual(draftOut.due.map(({ action, target }) => [action, target]), [['recheck', 'lead']], repo);
+  }
+});
+
+test('#319 SC3：自合并路线进入 merge_ready 且 checks_green 时 waited === 0 立即触发 request_merge 或 recheck 提醒', () => {
+  const directCharter = toCharter({ ...CHARTER, mode: 'direct', lead_session: `${'b'.repeat(64)}::owner-1` });
+  for (const repo of ['PraiseZhu/ai-workspace', 'xindong/other-tool']) {
+    const rootRef = `${repo}#10`;
+    const subRef = `${repo}#11`;
+    const subPass = [
+      ev('dispatch', T('09:00'), { ref: subRef, session: 's11' }),
+      ev('verdict_pass', T('09:50'), { ref: subRef, pr: 5, head: H1 }),
+    ];
+
+    // 1) 子 PR：waited === 0 且 checks_green === true 立即产出 request_merge
+    const subReady = child({
+      ref: subRef,
+      events: subPass,
+      pr: pr({ number: 5, draft: false, ready_at: T('10:00'), head: H1, checks_green: true }),
+    });
+    const subAt0 = reconcile(facts([subReady], { root: rootRef, at: T('10:00'), charter: CHARTER }));
+    assert.equal(subAt0.children[0].stage, 'merge_ready', repo);
+    assert.equal(subAt0.children[0].waited_min, 0, repo);
+    assert.deepEqual(subAt0.due.map(({ action, target }) => [action, target]), [['request_merge', 'lead']], repo);
+
+    // 时钟早于 ready_at（waited < 0）不触发
+    const subBefore = reconcile(facts([subReady], { root: rootRef, at: T('09:59'), charter: CHARTER }));
+    assert.deepEqual(subBefore.due, [], repo);
+
+    // checks_green !== true（false 或未知）不触发
+    for (const checksGreen of [false, undefined]) {
+      const notGreen = { ...subReady, pr: { ...subReady.pr, checks_green: checksGreen } };
+      assert.deepEqual(reconcile(facts([notGreen], { root: rootRef, at: T('10:00'), charter: CHARTER })).due, [], `${repo}: checks_green=${checksGreen}`);
+    }
+
+    // 缺少当前 head 裁决（head 变更）在 waited === 0 立即产出 recheck 提醒
+    const subStale = { ...subReady, pr: { ...subReady.pr, head: H2, checks_green: false } };
+    const subStaleOut = reconcile(facts([subStale], { root: rootRef, at: T('10:00'), charter: CHARTER }));
+    assert.deepEqual(subStaleOut.due.map(({ action, target }) => [action, target]), [['wake_lead', 'lead']], repo);
+    assert.equal(subStaleOut.due[0].key, `${subRef}|wake_lead|recheck:${H2}`, repo);
+    assert.match(subStaleOut.due[0].reason, /check-pr\.mjs --stage recheck/, repo);
+
+    // 2) direct 模式 PR：waited === 0 且 checks_green === true 立即产出 request_merge；checks_green !== true 不触发
+    const directReady = child({
+      ref: rootRef,
+      events: [
+        ev('dispatch', T('09:00'), { ref: rootRef, session: 'owner-1' }),
+        { type: 'prereview', ref: rootRef, pr: 5, head: H1, at: T('10:00'), note: '审查：通过；e2e：通过' },
+      ],
+      pr: pr({ number: 5, draft: false, ready_at: T('10:00'), head: H1, checks_green: true }),
+    });
+    const directAt0 = reconcile(facts([directReady], { root: rootRef, at: T('10:00'), charter: directCharter }));
+    assert.equal(directAt0.children[0].stage, 'merge_ready', repo);
+    assert.equal(directAt0.children[0].waited_min, 0, repo);
+    assert.deepEqual(directAt0.due.map(({ action, target }) => [action, target]), [['request_merge', 'owner']], repo);
+
+    const directNotGreen = { ...directReady, pr: { ...directReady.pr, checks_green: false } };
+    assert.deepEqual(reconcile(facts([directNotGreen], { root: rootRef, at: T('10:00'), charter: directCharter })).due, [], `${repo}: direct checks_green=false`);
+  }
+});
+
+test('#319 SC4：合并伙伴路线与无路由仓在 merge_ready 保持 10 分钟期限（waited <= 10 不触发，> 10 与改前一致）', () => {
+  assert.equal(DEADLINES.merge_ready.minutes, 10);
+
+  // 1) 合并伙伴路线
+  for (const repo of ['xindong/mivo-canvas-plugin', 'xindong/cindy-mivo-plugin']) {
+    const itemRef = `${repo}#11`;
+    const rootRef = `${repo}#10`;
+    const c = child({
+      ref: itemRef,
+      events: [
+        ev('dispatch', T('09:00'), { ref: itemRef, session: 's11' }),
+        ev('verdict_pass', T('09:30'), { ref: itemRef, pr: 5, head: H1 }),
+      ],
+      pr: pr({ number: 5, draft: false, ready_at: T('09:40'), label_at: T('10:00'), head: H1, checks_green: true }),
+    });
+    assert.deepEqual(reconcile(facts([c], { root: rootRef, at: T('10:00'), charter: CHARTER })).due, [], `${repo}: waited=0`);
+    assert.deepEqual(reconcile(facts([c], { root: rootRef, at: T('10:10'), charter: CHARTER })).due, [], `${repo}: waited=10`);
+    const after10 = reconcile(facts([c], { root: rootRef, at: T('10:11'), charter: CHARTER })).due;
+    assert.deepEqual(after10.map(({ action, target }) => [action, target]), [['request_merge', 'lead']], `${repo}: waited=11`);
+  }
+
+  // 2) 无路由仓（含排除名单仓与非 PraiseZhu/xindong 仓）
+  for (const repo of ['acme/app', 'makecindy/cindy', 'xindong/mivo-canvas']) {
+    const itemRef = `${repo}#11`;
+    const rootRef = `${repo}#10`;
+    const c = child({
+      ref: itemRef,
+      events: [
+        ev('dispatch', T('09:00'), { ref: itemRef, session: 's11' }),
+        ev('verdict_pass', T('09:30'), { ref: itemRef, pr: 5, head: H1 }),
+      ],
+      pr: pr({ number: 5, draft: false, ready_at: T('09:40'), label_at: T('10:00'), head: H1, checks_green: true }),
+    });
+    assert.deepEqual(reconcile(facts([c], { root: rootRef, at: T('10:00'), charter: CHARTER })).due, [], `${repo}: waited=0`);
+    assert.deepEqual(reconcile(facts([c], { root: rootRef, at: T('10:10'), charter: CHARTER })).due, [], `${repo}: waited=10`);
+    const after10 = reconcile(facts([c], { root: rootRef, at: T('10:11'), charter: CHARTER })).due;
+    assert.deepEqual(after10.map(({ action, target }) => [action, target]), [['wake_lead', 'lead']], `${repo}: waited=11`);
+    assert.match(after10[0].reason, /等用户说「合并」/, repo);
   }
 });
