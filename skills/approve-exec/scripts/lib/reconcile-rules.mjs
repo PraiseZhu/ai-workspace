@@ -7,7 +7,20 @@ import { join } from 'node:path';
 import { EVENT_MARK_RE, parseEvents } from '../event.mjs';
 import { CHARTER_MARK_RE, baseAllowed, selectCharter, toCharter } from '../charter.mjs';
 import { authorAllowed } from './github.mjs';
-import { containsSensitiveId, deviceAliasForId, isKnownPublicRepo, isLocalSlotRef, isRawAddress, parseLeadSessionRef, resolveChildSession } from './session-ref.mjs';
+import {
+  containsSensitiveId,
+  deviceAliasForId,
+  deviceIdForAlias,
+  extractChildDeviceAlias,
+  isChildSessionRef,
+  isKnownPublicRepo,
+  isLocalSlotRef,
+  isRawAddress,
+  parseChildSessionRef,
+  parseLeadSessionRef,
+  resolveChildSession,
+  splitRawAddress,
+} from './session-ref.mjs';
 
 // 每个等待阶段的期限（分钟）、在等谁和到期负责方（lead / owner）。改期限只改这张表。
 export const DEADLINES = Object.freeze({
@@ -69,10 +82,13 @@ export const isBuildPreMergeNonMivoRepo = (repo) => {
   return name.startsWith('xindong/') && !MIVO_REPOS.has(name) && !MERGE_EXCLUDED_REPOS.has(name);
 };
 export const NOTE_MARK_RE = /<!-- approve-exec:note v1 (\{.*?\}) -->/s;
+export const REMIND_MARK_RE = /<!-- approve-exec:remind v1 (\{.*?\}) -->/s;
+export const REMIND_DONE_MARK_RE = /<!-- approve-exec:reminddone v1 (\{.*?\}) -->/s;
 export const NOTE_SUMMARY_MAX = 240;
 const NOTE_HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
 const NOTE_HTML_STRAY_RE = /<!--|-->/g;
 const NOTE_HEADER_RE = /^批准执行笔记：[^\n]*(?:\n|$)/;
+const REMIND_HEADER_RE = /^批准执行提醒：[^\n]*(?:\n|$)/;
 const NOTE_RAW_ADDRESS_RE = /[0-9a-f]{64}::[\w-]+/gi;
 const NOTE_HEX64_RE = /[0-9a-f]{64,}/gi;
 const NOTE_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -158,19 +174,19 @@ export function toLegacyEvent(comment, ref, options = {}) {
   const head = /head ([0-9a-f]{40})/.exec(first)?.[1] ?? null;
   const pr = Number(/PR #(\d+)/.exec(first)?.[1]) || null;
   const base = { ref, pr, head, at: comment.created_at ?? null, legacy: true, comment_id: comment.id ?? null };
-  const d = /^批准执行派发：\S+ (\S+#\d+) → (?:会话 ([\w-]+)|本地会话 #([1-9]\d*))/.exec(first);
+  const d = /^批准执行派发：\S+ (\S+#\d+) → (?:会话 ((?:local:[a-z0-9._-]+@)?[\w-]+)|(?:local:([a-z0-9._-]+)@)?本地会话 #([1-9]\d*))/i.exec(first);
   if (d && d[1] === ref) {
-    const rawSession = d[2] ?? `local:${d[3]}`;
+    const rawSession = d[2] ?? (d[3] ? `local:${d[3].toLowerCase()}@local:${d[4]}` : `local:${d[4]}`);
     const ev = { ...base, type: 'dispatch', session: resolveChildSession(ref, rawSession, options) };
-    if (isLocalSlotRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
+    if (isChildSessionRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
     return ev;
   }
   if (/^批准执行撤回：/.test(first)) return { ...base, type: 'withdraw' };
-  const a = /^批准执行归档：\S+ (\S+#\d+) (?:会话 ([\w-]+)|本地会话 #([1-9]\d*))/.exec(first);
+  const a = /^批准执行归档：\S+ (\S+#\d+) (?:会话 ((?:local:[a-z0-9._-]+@)?[\w-]+)|(?:local:([a-z0-9._-]+)@)?本地会话 #([1-9]\d*))/i.exec(first);
   if (a && a[1] === ref) {
-    const rawSession = a[2] ?? `local:${a[3]}`;
+    const rawSession = a[2] ?? (a[3] ? `local:${a[3].toLowerCase()}@local:${a[4]}` : `local:${a[4]}`);
     const ev = { ...base, type: 'archived', session: resolveChildSession(ref, rawSession, options) };
-    if (isLocalSlotRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
+    if (isChildSessionRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
     return ev;
   }
   if (/^批准执行归档：/.test(first)) return { ...base, type: 'archived' };
@@ -240,11 +256,11 @@ export function selectBuildAcceptAt(comments, login) {
 }
 
 /** 清洗笔记正文：去标题与 HTML 注释、脱敏敏感 ID、折叠为空格单行并按上限截断。 */
-export function summarizeNoteText(raw, { stripHeader = false, maxLength = NOTE_SUMMARY_MAX } = {}) {
+export function summarizeNoteText(raw, { stripHeader = false, maxLength = NOTE_SUMMARY_MAX, headerRe = NOTE_HEADER_RE } = {}) {
   let body = String(raw ?? '').replace(/\r\n?/g, '\n');
   body = body.replace(NOTE_HTML_COMMENT_RE, '').replace(NOTE_HTML_STRAY_RE, '');
   if (stripHeader) {
-    body = body.replace(/^\s+/, '').replace(NOTE_HEADER_RE, '');
+    body = body.replace(/^\s+/, '').replace(headerRe, '');
   }
   body = body
     .replace(NOTE_RAW_ADDRESS_RE, '[已脱敏]')
@@ -284,6 +300,45 @@ export function selectNotes(comments, login) {
     } catch { /* 坏标记不采信 */ }
   }
   return notes;
+}
+
+/** 总 issue 的评论 → 到点提醒列表（含已做标记聚合）。 */
+export function selectReminders(comments, login) {
+  const list = Array.isArray(comments) ? comments : [];
+  const doneIds = new Set();
+  for (const c of list) {
+    if (!authorAllowed(c.user, login)) continue;
+    const dm = REMIND_DONE_MARK_RE.exec(String(c.body ?? ''));
+    if (!dm) continue;
+    try {
+      const d = JSON.parse(dm[1]);
+      const id = Number(d?.id);
+      if (Number.isSafeInteger(id) && id > 0) doneIds.add(id);
+    } catch { /* 坏标记不采信 */ }
+  }
+  const reminders = [];
+  for (const c of list) {
+    if (!authorAllowed(c.user, login)) continue;
+    const m = REMIND_MARK_RE.exec(String(c.body ?? ''));
+    if (!m) continue;
+    try {
+      const r = JSON.parse(m[1]);
+      if (typeof r?.at !== 'string' || !Number.isFinite(ms(r.at))) continue;
+      const commentId = c.id ?? null;
+      const done = commentId !== null && doneIds.has(Number(commentId));
+      const { text, truncated } = summarizeNoteText(c.body, { stripHeader: true, headerRe: REMIND_HEADER_RE });
+      reminders.push({
+        id: commentId,
+        from: typeof r.from === 'string' ? r.from : null,
+        at: r.at,
+        created_at: r.created_at ?? c.created_at ?? null,
+        text,
+        truncated,
+        done,
+      });
+    } catch { /* 坏标记不采信 */ }
+  }
+  return reminders;
 }
 
 /** 录下来的 PR 在某个时间点的样子。at 之前还没建的 PR 返回 null。 */
@@ -330,7 +385,7 @@ export function toPrAt(pr, at, { atCapture = false } = {}) {
 }
 
 /** 回放数据（replay-capture.mjs 的输出）→ 某个时间点的事实。只用 at 之前的评论、事件、提交。 */
-export function toFacts(data, at, { charter } = {}) {
+export function toFacts(data, at, { charter, childOptions } = {}) {
   const login = data.login ? new Set([String(data.login).toLowerCase(), 'praisebuild[bot]']) : null;
   // 回放数据里评论的 user 是登录名字符串，这里还原成 GitHub 评论的形状，后面的解析函数两边通用。
   const upTo = (comments) => (comments ?? []).filter((c) => ms(c.created_at) <= ms(at)).map((c) => (typeof c.user === 'string' || c.user === null ? { ...c, user: { login: c.user } } : c));
@@ -343,7 +398,7 @@ export function toFacts(data, at, { charter } = {}) {
   const leadRaw = resolvedCharter?.lead_session;
   const remoteDeviceAlias = parseLeadSessionRef(leadRaw)?.deviceAlias
     ?? (isRawAddress(leadRaw) ? deviceAliasForId(leadRaw.split('::')[0]) : null);
-  const childOpts = remoteDeviceAlias ? { resolveRemote: true, remoteDeviceAlias } : {};
+  const childOpts = { ...(remoteDeviceAlias ? { resolveRemote: true, remoteDeviceAlias } : {}), ...childOptions };
   const children = (data.children ?? []).map((child) => {
     const closed = Boolean(child.closed_at) && ms(child.closed_at) <= ms(at);
     const prs = (data.prs ?? []).filter((p) => p.task_ref === child.ref)
@@ -399,6 +454,7 @@ export function toFacts(data, at, { charter } = {}) {
     ...(buildAcceptSettled ? { build_accept_settled: true } : {}),
     children,
     notes: selectNotes(rootComments, login),
+    reminders: selectReminders(rootComments, login),
     ...(repoPublic ? { repo_public: true } : {}),
   };
 }
@@ -416,7 +472,13 @@ export function selectStage(child, root = null, charter = null) {
   const directSession = charter?.mode === 'direct' && charter.lead_session
     ? String(charter.lead_session).split('::').at(-1)
     : null;
-  const base = { verdict, pass, session: of('dispatch').at(-1)?.session ?? directSession };
+  const latestDispatch = of('dispatch').at(-1) ?? null;
+  const session = latestDispatch?.session ?? directSession;
+  const rawDispatchSession = latestDispatch?.raw_session ?? latestDispatch?.session ?? null;
+  const parsedDevice = isRawAddress(session) ? splitRawAddress(session).deviceId : null;
+  const deviceAlias = extractChildDeviceAlias(rawDispatchSession) ?? (parsedDevice ? deviceAliasForId(parsedDevice) : null);
+  const device = parsedDevice ?? (deviceAlias ? deviceIdForAlias(deviceAlias) : null);
+  const base = { verdict, pass, session, ...(device ? { device } : {}), ...(deviceAlias ? { device_alias: deviceAlias } : {}) };
   if (child.closed) return { ...base, stage: 'closed', since: child.closed_at };
   if (pr?.merged) return { ...base, stage: 'merged', since: pr.merged_at };
   if (pr && !pr.draft) {
@@ -548,6 +610,8 @@ export function reconcile(facts) {
     children.push({
       ref: child.ref, stage: s.stage, waiting_on: (s.stage === 'not_started' && child.ui_confirm) ? null : (rule?.waiting_on ?? null), since: stageSince,
       waited_min: waited, pr: pr?.number ?? null, session: s.session,
+      ...(s.device ? { device: s.device } : {}),
+      ...(s.device_alias ? { device_alias: s.device_alias } : {}),
       ...(child.ui_confirm ? { ui_confirm: child.ui_confirm } : {}),
       ...(pr?.merge_blockers?.length ? { merge_blockers: pr.merge_blockers } : {}),
       ...(pr?.merge_ready_label_reason ? { merge_ready_label_reason: pr.merge_ready_label_reason } : {}),
@@ -730,6 +794,41 @@ export function reconcile(facts) {
       }
     }
   }
+
+  // 到点提醒（PraiseZhu/ai-workspace#328）：到点且未标「已做」的提醒，叫醒 lead（direct 章程叫醒 owner）；
+  // 同一条提醒用评论号作稳定去重键，由 reconcile-tick.py 门铃缓存保证只叫一次。
+  if (facts.root && !facts.root_closed) {
+    const directMode = charter?.mode === 'direct';
+    const directChild = directMode
+      ? (facts.children ?? []).find((c) => c.ref?.toLowerCase() === facts.root.toLowerCase()) ?? null
+      : null;
+    const remindRef = directMode ? (directChild?.ref ?? facts.root) : facts.root;
+    const remindTarget = directMode ? 'owner' : 'lead';
+    const remindAction = directMode ? 'wake_owner' : 'wake_lead';
+    const nowMs = ms(at);
+    for (const reminder of facts.reminders ?? []) {
+      if (reminder.done === true) continue;
+      const remindAtMs = ms(reminder.at);
+      if (!Number.isFinite(remindAtMs) || !Number.isFinite(nowMs) || nowMs < remindAtMs) continue;
+      const idPart = reminder.id ?? reminder.at;
+      const { text, truncated: textTruncated } = summarizeNoteText(reminder.text ?? '');
+      const truncated = reminder.truncated === true || textTruncated;
+      const idTag = reminder.id != null ? `（#${reminder.id}）` : '';
+      const doneHint = reminder.id != null
+        ? `；做完用 node scripts/note.mjs remind-done --root ${facts.root} --id ${reminder.id}`
+        : '';
+      const bodyText = text || '见总 issue 提醒评论';
+      const truncNote = truncated ? '（已截断，完整内容见总 issue 提醒评论）' : '';
+      const reason = `到点提醒${idTag}：${bodyText}${truncNote}${doneHint}`;
+      due.push({
+        key: `${remindRef}|remind|${idPart}`,
+        ref: remindRef,
+        action: remindAction,
+        target: remindTarget,
+        reason,
+      });
+    }
+  }
   return { ok: true, root: facts.root, at, children, due };
 }
 
@@ -776,7 +875,7 @@ export function toReport(facts) {
   const leadSessionId = facts.charter?.lead_session ? String(facts.charter.lead_session).split('::').at(-1) : null;
   const sessions = [...new Set([
     ...(leadSessionId ? [leadSessionId] : []),
-    ...(facts.children ?? []).flatMap((c) => (c.events ?? []).filter((e) => e.type === 'dispatch' && e.session).map((e) => e.session)),
+    ...(facts.children ?? []).flatMap((c) => (c.events ?? []).filter((e) => e.type === 'dispatch' && e.session).map((e) => String(e.session).split('::').at(-1))),
   ])];
   const prs = [...new Set(
     rows.filter((r) => r.pr).map((r) => `https://github.com/${r.ref.split('#')[0]}/pull/${r.pr}`),
@@ -786,7 +885,11 @@ export function toReport(facts) {
   const redactSessions = facts.repo_public === true
     || isKnownPublicRepo(rootRepo)
     || Boolean(facts.charter?.__redacted)
-    || (facts.children ?? []).some((c) => (c.events ?? []).some((e) => e.type === 'dispatch' && isLocalSlotRef(e.raw_session ?? e.session)))
+    || (facts.children ?? []).some((c) => (c.events ?? []).some((e) => {
+      if (e.type !== 'dispatch') return false;
+      const raw = e.raw_session ?? e.session;
+      return isLocalSlotRef(raw) || (parseChildSessionRef(raw)?.slot ?? null) !== null;
+    }))
     || (facts.repo_public !== false && !isPrivateOrg && sessions.some((s) => containsSensitiveId(s)));
   const sessionLine = redactSessions
     ? `- 本 run 会话：${sessions.length ? `${sessions.length} 个（公开仓不列编号）` : '无记录'}`

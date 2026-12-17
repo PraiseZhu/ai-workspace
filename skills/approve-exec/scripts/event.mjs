@@ -13,11 +13,12 @@ import { isMain, nowIso, parseArgs, sha256 } from './lib/common.mjs';
 import { parseIssueRef } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readComments } from './lib/github.mjs';
 import {
-  allocateChildSlot,
   assertNoSensitiveIds,
-  isLocalSlotRef,
+  encodeChildSession,
+  isChildSessionRef,
   isPublicRepo,
-  parseLocalSlotRef,
+  isRawAddress,
+  parseChildSessionRef,
   resolveChildSession,
 } from './lib/session-ref.mjs';
 
@@ -39,16 +40,18 @@ const dateOf = (now) => String(now).slice(0, 10);
 /** 事件的第一行人话。派发、撤回、归档沿用 batch.mjs 旧正则认的文案，公开仓用「本地会话 #<序号>」避免暴露会话编号。 */
 export function toHeadline({ type, ref, pr, head, session, title, note, resolves, at }) {
   const day = dateOf(at);
-  const slot = parseLocalSlotRef(session);
+  const parsed = parseChildSessionRef(session);
+  const slot = parsed?.slot ?? null;
+  const aliasPrefix = parsed?.deviceAlias ? `local:${parsed.deviceAlias}@` : '';
   if (type === 'dispatch') {
     return slot !== null
-      ? `批准执行派发：${day} ${ref} → 本地会话 #${slot}（${title ?? '执行会话'}）`
+      ? `批准执行派发：${day} ${ref} → ${aliasPrefix}本地会话 #${slot}（${title ?? '执行会话'}）`
       : `批准执行派发：${day} ${ref} → 会话 ${session}（${title ?? '执行会话'}）`;
   }
   if (type === 'withdraw') return `批准执行撤回：${day} ${ref}：${note}`;
   if (type === 'archived') {
     return slot !== null
-      ? `批准执行归档：${day} ${ref} 本地会话 #${slot}`
+      ? `批准执行归档：${day} ${ref} ${aliasPrefix}本地会话 #${slot}`
       : `批准执行归档：${day} ${ref} 会话 ${session}`;
   }
   if (type === 'ready_for_verdict') return `批准执行待验收 ${ref} PR #${pr} head ${head}`;
@@ -84,11 +87,11 @@ export function parseEvents(comments, login, options = {}) {
     // 必填的代码版本缺了或不是 40 位 sha：按坏标记处理，不采信。
     if (NEEDS_PR_HEAD.includes(payload.type) && !SHA_RE.test(String(payload.head ?? ''))) { skipped += 1; continue; }
     const rawSession = payload.session;
-    const resolvedSession = isLocalSlotRef(rawSession)
+    const resolvedSession = isChildSessionRef(rawSession)
       ? resolveChildSession(payload.ref, rawSession, options)
       : rawSession;
     const ev = { ...payload, session: resolvedSession, at: payload.at ?? c.created_at ?? null, comment_id: c.id ?? null, url: c.html_url ?? null };
-    if (isLocalSlotRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
+    if (isChildSessionRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
     events.push(ev);
   }
   return { events, skipped };
@@ -104,7 +107,7 @@ export function emit({ gh, type, itemRef, pr = null, head = null, session = null
     if (!SHA_RE.test(String(head ?? ''))) reject(`${type} 事件要带 --head <40 位 sha>（当前：${head}）`);
   }
   const sessionStr = String(session ?? '');
-  if (NEEDS_SESSION.includes(type) && !SESSION_RE.test(sessionStr) && !isLocalSlotRef(sessionStr)) reject(`${type} 事件要带 --session <会话 id>（当前：${session}）`);
+  if (NEEDS_SESSION.includes(type) && !SESSION_RE.test(sessionStr) && !isRawAddress(sessionStr) && !isChildSessionRef(sessionStr)) reject(`${type} 事件要带 --session <会话 id>（当前：${session}）`);
   if (type === 'withdraw' && !String(note ?? '').trim()) reject('withdraw 事件要用 --note 写撤回原因');
   const text = note == null ? null : String(note).trim();
   if (type === 'ask_lead' && !text) reject('ask_lead 事件要用 --note 写问题或结论');
@@ -122,8 +125,8 @@ export function emit({ gh, type, itemRef, pr = null, head = null, session = null
   const login = ghAuthors(gh);
   const { events } = parseEvents(readComments(gh, commentsPath(ref)), login);
   const publicRepo = isPublicRepo(repo, gh);
-  const wireSession = publicRepo && session && ['dispatch', 'archived', 'withdraw'].includes(type)
-    ? allocateChildSlot({ ref, sessionId: session, existingEvents: events, eventType: type })
+  const wireSession = session && ['dispatch', 'archived', 'withdraw'].includes(type)
+    ? encodeChildSession({ ref, session, publicRepo, existingEvents: events, eventType: type })
     : session;
   const id = toEventId({ type, ref, head, session: wireSession, note: text, resolves });
   if (resolves && !events.some((event) => event.type === 'ask_lead' && event.ref === ref && event.id === resolves && !event.resolves)) {

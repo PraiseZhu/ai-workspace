@@ -250,7 +250,10 @@ test('#12 审查 P2-2 紧挨着合并命令前重新核对 head、检查、CLEAN
 
 test('单审按风险选择智能路由，保留只读审查流程', () => {
   const skill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8')
-  assert.match(skill, /通常传 `model_group: "praise-review"`，高风险传 `model_group: "praise-review-deep"`/)
+  assert.match(skill, /取 `review-packets\.mjs` 输出的 `review_route` 作为 `model_group`/)
+  assert.match(skill, /只能升不能降/)
+  assert.match(skill, /praise-review/)
+  assert.match(skill, /praise-review-deep/)
   assert.match(skill, /先加载 review-pr skill、只审查只回报/)
 })
 

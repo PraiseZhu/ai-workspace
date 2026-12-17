@@ -33,7 +33,7 @@
 | `expected` | 契约 `expected_events` 范围内的短时事件记为 `expected`，不计入 `defects` 与 `suspicious_frames` | 取自镜头契约或 `--expected-events` | 否 |
 | `av` | 用 `silencedetect` 测音轨起点，与期望起点（默认 `0s`）比较；偏差超过 `max_offset_frames` 报音画差 | `silence_db = -45`，`silence_min_duration_sec = 0.2`，`max_offset_frames = 1` | 是 |
 | `grain` | 16 位灰度 Lanczos 缩放到宽 2048；7×7 局部标准差低于第 25 百分位的平坦区像素上计算 3×3 拉普拉斯组合核均值再乘 `sqrt(pi/2)/6` | `target_width = 2048`，`flat_window_radius = 3`，`flat_percentile = 25`，`threshold = null`（未校准） | 校准后超阈值算缺陷 |
-| `ref_stats` | 对比平均亮度与冷暖比（`mean(R) / mean(B)`）和参考目标；超出容差不直接判不过，向 `vision_questions` 写入看图确认题 | `luma_rel_tolerance = 0.15`，`warmth_rb_abs_tolerance = 0.1` | 否（加看图题） |
+| `ref_stats` | 对比平均亮度与冷暖比（`mean(R) / mean(B)`）和参考目标；超出容差不直接判不过，向 `vision_questions` 写入看图确认题。冷暖只在目标值也是比值时比较：契约 `targets.warmth_rb_unit` 写了 `diff`，或没写单位但数值为负、大于 4（只能是 R − B 差值），就不算 `warmth_rb_diff`、不出冷暖的看图题，`warmth_compare` 记 `UNIT_MISMATCH`「单位不符、未比较」；目标为空时用参考帧现算的比值 | `luma_rel_tolerance = 0.15`，`warmth_rb_abs_tolerance = 0.1` | 否（加看图题） |
 | `spec` | 对比原始片段解码帧数与契约帧数：允许比契约多 1 帧（标 `needs_trim: true`），超出容差报 `FRAME_COUNT_MISMATCH` | `max_extra_frames = 1`，`max_missing_frames = 0` | 是 |
 
 ## 阈值来源与 `uncalibrated` 保护

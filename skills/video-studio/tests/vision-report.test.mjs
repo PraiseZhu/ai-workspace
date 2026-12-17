@@ -318,7 +318,9 @@ test('预审 P1-4：题目答「不过」按题目来源归到缺陷表 id，多
     const styleQ = q.questions.find((x) => x.source === 'style.flat_cel');
     assert.ok(handsQ && styleQ);
     const v = perfectVision(key, { defectFor: () => [{ type: 'hands_count', where: 'P-3', note: '4 根' }] });
-    for (const a of v.answers) if (a.id === handsQ.id || a.id === styleQ.id) a.pass = false;
+    // 新包答「不过」要写出不满足的本镜条目（items）
+    const inputId = key.items.find((k) => k.source === 'input').id;
+    for (const a of v.answers) if (a.id === handsQ.id || a.id === styleQ.id) Object.assign(a, { pass: false, items: [inputId] });
     assert.equal(record(e, v).res.status, 0);
     assert.equal(record(e, perfectVision(key), { model: VERIFIER_B, route: 'video-qc-b' }).res.status, 0);
     const rep = reportJson(e);

@@ -1863,3 +1863,83 @@ test('#310 SC5：截止时间前创建、没有「真实环境」段的旧 issue
   assert.equal(postRes.summary.invalid, 4);
   for (const item of postRes.items) assert.match(item.reason, /真实环境/);
 });
+
+test('#327 SC1/SC4：claim 接受带设备前缀的地址；公开仓与私有仓评论只写设备别名、本机映射存完整地址，老格式保持不变', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'batch-327-'));
+  const storePath = join(dir, 'session-refs.json');
+  const localValuesPath = join(dir, 'local-values.json');
+  const devM3 = 'a'.repeat(64);
+  const devM4 = 'b'.repeat(64);
+  const uuid1 = '11111111-2222-4333-8444-555555555555';
+  const uuid2 = '66666666-7777-4888-9999-aaaaaaaaaaaa';
+  const fullAddr1 = `${devM3}::${uuid1}`;
+  const fullAddr2 = `${devM4}::${uuid2}`;
+  writeFileSync(localValuesPath, JSON.stringify({ device_ids: { m3max: devM3, 'm4-pro': devM4 } }));
+
+  const prevStore = process.env.APPROVE_EXEC_SESSION_REF_STORE;
+  const prevDb = process.env.APPROVE_EXEC_CINDY_DB;
+  const prevLocalValues = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  process.env.APPROVE_EXEC_SESSION_REF_STORE = storePath;
+  process.env.APPROVE_EXEC_CINDY_DB = '';
+  process.env.AI_WORKSPACE_LOCAL_VALUES = localValuesPath;
+  const hex64 = /[0-9a-f]{64}/i;
+  const uuidRe = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+  try {
+    // 1) 公开仓：带设备前缀的 claim
+    const pubRepo = 'PraiseZhu/ai-workspace';
+    const pubRef = (n) => `${pubRepo}#${n}`;
+    const pubComments = (n) => `api repos/${pubRepo}/issues/${n}/comments?per_page=100&page=1`;
+    const pubFixture = JSON.parse(JSON.stringify(parentFixture()).replaceAll(REPO, pubRepo));
+    const pubGh = ghFrom(pubFixture);
+
+    claim({ gh: pubGh, itemRef: pubRef(11), session: fullAddr1, title: '跨机派发丨1217', now: '2026-12-17T01:00:00Z' });
+    const pubDispatchBody = pubFixture[pubComments(11)][0].body;
+    assert.equal(hex64.test(pubDispatchBody), false, '公开仓评论不得含 64 位设备号');
+    assert.equal(uuidRe.test(pubDispatchBody), false, '公开仓评论不得含 UUID');
+    assert.ok(pubDispatchBody.includes('local:m3max@'), '公开仓评论应含设备别名');
+    assert.ok(pubDispatchBody.includes('"session":"local:m3max@local:1"'), '事件标记应含 local:m3max@local:1');
+
+    const store = JSON.parse(readFileSync(storePath, 'utf8'));
+    assert.equal(store.children[pubRef(11).toLowerCase()]['local:1'], fullAddr1, '本机映射应存完整地址');
+    assert.equal(activeDispatch(pubFixture[pubComments(11)], pubRef(11), LOGIN).session, fullAddr1);
+
+    // 公开仓 release + 重派到另一台 + 归档（支持裸 UUID 与完整地址）
+    release({ gh: pubGh, itemRef: pubRef(11), reason: '重派测试', now: '2026-12-17T01:10:00Z' });
+    claim({ gh: pubGh, itemRef: pubRef(11), session: fullAddr2, title: '二次跨机丨1217', now: '2026-12-17T01:20:00Z' });
+    assert.ok(pubFixture[pubComments(11)].at(-1).body.includes('local:m4-pro@'));
+    archived({ gh: pubGh, itemRef: pubRef(11), session: uuid1, now: '2026-12-17T01:30:00Z' });
+    archived({ gh: pubGh, itemRef: pubRef(11), session: fullAddr2, now: '2026-12-17T01:35:00Z' });
+    for (const c of pubFixture[pubComments(11)]) {
+      assert.equal(hex64.test(c.body), false);
+      assert.equal(uuidRe.test(c.body), false);
+    }
+    assert.deepEqual(unarchivedSessions(pubFixture[pubComments(11)], pubRef(11), LOGIN), []);
+
+    // 2) 私有仓：带设备前缀的 claim 同样写设备别名且保留会话号
+    const privFixture = parentFixture();
+    const privGh = ghFrom(privFixture);
+    const privFull = `${devM3}::sess-priv-1`;
+    claim({ gh: privGh, itemRef: ref(11), session: privFull, title: '私有跨机丨1217', now: '2026-12-17T01:00:00Z' });
+    const privBody = privFixture[commentsKey(11)][0].body;
+    assert.equal(hex64.test(privBody), false, '私有仓评论同样不写 64 位设备号');
+    assert.ok(privBody.includes('local:m3max@sess-priv-1'), '私有仓评论应含 local:m3max@sess-priv-1');
+    const storeAfterPriv = JSON.parse(readFileSync(storePath, 'utf8'));
+    assert.equal(storeAfterPriv.children[ref(11).toLowerCase()]['local:m3max@sess-priv-1'], privFull);
+    assert.equal(activeDispatch(privFixture[commentsKey(11)], ref(11), LOGIN).session, privFull);
+    archived({ gh: privGh, itemRef: ref(11), session: 'sess-priv-1', now: '2026-12-17T01:10:00Z' });
+    assert.deepEqual(unarchivedSessions(privFixture[commentsKey(11)], ref(11), LOGIN), []);
+
+    // 3) 老格式（只有会话号、无设备前缀）：行为与现状完全一致
+    claim({ gh: privGh, itemRef: ref(12), session: 'sess-bare-12', title: '老格式丨1217', now: '2026-12-17T01:00:00Z' });
+    assert.match(privFixture[commentsKey(12)][0].body, /^批准执行派发：2026-12-17 acme\/app#12 → 会话 sess-bare-12（老格式丨1217）/);
+    assert.equal(activeDispatch(privFixture[commentsKey(12)], ref(12), LOGIN).session, 'sess-bare-12');
+  } finally {
+    if (prevStore === undefined) delete process.env.APPROVE_EXEC_SESSION_REF_STORE;
+    else process.env.APPROVE_EXEC_SESSION_REF_STORE = prevStore;
+    if (prevDb === undefined) delete process.env.APPROVE_EXEC_CINDY_DB;
+    else process.env.APPROVE_EXEC_CINDY_DB = prevDb;
+    if (prevLocalValues === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLocalValues;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

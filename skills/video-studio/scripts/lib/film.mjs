@@ -20,6 +20,10 @@ export const VALID_STATUSES = Object.freeze(['draft', 'active', 'delivered', 'cl
 
 export const DEFAULT_EGRESS_ALLOWLIST = Object.freeze([
   { pattern: 'refs/photos/**', services: ['mivo'] },
+  // AI 生成的设定图、关键帧、静帧发 Mivo 做下一步（真人照片只在 refs/photos/ 下，规则见 checkEgress）
+  { pattern: 'characters/**', services: ['mivo'] },
+  { pattern: 'shots/**', services: ['mivo'] },
+  { pattern: 'renders/**', services: ['mivo'] },
   { pattern: 'edit/delivery*', services: ['google-drive'], requires_gate: 'g3' },
   { pattern: 'delivery/**', services: ['google-drive'], requires_gate: 'g3' },
   { pattern: 'series/**', services: ['google-drive'], requires_gate: 'g0' },
@@ -360,7 +364,53 @@ export function initFilm({
   return { ok: true, film_dir: dir, film };
 }
 
-function normalizeAdoptedShot(raw, index, prevEndSec) {
+// 冷暖口径：契约 targets.warmth_rb 和 qc-program 都按「比值」mean(R) / mean(B)。
+// 拆解清单常见的是「差值」R − B（0–255 量级）。两种口径不能互相比。
+export const WARMTH_UNITS = Object.freeze(['ratio', 'diff']);
+// 真实画面的 R/B 比值落在 (0, 4] 里；负数或大于 4 只能是差值。
+export const WARMTH_RATIO_MAX = 4;
+
+function explicitWarmthUnit(value) {
+  const v = String(value ?? '').trim().toLowerCase();
+  if (['ratio', 'r/b', 'rb_ratio'].includes(v)) return 'ratio';
+  if (['diff', 'r-b', 'r−b', 'rb_diff', 'difference'].includes(v)) return 'diff';
+  return null;
+}
+
+// 一个冷暖数值属于哪种口径：显式写了单位按单位；没写时负数或大于 WARMTH_RATIO_MAX 判差值，其余按比值。
+function hasDeclaredUnit(declaredUnit) {
+  return declaredUnit !== null && declaredUnit !== undefined && String(declaredUnit).trim() !== '';
+}
+
+function assertKnownWarmthUnit(declaredUnit, where) {
+  if (hasDeclaredUnit(declaredUnit) && !explicitWarmthUnit(declaredUnit)) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_WARMTH_UNIT', `${where} 的 warmth_rb_unit 只能是 ratio|diff：${declaredUnit}`);
+  }
+}
+
+// 写了认不出的单位（例如 kelvin、拼错的 dif）返回 'unknown'，不按数值猜成比值。
+export function warmthUnitOf(value, declaredUnit = null) {
+  const explicit = explicitWarmthUnit(declaredUnit);
+  if (explicit) return explicit;
+  if (hasDeclaredUnit(declaredUnit)) return 'unknown';
+  const n = Number(value);
+  if (value === null || value === undefined || value === '' || !Number.isFinite(n)) return null;
+  return n < 0 || n > WARMTH_RATIO_MAX ? 'diff' : 'ratio';
+}
+
+// 拆解清单整份用同一种口径：显式写了 warmth_rb_unit 按它；否则只要有一镜的值只能是差值，整份按差值。
+export function detectAssetListWarmthUnit(rawList, sourceShots) {
+  if (!Array.isArray(rawList)) assertKnownWarmthUnit(rawList?.warmth_rb_unit, '拆解清单');
+  const declared = !Array.isArray(rawList) ? explicitWarmthUnit(rawList?.warmth_rb_unit) : null;
+  if (declared) return declared;
+  const values = sourceShots
+    .map((item) => item?.warmth_rb ?? item?.targets?.warmth_rb ?? null)
+    .filter((v) => v !== null && v !== undefined && v !== '');
+  if (values.length === 0) return null;
+  return values.some((v) => warmthUnitOf(v) === 'diff') ? 'diff' : 'ratio';
+}
+
+function normalizeAdoptedShot(raw, index, prevEndSec, { warmthUnit = null } = {}) {
   const id = String(raw.id || `S${String(index + 1).padStart(2, '0')}`);
   const startSec = Number.isFinite(Number(raw.start_sec)) ? Number(raw.start_sec) : prevEndSec;
   const durationSec = Number.isFinite(Number(raw.duration_sec))
@@ -396,7 +446,7 @@ function normalizeAdoptedShot(raw, index, prevEndSec) {
     targets: {
       hero_image: raw.hero_image ?? raw.targets?.hero_image ?? '',
       avg_luma: raw.avg_luma ?? raw.targets?.avg_luma ?? null,
-      warmth_rb: raw.warmth_rb ?? raw.targets?.warmth_rb ?? null,
+      warmth_rb: null,
       palette: Array.isArray(raw.palette)
         ? raw.palette
         : Array.isArray(raw.targets?.palette)
@@ -404,6 +454,17 @@ function normalizeAdoptedShot(raw, index, prevEndSec) {
           : [],
     },
   };
+  // 冷暖：比值口径才写进 targets.warmth_rb；差值口径另存 warmth_r_minus_b，不冒充比值。
+  const rawWarmth = raw.warmth_rb ?? raw.targets?.warmth_rb ?? null;
+  assertKnownWarmthUnit(raw.warmth_rb_unit ?? raw.targets?.warmth_rb_unit, `镜头 ${id}`);
+  const shotUnit = explicitWarmthUnit(raw.warmth_rb_unit ?? raw.targets?.warmth_rb_unit) || warmthUnit || warmthUnitOf(rawWarmth);
+  if (rawWarmth !== null && rawWarmth !== undefined && rawWarmth !== '') {
+    if (shotUnit === 'diff') {
+      shot.targets.warmth_r_minus_b = Number(rawWarmth);
+    } else {
+      shot.targets.warmth_rb = rawWarmth;
+    }
+  }
   if (Array.isArray(raw.sub_images)) {
     shot.sub_images = raw.sub_images;
   }
@@ -422,6 +483,7 @@ export function adoptProject({
   aspect = '16:9',
   fps = 24,
   resolution = '1920x1080',
+  warmthUnit: warmthUnitArg,
 }) {
   const dir = resolve(projectDir);
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {
@@ -448,9 +510,16 @@ export function adoptProject({
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_ASSET_LIST', '分镜资产清单缺少 shots 数组');
   }
 
+  let warmthUnit = detectAssetListWarmthUnit(rawList, sourceShots);
+  if (warmthUnitArg !== undefined && warmthUnitArg !== null && warmthUnitArg !== '') {
+    warmthUnit = explicitWarmthUnit(warmthUnitArg);
+    if (!warmthUnit) {
+      throw new VsError(EXIT_CODES.ERROR, 'INVALID_WARMTH_UNIT', `--warmth-unit 只能是 ratio|diff：${warmthUnitArg}`);
+    }
+  }
   let cursor = 0;
   const shots = sourceShots.map((item, idx) => {
-    const normalized = normalizeAdoptedShot(item, idx, cursor);
+    const normalized = normalizeAdoptedShot(item, idx, cursor, { warmthUnit });
     cursor = normalized.end_sec;
     return normalized;
   });
@@ -515,7 +584,7 @@ export function adoptProject({
     });
   }
 
-  return { ok: true, film_dir: dir, shot_count: shots.length, film };
+  return { ok: true, film_dir: dir, shot_count: shots.length, warmth_unit: warmthUnit, film };
 }
 
 export function validateFilm(filmDir) {
@@ -676,6 +745,17 @@ function firstSymlinkComponent(filmDir, relPath) {
   return null;
 }
 
+// 交付包（含母版）：edit/delivery*、edit/delivery/ 子目录、delivery/**、edit/master*。传入小写路径。
+function isDeliveryAsset(lowerAsset) {
+  return (
+    globMatch('edit/delivery*', lowerAsset) ||
+    globMatch('edit/delivery*/**', lowerAsset) ||
+    globMatch('delivery/**', lowerAsset) ||
+    globMatch('edit/master*', lowerAsset) ||
+    globMatch('edit/master*/**', lowerAsset)
+  );
+}
+
 export function checkEgress(filmDir, { asset, service, env = process.env, configPath } = {}) {
   if (!asset || !String(asset).trim()) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_ASSET', 'egress check 需要提供 --asset');
@@ -685,10 +765,14 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
   }
   const film = readFilm(filmDir);
   const normAsset = toPosixRel(filmDir, asset);
-  const svc = String(service).trim();
+  // 服务名不分大小写（Google-Drive 和 google-drive 是同一个服务）。
+  const svc = String(service).trim().toLowerCase();
+  // macOS 默认磁盘不分大小写：EDIT/Delivery.mp4 就是 edit/delivery.mp4。
+  // 真人照片和交付包的判定一律按小写路径做，只会更严，不会放宽。
+  const lowerAsset = normAsset.toLowerCase();
 
   // Hard privacy rule: real photos may ONLY go to mivo.
-  if (globMatch('refs/photos/**', normAsset) || /(^|\/)refs\/photos\//.test(normAsset)) {
+  if (globMatch('refs/photos/**', lowerAsset) || /(^|\/)refs\/photos\//.test(lowerAsset)) {
     if (svc !== 'mivo') {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
@@ -713,7 +797,10 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
 
   const allowlist = Array.isArray(film.egress_allowlist) ? film.egress_allowlist : [];
   const matched = allowlist.find((rule) => rule && globMatch(rule.pattern, normAsset));
-  if (!matched || !Array.isArray(matched.services) || !matched.services.includes(svc)) {
+  const ruleServices = Array.isArray(matched?.services)
+    ? matched.services.map((x) => String(x).trim().toLowerCase())
+    : [];
+  if (!matched || !ruleServices.includes(svc)) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'EGRESS_DENIED',
@@ -722,10 +809,7 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
     );
   }
 
-  const isDelivery =
-    globMatch('edit/delivery*', normAsset) ||
-    globMatch('delivery/**', normAsset) ||
-    globMatch('edit/master*', normAsset);
+  const isDelivery = isDeliveryAsset(lowerAsset);
   // 交付包发往云端硬盘一律要关卡 3：film.json 没签名，谁都能改，它的 requires_gate 只能加严、不能把 g3 降成 g1。
   const deliveryToCloud = svc === 'google-drive' && isDelivery;
   const requiredGate = deliveryToCloud ? 'g3' : matched.requires_gate || null;

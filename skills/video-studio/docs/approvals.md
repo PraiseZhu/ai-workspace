@@ -36,6 +36,8 @@
      - `APPROVAL_MISMATCH`：批准文件名不匹配 `<gate>-v<version>.json`，或关卡名、版本号、片子代号不匹配
      - `REPLICA_MISMATCH`：批准目录/文件为符号链接或硬链接、批准文件不在 `approvals/` 顶层、批准副本目录 `<codename>/` 缺少对应副本、字节不一致，或副本目录存在更新版本的记录（含 `budget` 防回滚）
      - `FINGERPRINT_MISMATCH`：签名覆盖的文件或预览包内容与磁盘当前 SHA-256 不一致
+     - `SCOPE_MISMATCH`：带 `--check-scope`（或验 `scope` 关卡、关卡 3 外传与终验）时，当前范围指纹没有被有效批准覆盖（见下文「范围核对」）
+   - **范围核对**：每份批准记的是签名那一刻的 `scope_sha256`。`--check-scope` 不只比本批准自己的旧指纹，而是看当前 `vs.mjs scope` 算出的指纹有没有被有效批准覆盖：各关卡（`g0..g3`、`budget`、`egress`、`scope`）先取**当前有效的一版**：从最新一版往回看，跳过签名有效、决定是 `change` 的版本，第一份 `pass` 就是；这些有效版本里带范围的，按签名时间（`signed_at`）取最新的一份，它必须验签通过（签名、副本、决定 `pass`、覆盖文件都对得上），并且签的正是当前指纹。例如关卡 1 签名后外传白名单改了、外传关卡合法重签，外传批准是最新的、签的是当前指纹，`gate verify --gate g1 --check-scope` 退出码 `0`，输出 `scope_covered_by` 写明是哪份批准；之后再改 `shots.json`、预算或白名单，或者退回到更早批准签过的范围（已被后来的批准取代），所有 `--check-scope` 都退出码 `2`（`SCOPE_MISMATCH`，`checked` 列出查过的批准）。挡住的情况：往回看到有效版本为止，任一版签名或副本对不上（`change` 批准也要先核签名和副本；只有「覆盖文件变了」的 `pass` 仍可信，参与比较但不算覆盖）、副本里有片子侧缺的版本、读不出签名时间。签名有效但决定是 `change` 的批准不算覆盖，也不挡：这一关仍按上一份 `pass` 和它的签名时间算，更早关卡签过的旧范围不会因此顶上来。片子还没有 `shots.json` 且批准没记范围时不查。`vs.mjs scope --film <目录> --check` 单独做这一道核对；`order add` 也做（见 `docs/orders.md`）。
 
 ## 2. 关卡现状现算（`gate status`）
 

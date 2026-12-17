@@ -1021,6 +1021,9 @@ export function verifyApprovalFile(
     allowOlderVersion = false,
     allowNonPass = false,
     checkCoveredFiles = true,
+    // 只给 findScopeCoverage 内部用：逐份验各关卡批准时不再做范围核对（含 scope 关卡），
+    // 否则验 scope 关卡 → 范围核对 → 再验 scope 关卡，无限递归。范围由 findScopeCoverage 自己比。
+    scopeCoverage = true,
   } = {},
 ) {
   const dir = resolve(filmDir);
@@ -1328,15 +1331,21 @@ export function verifyApprovalFile(
   }
 
   // 11. Scope fingerprint check when requested or for scope gate.
-  if ((checkScope || effectiveGate === 'scope') && payload.scope_sha256) {
+  // 当前范围指纹要被有效批准覆盖：各关卡最新一版里按签名时间最新的那份带范围批准，验签通过且签的就是当前指纹
+  // （例如关卡 1 签名后外传关卡合法重签改了范围）。见 findScopeCoverage。没覆盖就拒绝（SCOPE_MISMATCH）。
+  let scopeCoveredBy = null;
+  const scopeRequested = scopeCoverage && (checkScope || effectiveGate === 'scope');
+  if (scopeRequested && (payload.scope_sha256 || existsSync(join(dir, 'shots.json')))) {
     const currentScope = computeScope(dir).scope_sha256;
-    if (currentScope !== payload.scope_sha256) {
+    const coverage = findScopeCoverage(dir, { env, configPath, pubPath, currentScope });
+    if (!coverage.covered) {
       throw notApproved(
         'SCOPE_MISMATCH',
-        `片子范围指纹已变化（批准 ${payload.scope_sha256}，当前 ${currentScope}）`,
-        { gate: effectiveGate, approval_file: relApproval },
+        `片子范围指纹已变化（本批准 ${payload.scope_sha256 || '无'}，当前 ${currentScope}）：${coverage.why}`,
+        { gate: effectiveGate, approval_file: relApproval, current_scope_sha256: currentScope, checked: coverage.checked },
       );
     }
+    scopeCoveredBy = coverage.by;
   }
 
   return {
@@ -1349,8 +1358,149 @@ export function verifyApprovalFile(
     manifest_sha256: payload.manifest_sha256,
     key_fingerprint: keyFingerprint,
     decision: payload.decision,
+    ...(scopeCoveredBy ? { scope_covered_by: scopeCoveredBy } : {}),
     payload,
   };
+}
+
+// 当前范围指纹是否被有效批准覆盖。
+// 每个关卡（g0..g3、budget、egress、scope）取当前有效的一版：从最新一版往回看，跳过签名有效、决定是「要改」的版本，
+// 第一份 pass 就是。这些有效版本里「带范围」（有 scope_sha256）的，按签名时间取最新的一份：
+// 它必须验签通过（签名、副本、决定 pass、覆盖文件都对得上），并且签的正是当前指纹。
+// 这样关卡 1 签名后外传关卡合法重签改了范围，外传批准是最新的、签的是当前指纹 → 覆盖；
+// 而把 shots.json 或外传白名单退回到更早批准签过的样子（被后来的批准取代了）→ 不覆盖。
+// 「要改」不算覆盖也不挡：后来签了「要改」，这一关仍按上一份 pass 和它的签名时间算，更早关卡的旧范围不会因此顶上来。
+// 片子侧缺了副本里有的版本（删掉新批准想让旧批准顶上）、任一版签名或副本对不上、读不出签名时间，一律按不覆盖处理。
+export function findScopeCoverage(filmDir, { env = process.env, configPath, pubPath, currentScope = null } = {}) {
+  const dir = resolve(filmDir);
+  const scope = currentScope || computeScope(dir).scope_sha256;
+  const checked = [];
+  let replicaFilmDir = null;
+  try {
+    const film = readFilm(dir);
+    replicaFilmDir = join(resolveVideoApprovalsDir({ env, configPath }), assertSafeCodename(film.codename));
+  } catch {
+    replicaFilmDir = null; // 下面逐份验签时会按 REPLICA_MISMATCH 判无效
+  }
+  const blockers = [];
+  const candidates = [];
+  for (const gate of VALID_GATES) {
+    const files = listGateFilesInDir(join(dir, 'approvals'), gate);
+    const replicaFiles = replicaFilmDir ? listGateFilesInDir(replicaFilmDir, gate, { includeLoose: true }) : [];
+    const filmMax = files.length > 0 ? files[files.length - 1].version : 0;
+    const replicaMax = replicaFiles.length > 0 ? replicaFiles[replicaFiles.length - 1].version : 0;
+    if (replicaMax > filmMax) {
+      const entry = { gate, version: replicaMax, valid: false, reason: 'REPLICA_MISMATCH' };
+      checked.push(entry);
+      blockers.push(entry);
+      continue;
+    }
+    if (files.length === 0) continue;
+    // 从这一关最新一版往回看：签名有效、决定是「要改」的版本不算覆盖也不挡，接着看上一版；
+    // 遇到第一份 pass 就是这一关当前有效的批准，它按自己的签名时间参与比较（这一关的时间屏障），不再往回看。
+    // 片子侧缺了副本里有的版本、或任一版验签不过，都按挡住处理。
+    const filmByVersion = new Map(files.map((f) => [f.version, f]));
+    const versions = [
+      ...new Set([...filmByVersion.keys(), ...replicaFiles.filter((f) => f.strict).map((f) => f.version)]),
+    ].sort((a, b) => b - a);
+    for (const version of versions) {
+      const file = filmByVersion.get(version);
+      if (!file) {
+        const entry = { gate, version, valid: false, reason: 'REPLICA_MISMATCH' };
+        checked.push(entry);
+        blockers.push(entry);
+        break;
+      }
+      const relFile = toPosixRel(dir, file.path);
+      const common = {
+        gate,
+        env,
+        configPath,
+        pubPath,
+        checkScope: false,
+        scopeCoverage: false,
+        allowOlderVersion: version !== filmMax,
+      };
+      const reasonOf = (err) => {
+        if (!(err instanceof VsError)) throw err;
+        return err.details?.reason || err.ruleCode;
+      };
+      // 先验签名和副本（不论决定、不看覆盖文件），再按决定分流
+      let base = null;
+      try {
+        base = verifyApprovalFile(dir, file.path, { ...common, allowNonPass: true, checkCoveredFiles: false });
+      } catch (err) {
+        const entry = { gate, version, valid: false, reason: reasonOf(err), approval_file: relFile };
+        checked.push(entry);
+        blockers.push(entry);
+        break;
+      }
+      if (base.payload.decision !== 'pass') {
+        checked.push({ gate, version, valid: false, reason: 'DECISION_NOT_PASS', approval_file: base.approval_file });
+        continue;
+      }
+      let res = null;
+      let reason = null;
+      try {
+        res = verifyApprovalFile(dir, file.path, { ...common, allowNonPass: false, checkCoveredFiles: true });
+      } catch (err) {
+        reason = reasonOf(err);
+      }
+      const approvedScope = base.payload.scope_sha256 || null;
+      const signedAt = Date.parse(base.payload.signed_at || '');
+      const entry = {
+        gate,
+        version,
+        valid: Boolean(res),
+        ...(reason ? { reason } : {}),
+        scope_sha256: approvedScope,
+        signed_at: base.payload.signed_at || null,
+        approval_file: base.approval_file,
+      };
+      checked.push(entry);
+      // 签名和副本都已核过，只剩「签名覆盖的文件后来变了」这一种失败时，签名时间和范围仍可信，留作候选（最新的话不覆盖）
+      if ((!res && reason !== 'FINGERPRINT_MISMATCH') || !Number.isFinite(signedAt)) {
+        blockers.push(entry);
+        break;
+      }
+      if (approvedScope) candidates.push({ ...entry, signedAtMs: signedAt });
+      break;
+    }
+  }
+  const notCovered = (why) => ({ covered: false, scope_sha256: scope, by: null, why, checked });
+  if (blockers.length > 0) {
+    return notCovered(`有批准记录读不出或副本里有片子侧缺的版本（${blockers.map((b) => `${b.gate}-v${b.version}`).join('、')}）`);
+  }
+  if (candidates.length === 0) return notCovered('没有任何带范围的批准');
+  candidates.sort((a, b) => b.signedAtMs - a.signedAtMs);
+  const newest = candidates[0];
+  if (!newest.valid) {
+    return notCovered(`最新的带范围批准 ${newest.gate}-v${newest.version} 验签不通过（${newest.reason}）`);
+  }
+  if (newest.scope_sha256 !== scope) {
+    return notCovered(`最新的带范围批准 ${newest.gate}-v${newest.version} 签的范围是 ${newest.scope_sha256}`);
+  }
+  return {
+    covered: true,
+    scope_sha256: scope,
+    by: { gate: newest.gate, version: newest.version, approval_file: newest.approval_file },
+    checked,
+  };
+}
+
+// 下单和 scope --check 用：当前范围指纹必须被有效批准覆盖（规则见 findScopeCoverage），否则 SCOPE_MISMATCH（exit 2）。
+export function assertScopeCovered(filmDir, { env = process.env, configPath, pubPath } = {}) {
+  const dir = resolve(filmDir);
+  loadVerificationPublicKey({ env, pubPath });
+  const coverage = findScopeCoverage(dir, { env, configPath, pubPath });
+  if (!coverage.covered) {
+    throw notApproved(
+      'SCOPE_MISMATCH',
+      `当前范围指纹 ${coverage.scope_sha256} 没有被有效批准覆盖：${coverage.why}（签后改了 shots.json、预算或外传白名单要先重签）`,
+      { current_scope_sha256: coverage.scope_sha256, checked: coverage.checked },
+    );
+  }
+  return coverage;
 }
 
 export function verifyGate(

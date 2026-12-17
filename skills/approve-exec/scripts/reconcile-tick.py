@@ -602,6 +602,38 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                     for key, row, action, _, meta in items:
                         send_unstick(key, row, action, meta, now)
                     return
+                fallback_items = [item for item in items if item[4].get("fallback_to_lead")]
+                if fallback_items:
+                    other_items = [item for item in items if not item[4].get("fallback_to_lead")]
+                    target_addr = format_target(target)
+                    fallback_msg = compose_forward_report(
+                        target_addr,
+                        compose_group([action for _, _, action, _, _ in fallback_items]),
+                    )
+                    title = format_fixer_title("上报", str(fallback_items[0][2]["ref"]), now)
+                    created_id, err = dispatch_new_fixer(client, fallback_msg, title=title)
+                    if err is None:
+                        finish(
+                            fallback_items,
+                            format_created_fixer(created_id, self_device),
+                            fallback_msg,
+                            "rung",
+                            forward_to=target_addr,
+                        )
+                    else:
+                        outcome = "fixer_unreachable" if err in PERMANENT_CREATE_ERRORS else "retry_next_round"
+                        finish(
+                            fallback_items,
+                            "NEW_FIXER_SESSION",
+                            fallback_msg,
+                            outcome,
+                            forward_to=target_addr,
+                            error=err,
+                        )
+                    if not other_items:
+                        return
+                    items = other_items
+                    message = compose_group([action for _, _, action, _, _ in items])
                 if reconcile_device_set and device not in reconcile_device_set and self_device == unreachable_reporter:
                     finish(
                         items, target, message, "device_unreachable",
@@ -612,6 +644,9 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 detail = "skipped: OTHER_DEVICE"
                 if not self_device:
                     detail += "（缺 APPROVE_EXEC_SELF_DEVICE）"
+                elif items and all(meta.get("role") == "owner" for _, _, _, _, meta in items):
+                    alias = next((meta.get("device_alias") for _, _, _, _, meta in items if meta.get("device_alias")), None)
+                    detail = f"skipped: OTHER_DEVICE（执行会话在 {alias or device}）"
                 finish(items, target, message, "skipped", error="OTHER_DEVICE", skipped="OTHER_DEVICE", detail=detail)
                 return
             previous_error = attempted.get(target)
@@ -643,8 +678,10 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
         root = run["root"]
         active_keys = active_keys_by_root.setdefault(root, set())
         is_direct = run.get("mode") == "direct"
-        sessions = {c["ref"]: c.get("session") for c in run.get("children", [])}
+        children_by_ref = {c["ref"]: c for c in run.get("children", [])}
         lead_device, lead_session = split_address(run.get("lead_session"))
+        if lead_session == "skip-peer-reconcile" or (lead_session and lead_session.startswith("local:") and "@" in lead_session):
+            lead_device, lead_session = None, None
         lead = address(lead_device, lead_session, "NO_LEAD_SESSION")
         ring_lead = "LINUX_GATEWAY" if lead_session and lead_device in LINUX_GATEWAYS else lead
         acceptor_device, acceptor_session = split_address(run.get("acceptor_session"))
@@ -662,6 +699,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
             handled_keys.add(key)
             row = {"at": now, "root": root, **action, "mode": mode}
 
+            owner_alias = None
             if action.get("target") != "owner":
                 role = "lead"
                 target = lead if mode == "record" else ring_lead
@@ -670,8 +708,19 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 fallback_lead = None
             else:
                 role = "owner"
-                owner_device, owner_session = split_address(sessions.get(action["ref"]))
-                target = address(owner_device or lead_device, owner_session, "NO_OWNER_SESSION")
+                child = children_by_ref.get(action["ref"]) or {}
+                owner_device, owner_session = split_address(child.get("session"))
+                owner_device = owner_device or child.get("device")
+                owner_alias = child.get("device_alias")
+                if (
+                    owner_session
+                    and owner_session.startswith("local:")
+                    and (owner_device is None or owner_device == self_device)
+                    and (owner_alias is None or owner_device == self_device)
+                ):
+                    owner_session = None
+                resolved_owner_device = owner_device or owner_alias or lead_device
+                target = address(resolved_owner_device, owner_session, "NO_OWNER_SESSION")
                 direct_owner = is_direct or (owner_session is not None and format_target(target) == format_target(lead))
                 if direct_owner:
                     upper = acceptor_addr
@@ -689,6 +738,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 "acceptor": acceptor_addr,
                 "to_build": to_build,
                 "root": root,
+                **({"device_alias": owner_alias} if owner_alias else {}),
             }
             cached = cache.get(key)
             if cached is not None:

@@ -277,8 +277,8 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
   assert.equal(overlapScope.open, false);
   assert.match(overlapScope.reason, /范围重叠/);
 
-  // 2) 与同仓在推进的总 issue 范围不重叠，但触碰仓库卡 hot_files → 等
-  const overlapHot = checkCodeOverlapValve({
+  // 2) 触碰仓库卡 hot_files 时：同仓在推进总 issue 处于不同技能目录且无改到该热点文件的开着 PR → 开；同技能目录 → 等（#326）
+  const hotDifferentDir = checkCodeOverlapValve({
     candidate: {
       ref: 'PraiseZhu/ai-workspace#201',
       repo: 'PraiseZhu/ai-workspace',
@@ -290,12 +290,32 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
         ref: 'PraiseZhu/ai-workspace#143',
         repo: 'PraiseZhu/ai-workspace',
         scopes: ['skills/build-accept/scripts/board-sync.mjs'],
+        openPrFiles: ['skills/build-accept/scripts/board-sync.mjs'],
+      },
+    ],
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
+  });
+  assert.equal(hotDifferentDir.open, true);
+
+  const overlapHot = checkCodeOverlapValve({
+    candidate: {
+      ref: 'PraiseZhu/ai-workspace#201',
+      repo: 'PraiseZhu/ai-workspace',
+      scopes: ['skills/approve-exec/SKILL.md'],
+      dependencies: [],
+    },
+    activeRoots: [
+      {
+        ref: 'PraiseZhu/ai-workspace#143',
+        repo: 'PraiseZhu/ai-workspace',
+        scopes: ['skills/approve-exec/scripts/batch.mjs'],
       },
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(overlapHot.open, false);
   assert.match(overlapHot.reason, /热点文件/);
+  assert.match(overlapHot.reason, /\(b\)/);
 
   // 3) 仓库当前没有在推进的总 issue，触碰 hot_files 不死锁 → 开
   const hotNoActive = checkCodeOverlapValve({
@@ -695,26 +715,26 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     assert.ok(typeof skipped.reason === 'string' && skipped.reason.length > 0, '被跳过的总 issue 须带依据');
   }
 
-  // SC2a: 还有 1 个开着的子 issue → 照旧关，原因文字与现在一致
+  // SC2a: 还有 1 个开着的子 issue 且范围在热点文件同技能目录 → 不跳过、照旧关，原因含热点文件与命中规则
   const sc2OpenChild = checkCodeOverlapValve({
     candidate: hotCandidate,
     activeRoots: [
       {
         ref: 'PraiseZhu/ai-workspace#174',
         repo: 'PraiseZhu/ai-workspace',
-        scopes: ['skills/build-accept/README.md'],
+        scopes: ['skills/approve-exec/scripts/batch.mjs'],
         workStatus: { childCount: 6, openChildCount: 1, openPrCount: null, mergedPrCount: null, lookupFailed: false },
       },
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(sc2OpenChild.open, false);
-  assert.equal(
-    sc2OpenChild.reason,
-    '与在推进的总 issue（PraiseZhu/ai-workspace#174）同仓且触碰仓库卡热点文件 skills/approve-exec/SKILL.md',
-  );
+  assert.equal(sc2OpenChild.unknown, false);
+  assert.match(sc2OpenChild.reason, /PraiseZhu\/ai-workspace#174/);
+  assert.match(sc2OpenChild.reason, /热点文件/);
+  assert.match(sc2OpenChild.reason, /\(b\)/);
 
-  // SC2b: 子 issue 全关但还有 1 个开着的关联 PR → 照旧关，原因文字与现在一致
+  // SC2b: 子 issue 全关但还有 1 个开着的关联 PR 改到热点文件 → 不跳过、照旧关，原因含热点文件与命中规则
   const sc2OpenPr = checkCodeOverlapValve({
     candidate: hotCandidate,
     activeRoots: [
@@ -722,16 +742,17 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
         ref: 'PraiseZhu/ai-workspace#190',
         repo: 'PraiseZhu/ai-workspace',
         scopes: [],
+        openPrFiles: ['skills/approve-exec/SKILL.md'],
         workStatus: { childCount: 9, openChildCount: 0, openPrCount: 1, mergedPrCount: 8, lookupFailed: false },
       },
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(sc2OpenPr.open, false);
-  assert.equal(
-    sc2OpenPr.reason,
-    '与在推进的总 issue（PraiseZhu/ai-workspace#190）同仓且触碰仓库卡热点文件 skills/approve-exec/SKILL.md',
-  );
+  assert.equal(sc2OpenPr.unknown, false);
+  assert.match(sc2OpenPr.reason, /PraiseZhu\/ai-workspace#190/);
+  assert.match(sc2OpenPr.reason, /热点文件/);
+  assert.match(sc2OpenPr.reason, /\(c\)/);
 
   // SC3a: 独立 issue 已有已合并关联 PR 且无开着关联 PR → 不算占用（放行热点文件）
   const sc3Merged = checkCodeOverlapValve({
@@ -751,14 +772,14 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
   assert.equal(sc3Merged.metrics.skippedAcceptOnly[0].ref, 'PraiseZhu/ai-workspace#209');
   assert.match(sc3Merged.metrics.skippedAcceptOnly[0].reason, /已合并关联 PR/);
 
-  // SC3b: 独立 issue 还没有任何 PR → 照旧算占用
+  // SC3b: 独立 issue 还没有任何 PR 且范围在热点文件同技能目录 → 照旧算占用
   const sc3NoPr = checkCodeOverlapValve({
     candidate: hotCandidate,
     activeRoots: [
       {
         ref: 'PraiseZhu/ai-workspace#209',
         repo: 'PraiseZhu/ai-workspace',
-        scopes: ['skills/build-accept/scripts/dispatch.mjs'],
+        scopes: ['skills/approve-exec/scripts/batch.mjs'],
         workStatus: { childCount: 0, openChildCount: 0, openPrCount: 0, mergedPrCount: 0, lookupFailed: false },
       },
     ],
@@ -767,7 +788,7 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
   assert.equal(sc3NoPr.open, false);
   assert.match(sc3NoPr.reason, /热点文件/);
 
-  // SC3c: 独立 issue 有开着的 PR（即使此前已有已合并 PR）→ 照旧算占用
+  // SC3c: 独立 issue 有开着的 PR 改到热点文件（即使此前已有已合并 PR）→ 照旧算占用
   const sc3OpenPr = checkCodeOverlapValve({
     candidate: hotCandidate,
     activeRoots: [
@@ -775,6 +796,7 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
         ref: 'PraiseZhu/ai-workspace#209',
         repo: 'PraiseZhu/ai-workspace',
         scopes: ['skills/build-accept/scripts/dispatch.mjs'],
+        openPrFiles: ['skills/approve-exec/SKILL.md'],
         workStatus: { childCount: 0, openChildCount: 0, openPrCount: 1, mergedPrCount: 1, lookupFailed: false },
       },
     ],
@@ -820,7 +842,7 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
   assert.equal(sc5Active.open, false);
   assert.match(sc5Active.reason, /范围重叠/);
 
-  // lookupFailed=true 时绝不能跳过
+  // lookupFailed=true 时绝不能跳过，fail-closed 记 unknown 且关
   const failedLookup = checkCodeOverlapValve({
     candidate: hotCandidate,
     activeRoots: [
@@ -834,5 +856,203 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(failedLookup.open, false);
+  assert.equal(failedLookup.unknown, true);
+  assert.match(failedLookup.reason, /^code_overlap_unknown/);
   assert.match(failedLookup.reason, /热点文件/);
+});
+
+test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条时挡，读取 PR 文件失败 fail-closed 记 unknown', () => {
+  const repoCard = {
+    hot_files: [
+      { path: 'skills/approve-exec/SKILL.md', why: '热点文件' },
+      { path: 'sync/model-groups.routes.json', why: '顶层目录热点文件' },
+      { path: 'skills/glob-demo/*.md', why: 'glob 热点文件' },
+      { path: 'README.md', why: '根目录热点文件' },
+    ],
+  };
+  const candidate = {
+    ref: 'PraiseZhu/ai-workspace#314',
+    repo: 'PraiseZhu/ai-workspace',
+    scopes: ['skills/approve-exec/SKILL.md'],
+    dependencies: [],
+  };
+
+  // SC1: 不相干技能目录且开着的 PR 只改不相干文件 → 放行
+  const sc1 = checkCodeOverlapValve({
+    candidate,
+    activeRoots: [
+      {
+        ref: 'PraiseZhu/project-skills#255',
+        repo: 'PraiseZhu/project-skills',
+        scopesByRepo: { 'PraiseZhu/ai-workspace': ['skills/video-studio/**'] },
+        openPrFilesByRepo: { 'PraiseZhu/ai-workspace': ['skills/video-studio/SKILL.md'] },
+      },
+    ],
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
+  });
+  assert.equal(sc1.open, true);
+  assert.equal(sc1.unknown, false);
+
+  // SC2: 开着的子 issue 范围同属 skills/approve-exec → 关，原因含热点文件与 (b)
+  const sc2 = checkCodeOverlapValve({
+    candidate,
+    activeRoots: [
+      {
+        ref: 'PraiseZhu/project-skills#255',
+        repo: 'PraiseZhu/project-skills',
+        scopesByRepo: { 'PraiseZhu/ai-workspace': ['skills/approve-exec/scripts/batch.mjs'] },
+        openPrFilesByRepo: { 'PraiseZhu/ai-workspace': ['skills/video-studio/SKILL.md'] },
+      },
+    ],
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
+  });
+  assert.equal(sc2.open, false);
+  assert.equal(sc2.unknown, false);
+  assert.match(sc2.reason, /热点文件/);
+  assert.match(sc2.reason, /\(b\)/);
+  assert.match(sc2.reason, /skills\/approve-exec/);
+
+  // (b) 前缀相似的不同技能目录不误伤
+  const prefixDiff = checkCodeOverlapValve({
+    candidate,
+    activeRoots: [
+      {
+        ref: 'PraiseZhu/ai-workspace#256',
+        repo: 'PraiseZhu/ai-workspace',
+        scopes: ['skills/approve-exec-extra/a.mjs'],
+      },
+    ],
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
+  });
+  assert.equal(prefixDiff.open, true);
+
+  // (b) 非 skills 热点文件按顶层目录判定：sync/ 同目录挡，scripts/ 不挡
+  const syncCand = {
+    ref: 'PraiseZhu/ai-workspace#315',
+    repo: 'PraiseZhu/ai-workspace',
+    scopes: ['sync/model-groups.routes.json'],
+    dependencies: [],
+  };
+  const syncSameTop = checkCodeOverlapValve({
+    candidate: syncCand,
+    activeRoots: [{ ref: 'PraiseZhu/ai-workspace#257', repo: 'PraiseZhu/ai-workspace', scopes: ['sync/sync-fleet.mjs'] }],
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
+  });
+  assert.equal(syncSameTop.open, false);
+  assert.match(syncSameTop.reason, /\(b\)/);
+  assert.match(syncSameTop.reason, /sync/);
+
+  const syncDiffTop = checkCodeOverlapValve({
+    candidate: syncCand,
+    activeRoots: [{ ref: 'PraiseZhu/ai-workspace#257', repo: 'PraiseZhu/ai-workspace', scopes: ['scripts/sync.mjs'] }],
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
+  });
+  assert.equal(syncDiffTop.open, true);
+
+  // 根目录热点文件（无父目录）不会因 (b) 误挡子目录改动
+  const rootHotDiff = checkCodeOverlapValve({
+    candidate: { ref: 'PraiseZhu/ai-workspace#318', repo: 'PraiseZhu/ai-workspace', scopes: ['README.md'], dependencies: [] },
+    activeRoots: [{ ref: 'PraiseZhu/ai-workspace#258', repo: 'PraiseZhu/ai-workspace', scopes: ['skills/video-studio/a.mjs'] }],
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
+  });
+  assert.equal(rootHotDiff.open, true);
+
+  // (a) glob 热点文件：候选与在推范围各自不重叠，但都与热点文件 glob 重叠 → 命中 (a)
+  const globRuleA = checkCodeOverlapValve({
+    candidate: { ref: 'PraiseZhu/ai-workspace#319', repo: 'PraiseZhu/ai-workspace', scopes: ['skills/glob-demo/A.md'], dependencies: [] },
+    activeRoots: [{ ref: 'PraiseZhu/ai-workspace#259', repo: 'PraiseZhu/ai-workspace', scopes: ['skills/glob-demo/B.md'] }],
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
+  });
+  assert.equal(globRuleA.open, false);
+  assert.match(globRuleA.reason, /热点文件/);
+  assert.match(globRuleA.reason, /\(a\)/);
+
+  // SC3: 范围不相干，但开着的 PR 改动文件含热点文件 → 关，命中 (c)
+  const sc3 = checkCodeOverlapValve({
+    candidate,
+    activeRoots: [
+      {
+        ref: 'PraiseZhu/project-skills#255',
+        repo: 'PraiseZhu/project-skills',
+        scopesByRepo: { 'PraiseZhu/ai-workspace': ['skills/video-studio/**'] },
+        openPrFilesByRepo: { 'PraiseZhu/ai-workspace': ['skills/video-studio/SKILL.md', 'skills/approve-exec/SKILL.md'] },
+      },
+    ],
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
+  });
+  assert.equal(sc3.open, false);
+  assert.equal(sc3.unknown, false);
+  assert.match(sc3.reason, /热点文件/);
+  assert.match(sc3.reason, /\(c\)/);
+
+  // (c) 跨仓总 issue 已无同仓开着子 issue 范围，但仍有同仓开着 PR 改到热点文件 → 关，命中 (c)
+  const sc3CrossRepoPrOnly = checkCodeOverlapValve({
+    candidate,
+    activeRoots: [
+      {
+        ref: 'PraiseZhu/project-skills#255',
+        repo: 'PraiseZhu/project-skills',
+        scopesByRepo: {},
+        openPrFilesByRepo: { 'PraiseZhu/ai-workspace': ['skills/approve-exec/SKILL.md'] },
+      },
+    ],
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
+  });
+  assert.equal(sc3CrossRepoPrOnly.open, false);
+  assert.match(sc3CrossRepoPrOnly.reason, /\(c\)/);
+
+  // SC4: 在推总 issue 关联 PR 改动文件读取失败 → 记 unknown 并关，绝不放行
+  const sc4 = checkCodeOverlapValve({
+    candidate,
+    activeRoots: [
+      {
+        ref: 'PraiseZhu/project-skills#255',
+        repo: 'PraiseZhu/project-skills',
+        scopesByRepo: { 'PraiseZhu/ai-workspace': ['skills/video-studio/**'] },
+        openPrFilesLookupFailed: true,
+        openPrFilesLookupError: 'simulated 502',
+      },
+    ],
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
+  });
+  assert.equal(sc4.open, false);
+  assert.equal(sc4.unknown, true);
+  assert.match(sc4.reason, /^code_overlap_unknown/);
+  assert.match(sc4.reason, /热点文件/);
+
+  // SC4 跨仓回归：子 issue 已关或无范围（scopesByRepo 为空），但 childRepos 含目标仓且 PR 文件读取失败 → 仍须记 unknown 并关
+  const sc4CrossRepoEmptyScope = checkCodeOverlapValve({
+    candidate,
+    activeRoots: [
+      {
+        ref: 'PraiseZhu/project-skills#255',
+        repo: 'PraiseZhu/project-skills',
+        scopesByRepo: {},
+        childRepos: ['PraiseZhu/ai-workspace'],
+        openPrFilesLookupFailed: true,
+        openPrFilesLookupError: 'simulated 503',
+      },
+    ],
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
+  });
+  assert.equal(sc4CrossRepoEmptyScope.open, false);
+  assert.equal(sc4CrossRepoEmptyScope.unknown, true);
+  assert.match(sc4CrossRepoEmptyScope.reason, /^code_overlap_unknown/);
+  assert.match(sc4CrossRepoEmptyScope.reason, /热点文件/);
+
+  // 同上场景若读取成功且未改热点文件 → 正常放行
+  const sc4CrossRepoEmptyScopeOk = checkCodeOverlapValve({
+    candidate,
+    activeRoots: [
+      {
+        ref: 'PraiseZhu/project-skills#255',
+        repo: 'PraiseZhu/project-skills',
+        scopesByRepo: {},
+        childRepos: ['PraiseZhu/ai-workspace'],
+        openPrFilesByRepo: { 'PraiseZhu/ai-workspace': ['skills/video-studio/SKILL.md'] },
+      },
+    ],
+    repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
+  });
+  assert.equal(sc4CrossRepoEmptyScopeOk.open, true);
 });

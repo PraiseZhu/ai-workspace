@@ -620,6 +620,90 @@ function normalizeScopesByRepo(entity) {
   return repo && scopes.length > 0 ? { [repo]: scopes } : {};
 }
 
+function normalizeOpenPrFilesByRepo(entity) {
+  if (entity?.openPrFilesByRepo && typeof entity.openPrFilesByRepo === 'object') {
+    const out = {};
+    for (const [repo, files] of Object.entries(entity.openPrFilesByRepo)) {
+      if (Array.isArray(files) && files.length > 0) out[repo.toLowerCase()] = files;
+    }
+    return out;
+  }
+  const repo = String(entity?.repo ?? '').toLowerCase();
+  const files = Array.isArray(entity?.openPrFiles) ? entity.openPrFiles : [];
+  return repo && files.length > 0 ? { [repo]: files } : {};
+}
+
+/** 热点文件用于 (b) 同目录判定的目录：skills/<第一层> 归到技能目录，其余归到顶层目录，根目录文件无目录（返回 null）。 */
+function hotFileDirectory(rawPath) {
+  const normalized = normalizeScopePattern(rawPath);
+  if (!normalized) return null;
+  const segs = normalized.split('/').filter(Boolean);
+  if (segs.length >= 3 && segs[0] === 'skills') {
+    return `${segs[0]}/${segs[1]}`;
+  }
+  if (segs.length >= 2) {
+    return segs[0];
+  }
+  return null;
+}
+
+/**
+ * 判断同仓在推进总 issue 是否可能改到热点文件 H：
+ * - (a) 开着的子 issue 范围与 H 重叠；
+ * - (b) 开着的子 issue 范围里有与 H 同属一个技能目录（或顶层目录）的路径；
+ * - (c) 开着的关联 PR 改动文件包含 H；若关联 PR 改动文件或状态读取失败则 fail-closed 返回 unknown。
+ */
+function matchActiveHotFile(active, repo, hotPath) {
+  const aScopes = normalizeScopesByRepo(active)[repo] ?? [];
+  for (const as of aScopes) {
+    if (scopesOverlap(as, hotPath)) {
+      return {
+        matched: true,
+        rule: 'a',
+        detail: as,
+        label: `(a) 开着的子 issue 范围与热点文件重叠（${as}）`,
+      };
+    }
+  }
+
+  const hotDir = hotFileDirectory(hotPath);
+  if (hotDir) {
+    const hotDirGlob = `${hotDir}/**`;
+    for (const as of aScopes) {
+      if (scopesOverlap(as, hotDirGlob)) {
+        return {
+          matched: true,
+          rule: 'b',
+          detail: as,
+          label: `(b) 开着的子 issue 范围同属目录 ${hotDir}（${as}）`,
+        };
+      }
+    }
+  }
+
+  if (active?.openPrFilesLookupFailed === true || active?.workStatus?.lookupFailed === true) {
+    return {
+      matched: false,
+      unknown: true,
+      error: active?.openPrFilesLookupError ?? active?.workStatus?.lookupError ?? '关联 PR 改动文件读取失败',
+    };
+  }
+
+  const aPrFiles = normalizeOpenPrFilesByRepo(active)[repo] ?? [];
+  for (const file of aPrFiles) {
+    if (scopesOverlap(file, hotPath)) {
+      return {
+        matched: true,
+        rule: 'c',
+        detail: file,
+        label: `(c) 开着的关联 PR 改动文件包含热点文件（${file}）`,
+      };
+    }
+  }
+
+  return { matched: false, unknown: false };
+}
+
 function normalizeRepoKeyMap(mapLike) {
   const out = new Map();
   if (!mapLike) return out;
@@ -732,13 +816,21 @@ export function checkCodeOverlapValve({
 
   const cards = normalizeRepoKeyMap(repoCardsByRepo);
   const overlaps = [];
+  const unknownHotFileLookups = [];
   const skippedAcceptOnly = [];
   const seenSkipped = new Set();
 
   for (const [repo, candScopes] of Object.entries(candScopesByRepo)) {
     const matchedActives = activeRoots.filter((active) => {
       const aScopes = normalizeScopesByRepo(active);
-      return Boolean(aScopes[repo]?.length) || String(active?.repo ?? '').toLowerCase() === repo;
+      const aPrFiles = normalizeOpenPrFilesByRepo(active);
+      const aChildRepos = Array.isArray(active?.childRepos)
+        ? active.childRepos.map((r) => String(r ?? '').toLowerCase())
+        : [];
+      return Boolean(aScopes[repo]?.length)
+        || Boolean(aPrFiles[repo]?.length)
+        || aChildRepos.includes(repo)
+        || String(active?.repo ?? '').toLowerCase() === repo;
     });
     if (matchedActives.length === 0) continue;
 
@@ -782,14 +874,28 @@ export function checkCodeOverlapValve({
     const hotFiles = cards.get(repo)?.hot_files ?? [];
     for (const cs of candScopes) {
       for (const hot of hotFiles) {
-        if (hot?.path && scopesOverlap(cs, hot.path)) {
-          overlaps.push({
-            kind: 'hot_file',
-            repo,
-            withRoot: repoActives.map((a) => a.ref).filter(Boolean).join('、') || repo,
-            candidatePattern: cs,
-            hotFile: hot.path,
-          });
+        if (!hot?.path || !scopesOverlap(cs, hot.path)) continue;
+        for (const active of repoActives) {
+          const hit = matchActiveHotFile(active, repo, hot.path);
+          if (hit.matched) {
+            overlaps.push({
+              kind: 'hot_file',
+              repo,
+              withRoot: active.ref ?? 'active-root',
+              candidatePattern: cs,
+              hotFile: hot.path,
+              matchRule: hit.rule,
+              matchDetail: hit.detail,
+              matchLabel: hit.label,
+            });
+          } else if (hit.unknown) {
+            unknownHotFileLookups.push({
+              repo,
+              ref: active.ref ?? 'active-root',
+              hotFile: hot.path,
+              error: hit.error,
+            });
+          }
         }
       }
     }
@@ -798,7 +904,7 @@ export function checkCodeOverlapValve({
   if (overlaps.length > 0) {
     const first = overlaps[0];
     const reason = first.kind === 'hot_file'
-      ? `与在推进的总 issue（${first.withRoot}）同仓且触碰仓库卡热点文件 ${first.hotFile}`
+      ? `与在推进的总 issue（${first.withRoot}）触碰仓库卡热点文件 ${first.hotFile}（命中 ${first.matchLabel}）`
       : `与在推进的总 issue（${first.withRoot}）范围重叠（${first.candidatePattern} ↔ ${first.activePattern}）`;
     return {
       id,
@@ -810,6 +916,17 @@ export function checkCodeOverlapValve({
       reason,
       metrics: { overlaps, skippedAcceptOnly },
     };
+  }
+
+  if (unknownHotFileLookups.length > 0) {
+    const first = unknownHotFileLookups[0];
+    return unknownResult(
+      id,
+      name,
+      'candidate',
+      `在推进总 issue（${first.ref}）的关联 PR 改动文件读取失败，无法核对热点文件 ${first.hotFile}（${first.error}）`,
+      { metrics: { overlaps: [], skippedAcceptOnly, unknownHotFileLookups } },
+    );
   }
 
   return {
