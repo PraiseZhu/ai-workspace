@@ -1324,6 +1324,74 @@ class TickTest(unittest.TestCase):
             self.assertEqual(c40.calls[0]["message"].splitlines()[0], "[批准执行] 事故或卡住")
             self.assertEqual(s40["escalated_upper"], 1)
 
+    def test_cross_device_owner_skipped_on_lead_and_rung_on_owner_device(self):
+        """#327 SC2/SC3/SC4：lead 在 A、执行会话在 B，停滞提醒与广播笔记 A 跳过且不回落，B 直接叫醒 1 次；老格式不变。"""
+        dev_a = "4" * 64
+        dev_b = "3" * 64
+        both = f"{dev_a},{dev_b}"
+        stall = {"key": "acme/app#11|wake_owner|in_dev", "ref": "acme/app#11", "action": "wake_owner", "target": "owner", "reason": "开发停滞 360 分钟"}
+        note = {"key": "acme/app#11|note|n1", "ref": "acme/app#11", "action": "wake_owner", "target": "owner", "reason": "决定：改字段"}
+
+        run_a = {
+            "ok": True,
+            "runs": [{
+                "root": ROOT_REF,
+                "lead_session": f"{dev_a}::lead-a",
+                "children": [{"ref": "acme/app#11", "session": "local:m3max@local:1", "device": dev_b, "device_alias": "m3max"}],
+                "due": [stall, note],
+            }],
+        }
+        run_b = {
+            "ok": True,
+            "runs": [{
+                "root": ROOT_REF,
+                "owner_only": True,
+                "lead_session": f"{dev_a}::lead-a",
+                "children": [{"ref": "acme/app#11", "session": f"{dev_b}::s11-b", "device": dev_b, "device_alias": "m3max"}],
+                "due": [stall, note],
+            }],
+        }
+
+        dir_a = self.dir / "sc327-a"
+        dir_b = self.dir / "sc327-b"
+        with patch.dict("os.environ", {"APPROVE_EXEC_SELF_DEVICE": dev_a, "APPROVE_EXEC_RECONCILE_DEVICES": both}, clear=True):
+            client_a = FakeClient()
+            summary_a = tick.run_once(client=client_a, reconcile=lambda: run_a, mode="ring", now=NOW, directory=dir_a)
+        self.assertEqual(client_a.calls, [])
+        self.assertEqual(summary_a["skipped"], 2)
+        self.assertEqual(summary_a["rung"], 0)
+        self.assertEqual(summary_a["note_owner_unreachable"], 0)
+        self.assertEqual(summary_a["lead_unreachable"], [])
+        rows_a = [json.loads(line) for line in (dir_a / "due-log.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([r["outcome"] for r in rows_a], ["skipped", "skipped"])
+        self.assertTrue(all("执行会话在 m3max" in r["detail"] for r in rows_a))
+
+        with patch.dict("os.environ", {"APPROVE_EXEC_SELF_DEVICE": dev_b, "APPROVE_EXEC_RECONCILE_DEVICES": both}, clear=True):
+            client_b = FakeClient()
+            summary_b = tick.run_once(client=client_b, reconcile=lambda: run_b, mode="ring", now=NOW, directory=dir_b)
+        self.assertEqual([c["target_session_id"] for c in client_b.calls], ["s11-b"])
+        self.assertEqual(summary_b["rung"], 2)
+        self.assertEqual(summary_b["skipped"], 0)
+        rows_b = [json.loads(line) for line in (dir_b / "due-log.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([r["outcome"] for r in rows_b], ["rung", "rung"])
+        # 同一 key 两台合计只叫 1 次（合并为对 s11-b 的 1 次 dispatch）
+        self.assertEqual(len(client_a.calls) + len(client_b.calls), 1)
+        # 无 device_alias 时 detail 写明设备号
+        run_no_alias = {
+            "ok": True,
+            "runs": [{
+                "root": ROOT_REF,
+                "lead_session": f"{dev_a}::lead-a",
+                "children": [{"ref": "acme/app#11", "session": f"{dev_b}::s11-b"}],
+                "due": [stall],
+            }],
+        }
+        dir_no_alias = self.dir / "sc327-no-alias"
+        with patch.dict("os.environ", {"APPROVE_EXEC_SELF_DEVICE": dev_a, "APPROVE_EXEC_RECONCILE_DEVICES": both}, clear=True):
+            tick.run_once(client=FakeClient(), reconcile=lambda: run_no_alias, mode="ring", now=NOW, directory=dir_no_alias)
+        row_no_alias = json.loads((dir_no_alias / "due-log.jsonl").read_text(encoding="utf-8").splitlines()[0])
+        self.assertIn(f"执行会话在 {dev_b}", row_no_alias["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

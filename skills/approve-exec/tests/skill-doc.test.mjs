@@ -971,3 +971,15 @@ test('原技能仓 #252 SC4：SKILL.md 第 5 步与 owner-protocol.md direct 模
     assert.ok(direct.includes(must), `owner-protocol.md「direct 模式」应写「${must}」`);
   }
 });
+
+test('#327：SKILL.md「对账任务」写明 lead 与执行会话跨机时的 owner 动作分工', () => {
+  const s = section('## 对账任务');
+  for (const must of [
+    '检查未关闭子 issue 的认领设备别名',
+    '只为本机执行会话计算并投递 `target` 为 `owner` 的动作',
+    '原因写明执行会话所在电脑',
+    '不回落 lead、不记 `note_owner_unreachable`',
+  ]) {
+    assert.ok(s.includes(must), `SKILL.md「对账任务」应写「${must}」`);
+  }
+});

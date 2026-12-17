@@ -167,7 +167,7 @@ lead 判通过时，把当前 head 有证据的子 issue SC 编号交给 `node s
 
 对账脚本的 GitHub 读取和写入都由 `scripts/lib/github.mjs` 注入 PraiseBuild GitHub App 安装令牌。脚本按仓库 owner 选择安装，`PraiseZhu` 与 `xindong` 的搜索分别使用各自安装额度后合并结果。令牌从 M4 PRO 的 `agent-secret` 读取并按 owner 缓存在 `~/.claude/state/approve-exec/`，缓存文件权限为 600，M3 MAX 没有本地凭证时经 `ssh m4-pro` 请求签发。取不到安装、凭证或缓存锁时会直接失败并写明 owner，不使用个人 `gh` 登录。手动指定搜索作者可传 `--owner <GitHub 登录名>`，定时入口通过 `APPROVE_EXEC_OWNER` 传递同一值。
 
-用 Cindy 定时任务的脚本模式运行 `scripts/reconcile-tick.py`，无需调用模型，每 5 分钟一轮（cron `*/5 * * * *`）。每轮对带运行章程、还开着且 lead 在本机（或 lead 设备不在 `APPROVE_EXEC_RECONCILE_DEVICES` 集合中时由集合第一台兜底）的总 issue 跑一次 `scripts/reconcile.mjs`（其余记 `other_device_roots`、不读子 issue 和 PR），只读 GitHub，现算每个子 issue 和总 issue 收尾在等谁、等了多久，到期就叫醒本机的目标会话。期限见 `scripts/lib/reconcile-rules.mjs` 顶部的表：
+用 Cindy 定时任务的脚本模式运行 `scripts/reconcile-tick.py`，无需调用模型，每 5 分钟一轮（cron `*/5 * * * *`）。每轮对带运行章程、还开着且 lead 在本机（或 lead 设备不在 `APPROVE_EXEC_RECONCILE_DEVICES` 集合中时由集合第一台兜底）的总 issue 跑一次 `scripts/reconcile.mjs`；lead 在 `APPROVE_EXEC_RECONCILE_DEVICES` 的另一台电脑上时，仍会检查未关闭子 issue 的认领设备别名，若存在执行会话在本机的子 issue，只为本机执行会话计算并投递 `target` 为 `owner` 的动作（停滞提醒、广播笔记等），其余无本机执行会话的总 issue 记 `other_device_roots`、不读 PR。lead 所在电脑对执行会话在另一台对账电脑上的 `owner` 动作直接跳过（记 `skipped: OTHER_DEVICE`，原因写明执行会话所在电脑），不回落 lead、不记 `note_owner_unreachable`。只读 GitHub，现算每个子 issue 和总 issue 收尾在等谁、等了多久，到期就叫醒本机的目标会话。期限见 `scripts/lib/reconcile-rules.mjs` 顶部的表：
 
 | 等待 | 在等谁 | 期限 | 到期动作 |
 |---|---|---|---|

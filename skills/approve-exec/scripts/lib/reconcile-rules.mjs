@@ -7,7 +7,20 @@ import { join } from 'node:path';
 import { EVENT_MARK_RE, parseEvents } from '../event.mjs';
 import { CHARTER_MARK_RE, baseAllowed, selectCharter, toCharter } from '../charter.mjs';
 import { authorAllowed } from './github.mjs';
-import { containsSensitiveId, deviceAliasForId, isKnownPublicRepo, isLocalSlotRef, isRawAddress, parseLeadSessionRef, resolveChildSession } from './session-ref.mjs';
+import {
+  containsSensitiveId,
+  deviceAliasForId,
+  deviceIdForAlias,
+  extractChildDeviceAlias,
+  isChildSessionRef,
+  isKnownPublicRepo,
+  isLocalSlotRef,
+  isRawAddress,
+  parseChildSessionRef,
+  parseLeadSessionRef,
+  resolveChildSession,
+  splitRawAddress,
+} from './session-ref.mjs';
 
 // 每个等待阶段的期限（分钟）、在等谁和到期负责方（lead / owner）。改期限只改这张表。
 export const DEADLINES = Object.freeze({
@@ -158,19 +171,19 @@ export function toLegacyEvent(comment, ref, options = {}) {
   const head = /head ([0-9a-f]{40})/.exec(first)?.[1] ?? null;
   const pr = Number(/PR #(\d+)/.exec(first)?.[1]) || null;
   const base = { ref, pr, head, at: comment.created_at ?? null, legacy: true, comment_id: comment.id ?? null };
-  const d = /^批准执行派发：\S+ (\S+#\d+) → (?:会话 ([\w-]+)|本地会话 #([1-9]\d*))/.exec(first);
+  const d = /^批准执行派发：\S+ (\S+#\d+) → (?:会话 ((?:local:[a-z0-9._-]+@)?[\w-]+)|(?:local:([a-z0-9._-]+)@)?本地会话 #([1-9]\d*))/i.exec(first);
   if (d && d[1] === ref) {
-    const rawSession = d[2] ?? `local:${d[3]}`;
+    const rawSession = d[2] ?? (d[3] ? `local:${d[3].toLowerCase()}@local:${d[4]}` : `local:${d[4]}`);
     const ev = { ...base, type: 'dispatch', session: resolveChildSession(ref, rawSession, options) };
-    if (isLocalSlotRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
+    if (isChildSessionRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
     return ev;
   }
   if (/^批准执行撤回：/.test(first)) return { ...base, type: 'withdraw' };
-  const a = /^批准执行归档：\S+ (\S+#\d+) (?:会话 ([\w-]+)|本地会话 #([1-9]\d*))/.exec(first);
+  const a = /^批准执行归档：\S+ (\S+#\d+) (?:会话 ((?:local:[a-z0-9._-]+@)?[\w-]+)|(?:local:([a-z0-9._-]+)@)?本地会话 #([1-9]\d*))/i.exec(first);
   if (a && a[1] === ref) {
-    const rawSession = a[2] ?? `local:${a[3]}`;
+    const rawSession = a[2] ?? (a[3] ? `local:${a[3].toLowerCase()}@local:${a[4]}` : `local:${a[4]}`);
     const ev = { ...base, type: 'archived', session: resolveChildSession(ref, rawSession, options) };
-    if (isLocalSlotRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
+    if (isChildSessionRef(rawSession)) Object.defineProperty(ev, 'raw_session', { value: rawSession, enumerable: false });
     return ev;
   }
   if (/^批准执行归档：/.test(first)) return { ...base, type: 'archived' };
@@ -330,7 +343,7 @@ export function toPrAt(pr, at, { atCapture = false } = {}) {
 }
 
 /** 回放数据（replay-capture.mjs 的输出）→ 某个时间点的事实。只用 at 之前的评论、事件、提交。 */
-export function toFacts(data, at, { charter } = {}) {
+export function toFacts(data, at, { charter, childOptions } = {}) {
   const login = data.login ? new Set([String(data.login).toLowerCase(), 'praisebuild[bot]']) : null;
   // 回放数据里评论的 user 是登录名字符串，这里还原成 GitHub 评论的形状，后面的解析函数两边通用。
   const upTo = (comments) => (comments ?? []).filter((c) => ms(c.created_at) <= ms(at)).map((c) => (typeof c.user === 'string' || c.user === null ? { ...c, user: { login: c.user } } : c));
@@ -343,7 +356,7 @@ export function toFacts(data, at, { charter } = {}) {
   const leadRaw = resolvedCharter?.lead_session;
   const remoteDeviceAlias = parseLeadSessionRef(leadRaw)?.deviceAlias
     ?? (isRawAddress(leadRaw) ? deviceAliasForId(leadRaw.split('::')[0]) : null);
-  const childOpts = remoteDeviceAlias ? { resolveRemote: true, remoteDeviceAlias } : {};
+  const childOpts = { ...(remoteDeviceAlias ? { resolveRemote: true, remoteDeviceAlias } : {}), ...childOptions };
   const children = (data.children ?? []).map((child) => {
     const closed = Boolean(child.closed_at) && ms(child.closed_at) <= ms(at);
     const prs = (data.prs ?? []).filter((p) => p.task_ref === child.ref)
@@ -416,7 +429,13 @@ export function selectStage(child, root = null, charter = null) {
   const directSession = charter?.mode === 'direct' && charter.lead_session
     ? String(charter.lead_session).split('::').at(-1)
     : null;
-  const base = { verdict, pass, session: of('dispatch').at(-1)?.session ?? directSession };
+  const latestDispatch = of('dispatch').at(-1) ?? null;
+  const session = latestDispatch?.session ?? directSession;
+  const rawDispatchSession = latestDispatch?.raw_session ?? latestDispatch?.session ?? null;
+  const parsedDevice = isRawAddress(session) ? splitRawAddress(session).deviceId : null;
+  const deviceAlias = extractChildDeviceAlias(rawDispatchSession) ?? (parsedDevice ? deviceAliasForId(parsedDevice) : null);
+  const device = parsedDevice ?? (deviceAlias ? deviceIdForAlias(deviceAlias) : null);
+  const base = { verdict, pass, session, ...(device ? { device } : {}), ...(deviceAlias ? { device_alias: deviceAlias } : {}) };
   if (child.closed) return { ...base, stage: 'closed', since: child.closed_at };
   if (pr?.merged) return { ...base, stage: 'merged', since: pr.merged_at };
   if (pr && !pr.draft) {
@@ -548,6 +567,8 @@ export function reconcile(facts) {
     children.push({
       ref: child.ref, stage: s.stage, waiting_on: (s.stage === 'not_started' && child.ui_confirm) ? null : (rule?.waiting_on ?? null), since: stageSince,
       waited_min: waited, pr: pr?.number ?? null, session: s.session,
+      ...(s.device ? { device: s.device } : {}),
+      ...(s.device_alias ? { device_alias: s.device_alias } : {}),
       ...(child.ui_confirm ? { ui_confirm: child.ui_confirm } : {}),
       ...(pr?.merge_blockers?.length ? { merge_blockers: pr.merge_blockers } : {}),
       ...(pr?.merge_ready_label_reason ? { merge_ready_label_reason: pr.merge_ready_label_reason } : {}),
@@ -776,7 +797,7 @@ export function toReport(facts) {
   const leadSessionId = facts.charter?.lead_session ? String(facts.charter.lead_session).split('::').at(-1) : null;
   const sessions = [...new Set([
     ...(leadSessionId ? [leadSessionId] : []),
-    ...(facts.children ?? []).flatMap((c) => (c.events ?? []).filter((e) => e.type === 'dispatch' && e.session).map((e) => e.session)),
+    ...(facts.children ?? []).flatMap((c) => (c.events ?? []).filter((e) => e.type === 'dispatch' && e.session).map((e) => String(e.session).split('::').at(-1))),
   ])];
   const prs = [...new Set(
     rows.filter((r) => r.pr).map((r) => `https://github.com/${r.ref.split('#')[0]}/pull/${r.pr}`),
@@ -786,7 +807,11 @@ export function toReport(facts) {
   const redactSessions = facts.repo_public === true
     || isKnownPublicRepo(rootRepo)
     || Boolean(facts.charter?.__redacted)
-    || (facts.children ?? []).some((c) => (c.events ?? []).some((e) => e.type === 'dispatch' && isLocalSlotRef(e.raw_session ?? e.session)))
+    || (facts.children ?? []).some((c) => (c.events ?? []).some((e) => {
+      if (e.type !== 'dispatch') return false;
+      const raw = e.raw_session ?? e.session;
+      return isLocalSlotRef(raw) || (parseChildSessionRef(raw)?.slot ?? null) !== null;
+    }))
     || (facts.repo_public !== false && !isPrivateOrg && sessions.some((s) => containsSensitiveId(s)));
   const sessionLine = redactSessions
     ? `- 本 run 会话：${sessions.length ? `${sessions.length} 个（公开仓不列编号）` : '无记录'}`

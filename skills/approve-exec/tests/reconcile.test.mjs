@@ -2858,3 +2858,128 @@ test('#319 SC4：合并伙伴路线与无路由仓在 merge_ready 保持 10 分�
     assert.match(after10[0].reason, /等用户说「合并」/, repo);
   }
 });
+
+test('#327 SC2/SC3/SC4：lead 在 A、执行会话在 B 时，B 只算本机 owner 动作（含广播笔记），A 标注子 issue 设备；老格式与无本机子 issue 不被 B 接管', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reconcile-327-'));
+  const localValuesPath = join(dir, 'local-values.json');
+  const devA = '4'.repeat(64);
+  const devB = '3'.repeat(64);
+  writeFileSync(localValuesPath, JSON.stringify({ device_ids: { 'm4-pro': devA, m3max: devB } }));
+
+  const prevLocalValues = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  const prevDb = process.env.APPROVE_EXEC_CINDY_DB;
+  const prevStore = process.env.APPROVE_EXEC_SESSION_REF_STORE;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = localValuesPath;
+  process.env.APPROVE_EXEC_CINDY_DB = '';
+  process.env.APPROVE_EXEC_SESSION_REF_STORE = join(dir, 'session-refs.json');
+  try {
+    const charterA = toCharter({ ...CHARTER, lead_session: `${devA}::lead-a`, acceptor_session: `${devA}::build-1` });
+    const broadcastNote = {
+      id: 101,
+      user: { login: 'lead-account' },
+      created_at: T('01:00'),
+      body: `运行笔记\n\n<!-- approve-exec:note v1 ${JSON.stringify({ id: 'n1', from: ref(12), kind: 'decision', text: '接口字段改为 camelCase', broadcast: true, at: T('01:00') })} -->`,
+    };
+    const sub11 = { number: 11, title: 'child-on-B', state: 'open', repository_url: `https://api.github.com/repos/${R}`, created_at: T('00:00'), closed_at: null, body: '' };
+    const sub12 = { number: 12, title: 'child-on-A', state: 'open', repository_url: `https://api.github.com/repos/${R}`, created_at: T('00:00'), closed_at: null, body: '' };
+    const sub13 = { number: 13, title: 'child-legacy', state: 'open', repository_url: `https://api.github.com/repos/${R}`, created_at: T('00:00'), closed_at: null, body: '' };
+    const sub14 = { number: 14, title: 'child-closed', state: 'closed', repository_url: `https://api.github.com/repos/${R}`, created_at: T('00:00'), closed_at: T('00:30'), body: '' };
+    const makeDispatchComment = (id, itemRef, session, at) => ({
+      id,
+      user: { login: 'lead-account' },
+      created_at: at,
+      body: `批准执行派发：2026-11-14 ${itemRef} → 会话 ${session}（t丨1114）\n\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'dispatch', ref: itemRef, pr: null, head: null, session, at, id: `${id}`.padStart(16, '0') })} -->`,
+    });
+
+    const fixture = searchFixture();
+    fixture[searchKey] = { items: [listedIssue(R, 10), listedIssue(R, 20)] };
+    // #10：lead 在 A，#11 在 B（停滞 + 收到广播笔记），#12 在 A（awaiting_verdict 触发 wake_lead），#13 老格式无设备，#14 已关闭
+    fixture[commentsKey(R, 10)] = [
+      { id: 100, user: { login: 'lead-account' }, created_at: T('00:00'), body: `批准执行章程：2026-11-14\n\n<!-- approve-exec:charter v1 ${JSON.stringify(charterA)} -->` },
+      broadcastNote,
+    ];
+    fixture[`api repos/${R}/issues/10/sub_issues?per_page=100`] = [sub11, sub12, sub13, sub14];
+    fixture[commentsKey(R, 11)] = [makeDispatchComment(110, ref(11), 'local:m3max@s11', T('00:00'))];
+    fixture[commentsKey(R, 12)] = [
+      makeDispatchComment(120, ref(12), 'local:m4-pro@s12', T('00:00')),
+      { id: 121, user: { login: 'lead-account' }, created_at: T('06:00'), body: `批准执行待验收 ${ref(12)} PR #5 head ${H1}\n\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'ready_for_verdict', ref: ref(12), pr: 5, head: H1, session: null, at: T('06:00'), id: '121'.padStart(16, '0') })} -->` },
+    ];
+    fixture[commentsKey(R, 13)] = [makeDispatchComment(130, ref(13), 's13-legacy', T('00:00'))];
+    fixture[commentsKey(R, 14)] = [makeDispatchComment(140, ref(14), 'local:m3max@s14', T('00:00'))];
+    fixture[timelineKey(R, 11)] = [];
+    fixture[timelineKey(R, 12)] = [];
+    fixture[timelineKey(R, 13)] = [];
+    fixture[timelineKey(R, 14)] = [];
+    // #20：lead 在 A，只有老格式子 issue（无本机子 issue）
+    fixture[commentsKey(R, 20)] = [
+      { id: 200, user: { login: 'lead-account' }, created_at: T('00:00'), body: `批准执行章程：2026-11-14\n\n<!-- approve-exec:charter v1 ${JSON.stringify(charterA)} -->` },
+    ];
+    const sub21 = { number: 21, title: 'legacy-only', state: 'open', repository_url: `https://api.github.com/repos/${R}`, created_at: T('00:00'), closed_at: null, body: '' };
+    fixture[`api repos/${R}/issues/20/sub_issues?per_page=100`] = [sub21];
+    fixture[commentsKey(R, 21)] = [makeDispatchComment(210, ref(21), 's21-legacy', T('00:00'))];
+    fixture[timelineKey(R, 21)] = [];
+
+    const makeGh = (calls) => Object.assign((args) => {
+      const key = args.join(' ');
+      calls.push(key);
+      assert.ok(Object.hasOwn(fixture, key), `unexpected gh call: ${key}`);
+      return fixture[key];
+    }, { __login: 'lead-account', owner: 'lead-account' });
+
+    const callsA = [];
+    const resA = reconcileSearch({
+      gh: makeGh(callsA),
+      login: 'lead-account',
+      installationOwner: null,
+      now: T('07:00'),
+      selfDevice: devA,
+      reconcileDevices: parseReconcileDevices(`${devA},${devB}`),
+    });
+    const run10A = resA.runs.find((r) => r.root === ref(10));
+    assert.ok(run10A);
+    const child11A = run10A.children.find((c) => c.ref === ref(11));
+    assert.equal(child11A.session, `${devB}::s11`);
+    assert.equal(child11A.device, devB);
+    assert.equal(child11A.device_alias, 'm3max');
+    const child13A = run10A.children.find((c) => c.ref === ref(13));
+    assert.equal(child13A.session, 's13-legacy');
+    assert.equal(child13A.device, undefined);
+    assert.equal(child13A.device_alias, undefined);
+
+    const callsB = [];
+    const resB = reconcileSearch({
+      gh: makeGh(callsB),
+      login: 'lead-account',
+      installationOwner: null,
+      now: T('07:00'),
+      selfDevice: devB,
+      reconcileDevices: parseReconcileDevices(`${devA},${devB}`),
+    });
+    // B 只接管 #10（owner_only），#20（只有老格式子 issue）进 other_device_roots
+    assert.deepEqual(resB.runs.map((r) => r.root), [ref(10)]);
+    assert.deepEqual(resB.other_device_roots, [ref(20)]);
+    const run10B = resB.runs[0];
+    assert.equal(run10B.owner_only, true);
+    assert.deepEqual(run10B.children.map((c) => c.ref), [ref(11)]);
+    assert.equal(run10B.children[0].session, `${devB}::s11`);
+    assert.equal(run10B.children[0].device, devB);
+    assert.equal(run10B.children[0].device_alias, 'm3max');
+    // B 只产出 #11 的 target === 'owner' 动作（停滞提醒 + 广播笔记），不含 wake_lead 也不含 #12/#13
+    assert.ok(run10B.due.length >= 2);
+    assert.ok(run10B.due.every((d) => d.target === 'owner' && d.ref === ref(11)));
+    assert.ok(run10B.due.some((d) => d.key === `${ref(11)}|note|101`));
+    // B 不读非本机子 issue #12/#13/#21 的 timeline 或已关闭 #14 的评论
+    assert.equal(callsB.some((c) => c.includes('/issues/12/timeline') || c.includes('/issues/13/timeline') || c.includes('/issues/21/timeline')), false);
+    assert.equal(callsB.some((c) => c.includes('/issues/14/comments')), false);
+    // #10 的子 issue 评论在探查阶段已缓存，不重复读
+    assert.equal(callsB.filter((c) => c === commentsKey(R, 11)).length, 1);
+  } finally {
+    if (prevLocalValues === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLocalValues;
+    if (prevDb === undefined) delete process.env.APPROVE_EXEC_CINDY_DB;
+    else process.env.APPROVE_EXEC_CINDY_DB = prevDb;
+    if (prevStore === undefined) delete process.env.APPROVE_EXEC_SESSION_REF_STORE;
+    else process.env.APPROVE_EXEC_SESSION_REF_STORE = prevStore;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -612,6 +612,9 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 detail = "skipped: OTHER_DEVICE"
                 if not self_device:
                     detail += "（缺 APPROVE_EXEC_SELF_DEVICE）"
+                elif items and all(meta.get("role") == "owner" for _, _, _, _, meta in items):
+                    alias = next((meta.get("device_alias") for _, _, _, _, meta in items if meta.get("device_alias")), None)
+                    detail = f"skipped: OTHER_DEVICE（执行会话在 {alias or device}）"
                 finish(items, target, message, "skipped", error="OTHER_DEVICE", skipped="OTHER_DEVICE", detail=detail)
                 return
             previous_error = attempted.get(target)
@@ -643,7 +646,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
         root = run["root"]
         active_keys = active_keys_by_root.setdefault(root, set())
         is_direct = run.get("mode") == "direct"
-        sessions = {c["ref"]: c.get("session") for c in run.get("children", [])}
+        children_by_ref = {c["ref"]: c for c in run.get("children", [])}
         lead_device, lead_session = split_address(run.get("lead_session"))
         lead = address(lead_device, lead_session, "NO_LEAD_SESSION")
         ring_lead = "LINUX_GATEWAY" if lead_session and lead_device in LINUX_GATEWAYS else lead
@@ -662,6 +665,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
             handled_keys.add(key)
             row = {"at": now, "root": root, **action, "mode": mode}
 
+            owner_alias = None
             if action.get("target") != "owner":
                 role = "lead"
                 target = lead if mode == "record" else ring_lead
@@ -670,8 +674,12 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 fallback_lead = None
             else:
                 role = "owner"
-                owner_device, owner_session = split_address(sessions.get(action["ref"]))
-                target = address(owner_device or lead_device, owner_session, "NO_OWNER_SESSION")
+                child = children_by_ref.get(action["ref"]) or {}
+                owner_device, owner_session = split_address(child.get("session"))
+                owner_device = owner_device or child.get("device")
+                owner_alias = child.get("device_alias")
+                resolved_owner_device = owner_device or owner_alias or lead_device
+                target = address(resolved_owner_device, owner_session, "NO_OWNER_SESSION")
                 direct_owner = is_direct or (owner_session is not None and format_target(target) == format_target(lead))
                 if direct_owner:
                     upper = acceptor_addr
@@ -689,6 +697,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 "acceptor": acceptor_addr,
                 "to_build": to_build,
                 "root": root,
+                **({"device_alias": owner_alias} if owner_alias else {}),
             }
             cached = cache.get(key)
             if cached is not None:
