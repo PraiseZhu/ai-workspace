@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256File } from '../scripts/lib/film.mjs';
+import { appendOrderRecord } from '../scripts/lib/orders.mjs';
 import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
 import { skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
@@ -371,6 +372,41 @@ test('SC4 order collect writes route_drift: true only when actual channel differ
     assert.equal(matchLine.route_declared, 'mivo.video.seedance-2.5');
     assert.equal(matchLine.route_actual, 'mivo.video.seedance-2.5');
     assert.equal(Object.prototype.hasOwnProperty.call(matchLine, 'route_drift'), false);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC4 order collect route_drift（图片单，不依赖 ffmpeg，CI 必跑）：回执通道与声明不同写 route_drift: true，相同不写', () => {
+  const tmp = createTempEnv('vs-order-sc4-img-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+    writeFileSync(join(filmDir, 'orders.jsonl'), '', 'utf8');
+    // 下单行直接写账本（order add 的预算与门禁另有测试）；收取走真实 CLI，图片单不解码，不需要 ffmpeg
+    for (const id of ['img-drift-1', 'img-match-1']) {
+      appendOrderRecord(filmDir, {
+        type: 'order', order_id: id, service: 'mivo', capability: 'mivo.image.gen', route_declared: 'mivo.image.gen',
+        shot: 'S06', version: id === 'img-drift-1' ? 1 : 2, step: 'gen', maker_model: 'gpt-test', created_at: '2026-12-18T00:00:00.000Z',
+      });
+    }
+    const kf1 = writeSyntheticPng(join(filmDir, 'shots', 'S06', 'v1', 'kf_drift.png'), 1920, 1080, 'drift');
+    const kf2 = writeSyntheticPng(join(filmDir, 'shots', 'S06', 'v2', 'kf_match.png'), 1920, 1080, 'match');
+    const drift = runVs(['order', 'collect', '--film', filmDir, '--order', 'img-drift-1', '--files', kf1, '--route', 'cindy.image.gen', '--json'], tmp.env);
+    assert.equal(drift.status, 0, drift.stdout || drift.stderr);
+    const match = runVs(['order', 'collect', '--film', filmDir, '--order', 'img-match-1', '--files', kf2, '--route', 'mivo.image.gen', '--json'], tmp.env);
+    assert.equal(match.status, 0, match.stdout || match.stderr);
+
+    const lines = readFileSync(join(filmDir, 'orders.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const driftLine = lines.find((l) => l.type === 'collect' && l.order_id === 'img-drift-1');
+    const matchLine = lines.find((l) => l.type === 'collect' && l.order_id === 'img-match-1');
+    assert.equal(driftLine.route_declared, 'mivo.image.gen');
+    assert.equal(driftLine.route_actual, 'cindy.image.gen');
+    assert.equal(driftLine.route_drift, true);
+    assert.equal(matchLine.route_declared, 'mivo.image.gen');
+    assert.equal(matchLine.route_actual, 'mivo.image.gen');
+    assert.equal(Object.prototype.hasOwnProperty.call(matchLine, 'route_drift'), false);
+    assert.notEqual(matchLine.route_drift, true);
   } finally {
     tmp.cleanup();
   }
