@@ -4,15 +4,23 @@
 // - 看图题 exam pack / exam grade（照正式验片格式出包，答案只进 data/qc-keys/exam/）
 // - 可信表 $LIB/data/trust.json，exam status 读它
 // - 漏检回灌 escape add
+import { createHash } from 'node:crypto';
 import {
   appendFileSync,
-  copyFileSync,
+  closeSync,
+  constants as fsConstants,
   existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
+  rmSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import { findShot, readFilm, readJsonFile, readShots, sha256Buffer, sha256File } from './film.mjs';
 import { runFfmpegCommand } from './frames.mjs';
@@ -23,6 +31,7 @@ import {
   defectIdOf,
   fitLong,
   frameWithCode,
+  isInsidePath,
   isReadbackKnown,
   loadImage,
   newCodes,
@@ -90,13 +99,39 @@ export function writeManifest(libDir, manifest) {
   writeJson(libPaths(libDir).manifest, manifest);
 }
 
+// 考题文件的真实路径（解析软链后）必须在资料库内。
 export function manifestItemPath(libDir, item) {
   const abs = resolve(libDir, String(item.file || ''));
-  const rel = relative(resolve(libDir), abs);
-  if (!item.file || rel.startsWith('..') || rel.startsWith(sep)) {
+  if (!item.file || !isInsidePath(abs, libDir)) {
     throw new VsError(EXIT_CODES.ERROR, 'BAD_MANIFEST', `考题文件必须在资料库内：${item.file}`);
   }
   return abs;
+}
+
+// ---------------------------------------------------------------------------
+// 考卷名：清单键、可信表键、目录名共用同一个安全名
+// ---------------------------------------------------------------------------
+
+const SAFE_NAME = /^[A-Za-z0-9._-]+$/;
+
+// 角色一致性考卷按系列分卷。系列名含中文、空格、斜杠时换成「可读部分-短哈希」，保证是一层安全目录名。
+export function likenessSuiteName(series) {
+  const raw = String(series ?? '').trim() || 'series';
+  if (SAFE_NAME.test(raw) && raw !== '.' && raw !== '..') return `likeness-${raw}`;
+  const ascii = raw.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 's';
+  const hash = createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 8);
+  return `likeness-${ascii}-${hash}`;
+}
+
+export function likenessSuiteForFilm(film) {
+  return likenessSuiteName(film?.series || film?.codename || 'series');
+}
+
+// 命令行 --suite 统一走这里：likeness-<系列名> 换成安全名，其他考卷名按一层目录名校验。
+export function normalizeSuiteName(suite) {
+  const raw = String(suite ?? '').trim();
+  if (raw.startsWith('likeness-')) return likenessSuiteName(raw.slice('likeness-'.length));
+  return safeSegment(raw, '考卷名');
 }
 
 function getSuite(manifest, name) {
@@ -429,7 +464,8 @@ function examQuestionsDoc({ packId, suiteName, cfg, items }) {
   };
 }
 
-export function buildExamPack({ suite, out, env = process.env, configPath } = {}) {
+export function buildExamPack({ suite: suiteArg, out, env = process.env, configPath } = {}) {
+  const suite = normalizeSuiteName(suiteArg);
   const libDir = resolveVideoLibraryDir({ env, configPath });
   const manifest = readManifest(libDir);
   const s = getSuite(manifest, suite);
@@ -534,7 +570,8 @@ function recomputeVisionSuiteStatus(entry, cfg, manifestIds) {
   return { status, reason, recall, false_positive: fp };
 }
 
-export function gradeExam({ suite, visionPath, verifierModel, route, packId, env = process.env, configPath } = {}) {
+export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, packId, env = process.env, configPath } = {}) {
+  const suite = normalizeSuiteName(suiteArg);
   const libDir = resolveVideoLibraryDir({ env, configPath });
   if (!['video-qc', 'video-qc-b'].includes(route)) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_VIDEO_ROUTE', `考试路由只能是 video-qc|video-qc-b：${route}`);
@@ -564,7 +601,9 @@ export function gradeExam({ suite, visionPath, verifierModel, route, packId, env
   let tn = 0;
   const rows = [];
   for (const k of key.items) {
-    const said = Boolean(byId.get(k.id)?.defects?.some((d) => d && defectIdOf(d.type) === cfg.defect));
+    // defects 不是数组时 validateVisionReport 已判 BAD_SCHEMA，这里只按「没报」算，不能崩
+    const ds = byId.get(k.id)?.defects;
+    const said = Array.isArray(ds) && ds.some((d) => d && typeof d === 'object' && defectIdOf(d.type) === cfg.defect);
     if (k.has_defect === true) {
       if (said) tp += 1;
       else fn += 1;
@@ -606,7 +645,8 @@ export function gradeExam({ suite, visionPath, verifierModel, route, packId, env
   return { suite, route, ...routeEntry, rows, suite_status: entry.status, suite_reason: entry.retest_reason };
 }
 
-export function examStatus({ suite, env = process.env, configPath } = {}) {
+export function examStatus({ suite: suiteArg, env = process.env, configPath } = {}) {
+  const suite = normalizeSuiteName(suiteArg);
   const libDir = resolveVideoLibraryDir({ env, configPath });
   const trust = readTrust(libDir);
   const entry = trust.suites?.[suite];
@@ -643,12 +683,12 @@ export function suiteForDefect(defect, film) {
   if (lower === 'hands') return { suite: 'hands', defect: 'hands_count' };
   if (lower === 'grain') return { suite: 'grain', defect: 'grain' };
   if (lower === 'motion') return { suite: 'motion', defect: 'motion_distortion' };
-  if (lower === 'likeness') return { suite: `likeness-${film.series || film.codename || 'series'}`, defect: 'character_drift' };
+  if (lower === 'likeness') return { suite: likenessSuiteForFilm(film), defect: 'character_drift' };
   const id = defectIdOf(raw);
   if (id === 'hands_count') return { suite: 'hands', defect: id };
   if (id === 'grain') return { suite: 'grain', defect: id };
   if (['flash', 'jump', 'motion_distortion', 'av_sync'].includes(id)) return { suite: 'motion', defect: id };
-  if (id === 'character_drift') return { suite: `likeness-${film.series || film.codename || 'series'}`, defect: id };
+  if (id === 'character_drift') return { suite: likenessSuiteForFilm(film), defect: id };
   return { suite: safeSegment(id, '缺陷类型'), defect: id };
 }
 
@@ -662,6 +702,68 @@ function extractFrame(videoAbs, frame, outPng) {
   }
 }
 
+// 动作类缺陷按帧号判卷，不带帧号的答案永远对不上
+const FRAME_REQUIRED_DEFECTS = new Set(['flash', 'jump', 'motion_distortion']);
+
+function safeExt(src, fallback) {
+  const ext = extname(src).toLowerCase();
+  return /^\.[a-z0-9]{1,8}$/.test(ext) ? ext : fallback;
+}
+
+// 新文件只用 O_EXCL|O_NOFOLLOW 创建：目标已存在（含悬空软链）一律失败，不跟着软链写到别处。
+function writeExclusive(destAbs, buf) {
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
+  const fd = openSync(destAbs, flags, 0o644);
+  try {
+    writeSync(fd, buf);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function lstatOrNull(p) {
+  try {
+    return lstatSync(p);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+// 回灌的题目文件只能落在 $LIB/assets/exam/<考卷>/ 里（按真实路径）。
+function assertExamTarget(destAbs, suiteDir, libDir) {
+  if (!isInsidePath(suiteDir, libDir) || !isInsidePath(destAbs, suiteDir)) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'ESCAPE_TARGET_OUTSIDE', `回灌文件必须写在资料库 assets/exam/<考卷>/ 里：${destAbs}`);
+  }
+}
+
+function readEscapeContent(src, suite, frameNo) {
+  if (suite !== 'motion' && frameNo !== null) {
+    const tmp = mkdtempSync(join(tmpdir(), 'vs-escape-'));
+    try {
+      const png = join(tmp, 'frame.png');
+      extractFrame(src, frameNo, png);
+      return { buf: readFileSync(png), ext: '.png' };
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+  return { buf: readFileSync(src), ext: safeExt(src, suite === 'motion' ? '.mp4' : '.png') };
+}
+
+// 同一题再被登记漏检：以用户这次的原话为准改答案，旧答案进 history。
+function mergeEscapeAnswer(item, suite, defectId, frameNo) {
+  const old = item.answer && typeof item.answer === 'object' ? item.answer : {};
+  if (suite === 'motion') {
+    const defects = Array.isArray(old.defects) ? old.defects : [];
+    const hit = defects.some((d) => d?.type === defectId && (frameNo === null ? d.frame === undefined : Number(d.frame) === frameNo));
+    if (hit) return null;
+    return { ...old, defects: [...defects, { type: defectId, ...(frameNo !== null ? { frame: frameNo } : {}) }], events: Array.isArray(old.events) ? old.events : [] };
+  }
+  if (old.has_defect === true && old.defect === defectId) return null;
+  return { ...old, has_defect: true, defect: defectId };
+}
+
 export function escapeAdd({ filmDir, shotId, file, frame, defect, words, env = process.env, configPath } = {}) {
   if (!filmDir || !shotId || !file) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_ARGS', 'escape add 需要 --film、--shot、--file');
@@ -671,7 +773,8 @@ export function escapeAdd({ filmDir, shotId, file, frame, defect, words, env = p
   }
   const dir = resolve(filmDir);
   const film = readFilm(dir);
-  findShot(readShots(dir), shotId);
+  const shot = safeSegment(shotId, '镜头号');
+  findShot(readShots(dir), shot);
   const src = resolve(file);
   if (!existsSync(src)) throw new VsError(EXIT_CODES.ERROR, 'FILE_NOT_FOUND', `找不到文件：${src}`);
   const frameNo = frame === undefined || frame === null || frame === '' ? null : Number(frame);
@@ -679,6 +782,9 @@ export function escapeAdd({ filmDir, shotId, file, frame, defect, words, env = p
     throw new VsError(EXIT_CODES.ERROR, 'INVALID_FRAME', `--frame 必须是非负整数：${frame}`);
   }
   const { suite, defect: defectId } = suiteForDefect(defect, film);
+  if (suite === 'motion' && FRAME_REQUIRED_DEFECTS.has(defectId) && frameNo === null) {
+    throw new VsError(EXIT_CODES.ERROR, 'MISSING_FRAME', `动作类缺陷 ${defectId} 要带 --frame <缺陷帧号>，不然考卷判不了`);
+  }
   const libDir = resolveVideoLibraryDir({ env, configPath });
   const paths = libPaths(libDir);
   const manifest = readManifest(libDir);
@@ -687,73 +793,106 @@ export function escapeAdd({ filmDir, shotId, file, frame, defect, words, env = p
   const srcSha = sha256File(src);
   const stamp = new Date().toISOString();
   const day = stamp.slice(0, 10).replace(/-/g, '');
-  const destDir = join(paths.examAssets, suite);
-  mkdirSync(destDir, { recursive: true });
+  const wordsText = String(words).trim();
 
-  let destAbs;
-  let answer;
-  if (suite === 'motion') {
-    // 动作题按整段视频考：复制原片，答案写缺陷帧号。
-    destAbs = join(destDir, `escape-${day}-${safeSegment(shotId, '镜头号')}-${srcSha.slice(0, 8)}${extname(src).toLowerCase() || '.mp4'}`);
-    if (!existsSync(destAbs)) copyFileSync(src, destAbs);
-    answer = { defects: [{ type: defectId, ...(frameNo !== null ? { frame: frameNo } : {}) }], events: [] };
-  } else if (frameNo !== null) {
-    destAbs = join(destDir, `escape-${day}-${safeSegment(shotId, '镜头号')}-f${frameNo}-${srcSha.slice(0, 8)}.png`);
-    if (!existsSync(destAbs)) extractFrame(src, frameNo, destAbs);
-    answer = { has_defect: true, defect: defectId };
+  // 先算出要进考卷的内容和 sha256，再决定是新题还是已有题
+  const { buf, ext } = readEscapeContent(src, suite, frameNo);
+  const contentSha = sha256Buffer(buf);
+  const suiteEntry = existing || { kind: cfg.kind, defect: cfg.defect, ...(cfg.required_routes ? { required_routes: cfg.required_routes } : {}), items: [] };
+  if (!Array.isArray(suiteEntry.items)) suiteEntry.items = [];
+  const already = suiteEntry.items.find((i) => String(i.sha256 || '').toLowerCase() === contentSha);
+  const sourceInfo = {
+    type: 'escape',
+    film: film.codename || basename(dir),
+    shot,
+    ...(frameNo !== null ? { frame: frameNo } : {}),
+    source_sha256: srcSha,
+    words: wordsText,
+    added_at: stamp,
+  };
+
+  let itemId;
+  let relFile;
+  let answerChanged = false;
+  if (already) {
+    itemId = already.id;
+    relFile = already.file;
+    const next = mergeEscapeAnswer(already, suite, defectId, frameNo);
+    if (next) {
+      already.history = [...(Array.isArray(already.history) ? already.history : []), { at: stamp, answer: already.answer ?? null, changed_by: 'escape', words: wordsText }];
+      already.answer = next;
+      answerChanged = true;
+    }
+    already.escapes = [...(Array.isArray(already.escapes) ? already.escapes : []), sourceInfo];
   } else {
-    destAbs = join(destDir, `escape-${day}-${safeSegment(shotId, '镜头号')}-${srcSha.slice(0, 8)}${extname(src).toLowerCase() || '.png'}`);
-    if (!existsSync(destAbs)) copyFileSync(src, destAbs);
-    answer = { has_defect: true, defect: defectId };
+    const suiteDir = join(paths.examAssets, suite);
+    const destAbs = join(suiteDir, `escape-${day}-${shot}${suite !== 'motion' && frameNo !== null ? `-f${frameNo}` : ''}-${contentSha.slice(0, 8)}${ext}`);
+    assertExamTarget(destAbs, suiteDir, libDir);
+    mkdirSync(suiteDir, { recursive: true });
+    assertExamTarget(destAbs, suiteDir, libDir);
+    const st = lstatOrNull(destAbs);
+    if (st?.isSymbolicLink()) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'ESCAPE_TARGET_SYMLINK', `回灌目标是软链，拒绝写入：${destAbs}`);
+    }
+    if (st) {
+      if (!st.isFile() || sha256File(destAbs) !== contentSha) {
+        throw new VsError(EXIT_CODES.RULE_REJECTED, 'ESCAPE_TARGET_EXISTS', `回灌目标已有别的文件：${destAbs}`);
+      }
+    } else {
+      writeExclusive(destAbs, buf);
+    }
+    relFile = relative(libDir, destAbs).split(sep).join('/');
+    itemId = `${suite}-escape-${day}-${String(suiteEntry.items.length + 1).padStart(2, '0')}`;
+    const answer = suite === 'motion'
+      ? { defects: [{ type: defectId, ...(frameNo !== null ? { frame: frameNo } : {}) }], events: [] }
+      : { has_defect: true, defect: defectId };
+    suiteEntry.items.push({ id: itemId, file: relFile, sha256: contentSha, answer, source: sourceInfo });
+    answerChanged = true;
   }
-  const destSha = sha256File(destAbs);
-  const relFile = relative(libDir, destAbs).split(sep).join('/');
-  const suiteEntry = existing || { kind: cfg.kind, defect: cfg.kind === 'vision' ? cfg.defect : cfg.defect, ...(cfg.required_routes ? { required_routes: cfg.required_routes } : {}), items: [] };
-  const already = suiteEntry.items.find((i) => i.sha256 === destSha);
-  const itemId = already?.id || `${suite}-escape-${day}-${String(suiteEntry.items.length + 1).padStart(2, '0')}`;
-  if (!already) {
-    suiteEntry.items.push({
-      id: itemId,
-      file: relFile,
-      sha256: destSha,
-      answer,
-      source: {
-        type: 'escape',
-        film: film.codename || basename(dir),
-        shot: shotId,
-        ...(frameNo !== null ? { frame: frameNo } : {}),
-        source_sha256: srcSha,
-        words: String(words).trim(),
-        added_at: stamp,
-      },
-    });
-    manifest.suites[suite] = suiteEntry;
-    writeManifest(libDir, manifest);
-  }
+  manifest.suites[suite] = suiteEntry;
+  writeManifest(libDir, manifest);
+
   const line = {
     at: stamp,
-    film: film.codename || basename(dir),
-    shot: shotId,
+    film: sourceInfo.film,
+    shot,
     file: relFile,
-    sha256: destSha,
+    sha256: contentSha,
     ...(frameNo !== null ? { frame: frameNo } : {}),
     defect: defectId,
     suite,
     exam_item: itemId,
-    words: String(words).trim(),
+    duplicate: Boolean(already),
+    answer_changed: answerChanged,
+    words: wordsText,
   };
   mkdirSync(resolve(paths.escapes, '..'), { recursive: true });
   appendFileSync(paths.escapes, `${JSON.stringify(line)}\n`, 'utf8');
 
   const trust = readTrust(libDir);
   const prev = trust.suites[suite] || { kind: cfg.kind };
+  // 看图题：这道题答案变了，各路由之前的成绩不再覆盖它，要重考
+  const byRoute = prev.by_route
+    ? Object.fromEntries(Object.entries(prev.by_route).map(([r, v]) => [r, { ...v, covered_items: (v.covered_items || []).filter((id) => id !== itemId) }]))
+    : undefined;
   trust.suites[suite] = {
     ...prev,
     kind: prev.kind || cfg.kind,
+    ...(byRoute ? { by_route: byRoute } : {}),
     status: 'pending_retest',
-    retest_reason: `漏检回灌：${shotId} ${defectId}（${stamp}），要重考`,
+    retest_reason: `漏检回灌：${shot} ${defectId}（${stamp}），要重考`,
     pending_since: stamp,
   };
   writeTrust(libDir, trust);
-  return { ok: true, suite, exam_item: itemId, file: relFile, sha256: destSha, status: 'pending_retest', escape: line, duplicate: Boolean(already) };
+  return {
+    ok: true,
+    suite,
+    exam_item: itemId,
+    file: relFile,
+    sha256: contentSha,
+    status: 'pending_retest',
+    escape: line,
+    duplicate: Boolean(already),
+    answer_changed: answerChanged,
+  };
 }

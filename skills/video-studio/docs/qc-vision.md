@@ -27,7 +27,7 @@ vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|
                [--image <图>]... [--video <片段>] [--cuts <帧号,…>] [--canary-suite <考卷>] [--force]
 ```
 
-包放在片子目录 `qc/<镜头>/v<N>/pack/`，答案放在 `$LIB/data/qc-keys/<片子代号>/<镜头>/v<N>/key.json`。两处目录重叠时拒绝出包（`PACK_LEAKS_KEYS`）；同一次已出过包时拒绝（`PACK_EXISTS`），加 `--force` 才重出，旧包作废、编号换新，旧包的验片报告不再计入结论。包先写进同级临时目录，全部写完才替换旧包和答案；中途出错（找不到输入、没有对照图等）清掉临时目录，旧包原样保留。
+包放在片子目录 `qc/<镜头>/v<N>/pack/`，答案放在 `$LIB/data/qc-keys/<片子代号>/<镜头>/v<N>/key.json`。两处目录按真实路径（解析软链）判断，重叠时拒绝出包（`PACK_LEAKS_KEYS`）；片子代号不能是 `.` 或 `..`（`INVALID_ID`）。同一次已出过包时拒绝（`PACK_EXISTS`），加 `--force` 才重出，旧包作废、编号换新：这一次的 `report.json`、`vision-records.jsonl`、`vision-*.json` 挪进 `qc/<镜头>/v<N>/superseded/<旧包号>/`，旧包的验片报告不再计入结论，下单门禁也读不到。包先写进同级临时目录，全部写完才替换旧包和答案；中途出错（找不到输入、没有对照图等）清掉临时目录，旧包原样保留。
 
 1. **白边编号**：每张图外加一圈白边，顶部 80 像素白带上印 4 位随机编号，不盖住画面。同一条目的所有图编号相同，同一包里编号互不相同。
 2. **关键帧**：每张图一个条目，`<条目>-0.png` 是整图（长边 1200），`-1` 到 `-4` 是四角各 60% 的放大图（左上、右上、左下、右下）。不给 `--image` 时取这一镜最近一次收取的关键帧。
@@ -82,7 +82,7 @@ vs.mjs qc record --film <目录> --shot <镜头号> --attempt <N> --vision <visi
 
 `contract_sha256` 记出包时的契约指纹（验片员看的是那一版题目）；之后改了契约，下单门禁按 `CONTRACT_CHANGED` 拦，要重出包重验。
 
-`trust` 列出这一镜涉及的检查项：关键帧查 `grain`，视频查 `motion`，`hands_visible` 加 `hands`，`face_closeup` 加 `likeness-<系列>`。某项没考过（`trust.json` 里不是 `trusted`）、读不回模型，或读回模型和考试时记的不同（例如路由换了候选），这一项按 `untrusted` 处理：写进 `needs_human`，`needs_human_detail` 里标「待你看」并附这一镜的放大裁图路径（对照图的不算）。
+`trust` 列出这一镜涉及的检查项：关键帧查 `grain`，视频查 `motion`，`hands_visible` 加 `hands`，`face_closeup` 加 `likeness-<系列>`。每一项核对「这一镜必须的验片路由」和「该考卷要求的路由」都有的那几条：例如脸部特写镜头的 `hands` 要核对 `video-qc` 和 `video-qc-b` 两位。某项没考过（`trust.json` 里不是 `trusted`）、读不回模型，或任一位读回的模型和考试时记的不同（例如路由换了候选），这一项按 `untrusted` 处理：写进 `needs_human`，`needs_human_detail` 里标「待你看」并附这一镜的放大裁图路径（对照图的不算）。
 
 ## 考卷（`exam`）
 
@@ -93,7 +93,9 @@ vs.mjs exam grade  --suite <考卷> --vision <答卷或包目录> --verifier-mod
 vs.mjs exam status --suite <考卷> [--json]
 ```
 
-开考前逐题核对文件 sha256，文件缺了或被改过直接拒考（`EXAM_FILE_MISSING`、`EXAM_FILE_CHANGED`）。
+开考前逐题核对文件 sha256，文件缺了或被改过直接拒考（`EXAM_FILE_MISSING`、`EXAM_FILE_CHANGED`）；题目文件的真实路径（解析软链后）必须在资料库里，否则拒考（`BAD_MANIFEST`）。
+
+考卷名是清单、可信表和目录共用的一层目录名。`likeness-<系列>` 的系列名含中文、空格或斜杠时，自动换成「可读部分-8 位哈希」的安全名；`--suite likeness-<原系列名>` 和换好的名字指同一份考卷，正式验片的 `trust` 也用这个名字。
 
 - **`grain`（程序题）**：每题跑颗粒分数；已定答案的「有」「没有」两组取中点当阈值，写进 `thresholds.json` 的 `grain.threshold`，考过才写 `calibrated: true`。阈值节里只放数值和 `calibrated`，考试状态和时间写在顶层 `exam_calibration`（逐帧检查把节内非数值键当成坏阈值）。`margin_ratio` =（「有」组最低分 −「没有」组最高分）÷ 阈值。答案还没定（`has_defect: null`）的题不参与算阈值，状态记 `pending_label`。
 - **`motion`（程序题）**：每段跑逐帧检查。答案缺陷按类别（白闪；回跳、突变、镜头内切换；音画差）在 ±1 帧内对上算报出；落在答案提示事件范围（±1 帧）里的突变归入该事件；其余都算误报。`events_found` 是对上的提示事件数。考过时把逐帧检查各节标 `calibrated: true`。
@@ -116,7 +118,9 @@ vs.mjs escape add --film <目录> --shot <镜头号> --file <图或视频> [--fr
 ```
 
 - `--defect` 可写考卷名（`hands`、`grain`、`motion`、`likeness`）或缺陷表的 id、别名；手指问题进 `hands`，白闪、回跳、突变、音画差进 `motion`，角色走样进 `likeness-<系列>`，其余按缺陷 id 新开一份看图考卷。
-- 图片原样复制进 `$LIB/assets/exam/<考卷>/`（给了 `--frame` 就抽那一帧存 PNG；`motion` 复制整段视频，答案写缺陷帧号），源文件不动。
-- 考卷清单加一道题，标准答案为「有问题」，出处写片子、镜头、帧号和用户原话；同一文件再登记不重复进考卷。
+- 白闪、回跳、突变（`motion`、`flash`、`jump`、`motion_distortion`）必须带 `--frame <缺陷帧号>`，不带就拒绝（`MISSING_FRAME`），不写任何文件；音画差不用帧号。
+- 图片原样复制进 `$LIB/assets/exam/<考卷>/`（给了 `--frame` 就抽那一帧存 PNG；`motion` 复制整段视频，答案写缺陷帧号），源文件不动。只新建文件、不覆盖：目标是软链（含悬空软链）时拒绝（`ESCAPE_TARGET_SYMLINK`），考卷目录的真实路径不在资料库里时拒绝（`ESCAPE_TARGET_OUTSIDE`）。
+- 考卷清单加一道题，标准答案为「有问题」，出处写片子、镜头、帧号和用户原话。
+- 内容（sha256）和已有题目相同时不再复制，以用户这次的原话为准改该题答案：看图题改成有问题；动作题把新的缺陷帧追加进答案。旧答案留在该题的 `history`，登记记录留在 `escapes`。
 - `escapes.jsonl` 追加一行（`metrics` 的漏检数读它）。
 - 可信表里这一项改为 `pending_retest`，重考（新题进了考题包）并判卷达标后才回到 `trusted`。

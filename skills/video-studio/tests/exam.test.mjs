@@ -313,6 +313,27 @@ test('预审 P2-9：答卷 items 不是数组 → BAD_SCHEMA 退出码 2，该�
   }
 });
 
+test('合并前审 P2-6：答卷某题 defects 不是数组 → BAD_SCHEMA 退出码 2，该路由记 untrusted，不报 INTERNAL_ERROR', () => {
+  const e = setupVisionEnv();
+  try {
+    const r = packAndGrade(e, {
+      route: 'video-qc',
+      model: 'claude-opus-5-5',
+      mutate: (sheet) => {
+        sheet.items[0].defects = 'x';
+      },
+    });
+    assert.equal(r.grade.status, 2, r.grade.stdout + r.grade.stderr);
+    assert.notEqual(r.out.code, 'INTERNAL_ERROR');
+    assert.ok(r.out.invalid_reasons.includes('BAD_SCHEMA'));
+    assert.equal(r.out.status, 'untrusted');
+    const trust = readJson(join(e.libDir, 'data', 'trust.json'));
+    assert.equal(trust.suites.hands.by_route['video-qc'].status, 'untrusted');
+  } finally {
+    e.cleanup();
+  }
+});
+
 test('考卷和正式验片包用同一句放大说明（考试证明的做法就是正式验片的做法）', () => {
   const e = setupVisionEnv();
   try {

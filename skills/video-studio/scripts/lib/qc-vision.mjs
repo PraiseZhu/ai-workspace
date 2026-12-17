@@ -11,6 +11,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -34,6 +35,7 @@ import { EXIT_CODES, VsError, resolveVideoLibraryDir } from './paths.mjs';
 import { resolveDefect } from './repair.mjs';
 import {
   manifestItemPath,
+  likenessSuiteForFilm,
   readManifest,
   readTrust,
   resolveTrustForCheck,
@@ -525,7 +527,12 @@ export function newPackId() {
 export function filmKey(filmDir) {
   const film = readFilm(filmDir);
   const raw = String(film.codename || basename(resolve(filmDir)) || 'film');
-  return raw.replace(/[^A-Za-z0-9._-]+/g, '_') || 'film';
+  const key = raw.replace(/[^A-Za-z0-9._-]+/g, '_') || 'film';
+  // 片名只当一层目录名用：「.」「..」会让答案写到别的目录
+  if (key === '.' || key === '..') {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_ID', `片子代号不能是「${key}」`);
+  }
+  return key;
 }
 
 export function safeSegment(value, label) {
@@ -544,9 +551,34 @@ export function shotKeyDir(libDir, filmDir, shotId, attempt) {
   return join(qcKeysDir(libDir), filmKey(filmDir), safeSegment(shotId, '镜头号'), `v${attempt}`);
 }
 
+// 真实路径：解析软链；末尾还不存在的几段接在最深的已存在目录的真实路径后面。
+export function canonicalPath(p) {
+  const abs = resolve(p);
+  const trailing = [];
+  let cur = abs;
+  for (;;) {
+    try {
+      return join(realpathSync(cur), ...trailing);
+    } catch (error) {
+      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return abs;
+    trailing.unshift(basename(cur));
+    cur = parent;
+  }
+}
+
+// child 是否在 parent 里（含相等）；按真实路径比，「..pack」这类目录名不算出界。
+export function isInsidePath(child, parent) {
+  const rel = relative(canonicalPath(parent), canonicalPath(child));
+  if (rel === '') return true;
+  if (rel === '..' || rel.startsWith(`..${sep}`)) return false;
+  return !rel.startsWith(sep) && !/^[A-Za-z]:/.test(rel);
+}
+
 function isInside(child, parent) {
-  const rel = relative(resolve(parent), resolve(child));
-  return rel === '' || (!rel.startsWith('..') && !rel.startsWith(sep) && rel !== '..');
+  return isInsidePath(child, parent);
 }
 
 // 包目录不能和资料库答案目录重叠，否则验片员能读到答案。
@@ -781,6 +813,29 @@ function frameImage(decoded, f) {
   };
 }
 
+function readOldPackId(keyPath) {
+  if (!existsSync(keyPath)) return null;
+  try {
+    const id = JSON.parse(readFileSync(keyPath, 'utf8'))?.pack_id;
+    return typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+// 把这一次（v<N>）的 report.json、vision-records.jsonl、vision-*.json 挪进 superseded/<旧包号>/。
+function supersedeAttemptRecords(aDir, oldPackId) {
+  if (!existsSync(aDir)) return null;
+  const names = readdirSync(aDir).filter((n) => n === 'report.json' || n === 'vision-records.jsonl' || /^vision-\d+\.json$/.test(n));
+  if (names.length === 0) return null;
+  const base = join(aDir, 'superseded', oldPackId || 'unknown');
+  let target = base;
+  for (let i = 2; existsSync(target); i += 1) target = `${base}-${i}`;
+  mkdirSync(target, { recursive: true });
+  for (const n of names) renameSync(join(aDir, n), join(target, n));
+  return { dir: relative(aDir, target).split(sep).join('/'), files: names.sort() };
+}
+
 export function buildQcPack({
   filmDir,
   shotId,
@@ -889,6 +944,8 @@ export function buildQcPack({
   mkdirSync(stageDir, { recursive: true });
   let key;
   const keyTmp = `${keyPath}.tmp-${packId}`;
+  const oldPackId = force ? readOldPackId(keyPath) : null;
+  let superseded = null;
   try {
     const codes = newCodes(ordered.length);
     const keyItems = [];
@@ -981,6 +1038,8 @@ export function buildQcPack({
     };
     mkdirSync(keyDir, { recursive: true });
     writeFileSync(keyTmp, `${JSON.stringify(key, null, 2)}\n`, 'utf8');
+    // 重出包：先把旧包的报告和验片记录挪走作废，下单门禁不会再读到旧包的 pass
+    if (force) superseded = supersedeAttemptRecords(dirname(packDir), oldPackId);
     rmSync(packDir, { recursive: true, force: true });
     renameSync(stageDir, packDir);
     renameSync(keyTmp, keyPath);
@@ -994,6 +1053,7 @@ export function buildQcPack({
     ok: true,
     pack_id: packId,
     pack_dir: packDir,
+    ...(superseded ? { superseded } : {}),
     kind,
     shot: shotId,
     attempt: att,
@@ -1330,7 +1390,7 @@ function trustChecksForShot(kind, shot, film) {
     checks.push('motion');
     if (shot.hands_visible) checks.push('hands');
   }
-  if (shot.face_closeup) checks.push(`likeness-${film.series || film.codename || 'series'}`);
+  if (shot.face_closeup) checks.push(likenessSuiteForFilm(film));
   return checks;
 }
 
@@ -1461,8 +1521,12 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   }
 
   const needsHuman = [];
+  const manifestSuites = readManifest(lib).suites || {};
   for (const check of trustChecks) {
-    const routes = check.startsWith('likeness-') ? required : ['video-qc'];
+    // 本镜必须的路由 ∩ 该考卷要求的路由，每一位的读回模型都要和考试时一致
+    const examRoutes = suiteConfig(check, manifestSuites[check] || {}).required_routes || ['video-qc'];
+    const both = required.filter((r) => examRoutes.includes(r));
+    const routes = both.length > 0 ? both : ['video-qc'];
     const states = routes.map((route) =>
       resolveTrustForCheck(trustState, check, { route, modelReadback: validByRoute.get(route)?.model_readback }),
     );

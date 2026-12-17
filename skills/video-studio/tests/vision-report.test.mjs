@@ -363,3 +363,52 @@ test('预审 P2-7：考卷清单省略 defect 字段时，对照图缺陷按考�
     e.cleanup();
   }
 });
+
+test('合并前审 P2-5：脸部特写镜头的 hands 要核对两条路由的读回模型，video-qc-b 换了模型也按 untrusted', () => {
+  const { e, key } = setup();
+  try {
+    writeProgram(e);
+    // likeness 的 video-qc-b 考试时就是 gpt-x，这一项保持 trusted；hands 的 video-qc-b 考试时是 gemini
+    const likeness = { ...TRUSTED_HANDS, by_route: { ...TRUSTED_HANDS.by_route, 'video-qc-b': { status: 'trusted', model_readback: 'gpt-x' } } };
+    writeTrust(e, { hands: TRUSTED_HANDS, grain: TRUSTED_GRAIN, 'likeness-synth-series': likeness });
+    assert.equal(record(e, perfectVision(key), { model: VERIFIER }).res.status, 0);
+    assert.equal(record(e, perfectVision(key), { model: 'gpt-x', route: 'video-qc-b' }).res.status, 0);
+    const rep = reportJson(e);
+    assert.equal(rep.trust['likeness-synth-series'], 'trusted');
+    assert.equal(rep.trust.hands, 'untrusted', 'video-qc-b 读回 gpt-x，和 hands 考试时的 gemini 不同');
+    assert.equal(rep.result, 'needs_human');
+    assert.match(rep.needs_human_detail.find((n) => n.item === 'hands').reason, /gpt-x/);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('合并前审 P2-7：qc pack --force 重出包时，旧包的 report.json 和验片记录挪进 superseded/<旧包号>/，下单门禁读不到旧 pass', () => {
+  const { e, key } = setup();
+  try {
+    writeProgram(e);
+    writeTrust(e, { hands: TRUSTED_HANDS, grain: TRUSTED_GRAIN, 'likeness-synth-series': TRUSTED_LIKENESS });
+    assert.equal(record(e, perfectVision(key), { model: VERIFIER }).res.status, 0);
+    assert.equal(record(e, perfectVision(key), { model: VERIFIER_B, route: 'video-qc-b' }).res.status, 0);
+    assert.equal(reportJson(e).result, 'pass');
+    const aDir = join(e.filmDir, 'qc', 'S06', 'v1');
+    const re = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--force', '--json'], e.env);
+    assert.equal(re.status, 0, re.stdout);
+    const out = JSON.parse(re.stdout);
+    assert.equal(existsSync(join(aDir, 'report.json')), false, '旧包的 report.json 不能留在原处');
+    assert.equal(existsSync(join(aDir, 'vision-records.jsonl')), false);
+    const old = join(aDir, 'superseded', key.pack_id);
+    assert.equal(out.superseded.dir, `superseded/${key.pack_id}`);
+    assert.equal(readJson(join(old, 'report.json')).pack_id, key.pack_id);
+    assert.ok(existsSync(join(old, 'vision-records.jsonl')));
+    assert.ok(existsSync(join(old, 'vision-1.json')));
+    // 新包交第一份报告，记录从 vision-1 重新开始，不覆盖旧文件
+    const key2 = readJson(keyPath(e.libDir, 'synth-film', 'S06', 1));
+    assert.equal(record(e, perfectVision(key2), { model: VERIFIER }).res.status, 0);
+    assert.equal(reportJson(e).pack_id, key2.pack_id);
+    assert.equal(reportJson(e).result, 'pending');
+    assert.equal(readJson(join(old, 'report.json')).pack_id, key.pack_id);
+  } finally {
+    e.cleanup();
+  }
+});
