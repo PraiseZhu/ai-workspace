@@ -3,7 +3,7 @@
 // 本模块不连任何外部服务：上传和读回由导演或 BUILD 用插件完成，这里只列清单、算本机 md5、比对和记账。
 import { createHash } from 'node:crypto';
 import { closeSync, constants as fsConstants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, writeSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { checkEgress, globMatch, readFilm, sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 
@@ -106,6 +106,8 @@ export function listDeliveryPackage(filmDir, { film = null } = {}) {
 }
 
 export function readCloudRecords(filmDir) {
+  // 父目录 acceptance/ 是软链时 lstat 末级文件查不出来，先逐段确认是真实目录（不存在就当没有记录）。
+  if (ensureRealDir(filmDir, dirname(CLOUD_RECORDS_REL), { create: false }) === null) return [];
   const p = join(resolve(filmDir), CLOUD_RECORDS_REL);
   const st = lstatOrNull(p);
   if (!st) return [];

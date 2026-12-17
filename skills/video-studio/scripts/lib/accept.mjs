@@ -148,13 +148,15 @@ function checkWaiver(report, g3) {
 
 function judgeReport(report, g3) {
   if (report.error) return { ok: false, detail: report.error };
-  if (report.data?.valid === false) return { ok: false, result: report.data?.result ?? null, detail: `验片报告无效（${report.data?.invalid_reason || 'valid: false'}）` };
   const result = report.data?.result;
-  if (result === 'pass') return { ok: true, result };
+  // needs_human 先走免检：qc-vision 连续 2 份无效会升级成 needs_human + valid:false（needs_human: vision_report），
+  // 用户看过放大图后可签名免检放行；没有有效免检时照样不通过。
   if (result === 'needs_human') {
     const w = checkWaiver(report, g3);
     return w.ok ? { ok: true, result, waived: w.items } : { ok: false, result, detail: `needs_human（${(report.data.needs_human || []).join('、')}）：${w.detail}` };
   }
+  if (report.data?.valid === false) return { ok: false, result: result ?? null, detail: `验片报告无效（${report.data?.invalid_reason || 'valid: false'}）` };
+  if (result === 'pass') return { ok: true, result };
   return { ok: false, result: result ?? null, detail: `验片结论是 ${result ?? '缺失'}` };
 }
 

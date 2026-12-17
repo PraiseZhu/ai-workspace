@@ -46,7 +46,7 @@ export function signGate(signing, filmDir, gate, files, { words = '可以，收�
   return { request: req, signed };
 }
 
-function report(shot, attempt, kind, result, { inputs = [], needsHuman = [] } = {}) {
+function report(shot, attempt, kind, result, { inputs = [], needsHuman = [], extra = {} } = {}) {
   return {
     schema: 1,
     shot,
@@ -63,11 +63,13 @@ function report(shot, attempt, kind, result, { inputs = [], needsHuman = [] } = 
     defects: [],
     needs_human: needsHuman,
     needs_human_detail: needsHuman.map((item) => ({ item, label: '待你看', reason: '合成夹具', crops: [] })),
+    ...extra,
   };
 }
 
 // options:
-//   needsHuman: S07 最新报告为 needs_human（likeness）
+//   needsHuman: S07 最新报告为 needs_human（likeness）；值为 'invalid_streak' 时按 qc-vision 连续 2 份无效升级的格式
+//               （needs_human: vision_report、valid: false、invalid_reason）
 //   waive:      needsHuman 时由 BUILD 写免检记录（随关卡 3 一起签名）
 //   signG3:     签关卡 3（默认 true）
 //   cloud:      交付包写云端记录（默认 true，需要 signG3）
@@ -95,7 +97,13 @@ export function makeAcceptReadyFilm(root, baseEnv, { needsHuman = false, waive =
   writeJson(join(filmDir, 'qc', 'S06', 'v1', 'report.json'), report('S06', 1, 'video', 'pass', { inputs: [{ file: 'shots/S06/v1/clip.mp4', sha256: sha256('S06 clip') }] }));
   writeJson(
     join(filmDir, 'qc', 'S07', 'v1', 'report.json'),
-    needsHuman
+    needsHuman === 'invalid_streak'
+      ? report('S07', 1, 'video', 'needs_human', {
+          inputs: [{ file: 'renders/S07/clip.mov', sha256: sha256('S07 clip') }],
+          needsHuman: ['vision_report'],
+          extra: { valid: false, invalid_reason: 'CODE_MISMATCH', invalid_streak: 2 },
+        })
+      : needsHuman
       ? report('S07', 1, 'video', 'needs_human', { inputs: [{ file: 'renders/S07/clip.mov', sha256: sha256('S07 clip') }], needsHuman: ['likeness'] })
       : report('S07', 1, 'video', 'pass', { inputs: [{ file: 'renders/S07/clip.mov', sha256: sha256('S07 clip') }] }),
   );

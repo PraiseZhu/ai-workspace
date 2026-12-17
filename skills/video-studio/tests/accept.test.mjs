@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTempEnv } from './fixtures/helpers.mjs';
 import { makeAcceptReadyFilm } from './fixtures/accept/make-film.mjs';
@@ -212,12 +212,38 @@ test('预审回归：edit/ 下非交付软链不影响终验；交付包里的�
 
 test('预审回归：acceptance/ 是指向片子外的软链时终验拒绝写结论，不写到片子外', () => {
   withFilm('vs-accept-accdir-', {}, (f) => {
+    // 片子外放一份真的云端记录：软链目录不能被当成「已归档」，结论也不能写到片子外
     const outside = join(f.filmDir, '..', 'outside-acc');
     mkdirSync(outside, { recursive: true });
+    copyFileSync(join(f.filmDir, 'acceptance', 'cloud.jsonl'), join(outside, 'cloud.jsonl'));
     renameSync(join(f.filmDir, 'acceptance'), join(f.filmDir, 'acceptance-real'));
     symlinkSync(outside, join(f.filmDir, 'acceptance'));
+
+    const dry = accept(f, ['--sessions-closed', '--dry-run']);
+    assert.equal(dry.status, 2, dry.raw.stdout);
+    assert.match(item(dry.data, 'cloud').detail, /acceptance.*真实目录/);
+
+    const plan = f.runVs(['cloud', 'plan', '--film', f.filmDir, '--json'], f.env);
+    assert.equal(plan.status, 3, plan.stdout + plan.stderr);
+    assert.match(plan.stdout + plan.stderr, /SYMLINK_FORBIDDEN/);
+
+    // 第 10 项判失败 → 结论是 fail，会进写结论分支；写入前必须拒绝软链目录
     const r = f.runVs(['accept', '--film', f.filmDir, '--sessions-closed', '--json'], f.env);
-    assert.notEqual(r.status, 0);
-    assert.deepEqual(readdirSync(outside), []);
+    assert.equal(r.status, 3, r.stdout + r.stderr);
+    assert.match(r.stdout + r.stderr, /SYMLINK_FORBIDDEN/);
+    assert.deepEqual(readdirSync(outside), ['cloud.jsonl']);
+  });
+});
+
+test('预审回归：qc-vision 连续 2 份无效升级的 needs_human（valid:false）有签名免检 → 通过；没有免检 → 不通过', () => {
+  withFilm('vs-accept-invalid-streak-', { needsHuman: 'invalid_streak' }, (f) => {
+    const r = accept(f, ['--sessions-closed', '--dry-run']);
+    assert.equal(r.status, 0, r.raw.stdout);
+    assert.equal(item(r.data, 'shot_qc').status, 'pass');
+  });
+  withFilm('vs-accept-invalid-streak-nowaive-', { needsHuman: 'invalid_streak', waive: false }, (f) => {
+    const r = accept(f, ['--sessions-closed', '--dry-run']);
+    assert.equal(r.status, 2, r.raw.stdout);
+    assert.match(item(r.data, 'shot_qc').detail, /S07.*needs_human.*vision_report/);
   });
 });
