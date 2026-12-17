@@ -201,7 +201,7 @@ agent-secret run <本机配置 secret_names.video_studio_approval_key 的值> --
 node "$VS/scripts/vs.mjs" gate verify --film "$F" --gate <关卡>   # 退出码 0 才算签好
 ```
 
-`--decision` 用户说通过写 `pass`、要改写 `change`；用户改了预算或模型就按改后的数传。签好后用 `send_to_session` 给导演发 `视频确认结果 <代号> <关卡>`，正文写决定、用户原话和批准文件路径。
+`--decision` 用户说通过写 `pass`、要改写 `change`；用户改了预算或模型就按改后的数传。签好后用 `send_to_session` 给导演发 `视频确认结果 <代号> <关卡>`，正文写决定、用户原话和批准文件路径。关卡 0 签成 `pass` 时，这条消息另加一行提醒导演：出第一张脸部特写关键帧之前，先用 `exam pack --suite likeness-<系列> --film "$F"` 建好这一系列的「像本人」考卷并让 `video-qc`、`video-qc-b` 两条路由考过（做法见 `$VS/docs/qc-vision.md`「像本人」考卷）。
 
 「待你看」（验片结论 `needs_human`）的镜头，用户看过放大图说可以后，BUILD 写免检记录：`node "$VS/scripts/vs.mjs" accept waive --film "$F" --shot <镜头> --attempt <N> --words "<用户原话>"`。免检记录要被关卡 3 的签名覆盖才算数，所以关卡 3 的请求必须覆盖 `accept files` 列出的全部文件（母版、交付版、剪辑表、全部 `report.json` 和免检记录）：`node "$VS/scripts/vs.mjs" gate request --film "$F" --gate g3 --pack <预览包> --file "$(node "$VS/scripts/vs.mjs" accept files --film "$F" --csv)"`。关卡 3 卡片上才第一次出现的「待你看」项：写完免检记录由 BUILD 用这条重发关卡 3 请求（版本号自动加 1）并只签这个新版本；旧版本请求不用签（批准版本号只能往上走，签了新版再签旧版会被 `APPROVAL_VERSION_EXISTS` 拒绝；对账只催每个关卡版本号最大的请求）。
 

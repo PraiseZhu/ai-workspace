@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFi
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildShotContract } from './contract.mjs';
-import { findShot, readFilm, readJsonFile, readShots } from './film.mjs';
+import { findShot, readFilm, readJsonFile, readShots, warmthUnitOf } from './film.mjs';
 import {
   decodeFramesRgb,
   decodeImageGrayFloat,
@@ -873,7 +873,9 @@ function nextQcAttempt(filmDir, shotId) {
   return nums.length > 0 ? Math.max(...nums) + 1 : 1;
 }
 
-function evaluateRefStats(rgbStats, targetLuma, targetWarmthRb, refThresholds) {
+// 冷暖只在同一单位下比：算出来的 warmth_rb 是比值 mean(R) / mean(B)；目标值不是比值（例如拆解清单的 R − B 差值）时
+// 不算 warmth_rb_diff、不出看图确认题，记「单位不符、未比较」。
+export function evaluateRefStats(rgbStats, targetLuma, targetWarmthRb, refThresholds, { targetWarmthUnit = null } = {}) {
   const lumaRelTol = refThresholds?.luma_rel_tolerance ?? 0.15;
   const warmthAbsTol = refThresholds?.warmth_rb_abs_tolerance ?? 0.1;
   const visionQuestions = [];
@@ -887,9 +889,22 @@ function evaluateRefStats(rgbStats, targetLuma, targetWarmthRb, refThresholds) {
 
   let warmthDiff = null;
   let warmthExceeded = false;
+  let warmthCompare = null;
   if (Number.isFinite(targetWarmthRb)) {
-    warmthDiff = rgbStats.warmth_rb - targetWarmthRb;
-    warmthExceeded = Math.abs(warmthDiff) > warmthAbsTol;
+    const unit = warmthUnitOf(targetWarmthRb, targetWarmthUnit);
+    if (unit === 'ratio') {
+      warmthDiff = rgbStats.warmth_rb - targetWarmthRb;
+      warmthExceeded = Math.abs(warmthDiff) > warmthAbsTol;
+      warmthCompare = { compared: true, unit: 'ratio' };
+    } else {
+      warmthCompare = {
+        compared: false,
+        reason: 'UNIT_MISMATCH',
+        note: `单位不符、未比较：目标值 ${targetWarmthRb} 是 ${unit === 'diff' ? 'R − B 差值' : `认不出的单位（${targetWarmthUnit}）`}口径，算出值是 mean(R) / mean(B) 比值`,
+        target_unit: unit,
+        measured_unit: 'ratio',
+      };
+    }
   }
 
   const flagged = lumaExceeded || warmthExceeded;
@@ -920,6 +935,7 @@ function evaluateRefStats(rgbStats, targetLuma, targetWarmthRb, refThresholds) {
     warmth_rb_diff: warmthDiff !== null ? roundTo(warmthDiff, 4) : null,
     luma_exceeded: lumaExceeded,
     warmth_exceeded: warmthExceeded,
+    ...(warmthCompare ? { warmth_compare: warmthCompare } : {}),
     threshold: {
       luma_rel_tolerance: lumaRelTol,
       warmth_rb_abs_tolerance: warmthAbsTol,
@@ -981,15 +997,22 @@ export function runProgramQc({
       ? Number(shot.targets.warmth_rb)
       : null;
 
+  const targetWarmthUnit = shot?.targets?.warmth_rb_unit ?? null;
+
   let refLuma = targetLuma;
   let refWarmth = targetWarmthRb;
+  // 参考帧现算的冷暖是比值口径
+  let refWarmthUnit = targetWarmthRb !== null ? targetWarmthUnit : 'ratio';
   if ((refLuma === null || refWarmth === null) && filmDir && shot?.targets?.hero_image) {
     const heroAbs = resolve(filmDir, shot.targets.hero_image);
     if (existsSync(heroAbs)) {
       const heroRgb = decodeImageRgb(heroAbs, { width: thresholds?.decode?.width ?? 160 });
       const heroStats = computeRgbStatsFromBuffer(heroRgb.buffer, 1);
       if (refLuma === null) refLuma = heroStats.avg_luma;
-      if (refWarmth === null) refWarmth = heroStats.warmth_rb;
+      if (refWarmth === null) {
+        refWarmth = heroStats.warmth_rb;
+        refWarmthUnit = 'ratio';
+      }
     }
   }
 
@@ -1222,7 +1245,9 @@ export function runProgramQc({
 
     // Video ref_stats
     const vidRgbStats = computeRgbStatsFromBuffer(decoded.buffer, decoded.frameCount);
-    const refEval = evaluateRefStats(vidRgbStats, refLuma, refWarmth, thresholds.ref_stats);
+    const refEval = evaluateRefStats(vidRgbStats, refLuma, refWarmth, thresholds.ref_stats, {
+      targetWarmthUnit: refWarmthUnit,
+    });
     checks.ref_stats = markCalibration('ref_stats', refEval);
     visionQuestions.push(...refEval.vision_questions);
   }
@@ -1284,7 +1309,9 @@ export function runProgramQc({
         size: grainInfo.source_size,
       };
       const imgStats = computeRgbStatsFromBuffer(imgRgb.buffer, 1);
-      const refEval = evaluateRefStats(imgStats, refLuma, refWarmth, thresholds.ref_stats);
+      const refEval = evaluateRefStats(imgStats, refLuma, refWarmth, thresholds.ref_stats, {
+        targetWarmthUnit: refWarmthUnit,
+      });
       checks.ref_stats = markCalibration('ref_stats', refEval);
       visionQuestions.push(...refEval.vision_questions);
     }

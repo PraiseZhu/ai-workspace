@@ -7,6 +7,7 @@ import {
   readOrders,
   traceLineage,
 } from './audit.mjs';
+import { assertScopeCovered } from './approvals.mjs';
 import { assertOrderBudgetAndModel, computeBudgetBalance } from './budget.mjs';
 import { buildShotContract, extractBibleRefShas, loadBible } from './contract.mjs';
 import {
@@ -511,6 +512,10 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     }
   }
 
+  // 范围门：当前范围指纹（镜头、时长、做法、画幅、预算、外传白名单）必须被有效批准覆盖（最新的带范围的批准覆盖；
+  // 签后改了 shots.json 又没重签就不许下单（SCOPE_MISMATCH）。
+  const scopeCoverage = assertScopeCovered(dir, { env: opts.env, configPath: opts.configPath, pubPath: opts.pubPath });
+
   return {
     inputSha,
     refShas,
@@ -518,6 +523,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     version,
     durationSec: effectiveDurationSec,
     expectMin,
+    scopeCoveredBy: scopeCoverage.by,
   };
 }
 

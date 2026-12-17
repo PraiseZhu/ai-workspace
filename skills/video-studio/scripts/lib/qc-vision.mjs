@@ -603,7 +603,7 @@ const BASE_RULES = Object.freeze([
   '每张图上方白边印着 4 位编号，同一个条目的所有图编号相同；逐个条目抄下编号。',
   '每个条目独立判断，不按别的条目推测；有问题的条目数不固定，可能一个都没有。',
   '条目判不过就在 defects 里逐条写出缺陷（type 用下面的缺陷词表），pass 写 false；没有缺陷 defects 写 []、pass 写 true，两者必须一致。',
-  'answers 逐题作答：pass 为 true 表示这道题的要求满足、禁止项没出现；为 false 表示不满足，note 写依据。',
+  'answers 逐题作答，题目只针对本镜条目：每个条目单独按题目判断。pass 为 true 表示本镜条目都满足这道题的要求、禁止项没出现；为 false 表示有条目不满足，items 写出不满足的条目编号（至少一个），note 写依据。这一条只管 answers：items 里每个条目的缺陷照常逐个查、写进它自己的 defects，一个都不能省。',
   '不要停下来问确认。结果写成本目录 out/vision.json（自己建 out 目录）。',
 ]);
 
@@ -622,6 +622,13 @@ export function defectVocabulary() {
   ];
 }
 
+// 契约里看图类条目变成题目的写法。正式验片包和「像本人」考卷的角色设定都走这里，两边逐条相同。
+export function contractVisionQuestions(items = []) {
+  return items
+    .filter((item) => item && item.detector === 'vision')
+    .map((item) => ({ source: item.id, kind: item.kind, question: item.question || item.text || item.id }));
+}
+
 export function buildQuestions({ packId, kind, items, contract, shot, suspiciousItems = [], extraRules = [] }) {
   const questions = [];
   let n = 0;
@@ -629,10 +636,7 @@ export function buildQuestions({ packId, kind, items, contract, shot, suspicious
     n += 1;
     questions.push({ id: `Q${String(n).padStart(2, '0')}`, ...q });
   };
-  for (const item of contract?.items || []) {
-    if (item.detector !== 'vision') continue;
-    add({ source: item.id, kind: item.kind, question: item.question || item.text || item.id });
-  }
+  for (const q of contractVisionQuestions(contract?.items || [])) add(q);
   if (shot?.hands_visible) {
     add({
       source: 'hands.count',
@@ -663,7 +667,7 @@ export function buildQuestions({ packId, kind, items, contract, shot, suspicious
           pass: true,
         },
       ],
-      answers: questions.map((q) => ({ id: q.id, pass: true, note: '<依据：条目和图名>' })),
+      answers: questions.map((q) => ({ id: q.id, pass: true, items: [], note: '<依据：条目和图名>' })),
     },
   };
 }
@@ -1034,6 +1038,8 @@ export function buildQcPack({
       items: keyItems,
       question_ids: questions.questions.map((q) => q.id),
       question_sources: Object.fromEntries(questions.questions.map((q) => [q.id, q.source])),
+      // 新包要求答「不过」时写出 items（哪些条目不满足），合成结论时据此去掉只因对照图答「不过」的题
+      answer_items: true,
       questions_sha256: sha256Buffer(questionsBuf),
     };
     mkdirSync(keyDir, { recursive: true });
@@ -1135,6 +1141,15 @@ function schemaErrors(report, key) {
         const a = answered.get(q);
         if (!a) errors.push(`缺少题目回答：${q}`);
         else if (typeof a.pass !== 'boolean') errors.push(`题目 ${q} 的 pass 必须是 true/false`);
+        else if (key.answer_items) {
+          const items = a.items;
+          if (items !== undefined && !Array.isArray(items)) errors.push(`题目 ${q} 的 items 必须是条目编号数组`);
+          else if (a.pass === false && (!Array.isArray(items) || items.length === 0)) {
+            errors.push(`题目 ${q} 答 false 时 items 必须写出不满足的条目编号`);
+          } else if (Array.isArray(items) && items.some((id) => !want.has(id))) {
+            errors.push(`题目 ${q} 的 items 里有包里没有的条目编号`);
+          }
+        }
       }
     }
   }
@@ -1510,7 +1525,20 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
     for (const a of vision.answers || []) {
       if (a?.pass !== false) continue;
       if (!(k.question_ids || []).includes(a.id)) continue;
-      pushDefect({ type: questionDefectType(k.question_sources?.[a.id]), source: r.route, question: a.id, note: a.note || '' });
+      // 题目只算本镜条目：答「不过」写了 items 的，只留本镜条目；全是对照图的，这道题不进本镜结论（对照图另由 CANARY_MISSED 判）。
+      // 旧包没要求 items（key.answer_items 不是 true）的照旧整题计入。
+      let items;
+      if (Array.isArray(a.items) && a.items.length > 0) {
+        items = a.items.filter((id) => keyById.get(id)?.source === 'input');
+        if (items.length === 0) continue;
+      }
+      pushDefect({
+        type: questionDefectType(k.question_sources?.[a.id]),
+        source: r.route,
+        question: a.id,
+        ...(items ? { items } : {}),
+        note: a.note || '',
+      });
     }
   }
   if (program?.data && Array.isArray(program.data.defects)) {

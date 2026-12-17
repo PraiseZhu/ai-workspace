@@ -122,7 +122,7 @@ test('P1-2 中文系列名：escape add 进的考卷能出包，正式验片报�
     assert.equal(add.status, 0, text(add));
     const suite = JSON.parse(add.stdout).suite;
     assert.equal(suite, likenessSuiteName('星河 传说'));
-    const pack = runVs(['exam', 'pack', '--suite', 'likeness-星河 传说', '--json'], e.env);
+    const pack = runVs(['exam', 'pack', '--suite', 'likeness-星河 传说', '--film', e.filmDir, '--json'], e.env);
     assert.equal(pack.status, 0, text(pack));
     assert.equal(JSON.parse(pack.stdout).suite, suite);
     const st = runVs(['exam', 'status', '--suite', 'likeness-星河 传说', '--json'], e.env);

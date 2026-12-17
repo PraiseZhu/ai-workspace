@@ -407,6 +407,8 @@ test('Finding 1 regression: --step render only exempts genuine local free mode-C
     assert.equal(JSON.parse(rVModelNoBudget.stdout).code, 'NO_BUDGET');
 
     // 7. Genuine local free mode-C render on S07 passes even with ZERO budget
+    //    （下单要核对范围门：先签一个不带预算的关卡 0，让当前范围指纹被有效批准覆盖；预算仍是 0）
+    grantSignedBudget(fx.filmDir, signing, { gate: 'g0', images: null, videos: null, videoSec: null, words: '批准范围' });
     const rLocalOk = runVs(
       ['order', 'add', '--film', fx.filmDir, '--order', 'rnd-local-ok', '--shot', 'S07', '--step', 'render', '--service', 'local', '--capability', 'local.threejs', '--route', 'local.threejs', '--maker-model', 'm', '--json'],
       signing.envVerify,

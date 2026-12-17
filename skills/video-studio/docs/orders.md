@@ -35,6 +35,10 @@
 
 > 预算余额（`NO_BUDGET`）与本片签批模型（`MODEL_NOT_APPROVED`）由子 3 在 `validateOrderGate` 中接入。
 
+## 范围门（所有 `order add`，退出码 `2`）
+
+`order add` 在其余门禁都过了之后，核对当前范围指纹（镜头、时长、做法、画幅、预算、外传白名单）有没有被有效批准覆盖（最新的带范围批准验签通过、签的就是当前指纹），规则同 `docs/approvals.md`「范围核对」。签后改了 `shots.json` 又没有重签，或片子还没有任何带范围的签名批准，就拒绝下单（`NOT_APPROVED`，`reason: SCOPE_MISMATCH`），不写账本。本地免费的代码渲染单也要过这道门；关卡 1 签名后外传关卡合法重签改了范围，外传批准是最新的、签的是当前指纹，照常下单；退回更早批准签过的范围不行。
+
 ## 通道漂移检测（`order collect`）
 
 `order collect` 从 `--route` 或 `--receipt` 读取回执实际通道，并与 `order add` 声明的通道对比：

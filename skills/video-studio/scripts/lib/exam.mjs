@@ -22,13 +22,16 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
+import { buildCharacterSettingItems } from './contract.mjs';
 import { findShot, readFilm, readJsonFile, readShots, sha256Buffer, sha256File } from './film.mjs';
 import { runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError, resolveVideoLibraryDir } from './paths.mjs';
 import { computeGrainScore, loadThresholds, runProgramQc } from './qc-program.mjs';
 import {
   assertPackOutsideKeys,
+  contractVisionQuestions,
   defectIdOf,
+  filmKey,
   fitLong,
   frameWithCode,
   isInsidePath,
@@ -424,11 +427,13 @@ export function runProgramExam({ suite, env = process.env, configPath } = {}) {
 // 看图题
 // ---------------------------------------------------------------------------
 
-function examQuestionsDoc({ packId, suiteName, cfg, items }) {
+function examQuestionsDoc({ packId, suiteName, cfg, items, characterSettings = null }) {
   const what =
     cfg.defect === 'hands_count'
       ? '找出画面里每一只看得见的手（包括手套、机甲手），写出位置和手指根数（含拇指）；看不清写 null 并说明原因。手指根数不是 5、手指粘连或融合、多出或缺少、手的结构明显不对（拇指方向错、一只手两个拇指）算手部问题，在 defects 里写 {"type":"hands_count"}；只因画风简化（圆头手指、卡通手）不算。'
-      : `判断这个条目有没有「${cfg.defect}」问题；有就在 defects 里写 {"type":"${cfg.defect}"}。`;
+      : characterSettings
+        ? `对照 character_settings 里的每一条角色设定（来自这个系列片子的设定卡，和正式验片同一份），判断这个条目里的角色有没有走样：脸型、五官、嘴、年龄感或画风与设定不符，在 defects 里写 {"type":"${cfg.defect}"}，note 写不符的是哪一条（抄 source）和依据；只是服饰、道具与设定不符，写 {"type":"props_continuity"}，不算角色走样（和正式验片的缺陷词表一致）。某条设定在这张图里看不到，或说的不是画里这个角色（例如图里只有一个角色时其他角色的条目、裁图里看不到的衣着和身高、没有参考帧可比的光线方向），这一条不算不符。`
+        : `判断这个条目有没有「${cfg.defect}」问题；有就在 defects 里写 {"type":"${cfg.defect}"}。`;
   return {
     schema: 1,
     pack_id: packId,
@@ -446,6 +451,7 @@ function examQuestionsDoc({ packId, suiteName, cfg, items }) {
       '不要停下来问确认。结果写成本目录 out/vision.json（自己建 out 目录），全部条目都要有，按编号顺序排。',
     ],
     items: items.map((it) => ({ id: it.id, files: it.files })),
+    ...(characterSettings ? { character_settings: characterSettings } : {}),
     questions: [],
     answer_format: {
       schema: 1,
@@ -464,7 +470,38 @@ function examQuestionsDoc({ packId, suiteName, cfg, items }) {
   };
 }
 
-export function buildExamPack({ suite: suiteArg, out, env = process.env, configPath } = {}) {
+// 「像本人」考卷的角色设定：从同系列片子读，和正式验片给脸部特写镜头的条目同源（buildCharacterSettingItems）。
+// 只给设定条目，不给答案，也不给哪张像、哪张不像的提示。
+function likenessSettings(suite, filmDir, { env, configPath }) {
+  if (!filmDir || typeof filmDir !== 'string' || !filmDir.trim()) {
+    throw new VsError(
+      EXIT_CODES.ERROR,
+      'MISSING_FILM',
+      `「像本人」考卷 ${suite} 出包需要 --film <同系列片子目录>：角色设定从片子的设定卡读，和正式验片同一份`,
+    );
+  }
+  const built = buildCharacterSettingItems(filmDir, { env, configPath });
+  const filmSuite = likenessSuiteForFilm(built.film);
+  if (filmSuite !== suite) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'SERIES_MISMATCH',
+      `片子 ${built.film?.codename || filmDir} 属于考卷 ${filmSuite}，不是 ${suite}`,
+      { film_suite: filmSuite, suite },
+    );
+  }
+  if (!built.bible_path) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'NO_CHARACTER_SETTINGS',
+      `片子 ${built.film?.codename || filmDir} 找不到设定卡 bible.json，「像本人」考卷没有角色设定可给，不出包`,
+    );
+  }
+  const settings = contractVisionQuestions(built.items).map((q, i) => ({ id: `C${String(i + 1).padStart(2, '0')}`, ...q }));
+  return { settings, film: filmKey(resolve(filmDir)), bible_sha256: built.bible_sha256 };
+}
+
+export function buildExamPack({ suite: suiteArg, out, filmDir, env = process.env, configPath } = {}) {
   const suite = normalizeSuiteName(suiteArg);
   const libDir = resolveVideoLibraryDir({ env, configPath });
   const manifest = readManifest(libDir);
@@ -474,6 +511,7 @@ export function buildExamPack({ suite: suiteArg, out, env = process.env, configP
     throw new VsError(EXIT_CODES.ERROR, 'NOT_VISION_SUITE', `考卷 ${suite} 是程序题，请用 exam run`);
   }
   verifyItemFiles(libDir, suite, s);
+  const likeness = suite.startsWith('likeness-') ? likenessSettings(suite, filmDir, { env, configPath }) : null;
   const packId = newPackId();
   const paths = libPaths(libDir);
   const packDir = out ? resolve(out) : join(paths.examPacks, safeSegment(suite, '考卷名'), packId);
@@ -498,7 +536,7 @@ export function buildExamPack({ suite: suiteArg, out, env = process.env, configP
     qItems.push({ id, files });
     keyItems.push({ id, code: codes[i], exam_item: item.id, sha256: item.sha256, has_defect: item.answer?.has_defect ?? null, files });
   });
-  const doc = examQuestionsDoc({ packId, suiteName: suite, cfg, items: qItems });
+  const doc = examQuestionsDoc({ packId, suiteName: suite, cfg, items: qItems, characterSettings: likeness?.settings || null });
   const buf = Buffer.from(`${JSON.stringify(doc, null, 2)}\n`, 'utf8');
   writeFileSync(join(packDir, 'questions.json'), buf);
   const key = {
@@ -512,9 +550,17 @@ export function buildExamPack({ suite: suiteArg, out, env = process.env, configP
     question_ids: [],
     questions_sha256: sha256Buffer(buf),
     manifest_items: s.items.map((i) => i.id),
+    ...(likeness ? { character_settings_from: { film: likeness.film, bible_sha256: likeness.bible_sha256, count: likeness.settings.length } } : {}),
   };
   writeJson(join(paths.examKeys, safeSegment(suite, '考卷名'), `${packId}.json`), key);
-  return { ok: true, suite, pack_id: packId, pack_dir: packDir, items: keyItems.length };
+  return {
+    ok: true,
+    suite,
+    pack_id: packId,
+    pack_dir: packDir,
+    items: keyItems.length,
+    ...(likeness ? { character_settings: likeness.settings.length } : {}),
+  };
 }
 
 function readExamKey(libDir, suite, packId) {

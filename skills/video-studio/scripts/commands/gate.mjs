@@ -11,6 +11,7 @@ export const usage = [
   'vs.mjs gate request --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope> [--pack <预览包目录>] [--file <路径> ...] [--samples <S06,S15,S20>] [--animatic <路径>] [--images <N>] [--videos <N>] [--video-sec <N>] [--video-model <模型>] [--note <说明>] [--json]',
   'vs.mjs gate sign --request <请求文件> --decision <pass|change> --words "<用户原话>" [--film <目录>] [--images <N>] [--videos <N>] [--video-sec <N>] [--video-model <模型>] [--json]',
   'vs.mjs gate verify --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope> [--file <批准文件>] [--check-scope] [--json]',
+  '  （--check-scope：各关卡最新一版里按签名时间最新的那份带范围批准，要验签通过且签的就是当前指纹）',
   'vs.mjs gate status --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope> [--json]',
 ].join('\n');
 
@@ -137,7 +138,9 @@ export async function run(argv, ctx = {}) {
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     } else {
       process.stdout.write(
-        `GATE_VERIFIED ${res.approval_file} gate=${res.gate} v${res.version} key=${res.key_fingerprint.slice(0, 12)}\n`,
+        `GATE_VERIFIED ${res.approval_file} gate=${res.gate} v${res.version} key=${res.key_fingerprint.slice(0, 12)}${
+          res.scope_covered_by ? ` scope_covered_by=${res.scope_covered_by.gate}-v${res.scope_covered_by.version}` : ''
+        }\n`,
       );
     }
     return EXIT_CODES.OK;
