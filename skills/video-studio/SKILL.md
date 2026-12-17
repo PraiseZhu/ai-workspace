@@ -34,14 +34,14 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 | `import --film <目录> --shot <镜> --file <文件> --source flow\|manual` | 登记手工片段，来路记 `import`、积分记 `0` | 已实现（子 1） |
 | `egress check --film <目录> --asset <路径> --service <服务>` | 检查素材是否允许发往目标服务；要求的关卡批准走 `gate verify` 同一套验签 | 已实现（子 1；子 9 改走验签） |
 | `gate request\|sign\|verify\|status` | 关卡请求、BUILD Ed25519 签名、验签与关卡状态现算 | 已实现（子 3），见 [docs/approvals.md](docs/approvals.md) |
-| `qc-program --film <目录> --shot <镜>` | 逐帧程序检查（闪白、突变/回跳、停帧、短时事件、音画差、颗粒分数、参考帧统计） | 未实现，见子 4 |
-| `assemble --film <目录> --edl <剪辑表>` | 按剪辑表拼出母版（ProRes 422 HQ）与交付版（H.264），仅用配乐轨 | 未实现，见子 4 |
-| `repair plan --film <目录> --shot <镜>` | 读取验片报告并按缺陷表给出下一步对症修法 | 未实现，见子 5 |
-| `plan --film <目录> [--json]` | 计算每镜风险分、标出 3 个样片镜头与推荐做法（A/C） | 未实现，见子 5 |
-| `learn record --film <目录> --shot <镜>` | 向资料库追加配方记录 | 未实现，见子 5 |
-| `metrics --film <目录> [--json]` | 现算 5 项过程指标 | 未实现，见子 5 |
-| `render --film <目录> --shot <镜> [--frames <帧号,…>]` | 做法 C：本机 three.js + 无头 Chrome 确定性逐帧渲染 | 未实现，见子 6 |
-| `vs-reconcile.mjs` / `vs-tick.py` | 视频对账纯计算与 M4 本机脚本模式定时叫醒 | 未实现，见子 7 |
+| `qc-program --film <目录> --shot <镜>` | 逐帧程序检查（闪白、突变/回跳、停帧、短时事件、音画差、颗粒分数、参考帧统计） | 已实现（子 4），见 [docs/qc-program.md](docs/qc-program.md) |
+| `assemble --film <目录> --edl <剪辑表>` | 按剪辑表拼出母版（ProRes 422 HQ）与交付版（H.264），仅用配乐轨 | 已实现（子 4） |
+| `repair plan --film <目录> --shot <镜>` | 读取验片报告并按缺陷表给出下一步对症修法 | 已实现（子 5），见 [docs/repair.md](docs/repair.md) |
+| `plan --film <目录> [--json]` | 计算每镜风险分、标出 3 个样片镜头与推荐做法（A/C） | 已实现（子 5） |
+| `learn record --film <目录> --shot <镜>` | 向资料库追加配方记录 | 已实现（子 5） |
+| `metrics --film <目录> [--json]` | 现算 5 项过程指标 | 已实现（子 5） |
+| `render --film <目录> --shot <镜> [--frames <帧号,…>]` | 做法 C：本机 three.js + 无头 Chrome 确定性逐帧渲染 | 已实现（子 6），见 [docs/render.md](docs/render.md) |
+| `vs-reconcile.mjs` / `vs-tick.py` | 视频对账纯计算与 M4 本机脚本模式定时叫醒 | 已实现（子 7），见 [docs/reconcile.md](docs/reconcile.md) |
 | `qc pack\|record\|report` | 生成看图验片包（白边编号、2×2 放大、对照图）与校验验片报告 | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `exam run\|pack\|grade\|status` | 考卷运行、出卷、判分与可信表 `trust.json` | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `escape add --film <目录> --shot <镜> --file <文件> --defect <类> --words "<原话>"` | 漏检回灌：把用户发现的漏检收入考卷并标记待重考 | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
