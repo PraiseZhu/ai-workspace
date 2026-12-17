@@ -275,6 +275,22 @@ class ReviewRegressionTests(TickTestBase):
             (0, "rung"), (1, "unstuck"), (0, "undeliverable"), (2, "reported"),
         ])
 
+    def test_late_original_clash_keeps_waking_director_until_resolved(self):
+        """lead 退回回归：原单晚到撞车（role=director、repeat_sec=1200、once=False）要持续叫导演，不能 24 小时只叫 1 次。"""
+        env = {**self.env, "VIDEO_STUDIO_FIXER_SESSION": "sess-fixer"}
+        a = action("ord-1>late>clash", role="director", target="sess-director", upper="sess-build",
+                   upper_role="build", repeat_sec=1200)
+        client = FakeClient()
+        for minutes in (0, 10, 20, 25, 40, 45, 65, 85):
+            self.tick(client, [a], mode="ring", now=T0 + minutes * 60, env=env)
+        to_director = [s for s in client.dispatched_to() if s == "sess-director"]
+        self.assertEqual(len(to_director), 5, client.dispatched_to())  # 0、25、45、65、85 分钟
+        self.assertIn("sess-fixer", client.dispatched_to())  # 20 分钟疏通、40 分钟经修复员上报 BUILD
+        # 不撞了（动作不再到期）就停
+        self.tick(client, [], mode="ring", now=T0 + 90 * 60, env=env)
+        self.tick(client, [], mode="ring", now=T0 + 120 * 60, env=env)
+        self.assertEqual(len([s for s in client.dispatched_to() if s == "sess-director"]), 5)
+
     def test_repeat_action_on_remote_target_reports_once_per_day(self):
         a = action("vid", target="sess-far", device="dev-other", repeat_sec=1200)
         client = FakeClient()

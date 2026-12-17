@@ -348,7 +348,7 @@
       "since": "2026-12-16T11:00:00.000Z",
       "due_at": "2026-12-16T11:00:00.000Z",
       "once": false,
-      "repeat_sec": null,
+      "repeat_sec": 1200,
       "reason": "原单 ord-vid-3 晚到，和补单 ord-vid-3b 的结果撞了（same_path:shots/S03/v1/clip.mp4）：立即另存原单，恢复补单结果",
       "details": {
         "late_original": {

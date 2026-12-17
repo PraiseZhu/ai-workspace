@@ -9,6 +9,7 @@ export const HOUR = 60 * MINUTE;
 export const DEFAULT_QUEUE_TIMEOUT_SEC = 30 * MINUTE;
 export const DISK_LOW_GB = 50;
 export const BUDGET_WARN_RATIO = 0.8;
+export const LATE_CLASH_REPEAT_SEC = 20 * MINUTE;
 
 const IMAGE_STEP_RE = /^(gen|keyframe|polish|upscale)([_-].*)?$/;
 const MEDIA_STEP_RE = /^(video|voice|tts|transcribe|audio)([_-].*)?$/;
@@ -307,18 +308,21 @@ export function classifyLateOriginals(index) {
 // 已签批件数（只用于提醒，不验签；下单时的真门禁在 order add 的 NO_BUDGET）与已占用件数。
 export function budgetUsage(film) {
   const approved = { images: 0, videos: 0, video_sec: 0 };
+  // 与 budget.mjs 同口径：budget 关卡各版累加；其他关卡只看最新版本号那一份（不论决定），
+  // 最新版不是 pass 或不带预算就不计，绝不回退去算被取代的旧版。
+  const counts = (d) => d && d.decision === 'pass' && d.budget && typeof d.budget === 'object';
   const latestByGate = new Map();
   for (const d of film.approvals?.decisions || []) {
-    if (!d || d.decision !== 'pass' || !d.budget || typeof d.budget !== 'object') continue;
+    if (!d || typeof d.gate !== 'string') continue;
     if (d.gate === 'budget') {
-      for (const k of Object.keys(approved)) approved[k] += Number(d.budget[k]) || 0;
+      if (counts(d)) for (const k of Object.keys(approved)) approved[k] += Number(d.budget[k]) || 0;
     } else {
       const prev = latestByGate.get(d.gate);
       if (!prev || Number(d.version) > Number(prev.version)) latestByGate.set(d.gate, d);
     }
   }
   for (const d of latestByGate.values()) {
-    for (const k of Object.keys(approved)) approved[k] += Number(d.budget[k]) || 0;
+    if (counts(d)) for (const k of Object.keys(approved)) approved[k] += Number(d.budget[k]) || 0;
   }
   const index = indexOrders(film.orders || []);
   const used = { images: 0, videos: 0, video_sec: 0 };
@@ -450,7 +454,8 @@ function evaluateOrders(ctx, index, push) {
   for (const late of classifyLateOriginals(index)) {
     const arrived = parseTime(late.arrived_at);
     const clash = late.clashes.length > 0;
-    push(makeAction(ctx, { ...lateRule, deadline_sec: 0, once: !clash }, {
+    // 撞了：动作不是「只 1 次」，并带 20 分钟重敲间隔，导演不另存就一直提醒（升级照常走）。
+    push(makeAction(ctx, { ...lateRule, deadline_sec: 0, once: !clash, repeat_sec: clash ? LATE_CLASH_REPEAT_SEC : undefined }, {
       subject: `${late.original}>late${clash ? '>clash' : ''}`,
       shot: late.shot,
       since: arrived,

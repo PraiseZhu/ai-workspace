@@ -17,7 +17,7 @@
 - `shots.json`：每镜的 `owner`（负责的执行会话）。
 - `orders.jsonl`：下单 `order`、收取 `collect`、失败 `fail`、手工导入 `import`、代码渲染 `render`，以及可选的进度行 `progress`（`{"type":"progress","order_id":…,"state":"queued|running|done","progress":0-100,"at":…}`；有 `running`、`done` 或进度大于 0 的单不算排队）。
 - `qc/<镜头>/v<N>/report.json`：`kind`、`result`、时间（`recorded_at`、`created_at` 或 `at`，都没有时用文件修改时间）。`result` 为 `invalid` 或 `valid: false` 的报告算无效报告，原因读 `invalid_reason`；无效报告不算通过。「最新一份」取时间最晚的，时间相同取版本号大的。
-- `approvals/requests/<关卡>-v<N>.json` 的 `created_at`；`approvals/<关卡>-v<N>.json` 存在即算这一版请求有了结果（不论过没过）。预算提醒读批准文件里的 `budget`，只用于提醒，不验签；下单时真正的门禁仍是 `order add` 的 `NO_BUDGET`。
+- `approvals/requests/<关卡>-v<N>.json` 的 `created_at`；`approvals/<关卡>-v<N>.json` 存在即算这一版请求有了结果（不论过没过）。预算提醒读批准文件里的 `budget`，口径同 `budget.mjs`（`budget` 关卡各版累加，其他关卡只看最新版本号那一份，它不是 `pass` 或不带预算就不计），只用于提醒，不验签；下单时真正的门禁仍是 `order add` 的 `NO_BUDGET`。
 - `edit/master*.mov|mp4|mkv` 的修改时间（判断有没有新母版）。
 - `acceptance/requests/*.json` 的 `created_at`（交片验收请求）；`acceptance/*.json` 的 `decided_at`、`accepted_at`、`created_at` 或 `at`（验收结果）。
 - 片子所在磁盘的剩余空间。
@@ -56,7 +56,7 @@
 
 被补单取代的原单不再触发收取、查单和排队提醒。原单晚到（`orders.jsonl` 里出现它的 `collect`）时：
 
-- 和补单结果同路径或同 sha256：每轮都叫导演「立即另存原单，恢复补单结果」，直到不撞为止。
+- 和补单结果同路径或同 sha256：叫导演「立即另存原单，恢复补单结果」；只要还撞，每 20 分钟再叫一次（动作带 `repeat_sec`），并照常按 20/40 分钟疏通、上报，直到不撞为止。
 - 不撞：提醒导演 1 次「另存为原单结果，不当作补单的同一张」。
 - 晚到的原单不算这一镜的片段，不会因它要求验片。
 - 撞车检查对照取代原单的全部后继补单：补单的补单（补单链）、首张补单失败后再补的单都算。

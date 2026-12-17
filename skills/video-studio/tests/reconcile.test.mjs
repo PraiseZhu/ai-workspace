@@ -10,6 +10,7 @@ import {
   computeDue,
   DEADLINE_TABLE,
   indexOrders,
+  budgetUsage,
   ruleById,
   SUPERSEDE_POLICY,
 } from '../scripts/lib/reconcile-rules.mjs';
@@ -212,12 +213,14 @@ test('SC3 原单晚到另存：和补单同路径或同指纹 → 立即叫导�
 
   const dueClash = computeDue({ films: [film({ orders: [...base, lateSamePath] })] }, OPTS).due.filter((a) => a.rule === 'queue_timeout');
   assert.deepEqual(dueClash.map((a) => a.key), ['unit|queue_timeout|ord-a>late>clash']);
-  assert.equal(dueClash[0].once, false, '撞了就每轮都提醒，直到另存');
+  assert.equal(dueClash[0].once, false, '撞了不是只提醒 1 次');
+  assert.equal(dueClash[0].repeat_sec, 20 * 60, '撞了每 20 分钟再叫导演，直到另存');
   assert.equal(dueClash[0].details.policy, 'store_separately');
 
   const dueApart = computeDue({ films: [film({ orders: [...base, lateApart] })] }, OPTS).due.filter((a) => a.rule === 'queue_timeout');
   assert.deepEqual(dueApart.map((a) => a.key), ['unit|queue_timeout|ord-a>late']);
   assert.equal(dueApart[0].once, true);
+  assert.equal(dueApart[0].repeat_sec, null);
 
   // 晚到的原单不是这一镜的片段：不因它要求验片（补单已验过）。
   const qcPassed = [{ shot: 'S01', attempt: 1, kind: 'video', result: 'pass', valid: true, at: '2026-12-16T09:00:00.000Z' }];
@@ -265,6 +268,30 @@ test('预审回归：valid:false 的「通过」报告不算通过，不触发�
   const due = computeDue({ films: [film({ shots: [{ id: 'S01', owner: 'sess-exec' }], qc, orders })] }, OPTS);
   const rules = due.due.map((a) => a.rule).sort();
   assert.deepEqual(rules, ['owner_idle', 'qc_report_invalid']);
+});
+
+test('lead 退回回归：已批件数与 budget.mjs 同口径——其他关卡只看最新版，最新版是 change 或不带预算就不回退算旧版', () => {
+  const orders = [1, 2, 3, 4].map((n) => ({ type: 'order', order_id: `ord-${n}`, shot: 'S01', step: 'keyframe', created_at: '2026-12-16T11:59:00.000Z' }));
+  const decide = (decisions) => budgetUsage(film({ orders, approvals: { requests: [], decisions } }));
+  // g1 v1 批 10 张，v2 改批 5 张 → 只算 v2：已批 5，已用 4（80%）应提醒
+  const v2Pass = [
+    { gate: 'g1', version: 1, decision: 'pass', budget: { images: 10, videos: 0, video_sec: 0 } },
+    { gate: 'g1', version: 2, decision: 'pass', budget: { images: 5, videos: 0, video_sec: 0 } },
+  ];
+  assert.equal(decide(v2Pass).approved.images, 5);
+  const due = computeDue({ films: [film({ orders, approvals: { requests: [], decisions: v2Pass } })] }, OPTS);
+  assert.ok(due.due.some((a) => a.key === 'unit|budget_80|images@5'));
+  // 最新版是 change 或不带预算：不计入，也不回退算 v1
+  assert.equal(decide([v2Pass[0], { gate: 'g1', version: 2, decision: 'change', budget: { images: 5 } }]).approved.images, 0);
+  assert.equal(decide([v2Pass[0], { gate: 'g1', version: 2, decision: 'pass', budget: null }]).approved.images, 0);
+  // budget 关卡各版累加，加上 g2 最新版
+  const sum = decide([
+    { gate: 'budget', version: 1, decision: 'pass', budget: { images: 2 } },
+    { gate: 'budget', version: 2, decision: 'pass', budget: { images: 3 } },
+    { gate: 'budget', version: 3, decision: 'change', budget: { images: 100 } },
+    { gate: 'g2', version: 1, decision: 'pass', budget: { images: 7 } },
+  ]);
+  assert.equal(sum.approved.images, 12);
 });
 
 test('预审回归：预览渲染（render_preview / preview:true）不是片段，不催验片', () => {
