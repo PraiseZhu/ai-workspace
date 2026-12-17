@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -644,16 +645,35 @@ export function computeScope(filmDir) {
 
 // 外传要求的关卡只认 BUILD 签名、验签通过的批准（和 gate verify 同一套）；
 // 文件缺失、未签名、签名不对、副本不一致或指纹变了，都按「没有批准」处理。
+// 关卡 3 另核批准范围指纹（签后改 shots.json、外传白名单等都算没批）。
 function verifyRequiredGate(filmDir, gate, { env, configPath }) {
   try {
-    const res = verifyGate(filmDir, gate, { env, configPath });
-    return { ok: true, version: res.version, approval_file: res.approval_file };
+    const res = verifyGate(filmDir, gate, { env, configPath, checkScope: gate === 'g3' });
+    const covered = new Set((res.payload?.files || []).map((f) => f.path));
+    return { ok: true, version: res.version, approval_file: res.approval_file, covered };
   } catch (err) {
     if (err instanceof VsError) {
       return { ok: false, reason: err.details?.reason || err.ruleCode, message: err.message };
     }
     throw err;
   }
+}
+
+function firstSymlinkComponent(filmDir, relPath) {
+  const parts = String(relPath).split('/').filter((p) => p && p !== '.');
+  let cur = resolve(filmDir);
+  for (const part of parts) {
+    if (part === '..') return null; // 片子目录外的路径不会命中白名单，下面按白名单拒绝
+    cur = join(cur, part);
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch {
+      return null; // 路径还不存在：没有软链可言
+    }
+    if (st.isSymbolicLink()) return toPosixRel(filmDir, cur);
+  }
+  return null;
 }
 
 export function checkEgress(filmDir, { asset, service, env = process.env, configPath } = {}) {
@@ -678,6 +698,17 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
       );
     }
     return { ok: true, allowed: true, asset: normAsset, service: svc, matched_rule: 'refs/photos/**' };
+  }
+
+  // 路径上任一段是软链都不放行：软链能把白名单外的文件（含真人照片）伪装成交付文件。
+  const symlinkHop = firstSymlinkComponent(filmDir, normAsset);
+  if (symlinkHop) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'EGRESS_DENIED',
+      `素材 ${normAsset} 的路径经过软链（${symlinkHop}），不允许外传`,
+      { asset: normAsset, service: svc, reason: 'SYMLINK_FORBIDDEN' },
+    );
   }
 
   const allowlist = Array.isArray(film.egress_allowlist) ? film.egress_allowlist : [];
@@ -706,6 +737,15 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
         'EGRESS_DENIED',
         `素材 ${normAsset} 发往 ${svc} 需要关卡 ${requiredGate} 的签名批准，验签不通过（${verdict.reason}）：${verdict.message}`,
         { asset: normAsset, service: svc, missing_gate: requiredGate, reason: verdict.reason },
+      );
+    }
+    // 交付包发云端：这个文件本身必须在关卡 3 的签名覆盖清单里（签后新放进来的文件不算批过）。
+    if (requiredGate === 'g3' && !verdict.covered.has(normAsset)) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'EGRESS_DENIED',
+        `素材 ${normAsset} 不在关卡 g3 签名覆盖的文件里（v${verdict.version}），不允许发往 ${svc}`,
+        { asset: normAsset, service: svc, missing_gate: requiredGate, reason: 'NOT_COVERED' },
       );
     }
     gateApproval = { gate: requiredGate, version: verdict.version, approval_file: verdict.approval_file };

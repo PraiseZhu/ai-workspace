@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTempEnv } from './fixtures/helpers.mjs';
 import { makeAcceptReadyFilm } from './fixtures/accept/make-film.mjs';
@@ -162,5 +162,62 @@ test('终验：关卡 3 缺失 → 不通过；在跑的代码渲染 → 未就�
     const r = accept(f);
     assert.equal(r.status, 3, r.raw.stdout);
     assert.equal(item(r.data, 'running_renders').running.length, 1);
+  });
+});
+
+test('预审回归：做法 A 只有关键帧 pass、没有视频验片 → 不通过；valid:false 的报告不算 pass', () => {
+  withFilm('vs-accept-kfonly-', { signG3: false, cloud: false }, (f) => {
+    const p = join(f.filmDir, 'qc', 'S06', 'v1', 'report.json');
+    const doc = JSON.parse(readFileSync(p, 'utf8'));
+    writeFileSync(p, `${JSON.stringify({ ...doc, kind: 'keyframe' }, null, 2)}\n`);
+    const r = accept(f);
+    assert.equal(r.status, 2);
+    assert.match(item(r.data, 'shot_qc').detail, /S06：没有视频验片报告/);
+  });
+  withFilm('vs-accept-invalid-', { signG3: false, cloud: false }, (f) => {
+    const p = join(f.filmDir, 'qc', 'S07', 'v1', 'report.json');
+    const doc = JSON.parse(readFileSync(p, 'utf8'));
+    writeFileSync(p, `${JSON.stringify({ ...doc, valid: false, invalid_reason: 'CODE_MISMATCH' }, null, 2)}\n`);
+    const r = accept(f);
+    assert.equal(item(r.data, 'shot_qc').status, 'fail');
+    assert.match(item(r.data, 'shot_qc').detail, /验片报告无效（CODE_MISMATCH）/);
+  });
+});
+
+test('预审回归：关卡 3 签后改 shots.json（删掉不合格的镜头）→ 关卡 3 范围指纹不符，不通过', () => {
+  withFilm('vs-accept-scope-', { needsHuman: true, waive: false }, (f) => {
+    const shotsPath = join(f.filmDir, 'shots.json');
+    const shots = JSON.parse(readFileSync(shotsPath, 'utf8'));
+    shots.shots = shots.shots.filter((s) => s.id !== 'S07');
+    writeFileSync(shotsPath, `${JSON.stringify(shots, null, 2)}\n`);
+    const r = accept(f, ['--sessions-closed', '--dry-run']);
+    assert.equal(r.status, 2, r.raw.stdout);
+    assert.equal(item(r.data, 'g3_signature').reason, 'SCOPE_MISMATCH');
+  });
+});
+
+test('预审回归：edit/ 下非交付软链不影响终验；交付包里的软链记为第 1、8、10 项不通过且仍输出 10 项', () => {
+  withFilm('vs-accept-symlink-', {}, (f) => {
+    symlinkSync('master.mov', join(f.filmDir, 'edit', 'rough-preview.mov'));
+    const ok = accept(f, ['--sessions-closed', '--dry-run']);
+    assert.equal(ok.status, 0, ok.raw.stdout);
+
+    symlinkSync('master.mov', join(f.filmDir, 'edit', 'delivery-alt.mp4'));
+    const bad = accept(f, ['--sessions-closed', '--dry-run']);
+    assert.equal(bad.status, 2, bad.raw.stdout);
+    assert.equal(bad.data.items.length, 10);
+    assert.match(item(bad.data, 'g3_signature').detail, /DELIVERY|软链/);
+  });
+});
+
+test('预审回归：acceptance/ 是指向片子外的软链时终验拒绝写结论，不写到片子外', () => {
+  withFilm('vs-accept-accdir-', {}, (f) => {
+    const outside = join(f.filmDir, '..', 'outside-acc');
+    mkdirSync(outside, { recursive: true });
+    renameSync(join(f.filmDir, 'acceptance'), join(f.filmDir, 'acceptance-real'));
+    symlinkSync(outside, join(f.filmDir, 'acceptance'));
+    const r = f.runVs(['accept', '--film', f.filmDir, '--sessions-closed', '--json'], f.env);
+    assert.notEqual(r.status, 0);
+    assert.deepEqual(readdirSync(outside), []);
   });
 });

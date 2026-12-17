@@ -6,7 +6,6 @@ import {
   constants as fsConstants,
   existsSync,
   lstatSync,
-  mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -17,14 +16,15 @@ import { join, resolve } from 'node:path';
 import { listAllApprovalFilesInDir, verifyGate } from './approvals.mjs';
 import { readOrders } from './audit.mjs';
 import { computeBudgetBalance } from './budget.mjs';
-import { latestCloudRecordByFile, listDeliveryPackage, md5File, readCloudRecords } from './cloud.mjs';
+import { ensureRealDir, latestCloudRecordByFile, listDeliveryPackage, md5File, readCloudRecords } from './cloud.mjs';
 import { readFilm, readShots, sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError, resolveVideoApprovalsDir } from './paths.mjs';
 
 export const MASTER_REL = 'edit/master.mov';
 export const EDL_REL = 'edit/edl.json';
 export const WAIVER_FILE = 'waiver.json';
-const PRODUCTION_KINDS = new Set(['keyframe', 'video']);
+// 每镜终验看视频验片（做法 A 的关键帧 pass 不能代替成片验片；做法 C 的渲染片也按视频出包）。
+const SHOT_FINAL_KIND = 'video';
 const ACCEPT_RECORD_RE = /^accept-([1-9]\d*)\.json$/;
 const CHROME_PROFILE_RE = /^chrome-profile-(\d+)-[0-9a-f]+$/;
 
@@ -107,7 +107,8 @@ export function listG3CoverageFiles(filmDir) {
 
 function verifyG3(dir, { env, configPath }) {
   try {
-    const res = verifyGate(dir, 'g3', { env, configPath });
+    // checkScope：签后改 shots.json、外传白名单、预算等批准范围，都按没批处理（SCOPE_MISMATCH）。
+    const res = verifyGate(dir, 'g3', { env, configPath, checkScope: true });
     const covered = new Map((res.payload?.files || []).map((f) => [f.path, String(f.sha256).toLowerCase()]));
     return { ok: true, version: res.version, approval_file: res.approval_file, covered };
   } catch (err) {
@@ -147,6 +148,7 @@ function checkWaiver(report, g3) {
 
 function judgeReport(report, g3) {
   if (report.error) return { ok: false, detail: report.error };
+  if (report.data?.valid === false) return { ok: false, result: report.data?.result ?? null, detail: `验片报告无效（${report.data?.invalid_reason || 'valid: false'}）` };
   const result = report.data?.result;
   if (result === 'pass') return { ok: true, result };
   if (result === 'needs_human') {
@@ -195,12 +197,13 @@ function itemShotQc(dir, reports, g3) {
   }
   const bad = [];
   const ok = [];
+  if (shots.length === 0) return { status: 'fail', detail: 'shots.json 里没有镜头' };
   for (const shot of shots) {
     const latest = reports
-      .filter((r) => r.shot === shot.id && (r.error || PRODUCTION_KINDS.has(r.data?.kind)))
+      .filter((r) => r.shot === shot.id && (r.error || r.data?.kind === SHOT_FINAL_KIND))
       .sort((a, b) => b.attempt - a.attempt)[0];
     if (!latest) {
-      bad.push(`${shot.id}：没有验片报告`);
+      bad.push(`${shot.id}：没有视频验片报告`);
       continue;
     }
     const v = judgeReport(latest, g3);
@@ -375,10 +378,18 @@ export function runAccept(filmDir, { env = process.env, configPath, sessionsClos
   const film = readFilm(dir);
   const reports = listQcReports(dir);
   const g3 = verifyG3(dir, { env, configPath });
-  const coverage = listG3CoverageFiles(dir);
+  let coverage;
+  let coverageError = null;
+  try {
+    coverage = listG3CoverageFiles(dir);
+  } catch (err) {
+    if (!(err instanceof VsError)) throw err;
+    coverage = null;
+    coverageError = err.message;
+  }
 
   const results = {
-    g3_signature: itemG3(dir, g3, coverage),
+    g3_signature: coverageError ? { status: 'fail', detail: `列不出关卡 3 要覆盖的文件：${coverageError}` } : itemG3(dir, g3, coverage),
     master_qc: itemMasterQc(dir, reports, g3),
     shot_qc: itemShotQc(dir, reports, g3),
     budget: itemBudget(dir, { env, configPath }),
@@ -411,7 +422,7 @@ export function runAccept(filmDir, { env = process.env, configPath, sessionsClos
   // 通过或不通过都是一次结论，写 acceptance/accept-<N>.json（视频对账按 decided_at 认「已有结果」）；未就绪不写。
   if (write && verdict !== 'not_ready') {
     const accDir = join(dir, 'acceptance');
-    mkdirSync(accDir, { recursive: true });
+    ensureRealDir(dir, 'acceptance');
     const n = nextAcceptNumber(accDir);
     const recordAbs = join(accDir, `accept-${n}.json`);
     const record = {
@@ -446,7 +457,8 @@ export function writeWaiver(filmDir, { shot, attempt, words } = {}) {
   if (!cleanWords || cleanWords === 'true') {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_WORDS', 'accept waive 需要 --words "<用户原话>"');
   }
-  const attDir = join(dir, 'qc', cleanShot, `v${att}`);
+  // qc/<镜头>/v<N> 每一段都必须是真实目录，免检记录不会被软链带到片子目录外。
+  const attDir = ensureRealDir(dir, `qc/${cleanShot}/v${att}`, { create: false }) || join(dir, 'qc', cleanShot, `v${att}`);
   const reportAbs = join(attDir, 'report.json');
   if (!isPlainFile(reportAbs)) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'REPORT_NOT_FOUND', `找不到验片报告：qc/${cleanShot}/v${att}/report.json`);

@@ -104,7 +104,7 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
 - 首行 `批准执行对账：疏通 <目标地址>`，后面固定 7 行：`ref：…`、`动作：…`、`角色：lead|owner`、`上一层：<地址|无>`、`派工路由：praise-decide|无`、`首次叫醒：<UTC ISO>`、`原因：…`（按需新建的消息末尾会附一行 `做法：…`）。
 - 首行 `批准执行对账：上报 <上一层地址>`，第 2 行起是要转发的完整正文。
 
-视频对账发来的 `视频对账：疏通 <目标地址>`（后面是片子、动作、角色、上一层、首次叫醒、原因各一行，没有「派工路由」行）和 `视频对账：上报 <BUILD 地址>`（正文首行 `[视频] 事故或卡住 <代号>`）同样按下面的步骤处理：疏通第 ① 条设回的路由取 `last_route_change` 的旧路线，必须是 `video-` 开头；上报原样转给 BUILD，BUILD 按「视频」一节处理。其他消息一律不处理，只回一句「不是对账点名的消息，不处理」。每条消息只处理首行点名的那一个地址，处理完后最后一条回复的最后一行单独写 `【已收尾】` 并结束本轮。修复员不建定时任务，不跑全量名单；`watch-list.mjs` 只留给人手动巡检。
+视频对账发来的 `视频对账：疏通 <目标地址>`（后面是片子、动作、角色、上一层、首次叫醒、原因各一行，没有 `ref` 和「派工路由」行）和 `视频对账：上报 <BUILD 地址>`（正文首行 `[视频] 事故或卡住 <代号>`）也由修复员处理，和批准执行的差别只有这几处：疏通第 ① 条设回的路由取 `last_route_change` 的旧路线，必须是 `video-` 开头；上报原样转给 BUILD，BUILD 按「视频」一节处理；疏通不了往上报一层时不看第 4 步的角色和标题，按消息里的「上一层」定首行：上一层是 BUILD（`角色：director`）首行 `[视频] 事故或卡住 <代号>`，否则（`角色：owner`、`producer`，上一层是导演）首行 `视频对账：<代号> 全片 上报`，第二行都写 `修复员疏通失败：<目标地址>`、依据和失败原因；幂等 `key` 用 `疏通|<目标地址>|<片子>|<动作>|<首次叫醒>`。其他消息一律不处理，只回一句「不是对账点名的消息，不处理」。每条消息只处理首行点名的那一个地址，处理完后最后一条回复的最后一行单独写 `【已收尾】` 并结束本轮。修复员不建定时任务，不跑全量名单；`watch-list.mjs` 只留给人手动巡检。
 
 **修复员不做的事**：不验收、不合并、不关 issue、不改配置（不改路由定义、章程和 GitHub 插件的跟进模型设置）、不回答问题、不代 lead 或 BUILD 拍板；不调用 GitHub（不用 `gh`、不用 GitHub 插件），需要的事实只取对账消息里给的内容。修复员绝不取消正在跑的一轮、不删除或清空排队消息、不归档或删除会话，只做设回路由、恢复、重试、插话和转发；绝不把会话切到派工路由以外的模型；绝不对消息没点名的会话动手。
 
@@ -163,8 +163,8 @@ M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`�
 
 ### 开导演会话
 
-1. 缺代号时推荐一个（英文小写加连字符），用按钮问用户。
-2. 在 M4 PRO 建片子项目：`~/.claude/scripts/new-project-init.sh --codename <代号> --tech generic --desc "<需求>"`，再 `node "$VS/scripts/vs.mjs" init --project <项目目录> --title <片名>`；用 `create_project` 登记（已有同名就复用）。
+1. 缺代号时推荐一个（英文小写加连字符，如 `doudou-park`），用按钮问用户；项目名用同一个词的 Title Case（如 `Doudou Park`，1–2 个词、不带连字符，建项目脚本只收这种写法）。
+2. 在 M4 PRO 建片子项目：`~/.claude/scripts/new-project-init.sh --codename "<Title Case 项目名>" --tech generic --desc "<需求>"`，再 `node "$VS/scripts/vs.mjs" init --project <项目目录> --title <片名> --codename <代号>`（一定带 `--codename`，否则代号取目录名、多出 `project-` 前缀，和会话标题、批准副本目录、云端目录对不上）；用 `create_project` 登记（已有同名就复用）。
 3. `send_to_session` 开导演会话，参数固定：
    - `device`：M4 PRO 的设备号（本机配置 `device_ids["m4-pro"]`，用 `list_machines` 核对）。它就是 BUILD 所在电脑（`isSelf: true`）时按「开 lead」的本机规则省略 `device`，在本机开。
    - `model_group`：`video-director`
@@ -185,7 +185,7 @@ M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`�
 | 关卡 0（只有新系列或新角色，分两张） | 先「裁定卡」：记录里互相矛盾的写法（请求里的 `conflicts`），每条给选项；裁定签名后再「定稿卡」：前 2 名候选图和逐条核对表（含头宽比、头身比、年龄感） | 特征怎么写；用哪张定稿 |
 | 关卡 1 | 故事梗概、镜头契约总表（镜头数、时长、每镜做法 A/C 和要点）、出图预算（张数）、视频模型（默认 MiniMax H3 起草，备用 Seedance 2.5） | 拍什么、出图花多少、用哪个视频模型 |
 | 关卡 2 | 全片关键帧动态分镜（配曲）、3 个样片和验片证据（`request.samples` 每条 `qc` 为 `pass`、`evidence_missing` 为 0）、视频预算（段数和秒数，按样片实测单价乘剩余镜头数算，不按估计；单价读不到写 `UNKNOWN` 和原因） | 量产范围和钱 |
-| 关卡 3 | 成片（交付版）、验片报告摘要（「待你看」的项附放大裁图）、实际花费（`order check` 的已用）、归档清单（`cloud plan` 要传的文件） | 收不收；哪些素材进系列库 |
+| 关卡 3 | 成片（交付版）、验片报告摘要（「待你看」的项附放大裁图）、实际花费（`order check` 的已用）、归档清单（`accept files` 输出里的交付包文件 `edit/delivery*`、`delivery/**`；`cloud plan` 要等关卡 3 签好才能跑） | 收不收；哪些素材进系列库 |
 | 例外（加预算、外传、改范围、待你看） | 要什么、为什么、花多少；「待你看」附 `needs_human_detail` 的放大裁图 | 批不批 |
 
 24 小时没回复只再提醒 1 次。
@@ -203,7 +203,7 @@ node "$VS/scripts/vs.mjs" gate verify --film "$F" --gate <关卡>   # 退出码 
 
 `--decision` 用户说通过写 `pass`、要改写 `change`；用户改了预算或模型就按改后的数传。签好后用 `send_to_session` 给导演发 `视频确认结果 <代号> <关卡>`，正文写决定、用户原话和批准文件路径。
 
-「待你看」（验片结论 `needs_human`）的镜头，用户看过放大图说可以后，BUILD 写免检记录：`node "$VS/scripts/vs.mjs" accept waive --film "$F" --shot <镜头> --attempt <N> --words "<用户原话>"`。免检记录要被关卡 3 的签名覆盖才算数，所以关卡 3 的请求必须覆盖 `accept files` 列出的全部文件（母版、交付版、剪辑表、全部 `report.json` 和免检记录）：`node "$VS/scripts/vs.mjs" gate request --film "$F" --gate g3 --pack <预览包> --file "$(node "$VS/scripts/vs.mjs" accept files --film "$F" --csv)"`。关卡 3 卡片上才第一次出现的「待你看」项：写完免检记录由 BUILD 用这条重发关卡 3 请求并签新版本，旧版本请求用 `--decision change --words "<用户原话>；补免检记录后重签"` 签掉，免得对账一直催它。
+「待你看」（验片结论 `needs_human`）的镜头，用户看过放大图说可以后，BUILD 写免检记录：`node "$VS/scripts/vs.mjs" accept waive --film "$F" --shot <镜头> --attempt <N> --words "<用户原话>"`。免检记录要被关卡 3 的签名覆盖才算数，所以关卡 3 的请求必须覆盖 `accept files` 列出的全部文件（母版、交付版、剪辑表、全部 `report.json` 和免检记录）：`node "$VS/scripts/vs.mjs" gate request --film "$F" --gate g3 --pack <预览包> --file "$(node "$VS/scripts/vs.mjs" accept files --film "$F" --csv)"`。关卡 3 卡片上才第一次出现的「待你看」项：写完免检记录由 BUILD 用这条重发关卡 3 请求（版本号自动加 1）并只签这个新版本；旧版本请求不用签（批准版本号只能往上走，签了新版再签旧版会被 `APPROVAL_VERSION_EXISTS` 拒绝；对账只催每个关卡版本号最大的请求）。
 
 ### 交片验收
 

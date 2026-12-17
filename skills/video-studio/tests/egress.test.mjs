@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXTURES_DIR, createTempEnv } from './fixtures/helpers.mjs';
 import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
@@ -79,5 +79,23 @@ test('SC7 egress check：测试密钥正确签名 → exit 0；签完改交付�
     const tampered = egress(d.signing, d.filmDir);
     assert.equal(tampered.status, 3);
     assert.equal(tampered.data.reason, 'FINGERPRINT_MISMATCH');
+  });
+});
+
+test('预审回归：关卡 3 签名没覆盖的交付文件、经软链伪装的交付文件 → exit 3', () => {
+  withTmp('vs-egress-cover-', (tmp) => {
+    const d = setup(tmp.root, tmp.env);
+    signGate(d.signing, d.filmDir, 'g3', [DELIVERY]);
+    writeFileSync(join(d.filmDir, 'edit', 'delivery-unapproved.mp4'), 'not signed\n');
+    const r = d.signing.runVs(['egress', 'check', '--film', d.filmDir, '--asset', 'edit/delivery-unapproved.mp4', '--service', 'google-drive', '--json'], d.signing.envVerify);
+    assert.equal(r.status, 3, r.stdout);
+    assert.equal(JSON.parse(r.stdout).reason, 'NOT_COVERED');
+
+    mkdirSync(join(d.filmDir, 'refs', 'photos'), { recursive: true });
+    writeFileSync(join(d.filmDir, 'refs', 'photos', 'real.jpg'), 'real photo\n');
+    symlinkSync('../refs/photos/real.jpg', join(d.filmDir, 'edit', 'delivery-leak.jpg'));
+    const leak = d.signing.runVs(['egress', 'check', '--film', d.filmDir, '--asset', 'edit/delivery-leak.jpg', '--service', 'google-drive', '--json'], d.signing.envVerify);
+    assert.equal(leak.status, 3, leak.stdout);
+    assert.equal(JSON.parse(leak.stdout).reason, 'SYMLINK_FORBIDDEN');
   });
 });

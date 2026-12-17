@@ -2,7 +2,7 @@
 // 读回 md5 后用 `cloud record` 比对写入 acceptance/cloud.jsonl（只追加）。
 // 本模块不连任何外部服务：上传和读回由导演或 BUILD 用插件完成，这里只列清单、算本机 md5、比对和记账。
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { closeSync, constants as fsConstants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, writeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { checkEgress, globMatch, readFilm, sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
@@ -37,21 +37,34 @@ export function deliveryPatterns(film) {
   return patterns.length > 0 ? patterns : [...DEFAULT_DELIVERY_PATTERNS];
 }
 
-function walkFiles(rootDir, filmDir, { recursive }) {
+function lstatOrNull(p) {
+  try {
+    return lstatSync(p);
+  } catch {
+    return null;
+  }
+}
+
+// 只在会进交付包的位置拦软链：edit/ 下不匹配白名单的中间文件（如预览软链）不管。
+function walkFiles(rootDir, filmDir, patterns, { recursive }) {
   const out = [];
-  const st = existsSync(rootDir) ? lstatSync(rootDir) : null;
+  const st = lstatOrNull(rootDir);
   if (!st) return out;
+  const relRoot = toPosixRel(filmDir, rootDir);
   if (st.isSymbolicLink() || !st.isDirectory()) {
-    throw new VsError(EXIT_CODES.CHECK_FAILED, 'DELIVERY_UNSAFE', `交付目录不能是软链或普通文件：${toPosixRel(filmDir, rootDir)}`);
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'DELIVERY_UNSAFE', `交付目录不能是软链或普通文件：${relRoot}`);
   }
   for (const entry of readdirSync(rootDir, { withFileTypes: true })) {
     if (entry.name.startsWith('.')) continue; // .gitignore、.DS_Store、合成时的隐藏临时文件
     const abs = join(rootDir, entry.name);
+    const rel = toPosixRel(filmDir, abs);
+    const inPackage = patterns.some((p) => globMatch(p, rel) || globMatch(p, `${rel}/_`));
     if (entry.isSymbolicLink()) {
-      throw new VsError(EXIT_CODES.CHECK_FAILED, 'DELIVERY_UNSAFE', `交付包里不能有软链：${toPosixRel(filmDir, abs)}`);
+      if (inPackage) throw new VsError(EXIT_CODES.CHECK_FAILED, 'DELIVERY_UNSAFE', `交付包里不能有软链：${rel}`);
+      continue;
     }
     if (entry.isDirectory()) {
-      if (recursive) out.push(...walkFiles(abs, filmDir, { recursive }));
+      if (recursive) out.push(...walkFiles(abs, filmDir, patterns, { recursive }));
       continue;
     }
     if (entry.isFile()) out.push(abs);
@@ -59,13 +72,31 @@ function walkFiles(rootDir, filmDir, { recursive }) {
   return out;
 }
 
+// 片子里要写入的目录：每一段都不能是软链（防止 BUILD 被诱导写到片子目录外）。
+export function ensureRealDir(filmDir, relDir, { create = true } = {}) {
+  let cur = resolve(filmDir);
+  for (const part of relDir.split('/').filter(Boolean)) {
+    cur = join(cur, part);
+    const st = lstatOrNull(cur);
+    if (!st) {
+      if (!create) return null;
+      mkdirSync(cur);
+      continue;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'SYMLINK_FORBIDDEN', `${toPosixRel(filmDir, cur)} 必须是真实目录，不能是软链或文件`);
+    }
+  }
+  return cur;
+}
+
 export function listDeliveryPackage(filmDir, { film = null } = {}) {
   const dir = resolve(filmDir);
   const doc = film || readFilm(dir);
   const patterns = deliveryPatterns(doc);
   const candidates = [
-    ...walkFiles(join(dir, 'edit'), dir, { recursive: false }),
-    ...walkFiles(join(dir, 'delivery'), dir, { recursive: true }),
+    ...walkFiles(join(dir, 'edit'), dir, patterns, { recursive: false }),
+    ...walkFiles(join(dir, 'delivery'), dir, patterns, { recursive: true }),
   ];
   const files = candidates
     .map((abs) => ({ abs, path: toPosixRel(dir, abs) }))
@@ -76,7 +107,11 @@ export function listDeliveryPackage(filmDir, { film = null } = {}) {
 
 export function readCloudRecords(filmDir) {
   const p = join(resolve(filmDir), CLOUD_RECORDS_REL);
-  if (!existsSync(p)) return [];
+  const st = lstatOrNull(p);
+  if (!st) return [];
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'CLOUD_RECORDS_CORRUPT', `${CLOUD_RECORDS_REL} 必须是普通文件，不能是软链`);
+  }
   const out = [];
   const lines = readFileSync(p, 'utf8').split(/\r?\n/);
   lines.forEach((line, idx) => {
@@ -180,11 +215,21 @@ export function cloudRecord(filmDir, { file, driveId, md5, size } = {}, { env = 
     target_folder: cloudTargetFolder(film.codename),
     recorded_at: new Date().toISOString(),
   };
-  const target = join(dir, CLOUD_RECORDS_REL);
-  mkdirSync(join(dir, 'acceptance'), { recursive: true });
-  if (existsSync(target) && lstatSync(target).isSymbolicLink()) {
-    throw new VsError(EXIT_CODES.RULE_REJECTED, 'SYMLINK_FORBIDDEN', `${CLOUD_RECORDS_REL} 不能是软链`);
+  const target = join(ensureRealDir(dir, 'acceptance'), 'cloud.jsonl');
+  let fd;
+  try {
+    // O_NOFOLLOW：记录文件是软链（含悬空软链）时直接失败，不跟着写到片子目录外。
+    fd = openSync(target, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW || 0), 0o644);
+  } catch (err) {
+    if (err?.code === 'ELOOP' || err?.code === 'EMLINK') {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'SYMLINK_FORBIDDEN', `${CLOUD_RECORDS_REL} 不能是软链`);
+    }
+    throw err;
   }
-  appendFileSync(target, `${JSON.stringify(record)}\n`, 'utf8');
+  try {
+    writeSync(fd, `${JSON.stringify(record)}\n`);
+  } finally {
+    closeSync(fd);
+  }
   return { ok: true, record };
 }

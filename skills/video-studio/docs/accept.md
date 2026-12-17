@@ -14,9 +14,9 @@ vs.mjs accept waive --film <目录> --shot <镜头号> --attempt <N> --words "<�
 
 | 项 | 检查 | 不满足时 |
 |---|---|---|
-| 1 | 关卡 3 批准 `gate verify` 通过（签名、副本、指纹），且签名覆盖 `accept files` 列出的全部文件：母版 `edit/master.mov`、剪辑表 `edit/edl.json`、交付包、全部 `qc/<镜头>/v<N>/report.json`、全部免检记录 `waiver.json` | 不通过 |
+| 1 | 关卡 3 批准 `gate verify --check-scope` 通过（签名、副本、指纹、批准范围指纹：签后改 `shots.json`、外传白名单、预算都算没批），且签名覆盖 `accept files` 列出的全部文件：母版 `edit/master.mov`、剪辑表 `edit/edl.json`、交付包、全部 `qc/<镜头>/v<N>/report.json`、全部免检记录 `waiver.json` | 不通过 |
 | 2 | 母版交接处验片：至少有一份 `kind: transition` 的 `report.json` 的输入指纹等于当前母版，且这些报告都是 `pass`（或 `needs_human` 有有效免检记录） | 不通过 |
-| 3 | `shots.json` 里每一镜最新一份关键帧/视频验片报告是 `pass`；`needs_human` 要有有效免检记录 | 不通过 |
+| 3 | `shots.json` 里每一镜最新一份视频验片报告（`kind: video`；做法 A 的关键帧报告不算）是 `pass`，且不是 `valid: false`；`needs_human` 要有有效免检记录；`shots.json` 没有镜头也算不过 | 不通过 |
 | 4 | 已签批预算没有超用（`budget.mjs` 同一份余额），批准副本对账无误 | 不通过 |
 | 5 | `orders.jsonl` 里没有既没收取也没失败的下单 | 未就绪 |
 | 6 | 没有在跑的代码渲染（`tmp/render/<镜头>/chrome-profile-<pid>-*` 目录在、且 pid 还活着） | 未就绪 |
@@ -44,7 +44,8 @@ vs.mjs cloud record --film <目录> --file <交付文件> --drive-id <云端文�
 ```
 
 - **交付包**：片子外传白名单里「发往 `google-drive` 且 `requires_gate: g3`」的规则匹配到的文件（模板默认 `edit/delivery*`、`delivery/**`；跳过 `.` 开头的隐藏文件，遇到软链直接报错）。母版、剪辑表和过程文件不上传。
-- **关卡 3 先验签**：`plan` 和 `record` 对每个文件都走 `egress check`（`google-drive`），关卡 3 没有验签通过的批准时退出码 `3`（`EGRESS_DENIED`）。
+- **关卡 3 先验签**：`plan` 和 `record` 对每个文件都走 `egress check`（`google-drive`）：关卡 3 没有验签通过的批准（含范围指纹）、这个文件不在关卡 3 签名覆盖的文件里（`reason: NOT_COVERED`）、或路径经过软链（`reason: SYMLINK_FORBIDDEN`），都退出码 `3`（`EGRESS_DENIED`）。
+- **不写到片子外**：`acceptance/` 和 `cloud.jsonl` 是软链（含悬空软链）时拒绝写入（`SYMLINK_FORBIDDEN`）；`edit/` 里不进交付包的软链（如预览）不影响，交付包里的软链报 `DELIVERY_UNSAFE`。
 - `plan` 列出每个文件的大小、本机 md5、sha256、目标目录 `VideoStudio/片子/<代号>/交付/`，以及是否已有一致的云端记录。
 - `record` 比对读回的 md5（和可选的大小）：不一致退出码 `2`（`CLOUD_MISMATCH`），不写记录；一致时向 `acceptance/cloud.jsonl` 追加一行（文件、大小、md5、sha256、`drive_id`、读回 md5、目标目录、时间）。文件不在交付包里退出码 `3`（`NOT_IN_DELIVERY`）；md5 不是 32 位十六进制退出码 `1`（`BAD_MD5`）。
 

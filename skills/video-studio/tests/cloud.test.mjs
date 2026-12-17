@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTempEnv } from './fixtures/helpers.mjs';
 import { makeAcceptReadyFilm, md5Of } from './fixtures/accept/make-film.mjs';
@@ -87,6 +87,50 @@ test('cloud plan：关卡 3 没签名 → exit 3 EGRESS_DENIED；签名后列出
     assert.equal(data.files[0].md5, md5Of(join(signed.filmDir, 'edit', 'delivery.mp4')));
     assert.equal(data.files[0].recorded, false);
     assert.deepEqual(data.pending, ['edit/delivery.mp4']);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('预审回归：cloud.jsonl 是悬空软链、acceptance/ 是软链时 cloud record 拒绝，片子外不产生文件', () => {
+  const tmp = createTempEnv('vs-cloud-symlink-');
+  try {
+    const f = makeAcceptReadyFilm(tmp.root, tmp.env, { cloud: false });
+    const md5 = md5Of(join(f.filmDir, 'edit', 'delivery.mp4'));
+    const escaped = join(tmp.root, 'outside-escaped.jsonl');
+    mkdirSync(join(f.filmDir, 'acceptance'), { recursive: true });
+    symlinkSync(escaped, join(f.filmDir, 'acceptance', 'cloud.jsonl'));
+    const r = f.runVs(['cloud', 'record', '--film', f.filmDir, '--file', 'edit/delivery.mp4', '--drive-id', 'd1', '--md5', md5, '--json'], f.env);
+    assert.equal(r.status, 3, r.stdout);
+    assert.equal(JSON.parse(r.stdout).code, 'SYMLINK_FORBIDDEN');
+    assert.equal(existsSync(escaped), false);
+
+    rmSync(join(f.filmDir, 'acceptance'), { recursive: true });
+    const outsideDir = join(tmp.root, 'outside-dir');
+    mkdirSync(outsideDir);
+    symlinkSync(outsideDir, join(f.filmDir, 'acceptance'));
+    const r2 = f.runVs(['cloud', 'record', '--film', f.filmDir, '--file', 'edit/delivery.mp4', '--drive-id', 'd1', '--md5', md5, '--json'], f.env);
+    assert.equal(r2.status, 3, r2.stdout);
+    assert.deepEqual(readdirSync(outsideDir), []);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('预审回归：关卡 3 签后新放进交付包的文件不在签名覆盖里 → cloud plan / record 拒绝', () => {
+  const tmp = createTempEnv('vs-cloud-uncovered-');
+  try {
+    const f = makeAcceptReadyFilm(tmp.root, tmp.env, { cloud: false });
+    writeFileSync(join(f.filmDir, 'edit', 'delivery-unapproved.mp4'), 'not signed\n');
+    const plan = f.runVs(['cloud', 'plan', '--film', f.filmDir, '--json'], f.env);
+    assert.equal(plan.status, 3, plan.stdout);
+    assert.equal(JSON.parse(plan.stdout).reason, 'NOT_COVERED');
+    const rec = f.runVs(
+      ['cloud', 'record', '--film', f.filmDir, '--file', 'edit/delivery-unapproved.mp4', '--drive-id', 'x', '--md5', md5Of(join(f.filmDir, 'edit', 'delivery-unapproved.mp4')), '--json'],
+      f.env,
+    );
+    assert.equal(rec.status, 3);
+    assert.equal(JSON.parse(rec.stdout).reason, 'NOT_COVERED');
   } finally {
     tmp.cleanup();
   }
