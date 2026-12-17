@@ -163,7 +163,7 @@ M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`�
 
 ### 开导演会话
 
-1. 缺代号时推荐一个（英文小写加连字符，如 `doudou-park`），用按钮问用户；项目名用同一个词的 Title Case（如 `Doudou Park`，1–2 个词、不带连字符，建项目脚本只收这种写法）。
+1. 缺代号时推荐一个（英文小写加连字符，如 `rainy-garden`），用按钮问用户；项目名用同一个词的 Title Case（如 `Rainy Garden`，1–2 个词、不带连字符，建项目脚本只收这种写法）。
 2. 在 M4 PRO 建片子项目：`~/.claude/scripts/new-project-init.sh --codename "<Title Case 项目名>" --tech generic --desc "<需求>"`，再 `node "$VS/scripts/vs.mjs" init --project <项目目录> --title <片名> --codename <代号>`（一定带 `--codename`，否则代号取目录名、多出 `project-` 前缀，和会话标题、批准副本目录、云端目录对不上）；用 `create_project` 登记（已有同名就复用）。
 3. `send_to_session` 开导演会话，参数固定：
    - `device`：M4 PRO 的设备号（本机配置 `device_ids["m4-pro"]`，用 `list_machines` 核对）。它就是 BUILD 所在电脑（`isSelf: true`）时按「开 lead」的本机规则省略 `device`，在本机开。

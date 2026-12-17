@@ -110,7 +110,7 @@ export function makeAcceptReadyFilm(root, baseEnv, { needsHuman = false, waive =
   writeJson(join(filmDir, 'qc', 'S06', 'v2', 'report.json'), report('S06', 2, 'transition', 'pass', { inputs: [{ file: 'edit/master.mov', sha256: masterSha }] }));
 
   if (needsHuman && waive) {
-    mustRun(signing, ['accept', 'waive', '--film', filmDir, '--shot', 'S07', '--attempt', '1', '--words', '兜兜那镜我看过了，可以']);
+    mustRun(signing, ['accept', 'waive', '--film', filmDir, '--shot', 'S07', '--attempt', '1', '--words', 'S07 那镜我看过了，可以']);
   }
 
   let g3 = null;
