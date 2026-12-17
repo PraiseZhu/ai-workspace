@@ -292,6 +292,24 @@ test('lead 退回回归：已批件数与 budget.mjs 同口径——其他关卡
     { gate: 'g2', version: 1, decision: 'pass', budget: { images: 7 } },
   ]);
   assert.equal(sum.approved.images, 12);
+  // 同一 budget 版本出现两次只计一次
+  assert.equal(decide([
+    { gate: 'budget', version: 1, decision: 'pass', budget: { images: 2 } },
+    { gate: 'budget', version: 1, decision: 'pass', budget: { images: 2 } },
+  ]).approved.images, 2);
+});
+
+test('lead 退回回归（复现原数据）：g1-v1 pass 10 + g1-v2 change + budget-v1 pass 5、已用 4 张 → 已批 5，发 budget_80', () => {
+  const orders = [1, 2, 3, 4].map((n) => ({ type: 'order', order_id: `ord-${n}`, shot: 'S01', step: 'keyframe', created_at: '2026-12-16T11:59:00.000Z' }));
+  const decisions = [
+    { gate: 'g1', version: 1, decision: 'pass', budget: { images: 10, videos: 0, video_sec: 0 } },
+    { gate: 'g1', version: 2, decision: 'change', budget: null },
+    { gate: 'budget', version: 1, decision: 'pass', budget: { images: 5, videos: 0, video_sec: 0 } },
+  ];
+  const f = film({ orders, approvals: { requests: [], decisions } });
+  assert.equal(budgetUsage(f).approved.images, 5);
+  const due = computeDue({ films: [f] }, OPTS);
+  assert.ok(due.due.some((a) => a.key === 'unit|budget_80|images@5'), due.due.map((a) => a.key).join(', '));
 });
 
 test('预审回归：预览渲染（render_preview / preview:true）不是片段，不催验片', () => {

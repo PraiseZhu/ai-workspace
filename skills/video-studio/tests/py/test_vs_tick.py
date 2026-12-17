@@ -291,6 +291,27 @@ class ReviewRegressionTests(TickTestBase):
         self.tick(client, [], mode="ring", now=T0 + 120 * 60, env=env)
         self.assertEqual(len([s for s in client.dispatched_to() if s == "sess-director"]), 5)
 
+    def test_real_reconcile_late_clash_rewakes_director_every_20_minutes(self):
+        """lead 退回回归（端到端）：真实 vs-reconcile.mjs 读撞车夹具 → vs-tick 连跑多轮，导演每 20 分钟被叫一次。
+
+        撤掉 reconcile-rules 里撞车动作的 repeat_sec，这条会失败（只在第 0 分钟叫 1 次）。"""
+        env = {
+            **os.environ, **self.env,
+            "VIDEO_STUDIO_FILMS_ROOT": str(SKILL_ROOT / "tests" / "fixtures" / "reconcile" / "films-clash"),
+            "VIDEO_STUDIO_DIRECTOR_DEVICE": "dev-local",
+            "VIDEO_STUDIO_FIXER_SESSION": "sess-fixer",
+            "VIDEO_STUDIO_BUILD_SESSION": "sess-build",
+        }
+        client = FakeClient()
+        for minutes in (0, 5, 10, 15, 20, 25, 30, 40, 45, 65):
+            vs_tick.run_once(client=client, mode="ring", now=T0 + minutes * 60, directory=self.tmp, env=env)
+        clash_rows = [r for r in self.rows() if r["key"] == "fixture-clash|queue_timeout|ord-1>late>clash"]
+        # 第 0 分钟首叫；20 分钟疏通、40 分钟上报（这两轮先升级不重叫）；25、45、65 分钟按「距上次满 20 分钟」重叫
+        self.assertEqual([(r["level"], r["outcome"]) for r in clash_rows], [
+            (0, "rung"), (1, "unstuck"), (0, "rewoke"), (2, "reported"), (0, "rewoke"), (0, "rewoke"),
+        ])
+        self.assertNotIn("sess-exec-a", client.dispatched_to())
+
     def test_repeat_action_on_remote_target_reports_once_per_day(self):
         a = action("vid", target="sess-far", device="dev-other", repeat_sec=1200)
         client = FakeClient()

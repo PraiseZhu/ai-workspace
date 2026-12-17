@@ -312,9 +312,13 @@ export function budgetUsage(film) {
   // 最新版不是 pass 或不带预算就不计，绝不回退去算被取代的旧版。
   const counts = (d) => d && d.decision === 'pass' && d.budget && typeof d.budget === 'object';
   const latestByGate = new Map();
+  const seenBudget = new Set();
   for (const d of film.approvals?.decisions || []) {
     if (!d || typeof d.gate !== 'string') continue;
     if (d.gate === 'budget') {
+      const key = `${d.gate}#${d.version}`;
+      if (seenBudget.has(key)) continue; // 同一 gate+version 不重复计
+      seenBudget.add(key);
       if (counts(d)) for (const k of Object.keys(approved)) approved[k] += Number(d.budget[k]) || 0;
     } else {
       const prev = latestByGate.get(d.gate);
