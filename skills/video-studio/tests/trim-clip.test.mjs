@@ -362,3 +362,40 @@ test('样片裁帧后重验：既有文件一个不动，视频验片包默认�
     e.cleanup();
   }
 });
+
+// SC8：派工没登记只查进行中的对象
+test('SC8 computeDue 的 worker_unregistered：已收货、已失败的单和已定稿的镜头不报；还没收货的单、还没定稿的镜头照报', async () => {
+  const { computeDue } = await import('../scripts/lib/reconcile-rules.mjs');
+  const OPTS = { at: '2026-12-18T12:00:00.000Z', directorDevice: 'dev-local', buildSession: 'sess-build' };
+  const t0 = '2026-12-18T10:00:00.000Z';
+  const passReport = (shot, extra = {}) => ({ shot, attempt: 1, kind: 'video', result: 'pass', recorded_at: t0, at: t0, ...extra });
+  const film = {
+    codename: 'unit',
+    status: 'active',
+    director_session: 'sess-director',
+    workers: [],
+    approvals: { requests: [], decisions: [] },
+    master: null,
+    acceptance: { requests: [], results: [] },
+    disk_free_gb: 500,
+    shots: [
+      { id: 'S01', owner: 'shot-done' }, // 最新视频验片 pass：已定稿
+      { id: 'S02', owner: 'shot-open' }, // 没有验片
+      { id: 'S03', owner: 'shot-candidate' }, // 候选版只过单路：还没定稿
+    ],
+    orders: [
+      { type: 'order', order_id: 'o-collected', shot: 'S09', step: 'gen', owner: 'order-collected', created_at: t0 },
+      { type: 'collect', source: 'collect', order_id: 'o-collected', shot: 'S09', step: 'gen', files: [], collected_at: t0 },
+      { type: 'order', order_id: 'o-failed', shot: 'S09', step: 'gen', owner: 'order-failed', created_at: t0 },
+      { type: 'fail', order_id: 'o-failed', shot: 'S09', step: 'gen', reason: 'x', failed_at: t0 },
+      { type: 'order', order_id: 'o-open', shot: 'S09', step: 'gen', owner: 'order-open', created_at: t0 },
+    ],
+    qc: [passReport('S01'), passReport('S03', { final_review_required: true })],
+  };
+  const pick = (f) => computeDue({ films: [f] }, OPTS).due.filter((a) => a.rule === 'worker_unregistered').map((a) => a.subject);
+  assert.deepEqual(pick(film), ['order-open', 'shot-candidate', 'shot-open']);
+  // 同一个 owner 既有历史单又有进行中的单：只列进行中的
+  const mixed = { ...film, orders: [...film.orders, { type: 'order', order_id: 'o-open-2', shot: 'S09', step: 'gen', owner: 'order-collected', created_at: t0 }] };
+  const due = computeDue({ films: [mixed] }, OPTS).due.filter((a) => a.rule === 'worker_unregistered');
+  assert.deepEqual(due.find((a) => a.subject === 'order-collected').details.orders, ['o-open-2']);
+});

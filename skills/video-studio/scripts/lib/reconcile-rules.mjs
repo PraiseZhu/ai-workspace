@@ -698,7 +698,9 @@ function evaluateAcceptance(ctx, push) {
 
 // 干活的会话（镜头 owner、下单 owner）必须在 workers.jsonl 里登记过；没登记就叫醒导演补登记或重派。
 // 快照没有 workers 字段（#338 之前的旧快照）时不查。
-function evaluateWorkers(ctx, index, push) {
+// 只查还在进行的对象：已收货或已失败的单、最新视频验片已 pass（定稿，含双人复核）的镜头不报，
+// 避免 orders.jsonl 里改不了的历史单（旧的自由文本 owner）每 30 分钟叫醒导演。
+function evaluateWorkers(ctx, index, passed, push) {
   const { film } = ctx;
   if (!Array.isArray(film.workers)) return;
   const registered = new Set();
@@ -716,8 +718,14 @@ function evaluateWorkers(ctx, index, push) {
     if (!owners.has(raw)) owners.set(raw, { shots: [], orders: [] });
     owners.get(raw)[kind].push(id);
   };
-  for (const shot of film.shots || []) note(shot.owner, 'shots', shot.id);
-  for (const order of index.orders.values()) note(order.owner, 'orders', order.order_id);
+  for (const shot of film.shots || []) {
+    if (passed.has(shot.id)) continue;
+    note(shot.owner, 'shots', shot.id);
+  }
+  for (const order of index.orders.values()) {
+    if (index.collects.has(order.order_id) || index.fails.has(order.order_id)) continue;
+    note(order.owner, 'orders', order.order_id);
+  }
   const rule = ruleById('worker_unregistered');
   for (const [owner, refs] of [...owners.entries()].sort()) {
     const { session } = splitAddress(owner);
@@ -766,7 +774,7 @@ export function computeDue(snapshot, options = {}) {
     evaluateBudget(ctx, push);
     evaluateDisk(ctx, push);
     evaluateAcceptance(ctx, push);
-    evaluateWorkers(ctx, index, push);
+    evaluateWorkers(ctx, index, passed, push);
   }
   actions.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const seen = new Set();
