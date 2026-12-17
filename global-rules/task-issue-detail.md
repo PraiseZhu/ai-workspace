@@ -23,6 +23,7 @@
 12. **验收项由验收方打勾（2026-12-04 用户定）。** 子 issue 的验收项由 lead 合并后勾掉自己验证过的项；总 issue 的验收项由 BUILD 验收时勾。真机层（cindy-mac、cindy-windows、cindy-linux）有自动化运行证据的（同步管家报告、送测脚本的退出码与日志、local-review 里的 e2e 证据等），验收方按证据判并勾选，不标「人工手测」，不再找用户确认；BUILD 验收时在这一项的结果行写 `"evidence_kind": "auto"` 和非空的 `"evidence_source"`（证据来源原文）（2026-12-10 用户定，原技能仓 #138）。只有判据要人看画面的真机项（SC 写了「证据：看画面」，或没写标记、按 `global-rules/testing-standard.md` 第二节判据属于看画面）、界面档按 `global-rules/real-device-check.md` 三层比对结果有「请人看」的真机项和 `paid` 层才留给用户确认。其余没验到的黑盒层（cindy-mac、cindy-windows、cindy-linux、paid、github-live）在行尾标「人工手测」，不留空白。写总 issue 和子 issue 时，真机层的 SC 在验证层后写明「证据：自动（<来源>）」或「证据：看画面」。执行会话不手工勾验收项。
 13. **上线后才能验的项，开工前写明。** 写进总 issue「上线后验证」一节：谁验、怎么验、什么时候验（需要时设定时任务）。
 14. **PR 没合就关了，要判断错在 PR 还是 issue（2026-10-26 用户定）。** 谁关的 PR 谁当场归入四类之一：换 PR 重做、PR 做错了、issue 本身错了、不做了/说不清（最后一类问用户）。处理方式见下方「第 14 条」。
+15. **真实环境声明与验收项（2026-12-17 定，PraiseZhu/ai-workspace#310）。** 子 issue 和独立 issue 在「验收标准」前写「真实环境」段，第一行二选一：`涉及：<外部服务 / Windows / 线上状态，可多选>（<一句话说明>）` 或 `不涉及：<原因>`。碰到外部服务（模型接口、GitHub、第三方服务）、Windows 专有行为或线上已部署服务状态即算涉及；涉及时「验收标准」至少要有 1 条真实环境验收项（验证层为 `cindy-mac` / `cindy-windows` / `cindy-linux` / `paid` / `github-live` 之一），涉及 Windows 时必须有 `cindy-windows` 层 SC。`2026-12-18T00:00:00+08:00` 前创建且未写「真实环境」段的旧 issue 不要求补写；截止时间及之后创建的 issue 缺段、首行格式不对或缺对应真实环境 SC（以及已按新模板写「真实环境」段但缺对应 SC 的 issue），`batch.mjs status` 判 `invalid`、不派单，交 BUILD 按「补格式」补齐。
 
 ## 第 7 条 · 总 issue 清单对齐
 
