@@ -260,6 +260,21 @@ class ReviewRegressionTests(TickTestBase):
             (0, "rung"), (1, "unstuck"), (0, "rewoke"), (2, "reported"), (0, "rewoke"), (0, "rewoke"),
         ])
 
+    def test_repeat_rewake_to_archived_target_stops_and_reports_once(self):
+        """第 2 轮预审回归：重敲时目标已归档，不能当临时错误每 5 分钟再敲。"""
+        env = {**self.env, "VIDEO_STUDIO_FIXER_SESSION": "sess-fixer"}
+        a = action("vid", repeat_sec=1200)
+        client = FakeClient()
+        self.tick(client, [a], mode="ring", now=T0, env=env)
+        self.tick(client, [a], mode="ring", now=T0 + 20 * 60, env=env)
+        client.errors = {"sess-exec": "ARCHIVED"}
+        for minutes in (25, 30, 35, 45, 65, 120):
+            self.tick(client, [a], mode="ring", now=T0 + minutes * 60, env=env)
+        self.assertEqual(client.dispatched_to(), ["sess-exec", "sess-fixer", "sess-exec", "sess-director"])
+        self.assertEqual([(r["level"], r["outcome"]) for r in self.rows()], [
+            (0, "rung"), (1, "unstuck"), (0, "undeliverable"), (2, "reported"),
+        ])
+
     def test_repeat_action_on_remote_target_reports_once_per_day(self):
         a = action("vid", target="sess-far", device="dev-other", repeat_sec=1200)
         client = FakeClient()

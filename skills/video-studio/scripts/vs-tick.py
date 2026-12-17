@@ -399,8 +399,15 @@ class Tick:
                     cache[key]["last_at"] = self.now
                 else:
                     cache[key] = {"level": LEVEL_WAKE, "first_at": self.now, "last_at": self.now, **once_flag}
+            elif repeat and error in UNDELIVERABLE:
+                # 目标已送不到（归档、删除等）：停止重敲；还没上报过就立即上报，上报成功后记到 level 2。
+                self.log(action, level=LEVEL_WAKE, ok=False, outcome="undeliverable", deliver_to=addr(device, session),
+                         message=message, error=error)
+                cache[key].pop("last_at", None)
+                if cache[key]["level"] < LEVEL_REPORT and not self.report(action, f"叫不醒：{error}", self.now):
+                    cache[key]["level"] = LEVEL_REPORT
             elif repeat:
-                # 重敲失败不改缓存：升级照常按首次时间走，下一轮再敲。
+                # 重敲遇临时错误不改缓存：升级照常按首次时间走，下一轮再敲。
                 self.log(action, level=LEVEL_WAKE, ok=False, outcome="retry_next_round", deliver_to=addr(device, session),
                          message=message, error=error)
             elif error in UNDELIVERABLE:
