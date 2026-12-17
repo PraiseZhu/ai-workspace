@@ -8,7 +8,8 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 
-export const VALID_LINEAGE_SOURCES = Object.freeze(['collect', 'import', 'render']);
+// trim：视频单交回的片段按契约帧数裁出的派生片段（order trim），记在原视频单下，input_sha 指向原片段。
+export const VALID_LINEAGE_SOURCES = Object.freeze(['collect', 'import', 'render', 'trim']);
 export const VALID_IMPORT_SOURCES = Object.freeze(['flow', 'manual']);
 
 export function ordersFilePath(filmDir) {
@@ -123,6 +124,7 @@ export function traceLineage(orders, targetSha) {
       step: node.step,
       order_id: node.order_id,
       path: node.path,
+      ...(node.source === 'trim' && node.record?.trim ? { trim: node.record.trim } : {}),
     })),
   };
 }
@@ -171,7 +173,7 @@ export function auditFilm(filmDir, { sha } = {}) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'NO_LINEAGE',
-        `在 orders.jsonl 中查不到该文件的合法来路（仅认 collect/import/render）：${resolvedSha}`,
+        `在 orders.jsonl 中查不到该文件的合法来路（仅认 collect/import/render/trim）：${resolvedSha}`,
         { sha256: resolvedSha },
       );
     }

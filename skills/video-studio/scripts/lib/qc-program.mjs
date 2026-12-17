@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildLineageIndex, readOrders } from './audit.mjs';
 import { buildShotContract } from './contract.mjs';
 import { findShot, readFilm, readJsonFile, readShots, warmthUnitOf } from './film.mjs';
 import {
@@ -1061,6 +1062,20 @@ export function runProgramQc({
       audio_tracks: decoded.probe.audio_tracks,
       timestamps_source: decoded.timestamps_source,
     };
+    // 输入是 order trim 裁出的派生片段时，把来路（原视频单、裁剪区间、原片段 sha256）记进 program.json
+    if (filmDir) {
+      const node = buildLineageIndex(readOrders(filmDir)).get(inputInfo.sha256);
+      if (node && node.source === 'trim' && node.record?.trim) {
+        const t = node.record.trim;
+        inputInfo.trimmed_from = {
+          order_id: node.order_id,
+          source_file: t.source_file,
+          source_sha256: t.source_sha256,
+          start_frame: t.start_frame,
+          end_frame: t.end_frame,
+        };
+      }
+    }
 
     // Spec check
     const contractFps = film?.fps || decoded.fps || 24;

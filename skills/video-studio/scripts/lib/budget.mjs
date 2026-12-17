@@ -9,6 +9,7 @@ import {
   verifyApprovalFile,
 } from './approvals.mjs';
 import { readOrders } from './audit.mjs';
+import { billedVideoSec } from './reconcile-rules.mjs';
 import { readFilm, readJsonFile, readShots } from './film.mjs';
 import { EXIT_CODES, SKILL_ROOT, VsError, resolveVideoApprovalsDir } from './paths.mjs';
 
@@ -352,9 +353,13 @@ export function collectVerifiedApprovals(filmDir, { env = process.env, configPat
 
 export function computeBudgetUsage(orders, { shotsById = null } = {}) {
   const failedIds = new Set(orders.filter((o) => o.type === 'fail').map((o) => o.order_id));
-  const collectedIds = new Set(
-    orders.filter((o) => o.type === 'collect' || o.source === 'collect').map((o) => o.order_id),
-  );
+  const collectById = new Map();
+  for (const o of orders) {
+    if ((o.type === 'collect' || o.source === 'collect') && o.order_id && !collectById.has(o.order_id)) {
+      collectById.set(o.order_id, o);
+    }
+  }
+  const collectedIds = new Set(collectById.keys());
 
   let images = 0;
   let videos = 0;
@@ -371,10 +376,8 @@ export function computeBudgetUsage(orders, { shotsById = null } = {}) {
 
     if (billing.kind === 'video') {
       videos += 1;
-      const dur = Number(rec.duration_sec);
-      if (Number.isFinite(dur) && dur > 0) {
-        videoSec += dur;
-      }
+      // 请求时长与实出时长取大（见 reconcile-rules.mjs billedVideoSec）
+      videoSec += billedVideoSec(rec, collectById.get(rec.order_id));
     } else {
       images += 1;
     }

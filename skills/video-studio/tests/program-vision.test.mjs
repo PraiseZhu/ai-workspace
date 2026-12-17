@@ -1,0 +1,229 @@
+// 子 14（PraiseZhu/ai-workspace#341）SC4：程序检查的看图确认题进验片包，两路答过后不再挡成 needs_human。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { programVisionQuestions, questionDefectType, writePng } from '../scripts/lib/qc-vision.mjs';
+import { runVs } from './fixtures/helpers.mjs';
+import { keyPath, perfectVision, readJson, setupVisionEnv, syntheticScene } from './fixtures/vision/make-vision.mjs';
+
+const VERIFIER = 'claude-opus-5-5';
+const VERIFIER_B = 'gemini-4-neon';
+const TRUSTED_VISION = {
+  kind: 'vision',
+  status: 'trusted',
+  by_route: {
+    'video-qc': { status: 'trusted', model_readback: VERIFIER },
+    'video-qc-b': { status: 'trusted', model_readback: VERIFIER_B },
+  },
+};
+
+const REF_STATS_QUESTION = {
+  id: 'ref_stats',
+  question: '这张和参考帧的亮度冷暖差得明显吗？',
+  detail: { avg_luma: 61.2345, target_luma: 142, luma_rel_diff: -0.5688, warmth_rb: 0.8123, target_warmth_rb: 1.09, warmth_rb_diff: -0.2777 },
+};
+
+function writeProgram(e, extra = {}) {
+  const dir = join(e.filmDir, 'qc', 'S06', 'v1');
+  mkdirSync(dir, { recursive: true });
+  const program = {
+    schema: 1,
+    shot: 'S06',
+    attempt: 1,
+    kind: 'keyframe',
+    calibration: 'calibrated',
+    uncalibrated: false,
+    uncalibrated_items: [],
+    pass: true,
+    auto_pass: false,
+    defects: [],
+    suspicious_frames: [],
+    vision_questions: [REF_STATS_QUESTION],
+    ...extra,
+  };
+  writeFileSync(join(dir, 'program.json'), JSON.stringify(program, null, 2));
+}
+
+function setup({ programFirst = true, program = {}, hero = true } = {}) {
+  const e = setupVisionEnv('vs-progvq-');
+  mkdirSync(join(e.libDir, 'data'), { recursive: true });
+  writeFileSync(
+    join(e.libDir, 'data', 'trust.json'),
+    JSON.stringify({ schema: 1, suites: { hands: TRUSTED_VISION, grain: { kind: 'program', status: 'trusted' }, 'likeness-synth-series': TRUSTED_VISION } }),
+  );
+  if (hero) writePng(join(e.filmDir, 'refs', 'keyframes', 'S06.png'), syntheticScene(9));
+  if (programFirst) writeProgram(e, program);
+  const res = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'], e.env);
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', 1));
+  return { e, key };
+}
+
+function record(e, vision, { model = VERIFIER, route = 'video-qc' } = {}) {
+  const p = join(e.root, `vision-${Math.random().toString(16).slice(2)}.json`);
+  writeFileSync(p, JSON.stringify(vision));
+  const res = runVs(['qc', 'record', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--vision', p, '--verifier-model', model, '--route', route, '--json'], e.env);
+  assert.equal(res.status, 0, res.stdout || res.stderr);
+  return JSON.parse(res.stdout);
+}
+
+function report(e) {
+  return readJson(join(e.filmDir, 'qc', 'S06', 'v1', 'report.json'));
+}
+
+function programQid(key) {
+  const q = key.program_questions.find((x) => x.program_question_id === 'ref_stats');
+  assert.ok(q, JSON.stringify(key.program_questions));
+  return q.question_id;
+}
+
+test('SC4 出包：program.json 的 vision_questions 写成题目，题号经 key 追到程序检查；附参考帧，不写数值和倾向', () => {
+  const { e, key } = setup();
+  try {
+    const qid = programQid(key);
+    assert.equal(key.question_sources[qid], 'program.vision.ref_stats');
+    assert.ok(key.question_ids.includes(qid));
+    assert.equal(typeof key.program_sha256, 'string');
+    const ref = key.program_questions[0].reference;
+    assert.equal(ref.file, 'reference-ref_stats.png');
+    assert.equal(ref.source, 'refs/keyframes/S06.png');
+    const packDir = join(e.filmDir, 'qc', 'S06', 'v1', 'pack');
+    assert.ok(existsSync(join(packDir, 'reference-ref_stats.png')));
+
+    const raw = readFileSync(join(packDir, 'questions.json'), 'utf8');
+    const questions = JSON.parse(raw);
+    const q = questions.questions.find((x) => x.id === qid);
+    assert.equal(q.source, 'program.vision.ref_stats');
+    assert.match(q.question, /reference-ref_stats\.png/);
+    // 不写测出的数值、容差、程序的判断（标准答案或倾向性提示）
+    for (const needle of ['61.2', '142', '0.56', '1.09', '0.27', '差得明显', '程序检查', '程序认为', '容差', '超出', 'luma', 'warmth', 'detail']) {
+      assert.ok(!raw.includes(needle), `questions.json 不应出现「${needle}」`);
+    }
+    assert.ok(!JSON.stringify(questions.items).includes('reference'), '参考图不是条目');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('SC4 两路都答「过」、程序检查没有未校准项：qc report 不因看图题记 needs_human: ["program"]', () => {
+  const { e, key } = setup();
+  try {
+    record(e, perfectVision(key), { model: VERIFIER });
+    record(e, perfectVision(key), { model: VERIFIER_B, route: 'video-qc-b' });
+    const rep = report(e);
+    assert.equal(rep.result, 'pass', JSON.stringify(rep.needs_human_detail));
+    assert.ok(!rep.needs_human.includes('program'));
+    assert.equal(rep.program_vision_resolved, true);
+    assert.deepEqual(rep.program.vision_questions, [{ question: programQid(key), program_question: 'ref_stats' }]);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('SC4 任一路答「不过」：记缺陷（style_drift，带题号），结论 fail', () => {
+  const { e, key } = setup();
+  try {
+    const qid = programQid(key);
+    const input = key.items.find((i) => i.source === 'input').id;
+    record(e, perfectVision(key), { model: VERIFIER });
+    const no = perfectVision(key);
+    no.answers = no.answers.map((a) => (a.id === qid ? { id: qid, pass: false, items: [input], note: '整体明显比参考图暗' } : a));
+    record(e, no, { model: VERIFIER_B, route: 'video-qc-b' });
+    const rep = report(e);
+    assert.equal(rep.result, 'fail');
+    const d = rep.defects.find((x) => x.question === qid);
+    assert.ok(d, JSON.stringify(rep.defects));
+    assert.equal(d.type, 'style_drift');
+    assert.equal(d.source, 'video-qc-b');
+    assert.equal(questionDefectType('program.vision.ref_stats'), 'style_drift');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('SC4 程序检查有未校准项：看图题都答「过」也照旧记 needs_human: ["program"]', () => {
+  const { e, key } = setup({ program: { calibration: 'uncalibrated', uncalibrated: true, uncalibrated_items: ['ref_stats'] } });
+  try {
+    record(e, perfectVision(key), { model: VERIFIER });
+    record(e, perfectVision(key), { model: VERIFIER_B, route: 'video-qc-b' });
+    const rep = report(e);
+    assert.equal(rep.result, 'needs_human');
+    assert.ok(rep.needs_human.includes('program'));
+    assert.equal(rep.program_vision_resolved, undefined);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('SC4 题没进包（旧包或出包后 program.json 变了）：照旧记 needs_human: ["program"]', () => {
+  // 出包时还没有 program.json：包里没有这道题
+  const a = setup({ programFirst: false });
+  try {
+    assert.deepEqual(a.key.program_questions, []);
+    writeProgram(a.e);
+    record(a.e, perfectVision(a.key), { model: VERIFIER });
+    record(a.e, perfectVision(a.key), { model: VERIFIER_B, route: 'video-qc-b' });
+    assert.ok(report(a.e).needs_human.includes('program'));
+  } finally {
+    a.e.cleanup();
+  }
+  // 出包后重跑程序检查、多了一道题
+  const b = setup();
+  try {
+    writeProgram(b.e, { vision_questions: [REF_STATS_QUESTION, { id: 'other_check', question: '另一道题？' }] });
+    record(b.e, perfectVision(b.key), { model: VERIFIER });
+    record(b.e, perfectVision(b.key), { model: VERIFIER_B, route: 'video-qc-b' });
+    assert.ok(report(b.e).needs_human.includes('program'));
+  } finally {
+    b.e.cleanup();
+  }
+  // 程序检查本身判不过（有缺陷）：不由看图题解除
+  const c = setup({ program: { pass: false, defects: [{ type: 'event', frames: [3, 4] }] } });
+  try {
+    record(c.e, perfectVision(c.key), { model: VERIFIER });
+    record(c.e, perfectVision(c.key), { model: VERIFIER_B, route: 'video-qc-b' });
+    assert.ok(report(c.e).needs_human.includes('program'));
+  } finally {
+    c.e.cleanup();
+  }
+});
+
+test('SC4 没有参考帧文件时题面仍中性；只取 id 去重', () => {
+  const qs = programVisionQuestions({ vision_questions: [REF_STATS_QUESTION, REF_STATS_QUESTION] });
+  assert.equal(qs.length, 1);
+  assert.equal(qs[0].source, 'program.vision.ref_stats');
+  assert.equal(qs[0].reference, null);
+  assert.ok(!/\d/.test(qs[0].question));
+  assert.deepEqual(programVisionQuestions({}), []);
+});
+
+test('SC5 文档里 ref_stats 手工校准的写法确实生效：节里只放数值和 calibrated，来历写顶层 exam_calibration', async () => {
+  const { isItemUncalibrated, loadThresholds } = await import('../scripts/lib/qc-program.mjs');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const lib = mkdtempSync(join(tmpdir(), 'vs-refcal-'));
+  try {
+    mkdirSync(join(lib, 'data'), { recursive: true });
+    const write = (doc) => writeFileSync(join(lib, 'data', 'thresholds.json'), JSON.stringify(doc));
+    const env = { ...process.env, VIDEO_STUDIO_LIB_DIR: lib };
+    write({
+      schema: 1,
+      ref_stats: { luma_rel_tolerance: 0.35, warmth_rb_abs_tolerance: 0.1, calibrated: true },
+      exam_calibration: { ref_stats: { status: 'manual', by: 'lead', basis: '22 镜实测', source: '决策表', tested_at: '2026-12-18' } },
+    });
+    let t = loadThresholds({ env });
+    assert.equal(t.source, 'library');
+    assert.equal(isItemUncalibrated(t.thresholds, t.source, 'ref_stats'), false);
+    assert.equal(t.thresholds.ref_stats.luma_rel_tolerance, 0.35);
+    // 来历写进节里（非数值键）会被当成坏阈值，判未校准
+    write({ schema: 1, ref_stats: { luma_rel_tolerance: 0.35, warmth_rb_abs_tolerance: 0.1, calibrated: true, basis: '22 镜实测' } });
+    t = loadThresholds({ env });
+    assert.equal(isItemUncalibrated(t.thresholds, t.source, 'ref_stats'), true);
+    // 工具默认值仍是未校准
+    const d = loadThresholds({ env: { ...process.env, VIDEO_STUDIO_LIB_DIR: join(lib, 'none') } });
+    assert.equal(isItemUncalibrated(d.thresholds, d.source, 'ref_stats'), true);
+  } finally {
+    rmSync(lib, { recursive: true, force: true });
+  }
+});
