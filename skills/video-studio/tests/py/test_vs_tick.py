@@ -1,0 +1,404 @@
+"""vs-tick.py 外壳测试：用假的协议通道记录宿主调用，不叫醒任何真实会话。"""
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+SKILL_ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location("vs_tick", SKILL_ROOT / "scripts" / "vs-tick.py")
+vs_tick = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(vs_tick)
+
+FIELDS = ["at", "film", "self_device", "target_device", "target", "action", "level", "ok"]
+T0 = 1_797_422_400.0  # 2026-12-16T12:00:00Z，和夹具时间对齐，测试可重复
+
+
+class FakeClient:
+    """假协议通道：记录每次宿主调用，按预设回执答复。"""
+
+    def __init__(self, errors: dict[str, str] | None = None):
+        self.calls: list[tuple[str, dict]] = []
+        self.errors = errors or {}
+
+    def call(self, method, params):
+        self.calls.append((method, params))
+        target = params.get("target_session_id")
+        if target in self.errors:
+            raise vs_tick.RpcError(self.errors[target], "fake")
+        if method == "sessions.dispatch" and target is None:
+            return {"ok": True, "target_session_id": "sess-new-fixer"}
+        return {"ok": True}
+
+    def dispatched_to(self):
+        return [p.get("target_session_id") for m, p in self.calls if m == "sessions.dispatch"]
+
+    def dispatch_count(self):
+        return sum(1 for m, _ in self.calls if m == "sessions.dispatch")
+
+
+def action(key, *, target="sess-exec", device="dev-local", role="owner", upper="sess-director",
+           upper_device="dev-local", upper_role="director", once=False, film="film-a", repeat_sec=None):
+    return {
+        "key": f"{film}|rule|{key}", "film": film, "rule": "image_uncollected", "action": "collect",
+        "action_zh": "收取", "role": role, "target": target, "target_device": device,
+        "upper_role": upper_role, "upper": upper, "upper_device": upper_device,
+        "subject": key, "shot": "S01", "since": None, "due_at": "2026-12-16T12:00:00.000Z",
+        "once": once, "repeat_sec": repeat_sec, "reason": f"测试 {key}",
+    }
+
+
+class TickTestBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="vs-tick-"))
+        self.env = {"VIDEO_STUDIO_SELF_DEVICE": "dev-local"}
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def tick(self, client, due, *, mode, now=T0, env=None):
+        result = {"schema": 1, "at": "x", "films": ["film-a"], "due": due, "warnings": []}
+        return vs_tick.run_once(client=client, reconcile=lambda _at, _env: result, mode=mode, now=now,
+                                directory=self.tmp, env=self.env if env is None else env)
+
+    def rows(self):
+        path = self.tmp / "due-log.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+class Sc2RemoteAndRecordTests(TickTestBase):
+    def test_record_mode_never_dispatches_and_logs_eight_fields(self):
+        client = FakeClient()
+        due = [action("local"), action("remote", target="sess-far", device="dev-other"),
+               action("nosession", target=None, device=None)]
+        summary = self.tick(client, due, mode="record")
+        self.assertEqual(client.dispatch_count(), 0, "record 模式不能调用 sessions.dispatch")
+        self.assertEqual(client.calls, [], "record 模式不调用任何宿主方法")
+        rows = self.rows()
+        self.assertEqual(len(rows), 3)
+        for row in rows:
+            for field in FIELDS:
+                self.assertIn(field, row)
+            self.assertEqual(row["self_device"], "dev-local")
+            self.assertIn(row["level"], (0, 1, 2))
+        by_key = {r["key"]: r for r in rows}
+        self.assertEqual(by_key["film-a|rule|local"]["level"], 0)
+        self.assertIsNone(by_key["film-a|rule|local"]["ok"], "record 没有真叫醒，ok 记 null")
+        remote = by_key["film-a|rule|remote"]
+        self.assertEqual(remote["level"], 2)
+        self.assertEqual(remote["target_device"], "dev-other")
+        self.assertEqual(by_key["film-a|rule|nosession"]["level"], 2)
+        self.assertEqual(summary["dispatch_calls"], 0)
+
+    def test_record_mode_second_round_and_escalation_window_still_no_dispatch(self):
+        client = FakeClient()
+        due = [action("local"), action("remote", target="sess-far", device="dev-other")]
+        for minutes in (0, 5, 25, 45, 60 * 25):
+            self.tick(client, due, mode="record", now=T0 + minutes * 60)
+        self.assertEqual(client.dispatch_count(), 0)
+
+    def test_ring_mode_remote_target_is_never_dispatched_and_reports_level2(self):
+        client = FakeClient()
+        due = [action("remote", target="sess-far", device="dev-other")]
+        self.tick(client, due, mode="ring")
+        self.assertNotIn("sess-far", client.dispatched_to(), "不能尝试叫醒别台电脑的会话")
+        self.assertEqual(client.dispatched_to(), ["sess-director"], "上报给本机的上一层（导演）")
+        rows = self.rows()
+        self.assertEqual([r["level"] for r in rows], [2])
+        self.assertEqual(rows[0]["target_device"], "dev-other")
+        self.assertTrue(rows[0]["ok"])
+        self.assertEqual(rows[0]["outcome"], "reported")
+
+    def test_ring_mode_remote_target_with_remote_upper_dispatches_nothing(self):
+        client = FakeClient()
+        due = [action("remote", target="sess-far", device="dev-other", upper="sess-far-dir", upper_device="dev-other")]
+        self.tick(client, due, mode="ring")
+        self.assertEqual(client.dispatch_count(), 0)
+        rows = self.rows()
+        self.assertEqual(rows[0]["level"], 2)
+        self.assertFalse(rows[0]["ok"])
+        self.assertEqual(rows[0]["outcome"], "upper_not_local")
+
+    def test_unknown_device_counts_as_not_local(self):
+        client = FakeClient()
+        self.tick(client, [action("bare", device=None, upper=None, upper_device=None)], mode="ring")
+        self.assertEqual(client.dispatch_count(), 0)
+        self.assertEqual(self.rows()[0]["level"], 2)
+
+
+class RingTests(TickTestBase):
+    def test_local_targets_grouped_into_one_wake(self):
+        client = FakeClient()
+        self.tick(client, [action("a"), action("b")], mode="ring")
+        self.assertEqual(client.dispatched_to(), ["sess-exec"])
+        msg = client.calls[0][1]["message"]
+        self.assertTrue(msg.startswith("视频对账：本轮有 2 条提醒"))
+        rows = self.rows()
+        self.assertEqual([(r["level"], r["ok"]) for r in rows], [(0, True), (0, True)])
+
+    def test_single_wake_message_format(self):
+        client = FakeClient()
+        self.tick(client, [action("a")], mode="ring")
+        self.assertTrue(client.calls[0][1]["message"].startswith("视频对账：film-a S01 收取"))
+
+    def test_escalation_ladder_fixer_then_upper_once_each(self):
+        env = {**self.env, "VIDEO_STUDIO_FIXER_SESSION": "sess-fixer"}
+        due = [action("a")]
+        client = FakeClient()
+        self.tick(client, due, mode="ring", now=T0, env=env)
+        self.tick(client, due, mode="ring", now=T0 + 5 * 60, env=env)
+        self.tick(client, due, mode="ring", now=T0 + 20 * 60, env=env)
+        self.tick(client, due, mode="ring", now=T0 + 30 * 60, env=env)
+        self.tick(client, due, mode="ring", now=T0 + 40 * 60, env=env)
+        self.tick(client, due, mode="ring", now=T0 + 50 * 60, env=env)
+        self.assertEqual(client.dispatched_to(), ["sess-exec", "sess-fixer", "sess-director"])
+        self.assertEqual([r["level"] for r in self.rows()], [0, 1, 2])
+        self.assertTrue(client.calls[1][1]["message"].startswith("视频对账：疏通 dev-local::sess-exec"))
+
+    def test_fixer_on_other_device_is_ignored_and_one_off_fixer_created(self):
+        env = {**self.env, "VIDEO_STUDIO_FIXER_SESSION": "dev-other::sess-fixer"}
+        client = FakeClient()
+        self.tick(client, [action("a")], mode="ring", now=T0, env=env)
+        self.tick(client, [action("a")], mode="ring", now=T0 + 21 * 60, env=env)
+        self.assertNotIn("sess-fixer", client.dispatched_to())
+        create = client.calls[1][1]
+        self.assertTrue(create.get("silent"))
+        self.assertIn("title", create)
+        self.assertNotIn("target_session_id", create)
+
+    def test_undeliverable_target_reports_immediately(self):
+        client = FakeClient(errors={"sess-exec": "ARCHIVED"})
+        self.tick(client, [action("a")], mode="ring")
+        self.assertEqual(client.dispatched_to(), ["sess-exec", "sess-director"])
+        self.assertEqual([(r["level"], r["ok"]) for r in self.rows()], [(0, False), (2, True)])
+
+    def test_transient_error_retries_next_round(self):
+        client = FakeClient(errors={"sess-exec": "TIMEOUT"})
+        self.tick(client, [action("a")], mode="ring")
+        client.errors = {}
+        self.tick(client, [action("a")], mode="ring", now=T0 + 300)
+        self.assertEqual(client.dispatched_to(), ["sess-exec", "sess-exec"])
+        self.assertEqual([r["outcome"] for r in self.rows()], ["retry_next_round", "rung"])
+
+    def test_once_action_never_repeats_even_after_it_stops_being_due(self):
+        client = FakeClient()
+        a = action("gate", role="director", target="sess-director", upper="sess-build", upper_role="build", once=True)
+        self.tick(client, [a], mode="ring", now=T0)
+        self.tick(client, [], mode="ring", now=T0 + 3600)
+        self.tick(client, [a], mode="ring", now=T0 + 2 * 86400)
+        self.assertEqual(client.dispatched_to(), ["sess-director"])
+
+    def test_build_role_goes_through_fixer_report(self):
+        env = {**self.env, "VIDEO_STUDIO_FIXER_SESSION": "sess-fixer"}
+        client = FakeClient()
+        a = action("acc", role="build", target="sess-build", upper=None, upper_device=None, upper_role=None)
+        self.tick(client, [a], mode="ring", env=env)
+        self.assertEqual(client.dispatched_to(), ["sess-fixer"])
+        self.assertTrue(client.calls[0][1]["message"].startswith("视频对账：上报 dev-local::sess-build"))
+        self.assertEqual(self.rows()[0]["level"], 2)
+
+    def test_director_escalation_to_build_forwards_via_fixer(self):
+        env = {**self.env, "VIDEO_STUDIO_FIXER_SESSION": "sess-fixer"}
+        client = FakeClient()
+        a = action("d", role="director", target="sess-director", upper="sess-build", upper_role="build")
+        self.tick(client, [a], mode="ring", now=T0, env=env)
+        self.tick(client, [a], mode="ring", now=T0 + 41 * 60, env=env)
+        self.assertEqual(client.dispatched_to(), ["sess-director", "sess-fixer"])
+        self.assertIn("[视频] 事故或卡住 film-a", client.calls[1][1]["message"])
+
+
+class ReviewRegressionTests(TickTestBase):
+    """预审回归（PR #304 第 1 轮）。"""
+
+    def test_transient_unstick_and_report_errors_retry_next_round(self):
+        env = {**self.env, "VIDEO_STUDIO_FIXER_SESSION": "sess-fixer"}
+        due = [action("a")]
+        client = FakeClient()
+        self.tick(client, due, mode="ring", now=T0, env=env)
+        client.errors = {"sess-fixer": "TIMEOUT"}
+        self.tick(client, due, mode="ring", now=T0 + 20 * 60, env=env)
+        client.errors = {}
+        self.tick(client, due, mode="ring", now=T0 + 25 * 60, env=env)
+        client.errors = {"sess-director": "TIMEOUT"}
+        self.tick(client, due, mode="ring", now=T0 + 40 * 60, env=env)
+        client.errors = {}
+        self.tick(client, due, mode="ring", now=T0 + 45 * 60, env=env)
+        self.tick(client, due, mode="ring", now=T0 + 50 * 60, env=env)
+        self.assertEqual(client.dispatched_to(),
+                         ["sess-exec", "sess-fixer", "sess-fixer", "sess-director", "sess-director"])
+        self.assertEqual([(r["level"], r["outcome"]) for r in self.rows()], [
+            (0, "rung"), (1, "retry_next_round"), (1, "unstuck"), (2, "retry_next_round"), (2, "reported"),
+        ])
+
+    def test_once_report_with_transient_error_is_not_swallowed(self):
+        client = FakeClient(errors={"sess-director": "TIMEOUT"})
+        a = action("g0", target="sess-far", device="dev-other", once=True)
+        self.tick(client, [a], mode="ring", now=T0)
+        client.errors = {}
+        self.tick(client, [a], mode="ring", now=T0 + 300)
+        self.tick(client, [a], mode="ring", now=T0 + 2 * 86400)
+        self.assertEqual(client.dispatched_to(), ["sess-director", "sess-director"])
+        self.assertEqual([r["outcome"] for r in self.rows()], ["retry_next_round", "reported"])
+
+    def test_repeat_action_rewakes_local_target_every_interval_and_still_escalates(self):
+        env = {**self.env, "VIDEO_STUDIO_FIXER_SESSION": "sess-fixer"}
+        a = action("vid", repeat_sec=1200)
+        client = FakeClient()
+        for minutes in (0, 5, 15, 20, 25, 40, 45, 60, 65, 80):
+            self.tick(client, [a], mode="ring", now=T0 + minutes * 60, env=env)
+        # 0 叫醒；20 疏通（同一轮先升级，不重敲）；25 距上次敲门满 20 分钟重敲；40 上报；45、65 再重敲
+        self.assertEqual(client.dispatched_to(),
+                         ["sess-exec", "sess-fixer", "sess-exec", "sess-director", "sess-exec", "sess-exec"])
+        self.assertEqual([(r["level"], r["outcome"]) for r in self.rows()], [
+            (0, "rung"), (1, "unstuck"), (0, "rewoke"), (2, "reported"), (0, "rewoke"), (0, "rewoke"),
+        ])
+
+    def test_repeat_rewake_to_archived_target_stops_and_reports_once(self):
+        """第 2 轮预审回归：重敲时目标已归档，不能当临时错误每 5 分钟再敲。"""
+        env = {**self.env, "VIDEO_STUDIO_FIXER_SESSION": "sess-fixer"}
+        a = action("vid", repeat_sec=1200)
+        client = FakeClient()
+        self.tick(client, [a], mode="ring", now=T0, env=env)
+        self.tick(client, [a], mode="ring", now=T0 + 20 * 60, env=env)
+        client.errors = {"sess-exec": "ARCHIVED"}
+        for minutes in (25, 30, 35, 45, 65, 120):
+            self.tick(client, [a], mode="ring", now=T0 + minutes * 60, env=env)
+        self.assertEqual(client.dispatched_to(), ["sess-exec", "sess-fixer", "sess-exec", "sess-director"])
+        self.assertEqual([(r["level"], r["outcome"]) for r in self.rows()], [
+            (0, "rung"), (1, "unstuck"), (0, "undeliverable"), (2, "reported"),
+        ])
+
+    def test_late_original_clash_keeps_waking_director_until_resolved(self):
+        """lead 退回回归：原单晚到撞车（role=director、repeat_sec=1200、once=False）要持续叫导演，不能 24 小时只叫 1 次。"""
+        env = {**self.env, "VIDEO_STUDIO_FIXER_SESSION": "sess-fixer"}
+        a = action("ord-1>late>clash", role="director", target="sess-director", upper="sess-build",
+                   upper_role="build", repeat_sec=1200)
+        client = FakeClient()
+        for minutes in (0, 10, 20, 25, 40, 45, 65, 85):
+            self.tick(client, [a], mode="ring", now=T0 + minutes * 60, env=env)
+        to_director = [s for s in client.dispatched_to() if s == "sess-director"]
+        self.assertEqual(len(to_director), 5, client.dispatched_to())  # 0、25、45、65、85 分钟
+        self.assertIn("sess-fixer", client.dispatched_to())  # 20 分钟疏通、40 分钟经修复员上报 BUILD
+        # 不撞了（动作不再到期）就停
+        self.tick(client, [], mode="ring", now=T0 + 90 * 60, env=env)
+        self.tick(client, [], mode="ring", now=T0 + 120 * 60, env=env)
+        self.assertEqual(len([s for s in client.dispatched_to() if s == "sess-director"]), 5)
+
+    def test_real_reconcile_late_clash_rewakes_director_every_20_minutes(self):
+        """lead 退回回归（端到端）：真实 vs-reconcile.mjs 读撞车夹具 → vs-tick 连跑多轮，导演每 20 分钟被叫一次。
+
+        撤掉 reconcile-rules 里撞车动作的 repeat_sec，这条会失败（只在第 0 分钟叫 1 次）。"""
+        env = {
+            **os.environ, **self.env,
+            "VIDEO_STUDIO_FILMS_ROOT": str(SKILL_ROOT / "tests" / "fixtures" / "reconcile" / "films-clash"),
+            "VIDEO_STUDIO_DIRECTOR_DEVICE": "dev-local",
+            "VIDEO_STUDIO_FIXER_SESSION": "sess-fixer",
+            "VIDEO_STUDIO_BUILD_SESSION": "sess-build",
+        }
+        client = FakeClient()
+        for minutes in (0, 5, 10, 15, 20, 25, 30, 40, 45, 65):
+            vs_tick.run_once(client=client, mode="ring", now=T0 + minutes * 60, directory=self.tmp, env=env)
+        clash_rows = [r for r in self.rows() if r["key"] == "fixture-clash|queue_timeout|ord-1>late>clash"]
+        # 第 0 分钟首叫；20 分钟疏通、40 分钟上报（这两轮先升级不重叫）；25、45、65 分钟按「距上次满 20 分钟」重叫
+        self.assertEqual([(r["level"], r["outcome"]) for r in clash_rows], [
+            (0, "rung"), (1, "unstuck"), (0, "rewoke"), (2, "reported"), (0, "rewoke"), (0, "rewoke"),
+        ])
+        self.assertNotIn("sess-exec-a", client.dispatched_to())
+
+    def test_repeat_action_on_remote_target_reports_once_per_day(self):
+        a = action("vid", target="sess-far", device="dev-other", repeat_sec=1200)
+        client = FakeClient()
+        for minutes in (0, 20, 40, 60, 120):
+            self.tick(client, [a], mode="ring", now=T0 + minutes * 60)
+        self.assertEqual(client.dispatched_to(), ["sess-director"])
+        self.assertNotIn("sess-far", client.dispatched_to())
+
+
+class GuardTests(TickTestBase):
+    def test_self_device_required(self):
+        with self.assertRaises(vs_tick.TickError):
+            self.tick(FakeClient(), [], mode="record", env={})
+
+    def test_bad_mode_rejected(self):
+        with self.assertRaises(vs_tick.TickError):
+            self.tick(FakeClient(), [], mode="loud")
+
+    def test_reconcile_failure_keeps_cache_and_log(self):
+        self.tick(FakeClient(), [action("a")], mode="ring")
+        cache_before = (self.tmp / "doorbell.json").read_text(encoding="utf-8")
+
+        def boom(_at, _env):
+            raise vs_tick.TickError("vs-reconcile.mjs 退出码 1")
+
+        with self.assertRaises(vs_tick.TickError):
+            vs_tick.run_once(client=FakeClient(), reconcile=boom, mode="ring", now=T0 + 60, directory=self.tmp, env=self.env)
+        self.assertEqual((self.tmp / "doorbell.json").read_text(encoding="utf-8"), cache_before)
+
+    def test_default_state_dir_is_local_state(self):
+        old_home, old_state = os.environ.get("HOME"), os.environ.pop("VIDEO_STUDIO_STATE_DIR", None)
+        try:
+            os.environ["HOME"] = str(self.tmp)
+            self.assertEqual(vs_tick.state_dir(), self.tmp / ".local" / "state" / "video-studio")
+        finally:
+            if old_home is not None:
+                os.environ["HOME"] = old_home
+            if old_state is not None:
+                os.environ["VIDEO_STUDIO_STATE_DIR"] = old_state
+
+    def test_record_mode_with_real_reconcile_on_fixture_films(self):
+        """走真的 vs-reconcile.mjs（子进程），读夹具片子目录；record 模式 0 次叫醒、每行 8 个字段。"""
+        env = {
+            **os.environ,
+            **self.env,
+            "VIDEO_STUDIO_FILMS_ROOT": str(SKILL_ROOT / "tests" / "fixtures" / "reconcile" / "films"),
+            "VIDEO_STUDIO_DIRECTOR_DEVICE": "dev-local",
+        }
+        client = FakeClient()
+        summary = vs_tick.run_once(client=client, mode="record", now=T0, directory=self.tmp, env=env)
+        self.assertEqual(client.calls, [])
+        self.assertEqual(summary["films"], ["fixture-disk"])
+        rows = self.rows()
+        self.assertGreater(len(rows), 0)
+        for row in rows:
+            for field in FIELDS:
+                self.assertIn(field, row)
+        levels = {r["key"]: r["level"] for r in rows}
+        self.assertEqual(levels["fixture-disk|media_uncollected|ord-2"], 2, "执行会话在别台电脑：记上报")
+        self.assertEqual(levels["fixture-disk|image_uncollected|ord-1"], 0)
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_duplex_client_round_trip(self):
+        host = io.StringIO(
+            json.dumps({"protocol": "cindy-script/1", "type": "start", "context": {}}) + "\n"
+            + json.dumps({"protocol": "cindy-script/1", "type": "call_result", "id": "py-1", "ok": True, "result": {"ok": True}}) + "\n"
+        )
+        out = io.StringIO()
+        client = vs_tick.DuplexClient(reader=host, writer=out)
+        self.assertEqual(client.call("sessions.dispatch", {"message": "m", "target_session_id": "s"}), {"ok": True})
+        client.emit_complete("{}")
+        frames = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([f["type"] for f in frames], ["call", "complete"])
+        self.assertEqual(frames[0]["method"], "sessions.dispatch")
+
+    def test_duplex_client_error_frame(self):
+        host = io.StringIO(
+            json.dumps({"protocol": "cindy-script/1", "type": "start", "context": {}}) + "\n"
+            + json.dumps({"protocol": "cindy-script/1", "type": "call_result", "id": "py-1", "ok": False,
+                          "error": {"code": "NOT_FOUND", "message": "x"}}) + "\n"
+        )
+        client = vs_tick.DuplexClient(reader=host, writer=io.StringIO())
+        with self.assertRaises(vs_tick.RpcError) as ctx:
+            client.call("sessions.dispatch", {})
+        self.assertEqual(ctx.exception.code, "NOT_FOUND")
+
+
+if __name__ == "__main__":
+    unittest.main()

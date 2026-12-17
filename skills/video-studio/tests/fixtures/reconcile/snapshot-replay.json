@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "films": [
+    {
+      "codename": "fixture-3shots",
+      "status": "active",
+      "director_session": "sess-director",
+      "shots": [
+        { "id": "S01", "owner": "sess-exec-a" },
+        { "id": "S02", "owner": "dev-other::sess-exec-remote" },
+        { "id": "S03", "owner": "sess-exec-a" },
+        { "id": "S04", "owner": "sess-exec-b" }
+      ],
+      "orders": [
+        { "type": "order", "order_id": "ord-img-old", "shot": "S04", "step": "keyframe", "owner": "sess-exec-b", "created_at": "2026-12-16T04:00:00.000Z" },
+        { "type": "collect", "source": "collect", "order_id": "ord-img-old", "shot": "S04", "step": "keyframe", "files": [{ "path": "shots/S04/v1/keyframe.png", "sha256": "1111" }], "collected_at": "2026-12-16T04:10:00.000Z" },
+        { "type": "order", "order_id": "ord-vid-3", "shot": "S03", "step": "video", "video_model": "seedance-2.5", "duration_sec": 5, "owner": "sess-exec-a", "created_at": "2026-12-16T08:00:00.000Z" },
+        { "type": "order", "order_id": "ord-vid-3b", "shot": "S03", "step": "video", "video_model": "seedance-2.5", "duration_sec": 5, "owner": "sess-exec-a", "supersedes": "ord-vid-3", "created_at": "2026-12-16T08:40:00.000Z" },
+        { "type": "collect", "source": "collect", "order_id": "ord-vid-3b", "shot": "S03", "step": "video", "files": [{ "path": "shots/S03/v1/clip.mp4", "sha256": "3b3b" }], "collected_at": "2026-12-16T08:50:00.000Z" },
+        { "type": "order", "order_id": "ord-vid-2", "shot": "S02", "step": "video", "video_model": "seedance-2.5", "duration_sec": 5, "owner": "dev-other::sess-exec-remote", "created_at": "2026-12-16T09:30:00.000Z" },
+        { "type": "progress", "order_id": "ord-vid-2", "state": "running", "progress": 35, "at": "2026-12-16T09:40:00.000Z" },
+        { "type": "import", "source": "import", "import_source": "manual", "shot": "S02", "step": "video", "files": [{ "path": "shots/S02/v1/manual.mp4", "sha256": "2222" }], "imported_at": "2026-12-16T11:00:00.000Z" },
+        { "type": "collect", "source": "collect", "order_id": "ord-vid-3", "shot": "S03", "step": "video", "files": [{ "path": "shots/S03/v1/clip.mp4", "sha256": "3333" }], "collected_at": "2026-12-16T11:00:00.000Z" },
+        { "type": "order", "order_id": "ord-vid-1", "shot": "S01", "step": "video", "video_model": "seedance-2.5", "duration_sec": 5, "owner": "sess-exec-a", "created_at": "2026-12-16T11:15:00.000Z" },
+        { "type": "render", "source": "render", "shot": "S01", "step": "render", "files": [{ "path": "renders/S01/out.mp4", "sha256": "4444" }], "rendered_at": "2026-12-16T11:30:00.000Z" },
+        { "type": "order", "order_id": "ord-img-1", "shot": "S01", "step": "keyframe", "owner": "sess-exec-a", "created_at": "2026-12-16T11:45:00.000Z" }
+      ],
+      "qc": [
+        { "shot": "S03", "attempt": 1, "kind": "video", "result": "pass", "valid": true, "invalid_reason": null, "at": "2026-12-16T09:00:00.000Z" },
+        { "shot": "S02", "attempt": 1, "kind": "video", "result": "invalid", "valid": false, "invalid_reason": "CODE_MISMATCH", "at": "2026-12-16T11:20:00.000Z" }
+      ],
+      "approvals": {
+        "requests": [
+          { "gate": "g0", "version": 1, "created_at": "2026-12-15T10:00:00.000Z" },
+          { "gate": "g1", "version": 1, "created_at": "2026-12-15T12:00:00.000Z" },
+          { "gate": "g2", "version": 1, "created_at": "2026-12-16T00:00:00.000Z" },
+          { "gate": "egress", "version": 1, "created_at": "2026-12-15T06:00:00.000Z" }
+        ],
+        "decisions": [
+          { "gate": "g1", "version": 1, "decision": "pass", "budget": { "images": 10, "videos": 4, "video_sec": 20 } }
+        ]
+      },
+      "master": null,
+      "acceptance": {
+        "requests": [{ "name": "delivery-v1", "created_at": "2026-12-16T09:00:00.000Z" }],
+        "results": []
+      },
+      "disk_free_gb": 42.5
+    },
+    {
+      "codename": "fixture-done",
+      "status": "active",
+      "director_session": "dev-local::sess-director-2",
+      "shots": [{ "id": "S01", "owner": "" }],
+      "orders": [],
+      "qc": [
+        { "shot": "S01", "attempt": 1, "kind": "video", "result": "pass", "valid": true, "invalid_reason": null, "at": "2026-12-16T10:00:00.000Z" }
+      ],
+      "approvals": { "requests": [], "decisions": [] },
+      "master": { "name": "master.mov", "mtime": "2026-12-16T09:00:00.000Z" },
+      "acceptance": { "requests": [], "results": [] },
+      "disk_free_gb": 500
+    },
+    {
+      "codename": "fixture-draft",
+      "status": "draft",
+      "director_session": "sess-director-3",
+      "shots": [{ "id": "S01", "owner": "sess-exec-c" }],
+      "orders": [
+        { "type": "order", "order_id": "ord-draft", "shot": "S01", "step": "video", "owner": "sess-exec-c", "created_at": "2026-12-10T00:00:00.000Z" }
+      ],
+      "qc": [],
+      "approvals": { "requests": [], "decisions": [] },
+      "master": null,
+      "acceptance": { "requests": [], "results": [] },
+      "disk_free_gb": 1
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "title": "Disk Fixture",
+  "codename": "fixture-disk",
+  "status": "active",
+  "director_session": "sess-director"
+}
