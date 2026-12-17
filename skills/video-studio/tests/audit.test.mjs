@@ -4,13 +4,17 @@ import { appendFileSync, cpSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
+import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
 
 test('SC7 audit lists untraced files, traces full gen -> polish_sunburst -> upscale_4k chain, and recognizes only collect/import/render', () => {
   const tmp = createTempEnv('vs-audit-');
   try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const runVs = signing.runVs;
     const filmDir = join(tmp.root, 'film');
     cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
     writeFileSync(join(filmDir, 'orders.jsonl'), '', 'utf8');
+    grantSignedBudget(filmDir, signing, { gate: 'g1', images: 10, videos: 0, videoSec: 0 });
 
     const imgGen = writeSyntheticPng(join(filmDir, 'shots', 'S06', 'v1', '01_gen.png'), 1920, 1080, 'gen');
     const imgPolish = writeSyntheticPng(join(filmDir, 'shots', 'S06', 'v1', '02_polish.png'), 1920, 1080, 'polish');
@@ -21,22 +25,22 @@ test('SC7 audit lists untraced files, traces full gen -> polish_sunburst -> upsc
 
     // Build collect chain: gen -> polish_sunburst -> upscale_4k
     assert.equal(
-      runVs(['order', 'add', '--film', filmDir, '--order', 'a1', '--shot', 'S06', '--step', 'gen', '--maker-model', 'm'], tmp.env).status,
+      runVs(['order', 'add', '--film', filmDir, '--order', 'a1', '--shot', 'S06', '--step', 'gen', '--maker-model', 'm'], signing.envVerify).status,
       0,
     );
-    assert.equal(runVs(['order', 'collect', '--film', filmDir, '--order', 'a1', '--files', imgGen], tmp.env).status, 0);
+    assert.equal(runVs(['order', 'collect', '--film', filmDir, '--order', 'a1', '--files', imgGen], signing.envVerify).status, 0);
 
     assert.equal(
-      runVs(['order', 'add', '--film', filmDir, '--order', 'a2', '--shot', 'S06', '--step', 'polish_sunburst', '--maker-model', 'm', '--input', imgGen], tmp.env).status,
+      runVs(['order', 'add', '--film', filmDir, '--order', 'a2', '--shot', 'S06', '--step', 'polish_sunburst', '--maker-model', 'm', '--input', imgGen], signing.envVerify).status,
       0,
     );
-    assert.equal(runVs(['order', 'collect', '--film', filmDir, '--order', 'a2', '--files', imgPolish], tmp.env).status, 0);
+    assert.equal(runVs(['order', 'collect', '--film', filmDir, '--order', 'a2', '--files', imgPolish], signing.envVerify).status, 0);
 
     assert.equal(
-      runVs(['order', 'add', '--film', filmDir, '--order', 'a3', '--shot', 'S06', '--step', 'upscale_4k', '--maker-model', 'm', '--input', imgPolish], tmp.env).status,
+      runVs(['order', 'add', '--film', filmDir, '--order', 'a3', '--shot', 'S06', '--step', 'upscale_4k', '--maker-model', 'm', '--input', imgPolish], signing.envVerify).status,
       0,
     );
-    assert.equal(runVs(['order', 'collect', '--film', filmDir, '--order', 'a3', '--files', img4k], tmp.env).status, 0);
+    assert.equal(runVs(['order', 'collect', '--film', filmDir, '--order', 'a3', '--files', img4k], signing.envVerify).status, 0);
 
     // Valid render record (source: "render") -> MUST be recognized
     appendFileSync(
