@@ -571,3 +571,215 @@ test('SC5 脸部特写候选版视频不被对账与 status 判为已通过，�
     assert.equal(g2Final.request.samples[0].qc, 'pass');
   });
 });
+
+// ---------------------------------------------------------------- 合并前独立审查 4 条回归
+test('P1 回归：gate status 现算 needs_user，不透传未签名请求文件里的假值（shots 变少、篡改预算/模型/非法字段、用户关卡改 false）', () => {
+  withFilm('vs-338-p1-needs-user-', (f) => {
+    // 1) g1 初始在默认上限内（2 镜 × 5 = 10 张，取 8 张）→ status 现算 needs_user: false
+    const reqG1 = request(f, 'g1', ['--images', '8', '--videos', '3', '--video-sec', '15', '--video-model', 'minimax-h3']);
+    assert.equal(reqG1.res.status, 0, reqG1.res.stderr || reqG1.res.stdout);
+    assert.equal(reqG1.out.needs_user, false);
+    const stOk = json(runVs(['gate', 'status', '--film', f.filmDir, '--gate', 'g1', '--json'], f.env));
+    assert.equal(stOk.request.needs_user, false);
+
+    // 2) shots.json 变少（只剩 1 镜，上限降到 5 张），未重发请求 → gate status 现算必须变 needs_user: true
+    const shotsPath = join(f.filmDir, 'shots.json');
+    const origShots = readFileSync(shotsPath, 'utf8');
+    const shotsDoc = JSON.parse(origShots);
+    writeFileSync(shotsPath, JSON.stringify({ ...shotsDoc, shots: [shotsDoc.shots[0]] }, null, 2));
+    const stShrunk = json(runVs(['gate', 'status', '--film', f.filmDir, '--gate', 'g1', '--json'], f.env));
+    assert.equal(stShrunk.request.needs_user, true);
+    assert.ok(stShrunk.request.needs_user_reasons.some((r) => /超过默认上限/.test(r)), JSON.stringify(stShrunk.request.needs_user_reasons));
+    writeFileSync(shotsPath, origShots);
+
+    // 3) 篡改 g1 请求文件（保持 needs_user: false）：超上限预算 / 非默认模型 / 非法字段 → 一律现算 true
+    const reqPath = reqG1.out.request_path;
+    const origReq = JSON.parse(readFileSync(reqPath, 'utf8'));
+    for (const [label, patch] of [
+      ['超上限预算', { budget: { images: 999, videos: 0, video_sec: 0 }, needs_user: false }],
+      ['非默认视频模型', { video_model: 'seedance-2.5', needs_user: false }],
+      ['非法 budget 类型', { budget: 'huge', needs_user: false }],
+      ['不支持的 video_model', { video_model: 'evil-model', needs_user: false }],
+    ]) {
+      writeFileSync(reqPath, JSON.stringify({ ...origReq, ...patch }, null, 2));
+      const st = json(runVs(['gate', 'status', '--film', f.filmDir, '--gate', 'g1', '--json'], f.env));
+      assert.equal(st.request.needs_user, true, `${label}: ${JSON.stringify(st.request)}`);
+      assert.ok(st.request.needs_user_reasons.length > 0, `${label}: 应写原因`);
+    }
+
+    // 4) 用户关卡（g0/g2/g3/budget）请求被改成 needs_user: false → gate status 仍恒报 true
+    const img = writeFixturePreview(f.filmDir, 'review/p1-card.png');
+    for (const gate of ['g0', 'g2', 'g3', 'budget']) {
+      const r = request(f, gate, ['--file', img]);
+      assert.equal(r.res.status, 0, r.res.stderr || r.res.stdout);
+      const doc = JSON.parse(readFileSync(r.out.request_path, 'utf8'));
+      writeFileSync(r.out.request_path, JSON.stringify({ ...doc, needs_user: false }, null, 2));
+      const st = json(runVs(['gate', 'status', '--film', f.filmDir, '--gate', gate, '--json'], f.env));
+      assert.equal(st.request.needs_user, true, `${gate} 不得透传 false`);
+    }
+  });
+});
+
+test('P1 回归：gate status 现算 request.media 三方一致，gate sign 拒绝用户关卡空媒体或 media 被篡改', () => {
+  withFilm('vs-338-p1-media-guard-', (f) => {
+    const signing = createTestSigningEnv(f.root, f.env);
+    const img = writeFixturePreview(f.filmDir, 'review/p1-g2.png');
+    const req = signing.runVs(['gate', 'request', '--film', f.filmDir, '--gate', 'g2', '--file', img, '--json'], signing.envVerify);
+    assert.equal(req.status, 0, req.stderr || req.stdout);
+    const reqOut = JSON.parse(req.stdout);
+    const reqPath = reqOut.request_path;
+    const origReq = JSON.parse(readFileSync(reqPath, 'utf8'));
+
+    // 正常情况：exists=true, in_files=true, changed=false
+    const stOk = json(signing.runVs(['gate', 'status', '--film', f.filmDir, '--gate', 'g2', '--json'], signing.envVerify));
+    assert.equal(stOk.request.media[0].exists, true);
+    assert.equal(stOk.request.media[0].in_files, true);
+    assert.equal(stOk.request.media[0].changed, false);
+
+    // 1) 改掉 media.sha256 → status 报 changed:true，sign 报 MEDIA_MISMATCH（exit 2）
+    writeFileSync(
+      reqPath,
+      JSON.stringify({ ...origReq, media: [{ ...origReq.media[0], sha256: '0'.repeat(64) }] }, null, 2),
+    );
+    const stBadSha = json(signing.runVs(['gate', 'status', '--film', f.filmDir, '--gate', 'g2', '--json'], signing.envVerify));
+    assert.equal(stBadSha.request.media[0].exists, true);
+    assert.equal(stBadSha.request.media[0].changed, true);
+    const signBadSha = signing.runVs(
+      ['gate', 'sign', '--request', reqPath, '--decision', 'pass', '--words', '批准', '--json'],
+      signing.envSign,
+    );
+    assert.equal(signBadSha.status, 2, signBadSha.stdout + signBadSha.stderr);
+    assert.equal(JSON.parse(signBadSha.stdout).code, 'MEDIA_MISMATCH');
+
+    // 2) media 指向不存在的文件 / 越界路径 / 未在 files 里的文件 → status 如实报 exists/in_files/changed
+    const outsideImg = writeFixturePreview(f.filmDir, 'review/unlisted.png');
+    assert.ok(existsSync(join(f.filmDir, outsideImg)));
+    for (const [label, badPath, expectExists] of [
+      ['不存在', 'review/missing.png', false],
+      ['越界路径', '../escape.png', false],
+      ['不在 files 清单', 'review/unlisted.png', true],
+    ]) {
+      writeFileSync(
+        reqPath,
+        JSON.stringify({ ...origReq, media: [{ ...origReq.media[0], path: badPath }] }, null, 2),
+      );
+      const st = json(signing.runVs(['gate', 'status', '--film', f.filmDir, '--gate', 'g2', '--json'], signing.envVerify));
+      assert.equal(st.request.media[0].exists, expectExists, label);
+      assert.equal(st.request.media[0].in_files, false, label);
+      assert.equal(st.request.media[0].changed, true, label);
+    }
+
+    // 3) 把 g2 请求的 files 改为空 → gate sign 必须退出码 2 NO_MEDIA
+    writeFileSync(reqPath, JSON.stringify({ ...origReq, files: [], media: [] }, null, 2));
+    const signEmpty = signing.runVs(
+      ['gate', 'sign', '--request', reqPath, '--decision', 'pass', '--words', '批准', '--json'],
+      signing.envSign,
+    );
+    assert.equal(signEmpty.status, 2, signEmpty.stdout + signEmpty.stderr);
+    assert.equal(JSON.parse(signEmpty.stdout).code, 'NO_MEDIA');
+
+    // 4) 恢复原请求 → gate sign 正常通过
+    writeFileSync(reqPath, JSON.stringify(origReq, null, 2));
+    const signOk = signing.runVs(
+      ['gate', 'sign', '--request', reqPath, '--decision', 'pass', '--words', '批准', '--json'],
+      signing.envSign,
+    );
+    assert.equal(signOk.status, 0, signOk.stdout + signOk.stderr);
+  });
+});
+
+test('P2 回归：accept 终验对候选版脸部特写（final_review_required）先于 needs_human 免检拦截，不能借免检绕过双人复核', () => {
+  const tmp = createTempEnv('vs-338-p2-accept-waiver-');
+  try {
+    const f = makeAcceptReadyFilm(tmp.root, tmp.env, { signG3: false });
+    const reportPath = join(f.filmDir, 'qc', 'S07', 'v1', 'report.json');
+    const waiverPath = join(f.filmDir, 'qc', 'S07', 'v1', 'waiver.json');
+    const origRep = JSON.parse(readFileSync(reportPath, 'utf8'));
+
+    // 1) 候选版脸部特写落到 needs_human 且配了有效签名的 waiver.json → 终验仍必须拦下
+    writeFileSync(
+      reportPath,
+      JSON.stringify(
+        {
+          ...origRep,
+          result: 'needs_human',
+          needs_human: ['program'],
+          stage: 'candidate',
+          required_routes: ['video-qc'],
+          final_review_required: true,
+        },
+        null,
+        2,
+      ),
+    );
+    writeFileSync(
+      waiverPath,
+      JSON.stringify({ schema: 1, items: ['program'], words: '用户看过放大图免检', report_sha256: sha256(reportPath) }, null, 2),
+    );
+    const files1 = [...new Set([...f.runVs(['accept', 'files', '--film', f.filmDir, '--csv'], f.env).stdout.trim().split(','), 'qc/S07/v1/waiver.json'])];
+    signGate(f.signing, f.filmDir, 'g3', files1);
+    const blocked = f.runVs(['accept', '--film', f.filmDir, '--sessions-closed', '--json'], f.env);
+    assert.equal(blocked.status, 2, blocked.stdout + blocked.stderr);
+    const blockedFailed = JSON.parse(blocked.stdout).items.filter((i) => i.status === 'fail');
+    assert.ok(blockedFailed.some((i) => /候选版/.test(JSON.stringify(i))), JSON.stringify(blockedFailed));
+
+    // 2) 同一份免检换成定稿版（去掉 final_review_required）重签 g3 → shot_qc 免检通过（无 fail 项，证明拦下全靠 final_review_required 优先）
+    writeFileSync(
+      reportPath,
+      JSON.stringify(
+        {
+          ...origRep,
+          result: 'needs_human',
+          needs_human: ['program'],
+          stage: 'final',
+          required_routes: ['video-qc', 'video-qc-b'],
+        },
+        null,
+        2,
+      ),
+    );
+    writeFileSync(
+      waiverPath,
+      JSON.stringify({ schema: 1, items: ['program'], words: '用户看过放大图免检', report_sha256: sha256(reportPath) }, null, 2),
+    );
+    const files2 = [...new Set([...f.runVs(['accept', 'files', '--film', f.filmDir, '--csv'], f.env).stdout.trim().split(','), 'qc/S07/v1/waiver.json'])];
+    signGate(f.signing, f.filmDir, 'g3', files2);
+    const passed = f.runVs(['accept', '--film', f.filmDir, '--sessions-closed', '--json'], f.env);
+    const passedOut = JSON.parse(passed.stdout);
+    assert.deepEqual(passedOut.failed, [], passed.stdout);
+    const shotQc = passedOut.items.find((i) => i.key === 'shot_qc');
+    assert.equal(shotQc.status, 'pass', JSON.stringify(shotQc));
+    assert.deepEqual(shotQc.shots.find((s) => s.shot === 'S07').waived, ['program']);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('P2 回归：metrics.user_touches 跳过 needs_user:false 与非用户关卡，加预算单列 budget_touches，兼容缺字段旧请求', () => {
+  withFilm('vs-338-p2-metrics-touches-', (f) => {
+    const reqDir = join(f.filmDir, 'approvals', 'requests');
+    mkdirSync(reqDir, { recursive: true });
+    // 正常三卡片子：g0/g2/g3（各 needs_user:true）+ BUILD 直签 g1（needs_user:false）+ egress/scope + 加预算 budget
+    writeFileSync(join(reqDir, 'g0-v1.json'), JSON.stringify({ gate: 'g0', needs_user: true }));
+    writeFileSync(join(reqDir, 'g1-v1.json'), JSON.stringify({ gate: 'g1', needs_user: false }));
+    writeFileSync(join(reqDir, 'egress-v1.json'), JSON.stringify({ gate: 'egress' }));
+    writeFileSync(join(reqDir, 'scope-v1.json'), JSON.stringify({ gate: 'scope' }));
+    writeFileSync(join(reqDir, 'g2-v1.json'), JSON.stringify({ gate: 'g2', needs_user: true }));
+    writeFileSync(join(reqDir, 'g3-v1.json'), JSON.stringify({ gate: 'g3', needs_user: true }));
+    writeFileSync(join(reqDir, 'budget-v1.json'), JSON.stringify({ gate: 'budget', needs_user: true }));
+
+    const m1 = json(runVs(['metrics', '--film', f.filmDir, '--json'], f.env));
+    assert.equal(m1.user_touches, 3, JSON.stringify(m1.breakdown));
+    assert.equal(m1.budget_touches, 1);
+    assert.equal(m1.breakdown.gate_cards, 3);
+    assert.equal(m1.breakdown.budget_cards, 1);
+    assert.equal(m1.breakdown.skipped_requests, 3);
+
+    // 超上限的 g1（needs_user:true）与缺 needs_user 的旧请求均按原口径计入 user_touches
+    writeFileSync(join(reqDir, 'g1-v2.json'), JSON.stringify({ gate: 'g1', needs_user: true }));
+    writeFileSync(join(reqDir, 'g0-v2.json'), JSON.stringify({ gate: 'g0' }));
+    const m2 = json(runVs(['metrics', '--film', f.filmDir, '--json'], f.env));
+    assert.equal(m2.user_touches, 5, JSON.stringify(m2.breakdown));
+    assert.equal(m2.budget_touches, 1);
+  });
+});

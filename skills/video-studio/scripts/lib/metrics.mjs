@@ -12,11 +12,48 @@ function countNonEmptyLines(filePath) {
     .filter((line) => line.trim().length > 0).length;
 }
 
-function countJsonFiles(dirPath) {
-  if (!dirPath || !existsSync(dirPath)) return 0;
-  return readdirSync(dirPath, { withFileTypes: true }).filter(
-    (entry) => entry.isFile() && entry.name.endsWith('.json'),
-  ).length;
+const NON_USER_GATES = new Set(['egress', 'scope']);
+const REQUEST_GATE_RE = /^([a-z0-9]+)-v\d+\.json$/i;
+
+function countGateRequestTouches(dirPath) {
+  if (!dirPath || !existsSync(dirPath)) {
+    return { gateCards: 0, budgetCards: 0, skippedRequests: 0 };
+  }
+  let gateCards = 0;
+  let budgetCards = 0;
+  let skippedRequests = 0;
+  for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    let doc = null;
+    try {
+      doc = JSON.parse(readFileSync(join(dirPath, entry.name), 'utf8'));
+    } catch {
+      // 读不通或旧格式按原口径计
+      gateCards += 1;
+      continue;
+    }
+    const rawGate = typeof doc?.gate === 'string' && doc.gate.trim()
+      ? doc.gate.trim().toLowerCase()
+      : (REQUEST_GATE_RE.exec(entry.name)?.[1] || '').toLowerCase();
+    // 明确标不需要用户的请求（如默认上限内的 g1）不计入用户打扰
+    if (doc?.needs_user === false) {
+      skippedRequests += 1;
+      continue;
+    }
+    // 不发给用户的关卡（egress/scope）除非显式标 needs_user: true，否则不计
+    if (NON_USER_GATES.has(rawGate) && doc?.needs_user !== true) {
+      skippedRequests += 1;
+      continue;
+    }
+    // 加预算单列，不计入 SC8 的 3 次拍板
+    if (rawGate === 'budget') {
+      budgetCards += 1;
+      continue;
+    }
+    // 其余（g0/g2/g3、超上限的 g1，以及缺 needs_user 的旧请求）按原口径计入
+    gateCards += 1;
+  }
+  return { gateCards, budgetCards, skippedRequests };
 }
 
 function computeCreditsPerSec(orders, durationSec) {
@@ -137,7 +174,9 @@ export function computeMetrics(
   const escapesPath = resolvedLib ? join(resolvedLib, 'data', 'escapes.jsonl') : null;
   const escapes = countNonEmptyLines(escapesPath);
 
-  const gateCards = countJsonFiles(join(dir, 'approvals', 'requests'));
+  const { gateCards, budgetCards, skippedRequests } = countGateRequestTouches(
+    join(dir, 'approvals', 'requests'),
+  );
   const exceptionMessages =
     countNonEmptyLines(join(dir, 'exceptions.jsonl')) +
     countNonEmptyLines(join(dir, 'escalations.jsonl'));
@@ -156,6 +195,7 @@ export function computeMetrics(
     credits_per_sec: creditsPerSec,
     escapes,
     user_touches: userTouches,
+    budget_touches: budgetCards,
     counts: {
       images: orderCounts.images,
       videos: orderCounts.videos,
@@ -166,6 +206,8 @@ export function computeMetrics(
       video_first_pass_shots: videoFirstPass,
       total_attempts: totalAttempts,
       gate_cards: gateCards,
+      budget_cards: budgetCards,
+      skipped_requests: skippedRequests,
       exception_messages: exceptionMessages,
       escapes_file: escapesPath && existsSync(escapesPath) ? escapesPath : null,
     },
