@@ -1,0 +1,273 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { gradeGrain, gradeMotionItem } from '../scripts/lib/exam.mjs';
+import { sha256File } from '../scripts/lib/film.mjs';
+import { writePng } from '../scripts/lib/qc-vision.mjs';
+import { runVs } from './fixtures/helpers.mjs';
+import { generateSmoothClip, skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
+import { readJson, setupVisionEnv, syntheticScene } from './fixtures/vision/make-vision.mjs';
+
+function examKey(libDir, suite, packId) {
+  return readJson(join(libDir, 'data', 'qc-keys', 'exam', suite, `${packId}.json`));
+}
+
+function answerSheet(key, { flip = [] } = {}) {
+  return {
+    schema: 1,
+    pack_id: key.pack_id,
+    items: key.items.map((k) => {
+      const said = flip.includes(k.exam_item) ? !k.has_defect : k.has_defect;
+      return { id: k.id, code: k.code, hands: [], defects: said ? [{ type: 'hands_count', note: '' }] : [], pass: !said };
+    }),
+  };
+}
+
+function packAndGrade(e, { route, model, flip = [], mutate } = {}) {
+  const pack = runVs(['exam', 'pack', '--suite', 'hands', '--json'], e.env);
+  assert.equal(pack.status, 0, pack.stderr || pack.stdout);
+  const p = JSON.parse(pack.stdout);
+  const key = examKey(e.libDir, 'hands', p.pack_id);
+  const sheet = answerSheet(key, { flip });
+  if (mutate) mutate(sheet, key);
+  writeFileSync(join(e.root, 'sheet.json'), JSON.stringify(sheet));
+  const g = runVs(['exam', 'grade', '--suite', 'hands', '--vision', join(e.root, 'sheet.json'), '--verifier-model', model, '--route', route, '--json'], e.env);
+  return { pack: p, key, grade: g, out: g.stdout ? JSON.parse(g.stdout) : null };
+}
+
+test('gradeGrain：取两组中点当阈值，算 recall、误报、空隙占阈值比例；有待定答案时状态 pending_label', () => {
+  const base = [
+    { id: 'a', score: 0.6, has_defect: true },
+    { id: 'b', score: 0.8, has_defect: true },
+    { id: 'c', score: 0.4, has_defect: false },
+    { id: 'd', score: 0.3, has_defect: false },
+  ];
+  const g = gradeGrain(base);
+  assert.equal(g.threshold, 0.5);
+  assert.equal(g.recall, 1);
+  assert.equal(g.false_positive, 0);
+  assert.equal(g.margin_ratio, 0.4);
+  assert.equal(g.status, 'trusted');
+
+  // 实测那种余量 1.4%：分得开但空隙不足 10% → untrusted（方案 Step 7 hard-stop）
+  const tight = gradeGrain([
+    { id: 'a', score: 0.459, has_defect: true },
+    { id: 'b', score: 0.7, has_defect: true },
+    { id: 'c', score: 0.453, has_defect: false },
+  ]);
+  assert.equal(tight.recall, 1);
+  assert.equal(tight.false_positive, 0);
+  assert.ok(tight.margin_ratio < 0.1);
+  assert.equal(tight.status, 'untrusted');
+
+  // 两组重叠：中点阈值下有漏报或误报
+  const overlap = gradeGrain([
+    { id: 'a', score: 0.3, has_defect: true },
+    { id: 'b', score: 0.9, has_defect: true },
+    { id: 'c', score: 0.5, has_defect: false },
+  ]);
+  assert.ok(overlap.recall < 1 || overlap.false_positive > 0);
+  assert.equal(overlap.status, 'untrusted');
+
+  const pending = gradeGrain([...base, { id: 'e', score: 0.55, has_defect: null }]);
+  assert.equal(pending.status, 'pending_label');
+  assert.deepEqual(pending.pending_items, ['e']);
+  assert.equal(pending.threshold, 0.5, '待定题不参与算阈值');
+});
+
+test('gradeMotionItem：答案缺陷按类别 ±1 帧对上；提示事件里的突变归入事件；其余算误报', () => {
+  // 照 J23 的程序输出（附 D.3 实测）
+  const j23 = {
+    defects: [
+      { type: 'flash', frame: 101 },
+      { type: 'spike', frame: 48 },
+      { type: 'spike', frame: 61 },
+      { type: 'spike', frame: 72 },
+      { type: 'spike', frame: 79 },
+      { type: 'event', frames: [72, 78] },
+      { type: 'av', reason: 'AUDIO_OFFSET', offset_sec: 0.5 },
+    ],
+  };
+  const j23Answer = {
+    defects: [
+      { type: 'jump', frame: 48 },
+      { type: 'jump', frame: 61 },
+      { type: 'flash', frame: 101 },
+      { type: 'av_sync', offset_sec: 0.5 },
+    ],
+    events: [{ start: 72, end: 79 }],
+  };
+  const g = gradeMotionItem(j23, j23Answer);
+  assert.equal(g.found, 4);
+  assert.equal(g.expected, 4);
+  assert.equal(g.events_found, 1);
+  assert.deepEqual(g.false_positives, []);
+
+  // 照 R57：只有提示事件
+  const r57 = { defects: [{ type: 'spike', frame: 72 }, { type: 'spike', frame: 79 }, { type: 'event', frames: [72, 78] }] };
+  const r = gradeMotionItem(r57, { defects: [], events: [{ start: 72, end: 79 }] });
+  assert.equal(r.events_found, 1);
+  assert.deepEqual(r.false_positives, []);
+
+  // 漏报和误报
+  const bad = gradeMotionItem({ defects: [{ type: 'spike', frame: 30 }] }, j23Answer);
+  assert.equal(bad.found, 0);
+  assert.equal(bad.missed.length, 4);
+  assert.equal(bad.false_positives.length, 1);
+  assert.equal(bad.events_found, 0);
+});
+
+test('SC4 exam pack + grade：两条路由各考一次，trust.json 记下每条路由读回的实际模型，exam status 满足 recall==1 且误报<=1', () => {
+  const e = setupVisionEnv();
+  try {
+    const a = packAndGrade(e, { route: 'video-qc', model: 'claude-opus-5-5' });
+    assert.equal(a.grade.status, 0, a.grade.stdout);
+    assert.equal(a.out.status, 'trusted');
+    assert.equal(a.out.recall, 1);
+    assert.equal(a.out.false_positive, 0);
+    assert.equal(a.out.suite_status, 'untrusted', '还缺 video-qc-b');
+    // 考题包里没有答案
+    const files = readdirSync(a.pack.pack_dir);
+    for (const f of files) {
+      const text = readFileSync(join(a.pack.pack_dir, f)).toString('latin1');
+      for (const k of a.key.items) assert.equal(text.includes(k.code), false);
+      assert.equal(text.includes('has_defect'), false);
+    }
+    // 第二位：误报 1 张仍达标
+    const b = packAndGrade(e, { route: 'video-qc-b', model: 'gemini-4-neon', flip: ['hands-03'] });
+    assert.equal(b.grade.status, 0);
+    assert.equal(b.out.false_positive, 1);
+    assert.equal(b.out.status, 'trusted');
+    assert.equal(b.out.suite_status, 'trusted');
+
+    const st = runVs(['exam', 'status', '--suite', 'hands', '--json'], e.env);
+    assert.equal(st.status, 0);
+    const s = JSON.parse(st.stdout);
+    assert.equal(s.recall, 1);
+    assert.ok(s.false_positive <= 1);
+    assert.equal(s.status, 'trusted');
+    assert.deepEqual(s.models, { 'video-qc': 'claude-opus-5-5', 'video-qc-b': 'gemini-4-neon' });
+    const trust = readJson(join(e.libDir, 'data', 'trust.json'));
+    assert.equal(trust.suites.hands.by_route['video-qc'].model_readback, 'claude-opus-5-5');
+    assert.equal(trust.suites.hands.by_route['video-qc-b'].model_readback, 'gemini-4-neon');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('exam grade：漏报 1 张、编号抄错、读不回模型都不能 trusted', () => {
+  const e = setupVisionEnv();
+  try {
+    const miss = packAndGrade(e, { route: 'video-qc', model: 'claude-opus-5-5', flip: ['hands-01'] });
+    assert.equal(miss.out.recall, 0.5);
+    assert.equal(miss.out.status, 'untrusted');
+
+    const codes = packAndGrade(e, {
+      route: 'video-qc',
+      model: 'claude-opus-5-5',
+      mutate: (sheet) => {
+        sheet.items[0].code = sheet.items[0].code === '1000' ? '1001' : '1000';
+      },
+    });
+    assert.equal(codes.grade.status, 2);
+    assert.equal(codes.out.valid, false);
+    assert.deepEqual(codes.out.invalid_reasons, ['CODE_MISMATCH']);
+    assert.equal(codes.out.status, 'untrusted');
+
+    const unknown = packAndGrade(e, { route: 'video-qc', model: 'unknown' });
+    assert.equal(unknown.out.status, 'untrusted');
+    assert.equal(unknown.out.model_readback, null);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('exam status：没考过的考卷退出码 2 NO_EXAM_RESULT', () => {
+  const e = setupVisionEnv();
+  try {
+    const st = runVs(['exam', 'status', '--suite', 'motion', '--json'], e.env);
+    assert.equal(st.status, 2);
+    assert.equal(JSON.parse(st.stdout).code, 'NO_EXAM_RESULT');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('exam run：题目文件被改过就拒考（EXAM_FILE_CHANGED），不带病开考', () => {
+  const e = setupVisionEnv();
+  try {
+    const m = readJson(join(e.libDir, 'data', 'exam-manifest.json'));
+    const p = join(e.libDir, 'assets', 'exam', 'grain', 'g1.png');
+    writePng(p, syntheticScene(1));
+    m.suites.grain = { kind: 'program', defect: 'grain', items: [{ id: 'g1', file: 'assets/exam/grain/g1.png', sha256: '0'.repeat(64), answer: { has_defect: true } }] };
+    writeFileSync(join(e.libDir, 'data', 'exam-manifest.json'), JSON.stringify(m));
+    const r = runVs(['exam', 'run', '--suite', 'grain', '--json'], e.env);
+    assert.equal(r.status, 2);
+    assert.equal(JSON.parse(r.stdout).code, 'EXAM_FILE_CHANGED');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('exam run --suite grain / motion：程序题写 trust.json 与 thresholds.json', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const e = setupVisionEnv();
+  try {
+    const m = readJson(join(e.libDir, 'data', 'exam-manifest.json'));
+    // 颗粒题：带噪点的 2 张算「有」，平滑的 2 张算「没有」
+    const noisy = (seed) => {
+      const img = syntheticScene(seed, { width: 256, height: 192 });
+      let s = seed * 9973;
+      for (let i = 0; i < img.data.length; i += 1) {
+        s = (s * 1103515245 + 12345) & 0x7fffffff;
+        img.data[i] = Math.max(0, Math.min(255, img.data[i] + ((s % 61) - 30)));
+      }
+      return img;
+    };
+    const items = [];
+    for (const [name, img, has] of [['n1.png', noisy(1), true], ['n2.png', noisy(2), true], ['c1.png', syntheticScene(1, { width: 256, height: 192 }), false], ['c2.png', syntheticScene(2, { width: 256, height: 192 }), false]]) {
+      const p = join(e.libDir, 'assets', 'exam', 'grain', name);
+      writePng(p, img);
+      items.push({ id: name, file: `assets/exam/grain/${name}`, sha256: sha256File(p), answer: { has_defect: has } });
+    }
+    m.suites.grain = { kind: 'program', defect: 'grain', items };
+    const clipBad = join(e.libDir, 'assets', 'exam', 'motion', 'bad.mp4');
+    const clipOk = join(e.libDir, 'assets', 'exam', 'motion', 'ok.mp4');
+    generateSmoothClip(clipBad, { frames: 120, flashFrame: 60, audioFreqHz: null });
+    generateSmoothClip(clipOk, { frames: 120, audioFreqHz: null });
+    m.suites.motion = {
+      kind: 'program',
+      items: [
+        { id: 'bad', file: 'assets/exam/motion/bad.mp4', sha256: sha256File(clipBad), answer: { defects: [{ type: 'flash', frame: 60 }], events: [] } },
+        { id: 'ok', file: 'assets/exam/motion/ok.mp4', sha256: sha256File(clipOk), answer: { defects: [], events: [] } },
+      ],
+    };
+    writeFileSync(join(e.libDir, 'data', 'exam-manifest.json'), JSON.stringify(m));
+
+    const g = runVs(['exam', 'run', '--suite', 'grain', '--json'], e.env);
+    assert.equal(g.status, 0, g.stderr || g.stdout);
+    const gr = JSON.parse(g.stdout);
+    assert.equal(gr.recall, 1);
+    assert.equal(gr.false_positive, 0);
+    assert.ok(gr.margin_ratio > 0.1);
+    assert.equal(gr.status, 'trusted');
+    const thr = readJson(join(e.libDir, 'data', 'thresholds.json'));
+    assert.equal(thr.grain.threshold, gr.threshold);
+    assert.equal(thr.grain.calibrated, true);
+
+    const mo = runVs(['exam', 'run', '--suite', 'motion', '--json'], e.env);
+    assert.equal(mo.status, 0, mo.stderr || mo.stdout);
+    const mr = JSON.parse(mo.stdout);
+    assert.equal(mr.recall, 1, JSON.stringify(mr.items));
+    assert.equal(mr.false_positive, 0, JSON.stringify(mr.items));
+    assert.equal(mr.status, 'trusted');
+    const st = JSON.parse(runVs(['exam', 'status', '--suite', 'motion', '--json'], e.env).stdout);
+    assert.equal(st.recall, 1);
+    assert.equal(st.false_positive, 0);
+    assert.equal(st.events_found, 0);
+    assert.equal(readJson(join(e.libDir, 'data', 'thresholds.json')).flash.calibrated, true);
+  } finally {
+    e.cleanup();
+  }
+});

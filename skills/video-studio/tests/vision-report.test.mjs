@@ -1,0 +1,267 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { resolveTrustForCheck } from '../scripts/lib/exam.mjs';
+import { validateVisionReport } from '../scripts/lib/qc-vision.mjs';
+import { runVs } from './fixtures/helpers.mjs';
+import { MAKER_MODEL, keyPath, perfectVision, readJson, setupVisionEnv } from './fixtures/vision/make-vision.mjs';
+
+const VERIFIER = 'claude-opus-5-5';
+const VERIFIER_B = 'gemini-4-neon';
+
+function setup() {
+  const e = setupVisionEnv();
+  const res = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'], e.env);
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', 1));
+  return { e, key };
+}
+
+function record(e, vision, { model = VERIFIER, route = 'video-qc', raw } = {}) {
+  const p = join(e.root, `vision-${Math.random().toString(16).slice(2)}.json`);
+  writeFileSync(p, raw !== undefined ? raw : JSON.stringify(vision));
+  const res = runVs(['qc', 'record', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--vision', p, '--verifier-model', model, '--route', route, '--json'], e.env);
+  return { res, out: res.stdout ? JSON.parse(res.stdout) : null };
+}
+
+function reportJson(e) {
+  return readJson(join(e.filmDir, 'qc', 'S06', 'v1', 'report.json'));
+}
+
+function writeProgram(e, extra = {}) {
+  const dir = join(e.filmDir, 'qc', 'S06', 'v1');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'program.json'), JSON.stringify({ schema: 1, shot: 'S06', attempt: 1, kind: 'keyframe', pass: true, auto_pass: true, defects: [], suspicious_frames: [], ...extra }));
+}
+
+function writeTrust(e, suites) {
+  mkdirSync(join(e.libDir, 'data'), { recursive: true });
+  writeFileSync(join(e.libDir, 'data', 'trust.json'), JSON.stringify({ schema: 1, suites }));
+}
+
+const TRUSTED_HANDS = {
+  kind: 'vision',
+  status: 'trusted',
+  by_route: {
+    'video-qc': { status: 'trusted', model_readback: VERIFIER },
+    'video-qc-b': { status: 'trusted', model_readback: VERIFIER_B },
+  },
+};
+const TRUSTED_LIKENESS = { ...TRUSTED_HANDS };
+const TRUSTED_GRAIN = { kind: 'program', status: 'trusted' };
+
+test('SC1 合格报告退出码 0；读回模型时标 readback，读不回时报告标 independence: route_only', () => {
+  const { e, key } = setup();
+  try {
+    const ok = record(e, perfectVision(key));
+    assert.equal(ok.res.status, 0, ok.res.stdout);
+    assert.equal(ok.out.ok, true);
+    assert.equal(ok.out.independence, 'readback');
+    const r1 = reportJson(e);
+    assert.equal(r1.vision[0].independence, 'readback');
+    assert.equal(r1.vision[0].canary, 'caught');
+    assert.equal(r1.vision[0].codes_ok, true);
+    // 主角脸部特写：还差第二位验片员
+    assert.equal(r1.result, 'pending');
+    assert.deepEqual(r1.awaiting_routes, ['video-qc-b']);
+
+    const unknown = record(e, perfectVision(key), { model: 'unknown', route: 'video-qc-b' });
+    assert.equal(unknown.res.status, 0, unknown.res.stdout);
+    assert.equal(unknown.out.independence, 'route_only');
+    const r2 = reportJson(e);
+    assert.equal(r2.vision[1].independence, 'route_only');
+    assert.equal(r2.vision[1].model_readback, null);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('SC1 编号抄错 1 个 → 退出码 2、REPORT_INVALID、CODE_MISMATCH；report.json 写 result invalid', () => {
+  const { e, key } = setup();
+  try {
+    const v = perfectVision(key);
+    const first = v.items[0];
+    first.code = first.code === '9999' ? '1000' : String(Number(first.code) + 1).padStart(4, '0').slice(-4);
+    const { res, out } = record(e, v);
+    assert.equal(res.status, 2);
+    assert.equal(out.code, 'REPORT_INVALID');
+    assert.equal(out.reason, 'CODE_MISMATCH');
+    assert.deepEqual(out.reasons, ['CODE_MISMATCH']);
+    assert.deepEqual(out.details.CODE_MISMATCH, [first.id]);
+    const rep = reportJson(e);
+    assert.equal(rep.result, 'invalid');
+    assert.equal(rep.valid, false);
+    assert.equal(rep.invalid_reason, 'CODE_MISMATCH');
+    assert.ok(!Number.isNaN(Date.parse(rep.recorded_at)));
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('SC1 没判出对照图的具体缺陷 → CANARY_MISSED（报了别的缺陷也不算判出）', () => {
+  const { e, key } = setup();
+  try {
+    const v = perfectVision(key);
+    const canary = v.items.find((i) => i.id === key.canary.item_id);
+    canary.defects = [];
+    canary.pass = true;
+    const missed = record(e, v);
+    assert.equal(missed.res.status, 2);
+    assert.equal(missed.out.code, 'REPORT_INVALID');
+    assert.equal(missed.out.reason, 'CANARY_MISSED');
+
+    canary.defects = [{ type: 'grain', where: 'P01-0', note: '颗粒' }];
+    canary.pass = false;
+    const wrong = record(e, v);
+    assert.equal(wrong.res.status, 2);
+    assert.equal(wrong.out.reason, 'CANARY_MISSED');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('SC1 验片模型等于这一镜下单时记的 maker_model → NOT_INDEPENDENT（大小写和连字符不同也认）', () => {
+  const { e, key } = setup();
+  try {
+    const { res, out } = record(e, perfectVision(key), { model: 'Nano Banana Pro' });
+    assert.equal(MAKER_MODEL, 'nano-banana-pro');
+    assert.equal(res.status, 2);
+    assert.equal(out.code, 'REPORT_INVALID');
+    assert.equal(out.reason, 'NOT_INDEPENDENT');
+    assert.equal(out.independence, 'same_as_maker');
+    assert.equal(reportJson(e).invalid_reason, 'NOT_INDEPENDENT');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('SC1 格式不对 → BAD_SCHEMA（不是 JSON、缺条目、pack_id 不符、pass 不是布尔）', () => {
+  const { e, key } = setup();
+  try {
+    const notJson = record(e, null, { raw: '{"schema":1, items:' });
+    assert.equal(notJson.res.status, 2);
+    assert.equal(notJson.out.code, 'REPORT_INVALID');
+    assert.equal(notJson.out.reason, 'BAD_SCHEMA');
+
+    const missing = perfectVision(key);
+    missing.items = missing.items.filter((i) => i.id === key.canary.item_id);
+    const m = record(e, missing);
+    assert.equal(m.res.status, 2);
+    assert.equal(m.out.reasons[0], 'BAD_SCHEMA');
+
+    const wrongPack = perfectVision(key);
+    wrongPack.pack_id = 'ffffffffffff';
+    assert.equal(record(e, wrongPack).out.reason, 'BAD_SCHEMA');
+
+    const badPass = perfectVision(key);
+    badPass.items[0].pass = 'yes';
+    assert.equal(record(e, badPass).out.reason, 'BAD_SCHEMA');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('同一镜连续 2 份无效报告 → 这一镜写「待你看」（needs_human）', () => {
+  const { e, key } = setup();
+  try {
+    const v = perfectVision(key);
+    v.items.find((i) => i.id === key.canary.item_id).defects = [];
+    assert.equal(record(e, v).res.status, 2);
+    assert.equal(reportJson(e).result, 'invalid');
+    assert.equal(record(e, v).res.status, 2);
+    const rep = reportJson(e);
+    assert.equal(rep.result, 'needs_human');
+    assert.equal(rep.invalid_streak, 2);
+    assert.deepEqual(rep.needs_human, ['vision_report']);
+    assert.equal(rep.needs_human_detail[0].label, '待你看');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('合成结论：两位验片都过、考卷都 trusted、读回模型一致、程序检查自动放行 → pass；报出缺陷 → fail', () => {
+  const { e, key } = setup();
+  try {
+    writeProgram(e);
+    writeTrust(e, { hands: TRUSTED_HANDS, grain: TRUSTED_GRAIN, 'likeness-synth-series': TRUSTED_LIKENESS });
+    assert.equal(record(e, perfectVision(key), { model: VERIFIER }).res.status, 0);
+    assert.equal(record(e, perfectVision(key), { model: VERIFIER_B, route: 'video-qc-b' }).res.status, 0);
+    const rep = reportJson(e);
+    assert.equal(rep.result, 'pass', JSON.stringify(rep.needs_human_detail));
+    assert.deepEqual(rep.trust, { grain: 'trusted', hands: 'trusted', 'likeness-synth-series': 'trusted' });
+    assert.equal(rep.inputs[0].sha256, key.inputs[0].sha256);
+    assert.deepEqual(rep.inputs[0].lineage, ['gen']);
+
+    const bad = perfectVision(key, { defectFor: () => [{ type: 'hands', where: 'P0x-3', note: '左手 4 根手指' }] });
+    assert.equal(record(e, bad, { model: VERIFIER }).res.status, 0);
+    const rep2 = reportJson(e);
+    assert.equal(rep2.result, 'fail');
+    assert.equal(rep2.defects[0].type, 'hands_count');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('SC6 读回的模型和 trust.json 记的不同 → 该项按 untrusted 处理，结论写「待你看」并附放大裁图', () => {
+  const { e, key } = setup();
+  try {
+    writeProgram(e);
+    writeTrust(e, { hands: TRUSTED_HANDS, grain: TRUSTED_GRAIN, 'likeness-synth-series': TRUSTED_LIKENESS });
+    // video-qc 这次读回的是另一个模型（例如路由换了候选）
+    assert.equal(record(e, perfectVision(key), { model: 'gpt-6-3-astra' }).res.status, 0);
+    assert.equal(record(e, perfectVision(key), { model: VERIFIER_B, route: 'video-qc-b' }).res.status, 0);
+    const rep = reportJson(e);
+    assert.equal(rep.result, 'needs_human');
+    assert.equal(rep.trust.hands, 'untrusted');
+    assert.equal(rep.trust.grain, 'trusted');
+    assert.ok(rep.needs_human.includes('hands'));
+    const hands = rep.needs_human_detail.find((n) => n.item === 'hands');
+    assert.equal(hands.label, '待你看');
+    assert.match(hands.reason, /gpt-6-3-astra/);
+    assert.ok(hands.crops.length >= 4, '附放大裁图');
+    for (const c of hands.crops) {
+      assert.match(c, /-[1-4]\.png$/);
+      assert.ok(existsSync(join(e.filmDir, c)), `裁图存在：${c}`);
+    }
+    // 对照图的放大图不当成这一镜的裁图
+    const canaryFiles = key.items.find((k) => k.source === 'canary').files;
+    for (const c of hands.crops) assert.ok(!canaryFiles.some((f) => c.endsWith(`/${f}`)));
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('SC6 resolveTrustForCheck：没考过、考试状态不是 trusted、读不回模型、模型不同都按 untrusted', () => {
+  const trust = { suites: { hands: TRUSTED_HANDS, grain: TRUSTED_GRAIN, motion: { kind: 'program', status: 'pending_retest' } } };
+  assert.equal(resolveTrustForCheck(trust, 'hands', { route: 'video-qc', modelReadback: 'Claude Opus 5.5' }).status, 'trusted');
+  assert.equal(resolveTrustForCheck(trust, 'hands', { route: 'video-qc', modelReadback: VERIFIER_B }).status, 'untrusted');
+  assert.equal(resolveTrustForCheck(trust, 'hands', { route: 'video-qc', modelReadback: null }).status, 'untrusted');
+  assert.equal(resolveTrustForCheck(trust, 'hands', { route: 'video-qc-b', modelReadback: VERIFIER_B }).status, 'trusted');
+  assert.equal(resolveTrustForCheck(trust, 'grain', { route: 'video-qc' }).status, 'trusted');
+  assert.equal(resolveTrustForCheck(trust, 'motion', {}).status, 'untrusted');
+  assert.equal(resolveTrustForCheck(trust, 'likeness-x', {}).status, 'untrusted');
+});
+
+test('validateVisionReport：多处问题时按 BAD_SCHEMA → CODE_MISMATCH → CANARY_MISSED → NOT_INDEPENDENT 列全', () => {
+  const key = {
+    pack_id: 'p1',
+    canary: { item_id: 'P02', defect: 'hands_count' },
+    items: [
+      { id: 'P01', code: '1234', source: 'input' },
+      { id: 'P02', code: '5678', source: 'canary' },
+    ],
+    question_ids: [],
+  };
+  const report = {
+    schema: 1,
+    pack_id: 'p1',
+    items: [
+      { id: 'P01', code: '1235', defects: [], pass: true },
+      { id: 'P02', code: '5678', defects: [], pass: 'x' },
+    ],
+  };
+  const r = validateVisionReport(report, key, { verifierModel: 'm1', makerModels: ['M-1'] });
+  assert.deepEqual(r.reasons, ['BAD_SCHEMA', 'CODE_MISMATCH', 'CANARY_MISSED', 'NOT_INDEPENDENT']);
+  assert.equal(r.valid, false);
+});
