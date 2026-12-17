@@ -1,0 +1,1 @@
+{ "schema": 1, "payload": { "gate": "g1", "version": 1, "decision": "pass", "budget": { "images": 10, "videos": 2, "video_sec": 10 } } }

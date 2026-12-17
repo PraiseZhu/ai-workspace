@@ -599,3 +599,164 @@ test('审查修复：对照页按 PR 单独隔离并去重；关了没合的 PR 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('#308 SC1-SC3 界面稿两节跳过仅指派给别人的 issue，空/含本人照旧列出，待人工手测不受影响', () => {
+  const waitingBody = (num) => [
+    '## 界面与交互预期',
+    '样式',
+    '',
+    '## 界面稿',
+    `当前版本：v1 · https://demo.example.invalid/#/xindong/example/issue-${num}/v1`,
+    '请确认：',
+    '- 按钮配色与间距',
+  ].join('\n');
+
+  const missingBody = [
+    '## 界面与交互预期',
+    '样式',
+  ].join('\n');
+
+  // SC1: assignees 只有别人（有未确认界面稿 & 缺稿）均跳过
+  const otherWaiting = makeRootIssue(71, '交给协作者的待确认样式稿', waitingBody(71), {
+    comments: 0,
+    updated_at: '2026-12-16T01:00:00Z',
+    assignees: [{ login: 'teammate' }],
+  });
+  const otherMissing = makeRootIssue(72, '交给协作者的缺稿样式项', missingBody, {
+    comments: 0,
+    updated_at: '2026-12-16T02:00:00Z',
+    assignees: [{ login: 'teammate' }, { login: 'colleague' }],
+  });
+  const otherSingular = makeRootIssue(73, '仅 singular assignee 指向别人', missingBody, {
+    comments: 0,
+    updated_at: '2026-12-16T02:30:00Z',
+    assignee: { login: 'teammate' },
+  });
+  const otherLazy = makeRootIssue(74, '无内联正文且详单仅指派给别人', undefined, {
+    comments: 0,
+    updated_at: '2026-12-16T02:45:00Z',
+  });
+
+  // SC2: assignees 为空或含本人（含大小写不敏感、与他人共同指派）照旧列出
+  const emptyWaiting = makeRootIssue(75, '未指派的待确认样式稿', waitingBody(75), {
+    comments: 0,
+    updated_at: '2026-12-16T03:00:00Z',
+    assignees: [],
+  });
+  const selfWaiting = makeRootIssue(76, '指派给本人的待确认样式稿', waitingBody(76), {
+    comments: 0,
+    updated_at: '2026-12-16T04:00:00Z',
+    assignees: [{ login: 'PraiseZhu' }],
+  });
+  const sharedMissing = makeRootIssue(77, '本人与协作者共同指派的缺稿项', missingBody, {
+    comments: 0,
+    updated_at: '2026-12-16T05:00:00Z',
+    assignees: [{ login: 'teammate' }, { login: 'praisezhu' }],
+  });
+
+  // SC3: 待人工手测一节对指派给别人的总 issue（及 direct 独立 issue）照旧列出
+  const assignedRootManual = makeRootIssue(78, '[总] 指派给别人的待人工手测总 issue', [
+    '## 整体验收',
+    '- [ ] SC1 真机看画面。验证：cindy-mac',
+  ].join('\n'), {
+    comments: 1,
+    updated_at: '2026-12-16T06:00:00Z',
+    assignees: [{ login: 'teammate' }],
+  });
+  const assignedStandaloneManual = makeRootIssue(79, '指派给别人的待人工手测独立 issue', [
+    '## 界面与交互预期',
+    '样式',
+    '## 验收标准',
+    '- [ ] SC1 真机看画面。验证：cindy-mac',
+  ].join('\n'), {
+    comments: 2,
+    updated_at: '2026-12-16T07:00:00Z',
+    assignees: [{ login: 'teammate' }],
+  });
+
+  const fixture = {
+    [`api ${searchPath('xindong')}`]: {
+      items: [
+        otherWaiting,
+        otherMissing,
+        otherSingular,
+        otherLazy,
+        emptyWaiting,
+        selfWaiting,
+        sharedMissing,
+        assignedRootManual,
+        assignedStandaloneManual,
+      ],
+      total_count: 9,
+      incomplete_results: false,
+    },
+    'api repos/xindong/example/pulls?state=open&per_page=100&page=1': [],
+    'api repos/xindong/example/issues/74': {
+      number: 74,
+      body: missingBody,
+      assignees: [{ login: 'teammate' }],
+    },
+    'api repos/xindong/example/issues/78/comments?per_page=100&page=1': [
+      comment(301, 78, '[BUILD] 总 issue 验收 · 第 1 次：待人工手测\n- SC1 人工手测：看画面', '2026-12-16T02:00:00Z'),
+    ],
+    'api repos/xindong/example/issues/79/comments?per_page=100&page=1': [
+      charterComment(302, 79, 'direct'),
+      comment(303, 79, '[BUILD] 总 issue 验收 · 第 1 次：待人工手测\n- SC1 人工手测：看画面', '2026-12-16T03:00:00Z'),
+    ],
+  };
+
+  const digest = collectDigest(
+    () => ([, path]) => {
+      const key = `api ${path}`;
+      assert.ok(Object.hasOwn(fixture, key), `unexpected gh call: ${path}`);
+      return fixture[key];
+    },
+    { owners: ['xindong'] },
+  );
+
+  // SC1 & SC2: 界面稿两节只含空或含本人的 issue，跳过仅指派给别人的
+  assert.deepEqual(
+    digest.ui_waiting_confirm.map((item) => item.ref),
+    ['xindong/example#75', 'xindong/example#76'],
+  );
+  assert.deepEqual(digest.ui_waiting_confirm[0], {
+    ref: 'xindong/example#75',
+    title: '未指派的待确认样式稿',
+    url: 'https://github.com/xindong/example/issues/75',
+    tier: 'style',
+    version: 1,
+    mockup_url: 'https://demo.example.invalid/#/xindong/example/issue-75/v1',
+    points: ['按钮配色与间距'],
+    updated_at: '2026-12-16T03:00:00Z',
+  });
+  assert.deepEqual(
+    digest.ui_missing_mockup.map((item) => item.ref),
+    ['xindong/example#77'],
+  );
+  assert.deepEqual(digest.ui_missing_mockup[0], {
+    ref: 'xindong/example#77',
+    title: '本人与协作者共同指派的缺稿项',
+    url: 'https://github.com/xindong/example/issues/77',
+    tier: 'style',
+    updated_at: '2026-12-16T05:00:00Z',
+  });
+
+  // SC3: 待人工手测一节对指派给别人的总 issue 与 direct 独立 issue 照旧列出，且 #79 不重复进入补稿
+  assert.deepEqual(
+    digest.manual_pending.map((item) => item.root),
+    ['xindong/example#78', 'xindong/example#79'],
+  );
+
+  const text = formatManualDigest(digest, { now: new Date('2026-12-17T02:00:00Z') });
+  assert.ok(text.includes('等你确认的界面稿（共 2 个）'));
+  assert.ok(text.includes('xindong/example#75'));
+  assert.ok(text.includes('xindong/example#76'));
+  assert.ok(text.includes('BUILD 在补稿（共 1 个）'));
+  assert.ok(text.includes('xindong/example#77'));
+  assert.ok(text.includes('待人工手测 issue 汇总（共 2 个）'));
+  assert.ok(text.includes('xindong/example#78'));
+  assert.ok(text.includes('xindong/example#79'));
+  for (const skippedRef of ['#71', '#72', '#73', '#74']) {
+    assert.equal(text.includes(`xindong/example${skippedRef}`), false, `仅指派给别人的 ${skippedRef} 不得出现在界面稿两节`);
+  }
+});

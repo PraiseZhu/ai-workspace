@@ -38,7 +38,7 @@ case "$TECH" in
 esac
 
 # === 路径定义 ===
-WORKSPACE="/Users/praise/AI-Agent/Claude"
+WORKSPACE="$HOME/AI-Agent/Claude"
 PROJECTS_ROOT="${WORKSPACE}/projects"
 PROJECT_DIR="${PROJECTS_ROOT}/Project ${CODENAME}"
 TEMPLATE_DIR="$HOME/.claude/skills/new-project/templates"
@@ -215,6 +215,8 @@ fi
 # === 步骤 9：注册到 registry.json ===
 echo "📋 注册到 registry.json..."
 SLUG="$(echo "$PROJECT_DIR" | sed 's|^/||;s|/|-|g;s|~|-|g;s|[^a-zA-Z0-9-]||g')"
+
+mkdir -p "$(dirname "$REGISTRY")" || rollback "创建 registry 目录失败: $(dirname "$REGISTRY")"
 
 # jq 写入：先去重再追加（处理 --update 模式 + 错误重跑）
 TMP_REG="$(mktemp)"

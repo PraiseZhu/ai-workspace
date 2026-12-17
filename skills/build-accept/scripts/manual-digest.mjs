@@ -7,8 +7,14 @@ import { ghRunner, readIssue, readIssueComments, readRoot } from '../../approve-
 import { evaluateUiConfirm, parseIssueRef, parseUiTier, sectionText, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
 import { history, linkedPulls, readAcceptanceCheckboxes } from './accept.mjs';
 import { comparePageFor, demoBase, loadRealResult } from './confirm-pack.mjs';
+import { isAssignedToOthers } from './lib/board-fields.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+function issueAssignees(issue) {
+  if (Array.isArray(issue?.assignees) && issue.assignees.length > 0) return issue.assignees;
+  return issue?.assignee ? [issue.assignee] : [];
+}
 
 function formatShanghaiDate(value) {
   if (!value) return '';
@@ -87,19 +93,22 @@ export function collectDigest(clientFor, { owners = INSTALLATION_OWNERS, onSkip 
         let body = hasInlineBody ? issue.body : null;
         let sections = hasInlineBody ? splitSections(body) : null;
         let uiTier = sections ? parseUiTier(sectionText(sections, '界面与交互预期')) : null;
+        let assignedToOthers = isAssignedToOthers(issueAssignees(issue), DEFAULT_OWNER);
         const needsManualCheck = (isRoot && issue.comments !== 0) || maybeStandalone;
-        let needsUiCheck = includeUi && !isRoot && (uiTier === 'style' || uiTier === 'interaction');
-        const needsLazyBodyForUi = includeUi && !hasInlineBody && !isRoot;
+        let needsUiCheck = includeUi && !isRoot && !assignedToOthers && (uiTier === 'style' || uiTier === 'interaction');
+        const needsLazyBodyForUi = includeUi && !hasInlineBody && !isRoot && !assignedToOthers;
 
         if (!needsManualCheck && !needsUiCheck && !needsLazyBodyForUi) continue;
 
         attempted += 1;
         try {
           if (needsLazyBodyForUi) {
-            body = readIssue(gh, repo, issue.number)?.body ?? '';
+            const fullIssue = readIssue(gh, repo, issue.number);
+            assignedToOthers = isAssignedToOthers(issueAssignees(fullIssue ?? issue), DEFAULT_OWNER);
+            body = fullIssue?.body ?? '';
             sections = splitSections(body);
             uiTier = parseUiTier(sectionText(sections, '界面与交互预期'));
-            needsUiCheck = uiTier === 'style' || uiTier === 'interaction';
+            needsUiCheck = !assignedToOthers && (uiTier === 'style' || uiTier === 'interaction');
             if (!needsUiCheck && !needsManualCheck) {
               attempted -= 1;
               continue;

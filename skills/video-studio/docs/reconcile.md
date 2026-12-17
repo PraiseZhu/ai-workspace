@@ -1,0 +1,131 @@
+# 视频对账
+
+模块文件：`scripts/vs-reconcile.mjs`、`scripts/lib/reconcile-rules.mjs`、`scripts/vs-tick.py`。
+
+做片子要等很多东西：出图出视频排队、验片报告、关卡回复。视频对账用一个不调模型的定时脚本每 5 分钟读一遍片子目录，按期限表算出谁该被叫醒，只叫醒本机会话；叫不醒就上报。
+
+## 1. 两段分工
+
+| 部分 | 做什么 | 不做什么 |
+|---|---|---|
+| `vs-reconcile.mjs` | 读片子目录，按期限表算出到期动作，输出 JSON。同一份输入（含 `--at`）永远同一份输出。 | 不写文件、不下单、不叫醒会话。 |
+| `vs-tick.py` | Cindy 定时任务脚本模式的外壳（`cindy-script/1` 协议）。调用 `vs-reconcile.mjs`，按门铃缓存决定叫醒、疏通或上报，每个动作写一行 `due-log.jsonl`。 | 不调模型；不叫醒别台电脑的会话；`record` 模式不调用任何宿主方法。 |
+
+`vs-reconcile.mjs` 只看 `film.json` 里 `status` 为 `active` 的片子，读这些文件：
+
+- `film.json`：`codename`、`status`、`director_session`（导演会话）。
+- `shots.json`：每镜的 `owner`（负责的执行会话）。
+- `orders.jsonl`：下单 `order`、收取 `collect`、失败 `fail`、手工导入 `import`、代码渲染 `render`，以及可选的进度行 `progress`（`{"type":"progress","order_id":…,"state":"queued|running|done","progress":0-100,"at":…}`；有 `running`、`done` 或进度大于 0 的单不算排队）。
+- `qc/<镜头>/v<N>/report.json`：`kind`、`result`、时间（`recorded_at`、`created_at` 或 `at`，都没有时用文件修改时间）。`result` 为 `invalid` 或 `valid: false` 的报告算无效报告，原因读 `invalid_reason`；无效报告不算通过。「最新一份」取时间最晚的，时间相同取版本号大的。
+- `approvals/requests/<关卡>-v<N>.json` 的 `created_at`；`approvals/<关卡>-v<N>.json` 存在即算这一版请求有了结果（不论过没过）。预算提醒读批准文件里的 `budget`，口径同 `budget.mjs`（`budget` 关卡各版累加，其他关卡只看最新版本号那一份，它不是 `pass` 或不带预算就不计），只用于提醒，不验签；下单时真正的门禁仍是 `order add` 的 `NO_BUDGET`。
+- `edit/master*.mov|mp4|mkv` 的修改时间（判断有没有新母版）。
+- `acceptance/requests/*.json` 的 `created_at`（交片验收请求）；`acceptance/*.json` 的 `decided_at`、`accepted_at`、`created_at` 或 `at`（验收结果）。
+- 片子所在磁盘的剩余空间。
+
+任一文件读不出或不是合法 JSON，`vs-reconcile.mjs` 以退出码 1 失败，不输出半截结果；`vs-tick.py` 这一轮判失败，门铃缓存不动。
+
+## 2. 期限表
+
+上一版工作流方案附 A.6 共 12 行。按本版方案 Step 6 第 2 点删 2 行：Colab 残留（Colab 不做），渲染心跳（做法 C 改为本机 three.js 同步渲染，没有心跳文件，见附 E）；加 2 行：关卡 0 裁定、验片报告无效；再按附 D.1 加「排队超时」一行，共 13 行。「磁盘」一行从 M3 MAX 改为本机（附 E.4）。
+
+| 规则 | 等待 | 叫醒谁 | 期限 | 动作 |
+|---|---|---|---|---|
+| `image_uncollected` | 出图（含润色、超分）已下单、没收取 | 下单的执行会话 | 10 分钟 | 收取 |
+| `media_uncollected` | 视频、配音、转写已下单、没收取 | 下单的执行会话 | 20 分钟，之后每 20 分钟 | 收取 |
+| `external_stale` | 任一外部任务超过 2 小时没结果 | 导演 | 2 小时 | 查单（不重发） |
+| `queue_timeout` | 已接单但排队超过 30 分钟（初值，试跑后调） | 导演 | 30 分钟 | 导演查同一单和素材库 |
+| `qc_missing` | 片段已到、没有验片报告（预览渲染 `render_preview` 不算片段） | 产出它的会话 | 10 分钟 | 验片 |
+| `owner_idle` | 执行会话 6 小时没有新产物 | 该执行会话 | 6 小时 | 探活 |
+| `assemble_due` | 全部镜头验片通过、没有新母版 | 导演 | 30 分钟 | 合成 |
+| `gate_pending` | 关卡请求（关卡 1、2、3 与预算、外传、改范围）24 小时没结果 | 导演 | 24 小时，只 1 次 | 催关卡（经 BUILD 提醒用户 1 次） |
+| `budget_80` | 已批件数或秒数用到 80% | 导演 | 立即，只 1 次 | 预算 |
+| `disk_low` | 本机剩余磁盘不足 50 GB | 导演 | 立即 | 磁盘 |
+| `acceptance_pending` | 交片验收发出 2 小时没结果 | BUILD（经修复员上报） | 2 小时 | 验收 |
+| `g0_ruling_pending` | 关卡 0 裁定卡 24 小时没回复 | 导演 | 24 小时，只 1 次 | 经 BUILD 提醒用户 1 次 |
+| `qc_report_invalid` | 验片报告无效后 30 分钟没有新报告 | 导演 | 30 分钟 | 换候选重验 |
+
+「下单的执行会话」取订单的 `owner`，没写就回落到导演并在动作里标 `fallback: NO_OWNER_SESSION`。「产出它的会话」取片段对应订单的 `owner`，再取镜头的 `owner`。
+
+### 排队超时与补单（附 D.1）
+
+`queue_timeout` 动作的 `details.supersede` 固定带三条约束，导演照做：
+
+1. 先查同一单（不重发）和素材库里是否已有可用结果。
+2. 要补单就用 `vs.mjs order add --supersedes <原单号>`：补单照常扣已批件数，没有余额停在 `NO_BUDGET`；对账计算已用件数时补单也算。
+3. 原单晚到时另存，不覆盖补单结果，也不当作补单的同一张。
+
+被补单取代的原单不再触发收取、查单和排队提醒。原单晚到（`orders.jsonl` 里出现它的 `collect`）时：
+
+- 和补单结果同路径或同 sha256：叫导演「立即另存原单，恢复补单结果」；只要还撞，每 20 分钟再叫一次（动作带 `repeat_sec`），并照常按 20/40 分钟疏通、上报，直到不撞为止。
+- 不撞：提醒导演 1 次「另存为原单结果，不当作补单的同一张」。
+- 晚到的原单不算这一镜的片段，不会因它要求验片。
+- 撞车检查对照取代原单的全部后继补单：补单的补单（补单链）、首张补单失败后再补的单都算。
+
+## 3. 会话地址与「只叫醒本机」
+
+- 会话地址写成 `<设备号>::<会话号>`，或只写会话号。只写会话号的视为在导演电脑上：设备号取 `--director-device`，其次环境变量 `VIDEO_STUDIO_DIRECTOR_DEVICE`，再次本机配置 `device_ids["m4-pro"]`。都没有时设备号为 `null`。
+- `vs-tick.py` 只在动作的 `target_device` 等于本机设备号（`VIDEO_STUDIO_SELF_DEVICE`）时叫醒目标。设备号不同或为 `null` 时绝不叫醒它，直接记一行 `level` 2 上报：`ring` 模式下把上报发给本机的上一层，上一层也不在本机就只记日志（`ok: false`，`outcome: upper_not_local`）。
+
+## 4. 升级与去重
+
+| 级别 | 什么时候 | 发给谁 | 消息第一行 |
+|---|---|---|---|
+| 0 叫醒 | 动作第一次到期 | 目标会话（同一会话的多条合成一条） | `视频对账：<代号> <镜头或全片> <动作>` |
+| 1 疏通 | 叫醒 20 分钟后仍到期 | 本机修复员 | `视频对账：疏通 <目标地址>` |
+| 2 上报 | 叫醒 40 分钟后仍到期；目标不在本机；目标送不到（`ARCHIVED`、`DELETED`、`NOT_FOUND`、`AGENT_NOT_READY`） | 上一层：执行会话 → 导演；导演 → BUILD（经修复员转发） | `视频对账：<代号> … 上报`；报 BUILD 时修复员收到 `视频对账：上报 <BUILD 地址>`，正文首行 `[视频] 事故或卡住 <代号>` |
+
+- 每级只发 1 次，24 小时内不重复；期限表里标「只 1 次」的动作永久只发 1 次。
+- 期限表写了「之后每 N 分钟」的动作（视频、配音、转写收取，动作里带 `repeat_sec`）：动作 key 固定不变，升级照常按首次叫醒时间走；目标在本机时，距上次敲门满 N 分钟再敲一次（日志 `outcome: rewoke`，同一轮已升级就不重敲）；重敲时目标送不到（归档、删除等）就停止重敲，还没上报过的立即上报。目标不在本机时只上报 1 次，24 小时内不重复。
+- 临时错误（不在上面 4 个错误码里）不写缓存、不推进级别，下一轮重试；叫醒、疏通、上报都一样。
+- 修复员：`VIDEO_STUDIO_FIXER_SESSION` 指定本机常驻修复员；写了别台设备号的不用。未设时按需新建一次性静默修复员会话。修复员怎么处理 `视频对账：疏通` 和 `视频对账：上报` 写在 `build-accept` 技能「会话看护」（子 9 加这一句）。
+- `record` 模式只记日志，不升级、不调用任何宿主方法。
+
+## 5. 状态目录与日志
+
+默认状态目录 `~/.local/state/video-studio`（环境变量 `VIDEO_STUDIO_STATE_DIR` 可改），不放 `~/.claude/state/`：
+
+- `doorbell.json`：门铃缓存（每个动作的级别与首次时间）。
+- `due-log.jsonl`：每个动作每次处理一行，固定字段：
+
+| 字段 | 含义 |
+|---|---|
+| `at` | 本轮时间（UTC） |
+| `film` | 片子代号 |
+| `self_device` | 本机设备号 |
+| `target_device` | 目标会话所在设备（未知为 `null`） |
+| `target` | 目标会话号 |
+| `action` | 动作（如 `collect`、`check_same_order_and_library`） |
+| `level` | 0 叫醒、1 疏通、2 上报 |
+| `ok` | `true` 送到、`false` 没送到或没有可送的对象、`null` 只记录未发送（`record` 模式） |
+
+另有 `mode`、`rule`、`key`、`outcome`、`deliver_to`、`message`、`error` 等辅助字段。
+
+## 6. 定时任务与从 `record` 切到 `ring`
+
+在 M4 PRO 建 Cindy 定时任务「视频对账 · M4 PRO」（建之前先查有没有同名任务）：
+
+- 脚本模式（`executionMode: "script"`），每 5 分钟，不调模型，入口 `python3 <技能目录>/scripts/vs-tick.py`。
+- 环境变量：`VIDEO_STUDIO_TICK_MODE=record`、`VIDEO_STUDIO_SELF_DEVICE=<本机设备号>`、`VIDEO_STUDIO_FILMS_ROOT=<片子根目录>`；按需加 `VIDEO_STUDIO_BUILD_SESSION`、`VIDEO_STUDIO_FIXER_SESSION`、`VIDEO_STUDIO_QUEUE_TIMEOUT_MIN`。真实值只写在定时任务配置里，不进仓库。
+- 能力只给 `sessions.dispatch`。
+
+`record` 跑满 24 小时后核对：
+
+```sh
+# 调度记录：每轮成功、花费 0（在 Cindy 定时任务的运行记录里看）
+# 每一行的目标都在本机：
+jq -s -e 'all(.[]; .target_device == .self_device)' ~/.local/state/video-studio/due-log.jsonl
+```
+
+输出 `true` 才把 `VIDEO_STUDIO_TICK_MODE` 改成 `ring`。出现 `target_device` 不等于 `self_device` 的行时不切 `ring`，先查那一行的会话地址为什么不在本机（叫醒别台会话会失败，还会让人误以为有人在跟）。
+
+## 7. 手工运行与回放
+
+```sh
+# 看现在有哪些到期动作（只读）
+node scripts/vs-reconcile.mjs --films-root <片子根目录> --director-device <设备号>
+# 存一份快照，之后按固定时间回放（复盘或写测试）
+node scripts/vs-reconcile.mjs --films-root <片子根目录> --dump-snapshot > snapshot.json
+node scripts/vs-reconcile.mjs --replay snapshot.json --at 2026-12-16T12:00:00Z --director-device <设备号>
+```
+
+回放夹具在 `tests/fixtures/reconcile/`（设备号、会话号都是假值）。

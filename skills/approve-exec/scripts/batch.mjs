@@ -26,7 +26,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
-import { assertChildTemplate, evaluateUiConfirm, markScBody, parseDeps, parseHeader, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
+import { assertChildTemplate, assertRealEnv, evaluateUiConfirm, markScBody, parseDeps, parseHeader, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readIssue, readIssueComments, readRoot, readComments } from './lib/github.mjs';
 import { sessionTitle } from './lib/session-title.mjs';
 import { EVENT_MARK_RE, emit } from './event.mjs';
@@ -335,7 +335,13 @@ export function childStatus({ gh, ref, issue, login, openPrsFor }) {
     questions = pendingQuestions(sectionText(sections, '待定问题'));
     // 验收时 check-pr 要按「范围」核对改动、按「验收标准」核对 SC：写不对的现在就拦下，不等做完才发现。
     toScope(sectionText(sections, '范围'), ref);
-    toScList(sectionText(sections, '验收标准'), ref);
+    const { manual } = toScList(sectionText(sections, '验收标准'), ref);
+    assertRealEnv({
+      sections,
+      manual,
+      createdAt: issue.created_at ?? issue.createdAt ?? null,
+      ref,
+    });
   } catch (err) {
     return { ...base, state: 'invalid', reason: err.message };
   }
