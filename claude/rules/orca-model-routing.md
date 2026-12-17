@@ -24,7 +24,7 @@
 
    | 视频角色 | 路由 id |
    |---|---|
-   | 导演会话（每部片子一个；开会话时另传 `effort: "persistent"`） | `video-director` |
+   | 导演会话（每部片子一个；不另设档位，以路由为准） | `video-director` |
    | 编剧：故事、剧本、对白、分镜文字 | `video-story` |
    | 美术：Mivo 出图、挑图、对照角色设定、首尾帧 | `video-art` |
    | 制作：出视频、代码动效、three.js 代码渲染、剪辑合成、配乐 | `video-make` |
@@ -32,7 +32,7 @@
    | 第二位验片：主角脸部特写的双人复核（和 `video-qc` 都过才算过） | `video-qc-b` |
    | 小改：字幕、参数、单镜头小修、素材打标签 | `video-tweak` |
 
-   视频会话和它派的 Worker 只用上表，PR 流程只用第 3 条。视频工坊自己的代码改动走 PR 流程。表里没有的视频活停下问，不借 `praise-*`。
+   视频会话和它派的 Worker 只用上表，PR 流程只用第 3 条。视频工坊自己的代码改动走 PR 流程；子 issue 里的片子操作另开 `video-director` 导演会话来做，写代码的执行会话不兼任导演。开会话、派 Worker 一律照 `vs.mjs dispatch <角色> --film <片子目录>` 的模板只传 `model_group`（不传 `model`、`agent`、模型所在电脑和 `effort`），派完用 `vs.mjs dispatch record` 登记。表里没有的视频活停下问，不借 `praise-*`。
 
 7. **Worker 权限**：一律 `bypassPermissions`，禁止默认 `auto`。改默认必须 `start_team({ worker_permission_mode: "bypassPermissions" })` 显式传（已是 Lead 也要传）。
 

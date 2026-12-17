@@ -24,8 +24,19 @@
 
 ```text
 vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|video|transition
-               [--image <图>]... [--video <片段>] [--cuts <帧号,…>] [--canary-suite <考卷>] [--force]
+               [--image <图>]... [--video <片段>] [--cuts <帧号,…>] [--canary-suite <考卷>]
+               [--stage candidate|final|sample] [--force]
 ```
+
+**验片阶段（`--stage`，#338）**：双人复核只做定稿那一版和样片。
+
+| 阶段 | 用在哪 | 必须的验片路由 |
+|---|---|---|
+| `candidate` | 候选版：还在挑哪一版当这一镜的定稿 | 只要 `video-qc` |
+| `final`（默认） | 每镜最终入选的那一版 | `video-qc`；主角脸部特写（`face_closeup`）另加 `video-qc-b` |
+| `sample` | 关卡 2 的 3 段样片 | 同 `final` |
+
+阶段和必须的路由写进答案 `key.json`（`stage`、`required_routes`）和 `report.json`。不写 `--stage` 按 `final`；#338 之前出的旧包没有 `stage`，也按 `final`，不放宽。脸部特写的候选版就算两项都过，`report.json` 也带 `final_review_required: true`：选它当定稿后要用 `--stage final --force` 重出包、两路都验，才算这一镜过。终验（`accept`）和关卡 2 的 `gate status`（样片 `qc` 记 `candidate_pass`）都不认只过了候选版的脸部特写结论。
 
 包放在片子目录 `qc/<镜头>/v<N>/pack/`，答案放在 `$LIB/data/qc-keys/<片子代号>/<镜头>/v<N>/key.json`。两处目录按真实路径（解析软链）判断，重叠时拒绝出包（`PACK_LEAKS_KEYS`）；片子代号不能是 `.` 或 `..`（`INVALID_ID`）。同一次已出过包时拒绝（`PACK_EXISTS`），加 `--force` 才重出，旧包作废、编号换新：这一次的 `report.json`、`vision-records.jsonl`、`vision-*.json` 挪进 `qc/<镜头>/v<N>/superseded/<旧包号>/`，旧包的验片报告不再计入结论，下单门禁也读不到。包先写进同级临时目录，全部写完才替换旧包和答案；中途出错（找不到输入、没有对照图等）清掉临时目录，旧包原样保留。
 
@@ -76,7 +87,7 @@ vs.mjs qc record --film <目录> --shot <镜头号> --attempt <N> --vision <visi
 |---|---|
 | `invalid` | 最近一份报告无效；写 `valid: false`、`invalid_reason`、`recorded_at`，视频对账据此 30 分钟后提醒导演换候选重验 |
 | `needs_human` | 同一镜连续 2 份无效（`needs_human: ["vision_report"]`）；或者没有缺陷、但有检查项没考过、程序检查不自动放行、来路有 `ROUTE_DRIFT` |
-| `pending` | 还缺必须的验片员：`video-qc` 必须有；`face_closeup` 的镜头还要 `video-qc-b`，两位都过才算过 |
+| `pending` | 还缺必须的验片员（`required_routes`）：`video-qc` 必须有；`face_closeup` 的定稿版和样片还要 `video-qc-b`，两位都过才算过；候选版只要 `video-qc` |
 | `fail` | 验片员在本镜条目上报了缺陷、题目答「不过」且 `items` 里有本镜条目，或程序检查有缺陷（对照图条目的缺陷、只因对照图答「不过」的题都不进本镜 `defects`，也就不进 `repair plan`；题目缺陷的 `items` 只留本镜条目；旧包没要求 `items` 的「不过」照旧整题计入）；`defects[].type` 按缺陷表 id 归一（题目按出题来源归：`hands.count` → `hands_count`、`style.flat_cel` → `style_drift`、可疑帧题 → `motion_distortion`，归不上的原样保留，`repair plan` 会按新缺陷找用户），交 `repair plan` |
 | `pass` | 以上都没有 |
 

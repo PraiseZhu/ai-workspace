@@ -126,7 +126,8 @@ export const DEADLINE_TABLE = Object.freeze([
   },
   {
     id: 'g0_ruling_pending',
-    wait: '关卡 0 裁定卡 24 小时没回复',
+    // 规则 id 沿用（门铃缓存与日志按它去重）；#338 起关卡 0 只剩发给用户的「定画风」卡，设定矛盾由导演自己裁定。
+    wait: '关卡 0 定画风卡 24 小时没回复',
     role: 'director',
     deadline_sec: 24 * HOUR,
     once: true,
@@ -634,7 +635,7 @@ function evaluateGates(ctx, push) {
       subject: `${gate}-v${req.version}`,
       since,
       reason: gate === 'g0'
-        ? `关卡 0 裁定卡 ${gate}-v${req.version} 发出 ${fmtAge(ctx.at, since)} 没有回复：经 BUILD 提醒用户 1 次`
+        ? `关卡 0 定画风卡 ${gate}-v${req.version} 发出 ${fmtAge(ctx.at, since)} 没有回复：经 BUILD 提醒用户 1 次`
         : `关卡请求 ${gate}-v${req.version} 发出 ${fmtAge(ctx.at, since)} 没有结果：经 BUILD 提醒用户 1 次`,
       details: { gate, version: req.version },
     }));

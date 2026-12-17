@@ -137,7 +137,7 @@
       "due_at": "2026-12-16T10:00:00.000Z",
       "once": true,
       "repeat_sec": null,
-      "reason": "关卡 0 裁定卡 g0-v1 发出 26 小时 0 分钟 没有回复：经 BUILD 提醒用户 1 次",
+      "reason": "关卡 0 定画风卡 g0-v1 发出 26 小时 0 分钟 没有回复：经 BUILD 提醒用户 1 次",
       "details": {
         "gate": "g0",
         "version": 1
