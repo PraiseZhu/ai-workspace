@@ -983,3 +983,14 @@ test('#327：SKILL.md「对账任务」写明 lead 与执行会话跨机时的 o
     assert.ok(s.includes(must), `SKILL.md「对账任务」应写「${must}」`);
   }
 });
+
+test('#328：SKILL.md「停下」与「被消息叫醒后」写明用 note.mjs remind 登记、不建定时任务、做完用 remind-done 标掉', () => {
+  const flow = section('## ⓪ issue 入口');
+  const step3Line = flow.split('\n').find((line) => line.startsWith('3. **停下。**'));
+  const step4Line = flow.split('\n').find((line) => line.startsWith('4. **被消息叫醒后：**'));
+  assert.ok(step3Line, 'SKILL.md 缺少第 3 步「停下」');
+  assert.ok(step4Line, 'SKILL.md 缺少第 4 步「被消息叫醒后」');
+  assert.ok(step3Line.includes('note.mjs remind'), '「停下」应写明用 note.mjs remind 登记');
+  assert.ok(step3Line.includes('不建定时任务'), '「停下」应写明不建定时任务');
+  assert.ok(step4Line.includes('remind-done'), '「被消息叫醒后」应写明做完用 remind-done 标掉');
+});

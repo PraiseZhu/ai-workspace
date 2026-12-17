@@ -82,10 +82,13 @@ export const isBuildPreMergeNonMivoRepo = (repo) => {
   return name.startsWith('xindong/') && !MIVO_REPOS.has(name) && !MERGE_EXCLUDED_REPOS.has(name);
 };
 export const NOTE_MARK_RE = /<!-- approve-exec:note v1 (\{.*?\}) -->/s;
+export const REMIND_MARK_RE = /<!-- approve-exec:remind v1 (\{.*?\}) -->/s;
+export const REMIND_DONE_MARK_RE = /<!-- approve-exec:reminddone v1 (\{.*?\}) -->/s;
 export const NOTE_SUMMARY_MAX = 240;
 const NOTE_HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
 const NOTE_HTML_STRAY_RE = /<!--|-->/g;
 const NOTE_HEADER_RE = /^批准执行笔记：[^\n]*(?:\n|$)/;
+const REMIND_HEADER_RE = /^批准执行提醒：[^\n]*(?:\n|$)/;
 const NOTE_RAW_ADDRESS_RE = /[0-9a-f]{64}::[\w-]+/gi;
 const NOTE_HEX64_RE = /[0-9a-f]{64,}/gi;
 const NOTE_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -253,11 +256,11 @@ export function selectBuildAcceptAt(comments, login) {
 }
 
 /** 清洗笔记正文：去标题与 HTML 注释、脱敏敏感 ID、折叠为空格单行并按上限截断。 */
-export function summarizeNoteText(raw, { stripHeader = false, maxLength = NOTE_SUMMARY_MAX } = {}) {
+export function summarizeNoteText(raw, { stripHeader = false, maxLength = NOTE_SUMMARY_MAX, headerRe = NOTE_HEADER_RE } = {}) {
   let body = String(raw ?? '').replace(/\r\n?/g, '\n');
   body = body.replace(NOTE_HTML_COMMENT_RE, '').replace(NOTE_HTML_STRAY_RE, '');
   if (stripHeader) {
-    body = body.replace(/^\s+/, '').replace(NOTE_HEADER_RE, '');
+    body = body.replace(/^\s+/, '').replace(headerRe, '');
   }
   body = body
     .replace(NOTE_RAW_ADDRESS_RE, '[已脱敏]')
@@ -297,6 +300,45 @@ export function selectNotes(comments, login) {
     } catch { /* 坏标记不采信 */ }
   }
   return notes;
+}
+
+/** 总 issue 的评论 → 到点提醒列表（含已做标记聚合）。 */
+export function selectReminders(comments, login) {
+  const list = Array.isArray(comments) ? comments : [];
+  const doneIds = new Set();
+  for (const c of list) {
+    if (!authorAllowed(c.user, login)) continue;
+    const dm = REMIND_DONE_MARK_RE.exec(String(c.body ?? ''));
+    if (!dm) continue;
+    try {
+      const d = JSON.parse(dm[1]);
+      const id = Number(d?.id);
+      if (Number.isSafeInteger(id) && id > 0) doneIds.add(id);
+    } catch { /* 坏标记不采信 */ }
+  }
+  const reminders = [];
+  for (const c of list) {
+    if (!authorAllowed(c.user, login)) continue;
+    const m = REMIND_MARK_RE.exec(String(c.body ?? ''));
+    if (!m) continue;
+    try {
+      const r = JSON.parse(m[1]);
+      if (typeof r?.at !== 'string' || !Number.isFinite(ms(r.at))) continue;
+      const commentId = c.id ?? null;
+      const done = commentId !== null && doneIds.has(Number(commentId));
+      const { text, truncated } = summarizeNoteText(c.body, { stripHeader: true, headerRe: REMIND_HEADER_RE });
+      reminders.push({
+        id: commentId,
+        from: typeof r.from === 'string' ? r.from : null,
+        at: r.at,
+        created_at: r.created_at ?? c.created_at ?? null,
+        text,
+        truncated,
+        done,
+      });
+    } catch { /* 坏标记不采信 */ }
+  }
+  return reminders;
 }
 
 /** 录下来的 PR 在某个时间点的样子。at 之前还没建的 PR 返回 null。 */
@@ -412,6 +454,7 @@ export function toFacts(data, at, { charter, childOptions } = {}) {
     ...(buildAcceptSettled ? { build_accept_settled: true } : {}),
     children,
     notes: selectNotes(rootComments, login),
+    reminders: selectReminders(rootComments, login),
     ...(repoPublic ? { repo_public: true } : {}),
   };
 }
@@ -749,6 +792,41 @@ export function reconcile(facts) {
         if (c.ref === note.from || !['in_dev', 'revising'].includes(c.stage)) continue;
         due.push({ key: `${c.ref}|note|${note.id ?? note.at}`, ref: c.ref, action: 'wake_owner', target: 'owner', reason });
       }
+    }
+  }
+
+  // 到点提醒（PraiseZhu/ai-workspace#328）：到点且未标「已做」的提醒，叫醒 lead（direct 章程叫醒 owner）；
+  // 同一条提醒用评论号作稳定去重键，由 reconcile-tick.py 门铃缓存保证只叫一次。
+  if (facts.root && !facts.root_closed) {
+    const directMode = charter?.mode === 'direct';
+    const directChild = directMode
+      ? (facts.children ?? []).find((c) => c.ref?.toLowerCase() === facts.root.toLowerCase()) ?? null
+      : null;
+    const remindRef = directMode ? (directChild?.ref ?? facts.root) : facts.root;
+    const remindTarget = directMode ? 'owner' : 'lead';
+    const remindAction = directMode ? 'wake_owner' : 'wake_lead';
+    const nowMs = ms(at);
+    for (const reminder of facts.reminders ?? []) {
+      if (reminder.done === true) continue;
+      const remindAtMs = ms(reminder.at);
+      if (!Number.isFinite(remindAtMs) || !Number.isFinite(nowMs) || nowMs < remindAtMs) continue;
+      const idPart = reminder.id ?? reminder.at;
+      const { text, truncated: textTruncated } = summarizeNoteText(reminder.text ?? '');
+      const truncated = reminder.truncated === true || textTruncated;
+      const idTag = reminder.id != null ? `（#${reminder.id}）` : '';
+      const doneHint = reminder.id != null
+        ? `；做完用 node scripts/note.mjs remind-done --root ${facts.root} --id ${reminder.id}`
+        : '';
+      const bodyText = text || '见总 issue 提醒评论';
+      const truncNote = truncated ? '（已截断，完整内容见总 issue 提醒评论）' : '';
+      const reason = `到点提醒${idTag}：${bodyText}${truncNote}${doneHint}`;
+      due.push({
+        key: `${remindRef}|remind|${idPart}`,
+        ref: remindRef,
+        action: remindAction,
+        target: remindTarget,
+        reason,
+      });
     }
   }
   return { ok: true, root: facts.root, at, children, due };
