@@ -726,7 +726,9 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
     globMatch('edit/delivery*', normAsset) ||
     globMatch('delivery/**', normAsset) ||
     globMatch('edit/master*', normAsset);
-  const requiredGate = matched.requires_gate || (svc === 'google-drive' && isDelivery ? 'g3' : null);
+  // 交付包发往云端硬盘一律要关卡 3：film.json 没签名，谁都能改，它的 requires_gate 只能加严、不能把 g3 降成 g1。
+  const deliveryToCloud = svc === 'google-drive' && isDelivery;
+  const requiredGate = deliveryToCloud ? 'g3' : matched.requires_gate || null;
 
   let gateApproval = null;
   if (requiredGate) {

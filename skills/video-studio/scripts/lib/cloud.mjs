@@ -2,7 +2,7 @@
 // 读回 md5 后用 `cloud record` 比对写入 acceptance/cloud.jsonl（只追加）。
 // 本模块不连任何外部服务：上传和读回由导演或 BUILD 用插件完成，这里只列清单、算本机 md5、比对和记账。
 import { createHash } from 'node:crypto';
-import { closeSync, constants as fsConstants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { checkEgress, globMatch, readFilm, sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
@@ -20,8 +20,9 @@ export function cloudTargetFolder(codename) {
   return `VideoStudio/片子/${codename}/交付/`;
 }
 
-// 交付包 = 片子外传白名单里「发往 google-drive 且要关卡 3」的规则能匹配到的文件
-// （模板默认 edit/delivery* 与 delivery/**）。母版、剪辑表和过程文件不上传。
+// 交付包 = 默认模式（edit/delivery*、delivery/**）加上片子外传白名单里「发往 google-drive 且要关卡 3」的规则。
+// 默认模式总在里面：film.json 没签名，改写它只能扩大交付包，不能把交付文件挪出终验和云端核对的范围。
+// 母版、剪辑表和过程文件不上传。
 export function deliveryPatterns(film) {
   const rules = Array.isArray(film?.egress_allowlist) ? film.egress_allowlist : [];
   const patterns = rules
@@ -34,7 +35,7 @@ export function deliveryPatterns(film) {
         r.requires_gate === 'g3',
     )
     .map((r) => r.pattern);
-  return patterns.length > 0 ? patterns : [...DEFAULT_DELIVERY_PATTERNS];
+  return [...new Set([...DEFAULT_DELIVERY_PATTERNS, ...patterns])];
 }
 
 function lstatOrNull(p) {
@@ -137,7 +138,17 @@ export function latestCloudRecordByFile(records) {
 
 function assertDeliveryEgress(filmDir, relPath, { env, configPath }) {
   // 和 egress check 同一套：交付包发往云端硬盘必须有验签通过的关卡 3 批准，否则 exit 3 EGRESS_DENIED。
-  return checkEgress(filmDir, { asset: relPath, service: CLOUD_SERVICE, env, configPath });
+  const egress = checkEgress(filmDir, { asset: relPath, service: CLOUD_SERVICE, env, configPath });
+  // 再断言实际验的就是关卡 3：任何规则把门槛降到别的关卡都不能放行云端归档。
+  if (egress.gate_approval?.gate !== 'g3') {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'EGRESS_DENIED',
+      `交付文件 ${relPath} 发往云端硬盘必须验关卡 g3，实际验的是 ${egress.gate_approval?.gate || '无'}`,
+      { asset: relPath, service: CLOUD_SERVICE, missing_gate: 'g3', reason: 'GATE_NOT_G3' },
+    );
+  }
+  return egress;
 }
 
 export function cloudPlan(filmDir, { env = process.env, configPath } = {}) {
@@ -229,6 +240,16 @@ export function cloudRecord(filmDir, { file, driveId, md5, size } = {}, { env = 
     throw err;
   }
   try {
+    // 硬链接 O_NOFOLLOW 拦不住：打开后看真实文件，不是普通文件或链接数大于 1 就不写（和 approvals.mjs 同口径）。
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink > 1) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'HARDLINK_FORBIDDEN',
+        `${CLOUD_RECORDS_REL} 必须是普通文件且不能是硬链接（nlink=${st.nlink}），拒绝写入`,
+        { path: CLOUD_RECORDS_REL, nlink: st.nlink },
+      );
+    }
     writeSync(fd, `${JSON.stringify(record)}\n`);
   } finally {
     closeSync(fd);

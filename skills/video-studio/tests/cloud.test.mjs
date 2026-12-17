@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTempEnv } from './fixtures/helpers.mjs';
 import { makeAcceptReadyFilm, md5Of } from './fixtures/accept/make-film.mjs';
@@ -131,6 +131,51 @@ test('预审回归：关卡 3 签后新放进交付包的文件不在签名覆�
     );
     assert.equal(rec.status, 3);
     assert.equal(JSON.parse(rec.stdout).reason, 'NOT_COVERED');
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('审测回归：film.json 把交付规则降成 g1、只签关卡 1 → cloud plan / record 仍 exit 3，不写 cloud.jsonl', () => {
+  const tmp = createTempEnv('vs-cloud-lower-gate-');
+  try {
+    // 夹具已签关卡 1（预算）；不签关卡 3
+    const f = makeAcceptReadyFilm(tmp.root, tmp.env, { signG3: false, cloud: false });
+    const p = join(f.filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(p, 'utf8'));
+    for (const r of film.egress_allowlist) if (r.services?.includes('google-drive')) r.requires_gate = 'g1';
+    writeFileSync(p, `${JSON.stringify(film, null, 2)}\n`);
+
+    const plan = f.runVs(['cloud', 'plan', '--film', f.filmDir, '--json'], f.env);
+    assert.equal(plan.status, 3, plan.stdout + plan.stderr);
+    assert.equal(JSON.parse(plan.stdout).code, 'EGRESS_DENIED');
+    const record = f.runVs(
+      ['cloud', 'record', '--film', f.filmDir, '--file', 'edit/delivery.mp4', '--drive-id', 'x', '--md5', md5Of(join(f.filmDir, 'edit', 'delivery.mp4')), '--json'],
+      f.env,
+    );
+    assert.equal(record.status, 3, record.stdout + record.stderr);
+    assert.equal(JSON.parse(record.stdout).code, 'EGRESS_DENIED');
+    assert.equal(existsSync(join(f.filmDir, 'acceptance', 'cloud.jsonl')), false);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('审测回归：acceptance/cloud.jsonl 是指向片子外文件的硬链接 → cloud record exit 3 HARDLINK_FORBIDDEN，外部文件不变', () => {
+  const tmp = createTempEnv('vs-cloud-hardlink-');
+  try {
+    const f = makeAcceptReadyFilm(join(tmp.root, 'a'), tmp.env, { cloud: false });
+    const outside = join(tmp.root, 'outside-cloud.jsonl');
+    writeFileSync(outside, 'outside\n');
+    mkdirSync(join(f.filmDir, 'acceptance'), { recursive: true });
+    linkSync(outside, join(f.filmDir, 'acceptance', 'cloud.jsonl'));
+    const r = f.runVs(
+      ['cloud', 'record', '--film', f.filmDir, '--file', 'edit/delivery.mp4', '--drive-id', 'x', '--md5', md5Of(join(f.filmDir, 'edit', 'delivery.mp4')), '--json'],
+      f.env,
+    );
+    assert.equal(r.status, 3, r.stdout + r.stderr);
+    assert.equal(JSON.parse(r.stdout).code, 'HARDLINK_FORBIDDEN');
+    assert.equal(readFileSync(outside, 'utf8'), 'outside\n');
   } finally {
     tmp.cleanup();
   }

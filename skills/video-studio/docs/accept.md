@@ -43,7 +43,7 @@ vs.mjs cloud plan --film <目录> [--json]
 vs.mjs cloud record --film <目录> --file <交付文件> --drive-id <云端文件 id> --md5 <读回 md5> [--size <读回字节数>] [--json]
 ```
 
-- **交付包**：片子外传白名单里「发往 `google-drive` 且 `requires_gate: g3`」的规则匹配到的文件（模板默认 `edit/delivery*`、`delivery/**`；跳过 `.` 开头的隐藏文件，遇到软链直接报错）。母版、剪辑表和过程文件不上传。
+- **交付包**：默认模式 `edit/delivery*`、`delivery/**`，加上片子外传白名单里「发往 `google-drive` 且 `requires_gate: g3`」的规则匹配到的文件（跳过 `.` 开头的隐藏文件，遇到软链直接报错）。母版、剪辑表和过程文件不上传。`film.json` 没签名，改它只能扩大交付包、不能缩小；交付包发往云端硬盘一律验关卡 3，白名单里的 `requires_gate` 降不下来。`acceptance/cloud.jsonl` 不能是软链或硬链接（`HARDLINK_FORBIDDEN`）。
 - **关卡 3 先验签**：`plan` 和 `record` 对每个文件都走 `egress check`（`google-drive`）：关卡 3 没有验签通过的批准（含范围指纹）、这个文件不在关卡 3 签名覆盖的文件里（`reason: NOT_COVERED`）、或路径经过软链（`reason: SYMLINK_FORBIDDEN`），都退出码 `3`（`EGRESS_DENIED`）。
 - **不写到片子外**：`acceptance/` 和 `cloud.jsonl` 是软链（含悬空软链）时拒绝写入（`SYMLINK_FORBIDDEN`）；`edit/` 里不进交付包的软链（如预览）不影响，交付包里的软链报 `DELIVERY_UNSAFE`。
 - `plan` 列出每个文件的大小、本机 md5、sha256、目标目录 `VideoStudio/片子/<代号>/交付/`，以及是否已有一致的云端记录。

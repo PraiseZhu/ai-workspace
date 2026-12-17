@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXTURES_DIR, createTempEnv } from './fixtures/helpers.mjs';
 import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
@@ -99,3 +99,30 @@ test('预审回归：关卡 3 签名没覆盖的交付文件、经软链伪装�
     assert.equal(JSON.parse(leak.stdout).reason, 'SYMLINK_FORBIDDEN');
   });
 });
+
+// 审测回归（P1）：film.json 没签名，把交付规则的 requires_gate 降成 g1（或在前面插一条同 pattern 的 g1 规则）、
+// 只签了关卡 1 时，交付包发云端硬盘仍要关卡 3。
+function lowerDeliveryGate(filmDir, mode) {
+  const p = join(filmDir, 'film.json');
+  const film = JSON.parse(readFileSync(p, 'utf8'));
+  if (mode === 'rewrite') {
+    for (const r of film.egress_allowlist) if (r.pattern === 'edit/delivery*') r.requires_gate = 'g1';
+  } else {
+    film.egress_allowlist.unshift({ pattern: 'edit/delivery*', services: ['google-drive'], requires_gate: 'g1' });
+  }
+  writeFileSync(p, `${JSON.stringify(film, null, 2)}\n`);
+}
+
+for (const mode of ['rewrite', 'prepend']) {
+  test(`审测回归：film.json 把交付规则降成 g1（${mode === 'rewrite' ? '改写' : '前插'}）、只签关卡 1 → egress check 仍 exit 3`, () => {
+    withTmp(`vs-egress-lower-${mode}-`, (tmp) => {
+      const a = setup(tmp.root, tmp.env);
+      lowerDeliveryGate(a.filmDir, mode);
+      signGate(a.signing, a.filmDir, 'g1', [DELIVERY]);
+      const r = egress(a.signing, a.filmDir);
+      assert.equal(r.status, 3, r.raw.stdout);
+      assert.equal(r.data.code, 'EGRESS_DENIED');
+      assert.equal(r.data.missing_gate, 'g3');
+    });
+  });
+}
