@@ -13,10 +13,12 @@
 import { readFileSync } from 'node:fs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
 import { evaluateUiConfirm, findUiConfirmComment, isUiConfirmOwner, parseDeps, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections } from './lib/issue.mjs';
-import { countGhCalls, ghAuthors, ghLogin, ghRunner, githubOwner, readComments, readIssue, readIssueComments } from './lib/github.mjs';
+import { authorAllowed, countGhCalls, ghAuthors, ghLogin, ghRunner, githubOwner, readComments, readIssue, readIssueComments } from './lib/github.mjs';
 import { DEFAULT_OWNER, INSTALLATION_OWNERS } from './lib/app-token.mjs';
 import { capture, openPullsByRepo } from './replay-capture.mjs';
 import { selectCharter, toCharter } from './charter.mjs';
+import { EVENT_MARK_RE } from './event.mjs';
+import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress } from './lib/session-ref.mjs';
 import { currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
 import { BatchError, mergeDependencyBlockers } from './batch.mjs';
 
@@ -39,6 +41,46 @@ const taskRefsInBody = (body) => stripHtmlComments(body).split(/\r?\n/)
 export function parseReconcileDevices(raw) {
   if (!raw) return [];
   return [...new Set(String(raw).split(',').map((item) => item.trim()).filter(Boolean))].sort();
+}
+
+const DISPATCH_HEADLINE_RE = /^批准执行派发：\S+ (\S+#\d+) → (?:会话 ((?:local:[a-z0-9._-]+@)?[\w-]+)|(?:local:([a-z0-9._-]+)@)?本地会话 #([1-9]\d*))/i;
+const WITHDRAW_HEADLINE_RE = /^批准执行撤回：\S+ (\S+#\d+)/;
+
+/** 只读检查子 issue 评论里的当前有效派发是否指派给本机（不读本地映射、SQLite 或 SSH）。 */
+export function activeDispatchMatchesSelf(comments, ref, authors, { selfDevice, selfAlias }) {
+  if (!selfDevice || !selfAlias) return false;
+  const selfNorm = selfDevice.toLowerCase();
+  const aliasNorm = selfAlias.toLowerCase();
+  let current = null;
+  const sorted = (Array.isArray(comments) ? comments : []).slice().sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+  for (const c of sorted) {
+    if (!authorAllowed(c.user, authors)) continue;
+    const body = String(c.body ?? '');
+    const m = EVENT_MARK_RE.exec(body);
+    if (m) {
+      try {
+        const payload = JSON.parse(m[1]);
+        if (payload?.ref === ref) {
+          if (payload.type === 'dispatch' && typeof payload.session === 'string') current = payload.session;
+          else if (payload.type === 'withdraw') current = null;
+        }
+      } catch { /* 坏标记不采信 */ }
+      continue;
+    }
+    const first = body.split('\n')[0];
+    const d = DISPATCH_HEADLINE_RE.exec(first);
+    if (d && d[1] === ref) {
+      current = d[2] ?? (d[3] ? `local:${d[3].toLowerCase()}@local:${d[4]}` : `local:${d[4]}`);
+      continue;
+    }
+    const w = WITHDRAW_HEADLINE_RE.exec(first);
+    if (w && w[1] === ref) current = null;
+  }
+  if (!current) return false;
+  const alias = extractChildDeviceAlias(current);
+  if (alias) return alias === aliasNorm || deviceIdForAlias(alias) === selfNorm;
+  if (isRawAddress(current)) return current.split('::')[0].toLowerCase() === selfNorm;
+  return false;
 }
 
 /** 根据 APPROVE_EXEC_SELF_DEVICE 和 APPROVE_EXEC_RECONCILE_DEVICES 判断本机是否负责读这个总 issue。 */
@@ -170,6 +212,11 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
   const standalone = !data.root?.comments?.length
     && data.children?.length === 1
     && data.children[0].ref?.toLowerCase() === data.root?.ref?.toLowerCase();
+  const childOptions = {
+    ...(online?.selfDevice ? { selfDevice: online.selfDevice } : {}),
+    ...(online?.reconcileDevices?.length ? { reconcileDevices: online.reconcileDevices } : {}),
+    ...(online?.remoteRunner ? { remoteRunner: online.remoteRunner } : {}),
+  };
   const facts = toFacts(standalone ? {
     ...data,
     root: {
@@ -179,7 +226,10 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
       closed_at: data.root.closed_at ?? data.children[0].closed_at,
       comments: data.children[0].comments,
     },
-  } : data, now);
+  } : data, now, {
+    ...(online?.charter !== undefined ? { charter: online.charter } : {}),
+    childOptions,
+  });
   const dependencyCache = online?.dependencyCache ?? new Map();
   const timelineCache = online?.timelineCache ?? new Map();
   const depMergedAtCache = online?.depMergedAtCache ?? new Map();
@@ -192,6 +242,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
   }, { owner: activeGh.owner, __login: activeGh.__login });
 
   for (const child of facts.children) {
+    if (online?.ownerOnly) continue;
     const { repo, number: issueNumber } = parseIssueRef(child.ref);
     const stage = selectStage(child, facts.root, facts.charter);
     const direct = facts.charter?.mode === 'direct' && facts.root?.toLowerCase() === child.ref?.toLowerCase();
@@ -386,7 +437,7 @@ function installationBudget(counted, calls, deadline, coreRemaining) {
   return { gh, quota, login: ghLogin(counted) };
 }
 
-export function reconcileSearch({ gh, login, installationOwner, now, selfDevice = null, reconcileDevices = [] }) {
+export function reconcileSearch({ gh, login, installationOwner, now, selfDevice = null, reconcileDevices = [], remoteRunner = undefined }) {
   const runs = [];
   const skipped = [];
   const otherDeviceRoots = [];
@@ -417,24 +468,95 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
       if (fromClosedCharterSearch && charter.mode !== 'direct') {
         continue;
       }
+      let ownerOnly = false;
+      let localChildRefs = null;
+      let rootGh = gh;
       if (!shouldReadRootOnThisDevice(charter, { selfDevice, reconcileDevices })) {
-        otherDeviceRoots.push(ref);
-        continue;
+        const leadSession = String(charter?.lead_session ?? '');
+        const leadDevice = leadSession.includes('::') ? leadSession.split('::')[0] : null;
+        const leadOnOtherReconcileDevice = Boolean(leadDevice && reconcileDevices.includes(leadDevice));
+        const selfAlias = selfDevice ? deviceAliasForId(selfDevice) : null;
+        if (fromClosedCharterSearch || charter.mode === 'direct' || !leadOnOtherReconcileDevice || !selfAlias) {
+          otherDeviceRoots.push(ref);
+          continue;
+        }
+        if (fromCharterSearch) {
+          if (!activeDispatchMatchesSelf(comments, ref, authors, { selfDevice, selfAlias })) {
+            otherDeviceRoots.push(ref);
+            continue;
+          }
+          ownerOnly = true;
+          localChildRefs = new Set([ref.toLowerCase()]);
+        } else {
+          const probeCache = new Map();
+          const cachedGh = Object.assign((args) => {
+            const key = args.join(' ');
+            if (probeCache.has(key)) return probeCache.get(key);
+            const value = gh(args);
+            probeCache.set(key, value);
+            return value;
+          }, { owner: gh.owner, __login: gh.__login });
+          const subPath = `repos/${repo}/issues/${number}/sub_issues?per_page=100`;
+          const subs = cachedGh(['api', subPath]);
+          const openSubs = (Array.isArray(subs) ? subs : []).filter((s) => s?.state !== 'closed');
+          const matchingSubs = [];
+          for (const sub of openSubs) {
+            const subRepo = String(sub.repository_url ?? '').split('/').slice(-2).join('/');
+            if (!/^[^/]+\/[^/]+$/.test(subRepo)) continue;
+            const subRef = `${subRepo}#${sub.number}`;
+            const subComments = readComments(cachedGh, `repos/${subRepo}/issues/${sub.number}/comments`);
+            if (activeDispatchMatchesSelf(subComments, subRef, authors, { selfDevice, selfAlias })) {
+              matchingSubs.push(sub);
+            }
+          }
+          if (matchingSubs.length === 0) {
+            otherDeviceRoots.push(ref);
+            continue;
+          }
+          ownerOnly = true;
+          localChildRefs = new Set(matchingSubs.map((s) => `${String(s.repository_url ?? '').split('/').slice(-2).join('/')}#${s.number}`.toLowerCase()));
+          probeCache.set(`api ${subPath}`, matchingSubs);
+          rootGh = cachedGh;
+        }
       }
       const listedIssue = typeof issue.body === 'string' || issue.body === null ? issue : null;
+      const ownerOnlyCharter = ownerOnly
+        ? selectCharter(comments, authors, { resolveRemote: true, ...(remoteRunner ? { remoteRunner } : {}) })
+        : undefined;
       const facts = fromClosedCharterSearch
         ? closedRootFacts({ ref, number, issue, comments, login, now, charter })
         : readFacts({
-          gh, rootRef: ref, now,
-          online: { login, issue: listedIssue, comments, openPull, checkRuns, dependencyCache, timelineCache, depMergedAtCache },
+          gh: rootGh, rootRef: ref, now,
+          online: {
+            login, issue: listedIssue, comments, openPull, checkRuns,
+            dependencyCache, timelineCache, depMergedAtCache,
+            selfDevice, reconcileDevices, ownerOnly,
+            ...(ownerOnly ? { charter: ownerOnlyCharter } : {}),
+            ...(remoteRunner ? { remoteRunner } : {}),
+          },
         });
       if (facts.charter) {
         const reconciled = reconcile(facts);
         if (fromClosedCharterSearch && reconciled.due.length === 0) continue;
+        const filteredChildren = ownerOnly
+          ? reconciled.children.filter((c) => localChildRefs.has(String(c.ref ?? '').toLowerCase()))
+          : reconciled.children;
+        const filteredDue = ownerOnly
+          ? reconciled.due.filter((item) => item.target === 'owner' && localChildRefs.has(String(item.ref ?? '').toLowerCase()))
+          : reconciled.due;
+        const rawLeadSession = facts.charter.lead_session;
+        const safeLeadSession = ownerOnly && (
+          typeof rawLeadSession !== 'string'
+          || rawLeadSession.endsWith('::skip-peer-reconcile')
+          || isLeadSessionRef(rawLeadSession)
+        ) ? null : rawLeadSession;
         runs.push({
           ...reconciled,
+          children: filteredChildren,
+          due: filteredDue,
+          ...(ownerOnly ? { owner_only: true } : {}),
           mode: facts.charter.mode ?? 'lead',
-          lead_session: facts.charter.lead_session,
+          lead_session: safeLeadSession,
           acceptor_session: facts.charter.acceptor_session ?? null,
         });
       } else if (fromCharterSearch) skipped.push({ root: ref, reason: '评论中未读到有效运行章程' });

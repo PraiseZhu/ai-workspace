@@ -18,6 +18,7 @@ export const RAW_ADDRESS_RE = /^[0-9a-f]{64}::[\w-]+$/;
 export const BUILD_ACCEPTOR_REF = 'local:build';
 export const LEAD_REF_RE = /^local(?::([a-z0-9._-]+))?@([\w.-]+\/[\w.-]+#[1-9]\d*)$/i;
 export const LOCAL_SLOT_RE = /^local:([1-9]\d*)$/;
+export const CHILD_ALIAS_REF_RE = /^local:([a-z0-9._-]+)@(local:[1-9]\d*|[\w-]+)$/i;
 
 const SAFE_REF_RE = /^[\w.-]+\/[\w.-]+#[1-9]\d*$/;
 const SAFE_SESSION_ID_RE = /^[\w-]+$/;
@@ -67,6 +68,26 @@ export const isRawAddress = (val) => typeof val === 'string' && RAW_ADDRESS_RE.t
 export const isBuildAcceptorRef = (val) => val === BUILD_ACCEPTOR_REF;
 export const isLeadSessionRef = (val) => typeof val === 'string' && LEAD_REF_RE.test(val);
 export const isLocalSlotRef = (val) => typeof val === 'string' && LOCAL_SLOT_RE.test(val);
+export const isChildAliasRef = (val) => typeof val === 'string' && CHILD_ALIAS_REF_RE.test(val);
+export const isChildSessionRef = (val) => isLocalSlotRef(val) || isChildAliasRef(val);
+export const isSafeChildSessionValue = (val) => typeof val === 'string' && (SAFE_SESSION_ID_RE.test(val) || isRawAddress(val));
+
+export function splitRawAddress(val) {
+  if (isRawAddress(val)) {
+    const idx = val.indexOf('::');
+    return { deviceId: val.slice(0, idx).toLowerCase(), sessionId: val.slice(idx + 2) };
+  }
+  return { deviceId: null, sessionId: typeof val === 'string' ? val : '' };
+}
+
+export function sameChildSessionValue(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  if (a === b) return true;
+  const pa = splitRawAddress(a);
+  const pb = splitRawAddress(b);
+  if (pa.deviceId && pb.deviceId) return pa.deviceId === pb.deviceId && pa.sessionId === pb.sessionId;
+  return Boolean(pa.sessionId) && pa.sessionId === pb.sessionId;
+}
 
 export function parseLeadSessionRef(val) {
   if (typeof val !== 'string') return null;
@@ -79,6 +100,24 @@ export function parseLocalSlotRef(val) {
   if (typeof val !== 'string') return null;
   const m = LOCAL_SLOT_RE.exec(val);
   return m ? Number(m[1]) : null;
+}
+
+export function parseChildSessionRef(val) {
+  if (typeof val !== 'string') return null;
+  const aliasMatch = CHILD_ALIAS_REF_RE.exec(val);
+  if (aliasMatch) {
+    const sessionToken = aliasMatch[2];
+    return { deviceAlias: aliasMatch[1].toLowerCase(), sessionToken, slot: parseLocalSlotRef(sessionToken) };
+  }
+  const slot = parseLocalSlotRef(val);
+  if (slot !== null) {
+    return { deviceAlias: null, sessionToken: val, slot };
+  }
+  return null;
+}
+
+export function extractChildDeviceAlias(val) {
+  return parseChildSessionRef(val)?.deviceAlias ?? null;
 }
 
 export function containsSensitiveId(text) {
@@ -194,9 +233,9 @@ export function resolveBuildAcceptorAddress(localValues = loadLocalValues()) {
   return null;
 }
 
-export function isCurrentHostAlias(alias, localValues = loadLocalValues()) {
+export function isCurrentHostAlias(alias, localValues = loadLocalValues(), selfDeviceOverride = null) {
   if (!alias || typeof alias !== 'string') return false;
-  const selfDevice = String(process.env.APPROVE_EXEC_SELF_DEVICE ?? '').trim().toLowerCase();
+  const selfDevice = String(selfDeviceOverride ?? process.env.APPROVE_EXEC_SELF_DEVICE ?? '').trim().toLowerCase();
   if (selfDevice && HEX64_EXACT_RE.test(selfDevice)) {
     const targetId = deviceIdForAlias(alias, localValues);
     if (targetId) return targetId === selfDevice;
@@ -270,13 +309,22 @@ export function saveCharterSession({ ref, leadSession = null, acceptorSession = 
   return writeSessionStore(store, storePath);
 }
 
+function normalizeChildStoreKey(slotRef) {
+  const parsed = parseChildSessionRef(slotRef);
+  if (!parsed) return null;
+  if (parsed.slot !== null) return `local:${parsed.slot}`;
+  return `local:${parsed.deviceAlias}@${parsed.sessionToken}`;
+}
+
 export function saveChildSession({ ref, slotRef, sessionId, storePath = defaultStorePath() }) {
-  if (!storePath || !ref || !isLocalSlotRef(slotRef) || !SAFE_SESSION_ID_RE.test(String(sessionId ?? ''))) return false;
+  const storeKey = normalizeChildStoreKey(slotRef);
+  if (!storePath || !ref || !storeKey || !isSafeChildSessionValue(String(sessionId ?? ''))) return false;
   const key = String(ref).toLowerCase();
   const store = readSessionStore(storePath);
   const bucket = store.children[key] && typeof store.children[key] === 'object' ? { ...store.children[key] } : {};
-  if (bucket[slotRef] === sessionId) return true;
-  bucket[slotRef] = sessionId;
+  const value = String(sessionId);
+  if (bucket[storeKey] === value) return true;
+  bucket[storeKey] = value;
   store.children[key] = bucket;
   return writeSessionStore(store, storePath);
 }
@@ -435,8 +483,9 @@ if (storePath) {
       const hit = st && st.charters && st.charters[key] && st.charters[key].lead_session;
       if (typeof hit === 'string' && /^[0-9a-f]{64}::[\\w-]+$/.test(hit)) { console.log(hit); process.exit(0); }
     } else if (slotRef) {
-      const hit = st && st.children && st.children[key] && st.children[key][slotRef];
-      if (typeof hit === 'string' && /^[\\w-]+$/.test(hit)) { console.log(hit); process.exit(0); }
+      const childBucket = st && st.children && st.children[key];
+      const hit = childBucket && childBucket[slotRef];
+      if (typeof hit === 'string' && (/^[\\w-]+$/.test(hit) || /^[0-9a-f]{64}::[\\w-]+$/.test(hit))) { console.log(hit); process.exit(0); }
     }
   } catch {}
 }
@@ -646,15 +695,24 @@ export function resolveCharterSessions(charter, { storePath = defaultStorePath()
   return cloneCharterPreservingMode(charter, overrides, true);
 }
 
-/** 为公开仓子 issue 派发/撤回/归档分配或查回本地槽位号 "local:<n>"，并落盘本机映射。 */
-export function allocateChildSlot({ ref, sessionId, existingEvents = [], eventType = 'dispatch', storePath = defaultStorePath(), dbPaths }) {
-  if (isLocalSlotRef(sessionId)) return sessionId;
+/** 为公开仓子 issue 派发/撤回/归档分配或查回本地槽位号 "local:<n>"，并落盘本机映射（含完整 deviceId::sessionId 地址）。 */
+export function allocateChildSlot({ ref, sessionId, existingEvents = [], eventType = 'dispatch', storePath = defaultStorePath(), dbPaths, localValues = loadLocalValues() }) {
+  const parsedInput = parseChildSessionRef(sessionId);
+  if (parsedInput?.slot !== null && parsedInput !== null) return `local:${parsedInput.slot}`;
   const key = String(ref).toLowerCase();
   const store = readSessionStore(storePath);
   const bucket = store.children[key] && typeof store.children[key] === 'object' ? store.children[key] : {};
+  const { deviceId: inputDeviceId, sessionId: inputBareId } = splitRawAddress(sessionId);
 
   for (const [slotRef, mappedId] of Object.entries(bucket)) {
-    if (isLocalSlotRef(slotRef) && mappedId === sessionId) return slotRef;
+    if (!isLocalSlotRef(slotRef)) continue;
+    if (sameChildSessionValue(mappedId, sessionId)) {
+      // 如果新输入带设备前缀而旧映射只有裸会话号，升级为完整地址
+      if (isRawAddress(sessionId) && !isRawAddress(mappedId)) {
+        saveChildSession({ ref, slotRef, sessionId, storePath });
+      }
+      return slotRef;
+    }
   }
 
   const usedSlots = new Set();
@@ -665,32 +723,38 @@ export function allocateChildSlot({ ref, sessionId, existingEvents = [], eventTy
   }
   for (const ev of existingEvents) {
     const raw = ev?.raw_session ?? ev?.session;
-    const n = parseLocalSlotRef(raw);
+    const n = parseChildSessionRef(raw)?.slot ?? null;
     if (n !== null) {
       usedSlots.add(n);
-      if (ev?.type === 'withdraw' || ev?.type === 'archived') closedSlots.add(raw);
+      if (ev?.type === 'withdraw' || ev?.type === 'archived') closedSlots.add(`local:${n}`);
     }
   }
 
   // 撤回/归档、或未关闭槽位的重复派发：仅复用尚未被撤回/归档的匹配槽位
   for (const ev of existingEvents) {
     const raw = ev?.raw_session;
-    if (!isLocalSlotRef(raw) || ev?.session !== sessionId) continue;
-    if (bucket[raw] && bucket[raw] !== sessionId) continue;
-    if (eventType === 'dispatch' && closedSlots.has(raw)) continue;
-    saveChildSession({ ref, slotRef: raw, sessionId, storePath });
-    return raw;
+    const parsedRaw = parseChildSessionRef(raw);
+    if (!parsedRaw || parsedRaw.slot === null || !sameChildSessionValue(ev?.session, sessionId)) continue;
+    const slotRef = `local:${parsedRaw.slot}`;
+    if (bucket[slotRef] && !sameChildSessionValue(bucket[slotRef], sessionId)) continue;
+    if (eventType === 'dispatch' && closedSlots.has(slotRef)) continue;
+    saveChildSession({ ref, slotRef, sessionId, storePath });
+    return slotRef;
   }
 
-  // 若会话已在本地 Cindy 库里，优先对齐其创建时间顺序槽位（且不得复用已被历史事件占用的槽位）
-  const dbRows = lookupSessionsInDb(ref, 'child', dbPaths ?? discoverCindyDatabases());
-  const dbIdx = dbRows.findIndex((r) => r.id === sessionId);
-  if (dbIdx >= 0) {
-    const candidateNum = dbIdx + 1;
-    const candidate = `local:${candidateNum}`;
-    if (!usedSlots.has(candidateNum) && (!bucket[candidate] || bucket[candidate] === sessionId)) {
-      saveChildSession({ ref, slotRef: candidate, sessionId, storePath });
-      return candidate;
+  // 若会话在本机（或未指定设备）且已在本地 Cindy 库里，优先对齐其创建时间顺序槽位（且不得复用已被历史事件占用的槽位）
+  const selfDeviceId = resolveSelfDeviceId(localValues);
+  const canLookupLocalDb = !inputDeviceId || (selfDeviceId && inputDeviceId === selfDeviceId) || dbPaths !== undefined;
+  if (canLookupLocalDb) {
+    const dbRows = lookupSessionsInDb(ref, 'child', dbPaths ?? discoverCindyDatabases());
+    const dbIdx = dbRows.findIndex((r) => r.id === inputBareId);
+    if (dbIdx >= 0) {
+      const candidateNum = dbIdx + 1;
+      const candidate = `local:${candidateNum}`;
+      if (!usedSlots.has(candidateNum) && (!bucket[candidate] || sameChildSessionValue(bucket[candidate], sessionId))) {
+        saveChildSession({ ref, slotRef: candidate, sessionId, storePath });
+        return candidate;
+      }
     }
   }
 
@@ -700,7 +764,52 @@ export function allocateChildSlot({ ref, sessionId, existingEvents = [], eventTy
   return slotRef;
 }
 
-/** 将子 issue 评论里的会话标记还原为真实会话 id（旧格式原样返回）；跨机验收时可按远端设备回查。 */
+/**
+ * 将子 issue 派发/撤回/归档事件中的会话编码为可写入 GitHub 评论的写法：
+ * - 公开仓：无设备前缀写 "local:<n>"；带设备前缀写 "local:<别名>@local:<n>"（未知别名回落 "local:<n>"），完整地址落盘本机映射。
+ * - 私有仓：无设备前缀原样写会话号；带设备前缀写 "local:<别名>@<会话号>"（未知别名回落裸会话号），完整地址落盘本机映射。
+ */
+export function encodeChildSession({
+  ref,
+  session,
+  publicRepo,
+  existingEvents = [],
+  eventType = 'dispatch',
+  storePath = defaultStorePath(),
+  dbPaths,
+  localValues = loadLocalValues(),
+}) {
+  if (!session || isChildSessionRef(session)) return session;
+  const { deviceId, sessionId } = splitRawAddress(session);
+  let alias = deviceId ? deviceAliasForId(deviceId, localValues) : null;
+  if (!alias && !deviceId) {
+    for (let i = existingEvents.length - 1; i >= 0; i -= 1) {
+      const ev = existingEvents[i];
+      if (!sameChildSessionValue(ev?.session, session)) continue;
+      const evAlias = extractChildDeviceAlias(ev?.raw_session ?? ev?.session);
+      if (evAlias) { alias = evAlias; break; }
+    }
+  }
+  if (publicRepo) {
+    const slotRef = allocateChildSlot({ ref, sessionId: session, existingEvents, eventType, storePath, dbPaths, localValues });
+    if (!alias) {
+      const store = readSessionStore(storePath);
+      const mapped = store.children[String(ref).toLowerCase()]?.[slotRef];
+      const mappedDev = splitRawAddress(mapped).deviceId;
+      if (mappedDev) alias = deviceAliasForId(mappedDev, localValues);
+    }
+    return alias ? `local:${alias}@${slotRef}` : slotRef;
+  }
+  if (alias) {
+    const wire = `local:${alias}@${sessionId}`;
+    if (isRawAddress(session)) saveChildSession({ ref, slotRef: wire, sessionId: session, storePath });
+    return wire;
+  }
+  if (deviceId) return sessionId;
+  return session;
+}
+
+/** 将子 issue 评论里的会话标记还原为真实会话 id（带设备别名时还原为 deviceId::sessionId，旧格式原样返回）；跨机验收时可按远端设备回查。 */
 export function resolveChildSession(ref, sessionToken, {
   storePath = defaultStorePath(),
   dbPaths,
@@ -708,38 +817,87 @@ export function resolveChildSession(ref, sessionToken, {
   remoteDeviceAlias = null,
   remoteRunner,
   localValues = loadLocalValues(),
+  selfDevice: selfDeviceOpt = null,
+  reconcileDevices: reconcileDevicesOpt = null,
 } = {}) {
-  if (!isLocalSlotRef(sessionToken)) return sessionToken;
+  const parsed = parseChildSessionRef(sessionToken);
+  if (!parsed) return sessionToken;
+  const { deviceAlias, sessionToken: innerToken, slot } = parsed;
+  const targetDeviceId = deviceAlias ? deviceIdForAlias(deviceAlias, localValues) : null;
+  const attachDevice = (id) => {
+    if (typeof id !== 'string' || !id) return id;
+    if (isRawAddress(id)) return id;
+    if (targetDeviceId && SAFE_SESSION_ID_RE.test(id)) return `${targetDeviceId}::${id}`;
+    return id;
+  };
+
   const key = String(ref ?? '').toLowerCase();
   const store = readSessionStore(storePath);
   const bucket = store.children[key] && typeof store.children[key] === 'object' ? store.children[key] : {};
-  const hit = bucket[sessionToken];
-  if (typeof hit === 'string' && SAFE_SESSION_ID_RE.test(hit)) return hit;
 
-  const claimedElsewhere = new Set(
-    Object.entries(bucket)
-      .filter(([slotKey]) => slotKey !== sessionToken)
-      .map(([, mapped]) => mapped),
+  if (slot === null) {
+    const hit = bucket[sessionToken];
+    if (isSafeChildSessionValue(hit)) return attachDevice(hit);
+    if (targetDeviceId) return `${targetDeviceId}::${innerToken}`;
+    return sessionToken;
+  }
+
+  const slotKey = `local:${slot}`;
+  const hit = bucket[slotKey] ?? bucket[sessionToken];
+  if (isSafeChildSessionValue(hit)) return attachDevice(hit);
+
+  const selfDevice = String(selfDeviceOpt ?? process.env.APPROVE_EXEC_SELF_DEVICE ?? '').trim().toLowerCase();
+  const reconcileDevices = Array.isArray(reconcileDevicesOpt)
+    ? reconcileDevicesOpt.map((item) => String(item).trim().toLowerCase()).filter(Boolean)
+    : parseReconcileDeviceList(process.env.APPROVE_EXEC_RECONCILE_DEVICES);
+  const skipPeerLookup = Boolean(
+    deviceAlias
+    && targetDeviceId
+    && selfDevice
+    && HEX64_EXACT_RE.test(selfDevice)
+    && targetDeviceId !== selfDevice
+    && reconcileDevices.includes(targetDeviceId)
+    && typeof remoteRunner !== 'function',
   );
-  const slot = parseLocalSlotRef(sessionToken);
-  const dbRows = lookupSessionsInDb(ref, 'child', dbPaths ?? discoverCindyDatabases());
-  const dbHit = slot !== null ? dbRows[slot - 1]?.id : null;
-  if (dbHit && !claimedElsewhere.has(dbHit)) return dbHit;
 
-  if (resolveRemote || typeof remoteRunner === 'function') {
+  const canLookupLocalDb = !deviceAlias
+    || isCurrentHostAlias(deviceAlias, localValues, selfDeviceOpt)
+    || dbPaths !== undefined
+    || (process.env.APPROVE_EXEC_CINDY_DB !== undefined && !skipPeerLookup);
+  if (canLookupLocalDb) {
+    const claimedElsewhere = new Set();
+    for (const [bucketKey, mapped] of Object.entries(bucket)) {
+      if (bucketKey === slotKey || bucketKey === sessionToken) continue;
+      if (typeof mapped !== 'string') continue;
+      claimedElsewhere.add(mapped);
+      const bare = splitRawAddress(mapped).sessionId;
+      if (bare) claimedElsewhere.add(bare);
+    }
+    const dbRows = lookupSessionsInDb(ref, 'child', dbPaths ?? discoverCindyDatabases());
+    const dbHit = dbRows[slot - 1]?.id ?? null;
+    if (dbHit && !claimedElsewhere.has(dbHit)) return attachDevice(dbHit);
+  }
+
+  if (!skipPeerLookup && (resolveRemote || typeof remoteRunner === 'function')) {
     const candidates = [];
     const addCandidate = (alias) => {
       const norm = String(alias ?? '').trim().toLowerCase();
       if (!norm || !SSH_HOSTS.has(norm) || candidates.includes(norm)) return;
-      if (typeof remoteRunner !== 'function' && isCurrentHostAlias(norm, localValues)) return;
+      if (typeof remoteRunner !== 'function' && isCurrentHostAlias(norm, localValues, selfDeviceOpt)) return;
       candidates.push(norm);
     };
-    addCandidate(remoteDeviceAlias);
+    if (deviceAlias && isCurrentHostAlias(deviceAlias, localValues, selfDeviceOpt)) {
+      addCandidate(remoteDeviceAlias);
+      addCandidate(deviceAlias);
+    } else {
+      addCandidate(deviceAlias);
+      addCandidate(remoteDeviceAlias);
+    }
     addCandidate('m3max');
     addCandidate('m4-pro');
     for (const alias of candidates) {
-      const remoteHit = lookupRemoteChildSession(alias, ref, sessionToken, { remoteRunner });
-      if (remoteHit && SAFE_SESSION_ID_RE.test(remoteHit)) return remoteHit;
+      const remoteHit = lookupRemoteChildSession(alias, ref, slotKey, { remoteRunner });
+      if (isSafeChildSessionValue(remoteHit)) return attachDevice(remoteHit);
     }
   }
   return sessionToken;

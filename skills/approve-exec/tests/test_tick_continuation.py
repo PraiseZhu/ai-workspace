@@ -1324,6 +1324,163 @@ class TickTest(unittest.TestCase):
             self.assertEqual(c40.calls[0]["message"].splitlines()[0], "[批准执行] 事故或卡住")
             self.assertEqual(s40["escalated_upper"], 1)
 
+    def test_cross_device_owner_skipped_on_lead_and_rung_on_owner_device(self):
+        """#327 SC2/SC3/SC4：lead 在 A、执行会话在 B，停滞提醒与广播笔记 A 跳过且不回落，B 直接叫醒 1 次；老格式不变。"""
+        dev_a = "4" * 64
+        dev_b = "3" * 64
+        both = f"{dev_a},{dev_b}"
+        stall = {"key": "acme/app#11|wake_owner|in_dev", "ref": "acme/app#11", "action": "wake_owner", "target": "owner", "reason": "开发停滞 360 分钟"}
+        note = {"key": "acme/app#11|note|n1", "ref": "acme/app#11", "action": "wake_owner", "target": "owner", "reason": "决定：改字段"}
+
+        run_a = {
+            "ok": True,
+            "runs": [{
+                "root": ROOT_REF,
+                "lead_session": f"{dev_a}::lead-a",
+                "children": [{"ref": "acme/app#11", "session": "local:m3max@local:1", "device": dev_b, "device_alias": "m3max"}],
+                "due": [stall, note],
+            }],
+        }
+        run_b = {
+            "ok": True,
+            "runs": [{
+                "root": ROOT_REF,
+                "owner_only": True,
+                "lead_session": f"{dev_a}::lead-a",
+                "children": [{"ref": "acme/app#11", "session": f"{dev_b}::s11-b", "device": dev_b, "device_alias": "m3max"}],
+                "due": [stall, note],
+            }],
+        }
+
+        dir_a = self.dir / "sc327-a"
+        dir_b = self.dir / "sc327-b"
+        with patch.dict("os.environ", {"APPROVE_EXEC_SELF_DEVICE": dev_a, "APPROVE_EXEC_RECONCILE_DEVICES": both}, clear=True):
+            client_a = FakeClient()
+            summary_a = tick.run_once(client=client_a, reconcile=lambda: run_a, mode="ring", now=NOW, directory=dir_a)
+        self.assertEqual(client_a.calls, [])
+        self.assertEqual(summary_a["skipped"], 2)
+        self.assertEqual(summary_a["rung"], 0)
+        self.assertEqual(summary_a["note_owner_unreachable"], 0)
+        self.assertEqual(summary_a["lead_unreachable"], [])
+        rows_a = [json.loads(line) for line in (dir_a / "due-log.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([r["outcome"] for r in rows_a], ["skipped", "skipped"])
+        self.assertTrue(all("执行会话在 m3max" in r["detail"] for r in rows_a))
+
+        with patch.dict("os.environ", {"APPROVE_EXEC_SELF_DEVICE": dev_b, "APPROVE_EXEC_RECONCILE_DEVICES": both}, clear=True):
+            client_b = FakeClient()
+            summary_b = tick.run_once(client=client_b, reconcile=lambda: run_b, mode="ring", now=NOW, directory=dir_b)
+        self.assertEqual([c["target_session_id"] for c in client_b.calls], ["s11-b"])
+        self.assertEqual(summary_b["rung"], 2)
+        self.assertEqual(summary_b["skipped"], 0)
+        rows_b = [json.loads(line) for line in (dir_b / "due-log.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([r["outcome"] for r in rows_b], ["rung", "rung"])
+        # 同一 key 两台合计只叫 1 次（合并为对 s11-b 的 1 次 dispatch）
+        self.assertEqual(len(client_a.calls) + len(client_b.calls), 1)
+        # 无 device_alias 时 detail 写明设备号
+        run_no_alias = {
+            "ok": True,
+            "runs": [{
+                "root": ROOT_REF,
+                "lead_session": f"{dev_a}::lead-a",
+                "children": [{"ref": "acme/app#11", "session": f"{dev_b}::s11-b"}],
+                "due": [stall],
+            }],
+        }
+        dir_no_alias = self.dir / "sc327-no-alias"
+        with patch.dict("os.environ", {"APPROVE_EXEC_SELF_DEVICE": dev_a, "APPROVE_EXEC_RECONCILE_DEVICES": both}, clear=True):
+            tick.run_once(client=FakeClient(), reconcile=lambda: run_no_alias, mode="ring", now=NOW, directory=dir_no_alias)
+        row_no_alias = json.loads((dir_no_alias / "due-log.jsonl").read_text(encoding="utf-8").splitlines()[0])
+        self.assertIn(f"执行会话在 {dev_b}", row_no_alias["detail"])
+
+    def test_cross_device_owner_not_found_forwards_fallback_to_remote_lead(self):
+        """#327 审查回归(P1-1/P1-2/P1-3)：执行机 owner 真失联时，非笔记动作经按需静默修复员转发给异机 lead，不静默 OTHER_DEVICE 吞掉；占位符不外泄。"""
+        dev_a = "4" * 64
+        dev_b = "3" * 64
+        both = f"{dev_a},{dev_b}"
+        remote_lead = f"{dev_a}::lead-a"
+        stall = {"key": "acme/app#11|wake_owner|in_dev", "ref": "acme/app#11", "action": "wake_owner", "target": "owner", "reason": "开发停滞 360 分钟"}
+
+        class OwnerDeadClient:
+            def __init__(self):
+                self.calls = []
+                self._seq = 0
+
+            def call(self, method, params):
+                self.calls.append({"method": method, **params})
+                if params.get("target_session_id") == "dead-s11":
+                    return {"ok": False, "code": "NOT_FOUND"}
+                if params.get("silent") is True:
+                    self._seq += 1
+                    return {"ok": True, "target_session_id": f"fixer-fb-{self._seq}"}
+                return {"ok": True}
+
+        # 1) B 上 owner 返回 NOT_FOUND -> 新建一次性静默修复员转发给异机 lead-a（不记 skipped: OTHER_DEVICE）
+        run_b = {
+            "ok": True,
+            "runs": [{
+                "root": ROOT_REF,
+                "owner_only": True,
+                "lead_session": remote_lead,
+                "acceptor_session": f"{dev_a}::build-1",
+                "children": [{"ref": "acme/app#11", "session": f"{dev_b}::dead-s11", "device": dev_b, "device_alias": "m3max"}],
+                "due": [stall],
+            }],
+        }
+        dir_b = self.dir / "sc327-p1-3"
+        with patch.dict("os.environ", {"APPROVE_EXEC_SELF_DEVICE": dev_b, "APPROVE_EXEC_RECONCILE_DEVICES": both}, clear=True):
+            client = OwnerDeadClient()
+            summary = tick.run_once(client=client, reconcile=lambda: run_b, mode="ring", now=NOW, directory=dir_b)
+        self.assertEqual(summary["skipped"], 0)
+        self.assertEqual(summary["rung"], 1)
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(client.calls[0]["target_session_id"], "dead-s11")
+        self.assertEqual(client.calls[1].get("silent"), True)
+        self.assertTrue(client.calls[1]["message"].startswith(f"批准执行对账：上报 {remote_lead}\n"))
+        self.assertIn("执行会话送不到：NOT_FOUND", client.calls[1]["message"])
+        rows = [json.loads(line) for line in (dir_b / "due-log.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(rows[-1]["outcome"], "rung")
+        self.assertEqual(rows[-1]["forward_to"], remote_lead)
+        cache = json.loads((dir_b / "doorbell.json").read_text(encoding="utf-8"))
+        self.assertEqual(cache[f"ring|{ROOT_REF}|{stall['key']}"]["level"], 0)
+
+        # 2) B 上 owner 是未还原的 local:* 占位符 -> 不调 sessions.dispatch 给字面量，直接 NO_OWNER_SESSION 回落转发
+        run_unresolved = {
+            "ok": True,
+            "runs": [{
+                "root": ROOT_REF,
+                "owner_only": True,
+                "lead_session": remote_lead,
+                "children": [{"ref": "acme/app#11", "session": "local:m3max@local:2", "device": dev_b, "device_alias": "m3max"}],
+                "due": [stall],
+            }],
+        }
+        dir_unres = self.dir / "sc327-p1-2"
+        with patch.dict("os.environ", {"APPROVE_EXEC_SELF_DEVICE": dev_b, "APPROVE_EXEC_RECONCILE_DEVICES": both}, clear=True):
+            client_u = OwnerDeadClient()
+            summary_u = tick.run_once(client=client_u, reconcile=lambda: run_unresolved, mode="ring", now=NOW, directory=dir_unres)
+        self.assertEqual(len(client_u.calls), 1)
+        self.assertEqual(client_u.calls[0].get("silent"), True)
+        self.assertIn("NO_OWNER_SESSION", client_u.calls[0]["message"])
+        self.assertEqual(summary_u["rung"], 1)
+
+        # 3) lead_session 是伪造占位 skip-peer-reconcile 时视为缺失（不向它发上报）
+        run_placeholder = {
+            "ok": True,
+            "runs": [{
+                "root": ROOT_REF,
+                "owner_only": True,
+                "lead_session": f"{dev_a}::skip-peer-reconcile",
+                "children": [{"ref": "acme/app#11", "session": f"{dev_b}::dead-s11", "device": dev_b, "device_alias": "m3max"}],
+                "due": [stall],
+            }],
+        }
+        dir_ph = self.dir / "sc327-p1-1"
+        with patch.dict("os.environ", {"APPROVE_EXEC_SELF_DEVICE": dev_b, "APPROVE_EXEC_RECONCILE_DEVICES": both}, clear=True):
+            client_p = OwnerDeadClient()
+            summary_p = tick.run_once(client=client_p, reconcile=lambda: run_placeholder, mode="ring", now=NOW, directory=dir_ph)
+        self.assertEqual(len(client_p.calls), 1)
+        self.assertEqual(summary_p["lead_unreachable"][0]["error"], "NO_LEAD_SESSION")
+
 
 if __name__ == "__main__":
     unittest.main()

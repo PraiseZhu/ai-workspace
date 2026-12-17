@@ -35,7 +35,7 @@ import { readRepoCard } from './lib/repo-card.mjs';
 import { isMivoAutoQueued, MIVO_NEW_REPO, MIVO_REPO, MIVO_REPOS, mergeReadyLabelForRepo, mergeRoute, selectChildEvents } from './lib/reconcile-rules.mjs';
 import { checkPr } from './check-pr.mjs';
 import { EXEC_KINDS, normalizeExecKind, classifyExecKind, checkDeclaredKind } from './lib/exec-kind.mjs';
-import { isLocalSlotRef, resolveChildSession } from './lib/session-ref.mjs';
+import { isChildSessionRef, resolveChildSession, sameChildSessionValue } from './lib/session-ref.mjs';
 
 const requireFromHere = createRequire(import.meta.url);
 let cachedValves = null;
@@ -48,10 +48,10 @@ export class BatchError extends Error {}
 const reject = (msg) => { throw new BatchError(msg); };
 
 // 新派发记录的评论首行。2026-11-07 改版前，「批准执行登记：」曾触发验收机等待交接（vigil#140）。
-// 同时兼容旧写法（会话 <id>）和公开仓新写法（本地会话 #<序号>）。
-const DISPATCH_RE = /^批准执行派发：\S+ (\S+#\d+) → (?:会话 ([\w-]+)|本地会话 #([1-9]\d*))/;
+// 同时兼容旧写法（会话 <id>）、公开仓写法（本地会话 #<序号>）与带设备别名写法（local:<别名>@…）。
+const DISPATCH_RE = /^批准执行派发：\S+ (\S+#\d+) → (?:会话 ((?:local:[a-z0-9._-]+@)?[\w-]+)|(?:local:([a-z0-9._-]+)@)?本地会话 #([1-9]\d*))/i;
 const WITHDRAW_RE = /^批准执行撤回：\S+ (\S+#\d+)/;
-const ARCHIVED_RE = /^批准执行归档：\S+ (\S+#\d+) (?:会话 ([\w-]+)|本地会话 #([1-9]\d*))/;
+const ARCHIVED_RE = /^批准执行归档：\S+ (\S+#\d+) (?:会话 ((?:local:[a-z0-9._-]+@)?[\w-]+)|(?:local:([a-z0-9._-]+)@)?本地会话 #([1-9]\d*))/i;
 const DEFAULTS_PATH = join(dirname(fileURLToPath(import.meta.url)), '../config/defaults.json');
 const SESSION_RE = /^[\w-]+$/;
 const OPEN_PR_PAGES = 10;
@@ -70,18 +70,6 @@ const commentsPath = (ref) => { const { repo, number } = parseIssueRef(ref); ret
 const dateOf = (now) => String(now).slice(0, 10);
 
 function parseDispatchOrArchive(body, ref, options = {}) {
-  const d = DISPATCH_RE.exec(body);
-  if (d && d[1] === ref) {
-    const rawSession = d[2] ?? `local:${d[3]}`;
-    return { type: 'dispatch', rawSession, session: resolveChildSession(ref, rawSession, options) };
-  }
-  const w = WITHDRAW_RE.exec(body);
-  if (w && w[1] === ref) return { type: 'withdraw' };
-  const a = ARCHIVED_RE.exec(body);
-  if (a && a[1] === ref) {
-    const rawSession = a[2] ?? `local:${a[3]}`;
-    return { type: 'archived', rawSession, session: resolveChildSession(ref, rawSession, options) };
-  }
   const m = EVENT_MARK_RE.exec(body);
   if (m) {
     try {
@@ -97,6 +85,18 @@ function parseDispatchOrArchive(body, ref, options = {}) {
         }
       }
     } catch { /* 坏标记不采信 */ }
+  }
+  const d = DISPATCH_RE.exec(body);
+  if (d && d[1] === ref) {
+    const rawSession = d[2] ?? (d[3] ? `local:${d[3].toLowerCase()}@local:${d[4]}` : `local:${d[4]}`);
+    return { type: 'dispatch', rawSession, session: resolveChildSession(ref, rawSession, options) };
+  }
+  const w = WITHDRAW_RE.exec(body);
+  if (w && w[1] === ref) return { type: 'withdraw' };
+  const a = ARCHIVED_RE.exec(body);
+  if (a && a[1] === ref) {
+    const rawSession = a[2] ?? (a[3] ? `local:${a[3].toLowerCase()}@local:${a[4]}` : `local:${a[4]}`);
+    return { type: 'archived', rawSession, session: resolveChildSession(ref, rawSession, options) };
   }
   return null;
 }
@@ -134,8 +134,11 @@ export function unarchivedSessions(comments, ref, login, options = {}) {
       archivedKeys.add(ev.session);
     }
   }
+  const archivedList = [...archivedKeys];
   return entries
-    .filter((entry) => !archivedKeys.has(entry.rawSession) && !archivedKeys.has(entry.session))
+    .filter((entry) => !archivedKeys.has(entry.rawSession)
+      && !archivedKeys.has(entry.session)
+      && !archivedList.some((key) => sameChildSessionValue(key, entry.session)))
     .map((entry) => entry.session);
 }
 
@@ -656,7 +659,8 @@ export function sessionRequest({
 
 export function claim({ gh, itemRef, session, title, route = null, expectedProject = undefined, actualProject = undefined, now = nowIso() }) {
   const { ref } = parseIssueRef(itemRef);
-  if (!SESSION_RE.test(String(session ?? ''))) reject(`--session 要填 send_to_session 返回的 target_session_id，当前：${session}`);
+  const sessionStr = String(session ?? '');
+  if (!SESSION_RE.test(sessionStr) && !ADDRESS_RE.test(sessionStr)) reject(`--session 要填 send_to_session 返回的 target_session_id，当前：${session}`);
   if (!title) reject('--title 要填派出会话的标题');
   if (expectedProject !== undefined || actualProject !== undefined) {
     const expected = typeof expectedProject === 'string' ? expectedProject.trim() : '';
@@ -696,11 +700,15 @@ export function release({ gh, itemRef, reason, now = nowIso() }) {
 export function archived({ gh, itemRef, session, now = nowIso() }) {
   const { ref } = parseIssueRef(itemRef);
   const sessionStr = String(session ?? '');
-  if (!SESSION_RE.test(sessionStr) && !isLocalSlotRef(sessionStr)) reject(`--session 要填已归档的执行会话 id，当前：${session}`);
+  if (!SESSION_RE.test(sessionStr) && !ADDRESS_RE.test(sessionStr) && !isChildSessionRef(sessionStr)) reject(`--session 要填已归档的执行会话 id，当前：${session}`);
   const login = ghAuthors(gh);
-  const resolved = isLocalSlotRef(sessionStr) ? resolveChildSession(ref, sessionStr) : sessionStr;
+  const resolved = isChildSessionRef(sessionStr) ? resolveChildSession(ref, sessionStr) : sessionStr;
   const unarchived = unarchivedSessions(readComments(gh, commentsPath(ref)), ref, login);
-  if (!unarchived.includes(sessionStr) && !unarchived.includes(resolved)) {
+  const matched = unarchived.some((item) => item === sessionStr
+    || item === resolved
+    || sameChildSessionValue(item, sessionStr)
+    || sameChildSessionValue(item, resolved));
+  if (!matched) {
     reject(`${ref} 没有待归档的会话 ${session}（没派过，或已经记过归档）`);
   }
   const posted = emit({ gh, type: 'archived', itemRef: ref, session: sessionStr, now });
