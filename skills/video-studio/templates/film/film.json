@@ -35,6 +35,18 @@
       "services": ["mivo"]
     },
     {
+      "pattern": "characters/**",
+      "services": ["mivo"]
+    },
+    {
+      "pattern": "shots/**",
+      "services": ["mivo"]
+    },
+    {
+      "pattern": "renders/**",
+      "services": ["mivo"]
+    },
+    {
       "pattern": "edit/delivery*",
       "services": ["google-drive"],
       "requires_gate": "g3"

@@ -110,16 +110,9 @@ function addItemsFromSource(list, prefix, defaultKind, defaultDetector, itemMap)
   });
 }
 
-export function buildShotContract(filmDir, shotId, opts = {}) {
-  const dir = resolve(filmDir);
-  const film = readFilm(dir);
-  const shots = readShots(dir);
-  const shot = findShot(shots, shotId);
-  const loadedBible = loadBible(dir, film, opts);
-  const bible = loadedBible?.data || null;
-
-  const itemMap = new Map();
-
+// 角色设定条目：来自设定卡（bible.json）和片子级画风、角色铁律，和具体镜头无关。
+// 正式验片（buildShotContract → qc pack）和「像本人」考卷（exam pack）都调这一个函数，两边条目逐条相同。
+function addCharacterSettingItems(film, bible, itemMap) {
   // 1. Series bible rules / traits
   if (bible) {
     addItemsFromSource(bible.items, 'bible.item', 'must', 'vision', itemMap);
@@ -148,6 +141,47 @@ export function buildShotContract(filmDir, shotId, opts = {}) {
       addItemsFromSource(char.iron_rules, prefix, 'must', 'vision', itemMap);
     });
   }
+  return ironRules;
+}
+
+// 脸部特写镜头多出的一条：五官、脸型与年龄感对照设定卡。
+export const FACE_CLOSEUP_ITEM = Object.freeze({
+  id: 'face.closeup',
+  kind: 'must',
+  detector: 'vision',
+  text: '主角脸部特写须与设定卡一致并通过双人复核',
+  question: '主角脸部特写的五官、脸型与年龄感是否与设定卡逐条一致？',
+});
+
+// 「像本人」考卷用的角色设定条目：与这部片子脸部特写镜头的正式验片同源、同顺序（看图类条目 + face.closeup）。
+export function buildCharacterSettingItems(filmDir, opts = {}) {
+  const dir = resolve(filmDir);
+  const film = readFilm(dir);
+  const loadedBible = loadBible(dir, film, opts);
+  const bible = loadedBible?.data || null;
+  const itemMap = new Map();
+  addCharacterSettingItems(film, bible, itemMap);
+  itemMap.set(FACE_CLOSEUP_ITEM.id, { ...FACE_CLOSEUP_ITEM });
+  return {
+    film,
+    bible_path: loadedBible?.path || null,
+    bible_sha256: bible ? sha256Json(bible) : null,
+    items: Array.from(itemMap.values()).filter((item) => item.detector === 'vision'),
+  };
+}
+
+export function buildShotContract(filmDir, shotId, opts = {}) {
+  const dir = resolve(filmDir);
+  const film = readFilm(dir);
+  const shots = readShots(dir);
+  const shot = findShot(shots, shotId);
+  const loadedBible = loadBible(dir, film, opts);
+  const bible = loadedBible?.data || null;
+
+  const itemMap = new Map();
+
+  // 1–2. 角色设定条目（设定卡 + 片子级铁律）
+  const ironRules = addCharacterSettingItems(film, bible, itemMap);
 
   // 3. Shot-level rules & derived detectors
   addItemsFromSource(shot.must_keep, `shot.${shot.id}.must`, 'must', 'vision', itemMap);
@@ -164,13 +198,7 @@ export function buildShotContract(filmDir, shotId, opts = {}) {
   }
 
   if (shot.face_closeup) {
-    itemMap.set('face.closeup', {
-      id: 'face.closeup',
-      kind: 'must',
-      detector: 'vision',
-      text: '主角脸部特写须与设定卡一致并通过双人复核',
-      question: '主角脸部特写的五官、脸型与年龄感是否与设定卡逐条一致？',
-    });
+    itemMap.set(FACE_CLOSEUP_ITEM.id, { ...FACE_CLOSEUP_ITEM });
   }
 
   const props = Array.isArray(shot.props) ? shot.props : [];
