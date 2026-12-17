@@ -1,0 +1,71 @@
+import { buildExamPack, examStatus, gradeExam, runProgramExam } from '../lib/exam.mjs';
+import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
+
+export const summary = '考卷：程序题开考、看图题出卷与判卷、读可信表 trust.json';
+export const usage = [
+  'vs.mjs exam run --suite grain|motion [--json]',
+  'vs.mjs exam pack --suite hands|likeness-<系列> [--out <空目录>] [--json]',
+  'vs.mjs exam grade --suite <考卷> --vision <答卷或包目录> --verifier-model <读回值> --route video-qc|video-qc-b [--pack <包号>] [--json]',
+  'vs.mjs exam status --suite <考卷> [--json]',
+].join('\n');
+
+function need(flags, names, sub) {
+  for (const n of names) {
+    const v = flags[n];
+    if (v === undefined || v === true || (typeof v === 'string' && !v.trim())) {
+      throw new VsError(EXIT_CODES.ERROR, 'MISSING_FLAG_VALUE', `exam ${sub} 需要 --${n}`);
+    }
+  }
+}
+
+function emit(ctx, flags, data, line) {
+  if (flags.json || ctx.json) process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);
+  else process.stdout.write(`${line}\n`);
+}
+
+export async function run(argv, ctx = {}) {
+  const [sub, ...rest] = argv;
+  if (!sub || sub === '--help' || sub === '-h') {
+    process.stdout.write(`${usage}\n`);
+    return EXIT_CODES.OK;
+  }
+  const { flags } = parseCliArgs(rest, { booleanFlags: ['json', 'help'] });
+  if (flags.help) {
+    process.stdout.write(`${usage}\n`);
+    return EXIT_CODES.OK;
+  }
+  const env = ctx.env || process.env;
+
+  if (sub === 'run') {
+    need(flags, ['suite'], sub);
+    const res = runProgramExam({ suite: flags.suite, env });
+    emit(ctx, flags, res, `EXAM_RUN suite=${res.suite} status=${res.status} recall=${res.recall} false_positive=${res.false_positive}${res.margin_ratio !== undefined ? ` margin_ratio=${res.margin_ratio}` : ''}${res.events_found !== undefined ? ` events_found=${res.events_found}` : ''}`);
+    return EXIT_CODES.OK;
+  }
+  if (sub === 'pack') {
+    need(flags, ['suite'], sub);
+    const res = buildExamPack({ suite: flags.suite, out: typeof flags.out === 'string' ? flags.out : undefined, env });
+    emit(ctx, flags, res, `EXAM_PACK suite=${res.suite} pack_id=${res.pack_id} items=${res.items} -> ${res.pack_dir}`);
+    return EXIT_CODES.OK;
+  }
+  if (sub === 'grade') {
+    need(flags, ['suite', 'vision', 'verifier-model', 'route'], sub);
+    const res = gradeExam({
+      suite: flags.suite,
+      visionPath: flags.vision,
+      verifierModel: flags['verifier-model'],
+      route: flags.route,
+      packId: typeof flags.pack === 'string' ? flags.pack : undefined,
+      env,
+    });
+    emit(ctx, flags, res, `EXAM_GRADE suite=${res.suite} route=${res.route} valid=${res.valid} recall=${res.recall} false_positive=${res.false_positive} route_status=${res.status} suite_status=${res.suite_status}`);
+    return res.valid ? EXIT_CODES.OK : EXIT_CODES.CHECK_FAILED;
+  }
+  if (sub === 'status') {
+    need(flags, ['suite'], sub);
+    const res = examStatus({ suite: flags.suite, env });
+    emit(ctx, flags, res, `EXAM_STATUS suite=${res.suite} status=${res.status} recall=${res.recall} false_positive=${res.false_positive}`);
+    return EXIT_CODES.OK;
+  }
+  throw new VsError(EXIT_CODES.ERROR, 'UNKNOWN_SUBCOMMAND', `exam 不支持子动作：${sub}（run|pack|grade|status）`);
+}

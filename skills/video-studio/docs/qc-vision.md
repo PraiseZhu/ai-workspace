@@ -1,0 +1,126 @@
+# 看图验片包、考卷与可信表
+
+模块文件：
+
+- `scripts/lib/qc-vision.mjs`：出验片包、校验验片报告、合成 `report.json`；自带纯 Node 的 PNG 编解码、缩放、裁剪和 5×7 点阵数字（印编号不依赖字体）
+- `scripts/lib/exam.mjs`：考卷清单、程序题开考、看图题出卷与判卷、可信表 `trust.json`、漏检回灌
+- `scripts/commands/{qc,exam,escape}.mjs`：命令入口
+
+资料库目录取自环境变量 `VIDEO_STUDIO_LIB_DIR` 或本机配置 `paths.video_library`，缺了直接报错。下文 `$LIB` 指资料库目录。
+
+## 资料库里的文件
+
+| 文件 | 内容 | 进不进 git |
+|---|---|---|
+| `assets/exam/<考卷>/` | 考题图片和片段 | 不进 |
+| `assets/exam-packs/<考卷>/<包号>/` | `exam pack` 出的考题包 | 不进 |
+| `data/exam-manifest.json` | 每道题的文件、sha256、标准答案、出处 | 进 |
+| `data/trust.json` | 每个检查项最近一次考试：过没过、每条路由读回的模型、日期 | 进 |
+| `data/thresholds.json` | 考卷定出的程序阈值（`exam run` 写） | 进 |
+| `data/escapes.jsonl` | 漏检记录（`escape add` 追加） | 进 |
+| `data/qc-keys/` | 每个验片包的编号和对照图答案、考题包答案 | 不进 |
+
+## 正式验片包（`qc pack`）
+
+```text
+vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|video|transition
+               [--image <图>]... [--video <片段>] [--cuts <帧号,…>] [--canary-suite <考卷>] [--force]
+```
+
+包放在片子目录 `qc/<镜头>/v<N>/pack/`，答案放在 `$LIB/data/qc-keys/<片子代号>/<镜头>/v<N>/key.json`。两处目录按真实路径（解析软链）判断，重叠时拒绝出包（`PACK_LEAKS_KEYS`）；片子代号不能是 `.` 或 `..`（`INVALID_ID`）。同一次已出过包时拒绝（`PACK_EXISTS`），加 `--force` 才重出，旧包作废、编号换新：这一次的 `report.json`、`vision-records.jsonl`、`vision-*.json` 挪进 `qc/<镜头>/v<N>/superseded/<旧包号>/`，旧包的验片报告不再计入结论，下单门禁也读不到。包先写进同级临时目录，全部写完才替换旧包和答案；中途出错（找不到输入、没有对照图等）清掉临时目录，旧包原样保留。
+
+1. **白边编号**：每张图外加一圈白边，顶部 80 像素白带上印 4 位随机编号，不盖住画面。同一条目的所有图编号相同，同一包里编号互不相同。
+2. **关键帧**：每张图一个条目，`<条目>-0.png` 是整图（长边 1200），`-1` 到 `-4` 是四角各 60% 的放大图（左上、右上、左下、右下）。不给 `--image` 时取这一镜最近一次收取的关键帧。
+3. **视频**：程序检查 `program.json` 标出的可疑帧全收；另外每 6 帧抽 1 帧；`hands_visible` 的镜头每 12 帧那张另出 2×2 放大图；`camera_move` 的镜头在运动段（`camera_move.frames` 或全段）每 4 帧 1 张。按时间顺序每 6 格拼一页 `page-XX.png`，每格白边印该条目的编号。
+4. **交接窗口**（`--kind transition`）：`--cuts` 每个剪辑点前后各 0.5 秒的帧全收，版式同视频。
+5. **对照图**：从考卷里抽 1 张答案为「有问题」的看图题（关键帧默认抽 `hands`，可用 `--canary-suite` 指定），按同样格式混进包里随机位置。包里不标是哪张；验片员要在它的 `defects` 里报出那道题的缺陷类型才算判出。
+6. **`questions.json`**：规则（含放大说明：验片员可以自己再放大、裁剪包里的图来看，只读、临时图放 `out/zoom/` 并在交卷前删掉；考卷用同一句，`ZOOM_RULE`）、缺陷词表、条目和图片清单、题目。契约里 `detector: vision` 的每一条变成一道题；`hands_visible` 的镜头加「逐只数手指」；程序标的可疑帧问「条目 Fxx 有没有闪、跳、变形」（只写条目号，不写帧号）。另附答卷格式。
+7. **不含答案**：包里只有图片和 `questions.json`。图片只写 IHDR/IDAT/IEND，不带任何文字块；文件名是中性的条目号；编号只印在图上，不出现在任何文字里。
+
+验片员把结果写成包目录下的 `out/vision.json`：
+
+```json
+{
+  "schema": 1,
+  "pack_id": "<questions.json 里的包号>",
+  "items": [
+    { "id": "P01", "code": "4821", "hands": [{ "where": "整图左下，孩子的右手", "fingers": 5 }], "defects": [], "pass": true }
+  ],
+  "answers": [{ "id": "Q01", "pass": true, "note": "依据：P01-3" }]
+}
+```
+
+## 收报告（`qc record`）
+
+```text
+vs.mjs qc record --film <目录> --shot <镜头号> --attempt <N> --vision <vision.json>
+                 --verifier-model <读回值|unknown> [--route video-qc|video-qc-b]
+```
+
+报告按下面 4 种原因判无效，退出码 `2`、规则码 `REPORT_INVALID`，`reason` 是第一个原因，`reasons` 列出全部：
+
+| 原因 | 什么时候 |
+|---|---|
+| `BAD_SCHEMA` | 不是合法 JSON；`schema` 不是 1；`pack_id` 和包不符；条目缺了、多了或重复；`code` 不是 4 位数字；`defects` 不是数组或某项没有 `type`；`pass` 不是布尔，或和 `defects` 不一致（判不过必须写出缺陷，没有缺陷才能 `pass: true`）；题目没答全 |
+| `CODE_MISMATCH` | 任一条目的编号抄错 |
+| `CANARY_MISSED` | 对照图条目的 `defects` 里没有那道题的缺陷类型（报了别的缺陷也不算） |
+| `NOT_INDEPENDENT` | 读回的验片模型等于这一镜下单时记的 `maker_model` 或 `video_model`（沿输入的来路链收集；比较时忽略大小写、空格和连字符） |
+
+读不回实际模型时传 `--verifier-model unknown`：独立性只按路由保证（验片路由不含导演所用模型），记录标 `independence: route_only`。
+
+每份报告都存成 `qc/<镜头>/v<N>/vision-<序号>.json`，校验结果追加到 `vision-records.jsonl`，然后重新合成 `report.json`。
+
+## 合成结论（`report.json`，`qc report` 可单独重算）
+
+| `result` | 条件 |
+|---|---|
+| `invalid` | 最近一份报告无效；写 `valid: false`、`invalid_reason`、`recorded_at`，视频对账据此 30 分钟后提醒导演换候选重验 |
+| `needs_human` | 同一镜连续 2 份无效（`needs_human: ["vision_report"]`）；或者没有缺陷、但有检查项没考过、程序检查不自动放行、来路有 `ROUTE_DRIFT` |
+| `pending` | 还缺必须的验片员：`video-qc` 必须有；`face_closeup` 的镜头还要 `video-qc-b`，两位都过才算过 |
+| `fail` | 验片员在本镜条目上报了缺陷、题目答「不过」，或程序检查有缺陷；`defects[].type` 按缺陷表 id 归一（题目按出题来源归：`hands.count` → `hands_count`、`style.flat_cel` → `style_drift`、可疑帧题 → `motion_distortion`，归不上的原样保留，`repair plan` 会按新缺陷找用户），交 `repair plan` |
+| `pass` | 以上都没有 |
+
+`contract_sha256` 记出包时的契约指纹（验片员看的是那一版题目）；之后改了契约，下单门禁按 `CONTRACT_CHANGED` 拦，要重出包重验。
+
+`trust` 列出这一镜涉及的检查项：关键帧查 `grain`，视频查 `motion`，`hands_visible` 加 `hands`，`face_closeup` 加 `likeness-<系列>`。每一项核对「这一镜必须的验片路由」和「该考卷要求的路由」都有的那几条：例如脸部特写镜头的 `hands` 要核对 `video-qc` 和 `video-qc-b` 两位。某项没考过（`trust.json` 里不是 `trusted`）、读不回模型，或任一位读回的模型和考试时记的不同（例如路由换了候选），这一项按 `untrusted` 处理：写进 `needs_human`，`needs_human_detail` 里标「待你看」并附这一镜的放大裁图路径（对照图的不算）。
+
+## 考卷（`exam`）
+
+```text
+vs.mjs exam run    --suite grain|motion
+vs.mjs exam pack   --suite hands|likeness-<系列> [--out <空目录>]
+vs.mjs exam grade  --suite <考卷> --vision <答卷或包目录> --verifier-model <读回值> --route video-qc|video-qc-b [--pack <包号>]
+vs.mjs exam status --suite <考卷> [--json]
+```
+
+开考前逐题核对文件 sha256，文件缺了或被改过直接拒考（`EXAM_FILE_MISSING`、`EXAM_FILE_CHANGED`）；题目文件的真实路径（解析软链后）必须在资料库里，否则拒考（`BAD_MANIFEST`）。
+
+考卷名是清单、可信表和目录共用的一层目录名。`likeness-<系列>` 的系列名含中文、空格或斜杠时，自动换成「可读部分-8 位哈希」的安全名；`--suite likeness-<原系列名>` 和换好的名字指同一份考卷，正式验片的 `trust` 也用这个名字。
+
+- **`grain`（程序题）**：每题跑颗粒分数；已定答案的「有」「没有」两组取中点当阈值，写进 `thresholds.json` 的 `grain.threshold`，考过才写 `calibrated: true`。阈值节里只放数值和 `calibrated`，考试状态和时间写在顶层 `exam_calibration`（逐帧检查把节内非数值键当成坏阈值）。`margin_ratio` =（「有」组最低分 −「没有」组最高分）÷ 阈值。答案还没定（`has_defect: null`）的题不参与算阈值，状态记 `pending_label`。
+- **`motion`（程序题）**：每段跑逐帧检查。答案缺陷按类别（白闪；回跳、突变、镜头内切换；音画差）在 ±1 帧内对上算报出；落在答案提示事件范围（±1 帧）里的突变归入该事件；其余都算误报。`events_found` 是对上的提示事件数。考过时把逐帧检查各节标 `calibrated: true`。
+- **`hands` / `likeness-<系列>`（看图题）**：`exam pack` 照正式验片的版式出包（不混对照图），题序和编号每次随机，答案只写进 `data/qc-keys/exam/<考卷>/<包号>.json`。由运行考试的会话派验片 Worker（`model_group` 用 `video-qc`、`video-qc-b`，工作目录只给考题包），收回答卷后 `exam grade` 判卷：编号抄错或格式不对，这次考试按无效处理。每条路由单独记 `by_route.<路由>`，含读回的模型、recall、误报、考到的题。
+
+达标线（`trust.json` 写 `trusted`，正式验片才自动放行这一项）：
+
+| 考卷 | 达标线 |
+|---|---|
+| `hands`、`likeness-<系列>` | 每条必考路由（`video-qc`、`video-qc-b`）都 recall 1、误报不超过 1、读得回模型，并且考到了考卷里的全部题目 |
+| `grain` | recall 1、误报 0、`margin_ratio` 不少于 0.1，且没有待定答案的题 |
+| `motion` | recall 1、误报 0，提示事件全部找到 |
+
+没达标写 `untrusted`；考卷加了新题还没重考写 `pending_retest`。两者在正式验片里都按没考过处理。`exam status` 输出 `status`、`recall`、`false_positive`、`margin_ratio`、`events_found`、`tested_at`，看图题另给每条路由读回的模型；没考过的考卷退出码 `2`（`NO_EXAM_RESULT`）。
+
+## 漏检回灌（`escape add`）
+
+```text
+vs.mjs escape add --film <目录> --shot <镜头号> --file <图或视频> [--frame <帧号>] --defect <缺陷或考卷名> --words "<用户原话>"
+```
+
+- `--defect` 可写考卷名（`hands`、`grain`、`motion`、`likeness`）或缺陷表的 id、别名；手指问题进 `hands`，白闪、回跳、突变、音画差进 `motion`，角色走样进 `likeness-<系列>`，其余按缺陷 id 新开一份看图考卷。
+- 白闪、回跳、突变（`motion`、`flash`、`jump`、`motion_distortion`）必须带 `--frame <缺陷帧号>`，不带就拒绝（`MISSING_FRAME`），不写任何文件；音画差不用帧号。
+- 图片原样复制进 `$LIB/assets/exam/<考卷>/`（给了 `--frame` 就抽那一帧存 PNG；`motion` 复制整段视频，答案写缺陷帧号），源文件不动。只新建文件、不覆盖：目标是软链（含悬空软链）时拒绝（`ESCAPE_TARGET_SYMLINK`），考卷目录的真实路径不在资料库里时拒绝（`ESCAPE_TARGET_OUTSIDE`）。
+- 考卷清单加一道题，标准答案为「有问题」，出处写片子、镜头、帧号和用户原话。
+- 内容（sha256）和已有题目相同时不再复制，以用户这次的原话为准改该题答案：看图题改成有问题；动作题把新的缺陷帧追加进答案。旧答案留在该题的 `history`，登记记录留在 `escapes`。
+- `escapes.jsonl` 追加一行（`metrics` 的漏检数读它）。
+- 可信表里这一项改为 `pending_retest`，重考（新题进了考题包）并判卷达标后才回到 `trusted`。
