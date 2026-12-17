@@ -638,7 +638,36 @@ export function contractVisionQuestions(items = []) {
     .map((item) => ({ source: item.id, kind: item.kind, question: item.question || item.text || item.id }));
 }
 
-export function buildQuestions({ packId, kind, items, contract, shot, suspiciousItems = [], extraRules = [] }) {
+// 程序检查超出容差时写进 program.json 的看图确认题，出包时变成题目（题号经 question_sources 追到 program.vision.<id>）。
+// 题面按「pass 为 true 表示本镜条目满足」写；不写测出的数值、容差和程序的判断，避免给验片员倾向性提示。
+export const PROGRAM_VISION_SOURCE_PREFIX = 'program.vision.';
+
+export function programVisionQuestions(program, { referenceFile = null } = {}) {
+  const list = Array.isArray(program?.vision_questions) ? program.vision_questions : [];
+  const out = [];
+  const seen = new Set();
+  for (const vq of list) {
+    const id = String(vq?.id || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    let question;
+    let reference = null;
+    if (id === 'ref_stats') {
+      if (referenceFile) {
+        reference = referenceFile;
+        question = `本镜条目的整体亮度和冷暖，和参考图 ${referenceFile} 是否一致（没有明显更亮、更暗、更冷或更暖）？参考图只作对照，不是条目，不用抄编号、不用作答。`;
+      } else {
+        question = '本镜条目的整体亮度和冷暖，是否符合本镜契约要的光线（没有明显过亮、过暗、过冷或过暖）？';
+      }
+    } else {
+      question = `${String(vq?.question || id).trim()}（pass 为 true 表示本镜条目在这一点上没有问题）`;
+    }
+    out.push({ source: `${PROGRAM_VISION_SOURCE_PREFIX}${id}`, program_question_id: id, kind: 'must', question, reference });
+  }
+  return out;
+}
+
+export function buildQuestions({ packId, kind, items, contract, shot, suspiciousItems = [], programQuestions = [], extraRules = [] }) {
   const questions = [];
   let n = 0;
   const add = (q) => {
@@ -656,6 +685,8 @@ export function buildQuestions({ packId, kind, items, contract, shot, suspicious
   for (const s of suspiciousItems) {
     add({ source: `program.suspicious.${s}`, kind: 'never', question: `条目 ${s} 有没有闪、跳、变形？` });
   }
+  // 程序检查的看图确认题（program.json 的 vision_questions）：只写中性题面和对照用的参考图，不写测出的数值和程序结论
+  for (const q of programQuestions) add({ source: q.source, kind: q.kind || 'must', question: q.question });
   return {
     schema: VISION_SCHEMA,
     pack_id: packId,
@@ -895,6 +926,13 @@ export function buildQcPack({
   }
 
   const packId = newPackId();
+  // 本次的程序检查结果：视频取可疑帧；有看图确认题时变成题目，亮度冷暖题附本镜参考帧作对照
+  const programReport = readProgramReport(dir, shotId, att);
+  const heroRel = String(shot?.targets?.hero_image || '').trim();
+  const heroAbs = heroRel ? resolve(dir, heroRel) : null;
+  const hasRefStatsQuestion = (programReport?.data?.vision_questions || []).some((q) => q?.id === 'ref_stats');
+  const referenceName = hasRefStatsQuestion && heroAbs && existsSync(heroAbs) ? 'reference-ref_stats.png' : null;
+  const programQuestions = programVisionQuestions(programReport?.data, { referenceFile: referenceName });
   const inputs = [];
   const entries = []; // { kind: 'input'|'canary', img?, frame?, zoom, input_index }
 
@@ -913,10 +951,9 @@ export function buildQcPack({
     inputs.push({ file: relative(dir, files[0]).split(sep).join('/'), sha256: sha256File(files[0]) });
     let picks;
     if (kind === 'video') {
-      const program = readProgramReport(dir, shotId, att);
       picks = selectVideoFrames({
         frameCount: decoded.frameCount,
-        suspicious: program?.data?.suspicious_frames || [],
+        suspicious: programReport?.data?.suspicious_frames || [],
         handsVisible: Boolean(shot.hands_visible),
         moveRange: cameraMoveRange(shot, decoded.frameCount),
       });
@@ -1031,8 +1068,15 @@ export function buildQcPack({
       contract,
       shot,
       suspiciousItems: suspiciousIds,
+      programQuestions,
       extraRules: pageRule,
     });
+    let referenceSha = null;
+    if (referenceName) {
+      const refPath = join(stageDir, referenceName);
+      writePng(refPath, fitLong(loadImage(heroAbs)));
+      referenceSha = sha256File(refPath);
+    }
     const questionsBuf = Buffer.from(`${JSON.stringify(questions, null, 2)}\n`, 'utf8');
     writeFileSync(join(stageDir, 'questions.json'), questionsBuf);
     key = {
@@ -1055,6 +1099,18 @@ export function buildQcPack({
       question_sources: Object.fromEntries(questions.questions.map((q) => [q.id, q.source])),
       // 新包要求答「不过」时写出 items（哪些条目不满足），合成结论时据此去掉只因对照图答「不过」的题
       answer_items: true,
+      // 程序检查的看图确认题：题号 → program.json 的 vision_questions[].id；合成结论时据此判断这些题是否都已进包作答
+      program_sha256: programReport ? sha256File(programReport.path) : null,
+      program_questions: questions.questions
+        .filter((q) => String(q.source || '').startsWith(PROGRAM_VISION_SOURCE_PREFIX))
+        .map((q) => {
+          const pq = programQuestions.find((x) => x.source === q.source);
+          return {
+            question_id: q.id,
+            program_question_id: pq.program_question_id,
+            ...(pq.reference ? { reference: { file: pq.reference, source: heroRel, sha256: referenceSha } } : {}),
+          };
+        }),
       questions_sha256: sha256Buffer(questionsBuf),
     };
     mkdirSync(keyDir, { recursive: true });
@@ -1400,6 +1456,12 @@ export function questionDefectType(source) {
   const src = String(source || '').trim();
   if (!src) return 'unknown_question';
   if (src.startsWith('program.suspicious.')) return 'motion_distortion';
+  // 程序检查的亮度冷暖看图题答「不过」= 画面和参考帧亮度冷暖不一致，归画风跑偏（config/defects.json 的 style_drift 检测含「程序：亮度冷暖差」）
+  if (src === `${PROGRAM_VISION_SOURCE_PREFIX}ref_stats`) return 'style_drift';
+  if (src.startsWith(PROGRAM_VISION_SOURCE_PREFIX)) {
+    const resolvedProgram = resolveDefect(src.slice(PROGRAM_VISION_SOURCE_PREFIX.length));
+    return resolvedProgram ? resolvedProgram.id : src;
+  }
   if (src === 'face.closeup') return 'character_drift';
   const resolved = resolveDefect(src);
   return resolved ? resolved.id : src;
@@ -1433,6 +1495,29 @@ function cropsFor(key, packDirRel) {
     for (const f of k.files || []) if (!/-0\.png$/.test(f)) out.push(`${packDirRel}/${f}`);
   }
   return out;
+}
+
+// 程序检查只因看图确认题没自动放行，且这些题都进了这次验片包：所有必需路由作答后由看图结论接手
+// （答「不过」的题照常记缺陷，见上面的 answers 循环）。以下任一条不满足都照旧记 needs_human：
+// 程序检查有未校准项、判不过或有缺陷；包是旧包（key 里没有题目映射）；出包后 program.json 又变了；
+// program.json 里有题没进包。
+function programVisionAnswered(program, key) {
+  const data = program?.data;
+  if (!data || data.pass !== true) return false;
+  const uncal =
+    data.uncalibrated === true ||
+    data.calibration === 'uncalibrated' ||
+    (Array.isArray(data.uncalibrated_items) && data.uncalibrated_items.length > 0);
+  if (uncal) return false;
+  if (Array.isArray(data.defects) && data.defects.length > 0) return false;
+  const vqs = Array.isArray(data.vision_questions) ? data.vision_questions : [];
+  if (vqs.length === 0) return false;
+  const mapped = Array.isArray(key?.program_questions) ? key.program_questions : [];
+  if (mapped.length === 0 || !key.program_sha256) return false;
+  if (sha256File(program.path) !== key.program_sha256) return false;
+  const qids = new Set(key.question_ids || []);
+  const covered = new Set(mapped.filter((q) => qids.has(q.question_id)).map((q) => q.program_question_id));
+  return vqs.every((v) => covered.has(String(v?.id || '').trim()));
 }
 
 export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, configPath, libDir, key } = {}) {
@@ -1474,6 +1559,14 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
           pass: program.data.pass === true,
           auto_pass: program.data.auto_pass === true,
           suspicious_frames: program.data.suspicious_frames || [],
+          ...(Array.isArray(k.program_questions) && k.program_questions.length > 0
+            ? {
+                vision_questions: k.program_questions.map((q) => ({
+                  question: q.question_id,
+                  program_question: q.program_question_id,
+                })),
+              }
+            : {}),
         }
       : null,
     vision: records.map((r) => ({
@@ -1587,9 +1680,14 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
       needsHuman.push({ item: check, label: '待你看', reason: bad.reason, crops: cropsFor(k, k.pack_dir) });
     }
   }
+  const programVisionResolved = program ? programVisionAnswered(program, k) : false;
   if (!program) {
     needsHuman.push({ item: 'program', label: '待你看', reason: '这一镜还没有程序检查结果 program.json', crops: [] });
-  } else if (program.data.auto_pass !== true && !defects.some((d) => d.source === 'program')) {
+  } else if (
+    program.data.auto_pass !== true &&
+    !defects.some((d) => d.source === 'program') &&
+    !programVisionResolved
+  ) {
     needsHuman.push({ item: 'program', label: '待你看', reason: '程序检查未校准或有待看图确认的题目，不自动放行', crops: cropsFor(k, k.pack_dir) });
   }
   if (routeDriftForInputs(dir, k.inputs.map((i) => i.sha256))) {
@@ -1600,7 +1698,15 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   if (defects.length > 0) result = 'fail';
   else if (needsHuman.length > 0) result = 'needs_human';
   else result = 'pass';
-  return write({ ...base, result, trust, defects, needs_human: needsHuman.map((n) => n.item), needs_human_detail: needsHuman });
+  return write({
+    ...base,
+    result,
+    trust,
+    defects,
+    needs_human: needsHuman.map((n) => n.item),
+    needs_human_detail: needsHuman,
+    ...(programVisionResolved ? { program_vision_resolved: true } : {}),
+  });
 }
 
 export { MOTION_DEFECTS };
