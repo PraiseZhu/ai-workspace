@@ -128,16 +128,24 @@ class TickTest(unittest.TestCase):
         self.assertEqual([row["key"] for row in self.log_rows() if row["outcome"] == "rung"],
                          [note["key"], self.two[1]["key"], self.two[1]["key"]])
 
-    def test_note_delivered_to_fallback_lead_can_reach_recovered_owner(self):
+    def test_unreachable_note_skips_lead_and_can_reach_recovered_owner(self):
         note = {**self.two[0], "key": "acme/app#11|note|n1"}
         first, first_client = self.run_once([note], "ring", client=FakeClient({"s11": "NOT_FOUND"}))
+        mid, mid_client = self.run_once([note], "ring", client=FakeClient({"s11": "NOT_FOUND"}), now=NOW + 600)
         second, second_client = self.run_once([note], "ring", now=NOW + 25 * 3600)
-        self.assertEqual([call["target_session_id"] for call in first_client.calls], ["s11", "lead-1"])
-        self.assertIn("执行会话送不到：NOT_FOUND", first_client.calls[-1]["message"])
+        self.assertEqual([call["target_session_id"] for call in first_client.calls], ["s11"])
+        self.assertEqual(mid_client.calls, [])
         self.assertEqual([call["target_session_id"] for call in second_client.calls], ["s11"])
-        self.assertEqual((first["rung"], second["rung"]), (1, 1))
-        self.assertEqual([(row["key"], row["deliver_to"]) for row in self.log_rows()],
-                         [(note["key"], LEAD), (note["key"], f"{SELF_DEVICE}::s11")])
+        self.assertEqual((first["rung"], first["note_owner_unreachable"], first["logged"], first["lead_unreachable"]), (0, 1, 1, []))
+        self.assertEqual((mid["logged"], second["rung"]), (0, 1))
+        rows = self.log_rows()
+        self.assertEqual(
+            [(row["key"], row["outcome"], row["deliver_to"], row.get("error")) for row in rows],
+            [
+                (note["key"], "note_owner_unreachable", f"{SELF_DEVICE}::s11", "NOT_FOUND"),
+                (note["key"], "rung", f"{SELF_DEVICE}::s11", None),
+            ],
+        )
 
     def test_parked_summary_has_no_action_rows(self):
         client = FakeClient()
@@ -870,35 +878,85 @@ class TickTest(unittest.TestCase):
             tick.run_once(client=c45, reconcile=lambda: fallback_run, mode="ring", now=NOW + 45 * 60, directory=remote_dir)
             self.assertEqual(c45.calls, [])
 
-    def test_fallback_note_to_lead_never_escalates_local_or_cross_device(self):
-        # #188 预审 r3：广播笔记兜底转告 lead 后，20/40 分钟不疏通 lead、不报 BUILD（笔记一直留在 due 里）
+    def test_unreachable_note_never_wakes_lead_or_escalates(self):
+        # #320 SC2：广播笔记目标不可达（NOT_FOUND / ARCHIVED / DELETED / AGENT_NOT_READY / NO_OWNER_SESSION）时，
+        # 不唤醒 lead、记 note_owner_unreachable、同窗口不重复刷日志，20/40 分钟不触发修复员疏通或上级升级
         note = {**self.two[0], "key": "acme/app#11|note|n1"}
         env = {"APPROVE_EXEC_SELF_DEVICE": SELF_DEVICE, "APPROVE_EXEC_FIXER_SESSION": "fixer-m3"}
-        local_run = {"ok": True, "runs": [{
-            "root": ROOT_REF, "mode": "lead", "lead_session": LEAD,
-            "acceptor_session": f"{SELF_DEVICE}::build-1",
-            "children": [{"ref": "acme/app#11", "session": "s11"}], "due": [note],
-        }]}
-        remote_run = {"ok": True, "runs": [{
-            "root": ROOT_REF, "lead_session": f"{'9' * 64}::lead-3",
-            "acceptor_session": f"{OTHER_DEVICE}::build-1",
-            "children": [{"ref": "acme/app#11", "session": None}], "due": [note],
-        }]}
-        for name, run, first_targets in (
-            ("note-local", local_run, ["s11", "lead-1"]),
-            ("note-remote", remote_run, ["fixer-m3"]),
-        ):
+        cases = [
+            ("not-found", "s11", LEAD, {"s11": "NOT_FOUND"}, ["s11"], f"{SELF_DEVICE}::s11", "NOT_FOUND"),
+            ("archived", "s11", LEAD, {"s11": "ARCHIVED"}, ["s11"], f"{SELF_DEVICE}::s11", "ARCHIVED"),
+            ("deleted", "s11", LEAD, {"s11": "DELETED"}, ["s11"], f"{SELF_DEVICE}::s11", "DELETED"),
+            ("agent-not-ready", "s11", LEAD, {"s11": "AGENT_NOT_READY"}, ["s11"], f"{SELF_DEVICE}::s11", "AGENT_NOT_READY"),
+            ("no-owner-local", None, LEAD, {}, [], "NO_OWNER_SESSION", "NO_OWNER_SESSION"),
+            ("no-owner-remote-lead", None, f"{'9' * 64}::lead-3", {}, [], "NO_OWNER_SESSION", "NO_OWNER_SESSION"),
+        ]
+        for name, session, lead_addr, errors, expected_calls, expected_deliver_to, expected_error in cases:
             directory = self.dir / name
+            run = {"ok": True, "runs": [{
+                "root": ROOT_REF, "mode": "lead", "lead_session": lead_addr,
+                "acceptor_session": f"{SELF_DEVICE}::build-1",
+                "children": [{"ref": "acme/app#11", "session": session}], "due": [note],
+            }]}
             with self.subTest(name), patch.dict("os.environ", env):
-                c0 = FakeClient({"s11": "ARCHIVED"})
-                tick.run_once(client=c0, reconcile=lambda: run, mode="ring", now=NOW, directory=directory)
-                self.assertEqual([c["target_session_id"] for c in c0.calls], first_targets)
-                for minutes in (20, 40, 45):
-                    client = FakeClient({"s11": "ARCHIVED"})
+                c0 = FakeClient(errors)
+                s0 = tick.run_once(client=c0, reconcile=lambda: run, mode="ring", now=NOW, directory=directory)
+                self.assertEqual([c["target_session_id"] for c in c0.calls], expected_calls)
+                self.assertNotIn("lead-1", [c["target_session_id"] for c in c0.calls])
+                self.assertNotIn("fixer-m3", [c["target_session_id"] for c in c0.calls])
+                self.assertEqual((s0["rung"], s0["note_owner_unreachable"], s0["logged"], s0["lead_unreachable"]), (0, 1, 1, []))
+                rows0 = [json.loads(line) for line in (directory / "due-log.jsonl").read_text(encoding="utf-8").splitlines()]
+                self.assertEqual(len(rows0), 1)
+                self.assertEqual(
+                    (rows0[0]["outcome"], rows0[0]["deliver_to"], rows0[0]["error"]),
+                    ("note_owner_unreachable", expected_deliver_to, expected_error),
+                )
+                cache_data = json.loads((directory / "doorbell.json").read_text(encoding="utf-8"))
+                self.assertEqual(cache_data[f"ring|{ROOT_REF}|{note['key']}"], {"level": 2, "first_at": NOW})
+                for minutes in (5, 20, 40, 45):
+                    client = FakeClient(errors)
                     summary = tick.run_once(client=client, reconcile=lambda: run, mode="ring",
                                             now=NOW + minutes * 60, directory=directory)
                     self.assertEqual(client.calls, [], f"{name} +{minutes}m")
-                    self.assertEqual((summary["escalated_fixer"], summary["escalated_upper"]), (0, 0))
+                    self.assertEqual((summary["logged"], summary["escalated_fixer"], summary["escalated_upper"]), (0, 0, 0))
+
+    def test_mixed_note_and_non_note_unreachable_only_falls_back_non_note(self):
+        # #320 SC3：同一 owner 不可达时，广播笔记记 note_owner_unreachable 不回灌 lead，
+        # 非笔记 wake_owner 照旧回落给 lead 并走 20/40 分钟升级链
+        idle = self.two[0]
+        note = {**self.two[0], "key": "acme/app#11|note|n1", "reason": "acme/app#12 记了一条决定：字段改名"}
+        env = {"APPROVE_EXEC_SELF_DEVICE": SELF_DEVICE, "APPROVE_EXEC_FIXER_SESSION": "fixer-m3"}
+        run = {"ok": True, "runs": [{
+            "root": ROOT_REF, "mode": "lead", "lead_session": LEAD,
+            "acceptor_session": f"{SELF_DEVICE}::build-1",
+            "children": [{"ref": "acme/app#11", "session": "s11"}], "due": [idle, note],
+        }]}
+        for error_code in ("NOT_FOUND", "ARCHIVED"):
+            directory = self.dir / f"mixed-{error_code.lower()}"
+            with self.subTest(error_code), patch.dict("os.environ", env):
+                c0 = FakeClient({"s11": error_code})
+                s0 = tick.run_once(client=c0, reconcile=lambda: run, mode="ring", now=NOW, directory=directory)
+                self.assertEqual([c["target_session_id"] for c in c0.calls], ["s11", "lead-1"])
+                self.assertIn(f"执行会话送不到：{error_code}", c0.calls[1]["message"])
+                self.assertIn(idle["reason"], c0.calls[1]["message"])
+                self.assertNotIn("记了一条决定", c0.calls[1]["message"])
+                self.assertEqual((s0["rung"], s0["note_owner_unreachable"], s0["logged"]), (1, 1, 2))
+                rows = [json.loads(line) for line in (directory / "due-log.jsonl").read_text(encoding="utf-8").splitlines()]
+                by_key = {row["key"]: row for row in rows}
+                self.assertEqual((by_key[note["key"]]["outcome"], by_key[note["key"]]["error"]), ("note_owner_unreachable", error_code))
+                self.assertEqual((by_key[idle["key"]]["outcome"], by_key[idle["key"]]["deliver_to"]), ("rung", LEAD))
+
+                c20 = FakeClient({"s11": error_code})
+                s20 = tick.run_once(client=c20, reconcile=lambda: run, mode="ring", now=NOW + 20 * 60, directory=directory)
+                self.assertEqual([c["target_session_id"] for c in c20.calls], ["fixer-m3"])
+                self.assertIn(idle["reason"], c20.calls[0]["message"])
+                self.assertEqual((s20["escalated_fixer"], s20["escalated_upper"]), (1, 0))
+
+                c40 = FakeClient({"s11": error_code})
+                s40 = tick.run_once(client=c40, reconcile=lambda: run, mode="ring", now=NOW + 40 * 60, directory=directory)
+                self.assertEqual([c["target_session_id"] for c in c40.calls], ["build-1"])
+                self.assertIn(idle["reason"], c40.calls[0]["message"])
+                self.assertEqual((s40["escalated_fixer"], s40["escalated_upper"]), (0, 1))
 
     def test_fixer_archived_unarchives_and_retries_once(self):
         # #220 SC1：修复员会话已归档、取消归档成功：本轮调 1 次取消归档、重送 1 次成功，outcome=fixer_restored，只送达 1 次

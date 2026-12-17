@@ -7,7 +7,8 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ACTIONS, DEADLINES, ROOT_STAGES, STAGES, TERMINAL_STAGES, findUncoveredStages, hasValidMergeOrder, isMivoAutoQueued, reconcile, selectBuildAcceptAt, selectStage, toFacts, toReport } from '../scripts/lib/reconcile-rules.mjs';
+import { ACTIONS, DEADLINES, NOTE_SUMMARY_MAX, ROOT_STAGES, STAGES, TERMINAL_STAGES, findUncoveredStages, hasValidMergeOrder, isMivoAutoQueued, reconcile, selectBuildAcceptAt, selectNotes, selectStage, toFacts, toReport } from '../scripts/lib/reconcile-rules.mjs';
+import { containsSensitiveId } from '../scripts/lib/session-ref.mjs';
 import { toCharter } from '../scripts/charter.mjs';
 import { capture } from '../scripts/replay-capture.mjs';
 import { parseReconcileDevices, readFacts, reconcileSearch, searchRoots, shouldReadRootOnThisDevice } from '../scripts/reconcile.mjs';
@@ -223,6 +224,91 @@ test('广播笔记：敲还在开发或返工的兄弟会话各一次，发笔�
   const out = reconcile(facts(children, { notes: [note, { ...note, id: 901, broadcast: false }] }));
   assert.deepEqual(out.due.map((x) => [x.ref, x.action]), [[ref(12), 'wake_owner']]);
   assert.match(out.due[0].reason, /note\.mjs list/);
+});
+
+test('广播笔记（#320 SC1）：多行正文清洗内联、超长截断附完整提示、空正文与敏感 ID 安全兜底', () => {
+  const d = (n) => ({ type: 'dispatch', ref: ref(n), at: T('11:00'), session: `s${n}` });
+  const children = [
+    child({ events: [d(11)] }),
+    child({ ref: ref(12), events: [d(12)] }),
+    child({ ref: ref(13), events: [d(13), { type: 'ready_for_verdict', ref: ref(13), at: T('11:10'), pr: 6, head: H1 }, { type: 'verdict_revise', ref: ref(13), at: T('11:15'), pr: 6, head: H1 }], pr: pr({ number: 6 }) }),
+  ];
+  const makeComment = (id, mark, bodyLines) => ({
+    id,
+    user: { login: 'PraiseZhu' },
+    created_at: T('11:50'),
+    body: `${bodyLines}\n\n<!-- approve-exec:note v1 ${JSON.stringify(mark)} -->`,
+  });
+
+  // 1) 多行正文：去首行标题和 HTML 注释，折叠多余空白，wake_owner 直接内联摘要且不要求先跑 note.mjs list
+  const multiline = makeComment(
+    910,
+    { from: ref(11), kind: 'decision', broadcast: true, at: T('11:50') },
+    `批准执行笔记：${ref(11)} 决定\n\n统一把 payload 升级到 v2\n  <!-- 内部注释不该出现 -->\n下游调用方需同步传   version 字段`,
+  );
+  const parsedMulti = selectNotes([multiline], 'PraiseZhu');
+  assert.equal(parsedMulti.length, 1);
+  assert.equal(parsedMulti[0].text, '统一把 payload 升级到 v2 下游调用方需同步传 version 字段');
+  assert.equal(parsedMulti[0].truncated, false);
+  const outMulti = reconcile(facts(children, { notes: parsedMulti }));
+  assert.equal(outMulti.due.length, 2);
+  for (const item of outMulti.due) {
+    assert.equal(item.action, 'wake_owner');
+    assert.equal(item.reason, `${ref(11)} 记了一条决定：统一把 payload 升级到 v2 下游调用方需同步传 version 字段`);
+    assert.doesNotMatch(item.reason, /note\.mjs list/);
+    assert.doesNotMatch(item.reason, /批准执行笔记|内部注释|<!--/);
+  }
+
+  // 2) 超长正文（>240 字）：按上限截断并标记，reason 带截断摘要和 note.mjs list 完整查看提示
+  const longText = `开头标记${'字'.repeat(NOTE_SUMMARY_MAX + 20)}尾部标记`;
+  const longComment = makeComment(
+    911,
+    { from: ref(11), kind: 'pitfall', broadcast: true, at: T('11:51') },
+    `批准执行笔记：${ref(11)} 坑\n\n${longText}`,
+  );
+  const parsedLong = selectNotes([longComment], 'PraiseZhu');
+  assert.equal(parsedLong[0].truncated, true);
+  assert.ok([...parsedLong[0].text].length <= NOTE_SUMMARY_MAX);
+  assert.ok(parsedLong[0].text.endsWith('…'));
+  assert.doesNotMatch(parsedLong[0].text, /尾部标记/);
+  const outLong = reconcile(facts(children, { notes: parsedLong }));
+  assert.match(outLong.due[0].reason, new RegExp(`^${ref(11)} 记了一条坑：开头标记.*…（已截断，完整内容：node scripts/note\\.mjs list --root ${ref(10)}）$`));
+
+  // 直接传入未经 selectNotes 的超长 note.text 同样截断并附提示
+  const outRawLong = reconcile(facts(children, {
+    notes: [{ from: ref(11), kind: 'decision', broadcast: true, at: T('11:52'), id: 912, text: 'x'.repeat(NOTE_SUMMARY_MAX + 15) }],
+  }));
+  assert.match(outRawLong.due[0].reason, /…（已截断，完整内容：node scripts\/note\.mjs list --root acme\/app#10）$/);
+
+  // 3) 空正文安全兜底：仅有标题和标记时保留 note.mjs list 提示
+  const emptyComment = makeComment(
+    913,
+    { from: ref(11), kind: 'pitfall', broadcast: true, at: T('11:53') },
+    `批准执行笔记：${ref(11)} 坑\n\n   <!-- 仅注释 -->   `,
+  );
+  const parsedEmpty = selectNotes([emptyComment], 'PraiseZhu');
+  assert.equal(parsedEmpty[0].text, '');
+  assert.equal(parsedEmpty[0].truncated, false);
+  const outEmpty = reconcile(facts(children, { notes: parsedEmpty }));
+  assert.equal(outEmpty.due[0].reason, `${ref(11)} 记了一条坑，可能和你有关：node scripts/note.mjs list --root ${ref(10)}`);
+
+  // 4) 敏感 ID 防护：64 位设备号、device::session 原始地址、UUID 均脱敏，保留 40 位 commit sha 与业务内容
+  const dev64 = 'a'.repeat(64);
+  const uuid = '11111111-2222-3333-4444-555555555555';
+  const sensitiveComment = makeComment(
+    914,
+    { from: ref(11), kind: 'decision', broadcast: true, at: T('11:54') },
+    `批准执行笔记：${ref(11)} 决定\n\n基线提交 ${H1}；旧地址 ${dev64}::secret-session 和设备 ${dev64} 与会话 ${uuid} 均不要复用`,
+  );
+  const parsedSensitive = selectNotes([sensitiveComment], 'PraiseZhu');
+  assert.equal(containsSensitiveId(parsedSensitive[0].text), false);
+  assert.doesNotMatch(parsedSensitive[0].text, /secret-session/);
+  assert.match(parsedSensitive[0].text, new RegExp(H1));
+  assert.match(parsedSensitive[0].text, /\[已脱敏\]/);
+  const outSensitive = reconcile(facts(children, { notes: parsedSensitive }));
+  assert.equal(containsSensitiveId(outSensitive.due[0].reason), false);
+  assert.doesNotMatch(outSensitive.due[0].reason, /secret-session/);
+  assert.match(outSensitive.due[0].reason, new RegExp(`基线提交 ${H1}`));
 });
 
 test('运行报告：各段用时、审查轮数、判通过后新增提交；没有数据的格子写「无记录」不写 0', () => {
