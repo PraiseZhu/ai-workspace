@@ -34,6 +34,7 @@ import {
   shuffle,
   validateVisionReport,
   writePng,
+  ZOOM_RULE,
 } from './qc-vision.mjs';
 
 export const SUITE_DEFAULTS = Object.freeze({
@@ -400,6 +401,7 @@ function examQuestionsDoc({ packId, suiteName, cfg, items }) {
     suite: suiteName,
     rules: [
       '只看本目录里的图。不读本目录以外的文件，不联网，不调用任何出图、修图服务，不改动图片。',
+      ZOOM_RULE,
       '每个条目 5 张图：<条目>-0.png 是整图，<条目>-1 到 -4 是同一张图放大的四块（1 左上、2 右上、3 左下、4 右下，相邻两块有重叠）。',
       '每张图上方的白边印着一个 4 位编号，同一条目 5 张的编号相同；逐个条目抄下编号。',
       what,

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { applyGrainCalibration, applyMotionCalibration, gradeGrain, gradeMotionItem } from '../scripts/lib/exam.mjs';
 import { isItemUncalibrated, loadThresholds } from '../scripts/lib/qc-program.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
-import { writePng } from '../scripts/lib/qc-vision.mjs';
+import { ZOOM_RULE, writePng } from '../scripts/lib/qc-vision.mjs';
 import { runVs } from './fixtures/helpers.mjs';
 import { generateSmoothClip, skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
 import { readJson, setupVisionEnv, syntheticScene } from './fixtures/vision/make-vision.mjs';
@@ -308,6 +308,20 @@ test('预审 P2-9：答卷 items 不是数组 → BAD_SCHEMA 退出码 2，该�
     assert.equal(r.grade.status, 2, r.grade.stdout + r.grade.stderr);
     assert.deepEqual(r.out.invalid_reasons, ['BAD_SCHEMA']);
     assert.equal(r.out.status, 'untrusted');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('考卷和正式验片包用同一句放大说明（考试证明的做法就是正式验片的做法）', () => {
+  const e = setupVisionEnv();
+  try {
+    const exam = JSON.parse(runVs(['exam', 'pack', '--suite', 'hands', '--json'], e.env).stdout);
+    const qc = JSON.parse(runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'], e.env).stdout);
+    const examRules = readJson(join(exam.pack_dir, 'questions.json')).rules;
+    const qcRules = readJson(join(qc.pack_dir, 'questions.json')).rules;
+    assert.ok(examRules.includes(ZOOM_RULE));
+    assert.ok(qcRules.includes(ZOOM_RULE));
   } finally {
     e.cleanup();
   }

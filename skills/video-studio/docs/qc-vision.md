@@ -34,7 +34,7 @@ vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|
 3. **视频**：程序检查 `program.json` 标出的可疑帧全收；另外每 6 帧抽 1 帧；`hands_visible` 的镜头每 12 帧那张另出 2×2 放大图；`camera_move` 的镜头在运动段（`camera_move.frames` 或全段）每 4 帧 1 张。按时间顺序每 6 格拼一页 `page-XX.png`，每格白边印该条目的编号。
 4. **交接窗口**（`--kind transition`）：`--cuts` 每个剪辑点前后各 0.5 秒的帧全收，版式同视频。
 5. **对照图**：从考卷里抽 1 张答案为「有问题」的看图题（关键帧默认抽 `hands`，可用 `--canary-suite` 指定），按同样格式混进包里随机位置。包里不标是哪张；验片员要在它的 `defects` 里报出那道题的缺陷类型才算判出。
-6. **`questions.json`**：规则、缺陷词表、条目和图片清单、题目。契约里 `detector: vision` 的每一条变成一道题；`hands_visible` 的镜头加「逐只数手指」；程序标的可疑帧问「条目 Fxx 有没有闪、跳、变形」（只写条目号，不写帧号）。另附答卷格式。
+6. **`questions.json`**：规则（含放大说明：验片员可以自己再放大、裁剪包里的图来看，只读、临时图放 `out/zoom/` 并在交卷前删掉；考卷用同一句，`ZOOM_RULE`）、缺陷词表、条目和图片清单、题目。契约里 `detector: vision` 的每一条变成一道题；`hands_visible` 的镜头加「逐只数手指」；程序标的可疑帧问「条目 Fxx 有没有闪、跳、变形」（只写条目号，不写帧号）。另附答卷格式。
 7. **不含答案**：包里只有图片和 `questions.json`。图片只写 IHDR/IDAT/IEND，不带任何文字块；文件名是中性的条目号；编号只印在图上，不出现在任何文字里。
 
 验片员把结果写成包目录下的 `out/vision.json`：
