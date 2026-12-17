@@ -283,3 +283,82 @@ test('SC2 裁帧不放松：帧数不等于契约、越界、原片段 sha256 �
     tmp.cleanup();
   }
 });
+
+// #291 SC2 的用法：已登记、已送过关卡 2 的样片，裁到契约帧数后再验。裁帧不动原片段和已签批准等既有文件，
+// 派生片段验完后 gate status --gate g2 的 samples 认新报告。
+test('样片裁帧后重验：既有文件一个不动，视频验片包默认取派生片段，gate status g2 的 samples 认新报告', async (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const { setupVisionEnv, perfectVision, keyPath, readJson } = await import('./fixtures/vision/make-vision.mjs');
+  const { readdirSync, statSync } = await import('node:fs');
+  const { relative } = await import('node:path');
+  const e = setupVisionEnv('vs-trim-g2-');
+  try {
+    const shotsPath = join(e.filmDir, 'shots.json');
+    const shotsDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+    (Array.isArray(shotsDoc) ? shotsDoc : shotsDoc.shots).find((s) => s.id === 'S06').duration_sec = CONTRACT_FRAMES / 24;
+    writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
+    appendOrderRecord(e.filmDir, { type: 'order', order_id: 'v-1', shot: 'S06', version: 1, step: 'video', input_sha: e.keyframeSha, maker_model: 'm', video_model: 'seedance-2.5', duration_sec: 3 });
+    const clip = makeClip(join(e.filmDir, 'shots', 'S06', 'v1', 'clip.mp4'), 97);
+    collect(e.filmDir, e.env, clip);
+    // 已签批准与旧验片结论（内容随意，只核对裁帧后逐字节不变）
+    mkdirSync(join(e.filmDir, 'approvals'), { recursive: true });
+    writeFileSync(join(e.filmDir, 'approvals', 'g2-v1.json'), JSON.stringify({ gate: 'g2', version: 1, decision: 'pass', signature: 'x' }));
+    mkdirSync(join(e.filmDir, 'qc', 'S06', 'v1'), { recursive: true });
+    writeFileSync(join(e.filmDir, 'qc', 'S06', 'v1', 'report.json'), JSON.stringify({ schema: 1, shot: 'S06', attempt: 1, kind: 'video', result: 'fail', defects: [{ type: 'spec', source: 'program' }] }));
+
+    const snapshot = () => {
+      const out = new Map();
+      const walk = (d) => {
+        for (const n of readdirSync(d)) {
+          const p = join(d, n);
+          if (statSync(p).isDirectory()) walk(p);
+          else out.set(relative(e.filmDir, p), sha256File(p));
+        }
+      };
+      walk(e.filmDir);
+      return out;
+    };
+    const before = snapshot();
+    const res = trim(e.filmDir, e.env, ['--start', '0']);
+    assert.equal(res.status, 0, res.stdout || res.stderr);
+    const derivedRel = JSON.parse(res.stdout).record.files[0].path;
+    const after = snapshot();
+    for (const [rel, sha] of before) {
+      if (rel === 'orders.jsonl') continue; // 只追加一行
+      assert.equal(after.get(rel), sha, `裁帧改动了既有文件：${rel}`);
+    }
+    assert.deepEqual([...after.keys()].filter((k) => !before.has(k)), [derivedRel]);
+    const ordersBefore = readFileSync(join(e.filmDir, 'orders.jsonl'), 'utf8').split('\n').filter(Boolean);
+    assert.equal(ordersBefore.at(-1).includes('"type":"trim"'), true);
+
+    // 第 2 次验片：程序检查 + 样片验片包（不给 --video，默认取最新的派生片段）
+    const prog = runVs(['qc-program', '--film', e.filmDir, '--shot', 'S06', '--attempt', '2', '--video', join(e.filmDir, derivedRel), '--json'], e.env);
+    assert.equal(JSON.parse(prog.stdout).checks.spec.pass, true, prog.stdout);
+    const pack = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '2', '--kind', 'video', '--stage', 'sample', '--json'], e.env);
+    assert.equal(pack.status, 0, pack.stdout || pack.stderr);
+    const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', 2));
+    assert.equal(key.inputs[0].file, derivedRel);
+    assert.equal(key.stage, 'sample');
+
+    const trusted = { kind: 'vision', status: 'trusted', by_route: { 'video-qc': { status: 'trusted', model_readback: 'claude-opus-5-5' }, 'video-qc-b': { status: 'trusted', model_readback: 'gemini-4-neon' } } };
+    writeFileSync(join(e.libDir, 'data', 'trust.json'), JSON.stringify({ schema: 1, suites: { hands: trusted, 'likeness-synth-series': trusted, motion: { kind: 'program', status: 'trusted' } } }));
+    for (const [model, route] of [['claude-opus-5-5', 'video-qc'], ['gemini-4-neon', 'video-qc-b']]) {
+      const p = join(e.root, `v-${route}.json`);
+      writeFileSync(p, JSON.stringify(perfectVision(key)));
+      const r = runVs(['qc', 'record', '--film', e.filmDir, '--shot', 'S06', '--attempt', '2', '--vision', p, '--verifier-model', model, '--route', route, '--json'], e.env);
+      assert.equal(r.status, 0, r.stdout || r.stderr);
+    }
+    const report = readJson(join(e.filmDir, 'qc', 'S06', 'v2', 'report.json'));
+    assert.deepEqual(report.inputs[0].lineage, ['gen', 'video', 'trim']);
+    assert.equal(report.stage, 'sample');
+
+    const status = runVs(['gate', 'status', '--film', e.filmDir, '--gate', 'g2', '--json'], e.env);
+    const s06 = JSON.parse(status.stdout).request.samples.find((s) => s.shot === 'S06');
+    assert.equal(s06.attempt, 2);
+    assert.equal(s06.report, 'qc/S06/v2/report.json');
+    assert.equal(s06.qc, report.result);
+    assert.equal(s06.evidence_missing, 0);
+  } finally {
+    e.cleanup();
+  }
+});
