@@ -79,3 +79,33 @@ test('边界：SKILL.md 例外与 publish/ 例外、测试目录排除、路径�
   assert.deepEqual(multi.classes, ['安全与权限', '数据迁移', '发布与合并流程'])
   assert.deepEqual(multi.files, ['.gitleaks.toml', 'db/migrations/001.sql', 'sync/sync-fleet.mjs'])
 })
+
+test('#314 复审 P2：高风险目录段（含 deploy-live/SKILL.md）与 .key/.pem/id_rsa 密钥文件均命中深审', () => {
+  const cases = [
+    ['skills/deploy-live/SKILL.md', '发布与合并流程'],
+    ['deploy/run.sh', '发布与合并流程'],
+    ['scripts/deploy/push.mjs', '发布与合并流程'],
+    ['release/build.mjs', '发布与合并流程'],
+    ['secrets/db-password.txt', '安全与权限'],
+    ['vault/prod-notes.txt', '安全与权限'],
+    ['keychain/get.mjs', '安全与权限'],
+    ['tokens/refresh.mjs', '安全与权限'],
+    ['credentials/load.mjs', '安全与权限'],
+    ['permissions/check.mjs', '安全与权限'],
+    ['config/server.key', '安全与权限'],
+    ['certs/ca.pem', '安全与权限'],
+    ['deploy/id_rsa', '安全与权限'],
+    ['deploy/id_ed25519', '安全与权限'],
+    ['schema/v2.json', '数据迁移'],
+    ['migration/001.sql', '数据迁移'],
+  ]
+  for (const [file, expectedClass] of cases) {
+    const out = classifyReviewRisk([file])
+    assert.equal(out.route, DEEP_REVIEW_ROUTE, `${file} 应判为深审`)
+    assert.ok(out.classes.includes(expectedClass), `${file} 应命中「${expectedClass}」，实际：${JSON.stringify(out.classes)}`)
+    assert.deepEqual(out.files, [file])
+  }
+
+  // 普通 .md 即使在高风险目录（非 SKILL.md、非 publish/）仍排除
+  assert.equal(classifyReviewRisk(['docs/deploy-guide.md', 'secrets/README.md', 'deploy/notes.md']).route, DEFAULT_REVIEW_ROUTE)
+})

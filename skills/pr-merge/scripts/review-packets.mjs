@@ -75,7 +75,7 @@ export function createGhRunner({ exec = execFileSync, env = process.env, getToke
         childEnv = envCache.get(key)
       }
     }
-    return exec('gh', args, { encoding: 'utf8', env: childEnv })
+    return exec('gh', args, { encoding: 'utf8', env: childEnv, maxBuffer: 64 * 1024 * 1024 })
   }
 }
 
