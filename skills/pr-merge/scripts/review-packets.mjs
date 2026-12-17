@@ -2,12 +2,13 @@
 // 生成合并前单审和 e2e 两份 Orca 派工包正文（pr-merge 第 4 步）。只读 GitHub（本机 gh），不写任何东西。
 // 用法：node review-packets.mjs --repo <owner/repo> --pr <号> [--issue <owner/repo#号>] [--prev-head <上轮 sha>]
 //        [--prev-findings <文件>] [--settled <文件>] [--repo-dir <目标仓绝对路径>] [--known-env <文件>]
-// 输出 { head, issue, review, e2e }。head 现取自 GitHub，不接受手填。
+// 输出 { head, issue, review, e2e, review_route, review_risk }。head 现取自 GitHub，不接受手填。
 import { execFileSync } from 'node:child_process'
 import { readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { getInstallationToken, INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs'
-import { ghEnvFor, personalGhEnv } from '../../approve-exec/scripts/lib/github.mjs'
+import { ghEnvFor, personalGhEnv, readPrFileEntries } from '../../approve-exec/scripts/lib/github.mjs'
+import { classifyReviewRisk } from './review-risk.mjs'
 
 export const GH_APP = 'Praise Merge'
 const CALLER_IDENTITY_FIELD_RE = /\b(?:mergeStateStatus|mergeable|viewer[A-Za-z0-9_]*)\b/i
@@ -74,7 +75,7 @@ export function createGhRunner({ exec = execFileSync, env = process.env, getToke
         childEnv = envCache.get(key)
       }
     }
-    return exec('gh', args, { encoding: 'utf8', env: childEnv })
+    return exec('gh', args, { encoding: 'utf8', env: childEnv, maxBuffer: 64 * 1024 * 1024 })
   }
 }
 
@@ -111,10 +112,15 @@ export function readPr({ repo, pr }, { gh = runGh } = {}) {
   return { head, base: raw?.base?.ref ?? 'main', title: raw.title ?? '', body: raw.body ?? '', issue, url: raw.html_url }
 }
 
+export function readPrFiles({ repo, pr }, { gh = runGh } = {}) {
+  const entries = readPrFileEntries((args) => JSON.parse(gh(args)), repo, pr)
+  return [...new Set(entries.flatMap((e) => (e?.previous_filename ? [e.filename, e.previous_filename] : [e?.filename])).filter(Boolean))]
+}
+
 const section = (title, text) => (text && text.trim() ? `\n${title}：\n${text.trim()}\n` : '')
 
 export function buildPackets(opts, pr) {
-  const { repo, number, issue, prevHead, prevFindings, settled, repoDir, knownEnv } = opts
+  const { repo, number, issue, prevHead, prevFindings, settled, repoDir, knownEnv, files = [] } = opts
   const id = `PR #${number}（${repo}）`
   const where = repoDir ? `当前工作目录就是 ${repo} 主检出（${repoDir}）。` : `当前工作目录就是 ${repo} 主检出。`
   const round = prevHead ? `复审：本轮取代你针对 ${prevHead.slice(0, 8)} 的结论，${prevHead.slice(0, 8)}..${pr.head.slice(0, 8)} 之间的改动是本轮重点。` : '首轮：完整审查 origin/' + pr.base + '...<head>。'
@@ -148,7 +154,8 @@ export function buildPackets(opts, pr) {
         `\nTask：git fetch origin pull/${number}/head；${where}在 .worktrees/test/e2e-${number}（PR head）和 .worktrees/test/e2e-${number}-main（origin/${pr.base}）各建 detached 树，测完都移除。跑受影响的测试，并在真实入口上演示每条 SC 和上轮修复的场景。交付：每条 SC 的实测结论、演示结果、PR 独有失败清单、P0–P2。${RUN_RULE}日志放仓内 _tmp/e2e-${number}/。`,
         `\nBoundaries：${DONT_RULE}不跑会对外发消息或推送的入口。`,
       ].join('')
-  return { head: pr.head, issue, review, e2e }
+  const risk = classifyReviewRisk(files)
+  return { head: pr.head, issue, review, e2e, review_route: risk.route, review_risk: { classes: risk.classes, files: risk.files } }
 }
 
 function parseArgs(argv) {
@@ -165,8 +172,9 @@ export function main(argv = process.argv.slice(2), { gh = runGh, read = (f) => r
   if (!/^[\w.-]+\/[\w.-]+$/.test(a.repo ?? '') || !/^\d+$/.test(a.pr ?? '')) throw new Error('要 --repo <owner/repo> 和 --pr <号>')
   if (a['prev-head'] && !SHA.test(a['prev-head'])) throw new Error(`--prev-head 要 40 位 sha（实际：${a['prev-head']}）`)
   const pr = readPr({ repo: a.repo, pr: a.pr }, { gh })
+  const files = readPrFiles({ repo: a.repo, pr: a.pr }, { gh })
   const opt = (k) => (a[k] ? read(a[k]) : '')
-  return buildPackets({ repo: a.repo, number: Number(a.pr), issue: a.issue ?? pr.issue, prevHead: a['prev-head'], prevFindings: opt('prev-findings'), settled: opt('settled'), repoDir: a['repo-dir'], knownEnv: opt('known-env') }, pr)
+  return buildPackets({ repo: a.repo, number: Number(a.pr), issue: a.issue ?? pr.issue, prevHead: a['prev-head'], prevFindings: opt('prev-findings'), settled: opt('settled'), repoDir: a['repo-dir'], knownEnv: opt('known-env'), files }, pr)
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
