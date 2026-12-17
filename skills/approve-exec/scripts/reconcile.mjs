@@ -28,6 +28,8 @@ const ROUND_BUDGET_MS = 520_000;
 const REQUEST_TIMEOUT_MS = 12_000;
 const PRAISEWATCH_APP_ID = 5356740;
 const TIMELINE_PAGES = 10;
+const CLOSED_LOOKBACK_DAYS = 7;
+const CLOSED_LOOKBACK_MS = CLOSED_LOOKBACK_DAYS * 24 * 60 * 60 * 1000;
 
 const stripHtmlComments = (text) => String(text ?? '').replace(/<!--[\s\S]*?-->/g, '');
 const taskRefsInBody = (body) => stripHtmlComments(body).split(/\r?\n/)
@@ -168,7 +170,16 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
   const standalone = !data.root?.comments?.length
     && data.children?.length === 1
     && data.children[0].ref?.toLowerCase() === data.root?.ref?.toLowerCase();
-  const facts = toFacts(standalone ? { ...data, root: { ...data.root, comments: data.children[0].comments } } : data, now);
+  const facts = toFacts(standalone ? {
+    ...data,
+    root: {
+      ...data.root,
+      state: data.root.state ?? data.children[0].state,
+      state_reason: data.root.state_reason ?? data.children[0].state_reason,
+      closed_at: data.root.closed_at ?? data.children[0].closed_at,
+      comments: data.children[0].comments,
+    },
+  } : data, now);
   const dependencyCache = online?.dependencyCache ?? new Map();
   const timelineCache = online?.timelineCache ?? new Map();
   const depMergedAtCache = online?.depMergedAtCache ?? new Map();
@@ -293,22 +304,59 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
   return facts;
 }
 
-function searchRoots(gh, login, installationOwner) {
+export function searchRoots(gh, login, installationOwner, now = nowIso()) {
   const scope = installationOwner === 'xindong' ? ' org:xindong' : installationOwner ? ' user:PraiseZhu' : '';
+  const nowMs = Date.parse(now);
+  const closedSinceDate = new Date((Number.isFinite(nowMs) ? nowMs : Date.now()) - CLOSED_LOOKBACK_MS).toISOString().slice(0, 10);
   const queries = [
-    { q: `is:issue is:open author:${login} label:总issue${scope}`, fromCharterSearch: false },
-    { q: `is:issue is:open author:${login} -label:总issue "批准执行章程" in:comments${scope}`, fromCharterSearch: true },
+    { q: `is:issue is:open author:${login} label:总issue${scope}`, fromCharterSearch: false, fromClosedCharterSearch: false },
+    { q: `is:issue is:open author:${login} -label:总issue "批准执行章程" in:comments${scope}`, fromCharterSearch: true, fromClosedCharterSearch: false },
+    { q: `is:issue is:closed author:${login} "批准执行章程" in:comments closed:>=${closedSinceDate}${scope}`, fromCharterSearch: false, fromClosedCharterSearch: true },
   ];
   const byRef = new Map();
-  for (const { q, fromCharterSearch } of queries) {
+  for (const { q, fromCharterSearch, fromClosedCharterSearch } of queries) {
     const res = gh(['api', `search/issues?q=${encodeURIComponent(q)}&per_page=100`]);
     for (const issue of res?.items ?? []) {
+      if (fromClosedCharterSearch) {
+        const closedMs = Date.parse(issue.closed_at);
+        if (!Number.isFinite(closedMs)) continue;
+        if (Number.isFinite(nowMs) && nowMs - closedMs > CLOSED_LOOKBACK_MS) continue;
+      }
       const ref = `${String(issue.repository_url ?? '').split('/').slice(-2).join('/')}#${issue.number}`;
       const key = ref.toLowerCase();
-      if (!byRef.has(key)) byRef.set(key, { ref, issue, fromCharterSearch });
+      if (!byRef.has(key)) byRef.set(key, { ref, issue, fromCharterSearch, fromClosedCharterSearch });
     }
   }
   return [...byRef.values()].sort((left, right) => (left.ref < right.ref ? -1 : Number(left.ref > right.ref)));
+}
+
+function closedRootFacts({ ref, number, issue, comments, login, now, charter }) {
+  const closedIssue = {
+    ref,
+    number,
+    title: issue.title ?? '',
+    user: issue.user?.login ?? null,
+    state: issue.state ?? 'closed',
+    state_reason: issue.state_reason ?? null,
+    created_at: issue.created_at ?? null,
+    closed_at: issue.closed_at ?? null,
+    body: '',
+    truncated: false,
+    comments: (comments ?? []).map((c) => ({
+      id: c.id ?? null,
+      user: c.user?.login ?? null,
+      created_at: c.created_at ?? null,
+      body: String(c.body ?? ''),
+      truncated: false,
+    })),
+  };
+  return toFacts({
+    login,
+    captured_at: now,
+    root: closedIssue,
+    children: charter?.mode === 'direct' ? [closedIssue] : [],
+    prs: [],
+  }, now);
 }
 
 function installationBudget(counted, calls, deadline, coreRemaining) {
@@ -352,7 +400,7 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
   const dependencyCache = new Map();
   const timelineCache = new Map();
   const depMergedAtCache = new Map();
-  for (const { ref, issue, fromCharterSearch } of searchRoots(gh, login, installationOwner)) {
+  for (const { ref, issue, fromCharterSearch, fromClosedCharterSearch } of searchRoots(gh, login, installationOwner, now)) {
     if (isParked(issue.labels)) {
       parked += 1;
       continue;
@@ -370,10 +418,12 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
         continue;
       }
       const listedIssue = typeof issue.body === 'string' || issue.body === null ? issue : null;
-      const facts = readFacts({
-        gh, rootRef: ref, now,
-        online: { login, issue: listedIssue, comments, openPull, checkRuns, dependencyCache, timelineCache, depMergedAtCache },
-      });
+      const facts = fromClosedCharterSearch
+        ? closedRootFacts({ ref, number, issue, comments, login, now, charter })
+        : readFacts({
+          gh, rootRef: ref, now,
+          online: { login, issue: listedIssue, comments, openPull, checkRuns, dependencyCache, timelineCache, depMergedAtCache },
+        });
       if (facts.charter) {
         runs.push({
           ...reconcile(facts),

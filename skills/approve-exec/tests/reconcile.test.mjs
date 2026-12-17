@@ -7,10 +7,10 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ACTIONS, DEADLINES, ROOT_STAGES, STAGES, TERMINAL_STAGES, findUncoveredStages, hasValidMergeOrder, isMivoAutoQueued, reconcile, selectStage, toFacts, toReport } from '../scripts/lib/reconcile-rules.mjs';
+import { ACTIONS, DEADLINES, ROOT_STAGES, STAGES, TERMINAL_STAGES, findUncoveredStages, hasValidMergeOrder, isMivoAutoQueued, reconcile, selectBuildAcceptAt, selectStage, toFacts, toReport } from '../scripts/lib/reconcile-rules.mjs';
 import { toCharter } from '../scripts/charter.mjs';
 import { capture } from '../scripts/replay-capture.mjs';
-import { parseReconcileDevices, readFacts, reconcileSearch, shouldReadRootOnThisDevice } from '../scripts/reconcile.mjs';
+import { parseReconcileDevices, readFacts, reconcileSearch, searchRoots, shouldReadRootOnThisDevice } from '../scripts/reconcile.mjs';
 import { DEFAULT_PERMISSIONS } from '../scripts/lib/app-token.mjs';
 
 const CLI = fileURLToPath(new URL('../scripts/reconcile.mjs', import.meta.url));
@@ -294,6 +294,7 @@ const listedIssue = (repo, number, extra = {}) => ({
 const charterComment = { id: 1, user: { login: 'lead-account' }, created_at: T('00:01'), body: `<!-- approve-exec:charter v1 ${JSON.stringify(CHARTER)} -->` };
 const searchKey = `api search/issues?q=${encodeURIComponent('is:issue is:open author:lead-account label:总issue')}&per_page=100`;
 const standaloneSearchKey = `api search/issues?q=${encodeURIComponent('is:issue is:open author:lead-account -label:总issue "批准执行章程" in:comments')}&per_page=100`;
+const closedSearchKey = `api search/issues?q=${encodeURIComponent('is:issue is:closed author:lead-account "批准执行章程" in:comments closed:>=2026-11-07')}&per_page=100`;
 
 function searchFixture() {
   return {
@@ -301,6 +302,7 @@ function searchFixture() {
     'api rate_limit': { resources: { core: { remaining: 500, reset: Date.parse(T('04:00')) / 1000 }, graphql: { remaining: 0 } } },
     [searchKey]: { items: [listedIssue(R, 10)] },
     [standaloneSearchKey]: { items: [] },
+    [closedSearchKey]: { items: [] },
     [commentsKey(R, 10)]: [charterComment],
   };
 }
@@ -391,7 +393,7 @@ printf 'HTTP/2.0 200 OK\\r\\nx-ratelimit-resource: %s\\r\\nX-Ratelimit-Remaining
   assert.equal(run.status, 0, run.stderr);
   const out = JSON.parse(run.stdout);
   assert.deepEqual(out.runs, []);
-  assert.deepEqual(out.calls, { total: 7, by_repo: { 'PraiseZhu/app': 1 }, other: 6 });
+  assert.deepEqual(out.calls, { total: 9, by_repo: { 'PraiseZhu/app': 1 }, other: 8 });
   assert.deepEqual(out.skipped.map((item) => item.root), ['PraiseZhu/app#10']);
   assert.match(out.skipped[0].reason, /200 次/);
 });
@@ -408,9 +410,11 @@ test('#84 SC4：两个安装分别搜索，额度不足只跳过该安装', { sk
     writeFileSync(join(temp, cache), JSON.stringify({ owner, permissionsKey, token: owner, expiresAt: Date.now() + 3_600_000 }), { mode: 0o600 });
     const query = encodeURIComponent(`is:issue is:open author:lead-account label:总issue ${scopes[index]}`);
     const standaloneQuery = encodeURIComponent(`is:issue is:open author:lead-account -label:总issue "批准执行章程" in:comments ${scopes[index]}`);
+    const closedQuery = encodeURIComponent(`is:issue is:closed author:lead-account "批准执行章程" in:comments closed:>=2026-11-07 ${scopes[index]}`);
     return [owner, {
       [`search/issues?q=${query}&per_page=100`]: { items: [listedIssue(repo, 10)] },
       [`search/issues?q=${standaloneQuery}&per_page=100`]: { items: [] },
+      [`search/issues?q=${closedQuery}&per_page=100`]: { items: [] },
       [commentsKey(repo, 10).slice(4)]: [charterComment],
       [`repos/${repo}/issues/10/sub_issues?per_page=100`]: [listedIssue(repo, 11)],
       [commentsKey(repo, 11).slice(4)]: [],
@@ -441,7 +445,7 @@ test('#84 SC4：两个安装分别搜索，额度不足只跳过该安装', { sk
     const result = JSON.parse(run.stdout);
     assert.deepEqual(result.runs.map((item) => item.root), repos.filter((_, index) => owners[index] !== lowOwner).map((repo) => `${repo}#10`));
     assert.deepEqual(result.skipped.map((item) => item.owner), lowOwner ? [lowOwner] : []);
-    assert.equal(result.calls.other, lowOwner ? 4 : 6);
+    assert.equal(result.calls.other, lowOwner ? 5 : 8);
   }
   for (const endpoint of ['rate_limit', 'search/issues']) {
     for (const failedOwner of [...owners, 'both']) {
@@ -515,7 +519,7 @@ test('SC4：同一仓的开放 PR 共用列表，已关闭 PR 不补历史，结
   const out = JSON.parse(run.stdout);
   assert.deepEqual(out.skipped, []);
   assert.deepEqual(out.runs, baseline);
-  assert.deepEqual([baselineCalls, out.calls.total], [31, 22]);
+  assert.deepEqual([baselineCalls, out.calls.total], [31, 23]);
 });
 
 test('发过「卡住」之后又有新提交、再停滞：照常探活（单审 P2）', () => {
@@ -1649,6 +1653,7 @@ test('#188 回归3：新 Mivo 仓 readNewMivoMergeReady 内部 gh 读错或额�
       items: [listedIssue(newRepo, 10, { labels: [{ name: '总issue' }] })],
     },
     [`api search/issues?q=${encodeURIComponent('is:issue is:open author:PraiseZhu -label:总issue "批准执行章程" in:comments')}&per_page=100`]: { items: [] },
+    [`api search/issues?q=${encodeURIComponent('is:issue is:closed author:PraiseZhu "批准执行章程" in:comments closed:>=2026-11-07')}&per_page=100`]: { items: [] },
     [`api repos/${newRepo}/issues/10`]: listedIssue(newRepo, 10, { labels: [{ name: '总issue' }] }),
     [`api repos/${newRepo}/issues/10/sub_issues?per_page=100`]: [listedIssue(newRepo, 11, { body: '## 依赖\n\n无\n' })],
     [`api repos/${newRepo}/issues/11`]: listedIssue(newRepo, 11, { body: '## 依赖\n\n无\n' }),
@@ -1770,6 +1775,7 @@ test('#188 回归5：设了 APPROVE_EXEC_SELF_DEVICE 但 APPROVE_EXEC_RECONCILE_
     'api rate_limit': { resources: { core: { remaining: 4000, reset: 1893456000 } } },
     [searchKey]: { items: [listedIssue(R, 10), listedIssue(R, 20), listedIssue(R, 30)] },
     [standaloneSearchKey]: { items: [] },
+    [closedSearchKey]: { items: [] },
     [commentsKey(R, 10)]: makeComment(devM3),
     [commentsKey(R, 20)]: makeComment(devM4),
     [commentsKey(R, 30)]: makeComment(dev3),
@@ -2297,5 +2303,239 @@ test('#295 SC1/SC2：公开仓运行报告不含编号，对账解析同时兼�
     if (prevSsh === undefined) delete process.env.APPROVE_EXEC_DISABLE_REMOTE_SSH;
     else process.env.APPROVE_EXEC_DISABLE_REMOTE_SSH = prevSsh;
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#315 SC1/SC2：direct 独立 issue 关闭（或 PR 合并）满 30 分钟未交接时产出 wake_owner，有交接或 BUILD 验收评论后不再产出，同一次关闭 key 相同', () => {
+  const evMark = (e) => `<!-- approve-exec:event v1 ${JSON.stringify(e)} -->`;
+  const directCharter = toCharter({ ...CHARTER, mode: 'direct' });
+  const closedAt = T('03:00');
+  const mergedPr = pr({ number: 299, draft: false, merged: true, merged_at: closedAt });
+  const directChild = child({
+    ref: ref(10),
+    closed: true,
+    closed_at: closedAt,
+    events: [ev('dispatch', T('00:00'), { ref: ref(10), session: 's10' })],
+    pr: mergedPr,
+  });
+
+  // SC1: T + 29 分钟 due 为空
+  assert.deepEqual(
+    reconcile(facts([directChild], {
+      at: T('03:29'),
+      charter: directCharter,
+      root_closed: true,
+      root_closed_at: closedAt,
+    })).due,
+    [],
+  );
+
+  // SC1: T + 31 分钟 due 恰好 1 条：wake_owner / owner / reason 含「交接验收」
+  const due31 = reconcile(facts([directChild], {
+    at: T('03:31'),
+    charter: directCharter,
+    root_closed: true,
+    root_closed_at: closedAt,
+  })).due;
+  assert.equal(due31.length, 1);
+  assert.equal(due31[0].ref, ref(10));
+  assert.equal(due31[0].action, 'wake_owner');
+  assert.equal(due31[0].target, 'owner');
+  assert.match(due31[0].reason, /交接验收/);
+  assert.ok(due31[0].key.includes(closedAt), `key 应含关闭时间：${due31[0].key}`);
+
+  // SC2: 连续两轮都满足 SC1 条件时，两轮的 key 相同（同一次关闭只叫一次）
+  const due45 = reconcile(facts([directChild], {
+    at: T('03:45'),
+    charter: directCharter,
+    root_closed: true,
+    root_closed_at: closedAt,
+  })).due;
+  assert.equal(due45.length, 1);
+  assert.equal(due45[0].key, due31[0].key);
+
+  // SC2: T + 10 分钟有「[批准执行] 交接验收」评论，T + 60 分钟 due 为空
+  const replayBase = (extraComments = []) => ({
+    login: 'lead-account',
+    root: {
+      ref: ref(10),
+      state: 'closed',
+      state_reason: 'completed',
+      closed_at: closedAt,
+      comments: [
+        { id: 1, user: 'praisebuild[bot]', created_at: T('00:00'), body: `批准执行章程：2026-11-14\n\n<!-- approve-exec:charter v1 ${JSON.stringify(directCharter)} -->` },
+        ...extraComments,
+      ],
+    },
+    children: [{
+      ref: ref(10),
+      state: 'closed',
+      state_reason: 'completed',
+      closed_at: closedAt,
+      comments: [
+        { id: 2, user: 'praisebuild[bot]', created_at: T('00:01'), body: evMark({ type: 'dispatch', ref: ref(10), session: 's10', at: T('00:01'), id: 'd10' }) },
+      ],
+    }],
+    prs: [{
+      repo: R,
+      number: 299,
+      task_ref: ref(10),
+      state: 'closed',
+      draft: false,
+      base: 'main',
+      head_sha: H1,
+      created_at: T('00:20'),
+      closed_at: closedAt,
+      merged_at: closedAt,
+      events: [{ event: 'merged', at: closedAt }],
+      commits: [{ sha: H1, at: T('00:30') }],
+      reviews: [],
+    }],
+  });
+
+  const withHandoff = toFacts(replayBase([
+    { id: 3, user: 'lead-account', created_at: T('03:10'), body: '[批准执行] 交接验收 · 第 1 次\n\n完成收尾' },
+  ]), T('04:00'));
+  assert.equal(withHandoff.handoff_at, T('03:10'));
+  assert.deepEqual(reconcile(withHandoff).due, []);
+
+  // SC2: T + 10 分钟有「[BUILD] 总 issue 验收」评论，T + 60 分钟 due 为空
+  const withBuildAccept = toFacts(replayBase([
+    { id: 4, user: 'praisebuild[bot]', created_at: T('03:10'), body: '[BUILD] 总 issue 验收 · 第 1 次：通过\n- SC1 通过：ok' },
+  ]), T('04:00'));
+  assert.equal(withBuildAccept.build_accept_at, T('03:10'));
+  assert.deepEqual(reconcile(withBuildAccept).due, []);
+  assert.equal(selectBuildAcceptAt([{ id: 4, user: { login: 'outsider' }, created_at: T('03:10'), body: '[BUILD] 总 issue 验收 · 第 1 次：通过' }], 'lead-account'), null);
+
+  // 边界1：PR 已合并但 issue 未关闭，满 30 分钟照常叫醒执行会话
+  const openMergedChild = child({
+    ref: ref(10),
+    closed: false,
+    closed_at: null,
+    events: [ev('dispatch', T('00:00'), { ref: ref(10), session: 's10' })],
+    pr: mergedPr,
+  });
+  const dueOpenMerged = reconcile(facts([openMergedChild], {
+    at: T('03:31'),
+    charter: directCharter,
+    root_closed: false,
+  })).due;
+  assert.equal(dueOpenMerged.length, 1);
+  assert.equal(dueOpenMerged[0].action, 'wake_owner');
+  assert.equal(dueOpenMerged[0].target, 'owner');
+  assert.match(dueOpenMerged[0].reason, /交接验收/);
+
+  // 边界2：issue 关成 not_planned 且无已合并 PR，不误叫醒
+  const cancelledFacts = toFacts({
+    ...replayBase(),
+    root: { ...replayBase().root, state_reason: 'not_planned' },
+    children: [{ ...replayBase().children[0], state_reason: 'not_planned' }],
+    prs: [],
+  }, T('04:00'));
+  assert.deepEqual(reconcile(cancelledFacts).due, []);
+
+  // 边界3：BUILD 先发「通过」或「待人工手测」验收评论、随后关闭 issue（accept.mjs 顺序）不误叫醒；
+  // 但之前「不通过」退回后重新合入关闭、未再交接仍会叫醒
+  const acceptThenClose = toFacts({
+    ...replayBase([
+      { id: 5, user: 'praisebuild[bot]', created_at: '2026-11-14T02:59:58Z', body: '[BUILD] 总 issue 验收 · 第 1 次：通过\n- SC1 通过：ok' },
+    ]),
+    prs: [],
+  }, T('04:00'));
+  assert.deepEqual(reconcile(acceptThenClose).due, []);
+
+  const rejectedThenClosed = toFacts(replayBase([
+    { id: 6, user: 'praisebuild[bot]', created_at: T('01:00'), body: '[BUILD] 总 issue 验收 · 第 1 次：不通过\n- SC1 不通过：补测' },
+  ]), T('03:31'));
+  assert.equal(reconcile(rejectedThenClosed).due.length, 1);
+  assert.equal(reconcile(rejectedThenClosed).due[0].action, 'wake_owner');
+});
+
+test('#315 SC3：searchRoots 只带回 7 天内关闭的带章程 issue，排除 8 天前关闭；已关闭总 issue 不触发开发规则', () => {
+  const evMark = (e) => `<!-- approve-exec:event v1 ${JSON.stringify(e)} -->`;
+  const now = '2026-11-14T12:00:00Z';
+  const directCharter = toCharter({ ...CHARTER, mode: 'direct' });
+  const leadCharter = toCharter({ ...CHARTER, mode: 'lead' });
+  const closedWithin7d = '2026-11-14T11:00:00Z'; // 1 小时前关闭
+  const closed8dAgo = '2026-11-06T11:59:00Z'; // 超过 7 天前关闭
+
+  const openRootQ = `api search/issues?q=${encodeURIComponent('is:issue is:open author:lead-account label:总issue')}&per_page=100`;
+  const openStandaloneQ = `api search/issues?q=${encodeURIComponent('is:issue is:open author:lead-account -label:总issue "批准执行章程" in:comments')}&per_page=100`;
+  const closed7dQ = `api search/issues?q=${encodeURIComponent('is:issue is:closed author:lead-account "批准执行章程" in:comments closed:>=2026-11-07')}&per_page=100`;
+
+  const calls = [];
+  const fixture = {
+    [openRootQ]: { items: [] },
+    [openStandaloneQ]: { items: [] },
+    [closed7dQ]: {
+      items: [
+        listedIssue(R, 301, { state: 'closed', state_reason: 'completed', closed_at: closedWithin7d, labels: [] }),
+        listedIssue(R, 302, { state: 'closed', state_reason: 'completed', closed_at: closed8dAgo, labels: [] }),
+        listedIssue(R, 303, { state: 'closed', state_reason: 'completed', closed_at: closedWithin7d, labels: [{ name: '总issue' }] }),
+      ],
+    },
+    [commentsKey(R, 301)]: [
+      { id: 1, user: { login: 'praisebuild[bot]' }, created_at: '2026-11-14T08:00:00Z', body: `批准执行章程：2026-11-14\n\n<!-- approve-exec:charter v1 ${JSON.stringify(directCharter)} -->` },
+      { id: 2, user: { login: 'praisebuild[bot]' }, created_at: '2026-11-14T08:01:00Z', body: evMark({ type: 'dispatch', ref: ref(301), session: 's301', at: '2026-11-14T08:01:00Z', id: 'd301' }) },
+    ],
+    [commentsKey(R, 303)]: [
+      { id: 3, user: { login: 'praisebuild[bot]' }, created_at: '2026-11-14T08:00:00Z', body: `批准执行章程：2026-11-14\n\n<!-- approve-exec:charter v1 ${JSON.stringify(leadCharter)} -->` },
+    ],
+  };
+  const gh = Object.assign((args) => {
+    const key = args.join(' ');
+    calls.push(key);
+    assert.ok(Object.hasOwn(fixture, key), `缺少夹具：${key}`);
+    return fixture[key];
+  }, { __login: 'lead-account', owner: 'lead-account' });
+
+  // 1) searchRoots 发出含 closed:>=YYYY-MM-DD（7 天前）的搜索，并过滤掉关闭超过 7 天的 #302
+  const candidates = searchRoots(gh, 'lead-account', null, now);
+  assert.ok(calls.includes(closed7dQ), '应发出 7 天内关闭 issue 的搜索请求');
+  assert.deepEqual(candidates.map((c) => c.ref), [ref(301), ref(303)]);
+  assert.equal(candidates.some((c) => c.ref === ref(302)), false, '关闭 8 天的 issue 不应进候选');
+
+  // 2) reconcileSearch：#301（closed direct）产出 wake_owner；#302 不进候选也不读评论；
+  //    #303（已关闭总 issue）不读 sub_issues、也不产出 wake_lead / recheck / request_merge
+  calls.length = 0;
+  const out = reconcileSearch({ gh, login: 'lead-account', installationOwner: null, now });
+  assert.deepEqual(out.skipped, []);
+  assert.equal(calls.some((c) => c.includes('/issues/302/')), false, '关闭 8 天的 issue 不应读评论');
+  assert.equal(calls.some((c) => c.includes('/sub_issues')), false, '已关闭候选不应走开发中 sub_issues 读取');
+
+  const directRun = out.runs.find((r) => r.root === ref(301));
+  assert.ok(directRun, '7 天内关闭的 direct issue 应进入 runs');
+  assert.equal(directRun.due.length, 1);
+  assert.equal(directRun.due[0].action, 'wake_owner');
+  assert.equal(directRun.due[0].target, 'owner');
+  assert.equal(directRun.children[0].session, 's301');
+  assert.match(directRun.due[0].reason, /交接验收/);
+
+  const closedRootRun = out.runs.find((r) => r.root === ref(303));
+  assert.deepEqual(closedRootRun?.due ?? [], []);
+
+  // 3) 防御校验：即便直接对已关闭总 issue 传入带未关子项的 facts，也不触发 wake_lead / recheck / request_merge
+  const closedRootWithActiveChildren = facts([
+    child({ ref: ref(11), closed: false, deps: { ready: true, last_merged_at: T('00:00') } }),
+    child({
+      ref: ref(12),
+      closed: false,
+      events: [
+        ev('dispatch', T('00:00'), { ref: ref(12), session: 's12' }),
+        ev('verdict_pass', T('01:00'), { ref: ref(12), pr: 12, head: H1 }),
+      ],
+      pr: pr({ number: 12, draft: false, head: H2, ready_at: T('01:05'), label_at: T('01:10'), checks_green: true }),
+    }),
+  ], {
+    at: T('12:00'),
+    charter: leadCharter,
+    charter_at: T('00:00'),
+    root_closed: true,
+    root_closed_at: T('02:00'),
+  });
+  const closedRootDue = reconcile(closedRootWithActiveChildren).due;
+  assert.deepEqual(closedRootDue, []);
+  for (const forbidden of ['wake_lead', 'recheck', 'request_merge']) {
+    assert.equal(closedRootDue.some((d) => d.action === forbidden), false);
   }
 });
