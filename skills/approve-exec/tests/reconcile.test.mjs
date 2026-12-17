@@ -2472,6 +2472,8 @@ test('#315 SC3：searchRoots 只带回 7 天内关闭的带章程 issue，排除
         listedIssue(R, 301, { state: 'closed', state_reason: 'completed', closed_at: closedWithin7d, labels: [] }),
         listedIssue(R, 302, { state: 'closed', state_reason: 'completed', closed_at: closed8dAgo, labels: [] }),
         listedIssue(R, 303, { state: 'closed', state_reason: 'completed', closed_at: closedWithin7d, labels: [{ name: '总issue' }] }),
+        listedIssue(R, 304, { state: 'closed', state_reason: 'completed', closed_at: closedWithin7d, labels: [] }),
+        listedIssue(R, 305, { state: 'closed', state_reason: 'completed', closed_at: closedWithin7d, labels: [] }),
       ],
     },
     [commentsKey(R, 301)]: [
@@ -2480,6 +2482,19 @@ test('#315 SC3：searchRoots 只带回 7 天内关闭的带章程 issue，排除
     ],
     [commentsKey(R, 303)]: [
       { id: 3, user: { login: 'praisebuild[bot]' }, created_at: '2026-11-14T08:00:00Z', body: `批准执行章程：2026-11-14\n\n<!-- approve-exec:charter v1 ${JSON.stringify(leadCharter)} -->` },
+    ],
+    // P2-1 回归：已交接/结单的 7 天内关闭 direct 单（due 为空）不得进入 runs 污染 watch-list
+    [commentsKey(R, 304)]: [
+      { id: 4, user: { login: 'praisebuild[bot]' }, created_at: '2026-11-14T08:00:00Z', body: `批准执行章程：2026-11-14\n\n<!-- approve-exec:charter v1 ${JSON.stringify(directCharter)} -->` },
+      { id: 5, user: { login: 'praisebuild[bot]' }, created_at: '2026-11-14T08:01:00Z', body: evMark({ type: 'dispatch', ref: ref(304), session: 's304', at: '2026-11-14T08:01:00Z', id: 'd304' }) },
+      { id: 6, user: { login: 'lead-account' }, created_at: '2026-11-14T11:10:00Z', body: '[批准执行] 交接验收 · 第 1 次\n\n已完成' },
+    ],
+    // P2-2 回归：此前「待人工手测」后同一会话补提 prereview 并合入自动关单（无新章程/dispatch/不通过），线上闭单路径仍须叫醒
+    [commentsKey(R, 305)]: [
+      { id: 7, user: { login: 'praisebuild[bot]' }, created_at: '2026-11-14T08:00:00Z', body: `批准执行章程：2026-11-14\n\n<!-- approve-exec:charter v1 ${JSON.stringify(directCharter)} -->` },
+      { id: 8, user: { login: 'praisebuild[bot]' }, created_at: '2026-11-14T08:01:00Z', body: evMark({ type: 'dispatch', ref: ref(305), session: 's305', at: '2026-11-14T08:01:00Z', id: 'd305' }) },
+      { id: 9, user: { login: 'praisebuild[bot]' }, created_at: '2026-11-14T09:00:00Z', body: '[BUILD] 总 issue 验收 · 第 1 次：待人工手测\n- SC1 人工手测：待测' },
+      { id: 10, user: { login: 'praisebuild[bot]' }, created_at: '2026-11-14T10:50:00Z', body: evMark({ type: 'prereview', ref: ref(305), pr: 305, head: H2, at: '2026-11-14T10:50:00Z', id: 'p305', note: '审查：通过；e2e：通过' }) },
     ],
   };
   const gh = Object.assign((args) => {
@@ -2492,11 +2507,11 @@ test('#315 SC3：searchRoots 只带回 7 天内关闭的带章程 issue，排除
   // 1) searchRoots 发出含 closed:>=YYYY-MM-DD（7 天前）的搜索，并过滤掉关闭超过 7 天的 #302
   const candidates = searchRoots(gh, 'lead-account', null, now);
   assert.ok(calls.includes(closed7dQ), '应发出 7 天内关闭 issue 的搜索请求');
-  assert.deepEqual(candidates.map((c) => c.ref), [ref(301), ref(303)]);
+  assert.deepEqual(candidates.map((c) => c.ref), [ref(301), ref(303), ref(304), ref(305)]);
   assert.equal(candidates.some((c) => c.ref === ref(302)), false, '关闭 8 天的 issue 不应进候选');
 
-  // 2) reconcileSearch：#301（closed direct）产出 wake_owner；#302 不进候选也不读评论；
-  //    #303（已关闭总 issue）不读 sub_issues、也不产出 wake_lead / recheck / request_merge
+  // 2) reconcileSearch：#301（closed direct）与 #305（待手测后同会话新 prereview 关单）产出 wake_owner；
+  //    #302 不进候选也不读评论；#303（已关闭总 issue）与 #304（已交接结单 direct）不进 runs、不触发开发规则
   calls.length = 0;
   const out = reconcileSearch({ gh, login: 'lead-account', installationOwner: null, now });
   assert.deepEqual(out.skipped, []);
@@ -2504,12 +2519,19 @@ test('#315 SC3：searchRoots 只带回 7 天内关闭的带章程 issue，排除
   assert.equal(calls.some((c) => c.includes('/sub_issues')), false, '已关闭候选不应走开发中 sub_issues 读取');
 
   const directRun = out.runs.find((r) => r.root === ref(301));
-  assert.ok(directRun, '7 天内关闭的 direct issue 应进入 runs');
+  assert.ok(directRun, '7 天内关闭未交接的 direct issue 应进入 runs');
   assert.equal(directRun.due.length, 1);
   assert.equal(directRun.due[0].action, 'wake_owner');
   assert.equal(directRun.due[0].target, 'owner');
   assert.equal(directRun.children[0].session, 's301');
   assert.match(directRun.due[0].reason, /交接验收/);
+
+  assert.equal(out.runs.find((r) => r.root === ref(304)), undefined, '已交接结单（due 为空）的闭单 direct 不应进入 runs');
+  const reworkRun = out.runs.find((r) => r.root === ref(305));
+  assert.ok(reworkRun, '待手测后同会话发新 prereview 再关单且未交接应叫醒');
+  assert.equal(reworkRun.due.length, 1);
+  assert.equal(reworkRun.due[0].action, 'wake_owner');
+  assert.equal(reworkRun.due[0].target, 'owner');
 
   const closedRootRun = out.runs.find((r) => r.root === ref(303));
   assert.equal(closedRootRun, undefined, '已关闭总 issue 不应进入 runs 干扰 watch-list 或触发开发规则');

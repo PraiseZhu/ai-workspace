@@ -334,11 +334,15 @@ export function toFacts(data, at, { charter } = {}) {
   const rootStateReason = data.root?.state_reason ?? selfChild?.state_reason ?? null;
   const charterAt = selectCharterAt(rootComments, login);
   const buildAccept = selectLatestBuildAccept(rootComments, login);
-  const latestDispatchAt = selfChild
-    ? latest(...(selfChild.events ?? []).filter((e) => e.type === 'dispatch').map((e) => e.at))
+  const latestWorkEventAt = selfChild
+    ? latest(
+      ...(selfChild.events ?? [])
+        .filter((e) => ['dispatch', 'prereview', 'ready', 'ready_for_verdict'].includes(e.type))
+        .map((e) => e.at),
+    )
     : null;
   const selfMergedAt = selfChild?.pr?.merged ? selfChild.pr.merged_at : null;
-  const workStartAt = latest(charterAt, latestDispatchAt, selfMergedAt);
+  const workStartAt = latest(charterAt, latestWorkEventAt, selfMergedAt);
   const buildAcceptSettled = Boolean(
     buildAccept?.settled && (!workStartAt || ms(buildAccept.at) >= ms(workStartAt)),
   );

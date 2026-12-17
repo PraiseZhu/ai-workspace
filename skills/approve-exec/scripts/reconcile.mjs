@@ -330,6 +330,7 @@ export function searchRoots(gh, login, installationOwner, now = nowIso()) {
   return [...byRef.values()].sort((left, right) => (left.ref < right.ref ? -1 : Number(left.ref > right.ref)));
 }
 
+// 轻量闭单事实：只基于 issue 与评论算 direct 收尾交接（不查 sub_issues/timeline/PR，state_reason 为 not_planned/duplicate 时直接排除）。
 function closedRootFacts({ ref, number, issue, comments, login, now, charter }) {
   const closedIssue = {
     ref,
@@ -428,8 +429,10 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
           online: { login, issue: listedIssue, comments, openPull, checkRuns, dependencyCache, timelineCache, depMergedAtCache },
         });
       if (facts.charter) {
+        const reconciled = reconcile(facts);
+        if (fromClosedCharterSearch && reconciled.due.length === 0) continue;
         runs.push({
-          ...reconcile(facts),
+          ...reconciled,
           mode: facts.charter.mode ?? 'lead',
           lead_session: facts.charter.lead_session,
           acceptor_session: facts.charter.acceptor_session ?? null,
