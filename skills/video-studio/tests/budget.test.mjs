@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { computeBudgetBalance } from '../scripts/lib/budget.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { appendOrderRecord } from '../scripts/lib/orders.mjs';
-import { FIXTURES_DIR, createTempEnv, writeSyntheticPng } from './fixtures/helpers.mjs';
+import { FIXTURES_DIR, createTempEnv, writeFixturePreview, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
 
 function setupVideoReadyFilm(root, signing, { approvedModel = 'seedance-2.5' } = {}) {
@@ -558,7 +558,7 @@ test('Finding 2 regression: full replica reconciliation blocks cross-gate & budg
 
       // Sign budget-v2 as decision: change
       const req2 = JSON.parse(
-        signB.runVs(['gate', 'request', '--film', fxB.filmDir, '--gate', 'budget', '--images', '10', '--json'], signB.envVerify).stdout,
+        signB.runVs(['gate', 'request', '--film', fxB.filmDir, '--gate', 'budget', '--file', writeFixturePreview(fxB.filmDir), '--images', '10', '--json'], signB.envVerify).stdout,
       );
       const sign2 = JSON.parse(
         signB.runVs(['gate', 'sign', '--request', req2.request_path, '--decision', 'change', '--words', '驳回 budget v2', '--json'], signB.envSign).stdout,

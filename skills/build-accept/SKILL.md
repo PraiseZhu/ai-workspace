@@ -159,34 +159,42 @@ M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`�
 
 ## 视频
 
-视频工坊（技能 `video-studio`）的入口、关卡拍板、签名和收片都在 BUILD；导演只能读批准，不能签。下文 `$VS` 指 M4 PRO 上工作台仓的 `skills/video-studio`，`$F` 指片子目录。命令都在 M4 PRO 跑（导演、片子目录、签名私钥都在这台，不跨机 scp）。视频会话和 Worker 只用 `video-*` 路由（`orca-model-routing.md` 第 4 条），不借 `praise-*`。消息格式：用户发 `视频开工 <代号>：<一句话需求>`；导演发 `[视频] 需要你确认 <代号> <关卡0|关卡1|关卡2|关卡3|加预算|外传|改范围|待你看>`、`[视频] 交片验收 <代号>`、`[视频] 事故或卡住 <代号>`；BUILD 回 `视频确认结果 <代号> <关卡>`、`视频验收不通过 <代号> 第 N 次`。
+视频工坊（技能 `video-studio`）的入口、关卡拍板、签名和收片都在 BUILD；导演只能读批准，不能签。下文 `$VS` 指 M4 PRO 上工作台仓的 `skills/video-studio`，`$F` 指片子目录。命令都在 M4 PRO 跑（导演、片子目录、签名私钥都在这台，不跨机 scp）。视频会话和 Worker 只用 `video-*` 路由（`orca-model-routing.md` 第 4 条），不借 `praise-*`；开导演会话和派 Worker 一律照 `node "$VS/scripts/vs.mjs" dispatch <角色> --film "$F"` 输出的模板传 `model_group`，不传 `model`、`agent`、模型所在电脑和 `effort`，派完用 `dispatch record` 登记（见 `$VS/README.md`「派工与关卡」）。用户只在看得到画面时拍板，一部片子最多 3 次（定画风、看样、交片），加预算是唯一的例外卡；发给用户的卡都带图片或视频。消息格式：用户发 `视频开工 <代号>：<一句话需求>`；导演发 `[视频] 需要你确认 <代号> <关卡0|关卡1|关卡2|关卡3|加预算|外传|改范围|待你看>`、`[视频] 交片验收 <代号>`、`[视频] 事故或卡住 <代号>`；BUILD 回 `视频确认结果 <代号> <关卡>`、`视频验收不通过 <代号> 第 N 次`。
 
 ### 开导演会话
 
 1. 缺代号时推荐一个（英文小写加连字符，如 `rainy-garden`），用按钮问用户；项目名用同一个词的 Title Case（如 `Rainy Garden`，1–2 个词、不带连字符，建项目脚本只收这种写法）。
 2. 在 M4 PRO 建片子项目：`~/.claude/scripts/new-project-init.sh --codename "<Title Case 项目名>" --tech generic --desc "<需求>"`，再 `node "$VS/scripts/vs.mjs" init --project <项目目录> --title <片名> --codename <代号>`（一定带 `--codename`，否则代号取目录名、多出 `project-` 前缀，和会话标题、批准副本目录、云端目录对不上）；用 `create_project` 登记（已有同名就复用）。
-3. `send_to_session` 开导演会话，参数固定：
-   - `device`：M4 PRO 的设备号（本机配置 `device_ids["m4-pro"]`，用 `list_machines` 核对）。它就是 BUILD 所在电脑（`isSelf: true`）时按「开 lead」的本机规则省略 `device`，在本机开。
-   - `model_group`：`video-director`
-   - `effort`：`persistent`
+3. `node "$VS/scripts/vs.mjs" dispatch director --film "$F"` 出导演模板，把输出里 `send_to_session` 的参数原样传给 `send_to_session` 开导演会话：
+   - `device`：M4 PRO 的设备号（模板取本机配置 `device_ids["m4-pro"]`，用 `list_machines` 核对）。它就是 BUILD 所在电脑（`isSelf: true`）时按「开 lead」的本机规则省略 `device`，在本机开。
+   - `model_group`：`video-director`；不传 `effort`，档位以路由为准（导演不另设持久档）。
    - `title`：`lead-<片子代号>丨<MMDD>`（日期按 Asia/Shanghai）
    - `project_path`：片子项目目录
-   - `message`：前三行 `视频开工：<片名>（<代号>）`、`设定：…`、`用户原话：…`；第 4 行写「先把你的会话地址写进 film.json 的 director_session，status 改 active」。
-   不另传 `agent_kind`、`model`、`provider_id`。
-4. 读回档位：核对回执的 `project_path`，再对新会话 `get_task_digest`：`current_route.model_group.id` 必须是 `video-director`，不是就停下查路由、不派活；`current_route.effort` 不是 `persistent`（模型不支持持久档时会降成 ultra 或 max）照常开工，在给用户的开工回执里写一句「这次没进持久档，夜里靠视频对账叫醒续做」。
+   - `message`：前三行 `视频开工：<片名>（<代号>）`、`设定：…`、`用户原话：…`；第 4 行写「先把你的会话地址写进 film.json 的 director_session，status 改 active」（模板已带，按需补设定和用户原话）。
+   不另传 `agent_kind`、`model`、`provider_id`、`provider_device_id`。
+4. 读回并登记：核对回执的 `project_path`，再对新会话 `get_session_runtime`，把读回存成 JSON 文件，跑 `node "$VS/scripts/vs.mjs" dispatch record --film "$F" --role director --receipt <读回文件>`。退出码 0 才开工；退出码 2（路由不是 `video-director`，或 `managed_by` 为空、不是 `model-group`，说明模型或电脑被写死）就归档这个会话，照模板重开，不派活。
 5. 置顶导演会话，`get_task_digest` 回读 `pinned === true`。
 
 ### 关卡卡片
 
-导演先用 `gate request` 写好请求，再发 `[视频] 需要你确认 …`，正文带请求文件路径。BUILD 跑 `node "$VS/scripts/vs.mjs" gate status --film "$F" --gate <关卡> --json` 读请求和现算证据，给用户发一张一屏看完的卡片（按钮「通过」「要改」；用户在微信时改纯文字，图换成链接），卡片末行写请求指纹前 12 位。各关卡发这些：
+导演先用 `gate request` 写好请求，再发 `[视频] 需要你确认 …`，正文带请求文件路径。BUILD 跑 `node "$VS/scripts/vs.mjs" gate status --film "$F" --gate <关卡> --json` 读请求和现算证据。
 
-| 关卡 | 卡片内容 | 用户定什么 |
+**发给用户的卡只有 4 种，每张都带画面**：定画风（关卡 0）、看样（关卡 2）、交片（关卡 3）和例外的加预算。这四类请求 `gate request` 时必须带图片或视频（`--file` 或 `--pack`），没有画面退出码 2（`NO_MEDIA`），请求写不出来；`gate status` 的 `request.media` 列出要放进卡片的图片和视频，任一条 `exists: false` 或 `changed: true` 就退回导演重发请求，不发没画面或画面对不上的卡。卡片一屏看完，用 Cindy 的图片、视频组件放上 `request.media` 里的画面（按钮「通过」「要改」；用户在微信时改纯文字，图和视频换成链接），卡片末行写请求指纹前 12 位：
+
+| 卡 | 卡片内容（画面必带） | 用户定什么 |
 |---|---|---|
-| 关卡 0（只有新系列或新角色，分两张） | 先「裁定卡」：记录里互相矛盾的写法（请求里的 `conflicts`），每条给选项；裁定签名后再「定稿卡」：前 2 名候选图和逐条核对表（含头宽比、头身比、年龄感） | 特征怎么写；用哪张定稿 |
-| 关卡 1 | 故事梗概、镜头契约总表（镜头数、时长、每镜做法 A/C 和要点）、出图预算（张数）、视频模型（默认 MiniMax H3 起草，备用 Seedance 2.5） | 拍什么、出图花多少、用哪个视频模型 |
-| 关卡 2 | 全片关键帧动态分镜（配曲）、3 个样片和验片证据（`request.samples` 每条 `qc` 为 `pass`、`evidence_missing` 为 0）、视频预算（段数和秒数，按样片实测单价乘剩余镜头数算，不按估计；单价读不到写 `UNKNOWN` 和原因） | 量产范围和钱 |
-| 关卡 3 | 成片（交付版）、验片报告摘要（「待你看」的项附放大裁图）、实际花费（`order check` 的已用）、归档清单（`accept files` 输出里的交付包文件 `edit/delivery*`、`delivery/**`；`cloud plan` 要等关卡 3 签好才能跑） | 收不收；哪些素材进系列库 |
-| 例外（加预算、外传、改范围、待你看） | 要什么、为什么、花多少；「待你看」附 `needs_human_detail` 的放大裁图 | 批不批 |
+| 定画风（关卡 0，只有新系列或新角色） | 2–3 张候选设定图 + 逐条核对表（含头宽比、头身比、年龄感） | 选哪张，或说要改 |
+| 看样（关卡 2） | 关键帧总览图（或全片关键帧动态分镜）、3 段样片视频和验片证据（`request.samples` 每条 `qc` 为 `pass`、`evidence_missing` 为 0；`candidate_pass` 是脸部特写只过了候选版验片，不算过）、视频预算（段数和秒数，按样片实测单价乘剩余镜头数算，不按估计；单价读不到写 `UNKNOWN` 和原因）；之前攒下的「待你看」镜头附放大裁图 | 逐镜「过 / 要改」；量产视频预算 |
+| 交片（关卡 3） | 成片视频（交付版）、归档清单（`accept files` 输出里的交付包文件 `edit/delivery*`、`delivery/**`；`cloud plan` 要等关卡 3 签好才能跑）、实际花费（`order check` 的已用）；「待你看」的项附放大裁图 | 收 / 要改；哪些素材进系列库 |
+| 加预算（唯一的例外卡） | 为什么要加的画面（例如返修前后对比图）、加多少 | 批 / 不批 |
+
+其余确认不发给用户：
+
+- **关卡 1**（镜头契约、出图预算、视频模型）：看 `gate status` 的 `request.needs_user`（`gate request --gate g1` 按 `$VS/config/budget.default.json` 算）。为 `false` 时 BUILD 直接签（`--words` 写「默认上限内，BUILD 直接签」），签好照常回导演，不发卡；为 `true` 时把 `request.needs_user_reasons` 写进一张带契约总表和画风定稿图的卡请用户定，用户的决定并进下一张「看样」卡时也可以。
+- **关卡 0 的设定矛盾**（以前的「裁定卡」，没有画面）：导演按已有设定和系列库自己定，写进片子决策记录；导演定不了的交 BUILD 按同样依据定，不发给用户。
+- **外传**：模板已放行本片 AI 资产发 Mivo；只有要用新的外部服务时才发卡（真人照片仍只能发 Mivo，交付包发云端仍必须过关卡 3）。
+- **改范围**：不增加花费的由 BUILD 签；增加花费的并进「加预算」卡。
+- **「待你看」**（验片结论 `needs_human`）：不单独发卡，把 `needs_human_detail` 的放大裁图攒着，并进下一张「看样」或「交片」卡。
 
 24 小时没回复只再提醒 1 次。
 

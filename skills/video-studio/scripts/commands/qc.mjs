@@ -3,7 +3,8 @@ import { buildQcPack, recordVision, synthesizeReport } from '../lib/qc-vision.mj
 
 export const summary = '看图验片：出验片包（白边编号、放大图、对照图）、收报告判有效性、合成 report.json';
 export const usage = [
-  'vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|video|transition [--image <图>]... [--video <片段>] [--cuts <帧号,…>] [--canary-suite <考卷>] [--force] [--json]',
+  'vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|video|transition [--image <图>]... [--video <片段>] [--cuts <帧号,…>] [--canary-suite <考卷>] [--stage candidate|final|sample] [--force] [--json]',
+  '  （--stage：candidate 候选版只要 video-qc；final 定稿版、sample 样片的主角脸部特写另要 video-qc-b 双人复核；不写按 final）',
   'vs.mjs qc record --film <目录> --shot <镜头号> --attempt <N> --vision <vision.json> --verifier-model <读回值|unknown> [--route video-qc|video-qc-b] [--json]',
   'vs.mjs qc report --film <目录> --shot <镜头号> --attempt <N> [--json]',
 ].join('\n');
@@ -59,10 +60,11 @@ export async function run(argv, ctx = {}) {
       video: typeof flags.video === 'string' ? flags.video : undefined,
       cuts: parseCuts(flags.cuts),
       canarySuite: typeof flags['canary-suite'] === 'string' ? flags['canary-suite'] : undefined,
+      ...(typeof flags.stage === 'string' && flags.stage ? { stage: flags.stage } : {}),
       force: Boolean(flags.force),
       env,
     });
-    out(ctx, flags, res, `QC_PACK pack_id=${res.pack_id} items=${res.items} files=${res.files.length} -> ${res.pack_dir}`);
+    out(ctx, flags, res, `QC_PACK pack_id=${res.pack_id} stage=${res.stage} routes=${res.required_routes.join("+")} items=${res.items} files=${res.files.length} -> ${res.pack_dir}`);
     return EXIT_CODES.OK;
   }
 

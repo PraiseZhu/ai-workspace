@@ -2,7 +2,9 @@ import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SKILL_ROOT } from '../helpers.mjs';
+import { SKILL_ROOT, writeFixturePreview } from '../helpers.mjs';
+
+const USER_GATES = new Set(['g0', 'g2', 'g3', 'budget']);
 
 export function createTestSigningEnv(root, baseEnv = process.env, { keyEntryName = 'TEST_VS_SIGN_KEY' } = {}) {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -17,6 +19,8 @@ export function createTestSigningEnv(root, baseEnv = process.env, { keyEntryName
   if (existsSync(join(SKILL_ROOT, 'templates'))) {
     cpSync(join(SKILL_ROOT, 'templates'), join(sandboxRoot, 'templates'), { recursive: true });
   }
+
+  cpSync(join(SKILL_ROOT, 'config', 'budget.default.json'), join(sandboxRoot, 'config', 'budget.default.json'));
 
   const pubPath = join(sandboxRoot, 'config', 'approval.pub');
   writeFileSync(pubPath, pubPem, 'utf8');
@@ -95,6 +99,7 @@ export function grantSignedBudget(
 ) {
   const reqArgs = ['gate', 'request', '--film', filmDir, '--gate', gate, '--json'];
   if (packDir) reqArgs.push('--pack', packDir);
+  else if (USER_GATES.has(gate)) reqArgs.push('--file', writeFixturePreview(filmDir));
   if (images !== null && images !== undefined) reqArgs.push('--images', String(images));
   if (videos !== null && videos !== undefined) reqArgs.push('--videos', String(videos));
   if (videoSec !== null && videoSec !== undefined) reqArgs.push('--video-sec', String(videoSec));

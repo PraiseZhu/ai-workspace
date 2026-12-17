@@ -137,7 +137,7 @@
       "due_at": "2026-12-16T10:00:00.000Z",
       "once": true,
       "repeat_sec": null,
-      "reason": "关卡 0 裁定卡 g0-v1 发出 26 小时 0 分钟 没有回复：经 BUILD 提醒用户 1 次",
+      "reason": "关卡 0 定画风卡 g0-v1 发出 26 小时 0 分钟 没有回复：经 BUILD 提醒用户 1 次",
       "details": {
         "gate": "g0",
         "version": 1
@@ -370,6 +370,35 @@
           ]
         },
         "policy": "store_separately"
+      }
+    },
+    {
+      "key": "fixture-3shots|worker_unregistered|sess-exec-b",
+      "film": "fixture-3shots",
+      "rule": "worker_unregistered",
+      "action": "register_worker",
+      "action_zh": "补登记或重派（vs.mjs dispatch record；登记被拒就按 vs.mjs dispatch <角色> 的模板重派）",
+      "role": "director",
+      "target": "sess-director",
+      "target_device": "dev-local",
+      "upper_role": "build",
+      "upper": "sess-build",
+      "upper_device": "dev-local",
+      "subject": "sess-exec-b",
+      "shot": null,
+      "since": null,
+      "due_at": "2026-12-16T12:00:00.000Z",
+      "once": false,
+      "repeat_sec": 1800,
+      "reason": "会话 sess-exec-b 负责镜头 S04，下单 ord-img-old，但 workers.jsonl 里没有它的派工登记：用 vs.mjs dispatch record 补登记；登记被拒（不是 video-* 路由或 managed_by 为空）就按 vs.mjs dispatch <角色> 的模板重派",
+      "details": {
+        "owner": "sess-exec-b",
+        "shots": [
+          "S04"
+        ],
+        "orders": [
+          "ord-img-old"
+        ]
       }
     },
     {

@@ -918,7 +918,11 @@ export function computeStatus(filmDir) {
     const activeFails = activeReports.filter((r) => r.data?.result === 'fail').length;
 
     let stage;
-    if (latestReport?.data?.kind === 'video' && latestReport?.data?.result === 'pass') {
+    if (
+      latestReport?.data?.kind === 'video' &&
+      latestReport?.data?.result === 'pass' &&
+      latestReport?.data?.final_review_required !== true
+    ) {
       stage = 'passed';
     } else if (activeLatest?.data?.result === 'needs_human') {
       stage = 'needs_human';

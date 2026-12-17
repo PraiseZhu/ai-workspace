@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { FIXTURES_DIR, createTempEnv, runVs } from './fixtures/helpers.mjs';
+import { FIXTURES_DIR, createTempEnv, makeSyntheticVideo, runVs } from './fixtures/helpers.mjs';
 
 function buildG2FixtureFilm(root) {
   const manifest = JSON.parse(
@@ -44,7 +44,7 @@ function buildG2FixtureFilm(root) {
   // Create synthetic animatic file
   const animaticAbs = join(filmDir, manifest.animatic);
   mkdirSync(dirname(animaticAbs), { recursive: true });
-  writeFileSync(animaticAbs, 'synthetic-animatic-bytes', 'utf8');
+  writeFileSync(animaticAbs, makeSyntheticVideo('synthetic-animatic-bytes'));
 
   // Create synthetic QC reports and all declared evidence files for the 3 samples
   for (const sample of manifest.samples) {
