@@ -42,9 +42,9 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 | `metrics --film <目录> [--json]` | 现算 5 项过程指标 | 未实现，见子 5 |
 | `render --film <目录> --shot <镜> [--frames <帧号,…>]` | 做法 C：本机 three.js + 无头 Chrome 确定性逐帧渲染 | 未实现，见子 6 |
 | `vs-reconcile.mjs` / `vs-tick.py` | 视频对账纯计算与 M4 本机脚本模式定时叫醒 | 未实现，见子 7 |
-| `qc pack\|record\|report` | 生成看图验片包（白边编号、2×2 放大、对照图）与校验验片报告 | 未实现，见子 8 |
-| `exam run\|pack\|grade\|status` | 考卷运行、出卷、判分与可信表 `trust.json` | 未实现，见子 8 |
-| `escape add --film <目录> --shot <镜> --file <文件> --defect <类> --words "<原话>"` | 漏检回灌：把用户发现的漏检收入考卷并标记待重考 | 未实现，见子 8 |
+| `qc pack\|record\|report` | 生成看图验片包（白边编号、2×2 放大、对照图）与校验验片报告 | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
+| `exam run\|pack\|grade\|status` | 考卷运行、出卷、判分与可信表 `trust.json` | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
+| `escape add --film <目录> --shot <镜> --file <文件> --defect <类> --words "<原话>"` | 漏检回灌：把用户发现的漏检收入考卷并标记待重考 | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `accept --film <目录>` | BUILD 交片终验 10 项 | 未实现，见子 9 |
 | `cloud plan\|record` | 关卡 3 批准后云端归档清单与回读 md5 校验 | 未实现，见子 9 |
 
