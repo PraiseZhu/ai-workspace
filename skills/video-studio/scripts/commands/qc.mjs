@@ -1,0 +1,113 @@
+import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
+import { buildQcPack, recordVision, synthesizeReport } from '../lib/qc-vision.mjs';
+
+export const summary = '看图验片：出验片包（白边编号、放大图、对照图）、收报告判有效性、合成 report.json';
+export const usage = [
+  'vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|video|transition [--image <图>]... [--video <片段>] [--cuts <帧号,…>] [--canary-suite <考卷>] [--force] [--json]',
+  'vs.mjs qc record --film <目录> --shot <镜头号> --attempt <N> --vision <vision.json> --verifier-model <读回值|unknown> [--route video-qc|video-qc-b] [--json]',
+  'vs.mjs qc report --film <目录> --shot <镜头号> --attempt <N> [--json]',
+].join('\n');
+
+function need(flags, names, sub) {
+  for (const n of names) {
+    const v = flags[n];
+    if (v === undefined || v === true || (typeof v === 'string' && !v.trim())) {
+      throw new VsError(EXIT_CODES.ERROR, 'MISSING_FLAG_VALUE', `qc ${sub} 需要 --${n}`);
+    }
+  }
+}
+
+function parseCuts(raw) {
+  if (raw === undefined) return [];
+  return String(Array.isArray(raw) ? raw.join(',') : raw)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => {
+      const n = Number(s);
+      if (!Number.isInteger(n) || n < 0) throw new VsError(EXIT_CODES.ERROR, 'INVALID_CUTS', `--cuts 帧号无效：${s}`);
+      return n;
+    });
+}
+
+function out(ctx, flags, data, line) {
+  if (flags.json || ctx.json) process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);
+  else process.stdout.write(`${line}\n`);
+}
+
+export async function run(argv, ctx = {}) {
+  const [sub, ...rest] = argv;
+  if (!sub || sub === '--help' || sub === '-h') {
+    process.stdout.write(`${usage}\n`);
+    return EXIT_CODES.OK;
+  }
+  const { flags } = parseCliArgs(rest, { booleanFlags: ['json', 'help', 'force'], arrayFlags: ['image'] });
+  if (flags.help) {
+    process.stdout.write(`${usage}\n`);
+    return EXIT_CODES.OK;
+  }
+  const env = ctx.env || process.env;
+
+  if (sub === 'pack') {
+    need(flags, ['film', 'shot', 'attempt', 'kind'], sub);
+    const res = buildQcPack({
+      filmDir: flags.film,
+      shotId: flags.shot,
+      attempt: flags.attempt,
+      kind: flags.kind,
+      images: (flags.image || []).filter((v) => typeof v === 'string' && v.trim()),
+      video: typeof flags.video === 'string' ? flags.video : undefined,
+      cuts: parseCuts(flags.cuts),
+      canarySuite: typeof flags['canary-suite'] === 'string' ? flags['canary-suite'] : undefined,
+      force: Boolean(flags.force),
+      env,
+    });
+    out(ctx, flags, res, `QC_PACK pack_id=${res.pack_id} items=${res.items} files=${res.files.length} -> ${res.pack_dir}`);
+    return EXIT_CODES.OK;
+  }
+
+  if (sub === 'record') {
+    need(flags, ['film', 'shot', 'attempt', 'vision', 'verifier-model'], sub);
+    const res = recordVision({
+      filmDir: flags.film,
+      shotId: flags.shot,
+      attempt: flags.attempt,
+      visionPath: flags.vision,
+      verifierModel: flags['verifier-model'],
+      route: typeof flags.route === 'string' && flags.route.trim() ? flags.route.trim() : 'video-qc',
+      env,
+    });
+    if (!res.record.valid) {
+      const data = {
+        ok: false,
+        code: 'REPORT_INVALID',
+        reason: res.record.reasons[0],
+        reasons: res.record.reasons,
+        details: res.record.details,
+        independence: res.record.independence,
+        record: res.record,
+        report_path: res.report_path,
+        result: res.report.result,
+      };
+      if (flags.json || ctx.json) process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);
+      else process.stderr.write(`[REPORT_INVALID] ${res.record.reasons.join(', ')}：报告不算数，换下一位候选重验（结论 ${res.report.result}）\n`);
+      return EXIT_CODES.CHECK_FAILED;
+    }
+    out(
+      ctx,
+      flags,
+      { ok: true, independence: res.record.independence, record: res.record, report_path: res.report_path, result: res.report.result, report: res.report },
+      `QC_RECORD valid independence=${res.record.independence} result=${res.report.result} -> ${res.report_path}`,
+    );
+    return EXIT_CODES.OK;
+  }
+
+  if (sub === 'report') {
+    need(flags, ['film', 'shot', 'attempt'], sub);
+    const res = synthesizeReport({ filmDir: flags.film, shotId: flags.shot, attempt: flags.attempt, env });
+    out(ctx, flags, { ok: true, report_path: res.path, ...res.report }, `QC_REPORT result=${res.report.result} -> ${res.path}`);
+    return EXIT_CODES.OK;
+  }
+
+  throw new VsError(EXIT_CODES.ERROR, 'UNKNOWN_SUBCOMMAND', `qc 不支持子动作：${sub}（pack|record|report）`);
+}
