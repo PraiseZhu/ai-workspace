@@ -103,6 +103,11 @@ def _make_cache_entry(level: int, first_at: float, meta: dict[str, Any] | None =
     return entry
 
 
+def _is_owner_note(action: dict[str, Any], row: dict[str, Any]) -> bool:
+    """是否是发给执行会话的广播笔记提醒。"""
+    return action.get("action") == "wake_owner" and "|note|" in str(row.get("key", ""))
+
+
 def _is_fallback_note(row: dict[str, Any], meta: dict[str, Any] | None) -> bool:
     """广播笔记兜底转给 lead 只是转告：笔记会一直留在 due 里，不能按 lead 链升级。"""
     return bool(meta and meta.get("fallback_to_lead")) and "|note|" in str(row.get("key", ""))
@@ -341,7 +346,8 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
     result = reconcile()
     summary: dict[str, Any] = {
         "mode": mode, "roots": 0, "due": 0, "fresh": 0, "rung": 0, "skipped": 0,
-        "device_unreachable": 0, "escalated_fixer": 0, "escalated_upper": 0,
+        "device_unreachable": 0, "note_owner_unreachable": 0,
+        "escalated_fixer": 0, "escalated_upper": 0,
         "fixer_missing": 0, "fixer_restored": 0, "fixer_unreachable_upper": 0,
         "no_upper": 0,
         "logged": 0, "lead_unreachable": [], "unreachable_targets": [],
@@ -387,18 +393,18 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 **row, "outcome": outcome, "deliver_to": target_str, "deliver_message": message, **extra,
             })
             summary["logged"] += 1
-            if outcome in {"rung", "skipped", "device_unreachable"}:
+            if outcome in {"rung", "skipped", "device_unreachable", "note_owner_unreachable"}:
                 summary[outcome] += 1
             if outcome == "lead_unreachable":
                 summary["lead_unreachable"].append({"root": row["root"], "ref": row["ref"], "error": extra["error"]})
             if outcome != "retry_next_round":
-                owner_note = action["action"] == "wake_owner" and "|note|" in row["key"]
+                owner_note = _is_owner_note(action, row)
                 if owner_note and outcome in {"recorded", "rung"}:
                     cache[key] = {"level": 0, "first_at": float(PERMANENT)}
                 elif outcome == "rung" and not _is_fallback_note(row, meta):
                     cache[key] = _make_cache_entry(0, now, meta)
                 else:
-                    # recorded / skipped / device_unreachable / lead_unreachable 不再逐级升级
+                    # recorded / skipped / device_unreachable / lead_unreachable / note_owner_unreachable 不再逐级升级
                     cache[key] = _make_cache_entry(2, now, meta)
 
     def queue_lead(key, row, lead, owner_error, meta):
@@ -617,12 +623,17 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
         if error is None:
             finish(items, target, message, "rung")
             return
+        note_unreachable_items = []
         lead_items = []
         for key, row, action, lead, meta in items:
-            if lead is not None:
+            if _is_owner_note(action, row) and error in UNDELIVERABLE | {"NO_OWNER_SESSION"}:
+                note_unreachable_items.append((key, row, action, lead, meta))
+            elif lead is not None:
                 queue_lead(key, row, lead, error, meta)
             else:
                 lead_items.append((key, row, action, lead, meta))
+        if note_unreachable_items:
+            finish(note_unreachable_items, target, message, "note_owner_unreachable", error=error)
         if lead_items:
             outcome = "lead_unreachable" if error in UNDELIVERABLE | {"NO_LEAD_SESSION", "LINUX_GATEWAY"} else "retry_next_round"
             finish(lead_items, target, message, outcome, error=error)
@@ -718,7 +729,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
             elif isinstance(target, tuple):
                 groups.setdefault(target, []).append((key, row, action, fallback_lead, meta))
                 owner_addresses[target] = None
-            elif fallback_lead is not None:
+            elif fallback_lead is not None and not _is_owner_note(action, row):
                 queue_lead(key, row, fallback_lead, "NO_OWNER_SESSION", meta)
             else:
                 groups.setdefault(target, []).append((key, row, action, None, meta))

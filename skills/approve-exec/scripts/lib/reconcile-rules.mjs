@@ -69,6 +69,13 @@ export const isBuildPreMergeNonMivoRepo = (repo) => {
   return name.startsWith('xindong/') && !MIVO_REPOS.has(name) && !MERGE_EXCLUDED_REPOS.has(name);
 };
 export const NOTE_MARK_RE = /<!-- approve-exec:note v1 (\{.*?\}) -->/s;
+export const NOTE_SUMMARY_MAX = 240;
+const NOTE_HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
+const NOTE_HTML_STRAY_RE = /<!--|-->/g;
+const NOTE_HEADER_RE = /^批准执行笔记：[^\n]*(?:\n|$)/;
+const NOTE_RAW_ADDRESS_RE = /[0-9a-f]{64}::[\w-]+/gi;
+const NOTE_HEX64_RE = /[0-9a-f]{64,}/gi;
+const NOTE_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const HOLD_PREFIX = '暂缓转正式：';
 const MIVO_AUTO_BASE_RE = /^(?:main|integration\/[^/]+)$/;
 function loadLocalValues() {
@@ -232,6 +239,27 @@ export function selectBuildAcceptAt(comments, login) {
   return selectLatestBuildAccept(comments, login)?.at ?? null;
 }
 
+/** 清洗笔记正文：去标题与 HTML 注释、脱敏敏感 ID、折叠为空格单行并按上限截断。 */
+export function summarizeNoteText(raw, { stripHeader = false, maxLength = NOTE_SUMMARY_MAX } = {}) {
+  let body = String(raw ?? '').replace(/\r\n?/g, '\n');
+  body = body.replace(NOTE_HTML_COMMENT_RE, '').replace(NOTE_HTML_STRAY_RE, '');
+  if (stripHeader) {
+    body = body.replace(/^\s+/, '').replace(NOTE_HEADER_RE, '');
+  }
+  body = body
+    .replace(NOTE_RAW_ADDRESS_RE, '[已脱敏]')
+    .replace(NOTE_HEX64_RE, '[已脱敏]')
+    .replace(NOTE_UUID_RE, '[已脱敏]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!body) return { text: '', truncated: false };
+  const chars = [...body];
+  if (chars.length <= maxLength) return { text: body, truncated: false };
+  const sliceLen = Math.max(1, maxLength - 1);
+  const head = chars.slice(0, sliceLen).join('').trimEnd();
+  return { text: `${head}…`, truncated: true };
+}
+
 /** 总 issue 的评论 → 运行笔记。 */
 export function selectNotes(comments, login) {
   const notes = [];
@@ -241,7 +269,18 @@ export function selectNotes(comments, login) {
     if (!m) continue;
     try {
       const n = JSON.parse(m[1]);
-      if (typeof n.from === 'string') notes.push({ from: n.from, kind: n.kind ?? 'pitfall', broadcast: n.broadcast === true, at: n.at ?? c.created_at ?? null, id: c.id ?? null });
+      if (typeof n.from === 'string') {
+        const { text, truncated } = summarizeNoteText(c.body, { stripHeader: true });
+        notes.push({
+          from: n.from,
+          kind: n.kind ?? 'pitfall',
+          broadcast: n.broadcast === true,
+          at: n.at ?? c.created_at ?? null,
+          id: c.id ?? null,
+          text,
+          truncated,
+        });
+      }
     } catch { /* 坏标记不采信 */ }
   }
   return notes;
@@ -673,13 +712,21 @@ export function reconcile(facts) {
     }
   }
 
-  // 带广播标志的笔记：敲一次还在开发的兄弟会话（PraiseZhu/approve-exec#108）。
+  // 带广播标志的笔记：敲一次还在开发的兄弟会话（PraiseZhu/approve-exec#108、PraiseZhu/ai-workspace#320）。
   if (!facts.root_closed) {
     for (const note of facts.notes ?? []) {
       if (!note.broadcast) continue;
+      const kindLabel = note.kind === 'decision' ? '决定' : '坑';
+      const { text, truncated: textTruncated } = summarizeNoteText(note.text ?? '');
+      const truncated = note.truncated === true || textTruncated;
+      const reason = !text
+        ? `${note.from} 记了一条${kindLabel}，可能和你有关：node scripts/note.mjs list --root ${facts.root}`
+        : truncated
+          ? `${note.from} 记了一条${kindLabel}：${text}（已截断，完整内容：node scripts/note.mjs list --root ${facts.root}）`
+          : `${note.from} 记了一条${kindLabel}：${text}`;
       for (const c of children) {
         if (c.ref === note.from || !['in_dev', 'revising'].includes(c.stage)) continue;
-        due.push({ key: `${c.ref}|note|${note.id ?? note.at}`, ref: c.ref, action: 'wake_owner', target: 'owner', reason: `${note.from} 记了一条${note.kind === 'decision' ? '决定' : '坑'}，可能和你有关：node scripts/note.mjs list --root ${facts.root}` });
+        due.push({ key: `${c.ref}|note|${note.id ?? note.at}`, ref: c.ref, action: 'wake_owner', target: 'owner', reason });
       }
     }
   }
