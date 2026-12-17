@@ -28,6 +28,8 @@ export const TERMINAL_STAGES = Object.freeze(['merged', 'closed']);
 export const ROOT_STAGES = Object.freeze(['root_handoff']);
 export const ACTIONS = ['wake_lead', 'wake_owner', 'recheck', 'request_merge'];
 export const HANDOFF_PREFIX = '[批准执行] 交接验收';
+export const BUILD_ACCEPT_PREFIX = '[BUILD] 总 issue 验收';
+const BUILD_ACCEPT_SETTLED_RE = /^\[BUILD\] 总 issue 验收(?:\s*·\s*第\s*\d+\s*次)?[：:]\s*(通过|待人工手测|待上线后核)$/;
 
 /** 校验所有非终态子阶段和总 issue 收尾阶段都配置了正期限与负责人（lead 或 owner）。 */
 export function findUncoveredStages(
@@ -204,6 +206,32 @@ export function selectHandoffAt(comments, login) {
   return latest(...hits);
 }
 
+function selectLatestBuildAccept(comments, login) {
+  let chosen = null;
+  for (const c of Array.isArray(comments) ? comments : []) {
+    if (!authorAllowed(c.user, login)) continue;
+    const trimmed = String(c.body ?? '').trimStart();
+    if (!trimmed.startsWith(BUILD_ACCEPT_PREFIX) || !c.created_at) continue;
+    const t = ms(c.created_at);
+    if (!Number.isFinite(t)) continue;
+    if (!chosen || t > chosen.ms || (t === chosen.ms && (c.id ?? 0) >= chosen.id)) {
+      const firstLine = trimmed.split(/\r?\n/)[0].trim();
+      chosen = {
+        at: c.created_at,
+        ms: t,
+        id: c.id ?? 0,
+        settled: BUILD_ACCEPT_SETTLED_RE.test(firstLine),
+      };
+    }
+  }
+  return chosen;
+}
+
+/** 总 issue 的评论 → 最新一条「[BUILD] 总 issue 验收」开头评论的时间。没有返回 null。 */
+export function selectBuildAcceptAt(comments, login) {
+  return selectLatestBuildAccept(comments, login)?.at ?? null;
+}
+
 /** 总 issue 的评论 → 运行笔记。 */
 export function selectNotes(comments, login) {
   const notes = [];
@@ -267,10 +295,11 @@ export function toFacts(data, at, { charter } = {}) {
   const login = data.login ? new Set([String(data.login).toLowerCase(), 'praisebuild[bot]']) : null;
   // 回放数据里评论的 user 是登录名字符串，这里还原成 GitHub 评论的形状，后面的解析函数两边通用。
   const upTo = (comments) => (comments ?? []).filter((c) => ms(c.created_at) <= ms(at)).map((c) => (typeof c.user === 'string' || c.user === null ? { ...c, user: { login: c.user } } : c));
-  const rootComments = upTo(data.root?.comments);
-  const rootClosed = Boolean(
-    data.root?.closed_at ? ms(data.root.closed_at) <= ms(at) : data.root?.state === 'closed',
-  );
+  const standaloneRaw = !data.root?.comments?.length
+    && data.children?.length === 1
+    && Boolean(data.root?.ref)
+    && data.children[0].ref?.toLowerCase() === data.root.ref.toLowerCase();
+  const rootComments = upTo(standaloneRaw ? data.children[0].comments : data.root?.comments);
   const resolvedCharter = charter === undefined ? selectCharter(rootComments, login) : charter;
   const leadRaw = resolvedCharter?.lead_session;
   const remoteDeviceAlias = parseLeadSessionRef(leadRaw)?.deviceAlias
@@ -287,6 +316,7 @@ export function toFacts(data, at, { charter } = {}) {
       ref: child.ref,
       closed,
       closed_at: closed ? child.closed_at : null,
+      ...(child.state_reason !== undefined ? { state_reason: child.state_reason } : {}),
       events: selectChildEvents(upTo(child.comments), child.ref, login, childOpts),
       pr,
       ...(child.deps !== undefined ? { deps: child.deps } : {}),
@@ -294,14 +324,40 @@ export function toFacts(data, at, { charter } = {}) {
       ...(child.ui_confirmed_at !== undefined ? { ui_confirmed_at: child.ui_confirmed_at } : {}),
     };
   });
+  const selfChild = children.find((c) => data.root?.ref && c.ref?.toLowerCase() === data.root.ref.toLowerCase()) ?? null;
+  const rootClosedAt = data.root?.closed_at
+    ? (ms(data.root.closed_at) <= ms(at) ? data.root.closed_at : null)
+    : (selfChild?.closed ? selfChild.closed_at : null);
+  const rootClosed = Boolean(
+    data.root?.closed_at ? ms(data.root.closed_at) <= ms(at) : (data.root?.state === 'closed' || selfChild?.closed),
+  );
+  const rootStateReason = data.root?.state_reason ?? selfChild?.state_reason ?? null;
+  const charterAt = selectCharterAt(rootComments, login);
+  const buildAccept = selectLatestBuildAccept(rootComments, login);
+  const latestWorkEventAt = selfChild
+    ? latest(
+      ...(selfChild.events ?? [])
+        .filter((e) => ['dispatch', 'prereview', 'ready', 'ready_for_verdict'].includes(e.type))
+        .map((e) => e.at),
+    )
+    : null;
+  const selfMergedAt = selfChild?.pr?.merged ? selfChild.pr.merged_at : null;
+  const workStartAt = latest(charterAt, latestWorkEventAt, selfMergedAt);
+  const buildAcceptSettled = Boolean(
+    buildAccept?.settled && (!workStartAt || ms(buildAccept.at) >= ms(workStartAt)),
+  );
   const repoPublic = data.repo_public === true || data.root?.private === false;
   return {
     root: data.root?.ref ?? null,
     root_closed: rootClosed,
+    ...(rootClosedAt ? { root_closed_at: rootClosedAt } : {}),
+    ...(rootStateReason ? { root_state_reason: rootStateReason } : {}),
     at,
     charter: resolvedCharter,
-    charter_at: selectCharterAt(rootComments, login),
+    charter_at: charterAt,
     handoff_at: selectHandoffAt(rootComments, login),
+    build_accept_at: buildAccept?.at ?? null,
+    ...(buildAcceptSettled ? { build_accept_settled: true } : {}),
     children,
     notes: selectNotes(rootComments, login),
     ...(repoPublic ? { repo_public: true } : {}),
@@ -457,6 +513,7 @@ export function reconcile(facts) {
       ...(pr?.merge_blockers?.length ? { merge_blockers: pr.merge_blockers } : {}),
       ...(pr?.merge_ready_label_reason ? { merge_ready_label_reason: pr.merge_ready_label_reason } : {}),
     });
+    if (facts.root_closed) continue;
     if (s.stage !== 'closed' && s.stage !== 'merged') {
       const requests = (child.events ?? []).filter((event) => event.type === 'ask_lead');
       const answered = new Set(requests.filter((event) => event.resolves).map((event) => event.resolves));
@@ -582,12 +639,47 @@ export function reconcile(facts) {
     }
   }
 
+  // direct 模式收尾交接（#315）：独立 issue 已关闭（或 PR 已合并）满 30 分钟，且之后没有交接验收评论也没有 BUILD 验收评论，叫醒执行会话。
+  if (facts.root && charter?.mode === 'direct') {
+    const directChild = (facts.children ?? []).find((c) => c.ref?.toLowerCase() === facts.root.toLowerCase()) ?? null;
+    const directRef = directChild?.ref ?? facts.root;
+    const issueClosed = Boolean(facts.root_closed || directChild?.closed);
+    const prMerged = Boolean(directChild?.pr?.merged);
+    const stateReason = facts.root_state_reason ?? directChild?.state_reason ?? null;
+    const cancelled = !prMerged && (stateReason === 'not_planned' || stateReason === 'duplicate');
+    if (!cancelled && (issueClosed || prMerged)) {
+      const closedAt = issueClosed ? (facts.root_closed_at ?? directChild?.closed_at ?? null) : null;
+      const mergedAt = prMerged ? (directChild?.pr?.merged_at ?? null) : null;
+      const doneAt = latest(closedAt, mergedAt);
+      const hasHandoffAfter = Boolean(facts.handoff_at && doneAt && ms(facts.handoff_at) >= ms(doneAt));
+      const hasBuildAcceptAfter = Boolean(facts.build_accept_at && doneAt && ms(facts.build_accept_at) >= ms(doneAt));
+      const hasBuildAcceptSettled = facts.build_accept_settled === true;
+      if (doneAt && !hasHandoffAfter && !hasBuildAcceptAfter && !hasBuildAcceptSettled) {
+        const handoffWait = minutesBetween(doneAt, at);
+        if (handoffWait >= DEADLINES.root_handoff.minutes) {
+          const reason = issueClosed
+            ? `PR 已合并、issue 已关闭，还没交接验收（已 ${handoffWait} 分钟，期限 ${DEADLINES.root_handoff.minutes}）：完成收尾并向 BUILD 发交接验收`
+            : `PR #${directChild.pr.number} 已合并，还没交接验收（已 ${handoffWait} 分钟，期限 ${DEADLINES.root_handoff.minutes}）：完成收尾并向 BUILD 发交接验收`;
+          due.push({
+            key: `${directRef}|handoff|${doneAt}`,
+            ref: directRef,
+            action: 'wake_owner',
+            target: 'owner',
+            reason,
+          });
+        }
+      }
+    }
+  }
+
   // 带广播标志的笔记：敲一次还在开发的兄弟会话（PraiseZhu/approve-exec#108）。
-  for (const note of facts.notes ?? []) {
-    if (!note.broadcast) continue;
-    for (const c of children) {
-      if (c.ref === note.from || !['in_dev', 'revising'].includes(c.stage)) continue;
-      due.push({ key: `${c.ref}|note|${note.id ?? note.at}`, ref: c.ref, action: 'wake_owner', target: 'owner', reason: `${note.from} 记了一条${note.kind === 'decision' ? '决定' : '坑'}，可能和你有关：node scripts/note.mjs list --root ${facts.root}` });
+  if (!facts.root_closed) {
+    for (const note of facts.notes ?? []) {
+      if (!note.broadcast) continue;
+      for (const c of children) {
+        if (c.ref === note.from || !['in_dev', 'revising'].includes(c.stage)) continue;
+        due.push({ key: `${c.ref}|note|${note.id ?? note.at}`, ref: c.ref, action: 'wake_owner', target: 'owner', reason: `${note.from} 记了一条${note.kind === 'decision' ? '决定' : '坑'}，可能和你有关：node scripts/note.mjs list --root ${facts.root}` });
+      }
     }
   }
   return { ok: true, root: facts.root, at, children, due };

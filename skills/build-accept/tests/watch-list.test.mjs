@@ -90,8 +90,9 @@ test('CLI 调用 reconcile 的 roots-from-search 并保留空名单 exit 0', () 
       'api user': { login: 'lead-account' },
       [search('is:issue is:open author:lead-account label:总issue')]: { items: [] },
       [search('is:issue is:open author:lead-account -label:总issue "批准执行章程" in:comments')]: { items: [] },
+      [search('is:issue is:closed author:lead-account "批准执行章程" in:comments closed:>=2026-11-07')]: { items: [] },
     }));
-    const result = spawnSync(process.execPath, [CLI, '--gh-fixture', fixture], { encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [CLI, '--now', '2026-11-14T02:00:00Z', '--gh-fixture', fixture], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), { sessions: [] });
   } finally {
