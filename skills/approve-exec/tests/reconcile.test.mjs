@@ -7,12 +7,14 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ACTIONS, DEADLINES, NOTE_SUMMARY_MAX, ROOT_STAGES, STAGES, TERMINAL_STAGES, findUncoveredStages, hasValidMergeOrder, isMivoAutoQueued, reconcile, selectBuildAcceptAt, selectNotes, selectStage, toFacts, toReport } from '../scripts/lib/reconcile-rules.mjs';
+import { ACTIONS, DEADLINES, NOTE_SUMMARY_MAX, ROOT_STAGES, STAGES, TERMINAL_STAGES, findUncoveredStages, hasValidMergeOrder, isMivoAutoQueued, reconcile, selectBuildAcceptAt, selectNotes, selectReminders, selectStage, toFacts, toReport } from '../scripts/lib/reconcile-rules.mjs';
+import { remind, remindDone } from '../scripts/note.mjs';
 import { containsSensitiveId } from '../scripts/lib/session-ref.mjs';
 import { toCharter } from '../scripts/charter.mjs';
 import { capture } from '../scripts/replay-capture.mjs';
 import { parseReconcileDevices, readFacts, reconcileSearch, searchRoots, shouldReadRootOnThisDevice } from '../scripts/reconcile.mjs';
 import { DEFAULT_PERMISSIONS } from '../scripts/lib/app-token.mjs';
+import { commentsKey as fixtureCommentsKey, ghFrom, parentFixture } from './fixtures/issues/build.mjs';
 
 const CLI = fileURLToPath(new URL('../scripts/reconcile.mjs', import.meta.url));
 const R = 'acme/app';
@@ -3107,4 +3109,173 @@ test('#327 审查回归(P1-1/P1-2)：公开仓 owner_only 远端还原真实 lea
     else process.env.APPROVE_EXEC_RECONCILE_DEVICES = prevDevs;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('#328 SC1/SC2/SC4：到点提醒按时间触发、同一提醒去重、remind-done 消警、direct 路由给 owner', () => {
+  const fixture = parentFixture();
+  const gh = ghFrom(fixture);
+  const remindText = '明早 8:50 检查视频对账是否满 24 小时正常，再改真叫醒';
+  const posted = remind({
+    gh,
+    rootRef: ref(10),
+    fromRef: ref(11),
+    at: '2026-11-14T08:50:00Z',
+    text: remindText,
+    now: '2026-11-14T01:00:00Z',
+  });
+  // 给夹具评论补 created_at（fixturePost 默认不写 created_at）
+  fixture[fixtureCommentsKey(10)][0].created_at = '2026-11-14T01:00:00Z';
+  const replayData = {
+    login: 'lead-account',
+    root: { ref: ref(10), state: 'open', comments: fixture[fixtureCommentsKey(10)] },
+    children: [],
+    prs: [],
+  };
+
+  // SC1-1：at = T - 1 分钟，due 为空
+  const before = reconcile(toFacts(replayData, '2026-11-14T08:49:00Z', { charter: CHARTER }));
+  assert.deepEqual(before.due, []);
+
+  // SC1-2：at = T + 1 分钟，due 恰好 1 条，target 为 lead，reason 含登记原话，key 带提醒评论号
+  const after = reconcile(toFacts(replayData, '2026-11-14T08:51:00Z', { charter: CHARTER }));
+  assert.equal(after.due.length, 1);
+  assert.equal(after.due[0].target, 'lead');
+  assert.equal(after.due[0].action, 'wake_lead');
+  assert.equal(after.due[0].ref, ref(10));
+  assert.equal(after.due[0].key, `${ref(10)}|remind|${posted.id}`);
+  assert.ok(after.due[0].reason.includes(remindText), `reason 应含原话：${after.due[0].reason}`);
+
+  // SC1-3：后续轮次 key 保持不变；经 reconcile-tick.py 跑两轮，第二轮同一 key 不再叫醒/不新出记录
+  const afterLater = reconcile(toFacts(replayData, '2026-11-14T08:56:00Z', { charter: CHARTER }));
+  assert.equal(afterLater.due.length, 1);
+  assert.equal(afterLater.due[0].key, after.due[0].key);
+
+  const tickDir = mkdtempSync(join(tmpdir(), 'remind-tick-'));
+  try {
+    const tickPath = fileURLToPath(new URL('../scripts/reconcile-tick.py', import.meta.url));
+    const devId = 'a'.repeat(64);
+    const runPayload = {
+      ok: true,
+      at: '2026-11-14T08:51:00Z',
+      runs: [{
+        ...after,
+        mode: 'lead',
+        lead_session: `${devId}::lead-1`,
+        acceptor_session: null,
+      }],
+    };
+    const pyCode = [
+      'import importlib.util, json, os, sys',
+      'from pathlib import Path',
+      'tick_path, state_dir, payload_json, dev_id = sys.argv[1:5]',
+      'os.environ["APPROVE_EXEC_SELF_DEVICE"] = dev_id',
+      'os.environ["APPROVE_EXEC_RECONCILE_DEVICES"] = dev_id',
+      'spec = importlib.util.spec_from_file_location("reconcile_tick", tick_path)',
+      'mod = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(mod)',
+      'calls = []',
+      'class FakeClient:',
+      '    def call(self, method, params):',
+      '        calls.append((method, params))',
+      '        return {"ok": True}',
+      'payload = json.loads(payload_json)',
+      'r1 = mod.run_once(client=FakeClient(), reconcile=lambda: payload, mode="ring", now=1000.0, directory=Path(state_dir))',
+      'r2 = mod.run_once(client=FakeClient(), reconcile=lambda: payload, mode="ring", now=1300.0, directory=Path(state_dir))',
+      'log_lines = (Path(state_dir) / "due-log.jsonl").read_text(encoding="utf-8").strip().splitlines()',
+      'print(json.dumps({"r1": r1, "r2": r2, "calls": calls, "log_count": len(log_lines)}))',
+    ].join('\n');
+    const py = spawnSync(
+      process.platform === 'win32' ? 'python' : 'python3',
+      ['-B', '-c', pyCode, tickPath, tickDir, JSON.stringify(runPayload), devId],
+      { encoding: 'utf8' },
+    );
+    assert.equal(py.status, 0, `reconcile-tick 演练失败：${py.stderr}`);
+    const out = JSON.parse(py.stdout);
+    assert.equal(out.r1.rung, 1);
+    assert.equal(out.r1.fresh, 1);
+    assert.equal(out.r2.rung, 0);
+    assert.equal(out.r2.fresh, 0);
+    assert.equal(out.log_count, 1);
+    assert.equal(out.calls.length, 1);
+    assert.ok(out.calls[0][1].message.includes(remindText));
+  } finally {
+    rmSync(tickDir, { recursive: true, force: true });
+  }
+
+  // SC4：direct 章程的提醒到点，target 为 owner、action 为 wake_owner
+  const directCharter = toCharter({
+    merge: { auto_request: true, bases: ['main'] },
+    conflict: { same_file: 'serial' },
+    prereview: 'feature',
+    early_start: true,
+    max_parallel: 4,
+    manual_test: '用户',
+    user_words: 'x',
+    lead_session: `${'a'.repeat(64)}::direct-1`,
+    mode: 'direct',
+  });
+  const directData = {
+    login: 'lead-account',
+    root: { ref: ref(10), state: 'open', comments: [] },
+    children: [{
+      ref: ref(10),
+      state: 'open',
+      closed_at: null,
+      comments: [
+        ...fixture[fixtureCommentsKey(10)],
+        {
+          id: 9001,
+          user: 'praisebuild[bot]',
+          created_at: '2026-11-14T08:00:00Z',
+          body: `批准执行派发：2026-11-14 ${ref(10)} → 会话 direct-1\n\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'dispatch', ref: ref(10), pr: null, head: null, session: 'direct-1', at: '2026-11-14T08:00:00Z', id: '0'.repeat(16) })} -->`,
+        },
+      ],
+    }],
+    prs: [],
+  };
+  assert.deepEqual(reconcile(toFacts(directData, '2026-11-14T08:49:00Z', { charter: directCharter })).due, []);
+  const directDue = reconcile(toFacts(directData, '2026-11-14T08:51:00Z', { charter: directCharter })).due;
+  assert.equal(directDue.length, 1);
+  assert.equal(directDue[0].target, 'owner');
+  assert.equal(directDue[0].action, 'wake_owner');
+  assert.equal(directDue[0].ref, ref(10));
+  assert.equal(directDue[0].key, `${ref(10)}|remind|${posted.id}`);
+  assert.ok(directDue[0].reason.includes(remindText));
+
+  // SC2：到点前已有 remind-done 标记，到点后 due 为空
+  remindDone({ gh, rootRef: ref(10), id: posted.id, now: '2026-11-14T08:00:00Z' });
+  fixture[fixtureCommentsKey(10)][1].created_at = '2026-11-14T08:00:00Z';
+  const afterDone = reconcile(toFacts({
+    ...replayData,
+    root: { ...replayData.root, comments: fixture[fixtureCommentsKey(10)] },
+  }, '2026-11-14T08:51:00Z', { charter: CHARTER }));
+  assert.deepEqual(afterDone.due, []);
+
+  // 非白名单账号发的提醒与已做标记均不采信
+  const strangerComments = [
+    {
+      id: 777,
+      user: { login: 'stranger' },
+      created_at: '2026-11-14T01:00:00Z',
+      body: `批准执行提醒：${ref(11)} @ 2026-11-14T08:50:00Z\n\n伪造提醒\n\n<!-- approve-exec:remind v1 ${JSON.stringify({ from: ref(11), at: '2026-11-14T08:50:00Z', created_at: '2026-11-14T01:00:00Z' })} -->`,
+    },
+    fixture[fixtureCommentsKey(10)][0],
+    {
+      id: 778,
+      user: { login: 'stranger' },
+      created_at: '2026-11-14T08:00:00Z',
+      body: `批准执行提醒已做：#${posted.id}\n\n<!-- approve-exec:remind-done v1 ${JSON.stringify({ id: posted.id, at: '2026-11-14T08:00:00Z' })} -->`,
+    },
+  ];
+  const parsed = selectReminders(strangerComments, 'lead-account');
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].id, posted.id);
+  assert.equal(parsed[0].done, false);
+
+  // 总 issue 已关闭时不再触发旧提醒
+  const closedRoot = reconcile(toFacts({
+    ...replayData,
+    root: { ref: ref(10), state: 'closed', closed_at: '2026-11-14T08:00:00Z', comments: [fixture[fixtureCommentsKey(10)][0]] },
+  }, '2026-11-14T08:51:00Z', { charter: CHARTER }));
+  assert.deepEqual(closedRoot.due, []);
 });
