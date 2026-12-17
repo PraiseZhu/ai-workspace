@@ -7,6 +7,7 @@ import {
   linkSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -15,6 +16,17 @@ import { join } from 'node:path';
 import { sumApprovedBudget } from '../scripts/lib/budget.mjs';
 import { FIXTURES_DIR, createTempEnv, runVs as runRepoVs, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget, scanDirForPattern } from './fixtures/approvals/signing-helpers.mjs';
+
+// 仓库已提交真实公钥（PraiseZhu/ai-workspace#290），「公钥不存在」改在沙盒里临时挪走公钥来测。
+function runWithoutPub(signing, args, env) {
+  const parked = `${signing.pubPath}.parked`;
+  renameSync(signing.pubPath, parked);
+  try {
+    return signing.runVs(args, env);
+  } finally {
+    renameSync(parked, signing.pubPath);
+  }
+}
 
 function setupGateFilm(root) {
   const filmDir = join(root, 'film');
@@ -133,8 +145,8 @@ test('SC1 gate verify rejects all 6 failure cases with exit 2 NOT_APPROVED and d
     assert.equal(JSON.parse(missingReplica.stdout).reason, reasons.get('replica_mismatch'));
     writeFileSync(signData.replica_path, origReplicaBytes);
 
-    // Case 6: config/approval.pub 不存在 (production repo CLI has no config/approval.pub)
-    recordFailure('missing_pubkey', runRepoVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], signing.envVerify));
+    // Case 6: config/approval.pub 不存在（技能目录里没有公钥时按未批准处理）
+    recordFailure('missing_pubkey', runWithoutPub(signing, ['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], signing.envVerify));
 
     // All 6 failure reasons must be mutually distinct
     assert.equal(reasons.size, 6);
@@ -480,21 +492,27 @@ test('Finding 4 regression: production CLI rejects --pub and ignores VIDEO_STUDI
     assert.equal(rPubStatus.status, 3);
     assert.equal(JSON.parse(rPubStatus.stdout).code, 'PUB_OVERRIDE_FORBIDDEN');
 
-    // 2. Passing VIDEO_STUDIO_APPROVAL_PUB to production CLI (no config/approval.pub) MUST NOT trust attacker pubkey
+    // 2. Passing VIDEO_STUDIO_APPROVAL_PUB to a CLI without config/approval.pub MUST NOT trust attacker pubkey
     const envWithPubSwap = {
       ...signing.envVerify,
       VIDEO_STUDIO_APPROVAL_PUB: attacker.pubPath,
     };
-    const rRepoVerify = runRepoVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], envWithPubSwap);
-    assert.equal(rRepoVerify.status, 2);
-    assert.equal(JSON.parse(rRepoVerify.stdout).reason, 'MISSING_PUBLIC_KEY');
+    const rNoPubVerify = runWithoutPub(signing, ['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], envWithPubSwap);
+    assert.equal(rNoPubVerify.status, 2);
+    assert.equal(JSON.parse(rNoPubVerify.stdout).reason, 'MISSING_PUBLIC_KEY');
 
-    const rRepoOrder = runRepoVs(
+    const rNoPubOrder = runWithoutPub(
+      signing,
       ['order', 'add', '--film', filmDir, '--order', 'atk-1', '--shot', 'S06', '--step', 'gen', '--maker-model', 'm', '--json'],
       envWithPubSwap,
     );
-    assert.equal(rRepoOrder.status, 3);
-    assert.equal(JSON.parse(rRepoOrder.stdout).code, 'NO_BUDGET');
+    assert.equal(rNoPubOrder.status, 3);
+    assert.equal(JSON.parse(rNoPubOrder.stdout).code, 'NO_BUDGET');
+
+    // 2b. The committed production key (repo config/approval.pub) does not trust the attacker either
+    const rRepoVerify = runRepoVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], envWithPubSwap);
+    assert.equal(rRepoVerify.status, 2);
+    assert.equal(JSON.parse(rRepoVerify.stdout).reason, 'INVALID_SIGNATURE');
 
     // 3. Even when a real config/approval.pub exists (sandbox), VIDEO_STUDIO_APPROVAL_PUB CANNOT swap it to attacker's pubkey
     const rSandboxVerify = signing.runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1', '--json'], envWithPubSwap);

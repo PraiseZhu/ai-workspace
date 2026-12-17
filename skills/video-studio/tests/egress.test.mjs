@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { FIXTURES_DIR, createTempEnv } from './fixtures/helpers.mjs';
+import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
+import { signGate } from './fixtures/accept/make-film.mjs';
+
+const DELIVERY = 'edit/delivery-v1.mp4';
+
+function setup(root, baseEnv) {
+  const signing = createTestSigningEnv(root, baseEnv);
+  const filmDir = join(root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+  mkdirSync(join(filmDir, 'edit'), { recursive: true });
+  writeFileSync(join(filmDir, DELIVERY), 'synthetic delivery\n');
+  return { signing, filmDir };
+}
+
+function egress(signing, filmDir, env = signing.envVerify) {
+  const res = signing.runVs(['egress', 'check', '--film', filmDir, '--asset', DELIVERY, '--service', 'google-drive', '--json'], env);
+  return { status: res.status, data: JSON.parse(res.stdout), raw: res };
+}
+
+function withTmp(prefix, fn) {
+  const tmp = createTempEnv(prefix);
+  try {
+    fn(tmp);
+  } finally {
+    tmp.cleanup();
+  }
+}
+
+test('SC7 egress check：交付包发往云端硬盘，关卡 3 批准缺失 → exit 3', () => {
+  withTmp('vs-egress-missing-', (tmp) => {
+    const a = setup(tmp.root, tmp.env);
+    const missing = egress(a.signing, a.filmDir);
+    assert.equal(missing.status, 3, missing.raw.stdout);
+    assert.equal(missing.data.code, 'EGRESS_DENIED');
+    assert.equal(missing.data.reason, 'APPROVAL_FILE_MISSING');
+  });
+});
+
+test('SC7 egress check：未签名的关卡 3 批准文件（手写 JSON）→ exit 3 拒绝外传', () => {
+  withTmp('vs-egress-unsigned-', (tmp) => {
+    const b = setup(tmp.root, tmp.env);
+    mkdirSync(join(b.filmDir, 'approvals'), { recursive: true });
+    writeFileSync(join(b.filmDir, 'approvals', 'g3-v1.json'), JSON.stringify({ gate: 'g3', decision: 'pass' }));
+    const unsigned = egress(b.signing, b.filmDir);
+    assert.equal(unsigned.status, 3, unsigned.raw.stdout);
+    assert.equal(unsigned.data.code, 'EGRESS_DENIED');
+    assert.equal(unsigned.data.reason, 'MISSING_SIGNATURE');
+  });
+});
+
+test('SC7 egress check：签名不对（别的私钥签的）→ exit 3', () => {
+  withTmp('vs-egress-wrongkey-', (tmp) => {
+    // 片子和副本两边一致，只是私钥不是本技能 config/approval.pub 对应的那把
+    const c = setup(join(tmp.root, 'film-root'), tmp.env);
+    const attacker = createTestSigningEnv(join(tmp.root, 'attacker'), tmp.env, { keyEntryName: 'ATK_KEY' });
+    const forged = { ...c.signing, envSign: { ...c.signing.envSign, [c.signing.keyEntryName]: attacker.privPem } };
+    signGate(forged, c.filmDir, 'g3', [DELIVERY]);
+    const wrong = egress(c.signing, c.filmDir);
+    assert.equal(wrong.status, 3, wrong.raw.stdout);
+    assert.equal(wrong.data.code, 'EGRESS_DENIED');
+    assert.equal(wrong.data.reason, 'INVALID_SIGNATURE');
+  });
+});
+
+test('SC7 egress check：测试密钥正确签名 → exit 0；签完改交付包 1 个字节 → exit 3', () => {
+  withTmp('vs-egress-signed-', (tmp) => {
+    const d = setup(tmp.root, tmp.env);
+    signGate(d.signing, d.filmDir, 'g3', [DELIVERY]);
+    const ok = egress(d.signing, d.filmDir);
+    assert.equal(ok.status, 0, ok.raw.stdout + ok.raw.stderr);
+    assert.equal(ok.data.allowed, true);
+    assert.equal(ok.data.gate_approval.gate, 'g3');
+    writeFileSync(join(d.filmDir, DELIVERY), 'synthetic delivery!\n');
+    const tampered = egress(d.signing, d.filmDir);
+    assert.equal(tampered.status, 3);
+    assert.equal(tampered.data.reason, 'FINGERPRINT_MISMATCH');
+  });
+});

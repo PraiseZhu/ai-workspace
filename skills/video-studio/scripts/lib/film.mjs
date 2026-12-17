@@ -10,6 +10,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+// 循环引用安全：approvals.mjs 也引用本文件，但两边都只在函数里用对方的导出，模块顶层不调用。
+import { verifyGate } from './approvals.mjs';
 import { EXIT_CODES, SKILL_ROOT, VsError } from './paths.mjs';
 
 export const VALID_MODES = Object.freeze(['A', 'C']);
@@ -640,19 +642,21 @@ export function computeScope(filmDir) {
   };
 }
 
-function hasGateApprovalFile(filmDir, gate) {
-  const approvalsDir = join(resolve(filmDir), 'approvals');
-  if (!existsSync(approvalsDir)) return false;
-  const entries = readdirSync(approvalsDir, { withFileTypes: true });
-  const prefix = `${gate.toLowerCase()}`;
-  return entries.some((entry) => {
-    if (!entry.isFile()) return false;
-    const lower = entry.name.toLowerCase();
-    return (lower === `${prefix}.json` || lower.startsWith(`${prefix}-`)) && lower.endsWith('.json');
-  });
+// 外传要求的关卡只认 BUILD 签名、验签通过的批准（和 gate verify 同一套）；
+// 文件缺失、未签名、签名不对、副本不一致或指纹变了，都按「没有批准」处理。
+function verifyRequiredGate(filmDir, gate, { env, configPath }) {
+  try {
+    const res = verifyGate(filmDir, gate, { env, configPath });
+    return { ok: true, version: res.version, approval_file: res.approval_file };
+  } catch (err) {
+    if (err instanceof VsError) {
+      return { ok: false, reason: err.details?.reason || err.ruleCode, message: err.message };
+    }
+    throw err;
+  }
 }
 
-export function checkEgress(filmDir, { asset, service }) {
+export function checkEgress(filmDir, { asset, service, env = process.env, configPath } = {}) {
   if (!asset || !String(asset).trim()) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_ASSET', 'egress check 需要提供 --asset');
   }
@@ -693,13 +697,18 @@ export function checkEgress(filmDir, { asset, service }) {
     globMatch('edit/master*', normAsset);
   const requiredGate = matched.requires_gate || (svc === 'google-drive' && isDelivery ? 'g3' : null);
 
-  if (requiredGate && !hasGateApprovalFile(filmDir, requiredGate)) {
-    throw new VsError(
-      EXIT_CODES.RULE_REJECTED,
-      'EGRESS_DENIED',
-      `素材 ${normAsset} 发往 ${svc} 需要先通过关卡 ${requiredGate}（缺少 approvals/${requiredGate}*.json）`,
-      { asset: normAsset, service: svc, missing_gate: requiredGate },
-    );
+  let gateApproval = null;
+  if (requiredGate) {
+    const verdict = verifyRequiredGate(filmDir, requiredGate, { env, configPath });
+    if (!verdict.ok) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'EGRESS_DENIED',
+        `素材 ${normAsset} 发往 ${svc} 需要关卡 ${requiredGate} 的签名批准，验签不通过（${verdict.reason}）：${verdict.message}`,
+        { asset: normAsset, service: svc, missing_gate: requiredGate, reason: verdict.reason },
+      );
+    }
+    gateApproval = { gate: requiredGate, version: verdict.version, approval_file: verdict.approval_file };
   }
 
   return {
@@ -709,6 +718,7 @@ export function checkEgress(filmDir, { asset, service }) {
     service: svc,
     matched_rule: matched.pattern,
     required_gate: requiredGate || null,
+    gate_approval: gateApproval,
   };
 }
 

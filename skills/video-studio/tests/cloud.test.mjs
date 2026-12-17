@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createTempEnv } from './fixtures/helpers.mjs';
+import { makeAcceptReadyFilm, md5Of } from './fixtures/accept/make-film.mjs';
+
+function cloudLines(filmDir) {
+  const p = join(filmDir, 'acceptance', 'cloud.jsonl');
+  if (!existsSync(p)) return [];
+  return readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+test('SC2 cloud record：md5 不一致 → exit 2 CLOUD_MISMATCH 且不写记录；一致 → exit 0 并写入记录', () => {
+  const tmp = createTempEnv('vs-cloud-record-');
+  try {
+    const f = makeAcceptReadyFilm(tmp.root, tmp.env, { cloud: false });
+    const delivery = join(f.filmDir, 'edit', 'delivery.mp4');
+    const localMd5 = md5Of(delivery);
+    const wrong = localMd5.replace(/^./, (c) => (c === '0' ? '1' : '0'));
+
+    const bad = f.runVs(
+      ['cloud', 'record', '--film', f.filmDir, '--file', 'edit/delivery.mp4', '--drive-id', 'fake-drive-id-9', '--md5', wrong, '--json'],
+      f.env,
+    );
+    assert.equal(bad.status, 2, bad.stdout);
+    const badData = JSON.parse(bad.stdout);
+    assert.equal(badData.code, 'CLOUD_MISMATCH');
+    assert.equal(badData.md5_local, localMd5);
+    assert.deepEqual(cloudLines(f.filmDir), []);
+
+    const ok = f.runVs(
+      ['cloud', 'record', '--film', f.filmDir, '--file', 'edit/delivery.mp4', '--drive-id', 'fake-drive-id-9', '--md5', localMd5.toUpperCase(), '--json'],
+      f.env,
+    );
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    const lines = cloudLines(f.filmDir);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].file, 'edit/delivery.mp4');
+    assert.equal(lines[0].drive_id, 'fake-drive-id-9');
+    assert.equal(lines[0].md5_readback, localMd5);
+    assert.equal(lines[0].target_folder, 'VideoStudio/片子/synth-film/交付/');
+
+    // 读回大小不一致同样拒绝
+    const badSize = f.runVs(
+      ['cloud', 'record', '--film', f.filmDir, '--file', 'edit/delivery.mp4', '--drive-id', 'fake-drive-id-9', '--md5', localMd5, '--size', '1', '--json'],
+      f.env,
+    );
+    assert.equal(badSize.status, 2);
+    assert.equal(JSON.parse(badSize.stdout).code, 'CLOUD_MISMATCH');
+
+    // 不在交付包里的文件（母版、过程文件）不归档；md5 格式不对是参数错误
+    const master = f.runVs(
+      ['cloud', 'record', '--film', f.filmDir, '--file', 'edit/master.mov', '--drive-id', 'x', '--md5', md5Of(join(f.filmDir, 'edit', 'master.mov')), '--json'],
+      f.env,
+    );
+    assert.equal(master.status, 3);
+    assert.equal(JSON.parse(master.stdout).code, 'NOT_IN_DELIVERY');
+    const badMd5 = f.runVs(['cloud', 'record', '--film', f.filmDir, '--file', 'edit/delivery.mp4', '--drive-id', 'x', '--md5', 'abc', '--json'], f.env);
+    assert.equal(badMd5.status, 1);
+    assert.equal(JSON.parse(badMd5.stdout).code, 'BAD_MD5');
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('cloud plan：关卡 3 没签名 → exit 3 EGRESS_DENIED；签名后列出交付包与本机 md5、目标目录', () => {
+  const tmp = createTempEnv('vs-cloud-plan-');
+  try {
+    const unsigned = makeAcceptReadyFilm(join(tmp.root, 'a'), tmp.env, { signG3: false, cloud: false });
+    const denied = unsigned.runVs(['cloud', 'plan', '--film', unsigned.filmDir, '--json'], unsigned.env);
+    assert.equal(denied.status, 3, denied.stdout);
+    assert.equal(JSON.parse(denied.stdout).code, 'EGRESS_DENIED');
+    const deniedRecord = unsigned.runVs(
+      ['cloud', 'record', '--film', unsigned.filmDir, '--file', 'edit/delivery.mp4', '--drive-id', 'x', '--md5', md5Of(join(unsigned.filmDir, 'edit', 'delivery.mp4')), '--json'],
+      unsigned.env,
+    );
+    assert.equal(deniedRecord.status, 3);
+    assert.equal(JSON.parse(deniedRecord.stdout).code, 'EGRESS_DENIED');
+
+    const signed = makeAcceptReadyFilm(join(tmp.root, 'b'), tmp.env, { cloud: false });
+    const plan = signed.runVs(['cloud', 'plan', '--film', signed.filmDir, '--json'], signed.env);
+    assert.equal(plan.status, 0, plan.stdout + plan.stderr);
+    const data = JSON.parse(plan.stdout);
+    assert.equal(data.target_folder, 'VideoStudio/片子/synth-film/交付/');
+    assert.deepEqual(data.files.map((x) => x.path), ['edit/delivery.mp4']);
+    assert.equal(data.files[0].md5, md5Of(join(signed.filmDir, 'edit', 'delivery.mp4')));
+    assert.equal(data.files[0].recorded, false);
+    assert.deepEqual(data.pending, ['edit/delivery.mp4']);
+  } finally {
+    tmp.cleanup();
+  }
+});

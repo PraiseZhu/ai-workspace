@@ -1,0 +1,166 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createTempEnv } from './fixtures/helpers.mjs';
+import { makeAcceptReadyFilm } from './fixtures/accept/make-film.mjs';
+
+function accept(f, extra = ['--sessions-closed']) {
+  const res = f.runVs(['accept', '--film', f.filmDir, ...extra, '--json'], f.env);
+  let data = null;
+  try {
+    data = JSON.parse(res.stdout);
+  } catch {
+    data = null;
+  }
+  return { status: res.status, data, raw: res };
+}
+
+function item(data, key) {
+  return data.items.find((i) => i.key === key);
+}
+
+function withFilm(prefix, opts, fn) {
+  const tmp = createTempEnv(prefix);
+  try {
+    fn(makeAcceptReadyFilm(tmp.root, tmp.env, opts));
+  } finally {
+    tmp.cleanup();
+  }
+}
+
+test('SC1 全部合规 → exit 0 ACCEPT_PASS，10 项都通过并写 acceptance/accept-1.json（带指纹）', () => {
+  withFilm('vs-accept-pass-', {}, (f) => {
+    const r = accept(f);
+    assert.equal(r.status, 0, r.raw.stdout + r.raw.stderr);
+    assert.equal(r.data.code, 'ACCEPT_PASS');
+    assert.equal(r.data.items.length, 10);
+    assert.ok(r.data.items.every((i) => i.status === 'pass'), JSON.stringify(r.data.items));
+    assert.equal(r.data.record_file, 'acceptance/accept-1.json');
+    const record = JSON.parse(readFileSync(join(f.filmDir, 'acceptance', 'accept-1.json'), 'utf8'));
+    assert.equal(record.verdict, 'pass');
+    assert.ok(record.decided_at);
+    assert.match(record.fingerprints.master.sha256, /^[0-9a-f]{64}$/);
+    assert.equal(record.fingerprints.delivery[0].path, 'edit/delivery.mp4');
+
+    // 第 7 项要 BUILD 核对执行会话后加 --sessions-closed；不加时未就绪（exit 3），不写结论文件
+    const noAttest = accept(f, []);
+    assert.equal(noAttest.status, 3);
+    assert.equal(noAttest.data.code, 'ACCEPT_NOT_READY');
+    assert.deepEqual(noAttest.data.not_ready, [7]);
+    assert.deepEqual(readdirSync(join(f.filmDir, 'acceptance')).filter((n) => n.startsWith('accept-')), ['accept-1.json']);
+  });
+});
+
+test('SC1 母版改 1 个字节 → exit 2 不通过（关卡 3 指纹与母版交接处验片都不过）', () => {
+  withFilm('vs-accept-master-', {}, (f) => {
+    const master = join(f.filmDir, 'edit', 'master.mov');
+    const buf = readFileSync(master);
+    buf[0] ^= 0x01;
+    writeFileSync(master, buf);
+    const r = accept(f);
+    assert.equal(r.status, 2, r.raw.stdout);
+    assert.equal(r.data.code, 'ACCEPT_FAIL');
+    assert.equal(item(r.data, 'g3_signature').status, 'fail');
+    assert.equal(item(r.data, 'g3_signature').reason, 'FINGERPRINT_MISMATCH');
+    assert.equal(item(r.data, 'master_qc').status, 'fail');
+  });
+});
+
+test('SC1 片子里的批准文件和批准副本 <代号>/ 下的副本不一致 → exit 2 不通过', () => {
+  withFilm('vs-accept-replica-', {}, (f) => {
+    const replica = join(f.signing.approvalsDir, 'synth-film', 'g1-v1.json');
+    appendFileSync(replica, ' ');
+    const r = accept(f);
+    assert.equal(r.status, 2, r.raw.stdout);
+    assert.equal(item(r.data, 'replica').status, 'fail');
+    assert.match(item(r.data, 'replica').detail, /g1-v1\.json 和副本不一致/);
+  });
+});
+
+test('SC1 某镜最新 report.json 是 needs_human 且没有签名免检记录 → exit 2；有随关卡 3 签名的免检记录 → 通过', () => {
+  withFilm('vs-accept-nh-nowaiver-', { needsHuman: true, waive: false }, (f) => {
+    const r = accept(f);
+    assert.equal(r.status, 2, r.raw.stdout);
+    assert.equal(item(r.data, 'shot_qc').status, 'fail');
+    assert.match(item(r.data, 'shot_qc').detail, /S07.*needs_human.*没有免检记录/);
+  });
+
+  withFilm('vs-accept-nh-waived-', { needsHuman: true, waive: true }, (f) => {
+    const r = accept(f);
+    assert.equal(r.status, 0, r.raw.stdout);
+    assert.deepEqual(item(r.data, 'shot_qc').shots.find((s) => s.shot === 'S07').waived, ['likeness']);
+
+    // 免检记录在关卡 3 签名之后才写（没被签名覆盖）→ 不算
+    const late = join(f.filmDir, 'qc', 'S07', 'v1', 'waiver.json');
+    const doc = JSON.parse(readFileSync(late, 'utf8'));
+    writeFileSync(late, `${JSON.stringify({ ...doc, words: '后补的话' }, null, 2)}\n`);
+    const r2 = accept(f);
+    assert.equal(r2.status, 2);
+    assert.equal(item(r2.data, 'shot_qc').status, 'fail');
+  });
+
+  // 只有 needs_human 才能免检
+  withFilm('vs-accept-waive-pass-', {}, (f) => {
+    const w = f.runVs(['accept', 'waive', '--film', f.filmDir, '--shot', 'S06', '--attempt', '1', '--words', '可以', '--json'], f.env);
+    assert.equal(w.status, 3);
+    assert.equal(JSON.parse(w.stdout).code, 'NOT_NEEDS_HUMAN');
+  });
+});
+
+test('SC1 云端读回 md5 和本机不一致 → exit 2 不通过；还没归档 → 未就绪', () => {
+  withFilm('vs-accept-cloud-', {}, (f) => {
+    appendFileSync(
+      join(f.filmDir, 'acceptance', 'cloud.jsonl'),
+      `${JSON.stringify({ schema: 1, type: 'cloud', file: 'edit/delivery.mp4', drive_id: 'fake-drive-id-2', md5_readback: '0'.repeat(32), recorded_at: '2026-12-17T09:00:00.000Z' })}\n`,
+    );
+    const r = accept(f);
+    assert.equal(r.status, 2, r.raw.stdout);
+    assert.equal(item(r.data, 'cloud').status, 'fail');
+    assert.equal(item(r.data, 'cloud').code, 'CLOUD_MISMATCH');
+  });
+
+  withFilm('vs-accept-nocloud-', { cloud: false }, (f) => {
+    const r = accept(f);
+    assert.equal(r.status, 3, r.raw.stdout);
+    assert.equal(r.data.code, 'ACCEPT_NOT_READY');
+    assert.deepEqual(r.data.not_ready, [10]);
+    assert.ok(!existsSync(join(f.filmDir, 'acceptance', 'accept-1.json')), '未就绪不写结论文件');
+  });
+});
+
+test('SC1 还有没收取的下单 → exit 3 未就绪', () => {
+  withFilm('vs-accept-pending-', {}, (f) => {
+    const add = f.runVs(
+      ['order', 'add', '--film', f.filmDir, '--order', 'acc-2', '--shot', 'S07', '--step', 'keyframe', '--maker-model', 'gpt-test'],
+      f.env,
+    );
+    assert.equal(add.status, 0, add.stderr);
+    const r = accept(f);
+    assert.equal(r.status, 3, r.raw.stdout);
+    assert.equal(r.data.code, 'ACCEPT_NOT_READY');
+    assert.deepEqual(r.data.failed, []);
+    assert.deepEqual(item(r.data, 'pending_orders').pending_orders, ['acc-2']);
+  });
+});
+
+test('终验：关卡 3 缺失 → 不通过；在跑的代码渲染 → 未就绪；accept files 列出关卡 3 要覆盖的文件', () => {
+  withFilm('vs-accept-nog3-', { signG3: false, cloud: false }, (f) => {
+    const r = accept(f);
+    assert.equal(r.status, 2);
+    assert.equal(item(r.data, 'g3_signature').reason, 'APPROVAL_FILE_MISSING');
+
+    const files = JSON.parse(f.runVs(['accept', 'files', '--film', f.filmDir, '--json'], f.env).stdout).files;
+    assert.deepEqual(files.slice(0, 3), ['edit/master.mov', 'edit/edl.json', 'edit/delivery.mp4']);
+    assert.ok(files.includes('qc/S06/v1/report.json') && files.includes('qc/S06/v2/report.json') && files.includes('qc/S07/v1/report.json'));
+  });
+
+  withFilm('vs-accept-render-', {}, (f) => {
+    // 本进程 pid 一定活着：模拟 render 正在用的 Chrome 用户目录
+    mkdirSync(join(f.filmDir, 'tmp', 'render', 'S07', `chrome-profile-${process.pid}-abcd1234`), { recursive: true });
+    mkdirSync(join(f.filmDir, 'tmp', 'render', 'S07', 'chrome-profile-999999999-dead0000'), { recursive: true });
+    const r = accept(f);
+    assert.equal(r.status, 3, r.raw.stdout);
+    assert.equal(item(r.data, 'running_renders').running.length, 1);
+  });
+});

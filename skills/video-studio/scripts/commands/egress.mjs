@@ -24,6 +24,7 @@ export async function run(argv, ctx = {}) {
   const res = checkEgress(flags.film, {
     asset: flags.asset,
     service: flags.service,
+    env: ctx.env || process.env,
   });
   if (flags.json || ctx.json) {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
