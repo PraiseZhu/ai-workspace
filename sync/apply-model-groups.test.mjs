@@ -67,6 +67,8 @@ function writeHomeLocalValues(home, values = FAKE_LOCAL_VALUES) {
 const SPEC = loadRoutesSpec(REPO_ROOT);
 const PREFIX = SPEC.routeIdPrefix;
 const ANTIGRAVITY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+// The OpenAI (GPT) subscription connected on the PC (PraiseZhu/ai-workspace#337).
+const PC_OPENAI_SUB = 'openai-sub-0615a691';
 const ALL_IDS = [
   'praise-decide',
   'praise-write-ui',
@@ -155,9 +157,10 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     strategy: 'order',
     candidates: [
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud },
-      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'] },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC },
+      // PraiseZhu/ai-workspace#337: the smallest Claude account (Praise Linux) goes last
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'] },
     ],
     effort: 'high',
   });
@@ -167,6 +170,8 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   assert.deepEqual(
     byId['praise-write-logic'].candidates.map((c) => [c.providerId, c.model, c.agentDeviceId]),
     [
+      // PraiseZhu/ai-workspace#337: the GPT subscription on the PC first, the Art Cindy gateway as fallback
+      [PC_OPENAI_SUB, 'gpt-6.3-astra', DEV.PC],
       ['art-cindy', 'gpt-6.3-astra', DEV['M4 PRO']],
       [ANTIGRAVITY, 'gemini-4-neon', DEV.PC],
     ],
@@ -206,9 +211,9 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     strategy: 'order',
     candidates: [
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud, effort: 'xhigh' },
-      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'], effort: 'xhigh' },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'xhigh' },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'xhigh' },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'], effort: 'xhigh' },
     ],
     effort: 'xhigh',
   });
@@ -220,17 +225,23 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   });
   assert.deepEqual(byId['praise-review'].candidates[1], {
     agentKind: 'codex',
+    providerId: PC_OPENAI_SUB,
+    model: 'gpt-6.3-astra',
+    agentDeviceId: DEV.PC,
+  });
+  assert.deepEqual(byId['praise-review'].candidates[2], {
+    agentKind: 'codex',
     providerId: 'art-cindy',
     model: 'gpt-6.3-astra',
     agentDeviceId: DEV['M4 PRO'],
   });
-  assert.deepEqual(byId['praise-review'].candidates[2], {
+  assert.deepEqual(byId['praise-review'].candidates[3], {
     agentKind: 'pi',
     providerId: 'xd',
     model: 'deepseek/deepseek-flash:discount',
     effort: 'max',
   });
-  // 2026-12-14 user edit: review routes try Gemini first, then GPT 6.3 Astra, then DeepSeek.
+  // 2026-12-14 user edit: review routes try Gemini first, then GPT 6.3 Astra (subscription, then gateway), then DeepSeek.
   assert.equal(byId['praise-review'].strategy, 'order');
   assert.equal(byId['praise-review-deep'].strategy, 'order');
   assert.equal(byId['praise-e2e'].strategy, 'order');
@@ -246,10 +257,11 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     assert.deepEqual(byId[id].candidates.map((c) => c.model), [
       'gemini-4-neon',
       'gpt-6.3-astra',
+      'gpt-6.3-astra',
       'deepseek/deepseek-flash:discount',
     ]);
     // 2026-12-12 M4 PRO: only DeepSeek carries its own effort; the other sources follow the route
-    assert.deepEqual(byId[id].candidates.map((c) => c.effort), [undefined, undefined, 'max']);
+    assert.deepEqual(byId[id].candidates.map((c) => c.effort), [undefined, undefined, undefined, 'max']);
   }
   const RANK = ['low', 'medium', 'high', 'xhigh', 'max'];
   assert.equal(byId['praise-review'].effort, 'high');
@@ -280,7 +292,8 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
 
 test('a source on the target device itself is written without agentDeviceId', () => {
   const m4 = Object.fromEntries(selectRoutesForDevice(SPEC, 'm4-pro').map((r) => [r.id, r]));
-  assert.deepEqual(m4['praise-write-logic'].candidates[0], {
+  assert.equal(m4['praise-write-logic'].candidates[0].agentDeviceId, DEV.PC);
+  assert.deepEqual(m4['praise-write-logic'].candidates[1], {
     agentKind: 'codex',
     providerId: 'art-cindy',
     model: 'gpt-6.3-astra',
@@ -291,6 +304,69 @@ test('a source on the target device itself is written without agentDeviceId', ()
   widened.devices['praise-playstation'].routes = ['praise-review'];
   const pc = selectRoutesForDevice(widened, 'praise-playstation');
   assert.equal(pc[0].candidates.find((c) => c.model === 'gemini-4-neon').agentDeviceId, undefined);
+});
+
+// PraiseZhu/ai-workspace#337: the praise-* routes as they were before the GPT subscription was added and the
+// smallest Claude account moved last. Each source is `model@at/provider` (`-` = no `at`), `:effort` when it has one.
+const ROUTES_BEFORE_337 = {
+  'praise-decide': ['order', 'xhigh', ['claude-opus-5-5@GoogleCloud/anthropic:xhigh', 'claude-opus-5-5@Praise Linux/anthropic:xhigh', `gemini-4-neon@PC/${ANTIGRAVITY}:xhigh`, `claude-opus-5-5@PC/${ANTIGRAVITY}:xhigh`]],
+  'praise-write-ui': ['order', 'high', ['claude-opus-5-5@GoogleCloud/anthropic', 'claude-opus-5-5@Praise Linux/anthropic', `gemini-4-neon@PC/${ANTIGRAVITY}`, `claude-opus-5-5@PC/${ANTIGRAVITY}`]],
+  'praise-write-logic': ['cheapest', 'high', ['gpt-6.3-astra@M4 PRO/art-cindy', `gemini-4-neon@PC/${ANTIGRAVITY}`]],
+  'praise-small-ui': ['order', 'medium', ['claude-opus-5-5@GoogleCloud/anthropic', 'claude-opus-5-5@Praise Linux/anthropic', `gemini-4-neon@PC/${ANTIGRAVITY}`, `claude-opus-5-5@PC/${ANTIGRAVITY}`]],
+  'praise-small-logic': ['cheapest', 'medium', ['gpt-6.3-astra@M4 PRO/art-cindy', `gemini-4-neon@PC/${ANTIGRAVITY}`]],
+  'praise-im': ['order', 'medium', [`gemini-4-neon@PC/${ANTIGRAVITY}`]],
+  'praise-review': ['order', 'high', [`gemini-4-neon@PC/${ANTIGRAVITY}`, 'gpt-6.3-astra@M4 PRO/art-cindy', 'deepseek/deepseek-flash:discount@-/xd:max']],
+  'praise-review-deep': ['order', 'xhigh', [`gemini-4-neon@PC/${ANTIGRAVITY}`, 'gpt-6.3-astra@M4 PRO/art-cindy', 'deepseek/deepseek-flash:discount@-/xd:max']],
+  'praise-e2e': ['order', 'high', ['deepseek/deepseek-flash:discount@-/xd', 'deepseek/deepseek-v4.1-flash@-/xd', 'meta/muse-ember-1.1@-/xd', 'xiaomi/mimo-v2.6-pro@-/xd']],
+  'praise-handtest': ['order', 'high', ['deepseek/deepseek-flash:discount@-/xd', 'xiaomi/mimo-v2.6-pro@-/xd', 'qwen/qwen4-max@-/xd']],
+};
+const sourceKey = (c) => `${c.model}@${c.at ?? '-'}/${c.providerId}${c.effort ? `:${c.effort}` : ''}`;
+const ASTRA_GATEWAY = 'gpt-6.3-astra@M4 PRO/art-cindy';
+const ASTRA_SUB = `gpt-6.3-astra@PC/${PC_OPENAI_SUB}`;
+const OPUS_SMALL = 'claude-opus-5-5@Praise Linux/anthropic';
+
+test('#337 SC1: the only changes to praise-* are a PC subscription Astra before each gateway Astra and Praise Linux Opus moved last', () => {
+  assert.deepEqual(Object.keys(ROUTES_BEFORE_337), ALL_IDS);
+  for (const route of SPEC.routes) {
+    const [strategy, effort, before] = ROUTES_BEFORE_337[route.id];
+    assert.equal(route.strategy, strategy, `${route.id} strategy`);
+    assert.equal(route.effort, effort, `${route.id} effort`);
+    const now = route.candidates.map(sourceKey);
+    // change 1: every gateway Astra source now has the subscription Astra right before it, with the same effort
+    route.candidates.forEach((c, i) => {
+      if (sourceKey(c).startsWith(ASTRA_GATEWAY)) {
+        assert.equal(sourceKey(route.candidates[i - 1] ?? {}), sourceKey(c).replace(ASTRA_GATEWAY, ASTRA_SUB), `${route.id} #${i}`);
+        assert.equal(route.candidates[i - 1].agentKind, 'codex', route.id);
+      }
+    });
+    // change 2: undo the Praise Linux move on the old list; dropping the new subscription sources must give it back
+    const expected = [...before.filter((k) => !k.startsWith(OPUS_SMALL)), ...before.filter((k) => k.startsWith(OPUS_SMALL))];
+    assert.deepEqual(now.filter((k) => !k.startsWith(ASTRA_SUB)), expected, route.id);
+    // nothing else was added: the only new sources are subscription Astra, one per gateway Astra
+    assert.equal(now.filter((k) => k.startsWith(ASTRA_SUB)).length, before.filter((k) => k.startsWith(ASTRA_GATEWAY)).length, route.id);
+  }
+});
+
+test('#337 SC2: Praise Linux Opus is the last source of every route that has it (video-qc-b keeps Gemini last)', () => {
+  const routes = [...SPEC.routes, ...VIDEO.routes];
+  const withSmall = routes.filter((r) => r.candidates.some((c) => c.model === 'claude-opus-5-5' && c.at === 'Praise Linux'));
+  assert.ok(withSmall.length >= 3);
+  for (const route of withSmall) {
+    const idx = route.candidates.findIndex((c) => c.model === 'claude-opus-5-5' && c.at === 'Praise Linux');
+    if (route.id === 'video-qc-b') {
+      // video-qc starts on Gemini, so the second checker keeps Gemini as its very last resort (issue table, row qc-b)
+      assert.equal(route.candidates.at(-1).model, 'gemini-4-neon');
+      assert.equal(idx, route.candidates.length - 2);
+      continue;
+    }
+    assert.equal(idx, route.candidates.length - 1, route.id);
+  }
+  // no route anywhere carries an overseas model through Cindy AI
+  for (const route of routes) {
+    for (const c of route.candidates) {
+      if (c.providerId === 'xd') assert.doesNotMatch(c.model, /^(anthropic|openai|google|x-ai)\/|claude|gpt|gemini|grok/i, route.id);
+    }
+  }
 });
 
 // PraiseZhu/ai-workspace#61 SC2: only the lead hosts keep the routes; other computers use them remotely
@@ -590,7 +666,8 @@ test('apply-harness-live writes the device routes when called with a device', (t
     [...ALL_IDS, ...VIDEO_IDS],
   );
   const logic = stored.routes.find((r) => r.id === 'praise-write-logic');
-  assert.equal(logic.candidates[0].agentDeviceId, undefined); // its first source runs on M4 PRO itself
+  assert.equal(logic.candidates[0].agentDeviceId, DEV.PC); // the GPT subscription on the PC (#337)
+  assert.equal(logic.candidates[1].agentDeviceId, undefined); // the gateway Astra runs on M4 PRO itself
 
   const broken = join(ownerDir, 'model-groups.json');
   writeFileSync(broken, '{ broken');
@@ -809,7 +886,7 @@ test('video definition: 7 routes, all video-, every source on the vision-verifie
   assert.deepEqual(VIDEO.routes.map((r) => r.id), VIDEO_IDS);
   assert.deepEqual(
     VIDEO.routes.map((r) => `${r.id}:${r.effort}`),
-    ['video-director:xhigh', 'video-story:xhigh', 'video-art:high', 'video-make:high', 'video-qc:high', 'video-qc-b:high', 'video-tweak:medium'],
+    ['video-director:high', 'video-story:high', 'video-art:medium', 'video-make:medium', 'video-qc:high', 'video-qc-b:high', 'video-tweak:low'],
   );
   assert.ok(VIDEO.routes.every((r) => r.strategy === 'order'));
   // 2026-12-16 user: the whole video studio runs on M4 PRO only
@@ -896,6 +973,34 @@ test('video definition: video-qc and video-qc-b share no model with the first vi
   assert.ok(VIDEO_STORED_ON_M4().every((r) => !('independentOf' in r)));
 });
 
+// PraiseZhu/ai-workspace#337 SC3: video sources and efforts, row by row as the issue table lists them
+test('#337 SC3: video routes follow the issue table; video-qc and video-qc-b start on different models', () => {
+  const SUB = `gpt-6.3-astra@PC/${PC_OPENAI_SUB}`;
+  const GW = 'gpt-6.3-astra@M4 PRO/art-cindy';
+  const GC = 'claude-opus-5-5@GoogleCloud/anthropic';
+  const PL = 'claude-opus-5-5@Praise Linux/anthropic';
+  const GEM = `gemini-4-neon@PC/${ANTIGRAVITY}`;
+  const TABLE = {
+    'video-director': ['high', [SUB, GW, GC, GEM, PL]],
+    'video-story': ['high', [GC, SUB, GW, GEM, PL]],
+    'video-art': ['medium', [SUB, GW, GEM, GC, PL]],
+    'video-make': ['medium', [SUB, GW, GEM, GC, PL]],
+    'video-qc': ['high', [GEM, GC, PL]],
+    'video-qc-b': ['high', [GC, PL, GEM]],
+    'video-tweak': ['low', [GEM, SUB, GW, GC, PL]],
+  };
+  assert.deepEqual(VIDEO.routes.map((r) => r.id), Object.keys(TABLE));
+  for (const route of VIDEO.routes) {
+    const [effort, sources] = TABLE[route.id];
+    assert.equal(route.effort, effort, route.id);
+    assert.deepEqual(route.candidates.map(sourceKey), sources, route.id);
+  }
+  const byId = Object.fromEntries(VIDEO.routes.map((r) => [r.id, r]));
+  assert.notEqual(byId['video-qc'].candidates[0].model, byId['video-qc-b'].candidates[0].model);
+  // the subscription Astra is on the vision-verified list (2026-12-18 six-panel test, PR body)
+  assert.ok(VIDEO.visionVerified.includes('gpt-6.3-astra@PC'));
+});
+
 test('video apply: M4 PRO gets every praise-* then 7 video-*, Lead Agent and src: routes kept after them; second run unchanged', (t) => {
   const file = writeModelGroups(t, [LEAD_AGENT, OLD_REVIEW, SRC_ROUTE]);
   const first = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file] });
@@ -910,18 +1015,19 @@ test('video apply: M4 PRO gets every praise-* then 7 video-*, Lead Agent and src
   assert.deepEqual(stored.routes.at(-1), SRC_ROUTE);
   assert.deepEqual(stored.hiddenAuto, ['auto:x']);
   const byId = Object.fromEntries(stored.routes.map((r) => [r.id, r]));
-  // Astra runs on M4 PRO itself: no agentDeviceId; the other sources point at their computers
+  // the gateway Astra runs on M4 PRO itself: no agentDeviceId; the other sources point at their computers
   assert.deepEqual(byId['video-director'], {
     id: 'video-director',
     name: 'Video Director',
     strategy: 'order',
     candidates: [
+      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC },
       { agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.3-astra' },
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud },
-      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'] },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'] },
     ],
-    effort: 'xhigh',
+    effort: 'high',
     note: VIDEO.routes[0].note,
   });
   assert.deepEqual(

@@ -6,7 +6,7 @@ trigger: 批准执行
 
 # approve-exec — 批准执行
 
-独立 issue 采用 `mode: "direct"` 时不创建 lead。BUILD 先直接派一个执行会话，拿到执行会话地址后再按 `charter.mjs parse-start` 与 `charter.mjs write` 落盘章程，并置顶该会话。执行会话自己当 lead、自己判定合并，负责登记 dispatch 事件、Draft PR、CI、审查与 e2e、自检、转正式、合并、部署、首轮证据、自动化清理、清工作树和真机项收尾（界面档真机项的出测试包与三层比对在合并前做完）：自检后直接转正式，不发「批准执行待验收」；合并前、合并后都不向 BUILD 发进展或合并结果，闭环做完只把一条 `[批准执行] 交接验收` 发给章程的 `acceptor_session`。
+独立 issue 采用 `mode: "direct"` 时不创建 lead。BUILD 先直接派一个执行会话，拿到执行会话地址后再按 `charter.mjs parse-start` 与 `charter.mjs write` 落盘章程。执行会话自己当 lead、自己判定合并，负责登记 dispatch 事件、Draft PR、CI、审查与 e2e、自检、转正式、合并、部署、首轮证据、自动化清理、清工作树和真机项收尾（界面档真机项的出测试包与三层比对在合并前做完）：自检后直接转正式，不发「批准执行待验收」；合并前、合并后都不向 BUILD 发进展或合并结果，闭环做完只把一条 `[批准执行] 交接验收` 发给章程的 `acceptor_session`。
 
 总 issue 模式的执行会话向章程中的 `lead_session` 汇报。direct 模式的执行会话不能向自己回报，发给 BUILD 的 `acceptor_session` 只有交接验收、需要用户点名、改总 issue 范围、事故或卡住 4 种（见 [owner-protocol.md「direct 模式」](references/owner-protocol.md)）。BUILD 只接收消息表中的四种固定前缀。
 
@@ -28,7 +28,7 @@ trigger: 批准执行
 | `[批准执行] 交接验收 <owner/repo#号>` | lead | BUILD | lead 完成全部子 issue 后交接总 issue |
 | `[批准执行] 需要用户点名 <owner/repo#号>` | lead | BUILD | 需要用户当次授权的操作 |
 | `[批准执行] 改总 issue 范围 <owner/repo#号>` | lead | BUILD | 总 issue 的范围或验收标准必须调整 |
-| `[批准执行] 事故或卡住 <owner/repo#号>` | lead | BUILD | 发生事故、缺权限或无法继续 |
+| `[批准执行] 事故或卡住 <owner/repo#号>` | lead | BUILD | 发生事故、缺权限或无法继续；含公开仓推送前的放行申请，第二行格式见 [owner-protocol.md「给 lead 发消息」](references/owner-protocol.md) |
 | `已合并 PR #N` | 执行会话 | lead | PR 合并且 GitHub 插件清理检查完成后 |
 | `PR #N 已关闭未合并` | 执行会话 | lead | PR 关闭未合并且 GitHub 插件清理检查完成后 |
 

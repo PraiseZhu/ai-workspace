@@ -2,7 +2,7 @@
 
 ## direct 模式（独立 issue）
 
-章程含 `mode: "direct"` 时，BUILD 先派出执行会话并拿到地址，再用 `charter.mjs parse-start` 解析开工消息，用 `charter.mjs write` 把章程写到独立 issue，并置顶执行会话。执行会话收到开工消息后先用 `event.mjs emit --type dispatch --item <独立 issue> --session <当前会话 id>` 登记派发事件。direct 执行会话自己当 lead、自己判定合并，按以下顺序闭环：开 Draft PR 并写任务 issue、等 CI 全绿、按仓规则做审查和 e2e、写自检记录、把当前 head 与每条 SC 的证据写进 PR、转正式、按 `pr-merge` 合并，Mivo PR 按仓库规则交合并伙伴，走仓库已有部署入口并取得首轮真实运行证据，确认 B2 五机同步完成，删除本 run 定时任务，清工作树并完成真机项收尾（界面档真机项的出测试包与三层比对在合并前做完）。合并前、合并后都不给 BUILD 发进展、待验收或合并结果；闭环做完后只给 BUILD 的 `acceptor_session` 发一条 `[批准执行] 交接验收`（格式同 SKILL.md「交接给 BUILD」），交接包含自动化删除清单，不向自己回报。执行会话地址写在 direct 章程的 `lead_session`，供对账叫醒，不产生「派下一批」或「lead 重新判」提醒。
+章程含 `mode: "direct"` 时，BUILD 先派出执行会话并拿到地址，再用 `charter.mjs parse-start` 解析开工消息，用 `charter.mjs write` 把章程写到独立 issue（不置顶执行会话）。执行会话收到开工消息后先用 `event.mjs emit --type dispatch --item <独立 issue> --session <当前会话 id>` 登记派发事件。direct 执行会话自己当 lead、自己判定合并，按以下顺序闭环：开 Draft PR 并写任务 issue、等 CI 全绿、按仓规则做审查和 e2e、写自检记录、把当前 head 与每条 SC 的证据写进 PR、转正式、按 `pr-merge` 合并，Mivo PR 按仓库规则交合并伙伴，走仓库已有部署入口并取得首轮真实运行证据，确认 B2 五机同步完成，删除本 run 定时任务，清工作树并完成真机项收尾（界面档真机项的出测试包与三层比对在合并前做完）。合并前、合并后都不给 BUILD 发进展、待验收或合并结果；闭环做完后只给 BUILD 的 `acceptor_session` 发一条 `[批准执行] 交接验收`（格式同 SKILL.md「交接给 BUILD」），交接包含自动化删除清单，不向自己回报。执行会话地址写在 direct 章程的 `lead_session`，供对账叫醒，不产生「派下一批」或「lead 重新判」提醒。
 
 direct 模式的自检记录必须绑定当前 40 位 head，并同时写明审查与 e2e 的结论。老仓 `xindong/mivo-canvas-plugin` 与非 Mivo 仓照旧本地审查 + e2e，完成两项检查后用 `event.mjs emit --type prereview --item <独立 issue> --pr <号> --head <当前 sha> --note "审查通过；e2e 通过"` 记录自检，自检后直接转正式（第 7 步「通过」那条的做法），按 `pr-merge` 合并或交合并伙伴，不发「批准执行待验收」，也不等任何人回复。新 Mivo 仓（`xindong/cindy-mivo-plugin`）不预审、不派本地审查 Worker，只派 e2e（推送后立即派、和 CI 同时跑，见第 5 步）：常规流程先完成 CI 与本地 e2e 后直接转正式（`gh pr ready`）以触发审查机（Draft PR 不触发审查机）；待当前 head 上 `review-pr` 检查结论为 success、标题不含「自动放行」且 PR 带 `mivo-review:merge-ready` 标签（审查机放行）后，再补记绑定当前 head 的 `prereview`（备注 `审查：放行（审查机，<review-pr 检查链接>）；e2e：通过（<Worker 或报告编号>）`），先跑 `check-pr.mjs --stage merge` 通过，再用 `order-line.mjs write` 按下文写好那一行，最后交合并伙伴；两处例外仍须本地审查并写 `审查：通过（<Worker 或报告编号>）；e2e：通过（<Worker 或报告编号>）`：当前 head 的 `review-pr` 标题含「自动放行」（受保护路径，转正式后补本地审查再记 `prereview`），或 PR 走加急 admin 合并（本地审查 + e2e 通过后即可记 `prereview` 并转正式）。head 变化后重做自检（含修复后），重新记一条绑定新 head 的 `prereview`，不回报。
 
@@ -103,7 +103,7 @@ PR 正文需要「合并顺序」行时（Mivo PR 交合并伙伴，或章程同
 | lead 判通过后已转正式、CI 仍全绿 | `批准执行已转正式 <子 issue> PR #<号>` |
 | PR 合并，插件清理检查做完 | `已合并 PR #<号>` |
 | PR 关闭未合并，插件清理检查做完 | `PR #<号> 已关闭未合并` |
-| 缺权限、缺环境，或范围、验收标准必须改 | `批准执行卡住 <子 issue>`，下一行起写原因和需要谁做什么 |
+| 缺权限、缺环境，或范围、验收标准必须改 | `批准执行卡住 <子 issue>`，下一行起写原因和需要谁做什么；任务要求公开仓推送前先等 BUILD 放行时，第二行固定写 `推送放行 <owner/repo> <分支> <40 位 head>`，lead 原样转成 `[批准执行] 事故或卡住 <总 issue>` 发给 BUILD（第二行不变） |
 
 direct 模式没有 lead，上表的消息一条都不发。direct 执行会话发给 BUILD 的 `acceptor_session` 的只有下表 4 种（交接验收、需要用户点名、改总 issue 范围、事故或卡住），送达规则同下：
 
@@ -112,7 +112,9 @@ direct 模式没有 lead，上表的消息一条都不发。direct 执行会话�
 | 合并、部署、首轮证据、五机同步、删本 run 定时任务、清工作树与真机项收尾都做完 | `[批准执行] 交接验收 · 第 n 次 <独立 issue>`（格式同 SKILL.md「交接给 BUILD」） |
 | `admin` 合并、跳过门禁、改 CI 这类要用户当次授权的事 | `[批准执行] 需要用户点名 <独立 issue>` |
 | SC 按原文做不到，要改验收标准或缩小目标 | `[批准执行] 改总 issue 范围 <独立 issue>`，下一行起写原文要什么、做到哪、差在哪、试过什么和建议 |
-| 缺权限、缺环境、发生事故，或做不下去 | `[批准执行] 事故或卡住 <独立 issue>`，下一行起写原因和恢复动作 |
+| 缺权限、缺环境、发生事故，或做不下去；任务要求公开仓推送前先等 BUILD 放行 | `[批准执行] 事故或卡住 <独立 issue>`，下一行起写原因和恢复动作；推送前的放行申请第二行固定写 `推送放行 <owner/repo> <分支> <40 位 head>` |
+
+**公开仓推送放行**：任务要求公开仓推送前先等 BUILD 放行时，不另编消息格式，用上面两张表里的「卡住」一行发请求，第二行固定写 `推送放行 <owner/repo> <分支> <40 位 head>`。每个 head 只发一条；新 head 只是把 main 合进来、PR 自身改动的文件集合不变时，不用再请求。BUILD 仍只收 4 种消息。
 
 发完看回执，确认送到再结束本轮：
 

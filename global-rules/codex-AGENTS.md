@@ -532,7 +532,7 @@ skill 正文依赖 Claude 专属工具时：仍必须读 skill；能做的做完
    | 主控（lead）会话 | `praise-decide` |
    | developer：写界面或混合 | `praise-write-ui` |
    | developer：写逻辑 | `praise-write-logic` |
-   | developer：小改动（单文件、几行、无新逻辑） | `praise-small-ui` / `praise-small-logic`（按界面 / 逻辑分） |
+   | developer：小改动（单文件、几行、无新逻辑） | `praise-small-ui` / `praise-small-logic`（按界面 / 逻辑分）；只用于不走批准执行的临时小改 Worker 和定时任务（例如对账任务的修复员）。批准执行的执行会话按执行类型用写档（`praise-write-ui` / `praise-write-logic`），不按改动大小降到小档 |
    | 微信、飞书交来的活 | `praise-im`（只有 Gemini 4 Neon，不可用时报错，不换模型） |
    | reviewer：日常审查 | `praise-review` |
    | reviewer：高风险审查（安全、权限、数据迁移、发布与合并流程、跨仓大改） | `praise-review-deep` |
