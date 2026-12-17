@@ -20,7 +20,7 @@ const STARTED_STATES = new Set(['running', 'started', 'generating', 'done']);
 
 // 期限表：上一版工作流方案附 A.6 的 12 行，按方案 Step 6 第 2 点删 2 行（Colab 残留、渲染心跳：
 // 做法 C 改为本机 three.js 同步渲染，没有心跳文件）、加 2 行（关卡 0 裁定、验片报告无效），
-// 再加方案附 D.1「排队超时」一行，共 13 行。顺序即文档顺序。
+// 再加方案附 D.1「排队超时」一行，再加 #338「干活的会话没登记」一行，共 14 行。顺序即文档顺序。
 export const DEADLINE_TABLE = Object.freeze([
   {
     id: 'image_uncollected',
@@ -142,6 +142,16 @@ export const DEADLINE_TABLE = Object.freeze([
     action: 'requeue_qc',
     action_zh: '换候选重验',
     origin: 'Step 6 第 2 点',
+  },
+  {
+    id: 'worker_unregistered',
+    wait: 'shots.json 或 orders.jsonl 里的 owner 不在 workers.jsonl 里（派工没登记，路由和托管查不到）',
+    role: 'director',
+    deadline_sec: 0,
+    repeat_sec: 30 * MINUTE,
+    action: 'register_worker',
+    action_zh: '补登记或重派（vs.mjs dispatch record；登记被拒就按 vs.mjs dispatch <角色> 的模板重派）',
+    origin: '#338',
   },
 ]);
 
@@ -675,6 +685,44 @@ function evaluateAcceptance(ctx, push) {
   }));
 }
 
+// 干活的会话（镜头 owner、下单 owner）必须在 workers.jsonl 里登记过；没登记就叫醒导演补登记或重派。
+// 快照没有 workers 字段（#338 之前的旧快照）时不查。
+function evaluateWorkers(ctx, index, push) {
+  const { film } = ctx;
+  if (!Array.isArray(film.workers)) return;
+  const registered = new Set();
+  for (const w of film.workers) {
+    if (!w || typeof w !== 'object') continue;
+    for (const key of ['session_id', 'worker_id']) {
+      const { session } = splitAddress(w[key]);
+      if (session) registered.add(session);
+    }
+  }
+  const owners = new Map(); // owner 原文 → { shots, orders }
+  const note = (owner, kind, id) => {
+    const raw = typeof owner === 'string' ? owner.trim() : '';
+    if (!raw) return;
+    if (!owners.has(raw)) owners.set(raw, { shots: [], orders: [] });
+    owners.get(raw)[kind].push(id);
+  };
+  for (const shot of film.shots || []) note(shot.owner, 'shots', shot.id);
+  for (const order of index.orders.values()) note(order.owner, 'orders', order.order_id);
+  const rule = ruleById('worker_unregistered');
+  for (const [owner, refs] of [...owners.entries()].sort()) {
+    const { session } = splitAddress(owner);
+    if (session && registered.has(session)) continue;
+    const where = [
+      refs.shots.length > 0 ? `镜头 ${refs.shots.join('、')}` : '',
+      refs.orders.length > 0 ? `下单 ${refs.orders.join('、')}` : '',
+    ].filter(Boolean).join('，');
+    push(makeAction(ctx, rule, {
+      subject: owner,
+      reason: `会话 ${owner} 负责${where}，但 workers.jsonl 里没有它的派工登记：用 vs.mjs dispatch record 补登记；登记被拒（不是 video-* 路由或 managed_by 为空）就按 vs.mjs dispatch <角色> 的模板重派`,
+      details: { owner, shots: refs.shots, orders: refs.orders },
+    }));
+  }
+}
+
 function fmtAge(at, since) {
   const sec = Math.max(0, Math.floor((at - since) / 1000));
   if (sec >= HOUR) return `${Math.floor(sec / HOUR)} 小时 ${Math.floor((sec % HOUR) / MINUTE)} 分钟`;
@@ -707,6 +755,7 @@ export function computeDue(snapshot, options = {}) {
     evaluateBudget(ctx, push);
     evaluateDisk(ctx, push);
     evaluateAcceptance(ctx, push);
+    evaluateWorkers(ctx, index, push);
   }
   actions.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const seen = new Set();

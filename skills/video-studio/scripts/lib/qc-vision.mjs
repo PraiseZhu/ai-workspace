@@ -45,6 +45,15 @@ import {
 export const VISION_SCHEMA = 1;
 export const REPORT_SCHEMA = 1;
 export const VALID_PACK_KINDS = Object.freeze(['keyframe', 'video', 'transition']);
+// 验片阶段：candidate 候选版只过 video-qc；final 定稿版（每镜最终入选的那一版）和 sample 样片
+// 对主角脸部特写另要 video-qc-b 双人复核。没写阶段的包（含 #338 之前的旧包）按 final，不放宽。
+export const QC_STAGES = Object.freeze(['candidate', 'final', 'sample']);
+export const DEFAULT_QC_STAGE = 'final';
+
+export function requiredQcRoutes(shot, stage = DEFAULT_QC_STAGE) {
+  const dual = Boolean(shot?.face_closeup) && stage !== 'candidate';
+  return ['video-qc', ...(dual ? ['video-qc-b'] : [])];
+}
 export const INVALID_REASONS = Object.freeze([
   'BAD_SCHEMA',
   'CODE_MISMATCH',
@@ -849,11 +858,15 @@ export function buildQcPack({
   video,
   cuts = [],
   canarySuite,
+  stage = DEFAULT_QC_STAGE,
   force = false,
   env = process.env,
   configPath,
 } = {}) {
   if (!filmDir) throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILM', 'qc pack 需要 --film');
+  if (!QC_STAGES.includes(stage)) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_STAGE', `--stage 只能是 ${QC_STAGES.join('|')}`);
+  }
   if (!shotId) throw new VsError(EXIT_CODES.ERROR, 'MISSING_SHOT', 'qc pack 需要 --shot');
   if (!VALID_PACK_KINDS.includes(kind)) {
     throw new VsError(EXIT_CODES.ERROR, 'INVALID_KIND', `--kind 只能是 ${VALID_PACK_KINDS.join('|')}`);
@@ -1030,6 +1043,8 @@ export function buildQcPack({
       shot: shotId,
       attempt: att,
       kind,
+      stage,
+      required_routes: requiredQcRoutes(shot, stage),
       created_at: new Date().toISOString(),
       pack_dir: relative(dir, packDir).split(sep).join('/'),
       contract_sha256: contract.contract_sha256,
@@ -1061,6 +1076,8 @@ export function buildQcPack({
     pack_dir: packDir,
     ...(superseded ? { superseded } : {}),
     kind,
+    stage,
+    required_routes: key.required_routes,
     shot: shotId,
     attempt: att,
     items: key.items.length,
@@ -1436,11 +1453,18 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   // 结论绑定出包时的契约指纹（验片员看的是那一版题目）；契约之后再改，下单门禁按 CONTRACT_CHANGED 拦。
   const contractSha = k.contract_sha256;
   const program = readProgramReport(dir, shotId, att);
+  const stage = QC_STAGES.includes(k.stage) ? k.stage : DEFAULT_QC_STAGE;
+  const required = requiredQcRoutes(shot, stage);
+  // 脸部特写的候选版只过了 video-qc：选它当定稿后要按 final 重出包、两路都验，才算这一镜过。
+  const finalReviewRequired = Boolean(shot.face_closeup) && stage === 'candidate';
   const base = {
     schema: REPORT_SCHEMA,
     shot: shotId,
     attempt: att,
     kind: k.kind,
+    stage,
+    required_routes: required,
+    ...(finalReviewRequired ? { final_review_required: true } : {}),
     pack_id: k.pack_id,
     contract_sha256: contractSha,
     inputs,
@@ -1492,7 +1516,6 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
     return write({ ...base, result: 'invalid', valid: false, invalid_reason: latest.reasons[0], invalid_reasons: latest.reasons, defects: [], needs_human: [], trust: {} });
   }
 
-  const required = ['video-qc', ...(shot.face_closeup ? ['video-qc-b'] : [])];
   const validByRoute = new Map();
   for (const r of records) if (r.valid) validByRoute.set(r.route, r);
   const missing = required.filter((r) => !validByRoute.has(r));

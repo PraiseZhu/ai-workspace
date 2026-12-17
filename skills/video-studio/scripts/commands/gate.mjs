@@ -9,6 +9,8 @@ import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 export const summary = '管理关卡签名批准：request / sign / verify / status';
 export const usage = [
   'vs.mjs gate request --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope> [--pack <预览包目录>] [--file <路径> ...] [--samples <S06,S15,S20>] [--animatic <路径>] [--images <N>] [--videos <N>] [--video-sec <N>] [--video-model <模型>] [--note <说明>] [--json]',
+  '  （g0 定画风、g2 看样、g3 交片、budget 加预算要发给用户：必须带图片或视频，否则退出码 2 NO_MEDIA）',
+  '  （g1 输出 needs_user：在 config/budget.default.json 默认上限内为 false，由 BUILD 直接签；超上限为 true 并写原因）',
   'vs.mjs gate sign --request <请求文件> --decision <pass|change> --words "<用户原话>" [--film <目录>] [--images <N>] [--videos <N>] [--video-sec <N>] [--video-model <模型>] [--json]',
   'vs.mjs gate verify --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope> [--file <批准文件>] [--check-scope] [--json]',
   '  （--check-scope：各关卡最新一版里按签名时间最新的那份带范围批准，要验签通过且签的就是当前指纹）',
@@ -94,8 +96,13 @@ export async function run(argv, ctx = {}) {
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     } else {
       process.stdout.write(
-        `GATE_REQUEST ${res.request_file} gate=${res.gate} v${res.version} files=${res.files_count} sha=${res.request_sha256}\n`,
+        `GATE_REQUEST ${res.request_file} gate=${res.gate} v${res.version} files=${res.files_count} media=${res.media_count} sha=${res.request_sha256}${
+          typeof res.needs_user === 'boolean' ? ` needs_user=${res.needs_user}` : ''
+        }\n`,
       );
+      if (res.needs_user && res.gate === 'g1') {
+        for (const reason of res.needs_user_reasons || []) process.stdout.write(`  超上限：${reason}\n`);
+      }
     }
     return EXIT_CODES.OK;
   }

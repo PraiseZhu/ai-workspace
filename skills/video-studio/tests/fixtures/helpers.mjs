@@ -60,6 +60,18 @@ export function writeSyntheticPng(filePath, width, height, tag = '') {
   return filePath;
 }
 
+// 发给用户拍板的关卡（g0/g2/g3/budget）请求必须带画面：夹具统一放一张合成预览图。
+export const FIXTURE_PREVIEW = 'review/fixture-preview.png';
+export function writeFixturePreview(filmDir, rel = FIXTURE_PREVIEW) {
+  writeSyntheticPng(join(filmDir, rel), 64, 36, 'fixture-preview');
+  return rel;
+}
+
+// 合成视频文件：带 MP4/MOV 的 ftyp 文件头，后面跟可区分的内容。
+export function makeSyntheticVideo(text) {
+  return Buffer.concat([Buffer.from([0, 0, 0, 0x14]), Buffer.from('ftypqt  ', 'latin1'), Buffer.from(String(text), 'utf8')]);
+}
+
 export function createTempEnv(prefix = 'vs-test-') {
   const root = mkdtempSync(join(tmpdir(), prefix));
   const stateDir = join(root, 'state');

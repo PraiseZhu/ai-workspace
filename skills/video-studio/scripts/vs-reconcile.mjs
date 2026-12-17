@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 视频对账：读片子目录（film.json、shots.json、orders.jsonl、qc/、approvals/、edit/、acceptance/），
+// 视频对账：读片子目录（film.json、shots.json、orders.jsonl、workers.jsonl、qc/、approvals/、edit/、acceptance/），
 // 按期限表算出到期动作，输出 JSON。只读，不写任何文件，不下单，不叫醒任何会话。
 //
 // 用法：
@@ -151,6 +151,36 @@ function collectAcceptance(dir) {
   return { requests, results };
 }
 
+// workers.jsonl：派工登记（vs.mjs dispatch record 写），对账只取认人的字段。
+function collectWorkers(dir) {
+  const path = join(dir, 'workers.jsonl');
+  if (!existsSync(path)) return [];
+  let text;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (error) {
+    throw new ReconcileError('READ_FAILED', `读取 workers.jsonl 失败（${path}）：${error.message}`);
+  }
+  const out = [];
+  text.split(/\r?\n/).forEach((line, idx) => {
+    if (!line.trim()) return;
+    let rec;
+    try {
+      rec = JSON.parse(line);
+    } catch (error) {
+      throw new ReconcileError('BAD_JSON', `workers.jsonl 第 ${idx + 1} 行不是合法 JSON（${path}）：${error.message}`);
+    }
+    out.push({
+      role: firstString(rec.role),
+      model_group: firstString(rec.model_group),
+      managed_by: firstString(rec.managed_by),
+      session_id: firstString(rec.session_id),
+      worker_id: firstString(rec.worker_id),
+    });
+  });
+  return out;
+}
+
 function collectMaster(dir) {
   const editDir = join(dir, 'edit');
   let latest = null;
@@ -183,6 +213,7 @@ export function collectFilmSnapshot(filmDir, { diskFreeGb = defaultDiskFreeGb } 
     director_session: typeof film.director_session === 'string' ? film.director_session : '',
     shots,
     orders: readJsonl(join(dir, 'orders.jsonl')),
+    workers: collectWorkers(dir),
     qc: collectQc(dir),
     approvals: collectApprovals(dir),
     master: collectMaster(dir),

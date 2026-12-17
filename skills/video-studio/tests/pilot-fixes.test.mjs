@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { FIXTURES_DIR, createTempEnv, runVs } from './fixtures/helpers.mjs';
+import { FIXTURES_DIR, createTempEnv, runVs, writeFixturePreview } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
 import { signGate } from './fixtures/accept/make-film.mjs';
 import { keyPath, perfectVision, readJson, setupVisionEnv, syntheticHand } from './fixtures/vision/make-vision.mjs';
@@ -574,7 +574,7 @@ test('SC5 片子侧删掉最新批准（副本里还有）想让旧批准顶上 
     const f2 = readJson(join(film2, 'film.json'));
     writeJsonFile(join(film2, 'film.json'), { ...f2, codename: 'synth-film-2' });
     grantSignedBudget(film2, signing, { gate: 'g1', images: 10, videos: 2, videoSec: 10 });
-    const req = JSON.parse(signing.runVs(['gate', 'request', '--film', film2, '--gate', 'g2', '--json'], signing.envVerify).stdout);
+    const req = JSON.parse(signing.runVs(['gate', 'request', '--film', film2, '--gate', 'g2', '--file', writeFixturePreview(film2), '--json'], signing.envVerify).stdout);
     const change = signing.runVs(['gate', 'sign', '--request', req.request_path, '--decision', 'change', '--words', '要改', '--json'], signing.envSign);
     assert.equal(change.status, 0, text(change));
     assert.equal(scopeRejected(signing, film2).scope, 'ok');
@@ -582,7 +582,8 @@ test('SC5 片子侧删掉最新批准（副本里还有）想让旧批准顶上 
 });
 
 function signChange(signing, filmDir, gate, extraArgs = []) {
-  const req = signing.runVs(['gate', 'request', '--film', filmDir, '--gate', gate, ...extraArgs, '--json'], signing.envVerify);
+  const media = ['g0', 'g2', 'g3', 'budget'].includes(gate) ? ['--file', writeFixturePreview(filmDir)] : [];
+  const req = signing.runVs(['gate', 'request', '--film', filmDir, '--gate', gate, ...media, ...extraArgs, '--json'], signing.envVerify);
   assert.equal(req.status, 0, text(req));
   const signed = signing.runVs(['gate', 'sign', '--request', JSON.parse(req.stdout).request_path, '--decision', 'change', '--words', '要改', '--json'], signing.envSign);
   assert.equal(signed.status, 0, text(signed));

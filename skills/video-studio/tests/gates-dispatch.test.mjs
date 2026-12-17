@@ -1,0 +1,422 @@
+// #338：只在看得到画面时拍板、角色按路由派。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { FORBIDDEN_DISPATCH_FIELDS, VIDEO_ROLES } from '../scripts/lib/dispatch.mjs';
+import { computeDue } from '../scripts/lib/reconcile-rules.mjs';
+import { collectFilmSnapshot } from '../scripts/vs-reconcile.mjs';
+import {
+  FIXTURES_DIR,
+  createTempEnv,
+  makeSyntheticVideo,
+  runVs,
+  writeFixturePreview,
+  writeSyntheticPng,
+} from './fixtures/helpers.mjs';
+import { makeAcceptReadyFilm, signGate } from './fixtures/accept/make-film.mjs';
+import { keyPath, perfectVision, readJson, setupVisionEnv } from './fixtures/vision/make-vision.mjs';
+
+const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
+
+function withFilm(prefix, fn) {
+  const tmp = createTempEnv(prefix);
+  try {
+    const filmDir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+    const localValues = join(tmp.root, 'local-values.json');
+    writeFileSync(localValues, JSON.stringify({ device_ids: { 'm4-pro': 'test-device-m4' } }));
+    fn({ ...tmp, filmDir, env: { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: localValues } });
+  } finally {
+    tmp.cleanup();
+  }
+}
+
+function json(res) {
+  try {
+    return JSON.parse(res.stdout);
+  } catch {
+    return null;
+  }
+}
+
+function request(f, gate, extra = []) {
+  const res = runVs(['gate', 'request', '--film', f.filmDir, '--gate', gate, ...extra, '--json'], f.env);
+  return { res, out: json(res) };
+}
+
+// ---------------------------------------------------------------- SC1 发给用户的卡必须带画面
+test('SC1 定画风、看样、交片、加预算四类请求不带图片或视频 → 退出码 2 NO_MEDIA，不写请求文件', () => {
+  withFilm('vs-338-nomedia-', (f) => {
+    // 改了扩展名的文本文件不算画面
+    writeFileSync(join(f.filmDir, 'review-fake.png'), 'not really a png');
+    writeFileSync(join(f.filmDir, 'review-fake.mp4'), 'not really a video');
+    for (const gate of ['g0', 'g2', 'g3', 'budget']) {
+      for (const extra of [[], ['--file', 'film.json'], ['--file', 'review-fake.png,review-fake.mp4']]) {
+        const { res, out } = request(f, gate, extra);
+        assert.equal(res.status, 2, `${gate} ${extra.join(' ')}: ${res.stdout}`);
+        assert.equal(out.code, 'NO_MEDIA');
+      }
+      assert.ok(!existsSync(join(f.filmDir, 'approvals', 'requests', `${gate}-v1.json`)), `${gate} 不写请求`);
+    }
+  });
+});
+
+test('SC1 带了图片或视频 → 请求文件里有媒体引用和指纹（--file 与 --pack 都认）', () => {
+  withFilm('vs-338-media-', (f) => {
+    const img = writeFixturePreview(f.filmDir);
+    mkdirSync(join(f.filmDir, 'edit'), { recursive: true });
+    writeFileSync(join(f.filmDir, 'edit', 'sample.mp4'), makeSyntheticVideo('sample clip'));
+    writeSyntheticPng(join(f.filmDir, 'review', 'g2-pack', 'contact-sheet.png'), 320, 180, 'sheet');
+
+    const g0 = request(f, 'g0', ['--file', img]);
+    assert.equal(g0.res.status, 0, g0.res.stdout + g0.res.stderr);
+    const req0 = readJson(g0.out.request_path);
+    assert.deepEqual(req0.media, [{ path: img, sha256: sha256(join(f.filmDir, img)), kind: 'image' }]);
+    assert.equal(req0.needs_user, true);
+    assert.equal(g0.out.media_count, 1);
+
+    const g2 = request(f, 'g2', ['--pack', 'review/g2-pack', '--file', 'edit/sample.mp4,film.json']);
+    assert.equal(g2.res.status, 0, g2.res.stdout + g2.res.stderr);
+    const req2 = readJson(g2.out.request_path);
+    assert.deepEqual(
+      req2.media.map((m) => [m.path, m.kind]),
+      [['edit/sample.mp4', 'video'], ['review/g2-pack/contact-sheet.png', 'image']],
+    );
+    for (const m of req2.media) assert.equal(m.sha256, sha256(join(f.filmDir, m.path)));
+    assert.ok(!req2.media.some((m) => m.path === 'film.json'), '非媒体文件不算画面');
+
+    for (const gate of ['g3', 'budget']) {
+      const r = request(f, gate, ['--file', 'edit/sample.mp4']);
+      assert.equal(r.res.status, 0, `${gate}: ${r.res.stdout}`);
+      assert.equal(readJson(r.out.request_path).media[0].kind, 'video');
+    }
+
+    // gate status 读出媒体引用，并按磁盘现算是否还在
+    const st = json(runVs(['gate', 'status', '--film', f.filmDir, '--gate', 'g2', '--json'], f.env));
+    assert.equal(st.request.media.length, 2);
+    assert.ok(st.request.media.every((m) => m.exists && !m.changed));
+    assert.equal(st.request.needs_user, true);
+
+    // 不发给用户的关卡（关卡 1、外传、改范围）不要求画面
+    for (const gate of ['g1', 'egress', 'scope']) {
+      const r = request(f, gate, ['--file', 'film.json']);
+      assert.equal(r.res.status, 0, `${gate}: ${r.res.stdout}`);
+      assert.deepEqual(readJson(r.out.request_path).media, []);
+    }
+  });
+});
+
+// ---------------------------------------------------------------- SC2 关卡 1 默认上限
+test('SC2 关卡 1 在默认上限内 needs_user: false；任一项超上限 true 并写原因', () => {
+  withFilm('vs-338-g1-', (f) => {
+    // film-sample：2 镜、必做后期链 2 步 → 出图上限 2 × (2 + 2) = 8 张；样片额度 4 段 24 秒；默认模型 minimax-h3
+    const within = request(f, 'g1', ['--images', '8', '--videos', '4', '--video-sec', '24', '--video-model', 'minimax-h3']);
+    assert.equal(within.res.status, 0, within.res.stdout);
+    assert.equal(within.out.needs_user, false);
+    assert.deepEqual(within.out.needs_user_reasons, []);
+    const reqWithin = readJson(within.out.request_path);
+    assert.equal(reqWithin.needs_user, false);
+    assert.deepEqual(
+      { images: reqWithin.default_limits.images, videos: reqWithin.default_limits.videos, video_sec: reqWithin.default_limits.video_sec, video_model: reqWithin.default_limits.video_model },
+      { images: 8, videos: 4, video_sec: 24, video_model: 'minimax-h3' },
+    );
+
+    const cases = [
+      [['--images', '9'], /出图 9 张超过默认上限 8 张/],
+      [['--images', '8', '--videos', '5'], /视频 5 段超过/],
+      [['--images', '8', '--video-sec', '24.5'], /视频 24.5 秒超过/],
+      [['--images', '8', '--video-model', 'seedance-2.5'], /视频模型 seedance-2.5 不是默认模型 minimax-h3/],
+    ];
+    for (const [extra, re] of cases) {
+      const r = request(f, 'g1', extra);
+      assert.equal(r.res.status, 0, r.res.stdout);
+      assert.equal(r.out.needs_user, true, extra.join(' '));
+      assert.equal(r.out.needs_user_reasons.length, 1);
+      assert.match(r.out.needs_user_reasons[0], re);
+      assert.equal(readJson(r.out.request_path).needs_user, true);
+    }
+
+    // 文本输出也带 needs_user 和原因
+    const text = runVs(['gate', 'request', '--film', f.filmDir, '--gate', 'g1', '--images', '20'], f.env);
+    assert.equal(text.status, 0);
+    assert.match(text.stdout, /needs_user=true/);
+    assert.match(text.stdout, /超上限：出图 20 张/);
+  });
+});
+
+test('SC2 没有镜头契约时算不出上限 → needs_user: true', () => {
+  withFilm('vs-338-g1-noshots-', (f) => {
+    writeFileSync(join(f.filmDir, 'shots.json'), JSON.stringify({ schema: 1, shots: [] }));
+    const r = request(f, 'g1', ['--images', '0']);
+    assert.equal(r.res.status, 0, r.res.stdout);
+    assert.equal(r.out.needs_user, true);
+    assert.match(r.out.needs_user_reasons[0], /0 个镜头/);
+  });
+});
+
+// ---------------------------------------------------------------- SC3 派工模板与登记
+function deepKeys(obj, out = new Set()) {
+  if (obj && typeof obj === 'object') {
+    for (const [k, v] of Object.entries(obj)) {
+      out.add(k);
+      deepKeys(v, out);
+    }
+  }
+  return out;
+}
+
+test('SC3 vs.mjs dispatch 对 7 个角色都输出 video-* 路由；模板里没有 effort、model、agent 和模型电脑', () => {
+  withFilm('vs-338-dispatch-', (f) => {
+    const roles = Object.keys(VIDEO_ROLES);
+    assert.deepEqual(roles, ['director', 'story', 'art', 'make', 'qc', 'qc-b', 'tweak']);
+    for (const role of roles) {
+      const res = runVs(['dispatch', role, '--film', f.filmDir], f.env);
+      assert.equal(res.status, 0, `${role}: ${res.stderr}`);
+      const tpl = JSON.parse(res.stdout);
+      assert.equal(tpl.model_group, `video-${role}`);
+      const keys = deepKeys(tpl);
+      for (const forbidden of FORBIDDEN_DISPATCH_FIELDS) {
+        assert.ok(!keys.has(forbidden), `${role} 模板不能带 ${forbidden}`);
+      }
+      const call = tpl.send_to_session || tpl.create_worker;
+      assert.equal(call.model_group, `video-${role}`);
+      if (tpl.create_worker) assert.equal(tpl.create_worker.model_group, `video-${role}`);
+      assert.match(tpl.record, new RegExp(`dispatch record --film <片子目录> --role ${role}`));
+    }
+    const director = JSON.parse(runVs(['dispatch', 'director', '--film', f.filmDir], f.env).stdout);
+    assert.equal(director.effort, undefined);
+    assert.equal(director.send_to_session.effort, undefined);
+    assert.equal(director.device, 'test-device-m4');
+    assert.match(director.title, /^lead-synth-film丨\d{4}$/);
+    assert.equal(director.project_path, f.filmDir);
+
+    const unknown = runVs(['dispatch', 'praise-write-ui', '--film', f.filmDir], f.env);
+    assert.equal(unknown.status, 1);
+    assert.match(unknown.stderr, /UNKNOWN_VIDEO_ROLE/);
+  });
+});
+
+// get_session_runtime 的读回（真实结构：route_source 里有 managed_by 与 model_group）
+// omit 里列的字段不出现在回执里（模拟写死模型时读回没有该字段）。
+function runtimeReceipt({ modelGroup = 'video-art', managedBy = 'model-group', sessionId = 'sess-art-1', omit = [] } = {}) {
+  const routeSource = { kind: 'device', provider_device_id: 'dev-provider', provider_device_name: 'Cloud' };
+  if (!omit.includes('managed_by')) routeSource.managed_by = managedBy;
+  if (!omit.includes('model_group')) routeSource.model_group = { id: modelGroup, name: modelGroup };
+  return {
+    ok: true,
+    session_id: sessionId,
+    phase: 'completed',
+    effective: { harness: 'claude-code', model: 'claude-opus-5-5', provider_id: 'anthropic', provider_device_id: 'dev-provider', effort: 'high' },
+    fallback_enabled: true,
+    route_source: routeSource,
+    workflow: { label: 'art-synth-film' },
+  };
+}
+
+function record(f, role, receipt) {
+  const p = join(f.root, `receipt-${Math.random().toString(16).slice(2)}.json`);
+  writeFileSync(p, JSON.stringify(receipt));
+  const res = runVs(['dispatch', 'record', '--film', f.filmDir, '--role', role, '--receipt', p, '--json'], f.env);
+  return { res, out: json(res) };
+}
+
+test('SC3 dispatch record：非 video-* 路由、和角色不符、managed_by 为空或不是 model-group → 退出码 2，不写 workers.jsonl', () => {
+  withFilm('vs-338-record-reject-', (f) => {
+    const workers = join(f.filmDir, 'workers.jsonl');
+    const rejects = [
+      ['art', runtimeReceipt({ modelGroup: 'praise-write-ui' }), 'ROUTE_MISMATCH'],
+      ['art', runtimeReceipt({ modelGroup: 'video-qc' }), 'ROUTE_MISMATCH'],
+      ['art', runtimeReceipt({ omit: ['model_group'] }), 'NO_MODEL_GROUP'],
+      ['art', runtimeReceipt({ managedBy: '' }), 'MANAGED_BY_EMPTY'],
+      ['art', runtimeReceipt({ managedBy: null }), 'MANAGED_BY_EMPTY'],
+      ['art', runtimeReceipt({ omit: ['managed_by'] }), 'MANAGED_BY_EMPTY'],
+      ['art', runtimeReceipt({ managedBy: 'manual' }), 'NOT_ROUTE_MANAGED'],
+      // create_worker 的回执没有 managed_by：不能拿它登记，要用 get_session_runtime 读回
+      ['qc', { ok: true, worker_id: 'w1', worker_session_id: 's1', model: 'claude-opus-5-5', model_group: 'video-qc' }, 'MANAGED_BY_EMPTY'],
+      ['art', { ...runtimeReceipt(), session_id: undefined }, 'NO_SESSION_ID'],
+    ];
+    for (const [role, receipt, code] of rejects) {
+      const { res, out } = record(f, role, receipt);
+      assert.equal(res.status, 2, `${code}: ${res.stdout}`);
+      assert.equal(out.code, code);
+      assert.ok(!existsSync(workers), `${code} 不写登记`);
+    }
+  });
+});
+
+test('SC3 dispatch record：路由托管的 video-* 回执登记进 workers.jsonl', () => {
+  withFilm('vs-338-record-ok-', (f) => {
+    const { res, out } = record(f, 'art', runtimeReceipt());
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.equal(out.record.model_group, 'video-art');
+    assert.equal(out.record.managed_by, 'model-group');
+    const lines = readFileSync(join(f.filmDir, 'workers.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].session_id, 'sess-art-1');
+    assert.equal(lines[0].role, 'art');
+    assert.equal(lines[0].film, 'synth-film');
+    assert.match(lines[0].receipt_sha256, /^[0-9a-f]{64}$/);
+  });
+});
+
+// ---------------------------------------------------------------- SC4 对账：没登记的会话叫醒导演
+const OPTS = { at: '2026-12-18T12:00:00.000Z', directorDevice: 'dev-local', buildSession: 'sess-build' };
+
+function snap(overrides = {}) {
+  return {
+    codename: 'unit',
+    status: 'active',
+    director_session: 'sess-director',
+    shots: [],
+    orders: [],
+    workers: [],
+    qc: [],
+    approvals: { requests: [], decisions: [] },
+    master: null,
+    acceptance: { requests: [], results: [] },
+    disk_free_gb: 500,
+    ...overrides,
+  };
+}
+
+test('SC4 owner 不在 workers.jsonl → worker_unregistered 叫醒导演；登记后不再报', () => {
+  const film = snap({
+    shots: [{ id: 'S01', owner: 'sess-a' }, { id: 'S02', owner: 'dev-x::sess-b' }],
+    orders: [{ type: 'order', order_id: 'o1', shot: 'S03', step: 'render', owner: 'sess-c', created_at: '2026-12-18T11:59:00.000Z' }],
+  });
+  const due = computeDue({ films: [film] }, OPTS).due.filter((a) => a.rule === 'worker_unregistered');
+  assert.deepEqual(due.map((a) => a.subject), ['dev-x::sess-b', 'sess-a', 'sess-c']);
+  for (const a of due) {
+    assert.equal(a.role, 'director');
+    assert.equal(a.target, 'sess-director');
+    assert.equal(a.target_device, 'dev-local');
+    assert.equal(a.action, 'register_worker');
+    assert.equal(a.upper_role, 'build');
+  }
+  assert.deepEqual(due.find((a) => a.subject === 'sess-c').details.orders, ['o1']);
+
+  const registered = snap({
+    ...film,
+    workers: [{ session_id: 'sess-a' }, { session_id: 'sess-b' }, { worker_id: 'sess-c' }],
+  });
+  assert.deepEqual(computeDue({ films: [registered] }, OPTS).due.filter((a) => a.rule === 'worker_unregistered'), []);
+
+  // #338 之前的旧快照没有 workers 字段：不查
+  const old = snap({ ...film });
+  delete old.workers;
+  assert.deepEqual(computeDue({ films: [old] }, OPTS).due.filter((a) => a.rule === 'worker_unregistered'), []);
+});
+
+test('SC4 从片子目录读 workers.jsonl：dispatch record 登记过的会话不报，没登记的报', () => {
+  withFilm('vs-338-reconcile-', (f) => {
+    const shotsPath = join(f.filmDir, 'shots.json');
+    const shots = JSON.parse(readFileSync(shotsPath, 'utf8'));
+    const list = Array.isArray(shots) ? shots : shots.shots;
+    list[0].owner = 'sess-art-1';
+    list[1].owner = 'sess-unknown';
+    writeFileSync(shotsPath, JSON.stringify(shots, null, 2));
+    const film = JSON.parse(readFileSync(join(f.filmDir, 'film.json'), 'utf8'));
+    writeFileSync(join(f.filmDir, 'film.json'), JSON.stringify({ ...film, status: 'active', director_session: 'sess-director' }, null, 2));
+    assert.equal(record(f, 'art', runtimeReceipt()).res.status, 0);
+
+    const s = collectFilmSnapshot(f.filmDir, { diskFreeGb: () => 500 });
+    assert.deepEqual(s.workers.map((w) => w.session_id), ['sess-art-1']);
+    const due = computeDue({ films: [s] }, OPTS).due.filter((a) => a.rule === 'worker_unregistered');
+    assert.deepEqual(due.map((a) => a.subject), ['sess-unknown']);
+  });
+});
+
+// ---------------------------------------------------------------- SC5 双人复核只对定稿版和样片
+const VERIFIER = 'claude-opus-5-5';
+const VERIFIER_B = 'gemini-4-neon';
+const TRUSTED = {
+  kind: 'vision',
+  status: 'trusted',
+  by_route: {
+    'video-qc': { status: 'trusted', model_readback: VERIFIER },
+    'video-qc-b': { status: 'trusted', model_readback: VERIFIER_B },
+  },
+};
+
+function packAndRecord(stage, { trustAndProgram = false } = {}) {
+  const e = setupVisionEnv('vs-338-stage-');
+  const args = ['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'];
+  if (stage) args.push('--stage', stage);
+  const pack = runVs(args, e.env);
+  assert.equal(pack.status, 0, pack.stderr || pack.stdout);
+  const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', 1));
+  if (trustAndProgram) {
+    const dir = join(e.filmDir, 'qc', 'S06', 'v1');
+    writeFileSync(join(dir, 'program.json'), JSON.stringify({ schema: 1, shot: 'S06', attempt: 1, kind: 'keyframe', pass: true, auto_pass: true, defects: [], suspicious_frames: [] }));
+    mkdirSync(join(e.libDir, 'data'), { recursive: true });
+    writeFileSync(
+      join(e.libDir, 'data', 'trust.json'),
+      JSON.stringify({ schema: 1, suites: { hands: TRUSTED, grain: { kind: 'program', status: 'trusted' }, 'likeness-synth-series': TRUSTED } }),
+    );
+  }
+  const visionPath = join(e.root, 'vision.json');
+  writeFileSync(visionPath, JSON.stringify(perfectVision(key)));
+  const rec = runVs(['qc', 'record', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--vision', visionPath, '--verifier-model', VERIFIER, '--route', 'video-qc', '--json'], e.env);
+  assert.equal(rec.status, 0, rec.stdout);
+  return { e, key, pack: JSON.parse(pack.stdout), report: readJson(join(e.filmDir, 'qc', 'S06', 'v1', 'report.json')) };
+}
+
+test('SC5 脸部特写候选版只需 video-qc：一路验完就出结论，不等 video-qc-b', () => {
+  const { e, key, pack, report } = packAndRecord('candidate', { trustAndProgram: true });
+  try {
+    assert.equal(key.stage, 'candidate');
+    assert.deepEqual(key.required_routes, ['video-qc']);
+    assert.deepEqual(pack.required_routes, ['video-qc']);
+    assert.equal(report.stage, 'candidate');
+    assert.deepEqual(report.required_routes, ['video-qc']);
+    assert.notEqual(report.result, 'pending');
+    assert.equal(report.result, 'pass', JSON.stringify(report.needs_human_detail));
+    assert.equal(report.final_review_required, true, '候选版过了也要标出：定稿时要双人复核');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('SC5 定稿版、样片（以及不写阶段的默认）对脸部特写触发双人复核：只过 video-qc 是 pending', () => {
+  for (const stage of ['final', 'sample', null]) {
+    const { e, key, report } = packAndRecord(stage);
+    try {
+      assert.equal(key.stage, stage || 'final');
+      assert.deepEqual(key.required_routes, ['video-qc', 'video-qc-b']);
+      assert.equal(report.result, 'pending', String(stage));
+      assert.deepEqual(report.awaiting_routes, ['video-qc-b']);
+      assert.equal(report.final_review_required, undefined);
+    } finally {
+      e.cleanup();
+    }
+  }
+  const e = setupVisionEnv('vs-338-stage-bad-');
+  try {
+    const bad = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--stage', 'draft', '--json'], e.env);
+    assert.equal(bad.status, 1);
+    assert.equal(JSON.parse(bad.stdout).code, 'INVALID_STAGE');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('SC5 终验不认脸部特写的候选版结论：定稿版要双人复核过才算这一镜过', () => {
+  const tmp = createTempEnv('vs-338-accept-candidate-');
+  try {
+    const f = makeAcceptReadyFilm(tmp.root, tmp.env, { signG3: false });
+    const reportPath = join(f.filmDir, 'qc', 'S07', 'v1', 'report.json');
+    const rep = JSON.parse(readFileSync(reportPath, 'utf8'));
+    writeFileSync(reportPath, JSON.stringify({ ...rep, stage: 'candidate', required_routes: ['video-qc'], final_review_required: true }, null, 2));
+    const files = f.runVs(['accept', 'files', '--film', f.filmDir, '--csv'], f.env).stdout.trim().split(',');
+    signGate(f.signing, f.filmDir, 'g3', files);
+    const res = f.runVs(['accept', '--film', f.filmDir, '--sessions-closed', '--json'], f.env);
+    const data = JSON.parse(res.stdout);
+    assert.equal(res.status, 2, res.stdout);
+    const failed = data.items.filter((i) => i.status === 'fail');
+    assert.ok(failed.some((i) => /候选版/.test(JSON.stringify(i))), JSON.stringify(failed));
+  } finally {
+    tmp.cleanup();
+  }
+});

@@ -14,11 +14,13 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   writeSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { readOrders } from './audit.mjs';
+import { assessG1Request } from './budget.mjs';
 import {
   canonicalJson,
   computeScope,
@@ -42,6 +44,53 @@ export const VALID_GATES = Object.freeze(['g0', 'g1', 'g2', 'g3', 'budget', 'egr
 export const VALID_DECISIONS = Object.freeze(['pass', 'change']);
 export const SIGNING_DOMAIN = 'video-studio-approval-v1';
 export const SUPPORTED_APPROVAL_VIDEO_MODELS = Object.freeze(['minimax-h3', 'seedance-2.5']);
+
+// 发给用户拍板的四类请求：定画风（g0）、看样（g2）、交片（g3）、加预算（budget）。必须带图片或视频。
+export const USER_GATES = Object.freeze(['g0', 'g2', 'g3', 'budget']);
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']);
+const VIDEO_EXTS = new Set(['mp4', 'mov', 'm4v', 'webm', 'mkv']);
+
+// 按扩展名和文件头认图片、视频：改了扩展名的文本文件不算画面。
+export function detectMediaKind(absPath) {
+  const ext = String(absPath).split('.').pop().toLowerCase();
+  const isImage = IMAGE_EXTS.has(ext);
+  const isVideo = VIDEO_EXTS.has(ext);
+  if (!isImage && !isVideo) return null;
+  let head;
+  try {
+    const fd = openSync(absPath, 'r');
+    try {
+      head = Buffer.alloc(16);
+      const n = readSync(fd, head, 0, 16, 0);
+      head = head.subarray(0, n);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+  const ascii = (from, to) => head.subarray(from, to).toString('latin1');
+  if (isImage) {
+    if (head.length >= 8 && head[0] === 0x89 && ascii(1, 4) === 'PNG') return 'image';
+    if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'image';
+    if (ascii(0, 4) === 'GIF8') return 'image';
+    if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image';
+    return null;
+  }
+  if (ascii(4, 8) === 'ftyp') return 'video';
+  if (head.length >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return 'video';
+  return null;
+}
+
+export function collectRequestMedia(filmDir, files) {
+  const dir = resolve(filmDir);
+  const out = [];
+  for (const f of files || []) {
+    const kind = detectMediaKind(join(dir, f.path));
+    if (kind) out.push({ path: f.path, sha256: f.sha256, kind });
+  }
+  return out;
+}
 
 const STRICT_APPROVAL_FILENAME_RE = /^([a-z0-9]+)-v([1-9]\d*)\.json$/;
 const LOOSE_APPROVAL_FILENAME_RE = /^([a-z0-9]+)(?:-v(\d+))?\.json$/i;
@@ -660,6 +709,24 @@ export function createGateRequest(
   const normalizedBudget = normalizeBudgetSpec(budget);
   const normalizedVideoModel = normalizeVideoModel(videoModel);
 
+  // 发给用户的卡必须带画面：没有图片或视频就不写请求。
+  const media = collectRequestMedia(dir, covered.files);
+  if (USER_GATES.includes(cleanGate) && media.length === 0) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'NO_MEDIA',
+      `${cleanGate} 请求要发给用户拍板，必须带图片或视频（--file 或 --pack 里的 png/jpg/webp/gif/mp4/mov/webm）；用户看不到画面没法决定`,
+      { gate: cleanGate, files: covered.files.map((f) => f.path) },
+    );
+  }
+  let userCheck = null;
+  if (USER_GATES.includes(cleanGate)) {
+    userCheck = { needs_user: true, reasons: ['用户拍板关卡：发带画面的卡'] };
+  } else if (cleanGate === 'g1') {
+    const assessed = assessG1Request(dir, { budget: normalizedBudget, videoModel: normalizedVideoModel });
+    userCheck = { needs_user: assessed.needs_user, reasons: assessed.reasons, default_limits: assessed.limits };
+  }
+
   // Finding 6: reject locking film.json in manifest when it already carries a conflicting video.approved_model.
   if (normalizedVideoModel && covered.files.some((f) => f.path === 'film.json')) {
     const existingFilmModel = extractFilmApprovedVideoModel(film);
@@ -694,6 +761,14 @@ export function createGateRequest(
     pack_dir: covered.packDirRel,
     files: covered.files,
     manifest_sha256: covered.manifestSha256,
+    media,
+    ...(userCheck
+      ? {
+          needs_user: userCheck.needs_user,
+          needs_user_reasons: userCheck.reasons,
+          ...(userCheck.default_limits ? { default_limits: userCheck.default_limits } : {}),
+        }
+      : {}),
     ...(normalizedBudget ? { budget: normalizedBudget } : {}),
     ...(normalizedVideoModel ? { video_model: normalizedVideoModel } : {}),
     ...(cleanSamples.length > 0 ? { samples: cleanSamples } : {}),
@@ -717,6 +792,8 @@ export function createGateRequest(
     manifest_sha256: covered.manifestSha256,
     scope_sha256: scopeSha,
     files_count: covered.files.length,
+    media_count: media.length,
+    ...(userCheck ? { needs_user: userCheck.needs_user, needs_user_reasons: userCheck.reasons } : {}),
     request,
   };
 }
@@ -1836,6 +1913,15 @@ export function computeGateStatus(
     files_count: Array.isArray(requestData?.files) ? requestData.files.length : 0,
     missing_pack_files: missingPackFiles,
     changed_pack_files: changedPackFiles,
+    media: (Array.isArray(requestData?.media) ? requestData.media : []).map((m) => ({
+      path: m.path,
+      kind: m.kind,
+      sha256: m.sha256,
+      exists: !missingPackFiles.includes(m.path),
+      changed: changedPackFiles.includes(m.path),
+    })),
+    needs_user: typeof requestData?.needs_user === 'boolean' ? requestData.needs_user : null,
+    needs_user_reasons: Array.isArray(requestData?.needs_user_reasons) ? requestData.needs_user_reasons : [],
   };
 
   if (cleanGate === 'g2' || Array.isArray(requestData?.samples) || requestData?.animatic) {
@@ -1852,9 +1938,12 @@ export function computeGateStatus(
       const missingEvidence = evidenceList
         .filter((e) => !existsSync(e.abs) || !lstatSync(e.abs).isFile())
         .map((e) => e.rel);
+      // 脸部特写样片只过了候选版验片（单路）不算 pass：样片要双人复核。
       const qcResult =
         reportInfo && reportInfo.data && typeof reportInfo.data.result === 'string'
-          ? reportInfo.data.result
+          ? reportInfo.data.final_review_required === true && reportInfo.data.result === 'pass'
+            ? 'candidate_pass'
+            : reportInfo.data.result
           : 'missing';
       return {
         shot: shotId,

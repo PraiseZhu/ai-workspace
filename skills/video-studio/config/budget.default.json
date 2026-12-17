@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "notes": "关卡 1 默认上限。请求在上限内时 gate request 输出 needs_user: false，由 BUILD 直接签，不发卡给用户；超任一项为 true 并写原因。出图张数上限 = 镜头数 × (images_per_shot + film.json required_chain 的步数)：每镜给 images_per_shot 次关键帧出图，必做后期链每步每镜 1 张。视频件数和秒数只管关卡 1 顺带签的样片额度；量产视频预算在关卡 2（看样）由用户定。",
+  "g1": {
+    "images_per_shot": 2,
+    "videos": 4,
+    "video_sec": 24,
+    "video_model": "minimax-h3"
+  }
+}

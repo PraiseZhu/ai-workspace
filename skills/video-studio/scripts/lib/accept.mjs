@@ -156,6 +156,9 @@ function judgeReport(report, g3) {
     return w.ok ? { ok: true, result, waived: w.items } : { ok: false, result, detail: `needs_human（${(report.data.needs_human || []).join('、')}）：${w.detail}` };
   }
   if (report.data?.valid === false) return { ok: false, result: result ?? null, detail: `验片报告无效（${report.data?.invalid_reason || 'valid: false'}）` };
+  if (result === 'pass' && report.data?.final_review_required === true) {
+    return { ok: false, result, detail: '脸部特写只有候选版验片（只过 video-qc）：定稿版要按 --stage final 重出包，video-qc 与 video-qc-b 都验' };
+  }
   if (result === 'pass') return { ok: true, result };
   return { ok: false, result: result ?? null, detail: `验片结论是 ${result ?? '缺失'}` };
 }
