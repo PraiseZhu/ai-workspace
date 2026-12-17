@@ -36,7 +36,7 @@ vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|
 | `final`（默认） | 每镜最终入选的那一版 | `video-qc`；主角脸部特写（`face_closeup`）另加 `video-qc-b` |
 | `sample` | 关卡 2 的 3 段样片 | 同 `final` |
 
-阶段和必须的路由写进答案 `key.json`（`stage`、`required_routes`）和 `report.json`。不写 `--stage` 按 `final`；#338 之前出的旧包没有 `stage`，也按 `final`，不放宽。脸部特写的候选版就算两项都过，`report.json` 也带 `final_review_required: true`：选它当定稿后要用 `--stage final --force` 重出包、两路都验，才算这一镜过。终验（`accept`）和关卡 2 的 `gate status`（样片 `qc` 记 `candidate_pass`）都不认只过了候选版的脸部特写结论。
+阶段和必须的路由写进答案 `key.json`（`stage`、`required_routes`）和 `report.json`。不写 `--stage` 按 `final`；#338 之前出的旧包没有 `stage`，也按 `final`，不放宽。脸部特写的候选版就算两项都过，`report.json` 也带 `final_review_required: true`：选它当定稿后要用 `--stage final --force` 重出包、两路都验，才算这一镜过。付费视频下单门禁（`order add --step video` 报 `INPUT_NOT_PASSED`）、视频对账（`vs-reconcile` 不计已过）、`vs.mjs status`（报 `pending_qc`）、终验（`accept`）和关卡 2 的 `gate status`（样片 `qc` 记 `candidate_pass`）都不认只过了候选版的脸部特写结论。
 
 包放在片子目录 `qc/<镜头>/v<N>/pack/`，答案放在 `$LIB/data/qc-keys/<片子代号>/<镜头>/v<N>/key.json`。两处目录按真实路径（解析软链）判断，重叠时拒绝出包（`PACK_LEAKS_KEYS`）；片子代号不能是 `.` 或 `..`（`INVALID_ID`）。同一次已出过包时拒绝（`PACK_EXISTS`），加 `--force` 才重出，旧包作废、编号换新：这一次的 `report.json`、`vision-records.jsonl`、`vision-*.json` 挪进 `qc/<镜头>/v<N>/superseded/<旧包号>/`，旧包的验片报告不再计入结论，下单门禁也读不到。包先写进同级临时目录，全部写完才替换旧包和答案；中途出错（找不到输入、没有对照图等）清掉临时目录，旧包原样保留。
 

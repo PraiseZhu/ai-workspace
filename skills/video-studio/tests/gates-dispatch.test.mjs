@@ -16,6 +16,7 @@ import {
   writeSyntheticPng,
 } from './fixtures/helpers.mjs';
 import { makeAcceptReadyFilm, signGate } from './fixtures/accept/make-film.mjs';
+import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
 import { keyPath, perfectVision, readJson, setupVisionEnv } from './fixtures/vision/make-vision.mjs';
 
 const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
@@ -419,4 +420,154 @@ test('SC5 终验不认脸部特写的候选版结论：定稿版要双人复核�
   } finally {
     tmp.cleanup();
   }
+});
+
+test('SC5 脸部特写候选版关键帧不能绕过付费视频下单门禁（INPUT_NOT_PASSED），定稿双人复核后放行', () => {
+  withFilm('vs-338-order-candidate-', (f) => {
+    const signing = createTestSigningEnv(f.root, f.env);
+    grantSignedBudget(f.filmDir, signing, { gate: 'g1', images: 40, videos: 10, videoSec: 50, videoModel: 'seedance-2.5' });
+    grantSignedBudget(f.filmDir, signing, { gate: 'g2', images: 40, videos: 10, videoSec: 50, videoModel: 'seedance-2.5' });
+
+    // 给 S06 建合规关键帧链（gen -> polish_sunburst -> upscale_4k）
+    const kfGen = writeSyntheticPng(join(f.filmDir, 'shots', 'S06', 'v1', 'kf_gen.png'), 1920, 1080, 'gen');
+    const kfPolish = writeSyntheticPng(join(f.filmDir, 'shots', 'S06', 'v1', 'kf_polish.png'), 1920, 1080, 'polish');
+    const kfPath = writeSyntheticPng(join(f.filmDir, 'shots', 'S06', 'v1', 'kf_4k.png'), 3840, 2160, '4k');
+    for (const [id, step, extra, files] of [
+      ['kg1', 'gen', [], kfGen],
+      ['kp1', 'polish_sunburst', ['--input', kfGen], kfPolish],
+      ['ku1', 'upscale_4k', ['--input', kfPolish], kfPath],
+    ]) {
+      const r1 = signing.runVs(
+        ['order', 'add', '--film', f.filmDir, '--order', id, '--shot', 'S06', '--step', step, '--maker-model', 'gpt-6.3-astra', ...extra],
+        signing.envVerify,
+      );
+      assert.equal(r1.status, 0, r1.stdout || r1.stderr);
+      const r2 = signing.runVs(['order', 'collect', '--film', f.filmDir, '--order', id, '--files', files], signing.envVerify);
+      assert.equal(r2.status, 0, r2.stdout || r2.stderr);
+    }
+    const kfSha = sha256(kfPath);
+    const cRes = signing.runVs(['contract', '--film', f.filmDir, '--shot', 'S06', '--json'], signing.envVerify);
+    assert.equal(cRes.status, 0, cRes.stderr || cRes.stdout);
+    const contractSha = JSON.parse(cRes.stdout).contract_sha256;
+
+    const reportDir = join(f.filmDir, 'qc', 'S06', 'v1');
+    mkdirSync(reportDir, { recursive: true });
+    const baseReport = {
+      schema: 1,
+      shot: 'S06',
+      attempt: 1,
+      kind: 'keyframe',
+      result: 'pass',
+      valid: true,
+      contract_sha256: contractSha,
+      inputs: [{ sha256: kfSha, lineage: ['gen', 'polish_sunburst', 'upscale_4k'] }],
+      defects: [],
+      needs_human: [],
+      recorded_at: '2026-12-18T10:00:00.000Z',
+    };
+    writeFileSync(
+      join(reportDir, 'report.json'),
+      JSON.stringify({ ...baseReport, stage: 'candidate', required_routes: ['video-qc'], final_review_required: true }, null, 2),
+    );
+
+    // 候选版单路验片 → 付费视频下单必须被 INPUT_NOT_PASSED（exit 3）拦截
+    const blocked = signing.runVs(
+      ['order', 'add', '--film', f.filmDir, '--order', 'ord-vid-s06-1', '--shot', 'S06', '--step', 'video', '--video-model', 'seedance-2.5', '--maker-model', 'gpt-6.3-astra', '--input', kfPath, '--duration', '5', '--json'],
+      signing.envVerify,
+    );
+    assert.equal(blocked.status, 3, blocked.stdout + blocked.stderr);
+    const blockedOut = JSON.parse(blocked.stdout);
+    assert.equal(blockedOut.code, 'INPUT_NOT_PASSED');
+    assert.equal(blockedOut.final_review_required, true);
+
+    // 补定稿双人复核（无 final_review_required）→ 放行
+    writeFileSync(
+      join(reportDir, 'report.json'),
+      JSON.stringify({ ...baseReport, stage: 'final', required_routes: ['video-qc', 'video-qc-b'] }, null, 2),
+    );
+    const allowed = signing.runVs(
+      ['order', 'add', '--film', f.filmDir, '--order', 'ord-vid-s06-2', '--shot', 'S06', '--step', 'video', '--video-model', 'seedance-2.5', '--maker-model', 'gpt-6.3-astra', '--input', kfPath, '--duration', '5', '--json'],
+      signing.envVerify,
+    );
+    assert.equal(allowed.status, 0, allowed.stdout + allowed.stderr);
+    assert.equal(JSON.parse(allowed.stdout).ok, true);
+  });
+});
+
+test('SC5 脸部特写候选版视频不被对账与 status 判为已通过，且 g2 gate status 标为 candidate_pass', () => {
+  withFilm('vs-338-candidate-downstream-', (f) => {
+    // 把片子缩成单镜 S06（face_closeup），收集视频、写入 candidate 单路 pass 报告
+    const filmDoc = JSON.parse(readFileSync(join(f.filmDir, 'film.json'), 'utf8'));
+    writeFileSync(join(f.filmDir, 'film.json'), JSON.stringify({ ...filmDoc, status: 'active', director_session: 'sess-director' }, null, 2));
+    const shotsDoc = JSON.parse(readFileSync(join(f.filmDir, 'shots.json'), 'utf8'));
+    const s06 = shotsDoc.shots.find((s) => s.id === 'S06');
+    s06.owner = 'sess-make-1';
+    writeFileSync(join(f.filmDir, 'shots.json'), JSON.stringify({ ...shotsDoc, shots: [s06] }, null, 2));
+    writeFileSync(
+      join(f.filmDir, 'workers.jsonl'),
+      `${JSON.stringify({ type: 'worker', role: 'make', model_group: 'video-make', managed_by: 'model-group', session_id: 'sess-make-1' })}\n`,
+    );
+    const clipPath = join(f.filmDir, 'shots', 'S06', 'clip-v1.mp4');
+    mkdirSync(join(f.filmDir, 'shots', 'S06'), { recursive: true });
+    writeFileSync(clipPath, makeSyntheticVideo('sample clip'));
+    writeFileSync(
+      join(f.filmDir, 'orders.jsonl'),
+      `${JSON.stringify({
+        type: 'collect',
+        source: 'collect',
+        order_id: 'ord-vid-1',
+        shot: 'S06',
+        step: 'video',
+        owner: 'sess-make-1',
+        outputs: ['shots/S06/clip-v1.mp4'],
+        at: '2026-12-18T06:00:00.000Z',
+        collected_at: '2026-12-18T06:00:00.000Z',
+      })}\n`,
+    );
+    const reportDir = join(f.filmDir, 'qc', 'S06', 'v1');
+    mkdirSync(reportDir, { recursive: true });
+    const baseReport = {
+      schema: 1,
+      shot: 'S06',
+      attempt: 1,
+      kind: 'video',
+      result: 'pass',
+      valid: true,
+      recorded_at: '2026-12-18T07:00:00.000Z',
+    };
+    writeFileSync(
+      join(reportDir, 'report.json'),
+      JSON.stringify({ ...baseReport, stage: 'candidate', required_routes: ['video-qc'], final_review_required: true }, null, 2),
+    );
+
+    // 1) vs-reconcile：透传 final_review_required，不判已过，不触发 assemble_due
+    const filmSnap = collectFilmSnapshot(f.filmDir);
+    assert.equal(filmSnap.qc[0].final_review_required, true);
+    const dueCandidate = computeDue({ films: [filmSnap] }, OPTS).due;
+    assert.equal(dueCandidate.some((r) => r.rule === 'assemble_due'), false, JSON.stringify(dueCandidate));
+
+    // 2) vs.mjs status：不应报 passed，应为 pending_qc
+    const statusCand = json(runVs(['status', '--film', f.filmDir, '--json'], f.env));
+    assert.equal(statusCand.shots[0].stage, 'pending_qc');
+
+    // 3) gate request --gate g2 + gate status --gate g2：样片 qc 应标为 candidate_pass
+    const reqG2 = request(f, 'g2', ['--file', clipPath, '--samples', 'S06']);
+    assert.equal(reqG2.res.status, 0, reqG2.res.stderr || reqG2.res.stdout);
+    const g2Status = json(runVs(['gate', 'status', '--film', f.filmDir, '--gate', 'g2', '--json'], f.env));
+    assert.equal(g2Status.request.samples[0].qc, 'candidate_pass');
+
+    // 4) 补定稿双人复核（无 final_review_required）后：status 变 passed，reconcile 触发 assemble_due，g2 变 pass
+    writeFileSync(
+      join(reportDir, 'report.json'),
+      JSON.stringify({ ...baseReport, stage: 'final', required_routes: ['video-qc', 'video-qc-b'] }, null, 2),
+    );
+    const snapFinal = collectFilmSnapshot(f.filmDir);
+    assert.equal(snapFinal.qc[0].final_review_required, undefined);
+    const dueFinal = computeDue({ films: [snapFinal] }, OPTS).due;
+    assert.equal(dueFinal.some((r) => r.rule === 'assemble_due'), true, JSON.stringify(dueFinal));
+    const statusFinal = json(runVs(['status', '--film', f.filmDir, '--json'], f.env));
+    assert.equal(statusFinal.shots[0].stage, 'passed');
+    const g2Final = json(runVs(['gate', 'status', '--film', f.filmDir, '--gate', 'g2', '--json'], f.env));
+    assert.equal(g2Final.request.samples[0].qc, 'pass');
+  });
 });

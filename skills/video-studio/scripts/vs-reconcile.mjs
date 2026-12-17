@@ -101,6 +101,7 @@ function collectQc(dir) {
         kind: typeof r.kind === 'string' ? r.kind : null,
         result: typeof r.result === 'string' ? r.result : null,
         valid: r.valid === false ? false : true,
+        ...(r.final_review_required === true ? { final_review_required: true } : {}),
         invalid_reason: firstString(r.invalid_reason, r.reason_code),
         at: firstString(r.recorded_at, r.created_at, r.at) ?? mtimeIso(reportPath),
       });

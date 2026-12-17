@@ -500,7 +500,7 @@ function latestReport(reports) {
 }
 
 function isValidVideoPass(r) {
-  return Boolean(r) && r.kind === 'video' && r.result === 'pass' && !isInvalidReport(r);
+  return Boolean(r) && r.kind === 'video' && r.result === 'pass' && !isInvalidReport(r) && r.final_review_required !== true;
 }
 
 function evaluateQc(ctx, index, push) {
