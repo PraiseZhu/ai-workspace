@@ -191,7 +191,7 @@ Mivo（`xindong/mivo-canvas-plugin`）的 PR 只收两种目标分支：`main` �
 | `expired` / `blocked_by_dependency` / `rejected` / `closed` | PR 号和原因：这个 PR 已退回给用户，需要的话重新说「合并」 |
 | `lane_frozen` | **醒目提示**：哪个仓的车道冻结了、原因是什么。原因是 `merged_on_moved_main` / `merged_on_moved_base` / `merge_parent_unverified` / `merge_result_unknown` 时，附上 PR 链接和目标分支（main 或原因里写的集成分支）最新一次 `ci.yml` 的结论；用户确认没问题后，执行 `praise-merge unfreeze <owner/repo>` |
 | `lane_paused` / `lane_resumed` | 一句话说明原因。原因是 `main_checks_not_green` 时列出原因里的检查名，说明 main 转全绿后约 1 分钟内自动恢复、不用用户操作；同一项检查一直红着时，提醒用户去重跑或修。消息里有「【群播报】」段（只有之前因 main 检查没全绿暂停且暂停期间发过红灯或超时告警的恢复才有）时，用 `cindy_helper` 的 `call_tool` 调 `send_group_message` 发到群：`group_id`、`idempotency_key`、`mention_actor_ids` 照段里的值，`text` 照正文原样（不改写、不加字），`as_teammate: true`；发成功后在会话里一句话告诉用户发到了群。发失败在会话里写明错误码，**不改用用户身份发、不改发飞书**；超时或结果不明时用同一个 `idempotency_key` 重试一次。没有「【群播报】」段时按原来的说明 |
-| `lane_pause_reminder` | **醒目提示**：同一提交暂停超过 30 分钟，写明哪个仓（`repo`）、暂停原因（`reason`）、从几点开始（`since`）、哪些 PR 在等（`prs`），以及消息末尾的飞书发送结果（巡检脚本已复用飞书「Mivo」机器人发给用户，伙伴不自己发飞书）。**配了 `cindy_group` 时消息里改带「【群播报】」段、没有飞书结果**：用 `cindy_helper` 的 `call_tool` 调 `send_group_message` 发到群，`group_id`、`idempotency_key`、`mention_actor_ids` 照段里的值，`text` 照正文原样（不改写、不加字），`as_teammate: true`；发成功后在会话里一句话告诉用户发到了群；发失败写明错误码，**不改用用户身份发、不改发飞书**；超时或结果不明时用同一个 `idempotency_key` 重试一次。若事件带有 `notifySessions`，对其中每个 `session` 用 Cindy 的 `send_to_session` 发一条提醒（写清仓库、暂停原因、开始时间、该 lead 对应的等待 PR），离线或投递未知回执按「合入后通知发起合并的会话」第 4 步处理 |
+| `lane_pause_reminder` | **醒目提示**：同一提交暂停超过 30 分钟，写明哪个仓（`repo`）、暂停原因（`reason`）、从几点开始（`since`）、哪些 PR 在等（`prs`），以及消息末尾的飞书发送结果（巡检脚本已复用飞书「Mivo」机器人发给用户，伙伴不自己发飞书）。**配了 `cindy_group` 时消息里改带「【群播报】」段、没有飞书结果**：用 `cindy_helper` 的 `call_tool` 调 `send_group_message` 发到群，`group_id`、`idempotency_key`、`mention_actor_ids` 照段里的值，`text` 照正文原样（不改写、不加字），`as_teammate: true`；发成功后在会话里一句话告诉用户发到了群；发失败写明错误码，**不改用用户身份发、不改发飞书**；超时或结果不明时用同一个 `idempotency_key` 重试一次。若事件带有 `notifySessions`，对其中每个 `session` 用 Cindy 的 `send_to_session` 发一条提醒（写清仓库、暂停原因、开始时间、该 lead 对应的等待 PR）；`notifySessions` 已按本机设备号规范化（**本机目标必须用裸 `sessionId`**、异机目标才带 `<deviceId>::<sessionId>`），若人工核对或补发时也遵守此口径，避免同机跨设备回环；离线或投递未知回执按「合入后通知发起合并的会话」第 4 步处理 |
 | `main_ci_red` / `integration_ci_red` | **醒目提示**：哪个分支变红、失败了什么、弄红它的 PR 是哪个（事件里的 `cause`；`null` 就说没查到）。飞书由巡检脚本发给弄红它的 PR 作者和集成分支负责人，消息末尾逐条写了发给了谁、发没发出去、没通知到谁：照着说一遍；没发出去或转给了用户的，写明原因和处理办法（见下一节）。伙伴自己不发飞书。**配了 `cindy_group` 时 `main_ci_red` 不发飞书，消息里带「【群播报】」段**：用 `cindy_helper` 的 `call_tool` 调 `send_group_message` 发到群，`group_id`、`idempotency_key`、`mention_actor_ids` 照段里的值，`text` 照正文原样（不改写、不加字），`as_teammate: true`；发成功后在会话里一句话告诉用户发到了群；发失败写明错误码，**不改用用户身份发、不改发飞书**；超时或结果不明时用同一个 `idempotency_key` 重试一次；段里有「没 @ 到」时一并告诉用户。`integration_ci_red` 照旧只走飞书。没有「【群播报】」段时按上面说明 |
 | `integration_ci_recovered` | 一句话：哪个集成分支转绿了，在等它的 PR 会照常往下合。不发飞书 |
 | `health_alert` | **醒目提示**：心跳中断或连续失败。附上 `doctor` 的输出 |
@@ -317,17 +317,23 @@ Mivo CI 变红：integration/generation-recovery
 
 ### 合入后通知发起合并的会话（2026-11-07 起）
 
-`merged` 事件除了告诉用户，还要通知发起这次合并的会话：「批准执行」的 lead 收到通知才会派下一批（用户 2026-11-07 定）。合并请求或通知登记里的 `notify_session` 就是这个会话的地址（`<deviceId>::<会话 id>`），伙伴把它们原样存在 `requests/` 下。自动接单合入的本人 PR 没有合并请求，地址来自 lead 发的通知登记（2026-11-08 起，PraiseZhu/praise-merge#40）。对每条 `merged` 事件按顺序做：
+`merged` 事件除了告诉用户，还要通知发起这次合并的会话：「批准执行」的 lead 收到通知才会派下一批（用户 2026-11-07 定）。合并请求或通知登记里的 `notify_session` 就是这个会话的地址（`<deviceId>::<会话 id>`），伙伴把它们原样存在 `requests/` 下。自动接单合入的本人 PR 没有合并请求，地址来自 lead 发的通知登记（2026-11-08 起，PraiseZhu/praise-merge#40）。
+
+- **本机目标与异机目标的写法（2026-12-17 起，PraiseZhu/ai-workspace#321）**：**本机目标必须用裸 `sessionId`**（去掉当前运行机的 `<selfDeviceId>::` 前缀），**异机目标才带 `<deviceId>::<sessionId>`**。带本机设备前缀调 `send_to_session` 会触发同机跨设备回环，返回 `DELIVERY_UNKNOWN` 或 `REMOTE_DEVICE_OFFLINE` 导致失联；`merged` 与 `lane_pause_reminder` 两条通知路径均遵守同一规范化口径。
+- **脚本直发同机合入通知**：`scripts/cindy-tick.mjs` 捕获 `merged` 事件时，按最新一份包含该 PR 的 `requests/*.json` 解析 `notify_session`；若解析为本机目标，脚本会先调用 `closeLinkedIssues` 补关关联 issue，再直接用裸 `<sessionId>` 调 `sessions.dispatch` 发送 `praise-merge 已合并 <owner/repo>#<号>`（带去重与失败重试队列），并在给伙伴的唤醒消息中写明补关与直发结果。**唤醒消息已写明「已由脚本直发通知本机 lead 会话，伙伴无需重复发送」或「已加入待重试队列下轮补发，伙伴无需重复发送」时，伙伴只需向用户汇报合入与补关结果，不再重复补关、不再重复调用 `send_to_session`。**
+- **跨机目标与未登记 PR**：若 `notify_session` 解析为异机 `<otherDeviceId>::<sessionId>`，脚本不调本机 `sessions.dispatch`，会在唤醒消息里附带解析好的跨机地址；伙伴按下面步骤先补关关联 issue，再通过 `send_to_session` 投递。未登记或最新一份请求不含 `notify_session` 的 PR 仍按第 1 步补关 issue，不发通知。
+
+对需要由伙伴处理的 `merged` 事件（跨机目标、未登记 PR 或脚本未代发的场景），按顺序做：
 
 1. 补关 PR 声明要关闭的 issue：`node scripts/close-linked-issues.mjs <owner/repo> <号>`（在运行目录 `~/praise-merge-runtime` 下跑，读那里的 `config/app.json`，用合并伙伴的 App 身份，不用个人 `gh` 登录；2026-11-21 起，#55）。Mivo 仓合并后 GitHub 不会按「Closes」自动关 issue（2026-11-07：#1949 合入后 #1464 一直开着），所以由伙伴补关；留言和关闭在 GitHub 上显示为 `praise-merge[bot]`。先关再通知：lead 收到通知后按 issue 是否关闭判断子 issue 做完没有、放不放行下一批。输出里 `closed` 非空时，在给用户的回复里写一句关了哪些 issue；`failed` 非空或退出码不是 0 时，列出 issue 号和错误，请用户手动关。
-2. 查通知地址，把 `<owner/repo>` `<号>` 换成事件里的 `repo` 和 `pr`：
+2. 查通知地址（唤醒消息已给出解析好的跨机地址时直接核对使用），把 `<owner/repo>` `<号>` 换成事件里的 `repo` 和 `pr`：
 
    ```sh
    node -e 'const fs=require("fs"),p=require("path");const d=p.join(process.env.PRAISE_MERGE_STATE||p.join(require("os").homedir(),".local/state/praise-merge"),"requests");const [r,n]=process.argv.slice(1);const files=fs.existsSync(d)?fs.readdirSync(d).filter(f=>f.endsWith(".json")).map(f=>p.join(d,f)).sort((a,b)=>fs.statSync(b).mtimeMs-fs.statSync(a).mtimeMs):[];for(const f of files){let q;try{q=JSON.parse(fs.readFileSync(f,"utf8"))}catch{continue}if((q.prs||[]).some(x=>String(x.repo).toLowerCase()===String(r).toLowerCase()&&Number(x.number)===Number(n))){if(q.notify_session)console.log(q.notify_session);break}}' <owner/repo> <号>
    ```
 
-   只看最新一份包含这个 PR 的请求或登记：它带 `notify_session` 就输出，不带就输出为空（不通知），不回退去用更旧请求里的地址。
-3. 有地址就用 Cindy 的 `send_to_session` 发给它（`target_session_id` 填这个地址），正文只有一行：`praise-merge 已合并 <owner/repo>#<号>`。
+   只看最新一份包含这个 PR 的请求或登记：它带 `notify_session` 就输出，不带就输出为空（不通知），不回退去用更旧请求里的地址。人工补发时如地址带本机 `<deviceId>::` 前缀，必须去掉本机前缀改用裸 `<sessionId>`；异机目标才保留 `<deviceId>::<sessionId>`。
+3. 有地址且未被脚本直发时，用 Cindy 的 `send_to_session` 发给它（`target_session_id` 填规范化后的地址：本机用裸 `<sessionId>`、异机用 `<deviceId>::<sessionId>`），正文只有一行：`praise-merge 已合并 <owner/repo>#<号>`。
 4. 回执是 `REMOTE_DEVICE_OFFLINE` / `REMOTE_DISABLED` / `REMOTE_UNAVAILABLE`：给用户的回复里加一句「没通知到发起合并的会话，请在那个会话里说『继续』」。`DELIVERY_UNKNOWN`：先用 `get_chat_history` 查对方收到没有，确认没收到再重发一次。
 
 ## 影子模式与真实合并

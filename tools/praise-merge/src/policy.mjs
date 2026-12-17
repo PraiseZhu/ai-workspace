@@ -1,6 +1,11 @@
 // 读取并校验 config/policy.json 与 config/app.json。配置不合法就抛错，不带默认值硬跑。
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir, hostname } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const PLACEHOLDER_RE = /^<[^<>]+>$/
 
 export const AUTHOR = 'PraiseZhu'
 // Mivo 车道另认 praise-qa App 开的 PR（用户 2026-11-08 定；审查机 PraiseZhu/Review-PR#223 已定它和本人同权）。
@@ -175,7 +180,83 @@ export function toAppConfig(raw, { strictNotify = true } = {}) {
     installations[owner.toLowerCase()] = id
   }
   // 影子模式默认开：只有显式写 false 才真的写 GitHub
-  return { appId: raw.app_id, keyPath: raw.key_path, installations, shadow: raw.shadow !== false, feishu: toOptionalNotify(toFeishuConfig, raw.feishu, strictNotify), cindyGroup: toOptionalNotify(toCindyGroupConfig, raw.cindy_group, strictNotify), buildNotify: toOptionalNotify(toBuildNotifyConfig, raw.build_notify, strictNotify) }
+  return { appId: raw.app_id, keyPath: raw.key_path, installations, shadow: raw.shadow !== false, feishu: toOptionalNotify(toFeishuConfig, raw.feishu, strictNotify), cindyGroup: toOptionalNotify(toCindyGroupConfig, raw.cindy_group, strictNotify), buildNotify: toOptionalNotify(toBuildNotifyConfig, raw.build_notify, strictNotify), selfDevice: toOptionalNotify(toSelfDevice, raw.self_device, strictNotify) }
+}
+
+// app.json 可选的 self_device 字段（PraiseZhu/ai-workspace#321）：运行机本机 Cindy 设备号，
+// 用于把本机 notify_session 从 <selfDeviceId>::<sessionId> 规范化为裸 <sessionId>。不写就是 null。
+export function toSelfDevice(raw) {
+  if (raw === undefined || raw === null) return null
+  if (typeof raw !== 'string' || !raw.trim()) throw new Error('app.json.self_device 应为非空字符串')
+  return raw.trim()
+}
+
+function toUsableDeviceId(raw) {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || PLACEHOLDER_RE.test(trimmed)) return null
+  return trimmed
+}
+
+// 解析当前运行机本机设备号（PraiseZhu/ai-workspace#321）：
+// 优先级：1. 环境变量 PRAISE_MERGE_SELF_DEVICE；2. app.json 可选 self_device；
+// 3. 本地私有配置文件（默认 ~/.config/ai-workspace/local-values.json，可用 AI_WORKSPACE_LOCAL_VALUES 覆盖）中的设备表。
+// 均无配置或读不到时返回 null，保持向后兼容。
+export function resolveSelfDeviceId({ env = process.env, app = null, configDir = null, homeDir = homedir(), host = hostname(), localValuesPath = null } = {}) {
+  const fromEnv = toUsableDeviceId(env?.PRAISE_MERGE_SELF_DEVICE)
+  if (fromEnv) return fromEnv
+
+  const fromAppObj = toUsableDeviceId(app?.selfDevice ?? app?.self_device)
+  if (fromAppObj) return fromAppObj
+
+  if (app == null) {
+    const dir = configDir || env?.PRAISE_MERGE_CONFIG || join(PACKAGE_ROOT, 'config')
+    const appFile = join(dir, 'app.json')
+    if (existsSync(appFile)) {
+      try {
+        const parsed = JSON.parse(readFileSync(appFile, 'utf8'))
+        const fromAppFile = toUsableDeviceId(parsed?.self_device)
+        if (fromAppFile) return fromAppFile
+      } catch {
+        // 读不到或格式不对时继续兜底
+      }
+    }
+  }
+
+  const lvFile = localValuesPath || env?.AI_WORKSPACE_LOCAL_VALUES || join(homeDir, '.config', 'ai-workspace', 'local-values.json')
+  if (!existsSync(lvFile)) return null
+  let lv
+  try {
+    lv = JSON.parse(readFileSync(lvFile, 'utf8'))
+  } catch {
+    return null
+  }
+  if (!lv || typeof lv !== 'object' || Array.isArray(lv)) return null
+  const direct = toUsableDeviceId(lv.self_device)
+  if (direct) return direct
+  const deviceIds = lv.device_ids
+  if (!deviceIds || typeof deviceIds !== 'object' || Array.isArray(deviceIds)) return null
+  const fleetSelf = typeof env?.FLEET_SELF_ID === 'string' && env.FLEET_SELF_ID.trim() ? env.FLEET_SELF_ID.trim() : null
+  if (fleetSelf) {
+    const byFleet = toUsableDeviceId(deviceIds[fleetSelf])
+    if (byFleet) return byFleet
+  }
+  const short = String(host ?? '').replace(/\.local$/i, '').trim().toLowerCase()
+  if (!short) return null
+  for (const [key, val] of Object.entries(deviceIds)) {
+    if (key.toLowerCase() === short) {
+      const id = toUsableDeviceId(val)
+      if (id) return id
+    }
+  }
+  const compact = short.replace(/[-_]/g, '')
+  for (const [key, val] of Object.entries(deviceIds)) {
+    if (key.toLowerCase().replace(/[-_]/g, '') === compact) {
+      const id = toUsableDeviceId(val)
+      if (id) return id
+    }
+  }
+  return null
 }
 
 // app.json 可选的 feishu 段（#48）：CI 变红时用飞书「Mivo」机器人发私聊。不写就是 null（不发飞书）；

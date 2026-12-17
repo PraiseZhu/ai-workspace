@@ -16,14 +16,16 @@ import { fileURLToPath } from 'node:url'
 import { readHeartbeat, recordRound, writeHeartbeat } from '../src/heartbeat.mjs'
 import { toEventLines } from '../src/events.mjs'
 import { NIGHTLY_RED_TYPE, RED_EVENT_TYPES, extractFailedJobNames, findRedReplayContext, readRunAttemptJobs } from '../src/ci-watch.mjs'
-import { readConfig, toBuildNotifyConfig, toCindyGroupConfig, toFeishuConfig } from '../src/policy.mjs'
+import { readConfig, resolveSelfDeviceId, toBuildNotifyConfig, toCindyGroupConfig, toFeishuConfig } from '../src/policy.mjs'
 import { FEISHU_API, openFeishuSender } from '../src/feishu.mjs'
 import { sendRedNotices, toFeishuNote, toRedNoticePlan, toRoundFailure } from '../src/red-notice.mjs'
 import { PAUSE_REMINDER_TYPE, sendPauseReminders, toPauseFeishuNote, toPauseRoundFailure } from '../src/pause-notice.mjs'
+import { lookupNotifyTarget, readRequestFiles, toMergeDedupKey, toMergeNotifyMessage } from '../src/merge-notify.mjs'
 import { isGroupEvent, isMainResume, MAIN_RED_TYPE, toGroupBroadcast, toGroupSection } from '../src/group-notice.mjs'
 import { selectStateDir, createStore } from '../src/queue.mjs'
 import { createClientFactory } from '../src/cli.mjs'
 import { GitHubError } from '../src/github.mjs'
+import { closeLinkedIssues } from './close-linked-issues.mjs'
 
 const PROTOCOL = 'cindy-script/1'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -84,7 +86,8 @@ function runTickOnce(env) {
 // feishu：notifyCiRed / notifyPauseReminders 的返回值汇总；这一轮没有要发飞书的事件时不传
 // group：toGroupBroadcast 的返回值列表（配了 cindy_group 时的群播报），groupName 是群名；groupNote：群配置读不到或格式错时的一行原因
 // carriedNotes：上一轮叫醒失败时已用飞书送达、这一轮只为通知 lead 重派的事件，每条一行说明
-export function toPartnerMessage(lines, { shadow, feishu = null, group = [], groupName = null, groupNote = null, carriedNotes = [] }) {
+// mergeNotes：合入后补关 issue、本机直发结果或跨机待通知地址说明（PraiseZhu/ai-workspace#321）
+export function toPartnerMessage(lines, { shadow, feishu = null, group = [], groupName = null, groupNote = null, carriedNotes = [], mergeNotes = [] }) {
   const notes = (feishu ?? []).map((item) => (item.kind === 'pause_reminder' ? toPauseFeishuNote(item) : toFeishuNote(item)))
   return [
     `praise-merge 事件（${lines.length} 条${shadow ? '，影子模式' : ''}）`,
@@ -94,6 +97,7 @@ export function toPartnerMessage(lines, { shadow, feishu = null, group = [], gro
     '按 praise-merge 仓 docs/operations.md「伙伴怎么处理事件」通知用户。',
     ...notes,
     ...carriedNotes,
+    ...mergeNotes,
     ...(groupNote ? [groupNote] : []),
     ...group.map((b) => toGroupSection(b, groupName)),
   ].join('\n')
@@ -338,6 +342,197 @@ async function dispatchBuildNotifications({ channel, stateDir, buildSession, eve
   return { notified, errors }
 }
 
+// 合入直发通知（PraiseZhu/ai-workspace#321）：捕获 merged 事件且已登记的 notify_session 解析为本机目标时，
+// 先执行 closeLinkedIssues 补关关联 issue，再用裸 sessionId 直发 sessions.dispatch（带去重与失败重试队列）；
+// 异机目标不走本机直发，在给伙伴的消息里附带保留前缀的跨机地址交伙伴 send_to_session。
+const MERGE_NOTIFY_SENT_FILE = 'merge-notify-sent.json'
+const MERGE_NOTIFY_SENT_LIMIT = 200
+const MERGE_NOTIFY_PENDING_FILE = 'pending-merge-notify.json'
+const MERGE_NOTIFY_PENDING_LIMIT = 50
+
+export const isMergedEvent = (ev) => ev?.type === 'merged' && typeof ev.repo === 'string' && Boolean(ev.repo.trim()) && Number.isInteger(Number(ev.pr)) && Number(ev.pr) > 0
+
+function readMergeNotifySent(stateDir) {
+  const file = join(stateDir, MERGE_NOTIFY_SENT_FILE)
+  if (!existsSync(file)) return []
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function writeMergeNotifySent(stateDir, keys) {
+  const file = join(stateDir, MERGE_NOTIFY_SENT_FILE)
+  const trimmed = keys.slice(-MERGE_NOTIFY_SENT_LIMIT)
+  const tmp = `${file}.tmp-${process.pid}`
+  writeFileSync(tmp, `${JSON.stringify(trimmed, null, 2)}\n`)
+  renameSync(tmp, file)
+}
+
+function readMergeNotifyPending(stateDir) {
+  const file = join(stateDir, MERGE_NOTIFY_PENDING_FILE)
+  if (!existsSync(file)) return []
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    return Array.isArray(parsed) ? parsed.filter(isMergedEvent) : []
+  } catch {
+    return []
+  }
+}
+
+function writeMergeNotifyPending(stateDir, events) {
+  const file = join(stateDir, MERGE_NOTIFY_PENDING_FILE)
+  if (!events.length) {
+    if (existsSync(file)) unlinkSync(file)
+    return
+  }
+  const trimmed = events.slice(-MERGE_NOTIFY_PENDING_LIMIT)
+  const tmp = `${file}.tmp-${process.pid}`
+  writeFileSync(tmp, `${JSON.stringify(trimmed, null, 2)}\n`)
+  renameSync(tmp, file)
+}
+
+function normalizeCloseOutcome(raw) {
+  if (!raw || typeof raw !== 'object') return { ok: false, error: 'close-linked-issues 无返回结果' }
+  if (typeof raw.ok === 'boolean') return raw
+  return { ok: true, result: raw }
+}
+
+function formatCloseSummary(outcome) {
+  if (!outcome) return '未检查关联 issue'
+  if (!outcome.ok) return `补关关联 issue 失败（${outcome.error}，请人工核对）`
+  const { closed = [], already_closed: alreadyClosed = [], failed = [] } = outcome.result ?? {}
+  const parts = []
+  if (closed.length) parts.push(`已补关 issue ${closed.join('、')}`)
+  if (alreadyClosed.length) parts.push(`关联 issue ${alreadyClosed.join('、')} 已关闭`)
+  if (failed.length) parts.push(`补关失败：${failed.map((f) => `${f.ref}（${f.error}）`).join('、')}`)
+  return parts.length ? parts.join('；') : '已补关检查（无待关关联 issue）'
+}
+
+async function runCloseLinkedIssues({ env = process.env, repo, pr, fetchImpl = fetch }) {
+  if (env.PRAISE_MERGE_CLOSE_ISSUES_CMD) {
+    const cmd = JSON.parse(env.PRAISE_MERGE_CLOSE_ISSUES_CMD)
+    const res = spawnSync(cmd[0], [...cmd.slice(1), repo, String(pr)], { env, encoding: 'utf8', timeout: 60_000 })
+    if (res.stderr) process.stderr.write(res.stderr)
+    if (res.error) return { ok: false, error: res.error.message }
+    const lastLine = (res.stdout || '').trim().split('\n').pop()
+    if (res.status !== 0) {
+      try {
+        const parsed = JSON.parse(lastLine)
+        if (parsed && typeof parsed === 'object' && Array.isArray(parsed.failed)) return { ok: true, result: parsed }
+      } catch {
+        // 非 JSON 输出按 stderr / 退出码报错
+      }
+      return { ok: false, error: (res.stderr || `exit ${res.status}`).trim().split('\n').pop() }
+    }
+    try {
+      return { ok: true, result: JSON.parse(lastLine) }
+    } catch {
+      return { ok: false, error: 'close-linked-issues 输出不是 JSON' }
+    }
+  }
+  try {
+    const configDir = env.PRAISE_MERGE_CONFIG || join(root, 'config')
+    const { app } = readConfig(configDir, { strictNotify: false })
+    const clientFor = createClientFactory(app, {
+      fetchImpl,
+      baseUrl: env.PRAISE_MERGE_GITHUB_API || undefined,
+    })
+    const result = await closeLinkedIssues({ repo, pr: Number(pr), clientFor })
+    return { ok: true, result }
+  } catch (err) {
+    return { ok: false, error: String(err?.message ?? err).trim().split('\n').pop().slice(0, 200) }
+  }
+}
+
+export async function dispatchMergeNotifications({ channel, stateDir, events = [], partnerEvents = [], selfDeviceId = null, env = process.env, closeIssuesImpl = null, fetchImpl = fetch }) {
+  const entries = readRequestFiles(stateDir)
+  const sentList = readMergeNotifySent(stateDir)
+  const sent = new Set(sentList)
+  const pendingList = readMergeNotifyPending(stateDir)
+  const work = [...pendingList, ...events.filter(isMergedEvent)]
+  const seenInRound = new Set()
+  const handledNotesByPr = new Map()
+  const failed = []
+  const errors = []
+  let notified = 0
+
+  for (const ev of work) {
+    const dedupKey = toMergeDedupKey(ev)
+    if (seenInRound.has(dedupKey)) continue
+    seenInRound.add(dedupKey)
+
+    const resolved = lookupNotifyTarget({ entries, repo: ev.repo, number: ev.pr, selfDeviceId })
+    if (!resolved) continue
+    const prKey = `${ev.repo.toLowerCase()}#${ev.pr}`
+
+    if (resolved.mode === 'remote') {
+      handledNotesByPr.set(prKey, `合入通知（${ev.repo}#${ev.pr}）：跨机 lead 会话，请先补关关联 issue 再用 send_to_session 通知 ${resolved.target}（正文：${toMergeNotifyMessage(ev.repo, ev.pr)}）。`)
+      continue
+    }
+
+    if (sent.has(dedupKey)) continue
+
+    let closeOutcome
+    try {
+      const rawOutcome = closeIssuesImpl
+        ? await closeIssuesImpl({ repo: ev.repo, pr: Number(ev.pr), ev })
+        : await runCloseLinkedIssues({ env, repo: ev.repo, pr: Number(ev.pr), fetchImpl })
+      closeOutcome = normalizeCloseOutcome(rawOutcome)
+    } catch (err) {
+      closeOutcome = { ok: false, error: String(err?.message ?? err).trim().split('\n').pop().slice(0, 200) }
+    }
+
+    const closeSummary = formatCloseSummary(closeOutcome)
+    const message = toMergeNotifyMessage(ev.repo, ev.pr)
+    try {
+      const receipt = await channel.call('sessions.dispatch', { target_session_id: resolved.target, message })
+      if (receipt?.target_session_id !== resolved.target) throw new Error('sessions.dispatch 返回无效回执')
+      sent.add(dedupKey)
+      sentList.push(dedupKey)
+      writeMergeNotifySent(stateDir, sentList)
+      notified += 1
+      handledNotesByPr.set(prKey, `合入通知（${ev.repo}#${ev.pr}）：${closeSummary}；已由脚本直发通知本机 lead 会话（${resolved.target}），伙伴无需重复发送。`)
+    } catch (err) {
+      failed.push({
+        type: 'merged',
+        repo: ev.repo,
+        pr: Number(ev.pr),
+        ...(ev.head ? { head: ev.head } : {}),
+        ...(ev.mergeSha ? { mergeSha: ev.mergeSha } : {}),
+      })
+      errors.push(err.message)
+      process.stderr.write(`cindy-tick: merge_notify dispatch failed: ${err.message}\n`)
+      handledNotesByPr.set(prKey, `合入通知（${ev.repo}#${ev.pr}）：${closeSummary}；脚本直发本机 lead 会话（${resolved.target}）失败（${err.message}），已加入待重试队列下轮补发，伙伴无需重复发送。`)
+    }
+  }
+
+  writeMergeNotifyPending(stateDir, failed)
+
+  const notes = []
+  const notedPrs = new Set()
+  for (const ev of partnerEvents.filter(isMergedEvent)) {
+    const prKey = `${ev.repo.toLowerCase()}#${ev.pr}`
+    if (notedPrs.has(prKey)) continue
+    notedPrs.add(prKey)
+    if (handledNotesByPr.has(prKey)) {
+      notes.push(handledNotesByPr.get(prKey))
+      continue
+    }
+    const resolved = lookupNotifyTarget({ entries, repo: ev.repo, number: ev.pr, selfDeviceId })
+    if (!resolved) continue
+    if (resolved.mode === 'remote') {
+      notes.push(`合入通知（${ev.repo}#${ev.pr}）：跨机 lead 会话，请先补关关联 issue 再用 send_to_session 通知 ${resolved.target}（正文：${toMergeNotifyMessage(ev.repo, ev.pr)}）。`)
+    } else if (sent.has(toMergeDedupKey(ev)) || sentList.some((k) => k.startsWith(`${prKey}@`))) {
+      notes.push(`合入通知（${ev.repo}#${ev.pr}）：此前已由脚本完成补关检查并直发通知本机 lead 会话（${resolved.target}），伙伴无需重复发送。`)
+    }
+  }
+
+  return { notified, errors, notes }
+}
+
 const POS_INT = /^[1-9]\d*$/
 
 export function parseReplayArgs(argv) {
@@ -471,6 +666,22 @@ async function main() {
     if (buildResult.notified) summary.buildNotified = buildResult.notified
     if (buildResult.errors.length) summary.buildNotifyErrors = buildResult.errors
 
+    const mergedRaw = (round.result?.events ?? []).filter(isMergedEvent)
+    const partnerMerged = items.filter((it) => isMergedEvent(it.ev)).map((it) => it.ev)
+    const pendingMerge = readMergeNotifyPending(stateDir)
+    const mergeResult = (mergedRaw.length || pendingMerge.length || partnerMerged.length)
+      ? await dispatchMergeNotifications({
+        channel,
+        stateDir,
+        events: mergedRaw,
+        partnerEvents: partnerMerged,
+        selfDeviceId: resolveSelfDeviceId({ env, configDir: env.PRAISE_MERGE_CONFIG || join(root, 'config') }),
+        env,
+      })
+      : { notified: 0, errors: [], notes: [] }
+    if (mergeResult.notified) summary.mergeNotified = mergeResult.notified
+    if (mergeResult.errors.length) summary.mergeNotifyErrors = mergeResult.errors
+
     const groupCfg = app?.group ?? null
     const groupNote = app?.groupError ? `Cindy 群播报没配好（${app.groupError}）：main 变红和暂停超时已改按飞书处理，main 恢复这一轮没有群播报。` : null
     const group = groupCfg ? parsed.filter(isGroupEvent).map((ev) => toGroupBroadcast(ev, groupCfg)) : []
@@ -487,7 +698,7 @@ async function main() {
       try {
         const target = env.PRAISE_MERGE_PARTNER_SESSION || context.targetSessionId || context.target_session_id
         if (!target) throw new Error('不知道该叫醒哪个伙伴：没设 PRAISE_MERGE_PARTNER_SESSION，宿主 context 里也没有绑定任务')
-        const receipt = await channel.call('sessions.dispatch', { target_session_id: target, message: toPartnerMessage(allLines, { shadow: summary.shadow, feishu, group, groupName: groupCfg?.name, groupNote, carriedNotes }) })
+        const receipt = await channel.call('sessions.dispatch', { target_session_id: target, message: toPartnerMessage(allLines, { shadow: summary.shadow, feishu, group, groupName: groupCfg?.name, groupNote, carriedNotes, mergeNotes: mergeResult.notes }) })
         if (receipt?.target_session_id !== target) throw new Error('sessions.dispatch 返回无效回执')
         writePending(stateDir, { lines: [], feishuSent: [] })
         summary.dispatched = true
