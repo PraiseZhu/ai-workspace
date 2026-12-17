@@ -564,3 +564,22 @@ test('#64 SC5 运维手册、README 与总览同步写明脏 check run 判据和
     assert.ok(overview.includes(phrase), `docs/how-it-works.md 缺少：${phrase}`)
   }
 })
+
+test('#321 pause-notice 复用公共解析：本机目标剥离前缀输出裸 sessionId 并去重，异机目标保留 deviceId:: 前缀', () => {
+  const OTHER = 'b'.repeat(64)
+  const stateDir = makeTempDir()
+  writeReqFile(stateDir, '1.json', { notify_session: `${DEV}::lead-local`, prs: [{ repo: MIVO, number: 20 }] }, T0)
+  writeReqFile(stateDir, '2.json', { notify_session: 'lead-local', prs: [{ repo: MIVO, number: 21 }] }, T0 + MIN)
+  writeReqFile(stateDir, '3.json', { notify_session: `${OTHER}::lead-remote`, prs: [{ repo: MIVO, number: 22 }] }, T0 + 2 * MIN)
+
+  const sessions = lookupNotifySessions({
+    stateDir,
+    repo: MIVO,
+    selfDeviceId: DEV,
+    pending: [{ number: 22 }, { number: 20 }, { number: 21 }],
+  })
+  assert.deepEqual(sessions, [
+    { session: 'lead-local', prs: [20, 21] },
+    { session: `${OTHER}::lead-remote`, prs: [22] },
+  ])
+})

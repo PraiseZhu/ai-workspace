@@ -135,3 +135,17 @@ test('#36 SC6 手册写明只看 push 触发的检查、哪些来源不算、为
     '找不到所属 workflow run 的 Actions 检查不知道来源，按不绿', '检查先按来源筛', 'check run 和 workflow run 都读完全部分页', '非 push 触发的检查红了不挡合并',
   ]) assert.ok(part.includes(phrase), phrase)
 })
+
+test('#321 手册覆盖 merged 与 lane_pause_reminder 本机裸 sessionId 口径，并说明脚本直发同机通知时伙伴不重复发送', () => {
+  const mergePart = ops.slice(ops.indexOf('### 合入后通知发起合并的会话'), ops.indexOf('## 影子模式与真实合并'))
+  for (const phrase of [
+    '本机目标必须用裸 `sessionId`',
+    '异机目标才带 `<deviceId>::<sessionId>`',
+    '`closeLinkedIssues`',
+    '伙伴无需重复发送',
+    '不再重复补关、不再重复调用 `send_to_session`',
+    '`merged` 与 `lane_pause_reminder` 两条通知路径',
+  ]) assert.ok(mergePart.includes(phrase), `合入后通知段缺少：${phrase}`)
+  const pauseRow = ops.split('\n').find((l) => l.startsWith('| `lane_pause_reminder` |'))
+  assert.ok(pauseRow && pauseRow.includes('本机目标必须用裸 `sessionId`'), 'lane_pause_reminder 行应写明本机裸 sessionId 口径')
+})
