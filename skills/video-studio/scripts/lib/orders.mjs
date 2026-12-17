@@ -7,7 +7,7 @@ import {
   readOrders,
   traceLineage,
 } from './audit.mjs';
-import { assertOrderBudgetAndModel } from './budget.mjs';
+import { assertOrderBudgetAndModel, computeBudgetBalance } from './budget.mjs';
 import { buildShotContract, extractBibleRefShas, loadBible } from './contract.mjs';
 import {
   parseAspectRatio,
@@ -37,7 +37,22 @@ export const REMOVED_STEPS = Object.freeze(['tts', 'asr']);
 
 export const SUPPORTED_VIDEO_MODELS = Object.freeze(['minimax-h3', 'seedance-2.5']);
 
-export function checkBudgetLedger(filmDir, { ledger = 'mivo', est = 0 } = {}) {
+function parseEstimate(raw, flagName) {
+  if (raw === undefined || raw === null || raw === '') return 0;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_EST', `${flagName} 必须是非负数，收到：${String(raw)}`);
+  }
+  return num;
+}
+
+// 余额查询和 order add 用同一份计算（budget.mjs computeBudgetBalance）：
+// 只认 BUILD 签名、验签通过的批准，不读 film.json 里手写的未签名预算。
+export function checkBudgetLedger(
+  filmDir,
+  { ledger = 'mivo', est = 0, estVideos = 0, estVideoSec = 0 } = {},
+  { env = process.env, configPath } = {},
+) {
   const name = String(ledger || '').trim();
   if (name !== 'mivo') {
     throw new VsError(
@@ -46,23 +61,43 @@ export function checkBudgetLedger(filmDir, { ledger = 'mivo', est = 0 } = {}) {
       `仅支持 mivo 账本，不支持：${name}`,
     );
   }
-  const film = readFilm(filmDir);
-  const orders = readOrders(filmDir);
-  const limit = Number(film?.budget?.mivo?.credits ?? film?.budget?.mivo?.images ?? 0);
-  const spent = orders.reduce((acc, rec) => {
-    const val = Number(rec.credits);
-    return Number.isFinite(val) && val > 0 ? acc + val : acc;
-  }, 0);
-  const estimate = Number(est) || 0;
-  if (limit > 0 && spent + estimate > limit) {
+  const estimate = {
+    images: parseEstimate(est, '--est'),
+    videos: parseEstimate(estVideos, '--est-videos'),
+    video_sec: parseEstimate(estVideoSec, '--est-sec'),
+  };
+  const balance = computeBudgetBalance(filmDir, { env, configPath });
+  const summary = {
+    ledger: name,
+    approved: balance.approved,
+    used: balance.used,
+    remaining: balance.remaining,
+    est: estimate,
+  };
+  if (balance.reconciliation_errors.length > 0) {
+    const first = balance.reconciliation_errors[0];
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'REPLICA_MISMATCH',
+      `批准副本对账失败（${first.file || 'approvals'}：${first.reason}），余额按 0 计：${first.message}`,
+      { ...summary, reconciliation_errors: balance.reconciliation_errors },
+    );
+  }
+  const over = [];
+  if (estimate.images > balance.remaining.images) over.push(`图 ${estimate.images} 张 > 剩 ${balance.remaining.images} 张`);
+  if (estimate.videos > balance.remaining.videos) over.push(`视频 ${estimate.videos} 段 > 剩 ${balance.remaining.videos} 段`);
+  if (estimate.video_sec > balance.remaining.video_sec + 1e-9) {
+    over.push(`视频 ${estimate.video_sec} 秒 > 剩 ${balance.remaining.video_sec} 秒`);
+  }
+  if (over.length > 0) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'OVER_BUDGET',
-      `预计消耗（已用 ${spent} + 本次 ${estimate}）超出 mivo 上限 ${limit}`,
-      { ledger: name, spent, est: estimate, limit },
+      `预计用量超出已签批余额：${over.join('；')}`,
+      summary,
     );
   }
-  return { ok: true, ledger: name, spent, est: estimate, limit };
+  return { ok: true, ...summary };
 }
 
 function resolveFileOrSha(filmDir, value) {

@@ -8,7 +8,7 @@ import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
 export const summary = '管理付费下单：check / add / collect / fail（orders.jsonl 只追加）';
 export const usage = [
-  'vs.mjs order check --film <目录> --ledger mivo [--est <数>] [--json]',
+  'vs.mjs order check --film <目录> --ledger mivo [--est <张数>] [--est-videos <段数>] [--est-sec <秒数>] [--json]',
   'vs.mjs order add --film <目录> --order <任务号> --shot <镜头号> --step <步骤> --maker-model <模型> [--video-model <视频模型>] [--input <图>] [--input-sha <sha>] [--ref <参考图> ...] [--refs <逗号分隔>] [--bible <设定卡>] [--duration <秒>] [--with-audio] [--edit-video] [--capability <通道>] [--route <通道>] [--version <N>] [--expect-min <分钟>] [--owner <会话>] [--supersedes <原单号>] [--json]',
   'vs.mjs order collect --film <目录> --order <任务号> [--files <路径,…>] [--file <路径> ...] [--route <实际通道>] [--receipt <回执.json>] [--cost <数>] [--json]',
   'vs.mjs order fail --film <目录> --order <任务号> --reason <原因> [--json]',
@@ -52,14 +52,23 @@ export async function run(argv, ctx = {}) {
   const asJson = Boolean(flags.json || ctx.json);
 
   if (sub === 'check') {
-    const res = checkBudgetLedger(flags.film, {
-      ledger: flags.ledger || 'mivo',
-      est: flags.est !== undefined ? Number(flags.est) : 0,
-    });
+    const res = checkBudgetLedger(
+      flags.film,
+      {
+        ledger: flags.ledger || 'mivo',
+        est: flags.est,
+        estVideos: flags['est-videos'],
+        estVideoSec: flags['est-sec'],
+      },
+      { env: ctx.env },
+    );
     if (asJson) {
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     } else {
-      process.stdout.write(`BUDGET_OK ledger=${res.ledger} spent=${res.spent} est=${res.est} limit=${res.limit}\n`);
+      const { approved, used, remaining } = res;
+      process.stdout.write(
+        `BUDGET_OK ledger=${res.ledger} images=${remaining.images}/${approved.images} videos=${remaining.videos}/${approved.videos} video_sec=${remaining.video_sec}/${approved.video_sec} used_images=${used.images} used_videos=${used.videos} used_video_sec=${used.video_sec}\n`,
+      );
     }
     return EXIT_CODES.OK;
   }

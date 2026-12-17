@@ -9,6 +9,7 @@ system_dirs:
   - references
   - reviews
   - templates
+  - video-approvals
 
 root_files:
   - AGENTS.md

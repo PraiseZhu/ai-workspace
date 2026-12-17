@@ -242,14 +242,16 @@ test('SC8 egress check blocks real photos outside mivo and delivery to google-dr
     assert.equal(deliveryDotNoGate.status, 3);
     assert.match(deliveryDotNoGate.stderr, /EGRESS_DENIED/);
 
-    // Add Gate 3 approval file -> allowed (exit 0)
+    // An unsigned Gate 3 approval file is NOT an approval (PraiseZhu/ai-workspace#290): still exit 3.
+    // Signed / wrong-signature / correctly-signed cases live in tests/egress.test.mjs.
     mkdirSync(join(dir, 'approvals'), { recursive: true });
     writeFileSync(join(dir, 'approvals', 'g3-v1.json'), JSON.stringify({ gate: 'g3', decision: 'pass' }));
-    const deliveryWithGate = runVs(
-      ['egress', 'check', '--film', dir, '--asset', 'edit/delivery-v1.mp4', '--service', 'google-drive'],
+    const deliveryUnsignedGate = runVs(
+      ['egress', 'check', '--film', dir, '--asset', 'edit/delivery-v1.mp4', '--service', 'google-drive', '--json'],
       tmp.env,
     );
-    assert.equal(deliveryWithGate.status, 0, deliveryWithGate.stderr);
+    assert.equal(deliveryUnsignedGate.status, 3, deliveryUnsignedGate.stdout);
+    assert.equal(JSON.parse(deliveryUnsignedGate.stdout).code, 'EGRESS_DENIED');
   } finally {
     tmp.cleanup();
   }

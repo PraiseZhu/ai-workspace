@@ -555,3 +555,63 @@ test('P0-2, P1-1, P2-1 regressions: strict QC input sha256/kind match, missing f
     tmp.cleanup();
   }
 });
+
+test('SC8 order check 输出已验签余额，与 order add 判定同一份：签批 3 张图、已收 1 张 → 剩 2 张；没有签批预算 → 0，不读 film.json 未签名预算', () => {
+  const tmp = createTempEnv('vs-order-check-balance-');
+  try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const env = signing.envVerify;
+    const check = (filmDir) => {
+      const r = signing.runVs(['order', 'check', '--film', filmDir, '--ledger', 'mivo', '--json'], env);
+      return { status: r.status, data: JSON.parse(r.stdout) };
+    };
+
+    // 没有签批预算：film-sample 的 film.json 手写了 budget.mivo.images=40，但未签名，不算
+    const unsignedDir = join(tmp.root, 'film-unsigned');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), unsignedDir, { recursive: true });
+    writeFileSync(join(unsignedDir, 'orders.jsonl'), '', 'utf8');
+    assert.equal(JSON.parse(readFileSync(join(unsignedDir, 'film.json'), 'utf8')).budget.mivo.images, 40);
+    const none = check(unsignedDir);
+    assert.equal(none.status, 0);
+    assert.deepEqual(none.data.approved, { images: 0, videos: 0, video_sec: 0 });
+    assert.equal(none.data.remaining.images, 0);
+    const noneEst = signing.runVs(['order', 'check', '--film', unsignedDir, '--ledger', 'mivo', '--est', '1', '--json'], env);
+    assert.equal(noneEst.status, 3);
+    assert.equal(JSON.parse(noneEst.stdout).code, 'OVER_BUDGET');
+
+    // 签批 3 张图，下 1 单并收取 → 剩 2 张
+    const filmDir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+    writeFileSync(join(filmDir, 'orders.jsonl'), '', 'utf8');
+    grantSignedBudget(filmDir, signing, { gate: 'g1', images: 3, videos: 0, videoSec: 0 });
+    writeSyntheticPng(join(filmDir, 'shots', 'S06', 'v1', 'kf.png'), 1920, 1080, 'sc8-kf');
+    const add = (id, shot, version = 1) =>
+      signing.runVs(
+        ['order', 'add', '--film', filmDir, '--order', id, '--shot', shot, '--version', String(version), '--step', 'keyframe', '--maker-model', 'gpt-test', '--json'],
+        env,
+      );
+    assert.equal(add('sc8-1', 'S06').status, 0);
+    assert.equal(
+      signing.runVs(['order', 'collect', '--film', filmDir, '--order', 'sc8-1', '--files', 'shots/S06/v1/kf.png'], env).status,
+      0,
+    );
+    const afterOne = check(filmDir);
+    assert.equal(afterOne.status, 0);
+    assert.equal(afterOne.data.approved.images, 3);
+    assert.equal(afterOne.data.used.images, 1);
+    assert.equal(afterOne.data.remaining.images, 2);
+    const text = signing.runVs(['order', 'check', '--film', filmDir, '--ledger', 'mivo'], env);
+    assert.match(text.stdout, /images=2\/3/);
+    assert.equal(signing.runVs(['order', 'check', '--film', filmDir, '--ledger', 'mivo', '--est', '3'], env).status, 3);
+
+    // order add 用同一份余额：再下 2 单成功，第 3 单 NO_BUDGET；此时 order check 显示 0
+    assert.equal(add('sc8-2', 'S07').status, 0);
+    assert.equal(add('sc8-3', 'S06', 2).status, 0);
+    const over = add('sc8-4', 'S07', 2);
+    assert.equal(over.status, 3);
+    assert.equal(JSON.parse(over.stdout).code, 'NO_BUDGET');
+    assert.equal(check(filmDir).data.remaining.images, 0);
+  } finally {
+    tmp.cleanup();
+  }
+});
