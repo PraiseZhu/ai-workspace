@@ -1,6 +1,6 @@
 ---
 name: build-accept
-description: BUILD 收到「批准执行 <总 issue>」时开 lead，收到看板派单「补格式」消息时按模板补齐 issue 正文，收到看板派单「补界面稿」消息时按档位出稿进演示站并写界面稿段，收到 lead 的总 issue 交接、用户点名、范围变更或事故卡住消息时处理，收到 Mivo main 变红事故消息时按手册判定偶发或推动修复，收到「[部署漂移]」提醒时按授权部署或攒起来一次问用户，收到总 issue 交接时逐条验收并回查本 run 自动化残留，收到存量扫描提醒时检查可验收的总 issue，修复员会话收到「批准执行对账：疏通」或「批准执行对账：上报」消息时按「会话看护」疏通或转发。
+description: BUILD 收到「批准执行 <总 issue>」时开 lead，收到看板派单「补格式」消息时按模板补齐 issue 正文，收到看板派单「补界面稿」消息时按档位出稿进演示站并写界面稿段，收到 lead 的总 issue 交接、用户点名、范围变更或事故卡住消息时处理，收到 Mivo main 变红事故消息时按手册判定偶发或推动修复，收到「[部署漂移]」提醒时按授权部署或攒起来一次问用户，收到总 issue 交接时逐条验收并回查本 run 自动化残留，收到存量扫描提醒时检查可验收的总 issue，修复员会话收到「批准执行对账：疏通」或「批准执行对账：上报」消息时按「会话看护」疏通或转发（「视频对账：疏通」「视频对账：上报」同样处理）；收到「视频开工」「[视频] …」消息时按「视频」一节开导演会话、发关卡卡片、签名、交片终验和云端归档。
 ---
 
 # BUILD 总 issue 验收
@@ -104,7 +104,7 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
 - 首行 `批准执行对账：疏通 <目标地址>`，后面固定 7 行：`ref：…`、`动作：…`、`角色：lead|owner`、`上一层：<地址|无>`、`派工路由：praise-decide|无`、`首次叫醒：<UTC ISO>`、`原因：…`（按需新建的消息末尾会附一行 `做法：…`）。
 - 首行 `批准执行对账：上报 <上一层地址>`，第 2 行起是要转发的完整正文。
 
-其他消息一律不处理，只回一句「不是对账点名的消息，不处理」。每条消息只处理首行点名的那一个地址，处理完后最后一条回复的最后一行单独写 `【已收尾】` 并结束本轮。修复员不建定时任务，不跑全量名单；`watch-list.mjs` 只留给人手动巡检。
+视频对账发来的 `视频对账：疏通 <目标地址>`（后面是片子、动作、角色、上一层、首次叫醒、原因各一行，没有「派工路由」行）和 `视频对账：上报 <BUILD 地址>`（正文首行 `[视频] 事故或卡住 <代号>`）同样按下面的步骤处理：疏通第 ① 条设回的路由取 `last_route_change` 的旧路线，必须是 `video-` 开头；上报原样转给 BUILD，BUILD 按「视频」一节处理。其他消息一律不处理，只回一句「不是对账点名的消息，不处理」。每条消息只处理首行点名的那一个地址，处理完后最后一条回复的最后一行单独写 `【已收尾】` 并结束本轮。修复员不建定时任务，不跑全量名单；`watch-list.mjs` 只留给人手动巡检。
 
 **修复员不做的事**：不验收、不合并、不关 issue、不改配置（不改路由定义、章程和 GitHub 插件的跟进模型设置）、不回答问题、不代 lead 或 BUILD 拍板；不调用 GitHub（不用 `gh`、不用 GitHub 插件），需要的事实只取对账消息里给的内容。修复员绝不取消正在跑的一轮、不删除或清空排队消息、不归档或删除会话，只做设回路由、恢复、重试、插话和转发；绝不把会话切到派工路由以外的模型；绝不对消息没点名的会话动手。
 
@@ -156,3 +156,71 @@ M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`�
    - **用户自己会话合并的 PR 或无 BUILD 链路验收授权的提交**：不自动部署；把同批需要确认的仓和 PR 攒起来，附上仓名、线上与 `main` 提交、涉及 PR 与部署入口，一次问用户是否部署。
 3. **收到「连续 24 小时无法读取线上版本」提醒**：离线不等于漂移，不直接部署；先核对目标电脑 / SSH / 站点连通性，恢复后再跑一次 `--dry-run` 确认是否落后。
 4. **守住红线**：不猜没有核实过的部署命令（无明确部署入口时如实向用户说明）；不把技能仓 / 规则仓（已有五机同步）或 Mivo 插件仓纳入本清单自动处理。
+
+## 视频
+
+视频工坊（技能 `video-studio`）的入口、关卡拍板、签名和收片都在 BUILD；导演只能读批准，不能签。下文 `$VS` 指 M4 PRO 上工作台仓的 `skills/video-studio`，`$F` 指片子目录。命令都在 M4 PRO 跑（导演、片子目录、签名私钥都在这台，不跨机 scp）。视频会话和 Worker 只用 `video-*` 路由（`orca-model-routing.md` 第 4 条），不借 `praise-*`。消息格式：用户发 `视频开工 <代号>：<一句话需求>`；导演发 `[视频] 需要你确认 <代号> <关卡0|关卡1|关卡2|关卡3|加预算|外传|改范围|待你看>`、`[视频] 交片验收 <代号>`、`[视频] 事故或卡住 <代号>`；BUILD 回 `视频确认结果 <代号> <关卡>`、`视频验收不通过 <代号> 第 N 次`。
+
+### 开导演会话
+
+1. 缺代号时推荐一个（英文小写加连字符），用按钮问用户。
+2. 在 M4 PRO 建片子项目：`~/.claude/scripts/new-project-init.sh --codename <代号> --tech generic --desc "<需求>"`，再 `node "$VS/scripts/vs.mjs" init --project <项目目录> --title <片名>`；用 `create_project` 登记（已有同名就复用）。
+3. `send_to_session` 开导演会话，参数固定：
+   - `device`：M4 PRO 的设备号（本机配置 `device_ids["m4-pro"]`，用 `list_machines` 核对）。它就是 BUILD 所在电脑（`isSelf: true`）时按「开 lead」的本机规则省略 `device`，在本机开。
+   - `model_group`：`video-director`
+   - `effort`：`persistent`
+   - `title`：`lead-<片子代号>丨<MMDD>`（日期按 Asia/Shanghai）
+   - `project_path`：片子项目目录
+   - `message`：前三行 `视频开工：<片名>（<代号>）`、`设定：…`、`用户原话：…`；第 4 行写「先把你的会话地址写进 film.json 的 director_session，status 改 active」。
+   不另传 `agent_kind`、`model`、`provider_id`。
+4. 读回档位：核对回执的 `project_path`，再对新会话 `get_task_digest`：`current_route.model_group.id` 必须是 `video-director`，不是就停下查路由、不派活；`current_route.effort` 不是 `persistent`（模型不支持持久档时会降成 ultra 或 max）照常开工，在给用户的开工回执里写一句「这次没进持久档，夜里靠视频对账叫醒续做」。
+5. 置顶导演会话，`get_task_digest` 回读 `pinned === true`。
+
+### 关卡卡片
+
+导演先用 `gate request` 写好请求，再发 `[视频] 需要你确认 …`，正文带请求文件路径。BUILD 跑 `node "$VS/scripts/vs.mjs" gate status --film "$F" --gate <关卡> --json` 读请求和现算证据，给用户发一张一屏看完的卡片（按钮「通过」「要改」；用户在微信时改纯文字，图换成链接），卡片末行写请求指纹前 12 位。各关卡发这些：
+
+| 关卡 | 卡片内容 | 用户定什么 |
+|---|---|---|
+| 关卡 0（只有新系列或新角色，分两张） | 先「裁定卡」：记录里互相矛盾的写法（请求里的 `conflicts`），每条给选项；裁定签名后再「定稿卡」：前 2 名候选图和逐条核对表（含头宽比、头身比、年龄感） | 特征怎么写；用哪张定稿 |
+| 关卡 1 | 故事梗概、镜头契约总表（镜头数、时长、每镜做法 A/C 和要点）、出图预算（张数）、视频模型（默认 MiniMax H3 起草，备用 Seedance 2.5） | 拍什么、出图花多少、用哪个视频模型 |
+| 关卡 2 | 全片关键帧动态分镜（配曲）、3 个样片和验片证据（`request.samples` 每条 `qc` 为 `pass`、`evidence_missing` 为 0）、视频预算（段数和秒数，按样片实测单价乘剩余镜头数算，不按估计；单价读不到写 `UNKNOWN` 和原因） | 量产范围和钱 |
+| 关卡 3 | 成片（交付版）、验片报告摘要（「待你看」的项附放大裁图）、实际花费（`order check` 的已用）、归档清单（`cloud plan` 要传的文件） | 收不收；哪些素材进系列库 |
+| 例外（加预算、外传、改范围、待你看） | 要什么、为什么、花多少；「待你看」附 `needs_human_detail` 的放大裁图 | 批不批 |
+
+24 小时没回复只再提醒 1 次。
+
+### 签名
+
+用户回复后，BUILD 在 M4 PRO 签（私钥只经 `agent-secret run` 注入这一条命令，不解密到文件、不打印、不放进参数；条目名不写进对话和 GitHub）：
+
+```sh
+agent-secret run <本机配置 secret_names.video_studio_approval_key 的值> -- \
+  node "$VS/scripts/vs.mjs" gate sign --request "$F/approvals/requests/<关卡>-v<N>.json" \
+  --decision pass|change --words "<用户原话>" [--images <张>] [--videos <段>] [--video-sec <秒>] [--video-model <模型>]
+node "$VS/scripts/vs.mjs" gate verify --film "$F" --gate <关卡>   # 退出码 0 才算签好
+```
+
+`--decision` 用户说通过写 `pass`、要改写 `change`；用户改了预算或模型就按改后的数传。签好后用 `send_to_session` 给导演发 `视频确认结果 <代号> <关卡>`，正文写决定、用户原话和批准文件路径。
+
+「待你看」（验片结论 `needs_human`）的镜头，用户看过放大图说可以后，BUILD 写免检记录：`node "$VS/scripts/vs.mjs" accept waive --film "$F" --shot <镜头> --attempt <N> --words "<用户原话>"`。免检记录要被关卡 3 的签名覆盖才算数，所以关卡 3 的请求必须覆盖 `accept files` 列出的全部文件（母版、交付版、剪辑表、全部 `report.json` 和免检记录）：`node "$VS/scripts/vs.mjs" gate request --film "$F" --gate g3 --pack <预览包> --file "$(node "$VS/scripts/vs.mjs" accept files --film "$F" --csv)"`。关卡 3 卡片上才第一次出现的「待你看」项：写完免检记录由 BUILD 用这条重发关卡 3 请求并签新版本，旧版本请求用 `--decision change --words "<用户原话>；补免检记录后重签"` 签掉，免得对账一直催它。
+
+### 交片验收
+
+收到 `[视频] 交片验收 <代号>`（导演同时写 `acceptance/requests/<名>.json`）：
+
+1. 用 `get_task_digest` 核对导演派出的执行会话都已写【已收尾】并归档（导演在消息里列会话地址）。
+2. 跑终验：`node "$VS/scripts/vs.mjs" accept --film "$F" --sessions-closed`。退出码 0 `ACCEPT_PASS` 通过，2 不通过，3 未就绪；10 项见 `$VS/docs/accept.md`，结论写进 `acceptance/accept-<N>.json`。
+3. 第一次跑通常只剩第 10 项「还没归档到云端」：先做下面的云端归档，再重跑终验。
+4. 不通过：把不通过的项原样发给导演，首行 `视频验收不通过 <代号> 第 N 次`；第 3 次不通过停下找用户。未就绪告诉导演缺什么，不算一次不通过。
+5. 通过：把成片路径和预览发给用户；让导演把 `film.json` 的 `status` 改成 `closed`；取消导演会话置顶并归档。
+
+### 云端归档
+
+只在关卡 3 签名通过后做，签名批准就是这次上传的授权；只传交付包，不传过程文件。
+
+1. `node "$VS/scripts/vs.mjs" cloud plan --film "$F" --json`：列出交付包、本机 md5 和目标目录 `VideoStudio/片子/<代号>/交付/`；关卡 3 验签不过时退出码 3，不列。
+2. 用 Cindy `google-drive` 插件 `drive upload` 传到目标目录，再 `drive get <id> --fields id,size,md5Checksum` 读回。
+3. `node "$VS/scripts/vs.mjs" cloud record --film "$F" --file <交付文件> --drive-id <id> --md5 <读回 md5> --size <读回字节数>`：不一致退出码 2 `CLOUD_MISMATCH`、不写记录，把云端那份删掉重传。
+4. 上传结果不明时绝不直接重传：先 `drive ls --parent <目录 id>` 查是否已在，在就读回 md5 再 `cloud record`。
+5. 用户在关卡 3 定进系列库的设定卡定稿、考卷新题，同样传到 `VideoStudio/系列库/`、`VideoStudio/考卷/`。

@@ -26,14 +26,14 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 | `scope --film <目录> [--json]` | 计算批准范围指纹 `scope_sha256` | 已实现（子 1） |
 | `adopt --project <目录> --asset-list <清单>` | 接管已有项目为片子，只新增文件不改已有文件 | 已实现（子 1） |
 | `contract --film <目录> --shot <镜头> [--json]` | 合并设定卡、片子铁律与镜头字段，输出镜头契约与 `contract_sha256` | 已实现（子 1） |
-| `order check --film <目录> --ledger mivo [--est <数>]` | 按 `orders.jsonl` 汇总检查 mivo 预算上限 | 已实现（子 1） |
+| `order check --film <目录> --ledger mivo [--est <张>] [--est-videos <段>] [--est-sec <秒>]` | 输出已验签余额（和 `order add` 同一份计算，不读 `film.json` 未签名预算），预计用量超出余额时拒绝 | 已实现（子 1；子 9 改走验签） |
 | `order add --film <目录> --order <号> --shot <镜> --step <步> --maker-model <模型> …` | 经输入门禁校验后追加下单记录到 `orders.jsonl` | 已实现（子 1） |
 | `order collect --film <目录> --order <号> --files <路径,…> [--route <实际通道>]` | 收取产物计算 sha256，实际通道与声明不同时写 `route_drift: true` | 已实现（子 1） |
 | `order fail --film <目录> --order <号> --reason <原因>` | 外部服务明确失败时记录失败 | 已实现（子 1） |
 | `audit --film <目录> [--sha <sha或文件>]` | 列出镜头目录查不到来路的文件，或打印完整来路链 | 已实现（子 1） |
 | `import --film <目录> --shot <镜> --file <文件> --source flow\|manual` | 登记手工片段，来路记 `import`、积分记 `0` | 已实现（子 1） |
-| `egress check --film <目录> --asset <路径> --service <服务>` | 检查素材是否允许发往目标服务与是否具备关卡批准 | 已实现（子 1） |
-| `gate request\|sign\|verify\|status` | 关卡请求、BUILD Ed25519 签名、验签与关卡状态现算 | 未实现，见子 3 |
+| `egress check --film <目录> --asset <路径> --service <服务>` | 检查素材是否允许发往目标服务；要求的关卡批准走 `gate verify` 同一套验签 | 已实现（子 1；子 9 改走验签） |
+| `gate request\|sign\|verify\|status` | 关卡请求、BUILD Ed25519 签名、验签与关卡状态现算 | 已实现（子 3），见 [docs/approvals.md](docs/approvals.md) |
 | `qc-program --film <目录> --shot <镜>` | 逐帧程序检查（闪白、突变/回跳、停帧、短时事件、音画差、颗粒分数、参考帧统计） | 未实现，见子 4 |
 | `assemble --film <目录> --edl <剪辑表>` | 按剪辑表拼出母版（ProRes 422 HQ）与交付版（H.264），仅用配乐轨 | 未实现，见子 4 |
 | `repair plan --film <目录> --shot <镜>` | 读取验片报告并按缺陷表给出下一步对症修法 | 未实现，见子 5 |
@@ -45,8 +45,8 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 | `qc pack\|record\|report` | 生成看图验片包（白边编号、2×2 放大、对照图）与校验验片报告 | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `exam run\|pack\|grade\|status` | 考卷运行、出卷、判分与可信表 `trust.json` | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `escape add --film <目录> --shot <镜> --file <文件> --defect <类> --words "<原话>"` | 漏检回灌：把用户发现的漏检收入考卷并标记待重考 | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
-| `accept --film <目录>` | BUILD 交片终验 10 项 | 未实现，见子 9 |
-| `cloud plan\|record` | 关卡 3 批准后云端归档清单与回读 md5 校验 | 未实现，见子 9 |
+| `accept --film <目录> [--sessions-closed]`、`accept files\|waive` | BUILD 交片终验 10 项、关卡 3 覆盖清单、签名免检记录 | 已实现（子 9），见 [docs/accept.md](docs/accept.md) |
+| `cloud plan\|record` | 关卡 3 批准后云端归档清单与回读 md5 校验 | 已实现（子 9），见 [docs/accept.md](docs/accept.md) |
 
 ## 角色与路由约定
 
@@ -80,7 +80,7 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 ### BUILD 伙伴
 
 1. BUILD 是唯一的用户入口、关卡确认中转、签名方与终验方。
-2. 关卡签名与交片终验的详细操作见子 3 与子 9 落地后的 BUILD 视频一节。
+2. 开导演会话、关卡卡片、签名、交片终验与云端归档的操作见 `build-accept` 技能的「视频」一节。
 
 ## 状态目录与本机配置
 

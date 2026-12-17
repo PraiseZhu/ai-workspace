@@ -1,0 +1,59 @@
+# 交片终验与云端归档
+
+模块文件：`scripts/lib/accept.mjs`、`scripts/lib/cloud.mjs`、`scripts/commands/{accept,cloud}.mjs`。BUILD 怎么用（关卡卡片、签名、何时跑）见 `build-accept` 技能的「视频」一节。
+
+## 1. 终验（`accept`）
+
+```text
+vs.mjs accept --film <目录> [--sessions-closed] [--dry-run] [--json]
+vs.mjs accept files --film <目录> [--csv] [--json]
+vs.mjs accept waive --film <目录> --shot <镜头号> --attempt <N> --words "<用户原话>"
+```
+
+10 项全部从片子目录、批准副本目录和云端记录现算，不读任何缓存状态：
+
+| 项 | 检查 | 不满足时 |
+|---|---|---|
+| 1 | 关卡 3 批准 `gate verify` 通过（签名、副本、指纹），且签名覆盖 `accept files` 列出的全部文件：母版 `edit/master.mov`、剪辑表 `edit/edl.json`、交付包、全部 `qc/<镜头>/v<N>/report.json`、全部免检记录 `waiver.json` | 不通过 |
+| 2 | 母版交接处验片：至少有一份 `kind: transition` 的 `report.json` 的输入指纹等于当前母版，且这些报告都是 `pass`（或 `needs_human` 有有效免检记录） | 不通过 |
+| 3 | `shots.json` 里每一镜最新一份关键帧/视频验片报告是 `pass`；`needs_human` 要有有效免检记录 | 不通过 |
+| 4 | 已签批预算没有超用（`budget.mjs` 同一份余额），批准副本对账无误 | 不通过 |
+| 5 | `orders.jsonl` 里没有既没收取也没失败的下单 | 未就绪 |
+| 6 | 没有在跑的代码渲染（`tmp/render/<镜头>/chrome-profile-<pid>-*` 目录在、且 pid 还活着） | 未就绪 |
+| 7 | 执行会话都已写【已收尾】并归档：命令行查不到会话状态，由 BUILD 用 `get_task_digest` 核对后加 `--sessions-closed` | 未就绪 |
+| 8 | 母版、剪辑表、交付版（`edit/delivery*`）都在；sha256（交付包另算 md5）写进终验记录 | 不通过 |
+| 9 | 片子 `approvals/` 下每份批准文件和批准副本目录 `<代号>/` 下的同名文件逐字节相同，两边没有多出或缺少的 | 不通过 |
+| 10 | 交付包每个文件在 `acceptance/cloud.jsonl` 都有记录，记录里读回的 md5 等于本机当前 md5 | 没有记录：未就绪；md5 不一致：不通过（`CLOUD_MISMATCH`） |
+
+结论：任一项不通过 → 退出码 `2`（`ACCEPT_FAIL`）；否则有未就绪 → 退出码 `3`（`ACCEPT_NOT_READY`）；全部通过 → 退出码 `0`（`ACCEPT_PASS`）。通过或不通过都写 `acceptance/accept-<N>.json`（带 `decided_at`、每项结论和交付物指纹，视频对账据此认为交片验收已有结果）；未就绪不写，`--dry-run` 不写。
+
+**免检记录**（`accept waive`）：只有结论为 `needs_human` 的报告能免检。记录写在 `qc/<镜头>/v<N>/waiver.json`，绑定当前 `report.json` 的 sha256、覆盖它的全部 `needs_human` 项，并记下用户原话。免检记录必须随关卡 3 一起签名（`accept files` 会把它列进去）才算「签名免检记录」；报告重算后旧记录作废，重写时旧的改名为 `waiver-stale-<n>.json` 留底。
+
+**关卡 3 请求**要覆盖第 1 项的全部文件：
+
+```sh
+node scripts/vs.mjs gate request --film "$F" --gate g3 --pack <预览包> \
+  --file "$(node scripts/vs.mjs accept files --film "$F" --csv)"
+```
+
+## 2. 云端归档（`cloud`）
+
+```text
+vs.mjs cloud plan --film <目录> [--json]
+vs.mjs cloud record --film <目录> --file <交付文件> --drive-id <云端文件 id> --md5 <读回 md5> [--size <读回字节数>] [--json]
+```
+
+- **交付包**：片子外传白名单里「发往 `google-drive` 且 `requires_gate: g3`」的规则匹配到的文件（模板默认 `edit/delivery*`、`delivery/**`；跳过 `.` 开头的隐藏文件，遇到软链直接报错）。母版、剪辑表和过程文件不上传。
+- **关卡 3 先验签**：`plan` 和 `record` 对每个文件都走 `egress check`（`google-drive`），关卡 3 没有验签通过的批准时退出码 `3`（`EGRESS_DENIED`）。
+- `plan` 列出每个文件的大小、本机 md5、sha256、目标目录 `VideoStudio/片子/<代号>/交付/`，以及是否已有一致的云端记录。
+- `record` 比对读回的 md5（和可选的大小）：不一致退出码 `2`（`CLOUD_MISMATCH`），不写记录；一致时向 `acceptance/cloud.jsonl` 追加一行（文件、大小、md5、sha256、`drive_id`、读回 md5、目标目录、时间）。文件不在交付包里退出码 `3`（`NOT_IN_DELIVERY`）；md5 不是 32 位十六进制退出码 `1`（`BAD_MD5`）。
+
+归档步骤：
+
+1. `cloud plan` 列清单。
+2. 用 Cindy 的 Google Drive 插件上传到目标目录，再读回 `id,size,md5Checksum`。
+3. `cloud record` 逐个比对写入。
+4. 上传结果不明时绝不直接重传：先列目标目录查是否已在，在就读回 md5 再 `record`。
+5. 全部写完后重跑 `accept`，第 10 项通过。
+
+本模块不连任何外部服务；上传和读回由 BUILD 或导演用插件完成。
