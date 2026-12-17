@@ -11,7 +11,7 @@ import { ACTIONS, DEADLINES, NOTE_SUMMARY_MAX, ROOT_STAGES, STAGES, TERMINAL_STA
 import { remind, remindDone } from '../scripts/note.mjs';
 import { containsSensitiveId } from '../scripts/lib/session-ref.mjs';
 import { toCharter } from '../scripts/charter.mjs';
-import { capture } from '../scripts/replay-capture.mjs';
+import { capture, toSlim } from '../scripts/replay-capture.mjs';
 import { parseReconcileDevices, readFacts, reconcileSearch, searchRoots, shouldReadRootOnThisDevice } from '../scripts/reconcile.mjs';
 import { DEFAULT_PERMISSIONS } from '../scripts/lib/app-token.mjs';
 import { commentsKey as fixtureCommentsKey, ghFrom, parentFixture } from './fixtures/issues/build.mjs';
@@ -3242,14 +3242,17 @@ test('#328 SC1/SC2/SC4：到点提醒按时间触发、同一提醒去重、remi
   assert.equal(directDue[0].key, `${ref(10)}|remind|${posted.id}`);
   assert.ok(directDue[0].reason.includes(remindText));
 
-  // SC2：到点前已有 remind-done 标记，到点后 due 为空
+  // SC2：到点前已有 remind-done 标记，到点后 due 为空（含 toSlim 瘦身回放不丢失完成标记）
   remindDone({ gh, rootRef: ref(10), id: posted.id, now: '2026-11-14T08:00:00Z' });
   fixture[fixtureCommentsKey(10)][1].created_at = '2026-11-14T08:00:00Z';
-  const afterDone = reconcile(toFacts({
+  const doneReplay = {
     ...replayData,
     root: { ...replayData.root, comments: fixture[fixtureCommentsKey(10)] },
-  }, '2026-11-14T08:51:00Z', { charter: CHARTER }));
+  };
+  const afterDone = reconcile(toFacts(doneReplay, '2026-11-14T08:51:00Z', { charter: CHARTER }));
   assert.deepEqual(afterDone.due, []);
+  const afterDoneSlim = reconcile(toFacts(toSlim(doneReplay), '2026-11-14T08:51:00Z', { charter: CHARTER }));
+  assert.deepEqual(afterDoneSlim.due, []);
 
   // 非白名单账号发的提醒与已做标记均不采信
   const strangerComments = [
@@ -3264,7 +3267,7 @@ test('#328 SC1/SC2/SC4：到点提醒按时间触发、同一提醒去重、remi
       id: 778,
       user: { login: 'stranger' },
       created_at: '2026-11-14T08:00:00Z',
-      body: `批准执行提醒已做：#${posted.id}\n\n<!-- approve-exec:remind-done v1 ${JSON.stringify({ id: posted.id, at: '2026-11-14T08:00:00Z' })} -->`,
+      body: `批准执行提醒已做：#${posted.id}\n\n<!-- approve-exec:reminddone v1 ${JSON.stringify({ id: posted.id, at: '2026-11-14T08:00:00Z' })} -->`,
     },
   ];
   const parsed = selectReminders(strangerComments, 'lead-account');

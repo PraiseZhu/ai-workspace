@@ -83,7 +83,7 @@ export const isBuildPreMergeNonMivoRepo = (repo) => {
 };
 export const NOTE_MARK_RE = /<!-- approve-exec:note v1 (\{.*?\}) -->/s;
 export const REMIND_MARK_RE = /<!-- approve-exec:remind v1 (\{.*?\}) -->/s;
-export const REMIND_DONE_MARK_RE = /<!-- approve-exec:remind-done v1 (\{.*?\}) -->/s;
+export const REMIND_DONE_MARK_RE = /<!-- approve-exec:reminddone v1 (\{.*?\}) -->/s;
 export const NOTE_SUMMARY_MAX = 240;
 const NOTE_HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
 const NOTE_HTML_STRAY_RE = /<!--|-->/g;

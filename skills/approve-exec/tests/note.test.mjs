@@ -73,7 +73,7 @@ test('#328 remind 与 remind-done 写入总 issue 标记评论并清洗正文', 
   assert.equal(done1.ok, true);
   assert.equal(done1.duplicate, false);
   assert.equal(done1.id, res.id);
-  assert.match(fixture[commentsKey(10)][2].body, new RegExp(`<!-- approve-exec:remind-done v1 \\{"id":${res.id},`));
+  assert.match(fixture[commentsKey(10)][2].body, new RegExp(`<!-- approve-exec:reminddone v1 \\{"id":${res.id},`));
 
   const done2 = remindDone({ gh, rootRef: ROOT, id: res.id, now: '2026-12-18T01:05:00.000Z' });
   assert.equal(done2.ok, true);

@@ -77,13 +77,13 @@ export function remind({ gh, rootRef, fromRef, at, text, now = nowIso() }) {
   const from = parseIssueRef(fromRef).ref;
   const nowMs = Date.parse(now);
   if (!Number.isFinite(nowMs)) reject(`--now 不是合法的 ISO 时间（当前：${now ?? '空'}）`);
-  const rawAt = String(at ?? '').trim();
+  const rawAt = typeof at === 'string' ? at.trim() : '';
   const atMs = parseStrictIso(rawAt);
   if (!Number.isFinite(atMs)) reject(`--at 必须是带时区的合法 ISO 时间（当前：${at ?? '空'}）`);
   if (atMs <= nowMs) reject(`--at 必须晚于当前时间（当前：${rawAt}，现在：${now}）`);
   if (atMs > nowMs + REMIND_MAX_MS) reject(`--at 不能晚于现在起 ${REMIND_MAX_DAYS} 天（当前：${rawAt}，现在：${now}）`);
   const remindAt = new Date(atMs).toISOString();
-  const rawText = String(text ?? '');
+  const rawText = typeof text === 'string' ? text : '';
   const trimmed = rawText.trim();
   if (!trimmed) reject('--text 要写提醒内容');
   if ([...trimmed].length > NOTE_TEXT_MAX) reject(`--text 最多 ${NOTE_TEXT_MAX} 个字符（当前：${[...trimmed].length}）`);
@@ -118,7 +118,7 @@ export function remindDone({ gh, rootRef, id, now = nowIso() }) {
     } catch { /* 坏标记不采信 */ }
   }
   const mark = { id: remindId, at: now };
-  const posted = gh(['api', '-X', 'POST', commentsPath(root), '-f', `body=批准执行提醒已做：#${remindId}\n\n<!-- approve-exec:remind-done v1 ${JSON.stringify(mark)} -->`]);
+  const posted = gh(['api', '-X', 'POST', commentsPath(root), '-f', `body=批准执行提醒已做：#${remindId}\n\n<!-- approve-exec:reminddone v1 ${JSON.stringify(mark)} -->`]);
   return { ok: true, duplicate: false, root, id: remindId, at: now, comment_url: posted?.html_url ?? null };
 }
 
