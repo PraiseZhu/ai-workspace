@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   LAYOUT,
@@ -8,10 +8,12 @@ import {
   readCode,
   selectVideoFrames,
   transitionFrames,
+  writePng,
 } from '../scripts/lib/qc-vision.mjs';
+import { sha256File } from '../scripts/lib/film.mjs';
 import { runVs } from './fixtures/helpers.mjs';
 import { generateSmoothClip, skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
-import { keyPath, readJson, setupVisionEnv } from './fixtures/vision/make-vision.mjs';
+import { keyPath, readJson, setupVisionEnv, syntheticScene } from './fixtures/vision/make-vision.mjs';
 
 function packKeyframe(e, extra = []) {
   const res = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json', ...extra], e.env);
@@ -79,7 +81,6 @@ test('SC2 验片包目录里逐个文件都不含答案（编号、对照图、�
     const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', 1));
     const manifest = readJson(join(e.libDir, 'data', 'exam-manifest.json'));
     const secrets = [
-      ...key.items.map((k) => k.code),
       key.canary.exam_item,
       key.canary.file_sha256,
       'canary',
@@ -92,16 +93,23 @@ test('SC2 验片包目录里逐个文件都不含答案（编号、对照图、�
     ];
     const files = readdirSync(out.pack_dir);
     assert.ok(files.length >= 11);
+    const codes = new Set(key.items.map((k) => k.code));
     for (const f of files) {
       const buf = readFileSync(join(out.pack_dir, f));
-      const text = buf.toString('latin1');
-      const utf8 = buf.toString('utf8');
+      if (f.endsWith('.png')) {
+        // 图片只有像素：除 IHDR/IDAT/IEND 外没有任何块，文字答案无处可藏（编号只以像素印在白边上）
+        assert.deepEqual(pngChunkTypes(buf).filter((t) => !['IHDR', 'IDAT', 'IEND'].includes(t)), [], `${f} 不带任何文字块`);
+        continue;
+      }
+      const text = buf.toString('utf8');
       for (const s of secrets) {
         if (f === 'questions.json' && s === 'hands_count"') continue; // 缺陷词表里列出可选缺陷名是题面，不是答案
-        assert.equal(text.includes(s) || utf8.includes(s), false, `${f} 不应含 ${s}`);
+        assert.equal(text.includes(s), false, `${f} 不应含 ${s}`);
       }
-      if (f.endsWith('.png')) {
-        assert.deepEqual(pngChunkTypes(buf).filter((t) => !['IHDR', 'IDAT', 'IEND'].includes(t)), [], `${f} 不带任何文字块`);
+      // 任何独立的 4 位数字都不能是编号（包号是十六进制串，单独排除，避免偶然撞号）
+      const withoutPackId = text.replaceAll(key.pack_id, '');
+      for (const m of withoutPackId.matchAll(/(?<![0-9A-Za-z])\d{4}(?![0-9A-Za-z])/g)) {
+        assert.equal(codes.has(m[0]), false, `${f} 不应含编号 ${m[0]}`);
       }
     }
     const q = JSON.parse(readFileSync(join(out.pack_dir, 'questions.json'), 'utf8'));
@@ -114,6 +122,23 @@ test('SC2 验片包目录里逐个文件都不含答案（编号、对照图、�
     // 答案文件在资料库 data/qc-keys/，不在片子目录
     assert.equal(existsSync(join(e.filmDir, 'qc', 'S06', 'v1', 'key.json')), false);
     assert.ok(existsSync(keyPath(e.libDir, 'synth-film', 'S06', 1)));
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('预审 P2-6：--force 重出时新输入出错，旧包和旧答案原样保留', () => {
+  const e = setupVisionEnv();
+  try {
+    packKeyframe(e);
+    const before = readJson(keyPath(e.libDir, 'synth-film', 'S06', 1));
+    const packDir = join(e.filmDir, 'qc', 'S06', 'v1', 'pack');
+    const files = readdirSync(packDir).sort();
+    const bad = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--image', join(e.root, 'missing.png'), '--force', '--json'], e.env);
+    assert.notEqual(bad.status, 0);
+    assert.deepEqual(readdirSync(packDir).sort(), files);
+    assert.equal(readJson(keyPath(e.libDir, 'synth-film', 'S06', 1)).pack_id, before.pack_id);
+    assert.deepEqual(readdirSync(join(e.filmDir, 'qc', 'S06', 'v1')), ['pack']);
   } finally {
     e.cleanup();
   }
@@ -139,12 +164,19 @@ test('qc pack：资料库没有可用对照图时拒绝出包（NO_CANARY）', (
   const e = setupVisionEnv();
   try {
     const manifestPath = join(e.libDir, 'data', 'exam-manifest.json');
+    const original = readJson(manifestPath);
     const m = readJson(manifestPath);
     m.suites.hands.items = m.suites.hands.items.filter((i) => !i.answer.has_defect);
     writeFileSync(manifestPath, JSON.stringify(m));
     const res = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'], e.env);
     assert.equal(res.status, 2);
     assert.equal(JSON.parse(res.stdout).code, 'NO_CANARY');
+    // 预审 P2-6：失败不留半个包，补好对照图后不加 --force 也能出包
+    const v1 = join(e.filmDir, 'qc', 'S06', 'v1');
+    assert.deepEqual(existsSync(v1) ? readdirSync(v1) : [], []);
+    writeFileSync(manifestPath, JSON.stringify(original));
+    const ok = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'], e.env);
+    assert.equal(ok.status, 0, ok.stdout);
   } finally {
     e.cleanup();
   }
@@ -184,6 +216,28 @@ test('qc pack --kind video：可疑帧进包、每页 6 格、对照图混进某
     const page1 = decodePng(readFileSync(join(out.pack_dir, pages[0])));
     assert.equal(readCode(page1), key.items[0].code, '第 1 格白边印第 1 个条目的编号');
     for (const k of inputs.filter((x) => [0, 12, 24, 36].includes(x.frame))) assert.equal(k.files.length, 4);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('预审 P2-8：不给 --video 时取最近一次收取的视频，不误抓 render_preview 预览帧', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const e = setupVisionEnv();
+  try {
+    const clip = join(e.filmDir, 'shots', 'S06', 'video', 'S06_v1.mp4');
+    generateSmoothClip(clip, { frames: 24, audioFreqHz: null });
+    const preview = join(e.filmDir, 'renders', 'S06', 'preview-0.png');
+    writePng(preview, syntheticScene(5));
+    const lines = [
+      { type: 'collect', source: 'collect', order_id: 'O-V', shot: 'S06', step: 'video', files: [{ path: 'shots/S06/video/S06_v1.mp4', sha256: sha256File(clip) }] },
+      { type: 'render', source: 'render', shot: 'S06', step: 'render_preview', files: [{ path: 'renders/S06/preview-0.png', sha256: sha256File(preview) }] },
+    ];
+    appendFileSync(join(e.filmDir, 'orders.jsonl'), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
+    const res = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '3', '--kind', 'video', '--json'], e.env);
+    assert.equal(res.status, 0, res.stdout);
+    const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', 3));
+    assert.equal(key.inputs[0].file, 'shots/S06/video/S06_v1.mp4');
   } finally {
     e.cleanup();
   }

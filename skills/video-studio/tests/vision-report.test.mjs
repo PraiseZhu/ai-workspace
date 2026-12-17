@@ -265,3 +265,101 @@ test('validateVisionReport：多处问题时按 BAD_SCHEMA → CODE_MISMATCH →
   assert.deepEqual(r.reasons, ['BAD_SCHEMA', 'CODE_MISMATCH', 'CANARY_MISSED', 'NOT_INDEPENDENT']);
   assert.equal(r.valid, false);
 });
+
+test('预审 P1-2：条目 pass:false 却没写缺陷（或 pass:true 却写了缺陷）→ BAD_SCHEMA，不能被合成为 pass', () => {
+  const { e, key } = setup();
+  try {
+    const v = perfectVision(key);
+    const input = v.items.find((i) => i.id !== key.canary.item_id);
+    input.pass = false;
+    input.defects = [];
+    input.hands = [{ where: '左手', fingers: 4 }];
+    const r = record(e, v);
+    assert.equal(r.res.status, 2);
+    assert.equal(r.out.reason, 'BAD_SCHEMA');
+    assert.equal(reportJson(e).result, 'invalid');
+
+    const v2 = perfectVision(key);
+    v2.items.find((i) => i.id !== key.canary.item_id).defects = [{ type: 'hands_count' }];
+    assert.equal(record(e, v2).out.reason, 'BAD_SCHEMA');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('预审 P1-3：qc pack --force 重出包后，旧包的验片记录作废，不凑数、不错挂缺陷', () => {
+  const { e, key } = setup();
+  try {
+    writeProgram(e);
+    assert.equal(record(e, perfectVision(key), { model: VERIFIER }).res.status, 0);
+    const re = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--force', '--json'], e.env);
+    assert.equal(re.status, 0, re.stdout);
+    const key2 = readJson(keyPath(e.libDir, 'synth-film', 'S06', 1));
+    assert.notEqual(key2.pack_id, key.pack_id);
+    assert.equal(record(e, perfectVision(key2), { model: VERIFIER_B, route: 'video-qc-b' }).res.status, 0);
+    const rep = reportJson(e);
+    assert.equal(rep.pack_id, key2.pack_id);
+    assert.equal(rep.result, 'pending', '旧包的 video-qc 记录不算');
+    assert.deepEqual(rep.awaiting_routes, ['video-qc']);
+    assert.deepEqual(rep.defects, []);
+    // 旧包报告用旧包号，再交一份也是 BAD_SCHEMA
+    assert.equal(record(e, perfectVision(key), { model: VERIFIER }).out.reason, 'BAD_SCHEMA');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('预审 P1-4：题目答「不过」按题目来源归到缺陷表 id，多题不过都保留，repair plan 能接着规划', async () => {
+  const { e, key } = setup();
+  try {
+    writeProgram(e);
+    const q = readJson(join(e.filmDir, 'qc', 'S06', 'v1', 'pack', 'questions.json'));
+    const handsQ = q.questions.find((x) => x.source === 'hands.count');
+    const styleQ = q.questions.find((x) => x.source === 'style.flat_cel');
+    assert.ok(handsQ && styleQ);
+    const v = perfectVision(key, { defectFor: () => [{ type: 'hands_count', where: 'P-3', note: '4 根' }] });
+    for (const a of v.answers) if (a.id === handsQ.id || a.id === styleQ.id) a.pass = false;
+    assert.equal(record(e, v).res.status, 0);
+    assert.equal(record(e, perfectVision(key), { model: VERIFIER_B, route: 'video-qc-b' }).res.status, 0);
+    const rep = reportJson(e);
+    assert.equal(rep.result, 'fail');
+    const qTypes = rep.defects.filter((d) => d.question).map((d) => d.type).sort();
+    assert.deepEqual(qTypes, ['hands_count', 'style_drift']);
+    const { planRepair } = await import('../scripts/lib/repair.mjs');
+    const plan = planRepair(e.filmDir, 'S06');
+    assert.ok(plan, 'repair plan 不抛 NEW_DEFECT_TYPE');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('预审 P2-5：出包后契约改了，report.json 仍记出包时的契约指纹（下单门禁才能拦 CONTRACT_CHANGED）', () => {
+  const { e, key } = setup();
+  try {
+    const shotsPath = join(e.filmDir, 'shots.json');
+    const shots = readJson(shotsPath);
+    shots.shots.find((s) => s.id === 'S06').must_keep.push('新增一条要求');
+    writeFileSync(shotsPath, JSON.stringify(shots));
+    assert.equal(record(e, perfectVision(key)).res.status, 0);
+    assert.equal(reportJson(e).contract_sha256, key.contract_sha256);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('预审 P2-7：考卷清单省略 defect 字段时，对照图缺陷按考卷默认（hands → hands_count）', () => {
+  const e = setupVisionEnv();
+  try {
+    const mp = join(e.libDir, 'data', 'exam-manifest.json');
+    const m = readJson(mp);
+    delete m.suites.hands.defect;
+    delete m.suites.hands.kind;
+    writeFileSync(mp, JSON.stringify(m));
+    assert.equal(runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'], e.env).status, 0);
+    const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', 1));
+    assert.equal(key.canary.defect, 'hands_count');
+    assert.equal(record(e, perfectVision(key)).res.status, 0);
+  } finally {
+    e.cleanup();
+  }
+});

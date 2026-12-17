@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { gradeGrain, gradeMotionItem } from '../scripts/lib/exam.mjs';
+import { applyGrainCalibration, applyMotionCalibration, gradeGrain, gradeMotionItem } from '../scripts/lib/exam.mjs';
+import { isItemUncalibrated, loadThresholds } from '../scripts/lib/qc-program.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { writePng } from '../scripts/lib/qc-vision.mjs';
 import { runVs } from './fixtures/helpers.mjs';
@@ -267,6 +268,46 @@ test('exam run --suite grain / motion：程序题写 trust.json 与 thresholds.j
     assert.equal(st.false_positive, 0);
     assert.equal(st.events_found, 0);
     assert.equal(readJson(join(e.libDir, 'data', 'thresholds.json')).flash.calibrated, true);
+    // 考完后逐帧检查真的按已校准阈值跑：噪点图报颗粒缺陷，干净片段自动放行
+    const noisyQc = JSON.parse(runVs(['qc-program', '--image', join(e.libDir, 'assets', 'exam', 'grain', 'n1.png'), '--json'], e.env).stdout);
+    assert.equal(noisyQc.checks.grain.uncalibrated, false);
+    assert.ok(noisyQc.defects.some((d) => d.type === 'grain'));
+    const okQc = JSON.parse(runVs(['qc-program', '--video', clipOk, '--json'], e.env).stdout);
+    assert.equal(okQc.checks.flash.uncalibrated, false);
+    assert.deepEqual(okQc.defects, []);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('预审 P1-1：考过后写出的 thresholds.json 能被逐帧检查认作已校准（节内不放非数值键）', () => {
+  const defaults = loadThresholds({ env: { HOME: '/nonexistent', AI_WORKSPACE_LOCAL_VALUES: '/nonexistent/x.json' } }).thresholds;
+  const stale = { grain: { threshold: 0.1, calibrated: true, calibrated_by: 'exam grain old' }, flash: { calibrated_by: 'old' } };
+  const g = applyGrainCalibration(stale, { threshold: 0.6, status: 'trusted' }, '2026-12-17T00:00:00Z');
+  const merged = applyMotionCalibration(g, defaults, { status: 'trusted', testedAt: '2026-12-17T00:00:00Z' });
+  const full = { ...defaults, ...merged, grain: { ...defaults.grain, ...merged.grain } };
+  for (const item of ['grain', 'flash', 'spike', 'jump', 'cut', 'hold', 'event', 'av', 'edge']) {
+    assert.equal(isItemUncalibrated(full, 'library', item), false, `${item} 应为已校准`);
+  }
+  assert.equal(merged.exam_calibration.grain.status, 'trusted');
+  assert.equal(merged.exam_calibration.motion.status, 'trusted');
+  const failed = applyMotionCalibration(merged, defaults, { status: 'untrusted', testedAt: 'x' });
+  assert.equal(isItemUncalibrated({ ...defaults, ...failed }, 'library', 'flash'), true);
+});
+
+test('预审 P2-9：答卷 items 不是数组 → BAD_SCHEMA 退出码 2，该路由记 untrusted，不崩溃', () => {
+  const e = setupVisionEnv();
+  try {
+    const r = packAndGrade(e, {
+      route: 'video-qc',
+      model: 'claude-opus-5-5',
+      mutate: (sheet) => {
+        sheet.items = { bad: true };
+      },
+    });
+    assert.equal(r.grade.status, 2, r.grade.stdout + r.grade.stderr);
+    assert.deepEqual(r.out.invalid_reasons, ['BAD_SCHEMA']);
+    assert.equal(r.out.status, 'untrusted');
   } finally {
     e.cleanup();
   }

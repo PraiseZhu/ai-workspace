@@ -11,6 +11,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -36,6 +37,7 @@ import {
   readManifest,
   readTrust,
   resolveTrustForCheck,
+  suiteConfig,
 } from './exam.mjs';
 
 export const VISION_SCHEMA = 1;
@@ -563,6 +565,8 @@ const BASE_RULES = Object.freeze([
   '只看本目录里的图，不读本目录以外的文件，不联网，不调用任何出图、修图服务，不改动图片。',
   '每张图上方白边印着 4 位编号，同一个条目的所有图编号相同；逐个条目抄下编号。',
   '每个条目独立判断，不按别的条目推测；有问题的条目数不固定，可能一个都没有。',
+  '条目判不过就在 defects 里逐条写出缺陷（type 用下面的缺陷词表），pass 写 false；没有缺陷 defects 写 []、pass 写 true，两者必须一致。',
+  'answers 逐题作答：pass 为 true 表示这道题的要求满足、禁止项没出现；为 false 表示不满足，note 写依据。',
   '不要停下来问确认。结果写成本目录 out/vision.json（自己建 out 目录）。',
 ]);
 
@@ -663,13 +667,16 @@ function selectCanary(libDir, { suite, exclude = [] } = {}) {
   const candidates = [];
   for (const name of suites) {
     const s = manifest.suites?.[name];
-    if (!s || s.kind !== 'vision') continue;
+    if (!s) continue;
+    const cfg = suiteConfig(name, s);
+    if (cfg.kind !== 'vision' || !cfg.defect) continue;
+    const defect = defectIdOf(cfg.defect);
     for (const item of s.items || []) {
       if (item.answer?.has_defect !== true) continue;
       if (exclude.includes(item.sha256)) continue;
       const abs = manifestItemPath(libDir, item);
       if (!existsSync(abs)) continue;
-      candidates.push({ suite: name, defect: s.defect, item, abs });
+      candidates.push({ suite: name, defect, item, abs });
     }
   }
   if (candidates.length === 0) {
@@ -685,13 +692,17 @@ function selectCanary(libDir, { suite, exclude = [] } = {}) {
 function resolveShotInputs(filmDir, shotId, kind, explicit) {
   if (explicit && explicit.length > 0) return explicit.map((p) => resolve(p));
   const orders = readOrders(filmDir);
-  const steps = kind === 'keyframe' ? ['gen', 'keyframe', 'polish', 'upscale'] : ['video', 'render'];
-  const prefixMatch = (step) => steps.some((s) => String(step || '').startsWith(s));
+  const stepOk = (step) => {
+    const st = String(step || '');
+    if (kind === 'keyframe') return ['gen', 'keyframe'].includes(st) || st.startsWith('polish') || st.startsWith('upscale');
+    // render_preview 是预览 PNG，不是视频
+    return st === 'video' || st === 'render';
+  };
   const collects = orders.filter(
     (o) =>
       o.shot === shotId &&
       ['collect', 'import', 'render'].includes(o.source) &&
-      prefixMatch(o.step) &&
+      stepOk(o.step) &&
       Array.isArray(o.files) &&
       o.files.length > 0,
   );
@@ -804,9 +815,7 @@ export function buildQcPack({
         `这一镜第 ${att} 次的验片包已存在：${packDir}（确认重出请加 --force，旧包作废）`,
       );
     }
-    rmSync(packDir, { recursive: true, force: true });
   }
-  mkdirSync(packDir, { recursive: true });
 
   const packId = newPackId();
   const inputs = [];
@@ -869,97 +878,112 @@ export function buildQcPack({
     ordered = [...entries.slice(0, at), canaryEntry, ...entries.slice(at)];
   }
 
-  const codes = newCodes(ordered.length);
-  const keyItems = [];
-  const questionItems = [];
-  const prefix = kind === 'keyframe' ? 'P' : 'F';
-  const width = String(ordered.length).length < 2 ? 2 : String(ordered.length).length;
-  const pageTiles = [];
-  let page = 0;
-  ordered.forEach((entry, i) => {
-    const id = `${prefix}${String(i + 1).padStart(width, '0')}`;
-    const code = codes[i];
-    let files = [];
-    let pageName = null;
-    if (kind === 'keyframe') {
-      files = writeImageItem(packDir, id, entry.img, code);
-    } else {
-      pageTiles.push({ img: entry.img, code });
-      pageName = `page-${String(page + 1).padStart(2, '0')}.png`;
-      if (entry.zoom) {
-        quadCrops(entry.img).forEach((q, t) => {
-          const name = `${id}-${t + 1}.png`;
-          writePng(join(packDir, name), frameWithCode(fitLong(q), code));
-          files.push(name);
-        });
+  // 先写进同级临时目录，全部写完再替换旧包；任一步出错都清掉临时目录，不留半个包、不动旧包。
+  const stageDir = `${packDir}.tmp-${packId}`;
+  rmSync(stageDir, { recursive: true, force: true });
+  mkdirSync(stageDir, { recursive: true });
+  let key;
+  const keyTmp = `${keyPath}.tmp-${packId}`;
+  try {
+    const codes = newCodes(ordered.length);
+    const keyItems = [];
+    const questionItems = [];
+    const prefix = kind === 'keyframe' ? 'P' : 'F';
+    const width = String(ordered.length).length < 2 ? 2 : String(ordered.length).length;
+    const pageTiles = [];
+    let page = 0;
+    ordered.forEach((entry, i) => {
+      const id = `${prefix}${String(i + 1).padStart(width, '0')}`;
+      const code = codes[i];
+      let files = [];
+      let pageName = null;
+      if (kind === 'keyframe') {
+        files = writeImageItem(stageDir, id, entry.img, code);
+      } else {
+        pageTiles.push({ img: entry.img, code });
+        pageName = `page-${String(page + 1).padStart(2, '0')}.png`;
+        if (entry.zoom) {
+          quadCrops(entry.img).forEach((q, t) => {
+            const name = `${id}-${t + 1}.png`;
+            writePng(join(stageDir, name), frameWithCode(fitLong(q), code));
+            files.push(name);
+          });
+        }
+        if (pageTiles.length === LAYOUT.pageCols * LAYOUT.pageRows || i === ordered.length - 1) {
+          writeTiledPage(stageDir, pageName, pageTiles.splice(0));
+          page += 1;
+        }
       }
-      if (pageTiles.length === LAYOUT.pageCols * LAYOUT.pageRows || i === ordered.length - 1) {
-        writeTiledPage(packDir, pageName, pageTiles.splice(0));
-        page += 1;
-      }
-    }
-    const qItem = { id, files, page: pageName ? { file: pageName, slot: (i % 6) + 1 } : undefined };
-    questionItems.push(qItem);
-    keyItems.push({
-      id,
-      code,
-      source: entry.source,
-      ...(entry.source === 'input'
-        ? { input_index: entry.input_index, ...(entry.frame !== undefined ? { frame: entry.frame, reasons: entry.reasons } : {}) }
-        : {
-            canary: {
-              suite: canary.suite,
-              exam_item: canary.item.id,
-              file_sha256: canary.item.sha256,
-              defect: canary.defect,
-            },
-          }),
-      files,
-      ...(pageName ? { page: pageName } : {}),
+      const qItem = { id, files, page: pageName ? { file: pageName, slot: (i % 6) + 1 } : undefined };
+      questionItems.push(qItem);
+      keyItems.push({
+        id,
+        code,
+        source: entry.source,
+        ...(entry.source === 'input'
+          ? { input_index: entry.input_index, ...(entry.frame !== undefined ? { frame: entry.frame, reasons: entry.reasons } : {}) }
+          : {
+              canary: {
+                suite: canary.suite,
+                exam_item: canary.item.id,
+                file_sha256: canary.item.sha256,
+                defect: canary.defect,
+              },
+            }),
+        files,
+        ...(pageName ? { page: pageName } : {}),
+      });
     });
-  });
 
-  const suspiciousIds = keyItems
-    .filter((k) => k.source === 'input' && Array.isArray(k.reasons) && k.reasons.includes('suspicious'))
-    .map((k) => k.id);
-  const pageRule =
-    kind === 'keyframe'
-      ? ['每个条目 5 张图：<条目>-0.png 是整图，<条目>-1 到 -4 是同一张图放大的四块（1 左上、2 右上、3 左下、4 右下，相邻有重叠）。']
-      : [
-          '每页 page-XX.png 按从左到右、从上到下放 6 格（slot 1–6），每格一个条目，格子上方白边印该条目的编号；条目按时间顺序排列。',
-          '带 <条目>-1 到 -4 的条目另有 2×2 放大图，编号与该格相同。',
-        ];
-  const questions = buildQuestions({
-    packId,
-    kind,
-    items: questionItems,
-    contract,
-    shot,
-    suspiciousItems: suspiciousIds,
-    extraRules: pageRule,
-  });
-  const questionsBuf = Buffer.from(`${JSON.stringify(questions, null, 2)}\n`, 'utf8');
-  writeFileSync(join(packDir, 'questions.json'), questionsBuf);
-
-  const key = {
-    schema: 1,
-    type: 'qc',
-    pack_id: packId,
-    film: filmKey(dir),
-    shot: shotId,
-    attempt: att,
-    kind,
-    created_at: new Date().toISOString(),
-    pack_dir: relative(dir, packDir).split(sep).join('/'),
-    contract_sha256: contract.contract_sha256,
-    inputs,
-    canary: { item_id: keyItems.find((k) => k.source === 'canary').id, ...keyItems.find((k) => k.source === 'canary').canary },
-    items: keyItems,
-    question_ids: questions.questions.map((q) => q.id),
-    questions_sha256: sha256Buffer(questionsBuf),
-  };
-  mkdirSync(keyDir, { recursive: true });
-  writeFileSync(keyPath, `${JSON.stringify(key, null, 2)}\n`, 'utf8');
+    const suspiciousIds = keyItems
+      .filter((k) => k.source === 'input' && Array.isArray(k.reasons) && k.reasons.includes('suspicious'))
+      .map((k) => k.id);
+    const pageRule =
+      kind === 'keyframe'
+        ? ['每个条目 5 张图：<条目>-0.png 是整图，<条目>-1 到 -4 是同一张图放大的四块（1 左上、2 右上、3 左下、4 右下，相邻有重叠）。']
+        : [
+            '每页 page-XX.png 按从左到右、从上到下放 6 格（slot 1–6），每格一个条目，格子上方白边印该条目的编号；条目按时间顺序排列。',
+            '带 <条目>-1 到 -4 的条目另有 2×2 放大图，编号与该格相同。',
+          ];
+    const questions = buildQuestions({
+      packId,
+      kind,
+      items: questionItems,
+      contract,
+      shot,
+      suspiciousItems: suspiciousIds,
+      extraRules: pageRule,
+    });
+    const questionsBuf = Buffer.from(`${JSON.stringify(questions, null, 2)}\n`, 'utf8');
+    writeFileSync(join(stageDir, 'questions.json'), questionsBuf);
+    key = {
+      schema: 1,
+      type: 'qc',
+      pack_id: packId,
+      film: filmKey(dir),
+      shot: shotId,
+      attempt: att,
+      kind,
+      created_at: new Date().toISOString(),
+      pack_dir: relative(dir, packDir).split(sep).join('/'),
+      contract_sha256: contract.contract_sha256,
+      inputs,
+      canary: { item_id: keyItems.find((k) => k.source === 'canary').id, ...keyItems.find((k) => k.source === 'canary').canary },
+      items: keyItems,
+      question_ids: questions.questions.map((q) => q.id),
+      question_sources: Object.fromEntries(questions.questions.map((q) => [q.id, q.source])),
+      questions_sha256: sha256Buffer(questionsBuf),
+    };
+    mkdirSync(keyDir, { recursive: true });
+    writeFileSync(keyTmp, `${JSON.stringify(key, null, 2)}\n`, 'utf8');
+    rmSync(packDir, { recursive: true, force: true });
+    renameSync(stageDir, packDir);
+    renameSync(keyTmp, keyPath);
+  } catch (error) {
+    rmSync(stageDir, { recursive: true, force: true });
+    rmSync(keyTmp, { force: true });
+    throw error;
+  }
 
   return {
     ok: true,
@@ -968,7 +992,7 @@ export function buildQcPack({
     kind,
     shot: shotId,
     attempt: att,
-    items: keyItems.length,
+    items: key.items.length,
     files: listPackFiles(packDir),
   };
 }
@@ -1032,6 +1056,9 @@ function schemaErrors(report, key) {
     }
     if (it.hands !== undefined && !Array.isArray(it.hands)) errors.push(`条目 ${it.id} 的 hands 必须是数组`);
     if (typeof it.pass !== 'boolean') errors.push(`条目 ${it.id} 的 pass 必须是 true/false`);
+    else if (Array.isArray(it.defects) && it.pass !== (it.defects.length === 0)) {
+      errors.push(`条目 ${it.id} 的 pass 与 defects 不一致（判不过必须在 defects 里写出缺陷，没有缺陷才能 pass: true）`);
+    }
   }
   for (const id of want) if (!seen.has(id)) errors.push(`缺少条目：${id}`);
   const qids = key.question_ids || [];
@@ -1271,6 +1298,16 @@ export function recordVision({
 
 const MOTION_DEFECTS = new Set(['flash', 'jump', 'motion_distortion', 'av_sync']);
 
+// 题目答「不过」时按题目来源归到缺陷表 id；归不上的原样保留，交 repair plan 按新缺陷找用户。
+export function questionDefectType(source) {
+  const src = String(source || '').trim();
+  if (!src) return 'unknown_question';
+  if (src.startsWith('program.suspicious.')) return 'motion_distortion';
+  if (src === 'face.closeup') return 'character_drift';
+  const resolved = resolveDefect(src);
+  return resolved ? resolved.id : src;
+}
+
 function programDefectId(d) {
   const t = String(d?.type || '');
   if (t === 'spike' || t === 'cut') return 'motion_distortion';
@@ -1308,19 +1345,16 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   const k = key || readQcKey(lib, dir, shotId, att);
   const film = readFilm(dir);
   const shot = findShot(readShots(dir), shotId);
-  const records = readRecords(dir, shotId, att);
+  // 重出包（--force）后旧包的报告作废，只认当前包号的记录
+  const records = readRecords(dir, shotId, att).filter((r) => r.pack_id === k.pack_id);
   const recordedAt = new Date().toISOString();
   const orders = readOrders(dir);
   const inputs = k.inputs.map((i) => {
     const lineage = traceLineage(orders, i.sha256);
     return { file: i.file, sha256: i.sha256, lineage: (lineage?.chain || []).map((n) => n.step).filter(Boolean) };
   });
-  let contractSha = k.contract_sha256;
-  try {
-    contractSha = buildShotContract(dir, shotId, { env, configPath }).contract_sha256;
-  } catch {
-    // 契约读不出时沿用出包时记下的值
-  }
+  // 结论绑定出包时的契约指纹（验片员看的是那一版题目）；契约之后再改，下单门禁按 CONTRACT_CHANGED 拦。
+  const contractSha = k.contract_sha256;
   const program = readProgramReport(dir, shotId, att);
   const base = {
     schema: REPORT_SCHEMA,
@@ -1390,7 +1424,7 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   const defects = [];
   const seen = new Set();
   const pushDefect = (d) => {
-    const sig = `${d.type}|${d.source}|${d.item ?? ''}|${d.frame ?? ''}`;
+    const sig = `${d.type}|${d.source}|${d.item ?? ''}|${d.frame ?? ''}|${d.question ?? ''}`;
     if (seen.has(sig)) return;
     seen.add(sig);
     defects.push(d);
@@ -1410,9 +1444,8 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
     }
     for (const a of vision.answers || []) {
       if (a?.pass !== false) continue;
-      const q = (k.question_ids || []).includes(a.id) ? a.id : null;
-      if (!q) continue;
-      pushDefect({ type: 'question_failed', source: r.route, question: a.id, note: a.note || '' });
+      if (!(k.question_ids || []).includes(a.id)) continue;
+      pushDefect({ type: questionDefectType(k.question_sources?.[a.id]), source: r.route, question: a.id, note: a.note || '' });
     }
   }
   if (program?.data && Array.isArray(program.data.defects)) {

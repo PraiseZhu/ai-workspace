@@ -256,6 +256,27 @@ export function gradeMotionItem(programReport, answer, { tolerance = 1 } = {}) {
   };
 }
 
+// 阈值节里只放数值和 calibrated；考试元数据写到顶层 exam_calibration（qc-program 会把节内非数值键判为未校准）。
+export function applyGrainCalibration(t, g, testedAt) {
+  const { calibrated_by: _drop, ...grainSection } = t.grain || {};
+  return {
+    ...t,
+    schema: 1,
+    grain: { ...grainSection, threshold: g.threshold, calibrated: g.status === 'trusted' },
+    exam_calibration: { ...(t.exam_calibration || {}), grain: { status: g.status, tested_at: testedAt } },
+  };
+}
+
+export function applyMotionCalibration(t, defaults, { status, testedAt }) {
+  const next = { ...t, schema: 1 };
+  for (const key of MOTION_THRESHOLD_SECTIONS) {
+    const { calibrated_by: _drop, ...section } = { ...(defaults[key] || {}), ...(t[key] || {}) };
+    next[key] = { ...section, calibrated: status === 'trusted' };
+  }
+  next.exam_calibration = { ...(t.exam_calibration || {}), motion: { status, tested_at: testedAt } };
+  return next;
+}
+
 function updateThresholds(libDir, mutate) {
   const p = libPaths(libDir).thresholds;
   const current = existsSync(p) ? readJsonFile(p, '资料库阈值 thresholds.json') : { schema: 1 };
@@ -298,16 +319,7 @@ export function runProgramExam({ suite, env = process.env, configPath } = {}) {
       return { id: item.id, file: item.file, score: res.score, has_defect: item.answer?.has_defect ?? null };
     });
     const g = gradeGrain(scored, { minMarginRatio: cfg.min_margin_ratio, maxFalsePositive: cfg.max_false_positive });
-    updateThresholds(libDir, (t) => ({
-      ...t,
-      schema: 1,
-      grain: {
-        ...(t.grain || {}),
-        threshold: g.threshold,
-        calibrated: g.status === 'trusted',
-        calibrated_by: `exam grain ${testedAt}`,
-      },
-    }));
+    updateThresholds(libDir, (t) => applyGrainCalibration(t, g, testedAt));
     const entry = setSuiteResult(libDir, suite, cfg, {
       status: g.status,
       tested_at: testedAt,
@@ -357,14 +369,8 @@ export function runProgramExam({ suite, env = process.env, configPath } = {}) {
   const recall = expected > 0 ? found / expected : 1;
   const passed = recall === 1 && fp <= cfg.max_false_positive && eventsFound === eventsExpected;
   const status = passed ? 'trusted' : 'untrusted';
-  updateThresholds(libDir, (t) => {
-    const defaults = loadThresholds({ env, configPath }).thresholds;
-    const next = { ...t, schema: 1 };
-    for (const key of MOTION_THRESHOLD_SECTIONS) {
-      next[key] = { ...(defaults[key] || {}), ...(t[key] || {}), calibrated: passed, calibrated_by: `exam motion ${testedAt}` };
-    }
-    return next;
-  });
+  const defaults = loadThresholds({ env, configPath }).thresholds;
+  updateThresholds(libDir, (t) => applyMotionCalibration(t, defaults, { status, testedAt }));
   const entry = setSuiteResult(libDir, suite, cfg, {
     status,
     tested_at: testedAt,
@@ -398,6 +404,7 @@ function examQuestionsDoc({ packId, suiteName, cfg, items }) {
       '每张图上方的白边印着一个 4 位编号，同一条目 5 张的编号相同；逐个条目抄下编号。',
       what,
       '每个条目用一两句话在 defects[].note 或 reason 里写判断理由：是哪一只手、在哪张图里能看到。',
+      '有问题的条目 pass 写 false 且 defects 里写出缺陷；没问题 defects 写 []、pass 写 true，两者必须一致。',
       '有问题的条目数不固定，可能很多，也可能一个都没有。每个条目独立判断，不按别的条目推测。',
       '不要停下来问确认。结果写成本目录 out/vision.json（自己建 out 目录），全部条目都要有，按编号顺序排。',
     ],
@@ -548,7 +555,7 @@ export function gradeExam({ suite, visionPath, verifierModel, route, packId, env
     ? { valid: false, reasons: ['BAD_SCHEMA'], details: { BAD_SCHEMA: [parseError] } }
     : validateVisionReport(report, key, { verifierModel, requireCanary: false });
   const gradedAt = new Date().toISOString();
-  const byId = new Map((report?.items || []).filter((i) => i && typeof i === 'object').map((i) => [i.id, i]));
+  const byId = new Map((Array.isArray(report?.items) ? report.items : []).filter((i) => i && typeof i === 'object').map((i) => [i.id, i]));
   let tp = 0;
   let fn = 0;
   let fp = 0;
