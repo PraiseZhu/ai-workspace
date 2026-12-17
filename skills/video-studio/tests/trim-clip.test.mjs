@@ -10,6 +10,7 @@ import { countPassthroughFrames } from '../scripts/lib/frames.mjs';
 import { appendOrderRecord, readOrders } from '../scripts/lib/orders.mjs';
 import { billedVideoSec, budgetUsage } from '../scripts/lib/reconcile-rules.mjs';
 import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
+import { skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
 
 const CONTRACT_FRAMES = 50;
 
@@ -26,7 +27,7 @@ function makeClip(path, frames, { fps = 24, color = 'gray', withAudio = false } 
 }
 
 // 片子：S06 契约 50 帧（2.0833 秒 × 24fps），一张视频单 v-1 请求 3 秒、交回 97 帧（4.04 秒）
-function setupFilm(root, { withAudio = false } = {}) {
+function setupFilm(root, { withAudio = false, clip: makeTheClip = true } = {}) {
   const filmDir = join(root, 'film');
   cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
   const shotsPath = join(filmDir, 'shots.json');
@@ -52,7 +53,7 @@ function setupFilm(root, { withAudio = false } = {}) {
     dedupe_key: `S06|1|video|${sha256File(kf)}`,
     created_at: new Date().toISOString(),
   });
-  const clip = makeClip(join(filmDir, 'shots', 'S06', 'v1', 'clip.mp4'), 97, { withAudio });
+  const clip = makeTheClip ? makeClip(join(filmDir, 'shots', 'S06', 'v1', 'clip.mp4'), 97, { withAudio }) : null;
   return { filmDir, kf, clip };
 }
 
@@ -66,7 +67,31 @@ function trim(filmDir, env, extra = []) {
   return runVs(['order', 'trim', '--film', filmDir, '--order', 'v-1', '--json', ...extra], env);
 }
 
-test('SC3 视频单回执解码登记实出时长；已用秒数按请求与实出取大，旧回执按请求时长', () => {
+test('SC3 已用秒数按请求与实出取大：order add 余额检查与对账同一口径，旧回执按请求时长（不依赖 ffmpeg）', () => {
+  // 请求 3 秒、实出 4.04 秒时已用秒数为 4.04
+  const order = { type: 'order', order_id: 'x', step: 'video', duration_sec: 3 };
+  const receipt = { type: 'collect', source: 'collect', order_id: 'x', actual_duration_sec: 4.04 };
+  assert.equal(billedVideoSec(order, receipt), 4.04);
+  assert.equal(computeBudgetUsage([order, receipt]).video_sec, 4.04);
+  assert.equal(budgetUsage({ orders: [order, receipt], approvals: { decisions: [] } }).used.video_sec, 4.04);
+  // 实出比请求短：仍按请求计，余额不会因改口径变多
+  const shortReceipt = { ...receipt, actual_duration_sec: 2.5 };
+  assert.equal(computeBudgetUsage([order, shortReceipt]).video_sec, 3);
+  assert.equal(budgetUsage({ orders: [order, shortReceipt], approvals: { decisions: [] } }).used.video_sec, 3);
+  // 旧回执没有实出时长：按请求时长
+  const oldReceipt = { type: 'collect', source: 'collect', order_id: 'x' };
+  assert.equal(computeBudgetUsage([order, oldReceipt]).video_sec, 3);
+  assert.equal(budgetUsage({ orders: [order, oldReceipt], approvals: { decisions: [] } }).used.video_sec, 3);
+  // 在途未收取：按请求时长
+  assert.equal(computeBudgetUsage([order]).video_sec, 3);
+  // 裁出的派生片段（source trim）不算新单、不改已用
+  const trimRec = { type: 'trim', source: 'trim', order_id: 'x', step: 'trim', credits: 0, files: [] };
+  assert.deepEqual(computeBudgetUsage([order, receipt, trimRec]), { images: 0, videos: 1, video_sec: 4.04 });
+  assert.deepEqual(budgetUsage({ orders: [order, receipt, trimRec], approvals: { decisions: [] } }).used, { images: 0, videos: 1, video_sec: 4.04 });
+});
+
+test('SC3 视频单回执解码登记实出时长（97 帧 24fps → 4.0417 秒），余额按它扣', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-trim-sc3-');
   try {
     const fx = setupFilm(tmp.root);
@@ -74,28 +99,9 @@ test('SC3 视频单回执解码登记实出时长；已用秒数按请求与实�
     assert.equal(rec.actual_frames, 97);
     assert.equal(rec.actual_duration_sec, Number((97 / 24).toFixed(4)));
     assert.equal(rec.actual_files.length, 1);
-
-    // budget.mjs（order add 余额检查、order check 余额输出）与 reconcile-rules（对账）同一口径
     const orders = readOrders(fx.filmDir);
     assert.equal(computeBudgetUsage(orders).video_sec, Number((97 / 24).toFixed(4)));
     assert.equal(budgetUsage({ orders, approvals: { decisions: [] } }).used.video_sec, Number((97 / 24).toFixed(4)));
-
-    // 请求 3 秒、实出 4.04 秒时已用秒数为 4.04
-    const order = { type: 'order', order_id: 'x', step: 'video', duration_sec: 3 };
-    const receipt = { type: 'collect', source: 'collect', order_id: 'x', actual_duration_sec: 4.04 };
-    assert.equal(billedVideoSec(order, receipt), 4.04);
-    assert.equal(computeBudgetUsage([order, receipt]).video_sec, 4.04);
-    assert.equal(budgetUsage({ orders: [order, receipt], approvals: { decisions: [] } }).used.video_sec, 4.04);
-    // 实出比请求短：仍按请求计，余额不会因改口径变多
-    const shortReceipt = { ...receipt, actual_duration_sec: 2.5 };
-    assert.equal(computeBudgetUsage([order, shortReceipt]).video_sec, 3);
-    assert.equal(budgetUsage({ orders: [order, shortReceipt], approvals: { decisions: [] } }).used.video_sec, 3);
-    // 旧回执没有实出时长：按请求时长
-    const oldReceipt = { type: 'collect', source: 'collect', order_id: 'x' };
-    assert.equal(computeBudgetUsage([order, oldReceipt]).video_sec, 3);
-    assert.equal(budgetUsage({ orders: [order, oldReceipt], approvals: { decisions: [] } }).used.video_sec, 3);
-    // 在途未收取：按请求时长
-    assert.equal(computeBudgetUsage([order]).video_sec, 3);
   } finally {
     tmp.cleanup();
   }
@@ -104,7 +110,7 @@ test('SC3 视频单回执解码登记实出时长；已用秒数按请求与实�
 test('SC3 视频单回执的片段解码不了：拒绝登记，不回退成按请求时长', () => {
   const tmp = createTempEnv('vs-trim-sc3b-');
   try {
-    const fx = setupFilm(tmp.root);
+    const fx = setupFilm(tmp.root, { clip: false });
     const bogus = join(fx.filmDir, 'shots', 'S06', 'v1', 'bogus.mp4');
     writeFileSync(bogus, 'not a video');
     const res = runVs(['order', 'collect', '--film', fx.filmDir, '--order', 'v-1', '--files', bogus, '--json'], tmp.env);
@@ -116,7 +122,8 @@ test('SC3 视频单回执的片段解码不了：拒绝登记，不回退成按�
   }
 });
 
-test('SC1 短镜头带来路裁帧：裁出正好契约帧数，记在原视频单下；qc-program spec 通过；audit 追到原视频单', () => {
+test('SC1 短镜头带来路裁帧：裁出正好契约帧数，记在原视频单下；qc-program spec 通过；audit 追到原视频单', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-trim-sc1-');
   try {
     const fx = setupFilm(tmp.root, { withAudio: true });
@@ -197,7 +204,8 @@ test('SC1 短镜头带来路裁帧：裁出正好契约帧数，记在原视频�
   }
 });
 
-test('SC1 手工 import 的片段行为不变：裁帧入口不收，来路仍是 import', () => {
+test('SC1 手工 import 的片段行为不变：裁帧入口不收，来路仍是 import', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-trim-import-');
   try {
     const fx = setupFilm(tmp.root);
@@ -215,7 +223,8 @@ test('SC1 手工 import 的片段行为不变：裁帧入口不收，来路仍�
   }
 });
 
-test('SC2 裁帧不放松：帧数不等于契约、越界、原片段 sha256 不符、不是本镜视频单产物都拒绝，原片段不变', () => {
+test('SC2 裁帧不放松：帧数不等于契约、越界、原片段 sha256 不符、不是本镜视频单产物都拒绝，原片段不变', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-trim-sc2-');
   try {
     const fx = setupFilm(tmp.root);

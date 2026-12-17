@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
+import { skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
 
 function setupCompliantVideoFixture(root, baseEnv, { videoModel = 'minimax-h3' } = {}) {
   const signing = createTestSigningEnv(root, baseEnv);
@@ -297,7 +298,9 @@ test('SC3 order add rejects missing --maker-model and video order missing --vide
   }
 });
 
-test('SC4 order collect writes route_drift: true only when actual channel differs from declared channel', () => {
+test('SC4 order collect writes route_drift: true only when actual channel differs from declared channel', (t) => {
+  // 视频单回执要解码片段（#341），CI 没装 ffmpeg 时跳过（同 qc-program 测试的约定）
+  if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-order-sc4-');
   try {
     const fx = setupCompliantVideoFixture(tmp.root, tmp.env, { videoModel: 'seedance-2.5' });
