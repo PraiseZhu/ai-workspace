@@ -1,9 +1,12 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildCentralPrResolver, evaluateWakeDecision, runFleetSweeper } from '../scripts/fleet-sweeper.mjs';
 import { runFleetHook } from '../scripts/schedule-checks/fleet-sweeper-hook.mjs';
+import { runScheduleHealthGuard } from '../scripts/schedule-health-guard.mjs';
+import { runSessionRunawayGuard } from '../scripts/session-runaway-guard.mjs';
 
 const temps = [];
 function makeStateDir() {
@@ -334,5 +337,132 @@ describe('fleet-sweeper orchestration & zero-token hook', () => {
     const r3 = await runFleetHook({ configOverride, nowMs: t0 + 60 * 60_000, adapters: makeAdapters() });
     expect(r3.exitCode).toBe(0);
     expect(r3.report.needsModelWake).toBe(true);
+  });
+});
+
+// #350 SC3：总扫地僧前置检查接入全量定时健康审计与失控会话看门狗。
+describe('fleet-sweeper-hook automation guards (#350)', () => {
+  const at = Date.UTC(2026, 11, 5, 15, 7);
+
+  function buildGuardDb({ failedRuns = 0, runawayTurns = 0 } = {}) {
+    const dir = makeStateDir();
+    const file = join(dir, 'cindy-fixture.db');
+    const db = new DatabaseSync(file);
+    db.exec(`
+      CREATE TABLE schedules (id TEXT, name TEXT, status TEXT, effort TEXT, model TEXT, model_group TEXT, execution_mode TEXT,
+        persistent_session INTEGER, target_session_id TEXT);
+      CREATE TABLE schedule_runs (id TEXT, schedule_id TEXT, fired_at INTEGER, finished_at INTEGER, status TEXT, error_msg TEXT);
+      CREATE TABLE sessions (id TEXT, title TEXT, status TEXT, source TEXT, orca_role TEXT, pinned_at INTEGER, archived_at INTEGER,
+        total_token_usage INTEGER, active_turn_started_at INTEGER, last_activity_at INTEGER, updated_at INTEGER, list_message_count INTEGER);
+      CREATE TABLE messages (session_id TEXT, role TEXT, agent_meta TEXT, created_at INTEGER);
+      INSERT INTO schedules VALUES ('patrol', '漏交巡检', 'active', 'medium', NULL, 'praise-small-logic', 'agent', 0, NULL);
+    `);
+    const run = db.prepare('INSERT INTO schedule_runs VALUES (?, ?, ?, ?, ?, ?)');
+    const statuses = ['success', ...Array(failedRuns).fill('failed'), 'skipped'];
+    statuses.forEach((status, i) => run.run(`r${i}`, 'patrol', at - (statuses.length - i) * 60_000, at, status, null));
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, NULL)')
+      .run('w1', '长跑 worker', 'active', 'desktop', 'worker', 1_000, at - 1000, at, at);
+    const msg = db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?)');
+    msg.run('w1', 'user', JSON.stringify({ origin: { kind: 'orca' } }), 1);
+    for (let i = 0; i < runawayTurns; i += 1) msg.run('w1', 'assistant', null, i + 2);
+    db.close();
+    return file;
+  }
+
+  function setup(dbPath, extra = {}) {
+    const stateDir = makeStateDir();
+    const configOverride = { stateDir, workstations: [{ id: 'm4-pro' }], automationGuards: { errorStreakAlert: 3 }, ...extra };
+    const adapters = {
+      selfId: 'm4-pro',
+      collectDevice: async () => ({ online: true, inventory: { candidates: [], freeBytes: 100 * 1024 ** 3 } }),
+      resolvePr: () => ({ ok: true }),
+      automationGuards: {
+        scheduleHealth: (args) => runScheduleHealthGuard({ ...args, dbPath }),
+        sessionRunaway: (args) => runSessionRunawayGuard({ ...args, dbPath }),
+      },
+    };
+    const hook = (minutes) => runFleetHook({ configOverride, adapters, nowMs: at + minutes * 60_000, skipCloud: true });
+    return { stateDir, configOverride, adapters, hook };
+  }
+
+  it('stays silent (exit 2) when there is no new anomaly outside the briefing window', async () => {
+    const { hook } = setup(buildGuardDb({ failedRuns: 2, runawayTurns: 10 }));
+    const res = await hook(0);
+    expect(res.exitCode).toBe(2);
+    expect(res.report.automationGuards).toMatchObject({ newAlerts: [], errors: [], errorStreak: 0 });
+    expect(res.report.automationGuards.scheduleHealth).toMatchObject({ ok: true, activeSchedules: 1, findings: [] });
+    expect(res.report.automationGuards.sessionRunaway).toMatchObject({ ok: true, automationSessions: 1, alerts: [] });
+  });
+
+  it('wakes (exit 0) with a short summary on consecutive failures, then dedups the same alert', async () => {
+    const { hook, stateDir } = setup(buildGuardDb({ failedRuns: 3 }));
+    const first = await hook(0);
+    expect(first.exitCode).toBe(0);
+    expect(first.report.wakeReasons).toEqual(['定时与会话护栏：「漏交巡检」连续失败 3 次']);
+    expect(first.summary).toEqual([
+      '需要全设备扫地僧汇报：定时与会话护栏：「漏交巡检」连续失败 3 次',
+      '定时健康：「漏交巡检」连续失败 3 次',
+    ]);
+    expect(readdirSync(stateDir)).toContain('schedule-health-state.json');
+    const second = await hook(30);
+    expect(second.exitCode).toBe(2);
+    expect(second.report.automationGuards.scheduleHealth.findings).toHaveLength(1);
+    expect(second.report.automationGuards.newAlerts).toEqual([]);
+  });
+
+  it('wakes (exit 0) on a runaway automation session', async () => {
+    const { hook } = setup(buildGuardDb({ runawayTurns: 301 }));
+    const res = await hook(0);
+    expect(res.exitCode).toBe(0);
+    expect(res.summary.join('\n')).toContain('失控看门狗：「长跑 worker」已跑 301 轮');
+    expect((await hook(30)).exitCode).toBe(2);
+  });
+
+  it('wakes once when the guards keep failing to read the database for 3 ticks, and resets after recovery', async () => {
+    let broken = true;
+    const failing = (name) => (args) => (broken ? { ok: false, guard: name, error: '会话库忙（被锁）' }
+      : { ok: true, guard: name, findings: [], newFindings: [], alerts: [], newAlerts: [] });
+    const { configOverride } = setup('/unused.db');
+    const adapters = {
+      selfId: 'm4-pro',
+      collectDevice: async () => ({ online: true, inventory: { candidates: [], freeBytes: 100 * 1024 ** 3 } }),
+      resolvePr: () => ({ ok: true }),
+      automationGuards: { scheduleHealth: failing('schedule-health'), sessionRunaway: failing('session-runaway') },
+    };
+    const hook = (minutes) => runFleetHook({ configOverride, adapters, nowMs: at + minutes * 60_000, skipCloud: true });
+    expect((await hook(0)).exitCode).toBe(2);
+    expect((await hook(30)).exitCode).toBe(2);
+    const third = await hook(60);
+    expect(third.exitCode).toBe(0);
+    expect(third.report.wakeReasons[0]).toContain('连续 3 轮读不到会话库');
+    expect((await hook(90)).exitCode).toBe(2);
+    broken = false;
+    const recovered = await hook(120);
+    expect(recovered.exitCode).toBe(2);
+    expect(recovered.report.automationGuards.errorStreak).toBe(0);
+  });
+
+  it('a guard that throws does not break the sweeper round', async () => {
+    const { configOverride, adapters } = setup('/unused.db');
+    adapters.automationGuards = { scheduleHealth: () => { throw new Error('boom'); }, sessionRunaway: () => { throw new Error('boom'); } };
+    const res = await runFleetHook({ configOverride, adapters, nowMs: at, skipCloud: true });
+    expect(res.exitCode).toBe(2);
+    expect(res.report.status).toBe('OK');
+    expect(res.report.automationGuards.errors).toEqual(['schedule-health：boom', 'session-runaway：boom']);
+  });
+
+  it('does not run the guards without automationGuards config, and preview never writes guard state', async () => {
+    let calls = 0;
+    const counting = () => { calls += 1; return { ok: true, findings: [], newFindings: [], alerts: [], newAlerts: [] }; };
+    const { configOverride, adapters, stateDir } = setup(buildGuardDb({ failedRuns: 3 }));
+    const noGuards = { ...configOverride, automationGuards: undefined };
+    const off = await runFleetSweeper({ mode: 'tick', configOverride: noGuards,
+      adapters: { ...adapters, automationGuards: { scheduleHealth: counting, sessionRunaway: counting } }, nowMs: at, skipCloud: true });
+    expect(calls).toBe(0);
+    expect(off.automationGuards).toBeUndefined();
+    const preview = await runFleetSweeper({ mode: 'preview', configOverride, adapters, nowMs: at, skipCloud: true });
+    expect(preview.automationGuards.newAlerts).toHaveLength(1);
+    expect(existsSync(join(stateDir, 'schedule-health-state.json'))).toBe(false);
+    expect(existsSync(join(stateDir, 'session-runaway-state.json'))).toBe(false);
   });
 });

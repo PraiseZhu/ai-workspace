@@ -3,7 +3,8 @@
 //   preview [--json] [--only <id>] [--no-fetch] [--skip-cloud]
 //     → 并发采集全设备只读快照 + 中心 GitHub App 裁决 + 输出计划（零删除）。
 //   tick [--json] [--daemon] [--self-heal-cindy] [--only <id>] [--skip-cloud]
-//     → 完整执行：采集 → 中心裁决 → 分发本机原子存证与回收 → Cloud /tmp 回收 → 判定是否需要唤醒模型。
+//     → 完整执行：采集 → 中心裁决 → 分发本机原子存证与回收 → Cloud /tmp 回收
+//       → 本机定时健康与失控会话护栏（配置 automationGuards 时，只读 Cindy 库）→ 判定是否需要唤醒模型。
 //   status [--json]
 //     → 输出最近一次全设备巡检报告。
 import { spawn, spawnSync } from 'node:child_process';
@@ -29,6 +30,8 @@ import { canArchiveWorktreeSessions, evaluateSafetyGates, resolveMergedPrByHead 
 import { collectInventory, executePlan } from './lethe-agent.mjs';
 import { toSweeperPath } from './lib/sweeper-path.mjs';
 import { companyGitHost, resolveDeviceIds } from './lib/local-values.mjs';
+import { describeFinding, runScheduleHealthGuard } from './schedule-health-guard.mjs';
+import { describeRunaway, runSessionRunawayGuard } from './session-runaway-guard.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TOOL_ROOT = resolve(HERE, '..');
@@ -392,6 +395,38 @@ export function formatArchivedSessionSummary(deviceReports = {}) {
   return lines;
 }
 
+const GUARD_WAKE_LIMIT = 5;
+
+/**
+ * 本机零 token 护栏：全量定时健康审计 + 自动化会话失控看门狗（都只读 Cindy 库）。
+ * 只有配置里写了 automationGuards（且没写 enabled:false）才跑；两个护栏各自降级，任何异常都不抛出。
+ * newAlerts 只含本轮新出现（防重发窗口外）的告警，供唤醒判定使用；errors 是读不到库等降级原因。
+ */
+export function runAutomationGuards({ config = {}, stateDir, nowMs = Date.now(), write = true, guards = {}, prevErrorStreak = 0 } = {}) {
+  const settings = config.automationGuards;
+  if (!settings || settings.enabled === false) return null;
+  const call = (name, fn, options) => {
+    try { return fn({ stateDir, nowMs, write, options: options ?? {} }); }
+    catch (error) { return { ok: false, guard: name, error: error?.message || String(error) }; }
+  };
+  const scheduleHealth = call('schedule-health', guards.scheduleHealth || runScheduleHealthGuard, settings.scheduleHealth);
+  const sessionRunaway = call('session-runaway', guards.sessionRunaway || runSessionRunawayGuard, settings.sessionRunaway);
+  const newAlerts = [
+    ...(scheduleHealth.newFindings ?? []).map(describeFinding),
+    ...(sessionRunaway.newAlerts ?? []).map(describeRunaway),
+  ];
+  const errors = [scheduleHealth, sessionRunaway].filter((r) => !r.ok).map((r) => `${r.guard}：${r.error}`);
+  const brief = (r, keys) => Object.fromEntries(['ok', 'error', 'summaryText', ...keys].filter((k) => r[k] !== undefined).map((k) => [k, r[k]]));
+  return {
+    scheduleHealth: brief(scheduleHealth, ['activeSchedules', 'findings', 'newFindings', 'suggestedPause']),
+    sessionRunaway: brief(sessionRunaway, ['automationSessions', 'alerts', 'newAlerts', 'thresholds']),
+    newAlerts,
+    errors,
+    errorStreak: errors.length ? prevErrorStreak + 1 : 0,
+    errorStreakAlert: Math.max(1, Number(settings.errorStreakAlert) || 3),
+  };
+}
+
 /**
  * 纯判定函数：决定本轮执行完确定性脚本后，是否需要唤醒大模型（exit 0）还是 0 Token 静默跳过（exit 2）。
  */
@@ -431,6 +466,17 @@ export function evaluateWakeDecision(report, prevMeta = {}, now = new Date(), co
   if (alertTriggered) {
     recentAlerts[alertSignature] = now.getTime();
     wakeReasons.push(...alertCandidates);
+  }
+
+  // 定时连错 / 失控会话：护栏自己按 key 防重发，这里只收本轮新出现的告警。
+  const guards = report.automationGuards;
+  if (guards?.newAlerts?.length) {
+    const more = guards.newAlerts.length > GUARD_WAKE_LIMIT ? ` 等 ${guards.newAlerts.length} 项` : '';
+    wakeReasons.push(`定时与会话护栏：${guards.newAlerts.slice(0, GUARD_WAKE_LIMIT).join('；')}${more}`);
+  }
+  // 护栏读不到库：偶发锁忙不打扰，连续达到阈值的那一轮唤醒一次，恢复后清零。
+  if (guards?.errors?.length && guards.errorStreak === guards.errorStreakAlert) {
+    wakeReasons.push(`定时与会话护栏连续 ${guards.errorStreak} 轮读不到会话库（${guards.errors.join('；')}）`);
   }
 
   // 每日早报窗（默认 09:00–09:29，每天至多触发一次，仅在 24h 有真实清理或长期脏分支积压时唤醒）
@@ -1085,6 +1131,11 @@ export async function runFleetSweeper({
       ...(archiveObservationError ? { archiveObservationError } : {}),
     };
 
+    const automationGuards = runAutomationGuards({
+      config, stateDir, nowMs, write: mode === 'tick', guards: adapters.automationGuards, prevErrorStreak: Number(meta.guardErrorStreak) || 0,
+    });
+    if (automationGuards) report.automationGuards = automationGuards;
+
     const wake = evaluateWakeDecision(report, meta, new Date(nowMs), config);
     report.needsModelWake = wake.needsModelWake;
     report.wakeReasons = wake.wakeReasons;
@@ -1103,6 +1154,7 @@ export async function runFleetSweeper({
         meta.lastAlertAtMs = nowMs;
       }
       if (wake.briefingTriggered) meta.lastBriefingDay = wake.today;
+      if (automationGuards) meta.guardErrorStreak = automationGuards.errorStreak;
       atomicWriteJson(metaFile, meta);
       appendFileSync(histFile, `${JSON.stringify({
         timestamp: report.timestamp,
@@ -1128,6 +1180,7 @@ export async function runFleetSweeper({
           cloud: cloudReport,
           archivedSessionByDevice,
           archivedSessionSummary,
+          ...(automationGuards ? { automationGuards } : {}),
         });
       }
     }
