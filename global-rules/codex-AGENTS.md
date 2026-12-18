@@ -111,14 +111,14 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 - 授权边界见 `rules/autonomous-execution.md`。「接下来的 issue / 这些 PR」仅指当前任务范围内对象。
 - **跳过门禁**：跳过任何本地/仓库门禁（`PREFLIGHT_SKIP=1`、`--no-verify`、`SKIP_*`）须用户授权；遇无关固定失败先报用例与 main 证据等授权（PR 正文写明）。例外：`create-pr` 空提交占位推送（树与 main 一致）用仓库跳过开关。
 - **生产服务部署**：审查机、Mivo 服务器、合并伙伴换版/重启/改配置须用户当次点名。例外：BUILD 发出会话（含 lead 及其执行会话、BUILD 直派会话）推进的 PR，过 lead 验收且有 CI 时，授权走仓库既有部署入口生效，须取首轮真实运行证据，失败回滚并报用户；无 CI 仓、admin 合并、跳过门禁、改 CI 仍须用户点名。「部署 live / 同步五机 live」指 5 台个人设备同步。
-- **PC 定位锁**：Windows PC（`praise-playstation`）定位服务、组策略、浏览器网页定位一律关闭；放宽或动 `\Praise\LocationLock` / `C:\ProgramData\LocationLock` 须用户当次点名授权。
+- **PC 定位保持关闭**：Windows PC（`praise-playstation`）定位服务、组策略、浏览器网页定位一律关闭；放宽或动 `\Praise\LocationLock` / `C:\ProgramData\LocationLock` 须用户当次点名授权。
 - 危险命令测试走 `scripts/test/run.mjs` 假家目录与断网隔离（`global-rules/testing-standard.md` 第三节第 9 条）。
 
 ## 工具与环境
 
 - 工具以当前会话暴露能力为准，缺工具报告并选已授权替代，不自行安装/配置/登录；认证服务不用 WebFetch/curl 绕过。
 - **经 Cindy 开的 Claude 会话不跑本机 hooks**：hook 拦截项须自行做到（① zsh 变量紧接冒号写 `${H}:path`、`=` 开头参数加引号；② X/Twitter 禁 WebFetch/curl，走 `tweet`/`x-ops`），见 `rules-lib/env-pitfalls.md`。
-- **密钥、token、私钥、账号与 ID**：先 `agent-secret find`/`list`/`info` 查 `<vault-path>` 目录，不先问用户；用值只走 `agent-secret run <名>... -- <命令>`，不落盘/不打印/不进命令行参数；贴网页用 `copy`，推 Devin 用 `push-devin`（仅 `m4-pro`）。缺值跑 `agent-secret missing` 一次列给用户请复制到剪贴板，再 `agent-secret set <名> --from-clipboard`（不贴对话；`retired`/`not_needed` 不问）。新增条目用不含值 yaml 跑 `agent-secret catalog-put <名字> --from-file <yaml>`，再 `set` 与 `check`。密码箱防改锁：不手改目录/库文件，不对密码箱文件和文件夹用 chflags 解锁，存值、改值、改目录说明只走 `agent-secret`，维护要解锁时找用户。主库只在 `m4-pro`（不同步 `<vault-path>`；日常钥匙 `m4-pro`、恢复钥匙 `m1-max`），其他个人机 SSH 远程读写，云主机只读通道取值；取不到不另建新库（`global-rules/fleet-topology.md`）。
+- **密钥、token、私钥、账号与 ID**：先 `agent-secret find`/`list`/`info` 查 `<vault-path>` 目录，不先问用户；用值只走 `agent-secret run <名>... -- <命令>`，不落盘/不打印/不进命令行参数；贴网页用 `copy`，推 Devin 用 `push-devin`（仅 `m4-pro`）。缺值跑 `agent-secret missing` 一次列给用户请复制到剪贴板，再 `agent-secret set <名> --from-clipboard`（不贴对话；`retired`/`not_needed` 不问）。新增条目用不含值 yaml 跑 `agent-secret catalog-put <名字> --from-file <yaml>`，再 `set` 与 `check`。密码箱防改锁：不手改目录/库文件，不对密码箱文件和文件夹用 chflags 解锁，存值、改值、改目录说明只走 `agent-secret`，维护要解锁时找用户。主库迁到 M4 PRO（只在 `m4-pro`，不同步 `<vault-path>`；日常钥匙 `m4-pro`、恢复钥匙 `m1-max`），其他个人机 SSH 远程读写，云主机只读通道取值；取不到不另建新库（`global-rules/fleet-topology.md`）。
 
 ## 委派
 
@@ -130,7 +130,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 ## 创建对象前先查重
 
-新建伙伴、定时任务、会话、worktree、issue 前先查同名/同职能对象，有则复用；用户称已建好 X 只绑定 X；异步创建送达未知先核实对方是否已建，不重复建。
+新建伙伴、定时任务、会话、worktree、issue 前先列出现有同名或同职能对象，有则复用；用户称已建好 X 只绑定 X；异步创建送达未知先核实对方是否已建，不重复建。
 
 ## 统一审查分级与修复范围
 
@@ -141,7 +141,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 | P0 紧急事故 | 大范围灾难性影响（严重泄露、不可逆数据损坏、系统性不可用）且无隔离 | 立即止损修复 |
 | P1 严重缺陷 | 可达路径致核心流程失效、严重数据错或安全/隐私破防 | 本轮修复验证 |
 | P2 一般缺陷 | 本 PR 引入/改动内已证实局部缺陷；含三类必报：误导性测试、写明验收未达、声称验证未做 | 本轮修复验证（Mivo 挡合并） |
-| P3 改进建议 | 无功能/安全影响的风格、顺手补测、措辞或无收益证据优化 | 不报、不修 |
+| P3：改进建议 | 无功能/安全影响的风格、顺手补测、措辞或无收益证据优化 | 不报、不修 |
 
 只修确认成立的 P0/P1/P2（每条须给触发条件、错误行为、影响与证据）；证实不了单列「待核实」，不报不修、不降 P3 也不猜升；P3 挡外部门禁时报告冲突不私修或升档；不修低级反馈不等于外发/合并授权。
 
@@ -168,8 +168,8 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 在已批准的动作、对象和范围内自主完成，不重复问是否开始；普通开工/收工不继承为无限续做授权。同任务/对象/范围内有效授权可沿用，不扩到其他任务、PR 或未来会话。
 
-- 先评估/只检查 → 只读分析，禁改 live/提交/发布；直接修改 → 目标内修改与验证，禁扩范围/对外发布；指定分支提交推送 → 仅该分支提交与授权内推送，禁其他分支/force push/合并；修复未授权发布 → 禁发布/公告/合并。
-- 实际权限以宿主为准，不自行改权限；工具自动放行≠用户授权。实质歧义/扩范围/新副作用只问缺项，先做已授权准备。
+- 先评估 / 只检查 / 怎么修 → 只读分析，禁改 live/提交/发布；直接修改 → 目标内修改与验证，禁扩范围/对外发布；指定分支提交推送 → 仅该分支提交与授权内推送，禁其他分支/force push/合并；修复未授权发布 → 禁发布/公告/合并。
+- 实际权限以宿主为准，不自行改权限；工具自动放行≠用户授权。已明确授权的同一动作、对象、范围不重复审批；实质歧义/扩范围/新副作用只问缺项，先做已授权准备。
 
 ## 安全底线
 
@@ -183,8 +183,8 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 普通答复首段 1–3 句说清结果与需用户决策项；用户指定格式和机器协议优先。
 
 - **决策类**：先给建议，再说理由。
-- **执行汇报**：先说做完什么、是否可用，转述修复/排查/验收附可核查证据；必要原文放结论段后独立代码块（≤ 10 行脱敏片段），进度和决策不附原文。
-- **状态类**：首句直答是否完成或当前进度。
+- **执行汇报**：先说做完什么、是否可用，转述修复/排查/验收附可核查证据；关键原文在结论段之后单独成段或放进代码块（≤ 10 行脱敏片段），进度和决策不附原文。
+- **状态类提问**：首句直答是否完成或当前进度。
 
 最终答复不用「我先」「正在」等过程词开场（中途更新除外）。未加载 `conclusion-first-gate.js` hook 的入口自行遵守。
 
@@ -225,7 +225,8 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
    | 角色 / 任务 | 路由 id |
    |---|---|
    | 主控（lead）会话 | `praise-decide` |
-   | developer：写界面或混合 / 写逻辑 | `praise-write-ui` / `praise-write-logic` |
+   | developer：写界面或混合 | `praise-write-ui` |
+   | developer：写逻辑 | `praise-write-logic` |
    | developer：小改动（单文件几行、无新逻辑） | `praise-small-ui` / `praise-small-logic`（仅限临时小改 Worker 与运维修复员；批准执行会话按执行类型用写档，不降小档） |
    | 微信、飞书交来的活 | `praise-im`（仅 Gemini 4 Neon，不可用报错不换模） |
    | reviewer：日常审查 | `praise-review` |

@@ -9,7 +9,8 @@
    | 角色 / 任务 | 路由 id |
    |---|---|
    | 主控（lead）会话 | `praise-decide` |
-   | developer：写界面或混合 / 写逻辑 | `praise-write-ui` / `praise-write-logic` |
+   | developer：写界面或混合 | `praise-write-ui` |
+   | developer：写逻辑 | `praise-write-logic` |
    | developer：小改动（单文件几行、无新逻辑） | `praise-small-ui` / `praise-small-logic`（仅限临时小改 Worker 与运维修复员；批准执行会话按执行类型用写档，不降小档） |
    | 微信、飞书交来的活 | `praise-im`（仅 Gemini 4 Neon，不可用报错不换模） |
    | reviewer：日常审查 | `praise-review` |
