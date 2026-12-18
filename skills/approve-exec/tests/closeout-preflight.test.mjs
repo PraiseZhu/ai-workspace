@@ -1,0 +1,451 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  CLOSEOUT_PREFLIGHT_SCHEMA,
+  createReadOnlyGh,
+  runCloseoutPreflight,
+} from '../scripts/closeout-preflight.mjs';
+import { LOCAL_PATH_RE, renderAcceptanceHandoff, rootScs, validateResult } from '../scripts/render-acceptance-handoff.mjs';
+
+const SCRIPT = fileURLToPath(new URL('../scripts/closeout-preflight.mjs', import.meta.url));
+const NOW = '2026-12-18T08:30:00Z';
+const MERGED_AT = '2026-12-18T08:00:00Z';
+const USER = { login: 'PraiseZhu' };
+const OK_NOTE = '审查：通过；e2e：通过';
+
+function gitNoSign(dir, args) {
+  const res = spawnSync('git', ['-C', dir, ...args], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_CONFIG_COUNT: '3',
+      GIT_CONFIG_KEY_0: 'commit.gpgsign',
+      GIT_CONFIG_VALUE_0: 'false',
+      GIT_CONFIG_KEY_1: 'user.name',
+      GIT_CONFIG_VALUE_1: 'Test User',
+      GIT_CONFIG_KEY_2: 'user.email',
+      GIT_CONFIG_VALUE_2: 'test@example.invalid',
+    },
+  });
+  assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`);
+  return res.stdout.trim();
+}
+
+function makeTempGitRepo(t, name = 'repo') {
+  const root = mkdtempSync(join(tmpdir(), `closeout-preflight-${name}-`));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repoDir = join(root, name);
+  mkdirSync(repoDir, { recursive: true });
+  gitNoSign(repoDir, ['init', '-b', 'main']);
+  writeFileSync(join(repoDir, 'README.md'), `# ${name}\n`);
+  gitNoSign(repoDir, ['add', 'README.md']);
+  gitNoSign(repoDir, ['commit', '-m', 'init']);
+  const head = gitNoSign(repoDir, ['rev-parse', 'HEAD']);
+  return { root, repoDir, head };
+}
+
+function makeEventComment(id, payload, repo) {
+  const num = payload.ref.split('#')[1];
+  return {
+    id,
+    created_at: payload.at ?? MERGED_AT,
+    user: USER,
+    html_url: `https://github.com/${repo}/issues/${num}#issuecomment-${id}`,
+    body: `批准执行 ${payload.type}\n\n<!-- approve-exec:event v1 ${JSON.stringify({
+      at: MERGED_AT,
+      id: String(id).padStart(16, '0'),
+      ...payload,
+    })} -->`,
+  };
+}
+
+function buildRunFixture({
+  rootRepo = 'PraiseZhu/ai-workspace',
+  rootNum = 200,
+  leadSession = 'local:m3max@PraiseZhu/ai-workspace#200',
+  children = [],
+  rootBody = [
+    '## 整体验收',
+    '- [ ] SC1 全部子 PR 合入且单测全绿。验证：unit',
+    '- [ ] SC2 真机只读干跑通过。验证：cindy-mac，证据：自动（CLI）',
+  ].join('\n'),
+} = {}) {
+  const rootRef = `${rootRepo}#${rootNum}`;
+  const rootPath = `repos/${rootRepo}/issues/${rootNum}`;
+  const charterComment = {
+    id: 1,
+    created_at: '2026-12-18T07:00:00Z',
+    user: USER,
+    html_url: `https://github.com/${rootRepo}/issues/${rootNum}#issuecomment-1`,
+    body: `批准执行章程：2026-12-18\n\n<!-- approve-exec:charter v1 ${JSON.stringify({
+      merge: { auto_request: true, bases: ['main'] },
+      conflict: { same_file: 'serial' },
+      prereview: 'feature',
+      early_start: false,
+      max_parallel: 4,
+      manual_test: '用户',
+      user_words: `批准执行 ${rootNum}`,
+      lead_session: leadSession,
+      acceptor_session: 'local:build',
+    })} -->`,
+  };
+
+  const responses = {
+    [`api ${rootPath}`]: {
+      number: rootNum,
+      title: '[总] 收工预检夹具',
+      state: 'open',
+      user: USER,
+      created_at: '2026-12-18T07:00:00Z',
+      closed_at: null,
+      body: rootBody,
+    },
+    [`api ${rootPath}/comments?per_page=100&page=1`]: [charterComment],
+    [`api ${rootPath}/sub_issues?per_page=100`]: children.map((c) => ({
+      number: c.number,
+      title: c.title ?? `子项 ${c.number}`,
+      state: c.closed === false ? 'open' : 'closed',
+      state_reason: c.stateReason ?? (c.closed === false ? null : 'completed'),
+      user: USER,
+      created_at: '2026-12-18T07:05:00Z',
+      closed_at: c.closed === false ? null : MERGED_AT,
+      body: c.body ?? '## 依赖\n无',
+      repository_url: `https://api.github.com/repos/${c.repo}`,
+    })),
+  };
+
+  let cid = 100;
+  for (const c of children) {
+    const childRef = `${c.repo}#${c.number}`;
+    const childPath = `repos/${c.repo}/issues/${c.number}`;
+    const cComments = [];
+    if (c.session !== null) {
+      cComments.push(makeEventComment(++cid, {
+        type: 'dispatch', ref: childRef, session: c.session ?? `local:${c.number}`, at: '2026-12-18T07:10:00Z',
+      }, c.repo));
+    }
+    if (c.prNumber) {
+      if (c.verdictPass !== false) {
+        cComments.push(makeEventComment(++cid, {
+          type: 'verdict_pass',
+          ref: childRef,
+          pr: c.prNumber,
+          head: c.verdictHead ?? c.head,
+          note: c.verdictNote ?? OK_NOTE,
+          at: '2026-12-18T07:50:00Z',
+        }, c.repo));
+      }
+      if (c.archived !== false) {
+        cComments.push(makeEventComment(++cid, {
+          type: 'archived', ref: childRef, session: c.session ?? `local:${c.number}`, at: '2026-12-18T08:10:00Z',
+        }, c.repo));
+      }
+    }
+    responses[`api ${childPath}/comments?per_page=100&page=1`] = cComments;
+    responses[`api ${childPath}/timeline?per_page=100&page=1`] = c.prNumber
+      ? [{
+          event: 'cross-referenced',
+          source: {
+            issue: {
+              number: c.prNumber,
+              state: c.merged === false ? 'open' : 'closed',
+              repository_url: `https://api.github.com/repos/${c.repo}`,
+              body: `任务 issue：${childRef}`,
+              pull_request: { merged_at: c.merged === false ? null : MERGED_AT },
+            },
+          },
+        }]
+      : [];
+
+    if (c.prNumber) {
+      const prPath = `repos/${c.repo}/pulls/${c.prNumber}`;
+      responses[`api ${prPath}`] = {
+        number: c.prNumber,
+        title: `PR #${c.prNumber}`,
+        state: c.merged === false ? 'open' : 'closed',
+        draft: c.draft === true,
+        base: { ref: 'main' },
+        head: { sha: c.head },
+        user: USER,
+        body: `任务 issue：${childRef}`,
+        created_at: '2026-12-18T07:20:00Z',
+        closed_at: c.merged === false ? null : MERGED_AT,
+        merged_at: c.merged === false ? null : MERGED_AT,
+        merged_by: c.merged === false ? null : USER,
+      };
+      responses[`api repos/${c.repo}/issues/${c.prNumber}/timeline?per_page=100&page=1`] = [
+        { event: 'ready_for_review', created_at: '2026-12-18T07:40:00Z', actor: USER },
+        ...(c.merged === false ? [] : [{ event: 'merged', created_at: MERGED_AT, actor: USER }]),
+      ];
+      responses[`api ${prPath}/commits?per_page=100&page=1`] = [
+        { sha: c.head, parents: [{ sha: '0'.repeat(40) }], commit: { committer: { date: '2026-12-18T07:30:00Z' }, message: 'feat' } },
+      ];
+      responses[`api ${prPath}/reviews?per_page=100&page=1`] = [];
+    }
+  }
+
+  const gh = Object.assign((args) => {
+    const key = args.join(' ');
+    assert.ok(Object.hasOwn(responses, key), `unexpected gh call: ${key}`);
+    return structuredClone(responses[key]);
+  }, { owner: 'PraiseZhu', __login: 'PraiseZhu' });
+
+  return { rootRef, rootBody, responses, gh };
+}
+
+function writeSyncReport(dir, head, overrides = {}) {
+  const reportPath = join(dir, 'last_sync_report.json');
+  writeFileSync(reportPath, `${JSON.stringify({
+    status: 'OK',
+    timestamp: NOW,
+    onlineDevices: ['m1-max', 'm2-air', 'm3max', 'm4-pro', 'praise-playstation'],
+    offlineDevices: [],
+    alerts: [],
+    git: {
+      m3max: { ffUpdated: ['Project ClaudeHome'], cleanUpToDate: 4, dirtySkipped: [], branchSkipped: [], errors: [] },
+      'praise-playstation': { 'ai-workspace': { action: 'bundle-synced', head } },
+    },
+    selfcheck: {
+      'm1-max': { status: 'pass' },
+      'm2-air': { status: 'pass' },
+      m3max: { status: 'pass' },
+      'm4-pro': { status: 'pass' },
+      'praise-playstation': { status: 'pass' },
+    },
+    ...overrides,
+  }, null, 2)}\n`);
+  return reportPath;
+}
+
+test('SC2 零残留通过路径（单仓）：汇总会话/PR、零残留 worktree/分支、同步 OK、产出可渲染交接骨架 JSON（exit 0）', (t) => {
+  const { root, repoDir, head } = makeTempGitRepo(t, 'ai-workspace');
+  const { rootRef, rootBody, responses, gh } = buildRunFixture({
+    children: [{ repo: 'PraiseZhu/ai-workspace', number: 201, prNumber: 211, head }],
+  });
+  const fixturePath = join(root, 'gh-fixture.json');
+  writeFileSync(fixturePath, JSON.stringify(responses));
+  const syncReportPath = writeSyncReport(root, head);
+
+  const cli = spawnSync(process.execPath, [
+    SCRIPT,
+    '--root', rootRef,
+    '--gh-fixture', fixturePath,
+    '--sync-report', syncReportPath,
+    '--repo-dir', `PraiseZhu/ai-workspace=${repoDir}`,
+    '--no-repo-discovery',
+    '--now', NOW,
+  ], { encoding: 'utf8' });
+
+  assert.equal(cli.status, 0, cli.stderr || cli.stdout);
+  const out = JSON.parse(cli.stdout);
+  assert.equal(out.schema, CLOSEOUT_PREFLIGHT_SCHEMA);
+  assert.equal(out.ok, true);
+  assert.equal(out.ready_for_closeout, true);
+  assert.equal(out.read_only, true);
+  assert.deepEqual(out.blockers, []);
+  assert.equal(out.run_summary.all_done, true);
+  assert.equal(out.run_summary.cross_repo, false);
+  assert.equal(out.run_summary.merged_prs, 1);
+  assert.equal(out.local_git.ok, true);
+  assert.equal(out.local_git.residual_worktree_count, 0);
+  assert.equal(out.local_git.residual_branch_count, 0);
+  assert.equal(out.fleet_sync.ok, true);
+  assert.ok(out.summary_lines.length >= 4 && out.summary_lines.length <= 10);
+
+  // Verify handoff_skeleton is structurally valid for render-acceptance-handoff.mjs
+  const scs = rootScs(rootBody);
+  assert.deepEqual(validateResult({ result: out.handoff_skeleton.result, scs }), []);
+  const rendered = renderAcceptanceHandoff({
+    ledger: out.handoff_skeleton.ledger,
+    check: out.handoff_skeleton.check,
+    result: out.handoff_skeleton.result,
+    scs,
+    n: out.handoff_skeleton.round,
+    now: NOW,
+  });
+  assert.doesNotMatch(rendered, LOCAL_PATH_RE);
+  assert.equal(gitNoSign(repoDir, ['status', '--porcelain']), '');
+});
+
+test('SC2 跨仓子 issue 汇总：同时汇总两仓子 PR、会话与两仓本地 git 检测及交接骨架', (t) => {
+  const repoA = makeTempGitRepo(t, 'ai-workspace');
+  const repoB = makeTempGitRepo(t, 'vigil');
+  const { rootRef, gh } = buildRunFixture({
+    children: [
+      { repo: 'PraiseZhu/ai-workspace', number: 201, prNumber: 211, head: repoA.head, session: 'local:1' },
+      { repo: 'PraiseZhu/vigil', number: 538, prNumber: 540, head: repoB.head, session: 'local:2' },
+    ],
+  });
+  const syncReportPath = writeSyncReport(repoA.root, repoA.head);
+
+  const out = runCloseoutPreflight({
+    gh,
+    rootRef,
+    now: NOW,
+    syncReportPath,
+    repoDirs: [
+      `PraiseZhu/ai-workspace=${repoA.repoDir}`,
+      `PraiseZhu/vigil=${repoB.repoDir}`,
+    ],
+    discoverRepos: false,
+    homeDir: repoA.root,
+  });
+
+  assert.equal(out.ready_for_closeout, true);
+  assert.equal(out.run_summary.cross_repo, true);
+  assert.deepEqual(out.run_summary.repos, ['PraiseZhu/ai-workspace', 'PraiseZhu/vigil']);
+  assert.equal(out.run_summary.prs.length, 2);
+  assert.equal(out.local_git.repos.length, 2);
+  assert.equal(out.local_git.ok, true);
+  assert.ok(out.handoff_skeleton.result.closeout.prs['PraiseZhu/ai-workspace#211']);
+  assert.ok(out.handoff_skeleton.result.closeout.prs['PraiseZhu/vigil#540']);
+});
+
+test('SC2 脏工作树与干净工作树识别：准确区分 dirty/clean、不执行任何删除写操作', (t) => {
+  const { root, repoDir, head } = makeTempGitRepo(t, 'ai-workspace');
+  const cleanWt = join(root, 'wt-clean');
+  const dirtyWt = join(root, 'wt-dirty');
+  gitNoSign(repoDir, ['worktree', 'add', '-b', 'cindy/clean-branch', cleanWt, 'HEAD']);
+  gitNoSign(repoDir, ['worktree', 'add', '-b', 'cindy/dirty-branch', dirtyWt, 'HEAD']);
+  writeFileSync(join(dirtyWt, 'README.md'), '# dirty edit\n');
+  writeFileSync(join(dirtyWt, 'new-file.txt'), 'untracked\n');
+
+  const { rootRef, gh } = buildRunFixture({
+    children: [{ repo: 'PraiseZhu/ai-workspace', number: 201, prNumber: 211, head }],
+  });
+  const syncReportPath = writeSyncReport(root, head);
+
+  const out = runCloseoutPreflight({
+    gh,
+    rootRef,
+    now: NOW,
+    syncReportPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+
+  assert.equal(out.ready_for_closeout, false);
+  assert.equal(out.local_git.ok, false);
+  assert.equal(out.local_git.residual_worktree_count, 2);
+  assert.equal(out.local_git.dirty_worktree_count, 1);
+  assert.equal(out.local_git.residual_branch_count, 2);
+
+  const repoReport = out.local_git.repos[0];
+  const dirtyEntry = repoReport.linked_worktrees.find((w) => w.branch === 'cindy/dirty-branch');
+  const cleanEntry = repoReport.linked_worktrees.find((w) => w.branch === 'cindy/clean-branch');
+  assert.equal(dirtyEntry.dirty, true);
+  assert.equal(dirtyEntry.modified_count, 1);
+  assert.equal(dirtyEntry.untracked_count, 1);
+  assert.equal(cleanEntry.dirty, false);
+  assert.match(out.handoff_skeleton.result.closeout.prs['PraiseZhu/ai-workspace#211'].worktree_cleaned.target, /待清理/);
+
+  // Strictly read-only: both worktrees and dirty files must still exist
+  assert.equal(existsSync(cleanWt), true);
+  assert.equal(existsSync(dirtyWt), true);
+  assert.equal(existsSync(join(dirtyWt, 'new-file.txt')), true);
+});
+
+test('SC2 缺报告/缺仓库目录/只读护栏/GitHub 报错 fail-closed', (t) => {
+  const { root, head } = makeTempGitRepo(t, 'ai-workspace');
+  const { rootRef, gh } = buildRunFixture({
+    children: [{ repo: 'PraiseZhu/ai-workspace', number: 201, prNumber: 211, head }],
+  });
+
+  // Read-only guard rejects write calls
+  const roGh = createReadOnlyGh(gh);
+  assert.throws(() => roGh(['api', '-X', 'POST', 'repos/PraiseZhu/ai-workspace/issues/200/comments']), /拒绝执行非只读/);
+
+  const out = runCloseoutPreflight({
+    gh,
+    rootRef,
+    now: NOW,
+    syncReportPath: join(root, 'missing-report.json'),
+    repoDirs: [`PraiseZhu/ai-workspace=${join(root, 'missing-repo')}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+
+  assert.equal(out.ok, true);
+  assert.equal(out.ready_for_closeout, false);
+  assert.equal(out.fleet_sync.status, 'missing');
+  assert.equal(out.fleet_sync.degraded, true);
+  assert.deepEqual(out.local_git.missing_repos, ['PraiseZhu/ai-workspace']);
+  assert.ok(out.blockers.length >= 2);
+
+  // Fatal GitHub error via CLI -> exit 2 + valid JSON
+  const emptyFixture = join(root, 'empty.json');
+  writeFileSync(emptyFixture, '{}');
+  const cli = spawnSync(process.execPath, [
+    SCRIPT, '--root', rootRef, '--gh-fixture', emptyFixture, '--no-repo-discovery',
+  ], { encoding: 'utf8' });
+  assert.equal(cli.status, 2);
+  const errOut = JSON.parse(cli.stdout);
+  assert.equal(errOut.ok, false);
+  assert.equal(errOut.ready_for_closeout, false);
+  assert.ok(errOut.error);
+});
+
+test('SC2 脱敏输出校验：绝不泄露真实 64 位设备 ID、UUID 会话 ID、邮箱、私有主机名、IP、同事账号或本机绝对路径', (t) => {
+  const { root, repoDir, head } = makeTempGitRepo(t, 'ai-workspace');
+  const fakeDevice = 'cd'.repeat(32);
+  const fakeLeadUuid = '87654321-bbbb-4ccc-8ddd-abcdef123456';
+  const fakeChildUuid = '11223344-dddd-4eee-8fff-fedcba654321';
+  const fakeEmail = 'private.user@corp-secret.example';
+  const fakeHost = 'cloud-node.internal';
+  const fakeIp = '192.168.50.99';
+  const fakeColleague = 'teammate_hidden_id';
+  const lvPath = join(root, 'local-values.json');
+  writeFileSync(lvPath, JSON.stringify({
+    device_ids: { 'lab-mac': fakeDevice },
+    people: { 'maintainer-f': fakeColleague },
+  }));
+
+  const prevLv = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = lvPath;
+  t.after(() => {
+    if (prevLv === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLv;
+  });
+
+  const { rootRef, gh } = buildRunFixture({
+    leadSession: `${fakeDevice}::${fakeLeadUuid}`,
+    children: [{
+      repo: 'PraiseZhu/ai-workspace',
+      number: 201,
+      prNumber: 211,
+      head,
+      session: `${fakeDevice}::${fakeChildUuid}`,
+    }],
+  });
+  const syncReportPath = writeSyncReport(root, head, {
+    status: 'ATTENTION',
+    alerts: [`${fakeHost} ${fakeIp} ${fakeEmail} ${fakeColleague} /Users/privateuser/secret`],
+  });
+
+  const out = runCloseoutPreflight({
+    gh,
+    rootRef,
+    now: NOW,
+    syncReportPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+
+  const serialized = JSON.stringify(out);
+  assert.ok(!serialized.includes(fakeDevice), 'must not leak 64-hex device ID');
+  assert.ok(!serialized.includes(fakeLeadUuid), 'must not leak lead UUID');
+  assert.ok(!serialized.includes(fakeChildUuid), 'must not leak child UUID');
+  assert.ok(!serialized.includes(fakeEmail), 'must not leak email');
+  assert.ok(!serialized.includes(fakeHost), 'must not leak private hostname');
+  assert.ok(!serialized.includes(fakeIp), 'must not leak private IP');
+  assert.ok(!serialized.includes(fakeColleague), 'must not leak colleague account');
+  assert.ok(!serialized.includes('/Users/privateuser'), 'must not leak local home path');
+  assert.doesNotMatch(JSON.stringify(out.handoff_skeleton), LOCAL_PATH_RE);
+});
