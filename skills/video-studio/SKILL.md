@@ -23,7 +23,7 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 | `init --project <目录> --title <片名>` | 在已有 git 项目铺片子目录模板 | 已实现（子 1） |
 | `validate --film <目录>` | 校验 `film.json` 与 `shots.json` 字段、重叠、总时长（±1 帧）、模式（`A`/`C`）与外传白名单 | 已实现（子 1） |
 | `status --film <目录> [--json]` | 从片子文件现算各镜头阶段与在途单数（只读，不写状态文件） | 已实现（子 1） |
-| `scope --film <目录> [--check] [--json]` | 计算批准范围指纹 `scope_sha256`；`--check` 核对当前指纹是否被最新一版带范围的已签批准覆盖，不覆盖退出码 `3` | 已实现（子 1；`--check` 子 12） |
+| `scope --film <目录> [--check] [--json]` | 计算批准范围指纹 `scope_sha256`；`--check` 核对当前指纹是否被最新一版带范围的已签批准覆盖，不覆盖退出码 `2`（`SCOPE_MISMATCH`） | 已实现（子 1；`--check` 子 12） |
 | `adopt --project <目录> --asset-list <清单> [--warmth-unit ratio\|diff]` | 接管已有项目为片子，只新增文件不改已有文件；`--warmth-unit` 声明资产清单冷暖值的单位 | 已实现（子 1；`--warmth-unit` 子 12） |
 | `contract --film <目录> --shot <镜头> [--json]` | 合并设定卡、片子铁律与镜头字段，输出镜头契约与 `contract_sha256` | 已实现（子 1） |
 | `order check --film <目录> --ledger mivo [--est <张>] [--est-videos <段>] [--est-sec <秒>]` | 输出已验签余额（和 `order add` 同一份计算，不读 `film.json` 未签名预算），预计用量超出余额时拒绝 | 已实现（子 1；子 9 改走验签） |
@@ -34,7 +34,7 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 | `audit --film <目录> [--sha <sha或文件>]` | 列出镜头目录查不到来路的文件，或打印完整来路链 | 已实现（子 1） |
 | `import --film <目录> --shot <镜> --file <文件> --source flow\|manual` | 登记手工片段，来路记 `import`、积分记 `0` | 已实现（子 1） |
 | `egress check --film <目录> --asset <路径> --service <服务>` | 检查素材是否允许发往目标服务；要求的关卡批准走 `gate verify` 同一套验签 | 已实现（子 1；子 9 改走验签） |
-| `gate request\|sign\|verify\|status` | 关卡请求、BUILD Ed25519 签名、验签与关卡状态现算；`g0`/`g2`/`g3`/`budget` 请求必须用 `--file` 带图片或视频（请求记 `media`，签名时按文件重算，对不上报 `MEDIA_MISMATCH`，没有报 `NO_MEDIA`）；关卡 1 在 `config/budget.default.json` 默认上限内由 BUILD 直接签 | 已实现（子 3；画面与关卡 1 上限子 13），见 [docs/approvals.md](docs/approvals.md) |
+| `gate request\|sign\|verify\|status` | 关卡请求、BUILD Ed25519 签名、验签与关卡状态现算；`g0`/`g2`/`g3`/`budget` 请求的 `--file` 或 `--pack` 覆盖的文件里必须有图片或视频（请求记 `media`，签名时按文件重算，对不上报 `MEDIA_MISMATCH`，没有报 `NO_MEDIA`）；关卡 1 在 `config/budget.default.json` 默认上限内由 BUILD 直接签 | 已实现（子 3；画面与关卡 1 上限子 13），见 [docs/approvals.md](docs/approvals.md) |
 | `qc-program --film <目录> --shot <镜> [--video <片段>\|--image <图>] [--attempt <N>]` | 逐帧程序检查（帧数、闪白、突变/回跳、停帧、短时事件、音画差、颗粒分数、参考帧统计）；输入是 `order trim` 派生片段时记 `input.trimmed_from`；参考帧统计超容差写看图确认题 `vision_questions` | 已实现（子 4；裁帧与看图题子 14），见 [docs/qc-program.md](docs/qc-program.md) |
 | `assemble --film <目录> --edl <剪辑表>` | 按剪辑表拼出母版（ProRes 422 HQ）与交付版（H.264），仅用配乐轨 | 已实现（子 4） |
 | `repair plan --film <目录> --shot <镜>` | 读取验片报告并按缺陷表给出下一步对症修法 | 已实现（子 5），见 [docs/repair.md](docs/repair.md) |
