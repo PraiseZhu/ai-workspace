@@ -2,9 +2,10 @@
 // 生成合并前单审和 e2e 两份 Orca 派工包正文（pr-merge 第 4 步）。只读 GitHub（本机 gh），不写任何东西。
 // 用法：node review-packets.mjs --repo <owner/repo> --pr <号> [--issue <owner/repo#号>] [--prev-head <上轮 sha>]
 //        [--prev-findings <文件>] [--settled <文件>] [--repo-dir <目标仓绝对路径>] [--known-env <文件>]
-// 输出 { head, issue, review, e2e, review_route, review_risk }。head 现取自 GitHub，不接受手填。
+// 输出 { head, issue, review, e2e, review_tier, review_route, e2e_mode, review_risk }。head 现取自 GitHub，不接受手填。
 import { execFileSync } from 'node:child_process'
-import { readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getInstallationToken, INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs'
 import { ghEnvFor, personalGhEnv, readPrFileEntries } from '../../approve-exec/scripts/lib/github.mjs'
@@ -114,13 +115,35 @@ export function readPr({ repo, pr }, { gh = runGh } = {}) {
 
 export function readPrFiles({ repo, pr }, { gh = runGh } = {}) {
   const entries = readPrFileEntries((args) => JSON.parse(gh(args)), repo, pr)
-  return [...new Set(entries.flatMap((e) => (e?.previous_filename ? [e.filename, e.previous_filename] : [e?.filename])).filter(Boolean))]
+  return entries.flatMap((entry) => {
+    const record = { filename: entry?.filename, additions: entry?.additions, deletions: entry?.deletions, changes: entry?.changes }
+    return entry?.previous_filename ? [record, { ...record, filename: entry.previous_filename }] : [record]
+  }).filter((entry) => entry.filename)
+}
+
+function hasLocalCi(repoDir) {
+  if (!repoDir) return false
+  try {
+    const workflows = join(repoDir, '.github', 'workflows')
+    return existsSync(workflows) && readdirSync(workflows).some((name) => /\.(?:ya?ml)$/i.test(name))
+  } catch {
+    return false
+  }
+}
+
+function hasConfiguredLightRoute() {
+  try {
+    const routes = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url), 'utf8'))
+    return Array.isArray(routes) && routes.some((route) => route?.id === 'praise-review-light')
+  } catch {
+    return false
+  }
 }
 
 const section = (title, text) => (text && text.trim() ? `\n${title}：\n${text.trim()}\n` : '')
 
 export function buildPackets(opts, pr) {
-  const { repo, number, issue, prevHead, prevFindings, settled, repoDir, knownEnv, files = [] } = opts
+  const { repo, number, issue, prevHead, prevFindings, settled, repoDir, knownEnv, files = [], hasCi = false } = opts
   const id = `PR #${number}（${repo}）`
   const where = repoDir ? `当前工作目录就是 ${repo} 主检出（${repoDir}）。` : `当前工作目录就是 ${repo} 主检出。`
   const round = prevHead ? `复审：本轮取代你针对 ${prevHead.slice(0, 8)} 的结论，${prevHead.slice(0, 8)}..${pr.head.slice(0, 8)} 之间的改动是本轮重点。` : '首轮：完整审查 origin/' + pr.base + '...<head>。'
@@ -155,7 +178,23 @@ export function buildPackets(opts, pr) {
         `\nBoundaries：${DONT_RULE}不跑会对外发消息或推送的入口。`,
       ].join('')
   const risk = classifyReviewRisk(files)
-  return { head: pr.head, issue, review, e2e, review_route: risk.route, review_risk: { classes: risk.classes, files: risk.files } }
+  const configuredLight = hasConfiguredLightRoute()
+  const reviewRoute = risk.tier === 'light' && !configuredLight ? 'praise-review' : risk.route
+  const reviewRouteNote = risk.tier === 'light' && !configuredLight
+    ? `${risk.route} 未配置，已显式回退到 praise-review`
+    : undefined
+  const e2eMode = risk.tier === 'light' && hasCi ? 'ci-sufficient' : 'required'
+  return {
+    head: pr.head,
+    issue,
+    review,
+    e2e,
+    review_tier: risk.tier,
+    review_route: reviewRoute,
+    ...(reviewRouteNote ? { review_route_note: reviewRouteNote } : {}),
+    e2e_mode: e2eMode,
+    review_risk: { classes: risk.classes, files: risk.files },
+  }
 }
 
 function parseArgs(argv) {
@@ -173,8 +212,9 @@ export function main(argv = process.argv.slice(2), { gh = runGh, read = (f) => r
   if (a['prev-head'] && !SHA.test(a['prev-head'])) throw new Error(`--prev-head 要 40 位 sha（实际：${a['prev-head']}）`)
   const pr = readPr({ repo: a.repo, pr: a.pr }, { gh })
   const files = readPrFiles({ repo: a.repo, pr: a.pr }, { gh })
+  const hasCi = hasLocalCi(a['repo-dir'])
   const opt = (k) => (a[k] ? read(a[k]) : '')
-  return buildPackets({ repo: a.repo, number: Number(a.pr), issue: a.issue ?? pr.issue, prevHead: a['prev-head'], prevFindings: opt('prev-findings'), settled: opt('settled'), repoDir: a['repo-dir'], knownEnv: opt('known-env'), files }, pr)
+  return buildPackets({ repo: a.repo, number: Number(a.pr), issue: a.issue ?? pr.issue, prevHead: a['prev-head'], prevFindings: opt('prev-findings'), settled: opt('settled'), repoDir: a['repo-dir'], knownEnv: opt('known-env'), files, hasCi }, pr)
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createGhRunner, main, readPr } from './review-packets.mjs'
+import { buildPackets, createGhRunner, main, readPr } from './review-packets.mjs'
 
 const HEAD = 'a'.repeat(40)
 const PREV = 'b'.repeat(40)
@@ -170,8 +170,12 @@ test('#314 SC3：2 页改动文件、高风险文件只在第 2 页时返回 pra
 
   assert.deepEqual(requestedPages, [1, 2])
   assert.equal(plainOut.review_route, 'praise-review')
+  assert.equal(plainOut.review_tier, 'standard')
+  assert.equal(plainOut.e2e_mode, 'required')
   assert.deepEqual(plainOut.review_risk, { classes: [], files: [] })
   assert.equal(pagedOut.review_route, 'praise-review-deep')
+  assert.equal(pagedOut.review_tier, 'deep')
+  assert.equal(pagedOut.e2e_mode, 'required')
   assert.deepEqual(pagedOut.review_risk, { classes: ['发布与合并流程'], files: ['sync/apply-model-groups.mjs'] })
 
   // 改动前（origin/main db906ff）的逐字基准期望，确保修改模板或字段时测试必红
@@ -218,6 +222,7 @@ test('#314 边界：重命名文件的 previous_filename 纳入风险判定；�
     gh: fakeGh(HEAD, [[{ filename: 'docs/notes.md', previous_filename: 'sync/old-fleet.mjs', status: 'renamed' }]]),
   })
   assert.equal(renamedOut.review_route, 'praise-review-deep')
+  assert.equal(renamedOut.review_tier, 'deep')
   assert.deepEqual(renamedOut.review_risk, { classes: ['发布与合并流程'], files: ['sync/old-fleet.mjs'] })
 
   const badGh = (args) => {
@@ -227,4 +232,28 @@ test('#314 边界：重命名文件的 previous_filename 纳入风险判定；�
     return JSON.stringify({ message: 'Not Found' })
   }
   assert.throws(() => main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: badGh }), /不是数组/)
+})
+
+test('SC2：轻档输出 review_tier/e2e_mode，并在 praise-review-light 未配置时显式回退', () => {
+  const out = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, { pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]] }),
+  })
+  assert.equal(out.review_tier, 'light')
+  assert.equal(out.review_route, 'praise-review')
+  assert.match(out.review_route_note, /praise-review-light 未配置.*praise-review/)
+  assert.equal(out.e2e_mode, 'required')
+
+  const withCi = buildPackets({
+    repo: 'PraiseZhu/panoptes',
+    number: 299,
+    issue: 'PraiseZhu/panoptes#1',
+    hasCi: true,
+    files: [{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }],
+  }, {
+    head: HEAD,
+    base: 'main',
+    title: 't',
+    url: 'https://github.com/PraiseZhu/panoptes/pull/299',
+  })
+  assert.equal(withCi.e2e_mode, 'ci-sufficient')
 })

@@ -4,10 +4,13 @@ import { basename } from 'node:path'
 import { TEST_GLOBS, matchGlob } from '../../approve-exec/scripts/lib/pr-checks.mjs'
 
 export const DEFAULT_REVIEW_ROUTE = 'praise-review'
+export const LIGHT_REVIEW_ROUTE = 'praise-review-light'
 export const DEEP_REVIEW_ROUTE = 'praise-review-deep'
+export const LIGHT_REVIEW_MAX_CHANGES = 30
 
 const EXTRA_TEST_GLOBS = ['**/tests/**', '**/test/**', '**/*.spec.*', '**/test_*.py', '**/*_test.py']
 const TEST_PATTERNS = [...TEST_GLOBS, ...EXTRA_TEST_GLOBS].map((g) => g.toLowerCase())
+const STATIC_CONFIG_EXTENSIONS = new Set(['.cfg', '.conf', '.ini', '.json', '.lock', '.properties', '.toml', '.xml', '.yaml', '.yml'])
 
 export const REVIEW_RISK_RULES = [
   {
@@ -101,18 +104,47 @@ function isPublishFile(lowerPath) {
   return matchGlob(lowerPath, 'publish/**') || matchGlob(lowerPath, '**/publish/**')
 }
 
+function normalizeFileRecord(raw) {
+  if (typeof raw === 'string') return { filename: normalizePath(raw), changes: null }
+  if (!raw || typeof raw !== 'object') return { filename: '', changes: null }
+  const filename = normalizePath(raw.filename ?? raw.path ?? '')
+  const changes = Number.isInteger(raw.changes)
+    ? raw.changes
+    : (Number.isInteger(raw.additions) && Number.isInteger(raw.deletions) ? raw.additions + raw.deletions : null)
+  return { filename, changes }
+}
+
+function isStaticConfig(lowerPath) {
+  const dot = lowerPath.lastIndexOf('.')
+  return dot > lowerPath.lastIndexOf('/') && STATIC_CONFIG_EXTENSIONS.has(lowerPath.slice(dot))
+}
+
+function isLightEligible(lowerPath, changes) {
+  if (isTestFile(lowerPath)) return true
+  const isSkillMd = basename(lowerPath).toLowerCase() === 'skill.md'
+  if (lowerPath.endsWith('.md') && !isSkillMd && !isPublishFile(lowerPath)) return true
+  return isStaticConfig(lowerPath) && Number.isInteger(changes) && changes >= 0 && changes <= LIGHT_REVIEW_MAX_CHANGES
+}
+
 export function classifyReviewRisk(files = []) {
   if (!Array.isArray(files)) throw new TypeError('files 必须是数组')
-  const uniqueFiles = [...new Set(files.map(normalizePath).filter(Boolean))].sort()
+  const records = files.map(normalizeFileRecord).filter(({ filename }) => filename)
+  const unique = new Map()
+  for (const record of records) {
+    const old = unique.get(record.filename)
+    if (!old || (old.changes === null && record.changes !== null)) unique.set(record.filename, record)
+  }
+  const uniqueFiles = [...unique.values()].sort((a, b) => a.filename.localeCompare(b.filename))
   const matchedClasses = new Set()
   const matchedFiles = []
+  let lightEligible = uniqueFiles.length > 0
 
-  for (const file of uniqueFiles) {
+  for (const { filename: file, changes } of uniqueFiles) {
     const lower = file.toLowerCase()
-    if (isTestFile(lower)) continue
-    const isSkillMd = basename(file) === 'SKILL.md'
-    if (lower.endsWith('.md') && !isSkillMd && !isPublishFile(lower)) continue
-
+    const isSkillMd = basename(file).toLowerCase() === 'skill.md'
+    if (!isLightEligible(lower, changes)) lightEligible = false
+    // Risk classes are checked before the test-file early return so sync/** and
+    // other protected test paths can never be lowered to light.
     let hit = false
     for (const rule of NORMALIZED_RULES) {
       if (rule.globs.some((glob) => matchGlob(lower, glob))) {
@@ -121,9 +153,12 @@ export function classifyReviewRisk(files = []) {
       }
     }
     if (hit) matchedFiles.push(file)
+    if (isTestFile(lower)) continue
+    if (lower.endsWith('.md') && !isSkillMd && !isPublishFile(lower)) continue
   }
 
   const classes = REVIEW_RISK_RULES.map((r) => r.name).filter((name) => matchedClasses.has(name))
-  const route = classes.length > 0 ? DEEP_REVIEW_ROUTE : DEFAULT_REVIEW_ROUTE
-  return { route, classes, files: matchedFiles }
+  const tier = classes.length > 0 ? 'deep' : (lightEligible ? 'light' : 'standard')
+  const route = tier === 'deep' ? DEEP_REVIEW_ROUTE : (tier === 'light' ? LIGHT_REVIEW_ROUTE : DEFAULT_REVIEW_ROUTE)
+  return { route, tier, classes, files: matchedFiles }
 }
