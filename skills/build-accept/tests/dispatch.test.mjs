@@ -297,10 +297,82 @@ test('SC3: 阀门①只挡超限的那一个仓，同轮其他仓照常派单；
     },
   });
 
-  assert.deepEqual(plan.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#302']);
-  assert.deepEqual(plan.queued.map((q) => q.ref), ['xindong/cindy-mivo-plugin#301', 'PraiseZhu/ai-workspace#303']);
+  assert.deepEqual(plan.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#302', 'PraiseZhu/ai-workspace#303']);
+  assert.deepEqual(plan.queued.map((q) => q.ref), ['xindong/cindy-mivo-plugin#301']);
   assert.equal(plan.queued[0].blockedBy[0].valve, 'repo_merge_queue');
-  assert.equal(plan.queued[1].blockedBy[0].valve, 'code_overlap');
+  assert.deepEqual(plan.sameFileConflicts, [{
+    candidate: 'PraiseZhu/ai-workspace#303',
+    withIssue: 'PraiseZhu/ai-workspace#302',
+    file: 'skills/foo/a.mjs',
+  }]);
+  assert.match(plan.toDispatch[1].message, /与 PraiseZhu\/ai-workspace#302 同改 skills\/foo\/a\.mjs：后合的一方先同步 main 再推/);
+  assert.match(formatDispatchSummary({ ...plan, needs_format: [], needs_ui_mockup: [] }), /同文件并行提醒 1 条/);
+});
+
+test('issue #344: 被仓库合并口阻断的同文件候选不计入派单冲突输出', () => {
+  const plan = planDispatch({
+    candidates: [{
+      ref: 'PraiseZhu/ai-workspace#721',
+      repo: 'PraiseZhu/ai-workspace',
+      title: '被合并口挡住但同文件',
+      priority: 'P1',
+      createdAt: '2026-12-10T02:00:00Z',
+      scopesByRepo: { 'praisezhu/ai-workspace': ['skills/foo/a.mjs'] },
+      dependencies: [],
+    }],
+    activeRoots: [{
+      ref: 'PraiseZhu/ai-workspace#720',
+      repo: 'PraiseZhu/ai-workspace',
+      scopesByRepo: { 'praisezhu/ai-workspace': ['skills/foo/a.mjs'] },
+    }],
+    globalValves: [
+      { id: 'praise_cloud_sessions', enabled: true, open: true, reason: 'ok' },
+      { id: 'opus_quota', enabled: true, open: true, reason: 'ok' },
+      { id: 'machine_headroom', enabled: true, open: true, reason: 'ok' },
+      { id: 'build_pending_accept', enabled: true, open: true, reason: 'ok' },
+      { id: 'github_rate_limit', enabled: true, open: true, reason: 'ok' },
+    ],
+    repoValves: {
+      'praisezhu/ai-workspace': checkRepoMergeQueueValve({
+        ok: true,
+        repo: 'PraiseZhu/ai-workspace',
+        openNonDraftToMainCount: 6,
+      }),
+    },
+  });
+  assert.deepEqual(plan.toDispatch, []);
+  assert.deepEqual(plan.queued.map((item) => item.ref), ['PraiseZhu/ai-workspace#721']);
+  assert.deepEqual(plan.sameFileConflicts, []);
+
+  const acceptOnly = planDispatch({
+    candidates: [{
+      ref: 'PraiseZhu/ai-workspace#723',
+      repo: 'PraiseZhu/ai-workspace',
+      title: '验收态同文件',
+      priority: 'P1',
+      createdAt: '2026-12-10T02:00:00Z',
+      scopesByRepo: { 'praisezhu/ai-workspace': ['skills/foo/a.mjs'] },
+      dependencies: [],
+    }],
+    activeRoots: [{
+      ref: 'PraiseZhu/ai-workspace#722',
+      repo: 'PraiseZhu/ai-workspace',
+      scopesByRepo: { 'praisezhu/ai-workspace': ['skills/foo/a.mjs'] },
+      workStatus: { childCount: 1, openChildCount: 0, openPrCount: 0, mergedPrCount: 0 },
+    }],
+    globalValves: [
+      { id: 'praise_cloud_sessions', enabled: true, open: true, reason: 'ok' },
+      { id: 'opus_quota', enabled: true, open: true, reason: 'ok' },
+      { id: 'machine_headroom', enabled: true, open: true, reason: 'ok' },
+      { id: 'build_pending_accept', enabled: true, open: true, reason: 'ok' },
+      { id: 'github_rate_limit', enabled: true, open: true, reason: 'ok' },
+    ],
+    repoValves: {
+      'praisezhu/ai-workspace': checkRepoMergeQueueValve({ ok: true, repo: 'PraiseZhu/ai-workspace', openNonDraftToMainCount: 0 }),
+    },
+  });
+  assert.deepEqual(acceptOnly.sameFileConflicts, []);
+  assert.deepEqual(acceptOnly.toDispatch.map((item) => item.ref), ['PraiseZhu/ai-workspace#723']);
 });
 
 test('SC4: 有阀门关闭时按 P0→P1→P2、同档被依赖优先、创建时间早优先排队，且不给在推进总 issue 或 lead 发消息', () => {
@@ -2481,6 +2553,31 @@ test('#240 SC7：dispatch-run.py 缺 local-values.json 时拒绝缺 BUILD 会话
     });
     assert.equal(proc.status, 0, proc.stderr + proc.stdout);
     assert.match(proc.stdout, /SC7_DISPATCH_OK/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('issue #344: dispatch-run.py 额度读取超时时返回 unknown 快照并继续派单流程', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dispatch-run-timeout-'));
+  try {
+    const pyScript = [
+      'import importlib.util, sys',
+      'spec = importlib.util.spec_from_file_location("dispatch_run", sys.argv[1])',
+      'mod = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(mod)',
+      'class FakeClient:',
+      '    def call(self, method, params=None):',
+      '        if method == "usage.get_subscription_usage": raise TimeoutError("usage timeout")',
+      '        raise AssertionError(method)',
+      'quota = mod.fetch_opus_quota_snapshot(FakeClient(), {"usage.read"}, "google-cloud")',
+      'assert quota == {"ok": False, "error": "usage timeout"}, quota',
+      'print("DISPATCH_TIMEOUT_UNKNOWN_OK")',
+    ].join('\n');
+    const dispatchRunPy = fileURLToPath(new URL('../scripts/dispatch-run.py', import.meta.url));
+    const proc = spawnSync('python3', ['-c', pyScript, dispatchRunPy], { encoding: 'utf8' });
+    assert.equal(proc.status, 0, proc.stderr + proc.stdout);
+    assert.match(proc.stdout, /DISPATCH_TIMEOUT_UNKNOWN_OK/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

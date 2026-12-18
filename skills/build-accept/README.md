@@ -105,13 +105,17 @@ python3 skills/build-accept/scripts/dispatch-run.py [--dry-run]
 
 | 阀门 | ID | 作用范围 | 采集方式 | 起步阈值（开 / 关） | 采集失败 / 未启用 |
 |---|---|---|---|---|---|
-| ① 同仓合并口 | `repo_merge_queue` | 单仓 | `gh api repos/<r>/pulls?state=open&base=main` 统计非草稿 PR | ≤ 5 开，≥ 6 关（只挡该仓） | `repo_merge_queue_unknown`（关） |
+| ① 同仓合并口 | `repo_merge_queue` | 单仓 | `gh api repos/<r>/pulls?state=open&base=main` 只统计常设授权本人作者的非草稿 PR | ≤ 5 开，≥ 6 关（只挡该仓） | `repo_merge_queue_unknown`（关） |
 | ② Claude 托管云主机 | `praise_cloud_sessions` | 全局 | SSH `praise-cloud` 跑 `ps -eo pid,user,args`，统计 `cindy` 的 Claude 引擎进程并按 `--resume`/`--session-id` 去重 | ≤ 35 开，≥ 36 关 | `praise_cloud_sessions_unknown`（关） |
-| ③ Opus 订阅额度 | `opus_quota` | 全局 | 经 `dispatch-run.py` 调 Cindy `usage.get_subscription_usage`（需 `usage.read` 能力，查 GoogleCloud `<device-id:google-cloud>` Ultra 20× / Max 5× 加权剩余） | ≥ 20% 开，< 20% 关 | 开启 `usage.read` 失败报 `opus_quota_unknown`（关）；未授 `usage.read` 或独立 CLI 跑时写 `opus_quota 未启用`（不挡） |
+| ③ Opus 订阅额度 | `opus_quota` | 全局 | 经 `dispatch-run.py` 调 Cindy `usage.get_subscription_usage`（需 `usage.read` 能力，查 GoogleCloud `<device-id:google-cloud>` Ultra 20× / Max 5× 加权剩余；跳过暂停、失效或最近鉴权失败账号） | ≥ 20% 开，< 20% 关 | 开启 `usage.read` 失败或超时报 `opus_quota_unknown`（关）；未授 `usage.read` 或独立 CLI 跑时写 `opus_quota 未启用`（不挡） |
 | ④ 执行机内存与负载 | `machine_headroom` | 全局 | 本机 + SSH 跑 `memory_pressure` 与 `sysctl -n vm.loadavg`（导出 `selectExecutionMachine` 供 `#148` 复用） | M3 MAX 可用内存 ≥ 15% 且 1 分钟负载 ≤ 12 开；否则 M4 PRO 可用内存 ≥ 30% 开；两台都不满足才关 | `machine_headroom_unknown`（关） |
-| ⑤ 同一块代码与依赖 | `code_overlap` | 单候选 | 对比候选与同仓在推进总 issue 的「范围」、仓库卡 `hot_files` 及外部依赖 issue 开关状态（子 issue 全关且无开着关联 PR 的总 issue，或已有已合并关联 PR 且无开着关联 PR 的独立 issue，视为只剩验收或统计，跳过代码重叠与热点文件判断；热点文件仅在同仓在推进总 issue 满足下列任一条时才记重叠：(a) 开着的子 issue 范围与热点文件重叠；(b) 开着的子 issue 范围与热点文件同属一个技能目录——`skills/` 第一层，不在 `skills/` 下按顶层目录；(c) 开着的关联 PR 改动文件包含该热点文件，原因注明命中条目） | 无重叠且外部依赖已关闭开；任一重叠或依赖未关则该候选等待 | `code_overlap_unknown`（关；含在推进总 issue 关联 PR 改动文件读取失败） |
+| ⑤ 同一块代码与依赖 | `code_overlap` / `dependency` | 单候选 | 对比候选与同仓在推进总 issue 的「范围」、仓库卡 `hot_files` 及外部依赖 issue 开关状态。通配符或目录范围只有在对方开着的关联 PR 实际改动了匹配的具体文件时才算范围重叠。两边写同一个具体文件时放行，并在派单消息中提醒后合的一方先同步 main。热点文件规则保持 (a) 开着的子 issue 范围重叠、(b) 同属技能目录、(c) 开着的关联 PR 改到热点文件；只剩验收或统计的总 issue 跳过代码重叠与热点文件判断。 | 无重叠且外部依赖已关闭开；依赖未关闭时由 `dependency` 单独阻断 | `code_overlap_unknown`（关；含在推进总 issue 关联 PR 改动文件读取失败） |
 | ⑥ BUILD 验收排队 | `build_pending_accept` | 全局 | 按 GitHub 推算已贴交接评论尚未有更新验收评论的开着总 issue 数 | ≤ 5 开，≥ 6 关 | `build_pending_accept_unknown`（关） |
 | GitHub API 额度 | `github_rate_limit` | 全局 | `gh api rate_limit`（取 `core` 与 `graphql` 较低剩余占比） | ≥ 20% 开，< 20% 关 | `github_rate_limit_unknown`（关） |
+
+### 起步值复盘
+
+2026-12-11 22:40 至 2026-12-18 10:24 共运行 1238 轮，其中成功 1229、失败 7、中断 2。有候选的 633 轮共派发 60 个 issue。代码重叠曾关闭 616 轮并挡住 37 个 issue，其中约 108 轮实际原因是依赖未关闭。合并口、云主机会话、执行机内存、BUILD 验收排队和 GitHub 额度在这 7 天没有关闭。Opus 额度曾因剩余 8% 关闭 1 轮，另有 5 轮读取额度超过 120 秒。
 
 排队顺序（有阀门关闭或同轮冲突时）：`P0 → P1 → P2 → P3`；同档内被其他候选依赖的先开，再按创建时间早的先开。
 

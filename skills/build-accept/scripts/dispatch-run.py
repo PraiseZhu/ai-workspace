@@ -474,6 +474,7 @@ def run_once(
         "needs_format": needs_format_sent,
         "needs_ui_mockup": needs_ui_mockup_sent,
         "queued": [q.get("ref") for q in (report.get("queued") or []) if isinstance(q, dict) and q.get("ref")],
+        "sameFileConflicts": report.get("sameFileConflicts") or [],
         "failed": failed,
         "closedValves": [
             {"id": v.get("id"), "repo": v.get("repo"), "ref": v.get("ref"), "reason": v.get("reason")}
