@@ -137,6 +137,42 @@ python3 skills/build-accept/scripts/dispatch-run.py [--dry-run]
 - 能力：`["sessions.dispatch"]`（若同步启用阀门③ Opus 订阅池额度保护，加开 `"usage.read"`）；
 - 启用前先跑一轮 `node ~/.claude/skills/build-accept/scripts/dispatch.mjs --dry-run` 核对候选与阀门，再切正常触发，首轮派单后核对 BUILD 开出 lead。
 
+### 夜间静默窗
+
+`dispatch-run.py` 和 `deploy-drift.mjs` 共用同一套夜间静默窗配置（PraiseZhu/ai-workspace#349）：
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `BUILD_ACCEPT_QUIET_WINDOW` | `00:00-08:30` | `HH:MM-HH:MM`，起点含、终点不含，可跨午夜（如 `22:00-07:00`）；`off` 关闭；格式不对时脚本报错退出（exit 1），不静默关闭 |
+| `BUILD_ACCEPT_QUIET_TZ` | `Asia/Shanghai` | 判断静默窗用的时区 |
+| `--ignore-quiet-window` | 不带 | 本轮无视静默窗（用户当次要求夜里派单或推送时手动加） |
+| `--now <ISO 时间>` | 当前时间 | 用指定时间判断静默窗，干跑和测试用 |
+
+- `dispatch-run.py`：窗内整轮跳过，先于抢锁判断，不调 `dispatch.mjs`、不读写 `dispatch-state.json`、不发消息，返回 `{"skipped":"quiet_window","window":…,"timezone":…,"now":…,"resumeAt":…,"dryRun":…}` 并 exit 0（脚本模式下经 `cindy-script/1` `complete` 帧的 `resultText` 发出，命令行模式直接打印一行 JSON）。待派 issue 留在看板上，窗外第一轮照常派出。`--dry-run` 同样受静默窗约束。
+- `deploy-drift.mjs`：窗内照常巡检、照常落盘计时状态（如读不到线上版本的起始时间），但不调 `sessions.dispatch`，也不记「已报」；结果里 `status` 为 `QUIET_WINDOW`、`deferredAlerts` 是推迟的提醒条数、`quietWindow` 写窗口和恢复时间。窗外第一轮照常推送，且只推一次。静默窗只在命令行入口默认开启；直接调 `runDeployDrift()` 时不传 `quietWindow` 就不启用。
+- 干跑核对：`python3 ~/.claude/skills/build-accept/scripts/dispatch-run.py --dry-run --now 2026-12-18T01:00:00+08:00` 应输出 `quiet_window` 回执；`node ~/.claude/skills/build-accept/scripts/deploy-drift.mjs --dry-run --now 2026-12-18T01:00:00+08:00` 应输出 `"status":"QUIET_WINDOW"`。
+
+## 漏交巡检前置检查
+
+```sh
+node skills/build-accept/scripts/missed-demand-hook.mjs [--state <游标文件>] [--db <cindy-*.db>] [--now <ISO 时间>]
+```
+
+M4 PRO 定时任务「BUILD · 群、Slack 和飞书漏交需求巡检与群会话清理」的零 token `preRunHook`（PraiseZhu/ai-workspace#349）。只读打开本机 Cindy 会话库（没有活跃 WAL 时用 `immutable=1`，不写库），按 BUILD 伙伴查三项：
+
+| 项 | 命中条件 | 默认值与参数 |
+|---|---|---|
+| 近期线程会话 | BUILD 的非 canonical、非 routine 会话（群话题、Slack/飞书线程、私聊线程）在回看窗口内有活动，且活动晚于游标 | 回看 130 分钟，`--lookback-minutes` |
+| 闲置群会话 | `role=group`、未归档、不在运行中，闲置超过阈值 | 6 小时，`--group-idle-hours` |
+| 渠道会话没切模型 | `role=channel` 的飞书或微信会话，当前模型和待生效模型都不是目标模型；同一会话 24 小时内只算一次 | `gemini-4-neon`（`--target-model` 或 `MISSED_DEMAND_TARGET_MODEL`），`--channels feishu,wechat`，`--channel-renotify-hours 24` |
+
+- 三项都没命中：输出摘要和 `CINDY_PRECHECK_OK`，exit 2，跳过模型，不写游标。
+- 任一项命中：输出一行脱敏 JSON 摘要（只有计数、角色、渠道、闲置时长、模型名和会话哈希，没有会话 ID、标题或消息）和 `CINDY_PRECHECK_OK`，exit 0，并把游标推进到本轮已交给模型的最新线程活动时间。
+- 库缺失、库打不开、表结构不对、找不到 BUILD 主会话、游标损坏：输出 `{"wake":true,"fallback":true,"reason":…}`，exit 0 回退放行，由模型按原提示词全量巡检；不输出 `CINDY_PRECHECK_OK`，绝不 exit 2。损坏的游标原样保留，核对后删掉即重置。参数写错时 exit 1，宿主按失败阻止本轮。
+- BUILD 伙伴从 `local-values.json` 的 `session_ids.build`（或 `BUILD_ACCEPT_TARGET_SESSION_ID`、`--build-session`）对应的 canonical 关联反查，也可用 `--bot-id` 或 `BUILD_ACCEPT_BOT_ID` 直接指定。会话库默认取 `CindyGlobal` 下唯一的 `cindy-<账号>.db`（没有再看 `Cindy`），可用 `--db` 或 `CINDY_DB_PATH` 指定。游标默认 `~/.claude/state/build-accept/missed-demand-hook.json`，可用 `--state` 或 `MISSED_DEMAND_HOOK_STATE` 改；真机干跑请指向临时文件。
+- 只看本机库：BUILD 的伙伴会话都在 BUILD 所在电脑上，前置检查要和定时任务放在同一台电脑。
+- 挂接：用 Cindy `schedule_set_pre_run_hook` 给该定时任务挂上 `node ~/.claude/skills/build-accept/scripts/missed-demand-hook.mjs`，挂好后看自测结果是否符合当下实际（有线程活动 exit 0，空窗 exit 2）。
+
 ## Mivo main 变红处理（`main-red.mjs`）
 
 BUILD 收到 `[事故] Mivo main 变红`（或 `nightly` 变红）消息时，用 `scripts/main-red.mjs` 收集事实、判定偶发、重跑失败作业并生成群回帖草稿（处理步骤见 [SKILL.md](SKILL.md#收到-mivo-main-变红)）。状态文件默认写在 `~/.claude/state/build-accept/main-red.json`（可用 `BUILD_ACCEPT_STATE_DIR` 或 `--state-dir` 覆盖），默认目标仓 `xindong/cindy-mivo-plugin`（可用 `--repo` 覆盖）。

@@ -7,10 +7,14 @@
 // - 同一个仓同一个 main（或最后一条影响运行的提交）只报一次。
 // - 读不到线上版本（主机离线、SSH 不通、HTTP 超时等）先跳过并记起始时间；连续 24 小时读不到报一次。
 // - 只发现、只提醒，绝不自动部署。
+// - 夜间静默窗（默认 00:00-08:30 Asia/Shanghai，环境变量 BUILD_ACCEPT_QUIET_WINDOW / BUILD_ACCEPT_QUIET_TZ 可改，off 关闭）：
+//   窗内照常巡检并落盘计时状态，但不向主会话推送提醒（当前提醒都不算紧急），也不记「已报」，窗外第一轮照常推送；
+//   --ignore-quiet-window 本轮无视静默窗，--now <ISO 时间> 用指定时间判断（测试与干跑用）。
 //
 // 用法：
 //   node skills/build-accept/scripts/deploy-drift.mjs --dry-run [--targets <文件>] [--state-dir <目录>]
 //   node skills/build-accept/scripts/deploy-drift.mjs --cindy-script [--targets <文件>] [--state-dir <目录>] [--target-session <id>]
+//   以上两种都可加 [--ignore-quiet-window] [--now <ISO 时间>]
 
 import { spawnSync } from 'node:child_process';
 import {
@@ -50,6 +54,9 @@ export const DEFAULT_GRACE_MS = 30 * 60 * 1000;
 export const DEFAULT_DAILY_AUTO_UPDATE_GRACE_MS = 26 * 60 * 60 * 1000;
 export const DEFAULT_UNREACHABLE_ALERT_MS = 24 * 60 * 60 * 1000;
 const LOCK_STALE_MS = 10 * 60 * 1000;
+export const DEFAULT_QUIET_WINDOW = '00:00-08:30';
+export const DEFAULT_QUIET_TZ = 'Asia/Shanghai';
+const QUIET_OFF = new Set(['off', 'none', 'disabled', '0']);
 const MAX_COMMIT_DETAIL_FETCHES = 30;
 const SHA_RE = /^[0-9a-f]{40}$/i;
 
@@ -61,6 +68,53 @@ function augmentedEnv(extra = {}) {
     if (!parts.includes(p)) parts.push(p);
   }
   return { ...process.env, PATH: parts.join(delimiter), ...extra };
+}
+
+/**
+ * 解析夜间静默窗 `HH:MM-HH:MM`（起点含、终点不含，可跨午夜）；空值取默认，off/none/disabled/0 返回 null；格式不对抛错。
+ * 与 dispatch-run.py 的 parse_quiet_window 同口径。
+ */
+export function parseQuietWindow(spec) {
+  const text = String(spec ?? '').trim() || DEFAULT_QUIET_WINDOW;
+  if (QUIET_OFF.has(text.toLowerCase())) return null;
+  const m = /^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})$/.exec(text);
+  if (!m) throw new Error(`夜间静默窗格式应为 HH:MM-HH:MM 或 off：${text}`);
+  const [h1, m1, h2, m2] = m.slice(1).map(Number);
+  if (h1 > 23 || m1 > 59 || h2 > 24 || m2 > 59 || (h2 === 24 && m2 !== 0)) throw new Error(`夜间静默窗时间越界：${text}`);
+  const start = h1 * 60 + m1;
+  const end = h2 * 60 + m2;
+  if (start === end % 1440) throw new Error(`夜间静默窗起止相同：${text}`);
+  return { start, end };
+}
+
+function hhmm(minutes) {
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
+/** 判断 nowMs 是否在静默窗内；返回 { active, window, timezone, localTime, resumeAt? }。 */
+export function quietWindowStatus(nowMs, spec, timeZone = DEFAULT_QUIET_TZ) {
+  const tz = String(timeZone || '').trim() || DEFAULT_QUIET_TZ;
+  let parts;
+  try {
+    parts = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' })
+      .formatToParts(new Date(nowMs));
+  } catch {
+    throw new Error(`夜间静默窗时区无效：${tz}`);
+  }
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value) % 24;
+  const minuteOfHour = Number(parts.find((p) => p.type === 'minute')?.value);
+  const minute = hour * 60 + minuteOfHour;
+  const localTime = hhmm(minute);
+  const window = parseQuietWindow(spec);
+  if (!window) return { active: false, window: 'off', timezone: tz, localTime };
+  const { start, end } = window;
+  const active = start < end ? minute >= start && minute < end : minute >= start || minute < end;
+  const status = { active, window: `${hhmm(start)}-${hhmm(end)}`, timezone: tz, localTime };
+  if (active) {
+    const untilEnd = ((end % 1440) - minute + 1440) % 1440 || 1440;
+    status.resumeAt = new Date(nowMs - (nowMs % 60_000) + untilEnd * 60_000).toISOString();
+  }
+  return status;
 }
 
 export function expandHome(filePath, home = homedir()) {
@@ -865,7 +919,11 @@ export async function runDeployDrift({
   nowMs = Date.now(),
   probeTarget = null,
   dispatch = null,
+  quietWindow = null,
+  quietTimeZone = process.env.BUILD_ACCEPT_QUIET_TZ || DEFAULT_QUIET_TZ,
 } = {}) {
+  // quietWindow 为 null 时不启用静默窗（库函数默认）；CLI 默认按 BUILD_ACCEPT_QUIET_WINDOW 或 00:00-08:30 传入。
+  const quiet = quietWindow == null ? null : quietWindowStatus(nowMs, quietWindow, quietTimeZone);
   const { defaults, targets } = loadTargetsConfig(targetsPath);
   const statePath = join(stateDir, STATE_FILE_NAME);
   const lockPath = join(stateDir, LOCK_FILE_NAME);
@@ -903,11 +961,13 @@ export async function runDeployDrift({
     const dispatched = [];
     const dispatchErrors = [];
 
+    const quietActive = Boolean(quiet?.active);
     if (!dryRun) {
       // 先落盘基础状态（如 unreachableSince、已追平的清除），避免后续 dispatch 失败丢弃计时
       writeStateAtomic(statePath, workingState);
 
-      for (let idx = 0; idx < evaluation.alerts.length; idx += 1) {
+      // 夜间静默窗内不推送、不记「已报」，提醒留到窗外第一轮照常发出。
+      for (let idx = 0; !quietActive && idx < evaluation.alerts.length; idx += 1) {
         const alert = evaluation.alerts[idx];
         if (!dispatch) {
           alertsFailed += 1;
@@ -931,6 +991,8 @@ export async function runDeployDrift({
       ok: alertsFailed === 0 && evaluation.githubErrors === 0,
       at: evaluation.at,
       dryRun,
+      ...(quietActive ? { status: 'QUIET_WINDOW', deferredAlerts: evaluation.alerts.length } : {}),
+      ...(quiet ? { quietWindow: quiet } : {}),
       targets: evaluation.targets,
       pendingAlerts: evaluation.alerts.map((a) => ({ repo: a.repo, target: a.target, kind: a.kind, message: a.message })),
       alertsSent,
@@ -951,6 +1013,10 @@ export function parseCliArgs(argv) {
     targetsPath: DEFAULT_TARGETS_PATH,
     stateDir: process.env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR,
     targetSessionId: process.env.BUILD_ACCEPT_TARGET_SESSION_ID || DEFAULT_BUILD_SESSION_ID,
+    quietWindow: process.env.BUILD_ACCEPT_QUIET_WINDOW || DEFAULT_QUIET_WINDOW,
+    quietTimeZone: process.env.BUILD_ACCEPT_QUIET_TZ || DEFAULT_QUIET_TZ,
+    ignoreQuietWindow: false,
+    nowMs: undefined,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -970,11 +1036,28 @@ export function parseCliArgs(argv) {
       opts.stateDir = nextVal();
     } else if (arg === '--target-session') {
       opts.targetSessionId = nextVal();
+    } else if (arg === '--ignore-quiet-window') {
+      opts.ignoreQuietWindow = true;
+    } else if (arg === '--now') {
+      const raw = nextVal();
+      const ms = /^\d+$/.test(raw) ? Number(raw) : Date.parse(raw);
+      if (!Number.isFinite(ms)) throw new Error(`--now 不是合法时间：${raw}`);
+      opts.nowMs = ms;
     } else {
       throw new Error(`未知参数：${arg}`);
     }
   }
+  // 静默窗配置不合法时在启动阶段报错（不静默关闭、不静默跳过）。
+  if (!opts.ignoreQuietWindow) quietWindowStatus(opts.nowMs ?? Date.now(), opts.quietWindow, opts.quietTimeZone);
   return opts;
+}
+
+function quietOptions(opts) {
+  return {
+    nowMs: opts.nowMs ?? Date.now(),
+    quietWindow: opts.ignoreQuietWindow ? null : opts.quietWindow,
+    quietTimeZone: opts.quietTimeZone,
+  };
 }
 
 if (isMain(import.meta.url)) {
@@ -993,6 +1076,7 @@ if (isMain(import.meta.url)) {
         targetsPath: opts.targetsPath,
         stateDir: opts.stateDir,
         dryRun: opts.dryRun,
+        ...quietOptions(opts),
         dispatch: (message, callId) => dispatchViaProtocol({
           targetSessionId: opts.targetSessionId,
           message,
@@ -1016,6 +1100,7 @@ if (isMain(import.meta.url)) {
         targetsPath: opts.targetsPath,
         stateDir: opts.stateDir,
         dryRun: true,
+        ...quietOptions(opts),
       });
       process.stdout.write(`${JSON.stringify(summary)}\n`);
       if (!summary.ok) process.exitCode = 1;

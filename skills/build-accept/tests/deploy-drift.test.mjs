@@ -16,6 +16,8 @@ import {
   isRuntimePath,
   loadTargetsConfig,
   parseCliArgs,
+  parseQuietWindow,
+  quietWindowStatus,
   readLiveVersion,
   readState,
   runDeployDrift,
@@ -812,4 +814,141 @@ test('#260 SC6：同一个仓有两条部署目标时各自存状态，互不覆
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ── #349 夜间静默窗：窗内不推送、不记已报；窗外或 --ignore-quiet-window 照常推送 ──
+
+function driftProbe(mergedAt) {
+  return async () => ({
+    mainSha: SHA_MAIN_1,
+    live: { ok: true, sha: SHA_LIVE },
+    compare: {
+      status: 'ahead',
+      aheadBy: 1,
+      behindBy: 0,
+      commits: [{ sha: SHA_MAIN_1, date: mergedAt, message: 'feat: 夜间合入 (#90)', files: ['src/a.mjs'], prs: [90] }],
+    },
+  });
+}
+
+test('#349 SC2：静默窗内照常巡检但不向主会话推送、不记已报；窗外第一轮照常推送且只推一次', async () => {
+  const dir = makeTempDir('deploy-drift-quiet-');
+  try {
+    const targetsPath = join(dir, 'targets.json');
+    writeFileSync(targetsPath, JSON.stringify({ targets: [makeTarget()] }));
+    const night = Date.parse('2026-12-17T17:00:00Z'); // 01:00 Asia/Shanghai
+    const probe = driftProbe(new Date(night - 60 * 60 * 1000).toISOString());
+    const sent = [];
+    const dispatch = async (message) => { sent.push(message); };
+
+    const r1 = await runDeployDrift({ targetsPath, stateDir: dir, nowMs: night, probeTarget: probe, dispatch, quietWindow: '00:00-08:30' });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.status, 'QUIET_WINDOW');
+    assert.equal(r1.deferredAlerts, 1);
+    assert.equal(r1.alertsSent, 0);
+    assert.equal(r1.quietWindow.active, true);
+    assert.equal(r1.quietWindow.window, '00:00-08:30');
+    assert.equal(r1.quietWindow.resumeAt, '2026-12-18T00:30:00.000Z');
+    assert.equal(sent.length, 0);
+    const state = readState(join(dir, 'deploy-drift-state.json'));
+    const repoStates = Object.values(state.repos || {});
+    assert.ok(repoStates.every((r) => r.lastAlertedMainSha === undefined && r.lastAlertedAt === undefined), '静默窗内不记已报');
+
+    const day = Date.parse('2026-12-18T02:00:00Z'); // 10:00 Asia/Shanghai
+    const r2 = await runDeployDrift({ targetsPath, stateDir: dir, nowMs: day, probeTarget: probe, dispatch, quietWindow: '00:00-08:30' });
+    assert.equal(r2.status, undefined);
+    assert.equal(r2.quietWindow.active, false);
+    assert.equal(r2.alertsSent, 1);
+    assert.equal(sent.length, 1);
+
+    const r3 = await runDeployDrift({ targetsPath, stateDir: dir, nowMs: day + 15 * 60 * 1000, probeTarget: probe, dispatch, quietWindow: '00:00-08:30' });
+    assert.equal(r3.alertsSent, 0);
+    assert.equal(sent.length, 1, '白班补发后不重复');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#349 SC2：--ignore-quiet-window（quietWindow=null）与 off 时静默窗内照常推送', async () => {
+  for (const quietWindow of [null, 'off']) {
+    const dir = makeTempDir('deploy-drift-quiet-ignore-');
+    try {
+      const targetsPath = join(dir, 'targets.json');
+      writeFileSync(targetsPath, JSON.stringify({ targets: [makeTarget()] }));
+      const night = Date.parse('2026-12-17T17:00:00Z');
+      const sent = [];
+      const r = await runDeployDrift({
+        targetsPath,
+        stateDir: dir,
+        nowMs: night,
+        probeTarget: driftProbe(new Date(night - 60 * 60 * 1000).toISOString()),
+        dispatch: async (m) => { sent.push(m); },
+        quietWindow,
+      });
+      assert.equal(r.status, undefined, String(quietWindow));
+      assert.equal(r.alertsSent, 1);
+      assert.equal(sent.length, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const ignored = parseCliArgs(['--ignore-quiet-window', '--now', '2026-12-17T17:00:00Z']);
+  assert.equal(ignored.ignoreQuietWindow, true);
+  assert.equal(ignored.nowMs, Date.parse('2026-12-17T17:00:00Z'));
+  assert.throws(() => parseCliArgs(['--now', 'not-a-time']));
+});
+
+test('#349 SC2：CLI 默认开启 00:00-08:30 静默窗，环境变量可改窗口，非法配置启动即报错', () => {
+  const dir = makeTempDir('deploy-drift-quiet-cli-');
+  try {
+    const script = fileURLToPath(new URL('../scripts/deploy-drift.mjs', import.meta.url));
+    const emptyTargets = join(dir, 'targets.json');
+    writeFileSync(emptyTargets, JSON.stringify({ targets: [] }));
+    const run = (args, env = {}) => spawnSync(process.execPath, [script, '--dry-run', '--targets', emptyTargets, '--state-dir', dir, ...args], {
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...process.env, BUILD_ACCEPT_QUIET_WINDOW: '', BUILD_ACCEPT_QUIET_TZ: '', ...env },
+    });
+    const night = '2026-12-18T01:00:00+08:00';
+    const quiet = run(['--now', night]);
+    assert.equal(quiet.status, 0, quiet.stderr);
+    const q = JSON.parse(quiet.stdout.trim());
+    assert.equal(q.status, 'QUIET_WINDOW');
+    assert.equal(q.quietWindow.window, '00:00-08:30');
+    assert.equal(q.quietWindow.timezone, 'Asia/Shanghai');
+
+    const ignored = JSON.parse(run(['--now', night, '--ignore-quiet-window']).stdout.trim());
+    assert.equal(ignored.status, undefined);
+    assert.equal(ignored.quietWindow, undefined);
+
+    const day = JSON.parse(run(['--now', '2026-12-18T10:00:00+08:00']).stdout.trim());
+    assert.equal(day.status, undefined);
+    assert.equal(day.quietWindow.active, false);
+
+    const custom = JSON.parse(run(['--now', '2026-12-18T23:30:00+08:00'], { BUILD_ACCEPT_QUIET_WINDOW: '22:00-07:00' }).stdout.trim());
+    assert.equal(custom.status, 'QUIET_WINDOW');
+    assert.equal(custom.quietWindow.window, '22:00-07:00');
+
+    const bad = run(['--now', night], { BUILD_ACCEPT_QUIET_WINDOW: '8:00' });
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /静默窗/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#349 静默窗边界与解析：起点含、终点不含、可跨午夜，off 关闭，非法输入报错', () => {
+  const at = (iso, spec = '00:00-08:30', tz = 'Asia/Shanghai') => quietWindowStatus(Date.parse(iso), spec, tz);
+  assert.equal(at('2026-12-18T00:00:00+08:00').active, true);
+  assert.equal(at('2026-12-18T08:29:59+08:00').active, true);
+  assert.equal(at('2026-12-18T08:30:00+08:00').active, false);
+  assert.equal(at('2026-12-17T23:59:00+08:00').active, false);
+  assert.equal(at('2026-12-18T06:59:00+08:00', '22:00-07:00').active, true);
+  assert.equal(at('2026-12-18T21:59:00+08:00', '22:00-07:00').active, false);
+  assert.equal(at('2026-12-18T03:00:00+08:00', 'off').window, 'off');
+  assert.deepEqual(parseQuietWindow(''), { start: 0, end: 510 });
+  assert.equal(parseQuietWindow('OFF'), null);
+  for (const bad of ['8:00', '25:00-08:00', '08:00-08:00', '00:00-24:30']) assert.throws(() => parseQuietWindow(bad), bad);
+  assert.throws(() => quietWindowStatus(Date.now(), '00:00-08:30', 'Not/AZone'));
 });

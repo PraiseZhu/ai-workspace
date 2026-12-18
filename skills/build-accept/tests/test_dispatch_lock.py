@@ -1,21 +1,61 @@
-"""dispatch-run.py 的并发互斥锁：上一轮还持锁时，本轮必须整轮跳过，不派单、不碰状态文件。"""
+"""dispatch-run.py 的并发互斥锁与夜间静默窗。
+
+- 上一轮还持锁时，本轮必须整轮跳过，不派单、不碰状态文件。
+- 夜间静默窗（默认 00:00-08:30 Asia/Shanghai）内整轮跳过：不抢锁、不读写状态文件、不发消息，输出明确回执；
+  窗外、关闭（off）或带 --ignore-quiet-window 时照常往下走。
+"""
 import fcntl
+import importlib.util
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "dispatch-run.py"
 
 
-def run_script(state_dir, extra_env=None):
-    env = {k: v for k, v in os.environ.items() if k not in ("CINDY_SCRIPT_PROTOCOL", "XDT_MAKER_SCRIPT_PROTOCOL")}
+IN_WINDOW = "2026-12-18T01:00:00+08:00"
+OUT_OF_WINDOW = "2026-12-18T10:00:00+08:00"
+
+
+START_FRAME = '{"protocol":"cindy-script/1","type":"start","context":{}}\n'
+
+
+def complete_receipt(stdout):
+    """脚本模式下 stdout 必须只有 cindy-script/1 协议帧，回执在 complete 帧的 resultText 里。"""
+    frames = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+    assert frames, "stdout 没有协议帧"
+    for frame in frames:
+        assert frame.get("protocol") == "cindy-script/1", frame
+    assert frames[-1]["type"] == "complete", frames
+    return json.loads(frames[-1]["resultText"])
+
+
+def run_script(state_dir, extra_env=None, args=(), stdin=None):
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("CINDY_SCRIPT_PROTOCOL", "XDT_MAKER_SCRIPT_PROTOCOL", "BUILD_ACCEPT_QUIET_WINDOW", "BUILD_ACCEPT_QUIET_TZ")
+    }
     env["BUILD_ACCEPT_STATE_DIR"] = str(state_dir)
     env["HOME"] = str(state_dir)
+    # 锁相关用例不受真实时钟影响：默认关闭静默窗，静默窗用例显式打开。
+    env["BUILD_ACCEPT_QUIET_WINDOW"] = "off"
     env.update(extra_env or {})
-    return subprocess.run([sys.executable, "-B", str(SCRIPT)], capture_output=True, text=True, env=env, timeout=60)
+    return subprocess.run(
+        [sys.executable, "-B", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=60, input=stdin
+    )
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("dispatch_run_under_test", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def snapshot(d):
@@ -31,11 +71,11 @@ class DispatchLockTest(unittest.TestCase):
             with open(d / "dispatch.lock", "a") as held:
                 fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 before = snapshot(d)
-                # 带上脚本模式环境变量：没有锁时脚本会继续往下跑（导入 cindy_script 会失败）
-                res = run_script(d, {"CINDY_SCRIPT_PROTOCOL": "1"})
+                # 脚本模式：跳过回执经 cindy-script/1 complete 帧发出，stdout 不能有裸 JSON
+                res = run_script(d, {"CINDY_SCRIPT_PROTOCOL": "1"}, stdin=START_FRAME)
                 after = snapshot(d)
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(res.stdout.strip(), '{"skipped":"busy"}')
+            self.assertEqual(complete_receipt(res.stdout), {"skipped": "busy"})
             self.assertEqual(before, after)
             self.assertEqual(sorted(after), ["dispatch-state.json", "dispatch.lock"])
 
@@ -48,6 +88,90 @@ class DispatchLockTest(unittest.TestCase):
             self.assertEqual(res.returncode, 2, res.stderr)
             self.assertTrue((d / "dispatch.lock").exists())
             self.assertFalse((d / "dispatch-state.json").exists())
+
+
+class QuietWindowTest(unittest.TestCase):
+    QUIET = {"BUILD_ACCEPT_QUIET_WINDOW": ""}  # 空值 = 默认 00:00-08:30
+
+    def assert_quiet_skip(self, res, d, dry_run, script_mode=False):
+        self.assertEqual(res.returncode, 0, res.stderr)
+        receipt = complete_receipt(res.stdout) if script_mode else json.loads(res.stdout.strip())
+        self.assertEqual(receipt["skipped"], "quiet_window")
+        self.assertEqual(receipt["window"], "00:00-08:30")
+        self.assertEqual(receipt["timezone"], "Asia/Shanghai")
+        self.assertEqual(receipt["resumeAt"], "2026-12-18T08:30:00+08:00")
+        self.assertEqual(receipt["dryRun"], dry_run)
+        # 不抢锁、不建状态文件：待派队列与 24 小时防重发状态原样不动
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ["dispatch-state.json"])
+
+    def test_in_window_skips_script_mode_without_touching_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            state = d / "dispatch-state.json"
+            state.write_text('{"schemaVersion": 1, "dispatched": {"o/r#1": 1}, "needs_format": {}}\n')
+            before = snapshot(d)
+            res = run_script(d, {**self.QUIET, "CINDY_SCRIPT_PROTOCOL": "1"}, ["--now", IN_WINDOW], stdin=START_FRAME)
+            self.assert_quiet_skip(res, d, dry_run=False, script_mode=True)
+            self.assertEqual(before, snapshot(d))
+
+    def test_in_window_skips_dry_run_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "dispatch-state.json").write_text('{"schemaVersion": 1, "dispatched": {}, "needs_format": {}}\n')
+            res = run_script(d, self.QUIET, ["--dry-run", "--now", IN_WINDOW])
+            self.assert_quiet_skip(res, d, dry_run=True)
+
+    def test_out_of_window_proceeds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            res = run_script(d, self.QUIET, ["--now", OUT_OF_WINDOW])
+            # 越过静默窗与锁后，在非脚本模式检查处 exit 2（不会发消息）
+            self.assertNotIn("quiet_window", res.stdout)
+            self.assertEqual(res.returncode, 2, res.stderr)
+            self.assertTrue((d / "dispatch.lock").exists())
+
+    def test_ignore_flag_and_off_env_override_window(self):
+        for extra_env, args in (
+            (self.QUIET, ["--ignore-quiet-window", "--now", IN_WINDOW]),
+            ({"BUILD_ACCEPT_QUIET_WINDOW": "off"}, ["--now", IN_WINDOW]),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                res = run_script(d, extra_env, args)
+                self.assertNotIn("quiet_window", res.stdout)
+                self.assertEqual(res.returncode, 2, res.stderr)
+
+    def test_custom_window_from_env_wraps_midnight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            res = run_script(d, {"BUILD_ACCEPT_QUIET_WINDOW": "22:00-07:00"}, ["--now", "2026-12-18T23:30:00+08:00"])
+            self.assertEqual(res.returncode, 0, res.stderr)
+            receipt = json.loads(res.stdout)
+            self.assertEqual(receipt["window"], "22:00-07:00")
+            self.assertEqual(receipt["resumeAt"], "2026-12-19T07:00:00+08:00")
+
+    def test_invalid_window_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            res = run_script(d, {"BUILD_ACCEPT_QUIET_WINDOW": "25:00-08:00"}, ["--now", IN_WINDOW])
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("静默窗", res.stderr)
+            self.assertEqual(list(d.iterdir()), [])
+
+    def test_window_boundaries(self):
+        mod = load_module()
+        status = lambda t, spec="00:00-08:30": mod.quiet_window_status(datetime.fromisoformat(t), spec, "Asia/Shanghai")
+        self.assertTrue(status("2026-12-18T00:00:00+08:00")["active"])
+        self.assertTrue(status("2026-12-18T08:29:00+08:00")["active"])
+        self.assertFalse(status("2026-12-18T08:30:00+08:00")["active"])
+        self.assertFalse(status("2026-12-17T23:59:00+08:00")["active"])
+        # UTC 时间换算到 Asia/Shanghai：16:30Z = 00:30+08:00
+        self.assertTrue(status("2026-12-17T16:30:00+00:00")["active"])
+        self.assertEqual(status("2026-12-18T03:00:00+08:00", "off")["window"], "off")
+        with self.assertRaises(mod.DispatchRunError):
+            mod.parse_quiet_window("08:00-08:00")
+        with self.assertRaises(mod.DispatchRunError):
+            mod.quiet_window_status(None, "00:00-08:30", "Not/AZone")
 
 
 if __name__ == "__main__":
