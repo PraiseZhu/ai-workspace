@@ -328,6 +328,13 @@ test('SC2：轻审路由读取运行时 model-groups.json，而不是仓内源�
     })
     assert.equal(out.review_route, 'praise-review-light')
     assert.equal(out.review_route_note, undefined)
+
+    writeFileSync(file, JSON.stringify({ routes: [{ id: 'praise-review' }] }))
+    const fallback = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+      gh: fakeRepoGh('PraiseZhu/panoptes', 299, { pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]] }),
+    })
+    assert.equal(fallback.review_route, 'praise-review')
+    assert.match(fallback.review_route_note, /praise-review-light 未配置.*praise-review/)
   } finally {
     if (previous === undefined) delete process.env.CINDY_MODEL_GROUPS_FILE
     else process.env.CINDY_MODEL_GROUPS_FILE = previous
