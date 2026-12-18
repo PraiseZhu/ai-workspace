@@ -93,6 +93,7 @@ def fetch_opus_quota_snapshot(client: Any, granted: set[str], device_id: str) ->
         resp = client.call(
             "usage.get_subscription_usage",
             {"providerId": "anthropic", "device": device_id},
+            timeout=120,
         )
         if not isinstance(resp, dict):
             return {"ok": False, "error": "usage.get_subscription_usage 返回非对象"}
@@ -474,6 +475,7 @@ def run_once(
         "needs_format": needs_format_sent,
         "needs_ui_mockup": needs_ui_mockup_sent,
         "queued": [q.get("ref") for q in (report.get("queued") or []) if isinstance(q, dict) and q.get("ref")],
+        "sameFileConflicts": report.get("sameFileConflicts") or [],
         "failed": failed,
         "closedValves": [
             {"id": v.get("id"), "repo": v.get("repo"), "ref": v.get("ref"), "reason": v.get("reason")}

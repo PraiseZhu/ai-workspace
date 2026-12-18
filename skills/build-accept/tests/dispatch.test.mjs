@@ -306,6 +306,7 @@ test('SC3: 阀门①只挡超限的那一个仓，同轮其他仓照常派单；
     file: 'skills/foo/a.mjs',
   }]);
   assert.match(plan.toDispatch[1].message, /与 PraiseZhu\/ai-workspace#302 同改 skills\/foo\/a\.mjs：后合的一方先同步 main 再推/);
+  assert.match(formatDispatchSummary({ ...plan, needs_format: [], needs_ui_mockup: [] }), /同文件并行提醒 1 条/);
 });
 
 test('issue #344: 被仓库合并口阻断的同文件候选不计入派单冲突输出', () => {
@@ -2565,12 +2566,15 @@ test('issue #344: dispatch-run.py 额度读取超时时返回 unknown 快照并�
       'spec = importlib.util.spec_from_file_location("dispatch_run", sys.argv[1])',
       'mod = importlib.util.module_from_spec(spec)',
       'spec.loader.exec_module(mod)',
+      'calls = []',
       'class FakeClient:',
-      '    def call(self, method, params=None):',
+      '    def call(self, method, params=None, timeout=30):',
+      '        calls.append((method, timeout))',
       '        if method == "usage.get_subscription_usage": raise TimeoutError("usage timeout")',
       '        raise AssertionError(method)',
       'quota = mod.fetch_opus_quota_snapshot(FakeClient(), {"usage.read"}, "google-cloud")',
       'assert quota == {"ok": False, "error": "usage timeout"}, quota',
+      'assert calls == [("usage.get_subscription_usage", 120)], calls',
       'print("DISPATCH_TIMEOUT_UNKNOWN_OK")',
     ].join('\n');
     const dispatchRunPy = fileURLToPath(new URL('../scripts/dispatch-run.py', import.meta.url));

@@ -1068,6 +1068,10 @@ export function formatDispatchSummary(report) {
   if (needsUiMockup.length > 0) {
     parts.push(`待补界面稿 ${needsUiMockup.length} 条（${needsUiMockup.map((n) => n.ref).join('、')}）`);
   }
+  const sameFileConflicts = Array.isArray(report.sameFileConflicts) ? report.sameFileConflicts : [];
+  if (sameFileConflicts.length > 0) {
+    parts.push(`同文件并行提醒 ${sameFileConflicts.length} 条（${sameFileConflicts.map((p) => `${p.candidate}↔${p.withIssue}:${p.file}`).join('、')}）`);
+  }
   const closed = report.valves?.closed ?? [];
   if (closed.length > 0) {
     parts.push(`关闭阀门：${closed.map((v) => `${v.id}${v.repo ? `[${v.repo}]` : ''}${v.ref ? `[${v.ref}]` : ''}=${v.reason}`).join('；')}`);
