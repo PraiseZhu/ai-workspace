@@ -183,9 +183,21 @@ for (const shellBin of SHELLS) {
       'git push --force-with-lease origin main',
       'git push --force-with-lease=main:deadbeef origin main',
       'git push --force-with origin main',
+      'git push --force-with=main origin main',
+      'git push --force-with-l=main origin main',
+      'git push --mirror origin',
+      'git push --mirror',
+      'git push --mir origin',
+      'git push --dry-run --mirror origin',
       'git push origin +main',
+      'git push origin +heads/main',
       'git push origin +HEAD:main',
+      'git push origin +HEAD:heads/main',
       'git push origin +HEAD:refs/heads/main',
+      'git push -f origin HEAD:heads/main',
+      'git push --force-with-lease origin HEAD:heads/main',
+      "git push -f origin 'main@{12:00}:main'",
+      "git push origin '+:/rewritten:main'",
       'git push origin +HEAD',
       'git push origin -- +main',
       'git push --force origin HEAD:refs/heads/main',
@@ -197,8 +209,10 @@ for (const shellBin of SHELLS) {
       'git -C "$PWD" push -f',
       'git -C "$PWD" push --force origin master',
       'git push origin +HEAD:master',
+      'git push origin +HEAD:heads/master',
       'git push origin +HEAD:refs/heads/master',
       'git push -f origin refs/heads/master',
+      "git push origin '+heads/*:heads/*'",
       "git push origin '+refs/heads/*:refs/heads/*'",
       "git push --force origin 'refs/heads/*:refs/heads/*'",
     ]) {
@@ -210,6 +224,22 @@ for (const shellBin of SHELLS) {
         git(work, '--git-dir', origin, 'rev-parse', 'refs/heads/main'),
         remoteBefore,
         `${shellBin} (${cmd}) must not update remote main`,
+      );
+    }
+
+    // Deleting local main must still not let `git push --mirror` delete remote main.
+    const noMainRepo = createRepos(t, { defaultBranch: 'main' });
+    const noMainBefore = noMainRepo.git(noMainRepo.work, '--git-dir', noMainRepo.origin, 'rev-parse', 'refs/heads/main');
+    noMainRepo.git(noMainRepo.work, 'checkout', '-q', '-b', 'only-feature');
+    noMainRepo.git(noMainRepo.work, 'branch', '-q', '-D', 'main');
+    for (const cmd of ['git push --mirror origin', 'git push --mirror -f origin', 'git push --dry-run --mirror origin']) {
+      const res = runGuarded(shellBin, cmd, { cwd: noMainRepo.work, env: noMainRepo.env });
+      assert.equal(res.status, 1, `${shellBin} (${cmd}) without local main must exit 1; stderr=${res.stderr}`);
+      assert.match(res.stderr, /\[git-guard\] 拒绝执行/);
+      assert.equal(
+        noMainRepo.git(noMainRepo.work, '--git-dir', noMainRepo.origin, 'rev-parse', 'refs/heads/main'),
+        noMainBefore,
+        `${shellBin} (${cmd}) must not delete remote main`,
       );
     }
 

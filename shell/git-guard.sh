@@ -86,7 +86,7 @@ _git_guard_push_skips() {
 # _git_guard_dst_is_protected <refname>: 0 when refname targets main or master (or wildcard covering them).
 _git_guard_dst_is_protected() {
   case "$1" in
-    main|master|refs/heads/main|refs/heads/master|\*|refs/heads/\*|refs/\*)
+    main|master|heads/main|heads/master|refs/heads/main|refs/heads/master|\*|heads/\*|refs/heads/\*|refs/\*)
       return 0
       ;;
   esac
@@ -143,10 +143,10 @@ _git_guard_has_local_protected() {
 }
 
 # _git_guard_push_forces_protected <count of global options> <git args...>
-# 0 when the push force-updates main or master (via -f, --force, --force-with-lease, or +refspec).
+# 0 when the push force-updates main or master (via -f, --force, --force-with-lease, --mirror, or +refspec).
 _git_guard_push_forces_protected() {
-  local nglobal="$1" drop=0 idx=0 arg="" rest="" ch=""
-  local skip_next=0 after_dd=0 force_hard=0 force_lease=0 push_all=0 push_tags=0
+  local nglobal="$1" drop=0 idx=0 arg="" opt="" rest="" ch=""
+  local skip_next=0 after_dd=0 force_hard=0 force_lease=0 push_all=0 push_mirror=0 push_tags=0
   local pos_idx=0 targets_protected=0 plus_targets_protected=0
   local is_plus=0 spec="" dst="" cur="" upstream=""
   shift
@@ -175,20 +175,24 @@ _git_guard_push_forces_protected() {
           force_hard=0
           continue
           ;;
-        --force-with-lease=*)
-          force_lease=1
-          continue
-          ;;
         --no-force-with-lease)
           force_lease=0
           continue
           ;;
-        --all|--branches|--mirror)
+        --all|--branches)
           push_all=1
           continue
           ;;
-        --no-all|--no-branches|--no-mirror)
+        --no-all|--no-branches)
           push_all=0
+          continue
+          ;;
+        --mirror)
+          push_mirror=1
+          continue
+          ;;
+        --no-mirror)
+          push_mirror=0
           continue
           ;;
         --tags)
@@ -204,6 +208,10 @@ _git_guard_push_forces_protected() {
           continue
           ;;
         --*=*)
+          opt="${arg%%=*}"
+          if _git_guard_long_is "$opt" --force-with-lease 9; then
+            force_lease=1
+          fi
           continue
           ;;
         --*)
@@ -211,6 +219,24 @@ _git_guard_push_forces_protected() {
             force_lease=1
           elif _git_guard_long_is "$arg" --no-force-with-lease 12; then
             force_lease=0
+          elif _git_guard_long_is "$arg" --mirror 4; then
+            push_mirror=1
+          elif _git_guard_long_is "$arg" --no-mirror 7; then
+            push_mirror=0
+          elif _git_guard_long_is "$arg" --all 4 || _git_guard_long_is "$arg" --branches 3; then
+            push_all=1
+          elif _git_guard_long_is "$arg" --no-all 7 || _git_guard_long_is "$arg" --no-branches 6; then
+            push_all=0
+          elif _git_guard_long_is "$arg" --tags 4; then
+            push_tags=1
+          elif _git_guard_long_is "$arg" --no-tags 7; then
+            push_tags=0
+          elif _git_guard_long_is "$arg" --repo 5 \
+            || _git_guard_long_is "$arg" --receive-pack 6 \
+            || _git_guard_long_is "$arg" --exec 3 \
+            || _git_guard_long_is "$arg" --push-option 4 \
+            || _git_guard_long_is "$arg" --recurse-submodules 6; then
+            skip_next=1
           fi
           continue
           ;;
@@ -248,7 +274,7 @@ _git_guard_push_forces_protected() {
     dst=""
     case "$spec" in
       *:*)
-        dst="${spec#*:}"
+        dst="${spec##*:}"
         ;;
       HEAD|@)
         [ -n "$cur" ] || cur="$(_git_guard_current_branch "$nglobal" "$@")"
@@ -265,6 +291,7 @@ _git_guard_push_forces_protected() {
     fi
   done
 
+  [ "$push_mirror" -eq 1 ] && return 0
   [ "$plus_targets_protected" -eq 1 ] && return 0
 
   if [ "$force_hard" -eq 1 ] || [ "$force_lease" -eq 1 ]; then
