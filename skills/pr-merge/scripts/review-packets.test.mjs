@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createGhRunner, main, readPr } from './review-packets.mjs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { buildPackets, createGhRunner, main, readPr } from './review-packets.mjs'
 
 const HEAD = 'a'.repeat(40)
 const PREV = 'b'.repeat(40)
@@ -8,6 +11,7 @@ const fakeGh = (head = HEAD, pages = [[]]) => (args) => {
   if (args[0] === 'api' && args[1] === 'repos/PraiseZhu/panoptes/pulls/299') {
     return JSON.stringify({ head: { sha: head }, base: { ref: 'main' }, title: 't', body: '任务 issue：PraiseZhu/panoptes#292', html_url: 'https://github.com/PraiseZhu/panoptes/pull/299' })
   }
+  if (args[0] === 'api' && String(args[1] ?? '').startsWith('repos/PraiseZhu/panoptes/commits/')) return JSON.stringify({ check_runs: [] })
   const match = args[0] === 'api' && /^repos\/PraiseZhu\/panoptes\/pulls\/299\/files\?per_page=100&page=(\d+)$/.exec(args[1] ?? '')
   if (match) return JSON.stringify(pages[Number(match[1]) - 1] ?? [])
   assert.fail(`unexpected gh args: ${JSON.stringify(args)}`)
@@ -42,10 +46,11 @@ test('head 读不到或 prev-head 不是 40 位就拒绝', () => {
   assert.throws(() => main(['--repo', 'PraiseZhu/panoptes', '--pr', '299', '--prev-head', 'abc'], { gh: fakeGh() }), /40 位/)
 })
 
-const fakeRepoGh = (repo, pr, { head = HEAD, base = 'main', title = 't', body = `任务 issue：${repo}#1`, pages = [[]] } = {}) => (args) => {
+const fakeRepoGh = (repo, pr, { head = HEAD, base = 'main', title = 't', body = `任务 issue：${repo}#1`, pages = [[]], checkRuns = [] } = {}) => (args) => {
   if (args[0] === 'api' && args[1] === `repos/${repo}/pulls/${pr}`) {
     return JSON.stringify({ head: { sha: head }, base: { ref: base }, title, body, html_url: `https://github.com/${repo}/pull/${pr}` })
   }
+  if (args[0] === 'api' && String(args[1] ?? '').startsWith(`repos/${repo}/commits/`)) return JSON.stringify({ check_runs: checkRuns })
   const prefix = `repos/${repo}/pulls/${pr}/files?per_page=100&page=`
   if (args[0] === 'api' && String(args[1] ?? '').startsWith(prefix)) {
     const page = Number(args[1].slice(prefix.length))
@@ -170,8 +175,12 @@ test('#314 SC3：2 页改动文件、高风险文件只在第 2 页时返回 pra
 
   assert.deepEqual(requestedPages, [1, 2])
   assert.equal(plainOut.review_route, 'praise-review')
+  assert.equal(plainOut.review_tier, 'standard')
+  assert.equal(plainOut.e2e_mode, 'required')
   assert.deepEqual(plainOut.review_risk, { classes: [], files: [] })
   assert.equal(pagedOut.review_route, 'praise-review-deep')
+  assert.equal(pagedOut.review_tier, 'deep')
+  assert.equal(pagedOut.e2e_mode, 'required')
   assert.deepEqual(pagedOut.review_risk, { classes: ['发布与合并流程'], files: ['sync/apply-model-groups.mjs'] })
 
   // 改动前（origin/main db906ff）的逐字基准期望，确保修改模板或字段时测试必红
@@ -218,6 +227,7 @@ test('#314 边界：重命名文件的 previous_filename 纳入风险判定；�
     gh: fakeGh(HEAD, [[{ filename: 'docs/notes.md', previous_filename: 'sync/old-fleet.mjs', status: 'renamed' }]]),
   })
   assert.equal(renamedOut.review_route, 'praise-review-deep')
+  assert.equal(renamedOut.review_tier, 'deep')
   assert.deepEqual(renamedOut.review_risk, { classes: ['发布与合并流程'], files: ['sync/old-fleet.mjs'] })
 
   const badGh = (args) => {
@@ -227,4 +237,199 @@ test('#314 边界：重命名文件的 previous_filename 纳入风险判定；�
     return JSON.stringify({ message: 'Not Found' })
   }
   assert.throws(() => main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: badGh }), /不是数组/)
+})
+
+test('SC2：轻档输出 review_tier/e2e_mode，并在路由未配置时显式回退', () => {
+  const out = buildPackets({
+    repo: 'PraiseZhu/panoptes',
+    number: 299,
+    issue: 'PraiseZhu/panoptes#1',
+    lightRouteConfigured: true,
+    files: [{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }],
+  }, {
+    head: HEAD,
+    base: 'main',
+    title: 't',
+    url: 'https://github.com/PraiseZhu/panoptes/pull/299',
+  })
+  assert.equal(out.review_tier, 'light')
+  assert.equal(out.review_route, 'praise-review-light')
+  assert.equal(out.review_route_note, undefined)
+  assert.equal(out.e2e_mode, 'required')
+
+  const withCi = buildPackets({
+    repo: 'PraiseZhu/panoptes',
+    number: 299,
+    issue: 'PraiseZhu/panoptes#1',
+    hasCi: true,
+    files: [{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }],
+  }, {
+    head: HEAD,
+    base: 'main',
+    title: 't',
+    url: 'https://github.com/PraiseZhu/panoptes/pull/299',
+  })
+  assert.equal(withCi.e2e_mode, 'ci-sufficient')
+
+  // standard/deep 可执行改动即使有绿 CI 也必须保留 required
+  for (const [filename, expectedTier] of [
+    ['src/plain.mjs', 'standard'],
+    ['sync/apply-model-groups.mjs', 'deep'],
+  ]) {
+    const execWithCi = buildPackets({
+      repo: 'PraiseZhu/panoptes',
+      number: 299,
+      issue: 'PraiseZhu/panoptes#1',
+      hasCi: true,
+      files: [{ filename, additions: 4, deletions: 1, changes: 5 }],
+    }, {
+      head: HEAD,
+      base: 'main',
+      title: 't',
+      url: 'https://github.com/PraiseZhu/panoptes/pull/299',
+    })
+    assert.equal(execWithCi.review_tier, expectedTier)
+    assert.equal(execWithCi.e2e_mode, 'required')
+  }
+
+  const fallback = buildPackets({
+    repo: 'PraiseZhu/panoptes',
+    number: 299,
+    issue: 'PraiseZhu/panoptes#1',
+    lightRouteConfigured: false,
+    files: [{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }],
+  }, {
+    head: HEAD,
+    base: 'main',
+    title: 't',
+    url: 'https://github.com/PraiseZhu/panoptes/pull/299',
+  })
+  assert.equal(fallback.review_route, 'praise-review')
+  assert.match(fallback.review_route_note, /praise-review-light 未配置.*praise-review/)
+})
+
+test('SC2：ci-sufficient 只在轻档且 GitHub 当前 head 的全部自动化 check runs 已成功时输出', () => {
+  const greenRuns = [
+    { name: 'local-review', app: { id: 5356740 }, status: 'queued', conclusion: null },
+    { name: 'project-checks', status: 'completed', conclusion: 'success' },
+  ]
+  const green = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
+      checkRuns: greenRuns,
+    }),
+  })
+  assert.equal(green.e2e_mode, 'ci-sufficient')
+
+  // standard/deep 搭配绿 CI 经 main() 也必须返回 required
+  for (const [filename, expectedTier] of [
+    ['src/plain.mjs', 'standard'],
+    ['sync/apply-model-groups.mjs', 'deep'],
+  ]) {
+    const execGreen = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+      gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+        pages: [[{ filename, additions: 4, deletions: 1, changes: 5 }]],
+        checkRuns: greenRuns,
+      }),
+    })
+    assert.equal(execGreen.review_tier, expectedTier)
+    assert.equal(execGreen.e2e_mode, 'required')
+  }
+
+  // 无 CI 仓或仅有 local-review（含 completed/success）必须返回 required
+  const noCi = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
+      checkRuns: [],
+    }),
+  })
+  assert.equal(noCi.e2e_mode, 'required')
+
+  const onlyLocalReview = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
+      checkRuns: [{ name: 'local-review', app: { id: 5356740 }, status: 'completed', conclusion: 'success' }],
+    }),
+  })
+  assert.equal(onlyLocalReview.e2e_mode, 'required')
+
+  // 混合检查：1 条 success + 1 条 failure 或 in_progress 必须返回 required
+  const mixedFailure = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
+      checkRuns: [
+        { name: 'project-checks', status: 'completed', conclusion: 'success' },
+        { name: 'lint', status: 'completed', conclusion: 'failure' },
+      ],
+    }),
+  })
+  assert.equal(mixedFailure.e2e_mode, 'required')
+
+  const mixedPending = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
+      checkRuns: [
+        { name: 'project-checks', status: 'completed', conclusion: 'success' },
+        { name: 'lethe-checks', status: 'in_progress', conclusion: null },
+      ],
+    }),
+  })
+  assert.equal(mixedPending.e2e_mode, 'required')
+
+  const pending = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
+      checkRuns: [{ status: 'in_progress', conclusion: null }],
+    }),
+  })
+  assert.equal(pending.e2e_mode, 'required')
+
+  const skippedOnly = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
+      checkRuns: [{ name: 'docs-only', status: 'completed', conclusion: 'skipped' }],
+    }),
+  })
+  assert.equal(skippedOnly.e2e_mode, 'required')
+})
+
+test('边界：静态配置重命名保留 previous_filename 变更行数，防止丢行数或误降档', () => {
+  const smallRename = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', previous_filename: 'config-data/old.yml', status: 'renamed', additions: 3, deletions: 2, changes: 5 }]],
+    }),
+  })
+  assert.equal(smallRename.review_tier, 'light')
+
+  const largeRename = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', previous_filename: 'config-data/old.yml', status: 'renamed', additions: 20, deletions: 15, changes: 35 }]],
+    }),
+  })
+  assert.equal(largeRename.review_tier, 'standard')
+})
+
+test('SC2：轻审路由读取运行时 model-groups.json，而不是仓内源模板', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-route-'))
+  const file = join(dir, 'model-groups.json')
+  writeFileSync(file, JSON.stringify({ routes: [{ id: 'praise-review-light' }] }))
+  const previous = process.env.CINDY_MODEL_GROUPS_FILE
+  process.env.CINDY_MODEL_GROUPS_FILE = file
+  try {
+    const out = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+      gh: fakeRepoGh('PraiseZhu/panoptes', 299, { pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]] }),
+    })
+    assert.equal(out.review_route, 'praise-review-light')
+    assert.equal(out.review_route_note, undefined)
+
+    writeFileSync(file, JSON.stringify({ routes: [{ id: 'praise-review' }] }))
+    const fallback = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+      gh: fakeRepoGh('PraiseZhu/panoptes', 299, { pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]] }),
+    })
+    assert.equal(fallback.review_route, 'praise-review')
+    assert.match(fallback.review_route_note, /praise-review-light 未配置.*praise-review/)
+  } finally {
+    if (previous === undefined) delete process.env.CINDY_MODEL_GROUPS_FILE
+    else process.env.CINDY_MODEL_GROUPS_FILE = previous
+  }
 })
