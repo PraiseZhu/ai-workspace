@@ -38,6 +38,7 @@
 | [common/hooks.md](common/hooks.md) | hook 设计 / TodoWrite 最佳实践 |
 | [common/performance.md](common/performance.md) | 模型选择 / 上下文窗口 / 扩展思考 |
 | [common/security.md](common/security.md) | 安全问题响应 / 轮换暴露的密钥 |
+| [common/code-review.md](common/code-review.md) | 代码审查与安全审查触发标准 |
 | [common/git-workflow.md](common/git-workflow.md) | commit 格式 / PR 工作流 / git 操作规范 |
 
 ## 前端 / Web

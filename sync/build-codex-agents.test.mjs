@@ -55,7 +55,7 @@ test('Codex-only part keeps the rules that exist only for Codex', () => {
   }
   for (const phrase of ['效率优先、主动并行', 'mcp__cindy_orca__create_worker', '确认返回模式仍是 `bypassPermissions`',
     '--from codex', '密钥不得提交到任何仓库',
-    '| 开 issue | `open-issue`']) {
+    'rules-lib/skill-trigger-detail.md', '`issue 评估`（`issue-assess`）> 通用评估（`deep-research`）']) {
     assert.ok(codexOnly.includes(phrase), `missing Codex-only rule: ${phrase}`);
   }
 });
@@ -96,10 +96,14 @@ test('a shared rule edited or added without regenerating fails the check with th
   assert.equal(runCli(root, '--check').status, 0);
 });
 
-test('applyHarnessLive installs the generated rules as ~/.codex/AGENTS.md', (t) => {
+test('applyHarnessLive installs the generated rules as ~/.codex/AGENTS.md and sets project_doc_max_bytes = 98304', (t) => {
+  const sharedCodexConfig = JSON.parse(read(repoRoot, 'codex/config.shared.json'));
+  assert.equal(sharedCodexConfig.topLevel?.project_doc_max_bytes, 98304, 'codex/config.shared.json must set topLevel.project_doc_max_bytes = 98304');
   const homeDir = mkdtempSync(join(tmpdir(), 'codex-agents-home-'));
   t.after(() => rmSync(homeDir, { recursive: true, force: true }));
   applyHarnessLive({ homeDir, aiAgentDir: join(homeDir, 'AI-Agent'), repoRoot });
   const installed = readFileSync(join(homeDir, '.codex', 'AGENTS.md'), 'utf8').replace(/\r\n/g, '\n');
   assert.equal(installed, buildCodexAgents(repoRoot));
+  const installedConfig = readFileSync(join(homeDir, '.codex', 'config.toml'), 'utf8');
+  assert.match(installedConfig, /^project_doc_max_bytes\s*=\s*98304$/m, '~/.codex/config.toml must contain project_doc_max_bytes = 98304');
 });

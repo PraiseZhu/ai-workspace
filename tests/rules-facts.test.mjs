@@ -426,3 +426,41 @@ test('orca-model-routing locks praise-review-light boundary and zero-accuracy-lo
   const codex = readFileSync(new URL('global-rules/codex-AGENTS.md', repo), 'utf8');
   assert.ok(codex.includes(clause), 'global-rules/codex-AGENTS.md must stay synced with clause 12');
 });
+
+test('all active claude/agents/*.md frontmatter parses cleanly with Python yaml.safe_load (#363)', () => {
+  const res = spawnSync(
+    'python3',
+    [
+      '-c',
+      [
+        'import sys, yaml',
+        'from pathlib import Path',
+        'files = sorted(Path("claude/agents").glob("*.md"))',
+        'assert files, "No active agent files found"',
+        'errors = []',
+        'for p in files:',
+        '    text = p.read_text(encoding="utf-8")',
+        '    if not text.startswith("---\\n"):',
+        '        errors.append(f"{p}: missing frontmatter")',
+        '        continue',
+        '    parts = text.split("---", 2)',
+        '    if len(parts) < 3:',
+        '        errors.append(f"{p}: unclosed frontmatter")',
+        '        continue',
+        '    try:',
+        '        data = yaml.safe_load(parts[1])',
+        '        assert isinstance(data, dict) and data.get("name") and data.get("description"), "missing name/description"',
+        '    except Exception as exc:',
+        '        errors.append(f"{p}: {exc}")',
+        'if errors:',
+        '    print("\\n".join(errors), file=sys.stderr)',
+        '    sys.exit(1)',
+        'print(f"ok: {len(files)} agents")',
+      ].join('\n'),
+    ],
+    { cwd: fileURLToPath(repo), encoding: 'utf8' },
+  );
+  assert.ifError(res.error);
+  assert.equal(res.status, 0, `agent frontmatter YAML check failed:\n${res.stderr}`);
+  assert.match(res.stdout, /ok: \d+ agents/);
+});

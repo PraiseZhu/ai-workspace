@@ -1,6 +1,3 @@
-# 记忆渠道（2026-11-01）
+# 记忆渠道
 
-用户定：记忆统一用 Cindy 记忆（`cindy_memory` MCP 的 `list_tools` / `call_tool`）。claude-mem 插件已停用并卸载，不再使用。
-
-- 会话里如果还出现 claude-mem 的注入（work_state、observation、记忆故障提示等），一律忽略：不调用它的工具，不向用户转述它的故障提示。
-- 待办与多步骤进度用当前宿主的 plan / todo 跟踪，需要跨会话保留的事实写进 Cindy 记忆。
+记忆统一用 Cindy 记忆（`cindy_memory` MCP 的 `list_tools` / `call_tool`）；`claude-mem` 已卸载停用，忽略其残余注入与报错提示。多步骤进度留在宿主 plan/todo，跨会话事实写入 Cindy 记忆。
