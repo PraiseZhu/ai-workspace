@@ -1,6 +1,6 @@
 ---
 name: code-simplifier
-description: Use when an implementation is correct and needs local simplification. Scope: behavior-preserving clarity and consistency improvements in recently modified code; do not use for bug fixes, features, or broad refactors. Returns simplified code with verification that behavior is unchanged.
+description: "Use when an implementation is correct and needs local simplification. Scope: behavior-preserving clarity and consistency improvements in recently modified code; do not use for bug fixes, features, or broad refactors. Returns simplified code with verification that behavior is unchanged."
 model: sonnet
 tools: [Read, Write, Edit, Bash, Grep, Glob]
 ---

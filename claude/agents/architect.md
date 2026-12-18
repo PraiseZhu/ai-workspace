@@ -1,6 +1,6 @@
 ---
 name: architect
-description: Use when a task needs system-level architecture decisions. Scope: service boundaries, scalability tradeoffs, and cross-system design; do not use for file-level implementation design or task sequencing. Returns a written architecture recommendation with tradeoffs, not code.
+description: "Use when a task needs system-level architecture decisions. Scope: service boundaries, scalability tradeoffs, and cross-system design; do not use for file-level implementation design or task sequencing. Returns a written architecture recommendation with tradeoffs, not code."
 tools: ["Read", "Grep", "Glob"]
 model: opus
 ---

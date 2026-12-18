@@ -1,6 +1,6 @@
 ---
 name: loop-operator
-description: Use when an autonomous agent loop needs monitoring or safe intervention after stalling. Scope: progress diagnosis and bounded recovery actions; do not use for designing a new loop or changing product code. Returns loop status, evidence, and any intervention taken.
+description: "Use when an autonomous agent loop needs monitoring or safe intervention after stalling. Scope: progress diagnosis and bounded recovery actions; do not use for designing a new loop or changing product code. Returns loop status, evidence, and any intervention taken."
 tools: ["Read", "Grep", "Glob", "Bash", "Edit"]
 model: sonnet
 color: orange

@@ -1,6 +1,6 @@
 ---
 name: comment-analyzer
-description: Use when comments in a file or diff may be stale, inaccurate, or incomplete. Scope: comment-to-code consistency and missing rationale; do not use for general code review or implementation changes. Returns concrete stale, missing, or misleading comment findings.
+description: "Use when comments in a file or diff may be stale, inaccurate, or incomplete. Scope: comment-to-code consistency and missing rationale; do not use for general code review or implementation changes. Returns concrete stale, missing, or misleading comment findings."
 model: sonnet
 tools: [Read, Grep, Glob, Bash]
 ---

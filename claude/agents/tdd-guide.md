@@ -1,6 +1,6 @@
 ---
 name: tdd-guide
-description: Use when a new feature or bug fix should be developed test-first. Scope: behavior-focused unit and integration tests before implementation; do not use for end-to-end testing or post-hoc coverage review. Returns tests-first changes with coverage and regression evidence.
+description: "Use when a new feature or bug fix should be developed test-first. Scope: behavior-focused unit and integration tests before implementation; do not use for end-to-end testing or post-hoc coverage review. Returns tests-first changes with coverage and regression evidence."
 tools: ["Read", "Write", "Edit", "Bash", "Grep"]
 model: sonnet
 ---

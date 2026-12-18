@@ -1,6 +1,6 @@
 ---
 name: code-reviewer
-description: Use when reviewing Swift, Bash, mixed-language diffs, or code without a dedicated language reviewer. Scope: general correctness, security, quality, and maintainability review; do not use for language-specific review when a specialist exists. Returns findings ranked by severity.
+description: "Use when reviewing Swift, Bash, mixed-language diffs, or code without a dedicated language reviewer. Scope: general correctness, security, quality, and maintainability review; do not use for language-specific review when a specialist exists. Returns findings ranked by severity."
 tools: ["Read", "Grep", "Glob", "Bash"]
 model: sonnet
 ---

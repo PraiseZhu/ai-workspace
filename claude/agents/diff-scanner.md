@@ -1,6 +1,6 @@
 ---
 name: diff-scanner
-description: Use when submit-pr Phase 1.5 needs a single changed file scanned before semantic review. Scope: report concrete suspicious diff sites only; do not use for verdicts, severity judgments, or fixes. Returns a JSON array of file, line, category, and note.
+description: "Use when submit-pr Phase 1.5 needs a single changed file scanned before semantic review. Scope: report concrete suspicious diff sites only; do not use for verdicts, severity judgments, or fixes. Returns a JSON array of file, line, category, and note."
 model: haiku
 tools: Read, Grep, Glob, Bash
 ---

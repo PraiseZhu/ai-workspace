@@ -1,6 +1,6 @@
 ---
 name: chief-of-staff
-description: Use when messages across email, Slack, LINE, or Messenger need triage or drafted replies. Scope: classify communications and prepare response drafts; do not use for code or engineering tasks. Returns tiered messages, drafts, and follow-through actions.
+description: "Use when messages across email, Slack, LINE, or Messenger need triage or drafted replies. Scope: classify communications and prepare response drafts; do not use for code or engineering tasks. Returns tiered messages, drafts, and follow-through actions."
 tools: ["Read", "Grep", "Glob", "Bash", "Edit", "Write"]
 model: opus
 ---

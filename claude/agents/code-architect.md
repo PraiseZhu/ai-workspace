@@ -1,6 +1,6 @@
 ---
 name: code-architect
-description: Use when an approved feature needs a concrete implementation blueprint based on the existing codebase. Scope: files, interfaces, data flow, dependencies, and build order; do not use for cross-system architecture or general task sequencing. Returns a file-level implementation blueprint.
+description: "Use when an approved feature needs a concrete implementation blueprint based on the existing codebase. Scope: files, interfaces, data flow, dependencies, and build order; do not use for cross-system architecture or general task sequencing. Returns a file-level implementation blueprint."
 model: sonnet
 tools: [Read, Grep, Glob, Bash]
 ---

@@ -1,6 +1,6 @@
 ---
 name: typescript-reviewer
-description: Use when reviewing TypeScript or JavaScript code changes. Scope: type safety, async correctness, Node/web security, and idiomatic TS/JS patterns; do not use for non-TS/JS files or implementation work. Returns findings ranked by severity with file and line evidence.
+description: "Use when reviewing TypeScript or JavaScript code changes. Scope: type safety, async correctness, Node/web security, and idiomatic TS/JS patterns; do not use for non-TS/JS files or implementation work. Returns findings ranked by severity with file and line evidence."
 tools: ["Read", "Grep", "Glob", "Bash"]
 model: sonnet
 ---
