@@ -45,12 +45,18 @@ const UUID_GLOBAL_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 const EMAIL_GLOBAL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 const PRIVATE_HOST_RE = /\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:ts\.net|internal|local|lan|home\.arpa)\b/gi;
 const PRIVATE_IPV4_RE = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b/g;
-const UNIX_HOME_PATH_RE = /(?<![\w./:-])\/(?:Users|home)\/[^/\s"'`<>|)\]},;]+(?:\/[^\s"'`<>|)\]},;]*)?/g;
+const FILE_URI_LOCAL_PATH_RE = /file:\/\/\/(?:(?:Users|home|tmp|private|var\/folders)\/|[A-Za-z]:[\\/])[^\s"'`<>|)\]},;]*/gi;
+const UNIX_HOME_PATH_RE = /(?<![\w./-])\/(?:Users|home)\/[^/\s"'`<>|)\]},;]+(?:\/[^\s"'`<>|)\]},;]*)?/g;
 const UNIX_TMP_PATH_RE = /(?<![\w./:-])\/(?:tmp|private|var\/folders)\/[^\s"'`<>|)\]},;]*/g;
-const WIN_ABS_PATH_RE = /(?<![\w./:-])[A-Za-z]:[\\/][^\s"'`<>|)\]},;]*/g;
+const COLON_UNIX_TMP_PATH_RE = /(?<=:)\/(?:tmp|private|var\/folders)\/[^\s"'`<>|)\]},;]*/g;
+const WIN_ABS_PATH_RE = /(?<![\w./-])[A-Za-z]:[\\/][^\s"'`<>|)\]},;]*/g;
 const SHA40_RE = /^[0-9a-f]{40}$/i;
 const SHA_PREFIX_RE = /^[0-9a-f]{7,40}$/i;
 const HANDOFF_HEAD_RE = /^\[批准执行\] 交接验收 · 第 (\d+) 次$/;
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 const SAFE_PUBLIC_TOKENS = new Set([
   'praisezhu',
@@ -75,7 +81,7 @@ function collectSensitiveLiteralsFromLocalValues(env = process.env) {
         if (val.length < 4) return;
         if (SAFE_PUBLIC_TOKENS.has(val.toLowerCase())) return;
         // Never treat repo slugs or normal short device aliases as redactable unless from sensitive keys
-        const sensitiveKey = /(?:device_ids|people|email|host|ip|tailscale|account|user|ssh|session|secret|token|key|feishu|lark|slack|chat|open_id)/i.test(keyPath);
+        const sensitiveKey = /(?:device_ids|owner_ids|owner_id|people|email|host|ip|tailscale|account|user|ssh|session|secret|token|key|feishu|lark|slack|chat|open_id)/i.test(keyPath);
         if (sensitiveKey) literals.add(val);
         return;
       }
@@ -154,31 +160,50 @@ export function sanitizeText(input, extraLiterals = []) {
   out = out.replace(EMAIL_GLOBAL_RE, '<email-redacted>');
   out = out.replace(PRIVATE_HOST_RE, '<host-redacted>');
   out = out.replace(PRIVATE_IPV4_RE, '<ip-redacted>');
+  out = out.replace(FILE_URI_LOCAL_PATH_RE, (match) => `<local>/${basename(match.replace(/\\/g, '/')) || 'path'}`);
   out = out.replace(UNIX_HOME_PATH_RE, (match) => {
     const rest = match.replace(/^\/(?:Users|home)\/[^/]+/, '');
     return `~${rest || ''}`;
   });
   out = out.replace(UNIX_TMP_PATH_RE, (match) => `<local>/${basename(match) || 'tmp'}`);
+  out = out.replace(COLON_UNIX_TMP_PATH_RE, (match) => `<local>/${basename(match) || 'tmp'}`);
   out = out.replace(WIN_ABS_PATH_RE, (match) => `<local>/${basename(match.replace(/\\/g, '/')) || 'path'}`);
   for (const literal of extraLiterals) {
-    if (typeof literal === 'string' && literal.length >= 4 && out.includes(literal)) {
-      out = out.split(literal).join('<redacted>');
+    if (typeof literal === 'string' && literal.length >= 4) {
+      out = out.replace(new RegExp(escapeRegExp(literal), 'gi'), '<redacted>');
     }
   }
   return out;
 }
 
-export function sanitizeOutput(value, extraLiterals = collectSensitiveLiteralsFromLocalValues(), { preserveHex64Keys = new Set() } = {}) {
+function redactExtraLiteralsOnly(input, extraLiterals = []) {
+  let out = String(input ?? '');
+  for (const literal of extraLiterals) {
+    if (typeof literal === 'string' && literal.length >= 4) {
+      out = out.replace(new RegExp(escapeRegExp(literal), 'gi'), '<redacted>');
+    }
+  }
+  return out;
+}
+
+export function sanitizeOutput(
+  value,
+  extraLiterals = collectSensitiveLiteralsFromLocalValues(),
+  { preserveHex64Paths = new Set(), _path = '' } = {},
+) {
   if (typeof value === 'string') return sanitizeText(value, extraLiterals);
-  if (Array.isArray(value)) return value.map((item) => sanitizeOutput(item, extraLiterals, { preserveHex64Keys }));
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeOutput(item, extraLiterals, { preserveHex64Paths, _path }));
+  }
   if (value && typeof value === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
       const safeKey = sanitizeText(k, extraLiterals);
-      if (preserveHex64Keys.has(safeKey) && typeof v === 'string' && /^[0-9a-f]{64}$/i.test(v)) {
-        out[safeKey] = v;
+      const nextPath = _path ? `${_path}.${safeKey}` : safeKey;
+      if (preserveHex64Paths.has(nextPath) && typeof v === 'string' && /^[0-9a-f]{64}$/i.test(v)) {
+        out[safeKey] = redactExtraLiteralsOnly(v, extraLiterals);
       } else {
-        out[safeKey] = sanitizeOutput(v, extraLiterals, { preserveHex64Keys });
+        out[safeKey] = sanitizeOutput(v, extraLiterals, { preserveHex64Paths, _path: nextPath });
       }
     }
     return out;
@@ -747,15 +772,30 @@ export function inspectFleetSync({
   if (status !== 'OK') {
     issues.push(`五机同步状态为 ${status}（非 OK）`);
   }
+  if (report.dryRun === true) {
+    issues.push('五机同步报告为 dryRun 模式，未执行真实同步');
+  }
+
+  const reportMs = Date.parse(report.timestamp ?? '');
+  const timestampValid = typeof report.timestamp === 'string' && Number.isFinite(reportMs);
+  if (!timestampValid) {
+    issues.push('五机同步报告缺少合法的 timestamp 时间戳');
+  }
 
   const onlineDevices = Array.isArray(report.onlineDevices) ? report.onlineDevices.map((d) => sanitizeText(String(d))) : [];
   const offlineDevices = Array.isArray(report.offlineDevices) ? report.offlineDevices.map((d) => sanitizeText(String(d))) : [];
+  if (onlineDevices.length === 0) {
+    issues.push('五机同步报告缺少在线设备列表（onlineDevices 为空）');
+  }
   if (offlineDevices.length > 0) {
     issues.push(`同步报告有离线设备：${offlineDevices.join('、')}`);
   }
 
   const selfcheck = { pass: 0, fail: 0, skip: 0, failed_devices: [] };
-  if (report.selfcheck && typeof report.selfcheck === 'object') {
+  const hasSelfcheck = Boolean(report.selfcheck && typeof report.selfcheck === 'object' && !Array.isArray(report.selfcheck) && Object.keys(report.selfcheck).length > 0);
+  if (!hasSelfcheck) {
+    issues.push('五机同步报告缺少 selfcheck 自检明细');
+  } else {
     for (const [dev, entry] of Object.entries(report.selfcheck)) {
       const st = entry?.status;
       if (st === 'pass') selfcheck.pass += 1;
@@ -779,22 +819,63 @@ export function inspectFleetSync({
   const targetRepos = repos.length ? repos : ['PraiseZhu/ai-workspace'];
   const primaryRepo = aiWorkspaceInvolved ? 'PraiseZhu/ai-workspace' : targetRepos[0];
   const primaryNames = repoNamesForSyncReport(primaryRepo);
+  const allTargetNames = new Set();
+  for (const r of targetRepos) {
+    for (const n of repoNamesForSyncReport(r)) {
+      allTargetNames.add(n);
+      allTargetNames.add(n.toLowerCase());
+    }
+  }
+  const matchesAnyTargetRepo = (name) => {
+    const s = String(name ?? '');
+    return Boolean(s) && (allTargetNames.has(s) || allTargetNames.has(s.toLowerCase()));
+  };
   const primaryDir = repoDirMap.get(primaryRepo.toLowerCase())?.dir ?? null;
 
-  // Determine expected commit SHA: explicit flag > local main HEAD > merged PR head for primaryRepo
-  let expected = expectedCommit ? String(expectedCommit).trim() : null;
-  if (!expected && primaryDir && existsSync(primaryDir)) {
+  // Determine expected commit SHA:
+  // Explicit --expected-commit wins; otherwise avoid letting a stale local main (older than latest merged PR)
+  // self-confirm an outdated sync report.
+  const latestPrimaryPr = mergedPrs
+    .filter((p) => p.repo?.toLowerCase() === primaryRepo.toLowerCase() && (p.merge_commit_sha || p.head))
+    .at(-1) ?? null;
+  const latestPrimaryMergedMs = Date.parse(latestPrimaryPr?.merged_at ?? '');
+  let localMainHead = null;
+  let localMainCommitterMs = Number.NaN;
+  if (primaryDir && existsSync(primaryDir)) {
     const rev = runReadOnlyGit(primaryDir, ['rev-parse', 'refs/heads/main'], { exec });
-    if (rev.ok && SHA40_RE.test(rev.stdout.trim())) expected = rev.stdout.trim();
+    if (rev.ok && SHA40_RE.test(rev.stdout.trim())) localMainHead = rev.stdout.trim();
+    const dt = runReadOnlyGit(primaryDir, ['for-each-ref', '--format=%(committerdate:iso-strict)', 'refs/heads/main'], { exec });
+    if (dt.ok && dt.stdout.trim()) localMainCommitterMs = Date.parse(dt.stdout.trim());
   }
+  const latestPrSha = (latestPrimaryPr?.merge_commit_sha && SHA40_RE.test(latestPrimaryPr.merge_commit_sha))
+    ? latestPrimaryPr.merge_commit_sha
+    : (latestPrimaryPr?.head && SHA40_RE.test(latestPrimaryPr.head) ? latestPrimaryPr.head : null);
+
+  let expected = expectedCommit ? String(expectedCommit).trim() : null;
   if (!expected) {
-    const latestPr = mergedPrs.filter((p) => p.repo?.toLowerCase() === primaryRepo.toLowerCase() && p.head).at(-1);
-    if (latestPr?.head) expected = latestPr.head;
+    const localMainStale = Boolean(
+      localMainHead
+      && latestPrSha
+      && localMainHead.toLowerCase() !== latestPrSha.toLowerCase()
+      && !commitsMatchOrDescend(latestPrSha, localMainHead, primaryDir, exec)
+      && (!Number.isFinite(localMainCommitterMs) || !Number.isFinite(latestPrimaryMergedMs) || localMainCommitterMs < latestPrimaryMergedMs),
+    );
+    if (localMainStale) {
+      expected = latestPrSha;
+    } else if (localMainHead) {
+      expected = localMainHead;
+    } else if (latestPrSha) {
+      expected = latestPrSha;
+    }
   }
 
-  // Inspect per-device git state and commit heads in report
+  // Inspect per-device git state and commit heads in report across ALL target repos
   const reportedHeads = {};
   const gitProblems = [];
+  const hasGitMap = Boolean(report.git && typeof report.git === 'object' && !Array.isArray(report.git) && Object.keys(report.git).length > 0);
+  if (!hasGitMap) {
+    gitProblems.push('五机同步报告缺少 git 同步明细');
+  }
   if (typeof report.commit === 'string' && SHA_PREFIX_RE.test(report.commit.trim())) {
     reportedHeads.report = report.commit.trim();
   } else if (typeof report.head === 'string' && SHA_PREFIX_RE.test(report.head.trim())) {
@@ -808,7 +889,7 @@ export function inspectFleetSync({
     }
   }
 
-  if (report.git && typeof report.git === 'object') {
+  if (hasGitMap) {
     for (const [dev, g] of Object.entries(report.git)) {
       const safeDev = sanitizeText(dev);
       if (!g || typeof g !== 'object') continue;
@@ -816,21 +897,21 @@ export function inspectFleetSync({
         gitProblems.push(`${safeDev} Git 扫描报错：${sanitizeText(g.error)}`);
         continue;
       }
-      // Mac format: dirtySkipped / branchSkipped / errors / heads
+      // Mac format: dirtySkipped / branchSkipped / errors / heads — check ALL target repos
       for (const dirtyRepo of Array.isArray(g.dirtySkipped) ? g.dirtySkipped : []) {
-        if (primaryNames.has(dirtyRepo) || primaryNames.has(String(dirtyRepo).toLowerCase())) {
+        if (matchesAnyTargetRepo(dirtyRepo)) {
           gitProblems.push(`${safeDev} 因工作区脏跳过同步 ${dirtyRepo}`);
         }
       }
       for (const br of Array.isArray(g.branchSkipped) ? g.branchSkipped : []) {
         const name = typeof br === 'string' ? br : br?.name;
-        if (name && (primaryNames.has(name) || primaryNames.has(String(name).toLowerCase()))) {
+        if (name && matchesAnyTargetRepo(name)) {
           gitProblems.push(`${safeDev} 因非主分支跳过同步 ${name}`);
         }
       }
       for (const errItem of Array.isArray(g.errors) ? g.errors : []) {
         const name = typeof errItem === 'string' ? errItem : errItem?.name;
-        if (!name || primaryNames.has(name) || primaryNames.has(String(name).toLowerCase())) {
+        if (!name || matchesAnyTargetRepo(name)) {
           gitProblems.push(`${safeDev} 同步 ${name || primaryRepo} 失败`);
         }
       }
@@ -841,15 +922,23 @@ export function inspectFleetSync({
           }
         }
       }
-      // Windows bundle format: git[dev][repoSlug] = { action, head }
+      // Windows bundle format: git[dev][repoSlug] = { action, head } — check ALL target repos
       for (const [repoKey, entry] of Object.entries(g)) {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
         if (primaryNames.has(repoKey) || primaryNames.has(repoKey.toLowerCase())) {
           if (typeof entry.head === 'string' && SHA_PREFIX_RE.test(entry.head.trim())) {
             reportedHeads[safeDev] = entry.head.trim();
           }
+        }
+        if (matchesAnyTargetRepo(repoKey)) {
           const action = String(entry.action ?? '');
-          if (action === 'failed' || action.endsWith('-failed') || action === 'missing-local') {
+          const badAction = action === 'failed'
+            || action.endsWith('-failed')
+            || action === 'missing-local'
+            || action === 'dirty-skipped'
+            || action === 'branch-skipped'
+            || action.startsWith('would-');
+          if (badAction) {
             gitProblems.push(`${safeDev} 同步 ${repoKey} 异常（${action}）`);
           }
         }
@@ -858,7 +947,7 @@ export function inspectFleetSync({
   }
   issues.push(...gitProblems);
 
-  // Check commit alignment against expected SHA
+  // Check commit alignment against expected SHA (fail-closed when expected is known but no reported SHA exists)
   const mismatchedDevices = [];
   const reportedEntries = Object.entries(reportedHeads);
   let unverifiedCommit = false;
@@ -868,7 +957,7 @@ export function inspectFleetSync({
         mismatchedDevices.push({ device: dev, reported: sha, expected });
       }
     }
-  } else if (expected && reportedEntries.length === 0 && (expectedCommit || aiWorkspaceInvolved)) {
+  } else if (expected && reportedEntries.length === 0) {
     unverifiedCommit = true;
     issues.push(`五机同步报告未记录 ${primaryRepo} 的提交号，无法核对是否对齐 ${expected.slice(0, 10)}`);
   }
@@ -877,26 +966,32 @@ export function inspectFleetSync({
   }
 
   // Check staleness vs latest merged PR timestamp
-  let stale = false;
-  const reportMs = Date.parse(report.timestamp ?? '');
+  let stale = !timestampValid;
   const latestMergedMs = mergedPrs
     .map((p) => Date.parse(p.merged_at ?? ''))
     .filter(Number.isFinite)
     .sort((a, b) => a - b)
     .at(-1);
-  if (Number.isFinite(reportMs) && Number.isFinite(latestMergedMs) && reportMs < latestMergedMs) {
+  if (timestampValid && Number.isFinite(latestMergedMs) && reportMs < latestMergedMs) {
     stale = true;
     issues.push(`同步报告时间（${report.timestamp}）早于最近 PR 合并时间，须重跑五机同步`);
   }
 
-  const commitAligned = mismatchedDevices.length === 0 && !stale && !unverifiedCommit && (
-    !expected || reportedEntries.length > 0 || status === 'OK'
+  const commitAligned = Boolean(
+    expected
+      ? (reportedEntries.length > 0 && mismatchedDevices.length === 0 && !stale && !unverifiedCommit)
+      : (timestampValid && hasGitMap && gitProblems.length === 0 && !stale),
   );
 
   const ok = status === 'OK'
+    && report.dryRun !== true
+    && timestampValid
+    && onlineDevices.length > 0
     && offlineDevices.length === 0
+    && hasSelfcheck
     && selfcheck.fail === 0
     && alerts.length === 0
+    && hasGitMap
     && gitProblems.length === 0
     && mismatchedDevices.length === 0
     && !unverifiedCommit
@@ -972,7 +1067,9 @@ function buildHandoffSkeleton({
     const route = mergeRoute(pr.repo);
     return {
       ref: child.ref,
-      state: child.archived ? 'archived' : (child.closed ? 'closed' : 'open'),
+      // render-acceptance-handoff.mjs treats state === 'closed' exclusively as "计划时已关闭" (no PR).
+      // Rows with a PR must never use 'closed', even if the child issue is closed before archiving.
+      state: child.archived ? 'archived' : (pr.merged ? 'merged' : 'open'),
       pr: pr.number,
       lane: route === 'partner' ? 'gated-handoff' : 'personal',
       accepted_head: pr.accepted_head ?? pr.head ?? null,
@@ -1239,11 +1336,12 @@ export function runCloseoutPreflight({
 
   const openChildren = childrenSummary.filter((c) => !c.closed);
   const unmergedPrs = prSummaries.filter((p) => !p.merged);
+  const closedWithoutMergedPr = childrenSummary.filter((c) => c.closed && !c.merged && c.state_reason !== 'not_planned');
   const unarchivedSessions = childSessions.filter((s) => !s.archived);
   const allDone = childrenSummary.length > 0
     && openChildren.length === 0
     && unmergedPrs.length === 0
-    && childrenSummary.every((c) => c.merged || c.state_reason === 'not_planned');
+    && closedWithoutMergedPr.length === 0;
 
   const blockers = [];
   const warnings = [];
@@ -1253,6 +1351,9 @@ export function runCloseoutPreflight({
   }
   if (unmergedPrs.length > 0) {
     blockers.push(`仍有 ${unmergedPrs.length} 个未合并 PR：${unmergedPrs.map((p) => p.ref).join('、')}`);
+  }
+  if (closedWithoutMergedPr.length > 0) {
+    blockers.push(`存在 ${closedWithoutMergedPr.length} 个已关闭但无已合并 PR 的子 issue：${closedWithoutMergedPr.map((c) => c.ref).join('、')}`);
   }
   if (childrenSummary.length === 0) {
     blockers.push(`${parsedRoot.ref} 未发现任何子 issue 或关联任务`);
@@ -1416,16 +1517,15 @@ export function main(argv = process.argv.slice(2)) {
     }
     return res.ready_for_closeout ? 0 : 1;
   } catch (err) {
-    const msg = sanitizeText(err?.message ?? String(err));
     const errPayload = sanitizeOutput({
       schema: CLOSEOUT_PREFLIGHT_SCHEMA,
       ok: false,
       ready_for_closeout: false,
       read_only: true,
-      error: msg,
+      error: err?.message ?? String(err),
     });
     process.stdout.write(`${JSON.stringify(errPayload)}\n`);
-    process.stderr.write(`[ERROR] ${msg}\n`);
+    process.stderr.write(`[ERROR] ${errPayload.error}\n`);
     return 2;
   }
 }

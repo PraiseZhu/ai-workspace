@@ -32,7 +32,7 @@ import {
 import { buildRunWhitelist } from '../../approve-exec/scripts/lib/closeout.mjs';
 import { isMain, nowIso } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readComments } from '../../approve-exec/scripts/lib/github.mjs';
-import { parseIssueRef } from '../../approve-exec/scripts/lib/issue.mjs';
+import { LAYER_LEVEL, MANUAL_LAYERS, parseIssueRef } from '../../approve-exec/scripts/lib/issue.mjs';
 import { selectChildEvents } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
 import { deviceAliasForId, isRawAddress, parseLeadSessionRef } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import {
@@ -96,13 +96,40 @@ function charterRemoteDeviceAlias(comments, charter) {
   return null;
 }
 
+const PAID_ONLY_LAYERS = new Set(['paid']);
+const KNOWN_LAYERS = new Set([...Object.keys(LAYER_LEVEL), ...MANUAL_LAYERS]);
+const LAYER_ANCHOR_RE = /验证[：:][ \t]*/;
+const LAYER_SEP_RE = /^(?:[ \t]*[、,，/+][ \t]*|[ \t]+)/;
+const LAYER_TOKEN_RE = /^([A-Za-z][A-Za-z0-9-]*)(?![A-Za-z0-9_=-]|\.[A-Za-z0-9_-])/;
+
+// Keep layer & visual-only detection strictly identical to skills/build-accept/scripts/accept.mjs
+function extractLayers(text) {
+  const s = String(text ?? '');
+  const anchor = LAYER_ANCHOR_RE.exec(s);
+  if (!anchor) return [];
+  let rest = s.slice(anchor.index + anchor[0].length);
+  const first = LAYER_TOKEN_RE.exec(rest);
+  if (!first || !KNOWN_LAYERS.has(first[1])) return [];
+  const layers = [first[1]];
+  rest = rest.slice(first[0].length);
+  while (rest.length > 0) {
+    const sep = LAYER_SEP_RE.exec(rest);
+    if (!sep) break;
+    const afterSep = rest.slice(sep[0].length);
+    const next = LAYER_TOKEN_RE.exec(afterSep);
+    if (!next || !KNOWN_LAYERS.has(next[1])) break;
+    layers.push(next[1]);
+    rest = afterSep.slice(next[0].length);
+  }
+  return layers;
+}
+
 function hasPaidLayer(layer, text) {
-  if (layer === 'paid') return true;
-  return /验证[：:][^\n]*\bpaid\b/i.test(String(text ?? ''));
+  return PAID_ONLY_LAYERS.has(layer) || extractLayers(text).some((l) => PAID_ONLY_LAYERS.has(l));
 }
 
 function isVisualOnly(layer, text) {
-  return DEVICE_LAYERS.has(layer) && /证据[：:]\s*看画面/.test(String(text ?? ''));
+  return DEVICE_LAYERS.has(layer) && String(text ?? '').includes('看画面');
 }
 
 export function validateResultPrecheck(input, { inspectData, merged, whitelist }) {
@@ -228,13 +255,20 @@ export function runAcceptPreflight({
       const parsedPr = parseIssueRef(pr.ref);
       reposSet.add(parsedPr.repo);
       if (pr.merged) {
+        // Re-read PR detail from memoized read-only cache (0 extra API calls) so merged_at & merge_commit_sha are available for sync staleness/alignment.
+        let prDetail = null;
+        try {
+          prDetail = roGh(['api', `repos/${parsedPr.repo}/pulls/${parsedPr.number}`]);
+        } catch { /* ignore if unavailable in synthetic minimal fixture */ }
         mergedPrs.push({
           item: task.ref,
           repo: parsedPr.repo,
           number: parsedPr.number,
           ref: pr.ref,
-          head: pr.head ?? null,
-          url: pr.url ?? null,
+          head: pr.head ?? prDetail?.head?.sha ?? null,
+          merged_at: prDetail?.merged_at ?? null,
+          merge_commit_sha: prDetail?.merge_commit_sha ?? null,
+          url: pr.url ?? prDetail?.html_url ?? null,
         });
       } else if (pr.state === 'open') {
         openPrs.push(pr.ref);
@@ -246,7 +280,7 @@ export function runAcceptPreflight({
   const allChildrenClosed = standalone ? true : openChildren.length === 0;
   const allPrsClosed = openPrs.length === 0;
   const issueStatusIssues = [];
-  if (inspectData.state !== 'open') {
+  if (inspectData.state !== 'open' && !inspectData.ready) {
     issueStatusIssues.push(`总 issue ${inspectData.root} 当前状态为 ${inspectData.state}（非 open，仅做只读复核）`);
   }
   if (openChildren.length > 0) {
@@ -456,7 +490,7 @@ export function runAcceptPreflight({
     summary: summaryLines.join('\n'),
   };
 
-  return sanitizeOutput(payload, undefined, { preserveHex64Keys: new Set(['revision']) });
+  return sanitizeOutput(payload, undefined, { preserveHex64Paths: new Set(['issue_status.revision']) });
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
@@ -537,16 +571,15 @@ export function main(argv = process.argv.slice(2)) {
     }
     return res.ready ? 0 : 1;
   } catch (err) {
-    const msg = sanitizeText(err?.message ?? String(err));
     const errPayload = sanitizeOutput({
       schema: ACCEPT_PREFLIGHT_SCHEMA,
       ok: false,
       ready: false,
       read_only: true,
-      error: msg,
+      error: err?.message ?? String(err),
     });
     process.stdout.write(`${JSON.stringify(errPayload)}\n`);
-    process.stderr.write(`[ERROR] ${msg}\n`);
+    process.stderr.write(`[ERROR] ${errPayload.error}\n`);
     return 2;
   }
 }

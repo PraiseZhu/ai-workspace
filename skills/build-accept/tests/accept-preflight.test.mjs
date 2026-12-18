@@ -248,7 +248,22 @@ test('SC1 全绿就绪：子 PR 已合、五机同步提交号对齐、零残留
   assert.match(out.issue_status.revision, /^[0-9a-f]{64}$/);
   assert.ok(out.summary_lines.length >= 4 && out.summary_lines.length <= 10);
   assert.equal(gitNoSign(repoDir, ['status', '--porcelain']), '');
-  assert.ok(calls.every((args) => args[0] === 'api' && !args.includes('-X')));
+
+  // Directly exercise runAcceptPreflight with an in-memory spy gh to verify zero write calls
+  calls.length = 0;
+  const directOut = runAcceptPreflight({
+    gh,
+    issueRef: ROOT,
+    now: NOW,
+    syncReportPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    resultPath,
+    homeDir: root,
+  });
+  assert.equal(directOut.ready, true);
+  assert.ok(calls.length > 0, 'spy gh must record real runAcceptPreflight calls');
+  assert.ok(calls.every((args) => args[0] === 'api' && !args.includes('-X') && !args.includes('-f') && !args.includes('--input')));
 });
 
 test('SC1 缺同步提交号不对齐 + 有残留脏工作树与未清分支：全部显式告警、ready=false、严格不删任何文件', (t) => {
@@ -437,4 +452,255 @@ test('SC1 脱敏输出校验：绝不泄露 64 位设备 ID、UUID 会话 ID、�
   assert.ok(!serialized.includes(fakeColleague), 'must not leak colleague account from local-values');
   assert.ok(!serialized.includes('/Users/secretuser'), 'must not leak raw /Users/<name> path');
   assert.doesNotMatch(out.summary, LOCAL_PATH_RE);
+});
+
+test('回归 P1-1/P1-3：过期同步报告（含本机 main 落后）、缺失 timestamp、dryRun、Windows dirty-skipped 与残缺报告均 fail-closed', (t) => {
+  const { root, repoDir, head: oldMainHead } = makeTempGitRepo(t);
+  const mergedPrHead = 'f'.repeat(40);
+  const { gh } = makeFixture({
+    head: mergedPrHead,
+    prMergedAt: '2026-12-18T09:00:00Z',
+  });
+
+  // 1) Stale sync report (timestamp earlier than PR merged_at) + local main still at oldMainHead
+  const staleReport = writeSyncReport(root, {
+    timestamp: '2026-12-18T07:00:00Z',
+    head: oldMainHead,
+  });
+  const staleOut = runAcceptPreflight({
+    gh,
+    issueRef: ROOT,
+    now: '2026-12-18T09:10:00Z',
+    syncReportPath: staleReport,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+  assert.equal(staleOut.ready, false);
+  assert.equal(staleOut.fleet_sync.ok, false);
+  assert.equal(staleOut.fleet_sync.stale, true);
+  assert.equal(staleOut.fleet_sync.commit_alignment.aligned, false);
+
+  // 2) dryRun=true + Windows dirty-skipped
+  const dryReport = writeSyncReport(root, {
+    timestamp: '2026-12-18T09:05:00Z',
+    dryRun: true,
+    git: {
+      m3max: { ffUpdated: ['Project ClaudeHome'], cleanUpToDate: 5, dirtySkipped: [], branchSkipped: [], errors: [] },
+      'praise-playstation': { 'ai-workspace': { action: 'dirty-skipped', head: mergedPrHead } },
+    },
+  });
+  const dryOut = runAcceptPreflight({
+    gh,
+    issueRef: ROOT,
+    now: '2026-12-18T09:10:00Z',
+    syncReportPath: dryReport,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+  assert.equal(dryOut.ready, false);
+  assert.equal(dryOut.fleet_sync.ok, false);
+  assert.ok(dryOut.fleet_sync.issues.some((m) => m.includes('dryRun')));
+  assert.ok(dryOut.fleet_sync.issues.some((m) => m.includes('dirty-skipped')));
+
+  // 3) Bare incomplete {"status":"OK"} report (missing timestamp/onlineDevices/selfcheck/git)
+  const bareReport = join(root, 'bare-sync.json');
+  writeFileSync(bareReport, JSON.stringify({ status: 'OK' }));
+  const bareOut = runAcceptPreflight({
+    gh,
+    issueRef: ROOT,
+    now: '2026-12-18T09:10:00Z',
+    syncReportPath: bareReport,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+  assert.equal(bareOut.ready, false);
+  assert.equal(bareOut.fleet_sync.ok, false);
+  assert.equal(bareOut.fleet_sync.commit_alignment.aligned, false);
+  assert.ok(bareOut.fleet_sync.issues.some((m) => m.includes('timestamp')));
+
+  // 4) Corrupt JSON sync report -> invalid / degraded / fail-closed
+  const corruptReport = join(root, 'corrupt-sync.json');
+  writeFileSync(corruptReport, '{not-json');
+  const corruptOut = runAcceptPreflight({
+    gh,
+    issueRef: ROOT,
+    now: '2026-12-18T09:10:00Z',
+    syncReportPath: corruptReport,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+  assert.equal(corruptOut.ready, false);
+  assert.equal(corruptOut.fleet_sync.status, 'invalid');
+  assert.equal(corruptOut.fleet_sync.degraded, true);
+});
+
+test('回归 P1-4：与 accept.mjs 口径一致（看画面无前缀必拦、普通 SC 文本含 paid 不误拦、已关未验收 standalone 独立 issue 判就绪）', (t) => {
+  const { root, repoDir, head } = makeTempGitRepo(t);
+  const syncReportPath = writeSyncReport(root, { head, timestamp: '2026-12-18T08:05:00Z' });
+  const { gh } = makeFixture({
+    head,
+    rootScLines: [
+      '- [ ] SC1 弹窗对齐（看画面）。验证：cindy-mac',
+      '- [ ] SC2 普通单测。验证：unit（mock paid 回调）',
+    ],
+  });
+  const insp = inspect(gh, ROOT);
+
+  // SC1 has 看画面 (without 证据： prefix) -> must reject 通过; SC2 mentions paid in parens -> must allow 通过
+  const checkOut = runAcceptPreflight({
+    gh,
+    issueRef: ROOT,
+    now: '2026-12-18T08:10:00Z',
+    syncReportPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    resultData: {
+      revision: insp.revision,
+      closeout_schema: 1,
+      closeout: makeCloseout(PR_REF, 'local:m3max@PraiseZhu/ai-workspace#100'),
+      sc: [
+        { id: 'SC1', result: '通过', evidence_kind: 'auto', evidence_source: 'cli', evidence: 'ok' },
+        { id: 'SC2', result: '通过', evidence: 'node --test exit 0' },
+      ],
+    },
+    homeDir: root,
+  });
+  assert.equal(checkOut.accept_check.result_validation.ok, false);
+  assert.ok(checkOut.accept_check.result_validation.problems.some((m) => m.includes('SC1') && m.includes('看画面')));
+  assert.ok(!checkOut.accept_check.result_validation.problems.some((m) => m.includes('SC2')), 'must not falsely reject SC2');
+
+  // Closed unaccepted standalone (direct) issue -> accept.mjs inspect.ready === true, so accept-preflight must also return ready === true
+  const standaloneRef = 'PraiseZhu/ai-workspace#300';
+  const standalonePath = 'repos/PraiseZhu/ai-workspace/issues/300';
+  const standalonePrRef = 'PraiseZhu/ai-workspace#301';
+  const standaloneUnlinked = `search/issues?q=${encodeURIComponent('is:issue is:open user:PraiseZhu in:body "总 issue" 300')}&per_page=100&page=1`;
+  const standaloneCloseout = makeCloseout(standalonePrRef, 'local:m3max@PraiseZhu/ai-workspace#300');
+  const standaloneResponses = {
+    [`api ${standalonePath}`]: {
+      title: '独立任务自动关闭',
+      state: 'closed',
+      state_reason: 'completed',
+      body: ['## 验收标准', '- [ ] SC1 单测通过。验证：unit', ''].join('\n'),
+    },
+    [`api ${standalonePath}/sub_issues?per_page=100`]: [],
+    [`api ${standalonePath}/comments?per_page=100&page=1`]: [
+      {
+        id: 1,
+        created_at: NOW,
+        user: USER,
+        html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/300#issuecomment-1',
+        body: `批准执行章程：2026-12-18\n\n<!-- approve-exec:charter v1 ${JSON.stringify({
+          mode: 'direct',
+          merge: { auto_request: true, bases: ['main'] },
+          conflict: { same_file: 'serial' },
+          prereview: 'feature',
+          early_start: false,
+          max_parallel: 1,
+          manual_test: '用户',
+          user_words: '批准执行 300',
+          lead_session: 'local:m3max@PraiseZhu/ai-workspace#300',
+          acceptor_session: 'local:build',
+        })} -->`,
+      },
+      {
+        id: 2,
+        created_at: NOW,
+        user: USER,
+        html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/300#issuecomment-2',
+        body: `批准执行 prereview\n\n<!-- approve-exec:event v1 ${JSON.stringify({
+          type: 'prereview', ref: standaloneRef, pr: 301, head, note: OK_NOTE, at: NOW, id: '0000000000000002',
+        })} -->`,
+      },
+      makeHandoffComment(3, standaloneCloseout),
+    ],
+    [`api ${standalonePath}/timeline?per_page=100&page=1`]: [{
+      event: 'cross-referenced',
+      source: { issue: { body: `任务 issue：${standaloneRef}`, pull_request: { url: `${REPO_API_URL}/pulls/301` } } },
+    }],
+    'api repos/PraiseZhu/ai-workspace/pulls/301': {
+      state: 'closed',
+      merged_at: NOW,
+      head: { sha: head },
+      html_url: 'https://github.com/PraiseZhu/ai-workspace/pull/301',
+    },
+    [`api ${standaloneUnlinked}`]: { items: [], total_count: 0, incomplete_results: false },
+  };
+  const standaloneGh = (args) => {
+    const key = args.join(' ');
+    assert.ok(Object.hasOwn(standaloneResponses, key), `unexpected gh call: ${key}`);
+    return structuredClone(standaloneResponses[key]);
+  };
+
+  const standaloneOut = runAcceptPreflight({
+    gh: standaloneGh,
+    issueRef: standaloneRef,
+    now: '2026-12-18T08:10:00Z',
+    syncReportPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+  assert.equal(standaloneOut.issue_status.standalone, true);
+  assert.equal(standaloneOut.accept_check.inspect_ready, true);
+  assert.equal(standaloneOut.ready, true, standaloneOut.issues.join('\n'));
+});
+
+test('回归 P1-5：CLI stderr 经 local-values 脱敏、拦截 owner_ids/大小写变体/file:/// 路径，且保留 https URL', (t) => {
+  const { root, repoDir, head } = makeTempGitRepo(t);
+  const fakeOwnerId = 'owner_secret_98765';
+  const fakeColleague = 'MixedCaseColleague';
+  const lvPath = join(root, 'local-values.json');
+  writeFileSync(lvPath, JSON.stringify({
+    owner_ids: { primary: fakeOwnerId },
+    people: { 'maintainer-c': fakeColleague },
+  }));
+
+  // Trigger CLI error containing local-values secrets -> BOTH stdout and stderr must redact
+  const cli = spawnSync(process.execPath, [
+    SCRIPT,
+    '--issue', `invalid/${fakeColleague}/${fakeOwnerId}`,
+  ], {
+    encoding: 'utf8',
+    env: { ...process.env, AI_WORKSPACE_LOCAL_VALUES: lvPath },
+  });
+  assert.equal(cli.status, 2);
+  assert.ok(!cli.stdout.includes(fakeOwnerId), 'stdout must redact owner_ids');
+  assert.ok(!cli.stderr.includes(fakeOwnerId), 'stderr must redact owner_ids');
+  assert.ok(!cli.stderr.includes(fakeColleague), 'stderr must redact people handle');
+
+  // Verify case-insensitive redaction, file:/// path redaction, and https URL preservation
+  const prevLv = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = lvPath;
+  t.after(() => {
+    if (prevLv === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLv;
+  });
+
+  const { gh } = makeFixture({ head });
+  const syncReportPath = writeSyncReport(root, {
+    status: 'ATTENTION',
+    alerts: [
+      `owner=${fakeOwnerId.toUpperCase()} who=${fakeColleague.toLowerCase()} uri=file:///Users/alice/secret.txt loc=path:/Users/bob/key.pem url=https://example.com/tmp/public-doc`,
+    ],
+    head,
+  });
+  const out = runAcceptPreflight({
+    gh,
+    issueRef: ROOT,
+    now: NOW,
+    syncReportPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+  const serialized = JSON.stringify(out);
+  assert.ok(!serialized.toLowerCase().includes(fakeOwnerId.toLowerCase()));
+  assert.ok(!serialized.toLowerCase().includes(fakeColleague.toLowerCase()));
+  assert.ok(!serialized.includes('/Users/alice'));
+  assert.ok(!serialized.includes('/Users/bob'));
+  assert.ok(serialized.includes('https://example.com/tmp/public-doc'), 'must preserve public https URLs');
 });

@@ -449,3 +449,114 @@ test('SC2 脱敏输出校验：绝不泄露真实 64 位设备 ID、UUID 会话 
   assert.ok(!serialized.includes('/Users/privateuser'), 'must not leak local home path');
   assert.doesNotMatch(JSON.stringify(out.handoff_skeleton), LOCAL_PATH_RE);
 });
+
+test('回归 P1-2：已关闭、已合并但尚未归档的子项在 handoff_skeleton 中不标 state=closed，交接表正常展示 PR 号与 head', (t) => {
+  const { root, repoDir, head } = makeTempGitRepo(t, 'ai-workspace');
+  const { rootRef, rootBody, gh } = buildRunFixture({
+    children: [{
+      repo: 'PraiseZhu/ai-workspace',
+      number: 201,
+      prNumber: 211,
+      head,
+      archived: false,
+    }],
+  });
+  const syncReportPath = writeSyncReport(root, head);
+
+  const out = runCloseoutPreflight({
+    gh,
+    rootRef,
+    now: NOW,
+    syncReportPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+
+  assert.equal(out.handoff_skeleton.check.rows.length, 1);
+  assert.equal(out.handoff_skeleton.check.rows[0].state, 'merged');
+  assert.notEqual(out.handoff_skeleton.check.rows[0].state, 'closed');
+
+  const rendered = renderAcceptanceHandoff({
+    ledger: out.handoff_skeleton.ledger,
+    check: out.handoff_skeleton.check,
+    result: out.handoff_skeleton.result,
+    scs: rootScs(rootBody),
+    n: out.handoff_skeleton.round,
+    now: NOW,
+  });
+  assert.match(rendered, /#211（已合并）/);
+  assert.ok(!rendered.includes('计划时已关闭'), 'must not erase merged PR row as 计划时已关闭');
+});
+
+test('回归 P1-3/P2-1：跨仓非主仓 dirtySkipped、过期/损坏报告、已关闭无合并 PR 子项均显式阻断且 blockers 非空', (t) => {
+  const repoA = makeTempGitRepo(t, 'ai-workspace');
+  const repoB = makeTempGitRepo(t, 'vigil');
+
+  // 1) Cross-repo: non-primary repo (Project Vigil) dirtySkipped in sync report -> fail-closed
+  const { rootRef: crossRoot, gh: crossGh } = buildRunFixture({
+    children: [
+      { repo: 'PraiseZhu/ai-workspace', number: 201, prNumber: 211, head: repoA.head, session: 'local:1' },
+      { repo: 'PraiseZhu/vigil', number: 538, prNumber: 540, head: repoB.head, session: 'local:2' },
+    ],
+  });
+  const dirtyCrossSync = writeSyncReport(repoA.root, repoA.head, {
+    git: {
+      m3max: { ffUpdated: ['Project ClaudeHome'], cleanUpToDate: 4, dirtySkipped: ['Project Vigil'], branchSkipped: [], errors: [] },
+      'praise-playstation': { 'ai-workspace': { action: 'bundle-synced', head: repoA.head } },
+    },
+  });
+  const crossOut = runCloseoutPreflight({
+    gh: crossGh,
+    rootRef: crossRoot,
+    now: NOW,
+    syncReportPath: dirtyCrossSync,
+    repoDirs: [
+      `PraiseZhu/ai-workspace=${repoA.repoDir}`,
+      `PraiseZhu/vigil=${repoB.repoDir}`,
+    ],
+    discoverRepos: false,
+    homeDir: repoA.root,
+  });
+  assert.equal(crossOut.ready_for_closeout, false);
+  assert.equal(crossOut.fleet_sync.ok, false);
+  assert.ok(crossOut.blockers.some((b) => b.includes('Project Vigil')));
+
+  // 2) Child closed as completed WITHOUT any merged PR -> ready_for_closeout=false AND explicit blocker (never 0 blockers)
+  const { rootRef: noPrRoot, gh: noPrGh } = buildRunFixture({
+    children: [
+      { repo: 'PraiseZhu/ai-workspace', number: 205, prNumber: null, closed: true, stateReason: 'completed' },
+    ],
+  });
+  const okSync = writeSyncReport(repoA.root, repoA.head);
+  const noPrOut = runCloseoutPreflight({
+    gh: noPrGh,
+    rootRef: noPrRoot,
+    now: NOW,
+    syncReportPath: okSync,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoA.repoDir}`],
+    discoverRepos: false,
+    homeDir: repoA.root,
+  });
+  assert.equal(noPrOut.ready_for_closeout, false);
+  assert.ok(noPrOut.blockers.length > 0, 'blockers must explain why ready_for_closeout is false');
+  assert.ok(noPrOut.blockers.some((b) => b.includes('已关闭但无已合并 PR') && b.includes('PraiseZhu/ai-workspace#205')));
+});
+
+test('回归 P1-5：CLI stderr 经 local-values 脱敏，拦截 owner_ids 与大小写变体', (t) => {
+  const { root } = makeTempGitRepo(t, 'ai-workspace');
+  const fakeOwnerId = 'owner_closeout_secret';
+  const lvPath = join(root, 'local-values.json');
+  writeFileSync(lvPath, JSON.stringify({ owner_ids: { main: fakeOwnerId } }));
+
+  const cli = spawnSync(process.execPath, [
+    SCRIPT,
+    '--root', `bad/${fakeOwnerId.toUpperCase()}`,
+  ], {
+    encoding: 'utf8',
+    env: { ...process.env, AI_WORKSPACE_LOCAL_VALUES: lvPath },
+  });
+  assert.equal(cli.status, 2);
+  assert.ok(!cli.stdout.toLowerCase().includes(fakeOwnerId.toLowerCase()));
+  assert.ok(!cli.stderr.toLowerCase().includes(fakeOwnerId.toLowerCase()));
+});
