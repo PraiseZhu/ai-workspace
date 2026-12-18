@@ -2816,3 +2816,33 @@ test('PraiseZhu/ai-workspace#243 P1: gateway local-values sync ships only owner_
   assert.equal(res.modelGroups.error, undefined, `unexpected modelGroups.error: ${res.modelGroups.error}`);
   assert.equal(res.modelGroups.device, 'praise-cloud');
 });
+
+test('#364 SC1: claude/settings.shared.json credential write locks follow claude doctor rules (Edit only, no Write, no single-slash)', () => {
+  const shared = JSON.parse(readFileSync(join(REPO_ROOT, 'claude', 'settings.shared.json'), 'utf8'));
+  const deny = shared.permissionsDenyShared || [];
+  const editRules = deny.filter((r) => r.startsWith('Edit('));
+  const writeRules = deny.filter((r) => r.startsWith('Write('));
+  assert.equal(writeRules.length, 0, `claude doctor rejects Write(path) rules: ${writeRules.join(', ')}`);
+  assert.ok(editRules.length >= 19, `expected credential Edit(...) deny locks, got ${editRules.length}`);
+  for (const rule of deny) {
+    assert.doesNotMatch(
+      rule,
+      /^(?:Read|Edit|Write)\((?:\/Users\/|\/home\/|\/root\/|[A-Za-z]:[\\/][Uu]sers[\\/]|\/\*\*\/|\/\.claude\/)/,
+      `claude doctor rejects single-slash rule: ${rule}`,
+    );
+  }
+  for (const keyPath of [
+    '**/.env',
+    '**/.env.*',
+    '**/*.key',
+    '**/*.pem',
+    '~/.ssh/id_*',
+    '~/.claude/.credentials.json*',
+    '~/.claude/cindy-long-lived-token*',
+    '~/.config/agent-secret*/**',
+    '//root/.ssh/**',
+  ]) {
+    assert.ok(deny.includes(`Read(${keyPath})`), `missing Read lock for ${keyPath}`);
+    assert.ok(deny.includes(`Edit(${keyPath})`), `missing Edit lock for ${keyPath}`);
+  }
+});
