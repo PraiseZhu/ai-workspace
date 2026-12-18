@@ -38,6 +38,7 @@ description: BUILD 收到「批准执行 <总 issue>」时开 lead，收到看�
    - admin 合并
    - 改 CI
 6. **BUILD 自己开 issue 时写优先级**：BUILD 自己开总 issue 或独立 issue 时，同样在首行引用块下写一行 `优先级：P<0-3>（依据：…）`（规则见 `open-issue` 第 1 节与 PraiseZhu/vigil#62）。
+7. **夜间不派单**（2026-12-18，PraiseZhu/ai-workspace#349）：`dispatch-run.py` 在夜间静默窗（默认 `00:00-08:30` Asia/Shanghai）内整轮跳过，只输出 `{"skipped":"quiet_window",…}` 回执，不抢锁、不读写状态文件、不发消息；待派 issue 留在看板上，窗外第一轮照常派出。用户当次要求夜里开工时，手动跑一次加 `--ignore-quiet-window`。配置见 [README](README.md#夜间静默窗)。
 
 ## BUILD 直派会话统一尾注
 
@@ -146,9 +147,18 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
    - PR 正文必写三段：**根因**（哪个提交、为何坏、为何当时检查没拦住）、**涉及面**（用 `git grep` 列出同样写法的其他位置、调用方、受影响的其他工作流如 nightly 及开着的 PR）、**防再犯**（撤掉修复就失败的测试或补检查规则）；
    - 派单末尾必带「BUILD 直派会话统一尾注」：`发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。`
 
+## 主会话瘦身
+
+2026-12-18 起（PraiseZhu/ai-workspace#348），BUILD 主会话只放要 BUILD 拍板或处理的事，巡检取证不进主会话：
+
+1. **上线后核与常规巡检用独立短会话**：上线后核、漏交巡检、群会话清理、部署漂移这类巡检，默认挂独立的无状态定时任务（不开持久会话、用轻量模型）取证。正常、无新动态时本轮静默结束，不给主会话发消息。
+2. **只发精简摘要**：只有发现异常或需要拍板时，才用 `send_to_session` 给主会话发一条摘要：首行是固定前缀（如 `[巡检] 漏交需求 …`、`[部署漂移] …`），正文只写结论、涉及的 issue 或 PR、会话链接和需要的决定，不贴原始日志、工具输出或整段聊天记录。
+3. **能用脚本判断的先用前置检查**：巡检能用确定性脚本判断「这轮有没有事」时，挂 `preRunHook`，没事就 exit 2 跳过模型。漏交巡检挂 `scripts/missed-demand-hook.mjs`（用法见 [README](README.md#漏交巡检前置检查)）：只读本机 Cindy 库，三项都没命中时零 token 跳过；库或游标读不了时回退放行，由模型全量巡检。
+4. **夜间静默**：看板派单和部署漂移脚本自带夜间静默窗（默认 `00:00-08:30` Asia/Shanghai），夜里不往主会话推非紧急消息，白班第一轮补发。定时任务的 cron 白班窗（`9-23` 点）照常保留，脚本护栏是第二道保险。
+
 ## 收到部署漂移提醒
 
-M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`：`node ~/.claude/skills/build-accept/scripts/deploy-drift.mjs --cindy-script`，可选 `--target-session <BUILD 主会话 ID>` 或环境变量 `BUILD_ACCEPT_TARGET_SESSION_ID`，授 `sessions.dispatch` 能力；不带 `--cindy-script` 仅只读输出 JSON、不发消息；目标清单 `~/.claude/skills/build-accept/deploy-targets.json`，状态在 `~/.claude/state/build-accept/deploy-drift-state.json`）对比各服务仓线上版本与 `main`。脚本只发现、只提醒，不自己部署。BUILD 收到首行为 `[部署漂移]` 的消息时按以下口径处理（沿用 2026-12-07、2026-12-11 部署授权口径）：
+M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`：`node ~/.claude/skills/build-accept/scripts/deploy-drift.mjs --cindy-script`，可选 `--target-session <BUILD 主会话 ID>` 或环境变量 `BUILD_ACCEPT_TARGET_SESSION_ID`，授 `sessions.dispatch` 能力；不带 `--cindy-script` 仅只读输出 JSON、不发消息；目标清单 `~/.claude/skills/build-accept/deploy-targets.json`，状态在 `~/.claude/state/build-accept/deploy-drift-state.json`）对比各服务仓线上版本与 `main`。脚本只发现、只提醒，不自己部署。夜间静默窗（默认 `00:00-08:30` Asia/Shanghai）内照常巡检、照常记录读不到线上版本的起始时间，但不推送提醒、不记「已报」，窗外第一轮照常推送（结果里 `status` 为 `QUIET_WINDOW`，`deferredAlerts` 是推迟的条数）；`--ignore-quiet-window` 本轮无视静默窗。BUILD 收到首行为 `[部署漂移]` 的消息时按以下口径处理（沿用 2026-12-07、2026-12-11 部署授权口径）：
 
 1. **先核对当下漂移事实**：从消息读出仓名、线上短提交号、main 短提交号、落后 PR 列表与部署入口；必要时在 M4 PRO 跑一次 `node ~/.claude/skills/build-accept/scripts/deploy-drift.mjs --dry-run` 复核是否已经上线。
 2. **区分是否已有部署授权**：
