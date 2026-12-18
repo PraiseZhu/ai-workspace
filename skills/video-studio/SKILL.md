@@ -23,43 +23,45 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 | `init --project <目录> --title <片名>` | 在已有 git 项目铺片子目录模板 | 已实现（子 1） |
 | `validate --film <目录>` | 校验 `film.json` 与 `shots.json` 字段、重叠、总时长（±1 帧）、模式（`A`/`C`）与外传白名单 | 已实现（子 1） |
 | `status --film <目录> [--json]` | 从片子文件现算各镜头阶段与在途单数（只读，不写状态文件） | 已实现（子 1） |
-| `scope --film <目录> [--json]` | 计算批准范围指纹 `scope_sha256` | 已实现（子 1） |
-| `adopt --project <目录> --asset-list <清单>` | 接管已有项目为片子，只新增文件不改已有文件 | 已实现（子 1） |
+| `scope --film <目录> [--check] [--json]` | 计算批准范围指纹 `scope_sha256`；`--check` 核对当前指纹是否被最新一版带范围的已签批准覆盖，不覆盖退出码 `2`（`SCOPE_MISMATCH`） | 已实现（子 1；`--check` 子 12） |
+| `adopt --project <目录> --asset-list <清单> [--warmth-unit ratio\|diff]` | 接管已有项目为片子，只新增文件不改已有文件；`--warmth-unit` 声明资产清单冷暖值的单位 | 已实现（子 1；`--warmth-unit` 子 12） |
 | `contract --film <目录> --shot <镜头> [--json]` | 合并设定卡、片子铁律与镜头字段，输出镜头契约与 `contract_sha256` | 已实现（子 1） |
 | `order check --film <目录> --ledger mivo [--est <张>] [--est-videos <段>] [--est-sec <秒>]` | 输出已验签余额（和 `order add` 同一份计算，不读 `film.json` 未签名预算），预计用量超出余额时拒绝 | 已实现（子 1；子 9 改走验签） |
-| `order add --film <目录> --order <号> --shot <镜> --step <步> --maker-model <模型> …` | 经输入门禁校验后追加下单记录到 `orders.jsonl` | 已实现（子 1） |
-| `order collect --film <目录> --order <号> --files <路径,…> [--route <实际通道>]` | 收取产物计算 sha256，实际通道与声明不同时写 `route_drift: true` | 已实现（子 1） |
+| `order add --film <目录> --order <号> --shot <镜> --step <步> --maker-model <模型> …` | 经输入门禁与范围门（同 `scope --check`，含本地 render 单）校验后追加下单记录到 `orders.jsonl` | 已实现（子 1；范围门子 12） |
+| `order collect --film <目录> --order <号> --files <路径,…> [--route <实际通道>]` | 收取产物计算 sha256，实际通道与声明不同时写 `route_drift: true`；视频单逐个解码记实出帧数与 `actual_duration_sec`，预算已用秒数按请求与实出取大 | 已实现（子 1；实出记账子 14），见 [docs/orders.md](docs/orders.md) |
 | `order fail --film <目录> --order <号> --reason <原因>` | 外部服务明确失败时记录失败 | 已实现（子 1） |
+| `order trim --film <目录> --order <视频单号> [--file <原片段>] [--shot <镜>] [--start <帧>] [--end <帧>] [--out <shots/ 下路径>]` | 把视频单交回的片段带来路裁到契约帧数（帧号从 0 起，`--end` 默认按契约帧数算），派生片段记在原单号下、`credits: 0`，原片段只读不动；之后用派生片段跑 `qc-program`、验片和合成 | 已实现（子 14），见 [docs/orders.md](docs/orders.md) |
 | `audit --film <目录> [--sha <sha或文件>]` | 列出镜头目录查不到来路的文件，或打印完整来路链 | 已实现（子 1） |
 | `import --film <目录> --shot <镜> --file <文件> --source flow\|manual` | 登记手工片段，来路记 `import`、积分记 `0` | 已实现（子 1） |
 | `egress check --film <目录> --asset <路径> --service <服务>` | 检查素材是否允许发往目标服务；要求的关卡批准走 `gate verify` 同一套验签 | 已实现（子 1；子 9 改走验签） |
-| `gate request\|sign\|verify\|status` | 关卡请求、BUILD Ed25519 签名、验签与关卡状态现算 | 已实现（子 3），见 [docs/approvals.md](docs/approvals.md) |
-| `qc-program --film <目录> --shot <镜>` | 逐帧程序检查（闪白、突变/回跳、停帧、短时事件、音画差、颗粒分数、参考帧统计） | 未实现，见子 4 |
-| `assemble --film <目录> --edl <剪辑表>` | 按剪辑表拼出母版（ProRes 422 HQ）与交付版（H.264），仅用配乐轨 | 未实现，见子 4 |
-| `repair plan --film <目录> --shot <镜>` | 读取验片报告并按缺陷表给出下一步对症修法 | 未实现，见子 5 |
-| `plan --film <目录> [--json]` | 计算每镜风险分、标出 3 个样片镜头与推荐做法（A/C） | 未实现，见子 5 |
-| `learn record --film <目录> --shot <镜>` | 向资料库追加配方记录 | 未实现，见子 5 |
-| `metrics --film <目录> [--json]` | 现算 5 项过程指标 | 未实现，见子 5 |
-| `render --film <目录> --shot <镜> [--frames <帧号,…>]` | 做法 C：本机 three.js + 无头 Chrome 确定性逐帧渲染 | 未实现，见子 6 |
-| `vs-reconcile.mjs` / `vs-tick.py` | 视频对账纯计算与 M4 本机脚本模式定时叫醒 | 未实现，见子 7 |
-| `qc pack\|record\|report` | 生成看图验片包（白边编号、2×2 放大、对照图）与校验验片报告 | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
-| `exam run\|pack\|grade\|status` | 考卷运行、出卷、判分与可信表 `trust.json` | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
+| `gate request\|sign\|verify\|status` | 关卡请求、BUILD Ed25519 签名、验签与关卡状态现算；`g0`/`g2`/`g3`/`budget` 请求的 `--file` 或 `--pack` 覆盖的文件里必须有图片或视频（请求记 `media`，签名时按文件重算，对不上报 `MEDIA_MISMATCH`，没有报 `NO_MEDIA`）；关卡 1 在 `config/budget.default.json` 默认上限内由 BUILD 直接签 | 已实现（子 3；画面与关卡 1 上限子 13），见 [docs/approvals.md](docs/approvals.md) |
+| `qc-program --film <目录> --shot <镜> [--video <片段>\|--image <图>] [--attempt <N>]` | 逐帧程序检查（帧数、闪白、突变/回跳、停帧、短时事件、音画差、颗粒分数、参考帧统计）；输入是 `order trim` 派生片段时记 `input.trimmed_from`；参考帧统计超容差写看图确认题 `vision_questions` | 已实现（子 4；裁帧与看图题子 14），见 [docs/qc-program.md](docs/qc-program.md) |
+| `assemble --film <目录> --edl <剪辑表>` | 按剪辑表拼出母版（ProRes 422 HQ）与交付版（H.264），仅用配乐轨 | 已实现（子 4） |
+| `repair plan --film <目录> --shot <镜>` | 读取验片报告并按缺陷表给出下一步对症修法 | 已实现（子 5），见 [docs/repair.md](docs/repair.md) |
+| `plan --film <目录> [--json]` | 计算每镜风险分、标出 3 个样片镜头与推荐做法（A/C） | 已实现（子 5） |
+| `learn record --film <目录> --shot <镜>` | 向资料库追加配方记录 | 已实现（子 5） |
+| `metrics --film <目录> [--json]` | 现算 5 项过程指标 | 已实现（子 5） |
+| `render --film <目录> --shot <镜> [--frames <帧号,…>]` | 做法 C：本机 three.js + 无头 Chrome 确定性逐帧渲染 | 已实现（子 6），见 [docs/render.md](docs/render.md) |
+| `vs-reconcile.mjs` / `vs-tick.py` | 视频对账纯计算与 M4 本机脚本模式定时叫醒 | 已实现（子 7），见 [docs/reconcile.md](docs/reconcile.md) |
+| `qc pack\|record\|report` | 生成看图验片包（白边编号、2×2 放大、对照图）与校验验片报告；`qc pack --stage candidate\|final\|sample`（默认 `final`）定验片阶段，候选版只要 `video-qc`，脸部特写的定稿版和样片还要 `video-qc-b`，只过候选版的脸部特写不能下视频单；与 `qc-program` 用同一个 `--attempt` 时，程序检查的看图确认题进包，必需路由都答过就不再记 `needs_human: ["program"]` | 已实现（子 8；`--stage` 子 13；看图题进包子 14），见 [docs/qc-vision.md](docs/qc-vision.md) |
+| `exam run\|pack\|grade\|status` | 考卷运行、出卷、判分与可信表 `trust.json`；`exam pack --suite likeness-<系列>` 必须带 `--film <同系列片子目录>`，角色设定从片子设定卡读、和正式验片同源 | 已实现（子 8；`--film` 子 12），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `escape add --film <目录> --shot <镜> --file <文件> --defect <类> --words "<原话>"` | 漏检回灌：把用户发现的漏检收入考卷并标记待重考 | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `accept --film <目录> [--sessions-closed]`、`accept files\|waive` | BUILD 交片终验 10 项、关卡 3 覆盖清单、签名免检记录 | 已实现（子 9），见 [docs/accept.md](docs/accept.md) |
 | `cloud plan\|record` | 关卡 3 批准后云端归档清单与回读 md5 校验 | 已实现（子 9），见 [docs/accept.md](docs/accept.md) |
+| `dispatch <director\|story\|art\|make\|qc\|qc-b\|tweak> --film <目录> [--prompt <任务正文>] [--json]`、`dispatch record --film <目录> --role <角色> --receipt <回执>` | 输出该角色的派工模板（只带 `video-*` 的 `model_group`，不带 `model`、`agent`、模型所在电脑和 `effort`）；派完用会话读回登记到 `workers.jsonl`，路由不符或 `managed_by` 为空退出码 `2`，没登记的执行者被视频对账报 `worker_unregistered` | 已实现（子 13），见 [README.md](README.md) |
 
 ## 角色与路由约定
 
 视频工坊会话和 Worker 统一使用 `video-*` 路由，不借用 `praise-*`：
 
-- 导演 lead：`video-director`（开会话另设 `effort: "persistent"`，部署在配置键 `device_ids["m4-pro"]` 指定的设备）
+- 导演 lead：`video-director`（不另设档位，以路由为准；部署在配置键 `device_ids["m4-pro"]` 指定的设备）
 - 编剧：`video-story`
 - 美术：`video-art`
 - 制作：`video-make`
 - 看图验片：`video-qc`（脸部特写双人复核加派 `video-qc-b`）
 - 小改：`video-tweak`
 
-派活模板由 `scripts/lib/dispatch.mjs` 生成，运行前从本机配置 `~/.config/ai-workspace/local-values.json`（可用 `AI_WORKSPACE_LOCAL_VALUES` 覆盖）读取真实路径与设备标识，缺键直接报错，不使用默认值兜底。
+开会话、派 Worker 一律照 `vs.mjs dispatch <角色> --film <片子目录>` 的模板只传 `model_group`，派完用 `vs.mjs dispatch record` 登记。派活模板由 `scripts/lib/dispatch.mjs` 生成，运行前从本机配置 `~/.config/ai-workspace/local-values.json`（可用 `AI_WORKSPACE_LOCAL_VALUES` 覆盖）读取真实路径与设备标识，缺键直接报错，不使用默认值兜底。
 
 ## 三方协作规矩
 
