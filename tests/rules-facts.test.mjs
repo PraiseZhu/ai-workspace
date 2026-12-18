@@ -378,3 +378,16 @@ test('real-device flow runs before merge, asks before install outside approve-ex
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('orca-model-routing keeps ops schedules off high-tier models (#351)', () => {
+  const routing = readFileSync(new URL('claude/rules/orca-model-routing.md', repo), 'utf8');
+  const clause = routing.split(/\r?\n/).find((line) => line.includes('运维定时档位红线'));
+  assert.ok(clause, 'missing ops schedule tier clause in claude/rules/orca-model-routing.md');
+  for (const marker of ['巡检', '归档', '记忆整理', '只读检查', '轻量国产模型', '`medium`',
+    '无状态短会话', '不继承全局 `max`', '`praise-decide`', '`praise-write-*`', '高档订阅模型',
+    '`praise-review` / `praise-review-deep`', '独立审查链路', '`sync/model-groups.routes.json`']) {
+    assert.ok(clause.includes(marker), 'ops schedule clause missing: ' + marker);
+  }
+  assert.match(clause, /禁止走 `praise-decide`/);
+  assert.match(clause, /禁止直连[^。；]*高档订阅模型/);
+});
