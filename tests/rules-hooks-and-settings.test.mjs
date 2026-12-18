@@ -119,10 +119,18 @@ test('mounted hooks in claude/settings.shared.json converge to <= 18 hard guardr
           tokenOptimizerCount += 1;
         } else {
           nonTokenOptimizerCount += 1;
+          const maxSeconds = h.async === true ? 25 : 10;
           assert.ok(
-            typeof h.timeout === 'number' && h.timeout >= 1 && h.timeout <= 10,
-            `hard-guardrail hook must have a short second-scale timeout 1..10s (${eventName}: ${cmd} -> ${h.timeout})`,
+            typeof h.timeout === 'number' && h.timeout >= 1 && h.timeout <= maxSeconds,
+            `hard-guardrail hook must have a bounded second-scale timeout 1..${maxSeconds}s (${eventName}: ${cmd} -> ${h.timeout})`,
           );
+          if (cmd.includes('post-bash-pr-created.js')) {
+            assert.equal(h.async, true, 'post-bash-pr-created.js must run async to avoid blocking the tool loop');
+            assert.ok(
+              h.timeout >= 20,
+              `post-bash-pr-created.js timeout (${h.timeout}s) must cover its 5s SQLite + 15s watch.py add budget`,
+            );
+          }
         }
         for (const r of retired) {
           assert.equal(cmd.includes(r), false, `retired hook still mounted in ${eventName}: ${r}`);

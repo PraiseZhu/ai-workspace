@@ -276,7 +276,8 @@
           {
             "type": "command",
             "command": "node \"{{CLAUDE_DIR}}/scripts/hooks/post-bash-pr-created.js\"",
-            "timeout": 5
+            "timeout": 20,
+            "async": true
           }
         ]
       },
