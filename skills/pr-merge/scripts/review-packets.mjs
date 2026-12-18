@@ -133,7 +133,8 @@ function hasLocalCi(repoDir) {
 
 function hasConfiguredLightRoute() {
   try {
-    const routes = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url), 'utf8'))
+    const config = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url), 'utf8'))
+    const routes = Array.isArray(config) ? config : config?.routes
     return Array.isArray(routes) && routes.some((route) => route?.id === 'praise-review-light')
   } catch {
     return false
@@ -178,7 +179,7 @@ export function buildPackets(opts, pr) {
         `\nBoundaries：${DONT_RULE}不跑会对外发消息或推送的入口。`,
       ].join('')
   const risk = classifyReviewRisk(files)
-  const configuredLight = hasConfiguredLightRoute()
+  const configuredLight = typeof opts.lightRouteConfigured === 'boolean' ? opts.lightRouteConfigured : hasConfiguredLightRoute()
   const reviewRoute = risk.tier === 'light' && !configuredLight ? 'praise-review' : risk.route
   const reviewRouteNote = risk.tier === 'light' && !configuredLight
     ? `${risk.route} 未配置，已显式回退到 praise-review`

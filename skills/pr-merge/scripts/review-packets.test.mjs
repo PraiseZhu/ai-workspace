@@ -234,13 +234,13 @@ test('#314 边界：重命名文件的 previous_filename 纳入风险判定；�
   assert.throws(() => main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: badGh }), /不是数组/)
 })
 
-test('SC2：轻档输出 review_tier/e2e_mode，并在 praise-review-light 未配置时显式回退', () => {
+test('SC2：轻档输出 review_tier/e2e_mode，并在路由未配置时显式回退', () => {
   const out = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
     gh: fakeRepoGh('PraiseZhu/panoptes', 299, { pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]] }),
   })
   assert.equal(out.review_tier, 'light')
-  assert.equal(out.review_route, 'praise-review')
-  assert.match(out.review_route_note, /praise-review-light 未配置.*praise-review/)
+  assert.equal(out.review_route, 'praise-review-light')
+  assert.equal(out.review_route_note, undefined)
   assert.equal(out.e2e_mode, 'required')
 
   const withCi = buildPackets({
@@ -256,4 +256,19 @@ test('SC2：轻档输出 review_tier/e2e_mode，并在 praise-review-light 未�
     url: 'https://github.com/PraiseZhu/panoptes/pull/299',
   })
   assert.equal(withCi.e2e_mode, 'ci-sufficient')
+
+  const fallback = buildPackets({
+    repo: 'PraiseZhu/panoptes',
+    number: 299,
+    issue: 'PraiseZhu/panoptes#1',
+    lightRouteConfigured: false,
+    files: [{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }],
+  }, {
+    head: HEAD,
+    base: 'main',
+    title: 't',
+    url: 'https://github.com/PraiseZhu/panoptes/pull/299',
+  })
+  assert.equal(fallback.review_route, 'praise-review')
+  assert.match(fallback.review_route_note, /praise-review-light 未配置.*praise-review/)
 })
