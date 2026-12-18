@@ -1,6 +1,6 @@
 ---
 name: hatch-pet
-description: Create, repair, validate, preview, and package Codex animated pets and 8x9 spritesheets (with pet.json, QA sheets, previews) from art/screenshots/refs using $imagegen and bundled scripts.
+description: Hatch, create, repair, validate, preview, and package Codex animated pets and 8x9 spritesheets (with pet.json, QA sheets, previews) from art/screenshots/refs using $imagegen and bundled scripts.
 ---
 
 # Hatch Pet
