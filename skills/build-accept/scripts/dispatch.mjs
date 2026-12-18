@@ -52,8 +52,39 @@ const ROOT_TITLE_RE = /^\s*\[总\]/;
 const CHILD_TITLE_RE = /^\s*\[子[^\]]*\]/;
 const EXPLICIT_DEP_REF_RE = /(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)/g;
 
-export function formatDispatchMessage(ref) {
-  return `批准执行 ${ref}\n${STANDING_AUTHORIZATION_TEXT}`;
+export function formatDispatchMessage(ref, sameFileConflicts = []) {
+  const lines = [`批准执行 ${ref}`, STANDING_AUTHORIZATION_TEXT];
+  for (const conflict of sameFileConflicts) {
+    const issue = String(conflict?.withIssue ?? conflict?.withRoot ?? '').trim();
+    const file = String(conflict?.file ?? '').trim();
+    if (issue && file) {
+      lines.push(`与 ${issue} 同改 ${file}：后合的一方先同步 main 再推`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function concreteScope(value) {
+  const scope = String(value ?? '').trim().replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+/g, '/');
+  if (!scope || /[*?]/.test(scope) || scope.endsWith('/')) return null;
+  return scope;
+}
+
+function sameFilePairs(candidate, activeRoot, repo) {
+  const candidateScopes = candidate?.scopesByRepo?.[repo] ?? candidate?.scopes ?? [];
+  const activeScopes = activeRoot?.scopesByRepo?.[repo] ?? activeRoot?.scopes ?? [];
+  const pairs = [];
+  for (const candidateScope of candidateScopes) {
+    const candidateFile = concreteScope(candidateScope);
+    if (!candidateFile) continue;
+    for (const activeScope of activeScopes) {
+      const activeFile = concreteScope(activeScope);
+      if (activeFile && activeFile === candidateFile) {
+        pairs.push({ withIssue: activeRoot?.ref ?? 'active-root', file: candidateFile });
+      }
+    }
+  }
+  return pairs;
 }
 
 export function formatNeedsFormatReason(invalidItems) {
@@ -895,6 +926,7 @@ export function planDispatch({
   const queued = [];
   const candidateValves = {};
   const closedValves = [...closedGlobal];
+  const sameFileConflicts = [];
 
   if (closedGlobal.length > 0) {
     for (const c of eligibleSorted) {
@@ -942,6 +974,27 @@ export function planDispatch({
         closedValves.push({ ...overlapVerdict, ref: c.ref });
       }
 
+      const candidateSameFiles = [];
+      for (const active of effectiveActiveRoots) {
+        const sameFileRepos = new Set([String(c.repo ?? '').toLowerCase(), ...Object.keys(c.scopesByRepo ?? {}).map((repo) => repo.toLowerCase())]);
+        for (const repo of sameFileRepos) {
+          for (const pair of sameFilePairs(c, active, repo)) candidateSameFiles.push(pair);
+        }
+      }
+      for (const pair of overlapVerdict.metrics?.sameFiles ?? []) {
+        candidateSameFiles.push({ withIssue: pair.withRoot, file: pair.file });
+      }
+      const dedupedSameFiles = [];
+      const seenSameFiles = new Set();
+      for (const pair of candidateSameFiles) {
+        const key = `${String(pair.withIssue).toLowerCase()}\u0000${pair.file}`;
+        if (!pair.file || seenSameFiles.has(key)) continue;
+        seenSameFiles.add(key);
+        const normalized = { candidate: c.ref, withIssue: pair.withIssue, file: pair.file };
+        dedupedSameFiles.push({ withIssue: pair.withIssue, file: pair.file });
+        sameFileConflicts.push(normalized);
+      }
+
       if (blockers.length > 0) {
         queued.push({
           ref: c.ref,
@@ -958,7 +1011,8 @@ export function planDispatch({
           priority: c.priority,
           createdAt: c.createdAt,
           target: 'BUILD',
-          message: formatDispatchMessage(c.ref),
+          message: formatDispatchMessage(c.ref, dedupedSameFiles),
+          sameFileConflicts: dedupedSameFiles,
         });
         effectiveActiveRoots.push({
           ref: c.ref,
@@ -987,6 +1041,7 @@ export function planDispatch({
       closed: closedValves,
       disabled: disabledValves,
     },
+    sameFileConflicts,
   };
 }
 
@@ -1197,7 +1252,11 @@ export function runDispatch({
   const repoCardsByRepo = {};
   const repoValves = {};
   const readRepoCardFn = collectors.readRepoCard ?? readRepoCard;
-  const collectRepoQueueFn = collectors.repoMergeQueue ?? ((repo) => collectRepoMergeQueue(ghByOwner(repo.split('/')[0]), repo));
+  const collectRepoQueueFn = collectors.repoMergeQueue ?? ((repo) => collectRepoMergeQueue(
+    ghByOwner(repo.split('/')[0]),
+    repo,
+    new Set([String(owner).toLowerCase()]),
+  ));
   for (const [repoKey, repoName] of candidateRepos.entries()) {
     try {
       const card = readRepoCardFn(repoName);

@@ -297,10 +297,15 @@ test('SC3: 阀门①只挡超限的那一个仓，同轮其他仓照常派单；
     },
   });
 
-  assert.deepEqual(plan.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#302']);
-  assert.deepEqual(plan.queued.map((q) => q.ref), ['xindong/cindy-mivo-plugin#301', 'PraiseZhu/ai-workspace#303']);
+  assert.deepEqual(plan.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#302', 'PraiseZhu/ai-workspace#303']);
+  assert.deepEqual(plan.queued.map((q) => q.ref), ['xindong/cindy-mivo-plugin#301']);
   assert.equal(plan.queued[0].blockedBy[0].valve, 'repo_merge_queue');
-  assert.equal(plan.queued[1].blockedBy[0].valve, 'code_overlap');
+  assert.deepEqual(plan.sameFileConflicts, [{
+    candidate: 'PraiseZhu/ai-workspace#303',
+    withIssue: 'PraiseZhu/ai-workspace#302',
+    file: 'skills/foo/a.mjs',
+  }]);
+  assert.match(plan.toDispatch[1].message, /与 PraiseZhu\/ai-workspace#302 同改 skills\/foo\/a\.mjs：后合的一方先同步 main 再推/);
 });
 
 test('SC4: 有阀门关闭时按 P0→P1→P2、同档被依赖优先、创建时间早优先排队，且不给在推进总 issue 或 lead 发消息', () => {

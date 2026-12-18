@@ -41,9 +41,9 @@ test('SC3: 阀门① 同一仓等着进 main 的非草稿 PR 5 开、6 关，采
   const ghMock = (args) => {
     assert.equal(args[1], 'repos/xindong/cindy-mivo-plugin/pulls?state=open&base=main&per_page=100&page=1');
     return [
-      { number: 1, draft: false },
+      { number: 1, draft: false, user: { login: 'PraiseZhu' } },
       { number: 2, draft: true },
-      { number: 3, draft: false },
+      { number: 3, draft: false, user: { login: 'PraiseZhu' } },
     ];
   };
   const snap = collectRepoMergeQueue(ghMock, 'xindong/cindy-mivo-plugin');
@@ -56,6 +56,19 @@ test('SC3: 阀门① 同一仓等着进 main 的非草稿 PR 5 开、6 关，采
   assert.equal(unknownVerdict.open, false);
   assert.equal(unknownVerdict.unknown, true);
   assert.match(unknownVerdict.reason, /^repo_merge_queue_unknown/);
+});
+
+test('issue #344: 合并口只统计允许作者的非草稿 PR', () => {
+  const gh = () => [
+    { number: 1, draft: false, user: { login: 'PraiseZhu' } },
+    { number: 2, draft: false, user: { login: 'teammate' } },
+    { number: 3, draft: true, user: { login: 'PraiseZhu' } },
+  ];
+  const snap = collectRepoMergeQueue(gh, 'PraiseZhu/ai-workspace', {
+    allowedAuthors: new Set(['PraiseZhu']),
+  });
+  assert.equal(snap.openNonDraftToMainCount, 1);
+  assert.deepEqual(snap.prNumbers, [1]);
 });
 
 test('SC3: 阀门② praise-cloud Claude 会话 35 开、36 关，ps 解析按会话去重并排除 earlyoom', () => {
@@ -147,6 +160,18 @@ test('阀门③ Opus 订阅额度：加权计算、20% 边界、未启用不挡�
   assert.equal(unknown.open, false);
   assert.equal(unknown.unknown, true);
   assert.match(unknown.reason, /^opus_quota_unknown/);
+});
+
+test('issue #344: Opus 池跳过暂停和最近鉴权失败账号', () => {
+  const now = Date.parse('2026-12-18T12:00:00Z');
+  const pool = computeOpusPoolRemaining([
+    { providerId: 'anthropic', status: 'paused', plan: { tier: 'max_20x' }, windows: [{ id: 'five_hour', usedPercent: 0 }] },
+    { providerId: 'anthropic', status: 'connected', lastAuthFailureAt: new Date(now - 60_000).toISOString(), plan: { tier: 'max_20x' }, windows: [{ id: 'five_hour', usedPercent: 0 }] },
+    { providerId: 'anthropic', status: 'connected', plan: { tier: 'max_5x' }, windows: [{ id: 'five_hour', usedPercent: 50 }] },
+  ], now);
+  assert.equal(pool.ok, true);
+  assert.equal(pool.remainingPercent, 50);
+  assert.equal(pool.accounts.length, 1);
 });
 
 test('SC3: 阀门④ 双机内存与负载边界、分流 M4 PRO、两台都紧张关闭与导出给 #148 的选机函数', () => {
@@ -257,7 +282,7 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
     hot_files: [{ path: 'skills/approve-exec/SKILL.md', why: '热点文件' }],
   };
 
-  // 1) 与同仓在推进的总 issue 范围重叠 → 等
+  // 1) 同一个具体文件允许并记录冲突提示数据
   const overlapScope = checkCodeOverlapValve({
     candidate: {
       ref: 'PraiseZhu/ai-workspace#200',
@@ -274,8 +299,8 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
-  assert.equal(overlapScope.open, false);
-  assert.match(overlapScope.reason, /范围重叠/);
+  assert.equal(overlapScope.open, true);
+  assert.deepEqual(overlapScope.metrics.sameFiles[0].file, 'skills/build-accept/README.md');
 
   // 2) 触碰仓库卡 hot_files 时：同仓在推进总 issue 处于不同技能目录且无改到该热点文件的开着 PR → 开；同技能目录 → 等（#326）
   const hotDifferentDir = checkCodeOverlapValve({
@@ -342,6 +367,7 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
     openIssueRefs: new Set(['PraiseZhu/ai-workspace#199']),
   });
   assert.equal(openDep.open, false);
+  assert.equal(openDep.id, 'dependency');
   assert.match(openDep.reason, /依赖 issue 未关闭/);
 
   // 5) 依赖已关闭且无重叠 → 开
@@ -356,6 +382,19 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
     openIssueRefs: new Set(),
   });
   assert.equal(clean.open, true);
+
+  // issue #344：通配范围只有在关联 PR 改动到具体命中文件时才阻断
+  const wildcardOpen = checkCodeOverlapValve({
+    candidate: { ref: 'PraiseZhu/ai-workspace#203', repo: 'PraiseZhu/ai-workspace', scopes: ['a/**/*.test.mjs'], dependencies: [] },
+    activeRoots: [{ ref: 'PraiseZhu/ai-workspace#204', repo: 'PraiseZhu/ai-workspace', scopes: ['a/x.test.mjs'], openPrFiles: ['a/y.test.mjs'] }],
+  });
+  assert.equal(wildcardOpen.open, true);
+  const wildcardBlocked = checkCodeOverlapValve({
+    candidate: { ref: 'PraiseZhu/ai-workspace#203', repo: 'PraiseZhu/ai-workspace', scopes: ['a/**/*.test.mjs'], dependencies: [] },
+    activeRoots: [{ ref: 'PraiseZhu/ai-workspace#204', repo: 'PraiseZhu/ai-workspace', scopes: ['a/x.test.mjs'], openPrFiles: ['a/x.test.mjs'] }],
+  });
+  assert.equal(wildcardBlocked.open, false);
+  assert.equal(wildcardBlocked.metrics.overlaps[0].changedFile, 'a/x.test.mjs');
 });
 
 test('SC3: 阀门⑥只统计总 issue 交接，5 开、6 关', () => {
@@ -839,8 +878,7 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
-  assert.equal(sc5Active.open, false);
-  assert.match(sc5Active.reason, /范围重叠/);
+  assert.equal(sc5Active.open, true);
 
   // lookupFailed=true 时绝不能跳过，fail-closed 记 unknown 且关
   const failedLookup = checkCodeOverlapValve({
