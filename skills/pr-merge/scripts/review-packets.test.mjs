@@ -271,6 +271,27 @@ test('SC2：轻档输出 review_tier/e2e_mode，并在路由未配置时显式�
   })
   assert.equal(withCi.e2e_mode, 'ci-sufficient')
 
+  // standard/deep 可执行改动即使有绿 CI 也必须保留 required
+  for (const [filename, expectedTier] of [
+    ['src/plain.mjs', 'standard'],
+    ['sync/apply-model-groups.mjs', 'deep'],
+  ]) {
+    const execWithCi = buildPackets({
+      repo: 'PraiseZhu/panoptes',
+      number: 299,
+      issue: 'PraiseZhu/panoptes#1',
+      hasCi: true,
+      files: [{ filename, additions: 4, deletions: 1, changes: 5 }],
+    }, {
+      head: HEAD,
+      base: 'main',
+      title: 't',
+      url: 'https://github.com/PraiseZhu/panoptes/pull/299',
+    })
+    assert.equal(execWithCi.review_tier, expectedTier)
+    assert.equal(execWithCi.e2e_mode, 'required')
+  }
+
   const fallback = buildPackets({
     repo: 'PraiseZhu/panoptes',
     number: 299,
@@ -287,17 +308,73 @@ test('SC2：轻档输出 review_tier/e2e_mode，并在路由未配置时显式�
   assert.match(fallback.review_route_note, /praise-review-light 未配置.*praise-review/)
 })
 
-test('SC2：ci-sufficient 只在 GitHub 当前 head 的全部 check runs 已成功时输出', () => {
+test('SC2：ci-sufficient 只在轻档且 GitHub 当前 head 的全部自动化 check runs 已成功时输出', () => {
+  const greenRuns = [
+    { name: 'local-review', app: { id: 5356740 }, status: 'queued', conclusion: null },
+    { name: 'project-checks', status: 'completed', conclusion: 'success' },
+  ]
   const green = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
     gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
       pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
-      checkRuns: [
-        { name: 'local-review', app: { id: 5356740 }, status: 'queued', conclusion: null },
-        { name: 'project-checks', status: 'completed', conclusion: 'success' },
-      ],
+      checkRuns: greenRuns,
     }),
   })
   assert.equal(green.e2e_mode, 'ci-sufficient')
+
+  // standard/deep 搭配绿 CI 经 main() 也必须返回 required
+  for (const [filename, expectedTier] of [
+    ['src/plain.mjs', 'standard'],
+    ['sync/apply-model-groups.mjs', 'deep'],
+  ]) {
+    const execGreen = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+      gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+        pages: [[{ filename, additions: 4, deletions: 1, changes: 5 }]],
+        checkRuns: greenRuns,
+      }),
+    })
+    assert.equal(execGreen.review_tier, expectedTier)
+    assert.equal(execGreen.e2e_mode, 'required')
+  }
+
+  // 无 CI 仓或仅有 local-review（含 completed/success）必须返回 required
+  const noCi = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
+      checkRuns: [],
+    }),
+  })
+  assert.equal(noCi.e2e_mode, 'required')
+
+  const onlyLocalReview = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
+      checkRuns: [{ name: 'local-review', app: { id: 5356740 }, status: 'completed', conclusion: 'success' }],
+    }),
+  })
+  assert.equal(onlyLocalReview.e2e_mode, 'required')
+
+  // 混合检查：1 条 success + 1 条 failure 或 in_progress 必须返回 required
+  const mixedFailure = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
+      checkRuns: [
+        { name: 'project-checks', status: 'completed', conclusion: 'success' },
+        { name: 'lint', status: 'completed', conclusion: 'failure' },
+      ],
+    }),
+  })
+  assert.equal(mixedFailure.e2e_mode, 'required')
+
+  const mixedPending = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
+      checkRuns: [
+        { name: 'project-checks', status: 'completed', conclusion: 'success' },
+        { name: 'lethe-checks', status: 'in_progress', conclusion: null },
+      ],
+    }),
+  })
+  assert.equal(mixedPending.e2e_mode, 'required')
 
   const pending = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
     gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
@@ -314,6 +391,22 @@ test('SC2：ci-sufficient 只在 GitHub 当前 head 的全部 check runs 已成�
     }),
   })
   assert.equal(skippedOnly.e2e_mode, 'required')
+})
+
+test('边界：静态配置重命名保留 previous_filename 变更行数，防止丢行数或误降档', () => {
+  const smallRename = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', previous_filename: 'config-data/old.yml', status: 'renamed', additions: 3, deletions: 2, changes: 5 }]],
+    }),
+  })
+  assert.equal(smallRename.review_tier, 'light')
+
+  const largeRename = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', previous_filename: 'config-data/old.yml', status: 'renamed', additions: 20, deletions: 15, changes: 35 }]],
+    }),
+  })
+  assert.equal(largeRename.review_tier, 'standard')
 })
 
 test('SC2：轻审路由读取运行时 model-groups.json，而不是仓内源模板', () => {

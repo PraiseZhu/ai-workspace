@@ -212,7 +212,6 @@ export function classifyReviewRisk(files = []) {
 
   for (const { filename: file, changes } of uniqueFiles) {
     const lower = file.toLowerCase()
-    const isSkillMd = basename(file).toLowerCase() === 'skill.md'
     if (!isLightEligible(lower, changes)) lightEligible = false
     if (isStaticConfig(lower)) staticConfigChanges += Number.isInteger(changes) ? changes : LIGHT_REVIEW_MAX_CHANGES + 1
     // Risk classes are checked before the test-file early return so sync/** and
@@ -225,8 +224,6 @@ export function classifyReviewRisk(files = []) {
       }
     }
     if (hit) matchedFiles.push(file)
-    if (isTestFile(lower)) continue
-    if (lower.endsWith('.md') && !isSkillMd && !isPublishFile(lower)) continue
   }
 
   const classes = REVIEW_RISK_RULES.map((r) => r.name).filter((name) => matchedClasses.has(name))

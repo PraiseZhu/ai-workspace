@@ -49,6 +49,15 @@ test('SC1：静态配置仅在有变更行数且不超过 30 行时进入 light�
   for (const file of ['config-data/loader.mjs', 'config-data/SKILL.md', 'static-config/init.sh', 'config-data/Cargo.toml', 'config-data/Dockerfile', 'config-data/hooks/pre-commit.yml', 'tests/foo/SKILL.md']) {
     assert.equal(classifyReviewRisk([{ filename: file, changes: 5 }]).tier, 'standard', `${file} 不得降为轻审`)
   }
+  // 同路径重复记录保留较大变更行数，防止较小行数覆盖较大行数导致误降轻审
+  assert.equal(classifyReviewRisk([
+    { filename: 'config-data/settings.yml', changes: 5 },
+    { filename: 'config-data/settings.yml', changes: 35 },
+  ]).tier, 'standard')
+  assert.equal(classifyReviewRisk([
+    { filename: 'config-data/settings.yml', changes: 35 },
+    { filename: 'config-data/settings.yml', changes: 5 },
+  ]).tier, 'standard')
 })
 
 test('边界：SKILL.md 例外与 publish/ 例外、测试目录排除、路径归一化与去重排序', () => {
@@ -63,7 +72,7 @@ test('边界：SKILL.md 例外与 publish/ 例外、测试目录排除、路径�
   assert.equal(nestedPublish.route, DEEP_REVIEW_ROUTE)
   assert.deepEqual(nestedPublish.classes, ['发布与合并流程'])
 
-  // 普通 .md 含高风险关键词仍不计入
+  // 含高风险关键词的 .md 保留深审下限，普通目录文档进轻审
   assert.equal(classifyReviewRisk(['docs/token-guide.md']).route, DEEP_REVIEW_ROUTE)
   assert.equal(classifyReviewRisk(['docs/sync/README.md']).route, LIGHT_REVIEW_ROUTE)
 
@@ -120,6 +129,6 @@ test('#314 复审 P2：高风险目录段（含 deploy-live/SKILL.md）与 .key/
     assert.deepEqual(out.files, [file])
   }
 
-  // 普通 .md 即使在高风险目录（非 SKILL.md、非 publish/）仍排除
+  // 高风险目录下的 .md 保留深审下限
   assert.equal(classifyReviewRisk(['docs/deploy-guide.md', 'secrets/README.md', 'deploy/notes.md']).route, DEEP_REVIEW_ROUTE)
 })
