@@ -38,7 +38,7 @@ description: BUILD 收到「批准执行 <总 issue>」时开 lead，收到看�
    - admin 合并
    - 改 CI
 6. **BUILD 自己开 issue 时写优先级**：BUILD 自己开总 issue 或独立 issue 时，同样在首行引用块下写一行 `优先级：P<0-3>（依据：…）`（规则见 `open-issue` 第 1 节与 PraiseZhu/vigil#62）。
-7. **夜间不派单**（2026-12-18，PraiseZhu/ai-workspace#349）：`dispatch-run.py` 在夜间静默窗（默认 `00:00-08:30` Asia/Shanghai）内整轮跳过，只输出 `{"skipped":"quiet_window",…}` 回执，不抢锁、不读写状态文件、不发消息；待派 issue 留在看板上，窗外第一轮照常派出。用户当次要求夜里开工时，手动跑一次加 `--ignore-quiet-window`。配置见 [README](README.md#夜间静默窗)。
+7. **夜间不派单**（2026-12-18，PraiseZhu/ai-workspace#349）：`dispatch-run.py` 在夜间静默窗（默认 `00:00-08:30` Asia/Shanghai）内整轮跳过，只返回 `{"skipped":"quiet_window",…}` 回执（脚本模式经 `cindy-script/1` `complete` 帧发出，命令行模式打印一行 JSON），不抢锁、不读写状态文件、不发消息；待派 issue 留在看板上，窗外第一轮照常派出。用户当次要求夜里开工时，手动跑一次加 `--ignore-quiet-window`。配置见 [README](README.md#夜间静默窗)。
 
 ## BUILD 直派会话统一尾注
 

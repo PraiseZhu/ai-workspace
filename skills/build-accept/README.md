@@ -148,7 +148,7 @@ python3 skills/build-accept/scripts/dispatch-run.py [--dry-run]
 | `--ignore-quiet-window` | 不带 | 本轮无视静默窗（用户当次要求夜里派单或推送时手动加） |
 | `--now <ISO 时间>` | 当前时间 | 用指定时间判断静默窗，干跑和测试用 |
 
-- `dispatch-run.py`：窗内整轮跳过，先于抢锁判断，不调 `dispatch.mjs`、不读写 `dispatch-state.json`、不发消息，输出一行 `{"skipped":"quiet_window","window":…,"timezone":…,"now":…,"resumeAt":…,"dryRun":…}` 并 exit 0。待派 issue 留在看板上，窗外第一轮照常派出。`--dry-run` 同样受静默窗约束。
+- `dispatch-run.py`：窗内整轮跳过，先于抢锁判断，不调 `dispatch.mjs`、不读写 `dispatch-state.json`、不发消息，返回 `{"skipped":"quiet_window","window":…,"timezone":…,"now":…,"resumeAt":…,"dryRun":…}` 并 exit 0（脚本模式下经 `cindy-script/1` `complete` 帧的 `resultText` 发出，命令行模式直接打印一行 JSON）。待派 issue 留在看板上，窗外第一轮照常派出。`--dry-run` 同样受静默窗约束。
 - `deploy-drift.mjs`：窗内照常巡检、照常落盘计时状态（如读不到线上版本的起始时间），但不调 `sessions.dispatch`，也不记「已报」；结果里 `status` 为 `QUIET_WINDOW`、`deferredAlerts` 是推迟的提醒条数、`quietWindow` 写窗口和恢复时间。窗外第一轮照常推送，且只推一次。静默窗只在命令行入口默认开启；直接调 `runDeployDrift()` 时不传 `quietWindow` 就不启用。
 - 干跑核对：`python3 ~/.claude/skills/build-accept/scripts/dispatch-run.py --dry-run --now 2026-12-18T01:00:00+08:00` 应输出 `quiet_window` 回执；`node ~/.claude/skills/build-accept/scripts/deploy-drift.mjs --dry-run --now 2026-12-18T01:00:00+08:00` 应输出 `"status":"QUIET_WINDOW"`。
 

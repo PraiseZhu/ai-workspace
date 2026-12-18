@@ -22,7 +22,20 @@ IN_WINDOW = "2026-12-18T01:00:00+08:00"
 OUT_OF_WINDOW = "2026-12-18T10:00:00+08:00"
 
 
-def run_script(state_dir, extra_env=None, args=()):
+START_FRAME = '{"protocol":"cindy-script/1","type":"start","context":{}}\n'
+
+
+def complete_receipt(stdout):
+    """脚本模式下 stdout 必须只有 cindy-script/1 协议帧，回执在 complete 帧的 resultText 里。"""
+    frames = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+    assert frames, "stdout 没有协议帧"
+    for frame in frames:
+        assert frame.get("protocol") == "cindy-script/1", frame
+    assert frames[-1]["type"] == "complete", frames
+    return json.loads(frames[-1]["resultText"])
+
+
+def run_script(state_dir, extra_env=None, args=(), stdin=None):
     env = {
         k: v
         for k, v in os.environ.items()
@@ -34,7 +47,7 @@ def run_script(state_dir, extra_env=None, args=()):
     env["BUILD_ACCEPT_QUIET_WINDOW"] = "off"
     env.update(extra_env or {})
     return subprocess.run(
-        [sys.executable, "-B", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=60
+        [sys.executable, "-B", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=60, input=stdin
     )
 
 
@@ -58,11 +71,11 @@ class DispatchLockTest(unittest.TestCase):
             with open(d / "dispatch.lock", "a") as held:
                 fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 before = snapshot(d)
-                # 带上脚本模式环境变量：没有锁时脚本会继续往下跑（导入 cindy_script 会失败）
-                res = run_script(d, {"CINDY_SCRIPT_PROTOCOL": "1"})
+                # 脚本模式：跳过回执经 cindy-script/1 complete 帧发出，stdout 不能有裸 JSON
+                res = run_script(d, {"CINDY_SCRIPT_PROTOCOL": "1"}, stdin=START_FRAME)
                 after = snapshot(d)
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(res.stdout.strip(), '{"skipped":"busy"}')
+            self.assertEqual(complete_receipt(res.stdout), {"skipped": "busy"})
             self.assertEqual(before, after)
             self.assertEqual(sorted(after), ["dispatch-state.json", "dispatch.lock"])
 
@@ -80,9 +93,9 @@ class DispatchLockTest(unittest.TestCase):
 class QuietWindowTest(unittest.TestCase):
     QUIET = {"BUILD_ACCEPT_QUIET_WINDOW": ""}  # 空值 = 默认 00:00-08:30
 
-    def assert_quiet_skip(self, res, d, dry_run):
+    def assert_quiet_skip(self, res, d, dry_run, script_mode=False):
         self.assertEqual(res.returncode, 0, res.stderr)
-        receipt = json.loads(res.stdout.strip())
+        receipt = complete_receipt(res.stdout) if script_mode else json.loads(res.stdout.strip())
         self.assertEqual(receipt["skipped"], "quiet_window")
         self.assertEqual(receipt["window"], "00:00-08:30")
         self.assertEqual(receipt["timezone"], "Asia/Shanghai")
@@ -97,8 +110,8 @@ class QuietWindowTest(unittest.TestCase):
             state = d / "dispatch-state.json"
             state.write_text('{"schemaVersion": 1, "dispatched": {"o/r#1": 1}, "needs_format": {}}\n')
             before = snapshot(d)
-            res = run_script(d, {**self.QUIET, "CINDY_SCRIPT_PROTOCOL": "1"}, ["--now", IN_WINDOW])
-            self.assert_quiet_skip(res, d, dry_run=False)
+            res = run_script(d, {**self.QUIET, "CINDY_SCRIPT_PROTOCOL": "1"}, ["--now", IN_WINDOW], stdin=START_FRAME)
+            self.assert_quiet_skip(res, d, dry_run=False, script_mode=True)
             self.assertEqual(before, snapshot(d))
 
     def test_in_window_skips_dry_run_too(self):

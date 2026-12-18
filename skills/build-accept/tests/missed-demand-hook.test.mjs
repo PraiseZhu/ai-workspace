@@ -109,9 +109,26 @@ test('SC1 近期非 canonical 线程会话 → exit 0，摘要脱敏（无会话
   const st = readState(o.state);
   assert.equal(st.threadWatermarkMs, NOW - 20 * MIN);
 
-  // 下一轮（2 小时后）：同一条活动已交给过模型 → 不再唤醒
-  const r2 = runHook({ ...o, now: String(NOW + 2 * HOUR) });
+  // 下一轮（1 小时后，活动距今 80 分钟，仍在 130 分钟回看窗内）：只靠游标挡住，同一条活动不再唤醒
+  const r2 = runHook({ ...o, now: String(NOW + HOUR) });
   assert.equal(r2.exitCode, 2, JSON.stringify(r2.summary));
+  // 对照：没有游标时同一时刻会唤醒，证明上面是游标在起作用
+  const fresh = runHook({ ...o, state: join(dir, 'state', 'fresh.json'), now: String(NOW + HOUR) });
+  assert.equal(fresh.exitCode, 0, JSON.stringify(fresh.summary));
+}));
+
+test('SC1 游标之后有新活动 → 再次唤醒并把游标推到新活动', () => withDir((dir) => {
+  const first = makeDb(mkdtempSync(join(dir, 'a-')), [
+    { id: 't1', role: 'thread', route: 'dm-thread:a:b', last: NOW - 20 * MIN },
+  ]);
+  const o = opts(dir, first);
+  assert.equal(runHook(o).exitCode, 0);
+  const second = makeDb(mkdtempSync(join(dir, 'b-')), [
+    { id: 't1', role: 'thread', route: 'dm-thread:a:b', last: NOW + 30 * MIN },
+  ]);
+  const r = runHook({ ...o, db: second, now: String(NOW + HOUR) });
+  assert.equal(r.exitCode, 0, JSON.stringify(r.summary));
+  assert.equal(readState(o.state).threadWatermarkMs, NOW + 30 * MIN);
 }));
 
 test('SC1 闲置超 6 小时的群会话 → exit 0；运行中或已归档的不算', () => withDir((dir) => {

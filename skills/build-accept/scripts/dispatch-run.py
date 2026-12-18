@@ -15,8 +15,9 @@
   BUILD_ACCEPT_QUIET_TZ           静默窗时区（默认 Asia/Shanghai）
 
 参数：--dry-run 只读演算；--ignore-quiet-window 本轮无视静默窗；--now <ISO 时间> 用指定时间判断静默窗（测试与干跑用）。
-静默窗内整轮跳过：不抢锁、不调 dispatch.mjs、不读写状态文件、不发消息，只输出一行
-{"skipped":"quiet_window",...} 并 exit 0；待派队列原样留在看板上，窗外第一轮照常派出。
+静默窗内整轮跳过：不抢锁、不调 dispatch.mjs、不读写状态文件、不发消息，回执 {"skipped":"quiet_window",...}
+在脚本模式下作为 cindy-script/1 complete 帧的 resultText 发出（宿主对 stdout 是严格 JSONL 协议），
+命令行模式下直接打印一行，均 exit 0；待派队列原样留在看板上，窗外第一轮照常派出。
 """
 from __future__ import annotations
 
@@ -144,6 +145,26 @@ def check_quiet_window(argv: list[str]) -> dict[str, Any] | None:
         "dryRun": "--dry-run" in argv,
         "note": "夜间静默窗内不派单，待派队列与状态文件均未改动，窗外第一轮照常派发",
     }
+
+
+def _script_mode() -> bool:
+    return os.environ.get("CINDY_SCRIPT_PROTOCOL") == "1" or os.environ.get("XDT_MAKER_SCRIPT_PROTOCOL") == "1"
+
+
+def emit_skip_receipt(receipt: dict[str, Any]) -> int:
+    """输出整轮跳过的回执：脚本模式走 cindy-script/1（读 start 帧、发 complete 帧），命令行模式打印一行 JSON。"""
+    text = json.dumps(receipt, ensure_ascii=False, separators=(",", ":"))
+    if not _script_mode():
+        print(text)
+        return 0
+    from cindy_script import DuplexClient  # noqa: PLC0415
+
+    try:
+        DuplexClient().emit_complete(text)
+    except Exception as exc:
+        print(f"[dispatch-run] 跳过回执发送失败：{exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def state_dir() -> Path:
@@ -592,13 +613,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[dispatch-run] {exc}", file=sys.stderr)
         return 1
     if quiet is not None:
-        print(json.dumps(quiet, ensure_ascii=False, separators=(",", ":")))
-        return 0
+        return emit_skip_receipt(quiet)
     # 两轮定时任务重叠时不能都派单：先抢互斥锁，抢不到就整轮跳过（不发消息、不读写状态文件）；锁持有到进程退出。
     run_lock = acquire_run_lock()
     if run_lock is None:
-        print(json.dumps({"skipped": "busy"}, separators=(",", ":")))
-        return 0
+        return emit_skip_receipt({"skipped": "busy"})
     dry_run = "--dry-run" in argv
     if not dry_run and os.environ.get("CINDY_SCRIPT_PROTOCOL") != "1" and os.environ.get("XDT_MAKER_SCRIPT_PROTOCOL") != "1":
         print("[dispatch-run] 必须在 Cindy 定时任务脚本模式下运行（或加 --dry-run）", file=sys.stderr)
