@@ -93,7 +93,6 @@ def fetch_opus_quota_snapshot(client: Any, granted: set[str], device_id: str) ->
         resp = client.call(
             "usage.get_subscription_usage",
             {"providerId": "anthropic", "device": device_id},
-            timeout=120,
         )
         if not isinstance(resp, dict):
             return {"ok": False, "error": "usage.get_subscription_usage 返回非对象"}

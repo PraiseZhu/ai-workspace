@@ -2566,15 +2566,12 @@ test('issue #344: dispatch-run.py 额度读取超时时返回 unknown 快照并�
       'spec = importlib.util.spec_from_file_location("dispatch_run", sys.argv[1])',
       'mod = importlib.util.module_from_spec(spec)',
       'spec.loader.exec_module(mod)',
-      'calls = []',
       'class FakeClient:',
-      '    def call(self, method, params=None, timeout=30):',
-      '        calls.append((method, timeout))',
+      '    def call(self, method, params=None):',
       '        if method == "usage.get_subscription_usage": raise TimeoutError("usage timeout")',
       '        raise AssertionError(method)',
       'quota = mod.fetch_opus_quota_snapshot(FakeClient(), {"usage.read"}, "google-cloud")',
       'assert quota == {"ok": False, "error": "usage timeout"}, quota',
-      'assert calls == [("usage.get_subscription_usage", 120)], calls',
       'print("DISPATCH_TIMEOUT_UNKNOWN_OK")',
     ].join('\n');
     const dispatchRunPy = fileURLToPath(new URL('../scripts/dispatch-run.py', import.meta.url));
