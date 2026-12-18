@@ -344,7 +344,9 @@ const viewBefore346 = (routeId, keys) => {
   const restored = [...keys];
   const opusIndex = restored.findIndex((key) => key.startsWith(`claude-opus-5-5@PC/${ANTIGRAVITY}`));
   const neonIndex = restored.findIndex((key) => key.startsWith(`gemini-4-neon@PC/${ANTIGRAVITY}`));
-  if (opusIndex < neonIndex) [restored[opusIndex], restored[neonIndex]] = [restored[neonIndex], restored[opusIndex]];
+  if (opusIndex >= 0 && neonIndex >= 0 && opusIndex < neonIndex) {
+    [restored[opusIndex], restored[neonIndex]] = [restored[neonIndex], restored[opusIndex]];
+  }
   if (routeId === 'praise-decide') {
     const restoredOpusIndex = restored.findIndex((key) => key.startsWith(`claude-opus-5-5@PC/${ANTIGRAVITY}`));
     if (restoredOpusIndex >= 0) restored[restoredOpusIndex] = restored[restoredOpusIndex].replace(':high', ':xhigh');
