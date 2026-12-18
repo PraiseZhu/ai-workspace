@@ -37,10 +37,15 @@ test('SC2：普通源码返回 standard，普通文档与测试文件返回 ligh
 })
 
 test('SC1：静态配置仅在有变更行数且不超过 30 行时进入 light，混合源码或超过上限回到 standard', () => {
-  assert.equal(classifyReviewRisk([{ filename: 'config/settings.yml', additions: 12, deletions: 3 }]).tier, 'light')
-  assert.equal(classifyReviewRisk([{ filename: 'config/settings.yml', changes: 31 }]).tier, 'standard')
-  assert.equal(classifyReviewRisk(['config/settings.yml']).tier, 'standard')
-  assert.equal(classifyReviewRisk([{ filename: 'config/settings.yml', changes: 2 }, { filename: 'src/index.mjs', changes: 1 }]).tier, 'standard')
+  assert.equal(classifyReviewRisk([{ filename: 'config-data/settings.yml', additions: 12, deletions: 3 }]).tier, 'light')
+  assert.equal(classifyReviewRisk([{ filename: 'config-data/settings.yml', changes: 31 }]).tier, 'standard')
+  assert.equal(classifyReviewRisk(['config-data/settings.yml']).tier, 'standard')
+  assert.equal(classifyReviewRisk([{ filename: 'config-data/settings.yml', changes: 2 }, { filename: 'src/index.mjs', changes: 1 }]).tier, 'standard')
+  assert.equal(classifyReviewRisk([
+    { filename: 'config-data/one.yml', changes: 20 },
+    { filename: 'config-data/two.yml', changes: 11 },
+  ]).tier, 'standard')
+  assert.equal(classifyReviewRisk([{ filename: 'package.json', changes: 2 }]).tier, 'standard')
 })
 
 test('边界：SKILL.md 例外与 publish/ 例外、测试目录排除、路径归一化与去重排序', () => {
@@ -64,15 +69,17 @@ test('边界：SKILL.md 例外与 publish/ 例外、测试目录排除、路径�
   assert.equal(sops.route, DEEP_REVIEW_ROUTE)
   assert.deepEqual(sops.classes, ['安全与权限'])
 
-  // 测试目录与测试文件排除
-  assert.equal(classifyReviewRisk([
+  // 测试文件逐个核对，避免一个高风险样本掩盖另一个样本的误降
+  for (const file of [
     'tools/praise-merge/tests/merge-order.test.mjs',
     'tools/lethe/test/deploy-fleet.test.mjs',
     'skills/approve-exec/scripts/__tests__/app-token.mjs',
     'scripts/test_secret_scan.py',
     'scripts/vault_test.py',
-    'src/auth.spec.ts',
-  ]).route, DEEP_REVIEW_ROUTE)
+  ]) {
+    assert.equal(classifyReviewRisk([file]).route, DEEP_REVIEW_ROUTE, `${file} 应保留高风险下限`)
+  }
+  assert.equal(classifyReviewRisk(['src/auth.spec.ts']).route, LIGHT_REVIEW_ROUTE)
 
   // 非数组输入报错，不静默降档
   assert.throws(() => classifyReviewRisk(null), TypeError)

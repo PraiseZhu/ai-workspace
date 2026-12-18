@@ -10,7 +10,57 @@ export const LIGHT_REVIEW_MAX_CHANGES = 30
 
 const EXTRA_TEST_GLOBS = ['**/tests/**', '**/test/**', '**/*.spec.*', '**/test_*.py', '**/*_test.py']
 const TEST_PATTERNS = [...TEST_GLOBS, ...EXTRA_TEST_GLOBS].map((g) => g.toLowerCase())
-const STATIC_CONFIG_EXTENSIONS = new Set(['.cfg', '.conf', '.ini', '.json', '.lock', '.properties', '.toml', '.xml', '.yaml', '.yml'])
+const STATIC_CONFIG_GLOBS = [
+  '.editorconfig',
+  '.gitattributes',
+  '.gitignore',
+  'config-data/**',
+  'static-config/**',
+  '**/config-data/**',
+  '**/static-config/**',
+  '**/*.example.cfg',
+  '**/*.example.conf',
+  '**/*.example.ini',
+  '**/*.example.json',
+  '**/*.example.properties',
+  '**/*.example.xml',
+  '**/*.example.yaml',
+  '**/*.example.yml',
+  '**/*.sample.json',
+  '**/*.sample.yaml',
+  '**/*.sample.yml',
+]
+const EXECUTABLE_CONFIG_GLOBS = [
+  '**/package.json',
+  '**/package-lock.json',
+  '**/npm-shrinkwrap.json',
+  '**/yarn.lock',
+  '**/pnpm-lock.yaml',
+  '**/pyproject.toml',
+  '**/Cargo.toml',
+  '**/Cargo.lock',
+  '**/docker-compose*.yml',
+  '**/docker-compose*.yaml',
+  '**/Dockerfile*',
+  '.github/**',
+  'claude/**/*.json',
+  'claude/**/*.toml',
+  'claude/**/*.yml',
+  'claude/**/*.yaml',
+  'claude/**/*.ini',
+  'claude/**/*.conf',
+  'claude/**/*.cfg',
+  'gemini/**/*.json',
+  'gemini/**/*.toml',
+  'gemini/**/*.yml',
+  'gemini/**/*.yaml',
+  'gemini/**/*.ini',
+  'gemini/**/*.conf',
+  'gemini/**/*.cfg',
+  '**/config/**',
+  '**/*settings*.json',
+  '**/*hook*',
+]
 
 export const REVIEW_RISK_RULES = [
   {
@@ -115,11 +165,12 @@ function normalizeFileRecord(raw) {
 }
 
 function isStaticConfig(lowerPath) {
-  const dot = lowerPath.lastIndexOf('.')
-  return dot > lowerPath.lastIndexOf('/') && STATIC_CONFIG_EXTENSIONS.has(lowerPath.slice(dot))
+  if (EXECUTABLE_CONFIG_GLOBS.some((glob) => matchGlob(lowerPath, glob))) return false
+  return STATIC_CONFIG_GLOBS.some((glob) => matchGlob(lowerPath, glob))
 }
 
 function isLightEligible(lowerPath, changes) {
+  if (EXECUTABLE_CONFIG_GLOBS.some((glob) => matchGlob(lowerPath, glob))) return false
   if (isTestFile(lowerPath)) return true
   const isSkillMd = basename(lowerPath).toLowerCase() === 'skill.md'
   if (lowerPath.endsWith('.md') && !isSkillMd && !isPublishFile(lowerPath)) return true
@@ -132,17 +183,19 @@ export function classifyReviewRisk(files = []) {
   const unique = new Map()
   for (const record of records) {
     const old = unique.get(record.filename)
-    if (!old || (old.changes === null && record.changes !== null)) unique.set(record.filename, record)
+    if (!old || (record.changes ?? -1) > (old.changes ?? -1)) unique.set(record.filename, record)
   }
   const uniqueFiles = [...unique.values()].sort((a, b) => a.filename.localeCompare(b.filename))
   const matchedClasses = new Set()
   const matchedFiles = []
   let lightEligible = uniqueFiles.length > 0
+  let staticConfigChanges = 0
 
   for (const { filename: file, changes } of uniqueFiles) {
     const lower = file.toLowerCase()
     const isSkillMd = basename(file).toLowerCase() === 'skill.md'
     if (!isLightEligible(lower, changes)) lightEligible = false
+    if (isStaticConfig(lower)) staticConfigChanges += Number.isInteger(changes) ? changes : LIGHT_REVIEW_MAX_CHANGES + 1
     // Risk classes are checked before the test-file early return so sync/** and
     // other protected test paths can never be lowered to light.
     let hit = false
@@ -158,6 +211,7 @@ export function classifyReviewRisk(files = []) {
   }
 
   const classes = REVIEW_RISK_RULES.map((r) => r.name).filter((name) => matchedClasses.has(name))
+  if (staticConfigChanges > LIGHT_REVIEW_MAX_CHANGES) lightEligible = false
   const tier = classes.length > 0 ? 'deep' : (lightEligible ? 'light' : 'standard')
   const route = tier === 'deep' ? DEEP_REVIEW_ROUTE : (tier === 'light' ? LIGHT_REVIEW_ROUTE : DEFAULT_REVIEW_ROUTE)
   return { route, tier, classes, files: matchedFiles }

@@ -5,6 +5,7 @@
 // 输出 { head, issue, review, e2e, review_tier, review_route, e2e_mode, review_risk }。head 现取自 GitHub，不接受手填。
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getInstallationToken, INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs'
@@ -121,21 +122,46 @@ export function readPrFiles({ repo, pr }, { gh = runGh } = {}) {
   }).filter((entry) => entry.filename)
 }
 
-function hasLocalCi(repoDir) {
-  if (!repoDir) return false
+function hasConfiguredLightRoute() {
   try {
-    const workflows = join(repoDir, '.github', 'workflows')
-    return existsSync(workflows) && readdirSync(workflows).some((name) => /\.(?:ya?ml)$/i.test(name))
+    const explicit = process.env.CINDY_MODEL_GROUPS_FILE
+    const files = explicit
+      ? [explicit]
+      : [
+          join(homedir(), 'Library', 'Application Support', 'CindyGlobal', 'owners'),
+          join(homedir(), 'Library', 'Application Support', 'Cindy', 'owners'),
+          join(homedir(), '.config', 'CindyGlobal', 'owners'),
+          join(homedir(), '.config', 'Cindy', 'owners'),
+        ].flatMap((ownersRoot) => {
+          if (!existsSync(ownersRoot)) return []
+          return readdirSync(ownersRoot, { withFileTypes: true })
+            .filter((entry) => entry.isDirectory())
+            .map((entry) => join(ownersRoot, entry.name, 'model-groups.json'))
+        })
+    return files.some((file) => {
+      try {
+        const config = JSON.parse(readFileSync(file, 'utf8'))
+        const routes = Array.isArray(config) ? config : config?.routes
+        return Array.isArray(routes) && routes.some((route) => route?.id === 'praise-review-light')
+      } catch {
+        return false
+      }
+    })
   } catch {
     return false
   }
 }
 
-function hasConfiguredLightRoute() {
+function hasGreenCi(gh, repo, head) {
   try {
-    const config = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url), 'utf8'))
-    const routes = Array.isArray(config) ? config : config?.routes
-    return Array.isArray(routes) && routes.some((route) => route?.id === 'praise-review-light')
+    const runs = []
+    for (let page = 1; page <= 30; page += 1) {
+      const raw = JSON.parse(gh(['api', `repos/${repo}/commits/${head}/check-runs?per_page=100&page=${page}`]))
+      if (!Array.isArray(raw?.check_runs)) return false
+      runs.push(...raw.check_runs)
+      if (raw.check_runs.length < 100) break
+    }
+    return runs.length > 0 && runs.every((run) => run?.status === 'completed' && ['success', 'skipped', 'neutral'].includes(run.conclusion))
   } catch {
     return false
   }
@@ -213,7 +239,8 @@ export function main(argv = process.argv.slice(2), { gh = runGh, read = (f) => r
   if (a['prev-head'] && !SHA.test(a['prev-head'])) throw new Error(`--prev-head 要 40 位 sha（实际：${a['prev-head']}）`)
   const pr = readPr({ repo: a.repo, pr: a.pr }, { gh })
   const files = readPrFiles({ repo: a.repo, pr: a.pr }, { gh })
-  const hasCi = hasLocalCi(a['repo-dir'])
+  const risk = classifyReviewRisk(files)
+  const hasCi = risk.tier === 'light' ? hasGreenCi(gh, a.repo, pr.head) : false
   const opt = (k) => (a[k] ? read(a[k]) : '')
   return buildPackets({ repo: a.repo, number: Number(a.pr), issue: a.issue ?? pr.issue, prevHead: a['prev-head'], prevFindings: opt('prev-findings'), settled: opt('settled'), repoDir: a['repo-dir'], knownEnv: opt('known-env'), files, hasCi }, pr)
 }

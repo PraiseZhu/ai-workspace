@@ -8,6 +8,7 @@ const fakeGh = (head = HEAD, pages = [[]]) => (args) => {
   if (args[0] === 'api' && args[1] === 'repos/PraiseZhu/panoptes/pulls/299') {
     return JSON.stringify({ head: { sha: head }, base: { ref: 'main' }, title: 't', body: '任务 issue：PraiseZhu/panoptes#292', html_url: 'https://github.com/PraiseZhu/panoptes/pull/299' })
   }
+  if (args[0] === 'api' && String(args[1] ?? '').startsWith('repos/PraiseZhu/panoptes/commits/')) return JSON.stringify({ check_runs: [] })
   const match = args[0] === 'api' && /^repos\/PraiseZhu\/panoptes\/pulls\/299\/files\?per_page=100&page=(\d+)$/.exec(args[1] ?? '')
   if (match) return JSON.stringify(pages[Number(match[1]) - 1] ?? [])
   assert.fail(`unexpected gh args: ${JSON.stringify(args)}`)
@@ -42,10 +43,11 @@ test('head 读不到或 prev-head 不是 40 位就拒绝', () => {
   assert.throws(() => main(['--repo', 'PraiseZhu/panoptes', '--pr', '299', '--prev-head', 'abc'], { gh: fakeGh() }), /40 位/)
 })
 
-const fakeRepoGh = (repo, pr, { head = HEAD, base = 'main', title = 't', body = `任务 issue：${repo}#1`, pages = [[]] } = {}) => (args) => {
+const fakeRepoGh = (repo, pr, { head = HEAD, base = 'main', title = 't', body = `任务 issue：${repo}#1`, pages = [[]], checkRuns = [] } = {}) => (args) => {
   if (args[0] === 'api' && args[1] === `repos/${repo}/pulls/${pr}`) {
     return JSON.stringify({ head: { sha: head }, base: { ref: base }, title, body, html_url: `https://github.com/${repo}/pull/${pr}` })
   }
+  if (args[0] === 'api' && String(args[1] ?? '').startsWith(`repos/${repo}/commits/`)) return JSON.stringify({ check_runs: checkRuns })
   const prefix = `repos/${repo}/pulls/${pr}/files?per_page=100&page=`
   if (args[0] === 'api' && String(args[1] ?? '').startsWith(prefix)) {
     const page = Number(args[1].slice(prefix.length))
@@ -271,4 +273,22 @@ test('SC2：轻档输出 review_tier/e2e_mode，并在路由未配置时显式�
   })
   assert.equal(fallback.review_route, 'praise-review')
   assert.match(fallback.review_route_note, /praise-review-light 未配置.*praise-review/)
+})
+
+test('SC2：ci-sufficient 只在 GitHub 当前 head 的全部 check runs 已成功时输出', () => {
+  const green = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
+      checkRuns: [{ status: 'completed', conclusion: 'success' }],
+    }),
+  })
+  assert.equal(green.e2e_mode, 'ci-sufficient')
+
+  const pending = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
+      checkRuns: [{ status: 'in_progress', conclusion: null }],
+    }),
+  })
+  assert.equal(pending.e2e_mode, 'required')
 })
