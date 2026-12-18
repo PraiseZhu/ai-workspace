@@ -29,6 +29,7 @@ import {
   isChildSessionRef,
   isLeadSessionRef,
   isRawAddress,
+  sameChildSessionValue,
   splitRawAddress,
 } from './lib/session-ref.mjs';
 import { readFacts } from './reconcile.mjs';
@@ -570,7 +571,7 @@ export function inspectLocalRepo(repo, repoDir, {
   }
 
   const linkedWorktrees = worktrees.filter((wt) => !wt.is_main);
-  const dirtyWorktrees = worktrees.filter((wt) => wt.dirty || wt.status_error);
+  const dirtyLinkedWorktrees = linkedWorktrees.filter((wt) => wt.dirty || wt.status_error);
   const mainDirty = Boolean(worktrees[0]?.dirty);
 
   const ok = errors.length === 0
@@ -587,7 +588,7 @@ export function inspectLocalRepo(repo, repoDir, {
     main_dirty: mainDirty,
     worktrees,
     linked_worktrees: linkedWorktrees,
-    dirty_worktrees: dirtyWorktrees,
+    dirty_worktrees: dirtyLinkedWorktrees,
     residual_branches: residualBranches,
   };
 }
@@ -620,7 +621,7 @@ export function inspectLocalRepos(repos, {
     } else {
       if (info.error) issues.push(info.error);
       if (info.linked_worktrees.length > 0) {
-        const dirtyCount = info.linked_worktrees.filter((w) => w.dirty).length;
+        const dirtyCount = info.dirty_worktrees.length;
         issues.push(`${repo} 残留 ${info.linked_worktrees.length} 个工作树（其中脏工作树 ${dirtyCount} 个）`);
       }
       if (info.residual_branches.length > 0) {
@@ -638,6 +639,7 @@ export function inspectLocalRepos(repos, {
     missing_repos: missingRepos,
     residual_worktree_count: byRepo.reduce((sum, r) => sum + r.linked_worktrees.length, 0),
     dirty_worktree_count: byRepo.reduce((sum, r) => sum + r.dirty_worktrees.length, 0),
+    dirty_main_count: byRepo.filter((r) => r.main_dirty).length,
     residual_branch_count: byRepo.reduce((sum, r) => sum + r.residual_branches.length, 0),
     issues,
   };
@@ -833,11 +835,19 @@ export function inspectFleetSync({
   const primaryDir = repoDirMap.get(primaryRepo.toLowerCase())?.dir ?? null;
 
   // Determine expected commit SHA:
-  // Explicit --expected-commit wins; otherwise avoid letting a stale local main (older than latest merged PR)
-  // self-confirm an outdated sync report.
-  const latestPrimaryPr = mergedPrs
+  // Explicit --expected-commit wins; otherwise pick the latest merged PR by merged_at (not array order)
+  // and avoid letting a stale local main self-confirm an outdated sync report.
+  const primaryMergedPrs = mergedPrs
     .filter((p) => p.repo?.toLowerCase() === primaryRepo.toLowerCase() && (p.merge_commit_sha || p.head))
-    .at(-1) ?? null;
+    .slice()
+    .sort((a, b) => {
+      const ta = Date.parse(a.merged_at ?? '');
+      const tb = Date.parse(b.merged_at ?? '');
+      if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+      if (Number.isFinite(ta) !== Number.isFinite(tb)) return Number.isFinite(ta) ? 1 : -1;
+      return (Number(a.number) || 0) - (Number(b.number) || 0);
+    });
+  const latestPrimaryPr = primaryMergedPrs.at(-1) ?? null;
   const latestPrimaryMergedMs = Date.parse(latestPrimaryPr?.merged_at ?? '');
   let localMainHead = null;
   let localMainCommitterMs = Number.NaN;
@@ -1099,19 +1109,19 @@ function buildHandoffSkeleton({
             checked_at: now,
           }
         : {
-            status: 'done',
+            status: 'pending',
             target: `<待确认 ${pr.repo} 部署/同步状态>`,
             source: isAiWorkspace ? fleetSync.report_path : 'deploy-entry',
             checked_at: now,
           },
       first_run: {
-        status: 'done',
+        status: 'pending',
         target: `<待填写 ${pr.ref} 首轮运行证据>`,
         source: isAiWorkspace ? fleetSync.report_path : 'first-run-check',
         checked_at: now,
       },
       schedules_deleted: {
-        status: 'not_needed',
+        status: 'pending',
         target: '待核查 M3 MAX / M4 PRO 本 run 定时任务',
         source: 'schedule_list',
         checked_at: now,
@@ -1124,7 +1134,7 @@ function buildHandoffSkeleton({
             checked_at: now,
           }
         : {
-            status: 'done',
+            status: 'pending',
             target: repoInfo?.exists
               ? `<待清理：${pr.repo} 残留 ${repoInfo.linked_worktrees.length} 工作树、${repoInfo.residual_branches.length} 分支>`
               : `<待核查：${pr.repo} 本地目录未找到>`,
@@ -1139,7 +1149,7 @@ function buildHandoffSkeleton({
             checked_at: now,
           }
         : {
-            status: 'done',
+            status: 'pending',
             target: `<待归档：${pr.item} 执行会话>`,
             source: 'archive_sessions',
             checked_at: now,
@@ -1229,23 +1239,55 @@ export function runCloseoutPreflight({
     const events = Array.isArray(child.events) ? child.events : [];
     eventsByChild.set(child.ref.toLowerCase(), events);
 
-    const dispatches = events.filter((e) => e.type === 'dispatch');
-    const withdraws = events.filter((e) => e.type === 'withdraw');
-    const archives = events.filter((e) => e.type === 'archived');
-    const latestDispatch = dispatches.at(-1) ?? null;
-    const latestWithdraw = withdraws.at(-1) ?? null;
-    const dispatchedActive = Boolean(latestDispatch && (!latestWithdraw || Date.parse(latestDispatch.at) >= Date.parse(latestWithdraw.at)));
-    const archived = archives.length > 0 && (!latestDispatch || Date.parse(archives.at(-1).at) >= Date.parse(latestDispatch.at));
-
-    const safeSession = sanitizeSessionRef(latestDispatch?.raw_session ?? latestDispatch?.session ?? null);
-    if (safeSession) {
-      childSessions.push({
-        item: child.ref,
-        session: safeSession,
-        archived,
-        active: dispatchedActive && !archived,
-      });
+    // Match batch.mjs unarchivedSessions semantics: track every unique dispatched session
+    // and match against archived events by session identity (not only latestDispatch / timestamp).
+    const dispatchedEntries = [];
+    const seenSessions = new Set();
+    const archivedKeys = new Set();
+    const withdrawnKeys = new Set();
+    for (const ev of events) {
+      const rawSess = ev.raw_session ?? ev.session ?? null;
+      const resSess = ev.session ?? rawSess;
+      if (ev.type === 'dispatch' && resSess) {
+        if (!seenSessions.has(resSess) && !dispatchedEntries.some((d) => sameChildSessionValue(d.session, resSess))) {
+          seenSessions.add(resSess);
+          dispatchedEntries.push({ rawSession: rawSess, session: resSess });
+        }
+      } else if (ev.type === 'archived' && (rawSess || resSess)) {
+        if (rawSess) archivedKeys.add(rawSess);
+        if (resSess) archivedKeys.add(resSess);
+      } else if (ev.type === 'withdraw' && (rawSess || resSess)) {
+        if (rawSess) withdrawnKeys.add(rawSess);
+        if (resSess) withdrawnKeys.add(resSess);
+      }
     }
+    const archivedList = [...archivedKeys];
+    const withdrawnList = [...withdrawnKeys];
+    const isSessionArchived = (entry) => archivedKeys.has(entry.rawSession)
+      || archivedKeys.has(entry.session)
+      || archivedList.some((k) => sameChildSessionValue(k, entry.session));
+    const isSessionWithdrawn = (entry) => withdrawnKeys.has(entry.rawSession)
+      || withdrawnKeys.has(entry.session)
+      || withdrawnList.some((k) => sameChildSessionValue(k, entry.session));
+
+    for (const entry of dispatchedEntries) {
+      const entryArchived = isSessionArchived(entry);
+      const entryActive = !entryArchived && !isSessionWithdrawn(entry);
+      const safeSess = sanitizeSessionRef(entry.rawSession ?? entry.session);
+      if (safeSess) {
+        childSessions.push({
+          item: child.ref,
+          session: safeSess,
+          archived: entryArchived,
+          active: entryActive,
+        });
+      }
+    }
+    const latestDispatched = dispatchedEntries.at(-1) ?? null;
+    const archived = dispatchedEntries.length > 0
+      ? dispatchedEntries.every((entry) => isSessionArchived(entry))
+      : archivedList.length > 0;
+    const safeSession = latestDispatched ? sanitizeSessionRef(latestDispatched.rawSession ?? latestDispatched.session) : null;
 
     const pr = child.pr && !child.pr.closed_unmerged ? child.pr : null;
     const passKind = direct ? 'prereview' : 'verdict_pass';
@@ -1255,6 +1297,13 @@ export function runCloseoutPreflight({
 
     if (pr) {
       const prRef = `${parsedChild.repo}#${pr.number}`;
+      let mergeCommitSha = null;
+      if (pr.merged) {
+        try {
+          const prDetail = roGh(['api', `repos/${parsedChild.repo}/pulls/${pr.number}`]);
+          mergeCommitSha = prDetail?.merge_commit_sha ?? null;
+        } catch { /* ignore if unavailable in synthetic fixture */ }
+      }
       prSummaries.push({
         item: child.ref,
         repo: parsedChild.repo,
@@ -1265,6 +1314,7 @@ export function runCloseoutPreflight({
         merged: pr.merged === true,
         merged_at: pr.merged_at ?? null,
         head: pr.head ?? null,
+        merge_commit_sha: mergeCommitSha,
         accepted_head: latestPass?.head ?? null,
         head_moved: Boolean(latestPass?.head && pr.head && latestPass.head !== pr.head),
         url: `https://github.com/${parsedChild.repo}/pull/${pr.number}`,
@@ -1392,7 +1442,7 @@ export function runCloseoutPreflight({
     `[收工预检] ${parsedRoot.ref}：${readyForCloseout ? '就绪（0 阻塞）' : `未就绪（阻塞 ${blockers.length} 项，告警 ${warnings.length} 项）`}`,
     `子项与 PR：子 issue ${childrenSummary.length - openChildren.length}/${childrenSummary.length} 已关，PR ${mergedEntries.length}/${prSummaries.length} 已合${repos.length > 1 ? `（跨 ${repos.length} 仓）` : ''}`,
     `会话汇总：lead=${leadSessionSafe || '无'}，子会话 ${childSessions.length} 个（未归档 ${unarchivedSessions.length} 个）`,
-    `本地残留：工作树 ${localGit.residual_worktree_count} 个（脏 ${localGit.dirty_worktree_count}），分支 ${localGit.residual_branch_count} 个，缺目录 ${localGit.missing_repos.length} 个`,
+    `本地残留：工作树 ${localGit.residual_worktree_count} 个（脏 ${localGit.dirty_worktree_count}）${localGit.dirty_main_count ? `、主检出脏 ${localGit.dirty_main_count}` : ''}，分支 ${localGit.residual_branch_count} 个，缺目录 ${localGit.missing_repos.length} 个`,
     `五机同步：${fleetSync.present ? `status=${fleetSync.status}，在线 ${fleetSync.online_devices.length} 台，自检 fail=${fleetSync.selfcheck.fail}` : `缺失（${fleetSync.required ? '必需' : '非 ai-workspace 仓'}）`}`,
     `交接骨架：第 ${nextRound} 次，覆盖 ${scs.length} 条 SC 与 ${Object.keys(handoffSkeleton.result.closeout.prs).length} 个已合 PR`,
     ...blockers.slice(0, 3).map((b) => `阻塞：${b}`),

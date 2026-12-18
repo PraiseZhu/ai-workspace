@@ -704,3 +704,62 @@ test('回归 P1-5：CLI stderr 经 local-values 脱敏、拦截 owner_ids/大小
   assert.ok(!serialized.includes('/Users/bob'));
   assert.ok(serialized.includes('https://example.com/tmp/public-doc'), 'must preserve public https URLs');
 });
+
+test('回归正式档 P2：validateResultPrecheck 校验 audit_overrides（非法类型/缺字段/无对应不通过项/重复均拦下，合法放行）', (t) => {
+  const { root, repoDir, head } = makeTempGitRepo(t);
+  const syncReportPath = writeSyncReport(root, { head, timestamp: '2026-12-18T08:05:00Z' });
+  const wrongHead = 'e'.repeat(40);
+  const { gh } = makeFixture({ head, verdictHead: wrongHead });
+  const insp = inspect(gh, ROOT);
+
+  const baseResult = {
+    revision: insp.revision,
+    closeout_schema: 1,
+    closeout: makeCloseout(PR_REF, 'local:m3max@PraiseZhu/ai-workspace#100'),
+    sc: [
+      { id: 'SC1', result: '通过', evidence: 'node --test exit 0' },
+      { id: 'SC2', result: '通过', evidence_kind: 'auto', evidence_source: 'CLI', evidence: 'exit 0' },
+    ],
+  };
+
+  // Invalid audit_overrides: missing reason/evidence, orphan PR, duplicate PR
+  const badOut = runAcceptPreflight({
+    gh,
+    issueRef: ROOT,
+    now: '2026-12-18T08:10:00Z',
+    syncReportPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    resultData: {
+      ...baseResult,
+      audit_overrides: [
+        { pr: PR_REF, reason: '', evidence: 'ok' },
+        { pr: PR_REF, reason: 'dup', evidence: 'dup-ev' },
+        { pr: 'PraiseZhu/ai-workspace#999', reason: 'orphan', evidence: 'none' },
+      ],
+    },
+    homeDir: root,
+  });
+  assert.equal(badOut.accept_check.result_validation.ok, false);
+  assert.ok(badOut.accept_check.result_validation.problems.some((m) => m.includes('缺非空 reason')));
+  assert.ok(badOut.accept_check.result_validation.problems.some((m) => m.includes('重复')));
+  assert.ok(badOut.accept_check.result_validation.problems.some((m) => m.includes('没有对应的子 PR 核查不通过项')));
+
+  // Valid audit_overrides matching PR_REF -> result_validation passes
+  const okOut = runAcceptPreflight({
+    gh,
+    issueRef: ROOT,
+    now: '2026-12-18T08:10:00Z',
+    syncReportPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    resultData: {
+      ...baseResult,
+      audit_overrides: [
+        { pr: PR_REF, reason: '合并后重跑核实', evidence: 'CI green' },
+      ],
+    },
+    homeDir: root,
+  });
+  assert.equal(okOut.accept_check.result_validation.ok, true, okOut.accept_check.result_validation.problems.join('\n'));
+});

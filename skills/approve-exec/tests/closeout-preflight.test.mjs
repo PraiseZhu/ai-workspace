@@ -8,8 +8,10 @@ import { fileURLToPath } from 'node:url';
 import {
   CLOSEOUT_PREFLIGHT_SCHEMA,
   createReadOnlyGh,
+  inspectFleetSync,
   runCloseoutPreflight,
 } from '../scripts/closeout-preflight.mjs';
+import { closeoutProblems } from '../scripts/lib/closeout.mjs';
 import { LOCAL_PATH_RE, renderAcceptanceHandoff, rootScs, validateResult } from '../scripts/render-acceptance-handoff.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/closeout-preflight.mjs', import.meta.url));
@@ -559,4 +561,87 @@ test('回归 P1-5：CLI stderr 经 local-values 脱敏，拦截 owner_ids 与大
   assert.equal(cli.status, 2);
   assert.ok(!cli.stdout.toLowerCase().includes(fakeOwnerId.toLowerCase()));
   assert.ok(!cli.stderr.toLowerCase().includes(fakeOwnerId.toLowerCase()));
+});
+
+test('回归正式档 1 P1 + 4 P2：乱序合并按 merged_at 选最新、squash merge_commit_sha 对齐、多派发按身份判归档、骨架占位 status=pending 不可绕过门禁、脏主检出不污染 dirty_worktree_count', (t) => {
+  // 1) Out-of-order mergedPrs: earlier PR #202 appears AFTER later PR #201 in array -> must pick PR #201 (newer merged_at)
+  const { root, repoDir, head: mainHead } = makeTempGitRepo(t, 'ai-workspace');
+  const olderSha = '1'.repeat(40);
+  const newerSha = '2'.repeat(40);
+  const syncReportOld = writeSyncReport(root, olderSha, { timestamp: '2026-12-18T10:00:00Z' });
+  const fleetRes = inspectFleetSync({
+    syncReportPath: syncReportOld,
+    repos: ['PraiseZhu/ai-workspace'],
+    mergedPrs: [
+      { repo: 'PraiseZhu/ai-workspace', number: 201, head: newerSha, merge_commit_sha: newerSha, merged_at: '2026-12-18T09:30:00Z' },
+      { repo: 'PraiseZhu/ai-workspace', number: 202, head: olderSha, merge_commit_sha: olderSha, merged_at: '2026-12-18T08:00:00Z' },
+    ],
+    repoDirMap: new Map(),
+    homeDir: root,
+  });
+  assert.equal(fleetRes.ok, false);
+  assert.equal(fleetRes.commit_alignment.expected, newerSha);
+  assert.equal(fleetRes.commit_alignment.aligned, false);
+
+  // 2) Squash-merge: pr.head differs from mainHead, but pr.merge_commit_sha === mainHead -> must align!
+  const featureHead = '3'.repeat(40);
+  const { rootRef, responses, gh } = buildRunFixture({
+    children: [{
+      repo: 'PraiseZhu/ai-workspace',
+      number: 201,
+      prNumber: 211,
+      head: featureHead,
+      archived: false,
+    }],
+  });
+  responses['api repos/PraiseZhu/ai-workspace/pulls/211'].merge_commit_sha = mainHead;
+  // 3) Multi-dispatch: local:1 dispatched earlier, local:2 dispatched later, only local:2 archived -> local:1 still unarchived!
+  const childCommentsKey = 'api repos/PraiseZhu/ai-workspace/issues/201/comments?per_page=100&page=1';
+  responses[childCommentsKey].unshift(
+    makeEventComment(90, { type: 'dispatch', ref: 'PraiseZhu/ai-workspace#201', session: 'local:1', at: '2026-12-18T07:05:00Z' }, 'PraiseZhu/ai-workspace'),
+  );
+  responses[childCommentsKey].push(
+    makeEventComment(199, { type: 'archived', ref: 'PraiseZhu/ai-workspace#201', session: 'local:201', at: '2026-12-18T08:15:00Z' }, 'PraiseZhu/ai-workspace'),
+  );
+
+  // 4) Dirty main checkout with 0 linked worktrees -> residual_worktree_count=0, dirty_worktree_count=0, dirty_main_count=1
+  writeFileSync(join(repoDir, 'README.md'), '# dirty main\n');
+  const syncReportSquash = writeSyncReport(root, mainHead, { timestamp: '2026-12-18T09:00:00Z' });
+  const out = runCloseoutPreflight({
+    gh,
+    rootRef,
+    now: '2026-12-18T09:10:00Z',
+    syncReportPath: syncReportSquash,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+
+  // Squash merge_commit_sha aligned!
+  assert.equal(out.fleet_sync.ok, true, out.fleet_sync.issues.join('\n'));
+  assert.equal(out.fleet_sync.commit_alignment.aligned, true);
+  assert.equal(out.run_summary.prs[0].merge_commit_sha, mainHead);
+
+  // Multi-dispatch session tracking: local:1 is still unarchived!
+  assert.equal(out.run_summary.sessions.children.length, 2);
+  assert.equal(out.run_summary.sessions.unarchived_count, 1);
+  assert.equal(out.run_summary.children[0].archived, false);
+
+  // Handoff skeleton unfinished steps use status=pending and are rejected by closeoutProblems()
+  const skelPr = out.handoff_skeleton.result.closeout.prs['PraiseZhu/ai-workspace#211'];
+  assert.equal(skelPr.first_run.status, 'pending');
+  assert.equal(skelPr.schedules_deleted.status, 'pending');
+  assert.equal(skelPr.archived.status, 'pending');
+  const gateProblems = closeoutProblems(
+    out.handoff_skeleton.result.closeout,
+    [{ ref: 'PraiseZhu/ai-workspace#211', item: 'PraiseZhu/ai-workspace#201' }],
+    { sessions: new Set(), prs: new Set(['praisezhu/ai-workspace#211']) },
+  );
+  assert.ok(gateProblems.length >= 3, 'pending skeleton steps must be rejected by closeoutProblems');
+
+  // Dirty main checkout does not contradict residual_worktree_count=0
+  assert.equal(out.local_git.residual_worktree_count, 0);
+  assert.equal(out.local_git.dirty_worktree_count, 0);
+  assert.equal(out.local_git.dirty_main_count, 1);
+  assert.equal(out.local_git.ok, false);
 });

@@ -132,7 +132,47 @@ function isVisualOnly(layer, text) {
   return DEVICE_LAYERS.has(layer) && String(text ?? '').includes('看画面');
 }
 
-export function validateResultPrecheck(input, { inspectData, merged, whitelist }) {
+function validateAuditOverrides(input, auditProblems = []) {
+  const problems = [];
+  if (input.audit_overrides === undefined) return problems;
+  if (!Array.isArray(input.audit_overrides)) {
+    problems.push('audit_overrides 必须是数组');
+    return problems;
+  }
+  const known = new Map((auditProblems ?? []).map(({ pr }) => [String(pr).toLowerCase(), pr]));
+  const seen = new Set();
+  for (const override of input.audit_overrides) {
+    if (!override || typeof override !== 'object' || Array.isArray(override)) {
+      problems.push('audit_overrides 每项必须是对象');
+      continue;
+    }
+    const prRaw = typeof override.pr === 'string' ? override.pr.trim() : '';
+    if (!prRaw) {
+      problems.push('audit_overrides 每项缺非空 pr');
+      continue;
+    }
+    if (typeof override.reason !== 'string' || !override.reason.trim()) {
+      problems.push(`${prRaw} 的 audit_override 缺非空 reason`);
+    }
+    if (typeof override.evidence !== 'string' || !override.evidence.trim()) {
+      problems.push(`${prRaw} 的 audit_override 缺非空 evidence`);
+    }
+    const key = prRaw.toLowerCase();
+    const canonical = known.get(key);
+    if (!canonical) {
+      problems.push(`audit_overrides 的 ${prRaw} 没有对应的子 PR 核查不通过项`);
+      continue;
+    }
+    if (seen.has(key)) {
+      problems.push(`${canonical} 的 audit_override 重复`);
+      continue;
+    }
+    seen.add(key);
+  }
+  return problems;
+}
+
+export function validateResultPrecheck(input, { inspectData, merged, whitelist, auditProblems = [] }) {
   const problems = [];
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return { checked: true, ok: false, problems: ['result.json 顶层必须是 JSON 对象'] };
@@ -188,6 +228,7 @@ export function validateResultPrecheck(input, { inspectData, merged, whitelist }
   if (input.closeout_schema === 1) {
     problems.push(...closeoutProblems(input.closeout, merged, whitelist));
   }
+  problems.push(...validateAuditOverrides(input, auditProblems));
   return {
     checked: true,
     ok: problems.length === 0,
@@ -367,6 +408,7 @@ export function runAcceptPreflight({
         inspectData,
         merged: mergedPrs,
         whitelist,
+        auditProblems,
       });
     }
   }
@@ -419,7 +461,7 @@ export function runAcceptPreflight({
     `[验收预检] ${inspectData.root}（rev=${String(inspectData.revision ?? '').slice(0, 8)}）：${ready ? '全绿就绪（可进 accept.mjs 裁决）' : `存在 ${uniqueIssues.length} 项缺口/告警`}`,
     `合并状态：状态=${inspectData.state}，子项 ${tasks.length - openChildren.length}/${tasks.length} 已关，已合 PR ${mergedPrs.length} 个，漏挂 ${unlinkedChildren.length} 个`,
     `五机同步：${fleetSync.present ? `status=${fleetSync.status}，在线 ${fleetSync.online_devices.length} 台，自检 fail=${fleetSync.selfcheck.fail}，提交对齐=${fleetSync.commit_alignment.aligned ? '是' : '否'}` : '缺失（降级告警，不可静默通过）'}`,
-    `本地残留：工作树 ${localGit.residual_worktree_count} 个（脏 ${localGit.dirty_worktree_count}），分支 ${localGit.residual_branch_count} 个，缺目录 ${localGit.missing_repos.length} 个`,
+    `本地残留：工作树 ${localGit.residual_worktree_count} 个（脏 ${localGit.dirty_worktree_count}）${localGit.dirty_main_count ? `、主检出脏 ${localGit.dirty_main_count}` : ''}，分支 ${localGit.residual_branch_count} 个，缺目录 ${localGit.missing_repos.length} 个`,
     `结构校验：交接=${latestHandoff ? `第${latestHandoff.number}次` : '无'}，closeout=${closeoutInfo?.schema === 1 ? (closeoutProblemList.length ? `缺${closeoutProblemList.length}项` : '齐') : '缺失/旧格式'}，PR审测=${auditProblems.length ? `不通过${auditProblems.length}` : '通过'}，SC=${scItems.length}条`,
     ...(resultValidation.checked ? [`结果预检：${resultValidation.ok ? '通过' : `不通过（${resultValidation.problems.length} 项）`}`] : []),
     ...uniqueIssues.slice(0, 4).map((item) => `缺项：${item}`),
