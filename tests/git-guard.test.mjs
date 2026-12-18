@@ -187,8 +187,13 @@ for (const shellBin of SHELLS) {
       'git push --force-with-l=main origin main',
       'git push --mirror origin',
       'git push --mirror',
+      'git push --m origin',
+      'git push --dry-run --m origin',
       'git push --mir origin',
       'git push --dry-run --mirror origin',
+      'git push -f origin :',
+      'git push --force-with-lease origin :',
+      'git push origin +:',
       'git push origin +main',
       'git push origin +heads/main',
       'git push origin +HEAD:main',
@@ -215,11 +220,37 @@ for (const shellBin of SHELLS) {
       "git push origin '+heads/*:heads/*'",
       "git push origin '+refs/heads/*:refs/heads/*'",
       "git push --force origin 'refs/heads/*:refs/heads/*'",
+      "git push -f origin 'refs/heads/m*:refs/heads/m*'",
+      "git push origin '+refs/heads/m*:refs/heads/m*'",
+      "git push -f origin 'heads/mai*'",
+      "git push origin '+heads/mai*:heads/mai*'",
+      "git push --force-with-lease origin 'refs/heads/*in:refs/heads/*in'",
     ]) {
       const res = runGuarded(shellBin, cmd, { cwd: work, env });
       assert.equal(res.status, 1, `${shellBin} (${cmd}) must exit 1; stderr=${res.stderr}`);
       assert.match(res.stderr, /\[git-guard\] 拒绝执行/, `${shellBin} (${cmd}) must explain the refusal`);
       assert.match(res.stderr, /main \/ master/, `${shellBin} (${cmd}) must name main / master`);
+      assert.equal(
+        git(work, '--git-dir', origin, 'rev-parse', 'refs/heads/main'),
+        remoteBefore,
+        `${shellBin} (${cmd}) must not update remote main`,
+      );
+    }
+
+    // From a feature branch, matching refspec `:` / `+:` must still be refused when local main exists,
+    // and implicit force push from a branch tracking origin/main must also be refused.
+    git(work, 'checkout', '-q', '-b', 'track-main', '--track', 'origin/main');
+    for (const cmd of [
+      'git push -f origin :',
+      'git push --force-with-lease origin :',
+      'git push origin +:',
+      'git push -f',
+      'git push --force-with-lease',
+      'git push --force origin',
+    ]) {
+      const res = runGuarded(shellBin, cmd, { cwd: work, env });
+      assert.equal(res.status, 1, `${shellBin} (${cmd}) on track-main must exit 1; stderr=${res.stderr}`);
+      assert.match(res.stderr, /\[git-guard\] 拒绝执行/);
       assert.equal(
         git(work, '--git-dir', origin, 'rev-parse', 'refs/heads/main'),
         remoteBefore,
@@ -271,9 +302,11 @@ for (const shellBin of SHELLS) {
       'git push -q -n origin main',
       'git push -q --dry-run origin main',
       'git push -q origin main',
+      'git push -q --mirror --no-m origin',
       'git push -q --force --no-force origin main',
       'git push -q -o force origin main',
       'git push -q -of origin main',
+      'git push -q origin :',
     ]) {
       const res = runGuarded(shellBin, cmd, { cwd: work, env });
       assert.equal(res.status, 0, `${shellBin} (${cmd}) must pass; stderr=${res.stderr}`);
@@ -290,7 +323,8 @@ for (const shellBin of SHELLS) {
     assert.equal(masterRes.status, 0, `${shellBin} ordinary push to master must pass; stderr=${masterRes.stderr}`);
     assert.doesNotMatch(masterRes.stderr, /git-guard/);
 
-    // Force push to feature branches (including names containing "main") must remain allowed.
+    // Force push to feature branches (including names containing or ending with "/main" or "/master")
+    // and non-main wildcard refspecs must remain allowed.
     git(work, 'checkout', '-q', '-b', 'feat/main-fix');
     git(work, 'commit', '-q', '--allow-empty', '-m', 'feat 1');
     git(work, 'push', '-q', 'origin', 'HEAD:feat/main-fix');
@@ -301,11 +335,37 @@ for (const shellBin of SHELLS) {
       'git push -q --force-with-lease origin feat/main-fix',
       'git push -q origin +HEAD:main-backup',
       'git push -q origin +HEAD',
+      "git push -q -f origin 'refs/heads/feat/*:refs/heads/feat/*'",
+      "git push -q origin '+refs/heads/feat/*:refs/heads/feat/*'",
     ]) {
       const res = runGuarded(shellBin, cmd, { cwd: work, env });
       assert.equal(res.status, 0, `${shellBin} (${cmd}) must pass; stderr=${res.stderr}`);
       assert.doesNotMatch(res.stderr, /git-guard/);
     }
+
+    // Feature branch ending in `/main` tracking `origin/feat/main`: implicit force pushes must pass.
+    git(work, 'checkout', '-q', '-b', 'feat/main');
+    git(work, 'commit', '-q', '--allow-empty', '-m', 'feat/main 1');
+    git(work, 'push', '-q', '-u', 'origin', 'feat/main');
+    git(work, 'commit', '-q', '--amend', '--allow-empty', '-m', 'feat/main 1 amended');
+    for (const cmd of [
+      'git push -q --dry-run -f',
+      'git push -q --force-with-lease',
+      'git push -q --force origin',
+    ]) {
+      const res = runGuarded(shellBin, cmd, { cwd: work, env });
+      assert.equal(res.status, 0, `${shellBin} (${cmd}) on feat/main tracking origin/feat/main must pass; stderr=${res.stderr}`);
+      assert.doesNotMatch(res.stderr, /git-guard/);
+    }
+
+    // Feature branch ending in `/master` tracking `origin/ci/master`: implicit force push must pass.
+    git(work, 'checkout', '-q', '-b', 'ci/master');
+    git(work, 'commit', '-q', '--allow-empty', '-m', 'ci/master 1');
+    git(work, 'push', '-q', '-u', 'origin', 'ci/master');
+    git(work, 'commit', '-q', '--amend', '--allow-empty', '-m', 'ci/master 1 amended');
+    const ciMasterRes = runGuarded(shellBin, 'git push -q --force-with-lease', { cwd: work, env });
+    assert.equal(ciMasterRes.status, 0, `${shellBin} implicit force push on ci/master must pass; stderr=${ciMasterRes.stderr}`);
+    assert.doesNotMatch(ciMasterRes.stderr, /git-guard/);
 
     // Explicit user override GIT_SKIP_GATE_OK=1 allows an authorized force push and logs a trace.
     git(work, 'checkout', '-q', 'main');

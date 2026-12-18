@@ -83,11 +83,27 @@ _git_guard_push_skips() {
   return 1
 }
 
-# _git_guard_dst_is_protected <refname>: 0 when refname targets main or master (or wildcard covering them).
+# _git_guard_dst_is_protected <refname>: 0 when refname targets main or master (exact or Git '*' wildcard).
 _git_guard_dst_is_protected() {
-  case "$1" in
-    main|master|heads/main|heads/master|refs/heads/main|refs/heads/master|\*|heads/\*|refs/heads/\*|refs/\*)
+  local pat="$1" pre="" suf="" cand=""
+  case "$pat" in
+    main|master|heads/main|heads/master|refs/heads/main|refs/heads/master)
       return 0
+      ;;
+    *\**)
+      # Git push refspec wildcards use a single '*' matching any characters (including '/').
+      pre="${pat%%\**}"
+      suf="${pat#*\*}"
+      for cand in main master heads/main heads/master refs/heads/main refs/heads/master; do
+        [ "${#cand}" -ge $(( ${#pre} + ${#suf} )) ] || continue
+        case "$cand" in
+          "$pre"*)
+            case "$cand" in
+              *"$suf") return 0 ;;
+            esac
+            ;;
+        esac
+      done
       ;;
   esac
   return 1
@@ -109,10 +125,11 @@ _git_guard_current_branch() {
   command git "$@" symbolic-ref --short -q HEAD 2>/dev/null || true
 }
 
-# _git_guard_upstream_branch <count of global options> <git args...>: prints upstream ref (e.g. origin/main), or empty.
-_git_guard_upstream_branch() {
-  local n="$1" total=0 i=0 a=""
-  shift
+# _git_guard_upstream_merge <count of global options> <branch> <git args...>: prints branch.<branch>.merge ref, or empty.
+_git_guard_upstream_merge() {
+  local n="$1" cur="$2" total=0 i=0 a=""
+  shift 2
+  [ -n "$cur" ] || return 0
   total="$#"
   while [ "$i" -lt "$total" ]; do
     a="$1"
@@ -122,7 +139,7 @@ _git_guard_upstream_branch() {
     fi
     i=$((i + 1))
   done
-  command git "$@" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true
+  command git "$@" config --get "branch.${cur}.merge" 2>/dev/null || true
 }
 
 # _git_guard_has_local_protected <count of global options> <git args...>: 0 if local main or master exists.
@@ -148,7 +165,8 @@ _git_guard_push_forces_protected() {
   local nglobal="$1" drop=0 idx=0 arg="" opt="" rest="" ch=""
   local skip_next=0 after_dd=0 force_hard=0 force_lease=0 push_all=0 push_mirror=0 push_tags=0
   local pos_idx=0 targets_protected=0 plus_targets_protected=0
-  local is_plus=0 spec="" dst="" cur="" upstream=""
+  local matching_refspec=0 plus_matching_refspec=0
+  local is_plus=0 spec="" dst="" cur="" upstream_merge=""
   shift
   drop=$((nglobal + 1))
 
@@ -219,9 +237,9 @@ _git_guard_push_forces_protected() {
             force_lease=1
           elif _git_guard_long_is "$arg" --no-force-with-lease 12; then
             force_lease=0
-          elif _git_guard_long_is "$arg" --mirror 4; then
+          elif _git_guard_long_is "$arg" --mirror 3; then
             push_mirror=1
-          elif _git_guard_long_is "$arg" --no-mirror 7; then
+          elif _git_guard_long_is "$arg" --no-mirror 6; then
             push_mirror=0
           elif _git_guard_long_is "$arg" --all 4 || _git_guard_long_is "$arg" --branches 3; then
             push_all=1
@@ -273,6 +291,11 @@ _git_guard_push_forces_protected() {
 
     dst=""
     case "$spec" in
+      :)
+        matching_refspec=1
+        [ "$is_plus" -eq 1 ] && plus_matching_refspec=1
+        continue
+        ;;
       *:*)
         dst="${spec##*:}"
         ;;
@@ -293,9 +316,15 @@ _git_guard_push_forces_protected() {
 
   [ "$push_mirror" -eq 1 ] && return 0
   [ "$plus_targets_protected" -eq 1 ] && return 0
+  if [ "$plus_matching_refspec" -eq 1 ]; then
+    _git_guard_has_local_protected "$nglobal" "$@" && return 0
+  fi
 
   if [ "$force_hard" -eq 1 ] || [ "$force_lease" -eq 1 ]; then
     [ "$targets_protected" -eq 1 ] && return 0
+    if [ "$matching_refspec" -eq 1 ]; then
+      _git_guard_has_local_protected "$nglobal" "$@" && return 0
+    fi
     if [ "$pos_idx" -le 1 ]; then
       if [ "$push_all" -eq 1 ]; then
         _git_guard_has_local_protected "$nglobal" "$@" && return 0
@@ -306,10 +335,10 @@ _git_guard_push_forces_protected() {
       if _git_guard_dst_is_protected "$cur"; then
         return 0
       fi
-      upstream="$(_git_guard_upstream_branch "$nglobal" "$@")"
-      case "$upstream" in
-        */main|*/master) return 0 ;;
-      esac
+      upstream_merge="$(_git_guard_upstream_merge "$nglobal" "$cur" "$@")"
+      if _git_guard_dst_is_protected "$upstream_merge"; then
+        return 0
+      fi
     fi
   fi
 
