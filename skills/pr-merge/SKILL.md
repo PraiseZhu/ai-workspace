@@ -1,6 +1,6 @@
 ---
 name: pr-merge
-description: 触发词「合并」：消息就是「合并」本身，或「合并」后面跟 PR 号 / 链接；当前 session 说「收尾」「全部收尾」或「收尾都收掉」且有本 session 负责的 PR 时，也按收尾授权执行合并和合并后部署。没有 local-review 时沿用两路分工：Mivo（xindong/mivo-canvas-plugin、xindong/cindy-mivo-plugin）PR 连同合并顺序交给 Mini 上的合并伙伴；其他仓 PR 由本会话按原标准自己用 gh 合（缺单审或 e2e 先派 Orca 补齐），缺一样就不合并并报缺项。非 Mivo PR 有 local-review 时按档位补所需审查并写回结论，Mivo 路径不受影响。「合并这两个文件」「合并分支冲突」这类说法不是触发。
+description: 触发词「合并」：消息就是「合并」本身，或「合并」后面跟 PR 号 / 链接；当前 session 说「收尾」「全部收尾」「收尾都收掉」且有本 session 负责 PR 时同走合并与部署。Mivo 仓交 Mini 合并伙伴，其他仓由本会话用 gh 合（缺单审/e2e 补齐，有 local-review 按档补审），缺项不合。「合并这两个文件」「合并分支冲突」这类说法不是触发。
 ---
 
 # pr-merge：Mivo PR 交合并伙伴，其他仓 PR 由本会话自己合

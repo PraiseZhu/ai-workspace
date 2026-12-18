@@ -1,9 +1,6 @@
 ---
 name: loop-engineering
-description: >-
-  设计、执行或审查 AI agent loop / goal / automation 时使用。适用于用户要求“按闭环方式推进任务”“设计
-  loop”“把任务做成 goal”“做定时自动检查”“让 Codex 自己分轮推进并持续验证”“做 PR babysit / CI 轮询 / 验收收口 /
-  triage loop”这类场景。也适用于判断一个任务是否适合 loop，以及把模糊的自动推进想法改写成有目标、状态、验证、停止条件和偏航检测的受控闭环。
+description: 设计、执行或审查 AI agent loop / goal / automation 时使用，适用于“按闭环推进”“设计 loop”“做成 goal”“定时自动检查”“Codex 分轮推进”“PR babysit / CI 轮询 / 验收收口 / triage loop”，以及判断是否适合 loop 并补齐目标、验证、停止条件与偏航检测。
 version: 1.0.0
 ---
 

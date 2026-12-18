@@ -1,6 +1,6 @@
 ---
 name: cindy-pr-preflight
-description: Cindy(makecindy/cindy，旧名 cindy-moved)仓 PR 推送前的两段式预检：脚本复刻云端 client-ci 的 verify-checks 与 Linux 单测 + 对抗性 review 子代理按 Greptile 扣分口径预扫。触发词只有一个：cindy 预检（其他说法一律不触发）。仅在 cindy 仓（含 worktree）内生效；裸"预检"不触发任何 skill。
+description: Cindy(makecindy/cindy，旧名 cindy-moved)仓 PR 推送前两段式预检：复刻 client-ci verify-checks/Linux 单测 + 对抗 review 按 Greptile 口径预扫。唯一触发词：cindy 预检（其他不触发），仅 cindy 仓/worktree 生效；裸"预检"不触发。
 ---
 
 # cindy-pr-preflight — Cindy PR 推送前预检

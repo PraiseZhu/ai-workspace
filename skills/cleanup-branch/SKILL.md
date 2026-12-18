@@ -1,6 +1,6 @@
 ---
 name: cleanup-branch
-description: 远端 merge 完成后回来收尾清理——guard 裁决通过才删当前本地分支与工作树，让你安全关窗。核心安全门：guard 普通路径要求 干净+已合并（含 squash：本地 HEAD 被已合并 PR 覆盖）+无在途 PR+无哨兵+未锁定，缺一拒删；本地分支与工作树满足即自动删，删除远程分支仅在用户显式触发本 skill 清理且未带 --keep-remote 时执行（自动化会话未获用户点名删除远程分支时必须加 --keep-remote）。触发词：清理分支、清理工作树、cleanup branch、收尾合并分支。
+description: 远端 merge 后收尾清理：经 guard 校验（干净+已合并含 squash+无在途 PR+无哨兵+未锁定）通过才删本地分支与工作树，缺一拒删。仅用户显式触发且未带 --keep-remote 时删远程分支（自动化须加 --keep-remote）。触发词：清理分支、清理工作树、cleanup branch、收尾合并分支。
 category: workflow
 priority: high
 tools_used:

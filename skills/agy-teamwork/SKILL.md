@@ -1,7 +1,6 @@
 ---
 name: agy-teamwork
-description: >-
-  触发词「团队协作」（消息以「团队协作」开头，或明确要求启动跨整仓、多里程碑的大工程托管）。在 Antigravity 本机会话（如 Cindy 远程控制 PC Praise-Playstation）中调用原生 teamwork 或 define_subagent/invoke_subagent/swarm：先做范围访谈与里程碑蓝图，用户拍板后再分阶段派专职角色在隔离工作树实施并过独立验收门禁。只想聊需求不动代码用 /spec；单点难题用「死磕」；范围已清的中等并行活直接用「蜂群」；泛泛讨论团队协作不触发。
+description: 触发词「团队协作」（开头或明确要求跨整仓多里程碑工程托管）。在 Antigravity 本机会话（如远程 PC）调原生 teamwork 或 subagent/swarm：先范围访谈与里程碑蓝图，拍板后隔离工作树实施并过验收。仅聊需求用 /spec；单点难题用「死磕」；已清并行活直接「蜂群」；泛泛讨论不触发。
 category: workflow
 priority: normal
 project: global

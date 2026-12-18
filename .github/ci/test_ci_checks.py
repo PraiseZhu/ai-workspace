@@ -65,11 +65,17 @@ class FrontmatterTests(RepoCase):
         self.write('skills/alpha/SKILL.md', text)
         self.assertEqual(self.errors(), [])
 
+    def test_max_desc_is_tightened_to_300(self):
+        self.assertEqual(check_skills.MAX_DESC, 300)
+
     def test_folded_description_length_excludes_the_indicator(self):
         ok = 'x' * check_skills.MAX_DESC
         self.write('skills/a/SKILL.md', f'---\nname: a\ndescription: >-\n  {ok}\n---\n')
         self.write('skills/b/SKILL.md', f'---\nname: b\ndescription: >-\n  {ok}y\n---\n')
-        self.assertEqual(self.errors(), ['skills/b/SKILL.md: description is 1025 chars, expected <= 1024'])
+        self.assertEqual(
+            self.errors(),
+            [f'skills/b/SKILL.md: description is {check_skills.MAX_DESC + 1} chars, expected <= {check_skills.MAX_DESC}'],
+        )
 
     def test_empty_keep_block_scalar_is_empty(self):
         self.write('skills/alpha/SKILL.md', '---\nname: alpha\ndescription: |+\n---\n')
@@ -84,7 +90,21 @@ class FrontmatterTests(RepoCase):
     def test_description_too_long(self):
         desc = 'x' * (check_skills.MAX_DESC + 1)
         self.write('skills/alpha/SKILL.md', f'---\nname: alpha\ndescription: {desc}\n---\n')
-        self.assertEqual(self.errors(), [f'skills/alpha/SKILL.md: description is {len(desc)} chars, expected <= 1024'])
+        self.assertEqual(
+            self.errors(),
+            [f'skills/alpha/SKILL.md: description is {len(desc)} chars, expected <= {check_skills.MAX_DESC}'],
+        )
+
+    def test_check_content_drops_retired_suggest_compact_and_keeps_active_guardrails(self):
+        with open(os.path.join(HERE, 'check-content.py'), encoding='utf-8') as fh:
+            body = fh.read()
+        self.assertNotIn('claude/scripts/hooks/suggest-compact.js', body)
+        for required in (
+            'claude/scripts/hooks/orca-worker-model-gate.js',
+            'sync/apply-harness-live.mjs',
+            'sync/sync-fleet.mjs',
+        ):
+            self.assertIn(required, body)
 
     def test_duplicate_name_within_tree(self):
         self.write('skills/a/SKILL.md', GOOD_SKILL)

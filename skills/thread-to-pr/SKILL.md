@@ -1,6 +1,6 @@
 ---
 name: thread-to-pr
-description: 两种情况使用：(1) Slack 线程里 @Cindy 提改动需求（改仓库、规则、技能、修 bug 或推进功能）——读完整条线程整理需求并经 send_to_session 转交 BUILD 主会话，收到 BUILD 回填时原样发进线程；(2) 本机对话里用户说「提交 pr」或「开 pr」——把当前改动补齐准备包后直接提交、开 PR 并跟进。Slack 里原话含 deepresearch、deep research、评估、深度评估、调研时不用本 skill，改用 deep-research。
+description: 两种场景：(1) Slack 线程 @Cindy 提改动需求（仓库/规则/技能/修 bug/功能）——读整条线程转交 BUILD，回填原样发回；(2) 本机说「提交 pr」「开 pr」——补齐准备包直接提交开 PR 并跟进。Slack 含 deepresearch/deep research/评估/深度评估/调研时不用，改用 deep-research。
 ---
 
 # thread-to-pr：从需求到 PR
