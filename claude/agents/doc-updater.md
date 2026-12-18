@@ -1,6 +1,6 @@
 ---
 name: doc-updater
-description: Use when existing codemaps, READMEs, or guides are stale after a code change. Scope: regenerate and update existing project documentation; do not use for designing new features or writing unrelated documentation. Returns the updated documentation files.
+description: "Use when existing codemaps, READMEs, or guides are stale after a code change. Scope: regenerate and update existing project documentation; do not use for designing new features or writing unrelated documentation. Returns the updated documentation files."
 tools: ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
 model: haiku
 ---

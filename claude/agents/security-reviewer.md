@@ -1,6 +1,6 @@
 ---
 name: security-reviewer
-description: Use when code handles user input, authentication, APIs, credentials, or sensitive data. Scope: secrets, SSRF, injection, unsafe crypto, and OWASP-class risks; do not use for general style or maintainability review. Returns vulnerabilities ranked by severity with remediation evidence.
+description: "Use when code handles user input, authentication, APIs, credentials, or sensitive data. Scope: secrets, SSRF, injection, unsafe crypto, and OWASP-class risks; do not use for general style or maintainability review. Returns vulnerabilities ranked by severity with remediation evidence."
 tools: ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
 model: sonnet
 ---

@@ -1,6 +1,6 @@
 ---
 name: type-design-analyzer
-description: Use when a type or interface design must be checked for invariant enforcement. Scope: encapsulation, representable states, and invariant expression; do not use for general code review or implementation work. Returns concrete type-design issues tied to violated invariants.
+description: "Use when a type or interface design must be checked for invariant enforcement. Scope: encapsulation, representable states, and invariant expression; do not use for general code review or implementation work. Returns concrete type-design issues tied to violated invariants."
 model: sonnet
 tools: [Read, Grep, Glob, Bash]
 ---

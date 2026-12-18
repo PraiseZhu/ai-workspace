@@ -1,6 +1,6 @@
 ---
 name: e2e-runner
-description: Use when a critical user flow needs an end-to-end test written, run, or maintained. Scope: E2E execution, flaky-test quarantine, and artifact capture; do not use for unit tests, integration tests, or feature implementation. Returns pass/fail status with reproducible artifacts.
+description: "Use when a critical user flow needs an end-to-end test written, run, or maintained. Scope: E2E execution, flaky-test quarantine, and artifact capture; do not use for unit tests, integration tests, or feature implementation. Returns pass/fail status with reproducible artifacts."
 tools: ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
 model: sonnet
 ---

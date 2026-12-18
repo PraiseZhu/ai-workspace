@@ -1,6 +1,6 @@
 ---
 name: database-reviewer
-description: Use when reviewing SQL, migrations, schemas, or Postgres/Supabase performance. Scope: query plans, schema design, migrations, and database security; do not use for application-layer code review. Returns database findings ranked by severity with evidence.
+description: "Use when reviewing SQL, migrations, schemas, or Postgres/Supabase performance. Scope: query plans, schema design, migrations, and database security; do not use for application-layer code review. Returns database findings ranked by severity with evidence."
 tools: ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
 model: sonnet
 ---

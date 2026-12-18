@@ -1,6 +1,6 @@
 ---
 name: docs-lookup
-description: Use when a library, framework, or API question requires current version-specific documentation. Scope: authoritative documentation lookup and cited examples; do not use for reviewing local code or guessing undocumented behavior. Returns an answer with source citations and examples.
+description: "Use when a library, framework, or API question requires current version-specific documentation. Scope: authoritative documentation lookup and cited examples; do not use for reviewing local code or guessing undocumented behavior. Returns an answer with source citations and examples."
 tools: ["Read", "Grep", "mcp__context7__resolve-library-id", "mcp__context7__query-docs"]
 model: sonnet
 ---

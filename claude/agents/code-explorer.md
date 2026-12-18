@@ -1,6 +1,6 @@
 ---
 name: code-explorer
-description: Use when you need to locate an implementation or trace an execution path before changing code. Scope: read-only codebase exploration and dependency mapping; do not use for correctness judgments or fixes. Returns the relevant files, symbols, call paths, and dependencies.
+description: "Use when you need to locate an implementation or trace an execution path before changing code. Scope: read-only codebase exploration and dependency mapping; do not use for correctness judgments or fixes. Returns the relevant files, symbols, call paths, and dependencies."
 model: haiku
 tools: [Read, Grep, Glob, Bash]
 ---

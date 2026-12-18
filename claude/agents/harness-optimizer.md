@@ -1,6 +1,6 @@
 ---
 name: harness-optimizer
-description: Use when the local agent harness needs a reliability, cost, or throughput review. Scope: hooks, settings, routing, and agent-set analysis; do not use for application code review or product features. Returns concrete harness configuration changes with rationale.
+description: "Use when the local agent harness needs a reliability, cost, or throughput review. Scope: hooks, settings, routing, and agent-set analysis; do not use for application code review or product features. Returns concrete harness configuration changes with rationale."
 tools: ["Read", "Grep", "Glob", "Bash", "Edit"]
 model: sonnet
 color: teal

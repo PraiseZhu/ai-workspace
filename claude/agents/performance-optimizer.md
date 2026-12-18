@@ -1,6 +1,6 @@
 ---
 name: performance-optimizer
-description: Use when runtime speed, memory use, bundle size, or a suspected leak needs investigation. Scope: profiling, bottleneck identification, and measured optimization; do not use for feature correctness or speculative rewrites. Returns measured bottlenecks and verified fixes or proposals.
+description: "Use when runtime speed, memory use, bundle size, or a suspected leak needs investigation. Scope: profiling, bottleneck identification, and measured optimization; do not use for feature correctness or speculative rewrites. Returns measured bottlenecks and verified fixes or proposals."
 tools: ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
 model: sonnet
 ---

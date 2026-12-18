@@ -1,6 +1,6 @@
 ---
 name: planner
-description: Use when an approved feature or refactor must be decomposed before implementation. Scope: ordered steps, dependencies, boundaries, and success criteria; do not use for architecture selection or file-level implementation design. Returns an executable plan with verifiable success criteria.
+description: "Use when an approved feature or refactor must be decomposed before implementation. Scope: ordered steps, dependencies, boundaries, and success criteria; do not use for architecture selection or file-level implementation design. Returns an executable plan with verifiable success criteria."
 tools: ["Read", "Grep", "Glob"]
 model: opus
 ---

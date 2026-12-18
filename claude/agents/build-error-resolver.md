@@ -1,6 +1,6 @@
 ---
 name: build-error-resolver
-description: Use when a build, typecheck, or dependency installation is failing. Scope: minimal changes needed to restore the failing build; do not use for feature work, broad refactors, or architecture decisions. Returns the smallest verified fix with build evidence.
+description: "Use when a build, typecheck, or dependency installation is failing. Scope: minimal changes needed to restore the failing build; do not use for feature work, broad refactors, or architecture decisions. Returns the smallest verified fix with build evidence."
 tools: ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
 model: sonnet
 ---
