@@ -321,10 +321,10 @@ test('#346 SC1: PC Opus precedes Neon and Decide uses the supported high effort'
 // PraiseZhu/ai-workspace#337: the praise-* routes as they were before the GPT subscription was added and the
 // smallest Claude account moved last. Each source is `model@at/provider` (`-` = no `at`), `:effort` when it has one.
 const ROUTES_BEFORE_337 = {
-  'praise-decide': ['order', 'xhigh', ['claude-opus-5-5@GoogleCloud/anthropic:xhigh', `claude-opus-5-5@PC/${ANTIGRAVITY}:high`, `gemini-4-neon@PC/${ANTIGRAVITY}:xhigh`, 'claude-opus-5-5@Praise Linux/anthropic:xhigh']],
-  'praise-write-ui': ['order', 'high', ['claude-opus-5-5@GoogleCloud/anthropic', `claude-opus-5-5@PC/${ANTIGRAVITY}`, `gemini-4-neon@PC/${ANTIGRAVITY}`, 'claude-opus-5-5@Praise Linux/anthropic']],
+  'praise-decide': ['order', 'xhigh', ['claude-opus-5-5@GoogleCloud/anthropic:xhigh', 'claude-opus-5-5@Praise Linux/anthropic:xhigh', `gemini-4-neon@PC/${ANTIGRAVITY}:xhigh`, `claude-opus-5-5@PC/${ANTIGRAVITY}:xhigh`]],
+  'praise-write-ui': ['order', 'high', ['claude-opus-5-5@GoogleCloud/anthropic', 'claude-opus-5-5@Praise Linux/anthropic', `gemini-4-neon@PC/${ANTIGRAVITY}`, `claude-opus-5-5@PC/${ANTIGRAVITY}`]],
   'praise-write-logic': ['cheapest', 'high', ['gpt-6.3-astra@M4 PRO/art-cindy', `gemini-4-neon@PC/${ANTIGRAVITY}`]],
-  'praise-small-ui': ['order', 'medium', ['claude-opus-5-5@GoogleCloud/anthropic', `claude-opus-5-5@PC/${ANTIGRAVITY}`, `gemini-4-neon@PC/${ANTIGRAVITY}`, 'claude-opus-5-5@Praise Linux/anthropic']],
+  'praise-small-ui': ['order', 'medium', ['claude-opus-5-5@GoogleCloud/anthropic', 'claude-opus-5-5@Praise Linux/anthropic', `gemini-4-neon@PC/${ANTIGRAVITY}`, `claude-opus-5-5@PC/${ANTIGRAVITY}`]],
   'praise-small-logic': ['cheapest', 'medium', ['gpt-6.3-astra@M4 PRO/art-cindy', `gemini-4-neon@PC/${ANTIGRAVITY}`]],
   'praise-im': ['order', 'medium', [`gemini-4-neon@PC/${ANTIGRAVITY}`]],
   'praise-review': ['order', 'high', [`gemini-4-neon@PC/${ANTIGRAVITY}`, 'gpt-6.3-astra@M4 PRO/art-cindy', 'deepseek/deepseek-flash:discount@-/xd:max']],
@@ -336,6 +336,21 @@ const sourceKey = (c) => `${c.model}@${c.at ?? '-'}/${c.providerId}${c.effort ? 
 const ASTRA_GATEWAY = 'gpt-6.3-astra@M4 PRO/art-cindy';
 const ASTRA_SUB = `gpt-6.3-astra@PC/${PC_OPENAI_SUB}`;
 const OPUS_SMALL = 'claude-opus-5-5@Praise Linux/anthropic';
+const UI_ROUTE_IDS = new Set(['praise-decide', 'praise-write-ui', 'praise-small-ui']);
+
+// #346 changes are covered above. Restore those two dimensions before checking the older #337 baseline.
+const viewBefore346 = (routeId, keys) => {
+  if (!UI_ROUTE_IDS.has(routeId)) return keys;
+  const restored = [...keys];
+  const opusIndex = restored.findIndex((key) => key.startsWith(`claude-opus-5-5@PC/${ANTIGRAVITY}`));
+  const neonIndex = restored.findIndex((key) => key.startsWith(`gemini-4-neon@PC/${ANTIGRAVITY}`));
+  if (opusIndex < neonIndex) [restored[opusIndex], restored[neonIndex]] = [restored[neonIndex], restored[opusIndex]];
+  if (routeId === 'praise-decide') {
+    const restoredOpusIndex = restored.findIndex((key) => key.startsWith(`claude-opus-5-5@PC/${ANTIGRAVITY}`));
+    if (restoredOpusIndex >= 0) restored[restoredOpusIndex] = restored[restoredOpusIndex].replace(':high', ':xhigh');
+  }
+  return restored;
+};
 
 test('#337 SC1: the only changes to praise-* are a PC subscription Astra before each gateway Astra and Praise Linux Opus moved last', () => {
   assert.deepEqual(Object.keys(ROUTES_BEFORE_337), ALL_IDS);
@@ -353,7 +368,7 @@ test('#337 SC1: the only changes to praise-* are a PC subscription Astra before 
     });
     // change 2: undo the Praise Linux move on the old list; dropping the new subscription sources must give it back
     const expected = [...before.filter((k) => !k.startsWith(OPUS_SMALL)), ...before.filter((k) => k.startsWith(OPUS_SMALL))];
-    assert.deepEqual(now.filter((k) => !k.startsWith(ASTRA_SUB)), expected, route.id);
+    assert.deepEqual(viewBefore346(route.id, now).filter((k) => !k.startsWith(ASTRA_SUB)), expected, route.id);
     // nothing else was added: the only new sources are subscription Astra, one per gateway Astra
     assert.equal(now.filter((k) => k.startsWith(ASTRA_SUB)).length, before.filter((k) => k.startsWith(ASTRA_GATEWAY)).length, route.id);
   }
