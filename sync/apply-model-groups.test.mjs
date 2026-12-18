@@ -78,6 +78,7 @@ const ALL_IDS = [
   'praise-im',
   'praise-review',
   'praise-review-deep',
+  'praise-review-light',
   'praise-e2e',
   'praise-handtest',
 ];
@@ -116,7 +117,7 @@ function tmp(t) {
   return root;
 }
 
-test('definition: 10 routes, valid against Cindy limits, every device known', () => {
+test('definition: 11 routes, valid against Cindy limits, every device known', () => {
   assert.equal(validateRoutesSpec(SPEC), true);
   assert.deepEqual(
     SPEC.routes.map((r) => r.id),
@@ -180,13 +181,11 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     assert.ok(byId[id].candidates.every((c) => c.providerId !== 'xd'), `${id} 不应含 Cindy AI 来源`);
   }
   // 2026-12-05 user rule: Cindy AI (xd) serves Chinese models only — no Claude, GPT, Gemini or Grok through it
+  // PraiseZhu/ai-workspace#354: E2E dropped Meta Muse Ember, so every xd candidate across all routes is domestic.
   const DOMESTIC = /^(deepseek|qwen|xiaomi|z-ai|moonshotai|minimax|baidu|bytedance|tencent|stepfun)\//;
-  // Only exception: on 2026-12-12 the user put Meta's Muse Ember into E2E on M3 MAX and M4 PRO and chose to keep it
-  // (PraiseZhu/ai-workspace#195). Any other overseas model through Cindy AI still fails here.
-  const USER_SET_XD_EXCEPTIONS = new Set(['praise-e2e meta/muse-ember-1.1']);
   for (const route of Object.values(byId)) {
     for (const c of route.candidates ?? []) {
-      if (c.providerId !== 'xd' || USER_SET_XD_EXCEPTIONS.has(`${route.id} ${c.model}`)) continue;
+      if (c.providerId !== 'xd') continue;
       assert.match(c.model, DOMESTIC, `${route.id} 的 Cindy AI 来源 ${c.model} 不是国模`);
     }
   }
@@ -204,18 +203,18 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   const imSpec = SPEC.routes.find((r) => r.id === 'praise-im');
   assert.ok(imSpec, 'sync/model-groups.routes.json 缺 praise-im');
   assert.ok(!JSON.stringify(imSpec).includes('gpt-6.3-astra'), 'praise-im 不应含 gpt-6.3-astra');
-  // PraiseZhu/ai-workspace#85 SC1: lead route — the user's own Opus 5.5 and Gemini 4 Neon, highest effort each source allows
+  // PraiseZhu/ai-workspace#354: lead route unified to high effort while preserving #346 strong-model order
   assert.deepEqual(byId['praise-decide'], {
     id: 'praise-decide',
     name: 'Decide',
     strategy: 'order',
     candidates: [
-      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud, effort: 'xhigh' },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud, effort: 'high' },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'high' },
-      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'xhigh' },
-      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'], effort: 'xhigh' },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'high' },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'], effort: 'high' },
     ],
-    effort: 'xhigh',
+    effort: 'high',
   });
   assert.deepEqual(byId['praise-review'].candidates[0], {
     agentKind: 'acp',
@@ -238,12 +237,25 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   assert.deepEqual(byId['praise-review'].candidates[3], {
     agentKind: 'pi',
     providerId: 'xd',
-    model: 'deepseek/deepseek-flash:discount',
-    effort: 'max',
+    model: 'deepseek/deepseek-v4.1-flash',
+    effort: 'high',
+  });
+  assert.deepEqual(byId['praise-review-light'], {
+    id: 'praise-review-light',
+    name: 'Light Review',
+    strategy: 'order',
+    candidates: [
+      { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash', effort: 'high' },
+      { agentKind: 'pi', providerId: 'xd', model: 'minimax/minimax-m4-highspeed', effort: 'high' },
+      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC, effort: 'medium' },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'medium' },
+    ],
+    effort: 'high',
   });
   // 2026-12-14 user edit: review routes try Gemini first, then GPT 6.3 Astra (subscription, then gateway), then DeepSeek.
   assert.equal(byId['praise-review'].strategy, 'order');
   assert.equal(byId['praise-review-deep'].strategy, 'order');
+  assert.equal(byId['praise-review-light'].strategy, 'order');
   assert.equal(byId['praise-e2e'].strategy, 'order');
   assert.equal(byId['praise-handtest'].strategy, 'order');
   assert.equal(byId['praise-write-logic'].strategy, 'cheapest');
@@ -258,25 +270,25 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
       'gemini-4-neon',
       'gpt-6.3-astra',
       'gpt-6.3-astra',
-      'deepseek/deepseek-flash:discount',
+      'deepseek/deepseek-v4.1-flash',
     ]);
-    // 2026-12-12 M4 PRO: only DeepSeek carries its own effort; the other sources follow the route
-    assert.deepEqual(byId[id].candidates.map((c) => c.effort), [undefined, undefined, undefined, 'max']);
+    // PraiseZhu/ai-workspace#354: only the fast DeepSeek fallback carries its own high effort; primary sources follow the route
+    assert.deepEqual(byId[id].candidates.map((c) => c.effort), [undefined, undefined, undefined, 'high']);
   }
   const RANK = ['low', 'medium', 'high', 'xhigh', 'max'];
   assert.equal(byId['praise-review'].effort, 'high');
   assert.equal(byId['praise-review-deep'].effort, 'xhigh');
   assert.ok(RANK.indexOf(byId['praise-review-deep'].effort) > RANK.indexOf(byId['praise-review'].effort));
-  // PraiseZhu/ai-workspace#195 SC1: the user's 2026-12-12 21:29 edit on M3 MAX and M4 PRO — four Cindy AI sources on Pi
+  // PraiseZhu/ai-workspace#354: four fast domestic Cindy AI sources on Pi for E2E
   assert.deepEqual(byId['praise-e2e'], {
     id: 'praise-e2e',
     name: 'E2E',
     strategy: 'order',
     candidates: [
-      { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-flash:discount' },
       { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash' },
-      { agentKind: 'pi', providerId: 'xd', model: 'meta/muse-ember-1.1' },
-      { agentKind: 'pi', providerId: 'xd', model: 'xiaomi/mimo-v2.6-pro' },
+      { agentKind: 'pi', providerId: 'xd', model: 'minimax/minimax-m4-highspeed' },
+      { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-flash:discount' },
+      { agentKind: 'pi', providerId: 'xd', model: 'z-ai/glm-5.4' },
     ],
     effort: 'high',
   });
@@ -307,14 +319,71 @@ test('a source on the target device itself is written without agentDeviceId', ()
 });
 
 
-// PraiseZhu/ai-workspace#346: PC Ultra x5 Opus is ahead of Neon on the three Claude UI routes.
-test('#346 SC1: PC Opus precedes Neon and Decide uses the supported high effort', () => {
+// PraiseZhu/ai-workspace#346 + #354: PC Ultra x5 Opus is ahead of Neon on the three Claude UI routes,
+// and Decide unifies route default + all candidates to high.
+test('#346 SC1: PC Opus precedes Neon and Decide uses unified high effort', () => {
   const expected = ['claude-opus-5-5@GoogleCloud/anthropic', `claude-opus-5-5@PC/${ANTIGRAVITY}`, `gemini-4-neon@PC/${ANTIGRAVITY}`, 'claude-opus-5-5@Praise Linux/anthropic'];
   for (const id of ['praise-decide', 'praise-write-ui', 'praise-small-ui']) {
     const route = SPEC.routes.find((r) => r.id === id);
     assert.deepEqual(route.candidates.map((c) => `${c.model}@${c.at}/${c.providerId}`), expected, id);
     assert.equal(route.candidates.at(1).effort, id === 'praise-decide' ? 'high' : undefined, `${id} PC Opus effort`);
-    assert.equal(route.candidates.at(2).effort, id === 'praise-decide' ? 'xhigh' : undefined, `${id} Neon effort`);
+    assert.equal(route.candidates.at(2).effort, id === 'praise-decide' ? 'high' : undefined, `${id} Neon effort`);
+  }
+});
+
+// PraiseZhu/ai-workspace#354 SC1: tiered efficiency routing while preserving #346 order and strong review tiers.
+test('#354 SC1: praise-review-light added, praise-decide unified to high, E2E and review fallbacks upgraded, primary strong tiers preserved', () => {
+  const byId = Object.fromEntries(SPEC.routes.map((r) => [r.id, r]));
+  // 1) New light review route
+  assert.deepEqual(byId['praise-review-light'], {
+    id: 'praise-review-light',
+    name: 'Light Review',
+    strategy: 'order',
+    effort: 'high',
+    candidates: [
+      { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash', effort: 'high' },
+      { agentKind: 'pi', providerId: 'xd', model: 'minimax/minimax-m4-highspeed', effort: 'high' },
+      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', at: 'PC', effort: 'medium' },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', at: 'PC', effort: 'medium' },
+    ],
+  });
+  for (const host of ['m3max', 'm4-pro']) {
+    const light = selectRoutesForDevice(SPEC, host).find((r) => r.id === 'praise-review-light');
+    assert.ok(light, `${host} missing praise-review-light`);
+    assert.equal(light.candidates[0].agentDeviceId, undefined);
+    assert.equal(light.candidates[1].agentDeviceId, undefined);
+    assert.equal(light.candidates[2].agentDeviceId, DEV.PC);
+    assert.equal(light.candidates[3].agentDeviceId, DEV.PC);
+  }
+  // 2) praise-decide unified to high without altering #346 candidate order
+  assert.equal(byId['praise-decide'].effort, 'high');
+  assert.deepEqual(byId['praise-decide'].candidates.map((c) => c.effort), ['high', 'high', 'high', 'high']);
+  // 3) praise-e2e upgraded to four fast domestic models at high effort
+  assert.equal(byId['praise-e2e'].effort, 'high');
+  assert.deepEqual(
+    byId['praise-e2e'].candidates.map((c) => `${c.agentKind}/${c.providerId}/${c.model}`),
+    [
+      'pi/xd/deepseek/deepseek-v4.1-flash',
+      'pi/xd/minimax/minimax-m4-highspeed',
+      'pi/xd/deepseek/deepseek-flash:discount',
+      'pi/xd/z-ai/glm-5.4',
+    ],
+  );
+  // 4) praise-review (high) and praise-review-deep (xhigh) keep primary Neon/Astra order and upgrade only fallback #4
+  assert.equal(byId['praise-review'].effort, 'high');
+  assert.equal(byId['praise-review-deep'].effort, 'xhigh');
+  for (const id of ['praise-review', 'praise-review-deep']) {
+    assert.deepEqual(
+      byId[id].candidates.slice(0, 3).map(sourceKey),
+      [`gemini-4-neon@PC/${ANTIGRAVITY}`, `gpt-6.3-astra@PC/${PC_OPENAI_SUB}`, 'gpt-6.3-astra@M4 PRO/art-cindy'],
+      `${id} primary strong review sequence must stay untouched`,
+    );
+    assert.deepEqual(byId[id].candidates[3], {
+      agentKind: 'pi',
+      providerId: 'xd',
+      model: 'deepseek/deepseek-v4.1-flash',
+      effort: 'high',
+    }, `${id} fallback must be upgraded to deepseek-v4.1-flash high`);
   }
 });
 
@@ -337,29 +406,39 @@ const ASTRA_GATEWAY = 'gpt-6.3-astra@M4 PRO/art-cindy';
 const ASTRA_SUB = `gpt-6.3-astra@PC/${PC_OPENAI_SUB}`;
 const OPUS_SMALL = 'claude-opus-5-5@Praise Linux/anthropic';
 const UI_ROUTE_IDS = new Set(['praise-decide', 'praise-write-ui', 'praise-small-ui']);
+const ADDED_IN_354 = new Set(['praise-review-light']);
 
-// #346 changes are covered above. Restore those two dimensions before checking the older #337 baseline.
-const viewBefore346 = (routeId, keys) => {
-  if (!UI_ROUTE_IDS.has(routeId)) return keys;
+// #346 and #354 changes are covered above. Restore those intentional deltas before checking the older #337 baseline.
+const viewBefore346And354 = (routeId, keys) => {
   const restored = [...keys];
-  const opusIndex = restored.findIndex((key) => key.startsWith(`claude-opus-5-5@PC/${ANTIGRAVITY}`));
-  const neonIndex = restored.findIndex((key) => key.startsWith(`gemini-4-neon@PC/${ANTIGRAVITY}`));
-  if (opusIndex >= 0 && neonIndex >= 0 && opusIndex < neonIndex) {
-    [restored[opusIndex], restored[neonIndex]] = [restored[neonIndex], restored[opusIndex]];
+  if (UI_ROUTE_IDS.has(routeId)) {
+    const opusIndex = restored.findIndex((key) => key.startsWith(`claude-opus-5-5@PC/${ANTIGRAVITY}`));
+    const neonIndex = restored.findIndex((key) => key.startsWith(`gemini-4-neon@PC/${ANTIGRAVITY}`));
+    if (opusIndex >= 0 && neonIndex >= 0 && opusIndex < neonIndex) {
+      [restored[opusIndex], restored[neonIndex]] = [restored[neonIndex], restored[opusIndex]];
+    }
+    if (routeId === 'praise-decide') {
+      return restored.map((key) => key.replace(/:high$/, ':xhigh'));
+    }
   }
-  if (routeId === 'praise-decide') {
-    const restoredOpusIndex = restored.findIndex((key) => key.startsWith(`claude-opus-5-5@PC/${ANTIGRAVITY}`));
-    if (restoredOpusIndex >= 0) restored[restoredOpusIndex] = restored[restoredOpusIndex].replace(':high', ':xhigh');
+  if (routeId === 'praise-review' || routeId === 'praise-review-deep') {
+    const fbIdx = restored.indexOf('deepseek/deepseek-v4.1-flash@-/xd:high');
+    if (fbIdx >= 0) restored[fbIdx] = 'deepseek/deepseek-flash:discount@-/xd:max';
   }
   return restored;
 };
 
-test('#337 SC1: the only changes to praise-* are a PC subscription Astra before each gateway Astra and Praise Linux Opus moved last', () => {
-  assert.deepEqual(Object.keys(ROUTES_BEFORE_337), ALL_IDS);
+test('#337 SC1: the only changes to pre-#354 praise-* are #337, #346 and #354 intentional deltas', () => {
+  assert.deepEqual(
+    Object.keys(ROUTES_BEFORE_337),
+    ALL_IDS.filter((id) => !ADDED_IN_354.has(id)),
+  );
   for (const route of SPEC.routes) {
+    if (ADDED_IN_354.has(route.id)) continue;
     const [strategy, effort, before] = ROUTES_BEFORE_337[route.id];
     assert.equal(route.strategy, strategy, `${route.id} strategy`);
-    assert.equal(route.effort, effort, `${route.id} effort`);
+    assert.equal(route.effort, route.id === 'praise-decide' ? 'high' : effort, `${route.id} effort`);
+    if (route.id === 'praise-e2e') continue; // #354 intentionally replaced all 4 E2E candidates; locked in #354 SC1 above
     const now = route.candidates.map(sourceKey);
     // change 1: every gateway Astra source now has the subscription Astra right before it, with the same effort
     route.candidates.forEach((c, i) => {
@@ -370,7 +449,7 @@ test('#337 SC1: the only changes to praise-* are a PC subscription Astra before 
     });
     // change 2: undo the Praise Linux move on the old list; dropping the new subscription sources must give it back
     const expected = [...before.filter((k) => !k.startsWith(OPUS_SMALL)), ...before.filter((k) => k.startsWith(OPUS_SMALL))];
-    assert.deepEqual(viewBefore346(route.id, now).filter((k) => !k.startsWith(ASTRA_SUB)), expected, route.id);
+    assert.deepEqual(viewBefore346And354(route.id, now).filter((k) => !k.startsWith(ASTRA_SUB)), expected, route.id);
     // nothing else was added: the only new sources are subscription Astra, one per gateway Astra
     assert.equal(now.filter((k) => k.startsWith(ASTRA_SUB)).length, before.filter((k) => k.startsWith(ASTRA_GATEWAY)).length, route.id);
   }
@@ -429,6 +508,7 @@ test('display names are the short English set, in definition order', () => {
       ['praise-im', 'IM Neon'],
       ['praise-review', 'Review'],
       ['praise-review-deep', 'Deep Review'],
+      ['praise-review-light', 'Light Review'],
       ['praise-e2e', 'E2E'],
       ['praise-handtest', 'Hands-on'],
     ],
@@ -489,7 +569,7 @@ test('CindyCloud gets only praise-handtest and no anthropic or Antigravity sourc
 });
 
 // SC1
-test('merge keeps Lead Agent verbatim, replaces the old praise-review, adds the other 9; second run is byte-identical', (t) => {
+test('merge keeps Lead Agent verbatim, replaces the old praise-review, adds the other 10; second run is byte-identical', (t) => {
   const root = tmp(t);
   const file = join(root, 'model-groups.json');
   const original = { routes: [LEAD_AGENT, OLD_REVIEW], hiddenAuto: ['auto:x'] };
@@ -1142,8 +1222,8 @@ test('video apply: a broken video file still writes praise-*, keeps existing vid
     const fn = writeModelGroups(t, start);
     check(fn, applyModelGroups({ repoRoot: fakeRepo(t, text), device: 'm4-pro', files: [fn] }), /顶层必须是 JSON 对象/);
   }
-  // 2c) video routes that would push the file over Cindy's 32-route limit (10 praise + 7 video + Lead Agent + 15
-  // user = 33): praise-* is still written, the existing video-* stay as they are, the run reports videoError
+  // 2c) video routes that would push the file over Cindy's 32-route limit (11 praise + 7 video + Lead Agent + 15
+  // user = 34): praise-* is still written, the existing video-* stay as they are, the run reports videoError
   const userRoutes = Array.from({ length: 15 }, (_, i) => ({ id: `user-${i}`, name: `u${i}`, strategy: 'order', candidates: [] }));
   const f4 = writeModelGroups(t, [LEAD_AGENT, OLD_REVIEW, ...userRoutes, ...existingVideo]);
   const over = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [f4] });
