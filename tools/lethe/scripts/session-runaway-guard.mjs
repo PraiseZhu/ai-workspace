@@ -8,6 +8,7 @@
 // 以及 excludeSessionIds 点名的会话。脚本只读会话库、从不停止任何会话；
 // 防重发记录只写 --state-dir 下独立的 session-runaway-state.json。
 import { pathToFileURL } from 'node:url';
+import { isRunning } from './archive-gate.mjs';
 import { selectCindyDatabases } from './lib/cindy-profile.mjs';
 import { inspectReadOnlySqliteMode, openReadOnlyNodeSqlite, verifyReadOnlySqliteSnapshot } from './lib/sqlite-readonly.mjs';
 import { applyAlertDedup } from './schedule-health-guard.mjs';
@@ -61,7 +62,7 @@ export function evaluateRunaway(rows = [], options = {}) {
     if (tokens >= opts.maxTokens) over.push('tokens');
     if (!over.length) continue;
     alerts.push({ kind: 'runaway-session', sessionId: text(row.id), title: text(row.title), sessionKind: kind.reason,
-      assistantTurns: turns, toolCalls, tokens, over, running: row.active_turn_started_at != null });
+      assistantTurns: turns, toolCalls, tokens, over, running: isRunning(row) });
   }
   return { candidates: rows.length, automationSessions, alerts };
 }
@@ -93,13 +94,19 @@ function readRows(db, nowMs, opts) {
   if (missing.length) throw Object.assign(new Error(`缺字段 ${missing.join(',')}`), { code: 'schema-unsupported' });
   const sinceMs = nowMs - opts.activeWindowMinutes * 60_000;
   const recent = [];
-  if (sessionCols.has('active_turn_started_at')) recent.push('s.active_turn_started_at IS NOT NULL');
+  if (sessionCols.has('active_turn_pid')) recent.push('s.active_turn_pid > 0');
+  if (sessionCols.has('active_turn_started_at')) {
+    recent.push(sessionCols.has('last_turn_ended_at')
+      ? '(s.active_turn_started_at IS NOT NULL AND (s.last_turn_ended_at IS NULL OR s.active_turn_started_at > s.last_turn_ended_at))'
+      : 's.active_turn_started_at IS NOT NULL');
+  }
   for (const col of ['last_activity_at', 'updated_at']) if (sessionCols.has(col)) recent.push(`s.${col} >= ${Math.trunc(sinceMs)}`);
   if (!recent.length) throw Object.assign(new Error('sessions 没有可判断运行中的时间字段'), { code: 'schema-unsupported' });
   const archived = sessionCols.has('archived_at') ? ' AND s.archived_at IS NULL' : '';
   const sessions = db.prepare(`SELECT s.id AS id, ${[
     pick(sessionCols, 'title'), pick(sessionCols, 'source'), pick(sessionCols, 'orca_role'), pick(sessionCols, 'pinned_at'),
     pick(sessionCols, 'total_token_usage'), pick(sessionCols, 'active_turn_started_at'),
+    pick(sessionCols, 'active_turn_pid'), pick(sessionCols, 'last_turn_ended_at'),
   ].join(', ')} FROM sessions s WHERE s.status = 'active'${archived} AND (${recent.join(' OR ')})`).all();
   if (!sessions.length) return [];
   const hasMeta = messageCols.has('agent_meta');

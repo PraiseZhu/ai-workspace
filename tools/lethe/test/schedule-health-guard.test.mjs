@@ -149,6 +149,21 @@ describe('schedule-health-guard on a constructed database (SC1)', () => {
     expect(result.findings).toEqual([]);
   });
 
+  it('still detects 3 consecutive failures when separated or followed by more than recentRunsPerSchedule skipped runs', () => {
+    const dir = makeDir();
+    const dbPath = buildDb(dir, {
+      schedules: [{ id: 'gate-fail' }, { id: 'gate-recovered' }],
+      runs: {
+        'gate-fail': ['failed', ...Array(12).fill('skipped'), 'failed', ...Array(12).fill('skipped'), 'failed', ...Array(10).fill('skipped')],
+        'gate-recovered': ['failed', 'failed', ...Array(15).fill('skipped'), 'success', ...Array(15).fill('skipped'), 'failed', 'failed'],
+      },
+    });
+    const result = runScheduleHealthGuard({ dbPath, nowMs: NOW });
+    expect(result.ok).toBe(true);
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]).toMatchObject({ kind: 'consecutive-failures', scheduleId: 'gate-fail', count: 3 });
+  });
+
   it('dedups findings through its own state file and re-reports after the renotify window', () => {
     const dir = makeDir();
     const stateDir = join(dir, 'state');

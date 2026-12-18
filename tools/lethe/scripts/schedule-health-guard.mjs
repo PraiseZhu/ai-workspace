@@ -183,11 +183,14 @@ function readRows(db, opts) {
   }
   const schedules = db.prepare(`SELECT ${['id', 'name', 'status', 'effort', 'model', 'model_group', 'execution_mode', 'persistent_session', 'target_session_id']
     .map((c) => pick(scheduleCols, c)).join(', ')} FROM schedules`).all();
+  const terminal = [...SUCCESS_STATUSES, ...FAILURE_STATUSES];
+  const placeholders = terminal.map(() => '?').join(', ');
   const limit = Math.max(1, Math.trunc(opts.recentRunsPerSchedule));
   const runs = db.prepare(`SELECT schedule_id, status, fired_at, ${pick(runCols, 'error_msg')} FROM (
       SELECT *, ROW_NUMBER() OVER (PARTITION BY schedule_id ORDER BY fired_at DESC) rn FROM schedule_runs
       WHERE schedule_id IN (SELECT id FROM schedules WHERE status = 'active')
-    ) WHERE rn <= ${limit} ORDER BY schedule_id, fired_at DESC`).all();
+        AND LOWER(status) IN (${placeholders})
+    ) WHERE rn <= ${limit} ORDER BY schedule_id, fired_at DESC`).all(...terminal);
   const runsBySchedule = new Map();
   for (const run of runs) {
     if (!runsBySchedule.has(run.schedule_id)) runsBySchedule.set(run.schedule_id, []);

@@ -24,7 +24,8 @@ afterEach(() => {
 
 const SCHEMA = `
   CREATE TABLE sessions (id TEXT, title TEXT, status TEXT, source TEXT, orca_role TEXT, pinned_at INTEGER, archived_at INTEGER,
-    total_token_usage INTEGER, active_turn_started_at INTEGER, last_activity_at INTEGER, updated_at INTEGER);
+    total_token_usage INTEGER, active_turn_started_at INTEGER, active_turn_pid INTEGER, last_turn_ended_at INTEGER,
+    last_activity_at INTEGER, updated_at INTEGER);
   CREATE TABLE messages (session_id TEXT, role TEXT, agent_meta TEXT, created_at INTEGER, content TEXT);
   CREATE TABLE bot_session_links (session_id TEXT);
 `;
@@ -43,14 +44,17 @@ function buildDb(dir, sessions, schema = SCHEMA) {
     return file;
   }
   const ses = db.prepare(`INSERT INTO sessions (id, title, status, source, orca_role, pinned_at, archived_at, total_token_usage,
-    active_turn_started_at, last_activity_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    active_turn_started_at, active_turn_pid, last_turn_ended_at, last_activity_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const msg = db.prepare('INSERT INTO messages (session_id, role, agent_meta, created_at, content) VALUES (?, ?, ?, ?, ?)');
   const bot = db.prepare('INSERT INTO bot_session_links (session_id) VALUES (?)');
   db.exec('BEGIN');
   for (const s of sessions) {
     const last = NOW - (s.lastActivityAgoMin ?? 1) * 60_000;
+    const startedAt = 'activeTurnStartedAt' in s ? s.activeTurnStartedAt : (s.running ? NOW - 5000 : null);
+    const endedAt = 'lastTurnEndedAt' in s ? s.lastTurnEndedAt : null;
+    const pid = 'activeTurnPid' in s ? s.activeTurnPid : null;
     ses.run(s.id, s.title ?? s.id, s.archived ? 'archived' : 'active', s.source ?? 'desktop', s.orca_role ?? null,
-      s.pinned ? NOW - 1 : null, s.archived ? NOW - 1 : null, s.tokens ?? 0, s.running ? NOW - 5000 : null, last, last);
+      s.pinned ? NOW - 1 : null, s.archived ? NOW - 1 : null, s.tokens ?? 0, startedAt, pid, endedAt, last, last);
     let t = NOW - 10 * 86_400_000;
     msg.run(s.id, 'user', 'firstOrigin' in s ? origin(s.firstOrigin) : origin('session'), (t += 1), 'go');
     for (let i = 0; i < (s.turns ?? 0); i += 1) msg.run(s.id, 'assistant', null, (t += 1), 'ok');
@@ -123,6 +127,33 @@ describe('session-runaway-guard on a constructed database (SC2)', () => {
     const dbPath = buildDb(dir, FIXTURE);
     const result = runSessionRunawayGuard({ dbPath, nowMs: NOW, options: { maxAssistantTurns: 10, maxTokens: 1e12, maxToolCalls: 1e9, excludeSessionIds: ['excluded'] } });
     expect(result.alerts.map((a) => a.sessionId).sort()).toEqual(['dispatched-tools', 'worker-small', 'worker-turns']);
+  });
+
+  it('matches archive-gate isRunning semantics: ignores finished idle sessions whose active_turn_started_at was not cleared', () => {
+    const dir = makeDir();
+    const dbPath = buildDb(dir, [
+      // 已结束且超窗（< 与 =）：即使保留了 active_turn_started_at 也不得误报为运行中。
+      { id: 'finished-idle', orca_role: 'worker', firstOrigin: 'orca', turns: 350, lastActivityAgoMin: 240,
+        activeTurnStartedAt: NOW - 245 * 60_000, lastTurnEndedAt: NOW - 240 * 60_000 },
+      { id: 'finished-equal-idle', orca_role: 'worker', firstOrigin: 'orca', turns: 350, lastActivityAgoMin: 240,
+        activeTurnStartedAt: NOW - 240 * 60_000, lastTurnEndedAt: NOW - 240 * 60_000 },
+      // 已结束但仍在 activeWindowMinutes 内：仍应告警，但 running 为 false。
+      { id: 'finished-recent', orca_role: 'worker', firstOrigin: 'orca', turns: 350, lastActivityAgoMin: 5,
+        activeTurnStartedAt: NOW - 10 * 60_000, lastTurnEndedAt: NOW - 5 * 60_000 },
+      // 上一轮结束、新一轮已开始且未结束：即使 last_activity_at 较老也算 running。
+      { id: 'restarted-running', orca_role: 'worker', firstOrigin: 'orca', turns: 350, lastActivityAgoMin: 240,
+        activeTurnStartedAt: NOW - 60_000, lastTurnEndedAt: NOW - 240 * 60_000 },
+      // 记录了 active_turn_pid > 0：即使时间戳已旧也算 running。
+      { id: 'pid-running', orca_role: 'worker', firstOrigin: 'orca', turns: 350, lastActivityAgoMin: 240,
+        activeTurnStartedAt: NOW - 245 * 60_000, lastTurnEndedAt: NOW - 240 * 60_000, activeTurnPid: 4242 },
+    ]);
+    const result = runSessionRunawayGuard({ dbPath, nowMs: NOW });
+    expect(result.ok).toBe(true);
+    expect(Object.fromEntries(result.alerts.map((a) => [a.sessionId, a.running]))).toEqual({
+      'finished-recent': false,
+      'restarted-running': true,
+      'pid-running': true,
+    });
   });
 
   it('deduplicates alerts through its own state file and alerts again after the renotify window', () => {
