@@ -161,7 +161,10 @@ function hasGreenCi(gh, repo, head) {
       runs.push(...raw.check_runs)
       if (raw.check_runs.length < 100) break
     }
-    return runs.length > 0 && runs.every((run) => run?.status === 'completed' && ['success', 'skipped', 'neutral'].includes(run.conclusion))
+    const ciRuns = runs.filter((run) => run?.app?.id !== 5356740 && String(run?.name ?? '').toLowerCase() !== 'local-review')
+    return ciRuns.length > 0
+      && ciRuns.some((run) => run?.status === 'completed' && run.conclusion === 'success')
+      && ciRuns.every((run) => run?.status === 'completed' && ['success', 'skipped', 'neutral'].includes(run.conclusion))
   } catch {
     return false
   }

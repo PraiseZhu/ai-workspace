@@ -1,5 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { buildPackets, createGhRunner, main, readPr } from './review-packets.mjs'
 
 const HEAD = 'a'.repeat(40)
@@ -288,7 +291,10 @@ test('SC2：ci-sufficient 只在 GitHub 当前 head 的全部 check runs 已成�
   const green = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
     gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
       pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
-      checkRuns: [{ status: 'completed', conclusion: 'success' }],
+      checkRuns: [
+        { name: 'local-review', app: { id: 5356740 }, status: 'queued', conclusion: null },
+        { name: 'project-checks', status: 'completed', conclusion: 'success' },
+      ],
     }),
   })
   assert.equal(green.e2e_mode, 'ci-sufficient')
@@ -300,4 +306,30 @@ test('SC2：ci-sufficient 只在 GitHub 当前 head 的全部 check runs 已成�
     }),
   })
   assert.equal(pending.e2e_mode, 'required')
+
+  const skippedOnly = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
+      pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
+      checkRuns: [{ name: 'docs-only', status: 'completed', conclusion: 'skipped' }],
+    }),
+  })
+  assert.equal(skippedOnly.e2e_mode, 'required')
+})
+
+test('SC2：轻审路由读取运行时 model-groups.json，而不是仓内源模板', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-route-'))
+  const file = join(dir, 'model-groups.json')
+  writeFileSync(file, JSON.stringify({ routes: [{ id: 'praise-review-light' }] }))
+  const previous = process.env.CINDY_MODEL_GROUPS_FILE
+  process.env.CINDY_MODEL_GROUPS_FILE = file
+  try {
+    const out = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+      gh: fakeRepoGh('PraiseZhu/panoptes', 299, { pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]] }),
+    })
+    assert.equal(out.review_route, 'praise-review-light')
+    assert.equal(out.review_route_note, undefined)
+  } finally {
+    if (previous === undefined) delete process.env.CINDY_MODEL_GROUPS_FILE
+    else process.env.CINDY_MODEL_GROUPS_FILE = previous
+  }
 })

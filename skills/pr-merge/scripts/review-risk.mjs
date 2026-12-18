@@ -14,21 +14,38 @@ const STATIC_CONFIG_GLOBS = [
   '.editorconfig',
   '.gitattributes',
   '.gitignore',
-  'config-data/**',
-  'static-config/**',
-  '**/config-data/**',
-  '**/static-config/**',
-  '**/*.example.cfg',
-  '**/*.example.conf',
-  '**/*.example.ini',
-  '**/*.example.json',
-  '**/*.example.properties',
-  '**/*.example.xml',
-  '**/*.example.yaml',
-  '**/*.example.yml',
-  '**/*.sample.json',
-  '**/*.sample.yaml',
-  '**/*.sample.yml',
+  'config-data/**/*.cfg',
+  'config-data/**/*.conf',
+  'config-data/**/*.ini',
+  'config-data/**/*.json',
+  'config-data/**/*.properties',
+  'config-data/**/*.xml',
+  'config-data/**/*.yaml',
+  'config-data/**/*.yml',
+  'static-config/**/*.cfg',
+  'static-config/**/*.conf',
+  'static-config/**/*.ini',
+  'static-config/**/*.json',
+  'static-config/**/*.properties',
+  'static-config/**/*.xml',
+  'static-config/**/*.yaml',
+  'static-config/**/*.yml',
+  '**/config-data/**/*.cfg',
+  '**/config-data/**/*.conf',
+  '**/config-data/**/*.ini',
+  '**/config-data/**/*.json',
+  '**/config-data/**/*.properties',
+  '**/config-data/**/*.xml',
+  '**/config-data/**/*.yaml',
+  '**/config-data/**/*.yml',
+  '**/static-config/**/*.cfg',
+  '**/static-config/**/*.conf',
+  '**/static-config/**/*.ini',
+  '**/static-config/**/*.json',
+  '**/static-config/**/*.properties',
+  '**/static-config/**/*.xml',
+  '**/static-config/**/*.yaml',
+  '**/static-config/**/*.yml',
 ]
 const EXECUTABLE_CONFIG_GLOBS = [
   '**/package.json',
@@ -37,11 +54,11 @@ const EXECUTABLE_CONFIG_GLOBS = [
   '**/yarn.lock',
   '**/pnpm-lock.yaml',
   '**/pyproject.toml',
-  '**/Cargo.toml',
-  '**/Cargo.lock',
+  '**/cargo.toml',
+  '**/cargo.lock',
   '**/docker-compose*.yml',
   '**/docker-compose*.yaml',
-  '**/Dockerfile*',
+  '**/dockerfile*',
   '.github/**',
   'claude/**/*.json',
   'claude/**/*.toml',
@@ -60,6 +77,7 @@ const EXECUTABLE_CONFIG_GLOBS = [
   '**/config/**',
   '**/*settings*.json',
   '**/*hook*',
+  '**/*hook*/**',
 ]
 
 export const REVIEW_RISK_RULES = [
@@ -170,9 +188,10 @@ function isStaticConfig(lowerPath) {
 }
 
 function isLightEligible(lowerPath, changes) {
+  const isSkillMd = basename(lowerPath).toLowerCase() === 'skill.md'
+  if (isSkillMd) return false
   if (EXECUTABLE_CONFIG_GLOBS.some((glob) => matchGlob(lowerPath, glob))) return false
   if (isTestFile(lowerPath)) return true
-  const isSkillMd = basename(lowerPath).toLowerCase() === 'skill.md'
   if (lowerPath.endsWith('.md') && !isSkillMd && !isPublishFile(lowerPath)) return true
   return isStaticConfig(lowerPath) && Number.isInteger(changes) && changes >= 0 && changes <= LIGHT_REVIEW_MAX_CHANGES
 }

@@ -46,6 +46,9 @@ test('SC1：静态配置仅在有变更行数且不超过 30 行时进入 light�
     { filename: 'config-data/two.yml', changes: 11 },
   ]).tier, 'standard')
   assert.equal(classifyReviewRisk([{ filename: 'package.json', changes: 2 }]).tier, 'standard')
+  for (const file of ['config-data/loader.mjs', 'config-data/SKILL.md', 'static-config/init.sh', 'config-data/Cargo.toml', 'config-data/Dockerfile', 'config-data/hooks/pre-commit.yml', 'tests/foo/SKILL.md']) {
+    assert.equal(classifyReviewRisk([{ filename: file, changes: 5 }]).tier, 'standard', `${file} 不得降为轻审`)
+  }
 })
 
 test('边界：SKILL.md 例外与 publish/ 例外、测试目录排除、路径归一化与去重排序', () => {
