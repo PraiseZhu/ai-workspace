@@ -1,10 +1,12 @@
 # shell/git-guard.sh
-# Cross-shell (zsh + bash 3.2+ / Git Bash) guard for skipping git gates.
+# Cross-shell (zsh + bash 3.2+ / Git Bash) guard for skipping git gates and force-pushing main/master.
 #
-# 跳过本地门禁要用户授权（global-rules/CLAUDE.md「跳过门禁」）。本机钩子在经 Cindy 开的会话里不运行，
+# 跳过本地门禁与强推默认分支要用户授权（global-rules/CLAUDE.md「授权与执行」）。本机钩子在经 Cindy 开的会话里不运行，
 # 这个终端函数补上同一道检查：
 #   - `git commit` 带 --no-verify 或 -n（含 -an 这类合写）：拒
 #   - `git push` 带 --no-verify：拒（push 的 -n 是 --dry-run，不拦）
+#   - `git push` 强推指向 main / master（--force / -f / --force-with-lease / +ref，含 -n/--dry-run 干跑）：拒；
+#     普通 `git push origin main` / `master` 及功能分支强推正常放行
 #   - `PREFLIGHT_SKIP=1 git push`：只在 `git diff --quiet origin/main HEAD` 为真（树与 origin/main 相同，
 #     即 create-pr 的空提交占位推送）时放行，否则拒；仓库没有 origin/main 时改用 origin/HEAD 比
 # 放行：命令前加 GIT_SKIP_GATE_OK=1（用户已授权跳过），stderr 留一行「已按授权跳过 git 门禁」。
@@ -81,6 +83,212 @@ _git_guard_push_skips() {
   return 1
 }
 
+# _git_guard_dst_is_protected <refname>: 0 when refname targets main or master (or wildcard covering them).
+_git_guard_dst_is_protected() {
+  case "$1" in
+    main|master|refs/heads/main|refs/heads/master|\*|refs/heads/\*|refs/\*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+# _git_guard_current_branch <count of global options> <git args...>: prints current short branch name, or empty.
+_git_guard_current_branch() {
+  local n="$1" total=0 i=0 a=""
+  shift
+  total="$#"
+  while [ "$i" -lt "$total" ]; do
+    a="$1"
+    shift
+    if [ "$i" -lt "$n" ]; then
+      set -- "$@" "$a"
+    fi
+    i=$((i + 1))
+  done
+  command git "$@" symbolic-ref --short -q HEAD 2>/dev/null || true
+}
+
+# _git_guard_upstream_branch <count of global options> <git args...>: prints upstream ref (e.g. origin/main), or empty.
+_git_guard_upstream_branch() {
+  local n="$1" total=0 i=0 a=""
+  shift
+  total="$#"
+  while [ "$i" -lt "$total" ]; do
+    a="$1"
+    shift
+    if [ "$i" -lt "$n" ]; then
+      set -- "$@" "$a"
+    fi
+    i=$((i + 1))
+  done
+  command git "$@" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true
+}
+
+# _git_guard_has_local_protected <count of global options> <git args...>: 0 if local main or master exists.
+_git_guard_has_local_protected() {
+  local n="$1" total=0 i=0 a=""
+  shift
+  total="$#"
+  while [ "$i" -lt "$total" ]; do
+    a="$1"
+    shift
+    if [ "$i" -lt "$n" ]; then
+      set -- "$@" "$a"
+    fi
+    i=$((i + 1))
+  done
+  command git "$@" rev-parse --verify -q refs/heads/main >/dev/null 2>&1 \
+    || command git "$@" rev-parse --verify -q refs/heads/master >/dev/null 2>&1
+}
+
+# _git_guard_push_forces_protected <count of global options> <git args...>
+# 0 when the push force-updates main or master (via -f, --force, --force-with-lease, or +refspec).
+_git_guard_push_forces_protected() {
+  local nglobal="$1" drop=0 idx=0 arg="" rest="" ch=""
+  local skip_next=0 after_dd=0 force_hard=0 force_lease=0 push_all=0 push_tags=0
+  local pos_idx=0 targets_protected=0 plus_targets_protected=0
+  local is_plus=0 spec="" dst="" cur="" upstream=""
+  shift
+  drop=$((nglobal + 1))
+
+  for arg in "$@"; do
+    idx=$((idx + 1))
+    [ "$idx" -le "$drop" ] && continue
+
+    if [ "$skip_next" -eq 1 ]; then
+      skip_next=0
+      continue
+    fi
+
+    if [ "$after_dd" -eq 0 ]; then
+      case "$arg" in
+        --)
+          after_dd=1
+          continue
+          ;;
+        --force)
+          force_hard=1
+          continue
+          ;;
+        --no-force)
+          force_hard=0
+          continue
+          ;;
+        --force-with-lease=*)
+          force_lease=1
+          continue
+          ;;
+        --no-force-with-lease)
+          force_lease=0
+          continue
+          ;;
+        --all|--branches|--mirror)
+          push_all=1
+          continue
+          ;;
+        --no-all|--no-branches|--no-mirror)
+          push_all=0
+          continue
+          ;;
+        --tags)
+          push_tags=1
+          continue
+          ;;
+        --no-tags)
+          push_tags=0
+          continue
+          ;;
+        --repo|--receive-pack|--exec|--push-option|--recurse-submodules)
+          skip_next=1
+          continue
+          ;;
+        --*=*)
+          continue
+          ;;
+        --*)
+          if _git_guard_long_is "$arg" --force-with-lease 9; then
+            force_lease=1
+          elif _git_guard_long_is "$arg" --no-force-with-lease 12; then
+            force_lease=0
+          fi
+          continue
+          ;;
+        -?*)
+          rest="${arg#-}"
+          while [ -n "$rest" ]; do
+            ch="${rest%"${rest#?}"}"
+            rest="${rest#?}"
+            case "$ch" in
+              f) force_hard=1 ;;
+              o)
+                [ -n "$rest" ] || skip_next=1
+                break
+                ;;
+            esac
+          done
+          continue
+          ;;
+      esac
+    fi
+
+    pos_idx=$((pos_idx + 1))
+    # First positional argument is <repository>; subsequent positional arguments are <refspec>s.
+    [ "$pos_idx" -lt 2 ] && continue
+
+    is_plus=0
+    spec="$arg"
+    case "$spec" in
+      +*)
+        is_plus=1
+        spec="${spec#+}"
+        ;;
+    esac
+
+    dst=""
+    case "$spec" in
+      *:*)
+        dst="${spec#*:}"
+        ;;
+      HEAD|@)
+        [ -n "$cur" ] || cur="$(_git_guard_current_branch "$nglobal" "$@")"
+        dst="$cur"
+        ;;
+      *)
+        dst="$spec"
+        ;;
+    esac
+
+    if _git_guard_dst_is_protected "$dst"; then
+      targets_protected=1
+      [ "$is_plus" -eq 1 ] && plus_targets_protected=1
+    fi
+  done
+
+  [ "$plus_targets_protected" -eq 1 ] && return 0
+
+  if [ "$force_hard" -eq 1 ] || [ "$force_lease" -eq 1 ]; then
+    [ "$targets_protected" -eq 1 ] && return 0
+    if [ "$pos_idx" -le 1 ]; then
+      if [ "$push_all" -eq 1 ]; then
+        _git_guard_has_local_protected "$nglobal" "$@" && return 0
+        return 1
+      fi
+      [ "$push_tags" -eq 1 ] && return 1
+      cur="$(_git_guard_current_branch "$nglobal" "$@")"
+      if _git_guard_dst_is_protected "$cur"; then
+        return 0
+      fi
+      upstream="$(_git_guard_upstream_branch "$nglobal" "$@")"
+      case "$upstream" in
+        */main|*/master) return 0 ;;
+      esac
+    fi
+  fi
+
+  return 1
+}
+
 # _git_guard_tree_matches_base <count of global options> <git args...>
 # 0 when HEAD has the same tree as origin/main (origin/HEAD when origin/main is missing).
 _git_guard_tree_matches_base() {
@@ -140,6 +348,8 @@ git_guard_check() {
     push)
       if _git_guard_push_skips $((nglobal + 1)) "$@"; then
         why='git push 带 --no-verify，会跳过推送前检查。'
+      elif _git_guard_push_forces_protected "$nglobal" "$@"; then
+        why='git push 强推指向 main / master（--force / -f / --force-with-lease / +ref）。'
       elif [ -n "${PREFLIGHT_SKIP:-}" ] && [ "${PREFLIGHT_SKIP}" != "0" ] \
         && ! _git_guard_tree_matches_base "$nglobal" "$@"; then
         why='PREFLIGHT_SKIP 只用于树与 origin/main 相同的空提交占位推送；当前 HEAD 与 origin/main 有差异（或无法比较）。'
