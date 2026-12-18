@@ -157,8 +157,8 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     strategy: 'order',
     candidates: [
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud },
-      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
       // PraiseZhu/ai-workspace#337: the smallest Claude account (Praise Linux) goes last
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'] },
     ],
@@ -211,8 +211,8 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     strategy: 'order',
     candidates: [
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud, effort: 'xhigh' },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'high' },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'xhigh' },
-      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'xhigh' },
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'], effort: 'xhigh' },
     ],
     effort: 'xhigh',
@@ -306,13 +306,25 @@ test('a source on the target device itself is written without agentDeviceId', ()
   assert.equal(pc[0].candidates.find((c) => c.model === 'gemini-4-neon').agentDeviceId, undefined);
 });
 
+
+// PraiseZhu/ai-workspace#346: PC Ultra x5 Opus is ahead of Neon on the three Claude UI routes.
+test('#346 SC1: PC Opus precedes Neon and Decide uses the supported high effort', () => {
+  const expected = ['claude-opus-5-5@GoogleCloud/anthropic', `claude-opus-5-5@PC/${ANTIGRAVITY}`, `gemini-4-neon@PC/${ANTIGRAVITY}`, 'claude-opus-5-5@Praise Linux/anthropic'];
+  for (const id of ['praise-decide', 'praise-write-ui', 'praise-small-ui']) {
+    const route = SPEC.routes.find((r) => r.id === id);
+    assert.deepEqual(route.candidates.map((c) => `${c.model}@${c.at}/${c.providerId}`), expected, id);
+    assert.equal(route.candidates.at(1).effort, id === 'praise-decide' ? 'high' : undefined, `${id} PC Opus effort`);
+    assert.equal(route.candidates.at(2).effort, id === 'praise-decide' ? 'xhigh' : undefined, `${id} Neon effort`);
+  }
+});
+
 // PraiseZhu/ai-workspace#337: the praise-* routes as they were before the GPT subscription was added and the
 // smallest Claude account moved last. Each source is `model@at/provider` (`-` = no `at`), `:effort` when it has one.
 const ROUTES_BEFORE_337 = {
-  'praise-decide': ['order', 'xhigh', ['claude-opus-5-5@GoogleCloud/anthropic:xhigh', 'claude-opus-5-5@Praise Linux/anthropic:xhigh', `gemini-4-neon@PC/${ANTIGRAVITY}:xhigh`, `claude-opus-5-5@PC/${ANTIGRAVITY}:xhigh`]],
-  'praise-write-ui': ['order', 'high', ['claude-opus-5-5@GoogleCloud/anthropic', 'claude-opus-5-5@Praise Linux/anthropic', `gemini-4-neon@PC/${ANTIGRAVITY}`, `claude-opus-5-5@PC/${ANTIGRAVITY}`]],
+  'praise-decide': ['order', 'xhigh', ['claude-opus-5-5@GoogleCloud/anthropic:xhigh', `claude-opus-5-5@PC/${ANTIGRAVITY}:high`, `gemini-4-neon@PC/${ANTIGRAVITY}:xhigh`, 'claude-opus-5-5@Praise Linux/anthropic:xhigh']],
+  'praise-write-ui': ['order', 'high', ['claude-opus-5-5@GoogleCloud/anthropic', `claude-opus-5-5@PC/${ANTIGRAVITY}`, `gemini-4-neon@PC/${ANTIGRAVITY}`, 'claude-opus-5-5@Praise Linux/anthropic']],
   'praise-write-logic': ['cheapest', 'high', ['gpt-6.3-astra@M4 PRO/art-cindy', `gemini-4-neon@PC/${ANTIGRAVITY}`]],
-  'praise-small-ui': ['order', 'medium', ['claude-opus-5-5@GoogleCloud/anthropic', 'claude-opus-5-5@Praise Linux/anthropic', `gemini-4-neon@PC/${ANTIGRAVITY}`, `claude-opus-5-5@PC/${ANTIGRAVITY}`]],
+  'praise-small-ui': ['order', 'medium', ['claude-opus-5-5@GoogleCloud/anthropic', `claude-opus-5-5@PC/${ANTIGRAVITY}`, `gemini-4-neon@PC/${ANTIGRAVITY}`, 'claude-opus-5-5@Praise Linux/anthropic']],
   'praise-small-logic': ['cheapest', 'medium', ['gpt-6.3-astra@M4 PRO/art-cindy', `gemini-4-neon@PC/${ANTIGRAVITY}`]],
   'praise-im': ['order', 'medium', [`gemini-4-neon@PC/${ANTIGRAVITY}`]],
   'praise-review': ['order', 'high', [`gemini-4-neon@PC/${ANTIGRAVITY}`, 'gpt-6.3-astra@M4 PRO/art-cindy', 'deepseek/deepseek-flash:discount@-/xd:max']],
