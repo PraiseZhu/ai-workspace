@@ -54,6 +54,42 @@ node scripts/merged-cleanup.mjs preview
 
 合并时间、文件多久没被编辑，都不能替代任务已结束的证据；有分支或有独有提交的无 owner 工作树不会因闲置自动删除（提交已全在默认分支上的临时工作树按上表处理）。`runtimeReferences` 显式登记运行依赖，格式为 `[{"file":"/absolute/runtime.json","fields":["skill.path"]}]`；只读取指定 JSON 的指定路径字段，不扫描其他配置或凭据。当前登记 issue-agent 主备配置的技能路径。运行依赖与工作树路径重叠时，即使关联任务已经结束也保留；已登记文件缺失、损坏、字段缺失或不是绝对路径时拒绝清理。预览、执行前、预约目录之后及删除前均重新核对，不复用旧结论。新增长期运行依赖时须同步登记，未登记依赖不能宣称已被此检查覆盖。
 
+## 四条清理链路的分工（2026-12-18，#350）
+
+四条链路各管一件事。同一份数据只由一条链路扫描，其他链路只读它留下的结果。
+
+| 链路 | 入口与频率 | 只做这件事 | 读哪些数据 | 不做 |
+|---|---|---|---|---|
+| 工作树高频清理 | 「worktree 与历史会话秒清」每 2 分钟，前置 `schedule-checks/session-archive-hook.mjs` | 尽早报出本机已达门槛的归档候选，同一会话 30 分钟内只报一次 | 本机 Cindy 库的会话与消息（经 `archive-gate.mjs`） | 不删分支和工作树，不出简报 |
+| 已合并分支清理 | 「Worktree 清理」每天 06:00，`merged-cleanup.mjs check/run` | 本机 PR 已合并或已关闭的分支和工作树，先存恢复包再删 | 本机各仓 `git worktree list` 与 PR 状态 | 不归档会话，不跨机 |
+| 跨机会话归档 | 「全设备会话归档」每小时，前置 `fleet-sweeper.mjs archive-list` | 各工作站跑同一套归档闸门，列出可归档会话 | 各机 Cindy 库（只读），PR 状态由中枢去重查询 | 不删分支和工作树，不读定时任务表 |
+| 总扫地僧 | m4-pro 每 30 分钟，前置 `schedule-checks/fleet-sweeper-hook.mjs` | 全设备工作树与分支回收、异常告警、09:00 每日汇总，以及本机定时健康与失控会话护栏（见下节） | 各机清单快照；中枢本机 Cindy 库的 `schedules`、`schedule_runs` 和运行中会话的统计 | 不重新发现归档候选，只汇总前两条链路写下的 `observedSessionArchives`；不改定时任务，不停会话 |
+
+## 定时健康与失控会话护栏（2026-12-18，#350）
+
+两个护栏都是零 token 的只读脚本。它们按 `CLAUDE.md` 的约定只读打开 Cindy 会话库，从不改库，也不停定时任务或会话。「已提醒过」的记录只写在 `--state-dir` 目录下各自的 JSON 文件里。
+
+| 脚本 | 报什么 | 默认阈值 | 防重发记录 |
+|---|---|---|---|
+| `scripts/schedule-health-guard.mjs` | 启用中的定时任务：最近连续失败次数达到阈值；要调模型的任务用了高档位（默认 `effort=max`）；既没配 `model` 也没配 `model_group`；绑定的会话已归档、已不存在或已膨胀 | 连续失败 3 次；绑定会话 50M tokens 或 2000 条消息 | `schedule-health-state.json` |
+| `scripts/session-runaway-guard.mjs` | 运行中的非人工自动化会话超过阈值 | 300 轮助手回复，或 3000 次工具调用，或 50M tokens | `session-runaway-state.json` |
+
+- **连续失败怎么数：** 从最近一次运行往前数，遇到 `success` 停。只有 `failed`、`error`、`timeout` 计入失败。`skipped`（前置检查 exit 2）、`aborted`、`interrupted`（宿主重启）、`running` 既不计入，也不打断计数。
+- **哪些会话算「非人工自动化」：** Orca worker、定时任务开的会话，以及首条消息来自别的会话、定时任务或 Orca 的会话。以下会话一律不算：置顶的、伙伴主会话、首条消息由人发的、中途有人直接发过消息的，以及 `excludeSessionIds` 点名的。「运行中」指未归档，并且正在跑一轮或最近 30 分钟有活动。
+- **暂停建议：** 只有 `pauseAllowlist` 里点名的任务（写 id 或名字）连续失败时，才会出现在 `suggestedPause` 里。脚本只给建议，暂停仍要在 Cindy 里手动操作。
+- **读库失败：** 会话库被锁、路径不存在或表结构不认识时，输出 `ok: false` 和中文原因，不抛异常，也不拖垮总扫地僧这一轮。单独运行时退出码为 1。
+
+接入总扫地僧：`config/fleet-sweeper.config.json` 里有 `automationGuards` 时，`fleet-sweeper.mjs tick` 每轮跑一次两个护栏，状态写在扫地僧的 `state/` 下。结果放进 `last_fleet_report.json` 的 `automationGuards`，唤醒时也一并写进 `pending_briefing.json`。只有出现新告警时前置检查才 exit 0 唤醒模型，并在 stderr 附简短摘要；同一告警 24 小时内不重复唤醒。没有新告警、也不在早报窗时照常 exit 2。护栏连续 `errorStreakAlert`（默认 3）轮读不到库时唤醒一次，读通后计数清零。`preview` 模式不写防重发记录。删掉 `automationGuards` 这一段，或写 `"enabled": false`，就关闭护栏。
+
+手动干跑。状态目录指向临时目录，不影响线上去重记录：
+
+```bash
+node scripts/schedule-health-guard.mjs --state-dir "$(mktemp -d)"
+node scripts/session-runaway-guard.mjs --state-dir "$(mktemp -d)"
+```
+
+stdout 是一份 JSON，stderr 是一行中文摘要。可选参数：`--db <cindy*.db>`、`--pause-allowlist <id或名字,...>`，以及 `--max-turns`、`--max-tool-calls`、`--max-tokens`。
+
 ## v1 三条硬原则（历史）
 
 1. **存证优先于判断**:不猜"删了有没有损失",先把每项变成"删了零损失"再删(cindy 模式)。脏内容 stash 成快照 ref、未推送提交打 immutable 归档 ref + bundle、ignored 残渣独立归档,全部复验通过才允许删除层碰它。

@@ -7,6 +7,26 @@
   "dailyBriefingHour": 9,
   "dailyBriefingMinuteWindow": 30,
   "consecutiveBlockAlertThreshold": 3,
+  "automationGuards": {
+    "errorStreakAlert": 3,
+    "scheduleHealth": {
+      "consecutiveFailureThreshold": 3,
+      "highEfforts": ["max"],
+      "allowHighEffort": [],
+      "pauseAllowlist": [],
+      "boundSessionMaxTokens": 50000000,
+      "boundSessionMaxMessages": 2000,
+      "renotifyHours": 24
+    },
+    "sessionRunaway": {
+      "maxAssistantTurns": 300,
+      "maxToolCalls": 3000,
+      "maxTokens": 50000000,
+      "activeWindowMinutes": 30,
+      "excludeSessionIds": [],
+      "renotifyHours": 24
+    }
+  },
   "archivePolicy": {
     "scheduledQuietMinutes": 5,
     "scheduledNotifiedMinutes": 30,
