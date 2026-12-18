@@ -270,14 +270,14 @@ export function computeOpusPoolRemaining(accounts, now = Date.now()) {
   let weightSum = 0;
   const details = [];
   const recentAuthFailureMs = 7 * 24 * 60 * 60 * 1000;
-  const unusableStatus = /^(?:paused|suspended|disabled|disconnected|expired|unauthorized|error|auth[_-]?failed|authentication[_-]?failed)$/i;
-  const authOkStatus = /^(?:connected|active|ready|ok|healthy)$/i;
+  const unusableStatus = /^(?:paused|suspended|disabled|disconnected|expired|unauthorized|unavailable|signed[_-]?out|logged[_-]?out|revoked|invalid|error|auth[_-]?(?:failed|required)|authentication[_-]?failed)$/i;
+  const authOkStatus = /^(?:connected|active|ready|ok|healthy|available|authenticated)$/i;
   const recentFailure = (acc) => {
     if (acc?.paused === true || acc?.isPaused === true) return true;
     for (const key of ['status', 'usageStatus', 'authStatus', 'authenticationStatus']) {
       const value = String(acc?.[key] ?? '').trim();
       if (unusableStatus.test(value)) return true;
-      if (key !== 'status' && value && !authOkStatus.test(value)) return true;
+      if (value && !authOkStatus.test(value)) return true;
     }
     if (acc?.authFailed === true || acc?.authenticationFailed === true || acc?.authError === true) return true;
     for (const key of ['lastAuthFailureAt', 'authFailureAt', 'lastAuthErrorAt', 'authErrorAt']) {
@@ -900,6 +900,15 @@ export function checkCodeOverlapValve({
           }
           const wildcard = /[?*]/.test(csNorm) || /[?*]/.test(asNorm) || csNorm.endsWith('/') || asNorm.endsWith('/');
           if (wildcard) {
+            if (active?.openPrFilesLookupFailed === true || active?.workStatus?.lookupFailed === true) {
+              return unknownResult(
+                id,
+                name,
+                'candidate',
+                `在推进总 issue（${active.ref ?? 'active-root'}）的关联 PR 改动文件读取失败，无法核对通配范围（${active.openPrFilesLookupError ?? active.workStatus?.lookupError ?? '未知错误'}）`,
+                { metrics: { overlaps: [], sameFiles, skippedAcceptOnly } },
+              );
+            }
             const prFiles = normalizeOpenPrFilesByRepo(active)[repo] ?? [];
             const concreteHit = prFiles.find((file) => {
               const fileNorm = normalizeScopePattern(file);

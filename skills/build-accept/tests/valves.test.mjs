@@ -174,6 +174,28 @@ test('issue #344: Opus 池跳过暂停和最近鉴权失败账号', () => {
   assert.equal(pool.accounts.length, 1);
 });
 
+test('issue #344: Opus 认可 available 健康状态并跳过 signed-out 账号', () => {
+  const now = Date.parse('2026-12-18T12:00:00Z');
+  const pool = computeOpusPoolRemaining([
+    {
+      providerId: 'anthropic',
+      status: 'connected',
+      usageStatus: 'available',
+      plan: { tier: 'max_20x' },
+      windows: [{ id: 'five_hour', usedPercent: 40 }],
+    },
+    {
+      providerId: 'anthropic',
+      status: 'signed-out',
+      plan: { tier: 'max_20x' },
+      windows: [{ id: 'five_hour', usedPercent: 0 }],
+    },
+  ], now);
+  assert.equal(pool.ok, true);
+  assert.equal(pool.remainingPercent, 60);
+  assert.equal(pool.accounts.length, 1);
+});
+
 test('SC3: 阀门④ 双机内存与负载边界、分流 M4 PRO、两台都紧张关闭与导出给 #148 的选机函数', () => {
   const prevLv = process.env.AI_WORKSPACE_LOCAL_VALUES;
   const prevM3 = process.env.BUILD_ACCEPT_M3_MAX_DEVICE_ID;
@@ -395,6 +417,20 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
   });
   assert.equal(wildcardBlocked.open, false);
   assert.equal(wildcardBlocked.metrics.overlaps[0].changedFile, 'a/x.test.mjs');
+
+  const wildcardLookupFailed = checkCodeOverlapValve({
+    candidate: { ref: 'PraiseZhu/ai-workspace#205', repo: 'PraiseZhu/ai-workspace', scopes: ['a/**/*.test.mjs'], dependencies: [] },
+    activeRoots: [{
+      ref: 'PraiseZhu/ai-workspace#206',
+      repo: 'PraiseZhu/ai-workspace',
+      scopes: ['a/x.test.mjs'],
+      openPrFilesLookupFailed: true,
+      openPrFilesLookupError: 'simulated 502',
+    }],
+  });
+  assert.equal(wildcardLookupFailed.open, false);
+  assert.equal(wildcardLookupFailed.unknown, true);
+  assert.match(wildcardLookupFailed.reason, /改动文件读取失败/);
 });
 
 test('SC3: 阀门⑥只统计总 issue 交接，5 开、6 关', () => {

@@ -71,8 +71,15 @@ function concreteScope(value) {
 }
 
 function sameFilePairs(candidate, activeRoot, repo) {
-  const candidateScopes = candidate?.scopesByRepo?.[repo] ?? candidate?.scopes ?? [];
-  const activeScopes = activeRoot?.scopesByRepo?.[repo] ?? activeRoot?.scopes ?? [];
+  const scopesForRepo = (entity) => {
+    if (entity?.scopesByRepo && typeof entity.scopesByRepo === 'object') {
+      return Array.isArray(entity.scopesByRepo[repo]) ? entity.scopesByRepo[repo] : [];
+    }
+    const entityRepo = String(entity?.repo ?? '').toLowerCase();
+    return (!entityRepo || entityRepo === repo) && Array.isArray(entity?.scopes) ? entity.scopes : [];
+  };
+  const candidateScopes = scopesForRepo(candidate);
+  const activeScopes = scopesForRepo(activeRoot);
   const pairs = [];
   for (const candidateScope of candidateScopes) {
     const candidateFile = concreteScope(candidateScope);
@@ -976,6 +983,7 @@ export function planDispatch({
 
       const candidateSameFiles = [];
       for (const active of effectiveActiveRoots) {
+        if (evaluateAcceptOnlyActiveRoot(active).acceptOnly) continue;
         const sameFileRepos = new Set([String(c.repo ?? '').toLowerCase(), ...Object.keys(c.scopesByRepo ?? {}).map((repo) => repo.toLowerCase())]);
         for (const repo of sameFileRepos) {
           for (const pair of sameFilePairs(c, active, repo)) candidateSameFiles.push(pair);
@@ -990,9 +998,7 @@ export function planDispatch({
         const key = `${String(pair.withIssue).toLowerCase()}\u0000${pair.file}`;
         if (!pair.file || seenSameFiles.has(key)) continue;
         seenSameFiles.add(key);
-        const normalized = { candidate: c.ref, withIssue: pair.withIssue, file: pair.file };
         dedupedSameFiles.push({ withIssue: pair.withIssue, file: pair.file });
-        sameFileConflicts.push(normalized);
       }
 
       if (blockers.length > 0) {
@@ -1004,6 +1010,9 @@ export function planDispatch({
           blockedBy: blockers,
         });
       } else {
+        for (const pair of dedupedSameFiles) {
+          sameFileConflicts.push({ candidate: c.ref, withIssue: pair.withIssue, file: pair.file });
+        }
         toDispatch.push({
           ref: c.ref,
           repo: c.repo,
@@ -1269,9 +1278,9 @@ export function runDispatch({
     repoValves[repoKey] = checkRepoMergeQueueValve(snap, thresholds.repoMergeQueue);
   }
 
-  // 仅当有候选触碰某仓热点文件时，为该仓在推进且非「只剩验收」的总 issue 拉取开着关联 PR 的改动文件列表（供阀门⑤规则 (c) 使用）；
-  // 读取失败按 fail-closed 标记，由 checkCodeOverlapValve 返回 code_overlap_unknown。
-  const reposWithCandidateHotFile = new Set();
+  // 候选触碰热点文件，或范围重叠涉及通配符时，为该仓在推进且非「只剩验收」的总 issue
+  // 拉取开着关联 PR 的改动文件列表。读取失败按 fail-closed 标记，由阀门⑤返回 unknown。
+  const reposRequiringOpenPrFiles = new Set();
   for (const c of enrichedCandidates) {
     const scopesByRepo = c.scopesByRepo ?? (c.scopes ? { [String(c.repo ?? '').toLowerCase()]: c.scopes } : {});
     for (const [rKey, candScopes] of Object.entries(scopesByRepo)) {
@@ -1279,11 +1288,25 @@ export function runDispatch({
       if (activeScopeFailedRepos.has(repoKey) || !Array.isArray(candScopes) || candScopes.length === 0) continue;
       const hotFiles = repoCardsByRepo[repoKey]?.hot_files ?? [];
       if (hotFiles.some((hot) => hot?.path && candScopes.some((cs) => scopesOverlap(cs, hot.path)))) {
-        reposWithCandidateHotFile.add(repoKey);
+        reposRequiringOpenPrFiles.add(repoKey);
+      }
+      const candidateHasWildcard = candScopes.some((scope) => /[*?]/.test(String(scope ?? '')) || String(scope ?? '').trim().endsWith('/'));
+      if (candidateHasWildcard) {
+        reposRequiringOpenPrFiles.add(repoKey);
+        continue;
+      }
+      for (const active of activeRoots) {
+        const activeScopes = active?.scopesByRepo?.[repoKey]
+          ?? (String(active?.repo ?? '').toLowerCase() === repoKey ? (active?.scopes ?? []) : []);
+        if (activeScopes.some((scope) => /[*?]/.test(String(scope ?? '')) || String(scope ?? '').trim().endsWith('/'))
+          && candScopes.some((candidateScope) => activeScopes.some((activeScope) => scopesOverlap(candidateScope, activeScope)))) {
+          reposRequiringOpenPrFiles.add(repoKey);
+          break;
+        }
       }
     }
   }
-  if (reposWithCandidateHotFile.size > 0) {
+  if (reposRequiringOpenPrFiles.size > 0) {
     for (const active of activeRoots) {
       if (evaluateAcceptOnlyActiveRoot(active).acceptOnly) continue;
       if (active.workStatus?.lookupFailed === true) continue;
@@ -1294,7 +1317,7 @@ export function runDispatch({
         ...Object.keys(active.scopesByRepo ?? {}),
         ...(active.childRepos ?? []),
       ]);
-      if (![...activeRepos].some((r) => reposWithCandidateHotFile.has(r))) continue;
+      if (![...activeRepos].some((r) => reposRequiringOpenPrFiles.has(r))) continue;
       try {
         active.openPrFilesByRepo = collectActiveRootOpenPrFiles(ghByOwner, ctx.root, ctx.children, {
           linkedPullsList: ctx.prs,

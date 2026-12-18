@@ -308,6 +308,72 @@ test('SC3: 阀门①只挡超限的那一个仓，同轮其他仓照常派单；
   assert.match(plan.toDispatch[1].message, /与 PraiseZhu\/ai-workspace#302 同改 skills\/foo\/a\.mjs：后合的一方先同步 main 再推/);
 });
 
+test('issue #344: 被仓库合并口阻断的同文件候选不计入派单冲突输出', () => {
+  const plan = planDispatch({
+    candidates: [{
+      ref: 'PraiseZhu/ai-workspace#721',
+      repo: 'PraiseZhu/ai-workspace',
+      title: '被合并口挡住但同文件',
+      priority: 'P1',
+      createdAt: '2026-12-10T02:00:00Z',
+      scopesByRepo: { 'praisezhu/ai-workspace': ['skills/foo/a.mjs'] },
+      dependencies: [],
+    }],
+    activeRoots: [{
+      ref: 'PraiseZhu/ai-workspace#720',
+      repo: 'PraiseZhu/ai-workspace',
+      scopesByRepo: { 'praisezhu/ai-workspace': ['skills/foo/a.mjs'] },
+    }],
+    globalValves: [
+      { id: 'praise_cloud_sessions', enabled: true, open: true, reason: 'ok' },
+      { id: 'opus_quota', enabled: true, open: true, reason: 'ok' },
+      { id: 'machine_headroom', enabled: true, open: true, reason: 'ok' },
+      { id: 'build_pending_accept', enabled: true, open: true, reason: 'ok' },
+      { id: 'github_rate_limit', enabled: true, open: true, reason: 'ok' },
+    ],
+    repoValves: {
+      'praisezhu/ai-workspace': checkRepoMergeQueueValve({
+        ok: true,
+        repo: 'PraiseZhu/ai-workspace',
+        openNonDraftToMainCount: 6,
+      }),
+    },
+  });
+  assert.deepEqual(plan.toDispatch, []);
+  assert.deepEqual(plan.queued.map((item) => item.ref), ['PraiseZhu/ai-workspace#721']);
+  assert.deepEqual(plan.sameFileConflicts, []);
+
+  const acceptOnly = planDispatch({
+    candidates: [{
+      ref: 'PraiseZhu/ai-workspace#723',
+      repo: 'PraiseZhu/ai-workspace',
+      title: '验收态同文件',
+      priority: 'P1',
+      createdAt: '2026-12-10T02:00:00Z',
+      scopesByRepo: { 'praisezhu/ai-workspace': ['skills/foo/a.mjs'] },
+      dependencies: [],
+    }],
+    activeRoots: [{
+      ref: 'PraiseZhu/ai-workspace#722',
+      repo: 'PraiseZhu/ai-workspace',
+      scopesByRepo: { 'praisezhu/ai-workspace': ['skills/foo/a.mjs'] },
+      workStatus: { childCount: 1, openChildCount: 0, openPrCount: 0, mergedPrCount: 0 },
+    }],
+    globalValves: [
+      { id: 'praise_cloud_sessions', enabled: true, open: true, reason: 'ok' },
+      { id: 'opus_quota', enabled: true, open: true, reason: 'ok' },
+      { id: 'machine_headroom', enabled: true, open: true, reason: 'ok' },
+      { id: 'build_pending_accept', enabled: true, open: true, reason: 'ok' },
+      { id: 'github_rate_limit', enabled: true, open: true, reason: 'ok' },
+    ],
+    repoValves: {
+      'praisezhu/ai-workspace': checkRepoMergeQueueValve({ ok: true, repo: 'PraiseZhu/ai-workspace', openNonDraftToMainCount: 0 }),
+    },
+  });
+  assert.deepEqual(acceptOnly.sameFileConflicts, []);
+  assert.deepEqual(acceptOnly.toDispatch.map((item) => item.ref), ['PraiseZhu/ai-workspace#723']);
+});
+
 test('SC4: 有阀门关闭时按 P0→P1→P2、同档被依赖优先、创建时间早优先排队，且不给在推进总 issue 或 lead 发消息', () => {
   const ordered = sortCandidates([
     { ref: 'PraiseZhu/r#401', priority: 'P2', createdAt: '2026-12-01T00:00:00Z', dependencies: [] },
