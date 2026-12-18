@@ -277,7 +277,7 @@ export function computeOpusPoolRemaining(accounts, now = Date.now()) {
     for (const key of ['status', 'usageStatus', 'authStatus', 'authenticationStatus']) {
       const value = String(acc?.[key] ?? '').trim();
       if (unusableStatus.test(value)) return true;
-      if (value && !authOkStatus.test(value)) return true;
+      if (key === 'status' && value && value !== 'stale' && !authOkStatus.test(value)) return true;
     }
     if (acc?.authFailed === true || acc?.authenticationFailed === true || acc?.authError === true) return true;
     for (const key of ['lastAuthFailureAt', 'authFailureAt', 'lastAuthErrorAt', 'authErrorAt']) {

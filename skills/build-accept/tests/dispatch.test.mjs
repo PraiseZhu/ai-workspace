@@ -2556,3 +2556,28 @@ test('#240 SC7：dispatch-run.py 缺 local-values.json 时拒绝缺 BUILD 会话
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('issue #344: dispatch-run.py 额度读取超时时返回 unknown 快照并继续派单流程', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dispatch-run-timeout-'));
+  try {
+    const pyScript = [
+      'import importlib.util, sys',
+      'spec = importlib.util.spec_from_file_location("dispatch_run", sys.argv[1])',
+      'mod = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(mod)',
+      'class FakeClient:',
+      '    def call(self, method, params=None):',
+      '        if method == "usage.get_subscription_usage": raise TimeoutError("usage timeout")',
+      '        raise AssertionError(method)',
+      'quota = mod.fetch_opus_quota_snapshot(FakeClient(), {"usage.read"}, "google-cloud")',
+      'assert quota == {"ok": False, "error": "usage timeout"}, quota',
+      'print("DISPATCH_TIMEOUT_UNKNOWN_OK")',
+    ].join('\n');
+    const dispatchRunPy = fileURLToPath(new URL('../scripts/dispatch-run.py', import.meta.url));
+    const proc = spawnSync('python3', ['-c', pyScript, dispatchRunPy], { encoding: 'utf8' });
+    assert.equal(proc.status, 0, proc.stderr + proc.stdout);
+    assert.match(proc.stdout, /DISPATCH_TIMEOUT_UNKNOWN_OK/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

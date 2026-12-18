@@ -196,6 +196,21 @@ test('issue #344: Opus 认可 available 健康状态并跳过 signed-out 账号'
   assert.equal(pool.accounts.length, 1);
 });
 
+test('issue #344: usageStatus stale 只表示缓存过期，不跳过健康账号', () => {
+  const pool = computeOpusPoolRemaining([
+    {
+      providerId: 'anthropic',
+      status: 'connected',
+      usageStatus: 'stale',
+      plan: { tier: 'max_20x' },
+      windows: [{ id: 'five_hour', usedPercent: 40 }],
+    },
+  ], Date.parse('2026-12-18T12:00:00Z'));
+  assert.equal(pool.ok, true);
+  assert.equal(pool.remainingPercent, 60);
+  assert.equal(pool.accounts.length, 1);
+});
+
 test('SC3: 阀门④ 双机内存与负载边界、分流 M4 PRO、两台都紧张关闭与导出给 #148 的选机函数', () => {
   const prevLv = process.env.AI_WORKSPACE_LOCAL_VALUES;
   const prevM3 = process.env.BUILD_ACCEPT_M3_MAX_DEVICE_ID;
