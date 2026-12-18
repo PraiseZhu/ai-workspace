@@ -391,3 +391,38 @@ test('orca-model-routing keeps ops schedules off high-tier models (#351)', () =>
   assert.match(clause, /禁止走 `praise-decide`/);
   assert.match(clause, /禁止直连[^。；]*高档订阅模型/);
 });
+
+test('orca-model-routing locks praise-review-light boundary and zero-accuracy-loss red line (#354)', () => {
+  const routing = readFileSync(new URL('claude/rules/orca-model-routing.md', repo), 'utf8');
+  assert.match(routing, /\| reviewer：轻审[^|]*\| `praise-review-light`[^|]*\|/);
+  assert.match(routing, /\| reviewer：日常审查 \| `praise-review` \|/);
+  assert.match(routing, /\| reviewer：高风险审查[^|]*\| `praise-review-deep` \|/);
+
+  const clause = routing.split(/\r?\n/).find((line) => line.includes('准确度零下降红线与轻审边界'));
+  assert.ok(clause, 'missing zero-accuracy-loss & light review boundary clause in claude/rules/orca-model-routing.md');
+  assert.match(clause, /^12\. \*\*准确度零下降红线与轻审边界\*\*/);
+  for (const marker of [
+    '`praise-review-light`',
+    '零运行时风险',
+    '可执行源码',
+    '`SKILL.md`',
+    '`sync/**`',
+    '`praise-review`',
+    '`praise-review-deep`',
+    '只能升不能降',
+    '`praise-write-ui`',
+    '`praise-write-logic`',
+    '`praise-small-ui`',
+    '`praise-small-logic`',
+    '`praise-im`',
+    '`xhigh`',
+    '#346',
+    '绝不降档',
+    '`praise-decide`',
+    '`high`',
+  ]) {
+    assert.ok(clause.includes(marker), 'light-review/red-line clause missing: ' + marker);
+  }
+  const codex = readFileSync(new URL('global-rules/codex-AGENTS.md', repo), 'utf8');
+  assert.ok(codex.includes(clause), 'global-rules/codex-AGENTS.md must stay synced with clause 12');
+});
