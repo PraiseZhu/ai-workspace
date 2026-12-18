@@ -1,6 +1,6 @@
 ---
 name: model-spec-editor
-description: Use when the user says 模型说明书 (or 改模型说明书 / 更新模型说明书 / 配置模型说明书) followed by an instruction about which model routes, agent models, or routing preferences to configure. Do not use for lead-session model switching (that is model-switch).
+description: Use when user says 模型说明书 (or 改/更新/配置模型说明书) to edit model routes, agent models, or routing preferences. Not for lead-session model switching (use model-switch).
 origin: local
 ---
 

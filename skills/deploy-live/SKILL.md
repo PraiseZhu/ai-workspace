@@ -1,6 +1,6 @@
 ---
 name: deploy-live
-description: 部署项目源码或工作台配置到 live runtime（~/.claude/ 等系统目录）。五台个人设备与云网关的全局规则、技能与四端共享配置优先走 Project ClaudeHome 的 apply-harness-live.mjs / sync-fleet.mjs 统一装配；历史 Project GD 仓仍保留 manifest + backup + ledger 五步部署流程。触发词：部署 live、deploy live、sync live。可加 --yes 跳过用户确认。
+description: 部署项目源码或工作台配置到 live runtime（~/.claude/ 等）。五机与云网关全局配置优先走 apply-harness-live.mjs / sync-fleet.mjs；历史 Project GD 仍走五步部署。触发词：部署 live、deploy live、sync live（--yes 免确认）。
 category: workflow
 priority: high
 tools_used:

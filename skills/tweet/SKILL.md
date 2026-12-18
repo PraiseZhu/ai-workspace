@@ -1,6 +1,6 @@
 ---
 name: tweet
-description: Fetch and analyze X/Twitter content (tweets, threads, X Articles, t.co links) — including requests forwarded by the Cindy X/IM bot. Try twitter-cli first, then the Cindy browser tool. Never use WebFetch/curl for Twitter/X URLs.
+description: Fetch and analyze X/Twitter content (tweets, threads, X Articles, t.co links), including Cindy X/IM bot forwards. Try twitter-cli first, then Cindy browser; never WebFetch/curl.
 ---
 
 # /tweet - Fetch and analyze tweet content

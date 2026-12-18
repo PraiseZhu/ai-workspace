@@ -1,6 +1,6 @@
 ---
 name: cc-goal-execution
-description: Extract complete Codex Goal Mode prompts from an existing approved plan or review. Use only when explicitly named or when the user asks to generate or extract a Goal Mode prompt. Bare goal, 追求目标, 目标模式, and requests to execute a plan belong to the execution skill, not this prompt extractor. The skill reads the plan/review context, preserves boundaries, and compresses it into a durable objective with clear completion criteria, validation loop, checkpoints, and stopping conditions.
+description: Extract Codex Goal Mode prompts from approved plans/reviews. Use ONLY when explicitly named or asked to generate/extract a Goal Mode prompt; not for bare goal, 追求目标, 目标模式, or plan execution.
 ---
 
 # Goal Mode Prompt Extraction

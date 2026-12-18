@@ -65,7 +65,6 @@ if kind == 'backup':
         'sync/sync-fleet.mjs',
         'sync/sync-fleet.test.mjs',
         'claude/scripts/handoff.mjs',
-        'claude/scripts/hooks/suggest-compact.js',
         'claude/scripts/tests/handoff.test.mjs',
         'claude/scripts/lib/execution-result-mutation.js',
         'claude/scripts/tests/execution-result-mutation.test.js',

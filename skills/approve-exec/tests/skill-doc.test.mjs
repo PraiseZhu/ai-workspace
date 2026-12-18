@@ -31,11 +31,12 @@ function filesUnder(dir) {
     e.isDirectory() ? filesUnder(join(dir, e.name)) : [join(dir, e.name)]);
 }
 
-test('frontmatter：name / trigger；description 写 2026-11-07 新流程', () => {
+test('frontmatter：name / trigger；description 精简在 200 字内并保留 2026-11-07 新流程要点', () => {
   assert.match(frontmatter, /^name: approve-exec$/m);
   assert.match(frontmatter, /^trigger: 批准执行$/m);
   const description = /^description: (.*)$/m.exec(frontmatter)?.[1] ?? '';
-  for (const must of ['开 issue', '吃总 issue', '并行/串行原则', '独立会话', '按执行类型读共享 session 路线', '不建台账', '对账任务', '转正式', '归档已完成的会话', '合并授权和门禁见正文']) {
+  assert.ok(description.length <= 200, `description 应 <= 200 字，实际 ${description.length}`);
+  for (const must of ['批准执行', '开 issue', '并行/串行原则', '独立会话', '不建台账', '对账任务', '转正式', '归档', '合并授权见正文']) {
     assert.ok(description.includes(must), `description 应写「${must}」`);
   }
   for (const old of ['最多 2 轮', 'manifest', 'checkpoint', '续跑脚本']) {
@@ -45,7 +46,7 @@ test('frontmatter：name / trigger；description 写 2026-11-07 新流程', () =
 
 test('#93 SC3：description 按仓分两路写合并，不再写不分仓的「PR 合入后合并伙伴通知 lead」（用户 2026-11-08）', () => {
   const description = /^description: (.*)$/m.exec(frontmatter)?.[1] ?? '';
-  for (const must of ['Mivo 仓 PR 交合并伙伴、合入后伙伴通知 lead', 'PraiseZhu 与 xindong 名下非 Mivo PR 按运行章程由 lead 合并', '发给 BUILD 的只有总 issue 交接、用户点名、总 issue 范围变更、事故或卡住 4 类消息']) {
+  for (const must of ['Mivo 交合并伙伴', '非 Mivo 按章程由 lead 合并', 'BUILD 发交接/点名/范围变更/事故 4 类消息']) {
     assert.ok(description.includes(must), `description 应写「${must}」`);
   }
   assert.equal(description.includes('BUILD 开出的 lead 推进的其余任何仓 PR（含独立 issue）一律发给 BUILD 合并前验收'), false);

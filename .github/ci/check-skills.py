@@ -28,7 +28,7 @@ try:
 except ImportError:
     sys.exit('check-skills: needs PyYAML (python3 -m pip install pyyaml)')
 
-MAX_DESC = 1024
+MAX_DESC = 300
 # [text](target), [text](target "title"), [text](<target with spaces>)
 LINK = re.compile(r'\]\(\s*(?:<([^>\n]*)>|([^)\s]+))(?:\s+(?:"[^"]*"|\'[^\']*\'|\([^)]*\)))?\s*\)')
 FENCE_OPEN = re.compile(r'^\s*(`{3,}|~{3,})')

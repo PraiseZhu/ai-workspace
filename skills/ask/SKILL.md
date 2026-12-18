@@ -1,6 +1,6 @@
 ---
 name: ask
-description: Claude-only CCB provider submission; use for explicit provider delegation through the Claude ask integration. Not for Codex sessions, generic delegation, Orca Workers, native subagents, or questions about providers.
+description: Claude-only CCB provider submission for explicit provider delegation via Claude ask integration. Not for Codex sessions, generic delegation, Orca Workers, subagents, or provider Q&A.
 metadata:
   short-description: Ask AI provider asynchronously
 ---

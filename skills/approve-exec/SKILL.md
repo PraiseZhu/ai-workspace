@@ -1,6 +1,6 @@
 ---
 name: approve-exec
-description: 批准执行——接在「开 issue」之后：吃总 issue（或独立 issue / 单个子 issue），lead 按总 issue 的并行/串行原则，把依赖已合入的子 issue 一次全派出去，每个子 issue 开一个独立会话（1 子 issue = 1 PR = 1 会话），执行会话按执行类型读共享 session 路线；不建台账；每个等待由一条不调用模型的对账任务看着，到期叫醒该做事的会话（v3）。执行会话自己推到 Draft PR CI 全绿后发消息叫醒 lead 验收，lead 判通过后执行会话转正式 PR，由原会话跟进到合并或关闭；Mivo 仓 PR 交合并伙伴、合入后伙伴通知 lead，PraiseZhu 与 xindong 名下非 Mivo PR 按运行章程由 lead 合并；发给 BUILD 的只有总 issue 交接、用户点名、总 issue 范围变更、事故或卡住 4 类消息。PR 合入后 lead 归档已完成的会话、派下一批，收工前先清理本 run 自动化再归档。lead 不写产品代码；合并授权和门禁见正文。独立 issue 采用 `mode` 为 `direct` 时由 BUILD 直接派一个执行会话闭环推进。触发词：批准执行。
+description: 触发词：批准执行。接在「开 issue」后吃总/独立/子 issue，按并行/串行原则派独立会话推到 Draft PR CI 全绿、lead 验收后转正式并跟进合并（Mivo 交合并伙伴，非 Mivo 按章程由 lead 合并）；不建台账、由对账任务叫醒，合后归档清自动化。仅向 BUILD 发交接/点名/范围变更/事故 4 类消息；独立 issue 走 direct，合并授权见正文。
 trigger: 批准执行
 ---
 
