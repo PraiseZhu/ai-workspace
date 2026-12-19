@@ -80,6 +80,23 @@ describe('session archive decision (SC5, same rules as archive-gate)', () => {
     expect(toSessionArchiveDecision(undefined, merged, NOW).archive).toBe(false);
   });
 
+  it('rejects sessions with userTakenOver, pendingInteraction, pendingUserTurn, or lastTurnErrored in both toSessionArchiveDecision and toArchiveCandidates', () => {
+    const base = { dev: M1, selfId: 'm4-pro', prLookup: MERGED_PR, prStateOf: merged, policy: POLICY, nowMs: NOW };
+    const cases = [
+      [{ userTakenOver: true }, '用户已亲自发言接管，由用户自己归档'],
+      [{ pendingInteraction: true }, '等待用户回答或审批'],
+      [{ pendingUserTurn: true }, '最新输入尚未完成回复'],
+      [{ lastTurnErrored: true }, '最近一轮异常中断待排查'],
+    ];
+    for (const [flag, expectedReason] of cases) {
+      expect(toSessionArchiveDecision(fact(flag), merged, NOW)).toMatchObject({ archive: false, reason: expectedReason });
+      expect(toArchiveCandidates({ ...base, candidate: heldCandidate(), sessionFacts: { s1: fact(flag) } })).toEqual([]);
+    }
+    // Omitting all four flags preserves backwards-compatible defaults (false -> eligible).
+    expect(toSessionArchiveDecision(fact(), merged, NOW)).toMatchObject({ archive: true });
+    expect(toArchiveCandidates({ ...base, candidate: heldCandidate(), sessionFacts: { s1: fact() } })).toHaveLength(1);
+  });
+
   it('lists eligible Cindy worktree sessions without planning to delete the worktree', () => {
     const base = { dev: M1, selfId: 'm4-pro', prLookup: MERGED_PR, prStateOf: merged, policy: POLICY, nowMs: NOW };
     const picked = toArchiveCandidates({ ...base, candidate: heldCandidate(), sessionFacts: { s1: fact() } });

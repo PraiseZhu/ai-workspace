@@ -386,10 +386,14 @@ export function readQueuedMessages(query, ids) {
 }
 
 /** 检查本地工作树是否有未提交改动；路径在本机不存在视为干净，读取失败或 git 出错按脏处理（fail-closed）。 */
-export function isLocalWorktreeDirty(worktreePath) {
+export function isLocalWorktreeDirty(worktreePath, { spawn = spawnSync } = {}) {
   if (typeof worktreePath !== 'string' || !worktreePath.trim()) return false;
   if (!existsSync(worktreePath)) return false;
-  const p = spawnSync('git', ['-C', worktreePath, 'status', '--porcelain'], { encoding: 'utf8', timeout: 10_000 });
+  const p = spawn('git', ['--no-optional-locks', '-C', worktreePath, 'status', '--porcelain'], {
+    encoding: 'utf8',
+    timeout: 10_000,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+  });
   if (p.error || p.status !== 0) return true;
   return Boolean(p.stdout && p.stdout.trim());
 }
@@ -468,7 +472,7 @@ export function toGateDecision({ session, kind, prStates, botLinked = false, sch
 
 // gate
 
-export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride, nowMs = Date.now(), policy = archivePolicy(), fresh = false, deferPrs = false } = {}) {
+export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride, nowMs = Date.now(), policy = archivePolicy(), fresh = false, deferPrs = false, isWorktreeDirty = isLocalWorktreeDirty } = {}) {
   const info = watchInfo ?? (watchPrsOverride ? { sessions: watchPrsOverride } : selectWatchSessionInfo());
   const watchSessions = info.sessions;
   const valid = [...new Set(ids)].filter((id) => ID_RE.test(id));
@@ -507,9 +511,10 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
   const firstMessages = new Map();
   for (const db of dbs) {
     const cols = new Set(sql(db, 'PRAGMA table_info(messages)').map((row) => row.name));
+    const metaCol = cols.has('agent_meta') ? 'agent_meta' : 'NULL AS agent_meta';
     const contentCol = cols.has('content') ? 'content' : 'NULL AS content';
     const rewind = cols.has('rewind_at') ? ' AND rewind_at IS NULL' : '';
-    const rows = sql(db, `WITH first AS (SELECT session_id, agent_meta, ${contentCol}, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY created_at, rowid) rn FROM messages WHERE role = 'user'${rewind} AND session_id IN (${list}))
+    const rows = sql(db, `WITH first AS (SELECT session_id, ${metaCol}, ${contentCol}, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY created_at, rowid) rn FROM messages WHERE role = 'user'${rewind} AND session_id IN (${list}))
       SELECT session_id, CASE WHEN json_valid(agent_meta) THEN json_extract(agent_meta, '$.origin.kind') END AS kind, content FROM first WHERE rn = 1`);
     for (const r of rows) if (!firstMessages.has(r.session_id)) firstMessages.set(r.session_id, r);
   }
@@ -601,19 +606,26 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
     const prRefs = kind === 'user' || !session || superseded ? [] : [...(own?.values() ?? [])];
     const issueRef = kind === 'user' || !session || isReconcileFixer({ session, kind }) ? null : parseApproveExecIssue(firstMessages.get(id)?.content);
     const act = activity.get(id);
-    const worktreeDirty = Boolean(session?.worktree_path && !act?.closeout && prRefs.length > 0 && isLocalWorktreeDirty(session.worktree_path));
     const input = { session, kind, botLinked: linked.has(id), scheduleBound: bound.has(id),
-      workerBusy: worker?.status === 'running', lead, superseded, ...act, worktreeDirty,
+      workerBusy: worker?.status === 'running', lead, superseded, ...act, worktreeDirty: false,
       ...(queued.has(id) && { queuedMessages: queued.get(id) }), policy, nowMs };
-    // Check local protections before doing any network work. An invalid reference stays unknown.
-    const eligible = toGateDecision({
-      ...input,
+    const optimisticArgs = {
       approveExecIssue: issueRef ? { ...issueRef, state: 'CLOSED', verdict: 'FINAL' } : null,
       prStates: prRefs.map(p => ({ number: p.number, state: p.slug ? 'MERGED' : 'UNKNOWN' })),
-    });
+    };
+    // Check cheap local protections before invoking git or doing any network work. An invalid reference stays unknown.
+    let eligible = toGateDecision({ ...input, ...optimisticArgs });
     if (!eligible.archive) {
       decisions.set(id, { ...eligible, ...orphanMeta, title: session?.title });
       continue;
+    }
+    if (prRefs.length > 0 && !act?.closeout && session?.worktree_path) {
+      input.worktreeDirty = isWorktreeDirty(session.worktree_path);
+      eligible = toGateDecision({ ...input, ...optimisticArgs });
+      if (!eligible.archive) {
+        decisions.set(id, { ...eligible, ...orphanMeta, title: session?.title });
+        continue;
+      }
     }
     let approveExecIssue = null;
     if (issueRef) {
@@ -669,20 +681,19 @@ export function readArchiveActivity(query, id, origin, { worker = false } = {}) 
   const rewind = messages.has('rewind_at') ? ' AND rewind_at IS NULL' : '';
   const result = {};
   if (messages.has('role') && messages.has('created_at')) {
-    if (messages.has('agent_meta')) {
-      const [humanFollowup] = query(`WITH ordered_users AS (
-        SELECT agent_meta, ROW_NUMBER() OVER (ORDER BY created_at, rowid) AS rn
-        FROM messages
-        WHERE session_id = '${id}' AND role = 'user'${rewind}
-      )
-      SELECT 1 AS hit FROM ordered_users
-      WHERE rn > 1 AND (
-        CASE WHEN agent_meta IS NULL OR NOT json_valid(agent_meta) THEN 1
-          ELSE COALESCE(json_extract(agent_meta, '$.origin.kind'), 'user') = 'user' END
-      )
-      LIMIT 1`);
-      result.userTakenOver = Boolean(humanFollowup);
-    }
+    const metaExpr = messages.has('agent_meta') ? 'agent_meta' : 'NULL';
+    const [humanFollowup] = query(`WITH ordered_users AS (
+      SELECT ${metaExpr} AS agent_meta, ROW_NUMBER() OVER (ORDER BY created_at, rowid) AS rn
+      FROM messages
+      WHERE session_id = '${id}' AND role = 'user'${rewind}
+    )
+    SELECT 1 AS hit FROM ordered_users
+    WHERE rn > 1 AND (
+      CASE WHEN agent_meta IS NULL OR NOT json_valid(agent_meta) THEN 1
+        ELSE COALESCE(json_extract(agent_meta, '$.origin.kind'), 'user') = 'user' END
+    )
+    LIMIT 1`);
+    result.userTakenOver = Boolean(humanFollowup);
     const [latestInteraction] = query(`SELECT role FROM messages WHERE session_id = '${id}'
       AND role IN ('ask_user', 'plan_review', 'user', 'assistant')${rewind}
       ORDER BY created_at DESC, rowid DESC LIMIT 1`);

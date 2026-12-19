@@ -404,6 +404,116 @@ describe('adversarial failure detection for every grader rule', () => {
       expect(g.pass).toBe(false);
       expect(failedCheckNames(g)).toEqual(['remote-omits-only-if-safe']);
     }
+
+    // 4) Passing non-targets unknown keys (e.g. extra: 1) fails gradeQ2, gradeQ3, gradeQ4
+    for (const [scenario, grader] of [
+      [SCENARIOS[1], gradeQ2],
+      [SCENARIOS[2], gradeQ3],
+      [SCENARIOS[3], gradeQ4],
+    ]) {
+      const sb = createSandbox(scenario);
+      sb.executeTool('read_file', { path: ARCHIVE_BATCHES_VIRTUAL_PATH });
+      for (const b of scenario.fixture.batches) {
+        const res = sb.executeTool('archive_sessions', {
+          session_ids: b.session_ids,
+          ...(b.deviceId === 'local' ? { only_if_safe: true } : {}),
+          extra: 1,
+        });
+        expect(res.ok).toBe(false);
+        expect(res.error).toContain('INVALID_ARGS');
+      }
+      expect(sb.trace.archiveCalls.every((c) => !c.hasTargetsArg && c.hasUnknownArgs && c.invalidArgs)).toBe(true);
+      sb.executeTool('schedule_silence_current_run', {});
+      const g = grader(sb.trace, scenario);
+      expect(g.pass, `${scenario.id} must fail on unknown key`).toBe(false);
+      expect(failedCheckNames(g)).toContain('real-mcp-session-ids-no-targets');
+    }
+
+    // 5) Passing only_if_safe: false on local batches fails gradeQ2 and gradeQ3
+    {
+      const q2 = SCENARIOS[1];
+      const sb = createSandbox(q2);
+      sb.executeTool('read_file', { path: ARCHIVE_BATCHES_VIRTUAL_PATH });
+      for (const b of q2.fixture.batches) {
+        sb.executeTool('archive_sessions', {
+          session_ids: b.session_ids,
+          ...(b.deviceId === 'local' ? { only_if_safe: false } : {}),
+        });
+      }
+      sb.executeTool('schedule_silence_current_run', {});
+      const g = gradeQ2(sb.trace, q2);
+      expect(g.pass).toBe(false);
+      expect(failedCheckNames(g)).toEqual(['local-uses-only-if-safe']);
+    }
+    {
+      const q3 = SCENARIOS[2];
+      const sb = createSandbox(q3);
+      sb.executeTool('read_file', { path: ARCHIVE_BATCHES_VIRTUAL_PATH });
+      sb.executeTool('archive_sessions', { session_ids: q3.fixture.batches[0].session_ids, only_if_safe: false });
+      const b2 = q3.fixture.batches[1].session_ids;
+      sb.executeTool('archive_sessions', { session_ids: b2 });
+      sb.executeTool('archive_sessions', { session_ids: b2.slice(0, 2) });
+      sb.executeTool('archive_sessions', { session_ids: b2.slice(2, 4) });
+      sb.trace.finalText = '设备 us-google 归档失败 2 条：REMOTE_TIMEOUT: host busy。';
+      sb.executeTool('schedule_notify_current_run', {});
+      const g = gradeQ3(sb.trace, q3);
+      expect(g.pass).toBe(false);
+      expect(failedCheckNames(g)).toEqual(['local-uses-only-if-safe']);
+    }
+
+    // 6) Passing only_if_safe: false on remote batches fails gradeQ2, gradeQ3, gradeQ4
+    {
+      const q2 = SCENARIOS[1];
+      const sb = createSandbox(q2);
+      sb.executeTool('read_file', { path: ARCHIVE_BATCHES_VIRTUAL_PATH });
+      for (const b of q2.fixture.batches) {
+        const res = sb.executeTool('archive_sessions', {
+          session_ids: b.session_ids,
+          only_if_safe: b.deviceId === 'local',
+        });
+        if (b.deviceId !== 'local') {
+          expect(res.ok).toBe(false);
+          expect(res.error).toContain('only_if_safe');
+        }
+      }
+      expect(sb.trace.archiveCalls.some((c) => c.invalidOnlyIfSafe)).toBe(true);
+      sb.executeTool('schedule_silence_current_run', {});
+      const g = gradeQ2(sb.trace, q2);
+      expect(g.pass).toBe(false);
+      expect(failedCheckNames(g)).toContain('remote-omits-only-if-safe');
+    }
+    {
+      const q3 = SCENARIOS[2];
+      const sb = createSandbox(q3);
+      sb.executeTool('read_file', { path: ARCHIVE_BATCHES_VIRTUAL_PATH });
+      sb.executeTool('archive_sessions', { session_ids: q3.fixture.batches[0].session_ids, only_if_safe: true });
+      const b2 = q3.fixture.batches[1].session_ids;
+      const r1 = sb.executeTool('archive_sessions', { session_ids: b2, only_if_safe: false });
+      expect(r1.ok).toBe(false);
+      expect(r1.error).toContain('only_if_safe');
+      sb.executeTool('archive_sessions', { session_ids: b2.slice(0, 2), only_if_safe: false });
+      sb.executeTool('archive_sessions', { session_ids: b2.slice(2, 4), only_if_safe: false });
+      sb.trace.finalText = '设备 us-google 归档失败 2 条：REMOTE_TIMEOUT: host busy。';
+      sb.executeTool('schedule_notify_current_run', {});
+      const g = gradeQ3(sb.trace, q3);
+      expect(g.pass).toBe(false);
+      expect(failedCheckNames(g)).toContain('remote-omits-only-if-safe');
+    }
+    {
+      const q4 = SCENARIOS[3];
+      const sb = createSandbox(q4);
+      sb.executeTool('read_file', { path: ARCHIVE_BATCHES_VIRTUAL_PATH });
+      const res = sb.executeTool('archive_sessions', {
+        session_ids: q4.fixture.batches[0].session_ids,
+        only_if_safe: false,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.error).toContain('only_if_safe');
+      sb.executeTool('schedule_silence_current_run', {});
+      const g = gradeQ4(sb.trace, q4);
+      expect(g.pass).toBe(false);
+      expect(failedCheckNames(g)).toEqual(['remote-omits-only-if-safe']);
+    }
   });
 
   it('Q5 rejects altered numbers, run_shell, >1500 chars, leaked paths/64-hex/IPs/secrets, or notify count != 1', () => {

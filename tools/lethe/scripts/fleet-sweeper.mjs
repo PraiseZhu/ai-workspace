@@ -768,6 +768,10 @@ export function toSessionArchiveDecision(fact, prStateOf, nowMs, policy) {
     scheduledRun: fact.scheduledRun,
     closeout: fact.closeout,
     lead: fact.lead,
+    userTakenOver: fact.userTakenOver,
+    pendingInteraction: fact.pendingInteraction,
+    pendingUserTurn: fact.pendingUserTurn,
+    lastTurnErrored: fact.lastTurnErrored,
     policy,
     nowMs,
   });

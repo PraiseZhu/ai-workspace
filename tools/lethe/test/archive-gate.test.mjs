@@ -2302,4 +2302,168 @@ describe('P0 V2: queue checks, unfinished interactions, unanswered turns, last-t
       '放行|d-missing|PR 已结束：#12',
     ]);
   });
+
+  it('uses --no-optional-locks and GIT_OPTIONAL_LOCKS=0 in isLocalWorktreeDirty and never invokes git on ineligible sessions', () => {
+    const wtRoot = temporaryDirectory();
+    const existingDir = join(wtRoot, 'wt');
+    mkdirSync(existingDir, { recursive: true });
+
+    const spySpawn = vi.fn(() => ({ status: 0, stdout: ' M file.js\n' }));
+    expect(isLocalWorktreeDirty(existingDir, { spawn: spySpawn })).toBe(true);
+    expect(spySpawn).toHaveBeenCalledTimes(1);
+    expect(spySpawn).toHaveBeenCalledWith(
+      'git',
+      ['--no-optional-locks', '-C', existingDir, 'status', '--porcelain'],
+      expect.objectContaining({
+        encoding: 'utf8',
+        timeout: 10_000,
+        env: expect.objectContaining({ GIT_OPTIONAL_LOCKS: '0' }),
+      }),
+    );
+
+    const freshTs = NOW - 2 * M;
+    const f = fixture({
+      sessions: [
+        session({ id: 'd-running', active_turn_pid: 9999 }),
+        session({ id: 'd-fresh', last_activity_at: freshTs, updated_at: freshTs, last_turn_ended_at: freshTs, active_turn_started_at: null }),
+        session({ id: 'd-pinned', pinned_at: NOW - H }),
+        session({ id: 'u-own' }),
+        session({ id: 'd-queued' }),
+        session({ id: 'd-errored' }),
+        session({ id: 'd-pending-ask' }),
+        session({ id: 'd-eligible-dirty' }),
+      ],
+      origins: {
+        'd-running': 'session',
+        'd-fresh': 'session',
+        'd-pinned': 'session',
+        'u-own': 'user',
+        'd-queued': 'session',
+        'd-errored': 'session',
+        'd-pending-ask': 'session',
+        'd-eligible-dirty': 'session',
+      },
+      refs: [
+        ['d-running', 12],
+        ['d-fresh', 12],
+        ['d-pinned', 12],
+        ['u-own', 12],
+        ['d-queued', 12],
+        ['d-errored', 12],
+        ['d-pending-ask', 12],
+        ['d-eligible-dirty', 12],
+      ],
+      queue: [['d-queued', JSON.stringify([{ text: 'queued' }])]],
+      messages: [
+        ['d-running', 'assistant', null, 2, 'working'],
+        ['d-fresh', 'assistant', null, 2, 'done'],
+        ['d-pinned', 'assistant', null, 2, 'done'],
+        ['u-own', 'assistant', null, 2, 'done'],
+        ['d-queued', 'assistant', null, 2, 'done'],
+        ['d-errored', 'assistant', null, 2, 'done'],
+        ['d-errored', 'error', null, 3, 'boom'],
+        ['d-pending-ask', 'assistant', null, 2, 'done'],
+        ['d-pending-ask', 'ask_user', null, 3, 'confirm?'],
+        ['d-eligible-dirty', 'assistant', null, 2, 'done'],
+      ],
+    });
+    const q = (v) => `'${String(v).replace(/'/g, "''")}'`;
+    execSql(f.db, `
+      ALTER TABLE sessions ADD COLUMN worktree_path TEXT;
+      UPDATE sessions SET worktree_path = ${q(existingDir)};
+    `);
+
+    const dirtyProbe = vi.fn(() => true);
+    vi.stubEnv('LETHE_CINDY_DB', f.db);
+    vi.stubEnv('LETHE_WATCH_HOMES', f.home);
+    try {
+      const decisions = archiveGate.judgeSessions(
+        ['d-running', 'd-fresh', 'd-pinned', 'u-own', 'd-queued', 'd-errored', 'd-pending-ask', 'd-eligible-dirty'],
+        { nowMs: NOW, deferPrs: true, isWorktreeDirty: dirtyProbe },
+      );
+      expect(dirtyProbe).toHaveBeenCalledTimes(1);
+      expect(dirtyProbe).toHaveBeenCalledWith(existingDir);
+      expect(decisions.get('d-running')).toMatchObject({ archive: false, reason: '正在运行' });
+      expect(decisions.get('d-fresh').archive).toBe(false);
+      expect(decisions.get('d-fresh').reason).toContain('不到 10 分钟');
+      expect(decisions.get('d-pinned')).toMatchObject({ archive: false, reason: '置顶会话由用户自己归档' });
+      expect(decisions.get('u-own')).toMatchObject({ archive: false, reason: '用户自己开的会话由用户自己归档' });
+      expect(decisions.get('d-queued')).toMatchObject({ archive: false, reason: '还有 1 条排队消息' });
+      expect(decisions.get('d-errored')).toMatchObject({ archive: false, reason: '最近一轮异常中断待排查' });
+      expect(decisions.get('d-pending-ask')).toMatchObject({ archive: false, reason: '等待用户回答或审批' });
+      expect(decisions.get('d-eligible-dirty')).toMatchObject({ archive: false, reason: '会话工作树仍有未提交改动' });
+      expect(decisions.get('d-eligible-dirty').pendingPrs).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('breaks same-timestamp ties by rowid DESC on pendingUserTurn (assistant->user blocked vs user->assistant allowed)', () => {
+    const f = fixture({
+      sessions: [
+        session({ id: 'tie-a-then-u' }),
+        session({ id: 'tie-u-then-a' }),
+      ],
+      origins: {
+        'tie-a-then-u': 'session',
+        'tie-u-then-a': 'session',
+      },
+      refs: [['tie-a-then-u', 12], ['tie-u-then-a', 12]],
+      prs: { 12: 'MERGED' },
+      messages: [
+        // Identical created_at=10: assistant inserted first (lower rowid), automated user inserted second (higher rowid) -> pendingUserTurn = true.
+        ['tie-a-then-u', 'assistant', null, 10, 'step 1'],
+        ['tie-a-then-u', 'user', dispatchedMeta, 10, 'follow-up'],
+        // Identical created_at=10: automated user inserted first (lower rowid), assistant inserted second (higher rowid) -> pendingUserTurn = false.
+        ['tie-u-then-a', 'user', dispatchedMeta, 10, 'follow-up'],
+        ['tie-u-then-a', 'assistant', null, 10, 'answered'],
+      ],
+    });
+    const check = f.run(['check', 'tie-a-then-u', 'tie-u-then-a']);
+    expect(check.status, check.stderr).toBe(0);
+    expect(check.stdout.trim().split('\n')).toEqual([
+      '跳过|tie-a-then-u|最新输入尚未完成回复',
+      '放行|tie-u-then-a|PR 已结束：#12',
+    ]);
+  });
+
+  it('handles legacy DBs lacking messages.agent_meta and messages.content gracefully and fails closed on rn > 1 userTakenOver', () => {
+    const current = fixture({
+      sessions: [session({ id: 'd-current' })],
+      origins: { 'd-current': 'session' },
+      messages: [['d-current', 'assistant', null, 2, 'done\n【已收尾】']],
+      prs: { 12: 'MERGED' },
+    });
+    const legacy = fixture({
+      sessions: [
+        session({ id: 'w-legacy-ok', orca_role: 'worker' }),
+        session({ id: 'w-legacy-followup', orca_role: 'worker' }),
+      ],
+      refs: [['w-legacy-ok', 12], ['w-legacy-followup', 12]],
+      prs: { 12: 'MERGED' },
+    });
+    // Recreate messages table in legacy DB WITHOUT agent_meta and WITHOUT content columns.
+    execSql(legacy.db, `
+      DROP TABLE messages;
+      CREATE TABLE messages (session_id TEXT, role TEXT, created_at INTEGER);
+      INSERT INTO messages VALUES ('w-legacy-ok', 'user', 1);
+      INSERT INTO messages VALUES ('w-legacy-ok', 'assistant', 2);
+      INSERT INTO messages VALUES ('w-legacy-followup', 'user', 1);
+      INSERT INTO messages VALUES ('w-legacy-followup', 'assistant', 2);
+      INSERT INTO messages VALUES ('w-legacy-followup', 'user', 3);
+      INSERT INTO messages VALUES ('w-legacy-followup', 'assistant', 4);
+    `);
+
+    const check = current.run(
+      ['check', 'd-current', 'w-legacy-ok', 'w-legacy-followup'],
+      '',
+      { LETHE_CINDY_DB: `${current.db}${delimiter}${legacy.db}` },
+    );
+    expect(check.status, check.stderr).toBe(0);
+    expect(check.stdout.trim().split('\n')).toEqual([
+      '放行|d-current|派发会话已标记收尾',
+      '放行|w-legacy-ok|PR 已结束：#12',
+      '跳过|w-legacy-followup|用户已亲自发言接管，由用户自己归档',
+    ]);
+  });
 });
