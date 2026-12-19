@@ -49,7 +49,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 ## 默认 Subagent 策略
 
 - **编排**：派工写清目标、约束、写边界与验收；只读调用直接并行，独立调研/实现按槽位并行（防父子互等），代码并行先约定接口与 worktree 写边界并在汇收后整合验证；简单检索/局部小改在主线程做。运行中补事实用 `send_message`，空闲续作用 `followup_task`（按实际 schema）。
-- **模型红线**：默认派 `codex` subagent 继承主会话模型、强度与来源（核心任务不派 `gpt-5.6-luna` 等轻模；用户点名按点名）。Cindy AI（`xd`）只用国模，GPT 不走 Cindy AI，号池不可用停下报告。禁 `tier=budget` / `codex/` 折扣 GPT 作默认或 fallback，禁以 `BUDGET_MODEL_REQUIRES_API_MODE` 偷换模型。无法继承主会话模型/强度时回主线程自执行并说明，不静默降档，也不用 Orca 冒充 native subagent。
+- **模型红线**：默认派 `codex` subagent 继承主会话模型、强度与来源（核心任务不派 `gpt-5.6-luna` 等轻模；用户点名按点名）。`xd` 禁接 Claude（细则见 `CLAUDE.md`「委派」），GPT 主力走用户订阅，号池不可用停下报告。禁 `tier=budget` / `codex/` 折扣 GPT 作默认或 fallback，禁以 `BUDGET_MODEL_REQUIRES_API_MODE` 偷换模型。无法继承主会话模型/强度时回主线程自执行并说明，不静默降档，也不用 Orca 冒充 native subagent。
 
 ## 修改规则
 
@@ -122,7 +122,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 ## 委派
 
-按通道派工，用户点名模型优先。**Cindy AI 只用国模**：`provider_id=xd` 只用国产模型（DeepSeek/千问/MiMo/GLM 等），Claude/GPT/Gemini/Grok 等海外模型一律走用户订阅（Claude 只给 BUILD 主会话用，GPT 走 `art-cindy`，Gemini 走 PC Antigravity），派 Worker、开会话、设定时均适用。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
+按通道派工，用户点名优先（Worker/会话/定时均适用）。Claude 只给 BUILD 主会话和 lead（`praise-decide`）用。**全网底线**：`xd`（Cindy AI）严禁接 Claude；GPT/Gemini 主力走用户订阅（PC OpenAI / PC Antigravity / M4 PRO `art-cindy`）；`xd` 允许国模及经实测放行的非 Claude 模型（看图须过 `visionVerified`）；个人 Mac（M3 MAX / M4 PRO）照路由本机跑 `xd`。**四云底线**：四云仅 `SG-Google`（`praise-cloud-sg`）和 `SG-Cindy`（`cindy-sg-cindy`）跑 Cindy AI 国模与测试；`US-Google`（`praise-cloud`）专跑 Claude；`US-Linux`（`bwh-la`）专做 Wi-Fi 出口+Claude Pro 兜底（禁跑测试与 `xd` 国模）。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
 
 ## 自动化上线的完成证据
 
@@ -244,9 +244,9 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 11. **运维定时档位红线**（2026-12-18 定）：日常运维定时与自动化（巡检、归档、记忆整理、只读检查）一律用轻量国产模型（如 DeepSeek Flash）、显式写 `medium` 档位（不继承全局 `max`）、每次跑无状态短会话（不续旧会话）；禁止走 `praise-decide`、`praise-write-*` 等高档决策 / 界面路由，也禁止直连 Opus、GPT、Gemini 等高档订阅模型。要写代码的修复员仍按第 3 条用小档。`praise-review` / `praise-review-deep` 是独立审查链路，不随本条降档。本条是常设规定，不算第 10 条的静默降档，也不改 `sync/model-groups.routes.json`。
 
-12. **准确度零下降红线与轻审边界**（2026-12-18 定）：`praise-review-light` 只承接零运行时风险的轻档 PR（纯普通文档、纯测试或 ≤30 行非可执行静态配置），凡涉及可执行源码、`SKILL.md`、`publish/**`、`sync/**` 或安全/权限/迁移/发布/CI 一律走 `praise-review` 或 `praise-review-deep`（只能升不能降）；主力开发路由（`praise-write-ui` / `praise-write-logic` / `praise-small-ui` / `praise-small-logic` / `praise-im`）、标准强审（`praise-review`）与高风险深审（`praise-review-deep` 守死 `xhigh`）的主力强模型绝不降档、不换成轻量国产模型；`praise-decide` 默认统一收敛为 `high`，深度 spec 或死磕按需显式指定 `xhigh`。
+12. **准确度零下降红线与轻审边界**（2026-12-18 定）：`praise-review-light` 只承接零运行时风险的轻档 PR（纯普通文档、纯测试或 ≤30 行非可执行静态配置），凡涉及可执行源码、`SKILL.md`、`publish/**`、`sync/**` 或安全/权限/迁移/发布/CI 一律走 `praise-review` 或 `praise-review-deep`（只能升不能降）；主力开发路由（`praise-write-ui` / `praise-write-logic` / `praise-small-ui` / `praise-small-logic` / `praise-im`）、标准强审（`praise-review`）与高风险深审（`praise-review-deep` 守死 `xhigh`）的主力强模型绝不降档、不换成轻量国产模型；`praise-decide` 默认 `xhigh`（其中 Opus 来源 `high`）。
 
-13. **Claude 只给 BUILD 主会话用**。派工、定时任务、其他伙伴和 GitHub 跟进均不用 Claude，后备模型也遵守这条限制。
+13. **Claude 只给 BUILD 主会话和 lead（`praise-decide`）用**；其余派工、定时任务、其他伙伴和 GitHub 跟进均不用 Claude，后备模型也遵守这条限制。四云仅 `SG-Google`（`praise-cloud-sg`）与 `SG-Cindy`（`cindy-sg-cindy`）跑 `xd` 国模与测试，`US-Google`（`praise-cloud`）专跑 Claude，`US-Linux`（`bwh-la`）专做出口+Claude Pro 兜底（详 `CLAUDE.md`「委派」）。
 
 <!-- 源：claude/rules/output-language.md -->
 
