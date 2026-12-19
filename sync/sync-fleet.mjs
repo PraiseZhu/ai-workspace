@@ -3,17 +3,18 @@
  * sync-fleet.mjs — Zero-hang, deterministic 5-device workspace & harness synchronization engine.
  *
  * Designed to run on `m4-pro` under Cindy Partner「工作台同步管家」.
- * Manages 5 personal workstations (full sync) + Linux gateways `praise-cloud` and `bwh-la` (harness-only):
+ * Manages 5 personal workstations (full sync) + Linux gateways `praise-cloud`, `bwh-la` and `praise-cloud-sg` (harness-only):
  *   1. m1-max            (MacBook Pro, priority 1)
  *   2. m2-air            (MacBook Air, priority 2)
  *   3. m4-pro            (Mac mini M4 Pro, local host, priority 3)
  *   4. m3max             (MacBook Pro M3 Max, priority 4)
  *   5. praise-playstation (Windows PC, priority 5)
- * Plus harness-only rule sync to remote model gateways `praise-cloud` and `bwh-la` (GATEWAY_DEVICES): the two
+ * Plus harness-only rule sync to remote model gateways `praise-cloud`, `bwh-la` and `praise-cloud-sg` (GATEWAY_DEVICES): the two
  * rule repos arrive by `git bundle` and `apply-harness-live` runs as the gateway service user (`cindy`).
- * Gateways never join workspace/Obsidian scopes; neither gateway installs a PR test runner.
+ * Gateways never join workspace/Obsidian scopes; no gateway installs a PR test runner.
  * Every apply-harness-live run gets `--device <id>`, so it writes that device's Cindy smart routes (`praise-*`).
- * CindyCloud (MODEL_GROUPS_ONLY_DEVICES) gets only its smart routes, read and written over SSH without Node there.
+ * SG-Cindy (`sg-cindy`, MODEL_GROUPS_ONLY_DEVICES; replaces retired `cindy-cloud`) gets only its domestic-only smart
+ * routes plus lightweight credential deny-locks, read and written over SSH without Node there.
  *
  * Anti-hang & safety guarantees:
  *   - Single-instance lock verifies process identity and reclaims dead, reused or invalid locks
@@ -136,22 +137,33 @@ export const GATEWAY_DEVICES = [
     stageDir: '/tmp/fleet-gateway-sync',
     testRunner: null,
   },
+  {
+    id: 'praise-cloud-sg',
+    os: 'linux',
+    sshHost: 'praise-cloud-sg',
+    serviceUser: 'cindy',
+    aiAgentDir: '/home/cindy/AI-Agent',
+    stageDir: '/tmp/fleet-gateway-sync',
+    testRunner: null,
+  },
 ];
 
-// Devices that only receive Cindy smart routes: no repos, no harness. CindyCloud may not run Claude or Google models,
-// so its route list in model-groups.routes.json is restricted; the file is read and written over SSH (no Node needed).
+// Devices that only receive Cindy smart routes (plus lightweight credential deny-locks): no repos, no harness.
+// SG-Cindy (`sg-cindy`, replacing retired `cindy-cloud`) is domestic-only (may not run Claude, Google, or other
+// overseas models), so its route list in model-groups.routes.json is restricted; the file is read and written over
+// SSH (no Node needed).
 export const MODEL_GROUPS_ONLY_DEVICES = [
   {
-    id: 'cindy-cloud',
-    sshHost: 'cindy-cloud',
+    id: 'sg-cindy',
+    sshHost: 'cindy-sg-cindy',
     configDirs: ['/home/ubuntu/.config/Cindy', '/home/ubuntu/.config/CindyGlobal'],
   },
 ];
 
-// Temporarily unreachable model-groups-only devices. Their entry stays (routes must resume unchanged once the host is
-// back), but connection failures are reported as notices instead of alerts so an expected outage does not paint the
-// whole round as needs-attention. Remove the id here as soon as the replacement host is wired in.
-export const DEFERRED_MODEL_GROUPS_DEVICES = new Set(['cindy-cloud']);
+// Temporarily unreachable model-groups-only devices. When an id is listed here, connection failures are reported as
+// notices instead of alerts so an expected outage does not paint the whole round as needs-attention. Currently empty
+// now that `sg-cindy` has replaced retired `cindy-cloud`.
+export const DEFERRED_MODEL_GROUPS_DEVICES = new Set();
 
 // Skills live in this repo since PraiseZhu/ai-workspace#242; review-pr is installed from the Review-PR clone.
 // `optional` repos never block the gateway harness apply: when one cannot be synced the gateway keeps what it has.
@@ -2668,7 +2680,7 @@ async function syncAllGatewaysAsync(selfDev, scratchDir, { dryRun = false, nowMs
   return { summary, alerts };
 }
 
-// ── Smart-route-only devices (CindyCloud) ───────────────────────────────────
+// ── Smart-route-only devices (SG-Cindy) ─────────────────────────────────────
 
 /**
  * Remote probe: one block per existing owner dir, `@@FILE <path> <EXISTS|MISSING>`; an existing file is followed by its
@@ -2828,9 +2840,9 @@ export async function syncModelGroupsOnlyDeviceAsync(
     }
   }
 
-  // Lightweight credential deny-lock sync for CindyCloud (runs independently of model-groups read/parse/write
-  // outcome; no repos, no proxy, no hooks; Claude + Antigravity deny only).
-  if (syncDeny && dev.id === 'cindy-cloud') {
+  // Lightweight credential deny-lock sync for SG-Cindy (`sg-cindy`, runs independently of model-groups
+  // read/parse/write outcome; no repos, no proxy, no hooks; Claude + Antigravity deny only).
+  if (syncDeny && dev.id === 'sg-cindy') {
     const { denyResults, denyError } = await runCindyCloudDenySyncAsync(ssh, { dryRun, denyHome });
     if (denyResults.length) {
       mgResult.denyResults = denyResults;
@@ -2910,21 +2922,29 @@ export function buildCindyCloudDenySyncScript(wantDeny, { dryRun = false, homeDi
 
 // An expected outage of a deferred device is a notice (visible in the report, no attention needed); any other device
 // or any real failure keeps the alert. Extracted so the classification is testable without SSH.
-export function classifyModelGroupsOnlyFailure(devId, { error, connectionFailureOnly }) {
+export function classifyModelGroupsOnlyFailure(
+  devId,
+  { error, connectionFailureOnly },
+  { deferredDevices = DEFERRED_MODEL_GROUPS_DEVICES } = {},
+) {
   if (!error) return {};
-  if (DEFERRED_MODEL_GROUPS_DEVICES.has(devId) && connectionFailureOnly) {
+  if (deferredDevices.has(devId) && connectionFailureOnly) {
     return { notice: `${devId} 暂不可达（已按预期搁置，到不了就跳过，不写入）：${error}` };
   }
   return { alert: `${devId} 同步未完成：${error}` };
 }
 
-async function syncAllModelGroupsOnlyAsync({ dryRun = false, nowMs = Date.now() } = {}) {
+export async function syncAllModelGroupsOnlyAsync({
+  dryRun = false,
+  nowMs = Date.now(),
+  syncDevice = syncModelGroupsOnlyDeviceAsync,
+} = {}) {
   const summary = {};
   const alerts = [];
   const notices = [];
   for (const dev of MODEL_GROUPS_ONLY_DEVICES) {
     try {
-      summary[dev.id] = await syncModelGroupsOnlyDeviceAsync(dev, { dryRun, nowMs, syncDeny: dev.id === 'cindy-cloud' });
+      summary[dev.id] = await syncDevice(dev, { dryRun, nowMs, syncDeny: dev.id === 'sg-cindy' });
     } catch (err) {
       summary[dev.id] = { error: String(err.message || err).slice(0, 200) };
     }
@@ -3184,7 +3204,7 @@ export async function runFleetSync({
     }
     timingsMs.gateways = Date.now() - tGateways;
 
-    // 3c. Smart-route-only devices (CindyCloud)
+    // 3c. Smart-route-only devices (SG-Cindy)
     let modelGroupsOnlySummary = {};
     if (!skipGateways) {
       const mg = await syncAllModelGroupsOnlyAsync({ dryRun, nowMs });
@@ -3528,7 +3548,7 @@ Options:
   --dry-run            Plan the sync without writing (skips the post-sync selfcheck)
   --briefing           With check: print a short summary to stderr
   --skip-obsidian      Skip the Obsidian vault scope
-  --skip-gateways      Skip gateways and CindyCloud routes
+  --skip-gateways      Skip gateways and SG-Cindy routes
   --allow-mass-delete  Lift the mass-delete safety gate
   --state-dir <dir>    State directory (default _tmp/fleet-state or $FLEET_STATE_DIR)
   --skills-source <s>  repo (default): skills from this repo + review-pr from Review-PR;

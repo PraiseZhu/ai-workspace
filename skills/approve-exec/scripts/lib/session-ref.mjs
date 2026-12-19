@@ -58,7 +58,7 @@ export const KNOWN_PUBLIC_REPOS = new Set([
   'praisezhu/project-gd',
 ]);
 
-const CANONICAL_DEVICE_ALIASES = ['m3max', 'm4-pro', 'm1-max', 'm2-air', 'praise-playstation', 'google-cloud', 'bwh-la'];
+const CANONICAL_DEVICE_ALIASES = ['m3max', 'm4-pro', 'm1-max', 'm2-air', 'praise-playstation', 'google-cloud', 'bwh-la', 'sg-google', 'sg-cindy'];
 
 const repoVisibilityCache = new WeakMap();
 const remoteLookupCache = new Map();
