@@ -35,12 +35,28 @@ describe('本机配置读取', () => {
 
   it('仓里配置只放占位；按本机配置换成真实编号，缺配置时读配置直接报错', () => {
     const repoConfig = JSON.parse(readFileSync(join(ROOT, 'config', 'fleet-sweeper.config.json'), 'utf8'));
-    expect(repoConfig.workstations).toHaveLength(5);
-    for (const dev of repoConfig.workstations) expect(dev.cindyDeviceId).toBe(`<device-id:${dev.id}>`);
+    expect(repoConfig.workstations).toHaveLength(9);
+    expect(repoConfig.excludedDevices).toEqual([]);
+    const placeholderKeys = repoConfig.workstations.map((dev) => {
+      const m = /^<device-id:([\w-]+)>$/.exec(String(dev.cindyDeviceId ?? ''));
+      expect(m, `${dev.id} 必须使用 <device-id:...> 占位`).not.toBeNull();
+      return m[1];
+    });
 
     const fixture = JSON.parse(readFileSync(FIXTURE, 'utf8'));
     const loaded = loadFleetConfig();
-    expect(loaded.workstations.map((d) => d.cindyDeviceId)).toEqual(repoConfig.workstations.map((d) => fixture.device_ids[d.id]));
+    expect(loaded.workstations.map((d) => d.cindyDeviceId)).toEqual(placeholderKeys.map((key) => fixture.device_ids[key]));
+
+    const bwh = repoConfig.workstations.find((d) => d.id === 'bwh-la');
+    expect(bwh).toMatchObject({
+      lowPriority: true,
+      serviceUser: 'cindy',
+      minFreeGb: 20,
+      maxRecoveryGb: 3,
+      recoveryRetentionDays: 7,
+      cliReclaimMode: 'reclaim',
+      tmpReclaim: true,
+    });
 
     const saved = process.env.AI_WORKSPACE_LOCAL_VALUES;
     try {

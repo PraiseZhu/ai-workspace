@@ -14,10 +14,31 @@ export const FORBIDDEN_PATH_PATTERNS = [
   /(?:^|[\\/])\.gemini(?:$|[\\/])/i,
 ];
 
+// 仓库扫描排除黑名单：缓存、模型记忆、配置、薄代理部署目录、系统目录与工作树容器目录一律不作为业务仓扫描。
+// 注：macOS /var/folders 与 /private/var/folders 为系统临时目录（测试夹具常用），单独豁免以免误伤；其余 /var/* 全部排除。
+export const EXCLUDED_REPO_SCAN_PATTERNS = [
+  /(?:^|[\\/])\.cache(?:$|[\\/])/i,
+  /(?:^|[\\/])\.codex[\\/]memories_v2(?:$|[\\/])/i,
+  /(?:^|[\\/])\.config(?:$|[\\/])/i,
+  /(?:^|[\\/])\.local[\\/]share[\\/]lethe(?:$|[\\/])/i,
+  /^(?:[a-zA-Z]:)?[\\/]usr(?:$|[\\/])/i,
+  /^(?:[a-zA-Z]:)?(?:[\\/]private)?[\\/]var(?:$|[\\/](?!folders(?:$|[\\/])))/i,
+  /(?:^|[\\/])\.worktrees(?:$|[\\/])/i,
+  /(?:^|[\\/])\.cindy-worktrees(?:$|[\\/])/i,
+  /(?:^|[\\/])\.xdt-worktrees(?:$|[\\/])/i,
+];
+
 export function isForbiddenPath(targetPath) {
   if (!targetPath || typeof targetPath !== 'string') return false;
   const normalized = targetPath.replace(/\\/g, '/');
   return FORBIDDEN_PATH_PATTERNS.some((re) => re.test(normalized));
+}
+
+export function isExcludedRepoScanPath(targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') return false;
+  if (isForbiddenPath(targetPath)) return true;
+  const normalized = targetPath.replace(/\\/g, '/');
+  return EXCLUDED_REPO_SCAN_PATTERNS.some((re) => re.test(normalized));
 }
 
 export function defaultCindyAppData(platform = process.platform, env = process.env, home = homedir()) {

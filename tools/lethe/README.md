@@ -78,9 +78,12 @@ node scripts/merged-cleanup.mjs preview
 - **连续失败怎么数：** 从最近一次运行往前数，遇到 `success` 停。只有 `failed`、`error`、`timeout` 计入失败。`skipped`（前置检查 exit 2）、`aborted`、`interrupted`（宿主重启）、`running` 既不计入，也不打断计数。
 - **哪些会话算「非人工自动化」：** Orca worker、定时任务开的会话，以及首条消息来自别的会话、定时任务或 Orca 的会话。以下会话一律不算：置顶的、伙伴主会话、首条消息由人发的、中途有人直接发过消息的，以及 `excludeSessionIds` 点名的。「运行中」指未归档，并且正在跑一轮或最近 30 分钟有活动。
 - **暂停建议：** 只有 `pauseAllowlist` 里点名的任务（写 id 或名字）连续失败时，才会出现在 `suggestedPause` 里。脚本只给建议，暂停仍要在 Cindy 里手动操作。
+- **P0 / P1 / P2 分级降噪（2026-12-19）：**
+  - **P0（即时唤醒，24 小时去重）：** `consecutive-failures`（连续失败）、`bound-missing`（绑定会话已不存在）、`bound-archived`（绑定会话已归档），以及 `session-runaway-guard.mjs` 失控会话告警。
+  - **P1 / P2（仅汇入 09:00 每日简报，非早报时段不唤醒模型）：** 周期任务的 `high-effort` / `bound-bloated` 归为 **P1**，`model-unset` 归为 **P2**；一次性任务（`recurring=0`）的 `model-unset` / `high-effort` / `bound-bloated` 均归为 **P2**。
 - **读库失败：** 会话库被锁、路径不存在或表结构不认识时，输出 `ok: false` 和中文原因，不抛异常，也不拖垮总扫地僧这一轮。单独运行时退出码为 1。
 
-接入总扫地僧：`config/fleet-sweeper.config.json` 里有 `automationGuards` 时，`fleet-sweeper.mjs tick` 每轮跑一次两个护栏，状态写在扫地僧的 `state/` 下。结果放进 `last_fleet_report.json` 的 `automationGuards`，唤醒时也一并写进 `pending_briefing.json`。只有出现新告警时前置检查才 exit 0 唤醒模型，并在 stderr 附简短摘要；同一告警 24 小时内不重复唤醒。没有新告警、也不在早报窗时照常 exit 2。护栏连续 `errorStreakAlert`（默认 3）轮读不到库时唤醒一次，读通后计数清零。`preview` 模式不写防重发记录。删掉 `automationGuards` 这一段，或写 `"enabled": false`，就关闭护栏。
+接入总扫地僧：`config/fleet-sweeper.config.json` 里有 `automationGuards` 时，`fleet-sweeper.mjs tick` 每轮跑一次两个护栏，状态写在扫地僧的 `state/` 下。结果放进 `last_fleet_report.json` 的 `automationGuards`，唤醒时也一并写进 `pending_briefing.json` 与预渲染简报 `state/pending_briefing.md`。只有出现新 P0 告警或失控会话时前置检查才 exit 0 唤醒模型，并在 stderr 附简短摘要；P1/P2 告警只随 09:00 早报汇总，同一告警 24 小时内不重复唤醒。没有新告警、也不在早报窗时照常 exit 2。护栏连续 `errorStreakAlert`（默认 3）轮读不到库时唤醒一次，读通后计数清零。`preview` 模式不写防重发记录。删掉 `automationGuards` 这一段，或写 `"enabled": false`，就关闭护栏。
 
 手动干跑。状态目录指向临时目录，不影响线上去重记录：
 
@@ -144,12 +147,22 @@ DEST=<目标目录>; git -C <repo> worktree add --detach "$DEST" <head> && git -
 
 - 文件：`~/.config/ai-workspace/local-values.json`（Windows 是 `node -e "console.log(require('os').homedir())"` 打印的家目录下同一路径）；环境变量 `AI_WORKSPACE_LOCAL_VALUES` 可改成别的路径。只放本机，不进任何仓。
 - 扫地僧要读的键：
-  - `device_ids.<设备别名>`：64 位 Cindy 设备编号。设备别名就是配置里 `workstations[].id`：`m4-pro`、`m1-max`、`m3max`、`m2-air`、`praise-playstation`。只有中枢（`m4-pro`）读这一组。
-  - `internal_hosts.company_git_host`：公司 Git 域名，远端主机名含它时按 GitLab 查 PR 状态。5 台机都读。
+  - `device_ids.<占位键>`：64 位 Cindy 设备编号。中枢（`m4-pro`）需配齐全部 9 台活跃节点的占位键：5 台工作站（`m4-pro`、`m1-max`、`m3max`、`m2-air`、`praise-playstation`）+ 4 台 Linux 云机（`sg-google`、`sg-cindy`、`google-cloud`、`bwh-la`；其中 `us-google` 配置复用 `<device-id:google-cloud>`）。只有中枢（`m4-pro`）读这一组。
+  - `internal_hosts.company_git_host`：公司 Git 域名，远端主机名含它时按 GitLab 查 PR 状态。5 台工作站从本机配置读取；4 台 Linux 云机无需放 `local-values.json`，由中枢通过 `--company-git-host`（环境变量 `LETHE_COMPANY_GIT_HOST`）透传。
 
 ```json
 {
-  "device_ids": { "m4-pro": "<64 位编号>", "m1-max": "…", "m3max": "…", "m2-air": "…", "praise-playstation": "…" },
+  "device_ids": {
+    "m4-pro": "<64 位编号>",
+    "m1-max": "…",
+    "m3max": "…",
+    "m2-air": "…",
+    "praise-playstation": "…",
+    "sg-google": "…",
+    "sg-cindy": "…",
+    "google-cloud": "…",
+    "bwh-la": "…"
+  },
   "internal_hosts": { "company_git_host": "<公司 Git 域名>" }
 }
 ```
@@ -158,7 +171,7 @@ DEST=<目标目录>; git -C <repo> worktree add --detach "$DEST" <head> && git -
 
 ## 部署与切换运行位置
 
-PR 合入工作台仓 `main` 后，在 `m4-pro` 上跑 `bash tools/lethe/scripts/deploy-fleet.sh`（预演加 `--dry-run`），把 5 台机的工作台仓主检出快进到 `main`。主检出也是 live 规则源：只做 ff-only，脏、不在 `main`、不能快进都跳过并报告，不切分支、不改跟踪文件。扫地僧运行时只用 Node 内置模块，不用装依赖（`npm ci` 只给测试用）。
+PR 合入工作台仓 `main` 后，在 `m4-pro` 上跑 `bash tools/lethe/scripts/deploy-fleet.sh`（预演加 `--dry-run`），把 5 台工作机的工作台仓主检出快进到 `main`；加上 `--cloud`（`bash tools/lethe/scripts/deploy-fleet.sh --cloud`，可配合 `--only sg-google,bwh-la`）时，一并调用 `scripts/lib/thin-agent-sync.mjs` 按 SHA-256 增量同步轻量代理脚本到 4 台 Linux 云机的 `~/.local/share/lethe`。主检出也是 live 规则源：只做 ff-only，脏、不在 `main`、不能快进都跳过并报告，不切分支、不改跟踪文件。扫地僧运行时只用 Node 内置模块，不用装依赖（`npm ci` 只给测试用）。
 
 运行状态（`state/`，含 `last_fleet_report.json`、账本和冷却记录）仍在扫地僧根目录下，被 `.gitignore` 忽略；`merged-cleanup.mjs` 的状态和恢复材料仍在 `~/Library/Application Support/Cindy/worktree-recycle/`，位置不变。
 
@@ -208,9 +221,43 @@ npm install && npm test
 | `scripts/fleet-sweeper.mjs` | `m4-pro` 总控编排器（`preview` / `tick` / `status`、`--daemon`、`--self-heal-cindy`）：共享 PID 锁防重入、SSH/SCP 双主机容错、中央 `sweeper-gh` GitHub App 跨机 PR 去重查询、按需唤醒判定（0-token vs 告警/09:00 简报） |
 | `scripts/lethe-agent.mjs` | 跨平台单机探针/执行器（macOS + Windows）：发现 Claude + Antigravity 仓（硬红线过滤 `LocationLock` / `.gemini`）、`node:sqlite` 读取 `cindy*.db` 并自校表结构、Orca `worktree-ledger` 活跃路径保护、跨平台进程占用探测（macOS `lsof` + `ps` / Windows 单次 `Get-CimInstance Win32_Process`）、本机 30 天回收存证与 CAS 删分支 |
 | `scripts/lib/branch-equivalence.mjs` | 防误删 8 道硬门 + 防漏删 6 路收口：含 `git merge-tree --write-tree` 探测 `/swarm` / squash 无 PR 等价合入、空分支、失联 detached worktree、僵尸 `prunable` 记录与默认保护脏工作树 |
-| `scripts/cloud-tmp-reclaim.mjs` | 历史云端 `/tmp/fleet-pr-test-*` 与 `/tmp/fleet-install-*` 超时孤儿清理器（2026-12-09 `praise-cloud` 退役 PR 测试后已通过 `cloudCleaner: null` 停用） |
-| `scripts/schedule-checks/fleet-sweeper-hook.mjs` | Cindy `preRunHook` 0-token 门：无异常/无简报时输出 `CINDY_PRECHECK_OK` 并 `exit 2` |
-| `config/fleet-sweeper.config.json` & `config/com.praise.lethe-fleet.plist.template` | 5 台工作机配置（明文排除 `bwh-la`，`cloudCleaner` 已置 `null` 停用）与 `m4-pro` `launchd` 7×24 独立保活模板 |
+| `scripts/cloud-tmp-reclaim.mjs` | 多云 `/tmp/fleet-pr-test-*`、`/tmp/fleet-install-*`、`/tmp/cindy-test-*` 超时孤儿清理器（带 `flock -n` + `lsof` 占用闸门与 `nice -n 19 ionice -c 3` 低优先级支持） |
+| `scripts/lib/thin-agent-sync.mjs` | Linux 云机轻量代理同步器：按 `scripts/` SHA-256 原子同步到 `~/.local/share/lethe`、构造 `nice -n 19 ionice -c 3 sudo -n -u <serviceUser>` 执行前缀，并探测 Node >= 22 + SQLite 运行时（自动跳过 `bwh-la` 旧版 Node 18） |
+| `scripts/cli-session-reclaim.mjs` | CLI 日志/会话残渣与孤儿回收器（四道硬闸门）：云机自动清理 7 天以上过期日志、僵尸 `tmux` 与无头测试孤儿进程；工作站默认 `stats` 只统计不删；硬排除 `bwh-la` 网络与系统服务 |
+| `scripts/lib/deepseek-prompts.mjs` | DeepSeek 定时任务唯一真源 Prompt（`FLEET_BRIEFING_PROMPT` / `SESSION_ARCHIVE_PROMPT`，超简 3 步机械 SOP） |
+| `scripts/schedule-checks/fleet-sweeper-hook.mjs` | Cindy `preRunHook` 0-token 门：无新 P0 异常/无早报时输出 `CINDY_PRECHECK_OK` 并 `exit 2` |
+| `config/fleet-sweeper.config.json` & `config/com.praise.lethe-fleet.plist.template` | 9 台活跃节点配置（5 台工作站 + 4 台 Linux 云机，`excludedDevices: []`）与 `m4-pro` `launchd` 7×24 独立保活模板 |
+
+### 9 台设备全覆盖与云端轻量清理（2026-12-19）
+
+总扫地僧已从 5 台工作机升级为 **9 台活跃节点**统一巡检（旧 `cindy-cloud` 已于 2026-12-19 退役，不再纳入）：
+
+| 节点 ID | 显示名 | 档位 (`profile`) | 服务账号 / 特殊护栏 | 清理范围 |
+|---|---|---|---|---|
+| `m4-pro` / `m1-max` / `m3max` / `m2-air` / `praise-playstation` | 5 台工作站 | `workstation` | 本机工作台仓主检出 | Git 工作树/分支回收、恢复包 30 天过期清理、跨机会话归档；CLI 日志仅 `stats` 统计不删 |
+| `sg-google` | `SG-Google`（SSH `praise-cloud-sg`） | `cloud-cli-test` | `~/.local/share/lethe`，`serviceUser=cindy` | Git 分支/工作树（7 天恢复包、2 GB 上限）、7 天以上 CLI 日志、僵尸 `tmux`/孤儿无头测试进程、`/tmp` 残渣、跨机会话归档 |
+| `sg-cindy` | `SG-Cindy`（SSH `sg-cindy`） | `cloud-cli-test` | `~/.local/share/lethe`，`serviceUser=ubuntu` | 同上（7 天恢复包、3 GB 上限） |
+| `us-google` | `US-Google`（SSH `praise-cloud`，`<device-id:google-cloud>`） | `cloud-gateway` | `~/.local/share/lethe`，`serviceUser=cindy` | **跳过 Git 仓扫描**；7 天以上 CLI 日志、孤儿无头测试进程、`/tmp` 残渣、跨机会话归档 |
+| `bwh-la` | `US-Linux` / `Praise Linux` | `cloud-cli-test` | `lowPriority: true`（`nice -n 19 ionice -c 3 sudo -n -u cindy`），跳过系统 Node 18 选用 Cindy Node 22+ | `/home/cindy/AI-Agent` 分支/工作树、7 天以上 CLI 日志、`/tmp` 残渣、跨机会话归档；**严禁**触碰 Xray、Unbound、Tailscale Exit Node 或任何系统网络服务 |
+
+关键工程护栏：
+
+1. **轻量代理同步与 Node >= 22 + SQLite 探针（`scripts/lib/thin-agent-sync.mjs`）：** 云机不检出完整工作台仓，由中枢按 `scripts/` 的 SHA-256 增量打包推送到 `/home/<serviceUser>/.local/share/lethe`（也可通过 `bash scripts/deploy-fleet.sh --cloud` 批量推送）。远程命令通过 `nice -n 19 ionice -c 3` + `sudo -n -u <serviceUser>` 执行（当前 SSH 用户已是 `serviceUser` 时无需 `sudo`），并按候选列表逐一探测满足 Node >= 22 且支持内置 SQLite 的 `LETHE_NODE`（自动跳过 `bwh-la` 上的系统 Node 18）。
+2. **CLI 会话日志回收四道硬闸门（`scripts/cli-session-reclaim.mjs`）：**
+   - **闸门 1（白名单 + 常规文件）：** 仅允许 `~/.claude/projects/**/*.jsonl`、`~/.claude-cindy-*/projects/**/*.jsonl`、`~/.claude/debug/*`、`~/.claude/shell-snapshots/*`、`~/.codex/sessions/**/*.jsonl`、`~/.codex-cindy-*/**/*.jsonl`、`~/.pi/agent/sessions/**/*.jsonl` 下的常规非软链文件，硬拒绝 `settings.json`、`CLAUDE.md`、`AGENTS.md`、`MEMORY.md`、`auth.json`、`credentials`、`.env`、`*.db`、`LocationLock`、`.gemini` 等。
+   - **闸门 2（保留期）：** 仅回收 `mtime` 早于 `retentionDays`（云机默认 7 天）的文件；工作站固定 `stats` 模式只统计不删。
+   - **闸门 3（`lsof` 占用检查，fail-closed）：** 借助 `scripts/lib/lsof-parse.mjs` 忽略无关挂载点 `can't stat()` 警告；`lsof` 不可用或非空闲一律跳过不删。
+   - **闸门 4（活跃 Cindy 会话保护，fail-closed）：** 读取本机 Cindy 库中的活跃会话 ID，库存在但读取失败时删 0 个文件；文件名匹配活跃会话 ID 一律保留。
+   - **僵尸 `tmux` 与孤儿进程：** 机器未装 `tmux`（`ENOENT`）时静默返回 `available: false` 与 0 错误；仅清理无附着且所有窗格为空闲 shell、无子进程且空闲 ≥ 24 小时的会话。孤儿进程硬拒绝列表包含 `cindy|xray|unbound|tailscaled?|sshd|systemd|xvfb|x11vnc|vnc|dbus|gvfs|lethe|remote-desktop-service|agent-secret`，仅对 `ppid=1`、无 TTY、存活 ≥ 24 小时的无头测试/浏览器 runner（`vitest`/`jest`/`pytest`/`playwright`/headless Chrome）执行清理。
+3. **Orca 孤儿隔离与单设备分批（`archive-gate.mjs` + `state/archive-batches.json`）：**
+   - `archive-gate.mjs` 识别 `orca_role='worker'` 且所属 `orca_teams.status='active'`、但 lead 已归档或删除的 **Orca 孤儿 worker**，将其从 `ARCHIVE_SESSION|` 标准输出和 `archive-batches.json` 的 `batches[]` 中彻底剥离，单独记入 `orcaOrphans[]`，防止误归档触发异常。云端 `origin === 'user'` 会话同样绝不自动归档，仅把空闲 ≥ 7 天的统计汇总到 09:00 早报提醒。
+   - `fleet-sweeper.mjs archive-list` 原子写入 `state/archive-batches.json`，`batches[]` 严格按单台设备分组且每批上限 ≤ 20 条，避免跨设备混批或超限报错。
+4. **预渲染简报 `state/pending_briefing.md` 与 DeepSeek 3 步机械 SOP：**
+   - 触发唤醒时，中枢确定性渲染 4–6 行、≤ 1500 字的脱敏中文简报至 `state/pending_briefing.md`（自动屏蔽绝对路径、64 位 ID、IPv4 与密钥前缀）。
+   - 两条 Cindy 定时任务采用 `scripts/lib/deepseek-prompts.mjs` 维护的唯一真源超简 3 步 SOP：
+     - **`597d2f89`（全设备总扫地僧汇报，`FLEET_BRIEFING_PROMPT`）：** 1) 仅读 `state/pending_briefing.md`（严禁跑 shell/脚本）；2) 不改任何数字忠实输出 4–6 行脱敏中文（≤ 1500 字）；3) 调一次 `schedule_notify_current_run` 结束。
+     - **`ba78e3b7`（全设备会话归档，`SESSION_ARCHIVE_PROMPT`）：** 1) 读 `state/archive-batches.json`（不跨设备混批、不改 ID、不碰 `orcaOrphans`）；2) 逐批调 `archive_sessions`（忽略 `NOT_FOUND`/已归档；整批失败时在同设备内对半拆一次重试）；3) 全成功调 `schedule_silence_current_run`，重试后仍失败则 2–3 句写明设备/数量/报错前 200 字并调 `schedule_notify_current_run`。
+   - 契约回归与真机实测评测见 `test/deepseek-contract.eval.mjs`（离线 `--mock` 跑 6 题机械校验，实测 `--live` 通过 `LETHE_EVAL_API_URL` / `LETHE_EVAL_API_KEY` 验证 DeepSeek 6/6 全过）。
 
 ### 深度版（2026-11-29，#17）
 
