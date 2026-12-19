@@ -130,6 +130,7 @@ test('definition: 11 routes, valid against Cindy limits, every device known', ()
   assert.deepEqual(SPEC.claudeAllowedRoutes, ['praise-decide']);
   assert.deepEqual(Object.keys(SPEC.devices).sort(), [
     'bwh-la',
+    'cindy-cloud',
     'm1-max',
     'm2-air',
     'm3max',
@@ -595,6 +596,29 @@ test('SG-Cindy and SG-Google get only praise-handtest with their provider and do
     wide.find((r) => r.id === 'praise-decide').candidates.map((c) => c.model),
     ['gemini-4-neon'],
   );
+
+  // Remote `at` target guardrails: M3/M4 routes cannot dispatch forbidden providers or non-domestic models to SG hosts.
+  const claudeToSgGoogle = structuredClone(SPEC);
+  claudeToSgGoogle.routes.find((r) => r.id === 'praise-decide').candidates[1].at = 'SG-Google';
+  assert.throws(() => validateRoutesSpec(claudeToSgGoogle), /来源指向设备 SG-Google（praise-cloud-sg），该设备禁止来源 anthropic/);
+
+  const agyToSgCindy = structuredClone(SPEC);
+  agyToSgCindy.routes.find((r) => r.id === 'praise-write-ui').candidates[0].at = 'SG-Cindy';
+  assert.throws(() => validateRoutesSpec(agyToSgCindy), /来源指向设备 SG-Cindy（sg-cindy），该设备禁止来源/);
+
+  const nonDomesticToSgCindy = structuredClone(SPEC);
+  nonDomesticToSgCindy.routes.find((r) => r.id === 'praise-e2e').candidates[1].at = 'SG-Cindy';
+  assert.throws(() => validateRoutesSpec(nonDomesticToSgCindy), /来源指向 domesticOnly 设备 SG-Cindy（sg-cindy），禁止非国产模型/);
+
+  const videoToSgCindy = structuredClone(VIDEO);
+  videoToSgCindy.visionVerified.push('meta/muse-ember-1.1@SG-Cindy');
+  videoToSgCindy.routes[0].candidates.push({
+    agentKind: 'pi',
+    providerId: 'xd',
+    model: 'meta/muse-ember-1.1',
+    at: 'SG-Cindy',
+  });
+  assert.throws(() => validateVideoRoutesSpec(videoToSgCindy, SPEC), /来源指向 domesticOnly 设备 SG-Cindy（sg-cindy），禁止非国产模型/);
 });
 
 // SC1

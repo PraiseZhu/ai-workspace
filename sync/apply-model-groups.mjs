@@ -189,6 +189,41 @@ function assertDomesticOnlyRoutes(deviceName, routes) {
   }
 }
 
+function buildCindyDeviceGuardMap(spec) {
+  const map = new Map();
+  for (const [deviceName, dev] of Object.entries(spec?.devices || {})) {
+    if (dev.domesticOnly !== undefined && typeof dev.domesticOnly !== 'boolean') {
+      throw new Error(`设备 ${deviceName} 的 domesticOnly 必须是布尔值`);
+    }
+    if (!dev.cindyDevice) continue;
+    map.set(dev.cindyDevice, {
+      deviceName,
+      forbidden: new Set(dev.forbiddenProviders || []),
+      domesticOnly: dev.domesticOnly === true,
+    });
+  }
+  return map;
+}
+
+function assertCandidateTargetDevice(c, label, cindyDeviceGuards, { isClaude = false } = {}) {
+  if (!c?.at) return;
+  const target = cindyDeviceGuards.get(c.at);
+  if (!target) return;
+  if (target.forbidden.has(c.providerId) || (isClaude && target.forbidden.has(ANTHROPIC_PROVIDER))) {
+    throw new Error(`来源指向设备 ${c.at}（${target.deviceName}），该设备禁止来源 ${c.providerId}：${label}`);
+  }
+  if (target.domesticOnly) {
+    if (c.providerId !== CINDY_AI_PROVIDER) {
+      throw new Error(
+        `来源指向 domesticOnly 设备 ${c.at}（${target.deviceName}），禁止非 Cindy AI（xd）来源：${label}`,
+      );
+    }
+    if (!DOMESTIC_MODEL_RE.test(c.model)) {
+      throw new Error(`来源指向 domesticOnly 设备 ${c.at}（${target.deviceName}），禁止非国产模型：${label}`);
+    }
+  }
+}
+
 /** Structural checks on the definition; throws with the offending route / source named. */
 export function validateRoutesSpec(spec) {
   const prefix = spec.routeIdPrefix;
@@ -201,6 +236,7 @@ export function validateRoutesSpec(spec) {
       throw new Error(`routes 定义的 cindyDevices.${devName} 缺失或仍为占位值`);
     }
   }
+  const cindyDeviceGuards = buildCindyDeviceGuardMap(spec);
   const ids = new Set();
   for (const route of spec.routes || []) {
     if (!route.id?.startsWith(prefix)) throw new Error(`路由 id 必须以 ${prefix} 开头：${route.id}`);
@@ -248,6 +284,7 @@ export function validateRoutesSpec(spec) {
           );
         }
       }
+      assertCandidateTargetDevice(c, label, cindyDeviceGuards, { isClaude });
     }
   }
   for (const [id, strategy] of Object.entries(spec.autoStrategy || {})) {
@@ -324,6 +361,7 @@ export function validateVideoRoutesSpec(video, pr) {
   if (!Array.isArray(video.routes)) throw new Error('视频路由定义缺 routes 列表');
   if (!Array.isArray(video.visionVerified)) throw new Error('视频路由定义缺 visionVerified 列表');
   const verified = new Set(video.visionVerified);
+  const cindyDeviceGuards = buildCindyDeviceGuardMap(pr);
   const prIds = new Set((pr.routes || []).map((r) => r.id));
   const ids = new Set();
   for (const route of video.routes) {
@@ -358,6 +396,7 @@ export function validateVideoRoutesSpec(video, pr) {
         throw new Error(`视频路由禁止使用 Claude / anthropic 来源：${label}`);
       }
       if (!c.at || !pr.cindyDevices?.[c.at]) throw new Error(`来源的 at 不在 PR 定义的 cindyDevices 里：${label}`);
+      assertCandidateTargetDevice(c, label, cindyDeviceGuards);
       if (!verified.has(`${c.model}@${c.at}`)) throw new Error(`来源不在看图通过名单 visionVerified 里：${label}`);
       checkVideoEffort(c.effort, `来源 ${label}`);
     }

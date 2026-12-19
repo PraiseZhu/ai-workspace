@@ -1570,6 +1570,8 @@ function withTestModelGroupsLocalValues(t, root) {
       device_ids: {
         'google-cloud': 'a'.repeat(64),
         'bwh-la': 'b'.repeat(64),
+        'sg-google': 'e'.repeat(64),
+        'sg-cindy': 'f'.repeat(64),
         'praise-playstation': 'c'.repeat(64),
         'm4-pro': 'd'.repeat(64),
       },
@@ -2729,6 +2731,8 @@ test('PraiseZhu/ai-workspace#243 P1: gateway local-values sync ships only owner_
     device_ids: {
       'google-cloud': 'a'.repeat(64),
       'bwh-la': 'b'.repeat(64),
+      'sg-google': 'e'.repeat(64),
+      'sg-cindy': 'f'.repeat(64),
       'praise-playstation': 'c'.repeat(64),
       'm4-pro': 'd'.repeat(64),
     },
