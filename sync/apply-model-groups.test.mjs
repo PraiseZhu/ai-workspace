@@ -157,15 +157,13 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
     name: 'Build UI',
     strategy: 'order',
     candidates: [
-      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud },
-      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
-      // PraiseZhu/ai-workspace#337: the smallest Claude account (Praise Linux) goes last
-      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'] },
+      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC },
+      { agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.3-astra', agentDeviceId: DEV['M4 PRO'] },
     ],
     effort: 'high',
   });
-  // PraiseZhu/ai-workspace#85 SC2: the user's 2026-12-05 edit on M4 PRO — Tweak UI is Build UI without Neon
+  // Both UI routes use the same sources at different effort levels.
   assert.deepEqual(byId['praise-small-ui'].candidates, byId['praise-write-ui'].candidates);
   assert.equal(byId['praise-small-ui'].effort, 'medium');
   assert.deepEqual(
@@ -203,16 +201,14 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; per
   const imSpec = SPEC.routes.find((r) => r.id === 'praise-im');
   assert.ok(imSpec, 'sync/model-groups.routes.json 缺 praise-im');
   assert.ok(!JSON.stringify(imSpec).includes('gpt-6.3-astra'), 'praise-im 不应含 gpt-6.3-astra');
-  // PraiseZhu/ai-workspace#354: lead route unified to high effort while preserving #346 strong-model order
   assert.deepEqual(byId['praise-decide'], {
     id: 'praise-decide',
     name: 'Decide',
     strategy: 'order',
     candidates: [
-      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud, effort: 'high' },
-      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'high' },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'high' },
-      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'], effort: 'high' },
+      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC, effort: 'high' },
+      { agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.3-astra', agentDeviceId: DEV['M4 PRO'], effort: 'high' },
     ],
     effort: 'high',
   });
@@ -310,7 +306,7 @@ test('a source on the target device itself is written without agentDeviceId', ()
     providerId: 'art-cindy',
     model: 'gpt-6.3-astra',
   });
-  assert.equal(m4['praise-write-ui'].candidates[0].agentDeviceId, DEV.GoogleCloud);
+  assert.equal(m4['praise-write-ui'].candidates[0].agentDeviceId, DEV.PC);
   // A device that lists a route whose source runs on itself still drops agentDeviceId (spec widened on purpose).
   const widened = structuredClone(SPEC);
   widened.devices['praise-playstation'].routes = ['praise-review'];
@@ -319,19 +315,15 @@ test('a source on the target device itself is written without agentDeviceId', ()
 });
 
 
-// PraiseZhu/ai-workspace#346 + #354: PC Ultra x5 Opus is ahead of Neon on the three Claude UI routes,
-// and Decide unifies route default + all candidates to high.
-test('#346 SC1: PC Opus precedes Neon and Decide uses unified high effort', () => {
-  const expected = ['claude-opus-5-5@GoogleCloud/anthropic', `claude-opus-5-5@PC/${ANTIGRAVITY}`, `gemini-4-neon@PC/${ANTIGRAVITY}`, 'claude-opus-5-5@Praise Linux/anthropic'];
+test('#375 SC2: Neon precedes both Astra sources on Decide and UI routes', () => {
+  const expected = [`gemini-4-neon@PC/${ANTIGRAVITY}`, ASTRA_SUB, ASTRA_GATEWAY];
   for (const id of ['praise-decide', 'praise-write-ui', 'praise-small-ui']) {
     const route = SPEC.routes.find((r) => r.id === id);
     assert.deepEqual(route.candidates.map((c) => `${c.model}@${c.at}/${c.providerId}`), expected, id);
-    assert.equal(route.candidates.at(1).effort, id === 'praise-decide' ? 'high' : undefined, `${id} PC Opus effort`);
-    assert.equal(route.candidates.at(2).effort, id === 'praise-decide' ? 'high' : undefined, `${id} Neon effort`);
+    for (const c of route.candidates) assert.equal(c.effort, id === 'praise-decide' ? 'high' : undefined, id);
   }
 });
 
-// PraiseZhu/ai-workspace#354 SC1: tiered efficiency routing while preserving #346 order and strong review tiers.
 test('#354 SC1: praise-review-light added, praise-decide unified to high, E2E and review fallbacks upgraded, primary strong tiers preserved', () => {
   const byId = Object.fromEntries(SPEC.routes.map((r) => [r.id, r]));
   // 1) New light review route
@@ -355,9 +347,8 @@ test('#354 SC1: praise-review-light added, praise-decide unified to high, E2E an
     assert.equal(light.candidates[2].agentDeviceId, DEV.PC);
     assert.equal(light.candidates[3].agentDeviceId, DEV.PC);
   }
-  // 2) praise-decide unified to high without altering #346 candidate order
   assert.equal(byId['praise-decide'].effort, 'high');
-  assert.deepEqual(byId['praise-decide'].candidates.map((c) => c.effort), ['high', 'high', 'high', 'high']);
+  assert.deepEqual(byId['praise-decide'].candidates.map((c) => c.effort), ['high', 'high', 'high']);
   // 3) praise-e2e upgraded to four fast domestic models at high effort
   assert.equal(byId['praise-e2e'].effort, 'high');
   assert.deepEqual(
@@ -404,23 +395,12 @@ const ROUTES_BEFORE_337 = {
 const sourceKey = (c) => `${c.model}@${c.at ?? '-'}/${c.providerId}${c.effort ? `:${c.effort}` : ''}`;
 const ASTRA_GATEWAY = 'gpt-6.3-astra@M4 PRO/art-cindy';
 const ASTRA_SUB = `gpt-6.3-astra@PC/${PC_OPENAI_SUB}`;
-const OPUS_SMALL = 'claude-opus-5-5@Praise Linux/anthropic';
 const UI_ROUTE_IDS = new Set(['praise-decide', 'praise-write-ui', 'praise-small-ui']);
 const ADDED_IN_354 = new Set(['praise-review-light']);
 
-// #346 and #354 changes are covered above. Restore those intentional deltas before checking the older #337 baseline.
-const viewBefore346And354 = (routeId, keys) => {
+// Undo the #354 review fallback change when comparing with the #337 baseline.
+const viewBefore354 = (routeId, keys) => {
   const restored = [...keys];
-  if (UI_ROUTE_IDS.has(routeId)) {
-    const opusIndex = restored.findIndex((key) => key.startsWith(`claude-opus-5-5@PC/${ANTIGRAVITY}`));
-    const neonIndex = restored.findIndex((key) => key.startsWith(`gemini-4-neon@PC/${ANTIGRAVITY}`));
-    if (opusIndex >= 0 && neonIndex >= 0 && opusIndex < neonIndex) {
-      [restored[opusIndex], restored[neonIndex]] = [restored[neonIndex], restored[opusIndex]];
-    }
-    if (routeId === 'praise-decide') {
-      return restored.map((key) => key.replace(/:high$/, ':xhigh'));
-    }
-  }
   if (routeId === 'praise-review' || routeId === 'praise-review-deep') {
     const fbIdx = restored.indexOf('deepseek/deepseek-v4.1-flash@-/xd:high');
     if (fbIdx >= 0) restored[fbIdx] = 'deepseek/deepseek-flash:discount@-/xd:max';
@@ -428,7 +408,7 @@ const viewBefore346And354 = (routeId, keys) => {
   return restored;
 };
 
-test('#337 SC1: the only changes to pre-#354 praise-* are #337, #346 and #354 intentional deltas', () => {
+test('#375 SC2: preserve existing non-UI source order, strategies and effort', () => {
   assert.deepEqual(
     Object.keys(ROUTES_BEFORE_337),
     ALL_IDS.filter((id) => !ADDED_IN_354.has(id)),
@@ -447,28 +427,21 @@ test('#337 SC1: the only changes to pre-#354 praise-* are #337, #346 and #354 in
         assert.equal(route.candidates[i - 1].agentKind, 'codex', route.id);
       }
     });
-    // change 2: undo the Praise Linux move on the old list; dropping the new subscription sources must give it back
-    const expected = [...before.filter((k) => !k.startsWith(OPUS_SMALL)), ...before.filter((k) => k.startsWith(OPUS_SMALL))];
-    assert.deepEqual(viewBefore346And354(route.id, now).filter((k) => !k.startsWith(ASTRA_SUB)), expected, route.id);
+    if (UI_ROUTE_IDS.has(route.id)) continue; // exact replacement order checked in SC2
+    assert.deepEqual(viewBefore354(route.id, now).filter((k) => !k.startsWith(ASTRA_SUB)), before, route.id);
     // nothing else was added: the only new sources are subscription Astra, one per gateway Astra
     assert.equal(now.filter((k) => k.startsWith(ASTRA_SUB)).length, before.filter((k) => k.startsWith(ASTRA_GATEWAY)).length, route.id);
   }
 });
 
-test('#337 SC2: Praise Linux Opus is the last source of every route that has it (video-qc-b keeps Gemini last)', () => {
+test('#375 SC1: no Claude dispatch, at least two distinct sources except Neon-only praise-im', () => {
   const routes = [...SPEC.routes, ...VIDEO.routes];
-  const withSmall = routes.filter((r) => r.candidates.some((c) => c.model === 'claude-opus-5-5' && c.at === 'Praise Linux'));
-  assert.ok(withSmall.length >= 3);
-  for (const route of withSmall) {
-    const idx = route.candidates.findIndex((c) => c.model === 'claude-opus-5-5' && c.at === 'Praise Linux');
-    if (route.id === 'video-qc-b') {
-      // video-qc starts on Gemini, so the second checker keeps Gemini as its very last resort (issue table, row qc-b)
-      assert.equal(route.candidates.at(-1).model, 'gemini-4-neon');
-      assert.equal(idx, route.candidates.length - 2);
-      continue;
-    }
-    assert.equal(idx, route.candidates.length - 1, route.id);
+  for (const { id, candidates } of routes) {
+    const distinct = new Set(candidates.map((c) => [c.model, c.providerId, c.at].join('@')));
+    assert.ok(distinct.size >= (id === 'praise-im' ? 1 : 2), id);
+    for (const c of candidates) assert.doesNotMatch(c.model, /claude|opus|sonnet|haiku/i, id);
   }
+  assert.doesNotMatch(VIDEO.visionVerified.join(' '), /claude/i);
   // no route anywhere carries an overseas model through Cindy AI
   for (const route of routes) {
     for (const c of route.candidates) {
@@ -1005,7 +978,11 @@ test('video definition: 7 routes, all video-, every source on the vision-verifie
     assert.ok(route.note && route.note.length <= 300, `${route.id} note`);
     for (const c of route.candidates) {
       assert.ok(verified.has(`${c.model}@${c.at}`), `${route.id} ${c.model}@${c.at}`);
-      assert.notEqual(c.providerId, 'xd', `${route.id} 不放 Cindy AI`);
+      if (c.providerId === 'xd') {
+        assert.ok(['video-qc', 'video-qc-b'].includes(route.id));
+        assert.equal(c.agentKind, 'pi');
+        assert.equal(c.model, 'qwen/qwen4-35b-a3b');
+      }
     }
   }
   // 2026-12-16 user: three.js code rendering replaces Blender
@@ -1014,6 +991,14 @@ test('video definition: 7 routes, all video-, every source on the vision-verifie
   assert.doesNotMatch(make.note, /Blender/);
   // ids never collide with the PR routes
   assert.deepEqual(VIDEO_IDS.filter((id) => ALL_IDS.includes(id)), []);
+});
+
+test('#375 SC3: reject an untested QC source even if mistakenly listed as verified', () => {
+  const video = structuredClone(VIDEO);
+  const source = video.routes.find((r) => r.id === 'video-qc-b').candidates[0];
+  source.model = 'xiaomi/mimo-v2.6-pro';
+  video.visionVerified.push(source.model + '@M4 PRO');
+  assert.throws(() => validateVideoRoutesSpec(video, SPEC), /不放 Cindy AI 来源/);
 });
 
 test('video definition: rejects persistent or ultra, an unverified source, a Cindy AI source, a praise- id and a device that does not take every PR route', () => {
@@ -1066,7 +1051,7 @@ test('video definition: video-qc and video-qc-b share no model with the first vi
   }
   // the second checker starts from a different model than the first one
   assert.equal(byId['video-qc'].candidates[0].model, 'gemini-4-neon');
-  assert.equal(byId['video-qc-b'].candidates[0].model, 'claude-opus-5-5');
+  assert.equal(byId['video-qc-b'].candidates[0].model, 'qwen/qwen4-35b-a3b');
   // video-qc-b sits right after video-qc
   assert.equal(VIDEO_IDS.indexOf('video-qc-b'), VIDEO_IDS.indexOf('video-qc') + 1);
 
@@ -1083,20 +1068,19 @@ test('video definition: video-qc and video-qc-b share no model with the first vi
 });
 
 // PraiseZhu/ai-workspace#337 SC3: video sources and efforts, row by row as the issue table lists them
-test('#337 SC3: video routes follow the issue table; video-qc and video-qc-b start on different models', () => {
+test('#375 SC3: video routes follow the issue table; video-qc and video-qc-b start on different models', () => {
   const SUB = `gpt-6.3-astra@PC/${PC_OPENAI_SUB}`;
   const GW = 'gpt-6.3-astra@M4 PRO/art-cindy';
-  const GC = 'claude-opus-5-5@GoogleCloud/anthropic';
-  const PL = 'claude-opus-5-5@Praise Linux/anthropic';
+  const QC = 'qwen/qwen4-35b-a3b@M4 PRO/xd';
   const GEM = `gemini-4-neon@PC/${ANTIGRAVITY}`;
   const TABLE = {
-    'video-director': ['high', [SUB, GW, GC, GEM, PL]],
-    'video-story': ['high', [GC, SUB, GW, GEM, PL]],
-    'video-art': ['medium', [SUB, GW, GEM, GC, PL]],
-    'video-make': ['medium', [SUB, GW, GEM, GC, PL]],
-    'video-qc': ['high', [GEM, GC, PL]],
-    'video-qc-b': ['high', [GC, PL, GEM]],
-    'video-tweak': ['low', [GEM, SUB, GW, GC, PL]],
+    'video-director': ['high', [SUB, GW, GEM]],
+    'video-story': ['high', [SUB, GW, GEM]],
+    'video-art': ['medium', [SUB, GW, GEM]],
+    'video-make': ['medium', [SUB, GW, GEM]],
+    'video-qc': ['high', [GEM, QC]],
+    'video-qc-b': ['high', [QC, GEM]],
+    'video-tweak': ['low', [GEM, SUB, GW]],
   };
   assert.deepEqual(VIDEO.routes.map((r) => r.id), Object.keys(TABLE));
   for (const route of VIDEO.routes) {
@@ -1132,9 +1116,7 @@ test('video apply: M4 PRO gets every praise-* then 7 video-*, Lead Agent and src
     candidates: [
       { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC },
       { agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.3-astra' },
-      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV.GoogleCloud },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
-      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['Praise Linux'] },
     ],
     effort: 'high',
     note: VIDEO.routes[0].note,
@@ -1142,8 +1124,7 @@ test('video apply: M4 PRO gets every praise-* then 7 video-*, Lead Agent and src
   assert.deepEqual(
     byId['video-qc-b'].candidates.map((c) => [c.model, c.agentDeviceId]),
     [
-      ['claude-opus-5-5', DEV.GoogleCloud],
-      ['claude-opus-5-5', DEV['Praise Linux']],
+      ['qwen/qwen4-35b-a3b', undefined],
       ['gemini-4-neon', DEV.PC],
     ],
   );

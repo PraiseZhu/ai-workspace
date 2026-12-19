@@ -50,7 +50,7 @@
 
 ## 委派
 
-按通道派工，用户点名模型优先。**Cindy AI 只用国模**：`provider_id=xd` 只用国产模型（DeepSeek/千问/MiMo/GLM 等），Claude/GPT/Gemini/Grok 等海外模型一律走用户订阅（Claude 走 `praise-cloud`/`bwh-la`/PC Antigravity，GPT 走 `art-cindy`，Gemini 走 PC Antigravity），派 Worker、开会话、设定时均适用。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
+按通道派工，用户点名模型优先。**Cindy AI 只用国模**：`provider_id=xd` 只用国产模型（DeepSeek/千问/MiMo/GLM 等），Claude/GPT/Gemini/Grok 等海外模型一律走用户订阅（Claude 只给 BUILD 主会话用，GPT 走 `art-cindy`，Gemini 走 PC Antigravity），派 Worker、开会话、设定时均适用。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
 
 ## 自动化上线的完成证据
 

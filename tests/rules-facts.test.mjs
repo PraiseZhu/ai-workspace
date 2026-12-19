@@ -416,7 +416,6 @@ test('orca-model-routing locks praise-review-light boundary and zero-accuracy-lo
     '`praise-small-logic`',
     '`praise-im`',
     '`xhigh`',
-    '#346',
     '绝不降档',
     '`praise-decide`',
     '`high`',
@@ -425,6 +424,15 @@ test('orca-model-routing locks praise-review-light boundary and zero-accuracy-lo
   }
   const codex = readFileSync(new URL('global-rules/codex-AGENTS.md', repo), 'utf8');
   assert.ok(codex.includes(clause), 'global-rules/codex-AGENTS.md must stay synced with clause 12');
+  for (const doc of [routing, codex, readFileSync(new URL('global-rules/CLAUDE.md', repo), 'utf8')]) {
+    assert.match(doc, /Claude 只给 BUILD 主会话/);
+    assert.doesNotMatch(doc, /PC Opus 提前/);
+  }
+  const fleet = readFileSync(new URL('global-rules/fleet-topology.md', repo), 'utf8');
+  for (const gateway of ['praise-cloud', 'bwh-la', 'praise-playstation']) {
+    const row = fleet.split('\n').find((line) => line.startsWith('| **`' + gateway + '`'));
+    assert.match(row, /只供 BUILD 主会话/);
+  }
 });
 
 test('all active claude/agents/*.md frontmatter parses cleanly with Python yaml.safe_load (#363)', () => {

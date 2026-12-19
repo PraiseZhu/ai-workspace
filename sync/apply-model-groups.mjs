@@ -270,7 +270,10 @@ export function validateVideoRoutesSpec(video, pr) {
       const label = `${c?.model}@${c?.at}（${id}）`;
       if (!AGENT_KINDS.includes(c?.agentKind)) throw new Error(`未知 agentKind ${c?.agentKind}：${label}`);
       if (!c.providerId || !c.model) throw new Error(`来源缺 providerId 或 model：${label}`);
-      if (c.providerId === CINDY_AI_PROVIDER) throw new Error(`视频路由不放 Cindy AI 来源：${label}`);
+      // Only the two QC routes have a vision-tested domestic source through Cindy AI.
+      const isVerifiedQcSource = (id === 'video-qc' || id === 'video-qc-b')
+        && c.agentKind === 'pi' && c.model === 'qwen/qwen4-35b-a3b' && c.at === 'M4 PRO';
+      if (c.providerId === CINDY_AI_PROVIDER && !isVerifiedQcSource) throw new Error(`视频路由不放 Cindy AI 来源：${label}`);
       if (!c.at || !pr.cindyDevices?.[c.at]) throw new Error(`来源的 at 不在 PR 定义的 cindyDevices 里：${label}`);
       if (!verified.has(`${c.model}@${c.at}`)) throw new Error(`来源不在看图通过名单 visionVerified 里：${label}`);
       checkVideoEffort(c.effort, `来源 ${label}`);

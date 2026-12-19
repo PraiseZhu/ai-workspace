@@ -122,7 +122,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 ## 委派
 
-按通道派工，用户点名模型优先。**Cindy AI 只用国模**：`provider_id=xd` 只用国产模型（DeepSeek/千问/MiMo/GLM 等），Claude/GPT/Gemini/Grok 等海外模型一律走用户订阅（Claude 走 `praise-cloud`/`bwh-la`/PC Antigravity，GPT 走 `art-cindy`，Gemini 走 PC Antigravity），派 Worker、开会话、设定时均适用。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
+按通道派工，用户点名模型优先。**Cindy AI 只用国模**：`provider_id=xd` 只用国产模型（DeepSeek/千问/MiMo/GLM 等），Claude/GPT/Gemini/Grok 等海外模型一律走用户订阅（Claude 只给 BUILD 主会话用，GPT 走 `art-cindy`，Gemini 走 PC Antigravity），派 Worker、开会话、设定时均适用。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
 
 ## 自动化上线的完成证据
 
@@ -244,7 +244,9 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 11. **运维定时档位红线**（2026-12-18 定）：日常运维定时与自动化（巡检、归档、记忆整理、只读检查）一律用轻量国产模型（如 DeepSeek Flash）、显式写 `medium` 档位（不继承全局 `max`）、每次跑无状态短会话（不续旧会话）；禁止走 `praise-decide`、`praise-write-*` 等高档决策 / 界面路由，也禁止直连 Opus、GPT、Gemini 等高档订阅模型。要写代码的修复员仍按第 3 条用小档。`praise-review` / `praise-review-deep` 是独立审查链路，不随本条降档。本条是常设规定，不算第 10 条的静默降档，也不改 `sync/model-groups.routes.json`。
 
-12. **准确度零下降红线与轻审边界**（2026-12-18 定）：`praise-review-light` 只承接零运行时风险的轻档 PR（纯普通文档、纯测试或 ≤30 行非可执行静态配置），凡涉及可执行源码、`SKILL.md`、`publish/**`、`sync/**` 或安全/权限/迁移/发布/CI 一律走 `praise-review` 或 `praise-review-deep`（只能升不能降）；主力开发路由（`praise-write-ui` / `praise-write-logic` / `praise-small-ui` / `praise-small-logic` / `praise-im`）、标准强审（`praise-review`）与高风险深审（`praise-review-deep` 守死 `xhigh`）的主力强模型与 `#346` 的 PC Opus 提前顺序绝不降档、不换成轻量国产模型；`praise-decide` 默认统一收敛为 `high`，深度 spec 或死磕按需显式指定 `xhigh`。
+12. **准确度零下降红线与轻审边界**（2026-12-18 定）：`praise-review-light` 只承接零运行时风险的轻档 PR（纯普通文档、纯测试或 ≤30 行非可执行静态配置），凡涉及可执行源码、`SKILL.md`、`publish/**`、`sync/**` 或安全/权限/迁移/发布/CI 一律走 `praise-review` 或 `praise-review-deep`（只能升不能降）；主力开发路由（`praise-write-ui` / `praise-write-logic` / `praise-small-ui` / `praise-small-logic` / `praise-im`）、标准强审（`praise-review`）与高风险深审（`praise-review-deep` 守死 `xhigh`）的主力强模型绝不降档、不换成轻量国产模型；`praise-decide` 默认统一收敛为 `high`，深度 spec 或死磕按需显式指定 `xhigh`。
+
+13. **Claude 只给 BUILD 主会话用**。派工、定时任务、其他伙伴和 GitHub 跟进均不用 Claude，后备模型也遵守这条限制。
 
 <!-- 源：claude/rules/output-language.md -->
 
