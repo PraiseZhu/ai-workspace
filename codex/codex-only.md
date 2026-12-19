@@ -37,7 +37,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 ## 默认 Subagent 策略
 
 - **编排**：派工写清目标、约束、写边界与验收；只读调用直接并行，独立调研/实现按槽位并行（防父子互等），代码并行先约定接口与 worktree 写边界并在汇收后整合验证；简单检索/局部小改在主线程做。运行中补事实用 `send_message`，空闲续作用 `followup_task`（按实际 schema）。
-- **模型红线**：默认派 `codex` subagent 继承主会话模型、强度与来源（核心任务不派 `gpt-5.6-luna` 等轻模；用户点名按点名）。Cindy AI（`xd`）只用国模，GPT 不走 Cindy AI，号池不可用停下报告。禁 `tier=budget` / `codex/` 折扣 GPT 作默认或 fallback，禁以 `BUDGET_MODEL_REQUIRES_API_MODE` 偷换模型。无法继承主会话模型/强度时回主线程自执行并说明，不静默降档，也不用 Orca 冒充 native subagent。
+- **模型红线**：默认派 `codex` subagent 继承主会话模型、强度与来源（核心任务不派 `gpt-5.6-luna` 等轻模；用户点名按点名）。`xd` 禁接 Claude（细则见 `CLAUDE.md`「委派」），GPT 主力走用户订阅，号池不可用停下报告。禁 `tier=budget` / `codex/` 折扣 GPT 作默认或 fallback，禁以 `BUDGET_MODEL_REQUIRES_API_MODE` 偷换模型。无法继承主会话模型/强度时回主线程自执行并说明，不静默降档，也不用 Orca 冒充 native subagent。
 
 ## 修改规则
 

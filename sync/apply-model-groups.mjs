@@ -52,9 +52,14 @@ const AGENT_KINDS = ['cc', 'codex', 'pi', 'acp'];
 // so the director's persistent effort is set per task when the session is opened, never in the definition.
 const ROUTE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const TASK_ONLY_EFFORTS = ['persistent', 'ultra'];
+const CANDIDATE_TIERS = ['primary', 'secondary', 'fallback'];
+const CLAUDE_MODEL_RE = /claude/i;
+const DOMESTIC_MODEL_RE = /^(?:deepseek\/|qwen\/|minimax\/|xiaomi\/mimo|z-ai\/glm|tencent\/hy)/i;
 const VIDEO_ROUTE_PREFIX = 'video-';
 const ROUTE_LIMIT_ERROR = 'ROUTE_LIMIT';
 const CINDY_AI_PROVIDER = 'xd';
+const ANTHROPIC_PROVIDER = 'anthropic';
+const ANTHROPIC_MERGED_ID = 'auto:anthropic';
 
 // Cindy data dir names under the platform's app-data base; the first one is the usual name on that platform.
 const APP_DIR_NAMES = {
@@ -148,6 +153,77 @@ export function loadRoutesSpec(
   return resolveLocalValues ? resolveRoutesSpec(raw, { env, homeDir, localValues }) : raw;
 }
 
+function validateCandidateMerged(merged, label) {
+  if (merged === undefined) return;
+  if (typeof merged !== 'string' || !merged.startsWith('auto:') || !merged.slice('auto:'.length).trim()) {
+    throw new Error(`${label} 的 merged 必须是 auto: 开头的非空字符串：${String(merged)}`);
+  }
+}
+
+function validateCandidateTier(tier, label) {
+  if (tier === undefined) return;
+  if (typeof tier !== 'string' || !CANDIDATE_TIERS.includes(tier)) {
+    throw new Error(`${label} 的 tier 未知：${String(tier)}`);
+  }
+}
+
+function validateRouteReservePercent(reservePercent, label) {
+  if (reservePercent === undefined) return;
+  if (!Number.isInteger(reservePercent) || reservePercent < 0 || reservePercent > 100) {
+    throw new Error(`${label} 的 reservePercent 必须是 0–100 整数：${String(reservePercent)}`);
+  }
+}
+
+function assertDomesticOnlyRoutes(deviceName, routes) {
+  for (const route of routes) {
+    for (const c of route.candidates || []) {
+      if (c.providerId !== CINDY_AI_PROVIDER) {
+        throw new Error(
+          `设备 ${deviceName} 开启了 domesticOnly，禁止非 Cindy AI（xd）来源：${c.providerId}/${c.model}（${route.id}）`,
+        );
+      }
+      if (!DOMESTIC_MODEL_RE.test(c.model)) {
+        throw new Error(`设备 ${deviceName} 开启了 domesticOnly，禁止非国产模型：${c.model}（${route.id}）`);
+      }
+    }
+  }
+}
+
+function buildCindyDeviceGuardMap(spec) {
+  const map = new Map();
+  for (const [deviceName, dev] of Object.entries(spec?.devices || {})) {
+    if (dev.domesticOnly !== undefined && typeof dev.domesticOnly !== 'boolean') {
+      throw new Error(`设备 ${deviceName} 的 domesticOnly 必须是布尔值`);
+    }
+    if (!dev.cindyDevice) continue;
+    map.set(dev.cindyDevice, {
+      deviceName,
+      forbidden: new Set(dev.forbiddenProviders || []),
+      domesticOnly: dev.domesticOnly === true,
+    });
+  }
+  return map;
+}
+
+function assertCandidateTargetDevice(c, label, cindyDeviceGuards, { isClaude = false } = {}) {
+  if (!c?.at) return;
+  const target = cindyDeviceGuards.get(c.at);
+  if (!target) return;
+  if (target.forbidden.has(c.providerId) || (isClaude && target.forbidden.has(ANTHROPIC_PROVIDER))) {
+    throw new Error(`来源指向设备 ${c.at}（${target.deviceName}），该设备禁止来源 ${c.providerId}：${label}`);
+  }
+  if (target.domesticOnly) {
+    if (c.providerId !== CINDY_AI_PROVIDER) {
+      throw new Error(
+        `来源指向 domesticOnly 设备 ${c.at}（${target.deviceName}），禁止非 Cindy AI（xd）来源：${label}`,
+      );
+    }
+    if (!DOMESTIC_MODEL_RE.test(c.model)) {
+      throw new Error(`来源指向 domesticOnly 设备 ${c.at}（${target.deviceName}），禁止非国产模型：${label}`);
+    }
+  }
+}
+
 /** Structural checks on the definition; throws with the offending route / source named. */
 export function validateRoutesSpec(spec) {
   const prefix = spec.routeIdPrefix;
@@ -160,22 +236,55 @@ export function validateRoutesSpec(spec) {
       throw new Error(`routes 定义的 cindyDevices.${devName} 缺失或仍为占位值`);
     }
   }
+  const cindyDeviceGuards = buildCindyDeviceGuardMap(spec);
   const ids = new Set();
   for (const route of spec.routes || []) {
     if (!route.id?.startsWith(prefix)) throw new Error(`路由 id 必须以 ${prefix} 开头：${route.id}`);
     if (route.id.length > LIMITS.id) throw new Error(`路由 id 超过 ${LIMITS.id} 字：${route.id}`);
     if (!route.name || route.name.length > LIMITS.name) throw new Error(`路由名为空或超过 ${LIMITS.name} 字：${route.id}`);
     if (ids.has(route.id)) throw new Error(`路由 id 重复：${route.id}`);
+    validateRouteReservePercent(route.reservePercent, `路由 ${route.id}`);
     ids.add(route.id);
+  }
+  let claudeAllowed = new Set();
+  if (spec.claudeAllowedRoutes !== undefined) {
+    if (
+      !Array.isArray(spec.claudeAllowedRoutes) ||
+      spec.claudeAllowedRoutes.some((id) => typeof id !== 'string' || !id.trim())
+    ) {
+      throw new Error('routes 定义的 claudeAllowedRoutes 必须是字符串数组');
+    }
+    for (const id of spec.claudeAllowedRoutes) {
+      if (!ids.has(id)) throw new Error(`claudeAllowedRoutes 引用了不存在的路由：${id}`);
+    }
+    claudeAllowed = new Set(spec.claudeAllowedRoutes);
   }
   for (const route of spec.routes || []) {
     const candidates = resolveCandidates(spec, route);
     if (candidates.length === 0) throw new Error(`路由没有来源：${route.id}`);
     if (candidates.length > LIMITS.candidates) throw new Error(`路由来源超过 ${LIMITS.candidates} 个：${route.id}`);
     for (const c of candidates) {
-      if (!['cc', 'codex', 'pi', 'acp'].includes(c.agentKind)) throw new Error(`未知 agentKind ${c.agentKind}：${route.id}`);
+      const label = `${c?.providerId}/${c?.model}（${route.id}）`;
+      if (!AGENT_KINDS.includes(c.agentKind)) throw new Error(`未知 agentKind ${c.agentKind}：${route.id}`);
       if (!c.providerId || !c.model) throw new Error(`来源缺 providerId 或 model：${route.id}`);
       if (c.at && !spec.cindyDevices?.[c.at]) throw new Error(`来源的 at 不在 cindyDevices 里：${c.at}（${route.id}）`);
+      validateCandidateMerged(c.merged, `来源 ${label}`);
+      validateCandidateTier(c.tier, `来源 ${label}`);
+      if (c.providerId === CINDY_AI_PROVIDER && CLAUDE_MODEL_RE.test(c.model)) {
+        throw new Error(`Cindy AI（xd）禁止使用 Claude 模型：${label}`);
+      }
+      const isClaude = c.providerId === ANTHROPIC_PROVIDER || CLAUDE_MODEL_RE.test(c.model);
+      if (isClaude) {
+        if (!claudeAllowed.has(route.id)) {
+          throw new Error(`路由 ${route.id} 不在 claudeAllowedRoutes 里，禁止使用 Claude 来源：${label}`);
+        }
+        if (c.providerId !== ANTHROPIC_PROVIDER || c.merged !== ANTHROPIC_MERGED_ID) {
+          throw new Error(
+            `路由 ${route.id} 的 Claude 来源必须走 merged: "${ANTHROPIC_MERGED_ID}" 且 providerId 为 ${ANTHROPIC_PROVIDER}：${label}`,
+          );
+        }
+      }
+      assertCandidateTargetDevice(c, label, cindyDeviceGuards, { isClaude });
     }
   }
   for (const [id, strategy] of Object.entries(spec.autoStrategy || {})) {
@@ -186,8 +295,14 @@ export function validateRoutesSpec(spec) {
     if (dev.cindyDevice && !spec.cindyDevices?.[dev.cindyDevice]) {
       throw new Error(`设备 ${name} 的 cindyDevice 不在 cindyDevices 里：${dev.cindyDevice}`);
     }
+    if (dev.domesticOnly !== undefined && typeof dev.domesticOnly !== 'boolean') {
+      throw new Error(`设备 ${name} 的 domesticOnly 必须是布尔值`);
+    }
     if (dev.routes !== 'all') {
       for (const id of dev.routes || []) if (!ids.has(id)) throw new Error(`设备 ${name} 引用了不存在的路由：${id}`);
+    }
+    if (dev.domesticOnly === true) {
+      assertDomesticOnlyRoutes(name, selectRoutesForDevice(spec, name));
     }
   }
   return true;
@@ -246,6 +361,7 @@ export function validateVideoRoutesSpec(video, pr) {
   if (!Array.isArray(video.routes)) throw new Error('视频路由定义缺 routes 列表');
   if (!Array.isArray(video.visionVerified)) throw new Error('视频路由定义缺 visionVerified 列表');
   const verified = new Set(video.visionVerified);
+  const cindyDeviceGuards = buildCindyDeviceGuardMap(pr);
   const prIds = new Set((pr.routes || []).map((r) => r.id));
   const ids = new Set();
   for (const route of video.routes) {
@@ -263,6 +379,7 @@ export function validateVideoRoutesSpec(video, pr) {
     }
     if (!STRATEGIES.includes(route.strategy)) throw new Error(`视频路由的选法未知：${id}=${route.strategy}`);
     checkVideoEffort(route.effort, `视频路由 ${id}`);
+    validateRouteReservePercent(route.reservePercent, `视频路由 ${id}`);
     const candidates = route.candidates;
     if (!Array.isArray(candidates) || candidates.length === 0) throw new Error(`视频路由没有来源：${id}`);
     if (candidates.length > LIMITS.candidates) throw new Error(`视频路由来源超过 ${LIMITS.candidates} 个：${id}`);
@@ -270,11 +387,16 @@ export function validateVideoRoutesSpec(video, pr) {
       const label = `${c?.model}@${c?.at}（${id}）`;
       if (!AGENT_KINDS.includes(c?.agentKind)) throw new Error(`未知 agentKind ${c?.agentKind}：${label}`);
       if (!c.providerId || !c.model) throw new Error(`来源缺 providerId 或 model：${label}`);
-      // Only the two QC routes have a vision-tested domestic source through Cindy AI.
-      const isVerifiedQcSource = (id === 'video-qc' || id === 'video-qc-b')
-        && c.agentKind === 'pi' && c.model === 'qwen/qwen4-35b-a3b' && c.at === 'M4 PRO';
-      if (c.providerId === CINDY_AI_PROVIDER && !isVerifiedQcSource) throw new Error(`视频路由不放 Cindy AI 来源：${label}`);
+      validateCandidateMerged(c.merged, `来源 ${label}`);
+      validateCandidateTier(c.tier, `来源 ${label}`);
+      if (c.providerId === CINDY_AI_PROVIDER && CLAUDE_MODEL_RE.test(c.model)) {
+        throw new Error(`视频路由 Cindy AI（xd）禁止使用 Claude 模型：${label}`);
+      }
+      if (c.providerId === ANTHROPIC_PROVIDER || CLAUDE_MODEL_RE.test(c.model)) {
+        throw new Error(`视频路由禁止使用 Claude / anthropic 来源：${label}`);
+      }
       if (!c.at || !pr.cindyDevices?.[c.at]) throw new Error(`来源的 at 不在 PR 定义的 cindyDevices 里：${label}`);
+      assertCandidateTargetDevice(c, label, cindyDeviceGuards);
       if (!verified.has(`${c.model}@${c.at}`)) throw new Error(`来源不在看图通过名单 visionVerified 里：${label}`);
       checkVideoEffort(c.effort, `来源 ${label}`);
     }
@@ -313,6 +435,8 @@ function toDeviceRoute(route, candidates, { cindyDevices, selfCindyId, forbidden
         providerId: c.providerId,
         model: c.model,
         ...(agentDeviceId && agentDeviceId !== selfCindyId ? { agentDeviceId } : {}),
+        ...(c.merged ? { merged: { id: c.merged, model: c.model } } : {}),
+        ...(c.tier ? { tier: c.tier } : {}),
         ...(c.effort ? { effort: c.effort } : {}),
       };
     });
@@ -323,6 +447,7 @@ function toDeviceRoute(route, candidates, { cindyDevices, selfCindyId, forbidden
     strategy: route.strategy,
     candidates: out,
     ...(route.effort ? { effort: route.effort } : {}),
+    ...(route.reservePercent !== undefined ? { reservePercent: route.reservePercent } : {}),
     ...(route.note ? { note: route.note } : {}),
   };
 }
@@ -334,6 +459,9 @@ function toDeviceRoute(route, candidates, { cindyDevices, selfCindyId, forbidden
 export function selectRoutesForDevice(spec, deviceName) {
   const dev = spec.devices?.[deviceName];
   if (!dev) throw new Error(`routes 定义里没有设备：${deviceName}`);
+  if (dev.domesticOnly !== undefined && typeof dev.domesticOnly !== 'boolean') {
+    throw new Error(`设备 ${deviceName} 的 domesticOnly 必须是布尔值`);
+  }
   const ctx = {
     cindyDevices: spec.cindyDevices || {},
     selfCindyId: dev.cindyDevice ? spec.cindyDevices[dev.cindyDevice] : null,
@@ -345,6 +473,9 @@ export function selectRoutesForDevice(spec, deviceName) {
     if (wanted && !wanted.has(route.id)) continue;
     const stored = toDeviceRoute(route, resolveCandidates(spec, route), ctx);
     if (stored) out.push(stored);
+  }
+  if (dev.domesticOnly === true) {
+    assertDomesticOnlyRoutes(deviceName, out);
   }
   return out;
 }
