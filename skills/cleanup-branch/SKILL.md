@@ -75,6 +75,7 @@ node "$GUARD" --json ${FORCE:+--force} > "$COMMON_DIR"/cleanup-verdict2.json || 
 B2="$(jq -r .branch "$COMMON_DIR"/cleanup-verdict2.json)"; H2="$(jq -r .head "$COMMON_DIR"/cleanup-verdict2.json)"
 [[ "$B2" == "$V_BRANCH" && "$H2" == "$V_HEAD" ]] || { echo "❌ branch/HEAD 在裁决后发生变化($V_BRANCH@$V_HEAD → $B2@$H2),中止" >&2; exit 1; }
 DELETED_BRANCH="$V_BRANCH"
+TRACKING_REF="$(git for-each-ref --format='%(upstream:remotename)/%(upstream:remoteref)' "refs/heads/$V_BRANCH")" || exit 1
 MERGED_VIA="$(jq -r .checks.mergedVia "$COMMON_DIR"/cleanup-verdict2.json)"          # 以末刻重验为准
 MERGED_PR_HEAD="$(jq -r '.checks.mergedPr.headRefOid // empty' "$COMMON_DIR"/cleanup-verdict2.json)"
 MERGED_PR_BRANCH="$(jq -r '.checks.mergedPr.headRefName // empty' "$COMMON_DIR"/cleanup-verdict2.json)"
@@ -104,29 +105,40 @@ git checkout main && git pull --ff-only origin main 2>&1 | tail -1
 git branch "$BRANCH_DEL_FLAG" "$DELETED_BRANCH"
 ```
 
-**远程删除**：自动化与手动默认相同。显式 `--keep-remote` 才设 `KEEP_REMOTE=true`。只清本次 PR 的同仓 head，所有检查失败都保留，`--force` 不豁免。guard 仅通过祖先关系证明本地已合时，从本次任务取 PR 号并回查，不猜分支。
+**远程删除**：自动化与手动默认相同。显式 `--keep-remote` 才设 `KEEP_REMOTE=true`。只清本次 PR 的同仓 head，所有检查失败都保留，`--force` 不豁免。guard 仅通过祖先关系证明本地已合时，用合并前的提交、目标仓和分支名查唯一已合 PR，包含改名推送的 origin 跟踪分支。缺失、歧义或查询失败时报告保留。
 
 ```bash
 KEEP_REMOTE="${KEEP_REMOTE:-false}"
-PR_NUMBER="$(jq -r '.checks.mergedPr.number // empty' "$COMMON_DIR"/cleanup-verdict2.json)"
-PR_NUMBER="${PR_NUMBER:-${TASK_PR_NUMBER:-}}"
-REPO="$(gh repo view "$(git remote get-url origin)" --json nameWithOwner -q .nameWithOwner)" || KEEP_REMOTE=true
+resolve_merged_pr() {
+  local verdict="$COMMON_DIR/cleanup-verdict2.json" matches number
+  jq -e '.checks | .providerOk == true and .merged == true and .openPrCount == 0' "$verdict" >/dev/null || return 1
+  number="$(jq -r '.checks.mergedPr.number // empty' "$verdict")" || return 1
+  if [[ -z "$number" ]]; then
+    matches="$(gh api --paginate --slurp "repos/$REPO/commits/$V_HEAD/pulls?per_page=100")" || return 1
+    number="$(jq -er --arg repo "$REPO" --arg base "$BASE_BRANCH" --arg sha "$V_HEAD" \
+      --arg local "$DELETED_BRANCH" --arg tracking "${TRACKING_REF:-}" '
+      [ .[][] | select(.merged_at and .base.repo.full_name == $repo and .base.ref == $base
+        and .head.repo.full_name == $repo and .head.sha == $sha
+        and (.head.ref == $local or ("origin/refs/heads/" + .head.ref) == $tracking)) | .number ]
+      | unique | select(length == 1) | .[0]' <<<"$matches")" || return 1
+  fi
+  [[ "$number" =~ ^[1-9][0-9]*$ ]] || return 1
+  gh api "repos/$REPO/pulls/$number"
+}
 if [[ "$KEEP_REMOTE" != true ]]; then
-  PR="$(gh api "repos/$REPO/pulls/$PR_NUMBER")" || KEEP_REMOTE=true
-  jq -e --arg repo "$REPO" --arg sha "$V_HEAD" '
-    .merged == true and .head.repo.full_name == $repo and .base.repo.full_name == $repo
-    and .head.sha == $sha and .head.ref != .base.ref and .base.repo.default_branch
-    and .head.ref != .base.repo.default_branch' <<<"$PR" >/dev/null || KEEP_REMOTE=true
-  MERGED_PR_HEAD="$(jq -r .head.sha <<<"$PR")"
-  MERGED_PR_BRANCH="$(jq -r .head.ref <<<"$PR")"
-fi
-if [[ "$KEEP_REMOTE" != "true" ]]; then
-  # provider 门:PR 查询通道不完整时(gh 不可用/非 GitHub 远端),无法排除远端分支还有在途 PR,
-  # 远端一律保留——--force 只授权丢弃本地,本地授权不延伸到远端。
-  PROVIDER_OK="$(jq -r .checks.providerOk "$COMMON_DIR"/cleanup-verdict2.json)"
-  if [[ "$PROVIDER_OK" != "true" ]]; then
-    echo "⚠️ PR 查询通道不完整,保留远程分支 $DELETED_BRANCH(--force 不延伸到远端)"
-    KEEP_REMOTE="true"
+  if ORIGIN="$(git remote get-url origin)" && [[ -n "$ORIGIN" ]] &&
+     [[ "$(git remote get-url --push --all origin)" == "$ORIGIN" ]] &&
+     REPO="$(gh repo view "$ORIGIN" --json nameWithOwner -q .nameWithOwner)" &&
+     PR="$(resolve_merged_pr)" &&
+     jq -e --arg repo "$REPO" --arg sha "$V_HEAD" --arg base "$BASE_BRANCH" '
+       .merged == true and .head.repo.full_name == $repo and .base.repo.full_name == $repo
+       and .head.sha == $sha and .base.ref == $base and .head.ref != .base.ref
+       and .base.repo.default_branch and .head.ref != .base.repo.default_branch' <<<"$PR" >/dev/null; then
+    MERGED_PR_HEAD="$(jq -r .head.sha <<<"$PR")"
+    MERGED_PR_BRANCH="$(jq -r .head.ref <<<"$PR")"
+  else
+    echo "未能唯一核实同仓已合 PR 或推送目标，保留远程分支"
+    KEEP_REMOTE=true
   fi
 fi
 if [[ "$KEEP_REMOTE" != "true" ]]; then
