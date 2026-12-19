@@ -166,6 +166,8 @@ if [[ "$KEEP_REMOTE" != "true" ]]; then
     jq -e --arg r "$R_BRANCH" '.name == $r and .protected == false' <<<"$INFO" >/dev/null || continue
     OPEN="$(gh pr list -R "$REPO" --head "$R_BRANCH" --state open --json number)" || continue
     [[ "$OPEN" == '[]' ]] || continue
+    OPEN="$(gh pr list -R "$REPO" --base "$R_BRANCH" --state open --json number)" || continue
+    [[ "$OPEN" == '[]' ]] || continue
     git push --force-with-lease="$REF:$MERGED_PR_HEAD" origin ":$REF" || echo "删除未确认，回查远端"
   done
 fi

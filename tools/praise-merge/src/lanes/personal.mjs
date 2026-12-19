@@ -87,21 +87,33 @@ export async function cleanupMergedHead(client, repo, pr) {
   try {
     const { ref, sha, repo: source } = pr.head
     const target = pr.base?.repo
-    if (!source || !target?.node_id || source.full_name !== repo || target.full_name !== repo ||
+    if (!source || !target?.node_id || source.full_name?.toLowerCase() !== repo.toLowerCase() ||
+        target.full_name?.toLowerCase() !== repo.toLowerCase() ||
         !ref || !/^[a-f0-9]{40}$/.test(sha) || !target.default_branch ||
         ref === target.default_branch || ref === pr.base.ref ||
         /^(main$|master$|release\/|integration\/)/i.test(ref)) return 'skipped'
 
-    const branch = await client.request('GET', `/repos/${repo}/branches/${encodeURIComponent(ref)}`)
+    const branch = await client.request('GET', `/repos/${repo}/branches/${encodeURIComponent(ref)}`).catch(err => {
+      if ([404, 422].includes(err?.status)) return null
+      throw err
+    })
+    if (branch === null) return 'already_deleted'
     if (branch.name !== ref || branch.protected !== false || branch.commit?.sha !== sha) return 'retained'
+    // 其他 PR 仍可能从此分支发起，或以此分支为目标。
+    const owner = source.full_name.split('/')[0]
+    for (const filter of [{ head: `${owner}:${ref}` }, { base: ref }]) {
+      const query = new URLSearchParams({ state: 'open', ...filter, per_page: '1' })
+      const open = await client.request('GET', `/repos/${repo}/pulls?${query}`)
+      if (!Array.isArray(open)) return 'unconfirmed'
+      if (open.length) return 'retained'
+    }
     // GitHub updateRefs 在写入时原子比对 beforeOid，避免检查后分支又有新提交。
     const result = await client.graphql(
       'mutation($input:UpdateRefsInput!){updateRefs(input:$input){clientMutationId}}',
       { input: { repositoryId: target.node_id, refUpdates: [{ name: `refs/heads/${ref}`, beforeOid: sha, afterOid: '0'.repeat(40) }] } },
     )
     return result?.updateRefs ? 'deleted' : 'unconfirmed'
-  } catch (err) {
-    if ([404, 422].includes(err?.status)) return 'already_deleted'
+  } catch {
     return 'unconfirmed'
   }
 }

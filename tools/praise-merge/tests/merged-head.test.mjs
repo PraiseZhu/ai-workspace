@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createClient } from '../src/github.mjs'
 import personal from '../src/lanes/personal.mjs'
 import { runTick } from '../src/tick.mjs'
 import { makeMivoEnv, makeMivoWorld, seedMivoItem, MIVO, MIVO_HEAD } from './helpers/fake-mivo.mjs'
@@ -16,34 +17,50 @@ for (const [name, options, outcome] of [
   ['fork', { fork: true }, 'skipped'],
   ['保护规则', { protected: true }, 'retained'],
   ['已推进', { sha: 'e'.repeat(40) }, 'retained'],
-  ['已删除', { error: 404 }, 'already_deleted'],
-  ['平台清理', { error: 422 }, 'already_deleted'],
-  ['无权限', { error: 403 }, 'unconfirmed'],
-  ['校验后有新提交', { error: 409 }, 'unconfirmed'],
+  ['其他 PR 来源分支', { open: 'head' }, 'retained'],
+  ['其他 PR 目标分支', { open: 'base' }, 'retained'],
+  ['无法核实在途 PR', { openError: true }, 'unconfirmed'],
+  ['已删除', { status: 404 }, 'already_deleted'],
+  ['平台清理', { status: 422 }, 'already_deleted'],
+  ['无权限', { error: 'FORBIDDEN' }, 'unconfirmed'],
+  ['校验后有新提交', { error: 'Expected head changed' }, 'unconfirmed'],
 ]) {
   test('个人仓合并后清理：' + name, async () => {
     const repo = 'owner/repo'
-    const pr = { state: 'open', ...fixture(repo, options.ref) }
+    const pr = { state: 'open', ...fixture('Owner/Repo', options.ref) }
     if (options.fork) pr.head.repo.full_name = 'other/repo'
     const writes = []
-    const client = {
-      async request(method, path) {
-        if (method === 'PUT') return { merged: true, sha: 'base' }
-        assert.equal(path, '/repos/owner/repo/branches/feature%2Ftopic')
-        return { name: pr.head.ref, protected: options.protected ?? false, commit: { sha: options.sha ?? MIVO_HEAD } }
+    const client = createClient({
+      shadow: false,
+      getToken: async () => 'test',
+      fetchImpl: async (url, init) => {
+        const { pathname, searchParams } = new URL(url)
+        if (init.method === 'PUT') return Response.json({ merged: true, sha: 'base' })
+        if (pathname === '/repos/owner/repo/branches/feature%2Ftopic') {
+          if (options.status) return Response.json({}, { status: options.status })
+          return Response.json({ name: pr.head.ref, protected: options.protected ?? false, commit: { sha: options.sha ?? MIVO_HEAD } })
+        }
+        if (pathname === '/repos/owner/repo/pulls') {
+          if (options.openError) return Response.json({}, { status: 404 })
+          assert.equal(searchParams.get('state'), 'open')
+          const key = searchParams.has('head') ? 'head' : 'base'
+          assert.equal(searchParams.get(key), key === 'head' ? 'Owner:feature/topic' : 'feature/topic')
+          return Response.json(key === options.open ? [{ number: 2 }] : [])
+        }
+        assert.equal(pathname, '/graphql')
+        const { query, variables } = JSON.parse(init.body)
+        assert.match(query, /updateRefs/)
+        writes.push(variables.input)
+        if (options.error) return Response.json({ errors: [{ message: options.error }], data: null })
+        return Response.json({ data: { updateRefs: {} } })
       },
-      async graphql(query, { input }) {
-        writes.push(input)
-        if (options.error) throw Object.assign(new Error('rejected'), { status: options.error })
-        return { updateRefs: {} }
-      },
-    }
+    })
     const laneState = {}
     const result = await personal.process({ item: { repo, number: 1, seenHeads: [] }, repoPolicy: {}, laneState, client, facts: { pr: () => pr }, gates: [] })
     assert.equal(result.status, 'merged')
     assert.equal(laneState.pendingBaseCheck.sha, 'base')
     assert.equal(result.events[0].cleanup, outcome)
-    assert.deepEqual(writes, ['skipped', 'retained'].includes(outcome) ? [] : [expected])
+    assert.deepEqual(writes, options.error || outcome === 'deleted' ? [expected] : [])
   })
 }
 
@@ -56,7 +73,7 @@ test('Mivo 直接合并后用锁定的 head 删除，仍然核对父提交', asy
   const writes = []
   env.client.request = async (method, path, ...rest) => path.endsWith('/branches/feature%2Ftopic')
     ? { name: 'feature/topic', protected: false, commit: { sha: MIVO_HEAD } }
-    : request(method, path, ...rest)
+    : path.includes('/pulls?state=open&') ? [] : request(method, path, ...rest)
   env.client.graphql = async (query, vars) => {
     if (!query.includes('updateRefs')) return graphql(query, vars)
     writes.push(vars.input)
