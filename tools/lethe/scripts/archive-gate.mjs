@@ -460,7 +460,20 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
   // 盯梢名单里的会话也要读：判断某个退役会话是否已被同 PR 的更新会话取代，需要它们的创建时间。
   const watchIds = [...watchSessions.keys()].filter((id) => ID_RE.test(id));
   const list = [...new Set([...valid, ...watchIds])].map((id) => `'${id}'`).join(',');
-  const workers = firstOf(`SELECT w.session_id, w.status, t.lead_session_id FROM orca_workers w LEFT JOIN orca_teams t ON t.id = w.team_id WHERE w.session_id IN (${list})`, 'session_id');
+  const workers = new Map();
+  for (const db of dbs) {
+    const wCols = new Set(sql(db, 'PRAGMA table_info(orca_workers)').map((r) => r.name));
+    if (!wCols.has('session_id')) continue;
+    const tCols = new Set(sql(db, 'PRAGMA table_info(orca_teams)').map((r) => r.name));
+    const statusExpr = wCols.has('status') ? 'w.status' : 'NULL AS status';
+    const teamIdExpr = wCols.has('team_id') ? 'w.team_id' : 'NULL AS team_id';
+    const hasTeamJoin = wCols.has('team_id') && tCols.has('id');
+    const leadExpr = hasTeamJoin && tCols.has('lead_session_id') ? 't.lead_session_id' : 'NULL AS lead_session_id';
+    const teamStatusExpr = hasTeamJoin && tCols.has('status') ? 't.status AS team_status' : 'NULL AS team_status';
+    const joinClause = hasTeamJoin ? ' LEFT JOIN orca_teams t ON t.id = w.team_id' : '';
+    const rows = sql(db, `SELECT w.session_id, ${statusExpr}, ${teamIdExpr}, ${leadExpr}, ${teamStatusExpr} FROM orca_workers w${joinClause} WHERE w.session_id IN (${list})`);
+    for (const r of rows) if (!workers.has(r.session_id)) workers.set(r.session_id, r);
+  }
   const leads = [...new Set([...workers.values()].map((w) => w.lead_session_id).filter((id) => ID_RE.test(id ?? '')))];
   const sessionIds = [...new Set([...valid, ...watchIds, ...leads])].map((id) => `'${id}'`).join(',');
   const sessions = firstOf(`SELECT id, status, source, orca_role, pinned_at, active_turn_started_at, active_turn_pid, last_turn_ended_at, last_activity_at, updated_at, created_at, title FROM sessions WHERE id IN (${sessionIds})`, 'id');
@@ -538,6 +551,15 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
   for (const id of valid) {
     const session = sessions.get(id);
     const worker = workers.get(id);
+    const lead = worker?.lead_session_id ? sessions.get(worker.lead_session_id) : undefined;
+    const isOrcaOrphan = Boolean(
+      session?.orca_role === 'worker'
+      && worker?.team_status === 'active'
+      && (!lead || lead.status === 'archived' || lead.status === 'deleted'),
+    );
+    const orphanMeta = isOrcaOrphan
+      ? { orcaOrphan: true, teamId: worker.team_id ?? null, leadSessionId: worker.lead_session_id ?? null }
+      : {};
     const kind = session ? toSessionKind({ session, origin: origins.get(id), watchLead: watchSessions.has(id) }) : 'user';
     const superseded = isSuperseded(id);
     // 盯梢开的会话按盯梢登记的 PR 判断（会话就是为这个 PR 开的），聊天里顺带提到的其他 PR 不算；
@@ -547,7 +569,7 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
     const prRefs = kind === 'user' || !session || superseded ? [] : [...(own?.values() ?? [])];
     const issueRef = kind === 'user' || !session || queued.has(id) ? null : parseApproveExecIssue(firstMessages.get(id)?.content);
     const input = { session, kind, botLinked: linked.has(id), scheduleBound: bound.has(id),
-      workerBusy: worker?.status === 'running', lead: sessions.get(worker?.lead_session_id), superseded, ...activity.get(id),
+      workerBusy: worker?.status === 'running', lead, superseded, ...activity.get(id),
       ...(queued.has(id) && { queuedMessages: queued.get(id) }), policy, nowMs };
     // Check local protections before doing any network work. An invalid reference stays unknown.
     const eligible = toGateDecision({
@@ -556,7 +578,7 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
       prStates: prRefs.map(p => ({ number: p.number, state: p.slug ? 'MERGED' : 'UNKNOWN' })),
     });
     if (!eligible.archive) {
-      decisions.set(id, { ...eligible, title: session?.title });
+      decisions.set(id, { ...eligible, ...orphanMeta, title: session?.title });
       continue;
     }
     let approveExecIssue = null;
@@ -570,12 +592,12 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
           approveExecIssue,
           prStates: prRefs.map(p => ({ number: p.number, state: p.slug ? 'MERGED' : 'UNKNOWN' })),
         });
-        decisions.set(id, { ...decision, title: session?.title });
+        decisions.set(id, { ...decision, ...orphanMeta, title: session?.title });
         continue;
       }
     }
     if (!prRefs.length || deferPrs) {
-      decisions.set(id, { ...eligible, title: session?.title,
+      decisions.set(id, { ...eligible, ...orphanMeta, title: session?.title,
         ...(deferPrs && prRefs.length && { pendingPrs: prRefs.map(({ slug, number }) => ({ slug, number })) }) });
       continue;
     }
@@ -585,7 +607,7 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
       return { number, state: liveStates.get(key) };
     });
     const decision = toGateDecision({ ...input, approveExecIssue, prStates });
-    decisions.set(id, { ...decision, title: session?.title });
+    decisions.set(id, { ...decision, ...orphanMeta, title: session?.title });
   }
   if (!fresh && !deferPrs) writeCache(cache);
   return decisions;
@@ -640,22 +662,79 @@ export function readArchiveActivity(query, id, origin, { worker = false } = {}) 
   return { scheduledRun: { finishedAt: run.finished_at, notified, userContinued: extra.count !== 1 } };
 }
 
+const STALE_USER_IDLE_DAYS = 7;
+
+function discoverStaleUserSessions(db, { nowMs = Date.now(), idleDaysThreshold = STALE_USER_IDLE_DAYS } = {}) {
+  const sessionCols = new Set(sql(db, 'PRAGMA table_info(sessions)').map((r) => r.name));
+  const msgCols = new Set(sql(db, 'PRAGMA table_info(messages)').map((r) => r.name));
+  if (!sessionCols.has('id') || !msgCols.has('session_id') || !msgCols.has('agent_meta')) {
+    return { count: 0, sample: [] };
+  }
+  const hasBotLinks = sql(db, 'PRAGMA table_info(bot_session_links)').some((r) => r.name === 'session_id');
+  const botFilter = hasBotLinks ? ' AND NOT EXISTS (SELECT 1 FROM bot_session_links b WHERE b.session_id = s.id)' : '';
+  const sourceFilter = sessionCols.has('source') ? " AND (s.source IS NULL OR s.source != 'bot')" : '';
+  const pinnedFilter = sessionCols.has('pinned_at') ? ' AND s.pinned_at IS NULL' : '';
+  const pickCol = (col) => (sessionCols.has(col) ? `s.${col}` : `NULL AS ${col}`);
+  const rows = sql(db, `
+    WITH first_user AS (
+      SELECT session_id, agent_meta,
+        ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY created_at, rowid) AS rn
+      FROM messages
+      WHERE role = 'user'
+    )
+    SELECT s.id, ${pickCol('title')}, ${pickCol('active_turn_started_at')}, ${pickCol('active_turn_pid')},
+      ${pickCol('last_turn_ended_at')}, ${pickCol('last_activity_at')}, ${pickCol('updated_at')}
+    FROM sessions s
+    JOIN first_user fu ON fu.session_id = s.id AND fu.rn = 1
+    WHERE s.status = 'active'${pinnedFilter}${sourceFilter}${botFilter}
+      AND json_valid(fu.agent_meta)
+      AND json_extract(fu.agent_meta, '$.origin.kind') = 'user'
+  `);
+  const minIdleMin = idleDaysThreshold * 24 * 60;
+  const stale = [];
+  for (const row of rows) {
+    if (isRunning(row)) continue;
+    const idleMin = idleSince(row, nowMs);
+    if (idleMin < minIdleMin) continue;
+    stale.push({
+      id: row.id,
+      title: String(row.title || '').slice(0, 80),
+      idleDays: Math.floor(idleMin / (24 * 60)),
+    });
+  }
+  stale.sort((a, b) => b.idleDays - a.idleDays || a.id.localeCompare(b.id));
+  return { count: stale.length, sample: stale.slice(0, 5) };
+}
+
 function discoverArchives({ nowMs = Date.now(), policy, fresh = false, deferPrs = false } = {}) {
-  const ids = sql(selectCindyDatabase(), `SELECT s.id FROM sessions s
+  const activeDb = selectCindyDatabase();
+  const ids = sql(activeDb, `SELECT s.id FROM sessions s
     WHERE s.status = 'active' AND s.pinned_at IS NULL AND (s.orca_role = 'worker' OR EXISTS (
       SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.role = 'user' AND json_valid(m.agent_meta)
       AND json_extract(m.agent_meta, '$.origin.kind') IN ('session', 'scheduler')
     ))`).map((row) => row.id);
   const lines = [];
   const pending = [];
+  const orcaOrphans = [];
   for (const [id, decision] of judgeSessions(ids, { nowMs, policy, fresh, deferPrs })) {
+    if (decision.orcaOrphan) {
+      orcaOrphans.push({
+        id,
+        title: decision.title || '',
+        teamId: decision.teamId ?? null,
+        leadSessionId: decision.leadSessionId ?? null,
+        reason: decision.reason || 'Orca 活跃团队孤儿 worker（lead 已归档或缺失）',
+      });
+      continue;
+    }
     if (!decision.archive) continue;
     const line = ['ARCHIVE_SESSION', id, decision.title || '', decision.reason]
       .map((field) => field.replace(/[|\r\n]/g, ' ')).join('|');
     if (decision.pendingPrs) pending.push({ line, refs: decision.pendingPrs });
     else lines.push(line);
   }
-  return { lines, pending };
+  const staleUserSessions = discoverStaleUserSessions(activeDb, { nowMs });
+  return { lines, pending, orcaOrphans, staleUserSessions };
 }
 
 export function listLocalArchives(options) {
@@ -744,12 +823,13 @@ export function filterLines(lines, judge = judgeSessions) {
     const many = line.match(LEADS);
     if (one) {
       const d = decisions.get(one[2]);
-      if (d?.archive) kept.push(line); else skipped.push([one[2], d?.reason ?? '没有判定结果']);
+      if (d?.archive && !d?.orcaOrphan) kept.push(line);
+      else skipped.push([one[2], d?.orcaOrphan ? 'Orca 活跃团队孤儿 worker（需先处理所属团队）' : (d?.reason ?? '没有判定结果')]);
     } else if (many) {
       const pass = many[1].split(',').filter(Boolean).filter((id) => {
         const d = decisions.get(id);
-        if (!d?.archive) skipped.push([id, d?.reason ?? '没有判定结果']);
-        return d?.archive;
+        if (!d?.archive || d?.orcaOrphan) skipped.push([id, d?.orcaOrphan ? 'Orca 活跃团队孤儿 worker（需先处理所属团队）' : (d?.reason ?? '没有判定结果')]);
+        return d?.archive && !d?.orcaOrphan;
       });
       if (pass.length) kept.push(`WATCH_LEADS|${pass.join(',')}${many[2]}`);
     } else kept.push(line);

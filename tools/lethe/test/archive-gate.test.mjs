@@ -59,7 +59,7 @@ function fixture({ sessions, origins = {}, messages = [], schedules = [], runs =
     ...runs.map((row) => `INSERT INTO schedule_runs VALUES (${row.map(q).join(', ')});`),
     ...refs.map(([id, n]) => `INSERT INTO session_pr_refs VALUES (${q(id)}, 'org', 'repo', ${n}, NULL);`),
     ...workers.map(([id, team, status]) => `INSERT INTO orca_workers VALUES (${q(id)}, ${q(team)}, ${q(status)});`),
-    ...teams.map(([id, lead]) => `INSERT INTO orca_teams VALUES (${q(id)}, ${q(lead)}, 'active');`),
+    ...teams.map(([id, lead, status = 'active']) => `INSERT INTO orca_teams VALUES (${q(id)}, ${q(lead)}, ${q(status)});`),
     ...linked.map((id) => `INSERT INTO bot_session_links VALUES (${q(id)});`),
     ...queue.map(([id, payload]) => `INSERT INTO agent_input_queue_snapshots VALUES (${q(id)}, ${q(payload)}, 1);`),
   ].join('\n');
@@ -419,6 +419,8 @@ describe('fleet archive gate contract (#23)', () => {
       version: 2,
       lines: [expected[1]],
       pending: [{ line: expected[0], refs: [{ slug: 'org/repo', number: 14 }] }],
+      orcaOrphans: [],
+      staleUserSessions: { count: 0, sample: [] },
     });
     expect(f.calls()).toBe(2 * localCalls);
   });
@@ -762,6 +764,8 @@ describe('worker closeout, fallback, and node:sqlite fallback (#25)', () => {
       version: 2,
       lines: ['ARCHIVE_SESSION|w1|w1|Orca worker 已标记收尾'],
       pending: [],
+      orcaOrphans: [],
+      staleUserSessions: { count: 0, sample: [] },
     });
     expect(readFileSync(dbCopy).equals(beforeBytes)).toBe(true);
     expect(statSync(dbCopy).mtimeMs).toBe(beforeMtime);
@@ -1114,7 +1118,7 @@ describe('approve-exec open issue protection (#44)', () => {
 
       const deferred = f.run(['list', '--json', '', '--defer-prs']);
       expect(deferred.status, deferred.stderr).toBe(0);
-      expect(JSON.parse(deferred.stdout)).toEqual({ version: 2, lines: [], pending: [] });
+      expect(JSON.parse(deferred.stdout)).toEqual({ version: 2, lines: [], pending: [], orcaOrphans: [], staleUserSessions: { count: 0, sample: [] } });
     });
 
     it('SC7: keeps approve-exec session when PR merge auto-closed the issue without a BUILD final verdict', () => {
@@ -1144,7 +1148,7 @@ describe('approve-exec open issue protection (#44)', () => {
       expect(check.status, check.stderr).toBe(0);
       expect(check.stdout.trim()).toBe('跳过|ae-autoclosed|批准执行的 issue 还没有 BUILD 最终验收结论：PraiseZhu/x#1');
       expect(f.run(['list']).status).toBe(2);
-      expect(JSON.parse(f.run(['list', '--json', '', '--defer-prs']).stdout)).toEqual({ version: 2, lines: [], pending: [] });
+      expect(JSON.parse(f.run(['list', '--json', '', '--defer-prs']).stdout)).toEqual({ version: 2, lines: [], pending: [], orcaOrphans: [], staleUserSessions: { count: 0, sample: [] } });
 
       // Re-run after earlier 待上线后核 + newer 不通过 stays kept even if PR merge auto-closed the issue.
       const fRetry = fixture({
@@ -1205,6 +1209,8 @@ describe('approve-exec open issue protection (#44)', () => {
         version: 2,
         lines: [],
         pending: [{ line: 'ARCHIVE_SESSION|ae-closed|ae-closed|PR 已结束：#12', refs: [{ slug: 'org/repo', number: 12 }] }],
+        orcaOrphans: [],
+        staleUserSessions: { count: 0, sample: [] },
       });
 
       // 待上线后核 leaves the issue OPEN on GitHub, yet counts as BUILD final verdict for archiving the session.
@@ -1281,7 +1287,7 @@ describe('approve-exec open issue protection (#44)', () => {
       expect(checkMissing.status, checkMissing.stderr).toBe(0);
       expect(checkMissing.stdout.trim()).toBe('跳过|ae-missing|批准执行的 issue 状态读不到：PraiseZhu/x#1');
       expect(missing.run(['list']).status).toBe(2);
-      expect(JSON.parse(missing.run(['list', '--json', '', '--defer-prs']).stdout)).toEqual({ version: 2, lines: [], pending: [] });
+      expect(JSON.parse(missing.run(['list', '--json', '', '--defer-prs']).stdout)).toEqual({ version: 2, lines: [], pending: [], orcaOrphans: [], staleUserSessions: { count: 0, sample: [] } });
 
       const commentsFail = fixture({
         sessions: [idle30('ae-comments-fail')],
@@ -1295,7 +1301,7 @@ describe('approve-exec open issue protection (#44)', () => {
       expect(checkCommentsFail.status, checkCommentsFail.stderr).toBe(0);
       expect(checkCommentsFail.stdout.trim()).toBe('跳过|ae-comments-fail|批准执行的 issue 验收结论读不到：PraiseZhu/x#1');
       expect(commentsFail.run(['list']).status).toBe(2);
-      expect(JSON.parse(commentsFail.run(['list', '--json', '', '--defer-prs']).stdout)).toEqual({ version: 2, lines: [], pending: [] });
+      expect(JSON.parse(commentsFail.run(['list', '--json', '', '--defer-prs']).stdout)).toEqual({ version: 2, lines: [], pending: [], orcaOrphans: [], staleUserSessions: { count: 0, sample: [] } });
 
       const commentsMalformed = fixture({
         sessions: [idle30('ae-comments-bad')],
@@ -1508,5 +1514,124 @@ describe('reconcile fixer sessions (#367)', () => {
     // 中枢按会话事实判定时不读排队表：修复员沿用原来的派发会话条件。
     expect(decide({ kind: 'dispatched', queuedMessages: undefined })).toEqual({ archive: false, reason: '查不到这个会话的 PR 或收尾证据' });
     expect(decide({ kind: 'dispatched', queuedMessages: undefined, closeout: true })).toEqual({ archive: true, reason: '派发会话已标记收尾' });
+  });
+});
+
+describe('Orca orphan isolation and stale user session summary', () => {
+  const D = 24 * H;
+
+  it('isolates Orca orphan workers (active team with archived/deleted/missing lead) out of lines and pending into orcaOrphans', () => {
+    const f = fixture({
+      sessions: [
+        session({ id: 'lead-archived', status: 'archived', orca_role: 'lead' }),
+        session({ id: 'lead-deleted', status: 'deleted', orca_role: 'lead' }),
+        session({ id: 'lead-done', status: 'archived', orca_role: 'lead' }),
+        session({ id: 'w-orphan-arch', title: 'Orphan Archived Lead', orca_role: 'worker' }),
+        session({ id: 'w-orphan-del', title: 'Orphan Deleted Lead', orca_role: 'worker' }),
+        session({ id: 'w-orphan-miss', title: 'Orphan Missing Lead', orca_role: 'worker' }),
+        session({ id: 'w-orphan-pr', title: 'Orphan With PR', orca_role: 'worker' }),
+        session({ id: 'w-closed-team', title: 'Closed Team Worker', orca_role: 'worker' }),
+      ],
+      workers: [
+        ['w-orphan-arch', 'team-arch', 'idle'],
+        ['w-orphan-del', 'team-del', 'idle'],
+        ['w-orphan-miss', 'team-miss', 'idle'],
+        ['w-orphan-pr', 'team-arch', 'idle'],
+        ['w-closed-team', 'team-closed', 'idle'],
+      ],
+      teams: [
+        ['team-arch', 'lead-archived', 'active'],
+        ['team-del', 'lead-deleted', 'active'],
+        ['team-miss', 'lead-gone', 'active'],
+        ['team-closed', 'lead-done', 'completed'],
+      ],
+      refs: [['w-orphan-pr', 12]],
+      messages: [
+        ['w-orphan-arch', 'assistant', null, 3, '【已收尾】'],
+        ['w-orphan-del', 'assistant', null, 3, '【已收尾】'],
+        ['w-orphan-miss', 'assistant', null, 3, '【已收尾】'],
+        ['w-closed-team', 'assistant', null, 3, '【已收尾】'],
+      ],
+      prs: { 12: 'MERGED' },
+    });
+
+    const deferred = f.run(['list', '--json', 'e30', '--defer-prs']);
+    expect(deferred.status, deferred.stderr).toBe(0);
+    const parsed = JSON.parse(deferred.stdout);
+    expect(parsed.version).toBe(2);
+    expect(parsed.lines).toEqual(['ARCHIVE_SESSION|w-closed-team|Closed Team Worker|Orca worker 已标记收尾']);
+    expect(parsed.pending).toEqual([]);
+    expect(parsed.orcaOrphans.map((o) => o.id).sort()).toEqual([
+      'w-orphan-arch',
+      'w-orphan-del',
+      'w-orphan-miss',
+      'w-orphan-pr',
+    ]);
+    expect(parsed.orcaOrphans.find((o) => o.id === 'w-orphan-arch')).toMatchObject({
+      id: 'w-orphan-arch',
+      title: 'Orphan Archived Lead',
+      teamId: 'team-arch',
+      leadSessionId: 'lead-archived',
+    });
+
+    // Plain list command also strips all Orca orphans.
+    const plain = f.run(['list']);
+    expect(plain.status, plain.stderr).toBe(0);
+    expect(plain.stdout.trim()).toBe('ARCHIVE_SESSION|w-closed-team|Closed Team Worker|Orca worker 已标记收尾');
+  });
+
+  it('degrades gracefully when orca_workers or orca_teams tables or columns are missing', () => {
+    const f = fixture({
+      sessions: [session({ id: 'd1', title: 'Dispatched Done' })],
+      origins: { d1: 'session' },
+      messages: [['d1', 'assistant', null, 3, '【已收尾】']],
+    });
+    execSql(f.db, 'DROP TABLE orca_workers; DROP TABLE orca_teams;');
+    const res = f.run(['list', '--json', 'e30', '--defer-prs']);
+    expect(res.status, res.stderr).toBe(0);
+    expect(JSON.parse(res.stdout)).toEqual({
+      version: 2,
+      lines: ['ARCHIVE_SESSION|d1|Dispatched Done|派发会话已标记收尾'],
+      pending: [],
+      orcaOrphans: [],
+      staleUserSessions: { count: 0, sample: [] },
+    });
+  });
+
+  it('summarizes active origin=user sessions idle >= 7 days without ever adding them to lines or pending', () => {
+    const stale10d = NOW - 10 * D;
+    const stale7d = NOW - 7 * D - H;
+    const fresh3d = NOW - 3 * D;
+    const f = fixture({
+      sessions: [
+        session({ id: 'u-old-10', title: 'Old User 10d', last_activity_at: stale10d, updated_at: stale10d, last_turn_ended_at: stale10d, active_turn_started_at: null }),
+        session({ id: 'u-old-7', title: 'Old User 7d', last_activity_at: stale7d, updated_at: stale7d, last_turn_ended_at: stale7d, active_turn_started_at: null }),
+        session({ id: 'u-fresh', title: 'Fresh User', last_activity_at: fresh3d, updated_at: fresh3d, last_turn_ended_at: fresh3d, active_turn_started_at: null }),
+        session({ id: 'u-pinned', title: 'Pinned User', pinned_at: stale10d, last_activity_at: stale10d, updated_at: stale10d, last_turn_ended_at: stale10d, active_turn_started_at: null }),
+        session({ id: 'u-bot', title: 'Bot User', source: 'bot', last_activity_at: stale10d, updated_at: stale10d, last_turn_ended_at: stale10d, active_turn_started_at: null }),
+        session({ id: 'u-linked', title: 'Linked Bot User', last_activity_at: stale10d, updated_at: stale10d, last_turn_ended_at: stale10d, active_turn_started_at: null }),
+        session({ id: 'u-running', title: 'Running User', active_turn_pid: 999, last_activity_at: stale10d, updated_at: stale10d, last_turn_ended_at: stale10d, active_turn_started_at: null }),
+      ],
+      origins: {
+        'u-old-10': 'user',
+        'u-old-7': 'user',
+        'u-fresh': 'user',
+        'u-pinned': 'user',
+        'u-bot': 'user',
+        'u-linked': 'user',
+        'u-running': 'user',
+      },
+      linked: ['u-linked'],
+    });
+    const res = f.run(['list', '--json', 'e30', '--defer-prs']);
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = JSON.parse(res.stdout);
+    expect(parsed.lines).toEqual([]);
+    expect(parsed.pending).toEqual([]);
+    expect(parsed.staleUserSessions.count).toBe(2);
+    expect(parsed.staleUserSessions.sample).toEqual([
+      { id: 'u-old-10', title: 'Old User 10d', idleDays: 10 },
+      { id: 'u-old-7', title: 'Old User 7d', idleDays: 7 },
+    ]);
   });
 });

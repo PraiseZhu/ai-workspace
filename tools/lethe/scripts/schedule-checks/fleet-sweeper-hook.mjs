@@ -27,7 +27,8 @@ export function summarizeWake(report) {
   const lines = [];
   if (report.wakeReasons?.length) lines.push(`需要全设备扫地僧汇报：${report.wakeReasons.join('；')}`);
   const guards = report.automationGuards;
-  if (guards?.scheduleHealth?.newFindings?.length) lines.push(guards.scheduleHealth.summaryText);
+  const scheduleP0 = guards?.scheduleHealth?.newP0Findings ?? guards?.scheduleHealth?.newFindings;
+  if (scheduleP0?.length) lines.push(guards.scheduleHealth.summaryText);
   if (guards?.sessionRunaway?.newAlerts?.length) lines.push(guards.sessionRunaway.summaryText);
   return lines;
 }

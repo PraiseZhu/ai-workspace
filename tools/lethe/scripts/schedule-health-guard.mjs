@@ -72,35 +72,39 @@ export function evaluateScheduleHealth({ schedules = [], runsBySchedule = new Ma
     const id = text(schedule.id);
     const name = text(schedule.name);
     const base = { scheduleId: id, name };
+    const isOneOff = schedule.recurring === 0 || schedule.recurring === false;
+    const oneOffMeta = isOneOff ? { oneOff: true } : {};
     const failures = countConsecutiveFailures(runsBySchedule.get(id) ?? []);
     if (failures.count >= opts.consecutiveFailureThreshold) {
-      findings.push({ kind: 'consecutive-failures', ...base, count: failures.count, latestFailedAt: failures.latestFailedAt, lastError: failures.lastError });
+      findings.push({ kind: 'consecutive-failures', severity: 'P0', ...base, count: failures.count, latestFailedAt: failures.latestFailedAt, lastError: failures.lastError });
       if (pauseAllow.has(id) || (name && pauseAllow.has(name))) suggestedPause.push({ ...base, count: failures.count });
     }
     const agentRun = text(schedule.execution_mode) !== 'script';
     const effort = text(schedule.effort).toLowerCase();
     if (agentRun && effort && highEfforts.has(effort) && !allowHigh.has(id) && !(name && allowHigh.has(name))) {
-      findings.push({ kind: 'high-effort', ...base, effort });
+      findings.push({ kind: 'high-effort', severity: isOneOff ? 'P2' : 'P1', ...oneOffMeta, ...base, effort });
     }
     if (modelKnown && agentRun && !text(schedule.model) && !text(schedule.model_group)) {
-      findings.push({ kind: 'model-unset', ...base });
+      findings.push({ kind: 'model-unset', severity: 'P2', ...oneOffMeta, ...base });
     }
     const bound = text(schedule.target_session_id);
     if (bound && sessions) {
       const session = sessions.get(bound);
-      if (!session) findings.push({ kind: 'bound-missing', ...base, sessionId: bound });
+      if (!session) findings.push({ kind: 'bound-missing', severity: 'P0', ...base, sessionId: bound });
       else if (text(session.status) === 'archived' || session.archived_at != null) {
-        findings.push({ kind: 'bound-archived', ...base, sessionId: bound });
+        findings.push({ kind: 'bound-archived', severity: 'P0', ...base, sessionId: bound });
       } else {
         const tokens = Number(session.total_token_usage) || 0;
         const messages = Number(session.list_message_count) || 0;
         if (tokens >= opts.boundSessionMaxTokens || messages >= opts.boundSessionMaxMessages) {
-          findings.push({ kind: 'bound-bloated', ...base, sessionId: bound, tokens, messages });
+          findings.push({ kind: 'bound-bloated', severity: isOneOff ? 'P2' : 'P1', ...oneOffMeta, ...base, sessionId: bound, tokens, messages });
         }
       }
     }
   }
-  return { schedules: schedules.length, activeSchedules: active.length, findings, suggestedPause };
+  const p0Findings = findings.filter((f) => f.severity === 'P0');
+  const digestFindings = findings.filter((f) => f.severity !== 'P0');
+  return { schedules: schedules.length, activeSchedules: active.length, findings, p0Findings, digestFindings, suggestedPause };
 }
 
 const KIND_LABEL = {
@@ -181,7 +185,7 @@ function readRows(db, opts) {
     const missing = need.filter((c) => !cols.has(c));
     if (missing.length) throw Object.assign(new Error(`${table} 缺字段 ${missing.join(',')}`), { code: 'schema-unsupported' });
   }
-  const schedules = db.prepare(`SELECT ${['id', 'name', 'status', 'effort', 'model', 'model_group', 'execution_mode', 'persistent_session', 'target_session_id']
+  const schedules = db.prepare(`SELECT ${['id', 'name', 'status', 'effort', 'model', 'model_group', 'execution_mode', 'persistent_session', 'target_session_id', 'recurring']
     .map((c) => pick(scheduleCols, c)).join(', ')} FROM schedules`).all();
   const terminal = [...SUCCESS_STATUSES, ...FAILURE_STATUSES];
   const placeholders = terminal.map(() => '?').join(', ');
@@ -246,7 +250,7 @@ export function runScheduleHealthGuard({ dbPath, stateDir, nowMs = Date.now(), o
       rows = readTables(file, opts);
     }
   } catch (error) {
-    const result = { ...base, error: describeError(error), findings: [], newFindings: [], suggestedPause: [] };
+    const result = { ...base, error: describeError(error), findings: [], newFindings: [], p0Findings: [], newP0Findings: [], digestFindings: [], newDigestFindings: [], suggestedPause: [] };
     return { ...result, summaryText: summarizeScheduleHealth(result) };
   }
   const evaluated = evaluateScheduleHealth({ ...rows, options: opts });
@@ -259,7 +263,10 @@ export function runScheduleHealthGuard({ dbPath, stateDir, nowMs = Date.now(), o
     freshKeys = new Set(evaluated.findings.map(findingKey));
     base.stateError = describeError(error);
   }
-  const result = { ...base, ok: true, ...evaluated, newFindings: evaluated.findings.filter((f) => freshKeys.has(findingKey(f))) };
+  const newFindings = evaluated.findings.filter((f) => freshKeys.has(findingKey(f)));
+  const newP0Findings = newFindings.filter((f) => f.severity === 'P0');
+  const newDigestFindings = newFindings.filter((f) => f.severity !== 'P0');
+  const result = { ...base, ok: true, ...evaluated, newFindings, newP0Findings, newDigestFindings };
   return { ...result, summaryText: summarizeScheduleHealth(result) };
 }
 
