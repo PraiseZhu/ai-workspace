@@ -1,8 +1,9 @@
-import { cloudPlan, cloudRecord } from '../lib/cloud.mjs';
+import { cloudPlan, cloudRecord, recordLocal } from '../lib/cloud.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
-export const summary = '关卡 3 批准后的云端归档：plan 列交付包与本机 md5，record 比对云端读回 md5 并记账';
+export const summary = '关卡 3 批准后的归档：local 记录本机交付包，plan 列交付包与本机 md5，record 比对云端读回 md5 并记账';
 export const usage = [
+  'vs.mjs cloud local --film <目录> [--json]',
   'vs.mjs cloud plan --film <目录> [--json]',
   'vs.mjs cloud record --film <目录> --file <交付文件> --drive-id <云端文件 id> --md5 <读回 md5> [--size <读回字节数>] [--json]',
 ].join('\n');
@@ -23,6 +24,12 @@ export async function run(argv, ctx = {}) {
   }
   const asJson = Boolean(flags.json || ctx.json);
   const env = ctx.env || process.env;
+
+  if (sub === 'local') {
+    const res = recordLocal(flags.film, { env });
+    process.stdout.write(asJson ? JSON.stringify(res, null, 2) + '\n' : `LOCAL_RECORDED files=${res.files.length}\n`);
+    return EXIT_CODES.OK;
+  }
 
   if (sub === 'plan') {
     const res = cloudPlan(flags.film, { env });
@@ -50,5 +57,5 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
 
-  throw new VsError(EXIT_CODES.ERROR, 'UNKNOWN_SUBCOMMAND', `cloud 不支持子动作：${sub}（支持 plan|record）`);
+  throw new VsError(EXIT_CODES.ERROR, 'UNKNOWN_SUBCOMMAND', `cloud 不支持子动作：${sub}（支持 local|plan|record）`);
 }

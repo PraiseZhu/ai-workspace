@@ -221,6 +221,8 @@ node "$VS/scripts/vs.mjs" gate verify --film "$F" --gate <关卡>   # 退出码 
 
 `--decision` 用户说通过写 `pass`、要改写 `change`；用户改了预算或模型就按改后的数传。签好后用 `send_to_session` 给导演发 `视频确认结果 <代号> <关卡>`，正文写决定、用户原话和批准文件路径。关卡 0 签成 `pass` 时，这条消息另加一行提醒导演：出第一张脸部特写关键帧之前，先用 `exam pack --suite likeness-<系列> --film "$F"` 建好这一系列的「像本人」考卷并让 `video-qc`、`video-qc-b` 两条路由考过（做法见 `$VS/docs/qc-vision.md`「像本人」考卷）。
 
+用户指定只留本机时，关卡 3 的 `gate sign` 必须加 `--archive local`，旧签名需新建请求重签。默认上云。
+
 「待你看」（验片结论 `needs_human`）的镜头，用户看过放大图说可以后，BUILD 写免检记录：`node "$VS/scripts/vs.mjs" accept waive --film "$F" --shot <镜头> --attempt <N> --words "<用户原话>"`。免检记录要被关卡 3 的签名覆盖才算数，所以关卡 3 的请求必须覆盖 `accept files` 列出的全部文件（母版、交付版、剪辑表、全部 `report.json` 和免检记录）：`node "$VS/scripts/vs.mjs" gate request --film "$F" --gate g3 --pack <预览包> --file "$(node "$VS/scripts/vs.mjs" accept files --film "$F" --csv)"`。关卡 3 卡片上才第一次出现的「待你看」项：写完免检记录由 BUILD 用这条重发关卡 3 请求（版本号自动加 1）并只签这个新版本；旧版本请求不用签（批准版本号只能往上走，签了新版再签旧版会被 `APPROVAL_VERSION_EXISTS` 拒绝；对账只催每个关卡版本号最大的请求）。
 
 ### 交片验收
@@ -229,13 +231,13 @@ node "$VS/scripts/vs.mjs" gate verify --film "$F" --gate <关卡>   # 退出码 
 
 1. 用 `get_task_digest` 核对导演派出的执行会话都已写【已收尾】并归档（导演在消息里列会话地址）。
 2. 跑终验：`node "$VS/scripts/vs.mjs" accept --film "$F" --sessions-closed`。退出码 0 `ACCEPT_PASS` 通过，2 不通过，3 未就绪；10 项见 `$VS/docs/accept.md`，结论写进 `acceptance/accept-<N>.json`。
-3. 第一次跑通常只剩第 10 项「还没归档到云端」：先做下面的云端归档，再重跑终验。
+3. 第 10 项缺记录时按关卡 3 签名归档。只留本机就运行 `node "$VS/scripts/vs.mjs" cloud local --film "$F"`，跳过上传。其余按下面的云端归档步骤操作。归档后重跑终验。
 4. 不通过：把不通过的项原样发给导演，首行 `视频验收不通过 <代号> 第 N 次`；第 3 次不通过停下找用户。未就绪告诉导演缺什么，不算一次不通过。
 5. 通过：把成片路径和预览发给用户；让导演把 `film.json` 的 `status` 改成 `closed`；取消导演会话置顶并归档。
 
 ### 云端归档
 
-只在关卡 3 签名通过后做，签名批准就是这次上传的授权；只传交付包，不传过程文件。
+只在关卡 3 批准上云后做（含没有归档字段的旧签名）；只传交付包，不传过程文件。
 
 1. `node "$VS/scripts/vs.mjs" cloud plan --film "$F" --json`：列出交付包、本机 md5 和目标目录 `VideoStudio/片子/<代号>/交付/`；关卡 3 验签不过时退出码 3，不列。
 2. 用 Cindy `google-drive` 插件 `drive upload` 传到目标目录，再 `drive get <id> --fields id,size,md5Checksum` 读回。

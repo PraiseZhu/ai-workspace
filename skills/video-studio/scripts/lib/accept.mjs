@@ -16,7 +16,7 @@ import { join, resolve } from 'node:path';
 import { listAllApprovalFilesInDir, verifyGate } from './approvals.mjs';
 import { readOrders } from './audit.mjs';
 import { computeBudgetBalance } from './budget.mjs';
-import { ensureRealDir, latestCloudRecordByFile, listDeliveryPackage, md5File, readCloudRecords } from './cloud.mjs';
+import { ensureRealDir, latestCloudRecordByFile, listDeliveryPackage, md5File, readCloudRecords, readLocalRecord } from './cloud.mjs';
 import { readFilm, readShots, sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError, resolveVideoApprovalsDir } from './paths.mjs';
 
@@ -110,10 +110,10 @@ function verifyG3(dir, { env, configPath }) {
     // checkScope：签后改 shots.json、外传白名单、预算等批准范围，都按没批处理（SCOPE_MISMATCH）。
     const res = verifyGate(dir, 'g3', { env, configPath, checkScope: true });
     const covered = new Map((res.payload?.files || []).map((f) => [f.path, String(f.sha256).toLowerCase()]));
-    return { ok: true, version: res.version, approval_file: res.approval_file, covered };
+    return { ok: true, version: res.version, approval_file: res.approval_file, archive: res.payload.archive, covered };
   } catch (err) {
     if (err instanceof VsError) {
-      return { ok: false, reason: err.details?.reason || err.ruleCode, message: err.message, covered: new Map() };
+      return { ok: false, reason: err.details?.reason || err.ruleCode, message: err.message, archive: err.details?.archive, version: err.details?.version, covered: new Map() };
     }
     throw err;
   }
@@ -329,6 +329,36 @@ function itemReplica(dir, film, { env, configPath }) {
   return { status: 'pass', files: filmSide.map((f) => f.name) };
 }
 
+function itemLocal(dir, film, g3) {
+  try {
+    const { files } = listDeliveryPackage(dir, { film });
+    const record = readLocalRecord(dir);
+    if (!record || record.version !== g3.version) {
+      if (!files.length) return { status: 'fail', detail: '交付包为空' };
+      return { status: 'not_ready', detail: '当前关卡 3 还没有本机归档记录，请运行 cloud local' };
+    }
+    const missing = [];
+    const mismatch = [];
+    for (const { path, abs } of files) {
+      const md5 = record.files.get(path);
+      if (lstatSync(abs).nlink > 1) mismatch.push(`${path}（硬链接）`);
+      else if (!md5) missing.push(path);
+      else if (md5 !== md5File(abs)) mismatch.push(`${path}（md5 不一致）`);
+      record.files.delete(path);
+    }
+    for (const path of record.files.keys()) mismatch.push(`${path}（文件缺失）`);
+    if (mismatch.length) {
+      const detail = [`本机归档核对失败：${mismatch.join('、')}`];
+      if (missing.length) detail.push(`缺少记录：${missing.join('、')}`);
+      return { status: 'fail', code: 'LOCAL_MISMATCH', detail: detail.join('。') };
+    }
+    if (missing.length) return { status: 'not_ready', detail: `缺少本机归档记录：${missing.join('、')}`, missing };
+    return { status: 'pass', files: files.map((f) => f.path) };
+  } catch (err) {
+    return { status: 'fail', detail: err.message };
+  }
+}
+
 function itemCloud(dir, film) {
   let pkg;
   let records;
@@ -404,7 +434,9 @@ export function runAccept(filmDir, { env = process.env, configPath, sessionsClos
     sessions_closed: itemSessions(sessionsClosed),
     deliverables: itemDeliverables(dir, film),
     replica: itemReplica(dir, film, { env, configPath }),
-    cloud: itemCloud(dir, film),
+    cloud: g3.archive === 'local'
+      ? { title: '交付包与本机归档记录一致', ...itemLocal(dir, film, g3) }
+      : itemCloud(dir, film),
   };
   const items = ACCEPT_ITEMS.map((def) => ({ id: def.id, key: def.key, title: def.title, ...results[def.key] }));
   const failed = items.filter((i) => i.status === 'fail');

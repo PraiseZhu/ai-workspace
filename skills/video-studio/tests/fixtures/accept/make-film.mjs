@@ -32,14 +32,14 @@ function mustRun(signing, args, env = signing.envVerify) {
   return res;
 }
 
-export function signGate(signing, filmDir, gate, files, { words = '可以，收下' } = {}) {
+export function signGate(signing, filmDir, gate, files, { words = '可以，收下', archive } = {}) {
   const req = JSON.parse(
     mustRun(signing, ['gate', 'request', '--film', filmDir, '--gate', gate, '--file', files.join(','), '--json']).stdout,
   );
   const signed = JSON.parse(
     mustRun(
       signing,
-      ['gate', 'sign', '--request', req.request_path, '--decision', 'pass', '--words', words, '--json'],
+      ['gate', 'sign', '--request', req.request_path, '--decision', 'pass', '--words', words, ...(archive ? ['--archive', archive] : []), '--json'],
       signing.envSign,
     ).stdout,
   );
@@ -73,7 +73,7 @@ function report(shot, attempt, kind, result, { inputs = [], needsHuman = [], ext
 //   waive:      needsHuman 时由 BUILD 写免检记录（随关卡 3 一起签名）
 //   signG3:     签关卡 3（默认 true）
 //   cloud:      交付包写云端记录（默认 true，需要 signG3）
-export function makeAcceptReadyFilm(root, baseEnv, { needsHuman = false, waive = true, signG3 = true, cloud = true } = {}) {
+export function makeAcceptReadyFilm(root, baseEnv, { needsHuman = false, waive = true, signG3 = true, cloud = true, archive } = {}) {
   const signing = createTestSigningEnv(root, baseEnv);
   const env = signing.envVerify;
   const filmDir = join(root, 'film');
@@ -116,7 +116,7 @@ export function makeAcceptReadyFilm(root, baseEnv, { needsHuman = false, waive =
   let g3 = null;
   if (signG3) {
     const files = mustRun(signing, ['accept', 'files', '--film', filmDir, '--csv']).stdout.trim().split(',');
-    g3 = signGate(signing, filmDir, 'g3', files);
+    g3 = signGate(signing, filmDir, 'g3', files, { archive });
     if (cloud) {
       const delivery = join(filmDir, 'edit', 'delivery.mp4');
       mustRun(signing, ['cloud', 'record', '--film', filmDir, '--file', 'edit/delivery.mp4', '--drive-id', 'fake-drive-id-1', '--md5', md5Of(delivery)]);
