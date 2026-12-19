@@ -40,6 +40,7 @@ import {
   CLOSEOUT_MIGRATION,
   closeoutProblems,
   inspect,
+  postLaunchProblem,
 } from './accept.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -50,32 +51,6 @@ export const ACCEPT_PREFLIGHT_SCHEMA = 'build-accept/accept-preflight@1';
 const TRUSTED_AUTHORS = new Set(['praisezhu', 'praisebuild[bot]']);
 const DEVICE_LAYERS = new Set(['cindy-mac', 'cindy-windows', 'cindy-linux']);
 const VALID_VERDICT_RESULTS = new Set(['通过', '不通过', '人工手测', '上线后核']);
-const ISO_DATE_OR_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):(\d{2}))?)?$/;
-
-function isValidIsoDate(value) {
-  if (typeof value !== 'string') return false;
-  const trimmed = value.trim();
-  const match = ISO_DATE_OR_DATETIME_RE.exec(trimmed);
-  if (!match) return false;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (date.getUTCFullYear() !== year || date.getUTCMonth() + 1 !== month || date.getUTCDate() !== day) return false;
-  if (match[4] !== undefined) {
-    const hour = Number(match[4]);
-    const minute = Number(match[5]);
-    const second = match[6] !== undefined ? Number(match[6]) : 0;
-    if (hour > 23 || minute > 59 || second > 59) return false;
-    if (match[7] !== undefined) {
-      const tzHour = Number(match[7]);
-      const tzMinute = Number(match[8]);
-      if (tzHour > 23 || tzMinute > 59) return false;
-    }
-  }
-  return !Number.isNaN(Date.parse(trimmed));
-}
 
 function charterRemoteDeviceAlias(comments, charter) {
   let rawAlias = null;
@@ -214,12 +189,8 @@ export function validateResultPrecheck(input, { inspectData, merged, whitelist, 
       }
     }
     if (row.result === '上线后核') {
-      if (typeof row.check_at !== 'string' || !row.check_at.trim() || !isValidIsoDate(row.check_at)) {
-        problems.push(`${item.id}（上线后核）缺合法 ISO check_at`);
-      }
-      if (typeof row.check_how !== 'string' || !row.check_how.trim()) {
-        problems.push(`${item.id}（上线后核）缺非空 check_how`);
-      }
+      const problem = postLaunchProblem(item.id, row);
+      if (problem) problems.push(problem);
     }
     if (row.result === '不通过' && (typeof row.problem !== 'string' || !row.problem.trim())) {
       problems.push(`${item.id}（不通过）须填写非空 problem`);

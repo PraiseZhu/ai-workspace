@@ -92,7 +92,7 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
 
 ## 扫描存量
 
-运行 `scan.mjs`，把返回的每条消息交给 BUILD。脚本每轮最多输出 3 个候选，无候选时返回空列表。总 issue 只在两种情况提醒：① 有比最新 BUILD 验收更新的交接评论（`[BUILD] 存量扫描待验收 …`）；② 子 issue 全关超过 24 小时、没有交接、章程 `lead_session` 已归档或找不到或离线（`[BUILD] 存量扫描 lead 失联 …`）。最新结论已是第 3 次不通过时不提醒。lead 状态由跑扫描的任务提供：脚本在 stderr 列出 `[scan] 需核实 lead <总 issue>：<会话地址>`，用 `get_task_digest` 查这些会话后写成 `{"<会话地址>": "online|offline|archived|not_found"}`，再用 `scan.mjs --lead-status <文件>` 重跑；状态未知时不提醒。
+运行 `scan.mjs`，把返回的每条消息交给 BUILD。脚本每轮最多输出 3 个候选，无候选时返回空列表。总 issue 在三种情况下提醒：① 有比最新 BUILD 验收更新的交接评论（`[BUILD] 存量扫描待验收 …`）；② 子 issue 全关超过 24 小时、没有交接、章程 `lead_session` 已归档或找不到或离线（`[BUILD] 存量扫描 lead 失联 …`）；③ 总 issue 或独立 issue 为待上线后核且有到期行。最新结论已是第 3 次不通过时不提醒。lead 状态由跑扫描的任务提供：脚本在 stderr 列出 `[scan] 需核实 lead <总 issue>：<会话地址>`，用 `get_task_digest` 查这些会话后写成 `{"<会话地址>": "online|offline|archived|not_found"}`，再用 `scan.mjs --lead-status <文件>` 重跑。需要重跑时首轮返回空列表，仅最终轮发送提醒并记录去重。最终轮状态未知时不发失联提醒。
 
 ## 手测每日汇总
 

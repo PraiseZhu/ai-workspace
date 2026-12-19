@@ -519,6 +519,19 @@ export function inspect(gh, ref) {
   };
 }
 
+export function postLaunchProblem(id, row, now = Date.now()) {
+  const missing = ['check_at', 'check_how', 'rehearse_how']
+    .filter(key => typeof row[key] !== 'string' || !row[key].trim());
+  if (missing.length) return `${id}（上线后核）缺 ${missing.join('、')}`;
+  if (!isValidIsoDateOrDateTime(row.check_at)) {
+    return `${id}（上线后核）的 check_at 必须是合法的 ISO 日期或日期时间`;
+  }
+  if (Date.parse(row.check_at.trim()) > now + 7 * 86400000) {
+    return `${id}（上线后核）的 check_at 不能晚于本次判定后 7 天`;
+  }
+  return null;
+}
+
 function checkResult(input, report, now) {
   if (input?.revision !== report.revision) throw new Error('验收依据已变化，重新读取总 issue 后再判断');
   if (!Array.isArray(input.sc) || input.sc.length !== report.scope.items.length) {
@@ -545,19 +558,8 @@ function checkResult(input, report, now) {
       }
     }
     if (row.result === '上线后核') {
-      const missingFields = [];
-      if (typeof row.check_at !== 'string' || !row.check_at.trim()) missingFields.push('check_at');
-      if (typeof row.check_how !== 'string' || !row.check_how.trim()) missingFields.push('check_how');
-      if (typeof row.rehearse_how !== 'string' || !row.rehearse_how.trim()) missingFields.push('rehearse_how');
-      if (missingFields.length > 0) {
-        throw new Error(`${item.id}（上线后核）缺 ${missingFields.join('、')}`);
-      }
-      if (!isValidIsoDateOrDateTime(row.check_at)) {
-        throw new Error(`${item.id}（上线后核）的 check_at 必须是合法的 ISO 日期或日期时间`);
-      }
-      if (Date.parse(row.check_at.trim()) > now + 7 * 86400000) {
-        throw new Error(`${item.id}（上线后核）的 check_at 不能晚于本次判定后 7 天`);
-      }
+      const problem = postLaunchProblem(item.id, row, now);
+      if (problem) throw new Error(problem);
     }
     if (row.result === '不通过' && (typeof row.problem !== 'string' || !row.problem.trim())) {
       throw new Error(`${item.id} 需填写 problem`);

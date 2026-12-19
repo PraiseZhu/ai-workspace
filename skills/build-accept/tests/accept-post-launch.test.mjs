@@ -553,3 +553,18 @@ test('#218 文档同步：build-accept 与 approve-exec 说明均覆盖「上线
     assert.ok(approveSkill.includes(must), `approve-exec SKILL.md 缺少 ${must}`);
   }
 });
+
+test('#370 只读预检与写入共用无样本步骤、七天上限', async (t) => {
+  const { validateResultPrecheck } = await import('../scripts/accept-preflight.mjs');
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) });
+  const sc = [{ id: 'SC1', layer: 'github-live', text: '核对上线记录' }];
+  const row = { id: 'SC1', result: '上线后核', check_at: '2026-12-21T10:00:00Z', check_how: '查记录', evidence: '等待观察' };
+  const check = () => validateResultPrecheck({
+    revision: 'test', closeout_schema: 1, closeout: fullCloseout(), sc: [row],
+  }, { inspectData: { revision: 'test', sc }, merged: [] });
+  assert.match(check().problems.join(), /SC1.*rehearse_how/);
+  row.rehearse_how = '重放事件';
+  assert.deepEqual(check().problems, []);
+  row.check_at = '2026-12-21T11:00:00Z';
+  assert.match(check().problems.join(), /SC1.*check_at.*7 天/);
+});

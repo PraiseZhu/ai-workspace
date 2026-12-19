@@ -92,3 +92,28 @@ test('#370 SC4 只列到期行，同一状态去重 12 小时，新到期行立�
   assert.deepEqual(check(12), []);
   assert.equal(check(13).length, 1);
 });
+
+test('#370 首轮需核实 lead 时不提前去重，最终轮完整保留含括号和冒号的演练步骤', () => {
+  const latest = verdict(3, 1, '待上线后核');
+  latest.body += '\n- SC2 上线后核（核对时间：2026-12-12；核对方式：查报告（最近一次）：核对时间；没有样本时：重放（测试单）：查通知）：待核';
+  const base = client({ comments: [charter(1), handoff(2), latest] })();
+  const both = () => ([cmd, path]) => {
+    if (path.startsWith('search/issues?')) {
+      const res = base([cmd, path]);
+      if (res.items.length) res.items.push({ ...res.items[0], number: 4 });
+      return res;
+    }
+    if (path.includes('/4/comments')) return [charter(1)];
+    if (path.endsWith('/4')) return { ...base([cmd, path.replace('/4', '/1')]), number: 4 };
+    return base([cmd, path.replace('/4/', '/1/')]);
+  };
+  const checks = [];
+  const opts = { now, owners: ['xindong'], reminders: new Map(), onLeadCheck: x => checks.push(x) };
+  scan(both, opts);
+  assert.equal(checks.length, 1);
+  const final = { ...opts, leadStatus: () => 'online' };
+  const rows = scan(both, final);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].message, /查报告（最近一次）：核对时间；没有样本时：重放（测试单）：查通知/);
+  assert.deepEqual(scan(both, final), []);
+});
