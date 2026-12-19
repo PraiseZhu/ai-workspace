@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,7 @@ import {
   normalizePathForCompare,
 } from '../scripts/lib/cindy-profile.mjs';
 import { companyGitHost } from '../scripts/lib/local-values.mjs';
+import { isBenignLsofStderr } from '../scripts/lib/lsof-parse.mjs';
 import {
   buildNodeSqliteProbeExpr,
   MIN_NODE_SQLITE_MAJOR,
@@ -846,6 +847,7 @@ describe('cli-session-reclaim four hard gates, tmux, and orphan processes', () =
     expect(statsRes.expiredFiles).toBe(9);
     expect(statsRes.reclaimableFiles).toBe(8);
     expect(statsRes.reclaimableBytes).toBeGreaterThan(0);
+    expect(statsRes.reclaimable).toEqual([]);
     expect(existsSync(oldClaude)).toBe(true);
 
     // Fail-closed when lsof unavailable
@@ -949,6 +951,7 @@ describe('cli-session-reclaim four hard gates, tmux, and orphan processes', () =
     expect(statsRes.expiredFiles).toBe(151);
     expect(statsRes.reclaimableFiles).toBe(150);
     expect(statsRes.reclaimableBytes).toBeGreaterThan(0);
+    expect(statsRes.reclaimable).toEqual([]);
 
     // 2. Fail-closed cases: truncated p-without-n, process error, and non-benign stderr -> 0 deleted!
     for (const badResponse of [
@@ -1035,6 +1038,228 @@ describe('cli-session-reclaim four hard gates, tmux, and orphan processes', () =
     expect(existsSync(openFileB)).toBe(true);
     expect(existsSync(expiredFiles[0])).toBe(false);
     expect(existsSync(expiredFiles[149])).toBe(false);
+  });
+
+  it('P1-1: fails closed to unknown (0 deleted, never idle) when lsof emits an unmatched n<path> (\\xNN UTF-8 escaping or bind mount)', async () => {
+    const root = makeTempDir('lethe-lsof-p1-1-');
+    const home = join(root, 'home');
+    const appData = join(root, 'config');
+    mkdirSync(join(appData, 'CindyGlobal'), { recursive: true });
+    const nowMs = Date.now();
+
+    const dbPath = join(appData, 'CindyGlobal', 'cindy.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, source TEXT, working_dir TEXT, worktree_path TEXT, parent_session_id TEXT, remote_host_id TEXT, extra_dirs TEXT, writable_dirs TEXT);');
+    db.close();
+
+    // Case A: \xNN-escaped UTF-8 path (e.g. LC_ALL=C over SSH)
+    const utf8A = join(home, '.claude', 'projects', '中文', 'a.jsonl');
+    const utf8B = join(home, '.claude', 'projects', '中文', 'b.jsonl');
+    touchAgedFile(utf8A, '{"a":1}\n', 10, nowMs);
+    touchAgedFile(utf8B, '{"b":2}\n', 10, nowMs);
+    const escapedUtf8A = utf8A.replace('中文', '\\xe4\\xb8\\xad\\xe6\\x96\\x87');
+
+    const utf8States = checkFilesOpenViaLsofBatch(
+      [utf8A, utf8B],
+      '/usr/bin/lsof',
+      () => ({ status: 0, stdout: `p300\ncclaude\nf3\nn${escapedUtf8A}\n`, stderr: '' }),
+    );
+    expect(utf8States.get(utf8A)).toBe('unknown');
+    expect(utf8States.get(utf8B)).toBe('unknown');
+
+    const utf8Apply = await reclaimCliSessions({
+      apply: true,
+      retentionDays: 7,
+      home,
+      appData,
+      nowMs,
+      platform: 'linux',
+      lsofBin: '/usr/bin/lsof',
+      spawnFn: (cmd) => {
+        if (cmd === '/usr/bin/lsof') {
+          return { status: 0, stdout: `p300\ncclaude\nf3\nn${escapedUtf8A}\n`, stderr: '' };
+        }
+        return { error: { code: 'ENOENT' }, status: -1, stdout: '', stderr: '' };
+      },
+    });
+    expect(utf8Apply.deletedFiles).toBe(0);
+    expect(utf8Apply.skipped.lsofUnknown).toBe(2);
+    expect(existsSync(utf8A)).toBe(true);
+    expect(existsSync(utf8B)).toBe(true);
+
+    // Case B: One matched candidate + one bind-mount unmatched n<path> -> matched is occupied, remaining peers are unknown (never idle)
+    const home2 = join(root, 'home2');
+    const fileA = join(home2, '.claude', 'projects', 'p1', 'a.jsonl');
+    const fileB = join(home2, '.claude', 'projects', 'p1', 'b.jsonl');
+    const fileC = join(home2, '.claude', 'projects', 'p1', 'c.jsonl');
+    for (const f of [fileA, fileB, fileC]) touchAgedFile(f, '{"x":1}\n', 10, nowMs);
+
+    const bindStdout = `p100\ncnode\nf3\nn${fileA}\np200\ncclaude\nf4\nn/mnt/bind/b.jsonl\n`;
+    const bindStates = checkFilesOpenViaLsofBatch(
+      [fileA, fileB, fileC],
+      '/usr/bin/lsof',
+      () => ({ status: 0, stdout: bindStdout, stderr: '' }),
+    );
+    expect(bindStates.get(fileA)).toBe('occupied');
+    expect(bindStates.get(fileB)).toBe('unknown');
+    expect(bindStates.get(fileC)).toBe('unknown');
+
+    const bindApply = await reclaimCliSessions({
+      apply: true,
+      retentionDays: 7,
+      home: home2,
+      appData,
+      nowMs,
+      platform: 'linux',
+      lsofBin: '/usr/bin/lsof',
+      spawnFn: (cmd) => {
+        if (cmd === '/usr/bin/lsof') return { status: 0, stdout: bindStdout, stderr: '' };
+        return { error: { code: 'ENOENT' }, status: -1, stdout: '', stderr: '' };
+      },
+    });
+    expect(bindApply.deletedFiles).toBe(0);
+    expect(bindApply.skipped.openByLsof).toBe(1);
+    expect(bindApply.skipped.lsofUnknown).toBe(2);
+    for (const f of [fileA, fileB, fileC]) expect(existsSync(f)).toBe(true);
+  });
+
+  it('P1-2: enforces strict per-process and per-fd lsof -F pcn state machine and fails closed on any incomplete/orphan record', () => {
+    const a = '/tmp/lethe-p12/a.jsonl';
+    const b = '/tmp/lethe-p12/b.jsonl';
+    const c = '/tmp/lethe-p12/c.jsonl';
+
+    // Valid real lsof -F pcn output (with f<fd> lines and deleted suffix) succeeds accurately
+    const validStates = checkFilesOpenViaLsofBatch(
+      [a, b, c],
+      '/usr/bin/lsof',
+      () => ({
+        status: 0,
+        stdout: `p100\ncnode\nf3u\nn${a}\np200\ncclaude\nf4w\nn${b} (deleted)\n`,
+        stderr: '',
+      }),
+    );
+    expect(validStates.get(a)).toBe('occupied');
+    expect(validStates.get(b)).toBe('occupied');
+    expect(validStates.get(c)).toBe('idle');
+
+    // Every malformed multi-process / orphan-n / dangling-f output must fail closed -> whole chunk unknown
+    const malformedOutputs = [
+      `p100\ncnode\nn${a}\np200\ncclaude\n`,
+      `p100\ncnode\np200\ncclaude\nn${b}\n`,
+      `n${a}\np200\ncclaude\nn${b}\n`,
+      `p100\ncnode\nf3\n`,
+      `p100\ncnode\nf3\nf4\nn${a}\n`,
+      `p100\ncnode\nf3\nn${a}\nf4\n`,
+      `p100\ncnode\nf3\np200\ncclaude\nn${b}\n`,
+      `p100\ncnode\nf3\nn\n`,
+      `pabc\ncnode\nn${a}\n`,
+    ];
+
+    for (const stdout of malformedOutputs) {
+      const states = checkFilesOpenViaLsofBatch(
+        [a, b],
+        '/usr/bin/lsof',
+        () => ({ status: 0, stdout, stderr: '' }),
+      );
+      expect(states.get(a), `expected unknown for a on ${JSON.stringify(stdout)}`).toBe('unknown');
+      expect(states.get(b), `expected unknown for b on ${JSON.stringify(stdout)}`).toBe('unknown');
+    }
+  });
+
+  it('P2-1: checks safeRealpath(f) against lsof can\'t stat() mount warnings so symlinked ancestors fail closed to unknown', () => {
+    const root = makeTempDir('lethe-lsof-p2-1-');
+    const realDir = join(root, 'real-mount');
+    const aliasDir = join(root, 'alias-dir');
+    const otherDir = join(root, 'other-dir');
+    mkdirSync(realDir, { recursive: true });
+    mkdirSync(otherDir, { recursive: true });
+    symlinkSync(realDir, aliasDir, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const realFile = join(realDir, 'sess.jsonl');
+    const linkFile = join(aliasDir, 'sess.jsonl');
+    const otherFile = join(otherDir, 'other.jsonl');
+    writeFileSync(realFile, '{"a":1}\n');
+    writeFileSync(otherFile, '{"b":2}\n');
+
+    const resolvedLinkFile = realpathSync(linkFile);
+    expect(resolvedLinkFile).not.toBe(linkFile);
+
+    // On POSIX, mount path is realDir ancestor; on Windows, pathsOverlap splits on '/' so match exact resolvedLinkFile
+    const warnedMount = process.platform === 'win32' ? resolvedLinkFile : realpathSync(realDir);
+    const stderr = `lsof: WARNING: can't stat() fuse.portal file system ${warnedMount}\nOutput information may be incomplete.\n`;
+
+    // Raw linkFile alone would have looked benign, proving realpath check is what catches it
+    expect(isBenignLsofStderr(stderr, linkFile)).toBe(true);
+    expect(isBenignLsofStderr(stderr, resolvedLinkFile)).toBe(false);
+
+    // Single-file chunk fails closed to unknown
+    const singleStates = checkFilesOpenViaLsofBatch(
+      [linkFile],
+      '/usr/bin/lsof',
+      () => ({ status: 1, stdout: '', stderr }),
+    );
+    expect(singleStates.get(linkFile)).toBe('unknown');
+
+    // Multi-file chunk isolates linkFile as unknown while allowing genuinely unrelated peer to retry
+    const multiStates = checkFilesOpenViaLsofBatch(
+      [linkFile, otherFile],
+      '/usr/bin/lsof',
+      () => ({ status: 1, stdout: '', stderr }),
+    );
+    expect(multiStates.get(linkFile)).toBe('unknown');
+    expect(multiStates.get(otherFile)).toBe('idle');
+  });
+
+  it('P2-2: stats mode reports exact reclaimableFiles and reclaimableBytes while keeping reclaimable: [] and invoking lsof 0 times', async () => {
+    const root = makeTempDir('lethe-cli-stats-p2-2-');
+    const home = join(root, 'home');
+    const appData = join(root, 'config');
+    mkdirSync(join(appData, 'CindyGlobal'), { recursive: true });
+    const nowMs = Date.now();
+
+    const dbPath = join(appData, 'CindyGlobal', 'cindy.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, source TEXT, working_dir TEXT, worktree_path TEXT, parent_session_id TEXT, remote_host_id TEXT, extra_dirs TEXT, writable_dirs TEXT);');
+    db.prepare('INSERT INTO sessions (id, status, source, working_dir, worktree_path) VALUES (?, ?, ?, ?, ?)')
+      .run('active-stats-sess-777', 'running', 'desktop', '/home/cindy/p', '');
+    db.close();
+
+    const payload1 = '{"event":"old-1","padding":"1234567890"}\n';
+    const payload2 = '{"event":"old-2","padding":"abcdefghij1234567890"}\n';
+    const old1 = join(home, '.claude', 'projects', 'p1', 'old-1.jsonl');
+    const old2 = join(home, '.codex', 'sessions', '2026', 'old-2.jsonl');
+    const active = join(home, '.claude', 'projects', 'p1', 'active-stats-sess-777.jsonl');
+    const fresh = join(home, '.claude', 'projects', 'p1', 'fresh.jsonl');
+    touchAgedFile(old1, payload1, 10, nowMs);
+    touchAgedFile(old2, payload2, 12, nowMs);
+    touchAgedFile(active, '{"active":true}\n', 10, nowMs);
+    touchAgedFile(fresh, '{"fresh":true}\n', 1, nowMs);
+
+    let lsofCalls = 0;
+    const statsRes = await scanCliSessions({
+      mode: 'stats',
+      retentionDays: 7,
+      home,
+      appData,
+      nowMs,
+      platform: 'linux',
+      lsofBin: '/usr/bin/lsof',
+      spawnFn: (cmd) => {
+        if (cmd === '/usr/bin/lsof') lsofCalls += 1;
+        return { status: 1, stdout: '', stderr: '' };
+      },
+    });
+
+    const expectedBytes = Buffer.byteLength(payload1, 'utf8') + Buffer.byteLength(payload2, 'utf8');
+    expect(lsofCalls).toBe(0);
+    expect(statsRes.totalFiles).toBe(4);
+    expect(statsRes.expiredFiles).toBe(3);
+    expect(statsRes.skipped.activeSession).toBe(1);
+    expect(statsRes.reclaimableFiles).toBe(2);
+    expect(statsRes.reclaimableBytes).toBe(expectedBytes);
+    expect(statsRes.reclaimable).toEqual([]);
+    expect(existsSync(old1)).toBe(true);
+    expect(existsSync(old2)).toBe(true);
   });
 
   it('inspectZombieTmux handles missing tmux cleanly and only kills idle detached zero-child shell sessions', () => {

@@ -261,33 +261,60 @@ function chunkLsofPaths(filePaths, batchSize = 100) {
 
 function parseLsofBatchOpenNames(stdout) {
   const lines = String(stdout ?? '').split(/\r?\n/);
-  let sawPid = false;
-  let sawName = false;
-  let hasActivePid = false;
-  const openNames = new Set();
+  let currentPid = null;
+  let pidCount = 0;
+  let pidHasName = false;
+  let pendingFd = false;
+  const names = [];
 
   for (const line of lines) {
     if (!line) continue;
     const tag = line[0];
     const val = line.slice(1);
-    if (tag === 'p' && /^\d+$/.test(val)) {
-      sawPid = true;
-      hasActivePid = true;
+
+    if (tag === 'p') {
+      if (!/^p\d+$/.test(line)) return { ok: false, names: [] };
+      if (currentPid !== null && (!pidHasName || pendingFd)) {
+        return { ok: false, names: [] };
+      }
+      currentPid = val;
+      pidCount += 1;
+      pidHasName = false;
+      pendingFd = false;
       continue;
     }
-    if (tag === 'n' && val) {
-      sawName = true;
-      if (hasActivePid) {
-        const cleaned = val.replace(/ \(deleted\)$/, '');
-        openNames.add(val);
-        openNames.add(cleaned);
-        openNames.add(safeRealpath(val));
-        openNames.add(safeRealpath(cleaned));
-      }
+
+    if (tag === 'c') {
+      if (currentPid === null || pendingFd) return { ok: false, names: [] };
+      continue;
     }
+
+    if (tag === 'f') {
+      if (currentPid === null || !val || pendingFd) return { ok: false, names: [] };
+      pendingFd = true;
+      continue;
+    }
+
+    if (tag === 'n') {
+      if (currentPid === null || !val) return { ok: false, names: [] };
+      names.push(val);
+      pidHasName = true;
+      pendingFd = false;
+      continue;
+    }
+
+    return { ok: false, names: [] };
   }
 
-  return { sawPid, sawName, openNames };
+  if (pidCount === 0 || !pidHasName || pendingFd) {
+    return { ok: false, names: [] };
+  }
+
+  return { ok: true, names };
+}
+
+function isBenignLsofStderrForFile(stderr, filePath) {
+  return isBenignLsofStderr(stderr, filePath) && isBenignLsofStderr(stderr, safeRealpath(filePath));
 }
 
 function runLsofBatchChunk(chunk, lsofBin, spawnFn, results, allowRetry = true) {
@@ -306,7 +333,7 @@ function runLsofBatchChunk(chunk, lsofBin, spawnFn, results, allowRetry = true) 
 
   const stdout = String(proc.stdout ?? '');
   const stderr = String(proc.stderr ?? '');
-  const benignStderr = chunk.every((f) => isBenignLsofStderr(stderr, f));
+  const benignStderr = chunk.every((f) => isBenignLsofStderrForFile(stderr, f));
 
   if (!benignStderr) {
     if (allowRetry && chunk.length > 1 && /No such file or directory|can't stat/i.test(stderr)) {
@@ -325,7 +352,8 @@ function runLsofBatchChunk(chunk, lsofBin, spawnFn, results, allowRetry = true) 
       const namedInErr = [];
       const notNamed = [];
       for (const f of chunk) {
-        if (stderr.includes(f)) namedInErr.push(f);
+        const rp = safeRealpath(f);
+        if (stderr.includes(f) || (rp !== f && stderr.includes(rp))) namedInErr.push(f);
         else notNamed.push(f);
       }
       if (namedInErr.length > 0 && notNamed.length > 0) {
@@ -337,7 +365,7 @@ function runLsofBatchChunk(chunk, lsofBin, spawnFn, results, allowRetry = true) 
       const benignSubset = [];
       const nonBenignSubset = [];
       for (const f of chunk) {
-        if (isBenignLsofStderr(stderr, f)) benignSubset.push(f);
+        if (isBenignLsofStderrForFile(stderr, f)) benignSubset.push(f);
         else nonBenignSubset.push(f);
       }
       if (benignSubset.length > 0 && nonBenignSubset.length > 0) {
@@ -364,17 +392,56 @@ function runLsofBatchChunk(chunk, lsofBin, spawnFn, results, allowRetry = true) 
   }
 
   if (stdout !== '') {
-    const { sawPid, sawName, openNames } = parseLsofBatchOpenNames(stdout);
-    if (!sawPid || !sawName || openNames.size === 0) {
+    const parsed = parseLsofBatchOpenNames(stdout);
+    if (!parsed.ok || parsed.names.length === 0) {
       for (const f of chunk) results.set(f, 'unknown');
       return;
     }
-    for (const f of chunk) {
-      if (openNames.has(f) || openNames.has(safeRealpath(f))) {
-        results.set(f, 'occupied');
-      } else {
-        results.set(f, 'idle');
+
+    const candidateLookup = new Map();
+    const addCandidateKey = (key, candidate) => {
+      if (!key) return;
+      let set = candidateLookup.get(key);
+      if (!set) {
+        set = new Set();
+        candidateLookup.set(key, set);
       }
+      set.add(candidate);
+    };
+    for (const f of chunk) {
+      addCandidateKey(f, f);
+      const rp = safeRealpath(f);
+      if (rp !== f) addCandidateKey(rp, f);
+    }
+
+    const occupied = new Set();
+    let hasUnmatchedName = false;
+    for (const rawName of parsed.names) {
+      const cleaned = rawName.replace(/ \(deleted\)$/, '');
+      const probeKeys = new Set([
+        rawName,
+        cleaned,
+        safeRealpath(rawName),
+        safeRealpath(cleaned),
+      ]);
+      let matchedCount = 0;
+      for (const key of probeKeys) {
+        const matched = candidateLookup.get(key);
+        if (matched) {
+          for (const candidate of matched) {
+            occupied.add(candidate);
+            matchedCount += 1;
+          }
+        }
+      }
+      if (matchedCount === 0) {
+        hasUnmatchedName = true;
+      }
+    }
+
+    const unmatchedState = hasUnmatchedName ? 'unknown' : 'idle';
+    for (const f of chunk) {
+      results.set(f, occupied.has(f) ? 'occupied' : unmatchedState);
     }
     return;
   }
@@ -403,7 +470,7 @@ export function checkFileOpenViaLsof(filePath, lsofBin, spawnFn = spawnSync) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const verdict = evaluateLsofResult(proc, filePath);
-  if (verdict === 'idle' && isBenignLsofStderr(proc?.stderr, filePath)) return 'idle';
+  if (verdict === 'idle' && isBenignLsofStderrForFile(proc?.stderr, filePath)) return 'idle';
   if (verdict === 'occupied') return 'occupied';
   return 'unknown';
 }
@@ -648,10 +715,11 @@ export async function scanCliSessions({
     : (platform !== 'win32' ? ['/usr/sbin/lsof', '/usr/bin/lsof'].find((p) => existsSync(p)) || null : null);
   const lsofAvailable = Boolean(resolvedLsof);
   const reclaimable = [];
+  let reclaimableFiles = 0;
   let reclaimableBytes = 0;
 
   if (mode === 'stats') {
-    // 个人机 stats 模式：只统计体积与可回收量，绝不删除，也不调用 lsof
+    // 个人机 stats 模式：只统计体积与可回收量，绝不删除，也不调用 lsof，且保持 reclaimable 为 [] 避免报表膨胀
     for (const f of expiredCandidates) {
       if (!cindy.ok) {
         skipped.cindyUnreadable += 1;
@@ -661,7 +729,7 @@ export async function scanCliSessions({
         skipped.activeSession += 1;
         continue;
       }
-      reclaimable.push(f);
+      reclaimableFiles += 1;
       reclaimableBytes += f.bytes;
     }
   } else if (!cindy.ok) {
@@ -697,6 +765,7 @@ export async function scanCliSessions({
         continue;
       }
       reclaimable.push(f);
+      reclaimableFiles += 1;
       reclaimableBytes += f.bytes;
     }
   }
@@ -720,7 +789,7 @@ export async function scanCliSessions({
     totalBytes,
     expiredFiles,
     expiredBytes,
-    reclaimableFiles: reclaimable.length,
+    reclaimableFiles,
     reclaimableBytes,
     reclaimable,
     skipped,
