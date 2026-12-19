@@ -33,6 +33,7 @@ import {
   executePlan,
 } from '../scripts/lethe-agent.mjs';
 import {
+  checkFilesOpenViaLsofBatch,
   inspectOrphanProcesses,
   inspectZombieTmux,
   isProtectedCliPath,
@@ -811,9 +812,10 @@ describe('cli-session-reclaim four hard gates, tmux, and orphan processes', () =
 
     const mockSpawn = (cmd, args) => {
       if (cmd === '/usr/bin/lsof') {
-        const target = args[args.length - 1];
-        if (target === openByLsofLog) {
-          return { status: 0, stdout: 'p555\ncclaude\n', stderr: '' };
+        const sepIdx = args.indexOf('--');
+        const batchFiles = sepIdx >= 0 ? args.slice(sepIdx + 1) : [args[args.length - 1]];
+        if (batchFiles.includes(openByLsofLog)) {
+          return { status: 0, stdout: `p555\ncclaude\nn${openByLsofLog}\n`, stderr: '' };
         }
         return {
           status: 1,
@@ -824,10 +826,26 @@ describe('cli-session-reclaim four hard gates, tmux, and orphan processes', () =
       return { error: { code: 'ENOENT' }, status: -1, stdout: '', stderr: '' };
     };
 
-    // Stats mode: NEVER deletes anything
-    const statsRes = await scanCliSessions({ mode: 'stats', retentionDays: 7, home, appData, nowMs, platform: 'linux' });
+    // Stats mode: NEVER deletes anything and invokes lsof 0 times while counting reclaimableFiles/Bytes
+    let statsLsofCalls = 0;
+    const statsRes = await scanCliSessions({
+      mode: 'stats',
+      retentionDays: 7,
+      home,
+      appData,
+      nowMs,
+      platform: 'linux',
+      lsofBin: '/usr/bin/lsof',
+      spawnFn: (cmd, args) => {
+        if (cmd === '/usr/bin/lsof') statsLsofCalls += 1;
+        return mockSpawn(cmd, args);
+      },
+    });
+    expect(statsLsofCalls).toBe(0);
     expect(statsRes.totalFiles).toBe(10);
     expect(statsRes.expiredFiles).toBe(9);
+    expect(statsRes.reclaimableFiles).toBe(8);
+    expect(statsRes.reclaimableBytes).toBeGreaterThan(0);
     expect(existsSync(oldClaude)).toBe(true);
 
     // Fail-closed when lsof unavailable
@@ -883,6 +901,140 @@ describe('cli-session-reclaim four hard gates, tmux, and orphan processes', () =
     for (const f of [freshLog, activeLog, openByLsofLog, protectedSettings, protectedEnv, protectedDb, protectedOutside, targetOutside]) {
       expect(existsSync(f), `must remain untouched: ${f}`).toBe(true);
     }
+  });
+
+  it('batches lsof calls (150 expired files -> 2 invocations: 100 + 50), isolates open files, handles vanished files, and fails closed on bad lsof output', async () => {
+    const root = makeTempDir('lethe-cli-lsof-batch-');
+    const home = join(root, 'home');
+    const appData = join(root, 'config');
+    mkdirSync(join(appData, 'CindyGlobal'), { recursive: true });
+    const nowMs = Date.now();
+
+    const dbPath = join(appData, 'CindyGlobal', 'cindy.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, source TEXT, working_dir TEXT, worktree_path TEXT, parent_session_id TEXT, remote_host_id TEXT, extra_dirs TEXT, writable_dirs TEXT);');
+    db.prepare('INSERT INTO sessions (id, status, source, working_dir, worktree_path) VALUES (?, ?, ?, ?, ?)')
+      .run('active-batch-sess-999', 'running', 'desktop', '/home/cindy/p', '');
+    db.close();
+
+    // 150 expired non-active files + 1 active expired file (excluded by Gate 4 before lsof!)
+    const expiredFiles = [];
+    for (let i = 0; i < 150; i += 1) {
+      const fp = join(home, '.claude', 'projects', 'batch', `sess-${String(i).padStart(3, '0')}.jsonl`);
+      touchAgedFile(fp, `{"i":${i}}\n`, 10, nowMs);
+      expiredFiles.push(fp);
+    }
+    const activeExcluded = join(home, '.claude', 'projects', 'batch', 'active-batch-sess-999.jsonl');
+    touchAgedFile(activeExcluded, '{"active":true}\n', 10, nowMs);
+
+    const openFileA = expiredFiles[12];
+    const openFileB = expiredFiles[125];
+
+    // 1. stats mode invokes lsof 0 times while counting reclaimableFiles/reclaimableBytes
+    let statsCalls = 0;
+    const statsRes = await scanCliSessions({
+      mode: 'stats',
+      retentionDays: 7,
+      home,
+      appData,
+      nowMs,
+      platform: 'linux',
+      lsofBin: '/usr/bin/lsof',
+      spawnFn: (cmd) => {
+        if (cmd === '/usr/bin/lsof') statsCalls += 1;
+        return { status: 1, stdout: '', stderr: '' };
+      },
+    });
+    expect(statsCalls).toBe(0);
+    expect(statsRes.expiredFiles).toBe(151);
+    expect(statsRes.reclaimableFiles).toBe(150);
+    expect(statsRes.reclaimableBytes).toBeGreaterThan(0);
+
+    // 2. Fail-closed cases: truncated p-without-n, process error, and non-benign stderr -> 0 deleted!
+    for (const badResponse of [
+      { status: 0, stdout: 'p999\ncnode\n', stderr: '' },
+      { error: new Error('ETIMEDOUT'), status: null, stdout: '', stderr: '' },
+      { status: 1, stdout: '', stderr: 'lsof: permission denied\n' },
+      { status: 2, stdout: '', stderr: 'lsof: fatal error\n' },
+    ]) {
+      const badRes = await reclaimCliSessions({
+        apply: true,
+        retentionDays: 7,
+        home,
+        appData,
+        nowMs,
+        platform: 'linux',
+        lsofBin: '/usr/bin/lsof',
+        spawnFn: (cmd) => {
+          if (cmd === '/usr/bin/lsof') return badResponse;
+          return { error: { code: 'ENOENT' }, status: -1, stdout: '', stderr: '' };
+        },
+      });
+      expect(badRes.deletedFiles).toBe(0);
+      expect(badRes.skipped.lsofUnknown).toBe(150);
+    }
+
+    // 3. Vanished file mid-scan does not poison the rest of the batch
+    const vanishedPath = join(home, '.claude', 'projects', 'batch', 'vanished-mid-scan.jsonl');
+    const peerA = expiredFiles[0];
+    const peerB = expiredFiles[1];
+    let vanishedCalls = 0;
+    const vanishedStates = checkFilesOpenViaLsofBatch(
+      [vanishedPath, peerA, peerB],
+      '/usr/bin/lsof',
+      (_cmd, args) => {
+        vanishedCalls += 1;
+        const files = args.slice(args.indexOf('--') + 1);
+        if (files.includes(vanishedPath)) {
+          return { status: 1, stdout: '', stderr: `lsof: status error on ${vanishedPath}: No such file or directory\n` };
+        }
+        return { status: 0, stdout: `p42\ncnode\nn${peerA} (deleted)\n`, stderr: '' };
+      },
+    );
+    expect(vanishedCalls).toBe(2);
+    expect(vanishedStates.get(vanishedPath)).toBe('unknown');
+    expect(vanishedStates.get(peerA)).toBe('occupied');
+    expect(vanishedStates.get(peerB)).toBe('idle');
+
+    // 4. Full reclaim on 150 expired files invokes lsof ONLY 2 times (100 + 50), skips the 2 open files, and reclaims 148 idle peers
+    const batchSizesSeen = [];
+    const applyRes = await reclaimCliSessions({
+      apply: true,
+      retentionDays: 7,
+      home,
+      appData,
+      nowMs,
+      platform: 'linux',
+      lsofBin: '/usr/bin/lsof',
+      spawnFn: (cmd, args) => {
+        if (cmd === '/usr/bin/lsof') {
+          const files = args.slice(args.indexOf('--') + 1);
+          batchSizesSeen.push(files.length);
+          expect(files).not.toContain(activeExcluded);
+          const openInBatch = files.filter((f) => f === openFileA || f === openFileB);
+          if (openInBatch.length > 0) {
+            const out = openInBatch.map((f, idx) => `p${700 + idx}\ncnode\nn${f}\n`).join('');
+            return {
+              status: 0,
+              stdout: out,
+              stderr: "lsof: WARNING: can't stat() fuse.portal file system /run/user/1001/doc\nOutput information may be incomplete.\n",
+            };
+          }
+          return { status: 1, stdout: '', stderr: '' };
+        }
+        return { error: { code: 'ENOENT' }, status: -1, stdout: '', stderr: '' };
+      },
+    });
+
+    expect(batchSizesSeen).toEqual([100, 50]);
+    expect(applyRes.deletedFiles).toBe(148);
+    expect(applyRes.skipped.activeSession).toBe(1);
+    expect(applyRes.skipped.openByLsof).toBe(2);
+    expect(existsSync(activeExcluded)).toBe(true);
+    expect(existsSync(openFileA)).toBe(true);
+    expect(existsSync(openFileB)).toBe(true);
+    expect(existsSync(expiredFiles[0])).toBe(false);
+    expect(existsSync(expiredFiles[149])).toBe(false);
   });
 
   it('inspectZombieTmux handles missing tmux cleanly and only kills idle detached zero-child shell sessions', () => {

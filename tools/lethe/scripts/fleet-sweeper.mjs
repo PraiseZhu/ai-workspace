@@ -179,7 +179,7 @@ function acquireHubLock(lockFile) {
   }
 }
 
-function runAsync(cmd, args, { timeout = 90_000, input, env, signal } = {}) {
+export function runAsync(cmd, args, { timeout = 90_000, input, env, signal } = {}) {
   return new Promise((resolvePromise) => {
     if (signal?.aborted) {
       resolvePromise({ ok: false, status: -1, stdout: '', stderr: '', timedOut: true });
@@ -193,22 +193,26 @@ function runAsync(cmd, args, { timeout = 90_000, input, env, signal } = {}) {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
-    const timer = signal ? undefined : setTimeout(() => { timedOut = true; child.kill('SIGTERM'); }, timeout);
+    let settled = false;
+    let timer;
     const finish = (ok, status, error = stderr) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       resolvePromise({ ok, status, stdout, stderr: error, timedOut });
     };
     const abort = () => {
       timedOut = true;
-      child.kill('SIGKILL');
-      // An SSH descendant can hold these pipes open after the direct child exits.
+      try { child.kill('SIGKILL'); } catch {}
+      // An SSH descendant (e.g. ControlMaster mux) can hold these pipes open after the direct child exits.
       child.stdout.destroy();
       child.stderr.destroy();
       child.stdin?.destroy();
       child.unref();
       finish(false, -1);
     };
+    timer = signal ? undefined : setTimeout(abort, timeout);
     signal?.addEventListener('abort', abort, { once: true });
     child.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; });
     child.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
@@ -244,8 +248,8 @@ export async function runLinuxSsh(dev, cmd, { timeout, signal, input, needNode =
   const wrapped = shellWrap(fullInner);
   const hosts = [dev.sshHost, dev.sshHostAlt].filter(Boolean);
   let last = null;
+  const sshArgs = [...SSH_COMMON_ARGS, ...SSH_ARCHIVE_ARGS];
   for (const host of hosts) {
-    const sshArgs = signal ? [...SSH_COMMON_ARGS, ...SSH_ARCHIVE_ARGS] : SSH_COMMON_ARGS;
     const r = await runAsyncFn('ssh', [...sshArgs, host, wrapped], {
       timeout,
       signal,

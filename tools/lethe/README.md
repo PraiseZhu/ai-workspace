@@ -256,7 +256,7 @@ npm install && npm test
    - 触发唤醒时，中枢确定性渲染 4–6 行、≤ 1500 字的脱敏中文简报至 `state/pending_briefing.md`（自动屏蔽绝对路径、64 位 ID、IPv4 与密钥前缀）。
    - 两条 Cindy 定时任务采用 `scripts/lib/deepseek-prompts.mjs` 维护的唯一真源超简 3 步 SOP：
      - **`597d2f89`（全设备总扫地僧汇报，`FLEET_BRIEFING_PROMPT`）：** 1) 仅读 `state/pending_briefing.md`（严禁跑 shell/脚本）；2) 不改任何数字忠实输出 4–6 行脱敏中文（≤ 1500 字）；3) 调一次 `schedule_notify_current_run` 结束。
-     - **`ba78e3b7`（全设备会话归档，`SESSION_ARCHIVE_PROMPT`）：** 1) 读 `state/archive-batches.json`（不跨设备混批、不改 ID、不碰 `orcaOrphans`）；2) 逐批调 `archive_sessions`（忽略 `NOT_FOUND`/已归档；整批失败时在同设备内对半拆一次重试）；3) 全成功调 `schedule_silence_current_run`，重试后仍失败则 2–3 句写明设备/数量/报错前 200 字并调 `schedule_notify_current_run`。
+     - **`ba78e3b7`（全设备会话归档，`SESSION_ARCHIVE_PROMPT`）：** 1) 读 `state/archive-batches.json`（不跨设备混批、不改 ID、不碰 `orcaOrphans`）；2) 逐批调 `archive_sessions`（忽略 `NOT_FOUND`/已归档；整批失败时在同设备内对半拆一次重试）；3) 全成功调 `schedule_silence_current_run`，重试后仍失败则仅汇报失败设备（1–2 句超简中文、总计 ≤ 180 字，写明失败设备名/失败数量/报错前 120 字，不提已成功设备或 `NOT_FOUND` 条目），并以空对象 `{}` 或 ≤ 80 字单句摘要调 `schedule_notify_current_run`（不重复长正文）。
    - 契约回归与真机实测评测见 `test/deepseek-contract.eval.mjs`（离线 `--mock` 跑 6 题机械校验，实测 `--live` 通过 `LETHE_EVAL_API_URL` / `LETHE_EVAL_API_KEY` 验证 DeepSeek 6/6 全过）。
 
 ### 深度版（2026-11-29，#17）
