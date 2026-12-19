@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
@@ -573,6 +574,11 @@ describe('Linux cloud SSH, multi-cloud /tmp reclaim, and pending_briefing.md san
     const remoteScript = calls[1].args[calls[1].args.length - 1];
     expect(remoteScript).toContain('ubuntu');
     expect(remoteScript).toContain('LETHE_NODE');
+    expect(remoteScript).toContain('</dev/null');
+    const bashCheck = spawnSync('bash', ['-n', '-c', remoteScript], { encoding: 'utf8' });
+    if (bashCheck.error?.code !== 'ENOENT') {
+      expect(bashCheck.status, bashCheck.stderr).toBe(0);
+    }
   });
 
   it('collectDeviceInventory and executeDevicePlan sync thin agent, pass Linux cloud flags, and stream plan via stdin without /tmp', async () => {
@@ -619,7 +625,7 @@ describe('Linux cloud SSH, multi-cloud /tmp reclaim, and pending_briefing.md san
     const stateDir = makeStateDir();
     const seenPlans = {};
     const tmpCalls = [];
-    const bwh = { ...sgCloud, id: 'bwh-la', displayName: 'US-Linux', sshHost: 'bwh-la', sshHostAlt: undefined, lowPriority: true, minFreeGb: 20, maxRecoveryGb: 3 };
+    const bwh = { ...sgCloud, id: 'bwh-la', displayName: 'US-Linux', sshHost: 'bwh-la', sshHostAlt: undefined, serviceUser: 'cindy', lowPriority: true, minFreeGb: 20, maxRecoveryGb: 3 };
     const configOverride = {
       stateDir,
       thresholds: { defaultMinFreeGb: 30, maxRecoveryGb: 25, staleDirtyBacklogDays: 7 },
@@ -640,11 +646,19 @@ describe('Linux cloud SSH, multi-cloud /tmp reclaim, and pending_briefing.md san
             sessionHealth: { ok: true },
             candidates: [],
             errors: [],
+            cliReclaim: { totalBytes: 0, deletedFiles: 0, deletedBytes: 0 },
           },
         }),
         executeDevice: async (dev, _self, plan) => {
           seenPlans[dev.id] = plan;
-          return { ok: true, reclaimed: 0, failed: 0, results: [], cliReclaim: { reclaimedBytes: 25 * 1024 ** 2, reclaimedFiles: 4 } };
+          return {
+            ok: true,
+            reclaimed: 0,
+            failed: 0,
+            results: [],
+            cliReclaimResult: { deletedFiles: 4, deletedBytes: 25 * 1024 ** 2, reclaimedBytes: 25 * 1024 ** 2 },
+            ...(dev.id === 'sg-cindy' ? { lowDiskGuardTriggered: true, lowDiskSkipped: 1 } : {}),
+          };
         },
         runCloud: (opts) => {
           tmpCalls.push(opts);
@@ -660,10 +674,16 @@ describe('Linux cloud SSH, multi-cloud /tmp reclaim, and pending_briefing.md san
       minFreeBytes: 15 * 1024 ** 3,
       cliReclaim: { enabled: true, retentionDays: 7, tmuxIdleHours: 24, orphanMinHours: 24, killOrphans: true },
     });
-    // Non-lowPriority cloud runs before lowPriority bwh-la.
+    // Non-lowPriority cloud runs before lowPriority bwh-la, and bwh-la passes serviceUser='cindy'.
     expect(tmpCalls.map((c) => c.deviceId)).toEqual(['sg-cindy', 'bwh-la']);
-    expect(report.devices['sg-cindy'].cliReclaim).toEqual({ reclaimedBytes: 25 * 1024 ** 2, reclaimedFiles: 4 });
+    expect(tmpCalls[0].serviceUser).toBeUndefined();
+    expect(tmpCalls[1].serviceUser).toBe('cindy');
+    expect(report.devices['sg-cindy'].cliReclaim).toEqual({ deletedFiles: 4, deletedBytes: 25 * 1024 ** 2, reclaimedBytes: 25 * 1024 ** 2 });
+    expect(report.devices['sg-cindy'].lowDiskGuardTriggered).toBe(true);
+    expect(report.devices['sg-cindy'].lowDiskSkipped).toBe(1);
     expect(report.devices['sg-cindy'].tmpReclaim.removed).toEqual(['/tmp/fleet-pr-test-old']);
+    const rendered = renderPendingBriefingMd(report, report);
+    expect(rendered).toContain('50.0 MB（8 文件）');
   });
 
   it('sanitizeBriefingText and renderPendingBriefingMd redact paths, 64-hex IDs, IPv4, and secret tokens within 4-6 lines and <= 1500 chars', () => {

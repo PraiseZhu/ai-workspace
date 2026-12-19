@@ -440,30 +440,32 @@ describe('expired recovery packs are pruned and counted in both Cindy profiles (
 });
 
 describe('archive batching, Linux cloud archive-gate, and archive-batches.json state output', () => {
-  it('buildArchiveBatches groups strictly by device (local vs deviceId), chunks <= 20, and keeps exact target strings', () => {
+  it('buildArchiveBatches groups strictly by device (local vs deviceId), chunks <= 20, exposes human device name separately from deviceId, and keeps exact target strings', () => {
+    const sgHexId = '1111111111111111111111111111111111111111111111111111111111111111';
     const lines = [
       ...Array.from({ length: 25 }, (_, i) => `ARCHIVE_SESSION|local-s${i}|m4-pro|T${i}|done`),
-      ...Array.from({ length: 22 }, (_, i) => `ARCHIVE_SESSION|DEV-SG::sg-s${i}|sg-google|T${i}|done`),
+      ...Array.from({ length: 22 }, (_, i) => `ARCHIVE_SESSION|${sgHexId}::sg-s${i}|sg-google|T${i}|done`),
       'ARCHIVE_SESSION|DEV-M1::m1-s0|m1-max|T0|done',
     ];
     const batches = buildArchiveBatches(lines, { maxBatchSize: 20 });
-    expect(batches.map((b) => [b.device, b.count])).toEqual([
-      ['local', 20],
-      ['local', 5],
-      ['DEV-SG', 20],
-      ['DEV-SG', 2],
-      ['DEV-M1', 1],
+    expect(batches.map((b) => [b.device, b.deviceId, b.count])).toEqual([
+      ['m4-pro', 'local', 20],
+      ['m4-pro', 'local', 5],
+      ['sg-google', sgHexId, 20],
+      ['sg-google', sgHexId, 2],
+      ['m1-max', 'DEV-M1', 1],
     ]);
     for (const batch of batches) {
       expect(batch.targets.length).toBeLessThanOrEqual(20);
+      expect(batch.device).not.toMatch(/^[0-9a-f]{64}$/i);
       for (const target of batch.targets) {
-        if (batch.device === 'local') expect(target.includes('::')).toBe(false);
-        else expect(target.startsWith(`${batch.device}::`)).toBe(true);
+        if (batch.deviceId === 'local') expect(target.includes('::')).toBe(false);
+        else expect(target.startsWith(`${batch.deviceId}::`)).toBe(true);
       }
     }
     expect(batches.flatMap((b) => b.targets)).toEqual([
       ...Array.from({ length: 25 }, (_, i) => `local-s${i}`),
-      ...Array.from({ length: 22 }, (_, i) => `DEV-SG::sg-s${i}`),
+      ...Array.from({ length: 22 }, (_, i) => `${sgHexId}::sg-s${i}`),
       'DEV-M1::m1-s0',
     ]);
   });

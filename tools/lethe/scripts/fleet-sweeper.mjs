@@ -117,12 +117,13 @@ const FALLBACK_THIN_AGENT_SYNC = {
       'LETHE_NODE=""',
       `for _cand in ${quoted} "$(command -v node 2>/dev/null || true)"; do`,
       '  [ -n "$_cand" ] && [ -x "$_cand" ] || continue',
-      '  if "$_cand" -e "process.exit(Number(process.versions.node.split(\'.\')[0]) >= 22 ? 0 : 1)" >/dev/null 2>&1; then',
-      '    LETHE_NODE="$_cand"; break',
+      '  if "$_cand" -e "process.exit(Number(process.versions.node.split(\'.\')[0]) >= 22 ? 0 : 1)" </dev/null >/dev/null 2>&1; then',
+      '    LETHE_NODE="$_cand"',
+      '    break',
       '  fi',
       'done',
       'if [ -z "$LETHE_NODE" ]; then echo "missing node >= 22" >&2; exit 127; fi',
-    ].join('; ');
+    ].join('\n');
   },
   async syncThinAgent(dev, { dryRun = false } = {}) {
     const user = dev?.serviceUser || 'cindy';
@@ -212,7 +213,10 @@ function runAsync(cmd, args, { timeout = 90_000, input, env, signal } = {}) {
     child.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
     child.on('error', (err) => finish(false, -1, `${stderr}\n${err.message}`));
     child.on('close', (code) => finish(!timedOut && code === 0, code ?? -1));
-    if (usePipe) child.stdin.end(input);
+    if (usePipe) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    }
   });
 }
 
@@ -234,7 +238,7 @@ export async function runLinuxSsh(dev, cmd, { timeout, signal, input, needNode =
   const syncMod = thinAgentSync || await loadThinAgentSync();
   const { shellWrap } = syncMod.buildLinuxExecPrefix(dev);
   const fullInner = needNode
-    ? `${syncMod.buildNodeResolverSnippet(dev.nodeBinCandidates)}; ${cmd}`
+    ? `${syncMod.buildNodeResolverSnippet(dev.nodeBinCandidates)}\n${cmd}`
     : cmd;
   const wrapped = shellWrap(fullInner);
   const hosts = [dev.sshHost, dev.sshHostAlt].filter(Boolean);
@@ -908,7 +912,8 @@ export function buildArchiveBatches(lines = [], { maxBatchSize = 20 } = {}) {
       const chunk = group.entries.slice(i, i + limit);
       batches.push({
         batchIndex: batches.length + 1,
-        device: group.device,
+        device: group.deviceName,
+        deviceId: group.device,
         deviceName: group.deviceName,
         count: chunk.length,
         targets: chunk.map((e) => e.target),
@@ -1128,8 +1133,8 @@ export function renderPendingBriefingMd(briefing = {}, report = {}) {
     if (cli && typeof cli === 'object') {
       const isCloud = info.profile && info.profile !== 'workstation';
       if (isCloud) {
-        cloudCliFreedBytes += Number(cli.reclaimedBytes ?? cli.freedBytes ?? 0) || 0;
-        cloudCliFreedFiles += Number(cli.reclaimedFiles ?? cli.removedFiles ?? 0) || 0;
+        cloudCliFreedBytes += Number(cli.reclaimedBytes ?? cli.deletedBytes ?? cli.freedBytes ?? 0) || 0;
+        cloudCliFreedFiles += Number(cli.deletedFiles ?? cli.reclaimedFiles ?? cli.removedFiles ?? 0) || 0;
       } else {
         wsCliTotalBytes += Number(cli.totalBytes ?? cli.bytes ?? 0) || 0;
       }
@@ -1509,7 +1514,9 @@ export async function runFleetSweeper({
         kept: kept.length,
         blocked: blocked.length,
         archivedSession,
-        cliReclaim: execRes.cliReclaim ?? inv.cliReclaim ?? inv.cliStats ?? null,
+        cliReclaim: execRes.cliReclaimResult ?? execRes.cliReclaim ?? inv.cliReclaim ?? inv.cliStats ?? null,
+        ...(execRes.lowDiskGuardTriggered ? { lowDiskGuardTriggered: true } : {}),
+        ...(Number(execRes.lowDiskSkipped) > 0 ? { lowDiskSkipped: Number(execRes.lowDiskSkipped) } : {}),
         tmpReclaim: null,
         actions: plan.actions,
         execResults: execRes.results || [],
@@ -1532,6 +1539,7 @@ export async function runFleetSweeper({
           sshHostAlt: dev.sshHostAlt,
           deviceId: dev.id,
           lowPriority: Boolean(dev.lowPriority),
+          serviceUser: dev.lowPriority ? dev.serviceUser : undefined,
           maxAgeHours: dev.tmpMaxAgeHours ?? 24,
           lockPath: dev.tmpLockPath || '/tmp/cloud-pr-test.lock',
           dryRun: mode !== 'tick',

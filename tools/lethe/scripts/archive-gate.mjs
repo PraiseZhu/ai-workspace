@@ -29,7 +29,14 @@ const WATCH_IDLE_MIN = 120;
 const FIXER_TITLE_PREFIX = '修复员 · ';
 const FIXER_IDLE_MIN = 120;
 export const DEFAULT_ARCHIVE_POLICY = { scheduledQuietMinutes: 5, scheduledNotifiedMinutes: 30, dispatchedMinutes: 10, workerFallbackMinutes: 120 };
-const archivePolicy = () => JSON.parse(readFileSync(new URL('../config/fleet-sweeper.config.json', import.meta.url), 'utf8')).archivePolicy;
+const archivePolicy = () => {
+  try {
+    return JSON.parse(readFileSync(new URL('../config/fleet-sweeper.config.json', import.meta.url), 'utf8')).archivePolicy ?? DEFAULT_ARCHIVE_POLICY;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return DEFAULT_ARCHIVE_POLICY;
+    throw error;
+  }
+};
 // 已合并不会再变，缓存 24 小时；已关闭的 PR 可能被重新打开，不缓存；开着的缓存 10 分钟（只会让会话多留一会儿）。
 const CACHE_TTL_MS = { MERGED: 24 * 3600 * 1000, OPEN: 10 * 60 * 1000 };
 const CACHE_PATH = () => process.env.LETHE_GATE_CACHE || join(import.meta.dirname, '..', 'state', 'archive-gate-cache.json');
@@ -560,6 +567,15 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
     const orphanMeta = isOrcaOrphan
       ? { orcaOrphan: true, teamId: worker.team_id ?? null, leadSessionId: worker.lead_session_id ?? null }
       : {};
+    if (isOrcaOrphan) {
+      decisions.set(id, {
+        archive: false,
+        reason: 'Orca 活跃团队孤儿 worker（lead 已归档或缺失）',
+        ...orphanMeta,
+        title: session?.title,
+      });
+      continue;
+    }
     const kind = session ? toSessionKind({ session, origin: origins.get(id), watchLead: watchSessions.has(id) }) : 'user';
     const superseded = isSuperseded(id);
     // 盯梢开的会话按盯梢登记的 PR 判断（会话就是为这个 PR 开的），聊天里顺带提到的其他 PR 不算；

@@ -1572,12 +1572,23 @@ describe('Orca orphan isolation and stale user session summary', () => {
       title: 'Orphan Archived Lead',
       teamId: 'team-arch',
       leadSessionId: 'lead-archived',
+      reason: 'Orca 活跃团队孤儿 worker（lead 已归档或缺失）',
     });
+
+    // `check` MUST print 跳过 for orphan workers and make zero gh API calls.
+    const checked = f.run(['check', 'w-orphan-arch', 'w-orphan-pr']);
+    expect(checked.status, checked.stderr).toBe(0);
+    expect(checked.stdout.trim().split('\n')).toEqual([
+      '跳过|w-orphan-arch|Orca 活跃团队孤儿 worker（lead 已归档或缺失）',
+      '跳过|w-orphan-pr|Orca 活跃团队孤儿 worker（lead 已归档或缺失）',
+    ]);
+    expect(f.calls()).toBe(0);
 
     // Plain list command also strips all Orca orphans.
     const plain = f.run(['list']);
     expect(plain.status, plain.stderr).toBe(0);
     expect(plain.stdout.trim()).toBe('ARCHIVE_SESSION|w-closed-team|Closed Team Worker|Orca worker 已标记收尾');
+    expect(f.calls()).toBe(0);
   });
 
   it('degrades gracefully when orca_workers or orca_teams tables or columns are missing', () => {
