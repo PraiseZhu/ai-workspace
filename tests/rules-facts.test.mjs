@@ -75,20 +75,26 @@ test('SG-Cindy (cindy-sg-cindy) alone may host panoptes post-merge and nightly t
   const row = (host) => lines.find((line) => line.startsWith('| **`' + host + '`**'));
   assert.equal(row('cindy-cloud'), undefined, '退役节点 cindy-cloud 不应再出现在活跃节点表中');
   assert.match(row('praise-cloud'), /`US-Google`/);
+  assert.match(row('praise-cloud'), /\*\*严禁\*\*派发任何 PR 测试/);
   assert.match(row('praise-cloud'), /严禁挂常驻业务定时任务/);
   assert.match(row('praise-cloud'), /严禁[^\n|]*`xd` 国模/);
   assert.match(row('bwh-la'), /`US-Linux`/);
   assert.match(row('bwh-la'), /仍\*\*严禁\*\*派发测试、`xd` 国模、重型构建、无头浏览器矩阵、Orca Worker、业务定时任务或非授权业务 SSH/);
   assert.doesNotMatch(row('bwh-la'), /Devin/, 'bwh-la 不应保留已删的 Devin 独占描述');
   assert.match(row('praise-cloud-sg'), /`SG-Google`/);
+  assert.match(row('praise-cloud-sg'), /跑 Cindy AI（`xd`）国模/);
+  assert.doesNotMatch(row('praise-cloud-sg'), /放行的非 Claude 模型|visionVerified/, 'SG-Google xd 规则不得混入非国模/visionVerified 放行');
   assert.match(row('praise-cloud-sg'), /严禁挂常驻业务定时任务/);
   assert.match(row('praise-cloud-sg'), /严禁[^\n|]*Claude/);
   for (const host of ['praise-cloud', 'bwh-la', 'praise-playstation', 'praise-cloud-sg']) {
     assert.doesNotMatch(row(host), /panoptes|合并后测试|夜间测试/, `${host} 不得出现测试定时放行`);
   }
   assert.match(row('cindy-sg-cindy'), /`SG-Cindy`/);
+  assert.match(row('cindy-sg-cindy'), /只跑 Cindy AI（`xd`）国模白名单（`domesticOnly`）/);
   assert.match(row('cindy-sg-cindy'), /panoptes 合并后测试与夜间测试/);
-  assert.match(row('cindy-sg-cindy'), /严禁[^\n|]*Claude/);
+  assert.match(row('cindy-sg-cindy'), /严禁非国产模型/);
+  assert.match(row('cindy-sg-cindy'), /严禁[^\n|]*Claude[^\n|]*Antigravity/);
+  assert.doesNotMatch(row('cindy-sg-cindy'), /放行的非 Claude 模型|visionVerified/, 'SG-Cindy 不得放行非国模或混入 visionVerified');
 });
 
 test('fleet-topology and testing-standard both record grokbot-box and cindy-cloud retirement and SG-Cindy / SG-Google test hosts', () => {
@@ -96,11 +102,14 @@ test('fleet-topology and testing-standard both record grokbot-box and cindy-clou
     'global-rules/fleet-topology.md': [
       '`SG-Cindy`（`cindy-sg-cindy`）',
       '`SG-Google`（`praise-cloud-sg`）',
+      '`SG-Cindy`（`cindy-sg-cindy`）与 `SG-Google`（`praise-cloud-sg`）只放 `praise-handtest`',
       '`cindy-sg-cindy`（`SG-Cindy`）后续承接 panoptes 合并后测试与夜间测试的定时',
     ],
     'global-rules/testing-standard.md': [
       '`SG-Cindy`（`cindy-sg-cindy`）',
       '`SG-Google`（`praise-cloud-sg`）',
+      '严禁派往 `US-Google`（`praise-cloud`）或 `US-Linux`（`bwh-la`）',
+      '`US-Google`（`praise-cloud`）与 `US-Linux`（`bwh-la`）严禁跑测试',
       'panoptes 的合并后测试（补漏）与夜间测试后续改由 `SG-Cindy`（`cindy-sg-cindy`）承接',
     ],
   };
@@ -112,6 +121,10 @@ test('fleet-topology and testing-standard both record grokbot-box and cindy-clou
     assert.ok(text.includes('只测新仓 `xindong/cindy-mivo-plugin`'), `${path} 缺只测新仓`);
     assert.ok(text.includes('`deepseek/deepseek-flash:discount`'), `${path} 缺白名单模型`);
   }
+  const testingText = readFileSync(new URL('global-rules/testing-standard.md', repo), 'utf8');
+  const sec5 = testingText.slice(testingText.indexOf('## 五、电脑操控手测'));
+  assert.match(sec5, /`SG-Cindy`（`cindy-sg-cindy`）只许 Cindy AI（`xd`）国模白名单（`domesticOnly`，严禁 Claude、Antigravity 与非国模）/);
+  assert.doesNotMatch(sec5, /放行的非 Claude 模型|visionVerified/, 'testing-standard.md 第五节 SG-Cindy 护栏不得放行非国模');
 });
 
 test('device role keywords appear only in fleet-topology and one CLAUDE summary', () => {
