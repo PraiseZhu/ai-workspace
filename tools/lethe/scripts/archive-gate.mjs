@@ -25,6 +25,9 @@ import { inspectReadOnlySqliteMode, openReadOnlyNodeSqlite, sqliteReadOnlyLocati
 import { toSweeperPath } from './lib/sweeper-path.mjs';
 
 const WATCH_IDLE_MIN = 120;
+// 对账按需新建的一次性修复员会话（reconcile-tick.py 的 format_fixer_title）。出错停住时写不出【已收尾】，按空闲 2 小时归档（#367）。
+const FIXER_TITLE_PREFIX = '修复员 · ';
+const FIXER_IDLE_MIN = 120;
 export const DEFAULT_ARCHIVE_POLICY = { scheduledQuietMinutes: 5, scheduledNotifiedMinutes: 30, dispatchedMinutes: 10, workerFallbackMinutes: 120 };
 const archivePolicy = () => JSON.parse(readFileSync(new URL('../config/fleet-sweeper.config.json', import.meta.url), 'utf8')).archivePolicy;
 // 已合并不会再变，缓存 24 小时；已关闭的 PR 可能被重新打开，不缓存；开着的缓存 10 分钟（只会让会话多留一会儿）。
@@ -347,9 +350,40 @@ export function hasCloseoutMarker(content) {
   return lastIsMarker;
 }
 
-/** 归档判定（纯函数）。缺失的保护证据或 PR 状态按保留处理。 */
+/** 对账修复员：标题以「修复员 · 」开头、由别的会话或定时任务派出来的会话（用户自己开的、Orca worker、盯梢会话都不算）。 */
+export function isReconcileFixer({ session, kind }) {
+  return (kind === 'dispatched' || kind === 'scheduled') && typeof session?.title === 'string' && session.title.startsWith(FIXER_TITLE_PREFIX);
+}
+
+/**
+ * 读一份会话库里这些会话的排队消息条数：没有排队记录为 0，排队快照读不懂或排队表认不出来为 null（按读不到处理）。
+ * query 是对同一份库的只读查询函数。
+ */
+export function readQueuedMessages(query, ids) {
+  ids = ids.filter((id) => ID_RE.test(id));
+  const counts = new Map();
+  if (!ids.length) return counts;
+  const columns = new Set(query('PRAGMA table_info(agent_input_queue_snapshots)').map((row) => row.name));
+  if (!columns.has('session_id') || !columns.has('payload')) {
+    for (const id of ids) counts.set(id, null);
+    return counts;
+  }
+  for (const id of ids) counts.set(id, 0);
+  const list = ids.map((id) => `'${id}'`).join(',');
+  for (const row of query(`SELECT session_id, payload FROM agent_input_queue_snapshots WHERE session_id IN (${list})`)) {
+    let payload;
+    try { payload = JSON.parse(row.payload); } catch { payload = undefined; }
+    counts.set(row.session_id, Array.isArray(payload) ? payload.length : null);
+  }
+  return counts;
+}
+
+/**
+ * 归档判定（纯函数）。缺失的保护证据或 PR 状态按保留处理。
+ * queuedMessages 只在本机闸门读过排队表时传：数字为排队条数，null 为读不到；不传时对账修复员沿用原来的派发会话条件。
+ */
 export function toGateDecision({ session, kind, prStates, botLinked = false, scheduleBound, workerBusy = false,
-  superseded = false, scheduledRun, closeout = false, lead, approveExecIssue, policy, nowMs = Date.now() }) {
+  superseded = false, scheduledRun, closeout = false, lead, approveExecIssue, queuedMessages, policy, nowMs = Date.now() }) {
   if (!session) return { archive: false, reason: '会话不存在' };
   if (session.status !== 'active') return { archive: false, reason: '已不是活动会话' };
   if (session.pinned_at != null) return { archive: false, reason: '置顶会话由用户自己归档' };
@@ -357,18 +391,22 @@ export function toGateDecision({ session, kind, prStates, botLinked = false, sch
   if (session.source === 'bot' || botLinked) return { archive: false, reason: '伙伴会话归宿主管理' };
   if (scheduleBound !== false) return { archive: false, reason: '定时任务绑定情况不可确认为无绑定' };
   if (isRunning(session) || workerBusy) return { archive: false, reason: '正在运行' };
+  const fixer = isReconcileFixer({ session, kind }) && queuedMessages !== undefined;
+  if (fixer && queuedMessages !== 0) {
+    return { archive: false, reason: Number.isSafeInteger(queuedMessages) && queuedMessages > 0 ? `还有 ${queuedMessages} 条排队消息` : '排队消息读不到' };
+  }
   const limits = Object.fromEntries(Object.entries(DEFAULT_ARCHIVE_POLICY).map(([name, minimum]) => [
     name, Number.isSafeInteger(policy?.[name]) ? Math.max(minimum, policy[name]) : minimum,
   ]));
-  if (kind === 'scheduled' && (!Number.isFinite(scheduledRun?.finishedAt) || scheduledRun?.userContinued)) {
+  if (kind === 'scheduled' && !fixer && (!Number.isFinite(scheduledRun?.finishedAt) || scheduledRun?.userContinued)) {
     return { archive: false, reason: '定时任务结束时间不可核实或用户已接续' };
   }
-  const idleMin = idleSince(session, nowMs, scheduledRun?.finishedAt);
-  const threshold = kind === 'scheduled'
+  const idleMin = idleSince(session, nowMs, fixer ? undefined : scheduledRun?.finishedAt);
+  const threshold = fixer ? FIXER_IDLE_MIN : kind === 'scheduled'
     ? (scheduledRun.notified === false ? limits.scheduledQuietMinutes : limits.scheduledNotifiedMinutes)
     : kind === 'watch-lead' || superseded ? WATCH_IDLE_MIN : limits.dispatchedMinutes;
   if (idleMin < threshold) return { archive: false, reason: `才停了 ${Math.floor(idleMin)} 分钟，不到 ${threshold === WATCH_IDLE_MIN ? '2 小时' : `${threshold} 分钟`}` };
-  if (approveExecIssue) {
+  if (approveExecIssue && !fixer) {
     const label = approveExecIssue.ref || `${approveExecIssue.slug ?? '?'}#${approveExecIssue.number ?? '?'}`;
     if (approveExecIssue.state !== 'OPEN' && approveExecIssue.state !== 'CLOSED') {
       return { archive: false, reason: `批准执行的 issue 状态读不到：${label}` };
@@ -387,6 +425,8 @@ export function toGateDecision({ session, kind, prStates, botLinked = false, sch
   if (unknown.length) return { archive: false, reason: `PR 状态读不到：${unknown.map((p) => `#${p.number}`).join('、')}` };
   const open = prStates.filter((p) => p.state === 'OPEN');
   if (open.length) return { archive: false, reason: `PR 还开着：${open.map((p) => `#${p.number}`).join('、')}` };
+  // 修复员是一次性的：不看【已收尾】，也不看它要处理的 issue 是否关闭，空闲满 2 小时即归档。
+  if (fixer) return { archive: true, reason: '对账修复员空闲满 2 小时' };
   if (kind === 'scheduled') return { archive: true, reason: '定时任务本轮已结束' };
   if (prStates.length) return { archive: true, reason: `PR 已结束：${prStates.map((p) => `#${p.number}`).join('、')}` };
   if (kind === 'dispatched' && closeout) return { archive: true, reason: '派发会话已标记收尾' };
@@ -448,6 +488,19 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
       }
     }
   }
+  // 对账修复员要看排队消息：以会话所在的第一份库为准；那份库的排队表认不出来就记为读不到。
+  const queued = new Map();
+  const fixerIds = valid.filter((id) => {
+    const s = sessions.get(id);
+    return s && isReconcileFixer({ session: s, kind: toSessionKind({ session: s, origin: origins.get(id), watchLead: watchSessions.has(id) }) });
+  });
+  for (const db of dbs) {
+    const pending = fixerIds.filter((id) => !queued.has(id));
+    if (!pending.length) break;
+    const here = sql(db, `SELECT id FROM sessions WHERE id IN (${pending.map((id) => `'${id}'`).join(',')})`).map((row) => row.id);
+    if (here.length) for (const [id, count] of readQueuedMessages((statement) => sql(db, statement), here)) queued.set(id, count);
+  }
+  for (const id of fixerIds) if (!queued.has(id)) queued.set(id, null);
   const refIds = [...valid, ...leads].map((id) => `'${id}'`).join(',');
   const refs = new Map();
   for (const r of allOf(`SELECT session_id, owner, repo, pr_number FROM session_pr_refs WHERE removed_at IS NULL AND session_id IN (${refIds})`)) {
@@ -492,9 +545,10 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
     const own = watchSessions.get(id) ?? refs.get(id) ?? (worker?.lead_session_id ? (watchSessions.get(worker.lead_session_id) ?? refs.get(worker.lead_session_id)) : undefined);
     // 已被取代的退役会话不看 PR 状态，也就不必去查 GitHub。
     const prRefs = kind === 'user' || !session || superseded ? [] : [...(own?.values() ?? [])];
-    const issueRef = kind === 'user' || !session ? null : parseApproveExecIssue(firstMessages.get(id)?.content);
+    const issueRef = kind === 'user' || !session || queued.has(id) ? null : parseApproveExecIssue(firstMessages.get(id)?.content);
     const input = { session, kind, botLinked: linked.has(id), scheduleBound: bound.has(id),
-      workerBusy: worker?.status === 'running', lead: sessions.get(worker?.lead_session_id), superseded, ...activity.get(id), policy, nowMs };
+      workerBusy: worker?.status === 'running', lead: sessions.get(worker?.lead_session_id), superseded, ...activity.get(id),
+      ...(queued.has(id) && { queuedMessages: queued.get(id) }), policy, nowMs };
     // Check local protections before doing any network work. An invalid reference stays unknown.
     const eligible = toGateDecision({
       ...input,
