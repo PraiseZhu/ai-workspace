@@ -29,7 +29,7 @@ function runDeploy(args = []) {
 beforeAll(() => {
   trapDir = mkdtempSync(join(tmpdir(), 'lethe-deploy-fleet-test-'));
   mkdirSync(trapDir, { recursive: true });
-  for (const bin of ['ssh', 'scp', 'git', 'zsh']) {
+  for (const bin of ['ssh', 'scp', 'git', 'zsh', 'node']) {
     writePosixFailTrap(trapDir, bin);
   }
 });
@@ -53,6 +53,7 @@ describe.runIf(HAS_BASH)('scripts/deploy-fleet.sh (offline args & dry-run)', () 
       const res = runDeploy([flag]);
       expect(res.status, res.stderr).toBe(0);
       expect(res.stdout).toContain('--dry-run');
+      expect(res.stdout).toContain('--cloud');
       expect(res.stdout).toContain('--only');
       expect(res.stderr).toBe('');
     }
@@ -152,6 +153,114 @@ describe.runIf(HAS_BASH)('scripts/deploy-fleet.sh (offline args & dry-run)', () 
     for (let i = 0; i < positions.length; i += 1) {
       expect(positions[i], `missing marker ${markers[i]}`).toBeGreaterThanOrEqual(0);
       if (i > 0) expect(positions[i]).toBeGreaterThan(positions[i - 1]);
+    }
+  });
+
+  it('rejects cloud hosts in --only with exit code 2 when --cloud is not set', () => {
+    for (const args of [
+      ['--dry-run', '--only', 'sg-google'],
+      ['--dry-run', '--only=bwh-la,m4-pro'],
+    ]) {
+      const res = runDeploy(args);
+      expect(res.status, `args=${JSON.stringify(args)} stdout=${res.stdout}`).toBe(2);
+      expect(res.stderr).toContain('deploy-fleet:');
+      expect(res.stderr).not.toContain('UNEXPECTED_CALL:');
+    }
+  });
+
+  it('prints dry-run commands for all 5 workstations plus 4 cloud hosts on --cloud --dry-run without calling node/ssh', () => {
+    const res = runDeploy(['--cloud', '--dry-run']);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).toBe('');
+
+    const out = res.stdout;
+    for (const host of ['m4-pro', 'm1-max', 'm2-air', 'm3max', 'praise-playstation']) {
+      expect(out).toContain(`[dry-run] ${host}`);
+    }
+    expect(out).toContain('[dry-run] cloud: node ');
+    expect(out).toContain('thin-agent-sync.mjs');
+    expect(out).toContain('fleet-sweeper.config.json');
+    expect(out).toContain('--dry-run');
+    for (const cloudHost of ['sg-google', 'sg-cindy', 'us-google', 'bwh-la']) {
+      expect(out).toContain(`[dry-run] ${cloudHost}: thin-agent-sync`);
+    }
+    expect(out).toContain('=== deploy-fleet 汇总 ===');
+    for (const host of ['m4-pro', 'praise-playstation', 'sg-google', 'sg-cindy', 'us-google', 'bwh-la']) {
+      expect(out).toMatch(new RegExp(`^${host}\\s+DRY-RUN\\b`, 'm'));
+    }
+  });
+
+  it('supports --cloud --only with cloud-only or mixed workstation+cloud hosts in canonical order', () => {
+    const cloudOnly = runDeploy(['--cloud', '--only', 'bwh-la,sg-google,bwh-la', '--dry-run']);
+    expect(cloudOnly.status, cloudOnly.stderr).toBe(0);
+    expect(cloudOnly.stderr).toBe('');
+
+    const out = cloudOnly.stdout;
+    expect(out).not.toContain('[dry-run] m4-pro:');
+    expect(out).not.toContain('[dry-run] praise-playstation');
+    expect(out).toContain('[dry-run] cloud: node ');
+    expect(out).toContain('--only sg-google,bwh-la --dry-run');
+    expect(out).toContain('[dry-run] sg-google: thin-agent-sync');
+    expect(out).toContain('[dry-run] bwh-la: thin-agent-sync');
+    expect(out).not.toContain('[dry-run] sg-cindy:');
+    expect(out).not.toContain('[dry-run] us-google:');
+    expect(out.indexOf('[dry-run] sg-google:')).toBeLessThan(out.indexOf('[dry-run] bwh-la:'));
+
+    const mixed = runDeploy(['--cloud', '--only', 'bwh-la,m4-pro,sg-google', '--dry-run']);
+    expect(mixed.status, mixed.stderr).toBe(0);
+    expect(mixed.stderr).toBe('');
+    expect(mixed.stdout).toContain('[dry-run] m4-pro:');
+    expect(mixed.stdout).toContain('--only sg-google,bwh-la --dry-run');
+    expect(mixed.stdout).toContain('[dry-run] sg-google: thin-agent-sync');
+    expect(mixed.stdout).toContain('[dry-run] bwh-la: thin-agent-sync');
+    expect(mixed.stdout).not.toContain('[dry-run] m1-max:');
+  });
+
+  it('normalizes THIN_SYNC UP_TO_DATE and DRY_RUN to exit 0 and sets exit 1 on cloud ERROR', () => {
+    const stubDir = mkdtempSync(join(tmpdir(), 'lethe-deploy-cloud-stub-'));
+    try {
+      const nodeStub = join(stubDir, 'node');
+      writeFileSync(
+        nodeStub,
+        [
+          '#!/bin/sh',
+          'printf "%s\\n" "THIN_SYNC|sg-google|UP_TO_DATE|abcdef12|already-current"',
+          'printf "%s\\n" "THIN_SYNC|sg-cindy|DRY_RUN|abcdef12|dry-run"',
+          'printf "%s\\n" "THIN_SYNC|bwh-la|SYNCED|12345678|updated"',
+          'exit 0',
+          '',
+        ].join('\n'),
+      );
+      if (process.platform !== 'win32') chmodSync(nodeStub, 0o755);
+
+      const env = { ...process.env, PATH: prependPath(stubDir, prependPath(trapDir, process.env.PATH)) };
+      const okRes = spawnSync(BASH, [SCRIPT, '--cloud', '--only', 'sg-google,sg-cindy,bwh-la'], { encoding: 'utf8', env });
+      expect(okRes.status, `${okRes.stdout}\n${okRes.stderr}`).toBe(0);
+      expect(okRes.stderr).toBe('');
+      expect(okRes.stdout).toContain('=== deploy-fleet 汇总 ===');
+      expect(okRes.stdout).toMatch(/^sg-google\s+UP-TO-DATE\s+HEAD=abcdef12\b/m);
+      expect(okRes.stdout).toMatch(/^sg-cindy\s+DRY-RUN\s+HEAD=abcdef12\b/m);
+      expect(okRes.stdout).toMatch(/^bwh-la\s+SYNCED\s+HEAD=12345678\b/m);
+
+      // Failure path: cloud ERROR must set exit code 1
+      writeFileSync(
+        nodeStub,
+        [
+          '#!/bin/sh',
+          'printf "%s\\n" "THIN_SYNC|sg-google|UP_TO_DATE|abcdef12|already-current"',
+          'printf "%s\\n" "THIN_SYNC|bwh-la|ERROR|-|ssh-failed"',
+          'exit 1',
+          '',
+        ].join('\n'),
+      );
+      if (process.platform !== 'win32') chmodSync(nodeStub, 0o755);
+
+      const errRes = spawnSync(BASH, [SCRIPT, '--cloud', '--only', 'sg-google,bwh-la'], { encoding: 'utf8', env });
+      expect(errRes.status, `${errRes.stdout}\n${errRes.stderr}`).toBe(1);
+      expect(errRes.stdout).toMatch(/^sg-google\s+UP-TO-DATE\s+HEAD=abcdef12\b/m);
+      expect(errRes.stdout).toMatch(/^bwh-la\s+ERROR\s+HEAD=-\s+\(ssh-failed\)/m);
+    } finally {
+      rmSync(stubDir, { recursive: true, force: true });
     }
   });
 });
