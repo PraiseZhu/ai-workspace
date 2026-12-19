@@ -142,10 +142,10 @@ export function buildNodeResolverSnippet(candidates = []) {
   return [
     'LETHE_NODE=""',
     `for cand in ${candArgs}; do`,
-    `if [ -n "$cand" ] && [ -x "$cand" ] && "$cand" -e ${shQuote(probeExpr)} </dev/null >/dev/null 2>&1; then LETHE_NODE="$cand"; break; fi`,
+    `  if [ -n "$cand" ] && [ -x "$cand" ] && "$cand" -e ${shQuote(probeExpr)} </dev/null >/dev/null 2>&1; then LETHE_NODE="$cand"; break; fi`,
     'done',
     'if [ -z "$LETHE_NODE" ]; then printf \'%s\\n\' "lethe: no Node >= 22 with SQLite support found" >&2; exit 127; fi',
-  ].join('; ');
+  ].join('\n');
 }
 
 function defaultRunAsync(cmd, args, { timeout = 30_000, input, env } = {}) {
@@ -170,15 +170,23 @@ function defaultRunAsync(cmd, args, { timeout = 30_000, input, env } = {}) {
     child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
     child.on('error', (err) => finish(false, -1, `${stderr}\n${err.message}`.trim()));
     child.on('close', (code) => finish(!timedOut && code === 0, code ?? -1));
-    if (usePipe) child.stdin.end(input);
+    if (usePipe) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    }
   });
 }
 
 function defaultPackScriptsTar(scriptsDir, timeout) {
   return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn('tar', ['-cf', '-', '-C', scriptsDir, '.'], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const child = spawn(
+      'tar',
+      ['--exclude=.DS_Store', '--exclude=*.tmp', '--exclude=*.partial', '-cf', '-', '-C', scriptsDir, '.'],
+      {
+        env: { ...process.env, COPYFILE_DISABLE: '1', COPY_EXTENDED_ATTRIBUTES_DISABLE: '1' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
     const chunks = [];
     let stderr = '';
     let timedOut = false;

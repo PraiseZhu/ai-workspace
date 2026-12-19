@@ -6,6 +6,7 @@
 //   - 仅清理白名单前缀下超过 maxAgeHours（默认 24h）的非软链孤儿目录。
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { buildLinuxExecPrefix } from './lib/thin-agent-sync.mjs';
 
 export const ALLOWED_CLOUD_TMP_PREFIXES = [
   '/tmp/fleet-pr-test-',
@@ -58,7 +59,7 @@ for cand in /usr/sbin/lsof /usr/bin/lsof "$(command -v lsof 2>/dev/null || true)
     break
   fi
 done
-FREE_BYTES="$(df -B1 /tmp | awk 'NR==2{print $4}')"
+FREE_BYTES="$($LP df -B1 /tmp | awk 'NR==2{print $4}')"
 if [ ! -e "$LOCK" ]; then
   if [ "$(id -u)" = 0 ] && id -u ubuntu >/dev/null 2>&1; then
     sudo -n -u ubuntu touch "$LOCK"
@@ -76,7 +77,7 @@ check_dir_idle_lsof() {
   if [ -z "$LSOF_BIN" ]; then
     return 1
   fi
-  python3 - "$LSOF_BIN" "$target" <<'PYLSOF'
+  $LP python3 - "$LSOF_BIN" "$target" <<'PYLSOF'
 import re, subprocess, sys
 
 lsof_bin, target = sys.argv[1], sys.argv[2]
@@ -127,19 +128,19 @@ for dir in ${globExpr}; do
   [ ! -L "$dir" ] || continue
   if [ -n "$($LP find "$dir" -maxdepth 0 -mmin +"$MAX_MIN" 2>/dev/null)" ]; then
     if ! check_dir_idle_lsof "$dir"; then
-      KEPT="$KEPT$dir\n"
+      KEPT="\${KEPT}\${dir}"$'\\n'
       continue
     fi
     if [ "$APPLY" = "1" ]; then
       $LP rm -rf -- "$dir"
     fi
-    REMOVED="$REMOVED$dir\n"
+    REMOVED="\${REMOVED}\${dir}"$'\\n'
   else
-    KEPT="$KEPT$dir\n"
+    KEPT="\${KEPT}\${dir}"$'\\n'
   fi
 done
-FREE_AFTER="$(df -B1 /tmp | awk 'NR==2{print $4}')"
-python3 - "$FREE_BYTES" "$FREE_AFTER" "$REMOVED" "$KEPT" "$APPLY" <<'PY'
+FREE_AFTER="$($LP df -B1 /tmp | awk 'NR==2{print $4}')"
+$LP python3 - "$FREE_BYTES" "$FREE_AFTER" "$REMOVED" "$KEPT" "$APPLY" <<'PY'
 import json, sys
 before, after, rem, kept, apply_flag = sys.argv[1:6]
 rem_list = [x for x in rem.splitlines() if x.strip()]
@@ -159,6 +160,7 @@ PY
 export function runCloudTmpReclaim({
   sshHost = 'praise-cloud',
   sshHostAlt = null,
+  serviceUser = null,
   maxAgeHours = 24,
   lockPath = '/tmp/cloud-pr-test.lock',
   prefixes = ALLOWED_CLOUD_TMP_PREFIXES,
@@ -170,6 +172,9 @@ export function runCloudTmpReclaim({
   const script = buildCloudReclaimScript({ maxAgeHours, lockPath, prefixes, lowPriority, dryRun });
   const execFn = runner || ((cmd, args, opts) => spawnSync(cmd, args, opts));
   const hosts = [sshHost, sshHostAlt].filter(Boolean);
+  const remoteArgs = lowPriority && serviceUser
+    ? [buildLinuxExecPrefix({ serviceUser, lowPriority }).shellWrap('bash -s')]
+    : ['bash', '-s'];
   let res = null;
   let chosenHost = hosts[0] || sshHost;
   for (const host of hosts) {
@@ -182,7 +187,7 @@ export function runCloudTmpReclaim({
         '-o', 'ServerAliveInterval=10',
         '-o', 'ServerAliveCountMax=2',
         host,
-        'bash', '-s',
+        ...remoteArgs,
       ],
       { encoding: 'utf8', input: `${script}\n`, timeout, stdio: ['pipe', 'pipe', 'pipe'] },
     );

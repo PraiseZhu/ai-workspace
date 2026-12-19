@@ -243,8 +243,53 @@ describe('thin-agent-sync', () => {
     expect(snippet).toContain('$HOME/.config/Cindy/remote-desktop-service/state/node');
     expect(snippet).toContain('/usr/local/bin/node');
     expect(snippet).toContain('/usr/bin/node');
+    expect(snippet).toContain('</dev/null >/dev/null 2>&1');
     expect(snippet).toContain('LETHE_NODE=');
     expect(snippet).toContain('exit 127');
+    expect(snippet).not.toContain('do;');
+
+    // Real POSIX sh -n and bash -n syntax verification (regression for P0 syntax bug)
+    for (const shBin of ['sh', 'bash']) {
+      const probe = spawnSync(shBin, ['--version'], { encoding: 'utf8' });
+      if (probe.error) continue;
+      const r1 = spawnSync(shBin, ['-n', '-c', snippet], { encoding: 'utf8' });
+      expect(r1.status, `${shBin} -n snippet: ${r1.stderr}`).toBe(0);
+      const combined = `${snippet}\n"$LETHE_NODE" --version`;
+      const r2 = spawnSync(shBin, ['-n', '-c', shellWrap(combined)], { encoding: 'utf8' });
+      expect(r2.status, `${shBin} -n wrapped: ${r2.stderr}`).toBe(0);
+    }
+  });
+
+  it('default tar packer excludes .DS_Store, *.tmp, and *.partial cleanly', async () => {
+    const scriptsDir = makeTempDir('lethe-tar-pack-');
+    writeFileSync(join(scriptsDir, 'lethe-agent.mjs'), 'export const x = 1;\n');
+    writeFileSync(join(scriptsDir, '.DS_Store'), 'mac-junk');
+    writeFileSync(join(scriptsDir, 'temp.tmp'), 'tmp-junk');
+    writeFileSync(join(scriptsDir, 'upload.partial'), 'partial-junk');
+
+    let capturedTarBuf = null;
+    const res = await syncThinAgent(
+      { id: 'sg-google', sshHost: 'praise-cloud-sg', serviceUser: 'cindy' },
+      {
+        scriptsDir,
+        runAsyncFn: async (cmd, args, opts) => {
+          if (opts?.input) {
+            capturedTarBuf = opts.input;
+            return { ok: true, status: 0, stdout: '', stderr: '' };
+          }
+          return { ok: true, status: 0, stdout: '', stderr: '' };
+        },
+      },
+    );
+    expect(res.ok).toBe(true);
+    expect(res.synced).toBe(true);
+    expect(Buffer.isBuffer(capturedTarBuf)).toBe(true);
+    const list = spawnSync('tar', ['-tf', '-'], { input: capturedTarBuf, encoding: 'utf8' });
+    expect(list.status, list.stderr).toBe(0);
+    expect(list.stdout).toContain('lethe-agent.mjs');
+    expect(list.stdout).not.toContain('.DS_Store');
+    expect(list.stdout).not.toContain('temp.tmp');
+    expect(list.stdout).not.toContain('upload.partial');
   });
 
   it('syncThinAgent supports dryRun, digest cache hit, sshHostAlt fallback, atomic upload, and cleanup on failure', async () => {
