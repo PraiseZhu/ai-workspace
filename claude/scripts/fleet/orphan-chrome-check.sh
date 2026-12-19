@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# orphan-chrome-check.sh — 只读检查云主机（默认 GoogleCloud praise-cloud:cindy + CindyCloud cindy-cloud:ubuntu）上有没有遗留的无头 Chrome。
+# orphan-chrome-check.sh — 只读检查云主机（默认 US-Google praise-cloud:cindy + SG-Google praise-cloud-sg:cindy + SG-Cindy cindy-sg-cindy:ubuntu）上有没有遗留的无头 Chrome。
 #
 # 用法：
 #   bash ~/.claude/scripts/fleet/orphan-chrome-check.sh
@@ -12,7 +12,7 @@
 # 真源：PraiseZhu/ai-workspace 的 claude/scripts/fleet/；工作台同步管家装到各机 ~/.claude/scripts/fleet/。
 #
 # 环境变量（一般不用改）：
-#   ORPHAN_CHROME_TARGETS  空格分隔的 host:user 列表，默认 "praise-cloud:cindy cindy-cloud:ubuntu"
+#   ORPHAN_CHROME_TARGETS  空格分隔的 host:user 列表，默认 "praise-cloud:cindy praise-cloud-sg:cindy cindy-sg-cindy:ubuntu"
 #   ORPHAN_CHROME_HOST     兼容单机模式：指定单个 SSH 目标（与 ORPHAN_CHROME_USER 搭配）
 #   ORPHAN_CHROME_USER     兼容单机模式：指定单个检查账号，默认 cindy
 #   ORPHAN_CHROME_MIN_AGE  存活多少秒算遗留，默认 7200（2 小时）
@@ -35,7 +35,7 @@ if [ -n "${ORPHAN_CHROME_TARGETS:-}" ]; then
 elif [ -n "${ORPHAN_CHROME_HOST:-}" ] || [ -n "${ORPHAN_CHROME_USER:-}" ]; then
   TARGETS="${ORPHAN_CHROME_HOST:-praise-cloud}:${ORPHAN_CHROME_USER:-cindy}"
 else
-  TARGETS="praise-cloud:cindy cindy-cloud:ubuntu"
+  TARGETS="praise-cloud:cindy praise-cloud-sg:cindy cindy-sg-cindy:ubuntu"
 fi
 
 check_one() {

@@ -130,7 +130,6 @@ test('definition: 11 routes, valid against Cindy limits, every device known', ()
   assert.deepEqual(SPEC.claudeAllowedRoutes, ['praise-decide']);
   assert.deepEqual(Object.keys(SPEC.devices).sort(), [
     'bwh-la',
-    'cindy-cloud',
     'm1-max',
     'm2-air',
     'm3max',

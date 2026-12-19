@@ -14,8 +14,8 @@
 #        N 在 PC 的 ~/.config/fleet-pr-test/heavy-slots 里改，见执行器 win-pr-test.sh --help（PraiseZhu/ai-workspace#259）。
 #   环境变量 FLEET_PR_TEST_WIN_RUNNER：只在合并前实测 PR 版执行器时用，填 PC 上另放的执行器路径（Git Bash 路径），
 #        不覆盖 PC 上正在用的 ~/.claude/scripts/fleet/runners/win-pr-test.sh。
-#   注：2026-12-09 起 praise-cloud 专职 Claude 网关不再跑 PR 测试；Linux 自动化回归走作者 Mac + GitHub Actions CI，
-#       Linux 国模桌面手测请用 handtest-cindy-cloud.sh。
+#   注：2026-12-09 起 US-Google（praise-cloud）专职 Claude 网关不再跑 PR 测试；Linux 自动化回归走作者 Mac + GitHub Actions CI，
+#       Linux 国模桌面手测走 SG-Cindy（cindy-sg-cindy）/ SG-Google（praise-cloud-sg），请用 handtest-cindy-cloud.sh。
 #
 # 做法：本机把 <ref> 的文件树做成单提交快照（git bundle，带 .git，测试机不需要登录 GitHub）；测试机有底仓时
 #       只打增量包（排除底仓已有的文件）→ scp 到 Windows 临时目录 →
@@ -66,7 +66,7 @@ targets_of() {
   case "${1:-}" in
     win) echo win ;;
     cloud | both)
-      die 2 "praise-cloud 已不再跑 PR 测试（改为纯 Claude 网关）；Linux 自动化单测走作者 Mac + GitHub Actions CI，Linux 国模桌面手测请用 handtest-cindy-cloud.sh，Windows 跨机测试请传 win"
+      die 2 "praise-cloud 已不再跑 PR 测试（US-Google 改为纯 Claude 网关）；Linux 自动化单测走作者 Mac + GitHub Actions CI，Linux 国模桌面手测走 SG-Cindy（cindy-sg-cindy）/ SG-Google（praise-cloud-sg）请用 handtest-cindy-cloud.sh，Windows 跨机测试请传 win"
       ;;
     *) die 2 "目标只能是 win（收到：${1:-空}）" ;;
   esac

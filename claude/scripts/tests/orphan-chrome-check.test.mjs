@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
@@ -32,13 +32,15 @@ function runCheck({
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'orphan-chrome-test-'));
   try {
+    const dirPosix = dir.replace(/\\/g, '/');
     const argsLog = join(dir, 'ssh-args.txt');
+    const argsLogPosix = argsLog.replace(/\\/g, '/');
     const writeFixture = (name, arr) => {
       const f = join(dir, name);
       writeFileSync(f, arr.length ? arr.join('\n') + '\n' : '', 'utf8');
       return f;
     };
-    const defaultFixture = writeFixture('ps-default.txt', lines);
+    const defaultFixture = writeFixture('ps-default.txt', lines).replace(/\\/g, '/');
     if (linesByHost) {
       for (const [host, arr] of Object.entries(linesByHost)) {
         writeFixture(`ps-${host}.txt`, arr);
@@ -55,7 +57,7 @@ function runCheck({
     script(
       'ssh',
       [
-        `printf '%s\\n' "$@" >> "${argsLog}"`,
+        `printf '%s\\n' "$@" >> "${argsLogPosix}"`,
         'host=""',
         'prev=""',
         'for a in "$@"; do',
@@ -67,7 +69,7 @@ function runCheck({
         hostExitCases,
         'esac',
         sshExit === null ? '' : `echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit ${sshExit}`,
-        `if [ -f "${dir}/ps-$host.txt" ]; then export FAKE_PS_FILE="${dir}/ps-$host.txt"; else export FAKE_PS_FILE="${defaultFixture}"; fi`,
+        `if [ -f "${dirPosix}/ps-$host.txt" ]; then export FAKE_PS_FILE="${dirPosix}/ps-$host.txt"; else export FAKE_PS_FILE="${defaultFixture}"; fi`,
         'exec sh -c "$last"',
       ].join('\n'),
     );
@@ -83,7 +85,7 @@ function runCheck({
     );
     const res = spawnSync('bash', [SCRIPT], {
       encoding: 'utf8',
-      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, ...env },
+      env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, ...env },
     });
     let sshArgs = '';
     try { sshArgs = readFileSync(argsLog, 'utf8'); } catch {}
@@ -93,41 +95,67 @@ function runCheck({
   }
 }
 
-test('默认同时检查 praise-cloud:cindy 与 cindy-cloud:ubuntu：双机干净退出 0，任一机有遗留退出 1，任一机断连退出 2', () => {
+test('默认同时检查 praise-cloud:cindy、praise-cloud-sg:cindy 与 cindy-sg-cindy:ubuntu：三机干净退出 0，任一机有遗留退出 1，任一机断连退出 2', () => {
   const clean = runCheck({
     env: {},
     linesByHost: {
       'praise-cloud': [],
-      'cindy-cloud': [],
+      'praise-cloud-sg': [],
+      'cindy-sg-cindy': [],
     },
   });
   assert.equal(clean.status, 0, clean.stdout + clean.stderr);
-  assert.match(clean.sshArgs, /praise-cloud/);
+  assert.match(clean.sshArgs, /^praise-cloud$/m);
+  assert.match(clean.sshArgs, /^praise-cloud-sg$/m);
+  assert.match(clean.sshArgs, /^cindy-sg-cindy$/m);
   assert.match(clean.sshArgs, /id -u cindy/);
-  assert.match(clean.sshArgs, /cindy-cloud/);
   assert.match(clean.sshArgs, /id -u ubuntu/);
+  assert.doesNotMatch(clean.sshArgs, /^cindy-cloud$/m);
   assert.match(clean.stdout, /praise-cloud 上 cindy 账号没有存活超过 2 小时/);
-  assert.match(clean.stdout, /cindy-cloud 上 ubuntu 账号没有存活超过 2 小时/);
+  assert.match(clean.stdout, /praise-cloud-sg 上 cindy 账号没有存活超过 2 小时/);
+  assert.match(clean.stdout, /cindy-sg-cindy 上 ubuntu 账号没有存活超过 2 小时/);
 
-  const cindyOrphan = runCheck({
+  const sgCindyOrphan = runCheck({
     env: {},
     linesByHost: {
       'praise-cloud': [],
-      'cindy-cloud': [
+      'praise-cloud-sg': [],
+      'cindy-sg-cindy': [
         psLine(8100, 1, 3 * HOUR, 102400, `${CHROME} --headless=new --user-data-dir=/tmp/cc`, UBUNTU_UID),
       ],
     },
   });
-  assert.equal(cindyOrphan.status, 1, cindyOrphan.stdout + cindyOrphan.stderr);
-  assert.match(cindyOrphan.stdout, /遗留浏览器：cindy-cloud 上 ubuntu 账号有 1 个/);
+  assert.equal(sgCindyOrphan.status, 1, sgCindyOrphan.stdout + sgCindyOrphan.stderr);
+  assert.match(sgCindyOrphan.stdout, /遗留浏览器：cindy-sg-cindy 上 ubuntu 账号有 1 个/);
 
-  const oneDown = runCheck({
+  const sgGoogleOrphan = runCheck({
     env: {},
-    linesByHost: { 'praise-cloud': [] },
-    sshExitByHost: { 'cindy-cloud': 255 },
+    linesByHost: {
+      'praise-cloud': [],
+      'praise-cloud-sg': [
+        psLine(8200, 1, 3 * HOUR, 102400, `${CHROME} --headless=new --user-data-dir=/tmp/sg`, CINDY_UID),
+      ],
+      'cindy-sg-cindy': [],
+    },
   });
-  assert.equal(oneDown.status, 2, oneDown.stdout + oneDown.stderr);
-  assert.match(oneDown.stderr, /cindy-cloud 上读不到 ubuntu 账号的进程列表/);
+  assert.equal(sgGoogleOrphan.status, 1, sgGoogleOrphan.stdout + sgGoogleOrphan.stderr);
+  assert.match(sgGoogleOrphan.stdout, /遗留浏览器：praise-cloud-sg 上 cindy 账号有 1 个/);
+
+  const sgCindyDown = runCheck({
+    env: {},
+    linesByHost: { 'praise-cloud': [], 'praise-cloud-sg': [] },
+    sshExitByHost: { 'cindy-sg-cindy': 255 },
+  });
+  assert.equal(sgCindyDown.status, 2, sgCindyDown.stdout + sgCindyDown.stderr);
+  assert.match(sgCindyDown.stderr, /cindy-sg-cindy 上读不到 ubuntu 账号的进程列表/);
+
+  const sgGoogleDown = runCheck({
+    env: {},
+    linesByHost: { 'praise-cloud': [], 'cindy-sg-cindy': [] },
+    sshExitByHost: { 'praise-cloud-sg': 255 },
+  });
+  assert.equal(sgGoogleDown.status, 2, sgGoogleDown.stdout + sgGoogleDown.stderr);
+  assert.match(sgGoogleDown.stderr, /praise-cloud-sg 上读不到 cindy 账号的进程列表/);
 });
 
 test('存活 3 小时、用户数据目录 /tmp/fb_x 的无头 Chrome：一行告警含「遗留浏览器」「1 个」，退出 1', () => {

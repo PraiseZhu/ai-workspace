@@ -32,11 +32,6 @@
       "routes": ["praise-handtest"],
       "forbiddenProviders": ["anthropic", "acp-plugin:_root__cindy-antigravity-acp:agy"],
       "domesticOnly": true
-    },
-    "cindy-cloud": {
-      "routes": ["praise-handtest"],
-      "forbiddenProviders": ["anthropic", "acp-plugin:_root__cindy-antigravity-acp:agy"],
-      "domesticOnly": true
     }
   },
   "routes": [
