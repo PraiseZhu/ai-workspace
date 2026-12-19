@@ -40,6 +40,30 @@ function makeEnv({ npmStub, packageJson = false, env: extraEnv = {}, unsetDispla
   mkdirSync(fakeTmp);
   writeFileSync(join(bin, 'ssh'), SSH_STUB, 'utf8');
   chmodSync(join(bin, 'ssh'), 0o755);
+  const SUDO_STUB = [
+    '#!' + '/usr/bin/env bash',
+    'if [ -n "${HANDTEST_SUDO_CALLS:-}" ]; then printf "%s\\n" "$*" >> "$HANDTEST_SUDO_CALLS"; fi',
+    'target_user=""',
+    'set_home=0',
+    'while [ $# -gt 0 ]; do',
+    '  case "$1" in',
+    '    -n) shift ;;',
+    '    -H) set_home=1; shift ;;',
+    '    -u) target_user="$2"; shift 2 ;;',
+    '    --) shift; break ;;',
+    '    -*) shift ;;',
+    '    *) break ;;',
+    '  esac',
+    'done',
+    'if [ "$set_home" = 1 ] && [ -n "$target_user" ] && [ -n "${HANDTEST_FAKE_HOMES_ROOT:-}" ]; then',
+    '  export HOME="${HANDTEST_FAKE_HOMES_ROOT}/${target_user}"',
+    '  mkdir -p "$HOME"',
+    'fi',
+    'exec "$@"',
+    '',
+  ].join('\n');
+  writeFileSync(join(bin, 'sudo'), SUDO_STUB, 'utf8');
+  chmodSync(join(bin, 'sudo'), 0o755);
   // 隔开本机全局 git 配置（如 commit.gpgsign=true 会在测试里等签名）
   const gitConfig = join(root, 'gitconfig');
   writeFileSync(gitConfig, '[user]\n\tname = t\n\temail = t@example.com\n', 'utf8');
@@ -67,6 +91,7 @@ function makeEnv({ npmStub, packageJson = false, env: extraEnv = {}, unsetDispla
   if (unsetDisplay) delete env.HANDTEST_DISPLAY;
   if (unsetXauthority) delete env.HANDTEST_XAUTHORITY;
   if (!('HANDTEST_HOST' in extraEnv)) delete env.HANDTEST_HOST;
+  if (!('HANDTEST_REMOTE_USER' in extraEnv)) delete env.HANDTEST_REMOTE_USER;
   const lockPath = join(home, 'handtest', 'handtest.lock');
   return { root, home, repo, fakeTmp, sha, env, lockPath, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
@@ -366,14 +391,14 @@ test('默认目标主机为 cindy-sg-cindy，且 --host 在子命令前后都能
     try {
       const r = await runScript(subCtx, args);
       assert.equal(r.code, 0, `${args.join(' ')}: ${r.out}`);
-      assert.match(calls(subCtx), / praise-cloud-sg bash -s -- __remote (status|stop)/);
+      assert.match(calls(subCtx), / praise-cloud-sg .*sudo -n -u '?cindy'? -H .*__remote (status|stop)/);
       assert.doesNotMatch(calls(subCtx), /legacy-env-host|cindy-sg-cindy/);
     } finally {
       subCtx.cleanup();
     }
   }
 
-  // run 子命令前后传 --host 均覆盖 HANDTEST_HOST
+  // run 子命令前后传 --host 均覆盖 HANDTEST_HOST，且 praise-cloud-sg 全链路切到 cindy 账号
   for (const args of [
     ['--host', 'praise-cloud-sg', 'run', '--repo-dir', 'REPO', '--cmd', 'true'],
     ['run', '--host', 'praise-cloud-sg', '--repo-dir', 'REPO', '--cmd', 'true'],
@@ -388,9 +413,9 @@ test('默认目标主机为 cindy-sg-cindy，且 --host 在子命令前后都能
       const r = await runScript(runCtx, resolved);
       assert.equal(r.code, 4, `${args.join(' ')}: ${r.out}`);
       const log = calls(runCtx);
-      assert.match(log, / praise-cloud-sg bash -s -- __remote acquire /);
-      assert.match(log, / praise-cloud-sg mkdir -p ~\/handtest /);
-      assert.match(log, / praise-cloud-sg bash -s -- __remote launch /);
+      assert.match(log, / praise-cloud-sg .*sudo -n -u '?cindy'? -H .*__remote acquire /);
+      assert.match(log, / praise-cloud-sg .*sudo -n -u '?cindy'? -H .*mkdir -p.*handtest/);
+      assert.match(log, / praise-cloud-sg .*sudo -n -u '?cindy'? -H .*__remote launch /);
       assert.doesNotMatch(log, /legacy-env-host|cindy-sg-cindy/);
     } finally {
       runCtx.cleanup();
@@ -449,8 +474,8 @@ test('DISPLAY 按主机自动适配（cindy-sg-cindy → :99，praise-cloud-sg /
       assert.equal(r.code, 4, `${c.name}: ${r.out}`);
       const launchLine = calls(ctx).split('\n').find((line) => line.includes('__remote launch '));
       assert.ok(launchLine, `${c.name}: 缺少 launch 调用\n${calls(ctx)}`);
-      assert.match(launchLine, new RegExp(` ${c.expectedHost} bash -s -- __remote launch `), launchLine);
-      assert.match(launchLine, new RegExp(` ${c.expectedDisplay.replace(':', '\\:')} ${c.expectedHost}$`), launchLine);
+      assert.match(launchLine, new RegExp(` ${c.expectedHost} .*__remote launch `), launchLine);
+      assert.match(launchLine, new RegExp(`${c.expectedDisplay.replace(':', '\\:')} ${c.expectedHost}['"]?(?:; fi)?$`), launchLine);
     } finally {
       ctx.cleanup();
     }
@@ -567,6 +592,47 @@ test('r_find_xauth 按 DISPLAY（:99 vs :1）严格隔离且 HANDTEST_XAUTHORITY
     } finally {
       ctx.cleanup();
     }
+  }
+});
+
+test('praise-cloud-sg / sg-cloud 在登录账号（ubuntu）与桌面账号（cindy）HOME 分离时全链路切到 cindy 执行', async () => {
+  const ctx = makeEnv({
+    packageJson: true,
+    // 在 cindy 的 HOME 下找到 .Xauthority 并已解包后，故意让 npm install 返回 2 触发 cleanup 回收锁与临时 bundle
+    npmStub: 'test -f "$HOME/.Xauthority" && touch "$HOME/cindy-npm-ran.marker" && exit 2',
+    unsetDisplay: true,
+    unsetXauthority: true,
+  });
+  try {
+    const homesRoot = join(ctx.root, 'homes');
+    const cindyHome = join(homesRoot, 'cindy');
+    mkdirSync(cindyHome, { recursive: true });
+    writeFileSync(join(cindyHome, '.Xauthority'), 'cindy-vnc-1-cookie\n', 'utf8');
+    ctx.env.HANDTEST_FAKE_HOMES_ROOT = homesRoot;
+    ctx.env.HANDTEST_SUDO_CALLS = join(ctx.root, 'sudo.log');
+
+    // 登录用户 ctx.home 没有 .Xauthority；切 cindy 后 :1 的 Xauthority 正常命中 cindyHome/.Xauthority 并跑到 npmStub
+    const r = await runScript(ctx, ['run', '--host', 'praise-cloud-sg', '--repo-dir', ctx.repo, '--cmd', 'true']);
+    assert.equal(r.code, 3, `预期跑到 cindy 下 npm 失败返回 3（而非缺 Xauthority 返回 1）: ${r.out}`);
+    assert.doesNotMatch(r.out, /找不到桌面 :1 的 Xauthority/);
+    assert.equal(existsSync(join(cindyHome, 'cindy-npm-ran.marker')), true, '应在 cindy 的 HOME 下通过 :1 Xauthority 校验并解包执行');
+    assert.equal(existsSync(join(ctx.home, 'handtest')), false, 'SSH 登录账号 HOME 下不应落任何锁或 bundle');
+    assert.equal(existsSync(join(cindyHome, 'handtest', 'handtest.lock')), false, '失败后 cleanup 应释放 cindy 名下的手测锁');
+    const leftovers = readdirSync(join(cindyHome, 'handtest')).filter((n) => n.startsWith('.incoming-'));
+    assert.deepEqual(leftovers, [], 'cleanup 应清理 cindy 名下的 .incoming-*.bundle');
+
+    // 非法 HANDTEST_REMOTE_USER 返回 2 且不触发 SSH
+    const badCtx = makeEnv({ env: { HANDTEST_REMOTE_USER: '-bad-user' } });
+    try {
+      const bad = await runScript(badCtx, ['status', '--host', 'praise-cloud-sg']);
+      assert.equal(bad.code, 2, bad.out);
+      assert.match(bad.out, /HANDTEST_REMOTE_USER 账号名不合法/);
+      assert.equal(calls(badCtx), '');
+    } finally {
+      badCtx.cleanup();
+    }
+  } finally {
+    ctx.cleanup();
   }
 });
 

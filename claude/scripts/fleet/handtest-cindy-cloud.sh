@@ -6,7 +6,7 @@
 #   bash ~/.claude/scripts/fleet/handtest-cindy-cloud.sh [--host <别名>] status [--host <别名>]
 #   bash ~/.claude/scripts/fleet/handtest-cindy-cloud.sh [--host <别名>] stop [--host <别名>]
 #
-#   --host 覆盖目标主机（默认 cindy-sg-cindy，也可用 HANDTEST_HOST 指定；praise-cloud-sg / sg-cloud 默认桌面 :1，其余默认 :99，HANDTEST_DISPLAY 可显式覆盖）。
+#   --host 覆盖目标主机（默认 cindy-sg-cindy，也可用 HANDTEST_HOST 指定；praise-cloud-sg / sg-cloud 默认切桌面账号 cindy 与桌面 :1，其余默认登录账号与 :99，HANDTEST_REMOTE_USER / HANDTEST_DISPLAY 可显式覆盖）。
 #   --repo-dir 默认当前目录所在仓；--ref 默认 HEAD；--cmd 必填，在仓根目录、目标主机桌面上执行。
 #
 # 做法：先在目标主机（默认 SG-Cindy cindy-sg-cindy；旧 cindy-cloud 已退役，保留脚本名兼容外部调用）上拿手测锁（同一时刻只允许一个手测）→ 本机把 <ref> 的文件树做成单提交快照包
@@ -293,16 +293,47 @@ ACQUIRED=0
 LAUNCHED=0
 FINISHED=0
 
+# 在目标主机对应桌面宿主账号下执行远端 shell 命令（praise-cloud-sg / sg-cloud 默认切到 cindy）
+remote_exec() {
+  local remote_cmd="$1" ruser sq
+  ruser=$(resolve_remote_user "$HOST")
+  if [ -n "$ruser" ]; then
+    sq="'${remote_cmd//\'/\'\\\'\'}'"
+    ssh "${SSH_OPTS[@]}" "$HOST" "if [ \"\$(id -un)\" = '$ruser' ]; then exec bash -c $sq; else exec sudo -n -u '$ruser' -H bash -c $sq; fi"
+  else
+    ssh "${SSH_OPTS[@]}" "$HOST" "$remote_cmd"
+  fi
+}
+
 # 把本文件经标准输入送到目标主机，执行远端动作
 remote() {
   local args="" a
   for a in "$@"; do args="$args $(printf '%q' "$a")"; done
-  ssh "${SSH_OPTS[@]}" "$HOST" "bash -s -- __remote$args" <"$SELF"
+  remote_exec "bash -s -- __remote$args" <"$SELF"
 }
 
 validate_host() {
   case "${1:-}" in
     '' | -* | *[!A-Za-z0-9._-]*) die 2 "--host 主机别名不合法（收到：${1:-空}）" ;;
+  esac
+}
+
+validate_remote_user() {
+  case "${1:-}" in
+    '') return 0 ;;
+    -* | *[!A-Za-z0-9._-]*) die 2 "HANDTEST_REMOTE_USER 账号名不合法（收到：${1}）" ;;
+  esac
+}
+
+resolve_remote_user() {
+  if [ "${HANDTEST_REMOTE_USER+x}" = x ]; then
+    validate_remote_user "$HANDTEST_REMOTE_USER"
+    echo "$HANDTEST_REMOTE_USER"
+    return 0
+  fi
+  case "${1:-$HOST}" in
+    praise-cloud-sg | sg-cloud) echo "cindy" ;;
+    *) echo "" ;;
   esac
 }
 
@@ -334,12 +365,14 @@ parse_host_opts() {
 cmd_status() {
   parse_host_opts "$@"
   validate_host "$HOST"
+  resolve_remote_user "$HOST" >/dev/null
   remote status
 }
 
 cmd_stop() {
   parse_host_opts "$@"
   validate_host "$HOST"
+  resolve_remote_user "$HOST" >/dev/null
   remote stop
 }
 
@@ -347,7 +380,7 @@ cleanup() {
   local rc=$?
   if [ "$ACQUIRED" = 1 ] && [ "$LAUNCHED" != 1 ] && [ -n "$TOKEN" ]; then
     remote release "$TOKEN" >&2 || echo "handtest: 释放手测锁失败，请手动执行 stop" >&2
-    ssh "${SSH_OPTS[@]}" "$HOST" "rm -f ~/handtest/.incoming-$TOKEN.bundle" >/dev/null 2>&1 || true
+    remote_exec "rm -f \"\$HOME/handtest/.incoming-$TOKEN.bundle\"" >/dev/null 2>&1 || true
   fi
   if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
   # macOS 自带 bash 3.2 因展开错误中止时 EXIT 钩子拿到的 $? 是 0；没走到末尾一律按失败处理
@@ -379,6 +412,7 @@ cmd_run() {
     esac
   done
   validate_host "$HOST"
+  resolve_remote_user "$HOST" >/dev/null
   [ -n "$cmd" ] || die 2 "--cmd 必填（在 ${HOST} 桌面上启动被测程序的命令）"
   repo=$(git -C "${repo_arg:-$PWD}" rev-parse --show-toplevel 2>/dev/null) || die 2 "不是 git 仓：${repo_arg:-$PWD}"
   sha=$(git -C "$repo" rev-parse --verify --quiet "${ref}^{commit}") || die 2 "找不到提交：$ref"
@@ -409,7 +443,7 @@ cmd_run() {
   fi
   git -C "$repo" branch -D "handtest/$TOKEN" >/dev/null 2>&1 || true
   echo "handtest: 提交 ${short}，快照包 $(du -h "$WORK/snap.bundle" | cut -f1 | tr -d ' ')，上传到 ${HOST}"
-  ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p ~/handtest && cat > ~/handtest/.incoming-$TOKEN.bundle" <"$WORK/snap.bundle" ||
+  remote_exec "mkdir -p \"\$HOME/handtest\" && cat > \"\$HOME/handtest/.incoming-$TOKEN.bundle\"" <"$WORK/snap.bundle" ||
     die 3 "上传快照包到 ${HOST} 失败"
 
   rc=0
