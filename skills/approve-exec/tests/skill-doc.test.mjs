@@ -167,7 +167,7 @@ test('执行会话的规矩：红线是推到正式 PR；完整做法在 referen
 
 test('加急合并：只在用户明确授权时走，单审 + e2e 通过才 admin 合并且钉住 head', () => {
   const s = section('## 加急合并');
-  for (const must of ['明确授权', '没写就不走', 'praise-review', 'praise-review-deep', 'praise-e2e', '--admin', '--match-head-commit']) {
+  for (const must of ['明确授权', '没写就不走', 'praise-review', 'praise-review-deep', 'praise-e2e', '--admin', '--match-head-commit', '--squash --delete-branch']) {
     assert.ok(s.includes(must), `加急合并段应写「${must}」`);
   }
 });
@@ -857,7 +857,7 @@ test('#236 SC1–SC3：收工加清工作树（删旧不删分支规定）、真
     'tracked.patch',
     'git worktree remove --force',
     '合并 head',
-    '远程分支不动',
+    'SHA 与合并 head 一致的远端分支', '平台已删',
     '本机绝对路径',
     '{target, source, checked_at}',
     '清工作树',
@@ -903,7 +903,7 @@ test('#236 SC1–SC3：收工加清工作树（删旧不删分支规定）、真
     'tracked.patch',
     'git worktree remove --force',
     '合并 head',
-    '远程分支不动',
+    'SHA 与合并 head 一致的远端分支', '平台已删',
     '本机绝对路径',
     '{target, source, checked_at}',
     '证据：自动',

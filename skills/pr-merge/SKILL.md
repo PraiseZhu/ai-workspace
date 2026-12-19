@@ -130,10 +130,12 @@ out=$(gh api graphql --paginate --slurp -f query='query($o:String!,$r:String!,$n
    `full` 改用 `--tier full`，证据 JSON 还必须包含 `"e2e":{"conclusion":"success","commands":[{"command":"实际执行的命令","exitCode":0}]}`（填写真实结论和退出码，命令不要包含密钥；工作台仓 `PraiseZhu/ai-workspace` 在需要独立 e2e——即 `standard`/`deep`、`e2e_mode: "required"` 或 `stale: true`——时，`e2e.commands` 写实际执行的 `workbench-graybox.mjs` 灰盒脚本那一条命令和退出码，不再只填 `node --test` 或 `bash -n`；若符合第 4 步轻档规则，即非 `stale: true` 且 `review_tier: "light"`、`e2e_mode: "ci-sufficient"`，可直接填已通过 CI 的实际命令和退出码作为 e2e 证据）。每个结论用 `success` 或 `failure`。查出确认成立的 P0/P1/P2：不合，把问题交给作者会话修，回复表写卡在哪。所需结论拿齐且有检查时，这类问题或所需审查未通过都写 `failure`。Worker 派不出去或缺回报时不合，回复表写「缺单审」「缺 e2e」或卡住的原因，不替没做过的事补结论。旧 head、档位变化、凭据缺失或写回失败都停；只更新已有检查，不改用其他身份。只有写回 `success` 才继续。`none` 和 `tier:null` 不写检查；没有检查时仍按两项均通过的原标准决定是否继续。
 6. **紧挨着合并命令前重新核对一遍：** 条件 1 全部（PR open、非 Draft、作者 PraiseZhu、`baseRefName` 仍是仓库默认分支）；`headRefOid` 等于第 4 步审过、测过的 head；`gh pr checks` 满足条件 2；`mergeStateStatus` 是 `CLEAN`（条件 3）；未解决讨论数是 0（条件 4）。任一不满足就不合，回到第 1 步。免审以第 3 步记下的 head 为准，单审档只对照单审结论。还要重读档位，档位变化、读取失败、返回 `stale: true`，或有检查但不是该 head 的 `completed/success`，同样不合。PR 在第一次核对后被改投到别的分支时，head、检查、讨论都可能不变，所以 base 也要重核。
 
+合并前核实同仓、head SHA、无其他在途 PR、分支未受保护且不是默认分支、main、master、release/*、integration/*。仅满足这些条件且能防止并发推送时使用下方默认命令，否则去掉 `--delete-branch`，合入后交 cleanup-branch 带 SHA 校验清理。显式保留远端时同样去掉该参数。合并后核实远端，平台已删记「平台已删」，清理匹配的本地分支与工作树。清理报错先回查 PR 状态，已合并不得重试合并。
+
 **合并命令**，`<核对过的 head>` 是第 6 步读到的 `headRefOid`：
 
 ```sh
-gh pr merge <号> -R <repo> --squash --match-head-commit <核对过的 head>
+gh pr merge <号> -R <repo> --squash --delete-branch --match-head-commit <核对过的 head>
 ```
 
 - 合并报 head 不一致：PR 在核对后又有新提交。不重试，回复里写「核对后有新提交」，新 head 要重新核对、重做单审和 e2e。

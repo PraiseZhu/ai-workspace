@@ -29,7 +29,10 @@ export default {
     const { item, repoPolicy, laneState, client, facts, gates, now, shadow } = env
 
     const pr = await facts.pr()
-    if (pr.merged) return { status: 'merged', reason: 'merged_elsewhere' }
+    if (pr.merged) {
+      const cleanup = shadow ? 'skipped' : await cleanupMergedHead(client, item.repo, pr)
+      return { status: 'merged', reason: 'merged_elsewhere', events: [{ type: 'merged', repo: item.repo, pr: item.number, head: pr.head.sha, cleanup }] }
+    }
     if (pr.state !== 'open') return { status: 'closed', reason: `pr_${pr.state}` }
     const head = pr.head.sha
     if (!item.seenHeads.includes(head)) item.seenHeads.push(head)
@@ -44,8 +47,10 @@ export default {
       }
       try {
         const res = await client.request('PUT', `/repos/${item.repo}/pulls/${item.number}/merge`, { sha: head, merge_method: repoPolicy.mergeMethod })
+        if (res?.merged !== true || !res.sha) throw new Error('GitHub 没有返回明确的合并结果')
+        const cleanup = await cleanupMergedHead(client, item.repo, pr)
         laneState.pendingBaseCheck = { sha: res.sha, since: now }
-        return { status: 'merged', reason: `merged ${res.sha}`, stopLane: true, events: [{ type: 'merged', repo: item.repo, pr: item.number, head, mergeSha: res.sha }] }
+        return { status: 'merged', reason: `merged ${res.sha}`, stopLane: true, events: [{ type: 'merged', repo: item.repo, pr: item.number, head, mergeSha: res.sha, cleanup }] }
       } catch (err) {
         if (!(err instanceof GitHubError) || ![405, 409, 422].includes(err.status)) throw err
         return { stopLane: true, reason: `merge_refused: ${err.message}`, events: [{ type: 'merge_refused', repo: item.repo, pr: item.number, reason: err.message }] }
@@ -75,4 +80,28 @@ async function toBaseVerdict(client, repo, { sha, since }, now) {
   if (runs.some((r) => !isCheckRunCompleted(r)) || statuses.some((s) => s.state === 'pending')) return 'pending'
   if (runs.length === 0 && statuses.length === 0 && now - since < NO_CI_GRACE_MS) return 'pending'
   return 'success'
+}
+
+// 合并已落地。清理失败只写进合并事件，不能重排 PR 或打断 base 检查。
+export async function cleanupMergedHead(client, repo, pr) {
+  try {
+    const { ref, sha, repo: source } = pr.head
+    const target = pr.base?.repo
+    if (!source || !target?.node_id || source.full_name !== repo || target.full_name !== repo ||
+        !ref || !/^[a-f0-9]{40}$/.test(sha) || !target.default_branch ||
+        ref === target.default_branch || ref === pr.base.ref ||
+        /^(main$|master$|release\/|integration\/)/i.test(ref)) return 'skipped'
+
+    const branch = await client.request('GET', `/repos/${repo}/branches/${encodeURIComponent(ref)}`)
+    if (branch.name !== ref || branch.protected !== false || branch.commit?.sha !== sha) return 'retained'
+    // GitHub updateRefs 在写入时原子比对 beforeOid，避免检查后分支又有新提交。
+    const result = await client.graphql(
+      'mutation($input:UpdateRefsInput!){updateRefs(input:$input){clientMutationId}}',
+      { input: { repositoryId: target.node_id, refUpdates: [{ name: `refs/heads/${ref}`, beforeOid: sha, afterOid: '0'.repeat(40) }] } },
+    )
+    return result?.updateRefs ? 'deleted' : 'unconfirmed'
+  } catch (err) {
+    if ([404, 422].includes(err?.status)) return 'already_deleted'
+    return 'unconfirmed'
+  }
 }

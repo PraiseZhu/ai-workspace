@@ -1,6 +1,6 @@
 ---
 name: cleanup-branch
-description: 远端 merge 后收尾清理：经 guard 校验（干净+已合并含 squash+无在途 PR+无哨兵+未锁定）通过才删本地分支与工作树，缺一拒删。仅用户显式触发且未带 --keep-remote 时删远程分支（自动化须加 --keep-remote）。触发词：清理分支、清理工作树、cleanup branch、收尾合并分支。
+description: 远端 merge 后收尾清理：经 guard 校验（干净+已合并含 squash+无在途 PR+无哨兵+未锁定）通过才删本地分支与工作树，缺一拒删。通过 SHA 校验后自动删除同仓已合 PR 的远端分支，显式 --keep-remote 才保留。触发词：清理分支、清理工作树、cleanup branch、收尾合并分支。
 category: workflow
 priority: high
 tools_used:
@@ -104,14 +104,21 @@ git checkout main && git pull --ff-only origin main 2>&1 | tail -1
 git branch "$BRANCH_DEL_FLAG" "$DELETED_BRANCH"
 ```
 
-**远程删除**（仅当用户显式触发本 skill 且确认删除远程分支、`DELETE_REMOTE=true` 且未设 `--keep-remote` 时执行；自动化会话默认 `KEEP_REMOTE=true` 跳过远程删除）——**SHA 绑定门 + provider 完整性门，`--force` 也不豁免**：
+**远程删除**：自动化与手动默认相同。显式 `--keep-remote` 才设 `KEEP_REMOTE=true`。只清本次 PR 的同仓 head，所有检查失败都保留，`--force` 不豁免。guard 仅通过祖先关系证明本地已合时，从本次任务取 PR 号并回查，不猜分支。
 
 ```bash
-# 安全默认：仅当显式授权 DELETE_REMOTE=true 且未设 KEEP_REMOTE=true 时才允许删远端分支（对齐 CLAUDE.md「删远端分支需用户授权」）
-if [[ "${DELETE_REMOTE:-false}" != "true" || "${KEEP_REMOTE:-false}" == "true" ]]; then
-  KEEP_REMOTE="true"
-else
-  KEEP_REMOTE="false"
+KEEP_REMOTE="${KEEP_REMOTE:-false}"
+PR_NUMBER="$(jq -r '.checks.mergedPr.number // empty' "$COMMON_DIR"/cleanup-verdict2.json)"
+PR_NUMBER="${PR_NUMBER:-${TASK_PR_NUMBER:-}}"
+REPO="$(gh repo view "$(git remote get-url origin)" --json nameWithOwner -q .nameWithOwner)" || KEEP_REMOTE=true
+if [[ "$KEEP_REMOTE" != true ]]; then
+  PR="$(gh api "repos/$REPO/pulls/$PR_NUMBER")" || KEEP_REMOTE=true
+  jq -e --arg repo "$REPO" --arg sha "$V_HEAD" '
+    .merged == true and .head.repo.full_name == $repo and .base.repo.full_name == $repo
+    and .head.sha == $sha and .head.ref != .base.ref and .base.repo.default_branch
+    and .head.ref != .base.repo.default_branch' <<<"$PR" >/dev/null || KEEP_REMOTE=true
+  MERGED_PR_HEAD="$(jq -r .head.sha <<<"$PR")"
+  MERGED_PR_BRANCH="$(jq -r .head.ref <<<"$PR")"
 fi
 if [[ "$KEEP_REMOTE" != "true" ]]; then
   # provider 门:PR 查询通道不完整时(gh 不可用/非 GitHub 远端),无法排除远端分支还有在途 PR,
@@ -134,22 +141,21 @@ if [[ "$KEEP_REMOTE" != "true" ]]; then
   fi
   REMOTE_FOUND="false"
   for R_BRANCH in "${REMOTE_CANDIDATES[@]}"; do
-    REMOTE_SHA="$(git ls-remote --heads origin "$R_BRANCH" | cut -f1)"   # 取第一列;不要写 awk 的位置参数,skill 加载时会被调用参数替换
-    if [[ -z "$REMOTE_SHA" ]]; then
-      continue
-    fi
-    REMOTE_FOUND="true"
-    if git merge-base --is-ancestor "$REMOTE_SHA" origin/main; then
-      git push origin --delete "$R_BRANCH" 2>&1 | tail -1   # 远端 tip 已在 main,删除零丢失
-    elif [[ -n "$MERGED_PR_HEAD" && "$REMOTE_SHA" == "$MERGED_PR_HEAD" ]]; then
-      git push origin --delete "$R_BRANCH" 2>&1 | tail -1   # 远端 tip 就是已合并 PR 的 head(squash),删除零丢失
-    else
-      echo "⚠️ 远端 $R_BRANCH 的 tip($REMOTE_SHA)未在 origin/main 内、也不是已合并 PR 的 head(可能被推进过),保留远程分支——本地授权不推导远端可删"
-    fi
+    [[ "$R_BRANCH" == "$MERGED_PR_BRANCH" ]] || continue
+    case "$R_BRANCH" in
+      main|master|"$BASE_BRANCH"|develop|dev|release/*|integration/*|hotfix/*) continue ;;
+    esac
+    REF="refs/heads/$R_BRANCH"
+    REMOTE="$(git ls-remote --heads origin "$REF")" || { echo "查询失败，保留"; continue; }
+    [[ -n "$REMOTE" ]] || { echo "平台已删"; continue; }
+    [[ "$REMOTE" == "$MERGED_PR_HEAD"$'\t'"$REF" ]] || { echo "SHA 变化，保留"; continue; }
+    ENCODED="$(jq -rn --arg r "$R_BRANCH" '$r|@uri')"
+    INFO="$(gh api "repos/$REPO/branches/$ENCODED")" || continue
+    jq -e --arg r "$R_BRANCH" '.name == $r and .protected == false' <<<"$INFO" >/dev/null || continue
+    OPEN="$(gh pr list -R "$REPO" --head "$R_BRANCH" --state open --json number)" || continue
+    [[ "$OPEN" == '[]' ]] || continue
+    git push --force-with-lease="$REF:$MERGED_PR_HEAD" origin ":$REF" || echo "删除未确认，回查远端"
   done
-  if [[ "$REMOTE_FOUND" != "true" ]]; then
-    echo "  远程分支已不存在(merge 时平台自动删除)"
-  fi
 fi
 ```
 

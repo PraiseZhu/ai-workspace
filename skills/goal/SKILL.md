@@ -101,7 +101,7 @@ version: 1.3.1
   - 向**当前 PR 的 head 分支**做普通 `git push`
   - 在**当前 PR 线程内**发 review reply / comment 回帖
 - **不放开**：
-  - `git push --force`、删远程分支、改 PR 目标、合并 PR
+  - `git push --force`、删未合并的远程分支、受保护分支或远程标签、改 PR 目标、合并 PR
   - issue / discussion / Slack / 邮件 / 飞书 / 站外消息
   - 任何不在当前 PR 上下文里的外发动作
 - 以上未放开的动作，仍按 hard_stop 立即停下告知。
@@ -166,7 +166,7 @@ Mivo v3 派工包绑定 `releaseEpoch` 时，同一绝对 helper 路径和 `--ho
 - commit 后 `validate --validated-head <SHA>`，再通过 `finalize --sc-report <绝对路径> --validated-head <SHA>` 推送。派工包为 `reviewProtocol=current-review-v1` 时，helper 持写入租约、先持久化旧 HEAD 审查资格失效记录，复核 epoch/HEAD/base 与验证收据后普通 push；不等待旧标签发布器。旧协议包仍按发布器屏障和撤标回执执行，不跨协议回退。`waiting-label-revoke`（旧协议）、`waiting-ci`、`waiting-mergeability` 交给 watcher `recheck`，结束主动轮询但不宣告 PR Ready，不逐轮询问 Lead。
 - 回复用 `reply --feedback-key <本task key> --body-file <绝对路径>`；保存真实回帖回执后才用 `resolve --thread-id <本task thread> --reply-receipt <绝对路径>`。这两个 helper 校验当前身份、SC 和远端回帖，不以手写结果替代。
 - epoch 失效立即停止旧任务写入。旧更新通过 `settle-update --update-id <原ID> --mode cancel|supersede` 结算；watcher 先查真实 session 空闲，再驱动结算。未知 dispatch/update 不能清空、重复投递或冒充成功；不自写 runtime state。
-- 本批反馈 `complete` 不等于 PR 整体通过。`current-review-v1` 的 watcher 持续核验当前 HEAD/base/epoch 的可信 APPROVE 或允许的 COMMENT、原生 clean 回执、CI、后继否决、未解线程与冲突；标签和 `skip-complete` 不作为通过证据。push/head/base/epoch 变化使旧审查资格失效；等待期间脚本扫描，有新修复任务才唤醒同一 session，全部满足后静默等待人工合并。旧协议包仍消费其已绑定的标签回执。session 不自行加放行标签、merge、auto-merge 或删除远程分支；保留未测宿主 E2E 与批准例外。
+- 本批反馈 `complete` 不等于 PR 整体通过。`current-review-v1` 的 watcher 持续核验当前 HEAD/base/epoch 的可信 APPROVE 或允许的 COMMENT、原生 clean 回执、CI、后继否决、未解线程与冲突；标签和 `skip-complete` 不作为通过证据。push/head/base/epoch 变化使旧审查资格失效；等待期间脚本扫描，有新修复任务才唤醒同一 session，全部满足后静默等待人工合并。旧协议包仍消费其已绑定的标签回执。session 不自行加放行标签、merge、auto-merge 或删除未合并的远程分支，合并后按 cleanup-branch 自动清理；保留未测宿主 E2E 与批准例外。
 
 ## Step 3 · 展示来源 + SC，然后直接执行
 

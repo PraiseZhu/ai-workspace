@@ -107,7 +107,7 @@ export function renderPacket(ledger, allocationId) {
     '结构化 JSON: {status, 每条任务的 status + evidence} + 分支 tip SHA(40 位,在自己 worktree 内 commit 后的 tip;不接受 patch)。',
     '',
     `## 禁做清单(逐条展开,不引用规则文件名)`,
-    '- 禁止 git push --force、删远程分支、合并 PR、mark ready',
+    '- 禁止 git push --force、删未合并的远程分支、受保护分支或远程标签、合并 PR、mark ready',
     '- 禁止改动 allowed_paths 之外的任何文件',
     '- 禁止在其他 worktree / 主仓工作;禁止自建 /tmp worktree',
     '- 禁止提交密钥/token;禁止改 CI 配置;禁止对外发消息(Slack/邮件/评论)',
