@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // reconcile.mjs — 批准执行 v3 的对账器（PraiseZhu/approve-exec#103）。
 // 给它一个总 issue，它只读 GitHub，算出每个子 issue 走到哪一步、在等谁、等了多久，以及现在该叫醒谁做什么。
-// 不存进度状态、不写 GitHub、不发消息、不写本地文件：同一份事实永远得到同一份输出。
+// 不存进度状态、不写 GitHub、不发消息、仅搜索模式缓存可跳过的根判定：同一份事实永远得到同一份输出。
 // 判定规则在 lib/reconcile-rules.mjs（纯函数）；敲门由 reconcile-tick.py 做。
 //
 // CLI:
@@ -11,7 +11,10 @@
 //   公共：[--now <ISO>] [--gh-fixture <夹具.json>]
 // 输出：stdout 一行 JSON（--report 时是 {ok, root, markdown}）；exit 0 成功（含局部跳过和额度不足）/ 2 参数或全局读取失败。
 import { readFileSync } from 'node:fs';
-import { isMain, nowIso, parseArgs } from './lib/common.mjs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { isMain, nowIso, parseArgs, writeJsonAtomic } from './lib/common.mjs';
 import { evaluateUiConfirm, findUiConfirmComment, isUiConfirmOwner, parseDeps, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections } from './lib/issue.mjs';
 import { authorAllowed, countGhCalls, ghAuthors, ghLogin, ghRunner, githubOwner, readComments, readIssue, readIssueComments } from './lib/github.mjs';
 import { DEFAULT_OWNER, INSTALLATION_OWNERS } from './lib/app-token.mjs';
@@ -19,7 +22,7 @@ import { capture, openPullsByRepo } from './replay-capture.mjs';
 import { selectCharter, toCharter } from './charter.mjs';
 import { EVENT_MARK_RE } from './event.mjs';
 import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress } from './lib/session-ref.mjs';
-import { currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
+import { DEADLINES, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
 import { BatchError, mergeDependencyBlockers } from './batch.mjs';
 
 export class ReconcileError extends Error {}
@@ -437,7 +440,31 @@ function installationBudget(counted, calls, deadline, coreRemaining) {
   return { gh, quota, login: ghLogin(counted) };
 }
 
-export function reconcileSearch({ gh, login, installationOwner, now, selfDevice = null, reconcileDevices = [], remoteRunner = undefined }) {
+// 只保留上轮命中的根。设备分工或账号变化时，旧判定全部失效。
+function rootCache(file, context) {
+  const scope = createHash('sha256').update(JSON.stringify(context)).digest('hex');
+  let previous = {};
+  const entries = {};
+  if (file) {
+    try {
+      const data = JSON.parse(readFileSync(file, 'utf8'));
+      if (data?.version === 1 && data.scope === scope && data.entries && typeof data.entries === 'object' && !Array.isArray(data.entries)) {
+        previous = data.entries;
+      }
+    } catch { /* 缺失或不可读时照常查 GitHub */ }
+  }
+  return {
+    previous, entries,
+    save() {
+      if (!file) return;
+      try { writeJsonAtomic(file, { version: 1, scope, entries }); }
+      catch { /* 写缓存失败不影响本轮对账 */ }
+    },
+  };
+}
+
+export function reconcileSearch({ gh, login, installationOwner, now, selfDevice = null, reconcileDevices = [], remoteRunner = undefined, cacheFile = null }) {
+  const cache = rootCache(cacheFile, [installationOwner, login, selfDevice, reconcileDevices, deviceAliasForId(selfDevice)]);
   const runs = [];
   const skipped = [];
   const otherDeviceRoots = [];
@@ -459,13 +486,30 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
     }
     try {
       const { repo, number } = parseIssueRef(ref);
+      const updated = issue.updated_at;
+      const cacheable = typeof updated === 'string' && Number.isFinite(Date.parse(updated));
+      // 闭单即使没有新评论，跨过交接期限也必须重新判断。
+      const overdue = Date.parse(now) - Date.parse(issue.closed_at) >= DEADLINES.root_handoff.minutes * 60_000;
+      const kind = fromClosedCharterSearch ? (overdue ? 'closed-due' : 'closed') : fromCharterSearch ? 'single' : 'group';
+      const old = cache.previous[ref];
+      function skip(decision) {
+        if (cacheable) cache.entries[ref] = { updated_at: updated, kind, decision };
+        if (decision === 'other') otherDeviceRoots.push(ref);
+        if (decision === 'missing' && fromCharterSearch) skipped.push({ root: ref, reason: '评论中未读到有效运行章程' });
+      }
+      if (cacheable && old?.updated_at === updated && old.kind === kind &&
+          (old.decision === 'other' || old.decision === 'missing' || (fromClosedCharterSearch && old.decision === 'closed'))) {
+        skip(old.decision);
+        continue;
+      }
       const comments = readComments(gh, `repos/${repo}/issues/${number}/comments`);
       const charter = selectCharter(comments, authors);
       if (!charter) {
-        if (fromCharterSearch) skipped.push({ root: ref, reason: '评论中未读到有效运行章程' });
+        skip('missing');
         continue;
       }
       if (fromClosedCharterSearch && charter.mode !== 'direct') {
+        skip('closed');
         continue;
       }
       let ownerOnly = false;
@@ -477,12 +521,12 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
         const leadOnOtherReconcileDevice = Boolean(leadDevice && reconcileDevices.includes(leadDevice));
         const selfAlias = selfDevice ? deviceAliasForId(selfDevice) : null;
         if (fromClosedCharterSearch || charter.mode === 'direct' || !leadOnOtherReconcileDevice || !selfAlias) {
-          otherDeviceRoots.push(ref);
+          skip('other');
           continue;
         }
         if (fromCharterSearch) {
           if (!activeDispatchMatchesSelf(comments, ref, authors, { selfDevice, selfAlias })) {
-            otherDeviceRoots.push(ref);
+            skip('other');
             continue;
           }
           ownerOnly = true;
@@ -509,6 +553,7 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
               matchingSubs.push(sub);
             }
           }
+          // 子单可能独立改派，不能仅凭根的更新时间复用探测结果。
           if (matchingSubs.length === 0) {
             otherDeviceRoots.push(ref);
             continue;
@@ -537,7 +582,10 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
         });
       if (facts.charter) {
         const reconciled = reconcile(facts);
-        if (fromClosedCharterSearch && reconciled.due.length === 0) continue;
+        if (fromClosedCharterSearch && reconciled.due.length === 0) {
+          skip('closed');
+          continue;
+        }
         const filteredChildren = ownerOnly
           ? reconciled.children.filter((c) => localChildRefs.has(String(c.ref ?? '').toLowerCase()))
           : reconciled.children;
@@ -564,6 +612,7 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
       skipped.push({ root: ref, reason: error.message });
     }
   }
+  cache.save();
   return { runs, skipped, parked, other_device_roots: otherDeviceRoots };
 }
 
@@ -630,7 +679,9 @@ export function main(argv = process.argv.slice(2)) {
           return selected.gh(command);
         };
         try {
+          const stateDir = process.env.APPROVE_EXEC_STATE_DIR || join(homedir(), '.claude', 'state', 'approve-exec');
           const run = reconcileSearch({
+            cacheFile: fixture && !process.env.APPROVE_EXEC_STATE_DIR ? null : join(stateDir, `roots-${installationOwner ?? 'fixture'}.json`),
             gh,
             login: searchOwner ?? budget.login,
             installationOwner,
