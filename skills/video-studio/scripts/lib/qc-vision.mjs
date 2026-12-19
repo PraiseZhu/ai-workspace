@@ -1665,6 +1665,13 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   }
 
   const needsHuman = [];
+  if (required.includes('video-qc-b')) {
+    const first = validByRoute.get('video-qc')?.model_readback;
+    const second = validByRoute.get('video-qc-b')?.model_readback;
+    if (isReadbackKnown(first) && normalizeModel(first) === normalizeModel(second)) {
+      needsHuman.push({ item: 'same_verifier', label: '待你看', reason: '两位验片员读回同一模型，需人工复核', crops: cropsFor(k, k.pack_dir) });
+    }
+  }
   const manifestSuites = readManifest(lib).suites || {};
   for (const check of trustChecks) {
     // 本镜必须的路由 ∩ 该考卷要求的路由，每一位的读回模型都要和考试时一致

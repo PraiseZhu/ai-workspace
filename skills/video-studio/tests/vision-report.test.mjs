@@ -414,3 +414,21 @@ test('合并前审 P2-7：qc pack --force 重出包时，旧包的 report.json �
     e.cleanup();
   }
 });
+
+test('#375 两条验片路由即使各自考试通过，读回同一模型仍须人工看', () => {
+  const { e, key } = setup();
+  try {
+    writeProgram(e);
+    const same = structuredClone(TRUSTED_HANDS);
+    same.by_route['video-qc'].model_readback = VERIFIER_B;
+    writeTrust(e, { hands: same, grain: TRUSTED_GRAIN, 'likeness-synth-series': same });
+    for (const route of ['video-qc', 'video-qc-b']) {
+      assert.equal(record(e, perfectVision(key), { model: VERIFIER_B, route }).res.status, 0);
+    }
+    const report = reportJson(e);
+    assert.equal(report.result, 'needs_human');
+    assert.ok(report.needs_human.includes('same_verifier'));
+  } finally {
+    e.cleanup();
+  }
+});
