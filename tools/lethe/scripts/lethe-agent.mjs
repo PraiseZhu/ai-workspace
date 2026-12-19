@@ -29,12 +29,16 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { pathToFileURL } from 'node:url';
 import {
   defaultCindyAppData,
+  isExcludedRepoScanPath,
   isForbiddenPath,
   listRecoveryRoots,
   normalizePathForCompare,
   resolveRecycleRoot,
   selectProfileMainDatabases,
 } from './lib/cindy-profile.mjs';
+import { evaluateLsofResult } from './lib/lsof-parse.mjs';
+import { readCindyWorkspacePaths } from './lib/sqlite-readonly.mjs';
+import { reclaimCliSessions, scanCliSessions } from './cli-session-reclaim.mjs';
 import {
   evaluateBranchEquivalence,
   hasKeepName,
@@ -78,7 +82,7 @@ import {
 
 const EXCLUDED_DIRS = new Set(['node_modules', '.git', '.worktrees', '.cindy-worktrees', '.xdt-worktrees', '.claude', '_tmp', '_backup', 'dist', 'build']);
 const TERMINAL_STATUSES = new Set(['archived', 'deleted']);
-const WATCHED_PROCESS_RE = /(?:^|[\\/])(?:agy|claude|codex|git|node|python3?|vitest|npm|pnpm|yarn|cargo|go)(?:\.exe)?$/i;
+const WATCHED_PROCESS_RE = /(?:^|[\\/])(?:agy|claude|codex|git|node|python3?|vitest|npm|pnpm|yarn|cargo|go|opencode|pi|pytest|jest|playwright|chrome|chromium)(?:\.exe)?$/i;
 const LOCK_STALE_MS = 20 * 60 * 1000;
 const SHALLOW_DEEPEN_COMMITS = 128;
 const SHALLOW_ATTEMPT_LIMIT = 4;
@@ -176,20 +180,31 @@ export function directorySizeBytes(rootDir, maxEntries = 20_000) {
  * 发现本机工作区下的所有业务 Git 仓库（同时覆盖 Claude/projects 与 Antigravity/projects），
  * 严格跳过黑名单路径（如 Windows LocationLock / .gemini）。
  */
-export function discoverWorkspaceRepos({ aiAgentDir, extraRoots = [], scanDepth = 3, platform = process.platform } = {}) {
+export function discoverWorkspaceRepos({
+  aiAgentDir,
+  scanRoots,
+  extraRoots = [],
+  dynamicRoots = [],
+  scanDepth = 3,
+  platform = process.platform,
+  skipGitRepos = false,
+} = {}) {
+  if (skipGitRepos) return { repos: [], errors: [] };
   const base = aiAgentDir || join(homedir(), 'AI-Agent');
-  const roots = [
-    join(base, 'Claude', 'projects'),
-    join(base, 'Antigravity', 'projects'),
-    join(base, 'Claude', 'capabilities', 'source', 'tools'),
-    join(base, 'Claude', 'capabilities', 'source', 'Review-pr'),
-    ...extraRoots,
-  ];
+  const roots = Array.isArray(scanRoots) && scanRoots.length > 0
+    ? [...scanRoots, ...extraRoots]
+    : [
+        join(base, 'Claude', 'projects'),
+        join(base, 'Antigravity', 'projects'),
+        join(base, 'Claude', 'capabilities', 'source', 'tools'),
+        join(base, 'Claude', 'capabilities', 'source', 'Review-pr'),
+        ...extraRoots,
+      ];
   const seenCommon = new Map();
   const errors = [];
 
   const walk = (dir, depth) => {
-    if (isForbiddenPath(dir) || !existsSync(dir)) return;
+    if (isExcludedRepoScanPath(dir) || isForbiddenPath(dir) || !existsSync(dir)) return;
     let entries;
     try { entries = readdirSync(dir, { withFileTypes: true }); } catch {
       errors.push({ path: dir, reason: '目录不可读' });
@@ -215,6 +230,21 @@ export function discoverWorkspaceRepos({ aiAgentDir, extraRoots = [], scanDepth 
   };
 
   for (const r of roots) walk(r, 0);
+  for (const rawDir of dynamicRoots || []) {
+    if (!rawDir || typeof rawDir !== 'string') continue;
+    if (isExcludedRepoScanPath(rawDir) || isForbiddenPath(rawDir) || !existsSync(rawDir)) continue;
+    const top = tryGit(rawDir, ['rev-parse', '--show-toplevel']);
+    if (top) {
+      if (isExcludedRepoScanPath(top) || isForbiddenPath(top)) continue;
+      const common = tryGit(top, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+      if (common) {
+        const key = normalizePathForCompare(common, platform);
+        if (!seenCommon.has(key)) seenCommon.set(key, { common, root: top });
+      }
+      continue;
+    }
+    walk(rawDir, 0);
+  }
   return { repos: [...seenCommon.values()], errors };
 }
 
@@ -369,7 +399,7 @@ export function collectOrcaActivePaths(repoRoot, platform = process.platform) {
  * - macOS / Linux: ps 命令行批量扫描 + 逐工作树 lsof（找不到 lsof 时标 unknown fail-closed）
  * - Windows: 单次 PowerShell Get-CimInstance Win32_Process JSON 扫描（失败/超时标 unknown fail-closed）
  */
-export function buildProcessOccupancyProbe({ platform = process.platform, spawnFn = spawnSync } = {}) {
+export function buildProcessOccupancyProbe({ platform = process.platform, spawnFn = spawnSync, lsofBin: lsofBinOverride } = {}) {
   if (platform === 'win32') {
     const psCmd = "Get-CimInstance Win32_Process | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress";
     const res = spawnFn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], {
@@ -408,7 +438,7 @@ export function buildProcessOccupancyProbe({ platform = process.platform, spawnF
   }
 
   // POSIX (darwin / linux)
-  const lsofBin = ['/usr/sbin/lsof', '/usr/bin/lsof'].find((p) => existsSync(p));
+  const lsofBin = lsofBinOverride ?? ['/usr/sbin/lsof', '/usr/bin/lsof'].find((p) => existsSync(p));
   const psRes = spawnFn('ps', ['-axo', 'pid=,comm=,args='], {
     encoding: 'utf8',
     timeout: 10_000,
@@ -435,10 +465,9 @@ export function buildProcessOccupancyProbe({ platform = process.platform, spawnF
         timeout: 20_000,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      if (r.error) return 'unknown';
-      if (r.status === 0) return /^p\d+$/m.test(r.stdout || '');
-      if (r.status === 1 && !String(r.stdout || '').trim() && !String(r.stderr || '').trim()) return false;
-      if (/^p\d+$/m.test(r.stdout || '')) return true;
+      const verdict = evaluateLsofResult(r, targetPath);
+      if (verdict === 'occupied') return true;
+      if (verdict === 'idle') return false;
       return 'unknown';
     },
   };
@@ -674,7 +703,13 @@ function isPathInSet(targetPath, pathSet, platform) {
 
 export async function collectInventory({
   aiAgentDir,
+  profile = 'workstation',
+  scanRoots,
   extraRoots = [],
+  skipGitRepos = profile === 'cloud-gateway',
+  recoveryRetentionDays = 30,
+  cliReclaimMode = 'stats',
+  cliRetentionDays = 7,
   fetchOrigin = true,
   runtimeReferences = [],
   appData,
@@ -684,6 +719,9 @@ export async function collectInventory({
   processProbe,
   gitNetwork = runGit,
   lookupForkParent,
+  cliHome,
+  cliSpawnFn,
+  cliLsofBin,
 } = {}) {
   const baseDir = aiAgentDir || join(homedir(), 'AI-Agent');
   const recycleRoot = resolveRecycleRoot({ platform, appData });
@@ -693,7 +731,7 @@ export async function collectInventory({
   const recoveryRoots = listRecoveryRoots({ platform, appData });
   const freeBytes = detectFreeBytes(baseDir);
   const recoveryBytes = recoveryRoots.reduce((sum, root) => sum + directorySizeBytes(root), 0);
-  const expiredRecoveryCount = recoveryRoots.reduce((sum, root) => sum + countExpiredRecovery(root, 30, nowMs), 0);
+  const expiredRecoveryCount = recoveryRoots.reduce((sum, root) => sum + countExpiredRecovery(root, recoveryRetentionDays, nowMs), 0);
 
   const sessions = await collectLocalCindySessions({ appData, platform, databasesOverride });
   const ownershipSnapshot = sessions.databases.length
@@ -707,7 +745,21 @@ export async function collectInventory({
     return [...ids];
   };
   const probe = processProbe || buildProcessOccupancyProbe({ platform });
-  const { repos, errors } = discoverWorkspaceRepos({ aiAgentDir: baseDir, extraRoots, platform });
+  const dynamicRoots = [];
+  if (!skipGitRepos && sessions.databases.length > 0) {
+    for (const db of sessions.databases) {
+      const ws = readCindyWorkspacePaths(db);
+      if (ws.ok) dynamicRoots.push(...ws.paths);
+    }
+  }
+  const { repos, errors } = discoverWorkspaceRepos({
+    aiAgentDir: baseDir,
+    scanRoots,
+    extraRoots,
+    dynamicRoots,
+    platform,
+    skipGitRepos,
+  });
   const candidates = [];
 
   for (const { common, root } of repos) {
@@ -978,17 +1030,35 @@ export async function collectInventory({
     else errors.push({ path: 'cindy-sessions', reason: `会话事实读取失败: ${read.reason}` });
   }
 
+  let cliReclaim = null;
+  if (cliReclaimMode !== 'off') {
+    cliReclaim = await scanCliSessions({
+      mode: cliReclaimMode,
+      retentionDays: cliRetentionDays,
+      appData,
+      databasesOverride,
+      nowMs,
+      platform,
+      ...(cliHome ? { home: cliHome } : {}),
+      ...(cliSpawnFn ? { spawnFn: cliSpawnFn } : {}),
+      ...(cliLsofBin !== undefined ? { lsofBin: cliLsofBin } : {}),
+    });
+  }
+
   return {
     version: 2,
     hostname: hostname(),
     platform,
+    profile,
     capturedAt: new Date(nowMs).toISOString(),
     aiAgentDir: baseDir,
     recycleRoot,
     recoveryRoots,
+    recoveryRetentionDays,
     freeBytes,
     recoveryBytes,
     expiredRecoveryCount,
+    cliReclaim,
     sessionFacts,
     sessionHealth: { ok: sessions.ok, reason: sessions.reason || null, dbCount: sessions.databases.length },
     processProbeOk: probe.ok,
@@ -1313,23 +1383,38 @@ export async function executePlan(plan, {
   recoveryRootOverride,
   maxRecoveryBytes = DEFAULT_RECOVERY_MAX_BYTES,
   recoveryRetentionDays = 30,
+  minFreeBytes,
+  detectFreeBytesFn = detectFreeBytes,
   processProbe,
   captureRecoveryFn = captureRecovery,
   verifyRecoveryFn = verifyRecovery,
   captureBranchOnlyRecoveryFn = captureBranchOnlyRecovery,
+  cliHome,
+  cliSpawnFn,
+  cliLsofBin,
+  cliKillFn,
+  cliCurrentUser,
 } = {}) {
+  const effectiveRetentionDays = Number.isFinite(plan?.recoveryRetentionDays) ? plan.recoveryRetentionDays : recoveryRetentionDays;
+  const effectiveMaxRecoveryBytes = Number.isFinite(plan?.maxRecoveryBytes) ? plan.maxRecoveryBytes : maxRecoveryBytes;
+  const effectiveMinFreeBytes = Number.isFinite(plan?.minFreeBytes) ? plan.minFreeBytes : minFreeBytes;
   const recycleRoot = resolveRecycleRoot({ platform, appData });
   const recoveryRoot = recoveryRootOverride || join(recycleRoot, 'patrol-recovery');
   const lockFile = join(recycleRoot, 'locks', 'lethe-agent.lock');
   const release = acquireFileLock(lockFile);
 
   try {
+    const freeBytes = detectFreeBytesFn(recycleRoot);
+    const lowDiskGuardTriggered = Number.isFinite(effectiveMinFreeBytes) && freeBytes !== null && freeBytes < effectiveMinFreeBytes;
     const sessions = await collectLocalCindySessions({ appData, platform, databasesOverride });
     const probe = processProbe || buildProcessOccupancyProbe({ platform });
     const results = [];
 
     for (const item of plan.actions || []) {
       const isArchivedSession = item.pathKind === 'ARCHIVED_SESSION';
+      const isDirectZeroLoss = item.action === 'prune-zombie-registration'
+        || item.action === 'remove-scratch-worktree'
+        || (isArchivedSession && item.skipRecovery === true && !Boolean(item.untrackedOnly) && item.preserveRecovery !== true);
       const entryResult = {
         id: item.id,
         repoRoot: item.repoRoot,
@@ -1344,6 +1429,13 @@ export async function executePlan(plan, {
         skipRecovery: Boolean(item.skipRecovery),
         reason: null,
       };
+
+      if (lowDiskGuardTriggered && !isDirectZeroLoss) {
+        entryResult.outcome = 'low-disk-skipped';
+        entryResult.reason = '磁盘剩余空间低于低盘保护阈值，跳过需生成恢复包的回收动作';
+        results.push(entryResult);
+        continue;
+      }
 
       try {
         // 二次 TOCTOU 防误删门禁
@@ -1572,7 +1664,7 @@ export async function executePlan(plan, {
               recoveryRoot,
               resourceId,
               allowUntrackedOnly: isUntrackedOnlyReclaim,
-              maxBytes: maxRecoveryBytes,
+              maxBytes: effectiveMaxRecoveryBytes,
             });
             entryResult.receiptPath = cap.receiptPath;
             entryResult.bundlePath = cap.bundlePath;
@@ -1588,7 +1680,7 @@ export async function executePlan(plan, {
               head: item.headOid,
               recoveryRoot,
               resourceId,
-              maxBytes: maxRecoveryBytes,
+              maxBytes: effectiveMaxRecoveryBytes,
             });
             verifyRecoveryFn(cap.receiptPath, { rehearse: true });
             if (isArchivedSession || isUntrackedOnlyReclaim) {
@@ -1705,16 +1797,37 @@ export async function executePlan(plan, {
 
     // 过期恢复包两个 Cindy 目录都清（新包只写当前目录）；测试用 recoveryRootOverride 时只清指定目录。
     const pruneRoots = recoveryRootOverride ? [recoveryRoot] : listRecoveryRoots({ platform, appData });
-    const expiredRecoveryPruned = dryRun ? 0 : pruneRoots.reduce((sum, root) => sum + pruneExpiredRecovery(root, recoveryRetentionDays), 0);
+    const expiredRecoveryPruned = dryRun ? 0 : pruneRoots.reduce((sum, root) => sum + pruneExpiredRecovery(root, effectiveRetentionDays), 0);
+
+    let cliReclaimResult = null;
+    if (plan?.cliReclaim?.enabled) {
+      cliReclaimResult = await reclaimCliSessions({
+        ...plan.cliReclaim,
+        apply: !dryRun,
+        appData,
+        databasesOverride,
+        platform,
+        ...(cliHome ? { home: cliHome } : {}),
+        ...(cliSpawnFn ? { spawnFn: cliSpawnFn } : {}),
+        ...(cliLsofBin !== undefined ? { lsofBin: cliLsofBin } : {}),
+        ...(cliKillFn ? { killFn: cliKillFn } : {}),
+        ...(cliCurrentUser ? { currentUser: cliCurrentUser } : {}),
+      });
+    }
+
     return {
       ok: results.every((r) => r.outcome !== 'failed'),
       hostname: hostname(),
       platform,
       dryRun,
+      freeBytes,
+      lowDiskGuardTriggered,
+      lowDiskSkipped: results.filter((r) => r.outcome === 'low-disk-skipped').length,
       reclaimed: results.filter((r) => r.outcome === 'reclaimed').length,
       driftSkipped: results.filter((r) => r.outcome === 'drift-skipped').length,
       failed: results.filter((r) => r.outcome === 'failed').length,
       expiredRecoveryPruned,
+      cliReclaimResult,
       results,
     };
   } finally {
@@ -1724,18 +1837,45 @@ export async function executePlan(plan, {
 
 async function main() {
   process.env.PATH = toSweeperPath({ path: process.env.PATH });
-  // 本机配置缺文件或缺键时报错退出，不按空配置去清理。
-  companyGitHost();
   const argv = process.argv.slice(2);
   const cmd = argv[0] || 'inventory';
   const getArg = (flag) => {
     const idx = argv.indexOf(flag);
     return idx >= 0 && argv[idx + 1] ? argv[idx + 1] : null;
   };
+  const companyHostArg = getArg('--company-git-host');
+  if (companyHostArg && companyHostArg.trim()) {
+    process.env.LETHE_COMPANY_GIT_HOST = companyHostArg.trim();
+  }
+  // 本机配置缺文件或缺键时报错退出，不按空配置去清理。
+  companyGitHost();
 
   if (cmd === 'inventory') {
+    const profile = getArg('--profile') || 'workstation';
+    const scanRootsRaw = getArg('--scan-roots');
+    let scanRoots;
+    if (scanRootsRaw) {
+      const parsed = JSON.parse(Buffer.from(scanRootsRaw, 'base64url').toString('utf8'));
+      if (!Array.isArray(parsed) || !parsed.every((s) => typeof s === 'string')) {
+        throw new Error('--scan-roots 必须是 base64url 编码的 JSON 字符串数组');
+      }
+      scanRoots = parsed;
+    }
+    const skipGitRepos = argv.includes('--skip-git-repos') ? true : profile === 'cloud-gateway';
+    const retentionRaw = getArg('--recovery-retention-days');
+    const recoveryRetentionDays = retentionRaw !== null ? Number(retentionRaw) : 30;
+    const cliReclaimMode = getArg('--cli-reclaim-mode') || 'stats';
+    const cliRetentionRaw = getArg('--cli-retention-days');
+    const cliRetentionDays = cliRetentionRaw !== null ? Number(cliRetentionRaw) : 7;
+
     const report = await collectInventory({
       aiAgentDir: getArg('--ai-agent') || undefined,
+      profile,
+      scanRoots,
+      skipGitRepos,
+      recoveryRetentionDays,
+      cliReclaimMode,
+      cliRetentionDays,
       fetchOrigin: !argv.includes('--no-fetch'),
     });
     process.stdout.write(`${JSON.stringify(report)}\n`);

@@ -38,8 +38,15 @@ export function requireLocalValue(section, name, opts) {
   return value.trim();
 }
 
-/** 公司 Git 域名（判 GitLab 远端用）。 */
+/** 公司 Git 域名（判 GitLab 远端用）；优先读显式参数或环境变量 LETHE_COMPANY_GIT_HOST，缺省再读本机配置。 */
 export function companyGitHost(opts) {
+  if (typeof opts?.companyGitHost === 'string' && opts.companyGitHost.trim()) {
+    return opts.companyGitHost.trim();
+  }
+  const envHost = (opts?.env ?? process.env)?.LETHE_COMPANY_GIT_HOST;
+  if (typeof envHost === 'string' && envHost.trim()) {
+    return envHost.trim();
+  }
   return requireLocalValue('internal_hosts', 'company_git_host', opts);
 }
 
