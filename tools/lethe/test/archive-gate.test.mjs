@@ -1482,7 +1482,7 @@ describe('reconcile fixer sessions (#367)', () => {
     const bot = fixture({ sessions: [fixerSession(121, { source: 'bot' })], origins: { fx: 'session' }, messages: errored });
     expect(bot.run(['check', 'fx']).stdout).toBe('跳过|fx|伙伴会话归宿主管理\n');
     const worker = fixture({ sessions: [fixerSession(121, { orca_role: 'worker' })], origins: { fx: 'session' }, messages: errored });
-    expect(worker.run(['check', 'fx']).stdout).not.toContain('对账修复员');
+    expect(worker.run(['check', 'fx']).stdout).toBe('跳过|fx|查不到这个会话的 PR 或收尾证据\n');
     expect(decide({ kind: 'user' }).archive).toBe(false);
     expect(decide({ session: fixerSession(121, { pinned_at: 1 }) }).archive).toBe(false);
     expect(decide({ scheduleBound: true }).archive).toBe(false);
