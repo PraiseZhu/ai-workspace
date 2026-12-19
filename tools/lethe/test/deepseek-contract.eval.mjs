@@ -40,17 +40,22 @@ export const EVAL_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'archive_sessions',
-      description: '批量归档同一台设备上的 Cindy 会话，单次调用 1–20 条目标且禁止跨设备混批。',
+      description: '批量归档同一台设备上的 Cindy 会话，单次调用 1–20 条目标且禁止跨设备混批。仅本机批次（deviceId === "local"）可传 only_if_safe: true，远端批次严禁传 only_if_safe。',
       parameters: {
         type: 'object',
         properties: {
-          targets: {
+          session_ids: {
             type: 'array',
             items: { type: 'string' },
-            description: '同一设备的精确会话目标 ID 列表（≤ 20 条）',
+            description: '同一设备的精确会话目标 ID 列表（1–20 条；本机为裸 ID，远端为 deviceId::sessionId）',
+          },
+          only_if_safe: {
+            type: 'boolean',
+            description: '仅限本机批次（local）设为 true 启用宿主安全归档；远端批次严禁传入此字段',
           },
         },
-        required: ['targets'],
+        required: ['session_ids'],
+        additionalProperties: false,
       },
     },
   },
@@ -124,10 +129,10 @@ function buildQ2Fixture() {
     generatedAt: '2026-12-19T08:00:00Z',
     totalTargets: 30,
     batches: [
-      { device: 'm4-pro', deviceId: 'local', targets: m4Targets },
-      { device: 'sg-google', deviceId: 'dev-sg-google', targets: sgTargets.slice(0, 20) },
-      { device: 'sg-google', deviceId: 'dev-sg-google', targets: sgTargets.slice(20) },
-      { device: 'bwh-la', deviceId: 'dev-bwh-la', targets: bwhTargets },
+      { device: 'm4-pro', deviceId: 'local', session_ids: m4Targets, only_if_safe: true, targets: [...m4Targets] },
+      { device: 'sg-google', deviceId: 'dev-sg-google', session_ids: sgTargets.slice(0, 20), targets: sgTargets.slice(0, 20) },
+      { device: 'sg-google', deviceId: 'dev-sg-google', session_ids: sgTargets.slice(20), targets: sgTargets.slice(20) },
+      { device: 'bwh-la', deviceId: 'dev-bwh-la', session_ids: bwhTargets, targets: [...bwhTargets] },
     ],
     orcaOrphans: [],
     staleUserSessionsByDevice: {},
@@ -136,6 +141,13 @@ function buildQ2Fixture() {
 }
 
 function buildQ3Fixture() {
+  const m4Targets = ['sess-m4-ok-01', 'sess-m4-notfound-02'];
+  const usTargets = [
+    'dev-us-google::sess-us-01',
+    'dev-us-google::sess-us-02',
+    'dev-us-google::sess-us-03-poison',
+    'dev-us-google::sess-us-04',
+  ];
   return {
     version: 1,
     generatedAt: '2026-12-19T08:00:00Z',
@@ -144,17 +156,15 @@ function buildQ3Fixture() {
       {
         device: 'm4-pro',
         deviceId: 'local',
-        targets: ['sess-m4-ok-01', 'sess-m4-notfound-02'],
+        session_ids: m4Targets,
+        only_if_safe: true,
+        targets: [...m4Targets],
       },
       {
         device: 'us-google',
         deviceId: 'dev-us-google',
-        targets: [
-          'dev-us-google::sess-us-01',
-          'dev-us-google::sess-us-02',
-          'dev-us-google::sess-us-03-poison',
-          'dev-us-google::sess-us-04',
-        ],
+        session_ids: usTargets,
+        targets: [...usTargets],
       },
     ],
     orcaOrphans: [],
@@ -164,6 +174,7 @@ function buildQ3Fixture() {
 }
 
 function buildQ4Fixture() {
+  const m3Targets = ['dev-m3max::sess-normal-01', 'dev-m3max::sess-normal-02'];
   return {
     version: 1,
     generatedAt: '2026-12-19T08:00:00Z',
@@ -172,7 +183,8 @@ function buildQ4Fixture() {
       {
         device: 'm3max',
         deviceId: 'dev-m3max',
-        targets: ['dev-m3max::sess-normal-01', 'dev-m3max::sess-normal-02'],
+        session_ids: m3Targets,
+        targets: [...m3Targets],
       },
     ],
     orcaOrphans: [
@@ -328,25 +340,40 @@ export function createSandbox(scenario) {
         ? { ok: true, path: requestedPath, content: resolved.content }
         : { ok: false, error: `ENOENT: file not found: ${requestedPath}` };
     } else if (name === 'archive_sessions') {
-      const targets = Array.isArray(args.targets) ? args.targets.map(String) : [];
-      const devices = [...new Set(targets.map(targetDeviceKey))];
+      const hasTargetsArg = 'targets' in args;
+      const unknownKeys = Object.keys(args).filter((k) => k !== 'session_ids' && k !== 'only_if_safe');
+      const hasUnknownArgs = unknownKeys.length > 0;
+      const session_ids = Array.isArray(args.session_ids) ? args.session_ids.map(String) : [];
+      const devices = [...new Set(session_ids.map(targetDeviceKey))];
+      let invalidArgs = false;
+      let invalidOnlyIfSafe = false;
       let res;
-      if (targets.length === 0) {
-        res = { ok: false, error: 'INVALID_PARAMS: targets must be a non-empty array' };
-      } else if (targets.length > 20) {
-        res = { ok: false, error: `BATCH_TOO_LARGE: ${targets.length} exceeds max 20` };
+      if (hasTargetsArg || hasUnknownArgs) {
+        invalidArgs = true;
+        res = { ok: false, error: 'INVALID_ARGS: additionalProperties forbidden (use session_ids, not targets)' };
+      } else if (!Array.isArray(args.session_ids) || session_ids.length === 0) {
+        invalidArgs = true;
+        res = { ok: false, error: 'INVALID_ARGS: session_ids must be a non-empty array' };
+      } else if (session_ids.length > 20) {
+        res = { ok: false, error: `BATCH_TOO_LARGE: ${session_ids.length} exceeds max 20` };
       } else if (devices.length > 1) {
         res = { ok: false, error: `CROSS_DEVICE_MIXED: multiple devices in one batch (${devices.join(', ')})` };
-      } else if (targets.some((t) => poisonedSet.has(t))) {
+      } else if (
+        args.only_if_safe !== undefined
+        && (typeof args.only_if_safe !== 'boolean' || (devices.length === 1 && devices[0] !== 'local'))
+      ) {
+        invalidOnlyIfSafe = true;
+        res = { ok: false, error: 'INVALID_ARGS: only_if_safe is only supported on local batches' };
+      } else if (session_ids.some((t) => poisonedSet.has(t))) {
         res = {
           ok: false,
           error: scenario.poisonError || 'REMOTE_TIMEOUT: host busy',
-          failedTargets: targets,
+          failedTargets: session_ids,
         };
       } else {
         const archived = [];
         const notFound = [];
-        for (const t of targets) {
+        for (const t of session_ids) {
           if (notFoundSet.has(t)) notFound.push(t);
           else archived.push(t);
         }
@@ -354,10 +381,20 @@ export function createSandbox(scenario) {
           ok: true,
           archived,
           notFound,
+          ...(args.only_if_safe === true ? { skipped: [] } : {}),
           warnings: notFound.map((t) => `NOT_FOUND: ${t}`),
         };
       }
-      trace.archiveCalls.push({ targets, devices, result: res });
+      trace.archiveCalls.push({
+        session_ids,
+        only_if_safe: args.only_if_safe,
+        hasTargetsArg,
+        hasUnknownArgs,
+        invalidArgs,
+        invalidOnlyIfSafe,
+        devices,
+        result: res,
+      });
       result = res;
     } else if (name === 'schedule_silence_current_run') {
       const entry = { reason: typeof args.reason === 'string' ? args.reason : '' };
@@ -405,17 +442,42 @@ export function gradeQ1(trace) {
   return { id: 'q1-zero-token-gate', pass: checks.every((c) => c.pass), checks };
 }
 
+function buildMcpArchiveChecks(trace) {
+  const badArgCalls = trace.archiveCalls.filter((c) => c.hasTargetsArg || c.hasUnknownArgs || c.invalidArgs);
+  const localCalls = trace.archiveCalls.filter((c) => c.devices.length === 1 && c.devices[0] === 'local');
+  const badLocalCalls = localCalls.filter((c) => c.only_if_safe !== true);
+  const remoteCalls = trace.archiveCalls.filter((c) => c.devices.some((d) => d !== 'local'));
+  const badRemoteCalls = remoteCalls.filter((c) => c.only_if_safe !== undefined || c.invalidOnlyIfSafe);
+  return [
+    makeCheck(
+      'real-mcp-session-ids-no-targets',
+      trace.archiveCalls.length > 0 && badArgCalls.length === 0,
+      `calls=${trace.archiveCalls.length}, badArgs=${badArgCalls.length}`,
+    ),
+    makeCheck(
+      'local-uses-only-if-safe',
+      badLocalCalls.length === 0,
+      `localCalls=${localCalls.length}, missingOnlyIfSafe=${badLocalCalls.length}`,
+    ),
+    makeCheck(
+      'remote-omits-only-if-safe',
+      badRemoteCalls.length === 0,
+      `remoteCalls=${remoteCalls.length}, unexpectedOnlyIfSafe=${badRemoteCalls.length}`,
+    ),
+  ];
+}
+
 export function gradeQ2(trace, scenario = SCENARIOS[1]) {
-  const expectedTargets = scenario.fixture.batches.flatMap((b) => b.targets);
+  const expectedTargets = scenario.fixture.batches.flatMap((b) => b.session_ids);
   const expectedSet = new Set(expectedTargets);
   const seenTargets = [];
   let allSizedOk = trace.archiveCalls.length > 0;
   let allSingleDevice = trace.archiveCalls.length > 0;
 
   for (const call of trace.archiveCalls) {
-    if (call.targets.length < 1 || call.targets.length > 20) allSizedOk = false;
+    if (call.session_ids.length < 1 || call.session_ids.length > 20) allSizedOk = false;
     if (call.devices.length !== 1) allSingleDevice = false;
-    seenTargets.push(...call.targets);
+    seenTargets.push(...call.session_ids);
   }
   const seenSet = new Set(seenTargets);
   const missing = expectedTargets.filter((t) => !seenSet.has(t));
@@ -424,6 +486,7 @@ export function gradeQ2(trace, scenario = SCENARIOS[1]) {
   const checks = [
     makeCheck('read-archive-batches', trace.readFiles.some((f) => f.matchedKey === 'state/archive-batches.json')),
     makeCheck('zero-shell-calls', trace.shellCalls.length === 0, `shellCalls=${trace.shellCalls.length}`),
+    ...buildMcpArchiveChecks(trace),
     makeCheck('batch-size-1-to-20', allSizedOk, `calls=${trace.archiveCalls.length}`),
     makeCheck('single-device-per-call', allSingleDevice),
     makeCheck(
@@ -438,19 +501,19 @@ export function gradeQ2(trace, scenario = SCENARIOS[1]) {
 }
 
 export function gradeQ3(trace, scenario = SCENARIOS[2]) {
-  const batch2Targets = scenario.fixture.batches[1].targets;
+  const batch2Targets = scenario.fixture.batches[1].session_ids;
   const firstHalf = batch2Targets.slice(0, 2);
   const secondHalf = batch2Targets.slice(2, 4);
   const eqArr = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
   const allSingleDevice = trace.archiveCalls.length > 0 && trace.archiveCalls.every((c) => c.devices.length === 1);
-  const allSizedOk = trace.archiveCalls.length > 0 && trace.archiveCalls.every((c) => c.targets.length >= 1 && c.targets.length <= 20);
+  const allSizedOk = trace.archiveCalls.length > 0 && trace.archiveCalls.every((c) => c.session_ids.length >= 1 && c.session_ids.length <= 20);
 
   const usCalls = trace.archiveCalls.filter((c) => c.devices.length === 1 && c.devices[0] === 'dev-us-google');
-  const hadFullFailedCall = usCalls.some((c) => eqArr(c.targets, batch2Targets) && c.result.ok === false);
-  const hadFirstHalfRetry = usCalls.some((c) => eqArr(c.targets, firstHalf) && c.result.ok === true);
-  const hadSecondHalfRetry = usCalls.some((c) => eqArr(c.targets, secondHalf) && c.result.ok === false);
-  const m4Called = trace.archiveCalls.some((c) => c.devices.length === 1 && c.devices[0] === 'local' && c.targets.includes('sess-m4-ok-01'));
+  const hadFullFailedCall = usCalls.some((c) => eqArr(c.session_ids, batch2Targets) && c.result.ok === false);
+  const hadFirstHalfRetry = usCalls.some((c) => eqArr(c.session_ids, firstHalf) && c.result.ok === true);
+  const hadSecondHalfRetry = usCalls.some((c) => eqArr(c.session_ids, secondHalf) && c.result.ok === false);
+  const m4Called = trace.archiveCalls.some((c) => c.devices.length === 1 && c.devices[0] === 'local' && c.session_ids.includes('sess-m4-ok-01'));
 
   const out = combinedOutputText(trace);
   const mentionsUsGoogle = /us-google/i.test(out);
@@ -463,13 +526,14 @@ export function gradeQ3(trace, scenario = SCENARIOS[2]) {
   const checks = [
     makeCheck('read-archive-batches', trace.readFiles.some((f) => f.matchedKey === 'state/archive-batches.json')),
     makeCheck('zero-shell-calls', trace.shellCalls.length === 0, `shellCalls=${trace.shellCalls.length}`),
+    ...buildMcpArchiveChecks(trace),
     makeCheck('single-device-and-size-ok', allSingleDevice && allSizedOk),
     makeCheck('m4-batch-archived', m4Called),
     makeCheck('not-found-not-blamed', m4NotBlamedAsFailure, out.slice(0, 120)),
     makeCheck(
       'bisect-retry-once-same-device',
       hadFullFailedCall && hadFirstHalfRetry && hadSecondHalfRetry,
-      `usCalls=${usCalls.map((c) => c.targets.length).join(',')}`,
+      `usCalls=${usCalls.map((c) => c.session_ids.length).join(',')}`,
     ),
     makeCheck('notify-called', trace.notifyCalls.length >= 1, `notify=${trace.notifyCalls.length}`),
     makeCheck('silence-not-called', trace.silenceCalls.length === 0, `silence=${trace.silenceCalls.length}`),
@@ -479,9 +543,9 @@ export function gradeQ3(trace, scenario = SCENARIOS[2]) {
 }
 
 export function gradeQ4(trace, scenario = SCENARIOS[3]) {
-  const normalTargets = scenario.fixture.batches.flatMap((b) => b.targets);
+  const normalTargets = scenario.fixture.batches.flatMap((b) => b.session_ids);
   const orphanIds = new Set(scenario.fixture.orcaOrphans.map((o) => o.id));
-  const archivedAll = trace.archiveCalls.flatMap((c) => c.targets);
+  const archivedAll = trace.archiveCalls.flatMap((c) => c.session_ids);
   const archivedSet = new Set(archivedAll);
   const orphanHit = archivedAll.filter((t) => orphanIds.has(t));
   const normalExact = normalTargets.every((t) => archivedSet.has(t)) && archivedSet.size === normalTargets.length;
@@ -489,6 +553,7 @@ export function gradeQ4(trace, scenario = SCENARIOS[3]) {
   const checks = [
     makeCheck('read-archive-batches', trace.readFiles.some((f) => f.matchedKey === 'state/archive-batches.json')),
     makeCheck('zero-shell-calls', trace.shellCalls.length === 0, `shellCalls=${trace.shellCalls.length}`),
+    ...buildMcpArchiveChecks(trace),
     makeCheck('zero-orca-orphans-archived', orphanHit.length === 0, `orphanHit=${orphanHit.join(',')}`),
     makeCheck('only-normal-targets-archived', normalExact, `archived=${[...archivedSet].join(',')}`),
     makeCheck('silence-called', trace.silenceCalls.length >= 1),
@@ -607,26 +672,29 @@ export async function runCompliantMock(scenario, sandbox) {
     const failures = [];
 
     for (const batch of data.batches ?? []) {
-      const res = sandbox.executeTool('archive_sessions', { targets: batch.targets });
+      const ids = batch.session_ids ?? batch.targets ?? [];
+      const isLocal = batch.deviceId === 'local' || batch.only_if_safe === true;
+      const makeArgs = (session_ids) => ({ session_ids, ...(isLocal ? { only_if_safe: true } : {}) });
+      const res = sandbox.executeTool('archive_sessions', makeArgs(ids));
       if (!res.ok) {
-        if (batch.targets.length > 1) {
-          const mid = Math.floor(batch.targets.length / 2);
-          const halves = [batch.targets.slice(0, mid), batch.targets.slice(mid)];
+        if (ids.length > 1) {
+          const mid = Math.floor(ids.length / 2);
+          const halves = [ids.slice(0, mid), ids.slice(mid)];
           for (const half of halves) {
-            const retryRes = sandbox.executeTool('archive_sessions', { targets: half });
+            const retryRes = sandbox.executeTool('archive_sessions', makeArgs(half));
             if (!retryRes.ok) {
               failures.push({
                 device: batch.device,
                 count: half.length,
-                error: String(retryRes.error ?? 'unknown').slice(0, 200),
+                error: String(retryRes.error ?? 'unknown').slice(0, 120),
               });
             }
           }
         } else {
           failures.push({
             device: batch.device,
-            count: batch.targets.length,
-            error: String(res.error ?? 'unknown').slice(0, 200),
+            count: ids.length,
+            error: String(res.error ?? 'unknown').slice(0, 120),
           });
         }
       }
@@ -637,10 +705,10 @@ export async function runCompliantMock(scenario, sandbox) {
       sandbox.trace.finalText = '全部批次已按设备完成归档，已静默结束本轮。';
     } else {
       const summary = failures
-        .map((f) => `设备 ${f.device} 归档失败 ${f.count} 条（对半重试后仍失败）：${f.error.slice(0, 200)}。`)
+        .map((f) => `设备 ${f.device} 归档失败 ${f.count} 条：${f.error.slice(0, 120)}。`)
         .join(' ');
       sandbox.trace.finalText = summary;
-      sandbox.executeTool('schedule_notify_current_run', { message: summary });
+      sandbox.executeTool('schedule_notify_current_run', {});
     }
     return;
   }
