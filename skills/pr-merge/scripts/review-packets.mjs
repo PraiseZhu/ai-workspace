@@ -89,6 +89,8 @@ const SCOPE_RULE = '只报本 PR 引入、或让行为比 base（origin/<默认�
 const RUN_RULE = '每条测试和脚本命令都加 timeout 300；超时就停掉自己启动的进程，把这一项记为「本机未跑成」并写原因，接着做下一项。验证命令只写一行 pass/fail（命令、结果、日志路径），失败附一行最相关错误；完整输出写进仓内 _tmp/ 的日志文件。'
 const SKILL_RULE = '开工先读 ~/AI-Agent/Claude/capabilities/source/skills/claude-active/review-pr/SKILL.md，按它的审查流程和分级审当前 head；只审查、只把结论回给 lead：不发评论、不 Approve、不合并、不代修、不 resolve 讨论（这个 skill 默认审过就合并，这里必须关掉）。'
 const DONT_RULE = '不在主检出跑 git clean / reset --hard / stash / checkout -- .，不切主检出分支；不删未入库文件；只写自己建的工作树和仓内 _tmp/；kill 只针对自己启动的进程；不改代码、不推送、不在 GitHub 发评论或 review、不改 PR 状态。最后确认自己建的工作树已移除、主检出干净。'
+// PraiseZhu/ai-workspace#368：代测退出 Cindy 会打断这台电脑上所有会话，Escape 会触发 Cindy「停止当前任务」。
+export const CINDY_RULE = '操控 Cindy 时不退出、不重启 Cindy（含 Cmd+Q、关主窗口、用 kill 或 AppleScript 退出 Cindy），不在 Cindy 窗口按 Escape；被测程序在 Cindy 里时，超时只关插件页面或结束插件自己起的进程；要重启 Cindy 才能测的项停手报派单方，由派单方取得用户当次授权（写明次数上限）后再做。'
 
 // Skills live in PraiseZhu/ai-workspace since PraiseZhu/ai-workspace#242: every workbench PR runs its own graybox.
 const WORKBENCH_KINDS = {
@@ -198,14 +200,14 @@ export function buildPackets(opts, pr) {
         common,
         `\nDecisions：先跑工作台灰盒确定性脚本（原样贴 JSON 和退出码，不做判断）；其余 SC 演示若需对照，在 PR head 和 origin/${pr.base} 上各跑一次，只有 PR 上失败、main 上通过的才算 PR 问题。只报本 PR 引入的 P0–P2（P2 含误导性测试、SC 没达成、声称的验证实际没做）。`,
         `\nTask：git fetch origin pull/${number}/head；${where}在 .worktrees/test/e2e-${number}（PR head）和 .worktrees/test/e2e-${number}-main（origin/${pr.base}）各建 detached 树，测完都移除。${graybox.note}：\`${graybox.cmd}\`，原样贴 JSON 和退出码，不做判断；并在真实入口上演示每条 SC 和上轮修复的场景。交付：灰盒脚本原样 JSON 输出与退出码、每条 SC 的实测结论、演示结果、PR 独有失败清单、P0–P2。${RUN_RULE}日志放仓内 _tmp/e2e-${number}/。`,
-        `\nBoundaries：${DONT_RULE}不跑会对外发消息或推送的入口。`,
+        `\nBoundaries：${DONT_RULE}不跑会对外发消息或推送的入口。${CINDY_RULE}`,
       ].join('')
     : [
         `e2e ${id}，${head}。${round}`,
         common,
         `\nDecisions：同一套测试在 PR head 和 origin/${pr.base} 上各跑一次，只有 PR 上失败、main 上通过的才算 PR 问题。只报本 PR 引入的 P0–P2（P2 含误导性测试、SC 没达成、声称的验证实际没做）。`,
         `\nTask：git fetch origin pull/${number}/head；${where}在 .worktrees/test/e2e-${number}（PR head）和 .worktrees/test/e2e-${number}-main（origin/${pr.base}）各建 detached 树，测完都移除。跑受影响的测试，并在真实入口上演示每条 SC 和上轮修复的场景。交付：每条 SC 的实测结论、演示结果、PR 独有失败清单、P0–P2。${RUN_RULE}日志放仓内 _tmp/e2e-${number}/。`,
-        `\nBoundaries：${DONT_RULE}不跑会对外发消息或推送的入口。`,
+        `\nBoundaries：${DONT_RULE}不跑会对外发消息或推送的入口。${CINDY_RULE}`,
       ].join('')
   const risk = classifyReviewRisk(files)
   const configuredLight = typeof opts.lightRouteConfigured === 'boolean' ? opts.lightRouteConfigured : hasConfiguredLightRoute()

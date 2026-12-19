@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildPackets, createGhRunner, main, readPr } from './review-packets.mjs'
+import { buildPackets, CINDY_RULE, createGhRunner, main, readPr } from './review-packets.mjs'
 
 const HEAD = 'a'.repeat(40)
 const PREV = 'b'.repeat(40)
@@ -85,7 +85,7 @@ test('#134 SC1：非工作台仓（xindong/cindy-mivo-plugin）的 e2e 派工包
     'Intent：合并前的独立检查。PR：https://github.com/xindong/cindy-mivo-plugin/pull/42；任务 issue：xindong/cindy-mivo-plugin#40（按它的范围、不做和验收标准 SC 对照）。PR 标题：t',
     '\nDecisions：同一套测试在 PR head 和 origin/main 上各跑一次，只有 PR 上失败、main 上通过的才算 PR 问题。只报本 PR 引入的 P0–P2（P2 含误导性测试、SC 没达成、声称的验证实际没做）。',
     '\nTask：git fetch origin pull/42/head；当前工作目录就是 xindong/cindy-mivo-plugin 主检出。在 .worktrees/test/e2e-42（PR head）和 .worktrees/test/e2e-42-main（origin/main）各建 detached 树，测完都移除。跑受影响的测试，并在真实入口上演示每条 SC 和上轮修复的场景。交付：每条 SC 的实测结论、演示结果、PR 独有失败清单、P0–P2。每条测试和脚本命令都加 timeout 300；超时就停掉自己启动的进程，把这一项记为「本机未跑成」并写原因，接着做下一项。验证命令只写一行 pass/fail（命令、结果、日志路径），失败附一行最相关错误；完整输出写进仓内 _tmp/ 的日志文件。日志放仓内 _tmp/e2e-42/。',
-    '\nBoundaries：不在主检出跑 git clean / reset --hard / stash / checkout -- .，不切主检出分支；不删未入库文件；只写自己建的工作树和仓内 _tmp/；kill 只针对自己启动的进程；不改代码、不推送、不在 GitHub 发评论或 review、不改 PR 状态。最后确认自己建的工作树已移除、主检出干净。不跑会对外发消息或推送的入口。',
+    '\nBoundaries：不在主检出跑 git clean / reset --hard / stash / checkout -- .，不切主检出分支；不删未入库文件；只写自己建的工作树和仓内 _tmp/；kill 只针对自己启动的进程；不改代码、不推送、不在 GitHub 发评论或 review、不改 PR 状态。最后确认自己建的工作树已移除、主检出干净。不跑会对外发消息或推送的入口。' + CINDY_RULE,
   ].join('')
   assert.equal(out.e2e, expectedE2e)
   assert.doesNotMatch(out.e2e, /workbench-graybox\.mjs/)
@@ -196,7 +196,7 @@ test('#314 SC3：2 页改动文件、高风险文件只在第 2 页时返回 pra
     'Intent：合并前的独立检查。PR：https://github.com/PraiseZhu/panoptes/pull/299；任务 issue：PraiseZhu/panoptes#292（按它的范围、不做和验收标准 SC 对照）。PR 标题：t',
     '\nDecisions：同一套测试在 PR head 和 origin/main 上各跑一次，只有 PR 上失败、main 上通过的才算 PR 问题。只报本 PR 引入的 P0–P2（P2 含误导性测试、SC 没达成、声称的验证实际没做）。',
     '\nTask：git fetch origin pull/299/head；当前工作目录就是 PraiseZhu/panoptes 主检出。在 .worktrees/test/e2e-299（PR head）和 .worktrees/test/e2e-299-main（origin/main）各建 detached 树，测完都移除。跑受影响的测试，并在真实入口上演示每条 SC 和上轮修复的场景。交付：每条 SC 的实测结论、演示结果、PR 独有失败清单、P0–P2。每条测试和脚本命令都加 timeout 300；超时就停掉自己启动的进程，把这一项记为「本机未跑成」并写原因，接着做下一项。验证命令只写一行 pass/fail（命令、结果、日志路径），失败附一行最相关错误；完整输出写进仓内 _tmp/ 的日志文件。日志放仓内 _tmp/e2e-299/。',
-    '\nBoundaries：不在主检出跑 git clean / reset --hard / stash / checkout -- .，不切主检出分支；不删未入库文件；只写自己建的工作树和仓内 _tmp/；kill 只针对自己启动的进程；不改代码、不推送、不在 GitHub 发评论或 review、不改 PR 状态。最后确认自己建的工作树已移除、主检出干净。不跑会对外发消息或推送的入口。',
+    '\nBoundaries：不在主检出跑 git clean / reset --hard / stash / checkout -- .，不切主检出分支；不删未入库文件；只写自己建的工作树和仓内 _tmp/；kill 只针对自己启动的进程；不改代码、不推送、不在 GitHub 发评论或 review、不改 PR 状态。最后确认自己建的工作树已移除、主检出干净。不跑会对外发消息或推送的入口。' + CINDY_RULE,
   ].join('')
 
   for (const out of [plainOut, pagedOut]) {
@@ -431,5 +431,21 @@ test('SC2：轻审路由读取运行时 model-groups.json，而不是仓内源�
   } finally {
     if (previous === undefined) delete process.env.CINDY_MODEL_GROUPS_FILE
     else process.env.CINDY_MODEL_GROUPS_FILE = previous
+  }
+})
+
+test('#368 SC1：灰盒与非灰盒两种 e2e 派工包都禁止退出或重启 Cindy、禁止在 Cindy 窗口按 Escape；单审包不带', () => {
+  const graybox = main(['--repo', 'PraiseZhu/ai-workspace', '--pr', '149'], { gh: fakeRepoGh('PraiseZhu/ai-workspace', 149) })
+  const plain = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: fakeGh() })
+  assert.match(graybox.e2e, /workbench-graybox\.mjs/)
+  assert.doesNotMatch(plain.e2e, /workbench-graybox\.mjs/)
+  for (const out of [graybox, plain]) {
+    const boundaries = out.e2e.slice(out.e2e.indexOf('\nBoundaries：'))
+    assert.match(boundaries, /不退出、不重启 Cindy/)
+    assert.match(boundaries, /Cmd\+Q/)
+    assert.match(boundaries, /不在 Cindy 窗口按 Escape/)
+    assert.match(boundaries, /只关插件页面或结束插件自己起的进程/)
+    assert.match(boundaries, /由派单方取得用户当次授权（写明次数上限）/)
+    assert.doesNotMatch(out.review, /不重启 Cindy/)
   }
 })
