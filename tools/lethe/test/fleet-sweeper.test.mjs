@@ -10,6 +10,7 @@ import {
   evaluateWakeDecision,
   executeDevicePlan,
   renderPendingBriefingMd,
+  runAsync,
   runFleetSweeper,
   runLinuxSsh,
   sanitizeBriefingText,
@@ -569,7 +570,11 @@ describe('Linux cloud SSH, multi-cloud /tmp reclaim, and pending_briefing.md san
     expect(res.ok).toBe(true);
     expect(calls).toHaveLength(2);
     expect(calls[0].args).toContain('sg-cindy');
+    expect(calls[0].args).toContain('ControlMaster=no');
+    expect(calls[0].args).toContain('ControlPath=none');
     expect(calls[1].args).toContain('cindy-sg-cindy');
+    expect(calls[1].args).toContain('ControlMaster=no');
+    expect(calls[1].args).toContain('ControlPath=none');
     expect(calls[1].opts.input).toBe('{"hello":1}');
     const remoteScript = calls[1].args[calls[1].args.length - 1];
     expect(remoteScript).toContain('ubuntu');
@@ -734,5 +739,35 @@ describe('Linux cloud SSH, multi-cloud /tmp reclaim, and pending_briefing.md san
     expect(md).not.toContain(hexId);
     expect(md).not.toContain('/home/cindy');
     expect(md).not.toContain('sk-secret');
+  });
+
+  it('runAsync timeout cleanly destroys pipes and resolves timedOut=true even when a grandchild holds stdout/stderr open', async () => {
+    const childScript = [
+      'const { spawn } = require("node:child_process");',
+      'const grand = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], {',
+      '  stdio: ["ignore", "inherit", "inherit"],',
+      '  detached: true,',
+      '});',
+      'grand.unref();',
+      'process.stdout.write("GRANDPID:" + grand.pid + "\\n");',
+      'setTimeout(() => {}, 10000);',
+    ].join('\n');
+
+    const started = Date.now();
+    let grandPid = null;
+    try {
+      const res = await runAsync(process.execPath, ['-e', childScript], { timeout: 350 });
+      const elapsedMs = Date.now() - started;
+      const m = /GRANDPID:(\d+)/.exec(res.stdout || '');
+      if (m) grandPid = Number(m[1]);
+      expect(res.ok).toBe(false);
+      expect(res.status).toBe(-1);
+      expect(res.timedOut).toBe(true);
+      expect(elapsedMs).toBeLessThan(3500);
+    } finally {
+      if (grandPid) {
+        try { process.kill(grandPid, 'SIGKILL'); } catch {}
+      }
+    }
   });
 });
