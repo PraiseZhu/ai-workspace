@@ -519,7 +519,7 @@ export function inspect(gh, ref) {
   };
 }
 
-function checkResult(input, report) {
+function checkResult(input, report, now) {
   if (input?.revision !== report.revision) throw new Error('验收依据已变化，重新读取总 issue 后再判断');
   if (!Array.isArray(input.sc) || input.sc.length !== report.scope.items.length) {
     throw new Error('结果文件需覆盖每条 SC');
@@ -548,11 +548,15 @@ function checkResult(input, report) {
       const missingFields = [];
       if (typeof row.check_at !== 'string' || !row.check_at.trim()) missingFields.push('check_at');
       if (typeof row.check_how !== 'string' || !row.check_how.trim()) missingFields.push('check_how');
+      if (typeof row.rehearse_how !== 'string' || !row.rehearse_how.trim()) missingFields.push('rehearse_how');
       if (missingFields.length > 0) {
         throw new Error(`${item.id}（上线后核）缺 ${missingFields.join('、')}`);
       }
       if (!isValidIsoDateOrDateTime(row.check_at)) {
         throw new Error(`${item.id}（上线后核）的 check_at 必须是合法的 ISO 日期或日期时间`);
+      }
+      if (Date.parse(row.check_at.trim()) > now + 7 * 86400000) {
+        throw new Error(`${item.id}（上线后核）的 check_at 不能晚于本次判定后 7 天`);
       }
     }
     if (row.result === '不通过' && (typeof row.problem !== 'string' || !row.problem.trim())) {
@@ -567,7 +571,7 @@ function checkResult(input, report) {
       evidence: row.evidence.trim(),
       problem,
       ...(isDeviceAutoPass ? { evidence_kind: 'auto', evidence_source: row.evidence_source.trim() } : {}),
-      ...(isPostLaunch ? { check_at: row.check_at.trim(), check_how: row.check_how.trim() } : {}),
+      ...(isPostLaunch ? { check_at: row.check_at.trim(), check_how: row.check_how.trim(), rehearse_how: row.rehearse_how.trim() } : {}),
     };
   });
   return filled;
@@ -580,7 +584,7 @@ function formatResultLine(row) {
     return `- ${row.id} ${row.result}（自动化证据；来源：${oneLine(row.evidence_source)}）：${oneLine(row.evidence)}`;
   }
   if (row.result === '上线后核') {
-    return `- ${row.id} 上线后核（核对时间：${oneLine(row.check_at)}；核对方式：${oneLine(row.check_how)}）：${oneLine(row.evidence)}`;
+    return `- ${row.id} 上线后核（核对时间：${oneLine(row.check_at)}；核对方式：${oneLine(row.check_how)}；没有样本时：${oneLine(row.rehearse_how)}）：${oneLine(row.evidence)}`;
   }
   return `- ${row.id} ${row.result}：${oneLine(row.evidence)}`;
 }
@@ -733,6 +737,7 @@ export function handoffCloseout(handoff) {
 }
 
 export function apply(gh, ref, input, writer = appWriter) {
+  const now = Date.now();
   const report = snapshot(gh, ref);
   if (input?.closeout_schema === undefined) {
     return {
@@ -740,7 +745,7 @@ export function apply(gh, ref, input, writer = appWriter) {
     };
   }
   if (input.closeout_schema !== 1) throw new Error(`不认识的 closeout_schema：${input.closeout_schema}（只认 1）`);
-  const rows = checkResult(input, report);
+  const rows = checkResult(input, report, now);
   const merged = mergedTaskPrs(report);
   const eventsFor = childEventsReader(gh, report);
   const missing = closeoutProblems(input.closeout, merged, runWhitelist(report, merged, eventsFor));

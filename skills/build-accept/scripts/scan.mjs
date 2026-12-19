@@ -1,6 +1,8 @@
 import { selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { DEFAULT_OWNER, INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readComments, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
@@ -8,7 +10,7 @@ import { parseIssueRef, PlanError, splitSections, toScList } from '../../approve
 import { history } from './accept.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const DEDUP_RESULTS = new Set(['待人工手测', '待上线后核', '不通过']);
+const DEDUP_RESULTS = new Set(['待人工手测', '不通过']);
 /** lead 会话状态取这几种时算失联：已归档、找不到、设备离线。 */
 const LEAD_LOST = new Set(['archived', 'not_found', 'offline']);
 const BUILD_LOGIN = 'praisebuild[bot]';
@@ -126,10 +128,35 @@ function computeStandaloneRevision(ref, rawBody, rootPrs, handoffs) {
   return hashObject({ ref, body, subIssues: [], prs: rootPrs, latestHandoff });
 }
 
+const REMINDER_MS = DAY_MS / 2;
+const processReminders = new Map();
+
+function dueRows(comment, now) {
+  const rows = [];
+  for (const line of comment.body.split(/\r?\n/)) {
+    const match = /^- (SC\d+) 上线后核（核对时间：([^；）]+)；核对方式：(.+?)）：/.exec(line);
+    if (!match) continue;
+    const [, id, at, methods] = match;
+    if (Date.parse(at) <= now) {
+      const fallback = methods.includes('；没有样本时：') ? '' : '；没有样本时：旧单未写演练做法，请按原验收标准补演练';
+      rows.push(`${id} 核对时间：${at}；核对方式：${methods}${fallback}`);
+    }
+  }
+  return rows;
+}
+
 export function scan(clientFor, {
+  reminders = processReminders,
   now = Date.now(), owners = INSTALLATION_OWNERS, onSkip = null, leadStatus = () => null, onLeadCheck = null,
 } = {}) {
   const candidates = [];
+  function remind(ref, comment, rows) {
+    if (!rows.length) return;
+    const key = hashObject({ ref, verdict: comment.id, rows });
+    if (reminders.get(key) > now - REMINDER_MS) return;
+    candidates.push({ root: ref, message: [`[BUILD] 存量扫描上线后核到期 ${ref}`, ...rows].join('\n') });
+    reminders.set(key, now);
+  }
   const seen = new Set();
   const skippedRoots = [];
   let attemptedRoots = 0;
@@ -204,7 +231,12 @@ export function scan(clientFor, {
                 continue;
               }
               // 待上线后核已由 BUILD 归档 lead，不按「lead 失联」重复提醒。
-              if (latest?.result === '待上线后核') continue;
+              if (latest?.result === '待上线后核') {
+                const due = dueRows(verdict, now);
+                if (due.length && ensureRoot()) remind(ref, verdict, due);
+                if (candidates.length === 3) return candidates;
+                continue;
+              }
               // 没有比最新验收更新的交接：只在子 issue 全关超过 24 小时、从没交接、lead 失联时提醒。
               if (handoff || !ensureRoot()) continue;
               const closedAt = children.map(({ issue: child }) => Date.parse(child.closed_at));
@@ -252,7 +284,10 @@ export function scan(clientFor, {
               if (verdict && handoff.id <= verdict.id && latest.result === '通过') continue;
               if (!verdict && hasManualPassAfterHandoff(comments, handoff.id)) continue;
             }
-            if (verdict && handoff.id <= verdict.id && Date.parse(verdict.created_at) > now - DAY_MS) continue;
+            const due = latest?.result === '待上线后核' && handoff.id <= verdict.id ? dueRows(verdict, now) : null;
+            if (due) {
+              if (!due.length || issue.state === 'closed') continue;
+            } else if (verdict && handoff.id <= verdict.id && Date.parse(verdict.created_at) > now - DAY_MS) continue;
 
             attemptedRoots += 1;
             counted = true;
@@ -272,6 +307,11 @@ export function scan(clientFor, {
               continue;
             }
 
+            if (due) {
+              if (!isClosed) remind(ref, verdict, due);
+              if (candidates.length === 3) return candidates;
+              continue;
+            }
             if (verdict && handoff.id <= verdict.id && DEDUP_RESULTS.has(latest.result) && latest.revision) {
               let sameRevision = false;
               try {
@@ -309,14 +349,34 @@ if (isMain(import.meta.url)) {
     // --lead-status <文件>：{ "<lead 会话地址>": "online|offline|archived|not_found" }，由跑扫描的任务按 get_task_digest 填。
     const { values } = parseArgs({ args: process.argv.slice(2), options: { 'lead-status': { type: 'string' } } });
     const statuses = values['lead-status'] ? JSON.parse(readFileSync(values['lead-status'], 'utf8')) : {};
+    // 定时扫描每轮启动新进程。只保留近 12 小时的摘要和提醒时间。
+    const dir = process.env.BUILD_ACCEPT_STATE_DIR || join(homedir(), '.claude', 'state', 'build-accept');
+    const file = join(dir, 'scan-reminders.json');
+    const now = Date.now();
+    const reminders = new Map();
+    try {
+      for (const [key, at] of JSON.parse(readFileSync(file, 'utf8'))) {
+        if (at > now - REMINDER_MS) reminders.set(key, at);
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    const count = reminders.size;
     const candidates = scan(
       (owner) => ghRunner(null, { owner, timeout: () => 30_000 }),
       {
+        now, reminders,
         onSkip: ({ root, reason }) => console.error(`[scan] 跳过 ${root}：${reason}`),
         leadStatus: (session) => statuses[session] ?? null,
         onLeadCheck: ({ root, lead_session: session }) => console.error(`[scan] 需核实 lead ${root}：${session}`),
       },
     );
+    if (reminders.size > count) {
+      mkdirSync(dir, { recursive: true });
+      const temp = `${file}.${process.pid}.tmp`;
+      writeFileSync(temp, JSON.stringify([...reminders]), { mode: 0o600 });
+      renameSync(temp, file);
+    }
     console.log(JSON.stringify(candidates, null, 2));
   } catch (error) {
     console.error(error.message);

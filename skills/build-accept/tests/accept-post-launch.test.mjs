@@ -148,33 +148,38 @@ test('#218 SC1：上线后核缺少 check_at 或 check_how（或时间格式非�
 
     const cases = [
       {
+        label: '缺 rehearse_how',
+        row: { id: 'SC2', result: '上线后核', check_at: '2026-12-16', check_how: '读日志', evidence: '等观察期' },
+        pattern: /SC2.*rehearse_how/,
+      },
+      {
         label: '缺 check_at',
-        row: { id: 'SC2', result: '上线后核', check_how: '读 due-log.jsonl', evidence: '等 24 小时后自核' },
+        row: { id: 'SC2', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_how: '读 due-log.jsonl', evidence: '等 24 小时后自核' },
         pattern: /SC2.*check_at/,
       },
       {
         label: '缺 check_how',
-        row: { id: 'SC2', result: '上线后核', check_at: '2026-12-16', evidence: '等 24 小时后自核' },
+        row: { id: 'SC2', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '2026-12-16', evidence: '等 24 小时后自核' },
         pattern: /SC2.*check_how/,
       },
       {
         label: '同时缺 check_at 和 check_how',
-        row: { id: 'SC2', result: '上线后核', evidence: '等 24 小时后自核' },
+        row: { id: 'SC2', result: '上线后核', rehearse_how: '用测试单重放一次交接', evidence: '等 24 小时后自核' },
         pattern: /SC2.*check_at.*check_how/,
       },
       {
         label: '空白 check_at',
-        row: { id: 'SC2', result: '上线后核', check_at: '   ', check_how: '读日志', evidence: '等观察期' },
+        row: { id: 'SC2', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '   ', check_how: '读日志', evidence: '等观察期' },
         pattern: /SC2.*check_at/,
       },
       {
         label: '非法 ISO 日期（不存在的 2 月 30 日）',
-        row: { id: 'SC2', result: '上线后核', check_at: '2026-02-30', check_how: '读日志', evidence: '等观察期' },
+        row: { id: 'SC2', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '2026-02-30', check_how: '读日志', evidence: '等观察期' },
         pattern: /SC2.*check_at.*ISO/,
       },
       {
         label: '非 ISO 文本时间',
-        row: { id: 'SC2', result: '上线后核', check_at: '明天上午', check_how: '读日志', evidence: '等观察期' },
+        row: { id: 'SC2', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '明天上午', check_how: '读日志', evidence: '等观察期' },
         pattern: /SC2.*check_at.*ISO/,
       },
     ];
@@ -183,7 +188,7 @@ test('#218 SC1：上线后核缺少 check_at 或 check_how（或时间格式非�
       const res = runCli([
         { id: 'SC1', result: '通过', evidence: 'node --test exit 0' },
         row,
-        { id: 'SC3', result: '上线后核', check_at: '2026-12-18T10:00:00+08:00', check_how: '查下一个总 issue 报告', evidence: '等下次交接' },
+        { id: 'SC3', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '2026-12-18T10:00:00+08:00', check_how: '查下一个总 issue 报告', evidence: '等下次交接' },
       ]);
       assert.notEqual(res.status, 0, `${label} 必须非 0 退出`);
       assert.match(res.stderr, pattern, `${label} 报错应写明缺失或非法字段`);
@@ -203,7 +208,7 @@ test('#218 SC1：上线后核缺少 check_at 或 check_how（或时间格式非�
       () => apply(guarded.gh, root, {
         revision: guardedRev,
         sc: [
-          { id: 'SC1', result: '上线后核', check_at: '2026-12-20', check_how: '查账单', evidence: '尝试绕过 paid' },
+          { id: 'SC1', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '2026-12-20', check_how: '查账单', evidence: '尝试绕过 paid' },
           { id: 'SC2', result: '人工手测', evidence: '等看画面' },
         ],
         closeout_schema: 1,
@@ -216,7 +221,7 @@ test('#218 SC1：上线后核缺少 check_at 或 check_how（或时间格式非�
         revision: guardedRev,
         sc: [
           { id: 'SC1', result: '人工手测', evidence: '等付费实测' },
-          { id: 'SC2', result: '上线后核', check_at: '2026-12-20', check_how: '看日志', evidence: '尝试绕过看画面' },
+          { id: 'SC2', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '2026-12-20', check_how: '看日志', evidence: '尝试绕过看画面' },
         ],
         closeout_schema: 1,
         closeout: fullCloseout(),
@@ -229,6 +234,23 @@ test('#218 SC1：上线后核缺少 check_at 或 check_how（或时间格式非�
   }
 });
 
+test('#370 SC2：七天整可写入，七天一小时拒绝写入', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) });
+  const f = makeParentFixture();
+  const input = {
+    revision: inspect(f.gh, root).revision, closeout_schema: 1, closeout: fullCloseout(),
+    sc: [
+      { id: 'SC1', result: '通过', evidence: '单测通过' },
+      { id: 'SC2', result: '上线后核', check_at: '2026-12-21T19:00:00+08:00', check_how: '查报告', rehearse_how: '重放交接', evidence: '待核' },
+      { id: 'SC3', result: '通过', evidence_kind: 'auto', evidence_source: '测试报告', evidence: '自动检查通过' },
+    ],
+  };
+  assert.throws(() => apply(f.gh, root, input, f.writer), /SC2.*check_at.*7 天/);
+  assert.equal(f.comments.length, 1);
+  input.sc[1].check_at = '2026-12-21T18:00:00+08:00';
+  assert.equal(apply(f.gh, root, input, f.writer).result, '待上线后核');
+});
+
 test('#218 SC2：其余全通过、2 项上线后核时首行为「待上线后核」，issue 保持打开，输出 lead_cleanup 且评论写出两条核对时间', () => {
   const f = makeParentFixture();
   const rev = inspect(f.gh, root).revision;
@@ -236,8 +258,8 @@ test('#218 SC2：其余全通过、2 项上线后核时首行为「待上线后�
     revision: rev,
     sc: [
       { id: 'SC1', result: '通过', evidence: 'node --test exit 0' },
-      { id: 'SC2', result: '上线后核', check_at: '2026-12-16', check_how: '读两台 due-log.jsonl 24h rate_limit', evidence: '改 cron 满 24 小时后 BUILD 自核' },
-      { id: 'SC3', result: '上线后核', check_at: '2026-12-18T10:00:00+08:00', check_how: '看下一个总 issue 的运行报告', evidence: '等下一个总 issue 交接后 BUILD 自核' },
+      { id: 'SC2', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '2026-12-16', check_how: '读两台 due-log.jsonl 24h rate_limit', evidence: '改 cron 满 24 小时后 BUILD 自核' },
+      { id: 'SC3', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '2026-12-18T10:00:00+08:00', check_how: '看下一个总 issue 的运行报告', evidence: '等下一个总 issue 交接后 BUILD 自核' },
     ],
     closeout_schema: 1,
     closeout: fullCloseout(),
@@ -268,6 +290,7 @@ test('#218 SC2：其余全通过、2 项上线后核时首行为「待上线后�
   assert.ok(posted.includes('2026-12-18T10:00:00+08:00'), '评论应写出 SC3 核对时间');
   assert.ok(posted.includes('读两台 due-log.jsonl 24h rate_limit'));
   assert.ok(posted.includes('看下一个总 issue 的运行报告'));
+  assert.match(posted, /SC3 上线后核（核对时间：2026-12-18T10:00:00\+08:00；核对方式：看下一个总 issue 的运行报告；没有样本时：用测试单重放一次交接）/);
 
   // parseVerdictResults 正确识别上线后核项
   const parsed = parseVerdictResults(posted);
@@ -311,7 +334,7 @@ test('#218 SC3：只要有 1 项「人工手测」或「不通过」，首行仍
     sc: [
       { id: 'SC1', result: '通过', evidence: 'ok' },
       { id: 'SC2', result: '人工手测', evidence: '需用户真机看画面' },
-      { id: 'SC3', result: '上线后核', check_at: '2026-12-20', check_how: '读日志', evidence: '24h 后 BUILD 核' },
+      { id: 'SC3', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '2026-12-20', check_how: '读日志', evidence: '24h 后 BUILD 核' },
     ],
     closeout_schema: 1,
     closeout: fullCloseout(),
@@ -333,7 +356,7 @@ test('#218 SC3：只要有 1 项「人工手测」或「不通过」，首行仍
     revision: revFailed,
     sc: [
       { id: 'SC1', result: '不通过', problem: '单测断言失败', evidence: 'exit 1' },
-      { id: 'SC2', result: '上线后核', check_at: '2026-12-20', check_how: '读日志', evidence: '观察期' },
+      { id: 'SC2', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '2026-12-20', check_how: '读日志', evidence: '观察期' },
       { id: 'SC3', result: '通过', evidence_kind: 'auto', evidence_source: 'sync report', evidence: 'pass' },
     ],
     closeout_schema: 1,
@@ -358,7 +381,7 @@ test('#218 SC3：只要有 1 项「人工手测」或「不通过」，首行仍
     sc: [
       { id: 'SC1', result: '不通过', problem: '失败', evidence: 'exit 1' },
       { id: 'SC2', result: '人工手测', evidence: '看画面' },
-      { id: 'SC3', result: '上线后核', check_at: '2026-12-20', check_how: '读日志', evidence: '观察期' },
+      { id: 'SC3', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '2026-12-20', check_how: '读日志', evidence: '观察期' },
     ],
     closeout_schema: 1,
     closeout: fullCloseout(),
@@ -376,8 +399,8 @@ test('#218 SC5：从「待上线后核」重新提交全通过时关闭 issue �
     revision: rev,
     sc: [
       { id: 'SC1', result: '通过', evidence: 'node --test exit 0' },
-      { id: 'SC2', result: '上线后核', check_at: '2026-12-16', check_how: '读 rate_limit', evidence: '等 24h' },
-      { id: 'SC3', result: '上线后核', check_at: '2026-12-18', check_how: '读下一个总 issue 报告', evidence: '等下次交接' },
+      { id: 'SC2', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '2026-12-16', check_how: '读 rate_limit', evidence: '等 24h' },
+      { id: 'SC3', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '2026-12-18', check_how: '读下一个总 issue 报告', evidence: '等下次交接' },
     ],
     closeout_schema: 1,
     closeout: fullCloseout(),
@@ -479,7 +502,7 @@ test('#218 独立 issue：closed 独立 issue「待上线后核」中断重试�
     revision: rev,
     sc: [
       { id: 'SC1', result: '通过', evidence: 'ok' },
-      { id: 'SC2', result: '上线后核', check_at: '2026-12-20', check_how: '读日志', evidence: '等 24h' },
+      { id: 'SC2', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '2026-12-20', check_how: '读日志', evidence: '等 24h' },
     ],
     closeout_schema: 1,
     closeout: fullCloseout(pr51Ref),
@@ -501,7 +524,7 @@ test('#218 独立 issue：closed 独立 issue「待上线后核」中断重试�
     archive_after_unpin: true,
   });
 
-  // scan.mjs 对超过 24h、最新为「待上线后核」且 revision 未变的独立 issue 静默去重
+  // 独立 issue 未到期静默，到期后即使 revision 未变也要提醒。
   const scanClient = () => ([, path]) => {
     if (path.startsWith('search/issues?')) {
       const isStandaloneSearch = decodeURIComponent(path).includes('交接验收');
@@ -509,7 +532,12 @@ test('#218 独立 issue：closed 独立 issue「待上线后核」中断重试�
     }
     return gh(['api', path]);
   };
-  assert.deepEqual(scan(scanClient, { now: Date.parse('2026-12-14T10:00:00Z'), owners: ['xindong'] }), []);
+  const opts = { owners: ['xindong'], reminders: new Map() };
+  assert.deepEqual(scan(scanClient, { ...opts, now: Date.parse(now) }), []);
+  comments.at(-1).created_at = '2026-12-19T23:00:00Z';
+  const due = { ...opts, now: Date.parse('2026-12-20') };
+  assert.match(scan(scanClient, due)[0].message, /SC2.*用测试单重放一次交接/);
+  assert.deepEqual(scan(scanClient, due), []);
 });
 
 test('#218 文档同步：build-accept 与 approve-exec 说明均覆盖「上线后核」「待上线后核」与当场归档 lead', () => {
