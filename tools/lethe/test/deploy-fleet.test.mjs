@@ -215,4 +215,52 @@ describe.runIf(HAS_BASH)('scripts/deploy-fleet.sh (offline args & dry-run)', () 
     expect(mixed.stdout).toContain('[dry-run] bwh-la: thin-agent-sync');
     expect(mixed.stdout).not.toContain('[dry-run] m1-max:');
   });
+
+  it('normalizes THIN_SYNC UP_TO_DATE and DRY_RUN to exit 0 and sets exit 1 on cloud ERROR', () => {
+    const stubDir = mkdtempSync(join(tmpdir(), 'lethe-deploy-cloud-stub-'));
+    try {
+      const nodeStub = join(stubDir, 'node');
+      writeFileSync(
+        nodeStub,
+        [
+          '#!/bin/sh',
+          'printf "%s\\n" "THIN_SYNC|sg-google|UP_TO_DATE|abcdef12|already-current"',
+          'printf "%s\\n" "THIN_SYNC|sg-cindy|DRY_RUN|abcdef12|dry-run"',
+          'printf "%s\\n" "THIN_SYNC|bwh-la|SYNCED|12345678|updated"',
+          'exit 0',
+          '',
+        ].join('\n'),
+      );
+      if (process.platform !== 'win32') chmodSync(nodeStub, 0o755);
+
+      const env = { ...process.env, PATH: prependPath(stubDir, prependPath(trapDir, process.env.PATH)) };
+      const okRes = spawnSync(BASH, [SCRIPT, '--cloud', '--only', 'sg-google,sg-cindy,bwh-la'], { encoding: 'utf8', env });
+      expect(okRes.status, `${okRes.stdout}\n${okRes.stderr}`).toBe(0);
+      expect(okRes.stderr).toBe('');
+      expect(okRes.stdout).toContain('=== deploy-fleet 汇总 ===');
+      expect(okRes.stdout).toMatch(/^sg-google\s+UP-TO-DATE\s+HEAD=abcdef12\b/m);
+      expect(okRes.stdout).toMatch(/^sg-cindy\s+DRY-RUN\s+HEAD=abcdef12\b/m);
+      expect(okRes.stdout).toMatch(/^bwh-la\s+SYNCED\s+HEAD=12345678\b/m);
+
+      // Failure path: cloud ERROR must set exit code 1
+      writeFileSync(
+        nodeStub,
+        [
+          '#!/bin/sh',
+          'printf "%s\\n" "THIN_SYNC|sg-google|UP_TO_DATE|abcdef12|already-current"',
+          'printf "%s\\n" "THIN_SYNC|bwh-la|ERROR|-|ssh-failed"',
+          'exit 1',
+          '',
+        ].join('\n'),
+      );
+      if (process.platform !== 'win32') chmodSync(nodeStub, 0o755);
+
+      const errRes = spawnSync(BASH, [SCRIPT, '--cloud', '--only', 'sg-google,bwh-la'], { encoding: 'utf8', env });
+      expect(errRes.status, `${errRes.stdout}\n${errRes.stderr}`).toBe(1);
+      expect(errRes.stdout).toMatch(/^sg-google\s+UP-TO-DATE\s+HEAD=abcdef12\b/m);
+      expect(errRes.stdout).toMatch(/^bwh-la\s+ERROR\s+HEAD=-\s+\(ssh-failed\)/m);
+    } finally {
+      rmSync(stubDir, { recursive: true, force: true });
+    }
+  });
 });

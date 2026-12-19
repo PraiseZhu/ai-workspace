@@ -189,7 +189,7 @@ record_result() {
   local host="$1" status="$2" head="$3" detail="$4"
   RESULTS+=("${host}|${status}|${head}|${detail}")
   case "$status" in
-    UPDATED|UP-TO-DATE|SYNCED|DRY-RUN) ;;
+    UPDATED|UP-TO-DATE|UP_TO_DATE|SYNCED|DRY-RUN|DRY_RUN) ;;
     *) OVERALL_RC=1 ;;
   esac
 }
@@ -486,6 +486,10 @@ sync_cloud_hosts() {
       case "$line" in
         "THIN_SYNC|${ch}|"*)
           IFS='|' read -r _ parsed_id parsed_status parsed_digest parsed_detail <<< "$line"
+          case "${parsed_status:-ERROR}" in
+            UP_TO_DATE) parsed_status="UP-TO-DATE" ;;
+            DRY_RUN) parsed_status="DRY-RUN" ;;
+          esac
           record_result "$ch" "${parsed_status:-ERROR}" "${parsed_digest:--}" "${parsed_detail:-thin-agent-sync}"
           found=1
           break
