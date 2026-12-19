@@ -112,5 +112,6 @@
 2026-12-02 用户定（CindyCloud 实测：DeepSeek Flash 折扣版 0.041 元 / 48 秒通过，MiMo V2.6 Flash 28 分钟不收敛且叫停无效）：
 
 1. **模型、设备与派法**：路由见 `rules/orca-model-routing.md`（`praise-handtest`），跨机派法见 `rules-lib/orca-model-routing-detail.md` 第 6 条，Linux 送测用法见 `~/.claude/scripts/fleet/handtest-cindy-cloud.sh --help`（Mac `m3max`/`m4-pro` → `cindy-mac`，Windows `praise-playstation` → `cindy-windows`，Linux `cindy-cloud` `:99` → `cindy-linux`）。
-2. **护栏**：同一块屏幕一次只派一个手测；单次限时 15 分钟，超时直接结束被测程序（Cindy 的停止请求对一直在调工具的任务无效，不能只靠叫停）。`cindy-cloud` 只许白名单模型，`praise-handtest` 的三个候选都在白名单内。要打开、关闭再打开插件独立页面（如测「重新打开默认进哪页」）时，按 `global-rules/real-device-check.md`「代测打开插件独立页面」一节操作。
-3. **证据**：PR 正文写设备、层次、操作步骤、截图或终端输出，以及判定通过的可见结果；没测到的写进「未执行的验证」。界面档（样式档或交互档）的真机层验收项，须按 `global-rules/real-device-check.md` 出测试包、按清单只截插件区域并做三层比对发布对照页，再按比对结果写入交接或交给用户。
+2. **护栏**：同一块屏幕一次只派一个手测；单次限时 15 分钟，超时直接结束被测程序（Cindy 的停止请求对一直在调工具的任务无效，不能只靠叫停）；被测程序在 Cindy 里（如 Cindy 插件）时，「结束被测程序」只指关掉插件页面或结束插件自己起的进程，不指 Cindy 本身。`cindy-cloud` 只许白名单模型，`praise-handtest` 的三个候选都在白名单内。要打开、关闭再打开插件独立页面（如测「重新打开默认进哪页」）时，按 `global-rules/real-device-check.md`「代测打开插件独立页面」一节操作。
+3. **不退出、不重启 Cindy**（2026-12-19 定，PraiseZhu/ai-workspace#368：代测会话按 Cmd+Q 退出 Cindy 会打断这台电脑上所有正在跑的会话，在 Cindy 窗口按 Escape 会触发「停止当前任务」让代测自己停跑）：派去操控 Cindy 的会话（e2e、代测手测）不退出、不重启 Cindy，含 Cmd+Q、关主窗口、用 kill 或 AppleScript 退出 Cindy；不在 Cindy 窗口按 Escape，关插件弹窗或页面用插件自己的关闭按钮或 Cmd+W。确实要重启 Cindy 才能测的，停手报派单方，由派单方取得用户当次授权（写明最多几次）后再做；派单里已写明用户授权重启次数的照授权办。
+4. **证据**：PR 正文写设备、层次、操作步骤、截图或终端输出，以及判定通过的可见结果；没测到的写进「未执行的验证」。界面档（样式档或交互档）的真机层验收项，须按 `global-rules/real-device-check.md` 出测试包、按清单只截插件区域并做三层比对发布对照页，再按比对结果写入交接或交给用户。
