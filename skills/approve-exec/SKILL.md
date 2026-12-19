@@ -117,7 +117,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
      - 推进过程中不建等待类定时任务（等合入、到点复查、自查），等待由对账任务负责；本步只清理仍残留的本 run 自动化（含执行会话 GitHub PR 跟进留下的任务）。
    - **清工作树（放在「清自动化」之后、交接之前）**：
      - 在执行会话所在电脑对本 run 涉及的目标仓跑 `git worktree list` 与 `git branch`，按已合并 PR 的分支名和合并 head 核查残留工作树与本地分支（含主仓 `.worktrees/<名>` 与 `.cindy-worktrees/<名>`）。
-     - 删工作树前先看 `git -C <路径> status --porcelain`：工作树干净时直接 `git worktree remove <路径>`；非干净时先备份到目标仓主目录 `_tmp/worktree-backup/<名>/`（未跟踪文件原样复制，已跟踪文件的未提交改动用 `git -C <路径> diff --binary HEAD` 存为 `tracked.patch`），确认备份已落盘后再用 `git worktree remove --force <路径>` 移除（`--force` 会丢弃未提交改动，不得跳过备份），并在交接记下备份相对路径与文件数；本地分支仅在末端提交等于已合并 PR 的合并 head 时才删除，远程分支不动。
+     - 删工作树前先看 `git -C <路径> status --porcelain`：工作树干净时直接 `git worktree remove <路径>`；非干净时先备份到目标仓主目录 `_tmp/worktree-backup/<名>/`（未跟踪文件原样复制，已跟踪文件的未提交改动用 `git -C <路径> diff --binary HEAD` 存为 `tracked.patch`），确认备份已落盘后再用 `git worktree remove --force <路径>` 移除（`--force` 会丢弃未提交改动，不得跳过备份），并在交接记下备份相对路径与文件数；本地分支仅在末端提交等于已合并 PR 的合并 head 时才删除，按 cleanup-branch 自动删除同仓、非默认且非受保护、SHA 与合并 head 一致的远端分支，平台已删记「平台已删」。
      - 清理完复跑 `git worktree list` 与 `git branch`，先去掉或替换本机绝对路径前缀（仅保留相对仓库根的路径或工作树名、HEAD 与分支名，避免命中 `render-acceptance-handoff.mjs` 的本机绝对路径校验），再将脱敏后的两条命令输出写入交接评论的「清工作树」一栏；`result.closeout.prs[pr].worktree_cleaned` 填 `{target, source, checked_at}` 对象（`target` 写脱敏后的工作树/分支核对输出及备份相对路径，`source` 写 `git worktree list; git branch`，`checked_at` 写核对时间）。
 
    再跑 `node scripts/reconcile.mjs --root <总 issue> --report`，把输出的运行报告（含本 run 会话 ID、PR 链接与上面的「自动化删除清单」）贴到总 issue（各阶段用时、审查轮数、判通过后新增提交数，用来和以前的 run 对比）。运行报告的「类型」「模型」取最近一次派发事件的实际 `route`；旧事件没有路线时写「未记录」，不按当前默认路线倒推。有 `acceptor_session` 的总 issue 按下面「交接给 BUILD」送交验收，由 BUILD 验收和关闭。缺这个字段时，照旧向用户报告全部合入及验证情况。执行会话 PR 合并前不归档；PR 合并后由 lead 按 `to_archive` 归档（第 4 步，收工时在完成自动化清理后再确认全部执行会话已归档）。全设备只有一个扫地僧，跑在 M4 PRO 上，经 SSH 清理各台电脑。遗漏的会话按 M4 PRO 扫地僧的归档规则（见 [ai-workspace PR #71](https://github.com/PraiseZhu/ai-workspace/pull/71)）兜底归档（扫地僧只留作会话归档兜底，分支和工作树由 lead 在本步按磁盘核对自行清理）。
@@ -200,12 +200,14 @@ M3 MAX 和 M4 PRO 各建一条「PR 推进」任务，独立运行，不绑会�
 
 开工消息就是执行会话的全部指令，完整说明见 `references/owner-protocol.md`。Draft PR CI 全绿后叫 lead 验收。通过后执行会话转正式，跟进到 PR 合并或关闭。拿不准时发「批准执行请示」给 lead 并等回复。等 CI 时留在本轮。执行会话同样不建等待类定时任务（等合入、到点复查、自查），等待由对账任务负责，被对账叫醒只做消息点名的那一步；执行会话自己的 GitHub PR 跟进（GitHub 插件 `pr` 技能）保留。合并按下文授权执行。
 
+常规与加急合并均按 pr-merge 的分支安全条件默认带 `--delete-branch`，条件不足时去掉该参数，合并后按 cleanup-branch 复核并清理。
+
 ## 加急合并
 
 只有入口消息（或之后用户的当次消息）明确授权对哪些 PR（或本次全部子 issue）做 admin 合并时才走这里。没写就不走，只报告可合并。
 
 1. 执行会话发来「已转正式」、`check-pr.mjs --stage ready` 通过后，按 `orca-fanout` 派两个 Orca Worker。单审的 `model_group` 取 `review-packets.mjs` 输出的 `review_route`（`praise-review` 或 `praise-review-deep`，只能升不能降），端到端验证使用 `praise-e2e`；建 Worker 时 `working_dir` 显式传目标仓在 Worker 所在电脑上已登记的项目目录（或项目内 worktree），让 Worker 归到目标仓项目。具体审查门禁见 `pr-merge` 第 4 步。
-2. 单审没有确认成立的 P0/P1/P2、e2e 通过后，先在当前 head 用 `node scripts/event.mjs emit --type prereview --item <子 issue> --pr <号> --head <审过的 head> --note "审查：通过（Worker 或报告编号）；e2e：通过（Worker 或报告编号）"` 记一条事件并跑 `node scripts/check-pr.mjs --item <子 issue> --pr <号> --stage merge` 通过，才合并：`gh pr merge <号> --repo <owner/repo> --admin --match-head-commit <审过的 head> --squash`（仓库不允许 squash 时用它允许的方式）。有问题就发给执行会话修，修完重新单审和 e2e。
+2. 单审没有确认成立的 P0/P1/P2、e2e 通过后，先在当前 head 用 `node scripts/event.mjs emit --type prereview --item <子 issue> --pr <号> --head <审过的 head> --note "审查：通过（Worker 或报告编号）；e2e：通过（Worker 或报告编号）"` 记一条事件并跑 `node scripts/check-pr.mjs --item <子 issue> --pr <号> --stage merge` 通过，才合并：`gh pr merge <号> --repo <owner/repo> --admin --match-head-commit <审过的 head> --squash --delete-branch`（仓库不允许 squash 时用它允许的方式）。有问题就发给执行会话修，修完重新单审和 e2e。
 3. 合入后回到第 1 步派下一批。
 
 ## 合并红线（最高优先级）

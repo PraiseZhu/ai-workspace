@@ -1,3 +1,4 @@
+import { cleanupMergedHead } from './personal.mjs'
 // Mivo 车道：门禁全过后，目标分支开着合并队列就用 App 入队（组合测试和合并由队列完成）；
 // 没开队列就由 App 直接合并（锁定检查过的 head）。
 // 目标分支只有 main 和 integration/*（接单时已拒收其他分支）。集成分支的门槛不低于 main：
@@ -198,7 +199,10 @@ export default {
   async process({ item, repoPolicy, laneState, client, clientFor, facts, shadow }) {
     const pr = await facts.pr()
     // 别人合进去也会让目标分支前进：本轮停下，下一轮按新分支头的 CI 重判，不拿旧的分支头去合下一个
-    if (pr.merged) return { status: 'merged', stopLane: true, reason: item.queueState === 'enqueued' ? 'merged_by_queue' : 'merged_elsewhere', events: [{ type: 'merged', repo: item.repo, pr: item.number, head: pr.head.sha }] }
+    if (pr.merged) {
+      const cleanup = shadow ? 'skipped' : await cleanupMergedHead(client, item.repo, pr)
+      return { status: 'merged', stopLane: true, reason: item.queueState === 'enqueued' ? 'merged_by_queue' : 'merged_elsewhere', events: [{ type: 'merged', repo: item.repo, pr: item.number, head: pr.head.sha, cleanup }] }
+    }
     if (pr.state !== 'open') return { status: 'closed', reason: `pr_${pr.state}` }
     const head = pr.head.sha
     // 新仓的非管理员批准只约束 main。integration-protect 不要求批准，子 PR 仍按检查和讨论门禁处理。
@@ -266,14 +270,14 @@ export default {
     } : null
 
     const mergeMethod = item.syncMain && base !== MAIN ? 'merge' : target.policy.mergeMethod
-    const result = await writeMivo({ item, repoPolicy, gql, head, base, baseSha: target.sha, mergeQueue, mergeMethod, laneState, facts, client, clientFor, shadow, verifyApproval, mainFixBypass })
+    const result = await writeMivo({ item, pr, repoPolicy, gql, head, base, baseSha: target.sha, mergeQueue, mergeMethod, laneState, facts, client, clientFor, shadow, verifyApproval, mainFixBypass })
     return events.length ? { ...result, events: [...events, ...(result.events ?? [])] } : result
   },
 }
 
 // helpers
 
-async function writeMivo({ item, repoPolicy, gql, head, base, baseSha, mergeQueue, mergeMethod, laneState, facts, client, clientFor, shadow, verifyApproval, mainFixBypass }) {
+async function writeMivo({ item, pr, repoPolicy, gql, head, base, baseSha, mergeQueue, mergeMethod, laneState, facts, client, clientFor, shadow, verifyApproval, mainFixBypass }) {
   const recheck = () => readPrChangeBeforeWrite({ item, repoPolicy, base, head, client, clientFor, verifyApproval, mainFixBypass })
   if (mergeQueue) {
     const changed = item.autoIntakeBypassHead || (item.orderFromBody && repoPolicy.autoIntake?.orderLineHead) || verifyApproval || mainFixBypass ? await recheck() : null
@@ -282,7 +286,7 @@ async function writeMivo({ item, repoPolicy, gql, head, base, baseSha, mergeQueu
   if (!baseSha) return { stopLane: true, reason: 'main_not_checked: 本轮没有确认 main 的 CI，跳过' }
   if (gql.mergeStateStatus !== 'BEHIND') {
     const changed = await recheck()
-    return changed ? { reason: changed } : toDirectMerge({ item, head, base, baseSha, mergeMethod, laneState, client, shadow, recordBlock: Boolean(verifyApproval) })
+    return changed ? { reason: changed } : toDirectMerge({ item, pr, head, base, baseSha, mergeMethod, laneState, client, shadow, recordBlock: Boolean(verifyApproval) })
   }
   const behind = await facts.behindBy(baseSha, head)
   if (behind > 0) {
@@ -522,7 +526,7 @@ async function toUpdateBranch({ item, head, base, behind, client, shadow }) {
   return { stopLane: true, reason: `update_branch_requested | ${reason}`, events: [{ type: 'update_branch', repo: item.repo, pr: item.number, head }] }
 }
 
-async function toDirectMerge({ item, head, base, baseSha, mergeMethod, laneState, client, shadow, recordBlock }) {
+async function toDirectMerge({ item, pr, head, base, baseSha, mergeMethod, laneState, client, shadow, recordBlock }) {
   if (shadow) {
     const events = item.shadowLoggedHead === head ? [] : [{ type: 'would_merge', repo: item.repo, pr: item.number, head }]
     item.shadowLoggedHead = head
@@ -564,7 +568,8 @@ async function toDirectMerge({ item, head, base, baseSha, mergeMethod, laneState
     return { stopLane: true, reason, events: [{ type: 'lane_frozen', repo: item.repo, reason }] }
   }
   delete item.retryableMergeNotice
-  const events = [{ type: 'merged', repo: item.repo, pr: item.number, head, mergeSha: res.sha }]
+  const cleanup = res.merged === true && res.sha ? await cleanupMergedHead(client, item.repo, pr) : 'skipped'
+  const events = [{ type: 'merged', repo: item.repo, pr: item.number, head, mergeSha: res.sha, cleanup }]
   const freeze = (reason) => {
     laneState.frozen = { reason, at: new Date().toISOString() }
     events.push({ type: 'lane_frozen', repo: item.repo, reason })

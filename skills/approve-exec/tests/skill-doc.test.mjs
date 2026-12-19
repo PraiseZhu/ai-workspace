@@ -1,8 +1,9 @@
 // SKILL.md 结构断言（PraiseZhu/approve-exec#70 SC1、SC3、SC4；2026-11-07 改版：不建台账、不挂定时任务）。
 // 目标：lead 换会话后不漂回旧入口（manifest / brief / 钉死模型），也不丢合并红线。
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readRepoCard } from '../scripts/lib/repo-card.mjs';
@@ -167,7 +168,7 @@ test('执行会话的规矩：红线是推到正式 PR；完整做法在 referen
 
 test('加急合并：只在用户明确授权时走，单审 + e2e 通过才 admin 合并且钉住 head', () => {
   const s = section('## 加急合并');
-  for (const must of ['明确授权', '没写就不走', 'praise-review', 'praise-review-deep', 'praise-e2e', '--admin', '--match-head-commit']) {
+  for (const must of ['明确授权', '没写就不走', 'praise-review', 'praise-review-deep', 'praise-e2e', '--admin', '--match-head-commit', '--squash --delete-branch']) {
     assert.ok(s.includes(must), `加急合并段应写「${must}」`);
   }
 });
@@ -857,7 +858,7 @@ test('#236 SC1–SC3：收工加清工作树（删旧不删分支规定）、真
     'tracked.patch',
     'git worktree remove --force',
     '合并 head',
-    '远程分支不动',
+    'SHA 与合并 head 一致的远端分支', '平台已删',
     '本机绝对路径',
     '{target, source, checked_at}',
     '清工作树',
@@ -903,7 +904,7 @@ test('#236 SC1–SC3：收工加清工作树（删旧不删分支规定）、真
     'tracked.patch',
     'git worktree remove --force',
     '合并 head',
-    '远程分支不动',
+    'SHA 与合并 head 一致的远端分支', '平台已删',
     '本机绝对路径',
     '{target, source, checked_at}',
     '证据：自动',
@@ -994,4 +995,52 @@ test('#328：SKILL.md「停下」与「被消息叫醒后」写明用 note.mjs r
   assert.ok(step3Line.includes('note.mjs remind'), '「停下」应写明用 note.mjs remind 登记');
   assert.ok(step3Line.includes('不建定时任务'), '「停下」应写明不建定时任务');
   assert.ok(step4Line.includes('remind-done'), '「被消息叫醒后」应写明做完用 remind-done 标掉');
+});
+
+test('收尾：祖先合并没有 PR 号时，唯一同仓同 SHA 的 PR 才能触发删除', (t) => {
+  const doc = readFileSync(join(root, '../cleanup-branch/SKILL.md'), 'utf8');
+  const block = doc.split('**远程删除**')[1].split('```bash')[1].split('```')[0];
+  const dir = mkdtempSync(join(root, 'tests', 'cleanup-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'cleanup-verdict2.json'), JSON.stringify({
+    checks: { mergedVia: 'ancestor', merged: true, mergedPr: null, providerOk: true, openPrCount: 0 },
+  }));
+  const repo = { full_name: 'owner/project', default_branch: 'main' };
+  const sha = 'a'.repeat(40);
+  const pr = { number: 8, merged_at: '2026-01-01', merged: true, head: { ref: 'feature/a', sha, repo }, base: { ref: 'main', repo } };
+  // 执行文档里的命令，所有 git/gh 调用均由 shell 函数截获。
+  function run(pulls, extra = {}) {
+    return execFileSync('bash', ['-c', `
+      set -eu
+      git() {
+        case "$1" in
+          remote) echo origin ;;
+          ls-remote) printf '%s\\trefs/heads/feature/a\\n' "$V_HEAD" ;;
+          push) echo "$*" ;;
+          *) exit 10 ;;
+        esac
+      }
+      gh() {
+        case "$*" in
+          "repo view "*) echo owner/project ;;
+          "api --paginate --slurp repos/owner/project/commits/$V_HEAD/pulls?per_page=100") echo "$MATCHES" ;;
+          "api repos/owner/project/pulls/8") echo "$DETAIL" ;;
+          "api repos/owner/project/branches/feature%2Fa") echo '{"name":"feature/a","protected":false}' ;;
+          "pr list "*) echo '[]' ;;
+          *) exit 11 ;;
+        esac
+      }
+      ${block}
+    `], { encoding: 'utf8', env: {
+      PATH: process.env.PATH, COMMON_DIR: dir, V_HEAD: sha, BASE_BRANCH: 'main', DELETED_BRANCH: 'feature/a',
+      MATCHES: JSON.stringify([pulls]), DETAIL: JSON.stringify(pr), ...extra,
+    } });
+  }
+  const push = `push --force-with-lease=refs/heads/feature/a:${sha} origin :refs/heads/feature/a\n`;
+  assert.equal(run([pr]), push);
+  assert.equal(run([pr], { DELETED_BRANCH: 'local', TRACKING_REF: 'origin/refs/heads/feature/a' }), push);
+  assert.equal(run([pr], { KEEP_REMOTE: 'true' }), '');
+  for (const pulls of [[], [pr, { ...pr, number: 9 }], [{ ...pr, head: { ...pr.head, sha: 'b'.repeat(40) } }]]) {
+    assert.match(run(pulls), /^未能唯一核实[^\n]+\n$/);
+  }
 });
