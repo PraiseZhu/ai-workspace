@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTempEnv } from './fixtures/helpers.mjs';
-import { makeAcceptReadyFilm } from './fixtures/accept/make-film.mjs';
+import { makeAcceptReadyFilm, md5Of } from './fixtures/accept/make-film.mjs';
 
 function accept(f, extra = ['--sessions-closed']) {
   const res = f.runVs(['accept', '--film', f.filmDir, ...extra, '--json'], f.env);
@@ -245,5 +245,47 @@ test('预审回归：qc-vision 连续 2 份无效升级的 needs_human（valid:f
     const r = accept(f, ['--sessions-closed', '--dry-run']);
     assert.equal(r.status, 2, r.raw.stdout);
     assert.match(item(r.data, 'shot_qc').detail, /S07.*needs_human.*vision_report/);
+  });
+});
+
+test('#376 SC1/2 本机归档核对实际 md5，交付文件改动或消失时第 10 项指出文件名', () => {
+  withFilm('vs-local-', { cloud: false, archive: 'local' }, (f) => {
+    assert.equal(item(accept(f).data, 'cloud').status, 'not_ready');
+    const run = f.runVs(['cloud', 'local', '--film', f.filmDir, '--json'], f.env);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    const result = accept(f);
+    assert.equal(result.data.code, 'ACCEPT_PASS', result.raw.stdout);
+    assert.equal(item(result.data, 'cloud').status, 'pass');
+    const path = join(f.filmDir, 'acceptance', 'local.jsonl');
+    const original = readFileSync(path, 'utf8');
+    const record = JSON.parse(original);
+    record.files[0].md5 = '0'.repeat(32);
+    appendFileSync(path, JSON.stringify(record) + '\n');
+    assert.equal(item(accept(f).data, 'cloud').code, 'LOCAL_MISMATCH');
+    writeFileSync(path, original);
+    const file = join(f.filmDir, 'edit', 'delivery.mp4');
+    for (const change of [() => appendFileSync(file, 'modified'), () => renameSync(file, file + '.old')]) {
+      change();
+      const check = item(accept(f).data, 'cloud');
+      assert.equal(check.status, 'fail');
+      assert.match(check.detail, /delivery\.mp4/);
+    }
+  });
+});
+
+test('#376 SC3/4 默认签名不认本机记录，film.json 不能选择归档方式', () => {
+  withFilm('vs-default-', { cloud: false }, (f) => {
+    const path = join(f.filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(path, 'utf8'));
+    mkdirSync(join(f.filmDir, 'acceptance'), { recursive: true });
+    const files = [{ path: 'edit/delivery.mp4', md5: md5Of(join(f.filmDir, 'edit', 'delivery.mp4')) }];
+    writeFileSync(join(f.filmDir, 'acceptance', 'local.jsonl'), JSON.stringify({ schema: 1, type: 'local', version: 1, files }));
+    for (const doc of [film, { ...film, archive: 'local' }]) {
+      writeFileSync(path, JSON.stringify(doc));
+      const check = item(accept(f).data, 'cloud');
+      assert.equal(check.status, 'not_ready');
+      assert.match(check.detail, /云端/);
+    }
+    assert.equal(f.runVs(['cloud', 'local', '--film', f.filmDir], f.env).status, 3);
   });
 });

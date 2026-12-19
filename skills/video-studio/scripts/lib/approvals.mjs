@@ -880,6 +880,7 @@ export function signGateRequest(
     filmDir = null,
     decision,
     words,
+    archive,
     budget = null,
     videoModel = null,
   } = {},
@@ -907,6 +908,9 @@ export function signGateRequest(
   const absReq = resolve(String(requestPath).trim());
   const request = readJsonFile(absReq, '关卡请求文件');
   const cleanGate = assertValidGate(request.gate);
+  if (archive !== undefined && (cleanGate !== 'g3' || !['cloud', 'local'].includes(archive))) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_ARCHIVE', '只有关卡 3 可指定 --archive cloud 或 --archive local');
+  }
   const dir = filmDir ? resolve(filmDir) : inferFilmDirFromRequest(absReq);
   const film = readFilm(dir);
   const codename = assertSafeCodename(film.codename);
@@ -1048,6 +1052,7 @@ export function signGateRequest(
     request_file: toPosixRel(dir, absReq),
     request_sha256: sha256File(absReq),
     decision: cleanDecision,
+    ...(cleanGate === 'g3' ? { archive: archive ?? 'cloud' } : {}),
     words: cleanWords,
     scope_sha256: request.scope_sha256 ?? null,
     pack_dir: request.pack_dir ?? null,
@@ -1443,6 +1448,8 @@ export function verifyApprovalFile(
     const filesCheck = verifyFilesMatchDisk(dir, payload.files || [], payload.pack_dir || null);
     if (!filesCheck.ok) {
       throw notApproved('FINGERPRINT_MISMATCH', filesCheck.detail, {
+        // 签名及副本已经核实。终验第 10 项也要报告本机交付文件的改动。
+        ...(effectiveGate === 'g3' && payload.archive === 'local' ? { archive: 'local' } : {}),
         gate: effectiveGate,
         approval_file: relApproval,
       });

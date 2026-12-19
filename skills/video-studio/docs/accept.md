@@ -1,4 +1,4 @@
-# 交片终验与云端归档
+# 交片终验与交付包归档
 
 模块文件：`scripts/lib/accept.mjs`、`scripts/lib/cloud.mjs`、`scripts/commands/{accept,cloud}.mjs`。BUILD 怎么用（关卡卡片、签名、何时跑）见 `build-accept` 技能的「视频」一节。
 
@@ -23,7 +23,7 @@ vs.mjs accept waive --film <目录> --shot <镜头号> --attempt <N> --words "<�
 | 7 | 执行会话都已写【已收尾】并归档：命令行查不到会话状态，由 BUILD 用 `get_task_digest` 核对后加 `--sessions-closed` | 未就绪 |
 | 8 | 母版、剪辑表、交付版（`edit/delivery*`）都在；sha256（交付包另算 md5）写进终验记录 | 不通过 |
 | 9 | 片子 `approvals/` 下每份批准文件和批准副本目录 `<代号>/` 下的同名文件逐字节相同，两边没有多出或缺少的 | 不通过 |
-| 10 | 交付包每个文件在 `acceptance/cloud.jsonl` 都有记录，记录里读回的 md5 等于本机当前 md5 | 没有记录：未就绪；md5 不一致：不通过（`CLOUD_MISMATCH`） |
+| 10 | 按关卡 3 签名逐个核对交付文件。只留本机时核对 `acceptance/local.jsonl` 最新一批的路径与当前 md5。上云时交付包每个文件在 `acceptance/cloud.jsonl` 都有记录，记录里读回的 md5 等于本机当前 md5 | 没有记录：未就绪；md5 不一致：不通过（`CLOUD_MISMATCH`） |
 
 结论：任一项不通过 → 退出码 `2`（`ACCEPT_FAIL`）；否则有未就绪 → 退出码 `3`（`ACCEPT_NOT_READY`）；全部通过 → 退出码 `0`（`ACCEPT_PASS`）。通过或不通过都写 `acceptance/accept-<N>.json`（带 `decided_at`、每项结论和交付物指纹，视频对账据此认为交片验收已有结果）；未就绪不写，`--dry-run` 不写。
 
@@ -36,7 +36,13 @@ node scripts/vs.mjs gate request --film "$F" --gate g3 --pack <预览包> \
   --file "$(node scripts/vs.mjs accept files --film "$F" --csv)"
 ```
 
-## 2. 云端归档（`cloud`）
+## 2. 只留本机
+
+用户明确选择只留本机时，BUILD 在关卡 3 的 `gate sign` 命令加 `--archive local`。已有云端签名须新建一版请求再签。签好后运行 `vs.mjs cloud local --film <目录>`，再跑终验。此命令只在原地记录交付包，不复制、不上传。每次追加一行，包含签名版本和每个交付文件的路径、md5。重签后须重新记录。缺记录为未就绪，文件变动或记录不符为不通过。
+
+## 3. 云端归档（`cloud`）
+
+关卡 3 默认签 `--archive cloud`。旧签名没有归档字段也走本节。只留本机的签名不授权上传。
 
 ```text
 vs.mjs cloud plan --film <目录> [--json]
