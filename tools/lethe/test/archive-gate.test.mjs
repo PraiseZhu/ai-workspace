@@ -7,7 +7,7 @@ import { basename, delimiter, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import * as archiveGate from '../scripts/archive-gate.mjs';
-import { DEFAULT_ARCHIVE_POLICY, filterLines, hasCloseoutMarker, readObservedLocalArchives, recordLocalArchiveCandidates,
+import { DEFAULT_ARCHIVE_POLICY, filterLines, hasCloseoutMarker, isLocalWorktreeDirty, readObservedLocalArchives, recordLocalArchiveCandidates,
   selectWatchSessions, sql as archiveGateSql, toGateDecision, toRepoSlug, toSessionKind, toWatchLeadIds } from '../scripts/archive-gate.mjs';
 import { runArchiveList } from '../scripts/fleet-sweeper.mjs';
 import { runSessionArchiveHook } from '../scripts/schedule-checks/session-archive-hook.mjs';
@@ -320,6 +320,7 @@ describe('filter command', () => {
     const f = fixture({
       sessions: [session({ id: 'w1', orca_role: 'worker' }), session({ id: 'u1' }), session({ id: 'd1' }), session({ id: 'l1' }), session({ id: 'l2' }), session({ id: 'u2' }), session({ id: 'lead1' })],
       origins: { d1: 'session' },
+      messages: [['d1', 'assistant', null, 2, 'done']],
       refs: [['d1', 13], ['lead1', 12], ['l1', 14], ['l2', 15], ['u1', 12], ['u2', 12]],
       workers: [['w1', 't1', 'idle']], teams: [['t1', 'lead1']],
       prs: { 12: 'MERGED', 13: 'OPEN', 14: 'CLOSED', 15: 'OPEN' },
@@ -369,7 +370,7 @@ describe('filter command', () => {
     expect(f.calls()).toBe(1);
   });
   it('never caches a closed PR, because it can be reopened', () => {
-    const f = fixture({ sessions: [session({ id: 'd1' })], origins: { d1: 'session' }, refs: [['d1', 14]], prs: { 14: 'CLOSED' } });
+    const f = fixture({ sessions: [session({ id: 'd1' })], origins: { d1: 'session' }, messages: [['d1', 'assistant', null, 2, 'done']], refs: [['d1', 14]], prs: { 14: 'CLOSED' } });
     f.run(['filter'], 'ARCHIVE_SESSION|d1|a|b\n');
     f.run(['filter'], 'ARCHIVE_SESSION|d1|a|b\n');
     expect(f.calls()).toBe(2);
@@ -390,6 +391,7 @@ describe('fleet archive gate contract (#23)', () => {
         source: id === 'bot' ? 'bot' : 'desktop',
       })), session({ id: 'scheduled' }), session({ id: 'user', orca_role: 'worker' })],
       origins: { ...Object.fromEntries(dispatched.map((id) => [id, 'session'])), scheduled: 'scheduler', user: 'user' },
+      messages: dispatched.map((id) => [id, 'assistant', null, 2, 'done']),
       schedules: [['paused', 'bound', 'paused', 0]],
       runs: [['run', 'scheduled', 'another-task', ended - M, ended, 'skipped']],
       refs: [...dispatched, 'user'].map((id) => [id, 14]),
@@ -428,6 +430,7 @@ describe('fleet archive gate contract (#23)', () => {
   it('returns an empty fleet list for reopened and unknown PRs', () => {
     const f = fixture({ sessions: [session({ id: 'reopened' }), session({ id: 'unknown' }), session({ id: 'new-ref' })],
       origins: { reopened: 'session', unknown: 'session', 'new-ref': 'session' },
+      messages: [['reopened', 'assistant', null, 2, 'done'], ['unknown', 'assistant', null, 2, 'done'], ['new-ref', 'assistant', null, 2, 'done']],
       refs: [['reopened', 14], ['unknown', 99], ['new-ref', 14], ['new-ref', 100]], prs: { 14: 'OPEN', 100: 'CLOSED' } });
     const local = f.run(['list']);
     const remote = f.run(['list', '--json']);
@@ -707,6 +710,7 @@ describe('worker closeout, fallback, and node:sqlite fallback (#25)', () => {
         ['w-closeout', 'assistant', null, 3, '【已收尾】'],
         ['w-closeout-with-pr', 'assistant', null, 3, '【已收尾】'],
         ['d-closeout', 'assistant', null, 3, '【已收尾】'],
+        ['d-pr', 'assistant', null, 2, 'done'],
       ],
     });
     const emptyBin = join(f.tmp, 'no-sqlite-bin');
@@ -832,6 +836,7 @@ describe('worker closeout, fallback, and node:sqlite fallback (#25)', () => {
       CREATE TABLE orca_workers (session_id TEXT, team_id TEXT, status TEXT);
       CREATE TABLE orca_teams (id TEXT, lead_session_id TEXT, status TEXT);
       CREATE TABLE bot_session_links (session_id TEXT);
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
     `;
 
     function insertWorkerSql(id) {
@@ -1092,7 +1097,10 @@ describe('approve-exec open issue protection (#44)', () => {
 
       const f = fixture({
         sessions: [idle30('ae-open')],
-        messages: [['ae-open', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#1\n章程：{"mode":"direct"}']],
+        messages: [
+          ['ae-open', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#1\n章程：{"mode":"direct"}'],
+          ['ae-open', 'assistant', null, 2, 'done'],
+        ],
         refs: [['ae-open', 12]],
         prs: { 12: 'MERGED' },
         issues: { 'PraiseZhu/x#1': 'OPEN' },
@@ -1134,7 +1142,10 @@ describe('approve-exec open issue protection (#44)', () => {
 
       const f = fixture({
         sessions: [idle30('ae-autoclosed')],
-        messages: [['ae-autoclosed', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#1\n章程：{"mode":"direct"}']],
+        messages: [
+          ['ae-autoclosed', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#1\n章程：{"mode":"direct"}'],
+          ['ae-autoclosed', 'assistant', null, 2, 'done'],
+        ],
         refs: [['ae-autoclosed', 12]],
         prs: { 12: 'MERGED' },
         issues: { 'PraiseZhu/x#1': 'CLOSED' },
@@ -1153,7 +1164,10 @@ describe('approve-exec open issue protection (#44)', () => {
       // Re-run after earlier 待上线后核 + newer 不通过 stays kept even if PR merge auto-closed the issue.
       const fRetry = fixture({
         sessions: [idle30('ae-retry')],
-        messages: [['ae-retry', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/lethe#44']],
+        messages: [
+          ['ae-retry', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/lethe#44'],
+          ['ae-retry', 'assistant', null, 2, 'done'],
+        ],
         refs: [['ae-retry', 47]],
         prs: { 47: 'MERGED' },
         issues: { 'PraiseZhu/lethe#44': 'CLOSED' },
@@ -1181,7 +1195,10 @@ describe('approve-exec open issue protection (#44)', () => {
 
       const f = fixture({
         sessions: [idle30('ae-closed')],
-        messages: [['ae-closed', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#1\n章程：{"mode":"direct"}']],
+        messages: [
+          ['ae-closed', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#1\n章程：{"mode":"direct"}'],
+          ['ae-closed', 'assistant', null, 2, 'done'],
+        ],
         refs: [['ae-closed', 12]],
         prs: { 12: 'MERGED' },
         issues: { 'PraiseZhu/x#1': 'CLOSED' },
@@ -1216,7 +1233,10 @@ describe('approve-exec open issue protection (#44)', () => {
       // 待上线后核 leaves the issue OPEN on GitHub, yet counts as BUILD final verdict for archiving the session.
       const fPostLaunch = fixture({
         sessions: [idle30('ae-postlaunch')],
-        messages: [['ae-postlaunch', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#2']],
+        messages: [
+          ['ae-postlaunch', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#2'],
+          ['ae-postlaunch', 'assistant', null, 2, 'done'],
+        ],
         refs: [['ae-postlaunch', 12]],
         prs: { 12: 'MERGED' },
         issues: { 'PraiseZhu/x#2': 'OPEN' },
@@ -1227,7 +1247,10 @@ describe('approve-exec open issue protection (#44)', () => {
       // 免测关闭 counts as BUILD final verdict.
       const fWaive = fixture({
         sessions: [idle30('ae-waive')],
-        messages: [['ae-waive', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#3']],
+        messages: [
+          ['ae-waive', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#3'],
+          ['ae-waive', 'assistant', null, 2, 'done'],
+        ],
         refs: [['ae-waive', 12]],
         prs: { 12: 'MERGED' },
         issues: { 'PraiseZhu/x#3': 'CLOSED' },
@@ -1239,7 +1262,10 @@ describe('approve-exec open issue protection (#44)', () => {
       const filler = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, user: { login: 'praisebuild[bot]' }, body: `note ${i + 1}` }));
       const fPaged = fixture({
         sessions: [idle30('ae-paged')],
-        messages: [['ae-paged', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#4']],
+        messages: [
+          ['ae-paged', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#4'],
+          ['ae-paged', 'assistant', null, 2, 'done'],
+        ],
         refs: [['ae-paged', 12]],
         prs: { 12: 'MERGED' },
         issues: { 'PraiseZhu/x#4': 'CLOSED' },
@@ -1278,7 +1304,10 @@ describe('approve-exec open issue protection (#44)', () => {
 
       const missing = fixture({
         sessions: [idle30('ae-missing')],
-        messages: [['ae-missing', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#1']],
+        messages: [
+          ['ae-missing', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#1'],
+          ['ae-missing', 'assistant', null, 2, 'done'],
+        ],
         refs: [['ae-missing', 12]],
         prs: { 12: 'MERGED' },
         issues: {},
@@ -1291,7 +1320,10 @@ describe('approve-exec open issue protection (#44)', () => {
 
       const commentsFail = fixture({
         sessions: [idle30('ae-comments-fail')],
-        messages: [['ae-comments-fail', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#1']],
+        messages: [
+          ['ae-comments-fail', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#1'],
+          ['ae-comments-fail', 'assistant', null, 2, 'done'],
+        ],
         refs: [['ae-comments-fail', 12]],
         prs: { 12: 'MERGED' },
         issues: { 'PraiseZhu/x#1': 'CLOSED' },
@@ -1305,7 +1337,10 @@ describe('approve-exec open issue protection (#44)', () => {
 
       const commentsMalformed = fixture({
         sessions: [idle30('ae-comments-bad')],
-        messages: [['ae-comments-bad', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#1']],
+        messages: [
+          ['ae-comments-bad', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#1'],
+          ['ae-comments-bad', 'assistant', null, 2, 'done'],
+        ],
         refs: [['ae-comments-bad', 12]],
         prs: { 12: 'MERGED' },
         issues: { 'PraiseZhu/x#1': 'CLOSED' },
@@ -1316,7 +1351,10 @@ describe('approve-exec open issue protection (#44)', () => {
 
       const page2Fails = fixture({
         sessions: [idle30('ae-page2-fail')],
-        messages: [['ae-page2-fail', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#5']],
+        messages: [
+          ['ae-page2-fail', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#5'],
+          ['ae-page2-fail', 'assistant', null, 2, 'done'],
+        ],
         refs: [['ae-page2-fail', 12]],
         prs: { 12: 'MERGED' },
         issues: { 'PraiseZhu/x#5': 'CLOSED' },
@@ -1334,7 +1372,10 @@ describe('approve-exec open issue protection (#44)', () => {
 
       const ghDown = fixture({
         sessions: [idle30('ae-down')],
-        messages: [['ae-down', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#1']],
+        messages: [
+          ['ae-down', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#1'],
+          ['ae-down', 'assistant', null, 2, 'done'],
+        ],
         refs: [['ae-down', 12]],
         prs: { 12: 'MERGED' },
         ghFails: true,
@@ -1345,7 +1386,10 @@ describe('approve-exec open issue protection (#44)', () => {
 
       const prNumberInsteadOfIssue = fixture({
         sessions: [idle30('ae-pr')],
-        messages: [['ae-pr', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#9']],
+        messages: [
+          ['ae-pr', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#9'],
+          ['ae-pr', 'assistant', null, 2, 'done'],
+        ],
         refs: [['ae-pr', 12]],
         prs: { 12: 'MERGED' },
         issues: { 'PraiseZhu/x#9': { number: 9, state: 'closed', pull_request: { url: 'https://api.github.com/repos/PraiseZhu/x/pulls/9' } } },
@@ -1370,7 +1414,9 @@ describe('approve-exec open issue protection (#44)', () => {
         sessions: [idle30('plain'), idle30('worker1', { orca_role: 'worker' }), idle30('sched1')],
         messages: [
           ['plain', 'user', dispatchedMeta, 1, '普通派发任务\n批准执行 PraiseZhu/x#1'],
+          ['plain', 'assistant', null, 2, 'done'],
           ['worker1', 'user', JSON.stringify({ origin: { kind: 'orca' } }), 1, '审查 PR #12'],
+          ['worker1', 'assistant', null, 2, 'done'],
           ['sched1', 'user', JSON.stringify({ origin: { kind: 'scheduler' } }), 1, '定时检查'],
         ],
         refs: [['plain', 12], ['worker1', 12]],
@@ -1643,6 +1689,617 @@ describe('Orca orphan isolation and stale user session summary', () => {
     expect(parsed.staleUserSessions.sample).toEqual([
       { id: 'u-old-10', title: 'Old User 10d', idleDays: 10 },
       { id: 'u-old-7', title: 'Old User 7d', idleDays: 7 },
+    ]);
+  });
+});
+
+describe('P0 V1: real Cindy DB human message recognition & takeover protection', () => {
+  const D = 24 * H;
+  const dispatchedMeta = JSON.stringify({ origin: { kind: 'session' } });
+  const schedulerMeta = JSON.stringify({ origin: { kind: 'scheduler' } });
+  const orcaMeta = JSON.stringify({ origin: { kind: 'orca' } });
+  const userMeta = JSON.stringify({ origin: { kind: 'user' } });
+  const FIXER = '修复员 · 疏通 owner/repo#1丨1219';
+
+  it('blocks archiving in toGateDecision whenever userTakenOver is true, before fixer/scheduled/idle/superseded/prStates', () => {
+    const fresh = session({ updated_at: NOW - M, last_activity_at: NOW - M, last_turn_ended_at: NOW - M, active_turn_started_at: null });
+    for (const extra of [
+      { kind: 'dispatched', closeout: true, prStates: merged },
+      { kind: 'worker', closeout: true, prStates: merged },
+      { kind: 'scheduled', scheduledRun: { finishedAt: NOW - 40 * M, notified: false }, prStates: [] },
+      { kind: 'watch-lead', superseded: true, prStates: merged },
+      { kind: 'dispatched', session: session({ title: FIXER }), queuedMessages: 0, prStates: [] },
+      { kind: 'dispatched', session: fresh, prStates: merged },
+    ]) {
+      expect(toGateDecision({
+        session: session(),
+        scheduleBound: false,
+        userTakenOver: true,
+        nowMs: NOW,
+        ...extra,
+      })).toEqual({ archive: false, reason: '用户已亲自发言接管，由用户自己归档' });
+    }
+  });
+
+  it('detects human takeover (rn > 1 with NULL / {} / invalid JSON / origin.kind=user) while allowing automated follow-ups', () => {
+    const ended = NOW - 40 * M;
+    const f = fixture({
+      sessions: [
+        session({ id: 'd-null' }),
+        session({ id: 'd-empty' }),
+        session({ id: 'd-badjson' }),
+        session({ id: 'd-user-kind' }),
+        session({ id: 'd-auto-followup' }),
+        session({ id: 'w-human', orca_role: 'worker' }),
+        session({ id: 's-human' }),
+        session({ id: 'fx-human', title: FIXER }),
+        session({ id: 'wl-old', created_at: NOW - 8 * H, active_turn_started_at: NOW - 7 * H, last_turn_ended_at: NOW - 6 * H, last_activity_at: NOW - 6 * H, updated_at: NOW - 6 * H }),
+        session({ id: 'wl-new', created_at: NOW - 5 * H }),
+      ],
+      origins: {
+        'd-null': 'session',
+        'd-empty': 'session',
+        'd-badjson': 'session',
+        'd-user-kind': 'session',
+        'd-auto-followup': 'session',
+        's-human': 'scheduler',
+        'fx-human': 'session',
+      },
+      workers: [['w-human', 't1', 'idle']],
+      runs: [['r-human', 's-human', 'task-1', ended - M, ended, 'skipped']],
+      refs: [['d-null', 12], ['d-empty', 12], ['d-badjson', 12], ['d-user-kind', 12], ['w-human', 12]],
+      watchRetired: [{ sessionId: 'wl-old', number: 24 }, { sessionId: 'wl-new', number: 24 }],
+      prs: { 12: 'MERGED', 24: 'OPEN' },
+      messages: [
+        // Human rn > 1 followed by assistant closeout still stays blocked (user took over).
+        ['d-null', 'assistant', null, 2, 'done'],
+        ['d-null', 'user', null, 3, '我来接管一下'],
+        ['d-null', 'assistant', null, 4, '好的\n【已收尾】'],
+
+        ['d-empty', 'assistant', null, 2, 'done'],
+        ['d-empty', 'user', '{}', 3, '补充要求'],
+        ['d-empty', 'assistant', null, 4, '已补充\n【已收尾】'],
+
+        ['d-badjson', 'assistant', null, 2, 'done'],
+        ['d-badjson', 'user', '{not-json', 3, '异常 meta'],
+        ['d-badjson', 'assistant', null, 4, '【已收尾】'],
+
+        ['d-user-kind', 'assistant', null, 2, 'done'],
+        ['d-user-kind', 'user', userMeta, 3, '显式 user'],
+        ['d-user-kind', 'assistant', null, 4, '【已收尾】'],
+
+        // Automated origin.kind='session' follow-up followed by assistant closeout is allowed.
+        ['d-auto-followup', 'assistant', null, 2, 'step 1'],
+        ['d-auto-followup', 'user', dispatchedMeta, 3, '自动追问'],
+        ['d-auto-followup', 'assistant', null, 4, '全部完成\n【已收尾】'],
+
+        // Orca worker taken over by human.
+        ['w-human', 'user', orcaMeta, 1, 'worker task'],
+        ['w-human', 'assistant', null, 2, 'done'],
+        ['w-human', 'user', null, 3, '人类接手'],
+        ['w-human', 'assistant', null, 4, '【已收尾】'],
+
+        // Scheduled session taken over by human.
+        ['s-human', 'assistant', null, 2, 'ok'],
+        ['s-human', 'user', null, 3, '人类追问'],
+        ['s-human', 'assistant', null, 4, '答复'],
+
+        // Fixer taken over by human.
+        ['fx-human', 'assistant', null, 2, 'API Error'],
+        ['fx-human', 'user', null, 3, '我手工排查'],
+        ['fx-human', 'assistant', null, 4, '好的'],
+
+        // Superseded watch-lead taken over by human (rn=1 has null meta -> origin is null -> watch-lead).
+        ['wl-old', 'user', null, 1, '盯梢启动'],
+        ['wl-old', 'assistant', null, 2, 'ok'],
+        ['wl-old', 'user', null, 3, '人工介入'],
+        ['wl-old', 'assistant', null, 4, '收到'],
+      ],
+    });
+
+    const check = f.run(['check', 'd-null', 'd-empty', 'd-badjson', 'd-user-kind', 'd-auto-followup', 'w-human', 's-human', 'fx-human', 'wl-old']);
+    expect(check.status, check.stderr).toBe(0);
+    expect(check.stdout.trim().split('\n')).toEqual([
+      '跳过|d-null|用户已亲自发言接管，由用户自己归档',
+      '跳过|d-empty|用户已亲自发言接管，由用户自己归档',
+      '跳过|d-badjson|用户已亲自发言接管，由用户自己归档',
+      '跳过|d-user-kind|用户已亲自发言接管，由用户自己归档',
+      '放行|d-auto-followup|派发会话已标记收尾',
+      '跳过|w-human|用户已亲自发言接管，由用户自己归档',
+      '跳过|s-human|用户已亲自发言接管，由用户自己归档',
+      '跳过|fx-human|用户已亲自发言接管，由用户自己归档',
+      '跳过|wl-old|用户已亲自发言接管，由用户自己归档',
+    ]);
+    expect(f.calls()).toBe(0);
+  });
+
+  it('excludes rewound rows consistently in firstMessages, userTakenOver, scheduledRun extra count, and discoverStaleUserSessions', () => {
+    const stale10d = NOW - 10 * D;
+    const ended = NOW - 40 * M;
+    const f = fixture({
+      sessions: [
+        session({ id: 'd-rewound-human' }),
+        session({ id: 'd-rewound-first' }),
+        session({ id: 's-rewound-extra' }),
+        session({ id: 'u-rewound-first', title: 'Rewound To Human', last_activity_at: stale10d, updated_at: stale10d, last_turn_ended_at: stale10d, active_turn_started_at: null }),
+      ],
+      runs: [['r-rew', 's-rewound-extra', 'task-1', ended - M, ended, 'skipped']],
+      messages: [
+        // d-rewound-human: human followup was rewound -> NOT taken over.
+        ['d-rewound-human', 'user', dispatchedMeta, 1, 'start'],
+        ['d-rewound-human', 'assistant', null, 2, '【已收尾】'],
+        ['d-rewound-human', 'user', null, 3, '误发后撤回'],
+        // d-rewound-first: first user row (origin=user) was rewound -> next non-rewound row (origin=session) is rn=1.
+        ['d-rewound-first', 'user', userMeta, 1, 'rewound user'],
+        ['d-rewound-first', 'user', dispatchedMeta, 2, 'actual dispatch'],
+        ['d-rewound-first', 'assistant', null, 3, '【已收尾】'],
+        // s-rewound-extra: second user message on scheduled session was rewound -> extra count = 1.
+        ['s-rewound-extra', 'user', schedulerMeta, 1, 'sched start'],
+        ['s-rewound-extra', 'user', null, 2, 'rewound followup'],
+        // u-rewound-first: first automated row rewound -> second human NULL-meta row becomes rn=1.
+        ['u-rewound-first', 'user', dispatchedMeta, 1, 'rewound dispatch'],
+        ['u-rewound-first', 'user', null, 2, '人类真正发起'],
+      ],
+    });
+    execSql(f.db, `
+      ALTER TABLE messages ADD COLUMN rewind_at INTEGER;
+      UPDATE messages SET rewind_at = 999 WHERE session_id = 'd-rewound-human' AND created_at = 3;
+      UPDATE messages SET rewind_at = 999 WHERE session_id = 'd-rewound-first' AND created_at = 1;
+      UPDATE messages SET rewind_at = 999 WHERE session_id = 's-rewound-extra' AND created_at = 2;
+      UPDATE messages SET rewind_at = 999 WHERE session_id = 'u-rewound-first' AND created_at = 1;
+    `);
+    const check = f.run(['check', 'd-rewound-human', 'd-rewound-first', 's-rewound-extra']);
+    expect(check.status, check.stderr).toBe(0);
+    expect(check.stdout.trim().split('\n')).toEqual([
+      '放行|d-rewound-human|派发会话已标记收尾',
+      '放行|d-rewound-first|派发会话已标记收尾',
+      '放行|s-rewound-extra|定时任务本轮已结束',
+    ]);
+    const deferred = f.run(['list', '--json', 'e30', '--defer-prs']);
+    expect(deferred.status, deferred.stderr).toBe(0);
+    const parsed = JSON.parse(deferred.stdout);
+    expect(parsed.staleUserSessions).toEqual({
+      count: 1,
+      sample: [{ id: 'u-rewound-first', title: 'Rewound To Human', idleDays: 10 }],
+    });
+  });
+
+  it('discovers real Cindy DB stale user sessions (NULL / {} / user meta) while excluding workers, schedule-bound, pinned, bot, and automated origins', () => {
+    const stale12d = NOW - 12 * D;
+    const stale9d = NOW - 9 * D;
+    const stale8d = NOW - 8 * D;
+    const old = (id, ts, over = {}) => session({
+      id, title: id, last_activity_at: ts, updated_at: ts, last_turn_ended_at: ts, active_turn_started_at: null, ...over,
+    });
+    const f = fixture({
+      sessions: [
+        old('u-null', stale12d),
+        old('u-empty-json', stale9d),
+        old('u-explicit', stale8d),
+        old('u-bad-json', stale12d),
+        old('u-session-origin', stale12d),
+        old('u-sched-origin', stale12d),
+        old('u-orca-origin', stale12d),
+        old('u-worker', stale12d, { orca_role: 'worker' }),
+        old('u-pinned', stale12d, { pinned_at: stale12d }),
+        old('u-bot', stale12d, { source: 'bot' }),
+        old('u-linked', stale12d),
+        old('u-sched-target', stale12d),
+        old('u-sched-skiplog', stale12d),
+        old('u-sched-persistent', stale12d),
+      ],
+      linked: ['u-linked'],
+      schedules: [
+        ['sc1', 'u-sched-target', 'active', 0],
+        ['sc2', null, 'active', 1],
+      ],
+      runs: [['run-pers', 'u-sched-persistent', 'sc2', stale12d - M, stale12d, 'success']],
+      messages: [
+        ['u-null', 'user', null, 1, 'hi'],
+        ['u-empty-json', 'user', '{}', 1, 'hi'],
+        ['u-explicit', 'user', userMeta, 1, 'hi'],
+        ['u-bad-json', 'user', '{broken', 1, 'hi'],
+        ['u-session-origin', 'user', dispatchedMeta, 1, 'hi'],
+        ['u-sched-origin', 'user', schedulerMeta, 1, 'hi'],
+        ['u-orca-origin', 'user', orcaMeta, 1, 'hi'],
+        ['u-worker', 'user', null, 1, 'worker with null meta'],
+        ['u-pinned', 'user', null, 1, 'hi'],
+        ['u-bot', 'user', null, 1, 'hi'],
+        ['u-linked', 'user', null, 1, 'hi'],
+        ['u-sched-target', 'user', null, 1, 'hi'],
+        ['u-sched-skiplog', 'user', null, 1, 'hi'],
+        ['u-sched-persistent', 'user', null, 1, 'hi'],
+      ],
+    });
+    execSql(f.db, "INSERT INTO schedules (id, target_session_id, status, persistent_session, skip_log_session_id) VALUES ('sc3', NULL, 'active', 0, 'u-sched-skiplog');");
+
+    const res = f.run(['list', '--json', 'e30', '--defer-prs']);
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = JSON.parse(res.stdout);
+    expect(parsed.staleUserSessions).toEqual({
+      count: 3,
+      sample: [
+        { id: 'u-null', title: 'u-null', idleDays: 12 },
+        { id: 'u-empty-json', title: 'u-empty-json', idleDays: 9 },
+        { id: 'u-explicit', title: 'u-explicit', idleDays: 8 },
+      ],
+    });
+
+    // Degrades gracefully when schedules / schedule_runs tables are missing in a minimal DB.
+    const minimal = fixture({
+      sessions: [old('u-min', NOW - 10 * D)],
+      messages: [['u-min', 'user', null, 1, 'hi']],
+    });
+    execSql(minimal.db, 'DROP TABLE schedules; DROP TABLE schedule_runs;');
+    const minRes = minimal.run(['list', '--json', 'e30', '--defer-prs']);
+    expect(minRes.status, minRes.stderr).toBe(0);
+    expect(JSON.parse(minRes.stdout).staleUserSessions).toEqual({
+      count: 1,
+      sample: [{ id: 'u-min', title: 'u-min', idleDays: 10 }],
+    });
+  });
+});
+
+describe('P0 V2: queue checks, unfinished interactions, unanswered turns, last-turn errors, dirty worktrees', () => {
+  const dispatchedMeta = JSON.stringify({ origin: { kind: 'session' } });
+  const orcaMeta = JSON.stringify({ origin: { kind: 'orca' } });
+  const FIXER = '修复员 · 疏通 owner/repo#2丨1219';
+
+  it('enforces queue checks across all session kinds (dispatched, worker, scheduled, watch-lead) without breaking approve-exec protection', () => {
+    // Pure unit checks
+    for (const extra of [
+      { kind: 'dispatched', closeout: true, prStates: merged },
+      { kind: 'worker', closeout: true, prStates: merged },
+      { kind: 'scheduled', scheduledRun: { finishedAt: NOW - 40 * M, notified: false }, prStates: [] },
+      { kind: 'watch-lead', superseded: true, prStates: merged },
+    ]) {
+      expect(toGateDecision({ session: session(), scheduleBound: false, queuedMessages: 2, nowMs: NOW, ...extra }))
+        .toEqual({ archive: false, reason: '还有 2 条排队消息' });
+      expect(toGateDecision({ session: session(), scheduleBound: false, queuedMessages: null, nowMs: NOW, ...extra }))
+        .toEqual({ archive: false, reason: '排队消息读不到' });
+    }
+
+    const ended = NOW - 40 * M;
+    const oneQueued = JSON.stringify([{ clientId: 'c1', text: 'pending msg' }]);
+    const f = fixture({
+      sessions: [
+        session({ id: 'd-q' }),
+        session({ id: 'd-badq' }),
+        session({ id: 'd-ok' }),
+        session({ id: 'w-q', orca_role: 'worker' }),
+        session({ id: 's-q' }),
+        session({ id: 'wl-q' }),
+        session({ id: 'ae-q' }),
+      ],
+      origins: { 'd-q': 'session', 'd-badq': 'session', 'd-ok': 'session', 's-q': 'scheduler' },
+      runs: [['r-q', 's-q', 'task-1', ended - M, ended, 'skipped']],
+      refs: [['d-q', 12], ['d-ok', 12], ['w-q', 12], ['ae-q', 12]],
+      watchLeads: [['wl-q', 12]],
+      prs: { 12: 'MERGED' },
+      issues: { 'PraiseZhu/x#88': 'OPEN' },
+      issueComments: { 'PraiseZhu/x#88': [] },
+      messages: [
+        ['d-q', 'assistant', null, 2, '【已收尾】'],
+        ['d-badq', 'assistant', null, 2, '【已收尾】'],
+        ['d-ok', 'assistant', null, 2, '【已收尾】'],
+        ['w-q', 'assistant', null, 2, '【已收尾】'],
+        ['ae-q', 'user', dispatchedMeta, 1, '批准执行 PraiseZhu/x#88'],
+        ['ae-q', 'assistant', null, 2, 'done'],
+      ],
+      queue: [
+        ['d-q', oneQueued],
+        ['d-badq', '{bad'],
+        ['d-ok', '[]'],
+        ['w-q', oneQueued],
+        ['s-q', oneQueued],
+        ['wl-q', oneQueued],
+        ['ae-q', '[]'],
+      ],
+    });
+
+    const check = f.run(['check', 'd-q', 'd-badq', 'd-ok', 'w-q', 's-q', 'wl-q', 'ae-q']);
+    expect(check.status, check.stderr).toBe(0);
+    expect(check.stdout.trim().split('\n')).toEqual([
+      '跳过|d-q|还有 1 条排队消息',
+      '跳过|d-badq|排队消息读不到',
+      '放行|d-ok|PR 已结束：#12',
+      '跳过|w-q|还有 1 条排队消息',
+      '跳过|s-q|还有 1 条排队消息',
+      '跳过|wl-q|还有 1 条排队消息',
+      '跳过|ae-q|批准执行的 issue 还开着：PraiseZhu/x#88',
+    ]);
+
+    // Missing queue table fails closed for non-fixer candidates too.
+    const noQueueTable = fixture({
+      sessions: [session({ id: 'd-notbl' })],
+      origins: { 'd-notbl': 'session' },
+      messages: [['d-notbl', 'assistant', null, 2, '【已收尾】']],
+      queueTable: false,
+    });
+    expect(noQueueTable.run(['check', 'd-notbl']).stdout.trim()).toBe('跳过|d-notbl|排队消息读不到');
+  });
+
+  it('blocks unanswered ask_user / plan_review across all kinds and allows answered or rewound interactions', () => {
+    for (const extra of [
+      { kind: 'dispatched', closeout: true, prStates: merged },
+      { kind: 'worker', closeout: true, prStates: merged },
+      { kind: 'scheduled', scheduledRun: { finishedAt: NOW - 40 * M, notified: false }, prStates: [] },
+      { kind: 'watch-lead', superseded: true, prStates: merged },
+      { kind: 'dispatched', session: session({ title: FIXER }), queuedMessages: 0, prStates: [] },
+    ]) {
+      expect(toGateDecision({ session: session(), scheduleBound: false, pendingInteraction: true, nowMs: NOW, ...extra }))
+        .toEqual({ archive: false, reason: '等待用户回答或审批' });
+    }
+
+    const ended = NOW - 40 * M;
+    const f = fixture({
+      sessions: [
+        session({ id: 'd-ask' }),
+        session({ id: 'w-plan', orca_role: 'worker' }),
+        session({ id: 'fx-ask', title: FIXER }),
+        session({ id: 's-plan' }),
+        session({ id: 'wl-ask', created_at: NOW - 8 * H }),
+        session({ id: 'wl-new', created_at: NOW - 5 * H }),
+        session({ id: 'd-answered' }),
+        session({ id: 'd-rewound-ask' }),
+      ],
+      origins: { 'd-ask': 'session', 'fx-ask': 'session', 's-plan': 'scheduler', 'd-answered': 'session', 'd-rewound-ask': 'session' },
+      runs: [['r-plan', 's-plan', 'task-1', ended - M, ended, 'skipped']],
+      refs: [['d-ask', 12], ['w-plan', 12], ['d-answered', 12], ['d-rewound-ask', 12]],
+      watchRetired: [{ sessionId: 'wl-ask', number: 24 }, { sessionId: 'wl-new', number: 24 }],
+      prs: { 12: 'MERGED', 24: 'OPEN' },
+      messages: [
+        ['d-ask', 'assistant', null, 2, '【已收尾】'],
+        ['d-ask', 'ask_user', null, 3, '请选择方案'],
+
+        ['w-plan', 'user', orcaMeta, 1, 'start'],
+        ['w-plan', 'assistant', null, 2, '【已收尾】'],
+        ['w-plan', 'plan_review', null, 3, '请审批计划'],
+
+        ['fx-ask', 'assistant', null, 2, 'error'],
+        ['fx-ask', 'ask_user', null, 3, '确认操作'],
+
+        ['s-plan', 'plan_review', null, 3, '审批'],
+
+        ['wl-ask', 'assistant', null, 2, 'ok'],
+        ['wl-ask', 'ask_user', null, 3, '等你确认'],
+
+        ['d-answered', 'ask_user', null, 2, '请选择'],
+        ['d-answered', 'user', dispatchedMeta, 3, '自动回答'],
+        ['d-answered', 'assistant', null, 4, '【已收尾】'],
+
+        ['d-rewound-ask', 'assistant', null, 2, '【已收尾】'],
+        ['d-rewound-ask', 'ask_user', null, 3, '已撤回的提问'],
+      ],
+    });
+    execSql(f.db, `
+      ALTER TABLE messages ADD COLUMN rewind_at INTEGER;
+      UPDATE messages SET rewind_at = 999 WHERE session_id = 'd-rewound-ask' AND role = 'ask_user';
+    `);
+    const check = f.run(['check', 'd-ask', 'w-plan', 'fx-ask', 's-plan', 'wl-ask', 'd-answered', 'd-rewound-ask']);
+    expect(check.status, check.stderr).toBe(0);
+    expect(check.stdout.trim().split('\n')).toEqual([
+      '跳过|d-ask|等待用户回答或审批',
+      '跳过|w-plan|等待用户回答或审批',
+      '跳过|fx-ask|等待用户回答或审批',
+      '跳过|s-plan|等待用户回答或审批',
+      '跳过|wl-ask|等待用户回答或审批',
+      '放行|d-answered|PR 已结束：#12',
+      '放行|d-rewound-ask|PR 已结束：#12',
+    ]);
+    expect(f.calls()).toBe(1); // Only PR #12 checked once (cached) for d-answered & d-rewound-ask; blocked ones made 0 calls.
+  });
+
+  it('blocks unanswered user turns (first prompt & automated follow-up) for dispatched/worker/watch-lead while allowing fixer & scheduled', () => {
+    expect(toGateDecision({ session: session(), kind: 'dispatched', scheduleBound: false, prStates: merged, pendingUserTurn: true, nowMs: NOW }))
+      .toEqual({ archive: false, reason: '最新输入尚未完成回复' });
+    expect(toGateDecision({ session: session(), kind: 'worker', scheduleBound: false, prStates: merged, pendingUserTurn: true, nowMs: NOW }))
+      .toEqual({ archive: false, reason: '最新输入尚未完成回复' });
+    expect(toGateDecision({ session: session(), kind: 'watch-lead', scheduleBound: false, superseded: true, prStates: [], pendingUserTurn: true, nowMs: NOW }))
+      .toEqual({ archive: false, reason: '最新输入尚未完成回复' });
+    expect(toGateDecision({ session: session({ title: FIXER }), kind: 'dispatched', scheduleBound: false, queuedMessages: 0, prStates: [], pendingUserTurn: true, nowMs: NOW }))
+      .toEqual({ archive: true, reason: '对账修复员空闲满 2 小时' });
+    expect(toGateDecision({ session: session(), kind: 'scheduled', scheduleBound: false, scheduledRun: { finishedAt: NOW - 40 * M, notified: false }, prStates: [], pendingUserTurn: true, nowMs: NOW }))
+      .toEqual({ archive: true, reason: '定时任务本轮已结束' });
+
+    const ended = NOW - 40 * M;
+    const f = fixture({
+      sessions: [
+        session({ id: 'd-first-only' }),
+        session({ id: 'd-auto-unanswered' }),
+        session({ id: 'w-unanswered', orca_role: 'worker' }),
+        session({ id: 'wl-unanswered', created_at: NOW - 8 * H }),
+        session({ id: 'wl-newer', created_at: NOW - 5 * H }),
+        session({ id: 'fx-unanswered', title: FIXER }),
+        session({ id: 's-unanswered' }),
+      ],
+      origins: { 'd-first-only': 'session', 'd-auto-unanswered': 'session', 'fx-unanswered': 'session', 's-unanswered': 'scheduler' },
+      runs: [['r-u', 's-unanswered', 'task-1', ended - M, ended, 'skipped']],
+      refs: [['d-first-only', 12], ['d-auto-unanswered', 12], ['w-unanswered', 12]],
+      watchRetired: [{ sessionId: 'wl-unanswered', number: 24 }, { sessionId: 'wl-newer', number: 24 }],
+      prs: { 12: 'MERGED', 24: 'OPEN' },
+      messages: [
+        ['d-auto-unanswered', 'assistant', null, 2, '【已收尾】'],
+        ['d-auto-unanswered', 'user', dispatchedMeta, 3, '新的自动指令还没回复'],
+        ['w-unanswered', 'user', orcaMeta, 1, 'start'],
+        ['w-unanswered', 'assistant', null, 2, 'ok'],
+        ['w-unanswered', 'user', orcaMeta, 3, '追问还没回复'],
+        ['wl-unanswered', 'user', null, 1, '盯梢指令还没回复'],
+      ],
+    });
+    const check = f.run(['check', 'd-first-only', 'd-auto-unanswered', 'w-unanswered', 'wl-unanswered', 'fx-unanswered', 's-unanswered']);
+    expect(check.status, check.stderr).toBe(0);
+    expect(check.stdout.trim().split('\n')).toEqual([
+      '跳过|d-first-only|最新输入尚未完成回复',
+      '跳过|d-auto-unanswered|最新输入尚未完成回复',
+      '跳过|w-unanswered|最新输入尚未完成回复',
+      '跳过|wl-unanswered|最新输入尚未完成回复',
+      '放行|fx-unanswered|对账修复员空闲满 2 小时',
+      '放行|s-unanswered|定时任务本轮已结束',
+    ]);
+    expect(f.calls()).toBe(0);
+  });
+
+  it('blocks last-turn errors for dispatched/worker/watch-lead (including tie timestamp) while allowing recovered, rewound, fixer, and scheduled', () => {
+    expect(toGateDecision({ session: session(), kind: 'dispatched', scheduleBound: false, closeout: true, prStates: merged, lastTurnErrored: true, nowMs: NOW }))
+      .toEqual({ archive: false, reason: '最近一轮异常中断待排查' });
+    expect(toGateDecision({ session: session(), kind: 'worker', scheduleBound: false, closeout: true, prStates: merged, lastTurnErrored: true, nowMs: NOW }))
+      .toEqual({ archive: false, reason: '最近一轮异常中断待排查' });
+    expect(toGateDecision({ session: session(), kind: 'watch-lead', scheduleBound: false, superseded: true, prStates: [], lastTurnErrored: true, nowMs: NOW }))
+      .toEqual({ archive: false, reason: '最近一轮异常中断待排查' });
+    expect(toGateDecision({ session: session({ title: FIXER }), kind: 'dispatched', scheduleBound: false, queuedMessages: 0, prStates: [], lastTurnErrored: true, nowMs: NOW }))
+      .toEqual({ archive: true, reason: '对账修复员空闲满 2 小时' });
+    expect(toGateDecision({ session: session(), kind: 'scheduled', scheduleBound: false, scheduledRun: { finishedAt: NOW - 40 * M, notified: true }, prStates: [], lastTurnErrored: true, nowMs: NOW }))
+      .toEqual({ archive: true, reason: '定时任务本轮已结束' });
+
+    const ended = NOW - 40 * M;
+    const f = fixture({
+      sessions: [
+        session({ id: 'd-err' }),
+        session({ id: 'd-tie' }),
+        session({ id: 'd-recovered' }),
+        session({ id: 'd-rewound-err' }),
+        session({ id: 'w-err', orca_role: 'worker' }),
+        session({ id: 'wl-err', created_at: NOW - 8 * H }),
+        session({ id: 'wl-newer', created_at: NOW - 5 * H }),
+        session({ id: 'fx-err', title: FIXER }),
+        session({ id: 's-err' }),
+      ],
+      origins: { 'd-err': 'session', 'd-tie': 'session', 'd-recovered': 'session', 'd-rewound-err': 'session', 'fx-err': 'session', 's-err': 'scheduler' },
+      runs: [['r-err', 's-err', 'task-1', ended - M, ended, 'failed']],
+      refs: [['d-err', 12], ['d-tie', 12], ['d-recovered', 12], ['d-rewound-err', 12], ['w-err', 12]],
+      watchRetired: [{ sessionId: 'wl-err', number: 24 }, { sessionId: 'wl-newer', number: 24 }],
+      prs: { 12: 'MERGED', 24: 'OPEN' },
+      messages: [
+        ['d-err', 'assistant', null, 2, '【已收尾】'],
+        ['d-err', 'error', null, 3, 'HTTP 500'],
+
+        ['d-tie', 'assistant', null, 2, '【已收尾】'],
+        ['d-tie', 'error', null, 2, 'same timestamp error'],
+
+        ['d-recovered', 'error', null, 2, 'transient error'],
+        ['d-recovered', 'assistant', null, 3, '恢复完成\n【已收尾】'],
+
+        ['d-rewound-err', 'assistant', null, 2, '【已收尾】'],
+        ['d-rewound-err', 'error', null, 3, 'rewound error'],
+
+        ['w-err', 'assistant', null, 2, '【已收尾】'],
+        ['w-err', 'error', null, 3, 'worker crash'],
+
+        ['wl-err', 'assistant', null, 2, 'ok'],
+        ['wl-err', 'error', null, 3, 'lead crash'],
+
+        ['fx-err', 'assistant', null, 2, 'failed'],
+        ['fx-err', 'error', null, 3, 'API 500'],
+
+        ['s-err', 'error', null, 3, 'cron failed'],
+      ],
+    });
+    execSql(f.db, `
+      ALTER TABLE messages ADD COLUMN rewind_at INTEGER;
+      UPDATE messages SET rewind_at = 999 WHERE session_id = 'd-rewound-err' AND role = 'error';
+    `);
+    const check = f.run(['check', 'd-err', 'd-tie', 'd-recovered', 'd-rewound-err', 'w-err', 'wl-err', 'fx-err', 's-err']);
+    expect(check.status, check.stderr).toBe(0);
+    expect(check.stdout.trim().split('\n')).toEqual([
+      '跳过|d-err|最近一轮异常中断待排查',
+      '跳过|d-tie|最近一轮异常中断待排查',
+      '放行|d-recovered|PR 已结束：#12',
+      '放行|d-rewound-err|PR 已结束：#12',
+      '跳过|w-err|最近一轮异常中断待排查',
+      '跳过|wl-err|最近一轮异常中断待排查',
+      '放行|fx-err|对账修复员空闲满 2 小时',
+      '放行|s-err|定时任务本轮已结束',
+    ]);
+  });
+
+  it('blocks dirty or unreadable local worktrees on non-closeout PR sessions (including --defer-prs) while allowing closeout, clean, and nonexistent paths', () => {
+    // Pure unit checks
+    expect(toGateDecision({ session: session(), kind: 'dispatched', scheduleBound: false, prStates: merged, closeout: false, worktreeDirty: true, nowMs: NOW }))
+      .toEqual({ archive: false, reason: '会话工作树仍有未提交改动' });
+    expect(toGateDecision({ session: session(), kind: 'dispatched', scheduleBound: false, prStates: merged, closeout: true, worktreeDirty: true, nowMs: NOW }))
+      .toEqual({ archive: true, reason: 'PR 已结束：#12' });
+
+    const wtRoot = temporaryDirectory();
+    const cleanRepo = join(wtRoot, 'clean-wt');
+    const dirtyRepo = join(wtRoot, 'dirty-wt');
+    const nonGitDir = join(wtRoot, 'not-a-repo');
+    const missingDir = join(wtRoot, 'does-not-exist');
+    mkdirSync(cleanRepo, { recursive: true });
+    mkdirSync(dirtyRepo, { recursive: true });
+    mkdirSync(nonGitDir, { recursive: true });
+    for (const repo of [cleanRepo, dirtyRepo]) {
+      execFileSync('git', ['init', '-q', repo]);
+      execFileSync('git', ['-C', repo, 'config', 'user.email', 'test@example.com']);
+      execFileSync('git', ['-C', repo, 'config', 'user.name', 'Test']);
+      writeFileSync(join(repo, 'README.md'), 'init\n');
+      execFileSync('git', ['-C', repo, 'add', 'README.md']);
+      execFileSync('git', ['-C', repo, 'commit', '-q', '-m', 'init']);
+    }
+    writeFileSync(join(dirtyRepo, 'uncommitted.txt'), 'wip\n');
+
+    expect(isLocalWorktreeDirty(null)).toBe(false);
+    expect(isLocalWorktreeDirty('')).toBe(false);
+    expect(isLocalWorktreeDirty(missingDir)).toBe(false);
+    expect(isLocalWorktreeDirty(cleanRepo)).toBe(false);
+    expect(isLocalWorktreeDirty(dirtyRepo)).toBe(true);
+    expect(isLocalWorktreeDirty(nonGitDir)).toBe(true);
+
+    const f = fixture({
+      sessions: [
+        session({ id: 'd-dirty' }),
+        session({ id: 'd-nongit' }),
+        session({ id: 'd-dirty-closeout' }),
+        session({ id: 'd-clean' }),
+        session({ id: 'd-missing' }),
+      ],
+      origins: {
+        'd-dirty': 'session',
+        'd-nongit': 'session',
+        'd-dirty-closeout': 'session',
+        'd-clean': 'session',
+        'd-missing': 'session',
+      },
+      messages: [
+        ['d-dirty', 'assistant', null, 2, 'PR created'],
+        ['d-nongit', 'assistant', null, 2, 'PR created'],
+        ['d-dirty-closeout', 'assistant', null, 2, 'done\n【已收尾】'],
+        ['d-clean', 'assistant', null, 2, 'PR created'],
+        ['d-missing', 'assistant', null, 2, 'PR created'],
+      ],
+      refs: [['d-dirty', 12], ['d-nongit', 12], ['d-dirty-closeout', 12], ['d-clean', 12], ['d-missing', 12]],
+      prs: { 12: 'MERGED' },
+    });
+    const q = (v) => `'${String(v).replace(/'/g, "''")}'`;
+    execSql(f.db, `
+      ALTER TABLE sessions ADD COLUMN worktree_path TEXT;
+      UPDATE sessions SET worktree_path = ${q(dirtyRepo)} WHERE id IN ('d-dirty', 'd-dirty-closeout');
+      UPDATE sessions SET worktree_path = ${q(nonGitDir)} WHERE id = 'd-nongit';
+      UPDATE sessions SET worktree_path = ${q(cleanRepo)} WHERE id = 'd-clean';
+      UPDATE sessions SET worktree_path = ${q(missingDir)} WHERE id = 'd-missing';
+    `);
+
+    // --defer-prs catches local dirty & unreadable worktrees BEFORE emitting pending and without any gh calls.
+    const deferred = f.run(['list', '--json', 'e30', '--defer-prs']);
+    expect(deferred.status, deferred.stderr).toBe(0);
+    const parsed = JSON.parse(deferred.stdout);
+    expect(parsed.lines).toEqual([]);
+    expect(parsed.pending.map((p) => p.line).sort()).toEqual([
+      'ARCHIVE_SESSION|d-clean|d-clean|PR 已结束：#12',
+      'ARCHIVE_SESSION|d-dirty-closeout|d-dirty-closeout|PR 已结束：#12',
+      'ARCHIVE_SESSION|d-missing|d-missing|PR 已结束：#12',
+    ]);
+    expect(f.calls()).toBe(0);
+
+    // Direct check prints exact skip reasons for dirty & non-git worktrees.
+    const check = f.run(['check', 'd-dirty', 'd-nongit', 'd-dirty-closeout', 'd-clean', 'd-missing']);
+    expect(check.status, check.stderr).toBe(0);
+    expect(check.stdout.trim().split('\n')).toEqual([
+      '跳过|d-dirty|会话工作树仍有未提交改动',
+      '跳过|d-nongit|会话工作树仍有未提交改动',
+      '放行|d-dirty-closeout|PR 已结束：#12',
+      '放行|d-clean|PR 已结束：#12',
+      '放行|d-missing|PR 已结束：#12',
     ]);
   });
 });
