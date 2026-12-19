@@ -4,7 +4,11 @@
     "m1-max": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "m3max": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
     "m2-air": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-    "praise-playstation": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    "praise-playstation": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "sg-google": "1111111111111111111111111111111111111111111111111111111111111111",
+    "sg-cindy": "2222222222222222222222222222222222222222222222222222222222222222",
+    "google-cloud": "3333333333333333333333333333333333333333333333333333333333333333",
+    "bwh-la": "4444444444444444444444444444444444444444444444444444444444444444"
   },
   "internal_hosts": {
     "company_git_host": "git.example.invalid"

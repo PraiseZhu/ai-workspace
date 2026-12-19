@@ -249,4 +249,59 @@ describe('schedule-health-guard on a constructed database (SC1)', () => {
     expect(calls).toBe(2);
     expect(result.ok).toBe(true);
   });
+
+  it('classifies P0 vs P1/P2 severities and downgrades one-off tasks (recurring=0) to P2 with oneOff=true', () => {
+    const dir = makeDir();
+    const schemaWithRecurring = `
+      CREATE TABLE schedules (id TEXT, name TEXT, status TEXT, effort TEXT, model TEXT, model_group TEXT, execution_mode TEXT,
+        persistent_session INTEGER, target_session_id TEXT, recurring INTEGER);
+      CREATE TABLE schedule_runs (id TEXT, schedule_id TEXT, session_id TEXT, fired_at INTEGER, finished_at INTEGER, status TEXT, error_msg TEXT);
+      CREATE TABLE sessions (id TEXT, status TEXT, archived_at INTEGER, total_token_usage INTEGER, list_message_count INTEGER);
+    `;
+    const dbPath = join(dir, 'recurring.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec(schemaWithRecurring);
+    const ins = db.prepare(`INSERT INTO schedules (id, name, status, effort, model, model_group, execution_mode, persistent_session, target_session_id, recurring)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    ins.run('rec-fail', '循环失败', 'active', 'medium', 'm', null, 'agent', 0, null, 1);
+    ins.run('rec-max', '循环高档', 'active', 'max', 'm', null, 'agent', 0, null, 1);
+    ins.run('rec-bloat', '循环膨胀', 'active', 'medium', 'm', null, 'agent', 1, 's-bloat', 1);
+    ins.run('rec-nomodel', '循环无模型', 'active', 'medium', null, null, 'agent', 0, null, 1);
+    ins.run('oneoff-max', '一次性高档', 'active', 'max', null, null, 'agent', 1, 's-bloat', 0);
+    ins.run('oneoff-missing', '一次性缺失', 'active', 'medium', 'm', null, 'agent', 1, 's-missing', 0);
+    const run = db.prepare('INSERT INTO schedule_runs (id, schedule_id, fired_at, finished_at, status, error_msg) VALUES (?, ?, ?, ?, ?, ?)');
+    for (let i = 0; i < 3; i += 1) run.run(`rf-${i}`, 'rec-fail', NOW - (3 - i) * 60_000, NOW, 'failed', 'err');
+    db.prepare('INSERT INTO sessions (id, status, archived_at, total_token_usage, list_message_count) VALUES (?, ?, ?, ?, ?)')
+      .run('s-bloat', 'active', null, 80_000_000, 100);
+    db.close();
+
+    const stateDir = join(dir, 'state');
+    const first = runScheduleHealthGuard({ dbPath, stateDir, nowMs: NOW });
+    expect(first.ok).toBe(true);
+
+    const byKey = new Map(first.findings.map((f) => [`${f.kind}:${f.scheduleId}`, f]));
+    expect(byKey.get('consecutive-failures:rec-fail')).toMatchObject({ severity: 'P0' });
+    expect(byKey.get('bound-missing:oneoff-missing')).toMatchObject({ severity: 'P0' });
+    expect(byKey.get('high-effort:rec-max')).toMatchObject({ severity: 'P1' });
+    expect(byKey.get('high-effort:rec-max').oneOff).toBeUndefined();
+    expect(byKey.get('bound-bloated:rec-bloat')).toMatchObject({ severity: 'P1' });
+    expect(byKey.get('model-unset:rec-nomodel')).toMatchObject({ severity: 'P2' });
+    expect(byKey.get('high-effort:oneoff-max')).toMatchObject({ severity: 'P2', oneOff: true });
+    expect(byKey.get('model-unset:oneoff-max')).toMatchObject({ severity: 'P2', oneOff: true });
+    expect(byKey.get('bound-bloated:oneoff-max')).toMatchObject({ severity: 'P2', oneOff: true });
+
+    expect(first.p0Findings.map((f) => `${f.kind}:${f.scheduleId}`).sort()).toEqual([
+      'bound-missing:oneoff-missing',
+      'consecutive-failures:rec-fail',
+    ]);
+    expect(first.newP0Findings).toHaveLength(2);
+    expect(first.digestFindings).toHaveLength(6);
+    expect(first.newDigestFindings).toHaveLength(6);
+
+    const second = runScheduleHealthGuard({ dbPath, stateDir, nowMs: NOW + 30 * 60_000 });
+    expect(second.p0Findings).toHaveLength(2);
+    expect(second.newP0Findings).toEqual([]);
+    expect(second.digestFindings).toHaveLength(6);
+    expect(second.newDigestFindings).toEqual([]);
+  });
 });

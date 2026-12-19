@@ -1,6 +1,6 @@
 // #17 深度版：跨机会话归档（SC5）、恢复包瘦身（SC6）、两个 Cindy 目录都清过期包（SC7）。
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -8,7 +8,15 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readObservedLocalArchives } from '../scripts/archive-gate.mjs';
 import { captureRecovery, verifyRecovery } from '../scripts/cleanup-recovery.mjs';
-import { buildPrStateResolver, runArchiveList, toArchiveCandidates, toArchiveTarget, toSessionArchiveDecision } from '../scripts/fleet-sweeper.mjs';
+import {
+  buildArchiveBatches,
+  buildPrStateResolver,
+  runArchiveList,
+  runDeviceArchiveGate,
+  toArchiveCandidates,
+  toArchiveTarget,
+  toSessionArchiveDecision,
+} from '../scripts/fleet-sweeper.mjs';
 import { evaluateSafetyGates } from '../scripts/lib/branch-equivalence.mjs';
 import { collectInventory, executePlan } from '../scripts/lethe-agent.mjs';
 import { readSessionFacts } from '../scripts/session-evidence.mjs';
@@ -428,5 +436,115 @@ describe('expired recovery packs are pruned and counted in both Cindy profiles (
       expect(readdirSync(join(appData, profile, 'worktree-recycle', 'patrol-recovery'))).toEqual([]);
     }
     expect(existsSync(join(appData, 'Cindy', 'worktree-recycle', 'patrol-recovery'))).toBe(true);
+  });
+});
+
+describe('archive batching, Linux cloud archive-gate, and archive-batches.json state output', () => {
+  it('buildArchiveBatches groups strictly by device (local vs deviceId), chunks <= 20, exposes human device name separately from deviceId, and keeps exact target strings', () => {
+    const sgHexId = '1111111111111111111111111111111111111111111111111111111111111111';
+    const lines = [
+      ...Array.from({ length: 25 }, (_, i) => `ARCHIVE_SESSION|local-s${i}|m4-pro|T${i}|done`),
+      ...Array.from({ length: 22 }, (_, i) => `ARCHIVE_SESSION|${sgHexId}::sg-s${i}|sg-google|T${i}|done`),
+      'ARCHIVE_SESSION|DEV-M1::m1-s0|m1-max|T0|done',
+    ];
+    const batches = buildArchiveBatches(lines, { maxBatchSize: 20 });
+    expect(batches.map((b) => [b.device, b.deviceId, b.count])).toEqual([
+      ['m4-pro', 'local', 20],
+      ['m4-pro', 'local', 5],
+      ['sg-google', sgHexId, 20],
+      ['sg-google', sgHexId, 2],
+      ['m1-max', 'DEV-M1', 1],
+    ]);
+    for (const batch of batches) {
+      expect(batch.targets.length).toBeLessThanOrEqual(20);
+      expect(batch.device).not.toMatch(/^[0-9a-f]{64}$/i);
+      for (const target of batch.targets) {
+        if (batch.deviceId === 'local') expect(target.includes('::')).toBe(false);
+        else expect(target.startsWith(`${batch.deviceId}::`)).toBe(true);
+      }
+    }
+    expect(batches.flatMap((b) => b.targets)).toEqual([
+      ...Array.from({ length: 25 }, (_, i) => `local-s${i}`),
+      ...Array.from({ length: 22 }, (_, i) => `${sgHexId}::sg-s${i}`),
+      'DEV-M1::m1-s0',
+    ]);
+  });
+
+  it('runDeviceArchiveGate supports Linux cloud devices via thin-agent sync + LETHE_NODE', async () => {
+    const calls = [];
+    const fakeSync = {
+      remoteThinAgentDir: (dev) => `/home/${dev.serviceUser}/.local/share/lethe`,
+      remoteThinScriptPath: (dev, name) => `/home/${dev.serviceUser}/.local/share/lethe/scripts/${name}`,
+      buildLinuxExecPrefix: (dev) => ({ shellWrap: (cmd) => `WRAP(${dev.serviceUser})::${cmd}` }),
+      buildNodeResolverSnippet: () => 'LETHE_NODE=/opt/node22/bin/node',
+      syncThinAgent: async (dev) => {
+        calls.push({ kind: 'sync', id: dev.id });
+        return { ok: true, synced: true, digest: 'd1', remoteDir: `/home/${dev.serviceUser}/.local/share/lethe`, host: dev.sshHost };
+      },
+    };
+    const runAsyncFn = async (_cmd, args) => {
+      calls.push({ kind: 'ssh', host: args[args.length - 2], cmd: args[args.length - 1] });
+      return { ok: true, status: 0, stdout: JSON.stringify({ version: 2, lines: [], pending: [], orcaOrphans: [], staleUserSessions: { count: 0, sample: [] } }), stderr: '' };
+    };
+    const dev = { id: 'sg-google', profile: 'cloud-cli-test', os: 'linux', sshHost: 'praise-cloud-sg', serviceUser: 'cindy', cindyDeviceId: 'DEV-SG' };
+    const res = await runDeviceArchiveGate(dev, 'm4-pro', { policy: {}, runAsyncFn, thinAgentSync: fakeSync });
+    expect(res.ok).toBe(true);
+    expect(calls[0]).toEqual({ kind: 'sync', id: 'sg-google' });
+    expect(calls[1].host).toBe('praise-cloud-sg');
+    expect(calls[1].cmd).toContain('LETHE_NODE=/opt/node22/bin/node');
+    expect(calls[1].cmd).toContain('/home/cindy/.local/share/lethe/scripts/archive-gate.mjs');
+  });
+
+  it('runArchiveList atomically writes archive-batches.json & cloud-stale-user-sessions.json while keeping orcaOrphans out of lines', async () => {
+    const stateDir = temp('lethe-batches-');
+    const SG = { id: 'sg-google', profile: 'cloud-cli-test', os: 'linux', cindyDeviceId: 'DEV-SG' };
+    const config = { stateDir, workstations: [M4, SG], archivePolicy: {} };
+    const res = await runArchiveList({
+      config,
+      nowMs: NOW,
+      adapters: {
+        selfId: 'm4-pro',
+        runGate: (dev) => dev.id === 'sg-google'
+          ? {
+            ok: true,
+            stdout: JSON.stringify({
+              version: 2,
+              lines: ['ARCHIVE_SESSION|sg-w1|SG Done|Orca worker 已标记收尾'],
+              pending: [],
+              orcaOrphans: [{ id: 'sg-orphan', title: 'Orphan', teamId: 't1', leadSessionId: 'lead1', reason: 'Orca lead 已归档' }],
+              staleUserSessions: { count: 2, sample: [{ id: 'u1', title: 'User 1', idleDays: 10 }] },
+            }),
+          }
+          : {
+            ok: true,
+            stdout: JSON.stringify({
+              version: 2,
+              lines: ['ARCHIVE_SESSION|m4-w1|M4 Done|Orca worker 已标记收尾'],
+              pending: [],
+              orcaOrphans: [],
+              staleUserSessions: { count: 1, sample: [{ id: 'u-local', title: 'Local User', idleDays: 8 }] },
+            }),
+          },
+      },
+    });
+    expect(res).toEqual({
+      exitCode: 0,
+      lines: [
+        'ARCHIVE_SESSION|m4-w1|m4-pro|M4 Done|Orca worker 已标记收尾',
+        'ARCHIVE_SESSION|DEV-SG::sg-w1|sg-google|SG Done|Orca worker 已标记收尾',
+      ],
+      notes: [],
+    });
+    const batchDoc = JSON.parse(readFileSync(join(stateDir, 'archive-batches.json'), 'utf8'));
+    expect(batchDoc.version).toBe(1);
+    expect(batchDoc.totalTargets).toBe(2);
+    expect(batchDoc.batches).toHaveLength(2);
+    expect(batchDoc.orcaOrphans).toEqual([
+      { device: 'sg-google', id: 'sg-orphan', title: 'Orphan', teamId: 't1', leadSessionId: 'lead1', reason: 'Orca lead 已归档' },
+    ]);
+    expect(batchDoc.staleUserSessionsByDevice['sg-google'].count).toBe(2);
+    const cloudStale = JSON.parse(readFileSync(join(stateDir, 'cloud-stale-user-sessions.json'), 'utf8'));
+    expect(cloudStale.total).toBe(2);
+    expect(Object.keys(cloudStale.byDevice)).toEqual(['sg-google']);
   });
 });
