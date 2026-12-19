@@ -353,6 +353,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
         "logged": 0, "lead_unreachable": [], "unreachable_targets": [],
     }
     summary["parked"] = result.get("parked", 0)
+    summary["cache_hits"] = result.get("cache_hits", 0)
     if "calls" in result:
         summary["calls"] = result["calls"]
     if "other_device_roots" in result:

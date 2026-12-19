@@ -24,7 +24,7 @@ node scripts/reconcile.mjs --replay tests/fixtures/replay/xindong__mivo-canvas-p
 
 ### 对账任务
 
-搜索对账在 `APPROVE_EXEC_STATE_DIR`（默认 `~/.claude/state/approve-exec`）按安装保存上轮根判定。时间戳 `updated_at` 和设备分工不变时，异机负责、已关闭无需叫醒、没有有效章程的根可跳过重读。跨过闭单交接期限时重新判断，本机开放任务和可能独立改派的子单仍逐轮检查。缓存损坏或缺失时照常全量读取。
+搜索对账在 `APPROVE_EXEC_STATE_DIR`（默认 `~/.claude/state/approve-exec`）按安装保存上轮根判定。时间戳 `updated_at` 和设备分工不变时，异机负责、已关闭无需叫醒、没有有效章程的根可跳过重读。跨过闭单交接期限时重新判断，本机开放任务和可能独立改派的子单仍逐轮检查。缓存损坏或缺失时照常全量读取。定时任务结果中的 `cache_hits` 统计本轮跨安装沿用判定的根数量。
 
 入口 `scripts/reconcile-tick.py`，用 Cindy 定时任务的脚本模式运行。M3 MAX 和 M4 PRO 各建一条「PR 推进」任务，独立运行，不绑会话。每条任务只叫醒本机会话。批准执行的入口是 M4 PRO 上的 BUILD 伙伴；主控和执行会话只开在这两台（新建时显式传 `device`），两条任务合起来全覆盖。会话开在其他电脑上时提醒送不到，原因是 Cindy 定时脚本的 `sessions.dispatch` 只查本机数据库、不能跨机叫醒（见 Cindy 源码 `apps/desktop/src/main/scheduler-host/script-capability-broker.ts:499-572` 与 `apps/desktop/src/main/maker-ipc/register.ts:14517-14529`）。
 

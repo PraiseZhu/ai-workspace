@@ -469,6 +469,7 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
   const skipped = [];
   const otherDeviceRoots = [];
   let parked = 0;
+  let cacheHits = 0;
   const authors = ghAuthors(gh, login);
   const openPull = openPullsByRepo(gh);
   const checksByHead = new Map();
@@ -499,6 +500,7 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
       }
       if (cacheable && old?.updated_at === updated && old.kind === kind &&
           (old.decision === 'other' || old.decision === 'missing' || (fromClosedCharterSearch && old.decision === 'closed'))) {
+        cacheHits += 1;
         skip(old.decision);
         continue;
       }
@@ -613,7 +615,7 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
     }
   }
   cache.save();
-  return { runs, skipped, parked, other_device_roots: otherDeviceRoots };
+  return { runs, skipped, parked, cache_hits: cacheHits, other_device_roots: otherDeviceRoots };
 }
 
 // cli
@@ -642,6 +644,7 @@ export function main(argv = process.argv.slice(2)) {
         runs: [],
         skipped: [],
         parked: 0,
+        cache_hits: 0,
         ...(selfDevice ? { other_device_roots: [] } : {}),
         calls: { total: 0, by_repo: {}, other: 0 },
       };
@@ -692,6 +695,7 @@ export function main(argv = process.argv.slice(2)) {
           result.runs.push(...run.runs);
           result.skipped.push(...run.skipped);
           result.parked += run.parked;
+          result.cache_hits += run.cache_hits;
           if (selfDevice) result.other_device_roots.push(...run.other_device_roots);
         } catch (error) {
           recordFailure(installationOwner, error);
