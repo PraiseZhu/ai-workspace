@@ -80,6 +80,23 @@ describe('session archive decision (SC5, same rules as archive-gate)', () => {
     expect(toSessionArchiveDecision(undefined, merged, NOW).archive).toBe(false);
   });
 
+  it('rejects sessions with userTakenOver, pendingInteraction, pendingUserTurn, or lastTurnErrored in both toSessionArchiveDecision and toArchiveCandidates', () => {
+    const base = { dev: M1, selfId: 'm4-pro', prLookup: MERGED_PR, prStateOf: merged, policy: POLICY, nowMs: NOW };
+    const cases = [
+      [{ userTakenOver: true }, '用户已亲自发言接管，由用户自己归档'],
+      [{ pendingInteraction: true }, '等待用户回答或审批'],
+      [{ pendingUserTurn: true }, '最新输入尚未完成回复'],
+      [{ lastTurnErrored: true }, '最近一轮异常中断待排查'],
+    ];
+    for (const [flag, expectedReason] of cases) {
+      expect(toSessionArchiveDecision(fact(flag), merged, NOW)).toMatchObject({ archive: false, reason: expectedReason });
+      expect(toArchiveCandidates({ ...base, candidate: heldCandidate(), sessionFacts: { s1: fact(flag) } })).toEqual([]);
+    }
+    // Omitting all four flags preserves backwards-compatible defaults (false -> eligible).
+    expect(toSessionArchiveDecision(fact(), merged, NOW)).toMatchObject({ archive: true });
+    expect(toArchiveCandidates({ ...base, candidate: heldCandidate(), sessionFacts: { s1: fact() } })).toHaveLength(1);
+  });
+
   it('lists eligible Cindy worktree sessions without planning to delete the worktree', () => {
     const base = { dev: M1, selfId: 'm4-pro', prLookup: MERGED_PR, prStateOf: merged, policy: POLICY, nowMs: NOW };
     const picked = toArchiveCandidates({ ...base, candidate: heldCandidate(), sessionFacts: { s1: fact() } });
@@ -456,18 +473,26 @@ describe('archive batching, Linux cloud archive-gate, and archive-batches.json s
       ['m1-max', 'DEV-M1', 1],
     ]);
     for (const batch of batches) {
+      expect(batch.session_ids).toEqual(batch.targets);
+      expect(batch.session_ids.length).toBeLessThanOrEqual(20);
       expect(batch.targets.length).toBeLessThanOrEqual(20);
       expect(batch.device).not.toMatch(/^[0-9a-f]{64}$/i);
-      for (const target of batch.targets) {
+      if (batch.deviceId === 'local') {
+        expect(batch.only_if_safe).toBe(true);
+      } else {
+        expect('only_if_safe' in batch).toBe(false);
+      }
+      for (const target of batch.session_ids) {
         if (batch.deviceId === 'local') expect(target.includes('::')).toBe(false);
         else expect(target.startsWith(`${batch.deviceId}::`)).toBe(true);
       }
     }
-    expect(batches.flatMap((b) => b.targets)).toEqual([
+    expect(batches.flatMap((b) => b.session_ids)).toEqual([
       ...Array.from({ length: 25 }, (_, i) => `local-s${i}`),
       ...Array.from({ length: 22 }, (_, i) => `${sgHexId}::sg-s${i}`),
       'DEV-M1::m1-s0',
     ]);
+    expect(batches.flatMap((b) => b.targets)).toEqual(batches.flatMap((b) => b.session_ids));
   });
 
   it('runDeviceArchiveGate supports Linux cloud devices via thin-agent sync + LETHE_NODE', async () => {
@@ -539,6 +564,22 @@ describe('archive batching, Linux cloud archive-gate, and archive-batches.json s
     expect(batchDoc.version).toBe(1);
     expect(batchDoc.totalTargets).toBe(2);
     expect(batchDoc.batches).toHaveLength(2);
+    const localBatch = batchDoc.batches.find((b) => b.deviceId === 'local');
+    const remoteBatch = batchDoc.batches.find((b) => b.deviceId === 'DEV-SG');
+    expect(localBatch).toMatchObject({
+      device: 'm4-pro',
+      deviceId: 'local',
+      session_ids: ['m4-w1'],
+      targets: ['m4-w1'],
+      only_if_safe: true,
+    });
+    expect(remoteBatch).toMatchObject({
+      device: 'sg-google',
+      deviceId: 'DEV-SG',
+      session_ids: ['DEV-SG::sg-w1'],
+      targets: ['DEV-SG::sg-w1'],
+    });
+    expect('only_if_safe' in remoteBatch).toBe(false);
     expect(batchDoc.orcaOrphans).toEqual([
       { device: 'sg-google', id: 'sg-orphan', title: 'Orphan', teamId: 't1', leadSessionId: 'lead1', reason: 'Orca lead 已归档' },
     ]);

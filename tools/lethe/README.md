@@ -251,12 +251,12 @@ npm install && npm test
    - **僵尸 `tmux` 与孤儿进程：** 机器未装 `tmux`（`ENOENT`）时静默返回 `available: false` 与 0 错误；仅清理无附着且所有窗格为空闲 shell、无子进程且空闲 ≥ 24 小时的会话。孤儿进程硬拒绝列表包含 `cindy|xray|unbound|tailscaled?|sshd|systemd|xvfb|x11vnc|vnc|dbus|gvfs|lethe|remote-desktop-service|agent-secret`，仅对 `ppid=1`、无 TTY、存活 ≥ 24 小时的无头测试/浏览器 runner（`vitest`/`jest`/`pytest`/`playwright`/headless Chrome）执行清理。
 3. **Orca 孤儿隔离与单设备分批（`archive-gate.mjs` + `state/archive-batches.json`）：**
    - `archive-gate.mjs` 识别 `orca_role='worker'` 且所属 `orca_teams.status='active'`、但 lead 已归档或删除的 **Orca 孤儿 worker**，将其从 `ARCHIVE_SESSION|` 标准输出和 `archive-batches.json` 的 `batches[]` 中彻底剥离，单独记入 `orcaOrphans[]`，防止误归档触发异常。云端 `origin === 'user'` 会话同样绝不自动归档，仅把空闲 ≥ 7 天的统计汇总到 09:00 早报提醒。
-   - `fleet-sweeper.mjs archive-list` 原子写入 `state/archive-batches.json`，`batches[]` 严格按单台设备分组且每批上限 ≤ 20 条，避免跨设备混批或超限报错。
+   - `fleet-sweeper.mjs archive-list` 原子写入 `state/archive-batches.json`，`batches[]` 严格按单台设备分组且每批上限 ≤ 20 条，避免跨设备混批或超限报错。每批直接提供真实 MCP 入参 `session_ids`（同时保留 `targets` 向后兼容）；本机批次（`deviceId === "local"`）附带 `only_if_safe: true` 启用宿主安全归档，远端批次明确省略 `only_if_safe`。
 4. **预渲染简报 `state/pending_briefing.md` 与 DeepSeek 3 步机械 SOP：**
    - 触发唤醒时，中枢确定性渲染 4–6 行、≤ 1500 字的脱敏中文简报至 `state/pending_briefing.md`（自动屏蔽绝对路径、64 位 ID、IPv4 与密钥前缀）。
    - 两条 Cindy 定时任务采用 `scripts/lib/deepseek-prompts.mjs` 维护的唯一真源超简 3 步 SOP：
-     - **`597d2f89`（全设备总扫地僧汇报，`FLEET_BRIEFING_PROMPT`）：** 1) 仅读 `state/pending_briefing.md`（严禁跑 shell/脚本）；2) 不改任何数字忠实输出 4–6 行脱敏中文（≤ 1500 字）；3) 调一次 `schedule_notify_current_run` 结束。
-     - **`ba78e3b7`（全设备会话归档，`SESSION_ARCHIVE_PROMPT`）：** 1) 读 `state/archive-batches.json`（不跨设备混批、不改 ID、不碰 `orcaOrphans`）；2) 逐批调 `archive_sessions`（忽略 `NOT_FOUND`/已归档；整批失败时在同设备内对半拆一次重试）；3) 全成功调 `schedule_silence_current_run`，重试后仍失败则仅汇报失败设备（1–2 句超简中文、总计 ≤ 180 字，写明失败设备名/失败数量/报错前 120 字，不提已成功设备或 `NOT_FOUND` 条目），并以空对象 `{}` 或 ≤ 80 字单句摘要调 `schedule_notify_current_run`（不重复长正文）。
+     - **`597d2f89`（全设备总扫地僧汇报，`FLEET_BRIEFING_PROMPT`）：** 1) 仅读 `state/pending_briefing.md`（严禁跑 shell/脚本）；2) 不改任何数字忠实输出 4–6 行脱敏中文（≤ 1500 字）；3) 经 `cindy_scheduler`（或直接工具）调一次 `schedule_notify_current_run` 结束。
+     - **`ba78e3b7`（全设备会话归档，`SESSION_ARCHIVE_PROMPT`）：** 1) 读 `state/archive-batches.json`（不跨设备混批、不改 ID、不碰 `orcaOrphans`）；2) 经 `cindy_helper`（`list_tools`/`call_tool`）或直接工具逐批调 `archive_sessions`，严格使用参数名 `session_ids`（严禁 `targets`），本机批次传 `{ session_ids, only_if_safe: true }`、远端批次仅传 `{ session_ids }`（严禁传 `only_if_safe`），忽略 `NOT_FOUND`/已归档/`skipped`，整批失败时在同设备内对半拆一次重试（仅本机批次保留 `only_if_safe: true`）；3) 经 `cindy_scheduler`（或直接工具）在全成功时调 `schedule_silence_current_run`，重试后仍失败则仅汇报失败设备（1–2 句超简中文、总计 ≤ 180 字，写明失败设备名/失败数量/报错前 120 字，不提已成功设备或 `NOT_FOUND`/`skipped` 条目），并以空对象 `{}` 或 ≤ 80 字单句摘要调 `schedule_notify_current_run`（不重复长正文）。
    - 契约回归与真机实测评测见 `test/deepseek-contract.eval.mjs`（离线 `--mock` 跑 6 题机械校验，实测 `--live` 通过 `LETHE_EVAL_API_URL` / `LETHE_EVAL_API_KEY` 验证 DeepSeek 6/6 全过）。
 
 ### 深度版（2026-11-29，#17）

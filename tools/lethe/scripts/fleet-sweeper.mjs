@@ -768,6 +768,10 @@ export function toSessionArchiveDecision(fact, prStateOf, nowMs, policy) {
     scheduledRun: fact.scheduledRun,
     closeout: fact.closeout,
     lead: fact.lead,
+    userTakenOver: fact.userTakenOver,
+    pendingInteraction: fact.pendingInteraction,
+    pendingUserTurn: fact.pendingUserTurn,
+    lastTurnErrored: fact.lastTurnErrored,
     policy,
     nowMs,
   });
@@ -913,15 +917,19 @@ export function buildArchiveBatches(lines = [], { maxBatchSize = 20 } = {}) {
   }
   const batches = [];
   for (const group of groups.values()) {
+    const isLocal = group.device === 'local';
     for (let i = 0; i < group.entries.length; i += limit) {
       const chunk = group.entries.slice(i, i + limit);
+      const ids = chunk.map((e) => e.target);
       batches.push({
         batchIndex: batches.length + 1,
         device: group.deviceName,
         deviceId: group.device,
         deviceName: group.deviceName,
         count: chunk.length,
-        targets: chunk.map((e) => e.target),
+        session_ids: ids,
+        ...(isLocal ? { only_if_safe: true } : {}),
+        targets: [...ids],
         lines: chunk.map((e) => e.line),
       });
     }
