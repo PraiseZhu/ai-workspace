@@ -981,7 +981,7 @@ test('video definition: 7 routes, all video-, every source on the vision-verifie
       if (c.providerId === 'xd') {
         assert.ok(['video-qc', 'video-qc-b'].includes(route.id));
         assert.equal(c.agentKind, 'pi');
-        assert.equal(c.model, 'xiaomi/mimo-v2.6-pro');
+        assert.equal(c.model, 'qwen/qwen4-35b-a3b');
       }
     }
   }
@@ -991,6 +991,14 @@ test('video definition: 7 routes, all video-, every source on the vision-verifie
   assert.doesNotMatch(make.note, /Blender/);
   // ids never collide with the PR routes
   assert.deepEqual(VIDEO_IDS.filter((id) => ALL_IDS.includes(id)), []);
+});
+
+test('#375 SC3: reject an untested QC source even if mistakenly listed as verified', () => {
+  const video = structuredClone(VIDEO);
+  const source = video.routes.find((r) => r.id === 'video-qc-b').candidates[0];
+  source.model = 'xiaomi/mimo-v2.6-pro';
+  video.visionVerified.push(source.model + '@M4 PRO');
+  assert.throws(() => validateVideoRoutesSpec(video, SPEC), /不放 Cindy AI 来源/);
 });
 
 test('video definition: rejects persistent or ultra, an unverified source, a Cindy AI source, a praise- id and a device that does not take every PR route', () => {
@@ -1043,7 +1051,7 @@ test('video definition: video-qc and video-qc-b share no model with the first vi
   }
   // the second checker starts from a different model than the first one
   assert.equal(byId['video-qc'].candidates[0].model, 'gemini-4-neon');
-  assert.equal(byId['video-qc-b'].candidates[0].model, 'xiaomi/mimo-v2.6-pro');
+  assert.equal(byId['video-qc-b'].candidates[0].model, 'qwen/qwen4-35b-a3b');
   // video-qc-b sits right after video-qc
   assert.equal(VIDEO_IDS.indexOf('video-qc-b'), VIDEO_IDS.indexOf('video-qc') + 1);
 
@@ -1063,7 +1071,7 @@ test('video definition: video-qc and video-qc-b share no model with the first vi
 test('#375 SC3: video routes follow the issue table; video-qc and video-qc-b start on different models', () => {
   const SUB = `gpt-6.3-astra@PC/${PC_OPENAI_SUB}`;
   const GW = 'gpt-6.3-astra@M4 PRO/art-cindy';
-  const QC = 'xiaomi/mimo-v2.6-pro@M4 PRO/xd';
+  const QC = 'qwen/qwen4-35b-a3b@M4 PRO/xd';
   const GEM = `gemini-4-neon@PC/${ANTIGRAVITY}`;
   const TABLE = {
     'video-director': ['high', [SUB, GW, GEM]],
@@ -1116,7 +1124,7 @@ test('video apply: M4 PRO gets every praise-* then 7 video-*, Lead Agent and src
   assert.deepEqual(
     byId['video-qc-b'].candidates.map((c) => [c.model, c.agentDeviceId]),
     [
-      ['xiaomi/mimo-v2.6-pro', undefined],
+      ['qwen/qwen4-35b-a3b', undefined],
       ['gemini-4-neon', DEV.PC],
     ],
   );
