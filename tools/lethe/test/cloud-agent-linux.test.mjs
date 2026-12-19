@@ -449,6 +449,42 @@ describe('lethe-agent Linux & cloud upgrades', () => {
     expect(normalizePathForCompare(found.repos[0].root)).toBe(normalizePathForCompare(repoA));
   });
 
+  it('discoverWorkspaceRepos never recursively crawls non-Git dynamicRoots (e.g. $HOME) while still resolving repos from subdirs and worktrees', () => {
+    const root = makeTempDir('lethe-dyn-nocrawl-');
+    const fakeHome = join(root, 'fake-home');
+    const depth1Repo = join(fakeHome, '.oh-my-zsh');
+    const depth2Repo = join(fakeHome, 'Downloads', 'unrelated-repo');
+    initGitRepo(depth1Repo);
+    initGitRepo(depth2Repo);
+
+    // Passing non-Git parent directory (simulating $HOME) must NOT discover nested repos at depth 1 or 2
+    const fromFakeHome = discoverWorkspaceRepos({
+      scanRoots: [join(root, 'empty-scan')],
+      dynamicRoots: [fakeHome],
+    });
+    expect(fromFakeHome.repos).toEqual([]);
+
+    // Passing a path inside an actual Git repo (subdir or linked worktree) MUST still discover its canonical repo
+    const activeRepo = join(root, 'custom-work', 'active-repo');
+    const activeSubdir = join(activeRepo, 'src', 'nested');
+    initGitRepo(activeRepo);
+    mkdirSync(activeSubdir, { recursive: true });
+
+    const wtRepo = join(root, 'custom-work', 'wt-owner-repo');
+    const linkedWt = join(root, 'external-wt', 'feature-1');
+    initGitRepo(wtRepo);
+    git(wtRepo, ['worktree', 'add', '-b', 'feat/ext', linkedWt, 'main']);
+
+    const fromGitPaths = discoverWorkspaceRepos({
+      scanRoots: [join(root, 'empty-scan')],
+      dynamicRoots: [fakeHome, activeSubdir, linkedWt],
+    });
+    const discoveredRoots = fromGitPaths.repos.map((r) => normalizePathForCompare(r.root)).sort();
+    expect(discoveredRoots).toEqual(
+      [normalizePathForCompare(activeRepo), normalizePathForCompare(wtRepo)].sort(),
+    );
+  });
+
   it('collectInventory supports cloud-gateway profile, Cindy DB dynamic repo discovery, custom retention, and CLI reclaim stats', async () => {
     const root = makeTempDir('lethe-cloud-inv-');
     const appData = join(root, 'config');

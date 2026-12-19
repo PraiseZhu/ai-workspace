@@ -234,16 +234,14 @@ export function discoverWorkspaceRepos({
     if (!rawDir || typeof rawDir !== 'string') continue;
     if (isExcludedRepoScanPath(rawDir) || isForbiddenPath(rawDir) || !existsSync(rawDir)) continue;
     const top = tryGit(rawDir, ['rev-parse', '--show-toplevel']);
-    if (top) {
-      if (isExcludedRepoScanPath(top) || isForbiddenPath(top)) continue;
-      const common = tryGit(top, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-      if (common) {
-        const key = normalizePathForCompare(common, platform);
-        if (!seenCommon.has(key)) seenCommon.set(key, { common, root: top });
-      }
-      continue;
-    }
-    walk(rawDir, 0);
+    if (!top) continue;
+    if (isExcludedRepoScanPath(top) || isForbiddenPath(top)) continue;
+    const common = tryGit(top, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    if (!common) continue;
+    const primaryRoot = basename(common) === '.git' && existsSync(dirname(common)) ? dirname(common) : top;
+    if (isExcludedRepoScanPath(primaryRoot) || isForbiddenPath(primaryRoot)) continue;
+    const key = normalizePathForCompare(common, platform);
+    if (!seenCommon.has(key)) seenCommon.set(key, { common, root: primaryRoot });
   }
   return { repos: [...seenCommon.values()], errors };
 }
