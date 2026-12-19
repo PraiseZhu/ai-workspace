@@ -50,45 +50,54 @@
   "workstations": [
     {
       "id": "m4-pro",
+      "profile": "workstation",
       "cindyDeviceId": "<device-id:m4-pro>",
       "os": "darwin",
       "sshHost": "Praise-Mini",
       "sshHostAlt": "m4-pro",
       "aiAgentDir": "/Users/praise/AI-Agent",
       "agentScript": "/Users/praise/AI-Agent/Claude/projects/Project ClaudeHome/tools/lethe/scripts/lethe-agent.mjs",
-      "minFreeGb": 30
+      "minFreeGb": 30,
+      "cliReclaimMode": "stats"
     },
     {
       "id": "m1-max",
+      "profile": "workstation",
       "cindyDeviceId": "<device-id:m1-max>",
       "os": "darwin",
       "sshHost": "m1-max",
       "aiAgentDir": "/Users/praise/AI-Agent",
       "agentScript": "/Users/praise/AI-Agent/Claude/projects/Project ClaudeHome/tools/lethe/scripts/lethe-agent.mjs",
-      "minFreeGb": 30
+      "minFreeGb": 30,
+      "cliReclaimMode": "stats"
     },
     {
       "id": "m3max",
+      "profile": "workstation",
       "cindyDeviceId": "<device-id:m3max>",
       "os": "darwin",
       "sshHost": "Praise-M3Max",
       "sshHostAlt": "m3max",
       "aiAgentDir": "/Users/praise/AI-Agent",
       "agentScript": "/Users/praise/AI-Agent/Claude/projects/Project ClaudeHome/tools/lethe/scripts/lethe-agent.mjs",
-      "minFreeGb": 50
+      "minFreeGb": 50,
+      "cliReclaimMode": "stats"
     },
     {
       "id": "m2-air",
+      "profile": "workstation",
       "cindyDeviceId": "<device-id:m2-air>",
       "os": "darwin",
       "sshHost": "Praise-MacAir",
       "sshHostAlt": "m2-air",
       "aiAgentDir": "/Users/praise/AI-Agent",
       "agentScript": "/Users/praise/AI-Agent/Claude/projects/Project ClaudeHome/tools/lethe/scripts/lethe-agent.mjs",
-      "minFreeGb": 30
+      "minFreeGb": 30,
+      "cliReclaimMode": "stats"
     },
     {
       "id": "praise-playstation",
+      "profile": "workstation",
       "cindyDeviceId": "<device-id:praise-playstation>",
       "os": "win32",
       "sshHost": "praise-win-bash",
@@ -97,9 +106,103 @@
       "agentScript": "D:/Users/praise/AI-Agent/Claude/projects/Project ClaudeHome/tools/lethe/scripts/lethe-agent.mjs",
       "winTmpScpDir": "D:/Users/praise/_tmp/lethe-fleet",
       "winTmpBashDir": "/d/Users/praise/_tmp/lethe-fleet",
-      "minFreeGb": 30
+      "minFreeGb": 30,
+      "cliReclaimMode": "stats"
+    },
+    {
+      "id": "sg-google",
+      "displayName": "SG-Google",
+      "profile": "cloud-cli-test",
+      "cindyDeviceId": "<device-id:sg-google>",
+      "os": "linux",
+      "sshHost": "praise-cloud-sg",
+      "serviceUser": "cindy",
+      "aiAgentDir": "/home/cindy/AI-Agent",
+      "scanRoots": ["/home/cindy/AI-Agent", "/home/cindy/projects", "/home/cindy/work"],
+      "nodeBinCandidates": [
+        "/home/cindy/.config/CindyGlobal/remote-desktop-service/state/node",
+        "/home/cindy/.config/Cindy/remote-desktop-service/state/node",
+        "/usr/local/bin/node",
+        "/usr/bin/node"
+      ],
+      "minFreeGb": 8,
+      "maxRecoveryGb": 2,
+      "recoveryRetentionDays": 7,
+      "cliReclaimMode": "reclaim",
+      "cliLogRetentionDays": 7,
+      "tmpReclaim": true
+    },
+    {
+      "id": "sg-cindy",
+      "displayName": "SG-Cindy",
+      "profile": "cloud-cli-test",
+      "cindyDeviceId": "<device-id:sg-cindy>",
+      "os": "linux",
+      "sshHost": "sg-cindy",
+      "sshHostAlt": "cindy-sg-cindy",
+      "serviceUser": "ubuntu",
+      "aiAgentDir": "/home/ubuntu/AI-Agent",
+      "scanRoots": ["/home/ubuntu/AI-Agent", "/home/ubuntu/projects", "/home/ubuntu/work"],
+      "nodeBinCandidates": [
+        "/home/ubuntu/.config/Cindy/remote-desktop-service/state/node",
+        "/home/ubuntu/.config/CindyGlobal/remote-desktop-service/state/node",
+        "/usr/local/bin/node",
+        "/usr/bin/node"
+      ],
+      "minFreeGb": 15,
+      "maxRecoveryGb": 3,
+      "recoveryRetentionDays": 7,
+      "cliReclaimMode": "reclaim",
+      "cliLogRetentionDays": 7,
+      "tmpReclaim": true
+    },
+    {
+      "id": "us-google",
+      "displayName": "US-Google",
+      "profile": "cloud-gateway",
+      "cindyDeviceId": "<device-id:google-cloud>",
+      "os": "linux",
+      "sshHost": "praise-cloud",
+      "serviceUser": "cindy",
+      "aiAgentDir": "/home/cindy/AI-Agent",
+      "nodeBinCandidates": [
+        "/home/cindy/.config/CindyGlobal/remote-desktop-service/state/node",
+        "/home/cindy/.config/Cindy/remote-desktop-service/state/node",
+        "/usr/local/bin/node",
+        "/usr/bin/node"
+      ],
+      "minFreeGb": 8,
+      "maxRecoveryGb": 2,
+      "recoveryRetentionDays": 7,
+      "cliReclaimMode": "reclaim",
+      "cliLogRetentionDays": 7,
+      "tmpReclaim": true
+    },
+    {
+      "id": "bwh-la",
+      "displayName": "US-Linux",
+      "profile": "cloud-cli-test",
+      "cindyDeviceId": "<device-id:bwh-la>",
+      "os": "linux",
+      "sshHost": "bwh-la",
+      "serviceUser": "cindy",
+      "lowPriority": true,
+      "aiAgentDir": "/home/cindy/AI-Agent",
+      "scanRoots": ["/home/cindy/AI-Agent"],
+      "nodeBinCandidates": [
+        "/home/cindy/.config/CindyGlobal/remote-desktop-service/state/node",
+        "/home/cindy/.config/Cindy/remote-desktop-service/state/node",
+        "/usr/local/bin/node",
+        "/usr/bin/node"
+      ],
+      "minFreeGb": 20,
+      "maxRecoveryGb": 3,
+      "recoveryRetentionDays": 7,
+      "cliReclaimMode": "reclaim",
+      "cliLogRetentionDays": 7,
+      "tmpReclaim": true
     }
   ],
   "cloudCleaner": null,
-  "excludedDevices": ["bwh-la"]
+  "excludedDevices": []
 }

@@ -68,6 +68,74 @@ export function sqliteFileIdentity(stat) {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 }
 
+export const MIN_NODE_SQLITE_MAJOR = 22;
+
+/**
+ * 返回用于 `node -e '<expr>'` 的单行探测表达式：
+ * 仅当 Node 主版本 >= MIN_NODE_SQLITE_MAJOR 且内置 node:sqlite 提供 DatabaseSync 构造函数时退出 0，否则退出 1。
+ */
+export function buildNodeSqliteProbeExpr() {
+  return `const m = Number(process.versions.node.split(".")[0]); if (!Number.isFinite(m) || m < ${MIN_NODE_SQLITE_MAJOR}) process.exit(1); try { const s = require("node:sqlite"); if (typeof s?.DatabaseSync !== "function") process.exit(1); } catch { process.exit(1); }`;
+}
+
+function isAbsoluteWorkspacePath(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return trimmed.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(trimmed);
+}
+
+/**
+ * 只读提取 Cindy 会话库中登记的工作区绝对路径（projects.path、sessions.working_dir、sessions.worktree_path），
+ * 自动兼容缺少 projects 表或部分列的老/新库结构，任何错误均 fail-closed 返回 { ok: false, reason, paths: [] }，永不抛错。
+ */
+export function readCindyWorkspacePaths(dbPath) {
+  if (typeof dbPath !== 'string' || !dbPath.trim()) {
+    return { ok: false, reason: 'invalid-db-path', paths: [] };
+  }
+  let db;
+  try {
+    const snapshot = inspectReadOnlySqliteMode(dbPath);
+    if (snapshot.before.size === 0) {
+      if (snapshot.wal?.size) return { ok: false, reason: 'session-database-unreadable', paths: [] };
+      verifyReadOnlySqliteSnapshot(dbPath, snapshot);
+      return { ok: true, paths: [] };
+    }
+    db = openReadOnlyNodeSqlite(dbPath, { immutable: snapshot.immutable, timeout: 3000 });
+    const paths = new Set();
+    const collect = (raw) => {
+      if (!isAbsoluteWorkspacePath(raw)) return;
+      paths.add(raw.trim());
+    };
+    try {
+      const projectCols = new Set(db.prepare('PRAGMA table_info(projects);').all().map((c) => c.name));
+      if (projectCols.has('path')) {
+        for (const row of db.prepare('SELECT path FROM projects WHERE path IS NOT NULL;').all()) {
+          collect(row?.path);
+        }
+      }
+      const sessionCols = new Set(db.prepare('PRAGMA table_info(sessions);').all().map((c) => c.name));
+      const cols = ['working_dir', 'worktree_path'].filter((c) => sessionCols.has(c));
+      if (cols.length > 0) {
+        for (const row of db.prepare(`SELECT ${cols.join(', ')} FROM sessions;`).all()) {
+          for (const col of cols) collect(row?.[col]);
+        }
+      }
+    } finally {
+      try { db.close(); } catch { /* ignore */ }
+      db = undefined;
+    }
+    verifyReadOnlySqliteSnapshot(dbPath, snapshot);
+    return { ok: true, paths: [...paths] };
+  } catch (error) {
+    try { db?.close(); } catch { /* ignore */ }
+    const reason = (typeof error?.code === 'string' && error.code)
+      ? error.code
+      : String(error?.message || error || 'sqlite-readonly-error');
+    return { ok: false, reason, paths: [] };
+  }
+}
+
 /**
  * 只读读取完成后复核主库及 -wal / -journal 伴随文件是否发生变化。
  * 主库被替换/删除，或 immutable=true 期间主库 / -wal / -journal 出现或变更时，一律 fail-closed 抛出 session-catalog-changed。

@@ -2,7 +2,7 @@
 # deploy-fleet.sh — 把工作台仓（扫地僧在 tools/lethe/）已合并的 main 快进同步到 5 台机器并打印每台的 HEAD。
 #
 # 用法：
-#   bash scripts/deploy-fleet.sh [--dry-run|-n] [--only <host[,host...]>]
+#   bash scripts/deploy-fleet.sh [--dry-run|-n] [--cloud] [--only <host[,host...]>]
 #   bash scripts/deploy-fleet.sh --help
 #
 # 机器清单：
@@ -10,14 +10,19 @@
 #   - Mac SSH：m1-max、m2-air、m3max（经 zsh -l -s 执行 git fetch origin && git merge --ff-only origin/main）
 #   - Windows SSH：praise-playstation（D:/Users/praise/AI-Agent/Claude/projects/Project ClaudeHome，
 #     本机 git bundle create <tmp>.bundle <PC当前HEAD>..main -> scp -> PowerShell 快进合入并删除临时 bundle）
+#   - Linux 云机（启用 --cloud 时）：sg-google、sg-cindy、us-google、bwh-la（通过 thin-agent-sync.mjs 同步轻量脚本到 ~/.local/share/lethe）
 #
 # 安全约定：脏工作树、非 main 分支或非快进一律跳过并报告，绝不强推、不 reset。
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LETHE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 MAC_LOCAL="m4-pro"
 MAC_REMOTES=(m1-max m2-air m3max)
 WIN_HOST="praise-playstation"
 ALL_HOSTS=(m4-pro m1-max m2-air m3max praise-playstation)
+CLOUD_HOSTS=(sg-google sg-cindy us-google bwh-la)
 
 MAC_REPO_DISPLAY="~/AI-Agent/Claude/projects/'Project ClaudeHome'"
 MAC_REPO_LOCAL="${HOME}/AI-Agent/Claude/projects/Project ClaudeHome"
@@ -27,18 +32,21 @@ WIN_TMP_DIR='D:/Users/praise/_tmp/lethe-sync'
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
 
 DRY_RUN=0
+INCLUDE_CLOUD=0
 ONLY_RAW=""
 TMP_DIR=""
 
 usage() {
   cat <<'EOF'
 用法：
-  bash scripts/deploy-fleet.sh [--dry-run|-n] [--only <host[,host...]>]
+  bash scripts/deploy-fleet.sh [--dry-run|-n] [--cloud] [--only <host[,host...]>]
   bash scripts/deploy-fleet.sh --help
 
 选项：
   -n, --dry-run          只打印将执行的命令，不连远端、不改动任何仓库
-      --only <hosts>     仅处理逗号分隔的指定机器（可选：m4-pro,m1-max,m2-air,m3max,praise-playstation）
+      --cloud            一并同步 Linux 云机轻量代理（sg-google,sg-cindy,us-google,bwh-la）
+      --only <hosts>     仅处理逗号分隔的指定机器（默认可选：m4-pro,m1-max,m2-air,m3max,praise-playstation；
+                         配合 --cloud 时也可包含：sg-google,sg-cindy,us-google,bwh-la）
   -h, --help             显示帮助信息
 
 行为：
@@ -47,6 +55,8 @@ usage() {
   - Windows（praise-playstation）：本机 git bundle create <tmp>.bundle <PC当前HEAD>..main ->
     scp 到 D:/Users/praise/_tmp/lethe-sync/ -> PowerShell 用 ; 串联 git fetch / git merge --ff-only FETCH_HEAD /
     git rev-parse HEAD / Remove-Item 清理临时 bundle。
+  - Linux 云机（启用 --cloud 时）：调用 scripts/lib/thin-agent-sync.mjs 按 SHA-256 增量同步轻量脚本
+    到各云机 ~/.local/share/lethe。
   - 脏工作树、非 main 分支或非快进一律跳过并报告，不强推、不 reset。
 EOF
 }
@@ -67,10 +77,24 @@ is_valid_host() {
   return 1
 }
 
+is_valid_cloud_host() {
+  local target="$1" h
+  for h in "${CLOUD_HOSTS[@]}"; do
+    if [ "$h" = "$target" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run|-n)
       DRY_RUN=1
+      shift
+      ;;
+    --cloud)
+      INCLUDE_CLOUD=1
       shift
       ;;
     --only)
@@ -98,6 +122,7 @@ while [ $# -gt 0 ]; do
 done
 
 SELECTED_HOSTS=()
+SELECTED_CLOUD_HOSTS=()
 M3MAX_SELECTED=0
 M3MAX_FETCHED=0
 if [ -n "$ONLY_RAW" ]; then
@@ -107,7 +132,17 @@ if [ -n "$ONLY_RAW" ]; then
   IFS=',' read -r -a raw_items <<< "$ONLY_RAW"
   for item in "${raw_items[@]}"; do
     [ -n "$item" ] || die_usage "--only 包含空机器名：${ONLY_RAW}"
-    is_valid_host "$item" || die_usage "未知机器：${item}（允许：m4-pro,m1-max,m2-air,m3max,praise-playstation）"
+    if is_valid_host "$item"; then
+      continue
+    fi
+    if [ "$INCLUDE_CLOUD" -eq 1 ] && is_valid_cloud_host "$item"; then
+      continue
+    fi
+    if [ "$INCLUDE_CLOUD" -eq 1 ]; then
+      die_usage "未知机器：${item}（允许：m4-pro,m1-max,m2-air,m3max,praise-playstation,sg-google,sg-cindy,us-google,bwh-la）"
+    else
+      die_usage "未知机器：${item}（允许：m4-pro,m1-max,m2-air,m3max,praise-playstation）"
+    fi
   done
   # 始终按 ALL_HOSTS 的规范顺序过滤（确保 m4-pro 恒先于 praise-playstation），并自动去重
   for canonical in "${ALL_HOSTS[@]}"; do
@@ -119,10 +154,25 @@ if [ -n "$ONLY_RAW" ]; then
       fi
     done
   done
-  [ "${#SELECTED_HOSTS[@]}" -gt 0 ] || die_usage "--only 不能为空"
+  if [ "$INCLUDE_CLOUD" -eq 1 ]; then
+    for canonical in "${CLOUD_HOSTS[@]}"; do
+      for item in "${raw_items[@]}"; do
+        if [ "$canonical" = "$item" ]; then
+          SELECTED_CLOUD_HOSTS+=("$canonical")
+          break
+        fi
+      done
+    done
+  fi
+  if [ "${#SELECTED_HOSTS[@]}" -eq 0 ] && [ "${#SELECTED_CLOUD_HOSTS[@]}" -eq 0 ]; then
+    die_usage "--only 不能为空"
+  fi
 else
   SELECTED_HOSTS=("${ALL_HOSTS[@]}")
   M3MAX_SELECTED=1
+  if [ "$INCLUDE_CLOUD" -eq 1 ]; then
+    SELECTED_CLOUD_HOSTS=("${CLOUD_HOSTS[@]}")
+  fi
 fi
 
 cleanup() {
@@ -139,7 +189,7 @@ record_result() {
   local host="$1" status="$2" head="$3" detail="$4"
   RESULTS+=("${host}|${status}|${head}|${detail}")
   case "$status" in
-    UPDATED|UP-TO-DATE|DRY-RUN) ;;
+    UPDATED|UP-TO-DATE|UP_TO_DATE|SYNCED|DRY-RUN|DRY_RUN) ;;
     *) OVERALL_RC=1 ;;
   esac
 }
@@ -391,13 +441,84 @@ sync_win_host() {
   fi
 }
 
-for host in "${SELECTED_HOSTS[@]}"; do
-  if [ "$host" = "$WIN_HOST" ]; then
-    sync_win_host
-  else
-    sync_mac_host "$host"
+sync_cloud_hosts() {
+  local sync_script="${LETHE_DIR}/scripts/lib/thin-agent-sync.mjs"
+  local sync_config="${LETHE_DIR}/config/fleet-sweeper.config.json"
+  local cloud_csv=""
+  local ch
+  for ch in "${SELECTED_CLOUD_HOSTS[@]}"; do
+    if [ -n "$cloud_csv" ]; then
+      cloud_csv="${cloud_csv},${ch}"
+    else
+      cloud_csv="$ch"
+    fi
+  done
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    if [ -n "$ONLY_RAW" ]; then
+      echo "[dry-run] cloud: node \"${sync_script}\" --config \"${sync_config}\" --only ${cloud_csv} --dry-run"
+    else
+      echo "[dry-run] cloud: node \"${sync_script}\" --config \"${sync_config}\" --dry-run"
+    fi
+    for ch in "${SELECTED_CLOUD_HOSTS[@]}"; do
+      echo "[dry-run] ${ch}: thin-agent-sync"
+      record_result "$ch" "DRY-RUN" "-" "thin-agent-sync"
+    done
+    return 0
   fi
-done
+
+  local cmd=(node "$sync_script" --config "$sync_config")
+  if [ -n "$ONLY_RAW" ]; then
+    cmd+=(--only "$cloud_csv")
+  fi
+
+  local out="" rc=0
+  out=$("${cmd[@]}" 2>&1) || rc=$?
+  if [ -n "$out" ]; then
+    printf '%s\n' "$out"
+  fi
+
+  local line parsed_id parsed_status parsed_digest parsed_detail found
+  for ch in "${SELECTED_CLOUD_HOSTS[@]}"; do
+    found=0
+    while IFS= read -r line; do
+      line="${line%$'\r'}"
+      case "$line" in
+        "THIN_SYNC|${ch}|"*)
+          IFS='|' read -r _ parsed_id parsed_status parsed_digest parsed_detail <<< "$line"
+          case "${parsed_status:-ERROR}" in
+            UP_TO_DATE) parsed_status="UP-TO-DATE" ;;
+            DRY_RUN) parsed_status="DRY-RUN" ;;
+          esac
+          record_result "$ch" "${parsed_status:-ERROR}" "${parsed_digest:--}" "${parsed_detail:-thin-agent-sync}"
+          found=1
+          break
+          ;;
+      esac
+    done <<< "$out"
+    if [ "$found" -eq 0 ]; then
+      record_result "$ch" "ERROR" "-" "thin-agent-sync(rc=${rc})"
+    fi
+  done
+
+  if [ "$rc" -ne 0 ]; then
+    OVERALL_RC=1
+  fi
+}
+
+if [ "${#SELECTED_HOSTS[@]}" -gt 0 ]; then
+  for host in "${SELECTED_HOSTS[@]}"; do
+    if [ "$host" = "$WIN_HOST" ]; then
+      sync_win_host
+    else
+      sync_mac_host "$host"
+    fi
+  done
+fi
+
+if [ "${#SELECTED_CLOUD_HOSTS[@]}" -gt 0 ]; then
+  sync_cloud_hosts
+fi
 
 echo ""
 echo "=== deploy-fleet 汇总 ==="
