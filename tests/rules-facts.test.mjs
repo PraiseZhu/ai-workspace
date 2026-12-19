@@ -53,50 +53,61 @@ test('bwh-la SSH whitelists include the vault read-only tunnel', () => {
   for (const line of whitelists) assert.match(line, /`m4-pro` 上的密码箱只读通道/);
 });
 
-test('cindy-cloud alone may host panoptes post-merge and nightly test timers, within bounds', () => {
+test('SG-Cindy (cindy-sg-cindy) alone may host panoptes post-merge and nightly test timers, within bounds', () => {
   const lines = readFileSync(new URL('global-rules/fleet-topology.md', repo), 'utf8').split(/\r?\n/);
-  const redLine = '**不在** `praise-cloud`、`praise-playstation`、`bwh-la` 或 `cindy-cloud` 上建常驻业务定时任务。';
+  const redLine = '**不在** `praise-cloud`、`praise-playstation`、`bwh-la`、`praise-cloud-sg` 或 `cindy-sg-cindy` 上建常驻业务定时任务。';
   const ruleLines = lines.filter((line) => line.includes('**跑自动化与守护伙伴**'));
   assert.equal(ruleLines.length, 1);
   const [rule] = ruleLines;
-  assert.ok(rule.includes(redLine), '四台机器的定时红线原文必须保留');
+  assert.ok(rule.includes(redLine), '五台机器的定时红线原文必须保留');
   const exception = rule.slice(rule.indexOf(redLine) + redLine.length);
   for (const must of [
     '唯一例外',
-    '`cindy-cloud` 可挂 panoptes 合并后测试与夜间测试的定时（补漏、夜间、代码自动更新三条）',
+    '`cindy-sg-cindy`（`SG-Cindy`）后续承接 panoptes 合并后测试与夜间测试的定时（补漏、夜间、代码自动更新三条）',
     '只测新仓 `xindong/cindy-mivo-plugin`',
     '一次只跑一个测试',
     '和 `:99` 手测错开',
-    '模型只用 `cindy-cloud` 白名单',
-    '`deepseek/deepseek-flash:discount`',
-    '`cindy-cloud` 上其他业务定时仍不建',
-    '`praise-cloud`、`praise-playstation`、`bwh-la` 没有例外',
+    '模型只用国模白名单 `deepseek/deepseek-flash:discount`',
+    '`cindy-sg-cindy` 上其他业务定时仍不建',
+    '`praise-cloud`、`praise-playstation`、`bwh-la`、`praise-cloud-sg` 均无常驻业务定时例外',
   ]) assert.ok(exception.includes(must), `例外缺少「${must}」`);
 
   const row = (host) => lines.find((line) => line.startsWith('| **`' + host + '`**'));
+  assert.equal(row('cindy-cloud'), undefined, '退役节点 cindy-cloud 不应再出现在活跃节点表中');
+  assert.match(row('praise-cloud'), /`US-Google`/);
   assert.match(row('praise-cloud'), /严禁挂常驻业务定时任务/);
-  assert.match(row('bwh-la'), /仍\*\*严禁\*\*派发重型构建、无头浏览器矩阵、Orca Worker、业务定时任务或非授权业务 SSH/);
-  for (const host of ['praise-cloud', 'bwh-la', 'praise-playstation']) {
+  assert.match(row('praise-cloud'), /严禁[^\n|]*`xd` 国模/);
+  assert.match(row('bwh-la'), /`US-Linux`/);
+  assert.match(row('bwh-la'), /仍\*\*严禁\*\*派发测试、`xd` 国模、重型构建、无头浏览器矩阵、Orca Worker、业务定时任务或非授权业务 SSH/);
+  assert.doesNotMatch(row('bwh-la'), /Devin/, 'bwh-la 不应保留已删的 Devin 独占描述');
+  assert.match(row('praise-cloud-sg'), /`SG-Google`/);
+  assert.match(row('praise-cloud-sg'), /严禁挂常驻业务定时任务/);
+  assert.match(row('praise-cloud-sg'), /严禁[^\n|]*Claude/);
+  for (const host of ['praise-cloud', 'bwh-la', 'praise-playstation', 'praise-cloud-sg']) {
     assert.doesNotMatch(row(host), /panoptes|合并后测试|夜间测试/, `${host} 不得出现测试定时放行`);
   }
-  assert.match(row('cindy-cloud'), /panoptes 合并后测试与夜间测试/);
+  assert.match(row('cindy-sg-cindy'), /`SG-Cindy`/);
+  assert.match(row('cindy-sg-cindy'), /panoptes 合并后测试与夜间测试/);
+  assert.match(row('cindy-sg-cindy'), /严禁[^\n|]*Claude/);
 });
 
-test('fleet-topology and testing-standard both record grokbot-box retirement and cindy-cloud test host', () => {
+test('fleet-topology and testing-standard both record grokbot-box and cindy-cloud retirement and SG-Cindy / SG-Google test hosts', () => {
   const hostSentences = {
     'global-rules/fleet-topology.md': [
-      'panoptes 合并后测试与夜间测试改跑 `cindy-cloud`',
-      'panoptes 合并后测试与夜间测试改在 `cindy-cloud` 跑',
-      '`cindy-cloud` 可挂 panoptes 合并后测试与夜间测试的定时',
+      '`SG-Cindy`（`cindy-sg-cindy`）',
+      '`SG-Google`（`praise-cloud-sg`）',
+      '`cindy-sg-cindy`（`SG-Cindy`）后续承接 panoptes 合并后测试与夜间测试的定时',
     ],
     'global-rules/testing-standard.md': [
-      'panoptes 合并后测试与夜间测试改跑 `cindy-cloud`',
-      'panoptes 的合并后测试（补漏）与夜间测试改在 `cindy-cloud` 跑',
+      '`SG-Cindy`（`cindy-sg-cindy`）',
+      '`SG-Google`（`praise-cloud-sg`）',
+      'panoptes 的合并后测试（补漏）与夜间测试后续改由 `SG-Cindy`（`cindy-sg-cindy`）承接',
     ],
   };
   for (const [path, sentences] of Object.entries(hostSentences)) {
     const text = readFileSync(new URL(path, repo), 'utf8');
-    assert.match(text, /grokbot-box[^\n。]*已于 2026-12-09 退役/, `${path} 缺退役说明`);
+    assert.match(text, /grokbot-box[^\n。]*已于\s*(?:\*\*)?2026-12-09(?:\*\*)?\s*退役/, `${path} 缺 grokbot-box 退役说明`);
+    assert.match(text, /cindy-cloud[^\n。]*已于\s*(?:\*\*)?2026-12-15(?:\*\*)?\s*离线退役/, `${path} 缺 cindy-cloud 退役说明`);
     for (const sentence of sentences) assert.ok(text.includes(sentence), `${path} 缺测试机位置「${sentence}」`);
     assert.ok(text.includes('只测新仓 `xindong/cindy-mivo-plugin`'), `${path} 缺只测新仓`);
     assert.ok(text.includes('`deepseek/deepseek-flash:discount`'), `${path} 缺白名单模型`);
@@ -422,16 +433,25 @@ test('orca-model-routing locks praise-review-light boundary and zero-accuracy-lo
   ]) {
     assert.ok(clause.includes(marker), 'light-review/red-line clause missing: ' + marker);
   }
+  assert.ok(clause.includes('`praise-decide` 默认 `xhigh`（其中 Opus 来源 `high`）'), 'clause 12 must document praise-decide xhigh/Opus high tier');
   const codex = readFileSync(new URL('global-rules/codex-AGENTS.md', repo), 'utf8');
+  const claudeDoc = readFileSync(new URL('global-rules/CLAUDE.md', repo), 'utf8');
   assert.ok(codex.includes(clause), 'global-rules/codex-AGENTS.md must stay synced with clause 12');
-  for (const doc of [routing, codex, readFileSync(new URL('global-rules/CLAUDE.md', repo), 'utf8')]) {
-    assert.match(doc, /Claude 只给 BUILD 主会话/);
+  for (const doc of [routing, codex, claudeDoc]) {
+    assert.match(doc, /Claude 只给 BUILD 主会话和 lead（`praise-decide`）用/);
     assert.doesNotMatch(doc, /PC Opus 提前/);
+    assert.doesNotMatch(doc, /Cindy AI 只用国模|Cindy AI（`xd`）只用国模/);
   }
   const fleet = readFileSync(new URL('global-rules/fleet-topology.md', repo), 'utf8');
+  assert.doesNotMatch(fleet, /Cindy AI 只用国模|Cindy AI（`xd`）只用国模/);
+  for (const doc of [claudeDoc, fleet]) {
+    for (const marker of ['`visionVerified`', '`SG-Google`', '`praise-cloud-sg`', '`SG-Cindy`', '`cindy-sg-cindy`', '`US-Google`', '`US-Linux`']) {
+      assert.ok(doc.includes(marker), `missing two-layer / four-cloud marker: ${marker}`);
+    }
+  }
   for (const gateway of ['praise-cloud', 'bwh-la', 'praise-playstation']) {
     const row = fleet.split('\n').find((line) => line.startsWith('| **`' + gateway + '`'));
-    assert.match(row, /只供 BUILD 主会话/);
+    assert.match(row, /仅供 BUILD 主会话与 `praise-decide` lead/);
   }
 });
 
