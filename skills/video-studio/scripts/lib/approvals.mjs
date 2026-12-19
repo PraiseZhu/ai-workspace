@@ -1437,10 +1437,16 @@ export function verifyApprovalFile(
     }
   }
 
+  // 签名和副本已核实。即使范围或文件变化，终验仍按签下的方式独立核对归档。
+  const localArchive = effectiveGate === 'g3' && payload.archive === 'local'
+    ? { archive: 'local', version: payload.version }
+    : {};
+
   // 10. Covered file fingerprints and preview pack check.
   if (checkCoveredFiles) {
     if (payload.manifest_sha256 && sha256Json(Array.isArray(payload.files) ? payload.files : []) !== payload.manifest_sha256) {
       throw notApproved('FINGERPRINT_MISMATCH', '批准文件 manifest_sha256 与 files 列表不匹配', {
+        ...localArchive,
         gate: effectiveGate,
         approval_file: relApproval,
       });
@@ -1448,8 +1454,7 @@ export function verifyApprovalFile(
     const filesCheck = verifyFilesMatchDisk(dir, payload.files || [], payload.pack_dir || null);
     if (!filesCheck.ok) {
       throw notApproved('FINGERPRINT_MISMATCH', filesCheck.detail, {
-        // 签名及副本已经核实。终验第 10 项也要报告本机交付文件的改动。
-        ...(effectiveGate === 'g3' && payload.archive === 'local' ? { archive: 'local' } : {}),
+        ...localArchive,
         gate: effectiveGate,
         approval_file: relApproval,
       });
@@ -1468,7 +1473,7 @@ export function verifyApprovalFile(
       throw notApproved(
         'SCOPE_MISMATCH',
         `片子范围指纹已变化（本批准 ${payload.scope_sha256 || '无'}，当前 ${currentScope}）：${coverage.why}`,
-        { gate: effectiveGate, approval_file: relApproval, current_scope_sha256: currentScope, checked: coverage.checked },
+        { ...localArchive, gate: effectiveGate, approval_file: relApproval, current_scope_sha256: currentScope, checked: coverage.checked },
       );
     }
     scopeCoveredBy = coverage.by;

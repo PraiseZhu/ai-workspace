@@ -114,7 +114,23 @@ export function readCloudRecords(filmDir) {
 const LOCAL_RECORDS_REL = 'acceptance/local.jsonl';
 
 export function readLocalRecord(filmDir) {
-  return readRecords(filmDir, LOCAL_RECORDS_REL, 'LOCAL_RECORDS_CORRUPT').at(-1);
+  const record = readRecords(filmDir, LOCAL_RECORDS_REL, 'LOCAL_RECORDS_CORRUPT').at(-1);
+  if (record === undefined) return null;
+  if (record?.schema !== 1 || record.type !== 'local' || !Number.isSafeInteger(record.version) ||
+      record.version < 1 || !Array.isArray(record.files) || !record.files.length) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'LOCAL_RECORDS_CORRUPT', '本机归档记录格式错误');
+  }
+  const files = new Map();
+  for (const entry of record.files) {
+    if (typeof entry?.path !== 'string' || !entry.path.trim() || typeof entry.md5 !== 'string' || !MD5_RE.test(entry.md5)) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'LOCAL_RECORDS_CORRUPT', '本机归档文件路径或 md5 无效');
+    }
+    if (files.has(entry.path)) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'LOCAL_RECORDS_CORRUPT', `本机归档路径重复：${entry.path}`);
+    }
+    files.set(entry.path, entry.md5.toLowerCase());
+  }
+  return { version: record.version, files };
 }
 
 function readRecords(filmDir, rel, code) {

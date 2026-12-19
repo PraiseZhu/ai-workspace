@@ -113,7 +113,7 @@ function verifyG3(dir, { env, configPath }) {
     return { ok: true, version: res.version, approval_file: res.approval_file, archive: res.payload.archive, covered };
   } catch (err) {
     if (err instanceof VsError) {
-      return { ok: false, reason: err.details?.reason || err.ruleCode, message: err.message, archive: err.details?.archive, covered: new Map() };
+      return { ok: false, reason: err.details?.reason || err.ruleCode, message: err.message, archive: err.details?.archive, version: err.details?.version, covered: new Map() };
     }
     throw err;
   }
@@ -330,24 +330,29 @@ function itemReplica(dir, film, { env, configPath }) {
 }
 
 function itemLocal(dir, film, g3) {
-  if (!g3.ok) return { status: 'fail', detail: g3.message };
   try {
     const { files } = listDeliveryPackage(dir, { film });
-    if (!files.length) return { status: 'fail', detail: '交付包为空' };
     const record = readLocalRecord(dir);
     if (!record || record.version !== g3.version) {
+      if (!files.length) return { status: 'fail', detail: '交付包为空' };
       return { status: 'not_ready', detail: '当前关卡 3 还没有本机归档记录，请运行 cloud local' };
     }
-    if (record.type !== 'local' || !Array.isArray(record.files)) return { status: 'fail', detail: '本机归档记录格式错误' };
-    const recorded = new Map(record.files.map((f) => [f.path, f.md5]));
+    const missing = [];
+    const mismatch = [];
     for (const { path, abs } of files) {
-      if (!recorded.has(path)) return { status: 'not_ready', detail: `缺少本机归档记录：${path}` };
-      if (lstatSync(abs).nlink > 1 || recorded.get(path) !== md5File(abs)) {
-        return { status: 'fail', code: 'LOCAL_MISMATCH', detail: `交付文件有硬链接或与本机归档 md5 不一致：${path}` };
-      }
-      recorded.delete(path);
+      const md5 = record.files.get(path);
+      if (lstatSync(abs).nlink > 1) mismatch.push(`${path}（硬链接）`);
+      else if (!md5) missing.push(path);
+      else if (md5 !== md5File(abs)) mismatch.push(`${path}（md5 不一致）`);
+      record.files.delete(path);
     }
-    if (recorded.size) return { status: 'fail', detail: `交付包缺少归档文件：${[...recorded.keys()].join('、')}` };
+    for (const path of record.files.keys()) mismatch.push(`${path}（文件缺失）`);
+    if (mismatch.length) {
+      const detail = [`本机归档核对失败：${mismatch.join('、')}`];
+      if (missing.length) detail.push(`缺少记录：${missing.join('、')}`);
+      return { status: 'fail', code: 'LOCAL_MISMATCH', detail: detail.join('。') };
+    }
+    if (missing.length) return { status: 'not_ready', detail: `缺少本机归档记录：${missing.join('、')}`, missing };
     return { status: 'pass', files: files.map((f) => f.path) };
   } catch (err) {
     return { status: 'fail', detail: err.message };

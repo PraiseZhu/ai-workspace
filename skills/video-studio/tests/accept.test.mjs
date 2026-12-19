@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTempEnv } from './fixtures/helpers.mjs';
-import { makeAcceptReadyFilm, md5Of } from './fixtures/accept/make-film.mjs';
+import { sign } from 'node:crypto';
+import { serializeApprovalDoc, signingInput } from '../scripts/lib/approvals.mjs';
+import { sha256Json } from '../scripts/lib/film.mjs';
+import { makeAcceptReadyFilm, md5Of, signGate } from './fixtures/accept/make-film.mjs';
 
 function accept(f, extra = ['--sessions-closed']) {
   const res = f.runVs(['accept', '--film', f.filmDir, ...extra, '--json'], f.env);
@@ -268,6 +271,7 @@ test('#376 SC1/2 本机归档核对实际 md5，交付文件改动或消失时�
       change();
       const check = item(accept(f).data, 'cloud');
       assert.equal(check.status, 'fail');
+      assert.equal(check.code, 'LOCAL_MISMATCH');
       assert.match(check.detail, /delivery\.mp4/);
     }
   });
@@ -287,5 +291,75 @@ test('#376 SC3/4 默认签名不认本机记录，film.json 不能选择归档�
       assert.match(check.detail, /云端/);
     }
     assert.equal(f.runVs(['cloud', 'local', '--film', f.filmDir], f.env).status, 3);
+  });
+});
+
+test('#376 SC3 无归档字段的旧版签名仍要求云端记录', () => {
+  withFilm('vs-legacy-', { cloud: false }, (f) => {
+    const { approval_path, replica_path } = f.g3.signed;
+    const doc = JSON.parse(readFileSync(approval_path, 'utf8'));
+    delete doc.payload.archive;
+    doc.payload_sha256 = sha256Json(doc.payload);
+    doc.signature.value = sign(null, signingInput(doc.payload), f.signing.privPem).toString('base64');
+    for (const target of [approval_path, replica_path]) writeFileSync(target, serializeApprovalDoc(doc));
+    const path = 'edit/delivery.mp4';
+    const files = [{ path, md5: md5Of(join(f.filmDir, path)) }];
+    mkdirSync(join(f.filmDir, 'acceptance'), { recursive: true });
+    writeFileSync(join(f.filmDir, 'acceptance/local.jsonl'), JSON.stringify({ schema: 1, type: 'local', version: 1, files }));
+    const result = accept(f);
+    assert.equal(item(result.data, 'g3_signature').status, 'pass');
+    assert.deepEqual(result.data.not_ready, [10]);
+    assert.match(item(result.data, 'cloud').detail, /云端/);
+    assert.equal(f.runVs(['cloud', 'local', '--film', f.filmDir], f.env).status, 3);
+  });
+});
+
+function recordTestPackage(f) {
+  const result = f.runVs(['cloud', 'local', '--film', f.filmDir, '--json'], f.env);
+  assert.equal(result.status, 0, result.stdout);
+  return join(f.filmDir, 'acceptance/local.jsonl');
+}
+
+test('#376 第 1 项和本机核对独立报告，范围或母版变动不提示上传', () => {
+  withFilm('vs-local-scope-', { cloud: false, archive: 'local' }, (f) => {
+    recordTestPackage(f);
+    const path = join(f.filmDir, 'shots.json');
+    const shots = JSON.parse(readFileSync(path, 'utf8'));
+    shots.shots = shots.shots.filter((s) => s.id !== 'S07');
+    writeFileSync(path, JSON.stringify(shots));
+    const result = accept(f);
+    assert.equal(item(result.data, 'g3_signature').reason, 'SCOPE_MISMATCH');
+    assert.equal(item(result.data, 'cloud').status, 'pass');
+    appendFileSync(join(f.filmDir, 'edit/master.mov'), 'changed');
+    assert.equal(item(accept(f).data, 'cloud').status, 'pass');
+  });
+});
+
+test('#376 拒绝畸形、重复和多文件部分损坏的本机记录', () => {
+  withFilm('vs-local-records-', { signG3: false, cloud: false }, (f) => {
+    const preview = 'a-preview.txt';
+    writeFileSync(join(f.filmDir, preview), 'preview');
+    writeFileSync(join(f.filmDir, 'edit/delivery-a.mp4'), 'second');
+    const files = f.runVs(['accept', 'files', '--film', f.filmDir, '--csv'], f.env).stdout.trim().split(',');
+    signGate(f.signing, f.filmDir, 'g3', [preview, ...files], { archive: 'local' });
+    const path = recordTestPackage(f);
+    const record = JSON.parse(readFileSync(path, 'utf8'));
+    const [a, b] = record.files;
+    assert.equal(record.files.length, 2);
+    for (const invalid of [null, { corrupt: true }, { ...record, version: '1' }, { ...record, files: [a, a, b] }]) {
+      appendFileSync(path, JSON.stringify(invalid) + '\n');
+      assert.equal(item(accept(f).data, 'cloud').status, 'fail');
+    }
+    appendFileSync(path, JSON.stringify({ ...record, files: [{ ...b, md5: '0'.repeat(32) }] }) + '\n');
+    const check = item(accept(f).data, 'cloud');
+    assert.equal(check.code, 'LOCAL_MISMATCH');
+    assert.ok(check.detail.includes(b.path));
+    appendFileSync(path, JSON.stringify(record) + '\n');
+    for (const name of [preview, a.path, b.path]) appendFileSync(join(f.filmDir, name), 'changed');
+    const changed = accept(f);
+    assert.ok(item(changed.data, 'g3_signature').detail.includes(preview));
+    const archive = item(changed.data, 'cloud');
+    assert.equal(archive.code, 'LOCAL_MISMATCH');
+    assert.ok(archive.detail.includes(a.path) && archive.detail.includes(b.path));
   });
 });
