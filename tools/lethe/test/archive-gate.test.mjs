@@ -38,7 +38,7 @@ const session = (over = {}) => ({ id: 's1', status: 'active', source: 'desktop',
 const merged = [{ number: 12, state: 'MERGED' }];
 
 // 一份真实结构的会话库 + 按参数答复的假 gh；返回运行闸门命令行的函数。
-function fixture({ sessions, origins = {}, messages = [], schedules = [], runs = [], refs = [], workers = [], teams = [], linked = [], prs = {}, issues = {}, issueComments = {}, issueCommentsFail = false, ghFails = false, watchLeads = [], watchRetired, watchRemote = 'https://github.com/org/repo.git' }) {
+function fixture({ sessions, origins = {}, messages = [], schedules = [], runs = [], refs = [], workers = [], teams = [], linked = [], queue = [], queueTable = true, prs = {}, issues = {}, issueComments = {}, issueCommentsFail = false, ghFails = false, watchLeads = [], watchRetired, watchRemote = 'https://github.com/org/repo.git' }) {
   const tmp = temporaryDirectory();
   const db = join(tmp, 'cindy-test.db');
   const q = (v) => (v == null ? 'NULL' : typeof v === 'number' ? String(v) : `'${String(v).replace(/'/g, "''")}'`);
@@ -51,7 +51,8 @@ function fixture({ sessions, origins = {}, messages = [], schedules = [], runs =
     'CREATE TABLE orca_workers (session_id TEXT, team_id TEXT, status TEXT);',
     'CREATE TABLE orca_teams (id TEXT, lead_session_id TEXT, status TEXT);',
     'CREATE TABLE bot_session_links (session_id TEXT);',
-    ...sessions.map((s) => `INSERT INTO sessions VALUES (${[s.id, s.status, s.source, s.orca_role, s.pinned_at, s.active_turn_started_at, s.active_turn_pid, s.last_turn_ended_at, s.last_activity_at, s.updated_at, s.created_at, s.id].map(q).join(', ')});`),
+    ...(queueTable ? ['CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL);'] : []),
+    ...sessions.map((s) => `INSERT INTO sessions VALUES (${[s.id, s.status, s.source, s.orca_role, s.pinned_at, s.active_turn_started_at, s.active_turn_pid, s.last_turn_ended_at, s.last_activity_at, s.updated_at, s.created_at, s.title ?? s.id].map(q).join(', ')});`),
     ...Object.entries(origins).map(([id, kind]) => `INSERT INTO messages VALUES (${q(id)}, 'user', ${q(JSON.stringify({ origin: { kind } }))}, 1, 'start');`),
     ...messages.map((row) => `INSERT INTO messages VALUES (${row.map(q).join(', ')});`),
     ...schedules.map((row) => `INSERT INTO schedules (id, target_session_id, status, persistent_session) VALUES (${row.map(q).join(', ')});`),
@@ -60,6 +61,7 @@ function fixture({ sessions, origins = {}, messages = [], schedules = [], runs =
     ...workers.map(([id, team, status]) => `INSERT INTO orca_workers VALUES (${q(id)}, ${q(team)}, ${q(status)});`),
     ...teams.map(([id, lead]) => `INSERT INTO orca_teams VALUES (${q(id)}, ${q(lead)}, 'active');`),
     ...linked.map((id) => `INSERT INTO bot_session_links VALUES (${q(id)});`),
+    ...queue.map(([id, payload]) => `INSERT INTO agent_input_queue_snapshots VALUES (${q(id)}, ${q(payload)}, 1);`),
   ].join('\n');
   execSql(db, sql);
   // 盯梢目录：所在仓库的 git 远端 + 登记册（一个 PR 一个 JSON，记着它开的 lead 会话）+ 已完成会话名单。
@@ -1416,3 +1418,95 @@ describe('approve-exec open issue protection (#44)', () => {
       expect(fAccepted.run(['check', 'ae-closeout']).stdout.trim()).toBe('放行|ae-closeout|派发会话已标记收尾');
     });
   });
+
+describe('reconcile fixer sessions (#367)', () => {
+  const FIXER = '修复员 · 疏通 owner/repo#1丨1218';
+  // 最后一次运行出错：本轮已结束、末行是报错而不是【已收尾】。
+  const fixerSession = (idleMinutes, over = {}) => session({ id: 'fx', title: FIXER, source: 'scheduler',
+    active_turn_started_at: NOW - (idleMinutes + 5) * M, last_turn_ended_at: NOW - idleMinutes * M,
+    last_activity_at: NOW - idleMinutes * M, updated_at: NOW - idleMinutes * M, ...over });
+  const errored = [['fx', 'assistant', null, 3, 'API Error: 500 Internal Server Error']];
+  const decide = (over = {}) => toGateDecision({ session: fixerSession(121), kind: 'scheduled', prStates: [], scheduleBound: false,
+    queuedMessages: 0, nowMs: NOW, ...over });
+
+  it('archives an errored fixer idle 2 hours 1 minute without 【已收尾】, for dispatched and scheduler origins (SC1)', () => {
+    for (const origin of ['scheduler', 'session']) {
+      const f = fixture({ sessions: [fixerSession(121)], origins: { fx: origin }, messages: errored });
+      const result = f.run(['check', 'fx']);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe('放行|fx|对账修复员空闲满 2 小时\n');
+      const listed = f.run(['list']);
+      expect(listed.stdout).toBe(`ARCHIVE_SESSION|fx|${FIXER}|对账修复员空闲满 2 小时\n`);
+      expect(f.calls()).toBe(0);
+    }
+    expect(decide({ kind: 'dispatched' })).toEqual({ archive: true, reason: '对账修复员空闲满 2 小时' });
+    expect(decide().reason).toContain('对账修复员');
+  });
+
+  it('keeps a fixer idle only 1 hour 59 minutes (SC2)', () => {
+    const f = fixture({ sessions: [fixerSession(119)], origins: { fx: 'scheduler' }, messages: errored });
+    expect(f.run(['check', 'fx']).stdout).toBe('跳过|fx|才停了 119 分钟，不到 2 小时\n');
+    expect(decide({ session: fixerSession(119), kind: 'dispatched' })).toEqual({ archive: false, reason: '才停了 119 分钟，不到 2 小时' });
+  });
+
+  it('keeps a running fixer or one with a queued message, and fails closed when the queue cannot be read (SC3)', () => {
+    const running = fixture({ sessions: [fixerSession(121, { active_turn_started_at: NOW - M })], origins: { fx: 'scheduler' }, messages: errored });
+    expect(running.run(['check', 'fx']).stdout).toBe('跳过|fx|正在运行\n');
+    const pid = fixture({ sessions: [fixerSession(121, { active_turn_pid: 4321 })], origins: { fx: 'session' }, messages: errored });
+    expect(pid.run(['check', 'fx']).stdout).toBe('跳过|fx|正在运行\n');
+    const queued = fixture({ sessions: [fixerSession(121)], origins: { fx: 'scheduler' }, messages: errored,
+      queue: [['fx', JSON.stringify([{ clientId: 'c1', text: '批准执行对账：疏通 x' }])]] });
+    expect(queued.run(['check', 'fx']).stdout).toBe('跳过|fx|还有 1 条排队消息\n');
+    const empty = fixture({ sessions: [fixerSession(121)], origins: { fx: 'scheduler' }, messages: errored, queue: [['fx', '[]']] });
+    expect(empty.run(['check', 'fx']).stdout).toBe('放行|fx|对账修复员空闲满 2 小时\n');
+    const garbled = fixture({ sessions: [fixerSession(121)], origins: { fx: 'scheduler' }, messages: errored, queue: [['fx', '{not json']] });
+    expect(garbled.run(['check', 'fx']).stdout).toBe('跳过|fx|排队消息读不到\n');
+    const noTable = fixture({ sessions: [fixerSession(121)], origins: { fx: 'scheduler' }, messages: errored, queueTable: false });
+    expect(noTable.run(['check', 'fx']).stdout).toBe('跳过|fx|排队消息读不到\n');
+    expect(decide({ queuedMessages: 1 })).toEqual({ archive: false, reason: '还有 1 条排队消息' });
+    expect(decide({ queuedMessages: null })).toEqual({ archive: false, reason: '排队消息读不到' });
+    expect(decide({ workerBusy: true }).archive).toBe(false);
+  });
+
+  it('keeps a fixer-titled session opened by the user, pinned, bound to a schedule, or linked to a partner (SC4)', () => {
+    const user = fixture({ sessions: [fixerSession(121)], origins: { fx: 'user' }, messages: errored });
+    expect(user.run(['check', 'fx']).stdout).toBe('跳过|fx|用户自己开的会话由用户自己归档\n');
+    const noOrigin = fixture({ sessions: [fixerSession(121)], messages: errored });
+    expect(noOrigin.run(['check', 'fx']).stdout).toBe('跳过|fx|用户自己开的会话由用户自己归档\n');
+    const pinned = fixture({ sessions: [fixerSession(121, { pinned_at: 1 })], origins: { fx: 'scheduler' }, messages: errored });
+    expect(pinned.run(['check', 'fx']).stdout).toBe('跳过|fx|置顶会话由用户自己归档\n');
+    const bound = fixture({ sessions: [fixerSession(121)], origins: { fx: 'scheduler' }, messages: errored, schedules: [['s1', 'fx', 'paused', 0]] });
+    expect(bound.run(['check', 'fx']).stdout).toBe('跳过|fx|定时任务绑定情况不可确认为无绑定\n');
+    const partner = fixture({ sessions: [fixerSession(121)], origins: { fx: 'session' }, messages: errored, linked: ['fx'] });
+    expect(partner.run(['check', 'fx']).stdout).toBe('跳过|fx|伙伴会话归宿主管理\n');
+    const bot = fixture({ sessions: [fixerSession(121, { source: 'bot' })], origins: { fx: 'session' }, messages: errored });
+    expect(bot.run(['check', 'fx']).stdout).toBe('跳过|fx|伙伴会话归宿主管理\n');
+    const worker = fixture({ sessions: [fixerSession(121, { orca_role: 'worker' })], origins: { fx: 'session' }, messages: errored });
+    expect(worker.run(['check', 'fx']).stdout).not.toContain('对账修复员');
+    expect(decide({ kind: 'user' }).archive).toBe(false);
+    expect(decide({ session: fixerSession(121, { pinned_at: 1 }) }).archive).toBe(false);
+    expect(decide({ scheduleBound: true }).archive).toBe(false);
+    expect(decide({ scheduleBound: undefined }).archive).toBe(false);
+  });
+
+  it('keeps a fixer whose attached PR is still open or unreadable', () => {
+    const f = fixture({ sessions: [fixerSession(121)], origins: { fx: 'scheduler' }, messages: errored, refs: [['fx', 7]], prs: { 7: 'OPEN' } });
+    expect(f.run(['check', 'fx']).stdout).toBe('跳过|fx|PR 还开着：#7\n');
+    expect(decide({ prStates: [{ number: 7, state: 'UNKNOWN' }] }).archive).toBe(false);
+  });
+
+  it('leaves other dispatched sessions on the 【已收尾】 rule and the hub path unchanged when no queue is read (SC5)', () => {
+    const ids = ['plain', 'closed', 'near'];
+    const f = fixture({
+      sessions: [session({ id: 'plain', title: '修复员疏通 owner/repo#1丨1218' }), session({ id: 'closed', title: '执行 · 修复员 · x' }), session({ id: 'near', title: ' 修复员 · 疏通' })],
+      origins: Object.fromEntries(ids.map((id) => [id, 'session'])),
+      messages: [['plain', 'assistant', null, 3, 'API Error'], ['closed', 'assistant', null, 3, '完成\n【已收尾】'], ['near', 'assistant', null, 3, 'API Error']],
+    });
+    expect(f.run(['check', ...ids]).stdout.trim().split('\n')).toEqual([
+      'plain|查不到这个会话的 PR 或收尾证据', 'closed|派发会话已标记收尾', 'near|查不到这个会话的 PR 或收尾证据',
+    ].map((line, i) => `${i === 1 ? '放行' : '跳过'}|${line}`));
+    // 中枢按会话事实判定时不读排队表：修复员沿用原来的派发会话条件。
+    expect(decide({ kind: 'dispatched', queuedMessages: undefined })).toEqual({ archive: false, reason: '查不到这个会话的 PR 或收尾证据' });
+    expect(decide({ kind: 'dispatched', queuedMessages: undefined, closeout: true })).toEqual({ archive: true, reason: '派发会话已标记收尾' });
+  });
+});
