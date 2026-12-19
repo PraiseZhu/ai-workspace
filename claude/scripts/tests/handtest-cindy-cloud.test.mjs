@@ -595,7 +595,7 @@ test('r_find_xauth 按 DISPLAY（:99 vs :1）严格隔离且 HANDTEST_XAUTHORITY
   }
 });
 
-test('praise-cloud-sg / sg-cloud 在登录账号（ubuntu）与桌面账号（cindy）HOME 分离时全链路切到 cindy 执行', async () => {
+test('praise-cloud-sg / sg-cloud 在登录账号（ubuntu）与桌面账号（cindy）HOME 分离时全链路切到 cindy 执行（含单引号/换行 --cmd 与 cleanup 删包）', async () => {
   const ctx = makeEnv({
     packageJson: true,
     // 在 cindy 的 HOME 下找到 .Xauthority 并已解包后，故意让 npm install 返回 2 触发 cleanup 回收锁与临时 bundle
@@ -607,21 +607,38 @@ test('praise-cloud-sg / sg-cloud 在登录账号（ubuntu）与桌面账号（ci
     const homesRoot = join(ctx.root, 'homes');
     const cindyHome = join(homesRoot, 'cindy');
     mkdirSync(cindyHome, { recursive: true });
-    writeFileSync(join(cindyHome, '.Xauthority'), 'cindy-vnc-1-cookie\n', 'utf8');
     ctx.env.HANDTEST_FAKE_HOMES_ROOT = homesRoot;
     ctx.env.HANDTEST_SUDO_CALLS = join(ctx.root, 'sudo.log');
 
-    // 登录用户 ctx.home 没有 .Xauthority；切 cindy 后 :1 的 Xauthority 正常命中 cindyHome/.Xauthority 并跑到 npmStub
-    const r = await runScript(ctx, ['run', '--host', 'praise-cloud-sg', '--repo-dir', ctx.repo, '--cmd', 'true']);
-    assert.equal(r.code, 3, `预期跑到 cindy 下 npm 失败返回 3（而非缺 Xauthority 返回 1）: ${r.out}`);
-    assert.doesNotMatch(r.out, /找不到桌面 :1 的 Xauthority/);
-    assert.equal(existsSync(join(cindyHome, 'cindy-npm-ran.marker')), true, '应在 cindy 的 HOME 下通过 :1 Xauthority 校验并解包执行');
+    // 1) 未放置 cindyHome/.Xauthority：r_launch 在 r_find_xauth :1 提前退出 1（未走到 r_launch 内 rm -f "$bundle"），
+    //    验证 cleanup() 走 remote_exec 切 cindy 释放锁并删掉 cindyHome/handtest/.incoming-*.bundle，且含单引号 --cmd 在 Bash 3.2 下不破引号
+    const earlyFail = await runScript(ctx, ['run', '--host', 'praise-cloud-sg', '--repo-dir', ctx.repo, '--cmd', "node -e 'console.log(1)'"]);
+    assert.equal(earlyFail.code, 1, `缺 .Xauthority 应返回 1（而非破引号退出 3）: ${earlyFail.out}`);
+    assert.match(earlyFail.out, /找不到桌面 :1 的 Xauthority/);
     assert.equal(existsSync(join(ctx.home, 'handtest')), false, 'SSH 登录账号 HOME 下不应落任何锁或 bundle');
-    assert.equal(existsSync(join(cindyHome, 'handtest', 'handtest.lock')), false, '失败后 cleanup 应释放 cindy 名下的手测锁');
-    const leftovers = readdirSync(join(cindyHome, 'handtest')).filter((n) => n.startsWith('.incoming-'));
-    assert.deepEqual(leftovers, [], 'cleanup 应清理 cindy 名下的 .incoming-*.bundle');
+    assert.equal(existsSync(join(cindyHome, 'handtest', 'handtest.lock')), false, '提前失败后 cleanup 应释放 cindy 名下的手测锁');
+    const earlyLeftovers = readdirSync(join(cindyHome, 'handtest')).filter((n) => n.startsWith('.incoming-'));
+    assert.deepEqual(earlyLeftovers, [], 'r_launch 提前失败时 cleanup 应切 cindy 清理 .incoming-*.bundle');
 
-    // 非法 HANDTEST_REMOTE_USER 返回 2 且不触发 SSH
+    // 2) 放置 cindyHome/.Xauthority 后，含单引号与含换行的 --cmd 均应正常经 remote_exec 切 cindy 跑到 npmStub（返回 3）
+    writeFileSync(join(cindyHome, '.Xauthority'), 'cindy-vnc-1-cookie\n', 'utf8');
+    for (const [label, cmd] of [
+      ['含单引号', "node -e 'setTimeout(() => {}, 90000)'"],
+      ['含换行', 'echo ready\nsleep 90'],
+    ]) {
+      const marker = join(cindyHome, 'cindy-npm-ran.marker');
+      rmSync(marker, { force: true });
+      const r = await runScript(ctx, ['run', '--host', 'praise-cloud-sg', '--repo-dir', ctx.repo, '--cmd', cmd]);
+      assert.equal(r.code, 3, `${label} --cmd 预期跑到 cindy 下 npm 失败返回 3: ${r.out}`);
+      assert.doesNotMatch(r.out, /找不到桌面 :1 的 Xauthority|unexpected EOF/);
+      assert.equal(existsSync(marker), true, `${label} --cmd 应在 cindy 的 HOME 下通过 :1 Xauthority 校验并解包执行`);
+      assert.equal(existsSync(join(ctx.home, 'handtest')), false, 'SSH 登录账号 HOME 下不应落任何锁或 bundle');
+      assert.equal(existsSync(join(cindyHome, 'handtest', 'handtest.lock')), false, '失败后 cleanup 应释放 cindy 名下的手测锁');
+      const leftovers = readdirSync(join(cindyHome, 'handtest')).filter((n) => n.startsWith('.incoming-'));
+      assert.deepEqual(leftovers, [], 'cleanup 应清理 cindy 名下的 .incoming-*.bundle');
+    }
+
+    // 3) 非法 HANDTEST_REMOTE_USER 返回 2 且不触发 SSH
     const badCtx = makeEnv({ env: { HANDTEST_REMOTE_USER: '-bad-user' } });
     try {
       const bad = await runScript(badCtx, ['status', '--host', 'praise-cloud-sg']);

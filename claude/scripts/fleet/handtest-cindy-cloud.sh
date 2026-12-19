@@ -295,10 +295,10 @@ FINISHED=0
 
 # 在目标主机对应桌面宿主账号下执行远端 shell 命令（praise-cloud-sg / sg-cloud 默认切到 cindy）
 remote_exec() {
-  local remote_cmd="$1" ruser sq
+  local remote_cmd="$1" ruser sq s="'" q="'\\''"
   ruser=$(resolve_remote_user "$HOST")
   if [ -n "$ruser" ]; then
-    sq="'${remote_cmd//\'/\'\\\'\'}'"
+    sq="'${remote_cmd//$s/$q}'"
     ssh "${SSH_OPTS[@]}" "$HOST" "if [ \"\$(id -un)\" = '$ruser' ]; then exec bash -c $sq; else exec sudo -n -u '$ruser' -H bash -c $sq; fi"
   else
     ssh "${SSH_OPTS[@]}" "$HOST" "$remote_cmd"
