@@ -37,7 +37,7 @@ node skills/build-accept/scripts/accept.mjs 'owner/repo#123' --pr 'owner/repo#45
     {"id": "SC2", "result": "不通过", "problem": "操作结束后缺少结果", "evidence": "复跑 exit 1，预期有结果，实际为空"},
     {"id": "SC3", "result": "通过", "evidence_kind": "auto", "evidence_source": "M4 PRO 同步管家 state/last_sync_report.json", "evidence": "status OK，5 台在线，5 台自检 pass"},
     {"id": "SC4", "result": "人工手测", "evidence": "请在指定设备确认画面后回复"},
-    {"id": "SC5", "result": "上线后核", "check_at": "2026-12-20T10:00:00+08:00", "check_how": "读两台 due-log.jsonl 24h rate_limit 行", "evidence": "待上线观察满 24 小时后由 BUILD 自核"}
+    {"id": "SC5", "result": "上线后核", "check_at": "2026-12-20T10:00:00+08:00", "check_how": "读两台 due-log.jsonl 24h rate_limit 行", "rehearse_how": "用测试夹具将剩余额度设为 499，运行一轮对账，确认记录 rate_limit 且未派单", "evidence": "待上线观察满 24 小时后由 BUILD 自核"}
   ]
 }
 ```
@@ -46,7 +46,7 @@ node skills/build-accept/scripts/accept.mjs 'owner/repo#123' --pr 'owner/repo#45
 - `static`、`unit`、`contract`、`browser-fixture`、`github-live` 层：填 `"result": "通过"` 和 `evidence` 即可。
 - 真机层（`cindy-mac`、`cindy-windows`、`cindy-linux`）：当 SC 原文未标明「证据：看画面」且验证层未并列 `paid`、证据来自自动化运行结果（如同步管家报告、送测脚本命令与退出码、`local-review` 的 e2e 证据等）时，结果行补上 `"evidence_kind": "auto"` 和非空 `"evidence_source"`（自动化运行来源），即可直接判「通过」，验收评论会标出「自动化证据」与来源；若缺少这两个字段，仍只能填「人工手测」或「不通过」。为避免漏拦（宁可多问一次用户，也不放过一个看画面），真机层 SC 原文只要出现「看画面」（不论是否带引号、反引号、粗体，也不论写在验证层前后），一律不许自动通过。
 - `paid` 层：涉及付费操作，验证层单列或与其它层并列（如 `验证：cindy-mac、paid`）只要包含 `paid`，不论是否带 `evidence_kind`，始终只能填「人工手测」或「不通过」。
-- `上线后核`：用于上线后由 BUILD 自己按期核对的验收项（不适用于 `paid` 或「看画面」），该行必须提供非空 `check_at`（ISO 日期或日期时间，如 `2026-12-20` 或 `2026-12-20T10:00:00+08:00`）和 `check_how`（怎么核），缺了或时间格式非法时脚本拒绝写入；验收评论会逐条写出核对时间和核对方式。
+- `上线后核`：用于上线后由 BUILD 自己按期核对的验收项（不适用于 `paid` 或「看画面」），该行必须提供非空 `check_at`（ISO 日期或日期时间，如 `2026-12-20` 或 `2026-12-20T10:00:00+08:00`）、`check_how`（怎么核）和 `rehearse_how`（没有真实样本时可照做的演练步骤与判据）。缺字段、时间非法或距本次 `--apply` 超过 7 天时拒绝写入。示例时间按实际判定日期调整，建议带时区。验收评论逐行列出三项。
 
 评论首行按以下优先级生成：`不通过` > `待人工手测` > `待上线后核` > `通过`。只有全部未通过项为空且无「人工手测」项、仅剩「上线后核」（可与「通过」并存）时，首行才写成 `[BUILD] 总 issue 验收 · 第 N 次：待上线后核`；此时总 issue 保持打开、不进 `manual-digest.mjs` 每日手测汇总，且输出附带 `lead_cleanup` 让 BUILD 当场先取消置顶再归档 lead。后续核对完成后重跑 `--apply`（全部「通过」即关单并输出 `lead_cleanup`；有项「不通过」则按不通过新建 lead）。
 
@@ -60,7 +60,7 @@ node skills/build-accept/scripts/accept.mjs 'owner/repo#123' --pr 'owner/repo#45
 - 开着且已挂子 issue 全部关闭的 `[总]` issue；
 - BUILD 开出的独立 issue（无子 issue、评论含带 `acceptor_session` 的运行章程、关联 PR 已合并、有交接评论且尚未验收，覆盖开着以及被 PR `Closes` 自动关闭但未验收的独立 issue）。
 
-结果包含每个候选的 issue 引用和要送给 BUILD 的消息（每轮最多 3 条）。
+结果包含每个候选的 issue 引用和要送给 BUILD 的消息（每轮最多 3 条）。最新结论为「待上线后核」时只列到期行和演练做法。扫描脚本在 `BUILD_ACCEPT_STATE_DIR`（默认 `~/.claude/state/build-accept`）保存提醒摘要与时间，同一验收评论的同一组到期行 12 小时内只提醒一次。有新行到期时立即提醒。
 
 ## 看板同步
 
