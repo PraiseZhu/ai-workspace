@@ -596,6 +596,91 @@ describe('lethe-agent Linux & cloud upgrades', () => {
     expect(existsSync(oldLog)).toBe(false);
   });
 
+  it('executePlan enforces strictest maxRecoveryBytes cap when plan.maxRecoveryBytes is large and caller passes stricter maxRecoveryBytes=1', async () => {
+    const root = makeTempDir('lethe-maxrec-cap-');
+    const appData = join(root, 'config');
+    mkdirSync(join(appData, 'CindyGlobal'), { recursive: true });
+    const dbPath = join(appData, 'CindyGlobal', 'cindy.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, source TEXT, working_dir TEXT, worktree_path TEXT, parent_session_id TEXT, remote_host_id TEXT, extra_dirs TEXT, writable_dirs TEXT);');
+    db.close();
+
+    const repo = join(root, 'repo');
+    initGitRepo(repo);
+    const commonDir = git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    const wt = join(repo, '.worktrees', 'untracked-wt');
+    git(repo, ['worktree', 'add', '-b', 'feat/untracked-cap', wt, 'main']);
+    const headOid = git(repo, ['rev-parse', 'refs/heads/feat/untracked-cap']);
+    writeFileSync(join(wt, 'payload.txt'), 'must not lose this data\n');
+
+    const basePlan = {
+      maxRecoveryBytes: 2 * 1024 ** 3,
+      actions: [
+        {
+          id: 'cap-1',
+          repoRoot: repo,
+          commonDir,
+          defaultBranch: 'main',
+          branch: 'feat/untracked-cap',
+          headOid,
+          worktreePath: wt,
+          action: 'remove-worktree-and-branch',
+          pathKind: 'MERGED_EQUIVALENT',
+          untrackedOnly: true,
+          preserveRecovery: true,
+        },
+      ],
+    };
+
+    // 1. Native recovery capture aborts due to caller's stricter maxRecoveryBytes=1 without deleting worktree or branch
+    const nativeRes = await executePlan(basePlan, {
+      appData,
+      maxRecoveryBytes: 1,
+      processProbe: { ok: true, checkPath: () => false },
+    });
+    expect(nativeRes.ok).toBe(false);
+    expect(nativeRes.reclaimed).toBe(0);
+    expect(nativeRes.failed).toBe(1);
+    expect(existsSync(wt)).toBe(true);
+    expect(existsSync(join(wt, 'payload.txt'))).toBe(true);
+    expect(git(repo, ['branch', '--list', 'feat/untracked-cap'])).toContain('feat/untracked-cap');
+
+    // 2. Linux captureRecoveryFn receives strictest Math.min(caller, plan) in both directions
+    const seenMaxBytes = [];
+    const linuxRes = await executePlan(basePlan, {
+      platform: 'linux',
+      appData,
+      maxRecoveryBytes: 1,
+      processProbe: { ok: true, checkPath: () => false },
+      captureRecoveryFn: (opts) => {
+        seenMaxBytes.push(opts.maxBytes);
+        throw new Error('RECOVERY_BUDGET_EXCEEDED: tree bytes');
+      },
+    });
+    expect(linuxRes.ok).toBe(false);
+    expect(linuxRes.failed).toBe(1);
+    expect(seenMaxBytes).toEqual([1]);
+    expect(existsSync(wt)).toBe(true);
+
+    // 3. Symmetric check: stricter plan.maxRecoveryBytes=1 also wins over larger caller cap
+    const symRes = await executePlan(
+      { ...basePlan, maxRecoveryBytes: 1 },
+      {
+        platform: 'linux',
+        appData,
+        maxRecoveryBytes: 2 * 1024 ** 3,
+        processProbe: { ok: true, checkPath: () => false },
+        captureRecoveryFn: (opts) => {
+          seenMaxBytes.push(opts.maxBytes);
+          throw new Error('RECOVERY_BUDGET_EXCEEDED: tree bytes');
+        },
+      },
+    );
+    expect(symRes.ok).toBe(false);
+    expect(seenMaxBytes).toEqual([1, 1]);
+    expect(existsSync(wt)).toBe(true);
+  });
+
   it('lethe-agent CLI accepts --company-git-host and cloud inventory flags without local-values.json', () => {
     const dir = makeTempDir('lethe-cli-flags-');
     const missingLv = join(dir, 'missing-local-values.json');

@@ -25,6 +25,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readObservedLocalArchives, recordLocalArchiveCandidates, toGateDecision, toSessionKind } from './archive-gate.mjs';
 import { lookupBranchPr, lookupCommitPr, lookupNumberPrs, readGitHubNumberedPrState, remoteIdentity } from './cleanup-provider.mjs';
+import { DEFAULT_RECOVERY_MAX_BYTES } from './cleanup-recovery.mjs';
 import { runCloudTmpReclaim } from './cloud-tmp-reclaim.mjs';
 import { canArchiveWorktreeSessions, evaluateSafetyGates, resolveMergedPrByHead } from './lib/branch-equivalence.mjs';
 import { collectInventory, executePlan } from './lethe-agent.mjs';
@@ -1433,7 +1434,7 @@ export async function runFleetSweeper({
         actions,
         pruneExpiredRecovery,
         recoveryRetentionDays: dev.recoveryRetentionDays ?? config.thresholds?.recoveryRetentionDays ?? 30,
-        maxRecoveryBytes: Math.round(maxRecGb * GB),
+        maxRecoveryBytes: Math.min(DEFAULT_RECOVERY_MAX_BYTES, Math.round(maxRecGb * GB)),
         minFreeBytes: Math.round(minFreeGb * GB),
         ...(mode === 'tick' && isCloudCliReclaim ? {
           cliReclaim: {

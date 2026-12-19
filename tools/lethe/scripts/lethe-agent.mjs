@@ -1381,8 +1381,8 @@ export async function executePlan(plan, {
   appData,
   databasesOverride,
   recoveryRootOverride,
-  maxRecoveryBytes = DEFAULT_RECOVERY_MAX_BYTES,
-  recoveryRetentionDays = 30,
+  maxRecoveryBytes,
+  recoveryRetentionDays,
   minFreeBytes,
   detectFreeBytesFn = detectFreeBytes,
   processProbe,
@@ -1395,9 +1395,25 @@ export async function executePlan(plan, {
   cliKillFn,
   cliCurrentUser,
 } = {}) {
-  const effectiveRetentionDays = Number.isFinite(plan?.recoveryRetentionDays) ? plan.recoveryRetentionDays : recoveryRetentionDays;
-  const effectiveMaxRecoveryBytes = Number.isFinite(plan?.maxRecoveryBytes) ? plan.maxRecoveryBytes : maxRecoveryBytes;
-  const effectiveMinFreeBytes = Number.isFinite(plan?.minFreeBytes) ? plan.minFreeBytes : minFreeBytes;
+  const effectiveRetentionDays = Number.isFinite(recoveryRetentionDays)
+    ? recoveryRetentionDays
+    : Number.isFinite(plan?.recoveryRetentionDays)
+      ? plan.recoveryRetentionDays
+      : 30;
+  const hasCallerMaxRec = Number.isFinite(maxRecoveryBytes);
+  const hasPlanMaxRec = Number.isFinite(plan?.maxRecoveryBytes);
+  const effectiveMaxRecoveryBytes = hasCallerMaxRec && hasPlanMaxRec
+    ? Math.min(maxRecoveryBytes, plan.maxRecoveryBytes)
+    : hasCallerMaxRec
+      ? maxRecoveryBytes
+      : hasPlanMaxRec
+        ? plan.maxRecoveryBytes
+        : DEFAULT_RECOVERY_MAX_BYTES;
+  const effectiveMinFreeBytes = Number.isFinite(minFreeBytes)
+    ? minFreeBytes
+    : Number.isFinite(plan?.minFreeBytes)
+      ? plan.minFreeBytes
+      : null;
   const recycleRoot = resolveRecycleRoot({ platform, appData });
   const recoveryRoot = recoveryRootOverride || join(recycleRoot, 'patrol-recovery');
   const lockFile = join(recycleRoot, 'locks', 'lethe-agent.lock');

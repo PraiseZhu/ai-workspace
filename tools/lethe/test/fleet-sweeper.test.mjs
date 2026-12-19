@@ -625,7 +625,7 @@ describe('Linux cloud SSH, multi-cloud /tmp reclaim, and pending_briefing.md san
     const stateDir = makeStateDir();
     const seenPlans = {};
     const tmpCalls = [];
-    const bwh = { ...sgCloud, id: 'bwh-la', displayName: 'US-Linux', sshHost: 'bwh-la', sshHostAlt: undefined, serviceUser: 'cindy', lowPriority: true, minFreeGb: 20, maxRecoveryGb: 3 };
+    const bwh = { ...sgCloud, id: 'bwh-la', displayName: 'US-Linux', sshHost: 'bwh-la', sshHostAlt: undefined, serviceUser: 'cindy', lowPriority: true, minFreeGb: 20, maxRecoveryGb: 1.5 };
     const configOverride = {
       stateDir,
       thresholds: { defaultMinFreeGb: 30, maxRecoveryGb: 25, staleDirtyBacklogDays: 7 },
@@ -670,10 +670,11 @@ describe('Linux cloud SSH, multi-cloud /tmp reclaim, and pending_briefing.md san
     expect(report.alerts.some((a) => a.includes('sg-cindy') && a.includes('超过上限 3 GB'))).toBe(true);
     expect(seenPlans['sg-cindy']).toMatchObject({
       recoveryRetentionDays: 7,
-      maxRecoveryBytes: 3 * 1024 ** 3,
+      maxRecoveryBytes: 2 * 1024 ** 3,
       minFreeBytes: 15 * 1024 ** 3,
       cliReclaim: { enabled: true, retentionDays: 7, tmuxIdleHours: 24, orphanMinHours: 24, killOrphans: true },
     });
+    expect(seenPlans['bwh-la'].maxRecoveryBytes).toBe(Math.round(1.5 * 1024 ** 3));
     // Non-lowPriority cloud runs before lowPriority bwh-la, and bwh-la passes serviceUser='cindy'.
     expect(tmpCalls.map((c) => c.deviceId)).toEqual(['sg-cindy', 'bwh-la']);
     expect(tmpCalls[0].serviceUser).toBeUndefined();
