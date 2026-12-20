@@ -345,7 +345,6 @@ export function checkLocalReviewRecord(gh, { repo, pr, head, pull = null, atMerg
     const mergeMs = Date.parse(pull?.merged_at ?? '');
     if (!Number.isFinite(mergeMs)) return { ok: false, reason: 'PR 缺少有效合并时间，无法核对审查档位标签', checkRun: run, tier };
     const tierEvents = evRes.events.filter((event) => LOCAL_REVIEW_LABEL_SET.has(event?.label?.name));
-    if (tierEvents.length === 0) return { ok: false, reason: '缺少合并时审查档位标签事件，无法核对 local-review 档位', checkRun: run, tier };
     if (tierEvents.length > 0) {
       const active = new Set();
       for (const event of tierEvents) {
@@ -355,13 +354,16 @@ export function checkLocalReviewRecord(gh, { repo, pr, head, pull = null, atMerg
         if (event.event === 'labeled') active.add(event.label.name);
         else if (event.event === 'unlabeled') active.delete(event.label.name);
       }
-      if (active.size !== 1 || !active.has(LOCAL_REVIEW_LABELS[tier])) {
+      if (active.size > 0 && (active.size !== 1 || !active.has(LOCAL_REVIEW_LABELS[tier]))) {
         return { ok: false, reason: `PR 合并时最后审查档位不是 ${LOCAL_REVIEW_LABELS[tier]}`, checkRun: run, tier };
       }
       if (active.size === 0 && tier !== 'full') return { ok: false, reason: 'PR 合并时审查档位已恢复默认，不能按 single 通过', checkRun: run, tier };
     }
-  } else if (labels.length > 0 && !labels.includes(LOCAL_REVIEW_LABELS[tier])) {
-    return { ok: false, reason: `PR 当前缺少 ${LOCAL_REVIEW_LABELS[tier]} 标签`, checkRun: run, tier };
+  } else {
+    const activeTier = labels.filter((name) => LOCAL_REVIEW_LABEL_SET.has(name));
+    if (activeTier.length > 0 && (activeTier.length !== 1 || activeTier[0] !== LOCAL_REVIEW_LABELS[tier])) {
+      return { ok: false, reason: `PR 当前审查档位不是 ${LOCAL_REVIEW_LABELS[tier]}`, checkRun: run, tier };
+    }
   }
   const url = run.html_url ?? `https://github.com/${repo}/commit/${head}/checks?check_run_id=${run.id}`;
   return { ok: true, tier, checkRun: run, url, detail: `依据合并 head 上的 local-review 检查 ${url}（tier=${tier}，状态 completed/success，档位 ${LOCAL_REVIEW_LABELS[tier]}）` };

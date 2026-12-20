@@ -570,6 +570,17 @@ test('#393 SC7：合并 head 上成功的 PraiseWatch local-review 按档位标�
   assert.equal(checkPassRecord([], { pr: 5, head: HEAD, repo: REPO, gh: ghAtMerge, atMerge: true, pull: { merged_at: '2026-12-20T10:00:00Z' } }).ok, false);
 });
 
+test('#393 SC7：普通标签不参与档位判断，双档位冲突拒绝，默认 full 无标签可通过', () => {
+  const run = { id: 101, name: 'local-review', app: { id: 5356740 }, head_sha: HEAD, status: 'completed', conclusion: 'success', external_id: 'tier=full' };
+  const gh = (args) => {
+    if (args[1].includes('/check-runs?')) return { total_count: 1, check_runs: [run] };
+    return [{ event: 'merged', created_at: '2026-12-20T10:00:00Z' }];
+  };
+  assert.equal(checkPassRecord([], { pr: 5, head: HEAD, repo: REPO, gh, pull: { labels: [{ name: 'bug' }] } }).ok, true);
+  assert.equal(checkPassRecord([], { pr: 5, head: HEAD, repo: REPO, gh, pull: { labels: [{ name: '审查:单审' }, { name: '审查:单审+e2e' }] } }).ok, false);
+  assert.equal(checkPassRecord([], { pr: 5, head: HEAD, repo: REPO, gh, atMerge: true, pull: { merged_at: '2026-12-20T10:00:00Z', labels: [] } }).ok, true);
+});
+
 test('#393 SC8：回归标记共用判据保留括号引用排除规则', () => {
   assert.equal(isRegressionIssue({ title: '问题修复（回归）' }), true);
   assert.equal(isRegressionIssue({ title: '说明「（回归）」不是标记' }), false);

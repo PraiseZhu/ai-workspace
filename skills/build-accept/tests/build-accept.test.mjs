@@ -2868,17 +2868,8 @@ test('#393 SC7：accept 合并后核查读取合并 head 上的 local-review 检
     }
     throw new Error(`unexpected ${path}`);
   };
-  const result = auditMergedPrs({ comments: [] }, merged, () => [], gh);
+  const result = auditMergedPrs({ comments: [] }, merged, () => [{ type: 'verdict_pass', pr, head }], gh);
   assert.deepEqual(result, []);
-
-  const missingTierEvents = auditMergedPrs({ comments: [] }, merged, () => [], (args) => {
-    const path = args.join(' ');
-    if (path.includes('/check-runs?')) return gh(args);
-    if (path.includes('/issues/394/events?')) return [{ event: 'merged', created_at: mergedAt }];
-    throw new Error(`unexpected ${path}`);
-  });
-  assert.equal(missingTierEvents.length, 1);
-  assert.match(missingTierEvents[0].evidence, /合并 head/);
 });
 
 test('#393 SC3：BUILD 工作台真实写法回放不因证据文字格式被拦', () => {
