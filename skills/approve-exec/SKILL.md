@@ -8,7 +8,7 @@ trigger: 批准执行
 
 独立 issue 采用 `mode: "direct"` 时不创建 lead。BUILD 先直接派一个执行会话，拿到执行会话地址后再按 `charter.mjs parse-start` 与 `charter.mjs write` 落盘章程。执行会话自己当 lead、自己判定合并，负责登记 dispatch 事件、Draft PR、CI、审查与 e2e、自检、转正式、合并、部署、首轮证据、自动化清理、清工作树和真机项收尾（界面档真机项的出测试包与三层比对在合并前做完）：自检后直接转正式，不发「批准执行待验收」；合并前、合并后都不向 BUILD 发进展或合并结果，闭环做完只把一条 `[批准执行] 交接验收` 发给章程的 `acceptor_session`。
 
-总 issue 模式的执行会话向章程中的 `lead_session` 汇报。direct 模式的执行会话不能向自己回报，发给 BUILD 的 `acceptor_session` 只有交接验收、需要用户点名、改总 issue 范围、事故或卡住 4 种（见 [owner-protocol.md「direct 模式」](references/owner-protocol.md)）。BUILD 只接收消息表中的四种固定前缀。
+总 issue 模式的执行会话向章程中的 `lead_session` 汇报。direct 模式的执行会话不能向自己回报，发给 BUILD 的 `acceptor_session` 只有交接验收、需要用户点名、事故或卡住 3 种（见 [owner-protocol.md「direct 模式」](references/owner-protocol.md)）。BUILD 只接收消息表中的四种固定前缀。
 
 先读 `~/.claude/rules-lib/pr-discipline.md`、`~/.claude/rules-lib/sessions.md` 和 `~/AI-Agent/Claude/capabilities/source/global-rules/task-issue-detail.md`。
 
@@ -35,6 +35,12 @@ trigger: 批准执行
 派发、待验收、通过、要改、已转正式、已交合并请求、卡住、撤回、归档、预审、请示的事件，都先用 `node scripts/event.mjs emit --type <类型> --item <子 issue> …` 写到子 issue 上，再发消息（`batch.mjs` 的 `claim`、`release`、`archived` 已经内含这一步）。不手写这些评论：对账任务、复核和运行报告只认脚本写的标记，消息送丢了事件也还在。
 
 `send_to_session` 发给已有会话时，对方关着会被唤醒，正在跑就排队，这一轮结束后送到。对方被归档、删除或 Agent 起不来时送不到：双方都看回执，送不到就在子 issue 上评论「批准执行未送达：…」，不互相干等（见「执行会话的规矩」和第 4 步）。
+
+## 发给 BUILD 之前
+
+交接验收（handoff）用 `render-acceptance-handoff.mjs post`，内部已经调用生成器，不再调第二次。需要用户点名（need-user）、改总 issue 范围（scope-change）、事故或卡住（incident）先运行 `node skills/approve-exec/scripts/to-build.mjs --mode <lead或direct> --kind <类型> --ref <issue> --topic <稳定主题> --body <正文>`。只发送成功输出的 JSON 中的 `message`。同一 issue 或会话、同类、同主题在本机 30 分钟内去重，退出码 2 不发送，状态异常也停发。主题用问题本身，不加时间或重试序号。
+
+点名必须加 `--reason`，只允许 `admin-merge`（管理员合并）、`skip-gate`（跳过门禁）、`change-ci`（修改 CI）、`user-action`（用户本人操作）、`visual-confirm`（用户看画面确认）。基线旧测失败与规则内取舍不点名。direct 模式禁发「改总 issue 范围」。禁止发「已答复，结案」通知，答复写回原 issue。
 
 ## ⓪ issue 入口
 
@@ -69,7 +75,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
    - `dispatchable`：依赖都已合入，可以开工。全部进第 2 步，一次派完，不排队。
    - `needs_ui_confirm`：作者是 PraiseZhu、档位为样式或交互且尚未派出（没有 PR、没有派发记录）的子 issue，缺「界面稿」段（原因「缺界面稿」）或还没有 PraiseZhu 对当前版本的首行「确认 v<N>」评论（原因「等确认 v<N>」）。lead 遇到 `needs_ui_confirm` 不派、不催用户；看到确认后，先在子 issue「待定问题」的「已定」记一行「确认界面稿 v<N>（评论链接）」，再重跑 status 按 `dispatchable` 派发。
    - `waiting`：在等 `waiting_on` 里的 issue 合进去。依赖被关成「不做」时，发 `[批准执行] 改总 issue 范围 <owner/repo#号>` 给 BUILD，写清问题、选项和推荐。
-   - `needs_decision`：「待定问题」还有没写「已定」的。lead 自己定，把结论写回子 issue，在该条加「已定：…」。需要授权或拍板的事，发 `[批准执行] 需要用户点名 <owner/repo#号>` 给 BUILD，写清问题、选项和推荐。定完重跑第 1 步。
+   - `needs_decision`：「待定问题」还有没写「已定」的。lead 自己定，把结论写回子 issue，在该条加「已定：…」。符合下列五种点名原因的事，发 `[批准执行] 需要用户点名 <owner/repo#号>` 给 BUILD，写清问题、选项和推荐。定完重跑第 1 步。
    - `invalid`：没按模板写。lead 直接补齐格式（只补模板要求的段落和 SC 编号，不改目标、范围和验收内容），在该 issue 记一行（日期、谁补、补了什么），补完重跑 status 照常派；其他子 issue 照常派。
    - `in_progress`：有有效的派发记录。不再派。
    - `needs_owner`：PR 开着，但没有有效的派发记录（会话失联后撤回过，或别处开的 PR）。先用 `list_sessions` 按标题里的 PR 号找实际负责的会话：找到就用 `batch.mjs claim` 补登记；确认没人做就走第 2 步派一个会话接手，brief 会让它接着原 PR 做，不开新 PR。
@@ -103,7 +109,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
    - **对账：交合并请求**（`request_merge`，v3，#105）：Mivo PR 审查放行，或 PraiseZhu/xindong 名下非 Mivo PR 当前 head 通过裁决、CI 全绿，等待超过 10 分钟。依赖没合入时不交。`node scripts/batch.mjs merge-request --pr <owner/repo#号> --root <总 issue> --lead <lead 会话 id>`，把输出的 `pr_merge_input` 交给 `pr-merge` 的 `build-request.mjs`。`route: partner` 交合并伙伴（交出前用 `event.mjs emit --type merge_requested` 记录），`route: self` 按 `pr-merge` 执行。direct 模式必须同时核对当前 head 的 prereview；脚本拒绝时按实际缺项处理。子 PR 的合并授权由 lead 按运行章程、当前 head 的裁决和 `pr-merge` 门禁处理；BUILD 不接收子 PR 合并前验收请求。需要 BUILD 参与时只使用消息表中的 4 种固定前缀。
    - **对账：叫醒 lead**（`wake_lead`）：按消息第二行处理。收到因修复员归档恢复失败当场转来的 `批准执行对账：疏通 <目标地址>` 时，同样按消息里的 `ref` 与目标地址核查该会话并处理，并留意本机修复员已归档。当前 head 缺少通过裁决时按「对账：复核」处理。请示未答复时按「请示」处理。待验收没裁决，做上面的「待验收」；转正式后长时间没有新提交也没有新的审查结论，查审查机和本 PR 的跟进会话；审查放行没进合并队列时，核对 CI、依赖、审查与 e2e 后按章程决定 `request_merge` 或继续等待；审查放行没进合并队列而章程没授权时，发 `[批准执行] 需要用户点名 <owner/repo#号>` 给 BUILD；执行会话送不到，按「会话失联」处理。Mivo PR 已交合并请求或按本仓规则进入合并伙伴队列超过 30 分钟仍未合入时，只读查合并伙伴的队列和车道状态：合并伙伴运行在 M4 PRO，状态文件是 `~/.local/state/praise-merge/lanes.json` 和 `~/.local/state/praise-merge/queue.json`（lead 在 M4 PRO 上直接只读查看；在 M3 MAX 上经 `ssh -o BatchMode=yes -o ConnectTimeout=5 m4-pro` 只读查看，核对 `lanes.json` 的 `paused` 状态和 `queue.json` 中该 PR 的 `status`、`reason`、`after`；读不到状态文件时如实报告缺哪项证据）。车道暂停、PR 被拒、过期或不在队列时，发 `[批准执行] 事故或卡住 <owner/repo#号>` 给 BUILD，写清卡点和恢复动作；无章程时告诉用户卡在哪、具体原因和谁能解；不替合并伙伴合并，不改合并伙伴的状态。合并被堵时，lead 给用户的汇报不能写「不需要你做什么」。
    - **发给执行会话的消息送不到**（回执 `ARCHIVED`、`DELETED`、`AGENT_NOT_READY` 等）：在子 issue 上评论「批准执行未送达：<原消息第一行>（<错误码>）」，发 `[批准执行] 事故或卡住 <owner/repo#号>` 给 BUILD；按「会话失联」处理。`DELIVERY_UNKNOWN` 先 `get_chat_history` 核对再决定是否重发（参数 `{"session_ids":["<会话 id>"],"roles":["user","assistant"],"limit":5}`；键是复数的 `session_ids`）。
-   - **请示**：lead 自己判断；需要授权或拍板的事，发 `[批准执行] 需要用户点名 <owner/repo#号>` 或 `[批准执行] 改总 issue 范围 <owner/repo#号>` 给 BUILD，写清问题、选项和推荐。随后用 `send_to_session` 回复执行会话，送达后跑 `event.mjs emit --type ask_lead --item <子 issue> --resolves <请示事件 id> --note "<结论>"` 结束对账等待。
+   - **请示**：lead 自己判断；符合下列五种点名原因的事，发 `[批准执行] 需要用户点名 <owner/repo#号>` 或 `[批准执行] 改总 issue 范围 <owner/repo#号>` 给 BUILD，写清问题、选项和推荐。随后用 `send_to_session` 回复执行会话，送达后跑 `event.mjs emit --type ask_lead --item <子 issue> --resolves <请示事件 id> --note "<结论>"` 结束对账等待。
    - **卡住**：能在范围内换做法，就把结论发回执行会话。范围或验收标准必须改，或遇到缺权限、缺环境：发 `[批准执行] 事故或卡住 <owner/repo#号>` 给 BUILD，写清缺少的权限、环境或需要调整的范围；
    - **已合并 PR #N**（执行会话发来）、**praise-merge 已合并**（只有 Mivo PR 有）或 lead 按 `pr-merge` 自己合完非 Mivo PR 后，按同一顺序处理。确认 GitHub 上 PR 已合入后，lead 关闭仍开着的对应子 issue。再跑第 1 步的 `batch.mjs status`。`to_archive` 不带 `pinned` 字段，归档前用 cindy_helper `list_sessions` 在会话所在电脑按 id 核对置顶状态，跳过置顶和无法确认状态的会话。对其余会话逐个用 `archive_sessions` 归档。每成功归档一个，就用 `node scripts/batch.mjs archived --item <子 issue> --session <会话 id>` 记下来。GitHub 插件为这个 PR 另开的跟进会话不在 `to_archive` 里：再用 cindy_helper `find_pr_sessions`（参数 `{"pr":{"repo":"owner/repo","number":N}}`）查这个 PR 的关联会话，标题以 `#<号> ` 或 `#<号>-` 开头、仍活跃、未置顶（同样用 `list_sessions` 核对）、不是 lead 自己的，也用 `archive_sessions` 归档，不记 `batch.mjs archived`；只提到过 PR 链接的会话标题不带这个前缀，不动（2026-12-07 复盘：PR #115 合并后，插件开的「#115 …」跟进会话仍活跃）。最后派新放开的子 issue。用户说「继续」时也按这个流程对账。
    - **PR #N 已关闭未合并**。按共用规则「任务 issue 范式」第 14 条「PR 没合就关了」归类处理。

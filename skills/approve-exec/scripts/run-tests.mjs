@@ -45,6 +45,7 @@ export const TEST_FILES = [
   'selfcheck.test.mjs',
   'skill-doc.test.mjs',
   'test_tick_continuation.py',
+  'to-build.test.mjs',
   'verify-pr.test.mjs',
   'wait-check.test.mjs',
 ];

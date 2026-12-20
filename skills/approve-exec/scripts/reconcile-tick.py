@@ -229,6 +229,13 @@ def format_created_fixer(created_id: str | None, self_device: str | None) -> str
     return "NEW_FIXER_SESSION"
 
 
+BUILD_GUIDE = (
+    "修复员指引：仅向 BUILD 报事故时，先用 to-build.mjs --kind incident --session <目标地址> "
+    "--topic <ref及动作> --body <事故首行之后的正文> 做本机 30 分钟去重，退出码 2 不发送。"
+    "成功只发 message，不转发本行。"
+)
+
+
 def compose_unstick(
     target_addr: str,
     action: dict[str, Any],
@@ -250,6 +257,7 @@ def compose_unstick(
         f"派工路由：{route}",
         f"首次叫醒：{iso_utc(first_at)}",
         f"原因：{reason}",
+        BUILD_GUIDE,
     ]
     if on_demand:
         lines.append(
@@ -282,6 +290,8 @@ def compose_escalate(
 
 
 def compose_forward_report(upper_addr: str, body: str) -> str:
+    if body.splitlines()[:1] == ["[批准执行] 事故或卡住"]:
+        body += "\n" + BUILD_GUIDE
     return f"批准执行对账：上报 {upper_addr}\n{body}"
 
 

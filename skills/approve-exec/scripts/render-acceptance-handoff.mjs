@@ -10,6 +10,7 @@ import {
   closeoutProblems,
   normalizeAutomationCleanup,
 } from './lib/closeout.mjs';
+import { toBuild } from './to-build.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readComments, readIssue } from './lib/github.mjs';
 import { parseIssueRef, sectionText, splitSections } from './lib/issue.mjs';
@@ -300,7 +301,7 @@ export function preflightHandoff({ gh, root, comments, authors, charter, check, 
 }
 
 /** 先做只读自检，全齐后贴（或重交更新）评论，再返回可原样发送的 BUILD 消息。同一轮重试复用已发的交接。 */
-export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(), resubmit = false, supplementUrl = null }) {
+export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(), stateDir, resubmit = false, supplementUrl = null }) {
   const root = parseIssueRef(rootRef);
   if (!Number.isSafeInteger(round) || round < 1) throw new Error('--round 要填正整数');
   const path = `repos/${root.repo}/issues/${root.number}/comments`;
@@ -325,24 +326,35 @@ export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(),
   const body = renderAcceptanceHandoff({ ledger: { root, run_id: '—' }, check, result, scs: preflight.scs, n: round, now });
   if (LOCAL_PATH_RE.test(body)) throw new Error('交接正文含本机绝对路径');
 
-  let commentUrl = existing?.html_url;
-  if (!existing) {
-    commentUrl = gh(['api', '-X', 'POST', path, '-f', `body=${body}`])?.html_url;
-  } else if (resubmit) {
-    if (!Number.isSafeInteger(existing.id) || existing.id < 1) {
-      throw new Error(`无法更新 ${root.ref} 第 ${round} 次交接评论：缺少有效的评论 id`);
-    }
-    const updated = gh(['api', '-X', 'PATCH', `repos/${root.repo}/issues/comments/${existing.id}`, '-f', `body=${body}`]);
-    commentUrl = updated?.html_url || existing.html_url;
-  }
-  const targetUrl = verifiedSupplementUrl || commentUrl;
-  if (!targetUrl) throw new Error(`${root.ref} 第 ${round} 次交接评论缺链接，请核对 GitHub 回执`);
+  // 普通重试按已发布的证据去重。重交只比较正文，忽略自动生成的验收时间。
+  const published = existing && !resubmit ? existing.body : body;
+  const evidence = published.split(/\r?\n/).slice(2).join('\n');
+  const topic = JSON.stringify([verifiedSupplementUrl, evidence]);
+  let targetUrl;
+  const { message } = toBuild({
+    kind: 'handoff', ref: root.ref, round, topic, stateDir, now: Date.parse(now),
+    body() {
+      let commentUrl = existing?.html_url;
+      if (!existing) {
+        commentUrl = gh(['api', '-X', 'POST', path, '-f', `body=${body}`])?.html_url;
+      } else if (resubmit) {
+        if (!Number.isSafeInteger(existing.id) || existing.id < 1) {
+          throw new Error(`无法更新 ${root.ref} 第 ${round} 次交接评论：缺少有效的评论 id`);
+        }
+        const updated = gh(['api', '-X', 'PATCH', `repos/${root.repo}/issues/comments/${existing.id}`, '-f', `body=${body}`]);
+        commentUrl = updated?.html_url || existing.html_url;
+      }
+      targetUrl = verifiedSupplementUrl || commentUrl;
+      if (!targetUrl) throw new Error(`${root.ref} 第 ${round} 次交接评论缺链接，请核对 GitHub 回执`);
+      return targetUrl + '\n自动化删除清单：' + preflight.cleanupText;
+    },
+  });
   return {
     ok: true,
     root: root.ref,
     comment_url: targetUrl,
     target_session_id: charter.acceptor_session,
-    message: `${firstLine} ${root.ref}\n${targetUrl}\n自动化删除清单：${preflight.cleanupText}`,
+    message,
   };
 }
 
