@@ -67,3 +67,15 @@ test('dry-run、静默窗、发送失败都不消费异常，送达后去重，�
 test('废止规则的落地单不巡检', () => {
   assert.deepEqual(activeLandings('### AB-1 旧（已废止，见 AB-2）\n- 落地：a/b#1\n### AB-2 新\n- 落地：a/b#2'), ['a/b#2']);
 });
+
+test('已合并的落地 PR 静默跳过，仍检查后续落地单，未知状态报错', () => {
+  const check = state => collectAlerts({
+    readMain: () => ({ refs: ['a/b#1', 'a/b#2'] }),
+    gh(args) {
+      if (args[0] === 'pr') return [];
+      return args[2] === '1' ? { state, stateReason: '' } : { state: 'CLOSED', stateReason: 'NOT_PLANNED' };
+    },
+  });
+  assert.deepEqual(check('MERGED'), ['a/b#2 已关闭为 NOT_PLANNED']);
+  assert.throws(() => check('UNKNOWN'), /落地单状态未知/);
+});

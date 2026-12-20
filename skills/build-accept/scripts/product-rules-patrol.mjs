@@ -47,7 +47,7 @@ export function collectAlerts({ readMain = baseline, gh = ghJson } = {}) {
     const match = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(ref);
     if (!match) throw new Error('落地单引用无效');
     const issue = gh(['issue', 'view', match[2], '--repo', match[1], '--json', 'state,stateReason']);
-    if (!['OPEN', 'CLOSED'].includes(issue.state)) throw new Error('落地单状态未知');
+    if (!['OPEN', 'CLOSED', 'MERGED'].includes(issue.state)) throw new Error('落地单状态未知');
     if (issue.state === 'CLOSED' && issue.stateReason === 'NOT_PLANNED') alerts.push(ref + ' 已关闭为 NOT_PLANNED');
   }
   for (const author of PRODUCT_AUTHORS) {
