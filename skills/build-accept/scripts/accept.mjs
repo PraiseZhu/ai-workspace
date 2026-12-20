@@ -14,6 +14,7 @@ import {
   auditMergedPrEntries,
   buildRunWhitelist,
   closeoutProblems,
+  mergedPrPassEvidence,
 } from '../../approve-exec/scripts/lib/closeout.mjs';
 import {
   BUILD_PREMERGE_EXCLUDED_REPOS,
@@ -198,7 +199,7 @@ export function linkedPulls(gh, child) {
     seen.add(ref);
     if (!matchesChildPull(issue.body, repo, child.ref)) continue;
     const pr = gh(['api', `repos/${repo}/pulls/${number}`]);
-    prs.push({ ref, state: pr.state, merged: Boolean(pr.merged_at), head: pr.head?.sha, url: pr.html_url });
+    prs.push({ ref, state: pr.state, merged: Boolean(pr.merged_at), head: pr.head?.sha, mergeCommit: pr.merge_commit_sha ?? undefined, url: pr.html_url });
   }
   return prs.sort((a, b) => a.ref.localeCompare(b.ref));
 }
@@ -288,6 +289,7 @@ const ROOT_REVISION_GRAPHQL = `query($owner:String!,$name:String!,$number:Int!){
                     number
                     state
                     merged
+                    mergeCommit { oid }
                     headRefOid
                     url
                     body
@@ -308,9 +310,12 @@ function computeRevision(ref, rawBody, subIssues, handoffs, rootPrs = null) {
   const handoff = handoffs.at(-1)?.comment;
   const latestHandoff = handoff && { id: handoff.id, body: handoff.body };
   const body = markScs(rawBody, scope.heading, new Map(scope.items.map(({ id }) => [id, true])));
-  const payload = rootPrs === null
-    ? { ref, body, subIssues, latestHandoff }
-    : { ref, body, subIssues, prs: rootPrs, latestHandoff };
+  // mergeCommit 只用于校验回执，保持存量扫描和验收去重使用相同的版本依据。
+  const revisionPrs = (prs) => prs.map(({ mergeCommit, ...pr }) => pr);
+  const payload = {
+    ref, body, subIssues: subIssues.map(row => ({ ...row, prs: revisionPrs(row.prs) })),
+    ...(rootPrs === null ? {} : { prs: revisionPrs(rootPrs) }), latestHandoff,
+  };
   const revision = hashObject(payload);
   return { scope, revision };
 }
@@ -350,6 +355,7 @@ export function linkedPullsFromGraphql(gh, child, timelineItems) {
       state: src.state === 'OPEN' ? 'open' : 'closed',
       merged: Boolean(src.merged),
       head: src.headRefOid,
+      mergeCommit: src.mergeCommit?.oid,
       url: src.url,
     });
   }
@@ -497,6 +503,9 @@ export function inspect(gh, ref) {
   const standaloneUiMockup = report.standalone
     ? readUiMockupSummary(gh, report.root.repo, report.root.issue, report.comments)
     : null;
+  const merged = (report.standalone ? [{ ref: report.root.ref, prs: report.rootPrs ?? [] }] : report.subIssues)
+    .flatMap(({ ref: item, prs }) => prs.filter((pr) => pr.merged).map((pr) => ({ item, ...pr })));
+  const eventsFor = childEventsReader(gh, report);
   return {
     root: report.root.ref,
     ...(report.standalone ? { standalone: true } : {}),
@@ -516,6 +525,7 @@ export function inspect(gh, ref) {
     latest_verdict: report.verdicts.at(-1)?.result ?? null,
     closeout: handoffCloseout(report.handoffs.at(-1)),
     lead: report.lead,
+    ...(merged.length ? { merged_pr_audit: mergedPrPassEvidence({ merged, gh, eventsFor }) } : {}),
   };
 }
 
@@ -552,7 +562,8 @@ function checkResult(input, report, now) {
         throw new Error(`${item.id}（${item.layer}）已标明「证据：看画面」，只能填人工手测或不通过`);
       }
     }
-    if (row.result === '通过' && DEVICE_LAYERS.has(item.layer)) {
+    const isDeviceAutoPass = DEVICE_LAYERS.has(item.layer) && row.result === '通过';
+    if (isDeviceAutoPass) {
       if (row.evidence_kind !== 'auto' || typeof row.evidence_source !== 'string' || !row.evidence_source.trim()) {
         throw new Error(`${item.id}（${item.layer}）填通过时必须提供 evidence_kind: "auto" 和非空 evidence_source，否则只能填人工手测或不通过`);
       }
@@ -565,7 +576,6 @@ function checkResult(input, report, now) {
       throw new Error(`${item.id} 需填写 problem`);
     }
     const problem = row.result === '不通过' ? row.problem.trim() : undefined;
-    const isDeviceAutoPass = DEVICE_LAYERS.has(item.layer) && row.result === '通过';
     const isPostLaunch = row.result === '上线后核';
     return {
       ...item,

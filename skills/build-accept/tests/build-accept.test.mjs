@@ -37,7 +37,6 @@ const renderHandoff = () => renderAcceptanceHandoff({
   result: { conclusion: '已完成', sc: [{ id: 'SC1', result: '通过', evidence: '证据' }] },
   scs: [{ id: 'SC1' }], now, n: 1,
 });
-
 const eventComment = (event, id = 901, ref = 'xindong/example#11') => ({
   id,
   body: `批准执行通过 ${ref}\n\n<!-- approve-exec:event v1 ${JSON.stringify({
@@ -1146,11 +1145,12 @@ test('#126 SC1 lead 自动置顶、换 lead 先取消旧置顶、关总 issue �
 });
 
 test('#139 SC1 真机层（cindy-mac / cindy-windows / cindy-linux）带自动化证据可直接判通过、关闭总 issue 并标出自动化证据与来源', () => {
-  for (const [layer, source] of [
+  for (const [layer, label] of [
     ['cindy-mac', 'M4 PRO 同步管家 state/last_sync_report.json'],
     ['cindy-windows', 'fleet-pr-test.sh run win exit 0（PC 装配空跑 JSON 无报错）'],
     ['cindy-linux', 'GitHub Actions / cindy-cloud 自动化检查日志 run #9001'],
   ]) {
+    const source = label;
     const f = github({ layer });
     const inspected = inspect(f.gh, root);
     assert.equal(inspected.sc[1].layer, layer);
@@ -2847,4 +2847,38 @@ test('#238 事后核查合并时刻标签状态：合并后摘标通过、合并
   ]);
   assert.equal(missingMergedEvent.length, 1);
   assert.match(missingMergedEvent[0].evidence, /缺少 merged 事件/);
+});
+
+test('#393 SC7：accept 合并后核查读取合并 head 上的 local-review 检查', () => {
+  const repo = 'PraiseZhu/ai-workspace';
+  const pr = 394;
+  const head = 'a'.repeat(40);
+  const mergedAt = '2026-12-20T10:00:00Z';
+  const merged = [{ item: `${repo}#393`, ref: `${repo}#${pr}`, head, pull: { merged_at: mergedAt } }];
+  const gh = (args) => {
+    const path = args.join(' ');
+    if (path === `api repos/${repo}/commits/${head}/check-runs?per_page=100&page=1`) {
+      return { total_count: 1, check_runs: [{ id: 7, name: 'local-review', app: { id: 5356740 }, head_sha: head, status: 'completed', conclusion: 'success', external_id: 'tier=single', html_url: 'https://github.com/PraiseZhu/ai-workspace/runs/7' }] };
+    }
+    if (path === `api repos/${repo}/issues/${pr}/events?per_page=100&page=1`) {
+      return [
+        { event: 'labeled', label: { name: '审查:单审' }, created_at: '2026-12-20T09:59:00Z' },
+        { event: 'merged', created_at: mergedAt },
+      ];
+    }
+    throw new Error(`unexpected ${path}`);
+  };
+  const result = auditMergedPrs({ comments: [] }, merged, () => [{ type: 'verdict_pass', pr, head }], gh);
+  assert.deepEqual(result, []);
+});
+
+test('#393 SC3：BUILD 工作台真实写法回放不因证据文字格式被拦', () => {
+  const f = github({ layer: 'cindy-mac' });
+  const inspected = inspect(f.gh, root);
+  const out = apply(f.gh, root, judgment(f.gh, [
+    pass('SC1'),
+    { id: 'SC2', result: '通过', evidence_kind: 'auto', evidence_source: 'BUILD 在工作站复跑（工作台仓 main a01699c）', evidence: 'exit 0' },
+  ]), f.writer);
+  assert.equal(out.state, 'closed');
+  assert.equal(inspected.sc[1].layer, 'cindy-mac');
 });

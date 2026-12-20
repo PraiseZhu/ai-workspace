@@ -22,7 +22,7 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isMain, parseArgs } from './lib/common.mjs';
-import { parseDeps, parseHeader, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
+import { isRegressionIssue, parseDeps, parseHeader, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
 import { ghAppEnv, ghAuthors, ghRunner, readIssue, readComments, readOpenTaskPrFiles, readPrFileEntries, readSiblingIssues } from './lib/github.mjs';
 import { parseEvents } from './event.mjs';
 import { selectDepStatus, selectOpenTaskPrs } from './batch.mjs';
@@ -306,7 +306,7 @@ export function checkPr({
     const reviewMachine = isNewMivoRepo(repo)
       ? readNewMivoReviewMachine(gh, { repo, pr, head: actualHead, prData: p })
       : null;
-    const pass = checkPassRecord(events, { pr, head: actualHead, repo, reviewMachine });
+    const pass = checkPassRecord(events, { pr, head: actualHead, repo, reviewMachine, gh, pull: p });
     add('review_e2e_record', pass.ok, pass.detail);
     return {
       ok: out.every((c) => c.ok),
@@ -379,8 +379,7 @@ export function checkPr({
 
   // 完成证明与反证（#114 SC8）：有仓库卡时调用 verify-pr.mjs；无仓库卡写「无仓库卡，未检查」并通过。
   // 只读 issue，排除说明文字中引用的标记（如「（回归）」）。
-  const regression = [issue.title, ...sc.map((item) => item.text), ...manual.map((item) => item.text)]
-    .some((text) => /(?<![「“`])（回归）(?![」”`])/.test(text ?? ''));
+  const regression = isRegressionIssue({ title: issue.title, sc, manual });
   const verifyRes = verifyPr({
     regression,
     repo,

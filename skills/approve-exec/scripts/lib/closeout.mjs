@@ -97,6 +97,10 @@ export function auditMergedPrEntries({ merged, direct = false, eventsFor, gh = n
   for (const { item, ref: prRef, head, pull = null } of merged ?? []) {
     const { repo, number } = parseIssueRef(prRef);
     const events = eventsFor(item);
+    let pullData = pull;
+    if (gh && (!pullData || typeof pullData !== 'object' || !pullData.merged_at)) {
+      try { pullData = gh(['api', `repos/${repo}/pulls/${number}`]); } catch { pullData = pull; }
+    }
     const verdict = events.filter((event) => event.type === kind && event.pr === number).at(-1) ?? null;
     if (!verdict) {
       problems.push({ pr: prRef, problem: `${item} 没有 ${kind} 记录`, evidence: `合并 head ${head ?? '未知'}` });
@@ -114,20 +118,39 @@ export function auditMergedPrEntries({ merged, direct = false, eventsFor, gh = n
     const reviewMachine = newMivo
       ? readNewMivoReviewMachine(gh, { repo, pr: number, head, prData: pull, atMerge: true })
       : null;
-    const pass = checkPassRecord(events, { pr: number, head, repo, reviewMachine });
+    const pass = checkPassRecord(events, { pr: number, head, repo, reviewMachine, gh, pull: pullData, atMerge: true });
     if (!pass.ok) {
       problems.push({
         pr: prRef,
         problem: newMivo
           ? `合并 head ${head} 上审查与 e2e 核查不通过`
           : `合并 head ${head} 上没有审查与 e2e 通过的记录`,
-        evidence: newMivo
+        evidence: pass.detail || (newMivo
           ? pass.detail
-          : `${item} 在该 head 上的事件备注都没写「审查：通过」和「e2e：通过」`,
+          : `${item} 在该 head 上的事件备注都没写「审查：通过」和「e2e：通过」`),
       });
     }
   }
   return problems;
+}
+
+/** 只读展示已合并子 PR 的审测依据，供 accept inspect 输出可核查的 local-review 链接。 */
+export function mergedPrPassEvidence({ merged, gh = null, eventsFor = () => [] } = {}) {
+  return (merged ?? []).map(({ item, ref: prRef, head, pull = null }) => {
+    const { repo, number } = parseIssueRef(prRef);
+    let pullData = pull;
+    if (gh && (!pullData || typeof pullData !== 'object' || !pullData.merged_at)) {
+      try { pullData = gh(['api', `repos/${repo}/pulls/${number}`]); } catch { pullData = pull; }
+    }
+    let events = [];
+    try { events = eventsFor(item); } catch { events = []; }
+    const pass = checkPassRecord(events, { pr: number, head, repo, gh, pull: pullData, atMerge: true });
+    return {
+      pr: prRef, head, ok: pass.ok,
+      detail: pass.detail ?? '未找到合并 head 上的 local-review 依据',
+      ...(pass.review_source === 'local-review' ? { source: 'local-review' } : {}),
+    };
+  });
 }
 
 /** 规范化交接证据里的自动化删除清单（非空字符串或非空字符串数组）；缺失或空返回 null。 */
