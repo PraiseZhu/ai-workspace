@@ -12,7 +12,7 @@ trigger: 批准执行
 
 先读 `~/.claude/rules-lib/pr-discipline.md`、`~/.claude/rules-lib/sessions.md` 和 `~/AI-Agent/Claude/capabilities/source/global-rules/task-issue-detail.md`。
 
-2026-11-07 改版（用户定）：不建台账。2026-11-14 v3（用户定，PraiseZhu/approve-exec#101）：进度仍然只从 GitHub 现算，不存状态；每个等待由对账任务看着，到期就叫醒该做事的会话；授权和取舍在开工时一次写进运行章程。lead 派完就停，只在收到消息时醒来；执行会话推进到正式 PR 后继续跟进，直到 PR 合并或关闭。谁叫醒谁：
+进度从 GitHub 现算，不建台账。开工时把授权和取舍写进运行章程。lead 派完就停，对账任务到期叫醒对应会话。执行会话跟进到 PR 合并或关闭。
 
 | 消息第一行 | 谁发 | 发给谁 | 什么时候 |
 |---|---|---|---|
@@ -66,10 +66,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
 
 （v3，#105）用户直接对 lead 发起、消息未带章程时，入口是总 issue 就在第 1 步之前把下面几项一次问清（入口消息里已经说了的不再问），写成章程文件后 `node scripts/charter.mjs write --root <总 issue> --json <文件>`：审查放行后是否由 lead 自动交合并请求、对哪些目标分支生效（`main`、`integration/*`）；两个 PR 改同一个文件时串行还是并行；预审开在哪一档（`feature` / `all` / `off`）；是否允许预开工；同时在跑的执行会话上限；谁做实机手测；用户授权的原话；lead 会话的跨电脑地址（上一段备好的）。字段说明见 README「运行章程」。没有章程也能派，但对账任务不管这个 run，合并照旧等用户说「合并」。章程没写的事一律不自动做。lead 换人时发一条新章程。
 
-**阶段 PR 收口授权。** 开阶段时，lead 一次说清并取得以下授权需要用户当次授权时发 `[批准执行] 需要用户点名 <owner/repo#号>` 给 BUILD；入口或本任务中已给出的授权直接沿用。把本阶段、同步方向和目标分支写进总 issue「已定决策」，授权原话原样存进章程 `user_words`；本授权只覆盖列明的阶段同步 PR，派发同步会话时用 `--user-words` 带上相关原话：
-- 同步 PR 把 main 合进 `integration/*` 或本阶段已授权的其他目标分支。由阶段 PR 验收的 SC 在正文状态列写「在 owner/repo#PR号 上验收」，填写实际阶段 PR 号；开阶段时尚无 PR 号就先记验收归属，开出阶段 PR 后、同步 PR 转 Ready 前补齐引用。具体状态格式以共享 `templates/pr-body.md` 和 `check-pr-body.sh` 为准。
-- 同步 PR：新 Mivo 仓（`xindong/cindy-mivo-plugin`）不预审、不派本地审查 Worker，本地只做 e2e、审查取审查机放行（当前 head 的 `review-pr` / `review-pr (integration)` 检查结论为 success、标题不含「自动放行」，且 PR 带 `mivo-review:merge-ready` 标签），先在当前 head 用 `node scripts/event.mjs emit --type prereview --item <子 issue> --pr <号> --head <审过的 head> --note "审查：放行（审查机，<review-pr 检查链接>）；e2e：通过（<Worker 或报告编号>）"` 记一条事件并跑 `node scripts/check-pr.mjs --item <子 issue> --pr <号> --stage merge` 通过（两处例外——当前 head 的 `review-pr` 标题含「自动放行」或 PR 走加急 admin 合并——以及老仓 `xindong/mivo-canvas-plugin` 同步 PR 仍须本地单审和 e2e 通过后写 `审查：通过（<Worker 或报告编号>）；e2e：通过（<Worker 或报告编号>）`），lead 再按 `pr-merge` 逐个手动发送 `praise-merge/request@1` 给 Mivo 合并伙伴，每个请求仅含这一个同步 PR。请求的 `authorization_text` 写明「阶段收口授权」、所属阶段、该同步 PR 的完整引用（`owner/repo#号`）和用户授权原话，附当前 head 的验证证据和通知地址；伙伴继续核对真实 CI、审查和分支保护。普通子 PR 继续按原规则合并，其他仓仍由 lead 按既有合并分工处理。
-- 同步发生冲突时，执行会话在任务工作树里按两侧意图合并，保留目标分支的阶段改动并验证受影响行为，事后报告冲突文件、处理依据和验证结果。确实无法判断两侧意图或需改范围、验收标准时，按「卡住」处理。
+**阶段同步。** 阶段同步只逐个授权，先检查目标分支和冲突处理规则。执行前必读并遵循 [专项操作](references/operations.md#阶段同步)。
 
 1. **看现状。** 先读总 issue 的目标与背景、已定决策和并行/串行原则，核对每个子 issue「依赖」写的先后关系和总 issue 一致；不一致先改子 issue（按任务 issue 范式记一行变更），再派。然后 `node scripts/batch.mjs status --issue <ref>`。每个子 issue 只有八种状态：
    - `dispatchable`：依赖都已合入，可以开工。全部进第 2 步，一次派完，不排队。
@@ -128,45 +125,16 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
 
    再跑 `node scripts/reconcile.mjs --root <总 issue> --report`，把输出的运行报告（含本 run 会话 ID、PR 链接与上面的「自动化删除清单」）贴到总 issue（各阶段用时、审查轮数、判通过后新增提交数，用来和以前的 run 对比）。运行报告的「类型」「模型」取最近一次派发事件的实际 `route`；旧事件没有路线时写「未记录」，不按当前默认路线倒推。有 `acceptor_session` 的总 issue 按下面「交接给 BUILD」送交验收，由 BUILD 验收和关闭。缺这个字段时，照旧向用户报告全部合入及验证情况。执行会话 PR 合并前不归档；PR 合并后由 lead 按 `to_archive` 归档（第 4 步，收工时在完成自动化清理后再确认全部执行会话已归档）。全设备只有一个扫地僧，跑在 M4 PRO 上，经 SSH 清理各台电脑。遗漏的会话按 M4 PRO 扫地僧的归档规则（见 [ai-workspace PR #71](https://github.com/PraiseZhu/ai-workspace/pull/71)）兜底归档（扫地僧只留作会话归档兜底，分支和工作树由 lead 在本步按磁盘核对自行清理）。
 
-   **交接给 BUILD。** 对照 GitHub 上已合入的子 PR、lead 裁决和总 issue 的整体验收项，写交接证据文件（须填完整 `result.closeout` 五步与 `result.automation_cleanup` 自动化删除清单）。轮次第一次填 1，修复后取对应修复要求的轮次加 1。用 `node scripts/render-acceptance-handoff.mjs post --root <总 issue> --round <轮次> --json <交接证据文件>` 发布交接评论：脚本发评论前会先跑一次只读自检（核对全部已合并子 PR 在合并 head 上有带「审查：通过」「e2e：通过」的 `verdict_pass` 或新 Mivo 审查机放行 + e2e 记录、`result.closeout` 五步及 `target`/`source`/`checked_at` 和白名单齐全、自动化删除清单与运行报告齐全、GitHub 读取无失败），任一项缺漏或读不到都会非 0 拦下且不发评论、不输出 `message`，补齐后再重跑。自检通过后把脚本输出的 `message`（第一行是 `[批准执行] 交接验收 · 第 n 次 <owner/repo#总号>`，第二行是评论链接，第三行起是 `自动化删除清单：…`）通过 `send_to_session` 发送给 `target_session_id`（章程的 `acceptor_session`）。被 BUILD 退回时（无论是自动化残留、缺自动化删除清单、收尾清单不全退回，还是验收不通过要求补证）：补证写进 issue 评论，再只发一条 `[批准执行] 交接验收 · 第 N 次 <ref>` 重交；不发没带 4 种前缀的消息，每次退回后只发这一条。重交消息第二行的链接必须能让 BUILD 读到补证，指向补证评论或已更新的交接评论（同轮退回补证用 `--resubmit` 更新该轮交接评论，或先贴补证评论再传 `--supplement-url <补证评论链接>`；新轮次则用下一轮 `--round` 发布新交接评论）。交接后若 BUILD 的验收结论是「待上线后核」，BUILD 会当场取消置顶并归档 lead，后续上线后核不过时由 BUILD 新建 lead；lead 不要让用户别归档或保留本会话等上线后核。
+**交接验收。** 交接给 BUILD 前逐项核对 SC、证据、真机项与未实测项，按要求生成交接内容。待上线后核时由 BUILD 当场归档 lead，后核失败再新建 lead。执行前必读并遵循 [专项操作](references/operations.md#交接验收)。
 
-   证据文件写 `check.rows`（每个子 issue 一行，带 `ref`、`pr`、`merged`、`accepted_head`、`current_head`、`head_moved`、`lane`、`pushed_after_ready`；计划时已关闭的写 `state: "closed"`）和 `result`。`result` 含 `conclusion`、全量 `sc`（每项 `id`、`result`、`evidence`，可加 `hint`）、`closeout`（`residual_schedules` 与按 `owner/repo#PR号` 分的五步 `deploy`/`first_run`/`schedules_deleted`/`worktree_cleaned`/`archived`）与 `automation_cleanup`（自动化删除清单），可加字符串数组 `focus`、`not_verified`、`post_launch`、`scope`。未跑的人工作业按「勾选子 issue 验收项」标记。发消息前确认评论链接有效；已贴评论时重复运行会复用同轮链接（补证重交加 `--resubmit`）。投递回执为 `DELIVERY_UNKNOWN` 时先查收件会话；确实未送达时记录错误和评论链接，告知用户。
+**勾选子 issue 验收项。** 只勾当前 head 已验证的项。界面真机比对由执行会话按 `global-rules/real-device-check.md` 在合并和清理工作树前完成，附对照页地址和脱敏后的测试包路径。交接时 lead 只核对证据在不在，缺了打回执行会话补齐，不自己补跑。
 
-**勾选子 issue 验收项。**
+**收到修复要求。** 按[交接验收](references/operations.md#交接验收)处理修复子单，核实合入和关单后再交接。
 
-lead 判通过时，把当前 head 有证据的子 issue SC 编号交给 `node scripts/batch.mjs mark-sc --issue <子 issue> --sc 1,3`。没有可勾项时跳过命令；脚本报错就先核对正文和裁决再继续。未实测的 `cindy-mac`、`cindy-windows`、`cindy-linux`、`paid` 项留空，交接前按以下流程分流：
-- **界面档真机项**（样式档或交互档且有 `cindy-mac` / `cindy-windows` / `cindy-linux` SC，不论标「证据：自动」还是「证据：看画面」）：执行会话在提审前、合并前按 `global-rules/real-device-check.md` 做完；提审时没做完的，lead 判「要改」打回；交接时 lead 只核对证据在不在，缺了打回执行会话补齐，不自己补跑，也不在合并或清工作树后补跑（补跑会用对照页覆盖总站上已发布的交互演示，`fail` 也拦不住已合入的 PR）。流程是：出测试包、装到测试机、按形态清单和流程清单只截插件区域并存界面结构、跑三层比对并随 PR 演示发布对照页；「证据：自动」且三层全过写「证据：自动」与对照页地址，「请人看」、标了「证据：看画面」或代测卡住未能完成的项，在交接评论里标「人工手测」，写明谁测、何时测、怎么测（卡住时写明代测卡在哪），并附**对照页地址**（`.../real/index.html` 与 `.../real/result.json`）和**测试包路径**（附脱敏后的 `test-pack.mjs` 输出 JSON，含 `name`、`package`、`sha256`，`package` 把家目录前缀替换为 `~/` 或相对路径，不含本机绝对路径）；合并后卸载测试包。
-- **非界面档真机「证据：自动」项**：先派一个 `praise-handtest` 代测会话拿到自动证据再交接——选有所需数据的电脑，操控前用 `list_machines` 确认 idleSeconds ≥ 1800（闲置 ≥ 1800 秒）且不是用户所在电脑，屏幕操作限时 15 分钟，不发起计费生成，装插件只装本 PR 对应的这一个构建（界面档用测试包）并在点确认前先截图权限清单（用户「批准执行」与常设授权覆盖「为验收本 issue 装一次本 PR 对应构建」，只限那一个插件、那一个版本、那一次安装；装别的、迁移作品库、退出 Cindy 仍不做）；拿到自动证据后按实测结果填交接，代测无法完成时在交接评论里标「人工手测」，并写明代测卡在哪以及谁测、何时测、怎么测。
-- **`paid` 层与非界面档「证据：看画面」项**：留给用户确认，在交接评论里标「人工手测」，写明谁测、何时测、怎么测。
-
-若未实测项属于子 issue 而非总 issue 的 SC，把子 issue 与编号列进 `result.not_verified`（界面档真机项同样附对照页地址和测试包路径）。
-
-**收到修复要求。**
-
-1. 收到以 `总 issue 修复要求 <owner/repo#总号> · 第 n 次` 开头的消息，或 BUILD 重开 lead 时附带的 `repair`，按原轮次处理。单独收到时用 `node scripts/charter.mjs parse-repair --message <消息文件>` 取 `root`、`round` 和各 SC 的问题、证据。核对这是本会话负责的总 issue，且 GitHub 上有对应轮次的 BUILD「不通过」评论和同样的修复要求。
-2. 按任务 issue 范式在同一总 issue 下开修复子 issue，把有证据的问题、受影响 SC、复现办法写入验收标准。给修复子 issue 回链 BUILD 评论并记录其轮次和所覆盖的 SC。重试时先查已有子 issue，对同一轮同一问题补挂或接续已有记录。挂好后更新总 issue 清单，回到第 1、2 步查依赖并派出。
-3. 本轮修复子 PR 全部合入且对应子 issue 关闭后，按第 5 步交接第 n+1 次。用该轮的新证据；旧轮次的重复消息沿用已登记的修复和交接。
-
-**合并通知。** 只有 Mivo PR 有伙伴通知。转正式且 `check-pr.mjs --stage ready` 通过后，运行 `node scripts/batch.mjs notify --pr <owner/repo#号> --lead-address <lead 的跨电脑地址>`，将输出消息发给合并伙伴；合入后伙伴发 `praise-merge 已合并 <owner/repo>#<号>`。
-
-- 老仓 `xindong/mivo-canvas-plugin` 使用 `review:merge-ready` 作为审查放行标签，目标分支可为 `main` 或 `integration/*`。PraiseZhu 的 PR 须有 `order-line.mjs` 写入的有效「合并顺序」，praise-qa[bot] 和伙伴白名单内的其他作者沿用免顺序规则。
-- 新仓 `xindong/cindy-mivo-plugin` 只自动接 PraiseZhu 开的、指向 `main`、正文有有效「合并顺序」的 PR（只由 `order-line.mjs` 写入）。审查放行标签是 `mivo-review:merge-ready`，须由 PraiseBuild 在当前提交推送后打上。`review:merge-ready` 是 github-actions[bot] 写的批准标签，用于伙伴核对非 admin 作者的批准。新仓不预审（`start.mjs` 默认章程 `prereview: off`）、不派本地审查 Worker，本地只派 e2e、审查取审查机放行（当前 head 的 `review-pr` 检查结论为 success、标题不含「自动放行」，且 PR 带 `mivo-review:merge-ready` 标签），通过记录写 `prereview` 备注 `审查：放行（审查机，<review-pr 检查链接>）；e2e：通过（<Worker 或报告编号>）`；两处例外仍须本地审查（记录写 `审查：通过（<Worker 或报告编号>）`）：当前 head 的 `review-pr` 标题含「自动放行」（受保护路径），或 PR 走加急 admin 合并。老仓 `xindong/mivo-canvas-plugin` 审查机已停，照旧本地单审 + e2e。
-- Mivo PR 按既有顺序规则分流；两仓均需本仓的审查放行标签才进入合并伙伴路径。
-- 「合并顺序」行只由 `node scripts/order-line.mjs write --item <子 issue> --root <总 issue> --pr <号> --order <无|等 #N 合入后>` 写入（direct 模式 `--root` 填独立 issue 本身）：脚本按 `merge-request` 同一口径核对当前 40 位 head 上的判定——总 issue 章程是 direct 且总 issue 就是这个 issue 时，认写明审查与 e2e 都通过的 `prereview`；其余一律须有 lead 记在该子 issue 上、本 PR 当前 head 的最新裁决 `verdict_pass`（执行会话自己的 `prereview` 不能替代 `verdict_pass`），目标仓为新 Mivo 仓（`xindong/cindy-mivo-plugin`）时还须在当前 40 位 head 的 `verdict_pass` 或 `prereview` 中有写明 e2e 通过的记录（口径同 `check-pr.mjs --stage merge` 的 `review_e2e_record`），才写成 `合并顺序：无（自检 <40 位 head>）` 或 `合并顺序：等 #N 合入后（自检 <40 位 head>）`；判定缺失、head 对不上或证据读不到时退出码 2，正文不动。lead、执行会话都不手写这一行。PR 再推提交后不用手删旧行（版本号对不上，合并伙伴不接单），新 head 判定通过后重跑脚本即可。
-
-子 PR 的合并授权由 lead 按运行章程、当前 head 的裁决和 `pr-merge` 门禁处理；BUILD 不接收子 PR 合并前验收请求。需要 BUILD 参与时只使用消息表中的 4 种固定前缀。
-
-用户在 lead 会话里说「合并」时（例如非 BUILD 开出的 lead 或用户主动授权），按 `pr-merge` 分两路（用户 2026-11-08 定）：
-- Mivo 仓（`xindong/mivo-canvas-plugin`、`xindong/cindy-mivo-plugin`）的 PR 交给合并伙伴，输入里带 `notify_session`（lead 的跨电脑地址），交出前先用 `node scripts/event.mjs emit --type merge_requested --item <子 issue> --pr <号> --head <sha>` 记下已交合并请求；伙伴合入后给 lead 发 `praise-merge 已合并 <owner/repo>#<号>`，lead 按第 4 步处理。只有 Mivo PR 有这条伙伴通知。
-- 其他仓的 PR 不交伙伴，由 lead 按 `pr-merge` 的标准自己合：读当前 head 的 `local-review` 档位，补齐所需审查并写回结论；没有该检查仍需单审和 e2e。单审和 e2e 通过后、合并前，先在当前 head 用 `node scripts/event.mjs emit --type prereview --item <子 issue> --pr <号> --head <审过的 head> --note "审查：通过（Worker 或报告编号）；e2e：通过（Worker 或报告编号）"` 记一条事件并跑 `node scripts/check-pr.mjs --item <子 issue> --pr <号> --stage merge` 通过后再合并。其余合并门禁与派工模型也以 `pr-merge` 为准。lead 合进去后直接按第 4 步归档会话、派下一批。
+**合并通知。** 只有 Mivo 仓走合并伙伴。其他仓由 lead 按 pr-merge 核对当前 head 的 local-review、独立审查和 e2e，登记 prereview 后过合并门禁。执行前必读并遵循 [专项操作](references/operations.md#合并通知)。
 
 非 Mivo PR 和没登记伙伴通知的 Mivo PR，主要靠执行会话发「已合并 PR #N」叫醒 lead，用户用别的方式合并时也一样。漏收通知时，用户说「继续」仍可触发对账。执行会话和伙伴的通知都走第 4 步，`batch.mjs status` 不再列出已记录归档的会话，因此收到两条通知也只归档一次。
-
-**会话失联。** lead 发给执行会话的消息 30 分钟内还没开始处理时，先确认任务所在电脑并读工具当前 schema。`get_session_runtime` 和 `list_session_queue` 只能查询本机会话，按以下分支取证。任一查询返回 `NOT_FOUND`、`HOST_NOT_READY`、其他错误或查不到时，停下并报告（发 `[批准执行] 事故或卡住 <owner/repo#号>` 给 BUILD），写明查询对象与缺少的证据；不判定为失联，也不接手。
-- 本机：用 cindy_helper 的 `get_session_runtime` 和 `list_session_queue` 核对运行状态、消息入队时间及是否正在投递。运行轮已结束、该消息仍未被消费且 `consuming=false`，就判定消息卡住：用 `cancel_session_queued_message` 撤回自己发出的卡住消息，确认撤回成功，再归档旧会话、`node scripts/batch.mjs release --item <子 issue> --reason "<运行态、队列和撤回回执的依据>"`，回第 2 步按共享 session 路线新开执行会话接手原 PR，交接时带上撤回消息中的未完成要求。撤回失败或消息已在投递时重新核实，确认处理归属后再派；正在运行或正常等待的会话保留原负责人。
-- 另一台电脑：用 `get_chat_history`，`session_ids` 仅含一个 `deviceId::sessionId`，以少量最新记录核对最后活动时间。历史时间不能证明运行已结束或队列未消费；保留原负责人，报告需要在目标电脑补运行态和队列证据，在取得证据前不撤回、不释放认领、不重派。
-
-对账任务仍在执行会话 6 小时没有新提交、没有在跑的检查、也没发「卡住」时敲门探活，送不到会改成叫醒 lead。被这样叫醒、用户问进度（「进展」）或看到某个子 issue 很久没动时，也按上述本机/跨机分支与查询失败规则核实。只有活跃会话确实需要提醒时才 `send_to_session` 催一次；成功排队的消息沿用原回执，未消费超时按本节处理。新会话的开工消息会写明接着已开的 PR 做。
+**会话失联。** 消息发出 30 分钟未处理，按所在电脑查证。查询失败报告卡住，不接手。执行前必读并遵循 [专项操作](references/operations.md#会话失联)。
 
 边界：lead 负责验收与推进，合并按「合并红线」执行。
 
@@ -192,13 +160,7 @@ lead 判通过时，把当前 head 有证据的子 issue SC 编号交给 `node s
 
 它不存进度状态：本机只有一份门铃缓存和一份动作日志（`~/.claude/state/approve-exec/`），缓存记录叫醒级别与首次叫醒时间（兼容旧版数字时间戳），缓存丢了最多多敲一次门，读 GitHub 失败或额度不足时不清缓存。它不向 GitHub 写任何内容，不合并，不改代码。
 
-**叫醒没回音逐级升级**：第 0 分钟叫醒目标；同一动作第 20 分钟仍到期，默认按需新建一个一次性静默修复员会话（`sessions.dispatch` 不传 `target_session_id` 和 `idempotency_key`，`title` 为「修复员 · 疏通 <ref>丨<MMDD>」，`silent: true`，由对账任务的 `modelGroup` 与 `workingDir` 决定路由和目录；本轮正常结束后由宿主按静默派发自动归档），发送首行 `批准执行对账：疏通 <目标地址>` 的消息（记 `escalated_fixer`；仅在部署过渡期显式设了 `APPROVE_EXEC_FIXER_SESSION` 时照旧发给该常驻会话，此时送修复员返回 `ARCHIVED` 先调 `sessions.unarchive` 取消归档并重送一次——宿主支持该接口且重送成功记 `fixer_restored`，宿主不支持、取消归档失败或重送仍失败时把同一条疏通消息当场送上一层、记 `fixer_unreachable_upper`、不取消第 40 分钟的第 2 级上报，无可用本机上级时记 `fixer_unreachable`）；第 40 分钟仍到期往上报一层——执行会话报给 lead，lead 和 direct 执行会话按 `[批准执行] 事故或卡住` 发给章程的 `acceptor_session`（上一层在本机时直接发，上一层在别的电脑且未设 `APPROVE_EXEC_FIXER_SESSION` 时同样按需新建一次性静默修复员「修复员 · 上报 <ref>丨<MMDD>」发送 `批准执行对账：上报 <上一层地址>` 转发；章程缺 `acceptor_session` 时只记 `no_upper`）。每一级只发 1 次（防重靠本地缓存已记级别），报过上一层后同一动作 24 小时内不再重复；任何一级之前不再到期即清缓存停止升级。
-
-每轮先查 GitHub REST 的 `core` 额度。剩余低于 500 时跳过本轮，在 `due-log.jsonl` 写一条 `rate_limit`，记录剩余额度、阈值和重置时间。开跑后结合单次响应头里的余额和本轮调用计数，余额估计到 200 时停读。GitHub 读取最多用 520 秒。某个总 issue 读取失败时，本轮摘要的 `skipped_roots` 列出总 issue 和原因，其余读取成功的照常处理。`calls` 记录实际尝试的 `gh` 调用，按仓统计，账号、搜索和额度查询归入 `other`。
-
-M3 MAX 和 M4 PRO 各建一条「PR 推进」任务，独立运行，不绑会话。任务名分别为「PR 推进 · 批准执行对账 · M3 MAX」和「PR 推进 · 批准执行对账 · M4 PRO」。定时任务配 `modelGroup: "praise-small-logic"`、`workingDir` 为技能仓项目目录，供按需新建的修复员会话继承；命令用 `APPROVE_EXEC_SELF_DEVICE` 传入本机设备号，`APPROVE_EXEC_RECONCILE_DEVICES` 传入逗号分隔的对账设备号集合（不再设 `APPROVE_EXEC_FIXER_SESSION`，仅部署过渡期可选）；敲门模式只叫醒本机会话。批准执行的入口是 M4 PRO 上的 BUILD 伙伴；主控和执行会话只开在这两台（新建时显式传 `device`），两条任务合起来全覆盖。会话开在其他电脑上时提醒送不到，原因是 Cindy 定时脚本的 `sessions.dispatch` 只查本机数据库、不能跨机叫醒（见 Cindy 源码 `apps/desktop/src/main/scheduler-host/script-capability-broker.ts:499-572` 与 `apps/desktop/src/main/maker-ipc/register.ts:14517-14529`）。
-
-第 0 分钟叫醒目标在另一台电脑上时，未设 `APPROVE_EXEC_FIXER_SESSION` 时目标在对账集合的另一台电脑上记为 `OTHER_DEVICE`，不在 `APPROVE_EXEC_RECONCILE_DEVICES` 集合中时由集合里排序第一的设备记 `device_unreachable`（错误码 `UNRECONCILED_DEVICE`，同时计入本轮摘要计数与 `unreachable_targets`），其余对账设备仍记 `OTHER_DEVICE`；未设 `APPROVE_EXEC_RECONCILE_DEVICES` 时所有异机目标均记 `OTHER_DEVICE`。第 40 分钟上一层在另一台电脑上时，未设 `APPROVE_EXEC_FIXER_SESSION` 同样按需新建一次性静默修复员发送 `批准执行对账：上报 <上一层地址>` 转发（过渡期设了 `APPROVE_EXEC_FIXER_SESSION` 时，异机目标与异机上一层照旧交给该会话转发）。日志用 `deliver_to` 保留完整会话地址，用 `deliver_message` 保留原样正文。默认只记录到期动作，核对无误后切到敲门模式。建任务、切模式和停止的步骤见 README「对账任务」。没有章程的 run 不归它管。
+**对账运维。** 维护对账任务或处理叫醒超时，先核对升级时限、额度、安装方式和跨机分工。执行前必读并遵循 [专项操作](references/operations.md#对账运维)。
 
 带广播标志的运行笔记（`node scripts/note.mjs add … --broadcast`）也由它转成敲门，通知还在开发的兄弟会话。
 

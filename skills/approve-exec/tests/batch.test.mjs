@@ -1952,3 +1952,51 @@ test('#327 SC1/SC4：claim 接受带设备前缀的地址；公开仓与私有�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('首行父单声明在未挂 GitHub 子单时仍能被派单识别', async () => {
+  const { parseHeader, splitSections } = await import('../scripts/lib/issue.mjs');
+  for (const [line, expected] of [
+    ['<!--注释-->\n> 子 issue · 总 issue：#10', ref(10)],
+    ['> 任务总 issue https://github.com/demo/root/issues/5', 'demo/root#5'],
+    ['> 独立 issue · 总 issue acme/app#10', null],
+    ['关联项\n备注 总 issue acme/app#10', null],
+  ]) assert.equal(parseHeader(splitSections(line), REPO).parent, expected);
+});
+
+test('已合入声明必须实时核验，关闭未合、查不到或请求失败都不能派单', async () => {
+  const { childStatus, mergeDependencyBlockers } = await import('../scripts/batch.mjs');
+  for (const deps of ['PR #3 已合入', '#3（已合并）', '#3（已合入 main）', 'PR #3（已合并到 main）', '#3（已合入，无需等待）', '（acme/app#3 已进 main）']) {
+    const issue = { state: 'open', number: 12, body: childBody({ deps }) };
+    for (const merged of [true, false, null, 'error']) {
+      const gh = ([, path]) => {
+        if (path.includes('comments')) return [];
+        if (merged === 'error') throw new Error('离线');
+        if (path.endsWith('/issues/3')) return { state: 'closed', pull_request: {} };
+        if (path.endsWith('/pulls/3')) return merged === null ? null : { merged_at: merged ? '2026-12-01T00:00:00Z' : null };
+        throw new Error(path);
+      };
+      const result = childStatus({ gh, issue, ref: ref(12), login: LOGIN, openPrsFor: () => ({}) });
+      assert.equal(result.state, merged === true ? 'dispatchable' : 'waiting', result.reason);
+      const blockers = mergeDependencyBlockers({ gh, repo: REPO, number: 30, body: '', taskRef: ref(12), taskBody: issue.body });
+      assert.equal(blockers.length, merged === true ? 0 : 1);
+    }
+  }
+});
+
+test('已完成依赖若指向普通 issue，须查到对应任务的已合 PR', async () => {
+  const { confirmedMerged } = await import('../scripts/batch.mjs');
+  for (const [task, expected] of [[3, true], [4, false]]) {
+    const gh = ([, path]) => path.endsWith('/issues/3') ? { state: 'closed' } : [{
+      event: 'cross-referenced', source: { issue: { repository_url: 'https://api.github.com/repos/demo/lib',
+        body: '任务 issue：demo/lib#' + task, pull_request: { merged_at: '2026-12-20T00:00:00Z' } } },
+    }];
+    assert.equal(confirmedMerged(gh, 'demo/lib#3'), expected);
+  }
+});
+
+test('完成声明不影响顿号后的普通等待依赖和旧总单的背景引用', async () => {
+  const { parseDeps } = await import('../scripts/lib/issue.mjs');
+  const deps = parseDeps('#3 已合入、等 #4 合入后再开工；背景参考 #99', REPO, ref(12), { legacyRoot: true });
+  assert.deepEqual(deps.hard, [ref(3), ref(4)]);
+  assert.deepEqual([...deps.completed], [ref(3)]);
+});

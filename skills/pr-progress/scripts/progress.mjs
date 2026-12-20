@@ -825,12 +825,12 @@ const PR_FIELDS = (n, repo) => `number title url state isDraft author { login } 
     ... on CheckRun { name status conclusion isRequired(pullRequestNumber: ${n}) }
     ... on StatusContext { context state isRequired(pullRequestNumber: ${n}) } } } } } } }`;
 
-const SUB_ISSUE_FIELDS = `number title state
-  closedByPullRequestsReferences(includeClosedPrs: true, first: 30) { nodes { number title url state } }
+const SUB_ISSUE_FIELDS = `number title state repository { nameWithOwner }
+  closedByPullRequestsReferences(includeClosedPrs: true, first: 30) { nodes { number title url state repository { nameWithOwner } } }
   subIssues(first: 20) {
     nodes {
-      number title state
-      closedByPullRequestsReferences(includeClosedPrs: true, first: 20) { nodes { number title url state } }
+      number title state repository { nameWithOwner }
+      closedByPullRequestsReferences(includeClosedPrs: true, first: 20) { nodes { number title url state repository { nameWithOwner } } }
     }
   }`;
 
@@ -873,29 +873,32 @@ export function fetchRepo(repo, prNumbers, issueNumbers, { gh = defaultGh, env =
   return { viewer: gh.getPersonalViewer() ?? resolveHumanViewer(null, env), prs, issues };
 }
 
-function toClosedBy(repo, node) {
-  return (node?.closedByPullRequestsReferences?.nodes ?? []).map((p) => ({ repo, number: p.number }));
+// GraphQL 部分返回时，缺失仓库的节点不能借用父仓拼链接。
+const hasRepository = (node) => Boolean(node?.repository?.nameWithOwner && node.number);
+
+function toClosedBy(node) {
+  return (node?.closedByPullRequestsReferences?.nodes ?? []).filter(hasRepository).map((p) => ({ repo: p.repository.nameWithOwner, number: p.number }));
 }
 
-function toNested(repo, node) {
-  return (node?.subIssues?.nodes ?? []).map((n) => ({
-    repo,
+function toNested(node) {
+  return (node?.subIssues?.nodes ?? []).filter(hasRepository).map((n) => ({
+    repo: n.repository.nameWithOwner,
     number: n.number,
     title: n.title,
     state: n.state,
-    closedBy: toClosedBy(repo, n),
+    closedBy: toClosedBy(n),
   }));
 }
 
 /** 总 issue → 子 issue（含下一层修正 issue）和它们关闭关联的 PR。同仓多个总 issue 一次查。 */
-function fetchParentTrees(repo, numbers) {
+export function fetchParentTrees(repo, numbers, gh = defaultGh) {
   const [owner, name] = repo.split('/');
   const uniq = [...new Set(numbers)];
   if (!uniq.length) return [];
   const first = gqlRepo(owner, name, uniq.map((n) => `t${n}: issue(number: ${n}) {
     number title state body
     subIssues(first: 50) { pageInfo { hasNextPage endCursor } nodes { ${SUB_ISSUE_FIELDS} } }
-  }`).join('\n')).data?.repository ?? {};
+  }`).join('\n'), gh).data?.repository ?? {};
   return uniq.map((n) => {
     const issue = first[`t${n}`];
     if (!issue) return { repo, number: n, title: '', state: '', subIssues: [], missing: true };
@@ -904,7 +907,7 @@ function fetchParentTrees(repo, numbers) {
     while (page?.hasNextPage) {
       const more = gqlRepo(owner, name, `t${n}: issue(number: ${n}) {
         subIssues(first: 50, after: "${page.endCursor}") { pageInfo { hasNextPage endCursor } nodes { ${SUB_ISSUE_FIELDS} } }
-      }`).data?.repository?.[`t${n}`];
+      }`, gh).data?.repository?.[`t${n}`];
       nodes = nodes.concat(more?.subIssues?.nodes ?? []);
       page = more?.subIssues?.pageInfo;
     }
@@ -915,13 +918,13 @@ function fetchParentTrees(repo, numbers) {
       state: issue.state,
       missing: false,
       planChanges: selectPlanChanges(issue.body),
-      subIssues: nodes.map((s) => ({
-        repo,
+      subIssues: nodes.filter(hasRepository).map((s) => ({
+        repo: s.repository.nameWithOwner,
         number: s.number,
         title: s.title,
         state: s.state,
-        closedBy: toClosedBy(repo, s),
-        nested: toNested(repo, s),
+        closedBy: toClosedBy(s),
+        nested: toNested(s),
       })),
     };
   });
@@ -1006,8 +1009,8 @@ function fetchIssueNodes(repo, numbers) {
     number: s.number,
     title: s.title,
     state: s.state,
-    closedBy: toClosedBy(repo, s),
-    nested: toNested(repo, s),
+    closedBy: toClosedBy(s),
+    nested: toNested(s),
   }));
 }
 
@@ -1309,7 +1312,7 @@ export function collectParentSections({ parents, sessionPrs, fetched, viewer, st
       }
     }
     // 另列段可能跨仓：每个涉及的仓都扫一遍查到的 PR（正文「任务 issue」行搜到的 PR 只在这里对上）。
-    const sectionRepos = new Map([parent.repo, ...subIssues.map((s) => s.repo)].map((r) => [r.toLowerCase(), r]));
+    const sectionRepos = new Map([parent.repo, ...subIssues.flatMap((s) => [s.repo, ...(s.nested ?? []).map((n) => n.repo)])].map((r) => [r.toLowerCase(), r]));
     for (const [key, repo] of sectionRepos) {
       for (const [number] of fetched.get(key)?.prs ?? []) consider(repo, number, sessionPrs.get(issueKey(repo, number)), true);
     }
@@ -1392,11 +1395,13 @@ export function collect({ db, lead, ledgers, nowMs, parentRefs = [] }) {
   const taskByRepo = new Map();
   for (const t of sectionParents) {
     for (const s of t.subIssues) {
-      const keys = taskByRepo.get(s.repo.toLowerCase()) ?? { repo: s.repo, keys: new Set() };
-      keys.keys.add(issueKey(s.repo, s.number));
-      for (const n of s.nested) keys.keys.add(issueKey(n.repo, n.number));
+      for (const item of [s, ...s.nested]) {
+        const key = item.repo.toLowerCase();
+        const group = taskByRepo.get(key) ?? { repo: item.repo, keys: new Set() };
+        group.keys.add(issueKey(item.repo, item.number));
+        taskByRepo.set(key, group);
+      }
       for (const p of [...s.closedBy, ...s.nested.flatMap((n) => n.closedBy)]) wantRepo(byRepo, p.repo).prs.add(p.number);
-      taskByRepo.set(s.repo.toLowerCase(), keys);
     }
   }
   for (const { repo, keys } of taskByRepo.values()) {

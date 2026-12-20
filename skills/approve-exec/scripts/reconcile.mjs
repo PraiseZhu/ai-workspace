@@ -291,7 +291,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
             if (confirm?.created_at) child.ui_confirmed_at = confirm.created_at;
           }
         }
-        const hard = parseDeps(sectionText(sections, '依赖'), repo, child.ref).hard;
+        const { hard, completed } = parseDeps(sectionText(sections, '依赖'), repo, child.ref);
         const blockers = mergeDependencyBlockers({
           gh: memoGh, repo, number: issueNumber, body: '', taskRef: child.ref, taskBody, cache: dependencyCache, includeAfter: false,
         });
@@ -301,7 +301,15 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
           child.deps = { ready: true, last_merged_at: null };
         } else {
           const mergedTimes = hard
-            .map((dep) => readMergedDepAt(memoGh, dep, data, depMergedAtCache, timelineCache))
+            .map((dep) => {
+              if (completed.has(dep.toLowerCase())) {
+                const { repo, number } = parseIssueRef(dep);
+                if (memoGh(['api', 'repos/' + repo + '/issues/' + number])?.pull_request) {
+                  return memoGh(['api', 'repos/' + repo + '/pulls/' + number])?.merged_at;
+                }
+              }
+              return readMergedDepAt(memoGh, dep, data, depMergedAtCache, timelineCache);
+            })
             .filter(Boolean)
             .sort((a, b) => Date.parse(a) - Date.parse(b));
           child.deps = { ready: true, last_merged_at: mergedTimes.at(-1) ?? null };

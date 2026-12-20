@@ -230,7 +230,7 @@ function recheck({ gh, checks, repo, ref, number, pr, acceptedHead, actualHead, 
   const issue = readIssue(gh, repo, number);
   const sections = splitSections(issue.body ?? '');
   const scope = toScope(sectionText(sections, '范围'), ref);
-  const parent = parseHeader(sections).parent;
+  const parent = parseHeader(sections, repo).parent;
   const openByRepo = new Map();
   const openPrsFor = (r) => { if (!openByRepo.has(r)) openByRepo.set(r, selectOpenTaskPrs(gh, r)); return openByRepo.get(r); };
   const sv = scopeVerdict({
@@ -332,7 +332,7 @@ export function checkPr({
 
   const issue = readIssue(gh, repo, number);
   const sections = splitSections(issue.body ?? '');
-  const parent = parseHeader(sections).parent;
+  const parent = parseHeader(sections, repo).parent;
   const openByRepo = new Map();
   const openPrsFor = (r) => { if (!openByRepo.has(r)) openByRepo.set(r, selectOpenTaskPrs(gh, r)); return openByRepo.get(r); };
 
@@ -374,7 +374,8 @@ export function checkPr({
 
   // 预开工（#107）：上游子 issue 全部合入（关闭）之前不验收。
   // 直接用 batch.mjs 的依赖判定：上游 issue 已关闭、不是「不做」、且没有还开着的任务 PR 才算合入。
-  const upstream = parseDeps(sectionText(sections, '依赖'), repo, ref).hard.filter((d) => !selectDepStatus(gh, d, openPrsFor).ok);
+  const deps = parseDeps(sectionText(sections, '依赖'), repo, ref);
+  const upstream = deps.hard.filter((d) => !selectDepStatus(gh, d, openPrsFor, deps.completed).ok);
   add('upstream_merged', upstream.length === 0, upstream.length ? `上游还没合入或被关成不做：${upstream.join('、')}（预开工的 PR 等上游合入、同步目标分支后再发待验收；上游不做了就发「卡住」）` : '依赖的子 issue 都已合入');
 
   // 完成证明与反证（#114 SC8）：有仓库卡时调用 verify-pr.mjs；无仓库卡写「无仓库卡，未检查」并通过。

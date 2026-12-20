@@ -261,20 +261,23 @@ const DEP_REF_RE = /(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)/g;
  * 括号里是补充说明，单独成句：有否定或依赖关键词照常判断（「等 #11 合进 main 后开工（不需要等 #12 合入）」
  * 保留 #11、不算 #12），没有关键词就忽略（「（删的是 #69 之后才不用的东西）」）。括号外判断不了的小句直接拒绝。
  */
-export function parseDeps(text, selfRepo, selfRef) {
+export function parseDeps(text, selfRepo, selfRef, { legacyRoot = false } = {}) {
   const hard = [];
   const after = [];
   const body = String(text ?? '').trim();
   // 从最里层起逐层取出括号：「（不需要等 #12 合入（仅供参考））」先取「仅供参考」，再取「不需要等 #12 合入」。
   const asides = [];
-  let main = body;
+  const completed = new Set();
+  const completion = /已(?:合入|合并|进\s*main\b)/i;
+  // 把紧跟引用的状态提到主句，其余说明留在括号里独立解析。
+  let main = body.replace(/(#\d+\s*)[（(]\s*(已(?:合入|合并|进\s*main))/gi, '$1 $2（');
   const INNERMOST = /[（(]([^（）()]*)[）)]/g;
   while (INNERMOST.test(main)) {
     main = main.replace(INNERMOST, (_, inner) => { asides.push(inner); return ' '; });
   }
   const clauses = [
-    ...main.split(/[；;。\n，,]/).map((c) => ({ c, aside: false })),
-    ...asides.flatMap((a) => a.split(/[；;。\n，,]/)).map((c) => ({ c, aside: true })),
+    ...main.split(/[；;。\n，,]|、(?=\s*(?:等|先合|先进|不等|无需等|并行))/).map((c) => ({ c, aside: false })),
+    ...asides.flatMap((a) => a.split(/[；;。\n，,]|、(?=\s*(?:等|先合|先进|不等|无需等|并行))/)).map((c) => ({ c, aside: true })),
   ];
   for (const { c: clause, aside } of clauses) {
     const refs = [...clause.matchAll(DEP_REF_RE)]
@@ -283,19 +286,46 @@ export function parseDeps(text, selfRepo, selfRef) {
     if (refs.length === 0) continue;
     let bucket;
     if (/(不需要|不用|无需|不必|不)\s*等/.test(clause)) bucket = null;
+    else if (completion.test(clause)) {
+      bucket = hard;
+      for (const ref of refs) completed.add(ref.toLowerCase());
+    }
     else if (/等/.test(clause) && /(合进|合入)/.test(clause)) bucket = hard;
     else if (/先(合|进)/.test(clause)) bucket = after;
     else if (/并行/.test(clause) || aside) bucket = null;
+    else if (legacyRoot) bucket = /(等|依赖)/.test(clause) ? hard : null;
     else reject(`${selfRef} 「依赖」这一句判断不了是「等合入再开工」还是「只是先后合」：${clause.trim()}`);
     if (bucket) for (const r of refs) if (!bucket.includes(r)) bucket.push(r);
   }
-  return { hard, after: after.filter((r) => !hard.includes(r)) };
+  return { hard, completed, after: after.filter((r) => !hard.includes(r)) };
+}
+
+const ISSUE_REFERENCE = /(?:https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+\/?|(?:[\w.-]+\/[\w.-]+)?#\d+)/.source;
+const DECLARED_PARENT = new RegExp(
+  `^(?:[^·。，,]*?子\\s*issue[·，,：:\\s]+)?(?:属于\\s*)?(?:任务)?(?:总|父)\\s*issue(?:[：:]|\\s+)[\\s<\`]*?(${ISSUE_REFERENCE})`,
+  'i',
+);
+
+export function declaredParent(body, repo) {
+  const clean = cleanBody(body);
+  const line = clean.split(/\r?\n/).find((item) => item.trim());
+  if (!line) return null;
+  const head = line.trim().replace(/^(?:>\s*)+/, '').trim();
+  if (/^(?:独立|关联项)/.test(head)) return null;
+  const match = DECLARED_PARENT.exec(head);
+  if (!match) return null;
+  const raw = match[1];
+  try {
+    return parseIssueRef(raw.startsWith('#') ? `${repo}${raw}` : raw).ref;
+  } catch {
+    return null;
+  }
 }
 
 /** 首行引用里的「总 issue <owner/repo>#号」「并行组 X」与「PR 指向 <分支>」。 */
-export function parseHeader(sections) {
+export function parseHeader(sections, repo) {
   const intro = sections[0]?.lines.join('\n') ?? '';
-  const parent = /总 issue\s*([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+)/.exec(intro)?.[1] ?? null;
+  const parent = declaredParent(intro, repo);
   const group = /并行组\s*([A-Za-z0-9]+)/.exec(intro)?.[1] ?? null;
   const target = /PR 指向\s*`?([A-Za-z0-9._/*-]+)`?/.exec(intro)?.[1] ?? null;
   // 首行「执行类型 后端」这类写法：批准执行按它选执行会话的路线（#99）。没写是 null。

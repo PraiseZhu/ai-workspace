@@ -26,7 +26,7 @@ if [ "${2:-}" = "--file" ]; then
   ISSUE_FILE="${3:-}"
   [ -n "$ISSUE_FILE" ] && [ -r "$ISSUE_FILE" ] || { echo "❌ --file 后面要跟读得到的 issue 正文文件（当前：'$ISSUE_FILE'）" >&2; exit 1; }
 elif [ -n "${2:-}" ]; then
-  echo "❌ 不认识的参数：$2（用法：check-pr-issue.sh <owner/repo#号> [--file <issue 正文文件>]）" >&2; exit 1
+  echo "❌ 不认识的参数：${2}（用法：check-pr-issue.sh <owner/repo#号> [--file <issue 正文文件>]）" >&2; exit 1
 fi
 [[ "$ISSUE" =~ ^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]+)$ ]] || { echo "❌ 必须给出本 PR 对应的 issue，格式 owner/repo#号（当前：'$ISSUE'）。还没有就先按 task-issue-child.md 建 issue" >&2; exit 1; }
 ISSUE_REPO="${BASH_REMATCH[1]}"; ISSUE_NUM="${BASH_REMATCH[2]}"
@@ -36,15 +36,15 @@ if [ -n "$ISSUE_FILE" ]; then
   # 仅离线夹具允许注入，线上只能用 GitHub 的创建时间。
   CREATED_AT="${CHECK_PR_ISSUE_CREATED_AT:-}"
 else
-  ISSUE_JSON="$(gh_app_run --quiet-stderr issue view "$ISSUE_NUM" -R "$ISSUE_REPO" --json state,body,createdAt)" || { echo "❌ 读不到 issue $ISSUE（不存在或无权限）" >&2; exit 1; }
+  ISSUE_JSON="$(gh_app_run --quiet-stderr issue view "$ISSUE_NUM" -R "$ISSUE_REPO" --json state,body,createdAt)" || { echo "❌ 读不到 issue ${ISSUE}（不存在或无权限）" >&2; exit 1; }
   CREATED_AT="$(jq -er '.createdAt // "unknown"' <<<"$ISSUE_JSON")" || { echo "❌ 读不到 issue 创建时间" >&2; exit 1; }
   ISSUE_STATE="$(jq -r .state <<<"$ISSUE_JSON")"
-  [ "$ISSUE_STATE" = OPEN ] || { echo "❌ issue $ISSUE 不是打开状态（当前：$ISSUE_STATE）" >&2; exit 1; }
+  [ "$ISSUE_STATE" = OPEN ] || { echo "❌ issue $ISSUE 不是打开状态（当前：${ISSUE_STATE}）" >&2; exit 1; }
   ISSUE_BODY="$(jq -r .body <<<"$ISSUE_JSON")"
 fi
 
 for h in '## 目标' '## 范围' '## 不做' '## 依赖' '## 验收标准'; do
-  grep -q "^$h" <<<"$ISSUE_BODY" || { echo "❌ issue $ISSUE 没按 task-issue-child.md 写：缺「$h」段，先补齐再开 PR" >&2; exit 1; }
+  grep -q "^$h" <<<"$ISSUE_BODY" || { echo "❌ issue $ISSUE 没按 task-issue-child.md 写：缺「${h}」段，先补齐再开 PR" >&2; exit 1; }
 done
 grep -qE '^\s*[-*]\s*(\[[ xX]\])?\s*(\*\*)?SC[0-9]+\b' <<<"$ISSUE_BODY" || { echo "❌ issue $ISSUE 的验收标准没有 SC<n> 编号项，先补齐再开 PR" >&2; exit 1; }
 
