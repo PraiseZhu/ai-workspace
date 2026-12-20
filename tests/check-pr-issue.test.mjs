@@ -270,4 +270,6 @@ test('SC1 线上使用 GitHub 创建时间，离线覆盖值不能放行新单',
   const result = runRemoteCheck(ctx, { CHECK_PR_ISSUE_CREATED_AT: '2020-01-01T00:00:00Z' });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /SC4/);
+  writeFileSync(join(ctx.dir, 'issue.json'), JSON.stringify({ state: 'OPEN', body }));
+  assert.equal(runRemoteCheck(ctx).status, 1);
 });

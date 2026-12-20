@@ -37,7 +37,7 @@ if [ -n "$ISSUE_FILE" ]; then
   CREATED_AT="${CHECK_PR_ISSUE_CREATED_AT:-}"
 else
   ISSUE_JSON="$(gh_app_run --quiet-stderr issue view "$ISSUE_NUM" -R "$ISSUE_REPO" --json state,body,createdAt)" || { echo "❌ 读不到 issue $ISSUE（不存在或无权限）" >&2; exit 1; }
-  CREATED_AT="$(jq -er '.createdAt' <<<"$ISSUE_JSON")" || { echo "❌ 读不到 issue 创建时间" >&2; exit 1; }
+  CREATED_AT="$(jq -er '.createdAt // "unknown"' <<<"$ISSUE_JSON")" || { echo "❌ 读不到 issue 创建时间" >&2; exit 1; }
   ISSUE_STATE="$(jq -r .state <<<"$ISSUE_JSON")"
   [ "$ISSUE_STATE" = OPEN ] || { echo "❌ issue $ISSUE 不是打开状态（当前：$ISSUE_STATE）" >&2; exit 1; }
   ISSUE_BODY="$(jq -r .body <<<"$ISSUE_JSON")"

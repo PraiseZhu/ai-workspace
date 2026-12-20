@@ -424,10 +424,11 @@ def verification_layers(sc_text):
 
 
 def check_issue_layers(created_at, body):
+    # 未返回创建时间的旧接口响应不能获得旧单豁免。
     created = github_timestamp(created_at)
-    if not created:
+    if not created and created_at != "unknown":
         fail("无法解析 issue 创建时间")
-    if created < github_timestamp("2026-12-21T00:00:00Z"):
+    if created and created < github_timestamp("2026-12-21T00:00:00Z"):
         return
     scs = select_issue_scs(body)
     if not scs:
