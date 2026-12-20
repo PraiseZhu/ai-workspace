@@ -125,7 +125,11 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
 
    再跑 `node scripts/reconcile.mjs --root <总 issue> --report`，把输出的运行报告（含本 run 会话 ID、PR 链接与上面的「自动化删除清单」）贴到总 issue（各阶段用时、审查轮数、判通过后新增提交数，用来和以前的 run 对比）。运行报告的「类型」「模型」取最近一次派发事件的实际 `route`；旧事件没有路线时写「未记录」，不按当前默认路线倒推。有 `acceptor_session` 的总 issue 按下面「交接给 BUILD」送交验收，由 BUILD 验收和关闭。缺这个字段时，照旧向用户报告全部合入及验证情况。执行会话 PR 合并前不归档；PR 合并后由 lead 按 `to_archive` 归档（第 4 步，收工时在完成自动化清理后再确认全部执行会话已归档）。全设备只有一个扫地僧，跑在 M4 PRO 上，经 SSH 清理各台电脑。遗漏的会话按 M4 PRO 扫地僧的归档规则（见 [ai-workspace PR #71](https://github.com/PraiseZhu/ai-workspace/pull/71)）兜底归档（扫地僧只留作会话归档兜底，分支和工作树由 lead 在本步按磁盘核对自行清理）。
 
-**交接验收。** 交接给 BUILD 前逐项核对 SC、证据、真机项与未实测项，按要求生成交接内容。收到修复要求时按同一规程再验收。待上线后核时由 BUILD 当场归档 lead，后核失败再新建 lead。执行前必读并遵循 [专项操作](references/operations.md#交接验收)。
+**交接验收。** 交接给 BUILD 前逐项核对 SC、证据、真机项与未实测项，按要求生成交接内容。待上线后核时由 BUILD 当场归档 lead，后核失败再新建 lead。执行前必读并遵循 [专项操作](references/operations.md#交接验收)。
+
+**勾选子 issue 验收项。** 只勾当前 head 已验证的项。界面真机比对由执行会话按 `global-rules/real-device-check.md` 在合并和清理工作树前完成，附对照页地址和脱敏后的测试包路径。交接时 lead 只核对证据在不在，缺了打回执行会话补齐，不自己补跑。
+
+**收到修复要求。** 按[交接验收](references/operations.md#交接验收)处理修复子单，核实合入和关单后再交接。
 
 **合并通知。** 只有 Mivo 仓走合并伙伴。其他仓由 lead 按 pr-merge 核对当前 head 的 local-review、独立审查和 e2e，登记 prereview 后过合并门禁。执行前必读并遵循 [专项操作](references/operations.md#合并通知)。
 
