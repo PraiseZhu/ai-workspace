@@ -503,9 +503,9 @@ export function inspect(gh, ref) {
   const standaloneUiMockup = report.standalone
     ? readUiMockupSummary(gh, report.root.repo, report.root.issue, report.comments)
     : null;
-  const merged = report.root.ref.toLowerCase() === 'praisezhu/ai-workspace#391'
-    ? report.subIssues.flatMap(({ ref: item, prs }) => prs.filter((pr) => pr.merged).map((pr) => ({ item, ...pr })))
-    : [];
+  const merged = (report.standalone ? [{ ref: report.root.ref, prs: report.rootPrs ?? [] }] : report.subIssues)
+    .flatMap(({ ref: item, prs }) => prs.filter((pr) => pr.merged).map((pr) => ({ item, ...pr })));
+  const eventsFor = childEventsReader(gh, report);
   return {
     root: report.root.ref,
     ...(report.standalone ? { standalone: true } : {}),
@@ -525,7 +525,7 @@ export function inspect(gh, ref) {
     latest_verdict: report.verdicts.at(-1)?.result ?? null,
     closeout: handoffCloseout(report.handoffs.at(-1)),
     lead: report.lead,
-    ...(merged.length ? { merged_pr_audit: mergedPrPassEvidence({ merged, gh }) } : {}),
+    ...(merged.length ? { merged_pr_audit: mergedPrPassEvidence({ merged, gh, eventsFor }) } : {}),
   };
 }
 
