@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { DatabaseSync } from 'node:sqlite'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { generateKeyPairSync, verify } from 'node:crypto'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -11,7 +12,7 @@ import { createGhGet, main } from './local-review-check.mjs'
 const HEAD = 'a'.repeat(40)
 const OTHER_HEAD = 'b'.repeat(40)
 const APP_ID = 5356740
-const REPO = 'Example/project'
+const REPO = 'PraiseZhu/ai-workspace'
 const REPO_PATH = `/repos/${REPO}`
 const PULL_PATH = `${REPO_PATH}/pulls/42`
 const CHECKS_PATH = `${REPO_PATH}/commits/${HEAD}/check-runs`
@@ -164,7 +165,7 @@ const env = {
 const PASS = { review: { model: 'reviewer-model', conclusion: 'success' }, findings: { P0: 0, P1: 0, P2: 0 } }
 const E2E = { conclusion: 'success', commands: [{ command: 'node --test', exitCode: 0 }] }
 
-function fakeGithub({ checks = [run()], heads = [HEAD, HEAD], patchStatus = 200 } = {}) {
+function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus = 200 } = {}) {
   let headReads = 0
   const writes = []
   return {
@@ -185,15 +186,15 @@ function fakeGithub({ checks = [run()], heads = [HEAD, HEAD], patchStatus = 200 
           return Response.json({ id: 20 })
         }
         assert.equal(method, 'POST')
-        assert.deepEqual(body, { repositories: ['project'], permissions: { checks: 'write', pull_requests: 'read' } })
+        assert.deepEqual(body, { repositories: ['ai-workspace'], permissions: { checks: 'write', pull_requests: 'read' } })
         return Response.json({ token: 'fixture-installation-token' }, { status: 201 })
       }
       assert.equal(auth, 'Bearer fixture-installation-token')
       if (pathname === PULL_PATH) {
         assert.equal(method, 'GET')
-        return Response.json({ head: { sha: heads[headReads++] } })
+        return Response.json({ head: { sha: heads[headReads++] }, base: { sha: OTHER_HEAD } })
       }
-      if (pathname === CHECKS_PATH && method === 'GET') return Response.json({ check_runs: checks })
+      if (pathname === CHECKS_PATH.replace(HEAD, head) && method === 'GET') return Response.json({ check_runs: checks })
       assert.equal(method, 'PATCH')
       assert.equal(headReads, 2)
       writes.push({ pathname, body })
@@ -202,81 +203,127 @@ function fakeGithub({ checks = [run()], heads = [HEAD, HEAD], patchStatus = 200 
   }
 }
 
-const write = (api, tier, evidence = PASS) =>
-  main(writeArgs(tier), { env, fetcher: api.fetcher, readEvidence: () => JSON.stringify(evidence) })
+function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '' } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'check-write-'))
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim()
+  git('init', '-q')
+  mkdirSync(join(dir, 'scripts/e2e'), { recursive: true })
+  writeFileSync(join(dir, 'scripts/e2e/workbench-graybox.mjs'), `
+    console.log(JSON.stringify({ok:true,summary:{pass:1, fail:0}}))
+    process.exitCode = ${grayExit}
+  `)
+  git('add', 'scripts')
+  git('-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture')
+  const head = git('rev-parse', 'HEAD')
+  const verifyScript = join(dir, 'verify-pr.mjs')
+  writeFileSync(verifyScript, `
+    import { execFileSync } from 'node:child_process'
+    const arg = k => process.argv[process.argv.indexOf('--' + k) + 1]
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding:'utf8' }).trim()
+    if (head !== arg('head') || execFileSync('git', ['status','--porcelain']).length || process.env.TEST_WATCH_APP_KEY) process.exit(9)
+    console.log(JSON.stringify({ok:true,repo:arg('repo'),pr:Number(arg('pr')),head,base:arg('base'),
+      has_card:true,items:[{ok:true,mode:'local',exit_code:0}],counterexample:{status:'red_then_green'}}))
+    process.exitCode = ${exit}
+  `)
+  const file = join(dir, 'cindy-test.db')
+  const db = new DatabaseSync(file)
+  db.exec(`CREATE TABLE orca_workers(id,team_id,role,status,session_id,remote_session_id);
+    CREATE TABLE orca_teams(id,lead_session_id);
+    CREATE TABLE sessions(id);
+    CREATE TABLE messages(session_id,role,content,agent_meta,created_at,rewind_at);
+    INSERT INTO sessions VALUES ('lead'),('review'),('test');
+    INSERT INTO orca_teams VALUES (1,'lead');
+    INSERT INTO orca_workers VALUES ('r',1,'reviewer','done','review',NULL),('t',1,'tester','done','test',NULL);
+    INSERT INTO messages VALUES ('test','assistant','local-review tester ${head} success P0=0 P1=0 P2=0',NULL,1,NULL);`)
+  const receipt = 'local-review reviewer ' + head.slice(0, 7) + ' success P0=0 P1=0 P2=0'
+  if (remote) {
+    db.exec("UPDATE orca_workers SET remote_session_id='remote' WHERE id='r'; DELETE FROM sessions WHERE id='review'")
+    db.prepare("INSERT INTO messages VALUES ('lead','user','',?,1,NULL)").run(JSON.stringify({
+      origin: { kind: 'orca', autoBridge: true, senderSessionId: 'review', displayText: receipt },
+    }))
+  } else {
+    db.prepare("INSERT INTO messages VALUES ('review','assistant',?,NULL,1,NULL)").run(receipt)
+  }
+  if (mutate) db.exec(mutate)
+  db.close()
+  const before = readFileSync(file)
+  const trees = git('worktree', 'list', '--porcelain')
+  t.after(() => {
+    assert.deepEqual(readFileSync(file), before)
+    assert.equal(git('worktree', 'list', '--porcelain'), trees)
+  })
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return { head, options: { env, repoDir: dir, dbDirs: [dir], verifyScript } }
+}
 
-test('write updates only the latest PraiseWatch run and preserves the single tier', async () => {
-  const api = fakeGithub({ checks: [run(), run({ id: 89 }), run({ id: 91, app: { id: 10 } })] })
-  assert.deepEqual(await write(api, 'single'), { tier: 'single', status: 'completed', conclusion: 'success', head: HEAD })
-  assert.deepEqual(api.writes, [{
-    pathname: `${REPO_PATH}/check-runs/90`,
-    body: {
-      status: 'completed', conclusion: 'success', external_id: 'tier=single',
-      output: {
-        title: '本地审查通过：单审',
-        summary: `head: ${HEAD}\n单审: reviewer-model / success\ne2e: 不要求\nP0: 0 / P1: 0 / P2: 0`,
-      },
-    },
-  }])
-})
+function writer(t, settings = {}) {
+  const { head, options } = fixture(t, settings)
+  const { tier = 'single', checks = [run({ external_id: 'tier=' + tier })], heads, patchStatus } = settings
+  const api = fakeGithub({ checks: checks.map(c => ({ ...c, head_sha: head })), heads: heads?.map(h => h === HEAD ? head : h) ?? [head, head], patchStatus, head })
+  const args = ['write', ...COMMON, '--head', head, '--tier', tier, '--reviewer', 'r']
+  if (tier === 'full') args.push('--tester', 't')
+  return { ...api, head, invoke: () => main(args, { ...options, fetcher: api.fetcher, readEvidence: () => JSON.stringify({ ...PASS, e2e: E2E }) }) }
+}
 
-test('single evidence remains compatible without e2e while full records its commands', async () => {
-  const single = fakeGithub({ checks: [run()] })
-  await write(single, 'single', PASS)
-  assert.match(single.writes[0].body.output.summary, /e2e: 不要求/)
-
-  const full = fakeGithub({ checks: [run({ external_id: 'tier=full' })] })
-  await write(full, 'full', { ...PASS, e2e: E2E })
-  assert.match(full.writes[0].body.output.summary, /e2e: success\n- node --test → exit 0/)
-})
-
-test('write rejects a moved head at either head check and reports both heads', async () => {
-  for (const heads of [[OTHER_HEAD], [HEAD, OTHER_HEAD]]) {
-    const api = fakeGithub({ heads })
-    await assert.rejects(write(api, 'single'), (error) => error.message.includes(HEAD) && error.message.includes(OTHER_HEAD))
-    assert.deepEqual(api.writes, [])
+test('write 只更新最新检查，同机与远端自动桥接均核实提交且清理检出', async t => {
+  for (const remote of [false, true]) {
+    const api = writer(t, { remote, checks: [run(), run({ id: 91 })] })
+    assert.equal((await api.invoke()).conclusion, 'success')
+    assert.equal(api.writes.length, 1)
+    assert.equal(api.writes[0].pathname, REPO_PATH + '/check-runs/91')
+    assert.equal(api.writes[0].body.external_id, 'tier=single')
+    assert.match(api.writes[0].body.output.summary, /verify-pr.mjs → exit 0/)
   }
 })
 
-test('write never creates a check or completes one after a retier', async () => {
-  for (const checks of [[], [run(), run({ id: 91, external_id: 'tier=full' })]]) {
-    const api = fakeGithub({ checks })
-    await assert.rejects(write(api, 'single'), /当前检查档位/)
-    assert.deepEqual(api.writes, [])
-  }
-})
-
-test('write on full requires e2e evidence and records both outcomes with exit codes', async () => {
-  const api = fakeGithub({ checks: [run({ external_id: 'tier=full' })] })
-  await assert.rejects(write(api, 'full'), /e2e 结论/)
-  await assert.rejects(write(api, 'full', { ...PASS, e2e: { ...E2E, commands: [null] } }), /e2e 结论/)
-  assert.deepEqual(api.writes, [])
-  const valid = fakeGithub({ checks: [run({ external_id: 'tier=full' })] })
-  assert.equal((await write(valid, 'full', { ...PASS, e2e: E2E })).conclusion, 'success')
-  const { body } = valid.writes[0]
-  assert.equal(body.external_id, 'tier=full')
-  assert.equal(body.output.title, '本地审查通过：单审 + e2e')
-  assert.match(body.output.summary, /e2e: success\n- node --test → exit 0/)
-})
-
-test('write publishes failure when review, e2e, an exit code or a confirmed finding fails the gate', async () => {
-  for (const [tier, evidence] of [
-    ['single', { ...PASS, review: { ...PASS.review, conclusion: 'failure' } }],
-    ['single', { ...PASS, findings: { P0: 0, P1: 0, P2: 1 } }],
-    ['full', { ...PASS, e2e: { ...E2E, conclusion: 'failure' } }],
-    ['full', { ...PASS, e2e: { ...E2E, commands: [{ command: 'node --test', exitCode: 7 }] } }],
+test('write 拒绝无记录、自审、旧提交、未完成、错误角色、未消除问题及错误桥接', async t => {
+  for (const mutate of [
+    'DELETE FROM orca_workers',
+    "UPDATE orca_workers SET session_id='lead'",
+    "UPDATE orca_workers SET status='running'",
+    "UPDATE orca_workers SET role='tester'",
+    "UPDATE messages SET content='local-review reviewer deadbee success P0=0 P1=0 P2=0'",
+    ...['P0','P1','P2'].map(p => `UPDATE messages SET content=replace(content,'${p}=0','${p}=1')`),
+    "INSERT INTO messages VALUES ('review','assistant','failure',NULL,2,NULL)",
   ]) {
-    const api = fakeGithub({ checks: [run({ external_id: `tier=${tier}` })] })
-    assert.equal((await write(api, tier, evidence)).conclusion, 'failure')
-    assert.equal(api.writes[0].body.status, 'completed')
-    assert.equal(api.writes[0].body.conclusion, 'failure')
-    assert.equal(api.writes[0].body.output.title, '本地审查不通过')
+    const api = writer(t, { mutate })
+    await assert.rejects(api.invoke(), /reviewer/)
+    assert.deepEqual(api.writes, [])
+  }
+  for (const mutate of [
+    "UPDATE messages SET agent_meta=replace(agent_meta,'\"review\"','\"other\"')",
+    "INSERT INTO messages VALUES ('review','assistant','failure',NULL,2,NULL)",
+  ]) {
+    const api = writer(t, { remote: true, mutate })
+    await assert.rejects(api.invoke(), /reviewer|子会话/)
+    assert.deepEqual(api.writes, [])
   }
 })
 
-test('write propagates a rejected GitHub update without reporting success', async () => {
-  const api = fakeGithub({ patchStatus: 403 })
-  await assert.rejects(write(api, 'single'), /PATCH .* 返回 HTTP 403/)
+test('full 要独立 tester 和真实灰盒退出码，忽略旧口供', async t => {
+  const good = writer(t, { tier: 'full' })
+  assert.equal((await good.invoke()).conclusion, 'success')
+  assert.match(good.writes[0].body.output.summary, /workbench-graybox.mjs → exit 0/)
+  for (const settings of [{ exit: 7 }, { grayExit: 3 }, { mutate: "DELETE FROM orca_workers WHERE id='t'" }]) {
+    const api = writer(t, { tier: 'full', ...settings })
+    await assert.rejects(api.invoke(), /exit [73]|tester/)
+    assert.deepEqual(api.writes, [])
+  }
+})
+
+test('write rejects a moved head at either check, missing run, retier and PATCH refusal', async t => {
+  for (const heads of [[OTHER_HEAD], [HEAD, OTHER_HEAD]]) {
+    const api = writer(t, { heads })
+    await assert.rejects(api.invoke(), error => error.message.includes(api.head) && error.message.includes(OTHER_HEAD))
+    assert.deepEqual(api.writes, [])
+  }
+  for (const checks of [[], [run(), run({ id: 91, external_id: 'tier=full' })]]) {
+    const api = writer(t, { checks })
+    await assert.rejects(api.invoke(), /当前检查档位/)
+    assert.deepEqual(api.writes, [])
+  }
+  const api = writer(t, { patchStatus: 403 })
+  await assert.rejects(api.invoke(), /PATCH .* 返回 HTTP 403/)
   assert.equal(api.writes.length, 1)
 })
 

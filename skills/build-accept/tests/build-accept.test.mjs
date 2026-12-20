@@ -123,7 +123,7 @@ function github({
   };
 }
 
-const pass = (id) => ({ id, result: '通过', evidence: '本机命令 exit 0' });
+const pass = (id) => ({ id, evidence_source: 'github-live ccccccc HTTP 200', result: '通过', evidence: '本机命令 exit 0' });
 const fail = (id) => ({ id, result: '不通过', problem: '缺少结果', evidence: '复跑 exit 1' });
 const needsUser = (id) => ({ id, result: '人工手测', evidence: '在 macOS 上操作' });
 const judgment = (gh, sc) => withCloseout({ revision: inspect(gh, root).revision, sc });
@@ -1146,11 +1146,12 @@ test('#126 SC1 lead 自动置顶、换 lead 先取消旧置顶、关总 issue �
 });
 
 test('#139 SC1 真机层（cindy-mac / cindy-windows / cindy-linux）带自动化证据可直接判通过、关闭总 issue 并标出自动化证据与来源', () => {
-  for (const [layer, source] of [
+  for (const [layer, label] of [
     ['cindy-mac', 'M4 PRO 同步管家 state/last_sync_report.json'],
     ['cindy-windows', 'fleet-pr-test.sh run win exit 0（PC 装配空跑 JSON 无报错）'],
     ['cindy-linux', 'GitHub Actions / cindy-cloud 自动化检查日志 run #9001'],
   ]) {
+    const source = layer + ' ccccccc exit 0 ' + label;
     const f = github({ layer });
     const inspected = inspect(f.gh, root);
     assert.equal(inspected.sc[1].layer, layer);
@@ -1288,8 +1289,8 @@ test('#139 SC5 PraiseZhu/ai-workspace#141 真实形状回放夹具：SC4(cindy-m
     ],
   );
 
-  const sc4Source = 'M4 PRO 同步管家 state/last_sync_report.json';
-  const sc5Source = 'PR #151 local-review e2e（G6）与 M3 MAX / M4 PRO 连 PC 20/20 日志';
+  const sc4Source = 'cindy-mac ccccccc exit 0 M4 PRO 同步管家 state/last_sync_report.json';
+  const sc5Source = 'env=test ccccccc exit 0 PR #151 local-review e2e（G6）与 M3 MAX / M4 PRO 连 PC 20/20 日志';
   const out = apply(f.gh, root, judgment(f.gh, [
     pass('SC1'),
     pass('SC2'),
@@ -1437,7 +1438,7 @@ test('#139 审查修复：真机层含「看画面」任意写法一律不许自
     assert.equal(ins.sc[1].manual, expectedManual, `${label} manual 应与 main 一致`);
     assert.equal(ins.sc[1].allow_auto_evidence, needsAuto, `${label} allow_auto_evidence`);
     const sc2Row = needsAuto
-      ? { id: 'SC2', result: '通过', evidence_kind: 'auto', evidence_source: 'scripts/paid.sh exit 0', evidence: 'pass' }
+      ? { id: 'SC2', result: '通过', evidence_kind: 'auto', evidence_source: 'cindy-mac ccccccc scripts/paid.sh exit 0', evidence: 'pass' }
       : pass('SC2');
     const out = apply(f.gh, root, judgment(f.gh, [pass('SC1'), sc2Row]), f.writer);
     assert.equal(out.result, '通过', label);
@@ -1445,11 +1446,11 @@ test('#139 审查修复：真机层含「看画面」任意写法一律不许自
   }
 
   // 3) 旧版 accept.mjs 写下的验收评论（decision 哈希不含 allow_auto_evidence）原样重试仍幂等，不重复评论
-  const fLegacy = github();
+  const fLegacy = github({ layer: 'unit' });
   const inspected = inspect(fLegacy.gh, root);
   const legacyRows = [
     { id: 'SC1', text: inspected.sc[0].text, layer: 'unit', manual: false, result: '通过', evidence: '本机命令 exit 0', problem: undefined },
-    { id: 'SC2', text: inspected.sc[1].text, layer: 'github-live', manual: false, result: '通过', evidence: '本机命令 exit 0', problem: undefined },
+    { id: 'SC2', text: inspected.sc[1].text, layer: 'unit', manual: false, result: '通过', evidence: '本机命令 exit 0', problem: undefined },
   ];
   const legacyDecision = hashObject(legacyRows);
   fLegacy.comments.push(note(1, [
@@ -2847,4 +2848,19 @@ test('#238 事后核查合并时刻标签状态：合并后摘标通过、合并
   ]);
   assert.equal(missingMergedEvent.length, 1);
   assert.match(missingMergedEvent[0].evidence, /缺少 merged 事件/);
+});
+
+test('#393 真机与线上通过必须同时有来源、已合入提交和成功回执', () => {
+  for (const layer of ['cindy-mac', 'cindy-linux', 'cindy-windows', 'github-live']) {
+    for (const source of ['ccccccc exit 0', layer + ' HTTP 200', layer + ' ccccccc', layer + ' cccccc exit 0',
+      layer + ' aaaaaaa status=success', layer + ' ccccccc exit 1 HTTP 200']) {
+      const f = github({ layer });
+      const input = judgment(f.gh, [pass('SC1'), { ...pass('SC2'), evidence_kind: 'auto', evidence_source: source }]);
+      assert.throws(() => apply(f.gh, root, input, f.writer), /SC2.*evidence_source/);
+      assert.deepEqual(writes(f.calls), []);
+    }
+    const f = github({ layer, pr: { ...merged, merge_commit_sha: 'd'.repeat(40) } });
+    const input = judgment(f.gh, [pass('SC1'), { ...pass('SC2'), evidence_kind: 'auto', evidence_source: layer + ' ddddddd status=success' }]);
+    assert.equal(apply(f.gh, root, input, f.writer).state, 'closed');
+  }
 });

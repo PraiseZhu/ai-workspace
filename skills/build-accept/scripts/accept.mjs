@@ -198,7 +198,7 @@ export function linkedPulls(gh, child) {
     seen.add(ref);
     if (!matchesChildPull(issue.body, repo, child.ref)) continue;
     const pr = gh(['api', `repos/${repo}/pulls/${number}`]);
-    prs.push({ ref, state: pr.state, merged: Boolean(pr.merged_at), head: pr.head?.sha, url: pr.html_url });
+    prs.push({ ref, state: pr.state, merged: Boolean(pr.merged_at), head: pr.head?.sha, mergeCommit: pr.merge_commit_sha ?? undefined, url: pr.html_url });
   }
   return prs.sort((a, b) => a.ref.localeCompare(b.ref));
 }
@@ -288,6 +288,7 @@ const ROOT_REVISION_GRAPHQL = `query($owner:String!,$name:String!,$number:Int!){
                     number
                     state
                     merged
+                    mergeCommit { oid }
                     headRefOid
                     url
                     body
@@ -350,6 +351,7 @@ export function linkedPullsFromGraphql(gh, child, timelineItems) {
       state: src.state === 'OPEN' ? 'open' : 'closed',
       merged: Boolean(src.merged),
       head: src.headRefOid,
+      mergeCommit: src.mergeCommit?.oid,
       url: src.url,
     });
   }
@@ -532,6 +534,29 @@ export function postLaunchProblem(id, row, now = Date.now()) {
   return null;
 }
 
+function checkLiveSource(item, source, report) {
+  const fail = (reason) => { throw new Error(`${item.id}（${item.layer}）evidence_source ${reason}`); };
+  const environment = {
+    'cindy-mac': /\b(?:cindy-mac|macOS|darwin|mac)\b/i,
+    'cindy-windows': /\b(?:cindy-windows|windows|win32)\b/i,
+    'cindy-linux': /\b(?:cindy-linux|linux|ubuntu)\b/i,
+    'github-live': /\b(?:github-live|github|api\.github\.com|gh api)\b/i,
+  };
+  if (!environment[item.layer].test(source) && !/(?:环境|来源|设备|\bhost|\benv|\bsource)[:：=]\s*[\w.-]+/i.test(source)) {
+    fail('缺实测环境或来源标识');
+  }
+  const commits = mergedTaskPrs(report).flatMap((pr) => [pr.head, pr.mergeCommit])
+    .filter((sha) => typeof sha === 'string' && /^[a-f0-9]{40}$/i.test(sha));
+  const refs = source.match(/\b[a-f0-9]{7,40}\b/gi) ?? [];
+  if (!refs.length || !refs.every((ref) => commits.some((sha) => sha.toLowerCase().startsWith(ref.toLowerCase())))) {
+    fail('需匹配已合并 PR 的 head 或 mergeCommit（至少 7 位提交号）');
+  }
+  const receipts = source.match(/\b(?:exit(?:Code)?|HTTP|status)[\s:=]+[\w.-]+/gi) ?? [];
+  if (!receipts.length || !receipts.every((r) => /^(?:exit(?:Code)?[\s:=]+0|HTTP[\s:=]+2\d\d|status[\s:=]+(?:success|passed|ok))$/i.test(r))) {
+    fail('缺成功退出码或状态回执，或存在失败回执');
+  }
+}
+
 function checkResult(input, report, now) {
   if (input?.revision !== report.revision) throw new Error('验收依据已变化，重新读取总 issue 后再判断');
   if (!Array.isArray(input.sc) || input.sc.length !== report.scope.items.length) {
@@ -552,10 +577,12 @@ function checkResult(input, report, now) {
         throw new Error(`${item.id}（${item.layer}）已标明「证据：看画面」，只能填人工手测或不通过`);
       }
     }
-    if (row.result === '通过' && DEVICE_LAYERS.has(item.layer)) {
-      if (row.evidence_kind !== 'auto' || typeof row.evidence_source !== 'string' || !row.evidence_source.trim()) {
+    const livePass = row.result === '通过' && (DEVICE_LAYERS.has(item.layer) || item.layer === 'github-live');
+    if (livePass) {
+      if ((item.layer !== 'github-live' && row.evidence_kind !== 'auto') || typeof row.evidence_source !== 'string' || !row.evidence_source.trim()) {
         throw new Error(`${item.id}（${item.layer}）填通过时必须提供 evidence_kind: "auto" 和非空 evidence_source，否则只能填人工手测或不通过`);
       }
+      checkLiveSource(item, row.evidence_source, report);
     }
     if (row.result === '上线后核') {
       const problem = postLaunchProblem(item.id, row, now);
@@ -565,14 +592,13 @@ function checkResult(input, report, now) {
       throw new Error(`${item.id} 需填写 problem`);
     }
     const problem = row.result === '不通过' ? row.problem.trim() : undefined;
-    const isDeviceAutoPass = DEVICE_LAYERS.has(item.layer) && row.result === '通过';
     const isPostLaunch = row.result === '上线后核';
     return {
       ...item,
       result: row.result,
       evidence: row.evidence.trim(),
       problem,
-      ...(isDeviceAutoPass ? { evidence_kind: 'auto', evidence_source: row.evidence_source.trim() } : {}),
+      ...(livePass ? { evidence_kind: 'auto', evidence_source: row.evidence_source.trim() } : {}),
       ...(isPostLaunch ? { check_at: row.check_at.trim(), check_how: row.check_how.trim(), rehearse_how: row.rehearse_how.trim() } : {}),
     };
   });

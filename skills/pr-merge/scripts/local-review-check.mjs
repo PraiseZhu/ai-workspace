@@ -1,6 +1,10 @@
 import { execFileSync } from 'node:child_process'
+import { basename, join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
+import { main as reviewPackets } from './review-packets.mjs'
 import { sign } from 'node:crypto'
-import { readFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { appDefinition, getInstallationToken, INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs'
 import { ghEnvFor, personalGhEnv } from '../../approve-exec/scripts/lib/github.mjs'
@@ -15,16 +19,15 @@ const SHA = /^[0-9a-f]{40}$/
 const PAGE_SIZE = 100
 const REVIEWED_TIERS = new Set(['single', 'full'])
 const TIER_LABELS = new Set(['审查:免审', '审查:单审', '审查:单审+e2e'])
-const FINDING_LEVELS = ['P0', 'P1', 'P2']
 
 function parseArgs([action, ...args]) {
-  const allowed = action === 'read' ? ['repo', 'pr'] : ['repo', 'pr', 'head', 'tier']
+  const allowed = action === 'read' ? ['repo', 'pr'] : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester']
   if (!['read', 'write'].includes(action)) throw new Error('用法：read|write --repo <owner/repo> --pr <号>')
   const options = {}
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index].slice(2)
     if (!args[index].startsWith('--') || !allowed.includes(key) || key in options || !args[index + 1]) {
-      throw new Error('参数无效；write 另需 --head <sha> --tier <single|full>，从 stdin 读取证据 JSON')
+      throw new Error('参数无效；write 另需 --head <sha> --tier <single|full> 和 --reviewer <worker id>')
     }
     options[key] = args[index + 1]
   }
@@ -198,46 +201,120 @@ async function staleReason(get, issuePath, check) {
   return uncertainTime ? '无法核对档位标签与检查的先后顺序' : null
 }
 
-function resultBody(tier, head, readEvidence) {
-  let evidence
+function cindyDirs() {
+  const root = process.platform === 'darwin' ? join(homedir(), 'Library/Application Support')
+    : process.platform === 'win32' ? process.env.APPDATA : process.env.XDG_CONFIG_HOME || join(homedir(), '.config')
+  return ['CindyGlobal', 'Cindy'].map(name => join(root, name)).filter(existsSync)
+}
+
+function workerReport(db, id, role, head) {
+  const worker = db.prepare(`SELECT w.role, w.status, w.session_id, w.remote_session_id, t.lead_session_id
+    FROM orca_workers w JOIN orca_teams t ON t.id=w.team_id
+    JOIN sessions lead ON lead.id=t.lead_session_id WHERE w.id=?`).get(id)
+  if (!worker) return null
+  const { session_id: local, remote_session_id: remote, lead_session_id: lead } = worker
+  if (worker.role !== role || worker.status !== 'done' || !local || !lead || local === lead || remote === lead) {
+    throw new Error(`${role} 身份不独立、角色错误或尚未完成`)
+  }
+  const latest = db.prepare(`SELECT content FROM messages WHERE session_id=? AND role='assistant'
+    AND rewind_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(local)
+  let report
+  if (latest) {
+    if (!db.prepare('SELECT 1 FROM sessions WHERE id=?').get(local)) throw new Error('缺本机子会话')
+    report = latest.content
+  } else if (remote) {
+    // 只信宿主标记的自动桥接，不采信主会话手写的 worker 编号。
+    report = db.prepare(`SELECT json_extract(agent_meta,'$.origin.displayText') AS text FROM messages
+      WHERE session_id=? AND role='user' AND rewind_at IS NULL AND json_valid(agent_meta)
+      AND json_extract(agent_meta,'$.origin.kind')='orca' AND json_extract(agent_meta,'$.origin.autoBridge')=1
+      AND json_extract(agent_meta,'$.origin.senderSessionId') IN (?,?)
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(lead, local, remote)?.text
+  }
+  const receipt = /^local-review (reviewer|tester) ([a-f0-9]{7,40}) success P0=0 P1=0 P2=0$/.exec(report?.trim())
+  if (!receipt || receipt[1] !== role || !head.startsWith(receipt[2])) {
+    throw new Error(`${role} 缺当前 head 的独立通过回报或存在 P0–P2`)
+  }
+  return [local, remote].filter(Boolean)
+}
+
+function checkWorkers({ reviewer, tester, head }, dirs) {
+  const required = tester ? { reviewer, tester } : { reviewer }
+  const seen = new Set()
+  for (const dir of dirs) {
+    for (const file of readdirSync(dir, { withFileTypes: true })) {
+      if (!file.isFile() || !/^cindy-.+\.db$/.test(file.name)) continue
+      const db = new DatabaseSync(join(dir, file.name), { readOnly: true, timeout: 0 })
+      try {
+        db.exec('BEGIN')
+        for (const [role, id] of Object.entries(required)) {
+          const sessions = workerReport(db, id, role, head)
+          if (!sessions) continue
+          if (seen.has(role) || sessions.some(s => seen.has(s))) throw new Error('审测记录重复或子会话不独立')
+          seen.add(role)
+          sessions.forEach(s => seen.add(s))
+        }
+      } finally {
+        db.close()
+      }
+    }
+  }
+  for (const role of Object.keys(required)) {
+    if (!seen.has(role)) throw new Error(`未找到 ${role} 的独立完成记录`)
+  }
+}
+
+const verifier = fileURLToPath(new URL('../../approve-exec/scripts/verify-pr.mjs', import.meta.url))
+
+function runChecks({ head, repo, pr, tester }, base, repoDir, verifyScript) {
+  // 子进程不继承写检查用的 App 凭据和调用方的 Git 工作树设置。
+  const env = Object.fromEntries(['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'APPDATA', 'TMPDIR', 'TEMP', 'TMP']
+    .filter(k => process.env[k]).map(k => [k, process.env[k]]))
+  const options = { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 600_000, maxBuffer: 8 << 20 }
+  const git = (...args) => execFileSync('git', args, { ...options, cwd: repoDir }).trim()
+  const parent = mkdtempSync(join(tmpdir(), 'local-review-'))
+  const cwd = join(parent, 'head')
+  const commands = []
+  function run(script, args) {
+    let result
+    try {
+      result = JSON.parse(execFileSync(process.execPath, [script, ...args], { ...options, cwd }))
+    } catch (error) {
+      throw new Error(`${basename(script)} 验证失败（exit ${error.status ?? '未知或输出无效'}）`)
+    }
+    if (result?.ok !== true) throw new Error(`${basename(script)} 结果未通过`)
+    commands.push(`${basename(script)} → exit 0`)
+    return result
+  }
+  let added = false
   try {
-    evidence = JSON.parse(readEvidence())
-  } catch {
-    throw new Error('stdin 必须提供有效的审查证据 JSON')
-  }
-  const { review, e2e, findings } = evidence ?? {}
-  const hasConclusion = (result) => ['success', 'failure'].includes(result?.conclusion)
-  if (!hasConclusion(review) || typeof review.model !== 'string' || !review.model.trim()) {
-    throw new Error('缺少单审模型或结论（success|failure）')
-  }
-  if (!FINDING_LEVELS.every((level) => Number.isSafeInteger(findings?.[level]) && findings[level] >= 0)) {
-    throw new Error('findings 要包含 P0、P1、P2 的非负整数条数')
-  }
-  if (tier === 'full' && (!hasConclusion(e2e) || !Array.isArray(e2e.commands) || !e2e.commands.length ||
-      !e2e.commands.every((entry) => typeof entry?.command === 'string' && entry.command.trim() &&
-        Number.isSafeInteger(entry.exitCode) && entry.exitCode >= 0))) {
-    throw new Error('单审 + e2e 档要提供 e2e 结论与实际命令、退出码')
-  }
-  const passed = review.conclusion === 'success' && FINDING_LEVELS.every((level) => findings[level] === 0) &&
-    (tier === 'single' || (e2e.conclusion === 'success' && e2e.commands.every(({ exitCode }) => exitCode === 0)))
-  const summary = [
-    `head: ${head}`,
-    `单审: ${review.model} / ${review.conclusion}`,
-    tier === 'single' ? 'e2e: 不要求' : `e2e: ${e2e.conclusion}\n${e2e.commands.map(({ command, exitCode }) => `- ${command} → exit ${exitCode}`).join('\n')}`,
-    FINDING_LEVELS.map((level) => `${level}: ${findings[level]}`).join(' / '),
-  ].join('\n')
-  return {
-    status: 'completed',
-    conclusion: passed ? 'success' : 'failure',
-    external_id: `tier=${tier}`,
-    output: { title: passed ? `本地审查通过：${tier === 'single' ? '单审' : '单审 + e2e'}` : '本地审查不通过', summary },
+    git('worktree', 'add', '--detach', cwd, head)
+    added = true
+    if (git('-C', cwd, 'rev-parse', 'HEAD') !== head || git('-C', cwd, 'status', '--porcelain')) {
+      throw new Error('临时检出与目标提交不符或不干净')
+    }
+    const result = run(verifyScript, ['--repo', repo, '--pr', pr, '--head', head, '--base', base, '--repo-dir', cwd])
+    if (result.repo !== repo || result.pr !== Number(pr) || result.head !== head || result.base !== base ||
+        result.has_card !== true || !Array.isArray(result.items) || !result.items.length ||
+        !result.items.every(i => i?.ok === true && (i.mode === 'ci' ? i.status === 'success' : i.mode === 'local' && i.exit_code === 0)) ||
+        !['red_then_green', 'not_applicable'].includes(result.counterexample?.status)) {
+      throw new Error('白名单验证或反证缺失、未通过或提交不匹配')
+    }
+    if (tester && repo.toLowerCase() === 'praisezhu/ai-workspace') {
+      const gray = run('scripts/e2e/workbench-graybox.mjs', ['--repo-dir', cwd, '--kind', 'ai-workspace', '--base', base, '--json'])
+      if (gray.summary?.fail !== 0 || !(gray.summary.pass > 0)) throw new Error('灰盒结果无效')
+    }
+    return commands
+  } finally {
+    if (added) git('worktree', 'remove', '--force', cwd)
+    rmSync(parent, { recursive: true, force: true })
   }
 }
 
 export async function main(argv = process.argv.slice(2), {
-  get, fetcher = globalThis.fetch, env = process.env, readEvidence = () => readFileSync(0, 'utf8'),
+  get, fetcher = globalThis.fetch, env = process.env, dbDirs = cindyDirs(), repoDir = process.cwd(), verifyScript = verifier,
 } = {}) {
-  const { action, repo, pr, head, tier } = parseArgs(argv)
+  const args = parseArgs(argv)
+  const { action, repo, pr, head, tier, reviewer, tester } = args
   const repoPath = `/repos/${repo}`
   const pullPath = `${repoPath}/pulls/${pr}`
   if (action === 'read') {
@@ -256,14 +333,36 @@ export async function main(argv = process.argv.slice(2), {
   const token = await appToken(fetcher, env, repo)
   const getWithApp = (path) => github(fetcher, 'GET', path, token)
   const assertHead = async () => {
-    const current = await prHead(getWithApp, pullPath)
+    const pull = await getWithApp(pullPath)
+    const current = pull?.head?.sha
     if (current !== head) throw new Error(`拒绝写入：审查 head ${head}，PR 当前 head ${current}`)
+    if (!SHA.test(pull.base?.sha)) throw new Error('缺 PR 基线')
+    return pull.base.sha
   }
-  await assertHead()
-  const body = resultBody(tier, head, readEvidence)
+  const base = await assertHead()
   const latest = await latestCheck(getWithApp, repoPath, head)
   if (latest?.tier !== tier) throw new Error(`拒绝写入：审查档位 ${tier}，当前检查档位 ${latest?.tier ?? '无'}`)
-  await assertHead()
+  if (!reviewer || (tier === 'single' && tester)) throw new Error('需指定 --reviewer，只有 full 可传 --tester')
+  if (tier === 'full' && !tester) {
+    const packet = reviewPackets(['--repo', repo, '--pr', pr])
+    if (packet.head !== head || packet.review_tier !== 'light' || packet.e2e_mode !== 'ci-sufficient') {
+      throw new Error('full 缺独立 --tester')
+    }
+  }
+  checkWorkers(args, dbDirs)
+  const commands = runChecks(args, base, repoDir, verifyScript)
+  checkWorkers(args, dbDirs)
+  const final = await latestCheck(getWithApp, repoPath, head)
+  if (final?.check.id !== latest.check.id || final.tier !== tier || await assertHead() !== base) {
+    throw new Error('检查、档位或基线已变化')
+  }
+  const body = {
+    status: 'completed', conclusion: 'success', external_id: 'tier=' + tier,
+    output: { title: '本地审查通过：' + tier, summary: [
+      'head: ' + head, '单审: success', tester ? 'e2e: success' : 'e2e: 无需独立测试',
+      ...commands, 'P0: 0 / P1: 0 / P2: 0',
+    ].join('\n') },
+  }
   await github(fetcher, 'PATCH', `${repoPath}/check-runs/${latest.check.id}`, token, body)
   return { tier, status: body.status, conclusion: body.conclusion, head }
 }
