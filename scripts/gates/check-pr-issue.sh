@@ -32,9 +32,12 @@ fi
 ISSUE_REPO="${BASH_REMATCH[1]}"; ISSUE_NUM="${BASH_REMATCH[2]}"
 
 if [ -n "$ISSUE_FILE" ]; then
-  ISSUE_BODY="$(cat "$ISSUE_FILE")"
+  ISSUE_BODY="$(cat "$ISSUE_FILE")" || exit 1
+  # 仅离线夹具允许注入，线上只能用 GitHub 的创建时间。
+  CREATED_AT="${CHECK_PR_ISSUE_CREATED_AT:-}"
 else
-  ISSUE_JSON="$(gh_app_run --quiet-stderr issue view "$ISSUE_NUM" -R "$ISSUE_REPO" --json state,body)" || { echo "❌ 读不到 issue $ISSUE（不存在或无权限）" >&2; exit 1; }
+  ISSUE_JSON="$(gh_app_run --quiet-stderr issue view "$ISSUE_NUM" -R "$ISSUE_REPO" --json state,body,createdAt)" || { echo "❌ 读不到 issue $ISSUE（不存在或无权限）" >&2; exit 1; }
+  CREATED_AT="$(jq -er '.createdAt // "unknown"' <<<"$ISSUE_JSON")" || { echo "❌ 读不到 issue 创建时间" >&2; exit 1; }
   ISSUE_STATE="$(jq -r .state <<<"$ISSUE_JSON")"
   [ "$ISSUE_STATE" = OPEN ] || { echo "❌ issue $ISSUE 不是打开状态（当前：$ISSUE_STATE）" >&2; exit 1; }
   ISSUE_BODY="$(jq -r .body <<<"$ISSUE_JSON")"
@@ -44,6 +47,10 @@ for h in '## 目标' '## 范围' '## 不做' '## 依赖' '## 验收标准'; do
   grep -q "^$h" <<<"$ISSUE_BODY" || { echo "❌ issue $ISSUE 没按 task-issue-child.md 写：缺「$h」段，先补齐再开 PR" >&2; exit 1; }
 done
 grep -qE '^\s*[-*]\s*(\[[ xX]\])?\s*(\*\*)?SC[0-9]+\b' <<<"$ISSUE_BODY" || { echo "❌ issue $ISSUE 的验收标准没有 SC<n> 编号项，先补齐再开 PR" >&2; exit 1; }
+
+if [ -n "$CREATED_AT" ] || [ -z "$ISSUE_FILE" ]; then
+  python3 "$_CHECK_PR_ISSUE_DIR/pr-body.py" check-issue-layers "$CREATED_AT" <<<"$ISSUE_BODY" || exit 1
+fi
 
 # 「范围」段：每个 - 列表项都要有 `路径`；编号行（1.）写不进 diff 的改动，不查。
 SCOPE_BAD="$(awk '/^## 范围/{f=1;next} /^## /{f=0} f && /^[[:space:]]*[-*][[:space:]]/ && !/`[^`]+`/' <<<"$ISSUE_BODY")"
