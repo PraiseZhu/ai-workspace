@@ -138,6 +138,23 @@ export function auditMergedPrEntries({ merged, direct = false, eventsFor, gh = n
   return problems;
 }
 
+/** 只读展示已合并子 PR 的审测依据，供 accept inspect 输出可核查的 local-review 链接。 */
+export function mergedPrPassEvidence({ merged, gh = null } = {}) {
+  return (merged ?? []).map(({ ref: prRef, head, pull = null }) => {
+    const { repo, number } = parseIssueRef(prRef);
+    let pullData = pull;
+    if (gh && (!pullData || typeof pullData !== 'object' || !pullData.merged_at)) {
+      try { pullData = gh(['api', `repos/${repo}/pulls/${number}`]); } catch { pullData = pull; }
+    }
+    const pass = checkPassRecord([], { pr: number, head, repo, gh, pull: pullData, atMerge: true });
+    return {
+      pr: prRef, head, ok: pass.ok,
+      detail: pass.detail ?? '未找到合并 head 上的 local-review 依据',
+      ...(pass.review_source === 'local-review' ? { source: 'local-review' } : {}),
+    };
+  });
+}
+
 /** 规范化交接证据里的自动化删除清单（非空字符串或非空字符串数组）；缺失或空返回 null。 */
 export function normalizeAutomationCleanup(raw) {
   if (typeof raw === 'string') {

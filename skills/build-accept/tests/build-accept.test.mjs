@@ -2871,3 +2871,14 @@ test('#393 SC7：accept 合并后核查读取合并 head 上的 local-review 检
   const result = auditMergedPrs({ comments: [] }, merged, () => [], gh);
   assert.deepEqual(result, []);
 });
+
+test('#393 SC3：BUILD 工作台真实写法回放不因证据文字格式被拦', () => {
+  const f = github({ layer: 'cindy-mac' });
+  const inspected = inspect(f.gh, root);
+  const out = apply(f.gh, root, judgment(f.gh, [
+    pass('SC1'),
+    { id: 'SC2', result: '通过', evidence_kind: 'auto', evidence_source: 'BUILD 在工作站复跑（工作台仓 main a01699c）', evidence: 'exit 0' },
+  ]), f.writer);
+  assert.equal(out.state, 'closed');
+  assert.equal(inspected.sc[1].layer, 'cindy-mac');
+});

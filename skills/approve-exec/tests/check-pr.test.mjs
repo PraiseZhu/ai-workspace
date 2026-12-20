@@ -557,6 +557,17 @@ test('#393 SC7：合并 head 上成功的 PraiseWatch local-review 按档位标�
   const mismatch = { id: 99, name: 'local-review', app: { id: 5356740 }, head_sha: HEAD, status: 'completed', conclusion: 'success', external_id: 'tier=full' };
   const gh = () => ({ total_count: 1, check_runs: [mismatch] });
   assert.equal(checkPassRecord([], { pr: 5, head: HEAD, repo: REPO, gh, pull: { labels: [{ name: '审查:单审' }] } }).ok, false);
+
+  const multiTier = { id: 100, name: 'local-review', app: { id: 5356740 }, head_sha: HEAD, status: 'completed', conclusion: 'success', external_id: 'tier=single' };
+  const ghAtMerge = (args) => {
+    if (args[1].includes('/check-runs?')) return { total_count: 1, check_runs: [multiTier] };
+    return [
+      { id: 1, event: 'labeled', label: { name: '审查:单审' }, created_at: '2026-12-20T09:00:00Z' },
+      { id: 2, event: 'labeled', label: { name: '审查:单审+e2e' }, created_at: '2026-12-20T09:01:00Z' },
+      { id: 3, event: 'merged', created_at: '2026-12-20T10:00:00Z' },
+    ];
+  };
+  assert.equal(checkPassRecord([], { pr: 5, head: HEAD, repo: REPO, gh: ghAtMerge, atMerge: true, pull: { merged_at: '2026-12-20T10:00:00Z' } }).ok, false);
 });
 
 test('#393 SC8：回归标记共用判据保留括号引用排除规则', () => {

@@ -275,6 +275,8 @@ function checkWorkers({ reviewer, tester, head }, dirs) {
 const verifier = fileURLToPath(new URL('../../approve-exec/scripts/verify-pr.mjs', import.meta.url))
 const TASK_ISSUE_RE = /任务 issue[：:]\s*([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+)/i
 const EVENT_MARK_RE = /<!-- approve-exec:event v1 (\{.*?\}) -->/s
+const CE_ACK_TYPES = new Set(['blocked', 'prereview', 'verdict_revise'])
+const TRUSTED_CE_AUTHORS = new Set(['praisezhu', 'praisebuild[bot]'])
 
 function parseIssueRef(ref) {
   const match = /^([^/]+\/[^#]+)#(\d+)$/.exec(String(ref ?? ''))
@@ -302,7 +304,7 @@ async function regressionForIssue(get, repo, pr, body) {
   })
 }
 
-async function readCeAck(get, issueRef, id, head) {
+async function readCeAck(get, issueRef, id, head, pr) {
   const parsed = parseIssueRef(issueRef)
   if (!parsed) throw new Error('--ce-ack 需要 PR 正文中的任务 issue 引用')
   for (let page = 1; page <= 50; page += 1) {
@@ -313,7 +315,11 @@ async function readCeAck(get, issueRef, id, head) {
       if (!match) continue
       let event
       try { event = JSON.parse(match[1]) } catch { continue }
-      if (event?.id === id && event.head === head && typeof event.note === 'string' && event.note.trim()) {
+      const author = String(comment?.user?.login ?? '').toLowerCase()
+      const note = typeof event?.note === 'string' ? event.note.trim() : ''
+      if (TRUSTED_CE_AUTHORS.has(author) && CE_ACK_TYPES.has(event?.type) && event.ref === issueRef
+        && event.pr === Number(pr) && event.id === id && event.head === head
+        && /(?:反证|error|出错|超时)/i.test(note) && /(?:判定|lead|direct)/i.test(note)) {
         return { id, head, note: event.note.trim(), url: comment.html_url ?? null }
       }
     }
@@ -414,7 +420,7 @@ export async function main(argv = process.argv.slice(2), {
   const { base, pull } = await assertHead()
   const regression = await regressionForIssue(getWithApp, repo, pr, pull.body)
   const taskRef = TASK_ISSUE_RE.exec(String(pull.body ?? ''))?.[1] ?? null
-  const ack = ceAck ? await readCeAck(getWithApp, taskRef, ceAck, head) : null
+  const ack = ceAck ? await readCeAck(getWithApp, taskRef, ceAck, head, pr) : null
   const latest = await latestCheck(getWithApp, repoPath, head)
   if (latest?.tier !== tier) throw new Error(`拒绝写入：审查档位 ${tier}，当前检查档位 ${latest?.tier ?? '无'}`)
   if (!reviewer || (tier === 'single' && tester)) throw new Error('需指定 --reviewer，只有 full 可传 --tester')

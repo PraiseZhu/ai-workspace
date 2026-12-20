@@ -273,7 +273,7 @@ function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '', repor
 function writer(t, settings = {}) {
   const { head, options } = fixture(t, settings)
   const { tier = 'single', checks = [run({ external_id: 'tier=' + tier })], heads, patchStatus } = settings
-  const ackComments = settings.ceAck ? [{ html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/393#issuecomment-1', body: `批准执行卡住 PraiseZhu/ai-workspace#393\n\n<!-- approve-exec:event v1 ${JSON.stringify({ id: settings.ceAck, head, note: '反证环境超时，lead 判定等待重跑' })} -->` }] : (settings.comments ?? [])
+  const ackComments = settings.ceAck ? [{ user: { login: 'PraiseZhu' }, html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/393#issuecomment-1', body: `批准执行卡住 PraiseZhu/ai-workspace#393\n\n<!-- approve-exec:event v1 ${JSON.stringify({ id: settings.ceAck, type: 'blocked', ref: 'PraiseZhu/ai-workspace#393', pr: 42, head, note: '反证环境超时，lead 判定等待重跑' })} -->` }] : (settings.comments ?? [])
   const api = fakeGithub({ checks: checks.map(c => ({ ...c, head_sha: head })), heads: heads?.map(h => h === HEAD ? head : h) ?? [head, head], patchStatus, head, pullBody: settings.pullBody ?? '', issue: settings.issue, comments: ackComments })
   const args = ['write', ...COMMON, '--head', head, '--tier', tier, '--reviewer', 'r']
   if (tier === 'full') args.push('--tester', 't')

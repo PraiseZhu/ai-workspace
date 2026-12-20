@@ -23,6 +23,7 @@ const PRAISEWATCH_APP_ID = 5356740;
 const LOCAL_REVIEW_NAME = 'local-review';
 const LOCAL_REVIEW_TIER_RE = /^tier=(single|full)$/;
 const LOCAL_REVIEW_LABELS = Object.freeze({ single: '审查:单审', full: '审查:单审+e2e' });
+const LOCAL_REVIEW_LABEL_SET = new Set(Object.values(LOCAL_REVIEW_LABELS));
 
 export function isNewMivoRepo(repo) {
   return String(repo ?? '').toLowerCase() === MIVO_NEW_REPO;
@@ -341,9 +342,23 @@ export function checkLocalReviewRecord(gh, { repo, pr, head, pull = null, atMerg
   if (atMerge) {
     const evRes = readIssueEvents(gh, repo, pr);
     if (!evRes.complete || evRes.error) return { ok: false, reason: evRes.error || '无法完整读取 PR 标签事件', checkRun: run, tier };
-    const labelState = evaluateLabelAtMerge(evRes.events, LOCAL_REVIEW_LABELS[tier], { mergedAt: pull?.merged_at ?? null });
-    if (!labelState.ok) return { ok: false, reason: labelState.error, checkRun: run, tier };
-    if (!labelState.hasLabel) return { ok: false, reason: `PR 合并时缺少 ${LOCAL_REVIEW_LABELS[tier]} 标签`, checkRun: run, tier };
+    const mergeMs = Date.parse(pull?.merged_at ?? '');
+    if (!Number.isFinite(mergeMs)) return { ok: false, reason: 'PR 缺少有效合并时间，无法核对审查档位标签', checkRun: run, tier };
+    const tierEvents = evRes.events.filter((event) => LOCAL_REVIEW_LABEL_SET.has(event?.label?.name));
+    if (tierEvents.length > 0) {
+      let latestTier = null;
+      for (const event of tierEvents) {
+        const eventMs = Date.parse(event.created_at);
+        if (!Number.isFinite(eventMs)) return { ok: false, reason: '审查档位标签事件时间无效', checkRun: run, tier };
+        if (eventMs > mergeMs) continue;
+        if (!latestTier || eventMs > latestTier.ms || (eventMs === latestTier.ms && (event.id ?? 0) > (latestTier.id ?? 0))) {
+          latestTier = { name: event.label.name, event: event.event, ms: eventMs, id: event.id ?? 0 };
+        }
+      }
+      if (!latestTier || latestTier.event !== 'labeled' || latestTier.name !== LOCAL_REVIEW_LABELS[tier]) {
+        return { ok: false, reason: `PR 合并时最后审查档位不是 ${LOCAL_REVIEW_LABELS[tier]}`, checkRun: run, tier };
+      }
+    }
   } else if (!labels.includes(LOCAL_REVIEW_LABELS[tier])) {
     return { ok: false, reason: `PR 当前缺少 ${LOCAL_REVIEW_LABELS[tier]} 标签`, checkRun: run, tier };
   }
