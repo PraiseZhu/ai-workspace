@@ -505,3 +505,8 @@ test('all active claude/agents/*.md frontmatter parses cleanly with Python yaml.
   assert.equal(res.status, 0, `agent frontmatter YAML check failed:\n${res.stderr}`);
   assert.match(res.stdout, /ok: \d+ agents/);
 });
+
+test('总单决策表固定六列，便于按编号核对产品决定', () => {
+  const template = readFileSync(new URL('templates/task/task-issue-parent.md', repo), 'utf8');
+  assert.match(template, /^## 决策\s+\| 编号 \| 日期 \| 决策 \| 类型 \| 谁定 \| 依据 \|\s+\|(?:---\|){6}$/m);
+});
