@@ -249,10 +249,11 @@ function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '', repor
     INSERT INTO messages VALUES ('test','assistant','local-review tester ${head} success P0=0 P1=0 P2=0',NULL,1,NULL);`)
   const receipt = 'local-review reviewer ' + head.slice(0, 7) + ' success P0=0 P1=0 P2=0'
   const reviewReport = report === 'long' ? '完整报告\n结论如下\n' + receipt : report === 'trailing' ? receipt + '\n结论后多出的文字' : report === 'summary' ? '宿主摘要，未保留结论' : receipt
+  const bridgeHeader = report === 'abnormal' ? '[review: worker 异常终止]\n\n' : '[review: worker 已完成，系统自动回传结果]\n\n'
   if (remote) {
     db.exec("UPDATE orca_workers SET remote_session_id='remote' WHERE id='r'; DELETE FROM sessions WHERE id='review'")
     db.prepare("INSERT INTO messages VALUES ('lead','user','',?,1,NULL)").run(JSON.stringify({
-      origin: { kind: 'orca', autoBridge: true, senderSessionId: 'review', displayText: '[review: worker 已完成，系统自动回传结果]\n\n' + reviewReport },
+      origin: { kind: 'orca', autoBridge: true, senderSessionId: 'review', displayText: bridgeHeader + reviewReport },
     }))
   } else {
     db.prepare("INSERT INTO messages VALUES ('review','assistant',?,NULL,1,NULL)").run(reviewReport)
@@ -305,6 +306,12 @@ test('Worker 完整报告后末行结论通过，结论后再有文字拒绝', a
 test('远端自动桥接只剩摘要且丢失末行结论时拒绝写回', async t => {
   const api = writer(t, { remote: true, report: 'summary' })
   await assert.rejects(api.invoke(), /reviewer/)
+  assert.deepEqual(api.writes, [])
+})
+
+test('远端自动桥接异常终止头即使带结论也拒绝写回', async t => {
+  const api = writer(t, { remote: true, report: 'abnormal' })
+  await assert.rejects(api.invoke(), /异常终止/)
   assert.deepEqual(api.writes, [])
 })
 

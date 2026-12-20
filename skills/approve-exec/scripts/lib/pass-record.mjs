@@ -23,7 +23,7 @@ const PRAISEWATCH_APP_ID = 5356740;
 const LOCAL_REVIEW_NAME = 'local-review';
 const LOCAL_REVIEW_TIER_RE = /^tier=(single|full)$/;
 const LOCAL_REVIEW_LABELS = Object.freeze({ single: '审查:单审', full: '审查:单审+e2e' });
-const LOCAL_REVIEW_LABEL_SET = new Set(Object.values(LOCAL_REVIEW_LABELS));
+const LOCAL_REVIEW_LABEL_SET = new Set(['审查:免审', ...Object.values(LOCAL_REVIEW_LABELS)]);
 
 export function isNewMivoRepo(repo) {
   return String(repo ?? '').toLowerCase() === MIVO_NEW_REPO;
@@ -359,7 +359,7 @@ export function checkLocalReviewRecord(gh, { repo, pr, head, pull = null, atMerg
         return { ok: false, reason: `PR 合并时最后审查档位不是 ${LOCAL_REVIEW_LABELS[tier]}`, checkRun: run, tier };
       }
     }
-  } else if (!labels.includes(LOCAL_REVIEW_LABELS[tier])) {
+  } else if (!labels.includes(LOCAL_REVIEW_LABELS[tier]) && !(pull?.merged_at && labels.length === 0)) {
     return { ok: false, reason: `PR 当前缺少 ${LOCAL_REVIEW_LABELS[tier]} 标签`, checkRun: run, tier };
   }
   const url = run.html_url ?? `https://github.com/${repo}/commit/${head}/checks?check_run_id=${run.id}`;

@@ -230,6 +230,10 @@ function workerReport(db, id, role, head) {
       AND json_extract(agent_meta,'$.origin.kind')='orca' AND json_extract(agent_meta,'$.origin.autoBridge')=1
       AND json_extract(agent_meta,'$.origin.senderSessionId') IN (?,?)
       ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(lead, local, remote)?.text
+    if (/^\[[^\r\n]+: worker 异常终止\]/.test(report ?? '')) throw new Error('远端 Worker 异常终止，不能采信桥接回报')
+    if (report && !/^\[[^\r\n]+: worker 已完成，系统自动回传结果\]\r?\n\r?\n/.test(report)) {
+      throw new Error('远端 Worker 桥接缺少完成头，不能采信回报')
+    }
     report = report?.replace(/^\[[^\r\n]+: worker 已完成，系统自动回传结果\]\r?\n\r?\n/, '')
   }
   const lastLine = String(report ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean).at(-1) ?? ''
@@ -275,7 +279,7 @@ function checkWorkers({ reviewer, tester, head }, dirs) {
 const verifier = fileURLToPath(new URL('../../approve-exec/scripts/verify-pr.mjs', import.meta.url))
 const TASK_ISSUE_RE = /任务 issue[：:]\s*([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+)/i
 const EVENT_MARK_RE = /<!-- approve-exec:event v1 (\{.*?\}) -->/s
-const CE_ACK_TYPES = new Set(['blocked', 'prereview', 'verdict_revise'])
+const CE_ACK_TYPES = new Set(['blocked', 'prereview'])
 const TRUSTED_CE_AUTHORS = new Set(['praisezhu', 'praisebuild[bot]'])
 
 function parseIssueRef(ref) {
