@@ -378,7 +378,11 @@ export function checkPr({
   add('upstream_merged', upstream.length === 0, upstream.length ? `上游还没合入或被关成不做：${upstream.join('、')}（预开工的 PR 等上游合入、同步目标分支后再发待验收；上游不做了就发「卡住」）` : '依赖的子 issue 都已合入');
 
   // 完成证明与反证（#114 SC8）：有仓库卡时调用 verify-pr.mjs；无仓库卡写「无仓库卡，未检查」并通过。
+  // 只读 issue，排除说明文字中引用的标记（如「（回归）」）。
+  const regression = [issue.title, ...sc.map((item) => item.text), ...manual.map((item) => item.text)]
+    .some((text) => /(?<![「“`])（回归）(?![」”`])/.test(text ?? ''));
   const verifyRes = verifyPr({
+    regression,
     repo,
     pr,
     head: actualHead,
