@@ -29,9 +29,9 @@ case "$1 $2" in
 esac
 `, { mode: 0o700 });
 
-function check(stage, source, env = {}, issueRef = issue) {
+function check(stage, source, env = {}, issueRef = issue, sourceIssue = issueFile) {
   const result = spawnSync('bash', [
-    'scripts/gates/check-pr-body.sh', '--stage', stage, source, issueRef, '--issue-file', issueFile,
+    'scripts/gates/check-pr-body.sh', '--stage', stage, source, issueRef, '--issue-file', sourceIssue,
   ], { encoding: 'utf8', env: { ...process.env, ...env } });
   assert.ifError(result.error);
   assert.notEqual(result.status, null);
@@ -291,13 +291,14 @@ test('ready rejects an unknown verification layer and accepts all nine', () => {
   const scText = (layer) => `| SC1 选「只看图片」后关掉面板再打开，筛选菜单仍显示「只看图片」，列表只有图片。验证：${layer}（测试点：\`FilterMenu\` 挂载读取）`;
   for (const layer of ['手测', 'e2e', 'unit + 手测', '']) {
     const body = save('layer.md', withSc1('通过', '`npm test` → exit 0', scText(layer)));
-    assert.equal(check('open', body).status, 0, 'open stage does not judge layers');
+    assert.equal(check('open', body).status, 1, 'open must reject a changed issue layer');
     const result = check('ready', body);
     assert.equal(result.status, 1, `${layer}: ${result.stdout}`);
     assert.match(result.stderr, /SC1 的验证层「[^」]+」不认识/);
   }
   for (const layer of ['static', 'unit', 'contract', 'browser-fixture', 'cindy-mac', 'cindy-windows', 'cindy-linux', 'paid', 'github-live', 'unit + static', 'cindy-mac，证据：自动']) {
-    const result = check('ready', save('layer-ok.md', withSc1('通过', '`npm test` → exit 0', scText(layer))));
+    const result = check('ready', save('layer-ok.md', withSc1('通过', '`npm test` → exit 0', scText(layer))), {}, issue,
+      save('layer-issue.md', ISSUE_TEXT.replace('验证：unit', `验证：${layer}`)));
     assert.equal(result.status, 0, `${layer}: ${result.stderr}`);
   }
 });
@@ -473,4 +474,26 @@ test('SC1 & SC3: pr-body.py rollout_merged_at graphql call also goes through gh-
   assert.equal(appCalls.length, 3, `expected pr view + issue view + api graphql, got: ${appCalls.join('; ')}`);
   assert.ok(appCalls.includes('api graphql'));
   assert.equal(readLogLines(ctx.ghLog).length, 0);
+});
+
+test('SC2 验收对照从 issue 锁定验证层和回归标记，未执行段不能豁免代码层', () => {
+  for (const layer of ['unit', 'contract', 'static']) {
+    const source = save('contract.md', ISSUE_TEXT.replace('验证：unit', `验证：${layer}`));
+    const head = sc1Row.split(' | ')[0].replace('验证：unit', `验证：${layer}`);
+    for (const body of [
+      withSc1('通过', '`test` → exit 0', head.replace(`验证：${layer}`, '')),
+      withSc1('通过', '`test` → exit 0', head.replace(`验证：${layer}`, '验证：paid')),
+      withSc1('通过', '`test` → exit 0', head.replace('SC1', 'SC1 验证：人工手测。')),
+      withSc1('通过', '`test` → exit 0', head.replace('SC1', 'SC1（回归）')),
+      withSc1('通过', '人工手测 `test` → exit 0', head),
+      withSc1('人工手测', '—', head).replace('## 未执行的验证', '## 未执行的验证\nSC1 由用户上线后验'),
+    ]) {
+      const result = check('ready', save('downgrade.md', body), {}, issue, source);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /SC1/);
+    }
+  }
+  const marked = save('regression.md', ISSUE_TEXT.replace('SC1 ', 'SC1（回归） '));
+  assert.equal(check('open', exampleFile, {}, issue, marked).status, 1);
+  assert.equal(check('open', save('same.md', example.replace('SC1 ', 'SC1（回归） ')), {}, issue, marked).status, 0);
 });

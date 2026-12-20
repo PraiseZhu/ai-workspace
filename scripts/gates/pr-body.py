@@ -411,12 +411,37 @@ def decision_problems(section, stage, created_at):
     return problems
 
 
-def select_layer_problem(sc_text):
-    """SC 原文最后一个「验证：」后写的层不在 9 个枚举里时返回问题；没写「验证：」的旧 SC 不查。"""
-    found = LAYER_RE.findall(sc_text)
+def layer_fields(sc_text):
+    # 示例里的「验证：<层>」不是字段，不能让第二个字段覆盖第一个。
+    return LAYER_RE.findall(re.sub(r"`验证[：:]<层>`", "", sc_text))
+
+
+def verification_layers(sc_text):
+    found = layer_fields(sc_text)
     if not found:
         return None
-    layers = [x for x in re.split(r"[\s、/+&和]+", found[-1].replace("`", "")) if x]
+    return [x for x in re.split(r"[\s、/+&和]+", found[-1].replace("`", "")) if x]
+
+
+def check_issue_layers(created_at, body):
+    created = github_timestamp(created_at)
+    if not created:
+        fail("无法解析 issue 创建时间")
+    if created < github_timestamp("2026-12-21T00:00:00Z"):
+        return
+    scs = select_issue_scs(body)
+    if not scs:
+        fail("验收标准缺 SC<n> 编号项")
+    for n, text in scs:
+        layers = verification_layers(text) or []
+        if len(layer_fields(text)) != 1 or len(layers) != 1 or layers[0] not in LAYERS:
+            fail(f"SC{n} 必须写一个合法的验证层（验证：{' / '.join(sorted(LAYERS))}）")
+
+
+def select_layer_problem(sc_text):
+    layers = verification_layers(sc_text)
+    if layers is None:
+        return None
     unknown = [x for x in layers if x not in LAYERS] or ([] if layers else ["（空）"])
     if unknown:
         return f"的验证层「{'、'.join(unknown)}」不认识，只能是 {' / '.join(sorted(LAYERS))}"
@@ -444,7 +469,10 @@ def check(args):
                 body = f.read()
         except OSError:
             fail(f"读不到正文文件 {src}")
-    issue_scs = {n for n, _ in select_issue_scs(issue_body_of(issue_ref, issue_file))}
+    originals = select_issue_scs(issue_body_of(issue_ref, issue_file))
+    issue_scs = dict(originals)
+    if len(issue_scs) != len(originals):
+        fail("issue 验收标准有重复的 SC 编号")
     if not issue_scs:
         fail(f"issue {issue_ref} 的验收标准没有 SC<n> 编号项，先补齐 issue")
 
@@ -482,7 +510,10 @@ def check(args):
         if not m:
             continue
         cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip())[1:-1]]
-        rows[int(m.group(1))] = cells
+        n = int(m.group(1))
+        if n in rows:
+            problems.append(f"SC{n} 验收对照重复")
+        rows[n] = cells
     missing = sorted(issue_scs - rows.keys())
     extra = sorted(rows.keys() - issue_scs)
     if missing:
@@ -494,6 +525,18 @@ def check(args):
         cells = rows[n]
         status = cells[1] if len(cells) > 1 else ""
         evidence = cells[2] if len(cells) > 2 else ""
+        if n in issue_scs:
+            original = issue_scs[n]
+            submitted = cells[0] if cells else ""
+            expected = verification_layers(original)
+            if expected is not None and (verification_layers(submitted) != expected
+                                         or len(layer_fields(submitted)) != len(layer_fields(original))):
+                problems.append(f"SC{n} 验证层须与 issue 相同（{' / '.join(expected)}）")
+            if original.count("（回归）") != submitted.count("（回归）"):
+                problems.append(f"SC{n} 回归标记与 issue 不一致")
+            if {"static", "unit", "contract"}.intersection(expected or []):
+                if any("人工手测" in c for c in cells[1:]):
+                    problems.append(f"SC{n} 代码验证不能用人工手测替代")
         if status not in STATUSES and not EXTERNAL_ACCEPTANCE_RE.fullmatch(status):
             problems.append(f"SC{n} 状态是「{status}」，只能是 待验证 / 通过 / 未通过 / 人工手测 / 在 owner/repo#PR号 上验收（填写完整仓库和实际 PR 号）")
             continue
@@ -528,6 +571,9 @@ def check(args):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "check-issue-layers":
+        check_issue_layers(sys.argv[2], sys.stdin.read())
+        sys.exit(0)
     if len(sys.argv) < 2 or sys.argv[1] not in ("make", "check"):
         fail("用法：pr-body.py make|check …")
     (make if sys.argv[1] == "make" else check)(sys.argv[2:])

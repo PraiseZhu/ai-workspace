@@ -136,7 +136,7 @@ function setupGhSandbox(t, { installGhApp = true, ghAppMode = 'ok' } = {}) {
   const appLog = join(dir, 'gh-app.log');
   const ghLog = join(dir, 'gh.log');
   const issueJson = join(dir, 'issue.json');
-  writeFileSync(issueJson, JSON.stringify({ state: 'OPEN', body: readFileSync(EXAMPLE, 'utf8') }));
+  writeFileSync(issueJson, JSON.stringify({ state: 'OPEN', createdAt: '2026-12-21T00:00:00Z', body: readFileSync(EXAMPLE, 'utf8') }));
 
   writeFileSync(
     join(binDir, 'gh'),
@@ -244,4 +244,30 @@ test('SC1 & SC3: check-pr-issue.sh falls back to gh when gh-app errors without l
   assert.equal(readLogLines(ctx.appLog).length, 1);
   assert.equal(readLogLines(ctx.ghLog).length, 1);
   assert.ok(!res.stdout.includes(FAKE_TOKEN) && !res.stderr.includes(FAKE_TOKEN));
+});
+
+test('SC1 新单每项必填一种验证层，分界前与无时间的离线检查兼容', () => {
+  const run = (body, createdAt) => spawnSync('bash', [SCRIPT, 'o/r#1', '--file', save('layers.md', body)], {
+    encoding: 'utf8', env: { ...process.env, CHECK_PR_ISSUE_CREATED_AT: createdAt },
+  });
+  const valid = readFileSync(EXAMPLE, 'utf8');
+  const cutoff = '2026-12-21T00:00:00Z';
+  assert.equal(run(valid, cutoff).status, 0);
+  for (const replacement of ['', '验证：unknown', '验证：unit + static']) {
+    const body = valid.replace('验证：unit', replacement);
+    const result = run(body, cutoff);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /SC1/);
+    assert.equal(run(body, '2026-12-20T23:59:59Z').status, 0);
+    assert.equal(run(body, '').status, 0);
+  }
+});
+
+test('SC1 线上使用 GitHub 创建时间，离线覆盖值不能放行新单', (t) => {
+  const ctx = setupGhSandbox(t);
+  const body = readFileSync(EXAMPLE, 'utf8').replace('验证：static', '');
+  writeFileSync(join(ctx.dir, 'issue.json'), JSON.stringify({ state: 'OPEN', createdAt: '2026-12-22T00:00:00Z', body }));
+  const result = runRemoteCheck(ctx, { CHECK_PR_ISSUE_CREATED_AT: '2020-01-01T00:00:00Z' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /SC4/);
 });
