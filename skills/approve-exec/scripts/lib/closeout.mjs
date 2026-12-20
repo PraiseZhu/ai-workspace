@@ -1,6 +1,6 @@
 // closeout.mjs — 收尾清单与已合并子 PR 审测记录的共用核对（approve-exec 交接前只读自检与 build-accept/accept.mjs 共用）。
 import { parseIssueRef } from './issue.mjs';
-import { checkPassRecord, isNewMivoRepo, PASS_RECORD_TYPES, readNewMivoReviewMachine } from './pass-record.mjs';
+import { checkPassRecord, isNewMivoRepo, readNewMivoReviewMachine } from './pass-record.mjs';
 
 /** 收尾清单五步，顺序即 lead / direct 的收尾顺序。 */
 export const CLOSEOUT_STEPS = Object.freeze({
@@ -100,16 +100,6 @@ export function auditMergedPrEntries({ merged, direct = false, eventsFor, gh = n
     let pullData = pull;
     if (gh && (!pullData || typeof pullData !== 'object' || !pullData.merged_at)) {
       try { pullData = gh(['api', `repos/${repo}/pulls/${number}`]); } catch { pullData = pull; }
-    }
-    if (!isNewMivoRepo(repo)) {
-      const local = checkPassRecord([], { pr: number, head, repo, gh, pull: pullData, atMerge: true });
-      if (local.ok) {
-        const recorded = events.filter((event) => PASS_RECORD_TYPES.has(event?.type) && event?.pr === number);
-        const latestRecorded = recorded.at(-1);
-        if (!latestRecorded || latestRecorded.head === head) continue;
-        problems.push({ pr: prRef, problem: `合并 head ${head} 上 local-review 通过，但最新 ${latestRecorded.type} 事件仍指向旧 head ${latestRecorded.head}`, evidence: local.detail });
-        continue;
-      }
     }
     const verdict = events.filter((event) => event.type === kind && event.pr === number).at(-1) ?? null;
     if (!verdict) {

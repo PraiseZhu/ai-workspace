@@ -346,20 +346,20 @@ export function checkLocalReviewRecord(gh, { repo, pr, head, pull = null, atMerg
     if (!Number.isFinite(mergeMs)) return { ok: false, reason: 'PR 缺少有效合并时间，无法核对审查档位标签', checkRun: run, tier };
     const tierEvents = evRes.events.filter((event) => LOCAL_REVIEW_LABEL_SET.has(event?.label?.name));
     if (tierEvents.length > 0) {
-      let latestTier = null;
+      const active = new Set();
       for (const event of tierEvents) {
         const eventMs = Date.parse(event.created_at);
         if (!Number.isFinite(eventMs)) return { ok: false, reason: '审查档位标签事件时间无效', checkRun: run, tier };
         if (eventMs > mergeMs) continue;
-        if (!latestTier || eventMs > latestTier.ms || (eventMs === latestTier.ms && (event.id ?? 0) > (latestTier.id ?? 0))) {
-          latestTier = { name: event.label.name, event: event.event, ms: eventMs, id: event.id ?? 0 };
-        }
+        if (event.event === 'labeled') active.add(event.label.name);
+        else if (event.event === 'unlabeled') active.delete(event.label.name);
       }
-      if (!latestTier || latestTier.event !== 'labeled' || latestTier.name !== LOCAL_REVIEW_LABELS[tier]) {
+      if (active.size > 0 && (active.size !== 1 || !active.has(LOCAL_REVIEW_LABELS[tier]))) {
         return { ok: false, reason: `PR 合并时最后审查档位不是 ${LOCAL_REVIEW_LABELS[tier]}`, checkRun: run, tier };
       }
+      if (active.size === 0 && tier !== 'full') return { ok: false, reason: 'PR 合并时审查档位已恢复默认，不能按 single 通过', checkRun: run, tier };
     }
-  } else if (!labels.includes(LOCAL_REVIEW_LABELS[tier]) && !(pull?.merged_at && labels.length === 0)) {
+  } else if (labels.length > 0 && !labels.includes(LOCAL_REVIEW_LABELS[tier])) {
     return { ok: false, reason: `PR 当前缺少 ${LOCAL_REVIEW_LABELS[tier]} 标签`, checkRun: run, tier };
   }
   const url = run.html_url ?? `https://github.com/${repo}/commit/${head}/checks?check_run_id=${run.id}`;

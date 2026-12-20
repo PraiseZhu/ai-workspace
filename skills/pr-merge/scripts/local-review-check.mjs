@@ -369,7 +369,7 @@ function runChecks({ head, repo, pr, tester, regression = false, ceAck = null },
     const result = run(verifyScript, verifyArgs)
     const counterexample = result.counterexample?.status
     if (counterexample === 'error') {
-      if (!ceAck) throw new Error(`反证执行出错：${result.counterexample.detail ?? '未知原因'}。请由 lead（direct 模式为执行会话）用 event.mjs emit 登记当前 head 和原因，再带 --ce-ack <事件 id> 重跑`)
+      if (!ceAck) throw new Error(`反证执行出错：${result.counterexample.detail ?? '未知原因'}。请由 lead（direct 模式为执行会话）用 event.mjs emit --type blocked --item <任务 issue> --pr ${pr} --head ${head} --note "反证环境错误，lead 判定重跑" 登记，再带 --ce-ack <事件 id> 重跑`)
       commands.push(`反证 error：${result.counterexample.detail ?? '未知原因'}；事件 ${ceAck.url ?? ceAck.id}`)
     }
     if (regression && counterexample === 'not_red') commands.push('反证 not_red：回归豁免')

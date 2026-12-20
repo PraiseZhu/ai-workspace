@@ -2868,7 +2868,7 @@ test('#393 SC7：accept 合并后核查读取合并 head 上的 local-review 检
     }
     throw new Error(`unexpected ${path}`);
   };
-  const result = auditMergedPrs({ comments: [] }, merged, () => [], gh);
+  const result = auditMergedPrs({ comments: [] }, merged, () => [{ type: 'verdict_pass', pr, head }], gh);
   assert.deepEqual(result, []);
 });
 
