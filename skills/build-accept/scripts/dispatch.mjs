@@ -50,7 +50,6 @@ export const STATE_FILE_NAME = 'dispatch-state.json';
 
 const ROOT_TITLE_RE = /^\s*\[总\]/;
 const CHILD_TITLE_RE = /^\s*\[子[^\]]*\]/;
-const EXPLICIT_DEP_REF_RE = /(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)/g;
 
 export function formatDispatchMessage(ref, sameFileConflicts = []) {
   const lines = [`批准执行 ${ref}`, STANDING_AUTHORIZATION_TEXT];
@@ -610,24 +609,10 @@ function extractRootBodyDeps(body, repo, selfRef, completed) {
   const sections = splitSections(body ?? '');
   const depText = sectionText(sections, '依赖');
   if (!depText) return [];
-  try {
-    const deps = parseDeps(depText, repo, selfRef);
-    for (const ref of deps.completed) completed.add(ref);
-    return deps.hard;
-  } catch {
-    const out = [];
-    for (const clause of depText.split(/[；;。\n，,]/)) {
-      if (/(不需要|不用|无需|不必|不)\s*等/.test(clause)) continue;
-      if (!/(等|依赖)/.test(clause)) continue;
-      for (const m of clause.matchAll(EXPLICIT_DEP_REF_RE)) {
-        const depRef = `${m[1] ?? repo}#${m[2]}`;
-        if (depRef.toLowerCase() !== selfRef.toLowerCase() && !out.includes(depRef)) {
-          out.push(depRef);
-        }
-      }
-    }
-    return out;
-  }
+  // 旧总单允许背景引用，逐句兼容，不能因一句不规范而丢弃其他句的合入核验。
+  const deps = parseDeps(depText, repo, selfRef, { legacyRoot: true });
+  for (const ref of deps.completed) completed.add(ref);
+  return deps.hard;
 }
 
 function extractScopesAndDepsFromRoot(root, children, { includeClosedChildren = false } = {}) {
@@ -978,7 +963,7 @@ export function planDispatch({
         candidate: c,
         activeRoots: effectiveActiveRoots,
         repoCardsByRepo,
-        openIssueRefs,
+        openIssueRefs: c.openIssueRefs ?? openIssueRefs,
         depLookupFailed: Boolean(depErr),
         depLookupError: typeof depErr === 'string' ? depErr : null,
         activeScopeFailedRepos,
@@ -1225,7 +1210,6 @@ export function runDispatch({
     }
   }
 
-  const openIssueRefs = new Set();
   const depLookupFailedByRef = {};
   const depStateCache = new Map();
   const checkDepOpen = (depRef, completed) => {
@@ -1248,9 +1232,10 @@ export function runDispatch({
       return cand;
     }
     const mergedDeps = [...new Set([...(cand.dependencies ?? []), ...extracted.dependencies])];
+    const candidateOpen = new Set();
     for (const depRef of mergedDeps) {
       try {
-        if (checkDepOpen(depRef, extracted.completed?.has(depRef.toLowerCase()))) openIssueRefs.add(depRef);
+        if (checkDepOpen(depRef, extracted.completed?.has(depRef.toLowerCase()))) candidateOpen.add(depRef);
       } catch (error) {
         depLookupFailedByRef[cand.ref] = `查询依赖 ${depRef} 失败：${error?.message ?? String(error)}`;
         break;
@@ -1260,6 +1245,7 @@ export function runDispatch({
       ...cand,
       scopesByRepo: extracted.scopesByRepo,
       dependencies: mergedDeps,
+      openIssueRefs: candidateOpen,
     };
   });
 
@@ -1383,7 +1369,6 @@ export function runDispatch({
     globalValves,
     repoValves,
     repoCardsByRepo,
-    openIssueRefs,
     depLookupFailedByRef,
     activeScopeFailedRepos,
   });

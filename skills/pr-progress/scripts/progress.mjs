@@ -873,12 +873,15 @@ export function fetchRepo(repo, prNumbers, issueNumbers, { gh = defaultGh, env =
   return { viewer: gh.getPersonalViewer() ?? resolveHumanViewer(null, env), prs, issues };
 }
 
+// GraphQL 部分返回时，缺失仓库的节点不能借用父仓拼链接。
+const hasRepository = (node) => Boolean(node?.repository?.nameWithOwner && node.number);
+
 function toClosedBy(node) {
-  return (node?.closedByPullRequestsReferences?.nodes ?? []).map((p) => ({ repo: p.repository.nameWithOwner, number: p.number }));
+  return (node?.closedByPullRequestsReferences?.nodes ?? []).filter(hasRepository).map((p) => ({ repo: p.repository.nameWithOwner, number: p.number }));
 }
 
 function toNested(node) {
-  return (node?.subIssues?.nodes ?? []).map((n) => ({
+  return (node?.subIssues?.nodes ?? []).filter(hasRepository).map((n) => ({
     repo: n.repository.nameWithOwner,
     number: n.number,
     title: n.title,
@@ -915,7 +918,7 @@ export function fetchParentTrees(repo, numbers, gh = defaultGh) {
       state: issue.state,
       missing: false,
       planChanges: selectPlanChanges(issue.body),
-      subIssues: nodes.map((s) => ({
+      subIssues: nodes.filter(hasRepository).map((s) => ({
         repo: s.repository.nameWithOwner,
         number: s.number,
         title: s.title,

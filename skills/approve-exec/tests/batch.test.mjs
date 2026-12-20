@@ -1965,7 +1965,7 @@ test('首行父单声明在未挂 GitHub 子单时仍能被派单识别', async 
 
 test('已合入声明必须实时核验，关闭未合、查不到或请求失败都不能派单', async () => {
   const { childStatus, mergeDependencyBlockers } = await import('../scripts/batch.mjs');
-  for (const deps of ['PR #3 已合入', '#3（已合并）', '（acme/app#3 已进 main）']) {
+  for (const deps of ['PR #3 已合入', '#3（已合并）', '#3（已合入 main）', 'PR #3（已合并到 main）', '#3（已合入，无需等待）', '（acme/app#3 已进 main）']) {
     const issue = { state: 'open', number: 12, body: childBody({ deps }) };
     for (const merged of [true, false, null, 'error']) {
       const gh = ([, path]) => {
@@ -1992,4 +1992,11 @@ test('已完成依赖若指向普通 issue，须查到对应任务的已合 PR',
     }];
     assert.equal(confirmedMerged(gh, 'demo/lib#3'), expected);
   }
+});
+
+test('完成声明不影响顿号后的普通等待依赖和旧总单的背景引用', async () => {
+  const { parseDeps } = await import('../scripts/lib/issue.mjs');
+  const deps = parseDeps('#3 已合入、等 #4 合入后再开工；背景参考 #99', REPO, ref(12), { legacyRoot: true });
+  assert.deepEqual(deps.hard, [ref(3), ref(4)]);
+  assert.deepEqual([...deps.completed], [ref(3)]);
 });

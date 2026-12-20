@@ -892,20 +892,24 @@ test('#192 预审回归：--issue 跳过章程搜索时，App 仓与个人回退
 test('跨仓进度从查询到链接保留子单、修正单和 PR 各自的仓库', async () => {
   const { fetchParentTrees } = await import('./progress.mjs');
   const node = (nameWithOwner) => ({ number: 7, state: 'CLOSED', title: '修复', repository: { nameWithOwner } });
-  const child = { ...node('a/child'), closedByPullRequestsReferences: { nodes: [node('b/code')] },
+  const child = { ...node('a/child'), closedByPullRequestsReferences: { nodes: [null, node('b/code')] },
     subIssues: { nodes: [{ ...node('a/fix'), closedByPullRequestsReferences: { nodes: [node('b/fix')] } }] } };
   const parents = fetchParentTrees('a/root', [1], {
     isPersonal: () => false,
     gql(query) {
       assert.equal(query.match(/repository\s*\{\s*nameWithOwner/g)?.length, 4);
-      return { data: { repository: { t1: { ...node('a/root'), subIssues: { nodes: [child] } } } } };
+      return { data: { repository: { t1: { ...node('a/root'), subIssues: { nodes: [null, {}, child] } } } } };
     },
   });
   const sub = parents[0].subIssues[0];
   assert.equal(sub.nested[0].repo, 'a/fix');
   assert.equal(sub.nested[0].closedBy[0].repo, 'b/fix');
-  const { sections } = collectParentSections({ parents, sessionPrs: new Map(), fetched: new Map(), startedKeys: new Set(), waitingNotes: new Map() });
+  const fetched = new Map([['b/code', { prs: new Map([[7, {
+    number: 7, state: 'MERGED', title: '已取到的修复', url: 'https://github.com/b/code/pull/7',
+  }]]) }]]);
+  const { sections } = collectParentSections({ parents, sessionPrs: new Map(), fetched, startedKeys: new Set(), waitingNotes: new Map() });
   const md = toMarkdown({ leadTitle: '跨仓', sections, nowMs: 0 });
+  assert.ok(md.includes('已取到的修复'), md);
   assert.ok(md.includes('https://github.com/a/child/issues/7'), md);
   assert.ok(md.includes('https://github.com/b/code/pull/7'), md);
 });

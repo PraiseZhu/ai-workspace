@@ -1294,6 +1294,12 @@ test('#188 SC1：可派未派在最后一个依赖合入（无依赖取章程时
   const liveDue = reconcile(liveAt15).due;
   assert.deepEqual(liveDue.map((d) => [d.ref, d.action, d.target]), [[ref(12), 'wake_lead', 'lead']]);
   assert.ok(liveDue[0].key.includes(mergedAt));
+
+  fixture['api repos/' + R + '/issues/10/sub_issues?per_page=100'][1].body = '## 依赖\nPR #7 已合入';
+  fixture['api repos/' + R + '/issues/7'] = { state: 'closed', pull_request: {} };
+  fixture['api repos/' + R + '/pulls/7'] = { merged_at: mergedAt };
+  const direct = readFacts({ gh, rootRef: ref(10), now: T('01:15') });
+  assert.ok(reconcile(direct).due.some((d) => d.ref === ref(12) && d.key.includes(mergedAt)));
 });
 
 test('#188 SC2：开发中空闲（in_dev / revising / direct）在检查完成满 30 分钟产出 wake_owner，第 29 分钟与有在跑检查不产出', () => {
