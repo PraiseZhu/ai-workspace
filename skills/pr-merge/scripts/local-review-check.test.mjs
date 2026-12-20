@@ -279,8 +279,28 @@ function writer(t, settings = {}) {
   const args = ['write', ...COMMON, '--head', head, '--tier', tier, '--reviewer', 'r']
   if (tier === 'full') args.push('--tester', 't')
   if (settings.ceAck) args.push('--ce-ack', settings.ceAck)
-  return { ...api, head, invoke: () => main(args, { ...options, fetcher: api.fetcher, readEvidence: () => JSON.stringify({ ...PASS, e2e: E2E }) }) }
+  return { ...api, head, invoke: (fetcher = api.fetcher) => main(args, { ...options, fetcher, readEvidence: () => JSON.stringify({ ...PASS, e2e: E2E }) }) }
 }
+
+test('write 跑检后复查遇到瞬态错误会重试，所有请求关闭连接且只写回一次', async t => {
+  for (const fault of ['UND_ERR_SOCKET', 'ECONNRESET', 'ETIMEDOUT', 502, 503, 504]) {
+    const api = writer(t)
+    const connections = []
+    let reads = 0
+    const result = await api.invoke((url, options) => {
+      connections.push(new Headers(options.headers).get('connection'))
+      if (new URL(url).pathname.endsWith('/check-runs') && ++reads === 2) {
+        if (typeof fault === 'number') return new Response(null, { status: fault })
+        throw new TypeError('fetch failed', { cause: { code: fault } })
+      }
+      return api.fetcher(url, options)
+    })
+    assert.equal(result.conclusion, 'success')
+    assert.equal(reads, 3)
+    assert.ok(connections.every(value => value === 'close'))
+    assert.equal(api.writes.length, 1)
+  }
+})
 
 test('write 只更新最新检查，同机与远端自动桥接均核实提交且清理检出', async t => {
   for (const remote of [false, true]) {
@@ -386,6 +406,42 @@ test('write rejects a moved head at either check, missing run, retier and PATCH 
   const api = writer(t, { patchStatus: 403 })
   await assert.rejects(api.invoke(), /PATCH .* 返回 HTTP 403/)
   assert.equal(api.writes.length, 1)
+})
+
+test('CLI 4xx 立即失败，瞬态错误最多三次，失败保留原因并退出 2', () => {
+  const script = fileURLToPath(new URL('./local-review-check.mjs', import.meta.url))
+  const mock = `globalThis.fetch = async () => {
+    console.error('attempt')
+    const fault = process.env.FAULT
+    if (Number(fault)) return new Response(null, { status: Number(fault) })
+    throw new TypeError('fetch failed', { cause: { code: fault } })
+  }`
+  for (const fault of [401, 403, 404, 422, 503, 'UND_ERR_SOCKET']) {
+    const child = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(mock), script, ...writeArgs()], {
+      env: { ...env, FAULT: String(fault) }, encoding: 'utf8', timeout: 10_000,
+    })
+    assert.equal(child.status, 2)
+    assert.equal(child.stdout, '')
+    assert.equal(child.stderr.match(/^attempt$/gm)?.length, fault < 500 ? 1 : 3)
+    assert.match(child.stderr, new RegExp(typeof fault === 'number' ? 'HTTP ' + fault : fault))
+  }
+})
+
+test('write PATCH 遇到断连重试相同内容，HTTP 503 不重试', async t => {
+  const api = writer(t)
+  const bodies = []
+  await api.invoke((url, options) => {
+    if (options.method === 'PATCH') {
+      bodies.push(options.body)
+      if (bodies.length === 1) throw Object.assign(new Error(), { code: 'ECONNRESET' })
+    }
+    return api.fetcher(url, options)
+  })
+  assert.equal(bodies.length, 2)
+  assert.equal(bodies[0], bodies[1])
+  const unavailable = writer(t, { patchStatus: 503 })
+  await assert.rejects(unavailable.invoke(), /PATCH .* 返回 HTTP 503/)
+  assert.equal(unavailable.writes.length, 1)
 })
 
 test('CLI credential errors identify the variable, never echo the secret, and exit nonzero', () => {
