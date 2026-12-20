@@ -497,3 +497,14 @@ test('SC2 验收对照从 issue 锁定验证层和回归标记，未执行段不
   assert.equal(check('open', exampleFile, {}, issue, marked).status, 1);
   assert.equal(check('open', save('same.md', example.replace('SC1 ', 'SC1（回归） ')), {}, issue, marked).status, 0);
 });
+
+test('SC2 引用示例不锁定描述，真实字段仍不可删改', () => {
+  const original = save('quoted-issue.md', ISSUE_TEXT.replace('SC1 ', 'SC1 示例「验证：<层>」与 `验证：contract`。自动验证：运行脚本。'));
+  assert.equal(check('ready', exampleFile, {}, issue, original).status, 0);
+  for (const field of ['「验证：unit」', '`验证：unit`', '自动验证：unit', '验证：paid']) {
+    const changed = save('quoted-pr.md', example.replace('验证：unit', field));
+    const result = check('ready', changed, {}, issue, original);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /SC1/);
+  }
+});

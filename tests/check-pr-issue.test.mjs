@@ -273,3 +273,16 @@ test('SC1 线上使用 GitHub 创建时间，离线覆盖值不能放行新单',
   writeFileSync(join(ctx.dir, 'issue.json'), JSON.stringify({ state: 'OPEN', body }));
   assert.equal(runRemoteCheck(ctx).status, 1);
 });
+
+test('SC1 引用示例和自动验证说明不能冒充或覆盖实际验证层', () => {
+  const valid = readFileSync(EXAMPLE, 'utf8');
+  const run = (body) => spawnSync('bash', [SCRIPT, 'o/r#1', '--file', save('quoted.md', body)], {
+    encoding: 'utf8', env: { ...process.env, CHECK_PR_ISSUE_CREATED_AT: '2026-12-21T00:00:00Z' },
+  });
+  for (const example of ['「验证：<层>」', '`验证：unit`', '自动验证：static', '“验证：contract”']) {
+    const body = valid.replace('验证：unit', `${example}。验证：unit`);
+    assert.equal(run(body).status, 0, example);
+    assert.equal(run(valid.replace('验证：unit', example)).status, 1, example);
+  }
+  assert.equal(run(valid.replace('验证：unit', '验证：paid。验证：unit')).status, 1);
+});

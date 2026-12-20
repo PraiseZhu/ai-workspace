@@ -46,7 +46,7 @@ VAGUE_EVIDENCE_RE = re.compile(r"(?<![A-Za-z0-9_-])TODO(?![A-Za-z0-9_-])|功能�
 QUOTED_OR_CODE_RE = re.compile(r"`[^`]*`|https?://[A-Za-z0-9._~:/?#\[\]@!$&'*+,;=%-]+|\"[^\"]*\"|“[^”]*”")
 # 验证层只能取 global-rules/testing-standard.md 第二节的 9 个枚举。
 LAYERS = {"static", "unit", "contract", "browser-fixture", "cindy-mac", "cindy-windows", "cindy-linux", "paid", "github-live"}
-LAYER_RE = re.compile(r"验证[：:]\s*([^（(，,。;；|]*)")
+LAYER_RE = re.compile(r"(?<!\w)验证[：:]\s*([^（(，,。;；|]*)")
 DECISION_ITEMS = {
     "issue「待定问题」里定的": "<列出已写回 issue 的决定，没有写「无」>",
     "写代码时自己定的": "<列出 issue 没写到的默认值、兜底做法或取舍，最多 3 条，每条一句话写原因。没有写「无」>",
@@ -412,8 +412,10 @@ def decision_problems(section, stage, created_at):
 
 
 def layer_fields(sc_text):
-    # 示例里的「验证：<层>」不是字段，不能让第二个字段覆盖第一个。
-    return LAYER_RE.findall(re.sub(r"`验证[：:]<层>`", "", sc_text))
+    # 只识别独立字段。跳过示例中的字段名，保留“验证：`unit`”的值。
+    quoted = r'`[^`]*`|「[^」]*」|“[^”]*”|"[^"]*"'
+    text = re.sub(quoted, lambda m: m.group().replace("验证", "示例"), sc_text)
+    return LAYER_RE.findall(text)
 
 
 def verification_layers(sc_text):
