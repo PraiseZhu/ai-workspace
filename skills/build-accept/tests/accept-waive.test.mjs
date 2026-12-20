@@ -434,7 +434,7 @@ test('CLI 参数解析与互斥约束：--waive-manual 只能和 --apply 一起�
           id: 'SC2',
           result: '通过',
           evidence_kind: 'auto',
-          evidence_source: 'PR #151 local-review e2e（G6）与 M3 MAX / M4 PRO 连 PC 20/20 日志',
+          evidence_source: 'cindy-windows ccccccc exit 0 PR #151 local-review e2e（G6）与 M3 MAX / M4 PRO 连 PC 20/20 日志',
           evidence: '20/20 pass',
         },
         { id: 'SC3', result: '人工手测', evidence: '需真机看画面确认' },
