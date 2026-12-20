@@ -309,9 +309,11 @@ function computeRevision(ref, rawBody, subIssues, handoffs, rootPrs = null) {
   const handoff = handoffs.at(-1)?.comment;
   const latestHandoff = handoff && { id: handoff.id, body: handoff.body };
   const body = markScs(rawBody, scope.heading, new Map(scope.items.map(({ id }) => [id, true])));
+  // mergeCommit 只用于校验回执，保持存量扫描和验收去重使用相同的版本依据。
+  const revisionPrs = (prs) => prs.map(({ mergeCommit, ...pr }) => pr);
   const payload = rootPrs === null
-    ? { ref, body, subIssues, latestHandoff }
-    : { ref, body, subIssues, prs: rootPrs, latestHandoff };
+    ? { ref, body, subIssues: subIssues.map(row => ({ ...row, prs: revisionPrs(row.prs) })), latestHandoff }
+    : { ref, body, subIssues, prs: revisionPrs(rootPrs), latestHandoff };
   const revision = hashObject(payload);
   return { scope, revision };
 }
