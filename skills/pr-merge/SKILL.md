@@ -125,7 +125,7 @@ out=$(gh api graphql --paginate --slurp -f query='query($o:String!,$r:String!,$n
      node "<本 skill 目录>/scripts/local-review-check.mjs" write --repo <owner/repo> --pr <号> --head <审查的 sha> --tier single --reviewer <审查员ID>
    ```
 
-   `full` 改用 `--tier full --tester <测试员ID>`。关联 issue 标题或验收项明确含 `（回归）` 时，在命令末尾加 `--regression`，该参数会传给 `verify-pr.mjs`，只允许回归单的 `not_red` 反证豁免；普通单不传，继续拒绝 `not_red`。仅脚本复核当前 head 为轻档且 CI 足够时可省略测试员。派工时明确角色为 `reviewer` 或 `tester`。请 Worker 先发详细报告，实际通过且没有成立 P0–P2 时，最后一条助手消息只写 `local-review reviewer <head> success P0=0 P1=0 P2=0`，测试员把 reviewer 换成 tester。head 用当前 40 位提交号或至少 7 位前缀。查出确认成立的 P0/P1/P2：不合，把问题交给作者会话修，回复表写卡在哪。Worker 派不出去或缺回报时不合，回复表写「缺单审」「缺 e2e」或卡住的原因。修复后对新 head 重审。
+   `full` 改用 `--tier full --tester <测试员ID>`。反证执行出错时，先由 lead（direct 模式为执行会话）用 `event.mjs emit` 在任务 issue 登记当前 head、出错原因和判定，再重跑并附 `--ce-ack <事件 id>`；脚本会核对事件 head，并把详情和事件链接写入检查摘要。仅脚本复核当前 head 为轻档且 CI 足够时可省略测试员。派工包必须要求 Worker 先写完整报告，最后一个非空行单独写 `local-review reviewer <head> success P0=0 P1=0 P2=0`，测试员把 reviewer 换成 tester；末行之后不能再追加文字。head 用当前 40 位提交号或至少 7 位前缀。查出确认成立的 P0/P1/P2：不合，把问题交给作者会话修，回复表写卡在哪。Worker 派不出去或缺回报时不合，回复表写「缺单审」「缺 e2e」或卡住的原因。修复后对新 head 重审。
 
    脚本只读核实本机已完成的独立 Worker 和最新回报。远端仅在本地无助手消息时核对主会话的自动桥接。脚本在临时检出实跑 `verify-pr.mjs`，需要独立 e2e 时依仓库卡验证，工作台仓另跑 `workbench-graybox.mjs`。标准输入中的 JSON 不作依据。缺证据、验证失败、检查或提交变化都停下，不写成功。只有更新已有检查成功才继续。`none` 和 `tier:null` 不写检查。
 

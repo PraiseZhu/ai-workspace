@@ -8,6 +8,7 @@ import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node
 import { fileURLToPath } from 'node:url'
 import { appDefinition, getInstallationToken, INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs'
 import { ghEnvFor, personalGhEnv } from '../../approve-exec/scripts/lib/github.mjs'
+import { isRegressionIssue, MANUAL_LAYERS, sectionText, splitSections, toScList } from '../../approve-exec/scripts/lib/issue.mjs'
 
 export const GH_APP = 'PraiseWatch'
 const APP_ID = 5356740
@@ -21,17 +22,11 @@ const REVIEWED_TIERS = new Set(['single', 'full'])
 const TIER_LABELS = new Set(['审查:免审', '审查:单审', '审查:单审+e2e'])
 
 function parseArgs([action, ...args]) {
-  const allowed = action === 'read' ? ['repo', 'pr'] : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'regression']
+  const allowed = action === 'read' ? ['repo', 'pr'] : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'ce-ack']
   if (!['read', 'write'].includes(action)) throw new Error('用法：read|write --repo <owner/repo> --pr <号>')
   const options = {}
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index].slice(2)
-    if (args[index] === '--regression') {
-      if (action !== 'write' || key in options) throw new Error('参数无效；write 另需 --head <sha> --tier <single|full> 和 --reviewer <worker id>')
-      options[key] = true
-      index -= 1
-      continue
-    }
     if (!args[index].startsWith('--') || !allowed.includes(key) || key in options || !args[index + 1]) {
       throw new Error('参数无效；write 另需 --head <sha> --tier <single|full> 和 --reviewer <worker id>')
     }
@@ -149,7 +144,7 @@ async function appToken(fetcher, env, repo) {
   }
   const token = await github(fetcher, 'POST', `/app/installations/${installation.id}/access_tokens`, jwt, {
     repositories: [repo.split('/')[1]],
-    permissions: { checks: 'write', pull_requests: 'read' },
+    permissions: { checks: 'write', issues: 'read', pull_requests: 'read' },
   })
   if (typeof token?.token !== 'string' || !token.token.trim()) throw new Error('GitHub API 未返回安装令牌')
   return token.token
@@ -237,7 +232,8 @@ function workerReport(db, id, role, head) {
       ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(lead, local, remote)?.text
     report = report?.replace(/^\[[^\r\n]+: worker 已完成，系统自动回传结果\]\r?\n\r?\n/, '')
   }
-  const receipt = /^local-review (reviewer|tester) ([a-f0-9]{7,40}) success P0=0 P1=0 P2=0$/.exec(report?.trim())
+  const lastLine = String(report ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean).at(-1) ?? ''
+  const receipt = /^local-review (reviewer|tester) ([a-f0-9]{7,40}) success P0=0 P1=0 P2=0$/.exec(lastLine)
   if (!receipt || receipt[1] !== role || !head.startsWith(receipt[2])) {
     throw new Error(`${role} 缺当前 head 的独立通过回报或存在 P0–P2`)
   }
@@ -277,8 +273,56 @@ function checkWorkers({ reviewer, tester, head }, dirs) {
 }
 
 const verifier = fileURLToPath(new URL('../../approve-exec/scripts/verify-pr.mjs', import.meta.url))
+const TASK_ISSUE_RE = /任务 issue[：:]\s*([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+)/i
+const EVENT_MARK_RE = /<!-- approve-exec:event v1 (\{.*?\}) -->/s
 
-function runChecks({ head, repo, pr, tester, regression = false }, base, repoDir, verifyScript) {
+function parseIssueRef(ref) {
+  const match = /^([^/]+\/[^#]+)#(\d+)$/.exec(String(ref ?? ''))
+  return match ? { repo: match[1], number: Number(match[2]) } : null
+}
+
+async function regressionForIssue(get, repo, pr, body) {
+  const ref = TASK_ISSUE_RE.exec(String(body ?? ''))?.[1]
+  const parsed = parseIssueRef(ref)
+  if (!parsed || parsed.repo.toLowerCase() !== repo.toLowerCase()) return false
+  const issue = await get(`/repos/${parsed.repo}/issues/${parsed.number}`)
+  if (!issue || typeof issue !== 'object') throw new Error('任务 issue 响应无效，无法判定（回归）标记')
+  const sections = splitSections(issue.body ?? '')
+  let sc = []
+  let manual = []
+  try {
+    ({ sc, manual } = toScList(sectionText(sections, '验收标准') ?? '', `${parsed.repo}#${parsed.number}`))
+  } catch {
+    sc = []
+  }
+  return isRegressionIssue({
+    title: issue.title,
+    sc,
+    manual,
+  })
+}
+
+async function readCeAck(get, issueRef, id, head) {
+  const parsed = parseIssueRef(issueRef)
+  if (!parsed) throw new Error('--ce-ack 需要 PR 正文中的任务 issue 引用')
+  for (let page = 1; page <= 50; page += 1) {
+    const comments = await get(`/repos/${parsed.repo}/issues/${parsed.number}/comments?per_page=100&page=${page}`)
+    if (!Array.isArray(comments)) throw new Error('无法完整读取任务 issue 事件评论，不能核对 --ce-ack')
+    for (const comment of comments) {
+      const match = EVENT_MARK_RE.exec(String(comment?.body ?? ''))
+      if (!match) continue
+      let event
+      try { event = JSON.parse(match[1]) } catch { continue }
+      if (event?.id === id && event.head === head && typeof event.note === 'string' && event.note.trim()) {
+        return { id, head, note: event.note.trim(), url: comment.html_url ?? null }
+      }
+    }
+    if (comments.length < 100) break
+  }
+  throw new Error(`未找到与当前 head ${head} 匹配的 --ce-ack 事件 ${id}`)
+}
+
+function runChecks({ head, repo, pr, tester, regression = false, ceAck = null }, base, repoDir, verifyScript) {
   // 子进程不继承写检查用的 App 凭据和调用方的 Git 工作树设置。
   const env = Object.fromEntries(['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'APPDATA', 'TMPDIR', 'TEMP', 'TMP']
     .filter(k => process.env[k]).map(k => [k, process.env[k]]))
@@ -289,13 +333,18 @@ function runChecks({ head, repo, pr, tester, regression = false }, base, repoDir
   const commands = []
   function run(script, args) {
     let result
+    let exitCode = 0
     try {
       result = JSON.parse(execFileSync(process.execPath, [script, ...args], { ...options, cwd }))
     } catch (error) {
-      throw new Error(`${basename(script)} 验证失败（exit ${error.status ?? '未知或输出无效'}）`)
+      exitCode = error.status ?? '未知或输出无效'
+      try { result = JSON.parse(String(error.stdout ?? '')) } catch {
+        throw new Error(`${basename(script)} 验证失败（exit ${exitCode}）`)
+      }
+      if (result?.counterexample?.status !== 'error') throw new Error(`${basename(script)} 验证失败（exit ${exitCode}）`)
     }
-    if (result?.ok !== true) throw new Error(`${basename(script)} 结果未通过`)
-    commands.push(`${basename(script)} → exit 0`)
+    if (result?.ok !== true && result?.counterexample?.status !== 'error') throw new Error(`${basename(script)} 结果未通过`)
+    commands.push(`${basename(script)} → exit ${exitCode}`)
     return result
   }
   let added = false
@@ -308,11 +357,17 @@ function runChecks({ head, repo, pr, tester, regression = false }, base, repoDir
     const verifyArgs = ['--repo', repo, '--pr', pr, '--head', head, '--base', base, '--repo-dir', cwd]
     if (regression) verifyArgs.push('--regression')
     const result = run(verifyScript, verifyArgs)
+    const counterexample = result.counterexample?.status
+    if (counterexample === 'error') {
+      if (!ceAck) throw new Error(`反证执行出错：${result.counterexample.detail ?? '未知原因'}。请由 lead（direct 模式为执行会话）用 event.mjs emit 登记当前 head 和原因，再带 --ce-ack <事件 id> 重跑`)
+      commands.push(`反证 error：${result.counterexample.detail ?? '未知原因'}；事件 ${ceAck.url ?? ceAck.id}`)
+    }
+    if (regression && counterexample === 'not_red') commands.push('反证 not_red：回归豁免')
     if (result.repo !== repo || result.pr !== Number(pr) || result.head !== head || result.base !== base ||
         result.has_card !== true || !Array.isArray(result.items) || !result.items.length ||
         !result.items.every(i => i?.ok === true && (i.mode === 'ci' ? i.status === 'success' : i.mode === 'local' && i.exit_code === 0)) ||
-        !['red_then_green', 'not_applicable'].includes(result.counterexample?.status) &&
-        !(regression && result.counterexample?.status === 'not_red')) {
+        !['red_then_green', 'not_applicable'].includes(counterexample) &&
+        !(regression && counterexample === 'not_red') && counterexample !== 'error') {
       throw new Error('白名单验证或反证缺失、未通过或提交不匹配')
     }
     if (tester && repo.toLowerCase() === 'praisezhu/ai-workspace') {
@@ -330,7 +385,8 @@ export async function main(argv = process.argv.slice(2), {
   get, fetcher = globalThis.fetch, env = process.env, dbDirs = cindyDirs(), repoDir = process.cwd(), verifyScript = verifier,
 } = {}) {
   const args = parseArgs(argv)
-  const { action, repo, pr, head, tier, reviewer, tester, regression = false } = args
+  const { action, repo, pr, head, tier, reviewer, tester } = args
+  const ceAck = args['ce-ack']
   const repoPath = `/repos/${repo}`
   const pullPath = `${repoPath}/pulls/${pr}`
   if (action === 'read') {
@@ -353,9 +409,12 @@ export async function main(argv = process.argv.slice(2), {
     const current = pull?.head?.sha
     if (current !== head) throw new Error(`拒绝写入：审查 head ${head}，PR 当前 head ${current}`)
     if (!SHA.test(pull.base?.sha)) throw new Error('缺 PR 基线')
-    return pull.base.sha
+    return { base: pull.base.sha, pull }
   }
-  const base = await assertHead()
+  const { base, pull } = await assertHead()
+  const regression = await regressionForIssue(getWithApp, repo, pr, pull.body)
+  const taskRef = TASK_ISSUE_RE.exec(String(pull.body ?? ''))?.[1] ?? null
+  const ack = ceAck ? await readCeAck(getWithApp, taskRef, ceAck, head) : null
   const latest = await latestCheck(getWithApp, repoPath, head)
   if (latest?.tier !== tier) throw new Error(`拒绝写入：审查档位 ${tier}，当前检查档位 ${latest?.tier ?? '无'}`)
   if (!reviewer || (tier === 'single' && tester)) throw new Error('需指定 --reviewer，只有 full 可传 --tester')
@@ -366,10 +425,10 @@ export async function main(argv = process.argv.slice(2), {
     }
   }
   checkWorkers(args, dbDirs)
-  const commands = runChecks(args, base, repoDir, verifyScript)
+  const commands = runChecks({ ...args, regression, ceAck: ack }, base, repoDir, verifyScript)
   checkWorkers(args, dbDirs)
   const final = await latestCheck(getWithApp, repoPath, head)
-  if (final?.check.id !== latest.check.id || final.tier !== tier || await assertHead() !== base) {
+  if (final?.check.id !== latest.check.id || final.tier !== tier || (await assertHead()).base !== base) {
     throw new Error('检查、档位或基线已变化')
   }
   const body = {

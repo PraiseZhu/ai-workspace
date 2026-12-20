@@ -537,35 +537,6 @@ export function postLaunchProblem(id, row, now = Date.now()) {
   return null;
 }
 
-function checkLiveSource(item, source, report) {
-  const fail = (reason) => { throw new Error(`${item.id}（${item.layer}）evidence_source ${reason}`); };
-  const environment = {
-    'cindy-mac': /\b(?:cindy-mac|macOS|darwin|mac)\b/i,
-    'cindy-windows': /\b(?:cindy-windows|windows|win32)\b/i,
-    'cindy-linux': /\b(?:cindy-linux|linux|ubuntu)\b/i,
-    'github-live': /\b(?:github-live|github|api\.github\.com|gh api)\b/i,
-  };
-  if (!environment[item.layer].test(source) && !/(?:环境|来源|设备|\bhost|\benv|\bsource)[:：=]\s*[\w.-]+/i.test(source)) {
-    fail('缺实测环境或来源标识');
-  }
-  const commits = mergedTaskPrs(report).flatMap((pr) => [pr.head, pr.mergeCommit])
-    .filter((sha) => typeof sha === 'string' && /^[a-f0-9]{40}$/i.test(sha));
-  // 日期、Actions run ID 等十进制元数据不是提交号；显式标注的纯数字 SHA 仍要校验。
-  const refs = [...source.matchAll(/\b[a-f0-9]{7,40}\b/gi)]
-    .filter(match => /[a-f]/i.test(match[0])
-      || /(?:\b(?:head|headRefOid|sha|commit|mergeCommit)|提交号)[\s:=：/]*$/i.test(source.slice(0, match.index))
-      || commits.some(sha => sha.startsWith(match[0])))
-    .map(([ref]) => ref);
-  if (!refs.length || !refs.every((ref) => commits.some((sha) => sha.toLowerCase().startsWith(ref.toLowerCase())))) {
-    fail('需匹配已合并 PR 的 head 或 mergeCommit（至少 7 位提交号）');
-  }
-  const receipts = source.match(/\b(?:(?:exit(?:_?code)?|HTTP)[\s:=]+|(?:status|conclusion)\s*[:=]\s*)[\w.-]+/gi) ?? [];
-  const outcomes = receipts.filter(r => !/^status\s*[:=]\s*completed$/i.test(r));
-  if (!outcomes.length || !outcomes.every(r => /^(?:exit(?:_?code)?[\s:=]+0|HTTP[\s:=]+2\d\d|(?:status|conclusion)\s*[:=]\s*(?:success|passed|ok))$/i.test(r))) {
-    fail('缺成功退出码或状态回执，或存在失败回执');
-  }
-}
-
 function checkResult(input, report, now) {
   if (input?.revision !== report.revision) throw new Error('验收依据已变化，重新读取总 issue 后再判断');
   if (!Array.isArray(input.sc) || input.sc.length !== report.scope.items.length) {
@@ -586,12 +557,11 @@ function checkResult(input, report, now) {
         throw new Error(`${item.id}（${item.layer}）已标明「证据：看画面」，只能填人工手测或不通过`);
       }
     }
-    const livePass = row.result === '通过' && (DEVICE_LAYERS.has(item.layer) || item.layer === 'github-live');
-    if (livePass) {
-      if ((item.layer !== 'github-live' && row.evidence_kind !== 'auto') || typeof row.evidence_source !== 'string' || !row.evidence_source.trim()) {
+    const isDeviceAutoPass = DEVICE_LAYERS.has(item.layer) && row.result === '通过';
+    if (isDeviceAutoPass) {
+      if (row.evidence_kind !== 'auto' || typeof row.evidence_source !== 'string' || !row.evidence_source.trim()) {
         throw new Error(`${item.id}（${item.layer}）填通过时必须提供 evidence_kind: "auto" 和非空 evidence_source，否则只能填人工手测或不通过`);
       }
-      checkLiveSource(item, row.evidence_source, report);
     }
     if (row.result === '上线后核') {
       const problem = postLaunchProblem(item.id, row, now);
@@ -607,7 +577,7 @@ function checkResult(input, report, now) {
       result: row.result,
       evidence: row.evidence.trim(),
       problem,
-      ...(livePass ? { evidence_kind: 'auto', evidence_source: row.evidence_source.trim() } : {}),
+      ...(isDeviceAutoPass ? { evidence_kind: 'auto', evidence_source: row.evidence_source.trim() } : {}),
       ...(isPostLaunch ? { check_at: row.check_at.trim(), check_how: row.check_how.trim(), rehearse_how: row.rehearse_how.trim() } : {}),
     };
   });

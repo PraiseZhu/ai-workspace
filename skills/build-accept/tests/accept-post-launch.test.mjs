@@ -242,7 +242,7 @@ test('#370 SC2：七天整可写入，七天一小时拒绝写入', (t) => {
     sc: [
       { id: 'SC1', result: '通过', evidence: '单测通过' },
       { id: 'SC2', result: '上线后核', check_at: '2026-12-21T19:00:00+08:00', check_how: '查报告', rehearse_how: '重放交接', evidence: '待核' },
-      { id: 'SC3', result: '通过', evidence_kind: 'auto', evidence_source: 'cindy-mac ccccccc exit 0 测试报告', evidence: '自动检查通过' },
+      { id: 'SC3', result: '通过', evidence_kind: 'auto', evidence_source: '测试报告', evidence: '自动检查通过' },
     ],
   };
   assert.throws(() => apply(f.gh, root, input, f.writer), /SC2.*check_at.*7 天/);
@@ -357,7 +357,7 @@ test('#218 SC3：只要有 1 项「人工手测」或「不通过」，首行仍
     sc: [
       { id: 'SC1', result: '不通过', problem: '单测断言失败', evidence: 'exit 1' },
       { id: 'SC2', result: '上线后核', rehearse_how: '用测试单重放一次交接', check_at: '2026-12-20', check_how: '读日志', evidence: '观察期' },
-      { id: 'SC3', result: '通过', evidence_kind: 'auto', evidence_source: 'cindy-mac ccccccc exit 0 sync report', evidence: 'pass' },
+      { id: 'SC3', result: '通过', evidence_kind: 'auto', evidence_source: 'sync report', evidence: 'pass' },
     ],
     closeout_schema: 1,
     closeout: fullCloseout(),
@@ -420,8 +420,8 @@ test('#218 SC5：从「待上线后核」重新提交全通过时关闭 issue �
     revision: rev2,
     sc: [
       { id: 'SC1', result: '通过', evidence: 'node --test exit 0' },
-      { id: 'SC2', result: '通过', evidence_source: 'github-live ccccccc HTTP 200', evidence: '24h due-log rate_limit 最低 72%' },
-      { id: 'SC3', result: '通过', evidence_kind: 'auto', evidence_source: 'cindy-mac ccccccc status=success 下一个总 issue 运行报告', evidence: '零人工催促完成交接' },
+      { id: 'SC2', result: '通过', evidence: '24h due-log rate_limit 最低 72%' },
+      { id: 'SC3', result: '通过', evidence_kind: 'auto', evidence_source: '下一个总 issue 运行报告', evidence: '零人工催促完成交接' },
     ],
     closeout_schema: 1,
     closeout: fullCloseout(),

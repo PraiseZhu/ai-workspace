@@ -165,7 +165,7 @@ const env = {
 const PASS = { review: { model: 'reviewer-model', conclusion: 'success' }, findings: { P0: 0, P1: 0, P2: 0 } }
 const E2E = { conclusion: 'success', commands: [{ command: 'node --test', exitCode: 0 }] }
 
-function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus = 200 } = {}) {
+function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus = 200, pullBody = '', issue = null, comments = [] } = {}) {
   let headReads = 0
   const writes = []
   return {
@@ -186,13 +186,21 @@ function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus 
           return Response.json({ id: 20 })
         }
         assert.equal(method, 'POST')
-        assert.deepEqual(body, { repositories: ['ai-workspace'], permissions: { checks: 'write', pull_requests: 'read' } })
+        assert.deepEqual(body, { repositories: ['ai-workspace'], permissions: { checks: 'write', issues: 'read', pull_requests: 'read' } })
         return Response.json({ token: 'fixture-installation-token' }, { status: 201 })
       }
       assert.equal(auth, 'Bearer fixture-installation-token')
       if (pathname === PULL_PATH) {
         assert.equal(method, 'GET')
-        return Response.json({ head: { sha: heads[headReads++] }, base: { sha: OTHER_HEAD } })
+        return Response.json({ head: { sha: heads[headReads++] }, base: { sha: OTHER_HEAD }, body: pullBody })
+      }
+      if (pathname === `${REPO_PATH}/issues/393`) {
+        assert.equal(method, 'GET')
+        return Response.json({ title: issue?.title ?? '普通任务', body: issue?.body ?? '' })
+      }
+      if (pathname === `${REPO_PATH}/issues/393/comments`) {
+        assert.equal(method, 'GET')
+        return Response.json(comments)
       }
       if (pathname === CHECKS_PATH.replace(HEAD, head) && method === 'GET') return Response.json({ check_runs: checks })
       assert.equal(method, 'PATCH')
@@ -203,7 +211,7 @@ function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus 
   }
 }
 
-function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '', counterexample = 'red_then_green' } = {}) {
+function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '', report = 'single', verifyCounterexample = 'red_then_green' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'check-write-'))
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim()
   git('init', '-q')
@@ -220,10 +228,12 @@ function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '', count
     import { execFileSync } from 'node:child_process'
     const arg = k => process.argv[process.argv.indexOf('--' + k) + 1]
     const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding:'utf8' }).trim()
-    if (head !== arg('head') || execFileSync('git', ['status','--porcelain']).length || process.env.TEST_WATCH_APP_KEY || ('${counterexample}' === 'not_red' && !process.argv.includes('--regression'))) process.exit(9)
-    console.log(JSON.stringify({ok:true,repo:arg('repo'),pr:Number(arg('pr')),head,base:arg('base'),
-      has_card:true,items:[{ok:true,mode:'local',exit_code:0}],counterexample:{status:'${counterexample}'}}))
-    process.exitCode = ${exit}
+    const counterexample = '${verifyCounterexample}'
+    const isError = counterexample === 'error'
+    if (head !== arg('head') || execFileSync('git', ['status','--porcelain']).length || process.env.TEST_WATCH_APP_KEY || (counterexample === 'not_red' && !process.argv.includes('--regression'))) process.exit(9)
+    console.log(JSON.stringify({ok:!isError,repo:arg('repo'),pr:Number(arg('pr')),head,base:arg('base'),
+      has_card:true,items:[{ok:true,mode:'local',exit_code:0}],counterexample:{status:counterexample,detail:'模拟反证环境超时'}}))
+    process.exitCode = isError ? 2 : ${exit}
   `)
   // 同一应用目录内可能存在未初始化的空库。
   writeFileSync(join(dir, 'cindy-empty.db'), '')
@@ -238,13 +248,14 @@ function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '', count
     INSERT INTO orca_workers VALUES ('r',1,'reviewer','done','review',NULL),('t',1,'tester','done','test',NULL);
     INSERT INTO messages VALUES ('test','assistant','local-review tester ${head} success P0=0 P1=0 P2=0',NULL,1,NULL);`)
   const receipt = 'local-review reviewer ' + head.slice(0, 7) + ' success P0=0 P1=0 P2=0'
+  const reviewReport = report === 'long' ? '完整报告\n结论如下\n' + receipt : report === 'trailing' ? receipt + '\n结论后多出的文字' : report === 'summary' ? '宿主摘要，未保留结论' : receipt
   if (remote) {
     db.exec("UPDATE orca_workers SET remote_session_id='remote' WHERE id='r'; DELETE FROM sessions WHERE id='review'")
     db.prepare("INSERT INTO messages VALUES ('lead','user','',?,1,NULL)").run(JSON.stringify({
-      origin: { kind: 'orca', autoBridge: true, senderSessionId: 'review', displayText: '[review: worker 已完成，系统自动回传结果]\n\n' + receipt },
+      origin: { kind: 'orca', autoBridge: true, senderSessionId: 'review', displayText: '[review: worker 已完成，系统自动回传结果]\n\n' + reviewReport },
     }))
   } else {
-    db.prepare("INSERT INTO messages VALUES ('review','assistant',?,NULL,1,NULL)").run(receipt)
+    db.prepare("INSERT INTO messages VALUES ('review','assistant',?,NULL,1,NULL)").run(reviewReport)
   }
   if (mutate) db.exec(mutate)
   db.close()
@@ -262,10 +273,11 @@ function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '', count
 function writer(t, settings = {}) {
   const { head, options } = fixture(t, settings)
   const { tier = 'single', checks = [run({ external_id: 'tier=' + tier })], heads, patchStatus } = settings
-  const api = fakeGithub({ checks: checks.map(c => ({ ...c, head_sha: head })), heads: heads?.map(h => h === HEAD ? head : h) ?? [head, head], patchStatus, head })
+  const ackComments = settings.ceAck ? [{ html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/393#issuecomment-1', body: `批准执行卡住 PraiseZhu/ai-workspace#393\n\n<!-- approve-exec:event v1 ${JSON.stringify({ id: settings.ceAck, head, note: '反证环境超时，lead 判定等待重跑' })} -->` }] : (settings.comments ?? [])
+  const api = fakeGithub({ checks: checks.map(c => ({ ...c, head_sha: head })), heads: heads?.map(h => h === HEAD ? head : h) ?? [head, head], patchStatus, head, pullBody: settings.pullBody ?? '', issue: settings.issue, comments: ackComments })
   const args = ['write', ...COMMON, '--head', head, '--tier', tier, '--reviewer', 'r']
   if (tier === 'full') args.push('--tester', 't')
-  if (settings.regression) args.push('--regression')
+  if (settings.ceAck) args.push('--ce-ack', settings.ceAck)
   return { ...api, head, invoke: () => main(args, { ...options, fetcher: api.fetcher, readEvidence: () => JSON.stringify({ ...PASS, e2e: E2E }) }) }
 }
 
@@ -278,6 +290,22 @@ test('write 只更新最新检查，同机与远端自动桥接均核实提交�
     assert.equal(api.writes[0].body.external_id, 'tier=single')
     assert.match(api.writes[0].body.output.summary, /verify-pr.mjs → exit 0/)
   }
+})
+
+test('Worker 完整报告后末行结论通过，结论后再有文字拒绝', async t => {
+  for (const remote of [false, true]) {
+    const good = writer(t, { remote, report: 'long' })
+    assert.equal((await good.invoke()).conclusion, 'success')
+    const bad = writer(t, { remote, report: 'trailing' })
+    await assert.rejects(bad.invoke(), /reviewer/)
+    assert.deepEqual(bad.writes, [])
+  }
+})
+
+test('远端自动桥接只剩摘要且丢失末行结论时拒绝写回', async t => {
+  const api = writer(t, { remote: true, report: 'summary' })
+  await assert.rejects(api.invoke(), /reviewer/)
+  assert.deepEqual(api.writes, [])
 })
 
 test('write 拒绝无记录、自审、旧提交、未完成、错误角色、未消除问题及错误桥接', async t => {
@@ -304,6 +332,28 @@ test('write 拒绝无记录、自审、旧提交、未完成、错误角色、�
   }
 })
 
+test('回归标记由任务 issue 判定并自动传给 verify-pr，普通 not_red 仍拒绝', async t => {
+  const issue = { title: '回归任务（回归）', body: '## 验收标准\n- [ ] SC1 复现问题（回归）。验证：unit' }
+  const allowed = writer(t, { verifyCounterexample: 'not_red', pullBody: '任务 issue：PraiseZhu/ai-workspace#393', issue })
+  assert.equal((await allowed.invoke()).conclusion, 'success')
+  assert.match(allowed.writes[0].body.output.summary, /回归豁免/)
+  const blocked = writer(t, { verifyCounterexample: 'not_red' })
+  await assert.rejects(blocked.invoke(), /verify-pr/)
+  assert.deepEqual(blocked.writes, [])
+})
+
+test('反证 error 需要匹配当前 head 的 ce-ack 事件才能写回', async t => {
+  const pullBody = '任务 issue：PraiseZhu/ai-workspace#393'
+  const issue = { title: '普通任务', body: '## 验收标准\n- [ ] SC1 复现。验证：unit' }
+  const blocked = writer(t, { verifyCounterexample: 'error', pullBody, issue })
+  await assert.rejects(blocked.invoke(), /反证执行出错.*--ce-ack/)
+  assert.deepEqual(blocked.writes, [])
+  const allowed = writer(t, { verifyCounterexample: 'error', pullBody, issue, ceAck: '0123456789abcdef' })
+  const result = await allowed.invoke()
+  assert.equal(result.conclusion, 'success')
+  assert.match(allowed.writes[0].body.output.summary, /事件 https:\/\/github.com\/PraiseZhu\/ai-workspace\/issues\/393#issuecomment-1/)
+})
+
 test('full 要独立 tester 和真实灰盒退出码，忽略旧口供', async t => {
   const good = writer(t, { tier: 'full' })
   assert.equal((await good.invoke()).conclusion, 'success')
@@ -313,16 +363,6 @@ test('full 要独立 tester 和真实灰盒退出码，忽略旧口供', async t
     await assert.rejects(api.invoke(), /exit [73]|tester/)
     assert.deepEqual(api.writes, [])
   }
-})
-
-test('回归豁免显式传给 verify-pr，未传仍拒绝 not_red', async t => {
-  const blocked = writer(t, { counterexample: 'not_red' })
-  await assert.rejects(blocked.invoke(), /verify-pr.mjs 验证失败/)
-  assert.deepEqual(blocked.writes, [])
-
-  const allowed = writer(t, { counterexample: 'not_red', regression: true })
-  assert.equal((await allowed.invoke()).conclusion, 'success')
-  assert.equal(allowed.writes.length, 1)
 })
 
 test('write rejects a moved head at either check, missing run, retier and PATCH refusal', async t => {

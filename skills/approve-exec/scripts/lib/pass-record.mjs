@@ -19,6 +19,10 @@ export const AUTO_PASS_TITLE_TOKEN = '自动放行';
 const REVIEW_SUBJECT_RE = /审查|review/i;
 const E2E_SUBJECT_RE = /e2e/i;
 const INTEGRATION_BASE_RE = /^integration\/[^/]+$/;
+const PRAISEWATCH_APP_ID = 5356740;
+const LOCAL_REVIEW_NAME = 'local-review';
+const LOCAL_REVIEW_TIER_RE = /^tier=(single|full)$/;
+const LOCAL_REVIEW_LABELS = Object.freeze({ single: '审查:单审', full: '审查:单审+e2e' });
 
 export function isNewMivoRepo(repo) {
   return String(repo ?? '').toLowerCase() === MIVO_NEW_REPO;
@@ -320,6 +324,33 @@ function readHeadCheckRuns(gh, repo, head) {
   return { runs, complete, error: complete ? null : '当前 head 的检查列表不完整，无法核对审查机放行状态' };
 }
 
+/** 读取合并 head 上 PraiseWatch 的 local-review，并核对合并时审查档位标签。 */
+export function checkLocalReviewRecord(gh, { repo, pr, head, pull = null, atMerge = false } = {}) {
+  if (typeof gh !== 'function' || !head) return { ok: false, reason: '缺少 GitHub 读取客户端或合并 head' };
+  const { runs, complete, error } = readHeadCheckRuns(gh, repo, head);
+  if (!complete || error) return { ok: false, reason: error || 'local-review 检查列表读取不完整' };
+  const candidates = runs.filter((run) => run?.name === LOCAL_REVIEW_NAME && run?.app?.id === PRAISEWATCH_APP_ID && run.head_sha === head);
+  if (!candidates.length) return { ok: false, reason: `合并 head ${head.slice(0, 7)} 没有 PraiseWatch local-review 检查` };
+  const run = candidates.slice().sort((a, b) => (Number.isSafeInteger(b.id) ? b.id : 0) - (Number.isSafeInteger(a.id) ? a.id : 0))[0];
+  const tier = LOCAL_REVIEW_TIER_RE.exec(String(run.external_id ?? ''))?.[1] ?? null;
+  if (!tier || !['single', 'full'].includes(tier)) return { ok: false, reason: 'local-review 检查档位无效', checkRun: run };
+  if (run.status !== 'completed' || run.conclusion !== 'success') {
+    return { ok: false, reason: `local-review 检查未成功（status=${run.status ?? '未知'} conclusion=${run.conclusion ?? '未知'}）`, checkRun: run, tier };
+  }
+  let labels = Array.isArray(pull?.labels) ? pull.labels.map((item) => typeof item === 'string' ? item : item?.name).filter(Boolean) : [];
+  if (atMerge) {
+    const evRes = readIssueEvents(gh, repo, pr);
+    if (!evRes.complete || evRes.error) return { ok: false, reason: evRes.error || '无法完整读取 PR 标签事件', checkRun: run, tier };
+    const labelState = evaluateLabelAtMerge(evRes.events, LOCAL_REVIEW_LABELS[tier], { mergedAt: pull?.merged_at ?? null });
+    if (!labelState.ok) return { ok: false, reason: labelState.error, checkRun: run, tier };
+    if (!labelState.hasLabel) return { ok: false, reason: `PR 合并时缺少 ${LOCAL_REVIEW_LABELS[tier]} 标签`, checkRun: run, tier };
+  } else if (!labels.includes(LOCAL_REVIEW_LABELS[tier])) {
+    return { ok: false, reason: `PR 当前缺少 ${LOCAL_REVIEW_LABELS[tier]} 标签`, checkRun: run, tier };
+  }
+  const url = run.html_url ?? `https://github.com/${repo}/commit/${head}/checks?check_run_id=${run.id}`;
+  return { ok: true, tier, checkRun: run, url, detail: `依据合并 head 上的 local-review 检查 ${url}（tier=${tier}，状态 completed/success，档位 ${LOCAL_REVIEW_LABELS[tier]}）` };
+}
+
 /**
  * 读取新 Mivo 仓 PR 的当前 head `review-pr` 检查与 PR 标签，并给出审查机放行判定。
  * atMerge=true 用于已合并 PR 的事后核查：分页读取 PR 事件列表以还原合并时刻的标签状态。
@@ -498,7 +529,7 @@ function checkNewMivoPassRecord(list, { pr, head, reviewMachine }) {
  * - 其他仓与老 Mivo 仓：须在同一条 verdict_pass / prereview 事件中写明审查与 e2e 通过。
  * 返回 { ok, missing, matched, detail }。
  */
-export function checkPassRecord(events, { pr, head, repo = null, reviewMachine = null }) {
+export function checkPassRecord(events, { pr, head, repo = null, reviewMachine = null, gh = null, pull = null, atMerge = false } = {}) {
   const list = Array.isArray(events) ? events : [];
   if (!head) {
     return {
@@ -510,6 +541,10 @@ export function checkPassRecord(events, { pr, head, repo = null, reviewMachine =
   }
   if (isNewMivoRepo(repo)) {
     return checkNewMivoPassRecord(list, { pr, head, reviewMachine });
+  }
+  const localReview = checkLocalReviewRecord(gh, { repo, pr, head, pull, atMerge });
+  if (localReview.ok) {
+    return { ok: true, missing: [], matched: null, review_source: 'local-review', detail: localReview.detail };
   }
   const samePrPassEvents = list.filter((event) => PASS_RECORD_TYPES.has(event?.type) && event?.pr === pr);
   const onHead = samePrPassEvents.filter((event) => event.head === head);

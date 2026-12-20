@@ -8,6 +8,13 @@ export const LAYER_LEVEL = Object.freeze({
   'browser-fixture': 'live-ui-verified',
 });
 export const MANUAL_LAYERS = Object.freeze(['github-live', 'cindy-mac', 'cindy-windows', 'cindy-linux', 'paid']);
+const REGRESSION_MARK_RE = /(?<![「“`])（回归）(?![」”`])/;
+
+/** 与 check-pr 共用的回归单判据，只认 issue 标题和验收项正文中的独立标记。 */
+export function isRegressionIssue({ title = '', sc = [], manual = [] } = {}) {
+  return [title, ...(Array.isArray(sc) ? sc : []).map((item) => item?.text), ...(Array.isArray(manual) ? manual : []).map((item) => item?.text)]
+    .some((text) => REGRESSION_MARK_RE.test(text ?? ''));
+}
 
 export class PlanError extends Error {
   constructor(message) {

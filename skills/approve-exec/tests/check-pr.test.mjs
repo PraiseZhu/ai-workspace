@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkPr, ciAllVerdict } from '../scripts/check-pr.mjs';
 import { checkPassRecord, evaluateLabelAtMerge, evaluateReviewMachine, readNewMivoReviewMachine } from '../scripts/lib/pass-record.mjs';
+import { isRegressionIssue } from '../scripts/lib/issue.mjs';
 import { REPO, LOGIN, childBody, commentsKey, ghFrom, issue, parentFixture } from './fixtures/issues/build.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -538,6 +539,30 @@ test('#233 SC2：旧 head、含不通过/失败结论、分拆在两条事件、
   }));
   assert.equal(stillDraft.status, 2);
   assert.deepEqual(failed(stillDraft.json), ['pr_not_draft']);
+});
+
+test('#393 SC7：合并 head 上成功的 PraiseWatch local-review 按档位标签直接判通过', () => {
+  for (const [tier, label] of [['single', '审查:单审'], ['full', '审查:单审+e2e']]) {
+    const run = { id: 99, name: 'local-review', app: { id: 5356740 }, head_sha: HEAD, status: 'completed', conclusion: 'success', external_id: `tier=${tier}`, html_url: `https://github.com/checks/${tier}` };
+    const gh = (args) => {
+      assert.equal(args[0], 'api');
+      assert.equal(args[1], `repos/${REPO}/commits/${HEAD}/check-runs?per_page=100&page=1`);
+      return { total_count: 1, check_runs: [run] };
+    };
+    const result = checkPassRecord([], { pr: 5, head: HEAD, repo: REPO, gh, pull: { labels: [{ name: label }] } });
+    assert.equal(result.ok, true, result.detail);
+    assert.match(result.detail, /local-review 检查/);
+    assert.match(result.detail, new RegExp(tier));
+  }
+  const mismatch = { id: 99, name: 'local-review', app: { id: 5356740 }, head_sha: HEAD, status: 'completed', conclusion: 'success', external_id: 'tier=full' };
+  const gh = () => ({ total_count: 1, check_runs: [mismatch] });
+  assert.equal(checkPassRecord([], { pr: 5, head: HEAD, repo: REPO, gh, pull: { labels: [{ name: '审查:单审' }] } }).ok, false);
+});
+
+test('#393 SC8：回归标记共用判据保留括号引用排除规则', () => {
+  assert.equal(isRegressionIssue({ title: '问题修复（回归）' }), true);
+  assert.equal(isRegressionIssue({ title: '说明「（回归）」不是标记' }), false);
+  assert.equal(isRegressionIssue({ title: '普通任务', sc: [{ text: 'SC1 复现（回归）' }] }), true);
 });
 
 const MIVO_NEW = 'xindong/cindy-mivo-plugin';
