@@ -532,14 +532,15 @@ def check(args):
             original = issue_scs[n]
             submitted = cells[0] if cells else ""
             expected = verification_layers(original)
+            verify_next_step = "下一步：按 issue 原定的验证方式补证据；做不到就发『卡住』说明原因，不要在 PR 里改验证方式或回归标记。"
             if expected is not None and (verification_layers(submitted) != expected
                                          or len(layer_fields(submitted)) != len(layer_fields(original))):
-                problems.append(f"SC{n} 验证层须与 issue 相同（{' / '.join(expected)}）")
+                problems.append(f"SC{n} 验证层须与 issue 相同（{' / '.join(expected)}）。{verify_next_step}")
             if original.count("（回归）") != submitted.count("（回归）"):
-                problems.append(f"SC{n} 回归标记与 issue 不一致")
+                problems.append(f"SC{n} 回归标记与 issue 不一致。{verify_next_step}")
             if {"static", "unit", "contract"}.intersection(expected or []):
                 if any("人工手测" in c for c in cells[1:]):
-                    problems.append(f"SC{n} 代码验证不能用人工手测替代")
+                    problems.append(f"SC{n} 代码验证不能用人工手测替代。{verify_next_step}")
         if status not in STATUSES and not EXTERNAL_ACCEPTANCE_RE.fullmatch(status):
             problems.append(f"SC{n} 状态是「{status}」，只能是 待验证 / 通过 / 未通过 / 人工手测 / 在 owner/repo#PR号 上验收（填写完整仓库和实际 PR 号）")
             continue

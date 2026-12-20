@@ -528,6 +528,15 @@ test('开工消息带用户原话、章程三项、运行笔记读法；没有�
   const card = { repo: REPO, hot_files: [{ path: 'scripts/ci/size.baseline.json', why: '每个加首屏 JS 的 PR 都要改' }], guards: [{ name: 'structure guard', rule: '单文件不超过 1200 行' }], pitfalls: ['集成分支 PR 不会被自动接单'] };
   const msg = toOwnerMessage({ ref: ref(12), title: 't', url: null, lead: 'lead-1', parent: ref(10), charter: null, card });
   for (const must of ['仓库卡（acme/app）', 'scripts/ci/size.baseline.json', '单文件不超过 1200 行', '集成分支 PR 不会被自动接单']) assert.ok(msg.includes(must), must);
+  const expectedCardBlock = [
+    '',
+    '仓库卡（acme/app）：',
+    '- 热点文件 `scripts/ci/size.baseline.json`：每个加首屏 JS 的 PR 都要改',
+    '- 检查「structure guard」：单文件不超过 1200 行',
+    '- 坑：集成分支 PR 不会被自动接单',
+    '',
+  ].join('\n');
+  assert.ok(msg.includes(expectedCardBlock), 'batch.mjs 派单仓库卡段落须与改动前逐字一致');
 });
 
 test('并行上限：章程写了 max_parallel，名额用完时 brief 拒绝；status 给出还能派几个（单审 P2）', () => {

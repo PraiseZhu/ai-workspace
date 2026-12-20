@@ -556,3 +556,52 @@ test('SC4 仅缺导出时提示独立审查，真实断言失败不误标', () =
     }
   }
 });
+
+test('#396 SC7：verify-pr.mjs 因撤回后测试仍通过而拒绝时，说明文字末尾带下一步做法，判据和退出码不变', () => {
+  const EXPECTED_NEXT_STEP = '下一步：把测试改成撤掉本次修改就会失败的断言；若本单是重构或给旧功能补测试，发『卡住』请上游给验收项补（回归）标记；不要删测试、改验证方式，也不要写只匹配文件文字的测试。';
+  const fixture = makeFixtureRepo({
+    baseFiles: { 'calc.mjs': 'export const add = (a, b) => a + b;\n' },
+    prFiles: {
+      'calc.mjs': 'export const add = (a, b) => Number(a) + Number(b);\n',
+      'calc.test.mjs': 'import { test } from "node:test"; import assert from "node:assert/strict"; test("always green", () => { assert.equal(1, 1); });\n',
+    },
+  });
+  try {
+    const res = verifyPr({
+      repo: REPO,
+      head: fixture.headSha,
+      base: fixture.baseSha,
+      repoDir: fixture.dir,
+      card: { ...BASE_CARD, targeted_test: 'node --test {files}' },
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.counterexample.status, 'not_red');
+    assert.ok(res.detail.endsWith(EXPECTED_NEXT_STEP), `detail 应以 SC7 下一步文字结尾，实际：${res.detail}`);
+    assert.ok(res.counterexample.detail.endsWith(EXPECTED_NEXT_STEP), `counterexample.detail 应以 SC7 下一步文字结尾，实际：${res.counterexample.detail}`);
+
+    // 回归豁免时放行，不附拒绝的下一步文字
+    const exempted = verifyPr({
+      repo: REPO,
+      regression: true,
+      head: fixture.headSha,
+      base: fixture.baseSha,
+      repoDir: fixture.dir,
+      card: { ...BASE_CARD, targeted_test: 'node --test {files}' },
+    });
+    assert.equal(exempted.ok, true);
+    assert.equal(exempted.detail.includes(EXPECTED_NEXT_STEP), false);
+
+    // CLI 退出码仍为 2
+    const card = { ...BASE_CARD, targeted_test: 'node --test {files}' };
+    writeFileSync(join(fixture.dir, 'acme__app.json'), JSON.stringify(card));
+    const cli = spawnSync(process.execPath, [
+      fileURLToPath(new URL('../scripts/verify-pr.mjs', import.meta.url)),
+      '--repo', REPO, '--head', fixture.headSha, '--base', fixture.baseSha,
+      '--repo-dir', fixture.dir, '--cards-dir', fixture.dir,
+    ], { encoding: 'utf8' });
+    assert.equal(cli.status, 2);
+    assert.ok(JSON.parse(cli.stdout).detail.endsWith(EXPECTED_NEXT_STEP));
+  } finally {
+    fixture.cleanup();
+  }
+});

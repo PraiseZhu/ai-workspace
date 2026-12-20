@@ -508,3 +508,21 @@ test('SC2 引用示例不锁定描述，真实字段仍不可删改', () => {
     assert.match(result.stderr, /SC1/);
   }
 });
+
+test('#396 SC8：验证层不一致、代码层填人工手测、回归标记不一致三种报错末尾写明下一步做法，判据和退出码不变', () => {
+  const EXPECTED_NEXT_STEP = '下一步：按 issue 原定的验证方式补证据；做不到就发『卡住』说明原因，不要在 PR 里改验证方式或回归标记。';
+  const source = save('sc8-issue.md', ISSUE_TEXT);
+  const head = sc1Row.split(' | ')[0];
+  const cases = [
+    { name: '验证层与 issue 不一致', body: withSc1('通过', '`test` → exit 0', head.replace('验证：unit', '验证：paid')), pattern: /验证层须与 issue 相同/ },
+    { name: '代码层填人工手测', body: withSc1('通过', '人工手测 `test` → exit 0', head), pattern: /代码验证不能用人工手测替代/ },
+    { name: '回归标记不一致', body: withSc1('通过', '`test` → exit 0', head.replace('SC1', 'SC1（回归）')), pattern: /回归标记与 issue 不一致/ },
+  ];
+  for (const c of cases) {
+    const res = check('ready', save(`sc8-${c.name}.md`, c.body), {}, issue, source);
+    assert.equal(res.status, 1, `${c.name} 退出码须为 1`);
+    const line = res.stderr.split('\n').find((l) => c.pattern.test(l));
+    assert.ok(line, `${c.name} 应命中对应报错，实际 stderr：\n${res.stderr}`);
+    assert.ok(line.trim().endsWith(EXPECTED_NEXT_STEP), `${c.name} 报错末尾须含 SC8 下一步文字，实际：${line}`);
+  }
+});

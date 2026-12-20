@@ -79,3 +79,14 @@ export function selectPostReady(card) {
 export function selectAlwaysAllowed(card, pr) {
   return (card?.always_allowed ?? []).map((g) => g.replaceAll('{pr}', String(pr)));
 }
+
+/** 把仓库卡转成派单文字（batch.mjs 与 build-accept/start.mjs 共用）；无卡返回 null。 */
+export function formatRepoCardForDispatch(card) {
+  if (!card) return null;
+  return [
+    `仓库卡（${card.repo}）：`,
+    ...(card.hot_files ?? []).map((h) => `- 热点文件 \`${h.path}\`：${h.why}`),
+    ...(card.guards ?? []).map((g) => `- 检查「${g.name}」：${g.rule}`),
+    ...(card.pitfalls ?? []).map((x) => `- 坑：${x}`),
+  ].join('\n');
+}

@@ -6,6 +6,7 @@ import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
 import { parseIssueRef } from '../../approve-exec/scripts/lib/issue.mjs';
 import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
 import { normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
+import { formatRepoCardForDispatch, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { leadSessionTitle, sessionTitle } from '../../approve-exec/scripts/lib/session-title.mjs';
 import { BUILD_ACCEPTOR_REF, isBuildAcceptorRef, isKnownPublicRepo, isPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
 
@@ -32,7 +33,7 @@ function readSubIssueCount(client, repo, number) {
   return subs.length;
 }
 
-export function startRequest({ root, device, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, isPublic, now = new Date() }) {
+export function startRequest({ root, device, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, isPublic, cardsDir, now = new Date() }) {
   const { repo, ref, number } = parseIssueRef(root);
   if (!Number.isSafeInteger(number) || number < 1) throw new Error('总 issue 号必须是正整数');
   if (device !== 'local' && !/^[a-f0-9]{64}$/.test(device ?? '')) {
@@ -100,6 +101,8 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
     pin_new_lead: false,
     reason: '独立 issue 执行会话不置顶，后台归档按 BUILD 验收结论保留',
   };
+  const card = standalone ? readRepoCard(repo, cardsDir) : null;
+  const followupMessage = formatRepoCardForDispatch(card);
   return {
     // local = BUILD 本机新建：不带 device，本机新建带路由各版本都支持
     ...(device === 'local' ? {} : { device }),
@@ -112,6 +115,7 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
       `用户原话：${userWords}`,
       BUILD_DISPATCH_FOOTER,
     ].join('\n'),
+    ...(followupMessage ? { followup_message: followupMessage } : {}),
     pin_action: standalone ? standalonePinAction : pinAction,
   };
 }
