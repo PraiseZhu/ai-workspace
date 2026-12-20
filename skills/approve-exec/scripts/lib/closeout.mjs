@@ -101,6 +101,11 @@ export function auditMergedPrEntries({ merged, direct = false, eventsFor, gh = n
     if (gh && (!pullData || typeof pullData !== 'object' || !pullData.merged_at)) {
       try { pullData = gh(['api', `repos/${repo}/pulls/${number}`]); } catch { pullData = pull; }
     }
+    // PraiseWatch 的 local-review 是非 Mivo 仓合并后审测的权威记录，不再要求另有 verdict_pass。
+    if (!isNewMivoRepo(repo)) {
+      const local = checkPassRecord([], { pr: number, head, repo, gh, pull: pullData, atMerge: true });
+      if (local.ok) continue;
+    }
     const verdict = events.filter((event) => event.type === kind && event.pr === number).at(-1) ?? null;
     if (!verdict) {
       problems.push({ pr: prRef, problem: `${item} 没有 ${kind} 记录`, evidence: `合并 head ${head ?? '未知'}` });
