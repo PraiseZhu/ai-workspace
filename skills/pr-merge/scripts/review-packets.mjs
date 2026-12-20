@@ -2,9 +2,11 @@
 // 生成合并前单审和 e2e 两份 Orca 派工包正文（pr-merge 第 4 步）。只读 GitHub（本机 gh），不写任何东西。
 // 用法：node review-packets.mjs --repo <owner/repo> --pr <号> [--issue <owner/repo#号>] [--prev-head <上轮 sha>]
 //        [--prev-findings <文件>] [--settled <文件>] [--repo-dir <目标仓绝对路径>] [--known-env <文件>]
-// 输出 { head, issue, review, e2e, review_route, review_risk }。head 现取自 GitHub，不接受手填。
+// 输出 { head, issue, review, e2e, review_tier, review_route, e2e_mode, review_risk }。head 现取自 GitHub，不接受手填。
 import { execFileSync } from 'node:child_process'
-import { readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getInstallationToken, INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs'
 import { ghEnvFor, personalGhEnv, readPrFileEntries } from '../../approve-exec/scripts/lib/github.mjs'
@@ -87,6 +89,8 @@ const SCOPE_RULE = '只报本 PR 引入、或让行为比 base（origin/<默认�
 const RUN_RULE = '每条测试和脚本命令都加 timeout 300；超时就停掉自己启动的进程，把这一项记为「本机未跑成」并写原因，接着做下一项。验证命令只写一行 pass/fail（命令、结果、日志路径），失败附一行最相关错误；完整输出写进仓内 _tmp/ 的日志文件。'
 const SKILL_RULE = '开工先读 ~/AI-Agent/Claude/capabilities/source/skills/claude-active/review-pr/SKILL.md，按它的审查流程和分级审当前 head；只审查、只把结论回给 lead：不发评论、不 Approve、不合并、不代修、不 resolve 讨论（这个 skill 默认审过就合并，这里必须关掉）。'
 const DONT_RULE = '不在主检出跑 git clean / reset --hard / stash / checkout -- .，不切主检出分支；不删未入库文件；只写自己建的工作树和仓内 _tmp/；kill 只针对自己启动的进程；不改代码、不推送、不在 GitHub 发评论或 review、不改 PR 状态。最后确认自己建的工作树已移除、主检出干净。'
+// PraiseZhu/ai-workspace#368：代测退出 Cindy 会打断这台电脑上所有会话，Escape 会触发 Cindy「停止当前任务」。
+export const CINDY_RULE = '操控 Cindy 时不退出、不重启 Cindy（含 Cmd+Q、关主窗口、用 kill 或 AppleScript 退出 Cindy），不在 Cindy 窗口按 Escape；被测程序在 Cindy 里时，超时只关插件页面或结束插件自己起的进程；要重启 Cindy 才能测的项停手报派单方，由派单方取得用户当次授权（写明次数上限）后再做。'
 
 // Skills live in PraiseZhu/ai-workspace since PraiseZhu/ai-workspace#242: every workbench PR runs its own graybox.
 const WORKBENCH_KINDS = {
@@ -114,13 +118,64 @@ export function readPr({ repo, pr }, { gh = runGh } = {}) {
 
 export function readPrFiles({ repo, pr }, { gh = runGh } = {}) {
   const entries = readPrFileEntries((args) => JSON.parse(gh(args)), repo, pr)
-  return [...new Set(entries.flatMap((e) => (e?.previous_filename ? [e.filename, e.previous_filename] : [e?.filename])).filter(Boolean))]
+  return entries.flatMap((entry) => {
+    const record = { filename: entry?.filename, additions: entry?.additions, deletions: entry?.deletions, changes: entry?.changes }
+    return entry?.previous_filename ? [record, { ...record, filename: entry.previous_filename }] : [record]
+  }).filter((entry) => entry.filename)
+}
+
+function hasConfiguredLightRoute() {
+  try {
+    const explicit = process.env.CINDY_MODEL_GROUPS_FILE
+    const files = explicit
+      ? [explicit]
+      : [
+          join(homedir(), 'Library', 'Application Support', 'CindyGlobal', 'owners'),
+          join(homedir(), 'Library', 'Application Support', 'Cindy', 'owners'),
+          join(homedir(), '.config', 'CindyGlobal', 'owners'),
+          join(homedir(), '.config', 'Cindy', 'owners'),
+        ].flatMap((ownersRoot) => {
+          if (!existsSync(ownersRoot)) return []
+          return readdirSync(ownersRoot, { withFileTypes: true })
+            .filter((entry) => entry.isDirectory())
+            .map((entry) => join(ownersRoot, entry.name, 'model-groups.json'))
+        })
+    return files.some((file) => {
+      try {
+        const config = JSON.parse(readFileSync(file, 'utf8'))
+        const routes = Array.isArray(config) ? config : config?.routes
+        return Array.isArray(routes) && routes.some((route) => route?.id === 'praise-review-light')
+      } catch {
+        return false
+      }
+    })
+  } catch {
+    return false
+  }
+}
+
+function hasGreenCi(gh, repo, head) {
+  try {
+    const runs = []
+    for (let page = 1; page <= 30; page += 1) {
+      const raw = JSON.parse(gh(['api', `repos/${repo}/commits/${head}/check-runs?per_page=100&page=${page}`]))
+      if (!Array.isArray(raw?.check_runs)) return false
+      runs.push(...raw.check_runs)
+      if (raw.check_runs.length < 100) break
+    }
+    const ciRuns = runs.filter((run) => run?.app?.id !== 5356740 && String(run?.name ?? '').toLowerCase() !== 'local-review')
+    return ciRuns.length > 0
+      && ciRuns.some((run) => run?.status === 'completed' && run.conclusion === 'success')
+      && ciRuns.every((run) => run?.status === 'completed' && ['success', 'skipped', 'neutral'].includes(run.conclusion))
+  } catch {
+    return false
+  }
 }
 
 const section = (title, text) => (text && text.trim() ? `\n${title}：\n${text.trim()}\n` : '')
 
 export function buildPackets(opts, pr) {
-  const { repo, number, issue, prevHead, prevFindings, settled, repoDir, knownEnv, files = [] } = opts
+  const { repo, number, issue, prevHead, prevFindings, settled, repoDir, knownEnv, files = [], hasCi = false } = opts
   const id = `PR #${number}（${repo}）`
   const where = repoDir ? `当前工作目录就是 ${repo} 主检出（${repoDir}）。` : `当前工作目录就是 ${repo} 主检出。`
   const round = prevHead ? `复审：本轮取代你针对 ${prevHead.slice(0, 8)} 的结论，${prevHead.slice(0, 8)}..${pr.head.slice(0, 8)} 之间的改动是本轮重点。` : '首轮：完整审查 origin/' + pr.base + '...<head>。'
@@ -145,17 +200,33 @@ export function buildPackets(opts, pr) {
         common,
         `\nDecisions：先跑工作台灰盒确定性脚本（原样贴 JSON 和退出码，不做判断）；其余 SC 演示若需对照，在 PR head 和 origin/${pr.base} 上各跑一次，只有 PR 上失败、main 上通过的才算 PR 问题。只报本 PR 引入的 P0–P2（P2 含误导性测试、SC 没达成、声称的验证实际没做）。`,
         `\nTask：git fetch origin pull/${number}/head；${where}在 .worktrees/test/e2e-${number}（PR head）和 .worktrees/test/e2e-${number}-main（origin/${pr.base}）各建 detached 树，测完都移除。${graybox.note}：\`${graybox.cmd}\`，原样贴 JSON 和退出码，不做判断；并在真实入口上演示每条 SC 和上轮修复的场景。交付：灰盒脚本原样 JSON 输出与退出码、每条 SC 的实测结论、演示结果、PR 独有失败清单、P0–P2。${RUN_RULE}日志放仓内 _tmp/e2e-${number}/。`,
-        `\nBoundaries：${DONT_RULE}不跑会对外发消息或推送的入口。`,
+        `\nBoundaries：${DONT_RULE}不跑会对外发消息或推送的入口。${CINDY_RULE}`,
       ].join('')
     : [
         `e2e ${id}，${head}。${round}`,
         common,
         `\nDecisions：同一套测试在 PR head 和 origin/${pr.base} 上各跑一次，只有 PR 上失败、main 上通过的才算 PR 问题。只报本 PR 引入的 P0–P2（P2 含误导性测试、SC 没达成、声称的验证实际没做）。`,
         `\nTask：git fetch origin pull/${number}/head；${where}在 .worktrees/test/e2e-${number}（PR head）和 .worktrees/test/e2e-${number}-main（origin/${pr.base}）各建 detached 树，测完都移除。跑受影响的测试，并在真实入口上演示每条 SC 和上轮修复的场景。交付：每条 SC 的实测结论、演示结果、PR 独有失败清单、P0–P2。${RUN_RULE}日志放仓内 _tmp/e2e-${number}/。`,
-        `\nBoundaries：${DONT_RULE}不跑会对外发消息或推送的入口。`,
+        `\nBoundaries：${DONT_RULE}不跑会对外发消息或推送的入口。${CINDY_RULE}`,
       ].join('')
   const risk = classifyReviewRisk(files)
-  return { head: pr.head, issue, review, e2e, review_route: risk.route, review_risk: { classes: risk.classes, files: risk.files } }
+  const configuredLight = typeof opts.lightRouteConfigured === 'boolean' ? opts.lightRouteConfigured : hasConfiguredLightRoute()
+  const reviewRoute = risk.tier === 'light' && !configuredLight ? 'praise-review' : risk.route
+  const reviewRouteNote = risk.tier === 'light' && !configuredLight
+    ? `${risk.route} 未配置，已显式回退到 praise-review`
+    : undefined
+  const e2eMode = risk.tier === 'light' && hasCi ? 'ci-sufficient' : 'required'
+  return {
+    head: pr.head,
+    issue,
+    review,
+    e2e,
+    review_tier: risk.tier,
+    review_route: reviewRoute,
+    ...(reviewRouteNote ? { review_route_note: reviewRouteNote } : {}),
+    e2e_mode: e2eMode,
+    review_risk: { classes: risk.classes, files: risk.files },
+  }
 }
 
 function parseArgs(argv) {
@@ -173,8 +244,10 @@ export function main(argv = process.argv.slice(2), { gh = runGh, read = (f) => r
   if (a['prev-head'] && !SHA.test(a['prev-head'])) throw new Error(`--prev-head 要 40 位 sha（实际：${a['prev-head']}）`)
   const pr = readPr({ repo: a.repo, pr: a.pr }, { gh })
   const files = readPrFiles({ repo: a.repo, pr: a.pr }, { gh })
+  const risk = classifyReviewRisk(files)
+  const hasCi = risk.tier === 'light' ? hasGreenCi(gh, a.repo, pr.head) : false
   const opt = (k) => (a[k] ? read(a[k]) : '')
-  return buildPackets({ repo: a.repo, number: Number(a.pr), issue: a.issue ?? pr.issue, prevHead: a['prev-head'], prevFindings: opt('prev-findings'), settled: opt('settled'), repoDir: a['repo-dir'], knownEnv: opt('known-env'), files }, pr)
+  return buildPackets({ repo: a.repo, number: Number(a.pr), issue: a.issue ?? pr.issue, prevHead: a['prev-head'], prevFindings: opt('prev-findings'), settled: opt('settled'), repoDir: a['repo-dir'], knownEnv: opt('known-env'), files, hasCi }, pr)
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

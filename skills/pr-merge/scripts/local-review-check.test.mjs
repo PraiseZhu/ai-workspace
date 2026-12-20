@@ -220,6 +220,16 @@ test('write updates only the latest PraiseWatch run and preserves the single tie
   }])
 })
 
+test('single evidence remains compatible without e2e while full records its commands', async () => {
+  const single = fakeGithub({ checks: [run()] })
+  await write(single, 'single', PASS)
+  assert.match(single.writes[0].body.output.summary, /e2e: 不要求/)
+
+  const full = fakeGithub({ checks: [run({ external_id: 'tier=full' })] })
+  await write(full, 'full', { ...PASS, e2e: E2E })
+  assert.match(full.writes[0].body.output.summary, /e2e: success\n- node --test → exit 0/)
+})
+
 test('write rejects a moved head at either head check and reports both heads', async () => {
   for (const heads of [[OTHER_HEAD], [HEAD, OTHER_HEAD]]) {
     const api = fakeGithub({ heads })

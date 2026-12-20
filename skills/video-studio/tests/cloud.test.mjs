@@ -180,3 +180,29 @@ test('审测回归：acceptance/cloud.jsonl 是指向片子外文件的硬链接
     tmp.cleanup();
   }
 });
+
+test('#376 只记交付包，拒绝上传及链接写入', () => {
+  const tmp = createTempEnv('vs-local-record-');
+  try {
+    const f = makeAcceptReadyFilm(tmp.root, tmp.env, { cloud: false, archive: 'local' });
+    const run = (sub) => f.runVs(['cloud', sub, '--film', f.filmDir, '--json'], f.env);
+    assert.equal(run('plan').status, 3);
+    const res = run('local');
+    assert.equal(res.status, 0, res.stdout);
+    assert.deepEqual(JSON.parse(res.stdout).files, [
+      { path: 'edit/delivery.mp4', md5: md5Of(join(f.filmDir, 'edit', 'delivery.mp4')) },
+    ]);
+    assert.deepEqual(cloudLines(f.filmDir), []);
+    const target = join(f.filmDir, 'acceptance', 'local.jsonl');
+    const other = join(tmp.root, 'outside');
+    writeFileSync(other, 'untouched');
+    for (const link of [linkSync, symlinkSync]) {
+      rmSync(target);
+      link(other, target);
+      assert.equal(run('local').status, 3);
+      assert.equal(readFileSync(other, 'utf8'), 'untouched');
+    }
+  } finally {
+    tmp.cleanup();
+  }
+});

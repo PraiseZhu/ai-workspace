@@ -718,6 +718,9 @@ export function computeScope(filmDir) {
 function verifyRequiredGate(filmDir, gate, { env, configPath }) {
   try {
     const res = verifyGate(filmDir, gate, { env, configPath, checkScope: gate === 'g3' });
+    if (gate === 'g3' && res.payload.archive === 'local') {
+      return { ok: false, reason: 'LOCAL_ONLY', message: '关卡 3 只批准本机归档，未批准外传' };
+    }
     const covered = new Set((res.payload?.files || []).map((f) => f.path));
     return { ok: true, version: res.version, approval_file: res.approval_file, covered };
   } catch (err) {

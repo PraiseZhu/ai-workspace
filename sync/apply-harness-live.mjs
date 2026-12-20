@@ -352,16 +352,26 @@ const LEGACY_BASH_DRIFT_DENY = new Set([
   'Bash(sort * --output*)',
 ]);
 
-// Broken single-slash Read(/...) rules that Claude Code parses relative to ~/.claude/ instead of filesystem root
-const BROKEN_SINGLE_SLASH_READ_RE =
-  /^Read\((?:\/Users\/|\/home\/|\/root\/|[A-Za-z]:\/Users\/|\/\*\*\/(?:\*\.(?:key|pem|sqlite|db)|node_modules\/\*\*|\.venv\/\*\*|venv\/\*\*|__pycache__\/\*\*))/;
+// Broken single-slash Read/Edit/Write(/...) rules that Claude Code parses relative to ~/.claude/ instead of filesystem root
+const BROKEN_SINGLE_SLASH_FILE_RULE_RE =
+  /^(?:Read|Edit|Write)\((?:\/Users\/|\/home\/|\/root\/|[A-Za-z]:[\\/][Uu]sers[\\/]|\/\*\*\/|\/\.claude\/)/;
 
 export function sanitizeLegacyDenyRules(denyList) {
   const cleaned = [];
   for (const raw of Array.isArray(denyList) ? denyList : []) {
     if (typeof raw !== 'string') continue;
     if (LEGACY_BASH_DRIFT_DENY.has(raw)) continue;
-    if (BROKEN_SINGLE_SLASH_READ_RE.test(raw)) continue;
+    if (BROKEN_SINGLE_SLASH_FILE_RULE_RE.test(raw)) continue;
+    if (!cleaned.includes(raw)) cleaned.push(raw);
+  }
+  return cleaned;
+}
+
+export function sanitizeLegacyAllowRules(allowList) {
+  const cleaned = [];
+  for (const raw of Array.isArray(allowList) ? allowList : []) {
+    if (typeof raw !== 'string') continue;
+    if (BROKEN_SINGLE_SLASH_FILE_RULE_RE.test(raw)) continue;
     if (!cleaned.includes(raw)) cleaned.push(raw);
   }
   return cleaned;
@@ -382,6 +392,9 @@ export function renderAntigravitySettings(existingSettings, sharedSpec, {
       .replaceAll('{{AI_AGENT_DIR}}', aiAgentPosix);
   const out = structuredClone(existingSettings && typeof existingSettings === 'object' ? existingSettings : {});
   out.permissions = out.permissions && typeof out.permissions === 'object' ? { ...out.permissions } : {};
+  if (Array.isArray(out.permissions.allow)) {
+    out.permissions.allow = sanitizeLegacyAllowRules(out.permissions.allow);
+  }
   const existingDeny = sanitizeLegacyDenyRules(out.permissions.deny);
   for (const rawRule of sharedSpec?.permissionsDenyShared || []) {
     const rule = subVars(rawRule);
@@ -460,8 +473,31 @@ export function renderClaudeSettings(existingSettings, sharedSpec, {
     out.effortLevel = sharedSpec.effortLevel;
   }
 
-  // Merge permissions.deny without touching allow / env / credentials; clean broken single-slash & drift rules
+  // Merge envDefaults only when missing or empty (never overwrite existing non-empty host env vars)
+  const envDefaults =
+    sharedSpec.envDefaults && typeof sharedSpec.envDefaults === 'object' && !Array.isArray(sharedSpec.envDefaults)
+      ? sharedSpec.envDefaults
+      : null;
+  if (envDefaults && Object.keys(envDefaults).length > 0) {
+    const nextEnv = out.env && typeof out.env === 'object' && !Array.isArray(out.env) ? { ...out.env } : {};
+    for (const [key, rawVal] of Object.entries(envDefaults)) {
+      const current = nextEnv[key];
+      const missingOrEmpty =
+        current === undefined ||
+        current === null ||
+        (typeof current === 'string' && current.trim() === '');
+      if (missingOrEmpty) {
+        nextEnv[key] = typeof rawVal === 'string' ? subVars(rawVal) : String(rawVal);
+      }
+    }
+    out.env = nextEnv;
+  }
+
+  // Merge permissions.deny and clean broken single-slash & duplicate rules in allow/deny without touching valid allow rules
   out.permissions = out.permissions && typeof out.permissions === 'object' ? { ...out.permissions } : {};
+  if (Array.isArray(out.permissions.allow)) {
+    out.permissions.allow = sanitizeLegacyAllowRules(out.permissions.allow);
+  }
   const existingDeny = sanitizeLegacyDenyRules(out.permissions.deny);
   for (const rawRule of sharedSpec.permissionsDenyShared || []) {
     const rule = subVars(rawRule);

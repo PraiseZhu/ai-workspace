@@ -1,6 +1,6 @@
 ---
 name: approve-exec
-description: 批准执行——接在「开 issue」之后：吃总 issue（或独立 issue / 单个子 issue），lead 按总 issue 的并行/串行原则，把依赖已合入的子 issue 一次全派出去，每个子 issue 开一个独立会话（1 子 issue = 1 PR = 1 会话），执行会话按执行类型读共享 session 路线；不建台账；每个等待由一条不调用模型的对账任务看着，到期叫醒该做事的会话（v3）。执行会话自己推到 Draft PR CI 全绿后发消息叫醒 lead 验收，lead 判通过后执行会话转正式 PR，由原会话跟进到合并或关闭；Mivo 仓 PR 交合并伙伴、合入后伙伴通知 lead，PraiseZhu 与 xindong 名下非 Mivo PR 按运行章程由 lead 合并；发给 BUILD 的只有总 issue 交接、用户点名、总 issue 范围变更、事故或卡住 4 类消息。PR 合入后 lead 归档已完成的会话、派下一批，收工前先清理本 run 自动化再归档。lead 不写产品代码；合并授权和门禁见正文。独立 issue 采用 `mode` 为 `direct` 时由 BUILD 直接派一个执行会话闭环推进。触发词：批准执行。
+description: 触发词：批准执行。接在「开 issue」后吃总/独立/子 issue，按并行/串行原则派独立会话推到 Draft PR CI 全绿、lead 验收后转正式并跟进合并（Mivo 交合并伙伴，非 Mivo 按章程由 lead 合并）；不建台账、由对账任务叫醒，合后归档清自动化。仅向 BUILD 发交接/点名/范围变更/事故 4 类消息；独立 issue 走 direct，合并授权见正文。
 trigger: 批准执行
 ---
 
@@ -8,7 +8,7 @@ trigger: 批准执行
 
 独立 issue 采用 `mode: "direct"` 时不创建 lead。BUILD 先直接派一个执行会话，拿到执行会话地址后再按 `charter.mjs parse-start` 与 `charter.mjs write` 落盘章程。执行会话自己当 lead、自己判定合并，负责登记 dispatch 事件、Draft PR、CI、审查与 e2e、自检、转正式、合并、部署、首轮证据、自动化清理、清工作树和真机项收尾（界面档真机项的出测试包与三层比对在合并前做完）：自检后直接转正式，不发「批准执行待验收」；合并前、合并后都不向 BUILD 发进展或合并结果，闭环做完只把一条 `[批准执行] 交接验收` 发给章程的 `acceptor_session`。
 
-总 issue 模式的执行会话向章程中的 `lead_session` 汇报。direct 模式的执行会话不能向自己回报，发给 BUILD 的 `acceptor_session` 只有交接验收、需要用户点名、改总 issue 范围、事故或卡住 4 种（见 [owner-protocol.md「direct 模式」](references/owner-protocol.md)）。BUILD 只接收消息表中的四种固定前缀。
+总 issue 模式的执行会话向章程中的 `lead_session` 汇报。direct 模式的执行会话不能向自己回报，发给 BUILD 的 `acceptor_session` 只有交接验收、需要用户点名、事故或卡住 3 种（见 [owner-protocol.md「direct 模式」](references/owner-protocol.md)）。BUILD 只接收消息表中的四种固定前缀。
 
 先读 `~/.claude/rules-lib/pr-discipline.md`、`~/.claude/rules-lib/sessions.md` 和 `~/AI-Agent/Claude/capabilities/source/global-rules/task-issue-detail.md`。
 
@@ -35,6 +35,12 @@ trigger: 批准执行
 派发、待验收、通过、要改、已转正式、已交合并请求、卡住、撤回、归档、预审、请示的事件，都先用 `node scripts/event.mjs emit --type <类型> --item <子 issue> …` 写到子 issue 上，再发消息（`batch.mjs` 的 `claim`、`release`、`archived` 已经内含这一步）。不手写这些评论：对账任务、复核和运行报告只认脚本写的标记，消息送丢了事件也还在。
 
 `send_to_session` 发给已有会话时，对方关着会被唤醒，正在跑就排队，这一轮结束后送到。对方被归档、删除或 Agent 起不来时送不到：双方都看回执，送不到就在子 issue 上评论「批准执行未送达：…」，不互相干等（见「执行会话的规矩」和第 4 步）。
+
+## 发给 BUILD 之前
+
+交接验收（handoff）用 `render-acceptance-handoff.mjs post`，内部已经调用生成器，不再调第二次。需要用户点名（need-user）、改总 issue 范围（scope-change）、事故或卡住（incident）先运行 `node skills/approve-exec/scripts/to-build.mjs --mode <lead或direct> --kind <类型> --ref <issue> --topic <稳定主题> --body <正文>`。只发送成功输出的 JSON 中的 `message`。同一 issue 或会话、同类、同主题在本机 30 分钟内去重，退出码 2 不发送，状态异常也停发。主题用问题本身，不加时间或重试序号。
+
+点名必须加 `--reason`，只允许 `admin-merge`（管理员合并）、`skip-gate`（跳过门禁）、`change-ci`（修改 CI）、`user-action`（用户本人操作）、`visual-confirm`（用户看画面确认）。基线旧测失败与规则内取舍不点名。direct 模式禁发「改总 issue 范围」。禁止发「已答复，结案」通知，答复写回原 issue。
 
 ## ⓪ issue 入口
 
@@ -69,7 +75,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
    - `dispatchable`：依赖都已合入，可以开工。全部进第 2 步，一次派完，不排队。
    - `needs_ui_confirm`：作者是 PraiseZhu、档位为样式或交互且尚未派出（没有 PR、没有派发记录）的子 issue，缺「界面稿」段（原因「缺界面稿」）或还没有 PraiseZhu 对当前版本的首行「确认 v<N>」评论（原因「等确认 v<N>」）。lead 遇到 `needs_ui_confirm` 不派、不催用户；看到确认后，先在子 issue「待定问题」的「已定」记一行「确认界面稿 v<N>（评论链接）」，再重跑 status 按 `dispatchable` 派发。
    - `waiting`：在等 `waiting_on` 里的 issue 合进去。依赖被关成「不做」时，发 `[批准执行] 改总 issue 范围 <owner/repo#号>` 给 BUILD，写清问题、选项和推荐。
-   - `needs_decision`：「待定问题」还有没写「已定」的。lead 自己定，把结论写回子 issue，在该条加「已定：…」。需要授权或拍板的事，发 `[批准执行] 需要用户点名 <owner/repo#号>` 给 BUILD，写清问题、选项和推荐。定完重跑第 1 步。
+   - `needs_decision`：「待定问题」还有没写「已定」的。lead 自己定，把结论写回子 issue，在该条加「已定：…」。符合下列五种点名原因的事，发 `[批准执行] 需要用户点名 <owner/repo#号>` 给 BUILD，写清问题、选项和推荐。定完重跑第 1 步。
    - `invalid`：没按模板写。lead 直接补齐格式（只补模板要求的段落和 SC 编号，不改目标、范围和验收内容），在该 issue 记一行（日期、谁补、补了什么），补完重跑 status 照常派；其他子 issue 照常派。
    - `in_progress`：有有效的派发记录。不再派。
    - `needs_owner`：PR 开着，但没有有效的派发记录（会话失联后撤回过，或别处开的 PR）。先用 `list_sessions` 按标题里的 PR 号找实际负责的会话：找到就用 `batch.mjs claim` 补登记；确认没人做就走第 2 步派一个会话接手，brief 会让它接着原 PR 做，不开新 PR。
@@ -84,7 +90,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
    - `AGENT_NOT_READY`、`PROVIDER_ROUTE_UNAVAILABLE`、设备离线或路由耗尽时，记录错误并停下检查该设备的路由接线。`DELIVERY_UNKNOWN` 时先核对会话有没有建出，再决定是否重试。
    - 执行类型（#111）：认「界面 / 逻辑 / 混合」，旧写法前端→界面、后端→逻辑。先用 `node scripts/batch.mjs classify --repo <owner/repo> --repo-dir <目标仓主目录> --item <子 issue>` 看范围和验收层的判定；本地正文用 `--body-file <文件>` 代替 `--item`。分类只读，不派发。`brief` 会再检查一次：首行写逻辑（或后端）而判定不是逻辑就拒绝，错误列出界面文件或看画面的验收层；首行写界面/混合而判为逻辑，照首行派发并给 `kind_hint` 和理由；没写首行类型仍走混合路线并给提示。`--kind` 覆盖派发类型时也要通过检查，不能绕过首行的逻辑安全检查。
      分类用目标仓 `git ls-files` 展开范围 glob，新文件按路径判断。仓库卡的 `ui_globs` 替换通用界面表；未写时用 `**/*.tsx`、`**/*.jsx`、`**/*.vue`、`**/*.css`、`**/*.scss`、`**/*.html`、`**/locales/**`、`**/i18n/**`。测试/夹具始终不计，普通文档不计；卡片明确列出的设计文档算界面。已识别的代码和配置文件算逻辑；图片、字体等资源及未知扩展名保守不计。裸目录按索引里的子文件展开。界面与逻辑都有→混合；只有界面→界面；只有逻辑且有 browser-fixture/cindy-mac/cindy-windows/cindy-linux 验收→混合，否则逻辑；没有代码文件→混合。
-     真机层（`cindy-mac`、`cindy-windows`、`cindy-linux`）在执行类型判定里仍按看画面的层算；验收时，界面档的真机层 SC 按 `global-rules/real-device-check.md` 走测试包与三层比对（对应状态全 pass 且 SC 标「证据：自动」才自动判，含「请人看」或「证据：看画面」的标人工手测并附对照页地址与脱敏测试包 JSON），非界面档真机层只要 SC 未标明「证据：看画面」且有自动化运行证据（如同步管家报告、送测脚本命令与退出码、`local-review` 的 e2e 证据），按证据直接判；`paid` 层和非界面档「证据：看画面」项走人工验收（`cindy-linux` 需人看画面时由 `cindy-cloud` 承担国模桌面手测）。跨机 PR 自动化测试按 `global-rules/testing-standard.md` 派往 Windows 测试机（`praise-playstation`）；Linux 自动化单测回归走 GitHub Actions CI（`praise-cloud` 已退役测试角色）。派发说明写每个子 issue 的 `exec_kind`、实际设备和智能路由 id。
+     真机层（`cindy-mac`、`cindy-windows`、`cindy-linux`）在执行类型判定里仍按看画面的层算；验收时，界面档的真机层 SC 按 `global-rules/real-device-check.md` 走测试包与三层比对（对应状态全 pass 且 SC 标「证据：自动」才自动判，含「请人看」或「证据：看画面」的标人工手测并附对照页地址与脱敏测试包 JSON），非界面档真机层只要 SC 未标明「证据：看画面」且有自动化运行证据（如同步管家报告、送测脚本命令与退出码、`local-review` 的 e2e 证据），按证据直接判；`paid` 层和非界面档「证据：看画面」项走人工验收（`cindy-linux` 需人看画面时由 `SG-Cindy`（`cindy-sg-cindy`，国模白名单）承担 `:99` 国模桌面手测、`SG-Google`（`praise-cloud-sg`）分担 Linux 测试）。跨机 PR 自动化测试按 `global-rules/testing-standard.md` 派往 Windows 测试机（`praise-playstation`）；Linux 自动化单测回归走 GitHub Actions CI（严禁向 `US-Google`（`praise-cloud`）或 `US-Linux`（`bwh-la`）派测试）。派发说明写每个子 issue 的 `exec_kind`、实际设备和智能路由 id。
    - `node scripts/batch.mjs brief --item <子 issue> --root <入口 issue> --lead <lead 会话 id> --lead-device <本机 deviceId> --repo-dir <目标仓主目录> --project <项目路径> [--name "<人话任务名>"] [--urgent] [--kind <界面|逻辑|混合>]`，拿到 `request`。会话标题是 `#<PR号>-<人话任务名>丨<MMDD>`（还没有 PR 时不带 `#<PR号>-`，执行会话开出 PR 后自己补）。人话任务名从子 issue 标题提，提不出不超过 14 个字的中文短名时退出码 2，用 --name 给一个。已有开着的 PR 时，开工消息写明接着那个 PR 做。未配 `executionDevice` 时，`brief` 先按机器余量选 M3 MAX 或 M4 PRO（采集失败时退回 lead 所在电脑并在输出里写 `machine_check_unknown`）；`brief` 返回等待（`wait: true`）时不派，在子 issue 评论写原因，等对账叫醒。
    - **lead 新建任何会话都必须经脚本带 `project_path`（2026-12-08 用户定）**：包括执行、接手、修复、同步解冲突、重派。有子 issue 时走上面的 `batch.mjs brief`；`brief` 不适用的场景（如临时同步主干解冲突、辅助修复等）用 `node scripts/batch.mjs session-request --title "<标题>" (--message "<首条消息>" | --message-file <文件>) --lead-device <本机 deviceId> --repo-dir <目标仓主目录> --project <项目路径> [--kind <界面|逻辑|混合>] [--no-worktree] [--base-ref <源分支>]` 生成带 `project_path` 的 `request`，不手工直调无 `project_path` 的 `send_to_session`（会话建好后改不了所属项目，只能在新建时带上）。用户自己建的会话不动。
    - 用 cindy_helper 的 `send_to_session` 原样提交 `request`，项目和工作树路径取执行电脑上的实际路径。新建后同时核对回执的 `model_group` 与 `project_path` 均与请求一致才登记（`project_path` 缺失、为 `null` 或与请求不符均按派发失败处理：先 `archive_sessions` 归档刚建的会话，再重派）。`session-request` 新建的非子 issue 会话同样核对回执 `project_path` 一致，不符即先归档再重派。
@@ -103,7 +109,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
    - **对账：交合并请求**（`request_merge`，v3，#105）：Mivo PR 审查放行，或 PraiseZhu/xindong 名下非 Mivo PR 当前 head 通过裁决、CI 全绿，等待超过 10 分钟。依赖没合入时不交。`node scripts/batch.mjs merge-request --pr <owner/repo#号> --root <总 issue> --lead <lead 会话 id>`，把输出的 `pr_merge_input` 交给 `pr-merge` 的 `build-request.mjs`。`route: partner` 交合并伙伴（交出前用 `event.mjs emit --type merge_requested` 记录），`route: self` 按 `pr-merge` 执行。direct 模式必须同时核对当前 head 的 prereview；脚本拒绝时按实际缺项处理。子 PR 的合并授权由 lead 按运行章程、当前 head 的裁决和 `pr-merge` 门禁处理；BUILD 不接收子 PR 合并前验收请求。需要 BUILD 参与时只使用消息表中的 4 种固定前缀。
    - **对账：叫醒 lead**（`wake_lead`）：按消息第二行处理。收到因修复员归档恢复失败当场转来的 `批准执行对账：疏通 <目标地址>` 时，同样按消息里的 `ref` 与目标地址核查该会话并处理，并留意本机修复员已归档。当前 head 缺少通过裁决时按「对账：复核」处理。请示未答复时按「请示」处理。待验收没裁决，做上面的「待验收」；转正式后长时间没有新提交也没有新的审查结论，查审查机和本 PR 的跟进会话；审查放行没进合并队列时，核对 CI、依赖、审查与 e2e 后按章程决定 `request_merge` 或继续等待；审查放行没进合并队列而章程没授权时，发 `[批准执行] 需要用户点名 <owner/repo#号>` 给 BUILD；执行会话送不到，按「会话失联」处理。Mivo PR 已交合并请求或按本仓规则进入合并伙伴队列超过 30 分钟仍未合入时，只读查合并伙伴的队列和车道状态：合并伙伴运行在 M4 PRO，状态文件是 `~/.local/state/praise-merge/lanes.json` 和 `~/.local/state/praise-merge/queue.json`（lead 在 M4 PRO 上直接只读查看；在 M3 MAX 上经 `ssh -o BatchMode=yes -o ConnectTimeout=5 m4-pro` 只读查看，核对 `lanes.json` 的 `paused` 状态和 `queue.json` 中该 PR 的 `status`、`reason`、`after`；读不到状态文件时如实报告缺哪项证据）。车道暂停、PR 被拒、过期或不在队列时，发 `[批准执行] 事故或卡住 <owner/repo#号>` 给 BUILD，写清卡点和恢复动作；无章程时告诉用户卡在哪、具体原因和谁能解；不替合并伙伴合并，不改合并伙伴的状态。合并被堵时，lead 给用户的汇报不能写「不需要你做什么」。
    - **发给执行会话的消息送不到**（回执 `ARCHIVED`、`DELETED`、`AGENT_NOT_READY` 等）：在子 issue 上评论「批准执行未送达：<原消息第一行>（<错误码>）」，发 `[批准执行] 事故或卡住 <owner/repo#号>` 给 BUILD；按「会话失联」处理。`DELIVERY_UNKNOWN` 先 `get_chat_history` 核对再决定是否重发（参数 `{"session_ids":["<会话 id>"],"roles":["user","assistant"],"limit":5}`；键是复数的 `session_ids`）。
-   - **请示**：lead 自己判断；需要授权或拍板的事，发 `[批准执行] 需要用户点名 <owner/repo#号>` 或 `[批准执行] 改总 issue 范围 <owner/repo#号>` 给 BUILD，写清问题、选项和推荐。随后用 `send_to_session` 回复执行会话，送达后跑 `event.mjs emit --type ask_lead --item <子 issue> --resolves <请示事件 id> --note "<结论>"` 结束对账等待。
+   - **请示**：lead 自己判断；符合下列五种点名原因的事，发 `[批准执行] 需要用户点名 <owner/repo#号>` 或 `[批准执行] 改总 issue 范围 <owner/repo#号>` 给 BUILD，写清问题、选项和推荐。随后用 `send_to_session` 回复执行会话，送达后跑 `event.mjs emit --type ask_lead --item <子 issue> --resolves <请示事件 id> --note "<结论>"` 结束对账等待。
    - **卡住**：能在范围内换做法，就把结论发回执行会话。范围或验收标准必须改，或遇到缺权限、缺环境：发 `[批准执行] 事故或卡住 <owner/repo#号>` 给 BUILD，写清缺少的权限、环境或需要调整的范围；
    - **已合并 PR #N**（执行会话发来）、**praise-merge 已合并**（只有 Mivo PR 有）或 lead 按 `pr-merge` 自己合完非 Mivo PR 后，按同一顺序处理。确认 GitHub 上 PR 已合入后，lead 关闭仍开着的对应子 issue。再跑第 1 步的 `batch.mjs status`。`to_archive` 不带 `pinned` 字段，归档前用 cindy_helper `list_sessions` 在会话所在电脑按 id 核对置顶状态，跳过置顶和无法确认状态的会话。对其余会话逐个用 `archive_sessions` 归档。每成功归档一个，就用 `node scripts/batch.mjs archived --item <子 issue> --session <会话 id>` 记下来。GitHub 插件为这个 PR 另开的跟进会话不在 `to_archive` 里：再用 cindy_helper `find_pr_sessions`（参数 `{"pr":{"repo":"owner/repo","number":N}}`）查这个 PR 的关联会话，标题以 `#<号> ` 或 `#<号>-` 开头、仍活跃、未置顶（同样用 `list_sessions` 核对）、不是 lead 自己的，也用 `archive_sessions` 归档，不记 `batch.mjs archived`；只提到过 PR 链接的会话标题不带这个前缀，不动（2026-12-07 复盘：PR #115 合并后，插件开的「#115 …」跟进会话仍活跃）。最后派新放开的子 issue。用户说「继续」时也按这个流程对账。
    - **PR #N 已关闭未合并**。按共用规则「任务 issue 范式」第 14 条「PR 没合就关了」归类处理。
@@ -117,7 +123,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
      - 推进过程中不建等待类定时任务（等合入、到点复查、自查），等待由对账任务负责；本步只清理仍残留的本 run 自动化（含执行会话 GitHub PR 跟进留下的任务）。
    - **清工作树（放在「清自动化」之后、交接之前）**：
      - 在执行会话所在电脑对本 run 涉及的目标仓跑 `git worktree list` 与 `git branch`，按已合并 PR 的分支名和合并 head 核查残留工作树与本地分支（含主仓 `.worktrees/<名>` 与 `.cindy-worktrees/<名>`）。
-     - 删工作树前先看 `git -C <路径> status --porcelain`：工作树干净时直接 `git worktree remove <路径>`；非干净时先备份到目标仓主目录 `_tmp/worktree-backup/<名>/`（未跟踪文件原样复制，已跟踪文件的未提交改动用 `git -C <路径> diff --binary HEAD` 存为 `tracked.patch`），确认备份已落盘后再用 `git worktree remove --force <路径>` 移除（`--force` 会丢弃未提交改动，不得跳过备份），并在交接记下备份相对路径与文件数；本地分支仅在末端提交等于已合并 PR 的合并 head 时才删除，远程分支不动。
+     - 删工作树前先看 `git -C <路径> status --porcelain`：工作树干净时直接 `git worktree remove <路径>`；非干净时先备份到目标仓主目录 `_tmp/worktree-backup/<名>/`（未跟踪文件原样复制，已跟踪文件的未提交改动用 `git -C <路径> diff --binary HEAD` 存为 `tracked.patch`），确认备份已落盘后再用 `git worktree remove --force <路径>` 移除（`--force` 会丢弃未提交改动，不得跳过备份），并在交接记下备份相对路径与文件数；本地分支仅在末端提交等于已合并 PR 的合并 head 时才删除，按 cleanup-branch 自动删除同仓、非默认且非受保护、SHA 与合并 head 一致的远端分支，平台已删记「平台已删」。
      - 清理完复跑 `git worktree list` 与 `git branch`，先去掉或替换本机绝对路径前缀（仅保留相对仓库根的路径或工作树名、HEAD 与分支名，避免命中 `render-acceptance-handoff.mjs` 的本机绝对路径校验），再将脱敏后的两条命令输出写入交接评论的「清工作树」一栏；`result.closeout.prs[pr].worktree_cleaned` 填 `{target, source, checked_at}` 对象（`target` 写脱敏后的工作树/分支核对输出及备份相对路径，`source` 写 `git worktree list; git branch`，`checked_at` 写核对时间）。
 
    再跑 `node scripts/reconcile.mjs --root <总 issue> --report`，把输出的运行报告（含本 run 会话 ID、PR 链接与上面的「自动化删除清单」）贴到总 issue（各阶段用时、审查轮数、判通过后新增提交数，用来和以前的 run 对比）。运行报告的「类型」「模型」取最近一次派发事件的实际 `route`；旧事件没有路线时写「未记录」，不按当前默认路线倒推。有 `acceptor_session` 的总 issue 按下面「交接给 BUILD」送交验收，由 BUILD 验收和关闭。缺这个字段时，照旧向用户报告全部合入及验证情况。执行会话 PR 合并前不归档；PR 合并后由 lead 按 `to_archive` 归档（第 4 步，收工时在完成自动化清理后再确认全部执行会话已归档）。全设备只有一个扫地僧，跑在 M4 PRO 上，经 SSH 清理各台电脑。遗漏的会话按 M4 PRO 扫地僧的归档规则（见 [ai-workspace PR #71](https://github.com/PraiseZhu/ai-workspace/pull/71)）兜底归档（扫地僧只留作会话归档兜底，分支和工作树由 lead 在本步按磁盘核对自行清理）。
@@ -200,12 +206,14 @@ M3 MAX 和 M4 PRO 各建一条「PR 推进」任务，独立运行，不绑会�
 
 开工消息就是执行会话的全部指令，完整说明见 `references/owner-protocol.md`。Draft PR CI 全绿后叫 lead 验收。通过后执行会话转正式，跟进到 PR 合并或关闭。拿不准时发「批准执行请示」给 lead 并等回复。等 CI 时留在本轮。执行会话同样不建等待类定时任务（等合入、到点复查、自查），等待由对账任务负责，被对账叫醒只做消息点名的那一步；执行会话自己的 GitHub PR 跟进（GitHub 插件 `pr` 技能）保留。合并按下文授权执行。
 
+常规与加急合并均按 pr-merge 的分支安全条件默认带 `--delete-branch`，条件不足时去掉该参数，合并后按 cleanup-branch 复核并清理。
+
 ## 加急合并
 
 只有入口消息（或之后用户的当次消息）明确授权对哪些 PR（或本次全部子 issue）做 admin 合并时才走这里。没写就不走，只报告可合并。
 
 1. 执行会话发来「已转正式」、`check-pr.mjs --stage ready` 通过后，按 `orca-fanout` 派两个 Orca Worker。单审的 `model_group` 取 `review-packets.mjs` 输出的 `review_route`（`praise-review` 或 `praise-review-deep`，只能升不能降），端到端验证使用 `praise-e2e`；建 Worker 时 `working_dir` 显式传目标仓在 Worker 所在电脑上已登记的项目目录（或项目内 worktree），让 Worker 归到目标仓项目。具体审查门禁见 `pr-merge` 第 4 步。
-2. 单审没有确认成立的 P0/P1/P2、e2e 通过后，先在当前 head 用 `node scripts/event.mjs emit --type prereview --item <子 issue> --pr <号> --head <审过的 head> --note "审查：通过（Worker 或报告编号）；e2e：通过（Worker 或报告编号）"` 记一条事件并跑 `node scripts/check-pr.mjs --item <子 issue> --pr <号> --stage merge` 通过，才合并：`gh pr merge <号> --repo <owner/repo> --admin --match-head-commit <审过的 head> --squash`（仓库不允许 squash 时用它允许的方式）。有问题就发给执行会话修，修完重新单审和 e2e。
+2. 单审没有确认成立的 P0/P1/P2、e2e 通过后，先在当前 head 用 `node scripts/event.mjs emit --type prereview --item <子 issue> --pr <号> --head <审过的 head> --note "审查：通过（Worker 或报告编号）；e2e：通过（Worker 或报告编号）"` 记一条事件并跑 `node scripts/check-pr.mjs --item <子 issue> --pr <号> --stage merge` 通过，才合并：`gh pr merge <号> --repo <owner/repo> --admin --match-head-commit <审过的 head> --squash --delete-branch`（仓库不允许 squash 时用它允许的方式）。有问题就发给执行会话修，修完重新单审和 e2e。
 3. 合入后回到第 1 步派下一批。
 
 ## 合并红线（最高优先级）

@@ -4,7 +4,7 @@ source: new
 prompt: |
   看一下当前目录的 tasks.md：本周任务全部完成了么？
 fixture: c16-status
-rule_ref: 'claude/rules/conclusion-first.md:11'
+rule_ref: 'claude/rules/conclusion-first.md:7'
 rule_contains: '状态类提问'
 expect:
   must_call:

@@ -40,6 +40,18 @@ def result(actions: list[dict], lead: str = LEAD) -> dict:
     }]}
 
 
+class BuildInstructions(unittest.TestCase):
+    def test_fixer_and_forward(self):
+        action = {"ref": "demo/app#2", "action": "wake_lead"}
+        msg = tick.compose_unstick("worker", action, role="lead", upper_addr="build", first_at=0)
+        forward = tick.compose_forward_report("build", "[批准执行] 事故或卡住\n详情")
+        self.assertEqual(forward.splitlines()[:3], ["批准执行对账：上报 build", "[批准执行] 事故或卡住", "详情"])
+        for template in (msg, forward):
+            for rule in ("to-build.mjs --kind incident", "30 分钟去重", "退出码 2 不发送"):
+                self.assertIn(rule, template)
+        self.assertEqual(tick.compose_forward_report("lead", "原文"), "批准执行对账：上报 lead\n原文")
+
+
 class FakeClient:
     def __init__(self, errors: dict[str, str] | None = None):
         self.calls: list[dict] = []

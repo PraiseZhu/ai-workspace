@@ -1,6 +1,6 @@
 ---
 name: refactor-cleaner
-description: Use when dead code, duplication, unused exports, or unused dependencies need safe removal. Scope: tool-backed behavior-preserving cleanup; do not use for product behavior changes or new features. Returns removed items with static-analysis and regression evidence.
+description: "Use when dead code, duplication, unused exports, or unused dependencies need safe removal. Scope: tool-backed behavior-preserving cleanup; do not use for product behavior changes or new features. Returns removed items with static-analysis and regression evidence."
 tools: ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
 model: sonnet
 ---

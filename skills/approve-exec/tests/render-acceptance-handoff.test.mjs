@@ -75,7 +75,9 @@ test('#79 SC4 交接正文首行固定、七节齐全且顺序固定；子 PR �
   assert.doesNotMatch(body, LOCAL_PATH_RE);
 });
 
-test('#94 SC3 评论发布后生成 BUILD 消息，重试复用原链接，旧章程保持原流程', () => {
+test('#94 SC3 评论发布后生成 BUILD 消息，重试复用原链接，旧章程保持原流程', t => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'retry-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   const root = 'acme/app#10';
   const path = 'repos/acme/app/issues/10';
   const url = 'https://github.com/acme/app/issues/10#issuecomment-1002';
@@ -133,7 +135,7 @@ test('#94 SC3 评论发布后生成 BUILD 消息，重试复用原链接，旧�
     },
   };
   const check = { rows: [CHECK.rows[0], { ...CHECK.rows[1], merged: true }, CHECK.rows[2]] };
-  const input = { gh, rootRef: root, round: 2, check, result: fullResult, now };
+  const input = { stateDir, gh, rootRef: root, round: 2, check, result: fullResult, now };
   write({ gh, rootRef: root, raw });
   assert.deepEqual(postHandoff(input), { ok: true, root });
   assert.equal(comments.length, 1);
@@ -146,7 +148,8 @@ test('#94 SC3 评论发布后生成 BUILD 消息，重试复用原链接，旧�
     message: `[批准执行] 交接验收 · 第 2 次 ${root}\n${url}\n自动化删除清单：${cleanup}`,
   });
   assert.equal(comments[2].body.split('\n')[0], '[批准执行] 交接验收 · 第 2 次');
-  assert.equal(postHandoff(input).comment_url, url);
+  assert.throws(() => postHandoff(input), /重复/);
+  assert.equal(postHandoff({ ...input, now: '2026-12-04T08:31:00Z' }).comment_url, url);
   assert.equal(comments.length, 3);
 });
 
@@ -268,7 +271,7 @@ function makeFixture252(opts = {}) {
   return { fixture, payload, root, prRef };
 }
 
-function runPostCli(fixture, payload, { root = 'acme/app#10', round = '1', extraArgs = [] } = {}) {
+function runPostCli(fixture, payload, { root = 'acme/app#10', round = '1', stateDir, extraArgs = [] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'handoff-252-'));
   try {
     const fixturePath = join(dir, 'gh.json');
@@ -278,7 +281,7 @@ function runPostCli(fixture, payload, { root = 'acme/app#10', round = '1', extra
     const res = spawnSync(
       process.execPath,
       [SCRIPT_PATH, 'post', '--root', root, '--round', String(round), '--json', jsonPath, '--gh-fixture', fixturePath, ...extraArgs],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', env: { ...process.env, APPROVE_EXEC_STATE_DIR: stateDir ?? dir } },
     );
     return { ...res, fixtureAfter: JSON.parse(readFileSync(fixturePath, 'utf8')) };
   } finally {
@@ -634,4 +637,34 @@ test('#252 预审回归(P3-4)：新 Mivo 仓 preflightHandoff 认审查机放行
   assert.notEqual(badCli.status, 0);
   assert.equal(badCli.stdout.trim(), '');
   assert.match(badCli.stderr, /读不到 PR #22 的事件列表/);
+});
+
+test('#389 同轮双发、补证、重交和新轮次', t => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'retry-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const url = 'https://github.com/acme/app/issues/10#issuecomment-205';
+  const { fixture, payload } = makeFixture252({ mode: 'lead', extraRootComments: [
+    { id: 205, html_url: url, user: { login: 'praisebuild[bot]' }, body: '补证' },
+  ] });
+  let current = fixture;
+  function post(extraArgs, repeated, round = 1) {
+    const res = runPostCli(current, payload, { stateDir, round, extraArgs });
+    assert.equal(res.status, repeated ? 2 : 0, res.stderr);
+    if (repeated) {
+      assert.match(res.stderr, /重复/);
+      assert.equal(res.stdout, '');
+      assert.deepEqual(res.fixtureAfter, current);
+    } else {
+      assert.ok(JSON.parse(res.stdout).message);
+      current = res.fixtureAfter;
+    }
+  }
+  post([], false);
+  post([], true);
+  post(['--supplement-url', url], false);
+  post(['--supplement-url', url], true);
+  payload.result.conclusion += '，补齐新证据';
+  post(['--resubmit'], false);
+  post(['--resubmit'], true);
+  post([], false, 2);
 });

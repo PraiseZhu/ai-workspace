@@ -3282,3 +3282,121 @@ test('#328 SC1/SC2/SC4：到点提醒按时间触发、同一提醒去重、remi
   }, '2026-11-14T08:51:00Z', { charter: CHARTER }));
   assert.deepEqual(closedRoot.due, []);
 });
+
+function rootRounds(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'root-cache-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cacheFile = join(dir, 'roots.json');
+  const fixture = searchFixture();
+  fixture[searchKey].items = [];
+  const calls = [];
+  const gh = (args) => {
+    const key = args.join(' ');
+    calls.push(key);
+    assert.ok(Object.hasOwn(fixture, key), key);
+    return fixture[key];
+  };
+  const lead = 'a'.repeat(64);
+  const peer = 'b'.repeat(64);
+  const direct = { ...charterComment, body: `<!-- approve-exec:charter v1 ${JSON.stringify({ ...CHARTER, mode: 'direct' })} -->` };
+  function run(selfDevice = peer, now = T('02:00')) {
+    calls.length = 0;
+    return reconcileSearch({ gh, login: 'lead-account', now, selfDevice, reconcileDevices: [lead, peer], cacheFile });
+  }
+  return { fixture, calls, cacheFile, run, lead, direct };
+}
+
+test('#369 SC1/2：50 个异机根只重读更新的一个', (t) => {
+  const { fixture, calls, run, direct } = rootRounds(t);
+  const roots = fixture[standaloneSearchKey].items;
+  for (let n = 10; n < 60; n++) {
+    roots.push(listedIssue(R, n, { updated_at: T('01:00') }));
+    fixture[commentsKey(R, n)] = [direct];
+  }
+  const first = run();
+  assert.deepEqual(first.other_device_roots, roots.map((r) => ref(r.number)));
+  assert.equal(first.cache_hits, 0);
+  assert.equal(calls.length, 53);
+  assert.deepEqual(run(), { ...first, cache_hits: 50 });
+  assert.deepEqual(calls, [searchKey, standaloneSearchKey, closedSearchKey]);
+  roots[7].updated_at = T('01:30');
+  assert.deepEqual(run(), { ...first, cache_hits: 49 });
+  assert.deepEqual(calls.slice(3), [commentsKey(R, 17)]);
+});
+
+test('#369 SC3：闭单不漏交接期限、评论更新与设备切换', (t) => {
+  const { fixture, calls, run, lead, direct } = rootRounds(t);
+  const issue = listedIssue(R, 10, { state: 'closed', closed_at: T('01:00'), updated_at: T('01:00') });
+  fixture[closedSearchKey].items = [issue];
+  fixture[commentsKey(R, 10)] = [direct];
+  assert.deepEqual(run().other_device_roots, [ref(10)]);
+  assert.deepEqual(run(lead, T('01:25')).runs, []);
+  assert.equal(calls.length, 4);
+  assert.deepEqual(run(lead, T('01:29')).runs, []);
+  assert.equal(calls.length, 3);
+  assert.equal(run(lead, T('01:30')).runs[0].due[0].action, 'wake_owner');
+  issue.state_reason = 'not_planned';
+  issue.updated_at = T('01:35');
+  assert.deepEqual(run(lead).runs, []);
+  assert.deepEqual(run(lead).runs, []);
+  assert.equal(calls.length, 3);
+  issue.state_reason = 'completed';
+  issue.updated_at = T('01:50');
+  assert.equal(run(lead).runs[0].due[0].action, 'wake_owner');
+  assert.deepEqual(calls.slice(3), [commentsKey(R, 10)]);
+});
+
+test('#369 SC4：损坏缓存回退，缺章程保留跳过原因，缺时间不复用', (t) => {
+  const { fixture, calls, run, cacheFile } = rootRounds(t);
+  const issue = listedIssue(R, 10, { updated_at: T('01:00') });
+  fixture[standaloneSearchKey].items = [issue];
+  fixture[commentsKey(R, 10)] = [];
+  const first = run();
+  assert.deepEqual(first.skipped, [{ root: ref(10), reason: '评论中未读到有效运行章程' }]);
+  for (const bad of ['', '{', 'null', '{"entries":42}']) {
+    writeFileSync(cacheFile, bad);
+    assert.deepEqual(run(), first);
+    assert.equal(calls.length, 4);
+  }
+  assert.deepEqual(run(), { ...first, cache_hits: 1 });
+  assert.equal(calls.length, 3);
+  delete issue.updated_at;
+  assert.deepEqual(run(), first);
+  assert.equal(calls.length, 4);
+});
+
+test('#369 SC5：本机开放总单每轮读评论和子单', (t) => {
+  const { fixture, calls, run, lead } = rootRounds(t);
+  fixture[searchKey].items = [listedIssue(R, 10, { updated_at: T('01:00') })];
+  for (let i = 0; i < 2; i++) {
+    assert.equal(run(lead).runs[0].root, ref(10));
+    assert.ok(calls.includes(commentsKey(R, 10)));
+    assert.ok(calls.includes(`api repos/${R}/issues/10/sub_issues?per_page=100`));
+  }
+});
+
+test('#369 SC5：四个本机直派根在异机缓存命中时仍能按时叫醒', (t) => {
+  const { fixture, calls, run, lead, direct } = rootRounds(t);
+  const local = [367, 368, 369, 370];
+  const roots = fixture[standaloneSearchKey].items;
+  for (const n of local) {
+    roots.push(listedIssue(R, n, { updated_at: T('00:00') }));
+    const event = { type: 'dispatch', ref: ref(n), session: 'owner', at: T('00:00'), id: 'dispatch' };
+    fixture[commentsKey(R, n)] = [direct, {
+      ...charterComment, id: 2, created_at: T('00:00'),
+      body: `<!-- approve-exec:event v1 ${JSON.stringify(event)} -->`,
+    }];
+    fixture[timelineKey(R, n)] = [];
+    fixture[`api repos/${R}/issues/${n}/sub_issues?per_page=100`] = [];
+  }
+  roots.push(listedIssue(R, 371, { updated_at: T('00:00') }));
+  fixture[commentsKey(R, 371)] = [{ ...direct, body: direct.body.replace(lead, 'b'.repeat(64)) }];
+  const before = run(lead, T('00:05'));
+  assert.deepEqual(before.skipped, []);
+  assert.deepEqual(before.runs.flatMap((r) => r.due), []);
+  const after = run(lead, T('07:00'));
+  assert.equal(after.cache_hits, 1);
+  assert.deepEqual(after.other_device_roots, [ref(371)]);
+  assert.deepEqual(after.runs.flatMap((r) => r.due.map((d) => [d.ref, d.action])), local.map((n) => [ref(n), 'wake_owner']));
+  assert.deepEqual(calls.filter((c) => c.includes('/comments?')), local.map((n) => commentsKey(R, n)));
+});

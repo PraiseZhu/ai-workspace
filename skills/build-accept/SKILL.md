@@ -1,6 +1,6 @@
 ---
 name: build-accept
-description: BUILD 收到「批准执行 <总 issue>」时开 lead，收到看板派单「补格式」消息时按模板补齐 issue 正文，收到看板派单「补界面稿」消息时按档位出稿进演示站并写界面稿段，收到 lead 的总 issue 交接、用户点名、范围变更或事故卡住消息时处理，收到 Mivo main 变红事故消息时按手册判定偶发或推动修复，收到「[部署漂移]」提醒时按授权部署或攒起来一次问用户，收到总 issue 交接时逐条验收并回查本 run 自动化残留，收到存量扫描提醒时检查可验收的总 issue，修复员会话收到「批准执行对账：疏通」或「批准执行对账：上报」消息时按「会话看护」疏通或转发（「视频对账：疏通」「视频对账：上报」同样处理）；收到「视频开工」「[视频] …」消息时按「视频」一节开导演会话、发关卡卡片、签名、交片终验和云端归档。
+description: BUILD：收「批准执行 <总 issue>」开 lead；看板「补格式」「补界面稿」补正文/出稿；处理 lead 交接/点名/范围变更/事故、Mivo main 变红、「[部署漂移]」与存量扫描；修复员会话收到「批准执行对账：疏通」或「批准执行对账：上报」消息时按「会话看护」疏通或转发（「视频对账：疏通」「视频对账：上报」同）；收「视频开工」「[视频] …」开导演会话并走关卡归档。
 ---
 
 # BUILD 总 issue 验收
@@ -38,12 +38,13 @@ description: BUILD 收到「批准执行 <总 issue>」时开 lead，收到看�
    - admin 合并
    - 改 CI
 6. **BUILD 自己开 issue 时写优先级**：BUILD 自己开总 issue 或独立 issue 时，同样在首行引用块下写一行 `优先级：P<0-3>（依据：…）`（规则见 `open-issue` 第 1 节与 PraiseZhu/vigil#62）。
+7. **夜间不派单**（2026-12-18，PraiseZhu/ai-workspace#349）：`dispatch-run.py` 在夜间静默窗（默认 `00:00-08:30` Asia/Shanghai）内整轮跳过，只返回 `{"skipped":"quiet_window",…}` 回执（脚本模式经 `cindy-script/1` `complete` 帧发出，命令行模式打印一行 JSON），不抢锁、不读写状态文件、不发消息；待派 issue 留在看板上，窗外第一轮照常派出。用户当次要求夜里开工时，手动跑一次加 `--ignore-quiet-window`。配置见 [README](README.md#夜间静默窗)。
 
 ## BUILD 直派会话统一尾注
 
 BUILD 直派的任何会话（`start.mjs` 开的 lead / direct 会话、`main-red.mjs` 修复派单、`dispatch.mjs` 补界面稿出稿，以及 BUILD 手写派单的不走批准执行的合并、出稿、代测、试跑），派单末尾一律带上同一段话（唯一真源：`skills/approve-exec/scripts/lib/build-dispatch-footer.mjs`；手写派单时逐字照抄）：
 
-> 发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。
+> 发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。发送前过 to-build.mjs 本机 30 分钟去重，direct 禁发改总 issue 范围，退出码 2 不发送。
 
 ## 看板派单来的补格式
 
@@ -79,7 +80,7 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
 
 1. 收到交接或存量扫描提醒后，运行 `accept.mjs <总 issue>`（也接受 BUILD 开出的独立 issue，按无子 issue、PR 直接挂在根上收集事实）。读子 issue、漏挂子 issue（`unlinked_children`）、PR、交接评论和每条 SC。还有子 issue、漏挂子 issue 或关联 PR 打开时，记为未就绪，等待完成；`unlinked_children` 非空时提醒 lead 把这些漏挂的 issue 挂成总 issue 的 GitHub 子 issue。
 2. **回查本 run 自动化残留（2026-12-07 用户定，不计入不通过次数）**：核对运行报告和交接消息是否附有「自动化删除清单」（含 id + 名称 + 设备，或显式 0 条确认）；报告里没有删除清单就直接退回 lead 补齐，不运行 `--apply` 记不通过。再按运行报告里的会话 ID（lead 与全部执行会话）和本 run PR 链接，在 M3 MAX、M4 PRO 两台电脑各跑 `schedule_list`（`device=<对应 deviceId>`、`compact=true`、不按状态筛，含 `paused` / `expired`；按每个会话 ID 用 `targetSessionId` 查、按每个 PR 链接用 `query` 查；排除两条共用的「PR 推进 · 批准执行对账 · M3 MAX / M4 PRO」和 BUILD 会话自己的定时任务）。仍有残留就列出残留 id、名称和设备退回 lead 删除并回查，同样不计入不通过次数。退回给 lead（或 direct 会话）的消息里原样带上重交说明：「补证写进 issue 评论，再只发一条 `[批准执行] 交接验收 · 第 N 次 <ref>` 重交；不发没带 4 种前缀的消息，每次退回后只发这一条」。
-3. 逐条核实证据，把判定写入 [结果 JSON](README.md#验收)。交接提供核查线索，BUILD 亲自判断达成条件。真机层（`cindy-mac`、`cindy-windows`、`cindy-linux`）只要 SC 原文未标明「证据：看画面」且证据来自自动化运行结果（如同步管家报告、送测脚本命令与退出码、`local-review` 的 e2e 证据，或界面档真机项 `real-compare.mjs` 退出码 0 且对应状态全部 `pass`），在结果行补上 `"evidence_kind": "auto"` 和非空 `"evidence_source"` 按证据直接判「通过」或「不通过」；只有判据要人看画面的真机项、界面档三层比对结果「请人看」（`status: "review"`，见 `global-rules/real-device-check.md`）的真机项和 `paid` 层记为待人工手测。需等上线后由 BUILD 自己核对的验收项（如观察期统计、等下一个总 issue 跑完，且不属 `paid` 或「看画面」），记为 `"result": "上线后核"`，该行必须同时提供非空 `check_at`（ISO 日期或日期时间）和 `check_how`（怎么核），缺了脚本会拒绝写入。
+3. 逐条核实证据，把判定写入 [结果 JSON](README.md#验收)。交接提供核查线索，BUILD 亲自判断达成条件。真机层（`cindy-mac`、`cindy-windows`、`cindy-linux`）只要 SC 原文未标明「证据：看画面」且证据来自自动化运行结果（如同步管家报告、送测脚本命令与退出码、`local-review` 的 e2e 证据，或界面档真机项 `real-compare.mjs` 退出码 0 且对应状态全部 `pass`），在结果行补上 `"evidence_kind": "auto"` 和非空 `"evidence_source"` 按证据直接判「通过」或「不通过」；只有判据要人看画面的真机项、界面档三层比对结果「请人看」（`status: "review"`，见 `global-rules/real-device-check.md`）的真机项和 `paid` 层记为待人工手测。需等上线后由 BUILD 自己核对的验收项（如观察期统计、等下一个总 issue 跑完，且不属 `paid` 或「看画面」），记为 `"result": "上线后核"`，该行必须同时提供非空 `check_at`（ISO 日期或日期时间，最晚为本次判定后 7 天）、`check_how`（怎么核）和 `rehearse_how`（没有真实样本时可直接执行的步骤和判据）。到期就核，有真实样本就核样本，没有就当场演练。只有演练也做不了时才可顺延一次，写明原因和新时间，最长 3 天。第二次到期仍做不了，列给用户决定免核还是补演练手段。
 4. **收尾清单与子 PR 事后核查（2026-12-12 起）**：结果 JSON 必须带 `"closeout_schema": 1` 和 `closeout`，从交接评论「收尾清单」段（`accept.mjs <总 issue>` 输出的 `closeout`）核对后填入：`residual_schedules`（本 run 残留定时任务数）和 `prs`（按 `owner/repo#PR号` 分，每个已合并子 PR 的 `deploy` 部署、`first_run` 首轮证据、`schedules_deleted` 删定时任务、`worktree_cleaned` 清工作树、`archived` 归档，各带 `target` 目标对象、`source` 来源、`checked_at` 查询时间，不需要的步骤写 `"status": "not_needed"`；`schedules_deleted` 的 `items` 每项 `{id, owner}`，`owner` 只能是章程 lead 会话、子 issue 派发过的执行会话或本 run 的子 PR）。`--apply` 时缺字段、缺来源、`residual_schedules > 0` 或删了白名单外的任务，脚本退出码 2 并列出缺哪步，退回 lead 补齐，不计不通过。脚本还逐个核对已合并子 PR：合并 head 要等于子 issue 最新 `verdict_pass`（direct 模式为 `prereview`）的 head，且该 head 上有写明「审查：通过」和「e2e：通过」的判定记录，不符记为「子 PR 核查」不通过项（lead 判漏了算总 issue 不通过）。旧格式结果（没有 `closeout_schema`）只返回迁移提示、退出码 3，不关闭，也不算一次不通过：把提示转给 lead 补收尾清单后重跑。以上退回（退出码 2 缺收尾项、退出码 3 旧格式，以及磁盘复核发现工作树未清等收尾退回）发给 lead 时，原样带上脚本输出的重交说明：「补证写进 issue 评论，再只发一条 `[批准执行] 交接验收 · 第 N 次 <ref>` 重交；不发没带 4 种前缀的消息，每次退回后只发这一条」。
 5. 运行 `accept.mjs <总 issue> --apply <结果文件>`，检查结果和评论链接。重新验收时结论和证据都不变，就用上次结果原样提交（脚本按重试处理，不新发评论、不增加不通过次数）。子 PR 事后核查确实因历史方案或 PR 替代而与当前事实不符时，结果文件可加入 `audit_overrides`，每项写核查输出中列出的 `pr`、非空 `reason` 和非空 `evidence`。脚本只接受当前列出的核查项，改判内容原样写进验收评论并计入 `decision` 哈希，缺字段、重复项或未列出的 PR 会拒绝写入。通过时确认总 issue 已关闭。只剩「上线后核」（可与「通过」并存，不能有「不通过」「人工手测」）时，评论首行为 `[BUILD] 总 issue 验收 · 第 N 次：待上线后核`，总 issue 保持打开且不进用户手测汇总，脚本同时输出 `lead_cleanup`：BUILD 按 `lead_cleanup` 当场先取消 lead 置顶再归档 lead，并按规则自建核对安排；之后核完重跑 `--apply`（全「通过」即关单，核不过按「不通过」新建 lead）。待人工手测时按下方「发最终确认包」把确认包发给用户，等用户确认所有手测项后运行 `--manual-confirmed` 并确认已关闭（若该轮评论还含「上线后核」项，不能用 `--manual-confirmed` 直接关单，改用 `--apply` 重提）；若用户明确决定不做剩余手测直接关闭，运行 `accept.mjs <总 issue> --apply --waive-manual [--decision "<用户决定说明>"]` 免测关闭。总 issue 关闭或结论为「待上线后核」后按 `lead_cleanup` 执行收尾：先取消 lead 置顶，再归档 lead；归档流程会跳过置顶的会话。
    **发最终确认包（2026-12-16 用户定）**：
@@ -91,18 +92,24 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
 
 ## 扫描存量
 
-运行 `scan.mjs`，把返回的每条消息交给 BUILD。脚本每轮最多输出 3 个候选，无候选时返回空列表。总 issue 只在两种情况提醒：① 有比最新 BUILD 验收更新的交接评论（`[BUILD] 存量扫描待验收 …`）；② 子 issue 全关超过 24 小时、没有交接、章程 `lead_session` 已归档或找不到或离线（`[BUILD] 存量扫描 lead 失联 …`）。最新结论已是第 3 次不通过时不提醒。lead 状态由跑扫描的任务提供：脚本在 stderr 列出 `[scan] 需核实 lead <总 issue>：<会话地址>`，用 `get_task_digest` 查这些会话后写成 `{"<会话地址>": "online|offline|archived|not_found"}`，再用 `scan.mjs --lead-status <文件>` 重跑；状态未知时不提醒。
+运行 `scan.mjs`，把返回的每条消息交给 BUILD。脚本每轮最多输出 3 个候选，无候选时返回空列表。总 issue 在三种情况下提醒：① 有比最新 BUILD 验收更新的交接评论（`[BUILD] 存量扫描待验收 …`）；② 子 issue 全关超过 24 小时、没有交接、章程 `lead_session` 已归档或找不到或离线（`[BUILD] 存量扫描 lead 失联 …`）；③ 总 issue 或独立 issue 为待上线后核且有到期行。最新结论已是第 3 次不通过时不提醒。lead 状态由跑扫描的任务提供：脚本在 stderr 列出 `[scan] 需核实 lead <总 issue>：<会话地址>`，用 `get_task_digest` 查这些会话后写成 `{"<会话地址>": "online|offline|archived|not_found"}`，再用 `scan.mjs --lead-status <文件>` 重跑。需要重跑时首轮返回空列表，仅最终轮发送提醒并记录去重。最终轮状态未知时不发失联提醒。
 
 ## 手测每日汇总
 
 运行 `node skills/build-accept/scripts/manual-digest.mjs`，扫描所有开着且最新 BUILD 验收结论为「待人工手测」的总 issue 和带 direct 章程的独立 issue（2026-12-16 起，修 12-16 漏过一次独立 issue 的问题），并汇总作者为 PraiseZhu、尚未派出的样式/交互档界面稿状态，输出三节文本（待手测含 issue 链接、验收评论链接、各自未勾的验收项，以及演示站上有 `real/result.json` 的 PR 的对照页链接（演示站地址取本机 `internal_hosts.demo_site_host`，也可用 `--demo-base` 指定）；「等你确认的界面稿」含编号、标题、当前版本链接与请确认要点；「BUILD 在补稿」列缺界面稿项），供每天 10:00（Asia/Shanghai）的定时汇总提醒使用。最新结论为「待上线后核」的总 issue 不列入本汇总；待手测、「等你确认的界面稿」和「BUILD 在补稿」都为空时脚本输出为空（0 字节），定时任务据此不发提醒。
+
+## 发给 BUILD 之前
+
+交接验收（handoff）用 `render-acceptance-handoff.mjs post`，内部已经调用生成器，不再调第二次。需要用户点名（need-user）、改总 issue 范围（scope-change）、事故或卡住（incident）先运行 `node skills/approve-exec/scripts/to-build.mjs --mode <lead或direct> --kind <类型> --ref <issue> --topic <稳定主题> --body <正文>`。只发送成功输出的 JSON 中的 `message`。同一 issue 或会话、同类、同主题在本机 30 分钟内去重，退出码 2 不发送，状态异常也停发。主题用问题本身，不加时间或重试序号。
+
+点名必须加 `--reason`，只允许 `admin-merge`（管理员合并）、`skip-gate`（跳过门禁）、`change-ci`（修改 CI）、`user-action`（用户本人操作）、`visual-confirm`（用户看画面确认）。基线旧测失败与规则内取舍不点名。direct 模式禁发「改总 issue 范围」。禁止发「已答复，结案」通知，答复写回原 issue。
 
 ## 会话看护
 
 不再设常驻修复员会话：每次疏通或跨机上报，由本机对账任务（`modelGroup` 配 `praise-small-logic`、`workingDir` 为技能仓项目目录）按需新建一个一次性静默修复员会话按本节执行（仅部署过渡期设了 `APPROVE_EXEC_FIXER_SESSION` 时发给既有会话）。每次新开的修复员会话只办消息点名的这一件，办完后最后一条回复的最后一行单独写 `【已收尾】`（本轮正常结束后由宿主按静默派发自动归档）。修复员只在收到对账脚本 `reconcile-tick.py` 发来的两种消息时干活，消息格式以该脚本为准：
 
 - 首行 `批准执行对账：疏通 <目标地址>`，后面固定 7 行：`ref：…`、`动作：…`、`角色：lead|owner`、`上一层：<地址|无>`、`派工路由：praise-decide|无`、`首次叫醒：<UTC ISO>`、`原因：…`（按需新建的消息末尾会附一行 `做法：…`）。
-- 首行 `批准执行对账：上报 <上一层地址>`，第 2 行起是要转发的完整正文。
+- 首行 `批准执行对账：上报 <上一层地址>`，第 2 行起是要转发的正文，末行如有「修复员指引」则去掉该指引。
 
 视频对账发来的 `视频对账：疏通 <目标地址>`（后面是片子、动作、角色、上一层、首次叫醒、原因各一行，没有 `ref` 和「派工路由」行）和 `视频对账：上报 <BUILD 地址>`（正文首行 `[视频] 事故或卡住 <代号>`）也由修复员处理，和批准执行的差别只有这几处：疏通第 ① 条设回的路由取 `last_route_change` 的旧路线，必须是 `video-` 开头；上报原样转给 BUILD，BUILD 按「视频」一节处理；疏通不了往上报一层时不看第 4 步的角色和标题，按消息里的「上一层」定首行：上一层是 BUILD（`角色：director`）首行 `[视频] 事故或卡住 <代号>`，否则（`角色：owner`、`producer`，上一层是导演）首行 `视频对账：<代号> 全片 上报`，第二行都写 `修复员疏通失败：<目标地址>`、依据和失败原因；幂等 `key` 用 `疏通|<目标地址>|<片子>|<动作>|<首次叫醒>`。其他消息一律不处理，只回一句「不是对账点名的消息，不处理」。每条消息只处理首行点名的那一个地址，处理完后最后一条回复的最后一行单独写 `【已收尾】` 并结束本轮。修复员不建定时任务，不跑全量名单；`watch-list.mjs` 只留给人手动巡检。
 
@@ -118,6 +125,8 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
    - ④ **队列暂停且有排队**（`queue_paused` 为 `true`，同时 `queued_count > 0`）：`control_session` 的 `resume`，再读一次 digest，确认 `queue_paused` 变回 `false`。
    - ⑤ **一轮在跑超过 30 分钟且有排队**（`phase=running`、`elapsed_minutes > 30`，同时 `queued_count > 0`）：用 `steer_session` 插一句「先把当前这一步收尾，再处理排队消息」，不停这一轮。
    - 五条都不满足：不发任何消息，只记录「无可疏通」。
+修复员在第 3、4 步发 `[批准执行] 事故或卡住` 给 BUILD 前，先运行 `node skills/approve-exec/scripts/to-build.mjs --kind incident --session <目标地址> --topic <ref及动作> --body <事故首行之后的正文>` 做本机 30 分钟去重。退出码 2 不发送，成功只发生成的 message。不要转发修复员指引。发给 lead 和视频对账的原流程不变。
+
 3. **上报：原样转发**：把消息第 2 行起的正文原样用 `send_to_session` 发给首行点名的上一层地址，不改字、不加话，不读目标状态。
 4. **疏通不了只往上报一层**：疏通时读状态失败、动作回执失败或拿不到派工路由，就发给消息里的 `上一层`；`上一层` 为 `无` 时只记录。首行按上一层是谁来定：
    - **上一层是 lead**（`角色：owner`，且对 `上一层` 地址（按「地址换算」换算后）用 `get_task_digest` 读到的 `title` 以 `lead-` 开头；lead 标题统一为 `lead-<总 issue 功能名>丨<MMDD>`）：首行 `批准执行对账：<ref> wake_lead`，第二行写 `修复员疏通失败：<目标地址>`、依据和失败原因。
@@ -144,11 +153,20 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
    - 本机复现不了先按偶发处理（不硬改代码，回报 BUILD 按偶发重跑一次）；
    - 30 分钟修不好但能确定是哪个 PR 引起的，先开回退 PR（同样本机先跑绿）让 `main` 恢复，再另开根治 PR；
    - PR 正文必写三段：**根因**（哪个提交、为何坏、为何当时检查没拦住）、**涉及面**（用 `git grep` 列出同样写法的其他位置、调用方、受影响的其他工作流如 nightly 及开着的 PR）、**防再犯**（撤掉修复就失败的测试或补检查规则）；
-   - 派单末尾必带「BUILD 直派会话统一尾注」：`发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。`
+   - 派单末尾必带「BUILD 直派会话统一尾注」：`发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。发送前过 to-build.mjs 本机 30 分钟去重，direct 禁发改总 issue 范围，退出码 2 不发送。`
+
+## 主会话瘦身
+
+2026-12-18 起（PraiseZhu/ai-workspace#348），BUILD 主会话只放要 BUILD 拍板或处理的事，巡检取证不进主会话：
+
+1. **上线后核与常规巡检用独立短会话**：上线后核、漏交巡检、群会话清理、部署漂移这类巡检，默认挂独立的无状态定时任务（不开持久会话、用轻量模型）取证。未到期静默。到期就核，有真实样本就核样本，没有就按 `rehearse_how` 当场演练。演练受阻只顺延一次，最多 3 天。第二次到期仍受阻就交用户决定免核还是补演练手段。其他巡检正常、无新动态时静默结束。
+2. **只发精简摘要**：只有发现异常或需要拍板时，才用 `send_to_session` 给主会话发一条摘要：首行是固定前缀（如 `[巡检] 漏交需求 …`、`[部署漂移] …`），正文只写结论、涉及的 issue 或 PR、会话链接和需要的决定，不贴原始日志、工具输出或整段聊天记录。
+3. **能用脚本判断的先用前置检查**：巡检能用确定性脚本判断「这轮有没有事」时，挂 `preRunHook`，没事就 exit 2 跳过模型。漏交巡检挂 `scripts/missed-demand-hook.mjs`（用法见 [README](README.md#漏交巡检前置检查)）：只读本机 Cindy 库，三项都没命中时零 token 跳过；库或游标读不了时回退放行，由模型全量巡检。
+4. **夜间静默**：看板派单和部署漂移脚本自带夜间静默窗（默认 `00:00-08:30` Asia/Shanghai），夜里不往主会话推非紧急消息，白班第一轮补发。定时任务的 cron 白班窗（`9-23` 点）照常保留，脚本护栏是第二道保险。
 
 ## 收到部署漂移提醒
 
-M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`：`node ~/.claude/skills/build-accept/scripts/deploy-drift.mjs --cindy-script`，可选 `--target-session <BUILD 主会话 ID>` 或环境变量 `BUILD_ACCEPT_TARGET_SESSION_ID`，授 `sessions.dispatch` 能力；不带 `--cindy-script` 仅只读输出 JSON、不发消息；目标清单 `~/.claude/skills/build-accept/deploy-targets.json`，状态在 `~/.claude/state/build-accept/deploy-drift-state.json`）对比各服务仓线上版本与 `main`。脚本只发现、只提醒，不自己部署。BUILD 收到首行为 `[部署漂移]` 的消息时按以下口径处理（沿用 2026-12-07、2026-12-11 部署授权口径）：
+M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`：`node ~/.claude/skills/build-accept/scripts/deploy-drift.mjs --cindy-script`，可选 `--target-session <BUILD 主会话 ID>` 或环境变量 `BUILD_ACCEPT_TARGET_SESSION_ID`，授 `sessions.dispatch` 能力；不带 `--cindy-script` 仅只读输出 JSON、不发消息；目标清单 `~/.claude/skills/build-accept/deploy-targets.json`，状态在 `~/.claude/state/build-accept/deploy-drift-state.json`）对比各服务仓线上版本与 `main`。脚本只发现、只提醒，不自己部署。夜间静默窗（默认 `00:00-08:30` Asia/Shanghai）内照常巡检、照常记录读不到线上版本的起始时间，但不推送提醒、不记「已报」，窗外第一轮照常推送（结果里 `status` 为 `QUIET_WINDOW`，`deferredAlerts` 是推迟的条数）；`--ignore-quiet-window` 本轮无视静默窗。BUILD 收到首行为 `[部署漂移]` 的消息时按以下口径处理（沿用 2026-12-07、2026-12-11 部署授权口径）：
 
 1. **先核对当下漂移事实**：从消息读出仓名、线上短提交号、main 短提交号、落后 PR 列表与部署入口；必要时在 M4 PRO 跑一次 `node ~/.claude/skills/build-accept/scripts/deploy-drift.mjs --dry-run` 复核是否已经上线。
 2. **区分是否已有部署授权**：
@@ -211,6 +229,8 @@ node "$VS/scripts/vs.mjs" gate verify --film "$F" --gate <关卡>   # 退出码 
 
 `--decision` 用户说通过写 `pass`、要改写 `change`；用户改了预算或模型就按改后的数传。签好后用 `send_to_session` 给导演发 `视频确认结果 <代号> <关卡>`，正文写决定、用户原话和批准文件路径。关卡 0 签成 `pass` 时，这条消息另加一行提醒导演：出第一张脸部特写关键帧之前，先用 `exam pack --suite likeness-<系列> --film "$F"` 建好这一系列的「像本人」考卷并让 `video-qc`、`video-qc-b` 两条路由考过（做法见 `$VS/docs/qc-vision.md`「像本人」考卷）。
 
+用户指定只留本机时，关卡 3 的 `gate sign` 必须加 `--archive local`，旧签名需新建请求重签。默认上云。
+
 「待你看」（验片结论 `needs_human`）的镜头，用户看过放大图说可以后，BUILD 写免检记录：`node "$VS/scripts/vs.mjs" accept waive --film "$F" --shot <镜头> --attempt <N> --words "<用户原话>"`。免检记录要被关卡 3 的签名覆盖才算数，所以关卡 3 的请求必须覆盖 `accept files` 列出的全部文件（母版、交付版、剪辑表、全部 `report.json` 和免检记录）：`node "$VS/scripts/vs.mjs" gate request --film "$F" --gate g3 --pack <预览包> --file "$(node "$VS/scripts/vs.mjs" accept files --film "$F" --csv)"`。关卡 3 卡片上才第一次出现的「待你看」项：写完免检记录由 BUILD 用这条重发关卡 3 请求（版本号自动加 1）并只签这个新版本；旧版本请求不用签（批准版本号只能往上走，签了新版再签旧版会被 `APPROVAL_VERSION_EXISTS` 拒绝；对账只催每个关卡版本号最大的请求）。
 
 ### 交片验收
@@ -219,13 +239,13 @@ node "$VS/scripts/vs.mjs" gate verify --film "$F" --gate <关卡>   # 退出码 
 
 1. 用 `get_task_digest` 核对导演派出的执行会话都已写【已收尾】并归档（导演在消息里列会话地址）。
 2. 跑终验：`node "$VS/scripts/vs.mjs" accept --film "$F" --sessions-closed`。退出码 0 `ACCEPT_PASS` 通过，2 不通过，3 未就绪；10 项见 `$VS/docs/accept.md`，结论写进 `acceptance/accept-<N>.json`。
-3. 第一次跑通常只剩第 10 项「还没归档到云端」：先做下面的云端归档，再重跑终验。
+3. 第 10 项缺记录时按关卡 3 签名归档。只留本机就运行 `node "$VS/scripts/vs.mjs" cloud local --film "$F"`，跳过上传。其余按下面的云端归档步骤操作。归档后重跑终验。
 4. 不通过：把不通过的项原样发给导演，首行 `视频验收不通过 <代号> 第 N 次`；第 3 次不通过停下找用户。未就绪告诉导演缺什么，不算一次不通过。
 5. 通过：把成片路径和预览发给用户；让导演把 `film.json` 的 `status` 改成 `closed`；取消导演会话置顶并归档。
 
 ### 云端归档
 
-只在关卡 3 签名通过后做，签名批准就是这次上传的授权；只传交付包，不传过程文件。
+只在关卡 3 批准上云后做（含没有归档字段的旧签名）；只传交付包，不传过程文件。
 
 1. `node "$VS/scripts/vs.mjs" cloud plan --film "$F" --json`：列出交付包、本机 md5 和目标目录 `VideoStudio/片子/<代号>/交付/`；关卡 3 验签不过时退出码 3，不列。
 2. 用 Cindy `google-drive` 插件 `drive upload` 传到目标目录，再 `drive get <id> --fields id,size,md5Checksum` 读回。

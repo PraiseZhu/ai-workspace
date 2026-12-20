@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { verifyGate } from './approvals.mjs';
 import { checkEgress, globMatch, readFilm, sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 
@@ -107,13 +108,39 @@ export function listDeliveryPackage(filmDir, { film = null } = {}) {
 }
 
 export function readCloudRecords(filmDir) {
+  return readRecords(filmDir, CLOUD_RECORDS_REL, 'CLOUD_RECORDS_CORRUPT');
+}
+
+const LOCAL_RECORDS_REL = 'acceptance/local.jsonl';
+
+export function readLocalRecord(filmDir) {
+  const record = readRecords(filmDir, LOCAL_RECORDS_REL, 'LOCAL_RECORDS_CORRUPT').at(-1);
+  if (record === undefined) return null;
+  if (record?.schema !== 1 || record.type !== 'local' || !Number.isSafeInteger(record.version) ||
+      record.version < 1 || !Array.isArray(record.files) || !record.files.length) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'LOCAL_RECORDS_CORRUPT', '本机归档记录格式错误');
+  }
+  const files = new Map();
+  for (const entry of record.files) {
+    if (typeof entry?.path !== 'string' || !entry.path.trim() || typeof entry.md5 !== 'string' || !MD5_RE.test(entry.md5)) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'LOCAL_RECORDS_CORRUPT', '本机归档文件路径或 md5 无效');
+    }
+    if (files.has(entry.path)) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'LOCAL_RECORDS_CORRUPT', `本机归档路径重复：${entry.path}`);
+    }
+    files.set(entry.path, entry.md5.toLowerCase());
+  }
+  return { version: record.version, files };
+}
+
+function readRecords(filmDir, rel, code) {
   // 父目录 acceptance/ 是软链时 lstat 末级文件查不出来，先逐段确认是真实目录（不存在就当没有记录）。
-  if (ensureRealDir(filmDir, dirname(CLOUD_RECORDS_REL), { create: false }) === null) return [];
-  const p = join(resolve(filmDir), CLOUD_RECORDS_REL);
+  if (ensureRealDir(filmDir, dirname(rel), { create: false }) === null) return [];
+  const p = join(resolve(filmDir), rel);
   const st = lstatOrNull(p);
   if (!st) return [];
-  if (st.isSymbolicLink() || !st.isFile()) {
-    throw new VsError(EXIT_CODES.CHECK_FAILED, 'CLOUD_RECORDS_CORRUPT', `${CLOUD_RECORDS_REL} 必须是普通文件，不能是软链`);
+  if ((rel === LOCAL_RECORDS_REL && st.nlink > 1) || st.isSymbolicLink() || !st.isFile()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, code, `${rel} 必须是普通文件，不能是软链`);
   }
   const out = [];
   const lines = readFileSync(p, 'utf8').split(/\r?\n/);
@@ -122,7 +149,7 @@ export function readCloudRecords(filmDir) {
     try {
       out.push(JSON.parse(line));
     } catch {
-      throw new VsError(EXIT_CODES.CHECK_FAILED, 'CLOUD_RECORDS_CORRUPT', `${CLOUD_RECORDS_REL} 第 ${idx + 1} 行不是合法 JSON`);
+      throw new VsError(EXIT_CODES.CHECK_FAILED, code, `${rel} 第 ${idx + 1} 行不是合法 JSON`);
     }
   });
   return out;
@@ -228,14 +255,39 @@ export function cloudRecord(filmDir, { file, driveId, md5, size } = {}, { env = 
     target_folder: cloudTargetFolder(film.codename),
     recorded_at: new Date().toISOString(),
   };
-  const target = join(ensureRealDir(dir, 'acceptance'), 'cloud.jsonl');
+  appendRecord(dir, CLOUD_RECORDS_REL, record);
+  return { ok: true, record };
+}
+
+// 一次写入整个交付包，避免混用不同版本的清单或只记到一半。
+export function recordLocal(filmDir, { env = process.env, configPath } = {}) {
+  const dir = resolve(filmDir);
+  const g3 = verifyGate(dir, 'g3', { env, configPath, checkScope: true });
+  if (g3.payload.archive !== 'local') {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'LOCAL_NOT_APPROVED', '关卡 3 未签只留本机');
+  }
+  const covered = new Set(g3.payload.files.map((f) => f.path));
+  const { files } = listDeliveryPackage(dir);
+  if (!files.length) throw new VsError(EXIT_CODES.CHECK_FAILED, 'DELIVERY_EMPTY', '交付包为空');
+  const entries = files.map(({ path, abs }) => {
+    if (!covered.has(path)) throw new VsError(EXIT_CODES.RULE_REJECTED, 'NOT_COVERED', `关卡 3 未覆盖 ${path}`);
+    if (lstatSync(abs).nlink > 1) throw new VsError(EXIT_CODES.RULE_REJECTED, 'HARDLINK_FORBIDDEN', `交付文件不能是硬链接：${path}`);
+    return { path, md5: md5File(abs) };
+  });
+  const record = { schema: 1, type: 'local', version: g3.version, files: entries, recorded_at: new Date().toISOString() };
+  appendRecord(dir, LOCAL_RECORDS_REL, record);
+  return { ok: true, ...record };
+}
+
+function appendRecord(dir, rel, record) {
+  const target = join(ensureRealDir(dir, dirname(rel)), rel.split('/').at(-1));
   let fd;
   try {
     // O_NOFOLLOW：记录文件是软链（含悬空软链）时直接失败，不跟着写到片子目录外。
     fd = openSync(target, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW || 0), 0o644);
   } catch (err) {
     if (err?.code === 'ELOOP' || err?.code === 'EMLINK') {
-      throw new VsError(EXIT_CODES.RULE_REJECTED, 'SYMLINK_FORBIDDEN', `${CLOUD_RECORDS_REL} 不能是软链`);
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'SYMLINK_FORBIDDEN', `${rel} 不能是软链`);
     }
     throw err;
   }
@@ -246,13 +298,12 @@ export function cloudRecord(filmDir, { file, driveId, md5, size } = {}, { env = 
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'HARDLINK_FORBIDDEN',
-        `${CLOUD_RECORDS_REL} 必须是普通文件且不能是硬链接（nlink=${st.nlink}），拒绝写入`,
-        { path: CLOUD_RECORDS_REL, nlink: st.nlink },
+        `${rel} 必须是普通文件且不能是硬链接（nlink=${st.nlink}），拒绝写入`,
+        { path: rel, nlink: st.nlink },
       );
     }
     writeSync(fd, `${JSON.stringify(record)}\n`);
   } finally {
     closeSync(fd);
   }
-  return { ok: true, record };
 }

@@ -137,6 +137,8 @@ bash "$SCRIPTS/check-pr-body.sh" --stage open "$BODY_FILE" "$ISSUE" || exit 1
 echo "BODY_FILE=$BODY_FILE"
 ```
 
+非 Mivo 执行会话在本地测试全绿后，首次提审就把 PR 正文补成完整的 `ready` 模板。验收对照中的每条 SC 都填写实际状态、命令和退出码，未执行项明确写出原因和验收人，再用 `check-pr-body.sh --stage ready` 校验后提交 PR。不要先提交只有 `open` 占位内容的正文再等待审查指出缺项，这会重复触发整轮审查。
+
 建 PR 要**单独一次** Bash 调用，参数全部写成字面值：标题按 Phase 1 的规则，`--body-file` 填上一步打印的 `BODY_FILE` 绝对路径。按 `rules-lib/pr-discipline.md`：**仅 Mivo 仓（或目标仓显式要求 Draft 时）加 `--draft`**，其他仓直接开正式 PR（省略 `--draft`）。`gh-body-guard` hook 会拦 `--body "$变量"`、带变量的路径和同一条命令里才生成的文件。失败等 5 秒重试一次；仍失败就报告「PR 创建失败;分支已 push,worktree 在 <WT_PATH>——可手动 gh pr create 补建,不要重跑整个流程」。
 
 ```bash

@@ -1,6 +1,6 @@
 ---
 name: conversation-analyzer
-description: Use when a transcript must be mined for recurring behaviors that could become preventive hooks. Scope: transcript evidence and hook-candidate extraction; do not use for general summarization or code review. Returns candidate behaviors with cited transcript evidence.
+description: "Use when a transcript must be mined for recurring behaviors that could become preventive hooks. Scope: transcript evidence and hook-candidate extraction; do not use for general summarization or code review. Returns candidate behaviors with cited transcript evidence."
 model: sonnet
 tools: [Read, Grep]
 ---

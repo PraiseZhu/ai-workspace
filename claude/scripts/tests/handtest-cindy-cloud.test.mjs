@@ -4,8 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
@@ -28,16 +28,42 @@ exec bash -c "$*"
 
 // helpers
 
-function makeEnv({ npmStub, packageJson = false } = {}) {
+function makeEnv({ npmStub, packageJson = false, env: extraEnv = {}, unsetDisplay = false, unsetXauthority = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'handtest-test-'));
   const bin = join(root, 'bin');
   const home = join(root, 'home');
   const repo = join(root, 'repo');
+  const fakeTmp = join(root, 'fake-tmp');
   mkdirSync(bin);
   mkdirSync(home);
   mkdirSync(repo);
+  mkdirSync(fakeTmp);
   writeFileSync(join(bin, 'ssh'), SSH_STUB, 'utf8');
   chmodSync(join(bin, 'ssh'), 0o755);
+  const SUDO_STUB = [
+    '#!' + '/usr/bin/env bash',
+    'if [ -n "${HANDTEST_SUDO_CALLS:-}" ]; then printf "%s\\n" "$*" >> "$HANDTEST_SUDO_CALLS"; fi',
+    'target_user=""',
+    'set_home=0',
+    'while [ $# -gt 0 ]; do',
+    '  case "$1" in',
+    '    -n) shift ;;',
+    '    -H) set_home=1; shift ;;',
+    '    -u) target_user="$2"; shift 2 ;;',
+    '    --) shift; break ;;',
+    '    -*) shift ;;',
+    '    *) break ;;',
+    '  esac',
+    'done',
+    'if [ "$set_home" = 1 ] && [ -n "$target_user" ] && [ -n "${HANDTEST_FAKE_HOMES_ROOT:-}" ]; then',
+    '  export HOME="${HANDTEST_FAKE_HOMES_ROOT}/${target_user}"',
+    '  mkdir -p "$HOME"',
+    'fi',
+    'exec "$@"',
+    '',
+  ].join('\n');
+  writeFileSync(join(bin, 'sudo'), SUDO_STUB, 'utf8');
+  chmodSync(join(bin, 'sudo'), 0o755);
   // 隔开本机全局 git 配置（如 commit.gpgsign=true 会在测试里等签名）
   const gitConfig = join(root, 'gitconfig');
   writeFileSync(gitConfig, '[user]\n\tname = t\n\temail = t@example.com\n', 'utf8');
@@ -54,14 +80,20 @@ function makeEnv({ npmStub, packageJson = false } = {}) {
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', env: gitEnv }).trim();
   const env = {
     ...gitEnv,
-    PATH: `${bin}:${process.env.PATH}`,
+    PATH: `${bin}${delimiter}${process.env.PATH}`,
     HOME: home,
+    HANDTEST_TMPDIR: fakeTmp.replace(/\\/g, '/'),
     HANDTEST_TEST_CALLS: join(root, 'calls.log'),
     HANDTEST_XAUTHORITY: '/dev/null',
     HANDTEST_DISPLAY: ':0',
+    ...extraEnv,
   };
+  if (unsetDisplay) delete env.HANDTEST_DISPLAY;
+  if (unsetXauthority) delete env.HANDTEST_XAUTHORITY;
+  if (!('HANDTEST_HOST' in extraEnv)) delete env.HANDTEST_HOST;
+  if (!('HANDTEST_REMOTE_USER' in extraEnv)) delete env.HANDTEST_REMOTE_USER;
   const lockPath = join(home, 'handtest', 'handtest.lock');
-  return { root, home, repo, sha, env, lockPath, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, home, repo, fakeTmp, sha, env, lockPath, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 // 用异步 execFile：测试进程的事件循环要继续跑，被结束的 sleep 子进程才会被回收，不会留成僵尸
@@ -335,19 +367,311 @@ test('装依赖期间锁被删且另一个 run 已拿到新锁：本次不启动
   }
 });
 
-test('参数错误：run 不带 --cmd 返回 2', async () => {
+test('默认目标主机为 cindy-sg-cindy，且 --host 在子命令前后都能覆盖默认主机与 HANDTEST_HOST', async () => {
   const ctx = makeEnv();
   try {
-    const r = await runScript(ctx, ['run']);
-    assert.equal(r.code, 2, r.out);
-    assert.match(r.out, /--cmd 必填/);
-    assert.equal(calls(ctx), '', '参数错误时不应连 CindyCloud');
+    const defStatus = await runScript(ctx, ['status']);
+    assert.equal(defStatus.code, 0, defStatus.out);
+    assert.match(calls(ctx), / cindy-sg-cindy bash -s -- __remote status/);
+
+    const defStop = await runScript(ctx, ['stop']);
+    assert.equal(defStop.code, 0, defStop.out);
+    assert.match(calls(ctx), / cindy-sg-cindy bash -s -- __remote stop/);
+  } finally {
+    ctx.cleanup();
+  }
+
+  for (const args of [
+    ['--host', 'praise-cloud-sg', 'status'],
+    ['status', '--host', 'praise-cloud-sg'],
+    ['--host', 'praise-cloud-sg', 'stop'],
+    ['stop', '--host', 'praise-cloud-sg'],
+  ]) {
+    const subCtx = makeEnv({ env: { HANDTEST_HOST: 'legacy-env-host' } });
+    try {
+      const r = await runScript(subCtx, args);
+      assert.equal(r.code, 0, `${args.join(' ')}: ${r.out}`);
+      assert.match(calls(subCtx), / praise-cloud-sg .*sudo -n -u '?cindy'? -H .*__remote (status|stop)/);
+      assert.doesNotMatch(calls(subCtx), /legacy-env-host|cindy-sg-cindy/);
+    } finally {
+      subCtx.cleanup();
+    }
+  }
+
+  // run 子命令前后传 --host 均覆盖 HANDTEST_HOST，且 praise-cloud-sg 全链路切到 cindy 账号
+  for (const args of [
+    ['--host', 'praise-cloud-sg', 'run', '--repo-dir', 'REPO', '--cmd', 'true'],
+    ['run', '--host', 'praise-cloud-sg', '--repo-dir', 'REPO', '--cmd', 'true'],
+  ]) {
+    const runCtx = makeEnv({
+      packageJson: true,
+      npmStub: 'rm -f "$HOME/handtest/handtest.lock"',
+      env: { HANDTEST_HOST: 'legacy-env-host' },
+    });
+    try {
+      const resolved = args.map((a) => (a === 'REPO' ? runCtx.repo : a));
+      const r = await runScript(runCtx, resolved);
+      assert.equal(r.code, 4, `${args.join(' ')}: ${r.out}`);
+      const log = calls(runCtx);
+      assert.match(log, / praise-cloud-sg .*sudo -n -u '?cindy'? -H .*__remote acquire /);
+      assert.match(log, / praise-cloud-sg .*sudo -n -u '?cindy'? -H .*mkdir -p.*handtest/);
+      assert.match(log, / praise-cloud-sg .*sudo -n -u '?cindy'? -H .*__remote launch /);
+      assert.doesNotMatch(log, /legacy-env-host|cindy-sg-cindy/);
+    } finally {
+      runCtx.cleanup();
+    }
+  }
+});
+
+test('--host 缺值或非法主机别名时返回 2 且不连 SSH', async () => {
+  const cases = [
+    [['--host'], /--host 缺少取值/],
+    [['status', '--host'], /--host 缺少取值/],
+    [['stop', '--host'], /--host 缺少取值/],
+    [['run', '--host'], /--host 缺少取值/],
+    [['--host', '', 'status'], /--host 主机别名不合法/],
+    [['status', '--host', ''], /--host 主机别名不合法/],
+    [['--host', '-oProxyCommand=x', 'status'], /--host 主机别名不合法/],
+    [['status', '--host', '-bad'], /--host 主机别名不合法/],
+    [['stop', '--host', '-bad'], /--host 主机别名不合法/],
+    [['run', '--host', '-bad', '--cmd', 'true'], /--host 主机别名不合法/],
+    [['run', '--host', 'bad host', '--cmd', 'true'], /--host 主机别名不合法/],
+    [['status', '--unknown'], /未知参数/],
+    [['stop', '--unknown'], /未知参数/],
+  ];
+  for (const [args, pattern] of cases) {
+    const ctx = makeEnv();
+    try {
+      const r = await runScript(ctx, args);
+      assert.equal(r.code, 2, `${args.join(' ')}: ${r.out}`);
+      assert.match(r.out, pattern, `${args.join(' ')}: ${r.out}`);
+      assert.equal(calls(ctx), '', `${args.join(' ')} 不应触发 ssh`);
+    } finally {
+      ctx.cleanup();
+    }
+  }
+});
+
+test('DISPLAY 按主机自动适配（cindy-sg-cindy → :99，praise-cloud-sg / sg-cloud → :1）且 HANDTEST_DISPLAY 显式覆盖最高优先', async () => {
+  const cases = [
+    { name: '默认 cindy-sg-cindy', args: [], unsetDisplay: true, expectedHost: 'cindy-sg-cindy', expectedDisplay: ':99' },
+    { name: 'praise-cloud-sg 默认 :1', args: ['--host', 'praise-cloud-sg'], unsetDisplay: true, expectedHost: 'praise-cloud-sg', expectedDisplay: ':1' },
+    { name: 'sg-cloud 默认 :1', args: ['--host', 'sg-cloud'], unsetDisplay: true, expectedHost: 'sg-cloud', expectedDisplay: ':1' },
+    { name: '其他主机默认 :99', args: ['--host', 'other-linux'], unsetDisplay: true, expectedHost: 'other-linux', expectedDisplay: ':99' },
+    { name: 'HANDTEST_DISPLAY 覆盖 cindy-sg-cindy', args: [], env: { HANDTEST_DISPLAY: ':42' }, expectedHost: 'cindy-sg-cindy', expectedDisplay: ':42' },
+    { name: 'HANDTEST_DISPLAY 覆盖 praise-cloud-sg', args: ['--host', 'praise-cloud-sg'], env: { HANDTEST_DISPLAY: ':42' }, expectedHost: 'praise-cloud-sg', expectedDisplay: ':42' },
+    { name: 'HANDTEST_DISPLAY 覆盖 sg-cloud', args: ['--host', 'sg-cloud'], env: { HANDTEST_DISPLAY: ':42' }, expectedHost: 'sg-cloud', expectedDisplay: ':42' },
+  ];
+  for (const c of cases) {
+    const ctx = makeEnv({
+      packageJson: true,
+      npmStub: 'rm -f "$HOME/handtest/handtest.lock"',
+      unsetDisplay: Boolean(c.unsetDisplay),
+      env: c.env ?? {},
+    });
+    try {
+      const r = await runScript(ctx, ['run', ...c.args, '--repo-dir', ctx.repo, '--cmd', 'true']);
+      assert.equal(r.code, 4, `${c.name}: ${r.out}`);
+      const launchLine = calls(ctx).split('\n').find((line) => line.includes('__remote launch '));
+      assert.ok(launchLine, `${c.name}: 缺少 launch 调用\n${calls(ctx)}`);
+      assert.match(launchLine, new RegExp(` ${c.expectedHost} .*__remote launch `), launchLine);
+      assert.match(launchLine, new RegExp(`${c.expectedDisplay.replace(':', '\\:')} ${c.expectedHost}['"]?(?:; fi)?$`), launchLine);
+    } finally {
+      ctx.cleanup();
+    }
+  }
+});
+
+test('r_find_xauth 按 DISPLAY（:99 vs :1）严格隔离且 HANDTEST_XAUTHORITY 最高优先', async () => {
+  // 1) :99 无 xvfb-run.*/Xauthority 但存在 $HOME/.Xauthority → 必须退出码 1、不清空旧目录、不解包不启动
+  {
+    const ctx = makeEnv({ unsetDisplay: true, unsetXauthority: true });
+    try {
+      writeFileSync(join(ctx.home, '.Xauthority'), 'stale-home-cookie\n', 'utf8');
+      const prevDir = join(ctx.home, 'handtest', 'prev-run');
+      mkdirSync(prevDir, { recursive: true });
+      writeFileSync(join(prevDir, 'keep.txt'), 'keep\n', 'utf8');
+
+      const find99 = await runScript(ctx, ['__remote', 'find-xauth', ':99']);
+      assert.equal(find99.code, 1, find99.out);
+
+      const r = await runScript(ctx, ['run', '--repo-dir', ctx.repo, '--cmd', 'touch launched.marker; exec sleep 60']);
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, /找不到桌面 :99 的 Xauthority/);
+      assert.ok(existsSync(join(prevDir, 'keep.txt')), ':99 缺 Xauthority 时不应清空已有目录');
+      assert.equal(existsSync(join(ctx.home, 'handtest', ctx.sha.slice(0, 12))), false, ':99 缺 Xauthority 时不应解包或启动');
+      assert.equal(existsSync(ctx.lockPath), false, '失败退出后 cleanup 应释放手测锁');
+    } finally {
+      ctx.cleanup();
+    }
+  }
+
+  // 2) :99 存在多个 xvfb-run.*/Xauthority → 选中最新那份
+  {
+    const ctx = makeEnv({ unsetDisplay: true, unsetXauthority: true });
+    try {
+      const oldDir = join(ctx.fakeTmp, 'xvfb-run.older');
+      const newDir = join(ctx.fakeTmp, 'xvfb-run.newer');
+      mkdirSync(oldDir, { recursive: true });
+      mkdirSync(newDir, { recursive: true });
+      const oldAuth = join(oldDir, 'Xauthority');
+      const newAuth = join(newDir, 'Xauthority');
+      writeFileSync(oldAuth, 'old\n', 'utf8');
+      writeFileSync(newAuth, 'new\n', 'utf8');
+      utimesSync(oldAuth, 1_700_000_000, 1_700_000_000);
+      utimesSync(newAuth, 1_700_000_100, 1_700_000_100);
+      writeFileSync(join(ctx.home, '.Xauthority'), 'home\n', 'utf8');
+
+      const find99 = await runScript(ctx, ['__remote', 'find-xauth', ':99']);
+      assert.equal(find99.code, 0, find99.out);
+      assert.equal(find99.out.trim(), `${ctx.env.HANDTEST_TMPDIR}/xvfb-run.newer/Xauthority`);
+    } finally {
+      ctx.cleanup();
+    }
+  }
+
+  // 3) :1 同时存在残留 xvfb-run.*/Xauthority 与 $HOME/.Xauthority → 选中 $HOME/.Xauthority
+  {
+    const ctx = makeEnv({ unsetDisplay: true, unsetXauthority: true });
+    try {
+      const staleDir = join(ctx.fakeTmp, 'xvfb-run.stale99');
+      mkdirSync(staleDir, { recursive: true });
+      writeFileSync(join(staleDir, 'Xauthority'), 'stale-99\n', 'utf8');
+      writeFileSync(join(ctx.home, '.Xauthority'), 'real-1\n', 'utf8');
+
+      const find1 = await runScript(ctx, ['__remote', 'find-xauth', ':1']);
+      assert.equal(find1.code, 0, find1.out);
+      const norm = (p) => p.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, (_, d) => `${d.toUpperCase()}:/`);
+      assert.equal(norm(find1.out.trim()), norm(join(ctx.home, '.Xauthority')));
+    } finally {
+      ctx.cleanup();
+    }
+  }
+
+  // 4) :1 无 $HOME/.Xauthority（即使存在 xvfb-run.*/Xauthority）→ 必须退出码 1、不清空旧目录、不解包不启动
+  {
+    const ctx = makeEnv({ unsetDisplay: true, unsetXauthority: true });
+    try {
+      const staleDir = join(ctx.fakeTmp, 'xvfb-run.stale99');
+      mkdirSync(staleDir, { recursive: true });
+      writeFileSync(join(staleDir, 'Xauthority'), 'stale-99\n', 'utf8');
+      const prevDir = join(ctx.home, 'handtest', 'prev-run');
+      mkdirSync(prevDir, { recursive: true });
+      writeFileSync(join(prevDir, 'keep.txt'), 'keep\n', 'utf8');
+
+      const find1 = await runScript(ctx, ['__remote', 'find-xauth', ':1']);
+      assert.equal(find1.code, 1, find1.out);
+
+      const r = await runScript(ctx, ['run', '--host', 'praise-cloud-sg', '--repo-dir', ctx.repo, '--cmd', 'touch launched.marker; exec sleep 60']);
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, /找不到桌面 :1 的 Xauthority/);
+      assert.ok(existsSync(join(prevDir, 'keep.txt')), ':1 缺 Xauthority 时不应清空已有目录');
+      assert.equal(existsSync(join(ctx.home, 'handtest', ctx.sha.slice(0, 12))), false, ':1 缺 Xauthority 时不应解包或启动');
+      assert.equal(existsSync(ctx.lockPath), false, '失败退出后 cleanup 应释放手测锁');
+    } finally {
+      ctx.cleanup();
+    }
+  }
+
+  // 5) HANDTEST_XAUTHORITY 显式设置时在 :99 与 :1 下均最高优先覆盖
+  {
+    const ctx = makeEnv({ unsetDisplay: true, env: { HANDTEST_XAUTHORITY: '/custom/explicit/Xauthority' } });
+    try {
+      const staleDir = join(ctx.fakeTmp, 'xvfb-run.any');
+      mkdirSync(staleDir, { recursive: true });
+      writeFileSync(join(staleDir, 'Xauthority'), 'xvfb\n', 'utf8');
+      writeFileSync(join(ctx.home, '.Xauthority'), 'home\n', 'utf8');
+
+      const find99 = await runScript(ctx, ['__remote', 'find-xauth', ':99']);
+      assert.equal(find99.code, 0, find99.out);
+      assert.equal(find99.out.trim(), '/custom/explicit/Xauthority');
+
+      const find1 = await runScript(ctx, ['__remote', 'find-xauth', ':1']);
+      assert.equal(find1.code, 0, find1.out);
+      assert.equal(find1.out.trim(), '/custom/explicit/Xauthority');
+    } finally {
+      ctx.cleanup();
+    }
+  }
+});
+
+test('praise-cloud-sg / sg-cloud 在登录账号（ubuntu）与桌面账号（cindy）HOME 分离时全链路切到 cindy 执行（含单引号/换行 --cmd 与 cleanup 删包）', async () => {
+  const ctx = makeEnv({
+    packageJson: true,
+    // 在 cindy 的 HOME 下找到 .Xauthority 并已解包后，故意让 npm install 返回 2 触发 cleanup 回收锁与临时 bundle
+    npmStub: 'test -f "$HOME/.Xauthority" && touch "$HOME/cindy-npm-ran.marker" && exit 2',
+    unsetDisplay: true,
+    unsetXauthority: true,
+  });
+  try {
+    const homesRoot = join(ctx.root, 'homes');
+    const cindyHome = join(homesRoot, 'cindy');
+    mkdirSync(cindyHome, { recursive: true });
+    ctx.env.HANDTEST_FAKE_HOMES_ROOT = homesRoot;
+    ctx.env.HANDTEST_SUDO_CALLS = join(ctx.root, 'sudo.log');
+
+    // 1) 未放置 cindyHome/.Xauthority：r_launch 在 r_find_xauth :1 提前退出 1（未走到 r_launch 内 rm -f "$bundle"），
+    //    验证 cleanup() 走 remote_exec 切 cindy 释放锁并删掉 cindyHome/handtest/.incoming-*.bundle，且含单引号 --cmd 在 Bash 3.2 下不破引号
+    const earlyFail = await runScript(ctx, ['run', '--host', 'praise-cloud-sg', '--repo-dir', ctx.repo, '--cmd', "node -e 'console.log(1)'"]);
+    assert.equal(earlyFail.code, 1, `缺 .Xauthority 应返回 1（而非破引号退出 3）: ${earlyFail.out}`);
+    assert.match(earlyFail.out, /找不到桌面 :1 的 Xauthority/);
+    assert.equal(existsSync(join(ctx.home, 'handtest')), false, 'SSH 登录账号 HOME 下不应落任何锁或 bundle');
+    assert.equal(existsSync(join(cindyHome, 'handtest', 'handtest.lock')), false, '提前失败后 cleanup 应释放 cindy 名下的手测锁');
+    const earlyLeftovers = readdirSync(join(cindyHome, 'handtest')).filter((n) => n.startsWith('.incoming-'));
+    assert.deepEqual(earlyLeftovers, [], 'r_launch 提前失败时 cleanup 应切 cindy 清理 .incoming-*.bundle');
+
+    // 2) 放置 cindyHome/.Xauthority 后，含单引号与含换行的 --cmd 均应正常经 remote_exec 切 cindy 跑到 npmStub（返回 3）
+    writeFileSync(join(cindyHome, '.Xauthority'), 'cindy-vnc-1-cookie\n', 'utf8');
+    for (const [label, cmd] of [
+      ['含单引号', "node -e 'setTimeout(() => {}, 90000)'"],
+      ['含换行', 'echo ready\nsleep 90'],
+    ]) {
+      const marker = join(cindyHome, 'cindy-npm-ran.marker');
+      rmSync(marker, { force: true });
+      const r = await runScript(ctx, ['run', '--host', 'praise-cloud-sg', '--repo-dir', ctx.repo, '--cmd', cmd]);
+      assert.equal(r.code, 3, `${label} --cmd 预期跑到 cindy 下 npm 失败返回 3: ${r.out}`);
+      assert.doesNotMatch(r.out, /找不到桌面 :1 的 Xauthority|unexpected EOF/);
+      assert.equal(existsSync(marker), true, `${label} --cmd 应在 cindy 的 HOME 下通过 :1 Xauthority 校验并解包执行`);
+      assert.equal(existsSync(join(ctx.home, 'handtest')), false, 'SSH 登录账号 HOME 下不应落任何锁或 bundle');
+      assert.equal(existsSync(join(cindyHome, 'handtest', 'handtest.lock')), false, '失败后 cleanup 应释放 cindy 名下的手测锁');
+      const leftovers = readdirSync(join(cindyHome, 'handtest')).filter((n) => n.startsWith('.incoming-'));
+      assert.deepEqual(leftovers, [], 'cleanup 应清理 cindy 名下的 .incoming-*.bundle');
+    }
+
+    // 3) 非法 HANDTEST_REMOTE_USER 返回 2 且不触发 SSH
+    const badCtx = makeEnv({ env: { HANDTEST_REMOTE_USER: '-bad-user' } });
+    try {
+      const bad = await runScript(badCtx, ['status', '--host', 'praise-cloud-sg']);
+      assert.equal(bad.code, 2, bad.out);
+      assert.match(bad.out, /HANDTEST_REMOTE_USER 账号名不合法/);
+      assert.equal(calls(badCtx), '');
+    } finally {
+      badCtx.cleanup();
+    }
   } finally {
     ctx.cleanup();
   }
 });
 
-// 完整送测流程：启动方式用到 setsid 和 GNU timeout，只在 Linux（CI 与 CindyCloud 同类系统）上跑
+test('参数错误：run 不带 --cmd 或缺子命令返回 2；--help 打印用法并返回 0', async () => {
+  const ctx = makeEnv();
+  try {
+    const helpRes = await runScript(ctx, ['--help']);
+    assert.equal(helpRes.code, 0, helpRes.out);
+    assert.match(helpRes.out, /handtest-cindy-cloud\.sh/);
+    const emptyRes = await runScript(ctx, []);
+    assert.equal(emptyRes.code, 2, emptyRes.out);
+    assert.match(emptyRes.out, /handtest-cindy-cloud\.sh/);
+    const r = await runScript(ctx, ['run']);
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, /--cmd 必填/);
+    assert.equal(calls(ctx), '', '参数错误或 --help 时不应连目标主机');
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+// 完整送测流程：启动方式用到 setsid 和 GNU timeout，只在 Linux（CI 与 Linux 手测主机同类系统）上跑
 
 const linuxOnly = process.platform === 'linux' ? false : 'setsid / GNU timeout 只在 Linux 上有';
 
@@ -356,7 +680,7 @@ test('run 解包到 ~/handtest/<短哈希>/ 并在桌面启动；第二个 run �
   try {
     const r = await runScript(ctx, ['run', '--repo-dir', ctx.repo, '--cmd', 'echo "display=$DISPLAY" > started.txt; exec sleep 120']);
     assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /已在 CindyCloud 桌面 :0 启动/);
+    assert.match(r.out, /已在 cindy-sg-cindy 桌面 :0 启动/);
     const dir = join(ctx.home, 'handtest', ctx.sha.slice(0, 12));
     assert.equal(readFileSync(join(dir, 'hello.txt'), 'utf8'), 'hello\n');
     assert.equal(readFileSync(join(dir, 'started.txt'), 'utf8'), 'display=:0\n');
@@ -378,6 +702,76 @@ test('run 解包到 ~/handtest/<短哈希>/ 并在桌面启动；第二个 run �
     assert.equal(isAlive(pid), false, 'stop 后被测程序应已结束');
   } finally {
     await runScript(ctx, ['stop']);
+    ctx.cleanup();
+  }
+});
+
+test('Linux 实跑验证 DISPLAY 自动适配与 5 参数 __remote launch 兼容', { skip: linuxOnly }, async () => {
+  for (const [args, unsetDisplay, extraEnv, expectedHost, expectedDisplay] of [
+    [[], true, {}, 'cindy-sg-cindy', ':99'],
+    [['--host', 'praise-cloud-sg'], true, {}, 'praise-cloud-sg', ':1'],
+    [['--host', 'sg-cloud'], true, {}, 'sg-cloud', ':1'],
+    [['--host', 'praise-cloud-sg'], false, { HANDTEST_DISPLAY: ':7' }, 'praise-cloud-sg', ':7'],
+  ]) {
+    const ctx = makeEnv({ unsetDisplay, env: extraEnv });
+    try {
+      const r = await runScript(ctx, ['run', ...args, '--repo-dir', ctx.repo, '--cmd', 'echo "display=$DISPLAY" > started.txt; exec sleep 120']);
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, new RegExp(`已在 ${expectedHost} 桌面 ${expectedDisplay.replace(':', '\\:')} 启动`));
+      const dir = join(ctx.home, 'handtest', ctx.sha.slice(0, 12));
+      assert.equal(readFileSync(join(dir, 'started.txt'), 'utf8'), `display=${expectedDisplay}\n`);
+    } finally {
+      await runScript(ctx, ['stop', ...args]);
+      ctx.cleanup();
+    }
+  }
+
+  // 实跑验证 r_launch 实际注入给子进程的 XAUTHORITY（:99 选最新 xvfb-run、:1 选 ~/.Xauthority、HANDTEST_XAUTHORITY 最高优先）
+  {
+    const ctx = makeEnv({ unsetDisplay: true, unsetXauthority: true });
+    try {
+      const oldDir = join(ctx.fakeTmp, 'xvfb-run.older');
+      const newDir = join(ctx.fakeTmp, 'xvfb-run.newer');
+      mkdirSync(oldDir, { recursive: true });
+      mkdirSync(newDir, { recursive: true });
+      const oldAuth = join(oldDir, 'Xauthority');
+      const newAuth = join(newDir, 'Xauthority');
+      writeFileSync(oldAuth, 'old\n', 'utf8');
+      writeFileSync(newAuth, 'new\n', 'utf8');
+      utimesSync(oldAuth, 1_700_000_000, 1_700_000_000);
+      utimesSync(newAuth, 1_700_000_100, 1_700_000_100);
+      writeFileSync(join(ctx.home, '.Xauthority'), 'home\n', 'utf8');
+
+      const r99 = await runScript(ctx, ['run', '--repo-dir', ctx.repo, '--cmd', 'echo "display=$DISPLAY xauth=$XAUTHORITY" > out.txt; exec sleep 120']);
+      assert.equal(r99.code, 0, r99.out);
+      assert.equal(readFileSync(join(ctx.home, 'handtest', ctx.sha.slice(0, 12), 'out.txt'), 'utf8'), `display=:99 xauth=${ctx.env.HANDTEST_TMPDIR}/xvfb-run.newer/Xauthority\n`);
+      await runScript(ctx, ['stop']);
+
+      const r1 = await runScript(ctx, ['run', '--host', 'praise-cloud-sg', '--repo-dir', ctx.repo, '--cmd', 'echo "display=$DISPLAY xauth=$XAUTHORITY" > out.txt; exec sleep 120']);
+      assert.equal(r1.code, 0, r1.out);
+      assert.equal(readFileSync(join(ctx.home, 'handtest', ctx.sha.slice(0, 12), 'out.txt'), 'utf8'), `display=:1 xauth=${join(ctx.home, '.Xauthority')}\n`);
+      await runScript(ctx, ['stop', '--host', 'praise-cloud-sg']);
+    } finally {
+      await runScript(ctx, ['stop']);
+      ctx.cleanup();
+    }
+  }
+
+  // 直接 5 参数调用 __remote launch，仍按远端 HANDTEST_DISPLAY 环境变量生效
+  const ctx = makeEnv({ env: { HANDTEST_DISPLAY: ':8' } });
+  try {
+    const token = 'compat-5arg';
+    const short = ctx.sha.slice(0, 12);
+    const acq = await runScript(ctx, ['__remote', 'acquire', token, ctx.sha, 'echo "display=$DISPLAY" > compat.txt; exec sleep 120']);
+    assert.equal(acq.code, 0, acq.out);
+    const bundlePath = join(ctx.home, 'handtest', `.incoming-${token}.bundle`);
+    execFileSync('git', ['bundle', 'create', bundlePath, 'HEAD'], { cwd: ctx.repo, env: ctx.env });
+    const launched = await runScript(ctx, ['__remote', 'launch', token, ctx.sha, short, ctx.sha, 'echo "display=$DISPLAY" > compat.txt; exec sleep 120']);
+    assert.equal(launched.code, 0, launched.out);
+    assert.match(launched.out, /已在 目标主机 桌面 :8 启动/);
+    assert.equal(readFileSync(join(ctx.home, 'handtest', short, 'compat.txt'), 'utf8'), 'display=:8\n');
+  } finally {
+    await runScript(ctx, ['__remote', 'stop']);
     ctx.cleanup();
   }
 });

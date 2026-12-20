@@ -1,6 +1,6 @@
 ---
 name: python-reviewer
-description: Use when reviewing Python code changes. Scope: Python correctness, idioms, typing, security, and performance; do not use for non-Python files or implementation work. Returns Python findings ranked by severity with file and line evidence.
+description: "Use when reviewing Python code changes. Scope: Python correctness, idioms, typing, security, and performance; do not use for non-Python files or implementation work. Returns Python findings ranked by severity with file and line evidence."
 tools: ["Read", "Grep", "Glob", "Bash"]
 model: sonnet
 ---

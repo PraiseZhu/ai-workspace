@@ -19,6 +19,7 @@ process.env.GIT_CONFIG_COUNT = String(gitConfigIndex + 1);
 import {
   FLEET_DEVICES,
   GATEWAY_DEVICES,
+  MODEL_GROUPS_ONLY_DEVICES,
   WINDOWS_BUNDLE_REPOS,
   windowsBundleOriginUrl,
   windowsBundleRefs,
@@ -59,6 +60,7 @@ import {
   readGatewayAncestry,
   classifyModelGroupsOnlyFailure,
   DEFERRED_MODEL_GROUPS_DEVICES,
+  syncAllModelGroupsOnlyAsync,
   reconcileScope,
   runFleetSync,
   runHarnessApplyOnDeviceAsync,
@@ -79,6 +81,7 @@ import {
   skillsReportEntry,
 } from './sync-fleet.mjs';
 import { applyHarnessLive, mergeCodexConfigToml, renderClaudeSettings } from './apply-harness-live.mjs';
+import { applyModelGroups, loadRoutesSpec, selectRoutesForDevice, validateRoutesSpec } from './apply-model-groups.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
@@ -723,10 +726,22 @@ test('pre-agent-model-tier accepts full gateway model IDs and sonnet->opus gatew
   assert.match(orcaGate.routesSummary(null), /读取失败/);
 });
 
-test('gateway roster includes praise-cloud and bwh-la (both harness-only, no test runner), disjoint from the 5 workstations', () => {
+test('gateway roster includes praise-cloud, bwh-la and praise-cloud-sg (all harness-only, no test runner), disjoint from the 5 workstations', () => {
   assert.deepEqual(
     GATEWAY_DEVICES.map((g) => g.id),
-    ['praise-cloud', 'bwh-la'],
+    ['praise-cloud', 'bwh-la', 'praise-cloud-sg'],
+  );
+  assert.deepEqual(
+    GATEWAY_DEVICES.find((g) => g.id === 'praise-cloud-sg'),
+    {
+      id: 'praise-cloud-sg',
+      os: 'linux',
+      sshHost: 'praise-cloud-sg',
+      serviceUser: 'cindy',
+      aiAgentDir: '/home/cindy/AI-Agent',
+      stageDir: '/tmp/fleet-gateway-sync',
+      testRunner: null,
+    },
   );
   const fleetIds = new Set(FLEET_DEVICES.map((d) => d.id));
   for (const gw of GATEWAY_DEVICES) {
@@ -751,6 +766,49 @@ test('gateway roster includes praise-cloud and bwh-la (both harness-only, no tes
   assert.equal(parseCliArgs(['sync', '--skip-gateways']).skipGateways, true);
   assert.equal(parseCliArgs(['sync']).skipGateways, false);
   assert.equal(shQuote("it's"), `'it'\\''s'`);
+});
+
+test('praise-cloud-sg gateway syncs harness finalize without test runner and writes praise-handtest routes without anthropic', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'praise-cloud-sg-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  withTestModelGroupsLocalValues(t, root);
+
+  const sgGw = GATEWAY_DEVICES.find((g) => g.id === 'praise-cloud-sg');
+  assert.ok(sgGw);
+  const finScript = buildGatewayFinalizeScript(sgGw);
+  assert.equal(
+    finScript,
+    [
+      'set -e',
+      `sudo -n -u 'cindy' -H node '/home/cindy/AI-Agent/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json --device 'praise-cloud-sg' --skip-claude-md`,
+    ].join('\n'),
+  );
+
+  const spec = loadRoutesSpec(REPO_ROOT);
+  validateRoutesSpec(spec);
+  const routes = selectRoutesForDevice(spec, 'praise-cloud-sg');
+  assert.deepEqual(routes.map((r) => r.id), ['praise-handtest']);
+  for (const route of routes) {
+    for (const c of route.candidates) {
+      assert.notEqual(c.providerId, 'anthropic');
+    }
+  }
+
+  const ownerDir = join(root, '.config', 'CindyGlobal', 'owners', TEST_MODEL_GROUPS_OWNER_ID);
+  mkdirSync(ownerDir, { recursive: true });
+  const mgFile = join(ownerDir, 'model-groups.json');
+  const applied = applyModelGroups({
+    repoRoot: REPO_ROOT,
+    device: 'praise-cloud-sg',
+    platform: 'linux',
+    homeDir: root,
+  });
+  assert.equal(applied.error, undefined);
+  assert.equal(applied.device, 'praise-cloud-sg');
+  assert.deepEqual(applied.routes, ['praise-handtest']);
+  assert.deepEqual(applied.results.map((r) => r.action), ['created']);
+  const written = JSON.parse(readFileSync(mgFile, 'utf8'));
+  assert.deepEqual(written.routes.map((r) => r.id), ['praise-handtest']);
 });
 
 test('gateway repo sync script moves a snapshot aside once, fast-forwards clean clones, and never overwrites local edits', (t) => {
@@ -1570,6 +1628,8 @@ function withTestModelGroupsLocalValues(t, root) {
       device_ids: {
         'google-cloud': 'a'.repeat(64),
         'bwh-la': 'b'.repeat(64),
+        'sg-google': 'e'.repeat(64),
+        'sg-cindy': 'f'.repeat(64),
         'praise-playstation': 'c'.repeat(64),
         'm4-pro': 'd'.repeat(64),
       },
@@ -1584,21 +1644,129 @@ function withTestModelGroupsLocalValues(t, root) {
   });
 }
 
-test('syncModelGroupsOnlyDeviceAsync with syncDeny writes Claude and Antigravity deny locks into isolated denyHome', async (t) => {
+test('MODEL_GROUPS_ONLY_DEVICES replaces cindy-cloud with sg-cindy (sshHost cindy-sg-cindy, syncDeny=true, domesticOnly routes, not deferred)', async (t) => {
   const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
-  const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-deny-'));
+  const root = mkdtempSync(join(tmpdir(), 'sg-cindy-roster-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  withTestModelGroupsLocalValues(t, root);
+
+  assert.deepEqual(MODEL_GROUPS_ONLY_DEVICES, [
+    {
+      id: 'sg-cindy',
+      sshHost: 'cindy-sg-cindy',
+      configDirs: ['/home/ubuntu/.config/Cindy', '/home/ubuntu/.config/CindyGlobal'],
+    },
+  ]);
+  assert.equal(DEFERRED_MODEL_GROUPS_DEVICES.size, 0);
+  assert.equal(DEFERRED_MODEL_GROUPS_DEVICES.has('cindy-cloud'), false);
+  assert.equal(DEFERRED_MODEL_GROUPS_DEVICES.has('sg-cindy'), false);
+
+  // syncAllModelGroupsOnlyAsync wires syncDeny: true for sg-cindy and surfaces connection outages as alerts (not notices).
+  const calls = [];
+  const outage = {
+    online: false,
+    error: '读取失败，不写入：ssh: connect to host cindy-sg-cindy port 22: Operation timed out',
+    connectionFailureOnly: true,
+  };
+  const allRes = await syncAllModelGroupsOnlyAsync({
+    dryRun: false,
+    nowMs: 1_700_000_000_000,
+    syncDevice: async (dev, opts) => {
+      calls.push({ dev, opts });
+      return outage;
+    },
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].dev.id, 'sg-cindy');
+  assert.equal(calls[0].dev.sshHost, 'cindy-sg-cindy');
+  assert.equal(calls[0].opts.syncDeny, true);
+  assert.deepEqual(allRes.notices, []);
+  assert.equal(allRes.alerts.length, 1);
+  assert.match(allRes.alerts[0], /sg-cindy 同步未完成/);
+
+  // In-memory SSH mock verifies domesticOnly route payload and syncDeny invocation on sg-cindy (cross-platform).
+  const targetFile = `/home/ubuntu/.config/Cindy/owners/${TEST_MODEL_GROUPS_OWNER_ID}/model-groups.json`;
+  const writes = [];
+  const denyScripts = [];
+  const mockRemote = async (script, { input } = {}) => {
+    if (script.includes('@@FILE')) {
+      return { ok: true, stdout: `@@FILE ${targetFile} MISSING\n`, stderr: '' };
+    }
+    if (script.includes('.tmp-fleet')) {
+      writes.push({ script, input });
+      return { ok: true, stdout: '', stderr: '' };
+    }
+    if (script.trim() === 'python3 -') {
+      denyScripts.push(input);
+      return {
+        ok: true,
+        stdout: JSON.stringify([
+          { path: '/home/ubuntu/.claude/settings.json', action: 'updated', count: 2 },
+          { path: '/home/ubuntu/.gemini/antigravity-cli/settings.json', action: 'updated', count: 2 },
+        ]),
+        stderr: '',
+      };
+    }
+    return { ok: false, stdout: '', stderr: `unexpected script: ${script}` };
+  };
+
+  const synced = await syncModelGroupsOnlyDeviceAsync(MODEL_GROUPS_ONLY_DEVICES[0], {
+    syncDeny: true,
+    runRemote: mockRemote,
+  });
+  assert.equal(synced.error, undefined);
+  assert.equal(synced.online, true);
+  assert.deepEqual(synced.routes, ['praise-handtest']);
+  assert.equal(writes.length, 1);
+  const writtenJson = JSON.parse(writes[0].input);
+  assert.deepEqual(writtenJson.routes.map((r) => r.id), ['praise-handtest']);
+  for (const route of writtenJson.routes) {
+    for (const c of route.candidates) {
+      assert.equal(c.providerId, 'xd', `sg-cindy domesticOnly must only use xd provider, got ${c.providerId}`);
+      assert.match(c.model, /^(?:deepseek\/|qwen\/|minimax\/|xiaomi\/mimo|z-ai\/glm|tencent\/hy)/i);
+      assert.doesNotMatch(c.model, /claude|gemini|gpt/i);
+    }
+  }
+  assert.equal(denyScripts.length, 1);
+  assert.match(denyScripts[0], /Read\(~\/\.config\/Cindy\*\/\*\*\)/);
+  assert.match(denyScripts[0], /Read\(~\/\.ssh\/\*\*\)/);
+  assert.equal(synced.denyResults.length, 2);
+
+  // Non-sg-cindy devices must not run the sg-cindy deny sync even if syncDeny: true is passed.
+  const otherDenyCalls = [];
+  const otherRes = await syncModelGroupsOnlyDeviceAsync(
+    { id: 'bwh-la', sshHost: 'bwh-la', configDirs: ['/home/ubuntu/.config/Cindy'] },
+    {
+      syncDeny: true,
+      runRemote: async (script) => {
+        if (script.trim() === 'python3 -') {
+          otherDenyCalls.push(script);
+          return { ok: true, stdout: '[]', stderr: '' };
+        }
+        return { ok: true, stdout: '', stderr: '' };
+      },
+    },
+  );
+  assert.equal(otherRes.denyResults, undefined);
+  assert.equal(otherDenyCalls.length, 0);
+});
+
+test('syncModelGroupsOnlyDeviceAsync with syncDeny writes Claude and Antigravity deny locks into isolated denyHome for sg-cindy', async (t) => {
+  const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'sg-cindy-deny-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   withTestModelGroupsLocalValues(t, root);
   const cindyDir = join(root, '.config', 'Cindy');
   const ownerDir = join(cindyDir, 'owners', TEST_MODEL_GROUPS_OWNER_ID);
   mkdirSync(ownerDir, { recursive: true });
-  const dev = { id: 'cindy-cloud', sshHost: 'cindy-cloud', configDirs: [cindyDir] };
+  const dev = { id: 'sg-cindy', sshHost: 'cindy-sg-cindy', configDirs: [cindyDir] };
   const runRemote = async (script, { input } = {}) => {
     const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', input: input ?? '' });
     return { ok: r.status === 0, stdout: r.stdout, stderr: r.stderr };
   };
   const res = await syncModelGroupsOnlyDeviceAsync(dev, { syncDeny: true, denyHome: root, runRemote });
   assert.equal(res.error, undefined);
+  assert.deepEqual(res.routes, ['praise-handtest']);
   assert.equal(res.denyResults.length, 2);
   const claudeCfg = JSON.parse(readFileSync(join(root, '.claude', 'settings.json'), 'utf8'));
   const agyCfg = JSON.parse(readFileSync(join(root, '.gemini', 'antigravity-cli', 'settings.json'), 'utf8'));
@@ -1607,14 +1775,14 @@ test('syncModelGroupsOnlyDeviceAsync with syncDeny writes Claude and Antigravity
   assert.equal(JSON.stringify(claudeCfg).includes('18080'), false);
 });
 
-test('cindy-cloud deny sync still runs when Cindy owner dir is absent, preserves corrupt JSON, and surfaces errors', async (t) => {
+test('sg-cindy deny sync still runs when Cindy owner dir is absent, preserves corrupt JSON, and surfaces errors', async (t) => {
   const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
-  const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-edge-'));
+  const root = mkdtempSync(join(tmpdir(), 'sg-cindy-edge-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   withTestModelGroupsLocalValues(t, root);
   const emptyCindyDir = join(root, 'empty-cindy');
   mkdirSync(emptyCindyDir, { recursive: true });
-  const dev = { id: 'cindy-cloud', sshHost: 'cindy-cloud', configDirs: [emptyCindyDir] };
+  const dev = { id: 'sg-cindy', sshHost: 'cindy-sg-cindy', configDirs: [emptyCindyDir] };
   const runRemote = async (script, { input } = {}) => {
     const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', input: input ?? '' });
     return { ok: r.status === 0, stdout: r.stdout, stderr: r.stderr };
@@ -1642,17 +1810,17 @@ test('cindy-cloud deny sync still runs when Cindy owner dir is absent, preserves
   assert.ok(resC.error && resC.error.includes('禁读锁同步失败'), `expected top-level error on ssh/python failure, got: ${resC.error}`);
 });
 
-test('cindy-cloud deny sync runs despite model-groups read/JSON failure, tightens 0644->0600, and redacts corrupt JSON snippets', async (t) => {
+test('sg-cindy deny sync runs despite model-groups read/JSON failure, tightens 0644->0600, and redacts corrupt JSON snippets', async (t) => {
   const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
   const { chmodSync } = await import('node:fs');
-  const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-r2-'));
+  const root = mkdtempSync(join(tmpdir(), 'sg-cindy-r2-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   withTestModelGroupsLocalValues(t, root);
   const cindyDir = join(root, 'cindy-data');
   const ownerDir = join(cindyDir, 'owners', TEST_MODEL_GROUPS_OWNER_ID);
   mkdirSync(ownerDir, { recursive: true });
   writeFileSync(join(ownerDir, 'model-groups.json'), '{ corrupt model-groups', 'utf8');
-  const dev = { id: 'cindy-cloud', sshHost: 'cindy-cloud', configDirs: [cindyDir] };
+  const dev = { id: 'sg-cindy', sshHost: 'cindy-sg-cindy', configDirs: [cindyDir] };
   const runRemote = async (script, { input } = {}) => {
     const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', input: input ?? '' });
     return { ok: r.status === 0, stdout: r.stdout, stderr: r.stderr };
@@ -1687,7 +1855,7 @@ test('cindy-cloud deny sync runs despite model-groups read/JSON failure, tighten
   const sentinel = 'CLOUD_SECRET_SENTINEL_7766';
   writeFileSync(join(root, '.claude', 'settings.json'), `{ bad ${sentinel} }`, 'utf8');
   const resD = await syncModelGroupsOnlyDeviceAsync(dev, { syncDeny: true, denyHome: root, runRemote: failReadRemote });
-  assert.equal(resD.error.includes(sentinel), false, 'cindy-cloud alert must never leak raw config snippet');
+  assert.equal(resD.error.includes(sentinel), false, 'sg-cindy alert must never leak raw config snippet');
   assert.ok(resD.denyResults.some((r) => r.action === 'error' && r.error.startsWith('invalid-json')));
 });
 
@@ -1795,7 +1963,7 @@ function fakeFleetSelfcheckExec(answers, seen = []) {
 test('PC on the slow DERP link gets ConnectTimeout=30 and a 33 s probe; other devices keep 5 s / 8 s (#145)', async (t) => {
   assert.equal(sshConnectTimeoutFor('praise-playstation'), 30);
   assert.equal(probeTimeoutMsFor('praise-playstation'), 33_000);
-  for (const id of ['m1-max', 'm2-air', 'm4-pro', 'm3max', 'praise-cloud', 'bwh-la']) {
+  for (const id of ['m1-max', 'm2-air', 'm4-pro', 'm3max', 'praise-cloud', 'bwh-la', 'praise-cloud-sg']) {
     assert.equal(sshConnectTimeoutFor(id), 5, id);
     assert.equal(probeTimeoutMsFor(id), 8_000, id);
   }
@@ -2370,12 +2538,12 @@ test('dashboard state never propagates a blocked mass deletion or unconfirmed ab
   assert.equal(Object.keys(allowed.nextTombstones).length, 20);
 });
 
-test('only a confirmed outage of a deferred model-groups device is a notice', async (t) => {
+test('only a confirmed outage of a deferred model-groups device is a notice (default deferred set is empty)', async (t) => {
   const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
-  const root = mkdtempSync(join(tmpdir(), 'cindy-cloud-outage-'));
+  const root = mkdtempSync(join(tmpdir(), 'sg-cindy-outage-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   withTestModelGroupsLocalValues(t, root);
-  const dev = { id: 'cindy-cloud', configDirs: [] };
+  const dev = { id: 'sg-cindy', sshHost: 'cindy-sg-cindy', configDirs: [] };
   const offline = { ok: false, status: 255, stderr: 'ssh: connect to host example port 22: Operation timed out' };
   const denied = { ok: false, status: 255, stderr: 'Permission denied (publickey)' };
   const failed = { ok: false, status: 127, stderr: 'python3: command not found' };
@@ -2383,13 +2551,21 @@ test('only a confirmed outage of a deferred model-groups device is a notice', as
     syncDeny: true,
     runRemote: async (script) => script === 'python3 -' ? deny : read,
   });
-  assert.equal(DEFERRED_MODEL_GROUPS_DEVICES.has('cindy-cloud'), true);
+
+  // Default DEFERRED_MODEL_GROUPS_DEVICES is empty: sg-cindy outage MUST alert, not downgrade to notice.
+  assert.equal(DEFERRED_MODEL_GROUPS_DEVICES.size, 0);
   const outage = await run(offline, offline);
-  const deferred = classifyModelGroupsOnlyFailure(dev.id, outage);
+  const defaultBucket = classifyModelGroupsOnlyFailure(dev.id, outage);
+  assert.equal(defaultBucket.notice, undefined);
+  assert.match(defaultBucket.alert, /同步未完成/);
+
+  // Parameterized deferred set: mechanism still downgrades a confirmed connection-only outage to a notice.
+  const customDeferred = new Set([dev.id]);
+  const deferred = classifyModelGroupsOnlyFailure(dev.id, outage, { deferredDevices: customDeferred });
   assert.equal(deferred.alert, undefined);
   assert.match(deferred.notice, /暂不可达/);
 
-  const real = classifyModelGroupsOnlyFailure('some-other-device', outage);
+  const real = classifyModelGroupsOnlyFailure('some-other-device', outage, { deferredDevices: customDeferred });
   assert.equal(real.notice, undefined);
   assert.match(real.alert, /同步未完成/);
 
@@ -2400,11 +2576,11 @@ test('only a confirmed outage of a deferred model-groups device is a notice', as
     await run({ ok: true, stdout: '' }, failed),
     { error: 'invalid-json' },
   ]) {
-    const bucket = classifyModelGroupsOnlyFailure(dev.id, result);
+    const bucket = classifyModelGroupsOnlyFailure(dev.id, result, { deferredDevices: customDeferred });
     assert.match(bucket.alert, /同步未完成/);
     assert.equal(bucket.notice, undefined);
   }
-  assert.deepEqual(classifyModelGroupsOnlyFailure(dev.id, { online: true }), {});
+  assert.deepEqual(classifyModelGroupsOnlyFailure(dev.id, { online: true }, { deferredDevices: customDeferred }), {});
 });
 
 
@@ -2729,6 +2905,8 @@ test('PraiseZhu/ai-workspace#243 P1: gateway local-values sync ships only owner_
     device_ids: {
       'google-cloud': 'a'.repeat(64),
       'bwh-la': 'b'.repeat(64),
+      'sg-google': 'e'.repeat(64),
+      'sg-cindy': 'f'.repeat(64),
       'praise-playstation': 'c'.repeat(64),
       'm4-pro': 'd'.repeat(64),
     },
@@ -2815,4 +2993,34 @@ test('PraiseZhu/ai-workspace#243 P1: gateway local-values sync ships only owner_
   });
   assert.equal(res.modelGroups.error, undefined, `unexpected modelGroups.error: ${res.modelGroups.error}`);
   assert.equal(res.modelGroups.device, 'praise-cloud');
+});
+
+test('#364 SC1: claude/settings.shared.json credential write locks follow claude doctor rules (Edit only, no Write, no single-slash)', () => {
+  const shared = JSON.parse(readFileSync(join(REPO_ROOT, 'claude', 'settings.shared.json'), 'utf8'));
+  const deny = shared.permissionsDenyShared || [];
+  const editRules = deny.filter((r) => r.startsWith('Edit('));
+  const writeRules = deny.filter((r) => r.startsWith('Write('));
+  assert.equal(writeRules.length, 0, `claude doctor rejects Write(path) rules: ${writeRules.join(', ')}`);
+  assert.ok(editRules.length >= 19, `expected credential Edit(...) deny locks, got ${editRules.length}`);
+  for (const rule of deny) {
+    assert.doesNotMatch(
+      rule,
+      /^(?:Read|Edit|Write)\((?:\/Users\/|\/home\/|\/root\/|[A-Za-z]:[\\/][Uu]sers[\\/]|\/\*\*\/|\/\.claude\/)/,
+      `claude doctor rejects single-slash rule: ${rule}`,
+    );
+  }
+  for (const keyPath of [
+    '**/.env',
+    '**/.env.*',
+    '**/*.key',
+    '**/*.pem',
+    '~/.ssh/id_*',
+    '~/.claude/.credentials.json*',
+    '~/.claude/cindy-long-lived-token*',
+    '~/.config/agent-secret*/**',
+    '//root/.ssh/**',
+  ]) {
+    assert.ok(deny.includes(`Read(${keyPath})`), `missing Read lock for ${keyPath}`);
+    assert.ok(deny.includes(`Edit(${keyPath})`), `missing Edit lock for ${keyPath}`);
+  }
 });

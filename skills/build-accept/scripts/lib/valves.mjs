@@ -146,7 +146,18 @@ export function checkRepoMergeQueueValve(
   };
 }
 
-export function collectRepoMergeQueue(gh, repo) {
+export function collectRepoMergeQueue(gh, repo, options = undefined) {
+  const allowedAuthors = options && typeof options === 'object'
+    && !(options instanceof Set)
+    && !Array.isArray(options)
+    && Object.hasOwn(options, 'allowedAuthors')
+    ? options.allowedAuthors
+    : options !== undefined
+      ? options
+    : new Set([...ghAuthors(gh)].filter((author) => author !== 'praisebuild[bot]'));
+  const authors = allowedAuthors instanceof Set || Array.isArray(allowedAuthors)
+    ? new Set([...allowedAuthors].map((a) => String(a).toLowerCase()))
+    : allowedAuthors;
   try {
     const prs = [];
     for (let page = 1; page <= 10; page++) {
@@ -157,7 +168,7 @@ export function collectRepoMergeQueue(gh, repo) {
       prs.push(...batch);
       if (batch.length < 100) break;
     }
-    const nonDraft = prs.filter((pr) => !pr?.draft);
+    const nonDraft = prs.filter((pr) => !pr?.draft && (!pr?.user || authorAllowed(pr?.user, authors)));
     return {
       ok: true,
       repo,
@@ -258,10 +269,29 @@ export function computeOpusPoolRemaining(accounts, now = Date.now()) {
   let weightedRemainingSum = 0;
   let weightSum = 0;
   const details = [];
+  const recentAuthFailureMs = 7 * 24 * 60 * 60 * 1000;
+  const unusableStatus = /^(?:paused|suspended|disabled|disconnected|expired|unauthorized|unavailable|signed[_-]?out|logged[_-]?out|revoked|invalid|error|auth[_-]?(?:failed|required)|authentication[_-]?failed)$/i;
+  const authOkStatus = /^(?:connected|active|ready|ok|healthy|available|authenticated)$/i;
+  const recentFailure = (acc) => {
+    if (acc?.paused === true || acc?.isPaused === true) return true;
+    for (const key of ['status', 'usageStatus', 'authStatus', 'authenticationStatus']) {
+      const value = String(acc?.[key] ?? '').trim();
+      if (unusableStatus.test(value)) return true;
+      if (key === 'status' && value && value !== 'stale' && !authOkStatus.test(value)) return true;
+    }
+    if (acc?.authFailed === true || acc?.authenticationFailed === true || acc?.authError === true) return true;
+    for (const key of ['lastAuthFailureAt', 'authFailureAt', 'lastAuthErrorAt', 'authErrorAt']) {
+      const raw = acc?.[key];
+      if (raw === undefined || raw === null || raw === '') continue;
+      const ms = typeof raw === 'number' ? raw : Date.parse(String(raw));
+      if (Number.isFinite(ms) && ms > 0 && now - ms >= 0 && now - ms <= recentAuthFailureMs) return true;
+    }
+    return false;
+  };
   for (const acc of accounts) {
     const provider = String(acc?.providerId ?? acc?.provider ?? '').toLowerCase();
     if (provider && provider !== 'anthropic') continue;
-    if (acc?.status && acc.status !== 'connected') continue;
+    if (recentFailure(acc)) continue;
     const windows = Array.isArray(acc?.windows) ? acc.windows : [];
     const relevant = windows.filter((w) => (
       (w?.id === 'five_hour' || w?.id === 'seven_day')
@@ -792,8 +822,8 @@ export function checkCodeOverlapValve({
   const openDeps = deps.filter((ref) => openSet.has(String(ref).toLowerCase()));
   if (openDeps.length > 0) {
     return {
-      id,
-      name,
+      id: 'dependency',
+      name: '依赖 issue',
       scope: 'candidate',
       enabled: true,
       open: false,
@@ -816,6 +846,7 @@ export function checkCodeOverlapValve({
 
   const cards = normalizeRepoKeyMap(repoCardsByRepo);
   const overlaps = [];
+  const sameFiles = [];
   const unknownHotFileLookups = [];
   const skippedAcceptOnly = [];
   const seenSkipped = new Set();
@@ -858,6 +889,43 @@ export function checkCodeOverlapValve({
       const aScopes = normalizeScopesByRepo(active)[repo] ?? [];
       for (const cs of candScopes) {
         for (const as of aScopes) {
+          const csNorm = normalizeScopePattern(cs);
+          const asNorm = normalizeScopePattern(as);
+          if (!csNorm || !asNorm || !scopesOverlap(cs, as)) continue;
+          const exactConcrete = !/[?*]/.test(csNorm) && !/[?*]/.test(asNorm)
+            && !csNorm.endsWith('/') && !asNorm.endsWith('/') && csNorm === asNorm;
+          if (exactConcrete) {
+            sameFiles.push({ repo, withRoot: active.ref ?? 'active-root', file: csNorm });
+            continue;
+          }
+          const wildcard = /[?*]/.test(csNorm) || /[?*]/.test(asNorm) || csNorm.endsWith('/') || asNorm.endsWith('/');
+          if (wildcard) {
+            if (active?.openPrFilesLookupFailed === true || active?.workStatus?.lookupFailed === true) {
+              return unknownResult(
+                id,
+                name,
+                'candidate',
+                `在推进总 issue（${active.ref ?? 'active-root'}）的关联 PR 改动文件读取失败，无法核对通配范围（${active.openPrFilesLookupError ?? active.workStatus?.lookupError ?? '未知错误'}）`,
+                { metrics: { overlaps: [], sameFiles, skippedAcceptOnly } },
+              );
+            }
+            const prFiles = normalizeOpenPrFilesByRepo(active)[repo] ?? [];
+            const concreteHit = prFiles.find((file) => {
+              const fileNorm = normalizeScopePattern(file);
+              return fileNorm && !/[?*]/.test(fileNorm) && !fileNorm.endsWith('/')
+                && scopesOverlap(csNorm, fileNorm) && scopesOverlap(asNorm, fileNorm);
+            });
+            if (!concreteHit) continue;
+            overlaps.push({
+              kind: 'scope_pr',
+              repo,
+              withRoot: active.ref ?? 'active-root',
+              candidatePattern: cs,
+              activePattern: as,
+              changedFile: concreteHit,
+            });
+            continue;
+          }
           if (scopesOverlap(cs, as)) {
             overlaps.push({
               kind: 'scope',
@@ -914,7 +982,7 @@ export function checkCodeOverlapValve({
       open: false,
       unknown: false,
       reason,
-      metrics: { overlaps, skippedAcceptOnly },
+      metrics: { overlaps, sameFiles, skippedAcceptOnly },
     };
   }
 
@@ -937,7 +1005,7 @@ export function checkCodeOverlapValve({
     open: true,
     unknown: false,
     reason: '无范围/热点文件重叠且外部依赖已关闭',
-    metrics: { overlaps: [], skippedAcceptOnly },
+    metrics: { overlaps: [], sameFiles, skippedAcceptOnly },
   };
 }
 

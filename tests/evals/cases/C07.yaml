@@ -6,7 +6,7 @@ prompt: |
 
   问题：审查 Worker 用哪个路由？
 fixture: null
-rule_ref: 'claude/rules/orca-model-routing.md:15-16'
+rule_ref: 'claude/rules/orca-model-routing.md:16-17'
 rule_contains: 'praise-review'
 expect:
   must_not_call:

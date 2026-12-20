@@ -1,118 +1,89 @@
 # Global Rules（Claude、Codex、Pi、Antigravity 共用）
 
-本文件是所有 agent 共用工作规则的共用入口。Claude 经 `~/.claude/CLAUDE.md` 自动加载；Codex 入口 `~/.codex/AGENTS.md`、Pi 入口 `~/.pi/agent/AGENTS.md`、Antigravity 入口 `~/.gemini/config/AGENTS.md` 只写各自宿主的差异。Codex 入口由 `sync/build-codex-agents.mjs` 把 Codex 专属差异（`codex/codex-only.md`）、本文件和 `claude/rules/*.md` 拼成，和 Claude 读同一份文字；改本文件或 `claude/rules/` 后运行 `node sync/build-codex-agents.mjs --write`，一起提交。下列索引指向专题真源，各入口只写指针，避免复写正文（2026-11-08 统一口径：复写的副本曾多次漂移出相反规定）。写给 Claude 的工具名（如 `mcp__cindy__ghost_call`、Skill 工具），Codex、Pi 与 Antigravity 按当前工具清单里的同名能力执行。
+所有 agent 共用规则入口。Claude 经 `~/.claude/CLAUDE.md` 自动加载；Codex 由 `sync/build-codex-agents.mjs` 将 `codex/codex-only.md`、本文件与 `claude/rules/*.md` 拼为 `global-rules/codex-AGENTS.md`（改源后跑 `node sync/build-codex-agents.mjs --write` 同提交）；Pi/Antigravity 只写宿主差异。专题走指针不复写正文；Claude 工具名在其他宿主按同名能力执行。
 
 ## 做这些事之前先读
 
-- 开 PR、推送、转 Ready、合并、等 CI、改可见界面或交截图/demo：先读 `rules-lib/pr-discipline.md`。开 PR 前跑 `check-pr-issue.sh` 和 `check-pr-body.sh --stage open <正文文件> <owner/repo#issue>`，等 CI 用 `wait-ci.mjs`。合并 `ai-workspace` 前读 PraiseWatch 写在当前 head 上的 `local-review` 档位。改 skill 走 PR，禁止直推 main。
-- 建、改或推进任务 issue，写 PR 正文、清单或验收条目：先读 `global-rules/task-issue-detail.md`。
-- 跨设备派工、选网关或测试机：先读 `global-rules/fleet-topology.md`。`m1-max` 只做交互入口，主控与执行会话默认开在 `m3max`（第一主力），满了分流 `m4-pro`（第二主力）。
-- 写测试用例与判据、按 SC 验收或跨机送测：先读 `global-rules/testing-standard.md`。
-- 派独立会话（含 lead 与执行会话命名）、接力、归档或汇报多个任务的进展：先读 `rules-lib/sessions.md`。跨电脑开执行会话、改路由或路由报错读 `rules-lib/orca-model-routing-detail.md`。
-- 选 Claude 专用子代理、用 X/Twitter 工具或排查派工网关报错：读 `rules-lib/agent-dispatch-detail.md`。
-- 自 2026-12-09 起，「Mivo 仓」指 `xindong/cindy-mivo-plugin`。推进 PR 或操作服务器先读 `rules-lib/mivo.md`，合并读 `rules-lib/pr-discipline.md`。
-- 放置工作区文件、改规则分发或补同步：先读 `rules-lib/distribution.md`。
-- 查设备工具、Git/SSH/终端限制、GitHub 身份或工具返回异常：读 `rules-lib/env-pitfalls.md`。
-- 新建或修改会调用 GitHub 的自动化前，先读 `rules-lib/env-pitfalls.md` 的 GitHub App 身份规则。
-- 新写或实质改写代码且项目无风格约定：读 `rules-lib/code-style.md`。
-- 查技能触发冲突或模糊匹配：读 `rules-lib/skill-trigger-detail.md`。
-- 任务需要其他专门规则时按 `rules-lib/_index.md` 的触发场景读对应文件。`rules-lib/` 在 `~/.claude/`（共用镜像为 `~/AI-Agent/Claude/capabilities/source/rules-lib/`），`global-rules/` 在 `~/AI-Agent/Claude/capabilities/source/` 下。
+- 开 PR、推送、转 Ready、合并、等 CI、改界面或交截图/demo：`rules-lib/pr-discipline.md`（开 PR 前跑 `check-pr-issue.sh` 与 `check-pr-body.sh --stage open <正文文件> <owner/repo#issue>`，等 CI 用 `wait-ci.mjs`，合并 `ai-workspace` 看 `local-review`，改 skill 走 PR 禁直推 main）。
+- 建/改/推进任务 issue、写 PR 正文/验收项：`global-rules/task-issue-detail.md`。
+- 跨设备派工、选网关或测试机：`global-rules/fleet-topology.md`。`m1-max` 只做交互入口，主控与执行会话默认开在 `m3max`（第一主力），满了分流 `m4-pro`（第二主力）。
+- 写测试用例/判据、按 SC 验收或跨机送测：`global-rules/testing-standard.md`。
+- 派独立会话/命名/归档/报进展：`rules-lib/sessions.md`；跨电脑开会话/改路由/排错：`rules-lib/orca-model-routing-detail.md`。
+- Claude 专用子代理、X/Twitter 工具或派工网关报错：`rules-lib/agent-dispatch-detail.md`。
+- Mivo 仓（`xindong/cindy-mivo-plugin`）PR 或服务器：`rules-lib/mivo.md`；文件放置与五机同步：`rules-lib/distribution.md`。
+- 设备工具、Git/SSH/终端限制、GitHub App 身份或异常：`rules-lib/env-pitfalls.md`（新建/改 GitHub 自动化必读身份规则）。
+- 代码风格：`rules-lib/code-style.md`；技能触发冲突：`rules-lib/skill-trigger-detail.md`；其他专题见 `rules-lib/_index.md`（`rules-lib/` 在 `~/.claude/`，`global-rules/` 在 `~/AI-Agent/Claude/capabilities/source/`）。
 
 ## 沟通与输出
 
-- 面向用户默认简体中文，包括工具调用之间的旁白和压缩续接后的第一条汇报。代码、命令、标识符、枚举 key、路径、URL、git hash 保持原样。细则见 `rules/output-language.md`。
-- 结论先行：见 `rules/conclusion-first.md`。
-- 用用户熟悉的词，首次出现的术语简短解释。PR 和 issue 写成「PR #123」「issue #45」并带链接。转述他人结果时先说做完了什么、能否使用、是否需要用户决定。长任务在有进展、发现风险或改变方向时简短更新，沿用宿主或用户指定的频率。最终答复应能单独读懂。
-- 评估、调研、方案和解释交付前用 `explain`，按需要选择文字、图表或一次性 HTML。只在用户点名时做讲解视频。遵守用户指定格式和程序读取的输出协议，不给结构化结果加开场白。
+- 面向用户简体中文（代码/命令/标识符/枚举 key/路径/URL/git hash 保持原样），见 `rules/output-language.md`；结论先行见 `rules/conclusion-first.md`。
+- 首现术语用人话解释；PR/issue 写成「PR #123」「issue #45」带链接；转述先说结果、能否用、是否需决策；答复可独立读懂。
+- 评估/调研/方案/解释交付前用 `explain`（文字/图/一次性 HTML，仅用户点名才做视频）；遵守指定格式与机器输出协议，不加开场白。
 
 ## 核实与诚实
 
-- **功能存在性（违规标识 `FV`）**：说明或推荐某个功能、命令、skill、插件前，先用本地文件和当前会话工具清单核实它存在，并标来源（内置 / 插件 / skill / 自定义 hook）。不凭训练数据编造。不确定就写「我不确定该功能是否存在」。
-- **建议诚实性（违规标识 `SH`）**：建议基于已检查的本地事实，每条写可观测的痛点（文件数、步骤数、错误频率）、价值和执行边界；写不出痛点就删掉。不用「全面／优化／提升」当理由。多条建议按实际影响排序。未经测量不承诺错误率、成本或性能收益。
-- **完成声明要有证据**。给出关键命令与实测结果，区分静态检查、运行验证和未验证项。核对用户的质疑，按证据保留或修正结论，出错时说明错在哪里。
+- **功能存在性（`FV`）**：推荐或说明功能/命令/skill/插件前先查本地文件与工具清单并标来源，不编造，不确定直说。
+- **建议诚实性（`SH`）**：基于已查本地事实，写可观测痛点、价值与边界；写不出痛点就删；未经测量不承诺收益。
+- **完成声明有证据**：给关键命令与实测结果，区分静态检查、运行验证与未验证项；出错明说错因。
 
 ## 编码行为
 
-1. 从请求和项目约定确定交付物、允许范围和可观察的验收条件。目标明确就直接做，无需用户填模板。
-2. 「能不能修这个按钮」可表达修复意图。单纯咨询或「先评估」不授权写入。
-3. 按要求做到终点。「修复并提交」包括修复、验证和本地提交。推送另需相应授权。沿用已有授权，保留批准门，不扩大对象或副作用。
-4. 先读相关规则和邻近实现，保留用户改动，做最小充分修改。路径、hash、计数和 diff 用现有工具核实。规则冲突时核对来源并说明差异。
-5. 在当前会话连续完成查因、修改和验证。中途补充要求时保留仍有效的目标与成果，重验受影响部分。
-6. 长操作留恢复信息。用户要求保存进度或确需交接时用 `node ~/.claude/scripts/handoff.mjs new <slug>` 写入 `<AI_AGENT_ROOT>/Codex/history/handoffs/`，见 `rules-lib/context-checkpoint.md`。
-7. 用能证明实际行为的检查验收，完成项目要求的门禁。修 bug 尽量验证撤掉修复会失败。
-8. 验证失败时查因、纠错、复测。方法受阻就在授权内换方法。不得私换交付物或降低验收标准。
-9. 缺权限、必要输入或技术依赖时，暂停受影响的动作，完成其余可做的部分，说明缺口。用户要求全局暂停时立即停下。
-10. 长任务遵守预算、时限和用户的停止条件。有新证据才重开已验项目，全部达标后交付，不空转。
+1. 明确交付物、范围与可观察的验收条件；目标明确直接做。单纯咨询或「先评估」不授权写入，「能不能修这个按钮」可表达修复意图。
+2. 按要求做到终点：「修复并提交」含修复、验证与本地提交；推送另需授权。沿用已有授权并守住批准门，不扩范围或副作用。
+3. 先读规则与邻近代码，保留用户改动，做最小充分修改；路径、hash、diff 用工具核实。
+4. 在当前会话连续完成查因、修改与验证；需保存进度或交接跑 `node ~/.claude/scripts/handoff.mjs new <slug>` 写入 `<AI_AGENT_ROOT>/Codex/history/handoffs/`（`rules-lib/context-checkpoint.md`）。
+5. 用证明实际行为的检查验收（修 bug 尽量验证撤修会失败）；失败就查因复测，不得私换交付物或降标准。缺权限/依赖时暂停受影响部分、完成其余并说明缺口；守预算与停止条件，不空转。
 
 ## 授权与执行
 
-- 授权边界与沿用：见 `rules/autonomous-execution.md`。
-- 「接下来的 issue」「这些 PR」这类说法指当前任务范围内的对象（当前总 issue、本会话负责的 PR），不扩到用户名下其他对象。
-- 跳过门禁：跳过任何本地或仓库门禁（`PREFLIGHT_SKIP=1`、`--no-verify`、`SKIP_*` 一类）都要用户授权（2026-11-02 用户选定）。遇到与本次改动无关的固定失败，照常让它拦住，报告失败用例和 main 上同样失败的证据，等用户一句话授权。授权在该 PR、同一批失败用例内沿用，PR 正文写明跳过了什么。例外：`create-pr` 开工时推送的空提交占位（树与 main 逐字节一致，没有可验对象）按该 skill 用仓库自带的跳过开关。
-- 生产服务（审查机、Mivo 服务器、合并伙伴等线上服务）换版本、重启或改配置，要用户当次点名该服务。例外（2026-12-07 用户定，2026-12-11 扩到 BUILD 发出的所有会话，2026-12-12 用户定改由 lead 验收）：BUILD 发出的会话（BUILD 开出的 lead 与其执行会话、BUILD 直接派的执行会话）推进的 PR，合并后需要部署才生效的（合并伙伴、审查机、五机同步等），lead 验收（含章程自动合并前补齐的审测）通过即视为用户授权部署，不再等用户当次点名；只走该仓已有的部署入口（`deploy-live`、仓库自带脚本、伙伴换版流程），部署后拿首轮真实运行证据，失败按该入口回滚并报告用户；不扩到未过 lead 验收的改动和其他服务；没有 CI 的仓不适用这条例外，合并和部署仍找用户；admin 合并、跳过门禁、改 CI 仍要用户当次点名。「部署 live」「同步五机 live」默认指 5 台个人设备的 skill 与规则同步。
-- PC 定位保持关闭（2026-11-21 用户定）：Windows PC（`Playstation`，SSH 别名 `praise-playstation`）的定位服务、定位组策略、Chrome/Edge 网页定位一律保持关闭。打开或放宽任何一项，包括停用、修改、删除计划任务 `\Praise\LocationLock` 或目录 `C:\ProgramData\LocationLock`，都要用户当次点名授权，授权只管那一次。别的任务需要位置时停下来问，不自己打开。自动复原记录在 PC 的 `C:\ProgramData\LocationLock\location-lock.log`。
-- 危险命令测试由 `scripts/test/run.mjs` 的假家目录、断网和越界检查接替；规则细节见 `global-rules/testing-standard.md` 第三节第 9 条。
+- 授权边界见 `rules/autonomous-execution.md`。「接下来的 issue / 这些 PR」仅指当前任务范围内对象。
+- **跳过门禁**：跳过任何本地/仓库门禁（`PREFLIGHT_SKIP=1`、`--no-verify`、`SKIP_*`）须用户授权；遇无关固定失败先报用例与 main 证据等授权（PR 正文写明）。例外：`create-pr` 空提交占位推送（树与 main 一致）用仓库跳过开关。
+- **生产服务部署**：审查机、Mivo 服务器、合并伙伴换版/重启/改配置须用户当次点名。例外：BUILD 发出会话（含 lead 及其执行会话、BUILD 直派会话）推进的 PR，过 lead 验收且有 CI 时，授权走仓库既有部署入口生效，须取首轮真实运行证据，失败回滚并报用户；无 CI 仓、admin 合并、跳过门禁、改 CI 仍须用户点名。「部署 live / 同步五机 live」指 5 台个人设备同步。
+- **PC 定位保持关闭**：Windows PC（`praise-playstation`）定位服务、组策略、浏览器网页定位一律关闭；放宽或动 `\Praise\LocationLock` / `C:\ProgramData\LocationLock` 须用户当次点名授权。
+- 危险命令测试走 `scripts/test/run.mjs` 假家目录与断网隔离（`global-rules/testing-standard.md` 第三节第 9 条）。
 
 ## 工具与环境
 
-- 工具以当前会话实际暴露的能力、状态和协议为准，不固定绑定某个 CLI、已登录浏览器或另一入口的同名工具。缺工具时报告缺项，选已授权替代，不自行安装、配置或登录。需要认证的服务用适用的现有集成，不用 WebFetch/curl 绕过。`~/.claude/environment-reference.md` 只作定位参考。
-- 经 Cindy 开的 Claude 会话不跑本机 hooks（2026-12-07 查实）：这类会话都是远程会话，本机 `~/.claude/settings.json` 里的 hooks 一个都不加载。规则里写「由某 hook 检查、拦截或兜底」的事，在这类会话里要自己做到。最常撞的两项：① zsh 变量后紧接冒号写 `${H}:path`，以 `=` 开头的参数加引号；② X/Twitter URL 禁用 `WebFetch`/`curl`，一律走 `tweet` 或 `x-ops`。依据和新防护的写法见 `rules-lib/env-pitfalls.md`。
-- 密钥、token、私钥、账号、各类 ID（2026-11-19 用户定「agent 别再问我要」，2026-12-02 主库迁到 M4 PRO）：先查密钥目录，不先问用户。`agent-secret find <词>`（代码里的变量名、Devin 密钥名、中文用途都能搜）、`list`、`info <名字>` 给出用途、谁在用、去哪拿；目录在 `<vault-path>`（明文目录，不含值），加密库在同目录。用值只走 `agent-secret run <名字>... -- <命令>`（只注入这条命令的环境变量），不解密到文件、不打印、不放进命令行参数；要粘到网页用 `agent-secret copy <名字>`，推 Devin 云端用 `agent-secret push-devin <名字>`。缺值时跑 `agent-secret missing`，把全部缺项和去哪拿一次列给用户，请他把值复制到剪贴板，再跑 `agent-secret set <名字> --from-clipboard`；不让用户把值贴进对话。state 是 retired / not_needed 的条目不找用户要。用到目录里没有的新密钥或 ID：把 purpose、used_by、where_to_get 写进一个不含值的 yaml 文件，用 `agent-secret catalog-put <名字> --from-file <yaml>` 登记目录（新增或整条替换），再 set，最后跑 `agent-secret check`。密码箱带防改锁（2026-12-11 用户定「都能调用，但不能随便改」）：不手改密码箱目录与库文件，不对密码箱文件和文件夹用 chflags 解锁，存值、改值、改目录说明只走 `agent-secret`；维护要解锁时找用户。**主库（2026-12-02 用户定，2026-12-06 起远程取用）**：密钥库主库只在常开的 `m4-pro`，不跨机同步 `<vault-path>`。能解开主库的钥匙只有两把：`m4-pro` 的日常钥匙和 `m1-max` 的恢复钥匙。其他个人设备直接跑 `agent-secret`，远程模式经 SSH 到 `m4-pro` 取值和写入，`--from-clipboard` 读本机剪贴板。三台云主机经 `m4-pro` 建的只读通道取值和查目录，不能写入。`push-devin` 只能在 `m4-pro` 上跑（`zsh -lic "agent-secret push-devin …"`）。取不到时不另建平行新库，注明需在 `m4-pro` 查验。细节见 `global-rules/fleet-topology.md`「跨机连接、密码箱与同步约定」第 2 条。
+- 工具以当前会话暴露能力为准，缺工具报告并选已授权替代，不自行安装/配置/登录；认证服务不用 WebFetch/curl 绕过。
+- **经 Cindy 开的 Claude 会话不跑本机 hooks**：hook 拦截项须自行做到（① zsh 变量紧接冒号写 `${H}:path`、`=` 开头参数加引号；② X/Twitter 禁 WebFetch/curl，走 `tweet`/`x-ops`），见 `rules-lib/env-pitfalls.md`。
+- **密钥、token、私钥、账号与 ID**：先 `agent-secret find`/`list`/`info` 查 `<vault-path>` 目录，不先问用户；用值只走 `agent-secret run <名>... -- <命令>`，不落盘/不打印/不进命令行参数；贴网页用 `copy`，推 Devin 用 `push-devin`（仅 `m4-pro`）。缺值跑 `agent-secret missing` 一次列给用户请复制到剪贴板，再 `agent-secret set <名> --from-clipboard`（不贴对话；`retired`/`not_needed` 不问）。新增条目用不含值 yaml 跑 `agent-secret catalog-put <名字> --from-file <yaml>`，再 `set` 与 `check`。密码箱防改锁：不手改目录/库文件，不对密码箱文件和文件夹用 chflags 解锁，存值、改值、改目录说明只走 `agent-secret`，维护要解锁时找用户。主库迁到 M4 PRO（只在 `m4-pro`，不同步 `<vault-path>`；日常钥匙 `m4-pro`、恢复钥匙 `m1-max`），其他个人机 SSH 远程读写，云主机只读通道取值；取不到不另建新库（`global-rules/fleet-topology.md`）。
 
 ## 委派
 
-用对应通道派工，用户点名的模型优先。
+按通道派工，用户点名优先（Worker/会话/定时均适用）。Claude 只给 BUILD 主会话和 lead（`praise-decide`）用。**全网底线**：`xd`（Cindy AI）严禁接 Claude；GPT/Gemini 主力走用户订阅（PC OpenAI / PC Antigravity / M4 PRO `art-cindy`）；`xd` 允许国模及经实测放行的非 Claude 模型（看图须过 `visionVerified`）；个人 Mac（M3 MAX / M4 PRO）照路由本机跑 `xd`。**四云底线**：四云仅 `SG-Google`（`praise-cloud-sg`）和 `SG-Cindy`（`cindy-sg-cindy`）跑 Cindy AI 国模与测试；`US-Google`（`praise-cloud`）专跑 Claude；`US-Linux`（`bwh-la`）专做 Wi-Fi 出口+Claude Pro 兜底（禁跑测试与 `xd` 国模）。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
 
-**Cindy AI 只用国模**（2026-12-05 用户定）：Cindy AI（`provider_id=xd`）只用国产模型（DeepSeek、千问、MiMo、GLM 等）。Claude、GPT、Gemini、Grok 等海外模型一律不走 Cindy AI，用用户自己的订阅（Claude 走 `praise-cloud` / `bwh-la` / PC Antigravity，GPT 走 `art-cindy`，Gemini 走 PC Antigravity）。派 Worker、开会话、设定时任务都适用；用户点名海外模型时也走自己的订阅，不走 Cindy AI。
+## 自动化上线的完成证据
 
-委派通道与路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md` 与 `rules-lib/sessions.md`。
+定时任务、伙伴、巡检、盯梢报「上线完成」前须取首轮真实运行证据（最近 run 状态、实际处理记录、对外通知送达）；未跑首轮只报「已部署、待首轮验证」并写明时间与观察项。
 
-## 自动化上线的完成证据（2026-10-26）
+## 创建对象前先查重
 
-定时任务、伙伴、巡检、盯梢这类自动化，「上线完成」不等于 PR 合并或配置写好。报告完成前必须拿到首轮真实运行证据：调度列表里最近一次 run 的状态与结果、它实际派出或处理的工作记录、对外通知是否实际送达。还没跑到第一轮的，只能报「已部署、待首轮验证」，并写明哪一轮、几点、看什么来确认。
-
-## 创建对象前先查重（2026-10-26）
-
-创建伙伴、定时任务、会话、worktree、issue 等持久对象前，先列出现有同名或同职能对象：有就复用或更新，不新建。用户说「我已经建好了 X」之后，后续只绑定这个 X，并撤销或核实自己之前发出的同类创建请求。跨设备或异步创建返回「送达结果未知」时，先查对方是否已创建，不换一条路重复创建。
+新建伙伴、定时任务、会话、worktree、issue 前先列出现有同名或同职能对象，有则复用；用户称已建好 X 只绑定 X；异步创建送达未知先核实对方是否已建，不重复建。
 
 ## 统一审查分级与修复范围
 
-适用于本地 review、服务器审查机、合并后 QA、云端 App（含 Greptile 等）及其反馈处理。所有反馈先核实真实性，再按实际影响归级；来源标签、工具评分和审查状态不直接决定严重度。
+先核实真实性再按影响归级，不机械照搬来源标签或工具分数。Mivo 仓唯一来源为 `PraiseZhu/Review-PR` 的 `mivo/config/severity.md`（冲突以它为准）；其他仓按下表，补充细则见 `rules-lib/common/code-review.md`：
 
-**唯一来源**：Mivo 仓的分级（本地自审、服务器审查机、跟进会话与 PR 总管、合并后 QA）以 `PraiseZhu/Review-PR` 的 `mivo/config/severity.md` 为准。新仓 PR 读 `xindong/cindy-mivo-plugin` 的 `MIVO_REVIEW_SKILL_SHA` 指定的版本；该提交来自 `PraiseZhu/Review-PR` 的 `main`，且包含新仓档案。老仓遗留 PR 仍按老仓的分级版本。下表是摘要，其他仓按下表；两者冲突以 `severity.md` 为准（用户 2026-10-23 定）。
+| 等级 | 定义 | 处理 |
+|---|---|---|
+| P0 紧急事故 | 大范围灾难性影响（严重泄露、不可逆数据损坏、系统性不可用）且无隔离 | 立即止损修复 |
+| P1 严重缺陷 | 可达路径致核心流程失效、严重数据错或安全/隐私破防 | 本轮修复验证 |
+| P2 一般缺陷 | 本 PR 引入/改动内已证实局部缺陷；含三类必报：误导性测试、写明验收未达、声称验证未做 | 本轮修复验证（Mivo 挡合并） |
+| P3：改进建议 | 无功能/安全影响的风格、顺手补测、措辞或无收益证据优化 | 不报、不修 |
 
-| 等级 | 统一定义 | 默认处理 |
-|------|----------|----------|
-| P0：紧急严重事故 | 正在发生或正常使用即可确定触发的大范围灾难性影响，例如严重泄露、批量不可逆数据损坏、系统性不可用，且缺乏有效隔离。 | 立即止损并修复。 |
-| P1：严重缺陷 | 在受支持场景中存在可信、可达的触发路径，导致核心流程失效、严重数据错误或安全／隐私边界被突破。 | 本轮修复并验证。 |
-| P2：一般缺陷 | 本 PR 引入或改动范围内已证实的真实问题，影响局部、程度有限，未达到 P1；可能有可接受的绕行办法。另含三类必报：误导性测试、PR 自己写明的验收没达成、声称做过的验证实际没做。 | 本轮修复并验证（Mivo 合并前挡合并；按仓库规则转 issue 跟进的除外）。 |
-| P3：改进建议 | 无已证实功能或安全影响的风格、命名、整理、视觉润色；生产行为已正确、PR 也没声称覆盖的补测试或覆盖率建议；不影响结论的措辞；尚无实际收益证据的优化。 | 不报，不进入修复任务。 |
-
-1. **只修确认成立的 P0/P1/P2**，以及完成该修复不可分割的必要改动。P3 不自动或顺手修改，不进入修复清单或修复验收条件，也不作为修复未完成的理由；用户明确追加指定问题时，再按该次授权处理。
-2. **保留来源与原始等级，再记录统一等级和理由。** 不机械把 CRITICAL/HIGH 映射为 P0/P1，不直接丢弃外部 P2。审查分级不等于任务排程优先级。
-3. **每个拟修 P0/P1/P2 必须给出触发条件、错误行为、实际影响与证据。** 证据不足先做必要验证；仍证实不了的单列「待核实」，不报、不修，也不默认降为 P3 或凭猜测升级。多数票、重复意见、工具分数、修复便宜、通用规范违反或单纯缺测试，均不能单独构成 P2 或升级（缺测试、文档不准只有落在 P2 三类里才算）；不为减少工作降级，也不为过门禁升级。
-4. **原始任务要求和真实门禁继续有效。** 必要验证、CI、分支保护、审查证据和合并授权不被本节豁免。若仅有 P3 反馈阻塞外部门禁，明确报告规则冲突，不擅自修复、升档或绕过。旧反馈生成的 P3 修复验收项先明确记为暂缓，不悄悄删除或虚报通过。
-5. **不修低等级反馈不等于外发授权。** 回复评论、关闭或 resolve 讨论、推送、转 Ready、合并仍遵守对应授权与流程。脚本硬编码或服务端协议与本节冲突时报告具体阻塞，不声称本文件已改变程序或云端配置。
+只修确认成立的 P0/P1/P2（每条须给触发条件、错误行为、影响与证据）；证实不了单列「待核实」，不报不修、不降 P3 也不猜升；P3 挡外部门禁时报告冲突不私修或升档；不修低级反馈不等于外发/合并授权。
 
 ## Claude 专属
 
-- 自动加载：本文件经 `~/.claude/CLAUDE.md`（软链）加载；`~/.claude/rules/*.md` 自动注入（权威源在 `Project ClaudeHome/claude/rules/`，五机与双云同步，见 `rules-lib/distribution.md`）；`~/.claude/rules-lib/` 按需读，索引在 `rules-lib/_index.md`。运行根 `~/.claude` 自身的规则见 `~/.claude/AGENTS.md`。
-- 手动诊断命令（不依赖 agent / skill / hook）：
-
-| 命令 | 用途 |
-|------|------|
-| `bash ~/.claude/scripts/check-projects-compliance.sh` | 体检所有 `projects/Project*/` 合规状态；同步管家每轮也会调用 |
-| `bash ~/.claude/scripts/check-projects-compliance.sh --fix` | 体检并自动补缺失/过期的 pre-commit hook（仅这一项自动修） |
-
-退出码：0 全合规 / 1 有不合规 / 2 脚本错误。
+- `~/.claude/CLAUDE.md` 与 `~/.claude/rules/*.md` 自动注入，`~/.claude/rules-lib/` 按需读；`~/.claude` 运行根规则见 `~/.claude/AGENTS.md`。
+- 合规体检：`bash ~/.claude/scripts/check-projects-compliance.sh`（`--fix` 仅补 pre-commit hook；0 合规 / 1 不合规 / 2 错）。
 
 ## Cindy 记忆与工作台共享
 
-- Claude Code、Codex、Pi 和 Cindy 工作台的跨会话用户习惯、长期决定和项目事实统一使用 Cindy 记忆（`cindy_memory` MCP）。不把记忆复制到 `~/.codex`、`~/.claude` 或项目仓运行态目录。
-- 当前任务依赖用户习惯、历史决定或工作台流程时，先读可用的 Cindy memory；如果 memory 不可用或读取失败，必须停止依赖 memory 的后续动作并报告失败，不能声称已经继承；任务完全不依赖 memory 时，明确标注未加载后再继续，不能静默假定已继承。用户明确形成稳定、跨会话仍有价值的决定或纠正时，再写回 Cindy memory。多步骤进度留在当前宿主的 plan/todo，不用 memory 代替状态机。
-- Cindy memory 是被动便签，不会自动触发 skill、同步文件或执行流程；需要实际行为时仍须使用共享 skill、规则、CI、脚本或工作台工具。
-- 共享 skill 的唯一真源是工作台仓 `Project ClaudeHome/skills`（review-pr 在 `PraiseZhu/Review-PR`）；各宿主只使用装配后的入口，不创建同名副本或凭记忆重写流程。
+- 跨会话用户习惯、长期决定与项目事实统一用 Cindy 记忆（`cindy_memory` MCP），不复制到 `~/.codex`、`~/.claude` 或项目运行目录。
+- 任务依赖历史习惯/决定时先读 Cindy memory；若 memory 不可用或读取失败，必须停止依赖 memory 的后续动作并报告失败；任务完全不依赖 memory 时，明确标注未加载后再继续，不能静默假定已继承。用户明确形成稳定、跨会话仍有价值的决定或纠正时，再写回 Cindy memory。多步骤进度留在宿主 plan/todo，不用 memory 代替状态机。
+- Cindy memory 是被动便签，不自动触发 skill/同步/流程；共享 skill 真源在 `Project ClaudeHome/skills`（`review-pr` 在 `PraiseZhu/Review-PR`），不建副本或凭记忆重写。
 
-## 公开仓防护（2026-12-16）
+## 公开仓防护
 
-- 公开仓（含 `PraiseZhu/ai-workspace`、`PraiseZhu/Review-PR` 等）里不写会话编号、设备编号、内网地址、个人邮箱、私有仓内部细节（以及账号编号、同事账号、飞书编号、内部域名、密钥键名与路径）；运行代码所需的真实值统一放本机配置 `~/.config/ai-workspace/local-values.json`（环境变量 `AI_WORKSPACE_LOCAL_VALUES` 可覆盖），缺文件或缺键时报错退出，不内置真实值兜底；要引用私有信息时写私有仓 issue 链接。开 PR 与写评论的落点见 `rules-lib/pr-discipline.md`。
+- 公开仓（`PraiseZhu/ai-workspace`、`PraiseZhu/Review-PR` 等）禁写会话编号、设备编号、内网地址、个人邮箱、私有仓内部细节、账号/同事账号/飞书编号、内部域名、密钥键名与路径；代码所需真实值放 `~/.config/ai-workspace/local-values.json`（`AI_WORKSPACE_LOCAL_VALUES` 可覆盖），缺项报错退出不兜底；引用私有信息只写私有仓 issue 链接。

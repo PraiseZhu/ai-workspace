@@ -239,6 +239,9 @@ test('sender rejects retired cloud targets before contacting SSH', t => {
       const result = bash([sender, action, target, ...args]);
       assert.equal(result.status, 2, result.stdout + result.stderr);
       assert.match(result.stderr, /praise-cloud 已不再跑 PR 测试/);
+      assert.match(result.stderr, /US-Google/);
+      assert.match(result.stderr, /SG-Cindy（cindy-sg-cindy）.*SG-Google（praise-cloud-sg）.*handtest-cindy-cloud\.sh/);
+      assert.doesNotMatch(result.stderr, /(?<!handtest-)cindy-cloud(?!\.sh)/);
     }
   }
   assert.equal(readFileSync(log, 'utf8'), '');

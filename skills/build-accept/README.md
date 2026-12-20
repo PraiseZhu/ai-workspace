@@ -6,6 +6,12 @@ BUILD 用这个技能发起总 issue 的执行、验收交付和扫描存量。�
 
 独立 issue 示例：`node skills/build-accept/scripts/start.mjs 'owner/repo#123' --kind 逻辑 --device '<设备 ID>' --acceptor-session '<设备 ID>::<BUILD 会话 ID>' --user-words '批准执行 123' --project '<目标仓项目路径>'`。
 
+## 发给 BUILD 之前
+
+交接验收（handoff）用 `render-acceptance-handoff.mjs post`，内部已经调用生成器，不再调第二次。需要用户点名（need-user）、改总 issue 范围（scope-change）、事故或卡住（incident）先运行 `node skills/approve-exec/scripts/to-build.mjs --mode <lead或direct> --kind <类型> --ref <issue> --topic <稳定主题> --body <正文>`。只发送成功输出的 JSON 中的 `message`。同一 issue 或会话、同类、同主题在本机 30 分钟内去重，退出码 2 不发送，状态异常也停发。主题用问题本身，不加时间或重试序号。
+
+点名必须加 `--reason`，只允许 `admin-merge`（管理员合并）、`skip-gate`（跳过门禁）、`change-ci`（修改 CI）、`user-action`（用户本人操作）、`visual-confirm`（用户看画面确认）。基线旧测失败与规则内取舍不点名。direct 模式禁发「改总 issue 范围」。禁止发「已答复，结案」通知，答复写回原 issue。
+
 ## 开 lead
 
 ```sh
@@ -15,7 +21,7 @@ node skills/build-accept/scripts/start.mjs 'owner/repo#123' \
   [--replace-lead '<旧 lead 的 deviceId::sessionId>'] [--name '<不超过 14 个字的中文短名>']
 ```
 
-脚本自动读取总 issue 标题并输出 `send_to_session` 的参数：`device`（`--device local` 时省略）、`project_path`（传 `--project` 时输出）、`title`（`lead-<总 issue 功能名>丨<MMDD>`，日期按 `Asia/Shanghai`，提不出不超过 14 个字的中文短名时退出码 2 并提示 `--name`）、`model_group`、`message`（末尾已附 BUILD 直派会话统一尾注：`发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。`；BUILD 手写派单不走批准执行的合并、出稿、代测、试跑时照抄这段原文），以及建后置顶动作 `pin_action`（不传给 `send_to_session`；新建 lead 后按 `pin_action` 先在换 lead 时 `unpin_sessions` 旧 lead，`pin_new_lead` 为 `true` 时对新 lead 调 `pin_sessions` 并用 `get_task_digest` 回读 `pinned=true`——跨电脑传 `deviceId::sessionId`，本机直接传裸 `sessionId`、不拼本机 `deviceId::`；独立 issue 输出 `pin_new_lead: false` 不置顶）。由 BUILD 选择项目和设备并核对新建回执里的 `project_path`。
+脚本自动读取总 issue 标题并输出 `send_to_session` 的参数：`device`（`--device local` 时省略）、`project_path`（传 `--project` 时输出）、`title`（`lead-<总 issue 功能名>丨<MMDD>`，日期按 `Asia/Shanghai`，提不出不超过 14 个字的中文短名时退出码 2 并提示 `--name`）、`model_group`、`message`（末尾已附 BUILD 直派会话统一尾注：`发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。发送前过 to-build.mjs 本机 30 分钟去重，direct 禁发改总 issue 范围，退出码 2 不发送。`；BUILD 手写派单不走批准执行的合并、出稿、代测、试跑时照抄这段原文），以及建后置顶动作 `pin_action`（不传给 `send_to_session`；新建 lead 后按 `pin_action` 先在换 lead 时 `unpin_sessions` 旧 lead，`pin_new_lead` 为 `true` 时对新 lead 调 `pin_sessions` 并用 `get_task_digest` 回读 `pinned=true`——跨电脑传 `deviceId::sessionId`，本机直接传裸 `sessionId`、不拼本机 `deviceId::`；独立 issue 输出 `pin_new_lead: false` 不置顶）。由 BUILD 选择项目和设备并核对新建回执里的 `project_path`。
 
 ## 子 PR 事实（只读）
 
@@ -37,7 +43,7 @@ node skills/build-accept/scripts/accept.mjs 'owner/repo#123' --pr 'owner/repo#45
     {"id": "SC2", "result": "不通过", "problem": "操作结束后缺少结果", "evidence": "复跑 exit 1，预期有结果，实际为空"},
     {"id": "SC3", "result": "通过", "evidence_kind": "auto", "evidence_source": "M4 PRO 同步管家 state/last_sync_report.json", "evidence": "status OK，5 台在线，5 台自检 pass"},
     {"id": "SC4", "result": "人工手测", "evidence": "请在指定设备确认画面后回复"},
-    {"id": "SC5", "result": "上线后核", "check_at": "2026-12-20T10:00:00+08:00", "check_how": "读两台 due-log.jsonl 24h rate_limit 行", "evidence": "待上线观察满 24 小时后由 BUILD 自核"}
+    {"id": "SC5", "result": "上线后核", "check_at": "2026-12-20T10:00:00+08:00", "check_how": "读两台 due-log.jsonl 24h rate_limit 行", "rehearse_how": "用测试夹具将剩余额度设为 499，运行一轮对账，确认记录 rate_limit 且未派单", "evidence": "待上线观察满 24 小时后由 BUILD 自核"}
   ]
 }
 ```
@@ -46,7 +52,7 @@ node skills/build-accept/scripts/accept.mjs 'owner/repo#123' --pr 'owner/repo#45
 - `static`、`unit`、`contract`、`browser-fixture`、`github-live` 层：填 `"result": "通过"` 和 `evidence` 即可。
 - 真机层（`cindy-mac`、`cindy-windows`、`cindy-linux`）：当 SC 原文未标明「证据：看画面」且验证层未并列 `paid`、证据来自自动化运行结果（如同步管家报告、送测脚本命令与退出码、`local-review` 的 e2e 证据等）时，结果行补上 `"evidence_kind": "auto"` 和非空 `"evidence_source"`（自动化运行来源），即可直接判「通过」，验收评论会标出「自动化证据」与来源；若缺少这两个字段，仍只能填「人工手测」或「不通过」。为避免漏拦（宁可多问一次用户，也不放过一个看画面），真机层 SC 原文只要出现「看画面」（不论是否带引号、反引号、粗体，也不论写在验证层前后），一律不许自动通过。
 - `paid` 层：涉及付费操作，验证层单列或与其它层并列（如 `验证：cindy-mac、paid`）只要包含 `paid`，不论是否带 `evidence_kind`，始终只能填「人工手测」或「不通过」。
-- `上线后核`：用于上线后由 BUILD 自己按期核对的验收项（不适用于 `paid` 或「看画面」），该行必须提供非空 `check_at`（ISO 日期或日期时间，如 `2026-12-20` 或 `2026-12-20T10:00:00+08:00`）和 `check_how`（怎么核），缺了或时间格式非法时脚本拒绝写入；验收评论会逐条写出核对时间和核对方式。
+- `上线后核`：用于上线后由 BUILD 自己按期核对的验收项（不适用于 `paid` 或「看画面」），该行必须提供非空 `check_at`（ISO 日期或日期时间，如 `2026-12-20` 或 `2026-12-20T10:00:00+08:00`）、`check_how`（怎么核）和 `rehearse_how`（没有真实样本时可照做的演练步骤与判据）。缺字段、时间非法或距本次 `--apply` 超过 7 天时拒绝写入。示例时间按实际判定日期调整，建议带时区。验收评论逐行列出三项。
 
 评论首行按以下优先级生成：`不通过` > `待人工手测` > `待上线后核` > `通过`。只有全部未通过项为空且无「人工手测」项、仅剩「上线后核」（可与「通过」并存）时，首行才写成 `[BUILD] 总 issue 验收 · 第 N 次：待上线后核`；此时总 issue 保持打开、不进 `manual-digest.mjs` 每日手测汇总，且输出附带 `lead_cleanup` 让 BUILD 当场先取消置顶再归档 lead。后续核对完成后重跑 `--apply`（全部「通过」即关单并输出 `lead_cleanup`；有项「不通过」则按不通过新建 lead）。
 
@@ -60,7 +66,7 @@ node skills/build-accept/scripts/accept.mjs 'owner/repo#123' --pr 'owner/repo#45
 - 开着且已挂子 issue 全部关闭的 `[总]` issue；
 - BUILD 开出的独立 issue（无子 issue、评论含带 `acceptor_session` 的运行章程、关联 PR 已合并、有交接评论且尚未验收，覆盖开着以及被 PR `Closes` 自动关闭但未验收的独立 issue）。
 
-结果包含每个候选的 issue 引用和要送给 BUILD 的消息（每轮最多 3 条）。
+结果包含每个候选的 issue 引用和要送给 BUILD 的消息（每轮最多 3 条）。最新结论为「待上线后核」时只列到期行和演练做法。扫描脚本在 `BUILD_ACCEPT_STATE_DIR`（默认 `~/.claude/state/build-accept`）保存提醒摘要与时间，同一验收评论的同一组到期行 12 小时内只提醒一次。有新行到期时立即提醒。
 
 ## 看板同步
 
@@ -105,13 +111,17 @@ python3 skills/build-accept/scripts/dispatch-run.py [--dry-run]
 
 | 阀门 | ID | 作用范围 | 采集方式 | 起步阈值（开 / 关） | 采集失败 / 未启用 |
 |---|---|---|---|---|---|
-| ① 同仓合并口 | `repo_merge_queue` | 单仓 | `gh api repos/<r>/pulls?state=open&base=main` 统计非草稿 PR | ≤ 5 开，≥ 6 关（只挡该仓） | `repo_merge_queue_unknown`（关） |
+| ① 同仓合并口 | `repo_merge_queue` | 单仓 | `gh api repos/<r>/pulls?state=open&base=main` 只统计常设授权本人作者的非草稿 PR | ≤ 5 开，≥ 6 关（只挡该仓） | `repo_merge_queue_unknown`（关） |
 | ② Claude 托管云主机 | `praise_cloud_sessions` | 全局 | SSH `praise-cloud` 跑 `ps -eo pid,user,args`，统计 `cindy` 的 Claude 引擎进程并按 `--resume`/`--session-id` 去重 | ≤ 35 开，≥ 36 关 | `praise_cloud_sessions_unknown`（关） |
-| ③ Opus 订阅额度 | `opus_quota` | 全局 | 经 `dispatch-run.py` 调 Cindy `usage.get_subscription_usage`（需 `usage.read` 能力，查 GoogleCloud `<device-id:google-cloud>` Ultra 20× / Max 5× 加权剩余） | ≥ 20% 开，< 20% 关 | 开启 `usage.read` 失败报 `opus_quota_unknown`（关）；未授 `usage.read` 或独立 CLI 跑时写 `opus_quota 未启用`（不挡） |
+| ③ Opus 订阅额度 | `opus_quota` | 全局 | 经 `dispatch-run.py` 调 Cindy `usage.get_subscription_usage`（需 `usage.read` 能力，查 GoogleCloud `<device-id:google-cloud>` Ultra 20× / Max 5× 加权剩余；跳过暂停、失效或最近鉴权失败账号） | ≥ 20% 开，< 20% 关 | 开启 `usage.read` 失败或超时报 `opus_quota_unknown`（关）；未授 `usage.read` 或独立 CLI 跑时写 `opus_quota 未启用`（不挡） |
 | ④ 执行机内存与负载 | `machine_headroom` | 全局 | 本机 + SSH 跑 `memory_pressure` 与 `sysctl -n vm.loadavg`（导出 `selectExecutionMachine` 供 `#148` 复用） | M3 MAX 可用内存 ≥ 15% 且 1 分钟负载 ≤ 12 开；否则 M4 PRO 可用内存 ≥ 30% 开；两台都不满足才关 | `machine_headroom_unknown`（关） |
-| ⑤ 同一块代码与依赖 | `code_overlap` | 单候选 | 对比候选与同仓在推进总 issue 的「范围」、仓库卡 `hot_files` 及外部依赖 issue 开关状态（子 issue 全关且无开着关联 PR 的总 issue，或已有已合并关联 PR 且无开着关联 PR 的独立 issue，视为只剩验收或统计，跳过代码重叠与热点文件判断；热点文件仅在同仓在推进总 issue 满足下列任一条时才记重叠：(a) 开着的子 issue 范围与热点文件重叠；(b) 开着的子 issue 范围与热点文件同属一个技能目录——`skills/` 第一层，不在 `skills/` 下按顶层目录；(c) 开着的关联 PR 改动文件包含该热点文件，原因注明命中条目） | 无重叠且外部依赖已关闭开；任一重叠或依赖未关则该候选等待 | `code_overlap_unknown`（关；含在推进总 issue 关联 PR 改动文件读取失败） |
+| ⑤ 同一块代码与依赖 | `code_overlap` / `dependency` | 单候选 | 对比候选与同仓在推进总 issue 的「范围」、仓库卡 `hot_files` 及外部依赖 issue 开关状态。通配符或目录范围只有在对方开着的关联 PR 实际改动了匹配的具体文件时才算范围重叠。两边写同一个具体文件时放行，并在派单消息中提醒后合的一方先同步 main。热点文件规则保持 (a) 开着的子 issue 范围重叠、(b) 同属技能目录、(c) 开着的关联 PR 改到热点文件；只剩验收或统计的总 issue 跳过代码重叠与热点文件判断。 | 无重叠且外部依赖已关闭开；依赖未关闭时由 `dependency` 单独阻断 | `code_overlap_unknown`（关；含在推进总 issue 关联 PR 改动文件读取失败） |
 | ⑥ BUILD 验收排队 | `build_pending_accept` | 全局 | 按 GitHub 推算已贴交接评论尚未有更新验收评论的开着总 issue 数 | ≤ 5 开，≥ 6 关 | `build_pending_accept_unknown`（关） |
 | GitHub API 额度 | `github_rate_limit` | 全局 | `gh api rate_limit`（取 `core` 与 `graphql` 较低剩余占比） | ≥ 20% 开，< 20% 关 | `github_rate_limit_unknown`（关） |
+
+### 起步值复盘
+
+2026-12-11 22:40 至 2026-12-18 10:24 共运行 1238 轮，其中成功 1229、失败 7、中断 2。有候选的 633 轮共派发 60 个 issue。代码重叠曾关闭 616 轮并挡住 37 个 issue，其中约 108 轮实际原因是依赖未关闭。合并口、云主机会话、执行机内存、BUILD 验收排队和 GitHub 额度在这 7 天没有关闭。Opus 额度曾因剩余 8% 关闭 1 轮，另有 5 轮读取额度超过 120 秒。
 
 排队顺序（有阀门关闭或同轮冲突时）：`P0 → P1 → P2 → P3`；同档内被其他候选依赖的先开，再按创建时间早的先开。
 
@@ -132,6 +142,42 @@ python3 skills/build-accept/scripts/dispatch-run.py [--dry-run]
 - 命令：`python3 ~/.claude/skills/build-accept/scripts/dispatch-run.py`；
 - 能力：`["sessions.dispatch"]`（若同步启用阀门③ Opus 订阅池额度保护，加开 `"usage.read"`）；
 - 启用前先跑一轮 `node ~/.claude/skills/build-accept/scripts/dispatch.mjs --dry-run` 核对候选与阀门，再切正常触发，首轮派单后核对 BUILD 开出 lead。
+
+### 夜间静默窗
+
+`dispatch-run.py` 和 `deploy-drift.mjs` 共用同一套夜间静默窗配置（PraiseZhu/ai-workspace#349）：
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `BUILD_ACCEPT_QUIET_WINDOW` | `00:00-08:30` | `HH:MM-HH:MM`，起点含、终点不含，可跨午夜（如 `22:00-07:00`）；`off` 关闭；格式不对时脚本报错退出（exit 1），不静默关闭 |
+| `BUILD_ACCEPT_QUIET_TZ` | `Asia/Shanghai` | 判断静默窗用的时区 |
+| `--ignore-quiet-window` | 不带 | 本轮无视静默窗（用户当次要求夜里派单或推送时手动加） |
+| `--now <ISO 时间>` | 当前时间 | 用指定时间判断静默窗，干跑和测试用 |
+
+- `dispatch-run.py`：窗内整轮跳过，先于抢锁判断，不调 `dispatch.mjs`、不读写 `dispatch-state.json`、不发消息，返回 `{"skipped":"quiet_window","window":…,"timezone":…,"now":…,"resumeAt":…,"dryRun":…}` 并 exit 0（脚本模式下经 `cindy-script/1` `complete` 帧的 `resultText` 发出，命令行模式直接打印一行 JSON）。待派 issue 留在看板上，窗外第一轮照常派出。`--dry-run` 同样受静默窗约束。
+- `deploy-drift.mjs`：窗内照常巡检、照常落盘计时状态（如读不到线上版本的起始时间），但不调 `sessions.dispatch`，也不记「已报」；结果里 `status` 为 `QUIET_WINDOW`、`deferredAlerts` 是推迟的提醒条数、`quietWindow` 写窗口和恢复时间。窗外第一轮照常推送，且只推一次。静默窗只在命令行入口默认开启；直接调 `runDeployDrift()` 时不传 `quietWindow` 就不启用。
+- 干跑核对：`python3 ~/.claude/skills/build-accept/scripts/dispatch-run.py --dry-run --now 2026-12-18T01:00:00+08:00` 应输出 `quiet_window` 回执；`node ~/.claude/skills/build-accept/scripts/deploy-drift.mjs --dry-run --now 2026-12-18T01:00:00+08:00` 应输出 `"status":"QUIET_WINDOW"`。
+
+## 漏交巡检前置检查
+
+```sh
+node skills/build-accept/scripts/missed-demand-hook.mjs [--state <游标文件>] [--db <cindy-*.db>] [--now <ISO 时间>]
+```
+
+M4 PRO 定时任务「BUILD · 群、Slack 和飞书漏交需求巡检与群会话清理」的零 token `preRunHook`（PraiseZhu/ai-workspace#349）。只读打开本机 Cindy 会话库（没有活跃 WAL 时用 `immutable=1`，不写库），按 BUILD 伙伴查三项：
+
+| 项 | 命中条件 | 默认值与参数 |
+|---|---|---|
+| 近期线程会话 | BUILD 的非 canonical、非 routine 会话（群话题、Slack/飞书线程、私聊线程）在回看窗口内有活动，且活动晚于游标 | 回看 130 分钟，`--lookback-minutes` |
+| 闲置群会话 | `role=group`、未归档、不在运行中，闲置超过阈值 | 6 小时，`--group-idle-hours` |
+| 渠道会话没切模型 | `role=channel` 的飞书或微信会话，当前模型和待生效模型都不是目标模型；同一会话 24 小时内只算一次 | `gemini-4-neon`（`--target-model` 或 `MISSED_DEMAND_TARGET_MODEL`），`--channels feishu,wechat`，`--channel-renotify-hours 24` |
+
+- 三项都没命中：输出摘要和 `CINDY_PRECHECK_OK`，exit 2，跳过模型，不写游标。
+- 任一项命中：输出一行脱敏 JSON 摘要（只有计数、角色、渠道、闲置时长、模型名和会话哈希，没有会话 ID、标题或消息）和 `CINDY_PRECHECK_OK`，exit 0，并把游标推进到本轮已交给模型的最新线程活动时间。
+- 库缺失、库打不开、表结构不对、找不到 BUILD 主会话、游标损坏：输出 `{"wake":true,"fallback":true,"reason":…}`，exit 0 回退放行，由模型按原提示词全量巡检；不输出 `CINDY_PRECHECK_OK`，绝不 exit 2。损坏的游标原样保留，核对后删掉即重置。参数写错时 exit 1，宿主按失败阻止本轮。
+- BUILD 伙伴从 `local-values.json` 的 `session_ids.build`（或 `BUILD_ACCEPT_TARGET_SESSION_ID`、`--build-session`）对应的 canonical 关联反查，也可用 `--bot-id` 或 `BUILD_ACCEPT_BOT_ID` 直接指定。会话库默认取 `CindyGlobal` 下唯一的 `cindy-<账号>.db`（没有再看 `Cindy`），可用 `--db` 或 `CINDY_DB_PATH` 指定。游标默认 `~/.claude/state/build-accept/missed-demand-hook.json`，可用 `--state` 或 `MISSED_DEMAND_HOOK_STATE` 改；真机干跑请指向临时文件。
+- 只看本机库：BUILD 的伙伴会话都在 BUILD 所在电脑上，前置检查要和定时任务放在同一台电脑。
+- 挂接：用 Cindy `schedule_set_pre_run_hook` 给该定时任务挂上 `node ~/.claude/skills/build-accept/scripts/missed-demand-hook.mjs`，挂好后看自测结果是否符合当下实际（有线程活动 exit 0，空窗 exit 2）。
 
 ## Mivo main 变红处理（`main-red.mjs`）
 

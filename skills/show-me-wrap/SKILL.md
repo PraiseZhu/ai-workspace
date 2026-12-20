@@ -1,9 +1,6 @@
 ---
 name: show-me-wrap
-description: >-
-  Use only when the user types the exact two-word phrase "show me" (space, not hyphen).
-  Then invoke the installed show-me plugin skill. Do not use for /show-me, bare "show",
-  "visualize", "diagram", "架构图", or any other visualization request.
+description: Use ONLY when the user types exact "show me" (space, not hyphen) to invoke the show-me plugin skill. Do NOT use for /show-me, bare "show", "visualize", "diagram", "架构图", or other charts.
 origin: local
 ---
 

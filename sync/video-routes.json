@@ -2,13 +2,14 @@
   "version": 1,
   "_comment": "视频工坊专用智能路由（video-*）唯一定义。2026-12-14 用户定：视频自动化与 PR 自动化的智能路由不混用。apply-model-groups.mjs 把这里的路由写在 praise-* 之后。来源的 at 取 model-groups.routes.json 的 cindyDevices；devices 的电脑名取同一文件的 devices，只能是 routes 为 all 的电脑。2026-12-16 用户定视频工坊整套放 M4 PRO，所以只写 m4-pro，其他电脑上的 video-* 会被删掉。来源只能取 visionVerified 里实测能看图的。路由里不写 persistent：导演会话的持久档在开会话时按任务设。",
   "routeIdPrefix": "video-",
-  "_visionVerifiedComment": "2026-12-14 看图测试：四个来源都读对六格合成图。2026-12-18 补测 PC 上 GPT 订阅的 Astra（gpt-6.3-astra@PC，PraiseZhu/ai-workspace#337），同一张图六格全对。新来源先补同样的测试，再加进这里。",
+  "_visionVerifiedComment": "2026-12-14 看图测试：四个来源都读对六格合成图。2026-12-18 补测 PC 上 GPT 订阅的 Astra（gpt-6.3-astra@PC，PraiseZhu/ai-workspace#337），同一张图六格全对。2026-12-19 补测 M4 PRO 本机 Pi 经 xd 的 qwen/qwen4-35b-a3b、PC Antigravity 的 gemini-helium（gemini-helium@PC）与 M4 PRO 本机 Pi 经 xd 的 meta/muse-ember-1.1（meta/muse-ember-1.1@M4 PRO），同一张六格合成图全部六格全对。新来源先补同样的测试，再加进这里。",
   "visionVerified": [
-    "claude-opus-5-5@GoogleCloud",
-    "claude-opus-5-5@Praise Linux",
     "gpt-6.3-astra@M4 PRO",
     "gpt-6.3-astra@PC",
-    "gemini-4-neon@PC"
+    "gemini-4-neon@PC",
+    "gemini-helium@PC",
+    "qwen/qwen4-35b-a3b@M4 PRO",
+    "meta/muse-ember-1.1@M4 PRO"
   ],
   "devices": { "m4-pro": "all" },
   "routes": [
@@ -17,13 +18,11 @@
       "name": "Video Director",
       "note": "视频专用。每部片子一个导演会话，开会话时另设 effort: persistent。PR 流程不用。",
       "strategy": "order",
-      "effort": "high",
+      "effort": "xhigh",
       "candidates": [
         { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" },
         { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "GoogleCloud" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "Praise Linux" }
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
       ]
     },
     {
@@ -33,11 +32,9 @@
       "strategy": "order",
       "effort": "high",
       "candidates": [
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "GoogleCloud" },
         { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" },
-        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "Praise Linux" }
+        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" }
       ]
     },
     {
@@ -49,9 +46,7 @@
       "candidates": [
         { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" },
         { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "GoogleCloud" },
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "Praise Linux" }
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
       ]
     },
     {
@@ -63,9 +58,7 @@
       "candidates": [
         { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" },
         { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "GoogleCloud" },
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "Praise Linux" }
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
       ]
     },
     {
@@ -76,9 +69,8 @@
       "effort": "high",
       "independentOf": "video-director",
       "candidates": [
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "GoogleCloud" },
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "Praise Linux" }
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-helium", "at": "PC", "effort": "xhigh" },
+        { "agentKind": "pi", "providerId": "xd", "model": "meta/muse-ember-1.1", "at": "M4 PRO", "effort": "max" }
       ]
     },
     {
@@ -86,12 +78,12 @@
       "name": "Video QC B",
       "note": "视频专用。第二位验片员，只用于主角脸部特写的双人复核；首选和 video-qc 不同。两位读回同一模型时，这一项改为人工看。PR 流程不用。",
       "strategy": "order",
-      "effort": "high",
+      "effort": "xhigh",
       "independentOf": "video-director",
       "candidates": [
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "GoogleCloud" },
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "Praise Linux" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
+        { "agentKind": "pi", "providerId": "xd", "model": "qwen/qwen4-35b-a3b", "at": "M4 PRO" },
+        { "agentKind": "pi", "providerId": "xd", "model": "meta/muse-ember-1.1", "at": "M4 PRO" },
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-helium", "at": "PC" }
       ]
     },
     {
@@ -103,9 +95,7 @@
       "candidates": [
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
         { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" },
-        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" },
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "GoogleCloud" },
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "Praise Linux" }
+        { "agentKind": "codex", "providerId": "art-cindy", "model": "gpt-6.3-astra", "at": "M4 PRO" }
       ]
     }
   ]

@@ -8,6 +8,12 @@
 
 步骤见 `SKILL.md` ⓪。测试：`node scripts/run-tests.mjs`、`python3 -B -m unittest discover -s tests -p 'test_*continuation.py'`。
 
+## 发给 BUILD 之前
+
+交接验收（handoff）用 `render-acceptance-handoff.mjs post`，内部已经调用生成器，不再调第二次。需要用户点名（need-user）、改总 issue 范围（scope-change）、事故或卡住（incident）先运行 `node skills/approve-exec/scripts/to-build.mjs --mode <lead或direct> --kind <类型> --ref <issue> --topic <稳定主题> --body <正文>`。只发送成功输出的 JSON 中的 `message`。同一 issue 或会话、同类、同主题在本机 30 分钟内去重，退出码 2 不发送，状态异常也停发。主题用问题本身，不加时间或重试序号。
+
+点名必须加 `--reason`，只允许 `admin-merge`（管理员合并）、`skip-gate`（跳过门禁）、`change-ci`（修改 CI）、`user-action`（用户本人操作）、`visual-confirm`（用户看画面确认）。基线旧测失败与规则内取舍不点名。direct 模式禁发「改总 issue 范围」。禁止发「已答复，结案」通知，答复写回原 issue。
+
 ## v3：对账式流水线（2026-11-14，PraiseZhu/approve-exec#101）
 
 进度仍然只从 GitHub 现算，不存状态。v3 加了五样东西：对账器、事件写通道、运行章程、共享记忆（运行笔记和仓库卡）、预审与预开工。
@@ -23,6 +29,8 @@ node scripts/reconcile.mjs --replay tests/fixtures/replay/xindong__mivo-canvas-p
 只读 GitHub，不写 GitHub、不发消息、不写本地文件；同一份事实永远得到同一份输出。期限表在 `scripts/lib/reconcile-rules.mjs` 顶部。判停滞只看提交、检查、标签和 review，不看多久没有评论。
 
 ### 对账任务
+
+搜索对账在 `APPROVE_EXEC_STATE_DIR`（默认 `~/.claude/state/approve-exec`）按安装保存上轮根判定。时间戳 `updated_at` 和设备分工不变时，异机负责、已关闭无需叫醒、没有有效章程的根可跳过重读。跨过闭单交接期限时重新判断，本机开放任务和可能独立改派的子单仍逐轮检查。缓存损坏或缺失时照常全量读取。定时任务结果中的 `cache_hits` 统计本轮跨安装沿用判定的根数量。
 
 入口 `scripts/reconcile-tick.py`，用 Cindy 定时任务的脚本模式运行。M3 MAX 和 M4 PRO 各建一条「PR 推进」任务，独立运行，不绑会话。每条任务只叫醒本机会话。批准执行的入口是 M4 PRO 上的 BUILD 伙伴；主控和执行会话只开在这两台（新建时显式传 `device`），两条任务合起来全覆盖。会话开在其他电脑上时提醒送不到，原因是 Cindy 定时脚本的 `sessions.dispatch` 只查本机数据库、不能跨机叫醒（见 Cindy 源码 `apps/desktop/src/main/scheduler-host/script-capability-broker.ts:499-572` 与 `apps/desktop/src/main/maker-ipc/register.ts:14517-14529`）。
 

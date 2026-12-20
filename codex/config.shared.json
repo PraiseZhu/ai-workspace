@@ -4,7 +4,8 @@
     "model_reasoning_effort": "xhigh",
     "personality": "pragmatic",
     "approval_policy": "never",
-    "sandbox_mode": "danger-full-access"
+    "sandbox_mode": "danger-full-access",
+    "project_doc_max_bytes": 98304
   },
   "features": {
     "hooks": true,

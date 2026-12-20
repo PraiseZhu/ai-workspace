@@ -47,3 +47,21 @@ test('ordinary research can use available sources and a requested output format'
   assert.match(research, /指定.{0,6}格式/);
   assert.doesNotMatch(read('claude/rules/conclusion-first.md'), /把最多 10 行/);
 });
+
+// #351: ops schedules stay on light models while review routes keep their tier.
+test('ops schedule tier guard is not removed or weakened and review routes keep their tier', () => {
+  const routing = read('claude/rules/orca-model-routing.md');
+  const clauses = routing.split(/\r?\n/).filter((line) => line.includes('运维定时档位红线'));
+  assert.equal(clauses.length, 1, 'expected exactly one ops schedule tier clause');
+  const [clause] = clauses;
+  assert.match(clause, /^11\. \*\*运维定时档位红线\*\*/);
+  assert.match(clause, /一律用轻量国产模型/);
+  assert.match(clause, /显式写 `medium` 档位/);
+  assert.doesNotMatch(clause, /可以|可用|允许|酌情|尽量|优先|建议/,
+    'ops schedule clause must stay a hard rule, not a suggestion');
+  assert.doesNotMatch(clause.replace('不继承全局 `max`', ''), /`max`|xhigh|ultra/,
+    'ops schedule clause must not allow max/xhigh/ultra');
+  assert.match(clause, /不随本条降档/);
+  assert.match(routing, /\| reviewer：日常审查 \| `praise-review` \|/);
+  assert.match(routing, /\| reviewer：高风险审查[^|]*\| `praise-review-deep` \|/);
+});

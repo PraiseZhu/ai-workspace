@@ -49,14 +49,14 @@ node ~/.claude/skills/qa-hifi-demo/scripts/test-pack.mjs <插件构建目录> --
 按验收层选有所需数据的测试机，遵循 `global-rules/testing-standard.md` 第五节与 `skills/orca-fanout/references/handtest-mac.md` 护栏：
 
 1. **选机与空置核对**：
-   - 设备对应：Mac `m3max` / `m4-pro` → `cindy-mac`；Windows `praise-playstation` → `cindy-windows`；Linux `cindy-cloud` `:99` → `cindy-linux`（Linux 经 `~/.claude/scripts/fleet/handtest-cindy-cloud.sh` 送测）。不在合盖或离线的笔记本上跑任务。
+   - 设备对应：Mac `m3max` / `m4-pro` → `cindy-mac`；Windows `praise-playstation` → `cindy-windows`；Linux `SG-Cindy`（`cindy-sg-cindy` `:99`，或 `SG-Google` `praise-cloud-sg` `:1`）→ `cindy-linux`（Linux 经 `~/.claude/scripts/fleet/handtest-cindy-cloud.sh` 送测）。不在合盖或离线的笔记本上跑任务。
    - 操控前必须调用 `list_machines` 确认目标测试机 `idleSeconds >= 1800`（闲置 ≥ 1800 秒）且不是用户当前所在电脑。
    - 同一块屏幕一次只派一个手测；单次屏幕操作限时 15 分钟（超时直接结束被测程序）；不发起计费生成。
 2. **装包归属与跨机路径（重要：Worker 不能调 `ghost_forge_install`）**：
    - **装包必须由测试机上的主会话（普通 Cindy 会话，不是 Orca Worker）执行**：Orca Worker 调用 `ghost_forge_install` 会被系统直接拒绝（`MUTATION_CANCELLED`，见 `skills/orca-fanout/references/handtest-mac.md`），且 `ghost_forge_install` 不支持 `device` 参数、只能在当前电脑的主会话调用。
    - **同机场景**（当前会话就在目标测试机上）：先由本主会话调用 `ghost_forge_pack({ dir: "<测试输出目录>", intent: "check" })` 做只读预检，再调用 `ghost_forge_install({ dir: "<测试输出目录的绝对路径>" })` 装成本地副本（`namespace: "local"`），记下回执里的 `instanceId` / `instance_id` 和版本号；装好后再派 `praise-handtest` 代测（或在同机完成第 4 步）。
    - **跨机场景**（当前会话不在目标测试机上）：先把测试输出目录（或 `.cindy` 包）拷到目标测试机的临时目录（如经 `scp` 或跨机送测工作目录，不覆盖主工作树），再经 `send_to_session` 在目标测试机新建或唤醒带 `project_path` 的主会话（路由 `praise-handtest`；Linux 走 `handtest-cindy-cloud.sh`），由该目标机主会话在本机执行 `ghost_forge_pack` 预检 + `ghost_forge_install`（或导入 `.cindy` 本地插件包）并继续完成第 4 步。
-   - **跨机路由限制**：只有 `m3max`、`m4-pro` 与 `cindy-cloud` 本机有 `praise-handtest` 路由（见 `sync/model-groups.routes.json`）。向 `praise-playstation`（`cindy-windows`）等没有这条路由的测试机跨机新建会话时，传 `model_group` 会建不起来，改按 `claude/rules-lib/orca-model-routing-detail.md` 第 6 条显式传第一个可用候选，或请用户在目标测试机本机新建会话。
+   - **跨机路由限制**：只有 `m3max`、`m4-pro`、`SG-Cindy`（`sg-cindy`）与 `SG-Google`（`praise-cloud-sg`）本机有 `praise-handtest` 路由（见 `sync/model-groups.routes.json`）。向 `praise-playstation`（`cindy-windows`）等没有这条路由的测试机跨机新建会话时，传 `model_group` 会建不起来，改按 `claude/rules-lib/orca-model-routing-detail.md` 第 6 条显式传第一个可用候选，或请用户在目标测试机本机新建会话。
 3. **安装红线**：
    - **装前截权限清单**：首次安装弹出权限确认卡时，点确认前必须先截图保存权限清单。
    - **只装本 PR 这一个测试包**：用户「批准执行」与常设授权仅覆盖「为验收本 issue 装一次本 PR 对应的测试包」，只限那一个插件、那一个版本、那一次安装；装其他插件、迁移作品库、退出 Cindy 一律不做。
@@ -132,6 +132,8 @@ node ~/.claude/skills/qa-hifi-demo/scripts/test-pack.mjs <插件构建目录> --
 ## 代测打开插件独立页面
 
 适用：真机项要走「打开插件独立页面 → 看默认页 → 切换 → 关闭 → 再打开」，例如测「重新打开默认进哪页」「切走再切回」。只对 `ghost.json` 声明了 `mainView`（独立页面）的插件适用；只有 `panel` 没有 `mainView` 的插件没有下面的入口，按第 6 步「代测卡住」写。
+
+**关页面不碰 Cindy 本身**（PraiseZhu/ai-workspace#368）：关插件页面、弹窗或独立窗口，只用插件自己的关闭按钮、独立窗口的关闭按钮或 Cmd+W；不在 Cindy 窗口按 Escape（会触发 Cindy「停止当前任务」，代测自己会停跑）。全程不退出、不重启 Cindy（含 Cmd+Q、关主窗口、用 kill 或 AppleScript 退出），超时也只关插件页面或结束插件自己起的进程。要「重新加载插件」时按下文关掉再打开独立窗口，或按「合并后卸载测试包」卸掉再重装；确实要重启 Cindy 才能测的，停手报派单方，由派单方取得用户当次授权（写明最多几次）后再做，见 `global-rules/testing-standard.md` 第五节第 3 条。
 
 ### 不用的入口
 

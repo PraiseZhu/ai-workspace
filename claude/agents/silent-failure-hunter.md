@@ -1,6 +1,6 @@
 ---
 name: silent-failure-hunter
-description: Use when error handling may silently swallow or disguise failures. Scope: swallowed exceptions, unsafe fallbacks, and missing error propagation; do not use for general correctness or style review. Returns each failure site with the missing propagation path and consequence.
+description: "Use when error handling may silently swallow or disguise failures. Scope: swallowed exceptions, unsafe fallbacks, and missing error propagation; do not use for general correctness or style review. Returns each failure site with the missing propagation path and consequence."
 model: sonnet
 tools: [Read, Grep, Glob, Bash]
 ---

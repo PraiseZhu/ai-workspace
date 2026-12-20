@@ -9,7 +9,7 @@
 | 主控（lead，含批准执行的 lead） | 智能路由 `praise-decide`：BUILD 开 lead 时由 `build-accept/scripts/start.mjs` 传，用户自己开会话时在 Cindy 模型选择器选「Decide」（M1 MAX 只做交互入口，M3 MAX 主力，M4 PRO 分流） | 路由定义同下，2026-12-05 用户定（PraiseZhu/ai-workspace#85） |
 | 执行会话（批准执行，一个子 issue 一个会话，默认 M3 MAX） | 子 issue 首行的执行类型 | 界面、混合用 `praise-write-ui`，逻辑用 `praise-write-logic` |
 | Orca Worker（审查、测试、开发） | 按任务和风险 | [Worker 路由表](../SKILL.md#模型路由) |
-| 跨机 PR 测试（Windows 分片/打包/浏览器冒烟 → `praise-playstation`；Linux 自动化走 GitHub CI，Linux 国模手测 → `cindy-cloud`，严禁派 `praise-cloud`） | 受控测试脚本或 `send_to_session` | 测试规范见 `global-rules/testing-standard.md` |
+| 跨机 PR 测试（Windows 分片/打包/浏览器冒烟 → `praise-playstation`；Linux 自动化走 GitHub CI，Linux 国模桌面手测 → `SG-Cindy`（`cindy-sg-cindy`，走 `domesticOnly` 国模白名单），Linux 测试分担 → `SG-Google`（`praise-cloud-sg`），严禁派往 `praise-cloud`（`US-Google`）或 `bwh-la`（`US-Linux`）） | 受控测试脚本或 `send_to_session` | 测试规范见 `global-rules/testing-standard.md` |
 | PR 合并 | 按共用规则「合并」交接（`m4-pro` 合并伙伴或本会话） | 合并规则按仓库和风险指定审查与验证 |
 | 子代理 | 当前宿主的原生子代理配置 | 见共用规则「委派」 |
 

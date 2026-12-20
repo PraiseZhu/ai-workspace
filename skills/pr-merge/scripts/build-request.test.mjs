@@ -201,7 +201,7 @@ test('notify_session：<64 位十六进制 deviceId>::<会话 id> 原样进请�
 test('#11 SC4 SKILL.md 写明两路分工、直接合的全部条件、带 --match-head-commit 的合并命令、缺单审或 e2e 时不合', () => {
   const skill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8')
   const description = skill.split('---')[1]
-  assert.match(description, /Mivo（xindong\/mivo-canvas-plugin、xindong\/cindy-mivo-plugin）PR 连同合并顺序交给 Mini 上的合并伙伴；其他仓 PR 由本会话按原标准自己用 gh 合（缺单审或 e2e 先派 Orca 补齐），缺一样就不合并并报缺项/)
+  assert.match(description, /Mivo 仓交 Mini 合并伙伴，其他仓由本会话用 gh 合（缺单审\/e2e 补齐，有 local-review 按档补审），缺项不合/)
   assert.match(skill, /\*\*Mivo PR\*\*（`xindong\/mivo-canvas-plugin`、`xindong\/cindy-mivo-plugin`）：交给合并伙伴/)
   assert.match(skill, /\*\*其他仓 PR\*\*：本会话自己用 `gh` 合/)
   assert.match(skill, /PR open、非 Draft、作者 PraiseZhu、base 是仓库默认分支/)
@@ -213,7 +213,7 @@ test('#11 SC4 SKILL.md 写明两路分工、直接合的全部条件、带 --mat
   assert.match(skill, /只有 BEHIND 时才同步 main/)
   assert.match(skill, /gh pr update-branch <号> -R <repo>/)
   assert.match(skill, /单审和 e2e 也要按新 head 重做，之前的结论不算/)
-  assert.match(skill, /gh pr merge <号> -R <repo> --squash --match-head-commit <核对过的 head>/)
+  assert.match(skill, /gh pr merge <号> -R <repo> --squash --delete-branch --match-head-commit <核对过的 head>/)
   assert.match(skill, /按 `after` 顺序逐个处理/)
   assert.match(skill, /说过「合并」或收尾后 PR 又改了，授权仍有效，但单审和 e2e 要按新 head 重做/)
   assert.match(skill, /交伙伴、本会话已合（带合并提交前 7 位）、没合：缺什么/)

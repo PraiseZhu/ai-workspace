@@ -3,7 +3,8 @@
 //   preview [--json] [--only <id>] [--no-fetch] [--skip-cloud]
 //     → 并发采集全设备只读快照 + 中心 GitHub App 裁决 + 输出计划（零删除）。
 //   tick [--json] [--daemon] [--self-heal-cindy] [--only <id>] [--skip-cloud]
-//     → 完整执行：采集 → 中心裁决 → 分发本机原子存证与回收 → Cloud /tmp 回收 → 判定是否需要唤醒模型。
+//     → 完整执行：采集 → 中心裁决 → 分发本机原子存证与回收 → Cloud /tmp 回收
+//       → 本机定时健康与失控会话护栏（配置 automationGuards 时，只读 Cindy 库）→ 判定是否需要唤醒模型。
 //   status [--json]
 //     → 输出最近一次全设备巡检报告。
 import { spawn, spawnSync } from 'node:child_process';
@@ -24,11 +25,14 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readObservedLocalArchives, recordLocalArchiveCandidates, toGateDecision, toSessionKind } from './archive-gate.mjs';
 import { lookupBranchPr, lookupCommitPr, lookupNumberPrs, readGitHubNumberedPrState, remoteIdentity } from './cleanup-provider.mjs';
+import { DEFAULT_RECOVERY_MAX_BYTES } from './cleanup-recovery.mjs';
 import { runCloudTmpReclaim } from './cloud-tmp-reclaim.mjs';
 import { canArchiveWorktreeSessions, evaluateSafetyGates, resolveMergedPrByHead } from './lib/branch-equivalence.mjs';
 import { collectInventory, executePlan } from './lethe-agent.mjs';
 import { toSweeperPath } from './lib/sweeper-path.mjs';
 import { companyGitHost, resolveDeviceIds } from './lib/local-values.mjs';
+import { describeFinding, runScheduleHealthGuard } from './schedule-health-guard.mjs';
+import { describeRunaway, runSessionRunawayGuard } from './session-runaway-guard.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TOOL_ROOT = resolve(HERE, '..');
@@ -76,6 +80,75 @@ function atomicWriteJson(file, data) {
   renameSync(tmp, file);
 }
 
+function atomicWriteText(file, content) {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmp, String(content), 'utf8');
+  renameSync(tmp, file);
+}
+
+function shQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+const FALLBACK_THIN_AGENT_SYNC = {
+  remoteThinAgentDir(dev) {
+    const user = dev?.serviceUser || 'cindy';
+    return `/home/${user}/.local/share/lethe`;
+  },
+  remoteThinScriptPath(dev, scriptName) {
+    const user = dev?.serviceUser || 'cindy';
+    return `/home/${user}/.local/share/lethe/scripts/${scriptName}`;
+  },
+  buildLinuxExecPrefix(dev) {
+    const user = dev?.serviceUser || 'cindy';
+    const qUser = shQuote(user);
+    return {
+      shellWrap(innerCmd) {
+        const qInner = shQuote(innerCmd);
+        return `if [ "$(id -un)" = ${qUser} ]; then sh -c ${qInner}; else sudo -n -u ${qUser} -H sh -c ${qInner}; fi`;
+      },
+    };
+  },
+  buildNodeResolverSnippet(candidates = []) {
+    const list = [...(Array.isArray(candidates) ? candidates : []), '/usr/local/bin/node', '/usr/bin/node']
+      .filter((v, i, arr) => typeof v === 'string' && v.trim() && arr.indexOf(v) === i);
+    const quoted = list.map(shQuote).join(' ');
+    return [
+      'LETHE_NODE=""',
+      `for _cand in ${quoted} "$(command -v node 2>/dev/null || true)"; do`,
+      '  [ -n "$_cand" ] && [ -x "$_cand" ] || continue',
+      '  if "$_cand" -e "process.exit(Number(process.versions.node.split(\'.\')[0]) >= 22 ? 0 : 1)" </dev/null >/dev/null 2>&1; then',
+      '    LETHE_NODE="$_cand"',
+      '    break',
+      '  fi',
+      'done',
+      'if [ -z "$LETHE_NODE" ]; then echo "missing node >= 22" >&2; exit 127; fi',
+    ].join('\n');
+  },
+  async syncThinAgent(dev, { dryRun = false } = {}) {
+    const user = dev?.serviceUser || 'cindy';
+    return {
+      ok: true,
+      synced: false,
+      digest: dryRun ? 'fallback-dry-run' : 'fallback',
+      remoteDir: `/home/${user}/.local/share/lethe`,
+      host: dev?.sshHost || null,
+    };
+  },
+};
+
+let thinAgentSyncPromise = null;
+async function loadThinAgentSync() {
+  if (!thinAgentSyncPromise) {
+    thinAgentSyncPromise = import('./lib/thin-agent-sync.mjs').catch((err) => {
+      if (err?.code !== 'ERR_MODULE_NOT_FOUND' && err?.code !== 'ENOENT') throw err;
+      return FALLBACK_THIN_AGENT_SYNC;
+    });
+  }
+  return thinAgentSyncPromise;
+}
+
 function acquireHubLock(lockFile) {
   mkdirSync(dirname(lockFile), { recursive: true });
   const tryOpen = () => {
@@ -106,7 +179,7 @@ function acquireHubLock(lockFile) {
   }
 }
 
-function runAsync(cmd, args, { timeout = 90_000, input, env, signal } = {}) {
+export function runAsync(cmd, args, { timeout = 90_000, input, env, signal } = {}) {
   return new Promise((resolvePromise) => {
     if (signal?.aborted) {
       resolvePromise({ ok: false, status: -1, stdout: '', stderr: '', timedOut: true });
@@ -120,28 +193,35 @@ function runAsync(cmd, args, { timeout = 90_000, input, env, signal } = {}) {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
-    const timer = signal ? undefined : setTimeout(() => { timedOut = true; child.kill('SIGTERM'); }, timeout);
+    let settled = false;
+    let timer;
     const finish = (ok, status, error = stderr) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       resolvePromise({ ok, status, stdout, stderr: error, timedOut });
     };
     const abort = () => {
       timedOut = true;
-      child.kill('SIGKILL');
-      // An SSH descendant can hold these pipes open after the direct child exits.
+      try { child.kill('SIGKILL'); } catch {}
+      // An SSH descendant (e.g. ControlMaster mux) can hold these pipes open after the direct child exits.
       child.stdout.destroy();
       child.stderr.destroy();
       child.stdin?.destroy();
       child.unref();
       finish(false, -1);
     };
+    timer = signal ? undefined : setTimeout(abort, timeout);
     signal?.addEventListener('abort', abort, { once: true });
     child.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; });
     child.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
     child.on('error', (err) => finish(false, -1, `${stderr}\n${err.message}`));
     child.on('close', (code) => finish(!timedOut && code === 0, code ?? -1));
-    if (usePipe) child.stdin.end(input);
+    if (usePipe) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    }
   });
 }
 
@@ -159,6 +239,29 @@ async function runMacSsh(dev, cmd, timeout, signal) {
   return last || { ok: false, status: -1, stdout: '', stderr: 'no ssh host' };
 }
 
+export async function runLinuxSsh(dev, cmd, { timeout, signal, input, needNode = false, runAsyncFn = runAsync, thinAgentSync } = {}) {
+  const syncMod = thinAgentSync || await loadThinAgentSync();
+  const { shellWrap } = syncMod.buildLinuxExecPrefix(dev);
+  const fullInner = needNode
+    ? `${syncMod.buildNodeResolverSnippet(dev.nodeBinCandidates)}\n${cmd}`
+    : cmd;
+  const wrapped = shellWrap(fullInner);
+  const hosts = [dev.sshHost, dev.sshHostAlt].filter(Boolean);
+  let last = null;
+  const sshArgs = [...SSH_COMMON_ARGS, ...SSH_ARCHIVE_ARGS];
+  for (const host of hosts) {
+    const r = await runAsyncFn('ssh', [...sshArgs, host, wrapped], {
+      timeout,
+      signal,
+      input,
+      env: signal ? { PATH: process.env.PATH } : undefined,
+    });
+    if (r.ok || signal?.aborted || !/Could not resolve hostname/i.test(r.stderr)) return r;
+    last = r;
+  }
+  return last || { ok: false, status: -1, stdout: '', stderr: 'no ssh host' };
+}
+
 function parseTrailingJson(stdout) {
   const trimmed = String(stdout || '').trim();
   if (!trimmed) throw new Error('空输出');
@@ -168,7 +271,7 @@ function parseTrailingJson(stdout) {
   throw new Error(`无法解析 JSON: ${trimmed.slice(0, 160)}`);
 }
 
-async function collectDeviceInventory(dev, selfId, { fetchOrigin = true, timeout = 90_000 } = {}) {
+export async function collectDeviceInventory(dev, selfId, { fetchOrigin = true, timeout = 90_000, runAsyncFn = runAsync, thinAgentSync } = {}) {
   if (dev.id === selfId) {
     return {
       online: true,
@@ -177,7 +280,7 @@ async function collectDeviceInventory(dev, selfId, { fetchOrigin = true, timeout
   }
   const noFetchFlag = fetchOrigin ? '' : ' --no-fetch';
   if (dev.os === 'win32') {
-    const check = await runAsync(
+    const check = await runAsyncFn(
       'ssh',
       [...SSH_COMMON_ARGS, dev.scpHost, `if (Test-Path '${dev.agentScript}') { node '${dev.agentScript}' inventory --ai-agent '${dev.aiAgentDir}'${noFetchFlag} } else { Write-Output '{"missingAgent":true}' }`],
       { timeout },
@@ -186,6 +289,56 @@ async function collectDeviceInventory(dev, selfId, { fetchOrigin = true, timeout
     const parsed = parseTrailingJson(check.stdout);
     if (parsed.missingAgent) {
       return { online: true, missingAgent: true, error: `Windows 未安装 ${dev.agentScript}（需先经 sync-fleet 同步 lethe）` };
+    }
+    return { online: true, inventory: parsed };
+  }
+
+  if (dev.os === 'linux') {
+    const syncMod = thinAgentSync || await loadThinAgentSync();
+    const isThinProfile = (dev.profile || 'workstation') !== 'workstation';
+    if (isThinProfile) {
+      const syncRes = await syncMod.syncThinAgent(dev, {
+        scriptsDir: HERE,
+        runAsyncFn,
+        timeout: Math.min(timeout, 60_000),
+        dryRun: false,
+      });
+      if (!syncRes?.ok) {
+        const msg = String(syncRes?.error || 'thin-agent sync failed').trim().slice(0, 200);
+        const offlineLike = /timeout|timed out|unreachable|Connection refused|Could not resolve|No route/i.test(msg);
+        return offlineLike
+          ? { online: false, error: msg }
+          : { online: true, missingAgent: true, error: `${dev.id} thin-agent 同步失败: ${msg}` };
+      }
+    }
+    const scriptPath = isThinProfile
+      ? syncMod.remoteThinScriptPath(dev, 'lethe-agent.mjs')
+      : (dev.agentScript || syncMod.remoteThinScriptPath(dev, 'lethe-agent.mjs'));
+    const gitHost = companyGitHost();
+    const cliArgs = ['inventory'];
+    if (dev.aiAgentDir) cliArgs.push('--ai-agent', shQuote(dev.aiAgentDir));
+    if (!fetchOrigin) cliArgs.push('--no-fetch');
+    cliArgs.push('--company-git-host', shQuote(gitHost));
+    if (dev.profile) cliArgs.push('--profile', shQuote(dev.profile));
+    if (Number.isFinite(dev.recoveryRetentionDays)) {
+      cliArgs.push('--recovery-retention-days', String(dev.recoveryRetentionDays));
+    }
+    if (dev.cliReclaimMode) cliArgs.push('--cli-reclaim-mode', shQuote(dev.cliReclaimMode));
+    if (Number.isFinite(dev.cliLogRetentionDays)) {
+      cliArgs.push('--cli-retention-days', String(dev.cliLogRetentionDays));
+    }
+    if (Array.isArray(dev.scanRoots) && dev.scanRoots.length) {
+      const encodedRoots = Buffer.from(JSON.stringify(dev.scanRoots), 'utf8').toString('base64url');
+      cliArgs.push('--scan-roots', shQuote(encodedRoots));
+    }
+    if (dev.profile === 'cloud-gateway') cliArgs.push('--skip-git-repos');
+
+    const cmd = `if [ -f ${shQuote(scriptPath)} ]; then "$LETHE_NODE" ${shQuote(scriptPath)} ${cliArgs.join(' ')}; else echo '{"missingAgent":true}'; fi`;
+    const r = await runLinuxSsh(dev, cmd, { timeout, needNode: true, runAsyncFn, thinAgentSync: syncMod });
+    if (!r.ok) return { online: false, error: (r.stderr || (r.timedOut ? 'timeout' : 'ssh unreachable')).trim().slice(0, 200) };
+    const parsed = parseTrailingJson(r.stdout);
+    if (parsed.missingAgent) {
+      return { online: true, missingAgent: true, error: `${dev.id} 尚未同步 lethe-agent.mjs` };
     }
     return { online: true, inventory: parsed };
   }
@@ -203,24 +356,65 @@ async function collectDeviceInventory(dev, selfId, { fetchOrigin = true, timeout
   return { online: true, inventory: parsed };
 }
 
-async function executeDevicePlan(dev, selfId, plan, { dryRun = false, timeout = 90_000 } = {}) {
-  if (!plan.actions.length && !plan.pruneExpiredRecovery) {
+export async function executeDevicePlan(dev, selfId, plan, { dryRun = false, timeout = 90_000, runAsyncFn = runAsync, thinAgentSync } = {}) {
+  if (!plan.actions.length && !plan.pruneExpiredRecovery && !plan.cliReclaim?.enabled) {
     return { ok: true, reclaimed: 0, driftSkipped: 0, failed: 0, expiredRecoveryPruned: 0, results: [] };
   }
   if (dev.id === selfId) {
     return executePlan(plan, { dryRun });
   }
   const tag = `${dev.id}-${Date.now()}-${process.pid}`;
+  const dryFlag = dryRun ? ' --dry-run' : '';
+
+  if (dev.os === 'linux') {
+    const syncMod = thinAgentSync || await loadThinAgentSync();
+    const isThinProfile = (dev.profile || 'workstation') !== 'workstation';
+    if (isThinProfile) {
+      const syncRes = await syncMod.syncThinAgent(dev, {
+        scriptsDir: HERE,
+        runAsyncFn,
+        timeout: Math.min(timeout, 60_000),
+        dryRun,
+      });
+      if (!syncRes?.ok) {
+        return {
+          ok: false,
+          reclaimed: 0,
+          driftSkipped: 0,
+          failed: plan.actions.length,
+          error: `thin-agent 同步失败: ${String(syncRes?.error || 'unknown').slice(0, 180)}`,
+        };
+      }
+    }
+    const remoteDir = syncMod.remoteThinAgentDir(dev);
+    const scriptPath = isThinProfile
+      ? syncMod.remoteThinScriptPath(dev, 'lethe-agent.mjs')
+      : (dev.agentScript || syncMod.remoteThinScriptPath(dev, 'lethe-agent.mjs'));
+    const remotePlan = `${remoteDir}/.plan-${tag}.json`;
+    const qPlan = shQuote(remotePlan);
+    const gitHost = companyGitHost();
+    const cmd = `mkdir -p ${shQuote(remoteDir)} && umask 077 && trap 'rm -f ${qPlan}' EXIT && cat > ${qPlan} && "$LETHE_NODE" ${shQuote(scriptPath)} execute --plan ${qPlan} --company-git-host ${shQuote(gitHost)}${dryFlag}`;
+    const r = await runLinuxSsh(dev, cmd, {
+      timeout,
+      input: JSON.stringify(plan, null, 2),
+      needNode: true,
+      runAsyncFn,
+      thinAgentSync: syncMod,
+    });
+    return r.ok
+      ? parseTrailingJson(r.stdout)
+      : { ok: false, reclaimed: 0, driftSkipped: 0, failed: plan.actions.length, error: (r.stderr || (r.timedOut ? 'timeout' : 'linux execute failed')).slice(0, 200) };
+  }
+
   const localPlan = join(tmpdir(), `lethe-plan-${tag}.json`);
   writeFileSync(localPlan, JSON.stringify(plan, null, 2), 'utf8');
   try {
-    const dryFlag = dryRun ? ' --dry-run' : '';
     if (dev.os === 'win32') {
-      await runAsync('ssh', [...SSH_COMMON_ARGS, dev.scpHost, `New-Item -ItemType Directory -Force -Path '${dev.winTmpScpDir}' | Out-Null`], { timeout: 15_000 });
+      await runAsyncFn('ssh', [...SSH_COMMON_ARGS, dev.scpHost, `New-Item -ItemType Directory -Force -Path '${dev.winTmpScpDir}' | Out-Null`], { timeout: 15_000 });
       const remoteWinPlan = `${dev.winTmpScpDir}/plan-${tag}.json`;
-      const cp = await runAsync('scp', [...SSH_COMMON_ARGS, localPlan, `${dev.scpHost}:${remoteWinPlan}`], { timeout: 20_000 });
+      const cp = await runAsyncFn('scp', [...SSH_COMMON_ARGS, localPlan, `${dev.scpHost}:${remoteWinPlan}`], { timeout: 20_000 });
       if (!cp.ok) return { ok: false, reclaimed: 0, driftSkipped: 0, failed: plan.actions.length, error: `scp plan 失败: ${cp.stderr}` };
-      const r = await runAsync(
+      const r = await runAsyncFn(
         'ssh',
         [...SSH_COMMON_ARGS, dev.scpHost, `node '${dev.agentScript}' execute --plan '${remoteWinPlan}'${dryFlag}; Remove-Item -Force -ErrorAction SilentlyContinue '${remoteWinPlan}'`],
         { timeout },
@@ -232,7 +426,7 @@ async function executeDevicePlan(dev, selfId, plan, { dryRun = false, timeout = 
     let cp = { ok: false, stderr: 'no ssh host' };
     let chosenHost = hosts[0];
     for (const h of hosts) {
-      cp = await runAsync('scp', [...SSH_COMMON_ARGS, localPlan, `${h}:${remotePlan}`], { timeout: 20_000 });
+      cp = await runAsyncFn('scp', [...SSH_COMMON_ARGS, localPlan, `${h}:${remotePlan}`], { timeout: 20_000 });
       chosenHost = h;
       if (cp.ok || !/Could not resolve hostname/i.test(cp.stderr)) break;
     }
@@ -392,6 +586,44 @@ export function formatArchivedSessionSummary(deviceReports = {}) {
   return lines;
 }
 
+const GUARD_WAKE_LIMIT = 5;
+
+/**
+ * 本机零 token 护栏：全量定时健康审计 + 自动化会话失控看门狗（都只读 Cindy 库）。
+ * 只有配置里写了 automationGuards（且没写 enabled:false）才跑；两个护栏各自降级，任何异常都不抛出。
+ * newAlerts 只含本轮新出现（防重发窗口外）的告警，供唤醒判定使用；errors 是读不到库等降级原因。
+ */
+export function runAutomationGuards({ config = {}, stateDir, nowMs = Date.now(), write = true, guards = {}, prevErrorStreak = 0 } = {}) {
+  const settings = config.automationGuards;
+  if (!settings || settings.enabled === false) return null;
+  const call = (name, fn, options) => {
+    try { return fn({ stateDir, nowMs, write, options: options ?? {} }); }
+    catch (error) { return { ok: false, guard: name, error: error?.message || String(error) }; }
+  };
+  const scheduleHealth = call('schedule-health', guards.scheduleHealth || runScheduleHealthGuard, settings.scheduleHealth);
+  const sessionRunaway = call('session-runaway', guards.sessionRunaway || runSessionRunawayGuard, settings.sessionRunaway);
+  const immediateScheduleFindings = scheduleHealth.newP0Findings !== undefined
+    ? scheduleHealth.newP0Findings
+    : (scheduleHealth.newFindings ?? []);
+  const digestScheduleFindings = scheduleHealth.digestFindings ?? [];
+  const newAlerts = [
+    ...immediateScheduleFindings.map(describeFinding),
+    ...(sessionRunaway.newAlerts ?? []).map(describeRunaway),
+  ];
+  const digestAlerts = digestScheduleFindings.map(describeFinding);
+  const errors = [scheduleHealth, sessionRunaway].filter((r) => !r.ok).map((r) => `${r.guard}：${r.error}`);
+  const brief = (r, keys) => Object.fromEntries(['ok', 'error', 'summaryText', ...keys].filter((k) => r[k] !== undefined).map((k) => [k, r[k]]));
+  return {
+    scheduleHealth: brief(scheduleHealth, ['activeSchedules', 'findings', 'newFindings', 'p0Findings', 'newP0Findings', 'digestFindings', 'newDigestFindings', 'suggestedPause']),
+    sessionRunaway: brief(sessionRunaway, ['automationSessions', 'alerts', 'newAlerts', 'thresholds']),
+    newAlerts,
+    digestAlerts,
+    errors,
+    errorStreak: errors.length ? prevErrorStreak + 1 : 0,
+    errorStreakAlert: Math.max(1, Number(settings.errorStreakAlert) || 3),
+  };
+}
+
 /**
  * 纯判定函数：决定本轮执行完确定性脚本后，是否需要唤醒大模型（exit 0）还是 0 Token 静默跳过（exit 2）。
  */
@@ -433,14 +665,30 @@ export function evaluateWakeDecision(report, prevMeta = {}, now = new Date(), co
     wakeReasons.push(...alertCandidates);
   }
 
-  // 每日早报窗（默认 09:00–09:29，每天至多触发一次，仅在 24h 有真实清理或长期脏分支积压时唤醒）
+  // 定时连错 / 失控会话：护栏自己按 key 防重发，这里只收本轮新出现的告警。
+  const guards = report.automationGuards;
+  if (guards?.newAlerts?.length) {
+    const more = guards.newAlerts.length > GUARD_WAKE_LIMIT ? ` 等 ${guards.newAlerts.length} 项` : '';
+    wakeReasons.push(`定时与会话护栏：${guards.newAlerts.slice(0, GUARD_WAKE_LIMIT).join('；')}${more}`);
+  }
+  // 护栏读不到库：偶发锁忙不打扰，连续达到阈值的那一轮唤醒一次，恢复后清零。
+  if (guards?.errors?.length && guards.errorStreak === guards.errorStreakAlert) {
+    wakeReasons.push(`定时与会话护栏连续 ${guards.errorStreak} 轮读不到会话库（${guards.errors.join('；')}）`);
+  }
+
+  // 每日早报窗（默认 09:00–09:29，每天至多触发一次，仅在 24h 有真实清理、长期脏分支积压、P1/P2 定时提醒或云端空闲用户会话提醒时唤醒）
   const localHour = now.getHours();
   const localMin = now.getMinutes();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const briefHour = config.dailyBriefingHour ?? 9;
   const briefWin = config.dailyBriefingMinuteWindow ?? 30;
   const inBriefWindow = localHour === briefHour && localMin < briefWin && prevMeta.lastBriefingDay !== today;
-  const hasDailySignal = (report.daily24hReclaimed || 0) > 0 || (report.totals?.staleDirtyBacklog || 0) > 0;
+  const digestCount = guards?.digestAlerts?.length || 0;
+  const staleCloudUserCount = Number(report.staleCloudUserSessions?.total) || 0;
+  const hasDailySignal = (report.daily24hReclaimed || 0) > 0
+    || (report.totals?.staleDirtyBacklog || 0) > 0
+    || digestCount > 0
+    || staleCloudUserCount > 0;
   if (inBriefWindow && hasDailySignal) {
     const arch = report.totals?.archivedSession;
     const hasArch = arch && ((arch.reclaimed || 0) > 0 || (arch.recoverySaved || 0) > 0 || (arch.kept || 0) > 0 || (arch.blocked || 0) > 0);
@@ -448,7 +696,9 @@ export function evaluateWakeDecision(report, prevMeta = {}, now = new Date(), co
     const archSuffix = hasArch
       ? `；已归档会话分支清理 ${arch.reclaimed || 0} 项（恢复包 ${arch.recoverySaved || 0}），保留 ${arch.kept || 0} 项${arch.blocked ? `，阻断 ${arch.blocked} 项` : ''}${archDevices.length ? `［${archDevices.join('；')}］` : ''}`
       : '';
-    wakeReasons.push(`每日 09:00 摘要（24h 回收 ${report.daily24hReclaimed || 0} 项，长期脏分支积压 ${report.totals?.staleDirtyBacklog || 0} 项${archSuffix}）`);
+    const digestSuffix = digestCount > 0 ? `；定时 P1/P2 提醒 ${digestCount} 项` : '';
+    const cloudUserSuffix = staleCloudUserCount > 0 ? `；云端空闲 ≥7 天用户会话 ${staleCloudUserCount} 个` : '';
+    wakeReasons.push(`每日 09:00 摘要（24h 回收 ${report.daily24hReclaimed || 0} 项，长期脏分支积压 ${report.totals?.staleDirtyBacklog || 0} 项${archSuffix}${digestSuffix}${cloudUserSuffix}）`);
   }
 
   return {
@@ -518,6 +768,10 @@ export function toSessionArchiveDecision(fact, prStateOf, nowMs, policy) {
     scheduledRun: fact.scheduledRun,
     closeout: fact.closeout,
     lead: fact.lead,
+    userTakenOver: fact.userTakenOver,
+    pendingInteraction: fact.pendingInteraction,
+    pendingUserTurn: fact.pendingUserTurn,
+    lastTurnErrored: fact.lastTurnErrored,
     policy,
     nowMs,
   });
@@ -552,18 +806,46 @@ export function toArchiveCandidates({ dev, selfId, candidate, prLookup, sessionF
   return picked;
 }
 
-async function runDeviceArchiveGate(dev, selfId, { policy, signal }) {
+export async function runDeviceArchiveGate(dev, selfId, { policy, signal, runAsyncFn = runAsync, thinAgentSync } = {}) {
   const args = ['list', '--json', Buffer.from(JSON.stringify(policy ?? {})).toString('base64url'), '--defer-prs'];
   if (dev.id === selfId) {
-    return runAsync(process.execPath, [join(HERE, 'archive-gate.mjs'), ...args], {
+    return runAsyncFn(process.execPath, [join(HERE, 'archive-gate.mjs'), ...args], {
       signal, env: { PATH: process.env.PATH },
     });
+  }
+  if (dev.os === 'linux') {
+    const syncMod = thinAgentSync || await loadThinAgentSync();
+    const isThinProfile = (dev.profile || 'workstation') !== 'workstation';
+    if (isThinProfile) {
+      const syncRes = await syncMod.syncThinAgent(dev, {
+        scriptsDir: HERE,
+        runAsyncFn,
+        timeout: 30_000,
+        dryRun: false,
+      });
+      if (!syncRes?.ok) {
+        return {
+          ok: false,
+          status: -1,
+          stdout: '',
+          stderr: String(syncRes?.error || 'thin-agent sync failed'),
+          timedOut: false,
+        };
+      }
+    }
+    const script = isThinProfile
+      ? syncMod.remoteThinScriptPath(dev, 'archive-gate.mjs')
+      : (dev.agentScript?.endsWith('/lethe-agent.mjs')
+        ? dev.agentScript.replace(/lethe-agent\.mjs$/, 'archive-gate.mjs')
+        : syncMod.remoteThinScriptPath(dev, 'archive-gate.mjs'));
+    const command = `"$LETHE_NODE" ${shQuote(script)} ${args.join(' ')}`;
+    return runLinuxSsh(dev, command, { signal, needNode: true, runAsyncFn, thinAgentSync: syncMod });
   }
   if (!dev.agentScript?.endsWith('/lethe-agent.mjs')) throw new Error('未配置 lethe-agent 路径');
   const script = dev.agentScript.replace(/lethe-agent\.mjs$/, 'archive-gate.mjs');
   if (dev.os === 'win32') {
     const command = "node '" + script.replaceAll("'", "''") + "' " + args.join(' ') + '; exit $LASTEXITCODE';
-    return runAsync('ssh', [...SSH_COMMON_ARGS, ...SSH_ARCHIVE_ARGS, dev.scpHost, command], { signal });
+    return runAsyncFn('ssh', [...SSH_COMMON_ARGS, ...SSH_ARCHIVE_ARGS, dev.scpHost, command], { signal });
   }
   const quoted = "'" + script.replaceAll("'", "'\\''") + "'";
   return runMacSsh(dev, 'node ' + quoted + ' ' + args.join(' '), undefined, signal);
@@ -587,8 +869,75 @@ function parseDeviceArchiveEvidence(stdout) {
     if (!match || match[0] !== line || ids.has(match[1])) throw new Error('归档候选行格式不对或 ID 重复');
     ids.add(match[1]);
   }
-  return { lines: response.lines, pending: response.pending };
+  const orcaOrphans = Array.isArray(response.orcaOrphans)
+    ? response.orcaOrphans
+      .filter((o) => o && typeof o === 'object' && typeof o.id === 'string')
+      .map((o) => ({
+        id: o.id,
+        title: String(o.title || ''),
+        teamId: o.teamId ?? null,
+        leadSessionId: o.leadSessionId ?? null,
+        reason: String(o.reason || ''),
+      }))
+    : [];
+  const rawStale = response.staleUserSessions;
+  const staleUserSessions = rawStale && typeof rawStale === 'object' && Number.isFinite(Number(rawStale.count))
+    ? {
+      count: Math.max(0, Math.trunc(Number(rawStale.count))),
+      sample: Array.isArray(rawStale.sample) ? rawStale.sample.slice(0, 5) : [],
+    }
+    : { count: 0, sample: [] };
+  return { lines: response.lines, pending: response.pending, orcaOrphans, staleUserSessions };
 }
+
+/**
+ * 按设备严格分组并切分归档批次（每批 ≤ maxBatchSize，单批 100% 单设备，target 字符串原样保留）。
+ */
+export function buildArchiveBatches(lines = [], { maxBatchSize = 20 } = {}) {
+  const limit = Math.max(1, Math.trunc(Number(maxBatchSize) || 20));
+  const groups = new Map();
+  for (const rawLine of lines) {
+    if (typeof rawLine !== 'string' || !rawLine.trim()) continue;
+    let target;
+    let deviceName = null;
+    if (rawLine.startsWith('ARCHIVE_SESSION|')) {
+      const parts = rawLine.split('|');
+      target = parts[1] ?? '';
+      deviceName = parts[2] || null;
+    } else {
+      target = rawLine.trim();
+    }
+    if (!target) continue;
+    const sepIdx = target.indexOf('::');
+    const deviceKey = sepIdx > 0 ? (target.slice(0, sepIdx) === 'local' ? 'local' : target.slice(0, sepIdx)) : 'local';
+    if (!groups.has(deviceKey)) {
+      groups.set(deviceKey, { device: deviceKey, deviceName: deviceName || deviceKey, entries: [] });
+    }
+    groups.get(deviceKey).entries.push({ target, line: rawLine });
+  }
+  const batches = [];
+  for (const group of groups.values()) {
+    const isLocal = group.device === 'local';
+    for (let i = 0; i < group.entries.length; i += limit) {
+      const chunk = group.entries.slice(i, i + limit);
+      const ids = chunk.map((e) => e.target);
+      batches.push({
+        batchIndex: batches.length + 1,
+        device: group.deviceName,
+        deviceId: group.device,
+        deviceName: group.deviceName,
+        count: chunk.length,
+        session_ids: ids,
+        ...(isLocal ? { only_if_safe: true } : {}),
+        targets: [...ids],
+        lines: chunk.map((e) => e.line),
+      });
+    }
+  }
+  return batches;
+}
+
+const isCloudDeviceConfig = (dev) => dev?.os === 'linux' || String(dev?.profile || '').startsWith('cloud-');
 
 const archivePrKey = ({ slug, number }) => `${slug.toLowerCase()}#${number}`;
 
@@ -676,7 +1025,11 @@ export async function runArchiveList({ config, nowMs = Date.now(), adapters = {}
     adapters.lookupArchivePr || lookupArchivePr);
   const lines = [];
   const notes = [];
-  for (const { dev, lines: candidates, pending, reason } of results) {
+  const orcaOrphans = [];
+  const staleUserSessionsByDevice = {};
+  const cloudStaleByDevice = {};
+  let cloudStaleTotal = 0;
+  for (const { dev, lines: candidates, pending, orcaOrphans: devOrphans = [], staleUserSessions, reason } of results) {
     if (reason) {
       let note = true;
       if (dev.os === 'win32') {
@@ -685,6 +1038,16 @@ export async function runArchiveList({ config, nowMs = Date.now(), adapters = {}
       }
       if (note) notes.push(dev.id + ' 会话归档检查失败：' + reason);
       continue;
+    }
+    for (const orphan of devOrphans) {
+      orcaOrphans.push({ device: dev.id, ...orphan });
+    }
+    if (staleUserSessions && staleUserSessions.count > 0) {
+      staleUserSessionsByDevice[dev.id] = staleUserSessions;
+      if (isCloudDeviceConfig(dev)) {
+        cloudStaleByDevice[dev.id] = staleUserSessions;
+        cloudStaleTotal += staleUserSessions.count;
+      }
     }
     let unknown = 0;
     for (const candidate of pending) {
@@ -703,7 +1066,157 @@ export async function runArchiveList({ config, nowMs = Date.now(), adapters = {}
       lines.push(['ARCHIVE_SESSION', target, dev.id, title, reason].join('|'));
     }
   }
+  const batches = buildArchiveBatches(lines, { maxBatchSize: 20 });
+  if (config.stateDir) {
+    try {
+      atomicWriteJson(join(config.stateDir, 'archive-batches.json'), {
+        version: 1,
+        generatedAt: new Date(nowMs).toISOString(),
+        totalTargets: lines.length,
+        batches,
+        orcaOrphans,
+        staleUserSessionsByDevice,
+        notes,
+      });
+      atomicWriteJson(join(config.stateDir, 'cloud-stale-user-sessions.json'), {
+        version: 1,
+        updatedAt: new Date(nowMs).toISOString(),
+        total: cloudStaleTotal,
+        byDevice: cloudStaleByDevice,
+      });
+    } catch (error) {
+      notes.push('归档批次状态写入失败：' + error.message);
+    }
+  }
   return { exitCode: lines.length ? 0 : 2, lines, notes };
+}
+
+/** 脱敏摘要文本：剥离绝对路径、64 位十六进制 ID、IPv4 地址与常见密钥令牌。 */
+export function sanitizeBriefingText(text) {
+  let out = String(text ?? '');
+  out = out.replace(/\b(?:sk-[A-Za-z0-9_-]{8,}|gh[psou]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,})\b/g, '[REDACTED_TOKEN]');
+  out = out.replace(/\bBearer\s+[A-Za-z0-9._-]{12,}/g, 'Bearer [REDACTED_TOKEN]');
+  out = out.replace(/\b[0-9a-fA-F]{64}\b/g, '[REDACTED_ID]');
+  out = out.replace(/\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g, '[REDACTED_IP]');
+  out = out.replace(/\b[A-Za-z]:[\\/][^\s"'`<>|，。；：、（）()[\]]*/g, '[REDACTED_PATH]');
+  out = out.replace(/(?<![A-Za-z0-9_.:/-])\/(?:Users|home|var|tmp|etc|opt|Volumes|private|root|usr|srv|mnt)(?:\/[^\s"'`<>|，。；：、（）()[\]]*)?/g, '[REDACTED_PATH]');
+  return out;
+}
+
+function formatBytesBrief(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= GB) return `${(n / GB).toFixed(2)} GB`;
+  return `${(n / (1024 ** 2)).toFixed(1)} MB`;
+}
+
+function clampLine(line, maxLen) {
+  const s = String(line || '').replace(/\r?\n/g, ' ').trim();
+  if (s.length <= maxLen) return s;
+  return `${s.slice(0, Math.max(1, maxLen - 1))}…`;
+}
+
+/**
+ * 预渲染 4–6 行纯中文早报/唤醒摘要（严格 ≤ 1500 字，自动脱敏路径/ID/IP/密钥）。
+ */
+export function renderPendingBriefingMd(briefing = {}, report = {}) {
+  const status = briefing.status || report.status || 'OK';
+  const statusLabel = status === 'ERROR' ? '异常' : status === 'ATTENTION' ? '需关注' : '正常';
+  const wakeReasons = Array.isArray(briefing.wakeReasons) && briefing.wakeReasons.length
+    ? briefing.wakeReasons
+    : (Array.isArray(report.wakeReasons) ? report.wakeReasons : []);
+  const wakeText = wakeReasons.length ? wakeReasons.join('；') : '例行巡检摘要';
+
+  const totals = briefing.totals || report.totals || {};
+  const reclaimed = Number(totals.reclaimed) || 0;
+  const daily24h = Number(briefing.daily24hReclaimed ?? report.daily24hReclaimed) || 0;
+  const failed = Number(totals.failed) || 0;
+  const staleDirty = Number(totals.staleDirtyBacklog) || 0;
+
+  const devices = report.devices || briefing.devices || {};
+  let cloudCliFreedBytes = 0;
+  let cloudCliFreedFiles = 0;
+  let wsCliTotalBytes = 0;
+  let tmpCleanedTotal = 0;
+  const onlineDiskParts = [];
+  for (const [devId, info] of Object.entries(devices)) {
+    if (!info?.online) continue;
+    const label = info.displayName || devId;
+    if (info.freeGb != null) onlineDiskParts.push(`${label} ${info.freeGb} GB`);
+    const cli = info.cliReclaim;
+    if (cli && typeof cli === 'object') {
+      const isCloud = info.profile && info.profile !== 'workstation';
+      if (isCloud) {
+        cloudCliFreedBytes += Number(cli.reclaimedBytes ?? cli.deletedBytes ?? cli.freedBytes ?? 0) || 0;
+        cloudCliFreedFiles += Number(cli.deletedFiles ?? cli.reclaimedFiles ?? cli.removedFiles ?? 0) || 0;
+      } else {
+        wsCliTotalBytes += Number(cli.totalBytes ?? cli.bytes ?? 0) || 0;
+      }
+    }
+    if (info.tmpReclaim?.ok && Array.isArray(info.tmpReclaim.removed)) {
+      tmpCleanedTotal += info.tmpReclaim.removed.length;
+    }
+  }
+  const legacyCloud = briefing.cloud || report.cloud;
+  if (legacyCloud?.ok && Array.isArray(legacyCloud.removed) && tmpCleanedTotal === 0) {
+    tmpCleanedTotal += legacyCloud.removed.length;
+  }
+
+  const offlineList = (briefing.offlineDevices || report.offlineDevices || []).map((d) => (typeof d === 'string' ? d : d.displayName || d.id)).filter(Boolean);
+  const onlineText = onlineDiskParts.length ? onlineDiskParts.join('、') : '无在线磁盘数据';
+  const offlineText = offlineList.length ? offlineList.join('、') : '无';
+
+  const alerts = briefing.alerts || report.alerts || [];
+  const errors = briefing.errors || report.errors || [];
+  const guards = briefing.automationGuards || report.automationGuards || null;
+  const p0GuardAlerts = guards?.newAlerts || [];
+  const digestAlerts = guards?.digestAlerts || [];
+  const staleCloud = briefing.staleCloudUserSessions || report.staleCloudUserSessions || null;
+  const staleCloudTotal = Number(staleCloud?.total) || 0;
+
+  const reminderParts = [];
+  if (errors.length) reminderParts.push(`出错 ${errors.length} 项（${errors.slice(0, 2).join('；')}）`);
+  if (alerts.length) reminderParts.push(`告警 ${alerts.length} 项（${alerts.slice(0, 2).join('；')}）`);
+  if (p0GuardAlerts.length) reminderParts.push(`P0 护栏 ${p0GuardAlerts.length} 项（${p0GuardAlerts.slice(0, 2).join('；')}）`);
+  if (digestAlerts.length) reminderParts.push(`定时 P1/P2 提醒 ${digestAlerts.length} 项（${digestAlerts.slice(0, 2).join('；')}）`);
+  if (staleCloudTotal > 0) {
+    const devBreakdown = Object.entries(staleCloud.byDevice || {})
+      .filter(([, v]) => (v?.count || 0) > 0)
+      .map(([id, v]) => `${id} ${v.count} 个`)
+      .join('、');
+    reminderParts.push(`云端空闲 ≥7 天用户会话 ${staleCloudTotal} 个${devBreakdown ? `（${devBreakdown}）` : ''}，未自动归档`);
+  }
+  const alertDigestText = reminderParts.length ? reminderParts.join('；') : '无异常告警与待提醒项';
+
+  const actionItems = [];
+  if (errors.length || failed > 0) actionItems.push('排查巡检或清理失败项');
+  if (alerts.length) actionItems.push('关注磁盘余量或恢复区超限');
+  if (p0GuardAlerts.length) actionItems.push('检查连续失败定时或失控会话');
+  if (digestAlerts.length) actionItems.push('按需优化 P1/P2 定时配置');
+  if (staleCloudTotal > 0) actionItems.push('按需手动清理云端空闲 ≥7 天用户会话');
+  if ((totals.persistentBlocked || 0) > 0) actionItems.push(`处理持续阻断对象 ${totals.persistentBlocked} 项`);
+  const actionText = actionItems.length ? actionItems.join('；') : '无需人工处理';
+
+  const cliCloudSummary = cloudCliFreedFiles > 0
+    ? `${formatBytesBrief(cloudCliFreedBytes)}（${cloudCliFreedFiles} 文件）`
+    : formatBytesBrief(cloudCliFreedBytes);
+  const tmpSuffix = tmpCleanedTotal > 0 ? `，临时目录清理 ${tmpCleanedTotal} 项` : '';
+
+  const rawLines = [
+    `全设备巡检摘要（${statusLabel}）：唤醒原因：${wakeText}`,
+    `清理统计：本轮回收 ${reclaimed} 项，24h 累计 ${daily24h} 项，失败 ${failed} 项，长期脏分支 ${staleDirty} 项；CLI 日志云端释放 ${cliCloudSummary}，个人机体积 ${formatBytesBrief(wsCliTotalBytes)}${tmpSuffix}`,
+    `设备余量：在线 ${onlineText}；离线：${offlineText}`,
+    `告警与提醒：${alertDigestText}`,
+    `所需动作：${actionText}`,
+  ];
+
+  let sanitized = rawLines.map((line) => clampLine(sanitizeBriefingText(line), 295));
+  let joined = sanitized.join('\n');
+  if (joined.length > 1500) {
+    const budget = Math.floor((1500 - (sanitized.length - 1)) / sanitized.length);
+    sanitized = sanitized.map((line) => clampLine(line, budget));
+    joined = sanitized.join('\n');
+  }
+  return joined.slice(0, 1500);
 }
 
 export async function runFleetSweeper({
@@ -817,7 +1330,7 @@ export async function runFleetSweeper({
 
       const inv = res.inventory;
       const minFreeGb = dev.minFreeGb ?? config.thresholds?.defaultMinFreeGb ?? 30;
-      const maxRecGb = config.thresholds?.maxRecoveryGb ?? 1.8;
+      const maxRecGb = dev.maxRecoveryGb ?? config.thresholds?.maxRecoveryGb ?? 1.8;
       if (inv.freeBytes !== null && inv.freeBytes < minFreeGb * GB) {
         alerts.push(`${dev.id} 剩余磁盘 ${(inv.freeBytes / GB).toFixed(1)} GB 低于阈值 ${minFreeGb} GB`);
       }
@@ -925,10 +1438,30 @@ export async function runFleetSweeper({
       totalKept += kept.length;
       totalBlocked += blocked.length;
       const pruneExpiredRecovery = (inv.expiredRecoveryCount || 0) > 0;
-      plansByDevice.set(dev.id, { dev, plan: { generatedAt: new Date(nowMs).toISOString(), deviceId: dev.id, actions, pruneExpiredRecovery }, kept, blocked, shallowUnproven, archivedSession, inv });
+      const isCloudCliReclaim = dev.cliReclaimMode === 'reclaim'
+        || (String(dev.profile || '').startsWith('cloud-') && dev.cliReclaimMode !== 'stats' && dev.cliReclaimMode !== 'off');
+      const plan = {
+        generatedAt: new Date(nowMs).toISOString(),
+        deviceId: dev.id,
+        actions,
+        pruneExpiredRecovery,
+        recoveryRetentionDays: dev.recoveryRetentionDays ?? config.thresholds?.recoveryRetentionDays ?? 30,
+        maxRecoveryBytes: Math.min(DEFAULT_RECOVERY_MAX_BYTES, Math.round(maxRecGb * GB)),
+        minFreeBytes: Math.round(minFreeGb * GB),
+        ...(mode === 'tick' && isCloudCliReclaim ? {
+          cliReclaim: {
+            enabled: true,
+            retentionDays: dev.cliLogRetentionDays ?? 7,
+            tmuxIdleHours: 24,
+            orphanMinHours: 24,
+            killOrphans: true,
+          },
+        } : {}),
+      };
+      plansByDevice.set(dev.id, { dev, plan, kept, blocked, shallowUnproven, archivedSession, inv });
     }
 
-    // Phase 3: 分发本机原子执行（含无待删动作但存在过期 30 天存证的机器）+ praise-cloud 孤儿 /tmp 清理
+    // Phase 3: 分发本机原子执行（含无待删动作但存在过期存证或云端 CLI 回收的机器）+ 多云端孤儿 /tmp 清理
     // 执行前用不带缓存的新查询复核「PR 已关闭」的对象，已重新打开或查不到的这一轮不删。
     const recheckPr = mode === 'tick' && closedCandidates.size ? (adapters.recheckPr || buildCentralPrResolver()) : null;
     for (const [devId, entry] of plansByDevice.entries()) {
@@ -953,7 +1486,7 @@ export async function runFleetSweeper({
         });
       }
       let execRes = { ok: true, reclaimed: 0, driftSkipped: 0, failed: 0, expiredRecoveryPruned: 0, results: [] };
-      if (mode === 'tick' && (plan.actions.length > 0 || plan.pruneExpiredRecovery)) {
+      if (mode === 'tick' && (plan.actions.length > 0 || plan.pruneExpiredRecovery || plan.cliReclaim?.enabled)) {
         execRes = await executeFn(dev, selfId, plan, { dryRun: false, timeout: config.deviceStepTimeoutMs ?? 90_000 });
         if (!execRes.ok) errors.push(`${devId} 执行失败: ${execRes.error || `${execRes.failed} 项失败`}`);
       }
@@ -981,6 +1514,9 @@ export async function runFleetSweeper({
       totalFailed += execRes.failed || 0;
       deviceReports[devId] = {
         online: true,
+        ...(dev.displayName ? { displayName: dev.displayName } : {}),
+        ...(dev.profile ? { profile: dev.profile } : {}),
+        ...(dev.lowPriority ? { lowPriority: true } : {}),
         freeGb: inv.freeBytes !== null ? Number((inv.freeBytes / GB).toFixed(1)) : null,
         recoveryMb: Number(((inv.recoveryBytes || 0) / (1024 ** 2)).toFixed(1)),
         repoCount: inv.repoCount,
@@ -991,6 +1527,10 @@ export async function runFleetSweeper({
         kept: kept.length,
         blocked: blocked.length,
         archivedSession,
+        cliReclaim: execRes.cliReclaimResult ?? execRes.cliReclaim ?? inv.cliReclaim ?? inv.cliStats ?? null,
+        ...(execRes.lowDiskGuardTriggered ? { lowDiskGuardTriggered: true } : {}),
+        ...(Number(execRes.lowDiskSkipped) > 0 ? { lowDiskSkipped: Number(execRes.lowDiskSkipped) } : {}),
+        tmpReclaim: null,
         actions: plan.actions,
         execResults: execRes.results || [],
         keptDetails: kept,
@@ -1000,9 +1540,46 @@ export async function runFleetSweeper({
       };
     }
 
+    const cloudTmpDevices = targets
+      .filter((dev) => dev.tmpReclaim === true && deviceReports[dev.id]?.online === true)
+      .sort((a, b) => Number(Boolean(a.lowPriority)) - Number(Boolean(b.lowPriority)));
+    const cloudReports = {};
+    const coveredCloudHosts = new Set();
+    if (!skipCloud) {
+      for (const dev of cloudTmpDevices) {
+        const tmpRes = await cloudFn({
+          sshHost: dev.sshHost,
+          sshHostAlt: dev.sshHostAlt,
+          deviceId: dev.id,
+          lowPriority: Boolean(dev.lowPriority),
+          serviceUser: dev.lowPriority ? dev.serviceUser : undefined,
+          maxAgeHours: dev.tmpMaxAgeHours ?? 24,
+          lockPath: dev.tmpLockPath || '/tmp/cloud-pr-test.lock',
+          dryRun: mode !== 'tick',
+        });
+        cloudReports[dev.id] = tmpRes;
+        deviceReports[dev.id].tmpReclaim = tmpRes;
+        if (dev.sshHost) coveredCloudHosts.add(dev.sshHost);
+        if (!tmpRes.ok) {
+          if (!dev.lowPriority || onlyDevice === dev.id) {
+            errors.push(`${dev.id} /tmp 巡检失败: ${tmpRes.reason}`);
+          }
+        } else {
+          const minCloudGb = dev.minFreeGb ?? 8;
+          if (tmpRes.freeBytes !== null && tmpRes.freeBytes < minCloudGb * GB
+              && !alerts.some((a) => a.startsWith(`${dev.id} 剩余磁盘 `))) {
+            alerts.push(`${dev.id} /tmp 剩余 ${(tmpRes.freeBytes / GB).toFixed(1)} GB 低于阈值 ${minCloudGb} GB`);
+          }
+          if (mode === 'tick') totalReclaimed += (tmpRes.removed || []).length;
+        }
+      }
+    }
+
     let cloudReport = null;
-    if (!skipCloud && config.cloudCleaner && (!onlyDevice || onlyDevice === config.cloudCleaner.id)) {
-      cloudReport = cloudFn({
+    if (!skipCloud && config.cloudCleaner
+        && (!onlyDevice || onlyDevice === config.cloudCleaner.id)
+        && !coveredCloudHosts.has(config.cloudCleaner.sshHost)) {
+      cloudReport = await cloudFn({
         sshHost: config.cloudCleaner.sshHost,
         maxAgeHours: config.cloudCleaner.maxAgeHours ?? 24,
         lockPath: config.cloudCleaner.lockPath || '/tmp/cloud-pr-test.lock',
@@ -1017,7 +1594,32 @@ export async function runFleetSweeper({
         }
         if (mode === 'tick') totalReclaimed += (cloudReport.removed || []).length;
       }
+    } else if (Object.keys(cloudReports).length > 0) {
+      cloudReport = cloudReports;
     }
+
+    // 汇总云端空闲 ≥7 天用户会话提醒（只读统计，绝不自动归档）
+    const staleCloudByDevice = {};
+    const storedCloudStale = readJsonOr(join(stateDir, 'cloud-stale-user-sessions.json'), null);
+    if (storedCloudStale && typeof storedCloudStale === 'object'
+        && (!storedCloudStale.updatedAt || nowMs - Date.parse(storedCloudStale.updatedAt) < 24 * 3_600_000)) {
+      for (const [devId, info] of Object.entries(storedCloudStale.byDevice || {})) {
+        if (info && Number(info.count) > 0) staleCloudByDevice[devId] = info;
+      }
+    }
+    for (const { dev, res } of collected) {
+      if (!isCloudDeviceConfig(dev) || !res.online || !res.inventory?.staleUserSessions) continue;
+      const su = res.inventory.staleUserSessions;
+      if (Number(su.count) > 0) {
+        staleCloudByDevice[dev.id] = { count: Math.trunc(Number(su.count)), sample: Array.isArray(su.sample) ? su.sample.slice(0, 5) : [] };
+      } else {
+        delete staleCloudByDevice[dev.id];
+      }
+    }
+    const staleCloudUserSessions = {
+      total: Object.values(staleCloudByDevice).reduce((sum, item) => sum + (Number(item?.count) || 0), 0),
+      byDevice: staleCloudByDevice,
+    };
 
     const cindyWatch = daemon && selfHealCindy ? maybeSelfHealCindy(config, meta, nowMs) : null;
     if (cindyWatch && !cindyWatch.running && cindyWatch.healed) {
@@ -1078,12 +1680,18 @@ export async function runFleetSweeper({
       devices: deviceReports,
       archivedSessionSummary,
       cloud: cloudReport,
+      staleCloudUserSessions,
       cindyWatch,
       // 只因会话没归档才删不掉的工作树对应的会话名单；供巡检诊断。每小时的 archive-list 自行发现归档候选。
       sessionsToArchive,
       observedSessionArchives,
       ...(archiveObservationError ? { archiveObservationError } : {}),
     };
+
+    const automationGuards = runAutomationGuards({
+      config, stateDir, nowMs, write: mode === 'tick', guards: adapters.automationGuards, prevErrorStreak: Number(meta.guardErrorStreak) || 0,
+    });
+    if (automationGuards) report.automationGuards = automationGuards;
 
     const wake = evaluateWakeDecision(report, meta, new Date(nowMs), config);
     report.needsModelWake = wake.needsModelWake;
@@ -1103,6 +1711,7 @@ export async function runFleetSweeper({
         meta.lastAlertAtMs = nowMs;
       }
       if (wake.briefingTriggered) meta.lastBriefingDay = wake.today;
+      if (automationGuards) meta.guardErrorStreak = automationGuards.errorStreak;
       atomicWriteJson(metaFile, meta);
       appendFileSync(histFile, `${JSON.stringify({
         timestamp: report.timestamp,
@@ -1116,7 +1725,7 @@ export async function runFleetSweeper({
         offline: offlineDevices.map((o) => o.id),
       })}\n`, 'utf8');
       if (wake.needsModelWake) {
-        atomicWriteJson(briefingFile, {
+        const briefingData = {
           timestamp: report.timestamp,
           status: report.status,
           wakeReasons: wake.wakeReasons,
@@ -1126,9 +1735,13 @@ export async function runFleetSweeper({
           daily24hReclaimed,
           offlineDevices,
           cloud: cloudReport,
+          staleCloudUserSessions,
           archivedSessionByDevice,
           archivedSessionSummary,
-        });
+          ...(automationGuards ? { automationGuards } : {}),
+        };
+        atomicWriteJson(briefingFile, briefingData);
+        atomicWriteText(join(stateDir, 'pending_briefing.md'), `${renderPendingBriefingMd(briefingData, report)}\n`);
       }
     }
 

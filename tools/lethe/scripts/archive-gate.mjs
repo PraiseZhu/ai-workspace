@@ -16,7 +16,7 @@
 import { spawnSync } from 'node:child_process';
 import { spawnCommandSync } from './lib/spawn-command.mjs';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -25,8 +25,18 @@ import { inspectReadOnlySqliteMode, openReadOnlyNodeSqlite, sqliteReadOnlyLocati
 import { toSweeperPath } from './lib/sweeper-path.mjs';
 
 const WATCH_IDLE_MIN = 120;
+// 对账按需新建的一次性修复员会话（reconcile-tick.py 的 format_fixer_title）。出错停住时写不出【已收尾】，按空闲 2 小时归档（#367）。
+const FIXER_TITLE_PREFIX = '修复员 · ';
+const FIXER_IDLE_MIN = 120;
 export const DEFAULT_ARCHIVE_POLICY = { scheduledQuietMinutes: 5, scheduledNotifiedMinutes: 30, dispatchedMinutes: 10, workerFallbackMinutes: 120 };
-const archivePolicy = () => JSON.parse(readFileSync(new URL('../config/fleet-sweeper.config.json', import.meta.url), 'utf8')).archivePolicy;
+const archivePolicy = () => {
+  try {
+    return JSON.parse(readFileSync(new URL('../config/fleet-sweeper.config.json', import.meta.url), 'utf8')).archivePolicy ?? DEFAULT_ARCHIVE_POLICY;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return DEFAULT_ARCHIVE_POLICY;
+    throw error;
+  }
+};
 // 已合并不会再变，缓存 24 小时；已关闭的 PR 可能被重新打开，不缓存；开着的缓存 10 分钟（只会让会话多留一会儿）。
 const CACHE_TTL_MS = { MERGED: 24 * 3600 * 1000, OPEN: 10 * 60 * 1000 };
 const CACHE_PATH = () => process.env.LETHE_GATE_CACHE || join(import.meta.dirname, '..', 'state', 'archive-gate-cache.json');
@@ -347,9 +357,55 @@ export function hasCloseoutMarker(content) {
   return lastIsMarker;
 }
 
-/** 归档判定（纯函数）。缺失的保护证据或 PR 状态按保留处理。 */
+/** 对账修复员：标题以「修复员 · 」开头、由别的会话或定时任务派出来的会话（用户自己开的、Orca worker、盯梢会话都不算）。 */
+export function isReconcileFixer({ session, kind }) {
+  return (kind === 'dispatched' || kind === 'scheduled') && typeof session?.title === 'string' && session.title.startsWith(FIXER_TITLE_PREFIX);
+}
+
+/**
+ * 读一份会话库里这些会话的排队消息条数：没有排队记录为 0，排队快照读不懂或排队表认不出来为 null（按读不到处理）。
+ * query 是对同一份库的只读查询函数。
+ */
+export function readQueuedMessages(query, ids) {
+  ids = ids.filter((id) => ID_RE.test(id));
+  const counts = new Map();
+  if (!ids.length) return counts;
+  const columns = new Set(query('PRAGMA table_info(agent_input_queue_snapshots)').map((row) => row.name));
+  if (!columns.has('session_id') || !columns.has('payload')) {
+    for (const id of ids) counts.set(id, null);
+    return counts;
+  }
+  for (const id of ids) counts.set(id, 0);
+  const list = ids.map((id) => `'${id}'`).join(',');
+  for (const row of query(`SELECT session_id, payload FROM agent_input_queue_snapshots WHERE session_id IN (${list})`)) {
+    let payload;
+    try { payload = JSON.parse(row.payload); } catch { payload = undefined; }
+    counts.set(row.session_id, Array.isArray(payload) ? payload.length : null);
+  }
+  return counts;
+}
+
+/** 检查本地工作树是否有未提交改动；路径在本机不存在视为干净，读取失败或 git 出错按脏处理（fail-closed）。 */
+export function isLocalWorktreeDirty(worktreePath, { spawn = spawnSync } = {}) {
+  if (typeof worktreePath !== 'string' || !worktreePath.trim()) return false;
+  if (!existsSync(worktreePath)) return false;
+  const p = spawn('git', ['--no-optional-locks', '-C', worktreePath, 'status', '--porcelain'], {
+    encoding: 'utf8',
+    timeout: 10_000,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+  });
+  if (p.error || p.status !== 0) return true;
+  return Boolean(p.stdout && p.stdout.trim());
+}
+
+/**
+ * 归档判定（纯函数）。缺失的保护证据或 PR 状态按保留处理。
+ * queuedMessages 只在本机闸门读过排队表时传：数字为排队条数，null 为读不到；不传时对账修复员沿用原来的派发会话条件。
+ */
 export function toGateDecision({ session, kind, prStates, botLinked = false, scheduleBound, workerBusy = false,
-  superseded = false, scheduledRun, closeout = false, lead, approveExecIssue, policy, nowMs = Date.now() }) {
+  superseded = false, scheduledRun, closeout = false, lead, approveExecIssue, queuedMessages,
+  userTakenOver = false, pendingInteraction = false, pendingUserTurn = false, lastTurnErrored = false, worktreeDirty = false,
+  policy, nowMs = Date.now() }) {
   if (!session) return { archive: false, reason: '会话不存在' };
   if (session.status !== 'active') return { archive: false, reason: '已不是活动会话' };
   if (session.pinned_at != null) return { archive: false, reason: '置顶会话由用户自己归档' };
@@ -357,18 +413,26 @@ export function toGateDecision({ session, kind, prStates, botLinked = false, sch
   if (session.source === 'bot' || botLinked) return { archive: false, reason: '伙伴会话归宿主管理' };
   if (scheduleBound !== false) return { archive: false, reason: '定时任务绑定情况不可确认为无绑定' };
   if (isRunning(session) || workerBusy) return { archive: false, reason: '正在运行' };
+  if (userTakenOver) return { archive: false, reason: '用户已亲自发言接管，由用户自己归档' };
+  if (queuedMessages !== undefined && queuedMessages !== 0) {
+    return { archive: false, reason: Number.isSafeInteger(queuedMessages) && queuedMessages > 0 ? `还有 ${queuedMessages} 条排队消息` : '排队消息读不到' };
+  }
+  if (pendingInteraction) return { archive: false, reason: '等待用户回答或审批' };
+  const fixer = isReconcileFixer({ session, kind }) && queuedMessages !== undefined;
+  if (!fixer && kind !== 'scheduled' && pendingUserTurn) return { archive: false, reason: '最新输入尚未完成回复' };
+  if (!fixer && kind !== 'scheduled' && lastTurnErrored) return { archive: false, reason: '最近一轮异常中断待排查' };
   const limits = Object.fromEntries(Object.entries(DEFAULT_ARCHIVE_POLICY).map(([name, minimum]) => [
     name, Number.isSafeInteger(policy?.[name]) ? Math.max(minimum, policy[name]) : minimum,
   ]));
-  if (kind === 'scheduled' && (!Number.isFinite(scheduledRun?.finishedAt) || scheduledRun?.userContinued)) {
+  if (kind === 'scheduled' && !fixer && (!Number.isFinite(scheduledRun?.finishedAt) || scheduledRun?.userContinued)) {
     return { archive: false, reason: '定时任务结束时间不可核实或用户已接续' };
   }
-  const idleMin = idleSince(session, nowMs, scheduledRun?.finishedAt);
-  const threshold = kind === 'scheduled'
+  const idleMin = idleSince(session, nowMs, fixer ? undefined : scheduledRun?.finishedAt);
+  const threshold = fixer ? FIXER_IDLE_MIN : kind === 'scheduled'
     ? (scheduledRun.notified === false ? limits.scheduledQuietMinutes : limits.scheduledNotifiedMinutes)
     : kind === 'watch-lead' || superseded ? WATCH_IDLE_MIN : limits.dispatchedMinutes;
   if (idleMin < threshold) return { archive: false, reason: `才停了 ${Math.floor(idleMin)} 分钟，不到 ${threshold === WATCH_IDLE_MIN ? '2 小时' : `${threshold} 分钟`}` };
-  if (approveExecIssue) {
+  if (approveExecIssue && !fixer) {
     const label = approveExecIssue.ref || `${approveExecIssue.slug ?? '?'}#${approveExecIssue.number ?? '?'}`;
     if (approveExecIssue.state !== 'OPEN' && approveExecIssue.state !== 'CLOSED') {
       return { archive: false, reason: `批准执行的 issue 状态读不到：${label}` };
@@ -387,8 +451,13 @@ export function toGateDecision({ session, kind, prStates, botLinked = false, sch
   if (unknown.length) return { archive: false, reason: `PR 状态读不到：${unknown.map((p) => `#${p.number}`).join('、')}` };
   const open = prStates.filter((p) => p.state === 'OPEN');
   if (open.length) return { archive: false, reason: `PR 还开着：${open.map((p) => `#${p.number}`).join('、')}` };
+  // 修复员是一次性的：不看【已收尾】，也不看它要处理的 issue 是否关闭，空闲满 2 小时即归档。
+  if (fixer) return { archive: true, reason: '对账修复员空闲满 2 小时' };
   if (kind === 'scheduled') return { archive: true, reason: '定时任务本轮已结束' };
-  if (prStates.length) return { archive: true, reason: `PR 已结束：${prStates.map((p) => `#${p.number}`).join('、')}` };
+  if (prStates.length) {
+    if (!closeout && worktreeDirty) return { archive: false, reason: '会话工作树仍有未提交改动' };
+    return { archive: true, reason: `PR 已结束：${prStates.map((p) => `#${p.number}`).join('、')}` };
+  }
   if (kind === 'dispatched' && closeout) return { archive: true, reason: '派发会话已标记收尾' };
   if (kind === 'worker' && closeout) return { archive: true, reason: 'Orca worker 已标记收尾' };
   if (kind === 'worker' && lead && !isRunning(lead)) {
@@ -403,7 +472,7 @@ export function toGateDecision({ session, kind, prStates, botLinked = false, sch
 
 // gate
 
-export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride, nowMs = Date.now(), policy = archivePolicy(), fresh = false, deferPrs = false } = {}) {
+export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride, nowMs = Date.now(), policy = archivePolicy(), fresh = false, deferPrs = false, isWorktreeDirty = isLocalWorktreeDirty } = {}) {
   const info = watchInfo ?? (watchPrsOverride ? { sessions: watchPrsOverride } : selectWatchSessionInfo());
   const watchSessions = info.sessions;
   const valid = [...new Set(ids)].filter((id) => ID_RE.test(id));
@@ -411,24 +480,41 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
   if (!valid.length) return decisions;
   const dbs = selectCindyDatabaseList();
   // 同一个会话在几个库里都有时，以排在前面（正在用）的库为准。
-  const firstOf = (query, key) => {
-    const found = new Map();
-    for (const db of dbs) for (const r of sql(db, query)) if (!found.has(r[key])) found.set(r[key], r);
-    return found;
-  };
   const allOf = (query) => dbs.flatMap((db) => sql(db, query));
   // 盯梢名单里的会话也要读：判断某个退役会话是否已被同 PR 的更新会话取代，需要它们的创建时间。
   const watchIds = [...watchSessions.keys()].filter((id) => ID_RE.test(id));
   const list = [...new Set([...valid, ...watchIds])].map((id) => `'${id}'`).join(',');
-  const workers = firstOf(`SELECT w.session_id, w.status, t.lead_session_id FROM orca_workers w LEFT JOIN orca_teams t ON t.id = w.team_id WHERE w.session_id IN (${list})`, 'session_id');
+  const validList = valid.map((id) => `'${id}'`).join(',');
+  const workers = new Map();
+  for (const db of dbs) {
+    const wCols = new Set(sql(db, 'PRAGMA table_info(orca_workers)').map((r) => r.name));
+    if (!wCols.has('session_id')) continue;
+    const tCols = new Set(sql(db, 'PRAGMA table_info(orca_teams)').map((r) => r.name));
+    const statusExpr = wCols.has('status') ? 'w.status' : 'NULL AS status';
+    const teamIdExpr = wCols.has('team_id') ? 'w.team_id' : 'NULL AS team_id';
+    const hasTeamJoin = wCols.has('team_id') && tCols.has('id');
+    const leadExpr = hasTeamJoin && tCols.has('lead_session_id') ? 't.lead_session_id' : 'NULL AS lead_session_id';
+    const teamStatusExpr = hasTeamJoin && tCols.has('status') ? 't.status AS team_status' : 'NULL AS team_status';
+    const joinClause = hasTeamJoin ? ' LEFT JOIN orca_teams t ON t.id = w.team_id' : '';
+    const rows = sql(db, `SELECT w.session_id, ${statusExpr}, ${teamIdExpr}, ${leadExpr}, ${teamStatusExpr} FROM orca_workers w${joinClause} WHERE w.session_id IN (${list})`);
+    for (const r of rows) if (!workers.has(r.session_id)) workers.set(r.session_id, r);
+  }
   const leads = [...new Set([...workers.values()].map((w) => w.lead_session_id).filter((id) => ID_RE.test(id ?? '')))];
   const sessionIds = [...new Set([...valid, ...watchIds, ...leads])].map((id) => `'${id}'`).join(',');
-  const sessions = firstOf(`SELECT id, status, source, orca_role, pinned_at, active_turn_started_at, active_turn_pid, last_turn_ended_at, last_activity_at, updated_at, created_at, title FROM sessions WHERE id IN (${sessionIds})`, 'id');
+  const sessions = new Map();
+  for (const db of dbs) {
+    const sCols = new Set(sql(db, 'PRAGMA table_info(sessions)').map((r) => r.name));
+    const worktreeExpr = sCols.has('worktree_path') ? 'worktree_path' : 'NULL AS worktree_path';
+    const rows = sql(db, `SELECT id, status, source, orca_role, pinned_at, active_turn_started_at, active_turn_pid, last_turn_ended_at, last_activity_at, updated_at, created_at, title, ${worktreeExpr} FROM sessions WHERE id IN (${sessionIds})`);
+    for (const r of rows) if (!sessions.has(r.id)) sessions.set(r.id, r);
+  }
   const firstMessages = new Map();
   for (const db of dbs) {
     const cols = new Set(sql(db, 'PRAGMA table_info(messages)').map((row) => row.name));
+    const metaCol = cols.has('agent_meta') ? 'agent_meta' : 'NULL AS agent_meta';
     const contentCol = cols.has('content') ? 'content' : 'NULL AS content';
-    const rows = sql(db, `WITH first AS (SELECT session_id, agent_meta, ${contentCol}, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY created_at, rowid) rn FROM messages WHERE role = 'user' AND session_id IN (${list}))
+    const rewind = cols.has('rewind_at') ? ' AND rewind_at IS NULL' : '';
+    const rows = sql(db, `WITH first AS (SELECT session_id, ${metaCol}, ${contentCol}, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY created_at, rowid) rn FROM messages WHERE role = 'user'${rewind} AND session_id IN (${list}))
       SELECT session_id, CASE WHEN json_valid(agent_meta) THEN json_extract(agent_meta, '$.origin.kind') END AS kind, content FROM first WHERE rn = 1`);
     for (const r of rows) if (!firstMessages.has(r.session_id)) firstMessages.set(r.session_id, r);
   }
@@ -439,15 +525,23 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
   for (const db of dbs) {
     const query = (statement) => sql(db, statement);
     for (const id of readScheduleBindings(query, valid)) bound.add(id);
-    for (const { id } of query(`SELECT id FROM sessions WHERE id IN (${list})`)) {
+    for (const { id } of query(`SELECT id FROM sessions WHERE id IN (${validList})`)) {
       if (activity.has(id)) continue;
       const origin = origins.get(id);
       const worker = sessions.get(id)?.orca_role === 'worker';
-      if (origin === 'session' || origin === 'scheduler' || (worker && origin !== 'user')) {
-        activity.set(id, readArchiveActivity(query, id, origin, { worker }));
-      }
+      activity.set(id, readArchiveActivity(query, id, origin, { worker }));
     }
   }
+  // 所有候选会话都要看排队消息：以会话所在的第一份库为准；那份库的排队表认不出来就记为读不到。
+  const queued = new Map();
+  const presentIds = valid.filter((id) => sessions.has(id));
+  for (const db of dbs) {
+    const pending = presentIds.filter((id) => !queued.has(id));
+    if (!pending.length) break;
+    const here = sql(db, `SELECT id FROM sessions WHERE id IN (${pending.map((id) => `'${id}'`).join(',')})`).map((row) => row.id);
+    if (here.length) for (const [id, count] of readQueuedMessages((statement) => sql(db, statement), here)) queued.set(id, count);
+  }
+  for (const id of presentIds) if (!queued.has(id)) queued.set(id, null);
   const refIds = [...valid, ...leads].map((id) => `'${id}'`).join(',');
   const refs = new Map();
   for (const r of allOf(`SELECT session_id, owner, repo, pr_number FROM session_pr_refs WHERE removed_at IS NULL AND session_id IN (${refIds})`)) {
@@ -485,6 +579,24 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
   for (const id of valid) {
     const session = sessions.get(id);
     const worker = workers.get(id);
+    const lead = worker?.lead_session_id ? sessions.get(worker.lead_session_id) : undefined;
+    const isOrcaOrphan = Boolean(
+      session?.orca_role === 'worker'
+      && worker?.team_status === 'active'
+      && (!lead || lead.status === 'archived' || lead.status === 'deleted'),
+    );
+    const orphanMeta = isOrcaOrphan
+      ? { orcaOrphan: true, teamId: worker.team_id ?? null, leadSessionId: worker.lead_session_id ?? null }
+      : {};
+    if (isOrcaOrphan) {
+      decisions.set(id, {
+        archive: false,
+        reason: 'Orca 活跃团队孤儿 worker（lead 已归档或缺失）',
+        ...orphanMeta,
+        title: session?.title,
+      });
+      continue;
+    }
     const kind = session ? toSessionKind({ session, origin: origins.get(id), watchLead: watchSessions.has(id) }) : 'user';
     const superseded = isSuperseded(id);
     // 盯梢开的会话按盯梢登记的 PR 判断（会话就是为这个 PR 开的），聊天里顺带提到的其他 PR 不算；
@@ -492,18 +604,28 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
     const own = watchSessions.get(id) ?? refs.get(id) ?? (worker?.lead_session_id ? (watchSessions.get(worker.lead_session_id) ?? refs.get(worker.lead_session_id)) : undefined);
     // 已被取代的退役会话不看 PR 状态，也就不必去查 GitHub。
     const prRefs = kind === 'user' || !session || superseded ? [] : [...(own?.values() ?? [])];
-    const issueRef = kind === 'user' || !session ? null : parseApproveExecIssue(firstMessages.get(id)?.content);
+    const issueRef = kind === 'user' || !session || isReconcileFixer({ session, kind }) ? null : parseApproveExecIssue(firstMessages.get(id)?.content);
+    const act = activity.get(id);
     const input = { session, kind, botLinked: linked.has(id), scheduleBound: bound.has(id),
-      workerBusy: worker?.status === 'running', lead: sessions.get(worker?.lead_session_id), superseded, ...activity.get(id), policy, nowMs };
-    // Check local protections before doing any network work. An invalid reference stays unknown.
-    const eligible = toGateDecision({
-      ...input,
+      workerBusy: worker?.status === 'running', lead, superseded, ...act, worktreeDirty: false,
+      ...(queued.has(id) && { queuedMessages: queued.get(id) }), policy, nowMs };
+    const optimisticArgs = {
       approveExecIssue: issueRef ? { ...issueRef, state: 'CLOSED', verdict: 'FINAL' } : null,
       prStates: prRefs.map(p => ({ number: p.number, state: p.slug ? 'MERGED' : 'UNKNOWN' })),
-    });
+    };
+    // Check cheap local protections before invoking git or doing any network work. An invalid reference stays unknown.
+    let eligible = toGateDecision({ ...input, ...optimisticArgs });
     if (!eligible.archive) {
-      decisions.set(id, { ...eligible, title: session?.title });
+      decisions.set(id, { ...eligible, ...orphanMeta, title: session?.title });
       continue;
+    }
+    if (prRefs.length > 0 && !act?.closeout && session?.worktree_path) {
+      input.worktreeDirty = isWorktreeDirty(session.worktree_path);
+      eligible = toGateDecision({ ...input, ...optimisticArgs });
+      if (!eligible.archive) {
+        decisions.set(id, { ...eligible, ...orphanMeta, title: session?.title });
+        continue;
+      }
     }
     let approveExecIssue = null;
     if (issueRef) {
@@ -516,12 +638,12 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
           approveExecIssue,
           prStates: prRefs.map(p => ({ number: p.number, state: p.slug ? 'MERGED' : 'UNKNOWN' })),
         });
-        decisions.set(id, { ...decision, title: session?.title });
+        decisions.set(id, { ...decision, ...orphanMeta, title: session?.title });
         continue;
       }
     }
     if (!prRefs.length || deferPrs) {
-      decisions.set(id, { ...eligible, title: session?.title,
+      decisions.set(id, { ...eligible, ...orphanMeta, title: session?.title,
         ...(deferPrs && prRefs.length && { pendingPrs: prRefs.map(({ slug, number }) => ({ slug, number })) }) });
       continue;
     }
@@ -531,7 +653,7 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
       return { number, state: liveStates.get(key) };
     });
     const decision = toGateDecision({ ...input, approveExecIssue, prStates });
-    decisions.set(id, { ...decision, title: session?.title });
+    decisions.set(id, { ...decision, ...orphanMeta, title: session?.title });
   }
   if (!fresh && !deferPrs) writeCache(cache);
   return decisions;
@@ -556,52 +678,156 @@ export function readScheduleBindings(query, ids) {
 export function readArchiveActivity(query, id, origin, { worker = false } = {}) {
   if (!ID_RE.test(id)) return {};
   const messages = new Set(query('PRAGMA table_info(messages)').map((row) => row.name));
-  if ((origin === 'session' || (worker && origin !== 'user')) && messages.has('content')) {
-    const rewind = messages.has('rewind_at') ? ' AND rewind_at IS NULL' : '';
-    const [last, previous] = query(`SELECT role, CASE WHEN role = 'assistant' THEN content END AS content, created_at FROM messages WHERE session_id = '${id}'
-      AND role IN ('user', 'assistant')${rewind} ORDER BY created_at DESC LIMIT 2`);
-    return { closeout: last?.role === 'assistant' && !(previous?.role === 'user' && previous.created_at === last.created_at)
-      && hasCloseoutMarker(last.content) };
+  const rewind = messages.has('rewind_at') ? ' AND rewind_at IS NULL' : '';
+  const result = {};
+  if (messages.has('role') && messages.has('created_at')) {
+    const metaExpr = messages.has('agent_meta') ? 'agent_meta' : 'NULL';
+    const [humanFollowup] = query(`WITH ordered_users AS (
+      SELECT ${metaExpr} AS agent_meta, ROW_NUMBER() OVER (ORDER BY created_at, rowid) AS rn
+      FROM messages
+      WHERE session_id = '${id}' AND role = 'user'${rewind}
+    )
+    SELECT 1 AS hit FROM ordered_users
+    WHERE rn > 1 AND (
+      CASE WHEN agent_meta IS NULL OR NOT json_valid(agent_meta) THEN 1
+        ELSE COALESCE(json_extract(agent_meta, '$.origin.kind'), 'user') = 'user' END
+    )
+    LIMIT 1`);
+    result.userTakenOver = Boolean(humanFollowup);
+    const [latestInteraction] = query(`SELECT role FROM messages WHERE session_id = '${id}'
+      AND role IN ('ask_user', 'plan_review', 'user', 'assistant')${rewind}
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`);
+    result.pendingInteraction = latestInteraction?.role === 'ask_user' || latestInteraction?.role === 'plan_review';
+
+    const contentExpr = messages.has('content') ? "CASE WHEN role = 'assistant' THEN content END AS content" : 'NULL AS content';
+    const [last, previous] = query(`SELECT role, ${contentExpr}, created_at FROM messages WHERE session_id = '${id}'
+      AND role IN ('user', 'assistant')${rewind} ORDER BY created_at DESC, rowid DESC LIMIT 2`);
+    result.pendingUserTurn = last?.role === 'user';
+    if ((origin === 'session' || (worker && origin !== 'user')) && messages.has('content')) {
+      result.closeout = last?.role === 'assistant'
+        && !(previous?.role === 'user' && previous.created_at === last.created_at)
+        && hasCloseoutMarker(last.content);
+    }
+
+    const [lastError] = query(`SELECT created_at FROM messages WHERE session_id = '${id}'
+      AND role = 'error'${rewind} ORDER BY created_at DESC, rowid DESC LIMIT 1`);
+    const [lastAssistant] = query(`SELECT created_at FROM messages WHERE session_id = '${id}'
+      AND role = 'assistant'${rewind} ORDER BY created_at DESC, rowid DESC LIMIT 1`);
+    result.lastTurnErrored = Boolean(lastError && (!lastAssistant || lastError.created_at >= lastAssistant.created_at));
   }
-  if (origin !== 'scheduler' || !query('PRAGMA table_info(schedule_runs)').length) return {};
-  const [run, prior] = query(`SELECT id, fired_at, finished_at, status FROM schedule_runs WHERE session_id = '${id}' ORDER BY fired_at DESC LIMIT 2`);
-  if (!run || prior || !['success', 'failed', 'aborted', 'interrupted', 'skipped'].includes(run.status) ||
-      !Number.isFinite(run.fired_at) || !Number.isFinite(run.finished_at) || run.finished_at < run.fired_at) return {};
-  const extra = query(`SELECT COUNT(*) AS count FROM messages WHERE session_id = '${id}' AND role = 'user'`)[0];
-  // Cindy 在内存里记录本轮的静默决定。只有同一轮留下成功回执且未请求提醒时，才按静默处理。
-  let notified = run.status === 'skipped' ? false : undefined;
-  if (run.status === 'success' && ID_RE.test(run.id) && messages.has('content')) {
-    const toolRows = query(`SELECT role, content FROM messages WHERE session_id = '${id}'
-      AND created_at BETWEEN ${run.fired_at} AND ${run.finished_at}
-      AND ((role = 'tool_use' AND content LIKE '%schedule_notify_current_run%')
-        OR (role = 'tool_result' AND CASE WHEN json_valid(content) THEN json_extract(content, '$.data.silenced') = 1 ELSE 0 END))`);
-    if (toolRows.some((row) => row.role === 'tool_use')) notified = true;
-    else if (toolRows.some((row) => {
-      try {
-        const result = JSON.parse(row.content);
-        return result?.ok === true && result.data?.silenced === true && result.data.runId === run.id;
-      } catch { return false; }
-    })) notified = false;
+  if (origin === 'scheduler' && query('PRAGMA table_info(schedule_runs)').length) {
+    const [run, prior] = query(`SELECT id, fired_at, finished_at, status FROM schedule_runs WHERE session_id = '${id}' ORDER BY fired_at DESC LIMIT 2`);
+    if (run && !prior && ['success', 'failed', 'aborted', 'interrupted', 'skipped'].includes(run.status) &&
+        Number.isFinite(run.fired_at) && Number.isFinite(run.finished_at) && run.finished_at >= run.fired_at) {
+      const extra = query(`SELECT COUNT(*) AS count FROM messages WHERE session_id = '${id}' AND role = 'user'${rewind}`)[0];
+      // Cindy 在内存里记录本轮的静默决定。只有同一轮留下成功回执且未请求提醒时，才按静默处理。
+      let notified = run.status === 'skipped' ? false : undefined;
+      if (run.status === 'success' && ID_RE.test(run.id) && messages.has('content')) {
+        const toolRows = query(`SELECT role, content FROM messages WHERE session_id = '${id}'
+          AND created_at BETWEEN ${run.fired_at} AND ${run.finished_at}${rewind}
+          AND ((role = 'tool_use' AND content LIKE '%schedule_notify_current_run%')
+            OR (role = 'tool_result' AND CASE WHEN json_valid(content) THEN json_extract(content, '$.data.silenced') = 1 ELSE 0 END))`);
+        if (toolRows.some((row) => row.role === 'tool_use')) notified = true;
+        else if (toolRows.some((row) => {
+          try {
+            const parsed = JSON.parse(row.content);
+            return parsed?.ok === true && parsed.data?.silenced === true && parsed.data.runId === run.id;
+          } catch { return false; }
+        })) notified = false;
+      }
+      result.scheduledRun = { finishedAt: run.finished_at, notified, userContinued: extra.count !== 1 };
+    }
   }
-  return { scheduledRun: { finishedAt: run.finished_at, notified, userContinued: extra.count !== 1 } };
+  return result;
+}
+
+const STALE_USER_IDLE_DAYS = 7;
+
+function discoverStaleUserSessions(db, { nowMs = Date.now(), idleDaysThreshold = STALE_USER_IDLE_DAYS } = {}) {
+  const sessionCols = new Set(sql(db, 'PRAGMA table_info(sessions)').map((r) => r.name));
+  const msgCols = new Set(sql(db, 'PRAGMA table_info(messages)').map((r) => r.name));
+  if (!sessionCols.has('id') || !msgCols.has('session_id') || !msgCols.has('agent_meta')) {
+    return { count: 0, sample: [] };
+  }
+  const hasBotLinks = sql(db, 'PRAGMA table_info(bot_session_links)').some((r) => r.name === 'session_id');
+  const botFilter = hasBotLinks ? ' AND NOT EXISTS (SELECT 1 FROM bot_session_links b WHERE b.session_id = s.id)' : '';
+  const sourceFilter = sessionCols.has('source') ? " AND (s.source IS NULL OR s.source != 'bot')" : '';
+  const pinnedFilter = sessionCols.has('pinned_at') ? ' AND s.pinned_at IS NULL' : '';
+  const workerFilter = sessionCols.has('orca_role') ? " AND (s.orca_role IS NULL OR s.orca_role != 'worker')" : '';
+  const rewindFilter = msgCols.has('rewind_at') ? ' AND rewind_at IS NULL' : '';
+  const pickCol = (col) => (sessionCols.has(col) ? `s.${col}` : `NULL AS ${col}`);
+  const rows = sql(db, `
+    WITH first_user AS (
+      SELECT session_id, agent_meta,
+        ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY created_at, rowid) AS rn
+      FROM messages
+      WHERE role = 'user'${rewindFilter}
+    )
+    SELECT s.id, ${pickCol('title')}, ${pickCol('active_turn_started_at')}, ${pickCol('active_turn_pid')},
+      ${pickCol('last_turn_ended_at')}, ${pickCol('last_activity_at')}, ${pickCol('updated_at')}
+    FROM sessions s
+    JOIN first_user fu ON fu.session_id = s.id AND fu.rn = 1
+    WHERE s.status = 'active'${pinnedFilter}${sourceFilter}${workerFilter}${botFilter}
+      AND (fu.agent_meta IS NULL OR CASE WHEN json_valid(fu.agent_meta)
+        THEN COALESCE(json_extract(fu.agent_meta, '$.origin.kind'), 'user') = 'user' ELSE 0 END)
+  `);
+  const candidateIds = rows.map((row) => row.id);
+  const scheduleBound = new Set();
+  if (candidateIds.length) {
+    const schedCols = new Set(sql(db, 'PRAGMA table_info(schedules)').map((r) => r.name));
+    const runCols = new Set(sql(db, 'PRAGMA table_info(schedule_runs)').map((r) => r.name));
+    const hasSchedules = ['id', 'target_session_id', 'skip_log_session_id', 'persistent_session'].every((c) => schedCols.has(c));
+    const hasRuns = ['session_id', 'schedule_id'].every((c) => runCols.has(c));
+    if (hasSchedules && hasRuns) {
+      for (const id of readScheduleBindings((statement) => sql(db, statement), candidateIds)) scheduleBound.add(id);
+    }
+  }
+  const minIdleMin = idleDaysThreshold * 24 * 60;
+  const stale = [];
+  for (const row of rows) {
+    if (scheduleBound.has(row.id)) continue;
+    if (isRunning(row)) continue;
+    const idleMin = idleSince(row, nowMs);
+    if (idleMin < minIdleMin) continue;
+    stale.push({
+      id: row.id,
+      title: String(row.title || '').slice(0, 80),
+      idleDays: Math.floor(idleMin / (24 * 60)),
+    });
+  }
+  stale.sort((a, b) => b.idleDays - a.idleDays || a.id.localeCompare(b.id));
+  return { count: stale.length, sample: stale.slice(0, 5) };
 }
 
 function discoverArchives({ nowMs = Date.now(), policy, fresh = false, deferPrs = false } = {}) {
-  const ids = sql(selectCindyDatabase(), `SELECT s.id FROM sessions s
+  const activeDb = selectCindyDatabase();
+  const ids = sql(activeDb, `SELECT s.id FROM sessions s
     WHERE s.status = 'active' AND s.pinned_at IS NULL AND (s.orca_role = 'worker' OR EXISTS (
       SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.role = 'user' AND json_valid(m.agent_meta)
       AND json_extract(m.agent_meta, '$.origin.kind') IN ('session', 'scheduler')
     ))`).map((row) => row.id);
   const lines = [];
   const pending = [];
+  const orcaOrphans = [];
   for (const [id, decision] of judgeSessions(ids, { nowMs, policy, fresh, deferPrs })) {
+    if (decision.orcaOrphan) {
+      orcaOrphans.push({
+        id,
+        title: decision.title || '',
+        teamId: decision.teamId ?? null,
+        leadSessionId: decision.leadSessionId ?? null,
+        reason: decision.reason || 'Orca 活跃团队孤儿 worker（lead 已归档或缺失）',
+      });
+      continue;
+    }
     if (!decision.archive) continue;
     const line = ['ARCHIVE_SESSION', id, decision.title || '', decision.reason]
       .map((field) => field.replace(/[|\r\n]/g, ' ')).join('|');
     if (decision.pendingPrs) pending.push({ line, refs: decision.pendingPrs });
     else lines.push(line);
   }
-  return { lines, pending };
+  const staleUserSessions = discoverStaleUserSessions(activeDb, { nowMs });
+  return { lines, pending, orcaOrphans, staleUserSessions };
 }
 
 export function listLocalArchives(options) {
@@ -690,12 +916,13 @@ export function filterLines(lines, judge = judgeSessions) {
     const many = line.match(LEADS);
     if (one) {
       const d = decisions.get(one[2]);
-      if (d?.archive) kept.push(line); else skipped.push([one[2], d?.reason ?? '没有判定结果']);
+      if (d?.archive && !d?.orcaOrphan) kept.push(line);
+      else skipped.push([one[2], d?.orcaOrphan ? 'Orca 活跃团队孤儿 worker（需先处理所属团队）' : (d?.reason ?? '没有判定结果')]);
     } else if (many) {
       const pass = many[1].split(',').filter(Boolean).filter((id) => {
         const d = decisions.get(id);
-        if (!d?.archive) skipped.push([id, d?.reason ?? '没有判定结果']);
-        return d?.archive;
+        if (!d?.archive || d?.orcaOrphan) skipped.push([id, d?.orcaOrphan ? 'Orca 活跃团队孤儿 worker（需先处理所属团队）' : (d?.reason ?? '没有判定结果')]);
+        return d?.archive && !d?.orcaOrphan;
       });
       if (pass.length) kept.push(`WATCH_LEADS|${pass.join(',')}${many[2]}`);
     } else kept.push(line);

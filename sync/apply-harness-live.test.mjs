@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { GH_BODY_GUARD_MARKER_END, GH_BODY_GUARD_MARKER_START, GIT_GUARD_MARKER_END, GIT_GUARD_MARKER_START, RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, RM_GUARD_MARKER_END, RM_GUARD_MARKER_START, applyHarnessLive, applyRmGuard, installSkills, mergeCodexConfigToml, retargetDirLink, renderClaudeSettings, sanitizeLegacyDenyRules, toShellPosixPath, upsertManagedBlock, validateTomlSyntax } from './apply-harness-live.mjs';
+import { GH_BODY_GUARD_MARKER_END, GH_BODY_GUARD_MARKER_START, GIT_GUARD_MARKER_END, GIT_GUARD_MARKER_START, RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, RM_GUARD_MARKER_END, RM_GUARD_MARKER_START, applyHarnessLive, applyRmGuard, installSkills, mergeCodexConfigToml, retargetDirLink, renderClaudeSettings, sanitizeLegacyAllowRules, sanitizeLegacyDenyRules, toShellPosixPath, upsertManagedBlock, validateTomlSyntax } from './apply-harness-live.mjs';
 
 test('backs up and links all nine task workflow entries at their existing paths', (context) => {
   const homeDir = mkdtempSync(join(tmpdir(), 'harness-task-workflow-'));
@@ -1442,4 +1442,96 @@ test('SC2: runtime files the repo would not ignore are not copied and the machin
   assert.equal(realOf(f.claudeActive), realOf(join(f.legacyRepo, 'skills')), 'claude-active must stay on the old checkout');
   assert.equal(existsSync(join(f.workbench, 'skills/pr-merge/partner.json')), false, 'nothing is copied when any path is unignored');
   assert.equal(execFileSync('git', ['-C', f.workbench, 'status', '--porcelain'], { encoding: 'utf8' }), '');
+});
+
+test('#364 SC1: sanitizeLegacyAllowRules drops single-slash broken rules and duplicates while keeping valid allow rules', () => {
+  const input = [
+    'Read(/**/__pycache__/**)',
+    'Edit(/**/__pycache__/**)',
+    'Read(/**/node_modules/**)',
+    'Read(/**/.venv/**)',
+    'Read(/**/venv/**)',
+    'Edit(/.claude/**)',
+    'Read(/.claude/**)',
+    'Write(/.claude/**)',
+    'Read(/Users/p/.claude/**)',
+    'Edit(/Users/p/.claude/**)',
+    'Read(/home/cindy/.claude/**)',
+    'Read(/root/.ssh/**)',
+    'Read(C:/Users/Administrator/.claude/**)',
+    'Edit(C:\\Users\\Administrator\\.claude/**)',
+    'Read',
+    'Edit(**/.claude/**)',
+    'Read(**/.claude/**)',
+    'Read(~/.claude/**)',
+    'Edit(~/.claude/**)',
+    'Read(//root/.ssh/**)',
+    'Bash(git status)',
+    'Edit(**/.claude/**)',
+    'Read',
+  ];
+  const cleaned = sanitizeLegacyAllowRules(input);
+  assert.deepEqual(cleaned, [
+    'Read',
+    'Edit(**/.claude/**)',
+    'Read(**/.claude/**)',
+    'Read(~/.claude/**)',
+    'Edit(~/.claude/**)',
+    'Read(//root/.ssh/**)',
+    'Bash(git status)',
+  ]);
+  // Idempotent on second pass
+  assert.deepEqual(sanitizeLegacyAllowRules(cleaned), cleaned);
+});
+
+test('#364 SC1: renderClaudeSettings cleans permissions.allow, injects envDefaults without overwriting non-empty env, and merges Edit credential deny locks', () => {
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const shared = JSON.parse(readFileSync(join(repoRoot, 'claude', 'settings.shared.json'), 'utf8'));
+
+  // Case 1: missing env and dirty permissions.allow -> injects default and cleans allow idempotently
+  const existing1 = {
+    permissions: {
+      allow: [
+        'Read(/**/__pycache__/**)',
+        'Edit(/.claude/**)',
+        'Read(/Users/p/.claude/**)',
+        'Edit(**/.claude/**)',
+        'Bash(*)',
+        'Bash(*)',
+      ],
+      deny: ['Edit(/Users/p/.ssh/id_*)'],
+    },
+  };
+  const first = renderClaudeSettings(existing1, shared, { ...paths, platform: 'darwin' });
+  assert.deepEqual(first.permissions.allow, ['Edit(**/.claude/**)', 'Bash(*)']);
+  assert.equal(first.env.CLAUDE_CODE_THRIFTY_SONIC, '0');
+  assert.ok(first.permissions.deny.includes('Edit(**/.env)'));
+  assert.ok(first.permissions.deny.includes('Edit(~/.claude/.credentials.json*)'));
+  assert.equal(first.permissions.deny.some((r) => r.startsWith('Write(')), false);
+  assert.equal(first.permissions.deny.includes('Edit(/Users/p/.ssh/id_*)'), false);
+  const second = renderClaudeSettings(first, shared, { ...paths, platform: 'darwin' });
+  assert.deepEqual(second, first);
+
+  // Case 2: empty/whitespace env value gets filled, while non-empty host env values are preserved
+  const existing2 = {
+    env: {
+      ANTHROPIC_API_KEY: 'keep-secret',
+      CLAUDE_CODE_THRIFTY_SONIC: '   ',
+    },
+  };
+  const rendered2 = renderClaudeSettings(existing2, shared, { ...paths, platform: 'darwin' });
+  assert.equal(rendered2.env.ANTHROPIC_API_KEY, 'keep-secret');
+  assert.equal(rendered2.env.CLAUDE_CODE_THRIFTY_SONIC, '0');
+  assert.equal(Object.prototype.hasOwnProperty.call(rendered2.permissions, 'allow'), false);
+
+  // Case 3: existing non-empty CLAUDE_CODE_THRIFTY_SONIC must NOT be overwritten
+  const existing3 = {
+    env: {
+      ANTHROPIC_API_KEY: 'keep-secret',
+      CLAUDE_CODE_THRIFTY_SONIC: '1',
+    },
+  };
+  const rendered3 = renderClaudeSettings(existing3, shared, { ...paths, platform: 'darwin' });
+  assert.equal(rendered3.env.ANTHROPIC_API_KEY, 'keep-secret');
+  assert.equal(rendered3.env.CLAUDE_CODE_THRIFTY_SONIC, '1');
 });

@@ -2,7 +2,7 @@
 
 派实机手测前读这一份。先按下面两张表把用例分成「自动化 / 会话可测」和「人工手测」，只派机器能稳定跑的那份；纯手势拖拽类直接列给用户。
 
-来源：Mivo 画布边界 #2089 两轮 Pro 手测（2026-11-12、11-15）及 现行全设备分工（`m3max` 与 `m4-pro` 承接 `cindy-mac`，`praise-playstation` 承接 `cindy-windows` 与 Windows 浏览器冒烟，`cindy-cloud` 承接 `cindy-linux` 国模桌面手测；Linux 自动化回归由 GitHub Actions CI 承接，`praise-cloud` 纯作 Claude 网关不跑测试）。
+来源：Mivo 画布边界 #2089 两轮 Pro 手测（2026-11-12、11-15）及现行全设备分工（`m3max` 与 `m4-pro` 承接 `cindy-mac`，`praise-playstation` 承接 `cindy-windows` 与 Windows 浏览器冒烟，`SG-Cindy`（`cindy-sg-cindy`，走 `domesticOnly` 国模白名单）承接 `cindy-linux` `:99` 国模桌面手测，`SG-Google`（`praise-cloud-sg`，`:1`）分担 Linux 测试与 Cindy AI 国模验证；Linux 自动化回归由 GitHub Actions CI 承接，`US-Google`（`praise-cloud`）与 `US-Linux`（`bwh-la`）严禁跑测试）。
 
 ## 机器能测
 
@@ -13,7 +13,7 @@
 | 点击、截图、读文字 | 截图会慢一拍，每次操作后补拍一次再判断 |
 | 读画布数据 | 直接只读作品库里的画布 JSON，不用 Agent 快照（见下表） |
 | Windows 打包、分片单测与真浏览器夹具冒烟 | 在作者 Mac 的仓库目录里跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh run win --ref <提交> --cmd "<命令>"`（要在 Windows 上交互排查时再 `send_to_session` 派往 `Praise-Playstation`），验证 CRLF/路径分隔符、`cindyplugin/build.sh` 与 Chrome 夹具；**严禁触碰 `LocationLock` 定位锁** |
-| Linux 自动化回归与国模桌面手测 | 自动化回归走 GitHub Actions Linux CI；需 Linux 实机点界面手测时，在作者 Mac 跑 `bash ~/.claude/scripts/fleet/handtest-cindy-cloud.sh run --ref <提交> --cmd "<启动命令>"` 并在 `CindyCloud` 派 `praise-handtest`（严禁往 `praise-cloud` 派测试） |
+| Linux 自动化回归与国模桌面手测 | 自动化回归走 GitHub Actions Linux CI；需 Linux 实机点界面手测时，在作者 Mac 跑 `bash ~/.claude/scripts/fleet/handtest-cindy-cloud.sh run --ref <提交> --cmd "<启动命令>"`（默认 `SG-Cindy` `cindy-sg-cindy` `:99`，可加 `--host praise-cloud-sg` 送往 `SG-Google` `:1`）并在 `SG-Cindy` / `SG-Google` 派 `praise-handtest`（`SG-Cindy` 走 `domesticOnly` 国模白名单；严禁往 `US-Google` `praise-cloud` 或 `US-Linux` `bwh-la` 派测试） |
 
 ## 机器做不到（直接列成人工项）
 
@@ -28,7 +28,7 @@
 
 ## 派工包里要写的
 
-- 派之前先在目标电脑跑设备体检：Mac（`m3max` / `m4-pro`）用 `ssh <别名> 'bash -s' < ~/AI-Agent/Claude/capabilities/source/scripts/device-preflight.sh`（`m3max` 额外确认剩余磁盘 `≥ 50 GB`），Windows 测试机在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck win` 体检，Linux 手测机跑 `bash ~/.claude/scripts/fleet/handtest-cindy-cloud.sh status` 查看状态（脚本会自己连过去，不用先登录测试机）。有 MISSING 先补齐或换电脑；各设备现状见 `~/AI-Agent/Claude/reference/devices/device-toolchain.md`。
+- 派之前先在目标电脑跑设备体检：Mac（`m3max` / `m4-pro`）用 `ssh <别名> 'bash -s' < ~/AI-Agent/Claude/capabilities/source/scripts/device-preflight.sh`（`m3max` 额外确认剩余磁盘 `≥ 50 GB`），Windows 测试机在作者 Mac 上跑 `bash ~/.claude/scripts/fleet/fleet-pr-test.sh selfcheck win` 体检，Linux 手测机跑 `bash ~/.claude/scripts/fleet/handtest-cindy-cloud.sh status` 查看状态（默认检查 `SG-Cindy` `cindy-sg-cindy`，查 `SG-Google` 加 `--host praise-cloud-sg`；脚本会自己连过去，不用先登录测试机）。有 MISSING 先补齐或换电脑；各设备现状见 `~/AI-Agent/Claude/reference/devices/device-toolchain.md`。
 - 装包由目标电脑上的主会话做，Worker 只打包。Worker 自己调 `ghost_forge_install` 会被系统直接拒（`MUTATION_CANCELLED`），用户在 lead 会话里的同意传不到 Worker。Worker 打好包以后报 dist 路径，主会话装好再通知它继续。
 - 付费生成次数上限。
 - 打开面板会自动整理当前画布，可能动到别人的画布。开工前确认当前画布就是夹具画布。

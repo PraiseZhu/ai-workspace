@@ -1,7 +1,6 @@
 ---
 name: agy-boost
-description: >-
-  触发词「死磕」（消息以「死磕」开头，或明确要求死磕某个疑难 Bug、偶发竞态、性能回退或复杂算法）。在 Antigravity 本机会话（如 Cindy 远程控制 PC Praise-Playstation）中调用原生 boost 或 define_subagent/invoke_subagent 走纵向深挖闭环：先定性分流 DeepInvestigator（只读查因）与 DeepCoder（干净上下文攻关），再经独立对抗挑刺与回炉修复（上限 2 轮），最后强制撤修红/加修绿终验。日常闲聊提到死磕不触发。
+description: 触发词「死磕」（开头或明确要求死磕疑难 Bug/偶发竞态/性能回退/复杂算法）。在 Antigravity 本机会话调原生 boost 或 subagent 走纵向闭环：先分流 DeepInvestigator 查因与 DeepCoder 攻关，经对抗挑刺与修复（上限 2 轮）后撤修红/加修绿终验。日常闲聊不触发。
 category: workflow
 priority: normal
 project: global

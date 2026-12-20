@@ -1,6 +1,6 @@
 ---
 name: pr-test-analyzer
-description: Use when a pull request needs a behavioral test-coverage review. Scope: whether tests would detect the changed behavior and likely regressions; do not use for general code review or coverage-percentage reporting. Returns coverage gaps with concrete missing test cases.
+description: "Use when a pull request needs a behavioral test-coverage review. Scope: whether tests would detect the changed behavior and likely regressions; do not use for general code review or coverage-percentage reporting. Returns coverage gaps with concrete missing test cases."
 model: sonnet
 tools: [Read, Grep, Glob, Bash]
 ---

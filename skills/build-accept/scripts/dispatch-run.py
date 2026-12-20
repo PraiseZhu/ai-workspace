@@ -11,6 +11,13 @@
   BUILD_ACCEPT_TARGET_SESSION_ID  BUILD 主会话 ID（默认 <session-id:build>，见本机配置）
   BUILD_ACCEPT_STATE_DIR          状态目录（默认 ~/.claude/state/build-accept）
   BUILD_ACCEPT_OPUS_DEVICE_ID     Opus 订阅池设备 ID（默认 <device-id:google-cloud>，见本机配置）
+  BUILD_ACCEPT_QUIET_WINDOW       夜间静默窗（默认 00:00-08:30，可跨午夜如 22:00-07:00；off 关闭）
+  BUILD_ACCEPT_QUIET_TZ           静默窗时区（默认 Asia/Shanghai）
+
+参数：--dry-run 只读演算；--ignore-quiet-window 本轮无视静默窗；--now <ISO 时间> 用指定时间判断静默窗（测试与干跑用）。
+静默窗内整轮跳过：不抢锁、不调 dispatch.mjs、不读写状态文件、不发消息，回执 {"skipped":"quiet_window",...}
+在脚本模式下作为 cindy-script/1 complete 帧的 resultText 发出（宿主对 stdout 是严格 JSONL 协议），
+命令行模式下直接打印一行，均 exit 0；待派队列原样留在看板上，窗外第一轮照常派出。
 """
 from __future__ import annotations
 
@@ -18,12 +25,14 @@ import fcntl
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 APPROVE_EXEC_LIB = SCRIPTS_DIR.parents[1] / "approve-exec" / "scripts" / "lib"
@@ -45,10 +54,117 @@ DEFAULT_OPUS_DEVICE_ID = str(_LOCAL_DEVICES.get("google-cloud") or _LOCAL_DEVICE
 DEDUPE_WINDOW_SEC = 24 * 3600
 STATE_FILE_NAME = "dispatch-state.json"
 LOCK_FILE_NAME = "dispatch.lock"
+DEFAULT_QUIET_WINDOW = "00:00-08:30"
+DEFAULT_QUIET_TZ = "Asia/Shanghai"
+_QUIET_OFF = {"off", "none", "disabled", "0"}
 
 
 class DispatchRunError(RuntimeError):
     pass
+
+
+def parse_quiet_window(spec: str | None) -> tuple[int, int] | None:
+    """解析 `HH:MM-HH:MM`（起点含、终点不含，可跨午夜）；off/none/disabled/0 返回 None；格式不对抛错。"""
+    text = (spec or "").strip() or DEFAULT_QUIET_WINDOW
+    if text.lower() in _QUIET_OFF:
+        return None
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})", text)
+    if not m:
+        raise DispatchRunError(f"夜间静默窗格式应为 HH:MM-HH:MM 或 off：{text!r}")
+    h1, m1, h2, m2 = (int(x) for x in m.groups())
+    if h1 > 23 or m1 > 59 or h2 > 24 or m2 > 59 or (h2 == 24 and m2 != 0):
+        raise DispatchRunError(f"夜间静默窗时间越界：{text!r}")
+    start, end = h1 * 60 + m1, h2 * 60 + m2
+    if start == end % 1440:
+        raise DispatchRunError(f"夜间静默窗起止相同：{text!r}")
+    return start, end
+
+
+def quiet_window_status(
+    now: datetime | None = None,
+    spec: str | None = None,
+    tz_name: str | None = None,
+) -> dict[str, Any]:
+    """判断 now 是否落在夜间静默窗内；返回 {active, window, timezone, now, resumeAt}。"""
+    raw_spec = spec if spec is not None else os.environ.get("BUILD_ACCEPT_QUIET_WINDOW")
+    window = parse_quiet_window(raw_spec)
+    tz_text = (tz_name if tz_name is not None else os.environ.get("BUILD_ACCEPT_QUIET_TZ") or "").strip() or DEFAULT_QUIET_TZ
+    try:
+        tz = ZoneInfo(tz_text)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise DispatchRunError(f"夜间静默窗时区无效：{tz_text!r}") from exc
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    local = current.astimezone(tz)
+    if window is None:
+        return {"active": False, "window": "off", "timezone": tz_text, "now": local.isoformat()}
+    start, end = window
+    minute = local.hour * 60 + local.minute
+    active = (start <= minute < end) if start < end else (minute >= start or minute < end)
+    label = f"{start // 60:02d}:{start % 60:02d}-{end // 60:02d}:{end % 60:02d}"
+    status: dict[str, Any] = {"active": active, "window": label, "timezone": tz_text, "now": local.isoformat()}
+    if active:
+        end_minute = end % 1440
+        resume = local.replace(hour=end_minute // 60, minute=end_minute % 60, second=0, microsecond=0)
+        if resume <= local:
+            resume = resume + timedelta(days=1)
+        status["resumeAt"] = resume.isoformat()
+    return status
+
+
+def _arg_value(argv: list[str], name: str) -> str | None:
+    if name not in argv:
+        return None
+    idx = argv.index(name)
+    if idx + 1 >= len(argv) or argv[idx + 1].startswith("--"):
+        raise DispatchRunError(f"参数 {name} 缺少取值")
+    return argv[idx + 1]
+
+
+def check_quiet_window(argv: list[str]) -> dict[str, Any] | None:
+    """静默窗内返回跳过回执；窗外、关闭或带 --ignore-quiet-window 返回 None。"""
+    if "--ignore-quiet-window" in argv:
+        return None
+    now_text = _arg_value(argv, "--now")
+    now = None
+    if now_text is not None:
+        try:
+            now = datetime.fromisoformat(now_text.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise DispatchRunError(f"--now 不是合法 ISO 时间：{now_text!r}") from exc
+    status = quiet_window_status(now)
+    if not status["active"]:
+        return None
+    return {
+        "skipped": "quiet_window",
+        "window": status["window"],
+        "timezone": status["timezone"],
+        "now": status["now"],
+        "resumeAt": status["resumeAt"],
+        "dryRun": "--dry-run" in argv,
+        "note": "夜间静默窗内不派单，待派队列与状态文件均未改动，窗外第一轮照常派发",
+    }
+
+
+def _script_mode() -> bool:
+    return os.environ.get("CINDY_SCRIPT_PROTOCOL") == "1" or os.environ.get("XDT_MAKER_SCRIPT_PROTOCOL") == "1"
+
+
+def emit_skip_receipt(receipt: dict[str, Any]) -> int:
+    """输出整轮跳过的回执：脚本模式走 cindy-script/1（读 start 帧、发 complete 帧），命令行模式打印一行 JSON。"""
+    text = json.dumps(receipt, ensure_ascii=False, separators=(",", ":"))
+    if not _script_mode():
+        print(text)
+        return 0
+    from cindy_script import DuplexClient  # noqa: PLC0415
+
+    try:
+        DuplexClient().emit_complete(text)
+    except Exception as exc:
+        print(f"[dispatch-run] 跳过回执发送失败：{exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def state_dir() -> Path:
@@ -474,6 +590,7 @@ def run_once(
         "needs_format": needs_format_sent,
         "needs_ui_mockup": needs_ui_mockup_sent,
         "queued": [q.get("ref") for q in (report.get("queued") or []) if isinstance(q, dict) and q.get("ref")],
+        "sameFileConflicts": report.get("sameFileConflicts") or [],
         "failed": failed,
         "closedValves": [
             {"id": v.get("id"), "repo": v.get("repo"), "ref": v.get("ref"), "reason": v.get("reason")}
@@ -489,11 +606,18 @@ def run_once(
 
 def main(argv: list[str] | None = None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
+    # 夜间静默窗：先于抢锁判断，窗内整轮跳过，不碰锁文件和状态文件（待派队列留在看板上，白班照常派）。
+    try:
+        quiet = check_quiet_window(argv)
+    except DispatchRunError as exc:
+        print(f"[dispatch-run] {exc}", file=sys.stderr)
+        return 1
+    if quiet is not None:
+        return emit_skip_receipt(quiet)
     # 两轮定时任务重叠时不能都派单：先抢互斥锁，抢不到就整轮跳过（不发消息、不读写状态文件）；锁持有到进程退出。
     run_lock = acquire_run_lock()
     if run_lock is None:
-        print(json.dumps({"skipped": "busy"}, separators=(",", ":")))
-        return 0
+        return emit_skip_receipt({"skipped": "busy"})
     dry_run = "--dry-run" in argv
     if not dry_run and os.environ.get("CINDY_SCRIPT_PROTOCOL") != "1" and os.environ.get("XDT_MAKER_SCRIPT_PROTOCOL") != "1":
         print("[dispatch-run] 必须在 Cindy 定时任务脚本模式下运行（或加 --dry-run）", file=sys.stderr)

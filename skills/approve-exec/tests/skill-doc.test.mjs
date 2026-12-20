@@ -1,8 +1,9 @@
 // SKILL.md 结构断言（PraiseZhu/approve-exec#70 SC1、SC3、SC4；2026-11-07 改版：不建台账、不挂定时任务）。
 // 目标：lead 换会话后不漂回旧入口（manifest / brief / 钉死模型），也不丢合并红线。
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readRepoCard } from '../scripts/lib/repo-card.mjs';
@@ -31,11 +32,12 @@ function filesUnder(dir) {
     e.isDirectory() ? filesUnder(join(dir, e.name)) : [join(dir, e.name)]);
 }
 
-test('frontmatter：name / trigger；description 写 2026-11-07 新流程', () => {
+test('frontmatter：name / trigger；description 精简在 200 字内并保留 2026-11-07 新流程要点', () => {
   assert.match(frontmatter, /^name: approve-exec$/m);
   assert.match(frontmatter, /^trigger: 批准执行$/m);
   const description = /^description: (.*)$/m.exec(frontmatter)?.[1] ?? '';
-  for (const must of ['开 issue', '吃总 issue', '并行/串行原则', '独立会话', '按执行类型读共享 session 路线', '不建台账', '对账任务', '转正式', '归档已完成的会话', '合并授权和门禁见正文']) {
+  assert.ok(description.length <= 200, `description 应 <= 200 字，实际 ${description.length}`);
+  for (const must of ['批准执行', '开 issue', '并行/串行原则', '独立会话', '不建台账', '对账任务', '转正式', '归档', '合并授权见正文']) {
     assert.ok(description.includes(must), `description 应写「${must}」`);
   }
   for (const old of ['最多 2 轮', 'manifest', 'checkpoint', '续跑脚本']) {
@@ -45,7 +47,7 @@ test('frontmatter：name / trigger；description 写 2026-11-07 新流程', () =
 
 test('#93 SC3：description 按仓分两路写合并，不再写不分仓的「PR 合入后合并伙伴通知 lead」（用户 2026-11-08）', () => {
   const description = /^description: (.*)$/m.exec(frontmatter)?.[1] ?? '';
-  for (const must of ['Mivo 仓 PR 交合并伙伴、合入后伙伴通知 lead', 'PraiseZhu 与 xindong 名下非 Mivo PR 按运行章程由 lead 合并', '发给 BUILD 的只有总 issue 交接、用户点名、总 issue 范围变更、事故或卡住 4 类消息']) {
+  for (const must of ['Mivo 交合并伙伴', '非 Mivo 按章程由 lead 合并', 'BUILD 发交接/点名/范围变更/事故 4 类消息']) {
     assert.ok(description.includes(must), `description 应写「${must}」`);
   }
   assert.equal(description.includes('BUILD 开出的 lead 推进的其余任何仓 PR（含独立 issue）一律发给 BUILD 合并前验收'), false);
@@ -166,7 +168,7 @@ test('执行会话的规矩：红线是推到正式 PR；完整做法在 referen
 
 test('加急合并：只在用户明确授权时走，单审 + e2e 通过才 admin 合并且钉住 head', () => {
   const s = section('## 加急合并');
-  for (const must of ['明确授权', '没写就不走', 'praise-review', 'praise-review-deep', 'praise-e2e', '--admin', '--match-head-commit']) {
+  for (const must of ['明确授权', '没写就不走', 'praise-review', 'praise-review-deep', 'praise-e2e', '--admin', '--match-head-commit', '--squash --delete-branch']) {
     assert.ok(s.includes(must), `加急合并段应写「${must}」`);
   }
 });
@@ -691,7 +693,7 @@ test('#208：direct 关闭未合并按第 14 条归类，不自己另开 PR', ()
   for (const must of [
     '按共用规则「任务 issue 范式」第 14 条「PR 没合就关了」归类处理',
     '只有「PR 做错了」才按 issue 重新开 PR',
-    '「不做了 / 说不清」按 direct 表发「需要用户点名」',
+    '「不做了 / 说不清」或要改范围或验收时在原 issue 记录差距',
   ]) assert.ok(notify.includes(must), `第 8 步「结束前通知 lead」应写「${must}」`);
   assert.equal(notify.includes('查明原因后另开 PR 接着做'), false, 'direct 关闭未合并不能绕开第 14 条直接另开 PR');
 });
@@ -856,7 +858,7 @@ test('#236 SC1–SC3：收工加清工作树（删旧不删分支规定）、真
     'tracked.patch',
     'git worktree remove --force',
     '合并 head',
-    '远程分支不动',
+    'SHA 与合并 head 一致的远端分支', '平台已删',
     '本机绝对路径',
     '{target, source, checked_at}',
     '清工作树',
@@ -902,7 +904,7 @@ test('#236 SC1–SC3：收工加清工作树（删旧不删分支规定）、真
     'tracked.patch',
     'git worktree remove --force',
     '合并 head',
-    '远程分支不动',
+    'SHA 与合并 head 一致的远端分支', '平台已删',
     '本机绝对路径',
     '{target, source, checked_at}',
     '证据：自动',
@@ -933,9 +935,9 @@ test('原技能仓 #248：SC 按原文做不到时不交简化版；direct 自�
   const step4 = protocol.split('\n').find((line) => line.startsWith('4. **写代码、测试、提交。**'));
   assert.ok(step4 && step4.includes('写「未达成」，不写通过'), 'owner-protocol.md 第 4 步应写做不到的 SC 写「未达成」不写通过');
 
-  // SC2：direct 模式段写等价替代自己裁决并写进「已定」，改验收标准或缩小目标发「改总 issue 范围」。
+  // SC2：direct 模式段写等价替代自己裁决并写进「已定」，改验收标准或缩小目标停在未通过。
   const direct = protocol.slice(protocol.indexOf('## direct 模式'), protocol.indexOf('## 红线'));
-  for (const must of ['等价替代', '「已定」', '改验收标准或缩小目标', '`[批准执行] 改总 issue 范围 <独立 issue>`']) {
+  for (const must of ['等价替代', '「已定」', '改验收标准或缩小目标', '停在未通过']) {
     assert.ok(direct.includes(must), `owner-protocol.md「direct 模式」应写「${must}」`);
   }
 
@@ -993,4 +995,66 @@ test('#328：SKILL.md「停下」与「被消息叫醒后」写明用 note.mjs r
   assert.ok(step3Line.includes('note.mjs remind'), '「停下」应写明用 note.mjs remind 登记');
   assert.ok(step3Line.includes('不建定时任务'), '「停下」应写明不建定时任务');
   assert.ok(step4Line.includes('remind-done'), '「被消息叫醒后」应写明做完用 remind-done 标掉');
+});
+
+test('收尾：祖先合并没有 PR 号时，唯一同仓同 SHA 的 PR 才能触发删除', (t) => {
+  const doc = readFileSync(join(root, '../cleanup-branch/SKILL.md'), 'utf8');
+  const block = doc.split('**远程删除**')[1].split('```bash')[1].split('```')[0];
+  const dir = mkdtempSync(join(root, 'tests', 'cleanup-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'cleanup-verdict2.json'), JSON.stringify({
+    checks: { mergedVia: 'ancestor', merged: true, mergedPr: null, providerOk: true, openPrCount: 0 },
+  }));
+  const repo = { full_name: 'owner/project', default_branch: 'main' };
+  const sha = 'a'.repeat(40);
+  const pr = { number: 8, merged_at: '2026-01-01', merged: true, head: { ref: 'feature/a', sha, repo }, base: { ref: 'main', repo } };
+  // 执行文档里的命令，所有 git/gh 调用均由 shell 函数截获。
+  function run(pulls, extra = {}) {
+    return execFileSync('bash', ['-c', `
+      set -eu
+      git() {
+        case "$1" in
+          remote) echo origin ;;
+          ls-remote) printf '%s\\trefs/heads/feature/a\\n' "$V_HEAD" ;;
+          push) echo "$*" ;;
+          *) exit 10 ;;
+        esac
+      }
+      gh() {
+        case "$*" in
+          "repo view "*) echo owner/project ;;
+          "api --paginate --slurp repos/owner/project/commits/$V_HEAD/pulls?per_page=100") echo "$MATCHES" ;;
+          "api repos/owner/project/pulls/8") echo "$DETAIL" ;;
+          "api repos/owner/project/branches/feature%2Fa") echo '{"name":"feature/a","protected":false}' ;;
+          "pr list "*) echo '[]' ;;
+          *) exit 11 ;;
+        esac
+      }
+      ${block}
+    `], { encoding: 'utf8', env: {
+      PATH: process.env.PATH, COMMON_DIR: dir, V_HEAD: sha, BASE_BRANCH: 'main', DELETED_BRANCH: 'feature/a',
+      MATCHES: JSON.stringify([pulls]), DETAIL: JSON.stringify(pr), ...extra,
+    } });
+  }
+  const push = `push --force-with-lease=refs/heads/feature/a:${sha} origin :refs/heads/feature/a\n`;
+  assert.equal(run([pr]), push);
+  assert.equal(run([pr], { DELETED_BRANCH: 'local', TRACKING_REF: 'origin/refs/heads/feature/a' }), push);
+  assert.equal(run([pr], { KEEP_REMOTE: 'true' }), '');
+  for (const pulls of [[], [pr, { ...pr, number: 9 }], [{ ...pr, head: { ...pr.head, sha: 'b'.repeat(40) } }]]) {
+    assert.match(run(pulls), /^未能唯一核实[^\n]+\n$/);
+  }
+});
+
+test('#389 五份发送规程各自约束点名、去重、direct 和结案', () => {
+  for (const path of ['README.md', 'SKILL.md', 'references/owner-protocol.md', '../build-accept/README.md', '../build-accept/SKILL.md']) {
+    const doc = readFileSync(join(root, path), 'utf8');
+    const section = doc.split('## 发给 BUILD 之前')[1]?.split('\n## ')[0];
+    for (const rule of ['to-build.mjs', '本机 30 分钟内去重', '--reason', 'admin-merge', 'skip-gate', 'change-ci',
+      'user-action', 'visual-confirm', '基线旧测失败与规则内取舍不点名', 'direct 模式禁发「改总 issue 范围」',
+      '禁止发「已答复，结案」通知']) {
+      assert.ok(section?.includes(rule), path + ' 缺 ' + rule);
+    }
+  }
+  const watch = readFileSync(join(root, '../build-accept/SKILL.md'), 'utf8').split('## 会话看护')[1].split('\n## ')[0];
+  assert.match(watch, /修复员.*事故或卡住.*to-build\.mjs --kind incident.*30 分钟去重.*退出码 2 不发送/);
 });

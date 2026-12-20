@@ -24,6 +24,7 @@ export const TEST_FILES = [
   'build-message-kinds.test.mjs',
   'charter.test.mjs',
   'check-pr.test.mjs',
+  'closeout-preflight.test.mjs',
   'config.test.mjs',
   'event.test.mjs',
   'evolution-note.test.mjs',
@@ -44,6 +45,7 @@ export const TEST_FILES = [
   'selfcheck.test.mjs',
   'skill-doc.test.mjs',
   'test_tick_continuation.py',
+  'to-build.test.mjs',
   'verify-pr.test.mjs',
   'wait-check.test.mjs',
 ];
