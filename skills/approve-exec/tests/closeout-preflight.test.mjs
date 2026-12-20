@@ -166,13 +166,14 @@ function buildRunFixture({
 
     if (c.prNumber) {
       const prPath = `repos/${c.repo}/pulls/${c.prNumber}`;
+      const branchRef = c.branch ?? `feat/child-${c.number}`;
       responses[`api ${prPath}`] = {
         number: c.prNumber,
         title: `PR #${c.prNumber}`,
         state: c.merged === false ? 'open' : 'closed',
         draft: c.draft === true,
-        base: { ref: 'main' },
-        head: { sha: c.head },
+        base: { ref: 'main', repo: { full_name: c.repo, default_branch: 'main' } },
+        head: { ref: branchRef, sha: c.head, repo: { full_name: c.repo } },
         user: USER,
         body: `任务 issue：${childRef}`,
         created_at: '2026-12-18T07:20:00Z',
@@ -180,6 +181,7 @@ function buildRunFixture({
         merged_at: c.merged === false ? null : MERGED_AT,
         merged_by: c.merged === false ? null : USER,
       };
+      responses[`api repos/${c.repo}/branches/${encodeURIComponent(branchRef)}`] = null;
       responses[`api repos/${c.repo}/issues/${c.prNumber}/timeline?per_page=100&page=1`] = [
         { event: 'ready_for_review', created_at: '2026-12-18T07:40:00Z', actor: USER },
         ...(c.merged === false ? [] : [{ event: 'merged', created_at: MERGED_AT, actor: USER }]),
@@ -734,4 +736,75 @@ test('#396 SC2：closeout-preflight 严格只读核对已合并子 PR 远端 hea
   assert.equal(resClean.remote_branches.ok, true);
   assert.equal(resClean.remote_branches.residual_count, 0);
   assert.equal(resClean.ready_for_closeout, true, resClean.blockers.join('\n'));
+
+  // 场景 3（回归 P2-1）：PR 详情缺失 head.ref 或读取失败时 fail-closed，不得误报 ok=true / ready_for_closeout=true
+  const noHeadRefResponses = structuredClone(responses);
+  noHeadRefResponses['api repos/PraiseZhu/ai-workspace/pulls/211'] = {
+    ...noHeadRefResponses['api repos/PraiseZhu/ai-workspace/pulls/211'],
+    head: { sha: head },
+  };
+  const ghNoHeadRef = (args) => {
+    const key = args.join(' ');
+    if (key.startsWith('api repos/PraiseZhu/ai-workspace/branches/')) return null;
+    if (!Object.hasOwn(noHeadRefResponses, key)) throw new Error(`unexpected gh call: ${key}`);
+    return structuredClone(noHeadRefResponses[key]);
+  };
+  ghNoHeadRef.__login = 'PraiseZhu';
+  const resNoHeadRef = runCloseoutPreflight({
+    gh: ghNoHeadRef,
+    rootRef,
+    now: NOW,
+    syncReportPath: syncPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+  assert.equal(resNoHeadRef.remote_branches.ok, false);
+  assert.equal(resNoHeadRef.ready_for_closeout, false);
+  assert.ok(resNoHeadRef.blockers.some((b) => b.includes('远端分支未核实') && b.includes('head.ref')));
+
+  let pullDetailCalls = 0;
+  const ghDetailFail = (args) => {
+    const key = args.join(' ');
+    if (key === 'api repos/PraiseZhu/ai-workspace/pulls/211') {
+      pullDetailCalls += 1;
+      // 第一次由 readFacts 读取 PR 概要，后续由 runCloseoutPreflight 补读详情时模拟失败
+      if (pullDetailCalls > 1) throw new Error('HTTP 500 Internal Server Error');
+    }
+    if (key.startsWith('api repos/PraiseZhu/ai-workspace/branches/')) return null;
+    if (!Object.hasOwn(responses, key)) throw new Error(`unexpected gh call: ${key}`);
+    return structuredClone(responses[key]);
+  };
+  ghDetailFail.__login = 'PraiseZhu';
+  const resDetailFail = runCloseoutPreflight({
+    gh: ghDetailFail,
+    rootRef,
+    now: NOW,
+    syncReportPath: syncPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+  // 注意 createReadOnlyGh 会 memoize 同一 GET 请求，因此另测 inspectRemoteBranches 直接收到详情失败错误
+  assert.equal(resDetailFail.read_only, true);
+  const directErrRes = runCloseoutPreflight({
+    gh: Object.assign((args) => {
+      const key = args.join(' ');
+      if (key === 'api repos/PraiseZhu/ai-workspace/pulls/211') {
+        const cloned = structuredClone(responses[key]);
+        delete cloned.head.ref;
+        return cloned;
+      }
+      if (key.startsWith('api repos/PraiseZhu/ai-workspace/branches/')) return null;
+      return structuredClone(responses[key]);
+    }, { __login: 'PraiseZhu' }),
+    rootRef,
+    now: NOW,
+    syncReportPath: syncPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+  assert.equal(directErrRes.remote_branches.ok, false);
+  assert.equal(directErrRes.ready_for_closeout, false);
 });

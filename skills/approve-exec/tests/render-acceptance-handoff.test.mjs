@@ -847,15 +847,46 @@ test('#396 SC3：绝不能删除未合并/末端不符/默认/受保护/保留�
     assert.equal(res[0].exists_after, true);
   }
 
-  // 独立清理入口 cleanupRemoteBranchesForRoot 只删可删分支、绝不发评论
-  const branchStore = new Map([['feat/clean-me', { name: 'feat/clean-me', protected: false, commit: { sha: head } }]]);
+  // 独立清理入口 cleanupRemoteBranchesForRoot 只删属于根 issue 的可删分支、绝不发评论，传错 --json 立即拒绝且零删除
+  const branchStore = new Map([
+    ['feat/clean-me', { name: 'feat/clean-me', protected: false, commit: { sha: head } }],
+    ['feat/other', { name: 'feat/other', protected: false, commit: { sha: head } }],
+  ]);
   const writeCalls = [];
   const standaloneGh = (args) => {
     const key = args.join(' ');
+    if (key === 'api repos/acme/app/issues/10') {
+      return { number: 10, title: '[总] 根任务', state: 'open', body: ROOT_BODY, user: { login: 'praisebuild[bot]' } };
+    }
+    if (key === 'api repos/acme/app/issues/10/comments?per_page=100&page=1') return [];
+    if (key === 'api repos/acme/app/issues/10/sub_issues?per_page=100') {
+      return [{ number: 11, title: '子项 11', state: 'closed', body: '## 依赖\n无', repository_url: 'https://api.github.com/repos/acme/app', user: { login: 'praisebuild[bot]' } }];
+    }
+    if (key === 'api repos/acme/app/issues/11/comments?per_page=100&page=1') return [];
+    if (key === 'api repos/acme/app/issues/11/timeline?per_page=100&page=1') {
+      return [{
+        event: 'cross-referenced',
+        source: {
+          issue: {
+            number: 61,
+            state: 'closed',
+            repository_url: 'https://api.github.com/repos/acme/app',
+            body: '任务 issue：acme/app#11',
+            pull_request: { merged_at: NOW_252 },
+          },
+        },
+      }];
+    }
+    if (key === 'api repos/acme/app/issues/61/timeline?per_page=100&page=1') return [{ event: 'merged', created_at: NOW_252 }];
+    if (key === 'api repos/acme/app/pulls/61/commits?per_page=100&page=1') return [{ sha: head, commit: { committer: { date: NOW_252 } } }];
+    if (key === 'api repos/acme/app/pulls/61/reviews?per_page=100&page=1') return [];
     if (key === 'api repos/acme/app/pulls/61') {
       return {
+        number: 61,
         state: 'closed',
         merged_at: NOW_252,
+        user: { login: 'praisebuild[bot]' },
+        body: '任务 issue：acme/app#11',
         head: { ref: 'feat/clean-me', sha: head, repo: { full_name: 'acme/app' } },
         base: { ref: 'main', repo: { full_name: 'acme/app', default_branch: 'main' } },
       };
@@ -876,6 +907,20 @@ test('#396 SC3：绝不能删除未合并/末端不符/默认/受保护/保留�
     }
     throw new Error(`unexpected standalone call: ${key}`);
   };
+  standaloneGh.__login = 'praisebuild[bot]';
+
+  // P1-2 回归：传错其他任务/仓的 check.rows 时，在任何删除前拒绝
+  assert.throws(
+    () => cleanupRemoteBranchesForRoot({
+      gh: standaloneGh,
+      rootRef: 'acme/app#10',
+      check: { rows: [{ ref: 'other/app#60', pr: 61, merged: true }] },
+    }),
+    /不属于 acme\/app#10 的已合并子 PR/,
+  );
+  assert.deepEqual(writeCalls, [], '越界 check.rows 绝不能触发任何删除');
+  assert.equal(branchStore.has('feat/other'), true);
+
   const standaloneOut = cleanupRemoteBranchesForRoot({
     gh: standaloneGh,
     rootRef: 'acme/app#10',
@@ -885,4 +930,36 @@ test('#396 SC3：绝不能删除未合并/末端不符/默认/受保护/保留�
   assert.equal(standaloneOut.deleted_count, 1);
   assert.equal(standaloneOut.branches[0].verified_absent, true);
   assert.deepEqual(writeCalls, ['api -X DELETE repos/acme/app/git/refs/heads/feat/clean-me']);
+});
+
+test('#396 回归 P2-2：实查平台已删时，「远端分支无残留」「远端分支 0 残留」不误标矛盾，肯定「远端分支仍残留」才标矛盾', async () => {
+  const { applyRemoteBranchFactsToCloseout } = await import('../scripts/render-acceptance-handoff.mjs');
+  const makeResult = (target) => ({
+    closeout: {
+      residual_schedules: 0,
+      prs: {
+        'acme/app#51': {
+          worktree_cleaned: makeStep252(target),
+        },
+      },
+    },
+  });
+  const deletedFact = [{
+    pr: 'acme/app#51',
+    branch: 'feat/gone',
+    status: 'already_deleted',
+    exists_before: false,
+    exists_after: false,
+    tip_sha: null,
+    deleted: false,
+    reason: '平台已删（远端不存在）',
+  }];
+  for (const cleanClaim of ['工作树已清；远端分支无残留', '工作树已清；远端分支 0 残留', '工作树已清；远端分支没有残留', '工作树已清；远端分支平台已删']) {
+    const out = applyRemoteBranchFactsToCloseout(makeResult(cleanClaim), deletedFact);
+    assert.equal(out.closeout.prs['acme/app#51'].worktree_cleaned.remote_branch.mismatch, false, `${cleanClaim} 不应误标矛盾`);
+    assert.doesNotMatch(out.closeout.prs['acme/app#51'].worktree_cleaned.target, /原填写与实查不符/);
+  }
+  const wrongClaim = applyRemoteBranchFactsToCloseout(makeResult('工作树已清；远端分支仍残留'), deletedFact);
+  assert.equal(wrongClaim.closeout.prs['acme/app#51'].worktree_cleaned.remote_branch.mismatch, true);
+  assert.match(wrongClaim.closeout.prs['acme/app#51'].worktree_cleaned.target, /原填写与实查不符，以实查为准/);
 });

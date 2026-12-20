@@ -137,3 +137,32 @@ test('install-pre-commit-hooks.sh 登记了新版 pre-commit-generic.sh 哈希�
   const installerText = readFileSync(INSTALLER, 'utf8');
   assert.ok(installerText.includes(hookHash), `KNOWN_GENERIC_HOOK_HASHES 应登记当前钩子哈希 ${hookHash}`);
 });
+
+test('回归 P1-1：部分暂存 100644 shebang 脚本后继续编辑工作区，补执行位只改模式不带出未暂存改动', (t) => {
+  const root = makeRepo(t, 'git@github.com:PraiseZhu/ai-workspace.git');
+  const stagedContent = '#!/usr/bin/env bash\necho "staged-only"\n';
+  const unstagedContent = `${stagedContent}echo "unstaged-edit"\n`;
+  const scriptPath = join(root, 'partial.sh');
+  writeFileSync(scriptPath, stagedContent, { mode: 0o644 });
+  chmodSync(scriptPath, 0o644);
+  execFileSync('git', ['-C', root, 'add', 'partial.sh']);
+  const stagedBlobBefore = execFileSync('git', ['-C', root, 'ls-files', '-s', '--', 'partial.sh'], { encoding: 'utf8' }).trim().split(/\s+/)[1];
+
+  // 暂存后再修改工作区，但不重新 git add
+  writeFileSync(scriptPath, unstagedContent);
+  chmodSync(scriptPath, 0o644);
+
+  const commit = spawnSync('git', ['-C', root, 'commit', '-m', 'partial stage'], {
+    encoding: 'utf8',
+    env: baseEnv(root),
+  });
+  assert.equal(commit.status, 0, commit.stdout + commit.stderr);
+  assert.match(commit.stdout + commit.stderr, /已补执行位/);
+  assert.equal(gitTreeMode(root, 'partial.sh'), '100755');
+  assert.equal(gitLsMode(root, 'partial.sh'), '100755');
+  const stagedBlobAfter = execFileSync('git', ['-C', root, 'ls-files', '-s', '--', 'partial.sh'], { encoding: 'utf8' }).trim().split(/\s+/)[1];
+  assert.equal(stagedBlobAfter, stagedBlobBefore, '索引与提交必须保留原暂存 blob，不能把未暂存编辑写进索引');
+  assert.equal(execFileSync('git', ['-C', root, 'show', 'HEAD:partial.sh'], { encoding: 'utf8' }), stagedContent);
+  assert.equal(readFileSync(scriptPath, 'utf8'), unstagedContent, '工作区未暂存编辑应原样保留');
+  assert.equal((statSync(scriptPath).mode & 0o111) !== 0, true);
+});

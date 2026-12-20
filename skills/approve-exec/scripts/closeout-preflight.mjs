@@ -1034,15 +1034,35 @@ export function inspectFleetSync({
 
 // ── Strict Read-Only Remote Branch Inspection ────────────────────────────────
 
-export function inspectRemoteBranches({ gh, mergedPrs = [], prDetailsByRef = new Map() } = {}) {
+export function inspectRemoteBranches({ gh, mergedPrs = [], prDetailsByRef = new Map(), prDetailErrorsByRef = new Map() } = {}) {
   const branches = [];
   const residuals = [];
   const issues = [];
 
   for (const pr of mergedPrs) {
     if (!pr?.merged) continue;
-    const pull = prDetailsByRef.get(pr.ref.toLowerCase()) ?? null;
-    if (!pull) continue;
+    const key = pr.ref.toLowerCase();
+    const detailError = prDetailErrorsByRef.get(key) ?? null;
+    const pull = prDetailsByRef.get(key) ?? null;
+    if (detailError || !pull) {
+      const msg = detailError || '缺少 PR 详情';
+      branches.push({
+        pr: pr.ref,
+        repo: pr.repo,
+        number: pr.number,
+        branch: null,
+        merged_head: pr.head ?? null,
+        status: 'error',
+        exists: null,
+        tip_sha: null,
+        matches_merged_head: null,
+        protected: null,
+        deletable: false,
+        error: msg,
+      });
+      issues.push(`${pr.ref} 远端分支未核实（无法读取 PR 详情：${msg}）`);
+      continue;
+    }
     try {
       const info = inspectMergedPrRemoteBranch({
         gh,
@@ -1052,7 +1072,12 @@ export function inspectRemoteBranches({ gh, mergedPrs = [], prDetailsByRef = new
         pull,
         checkOpenPrs: false,
       });
-      if (info.skipped) continue;
+      if (info.skipped) {
+        const msg = info.reason || 'PR 详情缺少 head.ref';
+        branches.push({ ...info, status: 'error', error: msg });
+        issues.push(`${pr.ref} 远端分支未核实（${msg}）`);
+        continue;
+      }
       branches.push(info);
       if (info.exists) {
         residuals.push({
@@ -1314,6 +1339,7 @@ export function runCloseoutPreflight({
   const childrenSummary = [];
   const prSummaries = [];
   const prDetailsByRef = new Map();
+  const prDetailErrorsByRef = new Map();
   const childSessions = [];
   const eventsByChild = new Map();
 
@@ -1387,7 +1413,10 @@ export function runCloseoutPreflight({
           const prDetail = roGh(['api', `repos/${parsedChild.repo}/pulls/${pr.number}`]);
           mergeCommitSha = prDetail?.merge_commit_sha ?? null;
           if (prDetail && typeof prDetail === 'object') prDetailsByRef.set(prRef.toLowerCase(), prDetail);
-        } catch { /* ignore if unavailable in synthetic fixture */ }
+          else prDetailErrorsByRef.set(prRef.toLowerCase(), 'PR 详情响应不是对象');
+        } catch (err) {
+          prDetailErrorsByRef.set(prRef.toLowerCase(), String(err?.message ?? err));
+        }
       }
       prSummaries.push({
         item: child.ref,
@@ -1462,6 +1491,7 @@ export function runCloseoutPreflight({
     gh: roGh,
     mergedPrs: prSummaries.filter((p) => p.merged),
     prDetailsByRef,
+    prDetailErrorsByRef,
   });
 
   const fleetSync = inspectFleetSync({

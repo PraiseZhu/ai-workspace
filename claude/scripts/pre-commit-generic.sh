@@ -82,12 +82,14 @@ if printf '%s\n' "$ORIGIN_URL" | grep -qiE '^(https?://([^/@]+@)?github\.com/|ss
   FIXED_EXEC=()
   while IFS= read -r -d '' f; do
     [[ -n "$f" ]] || continue
-    INDEX_MODE=$(git ls-files -s -- "$f" 2>/dev/null | awk 'NR==1 {print $1}' || true)
-    [[ "$INDEX_MODE" == "100644" ]] || continue
+    INDEX_MODE=""
+    INDEX_BLOB=""
+    IFS=$' \t' read -r INDEX_MODE INDEX_BLOB _ < <(git ls-files -s -- "$f" 2>/dev/null || true)
+    [[ "$INDEX_MODE" == "100644" && -n "$INDEX_BLOB" ]] || continue
     [[ ! -L "$ROOT/$f" && -f "$ROOT/$f" ]] || continue
-    HEAD2=$(git cat-file blob ":$f" 2>/dev/null | LC_ALL=C head -c 2 || true)
+    HEAD2=$(git cat-file blob "$INDEX_BLOB" 2>/dev/null | LC_ALL=C head -c 2 || true)
     if [[ "$HEAD2" == "#!" ]]; then
-      if git update-index --chmod=+x -- "$f" 2>/dev/null; then
+      if git update-index --cacheinfo 100755 "$INDEX_BLOB" "$f" 2>/dev/null; then
         chmod +x -- "$ROOT/$f" 2>/dev/null || true
         FIXED_EXEC+=("$f")
       fi

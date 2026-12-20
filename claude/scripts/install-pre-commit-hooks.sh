@@ -25,7 +25,7 @@ HOOK_SRC="${CLAUDE_HOME:-$HOME/.claude}/scripts/pre-commit-generic.sh"
 
 # 只刷新仓库发布过的通用 hook 副本。带 marker 但不在历史清单中的本地改造保留。
 KNOWN_GENERIC_HOOK_HASHES=(
-  d585960169933d7f9f8821eab7ff5b4e2b4f43728a3cf60493877688fa9f655e
+  b34c2ba4e3b35b33769ade0bfa0808de680d9de0b2e8e35e0f76c92cf1888c44
   5df4a2830d5bd7aa7c53ade248c120df051a47d551658fb738485c1aa70dae9f
   59a057fd8532c5e4c5121ead09300397bf608c2b405983a3062e2ce527ae53a4
   b159587823f9299a4dfe5e9a026bedccc63e59a29a5490eceb4592f21da29556

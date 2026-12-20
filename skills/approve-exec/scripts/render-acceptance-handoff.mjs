@@ -305,8 +305,8 @@ export function preflightHandoff({ gh, root, comments, authors, charter, check, 
 }
 
 export const RESERVED_REMOTE_BRANCH_RE = /^(?:main|master|release\/.*|integration\/.*)$/i;
-const MODEL_CLAIMED_DELETED_RE = /(?:远端分支[^，。；;\n]*(?:平台已删|已删|不存在|已清|无残留|0\s*残留)|平台已删)/;
-const MODEL_CLAIMED_RESIDUAL_RE = /远端分支[^，。；;\n]*(?:仍残留|残留|保留|仍在|未删)/;
+const MODEL_CLAIMED_DELETED_RE = /(?:远端分支[^，。；;\n]*(?:平台已删|已删|不存在|已清|无残留|没有残留|未见残留|0\s*(?:个|条)?\s*残留)|平台已删)/;
+const MODEL_CLAIMED_RESIDUAL_RE = /远端分支[^，。；;\n]*(?:仍残留|(?<!无|零|没有|未见|不存在|0|0\s|0个|0条)残留|保留|仍在|未删)/;
 
 export function isBranchNotFoundError(error) {
   if (!error) return false;
@@ -603,31 +603,47 @@ export function cleanupMergedRemoteBranches({ gh, merged, deleteRef = null }) {
 /** 独立清理入口（不发评论）：读取总 issue 或独立 issue 下所有已合并子 PR，按安全条件清理远端分支并回查。 */
 export function cleanupRemoteBranchesForRoot({ gh, rootRef, check = null, deleteRef = null, now = nowIso() }) {
   const root = parseIssueRef(rootRef);
-  const merged = [];
+  const facts = readFacts({ gh, rootRef: root.ref, now });
+  const authorizedByItem = new Map();
+  for (const child of facts.children ?? []) {
+    const pr = child.pr && !child.pr.closed_unmerged ? child.pr : null;
+    if (!pr?.merged) continue;
+    const prRepo = parseIssueRef(child.ref).repo;
+    authorizedByItem.set(child.ref.toLowerCase(), {
+      item: child.ref,
+      prRepo,
+      prNumber: pr.number,
+      head: pr.head ?? null,
+    });
+  }
+
+  const targets = [];
   if (Array.isArray(check?.rows) && check.rows.length > 0) {
     for (const row of check.rows) {
       if (row?.state === 'closed' && row?.pr == null) continue;
       if (row?.merged !== true) continue;
       const item = parseIssueRef(row?.ref);
       const prNumber = Number(row?.pr);
-      if (!Number.isSafeInteger(prNumber) || prNumber < 1) continue;
+      if (!Number.isSafeInteger(prNumber) || prNumber < 1) {
+        throw new Error(`证据文件里 ${item.ref} 缺少有效的 PR 编号，已拒绝清理`);
+      }
       const prRepo = typeof row?.pr_repo === 'string' && row.pr_repo.trim() ? row.pr_repo.trim() : item.repo;
-      const prRef = `${prRepo}#${prNumber}`;
-      const pull = readGithubOrThrow(`PR ${prRef}`, () => gh(['api', `repos/${prRepo}/pulls/${prNumber}`]));
-      if (!pull?.merged_at) continue;
-      merged.push({ item: item.ref, ref: prRef, head: pull?.head?.sha ?? null, pull });
+      const auth = authorizedByItem.get(item.ref.toLowerCase());
+      if (!auth || auth.prNumber !== prNumber || auth.prRepo.toLowerCase() !== prRepo.toLowerCase()) {
+        throw new Error(`证据文件里的 ${item.ref} / PR ${prRepo}#${prNumber} 不属于 ${root.ref} 的已合并子 PR，已拒绝清理`);
+      }
+      targets.push(auth);
     }
   } else {
-    const facts = readFacts({ gh, rootRef: root.ref, now });
-    for (const child of facts.children ?? []) {
-      const pr = child.pr && !child.pr.closed_unmerged ? child.pr : null;
-      if (!pr?.merged) continue;
-      const prRepo = parseIssueRef(child.ref).repo;
-      const prRef = `${prRepo}#${pr.number}`;
-      const pull = readGithubOrThrow(`PR ${prRef}`, () => gh(['api', `repos/${prRepo}/pulls/${pr.number}`]));
-      if (!pull?.merged_at) continue;
-      merged.push({ item: child.ref, ref: prRef, head: pull?.head?.sha ?? pr.head ?? null, pull });
-    }
+    targets.push(...authorizedByItem.values());
+  }
+
+  const merged = [];
+  for (const target of targets) {
+    const prRef = `${target.prRepo}#${target.prNumber}`;
+    const pull = readGithubOrThrow(`PR ${prRef}`, () => gh(['api', `repos/${target.prRepo}/pulls/${target.prNumber}`]));
+    if (!pull?.merged_at) continue;
+    merged.push({ item: target.item, ref: prRef, head: pull?.head?.sha ?? target.head ?? null, pull });
   }
 
   const branches = cleanupMergedRemoteBranches({ gh, merged, deleteRef });
@@ -662,7 +678,7 @@ export function applyRemoteBranchFactsToCloseout(result, remoteBranchResults) {
     if (!fact || !entry?.worktree_cleaned || typeof entry.worktree_cleaned !== 'object') continue;
     const origTarget = String(entry.worktree_cleaned.target ?? '').trim();
     const claimedDeleted = MODEL_CLAIMED_DELETED_RE.test(origTarget);
-    const claimedResidual = MODEL_CLAIMED_RESIDUAL_RE.test(origTarget);
+    const claimedResidual = !claimedDeleted && MODEL_CLAIMED_RESIDUAL_RE.test(origTarget);
     let summary;
     let mismatch = false;
     if (fact.status === 'already_deleted') {
