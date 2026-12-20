@@ -241,7 +241,7 @@ function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '' } = {}
   if (remote) {
     db.exec("UPDATE orca_workers SET remote_session_id='remote' WHERE id='r'; DELETE FROM sessions WHERE id='review'")
     db.prepare("INSERT INTO messages VALUES ('lead','user','',?,1,NULL)").run(JSON.stringify({
-      origin: { kind: 'orca', autoBridge: true, senderSessionId: 'review', displayText: receipt },
+      origin: { kind: 'orca', autoBridge: true, senderSessionId: 'review', displayText: '[review: worker 已完成，系统自动回传结果]\n\n' + receipt },
     }))
   } else {
     db.prepare("INSERT INTO messages VALUES ('review','assistant',?,NULL,1,NULL)").run(receipt)
@@ -249,6 +249,7 @@ function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '' } = {}
   if (mutate) db.exec(mutate)
   db.close()
   const before = readFileSync(file)
+  writeFileSync(join(dir, 'cindy-copy.db'), before)
   const trees = git('worktree', 'list', '--porcelain')
   t.after(() => {
     assert.deepEqual(readFileSync(file), before)

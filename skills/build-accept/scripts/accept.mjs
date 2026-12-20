@@ -311,9 +311,10 @@ function computeRevision(ref, rawBody, subIssues, handoffs, rootPrs = null) {
   const body = markScs(rawBody, scope.heading, new Map(scope.items.map(({ id }) => [id, true])));
   // mergeCommit 只用于校验回执，保持存量扫描和验收去重使用相同的版本依据。
   const revisionPrs = (prs) => prs.map(({ mergeCommit, ...pr }) => pr);
-  const payload = rootPrs === null
-    ? { ref, body, subIssues: subIssues.map(row => ({ ...row, prs: revisionPrs(row.prs) })), latestHandoff }
-    : { ref, body, subIssues, prs: revisionPrs(rootPrs), latestHandoff };
+  const payload = {
+    ref, body, subIssues: subIssues.map(row => ({ ...row, prs: revisionPrs(row.prs) })),
+    ...(rootPrs === null ? {} : { prs: revisionPrs(rootPrs) }), latestHandoff,
+  };
   const revision = hashObject(payload);
   return { scope, revision };
 }
@@ -558,8 +559,9 @@ function checkLiveSource(item, source, report) {
   if (!refs.length || !refs.every((ref) => commits.some((sha) => sha.toLowerCase().startsWith(ref.toLowerCase())))) {
     fail('需匹配已合并 PR 的 head 或 mergeCommit（至少 7 位提交号）');
   }
-  const receipts = source.match(/\b(?:exit(?:Code)?|HTTP|status)[\s:=]+[\w.-]+/gi) ?? [];
-  if (!receipts.length || !receipts.every((r) => /^(?:exit(?:Code)?[\s:=]+0|HTTP[\s:=]+2\d\d|status[\s:=]+(?:success|passed|ok))$/i.test(r))) {
+  const receipts = source.match(/\b(?:(?:exit(?:_?code)?|HTTP)[\s:=]+|(?:status|conclusion)\s*[:=]\s*)[\w.-]+/gi) ?? [];
+  const outcomes = receipts.filter(r => !/^status\s*[:=]\s*completed$/i.test(r));
+  if (!outcomes.length || !outcomes.every(r => /^(?:exit(?:_?code)?[\s:=]+0|HTTP[\s:=]+2\d\d|(?:status|conclusion)\s*[:=]\s*(?:success|passed|ok))$/i.test(r))) {
     fail('缺成功退出码或状态回执，或存在失败回执');
   }
 }

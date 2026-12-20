@@ -229,6 +229,7 @@ function workerReport(db, id, role, head) {
       AND json_extract(agent_meta,'$.origin.kind')='orca' AND json_extract(agent_meta,'$.origin.autoBridge')=1
       AND json_extract(agent_meta,'$.origin.senderSessionId') IN (?,?)
       ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(lead, local, remote)?.text
+    report = report?.replace(/^\[[^\r\n]+: worker 已完成，系统自动回传结果\]\r?\n\r?\n/, '')
   }
   const receipt = /^local-review (reviewer|tester) ([a-f0-9]{7,40}) success P0=0 P1=0 P2=0$/.exec(report?.trim())
   if (!receipt || receipt[1] !== role || !head.startsWith(receipt[2])) {
@@ -239,7 +240,7 @@ function workerReport(db, id, role, head) {
 
 function checkWorkers({ reviewer, tester, head }, dirs) {
   const required = tester ? { reviewer, tester } : { reviewer }
-  const seen = new Set()
+  const seen = new Map()
   for (const dir of dirs) {
     for (const file of readdirSync(dir, { withFileTypes: true })) {
       if (!file.isFile() || !/^cindy-.+\.db$/.test(file.name)) continue
@@ -251,9 +252,13 @@ function checkWorkers({ reviewer, tester, head }, dirs) {
         for (const [role, id] of Object.entries(required)) {
           const sessions = workerReport(db, id, role, head)
           if (!sessions) continue
-          if (seen.has(role) || sessions.some(s => seen.has(s))) throw new Error('审测记录重复或子会话不独立')
-          seen.add(role)
-          sessions.forEach(s => seen.add(s))
+          // 升级迁移后两库可保留同一条记录，每份都要通过核验。
+          for (const [other, ids] of seen) {
+            if (role === other ? ids.join(':') !== sessions.join(':') : sessions.some(s => ids.includes(s))) {
+              throw new Error('审测记录冲突或子会话不独立')
+            }
+          }
+          seen.set(role, sessions)
         }
       } finally {
         db.close()
