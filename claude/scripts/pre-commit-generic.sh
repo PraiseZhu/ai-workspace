@@ -82,10 +82,17 @@ if printf '%s\n' "$ORIGIN_URL" | grep -qiE '^(https?://([^/@]+@)?github\.com/|ss
   FIXED_EXEC=()
   while IFS= read -r -d '' f; do
     [[ -n "$f" ]] || continue
+    ENTRY=""
+    IFS= read -r -d '' ENTRY < <(git --literal-pathspecs ls-files -s -z -- "$f" 2>/dev/null || true)
+    [[ -n "$ENTRY" ]] || continue
+    META="${ENTRY%%$'\t'*}"
+    ENTRY_PATH="${ENTRY#*$'\t'}"
+    [[ "$ENTRY_PATH" == "$f" ]] || continue
     INDEX_MODE=""
     INDEX_BLOB=""
-    IFS=$' \t' read -r INDEX_MODE INDEX_BLOB _ < <(git ls-files -s -- "$f" 2>/dev/null || true)
-    [[ "$INDEX_MODE" == "100644" && -n "$INDEX_BLOB" ]] || continue
+    INDEX_STAGE=""
+    IFS=' ' read -r INDEX_MODE INDEX_BLOB INDEX_STAGE <<< "$META"
+    [[ "$INDEX_MODE" == "100644" && "$INDEX_STAGE" == "0" && -n "$INDEX_BLOB" ]] || continue
     [[ ! -L "$ROOT/$f" && -f "$ROOT/$f" ]] || continue
     HEAD2=$(git cat-file blob "$INDEX_BLOB" 2>/dev/null | LC_ALL=C head -c 2 || true)
     if [[ "$HEAD2" == "#!" ]]; then

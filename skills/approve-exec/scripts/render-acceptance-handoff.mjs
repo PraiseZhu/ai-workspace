@@ -713,7 +713,40 @@ export function applyRemoteBranchFactsToCloseout(result, remoteBranchResults) {
   return cloned;
 }
 
-/** 先做只读自检，全齐后清理可删的残留远端分支并回查，以实查结果生成交接评论，再返回可原样发送的 BUILD 消息。同一轮重试复用已发的交接。 */
+/** 核对所有待清理的已合并子 PR 均归属目标根 issue，避免 post / 独立清理越过任务边界删他单分支。 */
+export function assertMergedEntriesBelongToRoot({ gh, root, charter, merged }) {
+  const entries = Array.isArray(merged) ? merged : [];
+  if (entries.length === 0) return;
+  if (charter?.mode === 'direct') {
+    for (const entry of entries) {
+      if (String(entry.item ?? '').toLowerCase() !== root.ref.toLowerCase()) {
+        throw new Error(`交接证据里的 ${entry.item} / PR ${entry.ref} 不属于独立 issue ${root.ref}，已拒绝清理远端分支与发交接`);
+      }
+    }
+    return;
+  }
+  const subs = readGithubOrThrow(
+    `总 issue ${root.ref} 子 issue 列表`,
+    () => gh(['api', `repos/${root.repo}/issues/${root.number}/sub_issues?per_page=100`]),
+  );
+  if (!Array.isArray(subs)) {
+    throw new Error(`读总 issue ${root.ref} 子 issue 列表返回的不是数组`);
+  }
+  const allowedItems = new Set();
+  for (const sub of subs) {
+    const subRepo = String(sub?.repository_url ?? '').split('/').slice(-2).join('/') || root.repo;
+    if (/^[^/]+\/[^/]+$/.test(subRepo) && Number.isSafeInteger(Number(sub?.number))) {
+      allowedItems.add(`${subRepo}#${Number(sub.number)}`.toLowerCase());
+    }
+  }
+  for (const entry of entries) {
+    if (!allowedItems.has(String(entry.item ?? '').toLowerCase())) {
+      throw new Error(`交接证据里的 ${entry.item} / PR ${entry.ref} 不属于 ${root.ref} 的子 issue，已拒绝清理远端分支与发交接`);
+    }
+  }
+}
+
+/** 先做只读自检，全齐后核对归属并清理可删的残留远端分支且回查，以实查结果生成交接评论，再返回可原样发送的 BUILD 消息。同一轮重试复用已发的交接。 */
 export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(), stateDir, resubmit = false, supplementUrl = null, deleteRef = null }) {
   const root = parseIssueRef(rootRef);
   if (!Number.isSafeInteger(round) || round < 1) throw new Error('--round 要填正整数');
@@ -732,6 +765,10 @@ export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(),
     ? validateSupplementUrl(supplementUrl, root, comments, authors)
     : null;
 
+  const hasRemoteBranchRefs = preflight.merged.some((m) => typeof m.pull?.head?.ref === 'string' && m.pull.head.ref.trim() !== '');
+  if (hasRemoteBranchRefs) {
+    assertMergedEntriesBelongToRoot({ gh, root, charter, merged: preflight.merged });
+  }
   const remoteBranches = cleanupMergedRemoteBranches({ gh, merged: preflight.merged, deleteRef });
   const failedDeletes = remoteBranches.filter((b) => b.status === 'delete_failed');
   if (failedDeletes.length > 0) {

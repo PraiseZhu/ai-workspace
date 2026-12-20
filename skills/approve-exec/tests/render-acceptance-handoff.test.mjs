@@ -722,6 +722,12 @@ test('#396 SC3：post 只删安全可删的残留远端分支并回查不存在�
     const key = args.join(' ');
     if (key === 'api repos/acme/app/issues/10') return { body: ROOT_BODY, state: 'open' };
     if (key === 'api repos/acme/app/issues/10/comments?per_page=100&page=1') return rootComments;
+    if (key === 'api repos/acme/app/issues/10/sub_issues?per_page=100') {
+      return [11, 12, 13].map((num) => ({ number: num, repository_url: 'https://api.github.com/repos/acme/app' }));
+    }
+    if (key === 'api repos/acme/app/issues/90') return { body: ROOT_BODY, state: 'open' };
+    if (key === 'api repos/acme/app/issues/90/comments?per_page=100&page=1') return rootComments;
+    if (key === 'api repos/acme/app/issues/90/sub_issues?per_page=100') return [];
     const childMatch = /^api repos\/acme\/app\/issues\/(\d+)\/comments\?per_page=100&page=1$/.exec(key);
     if (childMatch) return childEvents[Number(childMatch[1])];
     const prMatch = /^api repos\/acme\/app\/pulls\/(\d+)$/.exec(key);
@@ -781,6 +787,15 @@ test('#396 SC3：post 只删安全可删的残留远端分支并回查不存在�
       },
     },
   };
+
+  // R2-P1-2 回归：把 #10 的有效 check/result 误传给无该子项的根 issue #90 时，post 在任何删除与发评前拒绝
+  assert.throws(
+    () => postHandoff({ gh, rootRef: 'acme/app#90', round: 1, check, result, now: NOW_252, stateDir }),
+    /不属于 acme\/app#90 的子 issue/,
+  );
+  assert.deepEqual(deleteCalls, [], '根 issue 错配时 post 绝不能触发任何删除');
+  assert.equal(postedComments.length, 0, '根 issue 错配时 post 绝不能发评论');
+  assert.equal(branchStore.has(branchDeletable), true);
 
   const out = postHandoff({ gh, rootRef: root, round: 1, check, result, now: NOW_252, stateDir });
   assert.equal(out.ok, true);

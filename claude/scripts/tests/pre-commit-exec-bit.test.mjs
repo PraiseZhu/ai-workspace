@@ -166,3 +166,32 @@ test('回归 P1-1：部分暂存 100644 shebang 脚本后继续编辑工作区�
   assert.equal(readFileSync(scriptPath, 'utf8'), unstagedContent, '工作区未暂存编辑应原样保留');
   assert.equal((statSync(scriptPath).mode & 0o111) !== 0, true);
 });
+
+test('回归 R2-P1-1：文件名含通配符（如 [1].sh）时字面匹配索引，绝不用同名通配目标（1.sh）的 blob 覆盖内容', (t) => {
+  const root = makeRepo(t, 'git@github.com:PraiseZhu/ai-workspace.git');
+  const oneContent = '#!/usr/bin/env bash\necho one\n';
+  const twoContent = '#!/usr/bin/env bash\necho two\n';
+  writeFileSync(join(root, '1.sh'), oneContent, { mode: 0o644 });
+  chmodSync(join(root, '1.sh'), 0o644);
+  execFileSync('git', ['-C', root, 'add', '1.sh']);
+  execFileSync('git', ['-C', root, 'commit', '--no-verify', '-m', 'seed 1.sh'], { env: baseEnv(root), stdio: 'ignore' });
+  const blobOne = execFileSync('git', ['-C', root, '--literal-pathspecs', 'ls-files', '-s', '--', '1.sh'], { encoding: 'utf8' }).trim().split(/\s+/)[1];
+
+  writeFileSync(join(root, '[1].sh'), twoContent, { mode: 0o644 });
+  chmodSync(join(root, '[1].sh'), 0o644);
+  execFileSync('git', ['-C', root, '--literal-pathspecs', 'add', '--', '[1].sh']);
+  const blobTwoBefore = execFileSync('git', ['-C', root, '--literal-pathspecs', 'ls-files', '-s', '--', '[1].sh'], { encoding: 'utf8' }).trim().split(/\s+/)[1];
+  assert.notEqual(blobTwoBefore, blobOne);
+
+  const commit = spawnSync('git', ['-C', root, 'commit', '-m', 'add bracketed script'], {
+    encoding: 'utf8',
+    env: baseEnv(root),
+  });
+  assert.equal(commit.status, 0, commit.stdout + commit.stderr);
+  assert.match(commit.stdout + commit.stderr, /已补执行位/);
+  const blobTwoAfter = execFileSync('git', ['-C', root, '--literal-pathspecs', 'ls-files', '-s', '--', '[1].sh'], { encoding: 'utf8' }).trim().split(/\s+/)[1];
+  assert.equal(blobTwoAfter, blobTwoBefore, '[1].sh 的 blob 绝不能被 1.sh 覆盖');
+  assert.equal(execFileSync('git', ['-C', root, '--literal-pathspecs', 'ls-tree', 'HEAD', '--', '[1].sh'], { encoding: 'utf8' }).trim().split(/\s+/)[0], '100755');
+  assert.equal(execFileSync('git', ['-C', root, 'show', 'HEAD:[1].sh'], { encoding: 'utf8' }), twoContent);
+  assert.equal(execFileSync('git', ['-C', root, 'show', 'HEAD:1.sh'], { encoding: 'utf8' }), oneContent);
+});
