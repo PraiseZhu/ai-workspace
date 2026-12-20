@@ -966,3 +966,47 @@ test('#238 pass-record 合并时刻标签还原（atMerge）：合并后摘标�
     repo: MIVO_NEW, pr: 197, head: HEAD, prData: { labels: [], base: { ref: 'main' } },
   }).approved, false);
 });
+
+test('本人 ready 按 PR 提交检查规则目录、失效引用，其他作者和无关改动不拦截', t => {
+  const repo = makeMiniGitRepo();
+  const cardsDir = cardsDirWith({ ...CARD, product_rules: { dir: 'rules', check: 'rules/check.mjs' } });
+  t.after(() => { repo.cleanup(); rmSync(cardsDir, { recursive: true, force: true }); });
+  const git = (...args) => execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: repo.dir, encoding: 'utf8' }).trim();
+  mkdirSync(join(repo.dir, 'rules'));
+  writeFileSync(join(repo.dir, 'rules/index.md'), '- 验收：`gone.ts`');
+  writeFileSync(join(repo.dir, 'rules/check.mjs'), 'console.log("引用不存在");process.exitCode=1');
+  git('add', 'rules');
+  git('commit', '-m', 'broken');
+  const sha = git('rev-parse', 'HEAD');
+  writeFileSync(join(repo.dir, 'rules/check.mjs'), '');
+  const run = (login, file) => checkPr({
+    ...setup({ pr: { head: { sha }, user: { login }, draft: false }, files: [file] }),
+    stage: 'ready', repoDir: repo.dir, cardsDir, ref: A, pr: 5,
+  });
+  for (const file of ['rules/index.md', 'gone.ts']) {
+    const result = run('praise-qa[bot]', file);
+    assert.deepEqual(failed(result), ['product_rules']);
+    assert.match(result.checks.find(c => !c.ok).detail, /引用不存在/);
+  }
+  const unrelated = run('PraiseZhu', 'outside.ts');
+  assert.ok(unrelated.ok);
+  assert.match(unrelated.checks.find(c => c.name === 'product_rules').detail, /跳过.*未命中/);
+  for (const login of ['other', undefined]) assert.ok(!run(login, 'gone.ts').checks.some(c => c.name === 'product_rules'));
+});
+
+test('本人 ready 缺少目标仓检出时普通 PR 跳过，改规则目录仍阻断', t => {
+  const cardsDir = cardsDirWith({ ...CARD, product_rules: { dir: 'rules', check: 'rules/check.mjs' } });
+  t.after(() => rmSync(cardsDir, { recursive: true, force: true }));
+  const run = (file, repoDir) => checkPr({
+    ...setup({ pr: { user: { login: 'PraiseZhu' }, draft: false }, files: [file] }),
+    stage: 'ready', cardsDir, ref: A, pr: 5, repoDir,
+  });
+  for (const dir of [undefined, join(cardsDir, 'absent')]) {
+    const ordinary = run('outside.ts', dir);
+    assert.ok(ordinary.ok, JSON.stringify(ordinary.checks));
+    assert.match(ordinary.checks.find(c => c.name === 'product_rules').detail, /跳过.*缺少目标仓检出/);
+    const direct = run('rules/index.md', dir);
+    assert.deepEqual(failed(direct), ['product_rules']);
+    assert.match(direct.checks.find(c => !c.ok).detail, /缺少目标仓检出/);
+  }
+});

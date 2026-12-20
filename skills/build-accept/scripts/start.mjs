@@ -6,7 +6,7 @@ import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
 import { parseIssueRef } from '../../approve-exec/scripts/lib/issue.mjs';
 import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
 import { normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
-import { formatRepoCardForDispatch, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
+import { formatRepoCardForDispatch, productSummary, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { leadSessionTitle, sessionTitle } from '../../approve-exec/scripts/lib/session-title.mjs';
 import { BUILD_ACCEPTOR_REF, isBuildAcceptorRef, isKnownPublicRepo, isPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
 
@@ -58,14 +58,16 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
   if (Number.isNaN(timestamp.getTime())) throw new Error('--now 必须是合法时间');
   let client = gh;
   const getClient = () => (client ??= ghRunner(null, { owner: repo.split('/')[0], timeout: () => 30_000 }));
+  let issue;
+  const loadIssue = () => (issue ??= readIssue(getClient(), repo, number));
   let issueTitle = rootTitle;
   let title;
   if (name !== undefined) {
-    if (rootTitle === undefined && execKind != null) issueTitle = readIssue(getClient(), repo, number)?.title ?? '';
+    if (rootTitle === undefined && execKind != null) issueTitle = loadIssue()?.title ?? '';
     title = leadSessionTitle({ ref, number, title: rootTitle ?? '' }, timestamp, { name });
   } else {
     if (issueTitle === undefined) {
-      issueTitle = readIssue(getClient(), repo, number)?.title ?? '';
+      issueTitle = loadIssue()?.title ?? '';
     }
     title = leadSessionTitle({ ref, number, title: issueTitle }, timestamp);
   }
@@ -102,7 +104,11 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
     reason: '独立 issue 执行会话不置顶，后台归档按 BUILD 验收结论保留',
   };
   const card = standalone ? readRepoCard(repo, cardsDir) : null;
-  const followupMessage = formatRepoCardForDispatch(card);
+  let followupMessage = formatRepoCardForDispatch(card);
+  if (card?.product_rules && project) {
+    const summary = productSummary(card, project.trim(), loadIssue(), ref);
+    if (summary) followupMessage += '\n\n' + summary;
+  }
   return {
     // local = BUILD 本机新建：不带 device，本机新建带路由各版本都支持
     ...(device === 'local' ? {} : { device }),
