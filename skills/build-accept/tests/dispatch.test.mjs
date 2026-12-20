@@ -2582,3 +2582,14 @@ test('issue #344: dispatch-run.py 额度读取超时时返回 unknown 快照并�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('首行声明父单的候选即使看板无父子关系也不单独派发', () => {
+  const item = makeBoardItem({ title: '待开发', labels: [], kind: null });
+  const result = selectCandidates([item], {
+    owner: 'PraiseZhu',
+    readCharter: () => ({ ok: true, charter: null }),
+    readBatchStatus: () => ({ ok: true, declared_parent: 'demo/root#1', items: [{ state: 'dispatchable' }] }),
+  });
+  assert.equal(result.candidates.length, 0);
+  assert.equal(result.excluded[0].reason, 'child_issue');
+});

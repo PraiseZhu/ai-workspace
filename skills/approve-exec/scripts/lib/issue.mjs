@@ -267,7 +267,9 @@ export function parseDeps(text, selfRepo, selfRef) {
   const body = String(text ?? '').trim();
   // 从最里层起逐层取出括号：「（不需要等 #12 合入（仅供参考））」先取「仅供参考」，再取「不需要等 #12 合入」。
   const asides = [];
-  let main = body;
+  const completed = new Set();
+  const completion = /已(?:合入|合并|进\s*main\b)/i;
+  let main = body.replace(/[（(]\s*(已(?:合入|合并|进\s*main))\s*[）)]/gi, ' $1');
   const INNERMOST = /[（(]([^（）()]*)[）)]/g;
   while (INNERMOST.test(main)) {
     main = main.replace(INNERMOST, (_, inner) => { asides.push(inner); return ' '; });
@@ -283,19 +285,45 @@ export function parseDeps(text, selfRepo, selfRef) {
     if (refs.length === 0) continue;
     let bucket;
     if (/(不需要|不用|无需|不必|不)\s*等/.test(clause)) bucket = null;
+    else if (completion.test(clause)) {
+      bucket = hard;
+      for (const ref of refs) completed.add(ref.toLowerCase());
+    }
     else if (/等/.test(clause) && /(合进|合入)/.test(clause)) bucket = hard;
     else if (/先(合|进)/.test(clause)) bucket = after;
     else if (/并行/.test(clause) || aside) bucket = null;
     else reject(`${selfRef} 「依赖」这一句判断不了是「等合入再开工」还是「只是先后合」：${clause.trim()}`);
     if (bucket) for (const r of refs) if (!bucket.includes(r)) bucket.push(r);
   }
-  return { hard, after: after.filter((r) => !hard.includes(r)) };
+  return { hard, completed, after: after.filter((r) => !hard.includes(r)) };
+}
+
+const ISSUE_REFERENCE = /(?:https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+\/?|(?:[\w.-]+\/[\w.-]+)?#\d+)/.source;
+const DECLARED_PARENT = new RegExp(
+  `^(?:[^·。，,]*?子\\s*issue[·，,：:\\s]+)?(?:属于\\s*)?(?:任务)?(?:总|父)\\s*issue(?:[：:]|\\s+)[\\s<\`]*?(${ISSUE_REFERENCE})`,
+  'i',
+);
+
+export function declaredParent(body, repo) {
+  const clean = cleanBody(body);
+  const line = clean.split(/\r?\n/).find((item) => item.trim());
+  if (!line) return null;
+  const head = line.trim().replace(/^(?:>\s*)+/, '').trim();
+  if (/^(?:独立|关联项)/.test(head)) return null;
+  const match = DECLARED_PARENT.exec(head);
+  if (!match) return null;
+  const raw = match[1];
+  try {
+    return parseIssueRef(raw.startsWith('#') ? `${repo}${raw}` : raw).ref;
+  } catch {
+    return null;
+  }
 }
 
 /** 首行引用里的「总 issue <owner/repo>#号」「并行组 X」与「PR 指向 <分支>」。 */
-export function parseHeader(sections) {
+export function parseHeader(sections, repo) {
   const intro = sections[0]?.lines.join('\n') ?? '';
-  const parent = /总 issue\s*([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+)/.exec(intro)?.[1] ?? null;
+  const parent = declaredParent(intro, repo);
   const group = /并行组\s*([A-Za-z0-9]+)/.exec(intro)?.[1] ?? null;
   const target = /PR 指向\s*`?([A-Za-z0-9._/*-]+)`?/.exec(intro)?.[1] ?? null;
   // 首行「执行类型 后端」这类写法：批准执行按它选执行会话的路线（#99）。没写是 null。

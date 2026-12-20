@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readComments, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
-import { parseIssueRef, PlanError, splitSections, toScList } from '../../approve-exec/scripts/lib/issue.mjs';
+import { declaredParent, parseIssueRef, PlanError, splitSections, toScList } from '../../approve-exec/scripts/lib/issue.mjs';
 import { history } from './accept.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -19,10 +19,6 @@ const MANUAL_PASS_VERDICT = /^\[BUILD\] (?:总 issue )?验收 · 第 \d+ 次：�
 const ISSUE_REFERENCE = /(?:https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+\/?|(?:[\w.-]+\/[\w.-]+)?#\d+)/.source;
 const TASK = new RegExp(`^任务 issue[：:][ \\t]*<?(${ISSUE_REFERENCE})`, 'mi');
 const CLOSES = new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[：:]?[ \\t]+<?(${ISSUE_REFERENCE})`, 'gi');
-const DECLARED_PARENT = new RegExp(
-  `^(?:[^·。，,]*?子\\s*issue[·，,：:\\s]+(?:属于\\s*)?)?(?:任务)?总\\s*issue(?:[：:]|\\s+)[\\s<\`]*?(${ISSUE_REFERENCE})`,
-  'i',
-);
 const SC_CHECKBOX = /^(\s*[-*]\s*\[)[ xX](\]\s*(?:\*\*)?(SC\d+)\b)/;
 
 /** 用搜索结果已有字段预筛：无子 issue 或仍有未关闭子 issue 直接跳过，字段缺失则安全回退。 */
@@ -34,22 +30,6 @@ export function prefilterSubIssues(issue) {
   if (!Number.isInteger(total) || !Number.isInteger(completed) || total < 0 || completed < 0) return 'unknown';
   if (total === 0 || completed < total) return 'skip';
   return 'ready';
-}
-
-function declaredParent(body, repo) {
-  const clean = String(body ?? '').replace(/<!--[\s\S]*?-->/g, '');
-  const line = clean.split(/\r?\n/).find((item) => item.trim());
-  if (!line) return null;
-  const head = line.replace(/^(?:>\s*)+/, '').trim();
-  if (/^(?:独立|关联项)/.test(head)) return null;
-  const match = DECLARED_PARENT.exec(head);
-  if (!match) return null;
-  const raw = match[1];
-  try {
-    return parseIssueRef(raw.startsWith('#') ? `${repo}${raw}` : raw).ref;
-  } catch {
-    return null;
-  }
 }
 
 function matchesChildPull(rawBody, repo, childRef) {

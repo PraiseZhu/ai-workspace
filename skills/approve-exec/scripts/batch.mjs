@@ -26,7 +26,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
-import { assertChildTemplate, assertRealEnv, evaluateUiConfirm, markScBody, parseDeps, parseHeader, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
+import { assertChildTemplate, assertRealEnv, evaluateUiConfirm, declaredParent, markScBody, parseDeps, parseHeader, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readIssue, readIssueComments, readRoot, readComments } from './lib/github.mjs';
 import { sessionTitle } from './lib/session-title.mjs';
 import { EVENT_MARK_RE, emit } from './event.mjs';
@@ -285,6 +285,7 @@ export function selectOpenTaskPrs(gh, repo) {
  * 满足返回 [{ref, pr}]，任一不满足返回 null。
  */
 export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
+  if (item.unverified_merge) return null;
   const ups = [];
   for (const dep of item.waiting_on ?? []) {
     const { repo } = parseIssueRef(dep);
@@ -303,7 +304,23 @@ export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
  * 依赖满足 = 依赖 issue 已关闭、不是「不做」，并且没有写着「任务 issue：<依赖>」的开着的 PR（astra 审查 #2：
  * 只关 issue、PR 还开着不算合入）。
  */
-export function selectDepStatus(gh, depRef, openPrsFor) {
+// 完成声明只用于选择核验方式。GitHub 的 issues 接口也会返回 PR。
+export function confirmedMerged(gh, depRef) {
+  const { repo, number, ref } = parseIssueRef(depRef);
+  try {
+    const issue = readIssue(gh, repo, number);
+    if (issue?.state !== 'closed' || issue.state_reason === 'not_planned') return false;
+    if (issue.pull_request) return Boolean(gh(['api', 'repos/' + repo + '/pulls/' + number])?.merged_at);
+    return hasMergedTaskPr(gh, repo, number, ref);
+  } catch {
+    return false;
+  }
+}
+
+export function selectDepStatus(gh, depRef, openPrsFor, completed) {
+  if (completed?.has(depRef.toLowerCase())) {
+    return { ref: depRef, ok: confirmedMerged(gh, depRef), reason: 'verify_merge' };
+  }
   const { repo, number, ref } = parseIssueRef(depRef);
   const issue = readIssue(gh, repo, number);
   if (issue.state !== 'closed') return { ref, ok: false, reason: 'open' };
@@ -374,10 +391,11 @@ export function childStatus({ gh, ref, issue, login, openPrsFor }) {
       reason: uiConfirm.reason,
     };
   }
-  const blockers = deps.hard.map((d) => selectDepStatus(gh, d, openPrsFor)).filter((d) => !d.ok);
+  const blockers = deps.hard.map((d) => selectDepStatus(gh, d, openPrsFor, deps.completed)).filter((d) => !d.ok);
   if (blockers.length) {
     const dropped = blockers.filter((b) => b.reason === 'not_planned').map((b) => b.ref);
     return {
+      ...(blockers.some((b) => b.reason === 'verify_merge') ? { unverified_merge: true } : {}),
       ...base, state: 'waiting', waiting_on: blockers.map((b) => b.ref), questions,
       reason: dropped.length ? `依赖 ${dropped.join('、')} 被关成不做，要用户决定` : `等 ${blockers.map((b) => b.ref).join('、')} 合进去`,
     };
@@ -389,6 +407,7 @@ export function childStatus({ gh, ref, issue, login, openPrsFor }) {
 export function batchStatus({ gh, issueRef }) {
   const { root, children } = readRoot(gh, issueRef);
   if (!children.length && /^\[总\]/.test(root.issue.title ?? '')) reject(`${root.ref} 是总 issue 却没有挂子 issue：先「开 issue」把子 issue 挂上`);
+  const parent = declaredParent(root.issue.body, root.repo);
   const sources = children.length ? children : [{ repo: root.repo, issue: root.issue }];
   const login = ghAuthors(gh);
   const openByRepo = new Map();
@@ -408,6 +427,7 @@ export function batchStatus({ gh, issueRef }) {
     ok: true,
     root: root.ref,
     kind: children.length ? 'parent' : 'single',
+    ...(parent ? { declared_parent: parent } : {}),
     items,
     dispatchable: items.filter((i) => i.state === 'dispatchable').map((i) => i.ref),
     early_dispatchable: early,
@@ -527,7 +547,7 @@ export function brief({ gh, itemRef, root, lead, leadDevice, config, repoDir, pr
   if (prs.length > 1) reject(`${ref} 有 ${prs.length} 个开着的 PR（${prs.map((p) => `#${p.number}`).join('、')}）：一个子 issue 只能有一个 PR，先关掉多余的再派`);
   const openPr = prs[0]?.number ?? null;
   let header;
-  try { header = parseHeader(splitSections(issue.body ?? '')); }
+  try { header = parseHeader(splitSections(issue.body ?? ''), repo); }
   catch (err) { reject(`${ref} 首行的${err.message}`); }
   // --kind 优先，但不能用覆盖参数绕过首行的逻辑安全检查。
   const classified = classifyBody({ body: issue.body, repo, repoDir, repoFiles, cardsDir, ref });
@@ -675,7 +695,8 @@ export function claim({ gh, itemRef, session, title, route = null, expectedProje
   const current = activeDispatch(comments, ref, login);
   if (current) reject(`${ref} 已派给会话 ${current.session}（${current.url ?? '子 issue 评论'}）：同一子 issue 只能有一个会话。确认那个会话已不在后，先 release 再派`);
   // 并行上限在登记时再核一次：brief 只看当时的名额，两个子 issue 同时 brief 会都拿到请求。这里超额就拒绝，lead 按「派发失败的会话马上归档」处理。
-  const parent = parseHeader(splitSections(readIssue(gh, parseIssueRef(ref).repo, parseIssueRef(ref).number).body ?? '')).parent;
+  const target = parseIssueRef(ref);
+  const parent = declaredParent(readIssue(gh, target.repo, target.number).body, target.repo);
   if (parent) {
     const status = batchStatus({ gh, issueRef: parent });
     if (status.dispatch_budget === 0) reject(`${parent} 的章程把同时在跑的执行会话限制在 ${status.max_parallel} 个，已经派满：归档刚建的会话 ${session}，等有会话收工再派 ${ref}`);
@@ -794,10 +815,12 @@ export function mergeDependencyBlockers({ gh, repo, number, body, taskRef, taskB
   const blockers = [];
   for (const [kind, refs] of [['issue', issueDeps], ['PR', order]]) {
     for (const dep of refs) {
-      const key = kind + ':' + dep.toLowerCase();
+      const completed = kind === 'issue' && deps.completed.has(dep.toLowerCase());
+      const key = (completed ? 'completed' : kind) + ':' + dep.toLowerCase();
       if (!cache.has(key)) {
         const { repo: depRepo, number: depNumber, ref } = parseIssueRef(dep);
-        const merged = kind === 'issue' ? hasMergedTaskPr(gh, depRepo, depNumber, ref)
+        const merged = completed ? confirmedMerged(gh, ref)
+          : kind === 'issue' ? hasMergedTaskPr(gh, depRepo, depNumber, ref)
           : Boolean(gh(['api', 'repos/' + depRepo + '/pulls/' + depNumber])?.merged_at);
         cache.set(key, merged);
       }

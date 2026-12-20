@@ -286,3 +286,15 @@ test('SC1 引用示例和自动验证说明不能冒充或覆盖实际验证层'
   }
   assert.equal(run(valid.replace('验证：unit', '验证：paid。验证：unit')).status, 1);
 });
+
+test('Bash 3.2 中文标点前的变量仍能输出缺段提示', () => {
+  const file = join(scratch, 'empty.md');
+  writeFileSync(file, '');
+  const result = spawnSync('/bin/bash', [SCRIPT, 'demo/test#1', '--file', file], {
+    encoding: 'utf8', env: { ...process.env, LC_ALL: 'en_US.UTF-8' },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /缺「## 目标」段/);
+  assert.doesNotMatch(result.stderr, /unbound variable/);
+  assert.doesNotMatch(readFileSync(SCRIPT, 'utf8'), /\$[\w]+[^\x00-\x7f]/);
+});

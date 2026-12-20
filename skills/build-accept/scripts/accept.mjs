@@ -7,7 +7,7 @@ import { deviceAliasForId, isRawAddress, parseLeadSessionRef } from '../../appro
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { DEFAULT_OWNER, getInstallationToken } from '../../approve-exec/scripts/lib/app-token.mjs';
 import { ghRunner, readComments, readIssue, readIssueComments, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
-import { findUiConfirmComment, LAYER_LEVEL, MANUAL_LAYERS, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections, toScList } from '../../approve-exec/scripts/lib/issue.mjs';
+import { declaredParent, findUiConfirmComment, LAYER_LEVEL, MANUAL_LAYERS, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections, toScList } from '../../approve-exec/scripts/lib/issue.mjs';
 import {
   CLOSEOUT_STEPS,
   RESUBMIT_INSTRUCTION,
@@ -72,10 +72,6 @@ const SC_CHECKBOX_CAPTURE = /^\s*[-*]\s*\[([ xX])\]\s*(?:\*\*)?(SC\d+)\b/;
 const ISSUE_REFERENCE = /(?:https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+\/?|(?:[\w.-]+\/[\w.-]+)?#\d+)/.source;
 const TASK = new RegExp(`^任务 issue[：:][ \\t]*<?(${ISSUE_REFERENCE})`, 'mi');
 const CLOSES = new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[：:]?[ \\t]+<?(${ISSUE_REFERENCE})`, 'gi');
-const DECLARED_PARENT = new RegExp(
-  `^(?:[^·。，,]*?子\\s*issue[·，,：:\\s]+(?:属于\\s*)?)?(?:任务)?总\\s*issue(?:[：:]|\\s+)[\\s<\`]*?(${ISSUE_REFERENCE})`,
-  'i',
-);
 const DEVICE_LAYERS = new Set(['cindy-mac', 'cindy-windows', 'cindy-linux']);
 const PAID_ONLY_LAYERS = new Set(['paid']);
 const KNOWN_LAYERS = new Set([...Object.keys(LAYER_LEVEL), ...MANUAL_LAYERS]);
@@ -219,22 +215,6 @@ function leadCharter(comments) {
   }));
   const charter = selectCharter(compatible, TRUSTED_AUTHORS, { resolveRemote: true });
   return charter ? { lead_session: charter.lead_session, user_words: charter.user_words } : null;
-}
-
-function declaredParent(body, repo) {
-  const clean = String(body ?? '').replace(/<!--[\s\S]*?-->/g, '');
-  const line = clean.split(/\r?\n/).find((item) => item.trim());
-  if (!line) return null;
-  const head = line.replace(/^(?:>\s*)+/, '').trim();
-  if (/^(?:独立|关联项)/.test(head)) return null;
-  const match = DECLARED_PARENT.exec(head);
-  if (!match) return null;
-  const raw = match[1];
-  try {
-    return parseIssueRef(raw.startsWith('#') ? `${repo}${raw}` : raw).ref;
-  } catch {
-    return null;
-  }
 }
 
 function findUnlinkedChildren(gh, root, linkedRefs) {
