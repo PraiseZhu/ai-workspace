@@ -167,3 +167,11 @@ test('#396 SC5：formatRepoCardForDispatch 逐字格式化仓库卡派单文字�
   assert.ok(formatted.startsWith('仓库卡（PraiseZhu/ai-workspace）：\n'));
   assert.ok(formatted.includes('- 热点文件 `skills/approve-exec/scripts/run-tests.mjs`：'));
 });
+
+test('产品规则只允许仓内目录和对应校验器', () => {
+  const card = readRepoCard('xindong/cindy-mivo-plugin');
+  assert.ok(card.review_rules.includes(card.product_rules.dir + '/README.md'));
+  for (const dir of ['../x', '/x', 'x/..', 'C:/x']) {
+    assert.throws(() => toRepoCard({ ...card, product_rules: { dir, check: dir + '/check.mjs' } }), /product_rules/);
+  }
+});

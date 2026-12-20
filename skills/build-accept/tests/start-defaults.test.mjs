@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -721,4 +721,18 @@ test('#311 SC1/SC2：独立 issue 输出 pin_new_lead: false 与非空 reason，
     assert.equal(approveSkill.includes(banned), false, `approve-exec/SKILL.md 不应再含「${banned}」`);
   }
   assert.ok(buildSkill.includes('`pin_action.pin_new_lead` 为 `false` 时（独立 issue 执行会话）不置顶'), 'build-accept/SKILL.md 第 4 步应写明 pin_new_lead 为 false 时不置顶');
+});
+
+test('direct 仅本人的 followup_message 有范围文件对应的生效规则', t => {
+  const project = mkdtempSync(join(tmpdir(), 'start-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const spec = readRepoCard(MIVO_NEW).product_rules;
+  mkdirSync(join(project, spec.dir), { recursive: true });
+  writeFileSync(join(project, spec.check), "if (process.argv.includes('src/a.ts')) console.log('AB-1')");
+  const run = login => startRequest({
+    project, root: MIVO_NEW + '#1', device: DEVICE, acceptor: ACCEPTOR, userWords: STANDING_AUTH_VERBATIM,
+    childCount: 0, gh: () => ({ title: '独立单', user: { login }, body: '## 范围\n- `src/a.ts`' }),
+  });
+  assert.match(run('PraiseZhu').followup_message, /AB-1/);
+  assert.doesNotMatch(run('someone').followup_message, /AB-1/);
 });

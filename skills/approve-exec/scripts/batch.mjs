@@ -31,7 +31,7 @@ import { authorAllowed, ghAuthors, ghRunner, readIssue, readIssueComments, readR
 import { sessionTitle } from './lib/session-title.mjs';
 import { EVENT_MARK_RE, emit } from './event.mjs';
 import { baseAllowed, selectCharter } from './charter.mjs';
-import { formatRepoCardForDispatch, readRepoCard } from './lib/repo-card.mjs';
+import { formatRepoCardForDispatch, productSummary, readRepoCard } from './lib/repo-card.mjs';
 import { isMivoAutoQueued, MIVO_NEW_REPO, MIVO_REPO, MIVO_REPOS, mergeReadyLabelForRepo, mergeRoute, selectChildEvents } from './lib/reconcile-rules.mjs';
 import { checkPr } from './check-pr.mjs';
 import { EXEC_KINDS, normalizeExecKind, classifyExecKind, checkDeclaredKind } from './lib/exec-kind.mjs';
@@ -270,7 +270,7 @@ export function selectOpenTaskPrs(gh, repo) {
     for (const pr of batch) {
       for (const line of String(pr.body ?? '').split('\n')) {
         const m = /^任务 issue：(\S+#\d+)$/.exec(line.trim());
-        if (m) (byRef[m[1]] ??= []).push({ number: pr.number, draft: pr.draft === true });
+        if (m) (byRef[m[1]] ??= []).push({ number: pr.number, draft: pr.draft === true, ...(pr.user ? { author: pr.user.login } : {}) });
       }
     }
     if (batch.length < 100) return byRef;
@@ -478,7 +478,7 @@ export function classify({ gh, repo, repoDir, itemRef, bodyFile, ...options }) {
 // brief
 
 /** 开工消息正文：执行会话只靠这条消息开工，要写全边界、做法和给 lead 发消息的格式。 */
-export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = null, urgent = false, userWords = null, charter = undefined, card = null, early = null }) {
+export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = null, urgent = false, userWords = null, charter = undefined, card = null, summary = null, early = null }) {
   return [
     `批准执行开工：${ref}「${title}」`,
     ...(url ? [url] : []),
@@ -489,6 +489,7 @@ export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = 
     ...(userWords ? ['', '用户原话（lead 原样转来，和子 issue 冲突时按子 issue 做并发「卡住」说明）：', String(userWords)] : []),
     ...(charter === undefined ? [] : ['', charter ? `运行章程：同文件冲突 ${charter.conflict.same_file === 'parallel' ? '不串行（各自转正式，按 PR 正文「合并顺序」排先后）' : '串行'}；预审 ${charter.prereview}；预开工 ${charter.early_start ? '允许' : '不允许'}。` : '运行章程：无章程。']),
     ...(card ? ['', formatRepoCardForDispatch(card)] : []),
+    ...(summary ? ['', summary] : []),
     ...(parent ? ['', `运行笔记：开工前读一遍兄弟会话记的决定和坑 \`node ~/.claude/skills/approve-exec/scripts/note.mjs list --root ${parent}\`；你做了会影响兄弟子 issue 的决定、或踩了别人也会踩的坑，用 \`note.mjs add --root ${parent} --from ${ref} --kind <decision|pitfall> --text "…" [--broadcast]\` 记下来。`] : []),
     ...(early ? ['', `预开工：上游还没合入，你先基于它们已判通过的代码开发。从目标分支开分支后，把每个上游 PR 的分支合进来：${early.map((u) => `PR #${u.pr}（${u.ref}，分支 ${u.branch ?? '用 gh pr view 查'}）`).join('、')}。PR 的目标分支仍是 main 或子 issue 首行写的分支，不指向上游 PR 的分支；PR 保持 Draft；上游 PR 每有新提交就再合一次。上游全部合入前不发「待验收」；全部合入后把目标分支的最新内容合进来、等 CI 全绿，再走第 5 步。上游 PR 被关掉没合就发「卡住」。`] : []),
     '',
@@ -609,7 +610,9 @@ export function brief({ gh, itemRef, root, lead, leadDevice, config, repoDir, pr
     ...(devicePick.machine_check_unknown ? { machine_check_unknown: true } : {}),
     request: {
       title,
-      message: toOwnerMessage({ ref, title: issue.title, url: issue.html_url ?? null, lead, parent, openPr, urgent, userWords, charter, card, early: upstreams }),
+      message: toOwnerMessage({ ref, title: issue.title, url: issue.html_url ?? null, lead, parent, openPr, urgent, userWords, charter, card, early: upstreams,
+        summary: productSummary(card, repoDir, issue, ref, openPr ? prs[0].author ?? null : issue.user?.login),
+      }),
       working_dir: repoDir,
       project_path: cleanProject,
       use_worktree: true,

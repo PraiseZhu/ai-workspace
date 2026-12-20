@@ -1,7 +1,9 @@
 // repo-card.mjs — 仓库卡的读取和校验（PraiseZhu/approve-exec#106）。
 // 仓库卡是每个目标仓一份的数据文件：必改路径、热点文件、会拦人的检查、常用验证命令、审查规则位置、常见坑。
 // 脚本直接读它（验收时放行 always_allowed，开工消息带上 hot_files / guards / pitfalls），不靠执行会话自己记。
-import { existsSync, readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { sectionText, splitSections, toScope } from './issue.mjs';
+import { existsSync, readFileSync, mkdtempSync, mkdirSync, rmSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,7 +12,7 @@ const reject = (msg) => { throw new RepoCardError(msg); };
 
 export const REPO_CARD_SCHEMA = 'approve-exec/repo-card@1';
 export const CARDS_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../repo-cards');
-const KEYS = ['schema', 'repo', 'always_allowed', 'hot_files', 'guards', 'verify', 'review_rules', 'pitfalls', 'ui_globs', 'ready_pending_allowed', 'post_ready', 'setup', 'targeted_test'];
+const KEYS = ['schema', 'repo', 'always_allowed', 'hot_files', 'guards', 'verify', 'review_rules', 'pitfalls', 'ui_globs', 'ready_pending_allowed', 'post_ready', 'setup', 'targeted_test', 'product_rules'];
 
 const isStrings = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string' && x);
 const isPairs = (v, a, b) => Array.isArray(v) && v.every((x) => x && typeof x[a] === 'string' && x[a] && typeof x[b] === 'string' && x[b] && Object.keys(x).every((k) => k === a || k === b));
@@ -52,6 +54,13 @@ export function toRepoCard(raw) {
   if (raw.targeted_test !== undefined && (typeof raw.targeted_test !== 'string' || !raw.targeted_test.includes('{files}'))) {
     reject('targeted_test 要是包含 {files} 的非空字符串');
   }
+  if (raw.product_rules !== undefined) {
+    const spec = raw.product_rules;
+    if (!spec || typeof spec.dir !== 'string' || !/^[\w-]+(?:\/[\w-]+)*$/.test(spec.dir)
+        || spec.check !== spec.dir + '/check.mjs' || Object.keys(spec).length !== 2) {
+      reject('product_rules 需要仓内相对目录 dir 及其下的 check.mjs 路径 check');
+    }
+  }
   return raw;
 }
 
@@ -89,4 +98,61 @@ export function formatRepoCardForDispatch(card) {
     ...(card.guards ?? []).map((g) => `- 检查「${g.name}」：${g.rule}`),
     ...(card.pitfalls ?? []).map((x) => `- 坑：${x}`),
   ].join('\n');
+}
+
+export const PRODUCT_AUTHORS = Object.freeze(['PraiseZhu', 'praise-qa[bot]']);
+export const productAuthor = login => typeof login === 'string'
+  && PRODUCT_AUTHORS.some(name => name.toLowerCase() === login.toLowerCase());
+
+export function runProductCheck(card, root, args = []) {
+  const { check } = card.product_rules;
+  const file = join(realpathSync(root), check);
+  if (realpathSync(file) !== file) reject('拒绝通过软链运行产品规则检查');
+  const result = spawnSync(process.execPath, [file, ...args], {
+    cwd: root, encoding: 'utf8', timeout: 30000,
+  });
+  if (result.error || result.status !== 0) {
+    reject((result.error?.message || result.stderr || result.stdout || '校验异常退出').trim().slice(0, 2048));
+  }
+  return result.stdout.trim();
+}
+
+// 派单允许缺少本地规则。校验与验收则必须报告读取或执行失败。
+export function productSummary(card, root, issue, ref, author = issue?.user?.login) {
+  if (!card?.product_rules || !root || !productAuthor(author)) return '';
+  try {
+    const files = toScope(sectionText(splitSections(issue.body), '范围'), ref);
+    if (!files.length || files.some(f => f.startsWith('--'))) return '';
+    const prefix = '本单命中的生效产品规则：\n';
+    const limit = 2048 - Buffer.byteLength(prefix);
+    const hits = runProductCheck(card, root, ['--max-bytes', String(limit), '--for-files', ...files]);
+    if (!hits) return '';
+    return prefix + new TextDecoder().decode(Buffer.from(hits).subarray(0, limit), { stream: true });
+  } catch { return ''; }
+}
+
+// 临时检出固定提交，避免主工作区的分支或未提交文件影响判定。
+export function withProductTree(repoDir, revision, inspect) {
+  if (!repoDir) reject('缺少目标仓检出');
+  const git = (...args) => execFileSync('git', args, { cwd: repoDir, stdio: 'pipe', timeout: 90000, encoding: 'utf8' }).trim();
+  if (revision === 'main') {
+    git('fetch', '--no-tags', 'origin', 'refs/heads/main');
+    revision = git('rev-parse', 'FETCH_HEAD');
+  } else {
+    if (!/^[a-f0-9]{40}$/.test(revision)) reject('缺少有效 PR head');
+    try { git('cat-file', '-e', revision + '^{commit}'); }
+    catch { git('fetch', '--no-tags', 'origin', revision); }
+  }
+  const base = join(repoDir, '_tmp');
+  mkdirSync(base, { recursive: true });
+  const dir = mkdtempSync(join(base, 'product-'));
+  let added = false;
+  try {
+    git('worktree', 'add', '--detach', dir, revision);
+    added = true;
+    return inspect(dir);
+  } finally {
+    if (added) git('worktree', 'remove', '--force', dir);
+    else rmSync(dir, { recursive: true, force: true });
+  }
 }

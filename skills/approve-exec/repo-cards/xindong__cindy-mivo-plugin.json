@@ -36,7 +36,12 @@
     { "name": "设计系统约束检查", "command": "mise run verify:design-system", "ci_check": "mivo-verify", "source": ".github/workflows/checks.yml jobs.canvas → jobs.verify" },
     { "name": "分工与导入边界", "command": "mise run check:boundaries", "ci_check": "Ownership and import boundaries", "source": ".github/workflows/checks.yml jobs.boundaries" }
   ],
+  "product_rules": {
+    "dir": "modules/canvas/docs/product-rules",
+    "check": "modules/canvas/docs/product-rules/check.mjs"
+  },
   "review_rules": [
+    "modules/canvas/docs/product-rules/README.md",
     "AGENTS.md",
     "docs/team-collaboration.md",
     "docs/repository-checks.md",

@@ -27,7 +27,9 @@ import { ghAppEnv, ghAuthors, ghRunner, readIssue, readComments, readOpenTaskPrF
 import { parseEvents } from './event.mjs';
 import { selectDepStatus, selectOpenTaskPrs } from './batch.mjs';
 import { selectCharter } from './charter.mjs';
-import { readRepoCard, selectAlwaysAllowed, selectReadyPendingAllowed } from './lib/repo-card.mjs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolveRepoDirs } from './closeout-preflight.mjs';
+import { productAuthor, runProductCheck, withProductTree, readRepoCard, selectAlwaysAllowed, selectReadyPendingAllowed } from './lib/repo-card.mjs';
 import { detectScopeCollisions, filterRecheckOwnFiles, ghChecksRunner, outOfScope, scRowsInBody } from './lib/pr-checks.mjs';
 import { checkPassRecord, isNewMivoRepo, readNewMivoReviewMachine } from './lib/pass-record.mjs';
 import { selectChildEvents } from './lib/reconcile-rules.mjs';
@@ -289,6 +291,33 @@ export function checkPr({
   const actualHead = p?.head?.sha ?? null;
   if (head) add('pr_head', actualHead === head, `PR head ${actualHead ?? '未知'}，消息里的 head ${head}`);
   const card = readRepoCard(repo, cardsDir);
+  if (card?.product_rules && productAuthor(p?.user?.login)) {
+    try {
+      const entries = readPrFileEntries(gh, repo, pr);
+      const paths = entries.flatMap(f => [f.filename, f.previous_filename].filter(Boolean));
+      const dir = repoDir || resolveRepoDirs([repo]).get(repo.toLowerCase())?.dir;
+      withProductTree(dir, actualHead, root => {
+        const rules = card.product_rules.dir;
+        if (!paths.some(path => path.startsWith(rules + '/'))) {
+          // 对照原始验收引用，删除或重命名后失效的路径也要命中。
+          const changed = new Set(paths);
+          const directory = join(root, rules);
+          const touched = readdirSync(directory).filter(name => name.endsWith('.md')).some(name => {
+            const text = readFileSync(join(directory, name), 'utf8');
+            return [...text.matchAll(/`([^`\n]+)`/g)].some(([, raw]) => {
+              const path = raw.replace(/#L\d+.*$/, '').replace(/^\.\//, '');
+              return changed.has(path) || changed.has('modules/canvas/' + path);
+            });
+          });
+          if (!touched) return;
+        }
+        runProductCheck(card, root);
+      });
+      add('product_rules', true, '产品规则检查通过');
+    } catch (error) {
+      add('product_rules', false, '请修复产品规则或引用路径后复查：' + error.message);
+    }
+  }
   if (stage === 'recheck') {
     add('pr_open', p?.state === 'open', `PR 状态 ${p?.state ?? '未知'}`);
     const judgement = recheck({

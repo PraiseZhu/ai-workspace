@@ -966,3 +966,28 @@ test('#238 pass-record 合并时刻标签还原（atMerge）：合并后摘标�
     repo: MIVO_NEW, pr: 197, head: HEAD, prData: { labels: [], base: { ref: 'main' } },
   }).approved, false);
 });
+
+test('本人 ready 按 PR 提交检查规则目录、失效引用，其他作者和无关改动不拦截', t => {
+  const repo = makeMiniGitRepo();
+  const cardsDir = cardsDirWith({ ...CARD, product_rules: { dir: 'rules', check: 'rules/check.mjs' } });
+  t.after(() => { repo.cleanup(); rmSync(cardsDir, { recursive: true, force: true }); });
+  const git = (...args) => execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: repo.dir, encoding: 'utf8' }).trim();
+  mkdirSync(join(repo.dir, 'rules'));
+  writeFileSync(join(repo.dir, 'rules/index.md'), '- 验收：`gone.ts`');
+  writeFileSync(join(repo.dir, 'rules/check.mjs'), 'console.log("引用不存在");process.exitCode=1');
+  git('add', 'rules');
+  git('commit', '-m', 'broken');
+  const sha = git('rev-parse', 'HEAD');
+  writeFileSync(join(repo.dir, 'rules/check.mjs'), '');
+  const run = (login, file) => checkPr({
+    ...setup({ pr: { head: { sha }, user: { login }, draft: false }, files: [file] }),
+    stage: 'ready', repoDir: repo.dir, cardsDir, ref: A, pr: 5,
+  });
+  for (const file of ['rules/index.md', 'gone.ts']) {
+    const result = run('praise-qa[bot]', file);
+    assert.deepEqual(failed(result), ['product_rules']);
+    assert.match(result.checks.find(c => !c.ok).detail, /引用不存在/);
+  }
+  assert.ok(run('PraiseZhu', 'outside.ts').ok);
+  for (const login of ['other', undefined]) assert.ok(!run(login, 'gone.ts').checks.some(c => c.name === 'product_rules'));
+});

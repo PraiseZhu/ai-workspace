@@ -1,3 +1,6 @@
+import { resolveRepoDirs } from '../../approve-exec/scripts/closeout-preflight.mjs';
+import { readRepoCard, productAuthor, runProductCheck, withProductTree } from '../../approve-exec/scripts/lib/repo-card.mjs';
+import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
@@ -195,7 +198,7 @@ export function linkedPulls(gh, child) {
     seen.add(ref);
     if (!matchesChildPull(issue.body, repo, child.ref)) continue;
     const pr = gh(['api', `repos/${repo}/pulls/${number}`]);
-    prs.push({ ref, state: pr.state, merged: Boolean(pr.merged_at), head: pr.head?.sha, mergeCommit: pr.merge_commit_sha ?? undefined, url: pr.html_url });
+    prs.push({ ref, ...(pr.user ? { author: pr.user.login } : {}), state: pr.state, merged: Boolean(pr.merged_at), head: pr.head?.sha, mergeCommit: pr.merge_commit_sha ?? undefined, url: pr.html_url });
   }
   return prs.sort((a, b) => a.ref.localeCompare(b.ref));
 }
@@ -291,7 +294,7 @@ function computeRevision(ref, rawBody, subIssues, handoffs, rootPrs = null) {
   const latestHandoff = handoff && { id: handoff.id, body: handoff.body };
   const body = markScs(rawBody, scope.heading, new Map(scope.items.map(({ id }) => [id, true])));
   // mergeCommit 只用于校验回执，保持存量扫描和验收去重使用相同的版本依据。
-  const revisionPrs = (prs) => prs.map(({ mergeCommit, ...pr }) => pr);
+  const revisionPrs = (prs) => prs.map(({ mergeCommit, author, ...pr }) => pr);
   const payload = {
     ref, body, subIssues: subIssues.map(row => ({ ...row, prs: revisionPrs(row.prs) })),
     ...(rootPrs === null ? {} : { prs: revisionPrs(rootPrs) }), latestHandoff,
@@ -469,8 +472,35 @@ function readUiMockupSummary(gh, repo, issue, existingComments = null) {
   };
 }
 
+// 旧表没有类型列。新表中取代关系和 D 编号覆盖统一由目标仓校验器判定。
+export function checkProductDecisions(report, check = checkProductMain) {
+  const { issue, ref } = report.root;
+  if (!report.ready || report.standalone || !productAuthor(issue.user?.login)) return;
+  const section = sectionText(splitSections(issue.body ?? ''), '决策') ?? '';
+  const rows = section.split('\n').filter(line => /^\s*\|/.test(line))
+    .map(line => line.trim().split('|').slice(1).map(cell => cell.trim()));
+  const header = rows.find(row => row.includes('编号') && row.includes('类型'));
+  if (!header || !rows.some(row => row[header.indexOf('类型')] === '产品')) return;
+  const repos = new Set(mergedTaskPrs(report).filter(pr => productAuthor(pr.author))
+    .map(pr => parseIssueRef(pr.ref).repo.toLowerCase()));
+  for (const repo of repos) {
+    const card = readRepoCard(repo);
+    if (card?.product_rules) check(repo, card, ref, issue.body);
+  }
+}
+
+function checkProductMain(repo, card, ref, body) {
+  const dir = resolveRepoDirs([repo]).get(repo)?.dir;
+  withProductTree(dir, 'main', root => {
+    const file = join(root, '.decision-body.md');
+    writeFileSync(file, body, { flag: 'wx', mode: 0o600 });
+    runProductCheck(card, root, ['--issue', ref, '--issue-body', file]);
+  });
+}
+
 export function inspect(gh, ref) {
   const report = snapshot(gh, ref);
+  checkProductDecisions(report);
   const childByRef = new Map(
     report.children.map((entry) => [`${entry.repo}#${entry.issue.number}`.toLowerCase(), entry]),
   );
@@ -731,6 +761,7 @@ export function handoffCloseout(handoff) {
 export function apply(gh, ref, input, writer = appWriter) {
   const now = Date.now();
   const report = snapshot(gh, ref);
+  checkProductDecisions(report);
   if (input?.closeout_schema === undefined) {
     return {
       root: report.root.ref, state: report.root.issue.state, migration_required: true, message: CLOSEOUT_MIGRATION,

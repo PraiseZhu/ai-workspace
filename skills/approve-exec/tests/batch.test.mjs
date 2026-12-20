@@ -2000,3 +2000,25 @@ test('完成声明不影响顿号后的普通等待依赖和旧总单的背景�
   assert.deepEqual(deps.hard, [ref(3), ref(4)]);
   assert.deepEqual([...deps.completed], [ref(3)]);
 });
+
+test('本人子单只注入范围命中结果，含标题不超过 2048 字节', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'brief-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'rules'));
+  writeFileSync(join(dir, 'acme__app.json'), JSON.stringify({
+    schema: 'approve-exec/repo-card@1', repo: REPO, hot_files: [], guards: [], always_allowed: [],
+    verify: [], review_rules: [], pitfalls: [], product_rules: { dir: 'rules', check: 'rules/check.mjs' },
+  }));
+  writeFileSync(join(dir, 'rules/check.mjs'), "if(process.argv.includes('--for-files')) console.log('AB-1'+'准'.repeat(2000))");
+  const fixture = parentFixture();
+  const message = login => {
+    fixture['api repos/' + REPO + '/issues/11'].user = { login };
+    return briefOf(fixture, { cardsDir: dir, repoDir: dir }).request.message;
+  };
+  const other = message('other');
+  assert.doesNotMatch(other, /AB-1/);
+  const mine = message('PraiseZhu');
+  assert.match(mine, /AB-1准/);
+  assert.ok(Buffer.byteLength(mine) - Buffer.byteLength(other) <= 2050);
+  assert.doesNotMatch(mine, /�/);
+});
