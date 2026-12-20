@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { execFileSync } from 'node:child_process'
 import { basename, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
@@ -89,29 +90,41 @@ export function createGhGet({ exec = execFileSync, env = process.env, getToken }
 
 const ghGet = createGhGet()
 
+const RETRY_DELAYS = [100, 200]
+const TRANSIENT_CODES = new Set(['UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'])
+
 async function github(fetcher, method, path, token, body) {
-  let response
-  try {
-    response = await fetcher(`https://api.github.com${path}`, {
-      method,
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
-        'X-GitHub-Api-Version': '2022-11-28',
-        'Content-Type': 'application/json',
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      redirect: 'error',
-      signal: AbortSignal.timeout(30_000),
-    })
-  } catch {
-    throw new Error(`GitHub API ${method} ${path} 请求失败或超时`)
+  const request = {
+    method,
+    headers: {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${token}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+      'Content-Type': 'application/json',
+      // runChecks blocks the event loop past GitHub's idle timeout.
+      Connection: 'close',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: 'error',
   }
-  if (!response.ok) throw new Error(`GitHub API ${method} ${path} 返回 HTTP ${response.status}`)
-  try {
-    return await response.json()
-  } catch {
-    throw new Error(`GitHub API ${method} ${path} 未返回有效 JSON`)
+  const label = `GitHub API ${method} ${path}`
+  for (let attempt = 0; ; attempt++) {
+    if (attempt) await delay(RETRY_DELAYS[attempt - 1])
+    const canRetry = attempt < RETRY_DELAYS.length
+    let response
+    try {
+      response = await fetcher(`https://api.github.com${path}`, { ...request, signal: AbortSignal.timeout(30_000) })
+      if (response.ok) return await response.json()
+    } catch (error) {
+      const code = error?.cause?.code ?? error?.code
+      if (canRetry && TRANSIENT_CODES.has(code)) continue
+      if (response && error instanceof SyntaxError) throw new Error(`${label} 未返回有效 JSON`)
+      const reason = /^[A-Z][A-Z0-9_]{1,48}$/.test(code) ? code : error?.name === 'TimeoutError' ? 'TimeoutError' : '网络异常'
+      throw new Error(`${label} 请求失败或超时：${reason}`)
+    }
+    await response.body?.cancel().catch(() => {})
+    if (canRetry && method === 'GET' && [502, 503, 504].includes(response.status)) continue
+    throw new Error(`${label} 返回 HTTP ${response.status}`)
   }
 }
 
