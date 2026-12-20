@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CARDS_DIR, readRepoCard, selectAlwaysAllowed, selectReadyPendingAllowed, toRepoCard } from '../scripts/lib/repo-card.mjs';
+import { CARDS_DIR, formatRepoCardForDispatch, readRepoCard, selectAlwaysAllowed, selectReadyPendingAllowed, toRepoCard } from '../scripts/lib/repo-card.mjs';
 
 test('仓里每张仓库卡都通过校验，文件名和 repo 字段对得上', () => {
   const files = readdirSync(CARDS_DIR).filter((f) => f.endsWith('.json'));
@@ -142,4 +142,28 @@ test('PraiseZhu/ai-workspace#242：旧技能仓卡标已归档，工作台仓卡
   assert.ok(card.verify.some((v) => v.command.includes('skills/approve-exec/scripts/run-tests.mjs')));
   assert.ok(card.hot_files.some((h) => h.path === 'skills/approve-exec/scripts/run-tests.mjs'));
   assert.ok(card.targeted_test.includes('{files}'));
+});
+
+test('#396 SC5：formatRepoCardForDispatch 逐字格式化仓库卡派单文字，无卡返回 null', () => {
+  assert.equal(formatRepoCardForDispatch(null), null);
+  assert.equal(formatRepoCardForDispatch(undefined), null);
+  const sample = {
+    repo: 'acme/app',
+    hot_files: [{ path: 'scripts/ci/size.baseline.json', why: '每个加首屏 JS 的 PR 都要改' }],
+    guards: [{ name: 'structure guard', rule: '单文件不超过 1200 行' }],
+    pitfalls: ['集成分支 PR 不会被自动接单'],
+  };
+  assert.equal(
+    formatRepoCardForDispatch(sample),
+    [
+      '仓库卡（acme/app）：',
+      '- 热点文件 `scripts/ci/size.baseline.json`：每个加首屏 JS 的 PR 都要改',
+      '- 检查「structure guard」：单文件不超过 1200 行',
+      '- 坑：集成分支 PR 不会被自动接单',
+    ].join('\n'),
+  );
+  const realCard = readRepoCard('PraiseZhu/ai-workspace');
+  const formatted = formatRepoCardForDispatch(realCard);
+  assert.ok(formatted.startsWith('仓库卡（PraiseZhu/ai-workspace）：\n'));
+  assert.ok(formatted.includes('- 热点文件 `skills/approve-exec/scripts/run-tests.mjs`：'));
 });

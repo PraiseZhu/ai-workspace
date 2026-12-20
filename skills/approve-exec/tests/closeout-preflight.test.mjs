@@ -645,3 +645,93 @@ test('回归正式档 1 P1 + 4 P2：乱序合并按 merged_at 选最新、squash
   assert.equal(out.local_git.dirty_main_count, 1);
   assert.equal(out.local_git.ok, false);
 });
+
+test('#396 SC2：closeout-preflight 严格只读核对已合并子 PR 远端 head 分支，残留带末端提交号并使 ready_for_closeout=false', (t) => {
+  const { root, repoDir, head } = makeTempGitRepo(t, 'ai-workspace-remote-branch');
+  const syncPath = writeSyncReport(root, head);
+  const branchA = 'feat/issue-396-a';
+  const branchB = 'feat/issue-396-b';
+  const movedTip = '9'.repeat(40);
+  const { rootRef, responses } = buildRunFixture({
+    children: [
+      { repo: 'PraiseZhu/ai-workspace', number: 201, prNumber: 211, head },
+      { repo: 'PraiseZhu/ai-workspace', number: 202, prNumber: 212, head },
+    ],
+  });
+  responses['api repos/PraiseZhu/ai-workspace/pulls/211'] = {
+    ...responses['api repos/PraiseZhu/ai-workspace/pulls/211'],
+    base: { ref: 'main', repo: { full_name: 'PraiseZhu/ai-workspace', default_branch: 'main' } },
+    head: { ref: branchA, sha: head, repo: { full_name: 'PraiseZhu/ai-workspace' } },
+  };
+  responses['api repos/PraiseZhu/ai-workspace/pulls/212'] = {
+    ...responses['api repos/PraiseZhu/ai-workspace/pulls/212'],
+    base: { ref: 'main', repo: { full_name: 'PraiseZhu/ai-workspace', default_branch: 'main' } },
+    head: { ref: branchB, sha: head, repo: { full_name: 'PraiseZhu/ai-workspace' } },
+  };
+
+  // 场景 1：两条远端分支仍存在（一条末端等于合并 head，一条末端已移动）→ ready_for_closeout=false，且零写请求
+  const calls = [];
+  const ghWithResidual = (args) => {
+    calls.push(args.join(' '));
+    const key = args.join(' ');
+    if (key === `api repos/PraiseZhu/ai-workspace/branches/${encodeURIComponent(branchA)}`) {
+      return { name: branchA, protected: false, commit: { sha: head } };
+    }
+    if (key === `api repos/PraiseZhu/ai-workspace/branches/${encodeURIComponent(branchB)}`) {
+      return { name: branchB, protected: false, commit: { sha: movedTip } };
+    }
+    if (!Object.hasOwn(responses, key)) throw new Error(`unexpected gh call: ${key}`);
+    return structuredClone(responses[key]);
+  };
+  ghWithResidual.__login = 'PraiseZhu';
+
+  const resResidual = runCloseoutPreflight({
+    gh: ghWithResidual,
+    rootRef,
+    now: NOW,
+    syncReportPath: syncPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+
+  assert.equal(resResidual.read_only, true);
+  assert.equal(resResidual.ready_for_closeout, false);
+  assert.equal(resResidual.remote_branches.ok, false);
+  assert.equal(resResidual.remote_branches.residual_count, 2);
+  assert.equal(resResidual.remote_branches.residuals[0].branch, branchA);
+  assert.equal(resResidual.remote_branches.residuals[0].tip_sha, head);
+  assert.equal(resResidual.remote_branches.residuals[0].matches_merged_head, true);
+  assert.equal(resResidual.remote_branches.residuals[1].branch, branchB);
+  assert.equal(resResidual.remote_branches.residuals[1].tip_sha, movedTip);
+  assert.equal(resResidual.remote_branches.residuals[1].matches_merged_head, false);
+  assert.ok(resResidual.blockers.some((b) => b.includes(branchA) && b.includes(head.slice(0, 10))));
+  assert.ok(resResidual.blockers.some((b) => b.includes(branchB) && b.includes(movedTip.slice(0, 10))));
+  assert.equal(calls.some((c) => /\b(POST|PATCH|PUT|DELETE)\b|-X\b|--method\b/i.test(c)), false, '只读预检不得发任何写请求');
+
+  // 场景 2：两条远端分支都返回 404（平台已删）→ remote_branches.ok=true 且 ready_for_closeout=true
+  const ghAllDeleted = (args) => {
+    const key = args.join(' ');
+    if (key.startsWith('api repos/PraiseZhu/ai-workspace/branches/')) {
+      const err = new Error('gh: Branch not found (HTTP 404)');
+      err.status = 404;
+      throw err;
+    }
+    if (!Object.hasOwn(responses, key)) throw new Error(`unexpected gh call: ${key}`);
+    return structuredClone(responses[key]);
+  };
+  ghAllDeleted.__login = 'PraiseZhu';
+
+  const resClean = runCloseoutPreflight({
+    gh: ghAllDeleted,
+    rootRef,
+    now: NOW,
+    syncReportPath: syncPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+  });
+  assert.equal(resClean.remote_branches.ok, true);
+  assert.equal(resClean.remote_branches.residual_count, 0);
+  assert.equal(resClean.ready_for_closeout, true, resClean.blockers.join('\n'));
+});

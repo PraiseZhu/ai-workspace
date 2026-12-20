@@ -687,9 +687,12 @@ export function verifyPr({
                       duration_ms: totalMs,
                     };
                   } else {
+                    const nextStep = regression === true
+                      ? ''
+                      : '。下一步：把测试改成撤掉本次修改就会失败的断言；若本单是重构或给旧功能补测试，发『卡住』请上游给验收项补（回归）标记；不要删测试、改验证方式，也不要写只匹配文件文字的测试。';
                     counterexample = {
                       status: 'not_red',
-                      detail: `撤掉非测试代码改动后定向测试仍通过（exit 0, ${before.duration_ms}ms），未能反证修复必要性`,
+                      detail: `撤掉非测试代码改动后定向测试仍通过（exit 0, ${before.duration_ms}ms），未能反证修复必要性${nextStep}`,
                       test_files: diffInfo.testFiles,
                       reverted_files: revertedFiles,
                       removed_files: removedFiles,
@@ -749,7 +752,11 @@ export function verifyPr({
   }
   if (counterexample) {
     let note = `反证 ${counterexample.status}`;
-    if (weakTest) note += regression === true ? '（回归豁免）' : '（撤回后仍通过，拒绝放行）';
+    if (weakTest) {
+      note += regression === true
+        ? '（回归豁免）'
+        : '（撤回后仍通过，拒绝放行）。下一步：把测试改成撤掉本次修改就会失败的断言；若本单是重构或给旧功能补测试，发『卡住』请上游给验收项补（回归）标记；不要删测试、改验证方式，也不要写只匹配文件文字的测试。';
+    }
     if (counterexample.status === 'error') note += '（交 lead 判断）';
     if (counterexample.compile_only_red) note += `：${counterexample.detail}`;
     parts.push(note);

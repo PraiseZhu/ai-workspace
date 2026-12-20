@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { baseAllowed, parseBuildStart } from '../../approve-exec/scripts/charter.mjs';
 import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
-import { toRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
+import { formatRepoCardForDispatch, readRepoCard, toRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
+import { toOwnerMessage } from '../../approve-exec/scripts/batch.mjs';
 import { STANDING_AUTHORIZATION_TEXT, formatNeedsUiMockupMessage } from '../scripts/dispatch.mjs';
 import { buildDraft, buildFixDispatchPrompt } from '../scripts/main-red.mjs';
 import * as startMod from '../scripts/start.mjs';
@@ -425,6 +426,68 @@ test('#252 SC6：BUILD 直派会话统一尾注单一真源覆盖 start（lead/d
   }
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   assert.ok(readme.includes(BUILD_DISPATCH_FOOTER), 'build-accept README.md 必须同步列出统一尾注原文');
+});
+
+test('#396 SC5/SC6：独立 issue 有仓库卡时输出 followup_message（与 batch.mjs 逐字一致）且首条 message 仍 4 行；无卡或总 issue 不输出该字段；SKILL.md 写明作为第二条发送', () => {
+  // 1) 独立 issue + 有仓库卡 → 输出 followup_message，与 batch.mjs 仓库卡段落逐字一致，第一条 message 仍是 4 行
+  const withCardGh = mockGhFor('PraiseZhu/ai-workspace', 396, { title: '批准执行提效', subIssues: [] });
+  const withCardReq = startRequest({
+    root: 'PraiseZhu/ai-workspace#396',
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    execKind: '逻辑',
+    gh: withCardGh.gh,
+    now: NOW,
+  });
+  assert.equal(withCardReq.message.split('\n').length, 4, '第一条开工消息绝不能多出第 4 行以后的内容');
+  assert.equal(parseBuildStart(withCardReq.message, LEAD).repair, null);
+  const realCard = readRepoCard('PraiseZhu/ai-workspace');
+  const expectedFollowup = formatRepoCardForDispatch(realCard);
+  assert.equal(withCardReq.followup_message, expectedFollowup);
+  const batchMsg = toOwnerMessage({
+    ref: 'PraiseZhu/ai-workspace#396',
+    title: '批准执行提效',
+    url: null,
+    lead: 'lead-1',
+    parent: null,
+    charter: null,
+    card: realCard,
+  });
+  assert.ok(batchMsg.includes(`\n\n${withCardReq.followup_message}\n\n`), 'followup_message 必须与 batch.mjs 派单附的仓库卡文字逐字一致');
+
+  // 2) 独立 issue + 无仓库卡 → 不输出 followup_message
+  const noCardGh = mockGhFor('PraiseZhu/nonexistent-repo-no-card', 12, { title: '独立无卡单', subIssues: [] });
+  const noCardReq = startRequest({
+    root: 'PraiseZhu/nonexistent-repo-no-card#12',
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    execKind: '逻辑',
+    gh: noCardGh.gh,
+    now: NOW,
+  });
+  assert.equal(noCardReq.message.split('\n').length, 4);
+  assert.equal(Object.hasOwn(noCardReq, 'followup_message'), false, '无仓库卡不应输出 followup_message');
+
+  // 3) 总 issue（即使目标仓有仓库卡）→ 不输出 followup_message
+  const parentGh = mockGhFor('PraiseZhu/ai-workspace', 399, { title: '[总] 有仓库卡的总单', subIssues: makeSubIssues(2) });
+  const parentReq = startRequest({
+    root: 'PraiseZhu/ai-workspace#399',
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    gh: parentGh.gh,
+    now: NOW,
+  });
+  assert.equal(parentReq.message.split('\n').length, 4);
+  assert.equal(Object.hasOwn(parentReq, 'followup_message'), false, '总 issue 模式不应输出 followup_message');
+
+  // 4) SC6：build-accept/SKILL.md「开 lead」一节写明有 followup_message 时作为第二条消息发给同一会话
+  const skill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
+  const openLeadSection = skill.split('## 开 lead')[1]?.split('\n## ')[0] ?? '';
+  assert.ok(openLeadSection.includes('followup_message'), '开 lead 一节应写明 followup_message');
+  assert.ok(openLeadSection.includes('第二条消息发给同一会话'), '开 lead 一节应写明作为第二条消息发给同一会话');
 });
 
 test('#267 SC1/SC3：默认章程 early_start 为 true，且 open-issue 依赖表区分硬依赖与同文件上游先合', () => {

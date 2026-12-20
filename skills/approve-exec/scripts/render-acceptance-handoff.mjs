@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // 全部子 PR 合入后，lead 贴交接评论，BUILD 按总 issue 逐条验收。
-// CLI: node scripts/render-acceptance-handoff.mjs post --root <总 issue> --round <n> --json <交接证据文件> [--resubmit] [--supplement-url <补证评论链接>]
+// CLI:
+//   node scripts/render-acceptance-handoff.mjs post --root <总 issue> --round <n> --json <交接证据文件> [--resubmit] [--supplement-url <补证评论链接>]
+//   node scripts/render-acceptance-handoff.mjs cleanup-remote-branches --root <总 issue> [--json <交接证据文件>] [--gh-fixture <夹具>] [--owner <login>]
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { selectCharter } from './charter.mjs';
 import {
@@ -12,9 +15,10 @@ import {
 } from './lib/closeout.mjs';
 import { toBuild } from './to-build.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
-import { authorAllowed, ghAuthors, ghRunner, readComments, readIssue } from './lib/github.mjs';
+import { authorAllowed, ghAuthors, ghRunner, personalGhEnv, readComments, readIssue } from './lib/github.mjs';
 import { parseIssueRef, sectionText, splitSections } from './lib/issue.mjs';
 import { selectChildEvents } from './lib/reconcile-rules.mjs';
+import { readFacts } from './reconcile.mjs';
 
 export { CLOSEOUT_STEPS };
 
@@ -300,8 +304,401 @@ export function preflightHandoff({ gh, root, comments, authors, charter, check, 
   return { scs, merged, cleanupText, problems };
 }
 
-/** 先做只读自检，全齐后贴（或重交更新）评论，再返回可原样发送的 BUILD 消息。同一轮重试复用已发的交接。 */
-export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(), stateDir, resubmit = false, supplementUrl = null }) {
+export const RESERVED_REMOTE_BRANCH_RE = /^(?:main|master|release\/.*|integration\/.*)$/i;
+const MODEL_CLAIMED_DELETED_RE = /(?:远端分支[^，。；;\n]*(?:平台已删|已删|不存在|已清|无残留|0\s*残留)|平台已删)/;
+const MODEL_CLAIMED_RESIDUAL_RE = /远端分支[^，。；;\n]*(?:仍残留|残留|保留|仍在|未删)/;
+
+export function isBranchNotFoundError(error) {
+  if (!error) return false;
+  if (error.status === 404 || error.statusCode === 404) return true;
+  const text = [error.stderr, error.stdout, error.message, error.cause?.stderr, error.cause?.message]
+    .filter((part) => part !== undefined && part !== null)
+    .map(String)
+    .join('\n');
+  return /\bHTTP\s+404\b/i.test(text)
+    || /Branch not found/i.test(text)
+    || /Reference does not exist/i.test(text)
+    || /\bNot Found\b/i.test(text);
+}
+
+function encodeRefPath(branch) {
+  return String(branch).split('/').map(encodeURIComponent).join('/');
+}
+
+export function readRemoteBranch(gh, repo, branch) {
+  try {
+    const info = gh(['api', `repos/${repo}/branches/${encodeURIComponent(branch)}`]);
+    if (info == null) return { exists: false, info: null };
+    if (typeof info !== 'object' || Array.isArray(info)) {
+      throw new Error(`读远端分支 ${repo}:${branch} 返回的不是对象`);
+    }
+    return { exists: true, info };
+  } catch (error) {
+    if (isBranchNotFoundError(error)) return { exists: false, info: null };
+    throw error;
+  }
+}
+
+/**
+ * 严格只读核对单个已合并子 PR 的远端 head 分支状态与安全可删条件。
+ * 供 closeout-preflight.mjs（只读预检，checkOpenPrs=false）与交接清理（checkOpenPrs=true）共用。
+ */
+export function inspectMergedPrRemoteBranch({ gh, repo, prNumber, headSha, pull, checkOpenPrs = false }) {
+  const prRef = `${repo}#${prNumber}`;
+  const branch = typeof pull?.head?.ref === 'string' ? pull.head.ref.trim() : '';
+  const mergedHead = typeof headSha === 'string' && SHA_RE.test(headSha)
+    ? headSha
+    : (typeof pull?.head?.sha === 'string' && SHA_RE.test(pull.head.sha) ? pull.head.sha : null);
+  if (!branch) {
+    return {
+      pr: prRef,
+      repo,
+      number: prNumber,
+      branch: null,
+      merged_head: mergedHead,
+      status: 'unknown',
+      exists: null,
+      tip_sha: null,
+      matches_merged_head: null,
+      protected: null,
+      deletable: false,
+      reason: 'PR 详情缺少 head.ref',
+      skipped: true,
+    };
+  }
+  if (pull?.head?.repo === null) {
+    return {
+      pr: prRef,
+      repo,
+      number: prNumber,
+      branch,
+      merged_head: mergedHead,
+      status: 'already_deleted',
+      exists: false,
+      tip_sha: null,
+      matches_merged_head: false,
+      protected: false,
+      deletable: false,
+      reason: '源仓库已不存在',
+    };
+  }
+  const sourceFullName = typeof pull?.head?.repo?.full_name === 'string' ? pull.head.repo.full_name.trim() : '';
+  if (sourceFullName && sourceFullName.toLowerCase() !== repo.toLowerCase()) {
+    return {
+      pr: prRef,
+      repo,
+      number: prNumber,
+      branch,
+      merged_head: mergedHead,
+      status: 'external_repo',
+      exists: false,
+      tip_sha: null,
+      matches_merged_head: false,
+      protected: false,
+      deletable: false,
+      reason: `非同仓分支（来自 ${sourceFullName}）`,
+    };
+  }
+
+  const { exists, info } = readRemoteBranch(gh, repo, branch);
+  if (!exists) {
+    return {
+      pr: prRef,
+      repo,
+      number: prNumber,
+      branch,
+      merged_head: mergedHead,
+      status: 'already_deleted',
+      exists: false,
+      tip_sha: null,
+      matches_merged_head: false,
+      protected: false,
+      deletable: false,
+      reason: '平台已删（远端不存在）',
+    };
+  }
+
+  const tipSha = typeof info?.commit?.sha === 'string' ? info.commit.sha : null;
+  const matchesMergedHead = Boolean(tipSha && mergedHead && tipSha.toLowerCase() === mergedHead.toLowerCase());
+  const defaultBranch = typeof pull?.base?.repo?.default_branch === 'string' ? pull.base.repo.default_branch.trim() : '';
+  const baseRef = typeof pull?.base?.ref === 'string' ? pull.base.ref.trim() : '';
+
+  let retainReason = null;
+  if (!pull?.merged_at) {
+    retainReason = 'PR 尚未合并';
+  } else if (!mergedHead) {
+    retainReason = '缺少有效的合并 head';
+  } else if (defaultBranch && branch === defaultBranch) {
+    retainReason = '默认分支';
+  } else if (baseRef && branch === baseRef) {
+    retainReason = '与 PR base 分支同名';
+  } else if (RESERVED_REMOTE_BRANCH_RE.test(branch)) {
+    retainReason = '受保留分支规则保护（main/master/release/*/integration/*）';
+  } else if (info?.protected !== false) {
+    retainReason = '受保护分支';
+  } else if (info?.name !== branch) {
+    retainReason = `远端分支名不匹配（实返 ${info?.name ?? '未知'}）`;
+  } else if (!matchesMergedHead) {
+    retainReason = `末端提交号（${tipSha ? tipSha.slice(0, 10) : '未知'}）不等于合并 head（${mergedHead.slice(0, 10)}）`;
+  }
+
+  if (!retainReason && checkOpenPrs) {
+    const owner = repo.split('/')[0];
+    const openHead = readGithubOrThrow(
+      `${repo} 以 ${branch} 为 head 的开着 PR`,
+      () => gh(['api', `repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=1`]),
+    );
+    const openBase = readGithubOrThrow(
+      `${repo} 以 ${branch} 为 base 的开着 PR`,
+      () => gh(['api', `repos/${repo}/pulls?state=open&base=${encodeURIComponent(branch)}&per_page=1`]),
+    );
+    if (!Array.isArray(openHead) || !Array.isArray(openBase)) {
+      retainReason = '无法核对开着的 PR，保守保留';
+    } else if (openHead.length > 0) {
+      retainReason = `仍有开着的 PR（#${openHead[0]?.number ?? '?'}）以此分支为 head`;
+    } else if (openBase.length > 0) {
+      retainReason = `仍有开着的 PR（#${openBase[0]?.number ?? '?'}）以此分支为 base`;
+    }
+  }
+
+  return {
+    pr: prRef,
+    repo,
+    number: prNumber,
+    branch,
+    merged_head: mergedHead,
+    status: 'residual',
+    exists: true,
+    tip_sha: tipSha,
+    matches_merged_head: matchesMergedHead,
+    protected: info?.protected === true,
+    deletable: !retainReason,
+    reason: retainReason || '末端等于合并 head 且满足安全条件，可删',
+  };
+}
+
+function deleteRemoteBranchRef({ gh, repo, branch, sha, repoNodeId, deleteRef }) {
+  if (typeof deleteRef === 'function') {
+    deleteRef({ repo, branch, sha, repoNodeId });
+    return;
+  }
+  if (gh?.__supportsGraphql === true) {
+    const env = personalGhEnv();
+    if (repoNodeId && SHA_RE.test(String(sha ?? ''))) {
+      const payload = JSON.stringify({
+        query: 'mutation($input:UpdateRefsInput!){updateRefs(input:$input){clientMutationId}}',
+        variables: {
+          input: {
+            repositoryId: repoNodeId,
+            refUpdates: [{ name: `refs/heads/${branch}`, beforeOid: sha, afterOid: '0'.repeat(40) }],
+          },
+        },
+      });
+      const stdout = execFileSync('gh', ['api', 'graphql', '--input', '-'], {
+        env,
+        input: payload,
+        encoding: 'utf8',
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      const parsed = JSON.parse(stdout);
+      if (Array.isArray(parsed?.errors) && parsed.errors.length > 0) {
+        throw new Error(`删除远端分支 ${repo}:${branch} 失败：${parsed.errors.map((e) => e.message).join('；')}`);
+      }
+      if (!parsed?.data?.updateRefs) {
+        throw new Error(`删除远端分支 ${repo}:${branch} 未返回 updateRefs 确认`);
+      }
+      return;
+    }
+    execFileSync('gh', ['api', '-X', 'DELETE', `repos/${repo}/git/refs/heads/${encodeRefPath(branch)}`], {
+      env,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return;
+  }
+  gh(['api', '-X', 'DELETE', `repos/${repo}/git/refs/heads/${encodeRefPath(branch)}`]);
+}
+
+/**
+ * 核对并按安全条件清理已合并子 PR 残留的远端 head 分支，删除后回查确认不存在。
+ * 不发任何评论；供 postHandoff 与单独清理入口共用。
+ */
+export function cleanupMergedRemoteBranches({ gh, merged, deleteRef = null }) {
+  const results = [];
+  for (const entry of merged ?? []) {
+    const { repo, number } = parseIssueRef(entry.ref);
+    const inspected = inspectMergedPrRemoteBranch({
+      gh,
+      repo,
+      prNumber: number,
+      headSha: entry.head,
+      pull: entry.pull,
+      checkOpenPrs: true,
+    });
+    if (inspected.skipped) continue;
+    if (!inspected.exists) {
+      results.push({
+        ...inspected,
+        action: 'none',
+        exists_before: false,
+        exists_after: false,
+        deleted: false,
+        verified_absent: inspected.status === 'already_deleted',
+      });
+      continue;
+    }
+    if (!inspected.deletable) {
+      results.push({
+        ...inspected,
+        status: 'retained',
+        action: 'retained',
+        exists_before: true,
+        exists_after: true,
+        deleted: false,
+        verified_absent: false,
+      });
+      continue;
+    }
+
+    deleteRemoteBranchRef({
+      gh,
+      repo,
+      branch: inspected.branch,
+      sha: inspected.merged_head,
+      repoNodeId: entry.pull?.base?.repo?.node_id ?? null,
+      deleteRef,
+    });
+    const after = readRemoteBranch(gh, repo, inspected.branch);
+    if (!after.exists) {
+      results.push({
+        ...inspected,
+        status: 'deleted',
+        action: 'deleted',
+        exists_before: true,
+        exists_after: false,
+        tip_sha_before: inspected.tip_sha,
+        tip_sha_after: null,
+        deleted: true,
+        verified_absent: true,
+        reason: '末端等于合并 head，已删除并回查不存在',
+      });
+    } else {
+      results.push({
+        ...inspected,
+        status: 'delete_failed',
+        action: 'delete_failed',
+        exists_before: true,
+        exists_after: true,
+        tip_sha_before: inspected.tip_sha,
+        tip_sha_after: after.info?.commit?.sha ?? null,
+        deleted: false,
+        verified_absent: false,
+        reason: '执行删除后回查分支仍在远端',
+      });
+    }
+  }
+  return results;
+}
+
+/** 独立清理入口（不发评论）：读取总 issue 或独立 issue 下所有已合并子 PR，按安全条件清理远端分支并回查。 */
+export function cleanupRemoteBranchesForRoot({ gh, rootRef, check = null, deleteRef = null, now = nowIso() }) {
+  const root = parseIssueRef(rootRef);
+  const merged = [];
+  if (Array.isArray(check?.rows) && check.rows.length > 0) {
+    for (const row of check.rows) {
+      if (row?.state === 'closed' && row?.pr == null) continue;
+      if (row?.merged !== true) continue;
+      const item = parseIssueRef(row?.ref);
+      const prNumber = Number(row?.pr);
+      if (!Number.isSafeInteger(prNumber) || prNumber < 1) continue;
+      const prRepo = typeof row?.pr_repo === 'string' && row.pr_repo.trim() ? row.pr_repo.trim() : item.repo;
+      const prRef = `${prRepo}#${prNumber}`;
+      const pull = readGithubOrThrow(`PR ${prRef}`, () => gh(['api', `repos/${prRepo}/pulls/${prNumber}`]));
+      if (!pull?.merged_at) continue;
+      merged.push({ item: item.ref, ref: prRef, head: pull?.head?.sha ?? null, pull });
+    }
+  } else {
+    const facts = readFacts({ gh, rootRef: root.ref, now });
+    for (const child of facts.children ?? []) {
+      const pr = child.pr && !child.pr.closed_unmerged ? child.pr : null;
+      if (!pr?.merged) continue;
+      const prRepo = parseIssueRef(child.ref).repo;
+      const prRef = `${prRepo}#${pr.number}`;
+      const pull = readGithubOrThrow(`PR ${prRef}`, () => gh(['api', `repos/${prRepo}/pulls/${pr.number}`]));
+      if (!pull?.merged_at) continue;
+      merged.push({ item: child.ref, ref: prRef, head: pull?.head?.sha ?? pr.head ?? null, pull });
+    }
+  }
+
+  const branches = cleanupMergedRemoteBranches({ gh, merged, deleteRef });
+  const deleted = branches.filter((b) => b.status === 'deleted');
+  const alreadyDeleted = branches.filter((b) => b.status === 'already_deleted');
+  const retained = branches.filter((b) => b.status === 'retained');
+  const failed = branches.filter((b) => b.status === 'delete_failed');
+  return {
+    ok: failed.length === 0,
+    root: root.ref,
+    checked_count: branches.length,
+    deleted_count: deleted.length,
+    already_deleted_count: alreadyDeleted.length,
+    retained_count: retained.length,
+    failed_count: failed.length,
+    branches,
+  };
+}
+
+/**
+ * 将脚本实查与清理后的远端分支状态写入交接清单「清工作树」一栏（不改原 result 对象）。
+ * 模型原填与实查不符时，以脚本实查为准并显式标出。
+ */
+export function applyRemoteBranchFactsToCloseout(result, remoteBranchResults) {
+  if (!result?.closeout?.prs || !Array.isArray(remoteBranchResults) || remoteBranchResults.length === 0) {
+    return result;
+  }
+  const byPr = new Map(remoteBranchResults.map((r) => [r.pr.toLowerCase(), r]));
+  const cloned = structuredClone(result);
+  for (const [prKey, entry] of Object.entries(cloned.closeout.prs)) {
+    const fact = byPr.get(prKey.toLowerCase());
+    if (!fact || !entry?.worktree_cleaned || typeof entry.worktree_cleaned !== 'object') continue;
+    const origTarget = String(entry.worktree_cleaned.target ?? '').trim();
+    const claimedDeleted = MODEL_CLAIMED_DELETED_RE.test(origTarget);
+    const claimedResidual = MODEL_CLAIMED_RESIDUAL_RE.test(origTarget);
+    let summary;
+    let mismatch = false;
+    if (fact.status === 'already_deleted') {
+      summary = `远端分支 ${fact.branch}：平台已删（脚本实查不存在）`;
+      mismatch = claimedResidual;
+    } else if (fact.status === 'deleted') {
+      const tipShort = fact.tip_sha_before ? fact.tip_sha_before.slice(0, 10) : (fact.tip_sha ? fact.tip_sha.slice(0, 10) : '未知');
+      summary = `远端分支 ${fact.branch}：交接前实查残留（末端 ${tipShort}），脚本已删除并回查不存在`;
+      mismatch = claimedDeleted;
+    } else if (fact.status === 'retained') {
+      const tipShort = fact.tip_sha ? fact.tip_sha.slice(0, 10) : '未知';
+      summary = `远端分支 ${fact.branch}：仍残留（末端 ${tipShort}，未删：${fact.reason}）`;
+      mismatch = claimedDeleted;
+    } else if (fact.status === 'external_repo') {
+      summary = `远端分支 ${fact.branch}：${fact.reason}，未删`;
+    } else {
+      continue;
+    }
+    const verdictNote = mismatch ? `${summary}（原填写与实查不符，以实查为准）` : summary;
+    entry.worktree_cleaned.target = origTarget ? `${origTarget}；${verdictNote}` : verdictNote;
+    entry.worktree_cleaned.remote_branch = {
+      branch: fact.branch,
+      status: fact.status,
+      exists_before: fact.exists_before,
+      exists_after: fact.exists_after,
+      tip_sha: fact.tip_sha_after !== undefined ? fact.tip_sha_after : fact.tip_sha,
+      deleted: fact.deleted,
+      mismatch,
+      reason: fact.reason,
+    };
+  }
+  return cloned;
+}
+
+/** 先做只读自检，全齐后清理可删的残留远端分支并回查，以实查结果生成交接评论，再返回可原样发送的 BUILD 消息。同一轮重试复用已发的交接。 */
+export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(), stateDir, resubmit = false, supplementUrl = null, deleteRef = null }) {
   const root = parseIssueRef(rootRef);
   if (!Number.isSafeInteger(round) || round < 1) throw new Error('--round 要填正整数');
   const path = `repos/${root.repo}/issues/${root.number}/comments`;
@@ -319,11 +716,18 @@ export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(),
     ? validateSupplementUrl(supplementUrl, root, comments, authors)
     : null;
 
+  const remoteBranches = cleanupMergedRemoteBranches({ gh, merged: preflight.merged, deleteRef });
+  const failedDeletes = remoteBranches.filter((b) => b.status === 'delete_failed');
+  if (failedDeletes.length > 0) {
+    throw new Error(`远端分支删除后回查仍在，未发交接评论：${failedDeletes.map((b) => `${b.pr} (${b.branch})`).join('、')}`);
+  }
+  const effectiveResult = applyRemoteBranchFactsToCloseout(result, remoteBranches);
+
   const firstLine = handoffFirstLine(round);
   const existing = comments
     .filter((c) => authorAllowed(c.user, authors) && c.body?.split(/\r?\n/, 1)[0] === firstLine)
     .at(-1);
-  const body = renderAcceptanceHandoff({ ledger: { root, run_id: '—' }, check, result, scs: preflight.scs, n: round, now });
+  const body = renderAcceptanceHandoff({ ledger: { root, run_id: '—' }, check, result: effectiveResult, scs: preflight.scs, n: round, now });
   if (LOCAL_PATH_RE.test(body)) throw new Error('交接正文含本机绝对路径');
 
   // 普通重试按已发布的证据去重。重交只比较正文，忽略自动生成的验收时间。
@@ -355,36 +759,53 @@ export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(),
     comment_url: targetUrl,
     target_session_id: charter.acceptor_session,
     message,
+    ...(remoteBranches.length > 0 ? { remote_branches: remoteBranches } : {}),
   };
 }
 
 if (isMain(import.meta.url)) {
   try {
     const args = parseArgs(process.argv.slice(2));
-    if (args._[0] !== 'post' || typeof args.json !== 'string' || !/^[1-9]\d*$/.test(args.round)) {
-      throw new Error('用法：post --root <总 issue> --round <n> --json <交接证据文件> [--resubmit] [--supplement-url <补证评论链接>]');
-    }
-    if (Object.hasOwn(args, 'resubmit') && args.resubmit !== true) {
-      throw new Error('--resubmit 是开关参数，不接受值');
-    }
-    let supplementUrl = null;
-    if (Object.hasOwn(args, 'supplement-url')) {
-      if (typeof args['supplement-url'] !== 'string' || !args['supplement-url'].trim()) {
-        throw new Error('--supplement-url 需要非空的评论链接');
+    const cmd = args._[0];
+    if (cmd === 'cleanup-remote-branches') {
+      if (typeof args.root !== 'string' || !args.root.trim()) {
+        throw new Error('用法：cleanup-remote-branches --root <总 issue> [--json <交接证据文件>] [--gh-fixture <夹具>] [--owner <login>]');
       }
-      supplementUrl = args['supplement-url'];
+      const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null, {
+        ...(typeof args.owner === 'string' && args.owner.trim() ? { owner: args.owner.trim() } : {}),
+      });
+      const check = typeof args.json === 'string' ? JSON.parse(readFileSync(args.json, 'utf8'))?.check ?? null : null;
+      const out = cleanupRemoteBranchesForRoot({ gh, rootRef: args.root, check });
+      console.log(JSON.stringify(out));
+      if (!out.ok) process.exitCode = 2;
+    } else if (cmd === 'post') {
+      if (typeof args.json !== 'string' || !/^[1-9]\d*$/.test(args.round)) {
+        throw new Error('用法：post --root <总 issue> --round <n> --json <交接证据文件> [--resubmit] [--supplement-url <补证评论链接>]');
+      }
+      if (Object.hasOwn(args, 'resubmit') && args.resubmit !== true) {
+        throw new Error('--resubmit 是开关参数，不接受值');
+      }
+      let supplementUrl = null;
+      if (Object.hasOwn(args, 'supplement-url')) {
+        if (typeof args['supplement-url'] !== 'string' || !args['supplement-url'].trim()) {
+          throw new Error('--supplement-url 需要非空的评论链接');
+        }
+        supplementUrl = args['supplement-url'];
+      }
+      const { check, result } = JSON.parse(readFileSync(args.json, 'utf8'));
+      const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null);
+      console.log(JSON.stringify(postHandoff({
+        gh,
+        rootRef: args.root,
+        round: Number(args.round),
+        check,
+        result,
+        resubmit: args.resubmit === true,
+        supplementUrl,
+      })));
+    } else {
+      throw new Error('用法：post --root <总 issue> --round <n> --json <交接证据文件> [--resubmit] [--supplement-url <补证评论链接>] | cleanup-remote-branches --root <总 issue>');
     }
-    const { check, result } = JSON.parse(readFileSync(args.json, 'utf8'));
-    const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null);
-    console.log(JSON.stringify(postHandoff({
-      gh,
-      rootRef: args.root,
-      round: Number(args.round),
-      check,
-      result,
-      resubmit: args.resubmit === true,
-      supplementUrl,
-    })));
   } catch (error) {
     console.error(`[REJECT] ${error.message}`);
     process.exitCode = 2;

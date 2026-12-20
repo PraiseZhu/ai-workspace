@@ -33,7 +33,7 @@ import {
   splitRawAddress,
 } from './lib/session-ref.mjs';
 import { readFacts } from './reconcile.mjs';
-import { LOCAL_PATH_RE, rootScs } from './render-acceptance-handoff.mjs';
+import { inspectMergedPrRemoteBranch, LOCAL_PATH_RE, rootScs } from './render-acceptance-handoff.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DEPLOY_TARGETS_PATH = resolve(SCRIPT_DIR, '../../build-accept/deploy-targets.json');
@@ -1032,6 +1032,74 @@ export function inspectFleetSync({
   };
 }
 
+// ── Strict Read-Only Remote Branch Inspection ────────────────────────────────
+
+export function inspectRemoteBranches({ gh, mergedPrs = [], prDetailsByRef = new Map() } = {}) {
+  const branches = [];
+  const residuals = [];
+  const issues = [];
+
+  for (const pr of mergedPrs) {
+    if (!pr?.merged) continue;
+    const pull = prDetailsByRef.get(pr.ref.toLowerCase()) ?? null;
+    if (!pull) continue;
+    try {
+      const info = inspectMergedPrRemoteBranch({
+        gh,
+        repo: pr.repo,
+        prNumber: pr.number,
+        headSha: pr.head,
+        pull,
+        checkOpenPrs: false,
+      });
+      if (info.skipped) continue;
+      branches.push(info);
+      if (info.exists) {
+        residuals.push({
+          pr: info.pr,
+          repo: info.repo,
+          branch: info.branch,
+          merged_head: info.merged_head,
+          tip_sha: info.tip_sha,
+          matches_merged_head: info.matches_merged_head,
+          protected: info.protected,
+          deletable: info.deletable,
+          reason: info.reason,
+        });
+        const tipShort = info.tip_sha ? info.tip_sha.slice(0, 10) : '未知';
+        issues.push(`${info.pr} 远端分支 ${info.branch} 仍残留（末端 ${tipShort}，${info.matches_merged_head ? '等于合并 head' : info.reason}）`);
+      }
+    } catch (error) {
+      const msg = String(error?.message ?? error);
+      const branch = typeof pull?.head?.ref === 'string' ? pull.head.ref.trim() : null;
+      branches.push({
+        pr: pr.ref,
+        repo: pr.repo,
+        number: pr.number,
+        branch,
+        merged_head: pr.head ?? null,
+        status: 'error',
+        exists: null,
+        tip_sha: null,
+        matches_merged_head: null,
+        protected: null,
+        deletable: false,
+        error: msg,
+      });
+      issues.push(`${pr.ref} 远端分支核对失败：${msg}`);
+    }
+  }
+
+  return {
+    ok: residuals.length === 0 && issues.length === 0,
+    checked_count: branches.length,
+    residual_count: residuals.length,
+    residuals,
+    branches,
+    issues,
+  };
+}
+
 // ── Summary Helper (<= 10 Chinese lines) ─────────────────────────────────────
 
 export function capSummaryLines(lines, maxLines = 10) {
@@ -1062,6 +1130,7 @@ function buildHandoffSkeleton({
   children,
   prSummaries,
   localGit,
+  remoteBranches,
   fleetSync,
   now,
 }) {
@@ -1091,14 +1160,28 @@ function buildHandoffSkeleton({
   });
 
   const repoByName = new Map(localGit.repos.map((r) => [r.repo.toLowerCase(), r]));
+  const remoteByPr = new Map((remoteBranches?.branches ?? []).map((b) => [b.pr.toLowerCase(), b]));
   const closeoutPrs = {};
   for (const pr of prSummaries) {
     if (!pr.merged) continue;
     const repoInfo = repoByName.get(pr.repo.toLowerCase());
-    const worktreeClean = Boolean(repoInfo?.exists && repoInfo.linked_worktrees.length === 0 && repoInfo.residual_branches.length === 0);
+    const remoteInfo = remoteByPr.get(pr.ref.toLowerCase()) ?? null;
+    const remoteResidual = remoteInfo?.status === 'residual' || remoteInfo?.status === 'error';
+    const worktreeClean = Boolean(
+      repoInfo?.exists
+      && repoInfo.linked_worktrees.length === 0
+      && repoInfo.residual_branches.length === 0
+      && !remoteResidual,
+    );
     const childEntry = children.find((c) => c.ref.toLowerCase() === pr.item.toLowerCase());
     const archived = Boolean(childEntry?.archived);
     const isAiWorkspace = pr.repo.toLowerCase() === 'praisezhu/ai-workspace';
+
+    const remoteSuffix = remoteInfo?.status === 'already_deleted'
+      ? `；远端分支 ${remoteInfo.branch} 平台已删`
+      : (remoteInfo?.status === 'residual'
+        ? `；远端分支 ${remoteInfo.branch} 残留（末端 ${remoteInfo.tip_sha ? remoteInfo.tip_sha.slice(0, 10) : '未知'}）`
+        : '');
 
     closeoutPrs[pr.ref] = {
       deploy: isAiWorkspace && fleetSync.ok
@@ -1129,15 +1212,15 @@ function buildHandoffSkeleton({
       worktree_cleaned: worktreeClean
         ? {
             status: 'done',
-            target: `${pr.repo} 0 残留工作树、0 残留本地分支`,
+            target: `${pr.repo} 0 残留工作树、0 残留本地分支${remoteSuffix}`,
             source: 'closeout-preflight (git worktree list / git branch)',
             checked_at: now,
           }
         : {
             status: 'pending',
             target: repoInfo?.exists
-              ? `<待清理：${pr.repo} 残留 ${repoInfo.linked_worktrees.length} 工作树、${repoInfo.residual_branches.length} 分支>`
-              : `<待核查：${pr.repo} 本地目录未找到>`,
+              ? `<待清理：${pr.repo} 残留 ${repoInfo.linked_worktrees.length} 工作树、${repoInfo.residual_branches.length} 分支${remoteSuffix}>`
+              : `<待核查：${pr.repo} 本地目录未找到${remoteSuffix}>`,
             source: 'closeout-preflight (git worktree list / git branch)',
             checked_at: now,
           },
@@ -1230,6 +1313,7 @@ export function runCloseoutPreflight({
   const reposSet = new Set([parsedRoot.repo]);
   const childrenSummary = [];
   const prSummaries = [];
+  const prDetailsByRef = new Map();
   const childSessions = [];
   const eventsByChild = new Map();
 
@@ -1302,6 +1386,7 @@ export function runCloseoutPreflight({
         try {
           const prDetail = roGh(['api', `repos/${parsedChild.repo}/pulls/${pr.number}`]);
           mergeCommitSha = prDetail?.merge_commit_sha ?? null;
+          if (prDetail && typeof prDetail === 'object') prDetailsByRef.set(prRef.toLowerCase(), prDetail);
         } catch { /* ignore if unavailable in synthetic fixture */ }
       }
       prSummaries.push({
@@ -1373,6 +1458,12 @@ export function runCloseoutPreflight({
     homeDir,
   });
 
+  const remoteBranches = inspectRemoteBranches({
+    gh: roGh,
+    mergedPrs: prSummaries.filter((p) => p.merged),
+    prDetailsByRef,
+  });
+
   const fleetSync = inspectFleetSync({
     syncReportPath,
     repos,
@@ -1414,6 +1505,9 @@ export function runCloseoutPreflight({
   if (!localGit.ok) {
     blockers.push(...localGit.issues);
   }
+  if (!remoteBranches.ok) {
+    blockers.push(...remoteBranches.issues);
+  }
   if (!fleetSync.ok) {
     blockers.push(...fleetSync.issues);
   }
@@ -1432,6 +1526,7 @@ export function runCloseoutPreflight({
     children: childrenSummary,
     prSummaries,
     localGit,
+    remoteBranches,
     fleetSync,
     now,
   });
@@ -1442,7 +1537,7 @@ export function runCloseoutPreflight({
     `[收工预检] ${parsedRoot.ref}：${readyForCloseout ? '就绪（0 阻塞）' : `未就绪（阻塞 ${blockers.length} 项，告警 ${warnings.length} 项）`}`,
     `子项与 PR：子 issue ${childrenSummary.length - openChildren.length}/${childrenSummary.length} 已关，PR ${mergedEntries.length}/${prSummaries.length} 已合${repos.length > 1 ? `（跨 ${repos.length} 仓）` : ''}`,
     `会话汇总：lead=${leadSessionSafe || '无'}，子会话 ${childSessions.length} 个（未归档 ${unarchivedSessions.length} 个）`,
-    `本地残留：工作树 ${localGit.residual_worktree_count} 个（脏 ${localGit.dirty_worktree_count}）${localGit.dirty_main_count ? `、主检出脏 ${localGit.dirty_main_count}` : ''}，分支 ${localGit.residual_branch_count} 个，缺目录 ${localGit.missing_repos.length} 个`,
+    `本地残留：工作树 ${localGit.residual_worktree_count} 个（脏 ${localGit.dirty_worktree_count}）${localGit.dirty_main_count ? `、主检出脏 ${localGit.dirty_main_count}` : ''}，分支 ${localGit.residual_branch_count} 个，缺目录 ${localGit.missing_repos.length} 个${remoteBranches.residual_count > 0 ? `；远端分支残留 ${remoteBranches.residual_count} 个` : ''}`,
     `五机同步：${fleetSync.present ? `status=${fleetSync.status}，在线 ${fleetSync.online_devices.length} 台，自检 fail=${fleetSync.selfcheck.fail}` : `缺失（${fleetSync.required ? '必需' : '非 ai-workspace 仓'}）`}`,
     `交接骨架：第 ${nextRound} 次，覆盖 ${scs.length} 条 SC 与 ${Object.keys(handoffSkeleton.result.closeout.prs).length} 个已合 PR`,
     ...blockers.slice(0, 3).map((b) => `阻塞：${b}`),
@@ -1480,6 +1575,7 @@ export function runCloseoutPreflight({
       audit_problems: auditProblems,
     },
     local_git: localGit,
+    remote_branches: remoteBranches,
     fleet_sync: fleetSync,
     handoff_skeleton: handoffSkeleton,
     summary_lines: summaryLines,

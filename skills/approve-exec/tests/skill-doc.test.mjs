@@ -1058,3 +1058,16 @@ test('#389 五份发送规程各自约束点名、去重、direct 和结案', ()
   const watch = readFileSync(join(root, '../build-accept/SKILL.md'), 'utf8').split('## 会话看护')[1].split('\n## ')[0];
   assert.match(watch, /修复员.*事故或卡住.*to-build\.mjs --kind incident.*30 分钟去重.*退出码 2 不发送/);
 });
+
+test('#396 SC4：SKILL.md lead 判定一节写明同一 head 的审查和测试都回报后合并成一条要改，超 30 分钟才可先发', () => {
+  const s = section('## ⓪ issue 入口');
+  for (const must of [
+    '同一 head 已派审查和测试时',
+    '两方都回报后',
+    '合并成一条「要改」发出',
+    '超过 30 分钟',
+    '后到的结论并入下一轮',
+  ]) {
+    assert.ok(s.includes(must), `SKILL.md ⓪ 段应写「${must}」`);
+  }
+});

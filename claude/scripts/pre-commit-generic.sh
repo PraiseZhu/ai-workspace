@@ -76,5 +76,27 @@ if [[ $FAIL -eq 1 ]]; then
   exit 1
 fi
 
+# === 5. PraiseZhu 仓 shebang 脚本自动补执行位（不拦提交、不改文件内容） ===
+ORIGIN_URL=$(git remote get-url origin 2>/dev/null || true)
+if printf '%s\n' "$ORIGIN_URL" | grep -qiE '^(https?://([^/@]+@)?github\.com/|ssh://([^/@]+@)?(ssh\.)?github\.com(:[0-9]+)?/|git@(ssh\.)?github\.com:)praisezhu/[^/]+(\.git)?/?$'; then
+  FIXED_EXEC=()
+  while IFS= read -r -d '' f; do
+    [[ -n "$f" ]] || continue
+    INDEX_MODE=$(git ls-files -s -- "$f" 2>/dev/null | awk 'NR==1 {print $1}' || true)
+    [[ "$INDEX_MODE" == "100644" ]] || continue
+    [[ ! -L "$ROOT/$f" && -f "$ROOT/$f" ]] || continue
+    HEAD2=$(git cat-file blob ":$f" 2>/dev/null | LC_ALL=C head -c 2 || true)
+    if [[ "$HEAD2" == "#!" ]]; then
+      if git update-index --chmod=+x -- "$f" 2>/dev/null; then
+        chmod +x -- "$ROOT/$f" 2>/dev/null || true
+        FIXED_EXEC+=("$f")
+      fi
+    fi
+  done < <(git diff --cached --name-only -z --diff-filter=ACM 2>/dev/null || true)
+  if [[ ${#FIXED_EXEC[@]} -gt 0 ]]; then
+    echo -e "${YEL}[自动]${NC} 已补执行位: ${FIXED_EXEC[*]}"
+  fi
+fi
+
 echo -e "${GRN}✓${NC} pre-commit 检查通过"
 exit 0

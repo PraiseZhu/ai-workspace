@@ -31,7 +31,7 @@ import { authorAllowed, ghAuthors, ghRunner, readIssue, readIssueComments, readR
 import { sessionTitle } from './lib/session-title.mjs';
 import { EVENT_MARK_RE, emit } from './event.mjs';
 import { baseAllowed, selectCharter } from './charter.mjs';
-import { readRepoCard } from './lib/repo-card.mjs';
+import { formatRepoCardForDispatch, readRepoCard } from './lib/repo-card.mjs';
 import { isMivoAutoQueued, MIVO_NEW_REPO, MIVO_REPO, MIVO_REPOS, mergeReadyLabelForRepo, mergeRoute, selectChildEvents } from './lib/reconcile-rules.mjs';
 import { checkPr } from './check-pr.mjs';
 import { EXEC_KINDS, normalizeExecKind, classifyExecKind, checkDeclaredKind } from './lib/exec-kind.mjs';
@@ -468,10 +468,7 @@ export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = 
     ...(openPr ? ['', `接手：这个子 issue 已经有开着的 PR #${openPr}（上一个会话没做完）。接着这个 PR 做，不开新 PR。`] : []),
     ...(userWords ? ['', '用户原话（lead 原样转来，和子 issue 冲突时按子 issue 做并发「卡住」说明）：', String(userWords)] : []),
     ...(charter === undefined ? [] : ['', charter ? `运行章程：同文件冲突 ${charter.conflict.same_file === 'parallel' ? '不串行（各自转正式，按 PR 正文「合并顺序」排先后）' : '串行'}；预审 ${charter.prereview}；预开工 ${charter.early_start ? '允许' : '不允许'}。` : '运行章程：无章程。']),
-    ...(card ? ['', `仓库卡（${card.repo}）：`,
-      ...card.hot_files.map((h) => `- 热点文件 \`${h.path}\`：${h.why}`),
-      ...card.guards.map((g) => `- 检查「${g.name}」：${g.rule}`),
-      ...card.pitfalls.map((x) => `- 坑：${x}`)] : []),
+    ...(card ? ['', formatRepoCardForDispatch(card)] : []),
     ...(parent ? ['', `运行笔记：开工前读一遍兄弟会话记的决定和坑 \`node ~/.claude/skills/approve-exec/scripts/note.mjs list --root ${parent}\`；你做了会影响兄弟子 issue 的决定、或踩了别人也会踩的坑，用 \`note.mjs add --root ${parent} --from ${ref} --kind <decision|pitfall> --text "…" [--broadcast]\` 记下来。`] : []),
     ...(early ? ['', `预开工：上游还没合入，你先基于它们已判通过的代码开发。从目标分支开分支后，把每个上游 PR 的分支合进来：${early.map((u) => `PR #${u.pr}（${u.ref}，分支 ${u.branch ?? '用 gh pr view 查'}）`).join('、')}。PR 的目标分支仍是 main 或子 issue 首行写的分支，不指向上游 PR 的分支；PR 保持 Draft；上游 PR 每有新提交就再合一次。上游全部合入前不发「待验收」；全部合入后把目标分支的最新内容合进来、等 CI 全绿，再走第 5 步。上游 PR 被关掉没合就发「卡住」。`] : []),
     '',

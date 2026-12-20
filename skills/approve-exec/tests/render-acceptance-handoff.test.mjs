@@ -10,6 +10,8 @@ import {
   CLOSEOUT_STEPS,
   HANDOFF_SECTIONS,
   LOCAL_PATH_RE,
+  cleanupMergedRemoteBranches,
+  cleanupRemoteBranchesForRoot,
   handoffFirstLine,
   postHandoff,
   preflightHandoff,
@@ -667,4 +669,220 @@ test('#389 同轮双发、补证、重交和新轮次', t => {
   post(['--resubmit'], false);
   post(['--resubmit'], true);
   post([], false, 2);
+});
+
+test('#396 SC3：post 只删安全可删的残留远端分支并回查不存在，模型填「平台已删」与实查不符时以实查为准并标出，不可删分支照样列出且不删', (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'handoff-remote-branch-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const root = 'acme/app#10';
+  const head1 = '1'.repeat(40);
+  const head2 = '2'.repeat(40);
+  const movedTip = '9'.repeat(40);
+  const branchDeletable = 'feat/deletable-a';
+  const branchMoved = 'feat/moved-b';
+  const branchAlreadyGone = 'feat/already-gone-c';
+
+  const branchStore = new Map([
+    [branchDeletable, { name: branchDeletable, protected: false, commit: { sha: head1 } }],
+    [branchMoved, { name: branchMoved, protected: false, commit: { sha: movedTip } }],
+  ]);
+  const deleteCalls = [];
+  const postedComments = [];
+
+  const charterObj = {
+    schema: 'approve-exec/charter@1',
+    merge: { auto_request: true, bases: ['main'] },
+    conflict: { same_file: 'serial' },
+    prereview: 'feature',
+    early_start: false,
+    max_parallel: 4,
+    manual_test: '用户',
+    user_words: `批准执行 ${root}`,
+    lead_session: LEAD_252,
+    acceptor_session: BUILD_252,
+  };
+  const rootComments = [{
+    id: 1,
+    user: { login: 'praisebuild[bot]' },
+    html_url: 'https://github.com/acme/app/issues/10#issuecomment-1',
+    body: `批准执行章程：2026-12-20\n\n<!-- approve-exec:charter v1 ${JSON.stringify(charterObj)} -->`,
+  }];
+  const childEvents = {
+    11: [makeEventComment252(11, { type: 'verdict_pass', ref: 'acme/app#11', pr: 51, head: head1, note: '审查：通过；e2e：通过' })],
+    12: [makeEventComment252(12, { type: 'verdict_pass', ref: 'acme/app#12', pr: 52, head: head2, note: '审查：通过；e2e：通过' })],
+    13: [makeEventComment252(13, { type: 'verdict_pass', ref: 'acme/app#13', pr: 53, head: head1, note: '审查：通过；e2e：通过' })],
+  };
+  const pulls = {
+    51: { state: 'closed', merged_at: NOW_252, head: { ref: branchDeletable, sha: head1, repo: { full_name: 'acme/app' } }, base: { ref: 'main', repo: { full_name: 'acme/app', default_branch: 'main' } } },
+    52: { state: 'closed', merged_at: NOW_252, head: { ref: branchMoved, sha: head2, repo: { full_name: 'acme/app' } }, base: { ref: 'main', repo: { full_name: 'acme/app', default_branch: 'main' } } },
+    53: { state: 'closed', merged_at: NOW_252, head: { ref: branchAlreadyGone, sha: head1, repo: { full_name: 'acme/app' } }, base: { ref: 'main', repo: { full_name: 'acme/app', default_branch: 'main' } } },
+  };
+
+  const gh = (args) => {
+    const key = args.join(' ');
+    if (key === 'api repos/acme/app/issues/10') return { body: ROOT_BODY, state: 'open' };
+    if (key === 'api repos/acme/app/issues/10/comments?per_page=100&page=1') return rootComments;
+    const childMatch = /^api repos\/acme\/app\/issues\/(\d+)\/comments\?per_page=100&page=1$/.exec(key);
+    if (childMatch) return childEvents[Number(childMatch[1])];
+    const prMatch = /^api repos\/acme\/app\/pulls\/(\d+)$/.exec(key);
+    if (prMatch) return pulls[Number(prMatch[1])];
+    const brMatch = /^api repos\/acme\/app\/branches\/(.+)$/.exec(key);
+    if (brMatch) {
+      const name = decodeURIComponent(brMatch[1]);
+      if (!branchStore.has(name)) {
+        const err = new Error('gh: Branch not found (HTTP 404)');
+        err.status = 404;
+        throw err;
+      }
+      return branchStore.get(name);
+    }
+    if (key.startsWith('api repos/acme/app/pulls?state=open&')) return [];
+    const delMatch = /^api -X DELETE repos\/acme\/app\/git\/refs\/heads\/(.+)$/.exec(key);
+    if (delMatch) {
+      const name = delMatch[1].split('/').map(decodeURIComponent).join('/');
+      deleteCalls.push(name);
+      branchStore.delete(name);
+      return {};
+    }
+    if (args[0] === 'api' && args[1] === '-X' && args[2] === 'POST' && args[3] === 'repos/acme/app/issues/10/comments') {
+      const body = args[5].slice('body='.length);
+      const comment = { id: 900, user: { login: 'praisebuild[bot]' }, body, html_url: 'https://github.com/acme/app/issues/10#issuecomment-900' };
+      postedComments.push(comment);
+      rootComments.push(comment);
+      return comment;
+    }
+    throw new Error(`unexpected gh call: ${key}`);
+  };
+  gh.__login = 'praisebuild[bot]';
+
+  const makeEntry = (target) => ({
+    deploy: makeStep252('已部署'),
+    first_run: makeStep252('首轮通过'),
+    schedules_deleted: { ...makeStep252('无定时任务'), status: 'not_needed' },
+    worktree_cleaned: makeStep252(target),
+    archived: makeStep252('已归档'),
+  });
+  const check = {
+    rows: [
+      { ref: 'acme/app#11', state: 'archived', pr: 51, lane: 'personal', accepted_head: head1, current_head: head1, merged: true, head_moved: false, pushed_after_ready: false },
+      { ref: 'acme/app#12', state: 'archived', pr: 52, lane: 'personal', accepted_head: head2, current_head: head2, merged: true, head_moved: false, pushed_after_ready: false },
+      { ref: 'acme/app#13', state: 'archived', pr: 53, lane: 'personal', accepted_head: head1, current_head: head1, merged: true, head_moved: false, pushed_after_ready: false },
+    ],
+  };
+  const result = {
+    ...RESULT,
+    automation_cleanup: '已核查 M3 MAX / M4 PRO，本 run 无残留自动化（0 条）',
+    closeout: {
+      residual_schedules: 0,
+      prs: {
+        'acme/app#51': makeEntry('工作树已清；远端分支平台已删'),
+        'acme/app#52': makeEntry('工作树已清；远端分支平台已删'),
+        'acme/app#53': makeEntry('工作树已清；远端分支平台已删'),
+      },
+    },
+  };
+
+  const out = postHandoff({ gh, rootRef: root, round: 1, check, result, now: NOW_252, stateDir });
+  assert.equal(out.ok, true);
+  assert.deepEqual(deleteCalls, [branchDeletable], '只删末端等于合并 head 且安全可删的分支');
+  assert.equal(branchStore.has(branchDeletable), false, '可删分支删除后回查不存在');
+  assert.equal(branchStore.has(branchMoved), true, '末端已移动的分支绝不能删');
+
+  const body = postedComments[0].body;
+  assert.match(body, new RegExp(`远端分支 ${branchDeletable}：交接前实查残留.*脚本已删除并回查不存在（原填写与实查不符，以实查为准）`));
+  assert.match(body, new RegExp(`远端分支 ${branchMoved}：仍残留（末端 ${movedTip.slice(0, 10)}，未删：末端提交号.*）（原填写与实查不符，以实查为准）`));
+  assert.match(body, new RegExp(`远端分支 ${branchAlreadyGone}：平台已删（脚本实查不存在）`));
+  assert.doesNotMatch(body, new RegExp(`${branchAlreadyGone}[^\\n]*原填写与实查不符`));
+});
+
+test('#396 SC3：绝不能删除未合并/末端不符/默认/受保护/保留名/被开着 PR 当作 head 或 base 的远端分支；独立清理入口不发评论', () => {
+  const head = 'a'.repeat(40);
+  const other = 'b'.repeat(40);
+  const cases = [
+    { name: 'unmerged', branch: 'feat/unmerged', mergedAt: null, tip: head, protected: false, defaultBranch: 'main', openHead: [], openBase: [] },
+    { name: 'tip-mismatch', branch: 'feat/tip-moved', mergedAt: NOW_252, tip: other, protected: false, defaultBranch: 'main', openHead: [], openBase: [] },
+    { name: 'default-branch', branch: 'trunk', mergedAt: NOW_252, tip: head, protected: false, defaultBranch: 'trunk', openHead: [], openBase: [] },
+    { name: 'protected-branch', branch: 'feat/protected', mergedAt: NOW_252, tip: head, protected: true, defaultBranch: 'main', openHead: [], openBase: [] },
+    { name: 'main', branch: 'main', mergedAt: NOW_252, tip: head, protected: false, defaultBranch: 'trunk', openHead: [], openBase: [] },
+    { name: 'master', branch: 'master', mergedAt: NOW_252, tip: head, protected: false, defaultBranch: 'main', openHead: [], openBase: [] },
+    { name: 'release', branch: 'release/v1', mergedAt: NOW_252, tip: head, protected: false, defaultBranch: 'main', openHead: [], openBase: [] },
+    { name: 'integration', branch: 'integration/issue-99', mergedAt: NOW_252, tip: head, protected: false, defaultBranch: 'main', openHead: [], openBase: [] },
+    { name: 'open-head', branch: 'feat/open-head', mergedAt: NOW_252, tip: head, protected: false, defaultBranch: 'main', openHead: [{ number: 701 }], openBase: [] },
+    { name: 'open-base', branch: 'feat/open-base', mergedAt: NOW_252, tip: head, protected: false, defaultBranch: 'main', openHead: [], openBase: [{ number: 702 }] },
+  ];
+
+  for (const c of cases) {
+    const writes = [];
+    const gh = (args) => {
+      const key = args.join(' ');
+      if (args.includes('-X')) {
+        writes.push(key);
+        return {};
+      }
+      if (key === `api repos/acme/app/branches/${encodeURIComponent(c.branch)}`) {
+        return { name: c.branch, protected: c.protected, commit: { sha: c.tip } };
+      }
+      if (key.includes('state=open&head=')) return c.openHead;
+      if (key.includes('state=open&base=')) return c.openBase;
+      throw new Error(`unexpected call for ${c.name}: ${key}`);
+    };
+    const res = cleanupMergedRemoteBranches({
+      gh,
+      merged: [{
+        item: 'acme/app#11',
+        ref: 'acme/app#60',
+        head,
+        pull: {
+          state: 'closed',
+          merged_at: c.mergedAt,
+          head: { ref: c.branch, sha: head, repo: { full_name: 'acme/app' } },
+          base: { ref: 'main', repo: { full_name: 'acme/app', default_branch: c.defaultBranch } },
+        },
+      }],
+    });
+    assert.equal(writes.length, 0, `${c.name} 绝不能触发任何写/删操作`);
+    assert.equal(res.length, 1);
+    assert.equal(res[0].status, 'retained', `${c.name} 应保留不删`);
+    assert.equal(res[0].deleted, false);
+    assert.equal(res[0].exists_after, true);
+  }
+
+  // 独立清理入口 cleanupRemoteBranchesForRoot 只删可删分支、绝不发评论
+  const branchStore = new Map([['feat/clean-me', { name: 'feat/clean-me', protected: false, commit: { sha: head } }]]);
+  const writeCalls = [];
+  const standaloneGh = (args) => {
+    const key = args.join(' ');
+    if (key === 'api repos/acme/app/pulls/61') {
+      return {
+        state: 'closed',
+        merged_at: NOW_252,
+        head: { ref: 'feat/clean-me', sha: head, repo: { full_name: 'acme/app' } },
+        base: { ref: 'main', repo: { full_name: 'acme/app', default_branch: 'main' } },
+      };
+    }
+    if (key === `api repos/acme/app/branches/${encodeURIComponent('feat/clean-me')}`) {
+      if (!branchStore.has('feat/clean-me')) {
+        const err = new Error('Branch not found (HTTP 404)');
+        err.status = 404;
+        throw err;
+      }
+      return branchStore.get('feat/clean-me');
+    }
+    if (key.startsWith('api repos/acme/app/pulls?state=open&')) return [];
+    if (key === 'api -X DELETE repos/acme/app/git/refs/heads/feat/clean-me') {
+      writeCalls.push(key);
+      branchStore.delete('feat/clean-me');
+      return {};
+    }
+    throw new Error(`unexpected standalone call: ${key}`);
+  };
+  const standaloneOut = cleanupRemoteBranchesForRoot({
+    gh: standaloneGh,
+    rootRef: 'acme/app#10',
+    check: { rows: [{ ref: 'acme/app#11', pr: 61, merged: true }] },
+  });
+  assert.equal(standaloneOut.ok, true);
+  assert.equal(standaloneOut.deleted_count, 1);
+  assert.equal(standaloneOut.branches[0].verified_absent, true);
+  assert.deepEqual(writeCalls, ['api -X DELETE repos/acme/app/git/refs/heads/feat/clean-me']);
 });
