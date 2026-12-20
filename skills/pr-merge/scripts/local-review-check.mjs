@@ -21,11 +21,17 @@ const REVIEWED_TIERS = new Set(['single', 'full'])
 const TIER_LABELS = new Set(['审查:免审', '审查:单审', '审查:单审+e2e'])
 
 function parseArgs([action, ...args]) {
-  const allowed = action === 'read' ? ['repo', 'pr'] : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester']
+  const allowed = action === 'read' ? ['repo', 'pr'] : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'regression']
   if (!['read', 'write'].includes(action)) throw new Error('用法：read|write --repo <owner/repo> --pr <号>')
   const options = {}
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index].slice(2)
+    if (args[index] === '--regression') {
+      if (action !== 'write' || key in options) throw new Error('参数无效；write 另需 --head <sha> --tier <single|full> 和 --reviewer <worker id>')
+      options[key] = true
+      index -= 1
+      continue
+    }
     if (!args[index].startsWith('--') || !allowed.includes(key) || key in options || !args[index + 1]) {
       throw new Error('参数无效；write 另需 --head <sha> --tier <single|full> 和 --reviewer <worker id>')
     }
@@ -272,7 +278,7 @@ function checkWorkers({ reviewer, tester, head }, dirs) {
 
 const verifier = fileURLToPath(new URL('../../approve-exec/scripts/verify-pr.mjs', import.meta.url))
 
-function runChecks({ head, repo, pr, tester }, base, repoDir, verifyScript) {
+function runChecks({ head, repo, pr, tester, regression = false }, base, repoDir, verifyScript) {
   // 子进程不继承写检查用的 App 凭据和调用方的 Git 工作树设置。
   const env = Object.fromEntries(['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'APPDATA', 'TMPDIR', 'TEMP', 'TMP']
     .filter(k => process.env[k]).map(k => [k, process.env[k]]))
@@ -299,11 +305,14 @@ function runChecks({ head, repo, pr, tester }, base, repoDir, verifyScript) {
     if (git('-C', cwd, 'rev-parse', 'HEAD') !== head || git('-C', cwd, 'status', '--porcelain')) {
       throw new Error('临时检出与目标提交不符或不干净')
     }
-    const result = run(verifyScript, ['--repo', repo, '--pr', pr, '--head', head, '--base', base, '--repo-dir', cwd])
+    const verifyArgs = ['--repo', repo, '--pr', pr, '--head', head, '--base', base, '--repo-dir', cwd]
+    if (regression) verifyArgs.push('--regression')
+    const result = run(verifyScript, verifyArgs)
     if (result.repo !== repo || result.pr !== Number(pr) || result.head !== head || result.base !== base ||
         result.has_card !== true || !Array.isArray(result.items) || !result.items.length ||
         !result.items.every(i => i?.ok === true && (i.mode === 'ci' ? i.status === 'success' : i.mode === 'local' && i.exit_code === 0)) ||
-        !['red_then_green', 'not_applicable'].includes(result.counterexample?.status)) {
+        !['red_then_green', 'not_applicable'].includes(result.counterexample?.status) &&
+        !(regression && result.counterexample?.status === 'not_red')) {
       throw new Error('白名单验证或反证缺失、未通过或提交不匹配')
     }
     if (tester && repo.toLowerCase() === 'praisezhu/ai-workspace') {
@@ -321,7 +330,7 @@ export async function main(argv = process.argv.slice(2), {
   get, fetcher = globalThis.fetch, env = process.env, dbDirs = cindyDirs(), repoDir = process.cwd(), verifyScript = verifier,
 } = {}) {
   const args = parseArgs(argv)
-  const { action, repo, pr, head, tier, reviewer, tester } = args
+  const { action, repo, pr, head, tier, reviewer, tester, regression = false } = args
   const repoPath = `/repos/${repo}`
   const pullPath = `${repoPath}/pulls/${pr}`
   if (action === 'read') {

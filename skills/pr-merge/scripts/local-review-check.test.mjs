@@ -203,7 +203,7 @@ function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus 
   }
 }
 
-function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '' } = {}) {
+function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '', counterexample = 'red_then_green' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'check-write-'))
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim()
   git('init', '-q')
@@ -220,9 +220,9 @@ function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '' } = {}
     import { execFileSync } from 'node:child_process'
     const arg = k => process.argv[process.argv.indexOf('--' + k) + 1]
     const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding:'utf8' }).trim()
-    if (head !== arg('head') || execFileSync('git', ['status','--porcelain']).length || process.env.TEST_WATCH_APP_KEY) process.exit(9)
+    if (head !== arg('head') || execFileSync('git', ['status','--porcelain']).length || process.env.TEST_WATCH_APP_KEY || ('${counterexample}' === 'not_red' && !process.argv.includes('--regression'))) process.exit(9)
     console.log(JSON.stringify({ok:true,repo:arg('repo'),pr:Number(arg('pr')),head,base:arg('base'),
-      has_card:true,items:[{ok:true,mode:'local',exit_code:0}],counterexample:{status:'red_then_green'}}))
+      has_card:true,items:[{ok:true,mode:'local',exit_code:0}],counterexample:{status:'${counterexample}'}}))
     process.exitCode = ${exit}
   `)
   // 同一应用目录内可能存在未初始化的空库。
@@ -265,6 +265,7 @@ function writer(t, settings = {}) {
   const api = fakeGithub({ checks: checks.map(c => ({ ...c, head_sha: head })), heads: heads?.map(h => h === HEAD ? head : h) ?? [head, head], patchStatus, head })
   const args = ['write', ...COMMON, '--head', head, '--tier', tier, '--reviewer', 'r']
   if (tier === 'full') args.push('--tester', 't')
+  if (settings.regression) args.push('--regression')
   return { ...api, head, invoke: () => main(args, { ...options, fetcher: api.fetcher, readEvidence: () => JSON.stringify({ ...PASS, e2e: E2E }) }) }
 }
 
@@ -312,6 +313,16 @@ test('full 要独立 tester 和真实灰盒退出码，忽略旧口供', async t
     await assert.rejects(api.invoke(), /exit [73]|tester/)
     assert.deepEqual(api.writes, [])
   }
+})
+
+test('回归豁免显式传给 verify-pr，未传仍拒绝 not_red', async t => {
+  const blocked = writer(t, { counterexample: 'not_red' })
+  await assert.rejects(blocked.invoke(), /verify-pr.mjs 验证失败/)
+  assert.deepEqual(blocked.writes, [])
+
+  const allowed = writer(t, { counterexample: 'not_red', regression: true })
+  assert.equal((await allowed.invoke()).conclusion, 'success')
+  assert.equal(allowed.writes.length, 1)
 })
 
 test('write rejects a moved head at either check, missing run, retier and PATCH refusal', async t => {
