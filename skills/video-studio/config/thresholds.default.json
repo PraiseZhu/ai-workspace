@@ -60,7 +60,7 @@
     "calibrated": false
   },
   "ref_stats": {
-    "luma_rel_tolerance": 0.35,
+    "luma_rel_tolerance": 0.15,
     "warmth_rb_abs_tolerance": 0.1,
     "calibrated": false
   },

@@ -132,8 +132,7 @@
         "视频手出错",
         "视频动作走样",
         "video_hands_error",
-        "extra_limbs",
-        "action_incomplete"
+        "extra_limbs"
       ],
       "stage": "video",
       "category": "video",
