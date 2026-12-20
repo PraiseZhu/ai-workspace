@@ -246,6 +246,8 @@ function checkWorkers({ reviewer, tester, head }, dirs) {
       const db = new DatabaseSync(join(dir, file.name), { readOnly: true, timeout: 0 })
       try {
         db.exec('BEGIN')
+        // 未初始化的同名空库没有记录。非空库缺表或读取失败仍报错。
+        if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1").get()) continue
         for (const [role, id] of Object.entries(required)) {
           const sessions = workerReport(db, id, role, head)
           if (!sessions) continue

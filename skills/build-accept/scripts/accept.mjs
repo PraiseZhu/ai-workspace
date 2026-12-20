@@ -549,7 +549,12 @@ function checkLiveSource(item, source, report) {
   }
   const commits = mergedTaskPrs(report).flatMap((pr) => [pr.head, pr.mergeCommit])
     .filter((sha) => typeof sha === 'string' && /^[a-f0-9]{40}$/i.test(sha));
-  const refs = source.match(/\b[a-f0-9]{7,40}\b/gi) ?? [];
+  // 日期、Actions run ID 等十进制元数据不是提交号；显式标注的纯数字 SHA 仍要校验。
+  const refs = [...source.matchAll(/\b[a-f0-9]{7,40}\b/gi)]
+    .filter(match => /[a-f]/i.test(match[0])
+      || /(?:\b(?:head|headRefOid|sha|commit|mergeCommit)|提交号)[\s:=：/]*$/i.test(source.slice(0, match.index))
+      || commits.some(sha => sha.startsWith(match[0])))
+    .map(([ref]) => ref);
   if (!refs.length || !refs.every((ref) => commits.some((sha) => sha.toLowerCase().startsWith(ref.toLowerCase())))) {
     fail('需匹配已合并 PR 的 head 或 mergeCommit（至少 7 位提交号）');
   }

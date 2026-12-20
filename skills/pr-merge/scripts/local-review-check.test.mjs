@@ -225,6 +225,8 @@ function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '' } = {}
       has_card:true,items:[{ok:true,mode:'local',exit_code:0}],counterexample:{status:'red_then_green'}}))
     process.exitCode = ${exit}
   `)
+  // 同一应用目录内可能存在未初始化的空库。
+  writeFileSync(join(dir, 'cindy-empty.db'), '')
   const file = join(dir, 'cindy-test.db')
   const db = new DatabaseSync(file)
   db.exec(`CREATE TABLE orca_workers(id,team_id,role,status,session_id,remote_session_id);

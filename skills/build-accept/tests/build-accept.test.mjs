@@ -2853,14 +2853,14 @@ test('#238 事后核查合并时刻标签状态：合并后摘标通过、合并
 test('#393 真机与线上通过必须同时有来源、已合入提交和成功回执', () => {
   for (const layer of ['cindy-mac', 'cindy-linux', 'cindy-windows', 'github-live']) {
     for (const source of ['ccccccc exit 0', layer + ' HTTP 200', layer + ' ccccccc', layer + ' cccccc exit 0',
-      layer + ' aaaaaaa status=success', layer + ' ccccccc exit 1 HTTP 200']) {
+      layer + ' aaaaaaa status=success', layer + ' head=aaaaaaa ccccccc HTTP 200', layer + ' ccccccc exit 1 HTTP 200']) {
       const f = github({ layer });
       const input = judgment(f.gh, [pass('SC1'), { ...pass('SC2'), evidence_kind: 'auto', evidence_source: source }]);
       assert.throws(() => apply(f.gh, root, input, f.writer), /SC2.*evidence_source/);
       assert.deepEqual(writes(f.calls), []);
     }
     const f = github({ layer, pr: { ...merged, merge_commit_sha: 'd'.repeat(40) } });
-    const input = judgment(f.gh, [pass('SC1'), { ...pass('SC2'), evidence_kind: 'auto', evidence_source: layer + ' ddddddd status=success' }]);
+    const input = judgment(f.gh, [pass('SC1'), { ...pass('SC2'), evidence_kind: 'auto', evidence_source: layer + ' 20261220 actions/runs/1234567890 ddddddd status=success' }]);
     assert.equal(apply(f.gh, root, input, f.writer).state, 'closed');
   }
 });
