@@ -7,7 +7,7 @@
 //
 // CLI:
 //   node scripts/verify-pr.mjs --repo <owner/repo> --pr <PR 号> [--head <40 位 sha>] [--base <base sha 或分支>]
-//     [--repo-dir <本机仓库目录>] [--cards-dir <目录>] [--gh-fixture <夹具>] [--timeout-sec <秒，默认 300>]
+//     [--repo-dir <本机仓库目录>] [--cards-dir <目录>] [--gh-fixture <夹具>] [--timeout-sec <秒，默认 300>] [--regression]
 // 输出：一行 JSON；verify 硬检查全通过 exit 0，否则 exit 2。
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -39,7 +39,9 @@ const CODE_NAMES = new Set([
 
 const isTestPath = (file) => TEST_GLOBS.some((g) => matchGlob(file, g)) || /(^|\/)test_[^/]+\.py$/.test(file);
 const isRunnableTest = (file) => /\.test\.[^/]+$/.test(file) || /\.spec\.[^/]+$/.test(file) || /(^|\/)test_[^/]+\.py$/.test(file);
-const isDocPath = (file) => DOC_GLOBS.some((g) => matchGlob(file, g));
+const isDocPath = (file) => /\.md$/i.test(file)
+  ? file.startsWith('docs/') || /^(README|CHANGELOG|LICENSE).*\.md$/i.test(basename(file))
+  : DOC_GLOBS.some((g) => matchGlob(file, g));
 const isCodePath = (file) => CODE_EXTENSIONS.has(extname(file).toLowerCase()) || CODE_NAMES.has(basename(file));
 
 export function shellQuote(arg) {
@@ -213,7 +215,7 @@ export function classifyDiffForCounterexample(diffEntries) {
       .filter((e) => e.status !== 'D' && isTestPath(e.file) && !matchGlob(e.file, '**/fixtures/**') && isCodePath(e.file))
       .map((e) => e.file);
   }
-  const codeFiles = diffEntries.filter((e) => !isTestPath(e.file) && !isDocPath(e.file) && isCodePath(e.file));
+  const codeFiles = diffEntries.filter((e) => !isTestPath(e.file) && !isDocPath(e.file) && (isCodePath(e.file) || /\.md$/i.test(e.file)));
   return { testFiles, codeFiles };
 }
 
@@ -232,7 +234,13 @@ const start = Date.now();
 let timedOut = false;
 let done = false;
 let buf = '';
+// 逐块识别，不能只看末尾八行（测试摘要会挤掉第一处报错）。
+let compileError = false;
+let assertionFailure = false;
 const append = (chunk) => {
+  const sample = buf.slice(-128) + String(chunk);
+  compileError ||= /SyntaxError|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|does not provide an export named|Cannot find module|ModuleNotFoundError|ImportError/.test(sample);
+  assertionFailure ||= /AssertionError|ERR_ASSERTION|assertion failed|Expected values to be|AssertionFailedError/i.test(sample);
   buf += String(chunk);
   if (buf.length > 16384) buf = buf.slice(-16384);
 };
@@ -258,6 +266,7 @@ const finish = (code) => {
   const tail = combined ? combined.split('\\n').slice(-8).join('\\n').slice(-800) : '';
   try {
     writeFileSync(resultFile, JSON.stringify({
+      compile_only_red: compileError && !assertionFailure,
       envelope: '${RUNNER_ENVELOPE}',
       exit_code,
       timed_out: timedOut,
@@ -325,6 +334,7 @@ function runShellCommand(command, cwd, timeoutMs) {
             };
           }
           return {
+            compile_only_red: parsed.compile_only_red === true,
             exit_code: parsed.exit_code,
             timed_out: parsed.timed_out,
             duration_ms: parsed.duration_ms,
@@ -394,6 +404,7 @@ export function verifyPr({
   gh = null,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   tmpBaseDir = tmpdir(),
+  regression = false,
 }) {
   if (typeof repo !== 'string' || !/^[^/\s]+\/[^/\s]+$/.test(repo)) {
     throw new Error(`--repo 要是 owner/repo（当前：${repo}）`);
@@ -662,7 +673,9 @@ export function verifyPr({
                   } else if (before.exit_code !== 0) {
                     counterexample = {
                       status: 'red_then_green',
-                      detail: `撤掉非测试代码改动后定向测试失败（exit ${before.exit_code}, ${before.duration_ms}ms），恢复后通过（exit 0, ${after.duration_ms}ms）`,
+                      compile_only_red: before.compile_only_red === true,
+                      detail: `撤掉非测试代码改动后定向测试失败（exit ${before.exit_code}, ${before.duration_ms}ms），恢复后通过（exit 0, ${after.duration_ms}ms）`
+                        + (before.compile_only_red ? '；compile_only_red：仅编译或模块加载失败，请独立审查重点核查写死逻辑' : ''),
                       test_files: diffInfo.testFiles,
                       reverted_files: revertedFiles,
                       removed_files: removedFiles,
@@ -714,7 +727,8 @@ export function verifyPr({
   }
 
   const items = [...ciResults, ...localResults];
-  const hardOk = items.every((i) => i.ok || i.needs_judgement === true);
+  const weakTest = counterexample?.status === 'not_red';
+  const hardOk = (!weakTest || regression === true) && items.every((i) => i.ok || i.needs_judgement === true);
   const parts = [];
   if (ciResults.length) {
     const ciPass = ciResults.filter((i) => i.ok).length;
@@ -734,8 +748,11 @@ export function verifyPr({
     }
   }
   if (counterexample) {
-    const ceNote = ['not_red', 'error'].includes(counterexample.status) ? `反证 ${counterexample.status}（交 lead 判断）` : `反证 ${counterexample.status}`;
-    parts.push(ceNote);
+    let note = `反证 ${counterexample.status}`;
+    if (weakTest) note += regression === true ? '（回归豁免）' : '（撤回后仍通过，拒绝放行）';
+    if (counterexample.status === 'error') note += '（交 lead 判断）';
+    if (counterexample.compile_only_red) note += `：${counterexample.detail}`;
+    parts.push(note);
   }
 
   return {
@@ -768,6 +785,7 @@ export function main(argv = process.argv.slice(2)) {
   try {
     const res = verifyPr({
       repo: args.repo,
+      regression: args.regression === true,
       pr,
       head: typeof args.head === 'string' ? args.head : null,
       base: typeof args.base === 'string' ? args.base : null,

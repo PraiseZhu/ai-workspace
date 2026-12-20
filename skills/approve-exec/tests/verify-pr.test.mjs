@@ -1,11 +1,12 @@
 // verify-pr.mjs：SC5（CI 检查）、SC6（本机命令 + setup + 清理临时目录）、SC7（反证四态）单测。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { verifyPr } from '../scripts/verify-pr.mjs';
+import { classifyDiffForCounterexample, verifyPr } from '../scripts/verify-pr.mjs';
 import { readRepoCard } from '../scripts/lib/repo-card.mjs';
 
 const REPO = 'acme/app';
@@ -266,7 +267,15 @@ test('SC7：反证四态（red_then_green / not_red / not_applicable / error）�
   });
   try {
     const res = verifyPr({ repo: REPO, pr: 2, head: notRedRepo.headSha, base: notRedRepo.baseSha, repoDir: notRedRepo.dir, card });
-    assert.equal(res.ok, true);
+    assert.equal(res.ok, false);
+    writeFileSync(join(notRedRepo.dir, 'acme__app.json'), JSON.stringify(card));
+    const args = [fileURLToPath(new URL('../scripts/verify-pr.mjs', import.meta.url)), '--repo', REPO,
+      '--head', notRedRepo.headSha, '--base', notRedRepo.baseSha, '--repo-dir', notRedRepo.dir, '--cards-dir', notRedRepo.dir];
+    for (const regression of [false, true]) {
+      const cli = spawnSync(process.execPath, regression ? [...args, '--regression'] : args, { encoding: 'utf8' });
+      assert.equal(cli.status, regression ? 0 : 2, cli.stderr);
+      assert.equal(JSON.parse(cli.stdout).counterexample.status, 'not_red');
+    }
     assert.equal(res.counterexample.status, 'not_red', JSON.stringify(res.counterexample));
     assert.equal(res.counterexample.before_exit_code, 0);
     assert.equal(res.counterexample.after_exit_code, 0);
@@ -498,5 +507,52 @@ test('#114 复审修复：以横杠开头的命令（--version）按 shell 命�
     assert.notEqual(dashRes.items[0].exit_code, 0);
   } finally {
     fixture.cleanup();
+  }
+});
+
+test('SC3 规则和技能 Markdown 参与撤回，普通说明文件保留', () => {
+  const rules = ['skills/demo/SKILL.md', 'claude/rules/example.md'];
+  const docs = ['docs/pr/1/report.md', 'README.md', 'sub/README.zh.md', 'CHANGELOG-v2.md', 'sub/LICENSE.md'];
+  const entries = [...rules, ...docs].map((file) => ({ file, status: 'M' }));
+  assert.deepEqual(classifyDiffForCounterexample(entries).codeFiles.map((e) => e.file), rules);
+  for (const path of [...rules, ...docs.slice(0, 2)]) {
+    const fixture = makeFixtureRepo({
+      baseFiles: { [path]: 'old' },
+      prFiles: { [path]: 'new', 'rule.test.mjs': `import assert from 'node:assert/strict';
+        import { readFileSync } from 'node:fs';
+        assert.equal(readFileSync('${path}', 'utf8'), 'new');` },
+    });
+    try {
+      const res = verifyPr({ repo: REPO, head: fixture.headSha, base: fixture.baseSha, repoDir: fixture.dir,
+        card: { ...BASE_CARD, targeted_test: 'node --test {files}' } });
+      assert.equal(res.counterexample.status, rules.includes(path) ? 'red_then_green' : 'not_applicable');
+      if (rules.includes(path)) assert.equal(res.counterexample.compile_only_red, false);
+      assert.equal(fixture.git(['status', '--porcelain']), '');
+      assert.equal(fixture.git(['worktree', 'list', '--porcelain']).match(/^worktree /gm).length, 1);
+    } finally {
+      fixture.cleanup();
+    }
+  }
+});
+
+test('SC4 仅缺导出时提示独立审查，真实断言失败不误标', () => {
+  for (const mixed of [false, true]) {
+    const fixture = makeFixtureRepo({
+      baseFiles: { 'feature.mjs': 'export const old = true;' },
+      prFiles: {
+        'feature.mjs': 'export const added = true;',
+        'feature.test.mjs': 'import { added } from "./feature.mjs";',
+        ...(mixed ? { 'other.test.mjs': 'import assert from "node:assert/strict"; import * as f from "./feature.mjs"; assert.ok(f.added);' } : {}),
+      },
+    });
+    try {
+      const res = verifyPr({ repo: REPO, head: fixture.headSha, base: fixture.baseSha, repoDir: fixture.dir,
+        card: { ...BASE_CARD, targeted_test: 'node --test {files}' } });
+      assert.equal(res.counterexample.status, 'red_then_green');
+      assert.equal(res.counterexample.compile_only_red, !mixed);
+      if (!mixed) assert.match(res.detail, /独立审查.*写死逻辑/);
+    } finally {
+      fixture.cleanup();
+    }
   }
 });

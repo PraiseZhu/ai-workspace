@@ -42,7 +42,8 @@
         "人物走样",
         "脸型走样",
         "likeness",
-        "face_drift"
+        "face_drift",
+        "duplicate_character"
       ],
       "stage": "keyframe",
       "category": "image",
@@ -130,7 +131,8 @@
         "动作里角色走样",
         "视频手出错",
         "视频动作走样",
-        "video_hands_error"
+        "video_hands_error",
+        "extra_limbs"
       ],
       "stage": "video",
       "category": "video",

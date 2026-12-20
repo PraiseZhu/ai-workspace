@@ -18,8 +18,9 @@ const GOOD_BODY = [
   '| SC1 已同步 | 通过 | node --test |', '| SC2 离线 | 通过 | playwright |', '| SC3 上线后无报错 | 人工手测 | 上线后验证 |', '| SC4 CI 全绿 | 通过 | CI |',
 ].join('\n');
 
-function setup({ pr = {}, files = ['src/sync/status.ts', 'tests/sync/status.test.ts'], ci = [{ name: 'test', bucket: 'pass' }], body = { ok: true, detail: 'ok' } } = {}) {
+function setup({ issuePatch = {}, pr = {}, files = ['src/sync/status.ts', 'tests/sync/status.test.ts'], ci = [{ name: 'test', bucket: 'pass' }], body = { ok: true, detail: 'ok' } } = {}) {
   const fixture = parentFixture();
+  Object.assign(fixture[`api repos/${REPO}/issues/11`], issuePatch);
   fixture[`api repos/${REPO}/pulls/5`] = { head: { sha: HEAD }, state: 'open', draft: true, merged: false, body: GOOD_BODY, ...pr };
   fixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = files.map((filename) => ({ filename }));
   const checks = (args) => (args.includes('--required') ? { status: 0, stdout: JSON.stringify(ci) } : { status: 0, stdout: JSON.stringify(ci) });
@@ -359,7 +360,7 @@ test('#114 SC8：无仓库卡写「无仓库卡，未检查」并通过；CI 或
   const ciMissing = checkPr({ ...setup({ ci: [{ name: 'other', bucket: 'pass' }] }), ref: A, pr: 5, cardsDir: cardsDirWith(mixedCard) });
   assert.deepEqual(failed(ciMissing), ['verify']);
 
-  // 3) 传本机仓库目录：本机命令失败 → verify 不过；反证 not_red → verify 过、反证进 judgement；反证 red_then_green → 全过无 judgement
+  // 3) 传本机仓库目录：本机命令失败 → verify 不过；反证 not_red → verify 不过、反证进 judgement；反证 red_then_green → 全过无 judgement
   const repoGreen = makeMiniGitRepo({ fixWorks: true, testDetectsBug: true });
   const repoNotRed = makeMiniGitRepo({ fixWorks: true, testDetectsBug: false });
   try {
@@ -384,7 +385,14 @@ test('#114 SC8：无仓库卡写「无仓库卡，未检查」并通过；CI 或
 
     const sNotRed = setup({ pr: { head: { sha: repoNotRed.headSha }, base: { ref: 'main', sha: repoNotRed.baseSha } } });
     const notRedRes = checkPr({ ...sNotRed, ref: A, pr: 5, cardsDir: cardsDirWith(localPassCard), repoDir: repoNotRed.dir });
-    assert.equal(notRedRes.ok, true, JSON.stringify(notRedRes.checks));
+    assert.deepEqual(failed(notRedRes), ['verify']);
+    const original = parentFixture()[`api repos/${REPO}/issues/11`].body;
+    for (const issuePatch of [{ title: '（回归）验证' }, { body: original.replace('SC1 ', 'SC1（回归） ') }]) {
+      const marked = setup({ issuePatch, pr: { head: { sha: repoNotRed.headSha }, base: { ref: 'main', sha: repoNotRed.baseSha } } });
+      const result = checkPr({ ...marked, ref: A, pr: 5, cardsDir: cardsDirWith(localPassCard), repoDir: repoNotRed.dir });
+      assert.equal(result.ok, true, JSON.stringify(result.checks));
+      assert.match(result.verify.detail, /回归豁免/);
+    }
     assert.ok(notRedRes.judgement.some((j) => j.kind === 'counterexample' && j.status === 'not_red'));
   } finally {
     repoGreen.cleanup();
