@@ -6,6 +6,12 @@ BUILD 用这个技能发起总 issue 的执行、验收交付和扫描存量。�
 
 独立 issue 示例：`node skills/build-accept/scripts/start.mjs 'owner/repo#123' --kind 逻辑 --device '<设备 ID>' --acceptor-session '<设备 ID>::<BUILD 会话 ID>' --user-words '批准执行 123' --project '<目标仓项目路径>'`。
 
+## 发给 BUILD 之前
+
+交接验收（handoff）用 `render-acceptance-handoff.mjs post`，内部已经调用生成器，不再调第二次。需要用户点名（need-user）、改总 issue 范围（scope-change）、事故或卡住（incident）先运行 `node skills/approve-exec/scripts/to-build.mjs --mode <lead或direct> --kind <类型> --ref <issue> --topic <稳定主题> --body <正文>`。只发送成功输出的 JSON 中的 `message`。同一 issue 或会话、同类、同主题在本机 30 分钟内去重，退出码 2 不发送，状态异常也停发。主题用问题本身，不加时间或重试序号。
+
+点名必须加 `--reason`，只允许 `admin-merge`（管理员合并）、`skip-gate`（跳过门禁）、`change-ci`（修改 CI）、`user-action`（用户本人操作）、`visual-confirm`（用户看画面确认）。基线旧测失败与规则内取舍不点名。direct 模式禁发「改总 issue 范围」。禁止发「已答复，结案」通知，答复写回原 issue。
+
 ## 开 lead
 
 ```sh
@@ -15,7 +21,7 @@ node skills/build-accept/scripts/start.mjs 'owner/repo#123' \
   [--replace-lead '<旧 lead 的 deviceId::sessionId>'] [--name '<不超过 14 个字的中文短名>']
 ```
 
-脚本自动读取总 issue 标题并输出 `send_to_session` 的参数：`device`（`--device local` 时省略）、`project_path`（传 `--project` 时输出）、`title`（`lead-<总 issue 功能名>丨<MMDD>`，日期按 `Asia/Shanghai`，提不出不超过 14 个字的中文短名时退出码 2 并提示 `--name`）、`model_group`、`message`（末尾已附 BUILD 直派会话统一尾注：`发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。`；BUILD 手写派单不走批准执行的合并、出稿、代测、试跑时照抄这段原文），以及建后置顶动作 `pin_action`（不传给 `send_to_session`；新建 lead 后按 `pin_action` 先在换 lead 时 `unpin_sessions` 旧 lead，`pin_new_lead` 为 `true` 时对新 lead 调 `pin_sessions` 并用 `get_task_digest` 回读 `pinned=true`——跨电脑传 `deviceId::sessionId`，本机直接传裸 `sessionId`、不拼本机 `deviceId::`；独立 issue 输出 `pin_new_lead: false` 不置顶）。由 BUILD 选择项目和设备并核对新建回执里的 `project_path`。
+脚本自动读取总 issue 标题并输出 `send_to_session` 的参数：`device`（`--device local` 时省略）、`project_path`（传 `--project` 时输出）、`title`（`lead-<总 issue 功能名>丨<MMDD>`，日期按 `Asia/Shanghai`，提不出不超过 14 个字的中文短名时退出码 2 并提示 `--name`）、`model_group`、`message`（末尾已附 BUILD 直派会话统一尾注：`发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。发送前过 to-build.mjs 本机 30 分钟去重，direct 禁发改总 issue 范围，退出码 2 不发送。`；BUILD 手写派单不走批准执行的合并、出稿、代测、试跑时照抄这段原文），以及建后置顶动作 `pin_action`（不传给 `send_to_session`；新建 lead 后按 `pin_action` 先在换 lead 时 `unpin_sessions` 旧 lead，`pin_new_lead` 为 `true` 时对新 lead 调 `pin_sessions` 并用 `get_task_digest` 回读 `pinned=true`——跨电脑传 `deviceId::sessionId`，本机直接传裸 `sessionId`、不拼本机 `deviceId::`；独立 issue 输出 `pin_new_lead: false` 不置顶）。由 BUILD 选择项目和设备并核对新建回执里的 `project_path`。
 
 ## 子 PR 事实（只读）
 

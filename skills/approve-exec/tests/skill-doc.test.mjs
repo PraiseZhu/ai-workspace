@@ -693,7 +693,7 @@ test('#208：direct 关闭未合并按第 14 条归类，不自己另开 PR', ()
   for (const must of [
     '按共用规则「任务 issue 范式」第 14 条「PR 没合就关了」归类处理',
     '只有「PR 做错了」才按 issue 重新开 PR',
-    '「不做了 / 说不清」按 direct 表发「需要用户点名」',
+    '「不做了 / 说不清」或要改范围或验收时在原 issue 记录差距',
   ]) assert.ok(notify.includes(must), `第 8 步「结束前通知 lead」应写「${must}」`);
   assert.equal(notify.includes('查明原因后另开 PR 接着做'), false, 'direct 关闭未合并不能绕开第 14 条直接另开 PR');
 });
@@ -935,9 +935,9 @@ test('原技能仓 #248：SC 按原文做不到时不交简化版；direct 自�
   const step4 = protocol.split('\n').find((line) => line.startsWith('4. **写代码、测试、提交。**'));
   assert.ok(step4 && step4.includes('写「未达成」，不写通过'), 'owner-protocol.md 第 4 步应写做不到的 SC 写「未达成」不写通过');
 
-  // SC2：direct 模式段写等价替代自己裁决并写进「已定」，改验收标准或缩小目标发「改总 issue 范围」。
+  // SC2：direct 模式段写等价替代自己裁决并写进「已定」，改验收标准或缩小目标停在未通过。
   const direct = protocol.slice(protocol.indexOf('## direct 模式'), protocol.indexOf('## 红线'));
-  for (const must of ['等价替代', '「已定」', '改验收标准或缩小目标', '`[批准执行] 改总 issue 范围 <独立 issue>`']) {
+  for (const must of ['等价替代', '「已定」', '改验收标准或缩小目标', '停在未通过']) {
     assert.ok(direct.includes(must), `owner-protocol.md「direct 模式」应写「${must}」`);
   }
 
@@ -1043,4 +1043,18 @@ test('收尾：祖先合并没有 PR 号时，唯一同仓同 SHA 的 PR 才能�
   for (const pulls of [[], [pr, { ...pr, number: 9 }], [{ ...pr, head: { ...pr.head, sha: 'b'.repeat(40) } }]]) {
     assert.match(run(pulls), /^未能唯一核实[^\n]+\n$/);
   }
+});
+
+test('#389 五份发送规程各自约束点名、去重、direct 和结案', () => {
+  for (const path of ['README.md', 'SKILL.md', 'references/owner-protocol.md', '../build-accept/README.md', '../build-accept/SKILL.md']) {
+    const doc = readFileSync(join(root, path), 'utf8');
+    const section = doc.split('## 发给 BUILD 之前')[1]?.split('\n## ')[0];
+    for (const rule of ['to-build.mjs', '本机 30 分钟内去重', '--reason', 'admin-merge', 'skip-gate', 'change-ci',
+      'user-action', 'visual-confirm', '基线旧测失败与规则内取舍不点名', 'direct 模式禁发「改总 issue 范围」',
+      '禁止发「已答复，结案」通知']) {
+      assert.ok(section?.includes(rule), path + ' 缺 ' + rule);
+    }
+  }
+  const watch = readFileSync(join(root, '../build-accept/SKILL.md'), 'utf8').split('## 会话看护')[1].split('\n## ')[0];
+  assert.match(watch, /修复员.*事故或卡住.*to-build\.mjs --kind incident.*30 分钟去重.*退出码 2 不发送/);
 });

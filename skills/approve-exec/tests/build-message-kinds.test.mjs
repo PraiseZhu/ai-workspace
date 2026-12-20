@@ -25,17 +25,17 @@ test('#175 SC6：BUILD 只接收四种固定消息，执行会话只向 lead_ses
   }
 });
 
-test('#208、原技能仓 #248：direct 执行会话发给 BUILD 的只有交接验收、需要用户点名、改总 issue 范围、事故或卡住 4 种', () => {
+test('#208、原技能仓 #248：direct 执行会话发给 BUILD 的只有交接验收、需要用户点名、事故或卡住 3 种', () => {
   const protocol = readFileSync(join(root, 'references/owner-protocol.md'), 'utf8');
   const skill = readFileSync(join(root, 'SKILL.md'), 'utf8');
   const start = protocol.indexOf('| direct 时机 | 第一行 |');
   assert.ok(start >= 0, 'owner-protocol.md 缺 direct 消息表');
   const rows = protocol.slice(start).split('\n\n')[0].split('\n').slice(2);
   const kinds = rows.map((row) => row.match(/`\[批准执行\] ([^<`·]+?) [<·]/)?.[1]);
-  assert.deepEqual(kinds, ['交接验收', '需要用户点名', '改总 issue 范围', '事故或卡住']);
+  assert.deepEqual(kinds, ['交接验收', '需要用户点名', '事故或卡住']);
   for (const kind of kinds) assert.ok(docs.includes(`[批准执行] ${kind}`), `${kind} 应是 BUILD 四种固定消息之一`);
   assert.match(protocol, /direct 模式没有 lead，上表的消息一条都不发/);
-  assert.match(skill, /发给 BUILD 的 `acceptor_session` 只有交接验收、需要用户点名、改总 issue 范围、事故或卡住 4 种/);
+  assert.match(skill, /发给 BUILD 的 `acceptor_session` 只有交接验收、需要用户点名、事故或卡住 3 种/);
 });
 
 test('#316 SC1：公开仓推送放行走「事故或卡住」，第二行格式固定写在 owner-protocol 两张消息表和 build-accept', () => {
