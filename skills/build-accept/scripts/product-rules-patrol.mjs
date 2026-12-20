@@ -54,7 +54,9 @@ export function collectAlerts({ readMain = baseline, gh = ghJson } = {}) {
     const prs = gh(['pr', 'list', '--repo', repo, '--author', author, '--state', 'open',
       '--label', 'awaiting-discussion', '--json', 'author,number,files', '--limit', '100']);
     for (const pr of prs) {
-      if (!productAuthor(pr.author?.login)) continue;
+      // gh pr list 把 REST 的 praise-qa[bot] 显示为 app/praise-qa。只映射这个精确别名。
+      const login = pr.author?.login;
+      if (!productAuthor(login === 'app/praise-qa' ? 'praise-qa[bot]' : login)) continue;
       if (pr.files.some(file => file.path.startsWith(card.product_rules.dir + '/'))) {
         alerts.push(repo + '#' + pr.number + ' 规则变更待本人确认');
       }

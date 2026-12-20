@@ -32,11 +32,18 @@ test('只查明确落地单、本人且待讨论的规则变更，忽略其他�
       assert.ok(args.includes('awaiting-discussion'));
       const login = args[args.indexOf('--author') + 1];
       authors.push(login);
-      return [{ author: { login: 'other' } }, { author: { login }, number: 2, files: [{ path: 'modules/canvas/docs/product-rules/a.md' }] }];
+      const bot = login === 'praise-qa[bot]';
+      return [
+        { author: { login: 'other' } }, { author: { login: 'app/praise-qa-extra' } },
+        { author: { login: 'praise-qa' } }, { author: null },
+        { author: { login: bot ? 'app/praise-qa' : login }, number: bot ? 3 : 2,
+          files: [{ path: 'modules/canvas/docs/product-rules/a.md' }] },
+      ];
     },
   });
   assert.deepEqual(authors, ['PraiseZhu', 'praise-qa[bot]']);
-  assert.equal(alerts.length, 3);
+  assert.equal(alerts.length, 4);
+  assert.match(alerts.join(' '), /#3 规则变更待本人确认/);
   assert.match(alerts.join(' '), /NOT_PLANNED/);
 });
 
