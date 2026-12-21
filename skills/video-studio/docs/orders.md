@@ -34,7 +34,7 @@
 | `REF_LIMIT` | 参考图超过 4 张 |
 | `REF_NOT_IN_BIBLE` | 参考图 sha256 不在设定卡 `bible.json` 登记白名单中 |
 
-> 预算余额（`NO_BUDGET`）与本片签批模型（`MODEL_NOT_APPROVED`）由子 3 在 `validateOrderGate` 中接入。
+视频单先查预算余额（不足报 `NO_BUDGET`），再核对关卡 1 签过的主模型和备用名单。名单之外，只有镜头编号和模型都与单镜头批准一致才能下单。例如只为 S17 批了 `kling-3`，S18 使用它仍报 `MODEL_NOT_APPROVED`。单镜头批准不增加预算。
 
 ## 范围门（所有 `order add`，退出码 `2`）
 

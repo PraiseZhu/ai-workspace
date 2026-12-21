@@ -20,7 +20,7 @@
 - **关卡 1**（镜头契约、出图预算、视频模型）：`gate request --gate g1` 按 `config/budget.default.json` 算默认上限，请求文件和输出都带 `needs_user`、`needs_user_reasons`、`default_limits`。上限内（`needs_user: false`）由 BUILD 直接签；任一项超上限为 `true`，原因逐条写明，BUILD 发卡请用户定。默认上限：
   - 出图张数 = 镜头数 ×（`g1.images_per_shot` + `film.json` 的 `required_chain` 步数）：每镜给几次关键帧出图，必做后期链每步每镜 1 张；
   - 视频段数、秒数：`g1.videos`、`g1.video_sec`（关卡 1 顺带签的样片额度；量产视频预算在关卡 2 由用户定）；
-  - 视频模型：只认 `g1.video_model`（默认 `minimax-h3`），换别的模型要用户定；
+  - 视频模型：主模型默认 `minimax-h3`，默认备用名单为空。主模型或备用名单超出配置时要用户定。
   - 还没有镜头（`shots.json` 0 镜）时算不出上限，按 `needs_user: true` 处理。
 - **关卡 0 的设定矛盾**（以前的「裁定卡」，没有画面）：导演按已有设定和系列库自己定，写进片子决策记录；导演定不了的交 BUILD 定，不发给用户。`g0` 请求只用于定画风卡。
 - **外传**（`egress`）：模板已放行本片 AI 资产发 Mivo，只有要用新外部服务时才发卡。
@@ -45,7 +45,7 @@
    - 签名使用 Node 内置 `crypto.sign(null, Buffer.from("video-studio-approval-v1\n" + canonicalJson(payload)), privateKey)`，并把完全一致的批准文件同时写入：
      - 片子目录：`approvals/<gate>-v<N>.json`
      - 批准副本目录（来自本机配置 `paths.video_approvals`）：`<video_approvals>/<codename>/<gate>-v<N>.json`
-   - 当 `decision === "pass"` 且批准包含 `video_model`（且 `film.json` 未被锁定在 `files` 清单中）时，经 `O_NOFOLLOW` 校验后同步把签批结果写定到 `film.json.video.approved_model`。
+   - 当 `decision === "pass"` 且全片批准包含 `video_model`（且 `film.json` 未被锁定在 `files` 清单中）时，经 `O_NOFOLLOW` 校验后同步把签批结果写定到 `film.json.video.approved_model`。
 3. **验签（`gate verify`）与公钥信任根**：
    - 正式 CLI 入口（`vs.mjs`）**只认 `skills/video-studio/config/approval.pub`**，不提供 `--pub` 参数（传入即以退出码 `3`、`PUB_OVERRIDE_FORBIDDEN` 拒绝），也不读取 `VIDEO_STUDIO_APPROVAL_PUB` 等环境变量，防止执行会话在下单或验签时自换公钥绕过信任根。
    - 自动化测试通过把技能脚本与临时生成的测试公钥 `config/approval.pub` 装配到独立临时沙盒目录后执行真实 `vs.mjs` 来隔离测试（不修改仓库、不开放任何生产 CLI 覆盖通道）。
@@ -93,5 +93,15 @@
 
 - **`REPLICA_MISMATCH`**：批准副本目录 `<codename>/` 与片子侧 `approvals/` 全量对账不通过（任一副本版本在片子侧缺失、被篡改或验签失败），拒绝下单以防回滚。
 - **`NO_BUDGET`**：出图（`gen` / `keyframe`）、润色（`polish` / `polish_sunburst` 等）、超分（`upscale` / `upscale_4k`）、视频（`video`）以及补单（`--supersedes`）5 类付费单（以及不满足本地免费做法 C 条件的 `--step render`）下单前先查对应余额；无签批预算或余额不足（含视频件数或视频秒数任一不足）一律拒绝。
-- **`MODEL_NOT_APPROVED`**：视频单（及携带 `--video-model` 或视频通道的伪装 `render` 单）必须存在已验签批准中写定的 `video_model`，且 `--video-model`（以及 `film.json.video.approved_model` 若已设置）均必须与之严格一致。工坊默认值 `film.json.video.default_model`（`minimax-h3`）或未签名的手改 `film.json.video` 绝不当作本片批准。
+- **`MODEL_NOT_APPROVED`**：全片主模型取最近一次有效的全片模型签批（含关卡 2 或预算关卡切换），备用名单取关卡 1 的有效签批，若设置了 `film.json.video.approved_model`，它必须与签过的主模型一致。下单可选主模型、签过的备用模型或本镜头单独批准的模型。手改配置不能新增权限。
+
+### 单镜头换模型
+
+关卡 1 请求可传 `--video-model seedance-2.5 --fallback-models minimax-h3`。多个备用项以逗号分隔，省略时读取 `video.fallback_models`。旧签名没有名单时按空名单处理。
+
+名单外为现有镜头请求 `gate request --film <目录> --gate shotmodel --shot S17 --video-model kling-3`。沿用 `gate sign --request <请求文件> --decision pass --words "<批准原话>"` 和 `gate verify --film <目录> --gate shotmodel`。每份通过的批准只增加一个镜头与模型的组合，不改主模型、不批预算、不覆盖全片范围。其他镜头仍按各自权限下单。
+
+### 外传规则
+
+新 `egress` 请求即使指定 `--file film.json`，也只提取有序的 `egress_allowlist`（含路径、服务与关卡要求）计算指纹。其他显式附件仍逐文件验签。换导演和修改视频配置不影响外传。规则变动后，待签请求的 `gate status` 会列出 `film.json`，须重新请求与签名，已有外传批准的片子在 `egress check` 时也核对此指纹。旧签名仍核对原清单，重新申请后使用新口径。真人照片仍只允许发往 Mivo。
 - **`INVALID_RENDER_ORDER`**：不满足本地免费做法 C 条件的 `--step render` 禁止通过 `order add` 伪装本地渲染下单。
