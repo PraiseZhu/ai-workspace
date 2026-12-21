@@ -378,7 +378,6 @@ class WeChatConverter:
 
         soup = BeautifulSoup(html, "html.parser")
         dm_text = darkmode.get("text", "#c8c8c8")
-        dm_bg = darkmode.get("background", "#1e1e1e")
         dm_primary = darkmode.get("primary", "#6aadff")
 
         # Body-level elements (p, li, section, span)

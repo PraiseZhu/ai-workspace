@@ -2,7 +2,6 @@
 set -uo pipefail
 
 SAFE_COMMIT="$HOME/.claude/scripts/lib/git-safe-commit.sh"
-PROJECTS_ROOT="/Users/praise/AI-Agent/Claude/projects"
 
 DRY_RUN=0
 MESSAGE=""

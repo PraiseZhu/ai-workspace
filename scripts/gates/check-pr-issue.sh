@@ -16,7 +16,7 @@ while [ -L "$_CHECK_PR_ISSUE_PATH" ]; do
     *) _CHECK_PR_ISSUE_PATH="$(dirname "$_CHECK_PR_ISSUE_PATH")/$_CHECK_PR_ISSUE_TARGET" ;;
   esac
 done
-_CHECK_PR_ISSUE_DIR="$(CDPATH= cd -- "$(dirname "$_CHECK_PR_ISSUE_PATH")" && pwd -P)"
+_CHECK_PR_ISSUE_DIR="$(CDPATH='' cd -- "$(dirname "$_CHECK_PR_ISSUE_PATH")" && pwd -P)"
 # shellcheck source=lib/gh-app.sh
 . "$_CHECK_PR_ISSUE_DIR/lib/gh-app.sh"
 

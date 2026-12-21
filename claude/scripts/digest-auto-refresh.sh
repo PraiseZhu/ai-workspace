@@ -8,7 +8,6 @@ echo "[digest-refresh] start: $(date)" >&2
 echo "[digest-refresh] PATH=$PATH" >&2
 set -euo pipefail
 
-WS="$HOME/AI-Agent/Claude"
 HISTORY_DIR="$HOME/.claude/history"
 DIGEST="$HISTORY_DIR/context-digest.md"
 TRACKER="$HISTORY_DIR/harvest-tracker.json"

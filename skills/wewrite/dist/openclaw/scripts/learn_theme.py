@@ -14,6 +14,7 @@ from pathlib import Path
 
 import yaml
 from bs4 import BeautifulSoup
+from bs4.element import Tag
 
 # ---------------------------------------------------------------------------
 # 1. Color utilities
@@ -165,7 +166,7 @@ def _attach_title(soup, content) -> None:
     content._wewrite_title = title_tag.get_text(strip=True) if title_tag else ""
 
 
-def fetch_article(url: str, timeout: int = 20) -> "BeautifulSoup tag":
+def fetch_article(url: str, timeout: int = 20) -> Tag:
     """Fetch a WeChat article, return the ``#js_content`` element.
 
     Delegates to fetch_article.fetch_html() for three-level fetching

@@ -26,7 +26,7 @@ import difflib
 import json
 import re
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -432,26 +432,26 @@ def main():
     print("=" * 60)
 
     if diff_result["title_changed"]:
-        print(f"\n标题修改:")
+        print("\n标题修改:")
         print(f"  AI:   {diff_result['draft_title']}")
         print(f"  人工: {diff_result['final_title']}")
 
     if diff_result["structure_changed"]:
-        print(f"\n结构修改:")
+        print("\n结构修改:")
         print(f"  AI H2:   {diff_result['draft_h2s']}")
         print(f"  人工 H2: {diff_result['final_h2s']}")
 
-    print(f"\n数量变化:")
+    print("\n数量变化:")
     print(f"  新增 {diff_result['lines_added']} 行, 删除 {diff_result['lines_deleted']} 行")
     print(f"  字数变化: {diff_result['char_diff']:+d} ({diff_result['draft_chars']} → {diff_result['final_chars']})")
 
     if diff_result["deletions_sample"]:
-        print(f"\n被删除的内容（采样）:")
+        print("\n被删除的内容（采样）:")
         for line in diff_result["deletions_sample"][:10]:
             print(f"  - {line[:80]}")
 
     if diff_result["additions_sample"]:
-        print(f"\n新增的内容（采样）:")
+        print("\n新增的内容（采样）:")
         for line in diff_result["additions_sample"][:10]:
             print(f"  + {line[:80]}")
 
@@ -481,8 +481,8 @@ def main():
         print("PLAYBOOK UPDATE TRIGGERED")
         print(f"{'=' * 60}")
         print(f"{lesson_count} lessons. Agent should run:")
-        print(f"  python3 scripts/learn_edits.py --summarize --json")
-        print(f"Then update playbook.md with high-confidence patterns.")
+        print("  python3 scripts/learn_edits.py --summarize --json")
+        print("Then update playbook.md with high-confidence patterns.")
 
     # Instructions for Agent
     print(f"""
