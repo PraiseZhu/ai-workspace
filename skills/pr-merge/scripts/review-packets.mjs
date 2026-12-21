@@ -87,7 +87,8 @@ const SHA = /^[0-9a-f]{40}$/
 // 固定口径：用户 2026-11-13 定「只报本 PR 引入」；2026-11-16 复盘加「命令加 timeout」
 const SCOPE_RULE = '只报本 PR 引入、或让行为比 base（origin/<默认分支>）更差的 P0–P2。每条发现都核对 base 版是否同样触发：同样触发的列为「既有问题」，不算 P 级，并附 base 对照结果。P3 不报。每个 P0–P2 写触发条件、错误行为、实际影响、证据（文件:行）；证实不了的单列「待核实」。'
 const RUN_RULE = '每条测试和脚本命令都加 timeout 300；超时就停掉自己启动的进程，把这一项记为「本机未跑成」并写原因，接着做下一项。验证命令只写一行 pass/fail（命令、结果、日志路径），失败附一行最相关错误；完整输出写进仓内 _tmp/ 的日志文件。'
-const WORKER_REPORT_RULE = 'Worker 最终消息先写完整报告，最后一条非空行单独写结论：local-review reviewer <head> success P0=0 P1=0 P2=0（测试员把 reviewer 换成 tester）；末行后不得追加文字。'
+const reportRule = (role, head) =>
+  `\nWorker 回报要求：先写完整报告。仅在检查通过且没有 P0–P2 时，将下面一行单独放在最后，末行后不得追加文字。失败或未完成时写明原因，不写成功行。\nlocal-review ${role} ${head} success P0=0 P1=0 P2=0`
 const SKILL_RULE = '开工先读 ~/AI-Agent/Claude/capabilities/source/skills/claude-active/review-pr/SKILL.md，按它的审查流程和分级审当前 head；只审查、只把结论回给 lead：不发评论、不 Approve、不合并、不代修、不 resolve 讨论（这个 skill 默认审过就合并，这里必须关掉）。'
 const DONT_RULE = '不在主检出跑 git clean / reset --hard / stash / checkout -- .，不切主检出分支；不删未入库文件；只写自己建的工作树和仓内 _tmp/；kill 只针对自己启动的进程；不改代码、不推送、不在 GitHub 发评论或 review、不改 PR 状态。最后确认自己建的工作树已移除、主检出干净。'
 // PraiseZhu/ai-workspace#368：代测退出 Cindy 会打断这台电脑上所有会话，Escape 会触发 Cindy「停止当前任务」。
@@ -179,14 +180,13 @@ export function buildPackets(opts, pr) {
   const { repo, number, issue, prevHead, prevFindings, settled, repoDir, knownEnv, files = [], hasCi = false } = opts
   const id = `PR #${number}（${repo}）`
   const where = repoDir ? `当前工作目录就是 ${repo} 主检出（${repoDir}）。` : `当前工作目录就是 ${repo} 主检出。`
-  const round = prevHead ? `复审：本轮取代你针对 ${prevHead.slice(0, 8)} 的结论，${prevHead.slice(0, 8)}..${pr.head.slice(0, 8)} 之间的改动是本轮重点。` : '首轮：完整审查 origin/' + pr.base + '...<head>。'
+  const round = prevHead ? `复审：本轮取代你针对 ${prevHead.slice(0, 8)} 的结论，${prevHead.slice(0, 8)}..${pr.head.slice(0, 8)} 之间的改动是本轮重点。` : `首轮：完整审查 origin/${pr.base}...${pr.head}。`
   const head = `head ${pr.head}`
   const common = [
     `Intent：合并前的独立检查。PR：${pr.url}${issue ? `；任务 issue：${issue}（按它的范围、不做和验收标准 SC 对照）` : ''}。PR 标题：${pr.title}`,
     section('上轮问题（逐条核实是否真修好）', prevFindings),
     section('lead 已裁定不修、本轮不要再报', settled),
     section('已知环境失败（main 上同样存在，不算本 PR 问题）', knownEnv),
-    `\nWorker 回报要求：${WORKER_REPORT_RULE}`,
   ].join('')
   const review = [
     `单审 ${id}，${head}。${round}`,
@@ -221,8 +221,8 @@ export function buildPackets(opts, pr) {
   return {
     head: pr.head,
     issue,
-    review,
-    e2e,
+    review: review + reportRule('reviewer', pr.head),
+    e2e: e2e + reportRule('tester', pr.head),
     review_tier: risk.tier,
     review_route: reviewRoute,
     ...(reviewRouteNote ? { review_route_note: reviewRouteNote } : {}),
