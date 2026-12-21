@@ -3,7 +3,7 @@
 // 测试进程的 HOME 指向临时目录，所以「远端」的 ~/handtest/ 也落在临时目录里。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -105,6 +105,30 @@ function runScript(ctx, args) {
     });
   });
 }
+
+test('新旧入口逐参数转发，输出流和退出码一致', (t) => {
+  const ctx = makeEnv();
+  t.after(ctx.cleanup);
+  const linux = join(dirname(SCRIPT), 'handtest-linux.sh');
+  function invoke(script, args) {
+    const { error, status, stdout, stderr } = spawnSync(script, args, {
+      cwd: ctx.repo, env: ctx.env, encoding: 'utf8', timeout: 10_000,
+    });
+    assert.ifError(error);
+    return { status, stdout, stderr };
+  }
+  for (const [args, code] of [
+    [['--help'], 0],
+    [['--host', 'fixture', 'status'], 0],
+    [[], 2],
+    [['--host', 'fixture', 'bad name *'], 2],
+    [['--host', ''], 2],
+  ]) {
+    const expected = invoke(linux, args);
+    assert.equal(expected.status, code, JSON.stringify(args));
+    assert.deepEqual(invoke(SCRIPT, args), expected, JSON.stringify(args));
+  }
+});
 
 // 模拟被测程序：detached 让它自成进程组（进程组号等于进程号），和真实启动方式一致
 function spawnSleeper() {
@@ -658,10 +682,10 @@ test('参数错误：run 不带 --cmd 或缺子命令返回 2；--help 打印用
   try {
     const helpRes = await runScript(ctx, ['--help']);
     assert.equal(helpRes.code, 0, helpRes.out);
-    assert.match(helpRes.out, /handtest-cindy-cloud\.sh/);
+    assert.match(helpRes.out, /handtest-linux\.sh/);
     const emptyRes = await runScript(ctx, []);
     assert.equal(emptyRes.code, 2, emptyRes.out);
-    assert.match(emptyRes.out, /handtest-cindy-cloud\.sh/);
+    assert.match(emptyRes.out, /handtest-linux\.sh/);
     const r = await runScript(ctx, ['run']);
     assert.equal(r.code, 2, r.out);
     assert.match(r.out, /--cmd 必填/);

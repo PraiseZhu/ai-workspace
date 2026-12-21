@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""PR 正文和任务 issue 逐段对应（task-pr/v1，2026-10-26）。
+"""PR 正文和任务 issue 逐段对应（task-pr/v1）。
 
 make-pr-body.sh 和 check-pr-body.sh 都调这里：
   make  <owner/repo#号> [--no-closes] [--repo-template <文件>]
-        读 issue，打印按 templates/pr-body.md 预填的正文骨架（2026-11-29 起按人读顺序，含「界面证据」段）。
+        读 issue，打印按 templates/pr-body.md 预填的正文骨架。
   make  <owner/repo#号> --refresh <现有正文文件> [--evidence <证据文件>]
         issue 的 SC 改过之后用：按 issue 当前的 SC 清单重排「验收对照」表，其余段落原样保留。
         每行的状态和证据依次取：证据文件 > 现有正文里同编号的行 > 「待验证 / —」。
@@ -13,7 +13,7 @@ make-pr-body.sh 和 check-pr-body.sh 都调这里：
   check --stage open|ready <正文文件 | owner/repo#PR号> <owner/repo#号>
         open：开 PR 前跑；ready：转 Ready 前跑。不通过退出码 1，逐条打印原因。
   make 和 check 都可加 --issue-file <文件>：issue 正文从本地文件读，不调 gh（离线检查、示例和测试用）。
-  「界面证据」段只生成、不检查（2026-11-29 用户定：要自动化流程，不要自动化拦截）。
+  「界面证据」段只生成、不检查。
 """
 from datetime import datetime
 import json
@@ -40,7 +40,7 @@ STATUSES = {"待验证", "通过", "未通过", "人工手测"}
 EXTERNAL_ACCEPTANCE_RE = re.compile(r"在\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*\s*上验收")
 STATUS_HINT = "状态：待验证（仅 Draft）/ 通过 / 未通过 / 人工手测；由外部 PR 验收的项写「在 owner/repo#PR号 上验收」，填写完整仓库和实际 PR 号。这表示验收归属，不表示已通过。"
 EMPTY_EVIDENCE = {"", "—", "-", "–", "无"}
-# ready 档「通过」的证据要能复核（PraiseZhu/ai-workspace#176）：反引号命令、http(s) 链接，或写明在哪个 PR 上验收。
+# ready 档「通过」的证据要能复核：反引号命令、http(s) 链接，或写明在哪个 PR 上验收。
 CHECKABLE_EVIDENCE_RE = re.compile(r"`[^`]+`|https?://|在\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*\s*上验收")
 # 只查证据里的说明文字：反引号命令、链接、双引号里的用例名（如 "TODO"、`todo-lifecycle`）不算空话。
 VAGUE_EVIDENCE_RE = re.compile(r"(?<![A-Za-z0-9_-])TODO(?![A-Za-z0-9_-])|功能正常")
@@ -74,7 +74,7 @@ PLACEHOLDERS = [
 ]
 
 
-# 合并顺序（2026-11-08 用户定，PraiseZhu/praise-merge#38）：Mivo 的 PR 正文必须有一行「合并顺序：」，
+# 合并顺序：Mivo 的 PR 正文必须有一行「合并顺序：」，
 # 合并伙伴按它排队自动合本人 PR。写法与 praise-merge src/merge-order.mjs 一致：「无」/「无依赖」，或写出 #号 / owner/repo#号。
 ORDER_REPOS = {"xindong/mivo-canvas-plugin", "xindong/cindy-mivo-plugin"}
 ORDER_LINE_RE = re.compile(r"^\s*(?:[-*]\s*)?合并顺序\s*[：:]\s*(.*?)\s*$")
@@ -194,7 +194,7 @@ def to_bullets(text, fallback):
     return "；".join(line.rstrip("。；;") for line in lines) + "。" if lines else fallback
 
 
-# refresh：issue 的 SC 改了以后重排验收对照表（2026-11-13 复盘第 6 项：手写脚本按句子替换，句子一改就断）
+# refresh 按 SC 编号重排验收表，避免改动句子后丢失对应关系。
 
 SC_TOKEN_RE = re.compile(r"^\s*[-*]\s*(?:\[[ xX]\])?\s*(?:\*\*)?(SC([0-9]+[a-z]?)(?![\w]).*)$")
 ROW_TOKEN_RE = re.compile(r"^\|\s*(?:\*\*)?SC([0-9]+[a-z]?)(?![\w])")
@@ -326,7 +326,7 @@ def to_ui_block(issue_secs, repo):
     if tier == "不涉及":
         return [first]
     head = tier or "<第一行写档位，三选一：「不涉及：<原因>」/「样式」/「交互」，和 issue「界面与交互预期」一致。不涉及就删掉下面几行。>"
-    # 三问与 templates/pr-body.md「界面证据」段同文（2026-12-03 用户定：靠 agent 自觉判档，不加检查）
+    # 与 templates/pr-body.md 的三问保持一致，供作者自行判断界面档位。
     lines = [head, "",
              "1. 有没有部件多了、少了，或换了一种样子（选中、禁用、隐藏、出错、加载中、空白等）？<是 / 否>",
              "2. 有没有从一个界面进到另一个界面再回来（面板、弹窗、子页、返回）？<是 / 否>",

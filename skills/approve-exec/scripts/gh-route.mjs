@@ -14,6 +14,7 @@ const CATEGORY_PERMISSIONS = Object.freeze({
   checks: Object.freeze({ checks: 'read', statuses: 'read', pull_requests: 'read', metadata: 'read' }),
 });
 
+// 权限裁剪只用于读操作。写操作要由 App 按写权限签发，套用只读分类会让写请求失败。
 function permissionsForClassification(classification) {
   if (classification.write) return undefined;
   return CATEGORY_PERMISSIONS[classification.category];
@@ -29,6 +30,9 @@ function writeRouteLog(route, args, owner, env = process.env) {
   appendFileSync(join(dir, `route-${today()}.jsonl`), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
 }
 
+// 写操作降级到备选 App 时必须保留 write 标志。只有缺安装或权限才换 App，其他签发错误直接上抛。
+// 自动路由无法确定 owner 或候选 App 全部不可用时才走个人兜底，清除 App 环境以免沿用错误身份。
+// 明确要求个人身份的命令直接走个人环境，不经过 App 选择。
 export function routeCommand(args, { env = process.env, cwd = process.cwd(), getToken = getInstallationToken } = {}) {
   const classification = classifyGhArgs(args);
   const repo = ownerRepo(args, { env, cwd });
