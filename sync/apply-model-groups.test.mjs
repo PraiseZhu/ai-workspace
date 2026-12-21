@@ -183,7 +183,6 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
     candidates: [
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
       { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC },
-      { agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.3-astra', agentDeviceId: DEV['M4 PRO'] },
     ],
     effort: 'high',
   });
@@ -195,8 +194,11 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
     [
       [PC_OPENAI_SUB, 'gpt-6.3-astra', DEV.PC],
       [ANTIGRAVITY, 'gemini-4-neon', DEV.PC],
-      ['art-cindy', 'gpt-6.3-astra', DEV['M4 PRO']],
     ],
+  );
+  assert.ok(
+    byId['praise-write-logic'].candidates.every((c) => c.providerId !== 'art-cindy'),
+    'praise-write-logic 不应含已删除的 art-cindy',
   );
   for (const id of ['praise-write-ui', 'praise-write-logic', 'praise-small-ui', 'praise-small-logic']) {
     assert.ok(byId[id].candidates.every((c) => c.providerId !== 'xd'), `${id} 不应含 Cindy AI 来源`);
@@ -222,7 +224,6 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
     candidates: [
       { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
-      { agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.3-astra', agentDeviceId: DEV['M4 PRO'], tier: 'secondary' },
       { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash', tier: 'fallback', effort: 'max' },
     ],
     effort: 'high',
@@ -275,31 +276,29 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
 
 test('a source on the target device itself is written without agentDeviceId', () => {
   const m4 = Object.fromEntries(selectRoutesForDevice(SPEC, 'm4-pro').map((r) => [r.id, r]));
+  assert.equal(m4['praise-write-logic'].candidates.length, 2);
   assert.equal(m4['praise-write-logic'].candidates[0].agentDeviceId, DEV.PC);
   assert.equal(m4['praise-write-logic'].candidates[1].agentDeviceId, DEV.PC);
-  assert.deepEqual(m4['praise-write-logic'].candidates[2], {
-    agentKind: 'codex',
-    providerId: 'art-cindy',
-    model: 'gpt-6.3-astra',
-  });
   assert.equal(m4['praise-write-ui'].candidates[0].agentDeviceId, DEV.PC);
   assert.equal(m4['praise-review'].candidates[2].agentDeviceId, undefined);
-  assert.equal(m4['praise-review'].candidates[2].tier, 'secondary');
+  assert.equal(m4['praise-review'].candidates[2].tier, 'fallback');
   // A device that lists a route whose source runs on itself still drops agentDeviceId (spec widened on purpose).
   const widened = structuredClone(SPEC);
   widened.devices['praise-playstation'].routes = ['praise-review'];
   const pc = selectRoutesForDevice(widened, 'praise-playstation');
   assert.equal(pc[0].candidates.find((c) => c.model === 'gemini-4-neon').agentDeviceId, undefined);
+  assert.equal(pc[0].candidates.find((c) => c.model === 'gpt-6.3-astra').agentDeviceId, undefined);
 });
 
 const sourceKey = (c) => `${c.model}@${c.at ?? '-'}/${c.providerId}${c.effort ? `:${c.effort}` : ''}`;
 
-test('#380 security invariants: Claude only on praise-decide via auto:anthropic; zero xd Claude; at least two distinct sources except praise-im', () => {
+test('#380/#429 security invariants: Claude only on praise-decide via auto:anthropic; zero xd Claude; zero art-cindy; at least two distinct sources except praise-im', () => {
   const routes = [...SPEC.routes, ...VIDEO.routes];
   for (const { id, candidates } of routes) {
     const distinct = new Set(candidates.map((c) => [c.model, c.providerId, c.at].join('@')));
     assert.ok(distinct.size >= (id === 'praise-im' ? 1 : 2), id);
     for (const c of candidates) {
+      assert.notEqual(c.providerId, 'art-cindy', `${id} must not reference removed art-cindy gateway`);
       if (c.providerId === 'xd') {
         assert.doesNotMatch(c.model, /claude|opus|sonnet|haiku/i, `xd must never serve Claude (${id})`);
         assert.doesNotMatch(c.model, /^(anthropic|openai|google|x-ai)\/|gpt|gemini|grok/i, id);
@@ -540,7 +539,7 @@ test('applying on M1 MAX removes every praise-* copy, keeps Lead Agent and src: 
     id: 'src:38fd8c3da9aa0a91022919ef476660cdaf3153d4',
     name: 'GPT-6.2-Sol',
     strategy: 'expiring',
-    candidates: [{ agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.2-sol', agentDeviceId: DEV['M4 PRO'] }],
+    candidates: [{ agentKind: 'codex', providerId: 'custom-gateway', model: 'gpt-6.2-sol', agentDeviceId: DEV['M4 PRO'] }],
   };
   const oldCopies = selectRoutesForDevice(SPEC, 'm3max');
   writeFileSync(file, `${JSON.stringify({ routes: [LEAD_AGENT, ...oldCopies, srcRoute] }, null, 2)}\n`);
@@ -828,9 +827,12 @@ test('apply-harness-live writes the device routes when called with a device', (t
     [...ALL_IDS, ...VIDEO_IDS],
   );
   const logic = stored.routes.find((r) => r.id === 'praise-write-logic');
+  assert.equal(logic.candidates.length, 2);
   assert.equal(logic.candidates[0].agentDeviceId, DEV.PC); // the GPT subscription on the PC (#337)
   assert.equal(logic.candidates[1].agentDeviceId, DEV.PC); // Neon on the PC
-  assert.equal(logic.candidates[2].agentDeviceId, undefined); // the gateway Astra runs on M4 PRO itself
+  assert.ok(logic.candidates.every((c) => c.providerId !== 'art-cindy'));
+  const qcB = stored.routes.find((r) => r.id === 'video-qc-b');
+  assert.equal(qcB.candidates[0].agentDeviceId, undefined); // meta/muse-ember-1.1 runs on M4 PRO itself
 
   const broken = join(ownerDir, 'model-groups.json');
   writeFileSync(broken, '{ broken');
@@ -1042,7 +1044,7 @@ const SRC_ROUTE = {
   id: 'src:38fd8c3da9aa0a91022919ef476660cdaf3153d4',
   name: 'GPT-6.2-Sol',
   strategy: 'expiring',
-  candidates: [{ agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.2-sol', agentDeviceId: DEV['M4 PRO'] }],
+  candidates: [{ agentKind: 'codex', providerId: 'custom-gateway', model: 'gpt-6.2-sol', agentDeviceId: DEV['M4 PRO'] }],
 };
 
 test('video definition: 7 routes, all video-, every source on the vision-verified list', () => {
@@ -1195,9 +1197,9 @@ test('video definition: video-qc and video-qc-b share no model with the first vi
 
   const withAstra = structuredClone(VIDEO);
   withAstra.routes.find((r) => r.id === 'video-qc-b').candidates.push(
-    { agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.3-astra', at: 'M4 PRO' },
+    { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', at: 'PC' },
   );
-  assert.throws(() => validateVideoRoutesSpec(withAstra, SPEC), /video-qc-b 要独立于 video-director，却含它的首选模型 gpt-6.3-astra@M4 PRO/);
+  assert.throws(() => validateVideoRoutesSpec(withAstra, SPEC), /video-qc-b 要独立于 video-director，却含它的首选模型 gpt-6\.3-astra@PC/);
   const dangling = structuredClone(VIDEO);
   dangling.routes.find((r) => r.id === 'video-qc').independentOf = 'video-nobody';
   assert.throws(() => validateVideoRoutesSpec(dangling, SPEC), /independentOf 指向的路由不存在：video-qc → video-nobody/);
@@ -1205,20 +1207,19 @@ test('video definition: video-qc and video-qc-b share no model with the first vi
   assert.ok(VIDEO_STORED_ON_M4().every((r) => !('independentOf' in r)));
 });
 
-test('#380/#407 video routes table: matches M4 live routes and user-approved video-qc-b order', () => {
+test('#380/#407/#429 video routes table: matches M4 live routes without removed art-cindy gateway', () => {
   const SUB = `gpt-6.3-astra@PC/${PC_OPENAI_SUB}`;
-  const GW = 'gpt-6.3-astra@M4 PRO/art-cindy';
   const EMBER = 'meta/muse-ember-1.1@M4 PRO/xd';
   const NEON = `gemini-4-neon@PC/${ANTIGRAVITY}`;
   const HELIUM = `gemini-helium@PC/${ANTIGRAVITY}`;
   const TABLE = {
-    'video-director': ['xhigh', [SUB, GW, NEON]],
-    'video-story': ['high', [SUB, NEON, GW]],
-    'video-art': ['medium', [SUB, GW, NEON]],
-    'video-make': ['medium', [SUB, GW, NEON]],
+    'video-director': ['xhigh', [SUB, NEON]],
+    'video-story': ['high', [SUB, NEON]],
+    'video-art': ['medium', [SUB, NEON]],
+    'video-make': ['medium', [SUB, NEON]],
     'video-qc': ['high', [`${HELIUM}:xhigh`, `${EMBER}:max`]],
     'video-qc-b': ['xhigh', [EMBER, HELIUM]],
-    'video-tweak': ['low', [NEON, SUB, GW]],
+    'video-tweak': ['low', [NEON, SUB]],
   };
   assert.deepEqual(VIDEO.routes.map((r) => r.id), Object.keys(TABLE));
   for (const route of VIDEO.routes) {
@@ -1227,6 +1228,10 @@ test('#380/#407 video routes table: matches M4 live routes and user-approved vid
     assert.deepEqual(route.candidates.map(sourceKey), sources, route.id);
   }
   const byId = Object.fromEntries(VIDEO.routes.map((r) => [r.id, r]));
+  assert.ok(
+    byId['video-director'].candidates.every((c) => c.providerId !== 'art-cindy'),
+    'video-director 不应含已删除的 art-cindy',
+  );
   assert.notEqual(byId['video-qc'].candidates[0].model, byId['video-qc-b'].candidates[0].model);
   assert.ok(VIDEO.visionVerified.includes('gpt-6.3-astra@PC'));
   assert.ok(VIDEO.visionVerified.includes('gemini-helium@PC'));
@@ -1247,14 +1252,13 @@ test('video apply: M4 PRO gets every praise-* then 7 video-*, Lead Agent and src
   assert.deepEqual(stored.routes.at(-1), SRC_ROUTE);
   assert.deepEqual(stored.hiddenAuto, ['auto:x']);
   const byId = Object.fromEntries(stored.routes.map((r) => [r.id, r]));
-  // the gateway Astra runs on M4 PRO itself: no agentDeviceId; the other sources point at their computers
+  // video-director uses PC subscription sources; M4 PRO local xd sources (e.g. video-qc-b) omit agentDeviceId below
   assert.deepEqual(byId['video-director'], {
     id: 'video-director',
     name: 'Video Director',
     strategy: 'order',
     candidates: [
       { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC },
-      { agentKind: 'codex', providerId: 'art-cindy', model: 'gpt-6.3-astra' },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
     ],
     effort: 'xhigh',

@@ -4,7 +4,7 @@
 
 ## 模型与身份
 
-首选执行配置：`agent=codex`、`model=gpt-6-luna`、`provider_id=art-cindy`（M4 PRO 上用户自己的 GPT 订阅）、`effort=max`。全网底线：GPT 主力继续走用户订阅（`art-cindy` / PC OpenAI）；Cindy AI（`xd`）严禁接 Claude，允许跑国模及经实测放行的非 Claude 模型（四云主机中仅 `SG-Google` `praise-cloud-sg` 与 `SG-Cindy` `cindy-sg-cindy` 可跑 `xd` 国模，其中 `SG-Cindy` 走 `domesticOnly` 国模白名单）。这只记录执行选择，不意味着已证明与 Cindy 原评全面等价。
+首选执行配置：`agent=codex`、`model=gpt-6-luna`、PC 上用户自己的 GPT 订阅（见 `sync/model-groups.routes.json` 中的 `openai-sub-*`）、`effort=max`。全网底线：GPT 主力继续走用户订阅（PC OpenAI）；Cindy AI（`xd`）严禁接 Claude，允许跑国模及经实测放行的非 Claude 模型（四云主机中仅 `SG-Google` `praise-cloud-sg` 与 `SG-Cindy` `cindy-sg-cindy` 可跑 `xd` 国模，其中 `SG-Cindy` 走 `domesticOnly` 国模白名单）。这只记录执行选择，不意味着已证明与 Cindy 原评全面等价。
 
 需要做便宜候选对照时，使用用户已点名且 Host 实际提供的 `deepseek/deepseek-v4.1-flash` 或 `z-ai/glm-5.3-flashx`，走 Codex / xd / max（国模，符合 Cindy AI 规则）。它们必须分别有试跑证据，不能用一个模型的通过结论替另一个背书。
 

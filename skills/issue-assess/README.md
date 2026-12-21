@@ -4,7 +4,7 @@
 
 示例：`issue 评估 https://github.com/OWNER/REPO/issues/123`。
 
-评估由独立 Codex agent 执行。当前 Cindy 环境首选 GPT-6 Luna / max / 用户自己的 GPT 订阅（`art-cindy`，不走 Cindy AI）；调用者负责准备材料及关键结论反证核验。具体模型路由和替代规则见 [独立执行约定](references/independent-runner.md)。
+评估由独立 Codex agent 执行。当前 Cindy 环境首选 GPT-6 Luna / max / PC 上用户自己的 GPT 订阅（不走 Cindy AI）；调用者负责准备材料及关键结论反证核验。具体模型路由和替代规则见 [独立执行约定](references/independent-runner.md)。
 
 功能包括固定源码 SHA 与现场说明、讨论/PR review 取数、关键判断和行动的证据关联、来源短引及状态校验、自动版本化输出和简短摘要。默认不修复产品、不发 GitHub/Slack 评论。
 
