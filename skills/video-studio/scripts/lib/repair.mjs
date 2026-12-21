@@ -20,17 +20,41 @@ export function loadDefectsConfig(configPath = DEFECTS_CONFIG_PATH) {
   return data;
 }
 
+function normalizeRulePrefix(raw) {
+  let norm = normalizeDefectKey(raw);
+  if (!norm) return '';
+  if (norm.endsWith('.*')) norm = norm.slice(0, -1);
+  if (!norm.endsWith('.') || norm.length < 2) return '';
+  return norm;
+}
+
 export function buildDefectLookup(config = loadDefectsConfig()) {
   const byKey = new Map();
+  const prefixMap = new Map();
   for (const defect of config.defects) {
-    const keys = [defect.id, defect.name, ...(Array.isArray(defect.aliases) ? defect.aliases : [])];
+    const aliases = Array.isArray(defect.aliases) ? defect.aliases : [];
+    const keys = [defect.id, defect.name, ...aliases];
     for (const raw of keys) {
       const norm = normalizeDefectKey(raw);
-      if (norm && !byKey.has(norm)) {
+      if (!norm) continue;
+      if (norm.endsWith('.*')) {
+        const prefix = normalizeRulePrefix(norm);
+        if (prefix && !prefixMap.has(prefix)) prefixMap.set(prefix, defect);
+        continue;
+      }
+      if (!byKey.has(norm)) {
         byKey.set(norm, defect);
       }
     }
+    const rulePrefixes = Array.isArray(defect.rule_prefixes) ? defect.rule_prefixes : [];
+    for (const rawPrefix of rulePrefixes) {
+      const prefix = normalizeRulePrefix(rawPrefix);
+      if (prefix && !prefixMap.has(prefix)) {
+        prefixMap.set(prefix, defect);
+      }
+    }
   }
+  byKey.prefixEntries = [...prefixMap.entries()].sort((a, b) => b[0].length - a[0].length);
   return byKey;
 }
 
@@ -50,7 +74,19 @@ export function extractDefectLabel(entry) {
 export function resolveDefect(rawEntry, lookup = buildDefectLookup()) {
   const label = extractDefectLabel(rawEntry);
   if (!label) return null;
-  return lookup.get(normalizeDefectKey(label)) || null;
+  const norm = normalizeDefectKey(label);
+  const exact = lookup.get(norm);
+  if (exact) return exact;
+  if (norm.endsWith('.') || norm.startsWith('.') || norm.includes('..')) {
+    return null;
+  }
+  const prefixes = Array.isArray(lookup?.prefixEntries) ? lookup.prefixEntries : [];
+  for (const [prefix, defect] of prefixes) {
+    if (norm.startsWith(prefix) && norm.length > prefix.length && norm[prefix.length] !== '.') {
+      return defect;
+    }
+  }
+  return null;
 }
 
 export function listShotQcReports(filmDir, shotId) {

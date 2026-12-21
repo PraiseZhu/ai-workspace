@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   LAYOUT,
+  createImage,
   decodePng,
   readCode,
   selectVideoFrames,
@@ -11,6 +12,7 @@ import {
   writePng,
 } from '../scripts/lib/qc-vision.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
+import { runFfmpegCommand } from '../scripts/lib/frames.mjs';
 import { runVs } from './fixtures/helpers.mjs';
 import { generateSmoothClip, skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
 import { keyPath, readJson, setupVisionEnv, syntheticScene } from './fixtures/vision/make-vision.mjs';
@@ -238,6 +240,221 @@ test('预审 P2-8：不给 --video 时取最近一次收取的视频，不误抓
     assert.equal(res.status, 0, res.stdout);
     const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', 3));
     assert.equal(key.inputs[0].file, 'shots/S06/video/S06_v1.mp4');
+  } finally {
+    e.cleanup();
+  }
+});
+
+const CHAR_Q_RE = /人物|角色|主角|脸型|五官|轮廓|头身比|外套|手指数|face\.closeup|hands\.count|hero\.|film\.char\./i;
+const STYLE_Q_RE = /画风|厚涂|平涂|描边|style\.|painterly/i;
+const WARMTH_Q_RE = /暖光|冷暖|主光源|光线|ref_stats|warmth/i;
+const FLASH_OR_TRANS_Q_RE = /白闪|黑闪|闪帧|转场|过场|跳变|穿插|flash|transition|motion_distortion/i;
+
+function countQuestionKinds(questions) {
+  const textOf = (q) => `${q.source || ''} ${q.question || ''}`;
+  return {
+    character: questions.filter((q) => CHAR_Q_RE.test(textOf(q))).length,
+    style: questions.filter((q) => STYLE_Q_RE.test(textOf(q))).length,
+    warmth: questions.filter((q) => WARMTH_Q_RE.test(textOf(q))).length,
+    flashOrTransition: questions.filter((q) => FLASH_OR_TRANS_Q_RE.test(textOf(q))).length,
+  };
+}
+
+test('#406 SC1 纯黑无角色 mode C 过场不出人物、画风、暖光题，黑闪/白闪/转场题照常出；加 1 个角色后三类题恢复 > 0', () => {
+  const e = setupVisionEnv('vs-406-sc1-');
+  try {
+    // 准备一个纯黑图片作为 mode C 无角色镜头 S07 的输入，同时写一份带 ref_stats 的 program.json
+    const blackImg = join(e.filmDir, 'shots', 'S07', 'keyframes', 'S07_black.png');
+    writePng(blackImg, createImage(320, 180, 0));
+    writePng(join(e.filmDir, 'refs', 'keyframes', 'S07.png'), syntheticScene(7));
+    const shotsPath = join(e.filmDir, 'shots.json');
+    const shotsDoc = readJson(shotsPath);
+    const s07 = shotsDoc.shots.find((s) => s.id === 'S07');
+    s07.mode = 'C';
+    s07.characters = [];
+    s07.hands_visible = false;
+    s07.face_closeup = false;
+    s07.props = [];
+    s07.must_keep = ['转场过程无穿插'];
+    s07.never = ['不得出现白闪或黑闪'];
+    writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
+
+    const v1Dir = join(e.filmDir, 'qc', 'S07', 'v1');
+    mkdirSync(v1Dir, { recursive: true });
+    writeFileSync(
+      join(v1Dir, 'program.json'),
+      JSON.stringify({
+        schema: 1,
+        shot: 'S07',
+        attempt: 1,
+        kind: 'keyframe',
+        pass: true,
+        auto_pass: false,
+        defects: [],
+        suspicious_frames: [],
+        vision_questions: [{ id: 'ref_stats', question: '整体亮度和冷暖是否一致？' }],
+      }),
+    );
+
+    const resBlack = runVs(
+      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe', '--image', blackImg, '--json'],
+      e.env,
+    );
+    assert.equal(resBlack.status, 0, resBlack.stderr || resBlack.stdout);
+    const packBlack = JSON.parse(resBlack.stdout);
+    const qBlack = readJson(join(packBlack.pack_dir, 'questions.json')).questions;
+    const countsBlack = countQuestionKinds(qBlack);
+    assert.equal(countsBlack.character, 0, JSON.stringify(qBlack));
+    assert.equal(countsBlack.style, 0, JSON.stringify(qBlack));
+    assert.equal(countsBlack.warmth, 0, JSON.stringify(qBlack));
+    assert.ok(countsBlack.flashOrTransition >= 2, `黑闪/白闪/转场题应照常出：${JSON.stringify(qBlack)}`);
+    assert.equal(existsSync(join(packBlack.pack_dir, 'reference-ref_stats.png')), false);
+    assert.equal(readJson(keyPath(e.libDir, 'synth-film', 'S07', 1)).pure_black_transition, true);
+
+    // 同一夹具改成有 1 个角色后，人物、画风、暖光三类题全部恢复 > 0
+    s07.characters = ['hero'];
+    writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
+    const resWithChar = runVs(
+      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe', '--image', blackImg, '--force', '--json'],
+      e.env,
+    );
+    assert.equal(resWithChar.status, 0, resWithChar.stderr || resWithChar.stdout);
+    const packChar = JSON.parse(resWithChar.stdout);
+    const qChar = readJson(join(packChar.pack_dir, 'questions.json')).questions;
+    const countsChar = countQuestionKinds(qChar);
+    assert.ok(countsChar.character > 0, `有角色时人物题应 > 0：${JSON.stringify(qChar)}`);
+    assert.ok(countsChar.style > 0, `有角色时画风题应 > 0：${JSON.stringify(qChar)}`);
+    assert.ok(countsChar.warmth > 0, `有角色时暖光题应 > 0：${JSON.stringify(qChar)}`);
+    assert.equal(readJson(keyPath(e.libDir, 'synth-film', 'S07', 1)).pure_black_transition, undefined);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('#406 SC1 纯黑无角色 mode C 视频过场：即使契约未手写闪帧/转场条，也自动出黑闪/白闪与转场题且不出人物/画风/暖光题', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const e = setupVisionEnv('vs-406-sc1-vid-');
+  try {
+    const blackClip = join(e.filmDir, 'shots', 'S07', 'video', 'S07_black.mp4');
+    mkdirSync(join(e.filmDir, 'shots', 'S07', 'video'), { recursive: true });
+    runFfmpegCommand('ffmpeg', [
+      '-v', 'error', '-xerror', '-y',
+      '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=24:d=1',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+      blackClip,
+    ]);
+    const shotsPath = join(e.filmDir, 'shots.json');
+    const shotsDoc = readJson(shotsPath);
+    const s07 = shotsDoc.shots.find((s) => s.id === 'S07');
+    s07.mode = 'C';
+    s07.characters = [];
+    s07.hands_visible = false;
+    s07.face_closeup = false;
+    s07.props = [];
+    s07.must_keep = [];
+    s07.never = [];
+    writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
+
+    const res = runVs(
+      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'video', '--video', blackClip, '--json'],
+      e.env,
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    const qs = readJson(join(JSON.parse(res.stdout).pack_dir, 'questions.json')).questions;
+    const c = countQuestionKinds(qs);
+    assert.equal(c.character, 0, JSON.stringify(qs));
+    assert.equal(c.style, 0, JSON.stringify(qs));
+    assert.equal(c.warmth, 0, JSON.stringify(qs));
+    assert.ok(c.flashOrTransition >= 2, JSON.stringify(qs));
+
+    // 同一纯黑视频改成有 1 个角色后恢复三类题
+    s07.characters = ['hero'];
+    writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
+    const resChar = runVs(
+      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'video', '--video', blackClip, '--force', '--json'],
+      e.env,
+    );
+    assert.equal(resChar.status, 0, resChar.stderr || resChar.stdout);
+    const qsChar = readJson(join(JSON.parse(resChar.stdout).pack_dir, 'questions.json')).questions;
+    const cChar = countQuestionKinds(qsChar);
+    assert.ok(cChar.character > 0 && cChar.style > 0 && cChar.warmth > 0, JSON.stringify(qsChar));
+
+    // P2-1 回归：全黑视频仅在第 1 帧（非抽样帧）出现红画面时，不能按纯黑处理，人物/画风/暖光题应照常出
+    const redFrame1Clip = join(e.filmDir, 'shots', 'S07', 'video', 'S07_red1.mp4');
+    runFfmpegCommand('ffmpeg', [
+      '-v', 'error', '-xerror', '-y',
+      '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=24:d=1',
+      '-vf', "drawbox=x=0:y=0:w=iw:h=ih:color=red:t=fill:enable='eq(n,1)'",
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+      redFrame1Clip,
+    ]);
+    s07.characters = [];
+    writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
+    const resRed1 = runVs(
+      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '2', '--kind', 'video', '--video', redFrame1Clip, '--json'],
+      e.env,
+    );
+    assert.equal(resRed1.status, 0, resRed1.stderr || resRed1.stdout);
+    const qsRed1 = readJson(join(JSON.parse(resRed1.stdout).pack_dir, 'questions.json')).questions;
+    const cRed1 = countQuestionKinds(qsRed1);
+    assert.ok(cRed1.character > 0 && cRed1.style > 0 && cRed1.warmth > 0, `非抽样帧有画面不能判纯黑：${JSON.stringify(qsRed1)}`);
+    assert.equal(readJson(keyPath(e.libDir, 'synth-film', 'S07', 2)).pure_black_transition, undefined);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('#406 P2-2 回归：纯黑过场精确区分白闪/黑闪覆盖、保留 film.never 闪帧与自定义 id 镜头规则、过滤含暖光画风的过场条', () => {
+  const e = setupVisionEnv('vs-406-p22-');
+  try {
+    const blackImg = join(e.filmDir, 'shots', 'S07', 'keyframes', 'S07_black.png');
+    writePng(blackImg, createImage(320, 180, 0));
+
+    // film.json 加一条 film.never 讲黑闪；shots.json 加自定义 id「不得出现字幕」、只写白闪以及含暖光画风的过场条
+    const filmPath = join(e.filmDir, 'film.json');
+    const filmDoc = readJson(filmPath);
+    filmDoc.style.never = ['不得出现黑闪'];
+    writeFileSync(filmPath, JSON.stringify(filmDoc, null, 2));
+
+    const shotsPath = join(e.filmDir, 'shots.json');
+    const shotsDoc = readJson(shotsPath);
+    const s07 = shotsDoc.shots.find((s) => s.id === 'S07');
+    s07.mode = 'C';
+    s07.characters = [];
+    s07.hands_visible = false;
+    s07.face_closeup = false;
+    s07.props = [];
+    s07.must_keep = ['过场保持暖光画风'];
+    s07.never = ['不得出现白闪', { id: 'no_subtitles', text: '不得出现字幕' }];
+    writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
+
+    const res = runVs(
+      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe', '--image', blackImg, '--json'],
+      e.env,
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    const qs = readJson(join(JSON.parse(res.stdout).pack_dir, 'questions.json')).questions;
+    const c = countQuestionKinds(qs);
+    assert.equal(c.character, 0, JSON.stringify(qs));
+    assert.equal(c.style, 0, JSON.stringify(qs));
+    assert.equal(c.warmth, 0, JSON.stringify(qs));
+    assert.ok(qs.some((q) => q.source === 'film.never.1' && /黑闪/.test(q.question)), `film.never.1 黑闪应保留：${JSON.stringify(qs)}`);
+    assert.ok(qs.some((q) => q.source === 'no_subtitles' && /字幕/.test(q.question)), `自定义 id 镜头规则应保留：${JSON.stringify(qs)}`);
+    assert.ok(!qs.some((q) => /暖光画风/.test(q.question)), `暖光画风条应过滤：${JSON.stringify(qs)}`);
+    assert.ok(qs.some((q) => /白闪/.test(q.question)) && qs.some((q) => /黑闪/.test(q.question)), JSON.stringify(qs));
+    assert.ok(qs.some((q) => q.source === 'motion_distortion'), `过滤暖光过场条后应补齐转场题：${JSON.stringify(qs)}`);
+
+    // 去掉 film.never 的黑闪后，镜头只写了「不得出现白闪」时应自动补出黑闪题
+    filmDoc.style.never = [];
+    writeFileSync(filmPath, JSON.stringify(filmDoc, null, 2));
+    const resOnlyWhite = runVs(
+      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe', '--image', blackImg, '--force', '--json'],
+      e.env,
+    );
+    assert.equal(resOnlyWhite.status, 0, resOnlyWhite.stderr || resOnlyWhite.stdout);
+    const qsOnlyWhite = readJson(join(JSON.parse(resOnlyWhite.stdout).pack_dir, 'questions.json')).questions;
+    assert.ok(qsOnlyWhite.some((q) => /白闪/.test(q.question)), JSON.stringify(qsOnlyWhite));
+    assert.ok(qsOnlyWhite.some((q) => /黑闪/.test(q.question)), `只写了白闪时必须补齐黑闪题：${JSON.stringify(qsOnlyWhite)}`);
   } finally {
     e.cleanup();
   }

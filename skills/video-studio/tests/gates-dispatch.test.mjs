@@ -216,10 +216,13 @@ function runtimeReceipt({ modelGroup = 'video-art', managedBy = 'model-group', s
   };
 }
 
-function record(f, role, receipt) {
+function record(f, role, receipt, extraEnv = {}) {
   const p = join(f.root, `receipt-${Math.random().toString(16).slice(2)}.json`);
   writeFileSync(p, JSON.stringify(receipt));
-  const res = runVs(['dispatch', 'record', '--film', f.filmDir, '--role', role, '--receipt', p, '--json'], f.env);
+  const res = runVs(['dispatch', 'record', '--film', f.filmDir, '--role', role, '--receipt', p, '--json'], {
+    ...f.env,
+    ...extraEnv,
+  });
   return { res, out: json(res) };
 }
 
@@ -259,6 +262,135 @@ test('SC3 dispatch record：路由托管的 video-* 回执登记进 workers.json
     assert.equal(lines[0].role, 'art');
     assert.equal(lines[0].film, 'synth-film');
     assert.match(lines[0].receipt_sha256, /^[0-9a-f]{64}$/);
+  });
+});
+
+test('#406 SC4 dispatch record：ACP 回执缺 model_group 时从本机路由绑定只读读回；读回为空、错路由、已解绑或 managed_by 为空一律拒收', async () => {
+  const { createRequire } = await import('node:module');
+  withFilm('vs-406-sc4-', (f) => {
+    const workers = join(f.filmDir, 'workers.jsonl');
+    const cindyDir = join(f.root, 'cindy-data');
+    const ownerDir = join(cindyDir, 'owners', 'owner-test');
+    mkdirSync(ownerDir, { recursive: true });
+    const bindingsFile = join(ownerDir, 'model-group-session-bindings.json');
+    writeFileSync(
+      bindingsFile,
+      JSON.stringify({
+        bindings: {
+          'sess-acp-art': {
+            selection: { type: 'route', id: 'video-art' },
+            pickedKey: 'acp\u0000agy\u0000gemini-4-neon\u0000dev-pc',
+            at: 2000,
+          },
+          'sess-acp-wrong': {
+            selection: { type: 'route', id: 'praise-write-ui' },
+            at: 2000,
+          },
+          'sess-acp-detached': {
+            selection: { type: 'route', id: 'video-art' },
+            at: 1000,
+          },
+          'sess-worker-backed': {
+            selection: { type: 'route', id: 'video-art' },
+            at: 3000,
+          },
+          'sess-bad-at': {
+            selection: { type: 'route', id: 'video-art' },
+            at: { toString: 'bad' },
+          },
+        },
+        detached: {
+          'sess-acp-detached': 1500,
+        },
+      }),
+    );
+
+    // 额外建一个只读测试 SQLite 库验证 worker_id → session_id 映射（含正常与错路由冲突两条）
+    const dbFile = join(cindyDir, 'cindy-testacct.db');
+    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+    const db = new DatabaseSync(dbFile);
+    db.exec('CREATE TABLE orca_workers (id TEXT PRIMARY KEY, session_id TEXT NOT NULL)');
+    db.prepare('INSERT INTO orca_workers (id, session_id) VALUES (?, ?)').run('w-acp-1', 'sess-worker-backed');
+    db.prepare('INSERT INTO orca_workers (id, session_id) VALUES (?, ?)').run('w-acp-wrong', 'sess-acp-wrong');
+    db.close();
+
+    // P2-6 回归：显式设无关的 CINDY_DB_PATH，验证 VIDEO_STUDIO_CINDY_DATA_DIR 仍严格隔离不读外部库
+    const envLocal = {
+      VIDEO_STUDIO_CINDY_DATA_DIR: cindyDir,
+      VIDEO_STUDIO_CINDY_BINDINGS_PATH: '',
+      CINDY_DB_PATH: join(f.root, 'external-should-be-ignored.db'),
+    };
+    const acpReceipt = (sessionId, extra = {}) => ({
+      ok: true,
+      session_id: sessionId,
+      baseline: { harness: 'acp', model: 'gemini-4-neon' },
+      effective: { harness: 'acp', model: 'gemini-4-neon' },
+      route_source: { kind: 'device', provider_device_id: 'dev-pc', managed_by: 'model-group' },
+      ...extra,
+    });
+
+    // 1. 读回为 praise-write-ui → exit 2 ROUTE_MISMATCH，不写登记
+    const rWrong = record(f, 'art', acpReceipt('sess-acp-wrong'), envLocal);
+    assert.equal(rWrong.res.status, 2, rWrong.res.stdout);
+    assert.equal(rWrong.out.code, 'ROUTE_MISMATCH');
+    assert.ok(!existsSync(workers));
+
+    // 2. 读回为空（不存在、已 detached、或绑定 at 为畸形对象）→ exit 2 NO_MODEL_GROUP，不抛出 TypeError，不写登记
+    for (const sid of ['sess-not-found', 'sess-acp-detached', 'sess-bad-at']) {
+      const rMissing = record(f, 'art', acpReceipt(sid), envLocal);
+      assert.equal(rMissing.res.status, 2, `${sid}: ${rMissing.res.stdout}`);
+      assert.equal(rMissing.out.code, 'NO_MODEL_GROUP');
+      assert.ok(!existsSync(workers));
+    }
+
+    // 2b. P1-3 回归：worker_id 在库中指向错路由会话，而回执 session_id 另指较新的 video-art 会话 → 冲突拒收，不写登记
+    const rConflict = record(
+      f,
+      'art',
+      acpReceipt('sess-worker-backed', { worker_id: 'w-acp-wrong' }),
+      envLocal,
+    );
+    assert.equal(rConflict.res.status, 2, rConflict.res.stdout);
+    assert.equal(rConflict.out.code, 'NO_MODEL_GROUP');
+    assert.ok(!existsSync(workers));
+
+    // 3. 回执 managed_by 为空（哪怕本机绑定里有 video-art）→ 仍报 MANAGED_BY_EMPTY，exit 2，不写登记
+    const rEmptyManaged = record(
+      f,
+      'art',
+      acpReceipt('sess-acp-art', { route_source: { kind: 'device', managed_by: '' } }),
+      envLocal,
+    );
+    assert.equal(rEmptyManaged.res.status, 2, rEmptyManaged.res.stdout);
+    assert.equal(rEmptyManaged.out.code, 'MANAGED_BY_EMPTY');
+    assert.ok(!existsSync(workers));
+
+    // 4. 读回为 video-art → exit 0，workers.jsonl 多一行且路由为 video-art
+    const rOk = record(f, 'art', acpReceipt('sess-acp-art'), envLocal);
+    assert.equal(rOk.res.status, 0, rOk.res.stdout + rOk.res.stderr);
+    assert.equal(rOk.out.record.model_group, 'video-art');
+    assert.equal(rOk.out.record.model_group_source, 'local_bindings');
+    assert.equal(rOk.out.record.session_id, 'sess-acp-art');
+
+    // 5. 仅带 worker_id 时也能经只读 orca_workers → bindings 读回 video-art
+    const rWorker = record(
+      f,
+      'art',
+      {
+        ok: true,
+        worker_id: 'w-acp-1',
+        route_source: { kind: 'device', managed_by: 'model-group' },
+      },
+      envLocal,
+    );
+    assert.equal(rWorker.res.status, 0, rWorker.res.stdout + rWorker.res.stderr);
+    assert.equal(rWorker.out.record.model_group, 'video-art');
+    assert.equal(rWorker.out.record.worker_id, 'w-acp-1');
+
+    const lines = readFileSync(workers, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(lines.length, 2);
+    assert.equal(lines[0].model_group, 'video-art');
+    assert.equal(lines[1].model_group, 'video-art');
   });
 });
 
