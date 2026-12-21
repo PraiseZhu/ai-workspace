@@ -2148,10 +2148,22 @@ export function applyHarnessLive(opts = {}) {
       });
     }
   }
+  const hasSymlinkParent = (baseDir, segments) => {
+    let cur = baseDir;
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      cur = join(cur, segments[i]);
+      const st = lstatSync(cur, { throwIfNoEntry: false });
+      if (!st) return false;
+      if (st.isSymbolicLink()) return true;
+    }
+    return false;
+  };
   const retiredTargetsRemoved = new Set();
   summary.retiredClaudeFilesRemoved = [];
   for (const rel of RETIRED_CLAUDE_FILES) {
-    const target = join(claudeDir, ...rel.split('/'));
+    const segments = rel.split('/');
+    if (hasSymlinkParent(claudeDir, segments)) continue;
+    const target = join(claudeDir, ...segments);
     const st = lstatSync(target, { throwIfNoEntry: false });
     if (!st || st.isDirectory()) continue;
     if (!dryRun) {
@@ -2163,16 +2175,18 @@ export function applyHarnessLive(opts = {}) {
   }
   summary.retiredClaudeDirsRemoved = [];
   for (const rel of RETIRED_CLAUDE_DIRS) {
-    const target = join(claudeDir, ...rel.split('/'));
+    const segments = rel.split('/');
+    if (hasSymlinkParent(claudeDir, segments)) continue;
+    const target = join(claudeDir, ...segments);
     const st = lstatSync(target, { throwIfNoEntry: false });
-    if (!st || !st.isDirectory()) continue;
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
     const entries = readdirSync(target);
     const allRemovable = entries.every((name) => {
       const child = join(target, name);
       if (dryRun && retiredTargetsRemoved.has(child)) return true;
       if (isJunkName(name)) {
         const cst = lstatSync(child, { throwIfNoEntry: false });
-        return Boolean(cst && !cst.isDirectory());
+        return Boolean(cst && !cst.isDirectory() && !cst.isSymbolicLink());
       }
       return false;
     });

@@ -1999,4 +1999,42 @@ test('retires 68 unselected slash commands and commands/_backups while keeping t
   const resLocal2 = applyHarnessLive({ homeDir: homeDir2, aiAgentDir: aiAgentDir2, repoRoot });
   assert.deepEqual(resLocal2.retiredClaudeDirsRemoved, ['commands/_backups']);
   assert.equal(existsSync(join(commandsDir2, '_backups')), false);
+
+  // Case 3: symlinked commands/_backups pointing to an external archive must never be traversed or deleted
+  const root3 = mkdtempSync(join(tmpdir(), 'harness-retired-416-symlink-backup-'));
+  t.after(() => rmSync(root3, { recursive: true, force: true }));
+  const homeDir3 = join(root3, 'home');
+  const aiAgentDir3 = join(homeDir3, 'AI-Agent');
+  const commandsDir3 = join(homeDir3, '.claude', 'commands');
+  const externalArchive = join(root3, 'local-archives', 'previous');
+  const legacyShimRels = RETIRED_COMMANDS_416.filter((rel) => rel.startsWith('commands/_backups/legacy-shims/'));
+  assert.equal(legacyShimRels.length, 12);
+  for (const rel of legacyShimRels) {
+    const name = rel.slice('commands/_backups/legacy-shims/'.length);
+    const p = join(externalArchive, 'legacy-shims', name);
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, `# personal snapshot ${name}\n`);
+  }
+  mkdirSync(commandsDir3, { recursive: true });
+  symlinkSync(externalArchive, join(commandsDir3, '_backups'), process.platform === 'win32' ? 'junction' : 'dir');
+
+  for (const dryRun of [true, false]) {
+    const out = applyHarnessLive({ homeDir: homeDir3, aiAgentDir: aiAgentDir3, repoRoot, dryRun });
+    assert.deepEqual(
+      out.retiredClaudeFilesRemoved.filter((rel) => rel.startsWith('commands/_backups/')),
+      [],
+      `dryRun=${dryRun} must not touch files inside symlinked _backups`,
+    );
+    assert.deepEqual(
+      out.retiredClaudeDirsRemoved.filter((rel) => rel.startsWith('commands/_backups')),
+      [],
+      `dryRun=${dryRun} must not remove symlinked _backups or its subdirs`,
+    );
+  }
+  assert.equal(lstatSync(join(commandsDir3, '_backups')).isSymbolicLink(), true);
+  assert.equal(existsSync(join(externalArchive, 'legacy-shims')), true);
+  for (const rel of legacyShimRels) {
+    const name = rel.slice('commands/_backups/legacy-shims/'.length);
+    assert.equal(readFileSync(join(externalArchive, 'legacy-shims', name), 'utf8'), `# personal snapshot ${name}\n`);
+  }
 });
