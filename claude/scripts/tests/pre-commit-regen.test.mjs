@@ -205,3 +205,81 @@ test('SC3: 10 个暂存文件（.mjs/.js/.sh/.py 混合）增量语法检查总�
   assert.ok(elapsedMs < 2000, `10 个暂存文件检查耗时 ${Math.round(elapsedMs)}ms，超过 2000ms 上限`);
   assert.equal(existsSync(join(root, '__pycache__')), false, 'py_compile 不得在仓库内残留 __pycache__');
 });
+
+test('回归 P2-1: git commit <pathspec>（--only 临时索引）改共用规则时拒绝提交并给下一步，不污染真实索引', (t) => {
+  const root = makeRepo(t, { withRuleSources: true });
+  const headBefore = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const codexBefore = readFileSync(join(root, 'global-rules/codex-AGENTS.md'), 'utf8');
+
+  writeFileSync(join(root, 'claude/rules/alpha.md'), '# Alpha\nPathspec only edit.\n');
+  const commit = spawnSync('git', ['-C', root, 'commit', '-m', 'pathspec only rule edit', 'claude/rules/alpha.md'], {
+    encoding: 'utf8',
+    env: baseEnv(root),
+  });
+  const out = commit.stdout + commit.stderr;
+  assert.notEqual(commit.status, 0, '路径限定提交改共用规则必须被拦截');
+  assert.match(out, /路径限定提交|next-index-/);
+  assert.match(out, /下一步/);
+  assert.match(out, /--include/);
+  assert.equal(execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), headBefore);
+  assert.equal(readFileSync(join(root, 'global-rules/codex-AGENTS.md'), 'utf8'), codexBefore, '不得改写 codex-AGENTS.md');
+
+  // 改用 git commit --include 可正常重新生成并把 codex-AGENTS.md 写入同一提交与真实索引
+  const includeCommit = spawnSync('git', ['-C', root, 'commit', '-m', 'include rule edit', '--include', 'claude/rules/alpha.md'], {
+    encoding: 'utf8',
+    env: baseEnv(root),
+  });
+  assert.equal(includeCommit.status, 0, includeCommit.stdout + includeCommit.stderr);
+  assert.match(includeCommit.stdout + includeCommit.stderr, /\[自动\].*已重新生成/);
+  assert.match(execFileSync('git', ['-C', root, 'show', 'HEAD:global-rules/codex-AGENTS.md'], { encoding: 'utf8' }), /Pathspec only edit\./);
+  assert.equal(execFileSync('git', ['-C', root, 'status', '--porcelain'], { encoding: 'utf8' }).trim(), '');
+});
+
+test('回归 P2-2: type=module 包内部分暂存的坏 ESM .js 经临时文件仍被 node --check 拦截并报文件与行号', (t) => {
+  const root = makeRepo(t);
+  mkdirSync(join(root, 'pkg/sub'), { recursive: true });
+  writeFileSync(join(root, 'pkg/package.json'), '{"name":"esm-pkg","type":"module"}\n');
+  writeFileSync(join(root, 'pkg/sub/bad.js'), 'import foo from "./x.js";\nexport const broken = {;\n');
+  execFileSync('git', ['-C', root, 'add', 'pkg/package.json', 'pkg/sub/bad.js']);
+  // 工作区改成合法 ESM 而不重新暂存，迫使钩子导出暂存 blob 到临时文件检查
+  writeFileSync(join(root, 'pkg/sub/bad.js'), 'import foo from "./x.js";\nexport const ok = {};\n');
+
+  const commit = spawnSync('git', ['-C', root, 'commit', '-m', 'partial bad esm js'], {
+    encoding: 'utf8',
+    env: baseEnv(root),
+  });
+  const out = commit.stdout + commit.stderr;
+  assert.notEqual(commit.status, 0, 'type=module 包内部分暂存的坏 ESM .js 必须被拦截');
+  assert.match(out, /pkg\/sub\/bad\.js:2/);
+  assert.match(out, /下一步/);
+});
+
+test('回归 P2-3: 暂存坏脚本后在工作区删除该文件，提交仍按索引 blob 拦截且报出文件名与行号', (t) => {
+  const root = makeRepo(t);
+  writeFileSync(join(root, 'seed.txt'), 'ok\n');
+  execFileSync('git', ['-C', root, 'add', 'seed.txt']);
+  execFileSync('git', ['-C', root, 'commit', '--no-verify', '-q', '-m', 'seed'], { env: baseEnv(root) });
+  const headBefore = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+
+  for (const c of [
+    { file: 'vanished.mjs', content: 'export const ok = 1;\nconst broken = {;\n', expectedLine: '2' },
+    { file: 'vanished.sh', content: '#!/usr/bin/env bash\nif true; then\n  echo hi\n', expectedLine: '4' },
+    { file: 'vanished.py', content: 'x = 1\ndef bad(:\n    pass\n', expectedLine: '2' },
+  ]) {
+    writeFileSync(join(root, c.file), c.content);
+    execFileSync('git', ['-C', root, 'add', c.file]);
+    rmSync(join(root, c.file));
+
+    const commit = spawnSync('git', ['-C', root, 'commit', '-m', `commit deleted ${c.file}`], {
+      encoding: 'utf8',
+      env: baseEnv(root),
+    });
+    const out = commit.stdout + commit.stderr;
+    assert.notEqual(commit.status, 0, `${c.file} 工作区删除后仍应按索引拦截`);
+    assert.match(out, new RegExp(c.file.replace('.', '\\.')), `${c.file} 报错须含文件名`);
+    assert.match(out, new RegExp(`:${c.expectedLine}\\b|line ${c.expectedLine}\\b`), `${c.file} 报错须含行号`);
+    assert.match(out, /下一步/);
+    assert.equal(execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), headBefore);
+    execFileSync('git', ['-C', root, 'reset', '-q', 'HEAD', '--', c.file]);
+  }
+});

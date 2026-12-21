@@ -43,19 +43,22 @@ if [[ -n "$STAGED" ]]; then
   JS_FILES=()
   SH_FILES=()
   PY_FILES=()
-  while IFS= read -r -d '' f; do
+  while IFS= read -r -d '' RAW_META && IFS= read -r -d '' f; do
     [[ -n "$f" ]] || continue
-    [[ -f "$ROOT/$f" ]] || continue
-    STAGED_RELS+=("$f")
-    STAGED_ABS+=("$ROOT/$f")
-    if [[ ! -L "$ROOT/$f" ]]; then
+    INDEX_MODE=""
+    IFS=' ' read -r _ INDEX_MODE _ _ _ <<< "$RAW_META"
+    if [[ -f "$ROOT/$f" ]]; then
+      STAGED_RELS+=("$f")
+      STAGED_ABS+=("$ROOT/$f")
+    fi
+    if [[ "$INDEX_MODE" == "100644" || "$INDEX_MODE" == "100755" ]]; then
       case "$f" in
         *.mjs|*.js) JS_FILES+=("$f") ;;
         *.sh) SH_FILES+=("$f") ;;
         *.py) PY_FILES+=("$f") ;;
       esac
     fi
-  done < <(git diff --cached --name-only -z --diff-filter=ACM 2>/dev/null || true)
+  done < <(git diff --cached --raw --no-renames --no-abbrev -z --diff-filter=ACM 2>/dev/null || true)
 
   # === 1. 大文件检查（>1MB） ===
   if [[ ${#STAGED_ABS[@]} -gt 0 ]]; then
@@ -130,15 +133,37 @@ if [[ -n "$STAGED" ]]; then
     WORKTREE_CLEAN=1
   fi
 
+  is_esm_js_file() {
+    local rel="$1"
+    local rel_dir pkg_rel
+    rel_dir=$(dirname -- "$rel")
+    while :; do
+      pkg_rel="package.json"
+      [[ "$rel_dir" != "." ]] && pkg_rel="$rel_dir/package.json"
+      if [[ -f "$ROOT/$pkg_rel" ]]; then
+        node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(d && d.type === "module" ? 0 : 1);' "$ROOT/$pkg_rel" 2>/dev/null
+        return $?
+      elif git --literal-pathspecs cat-file -e ":$pkg_rel" 2>/dev/null; then
+        git --literal-pathspecs show ":$pkg_rel" 2>/dev/null | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); process.exit(d && d.type === "module" ? 0 : 1);' 2>/dev/null
+        return $?
+      fi
+      [[ "$rel_dir" == "." || "$rel_dir" == "/" ]] && return 1
+      rel_dir=$(dirname -- "$rel_dir")
+    done
+  }
+
   STAGED_TMP_SEQ=0
   CHECK_TARGET=""
   stage_check_target() {
     local rel="$1"
     local ext="$2"
     CHECK_TARGET=""
-    if [[ $WORKTREE_CLEAN -eq 1 ]] || git --literal-pathspecs diff --quiet -- "$rel" 2>/dev/null; then
+    if [[ ! -L "$ROOT/$rel" && -f "$ROOT/$rel" ]] && { [[ $WORKTREE_CLEAN -eq 1 ]] || git --literal-pathspecs diff --quiet -- "$rel" 2>/dev/null; }; then
       CHECK_TARGET="$ROOT/$rel"
       return 0
+    fi
+    if [[ "$ext" == "js" ]] && is_esm_js_file "$rel"; then
+      ext="mjs"
     fi
     ensure_syntax_tmp
     STAGED_TMP_SEQ=$((STAGED_TMP_SEQ + 1))
@@ -336,6 +361,13 @@ if [[ -f "$ROOT/sync/build-codex-agents.mjs" ]]; then
   done < <(git diff --cached --no-renames --name-only -z --diff-filter=ACMD 2>/dev/null || true)
 
   if [[ $RULE_SOURCE_CHANGED -eq 1 ]]; then
+    INDEX_BASE=""
+    [[ -n "${GIT_INDEX_FILE:-}" ]] && INDEX_BASE=$(basename -- "$GIT_INDEX_FILE")
+    if [[ "$INDEX_BASE" == next-index-* ]]; then
+      echo -e "${RED}[拦截]${NC} 检测到路径限定提交（git commit <路径>，临时索引 ${INDEX_BASE}），自动暂存 global-rules/codex-AGENTS.md 不会写回真实索引"
+      echo "       → 下一步：先 git add 共用规则源文件后直接运行 git commit，或改用 git commit --include <路径>"
+      exit 1
+    fi
     if ! git --literal-pathspecs diff --quiet -- global-rules/CLAUDE.md codex/codex-only.md claude/rules 2>/dev/null; then
       echo -e "${RED}[拦截]${NC} 共用规则源文件存在未暂存改动，自动生成 global-rules/codex-AGENTS.md 会混入未暂存内容"
       echo "       → 下一步：先 git add 相关规则源文件（或 git stash push --keep-index）后再重新 git commit"
