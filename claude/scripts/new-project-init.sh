@@ -9,14 +9,13 @@ set -uo pipefail
 CODENAME=""
 TECH="generic"
 DESC=""
-UPDATE_MODE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --codename) CODENAME="$2"; shift 2 ;;
     --tech) TECH="$2"; shift 2 ;;
     --desc) DESC="$2"; shift 2 ;;
-    --update) UPDATE_MODE=1; shift ;;
+    --update) shift ;;
     *) echo "❌ 未知参数: $1" >&2; exit 1 ;;
   esac
 done

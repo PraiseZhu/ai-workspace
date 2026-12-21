@@ -26,7 +26,6 @@ Usage:
 import argparse
 import json
 import re
-import sys
 from pathlib import Path
 
 
@@ -521,7 +520,7 @@ def _print_verbose(result):
         print(f"\nTier 3 — LLM (weight {t3_weight:.0%})")
         print(f"  Score: {t3['score']:.2f} (source: {t3['source']})")
     else:
-        print(f"\nTier 3 — LLM: not available (standalone mode)")
+        print("\nTier 3 — LLM: not available (standalone mode)")
 
     print(f"\nComposite: {composite:.1f} (0=完美人类, 100=明显AI)")
     print(f"Weights: {result['weights']}")
@@ -529,7 +528,7 @@ def _print_verbose(result):
     param_scores = result["param_scores"]
     if param_scores:
         sorted_params = sorted(param_scores.items(), key=lambda x: x[1])
-        print(f"\nLowest-scoring parameters (optimize these first):")
+        print("\nLowest-scoring parameters (optimize these first):")
         for param, score in sorted_params[:3]:
             print(f"  {param}: {score:.2f}")
 

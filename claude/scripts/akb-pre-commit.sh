@@ -5,7 +5,7 @@
 
 set -uo pipefail
 
-RED='\033[0;31m'; YEL='\033[0;33m'; GRN='\033[0;32m'; NC='\033[0m'
+RED='\033[0;31m'; GRN='\033[0;32m'; NC='\033[0m'
 
 # 取本次 commit 即将加入的文件清单（已 staged 的）
 STAGED=$(git diff --cached --name-only --diff-filter=ACM)

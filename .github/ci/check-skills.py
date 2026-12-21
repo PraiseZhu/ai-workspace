@@ -95,7 +95,6 @@ def check(root, md_prefixes=None):
         for path in tracked(root, f'{tree}/*/SKILL.md'):
             if path.count('/') != 2:
                 continue
-            skill_dir = os.path.dirname(path)
             with open(os.path.join(root, path), encoding='utf-8') as fh:
                 text = fh.read()
             try:

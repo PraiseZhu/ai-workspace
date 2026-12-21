@@ -43,7 +43,6 @@ def load_corpus() -> list[dict]:
                 break
 
         # Basic stats
-        lines = [l for l in text.split("\n") if l.strip()]
         paragraphs = text.split("\n\n")
         h2_count = sum(1 for l in text.split("\n") if l.strip().startswith("## "))
         char_count = len(text.replace("\n", "").replace(" ", ""))

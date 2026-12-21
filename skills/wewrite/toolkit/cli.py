@@ -320,11 +320,11 @@ def cmd_image_post(args):
         open_comment=True,
     )
 
-    print(f"\nImage post draft created!")
+    print("\nImage post draft created!")
     print(f"  media_id: {result.media_id}")
     print(f"  images: {result.image_count}")
     print(f"  title: {title}")
-    print(f"  请到公众号后台草稿箱检查并发布")
+    print("  请到公众号后台草稿箱检查并发布")
 
 
 def cmd_gallery(args):
@@ -417,8 +417,6 @@ def _build_gallery_html(results, names):
     cards = []
     for name in names:
         desc, html = results[name]
-        # Escape for embedding in JS
-        escaped_html = html.replace('\\', '\\\\').replace('`', '\\`').replace('$', '\\$')
         cards.append(f"""
         <div class="theme-card" onclick="selectTheme('{name}')">
           <div class="theme-name">{name}</div>

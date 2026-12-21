@@ -1035,7 +1035,7 @@ def _print_verbose(result):
         print(f"\nTier 3 — LLM (weight {result['weights'].get('tier3', 0):.0%})")
         print(f"  Score: {t3['score']:.2f} (source: {t3['source']})")
     else:
-        print(f"\nTier 3 — LLM: not available (standalone mode)")
+        print("\nTier 3 — LLM: not available (standalone mode)")
 
     sb = result.get("style_baseline") or {}
     print(f"\nStyle baseline: {sb.get('status')}", end="")
@@ -1057,7 +1057,7 @@ def _print_verbose(result):
     param_scores = result["param_scores"]
     if param_scores:
         sorted_params = sorted(param_scores.items(), key=lambda x: x[1])
-        print(f"\nLowest-scoring parameters (optimize these first):")
+        print("\nLowest-scoring parameters (optimize these first):")
         for param, score in sorted_params[:3]:
             print(f"  {param}: {score:.2f}")
 

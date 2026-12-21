@@ -18,7 +18,6 @@ Output: keyword popularity score, related keywords, trending signals.
 import argparse
 import json
 import sys
-import urllib.parse
 
 import requests
 

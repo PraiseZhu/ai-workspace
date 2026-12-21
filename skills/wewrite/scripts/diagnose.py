@@ -236,7 +236,7 @@ def compute_summary(checks):
         elif name == "writing_persona":
             recs.append('Add writing_persona: "midnight-friend" to style.yaml (best anti-AI detection rate)')
         elif name == "persona_file":
-            recs.append(f'Persona file missing — check personas/ directory')
+            recs.append('Persona file missing — check personas/ directory')
         elif name == "playbook":
             recs.append('Edit a generated article, then say "学习我的修改" to build playbook.md')
         elif name == "writing_config":

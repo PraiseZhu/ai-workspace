@@ -1,5 +1,6 @@
 import ast
 import json
+import re
 import subprocess
 from pathlib import Path
 import sys
@@ -41,6 +42,37 @@ if kind == 'skill':
     assert (root / 'README.md').read_text(encoding='utf-8').strip()
     print('Skill package metadata passed; live agent protocol remains outside CI.')
 
+if kind == 'syntax':
+    tracked = subprocess.check_output(['git', 'ls-files', '-z'], encoding='utf-8').split('\0')
+    scripts = [
+        Path(rel) for rel in tracked
+        if '/tests/fixtures/' not in f'/{rel}' and Path(rel).suffix in {'.js', '.mjs', '.cjs', '.sh', '.py'}
+    ]
+    if not scripts:
+        sys.exit('No tracked scripts found')
+    shell, python = [], []
+    for path in scripts:
+        if path.is_symlink() or not path.is_file():
+            sys.exit(f'Expected a regular tracked file: {path}')
+        arg = f'./{path}'
+        if path.suffix == '.py':
+            python.append(arg)
+        elif path.suffix == '.sh':
+            with path.open('rb') as source:
+                shebang = source.readline()
+            if re.match(rb'^#!\s*(?:\S*/)?(?:env\s+(?:-S\s+)?)?zsh(?:\s|$)', shebang):
+                subprocess.run(['zsh', '-n', arg], check=True)
+            else:
+                subprocess.run(['bash', '-n', arg], check=True)
+                shell.append(arg)
+        else:
+            subprocess.run(['node', '--check', arg], check=True)
+    if shell:
+        subprocess.run(['shellcheck', '-S', 'warning', *shell], check=True)
+    if python:
+        subprocess.run(['ruff', 'check', '--select', 'E9,F', *python], check=True)
+
+
 if kind == 'backup':
     tracked = subprocess.check_output(['git', '-c', 'core.quotePath=false', 'ls-files'], text=True).splitlines()
     assert tracked, 'Repository has no tracked files'
@@ -59,33 +91,14 @@ if kind == 'backup':
         assert p.is_file(), f'Missing required config template: {json_rel}'
         json.loads(p.read_text(encoding='utf-8'))
 
-    for script_rel in [
-        'sync/apply-harness-live.mjs',
-        'sync/apply-harness-live.test.mjs',
-        'sync/sync-fleet.mjs',
-        'sync/sync-fleet.test.mjs',
-        'claude/scripts/handoff.mjs',
-        'claude/scripts/tests/handoff.test.mjs',
-        'claude/scripts/lib/execution-result-mutation.js',
-        'claude/scripts/tests/execution-result-mutation.test.js',
-        'claude/scripts/tests/orphan-chrome-check.test.mjs',
+    # Discovery cannot detect deletion of a required entry point.
+    for required in (
         'claude/scripts/hooks/orca-worker-model-gate.js',
-        'claude/scripts/tests/orca-worker-model-gate.test.mjs',
-        'claude/scripts/tests/handtest-cindy-cloud.test.mjs',
-    ]:
-        p = root / script_rel
-        assert p.is_file(), f'Missing required script: {script_rel}'
-        subprocess.run(['node', '--check', script_rel], check=True)
-
-    for gate in sorted((root / 'scripts/gates').iterdir()):
-        if gate.suffix == '.sh':
-            subprocess.run(['bash', '-n', gate], check=True)
-        elif gate.suffix == '.mjs':
-            subprocess.run(['node', '--check', gate], check=True)
-        elif gate.suffix == '.py':
-            compile(gate.read_bytes(), str(gate), 'exec')
-    subprocess.run(['bash', '-n', 'claude/scripts/fleet/orphan-chrome-check.sh'], check=True)
-    subprocess.run(['bash', '-n', 'claude/scripts/fleet/handtest-cindy-cloud.sh'], check=True)
+        'sync/apply-harness-live.mjs',
+        'sync/sync-fleet.mjs',
+    ):
+        if required not in tracked or not (root / required).is_file():
+            sys.exit(f'Missing required script: {required}')
 
     # Skill tests under skills/ and codex-skills/ are executed by .github/ci/run-skill-tests.py
     # (which also runs Python unit tests and enforces .github/ci/test-quarantine.txt).

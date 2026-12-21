@@ -5,7 +5,6 @@ Run: python3 -B -m unittest discover -s .github/ci -p 'test_*.py'
 from __future__ import annotations
 
 import importlib.util
-import os
 import subprocess
 import sys
 import tempfile

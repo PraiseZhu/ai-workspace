@@ -107,7 +107,7 @@ _eod_load_gh_app() {
   local candidate="" resolved="" dir=""
   if [ -n "$self" ]; then
     resolved="$(_eod_resolve_path "$self")"
-    dir="$(CDPATH= cd -- "$(dirname "$resolved")" 2>/dev/null && pwd -P)"
+    dir="$(CDPATH='' cd -- "$(dirname "$resolved")" 2>/dev/null && pwd -P)"
     if [ -n "$dir" ] && [ -r "$dir/../../../scripts/gates/lib/gh-app.sh" ]; then
       # shellcheck source=../../../scripts/gates/lib/gh-app.sh
       . "$dir/../../../scripts/gates/lib/gh-app.sh"
@@ -120,7 +120,7 @@ _eod_load_gh_app() {
   fi
   if [ -e "$EOD_SOURCE_ROOT/scripts/check-pr-issue.sh" ]; then
     resolved="$(_eod_resolve_path "$EOD_SOURCE_ROOT/scripts/check-pr-issue.sh")"
-    dir="$(CDPATH= cd -- "$(dirname "$resolved")" 2>/dev/null && pwd -P)"
+    dir="$(CDPATH='' cd -- "$(dirname "$resolved")" 2>/dev/null && pwd -P)"
     if [ -n "$dir" ] && [ -r "$dir/lib/gh-app.sh" ]; then
       . "$dir/lib/gh-app.sh"
       return 0
@@ -128,6 +128,7 @@ _eod_load_gh_app() {
   fi
   candidate="$EOD_PROJECTS_ROOT/Project ClaudeHome/scripts/gates/lib/gh-app.sh"
   if [ -r "$candidate" ]; then
+    # shellcheck source=../../../scripts/gates/lib/gh-app.sh
     . "$candidate"
     return 0
   fi
