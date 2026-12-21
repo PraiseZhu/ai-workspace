@@ -65,3 +65,13 @@ test('ops schedule tier guard is not removed or weakened and review routes keep 
   assert.match(routing, /\| reviewer：日常审查 \| `praise-review` \|/);
   assert.match(routing, /\| reviewer：高风险审查[^|]*\| `praise-review-deep` \|/);
 });
+
+test('generated Codex rules stay within 25600 bytes while keeping non-Claude shared rules (#419)', () => {
+  const codex = read('global-rules/codex-AGENTS.md');
+  const bytes = Buffer.byteLength(codex, 'utf8');
+  assert.ok(bytes <= 25600, `global-rules/codex-AGENTS.md is ${bytes} bytes (target: <= 25600)`);
+  assert.equal(codex.includes('## Claude 专属'), false);
+  for (const section of ['## 委派', '## 统一审查分级与修复范围', '## Cindy 记忆与工作台共享', '## 公开仓防护']) {
+    assert.ok(codex.includes(section), `codex-AGENTS.md lost shared section: ${section}`);
+  }
+});

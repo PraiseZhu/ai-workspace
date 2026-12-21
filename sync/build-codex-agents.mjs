@@ -20,8 +20,52 @@ export const CLAUDE_ONLY_RULES = new Map([
   ['agent-dispatch.md', 'Claude 原生子代理按 haiku/sonnet/opus 定档；Codex 子代理按 codex/codex-only.md「默认 Subagent 策略」'],
 ]);
 
+// 从共用规则拼入 Codex 时剔除的二级标题段。
+export const CLAUDE_ONLY_HEADINGS = ['## Claude 专属'];
+
 function readSource(repoRoot, rel) {
   return readFileSync(join(repoRoot, rel), 'utf8').replace(/\r\n/g, '\n').trim();
+}
+
+export function stripClaudeOnlySections(markdown) {
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  let skipping = false;
+
+  for (const line of lines) {
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (!inFence) {
+        inFence = true;
+        fenceChar = marker[0];
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen && /^\s*(`{3,}|~{3,})\s*$/.test(line)) {
+        inFence = false;
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      if (!skipping) out.push(line);
+      continue;
+    }
+
+    if (!inFence) {
+      if (CLAUDE_ONLY_HEADINGS.includes(line.trimEnd())) {
+        skipping = true;
+        continue;
+      }
+      if (skipping && /^#{1,2}\s+\S/.test(line)) {
+        skipping = false;
+      }
+    }
+
+    if (!skipping) out.push(line);
+  }
+
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export function listSharedRuleFiles(repoRoot) {
@@ -33,27 +77,12 @@ export function listSharedRuleFiles(repoRoot) {
 
 export function buildCodexAgents(repoRoot) {
   const ruleFiles = listSharedRuleFiles(repoRoot);
-  const excluded = [...CLAUDE_ONLY_RULES.keys()].map((name) => `\`${name}\``).join('、');
   const parts = [
-    `<!-- 本文件由 sync/build-codex-agents.mjs 生成，不要手改。改规则请改源文件，再运行 ${WRITE_COMMAND} -->`,
-    '# Codex 全局规则',
-    [
-      '本文件由三部分拼成，第二、三部分和 Claude 读的是同一份文字：',
-      '',
-      `1. Codex 专属：源 \`${CODEX_ONLY_SOURCE}\`，只写 Codex 与 Claude 不同的地方，冲突时以它为准。`,
-      `2. 共用总规则：源 \`${SHARED_RULES_SOURCE}\`，即 Claude 的 \`~/.claude/CLAUDE.md\`。`,
-      `3. 共用规则文件：源 \`${CLAUDE_RULES_DIR}/*.md\`，即 Claude 每次自动加载的 \`~/.claude/rules/*.md\`（不含 Claude 专用的 ${excluded}）。`,
-    ].join('\n'),
-    `<!-- ===== 第一部分：Codex 专属（${CODEX_ONLY_SOURCE}） ===== -->`,
+    `<!-- 自动生成，勿手改；由提交钩子或 ${WRITE_COMMAND} 生成 -->`,
     readSource(repoRoot, CODEX_ONLY_SOURCE),
-    `<!-- ===== 第二部分：共用总规则（${SHARED_RULES_SOURCE}） ===== -->`,
-    readSource(repoRoot, SHARED_RULES_SOURCE),
-    `<!-- ===== 第三部分：共用规则文件（${CLAUDE_RULES_DIR}/，${ruleFiles.length} 个） ===== -->`,
+    stripClaudeOnlySections(readSource(repoRoot, SHARED_RULES_SOURCE)),
+    ...ruleFiles.map((name) => readSource(repoRoot, `${CLAUDE_RULES_DIR}/${name}`)),
   ];
-  for (const name of ruleFiles) {
-    parts.push(`<!-- 源：${CLAUDE_RULES_DIR}/${name} -->`, readSource(repoRoot, `${CLAUDE_RULES_DIR}/${name}`));
-  }
-  parts.push(`<!-- 生成结束：${CODEX_ONLY_SOURCE} + ${SHARED_RULES_SOURCE} + ${CLAUDE_RULES_DIR}/ 下 ${ruleFiles.length} 个文件 -->`);
   return `${parts.join('\n\n')}\n`;
 }
 

@@ -15,12 +15,12 @@
    | 微信、飞书交来的活 | `praise-im`（仅 Gemini 4 Neon，不可用报错不换模） |
    | reviewer：日常审查 | `praise-review` |
    | reviewer：高风险审查（安全/权限/迁移/发布与合并/跨仓大改） | `praise-review-deep` |
-   | reviewer：轻审（仅零运行时风险：纯普通文档、纯测试或 ≤30 行非可执行静态配置，不含 `SKILL.md`/`publish/**`/`sync/**`/安全/权限/迁移/发布/CI） | `praise-review-light`（未同步时回退 `praise-review`，只能升不能降） |
+   | reviewer：轻审（边界见第 12 条） | `praise-review-light`（未同步时回退 `praise-review`，只能升不能降） |
    | tester：e2e / 电脑操控手测（三平台） | `praise-e2e` / `praise-handtest`（同屏单发、限 15 分钟，见 `global-rules/testing-standard.md`） |
 
    合并不派 Orca（按 `rules-lib/pr-discipline.md`「合并」）；无裁决档（争议由主控判）；不按主控引擎或作者换审查路由。
 
-4. **视频工坊只用 `video-*`**（不与 PR 路由混用；定义在 `sync/video-routes.json`，仅装 M4 PRO）：导演 `video-director`、编剧 `video-story`、美术 `video-art`、制作 `video-make`、验片 `video-qc`、脸部特写双人复核 `video-qc-b`（与 `video-qc` 均过才算过）、小改 `video-tweak`。视频工坊自身代码改走 PR；片子操作另开 `video-director`，代码执行会话不兼任。派工一律照 `vs.mjs dispatch <角色> --film <目录>` 模板只传 `model_group` 并 `dispatch record` 登记；未列活停下问，不借 `praise-*`。
+4. **视频工坊只用 `video-*`**（不与 PR 路由混用、不借 `praise-*`，细则见 `skills/video-studio/SKILL.md`「角色与路由约定」）。
 
 7. **Worker 权限**：一律 `bypassPermissions`，禁默认 `auto`；须显式调 `start_team({ worker_permission_mode: "bypassPermissions" })`（已是 Lead 也要传）。
 
@@ -30,4 +30,4 @@
 
 12. **准确度零下降红线与轻审边界**（2026-12-18 定）：`praise-review-light` 只承接零运行时风险的轻档 PR（纯普通文档、纯测试或 ≤30 行非可执行静态配置），凡涉及可执行源码、`SKILL.md`、`publish/**`、`sync/**` 或安全/权限/迁移/发布/CI 一律走 `praise-review` 或 `praise-review-deep`（只能升不能降）；主力开发路由（`praise-write-ui` / `praise-write-logic` / `praise-small-ui` / `praise-small-logic` / `praise-im`）、标准强审（`praise-review`）与高风险深审（`praise-review-deep` 守死 `xhigh`）的主力强模型绝不降档、不换成轻量国产模型；`praise-decide` 默认 `xhigh`（其中 Opus 来源 `high`）。
 
-13. **Claude 只给 BUILD 主会话和 lead（`praise-decide`）用**；其余派工、定时任务、其他伙伴和 GitHub 跟进均不用 Claude，后备模型也遵守这条限制。四云仅 `SG-Google`（`praise-cloud-sg`）与 `SG-Cindy`（`cindy-sg-cindy`）跑 `xd` 国模与测试，`US-Google`（`praise-cloud`）专跑 Claude，`US-Linux`（`bwh-la`）专做出口+Claude Pro 兜底（详 `CLAUDE.md`「委派」）。
+13. **Claude 只给 BUILD 主会话和 lead（`praise-decide`）用**；其余派工、定时任务、其他伙伴和 GitHub 跟进均不用 Claude，后备模型也遵守这条限制。四云底线见 `CLAUDE.md`「委派」。
