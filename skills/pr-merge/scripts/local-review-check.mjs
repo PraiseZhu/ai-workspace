@@ -354,11 +354,11 @@ function runChecks({ head, repo, pr, tester, regression = false, ceAck = null },
   const parent = mkdtempSync(join(tmpdir(), 'local-review-'))
   const cwd = join(parent, 'head')
   const commands = []
-  function run(script, args) {
+  function run(script, args, launcher = []) {
     let result
     let exitCode = 0
     try {
-      result = JSON.parse(execFileSync(process.execPath, [script, ...args], { ...options, cwd }))
+      result = JSON.parse(execFileSync(process.execPath, [...launcher, script, ...args], { ...options, cwd }))
     } catch (error) {
       exitCode = error.status ?? '未知或输出无效'
       try { result = JSON.parse(String(error.stdout ?? '')) } catch {
@@ -394,7 +394,8 @@ function runChecks({ head, repo, pr, tester, regression = false, ceAck = null },
       throw new Error('白名单验证或反证缺失、未通过或提交不匹配')
     }
     if (tester && repo.toLowerCase() === 'praisezhu/ai-workspace') {
-      const gray = run('scripts/e2e/workbench-graybox.mjs', ['--repo-dir', cwd, '--kind', 'ai-workspace', '--base', base, '--json'])
+      const gray = run('scripts/e2e/workbench-graybox.mjs', ['--repo-dir', cwd, '--kind', 'ai-workspace', '--base', base, '--json'],
+        [fileURLToPath(new URL('./run-graybox.mjs', import.meta.url))])
       if (gray.summary?.fail !== 0 || !(gray.summary.pass > 0)) throw new Error('灰盒结果无效')
     }
     return commands
