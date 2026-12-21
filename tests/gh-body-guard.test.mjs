@@ -872,3 +872,24 @@ test('#421: copied checks command targets the requested PR and untrusted text ca
     assert.deepEqual(body.stderr.match(/^下一步：.*$/gm), ['下一步：mktemp ./gh-body.XXXXXX']);
   }
 });
+
+test('#421: implicit current branch uses gh checks and view without --repo', (t) => {
+  const ctx = createSandbox(t);
+  writeFileSync(join(ctx.bin, 'gh'), `#!${POSIX_SH}\nprintf '%s\\n' "$REPLY_JSON"\n`);
+  writeFileSync(join(ctx.bin, 'git'), `#!${POSIX_SH}\necho https://github.com/PraiseZhu/example.git\n`, { mode: 0o755 });
+  const gates = join(ctx.fakeHome, 'AI-Agent/Claude/capabilities/source/scripts');
+  mkdirSync(gates, { recursive: true });
+  writeFileSync(join(gates, 'check-pr-body.sh'), 'exit 1');
+  for (const shell of getShellsToTest()) {
+    for (const [action, reply, expected] of [
+      ['merge', { statusCheckRollup: [{ state: 'FAILURE' }] }, 'gh pr checks'],
+      ['merge', { mergeStateStatus: 'BLOCKED' }, 'gh pr view --json mergeStateStatus,reviewDecision'],
+      ['ready', { number: 27, body: '' }, 'gh pr view --json body'],
+      ['review --approve', { author: { login: 'other' }, login: 'me' }, 'gh pr view --json author'],
+    ]) {
+      const res = run(shell, ctx, 'gh pr ' + action, { extraEnv: { REPLY_JSON: JSON.stringify(reply) } });
+      assert.equal(res.status, 1, res.stderr);
+      assert.equal(res.stderr.trim().split('\n').at(-1), '下一步：' + expected);
+    }
+  }
+});
