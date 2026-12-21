@@ -13,7 +13,7 @@
  * rule repos arrive by `git bundle` and `apply-harness-live` runs as the gateway service user (`cindy`).
  * Gateways never join workspace/Obsidian scopes; no gateway installs a PR test runner.
  * Every apply-harness-live run gets `--device <id>`, so it writes that device's Cindy smart routes (`praise-*`).
- * SG-Cindy (`sg-cindy`, MODEL_GROUPS_ONLY_DEVICES; replaces retired `cindy-cloud`) gets only its domestic-only smart
+ * SG-Cindy (`sg-cindy`, MODEL_GROUPS_ONLY_DEVICES) gets only its domestic-only smart
  * routes plus lightweight credential deny-locks, read and written over SSH without Node there.
  *
  * Anti-hang & safety guarantees:
@@ -150,7 +150,7 @@ export const GATEWAY_DEVICES = [
 ];
 
 // Devices that only receive Cindy smart routes (plus lightweight credential deny-locks): no repos, no harness.
-// SG-Cindy (`sg-cindy`, replacing retired `cindy-cloud`) is domestic-only (may not run Claude, Google, or other
+// SG-Cindy (`sg-cindy`) is domestic-only (may not run Claude, Google, or other
 // overseas models), so its route list in model-groups.routes.json is restricted; the file is read and written over
 // SSH (no Node needed).
 export const MODEL_GROUPS_ONLY_DEVICES = [
@@ -162,11 +162,10 @@ export const MODEL_GROUPS_ONLY_DEVICES = [
 ];
 
 // Temporarily unreachable model-groups-only devices. When an id is listed here, connection failures are reported as
-// notices instead of alerts so an expected outage does not paint the whole round as needs-attention. Currently empty
-// now that `sg-cindy` has replaced retired `cindy-cloud`.
+// notices instead of alerts so an expected outage does not paint the whole round as needs-attention.
 export const DEFERRED_MODEL_GROUPS_DEVICES = new Set();
 
-// Skills live in this repo since PraiseZhu/ai-workspace#242; review-pr is installed from the Review-PR clone.
+// Skills live in this repo except review-pr, which is installed from the Review-PR clone.
 // `optional` repos never block the gateway harness apply: when one cannot be synced the gateway keeps what it has.
 export const GATEWAY_REPOS = [
   { slug: 'ai-workspace', relPath: 'Claude/projects/Project ClaudeHome' },
@@ -185,14 +184,14 @@ export const WINDOWS_BUNDLE_REPOS = [
     repoSlug: 'lethe',
   },
   {
-    // New Mivo repo (2026-12-13, PraiseZhu/ai-workspace#217): lives under the xindong org, not PraiseZhu.
+    // The Mivo plugin belongs to the xindong organization.
     key: 'cindy-mivo-plugin',
     relPath: 'Claude/projects/Project Cindy-Mivo-Plugin',
     repoSlug: 'cindy-mivo-plugin',
     owner: 'xindong',
   },
   {
-    // review-pr skill source (PraiseZhu/ai-workspace#242). Public, so a missing clone comes straight from GitHub.
+    // review-pr skill source. Public, so a missing clone comes straight from GitHub.
     key: 'review-pr',
     relPath: 'Claude/capabilities/source/Review-pr',
     repoSlug: 'Review-PR',
@@ -327,7 +326,7 @@ export function harnessReportEntry(summary = {}) {
   };
 }
 
-// 技能装在哪（PraiseZhu/ai-workspace#242）：只留判断切换是否成功要看的字段。
+// 技能装在哪：只留判断切换是否成功要看的字段。
 export function skillsReportEntry(skills = {}) {
   return {
     mode: skills.mode,
@@ -853,12 +852,8 @@ export const PROBE_TIMEOUT_MS = 8_000;
  * SSH_CONNECT_TIMEOUT_S. Every step timeout of such a device (probe, scp, scripts) grows by the same extra
  * seconds, so a slow handshake does not eat the step's own budget.
  *
- * praise-playstation: Tailscale cannot build a direct path from m3max / m4-pro to the PC (PC `tailscale netcheck`
- * reports `UDP: false` and no port mapping; m3max and m4-pro sit behind NAT with `MappingVariesByDestIP: true`),
- * so every SSH goes over the DERP relay `lax` (~400–525 ms per round trip). Measured `ssh praise-playstation
- * 'echo ok'`: 12-09 6.9–18.3 s (PraiseZhu/ai-workspace#141), 12-10 5.3–8.4 s (20/20 ok). With ConnectTimeout=5
- * and an 8 s probe the PC was skipped by both 12-09 syncs. 30 s connect (33 s probe) covers the 18.3 s peak
- * with margin (PraiseZhu/ai-workspace#145). Post-sync selfcheck on the PC: 30 s connect + remote watchdog worst case
+ * A relayed SSH connection to the PC can take over 18 s to establish. A shorter probe can skip a reachable PC.
+ * Allow 30 s for connection (33 s probe). Post-sync selfcheck: 30 s connect + remote watchdog worst case
  * 126 s = 156 s, inside its SELFCHECK_SSH_TIMEOUT_MS + 25 s = 175 s.
  */
 export const SLOW_LINK_CONNECT_TIMEOUT_S = {
@@ -1103,7 +1098,7 @@ async function probeDeviceAsync(dev, selfId) {
   };
 }
 
-// ── Post-sync selfcheck (B1, #144) ───────────────────────────────────────────
+// ── Post-sync selfcheck (B1) ───────────────────────────────────────────
 // After the harness is wired, every personal device runs `claude doctor` and `codex doctor --json` in its login
 // shell; the verdicts reuse the graybox G2/G3 judges so the CI graybox and the fleet selfcheck agree.
 
@@ -1186,7 +1181,7 @@ export const SELFCHECK_GUI_WAIT_S = 135;
 export const SELFCHECK_NOGUI_RC = 'nogui';
 
 /**
- * macOS wrapper around buildSelfcheckScript (#156). `claude doctor` always test-writes the login keychain with
+ * macOS wrapper around buildSelfcheckScript. `claude doctor` always test-writes the login keychain with
  * `security -i`; in an SSH session that keychain is locked with user interaction disallowed, and macOS answers the
  * failed write with a desktop dialog ("找不到用于储存 … 的钥匙串"). So the body runs as a one-shot LaunchAgent in the
  * user's desktop (gui) domain, where the login keychain is unlocked; the wrapper waits for it, prints its output and
@@ -1279,11 +1274,11 @@ function evaluateClaudeSection(section, versionSection, judges) {
   return { status: verdict.status, ...used, issues: verdict.issues.map(capIssue) };
 }
 
-// Codex warnings about this machine's own runtime state, not about the synced configuration. Lead ruling on
-// request 23799683c9518594 (#144): only these two are kept as notes; every other non-ok check still fails.
+// These two warnings concern local runtime state, not the synced configuration.
+// Keep them as notes; every other non-ok check still fails.
 //   1. state.rollout_db_parity at warning (session history files vs. state DB).
 //   2. mcp.config at warning whose every issue is an unset variable that only the Codex desktop app sets:
-//      BROWSER_USE_*, plus CODEX_APP_RUNTIME_CLI_PATH (BUILD ruling on request b575f31835c84cab).
+//      the browser integration variables and the desktop CLI path.
 const CODEX_DESKTOP_ONLY_ENV_RE = /^env var (?:BROWSER_USE_\S+|CODEX_APP_RUNTIME_CLI_PATH) is not set$/;
 function isCodexRuntimeOnlyWarning(item) {
   if (!item || item.status !== 'warning') return false;
@@ -1328,7 +1323,7 @@ function evaluateCodexSection(section, configSection, expectedModel, judges) {
   });
   const byId = new Map(checks.map((c) => [String(c?.id), c]));
   const notes = [];
-  // #145 SC7: G3 already passes this local macOS runtime warning; keep a trace of it on the device.
+  // G3 already passes this local macOS runtime warning; keep a trace of it on the device.
   for (const r of verdict.ignoredRuntimeChecks ?? []) notes.push(`${r.id}: ${r.status} (${r.summary})`);
   const runtimeOnly = new Set();
   for (const failure of verdict.nonNetworkFailures) {
@@ -1789,7 +1784,7 @@ const roots = [
   path.join(ai, 'Claude/capabilities/source/tools'),
 ];
 const direct = [path.join(ai, 'Claude/capabilities/source/Review-pr')];
-// review-pr is installed from this clone (PraiseZhu/ai-workspace#242): a Mac without it gets a fresh public clone.
+// review-pr is installed from this clone: a Mac without it gets a fresh public clone.
 const ensureClones = [{ dir: direct[0], url: 'https://github.com/PraiseZhu/Review-PR.git' }];
 const apply = process.env.FLEET_GIT_APPLY === '1';
 const out = { ffUpdated: [], cleanUpToDate: 0, dirtySkipped: [], branchSkipped: [], errors: [], cloned: [] };
@@ -1929,7 +1924,7 @@ async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDi
 
 export const SKILLS_SOURCES = ['repo', 'legacy'];
 
-// ── Local values (PraiseZhu/ai-workspace#242) ────────────────────────────────
+// ── Local values ────────────────────────────────
 // Real ids that public code reads at run time (device ids, hosts, accounts) never enter a repo. The master copy lives
 // on LOCAL_VALUES_MASTER_DEVICE; every round merges it into each personal device's own copy. Keys are only added:
 // an existing non-empty value is never replaced and keys the master lacks are never removed. A missing master writes

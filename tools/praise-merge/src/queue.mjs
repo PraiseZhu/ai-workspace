@@ -1,4 +1,4 @@
-// 队列与状态。目录默认 ~/.local/state/praise-merge/（不放 Syncthing 同步目录）。
+// 队列与状态默认保存在 ~/.local/state/praise-merge/，避免多机同步覆盖本机队列。
 // 写入一律「写临时文件 + rename」；tick / enqueue 共用一把目录锁，同一时刻只有一个进程改状态。
 import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, existsSync, appendFileSync } from 'node:fs'
 import { join } from 'node:path'

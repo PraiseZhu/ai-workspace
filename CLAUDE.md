@@ -1,6 +1,21 @@
 # Project ClaudeHome（`PraiseZhu/ai-workspace`）
 
-个人工作台与四端（Claude Code / Codex / Pi / Antigravity）全局规则、hooks、脚本与跨机同步引擎的唯一私有权威真源。
+个人工作台与四端（Claude Code / Codex / Pi / Antigravity）全局规则、hooks、脚本与跨机同步引擎的权威仓库。
+
+## 目录导航
+
+| 目录 | 从哪里改 |
+|---|---|
+| `skills/` | 批准执行看 `skills/approve-exec/`，合并流程看 `skills/pr-merge/` |
+| `scripts/` | PR 门禁看 `scripts/gates/`，灰盒验证看 `scripts/e2e/` |
+| `sync/` | 跨机分发看 `sync/sync-fleet.mjs`，本机装配看 `sync/apply-harness-live.mjs` |
+| `shell/` | 终端命令守卫，按 Git、删除命令或 PR 正文选脚本 |
+| `claude/` | 常驻规则看 `claude/rules/`，专题细则看 `claude/rules-lib/`，钩子看 `claude/hooks/` |
+| `tools/` | 合并队列与服务看 `tools/praise-merge/` |
+| `tests/` | 跨模块回归测试，规则断言看 `tests/rules-facts.test.mjs` |
+| `.github/` | 自动检查入口在 `.github/workflows/`，检查脚本在 `.github/ci/` |
+
+**禁碰清单**：不要直接改生效中的主检出，不要提交本机运行数据。不要手改 `global-rules/codex-AGENTS.md`，改共用规则源 `global-rules/CLAUDE.md` 或对应规则后运行 `node sync/build-codex-agents.mjs --write`。
 
 ## 协作与变更规则
 

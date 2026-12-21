@@ -11,14 +11,14 @@ import { ghEnvFor, personalGhEnv } from '../../approve-exec/scripts/lib/github.m
 export const SCHEMA = 'praise-merge/request@1'
 export const AUTHOR = 'PraiseZhu'
 export const GH_APP = 'Praise Merge'
-// 用户 2026-11-06 定：makecindy/cindy 无合并权限，始终退回
+// makecindy/cindy 无合并权限，始终退回
 export const NO_PERMISSION_REPOS = new Set(['makecindy/cindy'])
-// 用户 2026-11-06 定：这些仓不走运行章程自动合并
+// 这些仓不走运行章程自动合并
 export const EXCLUDED = new Set([...NO_PERMISSION_REPOS, 'xindong/mivo-canvas', 'xindong/xdmaker'])
-// 用户 2026-11-08 定：合并伙伴只合 Mivo，其他仓由会话自己合
+// 合并伙伴只合 Mivo，其他仓由会话自己合
 export const MIVO = 'xindong/mivo-canvas-plugin'
 const MIVO_REPOS = new Set([MIVO, 'xindong/cindy-mivo-plugin'])
-// praise-qa[bot] 开的 Mivo PR 伙伴也接单（PraiseZhu/praise-merge#30）；其他仓只认 PraiseZhu
+// praise-qa[bot] 开的 Mivo PR 伙伴也接单；其他仓只认 PraiseZhu
 const MIVO_AUTHORS = [AUTHOR, 'praise-qa[bot]']
 
 const NOTIFY_RE = /^[0-9a-f]{64}::[\w-]+$/

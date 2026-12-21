@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// batch.mjs — 批准执行（2026-11-07 改版：不建台账、不挂定时任务）。
+// batch.mjs — 批准执行。
 // lead 用它看总 issue 下每个子 issue 走到哪一步、这一批能派哪些，生成开工消息，并在子 issue 上记派发 / 撤回防重派。
 // 状态全部从 GitHub 现读：子 issue 与依赖 issue 的开关、正文写着「任务 issue：<ref>」的开着的 PR、子 issue 评论里的派发记录。
 //
@@ -47,7 +47,7 @@ function loadValves() {
 export class BatchError extends Error {}
 const reject = (msg) => { throw new BatchError(msg); };
 
-// 新派发记录的评论首行。2026-11-07 改版前，「批准执行登记：」曾触发验收机等待交接（vigil#140）。
+// 派发评论用独立前缀，避免被验收机误判为交接登记。
 // 同时兼容旧写法（会话 <id>）、公开仓写法（本地会话 #<序号>）与带设备别名写法（local:<别名>@…）。
 const DISPATCH_RE = /^批准执行派发：\S+ (\S+#\d+) → (?:会话 ((?:local:[a-z0-9._-]+@)?[\w-]+)|(?:local:([a-z0-9._-]+)@)?本地会话 #([1-9]\d*))/i;
 const WITHDRAW_RE = /^批准执行撤回：\S+ (\S+#\d+)/;
@@ -142,7 +142,7 @@ export function unarchivedSessions(comments, ref, login, options = {}) {
     .map((entry) => entry.session);
 }
 
-/** 子 issue 首行「执行类型」的允许值（#111，旧写法由 normalizeExecKind 兼容）。 */
+/** 子 issue 首行「执行类型」的允许值（旧写法由 normalizeExecKind 兼容）。 */
 export { EXEC_KINDS };
 
 function loadDispatchConfig(config) {
@@ -172,7 +172,7 @@ export function selectDispatchRoute(kind = null, config, leadDevice) {
 }
 
 /**
- * brief 选执行电脑（原技能仓 #148）：
+ * brief 选执行电脑：
  * - 配了 executionDevice 时直接用它，不查机器余量；
  * - 未配时调用 valves.mjs 机器余量函数选 M3 MAX 或 M4 PRO；
  * - 两台都不满足时返回 { wait: true, reason }（不给 device）；
@@ -301,8 +301,8 @@ export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
 // status
 
 /**
- * 依赖满足 = 依赖 issue 已关闭、不是「不做」，并且没有写着「任务 issue：<依赖>」的开着的 PR（astra 审查 #2：
- * 只关 issue、PR 还开着不算合入）。
+ * 依赖 issue 必须已关闭且未标「不做」，并且没有关联的开放 PR。
+ * 只关 issue、PR 还开着不算合入。
  */
 // 完成声明只用于选择核验方式。GitHub 的 issues 接口也会返回 PR。
 export function confirmedMerged(gh, depRef) {
@@ -337,11 +337,11 @@ export function childStatus({ gh, ref, issue, login, openPrsFor }) {
   const { repo, number } = parseIssueRef(ref);
   const prs = openPrsFor(repo)[ref] ?? [];
   if (issue.state === 'closed') {
-    // issue 关了但 PR 还开着：不算合入，不放行依赖、不归档会话（astra 审查 #2）。
+    // issue 关了但 PR 还开着：不算合入，不放行依赖、不归档会话。
     if (prs.length) {
       return { ...base, state: 'needs_decision', prs, reason: `issue 已关闭，但 PR ${prs.map((p) => `#${p.number}`).join('、')} 还开着：先核实是合了还是不做了，再重开 issue 或关掉 PR` };
     }
-    // PR 合入、子 issue 关闭后，lead 要归档派出过的执行会话（用户 2026-11-07 定）。
+    // PR 合入、子 issue 关闭后，lead 要归档派出过的执行会话。
     const toArchive = unarchivedSessions(readIssueComments(gh, repo, number), ref, login);
     return { ...base, state: 'done', reason: issue.state_reason === 'not_planned' ? '关成不做' : '已关闭', ...(toArchive.length ? { sessions_to_archive: toArchive } : {}) };
   }
@@ -373,14 +373,14 @@ export function childStatus({ gh, ref, issue, login, openPrsFor }) {
       reason: prs.length > 1 ? `有 ${prs.length} 个开着的 PR，一个子 issue 只能有一个` : '已派出',
     };
   }
-  // 只剩 PR、没有有效的派发记录（会话失联后撤回过，或别处开的 PR）：要人接手，不能当成有人在做（astra 审查 #1）。
+  // 只剩 PR、没有有效的派发记录（会话失联后撤回过，或别处开的 PR）：要人接手，不能当成有人在做。
   if (prs.length) {
     return {
       ...base, state: 'needs_owner', prs, session: null,
       reason: prs.length > 1 ? `有 ${prs.length} 个开着的 PR、没有执行会话：先关掉多余的 PR` : `PR #${prs[0].number} 开着，但没有在做的执行会话：核实实际负责人，确认没人就用 brief 接手这个 PR`,
     };
   }
-  // 界面稿确认关卡（#227/#229）：只管作者是 PraiseZhu 的样式/交互档未派出 issue，缺稿或未确认最新版不派。
+  // 界面稿确认关卡：只管作者是 PraiseZhu 的样式/交互档未派出 issue，缺稿或未确认最新版不派。
   const uiConfirm = evaluateUiConfirm({ issue, sections, comments });
   if (uiConfirm) {
     return {
@@ -417,7 +417,7 @@ export function batchStatus({ gh, issueRef }) {
     return openByRepo.get(key);
   };
   const items = sources.map(({ repo, issue }) => childStatus({ gh, ref: `${repo}#${issue.number}`, issue, login, openPrsFor }));
-  // 预开工（#107）：章程允许时，等上游的子 issue 只要每个没合入的上游都有唯一一个开着的 PR、且最新裁决是通过，就可以先开工。
+  // 预开工：章程允许时，等上游的子 issue 只要每个没合入的上游都有唯一一个开着的 PR、且最新裁决是通过，就可以先开工。
   const charter = children.length ? selectCharter(readComments(gh, commentsPath(root.ref)), login) : null;
   const early = charter?.early_start === true
     ? items.filter((i) => i.state === 'waiting' && !/不做/.test(i.reason) && (i.questions ?? []).length === 0 && selectEarlyUpstreams({ gh, item: i, login, openPrsFor }) !== null).map((i) => i.ref)
@@ -431,13 +431,13 @@ export function batchStatus({ gh, issueRef }) {
     items,
     dispatchable: items.filter((i) => i.state === 'dispatchable').map((i) => i.ref),
     early_dispatchable: early,
-    // 章程的并行上限（#105）：还能再派几个会话。没有章程是 null（不限）。brief 在名额用完时拒绝。
+    // 章程的并行上限：还能再派几个会话。没有章程是 null（不限）。brief 在名额用完时拒绝。
     max_parallel: charter?.max_parallel ?? null,
     dispatch_budget: charter ? Math.max(0, charter.max_parallel - items.filter((i) => i.state === 'in_progress').length) : null,
     needs_owner: items.filter((i) => i.state === 'needs_owner').map((i) => i.ref),
     needs_ui_confirm: items.filter((i) => i.state === 'needs_ui_confirm').map((i) => i.ref),
     to_archive: items.flatMap((i) => (i.sessions_to_archive ?? []).map((session) => ({ ref: i.ref, session }))),
-    // lead 把自己派出的会话开的 PR 都挂到自己会话顶上（用户 2026-11-07 定）；重复 attach 无副作用。
+    // lead 把自己派出的会话开的 PR 都挂到自己会话顶上；重复 attach 无副作用。
     to_attach: items.filter((i) => ['in_progress', 'needs_owner'].includes(i.state))
       .flatMap((i) => (i.prs ?? []).map((pr) => ({ repo: parseIssueRef(i.ref).repo, number: pr.number }))),
     all_done: items.every((i) => i.state === 'done'),
@@ -534,7 +534,7 @@ export function brief({ gh, itemRef, root, lead, leadDevice, config, repoDir, pr
   if (!isAbsolute(cleanProject)) reject(`--project 要填目标仓对应的 Cindy 项目绝对路径（先 list_projects 查，没有就 create_project），当前：${project}`);
   if (!root) reject('--root 要填本次「批准执行」入口的 issue（总 issue、独立 issue 或单个子 issue）');
   const { repo, number, ref } = parseIssueRef(itemRef);
-  // 只派入口 issue 范围内的子 issue（2026-11-07 复盘：lead 把别的 issue 当成「接下来的」派了出去）
+  // 入口 issue 是派发授权边界，不能把无关任务也派出去。
   const rootRef = parseIssueRef(root).ref;
   if (rootRef.toLowerCase() !== ref.toLowerCase()) {
     const { children } = readRoot(gh, rootRef);
@@ -624,7 +624,7 @@ export function brief({ gh, itemRef, root, lead, leadDevice, config, repoDir, pr
 
 /**
  * brief 不适用的场景（接手、修复、同步解冲突、重派等）只生成带 project_path 与智能路由的 send_to_session 请求，
- * 避免手工新建落到「对话」（2026-12-08 用户定）。
+ * 避免手工新建落到「对话」。
  */
 export function sessionRequest({
   title,
@@ -739,7 +739,7 @@ export function archived({ gh, itemRef, session, now = nowIso() }) {
 // notify
 
 /**
- * Mivo PR 转正式后，lead 把自己的跨电脑地址登记给合并伙伴（PraiseZhu/approve-exec#97）。
+ * Mivo PR 转正式后，lead 把自己的跨电脑地址登记给合并伙伴。
  * 本人 Mivo PR 正文写了「合并顺序」就由伙伴自动合入，没有「合并」请求带 notify_session；不登记，伙伴合入后不知道叫醒谁。
  * 只读 GitHub 和 partner.json，不发消息：lead 把 message 用 send_to_session 发给 target_session_id。
  */
