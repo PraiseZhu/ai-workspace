@@ -32,7 +32,8 @@ jobs:
           echo "$RUNNER_TEMP/actionlint-bin" >> "$GITHUB_PATH"
       - name: Validate workflow syntax and expressions
         run: |
-          actionlint -color -shellcheck='' -pyflakes=''
+          shellcheck --version
+          actionlint -color -pyflakes=''
   credential-scan:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -108,7 +109,7 @@ jobs:
         run: |
           python3 -B -m unittest discover -s .github/ci -p 'test_*.py'
           python3 .github/ci/check-workflow-triggers.py
-          python3 .github/ci/check-skills.py . --only skills codex-skills README.md CLAUDE.md VERSIONING.md
+          python3 .github/ci/check-skills.py .
       - name: Run every skill test file (known failures in .github/ci/test-quarantine.txt)
         env:
           CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
