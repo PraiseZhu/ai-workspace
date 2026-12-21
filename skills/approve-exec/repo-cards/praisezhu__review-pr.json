@@ -1,0 +1,33 @@
+{
+  "schema": "approve-exec/repo-card@1",
+  "repo": "PraiseZhu/Review-PR",
+  "post_ready": "session",
+  "always_allowed": [],
+  "hot_files": [
+    {
+      "path": "review-pr/SKILL.md",
+      "why": "审查技能共用入口，并行修改前核对在途 PR（review-pr/SKILL.md）"
+    }
+  ],
+  "guards": [
+    {
+      "name": "node-test",
+      "rule": "使用 Node 22 分组跑上游和 Mivo 测试（.github/workflows/skill-node-test.yml）"
+    }
+  ],
+  "verify": [
+    {
+      "name": "Mivo 补丁与集成测试",
+      "command": "node --test review-pr/scripts/mivo-patches.test.mjs \"tools/*.test.mjs\" \"mivo/**/*.test.mjs\"",
+      "ci_check": "node-test",
+      "source": ".github/workflows/skill-node-test.yml"
+    }
+  ],
+  "review_rules": [
+    "review-pr/SKILL.md",
+    "mivo/config/severity.md"
+  ],
+  "pitfalls": [
+    "上游与 Mivo 测试使用不同配置，按工作流分开运行（.github/workflows/skill-node-test.yml）"
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "schema": "approve-exec/repo-card@1",
+  "repo": "PraiseZhu/project-aegis",
+  "post_ready": "session",
+  "always_allowed": [],
+  "hot_files": [
+    {
+      "path": "CLAUDE.md",
+      "why": "多人共用的仓库说明入口，并行修改前核对在途 PR（CLAUDE.md）"
+    }
+  ],
+  "guards": [
+    {
+      "name": "协作规则",
+      "rule": "先读 CLAUDE.md 和 README.md，按目标仓当前规则执行验收（PraiseZhu/ai-workspace#417）"
+    }
+  ],
+  "verify": [
+    {
+      "name": "确认协作说明已纳入版本管理",
+      "command": "git ls-files --error-unmatch -- CLAUDE.md README.md",
+      "source": "CLAUDE.md、README.md"
+    }
+  ],
+  "review_rules": [
+    "CLAUDE.md",
+    "README.md"
+  ],
+  "pitfalls": [
+    "公开讨论仅引用私有 issue 链接，不复制检查输出或本机配置（PraiseZhu/ai-workspace#417）"
+  ]
+}

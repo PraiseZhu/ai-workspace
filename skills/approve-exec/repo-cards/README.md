@@ -18,3 +18,11 @@
 | `post_ready` | 可选，唯一有效值为 `session`。原会话跟进到合并或关闭 |
 
 新增或修改一张卡：每一条都要有出处（目标仓的规则文件，或本仓 `evolution/ledger.json` 里的记录），写在条目里；没有出处的不写。改动走 PR，`tests/repo-card.test.mjs` 会校验仓里每张卡。运行笔记里的经验只是候选，确认反复出现后再进卡。
+
+## 直派与维护状态
+
+独立任务的第一条消息保留开工协议，第二条消息附目标仓的热点、检查和常见坑。用 `node --test skills/approve-exec/tests/repo-card.test.mjs` 离线回放 Review-PR、project-iris、project-aegis 和 pr-demos 的已关单，不发送消息。
+
+私有仓卡只列通用说明入口。验证入口文件受版本管理后，仍需在目标仓按当地规则执行实际检查。公开卡片不收录内部实现、运行参数或私有检查输出。
+
+维护状态写在 `pitfalls` 首条。project-skills 已归档，旧 mivo-canvas-plugin 已停用（PraiseZhu/ai-workspace#417）。这表示工作台的维护约定，保留旧卡供历史单查阅，不自动改派。

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { startRequest } from '../../build-accept/scripts/start.mjs';
 import { CARDS_DIR, formatRepoCardForDispatch, readRepoCard, selectAlwaysAllowed, selectReadyPendingAllowed, toRepoCard } from '../scripts/lib/repo-card.mjs';
 
 test('仓里每张仓库卡都通过校验，文件名和 repo 字段对得上', () => {
@@ -174,4 +175,44 @@ test('产品规则只允许仓内目录和对应校验器', () => {
   for (const dir of ['../x', '/x', 'x/..', 'C:/x']) {
     assert.throws(() => toRepoCard({ ...card, product_rules: { dir, check: dir + '/check.mjs' } }), /product_rules/);
   }
+});
+
+// #417 仅回放已关闭独立单的仓名和编号，标题脱敏，不访问 GitHub 或创建会话。
+for (const [repo, number] of [
+  ['PraiseZhu/Review-PR', 304],
+  ['PraiseZhu/project-iris', 18],
+  ['PraiseZhu/project-aegis', 11],
+  ['PraiseZhu/pr-demos', 3],
+]) {
+  test(`#417 SC1/SC2：${repo} 解析完整，直派只在第二条消息附卡`, () => {
+    const card = readRepoCard(repo);
+    assert.equal(card?.repo, repo);
+    assert.deepEqual(card.always_allowed, []);
+    for (const field of ['hot_files', 'guards', 'verify', 'review_rules', 'pitfalls']) {
+      assert.ok(card[field].length > 0, field);
+    }
+    for (const entry of card.verify) assert.ok(entry.source?.trim());
+    const root = `${repo}#${number}`;
+    const request = startRequest({
+      root, device: 'local', acceptor: 'local:build', userWords: '直派预演',
+      rootTitle: '[独立] 仓库卡预演', childCount: 0, execKind: '逻辑',
+    });
+    assert.ok(request.message.startsWith(`批准执行 ${root}\n`));
+    assert.doesNotMatch(request.message, /仓库卡（/);
+    assert.equal(request.followup_message, formatRepoCardForDispatch(card));
+    assert.ok(request.followup_message.startsWith(`仓库卡（${repo}）：\n`));
+    assert.ok(request.followup_message.includes(card.hot_files[0].path));
+    assert.ok(request.followup_message.includes(card.guards[0].rule));
+    assert.ok(request.followup_message.includes(card.pitfalls[0]));
+  });
+}
+
+test('#417 工作台卡覆盖规则生成和装配热点，旧仓派单提示维护状态', () => {
+  const paths = readRepoCard('PraiseZhu/ai-workspace').hot_files.map(({ path }) => path);
+  for (const file of ['sync/apply-harness-live.mjs', 'global-rules/CLAUDE.md',
+    'global-rules/codex-AGENTS.md', 'tests/rules-facts.test.mjs']) {
+    assert.ok(paths.includes(file), file);
+  }
+  assert.match(formatRepoCardForDispatch(readRepoCard('PraiseZhu/project-skills')), /已归档/);
+  assert.match(formatRepoCardForDispatch(readRepoCard('xindong/mivo-canvas-plugin')), /已停用/);
 });

@@ -17,6 +17,22 @@
     {
       "path": "skills/approve-exec/SKILL.md",
       "why": "批准执行协议核心文档，多个改进 PR 常同时修改（skills/approve-exec/evolution/ledger.json；技能自 PraiseZhu/ai-workspace#240 并入本仓）"
+    },
+    {
+      "path": "sync/apply-harness-live.mjs",
+      "why": "多端共用的装配入口，修改同步步骤时先核对并行任务（PraiseZhu/ai-workspace#417）"
+    },
+    {
+      "path": "global-rules/CLAUDE.md",
+      "why": "多端共用规则源，修改后要同步生成 Codex 规则（PraiseZhu/ai-workspace#417）"
+    },
+    {
+      "path": "global-rules/codex-AGENTS.md",
+      "why": "多个规则源汇总的生成文件，冲突时先合并源文件再运行 node sync/build-codex-agents.mjs --write（PraiseZhu/ai-workspace#417）"
+    },
+    {
+      "path": "tests/rules-facts.test.mjs",
+      "why": "多条规则共用的事实断言，改规则时核对已有断言（PraiseZhu/ai-workspace#417）"
     }
   ],
   "guards": [

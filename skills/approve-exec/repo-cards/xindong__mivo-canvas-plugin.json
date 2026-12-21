@@ -68,6 +68,7 @@
     "AGENTS.md"
   ],
   "pitfalls": [
+    "已停用，处理新任务前请核对目标仓是否为 xindong/cindy-mivo-plugin（PraiseZhu/ai-workspace#417）",
     "合进 integration/* 的 PR 不会被合并伙伴自动接单，要章程授权后由 lead 交合并请求（evolution/ledger.json 的 integration-pr-no-auto-intake）",
     "转正式后的审查意见和 CI 由本会话跟进；没有原会话或原电脑离线满 15 分钟时，由常驻机总管安排专属会话接管",
     "存量测试只增不改时，跟进会话的修复轮也受这条约束（evolution/ledger.json 的 post-ready-fix-breaks-child-sc）"
