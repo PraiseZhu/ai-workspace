@@ -375,3 +375,44 @@ for (const shellBin of SHELLS) {
     assert.match(overrideRes.stderr, /已按授权跳过 git 门禁/);
   });
 }
+
+test('#413 SC2: non-interactive bash -c via BASH_ENV blocks force-push main and --no-verify, allows feature push, and prints verbatim ok on echo ok', (t) => {
+  const { fakeHome, origin, work, env, git } = createRepos(t);
+  const bashenvPath = join(fakeHome, '.bashenv');
+  const quoted = `'${GUARD_SCRIPT.replaceAll("'", "'\\''")}'`;
+  writeFileSync(bashenvPath, `[ -r ${quoted} ] && . ${quoted}\n`, 'utf8');
+  const bashEnv = { ...env, BASH_ENV: bashenvPath };
+  const runBashC = (cmd) =>
+    spawnSync('bash', ['-c', cmd], {
+      cwd: work,
+      env: bashEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      timeout: 20000,
+    });
+
+  // 1) Non-interactive echo ok produces verbatim "ok\n" and empty stderr.
+  const echoRes = runBashC('echo ok');
+  assert.equal(echoRes.status, 0, echoRes.stderr);
+  assert.equal(echoRes.stdout, 'ok\n');
+  assert.equal(echoRes.stderr, '');
+
+  // 2) Dangerous git push --force origin main and commit --no-verify via bash -c are blocked.
+  const headBefore = git(work, 'rev-parse', 'HEAD');
+  const remoteMainBefore = git(origin, 'rev-parse', 'refs/heads/main');
+  for (const cmd of ['git push --force origin main', 'git commit --allow-empty -m blocked --no-verify']) {
+    const blocked = runBashC(cmd);
+    assert.notEqual(blocked.status, 0, `bash -c (${cmd}) must exit non-zero`);
+    assert.match(blocked.stderr, /\[git-guard\] 拒绝执行/);
+  }
+  assert.equal(git(work, 'rev-parse', 'HEAD'), headBefore);
+  assert.equal(git(origin, 'rev-parse', 'refs/heads/main'), remoteMainBefore);
+
+  // 3) Normal git push to a feature branch via bash -c still succeeds.
+  git(work, 'checkout', '-q', '-b', 'feat/bash-c-ok');
+  git(work, 'commit', '-q', '--allow-empty', '-m', 'feature commit');
+  const okPush = runBashC('git push -q origin HEAD:feat/bash-c-ok');
+  assert.equal(okPush.status, 0, okPush.stderr);
+  assert.equal(okPush.stdout, '');
+  assert.equal(okPush.stderr, '');
+});

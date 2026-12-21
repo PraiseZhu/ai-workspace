@@ -991,31 +991,118 @@ export const GH_BODY_GUARD_MARKER_START = '# >>> ai-workspace gh-body-guard >>>'
 export const GH_BODY_GUARD_MARKER_END = '# <<< ai-workspace gh-body-guard <<<';
 export const GIT_GUARD_MARKER_START = '# >>> ai-workspace git-guard >>>';
 export const GIT_GUARD_MARKER_END = '# <<< ai-workspace git-guard <<<';
+export const BASH_ENV_MARKER_START = '# >>> ai-workspace bash-env >>>';
+export const BASH_ENV_MARKER_END = '# <<< ai-workspace bash-env <<<';
 
 const RM_GUARD = {
+  id: 'rm-guard',
   fileName: 'rm-guard.sh',
   startMarker: RM_GUARD_MARKER_START,
   endMarker: RM_GUARD_MARKER_END,
   malformedError: 'malformed-rm-guard-markers',
 };
 const GH_BODY_GUARD = {
+  id: 'gh-body-guard',
   fileName: 'gh-body-guard.sh',
   startMarker: GH_BODY_GUARD_MARKER_START,
   endMarker: GH_BODY_GUARD_MARKER_END,
   malformedError: 'malformed-gh-body-guard-markers',
 };
 const GIT_GUARD = {
+  id: 'git-guard',
   fileName: 'git-guard.sh',
   startMarker: GIT_GUARD_MARKER_START,
   endMarker: GIT_GUARD_MARKER_END,
   malformedError: 'malformed-git-guard-markers',
 };
+const BASH_ENV_BLOCK = {
+  id: 'bash-env',
+  startMarker: BASH_ENV_MARKER_START,
+  endMarker: BASH_ENV_MARKER_END,
+  malformedError: 'malformed-bash-env-markers',
+};
 const SHELL_GUARDS = [RM_GUARD, GH_BODY_GUARD, GIT_GUARD];
+const SHELL_MANAGED_BLOCKS = [...SHELL_GUARDS, BASH_ENV_BLOCK];
 
-/** First guard whose markers are broken in `text` (not exactly one start before one end), as its error code. */
+const LINUX_GUARD_DEVICE_ALIASES = Object.freeze({
+  'praise-cloud-sg': 'praise-cloud-sg',
+  'sg-google': 'praise-cloud-sg',
+  'sg-cindy': 'sg-cindy',
+  'cindy-sg-cindy': 'sg-cindy',
+});
+
+export function normalizeGuardDevice(device) {
+  if (device == null) return null;
+  const key = String(device).trim().toLowerCase();
+  if (!key) return null;
+  return LINUX_GUARD_DEVICE_ALIASES[key] || key;
+}
+
+/**
+ * Resolve which shell guards and startup files apply to the target platform/device.
+ * - darwin: all 3 guards in ~/.zshenv and ~/.bashenv, plus BASH_ENV export in ~/.zshenv
+ * - win32: all 3 guards in ~/.bashenv, ~/.bashrc, ~/.bash_profile (BASH_ENV via User env var)
+ * - linux: rm-guard + git-guard ONLY on SG-Google (praise-cloud-sg) and SG-Cindy (sg-cindy);
+ *   US-Google (praise-cloud), US-Linux (bwh-la), and unspecified Linux hosts stay empty.
+ */
+export function planShellGuards({
+  platform = process.platform,
+  device,
+  homeDir = homedir(),
+  env = process.env,
+} = {}) {
+  const bashenvPath = join(homeDir, '.bashenv');
+  if (platform === 'darwin') {
+    const zshenvPath = join(homeDir, '.zshenv');
+    const bashrcPath = join(homeDir, '.bashrc');
+    return {
+      guards: ['rm-guard', 'gh-body-guard', 'git-guard'],
+      rcTargets: [zshenvPath, bashenvPath, bashrcPath],
+      bashEnvTargets: [zshenvPath, bashrcPath],
+      bashenvPath,
+      prependRcPaths: [bashrcPath],
+    };
+  }
+  if (platform === 'win32') {
+    return {
+      guards: ['rm-guard', 'gh-body-guard', 'git-guard'],
+      rcTargets: [bashenvPath, join(homeDir, '.bashrc'), join(homeDir, '.bash_profile')],
+      bashEnvTargets: [],
+      bashenvPath,
+      prependRcPaths: [],
+    };
+  }
+  if (platform === 'linux') {
+    const effectiveDevice = device !== undefined ? device : platform === process.platform ? env?.FLEET_SELF_ID : undefined;
+    const normalized = normalizeGuardDevice(effectiveDevice);
+    if (normalized === 'praise-cloud-sg' || normalized === 'sg-cindy') {
+      const bashrcPath = join(homeDir, '.bashrc');
+      const profilePath = join(homeDir, '.profile');
+      const bashProfilePath = join(homeDir, '.bash_profile');
+      // Never create ~/.bash_profile on Ubuntu if absent (creating it makes login bash skip ~/.profile).
+      const hasBashProfile = Boolean(lstatSync(bashProfilePath, { throwIfNoEntry: false }));
+      return {
+        guards: ['rm-guard', 'git-guard'],
+        rcTargets: [bashenvPath, bashrcPath, ...(hasBashProfile ? [bashProfilePath] : [])],
+        bashEnvTargets: [bashrcPath, profilePath, ...(hasBashProfile ? [bashProfilePath] : [])],
+        bashenvPath,
+        prependRcPaths: [bashrcPath],
+      };
+    }
+  }
+  return {
+    guards: [],
+    rcTargets: [],
+    bashEnvTargets: [],
+    bashenvPath: null,
+    prependRcPaths: [],
+  };
+}
+
+/** First managed block whose markers are broken in `text` (not exactly one start before one end), as its error code. */
 function findMalformedGuardMarkers(text) {
   const lines = String(text ?? '').split('\n').map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l));
-  for (const g of SHELL_GUARDS) {
+  for (const g of SHELL_MANAGED_BLOCKS) {
     const starts = [];
     const ends = [];
     lines.forEach((l, i) => {
@@ -1065,12 +1152,23 @@ export function renderGitGuardBlock(deployedGuardPath, guardBuf, { platform = pr
   return renderGuardBlock(GIT_GUARD, deployedGuardPath, guardBuf, platform);
 }
 
+export function renderBashEnvBlock(bashenvPath, { platform = process.platform } = {}) {
+  const shellPath = toShellPosixPath(bashenvPath, platform);
+  const quoted = shellSingleQuote(shellPath);
+  return [
+    BASH_ENV_MARKER_START,
+    `if [ -r ${quoted} ]; then export BASH_ENV=${quoted}; fi`,
+    BASH_ENV_MARKER_END,
+  ].join('\n');
+}
+
 export function upsertManagedBlock(
   existingText,
   block,
   startMarker = RM_GUARD_MARKER_START,
   endMarker = RM_GUARD_MARKER_END,
   malformedError = 'malformed-rm-guard-markers',
+  { insertAtTop = false } = {},
 ) {
   const text = String(existingText ?? '');
   const spans = [];
@@ -1089,6 +1187,18 @@ export function upsertManagedBlock(
 
   if (startMatches.length === 0 && endMatches.length === 0) {
     if (text === '') return { ok: true, content: `${block}\n`, changed: true };
+    if (insertAtTop) {
+      if (spans.length > 0 && spans[0].lineNoCr.startsWith('#!')) {
+        const afterShebang = spans[0].contentEnd;
+        const head = text.slice(0, afterShebang);
+        const rest = text.slice(afterShebang);
+        const restBody = rest.startsWith('\n') ? rest.slice(1) : rest;
+        const content = `${head}\n${block}\n${restBody}`;
+        return { ok: true, content, changed: content !== text };
+      }
+      const content = `${block}\n${text}`;
+      return { ok: true, content, changed: content !== text };
+    }
     const sep = text.endsWith('\n') ? '' : '\n';
     const content = `${text}${sep}${block}\n`;
     return { ok: true, content, changed: content !== text };
@@ -1147,30 +1257,8 @@ function ensureWindowsBashEnv(bashenvPath, { platform, homeDir, dryRun }) {
   return { action: 'updated', value: targetVal };
 }
 
-/**
- * Deploy one shell guard (`shell/<fileName>` -> ~/.claude/shell/<fileName>) and keep its own managed source block in
- * the startup files: ~/.zshenv on macOS, the three Git Bash startup files on Windows, none elsewhere.
- */
-function applyShellGuard(guard, { repoRoot, homeDir, claudeDir, platform, dryRun }) {
-  const srcPath = join(repoRoot, 'shell', guard.fileName);
-  if (!existsSync(srcPath)) {
-    return { skipped: 'missing-source', deployedPath: null, scriptUpdated: false, rcFiles: [] };
-  }
-  // Always normalize the deployed guard to LF so Windows core.autocrlf=true checkouts
-  // never break Git Bash startup with `$'\r'` syntax errors; hash the normalized LF bytes.
-  const normalizedGuardText = readFileSync(srcPath, 'utf8').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const guardBuf = Buffer.from(normalizedGuardText, 'utf8');
-  const deployedPath = join(claudeDir, 'shell', guard.fileName);
-  const scriptUpdated = writeAtomic(deployedPath, guardBuf, dryRun, { mode: 0o644 });
-  const block = renderGuardBlock(guard, deployedPath, guardBuf, platform);
-
-  const rcTargets =
-    platform === 'darwin'
-      ? [join(homeDir, '.zshenv')]
-      : platform === 'win32'
-        ? [join(homeDir, '.bashenv'), join(homeDir, '.bashrc'), join(homeDir, '.bash_profile')]
-        : [];
-
+function upsertBlockIntoRcFiles(rcTargets, block, { startMarker, endMarker, malformedError }, { dryRun, prependRcPaths = [] }) {
+  const prependSet = new Set(prependRcPaths);
   const rcFiles = [];
   for (const rcPath of rcTargets) {
     let writePath = rcPath;
@@ -1196,7 +1284,9 @@ function applyShellGuard(guard, { repoRoot, homeDir, claudeDir, platform, dryRun
       rcFiles.push({ path: rcPath, action: 'error', error: brokenBy });
       continue;
     }
-    const merged = upsertManagedBlock(existingText, block, guard.startMarker, guard.endMarker, guard.malformedError);
+    const merged = upsertManagedBlock(existingText, block, startMarker, endMarker, malformedError, {
+      insertAtTop: prependSet.has(rcPath),
+    });
     if (!merged.ok) {
       rcFiles.push({ path: rcPath, action: 'error', error: merged.error });
       continue;
@@ -1208,6 +1298,35 @@ function applyShellGuard(guard, { repoRoot, homeDir, claudeDir, platform, dryRun
     const wrote = writeAtomic(writePath, merged.content, dryRun);
     rcFiles.push({ path: rcPath, action: dryRun ? 'would-update' : wrote ? 'updated' : 'unchanged' });
   }
+  return rcFiles;
+}
+
+/**
+ * Deploy one shell guard (`shell/<fileName>` -> ~/.claude/shell/<fileName>) and keep its own managed source block in
+ * the startup files returned by `planShellGuards`: ~/.zshenv + ~/.bashenv on macOS, Git Bash startup files on Windows,
+ * ~/.bashenv + ~/.bashrc (+ existing ~/.bash_profile) on SG-Google / SG-Cindy Linux, none on US Linux or other hosts.
+ */
+function applyShellGuard(guard, { repoRoot, homeDir, claudeDir, platform, device, env = process.env, dryRun }) {
+  const plan = planShellGuards({ platform, device, homeDir, env });
+  if (!plan.guards.includes(guard.id)) {
+    return { skipped: 'device-not-enabled', deployedPath: null, scriptUpdated: false, rcFiles: [] };
+  }
+  const srcPath = join(repoRoot, 'shell', guard.fileName);
+  if (!existsSync(srcPath)) {
+    return { skipped: 'missing-source', deployedPath: null, scriptUpdated: false, rcFiles: [] };
+  }
+  // Always normalize the deployed guard to LF so Windows core.autocrlf=true checkouts
+  // never break Git Bash startup with `$'\r'` syntax errors; hash the normalized LF bytes.
+  const normalizedGuardText = readFileSync(srcPath, 'utf8').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const guardBuf = Buffer.from(normalizedGuardText, 'utf8');
+  const deployedPath = join(claudeDir, 'shell', guard.fileName);
+  const scriptUpdated = writeAtomic(deployedPath, guardBuf, dryRun, { mode: 0o644 });
+  const block = renderGuardBlock(guard, deployedPath, guardBuf, platform);
+
+  const rcFiles = upsertBlockIntoRcFiles(plan.rcTargets, block, guard, {
+    dryRun,
+    prependRcPaths: plan.prependRcPaths,
+  });
 
   return {
     deployedPath,
@@ -1217,14 +1336,38 @@ function applyShellGuard(guard, { repoRoot, homeDir, claudeDir, platform, dryRun
   };
 }
 
+export function applyBashEnv({
+  homeDir = homedir(),
+  platform = process.platform,
+  device,
+  env = process.env,
+  dryRun = false,
+} = {}) {
+  const plan = planShellGuards({ platform, device, homeDir, env });
+  if (!plan.bashenvPath || plan.bashEnvTargets.length === 0) {
+    return { skipped: plan.guards.length === 0 ? 'device-not-enabled' : 'not-needed', bashenvPath: plan.bashenvPath, rcFiles: [] };
+  }
+  const block = renderBashEnvBlock(plan.bashenvPath, { platform });
+  const rcFiles = upsertBlockIntoRcFiles(plan.bashEnvTargets, block, BASH_ENV_BLOCK, {
+    dryRun,
+    prependRcPaths: plan.prependRcPaths,
+  });
+  return {
+    bashenvPath: plan.bashenvPath,
+    rcFiles,
+  };
+}
+
 export function applyRmGuard({
   repoRoot = DEFAULT_REPO_ROOT,
   homeDir = homedir(),
   claudeDir = join(homeDir, '.claude'),
   platform = process.platform,
+  device,
+  env = process.env,
   dryRun = false,
 } = {}) {
-  const res = applyShellGuard(RM_GUARD, { repoRoot, homeDir, claudeDir, platform, dryRun });
+  const res = applyShellGuard(RM_GUARD, { repoRoot, homeDir, claudeDir, platform, device, env, dryRun });
   if (res.skipped) return res;
   // BASH_ENV makes non-interactive Git Bash load ~/.bashenv, which carries every guard block.
   if (platform === 'win32') {
@@ -1238,9 +1381,11 @@ export function applyGhBodyGuard({
   homeDir = homedir(),
   claudeDir = join(homeDir, '.claude'),
   platform = process.platform,
+  device,
+  env = process.env,
   dryRun = false,
 } = {}) {
-  return applyShellGuard(GH_BODY_GUARD, { repoRoot, homeDir, claudeDir, platform, dryRun });
+  return applyShellGuard(GH_BODY_GUARD, { repoRoot, homeDir, claudeDir, platform, device, env, dryRun });
 }
 
 export function applyGitGuard({
@@ -1248,9 +1393,11 @@ export function applyGitGuard({
   homeDir = homedir(),
   claudeDir = join(homeDir, '.claude'),
   platform = process.platform,
+  device,
+  env = process.env,
   dryRun = false,
 } = {}) {
-  return applyShellGuard(GIT_GUARD, { repoRoot, homeDir, claudeDir, platform, dryRun });
+  return applyShellGuard(GIT_GUARD, { repoRoot, homeDir, claudeDir, platform, device, env, dryRun });
 }
 
 // Repo-owned files that must stay byte-identical on every device (copied by applyHarnessLive).
@@ -1934,13 +2081,16 @@ export function applyHarnessLive(opts = {}) {
   }
 
   // 10. Shell rm-guard deployment & startup file managed source block.
-  summary.rmGuard = applyRmGuard({ repoRoot, homeDir, claudeDir, platform, dryRun });
+  summary.rmGuard = applyRmGuard({ repoRoot, homeDir, claudeDir, platform, device: opts.device, dryRun });
 
   // 11. Shell gh-body-guard: same deployment, its own managed block after the rm-guard one.
-  summary.ghBodyGuard = applyGhBodyGuard({ repoRoot, homeDir, claudeDir, platform, dryRun });
+  summary.ghBodyGuard = applyGhBodyGuard({ repoRoot, homeDir, claudeDir, platform, device: opts.device, dryRun });
 
   // 12. Shell git-guard (git commit/push --no-verify, PREFLIGHT_SKIP): its own managed block after the gh one.
-  summary.gitGuard = applyGitGuard({ repoRoot, homeDir, claudeDir, platform, dryRun });
+  summary.gitGuard = applyGitGuard({ repoRoot, homeDir, claudeDir, platform, device: opts.device, dryRun });
+
+  // 13. Export BASH_ENV -> ~/.bashenv so non-interactive `bash -c` loads guards on macOS and SG Linux hosts.
+  summary.bashEnv = applyBashEnv({ homeDir, platform, device: opts.device, dryRun });
 
   return summary;
 }
