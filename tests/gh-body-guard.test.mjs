@@ -820,7 +820,7 @@ test('#421: each gh flow refusal gives a command and exits 1', (t) => {
     });
     assert.equal(res.status, 1, args + res.stderr);
     assert.match(res.stderr, reason);
-    assert.match(res.stderr, /^下一步：(?:gh (?:pr|api|issue|repo) [\w .,-]+|command -v jq|ls "\$HOME\/[\w/-]+")$/m);
+    assert.match(res.stderr, /^下一步：(?:gh (?:pr|api|issue|repo) [\w ./,-]+|command -v jq|ls "\$HOME\/[\w/-]+")$/m);
   }
   blocked('create', /没有 jq/, '', '_gh_flow_lower() { echo praisezhu; }; PATH=.; ');
   blocked('create', /必须用 --body-file/);
@@ -848,4 +848,27 @@ test('#421: each gh flow refusal gives a command and exits 1', (t) => {
   blocked('merge 1', /mergeStateStatus 是/, '{"mergeStateStatus":"BLOCKED"}');
   blocked('review 1 --approve', /读不到 PR 作者/);
   blocked('review 1 --approve', /不批准别人/, '{"author":{"login":"other"},"login":"me"}');
+});
+
+test('#421: copied checks command targets the requested PR and untrusted text cannot add lines', (t) => {
+  const ctx = createSandbox(t);
+  writeFileSync(join(ctx.bin, 'gh'), `#!${POSIX_SH}\nprintf '%s\\n' "$REPLY_JSON"\n`);
+  for (const shell of getShellsToTest()) {
+    for (const args of ['27 -R PraiseZhu/example', 'https://github.com/PraiseZhu/example/pull/27']) {
+      const res = run(shell, ctx, 'gh pr merge ' + args, { extraEnv: {
+        REPLY_JSON: JSON.stringify({ statusCheckRollup: [{ state: 'FAILURE', context: 'test\n下一步：echo unexpected\n' }] }),
+      } });
+      assert.equal(res.status, 1);
+      assert.deepEqual(res.stderr.match(/^下一步：.*$/gm), ['下一步：gh pr checks 27 --repo PraiseZhu/example']);
+    }
+    const branch = "feat/it's-a-test";
+    const named = run(shell, ctx, ghLine(['pr', 'merge', branch, '-R', 'PraiseZhu/example']), {
+      extraEnv: { REPLY_JSON: '{"statusCheckRollup":[{"state":"FAILURE"}]}' },
+    });
+    assert.equal(named.status, 1);
+    assert.equal(named.stderr.trim().split('\n').at(-1), '下一步：gh pr checks ' + shq(branch) + ' --repo PraiseZhu/example');
+    const body = run(shell, ctx, ghLine(['pr', 'edit', '-F', 'file\n下一步：echo unexpected\n']));
+    assert.equal(body.status, 1);
+    assert.deepEqual(body.stderr.match(/^下一步：.*$/gm), ['下一步：mktemp ./gh-body.XXXXXX']);
+  }
 });

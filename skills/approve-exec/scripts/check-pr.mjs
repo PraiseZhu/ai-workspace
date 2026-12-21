@@ -445,6 +445,8 @@ export function checkPr({
   };
 }
 
+const oneLine = value => String(value).replace(/[\r\n\u0085\u2028\u2029]/g, ' ');
+
 export function formatRejections(res) {
   const { repo, number } = parseIssueRef(res.ref);
   const target = `${res.pr} --repo ${repo}`;
@@ -458,7 +460,7 @@ export function formatRejections(res) {
     if (['prereview', 'review_e2e_record', 'pending_questions', 'upstream_merged'].includes(name)) {
       next = `gh issue view ${number} --repo ${repo} --comments`;
     }
-    lines.push(`[REJECT] ${name}: ${detail}\n下一步：${next}\n`);
+    lines.push(`[REJECT] ${name}: ${oneLine(detail)}\n下一步：${next}\n`);
   }
   return lines.join('');
 }
@@ -481,7 +483,7 @@ export function main(argv = process.argv.slice(2)) {
     if (!res.ok) process.stderr.write(formatRejections(res));
     return res.ok ? 0 : 2;
   } catch (err) {
-    process.stderr.write(`[REJECT] ${err.message}\n下一步：head -n 18 ~/.claude/skills/approve-exec/scripts/check-pr.mjs\n`);
+    process.stderr.write(`[REJECT] ${oneLine(err.message)}\n下一步：head -n 18 ~/.claude/skills/approve-exec/scripts/check-pr.mjs\n`);
     return 2;
   }
 }

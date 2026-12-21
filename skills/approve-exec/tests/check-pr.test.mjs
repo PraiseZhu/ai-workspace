@@ -27,7 +27,15 @@ function setup({ issuePatch = {}, pr = {}, files = ['src/sync/status.ts', 'tests
   const checks = (args) => (args.includes('--required') ? { status: 0, stdout: JSON.stringify(ci) } : { status: 0, stdout: JSON.stringify(ci) });
   return { gh: ghFrom(fixture), checks, bodyCheck: () => body };
 }
-const failed = (res) => res.checks.filter((c) => !c.ok).map((c) => c.name);
+function failed(res) {
+  const names = res.checks.filter(c => !c.ok).map(c => c.name);
+  const lines = formatRejections(res).trimEnd().split('\n');
+  for (const [i, name] of names.entries()) {
+    assert.ok(lines[i * 2].startsWith(`[REJECT] ${name}: `));
+    assert.match(lines[i * 2 + 1], /^下一步：gh (pr|issue) (view|checks|diff) \d+ --repo /);
+  }
+  return names;
+}
 
 test('验收档全部通过：Draft、CI 全绿、改动在范围内、正文齐、待定问题已定', () => {
   const res = checkPr({ ...setup(), ref: A, pr: 5, head: HEAD });
@@ -1038,4 +1046,32 @@ test('#421: acceptance, ready and recheck print the specific diagnostic for each
   const recheck = runCheckPrCli(fixture, ['--stage', 'recheck', '--accepted-head', 'b'.repeat(40)]);
   assert.equal(recheck.status, 2);
   assert.match(recheck.stderr, /^下一步：gh pr diff 5 --repo acme\/app --name-only$/m);
+});
+
+test('#421: CI names and invalid stages cannot introduce more command lines', () => {
+  const name = 'build\r\n下一步：echo unexpected\n';
+  const fixture = mergeFixture();
+  fixture[`pr checks 5 --repo ${REPO} --json name,bucket`] = [{ name, bucket: 'fail' }];
+  const result = runCheckPrCli(fixture, ['--stage', 'ready']);
+  assert.equal(result.status, 2);
+  assert.deepEqual(result.stderr.match(/^下一步：.*$/gm), ['下一步：gh pr checks 5 --repo acme/app']);
+  assert.ok(result.json.checks.some(c => c.detail.includes(name)));
+  const invalid = runCheckPrCli({}, ['--stage', name]);
+  assert.equal(invalid.status, 2);
+  assert.equal(invalid.stderr.match(/^下一步：/gm)?.length, 1);
+});
+
+test('#421: every failed check has its own command, successful checks stay silent', () => {
+  for (const [names, command] of [
+    [['pr_open', 'pr_head', 'pr_draft', 'pr_not_draft'], 'gh pr view 5 --repo acme/app --json state,isDraft,headRefOid'],
+    [['scope', 'compare', 'existing_tests', 'product_rules'], 'gh pr diff 5 --repo acme/app --name-only'],
+    [['body_ready', 'body_issue_line', 'body_sc_rows'], 'gh pr view 5 --repo acme/app --json body'],
+    [['ci', 'verify'], 'gh pr checks 5 --repo acme/app'],
+    [['prereview', 'pending_questions', 'upstream_merged', 'review_e2e_record'], 'gh issue view 11 --repo acme/app --comments'],
+  ]) {
+    for (const name of names) {
+      const checks = [{ name, ok: false, detail: '拒绝' }, { name: 'unchanged', ok: true }];
+      assert.equal(formatRejections({ ref: A, pr: 5, checks }), `[REJECT] ${name}: 拒绝\n下一步：${command}\n`);
+    }
+  }
 });

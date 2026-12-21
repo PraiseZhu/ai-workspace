@@ -477,7 +477,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
       // Invalid arguments must never be copied into shell commands.
       next = 'gh pr list --json number,headRefOid'
     }
-    process.stderr.write(`local-review-check: ${error.message}\n下一步：${next}\n`)
+    process.stderr.write(`local-review-check: ${String(error.message).replace(/[\r\n\u0085\u2028\u2029]/g, ' ')}\n下一步：${next}\n`)
     process.exitCode = 2
   }
 }
