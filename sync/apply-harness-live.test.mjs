@@ -2037,4 +2037,43 @@ test('retires 68 unselected slash commands and commands/_backups while keeping t
     const name = rel.slice('commands/_backups/legacy-shims/'.length);
     assert.equal(readFileSync(join(externalArchive, 'legacy-shims', name), 'utf8'), `# personal snapshot ${name}\n`);
   }
+
+  // Case 4: case-variant filename (AGENT-SORT.md) keeps dry-run and real run identical on case-insensitive volumes
+  const root4 = mkdtempSync(join(tmpdir(), 'harness-retired-416-case-file-'));
+  t.after(() => rmSync(root4, { recursive: true, force: true }));
+  const homeDir4 = join(root4, 'home');
+  const aiAgentDir4 = join(homeDir4, 'AI-Agent');
+  const commandsDir4 = join(homeDir4, '.claude', 'commands');
+  const shimsDir4 = join(commandsDir4, '_backups', 'legacy-shims');
+  mkdirSync(shimsDir4, { recursive: true });
+  writeFileSync(join(shimsDir4, 'AGENT-SORT.md'), '# case-variant local file\n');
+  writeFileSync(join(shimsDir4, 'claw.md'), '# retired shim\n');
+
+  const dry4 = applyHarnessLive({ homeDir: homeDir4, aiAgentDir: aiAgentDir4, repoRoot, dryRun: true });
+  const real4 = applyHarnessLive({ homeDir: homeDir4, aiAgentDir: aiAgentDir4, repoRoot });
+  assert.deepEqual(dry4.retiredClaudeFilesRemoved, ['commands/_backups/legacy-shims/claw.md']);
+  assert.deepEqual(real4.retiredClaudeFilesRemoved, dry4.retiredClaudeFilesRemoved);
+  assert.deepEqual(dry4.retiredClaudeDirsRemoved, []);
+  assert.deepEqual(real4.retiredClaudeDirsRemoved, dry4.retiredClaudeDirsRemoved);
+  assert.deepEqual(readdirSync(shimsDir4), ['AGENT-SORT.md']);
+  assert.equal(readFileSync(join(shimsDir4, 'AGENT-SORT.md'), 'utf8'), '# case-variant local file\n');
+
+  // Case 5: case-variant directory name (Legacy-Shims) keeps dry-run and real run identical on case-insensitive volumes
+  const root5 = mkdtempSync(join(tmpdir(), 'harness-retired-416-case-dir-'));
+  t.after(() => rmSync(root5, { recursive: true, force: true }));
+  const homeDir5 = join(root5, 'home');
+  const aiAgentDir5 = join(homeDir5, 'AI-Agent');
+  const commandsDir5 = join(homeDir5, '.claude', 'commands');
+  const shimsDir5 = join(commandsDir5, '_backups', 'Legacy-Shims');
+  mkdirSync(shimsDir5, { recursive: true });
+  writeFileSync(join(shimsDir5, 'agent-sort.md'), '# inside case-variant dir\n');
+
+  const dry5 = applyHarnessLive({ homeDir: homeDir5, aiAgentDir: aiAgentDir5, repoRoot, dryRun: true });
+  const real5 = applyHarnessLive({ homeDir: homeDir5, aiAgentDir: aiAgentDir5, repoRoot });
+  assert.deepEqual(dry5.retiredClaudeFilesRemoved, []);
+  assert.deepEqual(real5.retiredClaudeFilesRemoved, dry5.retiredClaudeFilesRemoved);
+  assert.deepEqual(dry5.retiredClaudeDirsRemoved, []);
+  assert.deepEqual(real5.retiredClaudeDirsRemoved, dry5.retiredClaudeDirsRemoved);
+  assert.deepEqual(readdirSync(join(commandsDir5, '_backups')), ['Legacy-Shims']);
+  assert.equal(readFileSync(join(shimsDir5, 'agent-sort.md'), 'utf8'), '# inside case-variant dir\n');
 });

@@ -2148,24 +2148,36 @@ export function applyHarnessLive(opts = {}) {
       });
     }
   }
-  const hasSymlinkParent = (baseDir, segments) => {
+  // Walk each segment against actual directory entries and reject symlink/junction parents.
+  // Keeps dry-run and real execution identical on case-insensitive volumes without folding case on POSIX.
+  const resolveExactRetiredTarget = (baseDir, segments) => {
     let cur = baseDir;
-    for (let i = 0; i < segments.length - 1; i += 1) {
-      cur = join(cur, segments[i]);
+    for (let i = 0; i < segments.length; i += 1) {
+      let names;
+      try {
+        names = readdirSync(cur);
+      } catch {
+        return null;
+      }
+      const seg = segments[i];
+      if (!names.includes(seg)) return null;
+      cur = join(cur, seg);
       const st = lstatSync(cur, { throwIfNoEntry: false });
-      if (!st) return false;
-      if (st.isSymbolicLink()) return true;
+      if (!st) return null;
+      if (i < segments.length - 1) {
+        if (st.isSymbolicLink() || !st.isDirectory()) return null;
+      } else {
+        return { target: cur, stat: st };
+      }
     }
-    return false;
+    return null;
   };
   const retiredTargetsRemoved = new Set();
   summary.retiredClaudeFilesRemoved = [];
   for (const rel of RETIRED_CLAUDE_FILES) {
-    const segments = rel.split('/');
-    if (hasSymlinkParent(claudeDir, segments)) continue;
-    const target = join(claudeDir, ...segments);
-    const st = lstatSync(target, { throwIfNoEntry: false });
-    if (!st || st.isDirectory()) continue;
+    const resolved = resolveExactRetiredTarget(claudeDir, rel.split('/'));
+    if (!resolved || resolved.stat.isDirectory()) continue;
+    const { target, stat: st } = resolved;
     if (!dryRun) {
       if (st.isSymbolicLink()) unlinkSync(target);
       else rmSync(target, { force: true });
@@ -2175,11 +2187,9 @@ export function applyHarnessLive(opts = {}) {
   }
   summary.retiredClaudeDirsRemoved = [];
   for (const rel of RETIRED_CLAUDE_DIRS) {
-    const segments = rel.split('/');
-    if (hasSymlinkParent(claudeDir, segments)) continue;
-    const target = join(claudeDir, ...segments);
-    const st = lstatSync(target, { throwIfNoEntry: false });
-    if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
+    const resolved = resolveExactRetiredTarget(claudeDir, rel.split('/'));
+    if (!resolved || resolved.stat.isSymbolicLink() || !resolved.stat.isDirectory()) continue;
+    const { target } = resolved;
     const entries = readdirSync(target);
     const allRemovable = entries.every((name) => {
       const child = join(target, name);
