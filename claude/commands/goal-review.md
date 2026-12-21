@@ -70,7 +70,7 @@ P3（记录为残余风险）：
   Project GD 当前 worktree 内与 P1/P2 findings 直接相关的脚本、fixture、报告/门禁验证文件
   （除非有更窄的 owned_paths 列表可用）
 - 若属于 Project GD review-chain，追加硬边界：
-  不写 /Users/praise/.claude; 不 install; 不 commit; 不改 AKB2 或 src/toolbox/vault; 不把 placeholder、Claude self-review、degraded、timeout、failed_to_run 当 APPROVED; 最终状态只读 aggregate-final.json, 不用 aggregate.json
+  不写 ~/.claude; 不 install; 不 commit; 不改 AKB2 或 src/toolbox/vault; 不把 placeholder、Claude self-review、degraded、timeout、failed_to_run 当 APPROVED; 最终状态只读 aggregate-final.json, 不用 aggregate.json
 
 ### 4. 输出后行为
 

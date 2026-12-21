@@ -1,10 +1,10 @@
 # Antigravity 全局入口规则（`agy` CLI / `Antigravity.app`）
 
-适用场景：通过 `~/.gemini/config/AGENTS.md` 全局入口或在任意仓库（macOS `~/AI-Agent/Claude/projects/Project <Name>/`、Windows `D:/Users/praise/AI-Agent/Claude/projects/Project <Name>/`）启动 `agy` 时自动加载。本文件严格控制在 24,000 bytes 上限以内；Antigravity 工作区目录细则见 `<AI_AGENT_ROOT>/Antigravity/AGENTS.md`。
+适用场景：通过 `~/.gemini/config/AGENTS.md` 全局入口或在任意仓库（macOS `~/AI-Agent/Claude/projects/Project <Name>/`、Windows `D:/Users/<USER>/AI-Agent/Claude/projects/Project <Name>/`）启动 `agy` 时自动加载。本文件严格控制在 24,000 bytes 上限以内；Antigravity 工作区目录细则见 `<AI_AGENT_ROOT>/Antigravity/AGENTS.md`。
 
 ## 1. 核心真源指针（做事前按需 `read_file`）
 
-- **工作区根 `<AI_AGENT_ROOT>`**：macOS 为 `/Users/praise/AI-Agent`，Windows（`praise-playstation`）为 `D:/Users/praise/AI-Agent`。
+- **工作区根 `<AI_AGENT_ROOT>`**：macOS 为 `~/AI-Agent`，Windows（`praise-playstation`）为 `D:/Users/<USER>/AI-Agent`。
 - **唯一业务源码根**：`<AI_AGENT_ROOT>/Claude/projects/Project <Name>/`（直接在目标仓或 `.worktrees/<name>/` 操作，先读目标仓 `AGENTS.md` / `CLAUDE.md`，绝不在 `Antigravity/projects/` 复制业务源码）。
 - **治理控制面**：`<AI_AGENT_ROOT>/Codex/{plans,reviews,references,history,ai-infra}/`。
 - **共用规则入口及按需阅读索引**为 `global-rules/CLAUDE.md`（勿内联）。以下路径相对 `<AI_AGENT_ROOT>/Claude/capabilities/source/`，按任务读取对应规则。

@@ -11,7 +11,7 @@ TEMPLATE_KIND: gd-plan
 
 > **D6 自述（必读）**：本文件为 **plan mode 用 source**，存于 Project GD 仓内的 `templates/plan-mode-template.md`。
 > 部署到 live `~/.claude/templates/plan-template.md` 由 **T9** 经 `.deploy-manifest.jsonl` 完成，不在此文件内直接改 live。
-> **禁止写入 `/Users/praise/.claude/**`（含 `~/.claude/templates/`、`~/.claude/commands/`、`~/.claude/scripts/` 等所有子目录）。**
+> **禁止写入 `~/.claude/**`（含 `~/.claude/templates/`、`~/.claude/commands/`、`~/.claude/scripts/` 等所有子目录）。**
 > 直接修改 live 路径 = D6 红线违反，review 中 [P1] 阻断。
 
 ---
@@ -46,7 +46,7 @@ TASK_GOAL:    [本计划中最小可验证单元 — 用一句话说清楚"哪�
 
 - 不做 [X] — 因为 [原因/外部依赖/下一阶段处理]
 - 不做 [Y] — 因为 [原因]
-- 不修改 `/Users/praise/.claude/**`（D6 红线，lab-only 硬约束）
+- 不修改 `~/.claude/**`（D6 红线，lab-only 硬约束）
 
 **填写要求**：非目标必须是**真实可能被误做**的事情，不是废话。
 
@@ -130,7 +130,7 @@ VERIFY: `[验收命令]` → `[期望输出]`
 - `Project GD/[本阶段目标文件列表]`
 
 **绝对禁止写入**：
-- `/Users/praise/.claude/**`（任何子目录，含 `~/.claude/templates/plan-template.md`）
+- `~/.claude/**`（任何子目录，含 `~/.claude/templates/plan-template.md`）
 - `~/.claude/commands/`、`~/.claude/templates/`、`~/.claude/scripts/`
 - 任何 `Project GD/` 外路径
 
@@ -157,7 +157,7 @@ VERIFY: `[验收命令]` → `[期望输出]`
 | 风险 | 防护 |
 |------|------|
 | [具体风险] | [具体防护机制] |
-| 误写 `/Users/praise/.claude/` | hard-stop + D6 路径检查；review 中 [P1] 阻断 |
+| 误写 `~/.claude/` | hard-stop + D6 路径检查；review 中 [P1] 阻断 |
 
 ---
 
