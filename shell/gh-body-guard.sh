@@ -441,35 +441,42 @@ _gh_flow_guard_check() {
   # create 的门禁脚本（check-pr-issue.sh）也要 jq，四个动作统一先查。
   if ! command -v jq >/dev/null 2>&1; then
     _GH_BODY_GUARD_WHY="本机没有 jq，读不了 issue 和 PR 状态，没法做 gh pr $verb 检查。"
+    _GH_FLOW_NEXT='command -v jq'
     return 1
   fi
   case "$verb" in
     create)
       if [ -z "$body_file" ]; then
         _GH_BODY_GUARD_WHY="gh pr create 必须用 --body-file <正文文件>（$repo 开 PR 要先过正文检查）。"
+        _GH_FLOW_NEXT='gh pr create --help'
         return 1
       fi
       if [ ! -f "$gates/check-pr-issue.sh" ] || [ ! -f "$gates/check-pr-body.sh" ]; then
         _GH_BODY_GUARD_WHY="门禁脚本缺失，先同步规则仓（找不到 $gates/check-pr-issue.sh 或 check-pr-body.sh）。"
+        _GH_FLOW_NEXT='ls "$HOME/AI-Agent/Claude/capabilities/source/scripts"'
         return 1
       fi
       ref="$(_gh_flow_issue_line "$body_file")"
       if [ -z "$ref" ]; then
         _GH_BODY_GUARD_WHY="正文 $body_file 缺「任务 issue：owner/repo#号」一行。"
+        _GH_FLOW_NEXT='gh issue list'
         return 1
       fi
       if ! _gh_flow_gate "$gates/check-pr-issue.sh" "$ref"; then
         _GH_BODY_GUARD_WHY="关联 issue $ref 没过 check-pr-issue.sh（原因见上）。"
+        _GH_FLOW_NEXT='gh issue list'
         return 1
       fi
       if ! _gh_flow_gate "$gates/check-pr-body.sh" --stage open "$body_file" "$ref"; then
         _GH_BODY_GUARD_WHY="正文 $body_file 没过 check-pr-body.sh --stage open（原因见上）。"
+        _GH_FLOW_NEXT='gh pr create --help'
         return 1
       fi
       case "$(_gh_flow_lower "$repo")" in
         xindong/cindy-mivo-plugin|xindong/mivo-canvas-plugin)
           if [ -z "$draft" ]; then
             _GH_BODY_GUARD_WHY="$repo 的 PR 必须先开 Draft：加 --draft。"
+            _GH_FLOW_NEXT='gh pr create --help'
             return 1
           fi
           ;;
@@ -481,6 +488,7 @@ _gh_flow_guard_check() {
         case "$issue_no" in
           ''|*[!0-9]*)
             _GH_BODY_GUARD_WHY="--base $base 不合规：只能是 main 或 integration/issue-<号>。"
+            _GH_FLOW_NEXT='gh repo view --json defaultBranchRef'
             return 1
             ;;
         esac
@@ -489,36 +497,43 @@ _gh_flow_guard_check() {
     ready)
       if [ ! -f "$gates/check-pr-body.sh" ]; then
         _GH_BODY_GUARD_WHY="门禁脚本缺失，先同步规则仓（找不到 $gates/check-pr-body.sh）。"
+        _GH_FLOW_NEXT='ls "$HOME/AI-Agent/Claude/capabilities/source/scripts"'
         return 1
       fi
       json="$(_gh_flow_pr_view body,number 2>/dev/null)" || json=""
       if [ -z "$json" ]; then
         _GH_BODY_GUARD_WHY="读不到 PR ${sel:-（当前分支）} 的正文，没法做转正式检查。"
+        _GH_FLOW_NEXT='gh pr list'
         return 1
       fi
       if ! num="$(printf '%s\n' "$json" | command jq -er '.number' 2>/dev/null)" \
         || ! ref="$(printf '%s\n' "$json" | command jq -r '.body // ""' 2>/dev/null)"; then
         _GH_BODY_GUARD_WHY="读不懂 gh pr view 的输出（jq 解析失败），没法做转正式检查。"
+        _GH_FLOW_NEXT='gh pr view --json number,body'
         return 1
       fi
       ref="$(printf '%s\n' "$ref" | _gh_flow_issue_line)"
       if [ -z "$ref" ]; then
         _GH_BODY_GUARD_WHY="PR 正文缺「任务 issue：owner/repo#号」一行，没法做转正式检查。"
+        _GH_FLOW_NEXT='gh pr view --json body'
         return 1
       fi
       if ! _gh_flow_gate "$gates/check-pr-body.sh" --stage ready "$repo#$num" "$ref"; then
         _GH_BODY_GUARD_WHY="PR $repo#$num 没过 check-pr-body.sh --stage ready（原因见上）。"
+        _GH_FLOW_NEXT='gh pr view --json body'
         return 1
       fi
       ;;
     merge)
       if [ -n "$admin" ] && [ "${GH_MERGE_ADMIN_OK:-}" != "1" ]; then
         _GH_BODY_GUARD_WHY="gh pr merge --admin 要用户当次授权：确认后在命令前加 GH_MERGE_ADMIN_OK=1。"
+        _GH_FLOW_NEXT='gh pr merge --help'
         return 1
       fi
       json="$(_gh_flow_pr_view mergeStateStatus,statusCheckRollup 2>/dev/null)" || json=""
       if [ -z "$json" ]; then
         _GH_BODY_GUARD_WHY="读不到 PR ${sel:-（当前分支）} 的检查状态，没法判断能不能合并。"
+        _GH_FLOW_NEXT='gh pr list'
         return 1
       fi
       bad="$(printf '%s\n' "$json" | command jq -r '[.statusCheckRollup[]? | select(
@@ -527,6 +542,7 @@ _gh_flow_guard_check() {
           end) | "\(.name // .context // "?")（\([.conclusion, .state, .status] | map(select(. != null and . != "")) | first // "?")）"] | join("、")' 2>/dev/null)" || bad="（读不懂检查状态）"
       if [ -n "$bad" ]; then
         _GH_BODY_GUARD_WHY="还有检查没跑完或没通过：${bad}。"
+        _GH_FLOW_NEXT='gh pr checks'
         return 1
       fi
       if [ -z "$admin" ]; then
@@ -535,6 +551,7 @@ _gh_flow_guard_check() {
           CLEAN|HAS_HOOKS) ;;
           *)
             _GH_BODY_GUARD_WHY="mergeStateStatus 是「${state:-空}」，只有 CLEAN 或 HAS_HOOKS 能合并。"
+            _GH_FLOW_NEXT='gh pr view --json mergeStateStatus,reviewDecision'
             return 1
             ;;
         esac
@@ -545,10 +562,12 @@ _gh_flow_guard_check() {
       me="$(command gh api user 2>/dev/null | command jq -r '.login // ""' 2>/dev/null)"
       if [ -z "$author" ] || [ -z "$me" ]; then
         _GH_BODY_GUARD_WHY="读不到 PR 作者或当前登录账号，没法判断能不能批准。"
+        _GH_FLOW_NEXT='gh api user --jq .login'
         return 1
       fi
       if [ "$(_gh_flow_lower "$author")" != "$(_gh_flow_lower "$me")" ]; then
         _GH_BODY_GUARD_WHY="PR 作者是 ${author}，当前登录是 ${me}：不批准别人的 PR。"
+        _GH_FLOW_NEXT='gh pr view --json author'
         return 1
       fi
       ;;
@@ -968,18 +987,18 @@ gh() {
     command gh
     return $?
   fi
-  local _GH_BODY_GUARD_WHY=""
+  local _GH_BODY_GUARD_WHY="" _GH_FLOW_NEXT=""
   if ! _gh_body_guard_check "$@"; then
     printf '%s\n' \
       "[GhBodyGuard] ${_GH_BODY_GUARD_WHY}" \
       '做法：先单独一步把正文写进文件，确认非空、有二级标题，再用 gh … --body-file <文件>。' \
-      '确实要这样写时，在命令前加 GH_BODY_GUARD_OVERRIDE=1。' >&2
+      '下一步：mktemp ./gh-body.XXXXXX' >&2
     return 1
   fi
   if ! _gh_flow_guard_check "$@"; then
     printf '%s\n' \
       "[GhFlowGuard] ${_GH_BODY_GUARD_WHY}" \
-      '确实要跳过时，在命令前加 GH_BODY_GUARD_OVERRIDE=1（会留记录）。' >&2
+      "下一步：${_GH_FLOW_NEXT}" >&2
     return 1
   fi
   _gh_route_exec "$@"

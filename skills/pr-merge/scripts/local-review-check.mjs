@@ -469,7 +469,15 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   try {
     process.stdout.write(JSON.stringify(await main()) + '\n')
   } catch (error) {
-    process.stderr.write(`local-review-check: ${error.message}\n`)
+    let next
+    try {
+      const { repo, pr } = parseArgs(process.argv.slice(2))
+      next = `gh pr view ${pr} --repo ${repo} --json headRefOid,statusCheckRollup`
+    } catch {
+      // Invalid arguments must never be copied into shell commands.
+      next = 'gh pr list --json number,headRefOid'
+    }
+    process.stderr.write(`local-review-check: ${error.message}\n下一步：${next}\n`)
     process.exitCode = 2
   }
 }

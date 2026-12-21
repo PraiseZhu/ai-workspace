@@ -421,6 +421,7 @@ test('CLI 4xx 立即失败，瞬态错误最多三次，失败保留原因并退
       env: { ...env, FAULT: String(fault) }, encoding: 'utf8', timeout: 10_000,
     })
     assert.equal(child.status, 2)
+    assert.match(child.stderr, /^下一步：gh pr view \d+ --repo [\w./-]+ --json headRefOid,statusCheckRollup$/m)
     assert.equal(child.stdout, '')
     assert.equal(child.stderr.match(/^attempt$/gm)?.length, fault < 500 ? 1 : 3)
     assert.match(child.stderr, new RegExp(typeof fault === 'number' ? 'HTTP ' + fault : fault))
@@ -455,6 +456,7 @@ test('CLI credential errors identify the variable, never echo the secret, and ex
   ]) {
     const child = spawnSync(process.execPath, [script, ...writeArgs()], { env: caseEnv, encoding: 'utf8', timeout: 10_000 })
     assert.equal(child.status, 2)
+    assert.match(child.stderr, /^下一步：gh pr view \d+ --repo [\w./-]+ --json headRefOid,statusCheckRollup$/m)
     assert.equal(child.stdout, '')
     assert.match(child.stderr, new RegExp(expected))
     assert.ok(!child.stderr.includes(sentinel))
@@ -525,4 +527,11 @@ test('#192 SC1/SC4 local-review-check 读取走 PraiseWatch，makecindy/cindy �
   }
   const fallbackLines = stderrText.trim().split('\n').filter((line) => line.includes('personal_fallback'))
   assert.deepEqual(fallbackLines, ['personal_fallback: makecindy'])
+})
+
+test('#421: invalid local review arguments give a safe lookup command', () => {
+  const script = fileURLToPath(new URL('./local-review-check.mjs', import.meta.url))
+  const child = spawnSync(process.execPath, [script, 'read', '--repo', 'invalid'], { encoding: 'utf8' })
+  assert.equal(child.status, 2)
+  assert.match(child.stderr, /^下一步：gh pr list --json number,headRefOid$/m)
 })
