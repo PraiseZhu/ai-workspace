@@ -349,10 +349,10 @@ test('#406 SC2 整片母版交接包（kind: transition）缺 program.json 但�
     assert.equal(repMismatch.result, 'needs_human');
     assert.ok(repMismatch.needs_human.includes('program'));
 
-    // 3. 拼片检查文件是软链 → 拒绝，仍 needs_human 含 program
+    // 3. 拼片检查文件是软链（指向一份内容完全合法、指纹匹配的检查文件）→ 仍因软链被拒绝，needs_human 含 program
+    writeCheck();
     const outsideCheck = join(e.root, 'outside-check.json');
     writeFileSync(outsideCheck, readFileSync(checkPath));
-    writeFileSync(checkPath, '');
     const symCheckDir = join(e.filmDir, 'edit2');
     mkdirSync(symCheckDir, { recursive: true });
     writeFileSync(join(symCheckDir, 'master.mov'), Buffer.from('synthetic-master-bytes-v1'));
@@ -361,6 +361,23 @@ test('#406 SC2 整片母版交接包（kind: transition）缺 program.json 但�
     const repSym = synthesizeReport({ filmDir: e.filmDir, shotId: 'S07', attempt: 6, env: e.env }).report;
     assert.equal(repSym.result, 'needs_human');
     assert.ok(repSym.needs_human.includes('program'));
+    assert.ok(repSym.needs_human_detail.some((d) => d.item === 'program' && /软链/.test(d.reason)), JSON.stringify(repSym.needs_human_detail));
+
+    // 3b. P1-1 回归：验片包未覆盖 assemble-check 记录的剪辑点或 0 个母版帧 → needs_human 含 program
+    writeCheck({ cut_points: [{ frame: 24, from_shot: 'S06', to_shot: 'S07' }, { frame: 40, from_shot: 'S07', to_shot: 'S08' }] });
+    const repUncovered = synthesizeReport({ filmDir: e.filmDir, shotId: 'S07', attempt: 5, env: e.env }).report;
+    assert.equal(repUncovered.result, 'needs_human');
+    assert.ok(repUncovered.needs_human.includes('program'));
+    assert.ok(repUncovered.needs_human_detail.some((d) => /未覆盖剪辑点/.test(d.reason)), JSON.stringify(repUncovered.needs_human_detail));
+
+    // 3c. P1-2 回归：出包后替换磁盘上的 master.mov（仍保留旧 assemble-check.json）→ needs_human 含 program
+    writeCheck();
+    writeFileSync(masterPath, Buffer.from('tampered-master-bytes-v2'));
+    const repTampered = synthesizeReport({ filmDir: e.filmDir, shotId: 'S07', attempt: 5, env: e.env }).report;
+    assert.equal(repTampered.result, 'needs_human');
+    assert.ok(repTampered.needs_human.includes('program'));
+    assert.ok(repTampered.needs_human_detail.some((d) => /母版已替换|指纹不一致/.test(d.reason)), JSON.stringify(repTampered.needs_human_detail));
+    writeFileSync(masterPath, Buffer.from('synthetic-master-bytes-v1'));
 
     // 4. 普通单镜头视频包（kind: video）缺 program.json（即便 edit/assemble-check.json 存在且通过）→ 仍不是 pass，needs_human 含 program
     writeCheck();
@@ -414,6 +431,14 @@ test('#406 SC2 端到端：assemble 产出的 assemble-check.json 配合 qc pack
     const aRes = runVs(['assemble', '--film', e.filmDir, '--json'], e.env);
     assert.equal(aRes.status, 0, aRes.stderr || aRes.stdout);
     const assembled = JSON.parse(aRes.stdout);
+
+    // P1-1 回归：--cuts 越界导致 0 帧入包 → qc pack 直接报错 EMPTY_TRANSITION_WINDOW
+    const pEmpty = runVs(
+      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '9', '--kind', 'transition', '--video', assembled.master.path, '--cuts', '999', '--json'],
+      e.env,
+    );
+    assert.equal(pEmpty.status, 2, pEmpty.stdout);
+    assert.equal(JSON.parse(pEmpty.stdout).code, 'EMPTY_TRANSITION_WINDOW');
 
     const pRes = runVs(
       ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'transition', '--video', assembled.master.path, '--cuts', '24', '--json'],

@@ -77,6 +77,9 @@ export function resolveDefect(rawEntry, lookup = buildDefectLookup()) {
   const norm = normalizeDefectKey(label);
   const exact = lookup.get(norm);
   if (exact) return exact;
+  if (norm.endsWith('.') || norm.startsWith('.') || norm.includes('..')) {
+    return null;
+  }
   const prefixes = Array.isArray(lookup?.prefixEntries) ? lookup.prefixEntries : [];
   for (const [prefix, defect] of prefixes) {
     if (norm.startsWith(prefix) && norm.length > prefix.length && norm[prefix.length] !== '.') {

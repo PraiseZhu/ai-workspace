@@ -431,8 +431,8 @@ test('#406 SC3 repair plan maps qc-vision rule codes & action_incomplete and sti
       assert.ok(out.primary_action.fix.length > 0, `${c.code} should return a concrete fix`);
     }
 
-    // Unregistered codes and bare prefixes without suffix must still fail with NEW_DEFECT_TYPE
-    for (const unknown of ['foo.bar', 'bible.', 'film.', 'style.']) {
+    // Unregistered codes and bare/nested prefixes without suffix must still fail with NEW_DEFECT_TYPE
+    for (const unknown of ['foo.bar', 'bible.', 'film.', 'style.', 'film.char.', 'film..warmth']) {
       const repPath = writeQcReport(filmDir, 'S07', 20, {
         kind: 'keyframe',
         defects: [unknown],

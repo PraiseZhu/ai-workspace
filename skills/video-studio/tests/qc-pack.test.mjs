@@ -378,6 +378,83 @@ test('#406 SC1 纯黑无角色 mode C 视频过场：即使契约未手写闪帧
     const qsChar = readJson(join(JSON.parse(resChar.stdout).pack_dir, 'questions.json')).questions;
     const cChar = countQuestionKinds(qsChar);
     assert.ok(cChar.character > 0 && cChar.style > 0 && cChar.warmth > 0, JSON.stringify(qsChar));
+
+    // P2-1 回归：全黑视频仅在第 1 帧（非抽样帧）出现红画面时，不能按纯黑处理，人物/画风/暖光题应照常出
+    const redFrame1Clip = join(e.filmDir, 'shots', 'S07', 'video', 'S07_red1.mp4');
+    runFfmpegCommand('ffmpeg', [
+      '-v', 'error', '-xerror', '-y',
+      '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=24:d=1',
+      '-vf', "drawbox=x=0:y=0:w=iw:h=ih:color=red:t=fill:enable='eq(n,1)'",
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+      redFrame1Clip,
+    ]);
+    s07.characters = [];
+    writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
+    const resRed1 = runVs(
+      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '2', '--kind', 'video', '--video', redFrame1Clip, '--json'],
+      e.env,
+    );
+    assert.equal(resRed1.status, 0, resRed1.stderr || resRed1.stdout);
+    const qsRed1 = readJson(join(JSON.parse(resRed1.stdout).pack_dir, 'questions.json')).questions;
+    const cRed1 = countQuestionKinds(qsRed1);
+    assert.ok(cRed1.character > 0 && cRed1.style > 0 && cRed1.warmth > 0, `非抽样帧有画面不能判纯黑：${JSON.stringify(qsRed1)}`);
+    assert.equal(readJson(keyPath(e.libDir, 'synth-film', 'S07', 2)).pure_black_transition, undefined);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('#406 P2-2 回归：纯黑过场精确区分白闪/黑闪覆盖、保留 film.never 闪帧与自定义 id 镜头规则、过滤含暖光画风的过场条', () => {
+  const e = setupVisionEnv('vs-406-p22-');
+  try {
+    const blackImg = join(e.filmDir, 'shots', 'S07', 'keyframes', 'S07_black.png');
+    writePng(blackImg, createImage(320, 180, 0));
+
+    // film.json 加一条 film.never 讲黑闪；shots.json 加自定义 id「不得出现字幕」、只写白闪以及含暖光画风的过场条
+    const filmPath = join(e.filmDir, 'film.json');
+    const filmDoc = readJson(filmPath);
+    filmDoc.style.never = ['不得出现黑闪'];
+    writeFileSync(filmPath, JSON.stringify(filmDoc, null, 2));
+
+    const shotsPath = join(e.filmDir, 'shots.json');
+    const shotsDoc = readJson(shotsPath);
+    const s07 = shotsDoc.shots.find((s) => s.id === 'S07');
+    s07.mode = 'C';
+    s07.characters = [];
+    s07.hands_visible = false;
+    s07.face_closeup = false;
+    s07.props = [];
+    s07.must_keep = ['过场保持暖光画风'];
+    s07.never = ['不得出现白闪', { id: 'no_subtitles', text: '不得出现字幕' }];
+    writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
+
+    const res = runVs(
+      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe', '--image', blackImg, '--json'],
+      e.env,
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    const qs = readJson(join(JSON.parse(res.stdout).pack_dir, 'questions.json')).questions;
+    const c = countQuestionKinds(qs);
+    assert.equal(c.character, 0, JSON.stringify(qs));
+    assert.equal(c.style, 0, JSON.stringify(qs));
+    assert.equal(c.warmth, 0, JSON.stringify(qs));
+    assert.ok(qs.some((q) => q.source === 'film.never.1' && /黑闪/.test(q.question)), `film.never.1 黑闪应保留：${JSON.stringify(qs)}`);
+    assert.ok(qs.some((q) => q.source === 'no_subtitles' && /字幕/.test(q.question)), `自定义 id 镜头规则应保留：${JSON.stringify(qs)}`);
+    assert.ok(!qs.some((q) => /暖光画风/.test(q.question)), `暖光画风条应过滤：${JSON.stringify(qs)}`);
+    assert.ok(qs.some((q) => /白闪/.test(q.question)) && qs.some((q) => /黑闪/.test(q.question)), JSON.stringify(qs));
+    assert.ok(qs.some((q) => q.source === 'motion_distortion'), `过滤暖光过场条后应补齐转场题：${JSON.stringify(qs)}`);
+
+    // 去掉 film.never 的黑闪后，镜头只写了「不得出现白闪」时应自动补出黑闪题
+    filmDoc.style.never = [];
+    writeFileSync(filmPath, JSON.stringify(filmDoc, null, 2));
+    const resOnlyWhite = runVs(
+      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe', '--image', blackImg, '--force', '--json'],
+      e.env,
+    );
+    assert.equal(resOnlyWhite.status, 0, resOnlyWhite.stderr || resOnlyWhite.stdout);
+    const qsOnlyWhite = readJson(join(JSON.parse(resOnlyWhite.stdout).pack_dir, 'questions.json')).questions;
+    assert.ok(qsOnlyWhite.some((q) => /白闪/.test(q.question)), JSON.stringify(qsOnlyWhite));
+    assert.ok(qsOnlyWhite.some((q) => /黑闪/.test(q.question)), `只写了白闪时必须补齐黑闪题：${JSON.stringify(qsOnlyWhite)}`);
   } finally {
     e.cleanup();
   }

@@ -294,6 +294,10 @@ test('#406 SC4 dispatch record：ACP 回执缺 model_group 时从本机路由绑
             selection: { type: 'route', id: 'video-art' },
             at: 3000,
           },
+          'sess-bad-at': {
+            selection: { type: 'route', id: 'video-art' },
+            at: { toString: 'bad' },
+          },
         },
         detached: {
           'sess-acp-detached': 1500,
@@ -301,15 +305,21 @@ test('#406 SC4 dispatch record：ACP 回执缺 model_group 时从本机路由绑
       }),
     );
 
-    // 额外建一个只读测试 SQLite 库验证 worker_id → session_id 映射
+    // 额外建一个只读测试 SQLite 库验证 worker_id → session_id 映射（含正常与错路由冲突两条）
     const dbFile = join(cindyDir, 'cindy-testacct.db');
     const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
     const db = new DatabaseSync(dbFile);
     db.exec('CREATE TABLE orca_workers (id TEXT PRIMARY KEY, session_id TEXT NOT NULL)');
     db.prepare('INSERT INTO orca_workers (id, session_id) VALUES (?, ?)').run('w-acp-1', 'sess-worker-backed');
+    db.prepare('INSERT INTO orca_workers (id, session_id) VALUES (?, ?)').run('w-acp-wrong', 'sess-acp-wrong');
     db.close();
 
-    const envLocal = { VIDEO_STUDIO_CINDY_DATA_DIR: cindyDir };
+    // P2-6 回归：显式设无关的 CINDY_DB_PATH，验证 VIDEO_STUDIO_CINDY_DATA_DIR 仍严格隔离不读外部库
+    const envLocal = {
+      VIDEO_STUDIO_CINDY_DATA_DIR: cindyDir,
+      VIDEO_STUDIO_CINDY_BINDINGS_PATH: '',
+      CINDY_DB_PATH: join(f.root, 'external-should-be-ignored.db'),
+    };
     const acpReceipt = (sessionId, extra = {}) => ({
       ok: true,
       session_id: sessionId,
@@ -325,13 +335,24 @@ test('#406 SC4 dispatch record：ACP 回执缺 model_group 时从本机路由绑
     assert.equal(rWrong.out.code, 'ROUTE_MISMATCH');
     assert.ok(!existsSync(workers));
 
-    // 2. 读回为空（不存在或已 detached）→ exit 2 NO_MODEL_GROUP，不写登记
-    for (const sid of ['sess-not-found', 'sess-acp-detached']) {
+    // 2. 读回为空（不存在、已 detached、或绑定 at 为畸形对象）→ exit 2 NO_MODEL_GROUP，不抛出 TypeError，不写登记
+    for (const sid of ['sess-not-found', 'sess-acp-detached', 'sess-bad-at']) {
       const rMissing = record(f, 'art', acpReceipt(sid), envLocal);
       assert.equal(rMissing.res.status, 2, `${sid}: ${rMissing.res.stdout}`);
       assert.equal(rMissing.out.code, 'NO_MODEL_GROUP');
       assert.ok(!existsSync(workers));
     }
+
+    // 2b. P1-3 回归：worker_id 在库中指向错路由会话，而回执 session_id 另指较新的 video-art 会话 → 冲突拒收，不写登记
+    const rConflict = record(
+      f,
+      'art',
+      acpReceipt('sess-worker-backed', { worker_id: 'w-acp-wrong' }),
+      envLocal,
+    );
+    assert.equal(rConflict.res.status, 2, rConflict.res.stdout);
+    assert.equal(rConflict.out.code, 'NO_MODEL_GROUP');
+    assert.ok(!existsSync(workers));
 
     // 3. 回执 managed_by 为空（哪怕本机绑定里有 video-art）→ 仍报 MANAGED_BY_EMPTY，exit 2，不写登记
     const rEmptyManaged = record(

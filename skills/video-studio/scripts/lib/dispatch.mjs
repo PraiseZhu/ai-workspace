@@ -351,9 +351,13 @@ function discoverBindingFiles({ env = process.env, bindingsPath, cindyDataDir } 
 }
 
 function discoverCindyDbFile({ env = process.env, cindyDataDir, cindyDbPath } = {}) {
-  const explicitDb = cindyDbPath || env?.CINDY_DB_PATH;
-  if (explicitDb && String(explicitDb).trim()) {
-    const abs = resolve(String(explicitDb).trim());
+  if (cindyDbPath && String(cindyDbPath).trim()) {
+    const abs = resolve(String(cindyDbPath).trim());
+    return isPlainRegularFile(abs) ? abs : null;
+  }
+  const explicitDataDir = cindyDataDir || env?.VIDEO_STUDIO_CINDY_DATA_DIR;
+  if (!explicitDataDir && env?.CINDY_DB_PATH && String(env.CINDY_DB_PATH).trim()) {
+    const abs = resolve(String(env.CINDY_DB_PATH).trim());
     return isPlainRegularFile(abs) ? abs : null;
   }
   for (const dataDir of collectCandidateDataDirs({ env, cindyDataDir })) {
@@ -430,6 +434,15 @@ function lookupWorkerSessionIdsFromDb(workerId, opts = {}) {
   }
 }
 
+function safeFiniteNumber(v, fallback = null) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : fallback;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  }
+  return fallback;
+}
+
 function addCandidateSessionIds(set, rawId) {
   const s = nonEmptyString(rawId);
   if (!s) return;
@@ -441,20 +454,32 @@ function addCandidateSessionIds(set, rawId) {
 }
 
 // 只读本机 Cindy 的 model-group-session-bindings.json（必要时辅以只读 SQLite 从 worker_id 找 session_id）。
-// 仅认 selection.type === 'route' 且未被 detached 的记录；冲突或读不到一律返回 null（保守拒收）。
+// 仅认 selection.type === 'route' 且未被 detached 的记录；
+// worker_id 与 session_id 关联冲突、或不同会话读出不同路由时一律返回 null（保守拒收）。
 export function lookupLocalSessionModelGroup(ids = {}, opts = {}) {
-  const candidates = new Set();
-  addCandidateSessionIds(candidates, ids?.session_id);
+  const receiptSessionCandidates = new Set();
+  addCandidateSessionIds(receiptSessionCandidates, ids?.session_id);
+
+  const workerSessionCandidates = new Set();
   if (ids?.worker_id) {
-    addCandidateSessionIds(candidates, ids.worker_id);
-    for (const sid of lookupWorkerSessionIdsFromDb(ids.worker_id, opts)) {
-      addCandidateSessionIds(candidates, sid);
+    addCandidateSessionIds(workerSessionCandidates, ids.worker_id);
+    const dbSessions = lookupWorkerSessionIdsFromDb(ids.worker_id, opts);
+    if (dbSessions.length > 0 && receiptSessionCandidates.size > 0) {
+      const dbSet = new Set();
+      for (const sid of dbSessions) addCandidateSessionIds(dbSet, sid);
+      const linked = [...receiptSessionCandidates].some((sid) => dbSet.has(sid));
+      if (!linked) return null;
+    }
+    for (const sid of dbSessions) {
+      addCandidateSessionIds(workerSessionCandidates, sid);
     }
   }
+
+  const candidates = new Set([...receiptSessionCandidates, ...workerSessionCandidates]);
   if (candidates.size === 0) return null;
 
   const files = discoverBindingFiles(opts);
-  const matches = [];
+  const matchesBySid = new Map();
   for (const filePath of files) {
     let doc;
     try {
@@ -470,27 +495,34 @@ export function lookupLocalSessionModelGroup(ids = {}, opts = {}) {
       if (!Object.prototype.hasOwnProperty.call(bindings, sid)) continue;
       const entry = bindings[sid];
       if (!entry || typeof entry !== 'object') continue;
-      const boundAt = Number.isFinite(Number(entry.at)) ? Number(entry.at) : 0;
+      const boundAt = entry.at === undefined ? 0 : safeFiniteNumber(entry.at, null);
+      if (boundAt === null) continue;
       if (Object.prototype.hasOwnProperty.call(detached, sid)) {
-        const detachedAt = Number(detached[sid]);
-        if (!Number.isFinite(detachedAt) || detachedAt >= boundAt) continue;
+        const detachedAt = safeFiniteNumber(detached[sid], null);
+        if (detachedAt === null || detachedAt >= boundAt) continue;
       }
       const sel = entry.selection;
       if (!sel || typeof sel !== 'object' || sel.type !== 'route') continue;
       const routeId = nonEmptyString(sel.id);
       if (!routeId) continue;
-      matches.push({ model_group: routeId, at: boundAt, file: filePath });
+      const list = matchesBySid.get(sid) || [];
+      list.push({ model_group: routeId, at: boundAt, file: filePath });
+      matchesBySid.set(sid, list);
     }
   }
 
-  if (matches.length === 0) return null;
-  matches.sort((a, b) => b.at - a.at);
-  const top = matches[0];
-  const sameTimeDifferentRoute = matches.some(
-    (m) => m.at === top.at && m.model_group !== top.model_group,
-  );
-  if (sameTimeDifferentRoute) return null;
-  return { model_group: top.model_group, source: 'local_bindings' };
+  if (matchesBySid.size === 0) return null;
+  const resolvedRoutes = new Set();
+  for (const list of matchesBySid.values()) {
+    list.sort((a, b) => b.at - a.at);
+    const top = list[0];
+    if (list.some((m) => m.at === top.at && m.model_group !== top.model_group)) {
+      return null;
+    }
+    resolvedRoutes.add(top.model_group);
+  }
+  if (resolvedRoutes.size !== 1) return null;
+  return { model_group: [...resolvedRoutes][0], source: 'local_bindings' };
 }
 
 // 登记一条派工回执。路由不是该角色的 video-* 路由、或 managed_by 为空（模型或电脑被写死）一律拒收，退出码 2。
