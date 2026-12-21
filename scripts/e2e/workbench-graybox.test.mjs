@@ -1682,3 +1682,41 @@ test('G5: a sourced guard is syntax-checked and never run; no-shebang scripts th
     assert.equal(smoke.status, 'fail', `${rel} --help exits 1`);
   }
 });
+
+test('G3 Windows host notices require a successful config.load and cannot hide failures', () => {
+  const checks = [
+    { id: 'config.load', status: 'ok', summary: 'config loaded' },
+    { id: 'git.worktree.dev_drive', status: 'warning', summary: 'this worktree is not on a Windows Dev Drive; moving it to a trusted Dev Drive can significantly improve repository and filesystem performance' },
+    { id: 'security.endpoint', status: 'warning', summary: 'endpoint protection detected; Codex exclusions are unverified' },
+  ];
+  const check = () => evaluateCodexDoctorOutput(JSON.stringify({ checks }), { isolatedHome: true, platform: 'win32' });
+  assert.equal(check().ignoredRuntimeChecks.length, 2);
+  assert.equal(check().ok, true);
+  assert.equal(evaluateCodexDoctorOutput(JSON.stringify({ checks })).ok, false);
+  checks[2].status = 'fail';
+  assert.equal(check().ok, false);
+  checks[2].status = 'warning';
+  checks[2].summary = 'unknown warning';
+  assert.equal(check().ok, false);
+  checks.pop();
+  checks[0].status = 'fail';
+  assert.equal(check().ok, false);
+  checks.shift();
+  assert.equal(check().ok, false);
+});
+
+test('Windows real launcher isolates both checkouts and loads the generated Codex configuration', {
+  skip: process.platform !== 'win32' || process.env.GRAYBOX_TEST_WINDOWS !== '1',
+}, () => {
+  const res = spawnSync(process.execPath, [
+    'skills/pr-merge/scripts/run-graybox.mjs', 'scripts/e2e/workbench-graybox.mjs',
+    '--repo-dir', '.', '--kind', 'ai-workspace', '--base', 'HEAD', '--json',
+  ], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 180000 });
+  assert.equal(res.status, 0, res.stderr);
+  const { G1, G3 } = JSON.parse(res.stdout).checks;
+  assert.equal(G1.status, 'pass', G1.reason);
+  assert.equal(G1.details.outsidePathCount, 0);
+  assert.equal(G3.status, 'pass', G3.reason);
+  assert.ok(G3.details.expectedModel);
+  assert.equal(G3.details.topLevelModel, G3.details.expectedModel);
+});

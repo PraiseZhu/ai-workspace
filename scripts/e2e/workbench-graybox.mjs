@@ -154,7 +154,7 @@ export function stripAnsi(text) {
 // G2 checks the staged configuration, not the user's login keychain. Never forward
 // security commands or record their arguments. Only emulate doctor's disposable probe.
 function runClaudeDoctor(claudeBin, cwd, home, env) {
-  const childEnv = { ...env, HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude') };
+  const childEnv = fixtureEnv(env, home);
   const options = { cwd, env: childEnv, encoding: 'utf8', timeout: 30000 };
   if (process.platform !== 'darwin') return spawnSync(claudeBin, ['doctor'], options);
 
@@ -432,6 +432,11 @@ export function extractTomlTopLevelString(tomlText, keyName) {
 const CODEX_UPDATES_LOCAL_OK_SUMMARY = 'update configuration is locally consistent';
 // #145 SC7: on macOS `codex doctor` sometimes cannot read the unified security log and reports this exact warning;
 // seconds later the same check is ok. It is a local runtime state, not a config problem, so it is recorded, not failed.
+const WINDOWS_HOST_NOTICES = new Map([
+  ['git.worktree.dev_drive', 'this worktree is not on a Windows Dev Drive; moving it to a trusted Dev Drive can significantly improve repository and filesystem performance'],
+  ['security.endpoint', 'endpoint protection detected; Codex exclusions are unverified'],
+]);
+
 const CODEX_RUNTIME_ONLY_WARNINGS = new Map([
   ['desktop.security.enforcement', 'recent macos security enforcement history was unavailable'],
 ]);
@@ -553,12 +558,16 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
     ? parsed.checks.map((item, idx) => [String(item?.id ?? idx), item])
     : Object.entries(parsed.checks);
 
+  const issues = [];
+  const windowsFixture = options.isolatedHome === true && (options.platform ?? process.platform) === 'win32';
+  if (windowsFixture && !checkEntries.some(([id, item]) => id === 'config.load' && ['ok', 'pass'].includes(item?.status))) {
+    issues.push('Windows 临时配置未通过 config.load');
+  }
   const nonNetworkFailures = [];
   const ignoredNetworkChecks = [];
   const ignoredUpdateProbes = [];
   const ignoredRuntimeChecks = [];
   const ignoredEnvChecks = [];
-  const issues = [];
 
   for (const [key, item] of checkEntries) {
     const id = String(item?.id || key);
@@ -575,7 +584,8 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
       ignoredUpdateProbes.push({ id, probe: ignoredProbe });
       continue;
     }
-    if (status === 'warning' && CODEX_RUNTIME_ONLY_WARNINGS.get(id) === summary) {
+    if (status === 'warning' && (CODEX_RUNTIME_ONLY_WARNINGS.get(id) === summary ||
+        (windowsFixture && WINDOWS_HOST_NOTICES.get(id) === summary))) {
       ignoredRuntimeChecks.push({ id, status, summary });
       continue;
     }
@@ -1762,13 +1772,50 @@ function runGit(repoDir, args, extra = {}) {
   });
 }
 
+// Both sides may predate this fix. Pass explicit roots to each checkout's own
+// assembler, overriding its live Windows drive preference. A distinct profile
+// keeps the assembler's live-only BASH_ENV registry update disabled.
+function fixtureEnv(env, home, assembly = false) {
+  const child = { ...env, HOME: home, CODEX_HOME: join(home, '.codex'), CLAUDE_CONFIG_DIR: join(home, '.claude') };
+  if (process.platform === 'win32') {
+    child.USERPROFILE = assembly ? join(home, 'profile') : home;
+    child.APPDATA = join(home, 'AppData', 'Roaming');
+    child.LOCALAPPDATA = join(home, 'AppData', 'Local');
+    for (const dir of [child.USERPROFILE, child.APPDATA, child.LOCALAPPDATA]) mkdirSync(dir, { recursive: true });
+  }
+  return child;
+}
+
+function assemble(nodeBin, cwd, home, env, device) {
+  const args = process.platform === 'win32' ? ['--input-type=module', '-e', `
+    import { applyHarnessLive } from './sync/apply-harness-live.mjs';
+    import { join } from 'node:path';
+    const homeDir = process.env.HOME;
+    console.log(JSON.stringify(applyHarnessLive({ homeDir, aiAgentDir: join(homeDir, 'AI-Agent'), device: process.argv[1] })));
+  `, device] : [join(cwd, 'sync', 'apply-harness-live.mjs'), '--json', '--device', device];
+  return spawnSync(nodeBin, args, {
+    cwd, encoding: 'utf8', timeout: 60000,
+    env: { ...fixtureEnv(env, home, true), AI_WORKSPACE_LOCAL_VALUES: join(home, '.config', 'ai-workspace', 'local-values.json') },
+  });
+}
+
+function windowsTool(name, env) {
+  if (process.platform !== 'win32' || !env.APPDATA) return name;
+  const isCodex = name === 'codex';
+  const root = join(env.APPDATA, 'CindyGlobal', isCodex ? 'codex-package' : 'claude-code');
+  if (!existsSync(root)) return name;
+  const versions = readdirSync(root).filter(v => /^\d+\.\d+\.\d+$/.test(v)).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+  return versions.map(v => join(root, v, isCodex ? 'bin' : '', name + '.exe')).find(f => statSync(f, { throwIfNoEntry: false })?.isFile()) ?? name;
+}
+
 function extractGitRefToDir(repoDir, ref, destDir, tarPath) {
   mkdirSync(destDir, { recursive: true });
   const arch = runGit(repoDir, ['archive', '--format=tar', '-o', tarPath, ref]);
   if (arch.error || arch.status !== 0) {
     throw new Error(`git archive ${ref} failed: ${(arch.stderr || arch.error?.message || `exit ${arch.status}`).trim()}`);
   }
-  const untar = spawnSync('tar', ['-xf', tarPath, '-C', destDir], {
+  const untar = spawnSync('tar', ['-xf', basename(tarPath), '-C', basename(destDir)], {
+    cwd: dirname(tarPath),
     encoding: 'utf8',
     timeout: 30000,
   });
@@ -1792,8 +1839,8 @@ export function runWorkbenchGraybox(rawOptions = {}) {
   const env = rawOptions.env || process.env;
   const device = rawOptions.device || detectDefaultDevice({ env, host: rawOptions.host });
   const nodeBin = rawOptions.nodeBin || process.execPath;
-  const claudeBin = rawOptions.claudeBin || 'claude';
-  const codexBin = rawOptions.codexBin || 'codex';
+  const claudeBin = rawOptions.claudeBin || windowsTool('claude', env);
+  const codexBin = rawOptions.codexBin || windowsTool('codex', env);
   const bashBin = rawOptions.bashBin || 'bash';
   const pythonBin = rawOptions.pythonBin || 'python3';
 
@@ -1845,13 +1892,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
 
     extractGitRefToDir(repoDir, baseCommit, baseRepoDir, join(runTmp, 'base-repo.tar'));
 
-    let prApplyScript;
-    let baseApplyScript;
-    let codexSharedDir;
-
-    prApplyScript = join(repoDir, 'sync', 'apply-harness-live.mjs');
-    baseApplyScript = join(baseRepoDir, 'sync', 'apply-harness-live.mjs');
-    codexSharedDir = repoDir;
+    const codexSharedDir = repoDir;
     // Skills install from the live checkout <AI-Agent>/Claude/projects/Project ClaudeHome: point it at each checkout.
     const grayboxLocalValues = JSON.stringify({
       owner_ids: { cindy: '0000000000000000000a' },
@@ -1867,37 +1908,15 @@ export function runWorkbenchGraybox(rawOptions = {}) {
     for (const [home, checkout] of [[prHome, repoDir], [baseHome, baseRepoDir]]) {
       const projectsDir = join(home, 'AI-Agent', 'Claude', 'projects');
       mkdirSync(projectsDir, { recursive: true });
-      symlinkSync(checkout, join(projectsDir, 'Project ClaudeHome'));
+      symlinkSync(checkout, join(projectsDir, 'Project ClaudeHome'), process.platform === 'win32' ? 'junction' : 'dir');
       const lvDir = join(home, '.config', 'ai-workspace');
       mkdirSync(lvDir, { recursive: true });
       writeFileSync(join(lvDir, 'local-values.json'), `${grayboxLocalValues}\n`, { mode: 0o600 });
     }
 
     // --- G1: Temp HOME assembly (PR vs base) ---
-    const prApplyRes = spawnSync(nodeBin, [prApplyScript, '--json', '--device', device], {
-      cwd: repoDir,
-      env: {
-        ...env,
-        HOME: prHome,
-        CLAUDE_CONFIG_DIR: join(prHome, '.claude'),
-        CODEX_HOME: join(prHome, '.codex'),
-        AI_WORKSPACE_LOCAL_VALUES: join(prHome, '.config', 'ai-workspace', 'local-values.json'),
-      },
-      encoding: 'utf8',
-      timeout: 60000,
-    });
-    const baseApplyRes = spawnSync(nodeBin, [baseApplyScript, '--json', '--device', device], {
-      cwd: baseRepoDir,
-      env: {
-        ...env,
-        HOME: baseHome,
-        CLAUDE_CONFIG_DIR: join(baseHome, '.claude'),
-        CODEX_HOME: join(baseHome, '.codex'),
-        AI_WORKSPACE_LOCAL_VALUES: join(baseHome, '.config', 'ai-workspace', 'local-values.json'),
-      },
-      encoding: 'utf8',
-      timeout: 60000,
-    });
+    const prApplyRes = assemble(nodeBin, repoDir, prHome, env, device);
+    const baseApplyRes = assemble(nodeBin, baseRepoDir, baseHome, env, device);
 
     const g1Failures = [];
     let prJson = null;
@@ -2093,7 +2112,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
 
     const codexRes = spawnSync(codexBin, ['doctor', '--json'], {
       cwd: emptyCwd,
-      env: { ...env, HOME: prHome, CODEX_HOME: join(prHome, '.codex') },
+      env: fixtureEnv(env, prHome),
       encoding: 'utf8',
       timeout: 30000,
     });
