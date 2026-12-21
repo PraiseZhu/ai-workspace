@@ -110,6 +110,13 @@ test('新旧入口逐参数转发，输出流和退出码一致', (t) => {
   const ctx = makeEnv();
   t.after(ctx.cleanup);
   const linux = join(dirname(SCRIPT), 'handtest-linux.sh');
+  // 装配按内容写文件，脚本可能只有读权限。按文档用 bash 调用装配副本。
+  const installed = join(ctx.home, 'fleet scripts');
+  mkdirSync(installed);
+  const entries = ['handtest-linux.sh', 'handtest-cindy-cloud.sh'];
+  for (const name of entries) {
+    writeFileSync(join(installed, name), readFileSync(join(dirname(SCRIPT), name)), { mode: 0o644 });
+  }
   function invoke(script, args) {
     const { error, status, stdout, stderr } = spawnSync(script, args, {
       cwd: ctx.repo, env: ctx.env, encoding: 'utf8', timeout: 10_000,
@@ -127,6 +134,9 @@ test('新旧入口逐参数转发，输出流和退出码一致', (t) => {
     const expected = invoke(linux, args);
     assert.equal(expected.status, code, JSON.stringify(args));
     assert.deepEqual(invoke(SCRIPT, args), expected, JSON.stringify(args));
+    for (const name of entries) {
+      assert.deepEqual(invoke('bash', [join(installed, name), ...args]), expected, name + JSON.stringify(args));
+    }
   }
 });
 
