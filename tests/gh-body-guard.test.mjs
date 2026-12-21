@@ -764,3 +764,43 @@ for (const shellBin of getShellsToTest()) {
     assertNoTokenLeak(capLog.raw, 'win32 timeout route log');
   });
 }
+
+test('#413 SC2: non-interactive bash -c via BASH_ENV blocks empty gh body, allows normal gh view, and prints verbatim ok on echo ok', (t) => {
+  const ctx = createSandbox(t);
+  const bashenvPath = join(ctx.fakeHome, '.bashenv');
+  const quoted = `'${GUARD_SCRIPT.replaceAll("'", "'\\''")}'`;
+  writeFileSync(bashenvPath, `[ -r ${quoted} ] && . ${quoted}\n`, 'utf8');
+  const env = {
+    PATH: `${ctx.bin}${delimiter}${process.env.PATH || ''}`,
+    HOME: ctx.fakeHome,
+    FAKE_GH_LOG: ctx.log,
+    BASH_ENV: bashenvPath,
+  };
+  const runBashC = (cmd) =>
+    spawnSync('bash', ['-c', cmd], {
+      cwd: ctx.work,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+
+  // 1) Non-interactive echo ok produces verbatim "ok\n" and empty stderr.
+  const echoRes = runBashC('echo ok');
+  assert.equal(echoRes.status, 0, echoRes.stderr);
+  assert.equal(echoRes.stdout, 'ok\n');
+  assert.equal(echoRes.stderr, '');
+
+  // 2) Dangerous gh call (empty body) via bash -c is refused with non-zero exit and does not call gh.
+  const blocked = runBashC(ghLine(['issue', 'edit', '1', '--body', '']));
+  assert.notEqual(blocked.status, 0, 'bash -c empty gh body must exit non-zero');
+  assert.match(blocked.stderr, /\[GhBodyGuard\]/);
+  assert.equal(calls(ctx), '');
+
+  // 3) Normal gh call via bash -c passes through unchanged.
+  const passed = runBashC(ghLine(['pr', 'view', '3']));
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.equal(passed.stdout, '');
+  assert.equal(passed.stderr, '');
+  assert.equal(calls(ctx), 'pr\nview\n3\n<end>\n');
+});

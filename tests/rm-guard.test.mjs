@@ -808,3 +808,47 @@ for (const shellBin of getShellsToTest()) {
     );
   });
 }
+
+test('#413 SC2: non-interactive bash -c via BASH_ENV blocks dangerous rm, allows safe rm, and prints verbatim ok on echo ok', (t) => {
+  const { fakeHome, outsideDir } = createSandbox(t);
+  const bashenvPath = join(fakeHome, '.bashenv');
+  const quoted = `'${GUARD_SCRIPT.replaceAll("'", "'\\''")}'`;
+  writeFileSync(bashenvPath, `[ -r ${quoted} ] && . ${quoted}\n`, 'utf8');
+  const env = {
+    PATH: process.env.PATH || '/usr/bin:/bin',
+    HOME: fakeHome,
+    BASH_ENV: bashenvPath,
+  };
+  const runBashC = (cmd) =>
+    spawnSync('bash', ['-c', cmd], {
+      cwd: outsideDir,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+
+  // 1) Non-interactive echo ok produces verbatim "ok\n" and empty stderr.
+  const echoRes = runBashC('echo ok');
+  assert.equal(echoRes.status, 0, echoRes.stderr);
+  assert.equal(echoRes.stdout, 'ok\n');
+  assert.equal(echoRes.stderr, '');
+
+  // 2) Dangerous rm via bash -c is refused with non-zero exit and keeps fakeHome intact.
+  for (const cmd of ['rm -rf "$HOME"', 'rm -rf ~/Library']) {
+    const blocked = runBashC(cmd);
+    assert.notEqual(blocked.status, 0, `bash -c (${cmd}) must exit non-zero`);
+    assert.match(blocked.stderr, /拒绝/);
+    assertFakeHomeIntact(fakeHome);
+  }
+
+  // 3) Safe nested rm via bash -c still succeeds.
+  const safeFile = join(fakeHome, 'a', 'b', 'disposable.txt');
+  writeFileSync(safeFile, 'temp\n', 'utf8');
+  const okRes = runBashC(`rm '${safeFile.replaceAll("'", "'\\''")}'`);
+  assert.equal(okRes.status, 0, okRes.stderr);
+  assert.equal(okRes.stdout, '');
+  assert.equal(okRes.stderr, '');
+  assert.equal(existsSync(safeFile), false);
+  assertFakeHomeIntact(fakeHome);
+});
