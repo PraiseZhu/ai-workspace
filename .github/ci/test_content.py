@@ -66,3 +66,7 @@ class SyntaxTests(unittest.TestCase):
         result = self.check()
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('fixtures-extra/broken.cjs', result.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()
