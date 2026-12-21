@@ -306,7 +306,7 @@ def set_evidence(args):
         if key in rows or cells[0] != expected.get(key):
             fail(f"{key} 重复或左列与 issue 原文不一致（含验证层）。{hint}")
         rows[key] = i
-    if rows.keys() != expected.keys() or visible_rows != [lines[i].rstrip("\r\n") for i in rows.values()]:
+    if rows.keys() != expected.keys() or visible_rows != [strip_comments(lines[i]).rstrip("\r\n") for i in rows.values()]:
         fail(f"验收项不全。{hint}")
     i = rows[sc]
     ending = lines[i].removeprefix(lines[i].rstrip("\r\n"))

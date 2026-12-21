@@ -545,7 +545,12 @@ test('#420 set 只填指定行，保留其他内容，管道符不拆列，同�
   const result = setEvidence(body, 'SC2', '通过', '`test | tee log` → exit 0');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, body.replace('| 待验证 | — |', '| 通过 | `test \\| tee log` → exit 0 |'));
-  const ready = check('ready', save('set-ready.md', result.stdout));
+  const withComment = setEvidence(result.stdout, 'SC2', '通过', '`test` <!-- 复查 -->');
+  assert.equal(withComment.status, 0, withComment.stderr);
+  const next = setEvidence(withComment.stdout, 'SC1', '通过', '`rerun`');
+  assert.equal(next.status, 0, next.stderr);
+  assert.match(next.stdout, /\| `test` <!-- 复查 --> \|/);
+  const ready = check('ready', save('set-ready.md', next.stdout));
   assert.equal(ready.status, 0, ready.stderr);
 });
 
