@@ -11,6 +11,7 @@
   "video": {
     "approved_model": null,
     "default_model": "minimax-h3",
+    "fallback_models": [],
     "fallback_model": "seedance-2.5",
     "resolution": "2K"
   },

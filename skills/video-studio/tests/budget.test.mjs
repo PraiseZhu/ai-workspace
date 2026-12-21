@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { computeBudgetBalance } from '../scripts/lib/budget.mjs';
+import { computeBudgetBalance, extractSignedVideoModel } from '../scripts/lib/budget.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { appendOrderRecord } from '../scripts/lib/orders.mjs';
 import { FIXTURES_DIR, createTempEnv, writeFixturePreview, writeSyntheticPng } from './fixtures/helpers.mjs';
@@ -508,6 +508,13 @@ test('Finding 2 regression: full replica reconciliation blocks cross-gate & budg
     assert.equal(rBaseline.status, 3);
     assert.equal(JSON.parse(rBaseline.stdout).code, 'MODEL_NOT_APPROVED');
 
+    const switched = signing.runVs(
+      ['order', 'add', '--film', fx.filmDir, '--order', 'v-switched', '--shot', 'S06', '--step', 'video',
+        '--maker-model', 'm', '--video-model', 'seedance-2.5', '--input', fx.kf4k, '--duration', '4', '--json'],
+      signing.envVerify,
+    );
+    assert.equal(switched.status, 0, switched.stdout);
+
     // Attack 2A-1: Delete film/approvals/g2-v1.json + clear film.json.video.approved_model -> MUST reject (REPLICA_MISMATCH), NOT roll back to G1 minimax-h3
     const origG2Bytes = readFileSync(g2.signed.approval_path);
     rmSync(g2.signed.approval_path);
@@ -602,6 +609,13 @@ test('Finding 2 regression: full replica reconciliation blocks cross-gate & budg
       const balIntact = computeBudgetBalance(fxB.filmDir, { env: signB.envVerify, pubPath: signB.pubPath });
       assert.equal(balIntact.approved.images, 15);
 
+      const switched = signB.runVs(
+        ['order', 'add', '--film', fxB.filmDir, '--order', 'v-switched', '--shot', 'S06', '--step', 'video',
+          '--maker-model', 'm', '--video-model', 'seedance-2.5', '--input', fxB.kf4k, '--duration', '4', '--json'],
+        signB.envVerify,
+      );
+      assert.equal(switched.status, 0, switched.stdout);
+
       // Delete budget-v3.json & reset film.json.video.approved_model = minimax-h3 -> MUST reject (REPLICA_MISMATCH)
       rmSync(b3.signed.approval_path);
       const docB = JSON.parse(readFileSync(fxB.filmPath, 'utf8'));
@@ -620,4 +634,14 @@ test('Finding 2 regression: full replica reconciliation blocks cross-gate & budg
   } finally {
     tmp.cleanup();
   }
+});
+
+test('#405 SC4 单镜头批准不会取代全片主模型或授权相邻镜头', () => {
+  const verified = [
+    { gate: 'g1', payload: { video_model: 'seedance-2.5', fallback_models: ['minimax-h3'] } },
+    { gate: 'shotmodel', payload: { shot: 'S17', video_model: 'kling-3' } },
+  ];
+  assert.equal(extractSignedVideoModel(verified), 'seedance-2.5');
+  assert.deepEqual([...extractSignedVideoModel(verified, 'S17').allowed], ['seedance-2.5', 'minimax-h3', 'kling-3']);
+  assert.deepEqual([...extractSignedVideoModel(verified, 'S18').allowed], ['seedance-2.5', 'minimax-h3']);
 });

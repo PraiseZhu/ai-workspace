@@ -10,6 +10,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -299,7 +300,7 @@ test('P1-1, P1-2, P1-3 regressions: anti-rollback, same-prefix pack sorting, and
     assert.equal(viaDirSymlink.status, 2);
     assert.equal(JSON.parse(viaDirSymlink.stdout).code, 'NOT_APPROVED');
     assert.equal(JSON.parse(viaDirSymlink.stdout).reason, 'REPLICA_MISMATCH');
-    rmSync(join(filmDir, 'approvals'));
+    unlinkSync(join(filmDir, 'approvals'));
 
     // Restore independent film approvals dir & g1-v1.json
     mkdirSync(join(filmDir, 'approvals'), { recursive: true });
@@ -368,7 +369,7 @@ test('Finding 3 regression: gate sign rejects symlinks (including dangling), har
     assert.equal(rSym.status, 3);
     assert.equal(JSON.parse(rSym.stdout).code, 'SYMLINK_FORBIDDEN');
     assert.equal(readFileSync(victim, 'utf8'), 'ORIGINAL_SECRET');
-    rmSync(filmApprovalTarget);
+    unlinkSync(filmApprovalTarget);
 
     // 3A-2: Dangling symlink target (existsSync returns false!) -> rejected, target NOT created
     const danglingVictim = join(tmp.root, 'dangling-target.txt');
@@ -380,7 +381,7 @@ test('Finding 3 regression: gate sign rejects symlinks (including dangling), har
     assert.equal(rDangling.status, 3);
     assert.equal(JSON.parse(rDangling.stdout).code, 'SYMLINK_FORBIDDEN');
     assert.equal(existsSync(danglingVictim), false);
-    rmSync(filmApprovalTarget);
+    unlinkSync(filmApprovalTarget);
 
     // 3A-3: Hardlink target at film approvals/g1-v1.json -> rejected, victim untouched
     linkSync(victim, filmApprovalTarget);
@@ -391,7 +392,7 @@ test('Finding 3 regression: gate sign rejects symlinks (including dangling), har
     assert.equal(rHard.status, 3);
     assert.equal(JSON.parse(rHard.stdout).code, 'HARDLINK_FORBIDDEN');
     assert.equal(readFileSync(victim, 'utf8'), 'ORIGINAL_SECRET');
-    rmSync(filmApprovalTarget);
+    unlinkSync(filmApprovalTarget);
 
     // 3A-4: Dangling symlink at replica target -> rejected, target NOT created
     const replicaFilmDir = join(signing.approvalsDir, 'synth-film');
@@ -405,7 +406,7 @@ test('Finding 3 regression: gate sign rejects symlinks (including dangling), har
     assert.equal(rReplicaDangling.status, 3);
     assert.equal(JSON.parse(rReplicaDangling.stdout).code, 'SYMLINK_FORBIDDEN');
     assert.equal(existsSync(danglingVictim), false);
-    rmSync(replicaTarget);
+    unlinkSync(replicaTarget);
 
     // 3A-5: film.json as hardlink or symlink -> rejected before writing approval
     const filmJsonPath = join(filmDir, 'film.json');
@@ -645,6 +646,47 @@ test('Finding 6 regression: locking film.json with a conflicting video.approved_
     );
     assert.equal(rSyncedSign.status, 0, rSyncedSign.stderr);
     assert.equal(runVs(['gate', 'verify', '--film', filmDir, '--gate', 'g1'], signing.envVerify).status, 0);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('#405 SC5 单镜头批准被改、缺签名或副本不符，下单返回验签原因', () => {
+  const tmp = createTempEnv('vs-shot-sign-');
+  try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const film = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), film, { recursive: true });
+    grantSignedBudget(film, signing, { videos: 3, videoSec: 30, videoModel: 'minimax-h3' });
+    const run = (...args) => signing.runVs([...args, '--json', '--film', film], signing.envVerify);
+    const req = run('gate', 'request', '--gate', 'shotmodel', '--shot', 'S06', '--video-model', 'kling-3');
+    assert.equal(req.status, 0, req.stdout);
+    const signed = signing.runVs(['gate', 'sign', '--request', JSON.parse(req.stdout).request_path,
+      '--decision', 'pass', '--words', '同意', '--json'], signing.envSign);
+    assert.equal(signed.status, 0, signed.stdout);
+    const { approval_path, replica_path } = JSON.parse(signed.stdout);
+    const bytes = readFileSync(approval_path, 'utf8');
+    const unsigned = JSON.parse(bytes);
+    delete unsigned.signature;
+    assert.equal(run('gate', 'verify', '--gate', 'shotmodel').status, 0);
+    for (const [reason, content] of [
+      ['APPROVAL_TAMPERED', bytes.replace('S06', 'S07')],
+      ['MISSING_SIGNATURE', JSON.stringify(unsigned)],
+      ['REPLICA_MISMATCH', bytes],
+    ]) {
+      writeFileSync(approval_path, content);
+      if (reason === 'REPLICA_MISMATCH') writeFileSync(replica_path, bytes + ' ');
+      for (const result of [
+        run('gate', 'verify', '--gate', 'shotmodel'),
+        run('order', 'add', '--order', 'blocked', '--shot', 'S06', '--step', 'video',
+          '--maker-model', 'test', '--video-model', 'kling-3', '--duration', '4'),
+      ]) {
+        assert.equal(result.status, 2, result.stdout);
+        const data = JSON.parse(result.stdout);
+        assert.equal(data.code, 'NOT_APPROVED');
+        assert.equal(data.reason, reason);
+      }
+    }
   } finally {
     tmp.cleanup();
   }

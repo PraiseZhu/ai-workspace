@@ -5,6 +5,7 @@
     "images_per_shot": 2,
     "videos": 4,
     "video_sec": 24,
-    "video_model": "minimax-h3"
+    "video_model": "minimax-h3",
+    "fallback_models": []
   }
 }

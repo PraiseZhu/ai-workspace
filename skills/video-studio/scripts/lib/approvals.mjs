@@ -24,6 +24,7 @@ import { assessG1Request } from './budget.mjs';
 import {
   canonicalJson,
   computeScope,
+  egressRules,
   readFilm,
   readJsonFile,
   readShots,
@@ -40,10 +41,10 @@ import {
   resolveVideoApprovalsDir,
 } from './paths.mjs';
 
-export const VALID_GATES = Object.freeze(['g0', 'g1', 'g2', 'g3', 'budget', 'egress', 'scope']);
+export const VALID_GATES = Object.freeze(['g0', 'g1', 'g2', 'g3', 'budget', 'egress', 'scope', 'shotmodel']);
 export const VALID_DECISIONS = Object.freeze(['pass', 'change']);
 export const SIGNING_DOMAIN = 'video-studio-approval-v1';
-export const SUPPORTED_APPROVAL_VIDEO_MODELS = Object.freeze(['minimax-h3', 'seedance-2.5']);
+export const SUPPORTED_APPROVAL_VIDEO_MODELS = Object.freeze(['minimax-h3', 'seedance-2.5', 'kling-3']);
 
 // 发给用户拍板的四类请求：定画风（g0）、看样（g2）、交片（g3）、加预算（budget）。必须带图片或视频。
 export const USER_GATES = Object.freeze(['g0', 'g2', 'g3', 'budget']);
@@ -684,6 +685,24 @@ function nextGateVersion(filmDir, gate) {
   return maxVer + 1;
 }
 
+function modelFields(dir, gate, shot, model, fallbacks, budget) {
+  if (gate === 'shotmodel') {
+    if (!model || budget || fallbacks != null || !shot || !readShots(dir).some((s) => s.id === shot)) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_SHOT_MODEL', '单镜头批准只接受已有镜头和一个视频模型');
+    }
+    return { shot };
+  }
+  if (shot != null || (fallbacks != null && gate !== 'g1')) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_GATE', '--shot 仅用于 shotmodel，备用名单仅用于 g1');
+  }
+  if (gate !== 'g1') return {};
+  if (!Array.isArray(fallbacks) || fallbacks.some((m) => typeof m !== 'string' || !m.trim()) ||
+      (fallbacks.length && !model)) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_VIDEO_MODEL', '备用模型须与主模型一起申请');
+  }
+  return { fallback_models: [...new Set(fallbacks.map(normalizeVideoModel))].filter((m) => m !== model) };
+}
+
 export function createGateRequest(
   filmDir,
   {
@@ -694,6 +713,8 @@ export function createGateRequest(
     animatic = null,
     budget = null,
     videoModel = null,
+    shot = null,
+    fallbackModels = null,
     note = '',
   } = {},
 ) {
@@ -715,6 +736,12 @@ export function createGateRequest(
   const covered = collectCoveredFiles(dir, { packDir, files: effectiveExtraFiles });
   const normalizedBudget = normalizeBudgetSpec(budget);
   const normalizedVideoModel = normalizeVideoModel(videoModel);
+  const models = modelFields(dir, cleanGate, shot, normalizedVideoModel,
+    cleanGate === 'g1' ? fallbackModels ?? film.video?.fallback_models ?? [] : fallbackModels, normalizedBudget);
+  if (cleanGate === 'egress') {
+    covered.files = covered.files.filter((f) => f.path !== 'film.json');
+    covered.manifestSha256 = sha256Json(covered.files);
+  }
 
   // 发给用户的卡必须带画面：没有图片或视频就不写请求。
   const media = collectRequestMedia(dir, covered.files);
@@ -730,12 +757,12 @@ export function createGateRequest(
   if (USER_GATES.includes(cleanGate)) {
     userCheck = { needs_user: true, reasons: ['用户拍板关卡：发带画面的卡'] };
   } else if (cleanGate === 'g1') {
-    const assessed = assessG1Request(dir, { budget: normalizedBudget, videoModel: normalizedVideoModel });
+    const assessed = assessG1Request(dir, { budget: normalizedBudget, videoModel: normalizedVideoModel, fallbackModels: models.fallback_models });
     userCheck = { needs_user: assessed.needs_user, reasons: assessed.reasons, default_limits: assessed.limits };
   }
 
   // Finding 6: reject locking film.json in manifest when it already carries a conflicting video.approved_model.
-  if (normalizedVideoModel && covered.files.some((f) => f.path === 'film.json')) {
+  if (cleanGate !== 'shotmodel' && normalizedVideoModel && covered.files.some((f) => f.path === 'film.json')) {
     const existingFilmModel = extractFilmApprovedVideoModel(film);
     if (existingFilmModel && existingFilmModel !== normalizedVideoModel) {
       throw new VsError(
@@ -748,7 +775,7 @@ export function createGateRequest(
   }
 
   let scopeSha = null;
-  if (existsSync(join(dir, 'shots.json'))) {
+  if (cleanGate !== 'shotmodel' && existsSync(join(dir, 'shots.json'))) {
     scopeSha = computeScope(dir).scope_sha256;
   }
 
@@ -765,6 +792,8 @@ export function createGateRequest(
     version,
     film_codename: codename,
     scope_sha256: scopeSha,
+    ...models,
+    ...(cleanGate === 'egress' ? { egress_sha256: sha256Json(egressRules(film)) } : {}),
     pack_dir: covered.packDirRel,
     files: covered.files,
     manifest_sha256: covered.manifestSha256,
@@ -937,6 +966,9 @@ export function signGateRequest(
 
   // Verify request files haven't drifted since gate request.
   const requestFiles = Array.isArray(request.files) ? request.files : [];
+  if (cleanGate === 'egress' && request.egress_sha256 !== sha256Json(egressRules(film))) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'STALE_REQUEST', '外传规则已变或请求缺少外传指纹，请重新申请');
+  }
   const freshness = verifyFilesMatchDisk(dir, requestFiles, request.pack_dir || null);
   if (!freshness.ok) {
     throw new VsError(
@@ -989,10 +1021,16 @@ export function signGateRequest(
   const mergedBudget = normalizeBudgetSpec(combinedBudgetInput);
   const mergedVideoModel = normalizeVideoModel(videoModel) ?? normalizeVideoModel(request.video_model);
 
+  if (cleanGate === 'shotmodel' && mergedVideoModel !== request.video_model) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_SHOT_MODEL', '单镜头签名必须与请求的模型一致');
+  }
+  const models = modelFields(dir, cleanGate, request.shot, mergedVideoModel,
+    request.fallback_models ?? (cleanGate === 'g1' ? [] : null), mergedBudget);
+
   // Finding 6: reject signing a pass approval that locks film.json with a conflicting video.approved_model.
   if (
     cleanDecision === 'pass' &&
-    mergedVideoModel &&
+    cleanGate !== 'shotmodel' && mergedVideoModel &&
     requestFiles.some((f) => f.path === 'film.json')
   ) {
     const existingFilmModel = extractFilmApprovedVideoModel(film);
@@ -1054,7 +1092,9 @@ export function signGateRequest(
     decision: cleanDecision,
     ...(cleanGate === 'g3' ? { archive: archive ?? 'cloud' } : {}),
     words: cleanWords,
-    scope_sha256: request.scope_sha256 ?? null,
+    scope_sha256: cleanGate === 'shotmodel' ? null : request.scope_sha256 ?? null,
+    ...models,
+    ...(cleanGate === 'egress' ? { egress_sha256: request.egress_sha256 } : {}),
     pack_dir: request.pack_dir ?? null,
     files: requestFiles,
     manifest_sha256: request.manifest_sha256 ?? sha256Json(requestFiles),
@@ -1095,7 +1135,7 @@ export function signGateRequest(
   let filmModelUpdated = false;
   if (
     cleanDecision === 'pass' &&
-    mergedVideoModel &&
+    cleanGate !== 'shotmodel' && mergedVideoModel &&
     !requestFiles.some((f) => f.path === 'film.json')
   ) {
     const updatedFilm = {
@@ -1450,6 +1490,10 @@ export function verifyApprovalFile(
         gate: effectiveGate,
         approval_file: relApproval,
       });
+    }
+    if (effectiveGate === 'egress' && payload.egress_sha256 !== undefined &&
+        payload.egress_sha256 !== sha256Json(egressRules(readFilm(dir)))) {
+      throw notApproved('FINGERPRINT_MISMATCH', '外传规则已变化，请重新批准', { gate: effectiveGate });
     }
     const filesCheck = verifyFilesMatchDisk(dir, payload.files || [], payload.pack_dir || null);
     if (!filesCheck.ok) {
@@ -1947,6 +1991,10 @@ export function computeGateStatus(
 
   const missingPackFiles = [];
   const changedPackFiles = [];
+  if (cleanGate === 'egress' && requestData?.egress_sha256 !== undefined &&
+      requestData.egress_sha256 !== sha256Json(egressRules(film))) {
+    changedPackFiles.push('film.json');
+  }
   const coveredFilesByPath = new Map();
   if (Array.isArray(requestData?.files)) {
     for (const item of requestData.files) {
@@ -2053,7 +2101,7 @@ export function computeGateStatus(
         }
         const liveBudget = normalizeBudgetSpec(requestData.budget);
         const liveVideoModel = normalizeVideoModel(requestData.video_model);
-        const assessed = assessG1Request(dir, { budget: liveBudget, videoModel: liveVideoModel });
+        const assessed = assessG1Request(dir, { budget: liveBudget, videoModel: liveVideoModel, fallbackModels: requestData.fallback_models });
         needsUser = assessed.needs_user;
         needsUserReasons = assessed.reasons;
       } catch (err) {

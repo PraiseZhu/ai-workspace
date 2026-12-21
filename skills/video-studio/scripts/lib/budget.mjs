@@ -298,8 +298,8 @@ export function collectVerifiedApprovals(filmDir, { env = process.env, configPat
       continue;
     }
 
-    // Budget approvals accumulate across versions; other gates use only their latest version.
-    const isActive = item.gate === 'budget' || isLatestForGate;
+    // Budget and shot approvals accumulate across versions; other gates use only their latest version.
+    const isActive = ['budget', 'shotmodel'].includes(item.gate) || isLatestForGate;
     if (!isActive) {
       continue;
     }
@@ -446,16 +446,20 @@ export function computeBudgetBalance(filmDir, { env = process.env, configPath, p
   };
 }
 
-export function extractSignedVideoModel(verifiedApprovals) {
-  const withModel = verifiedApprovals
-    .filter((item) => typeof item.payload?.video_model === 'string' && item.payload.video_model.trim())
-    .sort((a, b) => {
-      const ta = String(a.payload?.signed_at || '');
-      const tb = String(b.payload?.signed_at || '');
-      return tb.localeCompare(ta) || (Number(b.version) || 0) - (Number(a.version) || 0);
-    });
-  if (withModel.length === 0) return null;
-  return withModel[0].payload.video_model.trim().toLowerCase();
+export function extractSignedVideoModel(verifiedApprovals, shot = null) {
+  // 全片主模型仍按最近签批取值，单镜头批准永远不参与全片排序。
+  const latest = verifiedApprovals
+    .filter((item) => item.gate !== 'shotmodel' && item.payload?.video_model?.trim())
+    .sort((a, b) => String(b.payload.signed_at || '').localeCompare(String(a.payload.signed_at || '')) ||
+      (Number(b.version) || 0) - (Number(a.version) || 0))[0];
+  const primary = latest?.payload.video_model.trim().toLowerCase() ?? null;
+  if (shot === null) return primary;
+  const g1 = verifiedApprovals.find((item) => item.gate === 'g1')?.payload;
+  const allowed = new Set([primary, ...(g1?.fallback_models ?? [])]);
+  for (const item of verifiedApprovals) {
+    if (item.gate === 'shotmodel' && item.payload.shot === shot) allowed.add(item.payload.video_model);
+  }
+  return { primary, allowed };
 }
 
 export function assertOrderBudgetAndModel(
@@ -512,6 +516,9 @@ export function assertOrderBudgetAndModel(
 
   if (balance.reconciliation_errors.length > 0) {
     const first = balance.reconciliation_errors[0];
+    if (first.gate === 'shotmodel') {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'NOT_APPROVED', first.message, { reason: first.reason });
+    }
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'REPLICA_MISMATCH',
@@ -560,7 +567,7 @@ export function assertOrderBudgetAndModel(
 
     const reqModel = String(videoModel || '').trim().toLowerCase();
     const filmModel = extractFilmApprovedVideoModel(filmDoc);
-    const signedModel = extractSignedVideoModel(balance.verified_approvals);
+    const { primary: signedModel, allowed } = extractSignedVideoModel(balance.verified_approvals, shot ?? '');
 
     // P0-1: video model MUST come from a BUILD-signed approval; hand-editing film.json or relying on default_model (H3) never authorizes a video model.
     if (!signedModel) {
@@ -579,11 +586,11 @@ export function assertOrderBudgetAndModel(
         { requested_model: reqModel, film_model: filmModel, signed_model: signedModel },
       );
     }
-    if (reqModel !== signedModel) {
+    if (!allowed.has(reqModel)) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'MODEL_NOT_APPROVED',
-        `请求的视频模型（${reqModel}）与本片签批写定的模型（${signedModel}）不一致`,
+        `请求的视频模型（${reqModel}）未获本片或镜头 ${shot} 批准`,
         { requested_model: reqModel, approved_model: signedModel },
       );
     }
@@ -653,6 +660,7 @@ function readDefaultBudgetConfig(configFile = DEFAULT_BUDGET_CONFIG_PATH) {
     videos: num(g1.videos, 'videos'),
     video_sec: num(g1.video_sec, 'video_sec'),
     video_model: model,
+    fallback_models: g1.fallback_models ?? [],
   };
 }
 
@@ -673,11 +681,12 @@ export function computeDefaultG1Limits(filmDir, { configFile } = {}) {
     videos: cfg.videos,
     video_sec: cfg.video_sec,
     video_model: cfg.video_model,
+    fallback_models: cfg.fallback_models,
   };
 }
 
 // 关卡 1 请求是否要用户拍板：任一项超默认上限（或算不出上限）就 needs_user: true 并写原因。
-export function assessG1Request(filmDir, { budget = null, videoModel = null, configFile } = {}) {
+export function assessG1Request(filmDir, { budget = null, videoModel = null, fallbackModels = [], configFile } = {}) {
   const limits = computeDefaultG1Limits(filmDir, { configFile });
   const reasons = [];
   if (limits.shots === 0) reasons.push('还没有镜头契约（shots.json 里 0 个镜头），算不出出图上限');
@@ -694,6 +703,9 @@ export function assessG1Request(filmDir, { budget = null, videoModel = null, con
   const model = videoModel ? String(videoModel).trim().toLowerCase() : null;
   if (model && model !== limits.video_model) {
     reasons.push(`视频模型 ${model} 不是默认模型 ${limits.video_model}`);
+  }
+  if (!Array.isArray(fallbackModels) || fallbackModels.some((m) => !limits.fallback_models.includes(m))) {
+    reasons.push('备用模型超出默认名单');
   }
   return { needs_user: reasons.length > 0, reasons, limits };
 }
