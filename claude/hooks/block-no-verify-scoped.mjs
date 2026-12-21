@@ -71,16 +71,16 @@ export function decide(command) {
   const whole = detectGitCommand(command)
   if (!whole) return { blocked: false }
   if (/--no-verify\b/.test(command)) {
-    return { blocked: true, reason: `BLOCKED: --no-verify flag is not allowed with git ${whole}. Git hooks must not be bypassed.` }
+    return { blocked: true, reason: `BLOCKED: --no-verify flag is not allowed with git ${whole}. Git hooks must not be bypassed.\n下一步：git ${whole} -h` }
   }
   if (hasHooksPathOverride(command)) {
-    return { blocked: true, reason: `BLOCKED: Overriding core.hooksPath is not allowed with git ${whole}. Git hooks must not be bypassed.` }
+    return { blocked: true, reason: `BLOCKED: Overriding core.hooksPath is not allowed with git ${whole}. Git hooks must not be bypassed.\n下一步：git config --show-origin --get-all core.hooksPath` }
   }
   for (const seg of splitSegments(command)) {
     if (detectGitCommand(seg) !== 'commit') continue
     const bare = seg.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""')
     if (/(?:^|\s)-[a-zA-Z]*n[a-zA-Z]*(?=\s|$)/.test(bare)) {
-      return { blocked: true, reason: 'BLOCKED: --no-verify flag is not allowed with git commit. Git hooks must not be bypassed.' }
+      return { blocked: true, reason: 'BLOCKED: --no-verify flag is not allowed with git commit. Git hooks must not be bypassed.\n下一步：git commit -h' }
     }
   }
   return { blocked: false }

@@ -1,7 +1,7 @@
 // check-pr.mjs：批准执行 2026-11-07 改版 lead 的验收 / 收工检查，不读台账。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkPr, ciAllVerdict } from '../scripts/check-pr.mjs';
+import { checkPr, ciAllVerdict, formatRejections } from '../scripts/check-pr.mjs';
 import { checkPassRecord, evaluateLabelAtMerge, evaluateReviewMachine, readNewMivoReviewMachine } from '../scripts/lib/pass-record.mjs';
 import { isRegressionIssue } from '../scripts/lib/issue.mjs';
 import { REPO, LOGIN, childBody, commentsKey, ghFrom, issue, parentFixture } from './fixtures/issues/build.mjs';
@@ -27,7 +27,15 @@ function setup({ issuePatch = {}, pr = {}, files = ['src/sync/status.ts', 'tests
   const checks = (args) => (args.includes('--required') ? { status: 0, stdout: JSON.stringify(ci) } : { status: 0, stdout: JSON.stringify(ci) });
   return { gh: ghFrom(fixture), checks, bodyCheck: () => body };
 }
-const failed = (res) => res.checks.filter((c) => !c.ok).map((c) => c.name);
+function failed(res) {
+  const names = res.checks.filter(c => !c.ok).map(c => c.name);
+  const lines = formatRejections(res).trimEnd().split('\n');
+  for (const [i, name] of names.entries()) {
+    assert.ok(lines[i * 2].startsWith(`[REJECT] ${name}: `));
+    assert.match(lines[i * 2 + 1], /^下一步：gh (pr|issue) (view|checks|diff) \d+ --repo /);
+  }
+  return names;
+}
 
 test('验收档全部通过：Draft、CI 全绿、改动在范围内、正文齐、待定问题已定', () => {
   const res = checkPr({ ...setup(), ref: A, pr: 5, head: HEAD });
@@ -435,6 +443,7 @@ test('#233 SC1：--stage merge 缺少审查或 e2e 通过记录时 exit 2 并写
   // 1) 完全没有通过记录 → exit 2，明确列出缺「审查」和「e2e」
   const empty = runCheckPrCli(mergeFixture({ events: [{ type: 'verdict_pass', note: '' }] }));
   assert.equal(empty.status, 2);
+  assert.match(empty.stderr, /^下一步：gh issue view 11 --repo acme\/app --comments$/m);
   assert.equal(empty.json.ok, false);
   assert.deepEqual(empty.json.missing, ['审查', 'e2e']);
   const emptyDetail = empty.json.checks.find((c) => c.name === 'review_e2e_record').detail;
@@ -1008,5 +1017,61 @@ test('本人 ready 缺少目标仓检出时普通 PR 跳过，改规则目录仍
     const direct = run('rules/index.md', dir);
     assert.deepEqual(failed(direct), ['product_rules']);
     assert.match(direct.checks.find(c => !c.ok).detail, /缺少目标仓检出/);
+  }
+});
+
+test('#421: check-pr exceptions and failed checks give commands without corrupting stdout', () => {
+  const invalid = runCheckPrCli({}, ['--stage', 'invalid']);
+  assert.equal(invalid.status, 2);
+  assert.equal(invalid.stdout, '');
+  assert.match(invalid.stderr, /^下一步：head -n 18 ~\/.claude\/skills\/approve-exec\/scripts\/check-pr\.mjs$/m);
+  const refused = runCheckPrCli(mergeFixture({ events: [], pr: { draft: true, state: 'closed' } }));
+  assert.equal(refused.status, 2);
+  assert.deepEqual(failed(refused.json), ['pr_open', 'pr_not_draft', 'review_e2e_record']);
+  assert.equal(refused.stderr.match(/^下一步：gh pr view 5 --repo acme\/app --json state,isDraft,headRefOid$/gm)?.length, 2);
+  assert.match(refused.stderr, /^下一步：gh issue view 11 --repo acme\/app --comments$/m);
+});
+
+test('#421: acceptance, ready and recheck print the specific diagnostic for each failure', () => {
+  const fixture = mergeFixture({ pr: { body: '' } });
+  fixture[`pr checks 5 --repo ${REPO} --json name,bucket`] = [{ name: 'build', bucket: 'fail' }];
+  fixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = [{ filename: 'outside.js' }];
+  const acceptance = checkPr({ ...setup({ pr: { body: '' }, files: ['outside.js'] }), ref: A, pr: 5 });
+  const message = formatRejections(acceptance);
+  assert.match(message, /^下一步：gh pr view 5 --repo acme\/app --json body$/m);
+  assert.match(message, /^下一步：gh pr diff 5 --repo acme\/app --name-only$/m);
+  const ready = runCheckPrCli(fixture, ['--stage', 'ready']);
+  assert.equal(ready.status, 2);
+  assert.match(ready.stderr, /^下一步：gh pr checks 5 --repo acme\/app$/m);
+  const recheck = runCheckPrCli(fixture, ['--stage', 'recheck', '--accepted-head', 'b'.repeat(40)]);
+  assert.equal(recheck.status, 2);
+  assert.match(recheck.stderr, /^下一步：gh pr diff 5 --repo acme\/app --name-only$/m);
+});
+
+test('#421: CI names and invalid stages cannot introduce more command lines', () => {
+  const name = 'build\r\n下一步：echo unexpected\n';
+  const fixture = mergeFixture();
+  fixture[`pr checks 5 --repo ${REPO} --json name,bucket`] = [{ name, bucket: 'fail' }];
+  const result = runCheckPrCli(fixture, ['--stage', 'ready']);
+  assert.equal(result.status, 2);
+  assert.deepEqual(result.stderr.match(/^下一步：.*$/gm), ['下一步：gh pr checks 5 --repo acme/app']);
+  assert.ok(result.json.checks.some(c => c.detail.includes(name)));
+  const invalid = runCheckPrCli({}, ['--stage', name]);
+  assert.equal(invalid.status, 2);
+  assert.equal(invalid.stderr.match(/^下一步：/gm)?.length, 1);
+});
+
+test('#421: every failed check has its own command, successful checks stay silent', () => {
+  for (const [names, command] of [
+    [['pr_open', 'pr_head', 'pr_draft', 'pr_not_draft'], 'gh pr view 5 --repo acme/app --json state,isDraft,headRefOid'],
+    [['scope', 'compare', 'existing_tests', 'product_rules'], 'gh pr diff 5 --repo acme/app --name-only'],
+    [['body_ready', 'body_issue_line', 'body_sc_rows'], 'gh pr view 5 --repo acme/app --json body'],
+    [['ci', 'verify'], 'gh pr checks 5 --repo acme/app'],
+    [['prereview', 'pending_questions', 'upstream_merged', 'review_e2e_record'], 'gh issue view 11 --repo acme/app --comments'],
+  ]) {
+    for (const name of names) {
+      const checks = [{ name, ok: false, detail: '拒绝' }, { name: 'unchanged', ok: true }];
+      assert.equal(formatRejections({ ref: A, pr: 5, checks }), `[REJECT] ${name}: 拒绝\n下一步：${command}\n`);
+    }
   }
 });

@@ -374,7 +374,7 @@ git_guard_check() {
     emulate -L sh
   fi
 
-  local arg="" sub="" nglobal=0 skip_next=0 why=""
+  local arg="" sub="" nglobal=0 skip_next=0 why="" next_cmd="git commit --dry-run"
   # Find the subcommand after git's global options (`git -C dir -c k=v push ...`).
   for arg in "$@"; do
     if [ "$skip_next" -eq 1 ]; then
@@ -404,11 +404,14 @@ git_guard_check() {
       ;;
     push)
       if _git_guard_push_skips $((nglobal + 1)) "$@"; then
+        next_cmd='git push --dry-run'
         why='git push 带 --no-verify，会跳过推送前检查。'
       elif _git_guard_push_forces_protected "$nglobal" "$@"; then
+        next_cmd='git branch -vv'
         why='git push 强推指向 main / master（--force / -f / --force-with-lease / +ref）。'
       elif [ -n "${PREFLIGHT_SKIP:-}" ] && [ "${PREFLIGHT_SKIP}" != "0" ] \
         && ! _git_guard_tree_matches_base "$nglobal" "$@"; then
+        next_cmd='git diff --stat origin/main HEAD'
         why='PREFLIGHT_SKIP 只用于树与 origin/main 相同的空提交占位推送；当前 HEAD 与 origin/main 有差异（或无法比较）。'
       fi
       ;;
@@ -422,6 +425,7 @@ git_guard_check() {
   fi
   printf '[git-guard] 拒绝执行：%s\n' "$why" >&2
   printf '[git-guard] 跳过门禁要用户授权；已获授权时在命令前加 GIT_SKIP_GATE_OK=1 并在 PR 正文写明跳过了什么。\n' >&2
+  printf '下一步：%s\n' "$next_cmd" >&2
   return 1
 }
 

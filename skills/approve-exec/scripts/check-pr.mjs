@@ -445,6 +445,26 @@ export function checkPr({
   };
 }
 
+const oneLine = value => String(value).replace(/[\r\n\u0085\u2028\u2029]/g, ' ');
+
+export function formatRejections(res) {
+  const { repo, number } = parseIssueRef(res.ref);
+  const target = `${res.pr} --repo ${repo}`;
+  const lines = [];
+  for (const { name, ok, detail } of res.checks) {
+    if (ok) continue;
+    let next = `gh pr view ${target} --json state,isDraft,headRefOid`;
+    if (name === 'ci' || name === 'verify') next = `gh pr checks ${target}`;
+    if (['scope', 'existing_tests', 'compare', 'product_rules'].includes(name)) next = `gh pr diff ${target} --name-only`;
+    if (name.startsWith('body_')) next = `gh pr view ${target} --json body`;
+    if (['prereview', 'review_e2e_record', 'pending_questions', 'upstream_merged'].includes(name)) {
+      next = `gh issue view ${number} --repo ${repo} --comments`;
+    }
+    lines.push(`[REJECT] ${name}: ${oneLine(detail)}\n下一步：${next}\n`);
+  }
+  return lines.join('');
+}
+
 export function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   const fixture = typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null;
@@ -460,9 +480,10 @@ export function main(argv = process.argv.slice(2)) {
       repoDir: typeof args['repo-dir'] === 'string' ? args['repo-dir'] : null,
     });
     process.stdout.write(`${JSON.stringify(res)}\n`);
+    if (!res.ok) process.stderr.write(formatRejections(res));
     return res.ok ? 0 : 2;
   } catch (err) {
-    process.stderr.write(`[REJECT] ${err.message}\n`);
+    process.stderr.write(`[REJECT] ${oneLine(err.message)}\n下一步：head -n 18 ~/.claude/skills/approve-exec/scripts/check-pr.mjs\n`);
     return 2;
   }
 }
