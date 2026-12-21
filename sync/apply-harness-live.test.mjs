@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { GH_BODY_GUARD_MARKER_END, GH_BODY_GUARD_MARKER_START, GIT_GUARD_MARKER_END, GIT_GUARD_MARKER_START, RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, RM_GUARD_MARKER_END, RM_GUARD_MARKER_START, applyHarnessLive, applyRmGuard, installSkills, mergeCodexConfigToml, retargetDirLink, renderClaudeSettings, sanitizeLegacyAllowRules, sanitizeLegacyDenyRules, toShellPosixPath, upsertManagedBlock, validateTomlSyntax } from './apply-harness-live.mjs';
+import { BASH_ENV_MARKER_END, BASH_ENV_MARKER_START, GH_BODY_GUARD_MARKER_END, GH_BODY_GUARD_MARKER_START, GIT_GUARD_MARKER_END, GIT_GUARD_MARKER_START, RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, RM_GUARD_MARKER_END, RM_GUARD_MARKER_START, applyHarnessLive, applyRmGuard, installSkills, mergeCodexConfigToml, planShellGuards, retargetDirLink, renderClaudeSettings, sanitizeLegacyAllowRules, sanitizeLegacyDenyRules, toShellPosixPath, upsertManagedBlock, validateTomlSyntax } from './apply-harness-live.mjs';
 
 test('backs up and links all nine task workflow entries at their existing paths', (context) => {
   const homeDir = mkdtempSync(join(tmpdir(), 'harness-task-workflow-'));
@@ -696,7 +696,7 @@ test('SC5: applyHarnessLive deploys rm-guard.sh, creates/updates .zshenv block i
   assert.equal(afterUpdate.split(RM_GUARD_MARKER_END).length - 1, 1);
   assert.equal(afterUpdate.includes(run4.rmGuard.sha256), true, 'updated block must reflect new rm-guard.sh hash');
   assert.equal(afterUpdate.slice(0, afterUpdate.indexOf(RM_GUARD_MARKER_START)), originalBefore);
-  const endPos = afterUpdate.indexOf(RM_GUARD_MARKER_END) + RM_GUARD_MARKER_END.length;
+  const endPos = afterUpdate.indexOf(BASH_ENV_MARKER_END) + BASH_ENV_MARKER_END.length;
   assert.equal(afterUpdate.slice(endPos), trailingAfter, 'content after block must be verbatim');
   assert.equal(readFileSync(deployedGuard, 'utf8'), v2Content);
 
@@ -855,7 +855,7 @@ test('SC6: applyHarnessLive deploys gh-body-guard.sh with its own .zshenv block 
   const refreshed = readFileSync(zshenvPath, 'utf8');
   assert.equal(countOf(refreshed, GH_BODY_GUARD_MARKER_START), 1);
   assert.equal(refreshed.includes(run3.ghBodyGuard.sha256), true);
-  const ghEnd = refreshed.indexOf(GH_BODY_GUARD_MARKER_END) + GH_BODY_GUARD_MARKER_END.length;
+  const ghEnd = refreshed.indexOf(BASH_ENV_MARKER_END) + BASH_ENV_MARKER_END.length;
   assert.equal(refreshed.slice(ghEnd), userAfter);
 
   // A non-interactive zsh with this HOME gets the gh function automatically.
@@ -974,6 +974,184 @@ test('git-guard loads through BASH_ENV on win32 Git Bash startup files next to r
   assert.match(bashCheck.stdout, /^git is a function$/m);
   assert.match(bashCheck.stdout, /^mv is a function$/m);
   assert.equal(bashCheck.stderr, '');
+});
+
+test('#413 SC1: planShellGuards covers macOS (~/.bashenv + BASH_ENV), SG-Google/SG-Cindy (rm-guard + git-guard), and keeps US-Google/US-Linux empty', (t) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-shell-plan-'));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+
+  const macPlan = planShellGuards({ platform: 'darwin', homeDir });
+  assert.deepEqual(macPlan.guards, ['rm-guard', 'gh-body-guard', 'git-guard']);
+  assert.deepEqual(macPlan.rcTargets, [join(homeDir, '.zshenv'), join(homeDir, '.bashenv'), join(homeDir, '.bashrc')]);
+  assert.deepEqual(macPlan.bashEnvTargets, [join(homeDir, '.zshenv'), join(homeDir, '.bashrc')]);
+  assert.equal(macPlan.bashenvPath, join(homeDir, '.bashenv'));
+
+  for (const sgDevice of ['praise-cloud-sg', 'SG-Google', 'sg-cindy', 'SG-Cindy', 'cindy-sg-cindy']) {
+    const sgPlan = planShellGuards({ platform: 'linux', device: sgDevice, homeDir });
+    assert.deepEqual(sgPlan.guards, ['rm-guard', 'git-guard'], `${sgDevice} must install rm-guard and git-guard only`);
+    assert.deepEqual(sgPlan.rcTargets, [join(homeDir, '.bashenv'), join(homeDir, '.bashrc')]);
+    assert.deepEqual(sgPlan.bashEnvTargets, [join(homeDir, '.bashrc'), join(homeDir, '.profile')]);
+    assert.equal(sgPlan.bashenvPath, join(homeDir, '.bashenv'));
+  }
+
+  for (const usDevice of ['praise-cloud', 'US-Google', 'bwh-la', 'US-Linux', undefined, 'other-linux']) {
+    const usPlan = planShellGuards({ platform: 'linux', device: usDevice, homeDir });
+    assert.deepEqual(usPlan.guards, [], `${String(usDevice)} must have empty guard plan`);
+    assert.deepEqual(usPlan.rcTargets, [], `${String(usDevice)} must have empty rcTargets`);
+    assert.deepEqual(usPlan.bashEnvTargets, [], `${String(usDevice)} must have empty bashEnvTargets`);
+    assert.equal(usPlan.bashenvPath, null);
+  }
+});
+
+test('#413 SC1: macOS writes ~/.bashenv and exports BASH_ENV in ~/.zshenv so zsh -> bash -c loads all 3 guards silently', (t) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'harness-mac-bashenv-'));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const repoRoot = createEditableRepoCopy(t, { withGhBodyGuard: true, withGitGuard: true });
+  const zshenvPath = join(homeDir, '.zshenv');
+  const bashenvPath = join(homeDir, '.bashenv');
+  const bashrcPath = join(homeDir, '.bashrc');
+
+  const dry = applyHarnessLive({ homeDir, aiAgentDir: join(homeDir, 'AI-Agent'), repoRoot, platform: 'darwin', dryRun: true });
+  assert.deepEqual(dry.rmGuard.rcFiles.map((f) => [f.path, f.action]), [
+    [zshenvPath, 'would-update'],
+    [bashenvPath, 'would-update'],
+    [bashrcPath, 'would-update'],
+  ]);
+  assert.deepEqual(dry.bashEnv.rcFiles.map((f) => [f.path, f.action]), [
+    [zshenvPath, 'would-update'],
+    [bashrcPath, 'would-update'],
+  ]);
+  assert.equal(existsSync(zshenvPath), false);
+  assert.equal(existsSync(bashenvPath), false);
+  assert.equal(existsSync(bashrcPath), false);
+
+  const run1 = applyHarnessLive({ homeDir, aiAgentDir: join(homeDir, 'AI-Agent'), repoRoot, platform: 'darwin' });
+  const run2 = applyHarnessLive({ homeDir, aiAgentDir: join(homeDir, 'AI-Agent'), repoRoot, platform: 'darwin' });
+  assert.deepEqual(run1.rmGuard.rcFiles.map((f) => [f.path, f.action]), [
+    [zshenvPath, 'updated'],
+    [bashenvPath, 'updated'],
+    [bashrcPath, 'updated'],
+  ]);
+  assert.deepEqual(run1.ghBodyGuard.rcFiles.map((f) => [f.path, f.action]), [
+    [zshenvPath, 'updated'],
+    [bashenvPath, 'updated'],
+    [bashrcPath, 'updated'],
+  ]);
+  assert.deepEqual(run1.gitGuard.rcFiles.map((f) => [f.path, f.action]), [
+    [zshenvPath, 'updated'],
+    [bashenvPath, 'updated'],
+    [bashrcPath, 'updated'],
+  ]);
+  assert.deepEqual(run1.bashEnv.rcFiles.map((f) => [f.path, f.action]), [
+    [zshenvPath, 'updated'],
+    [bashrcPath, 'updated'],
+  ]);
+  assert.equal(run2.bashEnv.rcFiles.every((f) => f.action === 'unchanged'), true);
+
+  const zshenvText = readFileSync(zshenvPath, 'utf8');
+  const bashenvText = readFileSync(bashenvPath, 'utf8');
+  assert.equal(countOf(zshenvText, BASH_ENV_MARKER_START), 1);
+  assert.equal(countOf(zshenvText, BASH_ENV_MARKER_END), 1);
+  assert.match(zshenvText, /export BASH_ENV=/);
+  for (const marker of [RM_GUARD_MARKER_START, GH_BODY_GUARD_MARKER_START, GIT_GUARD_MARKER_START]) {
+    assert.equal(countOf(bashenvText, marker), 1, `.bashenv must include ${marker}`);
+  }
+
+  // Non-interactive zsh -> bash -c inherits BASH_ENV -> loads all 3 guards with zero extraneous output
+  // under both /dev/null stdin (BASH_ENV path) and default pipe/socketpair stdin (macOS bash 3.2 run_by_ssh path).
+  for (const stdio of [['ignore', 'pipe', 'pipe'], ['pipe', 'pipe', 'pipe']]) {
+    const zshToBash = spawnSync('zsh', ['-c', `bash -c 'type rm; type gh; type git'`], {
+      env: { PATH: process.env.PATH, HOME: homeDir },
+      stdio,
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    if (!zshToBash.error) {
+      assert.equal(zshToBash.status, 0, `zsh -> bash -c failed: ${zshToBash.stderr}`);
+      assert.match(zshToBash.stdout, /^rm is a function$/m);
+      assert.match(zshToBash.stdout, /^gh is a function$/m);
+      assert.match(zshToBash.stdout, /^git is a function$/m);
+      assert.equal(zshToBash.stderr, '');
+    }
+    const cleanEcho = spawnSync('zsh', ['-c', `bash -c 'echo ok'`], {
+      env: { PATH: process.env.PATH, HOME: homeDir },
+      stdio,
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    if (!cleanEcho.error) {
+      assert.equal(cleanEcho.status, 0, cleanEcho.stderr);
+      assert.equal(cleanEcho.stdout, 'ok\n');
+      assert.equal(cleanEcho.stderr, '');
+    }
+  }
+});
+
+test('#413 SC1: SG-Google and SG-Cindy install rm-guard + git-guard before Ubuntu non-interactive return; US-Google and US-Linux stay untouched', (t) => {
+  const repoRoot = createEditableRepoCopy(t, { withGhBodyGuard: true, withGitGuard: true });
+
+  for (const sgDevice of ['praise-cloud-sg', 'sg-cindy']) {
+    const homeDir = mkdtempSync(join(tmpdir(), `harness-sg-${sgDevice}-`));
+    t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+    const bashrcPath = join(homeDir, '.bashrc');
+    const ubuntuBashrc = '# ~/.bashrc\ncase $- in\n  *i*) ;;\n  *) return;;\nesac\nexport INTERACTIVE_ONLY=1\n';
+    writeFileSync(bashrcPath, ubuntuBashrc, 'utf8');
+
+    const r1 = applyHarnessLive({ homeDir, aiAgentDir: join(homeDir, 'AI-Agent'), repoRoot, platform: 'linux', device: sgDevice });
+    const r2 = applyHarnessLive({ homeDir, aiAgentDir: join(homeDir, 'AI-Agent'), repoRoot, platform: 'linux', device: sgDevice });
+
+    assert.equal(r1.rmGuard.scriptUpdated, true);
+    assert.equal(r1.gitGuard.scriptUpdated, true);
+    assert.equal(r1.ghBodyGuard.skipped, 'device-not-enabled');
+    assert.equal(r1.ghBodyGuard.rcFiles.length, 0);
+    assert.equal(existsSync(join(homeDir, '.claude', 'shell', 'rm-guard.sh')), true);
+    assert.equal(existsSync(join(homeDir, '.claude', 'shell', 'git-guard.sh')), true);
+    assert.equal(existsSync(join(homeDir, '.claude', 'shell', 'gh-body-guard.sh')), false);
+    assert.equal(existsSync(join(homeDir, '.bash_profile')), false, 'must not create ~/.bash_profile on Linux when absent');
+    assert.equal(r2.rmGuard.rcFiles.every((f) => f.action === 'unchanged'), true);
+    assert.equal(r2.gitGuard.rcFiles.every((f) => f.action === 'unchanged'), true);
+    assert.equal(r2.bashEnv.rcFiles.every((f) => f.action === 'unchanged'), true);
+
+    const bashrcText = readFileSync(bashrcPath, 'utf8');
+    const returnIdx = bashrcText.indexOf('*) return;;');
+    assert.ok(bashrcText.indexOf(RM_GUARD_MARKER_START) < returnIdx, 'rm-guard must run before Ubuntu non-interactive return');
+    assert.ok(bashrcText.indexOf(GIT_GUARD_MARKER_START) < returnIdx, 'git-guard must run before Ubuntu non-interactive return');
+    assert.ok(bashrcText.indexOf(BASH_ENV_MARKER_START) < returnIdx, 'BASH_ENV export must run before Ubuntu non-interactive return');
+    assert.equal(bashrcText.includes(GH_BODY_GUARD_MARKER_START), false);
+
+    const profileText = readFileSync(join(homeDir, '.profile'), 'utf8');
+    assert.match(profileText, /export BASH_ENV=/);
+    assert.equal(profileText.includes(RM_GUARD_MARKER_START), false, '.profile stays POSIX-sh safe (BASH_ENV export only)');
+
+    // Sourcing .bashrc in a non-interactive bash still loads guards & BASH_ENV, then returns cleanly.
+    const bashCheck = spawnSync('bash', ['-c', '. "$HOME/.bashrc"; type rm; type git; printf "BASH_ENV=%s\\n" "$BASH_ENV"'], {
+      env: { PATH: process.env.PATH, HOME: homeDir },
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    assert.equal(bashCheck.status, 0, bashCheck.stderr);
+    assert.match(bashCheck.stdout, /^rm is a function$/m);
+    assert.match(bashCheck.stdout, /^git is a function$/m);
+    assert.match(bashCheck.stdout, new RegExp(`^BASH_ENV=${join(homeDir, '.bashenv').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+    assert.equal(bashCheck.stderr, '');
+  }
+
+  for (const usDevice of ['praise-cloud', 'bwh-la']) {
+    const homeDir = mkdtempSync(join(tmpdir(), `harness-us-${usDevice}-`));
+    t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+    const res = applyHarnessLive({ homeDir, aiAgentDir: join(homeDir, 'AI-Agent'), repoRoot, platform: 'linux', device: usDevice });
+    assert.equal(res.rmGuard.skipped, 'device-not-enabled');
+    assert.equal(res.ghBodyGuard.skipped, 'device-not-enabled');
+    assert.equal(res.gitGuard.skipped, 'device-not-enabled');
+    assert.equal(res.bashEnv.skipped, 'device-not-enabled');
+    assert.deepEqual(res.rmGuard.rcFiles, []);
+    assert.deepEqual(res.gitGuard.rcFiles, []);
+    assert.deepEqual(res.bashEnv.rcFiles, []);
+    assert.equal(existsSync(join(homeDir, '.claude', 'shell')), false);
+    assert.equal(existsSync(join(homeDir, '.bashenv')), false);
+    assert.equal(existsSync(join(homeDir, '.bashrc')), false);
+    assert.equal(existsSync(join(homeDir, '.profile')), false);
+  }
 });
 
 test('repo-owned reference files are installed verbatim and stay idempotent', (context) => {
