@@ -159,3 +159,27 @@ test('#405 SC1/2 外传只锁定规则，服务和路径修改都必须重签', 
     }
   });
 });
+
+test('#405 待签外传请求只在规则变化时标记 film.json', () => {
+  withTmp('vs-egress-status-', (tmp) => {
+    const { signing, filmDir } = setup(tmp.root, tmp.env);
+    const gate = (cmd, ...args) => {
+      const result = signing.runVs(['gate', cmd, '--film', filmDir, '--gate', 'egress', '--json', ...args], signing.envVerify);
+      assert.equal(result.status, 0, result.stdout);
+      return JSON.parse(result.stdout);
+    };
+    const request = gate('request', '--file', 'film.json');
+    const path = join(filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(path));
+    film.director_session = 'replacement';
+    writeFileSync(path, JSON.stringify(film));
+    assert.deepEqual(gate('status').request.changed_pack_files, []);
+    film.egress_allowlist[0].pattern = 'refs/photos/private/**';
+    writeFileSync(path, JSON.stringify(film));
+    assert.deepEqual(gate('status').request.changed_pack_files, ['film.json']);
+    const stale = signing.runVs(['gate', 'sign', '--request', request.request_path,
+      '--decision', 'pass', '--words', '同意', '--json'], signing.envSign);
+    assert.equal(stale.status, 3);
+    assert.equal(JSON.parse(stale.stdout).code, 'STALE_REQUEST');
+  });
+});

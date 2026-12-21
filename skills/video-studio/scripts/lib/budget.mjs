@@ -447,10 +447,15 @@ export function computeBudgetBalance(filmDir, { env = process.env, configPath, p
 }
 
 export function extractSignedVideoModel(verifiedApprovals, shot = null) {
-  const main = verifiedApprovals.find((item) => item.gate === 'g1')?.payload;
-  const primary = main?.video_model ?? null;
+  // 全片主模型仍按最近签批取值，单镜头批准永远不参与全片排序。
+  const latest = verifiedApprovals
+    .filter((item) => item.gate !== 'shotmodel' && item.payload?.video_model?.trim())
+    .sort((a, b) => String(b.payload.signed_at || '').localeCompare(String(a.payload.signed_at || '')) ||
+      (Number(b.version) || 0) - (Number(a.version) || 0))[0];
+  const primary = latest?.payload.video_model.trim().toLowerCase() ?? null;
   if (shot === null) return primary;
-  const allowed = new Set([primary, ...(main?.fallback_models ?? [])]);
+  const g1 = verifiedApprovals.find((item) => item.gate === 'g1')?.payload;
+  const allowed = new Set([primary, ...(g1?.fallback_models ?? [])]);
   for (const item of verifiedApprovals) {
     if (item.gate === 'shotmodel' && item.payload.shot === shot) allowed.add(item.payload.video_model);
   }

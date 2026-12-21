@@ -1991,6 +1991,10 @@ export function computeGateStatus(
 
   const missingPackFiles = [];
   const changedPackFiles = [];
+  if (cleanGate === 'egress' && requestData?.egress_sha256 !== undefined &&
+      requestData.egress_sha256 !== sha256Json(egressRules(film))) {
+    changedPackFiles.push('film.json');
+  }
   const coveredFilesByPath = new Map();
   if (Array.isArray(requestData?.files)) {
     for (const item of requestData.files) {

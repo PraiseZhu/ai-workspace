@@ -93,7 +93,7 @@
 
 - **`REPLICA_MISMATCH`**：批准副本目录 `<codename>/` 与片子侧 `approvals/` 全量对账不通过（任一副本版本在片子侧缺失、被篡改或验签失败），拒绝下单以防回滚。
 - **`NO_BUDGET`**：出图（`gen` / `keyframe`）、润色（`polish` / `polish_sunburst` 等）、超分（`upscale` / `upscale_4k`）、视频（`video`）以及补单（`--supersedes`）5 类付费单（以及不满足本地免费做法 C 条件的 `--step render`）下单前先查对应余额；无签批预算或余额不足（含视频件数或视频秒数任一不足）一律拒绝。
-- **`MODEL_NOT_APPROVED`**：先核关卡 1 的主模型，若设置了 `film.json.video.approved_model`，它必须与签过的主模型一致。下单可选主模型、签过的备用模型或本镜头单独批准的模型。手改配置不能新增权限。
+- **`MODEL_NOT_APPROVED`**：全片主模型取最近一次有效的全片模型签批（含关卡 2 或预算关卡切换），备用名单取关卡 1 的有效签批，若设置了 `film.json.video.approved_model`，它必须与签过的主模型一致。下单可选主模型、签过的备用模型或本镜头单独批准的模型。手改配置不能新增权限。
 
 ### 单镜头换模型
 
@@ -103,5 +103,5 @@
 
 ### 外传规则
 
-新 `egress` 请求即使指定 `--file film.json`，也只提取有序的 `egress_allowlist`（含路径、服务与关卡要求）计算指纹。其他显式附件仍逐文件验签。换导演和修改视频配置不影响外传。规则变动后须重新请求与签名，已有外传批准的片子在 `egress check` 时也核对此指纹。旧签名仍核对原清单，重新申请后使用新口径。真人照片仍只允许发往 Mivo。
+新 `egress` 请求即使指定 `--file film.json`，也只提取有序的 `egress_allowlist`（含路径、服务与关卡要求）计算指纹。其他显式附件仍逐文件验签。换导演和修改视频配置不影响外传。规则变动后，待签请求的 `gate status` 会列出 `film.json`，须重新请求与签名，已有外传批准的片子在 `egress check` 时也核对此指纹。旧签名仍核对原清单，重新申请后使用新口径。真人照片仍只允许发往 Mivo。
 - **`INVALID_RENDER_ORDER`**：不满足本地免费做法 C 条件的 `--step render` 禁止通过 `order add` 伪装本地渲染下单。
