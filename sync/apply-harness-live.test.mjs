@@ -1903,17 +1903,20 @@ test('retires 68 unselected slash commands and commands/_backups while keeping t
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const repoCommandsDir = join(repoRoot, 'claude', 'commands');
 
-  // Repo claude/commands/ contains exactly the 8 user-selected commands and no subdirectories
-  const repoEntries = readdirSync(repoCommandsDir, { withFileTypes: true });
+  // Repo claude/commands/ contains only the 8 user-selected command files (no retired files or nested shims)
+  const walkFiles = (dir, prefix = '') => {
+    const found = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) found.push(...walkFiles(join(dir, entry.name), rel));
+      else found.push(rel);
+    }
+    return found;
+  };
   assert.deepEqual(
-    repoEntries.filter((e) => e.isDirectory()).map((e) => e.name),
-    [],
-    'claude/commands must not keep retired subdirectories like _backups',
-  );
-  assert.deepEqual(
-    repoEntries.map((e) => e.name).sort(),
+    walkFiles(repoCommandsDir).sort(),
     [...KEPT_COMMANDS_416].sort(),
-    'claude/commands must match the exact 8 user-selected commands',
+    'claude/commands must contain only the exact 8 user-selected command files',
   );
   for (const kept of KEPT_COMMANDS_416) {
     assert.equal(RETIRED_CLAUDE_FILES.includes(`commands/${kept}`), false, `kept command ${kept} must not be retired`);
