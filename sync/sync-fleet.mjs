@@ -109,7 +109,7 @@ export const FLEET_DEVICES = [
     obsidianDir: null,
     // Post-sync selfcheck: tools this device does not use per global-rules/fleet-topology.md (recorded as skip).
     selfcheckSkip: {
-      codex: 'PC 不用 Codex：GPT 走 m4-pro 的 art-cindy，本机没有 Codex 登录（global-rules/fleet-topology.md）',
+      codex: 'PC 不用 Codex：本机没有 Codex 登录（global-rules/fleet-topology.md）',
     },
   },
 ];
