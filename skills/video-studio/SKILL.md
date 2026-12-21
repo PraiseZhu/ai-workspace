@@ -52,16 +52,16 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 
 ## 角色与路由约定
 
-视频工坊会话和 Worker 统一使用 `video-*` 路由，不借用 `praise-*`：
+视频工坊只用 `video-*`（不与 PR 路由混用；定义在 `sync/video-routes.json`，仅装 M4 PRO），未列活停下问，不借 `praise-*`：
 
 - 导演 lead：`video-director`（不另设档位，以路由为准；部署在配置键 `device_ids["m4-pro"]` 指定的设备）
 - 编剧：`video-story`
 - 美术：`video-art`
 - 制作：`video-make`
-- 看图验片：`video-qc`（脸部特写双人复核加派 `video-qc-b`）
+- 看图验片：`video-qc`；脸部特写双人复核加派 `video-qc-b`（与 `video-qc` 均过才算过）
 - 小改：`video-tweak`
 
-开会话、派 Worker 一律照 `vs.mjs dispatch <角色> --film <片子目录>` 的模板只传 `model_group`，派完用 `vs.mjs dispatch record` 登记。派活模板由 `scripts/lib/dispatch.mjs` 生成，运行前从本机配置 `~/.config/ai-workspace/local-values.json`（可用 `AI_WORKSPACE_LOCAL_VALUES` 覆盖）读取真实路径与设备标识，缺键直接报错，不使用默认值兜底。
+视频工坊自身代码改走 PR；片子操作另开 `video-director`，代码执行会话不兼任。开会话、派 Worker 一律照 `vs.mjs dispatch <角色> --film <片子目录>` 模板只传 `model_group`，派完用 `vs.mjs dispatch record` 登记。派活模板由 `scripts/lib/dispatch.mjs` 生成，运行前从本机配置 `~/.config/ai-workspace/local-values.json`（可用 `AI_WORKSPACE_LOCAL_VALUES` 覆盖）读取真实路径与设备标识，缺键直接报错，不使用默认值兜底。
 
 ## 三方协作规矩
 

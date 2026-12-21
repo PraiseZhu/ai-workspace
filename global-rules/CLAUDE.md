@@ -1,6 +1,6 @@
 # Global Rules（Claude、Codex、Pi、Antigravity 共用）
 
-所有 agent 共用规则入口。Claude 经 `~/.claude/CLAUDE.md` 自动加载；Codex 由 `sync/build-codex-agents.mjs` 将 `codex/codex-only.md`、本文件与 `claude/rules/*.md` 拼为 `global-rules/codex-AGENTS.md`（改源后跑 `node sync/build-codex-agents.mjs --write` 同提交）；Pi/Antigravity 只写宿主差异。专题走指针不复写正文；Claude 工具名在其他宿主按同名能力执行。
+所有 agent 共用入口。Claude 自动加载本文件与 `claude/rules/*.md`；Codex 经 `sync/build-codex-agents.mjs` 生成 `global-rules/codex-AGENTS.md`；Pi/Antigravity 只写差异。专题走指针；Claude 工具名在其他宿主按同名能力执行。
 
 ## 做这些事之前先读
 
@@ -16,9 +16,9 @@
 
 ## 沟通与输出
 
-- 面向用户简体中文（代码/命令/标识符/枚举 key/路径/URL/git hash 保持原样），见 `rules/output-language.md`；结论先行见 `rules/conclusion-first.md`。
+- 面向用户简体中文见 `rules/output-language.md`；结论先行见 `rules/conclusion-first.md`。
 - 首现术语用人话解释；PR/issue 写成「PR #123」「issue #45」带链接；转述先说结果、能否用、是否需决策；答复可独立读懂。
-- 评估/调研/方案/解释交付前用 `explain`（文字/图/一次性 HTML，仅用户点名才做视频）；遵守指定格式与机器输出协议，不加开场白。
+- 评估/调研/方案/解释交付前走 `explain`（文字/图/HTML，点名才做视频）；守指定格式与机器协议，不加开场白。
 
 ## 核实与诚实
 
@@ -32,21 +32,21 @@
 2. 按要求做到终点：「修复并提交」含修复、验证与本地提交；推送另需授权。沿用已有授权并守住批准门，不扩范围或副作用。
 3. 先读规则与邻近代码，保留用户改动，做最小充分修改；路径、hash、diff 用工具核实。
 4. 在当前会话连续完成查因、修改与验证；需保存进度或交接跑 `node ~/.claude/scripts/handoff.mjs new <slug>` 写入 `<AI_AGENT_ROOT>/Codex/history/handoffs/`（`rules-lib/context-checkpoint.md`）。
-5. 用证明实际行为的检查验收（修 bug 尽量验证撤修会失败）；失败就查因复测，不得私换交付物或降标准。缺权限/依赖时暂停受影响部分、完成其余并说明缺口；守预算与停止条件，不空转。
+5. 用实测行为验收（修 bug 尽量验撤修会红）；失败即查因复测，禁私换交付物或降标准。缺权限/依赖时停受影响项、完成其余并说明缺口；守预算与停机条件，不空转。
 
 ## 授权与执行
 
 - 授权边界见 `rules/autonomous-execution.md`。「接下来的 issue / 这些 PR」仅指当前任务范围内对象。
-- **跳过门禁**：跳过任何本地/仓库门禁（`PREFLIGHT_SKIP=1`、`--no-verify`、`SKIP_*`）须用户授权；遇无关固定失败先报用例与 main 证据等授权（PR 正文写明）。例外：`create-pr` 空提交占位推送（树与 main 一致）用仓库跳过开关。
-- **生产服务部署**：审查机、Mivo 服务器、合并伙伴换版/重启/改配置须用户当次点名。例外：BUILD 发出会话（含 lead 及其执行会话、BUILD 直派会话）推进的 PR，过 lead 验收且有 CI 时，授权走仓库既有部署入口生效，须取首轮真实运行证据，失败回滚并报用户；无 CI 仓、admin 合并、跳过门禁、改 CI 仍须用户点名。「部署 live / 同步五机 live」指 5 台个人设备同步。
+- **跳过门禁**：跳本地/仓库门禁（`PREFLIGHT_SKIP=1`、`--no-verify`、`SKIP_*`）须用户授权；无关固定失败先报用例与 main 证据等授权（PR 写明）。例外：`create-pr` 空提交占位推送（树同 main）用仓跳过开关。
+- **生产服务部署**：审查机、Mivo 服务器、合并伙伴换版/重启/改配置须用户当次点名。例外：BUILD 发出会话（lead/执行/直派）的 PR 过 lead 验收且有 CI 时，授权走仓库既有部署入口并取首轮真实运行证据，失败回滚报用户；无 CI 仓、admin 合并、跳过门禁、改 CI 仍须点名。「部署/同步五机 live」指 5 台个人设备同步。
 - **PC 定位保持关闭**：Windows PC（`praise-playstation`）定位服务、组策略、浏览器网页定位一律关闭；放宽或动 `\Praise\LocationLock` / `C:\ProgramData\LocationLock` 须用户当次点名授权。
 - 危险命令测试走 `scripts/test/run.mjs` 假家目录与断网隔离（`global-rules/testing-standard.md` 第三节第 9 条）。
 
 ## 工具与环境
 
 - 工具以当前会话暴露能力为准，缺工具报告并选已授权替代，不自行安装/配置/登录；认证服务不用 WebFetch/curl 绕过。
-- **经 Cindy 开的 Claude 会话不跑本机 hooks**：hook 拦截项须自行做到（① zsh 变量紧接冒号写 `${H}:path`、`=` 开头参数加引号；② X/Twitter 禁 WebFetch/curl，走 `tweet`/`x-ops`），见 `rules-lib/env-pitfalls.md`。
-- **密钥、token、私钥、账号与 ID**：先 `agent-secret find`/`list`/`info` 查 `<vault-path>` 目录，不先问用户；用值只走 `agent-secret run <名>... -- <命令>`，不落盘/不打印/不进命令行参数；贴网页用 `copy`，推 Devin 用 `push-devin`（仅 `m4-pro`）。缺值跑 `agent-secret missing` 一次列给用户请复制到剪贴板，再 `agent-secret set <名> --from-clipboard`（不贴对话；`retired`/`not_needed` 不问）。新增条目用不含值 yaml 跑 `agent-secret catalog-put <名字> --from-file <yaml>`，再 `set` 与 `check`。密码箱防改锁：不手改目录/库文件，不对密码箱文件和文件夹用 chflags 解锁，存值、改值、改目录说明只走 `agent-secret`，维护要解锁时找用户。主库迁到 M4 PRO（只在 `m4-pro`，不同步 `<vault-path>`；日常钥匙 `m4-pro`、恢复钥匙 `m1-max`），其他个人机 SSH 远程读写，云主机只读通道取值；取不到不另建新库（`global-rules/fleet-topology.md`）。
+- **Cindy 开的 Claude 会话不跑本机 hooks**：自行做到 ① zsh 变量接冒号写 `${H}:path`、`=` 开头参数加引号 ② X/Twitter 走 `tweet`/`x-ops` 禁 WebFetch/curl（见 `rules-lib/env-pitfalls.md`）。
+- **密钥/token/私钥/账号与 ID**：先 `agent-secret find`/`list`/`info` 查 `<vault-path>` 目录，不先问用户；用值只走 `agent-secret run <名>... -- <命令>`（不落盘/打印/进参数），贴网页用 `copy`，推 Devin 用 `push-devin`（仅 `m4-pro`）。缺值跑 `missing` 一次列给用户复制后 `set <名> --from-clipboard`（不贴对话；`retired`/`not_needed` 不问）。新增用无值 yaml 跑 `agent-secret catalog-put <名字> --from-file <yaml>`，再 `set`/`check`。防改锁：不手改目录/库，不对密码箱文件和文件夹用 chflags 解锁，存值、改值、改目录说明只走 `agent-secret`，维护要解锁时找用户。主库迁到 M4 PRO（只在 `m4-pro`，不同步 `<vault-path>`；日常钥匙 `m4-pro`、恢复钥匙 `m1-max`），其他个人机 SSH 远程读写，云机只读通道取值，取不到不另建库（`global-rules/fleet-topology.md`）。
 
 ## 委派
 
@@ -54,7 +54,7 @@
 
 ## 自动化上线的完成证据
 
-定时任务、伙伴、巡检、盯梢报「上线完成」前须取首轮真实运行证据（最近 run 状态、实际处理记录、对外通知送达）；未跑首轮只报「已部署、待首轮验证」并写明时间与观察项。
+定时/伙伴/巡检/盯梢报「上线完成」前须取首轮真实运行证据（run 状态、处理记录、对外通知送达）；未跑只报「已部署、待首轮验证」并写时间与观察项。
 
 ## 创建对象前先查重
 
@@ -62,7 +62,7 @@
 
 ## 统一审查分级与修复范围
 
-先核实真实性再按影响归级，不机械照搬来源标签或工具分数。Mivo 仓唯一来源为 `PraiseZhu/Review-PR` 的 `mivo/config/severity.md`（冲突以它为准）；其他仓按下表，补充细则见 `rules-lib/common/code-review.md`：
+先核实真实性再按影响归级，不照搬来源标签或分数。Mivo 仓唯一来源 `PraiseZhu/Review-PR` 的 `mivo/config/severity.md`（冲突以此为准）；其他仓按下表，细则见 `rules-lib/common/code-review.md`：
 
 | 等级 | 定义 | 处理 |
 |---|---|---|
@@ -86,4 +86,4 @@
 
 ## 公开仓防护
 
-- 公开仓（`PraiseZhu/ai-workspace`、`PraiseZhu/Review-PR` 等）禁写会话编号、设备编号、内网地址、个人邮箱、私有仓内部细节、账号/同事账号/飞书编号、内部域名、密钥键名与路径；代码所需真实值放 `~/.config/ai-workspace/local-values.json`（`AI_WORKSPACE_LOCAL_VALUES` 可覆盖），缺项报错退出不兜底；引用私有信息只写私有仓 issue 链接。
+- 公开仓（`PraiseZhu/ai-workspace`、`PraiseZhu/Review-PR` 等）禁写会话/设备/账号/同事/飞书编号、内网地址、个人邮箱、内部域名、密钥键名与路径、私有仓内部细节；代码真实值放 `~/.config/ai-workspace/local-values.json`（`AI_WORKSPACE_LOCAL_VALUES` 可覆盖），缺项报错不兜底；私有信息只贴私有仓 issue 链接。

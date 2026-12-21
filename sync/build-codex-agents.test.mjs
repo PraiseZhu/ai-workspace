@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { applyHarnessLive } from './apply-harness-live.mjs';
 import {
+  CLAUDE_ONLY_HEADINGS,
   CLAUDE_ONLY_RULES,
   CLAUDE_RULES_DIR,
   CODEX_ONLY_SOURCE,
@@ -16,6 +17,7 @@ import {
   buildCodexAgents,
   checkCodexAgents,
   listSharedRuleFiles,
+  stripClaudeOnlySections,
 } from './build-codex-agents.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -32,9 +34,15 @@ test('checked-in global-rules/codex-AGENTS.md is exactly what the generator buil
   assert.equal(run.status, 0, run.stderr);
 });
 
-test('Codex rules contain the shared CLAUDE.md and every shared claude/rules file verbatim', () => {
+test('Codex rules contain shared CLAUDE.md (without Claude-only sections) and every shared claude/rules file verbatim', () => {
   const codex = read(repoRoot, OUTPUT);
-  assert.ok(codex.includes(read(repoRoot, SHARED_RULES_SOURCE).trim()), 'shared CLAUDE.md must be included verbatim');
+  const sharedRaw = read(repoRoot, SHARED_RULES_SOURCE).trim();
+  assert.ok(sharedRaw.includes('## Claude 专属'), 'source CLAUDE.md must keep ## Claude 专属 for Claude');
+  assert.ok(codex.includes(stripClaudeOnlySections(sharedRaw)), 'shared CLAUDE.md (minus Claude-only sections) must be included verbatim');
+  for (const heading of CLAUDE_ONLY_HEADINGS) {
+    assert.equal(codex.includes(heading), false, `generated Codex rules must exclude ${heading}`);
+  }
+  assert.equal(codex.includes('check-projects-compliance.sh'), false, 'body of ## Claude 专属 must be stripped from Codex rules');
   assert.ok(codex.includes(read(repoRoot, CODEX_ONLY_SOURCE).trim()), 'Codex-only rules must be included verbatim');
   const shared = listSharedRuleFiles(repoRoot);
   assert.ok(shared.length >= 9, `expected the shared rule files, got ${shared.length}`);
@@ -45,6 +53,43 @@ test('Codex rules contain the shared CLAUDE.md and every shared claude/rules fil
     assert.ok(existsSync(join(repoRoot, CLAUDE_RULES_DIR, name)), `Claude-only list names a missing file: ${name}`);
     assert.equal(codex.includes(read(repoRoot, `${CLAUDE_RULES_DIR}/${name}`).trim()), false, `${name} is Claude-only`);
   }
+});
+
+test('stripClaudeOnlySections removes ## Claude 专属 blocks (including subheadings and EOF) without touching code fences', () => {
+  const sample = [
+    '# Global Rules',
+    '',
+    '## 保留段',
+    '',
+    '```md',
+    '## Claude 专属',
+    '示例里的标题不删',
+    '```',
+    '',
+    '## Claude 专属',
+    '',
+    '- 仅 Claude 生效',
+    '',
+    '### 子标题',
+    '',
+    '```sh',
+    '## 代码块里的伪标题不会提前结束剔除',
+    '```',
+    '',
+    '## 后续共享段',
+    '',
+    '- 必须保留',
+  ].join('\n');
+
+  const stripped = stripClaudeOnlySections(sample);
+  assert.ok(stripped.includes('示例里的标题不删'), 'fenced code block example must remain intact');
+  assert.equal(stripped.includes('仅 Claude 生效'), false);
+  assert.equal(stripped.includes('### 子标题'), false);
+  assert.equal(stripped.includes('代码块里的伪标题不会提前结束剔除'), false);
+  assert.ok(stripped.includes('## 后续共享段\n\n- 必须保留'));
+
+  const atEof = '# Title\n\n## Keep\n\nok\n\n## Claude 专属\n\n- tail only\n';
+  assert.equal(stripClaudeOnlySections(atEof), '# Title\n\n## Keep\n\nok');
 });
 
 test('Codex-only part keeps the rules that exist only for Codex', () => {
@@ -66,7 +111,7 @@ test('a shared rule edited or added without regenerating fails the check with th
   for (const dir of ['sync', 'codex', 'global-rules', CLAUDE_RULES_DIR]) mkdirSync(join(root, dir), { recursive: true });
   copyFileSync(join(repoRoot, 'sync', 'build-codex-agents.mjs'), join(root, 'sync', 'build-codex-agents.mjs'));
   writeFileSync(join(root, CODEX_ONLY_SOURCE), '# Codex 专属规则\n\nCodex only.\n');
-  writeFileSync(join(root, SHARED_RULES_SOURCE), '# Global Rules\n\n- 第一条。\n');
+  writeFileSync(join(root, SHARED_RULES_SOURCE), '# Global Rules\n\n- 第一条。\n\n## Claude 专属\n\n- 仅 Claude。\n\n## 共享尾段\n\n- 仍共享。\n');
   writeFileSync(join(root, CLAUDE_RULES_DIR, 'b-rule.md'), '# B\n\nrule b\n');
   writeFileSync(join(root, CLAUDE_RULES_DIR, 'agent-dispatch.md'), '# Claude only\n\nhaiku sonnet opus\n');
 
@@ -77,8 +122,10 @@ test('a shared rule edited or added without regenerating fails the check with th
   assert.equal(fresh.status, 0, fresh.stderr);
   assert.match(fresh.stdout, /是最新的/);
   const first = read(root, OUTPUT);
-  assert.ok(first.includes('rule b') && first.includes('第一条') && first.includes('Codex only.'));
+  assert.ok(first.includes('rule b') && first.includes('第一条') && first.includes('Codex only.') && first.includes('仍共享'));
   assert.equal(first.includes('haiku sonnet opus'), false);
+  assert.equal(first.includes('## Claude 专属'), false);
+  assert.equal(first.includes('仅 Claude'), false);
 
   writeFileSync(join(root, CLAUDE_RULES_DIR, 'a-new-rule.md'), '# A\n\nnew shared rule\n');
   let stale = runCli(root, '--check');

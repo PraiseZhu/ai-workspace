@@ -590,3 +590,44 @@ test('总单决策表固定六列，便于按编号核对产品决定', () => {
   const template = readFileSync(new URL('templates/task/task-issue-parent.md', repo), 'utf8');
   assert.match(template, /^## 决策\s+\| 编号 \| 日期 \| 决策 \| 类型 \| 谁定 \| 依据 \|\s+\|(?:---\|){6}$/m);
 });
+
+test('Codex rules drop retired claude-mem, manual regen mantra, and move video-* routing details to video-studio SKILL.md (#419)', () => {
+  const mem = readFileSync(new URL('claude/rules/memory-channel.md', repo), 'utf8');
+  assert.equal(mem.includes('claude-mem'), false, 'memory-channel.md must not retain retired claude-mem wording');
+
+  const claudeMd = readFileSync(new URL('global-rules/CLAUDE.md', repo), 'utf8');
+  assert.equal(claudeMd.includes('node sync/build-codex-agents.mjs --write'), false, 'CLAUDE.md must not retain manual build-codex-agents --write mantra');
+
+  const codex = readFileSync(new URL('global-rules/codex-AGENTS.md', repo), 'utf8');
+  assert.equal(codex.includes('## Claude 专属'), false, 'codex-AGENTS.md must exclude ## Claude 专属');
+  assert.equal(codex.includes('claude-mem'), false, 'codex-AGENTS.md must not contain retired claude-mem');
+
+  const routing = readFileSync(new URL('claude/rules/orca-model-routing.md', repo), 'utf8');
+  const videoClause = routing.split(/\r?\n/).find((line) => line.startsWith('4. '));
+  assert.ok(videoClause, 'orca-model-routing.md must retain clause 4 pointer');
+  assert.ok(videoClause.includes('skills/video-studio/SKILL.md'), 'clause 4 must point to skills/video-studio/SKILL.md');
+  assert.equal(videoClause.includes('video-qc-b'), false, 'video-* details must be moved out of orca-model-routing.md');
+
+  const videoSkill = readFileSync(new URL('skills/video-studio/SKILL.md', repo), 'utf8');
+  for (const detail of [
+    'sync/video-routes.json',
+    '仅装 M4 PRO',
+    '不与 PR 路由混用',
+    'video-director',
+    'video-story',
+    'video-art',
+    'video-make',
+    'video-qc',
+    'video-qc-b',
+    '与 `video-qc` 均过才算过',
+    'video-tweak',
+    '视频工坊自身代码改走 PR',
+    '代码执行会话不兼任',
+    'vs.mjs dispatch',
+    'dispatch record',
+    '未列活停下问',
+    '不借 `praise-*`',
+  ]) {
+    assert.ok(videoSkill.includes(detail), `skills/video-studio/SKILL.md missing moved video-* detail: ${detail}`);
+  }
+});
