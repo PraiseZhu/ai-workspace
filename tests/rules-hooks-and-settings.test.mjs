@@ -163,8 +163,12 @@ test('git-safe-commit.sh defaults to PraiseZhu noreply identity and forbids comp
 
 test('retired hooks/hooks.json has no remaining command/script references', () => {
   assert.equal(existsSync(join(repo, 'claude/hooks/hooks.json')), false);
-  const ha = readFileSync(join(repo, 'claude/commands/harness-audit.md'), 'utf8');
-  assert.equal(ha.includes('hooks/hooks.json'), false);
+  assert.equal(existsSync(join(repo, 'claude/commands/harness-audit.md')), false);
+  for (const name of readdirSync(join(repo, 'claude/commands'))) {
+    if (!name.endsWith('.md')) continue;
+    const body = readFileSync(join(repo, 'claude/commands', name), 'utf8');
+    assert.equal(body.includes('hooks/hooks.json'), false, `claude/commands/${name} still references hooks/hooks.json`);
+  }
   const vh = readFileSync(join(repo, 'claude/scripts/verify-hook-passthrough-fix.sh'), 'utf8');
   assert.equal(vh.includes('hooks/hooks.json'), false);
   assert.equal(vh.includes('JSON_COUNT'), false);

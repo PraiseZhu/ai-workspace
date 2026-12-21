@@ -159,7 +159,7 @@ test('retires the 10 unused C++/Flutter/Kotlin/Gradle commands from the repo and
     assert.equal(existsSync(join(homeDir, '.claude', rel)), false, `${rel} must be removed from ~/.claude`);
   }
   assert.equal(readFileSync(join(commandsDir, 'machine-local.md'), 'utf8'), '# keep me\n');
-  assert.ok(existsSync(join(commandsDir, 'aside.md')), 'other repo commands are still installed');
+  assert.ok(existsSync(join(commandsDir, 'spec1.md')), 'other repo commands are still installed');
 });
 
 test('skipClaudeMd removes only a managed ~/.claude/CLAUDE.md and keeps the other rule links', (t) => {
@@ -1815,4 +1815,183 @@ test('#415: retires dead hooks, installer libs, archived agents and duplicate co
   assert.deepEqual(res2.retiredClaudeFilesRemoved, []);
   assert.deepEqual(res2.retiredClaudeDirsRemoved, ['agents/archived']);
   assert.equal(existsSync(join(claudeDir, 'agents', 'archived')), false);
+});
+
+const KEPT_COMMANDS_416 = [
+  'goal-gd.md',
+  'goal-review.md',
+  'goal.md',
+  'rc.md',
+  'spec1.md',
+  'spec2.md',
+  'spec3.md',
+  '收.md',
+];
+
+const RETIRED_COMMANDS_416 = [
+  'commands/_backups/legacy-shims/agent-sort.md',
+  'commands/_backups/legacy-shims/claw.md',
+  'commands/_backups/legacy-shims/context-budget.md',
+  'commands/_backups/legacy-shims/devfleet.md',
+  'commands/_backups/legacy-shims/docs.md',
+  'commands/_backups/legacy-shims/e2e.md',
+  'commands/_backups/legacy-shims/eval.md',
+  'commands/_backups/legacy-shims/orchestrate.md',
+  'commands/_backups/legacy-shims/prompt-optimize.md',
+  'commands/_backups/legacy-shims/rules-distill.md',
+  'commands/_backups/legacy-shims/tdd.md',
+  'commands/_backups/legacy-shims/verify.md',
+  'commands/aside.md',
+  'commands/build-fix.md',
+  'commands/checkpoint.md',
+  'commands/code-review.md',
+  'commands/evolve.md',
+  'commands/feature-dev.md',
+  'commands/gan-build.md',
+  'commands/gan-design.md',
+  'commands/go-build.md',
+  'commands/go-review.md',
+  'commands/go-test.md',
+  'commands/harness-audit.md',
+  'commands/hookify-configure.md',
+  'commands/hookify-help.md',
+  'commands/hookify-list.md',
+  'commands/hookify.md',
+  'commands/instinct-export.md',
+  'commands/instinct-import.md',
+  'commands/instinct-status.md',
+  'commands/jira.md',
+  'commands/learn-eval.md',
+  'commands/learn.md',
+  'commands/loop-start.md',
+  'commands/loop-status.md',
+  'commands/multi-backend.md',
+  'commands/multi-execute.md',
+  'commands/multi-frontend.md',
+  'commands/multi-plan.md',
+  'commands/multi-workflow.md',
+  'commands/plan.md',
+  'commands/pm2.md',
+  'commands/projects.md',
+  'commands/promote.md',
+  'commands/prp-commit.md',
+  'commands/prp-implement.md',
+  'commands/prp-plan.md',
+  'commands/prp-pr.md',
+  'commands/prp-prd.md',
+  'commands/prune.md',
+  'commands/python-review.md',
+  'commands/quality-gate.md',
+  'commands/refactor-clean.md',
+  'commands/resume-session.md',
+  'commands/review-pr.md',
+  'commands/rust-build.md',
+  'commands/rust-review.md',
+  'commands/rust-test.md',
+  'commands/santa-loop.md',
+  'commands/save-session.md',
+  'commands/sessions.md',
+  'commands/setup-pm.md',
+  'commands/skill-create.md',
+  'commands/skill-health.md',
+  'commands/test-coverage.md',
+  'commands/update-codemaps.md',
+  'commands/update-docs.md',
+];
+
+test('retires 68 unselected slash commands and commands/_backups while keeping the 8 selected commands and machine-local files (#416)', (t) => {
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const repoCommandsDir = join(repoRoot, 'claude', 'commands');
+
+  // Repo claude/commands/ contains exactly the 8 user-selected commands and no subdirectories
+  const repoEntries = readdirSync(repoCommandsDir, { withFileTypes: true });
+  assert.deepEqual(
+    repoEntries.filter((e) => e.isDirectory()).map((e) => e.name),
+    [],
+    'claude/commands must not keep retired subdirectories like _backups',
+  );
+  assert.deepEqual(
+    repoEntries.map((e) => e.name).sort(),
+    [...KEPT_COMMANDS_416].sort(),
+    'claude/commands must match the exact 8 user-selected commands',
+  );
+  for (const kept of KEPT_COMMANDS_416) {
+    assert.equal(RETIRED_CLAUDE_FILES.includes(`commands/${kept}`), false, `kept command ${kept} must not be retired`);
+  }
+  assert.equal(RETIRED_COMMANDS_416.length, 68);
+  for (const rel of RETIRED_COMMANDS_416) {
+    assert.ok(RETIRED_CLAUDE_FILES.includes(rel), `${rel} must be registered in RETIRED_CLAUDE_FILES`);
+    assert.equal(existsSync(join(repoRoot, 'claude', ...rel.split('/'))), false, `${rel} must be deleted from repo`);
+  }
+  const legacyIdx = RETIRED_CLAUDE_DIRS.indexOf('commands/_backups/legacy-shims');
+  const backupsIdx = RETIRED_CLAUDE_DIRS.indexOf('commands/_backups');
+  assert.ok(legacyIdx >= 0 && backupsIdx > legacyIdx, 'commands/_backups/legacy-shims must precede commands/_backups in RETIRED_CLAUDE_DIRS');
+
+  // Case 1: full cleanup (68 retired files + nested _backups dirs with OS junk) while keeping 8 kept commands & machine-local files
+  const root = mkdtempSync(join(tmpdir(), 'harness-retired-416-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const homeDir = join(root, 'home');
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const claudeDir = join(homeDir, '.claude');
+  const commandsDir = join(claudeDir, 'commands');
+
+  for (const rel of RETIRED_COMMANDS_416) {
+    const p = join(claudeDir, ...rel.split('/'));
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, `# retired ${rel}\n`);
+  }
+  writeFileSync(join(commandsDir, '_backups', 'legacy-shims', '.DS_Store'), 'junk');
+  writeFileSync(join(commandsDir, '_backups', '.DS_Store'), 'junk');
+
+  const localCmd = join(commandsDir, 'machine-local.md');
+  const localBak = join(commandsDir, 'code-review.md.bak-severity-20261023');
+  writeFileSync(localCmd, '# local custom command\n');
+  writeFileSync(localBak, '# local backup\n');
+
+  const dry = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, dryRun: true });
+  for (const rel of RETIRED_COMMANDS_416) {
+    assert.ok(dry.retiredClaudeFilesRemoved.includes(rel), `dryRun must report ${rel}`);
+    assert.equal(existsSync(join(claudeDir, ...rel.split('/'))), true, `dryRun must not delete ${rel}`);
+  }
+  assert.ok(dry.retiredClaudeDirsRemoved.includes('commands/_backups/legacy-shims'));
+  assert.ok(dry.retiredClaudeDirsRemoved.includes('commands/_backups'));
+  assert.equal(existsSync(join(commandsDir, '_backups', 'legacy-shims')), true);
+
+  const res = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  for (const rel of RETIRED_COMMANDS_416) {
+    assert.ok(res.retiredClaudeFilesRemoved.includes(rel), `${rel} must be reported as removed`);
+    assert.equal(existsSync(join(claudeDir, ...rel.split('/'))), false, `${rel} must be removed from ~/.claude`);
+  }
+  assert.ok(res.retiredClaudeDirsRemoved.includes('commands/_backups/legacy-shims'));
+  assert.ok(res.retiredClaudeDirsRemoved.includes('commands/_backups'));
+  assert.equal(existsSync(join(commandsDir, '_backups')), false);
+  for (const kept of KEPT_COMMANDS_416) {
+    assert.ok(existsSync(join(commandsDir, kept)), `kept command ${kept} must be installed`);
+  }
+  assert.equal(readFileSync(localCmd, 'utf8'), '# local custom command\n');
+  assert.equal(readFileSync(localBak, 'utf8'), '# local backup\n');
+
+  // Case 2: machine-local file inside commands/_backups/ keeps parent dir alive while still pruning empty legacy-shims/
+  const root2 = mkdtempSync(join(tmpdir(), 'harness-retired-416-local-backup-'));
+  t.after(() => rmSync(root2, { recursive: true, force: true }));
+  const homeDir2 = join(root2, 'home');
+  const aiAgentDir2 = join(homeDir2, 'AI-Agent');
+  const commandsDir2 = join(homeDir2, '.claude', 'commands');
+  mkdirSync(join(commandsDir2, '_backups', 'legacy-shims'), { recursive: true });
+  writeFileSync(join(commandsDir2, '_backups', 'legacy-shims', 'agent-sort.md'), '# retired shim\n');
+  const localInBackups = join(commandsDir2, '_backups', 'my-local-backup.md');
+  writeFileSync(localInBackups, '# keep my local backup\n');
+
+  const resLocal = applyHarnessLive({ homeDir: homeDir2, aiAgentDir: aiAgentDir2, repoRoot });
+  assert.ok(resLocal.retiredClaudeFilesRemoved.includes('commands/_backups/legacy-shims/agent-sort.md'));
+  assert.ok(resLocal.retiredClaudeDirsRemoved.includes('commands/_backups/legacy-shims'));
+  assert.equal(resLocal.retiredClaudeDirsRemoved.includes('commands/_backups'), false);
+  assert.equal(existsSync(join(commandsDir2, '_backups', 'legacy-shims')), false);
+  assert.equal(readFileSync(localInBackups, 'utf8'), '# keep my local backup\n');
+
+  // Removing the machine-local file allows the next sync to clean commands/_backups too
+  rmSync(localInBackups, { force: true });
+  const resLocal2 = applyHarnessLive({ homeDir: homeDir2, aiAgentDir: aiAgentDir2, repoRoot });
+  assert.deepEqual(resLocal2.retiredClaudeDirsRemoved, ['commands/_backups']);
+  assert.equal(existsSync(join(commandsDir2, '_backups')), false);
 });
