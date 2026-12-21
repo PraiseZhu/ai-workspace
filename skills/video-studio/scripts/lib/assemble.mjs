@@ -1,10 +1,12 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
-import { readFilm, readJsonFile, readShots } from './film.mjs';
+import { readFilm, readJsonFile, readShots, sha256File, toPosixRel } from './film.mjs';
 import { countPassthroughFrames, probeMedia, runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 import { loadThresholds } from './qc-program.mjs';
+
+export const ASSEMBLE_CHECK_FILE = 'assemble-check.json';
 
 function resolveCanonicalPath(p) {
   const abs = resolve(p);
@@ -363,6 +365,7 @@ export function assembleFilm({
     : deliveryOut
       ? resolve(deliveryOut)
       : join(dirname(resolvedMasterOut), 'delivery.mp4');
+  const checkOutPath = join(dirname(resolvedMasterOut), ASSEMBLE_CHECK_FILE);
 
   // Guard 1: output paths must never collide with any input (clip, audio track, EDL) or each other
   const inputTargets = [
@@ -389,6 +392,14 @@ export function assembleFilm({
         { target: 'delivery', output: resolvedDeliveryOut, input_role: inp.role, input: inp.path },
       );
     }
+    if (sameFilePath(checkOutPath, inp.path)) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'OUTPUT_CONFLICTS_INPUT',
+        `拼片检查文件路径与输入文件（${inp.role}）相同，拒绝覆盖输入：${checkOutPath}`,
+        { target: 'assemble_check', output: checkOutPath, input_role: inp.role, input: inp.path },
+      );
+    }
   }
   if (resolvedDeliveryOut && sameFilePath(resolvedDeliveryOut, resolvedMasterOut)) {
     throw new VsError(
@@ -397,6 +408,17 @@ export function assembleFilm({
       `交付版输出路径不能与母版输出路径相同：${resolvedDeliveryOut}`,
       { target: 'delivery', output: resolvedDeliveryOut, input_role: 'master', input: resolvedMasterOut },
     );
+  }
+  if (existsSync(checkOutPath)) {
+    const checkSt = lstatSync(checkOutPath);
+    if (checkSt.isSymbolicLink() || !checkSt.isFile()) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'SYMLINK_FORBIDDEN',
+        `拼片检查输出路径不能是软链或目录：${checkOutPath}`,
+        { target: 'assemble_check', path: checkOutPath },
+      );
+    }
   }
 
   // Guard 2: refuse to overwrite existing master/delivery unless --overwrite is explicitly set
@@ -426,13 +448,18 @@ export function assembleFilm({
 
   const tmpMasterPath = makeTempOutputPath(resolvedMasterOut);
   const tmpDeliveryPath = resolvedDeliveryOut ? makeTempOutputPath(resolvedDeliveryOut) : null;
+  const tmpCheckPath = makeTempOutputPath(checkOutPath);
   let masterCommitted = false;
   let deliveryCommitted = false;
+  let checkCommitted = false;
 
   let masterCount;
   let masterProbe;
+  let masterSha256 = null;
+  let deliverySha256 = null;
   let deliveryInfo = null;
   let transitionWindows = [];
+  let assembleCheck = null;
 
   try {
     // Build FFmpeg command:
@@ -551,8 +578,10 @@ export function assembleFilm({
           { delivery: resolvedDeliveryOut, audio_tracks: deliveryProbe.audio_tracks },
         );
       }
+      deliverySha256 = sha256File(tmpDeliveryPath);
       deliveryInfo = {
         path: resolvedDeliveryOut,
+        sha256: deliverySha256,
         codec: deliveryProbe.video?.codec_name || null,
         audio_tracks: deliveryProbe.audio_tracks,
         audio_codec: deliveryProbe.audio_streams[0]?.codec_name || null,
@@ -569,18 +598,76 @@ export function assembleFilm({
       );
     }
 
+    masterSha256 = sha256File(tmpMasterPath);
+    assembleCheck = {
+      schema: 1,
+      type: 'assemble_check',
+      pass: true,
+      auto_pass: true,
+      edl: toPosixRel(baseDir, resolvedEdlPath),
+      fps,
+      resolution: `${outW}x${outH}`,
+      total_frames: totalExpectedFrames,
+      total_duration_sec: Number(totalDurationSec.toFixed(4)),
+      master: {
+        path: toPosixRel(baseDir, resolvedMasterOut),
+        sha256: masterSha256,
+        codec: masterProbe.video?.codec_name || null,
+        pix_fmt: masterProbe.video?.pix_fmt || null,
+        frames: masterCount.frameCount,
+        expected_frames: totalExpectedFrames,
+        audio_tracks: masterProbe.audio_tracks,
+        audio_codec: masterProbe.audio_streams[0]?.codec_name || null,
+        duration_sec: masterProbe.duration_sec,
+      },
+      delivery: deliveryInfo
+        ? {
+            path: toPosixRel(baseDir, resolvedDeliveryOut),
+            sha256: deliverySha256,
+            codec: deliveryInfo.codec,
+            audio_tracks: deliveryInfo.audio_tracks,
+            audio_codec: deliveryInfo.audio_codec,
+            duration_sec: deliveryInfo.duration_sec,
+          }
+        : null,
+      clips_count: preparedClips.length,
+      cut_points: cutPoints,
+      transition_windows: transitionWindows.map((w) => ({
+        index: w.index,
+        from_shot: w.from_shot,
+        to_shot: w.to_shot,
+        cut_frame: w.cut_frame,
+        range_frames: w.range_frames,
+        dir: toPosixRel(baseDir, w.dir),
+      })),
+      speed_warnings: speedWarnings,
+      checks: {
+        clips_frame_count: true,
+        master_frame_count: true,
+        master_audio_tracks: true,
+        delivery_audio_tracks: resolvedDeliveryOut ? true : null,
+      },
+      checked_at: new Date().toISOString(),
+    };
+    writeFileSync(tmpCheckPath, `${JSON.stringify(assembleCheck, null, 2)}\n`, 'utf8');
+
     renameSync(tmpMasterPath, resolvedMasterOut);
     masterCommitted = true;
     if (resolvedDeliveryOut) {
       renameSync(tmpDeliveryPath, resolvedDeliveryOut);
       deliveryCommitted = true;
     }
+    renameSync(tmpCheckPath, checkOutPath);
+    checkCommitted = true;
   } catch (err) {
     if (!masterCommitted) {
       rmSync(tmpMasterPath, { force: true });
     }
     if (tmpDeliveryPath && !deliveryCommitted) {
       rmSync(tmpDeliveryPath, { force: true });
+    }
+    if (!checkCommitted) {
+      rmSync(tmpCheckPath, { force: true });
     }
     throw err;
   }
@@ -600,6 +687,7 @@ export function assembleFilm({
     speed_warnings: speedWarnings,
     master: {
       path: resolvedMasterOut,
+      sha256: masterSha256,
       codec: masterProbe.video?.codec_name || null,
       pix_fmt: masterProbe.video?.pix_fmt || null,
       frames: masterCount.frameCount,
@@ -609,5 +697,7 @@ export function assembleFilm({
     },
     delivery: deliveryInfo,
     transition_windows: transitionWindows,
+    check_file: checkOutPath,
+    assemble_check: assembleCheck,
   };
 }

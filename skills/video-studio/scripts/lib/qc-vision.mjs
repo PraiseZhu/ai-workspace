@@ -8,6 +8,7 @@ import {
   appendFileSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -19,6 +20,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
+import { ASSEMBLE_CHECK_FILE } from './assemble.mjs';
 import { buildLineageIndex, readOrders, traceLineage } from './audit.mjs';
 import { buildShotContract } from './contract.mjs';
 import {
@@ -29,6 +31,7 @@ import {
   readShots,
   sha256Buffer,
   sha256File,
+  toPosixRel,
 } from './film.mjs';
 import { decodeFramesRgb, probeMedia, runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError, resolveVideoLibraryDir } from './paths.mjs';
@@ -667,15 +670,84 @@ export function programVisionQuestions(program, { referenceFile = null } = {}) {
   return out;
 }
 
-export function buildQuestions({ packId, kind, items, contract, shot, suspiciousItems = [], programQuestions = [], extraRules = [] }) {
+const FLASH_QUESTION_RE = /白闪|黑闪|闪帧|flash|black_flash|white_flash/i;
+const TRANSITION_QUESTION_RE = /转场|过场|跳变|回跳|穿插|transition|jump|motion_distortion/i;
+const CHAR_STYLE_WARMTH_RE =
+  /人物|角色|主角|脸型|五官|轮廓|头身比|年龄感|走样|外套|服饰|手指数|画风|厚涂|平涂|描边|笔触|暖光|冷暖|主光源|光线|色调|亮度|painterly|flat_cel|warmth|silhouette|face_shape|likeness|character|^style\.|^bible\.|^film\./i;
+
+export function shotHasCharacters(shot) {
+  if (!shot || typeof shot !== 'object') return false;
+  if (shot.face_closeup || shot.hands_visible) return true;
+  if (Array.isArray(shot.characters) && shot.characters.length > 0) return true;
+  if (
+    typeof shot.character_count === 'number' &&
+    Number.isFinite(shot.character_count) &&
+    shot.character_count > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isImagePureBlack(img, { maxAvgLuma = 12, maxPixelLuma = 16, maxNonBlackRatio = 0.01 } = {}) {
+  if (!img || !img.data || !img.width || !img.height) return false;
+  const pixels = img.width * img.height;
+  if (pixels <= 0 || img.data.length < pixels * 3) return false;
+  let lumaSum = 0;
+  let nonBlack = 0;
+  for (let i = 0; i < pixels * 3; i += 3) {
+    const luma = 0.299 * img.data[i] + 0.587 * img.data[i + 1] + 0.114 * img.data[i + 2];
+    lumaSum += luma;
+    if (luma > maxPixelLuma) nonBlack += 1;
+  }
+  return lumaSum / pixels <= maxAvgLuma && nonBlack / pixels <= maxNonBlackRatio;
+}
+
+export function isPureBlackNoCharacterShot({ shot, inputImages = [] } = {}) {
+  if (String(shot?.mode || '').trim().toUpperCase() !== 'C') return false;
+  if (shotHasCharacters(shot)) return false;
+  if (!Array.isArray(inputImages) || inputImages.length === 0) return false;
+  return inputImages.every((img) => isImagePureBlack(img));
+}
+
+function shouldDropForPureBlackTransition(q) {
+  const src = String(q?.source || '').trim();
+  const text = `${src} ${String(q?.question || '')}`;
+  if (src === 'hands.count' || src === 'face.closeup' || src === `${PROGRAM_VISION_SOURCE_PREFIX}ref_stats`) {
+    return true;
+  }
+  if (src.startsWith('program.suspicious.')) return false;
+  const isFlashOrTransition = FLASH_QUESTION_RE.test(text) || TRANSITION_QUESTION_RE.test(text);
+  const isCharStyleWarmth = CHAR_STYLE_WARMTH_RE.test(src) || CHAR_STYLE_WARMTH_RE.test(String(q?.question || ''));
+  if (src.startsWith('shot.')) {
+    return !isFlashOrTransition && isCharStyleWarmth;
+  }
+  // 来自 bible / film 设定卡与片子级画风铁律的条目，在纯黑无角色过场里只保留明确讲闪帧/转场的规则
+  return !isFlashOrTransition || isCharStyleWarmth;
+}
+
+export function buildQuestions({
+  packId,
+  kind,
+  items,
+  contract,
+  shot,
+  suspiciousItems = [],
+  programQuestions = [],
+  extraRules = [],
+  pureBlackNoCharacter = false,
+}) {
   const questions = [];
   let n = 0;
   const add = (q) => {
     n += 1;
     questions.push({ id: `Q${String(n).padStart(2, '0')}`, ...q });
   };
-  for (const q of contractVisionQuestions(contract?.items || [])) add(q);
-  if (shot?.hands_visible) {
+  for (const q of contractVisionQuestions(contract?.items || [])) {
+    if (pureBlackNoCharacter && shouldDropForPureBlackTransition(q)) continue;
+    add(q);
+  }
+  if (shot?.hands_visible && !pureBlackNoCharacter) {
     add({
       source: 'hands.count',
       kind: 'never',
@@ -686,7 +758,29 @@ export function buildQuestions({ packId, kind, items, contract, shot, suspicious
     add({ source: `program.suspicious.${s}`, kind: 'never', question: `条目 ${s} 有没有闪、跳、变形？` });
   }
   // 程序检查的看图确认题（program.json 的 vision_questions）：只写中性题面和对照用的参考图，不写测出的数值和程序结论
-  for (const q of programQuestions) add({ source: q.source, kind: q.kind || 'must', question: q.question });
+  for (const q of programQuestions) {
+    if (pureBlackNoCharacter && shouldDropForPureBlackTransition(q)) continue;
+    add({ source: q.source, kind: q.kind || 'must', question: q.question });
+  }
+  // 纯黑无角色 mode C 过场：过滤掉人物、画风、暖光题后，确保黑闪/白闪与转场题照常出
+  if (pureBlackNoCharacter) {
+    const hasFlash = questions.some((q) => FLASH_QUESTION_RE.test(`${q.source} ${q.question}`));
+    if (!hasFlash) {
+      add({
+        source: 'flash',
+        kind: 'never',
+        question: '画面是否出现异常白闪、黑闪或非预期的亮度突跳？',
+      });
+    }
+    const hasTransition = questions.some((q) => TRANSITION_QUESTION_RE.test(`${q.source} ${q.question}`));
+    if (!hasTransition) {
+      add({
+        source: 'motion_distortion',
+        kind: 'must',
+        question: '本镜纯黑过场与转场衔接是否平滑自然，没有转场破绽或画面跳变？',
+      });
+    }
+  }
   return {
     schema: VISION_SCHEMA,
     pack_id: packId,
@@ -928,11 +1022,6 @@ export function buildQcPack({
   const packId = newPackId();
   // 本次的程序检查结果：视频取可疑帧；有看图确认题时变成题目，亮度冷暖题附本镜参考帧作对照
   const programReport = readProgramReport(dir, shotId, att);
-  const heroRel = String(shot?.targets?.hero_image || '').trim();
-  const heroAbs = heroRel ? resolve(dir, heroRel) : null;
-  const hasRefStatsQuestion = (programReport?.data?.vision_questions || []).some((q) => q?.id === 'ref_stats');
-  const referenceName = hasRefStatsQuestion && heroAbs && existsSync(heroAbs) ? 'reference-ref_stats.png' : null;
-  const programQuestions = programVisionQuestions(programReport?.data, { referenceFile: referenceName });
   const inputs = [];
   const entries = []; // { kind: 'input'|'canary', img?, frame?, zoom, input_index }
 
@@ -972,6 +1061,19 @@ export function buildQcPack({
       });
     }
   }
+
+  const pureBlackNoChar = isPureBlackNoCharacterShot({
+    shot,
+    inputImages: entries.map((e) => e.img),
+  });
+  const heroRel = String(shot?.targets?.hero_image || '').trim();
+  const heroAbs = heroRel ? resolve(dir, heroRel) : null;
+  const hasRefStatsQuestion =
+    !pureBlackNoChar && (programReport?.data?.vision_questions || []).some((q) => q?.id === 'ref_stats');
+  const referenceName = hasRefStatsQuestion && heroAbs && existsSync(heroAbs) ? 'reference-ref_stats.png' : null;
+  const programQuestions = programVisionQuestions(programReport?.data, { referenceFile: referenceName }).filter(
+    (q) => !(pureBlackNoChar && q.program_question_id === 'ref_stats'),
+  );
 
   // 对照图：从考卷「有问题」的看图题里抽 1 张，插在随机位置，包里不标是哪张。
   const canary = selectCanary(libDir, {
@@ -1070,6 +1172,7 @@ export function buildQcPack({
       suspiciousItems: suspiciousIds,
       programQuestions,
       extraRules: pageRule,
+      pureBlackNoCharacter: pureBlackNoChar,
     });
     let referenceSha = null;
     if (referenceName) {
@@ -1089,6 +1192,7 @@ export function buildQcPack({
       kind,
       stage,
       required_routes: requiredQcRoutes(shot, stage),
+      ...(pureBlackNoChar ? { pure_black_transition: true } : {}),
       created_at: new Date().toISOString(),
       pack_dir: relative(dir, packDir).split(sep).join('/'),
       contract_sha256: contract.contract_sha256,
@@ -1497,6 +1601,75 @@ function cropsFor(key, packDirRel) {
   return out;
 }
 
+// 整片母版交接窗口包（kind: transition）改认 assemble.mjs 产出的拼片检查结果（assemble-check.json），
+// 不要求单镜头 program.json；必须文件存在、非软链、pass 为 true、checks 全过、且 master.sha256 与本次验片母版一致。
+export function readAssembleCheckForMaster(filmDir, key) {
+  const dir = resolve(filmDir);
+  const inputFile = key?.inputs?.[0]?.file;
+  const expectedSha = String(key?.inputs?.[0]?.sha256 || '').trim().toLowerCase();
+  const candidates = [];
+  if (typeof inputFile === 'string' && inputFile.trim()) {
+    candidates.push(join(dirname(resolve(dir, inputFile)), ASSEMBLE_CHECK_FILE));
+  }
+  const defaultEditCheck = join(dir, 'edit', ASSEMBLE_CHECK_FILE);
+  if (!candidates.includes(defaultEditCheck)) candidates.push(defaultEditCheck);
+
+  let foundPath = null;
+  for (const p of candidates) {
+    if (existsSync(p)) {
+      foundPath = p;
+      break;
+    }
+  }
+  if (!foundPath) {
+    return { valid: false, reason: '整片母版缺少拼片检查结果 assemble-check.json（请运行 vs.mjs assemble）' };
+  }
+  let st;
+  try {
+    st = lstatSync(foundPath);
+  } catch {
+    return { valid: false, reason: '无法读取拼片检查结果 assemble-check.json' };
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return { valid: false, reason: '拼片检查结果 assemble-check.json 不能是软链或目录' };
+  }
+  let data;
+  try {
+    data = JSON.parse(readFileSync(foundPath, 'utf8'));
+  } catch {
+    return { valid: false, reason: '拼片检查结果 assemble-check.json 不是合法 JSON' };
+  }
+  if (!data || typeof data !== 'object' || data.schema !== 1 || data.type !== 'assemble_check') {
+    return { valid: false, reason: '拼片检查结果 assemble-check.json 格式不对（schema / type）' };
+  }
+  if (data.pass !== true) {
+    return { valid: false, reason: '拼片检查结果 assemble-check.json 未通过（pass 不是 true）' };
+  }
+  const checks = data.checks;
+  if (
+    !checks ||
+    checks.clips_frame_count !== true ||
+    checks.master_frame_count !== true ||
+    checks.master_audio_tracks !== true ||
+    (checks.delivery_audio_tracks !== null && checks.delivery_audio_tracks !== true)
+  ) {
+    return { valid: false, reason: '拼片检查结果 assemble-check.json 存在未通过的检查项' };
+  }
+  const actualSha = String(data.master?.sha256 || '').trim().toLowerCase();
+  if (!expectedSha || !actualSha || actualSha !== expectedSha) {
+    return {
+      valid: false,
+      reason: '拼片检查结果 assemble-check.json 绑定的母版指纹与本次验片母版不一致（母版已更新，请重新拼片或重验）',
+    };
+  }
+  return {
+    valid: true,
+    path: foundPath,
+    relPath: toPosixRel(dir, foundPath),
+    data,
+  };
+}
+
 // 程序检查只因看图确认题没自动放行，且这些题都进了这次验片包：所有必需路由作答后由看图结论接手
 // （答「不过」的题照常记缺陷，见上面的 answers 循环）。以下任一条不满足都照旧记 needs_human：
 // 程序检查有未校准项、判不过或有缺陷；包是旧包（key 里没有题目映射）；出包后 program.json 又变了；
@@ -1510,11 +1683,16 @@ function programVisionAnswered(program, key) {
     (Array.isArray(data.uncalibrated_items) && data.uncalibrated_items.length > 0);
   if (uncal) return false;
   if (Array.isArray(data.defects) && data.defects.length > 0) return false;
-  const vqs = Array.isArray(data.vision_questions) ? data.vision_questions : [];
-  if (vqs.length === 0) return false;
-  const mapped = Array.isArray(key?.program_questions) ? key.program_questions : [];
-  if (mapped.length === 0 || !key.program_sha256) return false;
+  const allVqs = Array.isArray(data.vision_questions) ? data.vision_questions : [];
+  if (allVqs.length === 0) return false;
+  if (!key?.program_sha256) return false;
   if (sha256File(program.path) !== key.program_sha256) return false;
+  const vqs = key?.pure_black_transition
+    ? allVqs.filter((v) => String(v?.id || '').trim() !== 'ref_stats')
+    : allVqs;
+  if (vqs.length === 0) return true;
+  const mapped = Array.isArray(key?.program_questions) ? key.program_questions : [];
+  if (mapped.length === 0) return false;
   const qids = new Set(key.question_ids || []);
   const covered = new Set(mapped.filter((q) => qids.has(q.question_id)).map((q) => q.program_question_id));
   return vqs.every((v) => covered.has(String(v?.id || '').trim()));
@@ -1538,6 +1716,7 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   // 结论绑定出包时的契约指纹（验片员看的是那一版题目）；契约之后再改，下单门禁按 CONTRACT_CHANGED 拦。
   const contractSha = k.contract_sha256;
   const program = readProgramReport(dir, shotId, att);
+  const assembleCheck = k.kind === 'transition' && !program ? readAssembleCheckForMaster(dir, k) : null;
   const stage = QC_STAGES.includes(k.stage) ? k.stage : DEFAULT_QC_STAGE;
   const required = requiredQcRoutes(shot, stage);
   // 脸部特写的候选版只过了 video-qc：选它当定稿后要按 final 重出包、两路都验，才算这一镜过。
@@ -1569,6 +1748,17 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
             : {}),
         }
       : null,
+    ...(assembleCheck?.valid
+      ? {
+          assemble_check: {
+            file: assembleCheck.relPath,
+            pass: true,
+            master_sha256: assembleCheck.data.master.sha256,
+            cut_points: assembleCheck.data.cut_points || [],
+            checked_at: assembleCheck.data.checked_at || null,
+          },
+        }
+      : {}),
     vision: records.map((r) => ({
       route: r.route,
       model_readback: r.model_readback,
@@ -1689,7 +1879,18 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   }
   const programVisionResolved = program ? programVisionAnswered(program, k) : false;
   if (!program) {
-    needsHuman.push({ item: 'program', label: '待你看', reason: '这一镜还没有程序检查结果 program.json', crops: [] });
+    if (k.kind === 'transition') {
+      if (!assembleCheck?.valid) {
+        needsHuman.push({
+          item: 'program',
+          label: '待你看',
+          reason: assembleCheck?.reason || '整片母版缺少拼片检查结果 assemble-check.json',
+          crops: [],
+        });
+      }
+    } else {
+      needsHuman.push({ item: 'program', label: '待你看', reason: '这一镜还没有程序检查结果 program.json', crops: [] });
+    }
   } else if (
     program.data.auto_pass !== true &&
     !defects.some((d) => d.source === 'program') &&

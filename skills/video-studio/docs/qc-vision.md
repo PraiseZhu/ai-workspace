@@ -43,10 +43,11 @@ vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|
 1. **白边编号**：每张图外加一圈白边，顶部 80 像素白带上印 4 位随机编号，不盖住画面。同一条目的所有图编号相同，同一包里编号互不相同。
 2. **关键帧**：每张图一个条目，`<条目>-0.png` 是整图（长边 1200），`-1` 到 `-4` 是四角各 60% 的放大图（左上、右上、左下、右下）。不给 `--image` 时取这一镜最近一次收取的关键帧。
 3. **视频**：不给 `--video` 时取这一镜最近一条视频来路（视频单收取、做法 C 渲染，或 `order trim` 裁出的派生片段，按账本顺序取最后一条）。程序检查 `program.json` 标出的可疑帧全收；另外每 6 帧抽 1 帧；`hands_visible` 的镜头每 12 帧那张另出 2×2 放大图；`camera_move` 的镜头在运动段（`camera_move.frames` 或全段）每 4 帧 1 张。按时间顺序每 6 格拼一页 `page-XX.png`，每格白边印该条目的编号。
-4. **交接窗口**（`--kind transition`）：`--cuts` 每个剪辑点前后各 0.5 秒的帧全收，版式同视频。
-5. **对照图**：从考卷里抽 1 张答案为「有问题」的看图题（关键帧默认抽 `hands`，可用 `--canary-suite` 指定），按同样格式混进包里随机位置。包里不标是哪张；验片员要在它的 `defects` 里报出那道题的缺陷类型才算判出。
-6. **`questions.json`**：规则（含放大说明：验片员可以自己再放大、裁剪包里的图来看，只读、临时图放 `out/zoom/` 并在交卷前删掉；考卷用同一句，`ZOOM_RULE`）、缺陷词表、条目和图片清单、题目。契约里 `detector: vision` 的每一条变成一道题；`hands_visible` 的镜头加「逐只数手指」；程序标的可疑帧问「条目 Fxx 有没有闪、跳、变形」（只写条目号，不写帧号）；这一次（`qc/<镜头>/v<N>/program.json`）的程序检查写了看图确认题（`vision_questions`）时，每道变成一道题（见下文「程序检查的看图确认题」）。规则写明题目只针对本镜条目：每个条目单独对照题目判断，答 `false` 时 `items` 写出不满足的条目编号（至少一个）；同时写明这条只管答题，每个条目的缺陷照常逐个查、写进自己的 `defects`（不写「不属于本镜的只报缺陷」一类的话，#291 实测那样会让验片员不查对照图）。规则不提对照图，也不点明是哪张。另附答卷格式。
-7. **不含答案**：包里只有图片和 `questions.json`。图片只写 IHDR/IDAT/IEND，不带任何文字块；文件名是中性的条目号；编号只印在图上，不出现在任何文字里。
+4. **交接窗口**（`--kind transition`）：`--cuts` 每个剪辑点前后各 0.5 秒的帧全收，版式同视频。整片母版交接窗口包改认拼片步骤写入的 `edit/assemble-check.json`（与母版同目录，校验 `schema: 1`、`type: "assemble_check"`、`pass: true`、`checks` 全过且 `master.sha256` 等于本次验片母版指纹），不再要求单镜头 `program.json`；拼片检查文件缺失、损坏或母版指纹不符时仍记 `needs_human: ["program"]`。普通单镜头视频包（`--kind video`）与关键帧包（`--kind keyframe`）不认拼片检查文件，缺 `program.json` 时仍记 `needs_human: ["program"]`。
+5. **纯黑无角色过场出题**：镜头为做法 C（`mode: "C"`）、契约/镜头没有角色（无 `characters`、`character_count <= 0` 且 `hands_visible`、`face_closeup` 均为假），且本次入包帧全部纯黑（平均亮度 ≤ 12 且非黑像素占比 ≤ 1%）时，`qc pack` 不注入人物、画风、暖光类题目（含 `bible.*` / `film.*` 角色画风铁律与 `program.vision.ref_stats` 及参考帧），黑闪、白闪与转场类题目照常出（镜头自写规则与可疑帧题照常保留，无对应规则时自动补齐黑闪/白闪与转场题），并在 `key.json` 记 `pure_black_transition: true`。镜头只要包含角色或画面不全黑，原有全部题目照常出。
+6. **对照图**：从考卷里抽 1 张答案为「有问题」的看图题（关键帧默认抽 `hands`，可用 `--canary-suite` 指定），按同样格式混进包里随机位置。包里不标是哪张；验片员要在它的 `defects` 里报出那道题的缺陷类型才算判出。
+7. **`questions.json`**：规则（含放大说明：验片员可以自己再放大、裁剪包里的图来看，只读、临时图放 `out/zoom/` 并在交卷前删掉；考卷用同一句，`ZOOM_RULE`）、缺陷词表、条目和图片清单、题目。契约里 `detector: vision` 的每一条变成一道题；`hands_visible` 的镜头加「逐只数手指」；程序标的可疑帧问「条目 Fxx 有没有闪、跳、变形」（只写条目号，不写帧号）；这一次（`qc/<镜头>/v<N>/program.json`）的程序检查写了看图确认题（`vision_questions`）时，每道变成一道题（见下文「程序检查的看图确认题」）。规则写明题目只针对本镜条目：每个条目单独对照题目判断，答 `false` 时 `items` 写出不满足的条目编号（至少一个）；同时写明这条只管答题，每个条目的缺陷照常逐个查、写进自己的 `defects`（不写「不属于本镜的只报缺陷」一类的话，#291 实测那样会让验片员不查对照图）。规则不提对照图，也不点明是哪张。另附答卷格式。
+8. **不含答案**：包里只有图片和 `questions.json`。图片只写 IHDR/IDAT/IEND，不带任何文字块；文件名是中性的条目号；编号只印在图上，不出现在任何文字里。
 
 ### 程序检查的看图确认题
 
@@ -97,7 +98,7 @@ vs.mjs qc record --film <目录> --shot <镜头号> --attempt <N> --vision <visi
 | `result` | 条件 |
 |---|---|
 | `invalid` | 最近一份报告无效；写 `valid: false`、`invalid_reason`、`recorded_at`，视频对账据此 30 分钟后提醒导演换候选重验 |
-| `needs_human` | 同一镜连续 2 份无效（`needs_human: ["vision_report"]`）；或者没有缺陷、但有检查项没考过、程序检查不自动放行（只因看图确认题、且题都进包答「过」的除外，见上文「程序检查的看图确认题」）、来路有 `ROUTE_DRIFT` |
+| `needs_human` | 同一镜连续 2 份无效（`needs_human: ["vision_report"]`）；或者没有缺陷、但有检查项没考过、单镜头缺 `program.json` 或程序检查不自动放行（只因看图确认题、且题都进包答「过」的除外，见上文「程序检查的看图确认题」；整片母版 `kind: transition` 改认与母版指纹匹配的 `edit/assemble-check.json`）、来路有 `ROUTE_DRIFT` |
 | `pending` | 还缺必须的验片员（`required_routes`）：`video-qc` 必须有；`face_closeup` 的定稿版和样片还要 `video-qc-b`，两位都过才算过；候选版只要 `video-qc` |
 | `fail` | 验片员在本镜条目上报了缺陷、题目答「不过」且 `items` 里有本镜条目，或程序检查有缺陷（对照图条目的缺陷、只因对照图答「不过」的题都不进本镜 `defects`，也就不进 `repair plan`；题目缺陷的 `items` 只留本镜条目；旧包没要求 `items` 的「不过」照旧整题计入）；`defects[].type` 按缺陷表 id 归一（题目按出题来源归：`hands.count` → `hands_count`、`style.flat_cel` → `style_drift`、可疑帧题 → `motion_distortion`、程序检查的亮度冷暖题 `program.vision.ref_stats` → `style_drift`，归不上的原样保留，`repair plan` 会按新缺陷找用户），交 `repair plan` |
 | `pass` | 以上都没有 |

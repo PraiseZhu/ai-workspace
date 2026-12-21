@@ -9,7 +9,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, relative } from 'node:path';
-import { extractTransitionWindows } from '../scripts/lib/assemble.mjs';
+import { ASSEMBLE_CHECK_FILE, extractTransitionWindows } from '../scripts/lib/assemble.mjs';
+import { sha256File } from '../scripts/lib/film.mjs';
 import { countPassthroughFrames, probeMedia, runFfmpegCommand } from '../scripts/lib/frames.mjs';
 import { createTempEnv, runVs } from './fixtures/helpers.mjs';
 import { generateAudioTrack, generateSmoothClip, skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
@@ -562,6 +563,80 @@ test('assemble sanitizes transition window shot names against path traversal and
         ),
       (err) => err?.exitCode === 3 && err?.ruleCode === 'TRANSITION_DIR_ESCAPE',
     );
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('#406 SC2 assemble writes assemble-check.json bound to master sha256 and cut points, and rejects symlink check target', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const tmp = createTempEnv('vs-assemble-check-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    mkdirSync(join(filmDir, 'edit'), { recursive: true });
+    mkdirSync(join(filmDir, 'shots', 'S01'), { recursive: true });
+    mkdirSync(join(filmDir, 'audio'), { recursive: true });
+
+    const musicPath = generateAudioTrack(join(filmDir, 'audio', 'music.wav'), {
+      freqHz: 880,
+      durationSec: 3,
+    });
+    const clipPath = generateSmoothClip(join(filmDir, 'shots', 'S01', 'clip.mp4'), {
+      frames: 24,
+      fps: 24,
+      audioFreqHz: 440,
+    });
+    const edlPath = join(filmDir, 'edit', 'edl.json');
+    writeFileSync(
+      edlPath,
+      JSON.stringify(
+        {
+          schema: 1,
+          fps: 24,
+          resolution: '320x180',
+          audio_track: 'audio/music.wav',
+          clips: [
+            { shot: 'S01', file: 'shots/S01/clip.mp4', expected_frames: 24 },
+            { shot: 'S02', type: 'black', expected_frames: 24 },
+          ],
+        },
+        null,
+        2,
+      ),
+    );
+    const env = { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: join(tmp.root, 'missing-local.json') };
+    const res = runVs(['assemble', '--film', filmDir, '--json'], env);
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    const out = JSON.parse(res.stdout);
+
+    const checkPath = join(filmDir, 'edit', ASSEMBLE_CHECK_FILE);
+    assert.equal(out.check_file, checkPath);
+    assert.ok(existsSync(checkPath), 'assemble-check.json must be written next to master.mov');
+    const checkDoc = JSON.parse(readFileSync(checkPath, 'utf8'));
+    assert.equal(checkDoc.schema, 1);
+    assert.equal(checkDoc.type, 'assemble_check');
+    assert.equal(checkDoc.pass, true);
+    assert.equal(checkDoc.auto_pass, true);
+    assert.equal(checkDoc.master.sha256, sha256File(out.master.path));
+    assert.equal(checkDoc.cut_points.length, 1);
+    assert.deepEqual(checkDoc.cut_points[0], { frame: 24, from_shot: 'S01', to_shot: 'S02' });
+    assert.equal(checkDoc.checks.clips_frame_count, true);
+    assert.equal(checkDoc.checks.master_frame_count, true);
+    assert.equal(checkDoc.checks.master_audio_tracks, true);
+    assert.equal(checkDoc.checks.delivery_audio_tracks, true);
+
+    // Symlink at assemble-check.json must be rejected
+    const outside = join(tmp.root, 'outside.json');
+    writeFileSync(outside, '{}');
+    const badMaster = join(tmp.root, 'bad-edit', 'master.mov');
+    mkdirSync(join(tmp.root, 'bad-edit'), { recursive: true });
+    symlinkSync(outside, join(tmp.root, 'bad-edit', ASSEMBLE_CHECK_FILE));
+    const rSym = runVs(
+      ['assemble', '--film', filmDir, '--master', badMaster, '--master-only', '--json'],
+      env,
+    );
+    assert.equal(rSym.status, 3);
+    assert.equal(JSON.parse(rSym.stdout).code, 'SYMLINK_FORBIDDEN');
   } finally {
     tmp.cleanup();
   }

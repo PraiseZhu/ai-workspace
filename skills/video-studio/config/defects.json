@@ -45,6 +45,7 @@
         "face_drift",
         "duplicate_character"
       ],
+      "rule_prefixes": ["bible.", "film.char."],
       "stage": "keyframe",
       "category": "image",
       "detect": "看图：逐条对特征清单，两位验片都过",
@@ -60,9 +61,11 @@
       "aliases": [
         "画风跑偏（描边平涂 vs 厚涂）",
         "style.flat_cel",
+        "style.painterly_volume",
         "画风不一致",
         "描边平涂"
       ],
+      "rule_prefixes": ["style.", "film."],
       "stage": "keyframe",
       "category": "image",
       "detect": "看图：和原片参考帧并排；程序：亮度冷暖差",
@@ -75,7 +78,14 @@
     {
       "id": "motion_distortion",
       "name": "远近变形、转场破绽、手被切",
-      "aliases": ["远近变形", "转场破绽", "手被切", "spike", "镜头内突变"],
+      "aliases": [
+        "远近变形",
+        "转场破绽",
+        "手被切",
+        "spike",
+        "镜头内突变",
+        "action_incomplete"
+      ],
       "stage": "video",
       "category": "video",
       "detect": "程序：镜头内突变；看图：运动段密抽",

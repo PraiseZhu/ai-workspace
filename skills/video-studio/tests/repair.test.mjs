@@ -398,3 +398,56 @@ test('P1-3 & P3-1 regressions: H3 failure after prior video QC report triggers S
     tmp.cleanup();
   }
 });
+
+test('#406 SC3 repair plan maps qc-vision rule codes & action_incomplete and still rejects unknown foo.bar', () => {
+  const tmp = createTempEnv('vs-repair-406-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+
+    const cases = [
+      { code: 'style.painterly_volume', expectedId: 'style_drift', kind: 'keyframe' },
+      { code: 'bible.face_shape', expectedId: 'character_drift', kind: 'keyframe' },
+      { code: 'film.warmth', expectedId: 'style_drift', kind: 'keyframe' },
+      { code: 'film.char.dad.1', expectedId: 'character_drift', kind: 'keyframe' },
+      { code: 'action_incomplete', expectedId: 'motion_distortion', kind: 'video' },
+    ];
+
+    for (let i = 0; i < cases.length; i += 1) {
+      const c = cases[i];
+      const repPath = writeQcReport(filmDir, 'S06', i + 10, {
+        kind: c.kind,
+        defects: [{ type: c.code, source: 'video-qc', note: `rule ${c.code}` }],
+      });
+      const res = runVs(
+        ['repair', 'plan', '--film', filmDir, '--shot', 'S06', '--report', repPath, '--json'],
+        tmp.env,
+      );
+      assert.equal(res.status, 0, `${c.code}: ${res.stderr || res.stdout}`);
+      const out = JSON.parse(res.stdout);
+      assert.equal(out.ok, true);
+      assert.equal(out.primary_action.defect_id, c.expectedId, `${c.code} -> ${c.expectedId}`);
+      assert.equal(typeof out.primary_action.fix, 'string');
+      assert.ok(out.primary_action.fix.length > 0, `${c.code} should return a concrete fix`);
+    }
+
+    // Unregistered codes and bare prefixes without suffix must still fail with NEW_DEFECT_TYPE
+    for (const unknown of ['foo.bar', 'bible.', 'film.', 'style.']) {
+      const repPath = writeQcReport(filmDir, 'S07', 20, {
+        kind: 'keyframe',
+        defects: [unknown],
+      });
+      const res = runVs(
+        ['repair', 'plan', '--film', filmDir, '--shot', 'S07', '--report', repPath, '--json'],
+        tmp.env,
+      );
+      assert.equal(res.status, 3, `${unknown} must exit 3, got ${res.status}: ${res.stdout}`);
+      const out = JSON.parse(res.stdout);
+      assert.equal(out.ok, false);
+      assert.equal(out.code, 'NEW_DEFECT_TYPE');
+      assert.equal(out.defect, unknown);
+    }
+  } finally {
+    tmp.cleanup();
+  }
+});

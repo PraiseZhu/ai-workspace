@@ -16,6 +16,17 @@
 - `fix_1` / `fix_2`：第 1 次与第 2 次的对症修法
 - `max_attempts`：返修上限（`null` 表示不花积分、不限次数，如 `av_sync` 音画差）
 - `video_ladder`：是否走视频类固定返修顺序
+- `aliases` / `rule_prefixes`：别名与 `qc-vision` 规则码前缀映射
+
+### 规则码映射规则
+
+`resolveDefect` 先按完整 `id` / `name` / `aliases` 精确匹配，未命中再按 `rule_prefixes` 做最长前缀匹配（前缀后必须有非空子段，裸前缀如 `bible.`、`film.` 不匹配）：
+
+- `style.painterly_volume`、`style.flat_cel`、`style.*` → `style_drift`（画风跑偏）
+- `bible.*`（如 `bible.face_shape`）、`film.char.*` → `character_drift`（角色走样）
+- `film.*`（如 `film.warmth`、`film.iron_rule.*`，`film.char.*` 优先归 `character_drift`）→ `style_drift`（画风跑偏）
+- `action_incomplete` → `motion_distortion`（远近变形、转场破绽、手被切；走视频固定返修阶梯）
+- 未登记的规则码（如 `foo.bar`）不静默映射，一律返回退出码 `3` 与 `NEW_DEFECT_TYPE`
 
 ### 核心纪律
 

@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { readFilm } from './film.mjs';
 import { EXIT_CODES, VsError, resolveDirectorDeviceId } from './paths.mjs';
 
@@ -292,8 +295,210 @@ function parseReceipt(raw) {
   }
 }
 
+// ---------------------------------------------------------------- 本机路由绑定只读读回（ACP 回执缺 model_group 兜底）
+
+export const BINDINGS_FILE_NAME = 'model-group-session-bindings.json';
+const CINDY_DB_NAME_RE = /^cindy-[^.]+\.db$/;
+
+function defaultCindyAppDataDir(env = process.env) {
+  if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support');
+  if (process.platform === 'win32') return env.APPDATA || join(homedir(), 'AppData', 'Roaming');
+  return env.XDG_CONFIG_HOME || join(homedir(), '.config');
+}
+
+function isPlainRegularFile(filePath) {
+  try {
+    const st = lstatSync(filePath);
+    return st.isFile() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function collectCandidateDataDirs({ env = process.env, cindyDataDir } = {}) {
+  const explicitDir = cindyDataDir || env?.VIDEO_STUDIO_CINDY_DATA_DIR;
+  if (explicitDir && String(explicitDir).trim()) {
+    return [resolve(String(explicitDir).trim())];
+  }
+  const appData = defaultCindyAppDataDir(env);
+  return [join(appData, 'CindyGlobal'), join(appData, 'Cindy')];
+}
+
+function discoverBindingFiles({ env = process.env, bindingsPath, cindyDataDir } = {}) {
+  const explicitBindings = bindingsPath || env?.VIDEO_STUDIO_CINDY_BINDINGS_PATH;
+  if (explicitBindings && String(explicitBindings).trim()) {
+    const abs = resolve(String(explicitBindings).trim());
+    return isPlainRegularFile(abs) ? [abs] : [];
+  }
+  const files = [];
+  for (const dataDir of collectCandidateDataDirs({ env, cindyDataDir })) {
+    const direct = join(dataDir, BINDINGS_FILE_NAME);
+    if (isPlainRegularFile(direct)) files.push(direct);
+    const ownersDir = join(dataDir, 'owners');
+    let entries = [];
+    try {
+      entries = readdirSync(ownersDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (!ent.isDirectory() || ent.isSymbolicLink() || ent.name.startsWith('.')) continue;
+      const candidate = join(ownersDir, ent.name, BINDINGS_FILE_NAME);
+      if (isPlainRegularFile(candidate)) files.push(candidate);
+    }
+  }
+  return files;
+}
+
+function discoverCindyDbFile({ env = process.env, cindyDataDir, cindyDbPath } = {}) {
+  const explicitDb = cindyDbPath || env?.CINDY_DB_PATH;
+  if (explicitDb && String(explicitDb).trim()) {
+    const abs = resolve(String(explicitDb).trim());
+    return isPlainRegularFile(abs) ? abs : null;
+  }
+  for (const dataDir of collectCandidateDataDirs({ env, cindyDataDir })) {
+    let names = [];
+    try {
+      names = readdirSync(dataDir);
+    } catch {
+      continue;
+    }
+    const found = names
+      .filter((name) => CINDY_DB_NAME_RE.test(name))
+      .map((name) => join(dataDir, name))
+      .filter((p) => isPlainRegularFile(p));
+    if (found.length === 1) return found[0];
+  }
+  return null;
+}
+
+function lookupWorkerSessionIdsFromDb(workerId, opts = {}) {
+  const dbFile = discoverCindyDbFile(opts);
+  if (!dbFile) return [];
+  const auxSize = (suffix) => {
+    try {
+      const st = lstatSync(`${dbFile}${suffix}`);
+      return st.isFile() ? st.size : -1;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      return -1;
+    }
+  };
+  if (auxSize('-journal')) return [];
+  const wal = auxSize('-wal');
+  const immutable = !wal;
+  if (!immutable && auxSize('-shm') == null) return [];
+
+  let DatabaseSync;
+  const origEmit = process.emitWarning;
+  process.emitWarning = (warning, ...args) => {
+    const msg = typeof warning === 'string' ? warning : warning?.message;
+    if (/SQLite/i.test(String(msg ?? ''))) return;
+    return origEmit.call(process, warning, ...args);
+  };
+  try {
+    DatabaseSync = createRequire(import.meta.url)('node:sqlite').DatabaseSync;
+  } catch {
+    return [];
+  } finally {
+    process.emitWarning = origEmit;
+  }
+
+  let db;
+  try {
+    const location = immutable ? `${pathToFileURL(dbFile).href}?mode=ro&immutable=1` : dbFile;
+    db = new DatabaseSync(location, { readOnly: true, timeout: 3000 });
+    const cols = new Set(db.prepare('PRAGMA table_info("orca_workers")').all().map((r) => r.name));
+    if (!cols.has('id') || !cols.has('session_id')) return [];
+    const selectCols = cols.has('remote_session_id') ? 'session_id, remote_session_id' : 'session_id';
+    const row = db.prepare(`SELECT ${selectCols} FROM orca_workers WHERE id = ?`).get(workerId);
+    if (!row) return [];
+    const out = [];
+    if (typeof row.session_id === 'string' && row.session_id.trim()) out.push(row.session_id.trim());
+    if (typeof row.remote_session_id === 'string' && row.remote_session_id.trim()) {
+      out.push(row.remote_session_id.trim());
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore close errors on read-only db
+    }
+  }
+}
+
+function addCandidateSessionIds(set, rawId) {
+  const s = nonEmptyString(rawId);
+  if (!s) return;
+  set.add(s);
+  const sepIdx = s.indexOf('::');
+  if (sepIdx > 0 && sepIdx + 2 < s.length) {
+    set.add(s.slice(sepIdx + 2).trim());
+  }
+}
+
+// 只读本机 Cindy 的 model-group-session-bindings.json（必要时辅以只读 SQLite 从 worker_id 找 session_id）。
+// 仅认 selection.type === 'route' 且未被 detached 的记录；冲突或读不到一律返回 null（保守拒收）。
+export function lookupLocalSessionModelGroup(ids = {}, opts = {}) {
+  const candidates = new Set();
+  addCandidateSessionIds(candidates, ids?.session_id);
+  if (ids?.worker_id) {
+    addCandidateSessionIds(candidates, ids.worker_id);
+    for (const sid of lookupWorkerSessionIdsFromDb(ids.worker_id, opts)) {
+      addCandidateSessionIds(candidates, sid);
+    }
+  }
+  if (candidates.size === 0) return null;
+
+  const files = discoverBindingFiles(opts);
+  const matches = [];
+  for (const filePath of files) {
+    let doc;
+    try {
+      doc = JSON.parse(readFileSync(filePath, 'utf8'));
+    } catch {
+      continue;
+    }
+    const bindings = doc?.bindings;
+    if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) continue;
+    const detached = doc?.detached && typeof doc.detached === 'object' && !Array.isArray(doc.detached) ? doc.detached : {};
+
+    for (const sid of candidates) {
+      if (!Object.prototype.hasOwnProperty.call(bindings, sid)) continue;
+      const entry = bindings[sid];
+      if (!entry || typeof entry !== 'object') continue;
+      const boundAt = Number.isFinite(Number(entry.at)) ? Number(entry.at) : 0;
+      if (Object.prototype.hasOwnProperty.call(detached, sid)) {
+        const detachedAt = Number(detached[sid]);
+        if (!Number.isFinite(detachedAt) || detachedAt >= boundAt) continue;
+      }
+      const sel = entry.selection;
+      if (!sel || typeof sel !== 'object' || sel.type !== 'route') continue;
+      const routeId = nonEmptyString(sel.id);
+      if (!routeId) continue;
+      matches.push({ model_group: routeId, at: boundAt, file: filePath });
+    }
+  }
+
+  if (matches.length === 0) return null;
+  matches.sort((a, b) => b.at - a.at);
+  const top = matches[0];
+  const sameTimeDifferentRoute = matches.some(
+    (m) => m.at === top.at && m.model_group !== top.model_group,
+  );
+  if (sameTimeDifferentRoute) return null;
+  return { model_group: top.model_group, source: 'local_bindings' };
+}
+
 // 登记一条派工回执。路由不是该角色的 video-* 路由、或 managed_by 为空（模型或电脑被写死）一律拒收，退出码 2。
-export function recordDispatchReceipt(filmDir, { role, receipt, now = new Date() } = {}) {
+// ACP 等引擎回执缺 model_group 但带 managed_by=model-group 与执行者/会话编号时，只读本机绑定文件读回路由后再校验。
+export function recordDispatchReceipt(
+  filmDir,
+  { role, receipt, now = new Date(), env = process.env, bindingsPath, cindyDataDir, cindyDbPath } = {},
+) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
   if (!role || role === true) throw new VsError(EXIT_CODES.ERROR, 'MISSING_ROLE', 'dispatch record 需要 --role <角色>');
@@ -301,23 +506,12 @@ export function recordDispatchReceipt(filmDir, { role, receipt, now = new Date()
   const doc = parseReceipt(receipt);
   const fields = extractReceiptFields(doc);
 
-  if (!fields.model_group) {
-    throw new VsError(EXIT_CODES.CHECK_FAILED, 'NO_MODEL_GROUP', '回执里没有 model_group：说明派工没走路由，按写死处理', { role });
-  }
-  if (!fields.model_group.startsWith('video-') || fields.model_group !== spec.model_group) {
-    throw new VsError(
-      EXIT_CODES.CHECK_FAILED,
-      'ROUTE_MISMATCH',
-      `角色 ${role} 必须走 ${spec.model_group}，回执里是 ${fields.model_group}`,
-      { role, expected: spec.model_group, model_group: fields.model_group },
-    );
-  }
   if (!fields.managed_by) {
     throw new VsError(
       EXIT_CODES.CHECK_FAILED,
       'MANAGED_BY_EMPTY',
       '回执里 managed_by 为空：模型或电脑被写死，路由不能接替；重派时只传 model_group',
-      { role, model_group: fields.model_group },
+      { role, ...(fields.model_group ? { model_group: fields.model_group } : {}) },
     );
   }
   if (fields.managed_by !== ROUTE_MANAGED_BY) {
@@ -325,7 +519,39 @@ export function recordDispatchReceipt(filmDir, { role, receipt, now = new Date()
       EXIT_CODES.CHECK_FAILED,
       'NOT_ROUTE_MANAGED',
       `回执里 managed_by 是 ${fields.managed_by}，不是 ${ROUTE_MANAGED_BY}：没由路由托管；重派时只传 model_group`,
-      { role, model_group: fields.model_group, managed_by: fields.managed_by },
+      { role, ...(fields.model_group ? { model_group: fields.model_group } : {}), managed_by: fields.managed_by },
+    );
+  }
+
+  let modelGroup = fields.model_group;
+  let modelGroupSource = modelGroup ? 'receipt' : null;
+  if (!modelGroup && Object.keys(fields.ids).length > 0) {
+    const readback = lookupLocalSessionModelGroup(fields.ids, {
+      env,
+      bindingsPath,
+      cindyDataDir,
+      cindyDbPath,
+    });
+    if (readback?.model_group) {
+      modelGroup = readback.model_group;
+      modelGroupSource = readback.source;
+    }
+  }
+
+  if (!modelGroup) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'NO_MODEL_GROUP',
+      '回执里没有 model_group，且本机路由绑定也未读回：说明派工没走路由，按写死处理',
+      { role },
+    );
+  }
+  if (!modelGroup.startsWith('video-') || modelGroup !== spec.model_group) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'ROUTE_MISMATCH',
+      `角色 ${role} 必须走 ${spec.model_group}，实际读到的是 ${modelGroup}`,
+      { role, expected: spec.model_group, model_group: modelGroup, ...(modelGroupSource ? { model_group_source: modelGroupSource } : {}) },
     );
   }
   if (Object.keys(fields.ids).length === 0) {
@@ -335,7 +561,8 @@ export function recordDispatchReceipt(filmDir, { role, receipt, now = new Date()
   const line = {
     type: 'worker',
     role,
-    model_group: fields.model_group,
+    model_group: modelGroup,
+    ...(modelGroupSource === 'local_bindings' ? { model_group_source: modelGroupSource } : {}),
     managed_by: fields.managed_by,
     ...fields.ids,
     ...(fields.device ? { device: fields.device } : {}),
