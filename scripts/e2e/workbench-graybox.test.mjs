@@ -85,8 +85,7 @@ const GOOD_CLAUDE_SH = `#!/usr/bin/env bash
 cat <<'EOF'
 Claude Code doctor
 Running: native (2.1.322)
-5 warnings found
-- macOS Keychain is not writable.
+No installation issues found.
 EOF
 exit 0
 `;
@@ -286,6 +285,15 @@ test('SC5: CLI --help exits 0 and prints usage; invalid args exit 2', () => {
   assert.equal(badRes.status, 2);
 });
 
+test('G2 rejects keychain failures without copying diagnostic details into the report', () => {
+  for (const warning of ['macOS Keychain is not writable (private-detail)', 'A default keychain could not be found.', 'SecKeychainCopyDefault: -25307']) {
+    const verdict = evaluateClaudeDoctorOutput('Claude Code doctor\n- ' + warning);
+    assert.equal(verdict.status, 'fail');
+    assert.match(verdict.reason, /钥匙串/);
+    assert.doesNotMatch(JSON.stringify(verdict), /private-detail/);
+  }
+});
+
 test('G2 unit (SC3/SC4): evaluateClaudeDoctorOutput fails on permission rule marker even with ANSI and ignores exit code', () => {
   const ok = evaluateClaudeDoctorOutput('Claude Code doctor\n5 warnings found\n- Keychain warning\n');
   assert.equal(ok.status, 'pass');
@@ -412,6 +420,66 @@ test('G1 unit (SC3): evaluateApplyPaths catches paths outside <tmp>/repo and dif
   });
   assert.equal(okDiff.ok, true);
   assert.deepEqual(okDiff.unexplainedDiffs, []);
+});
+
+test('G2 macOS isolates doctor writes and cleanup, including when permissions fail', { skip: process.platform !== 'darwin' }, (t) => {
+  const root = makeTempDir(t);
+  const repoDir = createMockAiWorkspaceRepo(root, { prFiles: [{ path: 'global-rules/note.md', content: '# note' }] });
+  const escaped = join(root, 'escaped');
+  for (const [body, expected] of [[GOOD_CLAUDE_SH, 'pass'], [BAD_CLAUDE_EXIT0_SH, 'fail']]) {
+    const fake = createFakeToolBin(root, {
+      claudeBody: `#!/bin/sh
+set -e
+test "$1" = doctor
+test "$CLAUDE_CONFIG_DIR" = "$HOME/.claude"
+echo 'add-generic-password -U -a "tester" -s "Claude Code-doctor-probe" -X "70726f6265"' | security -i
+security delete-generic-password -a tester -s "Claude Code-doctor-probe"
+${body}`,
+      codexBody: GOOD_CODEX_SH,
+    });
+    // A regression reaches this sentinel instead of the system keychain.
+    writeExecutable(join(fake.binDir, 'security'), '#!/bin/sh\n: > "$ESCAPED"\nexit 1\n');
+    const report = runWorkbenchGraybox({
+      repoDir, base: 'main', claudeBin: fake.claudeBin, codexBin: fake.codexBin,
+      env: { ...process.env, PATH: `${fake.binDir}:${process.env.PATH}`, ESCAPED: escaped },
+    });
+    assert.equal(existsSync(escaped), false);
+    assert.equal(report.checks.G2.status, expected);
+    assert.equal(report.checks.G2.details.keychainProbe, 'isolated');
+    if (expected === 'fail') assert.match(report.checks.G2.reason, /Permission rules/);
+  }
+});
+
+test('G2 macOS fails closed if the sandbox cannot launch doctor', { skip: process.platform !== 'darwin' }, (t) => {
+  const root = makeTempDir(t);
+  const repoDir = createMockAiWorkspaceRepo(root, { prFiles: [{ path: 'global-rules/note.md', content: '# note' }] });
+  const fake = createFakeToolBin(root, { claudeBody: GOOD_CLAUDE_SH, codexBody: GOOD_CODEX_SH });
+  const { checks } = runWorkbenchGraybox({
+    repoDir, base: 'main', claudeBin: join(root, 'missing-doctor'), codexBin: fake.codexBin,
+  });
+  assert.equal(checks.G2.status, 'fail');
+  assert.match(checks.G2.reason, /执行失败/);
+});
+
+test('G2 macOS real Claude doctor uses the isolated probe', {
+  skip: process.platform !== 'darwin' || !process.env.GRAYBOX_TEST_CLAUDE,
+}, (t) => {
+  const root = makeTempDir(t);
+  const repoDir = createMockAiWorkspaceRepo(root, { prFiles: [{ path: 'global-rules/note.md', content: '# note' }] });
+  const fake = createFakeToolBin(root, { claudeBody: GOOD_CLAUDE_SH, codexBody: GOOD_CODEX_SH });
+  const escaped = join(root, 'escaped');
+  writeExecutable(join(fake.binDir, 'security'), '#!/bin/sh\n: > "$ESCAPED"\nexit 1\n');
+  const { checks } = runWorkbenchGraybox({
+    repoDir, base: 'main', claudeBin: process.env.GRAYBOX_TEST_CLAUDE, codexBin: fake.codexBin,
+    env: {
+      HOME: root, TMPDIR: root, USER: 'tester', PATH: `${fake.binDir}:${process.env.PATH}`,
+      ESCAPED: escaped, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1',
+    },
+  });
+  assert.equal(existsSync(escaped), false);
+  assert.equal(checks.G2.status, 'pass', checks.G2.reason);
+  assert.equal(checks.G2.details.exitCode, 0);
+  assert.equal(checks.G2.details.keychainProbe, 'isolated');
 });
 
 test('SC3/SC4 CLI integration: fake claude doctor exiting 0 with permission warning fails G2 and CLI exits 1', (t) => {
