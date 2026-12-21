@@ -126,3 +126,36 @@ for (const mode of ['rewrite', 'prepend']) {
     });
   });
 }
+
+test('#405 SC1/2 外传只锁定规则，服务和路径修改都必须重签', () => {
+  withTmp('vs-egress-rules-', (tmp) => {
+    const { signing, filmDir } = setup(tmp.root, tmp.env);
+    const path = join(filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(path));
+    film.egress_allowlist.push({ pattern: 'characters/**', services: ['mivo'] });
+    writeFileSync(path, JSON.stringify(film));
+    signGate(signing, filmDir, 'g1', ['shots.json']);
+    signGate(signing, filmDir, 'egress', ['film.json']);
+    const run = (...args) => signing.runVs([...args, '--film', filmDir, '--json'], signing.envVerify);
+    const verify = () => run('gate', 'verify', '--gate', 'egress');
+    const check = () => run('egress', 'check', '--asset', 'characters/ref.png', '--service', 'mivo');
+    for (const patch of [{ director_session: 'replacement' }, { video: { approved_model: 'seedance-2.5' } }]) {
+      writeFileSync(path, JSON.stringify({ ...film, ...patch }));
+      assert.equal(verify().status, 0);
+      assert.equal(check().status, 0);
+      assert.equal(run('gate', 'verify', '--gate', 'g1', '--check-scope').status, 0);
+    }
+    for (const change of [
+      (rules) => rules.push({ pattern: 'extra/**', services: ['google-drive'] }),
+      (rules) => { rules[0].pattern = 'refs/photos/private/**'; },
+    ]) {
+      const changed = structuredClone(film);
+      change(changed.egress_allowlist);
+      writeFileSync(path, JSON.stringify(changed));
+      assert.equal(verify().status, 2);
+      const result = check();
+      assert.equal(result.status, 3);
+      assert.equal(JSON.parse(result.stdout).code, 'EGRESS_DENIED');
+    }
+  });
+});

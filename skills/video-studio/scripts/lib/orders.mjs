@@ -38,7 +38,7 @@ export const BASE_VALID_STEPS = Object.freeze([
 
 export const REMOVED_STEPS = Object.freeze(['tts', 'asr']);
 
-export const SUPPORTED_VIDEO_MODELS = Object.freeze(['minimax-h3', 'seedance-2.5']);
+export const SUPPORTED_VIDEO_MODELS = Object.freeze(['minimax-h3', 'seedance-2.5', 'kling-3']);
 
 function parseEstimate(raw, flagName) {
   if (raw === undefined || raw === null || raw === '') return 0;

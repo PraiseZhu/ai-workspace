@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { computeBudgetBalance } from '../scripts/lib/budget.mjs';
+import { computeBudgetBalance, extractSignedVideoModel } from '../scripts/lib/budget.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { appendOrderRecord } from '../scripts/lib/orders.mjs';
 import { FIXTURES_DIR, createTempEnv, writeFixturePreview, writeSyntheticPng } from './fixtures/helpers.mjs';
@@ -620,4 +620,14 @@ test('Finding 2 regression: full replica reconciliation blocks cross-gate & budg
   } finally {
     tmp.cleanup();
   }
+});
+
+test('#405 SC4 单镜头批准不会取代全片主模型或授权相邻镜头', () => {
+  const verified = [
+    { gate: 'g1', payload: { video_model: 'seedance-2.5', fallback_models: ['minimax-h3'] } },
+    { gate: 'shotmodel', payload: { shot: 'S17', video_model: 'kling-3' } },
+  ];
+  assert.equal(extractSignedVideoModel(verified), 'seedance-2.5');
+  assert.deepEqual([...extractSignedVideoModel(verified, 'S17').allowed], ['seedance-2.5', 'minimax-h3', 'kling-3']);
+  assert.deepEqual([...extractSignedVideoModel(verified, 'S18').allowed], ['seedance-2.5', 'minimax-h3']);
 });

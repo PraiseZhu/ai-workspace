@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { appendOrderRecord } from '../scripts/lib/orders.mjs';
@@ -9,7 +9,7 @@ import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixture
 import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
 import { skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
 
-function setupCompliantVideoFixture(root, baseEnv, { videoModel = 'minimax-h3' } = {}) {
+function setupCompliantVideoFixture(root, baseEnv, { videoModel = 'minimax-h3', shotIds = null } = {}) {
   const signing = createTestSigningEnv(root, baseEnv);
   const runVs = signing.runVs;
   Object.assign(baseEnv, signing.envVerify);
@@ -17,6 +17,13 @@ function setupCompliantVideoFixture(root, baseEnv, { videoModel = 'minimax-h3' }
   const filmDir = join(root, 'film');
   cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
   writeFileSync(join(filmDir, 'orders.jsonl'), '', 'utf8');
+  const firstShot = shotIds?.[0] ?? 'S06';
+  if (shotIds) {
+    const file = join(filmDir, 'shots.json');
+    const data = JSON.parse(readFileSync(file));
+    data.shots.forEach((s, i) => { s.id = shotIds[i]; });
+    writeFileSync(file, JSON.stringify(data));
+  }
   grantSignedBudget(filmDir, signing, {
     gate: 'g1',
     images: 40,
@@ -43,13 +50,13 @@ function setupCompliantVideoFixture(root, baseEnv, { videoModel = 'minimax-h3' }
   writeFileSync(biblePath, JSON.stringify(bible, null, 2));
 
   // Build valid lineage chain: gen -> polish_sunburst -> upscale_4k (16:9 keyframe)
-  const kfGen = writeSyntheticPng(join(filmDir, 'shots', 'S06', 'v1', 'kf_gen.png'), 1920, 1080, 'gen');
-  const kfPolish = writeSyntheticPng(join(filmDir, 'shots', 'S06', 'v1', 'kf_polish.png'), 1920, 1080, 'polish');
-  const kf4k = writeSyntheticPng(join(filmDir, 'shots', 'S06', 'v1', 'kf_4k.png'), 3840, 2160, '4k');
+  const kfGen = writeSyntheticPng(join(filmDir, 'shots', firstShot, 'v1', 'kf_gen.png'), 1920, 1080, 'gen');
+  const kfPolish = writeSyntheticPng(join(filmDir, 'shots', firstShot, 'v1', 'kf_polish.png'), 1920, 1080, 'polish');
+  const kf4k = writeSyntheticPng(join(filmDir, 'shots', firstShot, 'v1', 'kf_4k.png'), 3840, 2160, '4k');
 
   assert.equal(
     runVs(
-      ['order', 'add', '--film', filmDir, '--order', 'ord-gen', '--shot', 'S06', '--step', 'gen', '--maker-model', 'gpt-test', '--capability', 'mivo.image.gen'],
+      ['order', 'add', '--film', filmDir, '--order', 'ord-gen', '--shot', firstShot, '--step', 'gen', '--maker-model', 'gpt-test', '--capability', 'mivo.image.gen'],
       env,
     ).status,
     0,
@@ -64,7 +71,7 @@ function setupCompliantVideoFixture(root, baseEnv, { videoModel = 'minimax-h3' }
 
   assert.equal(
     runVs(
-      ['order', 'add', '--film', filmDir, '--order', 'ord-polish', '--shot', 'S06', '--step', 'polish_sunburst', '--maker-model', 'gpt-test', '--input', kfGen],
+      ['order', 'add', '--film', filmDir, '--order', 'ord-polish', '--shot', firstShot, '--step', 'polish_sunburst', '--maker-model', 'gpt-test', '--input', kfGen],
       env,
     ).status,
     0,
@@ -79,7 +86,7 @@ function setupCompliantVideoFixture(root, baseEnv, { videoModel = 'minimax-h3' }
 
   assert.equal(
     runVs(
-      ['order', 'add', '--film', filmDir, '--order', 'ord-4k', '--shot', 'S06', '--step', 'upscale_4k', '--maker-model', 'gpt-test', '--input', kfPolish],
+      ['order', 'add', '--film', filmDir, '--order', 'ord-4k', '--shot', firstShot, '--step', 'upscale_4k', '--maker-model', 'gpt-test', '--input', kfPolish],
       env,
     ).status,
     0,
@@ -93,33 +100,37 @@ function setupCompliantVideoFixture(root, baseEnv, { videoModel = 'minimax-h3' }
   );
 
   // Compute current contract sha256 and write passing QC report
-  const cRes = runVs(['contract', '--film', filmDir, '--shot', 'S06', '--json'], env);
-  assert.equal(cRes.status, 0, cRes.stderr);
-  const contractSha = JSON.parse(cRes.stdout).contract_sha256;
+  let contractSha;
+  for (const shot of shotIds ?? ['S06']) {
+    const cRes = runVs(['contract', '--film', filmDir, '--shot', shot, '--json'], env);
+    assert.equal(cRes.status, 0, cRes.stderr);
+    contractSha = JSON.parse(cRes.stdout).contract_sha256;
 
-  const qcDir = join(filmDir, 'qc', 'S06', 'v1');
-  mkdirSync(qcDir, { recursive: true });
-  writeFileSync(
-    join(qcDir, 'report.json'),
-    JSON.stringify(
-      {
-        schema: 1,
-        shot: 'S06',
-        attempt: 1,
-        kind: 'keyframe',
-        contract_sha256: contractSha,
-        inputs: [{ sha256: sha256File(kf4k), lineage: ['gen', 'polish_sunburst', 'upscale_4k'] }],
-        result: 'pass',
-        defects: [],
-        needs_human: [],
-      },
-      null,
-      2,
-    ),
-  );
+    const qcDir = join(filmDir, 'qc', shot, 'v1');
+    mkdirSync(qcDir, { recursive: true });
+    writeFileSync(
+      join(qcDir, 'report.json'),
+      JSON.stringify(
+        {
+          schema: 1,
+          shot,
+          attempt: 1,
+          kind: 'keyframe',
+          contract_sha256: contractSha,
+          inputs: [{ sha256: sha256File(kf4k), lineage: ['gen', 'polish_sunburst', 'upscale_4k'] }],
+          result: 'pass',
+          defects: [],
+          needs_human: [],
+        },
+        null,
+        2,
+      ),
+    );
+  }
 
   return {
     filmDir,
+    signing,
     kfGen,
     kfPolish,
     kf4k,
@@ -654,6 +665,46 @@ test('SC8 order check 输出已验签余额，与 order add 判定同一份：�
     assert.equal(over.status, 3);
     assert.equal(JSON.parse(over.stdout).code, 'NO_BUDGET');
     assert.equal(check(filmDir).data.remaining.images, 0);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('#405 SC3/4 备用模型不重签，名单外只放行签过的镜头', () => {
+  const tmp = createTempEnv('vs-order-models-');
+  try {
+    const fx = setupCompliantVideoFixture(tmp.root, tmp.env, {
+      videoModel: 'seedance-2.5', shotIds: ['S17', 'S18'],
+    });
+    const { filmDir, signing } = fx;
+    function approve(gate, ...args) {
+      const req = fx.runVs(['gate', 'request', '--film', filmDir, '--gate', gate, ...args, '--json'], tmp.env);
+      assert.equal(req.status, 0, req.stdout);
+      const signed = fx.runVs(['gate', 'sign', '--request', JSON.parse(req.stdout).request_path,
+        '--decision', 'pass', '--words', '同意', '--json'], signing.envSign);
+      assert.equal(signed.status, 0, signed.stdout);
+    }
+    approve('g1', '--videos', '8', '--video-sec', '40', '--video-model', 'seedance-2.5', '--fallback-models', 'minimax-h3');
+    approve('egress', '--file', 'film.json');
+    const files = () => readdirSync(join(filmDir, 'approvals')).sort();
+    const before = files();
+    function order(id, shot, model, expected = 0) {
+      const res = fx.runVs(['order', 'add', '--film', filmDir, '--order', id, '--shot', shot,
+        '--step', 'video', '--maker-model', 'test', '--video-model', model, '--input', fx.kf4k,
+        '--duration', '4', '--json'], tmp.env);
+      assert.equal(res.status, expected, res.stdout);
+      if (expected) assert.equal(JSON.parse(res.stdout).code, 'MODEL_NOT_APPROVED');
+    }
+    order('backup', 'S17', 'minimax-h3');
+    order('main', 'S18', 'seedance-2.5');
+    assert.deepEqual(files(), before);
+    assert.equal(fx.runVs(['order', 'fail', '--film', filmDir, '--order', 'backup',
+      '--reason', 'service_rejected'], tmp.env).status, 0);
+    order('denied', 'S17', 'kling-3', 3);
+    approve('shotmodel', '--shot', 'S17', '--video-model', 'kling-3');
+    order('allowed', 'S17', 'kling-3');
+    order('other', 'S18', 'kling-3', 3);
+    assert.deepEqual(files(), [...before, 'shotmodel-v1.json'].sort());
   } finally {
     tmp.cleanup();
   }

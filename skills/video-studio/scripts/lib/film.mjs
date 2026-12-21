@@ -693,13 +693,17 @@ export function validateFilm(filmDir) {
   return { ok: true, film_dir: resolve(filmDir), shot_count: shots.length, total_duration_sec: sumDuration };
 }
 
+export function egressRules(film) {
+  return { egress_allowlist: film.egress_allowlist ?? [] };
+}
+
 export function computeScope(filmDir) {
   const film = readFilm(filmDir);
   const shots = readShots(filmDir);
   const payload = {
     aspect: film.aspect,
     budget: film.budget || {},
-    egress_allowlist: film.egress_allowlist || [],
+    ...egressRules(film),
     shots: shots.map((s) => ({
       id: s.id,
       duration_sec: s.duration_sec,
@@ -816,6 +820,13 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
   // 交付包发往云端硬盘一律要关卡 3：film.json 没签名，谁都能改，它的 requires_gate 只能加严、不能把 g3 降成 g1。
   const deliveryToCloud = svc === 'google-drive' && isDelivery;
   const requiredGate = deliveryToCloud ? 'g3' : matched.requires_gate || null;
+
+  // 模板允许未发起外传批准的片子使用内置规则。已有批准时，即使规则没写 requires_gate 也要验。
+  const egress = verifyRequiredGate(filmDir, 'egress', { env, configPath });
+  if (!egress.ok && egress.reason !== 'APPROVAL_FILE_MISSING') {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED',
+      `外传批准失效：${egress.message}`, { asset: normAsset, service: svc, reason: egress.reason });
+  }
 
   let gateApproval = null;
   if (requiredGate) {
