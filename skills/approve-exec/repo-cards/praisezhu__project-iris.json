@@ -1,0 +1,32 @@
+{
+  "schema": "approve-exec/repo-card@1",
+  "repo": "PraiseZhu/project-iris",
+  "post_ready": "session",
+  "always_allowed": [],
+  "hot_files": [
+    {
+      "path": "AGENTS.md",
+      "why": "多人共用的仓库说明入口，并行修改前核对在途 PR（AGENTS.md）"
+    }
+  ],
+  "guards": [
+    {
+      "name": "协作规则",
+      "rule": "先读 AGENTS.md 和 CLAUDE.md，按目标仓当前规则执行验收（PraiseZhu/ai-workspace#417）"
+    }
+  ],
+  "verify": [
+    {
+      "name": "确认协作说明已纳入版本管理",
+      "command": "git ls-files --error-unmatch -- AGENTS.md CLAUDE.md",
+      "source": "AGENTS.md、CLAUDE.md"
+    }
+  ],
+  "review_rules": [
+    "AGENTS.md",
+    "CLAUDE.md"
+  ],
+  "pitfalls": [
+    "两份协作说明都要核对，遇到冲突先在目标仓确认适用范围（AGENTS.md、CLAUDE.md）"
+  ]
+}

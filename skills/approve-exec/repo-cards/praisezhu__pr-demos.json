@@ -1,0 +1,32 @@
+{
+  "schema": "approve-exec/repo-card@1",
+  "repo": "PraiseZhu/pr-demos",
+  "post_ready": "session",
+  "always_allowed": [],
+  "hot_files": [
+    {
+      "path": "README.md",
+      "why": "多人共用的仓库说明入口，并行修改前核对在途 PR（README.md）"
+    }
+  ],
+  "guards": [
+    {
+      "name": "协作规则",
+      "rule": "先读 README.md 和 CLAUDE.md，按目标仓当前规则执行验收（PraiseZhu/ai-workspace#417）"
+    }
+  ],
+  "verify": [
+    {
+      "name": "确认协作说明已纳入版本管理",
+      "command": "git ls-files --error-unmatch -- README.md CLAUDE.md",
+      "source": "README.md、CLAUDE.md"
+    }
+  ],
+  "review_rules": [
+    "README.md",
+    "CLAUDE.md"
+  ],
+  "pitfalls": [
+    "发布前逐项核对演示内容和访问范围，避免将私有资料带入演示页（PraiseZhu/ai-workspace#417）"
+  ]
+}
