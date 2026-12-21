@@ -2,9 +2,9 @@
 // 把本 session 负责的 PR 分成两路：Mivo PR 整理成 praise-merge/request@1 请求交合并伙伴，其他仓 PR 放进 direct 由本会话自己合。
 // 只读 GitHub（本机 gh），不写任何东西。
 // 用法：node build-request.mjs --input <输入.json>；输出 { request, direct, returned }，没有 Mivo PR 时 request 为 null，依赖成环时非 0 退出。
+import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { execFileSync } from 'node:child_process'
-import { readFileSync, realpathSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { readFileSync } from 'node:fs'
 import { getInstallationToken, INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs'
 import { ghEnvFor, personalGhEnv } from '../../approve-exec/scripts/lib/github.mjs'
 
@@ -206,7 +206,7 @@ function hasCycle(entries) {
 }
 
 // 比较真实路径：live 目录经 ~/.claude/skills 软链调用，argv[1] 是软链路径
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+if (isMain(import.meta.url)) {
   try {
     const i = process.argv.indexOf('--input')
     if (i < 0 || !process.argv[i + 1]) throw new Error('用法: node build-request.mjs --input <输入.json>')

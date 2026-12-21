@@ -5,7 +5,8 @@
 // 用法：
 //   node sync/build-codex-agents.mjs --write   重新生成并写入
 //   node sync/build-codex-agents.mjs --check   只检查仓里的文件是否最新（默认）
-import { readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { isMain } from '../skills/approve-exec/scripts/lib/common.mjs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -97,16 +98,7 @@ export function checkCodexAgents(repoRoot) {
   return { upToDate: actual === expected, expected };
 }
 
-// 按真实路径比较：macOS 的临时目录和带软链的仓库路径不能让 CLI 静默跳过、假装通过。
-const isCli = (() => {
-  try {
-    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
-})();
-
-if (isCli) {
+if (isMain(import.meta.url)) {
   const repoRoot = resolve(fileURLToPath(import.meta.url), '..', '..');
   const args = process.argv.slice(2);
   try {

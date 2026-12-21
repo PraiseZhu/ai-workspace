@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-import { appendFileSync, mkdirSync, realpathSync } from 'node:fs';
+import { isMain } from './lib/common.mjs';
+import { appendFileSync, mkdirSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { APP_CONFIG, DEFAULT_OWNER, appReadPermissions, getInstallationToken } from './lib/app-token.mjs';
 import { classifyGhArgs, ownerRepo, fallbackApps } from './lib/gh-classify.mjs';
 import { ghEnvFor, personalGhEnv, selectAppForOwner } from './lib/github.mjs';
@@ -193,10 +193,4 @@ export function main(argv = process.argv.slice(2), { env = process.env, getToken
   }
 }
 
-function isMain() {
-  try {
-    return fileURLToPath(import.meta.url) === realpathSync(process.argv[1]);
-  } catch { return false; }
-}
-
-if (process.argv[1] && isMain()) process.exitCode = main();
+if (isMain(import.meta.url)) process.exitCode = main();

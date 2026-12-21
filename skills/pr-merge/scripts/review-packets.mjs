@@ -3,11 +3,11 @@
 // 用法：node review-packets.mjs --repo <owner/repo> --pr <号> [--issue <owner/repo#号>] [--prev-head <上轮 sha>]
 //        [--prev-findings <文件>] [--settled <文件>] [--repo-dir <目标仓绝对路径>] [--known-env <文件>]
 // 输出 { head, issue, review, e2e, review_tier, review_route, e2e_mode, review_risk }。head 现取自 GitHub，不接受手填。
+import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { getInstallationToken, INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs'
 import { ghEnvFor, personalGhEnv, readPrFileEntries } from '../../approve-exec/scripts/lib/github.mjs'
 import { classifyReviewRisk } from './review-risk.mjs'
@@ -252,6 +252,6 @@ export function main(argv = process.argv.slice(2), { gh = runGh, read = (f) => r
   return buildPackets({ repo: a.repo, number: Number(a.pr), issue: a.issue ?? pr.issue, prevHead: a['prev-head'], prevFindings: opt('prev-findings'), settled: opt('settled'), repoDir: a['repo-dir'], knownEnv: opt('known-env'), files, hasCi }, pr)
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   try { process.stdout.write(JSON.stringify(main(), null, 2) + '\n') } catch (e) { process.stderr.write(`review-packets: ${e.message}\n`); process.exitCode = 2 }
 }

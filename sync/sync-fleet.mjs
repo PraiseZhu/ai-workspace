@@ -30,6 +30,7 @@
  *     with SHA-256 deduplication, 180-day tombstones, lossless conflict archiving, and mass-delete safety gate.
  */
 
+import { isMain } from '../skills/approve-exec/scripts/lib/common.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
@@ -50,7 +51,7 @@ import { dirname, join, posix, relative, resolve } from 'node:path';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleepAsync } from 'node:timers/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import {
   loadRoutesSpec,
   renderModelGroupsText,
@@ -1114,8 +1115,6 @@ export const SELFCHECK_SSH_TIMEOUT_MS = 150 * 1000;
 const SELFCHECK_MARK = '__FLEET_SELFCHECK__';
 const SELFCHECK_ISSUE_MAX = 600;
 
-// The graybox script is loaded lazily: its main guard calls realpathSync(process.argv[1]), which throws when this
-// module is imported from `node -e` with a non-path argv[1] (the lock tests do that).
 let selfcheckJudges = null;
 export async function loadSelfcheckJudges() {
   selfcheckJudges ??= await import('../scripts/e2e/workbench-graybox.mjs');
@@ -3555,7 +3554,7 @@ Options:
                        legacy: roll every device back to the old Project Skills checkout
   --help, -h           Print this message and exit 0`;
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   const opts = parseCliArgs(process.argv.slice(2));
   if (opts.mode === 'help') {
     console.log(CLI_HELP);

@@ -11,11 +11,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 // 统一走 realpath 归一化，两侧都解析后比较。
 // 路径含空格时必须 fileURLToPath 解码（new URL(...).pathname 会留下 %20，
 // 和 argv 的真实空格对不上，session-watch CLI 会静默空跑）。
-export function isMain(metaUrl) {
+export function isMain(metaUrl, { onError } = {}) {
   if (!process.argv[1]) return false;
   try {
     return realpathSync(fileURLToPath(metaUrl)) === realpathSync(process.argv[1]);
-  } catch {
+  } catch (error) {
+    onError?.(error);
     return false;
   }
 }

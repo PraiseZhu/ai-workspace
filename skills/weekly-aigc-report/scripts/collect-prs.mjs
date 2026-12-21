@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { APP_CONFIG, DEFAULT_OWNER, getInstallationToken, INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs';
 import { ghEnvFor, personalGhEnv } from '../../approve-exec/scripts/lib/github.mjs';
 import { weekWindow } from './week-window.mjs';
@@ -249,6 +249,6 @@ function main() {
   process.stdout.write(text);
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+if (isMain(import.meta.url)) {
   main();
 }

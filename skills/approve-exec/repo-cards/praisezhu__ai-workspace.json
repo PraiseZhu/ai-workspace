@@ -12,7 +12,7 @@
     },
     {
       "path": "skills/approve-exec/scripts/run-tests.mjs",
-      "why": "新增或删除 approve-exec 测试文件都必须同步更新 TEST_FILES 枚举（.github/workflows/personal-ci.yml:116-117；技能自 PraiseZhu/ai-workspace#240 并入本仓）"
+      "why": "本地与 CI 共用的测试入口。新增顶层 *.test.mjs 会自动运行，无需改此文件；调整数量下限或 Python 测试入口时才涉及它。"
     },
     {
       "path": "skills/approve-exec/SKILL.md",
@@ -45,8 +45,8 @@
       "rule": "python3 .github/ci/check-content.py backup 校验配置与同步测试（.github/workflows/personal-ci.yml:83-85）"
     },
     {
-      "name": "approve-exec 测试枚举",
-      "rule": "skills/approve-exec/tests/ 顶层 *.test.mjs 必须与 scripts/run-tests.mjs 的 TEST_FILES 一致（.github/workflows/personal-ci.yml:116-117）"
+      "name": "approve-exec 测试数量下限",
+      "rule": "skills/approve-exec/tests/ 顶层 *.test.mjs 由 scripts/run-tests.mjs 自动发现，至少 29 个，并保留 test_tick_continuation.py（.github/workflows/personal-ci.yml:126-127）"
     },
     {
       "name": "禁止软链与子模块",
@@ -86,10 +86,10 @@
       "source": ".github/workflows/personal-ci.yml:91-110"
     },
     {
-      "name": "全仓技能测试与枚举检查",
+      "name": "全仓技能测试与数量下限检查",
       "command": "python3 .github/ci/run-skill-tests.py && node skills/approve-exec/scripts/run-tests.mjs",
       "ci_check": "project-checks",
-      "source": ".github/workflows/personal-ci.yml:111-117"
+      "source": ".github/workflows/personal-ci.yml:121-127"
     },
     {
       "name": "扫地僧测试",

@@ -17,12 +17,13 @@
 // 环境变量：CINDY_DB_PATH、BUILD_ACCEPT_STATE_DIR、MISSED_DEMAND_HOOK_STATE、BUILD_ACCEPT_TARGET_SESSION_ID、
 //   BUILD_ACCEPT_BOT_ID、MISSED_DEMAND_TARGET_MODEL、AI_WORKSPACE_LOCAL_VALUES（默认读 session_ids.build）。
 
+import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
 export const PRECHECK_MARKER = 'CINDY_PRECHECK_OK';
 export const STATE_FILE_NAME = 'missed-demand-hook.json';
@@ -355,16 +356,7 @@ export function runHook(opts, { env = process.env } = {}) {
   }
 }
 
-function isMainModule() {
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  }
-}
-
-if (isMainModule()) {
+if (isMain(import.meta.url)) {
   let opts;
   try {
     opts = parseArgs(process.argv.slice(2));
