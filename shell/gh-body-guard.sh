@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # shell/gh-body-guard.sh
 # Cross-shell (zsh + bash 3.2+ / Git Bash) guard for `gh issue|pr create|edit` bodies.
 #

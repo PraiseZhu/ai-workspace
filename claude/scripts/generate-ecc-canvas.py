@@ -5,8 +5,6 @@ Generates an Obsidian Canvas (.canvas) file visualizing the ECC system.
 """
 
 import json
-import os
-import re
 import uuid
 from pathlib import Path
 
@@ -93,7 +91,7 @@ def main():
         nodes.append(n)
 
     # ── Zone 2: Skills (left) ────────────────────────────────────────
-    skills_group = make_group(-1400, -500, 650, 900, f"Skills (Top 20 / 293 total)", COLORS["skills"])
+    skills_group = make_group(-1400, -500, 650, 900, "Skills (Top 20 / 293 total)", COLORS["skills"])
     nodes.append(skills_group)
 
     skills = get_skills(20)
@@ -104,7 +102,7 @@ def main():
         nodes.append(n)
 
     # ── Zone 3: Agents (right) ───────────────────────────────────────
-    agents_group = make_group(760, -500, 620, 900, f"Agents (45 total)", COLORS["agents"])
+    agents_group = make_group(760, -500, 620, 900, "Agents (45 total)", COLORS["agents"])
     nodes.append(agents_group)
 
     agents = get_agents(20)

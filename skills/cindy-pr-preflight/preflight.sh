@@ -18,7 +18,7 @@ ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "✗ 不在 git �
 if [[ ! -f "$ROOT/.github/workflows/ci.yml" ]] || ! grep -q "client-ci" "$ROOT/.github/workflows/ci.yml" 2>/dev/null; then
   echo "✗ 当前仓库不是 cindy(找不到 client-ci 工作流)"; exit 2
 fi
-cd "$ROOT"
+cd "$ROOT" || exit 2
 
 # ── Node 版本对齐 .nvmrc(云端 CI 用 .nvmrc 的大版本;本机默认 node 大版本不同、但装了对应 Homebrew node@N 时切过去)──
 WANT_MAJOR="$(sed -E 's/^v?([0-9]+).*/\1/' .nvmrc 2>/dev/null | head -1)"

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # shell/rm-guard.sh
 # Cross-shell (zsh + bash 3.2+ / Git Bash) safeguard for `rm`, `mv` and `cp`.
 # Blocks deleting `$HOME`, any direct first-level entry under `$HOME`, or `/`.
@@ -113,7 +114,7 @@ else
         fi
         ;;
     esac
-    _RM_GUARD_CD_OUT="$(CDPATH= builtin cd -P -- "$_in" >/dev/null 2>&1 && builtin pwd -P 2>/dev/null)" || return 1
+    _RM_GUARD_CD_OUT="$(CDPATH='' builtin cd -P -- "$_in" >/dev/null 2>&1 && builtin pwd -P 2>/dev/null)" || return 1
     [ -n "$_RM_GUARD_CD_OUT" ] || return 1
     _rm_guard_strip_leading_slashes
   }
@@ -166,7 +167,7 @@ _rm_guard_to_abs_raw() {
   if [ -n "${HOME:-}" ]; then
     case "$raw" in
       "~") p="$HOME" ;;
-      "~/"*) p="${HOME%/}${raw#?}" ;;
+      \~/*) p="${HOME%/}${raw#?}" ;;
       *) p="$raw" ;;
     esac
   else
@@ -492,7 +493,7 @@ _rm_guard_check_cand() {
     return 1
   fi
 
-  if [ "$_rmg_case_insensitive" -eq 1 ] && [ "$_rmg_home_len_l" -gt 0 -o "$_rmg_home_len_p" -gt 0 ]; then
+  if [ "$_rmg_case_insensitive" -eq 1 ] && { [ "$_rmg_home_len_l" -gt 0 ] || [ "$_rmg_home_len_p" -gt 0 ]; }; then
     parent="${cand%/*}"
     [ -n "$parent" ] || parent="/"
     cand_len="${#cand}"

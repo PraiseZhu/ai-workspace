@@ -6,7 +6,6 @@ Updates: date, index counts, known todos
 """
 
 import json
-import os
 import re
 import sys
 from datetime import datetime
@@ -83,13 +82,6 @@ def main():
         todo_files = sorted(todos_dir.glob("*.md"), reverse=True)
         if todo_files:
             todo_content = todo_files[0].read_text(encoding="utf-8")
-            # Count statuses from todo file
-            pending = len(re.findall(r"^- \[ \]", todo_content, re.MULTILINE))
-            in_progress = len(re.findall(r"^- \[>\]", todo_content, re.MULTILINE))
-            done = len(re.findall(r"^- \[x\]", todo_content, re.MULTILINE))
-            cancelled = len(re.findall(r"^- \[~\]", todo_content, re.MULTILINE))
-
-            # Update digest todos section with status summary from todo file
             # Replace individual [x] markers in digest if matching todo file
             for line in todo_content.splitlines():
                 m = re.match(r"^- \[x\] (.+?)(?:\s*\{|$)", line)
