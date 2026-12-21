@@ -63,6 +63,7 @@ function runGuarded(shellBin, script, { cwd, env, extraEnv = {} }) {
   const res = spawnSync(shellBin, args, { cwd, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 20000 });
   assert.equal(res.error, undefined, `${shellBin} failed to start: ${res.error}`);
   assert.notEqual(res.status, null, `${shellBin} was killed by ${res.signal}`);
+  if (res.status === 1) assert.match(res.stderr, /^下一步：git (?:commit --dry-run|push --dry-run|branch -vv|diff --stat origin\/main HEAD)$/m);
   return res;
 }
 
@@ -415,4 +416,20 @@ test('#413 SC2: non-interactive bash -c via BASH_ENV blocks force-push main and 
   assert.equal(okPush.status, 0, okPush.stderr);
   assert.equal(okPush.stdout, '');
   assert.equal(okPush.stderr, '');
+});
+
+test('#421: hook rejects long flag, hook override and short commit flag with a safe command', () => {
+  const hook = join(REPO_ROOT, 'claude/hooks/block-no-verify-scoped.mjs');
+  for (const [command, next] of [
+    ['git push --no-verify', 'git push -h'],
+    ['git -c core.hooksPath=/dev/null commit', 'git config --show-origin --get-all core.hooksPath'],
+    ['git commit -n', 'git commit -h'],
+  ]) {
+    const res = spawnSync(process.execPath, [hook], {
+      input: JSON.stringify({ tool_input: { command } }), encoding: 'utf8',
+    });
+    assert.equal(res.status, 2, res.stderr);
+    assert.match(res.stderr, /^BLOCKED:/);
+    assert.equal(res.stderr.trim().split('\n').at(-1), '下一步：' + next);
+  }
 });
