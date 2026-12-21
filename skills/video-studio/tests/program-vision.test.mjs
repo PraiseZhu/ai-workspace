@@ -284,7 +284,17 @@ test('#406 SC2 整片母版交接包（kind: transition）缺 program.json 但�
     writeCheck();
 
     // 构造一个已通过看图验片的 transition 包（无 program.json，使用 S07 无脸部特写、无手）
-    const makePackKey = (kind, shotId, attempt, inputFile, inputSha) => {
+    const makePackKey = (kind, shotId, attempt, inputFile, inputSha, frames = [23, 24]) => {
+      const inputItems = frames.map((frame, idx) => ({
+        id: `F${String(idx + 1).padStart(2, '0')}`,
+        code: String(1234 + idx),
+        source: 'input',
+        input_index: 0,
+        frame,
+        reasons: ['transition'],
+        files: [],
+      }));
+      const canaryId = `F${String(inputItems.length + 1).padStart(2, '0')}`;
       const k = {
         schema: 1,
         type: 'qc',
@@ -298,10 +308,10 @@ test('#406 SC2 整片母版交接包（kind: transition）缺 program.json 但�
         pack_dir: `qc/${shotId}/v${attempt}/pack`,
         contract_sha256: '0'.repeat(64),
         inputs: [{ file: inputFile, sha256: inputSha }],
-        canary: { item_id: 'F02', suite: 'hands', exam_item: 'hands-01', file_sha256: '1'.repeat(64), defect: 'hands_count' },
+        canary: { item_id: canaryId, suite: 'hands', exam_item: 'hands-01', file_sha256: '1'.repeat(64), defect: 'hands_count' },
         items: [
-          { id: 'F01', code: '1234', source: 'input', input_index: 0, frame: 24, reasons: ['transition'], files: [] },
-          { id: 'F02', code: '5678', source: 'canary', canary: { suite: 'hands', defect: 'hands_count' }, files: [] },
+          ...inputItems,
+          { id: canaryId, code: '5678', source: 'canary', canary: { suite: 'hands', defect: 'hands_count' }, files: [] },
         ],
         question_ids: ['Q01'],
         question_sources: { Q01: 'shot.S07.must.1' },
@@ -363,12 +373,18 @@ test('#406 SC2 整片母版交接包（kind: transition）缺 program.json 但�
     assert.ok(repSym.needs_human.includes('program'));
     assert.ok(repSym.needs_human_detail.some((d) => d.item === 'program' && /软链/.test(d.reason)), JSON.stringify(repSym.needs_human_detail));
 
-    // 3b. P1-1 回归：验片包未覆盖 assemble-check 记录的剪辑点或 0 个母版帧 → needs_human 含 program
+    // 3b. P1-1 回归：验片包未覆盖 assemble-check 记录的剪辑点，或只覆盖剪辑点一侧 → needs_human 含 program
     writeCheck({ cut_points: [{ frame: 24, from_shot: 'S06', to_shot: 'S07' }, { frame: 40, from_shot: 'S07', to_shot: 'S08' }] });
     const repUncovered = synthesizeReport({ filmDir: e.filmDir, shotId: 'S07', attempt: 5, env: e.env }).report;
     assert.equal(repUncovered.result, 'needs_human');
     assert.ok(repUncovered.needs_human.includes('program'));
-    assert.ok(repUncovered.needs_human_detail.some((d) => /未覆盖剪辑点/.test(d.reason)), JSON.stringify(repUncovered.needs_human_detail));
+    assert.ok(repUncovered.needs_human_detail.some((d) => /未同时覆盖剪辑点前后两帧|未覆盖剪辑点/.test(d.reason)), JSON.stringify(repUncovered.needs_human_detail));
+
+    writeCheck();
+    makePackKey('transition', 'S07', 8, 'edit/master.mov', masterSha, [23]);
+    const repOneSide = synthesizeReport({ filmDir: e.filmDir, shotId: 'S07', attempt: 8, env: e.env }).report;
+    assert.equal(repOneSide.result, 'needs_human');
+    assert.ok(repOneSide.needs_human.includes('program'));
 
     // 3c. P1-2 回归：出包后替换磁盘上的 master.mov（仍保留旧 assemble-check.json）→ needs_human 含 program
     writeCheck();
@@ -440,6 +456,27 @@ test('#406 SC2 端到端：assemble 产出的 assemble-check.json 配合 qc pack
     assert.equal(pEmpty.status, 2, pEmpty.stdout);
     assert.equal(JSON.parse(pEmpty.stdout).code, 'EMPTY_TRANSITION_WINDOW');
 
+    // P1-1 第 2 轮回归：真实剪点在 24，传 --cuts 12（只含 0..23 前一镜）或 --cuts 36（只含 24..47 后一镜）→ 均不能 pass，必须 needs_human 含 program
+    for (const [att, badCut] of [[10, '12'], [11, '36']]) {
+      const pBad = runVs(
+        ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', String(att), '--kind', 'transition', '--video', assembled.master.path, '--cuts', badCut, '--json'],
+        e.env,
+      );
+      assert.equal(pBad.status, 0, pBad.stderr || pBad.stdout);
+      const kBad = readJson(keyPath(e.libDir, 'synth-film', 'S07', att));
+      const vBadPath = join(e.root, `vision-badcut-${att}.json`);
+      writeFileSync(vBadPath, JSON.stringify(perfectVision(kBad)));
+      const rBad = runVs(
+        ['qc', 'record', '--film', e.filmDir, '--shot', 'S07', '--attempt', String(att), '--vision', vBadPath, '--verifier-model', VERIFIER, '--route', 'video-qc', '--json'],
+        e.env,
+      );
+      assert.equal(rBad.status, 0, rBad.stderr || rBad.stdout);
+      const repBad = readJson(join(e.filmDir, 'qc', 'S07', `v${att}`, 'report.json'));
+      assert.equal(repBad.result, 'needs_human', `--cuts ${badCut} 不应放行：${JSON.stringify(repBad)}`);
+      assert.ok(repBad.needs_human.includes('program'), JSON.stringify(repBad));
+    }
+
+    // 真实剪点 --cuts 24（完整覆盖 12..35 前后各 0.5 秒交接窗口）→ pass
     const pRes = runVs(
       ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'transition', '--video', assembled.master.path, '--cuts', '24', '--json'],
       e.env,

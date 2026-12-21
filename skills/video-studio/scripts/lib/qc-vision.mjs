@@ -1757,13 +1757,34 @@ export function readAssembleCheckForMaster(filmDir, key) {
     return { valid: false, reason: '整片母版验片包未包含任何母版帧，无法放行' };
   }
   const cutPoints = Array.isArray(data.cut_points) ? data.cut_points : [];
+  const totalFrames = Number.isInteger(data.master?.frames)
+    ? data.master.frames
+    : Number.isInteger(data.total_frames)
+      ? data.total_frames
+      : null;
+  const fps = Number(data.fps);
+  const validCutFrames = [];
   for (const cut of cutPoints) {
     if (!Number.isInteger(cut?.frame)) continue;
-    const covered = inputFrames.has(cut.frame) || (cut.frame > 0 && inputFrames.has(cut.frame - 1));
-    if (!covered) {
+    validCutFrames.push(cut.frame);
+    const needPrev = cut.frame > 0;
+    const needCurr = totalFrames === null || cut.frame < totalFrames;
+    const hasPrev = !needPrev || inputFrames.has(cut.frame - 1);
+    const hasCurr = !needCurr || inputFrames.has(cut.frame);
+    if (!hasPrev || !hasCurr) {
       return {
         valid: false,
-        reason: `整片母版验片包未覆盖剪辑点帧 ${cut.frame}（${cut.from_shot || '?'}→${cut.to_shot || '?'}）`,
+        reason: `整片母版验片包未同时覆盖剪辑点前后两帧 ${cut.frame - 1}/${cut.frame}（${cut.from_shot || '?'}→${cut.to_shot || '?'}）`,
+      };
+    }
+  }
+  if (validCutFrames.length > 0 && Number.isFinite(fps) && fps > 0 && totalFrames !== null && totalFrames > 0) {
+    const requiredFrames = transitionFrames({ frameCount: totalFrames, fps, cuts: validCutFrames });
+    const missing = requiredFrames.filter((p) => !inputFrames.has(p.frame)).map((p) => p.frame);
+    if (missing.length > 0) {
+      return {
+        valid: false,
+        reason: `整片母版验片包未完整覆盖剪辑点前后 0.5 秒交接窗口（缺失 ${missing.length} 帧，如帧 ${missing[0]}）`,
       };
     }
   }
