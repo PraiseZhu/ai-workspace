@@ -1,10 +1,10 @@
 # Antigravity 工作区规则
 
-本目录是 `/Users/praise/AI-Agent/Antigravity`（Google Antigravity / `agy` 本地工程与编排工作区）。
+本目录是 `~/AI-Agent/Antigravity`（Google Antigravity / `agy` 本地工程与编排工作区）。
 
 - **主工作台**：Cindy（已通过本地 ACP 插件挂载 `agy`）。
-- **主工作目录与唯一业务源码权威根**：`/Users/praise/AI-Agent/Claude/projects/Project <Name>/`。本目录不复制、不迁移、不建立第二份业务源码权威仓。
-- **治理控制面**：长期计划、审查报告、决策记录、交接和 AI infra 产物仍放 `/Users/praise/AI-Agent/Codex/{plans,reviews,references,history,ai-infra}/`。
+- **主工作目录与唯一业务源码权威根**：`~/AI-Agent/Claude/projects/Project <Name>/`。本目录不复制、不迁移、不建立第二份业务源码权威仓。
+- **治理控制面**：长期计划、审查报告、决策记录、交接和 AI infra 产物仍放 `~/AI-Agent/Codex/{plans,reviews,references,history,ai-infra}/`。
 - **统一长期记忆**：走 Cindy 记忆（`cindy_memory`），不在本目录或 `~/.gemini/` 另建平行长期记忆体系。
 
 ## 1. 角色定位（配合 Google AI Ultra 权益）
@@ -21,7 +21,7 @@ Antigravity 自动沿目录树向上加载 `AGENTS.md` 与 `GEMINI.md`（单文�
 
 - **本文件 `AGENTS.md`** 是本工作区唯一完整正文，必须控制在 **12 KB 以内**，严禁粘贴整份 `CLAUDE.md`。
 - **同目录 `GEMINI.md`** 只做极简指针，不维护第二份正文。
-- **共用工作规则入口及按需索引**为 `global-rules/CLAUDE.md`（勿内联）。路径相对 `/Users/praise/AI-Agent/Claude/capabilities/source/`，在对应动作前用 `read_file` 读取：
+- **共用工作规则入口及按需索引**为 `global-rules/CLAUDE.md`（勿内联）。路径相对 `~/AI-Agent/Claude/capabilities/source/`，在对应动作前用 `read_file` 读取：
   - PR、推送、转 Ready、合并、改可见界面读 `rules-lib/pr-discipline.md`。界面按三问判档，改前截图在动代码前截。
   - 任务 issue 和 PR 正文读 `global-rules/task-issue-detail.md`，测试用例和验收读 `global-rules/testing-standard.md`。
   - Mivo 仓与服务器读 `rules-lib/mivo.md`。
@@ -41,7 +41,7 @@ Antigravity 自动沿目录树向上加载 `AGENTS.md` 与 `GEMINI.md`（单文�
 
 | 内容 | 落点 |
 |---|---|
-| 已有业务源码 | `/Users/praise/AI-Agent/Claude/projects/Project <Name>/`（直接在该仓执行，不复制） |
+| 已有业务源码 | `~/AI-Agent/Claude/projects/Project <Name>/`（直接在该仓执行，不复制） |
 | 新建独立个人实验/自动化工程 | `projects/Project <Name>/`（顶层只放 `Project <Name>/`，独立 Git） |
 | `run_workflow` Python 编排脚本 | `workflows/<name>/`（含脚本与可选 `workflow.json`） |
 | Antigravity 自动发现配置 | `.agents/{skills.json,plugins.json,hooks.json,rules/}` |
@@ -49,7 +49,7 @@ Antigravity 自动沿目录树向上加载 `AGENTS.md` 与 `GEMINI.md`（单文�
 | 只读参考仓 / 脱敏背景与评测 | `reference/projects/`、`reference/history/` |
 | 经授权退休的工程与说明 | `archive/projects/`、`archive/docs/` |
 | 任务包 / 脱敏结果 / 已验收摘要 | `tasks/inbox/`、`tasks/outbox/`、`tasks/done/` |
-| 长期计划 / 审查 / 治理决策 | `/Users/praise/AI-Agent/Codex/{plans,reviews,references}/` |
+| 长期计划 / 审查 / 治理决策 | `~/AI-Agent/Codex/{plans,reviews,references}/` |
 | Antigravity 运行态与全局配置 | `~/.gemini/config/`、`~/.gemini/antigravity-cli/`、`~/.gemini/antigravity/`（本机专用，不进本目录） |
 
 ## 5. Skill 与能力共享边界

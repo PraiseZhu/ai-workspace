@@ -11,7 +11,7 @@ TEMPLATE_KIND: gd-plan
 
 > **真源与运行根边界（必读）**：本文件权威真源存于 `Project ClaudeHome/claude/templates/plan-template.md`（`PraiseZhu/ai-workspace`），并与 `~/AI-Agent/Codex/templates/plan-template.md` 对齐。
 > 装配到本机 `~/.claude/templates/plan-template.md` 由 `Project ClaudeHome/sync/apply-harness-live.mjs` 完成（旧 `Project GD` 已归档）。
-> 普通业务计划**禁止直接写入 `/Users/praise/.claude/**`**（除非当前任务本身是经授权的运行根装配）。
+> 普通业务计划**禁止直接写入 `~/.claude/**`**（除非当前任务本身是经授权的运行根装配）。
 
 ---
 
@@ -47,7 +47,7 @@ TASK_GOAL:    [本计划中最小可验证单元 — 用一句话说清楚"哪�
 
 - 不做 [X] — 因为 [原因/外部依赖/下一阶段处理]
 - 不做 [Y] — 因为 [原因]
-- 不修改 `/Users/praise/.claude/**`（D6 红线，lab-only 硬约束）
+- 不修改 `~/.claude/**`（D6 红线，lab-only 硬约束）
 
 **填写要求**：非目标必须是**真实可能被误做**的事情，不是废话。
 
@@ -131,7 +131,7 @@ VERIFY: `[验收命令]` → `[期望输出]`
 - `Project GD/[本阶段目标文件列表]`
 
 **绝对禁止写入**：
-- `/Users/praise/.claude/**`（任何子目录，含 `~/.claude/templates/plan-template.md`）
+- `~/.claude/**`（任何子目录，含 `~/.claude/templates/plan-template.md`）
 - `~/.claude/commands/`、`~/.claude/templates/`、`~/.claude/scripts/`
 - 任何 `Project GD/` 外路径
 
@@ -158,7 +158,7 @@ VERIFY: `[验收命令]` → `[期望输出]`
 | 风险 | 防护 |
 |------|------|
 | [具体风险] | [具体防护机制] |
-| 误写 `/Users/praise/.claude/` | hard-stop + D6 路径检查；review 中 [P1] 阻断 |
+| 误写 `~/.claude/` | hard-stop + D6 路径检查；review 中 [P1] 阻断 |
 
 ---
 

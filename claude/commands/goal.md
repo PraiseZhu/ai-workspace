@@ -94,7 +94,7 @@ trigger: goal
 - 守边界：只在 `owned_paths` 内改（场景A 来自计划；**场景B 来自 Step 2 提取的最小写入范围**），不碰 `forbidden_paths`，不违反 `NON_GOALS` 与各 `hard_stop`。
 - 轮次预算 N：场景A = 计划 Step 数 × 2（上限 30，未知默认 12）；场景B = SC 条数 × 3（上限 30）。到顶或触发 hard_stop 即停并报阻塞点。
 - 全程遵守 `~/.claude/rules/autonomous-execution.md` 硬停清单（push --force / 删远程 / 动生产数据 / 提交密钥 / 对外发消息 / 改 CI 配置 → 停下告知）。
-- GD 基础设施计划追加硬边界：不写 `/Users/praise/.claude`；不 commit；install 前停在 `SOURCE_READY_INSTALL_BLOCKED`。
+- GD 基础设施计划追加硬边界：不写 `~/.claude`；不 commit；install 前停在 `SOURCE_READY_INSTALL_BLOCKED`。
 
 ## Step 5 · 收尾
 

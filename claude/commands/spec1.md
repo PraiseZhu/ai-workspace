@@ -13,7 +13,7 @@ $ARGUMENTS
 ## 定位与边界
 
 - 目标文件：**当前项目 cwd 下的 `docs/constitution.md`**（项目级原则，每个项目一份）。
-- ⚠️ 若 cwd 是 meta-workspace 根（`/Users/praise/AI-Agent/Claude`）或非项目目录：**先确认目标项目并切到该项目目录**，不要在根目录创建 `docs/`（会被 workspace-root-guard 拦截）。
+- ⚠️ 若 cwd 是 meta-workspace 根（`~/AI-Agent/Claude`）或非项目目录：**先确认目标项目并切到该项目目录**，不要在根目录创建 `docs/`（会被 workspace-root-guard 拦截）。
 - 面向用户的交互与报告用**中文**；constitution 正文用中文，保留版本号/日期/`MUST`/`SHOULD` 等结构标记为英文。
 
 ## 执行流程

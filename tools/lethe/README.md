@@ -114,7 +114,7 @@ stdout 是一份 JSON，stderr 是一行中文摘要。可选参数：`--db <cin
 
 扫描的是各仓 `git worktree list` 注册表,不是最近改过的目录。发现范围是 `scanRoots` 下一层名字匹配 `scanNamePattern` 的 git 仓根;`allowedRoots` 只授权删除,不会扩大扫描面。
 
-调度器实际入口 `/Users/praise/AI-Agent/Claude/capabilities/source/scripts/worktree-patrol.mjs` 只是转发器,执行本目录 `scripts/worktree-patrol.mjs`;不要再维护第二份巡检逻辑。
+调度器实际入口 `~/AI-Agent/Claude/capabilities/source/scripts/worktree-patrol.mjs` 只是转发器,执行本目录 `scripts/worktree-patrol.mjs`;不要再维护第二份巡检逻辑。
 
 ```
 hook(零 token 判定) ── 无变化且无到期项 → exit 2,直接睡
@@ -238,7 +238,7 @@ npm install && npm test
 | `sg-google` | `SG-Google`（SSH `praise-cloud-sg`） | `cloud-cli-test` | `~/.local/share/lethe`，`serviceUser=cindy` | Git 分支/工作树（7 天恢复包、2 GB 上限）、7 天以上 CLI 日志、僵尸 `tmux`/孤儿无头测试进程、`/tmp` 残渣、跨机会话归档 |
 | `sg-cindy` | `SG-Cindy`（SSH `sg-cindy`） | `cloud-cli-test` | `~/.local/share/lethe`，`serviceUser=ubuntu` | 同上（7 天恢复包、3 GB 上限） |
 | `us-google` | `US-Google`（SSH `praise-cloud`，`<device-id:google-cloud>`） | `cloud-gateway` | `~/.local/share/lethe`，`serviceUser=cindy` | **跳过 Git 仓扫描**；7 天以上 CLI 日志、孤儿无头测试进程、`/tmp` 残渣、跨机会话归档 |
-| `bwh-la` | `US-Linux` / `Praise Linux` | `cloud-cli-test` | `lowPriority: true`（`nice -n 19 ionice -c 3 sudo -n -u cindy`），跳过系统 Node 18 选用 Cindy Node 22+ | `/home/cindy/AI-Agent` 分支/工作树、7 天以上 CLI 日志、`/tmp` 残渣、跨机会话归档；**严禁**触碰 Xray、Unbound、Tailscale Exit Node 或任何系统网络服务 |
+| `bwh-la` | `US-Linux` / `Praise Linux` | `cloud-cli-test` | `lowPriority: true`（`nice -n 19 ionice -c 3 sudo -n -u cindy`），跳过系统 Node 18 选用 Cindy Node 22+ | `/home/<serviceUser>/AI-Agent` 分支/工作树、7 天以上 CLI 日志、`/tmp` 残渣、跨机会话归档；**严禁**触碰 Xray、Unbound、Tailscale Exit Node 或任何系统网络服务 |
 
 关键工程护栏：
 

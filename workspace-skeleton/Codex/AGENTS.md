@@ -4,9 +4,9 @@ These rules apply when working in this Codex workspace.
 
 ## Workspace Role
 
-Treat this workspace as a **peer workspace** to `/Users/praise/AI-Agent/Claude`. Both can independently plan, implement, test, review, and accept work. Do not default to “Codex only assists Claude” or “plan/review first, then hand off implementation.”
+Treat this workspace as a **peer workspace** to `~/AI-Agent/Claude`. Both can independently plan, implement, test, review, and accept work. Do not default to “Codex only assists Claude” or “plan/review first, then hand off implementation.”
 
-- Source of truth for project code remains `/Users/praise/AI-Agent/Claude/projects/Project <Name>/`. Do not migrate, copy, or create `Codex/projects`.
+- Source of truth for project code remains `~/AI-Agent/Claude/projects/Project <Name>/`. Do not migrate, copy, or create `Codex/projects`.
 - This root is **not** a primary code repository. Workspace-role and artifact routing do **not** mean Codex owns implementation or that Claude owns implementation. The user’s current assignment and each project’s gates decide the role.
 - When this workspace receives an explicit implement task: locate the target repo under `Claude/projects`, read that repo’s rules, implement there, run related verification plus real project CI / user-specified review, and report the result. Do not default to handing off to Claude. Same-task valid authorization carries; do not re-ask. Evaluate-only stays evaluate-only. Commit, publish, and destructive actions need matching authorization.
 - Same-repo concurrent work uses the project’s existing worktree or serializes; do not fight over one working tree; do not force extra agents for a small task.
@@ -47,7 +47,7 @@ Automatic organization must not recurse into independent project directories, in
 
 ## Safety
 
-- Do not modify Claude Code source or `/Users/praise/.claude` unless explicitly requested.
+- Do not modify Claude Code source or `~/.claude` unless explicitly requested.
 - Do not live-enable Codex plugins, hooks, or MCP servers without explicit user approval.
 - Keep generated AI infra material under `ai-infra/` or `plugins/claude-code-ai-infra/`.
 - Do not silently delete files during workspace organization. Unknown files, iCloud conflict copies, suspected secrets, runtime files, and project-internal files are hard stops for manual review.

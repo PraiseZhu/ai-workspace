@@ -7,7 +7,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const repo = new URL('../', import.meta.url);
-const ruleDirs = ['global-rules', 'claude/rules', 'claude/rules-lib', 'workspace-skeleton', 'templates'];
+const skillDirs = [
+  'approve-exec', 'build-accept', 'pr-merge', 'open-issue',
+  'thread-to-pr', 'cleanup-branch', 'create-pr', 'pr-progress',
+].map((name) => 'skills/' + name);
+const ruleDirs = [...skillDirs, 'global-rules', 'claude/rules', 'claude/rules-lib', 'workspace-skeleton', 'templates'];
 const obsolete = [
   /(?<![\w.-])routing\.json(?![\w.-])/,
   /以 `m1-max` 上的 `agent-secret`/,
@@ -27,16 +31,92 @@ const roles = /第一主力|第二主力|只做交互入口/;
 function readRules(dir) {
   return readdirSync(new URL(dir + '/', repo), { withFileTypes: true }).flatMap((entry) => {
     const path = posix.join(dir, entry.name);
-    if (entry.isDirectory()) return readRules(path);
+    if (entry.isDirectory()) {
+      if (dir.startsWith('skills/') && ['docs', 'evolution'].includes(entry.name)) return [];
+      return readRules(path);
+    }
     if (!entry.isFile() || !entry.name.endsWith('.md')) return [];
     return [{ path, lines: readFileSync(new URL(path, repo), 'utf8').split(/\r?\n/) }];
   });
 }
 
+function gateEnums(gate) {
+  const result = spawnSync('python3', ['-B', '-c', [
+    'import json, runpy, sys',
+    'gate = runpy.run_path(sys.argv[1])',
+    'print(json.dumps([sorted(gate["STATUSES"]), sorted(gate["LAYERS"])]))',
+  ].join('\n'), gate], { encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  const [statuses, layers] = JSON.parse(result.stdout);
+  assert.ok(statuses.length && layers.length);
+  return { statuses, layers };
+}
+
+// 按验收字段取值，子任务状态、GitHub issue 状态和 BUILD 裁决各有自己的词表。
+const statusField = /(?:状态(?:列|词)\s*(?:填为?|写为?|为|[：:])\s*|状态\s*(?:填为?|写为?|记为|先是|[：:])\s*(?=[「“"])|(?:^\s*(?:-\s*)?|PR\s*|SC\s*|验收项|该项)状态(?:列|词)?\s*(?:填为?|写为?|为|[：:])\s*)/g;
+const layerField = /(?:验证[：:]|验证层(?:为|[：（:]))\s*[「“"]?([\p{L}\d_-]+(?:\s*[、/]\s*[\p{L}\d_-]+)*)/gu;
+
+function statusValues(line) {
+  const row = line.match(/^\s*\|\s*SC\d+[^|]*\|\s*([^|]+)\|/);
+  if (row) return [row[1].trim().replace(/^「|」$/g, '')];
+  const values = [];
+  for (const match of line.matchAll(statusField)) {
+    const field = line.slice(match.index + match[0].length);
+    if (field.startsWith('「在 owner/repo#PR号 上验收」')) continue;
+    const list = field.split('、证据栏')[0].split(/[，。；（()|]/, 1)[0];
+    for (const part of list.split(/\s*[、/]\s*/)) {
+      const value = part.match(/^[「“"]?([\p{L}\d_-]+)/u)?.[1];
+      if (value) values.push(value);
+    }
+  }
+  return values;
+}
+
+function checkFields(files, { statuses, layers }) {
+  const errors = [];
+  for (const { path, lines } of files) {
+    for (const [index, line] of lines.entries()) {
+      const plain = line.replace(/`([\p{L}\d_-]+)`/gu, '「$1」');
+      const check = (values, allowed) => {
+        for (const value of values) {
+          if (!allowed.includes(value)) errors.push(path + ':' + (index + 1) + ': ' + value);
+        }
+      };
+      check(statusValues(plain), statuses);
+      for (const [, list] of line.replace(/`/g, '').matchAll(layerField)) check(list.split(/\s*[、/]\s*/), layers);
+    }
+  }
+  return errors;
+}
+
+test('核心技能引用的验收状态和验证层与 PR 门禁一致', () => {
+  const enums = gateEnums(fileURLToPath(new URL('scripts/gates/pr-body.py', repo)));
+  assert.deepEqual(checkFields(skillDirs.flatMap(readRules), enums), []);
+});
+
+test('技能夹具报出错误行，门禁枚举改名后同步接受新值、拒绝旧值', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'skill-enums-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const gate = join(dir, 'pr-body.py');
+  const doc = join(dir, 'SKILL.md');
+  const scan = () => checkFields([{ path: doc, lines: readFileSync(doc, 'utf8').split('\n') }], gateEnums(gate));
+  writeFileSync(gate, 'STATUSES = {"原状态"}\nLAYERS = {"old-layer"}\n');
+  writeFileSync(doc, '# SC\n状态列填「新状态」\n验证：new-layer\n');
+  assert.deepEqual(scan(), [doc + ':2: 新状态', doc + ':3: new-layer']);
+  writeFileSync(gate, 'STATUSES = {"新状态"}\nLAYERS = {"new-layer"}\n');
+  assert.deepEqual(scan(), []);
+  writeFileSync(doc, '| SC1 验证：old-layer | 原状态 | — |');
+  assert.deepEqual(scan(), [doc + ':1: 原状态', doc + ':1: old-layer']);
+});
+
 test('rules and templates do not revive retired facts or workflows', () => {
   const failures = [];
   for (const { path, lines } of ruleDirs.flatMap(readRules)) {
     for (const [index, line] of lines.entries()) {
+      // 生成台账和旧 PR 的非目标记载退役术语，不是操作指令。
+      if (path === 'skills/approve-exec/EVOLUTION.md') continue;
+      if (path === 'skills/approve-exec/.pr-intent.md' && line.startsWith('非目标:')) continue;
       for (const pattern of obsolete) {
         const match = line.match(pattern);
         if (match) failures.push(path + ':' + (index + 1) + ': ' + match[0]);

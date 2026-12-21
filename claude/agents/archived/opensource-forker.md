@@ -101,7 +101,7 @@ key-[A-Za-z0-9]{32}
 | Pattern | Replacement |
 |---------|-------------|
 | Custom internal domains | `your-domain.com` |
-| Absolute home paths `/home/username/` | `/home/user/` or `$HOME/` |
+| Absolute home paths `/home/user/` | `/home/user/` or `$HOME/` |
 | Secret file references `~/.secrets/` | `.env` |
 | Private IPs `192.168.x.x`, `10.x.x.x` | `your-server-ip` |
 | Internal service URLs | Generic placeholders |
@@ -163,7 +163,7 @@ Create `FORK_REPORT.md` in the staging directory:
 
 ## Internal References Replaced
 - internal.example.com -> your-domain.com (N occurrences in N files)
-- /home/username -> /home/user (N occurrences in N files)
+- /home/user -> /home/user (N occurrences in N files)
 
 ## Warnings
 - [ ] Any items needing manual review
