@@ -2,7 +2,7 @@
 // 每日自检（只读）：doctor 全部 pass；运行目录 VERSION 之后 main 上没有改到合并伙伴运行文件的提交；24 小时内要过期的授权。
 // 源码在 PraiseZhu/ai-workspace 的 tools/praise-merge/（PraiseZhu/ai-workspace#260），本仓别的提交不算落后。
 // 全部正常输出 ok、退出 0；有问题逐条列出、退出 1。用法：node scripts/daily-check.mjs [--config <dir>]
-import { isMain } from '../../../skills/approve-exec/scripts/lib/common.mjs'
+import { isMain } from '../src/is-main.mjs'
 import { readFileSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'

@@ -184,7 +184,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
 
 ## 保证等级
 
-T1：skill 纪律加脚本校验，不是宿主强制隔离。`batch.mjs` 只读 GitHub 算状态，派发防重靠子 issue 评论（只认当前 gh 账号，两个 lead 同一时刻派同一个子 issue 时拦不住）；`check-pr.mjs` 只读检查 PR head、Draft、必需 CI、改动范围、PR 正文与待定问题。对账任务负责发现八种情况：请示未答复、待验收没裁决、判通过没转正式、转正式后审查停滞、审查放行没进合并队列、Mivo PR 交了合并或进队列超 30 分钟仍未合入、开发中没动静、判通过后代码变了；它只读 GitHub、不存进度状态，判停滞依据提交、检查、标签、review、已交合并请求和请示事件。它不负责合并、改代码、判断审查意见对不对。对账任务没建、电脑关机、gh 读不了或 run 没有章程时没有任何提醒，仍靠「进展」和用户兜底。事件由 `scripts/event.mjs` 统一写，判通过后的复核由 `check-pr.mjs --stage recheck` 做。本机接线用 `node scripts/selfcheck.mjs --live --lead-device <本机 deviceId>` 检查，本文结构由 `tests/skill-doc.test.mjs` 断言，测试集由 `scripts/run-tests.mjs` 冻结枚举。
+T1：skill 纪律加脚本校验，不是宿主强制隔离。`batch.mjs` 只读 GitHub 算状态，派发防重靠子 issue 评论（只认当前 gh 账号，两个 lead 同一时刻派同一个子 issue 时拦不住）；`check-pr.mjs` 只读检查 PR head、Draft、必需 CI、改动范围、PR 正文与待定问题。对账任务负责发现八种情况：请示未答复、待验收没裁决、判通过没转正式、转正式后审查停滞、审查放行没进合并队列、Mivo PR 交了合并或进队列超 30 分钟仍未合入、开发中没动静、判通过后代码变了；它只读 GitHub、不存进度状态，判停滞依据提交、检查、标签、review、已交合并请求和请示事件。它不负责合并、改代码、判断审查意见对不对。对账任务没建、电脑关机、gh 读不了或 run 没有章程时没有任何提醒，仍靠「进展」和用户兜底。事件由 `scripts/event.mjs` 统一写，判通过后的复核由 `check-pr.mjs --stage recheck` 做。本机接线用 `node scripts/selfcheck.mjs --live --lead-device <本机 deviceId>` 检查，本文结构由 `tests/skill-doc.test.mjs` 断言，`scripts/run-tests.mjs` 自动发现 `tests/` 顶层的 `*.test.mjs`（至少 29 个），另须运行 `test_tick_continuation.py`。
 
 ## 自进化
 
