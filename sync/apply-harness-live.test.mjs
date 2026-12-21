@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { BASH_ENV_MARKER_END, BASH_ENV_MARKER_START, GH_BODY_GUARD_MARKER_END, GH_BODY_GUARD_MARKER_START, GIT_GUARD_MARKER_END, GIT_GUARD_MARKER_START, RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, RM_GUARD_MARKER_END, RM_GUARD_MARKER_START, applyHarnessLive, applyRmGuard, installSkills, mergeCodexConfigToml, planShellGuards, retargetDirLink, renderClaudeSettings, sanitizeLegacyAllowRules, sanitizeLegacyDenyRules, toShellPosixPath, upsertManagedBlock, validateTomlSyntax } from './apply-harness-live.mjs';
+import { BASH_ENV_MARKER_END, BASH_ENV_MARKER_START, GH_BODY_GUARD_MARKER_END, GH_BODY_GUARD_MARKER_START, GIT_GUARD_MARKER_END, GIT_GUARD_MARKER_START, RETIRED_CLAUDE_DIRS, RETIRED_CLAUDE_FILES, RETIRED_CODEX_SKILLS, RM_GUARD_MARKER_END, RM_GUARD_MARKER_START, applyHarnessLive, applyRmGuard, installSkills, mergeCodexConfigToml, planShellGuards, retargetDirLink, renderClaudeSettings, sanitizeLegacyAllowRules, sanitizeLegacyDenyRules, toShellPosixPath, upsertManagedBlock, validateTomlSyntax } from './apply-harness-live.mjs';
 
 test('backs up and links all nine task workflow entries at their existing paths', (context) => {
   const homeDir = mkdtempSync(join(tmpdir(), 'harness-task-workflow-'));
@@ -1712,4 +1712,107 @@ test('#364 SC1: renderClaudeSettings cleans permissions.allow, injects envDefaul
   const rendered3 = renderClaudeSettings(existing3, shared, { ...paths, platform: 'darwin' });
   assert.equal(rendered3.env.ANTHROPIC_API_KEY, 'keep-secret');
   assert.equal(rendered3.env.CLAUDE_CODE_THRIFTY_SONIC, '1');
+});
+
+test('#415: retires dead hooks, installer libs, archived agents and duplicate codex skills while preserving machine-local files', (t) => {
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+  // Every entry in RETIRED_CLAUDE_FILES must be unique and absent from repo claude/
+  assert.equal(new Set(RETIRED_CLAUDE_FILES).size, RETIRED_CLAUDE_FILES.length, 'RETIRED_CLAUDE_FILES must not contain duplicates');
+  for (const rel of RETIRED_CLAUDE_FILES) {
+    assert.equal(existsSync(join(repoRoot, 'claude', rel)), false, `retired file still exists in repo: claude/${rel}`);
+  }
+  for (const rel of RETIRED_CLAUDE_DIRS) {
+    assert.equal(existsSync(join(repoRoot, 'claude', rel)), false, `retired dir still exists in repo: claude/${rel}`);
+  }
+  for (const sk of ['系统化QA', '设计方案评审']) {
+    assert.ok(RETIRED_CODEX_SKILLS.includes(sk), `${sk} must be listed in RETIRED_CODEX_SKILLS`);
+    assert.equal(existsSync(join(repoRoot, 'codex-skills', sk)), false, `retired codex skill still exists in repo: ${sk}`);
+  }
+
+  const root = mkdtempSync(join(tmpdir(), 'harness-retired-415-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const homeDir = join(root, 'home');
+  const aiAgentDir = join(homeDir, 'AI-Agent');
+  const claudeDir = join(homeDir, '.claude');
+  const codexSkillsDir = join(homeDir, '.codex', 'skills');
+
+  const sampleRetiredFiles = [
+    'scripts/hooks/akb-knowledge-gate.js',
+    'scripts/hooks/auto-tmux-dev.js',
+    'scripts/hooks/archived/post-edit-typecheck.js',
+    'scripts/lib/install-executor.js',
+    'scripts/lib/install/apply.js',
+    'scripts/lib/install-targets/registry.js',
+    'scripts/lib/skill-improvement/amendify.js',
+    'agents/archived/cpp-reviewer.md',
+    'agents/archived/rust-reviewer.md',
+  ];
+  for (const rel of sampleRetiredFiles) {
+    assert.ok(RETIRED_CLAUDE_FILES.includes(rel), `${rel} must be listed in RETIRED_CLAUDE_FILES`);
+    const p = join(claudeDir, ...rel.split('/'));
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, `// retired ${rel}\n`);
+  }
+  // Drop a macOS .DS_Store inside an otherwise-empty retired dir to verify junk-only dirs still clean up
+  writeFileSync(join(claudeDir, 'scripts', 'hooks', 'archived', '.DS_Store'), 'junk');
+
+  // Seed machine-local files in shared dirs and inside one retired subdir (agents/archived)
+  const localHook = join(claudeDir, 'scripts', 'hooks', 'machine-local-hook.js');
+  const localLib = join(claudeDir, 'scripts', 'lib', 'machine-local-lib.js');
+  const localArchivedAgent = join(claudeDir, 'agents', 'archived', 'machine-local-agent.md');
+  writeFileSync(localHook, '// local hook\n');
+  writeFileSync(localLib, '// local lib\n');
+  writeFileSync(localArchivedAgent, '# keep machine-local archived agent\n');
+
+  // Seed retired duplicate codex skills
+  for (const sk of ['系统化QA', '设计方案评审']) {
+    mkdirSync(join(codexSkillsDir, sk), { recursive: true });
+    writeFileSync(join(codexSkillsDir, sk, 'SKILL.md'), `# ${sk}\n`);
+  }
+
+  // Dry run reports removals accurately without mutating disk
+  const dry = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, skillsRepoRoot: repoRoot, dryRun: true });
+  for (const rel of sampleRetiredFiles) {
+    assert.ok(dry.retiredClaudeFilesRemoved.includes(rel), `dryRun should report ${rel}`);
+    assert.equal(existsSync(join(claudeDir, ...rel.split('/'))), true, `dryRun must not delete ${rel}`);
+  }
+  for (const dirRel of ['scripts/hooks/archived', 'scripts/lib/install', 'scripts/lib/install-targets', 'scripts/lib/skill-improvement']) {
+    assert.ok(dry.retiredClaudeDirsRemoved.includes(dirRel), `dryRun should report empty retired dir ${dirRel}`);
+    assert.equal(existsSync(join(claudeDir, ...dirRel.split('/'))), true, `dryRun must not delete ${dirRel}`);
+  }
+  assert.equal(dry.retiredClaudeDirsRemoved.includes('agents/archived'), false, 'dryRun must not remove non-empty agents/archived');
+  for (const sk of ['系统化QA', '设计方案评审']) {
+    assert.ok(dry.retiredCodexSkillsRemoved.includes(sk), `dryRun should report ${sk}`);
+    assert.equal(existsSync(join(codexSkillsDir, sk)), true, `dryRun must not delete ${sk}`);
+  }
+
+  // Real run removes retired files, empty retired dirs, and duplicate codex skills while preserving machine-local & active files
+  const res = applyHarnessLive({ homeDir, aiAgentDir, repoRoot, skillsRepoRoot: repoRoot });
+  for (const rel of sampleRetiredFiles) {
+    assert.ok(res.retiredClaudeFilesRemoved.includes(rel), `${rel} must be reported as removed`);
+    assert.equal(existsSync(join(claudeDir, ...rel.split('/'))), false, `${rel} must be deleted`);
+  }
+  for (const dirRel of ['scripts/hooks/archived', 'scripts/lib/install', 'scripts/lib/install-targets', 'scripts/lib/skill-improvement']) {
+    assert.ok(res.retiredClaudeDirsRemoved.includes(dirRel), `${dirRel} must be reported as removed`);
+    assert.equal(existsSync(join(claudeDir, ...dirRel.split('/'))), false, `empty retired dir ${dirRel} must be deleted`);
+  }
+  assert.equal(res.retiredClaudeDirsRemoved.includes('agents/archived'), false, 'non-empty agents/archived must not be removed');
+  assert.equal(readFileSync(localHook, 'utf8'), '// local hook\n');
+  assert.equal(readFileSync(localLib, 'utf8'), '// local lib\n');
+  assert.equal(readFileSync(localArchivedAgent, 'utf8'), '# keep machine-local archived agent\n');
+  assert.ok(existsSync(join(claudeDir, 'scripts', 'hooks', 'workspace-root-guard.js')), 'active hooks must stay installed');
+  for (const sk of ['系统化QA', '设计方案评审']) {
+    assert.ok(res.retiredCodexSkillsRemoved.includes(sk), `${sk} must be reported as removed`);
+    assert.equal(existsSync(join(codexSkillsDir, sk)), false, `${sk} must be deleted`);
+  }
+  assert.ok(existsSync(join(codexSkillsDir, 'qa', 'SKILL.md')), 'canonical qa skill must be installed');
+  assert.ok(existsSync(join(codexSkillsDir, 'plan-design-review', 'SKILL.md')), 'canonical plan-design-review skill must be installed');
+
+  // Once the machine-local file in agents/archived is gone, a second run cleans the now-empty retired dir too
+  rmSync(localArchivedAgent, { force: true });
+  const res2 = applyHarnessLive({ homeDir, aiAgentDir, repoRoot });
+  assert.deepEqual(res2.retiredClaudeFilesRemoved, []);
+  assert.deepEqual(res2.retiredClaudeDirsRemoved, ['agents/archived']);
+  assert.equal(existsSync(join(claudeDir, 'agents', 'archived')), false);
 });
