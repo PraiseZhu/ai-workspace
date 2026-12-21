@@ -1,6 +1,6 @@
 ---
 name: "plan-design-review"
-description: "Use when the user asks to review the design plan, design critique, or has a UI/UX implementation plan that should be reviewed before implementation. Rates dimensions and reports concrete suggestions read-only by default; writes the plan only when explicitly authorized."
+description: "Use for plan-stage design review / 设计方案评审, design critique, or UI/UX implementation plan review before build. Rates 0-10 dimensions and reports concrete suggestions read-only by default; writes the plan only when explicitly authorized."
 ---
 
 # Plan Design Review
@@ -19,6 +19,10 @@ This Codex skill was converted from the desktop source file listed below. Keep `
 - design critique
 - UI plan review
 - UX plan review
+- 设计方案评审
+- 设计方案 review
+- 设计计划评审
+- 中文设计评审
 
 ## Authorization and Review Mode
 

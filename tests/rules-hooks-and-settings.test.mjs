@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -61,53 +61,11 @@ test('gemini/antigravity-settings.shared.json exists and locks Claude/agent-secr
 test('mounted hooks in claude/settings.shared.json converge to <= 18 hard guardrails, drop retired/wrapper hooks, and keep token-optimizer auto-toggle', () => {
   const spec = JSON.parse(readFileSync(join(repo, 'claude/settings.shared.json'), 'utf8'));
   const retired = [
-    'glm-fable-paradigm.js',
-    'opus-paradigm.js',
-    'review-stop-clear.js',
-    'review-intent-marker.js',
-    'review-stop-guard.js',
-    'review-stop-marker.js',
-    'review-chain-session-init.js',
-    'review-chain-touch-marker.js',
-    'review-chain-verify-gate.js',
-    'review-writer-required-gate.js',
-    'post-taskupdate-todo-sync.js',
-    'stop-todo-gate.js',
-    // #364 retired pure-reminder / idle-stats / fake-blocking / wrapper hooks
+    // #415 deleted retired hook scripts; keep the two test-referenced legacy shims unmounted
     'run-with-flags.js',
-    'stop-format-typecheck.js',
     'suggest-compact.js',
-    'pre-bash-tmux-reminder.js',
-    'pre-bash-git-push-reminder.js',
-    'pre-bash-commit-quality.js',
-    'doc-file-warning.js',
-    'governance-capture.js',
-    'mcp-health-check.js',
-    'post-bash-command-log.js',
-    'post-bash-build-complete.js',
-    'quality-gate.js',
-    'design-quality-check.js',
-    'post-edit-accumulator.js',
-    'post-edit-console-warn.js',
-    'post-skill-track.js',
-    'pre-compact.js',
-    'session-start-bootstrap.js',
-    'check-console-log.js',
-    'session-end.js',
-    'evaluate-session.js',
-    'cost-tracker.js',
-    'harvest-pending-writer.js',
-    'stop-skill-outcome-backfill.js',
-    'stop-insights-translate.js',
-    'session-end-marker.js',
-    'user-prompt-workflow-priority.js',
-    'user-prompt-plan-trigger.js',
-    'user-prompt-case-ledger.js',
-    'auto-tmux-dev.js',
-    'skill-yaml-validate.js',
-    'pre-enter-plan-template.js',
-    'exit-plan-dedupe.js',
   ];
+  const mountedScriptHooks = new Set();
   let nonTokenOptimizerCount = 0;
   let tokenOptimizerCount = 0;
   for (const [eventName, groups] of Object.entries(spec.hooks || {})) {
@@ -143,6 +101,9 @@ test('mounted hooks in claude/settings.shared.json converge to <= 18 hard guardr
         }
         const m = cmd.match(/\{\{CLAUDE_DIR\}\}\/((?:scripts\/hooks|hooks)\/[A-Za-z0-9._-]+)/);
         if (m) {
+          if (m[1].startsWith('scripts/hooks/')) {
+            mountedScriptHooks.add(m[1].slice('scripts/hooks/'.length));
+          }
           const target = join(repo, 'claude', m[1]);
           assert.ok(existsSync(target), `mounted hook missing from repo: claude/${m[1]}`);
           const body = readFileSync(target, 'utf8');
@@ -150,6 +111,26 @@ test('mounted hooks in claude/settings.shared.json converge to <= 18 hard guardr
         }
       }
     }
+  }
+  const allowedUnmountedHooks = new Set(retired);
+  const walkHooks = (dir, prefix = '') => {
+    const found = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        found.push(...walkHooks(join(dir, entry.name), rel));
+      } else {
+        found.push(rel);
+      }
+    }
+    return found;
+  };
+  for (const rel of walkHooks(join(repo, 'claude/scripts/hooks'))) {
+    if (rel.endsWith('.test.mjs') || rel.endsWith('.test.js')) continue;
+    assert.ok(
+      mountedScriptHooks.has(rel) || allowedUnmountedHooks.has(rel),
+      `unmounted dead hook found in claude/scripts/hooks: ${rel}`,
+    );
   }
   assert.ok(nonTokenOptimizerCount <= 18, `expected <= 18 non-token-optimizer hooks, got ${nonTokenOptimizerCount}`);
   assert.ok(nonTokenOptimizerCount >= 10, `expected core hard guardrails preserved, got ${nonTokenOptimizerCount}`);
