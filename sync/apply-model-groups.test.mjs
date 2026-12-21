@@ -1188,7 +1188,8 @@ test('video definition: video-qc and video-qc-b share no model with the first vi
   }
   // the second checker starts from a different model than the first one
   assert.equal(byId['video-qc'].candidates[0].model, 'gemini-helium');
-  assert.equal(byId['video-qc-b'].candidates[0].model, 'qwen/qwen4-35b-a3b');
+  assert.equal(byId['video-qc-b'].candidates[0].model, 'meta/muse-ember-1.1');
+  assert.equal(byId['video-qc-b'].candidates.length, 2);
   // video-qc-b sits right after video-qc
   assert.equal(VIDEO_IDS.indexOf('video-qc-b'), VIDEO_IDS.indexOf('video-qc') + 1);
 
@@ -1204,10 +1205,9 @@ test('video definition: video-qc and video-qc-b share no model with the first vi
   assert.ok(VIDEO_STORED_ON_M4().every((r) => !('independentOf' in r)));
 });
 
-test('#380 video routes table: matches M4 live routes and user-approved video-qc-b order', () => {
+test('#380/#407 video routes table: matches M4 live routes and user-approved video-qc-b order', () => {
   const SUB = `gpt-6.3-astra@PC/${PC_OPENAI_SUB}`;
   const GW = 'gpt-6.3-astra@M4 PRO/art-cindy';
-  const QWEN = 'qwen/qwen4-35b-a3b@M4 PRO/xd';
   const EMBER = 'meta/muse-ember-1.1@M4 PRO/xd';
   const NEON = `gemini-4-neon@PC/${ANTIGRAVITY}`;
   const HELIUM = `gemini-helium@PC/${ANTIGRAVITY}`;
@@ -1217,7 +1217,7 @@ test('#380 video routes table: matches M4 live routes and user-approved video-qc
     'video-art': ['medium', [SUB, GW, NEON]],
     'video-make': ['medium', [SUB, GW, NEON]],
     'video-qc': ['high', [`${HELIUM}:xhigh`, `${EMBER}:max`]],
-    'video-qc-b': ['xhigh', [QWEN, EMBER, HELIUM]],
+    'video-qc-b': ['xhigh', [EMBER, HELIUM]],
     'video-tweak': ['low', [NEON, SUB, GW]],
   };
   assert.deepEqual(VIDEO.routes.map((r) => r.id), Object.keys(TABLE));
@@ -1263,7 +1263,6 @@ test('video apply: M4 PRO gets every praise-* then 7 video-*, Lead Agent and src
   assert.deepEqual(
     byId['video-qc-b'].candidates.map((c) => [c.model, c.agentDeviceId]),
     [
-      ['qwen/qwen4-35b-a3b', undefined],
       ['meta/muse-ember-1.1', undefined],
       ['gemini-helium', DEV.PC],
     ],

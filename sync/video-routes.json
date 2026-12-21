@@ -81,7 +81,6 @@
       "effort": "xhigh",
       "independentOf": "video-director",
       "candidates": [
-        { "agentKind": "pi", "providerId": "xd", "model": "qwen/qwen4-35b-a3b", "at": "M4 PRO" },
         { "agentKind": "pi", "providerId": "xd", "model": "meta/muse-ember-1.1", "at": "M4 PRO" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-helium", "at": "PC" }
       ]
