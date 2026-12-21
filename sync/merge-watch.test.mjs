@@ -1,3 +1,4 @@
+// @ts-check
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -26,9 +27,11 @@ function fixture(t) {
   const dir = mkdtempSync('_tmp/merge-watch-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const heads = { [skills]: 'a'.repeat(40), [rules]: 'b'.repeat(40) };
+  /** @type {Record<string, {name?:string, status:string, conclusion?:string}[]>} */
   const runs = { [skills]: [green], [rules]: [green] };
   const calls = [];
   const notices = [];
+  /** @type {{head: (repo:string) => string, checks: (repo:string) => object, sync: (versions:object) => ReturnType<typeof runEngine>}} */
   const deps = {
     head: repo => heads[repo],
     checks: repo => ({ runs: runs[repo], statuses: [] }),
@@ -160,11 +163,11 @@ test('SC10 if either main moves before launch, wait and recheck the new pair nex
 });
 
 test('check --briefing distinguishes lock, timeout, missing summary and attention', () => {
-  for (const [status, stderr, expected] of [
+  for (const [status, stderr, expected] of /** @type {[number|null,string,string][]} */ ([
     [0, 'status=OK | online=5/5', 'OK'],
     [0, 'status=ATTENTION | online=5/5', 'ATTENTION'],
     [2, '', 'SKIPPED_LOCKED'], [null, '', 'ERROR'], [1, '', 'ERROR'], [0, '', 'ERROR'],
-  ]) {
+  ])) {
     const actual = runEngine('fleet state', (bin, args, options) => {
       assert.equal(bin, process.execPath);
       assert.match(args[0], /sync-fleet\.mjs$/);
@@ -172,7 +175,7 @@ test('check --briefing distinguishes lock, timeout, missing summary and attentio
       assert.equal(options.timeout, 540000);
       return { status, stderr, stdout: 'CINDY_PRECHECK_OK\n' };
     });
-    assert.equal(actual.status ?? actual, expected);
+    assert.equal(/** @type {{status?:string}} */ (actual).status ?? actual, expected);
   }
 });
 
@@ -240,7 +243,7 @@ test('SC6 preserve alerts after multiline errors but exclude notices', () => {
     status: 0, stdout: 'CINDY_PRECHECK_OK',
     stderr: 'status=ATTENTION | duration=1s\nalerts_detail=A\nB；C\nnotices=info\n',
   }));
-  assert.deepEqual(result.alerts, ['A\nB', 'C']);
+  assert.deepEqual(/** @type {{alerts:string[]}} */ (result).alerts, ['A\nB', 'C']);
 });
 
 test('with the default list a new ai-workspace head alone starts one sync, and a red ai-workspace head names the workbench repo', async t => {

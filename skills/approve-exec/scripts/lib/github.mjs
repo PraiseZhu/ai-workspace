@@ -1,3 +1,4 @@
+// @ts-check
 import { readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { parseIssueRef, PlanError } from './issue.mjs';
@@ -187,6 +188,11 @@ export function personalGhEnv(env = process.env) {
   return result;
 }
 
+/** @typedef {{delaysMs?: number[], budget?: ReturnType<typeof createRetryBudget>, sleep?: (ms:number) => void}} RetryOptions */
+/**
+ * @param {string} fixturePath
+ * @param {{timeout?: () => number, onCoreRemaining?: (remaining:number) => void, owner?: string, retry?: RetryOptions}} [options]
+ */
 export function ghRunner(
   fixturePath,
   {
@@ -221,6 +227,7 @@ export function ghRunner(
     const targetOwner = githubOwner(args, owner);
     const env = ghAppEnv(targetOwner, { write: writesGitHub(args) });
     for (let attempt = 0; ; attempt++) {
+      /** @type {import('node:child_process').ExecFileSyncOptionsWithStringEncoding} */
       const options = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 };
       if (timeout) Object.assign(options, { timeout: timeout(), killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
       try {

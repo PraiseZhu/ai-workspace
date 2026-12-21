@@ -1,3 +1,4 @@
+// @ts-check
 import { spawnSync } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -157,6 +158,8 @@ export async function github() {
   };
 }
 
+/** @param {string} dir
+ * @param {(bin:string, args:string[], options:{encoding:'utf8', timeout:number}) => {stdout:string, stderr:string, status:number|null}} [spawn] */
 export function runEngine(dir, spawn = spawnSync) {
   const engine = fileURLToPath(new URL('./sync-fleet.mjs', import.meta.url));
   const child = spawn(process.execPath, [engine, 'check', '--briefing', '--state-dir', dir], {

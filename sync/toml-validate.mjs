@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Zero-dependency TOML 1.0 syntax & structural validator (pure JS).
  *
@@ -61,6 +62,7 @@ export function parseTomlStrict(input) {
   let col = 1;
 
   function err(code) {
+    /** @type {NodeJS.ErrnoException} */
     const e = new Error(`${code} (line ${line} col ${col})`);
     e.code = code;
     return e;

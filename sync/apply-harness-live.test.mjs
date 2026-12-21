@@ -1,3 +1,4 @@
+// @ts-check
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -1059,7 +1060,7 @@ test('#413 SC1: macOS writes ~/.bashenv and exports BASH_ENV in ~/.zshenv so zsh
 
   // Non-interactive zsh -> bash -c inherits BASH_ENV -> loads all 3 guards with zero extraneous output
   // under both /dev/null stdin (BASH_ENV path) and default pipe/socketpair stdin (macOS bash 3.2 run_by_ssh path).
-  for (const stdio of [['ignore', 'pipe', 'pipe'], ['pipe', 'pipe', 'pipe']]) {
+  for (const stdio of /** @type {import('node:child_process').StdioOptions[]} */ ([['ignore', 'pipe', 'pipe'], ['pipe', 'pipe', 'pipe']])) {
     const zshToBash = spawnSync('zsh', ['-c', `bash -c 'type rm; type gh; type git'`], {
       env: { PATH: process.env.PATH, HOME: homeDir },
       stdio,
@@ -1419,7 +1420,7 @@ test('SC2: on Windows a failed junction switch moves the old claude-active link 
 });
 
 test('SC2: a failed switch of installed/review-pr keeps its current link on POSIX and on Windows', (context) => {
-  for (const platform of ['linux', 'win32']) {
+  for (const platform of /** @type {NodeJS.Platform[]} */ (['linux', 'win32'])) {
     const f = makeSkillsFixture(context, { reviewPrClone: false });
     const first = installSkills({ aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform });
     assert.equal(first.report.reviewPr.action, 'kept-existing', platform);
@@ -1484,7 +1485,7 @@ test('retargetDirLink on Windows: link fails and moving back fails -> error nami
   const out = installSkills({
     aiAgentDir: f.aiAgentDir, claudeDir: f.claudeDir, agentsSkillsDir: f.agentsSkillsDir, platform: 'win32',
     symlink: (target, path, type) => {
-      if (path.endsWith('claude-active')) throw Object.assign(new Error('simulated'), { code: 'EPERM' });
+      if (/** @type {string} */ (path).endsWith('claude-active')) throw Object.assign(new Error('simulated'), { code: 'EPERM' });
       return symlinkSync(target, path, type);
     },
     rename: (from, to) => {

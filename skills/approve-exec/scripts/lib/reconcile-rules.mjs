@@ -1,3 +1,4 @@
+// @ts-check
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -385,6 +386,11 @@ export function toPrAt(pr, at, { atCapture = false } = {}) {
 }
 
 /** 回放数据（replay-capture.mjs 的输出）→ 某个时间点的事实。只用 at 之前的评论、事件、提交。 */
+/**
+ * @param {object} data
+ * @param {number} at
+ * @param {{charter?: object, childOptions?: object}} [options]
+ */
 export function toFacts(data, at, { charter, childOptions } = {}) {
   const login = data.login ? new Set([String(data.login).toLowerCase(), 'praisebuild[bot]']) : null;
   // 回放数据里评论的 user 是登录名字符串，这里还原成 GitHub 评论的形状，后面的解析函数两边通用。

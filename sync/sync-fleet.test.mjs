@@ -1,3 +1,4 @@
+// @ts-check
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -515,7 +516,7 @@ test('Windows SSH and SCP retry one connection failure and report the outcome', 
         assert.deepEqual(waits, expectedAttempts === 2 ? [10_000] : []);
         if (expectedAttempts === 2) assert.deepEqual(attempts[0], attempts[1]);
         const messages = [...report.alerts, ...report.notices].join('\n');
-        assert.ok(messages.includes(message), messages);
+        assert.ok(messages.includes(/** @type {string} */ (message)), messages);
         assert.doesNotMatch(messages, /second line/);
         assert.equal(report.status, name === 'recovered' ? 'OK' : 'ATTENTION');
       });
@@ -1688,7 +1689,7 @@ test('MODEL_GROUPS_ONLY_DEVICES replaces cindy-cloud with sg-cindy (sshHost cind
   const targetFile = `/home/ubuntu/.config/Cindy/owners/${TEST_MODEL_GROUPS_OWNER_ID}/model-groups.json`;
   const writes = [];
   const denyScripts = [];
-  const mockRemote = async (script, { input } = {}) => {
+  const mockRemote = /** @param {string} script @param {{input?:string}} [options] */ async (script, { input } = {}) => {
     if (script.includes('@@FILE')) {
       return { ok: true, stdout: `@@FILE ${targetFile} MISSING\n`, stderr: '' };
     }
@@ -1760,7 +1761,7 @@ test('syncModelGroupsOnlyDeviceAsync with syncDeny writes Claude and Antigravity
   const ownerDir = join(cindyDir, 'owners', TEST_MODEL_GROUPS_OWNER_ID);
   mkdirSync(ownerDir, { recursive: true });
   const dev = { id: 'sg-cindy', sshHost: 'cindy-sg-cindy', configDirs: [cindyDir] };
-  const runRemote = async (script, { input } = {}) => {
+  const runRemote = /** @param {string} script @param {{input?:string}} [options] */ async (script, { input } = {}) => {
     const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', input: input ?? '' });
     return { ok: r.status === 0, stdout: r.stdout, stderr: r.stderr };
   };
@@ -1783,7 +1784,7 @@ test('sg-cindy deny sync still runs when Cindy owner dir is absent, preserves co
   const emptyCindyDir = join(root, 'empty-cindy');
   mkdirSync(emptyCindyDir, { recursive: true });
   const dev = { id: 'sg-cindy', sshHost: 'cindy-sg-cindy', configDirs: [emptyCindyDir] };
-  const runRemote = async (script, { input } = {}) => {
+  const runRemote = /** @param {string} script @param {{input?:string}} [options] */ async (script, { input } = {}) => {
     const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', input: input ?? '' });
     return { ok: r.status === 0, stdout: r.stdout, stderr: r.stderr };
   };
@@ -1821,7 +1822,7 @@ test('sg-cindy deny sync runs despite model-groups read/JSON failure, tightens 0
   mkdirSync(ownerDir, { recursive: true });
   writeFileSync(join(ownerDir, 'model-groups.json'), '{ corrupt model-groups', 'utf8');
   const dev = { id: 'sg-cindy', sshHost: 'cindy-sg-cindy', configDirs: [cindyDir] };
-  const runRemote = async (script, { input } = {}) => {
+  const runRemote = /** @param {string} script @param {{input?:string}} [options] */ async (script, { input } = {}) => {
     const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', input: input ?? '' });
     return { ok: r.status === 0, stdout: r.stdout, stderr: r.stderr };
   };
@@ -2214,10 +2215,10 @@ test('selfcheck-only entry: 5 healthy devices are OK with PC codex skipped for a
 });
 
 test('full sync writes selfcheck into last_sync_report.json and flips status to ATTENTION on a failing device', async (t) => {
-  for (const [name, answers, expected] of [
+  for (const [name, answers, expected] of /** @type {[string,object,string][]} */ ([
     ['healthy', {}, 'OK'],
     ['bad rules', { m3max: { claude: CLAUDE_DOCTOR_BAD_RULES } }, 'ATTENTION'],
-  ]) {
+  ])) {
     await t.test(name, async (sub) => {
       const stateDir = mkdtempSync(join(tmpdir(), 'fleet-selfcheck-'));
       sub.after(() => rmSync(stateDir, { recursive: true, force: true }));
@@ -2381,7 +2382,7 @@ test('Mac selfcheck wrapper: desktop job output comes back; without a desktop se
 
   // Review P2: the SSH link dropping (HUP) or a kill (INT / TERM) while waiting must still bootout the job and
   // remove the temp dir. The job never finishes here, so the wrapper is mid-wait when the signal arrives.
-  for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
+  for (const [signal, code] of /** @type {[NodeJS.Signals,number][]} */ ([['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]])) {
     rmSync(log, { force: true });
     const child = spawn('bash', ['-c', script], {
       env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: bin, CODEX_HOME: bin, TMPDIR: tmp, FAKE_LAUNCHCTL_LOG: log, FAKE_LAUNCHCTL_HANG: '1' },

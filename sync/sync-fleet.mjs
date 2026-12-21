@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 /**
  * sync-fleet.mjs — Zero-hang, deterministic 5-device workspace & harness synchronization engine.
  *
@@ -314,6 +315,7 @@ export function collectGitScanAlerts(gitSummary = {}) {
 }
 
 // 报告里每台设备的装配摘要。ghBodyGuard 原样带上，验收方据此看终端 gh 检查有没有装上、哪个启动文件出错。
+/** @returns {{error?:string, skills?:ReturnType<typeof skillsReportEntry>, [key:string]:unknown}} */
 export function harnessReportEntry(summary = {}) {
   if (summary.error) return { error: summary.error };
   return {
@@ -398,6 +400,7 @@ async function runDeviceHealthChecksAsync(dev, selfId) {
 }
 
 async function runFleetHealthChecksAsync(onlineDevs, selfId, alerts) {
+  /** @type {FleetReport['healthChecks']} */
   const checks = {};
   await Promise.all(onlineDevs.map(async (dev) => {
     try {
@@ -495,6 +498,7 @@ export function isIgnoredRelPath(relPath) {
 }
 
 function inspectProcess(pid) {
+  /** @type {import('node:child_process').SpawnSyncOptionsWithStringEncoding} */
   const options = { encoding: 'utf8', timeout: 5000, windowsHide: true };
   if (process.platform === 'win32') {
     const result = spawnSync('powershell.exe', [
@@ -541,6 +545,7 @@ function lockFileIdentity(path) {
   }
 }
 
+/** @returns {{acquired:boolean, holderPid?:number, ageMs?:number, reclaimed?:string, release?:()=>void}} */
 export function acquireSingleInstanceLock(lockPath, nowMs = Date.now()) {
   mkdirSync(dirname(lockPath), { recursive: true });
   const payload = { pid: process.pid, startedAtMs: nowMs, host: hostname(), processStart: inspectProcess(process.pid)?.start };
@@ -903,6 +908,12 @@ function detectSelfDeviceId() {
 
 const DEFAULT_ENV_PATH = `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${process.env.PATH || ''}`;
 
+/** @typedef {{timeout?: number, cwd?: string, env?: NodeJS.ProcessEnv, input?: string}} CommandOptions */
+/**
+ * @param {string} cmd
+ * @param {string[]} args
+ * @param {CommandOptions} [options]
+ */
 function runAsync(cmd, args, { timeout = 60_000, cwd, env, input } = {}) {
   return new Promise((resolvePromise) => {
     const usePipeIn = input !== undefined;
@@ -980,6 +991,11 @@ function runAsync(cmd, args, { timeout = 60_000, cwd, env, input } = {}) {
   });
 }
 
+/**
+ * @param {string} cmd
+ * @param {string[]} args
+ * @param {CommandOptions} [options]
+ */
 function runLocal(cmd, args, { timeout = 60_000, cwd, env } = {}) {
   const proc = spawnSync(cmd, args, {
     cwd,
@@ -999,7 +1015,7 @@ function runLocal(cmd, args, { timeout = 60_000, cwd, env } = {}) {
     status: proc.status,
     stdout: proc.stdout || '',
     stderr: proc.stderr || '',
-    timedOut: proc.error?.code === 'ETIMEDOUT',
+    timedOut: /** @type {NodeJS.ErrnoException} */ (proc.error)?.code === 'ETIMEDOUT',
   };
 }
 
@@ -1250,6 +1266,7 @@ function capIssue(text) {
   return s.length > SELFCHECK_ISSUE_MAX ? `${s.slice(0, SELFCHECK_ISSUE_MAX)}…` : s;
 }
 
+/** @returns {{status: string, version?: string, notes?: string[], issues?: string[], reason?: string, [key:string]: unknown}} */
 function evaluateClaudeSection(section, versionSection, judges) {
   if (!section) return { status: 'fail', issues: ['自检没有返回 claude 结果'] };
   if (section.rc === 'missing') return { status: 'fail', issues: ['找不到 claude 命令（应安装）'] };
@@ -1298,6 +1315,7 @@ function isCodexRuntimeOnlyWarning(item) {
   return false;
 }
 
+/** @returns {{status: string, notes?: string[], issues?: string[], reason?: string, [key:string]: unknown}} */
 function evaluateCodexSection(section, configSection, expectedModel, judges) {
   if (!section) return { status: 'fail', issues: ['自检没有返回 codex 结果'] };
   if (section.rc === 'missing') return { status: 'fail', issues: ['找不到 codex 命令（应安装）'] };
@@ -1370,6 +1388,7 @@ export function evaluateDeviceSelfcheck(dev, sections, { expectedModel = null, j
  * device id and the doctor's original wording.
  */
 export function summarizeFleetSelfcheck(results) {
+  /** @type {FleetReport['selfcheck']} */
   const selfcheck = {};
   const alerts = [];
   for (const [devId, result] of Object.entries(results)) {
@@ -1451,6 +1470,7 @@ async function runFleetSelfcheckAsync(onlineDevs, offlineEntries, selfId, execFi
 }
 
 /** Read-only CLI entry `selfcheck`: probe + selfcheck only; no assembly, no report file. */
+/** @param {{devices?: typeof FLEET_DEVICES, selfId?: string, execFile?: typeof runAsync, sleep?: (ms:number) => Promise<unknown>}} [options] */
 export async function runSelfcheckOnly({
   devices = FLEET_DEVICES,
   selfId = detectSelfDeviceId(),
@@ -2268,6 +2288,7 @@ export function buildGatewayRepoProbeScript({ serviceUser, repoDir }) {
  * commit this machine does not have -> `diverged`, which blocks the round instead of being reported as "newer".
  * A preview (dry run) does not fetch, so an unknown gateway commit is `would-fetch` there; `dirty` still comes first.
  */
+/** @param {{localHead: string, probeOutput: string, remoteIsAncestorOfLocal?: boolean, localIsAncestorOfRemote?: boolean, remoteKnown?: boolean, preview?: boolean}} options */
 export function decideGatewayRepoAction({
   localHead,
   probeOutput,
@@ -2468,6 +2489,11 @@ export function buildGatewayFinalizeScript(
   return lines.join('\n');
 }
 
+/**
+ * @param {object} gw
+ * @param {string} script
+ * @param {{timeout?: number, input?: string, execFile?: typeof runAsync}} [options]
+ */
 export function runGatewaySshAsync(gw, script, { timeout = 60_000, input, execFile = runAsync } = {}) {
   return execFile('ssh', [...SSH_COMMON_ARGS, gw.sshHost, script], {
     timeout,
@@ -2779,6 +2805,7 @@ export async function syncModelGroupsOnlyDeviceAsync(
   };
   const read = await ssh(buildModelGroupsReadScript(dev, spec.ownerId), { timeout: 20_000 });
 
+  /** @type {{online: boolean, error?: string, routes?: string[], results?: object[], action?: string, denyResults?: {action:string, error?:string}[], connectionFailureOnly?: boolean}} */
   let mgResult = null;
   if (!read.ok) {
     mgResult = {
@@ -2916,6 +2943,10 @@ export function buildCindyCloudDenySyncScript(wantDeny, { dryRun = false, homeDi
 
 // An expected outage of a deferred device is a notice (visible in the report, no attention needed); any other device
 // or any real failure keeps the alert. Extracted so the classification is testable without SSH.
+/**
+ * @param {string} devId
+ * @param {{error?: string, connectionFailureOnly?: boolean, online?: boolean}} result
+ */
 export function classifyModelGroupsOnlyFailure(
   devId,
   { error, connectionFailureOnly },
@@ -3010,6 +3041,10 @@ export function formatBriefingSummary(report) {
   return lines.join('\n');
 }
 
+/** @typedef {{stateDir?: string, dryRun?: boolean, allowMassDelete?: boolean, skipObsidian?: boolean, skipGateways?: boolean, selfcheck?: boolean, devices?: object[], selfId?: string, execFile?: typeof runAsync, sleep?: (ms:number) => Promise<unknown>, skillsSource?: string, localValuesPath?: string}} FleetOptions */
+/** @typedef {{status:string, alerts:string[], notices?:string[], workspaceDocs?:{deletedCount:number, [key:string]:unknown}, healthChecks?:Record<string,Record<string,{status:string,exitCode?:number,output?:string}>>, selfcheck?:Record<string,{status:string,reason?:string,issues?:string[],tools:Record<string,{status:string,reason?:string,issues?:string[],notes?:string[],version?:string,bin?:string}>}>, [key:string]:unknown}} FleetReport */
+/** @param {FleetOptions} [options]
+ * @returns {Promise<FleetReport>} */
 export async function runFleetSync({
   stateDir = join(DEFAULT_REPO_ROOT, '_tmp', 'fleet-state'),
   dryRun = false,
@@ -3181,6 +3216,7 @@ export async function runFleetSync({
 
     // 3a. Read-only workspace allowlist and project compliance checks. These checks are advisory
     // and never stop the original sync phases when a device reports a violation or fails to run them.
+    /** @type {FleetReport['healthChecks']} */
     let healthChecks = {};
     if (!dryRun) {
       const tHealth = Date.now();
@@ -3382,6 +3418,7 @@ export async function runFleetSync({
 
     // 4 & 5. Sync Workspace Non-Git Docs (5 devices) + Obsidian Vault (4 Macs) concurrently
     const tScopes = Date.now();
+    /** @type {[Awaited<ReturnType<typeof executeScopeSyncAsync>>, {skipped?: boolean, conflicts: object[], canonicalFiles?: number, distributedCount?: number, deletedCount?: number}]} */
     const [workspaceSync, obsidianSync] = await Promise.all([
       executeScopeSyncAsync(
         'workspace',

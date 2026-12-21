@@ -89,6 +89,12 @@ jobs:
           shellcheck --version
       - name: Check repository syntax with Node, Bash, Zsh, ShellCheck and Ruff
         run: python3 .github/ci/check-content.py syntax
+      - name: Typecheck sync, approve-exec and build-accept libraries
+        run: |
+          npm ci --ignore-scripts
+          npm run typecheck
+      - name: Validate route and repository card JSON schemas
+        run: python3 .github/ci/check-content.py schemas
       - name: Validate canonical configs and sync unit tests
         run: |
           python3 .github/ci/check-content.py backup

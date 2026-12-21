@@ -1,3 +1,4 @@
+// @ts-check
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -879,6 +880,7 @@ test('CindyCloud over SSH: read script finds owner dirs, write script backs up t
 
 // Runs the "remote" script locally with bash, as SSH would on CindyCloud; `pathPrefix` lets a test shadow `cat`.
 function localRemote(pathPrefix) {
+  /** @type {(script:string, options?:{input?:string}) => Promise<{stdout:string,stderr:string,ok:boolean}>} */
   return async (script, { input } = {}) => {
     const r = spawnSync('bash', ['-c', script], {
       encoding: 'utf8',

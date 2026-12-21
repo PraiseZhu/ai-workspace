@@ -1,3 +1,4 @@
+// @ts-check
 // 生成 Codex 的全局规则 global-rules/codex-AGENTS.md（装到 ~/.codex/AGENTS.md）。
 // 内容 = Codex 专属部分 + Claude 的共用总规则 + Claude 每次自动加载的规则文件，
 // 让 Codex 和 Claude 读同一份共用规则文字，只维护一处。

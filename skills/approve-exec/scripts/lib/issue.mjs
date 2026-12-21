@@ -1,3 +1,4 @@
+// @ts-check
 import { normalizeExecKind } from './exec-kind.mjs';
 
 export const CHILD_ANCHORS = ['## 目标', '## 范围', '## 不做', '## 依赖', '## 验收标准'];

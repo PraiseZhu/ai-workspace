@@ -73,6 +73,68 @@ if kind == 'syntax':
         subprocess.run(['ruff', 'check', '--select', 'E9,F', *python], check=True)
 
 
+# Only the JSON Schema keywords used by the two canonical formats are supported.
+# Keep backup usable with the system Python, including on machines without pip.
+def validate_schema(value, schema, path):
+    types = {'object': dict, 'array': list, 'string': str, 'boolean': bool}
+    supported = {'$schema', 'type', 'const', 'enum', 'pattern', 'minLength', 'anyOf',
+                 'minItems', 'maxItems', 'items', 'properties', 'required', 'additionalProperties'}
+    unknown = schema.keys() - supported
+    if unknown:
+        raise RuntimeError(f'{path}: unsupported schema keywords: {sorted(unknown)}')
+    if 'type' in schema and type(value) is not types[schema['type']]:
+        raise ValueError(f"{path}: expected {schema['type']}")
+    if 'const' in schema and (type(value) is not type(schema['const']) or value != schema['const']):
+        raise ValueError(f"{path}: expected {schema['const']!r}")
+    if 'enum' in schema and value not in schema['enum']:
+        raise ValueError(f"{path}: expected one of {schema['enum']}")
+    if 'anyOf' in schema:
+        errors = []
+        for alternative in schema['anyOf']:
+            try:
+                validate_schema(value, alternative, path)
+                break
+            except ValueError as exc:
+                errors.append(str(exc))
+        else:
+            raise ValueError(' or '.join(errors))
+    if isinstance(value, str):
+        if len(value) < schema.get('minLength', 0) or not re.search(schema.get('pattern', ''), value):
+            raise ValueError(f'{path}: invalid string format')
+    elif isinstance(value, list):
+        if not schema.get('minItems', 0) <= len(value) <= schema.get('maxItems', len(value)):
+            raise ValueError(f'{path}: invalid array length')
+        if 'items' in schema:
+            for index, item in enumerate(value):
+                validate_schema(item, schema['items'], f'{path}[{index}]')
+    elif isinstance(value, dict):
+        for key in schema.get('required', []):
+            if key not in value:
+                raise ValueError(f'{path}: missing required field {key}')
+        for key, item in value.items():
+            rule = schema.get('properties', {}).get(key, schema.get('additionalProperties', True))
+            if rule is False:
+                raise ValueError(f'{path}: unexpected field {key}')
+            if rule is not True:
+                validate_schema(item, rule, f'{path}.{key}')
+
+
+def check_schemas():
+    cards = sorted((root / 'skills/approve-exec/repo-cards').glob('*.json'))
+    if not cards:
+        raise ValueError('No repository cards found')
+    for name, paths in [('model-groups.routes', [root / 'sync/model-groups.routes.json']),
+                        ('repo-card', cards)]:
+        schema = json.loads((root / f'schemas/{name}.schema.json').read_text(encoding='utf-8'))
+        for path in paths:
+            validate_schema(json.loads(path.read_text(encoding='utf-8')), schema, str(path))
+    print(f'Validated route definitions and {len(cards)} repository cards.')
+
+
+if kind in {'schemas', 'backup'}:
+    check_schemas()
+
+
 if kind == 'backup':
     tracked = subprocess.check_output(['git', '-c', 'core.quotePath=false', 'ls-files'], text=True).splitlines()
     assert tracked, 'Repository has no tracked files'

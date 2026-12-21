@@ -1,3 +1,4 @@
+// @ts-check
 import { execFileSync } from 'node:child_process';
 import { FALLBACK_APPS } from './app-token.mjs';
 

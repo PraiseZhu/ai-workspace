@@ -1,3 +1,4 @@
+// @ts-check
 // pass-record.mjs — 审查与 e2e 通过记录的共用判定。
 // check-pr.mjs --stage merge 与 build-accept/scripts/accept.mjs 共用同一份判据，保证合并前拦查与事后核查口径完全一致。
 import { MIVO_NEW_REPO, mergeReadyLabelForRepo } from './reconcile-rules.mjs';
@@ -168,6 +169,7 @@ export function evaluateLabelAtMerge(issueEvents, labelName, { mergedAt = null }
  * review-pr 检查结论为 success、标题不含「自动放行」，且 PR 带 mivo-review:merge-ready 标签。
  * 事后核查已合并 PR（atMerge=true）时，按合并那一刻的事件流还原标签状态（合并后被机器人摘掉不影响合并时的放行状态）。
  */
+/** @param {{checkRuns?: object[], labels?: (string|object)[], issueEvents?: object[], atMerge?: boolean, mergedAt?: string, head?: string, baseRef?: string, complete?: boolean, readError?: string}} [options] */
 export function evaluateReviewMachine({
   checkRuns,
   labels,
@@ -326,6 +328,11 @@ function readHeadCheckRuns(gh, repo, head) {
 }
 
 /** 读取合并 head 上 PraiseWatch 的 local-review，并核对合并时审查档位标签。 */
+/** @typedef {{repo?: string, pr?: number, head?: string, pull?: object, atMerge?: boolean}} ReviewTarget */
+/**
+ * @param {Function} gh
+ * @param {ReviewTarget} [options]
+ */
 export function checkLocalReviewRecord(gh, { repo, pr, head, pull = null, atMerge = false } = {}) {
   if (typeof gh !== 'function' || !head) return { ok: false, reason: '缺少 GitHub 读取客户端或合并 head' };
   const { runs, complete, error } = readHeadCheckRuns(gh, repo, head);
@@ -546,6 +553,10 @@ function checkNewMivoPassRecord(list, { pr, head, reviewMachine }) {
  *   + e2e 通过记录即通过；受保护路径「自动放行」与加急 admin 合并两处例外仍须本地「审查：通过」+「e2e：通过」。
  * - 其他仓与老 Mivo 仓：须在同一条 verdict_pass / prereview 事件中写明审查与 e2e 通过。
  * 返回 { ok, missing, matched, detail }。
+ */
+/**
+ * @param {object[]} events
+ * @param {ReviewTarget & {reviewMachine?: object, gh?: Function}} [options]
  */
 export function checkPassRecord(events, { pr, head, repo = null, reviewMachine = null, gh = null, pull = null, atMerge = false } = {}) {
   const list = Array.isArray(events) ? events : [];

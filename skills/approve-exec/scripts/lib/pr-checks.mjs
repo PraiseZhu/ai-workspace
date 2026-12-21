@@ -1,3 +1,4 @@
+// @ts-check
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { ghAppEnv } from './github.mjs';

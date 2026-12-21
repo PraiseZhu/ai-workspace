@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 /**
  * apply-harness-live.mjs — Cross-platform (macOS + Windows) idempotent harness installer.
  *
@@ -72,6 +73,7 @@ function toPosixPath(p) {
   return p.replace(/\\/g, '/');
 }
 
+/** @param {{platform?: NodeJS.Platform, homeDir?: string, aiAgentDir?: string, repoRoot?: string}} [options] */
 export function detectPaths({
   platform = process.platform,
   homeDir = homedir(),
@@ -1231,6 +1233,8 @@ export function normalizeGuardDevice(device) {
  * - linux: rm-guard + git-guard ONLY on SG-Google (praise-cloud-sg) and SG-Cindy (sg-cindy);
  *   US-Google (praise-cloud), US-Linux (bwh-la), and unspecified Linux hosts stay empty.
  */
+/** @typedef {{platform?: NodeJS.Platform, device?: string, homeDir?: string, env?: NodeJS.ProcessEnv, dryRun?: boolean, repoRoot?: string, claudeDir?: string}} GuardOptions */
+/** @param {GuardOptions} [options] */
 export function planShellGuards({
   platform = process.platform,
   device,
@@ -1415,7 +1419,7 @@ function ensureWindowsBashEnv(bashenvPath, { platform, homeDir, dryRun }) {
     { encoding: 'utf8', timeout: 10000 },
   );
   if (readRes.error || readRes.status !== 0) {
-    return { action: 'error', value: targetVal, error: `read-failed (${readRes.error?.code || readRes.status})` };
+    return { action: 'error', value: targetVal, error: `read-failed (${/** @type {NodeJS.ErrnoException} */ (readRes.error)?.code || readRes.status})` };
   }
   const current = String(readRes.stdout || '').trim();
   const norm = (p) => toPosixPath(p).toLowerCase();
@@ -1438,7 +1442,7 @@ function ensureWindowsBashEnv(bashenvPath, { platform, homeDir, dryRun }) {
     },
   );
   if (setRes.error || setRes.status !== 0) {
-    return { action: 'error', value: targetVal, error: `set-failed (${setRes.error?.code || setRes.status})` };
+    return { action: 'error', value: targetVal, error: `set-failed (${/** @type {NodeJS.ErrnoException} */ (setRes.error)?.code || setRes.status})` };
   }
   return { action: 'updated', value: targetVal };
 }
@@ -1522,6 +1526,7 @@ function applyShellGuard(guard, { repoRoot, homeDir, claudeDir, platform, device
   };
 }
 
+/** @param {GuardOptions} [options] */
 export function applyBashEnv({
   homeDir = homedir(),
   platform = process.platform,
@@ -1544,6 +1549,7 @@ export function applyBashEnv({
   };
 }
 
+/** @param {GuardOptions} [options] */
 export function applyRmGuard({
   repoRoot = DEFAULT_REPO_ROOT,
   homeDir = homedir(),
@@ -1562,6 +1568,7 @@ export function applyRmGuard({
   return res;
 }
 
+/** @param {GuardOptions} [options] */
 export function applyGhBodyGuard({
   repoRoot = DEFAULT_REPO_ROOT,
   homeDir = homedir(),
@@ -1574,6 +1581,7 @@ export function applyGhBodyGuard({
   return applyShellGuard(GH_BODY_GUARD, { repoRoot, homeDir, claudeDir, platform, device, env, dryRun });
 }
 
+/** @param {GuardOptions} [options] */
 export function applyGitGuard({
   repoRoot = DEFAULT_REPO_ROOT,
   homeDir = homedir(),
@@ -1588,6 +1596,7 @@ export function applyGitGuard({
 
 // Repo-owned files that must stay byte-identical on every device (copied by applyHarnessLive).
 // Source path is relative to the repo root; destination is relative to <AI-Agent>.
+/** @type {readonly [string, string[]][]} */
 export const REFERENCE_FILES = Object.freeze([
   ['claude/reference/project-compliance-exceptions.tsv', ['Claude', 'reference', 'project-compliance-exceptions.tsv']],
 ]);
@@ -1818,6 +1827,7 @@ export function migrateSkillRuntimeState({ legacyRepoDir, newSkillsDir, managedN
  * `skillsSource: 'legacy'` points claude-active back at the old Project Skills checkout (rollback).
  * Nothing is switched unless every link resolves, so the skills dir is never empty or dangling.
  */
+/** @param {{aiAgentDir: string, claudeDir: string, agentsSkillsDir: string, platform?: NodeJS.Platform, dryRun?: boolean, skillsSource?: string, skillsRepoRoot?: string, reviewPrRepoDir?: string, symlink?: typeof symlinkSync, rename?: typeof renameSync}} options */
 export function installSkills({
   aiAgentDir,
   claudeDir,

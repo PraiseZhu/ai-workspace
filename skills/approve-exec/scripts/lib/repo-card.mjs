@@ -1,3 +1,4 @@
+// @ts-check
 // repo-card.mjs — 仓库卡的读取和校验（PraiseZhu/approve-exec#106）。
 // 仓库卡是每个目标仓一份的数据文件：必改路径、热点文件、会拦人的检查、常用验证命令、审查规则位置、常见坑。
 // 脚本直接读它（验收时放行 always_allowed，开工消息带上 hot_files / guards / pitfalls），不靠执行会话自己记。
