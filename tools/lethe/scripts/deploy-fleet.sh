@@ -19,12 +19,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LETHE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 MAC_LOCAL="m4-pro"
-MAC_REMOTES=(m1-max m2-air m3max)
 WIN_HOST="praise-playstation"
 ALL_HOSTS=(m4-pro m1-max m2-air m3max praise-playstation)
 CLOUD_HOSTS=(sg-google sg-cindy us-google bwh-la)
 
-MAC_REPO_DISPLAY="~/AI-Agent/Claude/projects/'Project ClaudeHome'"
+MAC_REPO_DISPLAY=\~"/AI-Agent/Claude/projects/'Project ClaudeHome'"
 MAC_REPO_LOCAL="${HOME}/AI-Agent/Claude/projects/Project ClaudeHome"
 WIN_REPO='D:/Users/praise/AI-Agent/Claude/projects/Project ClaudeHome'
 WIN_TMP_DIR='D:/Users/praise/_tmp/lethe-sync'
@@ -478,14 +477,14 @@ sync_cloud_hosts() {
     printf '%s\n' "$out"
   fi
 
-  local line parsed_id parsed_status parsed_digest parsed_detail found
+  local line _parsed_id parsed_status parsed_digest parsed_detail found
   for ch in "${SELECTED_CLOUD_HOSTS[@]}"; do
     found=0
     while IFS= read -r line; do
       line="${line%$'\r'}"
       case "$line" in
         "THIN_SYNC|${ch}|"*)
-          IFS='|' read -r _ parsed_id parsed_status parsed_digest parsed_detail <<< "$line"
+          IFS='|' read -r _ _parsed_id parsed_status parsed_digest parsed_detail <<< "$line"
           case "${parsed_status:-ERROR}" in
             UP_TO_DATE) parsed_status="UP-TO-DATE" ;;
             DRY_RUN) parsed_status="DRY-RUN" ;;

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared helper to invoke GitHub CLI via installed approve-exec `scripts/bin/gh-app`.
 # Rules:
 # - If GH_TOKEN is already set, call `command gh` directly.

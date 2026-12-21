@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # shell/git-guard.sh
 # Cross-shell (zsh + bash 3.2+ / Git Bash) guard for skipping git gates and force-pushing main/master.
 #
