@@ -106,7 +106,7 @@ function workbenchGrayboxStep(repo, number, base) {
   const baseFlag = base && base !== 'main' ? ` --base "origin/${base}"` : ''
   return {
     cmd: `(cd ${prWorktree} && timeout 300 node "$HOME/.agents/skills/pr-merge/scripts/run-graybox.mjs" scripts/e2e/workbench-graybox.mjs --repo-dir . --kind ${kind}${baseFlag} --json)`,
-    note: `在 PR 工作树（${prWorktree}）内跑 PR 自己的灰盒脚本`,
+    note: `在 PR 工作树（${prWorktree}）内跑 PR 自己的灰盒脚本。启动器缺失或隔离失败时停止并报告，禁止回退到直接运行灰盒脚本。执行命令`,
   }
 }
 

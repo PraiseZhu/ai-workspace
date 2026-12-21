@@ -62,6 +62,7 @@ const fakeRepoGh = (repo, pr, { head = HEAD, base = 'main', title = 't', body = 
 test('#134 SC1：PraiseZhu/ai-workspace 的 e2e 派工包在 PR 工作树跑自身 workbench-graybox.mjs（--kind ai-workspace），原样贴 JSON 并保留 SC 演示', () => {
   const out = main(['--repo', 'PraiseZhu/ai-workspace', '--pr', '149'], { gh: fakeRepoGh('PraiseZhu/ai-workspace', 149) })
   assert.match(out.e2e, /\(cd \.worktrees\/test\/e2e-149 && timeout 300 node "\$HOME\/.agents\/skills\/pr-merge\/scripts\/run-graybox\.mjs" scripts\/e2e\/workbench-graybox\.mjs --repo-dir \. --kind ai-workspace --json\)/)
+  assert.match(out.e2e, /启动器缺失或隔离失败时停止并报告，禁止回退到直接运行灰盒脚本/)
   assert.match(out.e2e, /原样贴 JSON 和退出码，不做判断/)
   assert.match(out.e2e, /在真实入口上演示每条 SC 和上轮修复的场景/)
   assert.doesNotMatch(out.e2e, /Project ClaudeHome/)

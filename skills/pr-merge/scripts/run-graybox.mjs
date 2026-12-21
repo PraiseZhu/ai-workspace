@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 
@@ -49,7 +49,7 @@ function run(args) {
   if (args[0] !== 'scripts/e2e/workbench-graybox.mjs') return 2
   const env = { ...process.env }
   if (process.platform !== 'darwin') return spawnSync(process.execPath, args, { stdio: 'inherit' }).status ?? 1
-  const bin = mkdtempSync(join(tmpdir(), 'graybox-entry-'))
+  const bin = mkdtempSync(resolve(tmpdir(), 'graybox-entry-'))
   try {
     mkdirSync(join(bin, 'legacy'))
     writeFileSync(join(bin, 'legacy/security'), security, { mode: 0o700 })
