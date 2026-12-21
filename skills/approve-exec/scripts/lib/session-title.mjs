@@ -1,3 +1,4 @@
+// @ts-check
 export class RunError extends Error {
   constructor(message) {
     super(message);
@@ -35,6 +36,11 @@ function taskNameProblem(name) {
  * 还没有 PR 时不带「#<PR号>-」，owner 开出 PR 后用 set_current_session_title 自己补上。
  * 不写项目名：会话放进目标仓的项目分栏（request.project_path），分栏就是项目。
  */
+/**
+ * @param {object} item
+ * @param {Date} now
+ * @param {{pr?: number, name?: string}} [options]
+ */
 export function sessionTitle(item, now, { pr = null, name } = {}) {
   const task = name === undefined ? toTaskName(item.title) : String(name).trim();
   const problem = taskNameProblem(task);
@@ -49,6 +55,11 @@ export function sessionTitle(item, now, { pr = null, name } = {}) {
 /**
  * lead 会话标题 lead-<总 issue 功能名>丨<MMDD>，日期按 Asia/Shanghai（用户 2026-12-08 定）。
  * 功能名规则与执行会话一致：去开头 [总] 等标签、含中文、不超过 14 个字、不含「丨」和换行；不写项目名。
+ */
+/**
+ * @param {object} item
+ * @param {Date} now
+ * @param {{name?: string}} [options]
  */
 export function leadSessionTitle(item, now, { name } = {}) {
   const task = name === undefined ? toTaskName(item?.title) : String(name).trim();

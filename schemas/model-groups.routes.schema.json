@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["version", "routeIdPrefix", "ownerId", "cindyDevices", "devices", "routes"],
+  "properties": {
+    "version": {"const": 1},
+    "routeIdPrefix": {"type": "string", "pattern": "\\S"},
+    "ownerId": {"type": "string", "pattern": "\\S"},
+    "cindyDevices": {"type": "object", "additionalProperties": {"type": "string", "pattern": "\\S"}},
+    "devices": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "routes": {"anyOf": [{"const": "all"}, {"type": "array", "items": {"type": "string", "minLength": 1}}]},
+          "hostnames": {"type": "array", "items": {"type": "string"}},
+          "domesticOnly": {"type": "boolean"},
+          "cindyDevice": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "claudeAllowedRoutes": {"type": "array", "items": {"type": "string", "pattern": "\\S"}},
+    "autoStrategy": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
+    "routes": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "strategy"],
+        "anyOf": [{"required": ["candidates"]}, {"required": ["candidatesFrom"]}],
+        "properties": {
+          "id": {"type": "string", "pattern": "\\S"},
+          "name": {"type": "string", "pattern": "\\S"},
+          "strategy": {"enum": ["expiring", "order", "rotate", "cheapest", "drain", "headroom", "weighted"]},
+          "candidatesFrom": {"type": "string", "minLength": 1},
+          "candidates": {
+            "type": "array", "minItems": 1, "maxItems": 16,
+            "items": {
+              "type": "object", "required": ["agentKind", "providerId", "model"],
+              "properties": {
+                "agentKind": {"enum": ["cc", "codex", "pi", "acp"]},
+                "providerId": {"type": "string", "pattern": "\\S"},
+                "model": {"type": "string", "pattern": "\\S"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

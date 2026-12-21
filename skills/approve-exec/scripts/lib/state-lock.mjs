@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 // 每 key 原子锁 v3 — 审③-F14 + 审④-F6 + 审⑤-F3:
 //   - mkdir 原子互斥 + 锁内 owner 文件（token+pid）
 //   - release 只删**自己 token** 的锁（旧 release 不会误删新持有者的锁）

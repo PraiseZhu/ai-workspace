@@ -1,3 +1,4 @@
+// @ts-check
 // closeout.mjs — 收尾清单与已合并子 PR 审测记录的共用核对（approve-exec 交接前只读自检与 build-accept/accept.mjs 共用）。
 import { parseIssueRef } from './issue.mjs';
 import { checkPassRecord, isNewMivoRepo, readNewMivoReviewMachine } from './pass-record.mjs';
@@ -135,6 +136,7 @@ export function auditMergedPrEntries({ merged, direct = false, eventsFor, gh = n
 }
 
 /** 只读展示已合并子 PR 的审测依据，供 accept inspect 输出可核查的 local-review 链接。 */
+/** @param {{merged?: object[], gh?: Function, eventsFor?: (item: string) => object[]}} [options] */
 export function mergedPrPassEvidence({ merged, gh = null, eventsFor = () => [] } = {}) {
   return (merged ?? []).map(({ item, ref: prRef, head, pull = null }) => {
     const { repo, number } = parseIssueRef(prRef);

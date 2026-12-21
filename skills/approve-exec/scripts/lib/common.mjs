@@ -1,3 +1,4 @@
+// @ts-check
 // pr-autopilot 公共库 — 计划依据: docs/plan.md §1.1b ⑨⑩ (机器契约 + 两段式 hash)
 // 零外部依赖，仅 node 内建。
 import { createHash } from 'node:crypto';
@@ -11,6 +12,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 // 统一走 realpath 归一化，两侧都解析后比较。
 // 路径含空格时必须 fileURLToPath 解码（new URL(...).pathname 会留下 %20，
 // 和 argv 的真实空格对不上，session-watch CLI 会静默空跑）。
+/** @param {string} metaUrl
+ * @param {{onError?: (error: Error) => void}} [options] */
 export function isMain(metaUrl, { onError } = {}) {
   if (!process.argv[1]) return false;
   try {
@@ -55,6 +58,7 @@ export function fail(msg, code = 1) {
   process.exit(code);
 }
 
+/** @param {string[]} argv */
 export function parseArgs(argv) {
   const args = { _: [] };
   for (let i = 0; i < argv.length; i++) {

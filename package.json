@@ -3,6 +3,8 @@
     "typecheck": "tsc -p jsconfig.json --noEmit"
   },
   "devDependencies": {
+    "@types/node": "24.19.5",
     "typescript": "5.9.3"
-  }
+  },
+  "private": true
 }

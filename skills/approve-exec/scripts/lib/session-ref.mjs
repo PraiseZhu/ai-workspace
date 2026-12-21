@@ -1,3 +1,4 @@
+// @ts-check
 // session-ref.mjs — 公开仓评论脱敏与本机会话地址解析（PraiseZhu/ai-workspace#295）。
 // 公开仓的章程、派发、撤回、归档与运行报告评论里不写 64 位设备编号与 UUID 会话编号：
 // - 章程的 acceptor_session 写 "local:build"，读取时从 ~/.config/ai-workspace/local-values.json 还原；
@@ -577,10 +578,21 @@ function runRemoteLookup({ deviceAlias, kind, ref, slotRef = '', remoteRunner })
   return result;
 }
 
+/**
+ * @param {string} deviceAlias
+ * @param {string} ref
+ * @param {{remoteRunner?: Function}} [options]
+ */
 export function lookupRemoteLeadSession(deviceAlias, ref, { remoteRunner } = {}) {
   return runRemoteLookup({ deviceAlias, kind: 'lead', ref, remoteRunner });
 }
 
+/**
+ * @param {string} deviceAlias
+ * @param {string} ref
+ * @param {string} slotRef
+ * @param {{remoteRunner?: Function}} [options]
+ */
 export function lookupRemoteChildSession(deviceAlias, ref, slotRef, { remoteRunner } = {}) {
   return runRemoteLookup({ deviceAlias, kind: 'child', ref, slotRef, remoteRunner });
 }
@@ -627,6 +639,11 @@ export function encodeCharterForPublic(charter, rootRef, { storePath = defaultSt
 }
 
 /** 将公开仓章程里的符号引用（local:...）还原为真实会话地址；旧格式原样返回。 */
+/** @typedef {{storePath?: string, dbPaths?: string[], localValues?: object, resolveRemote?: boolean, remoteRunner?: Function}} SessionLookup */
+/**
+ * @param {object} charter
+ * @param {SessionLookup} [options]
+ */
 export function resolveCharterSessions(charter, { storePath = defaultStorePath(), dbPaths, localValues = loadLocalValues(), resolveRemote = false, remoteRunner } = {}) {
   if (!charter || typeof charter !== 'object') return charter;
   const leadIsRef = isLeadSessionRef(charter.lead_session);
@@ -810,6 +827,11 @@ export function encodeChildSession({
 }
 
 /** 将子 issue 评论里的会话标记还原为真实会话 id（带设备别名时还原为 deviceId::sessionId，旧格式原样返回）；跨机验收时可按远端设备回查。 */
+/**
+ * @param {string} ref
+ * @param {string} sessionToken
+ * @param {SessionLookup & {remoteDeviceAlias?: string, selfDevice?: string, reconcileDevices?: string[]}} [options]
+ */
 export function resolveChildSession(ref, sessionToken, {
   storePath = defaultStorePath(),
   dbPaths,

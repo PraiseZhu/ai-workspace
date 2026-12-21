@@ -1,3 +1,4 @@
+// @ts-check
 // 执行类型只按范围与验收层判断；保守结果交给混合路线。
 import { basename, extname } from 'node:path';
 import { matchScopeGlob } from './pr-checks.mjs';

@@ -1,3 +1,4 @@
+// @ts-check
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -104,6 +105,7 @@ export function parsePriorityFromBody(body) {
  * - 看板当前有值，且与脚本上次记录的值不同（或脚本从未写过）→ 视作用户手动值，不覆盖；
  * - 看板当前有值，且等于脚本上次记录的值 → 若目标变化则更新并记录，否则不变。
  */
+/** @param {{body?: string, currentBoardValue?: string, lastScriptValue?: string}} [options] */
 export function decidePriority({ body, currentBoardValue = null, lastScriptValue = null } = {}) {
   const parsed = parsePriorityFromBody(body);
   const desired = parsed ?? DEFAULT_PRIORITY;
@@ -288,6 +290,7 @@ export function isAssignedToOthers(assignees, owner = DEFAULT_OWNER) {
  * - 指派人非空且不含 owner → 交给别人
  * - 其余 → Praise Issue
  */
+/** @param {{repo?: string, assignees?: string[], owner?: string, handoffRepos?: Set<string>}} [options] */
 export function computeGroup({ repo, assignees = [], owner = DEFAULT_OWNER, handoffRepos = HANDOFF_REPOS } = {}) {
   if (handoffRepos.has(repo)) return GROUP_HANDOFF.name;
   if (isAssignedToOthers(assignees, owner)) return GROUP_ASSIGNED_OUT.name;

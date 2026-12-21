@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 /**
  * apply-model-groups.mjs — write the shared Cindy smart routes (`praise-*`) into this device's model-groups.json.
  *
@@ -532,6 +533,7 @@ export function mergeModelGroups(existing, routes, prefix, autoStrategy = null) 
   }
   const userRoutes = next.filter((r) => !(r && typeof r === 'object' && r.parent));
   if (userRoutes.length > LIMITS.routes) {
+    /** @type {NodeJS.ErrnoException} */
     const err = new Error(`合并后路由 ${userRoutes.length} 条，超过 Cindy 上限 ${LIMITS.routes}`);
     err.code = ROUTE_LIMIT_ERROR;
     throw err;
@@ -578,6 +580,10 @@ export function findModelGroupsFiles({ platform = process.platform, homeDir = ho
     .map((dir) => join(dir, MODEL_GROUPS_FILE));
 }
 
+/**
+ * @param {object} spec
+ * @param {{device?: string, env?: NodeJS.ProcessEnv, host?: string}} [options]
+ */
 export function detectDeviceName(spec, { device, env = process.env, host = hostname() } = {}) {
   if (device) return device;
   if (env.FLEET_SELF_ID) return env.FLEET_SELF_ID;
@@ -614,6 +620,9 @@ export function applyToFile(filePath, routes, prefix, { dryRun = false, now = ne
   return { path: filePath, action: exists ? 'updated' : 'created', ...(backup ? { backup } : {}) };
 }
 
+/** @typedef {{device: string|null, host?: string, action?: string, routes?: string[]|number, results?: ReturnType<typeof applyToFile>[], videoError?: string, video?: string[]|string, error?: string}} ApplyResult */
+/** @param {{repoRoot?: string, spec?: ReturnType<typeof loadRoutesSpec>, device?: string, platform?: NodeJS.Platform, homeDir?: string, env?: NodeJS.ProcessEnv, host?: string, files?: string[], dryRun?: boolean, now?: Date, localValues?: object, videoSpec?: object}} [options]
+ * @returns {ApplyResult} */
 export function applyModelGroups({
   repoRoot = DEFAULT_REPO_ROOT,
   spec,

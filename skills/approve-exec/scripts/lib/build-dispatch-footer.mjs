@@ -1,3 +1,4 @@
+// @ts-check
 // build-dispatch-footer.mjs — BUILD 直派会话统一尾注的唯一真源。
 // start.mjs（总 issue lead / direct）、main-red.mjs（修复派单模板）、dispatch.mjs（补界面稿出稿要求）
 // 与 charter.mjs（parseBuildStart 剥离尾注）共用此处定义。

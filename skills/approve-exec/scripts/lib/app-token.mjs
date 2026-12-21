@@ -1,3 +1,4 @@
+// @ts-check
 import { randomBytes, sign as cryptoSign } from 'node:crypto';
 import {
   accessSync, chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync,

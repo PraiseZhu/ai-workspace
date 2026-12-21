@@ -1,8 +1,11 @@
+// @ts-check
 // Mivo main 变红偶发特征表与判定逻辑。
 // 每条特征写明 id、说明和面向群回帖的人话原因（不含日志原文）。
 
 export const AGGREGATOR_JOB_NAMES = Object.freeze(new Set(['mivo-verify']));
 
+/** @typedef {{id: string, description: string, draftReason: string, pattern?: RegExp, matchJob?: (job: object) => boolean, matchRun?: (run: object) => boolean}} FlakySignature */
+/** @type {readonly FlakySignature[]} */
 export const FLAKY_SIGNATURES = Object.freeze([
   Object.freeze({
     id: 'startup_failure',

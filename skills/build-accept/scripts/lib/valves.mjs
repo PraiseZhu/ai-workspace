@@ -1,3 +1,4 @@
+// @ts-check
 // valves.mjs — 看板派单的 6 个自动阀门 + GitHub 额度阀门（纯函数判据 + 采集函数）。
 // 阈值集中放在 VALVE_THRESHOLDS；机器余量函数导出供 原技能仓 #148 复用。
 import { execFileSync } from 'node:child_process';
@@ -391,6 +392,7 @@ export function parseMacHeadroomOutput(stdout) {
   return { ok: true, freeMemPercent, load1m };
 }
 
+/** @returns {{ok: true, freeMemPercent: number, load1m?: number, error?: never} | {ok: false, error: string}} */
 function normalizeMachineReading(reading, { requireLoad = false } = {}) {
   if (!reading || reading.ok === false) {
     return { ok: false, error: reading?.error ?? '未采集到指标' };
@@ -410,6 +412,7 @@ function normalizeMachineReading(reading, { requireLoad = false } = {}) {
   };
 }
 
+/** @returns {{id: string, name: string, open: boolean, unknown?: boolean, reason: string, device?: string, host?: string, machine?: string, metrics?: object, [key: string]: unknown}} */
 export function checkMachineHeadroomValve(
   snapshot,
   thresholds = VALVE_THRESHOLDS.machineHeadroom,
@@ -794,6 +797,7 @@ export function evaluateAcceptOnlyActiveRoot(active) {
   return { acceptOnly: false, reason: null };
 }
 
+/** @param {{candidate?: object, activeRoots?: object[], repoCardsByRepo?: object, openIssueRefs?: Set<string>, depLookupFailed?: boolean, depLookupError?: string, activeScopeFailedRepos?: Set<string>, enabled?: boolean, disabledReason?: string}} [options] */
 export function checkCodeOverlapValve({
   candidate,
   activeRoots = [],
@@ -1048,6 +1052,7 @@ export function checkBuildPendingAcceptValve(
  * 按 GitHub 推算 BUILD 待处理的验收数：
  * 只统计已贴交接评论、还没有更新验收评论的开着总 issue 数。
  */
+/** @param {{ghForOwner?: Function, activeRoots?: {ref:string}[], openRootRefs?: string[]}} [options] */
 export function collectBuildPendingAccept({
   ghForOwner,
   activeRoots = [],

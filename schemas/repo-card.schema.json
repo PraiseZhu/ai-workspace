@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "repo", "always_allowed", "hot_files", "guards", "verify", "review_rules", "pitfalls"],
+  "properties": {
+    "schema": {"const": "approve-exec/repo-card@1"},
+    "repo": {"type": "string", "pattern": "^[^/\\s]+/[^/\\s]+$"},
+    "always_allowed": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "hot_files": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["path", "why"], "additionalProperties": false,
+        "properties": {"path": {"type": "string", "minLength": 1}, "why": {"type": "string", "minLength": 1}}
+      }
+    },
+    "guards": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["name", "rule"], "additionalProperties": false,
+        "properties": {"name": {"type": "string", "minLength": 1}, "rule": {"type": "string", "minLength": 1}}
+      }
+    },
+    "verify": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["name", "command"], "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string", "minLength": 1},
+          "command": {"type": "string", "minLength": 1},
+          "ci_check": {"type": "string", "pattern": "\\S"},
+          "source": {"type": "string", "pattern": "\\S"}
+        }
+      }
+    },
+    "review_rules": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "pitfalls": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "ui_globs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "ready_pending_allowed": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "post_ready": {"const": "session"},
+    "setup": {"type": "string", "pattern": "\\S"},
+    "targeted_test": {"type": "string", "pattern": "\\{files\\}"},
+    "product_rules": {
+      "type": "object", "required": ["dir", "check"], "additionalProperties": false,
+      "properties": {
+        "dir": {"type": "string", "pattern": "^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$"},
+        "check": {"type": "string", "pattern": "/check\\.mjs$"}
+      }
+    }
+  }
+}
