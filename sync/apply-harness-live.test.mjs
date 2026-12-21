@@ -1921,6 +1921,8 @@ test('retires 68 unselected slash commands and commands/_backups while keeping t
   for (const kept of KEPT_COMMANDS_416) {
     assert.equal(RETIRED_CLAUDE_FILES.includes(`commands/${kept}`), false, `kept command ${kept} must not be retired`);
   }
+  const rcBody = readFileSync(join(repoCommandsDir, 'rc.md'), 'utf8');
+  assert.equal(rcBody.includes('/code-review'), false, 'kept rc.md must not route PR reviews to retired /code-review');
   assert.equal(RETIRED_COMMANDS_416.length, 68);
   for (const rel of RETIRED_COMMANDS_416) {
     assert.ok(RETIRED_CLAUDE_FILES.includes(rel), `${rel} must be registered in RETIRED_CLAUDE_FILES`);
