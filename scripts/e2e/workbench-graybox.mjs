@@ -85,7 +85,7 @@ export function formatHelp() {
     '',
     'Checks:',
     '  G1  Temp HOME assembly (PR vs base) + path isolation + JSON diff correspondence',
-    '  G2  Claude config selfcheck (claude doctor text parsing, ignores exit code)',
+    '  G2  Claude config selfcheck (claude doctor output and macOS isolation)',
     '  G3  Codex config selfcheck (codex doctor --json non-network checks + top-level model)',
     '  G4  Antigravity config (skip: covered by W2 unit tests)',
     '  G5  PR-changed script execute-bit check + installed --help smoke / syntax check',
@@ -150,6 +150,43 @@ export function stripAnsi(text) {
     .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '');
 }
 
+// G2 checks the staged configuration, not the user's login keychain. Never forward
+// security commands or record their arguments. Only emulate doctor's disposable probe.
+function runClaudeDoctor(claudeBin, cwd, home, env) {
+  const childEnv = { ...env, HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude') };
+  const options = { cwd, env: childEnv, encoding: 'utf8', timeout: 30000 };
+  if (process.platform !== 'darwin') return spawnSync(claudeBin, ['doctor'], options);
+
+  const bin = mkdtempSync(join(dirname(home), 'doctor-bin-'));
+  writeFileSync(join(bin, 'security'), `#!/bin/sh
+case "$1" in
+  find-generic-password) exit 44 ;;
+  -i)
+    IFS= read -r line
+    case "$line" in
+      'add-generic-password -U -a "'*'" -s "Claude Code-doctor-probe" -X "70726f6265"')
+        : > "$0.probe" && exit 0 ;;
+    esac ;;
+  delete-generic-password)
+    if [ "$5" = 'Claude Code-doctor-probe' ] && [ -f "$0.probe" ]; then exit 0; fi ;;
+esac
+: > "$0.blocked"
+exit 1
+`, { mode: 0o700 });
+  childEnv.PATH = `${bin}:${env.PATH ?? process.env.PATH}`;
+  // Also deny execution by absolute path if the CLI changes how it spawns security.
+  const profile = '(version 1)(allow default)(deny process-exec (literal "/usr/bin/security"))';
+  const result = spawnSync('/usr/bin/sandbox-exec', ['-p', profile, claudeBin, 'doctor'], options);
+  if (existsSync(join(bin, 'security.blocked'))) {
+    result.error = new Error('已拦截未识别的钥匙串操作，请检查 claude doctor 版本');
+  }
+  if (!result.error && result.status !== 0) {
+    result.error = new Error(`macOS 隔离自检退出异常 (${result.signal ?? result.status})`);
+  }
+  if (existsSync(join(bin, 'security.probe'))) result.keychainProbe = 'isolated';
+  return result;
+}
+
 /**
  * G2 pure judge (exported for #144 reuse).
  * Intentionally ignores exit code because `claude doctor` returns 0 even with broken permission rules.
@@ -195,6 +232,10 @@ export function evaluateClaudeDoctorOutput(outputText) {
     };
   }
 
+  if (/macOS Keychain is (?:not writable|unavailable|locked)|default keychain could not be found|\bSecKeychain\w*:[^\n]*-25307/i.test(clean)) {
+    const reason = 'claude doctor 报告钥匙串不可用，请检查执行环境';
+    return { status: 'fail', ok: false, issues: [reason], reason };
+  }
   return {
     status: 'pass',
     ok: true,
@@ -2007,13 +2048,8 @@ export function runWorkbenchGraybox(rawOptions = {}) {
       },
     };
 
-    // --- G2: Claude config selfcheck (`claude doctor` in empty dir, ignore exit code) ---
-    const claudeRes = spawnSync(claudeBin, ['doctor'], {
-      cwd: emptyCwd,
-      env: { ...env, HOME: prHome, CLAUDE_CONFIG_DIR: join(prHome, '.claude') },
-      encoding: 'utf8',
-      timeout: 30000,
-    });
+    // --- G2: Claude config selfcheck (`claude doctor` in empty dir) ---
+    const claudeRes = runClaudeDoctor(claudeBin, emptyCwd, prHome, env);
     if (claudeRes.error) {
       checks.G2 = {
         id: 'G2',
@@ -2031,6 +2067,7 @@ export function runWorkbenchGraybox(rawOptions = {}) {
         details: {
           exitCode: claudeRes.status,
           issues: g2Eval.issues,
+          keychainProbe: claudeRes.keychainProbe,
         },
       };
     }
