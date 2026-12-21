@@ -217,6 +217,8 @@ function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '', repor
   git('init', '-q')
   mkdirSync(join(dir, 'scripts/e2e'), { recursive: true })
   writeFileSync(join(dir, 'scripts/e2e/workbench-graybox.mjs'), `
+    import { execFileSync } from 'node:child_process'
+    if (process.platform === 'darwin') execFileSync('claude', ['doctor'])
     console.log(JSON.stringify({ok:true,summary:{pass:1, fail:0}}))
     process.exitCode = ${grayExit}
   `)
@@ -382,6 +384,16 @@ test('反证 error 需要匹配当前 head 的 ce-ack 事件才能写回', async
 })
 
 test('full 要独立 tester 和真实灰盒退出码，忽略旧口供', async t => {
+  if (process.platform === 'darwin') {
+    const bin = mkdtempSync(join(tmpdir(), 'graybox-tools-'))
+    const previous = process.env.PATH
+    t.after(() => { process.env.PATH = previous; rmSync(bin, { recursive: true, force: true }) })
+    writeFileSync(join(bin, 'security'), '#!/bin/sh\nexit 9\n', { mode: 0o700 })
+    writeFileSync(join(bin, 'claude'), `#!/bin/sh
+echo 'add-generic-password -U -a "fixture" -s "Claude Code-doctor-probe" -X "70726f6265"' | security -i
+`, { mode: 0o700 })
+    process.env.PATH = `${bin}:${previous}`
+  }
   const good = writer(t, { tier: 'full' })
   assert.equal((await good.invoke()).conclusion, 'success')
   assert.match(good.writes[0].body.output.summary, /workbench-graybox.mjs → exit 0/)
