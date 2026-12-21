@@ -1,6 +1,6 @@
 ---
 name: "qa"
-description: "Use for web QA, finding bugs, checking whether a feature works, or testing and fixing. Inspection requests produce findings without source changes; explicit repair requests allow scoped fixes and re-verification. Commits and external actions need matching authorization."
+description: "Use for web QA / 系统化QA, finding bugs, checking whether a feature works, or 测试并修复. Inspection requests produce findings without source changes; explicit repair requests allow scoped fixes and re-verification. Commits and external actions need matching authorization."
 ---
 
 # QA
@@ -22,6 +22,10 @@ This Codex skill was converted from the desktop source file listed below. Keep `
 - test and fix
 - fix what is broken
 - does this work
+- 系统化QA
+- 系统化 QA
+- 中文 QA
+- 测试并修复
 
 ## Working Principles
 

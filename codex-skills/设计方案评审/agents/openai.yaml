@@ -1,6 +1,0 @@
-interface:
-  display_name: "设计方案评审"
-  short_description: "中文入口的设计计划评审工作流"
-  default_prompt: "Use $设计方案评审 to run the Chinese-named plan-stage design critique and plan-improvement workflow."
-policy:
-  allow_implicit_invocation: true

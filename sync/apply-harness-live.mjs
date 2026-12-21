@@ -38,6 +38,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -330,12 +331,126 @@ export const RETIRED_CLAUDE_FILES = [
   'scripts/sod-set-working.sh',
   'scripts/sod-todo-freshness.sh',
   'scripts/sod-workspace-health.sh',
+  // 2026-12-21 (PraiseZhu/ai-workspace#415): retired unmounted hooks, dead installer/libs, and archived agents
+  'scripts/hooks/akb-knowledge-gate.js',
+  'scripts/hooks/archived/check-hook-enabled.js',
+  'scripts/hooks/archived/post-edit-format.js',
+  'scripts/hooks/archived/post-edit-typecheck.js',
+  'scripts/hooks/archived/pre-bash-dev-server-block.js',
+  'scripts/hooks/archived/pre-write-doc-warn.js',
+  'scripts/hooks/auto-tmux-dev.js',
+  'scripts/hooks/check-console-log.js',
+  'scripts/hooks/cost-tracker.js',
+  'scripts/hooks/design-quality-check.js',
+  'scripts/hooks/desktop-notify.js',
+  'scripts/hooks/doc-file-warning.js',
+  'scripts/hooks/evaluate-session.js',
+  'scripts/hooks/execution-result-gate.js',
+  'scripts/hooks/execution-result-guard.js',
+  'scripts/hooks/exit-plan-dedupe.js',
+  'scripts/hooks/governance-capture.js',
+  'scripts/hooks/harvest-pending-writer.js',
+  'scripts/hooks/mcp-health-check.js',
+  'scripts/hooks/post-bash-build-complete.js',
+  'scripts/hooks/post-bash-command-log.js',
+  'scripts/hooks/post-edit-accumulator.js',
+  'scripts/hooks/post-edit-console-warn.js',
+  'scripts/hooks/post-skill-track.js',
+  'scripts/hooks/post-taskupdate-todo-sync.js',
+  'scripts/hooks/pre-bash-commit-quality.js',
+  'scripts/hooks/pre-bash-git-push-reminder.js',
+  'scripts/hooks/pre-bash-tmux-reminder.js',
+  'scripts/hooks/pre-compact.js',
+  'scripts/hooks/pre-enter-plan-template.js',
+  'scripts/hooks/quality-gate.js',
+  'scripts/hooks/run-with-flags-shell.sh',
+  'scripts/hooks/session-end-marker.js',
+  'scripts/hooks/session-end.js',
+  'scripts/hooks/session-start-bootstrap.js',
+  'scripts/hooks/session-start.js',
+  'scripts/hooks/skill-yaml-validate.js',
+  'scripts/hooks/stop-format-typecheck.js',
+  'scripts/hooks/stop-insights-translate.js',
+  'scripts/hooks/stop-skill-outcome-backfill.js',
+  'scripts/hooks/stop-todo-gate.js',
+  'scripts/hooks/stop-todo-gate.sh',
+  'scripts/hooks/stop-todo-sync.sh',
+  'scripts/hooks/user-prompt-case-ledger.js',
+  'scripts/hooks/user-prompt-plan-trigger.js',
+  'scripts/hooks/user-prompt-workflow-priority.js',
+  'scripts/lib/agent-compress.js',
+  'scripts/lib/inspection.js',
+  'scripts/lib/install-executor.js',
+  'scripts/lib/install-lifecycle.js',
+  'scripts/lib/install-manifests.js',
+  'scripts/lib/install-state.js',
+  'scripts/lib/install-targets/antigravity-project.js',
+  'scripts/lib/install-targets/claude-home.js',
+  'scripts/lib/install-targets/codebuddy-project.js',
+  'scripts/lib/install-targets/cursor-project.js',
+  'scripts/lib/install-targets/gemini-project.js',
+  'scripts/lib/install-targets/helpers.js',
+  'scripts/lib/install-targets/opencode-home.js',
+  'scripts/lib/install-targets/registry.js',
+  'scripts/lib/install/apply.js',
+  'scripts/lib/install/config.js',
+  'scripts/lib/install/request.js',
+  'scripts/lib/install/runtime.js',
+  'scripts/lib/mcp-config.js',
+  'scripts/lib/observer-sessions.js',
+  'scripts/lib/project-detect.js',
+  'scripts/lib/resolve-ecc-root.js',
+  'scripts/lib/resolve-formatter.js',
+  'scripts/lib/shell-split.js',
+  'scripts/lib/skill-evolution/dashboard.js',
+  'scripts/lib/skill-evolution/index.js',
+  'scripts/lib/skill-improvement/amendify.js',
+  'scripts/lib/skill-improvement/evaluate.js',
+  'scripts/lib/skill-improvement/health.js',
+  'scripts/lib/skill-improvement/observations.js',
+  'scripts/lib/state-store/skill-indexer.js',
+  'scripts/lib/todo-keywords.js',
+  'agents/archived/cpp-build-resolver.md',
+  'agents/archived/cpp-reviewer.md',
+  'agents/archived/csharp-reviewer.md',
+  'agents/archived/dart-build-resolver.md',
+  'agents/archived/flutter-reviewer.md',
+  'agents/archived/gan-evaluator.md',
+  'agents/archived/gan-generator.md',
+  'agents/archived/gan-planner.md',
+  'agents/archived/go-build-resolver.md',
+  'agents/archived/go-reviewer.md',
+  'agents/archived/healthcare-reviewer.md',
+  'agents/archived/java-build-resolver.md',
+  'agents/archived/java-reviewer.md',
+  'agents/archived/kotlin-build-resolver.md',
+  'agents/archived/kotlin-reviewer.md',
+  'agents/archived/opensource-forker.md',
+  'agents/archived/opensource-packager.md',
+  'agents/archived/opensource-sanitizer.md',
+  'agents/archived/pytorch-build-resolver.md',
+  'agents/archived/rust-build-resolver.md',
+  'agents/archived/rust-reviewer.md',
+  'agents/archived/seo-specialist.md',
+];
+
+// Subdirectories retired after removing all repo-owned files inside them (order children before parents).
+// Only deleted when empty (or containing solely OS junk files), so machine-local files always survive.
+export const RETIRED_CLAUDE_DIRS = [
+  'scripts/hooks/archived',
+  'scripts/lib/install',
+  'scripts/lib/install-targets',
+  'scripts/lib/skill-improvement',
+  'agents/archived',
 ];
 
 export const RETIRED_CODEX_SKILLS = [
   'jev-codex',
   'cc-exa-search',
   'cc-search-first',
+  // 2026-12-21 (PraiseZhu/ai-workspace#415): Chinese aliases merged into qa and plan-design-review
+  '系统化QA',
+  '设计方案评审',
 ];
 
 const LEGACY_BASH_DRIFT_DENY = new Set([
@@ -1962,16 +2077,44 @@ export function applyHarnessLive(opts = {}) {
       });
     }
   }
+  const retiredTargetsRemoved = new Set();
   summary.retiredClaudeFilesRemoved = [];
   for (const rel of RETIRED_CLAUDE_FILES) {
     const target = join(claudeDir, ...rel.split('/'));
     const st = lstatSync(target, { throwIfNoEntry: false });
-    if (!st) continue;
+    if (!st || st.isDirectory()) continue;
     if (!dryRun) {
       if (st.isSymbolicLink()) unlinkSync(target);
       else rmSync(target, { force: true });
     }
+    retiredTargetsRemoved.add(target);
     summary.retiredClaudeFilesRemoved.push(rel);
+  }
+  summary.retiredClaudeDirsRemoved = [];
+  for (const rel of RETIRED_CLAUDE_DIRS) {
+    const target = join(claudeDir, ...rel.split('/'));
+    const st = lstatSync(target, { throwIfNoEntry: false });
+    if (!st || !st.isDirectory()) continue;
+    const entries = readdirSync(target);
+    const allRemovable = entries.every((name) => {
+      const child = join(target, name);
+      if (dryRun && retiredTargetsRemoved.has(child)) return true;
+      if (isJunkName(name)) {
+        const cst = lstatSync(child, { throwIfNoEntry: false });
+        return Boolean(cst && !cst.isDirectory());
+      }
+      return false;
+    });
+    if (!allRemovable) continue;
+    if (!dryRun) {
+      for (const name of entries) {
+        const child = join(target, name);
+        if (isJunkName(name)) rmSync(child, { force: true });
+      }
+      rmdirSync(target);
+    }
+    retiredTargetsRemoved.add(target);
+    summary.retiredClaudeDirsRemoved.push(rel);
   }
 
   // 5. Non-destructive ~/.claude/settings.json merge
