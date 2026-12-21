@@ -526,3 +526,41 @@ test('#396 SC8：验证层不一致、代码层填人工手测、回归标记不
     assert.ok(line.trim().endsWith(EXPECTED_NEXT_STEP), `${c.name} 报错末尾须含 SC8 下一步文字，实际：${line}`);
   }
 });
+
+function setEvidence(body, sc, status, evidence, sourceIssue = issueFile) {
+  const result = spawnSync('python3', [
+    'scripts/gates/pr-body.py', 'set', issue, save('set-input.md', body),
+    sc, status, evidence, '--issue-file', sourceIssue,
+  ], { encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.notEqual(result.status, null);
+  return result;
+}
+
+test('#420 set 只填指定行，保留其他内容，管道符不拆列，同一输出能过 ready', () => {
+  const template = spawnSync('bash', ['scripts/gates/make-pr-body.sh', issue, '--issue-file', issueFile], { encoding: 'utf8' });
+  assert.equal(template.status, 0, template.stderr);
+  const left = template.stdout.match(/^\| SC3 .*? \|/m)[0];
+  const body = example.replace(/^\| SC3 .*? \|/m, () => left).replace(/^(\| SC2 .*? \|).+$/m, '$1 待验证 | — |');
+  const result = setEvidence(body, 'SC2', '通过', '`test | tee log` → exit 0');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, body.replace('| 待验证 | — |', '| 通过 | `test \\| tee log` → exit 0 |'));
+  const ready = check('ready', save('set-ready.md', result.stdout));
+  assert.equal(ready.status, 0, ready.stderr);
+});
+
+test('#420 set 拒绝文字、验证层、其他行、编号或证据破坏表格，失败不输出正文', () => {
+  const body = '任务 issue：' + issue + '\n## 验收对照\n| 验收项 | 状态 | 证据 |\n|---|---|---|\n| SC1 原文。验证：unit | 待验证 | — |\n| SC2 其他。验证：static | 待验证 | — |\n';
+  const source = save('set-issue.md', '## 验收标准\n- SC1 原文。验证：unit\n- SC2 其他。验证：static\n');
+  for (const [input, sc = 'SC1', evidence = '`ok`'] of [
+    [body.replace('原文', '改写')], [body.replace('unit', 'static')], [body.replace('其他', '改写')],
+    [body.replace('|---|---|---|', '')], [body.replace('## 验收对照', '## 其他')],
+    [body.replace('| 验收项', '<!--\n| 验收项') + '-->'],
+    [body.replace('SC2', 'SC1')], [body.split('| SC2')[0]], [body, 'SC9'], [body, 'SC1', 'ok\n| SC3 |'],
+  ]) {
+    const result = setEvidence(input, sc, '通过', evidence, source);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /下一步：/);
+    assert.equal(result.stdout, '');
+  }
+});

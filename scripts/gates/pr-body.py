@@ -8,6 +8,8 @@ make-pr-body.sh 和 check-pr-body.sh 都调这里：
         issue 的 SC 改过之后用：按 issue 当前的 SC 清单重排「验收对照」表，其余段落原样保留。
         每行的状态和证据依次取：证据文件 > 现有正文里同编号的行 > 「待验证 / —」。
         证据文件每行一条：`SC<n> | 状态 | 证据`（也可用制表符分隔）。
+  set   <owner/repo#号> <正文文件> SC<n> <状态> <单行证据> [--issue-file <文件>]
+        核对整表左列后打印更新的正文，请重定向到新文件。
   check --stage open|ready <正文文件 | owner/repo#PR号> <owner/repo#号>
         open：开 PR 前跑；ready：转 Ready 前跑。不通过退出码 1，逐条打印原因。
   make 和 check 都可加 --issue-file <文件>：issue 正文从本地文件读，不调 gh（离线检查、示例和测试用）。
@@ -258,6 +260,58 @@ def refresh(ref, body_path, evidence_path, issue_file=None):
             print(f"⚠️  SC{n} 是新出现的，先填了「待验证」", file=sys.stderr)
         rows.append(f"| {to_cell(text)} | {status} | {evidence} |")
     print("\n".join(lines[:start + 2] + rows + lines[end:]))
+
+
+def set_evidence(args):
+    if len(args) not in (5, 7) or (len(args) == 7 and args[5] != "--issue-file"):
+        fail("用法：pr-body.py set <owner/repo#号> <正文文件> SC<n> <状态> <证据> [--issue-file <文件>]")
+    ref, path, sc, status, evidence = args[:5]
+    _, issue_file = pop_issue_file(args[5:])
+    if status not in STATUSES and not EXTERNAL_ACCEPTANCE_RE.fullmatch(status):
+        fail(f"状态无效。下一步：按表头注释填写。{STATUS_HINT}")
+    if not evidence.strip() or any(value.splitlines() != [value] for value in (status, evidence)):
+        fail("证据不能为空，状态与证据不能跨行。下一步：使用单行文字，换行改用 <br>。")
+
+    originals = select_issue_sc_tokens(issue_body_of(ref, issue_file))
+    expected = {f"SC{n}": to_cell(text) for n, text in originals}
+    if not originals or len(expected) != len(originals) or sc not in expected:
+        fail(f"issue 验收项缺失、重复或没有指定编号。下一步：核对 {ref} 中的 SC 编号。")
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            lines = f.readlines()
+    except (OSError, UnicodeError):
+        fail("无法读取 PR 正文。下一步：检查文件路径和 UTF-8 编码。")
+    hint = f"下一步：用 python3 scripts/gates/pr-body.py make {ref} --refresh <正文文件> 重建表格，再核对证据。"
+    visible = strip_comments("".join(lines))
+    if f"任务 issue：{ref}" not in visible.splitlines():
+        fail(f"正文没有对应的任务 issue。下一步：确认正文属于 {ref}。")
+    headers = [i for i, line in enumerate(lines) if TABLE_HEAD_RE.match(line)]
+    if len(headers) != 1:
+        fail(f"需要唯一的验收对照表。{hint}")
+    start = headers[0] + 2
+    if start >= len(lines) or not re.fullmatch(r"\|(?:\s*:?-+:?\s*\|){3}", lines[start - 1].strip()):
+        fail(f"表头下方需要三列分隔行。{hint}")
+    h2 = sections(visible)
+    section = (h2 if "改了什么" in h2 else sections(visible, "### ")).get("验收对照", "")
+    visible_rows = [line for line in section.splitlines() if ROW_TOKEN_RE.match(line.strip())]
+    rows = {}
+    for i in range(start, len(lines)):
+        if not lines[i].lstrip().startswith("|"):
+            break
+        cells = to_row_cells(lines[i])
+        match = ROW_TOKEN_RE.match(lines[i])
+        if not match or len(cells) != 3:
+            fail(f"第 {i + 1} 行不是三列验收项。{hint}")
+        key = "SC" + match.group(1)
+        if key in rows or cells[0] != expected.get(key):
+            fail(f"{key} 重复或左列与 issue 原文不一致（含验证层）。{hint}")
+        rows[key] = i
+    if rows.keys() != expected.keys() or visible_rows != [lines[i].rstrip("\r\n") for i in rows.values()]:
+        fail(f"验收项不全。{hint}")
+    i = rows[sc]
+    ending = lines[i].removeprefix(lines[i].rstrip("\r\n"))
+    lines[i] = f"| {expected[sc]} | {status} | {to_cell(evidence)} |{ending}"
+    sys.stdout.write("".join(lines))
 
 
 # make
@@ -578,6 +632,7 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "check-issue-layers":
         check_issue_layers(sys.argv[2], sys.stdin.read())
         sys.exit(0)
-    if len(sys.argv) < 2 or sys.argv[1] not in ("make", "check"):
-        fail("用法：pr-body.py make|check …")
-    (make if sys.argv[1] == "make" else check)(sys.argv[2:])
+    commands = {"make": make, "check": check, "set": set_evidence}
+    if len(sys.argv) < 2 or sys.argv[1] not in commands:
+        fail("用法：pr-body.py make|check|set …")
+    commands[sys.argv[1]](sys.argv[2:])
