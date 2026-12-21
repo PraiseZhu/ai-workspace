@@ -1,9 +1,9 @@
 # Antigravity 工作区（Google AI Ultra 工程与并行编排入口）
 
-本目录是 `/Users/praise/AI-Agent/Antigravity`，承接 Google Antigravity（`agy` CLI 与 `Antigravity.app`）相关的编排脚本、个人实验工程、多模态/浏览器任务与专属能力源。
+本目录是 `~/AI-Agent/Antigravity`，承接 Google Antigravity（`agy` CLI 与 `Antigravity.app`）相关的编排脚本、个人实验工程、多模态/浏览器任务与专属能力源。
 
 - **主工作台**：Cindy（本地已通过 ACP 挂载 `agy`）。
-- **主工作目录（唯一业务源码根）**：`/Users/praise/AI-Agent/Claude/projects/Project <Name>/`（本目录不复制业务仓）。
+- **主工作目录（唯一业务源码根）**：`~/AI-Agent/Claude/projects/Project <Name>/`（本目录不复制业务仓）。
 - **完整规则**：[AGENTS.md](AGENTS.md)（Antigravity 原生入口：[GEMINI.md](GEMINI.md)）。
 
 ## 目录结构
@@ -44,7 +44,7 @@
 ## 常用检查
 
 ```sh
-python3 /Users/praise/AI-Agent/Antigravity/capabilities/source/scripts/check_workspace.py
+python3 ~/AI-Agent/Antigravity/capabilities/source/scripts/check_workspace.py
 ```
 
 ## 运行态与多机同步边界

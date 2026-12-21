@@ -1,6 +1,6 @@
 # Project Versioning（全局版本管理规范）
 
-> 适用范围：`/Users/praise/AI-Agent/Claude/projects/Project */` 下所有独立项目
+> 适用范围：`~/AI-Agent/Claude/projects/Project */` 下所有独立项目
 > 项目级实例：仓内已有的 `VERSIONING.md` 是本规范的实例化。项目明确不设 VERSIONING.md 时，以该仓约定为准，不批量补文件。
 > 关联入口：`new-project`（创建）、仓内本地提交流程、`commit-all-projects.sh`（明确的批量提交）、`commit-github`（明确要求 GitHub 提交推送）。不调用不存在的 `commit-projects` Skill。
 
