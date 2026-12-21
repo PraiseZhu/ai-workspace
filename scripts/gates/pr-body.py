@@ -87,7 +87,7 @@ def needs_order(repo):
 
 def select_order_problem(body):
     """正文「合并顺序：」一行的问题；没问题返回 None。"""
-    lines = [m for m in (ORDER_LINE_RE.match(l) for l in strip_comments(body).splitlines()) if m]
+    lines = [m for m in (ORDER_LINE_RE.match(line) for line in strip_comments(body).splitlines()) if m]
     if not lines:
         return "缺一行「合并顺序：」（合并伙伴按它排队：没有依赖写「合并顺序：无」，有依赖写「合并顺序：等 #PR号 合入后」）"
     if len(lines) > 1:
@@ -187,9 +187,9 @@ def to_cell(text):
 
 
 def to_bullets(text, fallback):
-    lines = [l.strip() for l in strip_comments(text or "").splitlines() if l.strip()]
-    lines = [l[2:].strip() if l[:2] in ("- ", "* ") else l for l in lines]
-    return "；".join(l.rstrip("。；;") for l in lines) + "。" if lines else fallback
+    lines = [line.strip() for line in strip_comments(text or "").splitlines() if line.strip()]
+    lines = [line[2:].strip() if line[:2] in ("- ", "* ") else line for line in lines]
+    return "；".join(line.rstrip("。；;") for line in lines) + "。" if lines else fallback
 
 
 # refresh：issue 的 SC 改了以后重排验收对照表（2026-11-13 复盘第 6 项：手写脚本按句子替换，句子一改就断）
@@ -232,13 +232,13 @@ def select_evidence(lines):
 def refresh(ref, body_path, evidence_path, issue_file=None):
     with open(body_path, encoding="utf-8") as f:
         lines = f.read().splitlines()
-    start = next((i for i, l in enumerate(lines) if TABLE_HEAD_RE.match(l)), None)
+    start = next((i for i, line in enumerate(lines) if TABLE_HEAD_RE.match(line)), None)
     if start is None:
         fail(f"{body_path} 里找不到「| 验收项 | 状态 | 证据 |」表头")
     end = start + 1
     while end < len(lines) and lines[end].lstrip().startswith("|"):
         end += 1
-    old = select_evidence(l for l in lines[start + 2:end] if ROW_TOKEN_RE.match(l))
+    old = select_evidence(line for line in lines[start + 2:end] if ROW_TOKEN_RE.match(line))
     given = {}
     if evidence_path:
         with open(evidence_path, encoding="utf-8") as f:
@@ -267,7 +267,7 @@ UI_TIERS = ("不涉及", "样式", "交互")
 
 def to_ui_block(issue_secs, repo):
     """「界面证据」段骨架：issue「界面与交互预期」首行写了档位就照抄档位，否则给三选一占位。"""
-    first = next((l.strip() for l in strip_comments(section_by_prefix(issue_secs, "界面与交互预期") or "").splitlines() if l.strip()), "")
+    first = next((line.strip() for line in strip_comments(section_by_prefix(issue_secs, "界面与交互预期") or "").splitlines() if line.strip()), "")
     tier = next((t for t in UI_TIERS if first.startswith(t)), None)
     if tier == "不涉及":
         return [first]
@@ -485,7 +485,7 @@ def check(args):
         if order_problem:
             problems.append(order_problem)
     text = strip_comments(body)
-    lines = [l.strip() for l in text.splitlines()]
+    lines = [line.strip() for line in text.splitlines()]
     if f"任务 issue：{issue_ref}" not in lines:
         problems.append(f"缺少一行「任务 issue：{issue_ref}」")
 

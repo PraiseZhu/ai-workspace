@@ -15,6 +15,7 @@ from pathlib import Path
 
 import yaml
 from bs4 import BeautifulSoup
+from bs4.element import Tag
 
 # ---------------------------------------------------------------------------
 # 1. Color utilities
@@ -59,8 +60,8 @@ def lightness(hex_color: str) -> float:
         b = int(s[4:6], 16) / 255.0
     except ValueError:
         return 0.5
-    _h, l, _s = colorsys.rgb_to_hls(r, g, b)
-    return l
+    _h, lightness, _s = colorsys.rgb_to_hls(r, g, b)
+    return lightness
 
 
 def is_gray(hex_color: str, threshold: int = 30) -> bool:
@@ -166,7 +167,7 @@ def _attach_title(soup, content) -> None:
     content._wewrite_title = title_tag.get_text(strip=True) if title_tag else ""
 
 
-def fetch_article(url: str, timeout: int = 20) -> "BeautifulSoup tag":
+def fetch_article(url: str, timeout: int = 20) -> Tag:
     """Fetch a WeChat article, return the ``#js_content`` element.
 
     Delegates to fetch_article.fetch_html() for three-level fetching
