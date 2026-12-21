@@ -5,6 +5,7 @@
 //   node skills/build-accept/scripts/main-red.mjs rerun <运行号> [--repo <owner/repo>] [--state-dir <目录>]
 //   node skills/build-accept/scripts/main-red.mjs draft <运行号> --kind flaky|broken|dispatch [--fix-pr <号>] [--reason <人话原因>] [--repo <owner/repo>] [--state-dir <目录>]
 
+import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
@@ -13,7 +14,6 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -22,7 +22,6 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { getInstallationToken } from '../../approve-exec/scripts/lib/app-token.mjs';
 import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { classifyFlaky, draftReasonForSignature } from './lib/main-red-signatures.mjs';
@@ -1066,14 +1065,6 @@ export async function main(
   }
 }
 
-function isMain() {
-  try {
-    return fileURLToPath(import.meta.url) === realpathSync(process.argv[1]);
-  } catch {
-    return false;
-  }
-}
-
-if (process.argv[1] && isMain()) {
+if (isMain(import.meta.url)) {
   process.exitCode = await main();
 }

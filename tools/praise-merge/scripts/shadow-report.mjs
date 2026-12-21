@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // 影子对账日报：最近 24 小时里每条 would_* 记录对应的 PR 后来实际怎样，有没有授权过的 PR 被人工合了却没有 would_*。
 // 只读：只用 App 令牌发 GET。用法：node scripts/shadow-report.mjs [--config <dir>] [--json]
-import { readdirSync, readFileSync, existsSync, realpathSync } from 'node:fs'
+import { isMain } from '../../../skills/approve-exec/scripts/lib/common.mjs'
+import { readdirSync, readFileSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readConfig } from '../src/policy.mjs'
@@ -74,8 +75,7 @@ export function toReportMarkdown(r) {
   return lines.join('\n')
 }
 
-const isMain = () => process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
-if (isMain()) {
+if (isMain(import.meta.url)) {
   const i = process.argv.indexOf('--config')
   const configDir = i >= 0 ? process.argv[i + 1] : process.env.PRAISE_MERGE_CONFIG || join(dirname(fileURLToPath(import.meta.url)), '..', 'config')
   const { app } = readConfig(configDir, { strictNotify: false })

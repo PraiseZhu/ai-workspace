@@ -41,6 +41,9 @@ function makeRepo(t, { withRuleSources = false } = {}) {
     mkdirSync(join(root, 'codex'), { recursive: true });
     mkdirSync(join(root, 'claude/rules'), { recursive: true });
     copyFileSync(BUILD_SCRIPT, join(root, 'sync/build-codex-agents.mjs'));
+    const lib = 'skills/approve-exec/scripts/lib';
+    mkdirSync(join(root, lib), { recursive: true });
+    copyFileSync(join(REPO_ROOT, lib, 'common.mjs'), join(root, lib, 'common.mjs'));
     writeFileSync(join(root, 'global-rules/CLAUDE.md'), '# Shared Rules\nInitial shared rule.\n');
     writeFileSync(join(root, 'codex/codex-only.md'), '# Codex Only\nInitial codex rule.\n');
     writeFileSync(join(root, 'claude/rules/alpha.md'), '# Alpha\nInitial alpha rule.\n');

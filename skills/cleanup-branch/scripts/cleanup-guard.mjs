@@ -17,10 +17,10 @@
 // 退出码: 0=allow  3=refuse  2=用法/环境硬错误
 // 输出: --json 时 stdout 为单个 JSON 裁决对象;否则人读摘要。
 
+import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { getInstallationToken, INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs';
 import { ghEnvFor } from '../../approve-exec/scripts/lib/github.mjs';
 
@@ -436,6 +436,6 @@ function main() {
   process.exit(allow ? 0 : 3);
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   main();
 }

@@ -8,6 +8,7 @@
  * for unit tests and reuse by sync-fleet post-sync selfcheck (#144).
  */
 
+import { isMain } from '../../skills/approve-exec/scripts/lib/common.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -27,7 +28,7 @@ import {
 } from 'node:fs';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, posix, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { TASK_WORKFLOW_LINKS } from '../../sync/apply-harness-live.mjs';
 import { detectDeviceName, loadRoutesSpec } from '../../sync/apply-model-groups.mjs';
 import { parseTomlStrict } from '../../sync/toml-validate.mjs';
@@ -2230,15 +2231,6 @@ export function main(argv = process.argv.slice(2)) {
   return report.ok ? 0 : 1;
 }
 
-function isMainModule() {
-  // argv[1] is not a file under `node -e` / --input-type=module; importing this module there must not throw.
-  try {
-    return Boolean(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
-  } catch {
-    return false;
-  }
-}
-
-if (isMainModule()) {
+if (isMain(import.meta.url)) {
   process.exit(main());
 }

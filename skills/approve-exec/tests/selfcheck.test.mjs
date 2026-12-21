@@ -341,8 +341,8 @@ const SELFCHECK_MUTATIONS = [
   { id: '变异F-B', label: 'live-symlink show-toplevel 仓根校验', from: 'if (!allowedRoots.includes(target)) {',
     to: 'if (false) {',
     red: ['组B-4(F-B): live link 指向仓内嵌套子目录（仅含 SKILL.md）→ FAIL 点名非仓根'] },
-  { id: '变异F-K', label: 'main guard realpath 归一', from: 'if (entryReal && import.meta.url === pathToFileURL(entryReal).href) {',
-    to: 'if (entryReal && import.meta.url === pathToFileURL(process.argv[1]).href) {',
+  { id: '变异F-K', label: 'main guard realpath 归一', from: 'if (isMain(import.meta.url, {',
+    to: 'if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1] && isMain(import.meta.url, {',
     red: ['组F-1: 非规范化路径调用必须实际执行检查并输出 PASS 行（main guard realpath 归一）'] },
 ];
 

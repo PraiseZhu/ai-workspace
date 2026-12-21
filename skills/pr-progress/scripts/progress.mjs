@@ -27,8 +27,9 @@
 //   不带 --session 时，取「正在运行、最新一条用户消息以『进展』开头」的那个会话；几个会话同时在跑「进展」时认不出来，
 //   所以调用方要先用 cindy_helper 的 get_current_session_id 取本会话 id，每次都带 --session。
 //   exit 0 出表 / 2 找不到会话或找到多个 / 1 出错
+import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -1491,7 +1492,7 @@ async function main(argv) {
 }
 
 // 经 ~/.claude/skills 软链调用时 argv[1] 是链接路径，要比真实路径。
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (isMain(import.meta.url)) {
   try { process.exitCode = await main(process.argv.slice(2)); } catch (err) {
     process.stderr.write(`progress: ${err.message}\n`);
     process.exitCode = err instanceof UsageError ? 2 : 1;

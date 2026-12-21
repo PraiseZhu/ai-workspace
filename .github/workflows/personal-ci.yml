@@ -123,7 +123,7 @@ jobs:
           CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
         run: |
           python3 .github/ci/run-skill-tests.py --base="$CI_BASE"
-      - name: Check that approve-exec TEST_FILES lists every test file
+      - name: Enforce the approve-exec test count minimum and run discovered tests
         run: node skills/approve-exec/scripts/run-tests.mjs
   # 扫地僧（tools/lethe/）的检查，原样取自 PraiseZhu/lethe 的 project-checks（npm ci + npm test）。
   lethe-checks:

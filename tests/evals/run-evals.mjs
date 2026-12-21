@@ -44,12 +44,13 @@
 // MCP servers, plugins, apiKeyHelper or custom API endpoint settings); claude runs with
 // --permission-mode default, so write tools are denied and only recorded.
 
+import { isMain } from '../../skills/approve-exec/scripts/lib/common.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const CASES_DIR = path.join(REPO_ROOT, 'tests', 'evals', 'cases');
@@ -1218,6 +1219,6 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
+if (isMain(import.meta.url)) {
   main().then((code) => { process.exitCode = code; });
 }

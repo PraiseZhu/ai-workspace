@@ -110,6 +110,9 @@ test('a shared rule edited or added without regenerating fails the check with th
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ['sync', 'codex', 'global-rules', CLAUDE_RULES_DIR]) mkdirSync(join(root, dir), { recursive: true });
   copyFileSync(join(repoRoot, 'sync', 'build-codex-agents.mjs'), join(root, 'sync', 'build-codex-agents.mjs'));
+  const lib = 'skills/approve-exec/scripts/lib';
+  mkdirSync(join(root, lib), { recursive: true });
+  copyFileSync(join(repoRoot, lib, 'common.mjs'), join(root, lib, 'common.mjs'));
   writeFileSync(join(root, CODEX_ONLY_SOURCE), '# Codex 专属规则\n\nCodex only.\n');
   writeFileSync(join(root, SHARED_RULES_SOURCE), '# Global Rules\n\n- 第一条。\n\n## Claude 专属\n\n- 仅 Claude。\n\n## 共享尾段\n\n- 仍共享。\n');
   writeFileSync(join(root, CLAUDE_RULES_DIR, 'b-rule.md'), '# B\n\nrule b\n');
