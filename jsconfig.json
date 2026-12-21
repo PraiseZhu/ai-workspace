@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "target": "ES2023",
+    "module": "NodeNext",
+    "types": []
+  },
+  "include": [
+    "sync/*.mjs",
+    "skills/approve-exec/scripts/lib/*.mjs",
+    "skills/build-accept/scripts/lib/*.mjs"
+  ]
+}
