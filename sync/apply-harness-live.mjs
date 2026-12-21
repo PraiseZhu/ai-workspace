@@ -432,6 +432,75 @@ export const RETIRED_CLAUDE_FILES = [
   'agents/archived/rust-build-resolver.md',
   'agents/archived/rust-reviewer.md',
   'agents/archived/seo-specialist.md',
+  // 2026-12-21 (PraiseZhu/ai-workspace#416): retired 68 unselected slash commands (keep 8 user-selected commands)
+  'commands/_backups/legacy-shims/agent-sort.md',
+  'commands/_backups/legacy-shims/claw.md',
+  'commands/_backups/legacy-shims/context-budget.md',
+  'commands/_backups/legacy-shims/devfleet.md',
+  'commands/_backups/legacy-shims/docs.md',
+  'commands/_backups/legacy-shims/e2e.md',
+  'commands/_backups/legacy-shims/eval.md',
+  'commands/_backups/legacy-shims/orchestrate.md',
+  'commands/_backups/legacy-shims/prompt-optimize.md',
+  'commands/_backups/legacy-shims/rules-distill.md',
+  'commands/_backups/legacy-shims/tdd.md',
+  'commands/_backups/legacy-shims/verify.md',
+  'commands/aside.md',
+  'commands/build-fix.md',
+  'commands/checkpoint.md',
+  'commands/code-review.md',
+  'commands/evolve.md',
+  'commands/feature-dev.md',
+  'commands/gan-build.md',
+  'commands/gan-design.md',
+  'commands/go-build.md',
+  'commands/go-review.md',
+  'commands/go-test.md',
+  'commands/harness-audit.md',
+  'commands/hookify-configure.md',
+  'commands/hookify-help.md',
+  'commands/hookify-list.md',
+  'commands/hookify.md',
+  'commands/instinct-export.md',
+  'commands/instinct-import.md',
+  'commands/instinct-status.md',
+  'commands/jira.md',
+  'commands/learn-eval.md',
+  'commands/learn.md',
+  'commands/loop-start.md',
+  'commands/loop-status.md',
+  'commands/multi-backend.md',
+  'commands/multi-execute.md',
+  'commands/multi-frontend.md',
+  'commands/multi-plan.md',
+  'commands/multi-workflow.md',
+  'commands/plan.md',
+  'commands/pm2.md',
+  'commands/projects.md',
+  'commands/promote.md',
+  'commands/prp-commit.md',
+  'commands/prp-implement.md',
+  'commands/prp-plan.md',
+  'commands/prp-pr.md',
+  'commands/prp-prd.md',
+  'commands/prune.md',
+  'commands/python-review.md',
+  'commands/quality-gate.md',
+  'commands/refactor-clean.md',
+  'commands/resume-session.md',
+  'commands/review-pr.md',
+  'commands/rust-build.md',
+  'commands/rust-review.md',
+  'commands/rust-test.md',
+  'commands/santa-loop.md',
+  'commands/save-session.md',
+  'commands/sessions.md',
+  'commands/setup-pm.md',
+  'commands/skill-create.md',
+  'commands/skill-health.md',
+  'commands/test-coverage.md',
+  'commands/update-codemaps.md',
+  'commands/update-docs.md',
 ];
 
 // Subdirectories retired after removing all repo-owned files inside them (order children before parents).
@@ -442,6 +511,8 @@ export const RETIRED_CLAUDE_DIRS = [
   'scripts/lib/install-targets',
   'scripts/lib/skill-improvement',
   'agents/archived',
+  'commands/_backups/legacy-shims',
+  'commands/_backups',
 ];
 
 export const RETIRED_CODEX_SKILLS = [
@@ -2077,12 +2148,36 @@ export function applyHarnessLive(opts = {}) {
       });
     }
   }
+  // Walk each segment against actual directory entries and reject symlink/junction parents.
+  // Keeps dry-run and real execution identical on case-insensitive volumes without folding case on POSIX.
+  const resolveExactRetiredTarget = (baseDir, segments) => {
+    let cur = baseDir;
+    for (let i = 0; i < segments.length; i += 1) {
+      let names;
+      try {
+        names = readdirSync(cur);
+      } catch {
+        return null;
+      }
+      const seg = segments[i];
+      if (!names.includes(seg)) return null;
+      cur = join(cur, seg);
+      const st = lstatSync(cur, { throwIfNoEntry: false });
+      if (!st) return null;
+      if (i < segments.length - 1) {
+        if (st.isSymbolicLink() || !st.isDirectory()) return null;
+      } else {
+        return { target: cur, stat: st };
+      }
+    }
+    return null;
+  };
   const retiredTargetsRemoved = new Set();
   summary.retiredClaudeFilesRemoved = [];
   for (const rel of RETIRED_CLAUDE_FILES) {
-    const target = join(claudeDir, ...rel.split('/'));
-    const st = lstatSync(target, { throwIfNoEntry: false });
-    if (!st || st.isDirectory()) continue;
+    const resolved = resolveExactRetiredTarget(claudeDir, rel.split('/'));
+    if (!resolved || resolved.stat.isDirectory()) continue;
+    const { target, stat: st } = resolved;
     if (!dryRun) {
       if (st.isSymbolicLink()) unlinkSync(target);
       else rmSync(target, { force: true });
@@ -2092,16 +2187,16 @@ export function applyHarnessLive(opts = {}) {
   }
   summary.retiredClaudeDirsRemoved = [];
   for (const rel of RETIRED_CLAUDE_DIRS) {
-    const target = join(claudeDir, ...rel.split('/'));
-    const st = lstatSync(target, { throwIfNoEntry: false });
-    if (!st || !st.isDirectory()) continue;
+    const resolved = resolveExactRetiredTarget(claudeDir, rel.split('/'));
+    if (!resolved || resolved.stat.isSymbolicLink() || !resolved.stat.isDirectory()) continue;
+    const { target } = resolved;
     const entries = readdirSync(target);
     const allRemovable = entries.every((name) => {
       const child = join(target, name);
       if (dryRun && retiredTargetsRemoved.has(child)) return true;
       if (isJunkName(name)) {
         const cst = lstatSync(child, { throwIfNoEntry: false });
-        return Boolean(cst && !cst.isDirectory());
+        return Boolean(cst && !cst.isDirectory() && !cst.isSymbolicLink());
       }
       return false;
     });
