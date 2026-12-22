@@ -16,7 +16,7 @@ import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expandHome, parseCliArgs, resolveDirectorDeviceId } from './lib/paths.mjs';
-import { computeDue, MINUTE } from './lib/reconcile-rules.mjs';
+import { filmWatch, computeDue, MINUTE } from './lib/reconcile-rules.mjs';
 
 class ReconcileError extends Error {
   constructor(code, message) {
@@ -209,6 +209,7 @@ export function collectFilmSnapshot(filmDir, { diskFreeGb = defaultDiskFreeGb } 
     }
   }
   return {
+    directory: resolve(dir),
     codename: firstString(film.codename) ?? basename(dir),
     status: typeof film.status === 'string' ? film.status : null,
     director_session: typeof film.director_session === 'string' ? film.director_session : '',
@@ -308,6 +309,7 @@ export function runReconcile(argv, env = process.env) {
     { ...snapshot, warnings: [...(snapshot.warnings || []), ...(warning ? [warning] : [])] },
     { at, directorDevice: device, buildSession, queueTimeoutSec },
   );
+  if (env.VIDEO_STUDIO_TICK_MODE === "ring") result.watch = snapshot.films.flatMap(f => filmWatch(f, device, buildSession));
   return { exitCode: 0, stdout: `${JSON.stringify(result, null, 2)}\n` };
 }
 

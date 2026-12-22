@@ -508,6 +508,13 @@ def run_once(*, client: Any, reconcile: Callable[[str, dict[str, str]], dict[str
     for (device, session), items in repeats.items():
         tick.wake_group(session, device, items, cache, repeat=True)
 
+    if mode == "ring":
+        import runpy
+        shared = runpy.run_path(str(SKILL_ROOT.parent / "approve-exec/scripts/reconcile-tick.py"))
+        notified = {sid for _, sid in (*groups, *repeats)}
+        jobs = [j for j in result.get("watch", []) if j["address"].split("::")[-1] not in notified]
+        summary["watch"] = shared["watch_sessions"](client, jobs, directory, now, self_device)
+
     # 只清理本轮不再到期的键；「只 1 次」的键永久保留。
     for key in list(cache):
         if key.startswith(f"{mode}|") and key not in active and not cache[key].get("once"):

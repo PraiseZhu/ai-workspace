@@ -3448,3 +3448,39 @@ test('#461 对账现读回补检查并生成当前提交的派发提醒', async 
       bucket === 'pass' ? [ref(12) + '|wake_lead|early:' + H1] : []);
   }
 });
+
+import { sessionDecision } from '../scripts/lib/reconcile-rules.mjs';
+import { prWatch } from '../scripts/reconcile.mjs';
+
+test('只续已派工的当前会话，提示未合 PR 和审查，不动撤回或已合并项', () => {
+  const child = { ref: ref(2), session: 'owner', stage: 'in_dev', waiting_on: 'owner', pr: 9 };
+  const run = { root: ref(1), lead_session: 'local::lead', children: [child] };
+  const facts = { children: [{ ref: ref(2), events: [{ type: 'dispatch' }], pr: { reviews: [{}] } }] };
+  const [lead, owner] = prWatch(run, facts);
+  assert.equal(lead.expected, false);
+  assert.match(owner.context, /未合 PR #9.*审查记录 1.*未解决/);
+  assert.equal(owner.expected, true);
+  facts.children[0].events.push({ type: 'withdraw' });
+  assert.deepEqual(prWatch(run, facts).map(j => j.role), ['lead']);
+  child.stage = 'merged';
+  assert.equal(prWatch(run, facts)[0].context, '');
+  assert.deepEqual(prWatch(run, { ...facts, root_closed: true }), []);
+});
+
+test('状态不明不唤醒，连续两次失败才换人，额度和账号故障单独处理', () => {
+  const job = { session: 'owner', expected: true };
+  const decide = (phase, extra = {}, state = {}) => sessionDecision({
+    ok: true, session_id: 'owner', phase, queued_count: 0, queue_paused: false, ...extra,
+  }, job, state);
+  assert.equal(decide('idle'), 'resume');
+  assert.equal(decide('idle', { tool_in_flight: true }), 'busy');
+  assert.equal(decide('errored', { queued_count: 1 }), 'busy');
+  assert.equal(decide('unknown'), 'missing');
+  for (const phase of ['waiting-answer', 'waiting-permission', 'finished']) assert.equal(decide(phase), 'rest');
+  assert.equal(decide('running'), 'busy');
+  assert.equal(decide('errored', {}, { attempts: 1 }), 'resume');
+  assert.equal(decide('errored', {}, { attempts: 2 }), 'replace');
+  assert.equal(decide('usage-limit', { suggested_route: true }), 'switch');
+  assert.equal(decide('errored', { error: '401' }), 'report');
+  assert.equal(decide('usage-limit', { suggested_route: true }, { switched: true }), 'report');
+});

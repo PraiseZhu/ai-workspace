@@ -481,7 +481,7 @@ function rootCache(file, context) {
   };
 }
 
-export function reconcileSearch({ gh, login, installationOwner, now, selfDevice = null, reconcileDevices = [], remoteRunner = undefined, cacheFile = null }) {
+export function reconcileSearch({ gh, login, installationOwner, now, selfDevice = null, reconcileDevices = [], remoteRunner = undefined, watch = false, cacheFile = null }) {
   const cache = rootCache(cacheFile, [installationOwner, login, selfDevice, reconcileDevices, deviceAliasForId(selfDevice)]);
   const runs = [];
   const skipped = [];
@@ -627,6 +627,8 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
           lead_session: safeLeadSession,
           acceptor_session: facts.charter.acceptor_session ?? null,
         });
+        const run = runs.at(-1);
+        if (watch) run.watch = prWatch(run, facts);
       } else if (fromCharterSearch) skipped.push({ root: ref, reason: '评论中未读到有效运行章程' });
     } catch (error) {
       skipped.push({ root: ref, reason: error.message });
@@ -702,6 +704,7 @@ export function main(argv = process.argv.slice(2)) {
         try {
           const stateDir = process.env.APPROVE_EXEC_STATE_DIR || join(homedir(), '.claude', 'state', 'approve-exec');
           const run = reconcileSearch({
+            watch: process.env.APPROVE_EXEC_TICK_MODE === "ring",
             cacheFile: fixture && !process.env.APPROVE_EXEC_STATE_DIR ? null : join(stateDir, `roots-${installationOwner ?? 'fixture'}.json`),
             gh,
             login: searchOwner ?? budget.login,
@@ -754,3 +757,31 @@ export function main(argv = process.argv.slice(2)) {
 }
 
 if (isMain(import.meta.url)) process.exitCode = main();
+
+export function prWatch(run, facts) {
+  if (facts.root_closed) return [];
+  const jobs = [];
+  const active = run.children.filter(c => !['merged', 'closed'].includes(c.stage));
+  const { lead_session: lead, acceptor_session: build } = run;
+  const progress = c => {
+    const reviews = facts.children.find(f => f.ref === c.ref)?.pr?.reviews ?? [];
+    return [c.ref, c.stage, c.pr && `未合 PR #${c.pr}，审查记录 ${reviews.length} 条，先查未解决线程`].filter(Boolean).join(' ');
+  };
+  if (!run.owner_only && run.mode !== 'direct' && lead && lead !== build) {
+    jobs.push({ address: lead, role: 'lead', build, ref: run.root,
+      expected: active.some(c => c.waiting_on === 'lead' && !c.ui_confirm),
+      context: active.map(progress).join('；') });
+  }
+  for (const c of active) {
+    const events = facts.children.find(f => f.ref === c.ref)?.events ?? [];
+    const assigned = events.filter(e => ['dispatch', 'withdraw'].includes(e.type)).at(-1);
+    const waiting = events.some(e => e.type === 'ask_lead' && !e.resolves && !events.some(a => a.resolves === e.id));
+    if (assigned?.type === 'withdraw' || waiting || c.stage === 'awaiting_verdict' || c.ui_confirm) continue;
+    const address = run.mode === 'direct' ? lead : c.session;
+    if (!address || address === build || (!assigned && run.mode !== 'direct')) continue;
+    jobs.push({ address, device: c.device || c.device_alias || lead?.split('::')[0],
+      role: 'owner', build, ref: c.ref, route: assigned?.route,
+      expected: c.waiting_on === 'owner', context: progress(c), lead });
+  }
+  return jobs;
+}

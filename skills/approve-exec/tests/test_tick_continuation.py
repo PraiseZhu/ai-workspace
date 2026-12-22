@@ -1502,5 +1502,32 @@ class TickTest(unittest.TestCase):
         self.assertEqual(summary_p["lead_unreachable"][0]["error"], "NO_LEAD_SESSION")
 
 
+class HealthTest(unittest.TestCase):
+    setUp = TickTest.setUp
+    def test_health(self):
+        class Host(FakeClient):
+            def call(self, method, params):
+                super().call(method, params)
+                return {"target_session_id": params.get("target_session_id", "probe")}
+        client = Host()
+        job = {"address": "s11", "role": "owner", "build": "build", "ref": "repo/a#1", "expected": True}
+        def check(i):
+            now = NOW + 300 * i
+            tick.watch_sessions(client, [job, job], self.dir, now, SELF_DEVICE)
+            batch = json.loads((self.dir / "session-health.json").read_text())["s11"]["batch"]
+            return lambda answer: tick.health_reply(self.dir, batch, {"s11": answer}, now + 1)
+        failure = {"ok": True, "session_id": "s11", "phase": "errored", "queued_count": 0, "queue_paused": False}
+        for i, expected in enumerate(["resume", "resume", "replace"]):
+            reply = check(i)
+            self.assertEqual(reply(failure)[0]["action"], expected)
+            self.assertEqual(reply(failure), [])
+            reply({"ack": expected, "ok": True, "successor": "next"})
+        check(3)
+        check(4)
+        self.assertEqual(len(client.calls), 4)
+        self.assertEqual(client.calls[-1]["target_session_id"], "build")
+        self.assertIn("next", client.calls[-1]["message"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -787,3 +787,36 @@ export function computeDue(snapshot, options = {}) {
     warnings,
   };
 }
+
+// 只看已登记会话。订单 owner 可能只是旧版自由文本，不能当宿主地址。
+export function filmWatch(film, device, build) {
+  if (film.status !== 'active') return [];
+  const { orders, collects, fails } = indexOrders(film.orders || []);
+  const pending = [...orders.values()].filter(o =>
+    isPaidStep(o.step) && !collects.has(o.order_id) && !fails.has(o.order_id));
+  const decisions = film.approvals?.decisions || [];
+  const waiting = (film.approvals?.requests || []).some(r =>
+    !decisions.some(d => d.gate === r.gate && d.version >= r.version)) ||
+    (film.acceptance?.requests || []).some(r =>
+      !(film.acceptance.results || []).some(a => Date.parse(a.at) >= Date.parse(r.created_at)));
+  if (waiting) return [];
+  const jobs = [];
+  const context = `原片目录 ${film.directory || film.codename}；未收付费单 ${pending.map(o => o.order_id).join('、') || '无'}。先查原单回执和素材库，只收取，不重新下单。`;
+  const add = (address, role, expected, route) => {
+    if (address && address !== build) jobs.push({ address, role, device, build, route,
+      ref: film.codename, context, expected, lead: film.director_session });
+  };
+  const open = (film.shots || []).filter(s => !isValidVideoPass(latestReport(qcAttemptsFor(film, s.id))));
+  add(film.director_session, 'director', !pending.length && !open.some(s => s.owner), 'video-director');
+  for (const w of film.workers || []) {
+    if (!w.managed_by || !w.model_group?.startsWith('video-') || w.role === 'director') continue;
+    const owns = value => value && [w.worker_id, w.session_id].includes(value);
+    const work = open.some(s => owns(s.owner));
+    const collecting = pending.some(o => owns(o.owner));
+    if (work || collecting || (w.role?.startsWith('qc') && open.length)) {
+      add(w.session_id || w.worker_id, w.role, !collecting, w.model_group);
+    }
+  }
+  return jobs;
+}
+export { sessionDecision } from '../../../approve-exec/scripts/lib/reconcile-rules.mjs';
