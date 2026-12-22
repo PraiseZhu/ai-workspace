@@ -39,3 +39,11 @@
 - 真人照片路径（`refs/photos/**`）硬编码仅允许发往 `mivo`，发往任何其他服务均返回退出码 `3`（`EGRESS_DENIED`）。
 - 发往 `google-drive` 的交付包（`edit/delivery*`、`edit/delivery/` 子目录、`delivery/**`、母版 `edit/master*`）必须存在关卡 3 批准文件（`approvals/g3*.json`），缺失时返回退出码 `3`（`EGRESS_DENIED`）。
 - 大小写：macOS 默认磁盘不分大小写，`EDIT/Delivery.mp4` 就是 `edit/delivery.mp4`。真人照片和交付包的判定、服务名（`Google-Drive` 即 `google-drive`）一律不分大小写，只会更严；白名单 `pattern` 本身仍按原样匹配，关卡 3 覆盖清单也按签名时的原路径核对。
+
+## 多片仓
+
+从 [仓库骨架](../templates/repo/README.md) 初始化后，`init --project <仓库> --codename <代号> --title <标题>` 在 films 下独占新建代号目录，代号以英文字母或数字开头，后续可加下划线或短横线。旧单片 Git 项目仍可直接初始化。已有片子继续用原路径传给 --film，无需重签。
+
+`assets record --project <仓库>` 完整重建清单，覆盖 films 下媒体、照片目录及 lab 副本。先用 `assets check` 检查 missing、changed、extra，异常退出非零。清单只说明本机有哪些文件。不要为了消除缺失而重新登记。
+
+`pr-check --project <仓库> --repo <owner/repo> --pr <号>` 校验检出版本、索引、清单及各片配置。检查失败或无法完成时给原提交写失败。无法确定 PR、无写权限或回执异常时命令报错，不得据此认定通过。

@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+node --input-type=module -e "import {checkIndex} from './media.mjs'; checkIndex('.')"
