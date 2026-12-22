@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { papers, judge } from '../scripts/visual-judge.mjs';
+
+const digest = (session_id, harness, model) => ({ session_id, ok: true, current_route: { harness, model } });
+function sample() {
+  const input = {
+    revision: 'revision', id: 'SC1', images: ['https://example.org/a.png', 'https://example.org/b.png'],
+    author: digest('writer', 'codex', 'gpt-test'),
+    judges: [digest('one', 'cc', 'claude-opus-5-6'), digest('two', 'pi', 'meta/muse-ember')],
+  };
+  for (const person of input.judges) person.answer = {
+    ticket: papers(input)[0].ticket, checks: input.images.map(image => ({ image, readable: true, match: true })),
+  };
+  return input;
+}
+
+test('两份同题，隔离答案与图片数组', () => {
+  const input = sample();
+  const [a, b] = papers(input);
+  assert.deepEqual(a, b);
+  assert.deepEqual(Object.keys(a).sort(), ['images', 'question', 'ticket']);
+  a.images.pop();
+  assert.equal(b.images.length, 2);
+  assert.equal(judge(input).result, '通过');
+});
+
+test('对三方的真实模型、执行端、会话两两排重', () => {
+  for (const [a, b] of [[0, 1], [0, 2], [1, 2]]) {
+    for (const k of ['model', 'harness']) {
+      const input = sample();
+      const people = [input.author, ...input.judges];
+      people[a].current_route[k] = people[b].current_route[k];
+      assert.throws(() => papers(input), /撞车/);
+    }
+  }
+  const input = sample();
+  input.author.session_id = 'one';
+  assert.throws(() => judge(input), /重复/);
+});
+
+test('单票否决，给出图和位置。未答、缺图、错题和读图失败均没验', () => {
+  const input = sample();
+  const answer = input.judges[1].answer;
+  Object.assign(answer.checks[1], { match: false, location: '右上缺按钮' });
+  assert.deepEqual(judge(input), { result: '不通过', differences: [{ image: input.images[1], location: '右上缺按钮' }], missing: [] });
+  for (const invalid of [null, '正常', { ...answer, ticket: 'old' }, { ...answer, checks: [] }]) {
+    input.judges[0].answer = invalid;
+    input.judges[1].answer = sample().judges[1].answer;
+    assert.equal(judge(input).result, '没验');
+  }
+  for (const edit of [{ readable: false }, { match: false }, { match: 'true' }, { image: 'other' }]) {
+    const row = sample();
+    Object.assign(row.judges[0].answer.checks[0], edit);
+    assert.equal(judge(row).result, '没验');
+  }
+});
