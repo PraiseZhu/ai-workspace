@@ -56,6 +56,13 @@ const TASK_ONLY_EFFORTS = ['persistent', 'ultra'];
 const CANDIDATE_TIERS = ['primary', 'secondary', 'fallback'];
 const CLAUDE_MODEL_RE = /claude/i;
 const DOMESTIC_MODEL_RE = /^(?:deepseek\/|qwen\/|minimax\/|xiaomi\/mimo|z-ai\/glm|tencent\/hy)/i;
+function checkGptSource(c, label) {
+  if (/^(?:openai\/)?gpt-/i.test(c.model) &&
+      (c.providerId !== 'openai-sub-0615a691' || c.at !== 'PC' || c.agentKind !== 'codex' || c.merged)) {
+    throw new Error(`GPT 只能使用 PC 的指定订阅：${label}`);
+  }
+}
+
 const VIDEO_ROUTE_PREFIX = 'video-';
 const ROUTE_LIMIT_ERROR = 'ROUTE_LIMIT';
 const CINDY_AI_PROVIDER = 'xd';
@@ -277,10 +284,7 @@ export function validateRoutesSpec(spec) {
       if (c.providerId === CINDY_AI_PROVIDER && CLAUDE_MODEL_RE.test(c.model)) {
         throw new Error(`Cindy AI（xd）禁止使用 Claude 模型：${label}`);
       }
-      if (/^(?:openai\/)?gpt-/i.test(c.model) &&
-          (c.providerId !== 'openai-sub-0615a691' || c.at !== 'PC' || c.agentKind !== 'codex' || c.merged)) {
-        throw new Error(`GPT 只能使用 PC 的指定订阅：${label}`);
-      }
+      checkGptSource(c, label);
       const isClaude = c.merged === ANTHROPIC_MERGED_ID || c.providerId === ANTHROPIC_PROVIDER || CLAUDE_MODEL_RE.test(c.model);
       if (isClaude) {
         if (!claudeAllowed.has(route.id)) {
@@ -400,12 +404,15 @@ export function validateVideoRoutesSpec(video, pr) {
       if (c.providerId === CINDY_AI_PROVIDER && CLAUDE_MODEL_RE.test(c.model)) {
         throw new Error(`视频路由 Cindy AI（xd）禁止使用 Claude 模型：${label}`);
       }
-      if (c.providerId === ANTHROPIC_PROVIDER || CLAUDE_MODEL_RE.test(c.model)) {
-        throw new Error(`视频路由禁止使用 Claude / anthropic 来源：${label}`);
+      const opus = id === 'video-lead' && c.agentKind === 'cc' && c.providerId === ANTHROPIC_PROVIDER &&
+        c.model === 'claude-opus-5-6' && c.at === 'US-Linux' && c.merged === 'auto:anthropic';
+      if (!opus && (c.agentKind === 'cc' || c.providerId === ANTHROPIC_PROVIDER || /claude|opus|sonnet|haiku/i.test(c.model))) {
+        throw new Error(`视频路由禁止使用 Claude / anthropic 来源（仅限主控 Opus）：${label}`);
       }
       if (!c.at || !pr.cindyDevices?.[c.at]) throw new Error(`来源的 at 不在 PR 定义的 cindyDevices 里：${label}`);
       assertCandidateTargetDevice(c, label, cindyDeviceGuards);
-      if (!verified.has(`${c.model}@${c.at}`)) throw new Error(`来源不在看图通过名单 visionVerified 里：${label}`);
+      checkGptSource(c, label);
+      if (!opus && !verified.has(`${c.model}@${c.at}`)) throw new Error(`来源不在看图通过名单 visionVerified 里：${label}`);
       checkVideoEffort(c.effort, `来源 ${label}`);
     }
   }

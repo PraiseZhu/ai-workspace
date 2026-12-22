@@ -96,13 +96,7 @@ const ALL_IDS = [
 ];
 const VIDEO = loadVideoRoutesSpec(REPO_ROOT);
 const VIDEO_IDS = [
-  'video-director',
-  'video-story',
-  'video-art',
-  'video-make',
-  'video-qc',
-  'video-qc-b',
-  'video-tweak',
+  'video-make', 'video-qc', 'video-lead',
 ];
 
 // The user's own route on M3 MAX / M4 PRO, copied as it is stored by Cindy.
@@ -310,7 +304,7 @@ test('#380/#429 security invariants: Claude only on BUILD and leads via auto:ant
         assert.doesNotMatch(c.model, /^(anthropic|openai|google|x-ai)\/|gpt|gemini|grok/i, id);
       }
       const isClaude = c.providerId === 'anthropic' || /claude|opus|sonnet|haiku/i.test(c.model);
-      if (SPEC.claudeAllowedRoutes.includes(id)) {
+      if (id === 'video-lead' || SPEC.claudeAllowedRoutes.includes(id)) {
         if (isClaude) {
           assert.equal(c.providerId, 'anthropic');
           assert.equal(c.merged, 'auto:anthropic');
@@ -843,8 +837,8 @@ test('apply-harness-live writes the device routes when called with a device', (t
   assert.equal(logic.candidates[0].agentDeviceId, DEV.PC); // the GPT subscription on the PC (#337)
   assert.equal(logic.candidates[1].agentDeviceId, DEV.PC); // Neon on the PC
   assert.ok(logic.candidates.every((c) => c.providerId !== 'art-cindy'));
-  const qcB = stored.routes.find((r) => r.id === 'video-qc-b');
-  assert.equal(qcB.candidates[0].agentDeviceId, undefined); // meta/muse-ember-1.1 runs on M4 PRO itself
+  const qcB = stored.routes.find((r) => r.id === 'video-qc');
+  assert.equal(qcB.candidates[1].agentDeviceId, undefined); // meta/muse-ember-1.1 runs on M4 PRO itself
 
   const broken = join(ownerDir, 'model-groups.json');
   writeFileSync(broken, '{ broken');
@@ -1060,13 +1054,13 @@ const SRC_ROUTE = {
   candidates: [{ agentKind: 'codex', providerId: 'custom-gateway', model: 'gpt-6.2-sol', agentDeviceId: DEV['M4 PRO'] }],
 };
 
-test('video definition: 7 routes, all video-, every source on the vision-verified list', () => {
+test('video definition: 3 routes, all video-, every source on the vision-verified list', () => {
   assert.equal(validateVideoRoutesSpec(VIDEO, SPEC), true);
   assert.equal(VIDEO.routeIdPrefix, 'video-');
   assert.deepEqual(VIDEO.routes.map((r) => r.id), VIDEO_IDS);
   assert.deepEqual(
     VIDEO.routes.map((r) => `${r.id}:${r.effort}`),
-    ['video-director:xhigh', 'video-story:high', 'video-art:medium', 'video-make:medium', 'video-qc:high', 'video-qc-b:xhigh', 'video-tweak:low'],
+    ['video-make:medium', 'video-qc:high', 'video-lead:xhigh'],
   );
   assert.ok(VIDEO.routes.every((r) => r.strategy === 'order'));
   // 2026-12-16 user: the whole video studio runs on M4 PRO only
@@ -1078,6 +1072,7 @@ test('video definition: 7 routes, all video-, every source on the vision-verifie
   for (const route of VIDEO.routes) {
     assert.ok(route.note && route.note.length <= 300, `${route.id} note`);
     for (const c of route.candidates) {
+      if (route.id === 'video-lead' && c.agentKind === 'cc') continue;
       assert.ok(verified.has(`${c.model}@${c.at}`), `${route.id} ${c.model}@${c.at}`);
       assert.notEqual(c.providerId, 'anthropic', `${route.id} must not use anthropic`);
       assert.doesNotMatch(c.model, /claude/i, `${route.id} must not use Claude`);
@@ -1095,12 +1090,12 @@ test('video definition: allows any non-Claude xd source listed in visionVerified
   // Non-Claude xd source in visionVerified is accepted
   const withVerifiedXd = structuredClone(VIDEO);
   withVerifiedXd.visionVerified.push('xiaomi/mimo-v2.6-pro@M4 PRO');
-  withVerifiedXd.routes.find((r) => r.id === 'video-qc-b').candidates[0].model = 'xiaomi/mimo-v2.6-pro';
+  withVerifiedXd.routes.find((r) => r.id === 'video-qc').candidates[1].model = 'xiaomi/mimo-v2.6-pro';
   assert.equal(validateVideoRoutesSpec(withVerifiedXd, SPEC), true);
 
   // Unverified xd source is rejected
   const withUnverifiedXd = structuredClone(VIDEO);
-  withUnverifiedXd.routes.find((r) => r.id === 'video-tweak').candidates.push({
+  withUnverifiedXd.routes.find((r) => r.id === 'video-make').candidates.push({
     agentKind: 'pi',
     providerId: 'xd',
     model: 'deepseek/deepseek-flash:discount',
@@ -1108,7 +1103,7 @@ test('video definition: allows any non-Claude xd source listed in visionVerified
   });
   assert.throws(
     () => validateVideoRoutesSpec(withUnverifiedXd, SPEC),
-    /不在看图通过名单 visionVerified 里：deepseek\/deepseek-flash:discount@M4 PRO（video-tweak）/,
+    /不在看图通过名单 visionVerified 里：deepseek\/deepseek-flash:discount@M4 PRO（video-make）/,
   );
 
   // xd + Claude is rejected even when listed in visionVerified
@@ -1164,24 +1159,24 @@ test('video definition: rejects persistent or ultra, an unverified source, a pra
     fn(v);
     return () => validateVideoRoutesSpec(v, SPEC);
   };
-  assert.throws(mutate((v) => { v.routes[0].effort = 'persistent'; }), /video-director 写了 persistent：持久档只能在开会话时按任务设/);
-  assert.throws(mutate((v) => { v.routes[1].effort = 'ultra'; }), /video-story 写了 ultra：持久档只能在开会话时按任务设/);
+  assert.throws(mutate((v) => { v.routes[0].effort = 'persistent'; }), /video-make 写了 persistent：持久档只能在开会话时按任务设/);
+  assert.throws(mutate((v) => { v.routes[1].effort = 'ultra'; }), /video-qc 写了 ultra：持久档只能在开会话时按任务设/);
   assert.throws(mutate((v) => { v.routes[2].candidates[0].effort = 'persistent'; }), /持久档只能在开会话时按任务设/);
   assert.throws(mutate((v) => { v.routes[0].effort = 'huge'; }), /档位未知：huge/);
   assert.throws(
     mutate((v) => { v.routes[1].candidates.push({ agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-carbon', at: 'PC' }); }),
-    /不在看图通过名单 visionVerified 里：gemini-4-carbon@PC（video-story）/,
+    /不在看图通过名单 visionVerified 里：gemini-4-carbon@PC（video-qc）/,
   );
   assert.throws(mutate((v) => { v.routes[0].candidates[0].at = 'Nowhere'; }), /at 不在 PR 定义的 cindyDevices 里：gpt-6.3-astra@Nowhere/);
   assert.throws(mutate((v) => { delete v.routes[0].candidates[0].at; }), /at 不在 PR 定义的 cindyDevices 里/);
   assert.throws(mutate((v) => { v.routes[0].candidates[0].agentKind = 'gpt'; }), /未知 agentKind gpt/);
   assert.throws(mutate((v) => { v.routes[0].id = 'praise-decide'; }), /视频路由 id 必须以 video- 开头：praise-decide/);
-  assert.throws(mutate((v) => { v.routes[1].id = 'video-director'; }), /视频路由 id 重复：video-director/);
+  assert.throws(mutate((v) => { v.routes[1].id = 'video-make'; }), /视频路由 id 重复：video-make/);
   assert.throws(mutate((v) => { v.routeIdPrefix = 'praise-'; }), /routeIdPrefix 必须是 video-/);
   assert.throws(mutate((v) => { v.routes[0].name = ''; }), /路由名为空/);
-  assert.throws(mutate((v) => { v.routes[0].note = 'x'.repeat(301); }), /note 超过 300 字：video-director/);
-  assert.throws(mutate((v) => { v.routes[0].strategy = 'fastest'; }), /选法未知：video-director=fastest/);
-  assert.throws(mutate((v) => { v.routes[0].candidates = []; }), /视频路由没有来源：video-director/);
+  assert.throws(mutate((v) => { v.routes[0].note = 'x'.repeat(301); }), /note 超过 300 字：video-make/);
+  assert.throws(mutate((v) => { v.routes[0].strategy = 'fastest'; }), /选法未知：video-make=fastest/);
+  assert.throws(mutate((v) => { v.routes[0].candidates = []; }), /视频路由没有来源：video-make/);
   // only computers that take every PR route may carry video routes
   for (const name of ['m1-max', 'm2-air', 'praise-playstation', 'praise-cloud', 'bwh-la', 'praise-cloud-sg', 'sg-cindy']) {
     assert.throws(mutate((v) => { v.devices[name] = 'all'; }), new RegExp(`routes 为 all 的电脑：${name}`), name);
@@ -1193,26 +1188,21 @@ test('video definition: rejects persistent or ultra, an unverified source, a pra
   assert.equal(mutate((v) => { v.devices['m4-pro'] = ['video-qc']; })(), true);
 });
 
-test('video definition: video-qc and video-qc-b share no model with the first video-director source', () => {
+test('video definition: video-qc share no model with the first video-make source', () => {
   const byId = Object.fromEntries(VIDEO.routes.map((r) => [r.id, r]));
-  const directorFirst = byId['video-director'].candidates[0].model;
+  const directorFirst = byId['video-make'].candidates[0].model;
   assert.equal(directorFirst, 'gpt-6.3-astra');
-  for (const id of ['video-qc', 'video-qc-b']) {
-    assert.equal(byId[id].independentOf, 'video-director', id);
+  for (const id of ['video-qc']) {
+    assert.equal(byId[id].independentOf, 'video-make', id);
     assert.ok(byId[id].candidates.every((c) => c.model !== directorFirst), id);
   }
-  // the second checker starts from a different model than the first one
-  assert.equal(byId['video-qc'].candidates[0].model, 'gemini-helium');
-  assert.equal(byId['video-qc-b'].candidates[0].model, 'meta/muse-ember-1.1');
-  assert.equal(byId['video-qc-b'].candidates.length, 2);
-  // video-qc-b sits right after video-qc
-  assert.equal(VIDEO_IDS.indexOf('video-qc-b'), VIDEO_IDS.indexOf('video-qc') + 1);
+  assert.equal(byId['video-qc'].candidates[1].model, 'meta/muse-ember-1.1');
 
   const withAstra = structuredClone(VIDEO);
-  withAstra.routes.find((r) => r.id === 'video-qc-b').candidates.push(
+  withAstra.routes.find((r) => r.id === 'video-qc').candidates.push(
     { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', at: 'PC' },
   );
-  assert.throws(() => validateVideoRoutesSpec(withAstra, SPEC), /video-qc-b 要独立于 video-director，却含它的首选模型 gpt-6\.3-astra@PC/);
+  assert.throws(() => validateVideoRoutesSpec(withAstra, SPEC), /video-qc 要独立于 video-make，却含它的首选模型 gpt-6\.3-astra@PC/);
   const dangling = structuredClone(VIDEO);
   dangling.routes.find((r) => r.id === 'video-qc').independentOf = 'video-nobody';
   assert.throws(() => validateVideoRoutesSpec(dangling, SPEC), /independentOf 指向的路由不存在：video-qc → video-nobody/);
@@ -1220,19 +1210,15 @@ test('video definition: video-qc and video-qc-b share no model with the first vi
   assert.ok(VIDEO_STORED_ON_M4().every((r) => !('independentOf' in r)));
 });
 
-test('#380/#407/#429 video routes table: matches M4 live routes without removed art-cindy gateway', () => {
+test('#478 video routes table', () => {
   const SUB = `gpt-6.3-astra@PC/${PC_OPENAI_SUB}`;
   const EMBER = 'meta/muse-ember-1.1@M4 PRO/xd';
   const NEON = `gemini-4-neon@PC/${ANTIGRAVITY}`;
   const HELIUM = `gemini-helium@PC/${ANTIGRAVITY}`;
   const TABLE = {
-    'video-director': ['xhigh', [SUB, NEON]],
-    'video-story': ['high', [SUB, NEON]],
-    'video-art': ['medium', [SUB, NEON]],
     'video-make': ['medium', [SUB, NEON]],
     'video-qc': ['high', [`${HELIUM}:xhigh`, `${EMBER}:max`]],
-    'video-qc-b': ['xhigh', [EMBER, HELIUM]],
-    'video-tweak': ['low', [NEON, SUB]],
+    'video-lead': ['xhigh', ['claude-opus-5-6@US-Linux/anthropic:high', NEON]],
   };
   assert.deepEqual(VIDEO.routes.map((r) => r.id), Object.keys(TABLE));
   for (const route of VIDEO.routes) {
@@ -1242,16 +1228,20 @@ test('#380/#407/#429 video routes table: matches M4 live routes without removed 
   }
   const byId = Object.fromEntries(VIDEO.routes.map((r) => [r.id, r]));
   assert.ok(
-    byId['video-director'].candidates.every((c) => c.providerId !== 'art-cindy'),
-    'video-director 不应含已删除的 art-cindy',
+    byId['video-make'].candidates.every((c) => c.providerId !== 'art-cindy'),
+    'video-make 不应含已删除的 art-cindy',
   );
-  assert.notEqual(byId['video-qc'].candidates[0].model, byId['video-qc-b'].candidates[0].model);
+  for (const patch of [{ providerId: 'other' }, { at: 'M4 PRO' }, { merged: 'auto:other' }]) {
+    const bad = structuredClone(VIDEO);
+    Object.assign(bad.routes[0].candidates[0], patch);
+    assert.throws(() => validateVideoRoutesSpec(bad, SPEC), /指定订阅/);
+  }
   assert.ok(VIDEO.visionVerified.includes('gpt-6.3-astra@PC'));
   assert.ok(VIDEO.visionVerified.includes('gemini-helium@PC'));
   assert.ok(VIDEO.visionVerified.includes('meta/muse-ember-1.1@M4 PRO'));
 });
 
-test('video apply: M4 PRO gets every praise-* then 7 video-*, Lead Agent and src: routes kept after them; second run unchanged', (t) => {
+test('video apply: M4 PRO gets every praise-* then 3 video-*, Lead Agent and src: routes kept after them; second run unchanged', (t) => {
   const file = writeModelGroups(t, [LEAD_AGENT, OLD_REVIEW, SRC_ROUTE]);
   const first = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file] });
   assert.equal(first.device, 'm4-pro');
@@ -1265,23 +1255,23 @@ test('video apply: M4 PRO gets every praise-* then 7 video-*, Lead Agent and src
   assert.deepEqual(stored.routes.at(-1), SRC_ROUTE);
   assert.deepEqual(stored.hiddenAuto, ['auto:x']);
   const byId = Object.fromEntries(stored.routes.map((r) => [r.id, r]));
-  // video-director uses PC subscription sources; M4 PRO local xd sources (e.g. video-qc-b) omit agentDeviceId below
-  assert.deepEqual(byId['video-director'], {
-    id: 'video-director',
-    name: 'Video Director',
+  // video-make uses PC subscription sources; M4 PRO local xd sources (e.g. video-qc) omit agentDeviceId below
+  assert.deepEqual(byId['video-make'], {
+    id: 'video-make',
+    name: 'Video Make',
     strategy: 'order',
     candidates: [
       { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
     ],
-    effort: 'xhigh',
+    effort: 'medium',
     note: VIDEO.routes[0].note,
   });
   assert.deepEqual(
-    byId['video-qc-b'].candidates.map((c) => [c.model, c.agentDeviceId]),
+    byId['video-qc'].candidates.map((c) => [c.model, c.agentDeviceId]),
     [
-      ['meta/muse-ember-1.1', undefined],
       ['gemini-helium', DEV.PC],
+      ['meta/muse-ember-1.1', undefined],
     ],
   );
   // the PR routes carry no note
@@ -1359,9 +1349,8 @@ test('video apply: a broken video file still writes praise-*, keeps existing vid
     const fn = writeModelGroups(t, start);
     check(fn, applyModelGroups({ repoRoot: fakeRepo(t, text), device: 'm4-pro', files: [fn] }), /顶层必须是 JSON 对象/);
   }
-  // 2c) video routes that would push the file over Cindy's 32-route limit (17 praise + 7 video + Lead Agent + 9
-  // user = 34): praise-* is still written, the existing video-* stay as they are, the run reports videoError
-  const userRoutes = Array.from({ length: 9 }, (_, i) => ({ id: `user-${i}`, name: `u${i}`, strategy: 'order', candidates: [] }));
+  // One route over the limit when all video routes are installed.
+  const userRoutes = Array.from({ length: 32 - ALL_IDS.length - VIDEO_IDS.length }, (_, i) => ({ id: `user-${i}`, name: `u${i}`, strategy: 'order', candidates: [] }));
   const f4 = writeModelGroups(t, [LEAD_AGENT, OLD_REVIEW, ...userRoutes, ...existingVideo]);
   const over = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [f4] });
   assert.match(over.videoError, /超过 Cindy 上限 32，这台只更新了 praise-\* 路由/);
