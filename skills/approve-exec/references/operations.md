@@ -15,6 +15,20 @@
 
    证据文件写 `check.rows`（每个子 issue 一行，带 `ref`、`pr`、`merged`、`accepted_head`、`current_head`、`head_moved`、`lane`、`pushed_after_ready`；计划时已关闭的写 `state: "closed"`）和 `result`。`result` 含 `conclusion`、全量 `sc`（每项 `id`、`result`、`evidence`，可加 `hint`）、`closeout`（`residual_schedules` 与按 `owner/repo#PR号` 分的五步 `deploy`/`first_run`/`schedules_deleted`/`worktree_cleaned`/`archived`）与 `automation_cleanup`（自动化删除清单），可加字符串数组 `focus`、`not_verified`、`post_launch`、`scope`。未跑的人工作业按「勾选子 issue 验收项」标记。发消息前确认评论链接有效；已贴评论时重复运行会复用同轮链接（补证重交加 `--resubmit`）。投递回执为 `DELIVERY_UNKNOWN` 时先查收件会话；确实未送达时记录错误和评论链接，告知用户。
 
+### 提前准备真机测试
+
+子 issue 或独立 issue 有 `cindy-mac`、`cindy-windows`、`cindy-linux` 任一验收项时，执行会话在 Draft PR 推送第一个能打包的提交后立即派一个 `praise-handtest` 准备任务。按测试标准只在闲置时操作，同屏一次一个任务，限时 15 分钟，不退出、不重启 Cindy，不碰正式数据。条件不满足时先做不占屏幕的部分，标出待补项。按平台在 issue 评论逐项记录脱敏结果和受阻原因。
+
+1. 代码送到测试机并核对提交号一致。
+2. 测试包能安装、看得到、打得开。
+3. 隔离的测试作品库或测试数据可用，需要保护的数据已备份。
+4. 素材已备好，记录数量和校验值。
+5. 用小样本走通一次。
+
+准备结果不算通过。正式实测只认最终提交，按原验收分工和时机重新打包验证。
+
+### 勾选子 issue 验收项
+
 **勾选子 issue 验收项。**
 
 lead 判通过时，把当前 head 有证据的子 issue SC 编号交给 `node scripts/batch.mjs mark-sc --issue <子 issue> --sc 1,3`。没有可勾项时跳过命令；脚本报错就先核对正文和裁决再继续。未实测的 `cindy-mac`、`cindy-windows`、`cindy-linux`、`paid` 项留空，交接前按以下流程分流：

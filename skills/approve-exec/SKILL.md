@@ -78,7 +78,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
    - `needs_owner`：PR 开着，但没有有效的派发记录（会话失联后撤回过，或别处开的 PR）。先用 `list_sessions` 按标题里的 PR 号找实际负责的会话：找到就用 `batch.mjs claim` 补登记；确认没人做就走第 2 步派一个会话接手，brief 会让它接着原 PR 做，不开新 PR。
    - `done` 只在子 issue 已关闭、且没有写着「任务 issue」的开着的 PR 时出现；issue 关了但 PR 还开着会是 `needs_decision`，先核实是合了还是不做了，不放行依赖、不归档会话。
    - `done`：子 issue 已关闭。
-   - `early_dispatchable` 不是第九种状态：它列出 `waiting` 里可以预开工的子 issue（章程允许预开工，每个没合入的上游都有唯一一个开着的 PR、且最新裁决是通过）。派法见第 2 步「预开工」。
+   - `early_dispatchable` 不是第九种状态：它列出 `waiting` 里可以预开工的子 issue（章程允许预开工，每个没合入的上游都有唯一一个开着的 PR。标记「回补：」的依赖要求当前提交的自动检查全部通过，不看裁决，其余依赖要求最新裁决是通过）。派法见第 2 步「预开工」。
    `all_done` 为真时到第 5 步。
    - 每次跑完 status，把输出里 `to_attach` 的每个 PR 用 cindy_helper `manage_session_prs` 挂到 lead 自己的会话顶上（用户 2026-11-07 定：lead 开出的 PR 都要挂在会话顶上）。参数：`{"action":"attach","pr":{"repo":"owner/repo","number":123}}`，不传 `session_id`；PR 要写成 `pr` 对象，不收 `pr_url`。重复 attach 没有副作用。
 2. **派会话，每个 `dispatchable` 子 issue 一次。**
@@ -93,7 +93,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
    - 用 cindy_helper 的 `send_to_session` 原样提交 `request`，项目和工作树路径取执行电脑上的实际路径。新建后同时核对回执的 `model_group` 与 `project_path` 均与请求一致才登记（`project_path` 缺失、为 `null` 或与请求不符均按派发失败处理：先 `archive_sessions` 归档刚建的会话，再重派）。`session-request` 新建的非子 issue 会话同样核对回执 `project_path` 一致，不符即先归档再重派。
    - 成功后用 `node scripts/batch.mjs claim --item <子 issue> --session <返回的 target_session_id> --title <标题> --expected-project <请求的 project_path> --actual-project <回执的 project_path>` 登记，防止重复派发并由脚本复核 `project_path` 一致性（不一致或缺失时脚本退出码 2 并拒绝登记）。回执包含 `agent_kind` 和 `model` 时，用 `--route-json` 传 `{agent, model, kind, route_index: 0}`，`agent`、`model` 取成功回执，`kind` 取 `brief.exec_kind`。`route_index: 0` 保留事件格式兼容，缺实测模型时省略该参数，报告显示「未记录」。
    - **带上用户的话**（v3，#106）：用户在入口或中途说的、和这个子 issue 有关的话，派发时加 `--user-words "<原话>"` 原样带进开工消息；派出去之后用户又说的，用 `send_to_session` 原样转给执行会话，不转述。开工消息还会自动带上章程摘要、仓库卡（`repo-cards/` 下这个仓的必改路径、热点文件和常见坑）和运行笔记的读法。
-   - **预开工**（v3，#107，章程允许时）：对 `early_dispatchable` 里的子 issue 用 `brief … --early` 生成开工消息，其余步骤照常。执行会话基于上游已判通过的代码先开发，PR 保持 Draft，上游全部合入前不发「待验收」；同时在跑的会话数不超过章程的上限。
+   - **预开工**（v3，#107，章程允许时）：对 `early_dispatchable` 里的子 issue 用 `brief … --early` 生成开工消息，其余步骤照常。有名额时对账按子 issue 和上游提交组合叫醒 lead 一次，派前复查 status。回补只取改动，普通任务基于上游已判通过的代码先开发，PR 保持 Draft，上游全部合入前不发「待验收」；同时在跑的会话数不超过章程的上限。
    - **片子操作另开导演会话**（#338）：子 issue 里写的「在 M4 PRO 上做（不进 PR）」的视频片子操作（出图、出视频、验片、发关卡请求等），lead 不交给写代码的执行会话兼做，另用导演模板开一个 `video-director` 会话来做：在 M4 PRO 跑 `node <video-studio 技能目录>/scripts/vs.mjs dispatch director --film <片子目录>`，把输出的 `send_to_session` 参数原样提交（只带 `model_group: "video-director"`，不传 `effort`、`model`、`agent`），再对新会话 `get_session_runtime` 并用 `vs.mjs dispatch record --role director` 登记，退出码 0 才派活。导演会话的发卡、签名和交片按 `build-accept`「视频」一节：发给用户的确认卡只有定画风、看样、交片和加预算四种，每张都带图片或视频。执行会话只做 PR，开工消息里写明片子操作由导演会话负责。
    - **派发失败的会话马上归档**（用户 2026-11-07 定）：`send_to_session` 报错但回执里有 `target_session_id`、`claim` 被拒、或新会话一开工就报错（用量上限、Agent 起不来），先 `archive_sessions` 归档那个会话；已经 claim 过的再 `batch.mjs release --reason "<原因>"`，修复配置或设备问题后再派，模型备选由 Cindy 处理。
 3. **停下。** 派完就结束本轮，不轮询。等待由对账任务看着（见「对账任务」）：lead 和执行会话不建等待类定时任务（等合入、到点复查、自查），等待由对账任务负责。需要到点再做的事用 `node scripts/note.mjs remind --root <总 issue> --from <子 issue 或总 issue> --at <ISO 时间> --text "<一句话>"` 登记，不建定时任务。
