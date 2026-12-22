@@ -201,3 +201,5 @@ node skills/build-accept/scripts/main-red.mjs draft <运行号> --kind dispatch 
 - **偶发特征表**（`scripts/lib/main-red-signatures.mjs`）：覆盖 `startup_failure`、`ETXTBSY`、`runner_lost`（运行机失联/关机信号）、`network_disconnect`（`ECONNRESET`/`ETIMEDOUT` 等）和 `registry_transient`（上游 502/503/504/429）。存在非汇总失败作业时，要求所有非汇总失败作业都命中已知偶发特征才判 `flaky: true`。
 - **防重跑红线**：`rerun` 只调 `POST /repos/{repo}/actions/runs/{id}/rerun-failed-jobs`（绝不重跑成功作业）；同一运行号 7 天内第二次调用不发任何请求，退出码 2，stderr 提示「同类偶发 7 天内第 2 次，按手册开根治 issue」。
 - **输出脱敏**：`facts` 与 `draft` 输出不带令牌；`draft` 仅使用结构化摘要或经校验的人话原因，拒绝令牌、本机路径与会话 ID，不引用任何作业日志原文。
+
+先读 [上岗包](../build-accept/references/onboarding.md)。开工卡里用户当次确认的授权单只限本任务、仓库和具体操作。按章程逐条核实，匹配且证据齐全才照单做并记条号。未覆盖、读不懂或收回授权后恢复逐项问。管理员合并和改 CI 两个开关默认关。不得放宽失败的测试、审查或自动检查，不得超支、不可逆删除、强推主干或代用户越权外发。 收到点名先按 approve-exec/README.md 复查最新章程。

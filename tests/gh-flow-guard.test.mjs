@@ -422,3 +422,33 @@ for (const shellBin of getShellsToTest()) {
     }
   });
 }
+
+for (const shellBin of getShellsToTest()) {
+  test('发布分支误拦仅放行正文记录且章程匹配的一项 ' + shellBin, t => {
+    const ctx = createSandbox(t);
+    const scripts = join(ctx.fakeHome, 'AI-Agent/Claude/capabilities/source/skills/approve-exec/scripts');
+    mkdirSync(scripts, { recursive: true });
+    const entry = { action: 'local-gate', repo: R[1], target: 'release/sample' };
+    const charter = { merge: { auto_request: false, bases: [] }, conflict: { same_file: 'serial' },
+      prereview: 'all', early_start: false, max_parallel: 1, user_words: '确认', manual_test: '自动',
+      lead_session: 'a'.repeat(64) + '::demo', authorization: { entries: [entry] } };
+    const [repo, number] = ISSUE_REF.split('#');
+    const issue = 'api repos/' + repo + '/issues/' + number;
+    const fixture = join(ctx.work, 'fixture.json');
+    const body = ISSUE_BODY.replace('（PR 指向 main）', '');
+    writeFileSync(ctx.issueJson, JSON.stringify({ state: 'OPEN', body }));
+    writeFileSync(fixture, JSON.stringify({ 'api user': { login: 'test' }, [issue]: { body },
+      ['api repos/example-org/demo-app/issues/10/comments?per_page=100&page=1']: [{ user: 'test', body: '<!-- approve-exec:charter v1 ' + JSON.stringify(charter) + ' -->' }] }));
+    const module = toPosix(join(REPO_ROOT, 'skills/approve-exec/scripts/charter.mjs'));
+    writeFileSync(join(scripts, 'charter.mjs'), 'import {main} from ' + JSON.stringify(module) +
+      ';process.exit(main([...process.argv.slice(2),"--gh-fixture",' + JSON.stringify(fixture) + ']));');
+    const args = ['pr', 'create', ...R, '--body-file', 'body.md', '--base', entry.target];
+    const env = { GH_RELEASE_EVIDENCE: JSON.stringify({ weakenTests: false, skipReview: false,
+      failedCheck: false, overBudget: false, irreversibleDelete: false, forceMain: false,
+      outsideMessage: false, falsePositive: true, issuePassed: true, bodyPassed: true, documented: true }) };
+    expectBlocked(shellBin, ctx, args, /首行/, env);
+    writeFileSync(join(ctx.work, 'body.md'), PR_BODY + '\n授权单放行 ' + entry.target + '\n');
+    expectBlocked(shellBin, ctx, args, /首行/, { GH_RELEASE_EVIDENCE: '{}' });
+    assert.match(expectPassed(shellBin, ctx, args, env).stderr, /照单做.*第1条/);
+  });
+}

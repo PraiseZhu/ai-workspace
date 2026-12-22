@@ -31,7 +31,10 @@ function readTime(file) {
 }
 
 // 交接在锁内发布评论，发布失败时不占用窗口。不同主题互不阻塞。
+import { checkCurrent } from './charter.mjs';
+
 export function toBuild({
+  request, answers, gh,
   kind, mode = 'lead', ref, session, topic, body, reason, round,
   stateDir = process.env.APPROVE_EXEC_STATE_DIR || join(homedir(), '.claude', 'state', 'approve-exec'),
   now, timeoutMs,
@@ -43,6 +46,15 @@ export function toBuild({
   if (!target || /\s/.test(target) || (ref != null && session != null)) throw new Error('必须指定单个 --ref 或 --session');
   if (!topic?.trim()) throw new Error('缺少 --topic');
   if (round != null && (kind !== 'handoff' || !/^[1-9]\d*$/.test(round))) throw new Error('交接轮次无效');
+  if (kind === 'need-user') {
+    const expected = { 'local-gate': 'skip-gate', 'no-ci': 'skip-gate', 'admin-merge': 'admin-merge', 'change-ci': 'change-ci' };
+    const basis = ref && request && expected[request.action] === reason && request.target === topic
+      && checkCurrent(ref, request, gh);
+    if (basis) return { basis };
+    if (!answers || !['approved', 'skipped', 'userOnly'].every(k => typeof answers[k] === 'boolean')) {
+      throw new Error('请回答三问：用户是否已经批过、是否真的跳过测试或审查或检查、是否只能由用户本人做');
+    }
+  }
   const prefix = '[批准执行] ' + kinds[kind] + (round ? ' · 第 ' + round + ' 次' : '');
   const first = kind === 'incident' && session ? prefix : prefix + ' ' + target;
   const subject = topic.trim().replace(/\s+/g, ' ');
@@ -65,15 +77,19 @@ export function toBuild({
     } finally {
       rmSync(temp, { force: true });
     }
-    return { message: first + '\n' + text };
+    return { message: first + '\n' + text + (kind === 'need-user'
+      ? '\n已批、真跳过、仅本人：' + [answers.approved, answers.skipped, answers.userOnly].map(x => x ? '是' : '否').join('、') : '') };
   }, { timeoutMs });
 }
 
 if (isMain(import.meta.url)) {
   try {
-    const names = ['kind', 'mode', 'ref', 'session', 'topic', 'body', 'reason', 'round'];
+    const names = ['request', 'answers', 'kind', 'mode', 'ref', 'session', 'topic', 'body', 'reason', 'round'];
     const { values } = parseArgs({ options: Object.fromEntries(names.map(k => [k, { type: 'string' }])) });
-    console.log(JSON.stringify(toBuild(values)));
+    for (const key of ['request', 'answers']) if (values[key]) values[key] = JSON.parse(values[key]);
+    const result = toBuild(values);
+    if (result.basis) throw new Error(result.basis);
+    console.log(JSON.stringify(result));
   } catch (error) {
     console.error('[REJECT] ' + error.message);
     process.exitCode = 2;

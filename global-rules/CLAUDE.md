@@ -37,6 +37,8 @@
 
 ## 授权与执行
 
+- 按章程核对授权单，覆盖才放行并记条号。
+
 - 授权边界见 `rules/autonomous-execution.md`。「接下来的 issue / 这些 PR」仅指当前任务范围内对象。
 - **跳过门禁**：跳本地/仓库门禁（`PREFLIGHT_SKIP=1`、`--no-verify`、`SKIP_*`）须用户授权；无关固定失败先报用例与 main 证据等授权（PR 写明）。例外：`create-pr` 空提交占位推送（树同 main）用仓跳过开关。
 - **生产服务部署**：审查机、Mivo 服务器、合并伙伴换版/重启/改配置须用户当次点名。例外：BUILD 发出会话（lead/执行/直派）的 PR 过 lead 验收且有 CI 时，授权走仓库既有部署入口并取首轮真实运行证据，失败回滚报用户；无 CI 仓、admin 合并、跳过门禁、改 CI 仍须点名。「部署/同步五机 live」指 5 台个人设备同步。
@@ -51,7 +53,7 @@
 
 ## 委派
 
-按通道派工，用户点名优先（Worker/会话/定时均适用）。Claude 只给 BUILD 主会话和 lead（`praise-decide`）用。**全网底线**：`xd`（Cindy AI）严禁接 Claude；GPT/Gemini 主力走用户订阅（PC OpenAI / PC Antigravity）；`xd` 允许国模及经实测放行的非 Claude 模型（看图须过 `visionVerified`）；个人 Mac（M3 MAX / M4 PRO）照路由本机跑 `xd`。**四云底线**：四云仅 `SG-Google`（`praise-cloud-sg`）和 `SG-Cindy`（`cindy-sg-cindy`）跑 Cindy AI 国模与测试；`US-Google`（`praise-cloud`）专跑 Claude；`US-Linux`（`bwh-la`）专做 Wi-Fi 出口+Claude Pro 兜底（禁跑测试与 `xd` 国模）。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
+按通道派工，用户点名优先（Worker/会话/定时均适用）。Claude 只给 BUILD 主会话和 lead（`praise-decide`）用。**全网底线**：`xd`（Cindy AI）严禁接 Claude；GPT 只走用户订阅，Gemini 主力走用户订阅（PC OpenAI / PC Antigravity）；`xd` 允许国模及经实测放行的非 Claude 模型（看图须过 `visionVerified`）；个人 Mac（M3 MAX / M4 PRO）照路由本机跑 `xd`。**四云底线**：四云仅 `SG-Google`（`praise-cloud-sg`）和 `SG-Cindy`（`cindy-sg-cindy`）跑 Cindy AI 国模与测试；`US-Google`（`praise-cloud`）专跑 Claude；`US-Linux`（`bwh-la`）专做 Wi-Fi 出口+Claude Pro 兜底（禁跑测试与 `xd` 国模）。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
 
 ## 自动化上线的完成证据
 

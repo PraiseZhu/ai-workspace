@@ -442,3 +442,22 @@ test('#192 SC1/SC2 build-request 读取走 Praise Merge；mergeStateStatus/merge
   assert.equal(seen[6].env.GH_APP, 'Praise Merge')
   assert.equal(seen[6].env.GH_TOKEN, 'Praise Merge-PraiseZhu-token')
 })
+
+test('无检查例外仅覆盖同一 PR 当前版本，撤回后不再列入直接合并', () => {
+  const repo = 'example/demo'
+  const entry = { action: 'no-ci', repo, target: repo + '#1' }
+  const charter = { merge: { auto_request: true, bases: ['main'] }, conflict: { same_file: 'serial' },
+    prereview: 'all', early_start: false, max_parallel: 1, user_words: '确认', manual_test: '自动',
+    lead_session: 'a'.repeat(64) + '::demo', authorization: { entries: [entry] } }
+  const comments = [{ user: 'test', body: '<!-- approve-exec:charter v1 ' + JSON.stringify(charter) + ' -->' }]
+  const charterGh = Object.assign(() => comments, { __login: 'test' })
+  const evidence = { weakenTests: false, skipReview: false, failedCheck: false, overBudget: false,
+    irreversibleDelete: false, forceMain: false, outsideMessage: false, noCI: true,
+    fullTests: true, independentReview: true, e2e: true }
+  const run = head => buildRequest(input([{ repo, number: 1,
+    exception: { root: repo + '#2', action: entry.action, head, evidence } }]), { gh: fakeGh(), charterGh })
+  assert.match(run(HEAD).direct[0].basis, /第1条/)
+  assert.equal(run('b'.repeat(40)).direct.length, 0)
+  comments.push({ user: 'test', body: '收回授权' })
+  assert.equal(run(HEAD).direct.length, 0)
+})

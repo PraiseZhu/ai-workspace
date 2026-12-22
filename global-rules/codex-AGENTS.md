@@ -97,6 +97,8 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 ## 授权与执行
 
+- 按章程核对授权单，覆盖才放行并记条号。
+
 - 授权边界见 `rules/autonomous-execution.md`。「接下来的 issue / 这些 PR」仅指当前任务范围内对象。
 - **跳过门禁**：跳本地/仓库门禁（`PREFLIGHT_SKIP=1`、`--no-verify`、`SKIP_*`）须用户授权；无关固定失败先报用例与 main 证据等授权（PR 写明）。例外：`create-pr` 空提交占位推送（树同 main）用仓跳过开关。
 - **生产服务部署**：审查机、Mivo 服务器、合并伙伴换版/重启/改配置须用户当次点名。例外：BUILD 发出会话（lead/执行/直派）的 PR 过 lead 验收且有 CI 时，授权走仓库既有部署入口并取首轮真实运行证据，失败回滚报用户；无 CI 仓、admin 合并、跳过门禁、改 CI 仍须点名。「部署/同步五机 live」指 5 台个人设备同步。
@@ -111,7 +113,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 ## 委派
 
-按通道派工，用户点名优先（Worker/会话/定时均适用）。Claude 只给 BUILD 主会话和 lead（`praise-decide`）用。**全网底线**：`xd`（Cindy AI）严禁接 Claude；GPT/Gemini 主力走用户订阅（PC OpenAI / PC Antigravity）；`xd` 允许国模及经实测放行的非 Claude 模型（看图须过 `visionVerified`）；个人 Mac（M3 MAX / M4 PRO）照路由本机跑 `xd`。**四云底线**：四云仅 `SG-Google`（`praise-cloud-sg`）和 `SG-Cindy`（`cindy-sg-cindy`）跑 Cindy AI 国模与测试；`US-Google`（`praise-cloud`）专跑 Claude；`US-Linux`（`bwh-la`）专做 Wi-Fi 出口+Claude Pro 兜底（禁跑测试与 `xd` 国模）。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
+按通道派工，用户点名优先（Worker/会话/定时均适用）。Claude 只给 BUILD 主会话和 lead（`praise-decide`）用。**全网底线**：`xd`（Cindy AI）严禁接 Claude；GPT 只走用户订阅，Gemini 主力走用户订阅（PC OpenAI / PC Antigravity）；`xd` 允许国模及经实测放行的非 Claude 模型（看图须过 `visionVerified`）；个人 Mac（M3 MAX / M4 PRO）照路由本机跑 `xd`。**四云底线**：四云仅 `SG-Google`（`praise-cloud-sg`）和 `SG-Cindy`（`cindy-sg-cindy`）跑 Cindy AI 国模与测试；`US-Google`（`praise-cloud`）专跑 Claude；`US-Linux`（`bwh-la`）专做 Wi-Fi 出口+Claude Pro 兜底（禁跑测试与 `xd` 国模）。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
 
 ## 自动化上线的完成证据
 
@@ -156,6 +158,8 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 - **硬停（未对该对象明确授权或有新风险必须停下告知用户）**：`git push --force` 到 main/master（仍守分支真实门禁）；删除未合并的远程分支、默认或受保护分支、远程标签；删除/清空数据库表或生产数据；不可撤回外部消息（邮件/Slack/PR 评论）；修改 CI/CD 配置。
 - **已授权高影响动作通知**（须已有授权且门禁满足，输出一行后继续，不可替代批准）：功能分支破坏性 git（`reset --hard`/`branch -D`）→ `[NOTICE] 破坏性 git: <命令>`；工作区外读写（`~/.claude/` 外）→ `[NOTICE] 工作区外操作: <路径>`；删 10+ 文件 → `[NOTICE] 批量删除: <数量> 个文件`；全局安装依赖 → `[NOTICE] 全局安装: <包名>`。
 - PR 合并后按 cleanup-branch 自动删工作树及同仓本地、远端分支，须匹配已合 head SHA，排除默认、受保护及 main/master/release/*/integration/*。
+
+授权单缺失、失效或收回后逐项问。
 
 # 结论先行规则
 

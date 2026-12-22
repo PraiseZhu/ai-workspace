@@ -14,7 +14,8 @@ import { isMain, parseArgs } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue, readPrFileEntries, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseDeps, parseIssueRef, sectionText, splitSections, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
-import { read as readCharterApi } from '../../approve-exec/scripts/charter.mjs';
+import { execFileSync } from 'node:child_process';
+import { authorizationFromBody, read as readCharterApi } from '../../approve-exec/scripts/charter.mjs';
 import { batchStatus, confirmedMerged } from '../../approve-exec/scripts/batch.mjs';
 import { linkedPulls, linkedPullsFromGraphql } from './accept.mjs';
 import { createPersonalBoardClient, OWNER as DEFAULT_OWNER, PROJECT_NUMBER as DEFAULT_PROJECT_NUMBER, readBoard } from './board-sync.mjs';
@@ -312,6 +313,21 @@ function isChildBoardItem(item) {
  * SC1 选候选纯函数（可注入 readCharter / readBatchStatus 做完整单测）。
  * 返回 { candidates, excluded, activeRoots, needs_format, needs_ui_mockup }。
  */
+// 按主线首次引入预查的提交时间划分新旧单，避免开发期间提前拦老单。
+function effectiveDate() {
+  try {
+    return execFileSync('git', ['log', '--first-parent', '--diff-filter=A', '-1', '--format=%cI',
+      '--', 'skills/open-issue/scripts/preflight.mjs'],
+    { cwd: join(import.meta.dirname, '../../..'), encoding: 'utf8' }).trim();
+  } catch { return ''; }
+}
+
+export function checkDispatchAuthorization(body, createdAt, effective) {
+  if (authorizationFromBody(body)) return;
+  if (Date.parse(createdAt) < Date.parse(effective)) return;
+  throw new Error('缺少有效的「授权单」段，请补齐开工卡确认的 entries 和开关');
+}
+
 export function selectCandidates(
   boardItems,
   {
@@ -1223,10 +1239,13 @@ export function runDispatch({
     return isOpen;
   };
 
+  const effective = effectiveDate();
   const enrichedCandidates = selection.candidates.map((cand) => {
     let extracted;
     try {
-      extracted = extractIssueScopesAndDeps(ghByOwner(cand.repo.split('/')[0]), cand.ref, { includeClosedChildren: false });
+      const { root, children } = readRoot(ghByOwner(cand.repo.split('/')[0]), cand.ref);
+      checkDispatchAuthorization(root.issue.body, root.issue.created_at ?? cand.createdAt, effective);
+      extracted = extractScopesAndDepsFromRoot(root, children);
     } catch (error) {
       depLookupFailedByRef[cand.ref] = `读取候选范围/依赖失败：${error?.message ?? String(error)}`;
       return cand;
