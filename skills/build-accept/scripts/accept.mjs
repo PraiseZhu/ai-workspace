@@ -32,7 +32,7 @@ import {
   selectChildEvents,
 } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
 
-const BUILD_LOGIN = 'praisebuild[bot]';
+export const BUILD_LOGIN = 'praisebuild[bot]';
 const TRUSTED_AUTHORS = new Set(['praisezhu', BUILD_LOGIN]);
 const PRAISEWATCH_APP_ID = 5356740;
 const LOCAL_REVIEW_NAME = 'local-review';
@@ -585,12 +585,23 @@ export function postLaunchProblem(id, row, now = Date.now()) {
   return null;
 }
 
-const waitsForUse = text => /(?:要等|等待|等下一次|等)真实使用/.test(text);
+function waitsForUse(text) {
+  // 描述标记本身或明确否定等待的句子，不是给本项安排演练。
+  const plain = text.replace(/[「“”」"`\s]/g, '');
+  const markers = /(?:要等|等待|等)(?:下一次)?真实使用/g;
+  for (const match of plain.matchAll(markers)) {
+    const prefix = plain.slice(0, match.index);
+    if (/(?:不|不用|不再|不必|无需|无须|免|避免|消除|不需要)$/.test(prefix)) continue;
+    if (/(?:标了|标注为|写明|标为)$/.test(prefix) && /^的(?:验收项|项|单子)/.test(plain.slice(match.index + match[0].length))) continue;
+    return true;
+  }
+  return false;
+}
 const nonblank = s => typeof s === 'string' && s.trim().length > 0;
 
 export function drillSteps({ id, text }) {
   if (!waitsForUse(text)) return null;
-  const steps = /演练步骤[：:]([^。；\n]+)/.exec(text)?.[1].trim();
+  const steps = /演练步骤[：:]([^。\n]+)/.exec(text)?.[1].trim();
   if (!steps || /^(无|待定|待补|略|TODO|<.*>)$/i.test(steps)) throw new Error(id + ' 派单前须写演练步骤');
   return steps;
 }
@@ -890,7 +901,7 @@ export function apply(gh, ref, input, writer = appWriter) {
   const reply = { root: report.root.ref, number, result, comment_url: retry ? latest.comment.html_url : null };
   if (result === '通过' && rows.some(r => r.images)) reply.visual_summary = true;
   const observations = rows.filter(r => r.drill).map(r => ({ id: r.id, observe: r.drill.observe }));
-  if (observations.length) reply.background_observations = observations;
+  if (result === '通过' && observations.length) reply.background_observations = observations;
   const path = issuePath(report.root);
   if (report.root.issue.state === 'closed' && retry && result === '通过') {
     const checks = new Map(rows.map((row) => [row.id, true]));
@@ -972,6 +983,10 @@ export function confirmManual(gh, ref, writer = appWriter) {
     throw new Error(`最新验收评论仍有上线后核项（${[...postLaunch].join('、')}），请改用 --apply 重新提交验收结果`);
   }
   // 处理上一轮在写评论后中断的重试。待人工手测表示其它项均已通过。
+  const reply = { root: report.root.ref, state: 'closed', lead_cleanup: leadCleanupOf(report.lead) };
+  const observations = [...latest.comment.body.matchAll(/^- (SC\d+) 通过：.*后台观察（仅异常通知）(.+)$/gm)]
+    .map(([, id, observe]) => ({ id, observe }));
+  if (observations.length) reply.background_observations = observations;
   const checks = new Map(report.scope.items.map(({ id }) => [id, true]));
   const body = markScs(report.root.issue.body, report.scope.heading, checks);
   if (report.root.issue.state === 'closed') {
@@ -988,11 +1003,11 @@ export function confirmManual(gh, ref, writer = appWriter) {
       const write = writer(report.root.repo.split('/')[0]);
       write('PATCH', issuePath(report.root), { body });
     }
-    return { root: report.root.ref, state: 'closed', lead_cleanup: leadCleanupOf(report.lead) };
+    return reply;
   }
   const write = writer(report.root.repo.split('/')[0]);
   write('PATCH', issuePath(report.root), { body, state: 'closed', state_reason: 'completed' });
-  return { root: report.root.ref, state: 'closed', lead_cleanup: leadCleanupOf(report.lead) };
+  return reply;
 }
 
 function shanghaiDate(now = new Date()) {

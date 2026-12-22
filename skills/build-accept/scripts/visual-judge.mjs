@@ -10,16 +10,16 @@ export function papers({ author, judges, images, revision, id }) {
   const people = [author, ...judges];
   const sessions = people.map(d => d?.session_id?.trim());
   if (!sessions.every(filled) || new Set(sessions).size !== 3) throw new Error('会话缺失或重复');
-  const [writer, opus, muse] = people.map(d => digestRoute(JSON.stringify(d), '参与人'));
-  assertIndependent(writer, opus);
-  assertIndependent(writer, muse);
-  assertIndependent(opus, muse);
-  if (opus.model !== 'claude-opus-5-6' || opus.harness !== 'cc' ||
-      muse.model !== 'muse-ember' || muse.harness !== 'pi') throw new Error('需要 Opus 5.6 与 Muse');
+  const [writer, ...routes] = people.map(d => digestRoute(JSON.stringify(d), '参与人'));
+  for (const route of routes) assertIndependent(writer, route);
+  assertIndependent(...routes);
+  const opus = routes.find(route => route.harness === 'cc');
+  const muse = routes.find(route => route.harness === 'pi');
+  if (opus?.model !== 'claude-opus-5-6' || muse?.model !== 'muse-ember-1.1') throw new Error('需要 Opus 5.6 与 Muse');
   if (!filled(revision) || !filled(id) || !Array.isArray(images) || !images.length ||
       !images.every(url => typeof url === 'string' && /^https:\/\/[^\s<>]+$/.test(url)) ||
       new Set(images).size !== images.length) throw new Error('缺少版本、验收项或有效并排图');
-  const ticket = hashObject({ revision, id, images, question, sessions });
+  const ticket = hashObject({ revision, id, images, question, sessions: [sessions[0], ...sessions.slice(1).sort()] });
   // 只派题面，两份数组互不共享，不把回执、历史答案传入看图会话。
   return judges.map(() => ({ ticket, question, images: [...images] }));
 }

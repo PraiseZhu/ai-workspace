@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { papers } from '../scripts/visual-judge.mjs';
-import { acceptanceEvidence } from '../scripts/accept.mjs';
+import { acceptanceEvidence, apply, inspect, confirmManual, BUILD_LOGIN } from '../scripts/accept.mjs';
 import { dispatchDrills, validateResultPrecheck } from '../scripts/accept-preflight.mjs';
 
 const item = { id: 'SC1', text: '看画面', layer: 'cindy-mac' };
@@ -13,7 +13,7 @@ test('代看接入预检和验收，自己看、三层失败、失效答卷都�
   const image = 'https://example.org/screen';
   const visual = {
     author: digest('writer', 'codex', 'gpt-test'), images: [image],
-    judges: [digest('first', 'cc', 'claude-opus-5-6'), digest('second', 'pi', 'meta/muse-ember')],
+    judges: [digest('first', 'cc', 'claude-opus-5-6'), digest('second', 'pi', 'meta/muse-ember-1.1')],
   };
   const [paper] = papers({ ...visual, id: item.id, revision });
   for (const d of visual.judges) d.answer = { ticket: paper.ticket, checks: [{ image, readable: true, match: true }] };
@@ -33,7 +33,7 @@ test('代看接入预检和验收，自己看、三层失败、失效答卷都�
 test('派单缺步骤报错，当天演练必须留观察方法，授权按章程逐项匹配', () => {
   const body = '## 验收标准\n- [ ] SC1 要等真实使用。验证：unit。';
   assert.throws(() => dispatchDrills(body), /SC1.*演练步骤/);
-  const steps = '发送样例并核对计数';
+  const steps = '发送样例；核对计数增加一次';
   const text = body + '演练步骤：' + steps;
   assert.deepEqual(dispatchDrills(text), [{ id: 'SC1', steps }]);
   const drill = { date: '2027-01-02', passed: true, steps, record: '计数增加一次', observe: '核对下一条，数量异常通知' };
@@ -48,4 +48,44 @@ test('派单缺步骤报错，当天演练必须留观察方法，授权按章�
     falsePositive: true, issuePassed: true, bodyPassed: true, documented: true } };
   assert.throws(() => check({ request }), /授权单/);
   assert.match(check({ request }, { entries: [entry] }).drill.basis, /第1条/);
+});
+
+test('派单只检查实际等待要求，不把否定、引用标记的规则说明当作演练', () => {
+  const body = '## 验收标准\n- [ ] SC1 ';
+  for (const text of ['不等真实使用', '不用等待真实使用', '无需等下一次真实使用', '不再等真实使用',
+    '标了“要等真实使用”的验收项当天演练', '避免等待真实使用']) {
+    assert.deepEqual(dispatchDrills(body + text + '。验证：unit'), []);
+  }
+  assert.throws(() => dispatchDrills(body + '「要等真实使用」。验证：unit'), /演练步骤/);
+});
+
+test('同单存在失败或待手测项时不交后台，手测确认关单后恢复观察', () => {
+  const root = 'example/project#10';
+  const issue = { title: '[总] 验收', state: 'open',
+    body: '## 整体验收\n- [ ] SC1 要等真实使用。演练步骤：发送样例。验证：unit\n- [ ] SC2 另验。验证：cindy-mac\n## 子 issue\n- [ ] example/project#11\n' };
+  const comments = [];
+  const gh = ([, path]) => {
+    if (path.endsWith('/issues/10')) return structuredClone(issue);
+    if (path.includes('/10/comments')) return structuredClone(comments);
+    if (path.includes('/sub_issues')) return [{ number: 11, state: 'closed', body: '> 子 issue · 执行类型 逻辑', repository_url: 'https://api.github.com/repos/example/project' }];
+    if (path.startsWith('search/issues')) return { total_count: 0, items: [] };
+    if (path.includes('/timeline') || path.includes('/comments')) return [];
+    throw new Error(path);
+  };
+  const writer = () => (method, path, data) => {
+    if (method === 'PATCH') return Object.assign(issue, data);
+    const comment = { ...data, id: comments.length + 1, user: { login: BUILD_LOGIN } };
+    comments.push(comment);
+    return comment;
+  };
+  const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
+  const submit = result => apply(gh, root, {
+    revision: inspect(gh, root).revision, closeout_schema: 1, closeout: { residual_schedules: 0, prs: {} },
+    sc: [{ id: 'SC1', result: '通过', evidence: '样例已送达',
+      drill: { date, steps: '发送样例', record: '已送达', passed: true, observe: '核对下一条' } },
+    { id: 'SC2', result, problem: '缺证据', evidence: '待验' }],
+  }, writer);
+  assert.equal(submit('不通过').background_observations, undefined);
+  assert.equal(submit('人工手测').background_observations, undefined);
+  assert.deepEqual(confirmManual(gh, root, writer).background_observations, [{ id: 'SC1', observe: '核对下一条' }]);
 });

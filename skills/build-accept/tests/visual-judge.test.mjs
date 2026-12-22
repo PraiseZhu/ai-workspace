@@ -7,7 +7,7 @@ function sample() {
   const input = {
     revision: 'revision', id: 'SC1', images: ['https://example.org/a.png', 'https://example.org/b.png'],
     author: digest('writer', 'codex', 'gpt-test'),
-    judges: [digest('one', 'cc', 'claude-opus-5-6'), digest('two', 'pi', 'meta/muse-ember')],
+    judges: [digest('one', 'cc', 'claude-opus-5-6'), digest('two', 'pi', 'meta/muse-ember-1.1')],
   };
   for (const person of input.judges) person.answer = {
     ticket: papers(input)[0].ticket, checks: input.images.map(image => ({ image, readable: true, match: true })),
@@ -54,4 +54,12 @@ test('单票否决，给出图和位置。未答、缺图、错题和读图失�
     Object.assign(row.judges[0].answer.checks[0], edit);
     assert.equal(judge(row).result, '没验');
   }
+});
+
+test('经验证的 Muse 与 Opus 回执顺序可交换，不接受未验证的型号', () => {
+  const input = sample();
+  input.judges.reverse();
+  assert.equal(judge(input).result, '通过');
+  input.judges[0].current_route.model = 'meta/muse-ember';
+  assert.throws(() => papers(input), /Muse/);
 });
