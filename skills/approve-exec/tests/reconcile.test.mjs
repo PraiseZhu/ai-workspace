@@ -3516,3 +3516,16 @@ test('等依赖或并发名额、CI、暂停转正式时不催空闲会话', () 
   facts.children[1].events.push({ type: 'verdict_pass', note: '暂缓转正式：等前序' });
   assert.deepEqual(prWatch(run, facts).map(j => j.expected), [false, false]);
 });
+
+test('卡住后有新提交恢复探活，提交早于或等于卡住时间仍等待', () => {
+  const child = { ref: ref(2), stage: 'in_dev', session: 's', waiting_on: 'owner' };
+  const run = { root: ref(1), lead_session: 'd::lead', children: [child] };
+  const commits = [{ at: '2026-12-01T01:00:00Z' }];
+  const facts = { children: [{ ref: child.ref, events: [{ type: 'dispatch' },
+    { type: 'blocked', at: '2026-12-01T02:00:00Z' }], pr: { commits } }] };
+  assert.equal(prWatch(run, facts)[1].expected, false);
+  commits.push({ at: '2026-12-01T02:00:00Z' });
+  assert.equal(prWatch(run, facts)[1].expected, false);
+  commits.push({ at: '2026-12-01T03:00:00Z' });
+  assert.equal(prWatch(run, facts)[1].expected, true);
+});

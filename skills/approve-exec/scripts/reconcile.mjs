@@ -770,8 +770,10 @@ export function prWatch(run, facts) {
     if (c.stage === 'not_started') return !full && child.deps?.ready === true;
     const events = child.events ?? [];
     const blocked = events.filter(e => e.type === 'blocked').at(-1);
-    const progress = [c.since, child.pr?.commits?.[0]?.at].filter(Boolean).sort().at(-1);
-    if (blocked && (!progress || blocked.at >= progress)) return false;
+    if (blocked) {
+      const progress = [c.since, ...(child.pr?.commits ?? []).map(commit => commit.at)];
+      if (!progress.some(at => Date.parse(at) > Date.parse(blocked.at))) return false;
+    }
     const verdict = events.filter(e => e.type === 'verdict_pass').at(-1);
     return !(c.stage === 'accepted_draft' && verdict?.note?.startsWith('暂缓转正式：'));
   };
