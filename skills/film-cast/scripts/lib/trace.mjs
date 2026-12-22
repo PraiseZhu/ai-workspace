@@ -1,0 +1,61 @@
+import { createHash } from 'node:crypto'
+import { readFileSync, lstatSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { crc32, inflateSync } from 'node:zlib'
+import { requireText, check } from './checklist.mjs'
+
+export const hash = data => createHash('sha256').update(data).digest('hex')
+export const save = (path, data) => writeFileSync(path, data, {flag: 'wx', mode: 0o600})
+
+export function read(path) {
+  if (!lstatSync(path).isFile()) throw Error('需要本地普通文件')
+  return readFileSync(path)
+}
+
+// 限定本地导出的静态 RGB/RGBA，拒绝伪装成图片的文本和截断文件。
+export function png(path) {
+  const data = read(path)
+  const invalid = () => { throw Error('请提供完整的非交错 8 位 RGB/RGBA PNG') }
+  if (data.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') invalid()
+  const width = data.readUInt32BE(16)
+  const height = data.readUInt32BE(20)
+  if (!width || !height || data[24] !== 8 || ![2, 6].includes(data[25]) ||
+      data[26] || data[27] || data[28]) invalid()
+  const stride = 1 + width * (data[25] === 2 ? 3 : 4)
+  const chunks = []
+  for (let pos = 8; pos < data.length;) {
+    const end = pos + 8 + data.readUInt32BE(pos)
+    const type = data.toString('latin1', pos + 4, pos + 8)
+    if (end + 4 > data.length || crc32(data.subarray(pos + 4, end)) !== data.readUInt32BE(end)) invalid()
+    if (pos === 8 && (type !== 'IHDR' || end !== 29)) invalid()
+    if (type === 'acTL' || (pos !== 8 && type === 'IHDR')) invalid()
+    if (type === 'IDAT') chunks.push(data.subarray(pos + 8, end))
+    if (type === 'IEND') {
+      if (end + 4 !== data.length || end !== pos + 8) invalid()
+      const raw = inflateSync(Buffer.concat(chunks), {maxOutputLength: stride * height})
+      if (raw.length !== stride * height) invalid()
+      for (let i = 0; i < raw.length; i += stride) if (raw[i] > 4) invalid()
+      return data
+    }
+    pos = end + 4
+  }
+  invalid()
+}
+
+export function verify(state, image, index) {
+  requireText(image.model, '模型')
+  requireText(image.prompt, '提示词')
+  check(state.kind, image.checks)
+  if (image.anchor !== state.images[0].sha || (index && state.lock !== image.anchor))
+    throw Error('锁定图不匹配')
+}
+
+export function collect(dir, state) {
+  return state.labels.map((_, i) => {
+    const image = state.images[i]
+    verify(state, image, i)
+    const bytes = read(join(dir, image.file))
+    if (hash(bytes) !== image.sha) throw Error('图片校验失败：' + image.file)
+    return bytes
+  })
+}

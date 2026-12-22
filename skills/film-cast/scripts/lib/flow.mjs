@@ -1,0 +1,127 @@
+import { mkdirSync, renameSync, lstatSync, unlinkSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { plan, missing, requireText } from './checklist.mjs'
+import { hash, save, read, png, verify, collect } from './trace.mjs'
+import { sheet } from './sheet.mjs'
+
+function start(dir, input) {
+  const { kind, directions } = input
+  if (!Array.isArray(directions) || directions.length !== 3) throw Error('需要三个方向')
+  const refs = directions.map(d => ({
+    name: requireText(d.name, '方向'), ref: requireText(d.ref, '参考图'),
+  }))
+  if (new Set(refs.map(d => d.name)).size !== 3) throw Error('方向重复')
+  const labels = plan(input)
+  mkdirSync(dir, { mode: 0o700 })
+  return { kind, directions: refs, labels, images: [], phase: '挑方向' }
+}
+
+function confirm(input, expected) {
+  if (input.approved !== true || input.sha !== expected) throw Error('需要用户确认当前版本')
+  return { sha: expected, reply: requireText(input.reply, '用户回复') }
+}
+
+function add(dir, state, input) {
+  const i = input.index
+  if (!Number.isInteger(i) || !state.labels[i] || i < 0) throw Error('编号无效')
+  if (i === 0 ? !['出正面', '锁定'].includes(state.phase) :
+      state.phase !== '补图' || (state.redo !== undefined && state.redo !== i))
+    throw Error('当前不能改这张')
+  const bytes = png(input.path)
+  const sha = hash(bytes)
+  if (state.images.some(img => img?.sha === sha)) throw Error('图片重复')
+  const { prompt, model, checks } = input
+  const image = { prompt, model, checks, sha, anchor: i ? input.anchor : sha,
+    file: randomUUID() + '.png', date: new Date().toISOString() }
+  state.images[i] = image
+  verify(state, image, i)
+  save(join(dir, image.file), bytes)
+  if (!i) state.phase = '锁定'
+}
+
+function render(dir, state) {
+  const absent = missing(state)
+  if (absent.length) throw Error('缺少：' + absent.join('、'))
+  const bytes = collect(dir, state)
+  return { bytes, svg: sheet(state.labels, bytes) }
+}
+
+function advance(dir, state, action, input) {
+  const { phase, images } = state
+  if (action === 'choose' && phase === '挑方向') {
+    const { picks } = input
+    if (!Array.isArray(picks) || !picks.length || new Set(picks).size !== picks.length ||
+        !picks.every(p => ['A', 'B', 'C'].includes(p))) throw Error('请选择 A、B、C 中的方向')
+    state.choice = { picks, reply: requireText(input.reply, '用户回复') }
+    state.phase = '出正面'
+  } else if (action === 'add') {
+    add(dir, state, input)
+  } else if (action === 'lock' && phase === '锁定') {
+    state.confirmation = confirm(input, images[0].sha)
+    collect(dir, { ...state, labels: state.labels.slice(0, 1) })
+    if ('details' in input || 'outfits' in input)
+      state.labels = plan({ ...input, kind: state.kind })
+    state.lock = images[0].sha
+    state.phase = '补图'
+  } else if (action === 'sheet' && phase === '补图') {
+    const { svg } = render(dir, state)
+    state.preview = { file: randomUUID() + '.svg', sha: hash(svg) }
+    save(join(dir, state.preview.file), svg)
+    delete state.redo
+    state.phase = '看总图'
+  } else if (action === 'redo' && ['看总图', '已定稿'].includes(phase)) {
+    const i = input.index
+    if (!Number.isInteger(i) || i < 1 || !images[i]) throw Error('请选择补图编号')
+    state.redo = i
+    images[i] = null
+    delete state.preview
+    delete state.acceptance
+    delete state.final
+    state.phase = '补图'
+  } else if (action === 'approve' && phase === '看总图') {
+    const { bytes, svg } = render(dir, state)
+    const { file, sha } = state.preview
+    if (hash(svg) !== sha || hash(read(join(dir, file))) !== sha) throw Error('总图校验失败')
+    state.acceptance = confirm(input, sha)
+    state.phase = '已定稿'
+    state.final = 'final-' + randomUUID()
+    const staging = join(dir, '.' + state.final)
+    mkdirSync(staging, { mode: 0o700 })
+    bytes.forEach((data, i) => save(join(staging, images[i].file), data))
+    save(join(staging, file), svg)
+    save(join(staging, 'manifest.json'), JSON.stringify(state, null, 2))
+    renameSync(staging, join(dir, state.final))
+  } else throw Error('当前步骤：' + phase)
+}
+
+// 单目录串行写。状态仅指向追加的快照，失败不覆盖原图或上一版记录。
+export function run(dir, action, input = {}) {
+  const fresh = action === 'start' ? start(dir, input) : null
+  if (!lstatSync(dir).isDirectory()) throw Error('需要独立工作目录')
+  const lock = join(dir, '.writing')
+  const head = join(dir, 'current')
+  save(lock, '')
+  try {
+    const previous = fresh ? null : read(head).toString()
+    if (!fresh && !/^[a-f0-9]{64}$/.test(previous)) throw Error('快照编号无效')
+    const raw = fresh ? null : read(join(dir, previous + '.json'))
+    if (!fresh && hash(raw) !== previous) throw Error('快照校验失败')
+    const state = fresh ?? JSON.parse(raw)
+    if (action !== 'status') {
+      state.previous = previous
+      state.date = new Date().toISOString()
+      if (!fresh) advance(dir, state, action, input)
+      const data = JSON.stringify(state, null, 2)
+      const id = hash(data)
+      save(join(dir, id + '.json'), data)
+      const temp = join(dir, randomUUID())
+      save(temp, id)
+      renameSync(temp, head)
+    }
+    return { ...state, missing: missing(state),
+      wait: ['挑方向', '锁定', '看总图'].includes(state.phase) }
+  } finally {
+    unlinkSync(lock)
+  }
+}
