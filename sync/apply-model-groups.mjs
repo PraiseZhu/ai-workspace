@@ -256,6 +256,9 @@ export function validateRoutesSpec(spec) {
       throw new Error('routes 定义的 claudeAllowedRoutes 必须是字符串数组');
     }
     for (const id of spec.claudeAllowedRoutes) {
+      if (!['praise-decide', 'praise-decide-opus', 'praise-build'].includes(id)) {
+        throw new Error(`claudeAllowedRoutes 禁止授权其他路由：${id}`);
+      }
       if (!ids.has(id)) throw new Error(`claudeAllowedRoutes 引用了不存在的路由：${id}`);
     }
     claudeAllowed = new Set(spec.claudeAllowedRoutes);
@@ -274,7 +277,11 @@ export function validateRoutesSpec(spec) {
       if (c.providerId === CINDY_AI_PROVIDER && CLAUDE_MODEL_RE.test(c.model)) {
         throw new Error(`Cindy AI（xd）禁止使用 Claude 模型：${label}`);
       }
-      const isClaude = c.providerId === ANTHROPIC_PROVIDER || CLAUDE_MODEL_RE.test(c.model);
+      if (/^(?:openai\/)?gpt-/i.test(c.model) &&
+          (c.providerId !== 'openai-sub-0615a691' || c.at !== 'PC' || c.agentKind !== 'codex' || c.merged)) {
+        throw new Error(`GPT 只能使用 PC 的指定订阅：${label}`);
+      }
+      const isClaude = c.merged === ANTHROPIC_MERGED_ID || c.providerId === ANTHROPIC_PROVIDER || CLAUDE_MODEL_RE.test(c.model);
       if (isClaude) {
         if (!claudeAllowed.has(route.id)) {
           throw new Error(`路由 ${route.id} 不在 claudeAllowedRoutes 里，禁止使用 Claude 来源：${label}`);

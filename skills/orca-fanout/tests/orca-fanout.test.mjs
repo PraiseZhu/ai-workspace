@@ -58,3 +58,10 @@ test('#126 SC3 下游 Worker 派工入口（pr-merge 与 approve-exec）同步�
     'approve-exec/SKILL.md 应写明 Worker working_dir 传目标仓已登记项目目录',
   );
 });
+
+test('换家检查写清派前、登记前的两份真实回执', () => {
+  const guide = read('../references/task-kinds.md');
+  for (const key of ['--author-digest', '--reviewer-digest', 'review_route', '-agy', '同模型或同 harness']) {
+    assert.ok(guide.includes(key), key);
+  }
+});

@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
-import { parseIssueRef } from '../../approve-exec/scripts/lib/issue.mjs';
+import { parseHeader, parseIssueRef, PlanError, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
 import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
 import { normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
@@ -25,12 +25,20 @@ export function defaultCharter({ acceptor, repo, isPublic } = {}) {
   };
 }
 
-function readSubIssueCount(client, repo, number) {
+function readSubIssues(client, repo, number) {
   const subs = client(['api', `repos/${repo}/issues/${number}/sub_issues?per_page=100`]);
   if (!Array.isArray(subs)) {
     throw new Error(`读 ${repo}#${number} 子 issue 列表返回的不是数组`);
   }
-  return subs.length;
+  if (subs.length === 100) {
+    for (let page = 2; ; page++) {
+      const more = client(['api', `repos/${repo}/issues/${number}/sub_issues?per_page=100&page=${page}`]);
+      if (!Array.isArray(more)) throw new Error('子 issue 列表分页读取失败');
+      subs.push(...more);
+      if (more.length < 100) break;
+    }
+  }
+  return subs;
 }
 
 export function startRequest({ root, device, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, isPublic, cardsDir, now = new Date() }) {
@@ -73,9 +81,18 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
   }
   const isParentTitle = /^(?:\[总\]|【总】)/.test(String(issueTitle ?? ''));
   const nameWithoutTitle = name !== undefined && rootTitle === undefined && execKind == null;
-  const resolvedChildCount = childCount !== undefined
-    ? childCount
-    : (isParentTitle || nameWithoutTitle ? 0 : readSubIssueCount(getClient(), repo, number));
+  const subs = childCount === 0 || (rootTitle !== undefined && !gh && childCount === undefined) ? [] : readSubIssues(getClient(), repo, number);
+  const resolvedChildCount = childCount ?? subs.length;
+  const needsOpus = subs.some(child => {
+    const sections = splitSections(child.body ?? '');
+    try {
+      return parseHeader(sections, repo).exec_kind !== '逻辑';
+    } catch (error) {
+      // 选主控时按混合处理。brief 仍会拒绝派发类型写错的子单。
+      if (error instanceof PlanError && error.message.startsWith('执行类型 ')) return true;
+      throw error;
+    }
+  });
   const standalone = !nameWithoutTitle
     && !isParentTitle && resolvedChildCount === 0;
   let normalizedKind = null;
@@ -91,7 +108,7 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
   }
   const modelGroup = standalone
     ? (normalizedKind === '逻辑' ? 'praise-write-logic' : 'praise-write-ui')
-    : 'praise-decide';
+    : (needsOpus ? 'praise-decide-opus' : 'praise-decide');
   const pinAction = {
     ...(replaceLead !== undefined ? { unpin_previous_lead: replaceLead } : {}),
     pin_new_lead: true,

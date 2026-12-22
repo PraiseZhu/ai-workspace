@@ -1,3 +1,4 @@
+import { assertIndependent, digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { execFileSync } from 'node:child_process'
@@ -24,7 +25,7 @@ const REVIEWED_TIERS = new Set(['single', 'full'])
 const TIER_LABELS = new Set(['审查:免审', '审查:单审', '审查:单审+e2e'])
 
 function parseArgs([action, ...args]) {
-  const allowed = action === 'read' ? ['repo', 'pr'] : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'ce-ack']
+  const allowed = action === 'read' ? ['repo', 'pr'] : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'ce-ack', 'author-digest', 'reviewer-digest']
   if (!['read', 'write'].includes(action)) throw new Error('用法：read|write --repo <owner/repo> --pr <号>')
   const options = {}
   for (let index = 0; index < args.length; index += 2) {
@@ -222,7 +223,7 @@ function cindyDirs() {
   return ['CindyGlobal', 'Cindy'].map(name => join(root, name)).filter(existsSync)
 }
 
-function workerReport(db, id, role, head) {
+function workerReport(db, id, role, head, receipts) {
   const worker = db.prepare(`SELECT w.role, w.status, w.session_id, w.remote_session_id, t.lead_session_id
     FROM orca_workers w JOIN orca_teams t ON t.id=w.team_id
     JOIN sessions lead ON lead.id=t.lead_session_id WHERE w.id=?`).get(id)
@@ -255,10 +256,16 @@ function workerReport(db, id, role, head) {
   if (!receipt || receipt[1] !== role || !head.startsWith(receipt[2])) {
     throw new Error(`${role} 缺当前 head 的独立通过回报或存在 P0–P2`)
   }
+  if (role === 'reviewer') {
+    const author = digestRoute(receipts['author-digest'], '作者')
+    const reviewer = digestRoute(receipts['reviewer-digest'], '审查员', remote || local)
+    assertIndependent(author, reviewer)
+  }
   return [local, remote].filter(Boolean)
 }
 
-function checkWorkers({ reviewer, tester, head }, dirs) {
+function checkWorkers(receipts, dirs) {
+  const { reviewer, tester, head } = receipts
   const required = tester ? { reviewer, tester } : { reviewer }
   const seen = new Map()
   for (const dir of dirs) {
@@ -270,7 +277,7 @@ function checkWorkers({ reviewer, tester, head }, dirs) {
         // 未初始化的同名空库没有记录。非空库缺表或读取失败仍报错。
         if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1").get()) continue
         for (const [role, id] of Object.entries(required)) {
-          const sessions = workerReport(db, id, role, head)
+          const sessions = workerReport(db, id, role, head, receipts)
           if (!sessions) continue
           // 升级迁移后两库可保留同一条记录，每份都要通过核验。
           for (const [other, ids] of seen) {
@@ -444,7 +451,7 @@ export async function main(argv = process.argv.slice(2), {
   if (latest?.tier !== tier) throw new Error(`拒绝写入：审查档位 ${tier}，当前检查档位 ${latest?.tier ?? '无'}`)
   if (!reviewer || (tier === 'single' && tester)) throw new Error('需指定 --reviewer，只有 full 可传 --tester')
   if (tier === 'full' && !tester) {
-    const packet = reviewPackets(['--repo', repo, '--pr', pr])
+    const packet = reviewPackets(['--repo', repo, '--pr', pr, '--author-digest', args['author-digest']])
     if (packet.head !== head || packet.review_tier !== 'light' || packet.e2e_mode !== 'ci-sufficient') {
       throw new Error('full 缺独立 --tester')
     }
