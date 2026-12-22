@@ -104,7 +104,7 @@ out=$(gh api graphql --paginate --slurp -f query='query($o:String!,$r:String!,$n
 
 1. 条件 1 或 4 不满足：不合，回复表写缺什么。
 2. **只有 BEHIND 时才同步 main。** `mergeStateStatus` 是 `BEHIND` 时，执行 `gh pr update-branch <号> -R <repo>`。同步后 head 变了，后面各步都按新 head 做：按新档位要求，单审和 e2e 也要按新 head 重做，之前的结论不算。例外（用户 2026-11-13 定）：新 head 只是把 base 合进来、PR 自身改动没变时，可以只做轻量复核。判定：`git diff <旧 base>..<旧 head>` 与 `git diff $(git merge-base <新 base> <新 head>) <新 head>` 去掉 `index` 行后逐字相同（比哈希即可）。成立时，单审只核对两件事：PR 自身 diff 确实没变；新合进来的 base 内容和本 PR 改的文件有没有冲突或相互影响。e2e 只在新 head 上重跑受影响的测试，再挑几条代表性场景复跑。要求的回报都写新 head，才算新 head 的结论。diff 有任何差异，就按新 head 完整重做。`BLOCKED` / `UNSTABLE` 不同步，转第 3 步确认是否在等本会话写回检查。其他非 `CLEAN` 状态（`DIRTY`、`UNKNOWN` 等）不同步、不合，回复里写实际状态。
-3. **推送后立即读取当前 head 的档位。** 非 Mivo 仓立即按第 4 步并行派独立审查和 e2e，不等 CI。已有当前提交的在途任务就复用。 记下当前 `headRefOid`，运行 `node <本 skill 目录>/scripts/local-review-check.mjs read --repo <owner/repo> --pr <号>`。只认当前 head 上 PraiseWatch（App 5356740）的最新一条 `local-review`。读失败或返回 head 跟记下的不一致就停，不能当作没有检查。仅 `{"tier":null}` 走旧流程。
+3. **先读当前 head 的档位，再等检查。** 读取档位这一步只为派工，推送后非 Mivo 仓立即按第 4 步并行派独立审查和 e2e，不等 CI。已有当前提交的在途任务就复用。 记下当前 `headRefOid`，运行 `node <本 skill 目录>/scripts/local-review-check.mjs read --repo <owner/repo> --pr <号>`。只认当前 head 上 PraiseWatch（App 5356740）的最新一条 `local-review`。读失败或返回 head 跟记下的不一致就停，不能当作没有检查。仅 `{"tier":null}` 走旧流程。
    - 旧流程和免审：用 `gh pr checks <号> -R <repo> --watch` 等齐，按条件 2、3 判断。
    - `single` 或 `full` 且该检查尚未成功：派工后用 `gh pr checks <号> -R <repo> --json name,bucket` 查看状态，写回前等其他检查全是 `pass` 或 `skipping`。CI 失败或取消时作废本轮审查和 e2e 结论，不登记、不合并，重推或重跑均须重派。此处不等本会话要写回的 `local-review`。即使它使状态呈现 `BLOCKED` 或 `UNSTABLE`，也可进入审查；其他检查失败、查询失败或数据不完整则停。第 2 步的其他非 `CLEAN` 状态仍停。第 6 步仍必须核对全部检查及 `CLEAN`，不豁免任何检查。
 4. **按档位补齐当前 head 的结论。**
