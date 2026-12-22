@@ -168,9 +168,9 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
       {
         agentKind: 'cc',
         providerId: 'anthropic',
-        model: 'claude-opus-5-5',
+        model: 'claude-opus-5-6',
         agentDeviceId: DEV['US-Linux'],
-        merged: { id: 'auto:anthropic', model: 'claude-opus-5-5' },
+        merged: { id: 'auto:anthropic', model: 'claude-opus-5-6' },
         effort: 'high',
       },
     ],
