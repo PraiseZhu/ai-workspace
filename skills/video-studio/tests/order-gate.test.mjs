@@ -751,3 +751,14 @@ test('Kling 4.5 Preview uses the signed model and bills only valid integer durat
     tmp.cleanup();
   }
 });
+
+import { assertRepairStrategy } from '../scripts/lib/orders.mjs';
+
+test('#478 同一缺陷改两次还不好须换做法或模型', () => {
+  const item = { type: 'order', shot: 'S01', defect: 'hands', method: 'paint', maker_model: 'A' };
+  const params = { ...item, makerModel: 'A' };
+  assert.doesNotThrow(() => assertRepairStrategy([item], params));
+  assert.throws(() => assertRepairStrategy([item, item], params), /换做法/);
+  for (const patch of [{ method: 'replace' }, { makerModel: 'B' }, { defect: 'other' }])
+    assert.doesNotThrow(() => assertRepairStrategy([item, item], { ...params, ...patch }));
+});

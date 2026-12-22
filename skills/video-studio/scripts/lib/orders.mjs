@@ -8,7 +8,7 @@ import {
   readOrders,
   traceLineage,
 } from './audit.mjs';
-import { assertScopeCovered, SUPPORTED_APPROVAL_VIDEO_MODELS } from './approvals.mjs';
+import { hasProduction, assertScopeCovered, SUPPORTED_APPROVAL_VIDEO_MODELS } from './approvals.mjs';
 import { assertOrderBudgetAndModel, computeBudgetBalance } from './budget.mjs';
 import { buildShotContract, extractBibleRefShas, loadBible } from './contract.mjs';
 import {
@@ -86,6 +86,7 @@ export function checkBudgetLedger(
       { ...summary, reconciliation_errors: balance.reconciliation_errors },
     );
   }
+  if (balance.unlimited) return { ok: true, unlimited: true, ...summary };
   const over = [];
   if (estimate.images > balance.remaining.images) over.push(`图 ${estimate.images} 张 > 剩 ${balance.remaining.images} 张`);
   if (estimate.videos > balance.remaining.videos) over.push(`视频 ${estimate.videos} 段 > 剩 ${balance.remaining.videos} 段`);
@@ -240,6 +241,12 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   const orders = readOrders(dir);
 
   const step = String(params.step || '').trim();
+  if (hasProduction(dir)) {
+    if (!['mivo', 'local'].includes(String(params.service || 'mivo').trim()))
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', '禁止向新服务下单');
+    if (params.supersedes && !params.defect?.trim())
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'MISSING_DEFECT', '返修须注明缺陷');
+  }
   if (!step) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_STEP', 'order add 需要提供 --step');
   }
@@ -490,7 +497,8 @@ export function validateOrderGate(filmDir, params, opts = {}) {
 
   // Dedupe check (when not superseding a timed-out order)
   const dedupeKey = `${params.shot}|${version}|${step}|${inputSha || ''}`;
-  if (!params.supersedes) {
+  assertRepairStrategy(orders, params);
+  if (!params.supersedes || hasProduction(dir)) {
     const collectedIds = new Set(
       orders.filter((o) => o.type === 'collect' || o.source === 'collect').map((o) => o.order_id),
     );
@@ -572,6 +580,7 @@ export function addOrder(filmDir, params, opts = {}) {
     expect_min: gate.expectMin,
     owner: params.owner ? String(params.owner).trim() : '',
     dedupe_key: gate.dedupeKey,
+    ...(params.defect ? { defect: params.defect, method: params.method || params.step } : {}),
     supersedes: params.supersedes ? String(params.supersedes).trim() : null,
     created_at: new Date().toISOString(),
   };
@@ -1045,4 +1054,12 @@ export function trimOrderClip(filmDir, params = {}) {
   };
   appendOrderRecord(dir, record);
   return { ok: true, already_trimmed: false, record };
+}
+
+export function assertRepairStrategy(orders, params) {
+  if (!params.defect) return;
+  const prior = orders.filter(o => o.type === 'order' && o.shot === params.shot && o.defect === params.defect);
+  if (prior.length >= 2 && prior.slice(-2).every(o => o.method === (params.method || params.step) &&
+      (o.video_model || o.maker_model) === (params.videoModel || params.makerModel)))
+    throw new VsError(2, 'CHANGE_METHOD', '同一问题已返修两次，请换做法或模型');
 }

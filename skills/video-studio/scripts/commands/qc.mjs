@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 import { buildQcPack, recordVision, synthesizeReport } from '../lib/qc-vision.mjs';
 
@@ -5,8 +6,8 @@ export const summary = '看图验片：出验片包（白边编号、放大图�
 export const usage = [
   'vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|video|transition [--image <图>]... [--video <片段>] [--cuts <帧号,…>] [--canary-suite <考卷>] [--stage candidate|final|sample] [--force] [--json]',
   '  （--stage：candidate 候选版只要 video-qc；final 定稿版、sample 样片的主角脸部特写另要 video-qc-b 双人复核；不写按 final）',
-  'vs.mjs qc record --film <目录> --shot <镜头号> --attempt <N> --vision <vision.json> --verifier-model <读回值|unknown> [--route video-qc|video-qc-b] [--json]',
-  'vs.mjs qc report --film <目录> --shot <镜头号> --attempt <N> [--json]',
+  'vs.mjs qc record --digests <回执> --film <目录> --shot <镜头号> --attempt <N> --vision <vision.json> --verifier-model <读回值|unknown> [--route video-qc|video-qc-b] [--json]',
+  'vs.mjs qc report --digests <回执> --film <目录> --shot <镜头号> --attempt <N> [--json]',
 ].join('\n');
 
 function need(flags, names, sub) {
@@ -68,6 +69,7 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
 
+  const digests = flags.digests && JSON.parse(readFileSync(flags.digests, 'utf8'));
   if (sub === 'record') {
     need(flags, ['film', 'shot', 'attempt', 'vision', 'verifier-model'], sub);
     const res = recordVision({
@@ -75,6 +77,7 @@ export async function run(argv, ctx = {}) {
       shotId: flags.shot,
       attempt: flags.attempt,
       visionPath: flags.vision,
+      digests,
       verifierModel: flags['verifier-model'],
       route: typeof flags.route === 'string' && flags.route.trim() ? flags.route.trim() : 'video-qc',
       env,
@@ -106,7 +109,7 @@ export async function run(argv, ctx = {}) {
 
   if (sub === 'report') {
     need(flags, ['film', 'shot', 'attempt'], sub);
-    const res = synthesizeReport({ filmDir: flags.film, shotId: flags.shot, attempt: flags.attempt, env });
+    const res = synthesizeReport({ filmDir: flags.film, shotId: flags.shot, attempt: flags.attempt, digests, env });
     out(ctx, flags, { ok: true, report_path: res.path, ...res.report }, `QC_REPORT result=${res.report.result} -> ${res.path}`);
     return EXIT_CODES.OK;
   }

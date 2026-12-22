@@ -430,13 +430,15 @@ export function computeBudgetBalance(filmDir, { env = process.env, configPath, p
       : sumApprovedBudget(verified);
 
   const used = computeBudgetUsage(orders, { shotsById });
-  const remaining = {
+  const unlimited = !reconciliation_errors.length && verified.some(item => item.gate === 'g0' && item.payload.production);
+  const remaining = unlimited ? { images: null, videos: null, video_sec: null } : {
     images: approved.images - used.images,
     videos: approved.videos - used.videos,
     video_sec: Number((approved.video_sec - used.video_sec).toFixed(6)),
   };
 
   return {
+    unlimited,
     approved,
     used,
     remaining,
@@ -447,6 +449,11 @@ export function computeBudgetBalance(filmDir, { env = process.env, configPath, p
 }
 
 export function extractSignedVideoModel(verifiedApprovals, shot = null) {
+  const opening = verifiedApprovals.find(item => item.gate === 'g0' && item.payload.production)?.payload;
+  if (opening) {
+    const primary = opening.video_model;
+    return shot === null ? primary : { primary, allowed: new Set([primary, ...opening.fallback_models]) };
+  }
   // 全片主模型仍按最近签批取值，单镜头批准永远不参与全片排序。
   const latest = verifiedApprovals
     .filter((item) => item.gate !== 'shotmodel' && item.payload?.video_model?.trim())
@@ -532,7 +539,7 @@ export function assertOrderBudgetAndModel(
   }
 
   if (billing.kind === 'video') {
-    if (balance.approved.videos <= 0 || balance.approved.video_sec <= 0) {
+    if (!balance.unlimited && (balance.approved.videos <= 0 || balance.approved.video_sec <= 0)) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'NO_BUDGET',
@@ -540,7 +547,7 @@ export function assertOrderBudgetAndModel(
         { step, ...summary },
       );
     }
-    if (balance.remaining.videos < 1) {
+    if (!balance.unlimited && (balance.remaining.videos < 1)) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'NO_BUDGET',
@@ -556,7 +563,7 @@ export function assertOrderBudgetAndModel(
         { step, ...summary },
       );
     }
-    if (balance.remaining.video_sec + SEC_EPSILON < durationSec) {
+    if (!balance.unlimited && (balance.remaining.video_sec + SEC_EPSILON < durationSec)) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'NO_BUDGET',
@@ -609,7 +616,7 @@ export function assertOrderBudgetAndModel(
 
   // Paid image steps (gen, keyframe, polish, polish_sunburst, upscale, upscale_4k, and supersedes re-orders)
   const label = supersedes ? `${step}（补单）` : step;
-  if (balance.approved.images <= 0) {
+  if (!balance.unlimited && (balance.approved.images <= 0)) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'NO_BUDGET',
@@ -617,7 +624,7 @@ export function assertOrderBudgetAndModel(
       { step, supersedes: supersedes || null, ...summary },
     );
   }
-  if (balance.remaining.images < 1) {
+  if (!balance.unlimited && (balance.remaining.images < 1)) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'NO_BUDGET',

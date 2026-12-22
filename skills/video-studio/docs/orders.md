@@ -1,5 +1,9 @@
 # 下单门禁、只追加账本与来路审计
 
+## 开拍后按单记账
+
+新 g0 生效后，order check 的 unlimited 为 true，剩余额度为 null，仍记录用量并核对批准副本和模型。下单前查同一单号和去重键。返修用 `order add --defect <问题> --method <做法>`，同一镜头同一问题连续两次未解决须改做法或换模型。以下有限额度规则仅用于旧批准。
+
 模块文件：`scripts/lib/orders.mjs`、`scripts/lib/audit.mjs`、`scripts/commands/{order,audit,import}.mjs`。
 
 ## `orders.jsonl` 只追加协议

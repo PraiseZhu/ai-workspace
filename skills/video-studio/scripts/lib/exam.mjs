@@ -184,7 +184,8 @@ export function resolveTrustForCheck(trust, check, { route, modelReadback } = {}
     return { status: 'untrusted', reason: `检查项 ${check} 考试状态是 ${suite.status}${suite.retest_reason ? `（${suite.retest_reason}）` : ''}` };
   }
   if (suite.kind !== 'vision') return { status: 'trusted', reason: null };
-  const byRoute = suite.by_route?.[route];
+  const slot = route === 'video-qc' && modelReadback === 'meta/muse-ember-1.1' ? 'video-qc-b' : route;
+  const byRoute = suite.by_route?.[slot];
   if (!byRoute || byRoute.status !== 'trusted') {
     return { status: 'untrusted', reason: `路由 ${route} 没考过 ${check}` };
   }
@@ -501,7 +502,7 @@ function likenessSettings(suite, filmDir, { env, configPath }) {
   return { settings, film: filmKey(resolve(filmDir)), bible_sha256: built.bible_sha256 };
 }
 
-export function buildExamPack({ suite: suiteArg, out, filmDir, env = process.env, configPath } = {}) {
+export function buildExamPack({ role, suite: suiteArg, out, filmDir, env = process.env, configPath } = {}) {
   const suite = normalizeSuiteName(suiteArg);
   const libDir = resolveVideoLibraryDir({ env, configPath });
   const manifest = readManifest(libDir);
@@ -536,12 +537,14 @@ export function buildExamPack({ suite: suiteArg, out, filmDir, env = process.env
     qItems.push({ id, files });
     keyItems.push({ id, code: codes[i], exam_item: item.id, sha256: item.sha256, has_defect: item.answer?.has_defect ?? null, files });
   });
+  if (role && role !== 'qc') throw new VsError(2, 'INVALID_ROLE', '看图考试仅限 qc');
   const doc = examQuestionsDoc({ packId, suiteName: suite, cfg, items: qItems, characterSettings: likeness?.settings || null });
   const buf = Buffer.from(`${JSON.stringify(doc, null, 2)}\n`, 'utf8');
   writeFileSync(join(packDir, 'questions.json'), buf);
   const key = {
     schema: 1,
     type: 'exam',
+    ...(role ? { role } : {}),
     pack_id: packId,
     suite,
     created_at: new Date().toISOString(),
@@ -636,6 +639,10 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
   const pid = packId || report?.pack_id;
   if (!pid) throw new VsError(EXIT_CODES.ERROR, 'MISSING_PACK_ID', '答卷没有 pack_id，请用 --pack 指定考题包');
   const key = readExamKey(libDir, suite, pid);
+  // 新岗位共用一条路由，旧表第二栏继续存 Muse 成绩，不再派第二条路由。
+  if (key.role === 'qc' && (route !== 'video-qc' || !['gemini-helium', 'meta/muse-ember-1.1'].includes(verifierModel)))
+    throw new VsError(2, 'INVALID_VIDEO_ROUTE', '需要验片岗位的实际模型');
+  if (route === 'video-qc' && verifierModel === 'meta/muse-ember-1.1') route = 'video-qc-b';
   const check = parseError
     ? { valid: false, reasons: ['BAD_SCHEMA'], details: { BAD_SCHEMA: [parseError] } }
     : validateVisionReport(report, key, { verifierModel, requireCanary: false });

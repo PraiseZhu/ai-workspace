@@ -43,45 +43,42 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 | `metrics --film <目录> [--json]` | 现算 5 项过程指标 | 已实现（子 5） |
 | `render --film <目录> --shot <镜> [--frames <帧号,…>]` | 做法 C：本机 three.js + 无头 Chrome 确定性逐帧渲染 | 已实现（子 6），见 [docs/render.md](docs/render.md) |
 | `vs-reconcile.mjs` / `vs-tick.py` | 视频对账纯计算与 M4 本机脚本模式定时叫醒 | 已实现（子 7），见 [docs/reconcile.md](docs/reconcile.md) |
-| `qc pack\|record\|report` | 生成看图验片包（白边编号、2×2 放大、对照图）与校验验片报告；`qc pack --stage candidate\|final\|sample`（默认 `final`）定验片阶段，候选版只要 `video-qc`，脸部特写的定稿版和样片还要 `video-qc-b`，只过候选版的脸部特写不能下视频单；与 `qc-program` 用同一个 `--attempt` 时，程序检查的看图确认题进包，必需路由都答过就不再记 `needs_human: ["program"]` | 已实现（子 8；`--stage` 子 13；看图题进包子 14），见 [docs/qc-vision.md](docs/qc-vision.md) |
+| `qc pack\|record\|report` | 生成看图验片包（白边编号、2×2 放大、对照图）与校验验片报告；`qc pack --stage candidate\|final\|sample`（默认 `final`）定验片阶段，候选版只要 `video-qc`，旧片脸部特写的定稿版和样片还要 `video-qc-b`，只过候选版的脸部特写不能下视频单；与 `qc-program` 用同一个 `--attempt` 时，程序检查的看图确认题进包，必需路由都答过就不再记 `needs_human: ["program"]` | 已实现（子 8；`--stage` 子 13；看图题进包子 14），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `exam run\|pack\|grade\|status` | 考卷运行、出卷、判分与可信表 `trust.json`；`exam pack --suite likeness-<系列>` 必须带 `--film <同系列片子目录>`，角色设定从片子设定卡读、和正式验片同源 | 已实现（子 8；`--film` 子 12），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `escape add --film <目录> --shot <镜> --file <文件> --defect <类> --words "<原话>"` | 漏检回灌：把用户发现的漏检收入考卷并标记待重考 | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `accept --film <目录> [--sessions-closed]`、`accept files\|waive` | BUILD 交片终验 10 项、关卡 3 覆盖清单、签名免检记录 | 已实现（子 9），见 [docs/accept.md](docs/accept.md) |
 | `cloud plan\|record` | 关卡 3 批准后云端归档清单与回读 md5 校验 | 已实现（子 9），见 [docs/accept.md](docs/accept.md) |
-| `dispatch <director\|story\|art\|make\|qc\|qc-b\|tweak> --film <目录> [--prompt <任务正文>] [--json]`、`dispatch record --film <目录> --role <角色> --receipt <回执>` | 输出该角色的派工模板（只带 `video-*` 的 `model_group`，不带 `model`、`agent`、模型所在电脑和 `effort`）；派完用会话读回登记到 `workers.jsonl`，路由不符或 `managed_by` 为空退出码 `2`，没登记的执行者被视频对账报 `worker_unregistered` | 已实现（子 13），见 [README.md](README.md) |
+| `dispatch <lead\|make\|qc> --film <目录> [--prompt <任务正文>] [--json]`、`dispatch record --film <目录> --role <角色> --receipt <回执>` | 输出该角色的派工模板（只带 `video-*` 的 `model_group`，不带 `model`、`agent`、模型所在电脑和 `effort`）；派完用会话读回登记到 `workers.jsonl`，路由不符或 `managed_by` 为空退出码 `2`，没登记的执行者被视频对账报 `worker_unregistered` | 已实现（子 13），见 [README.md](README.md) |
 
 ## 角色与路由约定
 
 视频工坊只用 `video-*`（不与 PR 路由混用；定义在 `sync/video-routes.json`，仅装 M4 PRO），未列活停下问，不借 `praise-*`：
 
-- 导演 lead：`video-director`（不另设档位，以路由为准；部署在配置键 `device_ids["m4-pro"]` 指定的设备）
-- 编剧：`video-story`
-- 美术：`video-art`
-- 制作：`video-make`
-- 看图验片：`video-qc`；脸部特写双人复核加派 `video-qc-b`（与 `video-qc` 均过才算过）
-- 小改：`video-tweak`
+- 制作 `video-make` 用 Codex 的 GPT。验片 `video-qc` 先用 Helium，备用 Muse。主控 `video-lead` 先用 Opus 5.6，备用 Neon。
+- GPT 不可用，整套改成 Neon 制作、Muse 验片、Opus 主控。派发只传路由，逐次核实真实回执与 allowed_readbacks，不符立即撤回换人，凑不齐就等。
+- 旧账本中的 `video-director` 对应主控，`video-story`、`video-art`、`video-tweak` 并入制作。旧片脸部特写的 `video-qc-b` 与 `video-qc` 均过才算过。旧名称只作记录栏，不再派工。
 
-视频工坊自身代码改走 PR；片子操作另开 `video-director`，代码执行会话不兼任。开会话、派 Worker 一律照 `vs.mjs dispatch <角色> --film <片子目录>` 模板只传 `model_group`，派完用 `vs.mjs dispatch record` 登记。派活模板由 `scripts/lib/dispatch.mjs` 生成，运行前从本机配置 `~/.config/ai-workspace/local-values.json`（可用 `AI_WORKSPACE_LOCAL_VALUES` 覆盖）读取真实路径与设备标识，缺键直接报错，不使用默认值兜底。
+视频工坊自身代码改走 PR；片子操作另开 `video-lead`，代码执行会话不兼任。开会话、派 Worker 一律照 `vs.mjs dispatch <角色> --film <片子目录>` 模板只传 `model_group`，派完用 `vs.mjs dispatch record` 登记。派活模板由 `scripts/lib/dispatch.mjs` 生成，运行前从本机配置 `~/.config/ai-workspace/local-values.json`（可用 `AI_WORKSPACE_LOCAL_VALUES` 覆盖）读取真实路径与设备标识，缺键直接报错，不使用默认值兜底。
 
 ## 三方协作规矩
 
 ### 导演 lead
 
 1. 每次被叫醒只处理消息点名的一件事；进度永远从片子目录文件现算，不另建进度台账文件。
-2. 每次开工或恢复量产前先比对 `vs.mjs scope` 批准范围指纹，不符即停止量产并向 BUILD 发起改范围确认。
-3. 不亲手批量出图或出视频，按场或角色派发 `video-story` / `video-art` / `video-make` / `video-qc` 执行会话与 Worker。
+2. 每次开工或恢复量产前先比对 `vs.mjs scope` 批准范围指纹，不符时先停。主控用 scope --decision 记录调整依据，变动定稿才请用户确认。
+3. 不亲手批量出图或出视频，按段派发 `video-make` / `video-qc` 执行会话与 Worker。
 4. 涉及 Mivo 出图与视频时只用正式版插件，参考图通过显式绑定传入且不超过 4 张、全部须在设定卡 `bible.json` 登记。
 
 ### 执行会话
 
 1. 下单前必须通过 `vs.mjs order check` 与 `vs.mjs egress check`；调用 `vs.mjs order add` 通过门禁并登记后立即结束本轮，不挂轮询。
 2. 收到「收取」叫醒后再执行 `vs.mjs order collect`；若同一去重键存在状态不明的在途单，先查单不重发。
-3. 同一镜头同一种缺陷自动返修最多 2 次，第 3 次失败立即上报导演 lead。
+3. 同一镜头同一种缺陷自动返修最多 2 次，再改必须换做法或模型。
 4. 场次完成后回复最后一行写 `【已收尾】`。
 
 ### BUILD 伙伴
 
-1. BUILD 是唯一的用户入口、关卡确认中转、签名方与终验方。
+1. BUILD 只签开拍 g0 和成片 g3。主控按段验收，预算不设上限，逐单记账。
 2. 开导演会话、关卡卡片、签名、交片终验与云端归档的操作见 `build-accept` 技能的「视频」一节。
 
 ## 状态目录与本机配置

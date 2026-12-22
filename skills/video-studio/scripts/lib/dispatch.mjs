@@ -7,23 +7,44 @@ import { pathToFileURL } from 'node:url';
 import { readFilm } from './film.mjs';
 import { EXIT_CODES, VsError, resolveDirectorDeviceId } from './paths.mjs';
 
-// 视频工坊 7 个角色 → video-* 路由。档位只认路由里写的，模板不另传 effort（导演也一样）。
+const seatChecks = () => createRequire(import.meta.url)('../../../approve-exec/scripts/lib/seat-check.mjs');
+
+// 均取自同一份路由定义。返回可接受的顺序，不覆盖智能路由的模型参数。
+export function chooseCrew(unavailable = []) {
+  const routes = JSON.parse(readFileSync(new URL('../../../../sync/video-routes.json', import.meta.url)));
+  const { seat } = seatChecks();
+  const blocked = unavailable.map(m => m.trim().toLowerCase().split('/').at(-1));
+  const picks = role => routes.routes.find(r => r.id === 'video-' + role).candidates
+    .map(c => seat({ model: c.model, harness: c.agentKind }))
+    .filter(c => !blocked.includes(c.model));
+  const make = picks('make')[0];
+  const qc = picks('qc').filter(c => c.harness !== make?.harness);
+  const lead = picks('lead').filter(c => c.harness !== make?.harness);
+  if (!make || !qc.length || !lead.length) throw new VsError(2, 'WAIT_FOR_CREW', '没有完整的独立组合，等待恢复');
+  return { make, qc, lead };
+}
+
+export function checkCrew(digests, expected = {}) {
+  const { digestRoute, assertIndependent } = seatChecks();
+  const actual = {};
+  for (const role of ['make', 'qc', 'lead']) {
+    if (role !== 'make' && !digests?.[role] && !expected[role]) continue;
+    const doc = digests?.[role];
+    const route = digestRoute(JSON.stringify(doc), role, expected[role]?.session_id);
+    if (role !== 'make') assertIndependent(actual.make, route);
+    const crew = chooseCrew((actual.make || route).harness === 'acp'
+      ? [chooseCrew().make.model] : []);
+    if (![crew[role]].flat().some(c => c.model === route.model && c.harness === route.harness))
+      throw new VsError(2, 'WAIT_FOR_CREW', '实际派工不在允许组合内，换人或等待');
+    actual[role] = { ...route, session_id: doc.session_id };
+    if (expected[role] && (expected[role].model !== route.model || expected[role].harness !== route.harness))
+      throw new VsError(2, 'ROUTE_CHANGED', '会话已换模型或执行端，请重新验片');
+  }
+  return actual;
+}
+
 export const VIDEO_ROLES = Object.freeze({
-  director: {
-    model_group: 'video-director',
-    kind: 'session',
-    note: '导演 lead（每部片子一个，开在 M4 PRO；档位以路由为准，不另设）',
-  },
-  story: {
-    model_group: 'video-story',
-    kind: 'session',
-    note: '编剧：故事、剧本、对白、分镜文字',
-  },
-  art: {
-    model_group: 'video-art',
-    kind: 'session',
-    note: '美术：出图、挑候选、首尾帧、润色超分',
-  },
+  lead: { model_group: 'video-lead', kind: 'session', note: '主控验收' },
   make: {
     model_group: 'video-make',
     kind: 'session',
@@ -34,17 +55,6 @@ export const VIDEO_ROLES = Object.freeze({
     kind: 'worker',
     permission_mode: 'bypassPermissions',
     note: '首位看图验片员（不放导演所用模型家族）',
-  },
-  'qc-b': {
-    model_group: 'video-qc-b',
-    kind: 'worker',
-    permission_mode: 'bypassPermissions',
-    note: '第二位看图验片员（主角脸部特写双人复核，只验定稿版和样片）',
-  },
-  tweak: {
-    model_group: 'video-tweak',
-    kind: 'session',
-    note: '小改：参数调整、单镜头小修、素材打标签',
   },
 });
 
@@ -64,7 +74,7 @@ export const WORKERS_FILE = 'workers.jsonl';
 
 export function assertVideoRoute(modelGroup) {
   const value = String(modelGroup ?? '').trim();
-  if (!value.startsWith('video-') || value.startsWith('praise-')) {
+  if (!Object.values(VIDEO_ROLES).some(r => r.model_group === value)) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'INVALID_VIDEO_ROUTE',
@@ -101,7 +111,7 @@ export function buildDispatchTemplate(role, params = {}, opts = {}) {
   const projectPath = params.project_path || '';
   const record = `派完把回执交给 vs.mjs dispatch record --film <片子目录> --role ${role} --receipt <回执 JSON>，登记进 ${WORKERS_FILE}`;
 
-  if (role === 'director') {
+  if (role === 'lead') {
     const device = resolveDirectorDeviceId(opts);
     const title = params.title || `lead-${codename}丨${mmdd}`;
     const message =
@@ -181,10 +191,13 @@ export function shanghaiMmdd(date = new Date()) {
 }
 
 // 按片子目录出模板：代号与片名取 film.json，项目目录取片子目录，日期按 Asia/Shanghai。
-export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env = process.env, configPath, prompt, message } = {}) {
+export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env = process.env, configPath, prompt, message, digests, unavailable = [] } = {}) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
-  return buildDispatchTemplate(
+  assertRole(role);
+  const actual = role === 'qc' || digests ? checkCrew(digests) : null;
+  const crew = chooseCrew(actual?.make.harness === 'acp' ? [...unavailable, chooseCrew().make.model] : unavailable);
+  return { allowed_readbacks: [crew[role]].flat().map(c => c.harness + "/" + c.model), ...buildDispatchTemplate(
     role,
     {
       codename: film.codename,
@@ -196,7 +209,7 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
       ...(message ? { message } : {}),
     },
     { env, configPath },
-  );
+  ) };
 }
 
 // ---------------------------------------------------------------- 回执登记

@@ -691,3 +691,36 @@ test('#405 SC5 单镜头批准被改、缺签名或副本不符，下单返回�
     tmp.cleanup();
   }
 });
+
+test('#478 开拍后只签成片，旧签字共存，主控留证，无上限仍记账，定稿变化作废', () => {
+  const tmp = createTempEnv('vs-opening-');
+  try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const { filmDir, packDir } = setupGateFilm(tmp.root);
+    const run = (...args) => signing.runVs([...args, '--film', filmDir, '--json'], signing.envVerify);
+    const ok = r => { assert.equal(r.status, 0, r.stderr + r.stdout); return JSON.parse(r.stdout); };
+    grantSignedBudget(filmDir, signing, { gate: 'g1', images: 1 });
+    const req = ok(run('gate', 'request', '--gate', 'g0', '--pack', packDir, '--video-model', 'minimax-h3', '--fallback-models', 'seedance-2.5'));
+    assert.deepEqual(req.request.fallback_models, ['seedance-2.5']);
+    ok(signing.runVs(['gate', 'sign', '--request', req.request_path, '--decision', 'pass', '--words', '同意开拍', '--json'], signing.envSign));
+    for (const gate of ['g0', 'g1']) ok(run('gate', 'verify', '--gate', gate));
+    for (const gate of ['g1', 'g2', 'budget', 'scope', 'shotmodel', 'egress'])
+      assert.match(run('gate', 'request', '--gate', gate, '--pack', packDir).stdout, /LEAD_DECISION/);
+    for (const decision of ['shotmodel', 'repair', 'image', 'scope']) {
+      const row = ok(run('scope', '--decision', decision, '--actor', 'lead', '--basis', '按已定分镜'));
+      assert.equal(row.actor, 'lead');
+      assert.ok(Date.parse(row.at));
+    }
+    const add = () => run('order', 'add', '--order', 'one', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'sample');
+    ok(add());
+    assert.notEqual(add().status, 0);
+    const balance = ok(run('order', 'check', '--ledger', 'mivo', '--est', '999'));
+    assert.equal(balance.unlimited, true);
+    assert.equal(balance.used.images, 1);
+    const path = join(filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(path));
+    film.characters = ['changed'];
+    writeFileSync(path, JSON.stringify(film));
+    assert.match(run('gate', 'verify', '--gate', 'g0').stdout, /FINGERPRINT_MISMATCH/);
+  } finally { tmp.cleanup(); }
+});

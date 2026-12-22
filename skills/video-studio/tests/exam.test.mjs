@@ -25,8 +25,8 @@ function answerSheet(key, { flip = [] } = {}) {
   };
 }
 
-function packAndGrade(e, { route, model, flip = [], mutate } = {}) {
-  const pack = runVs(['exam', 'pack', '--suite', 'hands', '--json'], e.env);
+function packAndGrade(e, { role, route, model, flip = [], mutate } = {}) {
+  const pack = runVs(['exam', 'pack', '--suite', 'hands', ...(role ? ['--role', role] : []), '--json'], e.env);
   assert.equal(pack.status, 0, pack.stderr || pack.stdout);
   const p = JSON.parse(pack.stdout);
   const key = examKey(e.libDir, 'hands', p.pack_id);
@@ -346,4 +346,16 @@ test('考卷和正式验片包用同一句放大说明（考试证明的做法�
   } finally {
     e.cleanup();
   }
+});
+
+test('#478 两位验片员同一岗位分开考，不能互相代考', () => {
+  const e = setupVisionEnv();
+  try {
+    for (const model of ['gemini-helium', 'meta/muse-ember-1.1']) {
+      const { key, grade, out } = packAndGrade(e, { role: 'qc', route: 'video-qc', model });
+      assert.equal(key.role, 'qc');
+      assert.equal(grade.status, 0, grade.stdout);
+      assert.equal(out.suite_status, model === 'gemini-helium' ? 'untrusted' : 'trusted');
+    }
+  } finally { e.cleanup(); }
 });

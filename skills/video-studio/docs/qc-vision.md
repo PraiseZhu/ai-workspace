@@ -1,5 +1,11 @@
 # 看图验片包、考卷与可信表
 
+## 新片验片与主控复核
+
+两人各用 `exam pack --role qc --suite hands` 出卷，`exam grade --route video-qc` 传各自读回的模型。Helium 与 Muse 分开记分，手或脸入镜须核验手部卷，缺考不放行。
+
+每一步重新调用 get_task_digest，把原始回执分别放入同一 JSON 对象对应键，用 `--digests <文件>` 传入。派 dispatch qc 前取 make；qc record 时取 make 和 qc；主控 qc report 时重取 make、qc、lead。核对会话、模型与执行端，撞车或换人旧结论作废。登记只写 pending，必须再由主控验收。旧包的 video-qc-b 仅为历史记录栏。
+
 模块文件：
 
 - `scripts/lib/qc-vision.mjs`：出验片包、校验验片报告、合成 `report.json`；自带纯 Node 的 PNG 编解码、缩放、裁剪和 5×7 点阵数字（印编号不依赖字体）
