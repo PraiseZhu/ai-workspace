@@ -5,7 +5,8 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { mergeDependencyBlockers, readNewMivoMergeReady } from '../../approve-exec/scripts/batch.mjs';
-import { baseAllowed, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
+import { judge } from './visual-judge.mjs';
+import { decideAuthorization, baseAllowed, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { deviceAliasForId, isRawAddress, parseLeadSessionRef } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { DEFAULT_OWNER, getInstallationToken } from '../../approve-exec/scripts/lib/app-token.mjs';
@@ -102,8 +103,7 @@ function extractLayers(text) {
   return layers;
 }
 const hasPaidLayer = (layer, text) => PAID_ONLY_LAYERS.has(layer) || extractLayers(text).some((l) => PAID_ONLY_LAYERS.has(l));
-// 宁可多问一次用户，也不放过一个看画面：真机层 SC 原文只要出现「看画面」，一律按看画面拦下
-const isVisualOnly = (layer, text) => DEVICE_LAYERS.has(layer) && String(text ?? '').includes('看画面');
+const isVisualOnly = (layer, text) => DEVICE_LAYERS.has(layer) && /看画面|请人看|我自己看/.test(text);
 // manual 保持与旧版一致只看第一层，确保跨版本 decision 哈希幂等；多层含 paid 由 hasPaidLayer 拦下
 const isManualLayer = (layer) => DEVICE_LAYERS.has(layer) || PAID_ONLY_LAYERS.has(layer);
 const allowsAutoEvidence = (layer, text) => DEVICE_LAYERS.has(layer) && !hasPaidLayer(layer, text) && !isVisualOnly(layer, text);
@@ -146,7 +146,7 @@ function scopeOf(body, ref) {
   return { heading: section.heading, items: items.sort((a, b) => Number(a.id.slice(2)) - Number(b.id.slice(2))) };
 }
 
-function markScs(body, heading, checks) {
+export function markScs(body, heading, checks) {
   let section = '';
   let inFence = false;
   let inComment = false;
@@ -585,6 +585,49 @@ export function postLaunchProblem(id, row, now = Date.now()) {
   return null;
 }
 
+const waitsForUse = text => /(?:要等|等待|等下一次|等)真实使用/.test(text);
+const nonblank = s => typeof s === 'string' && s.trim().length > 0;
+
+export function drillSteps({ id, text }) {
+  if (!waitsForUse(text)) return null;
+  const steps = /演练步骤[：:]([^。；\n]+)/.exec(text)?.[1].trim();
+  if (!steps || /^(无|待定|待补|略|TODO|<.*>)$/i.test(steps)) throw new Error(id + ' 派单前须写演练步骤');
+  return steps;
+}
+
+// 预检和正式写回共用。只把可公开的结论写入评论，原始会话回执留在本地。
+export function acceptanceEvidence(item, row, revision, now, authorization) {
+  const { id, text } = item;
+  const extra = {};
+  if (row.result === '不通过') return extra;
+  if (row.compare === 'fail' || row.visual?.compare === 'fail') throw new Error(id + ' 三层比对失败，必须退回');
+  if (row.result === '人工手测') return extra;
+  if (text.includes('我自己看')) throw new Error(id + ' 我自己看，只能填人工手测或不通过');
+  if (row.compare !== undefined && !['pass', 'review', 'none'].includes(row.compare)) throw new Error(id + ' 未知比对状态');
+  if (isVisualOnly(item.layer, text) || row.compare === 'review' || row.visual || row.evidence_kind === 'visual') {
+    if (row.result !== '通过' || row.evidence_kind !== 'visual' || !row.visual ||
+        !['review', 'pass', 'none'].includes(row.compare)) {
+      throw new Error(id + '（证据：看画面）缺双人代看结论，只能填人工手测或不通过');
+    }
+    const verdict = judge({ ...row.visual, id, revision });
+    if (verdict.result !== '通过') throw new Error(id + ' 看画面 ' + JSON.stringify(verdict));
+    extra.evidence_kind = 'visual';
+    extra.images = row.visual.images;
+  }
+  const steps = drillSteps(item);
+  if (steps) {
+    const d = row.drill;
+    if (row.result !== '通过' || d?.date !== shanghaiDate(now) || d.steps !== steps ||
+        d.passed !== true || !nonblank(d.record) || !nonblank(d.observe)) {
+      throw new Error(id + ' 需验收当天按原步骤演练并记录通过证据、后台观察方式');
+    }
+    const basis = d.request === undefined ? null : decideAuthorization(authorization, d.request);
+    if (d.request !== undefined && !basis) throw new Error(id + ' 演练操作未获授权单覆盖');
+    extra.drill = { date: d.date, steps, record: d.record, observe: d.observe, basis };
+  }
+  return extra;
+}
+
 function checkResult(input, report, now) {
   if (input?.revision !== report.revision) throw new Error('验收依据已变化，重新读取总 issue 后再判断');
   if (!Array.isArray(input.sc) || input.sc.length !== report.scope.items.length) {
@@ -601,11 +644,9 @@ function checkResult(input, report, now) {
       if (hasPaidLayer(item.layer, item.text)) {
         throw new Error(`${item.id}（paid）涉及付费操作，只能填人工手测或不通过`);
       }
-      if (isVisualOnly(item.layer, item.text)) {
-        throw new Error(`${item.id}（${item.layer}）已标明「证据：看画面」，只能填人工手测或不通过`);
-      }
     }
-    const isDeviceAutoPass = DEVICE_LAYERS.has(item.layer) && row.result === '通过';
+    const extra = acceptanceEvidence(item, row, report.revision, now, report.authorization);
+    const isDeviceAutoPass = DEVICE_LAYERS.has(item.layer) && row.result === '通过' && !extra.images;
     if (isDeviceAutoPass) {
       if (row.evidence_kind !== 'auto' || typeof row.evidence_source !== 'string' || !row.evidence_source.trim()) {
         throw new Error(`${item.id}（${item.layer}）填通过时必须提供 evidence_kind: "auto" 和非空 evidence_source，否则只能填人工手测或不通过`);
@@ -622,6 +663,7 @@ function checkResult(input, report, now) {
     const isPostLaunch = row.result === '上线后核';
     return {
       ...item,
+      ...extra,
       result: row.result,
       evidence: row.evidence.trim(),
       problem,
@@ -635,6 +677,15 @@ function checkResult(input, report, now) {
 const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
 
 function formatResultLine(row) {
+  if (row.drill || row.images) {
+    const parts = [row.evidence];
+    if (row.images) parts.push('Opus 5.6 与 Muse 逐图通过，图组 ' + hashObject(row.images));
+    if (row.drill) {
+      const d = row.drill;
+      parts.push(d.date + ' 演练 ' + d.steps, d.record, d.basis, '后台观察（仅异常通知）' + d.observe);
+    }
+    return '- ' + row.id + ' 通过：' + parts.filter(Boolean).map(oneLine).join('。');
+  }
   if (row.evidence_kind === 'auto' && row.evidence_source) {
     return `- ${row.id} ${row.result}（自动化证据；来源：${oneLine(row.evidence_source)}）：${oneLine(row.evidence)}`;
   }
@@ -801,7 +852,8 @@ export function apply(gh, ref, input, writer = appWriter) {
     };
   }
   if (input.closeout_schema !== 1) throw new Error(`不认识的 closeout_schema：${input.closeout_schema}（只认 1）`);
-  const rows = checkResult(input, report, now);
+  const authorization = selectCharter(report.comments, TRUSTED_AUTHORS, { resolveRemote: true })?.authorization;
+  const rows = checkResult(input, { ...report, authorization }, now);
   const merged = mergedTaskPrs(report);
   const eventsFor = childEventsReader(gh, report);
   const missing = closeoutProblems(input.closeout, merged, runWhitelist(report, merged, eventsFor));
@@ -836,6 +888,9 @@ export function apply(gh, ref, input, writer = appWriter) {
   const retry = latest?.revision === report.revision && latest.decision === decision;
   const number = retry ? latest.number : (latest?.number ?? 0) + 1;
   const reply = { root: report.root.ref, number, result, comment_url: retry ? latest.comment.html_url : null };
+  if (result === '通过' && rows.some(r => r.images)) reply.visual_summary = true;
+  const observations = rows.filter(r => r.drill).map(r => ({ id: r.id, observe: r.drill.observe }));
+  if (observations.length) reply.background_observations = observations;
   const path = issuePath(report.root);
   if (report.root.issue.state === 'closed' && retry && result === '通过') {
     const checks = new Map(rows.map((row) => [row.id, true]));
