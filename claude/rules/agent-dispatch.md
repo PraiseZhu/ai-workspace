@@ -19,7 +19,7 @@ Orca 层（相关 skill 或 `~/.claude/rules/orca-model-routing.md`）。
 ## 硬规则：派内置 agent 类型必须显式传 model
 
 `~/.claude/agents/*.md` 的本地 agent（数量以 `ls` 为准）都带 `model:` frontmatter，派它们时不传 model
-也能落到正确档位。但 harness 内置的 agent 类型**本地没有文件、没有 frontmatter**——不传 `model` 就落到「继承 parent 会话模型」的默认行为，而 lead 会话通常是 opus。
+也能落到正确档位。但 harness 内置的 agent 类型**本地没有文件、没有 frontmatter**——不传 `model` 就落到「继承 parent 会话模型」的默认行为，而 BUILD 主会话是 opus。
 
 以下类型派工时**必须**在 Agent 工具调用里显式写 `model`，不得依赖继承：
 
@@ -28,5 +28,5 @@ Orca 层（相关 skill 或 `~/.claude/rules/orca-model-routing.md`）。
 | `general-purpose` | 全能兜底（Tools: *） | 按 T 表定档，**多数落 haiku/sonnet** |
 | `Explore` | 只读宽搜，返回结论不返回文件 | T1/T2 → `haiku` |
 | `claude` | 无名字时的 catch-all | 按 T 表定档 |
-| `Plan` | 设计实现方案 | T5 → `opus`（lead 本就是 opus 时继承值恰好相同，但仍要显式写——换会话模型后就不成立了） |
+| `Plan` | 设计实现方案 | T5 → `opus`（会话本就是 opus 时也要显式写，换会话模型后继承值会变） |
 | `statusline-setup` | 配置工具 | `haiku` |

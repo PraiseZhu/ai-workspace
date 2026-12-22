@@ -170,8 +170,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 ## 新会话开场（只作内部上下文，不输出简报）
 
-1. `~/.claude/state/harvest-pending.json` 存在时只读其 `cwd_kind`/`recommended_cwd`/`legacy_cwd`（不执行 `--consume`）：`legacy_icloud` 改用 `recommended_cwd`；`outside_ai_agent` 仅作参考，不覆盖本轮明确目标，不构成写授权。
-2. 仅 About Praise 工作区：读 `Gemini 健康记录/baseline.md` 与最近 30 天日文件。
+1. 仅 About Praise 工作区：读 `Gemini 健康记录/baseline.md` 与最近 30 天日文件。
 
 记忆统一用 Cindy 记忆（见 `rules-lib/env-pitfalls.md`）；`~/.claude/projects/*/memory/` 仅作历史参考。
 
@@ -184,7 +183,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 # 记忆渠道
 
-记忆统一用 Cindy 记忆（`cindy_memory` MCP 的 `list_tools` / `call_tool`）。多步骤进度留在宿主 plan/todo，跨会话事实写入 Cindy 记忆。
+记忆统一用 Cindy 记忆（`cindy_memory` MCP 的 `list_tools` / `call_tool`）。多步骤进度留在宿主 plan/todo，跨会话事实写入 Cindy 记忆。伙伴项目里有 `.cindy/memory/` 的，本项目的事实写那里的文件；在所有项目都成立的习惯和偏好写 `cindy_memory` 的 `user`。
 
 # Orca 派工模型路由规则（智能路由）
 
