@@ -442,11 +442,14 @@ test('#218 SC5：从「待上线后核」重新提交全通过时关闭 issue �
   });
 });
 
-test('#218 独立 issue：closed 独立 issue「待上线后核」中断重试可重开，且 scan.mjs 在 revision 不变时去重', () => {
+test('#218 独立 issue：closed 独立 issue「待上线后核」中断重试可重开，且 scan.mjs 在 revision 不变时去重', () => checkStandalone('xindong/example'));
+test('#448 跨仓独立 issue 只在上线后核到期时提醒一次', () => checkStandalone('upstream/project'));
+
+function checkStandalone(repo) {
   const standaloneRef = 'xindong/example#50';
   const standalonePath = 'repos/xindong/example/issues/50';
-  const pr51Path = 'repos/xindong/example/pulls/51';
-  const pr51Ref = 'xindong/example#51';
+  const pr51Path = `repos/${repo}/pulls/51`;
+  const pr51Ref = `${repo}#51`;
   const standaloneUnlinked = `search/issues?q=${encodeURIComponent('is:issue is:open org:xindong in:body "总 issue" 50')}&per_page=100&page=1`;
   const prereview = event(2, { type: 'prereview', ref: standaloneRef, pr: 51, head, note: OK_NOTE });
   const handoffComment = comment(3, '[批准执行] 交接验收 · 第 1 次\n\n已完成', user, '2026-12-10T00:00:00Z');
@@ -474,9 +477,9 @@ test('#218 独立 issue：closed 独立 issue「待上线后核」中断重试�
     [`${standalonePath}/comments?per_page=100&page=1`]: comments,
     [`${standalonePath}/timeline?per_page=100&page=1`]: [{
       event: 'cross-referenced',
-      source: { issue: { body: `任务 issue：${standaloneRef}`, pull_request: { url: `${url}/pulls/51` } } },
+      source: { issue: { body: `任务 issue：${standaloneRef}`, pull_request: { url: `https://api.github.com/repos/${repo}/pulls/51` } } },
     }],
-    [pr51Path]: { state: 'closed', merged_at: now, head: { sha: head }, html_url: 'https://github.com/xindong/example/pull/51' },
+    [pr51Path]: { state: 'closed', merged_at: now, head: { sha: head }, html_url: `https://github.com/${repo}/pull/51` },
     [standaloneUnlinked]: { items: [], total_count: 0, incomplete_results: false },
   };
   const gh = ([, path]) => structuredClone(responses[path]);
@@ -497,7 +500,16 @@ test('#218 独立 issue：closed 独立 issue「待上线后核」中断重试�
     return issue;
   };
 
-  const rev = inspect(gh, standaloneRef).revision;
+  if (repo !== 'xindong/example') {
+    const undeclared = inspect(gh, standaloneRef);
+    assert.deepEqual(undeclared.prs, []);
+    assert.equal(undeclared.ready, false);
+    issue.body = issue.body.replace('逻辑', '逻辑 · 对应 1 个 PR（PR 在 upstream/project，指向 main）');
+  }
+  const report = inspect(gh, standaloneRef);
+  assert.equal(report.ready, true);
+  assert.deepEqual(report.prs.map(pr => pr.ref), [pr51Ref]);
+  const rev = report.revision;
   const input = {
     revision: rev,
     sc: [
@@ -538,7 +550,7 @@ test('#218 独立 issue：closed 独立 issue「待上线后核」中断重试�
   const due = { ...opts, now: Date.parse('2026-12-20') };
   assert.match(scan(scanClient, due)[0].message, /SC2.*用测试单重放一次交接/);
   assert.deepEqual(scan(scanClient, due), []);
-});
+}
 
 test('#218 文档同步：build-accept 与 approve-exec 说明均覆盖「上线后核」「待上线后核」与当场归档 lead', () => {
   const buildSkill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');

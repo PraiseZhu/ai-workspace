@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readComments, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
-import { declaredParent, parseIssueRef, PlanError, splitSections, toScList } from '../../approve-exec/scripts/lib/issue.mjs';
-import { history } from './accept.mjs';
+import { declaredParent, PlanError } from '../../approve-exec/scripts/lib/issue.mjs';
+import { computeRevision, history, linkedPulls } from './accept.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEDUP_RESULTS = new Set(['待人工手测', '不通过']);
@@ -16,11 +16,6 @@ const LEAD_LOST = new Set(['archived', 'not_found', 'offline']);
 const BUILD_LOGIN = 'praisebuild[bot]';
 const TRUSTED_AUTHORS = new Set(['praisezhu', BUILD_LOGIN]);
 const MANUAL_PASS_VERDICT = /^\[BUILD\] (?:总 issue )?验收 · 第 \d+ 次：通过$/;
-const ISSUE_REFERENCE = /(?:https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+\/?|(?:[\w.-]+\/[\w.-]+)?#\d+)/.source;
-const TASK = new RegExp(`^任务 issue[：:][ \\t]*<?(${ISSUE_REFERENCE})`, 'mi');
-const CLOSES = new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[：:]?[ \\t]+<?(${ISSUE_REFERENCE})`, 'gi');
-const SC_CHECKBOX = /^(\s*[-*]\s*\[)[ xX](\]\s*(?:\*\*)?(SC\d+)\b)/;
-
 /** 用搜索结果已有字段预筛：无子 issue 或仍有未关闭子 issue 直接跳过，字段缺失则安全回退。 */
 export function prefilterSubIssues(issue) {
   if (issue?.state && issue.state !== 'open') return 'skip';
@@ -32,37 +27,6 @@ export function prefilterSubIssues(issue) {
   return 'ready';
 }
 
-function matchesChildPull(rawBody, repo, childRef) {
-  const body = String(rawBody ?? '').replace(/<!--[\s\S]*?-->/g, '');
-  const task = TASK.exec(body)?.[1];
-  const refs = [...(task ? [task] : []), ...Array.from(body.matchAll(CLOSES), ([, value]) => value)];
-  return refs.some((value) => {
-    const target = parseIssueRef(value.startsWith('#') ? repo + value : value);
-    return target.ref.toLowerCase() === childRef.toLowerCase();
-  });
-}
-
-function linkedPulls(gh, issue) {
-  const references = readComments(gh, `repos/${issue.repo}/issues/${issue.number}/timeline`);
-  const seen = new Set();
-  const prs = [];
-  for (const event of references) {
-    const src = event.source?.issue;
-    if (event.event !== 'cross-referenced' || !src?.pull_request) continue;
-    const link = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(src.pull_request.url);
-    if (!link) throw new Error(`${issue.ref} 的关联 PR 地址无效`);
-    const [, repo, number] = link;
-    if (repo.toLowerCase() !== issue.repo.toLowerCase()) continue;
-    const ref = `${repo}#${number}`;
-    if (seen.has(ref)) continue;
-    seen.add(ref);
-    if (!matchesChildPull(src.body, repo, issue.ref)) continue;
-    const pr = gh(['api', `repos/${repo}/pulls/${number}`]);
-    prs.push({ ref, state: pr.state, merged: Boolean(pr.merged_at), head: pr.head?.sha, url: pr.html_url });
-  }
-  return prs.sort((a, b) => a.ref.localeCompare(b.ref));
-}
-
 function hasManualPassAfterHandoff(comments, handoffId) {
   return comments.some((comment) => {
     const author = comment.user?.login?.toLowerCase();
@@ -71,41 +35,6 @@ function hasManualPassAfterHandoff(comments, handoffId) {
     const firstLine = String(comment.body ?? '').split(/\r?\n/, 1)[0];
     return MANUAL_PASS_VERDICT.test(firstLine);
   });
-}
-
-function markScs(body, heading, checks) {
-  let section = '';
-  let inFence = false;
-  let inComment = false;
-  return body.split(/(?<=\n)/).map((line) => {
-    const visible = line.replace(/<!--.*?-->/g, '');
-    if (inComment || visible.includes('<!--')) {
-      inComment = !visible.includes('-->');
-      return line;
-    }
-    if (/^\s*```/.test(visible)) {
-      inFence = !inFence;
-      return line;
-    }
-    if (inFence) return line;
-    if (visible.startsWith('## ')) section = visible.slice(3).trim();
-    if (section !== heading) return line;
-    return line.replace(SC_CHECKBOX, (match, before, after, id) => {
-      if (!checks.has(id)) return match;
-      return `${before}${checks.get(id) ? 'x' : ' '}${after}`;
-    });
-  }).join('');
-}
-
-function computeStandaloneRevision(ref, rawBody, rootPrs, handoffs) {
-  const sections = splitSections(rawBody);
-  const section = sections.find(({ heading }) => /^(整体验收|验收标准)/.test(heading));
-  const { sc, manual } = toScList(section?.lines.join('\n'), ref);
-  const items = [...sc, ...manual];
-  const handoff = handoffs.at(-1)?.comment;
-  const latestHandoff = handoff && { id: handoff.id, body: handoff.body };
-  const body = markScs(rawBody, section.heading, new Map(items.map(({ id }) => [id, true])));
-  return hashObject({ ref, body, subIssues: [], prs: rootPrs, latestHandoff });
 }
 
 const REMINDER_MS = DAY_MS / 2;
@@ -306,7 +235,7 @@ export function scan(clientFor, {
             if (verdict && handoff.id <= verdict.id && DEDUP_RESULTS.has(latest.result) && latest.revision) {
               let sameRevision = false;
               try {
-                sameRevision = computeStandaloneRevision(root.ref, root.issue.body, prs, handoffs) === latest.revision;
+                sameRevision = computeRevision(root.ref, root.issue.body, [], handoffs, prs).revision === latest.revision;
               } catch (error) {
                 if (!(error instanceof PlanError)) throw error;
               }

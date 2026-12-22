@@ -66,6 +66,8 @@ node skills/build-accept/scripts/accept.mjs 'owner/repo#123' --pr 'owner/repo#45
 - 开着且已挂子 issue 全部关闭的 `[总]` issue；
 - BUILD 开出的独立 issue（无子 issue、评论含带 `acceptor_session` 的运行章程、关联 PR 已合并、有交接评论且尚未验收，覆盖开着以及被 PR `Closes` 自动关闭但未验收的独立 issue）。
 
+独立 issue 和子 issue 默认只关联同仓 PR。跨仓时在正文首行写 `> 独立 issue · 对应 1 个 PR（PR 在 upstream/project，指向 main）`，仓名也可用反引号包住。验收和到期提醒只额外收录该仓在时间线上引用本 issue 的 PR，且 PR 正文须写明 `任务 issue：team/tasks#5` 或 `Closes team/tasks#5` 等完整引用。单写 `#5` 指向 PR 所在仓。
+
 结果包含每个候选的 issue 引用和要送给 BUILD 的消息（每轮最多 3 条）。最新结论为「待上线后核」时只列到期行和演练做法。扫描脚本在 `BUILD_ACCEPT_STATE_DIR`（默认 `~/.claude/state/build-accept`）保存提醒摘要与时间，同一验收评论的同一组到期行 12 小时内只提醒一次。有新行到期时立即提醒。
 
 ## 看板同步
