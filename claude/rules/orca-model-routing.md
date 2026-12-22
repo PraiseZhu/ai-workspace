@@ -8,19 +8,17 @@
 
    | 角色 / 任务 | 路由 id |
    |---|---|
-   | BUILD 主会话 | `praise-build`（换岗另行启用） |
-   | 主控（lead）会话 | 全逻辑用 `praise-decide`，有界面或混合用 `praise-decide-opus` |
-   | developer：主控实际为 Neon | 只用 `praise-write-gpt`，不可用时换 Opus 5.6 主控 |
-   | developer：写界面或混合 | `praise-write-ui` |
-   | developer：写逻辑 | `praise-write-logic` |
-   | developer：小改动（单文件几行、无新逻辑） | `praise-small-ui` / `praise-small-logic`（仅限临时小改 Worker 与运维修复员；批准执行会话按执行类型用写档，不降小档） |
-   | 微信、飞书交来的活 | `praise-im`（仅 Gemini 4 Neon，不可用报错不换模） |
+   | lead | 逻辑 `praise-decide`，含界面/混合 `praise-decide-opus` |
+   | 界面/混合 | `praise-write-ui` |
+   | 逻辑 | `praise-write-logic` |
+   | 小改 Worker/运维修复员（单文件几行无新逻辑，批准执行禁用） | `praise-small-ui` / `praise-small-logic` |
+   | 微信/飞书 | 仅 `praise-im`（Gemini 4 Neon），失败停 |
    | reviewer：日常审查 | `praise-review` |
    | reviewer：高风险审查（安全/权限/迁移/发布与合并/跨仓大改） | `praise-review-deep` |
-   | reviewer：轻审（边界见第 12 条） | `praise-review-light`（未同步时回退 `praise-review`，只能升不能降） |
-   | tester：e2e / 电脑操控手测（三平台） | `praise-e2e` / `praise-handtest`（同屏单发、限 15 分钟，见 `global-rules/testing-standard.md`） |
+   | reviewer：轻审 | `praise-review-light`，缺则升标准 |
+   | 测试/手测 | `praise-e2e` / `praise-handtest`（三平台同屏单发≤15分钟，见 `global-rules/testing-standard.md`） |
 
-   合并不派 Orca（按 `rules-lib/pr-discipline.md`「合并」）；无裁决档（争议由主控判）；表中审查路由适用于 Antigravity 作者。Codex 作者按同档路由加 `-agy`，两边备用均为 Pi 国产模型。派前核对作者实际型号，登记前再核实际双方，同模型或同 harness 都拦截。
+   Neon 主控只派 `praise-write-gpt`，不可用换 Opus 主控。按实际回执派审及登记，同模型或同 harness 拦截。Antigravity 作者按表，Codex 作者审查加 `-agy`。争议主控判，合并不派 Orca（见 `rules-lib/pr-discipline.md`）。
 
 4. **视频工坊只用 `video-*`**（不与 PR 路由混用、不借 `praise-*`，细则见 `skills/video-studio/SKILL.md`「角色与路由约定」）。
 
@@ -32,4 +30,4 @@
 
 12. **准确度零下降红线与轻审边界**（2026-12-18 定）：`praise-review-light` 只承接零运行时风险的轻档 PR（纯普通文档、纯测试或 ≤30 行非可执行静态配置），凡涉及可执行源码、`SKILL.md`、`publish/**`、`sync/**` 或安全/权限/迁移/发布/CI 一律走 `praise-review` 或 `praise-review-deep`（只能升不能降）；主力开发路由（`praise-write-ui` / `praise-write-logic` / `praise-small-ui` / `praise-small-logic` / `praise-im`）、标准强审（`praise-review`）与高风险深审（`praise-review-deep` 守死 `xhigh`）的主力强模型绝不降档、不换成轻量国产模型；`praise-decide` 默认 `xhigh`（其中 Opus 来源 `high`）。
 
-13. **Claude 只给 BUILD 主会话和 lead（`praise-decide`、`praise-decide-opus`）用**。主控保留 30% 额度，BUILD 的 `praise-build` 不设保底；其余派工、定时任务、其他伙伴和 GitHub 跟进均不用 Claude，后备模型也遵守这条限制。四云底线见 `CLAUDE.md`「委派」。
+13. Claude 只给 BUILD 主会话和 lead（`praise-decide`、`praise-decide-opus`）用。主控留 30%，BUILD（`praise-build`）不限。其他路由含备用禁用 Claude。
