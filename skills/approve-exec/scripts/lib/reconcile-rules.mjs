@@ -520,7 +520,7 @@ export function isParked(labels) {
 }
 
 /** 计算章程 max_parallel 的当前占用状态与最近一次名额从满变空的时间（与 batch.mjs in_progress 口径一致）。 */
-function parallelSlotState(children, charter, at) {
+export function parallelSlotState(children, charter, at) {
   const limit = Number.isInteger(charter?.max_parallel) ? charter.max_parallel : null;
   if (limit === null) return { full: false, slotFreedAt: null };
   const atMs = ms(at);
@@ -919,4 +919,25 @@ export function toReport(facts) {
     ...rows.map((r) => `| ${r.ref} | ${r.pr ? `#${r.pr}` : '无记录'} | ${r.kind} | ${r.model} | ${cell(r.dev_h, ' 小时')} | ${cell(r.to_ready_h, ' 小时')} | ${cell(r.review_h, ' 小时')} | ${cell(r.merge_h, ' 小时')} | ${cell(r.review_rounds)} | ${cell(r.commits_after_pass)} | ${cell(r.out_of_scope)} | ${cell(r.prereview_rounds)} |`),
   ];
   return { rows, sessions, prs, markdown: lines.join('\n') };
+}
+
+// 定时宿主只允许投递。静默检查员回传 get_task_digest 的状态字段，
+// 这里不推测最后一句对话的含义，也不把一次查询失败等同于空闲。
+export function sessionDecision(digest, job, state = {}) {
+  if (!digest || digest.ok !== true || digest.session_id !== job.session) return 'missing';
+  const { phase, error } = digest;
+  if (digest.archived || digest.closed || digest.pending_question || digest.waiting_user ||
+      ['waiting-permission', 'waiting-answer', 'finished', 'archived', 'completed'].includes(phase)) return 'rest';
+  if (phase === 'running' || phase === 'provisioning' || digest.tool_in_flight || digest.running) return 'busy';
+  if (!['idle', 'errored', 'usage-limit'].includes(phase)) return 'missing';
+  if (digest.queue_paused || digest.queue_block || digest.queued_count > 0) return 'busy';
+  if (digest.queued_count !== 0 || digest.queue_paused !== false) return 'missing';
+  if (phase === 'idle') return job.expected && !state.idleSent ? 'resume' : 'rest';
+  if (phase === 'usage-limit' || /quota|usage[-_ ]limit|insufficient.balance|unauthori[sz]ed|invalid.api.key|auth.*(fail|expired)|401|额度|账号失效|登录过期/i.test(JSON.stringify(error))) {
+    if (state.reported) return 'hold';
+    return digest.suggested_route && !state.switched ? 'switch' : 'report';
+  }
+  if ((state.attempts || 0) < 2) return 'resume';
+  if (digest.pinned && state.reported) return 'hold';
+  return digest.pinned ? 'report' : 'replace';
 }

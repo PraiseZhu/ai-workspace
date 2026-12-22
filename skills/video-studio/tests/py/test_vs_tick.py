@@ -400,5 +400,16 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "NOT_FOUND")
 
 
+class WatchTest(TickTestBase):
+    def test_no_callback_is_missing_and_reports_once(self):
+        client = FakeClient()
+        jobs = [{"address": "watch", "role": "director", "build": "build", "ref": "film"}]
+        for i in range(5):
+            vs_tick.run_once(client=client, reconcile=lambda *_: {"watch": jobs, "due": []},
+                             mode="ring", now=T0 + i * 300, directory=self.tmp, env=self.env)
+        self.assertEqual(client.dispatched_to().count("build"), 1)
+        self.assertEqual([r["count"] for r in self.rows() if r.get("outcome") == "没查到"], [1, 2, 3, 4])
+
+
 if __name__ == "__main__":
     unittest.main()
