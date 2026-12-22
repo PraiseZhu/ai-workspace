@@ -81,7 +81,7 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
   }
   const isParentTitle = /^(?:\[总\]|【总】)/.test(String(issueTitle ?? ''));
   const nameWithoutTitle = name !== undefined && rootTitle === undefined && execKind == null;
-  const subs = childCount === 0 ? [] : readSubIssues(getClient(), repo, number);
+  const subs = childCount === 0 || (rootTitle !== undefined && !gh && childCount === undefined) ? [] : readSubIssues(getClient(), repo, number);
   const resolvedChildCount = childCount ?? subs.length;
   const needsOpus = subs.some(child =>
     /执行类型[：:\s]*(?:界面|前端|混合)/.test(child.body?.split('\n')[0] ?? ''));
