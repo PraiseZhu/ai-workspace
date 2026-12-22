@@ -535,7 +535,7 @@ _gh_flow_guard_check() {
             [ "$(_gh_flow_lower "$repo")" = "$(_gh_flow_lower "${ref%#*}")" ] || return 1
             command grep -Fxq "授权单放行 $base" "$body_file" || return 1
             [ "$_GH_RELEASE_UNDECLARED" = yes ] || return 1
-            basis="$(command node "$gates/../skills/approve-exec/scripts/charter.mjs" release --root "$ref" --target "$base" --evidence "$GH_RELEASE_EVIDENCE")" || return 1
+            basis="$(command node "$HOME/.claude/skills/approve-exec/scripts/charter.mjs" release --root "$ref" --target "$base" --evidence "$GH_RELEASE_EVIDENCE")" || return 1
             case "$basis" in
               照单做*) printf '%s\n' "$basis" >&2; _GH_BODY_GUARD_WHY="" ;;
               *) return 1 ;;

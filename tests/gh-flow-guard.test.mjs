@@ -426,7 +426,7 @@ for (const shellBin of getShellsToTest()) {
 for (const shellBin of getShellsToTest()) {
   test('发布分支误拦仅放行正文记录且章程匹配的一项 ' + shellBin, t => {
     const ctx = createSandbox(t);
-    const scripts = join(ctx.fakeHome, 'AI-Agent/Claude/capabilities/source/skills/approve-exec/scripts');
+    const scripts = join(ctx.fakeHome, '.claude/skills/approve-exec/scripts');
     mkdirSync(scripts, { recursive: true });
     const entry = { action: 'local-gate', repo: R[1], target: 'release/sample' };
     const charter = { merge: { auto_request: false, bases: [] }, conflict: { same_file: 'serial' },
