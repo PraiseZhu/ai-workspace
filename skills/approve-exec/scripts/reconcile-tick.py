@@ -410,7 +410,8 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 summary["lead_unreachable"].append({"root": row["root"], "ref": row["ref"], "error": extra["error"]})
             if outcome != "retry_next_round":
                 owner_note = _is_owner_note(action, row)
-                if owner_note and outcome in {"recorded", "rung"}:
+                early_delivered = outcome == "rung" and "|wake_lead|early:" in key
+                if early_delivered or (owner_note and outcome in {"recorded", "rung"}):
                     cache[key] = {"level": 0, "first_at": float(PERMANENT)}
                 elif outcome == "rung" and not _is_fallback_note(row, meta):
                     cache[key] = _make_cache_entry(0, now, meta)

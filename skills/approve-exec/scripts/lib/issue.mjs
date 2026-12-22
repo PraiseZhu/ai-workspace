@@ -301,6 +301,26 @@ export function parseDeps(text, selfRepo, selfRef, { legacyRoot = false } = {}) 
   return { hard, completed, after: after.filter((r) => !hard.includes(r)) };
 }
 
+// 括号说明只作用于同一句里的硬依赖，不能让别的依赖跳过裁决。
+export function dependencyNotes(text, repo, hard) {
+  const reasons = new Set();
+  const backports = new Set();
+  for (const line of text.split(/[；;。\n]/)) {
+    for (const [, clause, note] of line.matchAll(/([^（）()]+)[（(]([^（）()]+)[）)]/g)) {
+      const reason = note.trim();
+      if (!reason) continue;
+      const marker = /^回补\s*[:：]/.test(reason);
+      const refs = (s) => [...s.matchAll(DEP_REF_RE)].map(m => `${m[1] ?? repo}#${m[2]}`);
+      const named = refs(reason);
+      for (const ref of refs(clause).filter(r => hard.includes(r))) {
+        if (marker && (!named.length || named.includes(ref))) backports.add(ref);
+        if (!marker) reasons.add(ref);
+      }
+    }
+  }
+  return { backports: [...backports], unexplained: hard.filter(r => !reasons.has(r) && !backports.has(r)) };
+}
+
 const ISSUE_REFERENCE = /(?:https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+\/?|(?:[\w.-]+\/[\w.-]+)?#\d+)/.source;
 const DECLARED_PARENT = new RegExp(
   `^(?:[^·。，,]*?子\\s*issue[·，,：:\\s]+)?(?:属于\\s*)?(?:任务)?(?:总|父)\\s*issue(?:[：:]|\\s+)[\\s<\`]*?(${ISSUE_REFERENCE})`,

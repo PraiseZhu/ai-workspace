@@ -634,6 +634,12 @@ export function reconcile(facts) {
         }
       }
     }
+    if (s.stage === 'not_started' && !direct && !parallelFull && !child.ui_confirm
+        && charter?.early_start && child.deps?.early_heads?.length) {
+      add(child.ref, 'wake_lead', 'lead', 'early:' + child.deps.early_heads.join(','),
+        '可以预开工，复查 batch.mjs status 后用 brief --early 派发草稿任务');
+      continue;
+    }
     if (!rule || !stageSince) continue;
 
     if (s.stage === 'not_started') {

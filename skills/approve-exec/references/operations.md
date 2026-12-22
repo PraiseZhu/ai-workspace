@@ -27,8 +27,6 @@
 
 准备结果不算通过。正式实测只认最终提交，按原验收分工和时机重新打包验证。
 
-### 勾选子 issue 验收项
-
 **勾选子 issue 验收项。**
 
 lead 判通过时，把当前 head 有证据的子 issue SC 编号交给 `node scripts/batch.mjs mark-sc --issue <子 issue> --sc 1,3`。没有可勾项时跳过命令；脚本报错就先核对正文和裁决再继续。未实测的 `cindy-mac`、`cindy-windows`、`cindy-linux`、`paid` 项留空，交接前按以下流程分流：

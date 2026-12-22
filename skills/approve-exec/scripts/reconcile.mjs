@@ -23,7 +23,7 @@ import { selectCharter, toCharter } from './charter.mjs';
 import { EVENT_MARK_RE } from './event.mjs';
 import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress } from './lib/session-ref.mjs';
 import { DEADLINES, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
-import { BatchError, mergeDependencyBlockers } from './batch.mjs';
+import { BatchError, batchStatus, mergeDependencyBlockers } from './batch.mjs';
 
 export class ReconcileError extends Error {}
 const reject = (msg) => { throw new ReconcileError(msg); };
@@ -244,6 +244,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
     return activeGh(args);
   }, { owner: activeGh.owner, __login: activeGh.__login });
 
+  let earlyStatus;
   for (const child of facts.children) {
     if (online?.ownerOnly) continue;
     const { repo, number: issueNumber } = parseIssueRef(child.ref);
@@ -297,6 +298,15 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         });
         if (blockers.length > 0) {
           child.deps = { ready: false, blockers, last_merged_at: null };
+          if (facts.charter?.early_start && !child.ui_confirm) {
+            // 检查未完成时 gh pr checks 会非零退出，只影响对应的预开工资格。
+            earlyStatus ??= batchStatus({ gh, issueRef: rootRef });
+            const item = earlyStatus.items.find(i => i.ref === child.ref);
+            const heads = item?.early_upstreams?.map(u => u.head);
+            if (earlyStatus.dispatch_budget > 0 && heads?.length && heads.every(Boolean)) {
+              child.deps.early_heads = heads.sort();
+            }
+          }
         } else if (hard.length === 0) {
           child.deps = { ready: true, last_merged_at: null };
         } else {

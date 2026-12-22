@@ -131,6 +131,14 @@ class TickTest(unittest.TestCase):
         self.assertEqual({(row["outcome"], row["deliver_to"], row["deliver_message"]) for row in rows},
                          {(outcome, "fixture-device::owner-2650", call["message"]) for outcome in ("recorded", "rung")})
 
+    def test_early_once(self):
+        action = {**self.two[1], "key": "acme/app#12|wake_lead|early:abc"}
+        first, _ = self.run_once([action], "ring")
+        self.run_once([], "ring", now=NOW + 60)
+        second, _ = self.run_once([action], "ring", now=NOW + 25 * 3600)
+        third, _ = self.run_once([{**action, "key": action["key"] + "d"}], "ring", now=NOW + 26 * 3600)
+        self.assertEqual((first["rung"], second["rung"], third["rung"]), (1, 0, 1))
+
     def test_note_stays_deduped_after_twenty_five_hours(self):
         note = {**self.two[0], "key": "acme/app#11|note|n1"}
         first, _ = self.run_once([note, self.two[1]], "ring")
