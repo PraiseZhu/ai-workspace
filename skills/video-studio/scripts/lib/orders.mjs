@@ -8,7 +8,7 @@ import {
   readOrders,
   traceLineage,
 } from './audit.mjs';
-import { assertScopeCovered } from './approvals.mjs';
+import { assertScopeCovered, SUPPORTED_APPROVAL_VIDEO_MODELS } from './approvals.mjs';
 import { assertOrderBudgetAndModel, computeBudgetBalance } from './budget.mjs';
 import { buildShotContract, extractBibleRefShas, loadBible } from './contract.mjs';
 import {
@@ -38,7 +38,7 @@ export const BASE_VALID_STEPS = Object.freeze([
 
 export const REMOVED_STEPS = Object.freeze(['tts', 'asr']);
 
-export const SUPPORTED_VIDEO_MODELS = Object.freeze(['minimax-h3', 'seedance-2.5', 'kling-3']);
+export const SUPPORTED_VIDEO_MODELS = SUPPORTED_APPROVAL_VIDEO_MODELS;
 
 function parseEstimate(raw, flagName) {
   if (raw === undefined || raw === null || raw === '') return 0;
@@ -203,6 +203,18 @@ function checkModelLimits(videoModel, { withAudio, durationSec, editVideo, lipSy
       `${videoModel} 不支持对口型、往后续写或拿声音当输入`,
       { video_model: videoModel },
     );
+  }
+  if (model === 'kling-4.5-preview') {
+    const reasons = [];
+    if (!Number.isInteger(durationSec) || durationSec < 3 || durationSec > 45) {
+      reasons.push('时长须为 3 至 45 的整数秒');
+    }
+    if (withAudio) reasons.push('不能指定音轨');
+    if (editVideo) reasons.push('不能编辑已有视频');
+    if (reasons.length) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'MODEL_LIMIT',
+        `Kling 4.5 Preview：${reasons.join('、')}`, { video_model: videoModel, reasons });
+    }
   }
   if (model === 'minimax-h3') {
     const reasons = [];

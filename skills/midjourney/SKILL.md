@@ -10,7 +10,7 @@ description: 用户要用 Midjourney、MJ、Niji、Project Iris 查风格、sref
 ## 基本事实与红线
 
 - **默认按网页版准备**。未指定版本用 V9，用户指定 Niji 8 用 `--niji 8`。视频按 Video V1 处理。只查卡或准备配方时不打开网站、不上传图片、不调用 Mivo。
-- **用户明确指定 Mivo 时**才走第 5a 步。版本以 `aigc_ability get mivo.image.midjourney` 当次结果为准。Mivo 和网页不能互相自动回退。
+- **用户明确指定 Mivo 时**才走第 5a 步。版本以第 5a 步同一实例的实时能力为准。Mivo 和网页不能互相自动回退。
 - **网页模型与张数**见资源库 `docs/spec/`。
     - V9 不支持 `--q`、`--quality`、`--cref`、`--cw`、`--oref`、`--ow`、`--stop`、`--turbo` 和正文中的 `::` 多重权重。要保持人物或物体一致，使用网页 Edit Model，不能与 `--tile` 共用。
     - **单次任务产出张数（官方文档基准，网页 Draft 开关可持续生效）**：
@@ -137,17 +137,17 @@ node scripts/preflight.mjs --target mivo --ability _tmp/mivo-ability.json --kit 
 Mivo 预检退出码判读：
 - `0`：通过；直接采用输出 JSON 里的 `mivo_call.args`（版本与比例已移入 `extra` 并附 `payload.smarted=false`）。
 - `1`：不通过（如 sv4 风格码、Mivo 未开放版本、资源库未收录该版本规则、禁用参数、非法比例、图片 URL 风格参考、`--repeat`/`{a,b}` 等）；按错误修正，绝不提交；若为「资源库未收录该版本规则」，按第 5a 步停下来问用户。
-- `2`：能力文件缺失、解析失败、结构缺失或 `id` 不是 `mivo.image.midjourney`；立即停下报告，不猜默认值、不手拼请求。
+- `2`：能力文件缺失、解析失败、结构缺失或能力编号与所选协议不符；立即停下报告，不猜默认值、不手拼请求。
 
 ### 5. 出图与出视频（仅在用户当次要求时执行）
 
 #### 5a. Mivo 通道（仅用户明确指定时使用）
 
 按顺序做五件事：
-1. 调 `aigc_ability get` 查询 `mivo.image.midjourney`，将返回 JSON 原样存到 `Project Iris/_tmp/mivo-ability.json`（预检能识别插件返回的外壳，包含裸 schema、`{id, schema}` 与 `{ok, result:{id, schema}}`）。
+1. 在指定的同一插件实例核对工具。正式版用 `mivo_ability_search` 查询 `image.midjourney` 的 get 详情，保留完整的 `ok → result → capability` 返回。旧版用 `aigc_ability get` 查询 `mivo.image.midjourney`。把返回的 JSON 原样存到 `Project Iris/_tmp/mivo-ability.json`。不要手改编号、裁剪结构或切换实例。
 2. 用查到的版本跑 `node scripts/query.mjs ... --target mivo-<版本>` 挑兼容资源；有风格套装时改跑 `node scripts/query.mjs --kit <编号> --use <用途> --target mivo-<版本>`（第 3a 步）。
 3. 跑 `node scripts/preflight.mjs --target mivo --ability _tmp/mivo-ability.json --json "<prompt>"`（有套装时加 `--kit <编号> --use <用途>`），确认退出码为 `0`，并把 `hints` 原样转述给用户（第 4 步）。
-4. 用预检输出里的 `mivo_call.args` 调**一次** `aigc_run`，`originNeed` 填用户原话（不重试、不改写 `mivo_call.args`）。
+4. 只在已有本次授权且目标与协议一致时，用预检的 `mivo_call.args` 提交**一次**。正式入口仅适用 V9 常规文字生图，可选一个数字风格码和权重，须核对工具为 `mivo_generate`、`abilityId` 为 `image.midjourney`、`body.payload.smarted` 为 false。旧版仍用 `aigc_run`，`originNeed` 填用户原话。输出缺失、预检不兼容或参数不符即停，不重试、不手拼。
 5. 交给任务卡跟踪结果，不主动轮询。
 
 遇到以下三种情况，**立刻停下来问用户**（绝不绕过预检提交）：

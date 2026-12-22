@@ -21,6 +21,12 @@
 - 视频单（`--step video`）必须携带 `--video-model`（缺省返回退出码 `3`、`MISSING_VIDEO_MODEL`）。
 - 去重键为 `<shot>|<version>|<step>|<input_sha>`：同键已收取返回 `DUPLICATE_ORDER`（退出码 `3`），同键在途状态未知返回 `CHECK_ORDER_FIRST`（退出码 `3`）；超时补单须显式传 `--supersedes <原单号>`。
 
+### 明确选用 Kling 4.5 Preview
+
+在签批和下单时均使用 `--video-model kling-4.5-preview`。正式服务的能力名是 `--capability video.kling-4.5-preview`。该模型不改变既有项目的默认选择或预算。每次请求须按实际生成时长记账，传入 `--duration`（3 至 45 的整数秒）。剪辑时长如为 6.5 秒，可在批准额度内请求 7 秒，剪辑时再截取所需片段。
+
+沿用工坊的首帧来路和质检检查。服务支持可选尾帧，不能单独传尾帧。此入口不指定音轨、不接收音频输入、已有视频编辑、续写或对口型。原声和成片帧率在后期核对。
+
 ## 视频单 8 类输入门禁（均返回退出码 `3`）
 
 | 规则码 | 拦截条件 |
