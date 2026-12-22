@@ -433,7 +433,8 @@ test('CLI 读片子根目录；坏的 orders.jsonl 判失败（退出码 1），
   }
 });
 
-import { filmWatch, sessionDecision } from '../scripts/lib/reconcile-rules.mjs';
+import { sessionDecision } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
+import { filmWatch } from '../scripts/lib/reconcile-rules.mjs';
 
 test('导演、制作、验片只查已登记会话，原片订单只列未收，关卡等待不续跑', () => {
   const film = { status: 'active', codename: 'sample', directory: 'films/sample', director_session: 'dir',
