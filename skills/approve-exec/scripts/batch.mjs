@@ -426,12 +426,12 @@ export function childStatus({ gh, ref, issue, login, openPrsFor }) {
   return { ...base, state: 'dispatchable', reason: '依赖都已合入，可以开工' };
 }
 
-export function batchStatus({ gh, issueRef }) {
+export function batchStatus({ gh, issueRef, owner = undefined }) {
   const { root, children } = readRoot(gh, issueRef);
   if (!children.length && /^\[总\]/.test(root.issue.title ?? '')) reject(`${root.ref} 是总 issue 却没有挂子 issue：先「开 issue」把子 issue 挂上`);
   const parent = declaredParent(root.issue.body, root.repo);
   const sources = children.length ? children : [{ repo: root.repo, issue: root.issue }];
-  const login = ghAuthors(gh);
+  const login = ghAuthors(gh, owner);
   const openByRepo = new Map();
   const openPrsFor = (repo) => {
     const key = repo.toLowerCase();

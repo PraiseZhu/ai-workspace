@@ -300,7 +300,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
           child.deps = { ready: false, blockers, last_merged_at: null };
           if (facts.charter?.early_start && !child.ui_confirm) {
             // 检查未完成时 gh pr checks 会非零退出，只影响对应的预开工资格。
-            earlyStatus ??= batchStatus({ gh, issueRef: rootRef });
+            earlyStatus ??= batchStatus({ gh, issueRef: rootRef, owner: online?.login });
             const item = earlyStatus.items.find(i => i.ref === child.ref);
             const heads = item?.early_upstreams?.map(u => u.head);
             if (earlyStatus.dispatch_budget > 0 && heads?.length && heads.every(Boolean)) {

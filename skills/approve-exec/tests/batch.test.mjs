@@ -2092,3 +2092,19 @@ test('#461 SC4 回补、版本号旧写法只提示不改变状态，新写法�
   const detached = statusFor('等 #3188 合进 main 再开工。回补：#3188 检查通过即可先开 Draft');
   assert.equal(stateOf(detached, 13).state, 'invalid');
 });
+
+test('#461 多条依赖的标记和原因只作用于紧邻子句，保留括号内部标点', async () => {
+  const { dependencyNotes, parseDeps } = await import('../scripts/lib/issue.mjs');
+  const notes = text => dependencyNotes(text, REPO, parseDeps(text, REPO, ref(13)).hard);
+  for (const sep of ['，', ',', '、']) {
+    const pair = '等 #11 合进 main 再开工' + sep + '等 #12 合进 main 再开工';
+    assert.deepEqual(notes(pair + '（回补：检查通过即可先开 Draft）'), { backports: [ref(12)], unexplained: [ref(11)] });
+    assert.deepEqual(notes(pair + '（要用新接口）'), { backports: [], unexplained: [ref(11)] });
+  }
+  const joint = '等 #11、#12 合进 main 再开工（回补：#11 检查通过；合入后再取提交。）';
+  assert.deepEqual(notes(joint), { backports: [ref(11)], unexplained: [ref(12)] });
+  const explicit = REPO.toUpperCase() + '#11';
+  assert.deepEqual(notes('等 ' + explicit + ' 合进 main 再开工（回补：#11 检查通过。合入后再取提交）'),
+    { backports: [explicit], unexplained: [] });
+  assert.deepEqual(notes('等 #11 合进 main 再开工（需要接口；见 #12）'), { backports: [], unexplained: [] });
+});
