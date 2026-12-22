@@ -14,7 +14,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { stripBuildDispatchFooterLines } from './lib/build-dispatch-footer.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
-import { declaredParent, parseIssueRef, parseRepairRequest } from './lib/issue.mjs';
+import { declaredParent, parseIssueRef, parseRepairRequest, splitSections } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readComments } from './lib/github.mjs';
 import {
   assertNoSensitiveIds,
@@ -53,10 +53,10 @@ export function validAuthorization(a) {
 }
 
 export function authorizationFromBody(body) {
-  const parts = String(body).split(/^## 授权单[ \t]*\r?$/m);
-  if (parts.length !== 2) return null;
+  const parts = splitSections(body).filter(section => section.heading === '授权单');
+  if (parts.length !== 1) return null;
   try {
-    const a = JSON.parse(parts[1].split(/^## /m)[0].trim());
+    const a = JSON.parse(parts[0].lines.join('\n'));
     return validAuthorization(a) ? a : null;
   } catch { return null; }
 }
@@ -65,7 +65,9 @@ export function authorizationFromBody(body) {
 export function decideAuthorization(a, request) {
   if (!validAuthorization(a) || a.revoked || !request) return null;
   const { action, repo, target, evidence: f } = request;
-  const index = a.entries.findIndex(e => e.action === action && e.repo === repo && e.target === target);
+  if (typeof repo !== 'string') return null;
+  const index = a.entries.findIndex(e => e.action === action
+    && e.repo.toLowerCase() === repo.toLowerCase() && e.target === target);
   if (index < 0 || !f || !['weakenTests', 'skipReview', 'failedCheck', 'overBudget',
     'irreversibleDelete', 'forceMain', 'outsideMessage'].every(k => f[k] === false)) return null;
   let ok = false;

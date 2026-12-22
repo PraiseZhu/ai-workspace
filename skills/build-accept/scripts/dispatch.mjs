@@ -14,7 +14,6 @@ import { isMain, parseArgs } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue, readPrFileEntries, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseDeps, parseIssueRef, sectionText, splitSections, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
-import { execFileSync } from 'node:child_process';
 import { authorizationFromBody, read as readCharterApi } from '../../approve-exec/scripts/charter.mjs';
 import { batchStatus, confirmedMerged } from '../../approve-exec/scripts/batch.mjs';
 import { linkedPulls, linkedPullsFromGraphql } from './accept.mjs';
@@ -313,18 +312,13 @@ function isChildBoardItem(item) {
  * SC1 选候选纯函数（可注入 readCharter / readBatchStatus 做完整单测）。
  * 返回 { candidates, excluded, activeRoots, needs_format, needs_ui_mockup }。
  */
-// 按主线首次引入预查的提交时间划分新旧单，避免开发期间提前拦老单。
-function effectiveDate() {
-  try {
-    return execFileSync('git', ['log', '--first-parent', '--diff-filter=A', '-1', '--format=%cI',
-      '--', 'skills/open-issue/scripts/preflight.mjs'],
-    { cwd: join(import.meta.dirname, '../../..'), encoding: 'utf8' }).trim();
-  } catch { return ''; }
-}
+// 固定规则版本分界，完整仓、浅克隆与安装副本使用同一时间。
+const AUTHORIZATION_EFFECTIVE = '2026-12-23T00:00:00Z';
 
-export function checkDispatchAuthorization(body, createdAt, effective) {
+export function checkDispatchAuthorization(body, createdAt, effective = AUTHORIZATION_EFFECTIVE) {
   if (authorizationFromBody(body)) return;
-  if (Date.parse(createdAt) < Date.parse(effective)) return;
+  const cutoff = Date.parse(effective);
+  if (Date.parse(createdAt) < (Number.isFinite(cutoff) ? cutoff : Date.parse(AUTHORIZATION_EFFECTIVE))) return;
   throw new Error('缺少有效的「授权单」段，请补齐开工卡确认的 entries 和开关');
 }
 
@@ -1239,16 +1233,16 @@ export function runDispatch({
     return isOpen;
   };
 
-  const effective = effectiveDate();
   const enrichedCandidates = selection.candidates.map((cand) => {
     let extracted;
     try {
       const { root, children } = readRoot(ghByOwner(cand.repo.split('/')[0]), cand.ref);
-      checkDispatchAuthorization(root.issue.body, root.issue.created_at ?? cand.createdAt, effective);
+      checkDispatchAuthorization(root.issue.body, root.issue.created_at ?? cand.createdAt);
       extracted = extractScopesAndDepsFromRoot(root, children);
     } catch (error) {
-      depLookupFailedByRef[cand.ref] = `读取候选范围/依赖失败：${error?.message ?? String(error)}`;
-      return cand;
+      selection.excluded.push({ ref: cand.ref, title: cand.title, reason: 'authorization_unverified',
+        detail: `读取候选范围/授权单失败：${error?.message ?? String(error)}` });
+      return null;
     }
     const mergedDeps = [...new Set([...(cand.dependencies ?? []), ...extracted.dependencies])];
     const candidateOpen = new Set();
@@ -1266,7 +1260,7 @@ export function runDispatch({
       dependencies: mergedDeps,
       openIssueRefs: candidateOpen,
     };
-  });
+  }).filter(Boolean);
 
   // 加载候选涉及仓库的仓库卡（热文件）与每仓合并口阀门①（按小写去重，保留原始大小写展示）
   const candidateRepos = new Map();

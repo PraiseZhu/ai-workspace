@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
+import { splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
 import { pathToFileURL } from 'node:url';
 
 const verdict = bad => bad === true ? '要用户点' : bad === false ? '没事' : '查不到';
@@ -15,7 +16,7 @@ export function preflight(f) {
   const recognized = base && (/^(main|integration\/issue-[1-9]\d*)$/.test(base)
     || (/^release\/\S+$/.test(base) && f.declared === base));
   const checks = [
-    ['修改自动检查', paths ? f.files.some(p => /^(?:\.\/)?(?:\.github\/(?:ci|workflows|actions)(?:\/|$)|\.gitlab-ci\.yml$)/.test(p)) : undefined],
+    ['修改自动检查', paths ? f.files.some(p => /^(?:\.\/)?(?:\.github\/(?:ci|workflows|actions|\*{1,2})(?:\/|$)|\.gitlab-ci\.yml$)/.test(p)) : undefined],
     ['自动检查和额度', anyRisk(missing(f.ci), missing(f.quota))],
     ['已停运的必过检查', f.retired],
     ['目标分支', anyRisk(missing(recognized), missing(f.branchExists))],
@@ -42,11 +43,14 @@ export function inspect(ref, facts = {}, read = get) {
   const issue = number && read(root + '/issues/' + number);
   if (number && (issue?.state !== 'open' || issue.pull_request)) throw new Error('读不到打开的任务单');
   const body = issue?.body ?? '';
-  const declared = body.split('\n')[0].match(/PR 指向\s*`?([^\s`）)]+)/)?.[1];
+  const declared = !number ? facts.declared : body.split('\n')[0].match(/PR 指向\s*`?([^\s`）)，,；;。]+)/)?.[1];
   const base = facts.base ?? declared ?? read(root)?.default_branch;
   const branch = base && read(root + '/branches/' + encodeURIComponent(base));
-  const scope = body.split(/^## 范围.*$/m)[1]?.split(/^## /m)[0] ?? '';
-  const files = facts.files ?? [...scope.matchAll(/`([^`\n]+)`/g)].map(m => m[1]);
+  const scope = splitSections(body).find(s => s.heading.startsWith('范围'))?.lines ?? [];
+  const files = facts.files ?? scope.filter(line => !/^\s*[-*]\s*(不做|分工)\s*[:：]/.test(line))
+    .flatMap(line => [...line.matchAll(/`([^`\n]+)`/g)].map(m => m[1]));
+  const format = typeof facts.prBody === 'string' && !/^任务 issue：[^\s/]+\/[\w.-]+#[1-9]\d*\s*$/m.test(facts.prBody)
+    ? false : facts.format;
   const workflows = read(root + '/actions/workflows?per_page=100');
   const ci = workflows?.workflows?.some(w => w.state === 'active') ? true
     : workflows?.total_count === workflows?.workflows?.length && Array.isArray(workflows?.workflows) ? false : undefined;
@@ -65,7 +69,7 @@ export function inspect(ref, facts = {}, read = get) {
       if (stat.isFile()) return stat.size > 1024 * 1024;
     } catch { /* 新文件或范围模式没有实测大小 */ }
   });
-  return preflight({ ...facts, base, declared, files, ci, quota: locked ? false : facts.quota,
+  return preflight({ ...facts, base, declared, files, ci, format, quota: locked ? false : facts.quota,
     branchExists: branch?.name === base && base ? true : undefined, retired,
     oversize: sizes.includes(true) ? true : facts.oversize ?? (sizes.length ? anyRisk(...sizes) : undefined) });
 }

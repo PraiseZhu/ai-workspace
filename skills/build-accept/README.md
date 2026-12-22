@@ -203,3 +203,5 @@ node skills/build-accept/scripts/main-red.mjs draft <运行号> --kind dispatch 
 - **输出脱敏**：`facts` 与 `draft` 输出不带令牌；`draft` 仅使用结构化摘要或经校验的人话原因，拒绝令牌、本机路径与会话 ID，不引用任何作业日志原文。
 
 先读 [上岗包](../build-accept/references/onboarding.md)。开工卡里用户当次确认的授权单只限本任务、仓库和具体操作。按章程逐条核实，匹配且证据齐全才照单做并记条号。未覆盖、读不懂或收回授权后恢复逐项问。管理员合并和改 CI 两个开关默认关。不得放宽失败的测试、审查或自动检查，不得超支、不可逆删除、强推主干或代用户越权外发。 收到点名先按 approve-exec/README.md 复查最新章程。
+
+派单按任务创建时间划分，授权单规则的生效时间由 dispatch.mjs 中的 AUTHORIZATION_EFFECTIVE 固定（2026-12-23 00:00 UTC）。生效前的任务不追补，生效后的任务在 excluded 中列出缺失项。所有安装副本使用同一个分界，不依赖 Git 历史。
