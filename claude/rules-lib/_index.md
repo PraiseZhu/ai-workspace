@@ -24,6 +24,7 @@
 | [distribution.md](distribution.md) | 目录与文件放置、规则与技能装配、跨机同步 |
 | [env-pitfalls.md](env-pitfalls.md) | 设备工具预检、GitHub 身份、终端或工具问题 |
 | [mivo.md](mivo.md) | Mivo PR 生命周期或服务器操作、插件打包验版或画布出图前 |
+| [visual-creative.md](visual-creative.md) | 出图、改图、角色形象等视觉创作，或转派这类任务 |
 | [code-style.md](code-style.md) | 无项目约定时新增或实质改写代码 |
 | [agent-dispatch-detail.md](agent-dispatch-detail.md) | Claude 专用子代理、X/Twitter 和派工网关 |
 | [orca-model-routing-detail.md](orca-model-routing-detail.md) | 跨电脑新建执行会话、点名模型、排查和修改路由 |
