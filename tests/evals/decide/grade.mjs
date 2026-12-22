@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { isMain } from '../../../skills/approve-exec/scripts/lib/common.mjs';
 import { questions } from './questions.mjs';
 
 export function paper() {
@@ -29,7 +29,7 @@ export function grade(...sheets) {
   };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === '--paper') console.log(JSON.stringify(paper()));
   else {

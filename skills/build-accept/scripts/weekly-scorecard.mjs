@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 
 function time(value) {
   if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) throw new Error('时间无效');
@@ -40,23 +40,25 @@ function firstPass(rows, start) {
   return rate(results);
 }
 
-function referencedRoot(text, roots) {
-  // 同一批次只含一个仓的总单。明确标为 PR 的引用不能当成总单。
+function referencedRoot(text, roots, repo) {
   const refs = new Set();
-  for (const m of text.matchAll(/(?:#|\/issues\/)(\d+)\b/giu)) {
-    if (/PR\s*$/i.test(text.slice(0, m.index))) continue;
-    refs.add(Number(m[1]));
+  const reference = /(?:(?:https?:\/\/github\.com\/)?([\w.-]+\/[\w.-]+))?(?:#|\/issues\/)(\d+)\b/giu;
+  for (const m of text.matchAll(reference)) {
+    if (/PR\s*[:：]?\s*$/i.test(text.slice(0, m.index))) continue;
+    // 带仓名的引用必须核实仓库，避免外仓同号落到本仓。
+    if (m[1] && m[1].toLowerCase() !== repo?.toLowerCase()) return;
+    refs.add(Number(m[2]));
   }
   if (refs.size === 1) return roots.get([...refs][0]);
 }
 
-export function scorecard({ roots, questions, mivo }) {
+export function scorecard({ roots, questions, mivo, repo }) {
   const byId = index(roots);
   index(mivo);
   const asked = new Set();
   const unknown = [];
   for (const [i, q] of questions.entries()) {
-    const root = referencedRoot(q.text, byId);
+    const root = referencedRoot(q.text, byId, repo);
     const at = time(q.at);
     if (!root) unknown.push(i + 1);
     else if (at >= time(root.openedAt) && (root.closedAt == null || at <= time(root.closedAt))) asked.add(root);
@@ -78,6 +80,6 @@ export function scorecard({ roots, questions, mivo }) {
   ].join('\n');
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   console.log(scorecard(JSON.parse(readFileSync(0, 'utf8'))));
 }

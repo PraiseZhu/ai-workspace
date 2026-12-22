@@ -33,3 +33,18 @@ test('空样本不报 0%，损坏的时间和结论不当作失败或成功', ()
   assert.throws(() => scorecard({ roots, questions: [], mivo: [{ ...mivo[0], readyAt: null }] }), /时间/);
   assert.throws(() => scorecard({ roots, questions: [], mivo: [{ ...mivo[0], decisions: [{ at: at(4) }] }] }), /结论/);
 });
+
+test('区分仓库同号、总单链接和带仓名的 PR', () => {
+  const questions = [
+    '总单 #1，关联 PR demo/other#2',
+    'PR demo/home#2',
+    'demo/other#2',
+    'https://github.com/demo/other/issues/3',
+    'https://github.com/demo/home/issues/1',
+    'DEMO/home#1',
+  ].map(text => ({ text, at: at(2) }));
+  const page = scorecard({ repo: 'demo/home', roots, questions, mivo });
+  assert.match(page, /未归属.*2、3、4$/);
+  assert.match(page, /没找过用户 .*67%（2\/3）/);
+  assert.match(scorecard({ roots, questions: [questions[2]], mivo }), /未归属.*1$/);
+});

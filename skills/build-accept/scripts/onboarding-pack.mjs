@@ -1,5 +1,5 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { randomUUID } from 'node:crypto';
 
 function source(name, file) {
@@ -38,6 +38,6 @@ export function buildPack(devices, grant, tasks, output, guide = new URL('../ref
   renameSync(temp, output);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   buildPack(...process.argv.slice(2, 6));
 }

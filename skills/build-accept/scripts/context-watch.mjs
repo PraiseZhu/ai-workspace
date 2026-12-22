@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 
 export function watch({ tokens, running }, file) {
   if (!Number.isSafeInteger(tokens) || tokens < 0) throw new Error('读不到上下文用量');
@@ -28,7 +28,7 @@ export function watch({ tokens, running }, file) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   const message = watch(JSON.parse(readFileSync(0, 'utf8')), process.argv[2]);
   if (message) console.log(message);
 }
