@@ -89,3 +89,12 @@ test('真实接口形状，工作流、停运名单与额度来自不同证据',
   });
   assert.deepEqual(results.slice(1, 4).map(x => x.result), ['要用户点', '要用户点', '没事']);
 });
+
+test('不做和分工跳过整个缩进列表，再遇同级做项恢复扫描', () => {
+  const lines = ['## 范围', '- 做：`src/a`', '- 不做：', '', '  - 不涉及自动检查',
+    '    - `.github/**`', '- 分工：', '  - 对方负责 `.github/ci/outside`'];
+  const read = path => path.includes('/issues/') ? { state: 'open', body: lines.join('\n') } : null;
+  assert.equal(inspect('example/demo#1', {}, read)[0].result, '没事');
+  lines.push('- 做：', '  - `.github/ci/inside`');
+  assert.equal(inspect('example/demo#1', {}, read)[0].result, '要用户点');
+});

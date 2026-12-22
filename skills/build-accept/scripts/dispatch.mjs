@@ -1065,6 +1065,9 @@ export function formatDispatchSummary(report) {
     `本轮派发 ${report.toDispatch.length} 条${report.toDispatch.length ? `（${report.toDispatch.map((d) => d.ref).join('、')}）` : ''}`,
     `排队等待 ${report.queued.length} 条`,
   ];
+  for (const entry of report.excluded ?? []) {
+    if (entry.reason === 'authorization_unverified') parts.push(`${entry.ref} ${entry.detail}`);
+  }
   const needsFormat = Array.isArray(report.needs_format) ? report.needs_format : [];
   if (needsFormat.length > 0) {
     parts.push(`待补格式 ${needsFormat.length} 条（${needsFormat.map((n) => n.ref).join('、')}）`);
@@ -1234,14 +1237,19 @@ export function runDispatch({
   };
 
   const enrichedCandidates = selection.candidates.map((cand) => {
-    let extracted;
+    let extracted, root, children;
     try {
-      const { root, children } = readRoot(ghByOwner(cand.repo.split('/')[0]), cand.ref);
-      checkDispatchAuthorization(root.issue.body, root.issue.created_at ?? cand.createdAt);
+      ({ root, children } = readRoot(ghByOwner(cand.repo.split('/')[0]), cand.ref));
       extracted = extractScopesAndDepsFromRoot(root, children);
     } catch (error) {
+      depLookupFailedByRef[cand.ref] = `读取候选范围/依赖失败：${error?.message ?? String(error)}`;
+      return cand;
+    }
+    try {
+      checkDispatchAuthorization(root.issue.body, root.issue.created_at ?? cand.createdAt);
+    } catch (error) {
       selection.excluded.push({ ref: cand.ref, title: cand.title, reason: 'authorization_unverified',
-        detail: `读取候选范围/授权单失败：${error?.message ?? String(error)}` });
+        detail: error.message });
       return null;
     }
     const mergedDeps = [...new Set([...(cand.dependencies ?? []), ...extracted.dependencies])];

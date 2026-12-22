@@ -563,7 +563,9 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
       'api repos/PraiseZhu/ai-workspace/pulls?state=open&per_page=100&page=1': [],
       'api repos/PraiseZhu/ai-workspace/pulls?state=open&per_page=100': [],
     };
+    let failOnRead = 0;
     const fakeGh = (args) => {
+      if (args[1]?.includes('/sub_issues?') && --failOnRead === 0) throw new Error('HTTP 502');
       const key = args.join(' ');
       if (key in ghFixtures) return ghFixtures[key];
       throw new Error(`unexpected gh: ${key}`);
@@ -592,6 +594,12 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
     assert.match(blocked.excluded.find(row => row.reason === 'authorization_unverified').detail, /授权单/);
     root.body += '\n## 授权单\n{"entries":[]}';
     assert.equal(dispatch().toDispatch.length, 1);
+    failOnRead = 2; // 选单检查成功，随后读取候选范围失败。
+    const unavailable = dispatch();
+    assert.equal(unavailable.toDispatch.length, 0);
+    assert.equal(unavailable.queued.length, 1);
+    assert.match(unavailable.summaryText, /HTTP 502/);
+    assert.ok(!unavailable.excluded.some(row => row.reason === 'authorization_unverified'));
     assert.equal(report.dryRun, true);
     assert.equal(report.toDispatch.length, 1);
     assert.equal(report.toDispatch[0].ref, 'PraiseZhu/ai-workspace#601');

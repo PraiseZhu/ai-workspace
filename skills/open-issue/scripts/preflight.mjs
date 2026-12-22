@@ -47,7 +47,15 @@ export function inspect(ref, facts = {}, read = get) {
   const base = facts.base ?? declared ?? read(root)?.default_branch;
   const branch = base && read(root + '/branches/' + encodeURIComponent(base));
   const scope = splitSections(body).find(s => s.heading.startsWith('范围'))?.lines ?? [];
-  const files = facts.files ?? scope.filter(line => !/^\s*[-*]\s*(不做|分工)\s*[:：]/.test(line))
+  let excludedIndent = Infinity;
+  const files = facts.files ?? scope.filter(line => {
+    if (!line.trim()) return false;
+    const indent = line.length - line.trimStart().length;
+    if (indent > excludedIndent) return false;
+    const skip = /^\s*[-*]\s*(不做|分工)\s*[:：]/.test(line);
+    excludedIndent = skip ? indent : Infinity;
+    return !skip;
+  })
     .flatMap(line => [...line.matchAll(/`([^`\n]+)`/g)].map(m => m[1]));
   const format = typeof facts.prBody === 'string' && !/^任务 issue：[^\s/]+\/[\w.-]+#[1-9]\d*\s*$/m.test(facts.prBody)
     ? false : facts.format;
