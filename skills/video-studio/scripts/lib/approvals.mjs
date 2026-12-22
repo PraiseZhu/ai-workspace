@@ -44,7 +44,7 @@ import {
 export const VALID_GATES = Object.freeze(['g0', 'g1', 'g2', 'g3', 'budget', 'egress', 'scope', 'shotmodel']);
 export const VALID_DECISIONS = Object.freeze(['pass', 'change']);
 export const SIGNING_DOMAIN = 'video-studio-approval-v1';
-export const SUPPORTED_APPROVAL_VIDEO_MODELS = Object.freeze(['minimax-h3', 'seedance-2.5', 'kling-3']);
+export const SUPPORTED_APPROVAL_VIDEO_MODELS = Object.freeze(['minimax-h3', 'seedance-2.5', 'kling-3', 'kling-4.5-preview']);
 
 // 发给用户拍板的四类请求：定画风（g0）、看样（g2）、交片（g3）、加预算（budget）。必须带图片或视频。
 export const USER_GATES = Object.freeze(['g0', 'g2', 'g3', 'budget']);

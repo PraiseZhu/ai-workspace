@@ -709,3 +709,45 @@ test('#405 SC3/4 备用模型不重签，名单外只放行签过的镜头', () 
     tmp.cleanup();
   }
 });
+
+test('Kling 4.5 Preview uses the signed model and bills only valid integer durations', () => {
+  const tmp = createTempEnv('vs-kling45-');
+  try {
+    const model = 'kling-4.5-preview';
+    const fx = setupCompliantVideoFixture(tmp.root, tmp.env, { videoModel: model, shotIds: ['S17', 'S18'] });
+    const run = (args, expected = 0, code) => {
+      const result = fx.runVs([...args, '--film', fx.filmDir, '--json'], tmp.env);
+      assert.equal(result.status, expected, result.stdout + result.stderr);
+      const data = JSON.parse(result.stdout);
+      if (code) assert.equal(data.code, code);
+      return data;
+    };
+    run(['gate', 'verify', '--gate', 'g1']);
+    const req = ['gate', 'request', '--gate', 'g1', '--videos', '1', '--video-sec', '5'];
+    for (const alias of ['kling-4.5', 'video.kling-4.5-preview']) {
+      run([...req, '--video-model', alias], 3, 'INVALID_VIDEO_MODEL');
+    }
+    const order = (shot, seconds, id = model) => ['order', 'add', '--order', 'trial-' + shot, '--shot', shot,
+      '--step', 'video', '--maker-model', 'test', '--video-model', id, '--input', fx.kf4k,
+      '--duration', String(seconds), '--capability', 'video.kling-4.5-preview'];
+    const ledger = () => readFileSync(join(fx.filmDir, 'orders.jsonl'), 'utf8');
+    const before = ledger();
+    for (const seconds of [2, 3.5, 46]) run(order('S17', seconds), 3, 'MODEL_LIMIT');
+    for (const flag of ['--with-audio', '--edit-video', '--audio-input', '--lip-sync', '--extend-video']) {
+      run([...order('S17', 3), flag], 3, 'MODEL_LIMIT');
+    }
+    run(order('S17', 5, 'kling-3'), 3, 'MODEL_NOT_APPROVED');
+    assert.equal(ledger(), before);
+    run(order('S17', 45));
+    const after = ledger();
+    run(order('S18', 6), 3, 'NO_BUDGET');
+    assert.equal(ledger(), after);
+    run(order('S18', 3));
+    const rows = ledger().slice(before.length).trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(rows.map(r => [r.video_model, r.duration_sec]), [[model, 45], [model, 3]]);
+    const balance = run(['order', 'check', '--ledger', 'mivo']);
+    assert.equal(balance.remaining.video_sec, 2);
+  } finally {
+    tmp.cleanup();
+  }
+});
