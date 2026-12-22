@@ -124,7 +124,7 @@ _gh_body_guard_check() {
 # gh 流程检查（PraiseZhu/ai-workspace#176，2026-12-12）：开 PR、转正式、合并、点批准这 4 个动作，
 # 在 owner 为 PraiseZhu、xindong 的仓里先过门禁再放行：
 #   - gh pr create：必须 --body-file；正文要有「任务 issue：owner/repo#号」行；依次跑 check-pr-issue.sh、
-#     check-pr-body.sh --stage open；Mivo 两个仓必须 --draft；--base 只能是 main 或 integration/issue-<号>。
+#     check-pr-body.sh --stage open；Mivo 两个仓必须 --draft；--base 支持 main、integration/issue-<号> 和任务首行指定的发布分支。
 #   - gh pr ready：跑 check-pr-body.sh --stage ready <owner/repo#PR号> <issue>（--undo 不查）。
 #   - gh pr merge：全部检查跑完且是 SUCCESS/NEUTRAL/SKIPPED，mergeStateStatus 是 CLEAN/HAS_HOOKS；
 #     --admin 要 GH_MERGE_ADMIN_OK=1（带授权的 admin 合并不再看 mergeStateStatus，检查仍要全绿）。
@@ -282,6 +282,29 @@ _gh_flow_pr_view() {
 
 _gh_flow_issue_line() {
   command sed -n 's/^任务 issue：[[:space:]]*\([^#[:space:]]*\/[^#[:space:]]*#[0-9][0-9]*\).*/\1/p' "$@" 2>/dev/null | command head -n 1
+}
+
+# 只认关联 issue 的首行。先检查读取退出码，避免把失败时残留的输出当成授权。
+_gh_flow_release_base() {
+  local issue_ref="$1" target="$2" issue_json=""
+  _GH_FLOW_NEXT="gh issue view ${issue_ref##*#} -R ${issue_ref%#*} --json body"
+  if ! command git check-ref-format "refs/heads/$target" >/dev/null 2>&1; then
+    _GH_BODY_GUARD_WHY="--base $target 不是有效的发布分支名。"
+    return 1
+  fi
+  if ! issue_json="$(_gh_route_exec issue view "${issue_ref##*#}" -R "${issue_ref%#*}" --json body 2>/dev/null)"; then
+    _GH_BODY_GUARD_WHY="读不到关联 issue $issue_ref，无法核对 --base $target。"
+    return 1
+  fi
+  if ! printf '%s\n' "$issue_json" | command jq -es --arg base "$target" '
+    length == 1 and (.[0].body | split("\n")[0] |
+      ([scan("PR[[:blank:]]*指向")] | length == 1) and
+      ([capture("(?:^|[（(·，,：:>[:space:]])PR[[:blank:]]*指向[[:blank:]]*(?<target>[^　[:space:]），,；;。)]+)(?=$|[[:space:]），,；;。)])").target]
+        | . == [$base] or . == [("`" + $base + "`")]))
+  ' >/dev/null 2>&1; then
+    _GH_BODY_GUARD_WHY="关联 issue $issue_ref 首行须明确且唯一写明「PR 指向 $target」，未声明、无法解析或与 --base 不符。"
+    return 1
+  fi
 }
 
 # Returns 0 when the gh call may run; 1 with _GH_BODY_GUARD_WHY set when it must be refused.
@@ -498,18 +521,24 @@ _gh_flow_guard_check() {
           fi
           ;;
       esac
-      if [ -n "$base" ] && [ "$base" != "main" ]; then
-        case "$base" in
-          integration/issue-*) issue_no="${base#integration/issue-}" ;;
-        esac
-        case "$issue_no" in
-          ''|*[!0-9]*)
-            _GH_BODY_GUARD_WHY="--base $base 不合规：只能是 main 或 integration/issue-<号>。"
-            _GH_FLOW_NEXT="gh repo view${repo_arg# --repo} --json defaultBranchRef"
-            return 1
-            ;;
-        esac
-      fi
+      case "$base" in
+        ''|main) ;;
+        release/?*)
+          _gh_flow_release_base "$ref" "$base" || return 1
+          ;;
+        *)
+          case "$base" in
+            integration/issue-*) issue_no="${base#integration/issue-}" ;;
+          esac
+          case "$issue_no" in
+            ''|*[!0-9]*)
+              _GH_BODY_GUARD_WHY="--base $base 不合规：只能是 main、integration/issue-<号> 或关联 issue 首行指定的 release/<线>。"
+              _GH_FLOW_NEXT="gh repo view${repo_arg# --repo} --json defaultBranchRef"
+              return 1
+              ;;
+          esac
+          ;;
+      esac
       ;;
     ready)
       if [ ! -f "$gates/check-pr-body.sh" ]; then
