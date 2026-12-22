@@ -1247,6 +1247,7 @@ test('#188 SC1：可派未派在最后一个依赖合入（无依赖取章程时
   // 4) 现读路径：readFacts 用 parseDeps / mergeDependencyBlockers 读依赖并算出最后合入时间
   const mergedAt = T('01:00');
   const fixture = {
+    [`api repos/${R}/pulls?state=open&per_page=100&page=1`]: [],
     [`api repos/${R}/issues/10`]: listedIssue(R, 10),
     [`api repos/${R}/issues/10/sub_issues?per_page=100`]: [
       listedIssue(R, 11, { state: 'closed', closed_at: mergedAt, body: '## 依赖\n\n无\n' }),
@@ -1824,6 +1825,7 @@ test('#188 回归4：子 issue 正文被 toSafeText 脱敏（[REDACTED]）或截
   const redactedBody = `## 背景\n示例密钥 ${'sk'}-${'1234567890abcdef1234'}\n\n## 依赖\n\n等 #99 合进 main 再开工\n`;
   const longBody = `## 背景\n${'a'.repeat(4200)}\n\n## 依赖\n\n等 #99 合进 main 再开工\n`;
   const fixture = {
+    [`api repos/${R}/pulls?state=open&per_page=100&page=1`]: [],
     [`api repos/${R}/issues/10`]: listedIssue(R, 10),
     [`api repos/${R}/issues/10/sub_issues?per_page=100`]: [
       listedIssue(R, 12, { body: redactedBody }),
@@ -3405,4 +3407,44 @@ test('#369 SC5：四个本机直派根在异机缓存命中时仍能按时叫醒
   assert.deepEqual(after.other_device_roots, [ref(371)]);
   assert.deepEqual(after.runs.flatMap((r) => r.due.map((d) => [d.ref, d.action])), local.map((n) => [ref(n), 'wake_owner']));
   assert.deepEqual(calls.filter((c) => c.includes('/comments?')), local.map((n) => commentsKey(R, n)));
+});
+
+test('#461 SC5 有名额才提醒预开工，按提交去重，已派不叫', () => {
+  const pending = child({ deps: { ready: false, early_heads: [H1] } });
+  const active = child({ ref: ref(12), events: [ev('dispatch', T('11:59'), { session: 's12' })] });
+  const run = children => reconcile(facts(children, { charter: { ...CHARTER, max_parallel: 1 } })).due;
+  assert.deepEqual(run([pending]).map(a => a.key), [ref(11) + '|wake_lead|early:' + H1]);
+  assert.deepEqual(run([pending, active]), []);
+  assert.deepEqual(run([{ ...pending, events: active.events }]), []);
+});
+
+test('#461 对账现读回补检查并生成当前提交的派发提醒', async () => {
+  const { childBody } = await import('./fixtures/issues/build.mjs');
+  const fixture = searchFixture();
+  const upstream = fixture[`api repos/${R}/pulls/5`];
+  fixture[`api repos/${R}/issues/10/sub_issues?per_page=100`].push(listedIssue(R, 12, {
+    body: childBody({ target: 'release/test', deps: '等 #11 合进 main 再开工（回补：#11 检查通过即可先开 Draft）' }),
+  }));
+  fixture[commentsKey(R, 10)] = [charterComment];
+  fixture[commentsKey(R, 12)] = [];
+  fixture[timelineKey(R, 12)] = [];
+  fixture[`api repos/${R}/issues/11`] = listedIssue(R, 11);
+  fixture[`api repos/${R}/issues/12`] = fixture[`api repos/${R}/issues/10/sub_issues?per_page=100`][1];
+  fixture[`api repos/${R}/pulls?state=open&per_page=100&page=1`] = [upstream];
+  const gh = Object.assign(args => {
+    assert.ok(Object.hasOwn(fixture, args.join(' ')), args.join(' '));
+    return fixture[args.join(' ')];
+  }, { __login: 'lead-account' });
+  for (const bucket of ['pass', 'pending']) {
+    fixture[`pr checks 5 --repo ${R} --json name,bucket`] = [{ name: 'ci', bucket }];
+    const result = runSearch(fixture);
+    assert.equal(result.status, 0, result.stderr);
+    const searched = JSON.parse(result.stdout);
+    assert.deepEqual(searched.skipped, []);
+    assert.deepEqual(searched.runs.flatMap(run => run.due).filter(a => a.ref === ref(12)).map(a => a.key),
+      bucket === 'pass' ? [ref(12) + '|wake_lead|early:' + H1] : []);
+    const actions = reconcile(readFacts({ gh, rootRef: ref(10), now: T('02:00') })).due;
+    assert.deepEqual(actions.filter(a => a.ref === ref(12)).map(a => a.key),
+      bucket === 'pass' ? [ref(12) + '|wake_lead|early:' + H1] : []);
+  }
 });

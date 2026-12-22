@@ -223,7 +223,8 @@ export function ghRunner(
   const sleep = retry.sleep ?? defaultSleep;
   const run = (args) => {
     const canRetry = isReadOnlyGhRequest(args);
-    const command = onCoreRemaining ? [...args, '--include'] : args;
+    const includeHeaders = onCoreRemaining && args[0] === 'api';
+    const command = includeHeaders ? [...args, '--include'] : args;
     const targetOwner = githubOwner(args, owner);
     const env = ghAppEnv(targetOwner, { write: writesGitHub(args) });
     for (let attempt = 0; ; attempt++) {
@@ -232,7 +233,7 @@ export function ghRunner(
       if (timeout) Object.assign(options, { timeout: timeout(), killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
       try {
         const response = execFileSync('gh', command, { ...options, env });
-        if (!onCoreRemaining) return JSON.parse(response);
+        if (!includeHeaders) return JSON.parse(response);
         const boundary = /\r?\n\r?\n/.exec(response);
         if (!boundary) reject('gh 响应缺少 HTTP 响应头');
         const headers = response.slice(0, boundary.index);

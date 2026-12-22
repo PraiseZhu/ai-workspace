@@ -80,7 +80,7 @@ node scripts/charter.mjs read  --root <总 issue>
 | `merge.bases` | 自动交合并请求对哪些目标分支生效，只能含 `main`、`integration/*` 或单层 `integration/<分支名>` |
 | `conflict.same_file` | 两个 PR 改同一个文件：`serial` 按住后一个，`parallel` 各自转正式、按 PR 正文「合并顺序」排先后 |
 | `prereview` | `feature`（改了非测试、非文档源码的 PR 要预审）、`all`、`off` |
-| `early_start` | 真：下游子 issue 可以在上游判通过后预开工 |
+| `early_start` | 真：每个未合入上游须有唯一开放 PR。普通依赖等裁决通过，标记「回补：」的依赖等当前提交检查全绿即可预开工 |
 | `max_parallel` | 同时在跑的执行会话上限，1–12 |
 | `manual_test` | 谁做实机手测 |
 | `user_words` | 用户授权的原话，原样保存 |
@@ -104,6 +104,8 @@ node scripts/charter.mjs read  --root <总 issue>
 - 完成证明与反证（`scripts/verify-pr.mjs`）：按仓库卡执行，带 `ci_check` 的条目只读 PR 当前版本 CI 结论，不带 `ci_check` 的在临时工作目录先跑 `setup` 再执行；PR 同时改了测试与非测试代码时自动撤掉非测试代码跑 `targeted_test` 再恢复重跑做反证，反证 `not_red` / `error` 进 `judgement` 交 lead 判
 
 ### 预审和预开工
+
+`status` 的 `wait_hints` 只提示发布分支遗漏回补标记或硬依赖缺原因。名额可用时，对账按子单和上游提交组合提醒一次。回补只取 PR 差异，改版本号并行开发、上游先合。真机环境从 Draft 首个可打包提交开始准备，正式实测只认最终提交。
 
 都由章程开关控制：无章程时默认不做；由 BUILD `start.mjs` 生成的默认章程开启 `early_start: true`（允许预开工）与非新 Mivo 仓 `prereview: "feature"`。做法见 `references/owner-protocol.md`「预审」「预开工」。预开工时 PR 的目标分支仍是 main 或阶段集成分支，不指向上游 PR 的分支。
 

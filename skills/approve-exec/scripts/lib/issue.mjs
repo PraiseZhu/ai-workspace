@@ -254,6 +254,7 @@ export function toTestHelperGlob(glob) {
   return `${prefix ? `${prefix}/` : ''}**/__tests__/**/*`;
 }
 
+const DEP_SEPARATOR = /[；;。\n，,]|、(?=\s*(?:等|先合|先进|不等|无需等|并行))/;
 const DEP_REF_RE = /(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)/g;
 
 /**
@@ -277,8 +278,8 @@ export function parseDeps(text, selfRepo, selfRef, { legacyRoot = false } = {}) 
     main = main.replace(INNERMOST, (_, inner) => { asides.push(inner); return ' '; });
   }
   const clauses = [
-    ...main.split(/[；;。\n，,]|、(?=\s*(?:等|先合|先进|不等|无需等|并行))/).map((c) => ({ c, aside: false })),
-    ...asides.flatMap((a) => a.split(/[；;。\n，,]|、(?=\s*(?:等|先合|先进|不等|无需等|并行))/)).map((c) => ({ c, aside: true })),
+    ...main.split(DEP_SEPARATOR).map((c) => ({ c, aside: false })),
+    ...asides.flatMap((a) => a.split(DEP_SEPARATOR)).map((c) => ({ c, aside: true })),
   ];
   for (const { c: clause, aside } of clauses) {
     const refs = [...clause.matchAll(DEP_REF_RE)]
@@ -299,6 +300,36 @@ export function parseDeps(text, selfRepo, selfRef, { legacyRoot = false } = {}) 
     if (bucket) for (const r of refs) if (!bucket.includes(r)) bucket.push(r);
   }
   return { hard, completed, after: after.filter((r) => !hard.includes(r)) };
+}
+
+// 括号说明只作用于同一句里的硬依赖，不能让别的依赖跳过裁决。
+export function dependencyNotes(text, repo, hard) {
+  const reasons = new Set();
+  const backports = new Set();
+  const refs = s => [...s.matchAll(DEP_REF_RE)].map(m => `${m[1] ?? repo}#${m[2]}`);
+  // 先识别成对括号，只切分括号外的主句。括号里的标点和嵌套说明不改变所属依赖。
+  let depth = 0;
+  let start = 0;
+  let offset = 0;
+  for (const match of text.matchAll(/[（）()]/g)) {
+    if ('（('.includes(match[0])) {
+      if (depth++ === 0) start = match.index;
+      continue;
+    }
+    if (!depth || --depth) continue;
+    const clause = text.slice(offset, start).split(DEP_SEPARATOR).at(-1);
+    const reason = text.slice(start + 1, match.index).trim();
+    offset = match.index + 1;
+    if (!reason) continue;
+    const marker = /^回补\s*[:：]/.test(reason);
+    const named = new Set(refs(reason).map(r => r.toLowerCase()));
+    for (const ref of refs(clause)) {
+      if (!hard.includes(ref)) continue;
+      if (marker && (!named.size || named.has(ref.toLowerCase()))) backports.add(ref);
+      if (!marker) reasons.add(ref);
+    }
+  }
+  return { backports: [...backports], unexplained: hard.filter(r => !reasons.has(r) && !backports.has(r)) };
 }
 
 const ISSUE_REFERENCE = /(?:https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+\/?|(?:[\w.-]+\/[\w.-]+)?#\d+)/.source;

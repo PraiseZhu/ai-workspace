@@ -41,7 +41,7 @@ PR 必须推到正式（Ready for review）才算做完。还是 Draft、CI 还�
 1. **读。** 开工消息写了总 issue 时，先读总 issue 的目标与背景、已定决策、并行/串行原则和相邻子 issue，弄清这个子 issue 在整体里要达成的产品意图；和子 issue 说法冲突时按子 issue 做，并发「卡住」说明。再读子 issue 全文（目标、原因、范围、不做、参考、依赖、待定问题、验收标准），「参考」里点名的文件，目标仓的 `AGENTS.md` / `CLAUDE.md` 和 PR 模板，以及它们指向的 PR 门禁规则（如 `docs/dev-rules/` 下的文件），PR 正文逐项满足这些门禁。要改范围外文件时，在 PR 正文「范围对照」逐个列出文件并写清原因后直接改，不为此发「卡住」；只有该文件在开工消息列的 `hot_files` 里、或在相邻子 issue 的范围里时，先发「请示」。没写说明的范围外文件仍直接判不过。
    v3 另读两样共享记忆：开工消息里的仓库卡（这个仓的必改路径、热点文件、会拦人的检查和常见坑）；总 issue 下的运行笔记 `node ~/.claude/skills/approve-exec/scripts/note.mjs list --root <总 issue>`（兄弟会话记的决定和坑）。
 2. **用 Cindy 的托管分支，不另开分支。** 会话的工作树和托管分支（`cindy/<名>`）已由 Cindy 建好；Cindy 只认这个分支，换到别的分支会让工作树回收不了。没有提交前先对齐目标分支：`git fetch origin` 后 `git reset --hard origin/<目标分支>`（子 issue 首行写了「PR 指向 <分支>」就用它，否则 `main`）。开工消息写了「接手 PR #n」时改成对齐那个 PR 的分支（`git reset --hard origin/<PR 分支>`），不开新 PR。推送一律 `git push origin HEAD:<PR 分支名>`（新 PR 的分支名自己起，按目标仓约定）。
-3. **尽早开 Draft PR。** 按任务 issue 范式：
+3. **尽早开 Draft PR。** 子 issue 和独立 issue 有真机验收项时，Draft 首个能打包的提交推送后立即按 [提前准备真机测试](operations.md#提前准备真机测试) 派准备任务，结果写入 issue，不能抵作正式实测。改版本号或更新说明先开 Draft，等上游合入后同步目标分支、更新来源信息，再做预检、审查和实测。 按任务 issue 范式：
    - `bash ~/AI-Agent/Claude/capabilities/source/scripts/check-pr-issue.sh <子 issue>`
    - `bash ~/AI-Agent/Claude/capabilities/source/scripts/make-pr-body.sh <子 issue>` 生成正文骨架（目标仓有自己的 PR 模板时加 `--repo-template <模板文件>`），补上实际内容
    - `bash ~/AI-Agent/Claude/capabilities/source/scripts/check-pr-body.sh --stage open <正文文件> <子 issue>`
@@ -74,7 +74,9 @@ PR 必须推到正式（Ready for review）才算做完。还是 Draft、CI 还�
 
 ## 预开工（开工消息里有「预开工」一段时）
 
-上游子 issue 的 PR 还没合入，你基于它已判通过的代码先开发：
+回补按开工消息从发布分支开分支，只应用上游 PR 相对共同祖先的差异做临时提交，不能合入 main 或上游分支。上游更新后重做临时提交。上游合入后去掉临时改动，改用 `git cherry-pick -x <合并提交>`，核对差异。全程保持 Draft，照第 4、5 条处理验收与关闭。
+
+普通预开工按以下步骤，基于上游已判通过的代码先开发：
 
 1. 从目标分支开分支后，把开工消息列出的每个上游 PR 的分支合进来（`git fetch origin <上游分支>` 后 `git merge`，不 rebase）。
 2. PR 的目标分支仍是 main 或子 issue 首行写的分支，不指向上游 PR 的分支；PR 一直保持 Draft。

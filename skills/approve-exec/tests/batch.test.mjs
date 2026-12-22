@@ -2022,3 +2022,89 @@ test('本人子单只注入范围命中结果，含标题不超过 2048 字节',
   assert.ok(Buffer.byteLength(mine) - Buffer.byteLength(other) <= 2050);
   assert.doesNotMatch(mine, /�/);
 });
+
+const marked = '等 #11 合进 main 再开工（回补：#11 检查通过即可先开 Draft）';
+function backport({ deps = marked, buckets = ['pass'], comments = [], enabled = true, count = 1, changed = false } = {}) {
+  const sha = 'b'.repeat(40);
+  const fixture = earlyFixture({
+    aComments: comments, charter: CHARTER_COMMENT({ early_start: enabled }),
+    prs: Array.from({ length: count }, (_, i) => ({ ...upstreamPr, number: 7 + i, head: { sha } })),
+  });
+  fixture[`api repos/${REPO}/issues/13`].body = childBody({ deps, target: 'release/test' });
+  fixture[`api repos/${REPO}/pulls/7`] = { state: 'open', head: { sha: changed ? 'c'.repeat(40) : sha } };
+  if (buckets) fixture[`pr checks 7 --repo ${REPO} --json name,bucket`] = buckets.map(bucket => ({ name: 'ci', bucket }));
+  return ghFrom(fixture);
+}
+
+test('#461 SC1 回补检查全绿，无裁决或要求返工均可先开草稿', () => {
+  for (const comments of [[], [reviseEvent(11)]]) {
+    const status = batchStatus({ gh: backport({ comments }), issueRef: ref(10) });
+    assert.deepEqual(status.early_dispatchable, [ref(13)]);
+    assert.equal(stateOf(status, 13).state, 'waiting');
+  }
+});
+
+test('#461 SC2 检查不可用、提交变化、PR 不唯一、禁用或无标记均不放行', () => {
+  for (const args of [{ buckets: ['fail'] }, { buckets: ['pending'] }, { buckets: [] }, { buckets: null },
+    { count: 0 }, { count: 2 }, { enabled: false }, { changed: true }]) {
+    const gh = backport({ comments: [passEvent(11)], ...args });
+    assert.deepEqual(batchStatus({ gh, issueRef: ref(10) }).early_dispatchable, [], JSON.stringify(args));
+  }
+  const gh = backport({ deps: '等 #11 合进 main 再开工（要用新接口）' });
+  assert.deepEqual(batchStatus({ gh, issueRef: ref(10) }).early_dispatchable, []);
+});
+
+test('#461 SC3 回补开工消息只取差异', () => {
+  const { repoDir } = writeFixture({});
+  const out = brief({ gh: backport({ comments: [passEvent(11)] }), itemRef: ref(13), early: true,
+    root: ref(10), lead: 'lead-1', leadDevice: M3_MAX, repoDir, project: repoDir, now: NOW });
+  for (const word of ['从发布分支','临时提交','重做','git cherry-pick -x','保持 Draft','不发「待验收」']) {
+    assert.ok(out.request.message.includes(word), word);
+  }
+  assert.doesNotMatch(out.request.message, /上游 PR 的分支合进来/);
+});
+
+test('#461 SC4 回补、版本号旧写法只提示不改变状态，新写法无提示', () => {
+  const statusFor = (deps, target = 'release/0.10') => {
+    const fixture = parentFixture({ cBody: childBody({ deps, target }) });
+    for (const number of [3188, 3189]) {
+      fixture[`api repos/${REPO}/issues/${number}`] = { number, state: 'open' };
+    }
+    return batchStatus({ gh: ghFrom(fixture), issueRef: ref(10) });
+  };
+  for (const deps of ['等 #3188 合进 main 再开工（要 cherry-pick 它的 squash 提交）',
+    '等 #3189 合进 `release/0.10` 再开工（版本要包含修复）']) {
+    const status = statusFor(deps);
+    assert.equal(stateOf(status, 13).state, 'waiting');
+    const hints = status.wait_hints.filter(h => h.ref === ref(13));
+    assert.equal(hints.length, 1);
+    assert.match(hints[0].reason, /回补/);
+  }
+  const backportDeps = '等 #3188 合进 main 再开工（回补：#3188 检查通过即可先开 Draft）';
+  for (const deps of [backportDeps, '与 #3189 并行开发，#3189 先合（只是上线有先后）']) {
+    const status = statusFor(deps);
+    assert.deepEqual(status.wait_hints.filter(h => h.ref === ref(13)), []);
+    assert.equal(stateOf(status, 13).state, deps === backportDeps ? 'waiting' : 'dispatchable');
+  }
+  const missing = statusFor('等 #3188 合进 main 再开工', 'main');
+  assert.match(missing.wait_hints.find(h => h.ref === ref(13)).reason, /等待原因/);
+  assert.equal(stateOf(missing, 13).state, 'waiting');
+  const detached = statusFor('等 #3188 合进 main 再开工。回补：#3188 检查通过即可先开 Draft');
+  assert.equal(stateOf(detached, 13).state, 'invalid');
+});
+
+test('#461 多条依赖的标记和原因只作用于紧邻子句，保留括号内部标点', async () => {
+  const { dependencyNotes, parseDeps } = await import('../scripts/lib/issue.mjs');
+  const notes = text => dependencyNotes(text, REPO, parseDeps(text, REPO, ref(13)).hard);
+  for (const sep of ['，', ',', '、']) {
+    const pair = '等 #11 合进 main 再开工' + sep + '等 #12 合进 main 再开工';
+    assert.deepEqual(notes(pair + '（回补：检查通过即可先开 Draft）'), { backports: [ref(12)], unexplained: [ref(11)] });
+    assert.deepEqual(notes(pair + '（要用新接口）'), { backports: [], unexplained: [ref(11)] });
+  }
+  const joint = '等 #11、#12 合进 main 再开工（回补：#11 检查通过；合入后再取提交。）';
+  assert.deepEqual(notes(joint), { backports: [ref(11)], unexplained: [ref(12)] });
+  const explicit = REPO.toUpperCase() + '#11';
+  assert.deepEqual(notes('等 ' + explicit + ' 合进 main 再开工（回补：#11 检查通过。合入后再取提交）'),
+    { backports: [explicit], unexplained: [] });
+  assert.deepEqual(notes('等 #11 合进 main 再开工（需要接口；见 #12）'), { backports: [], unexplained: [] });
+});
