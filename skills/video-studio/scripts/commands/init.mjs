@@ -1,7 +1,7 @@
 import { initFilm } from '../lib/film.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
-export const summary = '在已有 git 项目里初始化片子目录模板';
+export const summary = '在视频仓 films 下按 --codename 新建片子，兼容旧单片仓';
 export const usage = 'vs.mjs init --project <目录> --title <片名> [--codename <代号>] [--series <系列>] [--duration <秒>] [--aspect 16:9] [--fps 24] [--resolution 1920x1080] [--json]';
 
 export async function run(argv, ctx = {}) {

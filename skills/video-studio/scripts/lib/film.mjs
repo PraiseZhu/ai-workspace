@@ -13,7 +13,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 // 循环引用安全：approvals.mjs 也引用本文件，但两边都只在函数里用对方的导出，模块顶层不调用。
 import { verifyGate } from './approvals.mjs';
-import { EXIT_CODES, SKILL_ROOT, VsError } from './paths.mjs';
+import { EXIT_CODES, SKILL_ROOT, VsError, newFilmPath } from './paths.mjs';
 
 export const VALID_MODES = Object.freeze(['A', 'C']);
 export const VALID_STATUSES = Object.freeze(['draft', 'active', 'delivered', 'closed']);
@@ -289,7 +289,7 @@ export function initFilm({
   fps = 24,
   resolution = '1920x1080',
 }) {
-  const dir = resolve(projectDir);
+  let dir = resolve(projectDir);
   if (!existsSync(dir) || !statSync(dir).isDirectory() || !existsSync(join(dir, '.git'))) {
     throw new VsError(
       EXIT_CODES.CHECK_FAILED,
@@ -304,6 +304,11 @@ export function initFilm({
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_TITLE', 'init 需要提供 --title');
   }
 
+  const target = newFilmPath(dir, codename);
+  if (target !== dir) {
+    mkdirSync(target);
+    dir = target;
+  }
   const filmTpl = readJsonFile(join(TEMPLATE_DIR, 'film.json'), '模板 film.json');
   const shotsTpl = readJsonFile(join(TEMPLATE_DIR, 'shots.json'), '模板 shots.json');
   const edlTpl = readJsonFile(join(TEMPLATE_DIR, 'edit', 'edl.json'), '模板 edl.json');
