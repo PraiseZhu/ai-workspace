@@ -27,3 +27,7 @@
   - **不开 PR 的派发会话。** 派工消息必须写明「做完时，最后一条回复的最后一行单独写 `【已收尾】`」。执行会话把 `【已收尾】` 写成最后一条助手消息的最后一个非空行。扫地僧只认这一行的完整标记，且要求标记之后没有用户消息。中间行、引用和代码块里的标记一律无效。派发方读完回报即可归档。派发方漏掉时，扫地僧在标记有效且会话空闲满 10 分钟后归档。
   - **Orca Worker。** lead 复验通过或判定 Worker 无需继续执行后，立即调用 `archive_worker`。有 PR 的 Worker 须等 PR 全部结束，并遵守上面的 PR 状态保护条件。全部 Worker 做完后，lead 调用 `end_team`。跨电脑 Worker（`execution_device_id`）做完 `archive_worker` / `end_team` 后，远端电脑上的会话仍可能为 `active`，收工时须在 Worker 所在电脑上调 `archive_sessions`（传 `<execution_device_id>::<远端会话 id>`）归档，并回读确认 `status="archived"`。Cindy 归档 lead 时会连带归档它的 Worker。
 - **扫地僧。** 全设备只有一个，跑在 `m4-pro` 上；定时会话归档、分支/工作树回收与磁盘阈值实现见工作台仓 `projects/Project ClaudeHome/tools/lethe/scripts/fleet-sweeper.mjs`、`merged-cleanup.mjs` 与 `capabilities/source/scripts/dispatched-sessions.mjs`。离线扫地僧只清本地。合并或收尾时自动删除同仓、非受保护且 SHA 与已合 PR head 一致的远端分支，平台已删则记「平台已删」。
+
+## 创作交接
+
+创作交接按事实区分「已生成、已自检、待用户确认、用户定稿」。回传版本、资产标识、替代关系。只有用户明确确认的版本才能标为定稿。新候选保留原定稿，收到旧回执时先核对版本。多图交付须执行 `explain` 第 4 节的多图检查。

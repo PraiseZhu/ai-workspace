@@ -9,8 +9,8 @@
 入口与按需索引：`~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`）。处理下列事项前完整读真源（路径相对 `~/AI-Agent/Claude/capabilities/source/`）：
 - 开 PR、推送、转 Ready、合并、修评审意见或改可见界面：`rules-lib/pr-discipline.md`；审查分级见 `global-rules/CLAUDE.md`「统一审查分级与修复范围」。
 - 建改 issue 或写 PR 正文：`global-rules/task-issue-detail.md`；写测试用例与判据：`global-rules/testing-standard.md`。
-- 派工或报多任务进展：`rules-lib/sessions.md`；跨设备读 `global-rules/fleet-topology.md`。
-- Mivo 仓或服务器：`rules-lib/mivo.md`。
+- 派工或报多任务进展、创作交付：`rules-lib/sessions.md`；跨设备读 `global-rules/fleet-topology.md`。
+- Mivo 仓或服务器、插件打包验版或画布出图前：`rules-lib/mivo.md`。
 
 Claude 工具名由 Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关调用同名能力。
 
@@ -29,6 +29,8 @@ Claude 工具名由 Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关
 - **派工与 PR**：派工传智能路由 `model_group`（`praise-*` / 视频 `video-*`），对应表见 `~/.claude/rules/orca-model-routing.md`，真源在 `sync/model-groups.routes.json`，禁凭记忆填模型（仅用户当次点名精确 model id 时改传 `agent` + `model` + `effort`）。按目标仓规则与当次授权提交 PR（旧 `submit-pr` 已归档），提交不等于授权合并。
 
 ## Skill 触发与发现
+
+技能执行和交付核对见 `rules/skill-trigger-scan.md`。
 
 Pi 读 `~/.agents/skills`、`~/.pi/agent/skills` 与 `~/.claude/skills`。只从本轮用户实际动作意图匹配技能描述（正文、引用、否定句与宿主注入不触发）；命中即 Read `~/.claude/skills/<name>/SKILL.md` 执行，不存在则停下明说、不顶替；缺 Claude 专属工具时做完能做的并说明缺项。普通「开工／继续任务／收工」按当前任务处理，不读已删除的 `workday-sod`/`workday-eod`。
 

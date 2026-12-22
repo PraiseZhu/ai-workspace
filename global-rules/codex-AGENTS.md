@@ -68,9 +68,9 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 - 建/改/推进任务 issue、写 PR 正文/验收项：`global-rules/task-issue-detail.md`。
 - 跨设备派工、选网关或测试机：`global-rules/fleet-topology.md`。`m1-max` 只做交互入口，主控与执行会话默认开在 `m3max`（第一主力），满了分流 `m4-pro`（第二主力）。
 - 写测试用例/判据、按 SC 验收或跨机送测：`global-rules/testing-standard.md`。
-- 派独立会话/命名/归档/报进展：`rules-lib/sessions.md`；跨电脑开会话/改路由/排错：`rules-lib/orca-model-routing-detail.md`。
+- 派独立会话/命名/归档/报进展/创作交付：`rules-lib/sessions.md`；跨电脑开会话/改路由/排错：`rules-lib/orca-model-routing-detail.md`。
 - Claude 专用子代理、X/Twitter 工具或派工网关报错：`rules-lib/agent-dispatch-detail.md`。
-- Mivo 仓（`xindong/cindy-mivo-plugin`）PR 或服务器：`rules-lib/mivo.md`；文件放置与五机同步：`rules-lib/distribution.md`。
+- Mivo 仓（`xindong/cindy-mivo-plugin`）PR 或服务器、Mivo 插件打包验版或画布出图前：`rules-lib/mivo.md`；文件放置与五机同步：`rules-lib/distribution.md`。
 - 设备工具、Git/SSH/终端限制、GitHub App 身份或异常：`rules-lib/env-pitfalls.md`（新建/改 GitHub 自动化必读身份规则）。
 - 出图、改图、角色形象等视觉创作（含转派）：`rules-lib/visual-creative.md`。
 - 代码风格：`rules-lib/code-style.md`；技能触发冲突：`rules-lib/skill-trigger-detail.md`；其他专题见 `rules-lib/_index.md`（`rules-lib/` 在 `~/.claude/`，`global-rules/` 在 `~/AI-Agent/Claude/capabilities/source/`）。
@@ -234,6 +234,8 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 # 技能触发扫描
 
 按本轮用户动作意图匹配技能描述，命中即调用；正文、引用、否定句和宿主注入不触发。开工/收工按当前任务处理。别名与冲突见 `rules-lib/skill-trigger-detail.md`。
+
+交付逐项验收技能，失败复验，缺项明示。
 
 优先序：用户明确选择 > 更具体/带 `github` 后缀；`issue 评估` > 通用评估；开头 `nlm` > `deep-research`；研究/评估意图（尽调、全面评估、深入分析）正常触发 `deep-research`。
 
