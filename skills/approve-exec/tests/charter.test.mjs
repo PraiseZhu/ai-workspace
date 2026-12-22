@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -410,5 +410,57 @@ test('#295 审查回归(P1-1)：REMOTE_LOOKUP_SCRIPT 通过 stdin node - 正确�
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+import { authorizationFromBody, decideAuthorization } from '../scripts/charter.mjs';
+
+const safe = { weakenTests: false, skipReview: false, failedCheck: false, overBudget: false,
+  irreversibleDelete: false, forceMain: false, outsideMessage: false };
+const conditions = {
+  'local-gate': { falsePositive: true, issuePassed: true, bodyPassed: true, documented: true },
+  'no-ci': { noCI: true, fullTests: true, independentReview: true, e2e: true },
+  'admin-merge': { stoppedService: true, onlyBlocker: true, othersPassed: true },
+  'change-ci': { personal: true, requiredPreserved: true, before: 2, after: 2 },
+};
+for (const [action, required] of Object.entries(conditions)) {
+  test(action + ' 精确匹配，逐个撤掉证据、触发每条红线都拒绝', () => {
+    const entry = { action, repo: REPO, target: 'target' };
+    const sheet = { entries: [entry], admin: true, changeCI: true };
+    const evidence = { ...safe, ...required };
+    const judge = (f, a = sheet) => decideAuthorization(a, { ...entry, evidence: f });
+    assert.match(judge(evidence), /第1条/);
+    assert.match(decideAuthorization(sheet, { ...entry, repo: REPO.toUpperCase(), evidence }), /第1条/);
+    assert.equal(decideAuthorization(sheet, { ...entry, target: 'TARGET', evidence }), null);
+    for (const k of Object.keys(evidence)) assert.equal(judge({ ...evidence, [k]: undefined }), null, k);
+    for (const k of Object.keys(safe)) assert.equal(judge({ ...evidence, [k]: true }), null, k);
+    assert.equal(judge(evidence, { entries: [{ ...entry, target: 'other' }], admin: true, changeCI: true }), null);
+    if (['change-ci', 'admin-merge'].includes(action)) assert.equal(judge(evidence, { entries: [entry] }), null);
+    if (action === 'change-ci') assert.equal(judge({ ...evidence, after: 1 }), null);
+  });
+}
+
+test('授权单由正文核对，撤回和损坏均不复活旧条目', () => {
+  const fixture = parentFixture();
+  const gh = ghFrom(fixture);
+  const authorization = { entries: [{ repo: REPO, action: 'local-gate', target: 'release/sample' }] };
+  const raw = { ...CHARTER, authorization };
+  const key = 'api repos/' + REPO + '/issues/10';
+  assert.throws(() => write({ gh, rootRef: ROOT, raw }), /授权单/);
+  fixture[key].body = '## 授权单\n' + JSON.stringify(authorization);
+  write({ gh, rootRef: ROOT, raw });
+  assert.deepEqual(read({ gh, rootRef: ROOT }).charter.authorization, authorization);
+  for (const body of ['收回授权', '<!-- approve-exec:charter v1 {bad} -->']) {
+    const comments = [...fixture[commentsKey(10)], { id: 9999999, user: { login: LOGIN }, body }];
+    assert.equal(selectCharter(comments, LOGIN).authorization, undefined);
+  }
+});
+
+test('保留模板注释且忽略代码中的标题，拒绝重复授权段', () => {
+  for (const kind of ['parent', 'child']) {
+    const template = readFileSync(join(import.meta.dirname, '../../../templates/task/task-issue-' + kind + '.md'), 'utf8');
+    const filled = template.replace('## 目标', '{"entries":[]}\n## 目标') + '\n```md\n## 授权单\n```';
+    assert.deepEqual(authorizationFromBody(filled), { entries: [] });
+    assert.equal(authorizationFromBody(filled + '\n## 授权单\n{"entries":[]}'), null);
   }
 });

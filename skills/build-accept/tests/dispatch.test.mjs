@@ -563,13 +563,15 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
       'api repos/PraiseZhu/ai-workspace/pulls?state=open&per_page=100&page=1': [],
       'api repos/PraiseZhu/ai-workspace/pulls?state=open&per_page=100': [],
     };
+    let failOnRead = 0;
     const fakeGh = (args) => {
+      if (args[1]?.includes('/sub_issues?') && --failOnRead === 0) throw new Error('HTTP 502');
       const key = args.join(' ');
       if (key in ghFixtures) return ghFixtures[key];
       throw new Error(`unexpected gh: ${key}`);
     };
 
-    const report = runDispatch({
+    const dispatch = () => runDispatch({
       dryRun: true,
       stateDir: dir,
       boardClient: fakeBoardClient,
@@ -583,6 +585,21 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
       },
     });
 
+    const report = dispatch();
+    const root = Object.values(ghFixtures).find(row => row.body === childBody);
+    root.created_at = '2030-01-01T00:00:00Z';
+    root.body += '\n## 真实环境\n不涉及：仅离线测试';
+    const blocked = dispatch();
+    assert.equal(blocked.toDispatch.length, 0);
+    assert.match(blocked.excluded.find(row => row.reason === 'authorization_unverified').detail, /授权单/);
+    root.body += '\n## 授权单\n{"entries":[]}';
+    assert.equal(dispatch().toDispatch.length, 1);
+    failOnRead = 2; // 选单检查成功，随后读取候选范围失败。
+    const unavailable = dispatch();
+    assert.equal(unavailable.toDispatch.length, 0);
+    assert.equal(unavailable.queued.length, 1);
+    assert.match(unavailable.summaryText, /HTTP 502/);
+    assert.ok(!unavailable.excluded.some(row => row.reason === 'authorization_unverified'));
     assert.equal(report.dryRun, true);
     assert.equal(report.toDispatch.length, 1);
     assert.equal(report.toDispatch[0].ref, 'PraiseZhu/ai-workspace#601');
@@ -2592,4 +2609,16 @@ test('首行声明父单的候选即使看板无父子关系也不单独派发',
   });
   assert.equal(result.candidates.length, 0);
   assert.equal(result.excluded[0].reason, 'child_issue');
+});
+
+import { checkDispatchAuthorization } from '../scripts/dispatch.mjs';
+test('旧单不追补，新单缺授权单或坏开关则拒绝派发', () => {
+  const date = '2030-01-01';
+  checkDispatchAuthorization('', '2029-12-31', date);
+  checkDispatchAuthorization('', '2026-12-01', '');
+  assert.throws(() => checkDispatchAuthorization('', date, ''), /授权单/);
+  for (const body of ['', '## 授权单\n{"entries":[],"admin":"yes"}']) {
+    assert.throws(() => checkDispatchAuthorization(body, date, date), /缺少.*授权单/);
+  }
+  checkDispatchAuthorization('## 授权单\n{"entries":[]}', date, date);
 });

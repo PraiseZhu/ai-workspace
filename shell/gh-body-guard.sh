@@ -287,6 +287,7 @@ _gh_flow_issue_line() {
 # 只认关联 issue 的首行。先检查读取退出码，避免把失败时残留的输出当成授权。
 _gh_flow_release_base() {
   local issue_ref="$1" target="$2" issue_json=""
+  _GH_RELEASE_UNDECLARED=no
   _GH_FLOW_NEXT="gh issue view ${issue_ref##*#} -R ${issue_ref%#*} --json body"
   if ! command git check-ref-format "refs/heads/$target" >/dev/null 2>&1; then
     _GH_BODY_GUARD_WHY="--base $target 不是有效的发布分支名。"
@@ -302,6 +303,9 @@ _gh_flow_release_base() {
       ([capture("(?:^|[（(·，,：:>[:space:]])PR[[:blank:]]*指向[[:blank:]]*(?<target>[^　[:space:]），,；;。)]+)(?=$|[[:space:]），,；;。)])").target]
         | . == [$base] or . == [("`" + $base + "`")]))
   ' >/dev/null 2>&1; then
+    if printf '%s\n' "$issue_json" | command jq -es 'length == 1 and (.[0].body | type == "string" and length > 0 and (split("\n")[0] | test("PR[[:blank:]]*指向") | not))' >/dev/null 2>&1; then
+      _GH_RELEASE_UNDECLARED=yes
+    fi
     _GH_BODY_GUARD_WHY="关联 issue $issue_ref 首行须明确且唯一写明「PR 指向 $target」，未声明、无法解析或与 --base 不符。"
     return 1
   fi
@@ -524,7 +528,19 @@ _gh_flow_guard_check() {
       case "$base" in
         ''|main) ;;
         release/?*)
-          _gh_flow_release_base "$ref" "$base" || return 1
+          if ! _gh_flow_release_base "$ref" "$base"; then
+            # 只处理首行缺声明的误拦，不能覆盖读取失败、已有分支冲突或前面的两道检查。
+            local basis=""
+            [ -n "${GH_RELEASE_EVIDENCE:-}" ] || return 1
+            [ "$(_gh_flow_lower "$repo")" = "$(_gh_flow_lower "${ref%#*}")" ] || return 1
+            command grep -Fxq "授权单放行 $base" "$body_file" || return 1
+            [ "$_GH_RELEASE_UNDECLARED" = yes ] || return 1
+            basis="$(command node "$HOME/.claude/skills/approve-exec/scripts/charter.mjs" release --root "$ref" --target "$base" --evidence "$GH_RELEASE_EVIDENCE")" || return 1
+            case "$basis" in
+              照单做*) printf '%s\n' "$basis" >&2; _GH_BODY_GUARD_WHY="" ;;
+              *) return 1 ;;
+            esac
+          fi
           ;;
         *)
           case "$base" in

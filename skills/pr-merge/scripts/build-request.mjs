@@ -2,6 +2,7 @@
 // 把本 session 负责的 PR 分成两路：Mivo PR 整理成 praise-merge/request@1 请求交合并伙伴，其他仓 PR 放进 direct 由本会话自己合。
 // 只读 GitHub（本机 gh），不写任何东西。
 // 用法：node build-request.mjs --input <输入.json>；输出 { request, direct, returned }，没有 Mivo PR 时 request 为 null，依赖成环时非 0 退出。
+import { checkCurrent } from '../../approve-exec/scripts/charter.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -110,7 +111,7 @@ function parseLeadVerdict(raw, label) {
   return { verdict: raw.verdict, head: raw.head.toLowerCase() }
 }
 
-export function buildRequest(input, { gh = runGh, now = () => new Date() } = {}) {
+export function buildRequest(input, { gh = runGh, charterGh, now = () => new Date() } = {}) {
   for (const field of ['session_id', 'authorization_text']) {
     if (typeof input?.[field] !== 'string' || !input[field].trim()) throw new Error(`输入缺少 ${field}`)
   }
@@ -124,6 +125,7 @@ export function buildRequest(input, { gh = runGh, now = () => new Date() } = {})
       repo,
       number,
       after: (p.after ?? []).map((a) => String(a).toLowerCase()),
+      exception: p.exception,
       lead_verdict: parseLeadVerdict(p.lead_verdict, `${repo}#${number}`),
     }
   })
@@ -156,7 +158,15 @@ export function buildRequest(input, { gh = runGh, now = () => new Date() } = {})
       returned.push({ id, reason: `PR head 已变化（lead 判定 ${e.lead_verdict.head}，当前 ${pr.head}），lead 授权已失效` })
       continue
     }
-    kept.push({ ...e, id, head: pr.head, mivo })
+    let basis
+    if (e.exception !== undefined) {
+      const { action, root, evidence, head } = e.exception ?? {}
+      if (!mivo && ['no-ci', 'admin-merge'].includes(action) && head === pr.head && /^[a-f0-9]{40}$/.test(head)) {
+        basis = checkCurrent(root, { action, repo: e.repo, target: id, evidence }, charterGh)
+      }
+      if (!basis) { returned.push({ id, reason: '当前版本未获授权单放行，逐项点名' }); continue }
+    }
+    kept.push({ ...e, basis, id, head: pr.head, mivo })
   }
 
   // 依赖了被退回的 PR，自己也退回（可能连锁）。
@@ -175,7 +185,7 @@ export function buildRequest(input, { gh = runGh, now = () => new Date() } = {})
     }
   }
 
-  const direct = kept.filter((e) => !e.mivo).map((e) => ({ repo: e.repo, number: e.number, head: e.head, ...(e.after.length ? { after: e.after } : {}) }))
+  const direct = kept.filter((e) => !e.mivo).map((e) => ({ repo: e.repo, number: e.number, head: e.head, ...(e.basis ? { basis: e.basis } : {}), ...(e.after.length ? { after: e.after } : {}) }))
   const toPartner = kept.filter((e) => e.mivo)
   if (toPartner.length === 0) return { request: null, direct, returned }
   const request = {

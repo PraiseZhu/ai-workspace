@@ -131,3 +131,18 @@ node scripts/charter.mjs read  --root <总 issue>
 把请求原样交给 `send_to_session`，核对回执里的 `model_group`。`DELIVERY_UNKNOWN` 时先查会话是否建出。请求被拒或路由不可用时先查设备和路由配置，修好再派。
 
 成功后用 `claim` 登记。回执含实际 `agent_kind` 和 `model` 时，通过 `--route-json` 记录它们和 `brief.exec_kind`，详见 `SKILL.md`。运行报告按最近一次派发事件显示实际模型，缺数据时显示「未记录」。
+
+## 逐项核对授权
+
+先读 [上岗包](../build-accept/references/onboarding.md)。开工卡里用户当次确认的授权单只限本任务、仓库和具体操作。按章程逐条核实，匹配且证据齐全才照单做并记条号。未覆盖、读不懂或收回授权后恢复逐项问。管理员合并和改 CI 两个开关默认关。不得放宽失败的测试、审查或自动检查，不得超支、不可逆删除、强推主干或代用户越权外发。
+
+BUILD 把用户确认的 JSON 原样并入开工消息章程的 authorization 字段，主控经 charter.mjs write 与总单或独立单正文核对。用户说「收回授权」时立即在原单由本人或受信的机器人单独评论「收回授权」，核实读回后才继续，后续不重用旧授权。新授权须重新确认并写新章程。
+
+点名给 to-build.mjs 的 --ref 用总单或独立单，--topic 等于 target，--request 传 JSON 对象 {action,repo,target,evidence}。主控逐项查当前版本证据，记在 PR，不能凭猜测填布尔值。weakenTests、skipReview、failedCheck、overBudget、irreversibleDelete、forceMain、outsideMessage 必须全为 false。按类别另核对以下字段。
+
+- local-gate（skip-gate）只放误拦项，falsePositive、issuePassed、bodyPassed、documented 全真。发布分支 target 是完整分支名。PR 正文单列「授权单放行 release/具体分支」，仅本次命令传 GH_RELEASE_EVIDENCE 为上述 evidence JSON。
+- no-ci（skip-gate）须 noCI、fullTests、independentReview、e2e 全真。额度锁定不算无 CI。
+- admin-merge 还须 admin 开启，stoppedService、onlyBlocker、othersPassed 全真。
+- change-ci 还须 changeCI 开启，personal、requiredPreserved 全真，测试数 after 不小于 before，target 为获批的改动范围。
+
+输出「照单做」时把依据记入任务记录，不向 BUILD 发消息。未覆盖时加 --answers，JSON 三个布尔字段 approved、skipped、userOnly 分别回答用户是否已批、是否真跳过测试审查检查、是否只能用户本人办。缺证据不放行。
