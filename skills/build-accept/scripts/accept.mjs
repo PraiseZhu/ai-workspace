@@ -180,9 +180,44 @@ function matchesChildPull(rawBody, repo, childRef) {
   });
 }
 
+// 时间线包含任意提及。只允许首行引用块明确指定的额外仓，仍须核对 PR 正文。
+function pullRepos(child) {
+  const repos = new Set([child.repo.toLowerCase()]);
+  const header = firstLine(child.issue ?? {});
+  const match = /^\s*>\s*.*?\bPR\s+在\s+(`?)([\w.-]+\/[\w.-]+)\1(?=$|[\s，,。；;）)·])/i.exec(header);
+  if (match) repos.add(match[2].toLowerCase());
+  return repos;
+}
+
+function toGraphqlPull(ref, src) {
+  return {
+    ref,
+    ...(src.author ? { author: src.author.login } : {}),
+    state: src.state === 'OPEN' ? 'open' : 'closed',
+    merged: Boolean(src.merged),
+    head: src.headRefOid,
+    mergeCommit: src.mergeCommit?.oid,
+    url: src.url,
+  };
+}
+
+// 上游可能未安装验收 App。用任务仓已有的只读权限查询时间线中的 PR 节点。
+function readCrossRepoPull(gh, id, ref) {
+  const query = `query($id:ID!){node(id:$id){... on PullRequest {
+    repository{nameWithOwner} number author{login} state merged headRefOid mergeCommit{oid} url
+  }}}`;
+  const result = gh(['api', 'graphql', '-f', `query=${query}`, '-f', `id=${id}`]);
+  const pr = result?.data?.node;
+  if (result?.errors?.length || !pr?.headRefOid || `${pr.repository?.nameWithOwner}#${pr.number}` !== ref) {
+    throw new Error(`无法核对跨仓 PR ${ref}`);
+  }
+  return toGraphqlPull(ref, pr);
+}
+
 export function linkedPulls(gh, child) {
   const path = issuePath(child);
   const references = readComments(gh, `${path}/timeline`);
+  const repos = pullRepos(child);
   const seen = new Set();
   const prs = [];
   for (const event of references) {
@@ -191,12 +226,15 @@ export function linkedPulls(gh, child) {
     const link = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(issue.pull_request.url);
     if (!link) throw new Error(`${child.ref} 的关联 PR 地址无效`);
     const [, repo, number] = link;
-    // 任务 PR 在子 issue 所在仓提交，时间线也会包含外部仓的任意提及。
-    if (repo.toLowerCase() !== child.repo.toLowerCase()) continue;
+    if (!repos.has(repo.toLowerCase())) continue;
     const ref = `${repo}#${number}`;
     if (seen.has(ref)) continue;
     seen.add(ref);
     if (!matchesChildPull(issue.body, repo, child.ref)) continue;
+    if (repo.toLowerCase() !== child.repo.toLowerCase() && issue.node_id) {
+      prs.push(readCrossRepoPull(gh, issue.node_id, ref));
+      continue;
+    }
     const pr = gh(['api', `repos/${repo}/pulls/${number}`]);
     prs.push({ ref, ...(pr.user ? { author: pr.user.login } : {}), state: pr.state, merged: Boolean(pr.merged_at), head: pr.head?.sha, mergeCommit: pr.merge_commit_sha ?? undefined, url: pr.html_url });
   }
@@ -259,6 +297,7 @@ const ROOT_REVISION_GRAPHQL = `query($owner:String!,$name:String!,$number:Int!){
         pageInfo{hasNextPage}
         nodes{
           number
+          body
           state
           stateReason
           repository{nameWithOwner}
@@ -288,7 +327,7 @@ const ROOT_REVISION_GRAPHQL = `query($owner:String!,$name:String!,$number:Int!){
   }
 }`;
 
-function computeRevision(ref, rawBody, subIssues, handoffs, rootPrs = null) {
+export function computeRevision(ref, rawBody, subIssues, handoffs, rootPrs = null) {
   const scope = scopeOf(rawBody, ref);
   const handoff = handoffs.at(-1)?.comment;
   const latestHandoff = handoff && { id: handoff.id, body: handoff.body };
@@ -306,7 +345,7 @@ function computeRevision(ref, rawBody, subIssues, handoffs, rootPrs = null) {
 function buildState(gh, root, children, comments, standalone = false) {
   const { verdicts, handoffs } = history(comments);
   const subIssues = children.map(({ repo, issue }) => {
-    const child = { repo, number: issue.number, ref: `${repo}#${issue.number}` };
+    const child = { repo, issue, number: issue.number, ref: `${repo}#${issue.number}` };
     return { ref: child.ref, state: issue.state, reason: issue.state_reason, prs: linkedPulls(gh, child) };
   }).sort((a, b) => a.ref.localeCompare(b.ref));
   const rootPrs = standalone ? linkedPulls(gh, root) : null;
@@ -322,25 +361,19 @@ export function linkedPullsFromGraphql(gh, child, timelineItems) {
   if (!timelineItems || !Array.isArray(timelineItems.nodes) || timelineItems.pageInfo?.hasNextPage) {
     return linkedPulls(gh, child);
   }
+  const repos = pullRepos(child);
   const seen = new Set();
   const prs = [];
   for (const event of timelineItems.nodes) {
     const src = event?.source;
     if (!src || src.__typename !== 'PullRequest') continue;
     const repo = src.repository?.nameWithOwner;
-    if (!repo || repo.toLowerCase() !== child.repo.toLowerCase()) continue;
+    if (!repo || !repos.has(repo.toLowerCase())) continue;
     const ref = `${repo}#${src.number}`;
     if (seen.has(ref)) continue;
     seen.add(ref);
     if (!matchesChildPull(src.body, repo, child.ref)) continue;
-    prs.push({
-      ref,
-      state: src.state === 'OPEN' ? 'open' : 'closed',
-      merged: Boolean(src.merged),
-      head: src.headRefOid,
-      mergeCommit: src.mergeCommit?.oid,
-      url: src.url,
-    });
+    prs.push(toGraphqlPull(ref, src));
   }
   return prs.sort((a, b) => a.ref.localeCompare(b.ref));
 }
@@ -379,7 +412,7 @@ export function readRootRevisionGraphql(gh, ref, comments) {
   if (subConn.nodes.some((n) => String(n.state ?? '').toLowerCase() !== 'closed')) return { ready: false };
   const subIssues = subConn.nodes.map((node) => {
     const repo = node.repository.nameWithOwner;
-    const child = { repo, number: node.number, ref: `${repo}#${node.number}` };
+    const child = { repo, issue: node, number: node.number, ref: `${repo}#${node.number}` };
     const reason = node.stateReason ? String(node.stateReason).toLowerCase()
       : (node.stateReason === undefined ? undefined : null);
     return {
