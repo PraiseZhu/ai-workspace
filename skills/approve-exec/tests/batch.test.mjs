@@ -2065,14 +2065,30 @@ test('#461 SC3 回补开工消息只取差异', () => {
 });
 
 test('#461 SC4 回补、版本号旧写法只提示不改变状态，新写法无提示', () => {
-  for (const deps of ['等 #11 合进 main 再开工（要 cherry-pick 它的 squash 提交）', '等 #11 合进 release/test 再开工']) {
-    const status = batchStatus({ gh: backport({ deps }), issueRef: ref(10) });
+  const statusFor = (deps, target = 'release/0.10') => {
+    const fixture = parentFixture({ cBody: childBody({ deps, target }) });
+    for (const number of [3188, 3189]) {
+      fixture[`api repos/${REPO}/issues/${number}`] = { number, state: 'open' };
+    }
+    return batchStatus({ gh: ghFrom(fixture), issueRef: ref(10) });
+  };
+  for (const deps of ['等 #3188 合进 main 再开工（要 cherry-pick 它的 squash 提交）',
+    '等 #3189 合进 `release/0.10` 再开工（版本要包含修复）']) {
+    const status = statusFor(deps);
     assert.equal(stateOf(status, 13).state, 'waiting');
-    assert.ok(status.wait_hints.some(h => h.ref === ref(13)));
+    const hints = status.wait_hints.filter(h => h.ref === ref(13));
+    assert.equal(hints.length, 1);
+    assert.match(hints[0].reason, /回补/);
   }
-  for (const deps of [marked, '与 #11 并行开发，#11 先合（只是上线有先后）']) {
-    const status = batchStatus({ gh: backport({ deps }), issueRef: ref(10) });
+  const backportDeps = '等 #3188 合进 main 再开工（回补：#3188 检查通过即可先开 Draft）';
+  for (const deps of [backportDeps, '与 #3189 并行开发，#3189 先合（只是上线有先后）']) {
+    const status = statusFor(deps);
     assert.deepEqual(status.wait_hints.filter(h => h.ref === ref(13)), []);
-    assert.equal(stateOf(status, 13).state, deps === marked ? 'waiting' : 'dispatchable');
+    assert.equal(stateOf(status, 13).state, deps === backportDeps ? 'waiting' : 'dispatchable');
   }
+  const missing = statusFor('等 #3188 合进 main 再开工', 'main');
+  assert.match(missing.wait_hints.find(h => h.ref === ref(13)).reason, /等待原因/);
+  assert.equal(stateOf(missing, 13).state, 'waiting');
+  const detached = statusFor('等 #3188 合进 main 再开工。回补：#3188 检查通过即可先开 Draft');
+  assert.equal(stateOf(detached, 13).state, 'invalid');
 });
