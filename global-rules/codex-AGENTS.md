@@ -68,7 +68,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 - 建/改/推进任务 issue、写 PR 正文/验收项：`global-rules/task-issue-detail.md`。
 - 跨设备派工、选网关或测试机：`global-rules/fleet-topology.md`。`m1-max` 只做交互入口，主控与执行会话默认开在 `m3max`（第一主力），满了分流 `m4-pro`（第二主力）。
 - 写测试用例/判据、按 SC 验收或跨机送测：`global-rules/testing-standard.md`。
-- 派独立会话/命名/归档/报进展：`rules-lib/sessions.md`；跨电脑开会话/改路由/排错：`rules-lib/orca-model-routing-detail.md`。
+- 派独立会话/命名/归档/报进展/创作交付：`rules-lib/sessions.md`；跨电脑开会话/改路由/排错：`rules-lib/orca-model-routing-detail.md`。
 - Claude 专用子代理、X/Twitter 工具或派工网关报错：`rules-lib/agent-dispatch-detail.md`。
 - Mivo 仓（`xindong/cindy-mivo-plugin`）PR 或服务器、Mivo 插件打包验版或画布出图前：`rules-lib/mivo.md`；文件放置与五机同步：`rules-lib/distribution.md`。
 - 设备工具、Git/SSH/终端限制、GitHub App 身份或异常：`rules-lib/env-pitfalls.md`（新建/改 GitHub 自动化必读身份规则）。

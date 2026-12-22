@@ -10,8 +10,8 @@
 - **共用规则入口及按需阅读索引**为 `global-rules/CLAUDE.md`（勿内联）。以下路径相对 `<AI_AGENT_ROOT>/Claude/capabilities/source/`，按任务读取对应规则。
   - PR、推送、转 Ready、合并和界面三问及证据读 `rules-lib/pr-discipline.md`。改前截图在动代码前截。审查分级和密钥目录读 `global-rules/CLAUDE.md`。
   - 任务 issue、PR 正文读 `global-rules/task-issue-detail.md`，测试判据和跨机送测读 `global-rules/testing-standard.md`。
-  - 跨机派工、选网关或进入 Windows PC 和云主机前读 `global-rules/fleet-topology.md`。派独立会话读 `rules-lib/sessions.md`。
-  - Mivo 仓和服务器操作读 `rules-lib/mivo.md`。
+  - 跨机派工、选网关或进入 Windows PC 和云主机前读 `global-rules/fleet-topology.md`。派独立会话、创作交付读 `rules-lib/sessions.md`。
+  - Mivo 仓和服务器操作、插件打包验版或画布出图前读 `rules-lib/mivo.md`。
 
 ## 2. 测试与 PR 交付铁律
 
