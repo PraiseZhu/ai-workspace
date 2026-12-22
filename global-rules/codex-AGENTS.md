@@ -196,7 +196,9 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
    | 角色 / 任务 | 路由 id |
    |---|---|
-   | 主控（lead）会话 | `praise-decide` |
+   | BUILD 主会话 | `praise-build`（换岗另行启用） |
+   | 主控（lead）会话 | 全逻辑用 `praise-decide`，有界面或混合用 `praise-decide-opus` |
+   | developer：主控实际为 Neon | 只用 `praise-write-gpt`，不可用时换 Opus 5.6 主控 |
    | developer：写界面或混合 | `praise-write-ui` |
    | developer：写逻辑 | `praise-write-logic` |
    | developer：小改动（单文件几行、无新逻辑） | `praise-small-ui` / `praise-small-logic`（仅限临时小改 Worker 与运维修复员；批准执行会话按执行类型用写档，不降小档） |
@@ -206,7 +208,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
    | reviewer：轻审（边界见第 12 条） | `praise-review-light`（未同步时回退 `praise-review`，只能升不能降） |
    | tester：e2e / 电脑操控手测（三平台） | `praise-e2e` / `praise-handtest`（同屏单发、限 15 分钟，见 `global-rules/testing-standard.md`） |
 
-   合并不派 Orca（按 `rules-lib/pr-discipline.md`「合并」）；无裁决档（争议由主控判）；不按主控引擎或作者换审查路由。
+   合并不派 Orca（按 `rules-lib/pr-discipline.md`「合并」）；无裁决档（争议由主控判）；表中审查路由适用于 Antigravity 作者。Codex 作者按同档路由加 `-agy`，两边备用均为 Pi 国产模型。派前核对作者实际型号，登记前再核实际双方，同模型或同 harness 都拦截。
 
 4. **视频工坊只用 `video-*`**（不与 PR 路由混用、不借 `praise-*`，细则见 `skills/video-studio/SKILL.md`「角色与路由约定」）。
 
@@ -218,7 +220,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 12. **准确度零下降红线与轻审边界**（2026-12-18 定）：`praise-review-light` 只承接零运行时风险的轻档 PR（纯普通文档、纯测试或 ≤30 行非可执行静态配置），凡涉及可执行源码、`SKILL.md`、`publish/**`、`sync/**` 或安全/权限/迁移/发布/CI 一律走 `praise-review` 或 `praise-review-deep`（只能升不能降）；主力开发路由（`praise-write-ui` / `praise-write-logic` / `praise-small-ui` / `praise-small-logic` / `praise-im`）、标准强审（`praise-review`）与高风险深审（`praise-review-deep` 守死 `xhigh`）的主力强模型绝不降档、不换成轻量国产模型；`praise-decide` 默认 `xhigh`（其中 Opus 来源 `high`）。
 
-13. **Claude 只给 BUILD 主会话和 lead（`praise-decide`）用**；其余派工、定时任务、其他伙伴和 GitHub 跟进均不用 Claude，后备模型也遵守这条限制。四云底线见 `CLAUDE.md`「委派」。
+13. **Claude 只给 BUILD 主会话和 lead（`praise-decide`、`praise-decide-opus`）用**。主控保留 30% 额度，BUILD 的 `praise-build` 不设保底；其余派工、定时任务、其他伙伴和 GitHub 跟进均不用 Claude，后备模型也遵守这条限制。四云底线见 `CLAUDE.md`「委派」。
 
 # 输出语言规则
 

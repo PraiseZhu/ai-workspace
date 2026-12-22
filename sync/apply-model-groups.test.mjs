@@ -1,4 +1,5 @@
 // @ts-check
+import { createHash } from 'node:crypto';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -86,6 +87,12 @@ const ALL_IDS = [
   'praise-review-light',
   'praise-e2e',
   'praise-handtest',
+  'praise-decide-opus',
+  'praise-build',
+  'praise-write-gpt',
+  'praise-review-agy',
+  'praise-review-deep-agy',
+  'praise-review-light-agy',
 ];
 const VIDEO = loadVideoRoutesSpec(REPO_ROOT);
 const VIDEO_IDS = [
@@ -122,13 +129,13 @@ function tmp(t) {
   return root;
 }
 
-test('definition: 11 routes, valid against Cindy limits, every device known', () => {
+test('definition: 17 routes, valid against Cindy limits, every device known', () => {
   assert.equal(validateRoutesSpec(SPEC), true);
   assert.deepEqual(
     SPEC.routes.map((r) => r.id),
     ALL_IDS,
   );
-  assert.deepEqual(SPEC.claudeAllowedRoutes, ['praise-decide']);
+  assert.deepEqual(SPEC.claudeAllowedRoutes, ['praise-decide', 'praise-decide-opus', 'praise-build']);
   assert.deepEqual(Object.keys(SPEC.devices).sort(), [
     'bwh-la',
     'm1-max',
@@ -175,7 +182,7 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
       },
     ],
     effort: 'xhigh',
-    reservePercent: 2,
+    reservePercent: 30,
   });
   assert.deepEqual(byId['praise-write-ui'], {
     id: 'praise-write-ui',
@@ -224,7 +231,6 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
     strategy: 'expiring',
     candidates: [
       { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC },
-      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
       { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash', tier: 'fallback', effort: 'max' },
     ],
     effort: 'high',
@@ -237,10 +243,9 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
     name: 'Light Review',
     strategy: 'expiring',
     candidates: [
-      { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash', effort: 'xhigh' },
-      { agentKind: 'pi', providerId: 'xd', model: 'minimax/minimax-m4-highspeed', effort: 'xhigh' },
-      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC, tier: 'secondary', effort: 'medium' },
-      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, tier: 'secondary', effort: 'medium' },
+      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC },
+      { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash', tier: 'fallback', effort: 'xhigh' },
+      { agentKind: 'pi', providerId: 'xd', model: 'minimax/minimax-m4-highspeed', tier: 'fallback', effort: 'xhigh' },
     ],
     effort: 'max',
   });
@@ -281,23 +286,23 @@ test('a source on the target device itself is written without agentDeviceId', ()
   assert.equal(m4['praise-write-logic'].candidates[0].agentDeviceId, DEV.PC);
   assert.equal(m4['praise-write-logic'].candidates[1].agentDeviceId, DEV.PC);
   assert.equal(m4['praise-write-ui'].candidates[0].agentDeviceId, DEV.PC);
-  assert.equal(m4['praise-review'].candidates[2].agentDeviceId, undefined);
-  assert.equal(m4['praise-review'].candidates[2].tier, 'fallback');
+  assert.equal(m4['praise-review'].candidates[1].agentDeviceId, undefined);
+  assert.equal(m4['praise-review'].candidates[1].tier, 'fallback');
   // A device that lists a route whose source runs on itself still drops agentDeviceId (spec widened on purpose).
   const widened = structuredClone(SPEC);
-  widened.devices['praise-playstation'].routes = ['praise-review'];
+  widened.devices['praise-playstation'].routes = ['praise-review', 'praise-review-agy'];
   const pc = selectRoutesForDevice(widened, 'praise-playstation');
-  assert.equal(pc[0].candidates.find((c) => c.model === 'gemini-4-neon').agentDeviceId, undefined);
+  assert.equal(pc[1].candidates.find((c) => c.model === 'gemini-4-neon').agentDeviceId, undefined);
   assert.equal(pc[0].candidates.find((c) => c.model === 'gpt-6.3-astra').agentDeviceId, undefined);
 });
 
 const sourceKey = (c) => `${c.model}@${c.at ?? '-'}/${c.providerId}${c.effort ? `:${c.effort}` : ''}`;
 
-test('#380/#429 security invariants: Claude only on praise-decide via auto:anthropic; zero xd Claude; zero art-cindy; at least two distinct sources except praise-im', () => {
+test('#380/#429 security invariants: Claude only on BUILD and leads via auto:anthropic; zero xd Claude; zero art-cindy; at least two distinct sources except IM and GPT-only', () => {
   const routes = [...SPEC.routes, ...VIDEO.routes];
   for (const { id, candidates } of routes) {
     const distinct = new Set(candidates.map((c) => [c.model, c.providerId, c.at].join('@')));
-    assert.ok(distinct.size >= (id === 'praise-im' ? 1 : 2), id);
+    assert.ok(distinct.size >= (['praise-im', 'praise-write-gpt'].includes(id) ? 1 : 2), id);
     for (const c of candidates) {
       assert.notEqual(c.providerId, 'art-cindy', `${id} must not reference removed art-cindy gateway`);
       if (c.providerId === 'xd') {
@@ -305,7 +310,7 @@ test('#380/#429 security invariants: Claude only on praise-decide via auto:anthr
         assert.doesNotMatch(c.model, /^(anthropic|openai|google|x-ai)\/|gpt|gemini|grok/i, id);
       }
       const isClaude = c.providerId === 'anthropic' || /claude|opus|sonnet|haiku/i.test(c.model);
-      if (id === 'praise-decide') {
+      if (SPEC.claudeAllowedRoutes.includes(id)) {
         if (isClaude) {
           assert.equal(c.providerId, 'anthropic');
           assert.equal(c.merged, 'auto:anthropic');
@@ -470,7 +475,7 @@ test('domesticOnly: enforces xd + domestic model whitelist in both validateRoute
     s.routes.find((r) => r.id === 'praise-handtest').candidates = [
       { agentKind: 'cc', providerId: 'xd', model: badModel },
     ];
-    assert.throws(() => validateRoutesSpec(s), /禁止非国产模型/, `validate ${badModel}`);
+    assert.throws(() => validateRoutesSpec(s), /禁止非国产模型|GPT 只能/, `validate ${badModel}`);
     assert.throws(() => selectRoutesForDevice(s, 'sg-cindy'), /禁止非国产模型/, `select ${badModel}`);
   }
 
@@ -524,6 +529,12 @@ test('display names are the short English set, in definition order', () => {
       ['praise-review-light', 'Light Review'],
       ['praise-e2e', 'E2E'],
       ['praise-handtest', 'Hands-on'],
+      ['praise-decide-opus', 'Decide Opus'],
+      ['praise-build', 'BUILD'],
+      ['praise-write-gpt', 'Build GPT'],
+      ['praise-review-agy', 'Review AGY'],
+      ['praise-review-deep-agy', 'Deep Review AGY'],
+      ['praise-review-light-agy', 'Light Review AGY'],
     ],
   );
   assert.equal(selectRoutesForDevice(SPEC, 'sg-cindy')[0].name, 'Hands-on');
@@ -1348,9 +1359,9 @@ test('video apply: a broken video file still writes praise-*, keeps existing vid
     const fn = writeModelGroups(t, start);
     check(fn, applyModelGroups({ repoRoot: fakeRepo(t, text), device: 'm4-pro', files: [fn] }), /顶层必须是 JSON 对象/);
   }
-  // 2c) video routes that would push the file over Cindy's 32-route limit (11 praise + 7 video + Lead Agent + 15
+  // 2c) video routes that would push the file over Cindy's 32-route limit (17 praise + 7 video + Lead Agent + 9
   // user = 34): praise-* is still written, the existing video-* stay as they are, the run reports videoError
-  const userRoutes = Array.from({ length: 15 }, (_, i) => ({ id: `user-${i}`, name: `u${i}`, strategy: 'order', candidates: [] }));
+  const userRoutes = Array.from({ length: 9 }, (_, i) => ({ id: `user-${i}`, name: `u${i}`, strategy: 'order', candidates: [] }));
   const f4 = writeModelGroups(t, [LEAD_AGENT, OLD_REVIEW, ...userRoutes, ...existingVideo]);
   const over = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [f4] });
   assert.match(over.videoError, /超过 Cindy 上限 32，这台只更新了 praise-\* 路由/);
@@ -1401,4 +1412,37 @@ test('video apply: routes [] removes every video-* route; a missing file leaves 
   assert.deepEqual(ids.filter((id) => id.startsWith('video-')), VIDEO_IDS);
   assert.deepEqual(ids, [...ALL_IDS, LEAD_AGENT.id, ...VIDEO_IDS]);
   assert.equal(loadVideoRoutesSpec(fakeRepo(t)), null);
+});
+
+test('#469 BUILD 和主控额度、两侧审查及订阅限制', () => {
+  const byId = Object.fromEntries(SPEC.routes.map(r => [r.id, r]));
+  const build = byId['praise-build'];
+  assert.deepEqual(build.candidates.map(c => c.model), ['claude-opus-5-6', 'gemini-4-carbon']);
+  assert.equal(build.reservePercent, 0);
+  for (const id of ['praise-decide', 'praise-decide-opus']) assert.equal(byId[id].reservePercent, 30);
+  assert.equal(byId['praise-decide-opus'].candidates[0].model, 'claude-opus-5-6');
+  assert.deepEqual(byId['praise-write-gpt'].candidates, [byId['praise-write-logic'].candidates[0]]);
+  for (const r of SPEC.routes.filter(r => r.id.startsWith('praise-review'))) {
+    const [primary, ...backup] = r.candidates;
+    assert.equal(primary.agentKind, r.id.endsWith('-agy') ? 'acp' : 'codex');
+    assert.ok(backup.length && backup.every(c => c.agentKind === 'pi' && c.providerId === 'xd' && c.tier === 'fallback'));
+  }
+  const bad = structuredClone(SPEC);
+  bad.claudeAllowedRoutes.push('praise-review');
+  assert.throws(() => validateRoutesSpec(bad), /claudeAllowedRoutes/);
+  const other = structuredClone(SPEC);
+  other.routes.find(r => r.id === 'praise-write-gpt').candidates[0].providerId = 'another';
+  assert.throws(() => validateRoutesSpec(other), /指定订阅/);
+});
+
+test('#469 两台目标设备非本次变更的七条路由写出与集成基线逐字节一致', () => {
+  // ec4b71ff 用相同脱敏设备映射和 renderModelGroupsText 生成。
+  const original = ['praise-write-ui', 'praise-write-logic', 'praise-small-ui', 'praise-small-logic',
+    'praise-im', 'praise-e2e', 'praise-handtest'];
+  for (const device of ['m3max', 'm4-pro']) {
+    const routes = selectRoutesForDevice(SPEC, device).filter(r => original.includes(r.id));
+    const { text } = renderModelGroupsText(null, routes, PREFIX);
+    assert.equal(createHash('sha256').update(text).digest('hex'),
+      '38b9a2b62f8b374183595163f7c470ba02d19498fa0db10e0328fa48f8e7921f', device);
+  }
 });

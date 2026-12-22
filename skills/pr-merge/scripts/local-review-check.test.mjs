@@ -279,6 +279,10 @@ function writer(t, settings = {}) {
   const ackComments = settings.ceAck ? [{ user: { login: 'PraiseZhu' }, html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/393#issuecomment-1', body: `批准执行卡住 PraiseZhu/ai-workspace#393\n\n<!-- approve-exec:event v1 ${JSON.stringify({ id: settings.ceAck, type: 'blocked', ref: 'PraiseZhu/ai-workspace#393', pr: 42, head, note: '反证环境超时，lead 判定等待重跑' })} -->` }] : (settings.comments ?? [])
   const api = fakeGithub({ checks: checks.map(c => ({ ...c, head_sha: head })), heads: heads?.map(h => h === HEAD ? head : h) ?? [head, head], patchStatus, head, pullBody: settings.pullBody ?? '', issue: settings.issue, comments: ackComments })
   const args = ['write', ...COMMON, '--head', head, '--tier', tier, '--reviewer', 'r']
+  args.push('--author-digest', JSON.stringify({ ok: true, session_id: 'author',
+    current_route: { harness: 'codex', model: 'gpt-6.3-astra' } }),
+  '--reviewer-digest', JSON.stringify({ ok: true, session_id: settings.remote ? 'remote' : 'review',
+    current_route: settings.route ?? { harness: 'acp', model: 'gemini-4-neon' } }))
   if (tier === 'full') args.push('--tester', 't')
   if (settings.ceAck) args.push('--ce-ack', settings.ceAck)
   return { ...api, head, invoke: (fetcher = api.fetcher) => main(args, { ...options, fetcher, readEvidence: () => JSON.stringify({ ...PASS, e2e: E2E }) }) }
@@ -546,4 +550,16 @@ test('#421: invalid local review arguments give a safe lookup command', () => {
   const child = spawnSync(process.execPath, [script, 'read', '--repo', 'invalid'], { encoding: 'utf8' })
   assert.equal(child.status, 2)
   assert.match(child.stderr, /^下一步：gh pr list --json number,headRefOid$/m)
+})
+
+test('登记前拦下同模型、同 harness 和缺型号的回执，不写检查', async t => {
+  for (const [route, error] of [
+    [{ harness: 'pi', model: 'gpt-6.3-astra' }, /model 相同.*Antigravity/],
+    [{ harness: 'codex', model: 'gpt-5' }, /harness 相同.*Antigravity/],
+    [{ harness: 'acp' }, /get_task_digest/],
+  ]) {
+    const api = writer(t, { route })
+    await assert.rejects(api.invoke(), error)
+    assert.equal(api.writes.length, 0)
+  }
 })

@@ -21,7 +21,9 @@ const HEALTHY_HEADROOM = {
   m3max: { ok: true, freeMemPercent: 50, load1m: 4 },
   m4pro: { ok: true, freeMemPercent: 60 },
 };
-const brief = (args) => realBrief({ repoFiles: [], machineHeadroom: HEALTHY_HEADROOM, ...args });
+const leadReceipt = (session_id, harness = 'cc', model = 'claude-opus-5-6') =>
+  JSON.stringify({ ok: true, session_id, current_route: { harness, model } });
+const brief = (args) => realBrief({ leadDigest: leadReceipt(args.lead), repoFiles: [], machineHeadroom: HEALTHY_HEADROOM, ...args });
 const scratch = fileURLToPath(new URL('../_tmp/', import.meta.url));
 mkdirSync(scratch, { recursive: true });
 const fixtureDirs = [];
@@ -321,7 +323,7 @@ test('#99 SC3 brief：--kind 优先于 issue 上写的类型；不认识的类�
   // --kind 合法也要拒绝首行写错的类型（#100 单审 P2-2）
   assert.throws(() => briefOf(fixtureWithKind('全栈'), { kind: '后端' }), /#11 首行的执行类型 只能是 界面 \/ 逻辑 \/ 混合.*当前：全栈/);
   const { ghPath, repoDir, headroomPath } = writeFixture(fixtureWithKind('混合'));
-  const args = [CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L', '--lead-device', M3_MAX, '--repo-dir', repoDir, '--project', '/r', '--gh-fixture', ghPath, '--headroom-fixture', headroomPath, '--now', NOW];
+  const args = [CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L', '--lead-digest', leadReceipt('L'), '--lead-device', M3_MAX, '--repo-dir', repoDir, '--project', '/r', '--gh-fixture', ghPath, '--headroom-fixture', headroomPath, '--now', NOW];
   const bad = spawnSync(process.execPath, [...args, '--kind', '全栈'], { encoding: 'utf8' });
   assert.equal(bad.status, 2);
   assert.match(bad.stderr, /--kind 只能是/);
@@ -343,7 +345,7 @@ test('brief 的设备覆盖优先于 lead 设备', () => {
 
 test('brief CLI 缺少 lead 设备和配置覆盖时报错', () => {
   const { ghPath } = writeFixture(parentFixture());
-  const result = spawnSync(process.execPath, [CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L',
+  const result = spawnSync(process.execPath, [CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L', '--lead-digest', leadReceipt('L'),
     '--repo-dir', scratch, '--project', scratch, '--gh-fixture', ghPath], { encoding: 'utf8' });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /--lead-device/);
@@ -362,7 +364,7 @@ test('可配置 M4 PRO，设备或任一类型的路由配置无效时拒绝', (
 
 test('brief CLI 在旧路线文件不存在时仍生成智能路由请求', () => {
   const { dir, ghPath, repoDir, headroomPath } = writeFixture(parentFixture());
-  const args = [CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L', '--lead-device', M3_MAX, '--repo-dir', repoDir, '--project', repoDir, '--gh-fixture', ghPath, '--headroom-fixture', headroomPath];
+  const args = [CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L', '--lead-digest', leadReceipt('L'), '--lead-device', M3_MAX, '--repo-dir', repoDir, '--project', repoDir, '--gh-fixture', ghPath, '--headroom-fixture', headroomPath];
   const result = spawnSync(process.execPath, args, { encoding: 'utf8', env: { ...process.env, APPROVE_EXEC_ROUTING: join(dir, 'missing') } });
   assert.equal(result.status, 0, result.stderr);
   const { request } = JSON.parse(result.stdout);
@@ -612,7 +614,7 @@ test('#111 classify CLI 展开 git ls-files、读取卡片，item/body-file 都�
   }
   assert.equal(readFileSync(ghPath, 'utf8'), fixtureBefore, '只读分类不写 gh 夹具');
   for (const tail of [[], ['--item', ref(11), '--body-file', bodyFile], ['--item', 'other/repo#11']]) assert.equal(cli(...tail).status, 2);
-  const blocked = spawnSync(process.execPath, [CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L', '--lead-device', M3_MAX, '--repo-dir', repoDir, '--project', repoDir, '--kind', '逻辑', '--gh-fixture', ghPath], { encoding: 'utf8' });
+  const blocked = spawnSync(process.execPath, [CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L', '--lead-digest', leadReceipt('L'), '--lead-device', M3_MAX, '--repo-dir', repoDir, '--project', repoDir, '--kind', '逻辑', '--gh-fixture', ghPath], { encoding: 'utf8' });
   assert.equal(blocked.status, 2);
   assert.match(blocked.stderr, /src\/canvas\/view.tsx/);
   assert.throws(() => classifyBody({ body: f[key].body, repo: REPO, repoDir: join(dir, 'missing') }), /git ls-files/);
@@ -1090,7 +1092,7 @@ test('#148 SC1 brief 按机器余量选 M3 MAX、分流 M4 PRO，两台都不满
     m4pro: { ok: true, freeMemPercent: 22 },
   });
   const cliWait = spawnSync(process.execPath, [
-    CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L',
+    CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L', '--lead-digest', leadReceipt('L'),
     '--lead-device', M3_MAX, '--repo-dir', repoDir, '--project', repoDir,
     '--gh-fixture', ghPath, '--headroom-fixture', headroomPath, '--now', NOW,
   ], { encoding: 'utf8' });
@@ -1108,6 +1110,7 @@ test('#148 SC2 配了 executionDevice 时照旧用它，不查机器余量', () 
   const defaults = JSON.parse(readFileSync(new URL('../config/defaults.json', import.meta.url), 'utf8'));
   let headroomCalls = 0;
   const out = realBrief({
+    leadDigest: leadReceipt('L'),
     gh: ghFrom(parentFixture()),
     itemRef: ref(11),
     root: ref(10),
@@ -1132,6 +1135,7 @@ test('#148 SC2 配了 executionDevice 时照旧用它，不查机器余量', () 
 test('#148 SC3 余量采集失败时退回 lead 所在电脑，输出带 machine_check_unknown，不卡住派发', () => {
   // 1) 采集函数返回 ok: false
   const failedSnapshot = realBrief({
+    leadDigest: leadReceipt('L'),
     gh: ghFrom(parentFixture()),
     itemRef: ref(11),
     root: ref(10),
@@ -1151,6 +1155,7 @@ test('#148 SC3 余量采集失败时退回 lead 所在电脑，输出带 machine
 
   // 2) 采集函数直接抛异常
   const thrown = realBrief({
+    leadDigest: leadReceipt('L'),
     gh: ghFrom(parentFixture()),
     itemRef: ref(11),
     root: ref(10),
@@ -1198,7 +1203,7 @@ test('#148 SC3 余量采集失败时退回 lead 所在电脑，输出带 machine
 test('#148 预审回归(P2-1)：brief CLI --headroom-fixture 拒绝裸标志、空路径、缺文件、非法 JSON 及非对象内容', () => {
   const { dir, ghPath, repoDir } = writeFixture(parentFixture());
   const baseArgs = [
-    CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L',
+    CLI, 'brief', '--item', ref(11), '--root', ref(10), '--lead', 'L', '--lead-digest', leadReceipt('L'),
     '--lead-device', M3_MAX, '--repo-dir', repoDir, '--project', repoDir,
     '--gh-fixture', ghPath, '--now', NOW,
   ];
@@ -2107,4 +2112,12 @@ test('#461 多条依赖的标记和原因只作用于紧邻子句，保留括号
   assert.deepEqual(notes('等 ' + explicit + ' 合进 main 再开工（回补：#11 检查通过。合入后再取提交）'),
     { backports: [explicit], unexplained: [] });
   assert.deepEqual(notes('等 #11 合进 main 再开工（需要接口；见 #12）'), { backports: [], unexplained: [] });
+});
+
+test('Neon 主控仅派 GPT，未确认可用时要求换主控', () => {
+  const leadDigest = leadReceipt('L', 'acp', 'gemini-4-neon');
+  const out = briefOf(parentFixture(), { leadDigest, gptAvailable: true });
+  assert.equal(out.request.model_group, 'praise-write-gpt');
+  assert.throws(() => briefOf(parentFixture(), { leadDigest, gptAvailable: false }), /换 Opus 5.6/);
+  assert.throws(() => briefOf(parentFixture(), { leadDigest: undefined }), /get_task_digest/);
 });

@@ -25,12 +25,20 @@ export function defaultCharter({ acceptor, repo, isPublic } = {}) {
   };
 }
 
-function readSubIssueCount(client, repo, number) {
+function readSubIssues(client, repo, number) {
   const subs = client(['api', `repos/${repo}/issues/${number}/sub_issues?per_page=100`]);
   if (!Array.isArray(subs)) {
     throw new Error(`读 ${repo}#${number} 子 issue 列表返回的不是数组`);
   }
-  return subs.length;
+  if (subs.length === 100) {
+    for (let page = 2; ; page++) {
+      const more = client(['api', `repos/${repo}/issues/${number}/sub_issues?per_page=100&page=${page}`]);
+      if (!Array.isArray(more)) throw new Error('子 issue 列表分页读取失败');
+      subs.push(...more);
+      if (more.length < 100) break;
+    }
+  }
+  return subs;
 }
 
 export function startRequest({ root, device, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, isPublic, cardsDir, now = new Date() }) {
@@ -73,9 +81,10 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
   }
   const isParentTitle = /^(?:\[总\]|【总】)/.test(String(issueTitle ?? ''));
   const nameWithoutTitle = name !== undefined && rootTitle === undefined && execKind == null;
-  const resolvedChildCount = childCount !== undefined
-    ? childCount
-    : (isParentTitle || nameWithoutTitle ? 0 : readSubIssueCount(getClient(), repo, number));
+  const subs = childCount === 0 ? [] : readSubIssues(getClient(), repo, number);
+  const resolvedChildCount = childCount ?? subs.length;
+  const needsOpus = subs.some(child =>
+    /执行类型[：:\s]*(?:界面|前端|混合)/.test(child.body?.split('\n')[0] ?? ''));
   const standalone = !nameWithoutTitle
     && !isParentTitle && resolvedChildCount === 0;
   let normalizedKind = null;
@@ -91,7 +100,7 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
   }
   const modelGroup = standalone
     ? (normalizedKind === '逻辑' ? 'praise-write-logic' : 'praise-write-ui')
-    : 'praise-decide';
+    : (needsOpus ? 'praise-decide-opus' : 'praise-decide');
   const pinAction = {
     ...(replaceLead !== undefined ? { unpin_previous_lead: replaceLead } : {}),
     pin_new_lead: true,
