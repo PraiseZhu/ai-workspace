@@ -82,7 +82,7 @@ function createSandbox(t, { gates = true, pr = GREEN_PR, login = 'PraiseZhu' } =
       'case "$1 $2" in',
       // Like real gh, a flag word that swallowed its value ("-R o/r" as one argument) is an unknown flag.
       `  'pr view') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; for a in "$@"; do case "$a" in -*' '*) echo "unknown shorthand flag in $a" >&2; exit 1 ;; esac; done; cat "$FAKE_PR_JSON"; exit 0 ;;`,
-      `  'issue view') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; cat "$FAKE_ISSUE_JSON"; exit 0 ;;`,
+      `  'issue view') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; cat "$FAKE_ISSUE_JSON"; if [ "$7" = body ]; then exit "\${FAKE_TARGET_EXIT:-0}"; fi; exit 0 ;;`,
       `  'api user') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; cat "$FAKE_USER_JSON"; exit 0 ;;`,
       `  'api graphql') exit 1 ;;`,
       'esac',
@@ -161,13 +161,37 @@ for (const shellBin of getShellsToTest()) {
     }
   });
 
-  test(`[${shellBin}] SC1: a base other than main or integration/issue-<n> is refused`, (t) => {
+  test(`[${shellBin}] SC1: ordinary bases remain restricted to main or integration/issue-<n>`, (t) => {
     for (const base of [['--base', 'dev'], ['-B', 'integration/issue-x'], ['--base=integration/stage-1'], ['-Brelease']]) {
       expectBlocked(shellBin, createSandbox(t), ['pr', 'create', ...R, ...base, '--body-file', 'body.md'], /不合规/);
     }
     for (const base of [['--base', 'main'], ['-B', 'integration/issue-174'], ['--base=main']]) {
       expectPassed(shellBin, createSandbox(t), ['pr', 'create', ...R, ...base, '--body-file', 'body.md']);
     }
+  });
+
+  test(`[${shellBin}] SC10: only the exact release line declared on the linked issue is allowed`, (t) => {
+    const create = ['pr', 'create', ...R, '--draft', '-F', 'body.md'];
+    const issue = (header) => {
+      const ctx = createSandbox(t);
+      writeFileSync(ctx.issueJson, JSON.stringify({ state: 'OPEN', body: ISSUE_BODY.replace('PR 指向 main', header) }));
+      return ctx;
+    };
+    const base = 'release/0.10';
+    for (const flags of [['--base', base], ['-B' + base], ['--base=' + base]]) {
+      const ctx = issue('PR 指向 ' + base);
+      expectPassed(shellBin, ctx, [...create, ...flags]);
+      assert.match(readFileSync(ctx.queries, 'utf8'), /issue view 12 -R PraiseZhu\/demo-app --json body/);
+    }
+    expectPassed(shellBin, issue('PR 指向 `release/0.10`'), [...create, '-B', base]);
+    for (const header of ['', 'PR 指向 main', 'PR 指向 release/0.100', 'PR 指向 release/0.10-hotfix',
+      'PR 指向 release/0x10', 'PR 指向 main，PR 指向 release/0.10', '说明\nPR 指向 release/0.10']) {
+      expectBlocked(shellBin, issue(header), [...create, '--base', base], /首行/);
+    }
+    expectBlocked(shellBin, issue('PR 指向 ' + base), [...create, '--base', base], /读不到/, { FAKE_TARGET_EXIT: '1' });
+    expectBlocked(shellBin, issue('PR 指向 ' + base), ['pr', 'create', '-R', 'xindong/cindy-mivo-plugin',
+      '--base', base, '-F', 'body.md'], /必须先开 Draft/);
+    expectBlocked(shellBin, issue('PR 指向 ' + base), ['pr', 'create', ...R, '--base', base, '-F', 'not-open.md'], /没过 check-pr-body/);
   });
 
   test(`[${shellBin}] SC1: gh pr ready with evidence that only says 已自测通过 is refused`, (t) => {
