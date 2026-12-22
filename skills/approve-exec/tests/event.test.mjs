@@ -12,7 +12,20 @@ import { REPO, LOGIN, commentsKey, ghFrom, parentFixture } from './fixtures/issu
 const A = `${REPO}#11`;
 const HEAD = 'a'.repeat(40);
 const NOW = '2026-11-14T02:00:00.000Z';
+const note476 = [
+  '时序和并发|src/sync/status.ts:12|旧回调校验版本后才写入',
+  '失败后的收尾|src/sync/status.ts:20|异常路径会释放占位',
+  '测试没测到东西|tests/status.test.ts:8|移除版本检查后旧结果覆盖新结果',
+  '边界形态|src/sync/status.ts:4|空列表返回空状态',
+].join('\n');
+function eventFixture() {
+  const fixture = parentFixture();
+  fixture[`api repos/${REPO}/pulls/5`] = { head: { sha: HEAD } };
+  fixture[`pr checks 5 --repo ${REPO} --json name,bucket`] = [{ name: 'unit', bucket: 'pass' }];
+  return fixture;
+}
 const ARGS = {
+  self_check: { pr: 5, head: HEAD, note: note476 },
   ask_lead: { note: '选哪个方案？' },
   dispatch: { session: 's11', title: '同步状态丨1114' },
   ready_for_verdict: { pr: 5, head: HEAD },
@@ -27,7 +40,7 @@ const ARGS = {
 };
 
 test('每种类型各发一次，parse 全部读回，字段与写入一致', () => {
-  const fixture = parentFixture();
+  const fixture = eventFixture();
   const gh = ghFrom(fixture);
   assert.deepEqual(Object.keys(ARGS).sort(), [...EVENT_TYPES].sort());
   for (const type of EVENT_TYPES) {
@@ -55,7 +68,7 @@ test('请示与答复往返，答复必须对应同一 issue 的请示', () => {
 });
 
 test('同一事件发两次：第二次不产生新评论，duplicate 为真；同一版本不同内容的要改算两条', () => {
-  const fixture = parentFixture();
+  const fixture = eventFixture();
   const gh = ghFrom(fixture);
   emit({ gh, type: 'verdict_pass', itemRef: A, pr: 5, head: HEAD, now: NOW });
   const again = emit({ gh, type: 'verdict_pass', itemRef: A, pr: 5, head: HEAD, now: NOW });
@@ -91,7 +104,7 @@ test('改版前两种手写验收评论不算 v3 事件；别人账号发的带�
 });
 
 test('派发、撤回、归档经事件通道写出后，旧解析照常认：status 判 in_progress、撤回后可重派、待归档能数出来', () => {
-  const fixture = parentFixture();
+  const fixture = eventFixture();
   const gh = ghFrom(fixture);
   claim({ gh, itemRef: A, session: 's11', title: '同步状态丨1114', now: NOW });
   const body = fixture[commentsKey(11)][0].body;
@@ -245,4 +258,24 @@ test('#295 审查回归(P2-4)：重派且本机映射缺失时，allocateChildSl
     else process.env.APPROVE_EXEC_CINDY_DB = prevDb;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('#476 自查拒绝空话、缺类、重复类、缺定位和旧提交', () => {
+  const gh = ghFrom(eventFixture());
+  const send = (note, head = HEAD) => emit({ gh, itemRef: A, type: 'self_check', pr: 5, head, note });
+  for (const bad of ['已检查', note476.replace('空列表返回空状态', '已检查'), note476.split('\n').slice(1).join('\n'),
+    note476.replace('边界形态', '时序和并发'), note476.replace(':12', '')]) assert.throws(() => send(bad), /四行/);
+  assert.throws(() => send(note476, 'b'.repeat(40)), /head/);
+  assert.equal(list({ gh, itemRef: A }).events.length, 0);
+});
+
+test('#476 自动检查失败、未完成或换提交时两种审测登记都不写评论', () => {
+  const fixture = eventFixture();
+  for (const type of ['prereview', 'verdict_pass']) {
+    for (const bucket of ['fail', 'pending', 'cancel']) {
+      fixture[`pr checks 5 --repo ${REPO} --json name,bucket`] = [{ name: 'unit', bucket }];
+      assert.throws(() => emit({ gh: ghFrom(fixture), type, itemRef: A, pr: 5, head: HEAD, note: '审查：通过；e2e：通过' }), /CI/);
+    }
+  }
+  assert.equal(fixture[commentsKey(11)].length, 0);
 });

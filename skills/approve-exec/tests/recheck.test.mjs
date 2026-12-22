@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkPr } from '../scripts/check-pr.mjs';
 import { readFileSync } from 'node:fs';
-import { REPO, childBody, ghFrom, issue, parentFixture } from './fixtures/issues/build.mjs';
+import { REPO, LOGIN, commentsKey, childBody, ghFrom, issue, parentFixture } from './fixtures/issues/build.mjs';
 
 const A = `${REPO}#11`;
 const ACCEPTED = '1000000000000000000000000000000000000036';
@@ -14,11 +14,20 @@ const ACCEPTED = '1000000000000000000000000000000000000036';
 const NOW_HEAD = '1000000000000000000000000000000000000038';
 const SCOPE = ['- `src/canvas/**`：边界逻辑', '- `src/canvas/**/*.test.ts`：相关测试'];
 
-function setup({ head = NOW_HEAD, compare, baseCompare, ci = [{ name: 'test', bucket: 'pass' }] } = {}) {
+function addRecord(fixture, head) {
+    const note = ['时序和并发', '失败后的收尾', '测试没测到东西', '边界形态']
+      .map((kind, i) => `${kind}|src/canvas/feature.ts:${i + 1}|空输入直接返回，不触发写入`).join('\n');
+    const record = { type: 'self_check', ref: A, pr: 5, head, note };
+    fixture[commentsKey(11)].push({ id: 1, user: { login: LOGIN }, body: `<!-- approve-exec:event v1 ${JSON.stringify(record)} -->` });
+}
+
+function setup({ checked = true, head = NOW_HEAD, compare, baseCompare, ci = [{ name: 'test', bucket: 'pass' }] } = {}) {
   const a = issue(11, '[子1/4] 指定位置新建不出范围', childBody({ scope: SCOPE }));
   const fixture = parentFixture();
   fixture[`api repos/${REPO}/issues/11`] = a;
   fixture[`api repos/${REPO}/pulls/5`] = { head: { sha: head }, base: { ref: 'main' }, state: 'open', draft: false, body: `任务 issue：${A}` };
+  fixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = [...(compare?.files ?? []), { filename: 'src/canvas/feature.ts' }];
+  if (checked) addRecord(fixture, head);
   if (compare !== undefined) fixture[`api repos/${REPO}/compare/${ACCEPTED}...${head}`] = compare;
   // base 和判通过版本的对比（#117）：不给就是读不到，夹具会抛错。
   if (baseCompare !== undefined) fixture[`api repos/${REPO}/compare/main...${ACCEPTED}`] = baseCompare;
@@ -50,7 +59,7 @@ test('只加新测试、改源码：通过；新加的测试文件删行不算�
 test('当前版本就是判通过的版本：直接通过，不读差异', () => {
   const res = run({ head: ACCEPTED });
   assert.equal(res.ok, true);
-  assert.deepEqual(res.checks.map((c) => c.name), ['pr_open', 'unchanged']);
+  assert.deepEqual(res.checks.map((c) => c.name), ['self_check', 'pr_open', 'unchanged']);
 });
 
 test('差异读不到（旧版本被强推掉）：不过，要整体重新验收', () => {
@@ -167,6 +176,7 @@ test('读不到 base 对比（报错、文件清单不是数组、PR 没有 base
   }
   const s = setup({ compare, baseCompare: baseAdded(OWN_TEST) });
   const noBase = (args) => (args.join(' ') === `api repos/${REPO}/pulls/5` ? { ...s.gh(args), base: undefined } : s.gh(args));
+  noBase.__login = LOGIN;
   const res = checkPr({ gh: noBase, checks: s.checks, ref: A, pr: 5, stage: 'recheck', acceptedHead: ACCEPTED });
   assert.deepEqual(failed(res), ['existing_tests'], 'PR 没有 base 信息');
 });
@@ -211,6 +221,7 @@ test('#114 SC1：阶段分支同步带进 26 个别的 PR 文件（含存量测�
       status: 'ahead',
       files: ownFiles,
     };
+    addRecord(fixture, NOW_HEAD);
     return checkPr({
       gh: ghFrom(fixture),
       checks: () => ({ status: 0, stdout: JSON.stringify([{ name: 'test', bucket: 'pass' }]) }),
@@ -264,6 +275,7 @@ test('#114 单审修复：判通过后将存量测试挪为非测试文件（com
     status: 'ahead',
     files: [],
   };
+  addRecord(fixture, NOW_HEAD);
   const res = checkPr({
     gh: ghFrom(fixture),
     checks: () => ({ status: 0, stdout: JSON.stringify([{ name: 'test', bucket: 'pass' }]) }),
@@ -274,4 +286,9 @@ test('#114 单审修复：判通过后将存量测试挪为非测试文件（com
   });
   assert.deepEqual(failed(res), ['existing_tests']);
   assert.match(res.checks.find((c) => c.name === 'existing_tests').detail, /tests\/a\.test\.mjs（删 40 行）/);
+});
+
+test('#476 判通过后代码变更必须补当前版本自查', () => {
+  const compare = { status: 'ahead', files: [{ filename: 'src/canvas/feature.ts', status: 'modified' }] };
+  assert.deepEqual(failed(run({ checked: false, compare })), ['self_check']);
 });

@@ -362,3 +362,12 @@ test('原技能仓 #248：SC 按原文做不到时不交简化版；direct 自�
     assert.ok(pending.includes(must), `SKILL.md「待验收」应写「${must}」`);
   }
 });
+
+test('#476 推送后并行，失败作废，转正式前单独登记四类自查', () => {
+  const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+  const owner = read('../references/owner-protocol.md');
+  assert.match(owner, /非 Mivo 仓每次推送后立即.*独立审查和 e2e，与 CI 同时跑.*CI 失败或取消时.*结论作废/);
+  assert.match(owner, /转正式前按 .*self-check.md.*emit --type self_check.*--stage acceptance/);
+  assert.match(read('../../pr-merge/SKILL.md'), /非 Mivo 仓立即.*独立审查和 e2e，不等 CI/);
+  assert.match(read('../../../claude/rules-lib/mivo.md'), /self_check.*不增设本地审查席位/);
+});
