@@ -752,6 +752,7 @@ test('子单前置空白或注释不影响识别，未声明按混合处理', ()
     ['<!-- 提示 -->\n> 子 issue · 执行类型 混合', 'praise-decide-opus'],
     ['\n> 子 issue · 执行类型 后端', 'praise-decide'],
     ['> 子 issue · 说明\n执行类型 逻辑', 'praise-decide-opus'],
+    ['> 子 issue · 执行类型 全栈', 'praise-decide-opus'],
     [undefined, 'praise-decide-opus'],
   ]) {
     const { gh } = mockGhFor(MIVO_NEW, 88, { subIssues: [{ body }] });

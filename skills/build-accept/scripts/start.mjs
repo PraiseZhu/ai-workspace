@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
-import { parseHeader, parseIssueRef, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
+import { parseHeader, parseIssueRef, PlanError, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
 import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
 import { normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
@@ -83,8 +83,16 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
   const nameWithoutTitle = name !== undefined && rootTitle === undefined && execKind == null;
   const subs = childCount === 0 || (rootTitle !== undefined && !gh && childCount === undefined) ? [] : readSubIssues(getClient(), repo, number);
   const resolvedChildCount = childCount ?? subs.length;
-  const needsOpus = subs.some(child =>
-    parseHeader(splitSections(child.body ?? ''), repo).exec_kind !== '逻辑');
+  const needsOpus = subs.some(child => {
+    const sections = splitSections(child.body ?? '');
+    try {
+      return parseHeader(sections, repo).exec_kind !== '逻辑';
+    } catch (error) {
+      // 选主控时按混合处理。brief 仍会拒绝派发类型写错的子单。
+      if (error instanceof PlanError && error.message.startsWith('执行类型 ')) return true;
+      throw error;
+    }
+  });
   const standalone = !nameWithoutTitle
     && !isParentTitle && resolvedChildCount === 0;
   let normalizedKind = null;
