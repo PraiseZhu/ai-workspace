@@ -1075,3 +1075,35 @@ test('#421: every failed check has its own command, successful checks stay silen
     }
   }
 });
+
+function checkParallelRelease(base, state, openPr = false) {
+  const context = setup({
+    issuePatch: { body: childBody({ target: base, deps: '与 #12 并行开发，#12 先合（只是上线有先后）' }) },
+    pr: { base: { ref: base } },
+  });
+  Object.assign(context.gh(['api', `repos/${REPO}/issues/12`]), {
+    state, state_reason: state === 'closed' ? 'completed' : null,
+  });
+  if (openPr) context.gh(['api', `repos/${REPO}/pulls?state=open&per_page=100&page=1`])
+    .push({ number: 4, draft: true, body: `任务 issue：${REPO}#12` });
+  return checkPr({ ...context, ref: A, pr: 5, stage: 'acceptance' });
+}
+
+test('#461 SC6 发布分支先合上游未合入时拒绝验收并列出上游', () => {
+  for (const result of [checkParallelRelease('release/0.10', 'open'), checkParallelRelease('release/0.10', 'closed', true)]) {
+    assert.deepEqual(failed(result), ['upstream_merged']);
+    assert.match(result.checks.find(c => c.name === 'upstream_merged').detail, /acme\/app#12/);
+  }
+});
+
+test('#461 SC6 发布分支先合上游合入后允许验收', () => {
+  const result = checkParallelRelease('release/0.10', 'closed');
+  assert.deepEqual(failed(result), []);
+  assert.match(result.checks.find(c => c.name === 'upstream_merged').detail, /已合入/);
+});
+
+test('#461 SC6 main 的先合依赖不挡验收，也不宣称已合入', () => {
+  const result = checkParallelRelease('main', 'open');
+  assert.deepEqual(failed(result), []);
+  assert.doesNotMatch(result.checks.find(c => c.name === 'upstream_merged').detail, /已合入/);
+});
