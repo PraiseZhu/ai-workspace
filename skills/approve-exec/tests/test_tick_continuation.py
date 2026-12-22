@@ -1504,6 +1504,36 @@ class TickTest(unittest.TestCase):
 
 class HealthTest(unittest.TestCase):
     setUp = TickTest.setUp
+    def test_consecutive(self):
+        client = FakeClient()
+        job = {"address": "s", "role": "lead", "build": "build", "ref": "app/a#1", "expected": True}
+        for i, phase in enumerate(["idle", "errored", "running", "errored", "errored", "errored", "errored", None]):
+            now = NOW + i * 300
+            tick.watch_sessions(client, [job], self.dir, now, SELF_DEVICE)
+            batch = json.loads((self.dir / "session-health.json").read_text())["s"]["batch"]
+            digest = dict(ok=True, session_id="s", pinned=True, queued_count=0, queue_paused=False)
+            if phase:
+                digest["phase"] = phase
+            else:
+                digest["archived"] = True
+            plan = tick.health_reply(self.dir, batch, {"s": digest}, now + 1)
+            if i in (0, 1, 3, 4):
+                self.assertEqual(plan[0]["action"], "resume")
+                tick.health_reply(self.dir, batch, {"s": {"ack": "resume", "ok": True}}, now + 2)
+            else:
+                self.assertFalse(plan)
+        alerts = [c for c in client.calls if c.get("target_session_id") == "build"]
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("置顶", alerts[0]["message"])
+
+    def test_late_clock_and_broken_probe(self):
+        data = result(self.two)
+        data["runs"][0]["watch"] = [{"address": "s", "role": "lead", "build": "build", "ref": ROOT_REF}]
+        with patch.object(tick.time, "time", side_effect=[NOW, NOW + 400]):
+            tick.run_once(client=FakeClient({None: "OFFLINE"}), mode="ring", directory=self.dir, reconcile=lambda: data)
+        self.assertTrue(json.loads((self.dir / "doorbell.json").read_text()))
+        self.assertEqual(json.loads((self.dir / "session-health.json").read_text())["s"]["at"], NOW + 400)
+
     def test_health(self):
         class Host(FakeClient):
             def call(self, method, params):

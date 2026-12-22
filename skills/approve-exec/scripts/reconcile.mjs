@@ -22,7 +22,7 @@ import { capture, openPullsByRepo } from './replay-capture.mjs';
 import { selectCharter, toCharter } from './charter.mjs';
 import { EVENT_MARK_RE } from './event.mjs';
 import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress } from './lib/session-ref.mjs';
-import { DEADLINES, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
+import { DEADLINES, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
 import { BatchError, batchStatus, mergeDependencyBlockers } from './batch.mjs';
 
 export class ReconcileError extends Error {}
@@ -763,14 +763,27 @@ export function prWatch(run, facts) {
   const jobs = [];
   const active = run.children.filter(c => !['merged', 'closed'].includes(c.stage));
   const { lead_session: lead, acceptor_session: build } = run;
+  const { full } = parallelSlotState(facts.children, facts.charter, run.at);
+  const expected = c => {
+    const child = facts.children.find(f => f.ref === c.ref);
+    if (!child || c.ui_confirm || child.pr?.pending_checks) return false;
+    if (c.stage === 'not_started') return !full && child.deps?.ready === true;
+    const events = child.events ?? [];
+    const blocked = events.filter(e => e.type === 'blocked').at(-1);
+    const progress = [c.since, child.pr?.commits?.[0]?.at].filter(Boolean).sort().at(-1);
+    if (blocked && (!progress || blocked.at >= progress)) return false;
+    const verdict = events.filter(e => e.type === 'verdict_pass').at(-1);
+    return !(c.stage === 'accepted_draft' && verdict?.note?.startsWith('暂缓转正式：'));
+  };
+  const pulls = rows => rows.filter(c => c.pr).map(c => ({ repo: c.ref.split("#")[0], number: c.pr }));
   const progress = c => {
     const reviews = facts.children.find(f => f.ref === c.ref)?.pr?.reviews ?? [];
     return [c.ref, c.stage, c.pr && `未合 PR #${c.pr}，审查记录 ${reviews.length} 条，先查未解决线程`].filter(Boolean).join(' ');
   };
   if (!run.owner_only && run.mode !== 'direct' && lead && lead !== build) {
     jobs.push({ address: lead, role: 'lead', build, ref: run.root,
-      expected: active.some(c => c.waiting_on === 'lead' && !c.ui_confirm),
-      context: active.map(progress).join('；') });
+      expected: active.some(c => c.waiting_on === 'lead' && expected(c)),
+      pulls: pulls(active), context: active.map(progress).join('；') });
   }
   for (const c of active) {
     const events = facts.children.find(f => f.ref === c.ref)?.events ?? [];
@@ -781,7 +794,48 @@ export function prWatch(run, facts) {
     if (!address || address === build || (!assigned && run.mode !== 'direct')) continue;
     jobs.push({ address, device: c.device || c.device_alias || lead?.split('::')[0],
       role: 'owner', build, ref: c.ref, route: assigned?.route,
-      expected: c.waiting_on === 'owner', context: progress(c), lead });
+      expected: c.waiting_on === 'owner' && expected(c), pulls: pulls([c]), context: progress(c), lead });
   }
   return jobs;
+}
+
+// 只在确实要发续跑消息时读取，避免每轮为每张 PR 抓取评论正文。
+export function resumeContext(job, reader) {
+  const details = [job.context];
+  for (const { repo, number } of job.pulls ?? []) {
+    const [owner, name] = repo.split('/');
+    const query = `query($owner:String!, $name:String!, $number:Int!, $cursor:String) {
+      repository(owner:$owner, name:$name) { pullRequest(number:$number) {
+        reviewThreads(first:50, after:$cursor) {
+          pageInfo { hasNextPage endCursor }
+          nodes { isResolved path line comments(first:1) { nodes { url bodyText } } }
+        }
+      } }
+    }`;
+    try {
+      const gh = reader ?? ghRunner(null, { owner, timeout: () => 5000 });
+      let cursor;
+      const open = [];
+      do {
+        const args = ['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`];
+        if (cursor) args.push('-f', `cursor=${cursor}`);
+        const response = gh(args);
+        const page = response.data?.repository?.pullRequest?.reviewThreads;
+        if (response.errors?.length || !page || typeof page.pageInfo?.hasNextPage !== 'boolean') throw new Error();
+        for (const thread of page.nodes) {
+          if (thread.isResolved === true) continue;
+          const first = thread.comments.nodes[0];
+          if (thread.isResolved !== false || !first?.url) throw new Error();
+          open.push(`${thread.path}:${thread.line ?? '-'} ${first.url} ${first.bodyText.replace(/\s+/g, ' ').slice(0, 160)}`);
+        }
+        const next = page.pageInfo.hasNextPage && page.pageInfo.endCursor;
+        if (page.pageInfo.hasNextPage && (!next || next === cursor)) throw new Error();
+        cursor = next;
+      } while (cursor);
+      details.push(`${repo}#${number} 未解决审查意见（仅供核实）：${open.join('；') || '无'}`);
+    } catch {
+      details.push(`${repo}#${number} 未查到完整审查意见，先查未解决线程再继续`);
+    }
+  }
+  return details.join('\n');
 }

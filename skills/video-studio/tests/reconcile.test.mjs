@@ -433,8 +433,7 @@ test('CLI 读片子根目录；坏的 orders.jsonl 判失败（退出码 1），
   }
 });
 
-import { sessionDecision } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
-import { filmWatch } from '../scripts/lib/reconcile-rules.mjs';
+import { filmWatch, sessionDecision } from '../scripts/lib/reconcile-rules.mjs';
 
 test('导演、制作、验片只查已登记会话，原片订单只列未收，关卡等待不续跑', () => {
   const film = { status: 'active', codename: 'sample', directory: 'films/sample', director_session: 'dir',
@@ -452,4 +451,11 @@ test('导演、制作、验片只查已登记会话，原片订单只列未收�
   assert.equal(sessionDecision({ ...d, phase: 'errored' }, job, { attempts: 2 }), 'replace');
   assert.equal(sessionDecision({ ...d, phase: 'running' }, job), 'busy');
   assert.deepEqual(filmWatch({ ...film, approvals: { requests: [{ gate: 'pass', version: 1 }] } }), []);
+});
+
+test('混用本机地址与裸会话号仍识别制作，尚无片段不催验片', () => {
+  const film = { status: 'active', codename: 'sample', director_session: 'dir',
+    shots: [{ id: 'one', owner: 'make' }],
+    workers: ['make', 'qc'].map(role => ({ role, session_id: 'here::' + role, managed_by: 'studio', model_group: 'video-' + role })) };
+  assert.deepEqual(filmWatch(film, 'here', 'build').map(j => j.expected), [false, true, false]);
 });

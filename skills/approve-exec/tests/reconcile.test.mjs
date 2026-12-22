@@ -3484,3 +3484,35 @@ test('状态不明不唤醒，连续两次失败才换人，额度和账号故�
   assert.equal(decide('errored', { error: '401' }), 'report');
   assert.equal(decide('usage-limit', { suggested_route: true }, { switched: true }), 'report');
 });
+
+import { resumeContext } from '../scripts/reconcile.mjs';
+
+test('续跑消息带跨页未解决意见、位置和链接，查询失败不等于没有意见', () => {
+  const job = { context: '未合 PR #9', pulls: [{ repo: R, number: 9 }] };
+  const text = resumeContext(job, args => {
+    const second = args.includes('cursor=next');
+    const thread = { isResolved: !second, path: 'a.js', line: 8,
+      comments: { nodes: [{ url: 'https://example.org/issue/3', bodyText: second ? '缺边界判断' : '已修复' }] } };
+    const reviewThreads = { nodes: [thread], pageInfo: { hasNextPage: !second, endCursor: 'next' } };
+    return { data: { repository: { pullRequest: { reviewThreads } } } };
+  });
+  assert.match(text, /a.js:8 .*issue\/3 缺边界判断/);
+  assert.doesNotMatch(text, /已修复/);
+  assert.match(resumeContext(job, () => ({})), /未查到完整/);
+});
+
+test('等依赖或并发名额、CI、暂停转正式时不催空闲会话', () => {
+  const AT = '2026-12-01T00:00:00Z';
+  const pending = { ref: ref(2), stage: 'not_started', waiting_on: 'lead' };
+  const owner = { ref: ref(3), stage: 'in_dev', session: 's', waiting_on: 'owner' };
+  const run = { root: ref(1), lead_session: 'd::lead', children: [pending, owner], at: AT };
+  const facts = { charter: {}, children: [{ ref: pending.ref, deps: { ready: false } },
+    { ref: owner.ref, events: [{ type: 'dispatch', at: AT }], pr: { pending_checks: true } }] };
+  assert.deepEqual(prWatch(run, facts).map(j => j.expected), [false, false]);
+  facts.children[0].deps.ready = true;
+  facts.charter.max_parallel = 1;
+  facts.children[1].pr.pending_checks = false;
+  owner.stage = 'accepted_draft';
+  facts.children[1].events.push({ type: 'verdict_pass', note: '暂缓转正式：等前序' });
+  assert.deepEqual(prWatch(run, facts).map(j => j.expected), [false, false]);
+});

@@ -370,7 +370,7 @@ def health_reply(directory, batch, answers, now):
                     continue
                 action = item.pop("pending")
                 if answer.get("ok") is not True or (action == "replace" and not answer.get("successor")):
-                    item["alert"] = "缺可用来源，请检查额度或登录" if action == "switch" else "操作未确认，请核实回执后再处理"
+                    item["alert"] = item["reason"] if action == "switch" else "操作未确认，请核实回执后再处理"
                     item["blocked"] = True
                 elif action == "replace":
                     item["blocked"] = True
@@ -378,7 +378,8 @@ def health_reply(directory, batch, answers, now):
                 elif action == "switch":
                     item["switched"] = True
                 elif action == "resume":
-                    item["attempts"] = item.get("attempts", 0) + 1
+                    if item.get("failure"):
+                        item["attempts"] = item.get("attempts", 0) + 1
                     item["idleSent"] = True
                 append_log(directory / "due-log.jsonl", {"at": now, "session": sid,
                            "action": action, "ok": answer.get("ok") is True})
@@ -397,21 +398,45 @@ def health_reply(directory, batch, answers, now):
                 missed(directory, item, now)
                 continue
             item["misses"] = 0
+            phase = answer.get("phase")
+            item["failure"] = phase == "errored"
+            if phase in ("running", "finished", "idle", "waiting-answer", "waiting-permission"):
+                for key in ("attempts", "switched", "reported"):
+                    item.pop(key, None)
             if action in ("rest", "busy", "hold"):
-                if answer["phase"] in ("running", "finished"):
+                if phase in ("running", "finished"):
                     item.pop("idleSent", None)
-                if action == "rest" and answer["phase"] != "idle":
-                    for key in ("attempts", "switched", "reported"):
-                        item.pop(key, None)
                 continue
+            if action in ("report", "switch"):
+                error = str(answer.get("error")).lower()
+                if phase == "usage-limit" or any(k in error for k in ("quota", "usage", "balance", "额度")):
+                    item["reason"] = "额度不足，需补充额度或提供可用来源"
+                elif item.get("attempts", 0) >= 2 and answer.get("pinned"):
+                    item["reason"] = "连续两次续跑失败，置顶会话无法自动归档，请核实接手方式"
+                else:
+                    item["reason"] = "账号鉴权失败，需重新登录或提供有效来源"
             if action == "report":
-                item["alert"] = "无法自动恢复，请检查额度、登录状态、可用来源或置顶保护"
+                item["alert"] = item["reason"]
                 item["reported"] = True
                 continue
             item["pending"] = action
             plans.append({"action": action, **job})
         return plans
-    return health_step(directory, apply)
+    plans = health_step(directory, apply)
+    for plan in plans:
+        if plan.get("pulls"):
+            try:
+                enriched = subprocess.run(
+                    ["node", "--input-type=module", "-e",
+                     "import {resumeContext} from './reconcile.mjs';"
+                     "import {readFileSync} from 'node:fs';"
+                     "console.log(resumeContext(JSON.parse(readFileSync(0,'utf8'))))"],
+                    cwd=ROOT / "scripts", input=json.dumps(plan), text=True, capture_output=True,
+                    check=True, timeout=20)
+                plan["context"] = enriched.stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                plan["context"] += "；未查到完整审查意见，先查未解决线程再继续"
+    return plans
 
 
 def watch_sessions(client, jobs, directory, now, device):
@@ -458,13 +483,21 @@ def watch_sessions(client, jobs, directory, now, device):
                                message=f"只用 send_to_session 向 {job['build']} 原样转告一次，成功后回复【已收尾】\n{msg}")
             else:
                 payload.update(target_session_id=build, idempotency_key=f"health-{item['batch']}-{sid}")
+            # 先记下本次上报，再离开锁投递。未知回执不自动重发。
+            reports.append((sid, payload))
+            del item["alert"]
+        return targets
+    reports = []
+    targets = health_step(directory, begin)
+    for sid, payload in reports:
+        try:
             receipt = client.call("sessions.dispatch", payload)
             if not isinstance(receipt, dict) or receipt.get("ok") is False or not (
                     receipt.get("target_session_id") or receipt.get("ok") is True):
                 raise TickError("BUILD 上报未确认")
-            del item["alert"]
-        return targets
-    targets = health_step(directory, begin)
+        except Exception as exc:
+            append_log(directory / "due-log.jsonl", {"at": now, "session": sid,
+                       "outcome": "BUILD 上报未确认", "error": type(exc).__name__})
     if not targets:
         return 0
     command = shlex.join(["python3", str(Path(__file__).resolve()), "--health", str(directory.resolve()), batch])
@@ -477,10 +510,15 @@ resume 用 send_to_session 只发一次续跑消息，带 ref、context、原授
 switch 只用 set_session_runtime 按 expected_generation 切到已授权且可用的不同来源，核实成功再按 resume 做。没有合规来源回报失败。
 replace 先核实原派工、工作目录、路由、PR 分支和未提交改动可保留，查重。用 archive_sessions 只归档该旧会话，确认成功才在原目录按原角色路由创建一个接手会话，沿用原分支及 PR 或原片目录和订单，携带上述续跑消息。按原派工协议更新登记并通知上级，不另报 BUILD。置顶、归档失败、已有接手或结果未知禁止创建和重试。
 每个动作完成立即用同一命令从标准输入回报 {{"会话号":{{"ack":"动作名","ok":true,"successor":"接手会话号（仅 replace）"}}}}，未确认用 false。最后回复【已收尾】。"""
-    receipt = client.call("sessions.dispatch", {"silent": True, "title": "对账会话状态检查",
-                          "message": message})
-    if not isinstance(receipt, dict) or receipt.get("ok") is False or not receipt.get("target_session_id"):
-        raise TickError("会话状态检查投递未确认")
+    try:
+        receipt = client.call("sessions.dispatch", {"silent": True, "title": "对账会话状态检查",
+                              "message": message})
+        if not isinstance(receipt, dict) or receipt.get("ok") is False or not receipt.get("target_session_id"):
+            raise TickError("会话状态检查投递未确认")
+    except Exception as exc:
+        append_log(directory / "due-log.jsonl", {"at": now, "outcome": "检查投递未确认",
+                                                "error": type(exc).__name__})
+        return 0  # 仍保留 awaiting，下轮按缺回执处理。
     return len(targets)
 
 
@@ -494,7 +532,8 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
     reconcile_device_set = set(reconcile_devices)
     unreachable_reporter = reconcile_devices[0] if reconcile_devices else None
     fixer_target, fixer_session = resolve_local_fixer(os.environ.get("APPROVE_EXEC_FIXER_SESSION"), self_device)
-    now = time.time() if now is None else now
+    live_clock = now is None
+    now = time.time() if live_clock else now
     directory = directory or state_dir()
     cache_path = directory / "doorbell.json"
     log_path = directory / "due-log.jsonl"
@@ -955,12 +994,6 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
     for key, row, action, meta, first_at in level2_escalations:
         send_upper(key, row, action, meta, first_at)
 
-    if mode == "ring":
-        # 到期提醒已投递的目标本轮不再追加续跑。
-        jobs = [j for run in result.get("runs", []) for j in run.get("watch", [])
-                if (self_device, split_address(j.get("address"))[1]) not in attempted]
-        summary["watch"] = watch_sessions(client, jobs, directory, now, self_device)
-
     # 只清理本轮成功对账过的总 issue 里不再到期的键；读失败或限流跳过的总 issue 保留原缓存继续算升级。
     for root, active_keys in active_keys_by_root.items():
         prefix = f"{mode}|{root}|"
@@ -973,6 +1006,12 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 del cache[cached_key]
 
     write_atomic(cache_path, cache)
+    if mode == "ring":
+        # 到期提醒已投递的目标本轮不再追加续跑。
+        jobs = [j for run in result.get("runs", []) for j in run.get("watch", [])
+                if (self_device, split_address(j.get("address"))[1]) not in attempted]
+        summary["watch"] = watch_sessions(client, jobs, directory, time.time() if live_clock else now, self_device)
+
     return summary
 
 

@@ -520,7 +520,7 @@ export function isParked(labels) {
 }
 
 /** 计算章程 max_parallel 的当前占用状态与最近一次名额从满变空的时间（与 batch.mjs in_progress 口径一致）。 */
-function parallelSlotState(children, charter, at) {
+export function parallelSlotState(children, charter, at) {
   const limit = Number.isInteger(charter?.max_parallel) ? charter.max_parallel : null;
   if (limit === null) return { full: false, slotFreedAt: null };
   const atMs = ms(at);
@@ -938,5 +938,6 @@ export function sessionDecision(digest, job, state = {}) {
     return digest.suggested_route && !state.switched ? 'switch' : 'report';
   }
   if ((state.attempts || 0) < 2) return 'resume';
+  if (digest.pinned && state.reported) return 'hold';
   return digest.pinned ? 'report' : 'replace';
 }
