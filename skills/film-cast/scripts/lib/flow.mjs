@@ -38,7 +38,6 @@ function add(dir, state, input) {
   verify(state, image, i)
   save(join(dir, image.file), bytes)
   if (!i) state.phase = '锁定'
-  delete state.redo
 }
 
 function render(dir, state) {
@@ -69,6 +68,7 @@ function advance(dir, state, action, input) {
     const { svg } = render(dir, state)
     state.preview = { file: randomUUID() + '.svg', sha: hash(svg) }
     save(join(dir, state.preview.file), svg)
+    delete state.redo
     state.phase = '看总图'
   } else if (action === 'redo' && ['看总图', '已定稿'].includes(phase)) {
     const i = input.index

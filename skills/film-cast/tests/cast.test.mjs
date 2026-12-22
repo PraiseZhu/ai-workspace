@@ -127,6 +127,7 @@ test('SC6 只重出指定编号，旧图保留，其余定稿文件逐一比对'
   assert.throws(() => add(1), /不能/)
   assert.throws(() => act('sheet'), /背面/)
   add(2)
+  assert.throws(() => add(1), /不能/)
   const next = act('sheet')
   assert.throws(() => act('approve', yes(preview.sha)), /确认/)
   const final = act('approve', yes(next.preview.sha))
