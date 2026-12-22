@@ -2,7 +2,8 @@
 // 只消费 get_task_digest 的 current_route，不能从计划路由推断实际来源。
 export function seat(route, role = '作者') {
   const clean = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
-  const model = clean(route?.model).split('/').at(-1);
+  const raw = clean(route?.model);
+  const model = raw === 'n/a' ? '' : raw.split('/').at(-1);
   const harness = clean(route?.harness).replace(/^claude-code$/, 'cc').replace(/^(antigravity|agy)$/, 'acp');
   if (!['acp', 'codex', 'pi', 'cc'].includes(harness) ||
       !model || /^(unknown|null|undefined|auto|default|n\/a|-)$/.test(model)) {
@@ -24,7 +25,9 @@ export function assertIndependent(author, reviewer) {
 export function reviewSuffix(route) {
   const { harness, model } = seat(route);
   if (harness === 'codex' && /^gpt-/.test(model)) return '-agy';
-  if (harness === 'acp' && /^gemini-/.test(model)) return '';
+  if (harness === 'acp' && !/^gpt-/.test(model)) return '';
+  // 兼容存量作者。两侧都不同的运行工具，按真实模型避开同型号主候选。
+  if (harness === 'cc' || harness === 'pi') return /^gpt-/.test(model) ? '-agy' : '';
   throw new Error('作者型号与执行端不符，请重新用 get_task_digest 核实 current_route');
 }
 

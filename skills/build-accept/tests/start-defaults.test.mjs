@@ -739,9 +739,24 @@ test('direct 仅本人的 followup_message 有范围文件对应的生效规则'
 
 test('按所有子单首行选择主控，界面和混合用 Opus', () => {
   for (const kind of ['逻辑', '界面', '混合']) {
-    const { gh } = mockGhFor(MIVO_NEW, 88, { subIssues: [{ body: '执行类型 逻辑' }, { body: `> 子 issue · 执行类型 ${kind} · 对应 1 个 PR` }] });
+    const { gh } = mockGhFor(MIVO_NEW, 88, { subIssues: [{ body: '> 子 issue · 执行类型 逻辑' }, { body: `> 子 issue · 执行类型 ${kind} · 对应 1 个 PR` }] });
     const req = startRequest({ root: `${MIVO_NEW}#88`, device: DEVICE, acceptor: ACCEPTOR,
       userWords: STANDING_AUTH_VERBATIM, gh, now: NOW });
     assert.equal(req.model_group, kind === '逻辑' ? 'praise-decide' : 'praise-decide-opus');
+  }
+});
+
+test('子单前置空白或注释不影响识别，未声明按混合处理', () => {
+  for (const [body, expected] of [
+    ['\n> 子 issue · 执行类型 界面', 'praise-decide-opus'],
+    ['<!-- 提示 -->\n> 子 issue · 执行类型 混合', 'praise-decide-opus'],
+    ['\n> 子 issue · 执行类型 后端', 'praise-decide'],
+    ['> 子 issue · 说明\n执行类型 逻辑', 'praise-decide-opus'],
+    [undefined, 'praise-decide-opus'],
+  ]) {
+    const { gh } = mockGhFor(MIVO_NEW, 88, { subIssues: [{ body }] });
+    const req = startRequest({ root: `${MIVO_NEW}#88`, device: DEVICE, acceptor: ACCEPTOR,
+      userWords: STANDING_AUTH_VERBATIM, gh, now: NOW });
+    assert.equal(req.model_group, expected);
   }
 });

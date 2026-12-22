@@ -247,7 +247,7 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
       { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash', tier: 'fallback', effort: 'xhigh' },
       { agentKind: 'pi', providerId: 'xd', model: 'minimax/minimax-m4-highspeed', tier: 'fallback', effort: 'xhigh' },
     ],
-    effort: 'max',
+    effort: 'medium',
   });
   assert.equal(byId['praise-e2e'].strategy, 'cheapest');
   assert.equal(byId['praise-handtest'].strategy, 'order');
@@ -1424,6 +1424,7 @@ test('#469 BUILD 和主控额度、两侧审查及订阅限制', () => {
   assert.deepEqual(byId['praise-write-gpt'].candidates, [byId['praise-write-logic'].candidates[0]]);
   for (const r of SPEC.routes.filter(r => r.id.startsWith('praise-review'))) {
     const [primary, ...backup] = r.candidates;
+    if (r.id.startsWith('praise-review-light')) assert.equal(primary.effort ?? r.effort, 'medium', r.id);
     assert.equal(primary.agentKind, r.id.endsWith('-agy') ? 'acp' : 'codex');
     assert.ok(backup.length && backup.every(c => c.agentKind === 'pi' && c.providerId === 'xd' && c.tier === 'fallback'));
   }

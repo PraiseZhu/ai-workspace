@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
-import { parseIssueRef } from '../../approve-exec/scripts/lib/issue.mjs';
+import { parseHeader, parseIssueRef, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
 import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
 import { normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
@@ -84,7 +84,7 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
   const subs = childCount === 0 || (rootTitle !== undefined && !gh && childCount === undefined) ? [] : readSubIssues(getClient(), repo, number);
   const resolvedChildCount = childCount ?? subs.length;
   const needsOpus = subs.some(child =>
-    /执行类型[：:\s]*(?:界面|前端|混合)/.test(child.body?.split('\n')[0] ?? ''));
+    parseHeader(splitSections(child.body ?? ''), repo).exec_kind !== '逻辑');
   const standalone = !nameWithoutTitle
     && !isParentTitle && resolvedChildCount === 0;
   let normalizedKind = null;

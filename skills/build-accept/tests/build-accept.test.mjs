@@ -79,7 +79,7 @@ function github({
       '',
     ].join('\r\n'),
   };
-  const child = { number: 11, state: childState, body: '', repository_url: url };
+  const child = { number: 11, state: childState, body: '> 子 issue · 执行类型 逻辑', repository_url: url };
   const pull = {
     event: 'cross-referenced',
     source: { issue: { body: reference ?? '任务 issue：xindong/example#11', pull_request: { url: `${url}/pulls/12` } } },

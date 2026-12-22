@@ -119,7 +119,7 @@
       "id": "praise-review-light",
       "name": "Light Review",
       "strategy": "expiring",
-      "effort": "max",
+      "effort": "medium",
       "candidates": [
         { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" },
         { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-v4.1-flash", "effort": "xhigh", "tier": "fallback" },
@@ -204,7 +204,7 @@
       "id": "praise-review-light-agy",
       "name": "Light Review AGY",
       "strategy": "expiring",
-      "effort": "max",
+      "effort": "medium",
       "candidates": [
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
         { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-v4.1-flash", "effort": "xhigh", "tier": "fallback" },

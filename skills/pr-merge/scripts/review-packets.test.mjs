@@ -474,6 +474,11 @@ test('按实际作者换边，缺失、无法识别或型号不符时不派', ()
     JSON.stringify({ ok: true, session_id: 'author', current_route })], { gh: fakeGh(HEAD, [[{ filename: 'src/a.mjs' }]]) })
   assert.equal(run({ harness: 'codex', model: 'gpt-6.3-astra' }).review_route, 'praise-review-agy')
   assert.equal(run(AGY).review_route, 'praise-review')
+  for (const harness of ['acp', 'cc', 'claude-code']) {
+    assert.equal(run({ harness, model: 'claude-opus-5-5' }).review_route, 'praise-review')
+  }
+  assert.equal(run({ harness: 'pi', model: 'deepseek/deepseek-v4.1-flash' }).review_route, 'praise-review')
+  assert.equal(run({ harness: 'pi', model: 'openai/gpt-6.3-astra' }).review_route, 'praise-review-agy')
   for (const route of [null, {}, { harness: 'acp' }, { ...AGY, harness: 'codex' }]) {
     assert.throws(() => run(route), /get_task_digest/)
   }
