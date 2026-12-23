@@ -44,7 +44,7 @@ description: BUILD：收「批准执行 <总 issue>」开 lead；看板「补格
 
 每轮开头先用 list_session_queue 看自己的排队，不打断正在进行的操作。对其他任务发来的派单调用 move_session_queued_message 提到最前，保持用户消息优先。定时任务的「批准执行」按摘要首行单号先办，不移动。两种派单先查该单章程、派发记录和现有会话，轮到原消息只核对已派，不重复派。
 
-先核实宿主来源。用户本人直接处理。其余只取来源、首行和分类词，向 `node scripts/inbox.mjs` 标准输入传 JSON（source 取 session、worker 或未知，text 为分类词，sender 取宿主发送地址，films 含登记导演 director_session、workers 和独立主控 lead）。keep 保留，dispatch 优先派单，build 才走下表。不要中断当前任务。
+先核实宿主来源。用户本人直接处理。其余只取来源、首行和分类词，向 `node scripts/inbox.mjs` 标准输入传 JSON（source 取 session、worker、orca 或未知，text 为分类词，sender 取宿主发送地址，films 含登记导演 director_session、workers 和独立主控 lead）。发送方就是该片登记的主控时，一律留给 BUILD，不转。keep 保留，dispatch 优先派单，build 才走下表。不要中断当前任务。
 
 forward 不读材料、不判卷。PR 子单按章程找 lead，视频按 video-studio/docs/reconcile.md 查独立验收主控。取宿主原消息号，查 `$HOME/.local/state/video-studio/inbox.json` 的 claims 中 `forward:<原消息号>`。status 为 confirmed 且 sender 匹配时只记「已转走」，不读材料，不判，不重发。pending 或 unknown 查收发回执，未核实保持原处。没有主控时先查同片独立验收会话和补开申请，确认缺席才按 video-lead 补一位，核实真实型号和运行框架都与制作不同。只排队转原文，核对目标回执后告知发送者下次直发该主控，失败保留并报错。演练首行和正文保留「演练，不用判读」，禁止操作片子。
 

@@ -814,6 +814,7 @@ class InboxTests(unittest.TestCase):
                         chatMessage=dict(createdAt="2026-12-23T18:34:23Z"),
                     ),
                     dict(type="local-task-action-auth", version=1, clientId="drill-1", auth=dict(scope="local")),
+                    dict(type="future-control-event", version=2, clientId="drill-1"),
                     dict(
                         clientId="lead-1",
                         origin=dict(kind="session", senderSessionId="here::lead",

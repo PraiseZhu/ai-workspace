@@ -173,6 +173,7 @@ test('快照过滤宿主控制记录，单条字段异常保留原处并上报�
       chatMessage: { createdAt: '2026-12-23T18:34:23Z' },
     },
     { type: 'local-task-action-auth', version: 1, clientId: 'msg-drill', auth: { mode: 'local' } },
+    { type: 'future-control-event', version: 2, clientId: 'msg-drill' },
     {
       clientId: 'msg-lead',
       origin: { kind: 'session', senderSessionId: 'dev::lead', senderSessionTitle: '主控', displayText: '回报', senderMessageClientId: 'c2' },
