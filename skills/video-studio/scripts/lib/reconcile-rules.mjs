@@ -898,3 +898,29 @@ function candidateAction(digest, job, state) {
   if (state.reported) return 'hold';
   return digest.pinned ? 'report' : 'replace';
 }
+
+import { seat } from '../../../approve-exec/scripts/lib/seat-check.mjs';
+
+// 既有验收主控优先于片子登记的导演。缺少回执与确证离线分开处理。
+export function checkLead({ candidates, makers, complete }) {
+  if (!complete) return { action: 'verify' };
+  const valid = [];
+  const bare = id => id.split('::').at(-1);
+  for (const lead of candidates) {
+    if (lead.online === false || lead.producing === true ||
+        makers.some(m => bare(m.id) === bare(lead.id))) continue;
+    if (!lead.id || lead.online !== true || lead.producing !== false) return { action: 'verify' };
+    try {
+      const route = seat(lead.current_route);
+      if (makers.some(m => {
+        const other = seat(m.current_route);
+        return route.harness === other.harness || route.model === other.model;
+      })) continue;
+    } catch {
+      return { action: 'verify' };
+    }
+    valid.push(lead.id);
+  }
+  if (new Set(valid.map(bare)).size > 1) return { action: 'verify' };
+  return valid.length ? { action: 'use', id: valid[0] } : { action: 'request' };
+}

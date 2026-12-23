@@ -107,3 +107,17 @@ test('先核对当前授权再问三问，发布分支误拦不生成消息，�
   assert.throws(() => toBuild(input), /三问/);
   assert.match(toBuild({ ...input, answers }).message, /需要用户点名/);
 });
+
+test('视频线按片子和批次合并范围请求，禁止把判读包装成事故', t => {
+  const args = { stateDir: sandbox(t), ref: 'film', mode: 'video', batch: 'batch',
+    topic: '片尾', lead: 'director', body: '申请调整片长', now: 1 };
+  for (const kind of ['video-final', 'video-scope', 'video-incident']) {
+    assert.match(toBuild({ ...args, kind }).message, /^\[视频\]/);
+    for (const body of ['逐镜判读', '验片争议', '答卷有效性']) {
+      assert.throws(() => toBuild({ ...args, kind, body }), /主控 director/);
+    }
+  }
+  const repeat = { ...args, topic: '片头', kind: 'video-scope' };
+  assert.throws(() => toBuild({ ...repeat, now: 1800000 }), /重复/);
+  assert.match(toBuild({ ...repeat, now: 1800001 }).message, /改范围签字/);
+});
