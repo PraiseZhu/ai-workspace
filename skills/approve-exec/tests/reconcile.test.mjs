@@ -3450,6 +3450,7 @@ test('#461 对账现读回补检查并生成当前提交的派发提醒', async 
 });
 
 import { sessionDecision } from '../scripts/lib/reconcile-rules.mjs';
+import { emit, list } from '../scripts/event.mjs';
 import { prWatch } from '../scripts/reconcile.mjs';
 
 test('只续已派工的当前会话，提示未合 PR 和审查，不动撤回或已合并项', () => {
@@ -3652,13 +3653,20 @@ test('直派缺少提交时间时按转正式时间筛审查，时间均缺仍�
 });
 
 test('派单以最后一条为准，未派和撤回不入表，主控和无派单直派只可续跑', () => {
-  const child = { ref: ref(2), session: 'owner', stage: 'in_dev', waiting_on: 'owner' };
+  const child = { ref: ref(11), session: 'owner', stage: 'in_dev', waiting_on: 'owner' };
   const run = { root: ref(1), lead_session: 'lead', children: [child] };
   const events = [];
   const watch = () => prWatch(run, { children: [{ ref: child.ref, events }] }).map(j => [j.address, j.dispatched]);
   assert.deepEqual(watch(), [['lead', false]]);
-  events.push({ type: 'dispatch', session: 'owner', route: 'praise-write-logic' });
+  const gh = ghFrom(parentFixture());
+  const route = { agent: 'codex', model: 'test-model', kind: '逻辑', route_index: 0 };
+  emit({ gh, type: 'dispatch', itemRef: ref(11), session: 'owner', route });
+  events.push(list({ gh, itemRef: ref(11) }).events.at(-1));
   assert.deepEqual(watch(), [['lead', false], ['owner', true]]);
+  for (const broken of ['praise-write-logic', {}, { ...route, route_index: -1 }, { ...route, model: '' }]) {
+    events.push({ type: 'dispatch', session: 'owner', route: broken });
+    assert.deepEqual(watch(), [['lead', false], ['owner', false]]);
+  }
   events.push({ type: 'dispatch', session: 'owner' });
   assert.deepEqual(watch(), [['lead', false], ['owner', false]]);
   events.push({ type: 'withdraw' });

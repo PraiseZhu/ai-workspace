@@ -758,6 +758,16 @@ export function main(argv = process.argv.slice(2)) {
 
 if (isMain(import.meta.url)) process.exitCode = main();
 
+function validDispatchRoute(route) {
+  // 与 event.mjs 的 dispatch 写入协议一致，旧事件缺少路由时只允许续跑。
+  return Boolean(route && typeof route === 'object' && !Array.isArray(route) &&
+    ['codex', 'claude-code', 'pi', 'acp'].includes(route.agent) &&
+    ['界面', '逻辑', '混合', '视频'].includes(route.kind) &&
+    typeof route.model === 'string' && route.model.trim() &&
+    Number.isSafeInteger(route.route_index) && route.route_index >= 0 &&
+    Object.keys(route).length === 4);
+}
+
 export function prWatch(run, facts) {
   if (facts.root_closed) return [];
   const jobs = [];
@@ -819,7 +829,7 @@ export function prWatch(run, facts) {
       (direct && assigned.session === address.split('::').at(-1));
     if (!direct && !matches) continue;
     const dispatched = matches && assigned?.type === 'dispatch' &&
-      typeof assigned.route === 'string' && assigned.route.trim().length > 0;
+      Boolean(assigned.session) && validDispatchRoute(assigned.route);
     const device = c.device || (c.device_alias && (deviceIdForAlias(c.device_alias) || c.device_alias))
       || (lead?.includes('::') ? lead.split('::')[0] : null);
     jobs.push({ address, device, progress: fingerprint(c),

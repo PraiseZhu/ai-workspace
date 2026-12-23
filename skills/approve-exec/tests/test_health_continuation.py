@@ -59,6 +59,24 @@ class HealthMatrix:
                 self.assertTrue(self.state()["reported"])
                 self.assertNotIn("pending", self.state())
 
+    def test_probe_missing_dispatch_reported_once(self):
+        self.job.update(dispatched=True, role="owner")
+        for phase, action in (("errored", "replace"), ("usage-limit", "switch")):
+            self.path.write_text("{}")
+            digest = dict(self.digest, phase=phase, suggested_route=True)
+            self.watch(0)
+            state = self.state()
+            self.path.write_text(json.dumps({"s": dict(state, attempts=2)}))
+            batch = state["batch"]
+            self.assertEqual([p["action"] for p in self.reply(batch, 1, **digest)], [action])
+            self.reply(batch, 2, ack=action, ok=False, reason="missing_dispatch_record")
+            self.assertIn("缺少明确派单记录", self.state()["alert"])
+            self.assertFalse(self.state().get("blocked"))
+            self.assertEqual(self.watch(300), 1)
+            self.assertEqual(self.reply(self.state()["batch"], 301, **digest), [])
+            self.assertNotIn("alert", self.state())
+            self.assertNotIn("pending", self.state())
+
     def probe(self, n):
         now = n * 300
         self.assertEqual(self.watch(now), 1)

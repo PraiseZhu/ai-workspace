@@ -968,6 +968,6 @@ function candidateAction(digest, job, state) {
     return digest.suggested_route && !state.switched ? 'switch' : 'report';
   }
   if ((state.attempts || 0) < 2) return 'resume';
-  if (digest.pinned && state.reported) return 'hold';
+  if (state.reported) return 'hold';
   return digest.pinned ? 'report' : 'replace';
 }
