@@ -973,6 +973,8 @@ test('#521 签完开拍定稿，Neon 制作只交 Muse 验片，由 Astra 复核
   }
   const run = (...args) => signing.runVs([...args, '--film', e.filmDir, '--json'], signing.envVerify);
   const ok = r => { assert.equal(r.status, 0, r.stdout + r.stderr); return JSON.parse(r.stdout); };
+  const film = join(e.filmDir, 'film.json');
+  writeFileSync(film, JSON.stringify({ ...readJson(film), canary_version: 1 }));
   const orders = join(e.filmDir, 'orders.jsonl');
   const collected = readFileSync(orders);
   writeFileSync(orders, '');
@@ -993,14 +995,30 @@ test('#521 签完开拍定稿，Neon 制作只交 Muse 验片，由 Astra 复核
   assert.deepEqual(tpl.allowed_readbacks, ['pi/muse-ember-1.1']);
   assert.equal(tpl.create_worker.model_group, 'video-qc-b');
   const qc = (sub, ...args) => run('qc', sub, '--shot', 'S06', '--attempt', '1', ...args);
+  const manifestPath = join(e.libDir, 'data/exam-manifest.json');
+  const manifest = readJson(manifestPath);
+  manifest.suites['likeness-synth-series'] = { defect: 'character_drift', items: manifest.suites.hands.items };
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const trustPath = join(e.libDir, 'data/trust.json');
+  writeFileSync(trustPath, JSON.stringify({ schema: 1, suites: { grain: { kind: 'program', status: 'trusted' } } }));
+  for (const suite of ['hands', 'likeness-synth-series']) {
+    const pack = ok(run('exam', 'pack', '--role', 'qc', '--suite', suite));
+    const key = readJson(join(e.libDir, 'data/qc-keys/exam', suite, pack.pack_id + '.json'));
+    const sheet = join(e.root, 'sheet.json');
+    const type = suite === 'hands' ? 'hands_count' : '错主体';
+    writeFileSync(sheet, JSON.stringify({ schema: 1, pack_id: key.pack_id, items: key.items.map(k => ({
+      id: k.id, code: k.code, hands: [], defects: k.has_defect ? [{ type, note: '' }] : [], pass: !k.has_defect,
+    })) }));
+    const grade = model => run('exam', 'grade', '--suite', suite, '--vision', sheet,
+      '--verifier-model', model, '--route', 'video-qc-b');
+    assert.match(grade('gemini-helium').stdout, /INVALID_VIDEO_ROUTE/);
+    const result = ok(grade('meta/muse-ember-1.1'));
+    assert.equal(result.status, 'trusted');
+    assert.equal(result.suite_status, 'untrusted', '旧片双路总成绩仍缺一席');
+  }
   ok(qc('pack', '--kind', 'keyframe'));
   const vision = join(e.root, 'vision.json');
   writeFileSync(vision, JSON.stringify(perfectVision(readJson(keyPath(e.libDir, 'synth-film', 'S06', 1)))));
-  const trusted = { ...TRUSTED, by_route: { 'video-qc-b': { status: 'trusted', model_readback: 'muse-ember-1.1' } } };
-  mkdirSync(join(e.libDir, 'data'), { recursive: true });
-  writeFileSync(join(e.libDir, 'data/trust.json'), JSON.stringify({ schema: 1, suites: {
-    hands: trusted, grain: { kind: 'program', status: 'trusted' }, 'likeness-synth-series': trusted,
-  } }));
   writeFileSync(join(e.filmDir, 'qc/S06/v1/program.json'), JSON.stringify({
     schema: 1, shot: 'S06', attempt: 1, kind: 'keyframe', pass: true, auto_pass: true, defects: [], suspicious_frames: [],
   }));
@@ -1016,4 +1034,10 @@ test('#521 签完开拍定稿，Neon 制作只交 Muse 验片，由 Astra 复核
   const report = ok(qc('report', '--digests', file));
   assert.deepEqual(report.required_routes, ['video-qc-b']);
   assert.equal(report.result, 'pass', JSON.stringify(report));
+  manifest.suites.hands.items.push({ ...manifest.suites.hands.items[0], id: 'unseen' });
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const stale = qc('report', '--digests', file);
+  assert.match(stale.stdout, /"hands":\s*"untrusted"/);
+  const retry = run('qc', 'pack', '--shot', 'S06', '--attempt', '2', '--kind', 'keyframe');
+  assert.match(retry.stdout, /CANARY_UNTRUSTED/);
 });

@@ -186,10 +186,16 @@ function readbackName(model) {
   return String(model ?? '').trim().toLowerCase().split('/').at(-1);
 }
 
-export function resolveTrustForCheck(trust, check, { route, modelReadback } = {}) {
+export function resolveTrustForCheck(trust, check, { route, modelReadback, modern = false, manifestSuite } = {}) {
   const suite = trust?.suites?.[check];
   if (!suite) return { status: 'untrusted', reason: `检查项 ${check} 还没考过` };
-  if (suite.status !== 'trusted') {
+  // 双路汇总留给旧片。新片重新核对 Muse 是否通过当前题库，不能只读单次判卷状态。
+  if (modern && suite.kind === 'vision') {
+    if (route !== 'video-qc-b' || !manifestSuite ||
+        !qualifiedRoutes(suite, manifestSuite, activeItems(manifestSuite), { modern })) {
+      return { status: 'untrusted', reason: 'Muse 未通过当前考卷 ' + check };
+    }
+  } else if (suite.status !== 'trusted') {
     return { status: 'untrusted', reason: `检查项 ${check} 考试状态是 ${suite.status}${suite.retest_reason ? `（${suite.retest_reason}）` : ''}` };
   }
   if (suite.kind !== 'vision') return { status: 'trusted', reason: null };
@@ -661,7 +667,7 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
       key.items.some(k => !current.some(i => i.id === k.exam_item && i.sha256 === k.sha256 && i.answer?.has_defect === k.has_defect)))
     throw new VsError(3, 'STALE_EXAM', '考题已隔离或发生变化，须重新出卷');
   if (key.split) verifyItemFiles(libDir, suite, { items: current });
-  // 新岗位共用一条路由，旧表第二栏继续存 Muse 成绩，不再派第二条路由。
+  // 新片只用 Muse，旧片经 video-qc 读回的 Muse 仍记在同一栏。
   if (key.role === 'qc' && (route === 'video-qc-b'
     ? readbackName(verifierModel) !== 'muse-ember-1.1'
     : !['gemini-helium', 'muse-ember-1.1'].includes(readbackName(verifierModel))))
@@ -1145,10 +1151,11 @@ function bankHash(active) {
   return sha256Buffer(Buffer.from(JSON.stringify(active.map(i => [i.id,i.sha256,i.pair,i.split,i.answer]))));
 }
 
-export function qualifiedRoutes(entry, s, active) {
-  const grades = routes.map(r => entry?.by_route?.[r]);
+export function qualifiedRoutes(entry, s, active, { modern = false } = {}) {
+  const grades = (modern ? ['video-qc-b'] : routes).map(r => entry?.by_route?.[r]);
   return grades.every(g => g?.status === 'trusted' && g.recall === 1 && g.false_positive <= 1 &&
     active.every(i => g.covered_items?.includes(i.id)) &&
     (!s.pair_version || (g.bank === bankHash(active) && splits.every(p => g.splits?.[p]?.status === 'trusted')))) &&
-    independent(...grades.map(g => g.model_readback));
+    (modern ? active.length > 0 && readbackName(grades[0].model_readback) === 'muse-ember-1.1'
+      : independent(...grades.map(g => g.model_readback)));
 }

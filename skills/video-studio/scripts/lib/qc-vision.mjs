@@ -901,7 +901,7 @@ export function shotSuite(shot, film, black) {
   return black ? 'typography' : 'spatial';
 }
 
-function selectCanary(libDir, { suite, strict, exclude = [] } = {}) {
+function selectCanary(libDir, { suite, strict, modern, exclude = [] } = {}) {
   const manifest = readManifest(libDir);
   const suites = suite ? [suite] : Object.keys(manifest.suites || {});
   const candidates = [];
@@ -915,9 +915,9 @@ function selectCanary(libDir, { suite, strict, exclude = [] } = {}) {
     const items = activeItems(s);
     if (strict) {
       const entry = readTrust(libDir).suites[name];
-      if (entry?.status !== 'trusted' || !qualifiedRoutes(entry, s, items) ||
+      if ((!modern && entry?.status !== 'trusted') || !qualifiedRoutes(entry, s, items, { modern }) ||
           defect !== suiteConfig(name).defect)
-        throw new VsError(2, 'CANARY_UNTRUSTED', '专项考卷未通过双路认证：' + name);
+        throw new VsError(2, 'CANARY_UNTRUSTED', (modern ? 'Muse 未通过专项考卷：' : '专项考卷未通过双路认证：') + name);
     }
     for (const item of items) {
       if (item.split === 'holdout') continue;
@@ -1174,7 +1174,7 @@ export function buildQcPack({
   let canary;
   try {
     if (strict && film.canary_version !== 1) throw new VsError(2, 'UNSUPPORTED_CANARY_VERSION', '未知对照题版本');
-    canary = selectCanary(libDir, { suite, strict, exclude: inputs.map(i => i.sha256) });
+    canary = selectCanary(libDir, { suite, strict, modern: hasProduction(dir, { env, configPath }), exclude: inputs.map(i => i.sha256) });
   } catch (err) {
     if (!strict || !(err instanceof VsError)) throw err;
     const reason = suite + ' 专项对照题不可用，转人工：' + err.message;
@@ -2061,7 +2061,7 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
     const both = required.filter((r) => examRoutes.includes(r));
     const routes = both.length > 0 ? both : [required[0]];
     const states = routes.map((route) =>
-      resolveTrustForCheck(trustState, check, { route, modelReadback: validByRoute.get(route)?.model_readback }),
+      resolveTrustForCheck(trustState, check, { modern, manifestSuite: manifestSuites[check], route, modelReadback: validByRoute.get(route)?.model_readback }),
     );
     const bad = states.find((s) => s.status !== 'trusted');
     trust[check] = bad ? 'untrusted' : 'trusted';
