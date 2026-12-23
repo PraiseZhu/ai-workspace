@@ -360,13 +360,19 @@ def health_step(directory, update):
         return result
 
 
+def set_alert(item, message):
+    # 只有同一告警的投递重试可以复用旧键，防止迟到的确认删掉新告警。
+    item.pop("alertKey", None)
+    item["alert"] = message
+
+
 def missed(directory, item, now):
     item["misses"] = item.get("misses", 0) + 1
     append_log(directory / "due-log.jsonl", {
         "at": now, "outcome": "没查到", "session": item["job"]["session"], "count": item["misses"],
     })
     if item["misses"] == 3:
-        item["alert"] = "连续三轮没查到会话状态，请检查宿主和查询权限"
+        set_alert(item, "连续三轮没查到会话状态，请检查宿主和查询权限")
 
 
 def health_reply(directory, batch, answers, now):
@@ -392,11 +398,11 @@ def health_reply(directory, batch, answers, now):
                                "outcome": answer.get("status", "retry_next_round"), "reason": answer.get("reason")})
                     continue
                 if answer.get("ok") is not True or (action == "replace" and not answer.get("successor")):
-                    item["alert"] = item["reason"] if action == "switch" else "操作未确认，请核实回执后再处理"
+                    set_alert(item, item["reason"] if action == "switch" else "操作未确认，请核实回执后再处理")
                     item["blocked"] = True
                 elif action == "replace":
                     item["blocked"] = True
-                    item["alert"] = "连续两次续跑失败，已交接至 " + str(answer["successor"])
+                    set_alert(item, "连续两次续跑失败，已交接至 " + str(answer["successor"]))
                 elif action == "switch":
                     item["switched"] = True
                 elif action == "resume":
@@ -444,7 +450,7 @@ def health_reply(directory, batch, answers, now):
                 else:
                     item["reason"] = "账号鉴权失败，需重新登录或提供有效来源"
             if action == "report":
-                item["alert"] = item["reason"]
+                set_alert(item, item["reason"])
                 item["reported"] = True
                 continue
             item["pending"] = action
@@ -514,12 +520,14 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
                 missed(directory, item, now)
             if item.get("pending") == "replace":
                 if now - item["at"] >= 600 and not item.get("overdue"):
-                    item.update(overdue=True, alert="接手回执未知，请核实，勿重复派工")
+                    item["overdue"] = True
+                    set_alert(item, "接手回执未知，请核实，勿重复派工")
                 continue
             if item.get("pending") and now - item["at"] < 300:
                 continue
             if item.pop("pending", None):
-                item.update(blocked=True, alert="续跑或接手回执未知，请核实，勿重复派工")
+                item["blocked"] = True
+                set_alert(item, "续跑或接手回执未知，请核实，勿重复派工")
             if not item.get("blocked"):
                 if item.get("job", {}).get("progress") != job["progress"]:
                     item.pop("attempts", None)

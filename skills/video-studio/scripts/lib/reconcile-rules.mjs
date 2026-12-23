@@ -803,14 +803,21 @@ export function filmWatch(film, device, build) {
   const lines = film.orders || [];
   const previews = new Map();
   for (const line of lines) {
-    if (line.type === 'preview') previews.set(line.segment, line.card);
-    if (line.type === 'reply' && previews.get(line.segment) === line.card) previews.delete(line.segment);
+    if (line.type === 'preview') previews.set(line.segment, line);
+    if (line.type === 'reply' && previews.get(line.segment)?.card === line.card) previews.delete(line.segment);
   }
-  if (previews.size) return [];
   const index = indexOrders(lines);
   const { orders, collects, fails, arrivals, supersededBy } = index;
+  // 一张确认卡只约束所列草稿对应的镜头，其他段共用同一账本。
+  const paused = new Set();
+  for (const card of previews.values()) {
+    for (const id of card.drafts ?? []) {
+      const shot = orders.get(id)?.shot || collects.get(id)?.shot;
+      if (shot) paused.add(shot);
+    }
+  }
   const pending = [...orders.values()].filter(o =>
-    isPaidStep(o.step) && !supersededBy.has(o.order_id) && !collects.has(o.order_id) && !fails.has(o.order_id));
+    isPaidStep(o.step) && !paused.has(o.shot) && !supersededBy.has(o.order_id) && !collects.has(o.order_id) && !fails.has(o.order_id));
   const decisions = film.approvals?.decisions || [];
   const waiting = (film.approvals?.requests || []).some(r =>
     !decisions.some(d => d.gate === r.gate && d.version >= r.version)) ||
@@ -823,14 +830,14 @@ export function filmWatch(film, device, build) {
     if (address && address !== build) jobs.push({ address, role, device: host, build, route, progress,
       ref: film.codename, context, expected, lead: film.director_session });
   };
-  const open = (film.shots || []).filter(s => !isValidVideoPass(latestReport(qcAttemptsFor(film, s.id))));
+  const open = (film.shots || []).filter(s => !paused.has(s.id) && !isValidVideoPass(latestReport(qcAttemptsFor(film, s.id))));
   const report = s => latestReport(qcAttemptsFor(film, s.id));
   const waitingFor = s => report(s)?.result === 'pending' ? report(s).awaiting_routes ?? [] : [];
   const progress = shots => shots.map(s => [s.id, report(s)?.at, report(s)?.result,
     [...orders.values()].filter(o => o.shot === s.id && !supersededBy.has(o.order_id))
       .map(o => [o.order_id, collects.has(o.order_id), fails.has(o.order_id)])]);
   const leadShots = open.filter(s => waitingFor(s).includes('video-lead'));
-  add(film.director_session, 'lead', leadShots.length > 0 || (!pending.length && !open.some(s => s.owner || waitingFor(s).length)),
+  add(film.director_session, 'lead', leadShots.length > 0 || (!previews.size && !pending.length && !open.some(s => s.owner || waitingFor(s).length)),
     'video-lead', progress(leadShots.length ? leadShots : open));
   for (const w of currentWorkers(film.workers)) {
     if (!w.managed_by || !w.model_group?.startsWith('video-') || ['lead', 'director'].includes(w.role)) continue;

@@ -1583,6 +1583,25 @@ class HealthTest(unittest.TestCase):
                 tick.watch_sessions(client, [], self.dir, 10+i, "here")
                 self.assertEqual("alert" in json.loads(path.read_text())["s"], i < 4)
 
+
+    def test_old_delivery_cannot_confirm_new_alert(self):
+        from unittest.mock import Mock
+        path = self.dir / "session-health.json"
+        job = dict(role="lead", build="build", ref="sample")
+        item = dict(job=job, at=0, batch="b", pending="replace", alert="old")
+        path.write_text(json.dumps({"s": item}))
+        client = Mock()
+        def deliver(method, payload):
+            tick.health_reply(self.dir, "b", {"s": dict(ack="replace", ok=True, successor="next")}, 1)
+            return dict(target_session_id="build")
+        client.call.side_effect = deliver
+        tick.watch_sessions(client, [], self.dir, 0, "here")
+        self.assertIn("next", json.loads(path.read_text())["s"]["alert"])
+        tick.watch_sessions(client, [], self.dir, 2, "here")
+        first, second = [call.args[1] for call in client.call.call_args_list]
+        self.assertNotEqual(first["idempotency_key"], second["idempotency_key"])
+        self.assertNotIn("alert", json.loads(path.read_text())["s"])
+
     def test_health_callbacks(self):
         from unittest.mock import Mock, patch
         client = Mock()

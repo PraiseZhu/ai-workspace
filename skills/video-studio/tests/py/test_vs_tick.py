@@ -409,7 +409,9 @@ class WatchTest(TickTestBase):
             vs_tick.run_once(client=client, reconcile=lambda *_: {"watch": jobs, "due": []},
                              mode="ring", now=T0 + i * 300, directory=self.tmp, env=self.env)
         self.assertEqual(client.dispatched_to().count("fixer"), 1)
-        self.assertIn("build", next(p["message"] for _, p in client.calls if p.get("target_session_id") == "fixer"))
+        forward = next(p["message"] for _, p in client.calls if p.get("target_session_id") == "fixer")
+        self.assertEqual(forward.splitlines()[0], "视频对账：上报 build")
+        self.assertTrue(forward.splitlines()[1].startswith("[视频] 事故或卡住 film"))
         self.assertTrue(all(set(FIELDS) <= row.keys() for row in self.rows()))
         self.assertEqual([r["count"] for r in self.rows() if r.get("outcome") == "没查到"], [1, 2, 3, 4])
 
@@ -432,6 +434,26 @@ class WatchTest(TickTestBase):
             for i in range(5):
                 vs_tick.watch_sessions(client, [], self.tmp, 10+i, "here", "build")
                 self.assertEqual("alert" in json.loads(path.read_text())["s"], i < 4)
+
+
+    def test_old_delivery_cannot_confirm_new_alert(self):
+        from unittest.mock import Mock
+        path = self.tmp / "session-health.json"
+        job = dict(role="lead", build="build", ref="sample")
+        item = dict(job=job, at=0, batch="b", pending="replace", alert="old")
+        path.write_text(json.dumps({"s": item}))
+        client = Mock()
+        def deliver(method, payload):
+            vs_tick.health_reply(self.tmp, "b", {"s": dict(ack="replace", ok=True, successor="next")}, 1)
+            return dict(target_session_id="build")
+        client.call.side_effect = deliver
+        vs_tick.watch_sessions(client, [], self.tmp, 0, "here")
+        self.assertIn("next", json.loads(path.read_text())["s"]["alert"])
+        vs_tick.watch_sessions(client, [], self.tmp, 2, "here")
+        first, second = [call.args[1] for call in client.call.call_args_list]
+        self.assertNotEqual(first["idempotency_key"], second["idempotency_key"])
+        self.assertNotIn("alert", json.loads(path.read_text())["s"])
+        self.assertIn("【已收尾】", second["message"])
 
     def test_health_callbacks(self):
         from unittest.mock import Mock, patch
