@@ -943,7 +943,17 @@ export function toReport(facts) {
 
 // 定时宿主只允许投递。静默检查员回传 get_task_digest 的状态字段，
 // 这里不推测最后一句对话的含义，也不把一次查询失败等同于空闲。
-export function sessionDecision(digest, job, state = {}) {
+export function sessionDecision(digest, job, state = {}, detail = {}) {
+  const action = candidateAction(digest, job, state);
+  if ((action === 'switch' || action === 'replace') && job.dispatched !== true) {
+    if (state.reported) return 'hold';
+    detail.reason = 'missing_dispatch_record';
+    return 'report';
+  }
+  return action;
+}
+
+function candidateAction(digest, job, state) {
   if (!digest || digest.ok !== true || digest.session_id !== job.session) return 'missing';
   const { phase, error } = digest;
   if (digest.archived || digest.closed || digest.concluded || digest.pending_question || digest.waiting_user ||

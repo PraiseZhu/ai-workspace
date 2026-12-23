@@ -561,3 +561,29 @@ test('大于 64 KiB 的监视 JSON 经管道完整输出', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('只有台账当前受管的视频路由可派工，镜头归属本身不授权', () => {
+  const worker = { session_id: 'make', role: 'make', managed_by: 'studio', model_group: 'video-make' };
+  const watch = workers => filmWatch({ status: 'active', director_session: 'dir', workers,
+    shots: [{ id: 'one', owner: 'make' }] }).map(j => [j.address, j.dispatched]);
+  assert.deepEqual(watch([worker]), [['dir', false], ['make', true]]);
+  assert.deepEqual(watch([]), [['dir', false]]);
+  for (const change of [{ archived: true }, { status: 'released' }, { managed_by: null }, { model_group: 'other' }]) {
+    assert.deepEqual(watch([worker, { ...worker, ...change }]), [['dir', false]]);
+  }
+});
+
+test('缺明确派单时只允许续跑，切换与换人改为上报一次', () => {
+  const digest = { ok: true, session_id: 'worker', queued_count: 0 };
+  for (const [phase, action] of [['usage-limit', 'switch'], ['errored', 'replace']]) {
+    const error = { ...digest, phase, suggested_route: true };
+    const state = { attempts: 2 };
+    const base = { session: 'worker', expected: true };
+    assert.equal(sessionDecision(error, { ...base, dispatched: true }, state), action);
+    for (const job of [base, { ...base, dispatched: false }, { ...base, dispatched: 'true' }]) {
+      assert.equal(sessionDecision({ ...digest, phase: 'idle' }, job), 'resume');
+      assert.equal(sessionDecision(error, job, state), 'report');
+      assert.equal(sessionDecision(error, job, { ...state, reported: true }), 'hold');
+    }
+  }
+});

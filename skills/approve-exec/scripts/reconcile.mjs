@@ -805,7 +805,7 @@ export function prWatch(run, facts) {
       const child = facts.children.find(f => f.ref === c.ref);
       return child && !videoWaiting(child) && (asking(child.events ?? []) || (c.waiting_on === 'lead' && expected(c)));
     });
-    jobs.push({ address: lead, role: 'lead', build, ref: run.root,
+    jobs.push({ address: lead, role: 'lead', build, ref: run.root, dispatched: false,
       expected: due.length > 0, progress: due.map(fingerprint),
       pulls: pulls(active), context: active.map(progress).join('；') });
   }
@@ -815,10 +815,15 @@ export function prWatch(run, facts) {
     if (assigned?.type === 'withdraw' || (!direct && (asking(events) || c.stage === 'awaiting_verdict')) || c.ui_confirm) continue;
     const address = run.mode === 'direct' ? lead : c.session;
     if (!address || address === build || (!assigned && run.mode !== 'direct')) continue;
+    const matches = !assigned?.session || assigned.session === address ||
+      (direct && assigned.session === address.split('::').at(-1));
+    if (!direct && !matches) continue;
+    const dispatched = matches && assigned?.type === 'dispatch' &&
+      typeof assigned.route === 'string' && assigned.route.trim().length > 0;
     const device = c.device || (c.device_alias && (deviceIdForAlias(c.device_alias) || c.device_alias))
       || (lead?.includes('::') ? lead.split('::')[0] : null);
     jobs.push({ address, device, progress: fingerprint(c),
-      role: 'owner', build, ref: c.ref, route: assigned?.route,
+      role: 'owner', build, ref: c.ref, dispatched, route: assigned?.route,
       expected: (direct || c.waiting_on === 'owner') && expected(c), pulls: pulls([c]), context: progress(c), lead });
   }
   return jobs;

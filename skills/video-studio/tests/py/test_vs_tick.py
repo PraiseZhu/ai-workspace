@@ -459,7 +459,7 @@ class WatchTest(TickTestBase):
         from unittest.mock import Mock, patch
         client = Mock()
         client.call.return_value = dict(target_session_id="probe")
-        job = dict(address="s", device="here", role="lead", build="build", ref="a", expected=True)
+        job = dict(address="s", device="here", role="make", dispatched=True, route="video-make", build="build", ref="a", expected=True)
         path = self.tmp / "session-health.json"
         def state():
             return json.loads(path.read_text())["s"]

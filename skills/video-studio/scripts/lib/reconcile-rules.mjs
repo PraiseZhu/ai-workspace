@@ -832,7 +832,7 @@ export function filmWatch(film, device, build) {
   const jobs = [];
   const context = `原片目录 ${film.directory || film.codename}；未收付费单 ${pending.map(o => o.order_id).join('、') || '无'}。先查原单回执和素材库，只收取，不重新下单。`;
   const add = (address, role, expected, route, progress, host = device) => {
-    if (address && address !== build) jobs.push({ address, role, device: host, build, route, progress,
+    if (address && address !== build) jobs.push({ address, role, device: host, build, route, progress, dispatched: role !== 'lead',
       ref: film.codename, context, expected, lead: film.director_session });
   };
   const open = (film.shots || []).filter(s => !paused.has(s.id) && !isValidVideoPass(latestReport(qcAttemptsFor(film, s.id))));
@@ -870,7 +870,17 @@ export function filmWatch(film, device, build) {
 
 // 定时宿主只允许投递。静默检查员回传 get_task_digest 的状态字段，
 // 这里不推测最后一句对话的含义，也不把一次查询失败等同于空闲。
-export function sessionDecision(digest, job, state = {}) {
+export function sessionDecision(digest, job, state = {}, detail = {}) {
+  const action = candidateAction(digest, job, state);
+  if ((action === 'switch' || action === 'replace') && job.dispatched !== true) {
+    if (state.reported) return 'hold';
+    detail.reason = 'missing_dispatch_record';
+    return 'report';
+  }
+  return action;
+}
+
+function candidateAction(digest, job, state) {
   if (!digest || digest.ok !== true || digest.session_id !== job.session) return 'missing';
   const { phase, error } = digest;
   if (digest.archived || digest.closed || digest.concluded || digest.pending_question || digest.waiting_user ||

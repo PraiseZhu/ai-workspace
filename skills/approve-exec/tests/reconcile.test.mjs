@@ -3468,7 +3468,7 @@ test('只续已派工的当前会话，提示未合 PR 和审查，不动撤回�
 });
 
 test('状态不明不唤醒，连续两次失败才换人，额度和账号故障单独处理', () => {
-  const job = { session: 'owner', expected: true };
+  const job = { session: 'owner', expected: true, dispatched: true };
   const decide = (phase, extra = {}, state = {}) => sessionDecision({
     ok: true, session_id: 'owner', phase, queued_count: 0, queue_paused: false, ...extra,
   }, job, state);
@@ -3649,4 +3649,36 @@ test('直派缺少提交时间时按转正式时间筛审查，时间均缺仍�
   assert.equal(prWatch(run, f)[0].expected, false);
   c.pr.reviews.push({ at: T('01:30') });
   assert.equal(prWatch(run, f)[0].expected, true);
+});
+
+test('派单以最后一条为准，未派和撤回不入表，主控和无派单直派只可续跑', () => {
+  const child = { ref: ref(2), session: 'owner', stage: 'in_dev', waiting_on: 'owner' };
+  const run = { root: ref(1), lead_session: 'lead', children: [child] };
+  const events = [];
+  const watch = () => prWatch(run, { children: [{ ref: child.ref, events }] }).map(j => [j.address, j.dispatched]);
+  assert.deepEqual(watch(), [['lead', false]]);
+  events.push({ type: 'dispatch', session: 'owner', route: 'praise-write-logic' });
+  assert.deepEqual(watch(), [['lead', false], ['owner', true]]);
+  events.push({ type: 'dispatch', session: 'owner' });
+  assert.deepEqual(watch(), [['lead', false], ['owner', false]]);
+  events.push({ type: 'withdraw' });
+  assert.deepEqual(watch(), [['lead', false]]);
+  events.length = 0;
+  run.mode = 'direct';
+  assert.deepEqual(watch(), [['lead', false]]);
+});
+
+test('缺明确派单时只允许续跑，切换与换人改为上报一次', () => {
+  const digest = { ok: true, session_id: 'worker', queued_count: 0 };
+  for (const [phase, action] of [['usage-limit', 'switch'], ['errored', 'replace']]) {
+    const error = { ...digest, phase, suggested_route: true };
+    const state = { attempts: 2 };
+    const base = { session: 'worker', expected: true };
+    assert.equal(sessionDecision(error, { ...base, dispatched: true }, state), action);
+    for (const job of [base, { ...base, dispatched: false }, { ...base, dispatched: 'true' }]) {
+      assert.equal(sessionDecision({ ...digest, phase: 'idle' }, job), 'resume');
+      assert.equal(sessionDecision(error, job, state), 'report');
+      assert.equal(sessionDecision(error, job, { ...state, reported: true }), 'hold');
+    }
+  }
 });
