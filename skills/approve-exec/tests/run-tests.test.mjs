@@ -12,7 +12,12 @@ function fixture(t, count) {
   const dir = mkdtempSync(join(tmpdir(), 'run-tests-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (let i = 0; i < count; i++) writeFileSync(join(dir, `case-${i}.test.mjs`), '');
-  writeFileSync(join(dir, 'test_tick_continuation.py'), 'print("python-ran")');
+  writeFileSync(join(dir, 'test_tick_continuation.py'), [
+    'import unittest',
+    'class Tick(unittest.TestCase):',
+    '    def test_tick(self):',
+    '        print("python-ran")',
+  ].join('\n'));
   return dir;
 }
 
