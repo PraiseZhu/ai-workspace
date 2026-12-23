@@ -21,6 +21,9 @@ const HEALTHY_HEADROOM = {
   m3max: { ok: true, freeMemPercent: 50, load1m: 4 },
   m4pro: { ok: true, freeMemPercent: 60 },
 };
+const googleLead = session_id => JSON.stringify({ ok: true, session_id, current_route: {
+  harness: 'acp', model: 'claude-opus-5-5', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+} });
 const leadReceipt = (session_id, harness = 'cc', model = 'claude-opus-5-6') =>
   JSON.stringify({ ok: true, session_id, current_route: { harness, model } });
 const brief = (args) => realBrief({ leadDigest: leadReceipt(args.lead), repoFiles: [], machineHeadroom: HEALTHY_HEADROOM, ...args });
@@ -2123,6 +2126,33 @@ test('Neon 主控仅派 GPT，未确认可用时要求换主控', () => {
   assert.throws(() => briefOf(parentFixture(), { leadDigest: undefined }), /get_task_digest/);
 });
 
+test('#516 按主控派单说明裁剪回执后，谷歌 Opus 5.5 仍能只派 GPT', () => {
+  const skill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
+  const step = skill.split('\n').find(line => line.includes('`LEAD_DIGEST`'));
+  const fields = step.match(/`current_route`（仅 ([^）]+)）/)[1].split('、').map(name => name.replaceAll('`', ''));
+  const digest = JSON.parse(googleLead('L'));
+  const route = digest.current_route;
+  digest.current_route = Object.fromEntries(fields.map(key => [key, route[key]]));
+  const out = briefOf(parentFixture(), { leadDigest: JSON.stringify(digest), gptAvailable: true });
+  assert.equal(out.request.model_group, 'praise-write-gpt');
+  assert.match(step, /Neon.*谷歌订阅 Opus 5\.5.*只派 `praise-write-gpt`/);
+  assert.match(step, /brief --item .*\[--gpt-only yes\]/);
+});
+
+test('谷歌订阅 Opus 5.5 主控只派 GPT，其他来源及未知型号拒绝', () => {
+  const leadDigest = googleLead('L');
+  assert.equal(briefOf(parentFixture(), { gptOnly: true, gptAvailable: true }).request.model_group, 'praise-write-gpt');
+  assert.throws(() => briefOf(parentFixture(), { gptOnly: true, gptAvailable: true,
+    leadDigest: leadReceipt('L', 'codex', 'gpt-6.3-astra') }), /核实主控/);
+  assert.equal(briefOf(parentFixture(), { leadDigest, gptAvailable: true }).request.model_group, 'praise-write-gpt');
+  for (const gptAvailable of [false, undefined]) {
+    assert.throws(() => briefOf(parentFixture(), { leadDigest, gptAvailable }), /换 Opus 5.6/);
+  }
+  for (const invalid of [leadReceipt('L', 'acp', 'claude-opus-5-5'), leadReceipt('L', 'cc', 'claude-opus-5-5'), leadReceipt('L', 'acp', 'other')]) {
+    assert.throws(() => briefOf(parentFixture(), { leadDigest: invalid, gptAvailable: true }), /核实主控/);
+  }
+});
+
 test('视频四段可并行，等待确认保留会话并释放名额，普通单不可改派视频', () => {
   const f = fixtureWithKind('视频');
   const base = 'api repos/' + REPO + '/issues/';
@@ -2188,6 +2218,7 @@ test('视频段接手单个 PR，父单忽略大小写，Neon 主控不能同模
   fixture['api repos/' + REPO + '/issues/10/sub_issues?per_page=100'] = [child];
   const args = { gh, root: ref(10), itemRef: ref(11), lead: 'lead', leadDevice: M3_MAX, repoDir, project: repoDir, now: NOW };
   assert.throws(() => brief({ ...args, leadDigest: leadReceipt('lead', 'acp', 'gemini-4-neon'), gptAvailable: true }), /视频制作/);
+  assert.throws(() => brief({ ...args, leadDigest: googleLead('lead'), gptAvailable: true }), /视频制作/);
   const item = stateOf(batchStatus({ gh, issueRef: ref(10) }), 11);
   assert.equal(item.state, 'needs_owner', item.reason);
   assert.equal(brief(args).request.model_group, 'video-make');

@@ -252,7 +252,7 @@ test('#124 SC1/SC3 lead 标题按 Asia/Shanghai 跨零点、提不出退出 2 �
     'lead-<总 issue 功能名>丨<MMDD>',
     'Asia/Shanghai',
     '--name "<不超过 14 个字的中文短名>"',
-    '有界面或混合子单用 `praise-decide-opus`',
+    '有界面或混合子单直连 US-Google Opus 5.6（high）',
     '走同一个 `scripts/start.mjs`，同样原样传入 `title`',
   ]) {
     assert.ok(skill.includes(must), `build-accept SKILL.md 缺少「${must}」`);

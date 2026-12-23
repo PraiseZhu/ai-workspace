@@ -76,27 +76,26 @@ const ANTIGRAVITY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
 // The OpenAI (GPT) subscription connected on the PC (PraiseZhu/ai-workspace#337).
 const PC_OPENAI_SUB = 'openai-sub-0615a691';
 const ALL_IDS = [
+  'praise-build',
   'praise-decide',
-  'praise-write-ui',
   'praise-write-logic',
-  'praise-small-ui',
+  'praise-write-ui',
+  'praise-write-gpt',
   'praise-small-logic',
-  'praise-im',
+  'praise-small-ui',
   'praise-review',
+  'praise-review-agy',
   'praise-review-deep',
+  'praise-review-deep-agy',
   'praise-review-light',
+  'praise-review-light-agy',
   'praise-e2e',
   'praise-handtest',
-  'praise-decide-opus',
-  'praise-build',
-  'praise-write-gpt',
-  'praise-review-agy',
-  'praise-review-deep-agy',
-  'praise-review-light-agy',
+  'praise-im',
 ];
 const VIDEO = loadVideoRoutesSpec(REPO_ROOT);
 const VIDEO_IDS = [
-  'video-make', 'video-qc', 'video-qc-b', 'video-lead',
+  'video-lead', 'video-make', 'video-qc', 'video-qc-b',
 ];
 
 // The user's own route on M3 MAX / M4 PRO, copied as it is stored by Cindy.
@@ -129,7 +128,7 @@ test('definition: 17 routes, valid against Cindy limits, every device known', ()
     SPEC.routes.map((r) => r.id),
     ALL_IDS,
   );
-  assert.deepEqual(SPEC.claudeAllowedRoutes, ['praise-decide', 'praise-decide-opus', 'praise-build']);
+  assert.deepEqual(SPEC.claudeAllowedRoutes, ['praise-decide', 'praise-build']);
   assert.deepEqual(Object.keys(SPEC.devices).sort(), [
     'bwh-la',
     'm1-max',
@@ -166,6 +165,7 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
     strategy: 'order',
     candidates: [
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'high' },
       {
         agentKind: 'cc',
         providerId: 'anthropic',
@@ -309,7 +309,10 @@ test('#380/#429 security invariants: Claude pinned on BUILD and pooled on leads;
       }
       const isClaude = c.providerId === 'anthropic' || /claude|opus|sonnet|haiku/i.test(c.model);
       if (id === 'video-lead' || SPEC.claudeAllowedRoutes.includes(id)) {
-        if (isClaude) {
+        if (c.model === 'claude-opus-5-5') {
+          assert.equal(id, 'praise-decide');
+          assert.deepEqual(c, { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', at: 'PC', effort: 'high' });
+        } else if (isClaude) {
           assert.equal(c.providerId, 'anthropic');
           assert.equal(c.merged, id === 'praise-build' ? undefined : 'auto:anthropic');
         }
@@ -382,7 +385,7 @@ test('claudeAllowedRoutes and Claude guardrails: fail-closed, blocks xd Claude, 
 
   // xd + Claude is forbidden everywhere, even inside claudeAllowedRoutes
   const xdClaudeInDecide = structuredClone(SPEC);
-  xdClaudeInDecide.routes[0].candidates.push({
+  xdClaudeInDecide.routes.find(r => r.id === 'praise-decide').candidates.push({
     agentKind: 'cc',
     providerId: 'xd',
     model: 'anthropic/claude-opus-5-5',
@@ -399,7 +402,7 @@ test('claudeAllowedRoutes and Claude guardrails: fail-closed, blocks xd Claude, 
 
   // Non-whitelisted PR route with anthropic or /claude/i is rejected
   const unallowedAnthropic = structuredClone(SPEC);
-  unallowedAnthropic.routes[1].candidates.push({
+  unallowedAnthropic.routes.find(r => r.id === 'praise-write-ui').candidates.push({
     agentKind: 'cc',
     providerId: 'anthropic',
     model: 'claude-opus-5-5',
@@ -409,7 +412,7 @@ test('claudeAllowedRoutes and Claude guardrails: fail-closed, blocks xd Claude, 
   assert.throws(() => validateRoutesSpec(unallowedAnthropic), /不在 claudeAllowedRoutes 里/);
 
   const unallowedAgyClaude = structuredClone(SPEC);
-  unallowedAgyClaude.routes[1].candidates.push({
+  unallowedAgyClaude.routes.find(r => r.id === 'praise-write-ui').candidates.push({
     agentKind: 'acp',
     providerId: ANTIGRAVITY,
     model: 'claude-opus-5-5',
@@ -419,22 +422,22 @@ test('claudeAllowedRoutes and Claude guardrails: fail-closed, blocks xd Claude, 
 
   // Whitelisted route (praise-decide) must NOT bypass auto:anthropic or use another provider
   const unmergedOpus = structuredClone(SPEC);
-  delete unmergedOpus.routes[0].candidates[1].merged;
+  delete unmergedOpus.routes.find(r => r.id === 'praise-decide').candidates[2].merged;
   assert.throws(() => validateRoutesSpec(unmergedOpus), /必须走 merged: "auto:anthropic"/);
 
   const wrongPoolOpus = structuredClone(SPEC);
-  wrongPoolOpus.routes[0].candidates[1].merged = 'auto:other';
+  wrongPoolOpus.routes.find(r => r.id === 'praise-decide').candidates[2].merged = 'auto:other';
   assert.throws(() => validateRoutesSpec(wrongPoolOpus), /必须走 merged: "auto:anthropic"/);
 
   const agyClaudeInDecide = structuredClone(SPEC);
-  agyClaudeInDecide.routes[0].candidates.push({
+  agyClaudeInDecide.routes.find(r => r.id === 'praise-decide').candidates.push({
     agentKind: 'acp',
     providerId: ANTIGRAVITY,
     model: 'claude-opus-5-5',
     at: 'PC',
     merged: 'auto:anthropic',
   });
-  assert.throws(() => validateRoutesSpec(agyClaudeInDecide), /必须走 merged: "auto:anthropic"/);
+  assert.throws(() => validateRoutesSpec(agyClaudeInDecide), /Opus 5.5 仅限/);
 });
 
 test('domesticOnly: enforces xd + domestic model whitelist in both validateRoutesSpec and selectRoutesForDevice', () => {
@@ -516,23 +519,22 @@ test('display names are the short English set, in definition order', () => {
   assert.deepEqual(
     SPEC.routes.map((r) => [r.id, r.name]),
     [
+      ['praise-build', 'BUILD'],
       ['praise-decide', 'Decide'],
-      ['praise-write-ui', 'Build UI'],
       ['praise-write-logic', 'Build Logic'],
-      ['praise-small-ui', 'Tweak UI'],
+      ['praise-write-ui', 'Build UI'],
+      ['praise-write-gpt', 'Build GPT'],
       ['praise-small-logic', 'Tweak Logic'],
-      ['praise-im', 'IM Neon'],
+      ['praise-small-ui', 'Tweak UI'],
       ['praise-review', 'Review'],
+      ['praise-review-agy', 'Review AGY'],
       ['praise-review-deep', 'Deep Review'],
+      ['praise-review-deep-agy', 'Deep Review AGY'],
       ['praise-review-light', 'Light Review'],
+      ['praise-review-light-agy', 'Light Review AGY'],
       ['praise-e2e', 'E2E'],
       ['praise-handtest', 'Hands-on'],
-      ['praise-decide-opus', 'Decide Opus'],
-      ['praise-build', 'BUILD'],
-      ['praise-write-gpt', 'Build GPT'],
-      ['praise-review-agy', 'Review AGY'],
-      ['praise-review-deep-agy', 'Deep Review AGY'],
-      ['praise-review-light-agy', 'Light Review AGY'],
+      ['praise-im', 'IM Neon'],
     ],
   );
   assert.equal(selectRoutesForDevice(SPEC, 'sg-cindy')[0].name, 'Hands-on');
@@ -607,7 +609,7 @@ test('SG-Cindy and SG-Google get only praise-handtest with their provider and do
 
   // Remote `at` target guardrails: M3/M4 routes cannot dispatch forbidden providers or non-domestic models to SG hosts.
   const claudeToSgGoogle = structuredClone(SPEC);
-  claudeToSgGoogle.routes.find((r) => r.id === 'praise-decide').candidates[1].at = 'SG-Google';
+  claudeToSgGoogle.routes.find((r) => r.id === 'praise-decide').candidates[2].at = 'SG-Google';
   assert.throws(() => validateRoutesSpec(claudeToSgGoogle), /来源指向设备 SG-Google（praise-cloud-sg），该设备禁止来源 anthropic/);
 
   const agyToSgCindy = structuredClone(SPEC);
@@ -831,10 +833,10 @@ test('apply-harness-live writes the device routes when called with a device', (t
   assert.equal(res.modelGroups.results[0].action, 'updated');
   const stored = JSON.parse(readFileSync(join(ownerDir, 'model-groups.json'), 'utf8'));
   assert.deepEqual(stored.routes.at(-1), LEAD_AGENT);
-  // PraiseZhu/ai-workspace#268: M4 PRO also takes the 7 video-* routes, right after the praise-* ones
+  // PraiseZhu/ai-workspace#268: M4 PRO also takes the 4 video-* routes before IM
   assert.deepEqual(
     stored.routes.slice(0, -1).map((r) => r.id),
-    [...ALL_IDS, ...VIDEO_IDS],
+    [...ALL_IDS.slice(0, -1), ...VIDEO_IDS, 'praise-im'],
   );
   const logic = stored.routes.find((r) => r.id === 'praise-write-logic');
   assert.equal(logic.candidates.length, 2);
@@ -1062,9 +1064,10 @@ test('video definition: 4 routes, all video-, every source on the vision-verifie
   assert.equal(validateVideoRoutesSpec(VIDEO, SPEC), true);
   assert.equal(VIDEO.routeIdPrefix, 'video-');
   assert.deepEqual(VIDEO.routes.map((r) => r.id), VIDEO_IDS);
+  assert.deepEqual(VIDEO.routes.map(r => r.name), ['🎬 Film · Director', '🎬 Film · Shoot', '🎬 Film · QC', '🎬 Film · QC B']);
   assert.deepEqual(
     VIDEO.routes.map((r) => `${r.id}:${r.effort}`),
-    ['video-make:medium', 'video-qc:high', 'video-qc-b:xhigh', 'video-lead:xhigh'],
+    ['video-lead:xhigh', 'video-make:medium', 'video-qc:high', 'video-qc-b:xhigh'],
   );
   assert.ok(VIDEO.routes.every((r) => r.strategy === 'order'));
   // 2026-12-16 user: the whole video studio runs on M4 PRO only
@@ -1124,7 +1127,7 @@ test('video definition: allows any non-Claude xd source listed in visionVerified
   // anthropic provider or /claude/i model is rejected in video routes even when listed in visionVerified
   const withAnthropic = structuredClone(VIDEO);
   withAnthropic.visionVerified.push('claude-opus-5-5@US-Linux');
-  withAnthropic.routes[0].candidates.push({
+  withAnthropic.routes.find(r => r.id === 'video-make').candidates.push({
     agentKind: 'cc',
     providerId: 'anthropic',
     model: 'claude-opus-5-5',
@@ -1135,7 +1138,7 @@ test('video definition: allows any non-Claude xd source listed in visionVerified
 
   const withAgyClaude = structuredClone(VIDEO);
   withAgyClaude.visionVerified.push('claude-opus-5-5@PC');
-  withAgyClaude.routes[1].candidates.push({
+  withAgyClaude.routes.find(r => r.id === 'video-qc').candidates.push({
     agentKind: 'acp',
     providerId: ANTIGRAVITY,
     model: 'claude-opus-5-5',
@@ -1146,15 +1149,15 @@ test('video definition: allows any non-Claude xd source listed in visionVerified
   assert.equal(VIDEO.routes.find(r => r.id === 'video-lead').reservePercent, 30);
   // merged / tier / reservePercent validation on video routes
   const badVideoTier = structuredClone(VIDEO);
-  badVideoTier.routes[0].candidates[0].tier = 'bogus';
+  badVideoTier.routes.find(r => r.id === 'video-make').candidates[0].tier = 'bogus';
   assert.throws(() => validateVideoRoutesSpec(badVideoTier, SPEC), /tier 未知/);
 
   const badVideoMerged = structuredClone(VIDEO);
-  badVideoMerged.routes[0].candidates[0].merged = 'not-auto';
+  badVideoMerged.routes.find(r => r.id === 'video-make').candidates[0].merged = 'not-auto';
   assert.throws(() => validateVideoRoutesSpec(badVideoMerged, SPEC), /merged 必须是 auto: 开头的非空字符串/);
 
   const badVideoReserve = structuredClone(VIDEO);
-  badVideoReserve.routes[0].reservePercent = 101;
+  badVideoReserve.routes.find(r => r.id === 'video-make').reservePercent = 101;
   assert.throws(() => validateVideoRoutesSpec(badVideoReserve, SPEC), /reservePercent/);
 });
 
@@ -1164,24 +1167,24 @@ test('video definition: rejects persistent or ultra, an unverified source, a pra
     fn(v);
     return () => validateVideoRoutesSpec(v, SPEC);
   };
-  assert.throws(mutate((v) => { v.routes[0].effort = 'persistent'; }), /video-make 写了 persistent：持久档只能在开会话时按任务设/);
-  assert.throws(mutate((v) => { v.routes[1].effort = 'ultra'; }), /video-qc 写了 ultra：持久档只能在开会话时按任务设/);
-  assert.throws(mutate((v) => { v.routes[2].candidates[0].effort = 'persistent'; }), /持久档只能在开会话时按任务设/);
-  assert.throws(mutate((v) => { v.routes[0].effort = 'huge'; }), /档位未知：huge/);
+  assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-make').effort = 'persistent'; }), /video-make 写了 persistent：持久档只能在开会话时按任务设/);
+  assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-qc').effort = 'ultra'; }), /video-qc 写了 ultra：持久档只能在开会话时按任务设/);
+  assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-lead').candidates[0].effort = 'persistent'; }), /持久档只能在开会话时按任务设/);
+  assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-make').effort = 'huge'; }), /档位未知：huge/);
   assert.throws(
-    mutate((v) => { v.routes[1].candidates.push({ agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-carbon', at: 'PC' }); }),
+    mutate((v) => { v.routes.find(r => r.id === 'video-qc').candidates.push({ agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-carbon', at: 'PC' }); }),
     /不在看图通过名单 visionVerified 里：gemini-4-carbon@PC（video-qc）/,
   );
-  assert.throws(mutate((v) => { v.routes[0].candidates[0].at = 'Nowhere'; }), /at 不在 PR 定义的 cindyDevices 里：gpt-6.3-astra@Nowhere/);
-  assert.throws(mutate((v) => { delete v.routes[0].candidates[0].at; }), /at 不在 PR 定义的 cindyDevices 里/);
-  assert.throws(mutate((v) => { v.routes[0].candidates[0].agentKind = 'gpt'; }), /未知 agentKind gpt/);
-  assert.throws(mutate((v) => { v.routes[0].id = 'praise-decide'; }), /视频路由 id 必须以 video- 开头：praise-decide/);
-  assert.throws(mutate((v) => { v.routes[1].id = 'video-make'; }), /视频路由 id 重复：video-make/);
+  assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-make').candidates[0].at = 'Nowhere'; }), /at 不在 PR 定义的 cindyDevices 里：gpt-6.3-astra@Nowhere/);
+  assert.throws(mutate((v) => { delete v.routes.find(r => r.id === 'video-make').candidates[0].at; }), /at 不在 PR 定义的 cindyDevices 里/);
+  assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-make').candidates[0].agentKind = 'gpt'; }), /未知 agentKind gpt/);
+  assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-make').id = 'praise-decide'; }), /视频路由 id 必须以 video- 开头：praise-decide/);
+  assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-qc').id = 'video-make'; }), /视频路由 id 重复：video-make/);
   assert.throws(mutate((v) => { v.routeIdPrefix = 'praise-'; }), /routeIdPrefix 必须是 video-/);
-  assert.throws(mutate((v) => { v.routes[0].name = ''; }), /路由名为空/);
-  assert.throws(mutate((v) => { v.routes[0].note = 'x'.repeat(301); }), /note 超过 300 字：video-make/);
-  assert.throws(mutate((v) => { v.routes[0].strategy = 'fastest'; }), /选法未知：video-make=fastest/);
-  assert.throws(mutate((v) => { v.routes[0].candidates = []; }), /视频路由没有来源：video-make/);
+  assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-make').name = ''; }), /路由名为空/);
+  assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-make').note = 'x'.repeat(301); }), /note 超过 300 字：video-make/);
+  assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-make').strategy = 'fastest'; }), /选法未知：video-make=fastest/);
+  assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-make').candidates = []; }), /视频路由没有来源：video-make/);
   // only computers that take every PR route may carry video routes
   for (const name of ['m1-max', 'm2-air', 'praise-playstation', 'praise-cloud', 'bwh-la', 'praise-cloud-sg', 'sg-cindy']) {
     assert.throws(mutate((v) => { v.devices[name] = 'all'; }), new RegExp(`routes 为 all 的电脑：${name}`), name);
@@ -1221,10 +1224,10 @@ test('#478 video routes table', () => {
   const NEON = `gemini-4-neon@PC/${ANTIGRAVITY}`;
   const HELIUM = `gemini-helium@PC/${ANTIGRAVITY}`;
   const TABLE = {
+    'video-lead': ['xhigh', ['claude-opus-5-6@US-Linux/anthropic:high', NEON]],
     'video-make': ['medium', [SUB, NEON]],
     'video-qc': ['high', [`${HELIUM}:xhigh`, `${EMBER}:max`]],
     'video-qc-b': ['xhigh', [EMBER]],
-    'video-lead': ['xhigh', ['claude-opus-5-6@US-Linux/anthropic:high', NEON]],
   };
   assert.deepEqual(VIDEO.routes.map((r) => r.id), Object.keys(TABLE));
   for (const route of VIDEO.routes) {
@@ -1239,7 +1242,7 @@ test('#478 video routes table', () => {
   );
   for (const patch of [{ providerId: 'other' }, { at: 'M4 PRO' }, { merged: 'auto:other' }]) {
     const bad = structuredClone(VIDEO);
-    Object.assign(bad.routes[0].candidates[0], patch);
+    Object.assign(bad.routes.find(r => r.id === 'video-make').candidates[0], patch);
     assert.throws(() => validateVideoRoutesSpec(bad, SPEC), /指定订阅/);
   }
   assert.ok(VIDEO.visionVerified.includes('gpt-6.3-astra@PC'));
@@ -1247,16 +1250,16 @@ test('#478 video routes table', () => {
   assert.ok(VIDEO.visionVerified.includes('meta/muse-ember-1.1@M4 PRO'));
 });
 
-test('video apply: M4 PRO gets every praise-* then 4 video-*, Lead Agent and src: routes kept after them; second run unchanged', (t) => {
+test('video apply: M4 PRO gets 4 video-* before IM, Lead Agent and src: routes kept after them; second run unchanged', (t) => {
   const file = writeModelGroups(t, [LEAD_AGENT, OLD_REVIEW, SRC_ROUTE]);
   const first = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file] });
   assert.equal(first.device, 'm4-pro');
-  assert.deepEqual(first.routes, [...ALL_IDS, ...VIDEO_IDS]);
+  assert.deepEqual(first.routes, [...ALL_IDS.slice(0, -1), ...VIDEO_IDS, 'praise-im']);
   assert.deepEqual(first.video, VIDEO_IDS);
   assert.equal(first.videoError, undefined);
   assert.deepEqual(first.results.map((r) => r.action), ['updated']);
   const stored = JSON.parse(readFileSync(file, 'utf8'));
-  assert.deepEqual(stored.routes.map((r) => r.id), [...ALL_IDS, ...VIDEO_IDS, LEAD_AGENT.id, SRC_ROUTE.id]);
+  assert.deepEqual(stored.routes.map((r) => r.id), [...ALL_IDS.slice(0, -1), ...VIDEO_IDS, 'praise-im', LEAD_AGENT.id, SRC_ROUTE.id]);
   assert.deepEqual(stored.routes.at(-2), LEAD_AGENT);
   assert.deepEqual(stored.routes.at(-1), SRC_ROUTE);
   assert.deepEqual(stored.hiddenAuto, ['auto:x']);
@@ -1264,22 +1267,15 @@ test('video apply: M4 PRO gets every praise-* then 4 video-*, Lead Agent and src
   // video-make uses PC subscription sources; M4 PRO local xd sources (e.g. video-qc) omit agentDeviceId below
   assert.deepEqual(byId['video-make'], {
     id: 'video-make',
-    name: 'Video Make',
+    name: '🎬 Film · Shoot',
     strategy: 'order',
     candidates: [
       { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
     ],
     effort: 'medium',
-    note: VIDEO.routes[0].note,
+    note: VIDEO.routes.find(r => r.id === 'video-make').note,
   });
-  assert.deepEqual(
-    byId['video-qc'].candidates.map((c) => [c.model, c.agentDeviceId]),
-    [
-      ['gemini-helium', DEV.PC],
-      ['meta/muse-ember-1.1', undefined],
-    ],
-  );
   assert.deepEqual(byId['video-qc-b'], {
     id: 'video-qc-b',
     name: '🎬 Film · QC B',
@@ -1288,6 +1284,14 @@ test('video apply: M4 PRO gets every praise-* then 4 video-*, Lead Agent and src
     effort: 'xhigh',
     candidates: [{ agentKind: 'pi', providerId: 'xd', model: 'meta/muse-ember-1.1' }],
   });
+
+  assert.deepEqual(
+    byId['video-qc'].candidates.map((c) => [c.model, c.agentDeviceId]),
+    [
+      ['gemini-helium', DEV.PC],
+      ['meta/muse-ember-1.1', undefined],
+    ],
+  );
   // the PR routes carry no note
   assert.ok(ALL_IDS.every((id) => !('note' in byId[id])));
 
@@ -1422,7 +1426,7 @@ test('#510 BUILD pins Opus to US-Google and keeps Carbon as the only backup', ()
     const build = selectRoutesForDevice(SPEC, device).find(r => r.id === 'praise-build');
     assert.equal(build.strategy, 'order');
     assert.deepEqual(build.candidates, [
-      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-6', agentDeviceId: DEV['US-Google'], effort: 'high' },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-6', agentDeviceId: DEV['US-Google'], effort: 'xhigh' },
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-carbon', agentDeviceId: DEV.PC },
     ]);
   }
@@ -1444,8 +1448,8 @@ test('#469 BUILD 和主控额度、两侧审查及订阅限制', () => {
   const build = byId['praise-build'];
   assert.deepEqual(build.candidates.map(c => c.model), ['claude-opus-5-6', 'gemini-4-carbon']);
   assert.equal(build.reservePercent, 0);
-  for (const id of ['praise-decide', 'praise-decide-opus']) assert.equal(byId[id].reservePercent, 30);
-  assert.equal(byId['praise-decide-opus'].candidates[0].model, 'claude-opus-5-6');
+  assert.equal(byId['praise-decide'].reservePercent, 30);
+  assert.equal(byId['praise-decide'].candidates[2].model, 'claude-opus-5-6');
   assert.deepEqual(byId['praise-write-gpt'].candidates, [byId['praise-write-logic'].candidates[0]]);
   for (const r of SPEC.routes.filter(r => r.id.startsWith('praise-review'))) {
     const [primary, ...backup] = r.candidates;
@@ -1466,9 +1470,26 @@ test('#469 两台目标设备非本次变更的七条路由写出与集成基线
   const original = ['praise-write-ui', 'praise-write-logic', 'praise-small-ui', 'praise-small-logic',
     'praise-im', 'praise-e2e', 'praise-handtest'];
   for (const device of ['m3max', 'm4-pro']) {
-    const routes = selectRoutesForDevice(SPEC, device).filter(r => original.includes(r.id));
+    // 还原基线顺序再比对字节，选择器顺序另有断言。
+    const stored = selectRoutesForDevice(SPEC, device);
+    const routes = original.map(id => stored.find(r => r.id === id));
     const { text } = renderModelGroupsText(null, routes, PREFIX);
     assert.equal(createHash('sha256').update(text).digest('hex'),
       '38b9a2b62f8b374183595163f7c470ba02d19498fa0db10e0328fa48f8e7921f', device);
+  }
+});
+
+test('#516 Opus 5.5 is restricted to the direct Antigravity lead', () => {
+  const opus = SPEC.routes.find(r => r.id === 'praise-decide').candidates[1];
+  for (const { id } of SPEC.routes) {
+    if (id === 'praise-decide') continue;
+    const copy = structuredClone(SPEC);
+    copy.routes.find(r => r.id === id).candidates.unshift(opus);
+    assert.throws(() => validateRoutesSpec(copy), /Claude|Opus/, id);
+  }
+  for (const patch of [{ effort: 'medium' }, { at: 'M4 PRO' }, { agentKind: 'cc' }, { providerId: 'other' }]) {
+    const copy = structuredClone(SPEC);
+    Object.assign(copy.routes.find(r => r.id === 'praise-decide').candidates[1], patch);
+    assert.throws(() => validateRoutesSpec(copy), /Opus 5.5/);
   }
 });

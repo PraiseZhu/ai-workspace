@@ -76,7 +76,7 @@ test('#171 SC3 startRequest 与 parseBuildStart 联调：子 issue 数不改变�
   const three = mockGhFor(MIVO_NEW, 88, { subIssues: makeSubIssues(3) });
   const reqThree = startRequest({
     root: `${MIVO_NEW}#88`,
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     gh: three.gh,
@@ -95,7 +95,7 @@ test('#171 SC3 startRequest 与 parseBuildStart 联调：子 issue 数不改变�
   const threeWithName = mockGhFor(MIVO_NEW, 88, { subIssues: makeSubIssues(3) });
   const reqNamed = startRequest({
     root: `${MIVO_NEW}#88`,
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     name: '画布新能力',
@@ -109,7 +109,7 @@ test('#171 SC3 startRequest 与 parseBuildStart 联调：子 issue 数不改变�
   const two = mockGhFor(MIVO_NEW, 88, { subIssues: makeSubIssues(2) });
   const reqTwo = startRequest({
     root: `${MIVO_NEW}#88`,
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     gh: two.gh,
@@ -121,7 +121,7 @@ test('#171 SC3 startRequest 与 parseBuildStart 联调：子 issue 数不改变�
   const other = mockGhFor('PraiseZhu/ai-workspace', 143, { subIssues: makeSubIssues(6) });
   const reqOther = startRequest({
     root: 'PraiseZhu/ai-workspace#143',
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     gh: other.gh,
@@ -133,7 +133,7 @@ test('#171 SC3 startRequest 与 parseBuildStart 联调：子 issue 数不改变�
   // 空列表仍保留总单模式
   const noSubIssueQuery = startRequest({
     root: `${MIVO_NEW}#88`,
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     rootTitle: '[总] 画布新能力',
@@ -147,7 +147,7 @@ test('#171 SC3 startRequest 与 parseBuildStart 联调：子 issue 数不改变�
     assert.throws(
       () => startRequest({
         root: `${MIVO_NEW}#88`,
-        device: DEVICE,
+        device: DEVICE, opusDevice: 'e'.repeat(64),
         acceptor: ACCEPTOR,
         userWords: STANDING_AUTH_VERBATIM,
         rootTitle: '[总] 画布新能力',
@@ -169,7 +169,7 @@ test('#171 SC3 CLI 端到端：--gh-fixture 下新 Mivo 仓 3、5 子 issue 和�
       const res = spawnSync(process.execPath, [
         script,
         rootRef,
-        '--device', DEVICE,
+        '--device', DEVICE, '--opus-device', 'e'.repeat(64),
         '--acceptor-session', ACCEPTOR,
         '--user-words', STANDING_AUTH_VERBATIM,
         '--gh-fixture', fixturePath,
@@ -255,7 +255,7 @@ test('#171 SC4 open-issue SKILL.md 与新 Mivo 仓库卡写明默认 main 及可
 test('#163 SC1 独立 issue 直接生成执行会话请求，逻辑走逻辑路由并写 direct 章程', () => {
   const independent = mockGhFor('PraiseZhu/ai-workspace', 163, { title: '看板派来的独立 issue', subIssues: [] });
   const request = startRequest({
-    root: 'PraiseZhu/ai-workspace#163', device: DEVICE, acceptor: ACCEPTOR,
+    root: 'PraiseZhu/ai-workspace#163', device: DEVICE, opusDevice: 'e'.repeat(64), acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM, execKind: '逻辑', gh: independent.gh, now: NOW,
   });
   const charter = parseCharterFromMessage(request.message);
@@ -270,7 +270,7 @@ test('#163 SC1 独立 issue 直接生成执行会话请求，逻辑走逻辑路�
 
   const named = mockGhFor('PraiseZhu/ai-workspace', 163, { title: '标题超过十四字的独立 issue', subIssues: [] });
   const namedRequest = startRequest({
-    root: 'PraiseZhu/ai-workspace#163', device: DEVICE, acceptor: ACCEPTOR,
+    root: 'PraiseZhu/ai-workspace#163', device: DEVICE, opusDevice: 'e'.repeat(64), acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM, execKind: '逻辑', name: '独立直派', gh: named.gh, now: NOW,
   });
   assert.equal(namedRequest.model_group, 'praise-write-logic');
@@ -278,7 +278,7 @@ test('#163 SC1 独立 issue 直接生成执行会话请求，逻辑走逻辑路�
 
   const parent = mockGhFor('PraiseZhu/ai-workspace', 163, { title: '[总] 看板派来的总 issue', subIssues: [] });
   const lead = startRequest({
-    root: 'PraiseZhu/ai-workspace#163', device: DEVICE, acceptor: ACCEPTOR,
+    root: 'PraiseZhu/ai-workspace#163', device: DEVICE, opusDevice: 'e'.repeat(64), acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM, gh: parent.gh, now: NOW,
   });
   assert.equal(lead.model_group, 'praise-decide');
@@ -297,14 +297,14 @@ test('#238 SC3：start.mjs 对新 Mivo 仓生成 prereview: off，其他仓（�
   // 2) startRequest（总 issue 与独立 direct issue）
   const newMivoParent = mockGhFor(MIVO_NEW, 240, { title: '[总] 新仓功能', subIssues: makeSubIssues(2) });
   const reqNewParent = startRequest({
-    root: `${MIVO_NEW}#240`, device: DEVICE, acceptor: ACCEPTOR,
+    root: `${MIVO_NEW}#240`, device: DEVICE, opusDevice: 'e'.repeat(64), acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM, gh: newMivoParent.gh, now: NOW,
   });
   assert.equal(parseCharterFromMessage(reqNewParent.message).prereview, 'off');
 
   const newMivoDirect = mockGhFor(MIVO_NEW, 241, { title: '新仓独立 issue', subIssues: [] });
   const reqNewDirect = startRequest({
-    root: `${MIVO_NEW}#241`, device: DEVICE, acceptor: ACCEPTOR,
+    root: `${MIVO_NEW}#241`, device: DEVICE, opusDevice: 'e'.repeat(64), acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM, execKind: '逻辑', gh: newMivoDirect.gh, now: NOW,
   });
   const directCharter = parseCharterFromMessage(reqNewDirect.message);
@@ -314,7 +314,7 @@ test('#238 SC3：start.mjs 对新 Mivo 仓生成 prereview: off，其他仓（�
   for (const [repo, num] of [[MIVO_OLD, 310], ['PraiseZhu/ai-workspace', 311], ['xindong/other-repo', 312]]) {
     const mock = mockGhFor(repo, num, { title: '[总] 其他仓功能', subIssues: makeSubIssues(1) });
     const req = startRequest({
-      root: `${repo}#${num}`, device: DEVICE, acceptor: ACCEPTOR,
+      root: `${repo}#${num}`, device: DEVICE, opusDevice: 'e'.repeat(64), acceptor: ACCEPTOR,
       userWords: STANDING_AUTH_VERBATIM, gh: mock.gh, now: NOW,
     });
     assert.equal(parseCharterFromMessage(req.message).prereview, 'feature', repo);
@@ -328,7 +328,7 @@ test('#238 SC3：start.mjs 对新 Mivo 仓生成 prereview: off，其他仓（�
       const fixturePath = join(dir, `${rootRef.replace(/[^a-z0-9]/gi, '_')}.json`);
       writeFileSync(fixturePath, JSON.stringify(fixture));
       const res = spawnSync(process.execPath, [
-        script, rootRef, '--device', DEVICE, '--acceptor-session', ACCEPTOR,
+        script, rootRef, '--device', DEVICE, '--opus-device', 'e'.repeat(64), '--acceptor-session', ACCEPTOR,
         '--user-words', STANDING_AUTH_VERBATIM, '--gh-fixture', fixturePath, '--now', NOW,
       ], { encoding: 'utf8' });
       assert.equal(res.status, 0, res.stderr);
@@ -373,7 +373,7 @@ test('#252 SC6：BUILD 直派会话统一尾注单一真源覆盖 start（lead/d
   const leadMock = mockGhFor('PraiseZhu/ai-workspace', 501, { title: '[总] 统一尾注测试', subIssues: makeSubIssues(2) });
   const leadReq = startRequest({
     root: 'PraiseZhu/ai-workspace#501',
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     gh: leadMock.gh,
@@ -385,7 +385,7 @@ test('#252 SC6：BUILD 直派会话统一尾注单一真源覆盖 start（lead/d
   const directMock = mockGhFor('PraiseZhu/ai-workspace', 502, { title: '独立尾注测试', subIssues: [] });
   const directReq = startRequest({
     root: 'PraiseZhu/ai-workspace#502',
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     execKind: '逻辑',
@@ -433,7 +433,7 @@ test('#396 SC5/SC6：独立 issue 有仓库卡时输出 followup_message（与 b
   const withCardGh = mockGhFor('PraiseZhu/ai-workspace', 396, { title: '批准执行提效', subIssues: [] });
   const withCardReq = startRequest({
     root: 'PraiseZhu/ai-workspace#396',
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     execKind: '逻辑',
@@ -460,7 +460,7 @@ test('#396 SC5/SC6：独立 issue 有仓库卡时输出 followup_message（与 b
   const noCardGh = mockGhFor('PraiseZhu/nonexistent-repo-no-card', 12, { title: '独立无卡单', subIssues: [] });
   const noCardReq = startRequest({
     root: 'PraiseZhu/nonexistent-repo-no-card#12',
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     execKind: '逻辑',
@@ -474,7 +474,7 @@ test('#396 SC5/SC6：独立 issue 有仓库卡时输出 followup_message（与 b
   const parentGh = mockGhFor('PraiseZhu/ai-workspace', 399, { title: '[总] 有仓库卡的总单', subIssues: makeSubIssues(2) });
   const parentReq = startRequest({
     root: 'PraiseZhu/ai-workspace#399',
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     gh: parentGh.gh,
@@ -500,7 +500,7 @@ test('#267 SC1/SC3：默认章程 early_start 为 true，且 open-issue 依赖�
   const parentMock = mockGhFor('PraiseZhu/ai-workspace', 267, { title: '[总] 默认允许预开工', subIssues: makeSubIssues(2) });
   const parentReq = startRequest({
     root: 'PraiseZhu/ai-workspace#267',
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     gh: parentMock.gh,
@@ -512,7 +512,7 @@ test('#267 SC1/SC3：默认章程 early_start 为 true，且 open-issue 依赖�
   const directMock = mockGhFor('PraiseZhu/ai-workspace', 268, { title: '独立预开工默认值', subIssues: [] });
   const directReq = startRequest({
     root: 'PraiseZhu/ai-workspace#268',
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     execKind: '逻辑',
@@ -533,7 +533,7 @@ test('#267 SC1/SC3：默认章程 early_start 为 true，且 open-issue 依赖�
     const res = spawnSync(process.execPath, [
       script,
       'PraiseZhu/ai-workspace#267',
-      '--device', DEVICE,
+      '--device', DEVICE, '--opus-device', 'e'.repeat(64),
       '--acceptor-session', ACCEPTOR,
       '--user-words', STANDING_AUTH_VERBATIM,
       '--gh-fixture', fixturePath,
@@ -566,7 +566,7 @@ test('#295 SC1：start.mjs 为公开仓生成脱敏 acceptor_session（local:bui
   const pubMock = mockGhFor('PraiseZhu/ai-workspace', 295, { title: '公开仓评论去编号', subIssues: [] });
   const req = startRequest({
     root: 'PraiseZhu/ai-workspace#295',
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: realUuidAcceptor,
     userWords: STANDING_AUTH_VERBATIM,
     execKind: '逻辑',
@@ -582,7 +582,7 @@ test('#295 SC1：start.mjs 为公开仓生成脱敏 acceptor_session（local:bui
   // 直接传 local:build 同样通过校验，且 parseBuildStart 可解析
   const reqSymbolic = startRequest({
     root: 'PraiseZhu/ai-workspace#295',
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: 'local:build',
     userWords: STANDING_AUTH_VERBATIM,
     rootTitle: '公开仓评论去编号',
@@ -605,7 +605,7 @@ test('#295 SC1：start.mjs 为公开仓生成脱敏 acceptor_session（local:bui
     }));
     const cli = spawnSync(process.execPath, [
       script, 'acme/open-pub#1',
-      '--device', DEVICE,
+      '--device', DEVICE, '--opus-device', 'e'.repeat(64),
       '--acceptor-session', realUuidAcceptor,
       '--user-words', STANDING_AUTH_VERBATIM,
       '--kind', '逻辑',
@@ -627,7 +627,7 @@ test('#311 SC1/SC2：独立 issue 输出 pin_new_lead: false 与非空 reason，
   const standaloneMock = mockGhFor('PraiseZhu/ai-workspace', 311, { title: '开工脚本：独立 issue 的执行会话不再输出置顶', subIssues: [] });
   const standaloneReq = startRequest({
     root: 'PraiseZhu/ai-workspace#311',
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     execKind: '逻辑',
@@ -645,7 +645,7 @@ test('#311 SC1/SC2：独立 issue 输出 pin_new_lead: false 与非空 reason，
   const parentMock = mockGhFor('PraiseZhu/ai-workspace', 911, { title: '[总] 保持总 issue 置顶', subIssues: makeSubIssues(2) });
   const parentReq = startRequest({
     root: 'PraiseZhu/ai-workspace#911',
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     gh: parentMock.gh,
@@ -658,7 +658,7 @@ test('#311 SC1/SC2：独立 issue 输出 pin_new_lead: false 与非空 reason，
   });
   const replacedParentReq = startRequest({
     root: 'PraiseZhu/ai-workspace#911',
-    device: DEVICE,
+    device: DEVICE, opusDevice: 'e'.repeat(64),
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     replaceLead: oldLead,
@@ -686,7 +686,7 @@ test('#311 SC1/SC2：独立 issue 输出 pin_new_lead: false 与非空 reason，
     const run = (ref, extra = []) => {
       const res = spawnSync(process.execPath, [
         script, ref,
-        '--device', DEVICE,
+        '--device', DEVICE, '--opus-device', 'e'.repeat(64),
         '--acceptor-session', ACCEPTOR,
         '--user-words', STANDING_AUTH_VERBATIM,
         '--gh-fixture', fixturePath,
@@ -730,7 +730,7 @@ test('direct 仅本人的 followup_message 有范围文件对应的生效规则'
   mkdirSync(join(project, spec.dir), { recursive: true });
   writeFileSync(join(project, spec.check), "if (process.argv.includes('src/a.ts')) console.log('AB-1')");
   const run = login => startRequest({
-    project, root: MIVO_NEW + '#1', device: DEVICE, acceptor: ACCEPTOR, userWords: STANDING_AUTH_VERBATIM,
+    project, root: MIVO_NEW + '#1', device: DEVICE, opusDevice: 'e'.repeat(64), acceptor: ACCEPTOR, userWords: STANDING_AUTH_VERBATIM,
     childCount: 0, gh: () => ({ title: '独立单', user: { login }, body: '## 范围\n- `src/a.ts`' }),
   });
   assert.match(run('PraiseZhu').followup_message, /AB-1/);
@@ -740,25 +740,44 @@ test('direct 仅本人的 followup_message 有范围文件对应的生效规则'
 test('按所有子单首行选择主控，界面和混合用 Opus', () => {
   for (const kind of ['逻辑', '界面', '混合']) {
     const { gh } = mockGhFor(MIVO_NEW, 88, { subIssues: [{ body: '> 子 issue · 执行类型 逻辑' }, { body: `> 子 issue · 执行类型 ${kind} · 对应 1 个 PR` }] });
-    const req = startRequest({ root: `${MIVO_NEW}#88`, device: DEVICE, acceptor: ACCEPTOR,
+    const req = startRequest({ root: `${MIVO_NEW}#88`, device: DEVICE, opusDevice: 'e'.repeat(64), acceptor: ACCEPTOR,
       userWords: STANDING_AUTH_VERBATIM, gh, now: NOW });
-    assert.equal(req.model_group, kind === '逻辑' ? 'praise-decide' : 'praise-decide-opus');
+    if (kind === '逻辑') {
+      assert.equal(req.model_group, 'praise-decide');
+      assert.ok(!('agent_kind' in req));
+      continue;
+    }
+    assert.ok(!('model_group' in req));
+    assert.equal(req.agent_kind, 'claude-code');
+    assert.equal(req.provider_device_id, 'e'.repeat(64));
+    assert.equal(req.model, 'claude-opus-5-6');
+    assert.equal(req.effort, 'high');
+    const options = { root: `${MIVO_NEW}#88`, device: DEVICE, acceptor: ACCEPTOR,
+      userWords: STANDING_AUTH_VERBATIM, gh, now: NOW };
+    assert.throws(() => startRequest(options), /--opus-device/);
+    const fallback = startRequest({ ...options, opusUnavailable: true });
+    assert.equal(fallback.model_group, 'praise-decide');
+    assert.ok(!('model' in fallback));
+    assert.match(fallback.message, /--gpt-only yes/);
+    const parsed = parseBuildStart(fallback.message, LEAD);
+    assert.equal(parsed.repair, null);
+    assert.equal(parsed.charter.user_words, STANDING_AUTH_VERBATIM);
   }
 });
 
 test('子单前置空白或注释不影响识别，未声明按混合处理', () => {
   for (const [body, expected] of [
-    ['\n> 子 issue · 执行类型 界面', 'praise-decide-opus'],
-    ['<!-- 提示 -->\n> 子 issue · 执行类型 混合', 'praise-decide-opus'],
+    ['\n> 子 issue · 执行类型 界面', 'claude-opus-5-6'],
+    ['<!-- 提示 -->\n> 子 issue · 执行类型 混合', 'claude-opus-5-6'],
     ['\n> 子 issue · 执行类型 后端', 'praise-decide'],
-    ['> 子 issue · 说明\n执行类型 逻辑', 'praise-decide-opus'],
-    ['> 子 issue · 执行类型 全栈', 'praise-decide-opus'],
-    [undefined, 'praise-decide-opus'],
+    ['> 子 issue · 说明\n执行类型 逻辑', 'claude-opus-5-6'],
+    ['> 子 issue · 执行类型 全栈', 'claude-opus-5-6'],
+    [undefined, 'claude-opus-5-6'],
   ]) {
     const { gh } = mockGhFor(MIVO_NEW, 88, { subIssues: [{ body }] });
-    const req = startRequest({ root: `${MIVO_NEW}#88`, device: DEVICE, acceptor: ACCEPTOR,
+    const req = startRequest({ root: `${MIVO_NEW}#88`, device: DEVICE, opusDevice: 'e'.repeat(64), acceptor: ACCEPTOR,
       userWords: STANDING_AUTH_VERBATIM, gh, now: NOW });
-    assert.equal(req.model_group, expected);
+    assert.equal(req.model_group ?? req.model, expected);
   }
 });
 
@@ -794,4 +813,37 @@ test('视频隔离：主控拒绝子单冒充总单和第二行隐藏的视频�
   const video = '> 总 issue · 执行类型 视频';
   assert.throws(() => start(video,video), /视频/);
   assert.throws(() => start('> 总 issue', '> 总 issue demo/film#1\n> 子 issue · 执行类型 视频'), /视频/);
+});
+
+test('#516 --opus-unavailable 的真实开工消息只在用户原话后识别整行提示，保留修复要求', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fallback-start-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fixture = join(dir, 'issues.json');
+  const root = MIVO_NEW + '#301';
+  const endpoint = 'api repos/' + MIVO_NEW + '/issues/301';
+  writeFileSync(fixture, JSON.stringify({
+    [endpoint]: { title: '[总] 更新界面' },
+    [endpoint + '/sub_issues?per_page=100']: [{ body: '> 子 issue · 执行类型 界面' }],
+  }));
+  const res = spawnSync(process.execPath, [
+    fileURLToPath(new URL('../scripts/start.mjs', import.meta.url)), root, '--device', DEVICE,
+    '--opus-unavailable', '--acceptor-session', ACCEPTOR, '--user-words', '更新界面',
+    '--gh-fixture', fixture, '--now', NOW,
+  ], { encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr);
+  const { message, model_group } = JSON.parse(res.stdout);
+  assert.equal(model_group, 'praise-decide');
+  const note = message.split('\n')[3];
+  assert.match(note, /--gpt-only yes/);
+  assert.equal(parseBuildStart(message, LEAD).repair, null);
+  const repair = '总 issue 修复要求 ' + root + ' · 第 2 次\n- SC1：界面缺失；证据：测试失败';
+  const parsed = parseBuildStart(message + '\n' + repair, LEAD);
+  assert.equal(parsed.charter.user_words, '更新界面');
+  assert.equal(parsed.repair.root, root);
+  assert.equal(parsed.repair.round, 2);
+  assert.deepEqual(parsed.repair.sc, [{ id: 'SC1', problem: '界面缺失', evidence: '测试失败' }]);
+  for (const bad of [note.replace('本单', '此单'), note + ' ', '\n' + note,
+    BUILD_DISPATCH_FOOTER + '\n' + note, note + '\n' + note]) {
+    assert.throws(() => parseBuildStart(message.replace(note, bad), LEAD), /修复要求/);
+  }
 });

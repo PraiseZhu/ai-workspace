@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "_comment": "Cindy 智能路由（praise-*）唯一定义。apply-model-groups.mjs 按 id 写进各设备的 model-groups.json：同 id 覆盖，本定义的路由按这里的顺序排在最前（Cindy 模型选择器按文件顺序列出，所以 Decide 在最上面，2026-12-05 用户定），其他路由按原顺序排在后面、内容不动。来源的 at 填 cindyDevices 里的名字；不写 at = 目标电脑本机。来源所在电脑就是目标电脑时也不写 agentDeviceId。只有主控所在的 M3 MAX、M4 PRO 写全部路由（Orca 派 Worker 的 model_group 只认本机路由）；其他个人电脑及美国网关 routes 为 []，本机的 praise-* 会被删掉，要用时在 Cindy 模型选择器「其他电脑」一栏选这两台的（同账号可远程用，每台一份会重复，2026-12-03 用户定，PraiseZhu/ai-workspace#61）。",
+  "_comment": "Cindy 智能路由（praise-*）唯一定义。apply-model-groups.mjs 按 id 写进各设备的 model-groups.json：同 id 覆盖，本定义的路由按这里的顺序排在最前（Cindy 模型选择器按文件顺序列出，BUILD 在最上面，视频路由排在 IM 前面），其他路由按原顺序排在后面、内容不动。来源的 at 填 cindyDevices 里的名字；不写 at = 目标电脑本机。来源所在电脑就是目标电脑时也不写 agentDeviceId。只有主控所在的 M3 MAX、M4 PRO 写全部路由（Orca 派 Worker 的 model_group 只认本机路由）；其他个人电脑及美国网关 routes 为 []，本机的 praise-* 会被删掉，要用时在 Cindy 模型选择器「其他电脑」一栏选这两台的（同账号可远程用，每台一份会重复，2026-12-03 用户定，PraiseZhu/ai-workspace#61）。",
   "ownerId": "<owner-id:cindy>",
   "routeIdPrefix": "praise-",
-  "claudeAllowedRoutes": ["praise-decide", "praise-decide-opus", "praise-build"],
+  "claudeAllowedRoutes": ["praise-decide", "praise-build"],
   "_autoStrategyComment": "Cindy 自动合成的合并供应商路由（auto: 开头，如 auto:anthropic）的选法。只写给 routes 为 all 的电脑（M3 MAX、M4 PRO），写进 model-groups.json 的 autoStrategy；没列的 auto: 路由保持各电脑原样（2026-12-12 用户要求 M3 MAX 100% 复刻 M4 PRO）。",
   "autoStrategy": { "auto:anthropic": "cheapest" },
   "cindyDevices": {
@@ -36,6 +36,17 @@
   },
   "routes": [
     {
+      "id": "praise-build",
+      "name": "BUILD",
+      "strategy": "order",
+      "effort": "xhigh",
+      "reservePercent": 0,
+      "candidates": [
+        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-6", "at": "US-Google", "effort": "xhigh" },
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-carbon", "at": "PC" }
+      ]
+    },
+    {
       "id": "praise-decide",
       "name": "Decide",
       "strategy": "order",
@@ -43,7 +54,18 @@
       "reservePercent": 30,
       "candidates": [
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "claude-opus-5-5", "at": "PC", "effort": "high" },
         { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-6", "at": "US-Linux", "merged": "auto:anthropic", "effort": "high" }
+      ]
+    },
+    {
+      "id": "praise-write-logic",
+      "name": "Build Logic",
+      "strategy": "cheapest",
+      "effort": "high",
+      "candidates": [
+        { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" },
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
       ]
     },
     {
@@ -57,10 +79,19 @@
       ]
     },
     {
-      "id": "praise-write-logic",
-      "name": "Build Logic",
-      "strategy": "cheapest",
+      "id": "praise-write-gpt",
+      "name": "Build GPT",
+      "strategy": "order",
       "effort": "high",
+      "candidates": [
+        { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" }
+      ]
+    },
+    {
+      "id": "praise-small-logic",
+      "name": "Tweak Logic",
+      "strategy": "cheapest",
+      "effort": "medium",
       "candidates": [
         { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
@@ -77,31 +108,22 @@
       ]
     },
     {
-      "id": "praise-small-logic",
-      "name": "Tweak Logic",
-      "strategy": "cheapest",
-      "effort": "medium",
-      "candidates": [
-        { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
-      ]
-    },
-    {
-      "id": "praise-im",
-      "name": "IM Neon",
-      "strategy": "cheapest",
-      "effort": "high",
-      "candidates": [
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
-      ]
-    },
-    {
       "id": "praise-review",
       "name": "Review",
       "strategy": "expiring",
       "effort": "high",
       "candidates": [
         { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" },
+        { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-v4.1-flash", "tier": "fallback", "effort": "max" }
+      ]
+    },
+    {
+      "id": "praise-review-agy",
+      "name": "Review AGY",
+      "strategy": "expiring",
+      "effort": "high",
+      "candidates": [
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
         { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-v4.1-flash", "tier": "fallback", "effort": "max" }
       ]
     },
@@ -116,12 +138,33 @@
       ]
     },
     {
+      "id": "praise-review-deep-agy",
+      "name": "Deep Review AGY",
+      "strategy": "expiring",
+      "effort": "xhigh",
+      "candidates": [
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
+        { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-v4.1-flash", "tier": "fallback", "effort": "max" }
+      ]
+    },
+    {
       "id": "praise-review-light",
       "name": "Light Review",
       "strategy": "expiring",
       "effort": "medium",
       "candidates": [
         { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" },
+        { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-v4.1-flash", "effort": "xhigh", "tier": "fallback" },
+        { "agentKind": "pi", "providerId": "xd", "model": "minimax/minimax-m4-highspeed", "effort": "xhigh", "tier": "fallback" }
+      ]
+    },
+    {
+      "id": "praise-review-light-agy",
+      "name": "Light Review AGY",
+      "strategy": "expiring",
+      "effort": "medium",
+      "candidates": [
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
         { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-v4.1-flash", "effort": "xhigh", "tier": "fallback" },
         { "agentKind": "pi", "providerId": "xd", "model": "minimax/minimax-m4-highspeed", "effort": "xhigh", "tier": "fallback" }
       ]
@@ -150,65 +193,12 @@
       ]
     },
     {
-      "id": "praise-decide-opus",
-      "name": "Decide Opus",
-      "strategy": "order",
-      "effort": "xhigh",
-      "reservePercent": 30,
+      "id": "praise-im",
+      "name": "IM Neon",
+      "strategy": "cheapest",
+      "effort": "high",
       "candidates": [
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-6", "at": "US-Linux", "merged": "auto:anthropic", "effort": "high" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
-      ]
-    },
-    {
-      "id": "praise-build",
-      "name": "BUILD",
-      "strategy": "order",
-      "effort": "xhigh",
-      "reservePercent": 0,
-      "candidates": [
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-6", "at": "US-Google", "effort": "high" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-carbon", "at": "PC" }
-      ]
-    },
-    {
-      "id": "praise-write-gpt",
-      "name": "Build GPT",
-      "strategy": "order",
-      "effort": "high",
-      "candidates": [
-        { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" }
-      ]
-    },
-    {
-      "id": "praise-review-agy",
-      "name": "Review AGY",
-      "strategy": "expiring",
-      "effort": "high",
-      "candidates": [
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
-        { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-v4.1-flash", "tier": "fallback", "effort": "max" }
-      ]
-    },
-    {
-      "id": "praise-review-deep-agy",
-      "name": "Deep Review AGY",
-      "strategy": "expiring",
-      "effort": "xhigh",
-      "candidates": [
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
-        { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-v4.1-flash", "tier": "fallback", "effort": "max" }
-      ]
-    },
-    {
-      "id": "praise-review-light-agy",
-      "name": "Light Review AGY",
-      "strategy": "expiring",
-      "effort": "medium",
-      "candidates": [
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
-        { "agentKind": "pi", "providerId": "xd", "model": "deepseek/deepseek-v4.1-flash", "effort": "xhigh", "tier": "fallback" },
-        { "agentKind": "pi", "providerId": "xd", "model": "minimax/minimax-m4-highspeed", "effort": "xhigh", "tier": "fallback" }
       ]
     }
   ]

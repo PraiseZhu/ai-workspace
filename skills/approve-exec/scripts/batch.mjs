@@ -564,7 +564,7 @@ export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = 
   ].join('\n');
 }
 
-export function brief({ leadDigest, gptAvailable, gh, itemRef, root, lead, leadDevice, config, repoDir, project, name, urgent = false, gateway, routeIndex, kind, userWords = null, early = false, cardsDir, repoFiles, machineHeadroom, collectHeadroom, now = nowIso() }) {
+export function brief({ leadDigest, gptAvailable, gptOnly = false, gh, itemRef, root, lead, leadDevice, config, repoDir, project, name, urgent = false, gateway, routeIndex, kind, userWords = null, early = false, cardsDir, repoFiles, machineHeadroom, collectHeadroom, now = nowIso() }) {
   if (gateway !== undefined || routeIndex !== undefined) reject('--gateway / --route-index 已删除，选路与备选由 Cindy 智能路由处理');
   if (!SESSION_RE.test(String(lead ?? ''))) reject(`--lead 要填 lead 会话 id（get_current_session_id 的 session_id），当前：${lead}`);
   if (!isAbsolute(String(repoDir ?? ''))) reject(`--repo-dir 要填目标仓主目录的绝对路径，当前：${repoDir}`);
@@ -607,14 +607,18 @@ export function brief({ leadDigest, gptAvailable, gh, itemRef, root, lead, leadD
   const resolvedConfig = loadDispatchConfig(config);
   const route = selectDispatchRoute(execKind, resolvedConfig, leadDevice);
   const actual = digestRoute(leadDigest, '主控', lead);
-  if (actual.harness === 'acp' && actual.model === 'gemini-4-neon') {
+  const googleOpus = actual.model === 'claude-opus-5-5' &&
+    JSON.parse(leadDigest).current_route.provider_id === 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const googleLead = actual.harness === 'acp' && (actual.model === 'gemini-4-neon' || googleOpus);
+  if (!googleLead && (actual.harness !== 'cc' || actual.model !== 'claude-opus-5-6')) {
+    reject('请核实主控实际模型，需 Neon、谷歌订阅 Opus 5.5 或 Opus 5.6');
+  }
+  if (googleLead || gptOnly) {
     if (gptAvailable !== true || resolvedConfig.modelGroups.gpt !== 'praise-write-gpt') {
       reject('GPT 不可用或未核实，请换 Opus 5.6 主控再派，禁止回退 Neon');
     }
     if (execKind === '视频') reject('视频制作可能回退 Neon，请换 Opus 5.6 主控再派');
     route.model_group = resolvedConfig.modelGroups.gpt;
-  } else if (actual.harness !== 'cc' || actual.model !== 'claude-opus-5-6') {
-    reject('请核实主控实际模型，需 Neon 或 Opus 5.6');
   }
   const title = sessionTitle({ ref, title: issue.title }, now, { pr: openPr, ...(name ? { name } : {}) });
   const parent = header.parent;
@@ -1063,7 +1067,7 @@ export function main(argv = process.argv.slice(2)) {
           reject(`--headroom-fixture ${fixturePath} 内容必须是 JSON 对象`);
         }
       }
-      out = brief({ leadDigest: args['lead-digest'], gptAvailable: args['gpt-available'] === 'yes', gh, itemRef: args.item, root: args.root, lead: args.lead, leadDevice: args['lead-device'], repoDir: args['repo-dir'], project: args.project, name: args.name, urgent: args.urgent === true, gateway: args.gateway, routeIndex: args['route-index'], ...(args.kind !== undefined ? { kind: String(args.kind) } : {}), ...(typeof args['user-words'] === 'string' ? { userWords: args['user-words'] } : {}), early: args.early === true, ...(machineHeadroom !== undefined ? { machineHeadroom } : {}), now });
+      out = brief({ leadDigest: args['lead-digest'], gptOnly: args['gpt-only'] === 'yes', gptAvailable: args['gpt-available'] === 'yes', gh, itemRef: args.item, root: args.root, lead: args.lead, leadDevice: args['lead-device'], repoDir: args['repo-dir'], project: args.project, name: args.name, urgent: args.urgent === true, gateway: args.gateway, routeIndex: args['route-index'], ...(args.kind !== undefined ? { kind: String(args.kind) } : {}), ...(typeof args['user-words'] === 'string' ? { userWords: args['user-words'] } : {}), early: args.early === true, ...(machineHeadroom !== undefined ? { machineHeadroom } : {}), now });
     }
     else if (cmd === 'session-request') {
       if (args['no-worktree'] !== undefined && args['no-worktree'] !== true) reject('--no-worktree 不接受参数值');

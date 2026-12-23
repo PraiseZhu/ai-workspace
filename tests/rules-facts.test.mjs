@@ -531,10 +531,10 @@ test('orca-model-routing locks praise-review-light boundary and zero-accuracy-lo
   const claudeDoc = readFileSync(new URL('global-rules/CLAUDE.md', repo), 'utf8');
   assert.ok(codex.includes(clause), 'global-rules/codex-AGENTS.md must stay synced with clause 12');
   for (const doc of [routing, codex]) {
-    for (const id of ['praise-build', 'praise-decide-opus', 'praise-write-gpt', '-agy']) assert.ok(doc.includes(id));
+    for (const id of ['praise-build', 'praise-decide', 'praise-write-gpt', '-agy']) assert.ok(doc.includes(id));
   }
   for (const doc of [routing, codex, claudeDoc]) {
-    assert.match(doc, /Claude 只给 BUILD 主会话和 lead（`praise-decide`、`praise-decide-opus`、`video-lead`）用/);
+    assert.match(doc, /Claude 只给 BUILD 主会话和 lead（`praise-decide`、直连 Opus 5.6、`video-lead`）用/);
     assert.doesNotMatch(doc, /PC Opus 提前/);
     assert.doesNotMatch(doc, /Cindy AI 只用国模|Cindy AI（`xd`）只用国模/);
   }
@@ -547,7 +547,9 @@ test('orca-model-routing locks praise-review-light boundary and zero-accuracy-lo
   }
   for (const gateway of ['praise-cloud', 'bwh-la', 'praise-playstation']) {
     const row = fleet.split('\n').find((line) => line.startsWith('| **`' + gateway + '`'));
-    assert.match(row, /仅供 BUILD 主会话与 `praise-decide` lead/);
+    assert.match(row, gateway === 'praise-playstation'
+      ? /逻辑主控 `praise-decide`.*谷歌订阅 Opus 5.5 仅限此主控/
+      : /仅供 BUILD 主会话与 `praise-decide` lead/);
   }
 });
 
