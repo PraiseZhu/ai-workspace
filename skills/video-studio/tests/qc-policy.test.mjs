@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { writePng } from '../scripts/lib/qc-vision.mjs';
@@ -1118,4 +1118,505 @@ test('单审回归：双 video-qc-b 异型号或未知型号不绕过规则 3、
   });
   assert.equal(wrongCandRes.status, 2, 'video-qc-b 登记不得接受非 video-qc-b 候选 gemini-helium');
   assert.equal(JSON.parse(wrongCandRes.stdout).code, 'WAIT_FOR_CREW');
+});
+
+test('#534 SC1：手部缺陷连带镜头契约题（shot_contract）答不过时，静帧与视频均可更正通过并保留原判', (t) => {
+  // 1. 静帧用例（S06，双路同型号 + 手部更正 + shot_contract 连带答不过）
+  const ctxKf = makeSandbox();
+  t.after(ctxKf.cleanup);
+  ctxKf.writeTrust(TRUST_MUSE);
+  ctxKf.writeProgram('S06', 1);
+  ctxKf.writePolicy({
+    schema: 1,
+    dual_qc_shots: ['S06'],
+    same_model_arbiter_shots: ['S06'],
+    hand_correction_shots: ['S06'],
+  });
+  ctxKf.runOk('qc', 'pack', '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe');
+  const kfKey = readJson(keyPath(ctxKf.e.libDir, 'synth-film', 'S06', 1));
+  const kfInputId = kfKey.items.find((it) => it.source === 'input').id;
+  const kfShotEntry = Object.entries(kfKey.question_sources).find(([, src]) => src.startsWith('shot.'));
+  assert.ok(kfShotEntry, `S06 应包含 shot.* 契约题：${JSON.stringify(kfKey.question_sources)}`);
+  const kfShotQid = kfShotEntry[0];
+  const kfHandsQid = Object.entries(kfKey.question_sources).find(([, src]) => src === 'hands.count')?.[0];
+
+  const kfFailVision = perfectVision(kfKey, {
+    defectFor: () => [{ type: 'hands_count', where: `${kfInputId}-3`, note: '把小指误认成拇指' }],
+  });
+  for (const a of kfFailVision.answers) {
+    if (a.id === kfShotQid) Object.assign(a, { pass: false, items: [kfInputId], note: '因手部误认连带答不过镜头契约题' });
+    if (kfHandsQid && a.id === kfHandsQid) Object.assign(a, { pass: false, items: [kfInputId], note: '手部计数不符' });
+  }
+
+  const kfMake = receipt('sc1-kf-make', 'acp', 'gemini-4-neon');
+  const kfQcb1 = receipt('sc1-kf-qcb1', 'pi', MUSE);
+  const kfQcb2 = receipt('sc1-kf-qcb2', 'pi', MUSE);
+  const kfLead = receipt('sc1-kf-lead', 'cc', 'claude-opus-5-6');
+
+  const kfRec1 = JSON.parse(
+    ctxKf.recordVisionCli('S06', 1, kfFailVision, {
+      model: MUSE,
+      route: 'video-qc-b',
+      digestsFile: ctxKf.writeDigests({ make: kfMake, qc_b: kfQcb1 }),
+    }).stdout,
+  ).record;
+  const kfOrigPath = join(ctxKf.e.filmDir, 'qc', 'S06', 'v1', kfRec1.file);
+  const kfOrigRaw = readFileSync(kfOrigPath, 'utf8');
+  const kfOrigSha = sha256File(kfOrigPath);
+
+  assert.equal(
+    ctxKf.recordVisionCli('S06', 1, perfectVision(kfKey), {
+      model: MUSE,
+      route: 'video-qc-b',
+      digestsFile: ctxKf.writeDigests({ make: kfMake, qc_b: kfQcb2 }),
+    }).status,
+    0,
+  );
+
+  const kfHr = ctxKf.writeFilmJsonFile('qc/S06/v1/sc1-hand-record.json', {
+    schema: 1, shot: 'S06', attempt: 1, pack_id: kfKey.pack_id,
+    session_id: 'sc1-kf-hand-observer', verdict: 'pass',
+    items: [{ id: kfInputId, pass: true }],
+  });
+  const kfCorrQuestions = [
+    { id: kfShotQid, reason: '该契约题仅因把小指误认成拇指判不过，其余契约要素均满足' },
+    ...(kfHandsQid ? [{ id: kfHandsQid, reason: '仅涉及同一条手部误认' }] : []),
+  ];
+  const kfHc = ctxKf.writeFilmJsonFile('qc/S06/v1/sc1-hand-correction.json', {
+    schema: 1, shot: 'S06', attempt: 1, pack_id: kfKey.pack_id,
+    vision_sha256: kfOrigSha,
+    items: [{ id: kfInputId, reason: '放大原图核对五指完整，靠镜头一根是小指而非拇指' }],
+    questions: kfCorrQuestions,
+    hand_record_file: kfHr.rel, hand_record_sha256: kfHr.sha256,
+  });
+  const kfArb = ctxKf.writeArbiter('S06', 1, {
+    schema: 1, shot: 'S06', attempt: 1, pack_id: kfKey.pack_id, verdict: 'pass', reason: '静帧同型号双卷经手部更正通过',
+  });
+
+  const kfRep = ctxKf.runOk(
+    'qc', 'report', '--shot', 'S06', '--attempt', '1',
+    '--digests', ctxKf.writeDigests({ make: kfMake, qc_b: [kfQcb1, kfQcb2], lead: kfLead }),
+    '--arbiter', kfArb.rel, '--arbiter-sha256', kfArb.sha256,
+    '--hand-correction', kfHc.rel, '--hand-correction-sha256', kfHc.sha256,
+    '--hand-record', kfHr.rel, '--hand-record-sha256', kfHr.sha256,
+  );
+  assert.equal(kfRep.result, 'pass', JSON.stringify(kfRep));
+  assert.equal(kfRep.pass_mode, 'same_model_arbiter+hand_correction');
+  assert.deepEqual(kfRep.defects, []);
+  assert.ok(kfRep.original_defects.some((d) => d.type === 'hands_count' && d.item === kfInputId));
+  assert.ok(kfRep.original_defects.some((d) => d.type === 'shot_contract' && d.question === kfShotQid));
+  assert.equal(kfRep.hand_corrections.length, 1);
+  assert.ok(kfRep.hand_corrections[0].corrected_questions.some((q) => q.id === kfShotQid));
+  assert.equal(kfRep.vision.find((v) => v.file === kfRec1.file).original_verdict, 'fail');
+  assert.equal(kfRep.vision.find((v) => v.file === kfRec1.file).hand_corrected, true);
+  assert.equal(readFileSync(kfOrigPath, 'utf8'), kfOrigRaw, '静帧原卷必须一个字不改');
+
+  // 2. 视频用例（S07，单路 video-qc + 手部更正 + shot_contract 连带答不过）
+  const ctxVid = makeSandbox();
+  t.after(ctxVid.cleanup);
+  ctxVid.writeTrust(TRUST_MUSE);
+  ctxVid.writePolicy({ schema: 1, dual_qc_shots: [], same_model_arbiter_shots: [], hand_correction_shots: ['S07'] });
+
+  const vidRel = 'shots/S07/clips/S07_sc1.mp4';
+  mkdirSync(join(ctxVid.e.filmDir, 'shots', 'S07', 'clips'), { recursive: true });
+  writeFileSync(join(ctxVid.e.filmDir, vidRel), Buffer.from('synthetic-video-sc1'));
+  const vidSha = sha256File(join(ctxVid.e.filmDir, vidRel));
+  const vidPackId = 'S07-v1-sc1-vid';
+  const vidKey = {
+    schema: 1, type: 'qc', pack_id: vidPackId, film: 'synth-film', shot: 'S07', attempt: 1,
+    kind: 'video', stage: 'final', required_routes: ['video-qc'], pack_dir: 'qc/S07/v1/pack',
+    contract_sha256: 'd'.repeat(64),
+    inputs: [{ file: vidRel, sha256: vidSha }],
+    canary: { item_id: 'F03', defect: 'hands_count', suite: 'hands' },
+    items: [
+      { id: 'F01', code: '1111', source: 'input', frame: 8, files: ['F01-0.png'] },
+      { id: 'F02', code: '2222', source: 'input', frame: 16, files: ['F02-0.png'] },
+      { id: 'F03', code: '3333', source: 'canary', canary: { defect: 'hands_count', suite: 'hands' }, files: ['F03-0.png'] },
+    ],
+    question_ids: ['Q01', 'Q02'],
+    question_sources: { Q01: 'hands.count', Q02: 'shot.S07.must.1' },
+    answer_items: true,
+  };
+  const vidKeyDir = join(ctxVid.e.libDir, 'data', 'qc-keys', 'synth-film', 'S07', 'v1');
+  mkdirSync(vidKeyDir, { recursive: true });
+  writeFileSync(join(vidKeyDir, 'key.json'), JSON.stringify(vidKey, null, 2));
+  ctxVid.writeProgram('S07', 1, { kind: 'video', pass: true, auto_pass: true, defects: [] });
+
+  const vidFail = {
+    schema: 1, pack_id: vidPackId,
+    items: [
+      { id: 'F01', code: '1111', hands: [], defects: [{ type: 'hands_count', where: 'F01-0', note: '误判缺指' }], pass: false },
+      { id: 'F02', code: '2222', hands: [], defects: [], pass: true },
+      { id: 'F03', code: '3333', hands: [], defects: [{ type: 'hands_count', where: 'F03-0', note: '对照格缺指' }], pass: false },
+    ],
+    answers: [
+      { id: 'Q01', pass: false, items: ['F01', 'F03'], note: 'F01 手指异常' },
+      { id: 'Q02', pass: false, items: ['F01'], note: '仅因 F01 手部误认判契约不满足' },
+    ],
+  };
+  const vidDigests = {
+    make: receipt('sc1-v-make', 'acp', 'gemini-4-neon'),
+    qc: receipt('sc1-v-qc', 'pi', MUSE),
+    lead: receipt('sc1-v-lead', 'cc', 'claude-opus-5-6'),
+  };
+  const vidRec = JSON.parse(
+    ctxVid.recordVisionCli('S07', 1, vidFail, {
+      model: MUSE, route: 'video-qc', digestsFile: ctxVid.writeDigests(vidDigests),
+    }).stdout,
+  ).record;
+  const vidOrigPath = join(ctxVid.e.filmDir, 'qc', 'S07', 'v1', vidRec.file);
+  const vidOrigRaw = readFileSync(vidOrigPath, 'utf8');
+  const vidOrigSha = sha256File(vidOrigPath);
+
+  const vidHr = ctxVid.writeFilmJsonFile('qc/S07/v1/sc1-vid-hand-record.json', {
+    schema: 1, shot: 'S07', attempt: 1, pack_id: vidPackId,
+    session_id: 'sc1-vid-hand-observer', verdict: 'pass',
+    items: [{ id: 'F01', pass: true }],
+  });
+  const vidHc = ctxVid.writeFilmJsonFile('qc/S07/v1/sc1-vid-hand-correction.json', {
+    schema: 1, shot: 'S07', attempt: 1, pack_id: vidPackId,
+    vision_sha256: vidOrigSha,
+    items: [{ id: 'F01', reason: '逐帧核查第 8 帧五指齐全' }],
+    questions: [
+      { id: 'Q01', reason: '仅涉及 F01 手部误判' },
+      { id: 'Q02', reason: '契约题仅因 F01 手部误判答不过' },
+    ],
+    hand_record_file: vidHr.rel, hand_record_sha256: vidHr.sha256,
+  });
+
+  const vidRep = ctxVid.runOk(
+    'qc', 'report', '--shot', 'S07', '--attempt', '1',
+    '--digests', ctxVid.writeDigests(vidDigests),
+    '--hand-correction', vidHc.rel, '--hand-correction-sha256', vidHc.sha256,
+    '--hand-record', vidHr.rel, '--hand-record-sha256', vidHr.sha256,
+  );
+  assert.equal(vidRep.result, 'pass', JSON.stringify(vidRep));
+  assert.equal(vidRep.kind, 'video');
+  assert.equal(vidRep.pass_mode, 'hand_correction');
+  assert.deepEqual(vidRep.defects, []);
+  assert.ok(vidRep.original_defects.some((d) => d.type === 'hands_count' && d.item === 'F01'));
+  assert.ok(vidRep.original_defects.some((d) => d.type === 'shot_contract' && d.question === 'Q02'));
+  assert.equal(vidRep.vision.find((v) => v.file === vidRec.file).original_verdict, 'fail');
+  assert.equal(vidRep.vision.find((v) => v.file === vidRec.file).hand_corrected, true);
+  assert.equal(readFileSync(vidOrigPath, 'utf8'), vidOrigRaw, '视频原卷必须一个字不改');
+});
+
+test('#534 SC2：契约题涉及非手部条目、条目含其他缺陷、契约题漏写、画风/脸/道具题答不过、无条目报手部缺陷均拒收', (t) => {
+  const ctx = makeSandbox();
+  t.after(ctx.cleanup);
+  ctx.writeTrust(TRUST_MUSE);
+  ctx.writePolicy({ schema: 1, dual_qc_shots: [], same_model_arbiter_shots: [], hand_correction_shots: ['S07'] });
+
+  const vidRel = 'shots/S07/clips/S07_sc2.mp4';
+  mkdirSync(join(ctx.e.filmDir, 'shots', 'S07', 'clips'), { recursive: true });
+  writeFileSync(join(ctx.e.filmDir, vidRel), Buffer.from('synthetic-video-sc2'));
+  const vidSha = sha256File(join(ctx.e.filmDir, vidRel));
+
+  const digests = {
+    make: receipt('sc2-make', 'acp', 'gemini-4-neon'),
+    qc: receipt('sc2-qc', 'pi', MUSE),
+    lead: receipt('sc2-lead', 'cc', 'claude-opus-5-6'),
+  };
+  const digestsFile = ctx.writeDigests(digests);
+
+  function runCase(attempt, { items, answers, corrItems, corrQuestions, hrItems }) {
+    const packId = `S07-v${attempt}-sc2`;
+    const key = {
+      schema: 1, type: 'qc', pack_id: packId, film: 'synth-film', shot: 'S07', attempt,
+      kind: 'video', stage: 'final', required_routes: ['video-qc'], pack_dir: `qc/S07/v${attempt}/pack`,
+      contract_sha256: 'e'.repeat(64),
+      inputs: [{ file: vidRel, sha256: vidSha }],
+      canary: { item_id: 'F03', defect: 'hands_count', suite: 'hands' },
+      items: [
+        { id: 'F01', code: '1111', source: 'input', frame: 8, files: ['F01-0.png'] },
+        { id: 'F02', code: '2222', source: 'input', frame: 16, files: ['F02-0.png'] },
+        { id: 'F03', code: '3333', source: 'canary', canary: { defect: 'hands_count', suite: 'hands' }, files: ['F03-0.png'] },
+      ],
+      question_ids: ['Q_HAND', 'Q_SHOT', 'Q_STYLE', 'Q_FACE', 'Q_PROPS'],
+      question_sources: {
+        Q_HAND: 'hands.count',
+        Q_SHOT: 'shot.S07.must.1',
+        Q_STYLE: 'style.flat_cel',
+        Q_FACE: 'face.closeup',
+        Q_PROPS: 'props.continuity',
+      },
+      answer_items: true,
+    };
+    const keyDir = join(ctx.e.libDir, 'data', 'qc-keys', 'synth-film', 'S07', `v${attempt}`);
+    mkdirSync(keyDir, { recursive: true });
+    writeFileSync(join(keyDir, 'key.json'), JSON.stringify(key, null, 2));
+    ctx.writeProgram('S07', attempt, { kind: 'video', pass: true, auto_pass: true, defects: [] });
+
+    const defaultAnswers = key.question_ids.map((id) => ({ id, pass: true, items: [], note: '' }));
+    for (const ov of answers) {
+      const target = defaultAnswers.find((a) => a.id === ov.id);
+      Object.assign(target, ov);
+    }
+    const vision = {
+      schema: 1,
+      pack_id: packId,
+      items: [
+        ...items,
+        { id: 'F03', code: '3333', hands: [], defects: [{ type: 'hands_count', where: 'F03-0', note: '对照格' }], pass: false },
+      ],
+      answers: defaultAnswers,
+    };
+    const rec = JSON.parse(
+      ctx.recordVisionCli('S07', attempt, vision, { model: MUSE, route: 'video-qc', digestsFile }).stdout,
+    ).record;
+    const visionSha = sha256File(join(ctx.e.filmDir, 'qc', 'S07', `v${attempt}`, rec.file));
+    const hr = ctx.writeFilmJsonFile(`qc/S07/v${attempt}/hr.json`, {
+      schema: 1, shot: 'S07', attempt, pack_id: packId,
+      session_id: `sc2-hand-${attempt}`, verdict: 'pass',
+      items: hrItems,
+    });
+    const hc = ctx.writeFilmJsonFile(`qc/S07/v${attempt}/hc.json`, {
+      schema: 1, shot: 'S07', attempt, pack_id: packId,
+      vision_sha256: visionSha,
+      items: corrItems,
+      questions: corrQuestions,
+      hand_record_file: hr.rel, hand_record_sha256: hr.sha256,
+    });
+    return ctx.runOk(
+      'qc', 'report', '--shot', 'S07', '--attempt', String(attempt),
+      '--digests', digestsFile,
+      '--hand-correction', hc.rel, '--hand-correction-sha256', hc.sha256,
+      '--hand-record', hr.rel, '--hand-record-sha256', hr.sha256,
+    );
+  }
+
+  const f1Hand = { id: 'F01', code: '1111', hands: [], defects: [{ type: 'hands_count', where: 'F01-0', note: '手误判' }], pass: false };
+  const f2Clean = { id: 'F02', code: '2222', hands: [], defects: [], pass: true };
+
+  // 1. 契约题涉及的条目（F02）没报手部缺陷 → 拒收
+  const r1 = runCase(1, {
+    items: [f1Hand, f2Clean],
+    answers: [{ id: 'Q_SHOT', pass: false, items: ['F01', 'F02'], note: 'F02 也答不过' }],
+    corrItems: [{ id: 'F01', reason: '手部正常' }, { id: 'F02', reason: '试图连带更正' }],
+    corrQuestions: [{ id: 'Q_SHOT', reason: '试图更正契约题' }],
+    hrItems: [{ id: 'F01', pass: true }, { id: 'F02', pass: true }],
+  });
+  assert.equal(r1.result, 'fail', '契约题涉及未报手部缺陷的条目必须拒收');
+
+  // 2. 条目还报了别的缺陷（style_drift）→ 拒收
+  const r2 = runCase(2, {
+    items: [
+      { id: 'F01', code: '1111', hands: [], defects: [{ type: 'hands_count', where: 'F01-0', note: '手' }, { type: 'style_drift', where: 'F01-0', note: '画风偏' }], pass: false },
+      f2Clean,
+    ],
+    answers: [{ id: 'Q_SHOT', pass: false, items: ['F01'], note: '契约不过' }],
+    corrItems: [{ id: 'F01', reason: '只更正手' }],
+    corrQuestions: [{ id: 'Q_SHOT', reason: '试图更正契约题' }],
+    hrItems: [{ id: 'F01', pass: true }],
+  });
+  assert.equal(r2.result, 'fail', '条目还报了非手部缺陷必须拒收');
+
+  // 3. 契约题漏写进裁定 → 拒收
+  const r3 = runCase(3, {
+    items: [f1Hand, f2Clean],
+    answers: [{ id: 'Q_SHOT', pass: false, items: ['F01'], note: '契约不过' }],
+    corrItems: [{ id: 'F01', reason: '手部正常' }],
+    corrQuestions: [],
+    hrItems: [{ id: 'F01', pass: true }],
+  });
+  assert.equal(r3.result, 'fail', '契约题漏写进更正裁定必须拒收');
+
+  // 4a/4b/4c. 画风、脸、道具类题答不过 → 每种都拒收
+  for (const [idx, qid, label] of [[4, 'Q_STYLE', '画风题'], [5, 'Q_FACE', '脸部题'], [6, 'Q_PROPS', '道具题']]) {
+    const r = runCase(idx, {
+      items: [f1Hand, f2Clean],
+      answers: [{ id: qid, pass: false, items: ['F01'], note: `${label}不过` }],
+      corrItems: [{ id: 'F01', reason: '手部正常' }],
+      corrQuestions: [{ id: qid, reason: `试图更正${label}` }],
+      hrItems: [{ id: 'F01', pass: true }],
+    });
+    assert.equal(r.result, 'fail', `${label}（${qid}）答不过绝不能随手部更正通过`);
+  }
+
+  // 5. 没有任何条目报手部缺陷（只有契约题答不过）→ 拒收
+  const r7 = runCase(7, {
+    items: [{ id: 'F01', code: '1111', hands: [], defects: [], pass: true }, f2Clean],
+    answers: [{ id: 'Q_SHOT', pass: false, items: ['F01'], note: '只有契约题不过' }],
+    corrItems: [{ id: 'F01', reason: '手部正常' }],
+    corrQuestions: [{ id: 'Q_SHOT', reason: '试图在无条目手部缺陷时更正契约题' }],
+    hrItems: [{ id: 'F01', pass: true }],
+  });
+  assert.equal(r7.result, 'fail', '无任何条目报手部缺陷、只有契约题答不过必须拒收');
+
+  // 5b. 没有任何条目报手部缺陷（有手部题 + 契约题答不过，但条目本身无 hands_count）→ 同样拒收
+  const r8 = runCase(8, {
+    items: [{ id: 'F01', code: '1111', hands: [], defects: [], pass: true }, f2Clean],
+    answers: [
+      { id: 'Q_HAND', pass: false, items: ['F01'], note: '手部题不过' },
+      { id: 'Q_SHOT', pass: false, items: ['F01'], note: '契约题不过' },
+    ],
+    corrItems: [{ id: 'F01', reason: '手部正常' }],
+    corrQuestions: [
+      { id: 'Q_HAND', reason: '手部正常' },
+      { id: 'Q_SHOT', reason: '试图无条目手部缺陷时连带更正契约题' },
+    ],
+    hrItems: [{ id: 'F01', pass: true }],
+  });
+  assert.equal(r8.result, 'fail', '无任何条目报 hands_count 时不得连带更正 shot_contract');
+
+  // 6. 条目本身直接报 shot_contract（非题目）→ 拒收
+  const r9 = runCase(9, {
+    items: [
+      { id: 'F01', code: '1111', hands: [], defects: [{ type: 'shot_contract', where: 'F01-0', note: '条目契约缺陷' }], pass: false },
+      f2Clean,
+    ],
+    answers: [],
+    corrItems: [{ id: 'F01', reason: '试图把条目 shot_contract 当手部更正' }],
+    corrQuestions: [],
+    hrItems: [{ id: 'F01', pass: true }],
+  });
+  assert.equal(r9.result, 'fail', '条目报 shot_contract 绝不能被手部更正');
+});
+
+test('#534 SC3：程序检查仅报 event 且已校准时手部更正成立但结论为 needs_human；spike/cut/未校准/缺失/无缺陷 fail 均拒收', (t) => {
+  const ctx = makeSandbox();
+  t.after(ctx.cleanup);
+  ctx.writeTrust(TRUST_MUSE);
+  ctx.writePolicy({ schema: 1, dual_qc_shots: [], same_model_arbiter_shots: [], hand_correction_shots: ['S07'] });
+
+  const vidRel = 'shots/S07/clips/S07_sc3.mp4';
+  mkdirSync(join(ctx.e.filmDir, 'shots', 'S07', 'clips'), { recursive: true });
+  writeFileSync(join(ctx.e.filmDir, vidRel), Buffer.from('synthetic-video-sc3'));
+  const vidSha = sha256File(join(ctx.e.filmDir, vidRel));
+  const packId = 'S07-v1-sc3-event';
+  const key = {
+    schema: 1, type: 'qc', pack_id: packId, film: 'synth-film', shot: 'S07', attempt: 1,
+    kind: 'video', stage: 'final', required_routes: ['video-qc'], pack_dir: 'qc/S07/v1/pack',
+    contract_sha256: 'f'.repeat(64),
+    inputs: [{ file: vidRel, sha256: vidSha }],
+    canary: { item_id: 'F02', defect: 'hands_count', suite: 'hands' },
+    items: [
+      { id: 'F01', code: '1234', source: 'input', frame: 20, files: ['F01-0.png'] },
+      { id: 'F02', code: '5678', source: 'canary', canary: { defect: 'hands_count', suite: 'hands' }, files: ['F02-0.png'] },
+    ],
+    question_ids: ['Q01'],
+    question_sources: { Q01: 'hands.count' },
+    answer_items: true,
+  };
+  const keyDir = join(ctx.e.libDir, 'data', 'qc-keys', 'synth-film', 'S07', 'v1');
+  mkdirSync(keyDir, { recursive: true });
+  writeFileSync(join(keyDir, 'key.json'), JSON.stringify(key, null, 2));
+
+  const eventOnlyProgram = {
+    kind: 'video',
+    calibration: 'calibrated',
+    uncalibrated: false,
+    uncalibrated_items: [],
+    pass: false,
+    auto_pass: false,
+    checks: {
+      spec: { pass: true, auto_pass: true, calibration: 'calibrated', uncalibrated: false },
+      spike: { pass: true, auto_pass: true, calibration: 'calibrated', uncalibrated: false },
+      cut: { pass: true, auto_pass: true, calibration: 'calibrated', uncalibrated: false },
+      event: { pass: false, auto_pass: false, calibration: 'calibrated', uncalibrated: false, count: 1, findings: [{ type: 'event', frames: [20, 26], peak_frac: 0.01 }] },
+    },
+    defects: [{ type: 'event', frames: [20, 26], peak_frac: 0.01 }],
+    suspicious_frames: [20, 21, 22, 23, 24, 25, 26],
+    vision_questions: [],
+  };
+  ctx.writeProgram('S07', 1, eventOnlyProgram);
+
+  const vision = {
+    schema: 1, pack_id: packId,
+    items: [
+      { id: 'F01', code: '1234', hands: [], defects: [{ type: 'hands_count', where: 'F01-0', note: '误认缺指' }], pass: false },
+      { id: 'F02', code: '5678', hands: [], defects: [{ type: 'hands_count', where: 'F02-0', note: '对照格' }], pass: false },
+    ],
+    answers: [{ id: 'Q01', pass: false, items: ['F01'], note: 'F01 误认缺指' }],
+  };
+  const digests = {
+    make: receipt('sc3-make', 'acp', 'gemini-4-neon'),
+    qc: receipt('sc3-qc', 'pi', MUSE),
+    lead: receipt('sc3-lead', 'cc', 'claude-opus-5-6'),
+  };
+  const digestsFile = ctx.writeDigests(digests);
+  const rec = JSON.parse(
+    ctx.recordVisionCli('S07', 1, vision, { model: MUSE, route: 'video-qc', digestsFile }).stdout,
+  ).record;
+  const visionSha = sha256File(join(ctx.e.filmDir, 'qc', 'S07', 'v1', rec.file));
+  const hr = ctx.writeFilmJsonFile('qc/S07/v1/sc3-hr.json', {
+    schema: 1, shot: 'S07', attempt: 1, pack_id: packId,
+    session_id: 'sc3-hand-observer', verdict: 'pass',
+    items: [{ id: 'F01', pass: true }],
+  });
+  const hc = ctx.writeFilmJsonFile('qc/S07/v1/sc3-hc.json', {
+    schema: 1, shot: 'S07', attempt: 1, pack_id: packId,
+    vision_sha256: visionSha,
+    items: [{ id: 'F01', reason: '逐帧核查五指完整' }],
+    questions: [{ id: 'Q01', reason: '仅涉及 F01 手部误认' }],
+    hand_record_file: hr.rel, hand_record_sha256: hr.sha256,
+  });
+
+  const runRep = () =>
+    ctx.runOk(
+      'qc', 'report', '--shot', 'S07', '--attempt', '1',
+      '--digests', digestsFile,
+      '--hand-correction', hc.rel, '--hand-correction-sha256', hc.sha256,
+      '--hand-record', hr.rel, '--hand-record-sha256', hr.sha256,
+    );
+
+  // 1. 仅 event 且已校准 → 手部更正成立，整份报告结论为 needs_human，原因只剩程序检查（绝不能为 pass）
+  const evRep = runRep();
+  assert.equal(evRep.result, 'needs_human', JSON.stringify(evRep));
+  assert.deepEqual(evRep.needs_human, ['program'], '原因应只剩程序检查');
+  assert.deepEqual(evRep.defects, []);
+  assert.equal(evRep.pass_mode, undefined);
+  assert.equal(evRep.hand_corrections.length, 1);
+  assert.ok(evRep.original_defects.some((d) => d.type === 'hands_count' && d.item === 'F01'));
+  assert.equal(evRep.vision.find((v) => v.file === rec.file).original_verdict, 'fail');
+  assert.equal(evRep.vision.find((v) => v.file === rec.file).hand_corrected, true);
+
+  // 2. 换成 spike → 拒收
+  ctx.writeProgram('S07', 1, { ...eventOnlyProgram, defects: [{ type: 'spike', frame: 20 }] });
+  const spikeRep = runRep();
+  assert.equal(spikeRep.result, 'fail', '程序检查报 spike 必须拒收手部更正');
+  assert.equal(spikeRep.hand_corrections, undefined);
+
+  // 3. 换成 cut → 拒收
+  ctx.writeProgram('S07', 1, { ...eventOnlyProgram, defects: [{ type: 'cut', frame: 20 }] });
+  const cutRep = runRep();
+  assert.equal(cutRep.result, 'fail', '程序检查报 cut 必须拒收手部更正');
+  assert.equal(cutRep.hand_corrections, undefined);
+
+  // 4. event 混 spike → 拒收
+  ctx.writeProgram('S07', 1, { ...eventOnlyProgram, defects: [{ type: 'event', frames: [20, 26] }, { type: 'spike', frame: 30 }] });
+  const mixedRep = runRep();
+  assert.equal(mixedRep.result, 'fail', '程序检查含 event 以外缺陷必须拒收手部更正');
+  assert.equal(mixedRep.hand_corrections, undefined);
+
+  // 5. 未校准（顶层 uncalibrated、uncalibrated_items、checks 子项未校准）→ 拒收
+  for (const patch of [
+    { uncalibrated: true, calibration: 'uncalibrated' },
+    { uncalibrated_items: ['event'] },
+    { checks: { ...eventOnlyProgram.checks, event: { ...eventOnlyProgram.checks.event, uncalibrated: true, calibration: 'uncalibrated' } } },
+  ]) {
+    ctx.writeProgram('S07', 1, { ...eventOnlyProgram, ...patch });
+    const uncalRep = runRep();
+    assert.equal(uncalRep.result, 'fail', `程序检查未校准必须拒收手部更正：${JSON.stringify(patch)}`);
+    assert.equal(uncalRep.hand_corrections, undefined);
+  }
+
+  // 6. pass 为 false 却没有列出任何缺陷 → 拒收
+  ctx.writeProgram('S07', 1, { ...eventOnlyProgram, pass: false, auto_pass: false, defects: [] });
+  const emptyFailRep = runRep();
+  assert.equal(emptyFailRep.result, 'fail', 'pass 为 false 且无缺陷列表必须拒收手部更正');
+  assert.equal(emptyFailRep.hand_corrections, undefined);
+
+  // 7. event 却标 auto_pass: true（异常状态，防止借此变 pass）→ 拒收
+  ctx.writeProgram('S07', 1, { ...eventOnlyProgram, auto_pass: true });
+  const bogusAutoPassRep = runRep();
+  assert.equal(bogusAutoPassRep.result, 'fail', '含 event 却标 auto_pass: true 绝不能得出 pass');
+  assert.equal(bogusAutoPassRep.hand_corrections, undefined);
+
+  // 8. 缺失 program.json → 拒收
+  const progPath = join(ctx.e.filmDir, 'qc', 'S07', 'v1', 'program.json');
+  rmSync(progPath, { force: true });
+  const missingRep = runRep();
+  assert.equal(missingRep.result, 'fail', '缺失 program.json 必须拒收手部更正');
+  assert.equal(missingRep.hand_corrections, undefined);
 });

@@ -128,10 +128,10 @@ vs.mjs qc record --film <目录> --shot <镜头号> --attempt <N> --vision <visi
 - **`hand_correction_shots`（手部更正镜头清单，仅限旧片，静帧与视频均可用）**：列出的镜头中，某份有效卷只因为手部（`hands_count`）判不过时，凭主控更正裁定与独立手部记录按「通过」计（登记 `qc record` 或 `qc report` 传入 `--hand-correction`、`--hand-correction-sha256`、`--hand-record`、`--hand-record-sha256` 与 `--digests`，不写进约定文件）。原卷一个字不改，报告保留 `original_defects`、写 `pass_mode: "hand_correction"`（同型号叠加时为 `"same_model_arbiter+hand_correction"`）及 `hand_corrections` 依据。同时满足以下条件才生效：
   1. 镜头在已签名的 `hand_correction_shots` 中，且非新片（静帧或视频）；
   2. 原卷有效（必看图看全、对照格查出、型号/会话/独立性核对过）；对照格绝不能更正；
-  3. 除对照格外，原卷报的缺陷类型全部是 `hands_count`；答「不满足」的题须全部为手部题、涉及的非对照条目均为手部缺陷条目，且所有受影响条目与题号都写进更正裁定并写明每处不成立原因；手部以外的缺陷绝不能更正；
+  3. 除对照格外，原卷条目报的缺陷类型全部是 `hands_count`；答「不满足」的题只能是手部题（`hands_count`）或连带答不过的镜头契约题（`shot_contract`，前提是有条目报了 `hands_count` 且无其他缺陷，题涉及的非对照条目全部在手部缺陷条目中），所有受影响条目与题号都写进更正裁定并写明每处不成立原因（含契约题只因手部误判答不过的理由）；画风、脸、道具、动作、闪跳等其他类型题目，以及没有任何条目报手部缺陷却有契约题答不过的情况，照旧拒收；
   4. 更正裁定与磁盘指纹匹配，写明包号、原卷 `vision_sha256` 及引用的独立手部记录路径与指纹；
   5. 独立手部记录与磁盘指纹匹配、`verdict: "pass"`、覆盖所有更正条目且包号一致，其 `session_id` 与制作、两位验片员、主控会话都不同；
-  6. 程序检查 `program.json` 通过（无缺陷、已校准、自动放行）。
+  6. 程序检查 `program.json` 通过（无缺陷、已校准、自动放行），或已校准且报的全部是短时变化（`event`）——后者该卷按「通过」计，但整份报告仍因程序检查记 `needs_human`（不会得出 `pass`）；程序检查缺失、未校准、有 `event` 以外的缺陷，或 `pass` 为 `false` 却未列出任何缺陷时，照旧拒收。
 - **第二位验片员派工登记**：旧片可用 `vs.mjs dispatch record --film <目录> --role qc-b --receipt <回执>` 登记路由为 `video-qc-b` 的派工回执（须 `managed_by: "model-group"`，写死模型仍拒收）；新片规则不变。
 
 ## 考卷（`exam`）
