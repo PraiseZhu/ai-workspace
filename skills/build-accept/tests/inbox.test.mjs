@@ -70,7 +70,7 @@ test('制作来信交给主控，用户与来源不明的同文保留', () => {
     assert.equal(classify({ source: 'session', text: '[批准执行] ' + kind + ' 逐镜' }), 'build');
   }
   for (const [text, category] of [['[巡检] 进展', 'build'], ['批准执行 app#1', 'dispatch'],
-    ['[视频] 事故或卡住\n请判读', 'forward'], ['批准执行待验收', 'forward']]) {
+    ['[视频] 事故或卡住\n请判读', 'build'], ['批准执行待验收', 'forward']]) {
     assert.equal(classify({ text, source: 'session' }), category);
   }
 });
@@ -116,4 +116,13 @@ test('旧关卡与无标题申请归 BUILD，制作方不漏转', () => {
   for (const text of ['[视频] 需要你确认 demo 关卡1', '[视频] 需要你确认 demo 改范围',
     '[视频] 交片验收 demo', '答卷 acceptance/requests/交片.json']) assert.equal(route(text), 'build');
   for (const text of requests) assert.equal(route(text), 'forward');
+});
+
+test('管理消息转述视频词或子单标题时不转，只有固定首行触发子单验收', () => {
+  const films = [{ director_session: 'maker' }];
+  const route = text => classify({ source: 'session', sender: 'other', text }, films);
+  for (const text of ['用户要求逐镜判读转给主控', '请不要验片争议', '转述\n批准执行待验收 app#2', '判读原卷']) {
+    assert.equal(route(text), 'build');
+  }
+  assert.equal(route('批准执行待验收 app#2'), 'forward');
 });

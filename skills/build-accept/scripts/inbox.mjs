@@ -40,7 +40,7 @@ export function classify({ source, text = '', sender }, films = []) {
       || /^\[视频\]\s*(需要你确认|交片验收|改范围签字|成片终验)/.test(title)) return 'build';
   if (/^\[批准执行\] (交接验收|改总 issue 范围|需要用户点名|事故或卡住)(\s|$)|^\[巡检\]|^巡检/.test(title)) return 'build';
   if (/^(批准执行\s|派单|请派出|视频开工|\[派单\])/.test(title)) return 'dispatch';
-  if (execution(text)) return 'forward';
+  if (/^批准执行待验收(?:\s|$)/.test(title)) return 'forward';
   if (/^\[视频\]/.test(title)) return 'build';
   return films.some(f => belongs(f, sender)) ? 'forward' : 'build';
 }
@@ -82,7 +82,7 @@ export function snapshot(db, build, films) {
     const text = ['session', 'worker', 'scheduler'].includes(source) ? item.text : '';
     const at = item.hostAcceptedAtMs ?? Date.parse(item.chatMessage?.createdAt);
     if (!item.clientId || typeof text !== 'string' || !Number.isFinite(at)) throw new Error('排队消息字段缺失');
-    const matches = films.filter(f => belongs(f, sender) || text.includes(f.ref));
+    const matches = /^批准执行待验收(?:\s|$)/.test(text.trimStart()) ? [] : films.filter(f => belongs(f, sender));
     return { id: item.clientId, source, sender, text, at, consuming: Boolean(item.consuming || item.held),
       ref: matches.length === 1 ? matches[0].ref : null };
   });
@@ -160,7 +160,9 @@ export async function inspect({ build, films, at, directory = stateDir() }) {
     });
     const queue = snapshot(db, build, active);
     const result = plan(queue, at, active);
-    return { films: active, plan: result, queue: queue.map(({text, ...meta}) => meta) };
+    const forward = new Set(result.actions.filter(a => a.op === 'forward').map(a => a.id));
+    return { films: active, plan: result, queue: queue.map(({ text, ...meta }) =>
+      forward.has(meta.id) && meta.ref ? { ...meta, text } : meta) };
   } finally {
     db.close();
   }
