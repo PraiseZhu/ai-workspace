@@ -1,6 +1,8 @@
 import { resolveRepoDirs } from '../../approve-exec/scripts/closeout-preflight.mjs';
 import { readRepoCard, productAuthor, runProductCheck, withProductTree } from '../../approve-exec/scripts/lib/repo-card.mjs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { videoHeader } from '../../approve-exec/scripts/lib/exec-kind.mjs';
+import { join, resolve, basename } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
@@ -856,6 +858,11 @@ export function handoffCloseout(handoff) {
 export function apply(gh, ref, input, writer = appWriter) {
   const now = Date.now();
   const report = snapshot(gh, ref);
+  if (videoHeader(report.root.issue.body)) {
+    if (input?.video?.repo !== report.root.repo) throw Error('视频归档仓不匹配');
+    const result = finalVideo(input.video, args => execFileSync('gh', args, {maxBuffer:1024 ** 3}));
+    if (!result.close) return result;
+  }
   checkProductDecisions(report);
   if (input?.closeout_schema === undefined) {
     return {
@@ -1786,4 +1793,24 @@ if (isMain(import.meta.url)) {
     console.error(error.message);
     process.exitCode = 2;
   }
+}
+
+// 终验、送达、用户确认和发布附件必须指向同一份成片。
+export function finalVideo({sha256, verdict, delivery, reply, repo, tag, file}, gh) {
+  if (!/^[0-9a-f]{64}$/.test(sha256) || verdict?.role !== 'BUILD' ||
+      verdict.result !== 'pass' || verdict.sha256 !== sha256) throw Error('等待 BUILD 终验');
+  if (!delivery) return {send:true, final:{video:file,sha256}};
+  if (!delivery.ok || delivery.sha256 !== sha256 || reply?.role !== 'user' ||
+      !reply.message_id || reply.decision !== '通过' || reply.sha256 !== sha256) throw Error('等待成片送达及用户确认');
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !/^[\w][\w.-]*$/.test(tag) ||
+      String(gh(['repo','view',repo,'--json','visibility','-q','.visibility'])).trim() !== 'PRIVATE') throw Error('只允许私有仓');
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  if (digest(readFileSync(file)) !== sha256) throw Error('原片已变更');
+  const name = basename(file);
+  if (!/^[\w.-]+\.mp4$/.test(name)) throw Error('请使用安全的附件名');
+  const release = JSON.parse(gh(['release','view',tag,'-R',repo,'--json','assets']));
+  if (!release.assets.some(a => a.name === name)) gh(['release','upload',tag,resolve(file),'-R',repo]);
+  const bytes = gh(['release','download',tag,'-R',repo,'-p',name,'-O','-']);
+  if (digest(bytes) !== sha256) throw Error('附件校验失败');
+  return {archive:true, close:true, sha256};
 }

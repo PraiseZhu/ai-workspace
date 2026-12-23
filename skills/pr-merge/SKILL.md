@@ -166,3 +166,7 @@ gh pr merge <号> -R <repo> --squash --delete-branch --match-head-commit <核对
 | [PraiseZhu/vigil#13](https://github.com/PraiseZhu/vigil/pull/13) | 2（等 #12） | 没合：审查有 P1 | 已交作者会话修 |
 
 「怎么合」一列只写三种：交伙伴、本会话已合（带合并提交前 7 位）、没合：缺什么。被脚本退回的 PR 也列出来，写「没合」和退回原因。用户想知道 Mivo PR 的进度时，让伙伴执行 `praise-merge status`。
+
+## 视频 PR 的附加门禁
+
+按任务 issue 首行「执行类型 视频」识别。合并前读当前 head 的 video/local 状态、独立验片报告及制作和验片的实际回执、当前分段最新确认卡和原始回复。整理为 head、segment、card、local（head、context、state）、qc（head、segment、result、model、harness）、maker（model、harness）、reply（账本原行）。执行 `node ../film-roll/scripts/merge.mjs 证据.json`。本机检查、独立验片、本段用户确认三项缺一不合，变更 head 后重新核验。普通 PR 不套用视频条件。

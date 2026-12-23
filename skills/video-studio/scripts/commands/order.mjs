@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import {
   addOrder,
+  draftAction,
   checkBudgetLedger,
   collectOrder,
   failOrder,
@@ -53,6 +55,15 @@ export async function run(argv, ctx = {}) {
 
   const asJson = Boolean(flags.json || ctx.json);
 
+  if (['upgrade','remind','reply'].includes(sub)) {
+    const allowed = { upgrade:['draft','order'], remind:['draft'], reply:['reply'] }[sub];
+    for (const key of Object.keys(flags)) {
+      if (!['film','json',...allowed].includes(key)) throw Error('不允许覆盖草稿参数 ' + key);
+    }
+    if (sub === 'reply') flags.reply = JSON.parse(readFileSync(flags.reply, 'utf8'));
+    console.log(JSON.stringify(draftAction(flags.film, sub, flags)));
+    return EXIT_CODES.OK;
+  }
   if (sub === 'check') {
     const res = checkBudgetLedger(
       flags.film,
@@ -81,6 +92,7 @@ export async function run(argv, ctx = {}) {
       flags.film,
       {
         orderId: flags.order,
+        segment: flags.segment, resolution: flags.resolution,
         service: flags.service || 'mivo',
         capability: flags.capability,
         routeDeclared: flags.route || flags.capability,

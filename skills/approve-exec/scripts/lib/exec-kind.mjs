@@ -3,7 +3,12 @@
 import { basename, extname } from 'node:path';
 import { matchScopeGlob } from './pr-checks.mjs';
 
-export const EXEC_KINDS = ['界面', '逻辑', '混合'];
+export const EXEC_KINDS = ['界面', '逻辑', '混合', '视频'];
+
+export function videoHeader(body = '') {
+  const header = String(body).split(/\r?\n/, 1)[0];
+  return /^> (总|子) issue · /.test(header) && header.split(' · ').includes('执行类型 视频');
+}
 export const DEFAULT_UI_GLOBS = [
   '**/*.tsx', '**/*.jsx', '**/*.vue', '**/*.css', '**/*.scss', '**/*.html', '**/locales/**', '**/i18n/**',
 ];

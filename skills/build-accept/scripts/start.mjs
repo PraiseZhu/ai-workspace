@@ -5,7 +5,7 @@ import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
 import { parseHeader, parseIssueRef, PlanError, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
 import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
-import { normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
+import { videoHeader, normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { leadSessionTitle, sessionTitle } from '../../approve-exec/scripts/lib/session-title.mjs';
 import { BUILD_ACCEPTOR_REF, isBuildAcceptorRef, isKnownPublicRepo, isPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
@@ -106,7 +106,10 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
   if (standalone) {
     title = sessionTitle({ ref, number, title: issueTitle }, timestamp, { name });
   }
-  const modelGroup = standalone
+  const video = videoHeader(issue?.body) || subs.some(child => videoHeader(child.body)) || normalizedKind === '视频';
+  if (video && (standalone || !subs.length || !videoHeader(loadIssue().body) ||
+    subs.some(child => !videoHeader(child.body)) || repoPublic)) throw new Error('视频只接私有仓完整视频总单');
+  const modelGroup = video ? 'video-lead' : standalone
     ? (normalizedKind === '逻辑' ? 'praise-write-logic' : 'praise-write-ui')
     : (needsOpus ? 'praise-decide-opus' : 'praise-decide');
   const pinAction = {
@@ -136,6 +139,7 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
       `批准执行 ${ref}`,
       `章程：${JSON.stringify(charter)}`,
       `用户原话：${userWords}`,
+      ...(video ? ['按 film-roll 并行制作，分段草稿由主控直接送用户，成片交 BUILD。'] : []),
       BUILD_DISPATCH_FOOTER,
     ].join('\n'),
     ...(followupMessage ? { followup_message: followupMessage } : {}),

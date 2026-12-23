@@ -8,3 +8,11 @@ description: 用户独立发出「开拍」指令时，核对定稿并向 BUILD 
 先核对故事脚本、台词、关键分镜、角色图、道具和场景图、规格、分段表。新画风或新模型还要动态试片。一次列齐缺项，缺一项都不开单。
 
 只在已核对的私有视频仓按模板开单。一段一单，提交给 BUILD 的只有总单。主控直接向用户送每段草稿，BUILD 终验后送成片。禁止把未回复算成通过。
+
+## 交给 BUILD
+
+1. 在本机私有目录整理输入 JSON。text 为用户原话，repo、code 为已指定的私有仓和代号，board 是定分镜选定的版本目录，character、props、scene 是定角色分别交付的定稿目录。spec 写 model 和 aspect（如 16:9），按历史核对 newStyle、newModel 两个布尔值，任一为真填 sample 试片文件。
+2. 运行 `node scripts/roll.mjs check 输入.json`，查重后执行一次 `node scripts/roll.mjs open 输入.json`。中断先查已建单，按原编号补挂，不重复开单。把返回的 message 和原始对话来源交 BUILD，私有目录的路径只在本机使用。
+3. BUILD 核对仓可见性、定稿和规格，按 video-studio 完成新片初始化、镜头契约和 g0，按 build-accept 开 video-lead。主控核对分段表和子单，使用 approve-exec 的 status、brief、register。一次派最多四个 video-make，每段唯一会话并行推进。登记前用 get_task_digest 回读，按 video-studio 的 dispatch record 登记真实路由，执行与验片的模型和执行器必须均不同。
+4. 主控统一保管只追加账本。分段会话提交下单请求，由主控串行登记和去重，按订单号收取。工作树只交本段改动，合并时串行汇入账本。草稿按 video-studio/docs/orders.md 制作，在当前本人私聊直接送卡。发卡后在子单单独一行评论「视频等待确认」，继续派其他段。收到明确回复后评论「视频恢复制作」，唤醒原会话。无回复不升档，每次对账检查到期提醒。
+5. 主控按 pr-merge 的视频条件验收每段。所有分段通过后按定稿顺序合成，交 BUILD 终验。用户只需确认分段草稿和成片。

@@ -1,4 +1,6 @@
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { probeMedia as inspectClip } from './frames.mjs';
+import { mkdirSync, rmdirSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
@@ -242,6 +244,10 @@ export function validateOrderGate(filmDir, params, opts = {}) {
 
   const step = String(params.step || '').trim();
   const modern = hasProduction(dir, opts);
+  if (step === 'video' && (modern || params.segment || params.resolution)) {
+    if (String(params.resolution ?? '480p').toLowerCase() !== '480p')
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'DRAFT_ONLY', '草稿只允许 480P');
+  }
   if (modern) {
     if (!['mivo', 'local', 'local-render'].includes(String(params.service || 'mivo').trim().toLowerCase()))
       throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', '禁止向新服务下单');
@@ -551,6 +557,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   const scopeCoverage = assertScopeCovered(dir, { env: opts.env, configPath: opts.configPath, pubPath: opts.pubPath });
 
   return {
+    draft: step === 'video' && Boolean(modern || params.segment || params.resolution),
     inputSha,
     refShas,
     dedupeKey,
@@ -561,7 +568,17 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   };
 }
 
+function withOrderLock(dir, fn) {
+  const lock = join(dir, '.video-order-lock');
+  mkdirSync(lock);
+  try { return fn(); } finally { rmdirSync(lock); }
+}
+
 export function addOrder(filmDir, params, opts = {}) {
+  return withOrderLock(filmDir, () => addLocked(filmDir, params, opts));
+}
+
+function addLocked(filmDir, params, opts) {
   const dir = resolve(filmDir);
   if (typeof params.orderId !== 'string' || !params.orderId.trim()) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_ORDER_ID', 'order add 需要提供 --order');
@@ -579,6 +596,7 @@ export function addOrder(filmDir, params, opts = {}) {
     capability: params.capability ? String(params.capability).trim() : null,
     route_declared: String(params.routeDeclared || params.capability || '').trim() || null,
     shot: String(params.shot).trim(),
+    ...(gate.draft ? { phase:'draft', resolution:'480p', segment:String(params.segment || params.shot).trim() } : {}),
     version: gate.version,
     step: String(params.step).trim(),
     input_sha: gate.inputSha,
@@ -695,6 +713,18 @@ export function collectOrder(filmDir, params) {
       : {}),
     collected_at: new Date().toISOString(),
   };
+
+  if (orig.phase) {
+    assert.equal(fileEntries.length, 1, '每单只收一个片段');
+    const path = resolve(dir, fileEntries[0].path);
+    assert.equal(sha256File(path), fileEntries[0].sha256);
+    const video = inspectClip(path).video;
+    assert.equal(Math.min(video.width, video.height) + 'p', orig.resolution, '实际分辨率不符');
+    if (orig.phase === 'upgrade') {
+      const source = readOrders(dir).find(r => r.type === 'collect' && r.order_id === orig.draft_id);
+      assert(Math.abs(actual.duration_sec - source.actual_duration_sec) <= 1 / actual.files[0].fps, '升档时长偏差超过一帧');
+    }
+  }
 
   // SC4: write route_drift: true ONLY when actual channel differs from declared channel.
   if (routeDeclared && routeActual && routeActual !== routeDeclared) {
@@ -1072,4 +1102,49 @@ export function assertRepairStrategy(orders, params) {
   if (prior.length >= 2 && prior.slice(-2).every(o => normalize(o.method) === (normalize(params.method) || normalize(params.step)) &&
       normalize(o.video_model || o.maker_model) === normalize(params.videoModel || params.makerModel)))
     throw new VsError(2, 'CHANGE_METHOD', '同一问题已返修两次，请换做法或模型');
+}
+
+function latestDraft(rows, id) {
+  const draft = rows.find(r => r.type === 'order' && r.order_id === id && r.phase === 'draft');
+  assert(draft && rows.findLast(r => r.phase === 'draft' && r.shot === draft.shot) === draft, '草稿不存在或已替换');
+  assert(rows.some(r => r.type === 'collect' && r.order_id === id), '草稿未收取');
+  return draft;
+}
+
+export function draftAction(dir, action, { draft, order, reply }, now = Date.now(), opts = {}) {
+  return withOrderLock(dir, () => {
+    const rows = readOrders(dir);
+    const save = row => {
+      appendOrderRecord(dir, {...row, created_at:new Date(now).toISOString()});
+      return row;
+    };
+    if (action === 'reply') {
+      const card = rows.findLast(r => r.type === 'preview' && r.segment === reply?.segment);
+      assert(card && reply.role === 'user' && reply.message_id && reply.card === card.card &&
+        !rows.some(r => r.type === 'reply' && (r.message_id === reply.message_id || r.card === card.card)), '无对应确认卡或重复回复');
+      const shots = card.drafts.map(id => latestDraft(rows,id).shot);
+      const redo = reply.redo ?? [];
+      assert(Array.isArray(redo) && (reply.decision === '通过' ? !redo.length :
+        reply.decision === '要改' && redo.length && redo.every(id => shots.includes(id))), '需明确通过或点名本段镜头');
+      return save({type:'reply', card:card.card, segment:card.segment, drafts:card.drafts,
+        decision:reply.decision, message_id:reply.message_id, redo});
+    }
+    const source = latestDraft(rows, draft);
+    const age = (now - Date.parse(source.created_at)) / 86400000;
+    assert(age >= 0 && age < 14, '草稿过期或时间异常，请重出');
+    assert(!rows.some(r => r.draft_id === draft && r.phase === 'upgrade'), '已升档，勿重复提交');
+    if (action === 'remind') {
+      if (age < 10 || rows.some(r => r.type === 'reminder' && r.draft_id === draft)) return null;
+      return save({type:'reminder',draft_id:draft, message:'草稿即将过期，请在第 14 天前确认'});
+    }
+    assert(action === 'upgrade' && typeof order === 'string' && order.trim() && !rows.some(r => r.order_id === order.trim()), '升档单号缺失或重复');
+    const card = rows.findLast(r => r.type === 'preview' && r.segment === source.segment);
+    assert(card?.drafts.includes(draft) && rows.some(r => r.type === 'reply' && r.card === card.card &&
+      r.segment === source.segment && r.decision === '通过'), '当前草稿尚无用户通过记录');
+    for (const id of card.drafts) latestDraft(rows,id);
+    assertScopeCovered(dir, opts);
+    const record = save({...source, order_id:order.trim(), phase:'upgrade', resolution:'1080p',
+      draft_id:draft, dedupe_key:'upgrade|' + draft, supersedes:null, card:card.card});
+    return { order:record, payload:{draft_id:draft} };
+  });
 }

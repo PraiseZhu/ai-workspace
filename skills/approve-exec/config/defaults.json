@@ -11,6 +11,7 @@
     "gpt": "praise-write-gpt",
     "ui": "praise-write-ui",
     "logic": "praise-write-logic",
+    "video": "video-make",
     "mixed": "praise-write-ui"
   }
 }

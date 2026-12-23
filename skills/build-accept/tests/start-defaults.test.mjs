@@ -761,3 +761,11 @@ test('子单前置空白或注释不影响识别，未声明按混合处理', ()
     assert.equal(req.model_group, expected);
   }
 });
+
+test('私有视频总单只开视频主控', () => {
+  const gh = ([,path]) => path.includes('sub_issues') ? [{body:'> 子 issue · 执行类型 视频 · 分段'}] :
+    {title:'[总] 测试', body:'> 总 issue · 执行类型 视频 · 每段一单'};
+  const options = {root:'demo/film#1', device:DEVICE, acceptor:ACCEPTOR, userWords:'开拍', gh};
+  assert.equal(startRequest({...options,isPublic:false}).model_group,'video-lead');
+  assert.throws(() => startRequest({...options,isPublic:true}), /私有仓/);
+});

@@ -2887,3 +2887,23 @@ test('#393 SC3：BUILD 工作台真实写法回放不因证据文字格式被拦
   assert.equal(out.state, 'closed');
   assert.equal(inspected.sc[1].layer, 'cindy-mac');
 });
+
+import { finalVideo } from '../scripts/accept.mjs';
+import { createHash as hashVideo } from 'node:crypto';
+test('终验过才送，用户通过后上传私有附件并下载验算', t => {
+  const dir = mkdtempSync(join(tmpdir(),'film-'));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const file = join(dir,'demo.mp4');
+  writeFileSync(file,'sample');
+  const sha256 = hashVideo('sha256').update('sample').digest('hex');
+  const input = {repo:'sample/demo',file,sha256,tag:'demo',verdict:{role:'BUILD',result:'pass',sha256}};
+  assert.throws(() => finalVideo({...input,verdict:null}));
+  assert(finalVideo(input).send);
+  input.delivery = {ok:true,sha256};
+  assert.throws(() => finalVideo(input),/用户确认/);
+  input.reply = {role:'user',message_id:'demo',decision:'通过',sha256};
+  const gh = ([cmd,action]) => cmd === 'repo' ? 'PRIVATE' : action === 'view' ? '{"assets":[]}' : 'sample';
+  assert(finalVideo(input,gh).close);
+  assert.throws(() => finalVideo(input,()=> 'PUBLIC'));
+  assert.throws(() => finalVideo(input,args=>args[1]==='download'?'other':gh(args)),/校验/);
+});

@@ -6,6 +6,7 @@
 // 用法：
 //   node skills/build-accept/scripts/dispatch.mjs [--dry-run] [--opus-quota-json <json>]
 //                                                 [--state-dir <目录>] [--owner <登录名>] [--project <号>]
+import { videoHeader } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -1246,6 +1247,10 @@ export function runDispatch({
       return cand;
     }
     try {
+      if (videoHeader(root.issue.body)) {
+        if (!children.length || children.some(({issue}) => !videoHeader(issue.body))) throw new Error('视频分段不全');
+        cand.exec_kind = '视频';
+      }
       checkDispatchAuthorization(root.issue.body, root.issue.created_at ?? cand.createdAt);
     } catch (error) {
       selection.excluded.push({ ref: cand.ref, title: cand.title, reason: 'authorization_unverified',
