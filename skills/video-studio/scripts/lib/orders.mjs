@@ -1143,6 +1143,10 @@ export function draftAction(dir, action, { draft, order, reply }, now = Date.now
       r.segment === source.segment && r.decision === '通过'), '当前草稿尚无用户通过记录');
     for (const id of card.drafts) latestDraft(rows,id);
     assertScopeCovered(dir, opts);
+    assertOrderBudgetAndModel(dir, {
+      step:'video', shot:source.shot, service:source.service, capability:source.capability,
+      routeDeclared:source.route_declared, videoModel:source.video_model, durationSec:source.duration_sec,
+    }, opts);
     const record = save({...source, order_id:order.trim(), phase:'upgrade', resolution:'1080p',
       draft_id:draft, dedupe_key:'upgrade|' + draft, supersedes:null, card:card.card});
     return { order:record, payload:{draft_id:draft} };

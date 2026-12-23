@@ -12,7 +12,8 @@ function cast(dir, kind) {
   const m = read(join(dir, 'manifest.json'));
   return m.kind === kind && m.phase === '已定稿' && m.acceptance?.reply &&
     m.acceptance.sha === hash(readFileSync(join(dir, m.preview.file))) &&
-    m.images.length && m.images.every(i => i.sha === hash(readFileSync(join(dir, i.file))));
+    Array.isArray(m.labels) && Array.isArray(m.images) && m.images.length > 0 &&
+    m.images.length === m.labels.length && m.images.every(Boolean) && m.images.every(i => i.sha === hash(readFileSync(join(dir, i.file))));
 }
 
 export function check(input) {
@@ -37,7 +38,7 @@ export function check(input) {
   }
   assert(!missing.length, '缺少或无效：' + missing.join('、'));
   run('check', input.board);
-  assert(/^[\w-]+$/.test(input.code));
+  assert(typeof input.code === 'string' && /^[\w-]+$/.test(input.code), '缺少或无效的片子代号');
   return { code: input.code, revision: basename(input.board), segments: board.segments.data };
 }
 
@@ -67,14 +68,14 @@ export function open(input, gh) {
   const existing = gh(api + '?state=all&per_page=100', undefined, 'pages');
   assert(!existing.flat().some(i => i.title.includes(name)), '已开单，核对原单后继续，禁止重复开单');
   // 最后才把标题切到总单，避免并行派单读到不完整的依赖关系。
-  const parent = gh(api, { title: '[筹备] ' + name, body: render(plan).root });
+  const parent = gh(api, { title: '[筹备] 视频开拍：' + name, body: render(plan).root });
   const route = api + '/' + parent.number;
   const ids = render(plan, parent.number).children.map((body, i) => {
-    const child = gh(api, {title: '[子' + (i+1) + '/' + plan.segments.length + '] ' + name, body});
+    const child = gh(api, {title: '[子' + (i+1) + '/' + plan.segments.length + '] 第' + (i+1) + '段：' + name, body});
     gh(route + '/sub_issues', {sub_issue_id: child.id});
     return child.number;
   });
-  gh(route, {title:'[总] ' + name, body:render(plan, parent.number, ids).root}, 'PATCH');
+  gh(route, {title:'[总] 视频开拍：' + name, body:render(plan, parent.number, ids).root}, 'PATCH');
   return { message:'批准执行 ' + repo + '#' + parent.number, children:ids };
 }
 

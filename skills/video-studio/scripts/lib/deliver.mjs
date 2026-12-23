@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { sha256File } from './film.mjs';
 import { runFfmpegCommand } from './frames.mjs';
@@ -27,7 +28,9 @@ export function prepare(dir, {messages, user, segment, final}) {
     assert.equal(sha256File(path), i.sha256);
     return path;
   });
-  const video = original + '.mobile.mp4';
+  const folder = resolve(dir, '.previews');
+  mkdirSync(folder,{recursive:true});
+  const video = resolve(folder, preview.sha256 + '.mobile.mp4');
   runFfmpegCommand('ffmpeg', ['-v','error','-y','-i',original,'-vf','scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2',
     '-c:v','libx264','-crf','28','-c:a','aac','-movflags','+faststart',video]);
   return {target, video, sha256:sha256File(video),
@@ -38,7 +41,11 @@ export function prepare(dir, {messages, user, segment, final}) {
 
 export function verifyDelivery(plan, receipt) {
   const {device,user} = plan.target;
-  if (!receipt?.ok) return {ok:false, reason:receipt?.reason || '设备无法连接',
+  const present = value => typeof value === 'string' && value.trim().length > 0;
+  assert([device,user,plan.sha256].every(present), '送达计划缺设备、用户或校验码');
+  if (plan.target.platform !== 'phone')
+    assert(present(plan.original) && present(plan.original_sha256), '电脑送达须核验原片');
+  if (receipt?.ok !== true) return {ok:false, reason:receipt?.reason || '设备无法连接',
     fallback:'仅在本人当前私聊内播放压缩版，原片待原设备重连后校验', video:plan.video};
   assert(receipt.device === device && receipt.user === user && receipt.sha256 === plan.sha256 &&
     (!plan.original || receipt.original_sha256 === plan.original_sha256), '收件人、设备或校验码不符');

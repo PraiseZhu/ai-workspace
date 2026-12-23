@@ -2134,12 +2134,23 @@ test('视频四段可并行，等待确认保留会话并释放名额，普通�
   }
   f[commentsKey(10)] = [CHARTER_COMMENT({max_parallel:4})];
   const status = () => batchStatus({gh:ghFrom(f), issueRef:ref(10)});
+  const rootIssue = f[base + '10'];
+  const original = rootIssue.body;
+  for (const c of children) {
+    c.body = '\n<!-- 说明 -->\n' + c.body.replace('执行类型 视频','执行类型：视频');
+    f[base + c.number].body = c.body;
+  }
+  rootIssue.body = '> 总 issue · 普通代码';
+  assert.throws(() => briefOf(f), /不可混派/);
+  rootIssue.body = original;
   assert.equal(status().dispatchable.length, 4);
   for (const c of children) assert.equal(routeOf(briefOf(f, {itemRef:ref(c.number)})), 'video-make');
   for (const {number} of children) f[commentsKey(number)] = [{id:1, user:{login:LOGIN},
     body:`批准执行派发：2026-11-07 ${ref(number)} → 会话 s${number}（t丨1107）`}];
   assert.equal(status().dispatch_budget, 0);
-  f[commentsKey(11)].push({id:2,user:{login:LOGIN},body:'视频等待确认'});
+  f[commentsKey(11)].push({id:2,user:{login:LOGIN},body:null});
+  assert.equal(status().dispatch_budget,0);
+  f[commentsKey(11)].push({id:3,user:{login:LOGIN},body:'视频等待确认'});
   assert.equal(status().dispatch_budget, 1);
   assert.equal(status().items[0].session,'s11');
   assert.throws(() => briefOf(f), /尚未派出/);

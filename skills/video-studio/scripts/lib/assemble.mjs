@@ -719,7 +719,8 @@ export async function previewSegment(dir, board, segment) {
   for (const shot of group.ids) {
     const draft = rows.findLast(r => r.phase === 'draft' && r.shot === shot);
     assert(draft && draft.segment === segment, '缺少本段草稿 ' + shot);
-    const receipt = rows.find(r => r.type === 'collect' && r.order_id === draft.order_id);
+    const receipt = rows.findLast(r => r.source === 'trim' && r.order_id === draft.order_id)
+      ?? rows.find(r => r.type === 'collect' && r.order_id === draft.order_id);
     const file = receipt?.files[0];
     assert(file && sha256File(resolve(dir, file.path)) === file.sha256, '草稿未收取或已变更');
     inputs.push('-i', resolve(dir, file.path));

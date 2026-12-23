@@ -1053,7 +1053,7 @@ test('#126 SC1 lead 自动置顶、换 lead 先取消旧置顶、关总 issue �
   const script = fileURLToPath(new URL('../scripts/start.mjs', import.meta.url));
   const fixtureDir = mkdtempSync(join(tmpdir(), 'lead-subs-'));
   const subPath = join(fixtureDir, 'subs.json');
-  writeFileSync(subPath, JSON.stringify({ [`api ${rootPath}/sub_issues?per_page=100`]: [] }));
+  writeFileSync(subPath, JSON.stringify({ [`api ${rootPath}`]: {title,body:""}, [`api ${rootPath}/sub_issues?per_page=100`]: [] }));
   const baseArgs = [script, root, '--gh-fixture', subPath, '--device', device, '--acceptor-session', address, '--user-words', words, '--name', '试跑', '--now', now];
   const cliOk = spawnSync(process.execPath, [...baseArgs, '--project', projectPath, '--replace-lead', oldLead], { encoding: 'utf8' });
   assert.equal(cliOk.status, 0, cliOk.stderr);
@@ -2904,6 +2904,21 @@ test('终验过才送，用户通过后上传私有附件并下载验算', t => 
   input.reply = {role:'user',message_id:'demo',decision:'通过',sha256};
   const gh = ([cmd,action]) => cmd === 'repo' ? 'PRIVATE' : action === 'view' ? '{"assets":[]}' : 'sample';
   assert(finalVideo(input,gh).close);
-  assert.throws(() => finalVideo(input,()=> 'PUBLIC'));
+  const publicRepo = args => args[0] === 'repo' ? 'PUBLIC' : gh(args);
+  assert.throws(() => finalVideo(input,publicRepo),/只允许私有仓/);
+  assert.throws(() => finalVideo({...input,tag:undefined},gh),/只允许私有仓/);
+  assert.throws(() => finalVideo({...input,delivery:{ok:'false',sha256}},gh),/等待成片/);
+  const bad = join(dir,'-bad.mp4');
+  writeFileSync(bad,'sample');
+  assert.throws(() => finalVideo({...input,file:bad},gh),/安全的附件名/);
   assert.throws(() => finalVideo(input,args=>args[1]==='download'?'other':gh(args)),/校验/);
+});
+
+test('视频终验缺收尾或验收失败时不访问发布附件', () => {
+  const f = github();
+  f.issue.body = '> 总 issue · 执行类型 视频\n' + f.issue.body;
+  const video = {repo:'xindong/example'};
+  assert(apply(f.gh,root,{video},f.writer).migration_required);
+  const input = {...judgment(f.gh,[pass('SC1'),fail('SC2')]),video};
+  assert.equal(apply(f.gh,root,input,f.writer).state,'open');
 });

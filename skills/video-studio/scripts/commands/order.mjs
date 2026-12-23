@@ -61,7 +61,7 @@ export async function run(argv, ctx = {}) {
       if (!['film','json',...allowed].includes(key)) throw Error('不允许覆盖草稿参数 ' + key);
     }
     if (sub === 'reply') flags.reply = JSON.parse(readFileSync(flags.reply, 'utf8'));
-    console.log(JSON.stringify(draftAction(flags.film, sub, flags)));
+    console.log(JSON.stringify(draftAction(flags.film, sub, flags, Date.now(), {env:ctx.env})));
     return EXIT_CODES.OK;
   }
   if (sub === 'check') {

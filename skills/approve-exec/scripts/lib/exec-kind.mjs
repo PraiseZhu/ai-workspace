@@ -1,13 +1,19 @@
 // @ts-check
 // 执行类型只按范围与验收层判断；保守结果交给混合路线。
 import { basename, extname } from 'node:path';
+import { splitSections } from './issue.mjs';
 import { matchScopeGlob } from './pr-checks.mjs';
 
 export const EXEC_KINDS = ['界面', '逻辑', '混合', '视频'];
 
+export function videoType(body = '') {
+  const header = splitSections(body)[0].lines.find(line => /^\s*>\s*(总|子|独立) issue\b/.test(line));
+  if (!header || /执行类型\s*[:：]?\s*([^\s·（(]+)/.exec(header)?.[1] !== '视频') return null;
+  return /^\s*>\s*(总|子|独立)/.exec(header)[1];
+}
+
 export function videoHeader(body = '') {
-  const header = String(body).split(/\r?\n/, 1)[0];
-  return /^> (总|子) issue · /.test(header) && header.split(' · ').includes('执行类型 视频');
+  return videoType(body) !== null;
 }
 export const DEFAULT_UI_GLOBS = [
   '**/*.tsx', '**/*.jsx', '**/*.vue', '**/*.css', '**/*.scss', '**/*.html', '**/locales/**', '**/i18n/**',

@@ -396,7 +396,7 @@ export function childStatus({ gh, ref, issue, login, openPrsFor }) {
   const dispatch = activeDispatch(comments, ref, login);
   if (dispatch) {
     const marker = videoHeader(issue.body) && comments.filter(c => c.id > dispatch.comment_id &&
-      authorAllowed(c.user, login) && ['视频等待确认', '视频恢复制作'].includes(c.body.trim()))
+      authorAllowed(c.user, login) && ['视频等待确认', '视频恢复制作'].includes(String(c.body ?? '').trim()))
       .sort((a, b) => b.id - a.id)[0];
     return {
       ...(marker?.body?.trim() === '视频等待确认' ? { waiting_user: true } : {}),

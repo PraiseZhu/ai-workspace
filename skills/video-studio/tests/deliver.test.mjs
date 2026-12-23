@@ -22,3 +22,14 @@ test('最近本人私聊，电脑另核原片，不跨设备补发', () => {
   for (const key of ['user','device','sha256','original_sha256']) assert.throws(() => verifyDelivery(plan,{...receipt,[key]:'wrong'}));
   assert.match(verifyDelivery(plan,null).fallback,/私聊/);
 });
+
+test('送达拒绝非布尔成功、空身份和漏验原片', () => {
+  const target = {user:'me',device:'pc',platform:'mac'};
+  const plan = {target,sha256:'a',original:'movie',original_sha256:'b'};
+  const receipt = {...target,ok:true,sha256:'a',original_sha256:'b'};
+  assert.equal(verifyDelivery(plan,{...receipt,ok:'false'}).ok,false);
+  for (const key of ['user','device']) assert.throws(() =>
+    verifyDelivery({...plan,target:{...target,[key]:''}},{...receipt,[key]:''}));
+  for (const key of ['sha256','original','original_sha256']) assert.throws(() =>
+    verifyDelivery({...plan,[key]:''},{...receipt,[key]:''}));
+});

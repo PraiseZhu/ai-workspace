@@ -91,7 +91,7 @@ test('#171 SC3 startRequest 与 parseBuildStart 联调：子 issue 数不改变�
   assert.equal(baseAllowed(parsed.charter, 'main'), true);
   assert.equal(baseAllowed(parsed.charter, 'integration/issue-89'), false);
 
-  // 传 --name 跳过读标题时，不再查询无消费者的子 issue 数
+  // 指定名称也要读取正文和子单，防止跨类型派发
   const threeWithName = mockGhFor(MIVO_NEW, 88, { subIssues: makeSubIssues(3) });
   const reqNamed = startRequest({
     root: `${MIVO_NEW}#88`,
@@ -103,7 +103,7 @@ test('#171 SC3 startRequest 与 parseBuildStart 联调：子 issue 数不改变�
     now: NOW,
   });
   assert.deepEqual(parseCharterFromMessage(reqNamed.message).merge.bases, ['main']);
-  assert.deepEqual(threeWithName.calls, [`repos/${MIVO_NEW}/issues/88/sub_issues?per_page=100`]);
+  assert.deepEqual(threeWithName.calls, [`repos/${MIVO_NEW}/issues/88`, `repos/${MIVO_NEW}/issues/88/sub_issues?per_page=100`]);
 
   // 2 个子 issue → ['main']
   const two = mockGhFor(MIVO_NEW, 88, { subIssues: makeSubIssues(2) });
@@ -768,4 +768,20 @@ test('私有视频总单只开视频主控', () => {
   const options = {root:'demo/film#1', device:DEVICE, acceptor:ACCEPTOR, userWords:'开拍', gh};
   assert.equal(startRequest({...options,isPublic:false}).model_group,'video-lead');
   assert.throws(() => startRequest({...options,isPublic:true}), /私有仓/);
+});
+
+test('视频派发不能由自定义名称、独立单或未知可见性绕过', () => {
+  const parent = '> 总 issue · 执行类型 视频';
+  const segment = {body:'> 子 issue · 执行类型 视频'};
+  const start = (body, children, metadata, title = '[总] 开拍测试') => startRequest({
+    root:'demo/film#1', device:DEVICE, acceptor:ACCEPTOR, userWords:'开拍', name:'试拍',
+    gh:([,path]) => path === 'repos/demo/film' ? metadata :
+      path.includes('sub_issues') ? children : {title,body},
+  });
+  assert.throws(() => start(parent, [], {private:true}), /视频/);
+  assert.throws(() => start(parent, [{body:'> 子 issue · 执行类型 逻辑'}], {private:true}), /视频/);
+  assert.throws(() => start('> 独立 issue · 执行类型 视频', [], {private:true}, '单独制作'), /视频/);
+  for (const meta of [undefined, {}, {private:false}, {private:'true'}])
+    assert.throws(() => start(parent, [segment], meta), /私有仓/);
+  assert.equal(start(parent, [segment], {private:true}).model_group, 'video-lead');
 });
