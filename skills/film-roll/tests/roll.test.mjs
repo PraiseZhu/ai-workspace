@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { open, triggered, render } from '../scripts/roll.mjs';
@@ -190,6 +192,26 @@ test('跨目录分镜和异尺寸草稿拼接后，手机预览不改变素材�
   assert.ok(plan.video.startsWith(state + '/'));
   assert.equal(sha256File(plan.video), plan.sha256);
   assert.ok((await assets(dir, 'check')).ok);
+  const before = readdirSync(film).sort();
+  const records = readFileSync(ledger, 'utf8');
+  for (const method of ['copyFileSync', 'appendFileSync']) {
+    const original = fs[method];
+    let calls = 0;
+    const injected = t.mock.method(fs, method, (...args) => {
+      if (method === 'appendFileSync' || ++calls === 2) throw Error('模拟写入失败');
+      return original(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(previewSegment(film, board, '1'), /模拟写入失败/);
+    } finally {
+      injected.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(readdirSync(film).sort(), before);
+    assert.equal(readFileSync(ledger, 'utf8'), records);
+    assert.ok((await assets(dir, 'check')).ok);
+  }
   symlinkSync(join(film,'S01.mp4'), join(film,'link.mp4'));
   for (const path of ['link.mp4', '../demo/S01.mp4']) {
     rows[1].files[0].path = path;

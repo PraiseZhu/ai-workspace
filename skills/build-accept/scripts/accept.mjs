@@ -1826,7 +1826,8 @@ if (isMain(import.meta.url)) {
 export function finalVideo({sha256, verdict, delivery, reply, repo, tag, file}, gh) {
   if (!/^[0-9a-f]{64}$/.test(sha256) || verdict?.role !== 'BUILD' ||
       verdict.result !== 'pass' || verdict.sha256 !== sha256) throw Error('等待 BUILD 终验');
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || typeof tag !== 'string' || !/^[\w][\w.-]*$/.test(tag) ||
+  if (typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repo) ||
+      repo.split('/').some(part => part === '.' || part === '..') || typeof tag !== 'string' || !/^[\w][\w.-]*$/.test(tag) ||
       String(gh(['repo','view',repo,'--json','visibility','-q','.visibility'])).trim() !== 'PRIVATE') throw Error('只允许私有仓');
   const digest = bytes => createHash('sha256').update(bytes).digest('hex');
   if (digest(readFileSync(file)) !== sha256) throw Error('原片已变更');

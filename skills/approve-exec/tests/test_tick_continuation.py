@@ -1581,7 +1581,7 @@ class HealthTest(unittest.TestCase):
                                        {"target_session_id": "build", "session_id": "wrong"}, final]
             for i in range(5):
                 tick.watch_sessions(client, [], self.dir, 10+i, "here")
-                self.assertEqual("alert" in json.loads(path.read_text())["s"], i < 4)
+                self.assertEqual("alert" in json.loads(path.read_text())["s"], i < 4 or final.get("ok") is False)
 
 
     def test_old_delivery_cannot_confirm_new_alert(self):

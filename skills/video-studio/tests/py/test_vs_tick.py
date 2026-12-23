@@ -433,7 +433,7 @@ class WatchTest(TickTestBase):
                                        {"target_session_id": "build", "session_id": "wrong"}, final]
             for i in range(5):
                 vs_tick.watch_sessions(client, [], self.tmp, 10+i, "here", "build")
-                self.assertEqual("alert" in json.loads(path.read_text())["s"], i < 4)
+                self.assertEqual("alert" in json.loads(path.read_text())["s"], i < 4 or final.get("ok") is False)
 
 
     def test_old_delivery_cannot_confirm_new_alert(self):
@@ -447,13 +447,13 @@ class WatchTest(TickTestBase):
             vs_tick.health_reply(self.tmp, "b", {"s": dict(ack="replace", ok=True, successor="next")}, 1)
             return dict(target_session_id="build")
         client.call.side_effect = deliver
-        vs_tick.watch_sessions(client, [], self.tmp, 0, "here")
+        vs_tick.watch_sessions(client, [], self.tmp, 0, "here", "build")
         self.assertIn("next", json.loads(path.read_text())["s"]["alert"])
-        vs_tick.watch_sessions(client, [], self.tmp, 2, "here")
+        vs_tick.watch_sessions(client, [], self.tmp, 2, "here", "build")
         first, second = [call.args[1] for call in client.call.call_args_list]
         self.assertNotEqual(first["idempotency_key"], second["idempotency_key"])
         self.assertNotIn("alert", json.loads(path.read_text())["s"])
-        self.assertIn("【已收尾】", second["message"])
+        self.assertIn("next", second["message"])
 
     def test_health_callbacks(self):
         from unittest.mock import Mock, patch

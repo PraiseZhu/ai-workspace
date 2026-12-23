@@ -563,11 +563,27 @@ def health_reply(directory, batch, answers, now):
 
 
 def valid_delivery(receipt, target=None):
-    if not isinstance(receipt, dict) or receipt.get("ok") is False:
+    if (not isinstance(receipt, dict) or receipt.get("ok", True) is not True
+            or receipt.get("error") or receipt.get("code")):
         return False
-    actual = receipt.get("target_session_id")
+    actual = receipt.get("target_session_id", receipt.get("session_id") if not target else None)
     return (isinstance(actual, str) and bool(actual.strip()) and (not target or actual == target)
             and receipt.get("session_id", actual) == actual)
+
+
+def deliver_alert(client, payload, fallback):
+    try:
+        receipt = client.call("sessions.dispatch", payload)
+        code = receipt.get("code") if isinstance(receipt, dict) else None
+    except Exception as exc:
+        if not fallback or getattr(exc, "code", None) not in UNDELIVERABLE:
+            raise
+        code = exc.code
+    if fallback and code in UNDELIVERABLE:
+        payload = fallback
+        receipt = client.call("sessions.dispatch", payload)
+    if not valid_delivery(receipt, payload.get("target_session_id")):
+        raise TickError("BUILD 上报未确认")
 
 
 def watch_sessions(client, jobs, directory, now, device, fixer=None):
@@ -590,7 +606,8 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
             "ref": "、".join(dict.fromkeys(j["ref"] for j in rows)),
             "context": "；".join(dict.fromkeys(j.get("context") or j["ref"] for j in rows)),
             "pulls": [pull for j in rows for pull in j.get("pulls", [])],
-            "progress": [primary["ref"], primary.get("progress", primary.get("context"))],
+            "progress": [[j["ref"], bool(j.get("expected")), j.get("progress", j.get("context"))]
+                         for j in rows],
         }
 
     def begin(states):
@@ -604,6 +621,8 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
                 item["job"]["build"] = job["build"]
             # 允许三分钟一轮，避免调度抖动把第三次探测推到十分钟以后。
             if now - item.get("at", -300) < 150:
+                continue
+            if item.get("awaiting") and now - item["at"] < 240:
                 continue
             if item.pop("awaiting", False):
                 missed(directory, item, now)
@@ -635,30 +654,27 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
                 continue
             msg = f"[视频] 事故或卡住 {job['ref']}\n{job['role']} {sid}：{item['alert']}"
             payload = {"message": f"视频对账：上报 {job['build']}\n{msg}"}
+            fallback = dict(silent=True, title="转报视频会话异常", message=payload["message"] +
+                            "\n修复员指引：用 send_to_session 向首行地址原样转发正文一次，去掉首行和本指引，成功后回复【已收尾】。")
             if fixer:
                 payload["target_session_id"] = fixer
             else:
-                payload.update(silent=True, title="转报视频会话异常")
-                payload["message"] += "\n修复员指引：用 send_to_session 向首行地址原样转发正文一次，去掉首行和本指引，成功后回复【已收尾】。"
-            # 锁外投递，同一条未确认告警重试时复用幂等键。
+                payload, fallback = fallback, None
+            # 本地确认始终按告警区分，宿主只允许定向投递携带幂等键。
             key = item.setdefault("alertKey", uuid.uuid4().hex)
-            payload["idempotency_key"] = "health-" + key
-            reports.append((sid, key, payload))
+            if payload.get("target_session_id"):
+                payload["idempotency_key"] = "health-" + key
+            reports.append((sid, key, payload, fallback))
         return targets
     reports = []
     targets = health_step(directory, begin)
-    for sid, key, payload in reports:
+    for sid, key, payload, fallback in reports:
         try:
-            receipt = client.call("sessions.dispatch", payload)
-            unknown = isinstance(receipt, dict) and receipt.get("code") == "DELIVERY_UNKNOWN"
-            if not unknown and not valid_delivery(receipt, payload.get("target_session_id")):
-                raise TickError("BUILD 上报未确认")
+            deliver_alert(client, payload, fallback)
         except Exception as exc:
-            unknown = getattr(exc, "code", None) == "DELIVERY_UNKNOWN"
-            if not unknown:
-                append_log(directory / "due-log.jsonl", {"at": now, "session": sid,
-                           "outcome": "BUILD 上报未确认", "error": type(exc).__name__})
-                continue
+            append_log(directory / "due-log.jsonl", {"at": now, "session": sid,
+                       "outcome": "BUILD 上报未确认", "error": type(exc).__name__})
+            continue
 
         def confirm(states):
             item = states.get(sid, {})
@@ -666,7 +682,7 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
                 item.pop("alert", None)
                 item.pop("alertKey", None)
                 append_log(directory / "due-log.jsonl", {"at": now, "session": sid,
-                           "outcome": "DELIVERY_UNKNOWN" if unknown else "BUILD 已投递"})
+                           "outcome": "BUILD 已投递"})
         health_step(directory, confirm)
     if not targets:
         return 0

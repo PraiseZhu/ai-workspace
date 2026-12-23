@@ -128,6 +128,18 @@ const needsUser = (id) => ({ id, result: '人工手测', evidence: '在 macOS �
 const judgment = (gh, sc) => withCloseout({ revision: inspect(gh, root).revision, sc });
 const writes = (calls) => calls.filter(([method]) => method !== 'GET');
 
+test('授权单入口拒绝损坏和重复段，保留合法授权', () => {
+  const valid = '\n## 授权单\n{"entries":[]}';
+  const request = extra => {
+    const f = github();
+    f.issue.body += extra;
+    return startRequest({ root, device, acceptor: address, userWords: words, gh: f.gh, now });
+  };
+  assert.match(request(valid).message, /"authorization":/);
+  for (const bad of ['\n## 授权单\n{', '\n## 授权单\n{}', valid + valid])
+    assert.throws(() => request(bad), /授权单/);
+});
+
 test('SC1 开工参数精确匹配三行消息和 lead 标题，缺任一输入时 CLI 退出 2', () => {
   const f = github();
   assert.deepEqual(startRequest({ root, device, acceptor: address, userWords: words, gh: f.gh, now }), {
@@ -2901,6 +2913,8 @@ test('终验过才送，用户通过后上传私有附件并下载验算', t => 
   assert.throws(() => finalVideo({...input,verdict:null}));
   const privateRepo = () => 'PRIVATE';
   assert(finalVideo(input, privateRepo).send);
+  for (const repo of ['../..', './foo', 'foo/..', 'foo/.', '../foo'])
+    assert.throws(() => finalVideo({...input, repo}, assert.fail), /私有仓/);
   assert.throws(() => finalVideo(input, () => 'PUBLIC'), /私有仓/);
   writeFileSync(file, 'changed');
   assert.throws(() => finalVideo(input, privateRepo), /原片已变更/);

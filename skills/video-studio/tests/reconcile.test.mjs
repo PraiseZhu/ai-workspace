@@ -499,6 +499,9 @@ test('单段确认只暂停该段，其他段继续制作和验片，旧回复�
       { type: 'render', shot: 's2', step: 'video', at: '2026-12-01T00:00:00Z' }] };
   const jobs = () => filmWatch(film).map(j => [j.address, j.expected]);
   assert.deepEqual(jobs(), [['lead', false], ['m2', true], ['qc', true]]);
+  film.shots.push({ id: 's3' });
+  assert.deepEqual(jobs(), [['lead', true], ['m2', true], ['qc', true]]);
+  film.shots.pop();
   film.orders.push({ type: 'reply', segment: '1', card: 'new' });
   assert.deepEqual(jobs(), [['lead', false], ['m1', true], ['m2', true], ['qc', true]]);
 });

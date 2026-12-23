@@ -1,0 +1,165 @@
+"""两条巡检线共用相同的时钟、宿主回执与落盘判据。"""
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+SKILLS = Path(__file__).resolve().parents[2]
+
+
+def load_tick(skill, script):
+    spec = importlib.util.spec_from_file_location(skill, SKILLS / skill / "scripts" / script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class HealthMatrix:
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+        self.path = self.directory / "session-health.json"
+        self.client = Mock()
+        self.client.call.return_value = dict(target_session_id="probe")
+        self.job = dict(address="s", device="here", role="lead", build="away::build", ref="a", expected=True)
+        self.jobs = [self.job]
+        self.digest = dict(ok=True, phase="idle", queued_count=0, queue_paused=False, session_id="s")
+
+    def state(self):
+        return json.loads(self.path.read_text())["s"]
+
+    def watch(self, now, fixer=None):
+        return self.tick.watch_sessions(self.client, self.jobs, self.directory, now, "here", fixer)
+
+    def reply(self, batch, now, **answer):
+        return self.tick.health_reply(self.directory, batch, {"s": answer or self.digest}, now)
+
+    def assert_new(self, payload, title):
+        self.assertIs(payload["silent"], True)
+        self.assertEqual(payload["title"], title)
+        self.assertNotIn("target_session_id", payload)
+        self.assertNotIn("idempotency_key", payload)
+
+    def test_probe_and_window(self):
+        self.assertEqual(self.watch(0), 1)
+        self.assert_new(self.client.call.call_args.args[1], "对账会话状态检查")
+        first = self.state()
+        self.assertTrue(first["batch"] and first["awaiting"])
+        self.assertEqual(first["at"], 0)
+        for now in (150, 180, 239):
+            self.assertEqual(self.watch(now), 0)
+            self.assertEqual(self.state(), first)
+        self.client.call.assert_called_once()
+
+    def test_ack_after_next_tick(self):
+        self.watch(0)
+        batch = self.state()["batch"]
+        self.watch(180)
+        self.assertEqual([p["action"] for p in self.reply(batch, 190)], ["resume"])
+        pending = self.state()
+        self.assertNotIn("awaiting", pending)
+        self.assertEqual(pending["pending"], "resume")
+        self.assertEqual(self.watch(299), 0)
+        self.assertEqual(self.state(), pending)
+        self.reply(batch, 299, ack="resume", ok=True)
+        self.assertTrue(self.state()["idleSent"])
+        self.assertNotIn("pending", self.state())
+
+    def test_timeout_and_late_digest(self):
+        self.watch(0)
+        for count in (1, 2, 3):
+            batch = self.state()["batch"]
+            now = count * 240
+            self.assertEqual(self.watch(now), 1)
+            fresh = self.state()
+            self.assertNotEqual(fresh["batch"], batch)
+            self.assertTrue(fresh["awaiting"])
+            self.assertEqual((fresh["at"], fresh["misses"]), (now, count))
+            self.assertEqual(self.reply(batch, now+1), [])
+            self.assertEqual(self.state(), fresh)
+            self.assertEqual(self.client.call.call_count, count + 1 + (count == 3))
+        self.assert_new(self.client.call.call_args_list[-2].args[1], self.title)
+        self.assertEqual(self.reply(fresh["batch"], now+300), [])
+        self.assertEqual(self.state(), fresh)
+
+    def test_delivery_identity(self):
+        valid = self.tick.valid_delivery
+        self.assertTrue(valid(dict(session_id="new")))
+        self.assertTrue(valid(dict(target_session_id="new")))
+        self.assertTrue(valid(dict(target_session_id="fix", session_id="fix"), "fix"))
+        self.assertFalse(valid(dict(session_id="fix"), "fix"))
+        self.assertFalse(valid(dict(target_session_id="other"), "fix"))
+        self.assertFalse(valid(dict(target_session_id="new", session_id="other")))
+        for bad in (" ", 1, None):
+            self.assertFalse(valid(dict(session_id=bad)))
+
+    def seed_alert(self):
+        self.jobs = []
+        item = dict(job=self.job, batch="b", at=0, alert="fault", pending="resume", alertKey="old")
+        self.path.write_text(json.dumps({"s": item}))
+        return item
+
+    def test_unconfirmed_then_success(self):
+        item = self.seed_alert()
+        for failure in (dict(ok=False, target_session_id="fix"), dict(code="DELIVERY_UNKNOWN"),
+                        dict(error="failed", target_session_id="fix"), TimeoutError(),
+                        json.JSONDecodeError("bad", "{", 0), None):
+            with self.subTest(failure=failure):
+                self.seed_alert()
+                self.client.call.side_effect = [failure]
+                self.watch(1, "fix")
+                self.assertEqual(self.state(), item)
+        self.client.call.side_effect = [dict(target_session_id="fix")]
+        self.watch(2, "fix")
+        self.assertNotIn("alert", self.state())
+        self.assertNotIn("alertKey", self.state())
+        self.assertEqual(self.state()["pending"], "resume")
+        for call in self.client.call.call_args_list:
+            self.assertEqual(call.args[1]["idempotency_key"], "health-old")
+
+    def test_fixer_unavailable(self):
+        for code in ("ARCHIVED", "DELETED", "NOT_FOUND", "AGENT_NOT_READY"):
+            error = RuntimeError("failed")
+            error.code = code
+            for failure in (dict(ok=False, code=code), error):
+                with self.subTest(code=code, failure=failure):
+                    item = self.seed_alert()
+                    self.client.reset_mock()
+                    self.client.call.side_effect = [failure, TimeoutError()]
+                    self.watch(1, "fix")
+                    self.assertEqual(self.state(), item)
+                    self.assertEqual(self.client.call.call_count, 2)
+                    first, second = [c.args[1] for c in self.client.call.call_args_list]
+                    self.assertEqual(first["target_session_id"], "fix")
+                    self.assert_new(second, self.title)
+                    self.assertIn("away::build", second["message"])
+                    self.client.call.side_effect = [failure, dict(session_id="new")]
+                    self.watch(2, "fix")
+                    self.assertNotIn("alert", self.state())
+
+    def test_secondary_progress(self):
+        other = dict(self.job, ref="z", expected=False, context="before")
+        self.jobs.append(other)
+        for now, change in [(0, {}), (180, dict(context="after")), (360, dict(expected=True))]:
+            other.update(change)
+            self.watch(now)
+            batch = self.state()["batch"]
+            self.assertNotIn("idleSent", self.state())
+            self.assertEqual(self.reply(batch, now+1)[0]["action"], "resume")
+            self.reply(batch, now+2, ack="resume", ok=True)
+            self.assertTrue(self.state()["idleSent"])
+        self.watch(540)
+        self.assertTrue(self.state()["idleSent"])
+
+
+class ApproveHealth(HealthMatrix, unittest.TestCase):
+    tick = load_tick("approve-exec", "reconcile-tick.py")
+    title = "转报会话异常"
+
+
+class VideoHealth(HealthMatrix, unittest.TestCase):
+    tick = load_tick("video-studio", "vs-tick.py")
+    title = "转报视频会话异常"

@@ -756,15 +756,22 @@ export async function previewSegment(dir, board, segment) {
   const concat = drafts.map((_, i) => '[v' + i + ']').join('') + 'concat=n=' + drafts.length + ':v=1:a=0[out]';
   runFfmpegCommand('ffmpeg', ['-v','error','-n',...inputs,'-filter_complex',[...filters,concat].join(';'),
     '-map','[out]','-c:v','libx264','-pix_fmt','yuv420p',video]);
-  const preview = {type:'preview', card, segment, drafts, video:basename(video), sha256:sha256File(video),
-    images:images.map((image, index) => {
-      const source = checkedFile(join(board, 'board'), image.file);
-      const file = 'preview-' + card + '-' + index + extname(image.file);
-      const target = checkedFile(dir, file, { optional: true });
-      copyFileSync(source, target, constants.COPYFILE_EXCL);
-      requirePreview(sha256File(target) === image.sha256, '分镜已变更');
-      return { file, sha256: image.sha256 };
-    })};
-  appendOrderRecord(dir, preview);
-  return preview;
+  const created = [video];
+  try {
+    const preview = {type:'preview', card, segment, drafts, video:basename(video), sha256:sha256File(video),
+      images:images.map((image, index) => {
+        const source = checkedFile(join(board, 'board'), image.file);
+        const file = 'preview-' + card + '-' + index + extname(image.file);
+        const target = checkedFile(dir, file, { optional: true });
+        copyFileSync(source, target, constants.COPYFILE_EXCL);
+        created.push(target);
+        requirePreview(sha256File(target) === image.sha256, '分镜已变更');
+        return { file, sha256: image.sha256 };
+      })};
+    appendOrderRecord(dir, preview);
+    return preview;
+  } catch (error) {
+    for (const path of created) rmSync(path, { force: true });
+    throw error;
+  }
 }
