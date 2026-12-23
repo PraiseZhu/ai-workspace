@@ -106,7 +106,11 @@ vs.mjs qc-program --film <片> --shot S02 --video shots/S02/v1/clip.trim-f0-f49.
 以下命令在 vs.mjs 后使用，均带 `--film <目录>`。使用当前片子唯一的共享账本。下单前锁定单号，先登记，确认本次登记成功才调用平台一次。下单号作为幂等标识，平台另返任务号时保留映射。网络超时先按原号查单，禁止直接重投。异常中断的锁由主控核对在途记录后解除。
 
 1. 新片视频按前述门禁 `order add --step video --segment 1 --resolution 480p`，提交平台也指定草稿 480P。帧率跟模型。收取用 order collect，短镜头先按契约裁帧。
-2. `assemble --board <定稿版本目录> --segment 1` 按定稿镜头顺序生成预览。按 accept.md 直接发一张卡。主控从本人私聊实际回复提取 role=user、message_id、segment（字符串）、card、decision（通过或要改），用 `order reply --reply <回复.json>` 登记。要改时 redo 仅列指出的本段镜头号，未点名先明确镜头，不整段重做。使用新版本和缺陷、做法重出这些镜头，其他草稿复用，重新拼段送卡。
+2. `assemble --board <定稿版本目录> --segment 1` 按定稿镜头顺序生成预览。按 accept.md 直接发一张卡。主控从本人私聊实际回复提取 role=user、message_id、segment（字符串）、card、decision（通过或要改），用 `order reply --film <片子目录> --reply <回复.json>` 登记。要改时 redo 仅列指出的本段镜头号，未点名先明确镜头，不整段重做。使用新版本和缺陷、做法重出这些镜头，其他草稿复用，重新拼段送卡。
+   - 本人一条消息明确确认多个段时，按段分别登记，复用原 `message_id`，每次绑定该段最新的不同卡。每张卡只能回复一次。同段换卡后不得复用同一消息，已通过的段不能再登记。
+   - 从原消息读取 `sent_at`，使用带时区的 ISO 8601 时间戳（如 `2026-12-23T11:00:55.089Z`）。首次登记可省略，提供时校验并保存原文。有制卡时间 `created_at` 时，发送时间不得早于制卡时间。
+   - 同一消息从第二段起必须提供 `sent_at`，与该消息已记录的发送时间必须是同一时刻。目标预览必须有有效的 `created_at`，且 `sent_at >= created_at`。缺时间、时间非法或旧消息早于新卡均拒收，不得用登记时刻补填。
+
 3. 对账用 `order remind --draft <草稿号>`，非空时发送一次提醒。到期重出。确认后 `order upgrade --draft <草稿号> --order <新单号>`，按下表转换平台参数。升档收取后再独立验片。
 
 ### 收取与判档

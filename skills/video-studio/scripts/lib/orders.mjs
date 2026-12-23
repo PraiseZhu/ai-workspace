@@ -1142,6 +1142,28 @@ function requireOrder(ok, message) {
   if (!ok) throw new VsError(2, 'INVALID_ORDER', message);
 }
 
+function timestamp(value) {
+  // Date.parse 会把部分非法日期滚到下月，单独核对原时区的日历日期。
+  const iso = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+  const match = typeof value === 'string' && iso.exec(value);
+  const time = match && Date.parse(value);
+  requireOrder(Number.isFinite(time) && new Date(match[1]).toISOString().startsWith(match[1]), '需有效的带时区 ISO 时间');
+  return time;
+}
+
+function checkReply(rows, card, reply) {
+  const replies = rows.filter(r => r.type === 'reply');
+  const sameMessage = replies.filter(r => r.message_id === reply.message_id);
+  requireOrder(!replies.some(r => r.card === card.card || (r.segment === card.segment &&
+    (r.message_id === reply.message_id || r.decision === '通过'))), '重复回复或该段已通过');
+
+  if (!sameMessage.length && reply.sent_at === undefined) return;
+  const sent = timestamp(reply.sent_at);
+  requireOrder(sameMessage.every(r => r.sent_at === undefined || timestamp(r.sent_at) === sent), '同一消息发送时间不一致');
+  if (sameMessage.length || card.created_at !== undefined)
+    requireOrder(sent >= timestamp(card.created_at), '消息早于确认卡');
+}
+
 export function draftAction(dir, action, { draft, order, reply }, now = Date.now(), opts = {}) {
   return withOrderLock(dir, () => {
     const rows = readOrders(dir);
@@ -1153,14 +1175,15 @@ export function draftAction(dir, action, { draft, order, reply }, now = Date.now
     if (action === 'reply') {
       const card = rows.findLast(r => r.type === 'preview' && r.segment === reply?.segment);
       requireOrder(card && reply?.role === 'user' && [reply.message_id, reply.card, reply.segment].every(
-        value => typeof value === 'string' && value.trim()) && reply.card === card.card &&
-        !rows.some(r => r.type === 'reply' && (r.message_id === reply.message_id || r.card === card.card)), '无对应确认卡或重复回复');
+        value => typeof value === 'string' && value.trim()) && reply.card === card.card, '无对应确认卡');
+      checkReply(rows, card, reply);
       const shots = card.drafts.map(id => latestDraft(rows,id).shot);
       const redo = reply.redo ?? [];
       requireOrder(Array.isArray(redo) && (reply.decision === '通过' ? !redo.length :
         reply.decision === '要改' && redo.length && redo.every(id => shots.includes(id))), '需明确通过或点名本段镜头');
       return save({type:'reply', card:card.card, segment:card.segment, drafts:card.drafts,
-        decision:reply.decision, message_id:reply.message_id, redo});
+        decision:reply.decision, message_id:reply.message_id, redo,
+        ...(reply.sent_at !== undefined ? {sent_at:reply.sent_at} : {})});
     }
     const source = latestDraft(rows, draft);
     const age = (now - Date.parse(source.created_at)) / 86400000;

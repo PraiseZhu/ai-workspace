@@ -39,3 +39,105 @@ test('升档按新时间落盘，不继承返修内容，失败后仅允许新�
   appendOrderRecord(dir,{type:'collect',order_id:'first'});
   assert.throws(() => upgrade('third'), /重复/);
 });
+
+import { execFileSync } from 'node:child_process';
+import { run as board } from '../../film-board/scripts/lib/flow.mjs';
+import { previewSegment } from '../scripts/lib/assemble.mjs';
+import { sha256File } from '../scripts/lib/film.mjs';
+import { generateSmoothClip, skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
+
+const sent = '2026-12-23T11:00:55.089Z';
+function replies(t, secondTime = sent) {
+  const {root, cleanup} = createTempEnv();
+  t.after(cleanup);
+  for (const segment of ['1','2']) {
+    appendOrderRecord(root, {type:'order', phase:'draft', order_id:segment, shot:'S' + segment, segment});
+    appendOrderRecord(root, {type:'collect', order_id:segment});
+    appendOrderRecord(root, {type:'preview', segment, card:'c' + segment, drafts:[segment],
+      created_at:segment === '1' ? sent : secondTime});
+  }
+  const reply = (segment, extra) => draftAction(root, 'reply', {reply:{
+    role:'user', message_id:'both', decision:'通过', segment, card:'c' + segment, ...extra,
+  }});
+  return {root, reply};
+}
+
+test('一条消息可通过两段，等于生成时间且时区等价，保留发送原文', t => {
+  const {root, reply} = replies(t);
+  reply('1', {sent_at:sent});
+  reply('2', {sent_at:'2026-12-23T19:00:55.089+08:00'});
+  assert.deepEqual(readOrders(root).filter(r => r.type === 'reply').map(r => [r.segment, r.message_id, r.sent_at]),
+    [['1','both',sent], ['2','both','2026-12-23T19:00:55.089+08:00']]);
+});
+
+test('同卡换消息、同段换卡复用消息、已通过的段换卡换消息都拒收', t => {
+  const {root, reply} = replies(t);
+  reply('1', {decision:'要改', redo:['S1'], sent_at:sent});
+  assert.throws(() => reply('1', {message_id:'other'}), /重复/);
+  const replace = card => appendOrderRecord(root, {type:'preview', segment:'1', card, drafts:['1'], created_at:sent});
+  replace('new');
+  assert.throws(() => reply('1', {card:'new', sent_at:sent}), /重复/);
+  reply('1', {card:'new', message_id:'other'});
+  replace('next');
+  assert.throws(() => reply('1', {card:'next', message_id:'third'}), /已通过/);
+});
+
+test('首段和复用消息均拒绝非法时间，复用还拒绝缺失或篡改的时间', t => {
+  const {root, reply} = replies(t);
+  const invalid = [null, 123, '', ' ', sent + ' ', sent.slice(0,-1), '2026-02-29T12:00:00Z',
+    '2026-13-01T12:00:00Z', '2026-02-01T24:00:00Z', '2026-02-01T12:00:00+24:00'];
+  for (const sent_at of invalid) assert.throws(() => reply('1', {sent_at}), /ISO/);
+  assert.throws(() => reply('1', {sent_at:'2026-12-23T11:00:55.088Z'}), /早于/);
+  reply('1', {sent_at:sent});
+  const before = readOrders(root);
+  for (const sent_at of invalid) assert.throws(() => reply('2', {sent_at}), /ISO/);
+  assert.throws(() => reply('2'), /ISO/);
+  assert.throws(() => reply('2', {sent_at:'2026-12-23T11:00:55.090Z'}), /不一致/);
+  assert.deepEqual(readOrders(root), before);
+});
+
+test('旧消息不能批新卡，复用时拒绝缺失或非法的制卡时间', t => {
+  for (const created of ['2026-12-23T11:00:55.090Z', '2026-02-30T00:00:00Z', null]) {
+    const {root, reply} = replies(t, created);
+    if (created === null) appendOrderRecord(root, {type:'preview', segment:'2', card:'c2', drafts:['2']});
+    reply('1', {sent_at:sent});
+    assert.throws(() => reply('2', {sent_at:sent}), created?.includes('.090') ? /早于/ : /ISO/);
+    assert.equal(readOrders(root).at(-1).segment, '1');
+  }
+});
+
+test('首段未记录时间时，复用仍需补上消息发送时间', t => {
+  const {reply} = replies(t);
+  assert(!('sent_at' in reply('1')));
+  assert.throws(() => reply('2'), /ISO/);
+  assert.equal(reply('2', {sent_at:sent}).sent_at, sent);
+});
+
+test('previewSegment 实拼草稿并将制卡时间写入账本', async t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const {root, cleanup} = createTempEnv();
+  t.after(cleanup);
+  const dir = join(root, 'v1');
+  board('start', dir, ['甲','乙','丙']);
+  board('pick', dir, {choice:1, record:'模拟选择'});
+  const audio = join(dir,'tone.wav');
+  const ff = (...args) => execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i', ...args]);
+  ff('sine=duration=1', audio);
+  const images = ['red','blue'].map(color => {
+    const file = join(dir, color + '.png');
+    ff('color=c=' + color + ':s=64x64', '-frames:v','1', file);
+    return {file, final:true};
+  });
+  board('preview', dir, {shots:[{id:'S1', scene:'A', action:'变色', seconds:10, lines:[], images, audio}]});
+  board('approve', dir, {approved:true, record:'模拟确认', version:1});
+  const path = 'draft.mp4';
+  generateSmoothClip(join(root,path), {frames:6});
+  appendOrderRecord(root, {type:'order', phase:'draft', order_id:'d', shot:'S1', segment:'1'});
+  appendOrderRecord(root, {type:'collect', order_id:'d', files:[{path, sha256:sha256File(join(root,path))}]});
+  const start = Date.now();
+  const preview = await previewSegment(root, dir, '1');
+  assert.deepEqual(readOrders(root).at(-1), preview);
+  const time = Date.parse(preview.created_at);
+  assert(time >= start && time <= Date.now());
+  assert.equal(preview.created_at, new Date(time).toISOString());
+});
