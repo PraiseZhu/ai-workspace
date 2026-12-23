@@ -347,7 +347,7 @@ test('静态服务：只给 three 的 .js 和场景代码文件，挡住越界�
 
 function httpGet(port, path) {
   return new Promise((resolveReq, rejectReq) => {
-    const req = request({ host: '127.0.0.1', port, path, method: 'GET' }, (res) => {
+    const req = request({ host: '127.0.0.1', port, path, method: 'GET', agent: false }, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (d) => (body += d));
