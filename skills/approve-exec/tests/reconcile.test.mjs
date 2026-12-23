@@ -3718,3 +3718,38 @@ test('从未被进展覆盖的首条阻塞计时，重复阻塞不改变续跑�
     c.events.pop();
   }
 });
+
+test('#441 交接后旧阻塞不再叫醒，打回、重新派单和新提交恢复续跑', () => {
+  const c = child({ events: [ev('dispatch', T('00:00'), { session: 'owner' }), ev('blocked', T('00:01'))] });
+  const row = { ref: c.ref, session: 'owner', stage: 'in_dev', waiting_on: 'owner' };
+  const run = { at: T('04:00'), lead_session: 'lead', children: [row] };
+  const f = facts([c], { handoff_at: T('01:00') });
+  const check = () => prWatch(run, f).map(j => j.expected);
+  assert.deepEqual(check(), [false, false]);
+  for (const result of ['待上线后核', '通过', '待人工手测', '打回要改']) {
+    const comments = ['[批准执行] 交接验收', `[BUILD] 总 issue 验收 · 第 1 次：${result}`]
+      .map((body, i) => ({ id: i + 1, user: 'praisebuild[bot]', created_at: T(`0${i + 1}:00`), body }));
+    const parsed = toFacts({ root: { ref: ref(10), state: 'open', comments }, children: [], prs: [] }, run.at);
+    assert.equal(parsed.handoff_at, f.handoff_at);
+    assert.equal(parsed.build_accept_at, T('02:00'));
+    f.build_accept_at = parsed.build_accept_at;
+    f.build_accept_settled = parsed.build_accept_settled;
+    const revise = result === '打回要改';
+    assert.deepEqual(check(), [false, revise]);
+    c.events.push(ev('ask_lead', T('00:30'), { id: 'question' }));
+    assert.deepEqual(check(), [revise]);
+    c.events.pop();
+  }
+  f.handoff_at = f.build_accept_at;
+  assert.deepEqual(check(), [false, true]);
+  f.handoff_at = T('02:30');
+  assert.deepEqual(check(), [false, false]);
+  c.events.push(ev('ask_lead', T('03:00'), { id: 'new' }));
+  assert.deepEqual(check(), [true]);
+  c.events.pop();
+  c.events.push(ev('dispatch', T('03:00'), { session: 'owner' }));
+  assert.deepEqual(check(), [false, true]);
+  c.events.pop();
+  c.pr = { commits: [{ at: T('03:00') }] };
+  assert.deepEqual(check(), [false, true]);
+});

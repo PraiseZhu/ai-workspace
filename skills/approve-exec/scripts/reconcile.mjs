@@ -780,9 +780,16 @@ export function prWatch(run, facts) {
   const { full } = parallelSlotState(facts.children, facts.charter, run.at);
   const direct = run.mode === 'direct';
   const asking = events => events.some(e => e.type === 'ask_lead' && !e.resolves && !events.some(a => a.resolves === e.id));
+  // 以最后一次交接或 BUILD 验收为界。同一时刻的打回优先，重交后重新等待。
+  const handoff = Date.parse(facts.handoff_at);
+  const acceptance = Date.parse(facts.build_accept_at);
+  const settledAt = Number.isFinite(acceptance) && !(handoff > acceptance)
+    ? (facts.build_accept_settled === true ? acceptance : NaN) : handoff;
+  const handedOff = (c, child) => Number.isFinite(settledAt) && lastProgressAt(c, child) <= settledAt &&
+    !child.events?.some(e => e.type === 'ask_lead' && Date.parse(e.at) > settledAt);
   const expected = c => {
     const child = facts.children.find(f => f.ref === c.ref);
-    if (!child || videoWaiting(child) || c.ui_confirm || child.pr?.pending_checks ||
+    if (!child || handedOff(c, child) || videoWaiting(child) || c.ui_confirm || child.pr?.pending_checks ||
         c.merge_blockers?.length || child.pr?.merge_blockers?.length) return false;
     const route = mergeRoute(c.ref.split('#')[0]);
     // 合作仓直派的正文可能仍指向旧提交，以当前版本的交接事件为准。
@@ -818,7 +825,9 @@ export function prWatch(run, facts) {
   if (!run.owner_only && !direct && lead && lead !== build) {
     const due = active.filter(c => {
       const child = facts.children.find(f => f.ref === c.ref);
-      return child && !videoWaiting(child) && (asking(child.events ?? []) || (c.waiting_on === 'lead' && expected(c)));
+      if (!child || videoWaiting(child)) return false;
+      if (asking(child.events ?? [])) return !handedOff(c, child);
+      return c.waiting_on === 'lead' && expected(c);
     });
     jobs.push({ address: lead, role: 'lead', build, ref: run.root, dispatched: false,
       expected: due.length > 0, progress: due.map(fingerprint),
