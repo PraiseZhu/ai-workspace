@@ -794,8 +794,12 @@ def inbox_step(directory, data, now):
                 target = split_address(item["target"])[1]
                 ok = receipt.get("ok") is True and valid_delivery(receipt, target)
             elif item["op"] == "move":
-                ok = (receipt.get("ok") is True and receipt.get("position") == item["position"]
-                      and receipt.get("queued_message_id") == item["id"])
+                ok = (receipt.get("ok") is True and valid_delivery(receipt, item["sender"]))
+                # 这里只确认调序请求送达。后续读取快照验证是否实际调序。
+                if ok:
+                    item.update(status="requested", end=now)
+                    write_atomic(path, state)
+                    return {"requested": True, "confirmed": False, "keep": True}
             else:
                 ok = receipt.get("ok") is True and valid_delivery(receipt, item["target"])
             item["status"] = "confirmed" if ok else "failed" if data.get("undelivered") is True else "unknown"
@@ -818,6 +822,11 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
         by_id = {row["id"]: row for row in queue}
         if len(by_id) != len(queue) or len({f["ref"] for f in films}) != len(films):
             raise TickError("重复的消息或片子标识")
+
+        for index, row in enumerate(queue):
+            pending = claims.get("move:" + row["id"])
+            if pending and pending["status"] == "requested" and index == pending["position"]:
+                pending.update(status="confirmed", end=now)
 
         def claim(key, action):
             previous = claims.get(key)
@@ -849,7 +858,10 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
                     continue
                 action.update(target=target, sender=row["sender"], at=row["at"])
             if action["op"] == "move":
-                action.update(sender=row.get("sender"))
+                if not row.get("sender"):
+                    blocked.append(key)
+                    continue
+                action.update(sender=row["sender"])
             claim(key, action)
         state["last"] = {"priority": plan["priority"], "at": now, "busy": plan["busy"], "rows": plan["rows"], "blocked": blocked}
         write_atomic(path, state)
@@ -930,7 +942,7 @@ def inspect_inbox(client, directory, build, env, now):
 只排队，禁止插话、暂停、改动旧片账本或任何制作与验片会话。先用 list_session_queue 核对原消息号、来源及未消费，禁止操作用户消息。
 verify 或 request 先用 list_sessions 跨设备翻完全部会话，按原片目录、派工和职责查重，不能用标题或英文代号推断没有主控。finished 不等于离线。查到合格主控就向 {register} 输入 JSON {{ref,lead,makers}}。lead 和 makers 各成员取 get_task_digest 的 ok、session_id、current_route，主控核实没有制作后加 producing:false，制作包括外机调度方。登记成功结束该动作，无需发消息，下轮读登记。查不全时保留并报错。只有查全且确认没有合格主控才运行 node {generator} --mode video --kind video-incident --ref 片子 --lead 待补 --topic 缺主控 --body 该片缺独立验收主控请查重后补一位，成功才把 message 排队给 BUILD。
 notify 是主控已收件的跨机通知，只用 send_to_session 将 message 排队给 sender，不查历史、不重转正文、不回传 ack。
-move 请原发送方对其自己发的 queued_message_id 用 move_session_queued_message 移到 position，不能移动就由 BUILD 每轮开头处理。不得代移。
+move 请原发送方对其自己发的 queued_message_id 用 move_session_queued_message 移到 position，不能移动就由 BUILD 每轮开头处理。不得代移。只回传向 sender 发送请求的 send_to_session 回执，requested 表示请求已送达，实际位置由下轮快照核实。
 除 notify 外每条立即向 {command} 标准输入传 JSON {{ack:key,receipt:实际回执}}，只保留 ok、目标地址、消息号、位置和错误码。确证没有投递才加 undelivered:true。失败保留原条并报告。最后回复【已收尾】。"""
     receipt = client.call("sessions.dispatch", {"silent": True, "title": "视频对账收件检查", "message": message})
     if not valid_delivery(receipt):

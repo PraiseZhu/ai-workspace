@@ -615,6 +615,12 @@ class InboxTests(unittest.TestCase):
             first = step(data)
             self.assertEqual([a["op"] for a in first["actions"]], ["request", "move"])
             self.assertEqual(step(data)["actions"], [])
+            request = step(dict(ack="move:three", receipt=dict(ok=True, target_session_id="make")))
+            self.assertTrue(request["requested"])
+            self.assertFalse(request["confirmed"])
+            data["queue"].insert(0, data["queue"].pop())
+            step(data)
+            self.assertEqual(json.loads((directory / "inbox.json").read_text())["claims"]["move:three"]["status"], "confirmed")
             film["candidates"].append(dict(id="director", online=True, producing=False,
                                            current_route=dict(model="a", harness="cc")))
             action, = step(data)["actions"]

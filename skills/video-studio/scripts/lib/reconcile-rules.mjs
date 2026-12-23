@@ -899,11 +899,23 @@ function candidateAction(digest, job, state) {
   return digest.pinned ? 'report' : 'replace';
 }
 
-import { seat } from '../../../approve-exec/scripts/lib/seat-check.mjs';
+// 独立安装也要能对账。与 approve-exec 的 seat 统一型号及框架别名。
+function seat(route, role = '作者') {
+  const clean = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
+  const raw = clean(route?.model);
+  const model = raw === 'n/a' ? '' : raw.split('/').at(-1);
+  const harness = clean(route?.harness).replace(/^claude-code$/, 'cc').replace(/^(antigravity|agy)$/, 'acp');
+  if (!['acp', 'codex', 'pi', 'cc'].includes(harness) ||
+      !model || /^(unknown|null|undefined|auto|default|n\/a|-)$/.test(model)) {
+    throw new Error(`缺少${role}真实模型或 harness，请用 get_task_digest 补齐 current_route`);
+  }
+  return { model, harness };
+}
 
 // 既有验收主控优先于片子登记的导演。缺少回执与确证离线分开处理。
 export function checkLead({ candidates, makers, complete }) {
-  if (!complete) return { action: 'verify' };
+  if (!complete || !Array.isArray(makers) || !Array.isArray(candidates)
+      || [...makers, ...candidates].some(x => typeof x?.id !== 'string' || !x.id.trim())) return { action: 'verify' };
   const valid = [];
   const bare = id => id.split('::').at(-1);
   for (const lead of candidates) {

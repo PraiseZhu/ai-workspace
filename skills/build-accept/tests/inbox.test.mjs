@@ -126,3 +126,12 @@ test('管理消息转述视频词或子单标题时不转，只有固定首行�
   }
   assert.equal(route('批准执行待验收 app#2'), 'forward');
 });
+
+test('派单可在用户消息前的同一段提优，位置包含正在消费的消息', () => {
+  const row = { at: 0, source: 'session', text: '巡检' };
+  const queue = [{ ...row, id: 'a', consuming: true }, { ...row, id: 'b' },
+    { ...row, id: 'c', text: '派单' }, { ...row, id: 'd', source: 'user' }];
+  assert.deepEqual(plan(queue, 1).actions, [{ op: 'move', id: 'c', position: 1 }]);
+  assert.equal(classify({ ...row, sender: 'maker', text: '[视频] 核准' },
+    [{ director_session: 'maker' }]), 'forward');
+});

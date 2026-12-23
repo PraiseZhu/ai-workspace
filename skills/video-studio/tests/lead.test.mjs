@@ -16,3 +16,7 @@ test('在制片从实际回执查独立主控，覆盖旧导演兼任制作', ()
   assert.equal(check([{ ...lead, current_route: {} }]).action, 'verify');
   assert.equal(check([lead, { ...lead, id: 'another' }]).action, 'verify');
 });
+
+test('主控或制作回执缺少身份时先核实', () => {
+  assert.equal(checkLead({ complete: true, candidates: [{}], makers: [{}] }).action, 'verify');
+});

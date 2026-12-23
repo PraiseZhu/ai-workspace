@@ -7,24 +7,6 @@ import { withLock } from '../../approve-exec/scripts/lib/state-lock.mjs';
 import { seat } from '../../approve-exec/scripts/lib/seat-check.mjs';
 import { checkLead } from '../../video-studio/scripts/lib/reconcile-rules.mjs';
 
-export const videoKinds = new Map([
-  ['video-scope', '改范围签字'], ['video-final', '成片终验'], ['video-incident', '事故或卡住'],
-]);
-
-export function execution(text) {
-  const compact = text.replace(/\s/g, '');
-  return /逐镜|逐帧判|判读|验片争议|争议.{0,8}验片|答卷|原卷|封卷|开卷|原席|单张子单|子单验收|验收子单|批准执行待验收|待你看|逐格核|镜头验收/.test(compact);
-}
-
-export function videoAllowed(kind, text) {
-  if (kind === 'video-scope') {
-    return /(?:^|[\s/:：])approvals\/requests\/[\w.-]+\.json\b/u.test(text)
-      && /\b[\da-f]{64}\b/i.test(text);
-  }
-  if (kind === 'video-final') return /(?:^|[\s/:：])acceptance\/requests\/[\w.-]+\.json\b/u.test(text);
-  return kind === 'video-incident' && !execution(text);
-}
-
 const bare = id => id?.split('::').at(-1);
 function belongs(film, sender) {
   return sender && [film.director_session, film.lead, ...(film.makers ?? []).map(m => m.id), ...(film.workers ?? []).flatMap(w =>
@@ -41,7 +23,7 @@ export function classify({ source, text = '', sender }, films = []) {
   if (/^\[批准执行\] (交接验收|改总 issue 范围|需要用户点名|事故或卡住)(\s|$)|^\[巡检\]|^巡检/.test(title)) return 'build';
   if (/^(批准执行\s|派单|请派出|视频开工|\[派单\])/.test(title)) return 'dispatch';
   if (/^批准执行待验收(?:\s|$)/.test(title)) return 'forward';
-  if (/^\[视频\]/.test(title)) return 'build';
+  if (/^\[视频\]\s*事故或卡住/.test(title)) return 'build';
   return films.some(f => belongs(f, sender)) ? 'forward' : 'build';
 }
 
@@ -59,14 +41,20 @@ export function plan(queue, now = Date.now(), films = []) {
   }
   const priority = rows.filter(r => ['prioritize', 'dispatch'].includes(r.category)).map(r => r.id);
   if (busy) {
-    // 从后往前提，保留派单间的相对次序。用户输入之前不插队。
-    const start = rows.findLastIndex(r => r.category === 'keep') + 1;
-    const tail = rows.slice(start);
-    if (tail.some((r, i) => r.category === 'dispatch' && tail.slice(0, i).some(p => p.category !== 'dispatch'))) {
-      for (const row of tail.reverse()) {
-        if (row.category === 'dispatch') actions.push({ id: row.id, op: 'move', position: start });
-      }
-    }
+    // 在用户消息和投递中条目之间分段提优，不跨越受保护条目。
+    const byId = new Map(rows.map(r => [r.id, r]));
+    let start = 0;
+    let waiting = false;
+    queue.forEach((item, index) => {
+      const row = byId.get(item.id);
+      if (!row || row.category === 'keep') {
+        start = index + 1;
+        waiting = false;
+      } else if (row.category === 'dispatch') {
+        if (waiting) actions.push({ id: row.id, op: 'move', position: start });
+        start++;
+      } else waiting = true;
+    });
   }
   return { busy, rows, actions, priority };
 }

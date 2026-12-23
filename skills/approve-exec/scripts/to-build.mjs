@@ -7,7 +7,23 @@ import { parseArgs } from 'node:util';
 import { isMain } from './lib/common.mjs';
 import { withLock } from './lib/state-lock.mjs';
 
-import { videoAllowed, videoKinds } from '../../build-accept/scripts/inbox.mjs';
+export const videoKinds = new Map([
+  ['video-scope', '改范围签字'], ['video-final', '成片终验'], ['video-incident', '事故或卡住'],
+]);
+
+export function execution(text) {
+  const compact = text.replace(/\s/g, '');
+  return /逐镜|逐帧判|判读|验片争议|争议.{0,8}验片|答卷|原卷|封卷|开卷|原席|单张子单|子单验收|验收子单|批准执行待验收|待你看|逐格核|镜头验收/.test(compact);
+}
+
+export function videoAllowed(kind, text) {
+  if (kind === 'video-scope') {
+    return /(?:^|[\s/:：])approvals\/requests\/[\w.-]+\.json\b/u.test(text)
+      && /\b[\da-f]{64}\b/i.test(text);
+  }
+  if (kind === 'video-final') return /(?:^|[\s/:：])acceptance\/requests\/[\w.-]+\.json\b/u.test(text);
+  return kind === 'video-incident' && !execution(text);
+}
 
 const kinds = {
   handoff: '交接验收',
