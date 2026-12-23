@@ -756,16 +756,20 @@ export function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (isMain(import.meta.url)) process.exitCode = main();
-
 function validDispatchRoute(route) {
-  // 与 event.mjs 的 dispatch 写入协议一致，旧事件缺少路由时只允许续跑。
-  return Boolean(route && typeof route === 'object' && !Array.isArray(route) &&
-    ['codex', 'claude-code', 'pi', 'acp'].includes(route.agent) &&
-    ['界面', '逻辑', '混合', '视频'].includes(route.kind) &&
-    typeof route.model === 'string' && route.model.trim() &&
-    Number.isSafeInteger(route.route_index) && route.route_index >= 0 &&
-    Object.keys(route).length === 4);
+  const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+  return nonempty(route) || (!Array.isArray(route) && nonempty(route?.agent) && nonempty(route?.model));
+}
+
+const progressEvents = new Set(['dispatch', 'self_check', 'prereview', 'ready_for_verdict',
+  'verdict_pass', 'verdict_revise', 'ready']);
+
+function lastProgressAt(c, child) {
+  const times = [c.since, ...(child.pr?.commits ?? []).map(commit => commit.at)];
+  for (const e of child.events ?? []) {
+    if (progressEvents.has(e.type) || (e.type === 'ask_lead' && e.resolves)) times.push(e.at);
+  }
+  return times.map(Date.parse).filter(Number.isFinite).reduce((a, b) => Math.max(a, b), -Infinity);
 }
 
 export function prWatch(run, facts) {
@@ -793,11 +797,10 @@ export function prWatch(run, facts) {
     }
     if (c.stage === 'not_started') return direct || (!full && child.deps?.ready === true);
     const events = child.events ?? [];
-    const blocked = events.filter(e => e.type === 'blocked').at(-1);
-    if (blocked) {
-      const progress = [c.since, ...(child.pr?.commits ?? []).map(commit => commit.at)];
-      if (!progress.some(at => Date.parse(at) > Date.parse(blocked.at))) return false;
-    }
+    const lastProgress = lastProgressAt(c, child);
+    // 重复报阻塞不重启计时，否则每次被叫醒后都会再次清空 idleSent。
+    const firstBlocked = events.find(e => e.type === 'blocked' && !(lastProgress > Date.parse(e.at)));
+    if (firstBlocked && !(Date.parse(run.at) - Date.parse(firstBlocked.at) >= 30 * 60 * 1000)) return false;
     const verdict = events.filter(e => e.type === 'verdict_pass').at(-1);
     return !(facts.charter?.conflict?.same_file !== 'parallel' && c.stage === 'accepted_draft' && verdict?.note?.startsWith('暂缓转正式：'));
   };
@@ -807,8 +810,10 @@ export function prWatch(run, facts) {
     return [c.ref, c.stage, c.pr && `未合 PR #${c.pr}，审查记录 ${reviews.length} 条，先查未解决线程`].filter(Boolean).join(' ');
   };
   const fingerprint = c => {
-    const pr = facts.children.find(f => f.ref === c.ref)?.pr;
-    return [c.ref, c.stage, c.since, pr?.head, pr?.commits?.at(-1)?.sha, pr?.commits?.at(-1)?.at, pr?.reviews?.length];
+    const child = facts.children.find(f => f.ref === c.ref);
+    const pr = child?.pr;
+    return [c.ref, c.stage, c.since, pr?.head, pr?.commits?.at(-1)?.sha, pr?.commits?.at(-1)?.at,
+      pr?.reviews?.length, lastProgressAt(c, child ?? {})];
   };
   if (!run.owner_only && !direct && lead && lead !== build) {
     const due = active.filter(c => {
@@ -879,3 +884,5 @@ export function resumeContext(job, reader) {
   }
   return details.join('\n');
 }
+
+if (isMain(import.meta.url)) process.exitCode = main();

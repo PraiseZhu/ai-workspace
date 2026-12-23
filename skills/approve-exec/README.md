@@ -37,7 +37,7 @@ node scripts/reconcile.mjs --replay tests/fixtures/replay/xindong__mivo-canvas-p
 在每台电脑先用 `schedule_list` 查重。M3 MAX 上用「PR 推进 · 批准执行对账 · M3 MAX」，M4 PRO 上用「PR 推进 · 批准执行对账 · M4 PRO」。两台使用以下配置，各自传入本机设备号。
 
 - `executionMode: "script"`，`scriptConfig.command: 'APPROVE_EXEC_TICK_MODE=record APPROVE_EXEC_SELF_DEVICE=<本机设备号> APPROVE_EXEC_RECONCILE_DEVICES=<M4设备号>,<M3设备号> python3 "<本仓绝对路径>/skills/approve-exec/scripts/reconcile-tick.py"'`。本机设备号取自 `list_machines` 中 `isSelf` 为真的条目（不再设 `APPROVE_EXEC_FIXER_SESSION`，仅部署过渡期可选）。
-- 每 5 分钟运行一次（cron `*/5 * * * *`），`recurring: true`，轻量国产模型 `pi / deepseek/deepseek-flash:discount`（`providerId: "xd"`、`effort: "medium"`，不设 `modelGroup`），供 `sessions.dispatch` 继承，`workingDir` 填技能仓项目目录（供按需新建的修复员会话继承路由和目录），`notify: {desktop: false, feishu: false}`。设了 `APPROVE_EXEC_SELF_DEVICE` 时，每台只读 lead 在本机的总 issue（lead 设备不在 `APPROVE_EXEC_RECONCILE_DEVICES` 里的由集合第一台兜底），其余总 issue 记入 `other_device_roots`。
+- 每 5 分钟运行一次（cron `*/5 * * * *`），`recurring: true`，轻量国产模型 `pi / deepseek/deepseek-flash:discount`（`providerId: "xd"`、`effort: "medium"`，不设 `modelGroup`），供 `sessions.dispatch` 继承，`workingDir` 填技能仓项目目录（供按需新建的修复员会话继承模型和目录），`notify: {desktop: false, feishu: false}`。设了 `APPROVE_EXEC_SELF_DEVICE` 时，每台只读 lead 在本机的总 issue（lead 设备不在 `APPROVE_EXEC_RECONCILE_DEVICES` 里的由集合第一台兜底），其余总 issue 记入 `other_device_roots`。
 - 不带 `silentWhenIdle`：脚本模式会被宿主拒收（`evolution/ledger.json` 里记过 3 次）。没有到期动作时脚本自己安静结束
 - 想让 GitHub 事件立刻触发，再加 `webhookTrigger`（GitHub App 预设，`manual: false` 与定时并存）。目标仓没连 Cindy 的 GitHub App 时只用 cron。
 

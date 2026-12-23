@@ -1,6 +1,7 @@
 """两条巡检线共用相同的时钟、宿主回执与落盘判据。"""
 import importlib.util
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -267,6 +268,38 @@ class HealthMatrix:
 
 
 class ApproveHealth(HealthMatrix, unittest.TestCase):
+    def test_blocked_once_until_progress(self):
+        script = """
+          import { prWatch } from './reconcile.mjs';
+          const at = min => new Date(min * 60000).toISOString();
+          const ref = 'acme/app#1';
+          const events = [{type:'dispatch', session:'s', at:at(0)}, {type:'blocked', at:at(1)}];
+          const run = {children:[{ref, session:'s', stage:'in_dev', waiting_on:'owner'}]};
+          const facts = {children:[{ref, events}]};
+          const jobs = [30, 31, 32, 62, 92, 93, 94].map(min => {
+            if (min === 32) events.push({type:'blocked', at:at(min)});
+            if (min === 93) events.push({type:'ask_lead', resolves:'question', at:at(min)});
+            return prWatch({...run, at:at(min)}, facts)[0];
+          });
+          console.log(JSON.stringify(jobs));
+        """
+        jobs = json.loads(subprocess.check_output(
+            ["node", "--input-type=module", "-e", script], cwd=SKILLS / "approve-exec/scripts"))
+        self.assertEqual([j["expected"] for j in jobs], [False, True, True, True, True, True, True])
+        sent = []
+        for n, job in enumerate(jobs):
+            self.jobs = [job]
+            now = n * 300
+            self.assertEqual(self.watch(now), 1)
+            batch = self.state()["batch"]
+            actions = self.reply(batch, now + 1)
+            if actions:
+                self.assertEqual([a["action"] for a in actions], ["resume"])
+                self.reply(batch, now + 2, ack="resume", ok=True)
+                sent.append(n)
+        self.assertEqual(sent, [1, 5])
+
+
     tick = load_tick("approve-exec", "reconcile-tick.py")
     title = "转报会话异常"
 
