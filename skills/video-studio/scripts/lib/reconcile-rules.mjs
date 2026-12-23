@@ -513,18 +513,27 @@ function isValidVideoPass(r) {
   return Boolean(r) && r.kind === 'video' && r.result === 'pass' && !isInvalidReport(r) && r.final_review_required !== true;
 }
 
+function currentWorkers(workers) {
+  const latest = new Map();
+  for (const w of workers ?? []) latest.set(w.worker_id || w.session_id, w);
+  return [...latest.values()].filter(w => !w.archived &&
+    !['archived', 'closed', 'replaced', 'inactive', 'released', 'finished', 'removed'].includes(w.status));
+}
+
+function isClip(line, index) {
+  const order = index.orders.get(line.order_id);
+  return CLIP_STEP_RE.test(line.step) && !line.preview && !PREVIEW_STEP_RE.test(line.step)
+    && !index.supersededBy.has(line.order_id) && line.phase !== 'draft' && order?.phase !== 'draft';
+}
+
 function evaluateQc(ctx, index, push) {
   const { film } = ctx;
-  const lateOriginals = new Set([...index.supersededBy.keys()].filter((id) => index.collects.has(id)));
   const shotOwner = new Map((film.shots || []).map((s) => [s.id, s.owner || '']));
 
   // 片段已到、没有验片报告：每个镜头只看最新到达的片段。
   const latestClip = new Map();
   for (const line of index.arrivals) {
-    const step = String(line.step || '');
-    if (!CLIP_STEP_RE.test(step)) continue;
-    if (line.preview === true || PREVIEW_STEP_RE.test(step)) continue; // 预览渲染只有几张图，不是片段
-    if (line.order_id && lateOriginals.has(line.order_id)) continue;
+    if (!isClip(line, index)) continue;
     const t = orderTime(line);
     if (t == null || !line.shot) continue;
     const prev = latestClip.get(line.shot);
@@ -704,7 +713,7 @@ function evaluateWorkers(ctx, index, passed, push) {
   const { film } = ctx;
   if (!Array.isArray(film.workers)) return;
   const registered = new Set();
-  for (const w of film.workers) {
+  for (const w of currentWorkers(film.workers)) {
     if (!w || typeof w !== 'object') continue;
     for (const key of ['session_id', 'worker_id']) {
       const { session } = splitAddress(w[key]);
@@ -723,7 +732,7 @@ function evaluateWorkers(ctx, index, passed, push) {
     note(shot.owner, 'shots', shot.id);
   }
   for (const order of index.orders.values()) {
-    if (index.collects.has(order.order_id) || index.fails.has(order.order_id)) continue;
+    if (index.supersededBy.has(order.order_id) || index.collects.has(order.order_id) || index.fails.has(order.order_id)) continue;
     note(order.owner, 'orders', order.order_id);
   }
   const rule = ruleById('worker_unregistered');
@@ -791,9 +800,24 @@ export function computeDue(snapshot, options = {}) {
 // 只看已登记会话。订单 owner 可能只是旧版自由文本，不能当宿主地址。
 export function filmWatch(film, device, build) {
   if (film.status !== 'active') return [];
-  const { orders, collects, fails, arrivals } = indexOrders(film.orders || []);
+  const lines = film.orders || [];
+  const previews = new Map();
+  for (const line of lines) {
+    if (line.type === 'preview') previews.set(line.segment, line);
+    if (line.type === 'reply' && previews.get(line.segment)?.card === line.card) previews.delete(line.segment);
+  }
+  const index = indexOrders(lines);
+  const { orders, collects, fails, arrivals, supersededBy } = index;
+  // 一张确认卡只约束所列草稿对应的镜头，其他段共用同一账本。
+  const paused = new Set();
+  for (const card of previews.values()) {
+    for (const id of card.drafts ?? []) {
+      const shot = orders.get(id)?.shot || collects.get(id)?.shot;
+      if (shot) paused.add(shot);
+    }
+  }
   const pending = [...orders.values()].filter(o =>
-    isPaidStep(o.step) && !collects.has(o.order_id) && !fails.has(o.order_id));
+    isPaidStep(o.step) && !paused.has(o.shot) && !supersededBy.has(o.order_id) && !collects.has(o.order_id) && !fails.has(o.order_id));
   const decisions = film.approvals?.decisions || [];
   const waiting = (film.approvals?.requests || []).some(r =>
     !decisions.some(d => d.gate === r.gate && d.version >= r.version)) ||
@@ -802,13 +826,20 @@ export function filmWatch(film, device, build) {
   if (waiting) return [];
   const jobs = [];
   const context = `原片目录 ${film.directory || film.codename}；未收付费单 ${pending.map(o => o.order_id).join('、') || '无'}。先查原单回执和素材库，只收取，不重新下单。`;
-  const add = (address, role, expected, route) => {
-    if (address && address !== build) jobs.push({ address, role, device, build, route,
+  const add = (address, role, expected, route, progress, host = device) => {
+    if (address && address !== build) jobs.push({ address, role, device: host, build, route, progress,
       ref: film.codename, context, expected, lead: film.director_session });
   };
-  const open = (film.shots || []).filter(s => !isValidVideoPass(latestReport(qcAttemptsFor(film, s.id))));
-  add(film.director_session, 'director', !pending.length && !open.some(s => s.owner), 'video-lead');
-  for (const w of film.workers || []) {
+  const open = (film.shots || []).filter(s => !paused.has(s.id) && !isValidVideoPass(latestReport(qcAttemptsFor(film, s.id))));
+  const report = s => latestReport(qcAttemptsFor(film, s.id));
+  const waitingFor = s => report(s)?.result === 'pending' ? report(s).awaiting_routes ?? [] : [];
+  const progress = shots => shots.map(s => [s.id, report(s)?.at, report(s)?.result,
+    [...orders.values()].filter(o => o.shot === s.id && !supersededBy.has(o.order_id))
+      .map(o => [o.order_id, collects.has(o.order_id), fails.has(o.order_id)])]);
+  const leadShots = open.filter(s => waitingFor(s).includes('video-lead'));
+  add(film.director_session, 'lead', leadShots.length > 0 || (!previews.size && !pending.length && !open.some(s => s.owner || waitingFor(s).length)),
+    'video-lead', progress(leadShots.length ? leadShots : open));
+  for (const w of currentWorkers(film.workers)) {
     if (!w.managed_by || !w.model_group?.startsWith('video-') || ['lead', 'director'].includes(w.role)) continue;
     const owns = value => [w.worker_id, w.session_id].some(id => {
       const left = splitAddress(value);
@@ -816,15 +847,17 @@ export function filmWatch(film, device, build) {
       return left.session && left.session === right.session &&
         (!left.device || !right.device || left.device === right.device);
     });
-    const work = open.some(s => owns(s.owner));
+    const work = open.filter(s => owns(s.owner));
     const collecting = pending.some(o => owns(o.owner));
     const qc = w.role?.startsWith('qc');
-    const needsQc = qc && arrivals.some(line =>
-      CLIP_STEP_RE.test(line.step) && !line.preview && !PREVIEW_STEP_RE.test(line.step) &&
+    const needsQc = qc && (open.some(s => waitingFor(s).includes(w.model_group)) || arrivals.some(line =>
+      isClip(line, index) &&
       open.some(s => s.id === line.shot) && orderTime(line) != null &&
-      !qcAttemptsFor(film, line.shot).some(r => r.kind !== 'keyframe' && r.at >= orderTime(line)));
-    if (work || collecting || (qc && open.length)) {
-      add(w.session_id || w.worker_id, w.role, qc ? needsQc : !collecting, w.model_group);
+      !qcAttemptsFor(film, line.shot).some(r => r.kind !== 'keyframe' && r.at >= orderTime(line))));
+    if (work.length || collecting || (qc && open.length)) {
+      const expected = qc ? needsQc : !collecting && work.some(s => !waitingFor(s).length);
+      add(w.session_id || w.worker_id, w.role, expected, w.model_group,
+        [progress(qc ? open : work), pending.filter(o => owns(o.owner)).map(o => o.order_id)], w.device || device);
     }
   }
   return jobs;
@@ -842,7 +875,7 @@ export function sessionDecision(digest, job, state = {}) {
   if (digest.queue_paused || digest.queue_block || digest.queued_count > 0) return 'busy';
   if (digest.queued_count !== 0 || digest.queue_paused !== false) return 'missing';
   if (phase === 'idle') return job.expected && !state.idleSent ? 'resume' : 'rest';
-  if (phase === 'usage-limit' || /quota|usage[-_ ]limit|insufficient.balance|unauthori[sz]ed|invalid.api.key|auth.*(fail|expired)|401|额度|账号失效|登录过期/i.test(JSON.stringify(error))) {
+  if (phase === 'usage-limit' || /quota|usage[-_ ]limit|insufficient[-_ ]balance|balance[-_ ]exhausted|unauthori[sz]ed|invalid.api.key|auth.*(fail|expired)|\b401\b|额度|账号失效|登录过期/i.test(JSON.stringify(error))) {
     if (state.reported) return 'hold';
     return digest.suggested_route && !state.switched ? 'switch' : 'report';
   }

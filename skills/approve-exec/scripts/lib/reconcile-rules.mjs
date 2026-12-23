@@ -7,6 +7,7 @@ import { join } from 'node:path';
 // 不看「多久没有评论」（旧续跑脚本按台账写入时间判停滞，误报过 3 次）。
 import { EVENT_MARK_RE, parseEvents } from '../event.mjs';
 import { CHARTER_MARK_RE, baseAllowed, selectCharter, toCharter } from '../charter.mjs';
+import { videoHeader } from './exec-kind.mjs';
 import { authorAllowed } from './github.mjs';
 import {
   containsSensitiveId,
@@ -411,13 +412,26 @@ export function toFacts(data, at, { charter, childOptions } = {}) {
       .map((p) => toPrAt(p, at, { atCapture: at === data.captured_at })).filter(Boolean);
     // 一个子 issue 应该只有一个 PR；多个时取没被关掉的最新一个。
     // 关掉没合的 PR 不算数（标签可能还留着）：只剩这种 PR 时当成没有 PR，阶段由事件决定。
+    const comments = upTo(child.comments);
+    const events = selectChildEvents(comments, child.ref, login, childOpts);
+    const assigned = events.filter(e => ['dispatch', 'withdraw'].includes(e.type)).at(-1);
+    if (assigned?.type === 'dispatch' && videoHeader(child.body ?? '')) {
+      for (const c of comments.filter(c => c.id > assigned.comment_id && authorAllowed(c.user, login))
+        .sort((a, b) => a.id - b.id)) {
+        const marker = String(c.body ?? '').trim();
+        if (['视频等待确认', '视频恢复制作'].includes(marker)) {
+          events.push({ type: marker === '视频等待确认' ? 'video_wait' : 'video_resume', at: c.created_at, comment_id: c.id });
+        }
+      }
+      events.sort((a, b) => a.comment_id - b.comment_id);
+    }
     const pr = prs.filter((p) => !p.closed_unmerged).at(-1) ?? null;
     return {
       ref: child.ref,
       closed,
       closed_at: closed ? child.closed_at : null,
       ...(child.state_reason !== undefined ? { state_reason: child.state_reason } : {}),
-      events: selectChildEvents(upTo(child.comments), child.ref, login, childOpts),
+      events,
       pr,
       ...(child.deps !== undefined ? { deps: child.deps } : {}),
       ...(child.ui_confirm !== undefined ? { ui_confirm: child.ui_confirm } : {}),
@@ -519,6 +533,11 @@ export function isParked(labels) {
   return (labels ?? []).some((label) => (label?.name ?? label) === '批准执行:搁置');
 }
 
+export function videoWaiting(child) {
+  return child.waiting_user || (child.events ?? []).filter(e =>
+    ['dispatch', 'withdraw', 'video_wait', 'video_resume'].includes(e.type)).at(-1)?.type === 'video_wait';
+}
+
 /** 计算章程 max_parallel 的当前占用状态与最近一次名额从满变空的时间（与 batch.mjs in_progress 口径一致）。 */
 export function parallelSlotState(children, charter, at) {
   const limit = Number.isInteger(charter?.max_parallel) ? charter.max_parallel : null;
@@ -536,16 +555,17 @@ export function parallelSlotState(children, charter, at) {
 
   for (const child of children ?? []) {
     const closeMs = child.closed && child.closed_at ? ms(child.closed_at) : NaN;
-    const events = (child.events ?? []).filter((e) => e.type === 'dispatch' || e.type === 'withdraw');
-    if (!child.closed && events.at(-1)?.type === 'dispatch') currentInProgress += 1;
+    const events = (child.events ?? []).filter(e =>
+      ['dispatch', 'withdraw', 'video_wait', 'video_resume'].includes(e.type));
+    if (!child.closed && !videoWaiting(child) && ['dispatch', 'video_resume'].includes(events.at(-1)?.type)) currentInProgress += 1;
 
     let activeStart = null;
     for (const e of events) {
       const tMs = ms(e.at);
       if (Number.isFinite(closeMs) && Number.isFinite(tMs) && tMs > closeMs) break;
-      if (e.type === 'dispatch') {
+      if (e.type === 'dispatch' || e.type === 'video_resume') {
         if (activeStart === null) activeStart = { ms: tMs, iso: e.at ?? null };
-      } else if (e.type === 'withdraw' && activeStart !== null) {
+      } else if (activeStart !== null) {
         if (Number.isFinite(tMs) && (!Number.isFinite(activeStart.ms) || tMs > activeStart.ms)) {
           if (Number.isFinite(activeStart.ms)) addDelta(activeStart.ms, activeStart.iso, 1);
           else baseline += 1;
@@ -622,7 +642,7 @@ export function reconcile(facts) {
       ...(pr?.merge_blockers?.length ? { merge_blockers: pr.merge_blockers } : {}),
       ...(pr?.merge_ready_label_reason ? { merge_ready_label_reason: pr.merge_ready_label_reason } : {}),
     });
-    if (facts.root_closed) continue;
+    if (facts.root_closed || videoWaiting(child)) continue;
     if (s.stage !== 'closed' && s.stage !== 'merged') {
       const requests = (child.events ?? []).filter((event) => event.type === 'ask_lead');
       const answered = new Set(requests.filter((event) => event.resolves).map((event) => event.resolves));
@@ -933,7 +953,7 @@ export function sessionDecision(digest, job, state = {}) {
   if (digest.queue_paused || digest.queue_block || digest.queued_count > 0) return 'busy';
   if (digest.queued_count !== 0 || digest.queue_paused !== false) return 'missing';
   if (phase === 'idle') return job.expected && !state.idleSent ? 'resume' : 'rest';
-  if (phase === 'usage-limit' || /quota|usage[-_ ]limit|insufficient.balance|unauthori[sz]ed|invalid.api.key|auth.*(fail|expired)|401|额度|账号失效|登录过期/i.test(JSON.stringify(error))) {
+  if (phase === 'usage-limit' || /quota|usage[-_ ]limit|insufficient[-_ ]balance|balance[-_ ]exhausted|unauthori[sz]ed|invalid.api.key|auth.*(fail|expired)|\b401\b|额度|账号失效|登录过期/i.test(JSON.stringify(error))) {
     if (state.reported) return 'hold';
     return digest.suggested_route && !state.switched ? 'switch' : 'report';
   }
