@@ -879,15 +879,28 @@ class InboxTests(unittest.TestCase):
                    "VIDEO_STUDIO_SELF_DEVICE": "here", "VIDEO_STUDIO_BUILD_SESSION": "here::build"}
             client = FakeClient()
             reconcile = lambda _now, _env: {"due": [], "films": [], "watch": []}
-            err = subprocess.CalledProcessError(1, ["node"], stderr="Error: 排队快照格式错误\n  at snapshot")
+            err = subprocess.CalledProcessError(
+                1, ["node"],
+                stderr=(
+                    "file:///Users/demo/Project%20ClaudeHome/skills/build-accept/scripts/inbox.mjs:68\n"
+                    "  if (!Array.isArray(items)) throw new Error('排队快照格式错误');\n"
+                    "                                   ^\n\n"
+                    "Error: 排队快照格式错误 '/Users/demo/Project ClaudeHome/data.db'\n"
+                    "    at snapshot (file:///Users/demo/Project%20ClaudeHome/skills/build-accept/scripts/inbox.mjs:68:36)\n"
+                    "Node.js v24.13.0\n"
+                ),
+            )
             with patch.object(vs_tick, "inspect_inbox", side_effect=[err, err, err, "idle", err]):
                 s1 = vs_tick.run_once(client=client, reconcile=reconcile, mode="ring", now=0, directory=root, env=env)
                 self.assertIn("排队快照格式错误", s1["inbox_error"])
+                self.assertNotIn("ClaudeHome", s1["inbox_error"])
+                self.assertNotIn("fil<path>", s1["inbox_error"])
                 self.assertEqual(client.dispatched_to(), [])
                 s2 = vs_tick.run_once(client=client, reconcile=reconcile, mode="ring", now=300, directory=root, env=env)
                 self.assertIn("排队快照格式错误", s2["inbox_error"])
                 self.assertEqual(client.dispatched_to(), ["build"])
                 self.assertIn("排队快照格式错误", client.calls[0][1]["message"])
+                self.assertNotIn("ClaudeHome", client.calls[0][1]["message"])
                 self.assertIn("第 2 轮", client.calls[0][1]["message"])
                 vs_tick.run_once(client=client, reconcile=reconcile, mode="ring", now=600, directory=root, env=env)
                 self.assertEqual(client.dispatched_to(), ["build"])

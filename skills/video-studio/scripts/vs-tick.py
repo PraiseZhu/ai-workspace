@@ -1083,16 +1083,26 @@ def _error_detail(exc):
     detail = ""
     if isinstance(exc, subprocess.CalledProcessError):
         raw = (exc.stderr or exc.stdout or "").strip()
-        for line in raw.splitlines():
-            line = line.strip()
-            if line and not line.startswith(("at ", "Node.js ", "(node:", "(Use ")):
+        lines = [line.strip() for line in raw.splitlines() if line.strip()]
+        for line in lines:
+            if line.startswith("[REJECT]") or (
+                not line.startswith("file://")
+                and re.match(r"^[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]]+\])?:\s+\S", line)
+            ):
                 detail = line
                 break
+        if not detail:
+            for line in lines:
+                if (not line.startswith(("at ", "Node.js ", "(node:", "(Use ", "file://", "[eval]", "Traceback "))
+                        and not re.fullmatch(r"\^+", line)):
+                    detail = line
+                    break
     if not detail:
         text = str(exc).strip()
         detail = text.splitlines()[0].strip() if text else ""
-    detail = re.sub(r"/(?:Users|home|tmp|private|var/folders)/[^\s'\"`]+", "<path>", detail)
-    detail = re.sub(r"[A-Za-z]:[\\/][^\s'\"`]+", "<path>", detail)
+    detail = re.sub(r"file://[^\s'\"`]+", "<path>", detail)
+    detail = re.sub(r"/(?:Users|home|tmp|private|var/folders)/[^\n'\"`，,；;：:()\[\]]+", "<path>", detail)
+    detail = re.sub(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\n'\"`，,；;：:()\[\]]+", "<path>", detail)
     return f"{type(exc).__name__}: {detail[:160]}" if detail else type(exc).__name__
 
 
