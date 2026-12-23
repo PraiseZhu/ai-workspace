@@ -464,3 +464,23 @@ test('保留模板注释且忽略代码中的标题，拒绝重复授权段', ()
     assert.equal(authorizationFromBody(filled + '\n## 授权单\n{"entries":[]}'), null);
   }
 });
+
+test('开工消息携带正文授权，视频说明不被当作修复要求', () => {
+  for (const video of [true, false]) {
+    const fixture = parentFixture();
+    const issue = fixture['api repos/' + REPO + '/issues/10'];
+    issue.title = video ? '[总] 拍片' : '单独执行';
+    const authorization = { entries: [{ repo: REPO, action: 'local-gate', target: 'release/sample' }] };
+    issue.body = (video ? '> 总 issue · 执行类型 视频\n' : '') + '## 授权单\n' + JSON.stringify(authorization);
+    const gh = ghFrom(fixture);
+    const start = startRequest({ root: ROOT, video, device: 'local', acceptor: BUILD, isPublic: false,
+      userWords: '批准执行', gh: args => args[1].includes('sub_issues')
+        ? (video ? [{ body: '> 子 issue · 执行类型 视频' }] : []) : gh(args) });
+    if (video) assert.match(start.message, /film-roll/);
+    const { charter, repair } = parseBuildStart(start.message, LEAD);
+    assert.equal(repair, null);
+    assert.deepEqual(charter.authorization, authorization);
+    write({ gh, rootRef: ROOT, raw: charter });
+    assert.deepEqual(read({ gh, rootRef: ROOT }).charter.authorization, authorization);
+  }
+});

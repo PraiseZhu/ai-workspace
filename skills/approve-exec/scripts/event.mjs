@@ -10,6 +10,7 @@
 //   公共：[--now <ISO>] [--gh-fixture <夹具.json>]
 // 输出：stdout 一行 JSON；exit 0 成功 / 2 拒绝（stderr 写原因）。
 import { isMain, nowIso, parseArgs, sha256 } from './lib/common.mjs';
+import { ghChecksRunner } from './lib/pr-checks.mjs';
 import { parseIssueRef } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readComments } from './lib/github.mjs';
 import {
@@ -108,9 +109,6 @@ export function ciAllVerdict(checks, repo, pr, { pendingAllowed = [] } = {}) {
   const text = String((Array.isArray(res) ? JSON.stringify(res) : res?.stdout) ?? '').trim();
   const list = text.startsWith('[') ? JSON.parse(text) : [];
   if (list.length === 0) return { ok: false, detail: '这个 PR 上没有任何检查，无法确认 CI 全绿' };
-  if (!Array.isArray(res) && res?.status !== 0 && !(res?.status === 8 && list.some(c => c.bucket === 'pending'))) {
-    return { ok: false, detail: '读取 CI 失败' };
-  }
   const allowed = new Set(pendingAllowed);
   const pendingAll = list.filter((c) => c.bucket === 'pending').map((c) => c.name);
   const pending = pendingAll.filter((n) => !allowed.has(n));
@@ -118,6 +116,9 @@ export function ciAllVerdict(checks, repo, pr, { pendingAllowed = [] } = {}) {
   const bad = list.filter((c) => !['pass', 'skipping', 'pending'].includes(c.bucket)).map((c) => `${c.name}=${c.bucket}`);
   if (bad.length) return { ok: false, detail: `有检查没过：${bad.join('、')}` };
   if (pending.length) return { ok: false, detail: `还有 ${pending.length} 项检查在跑：${pending.join('、')}` };
+  if (!Array.isArray(res) && res?.status !== 0 && !(res?.status === 8 && list.some(c => c.bucket === 'pending'))) {
+    return { ok: false, detail: '读取 CI 失败' };
+  }
   // 只剩名单里的检查、其他检查一项都还没跑完（还没出现或刚开始）时不放行：不能把「什么都没跑完」当成全绿（#122 单审 P2）。
   if (tolerated.length && list.length === tolerated.length) {
     return { ok: false, detail: `除了 ${tolerated.join('、')} 之外还没有任何检查跑完，无法确认 CI 全绿` };
@@ -141,7 +142,7 @@ export function validSelfCheck(note) {
 
 // emit
 
-export function emit({ gh, type, itemRef, pr = null, head = null, session = null, title = null, note = null, route = null, resolves = null, now = nowIso() }) {
+export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, session = null, title = null, note = null, route = null, resolves = null, now = nowIso() }) {
   if (!EVENT_TYPES.includes(type)) reject(`--type 只能是 ${EVENT_TYPES.join(' / ')}（当前：${type ?? '空'}）`);
   const { repo, ref } = parseIssueRef(itemRef);
   if (NEEDS_PR_HEAD.includes(type)) {
@@ -158,7 +159,7 @@ export function emit({ gh, type, itemRef, pr = null, head = null, session = null
   if (route !== null) {
     if (type !== 'dispatch' || !route || typeof route !== 'object' || Array.isArray(route)
       || !['agent', 'model', 'kind'].every((key) => typeof route[key] === 'string' && route[key].trim())
-      || !['codex', 'claude-code', 'pi', 'acp'].includes(route.agent) || !['界面', '逻辑', '混合'].includes(route.kind)
+      || !['codex', 'claude-code', 'pi', 'acp'].includes(route.agent) || !['界面', '逻辑', '混合', '视频'].includes(route.kind)
       || !Number.isSafeInteger(route.route_index) || route.route_index < 0
       || Object.keys(route).some((key) => !['agent', 'model', 'kind', 'route_index'].includes(key))) {
       reject('dispatch route 要含 agent、model、kind 和非负整数 route_index');
@@ -171,7 +172,7 @@ export function emit({ gh, type, itemRef, pr = null, head = null, session = null
     const current = () => gh(['api', `repos/${repo}/pulls/${pr}`])?.head?.sha;
     if (current() !== head) reject('PR head 已变，请对当前提交重做');
     if (type !== 'self_check') {
-      const ci = ciAllVerdict(gh, repo, pr);
+      const ci = ciAllVerdict(checks, repo, pr);
       if (!ci.ok) reject(`CI 未通过，不登记审查或 e2e：${ci.detail}`);
       if (current() !== head) reject('检查期间 PR head 已变，请重新派审查和 e2e');
     }
@@ -218,7 +219,7 @@ export function main(argv = process.argv.slice(2)) {
   try {
     let out;
     if (cmd === 'emit') {
-      out = emit({ gh, type: str('type'), itemRef: args.item, pr: args.pr === undefined ? null : Number(args.pr), head: str('head'), session: str('session'), title: str('title'), note: str('note'), resolves: str('resolves'), now: str('now') ?? nowIso() });
+      out = emit({ gh, checks: ghChecksRunner(str('gh-fixture')), type: str('type'), itemRef: args.item, pr: args.pr === undefined ? null : Number(args.pr), head: str('head'), session: str('session'), title: str('title'), note: str('note'), resolves: str('resolves'), now: str('now') ?? nowIso() });
     } else if (cmd === 'list') out = list({ gh, itemRef: args.item });
     else reject(`子命令只能是 emit / list（当前：${cmd ?? '空'}）`);
     process.stdout.write(`${JSON.stringify(out)}\n`);

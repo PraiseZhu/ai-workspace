@@ -2175,3 +2175,23 @@ for (const malformed of ['总单冒充分段', '第二行隐藏视频']) {
     assert.throws(() => briefOf(f), /视频/);
   });
 }
+
+test('视频段接手单个 PR，父单忽略大小写，Neon 主控不能同模派发', () => {
+  const fixture = earlyFixture();
+  fixture[commentsKey(11)] = [];
+  const child = fixture['api repos/' + REPO + '/issues/11'];
+  child.body = childBody().replace('并行组', '执行类型 视频 · 并行组').replace(REPO, REPO.toUpperCase());
+  const run = ghFrom(fixture);
+  const gh = Object.assign(args => run(args.map(arg => arg.replace(REPO.toUpperCase(), REPO))), run);
+  const { repoDir } = writeFixture({});
+  fixture['api repos/' + REPO + '/issues/10'].body = '> 总 issue · 执行类型 视频';
+  fixture['api repos/' + REPO + '/issues/10/sub_issues?per_page=100'] = [child];
+  const args = { gh, root: ref(10), itemRef: ref(11), lead: 'lead', leadDevice: M3_MAX, repoDir, project: repoDir, now: NOW };
+  assert.throws(() => brief({ ...args, leadDigest: leadReceipt('lead', 'acp', 'gemini-4-neon'), gptAvailable: true }), /视频制作/);
+  const item = stateOf(batchStatus({ gh, issueRef: ref(10) }), 11);
+  assert.equal(item.state, 'needs_owner', item.reason);
+  assert.equal(brief(args).request.model_group, 'video-make');
+  const route = { agent: 'codex', model: 'gpt-test', kind: '视频', route_index: 0 };
+  claim({ gh, itemRef: ref(11), session: 'film', title: '制作丨1107', route, now: NOW });
+  assert.equal(stateOf(batchStatus({ gh, issueRef: ref(10) }), 11).state, 'in_progress');
+});

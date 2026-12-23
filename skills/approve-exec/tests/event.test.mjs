@@ -303,3 +303,14 @@ test('#476 登记前或检查期间换提交，两种审测登记均不写评论
     }
   }
 });
+
+test('视频派发回读，检查退出码 1 和 8 保留失败与等待详情', () => {
+  const gh = ghFrom(eventFixture());
+  const route = { agent: 'codex', model: 'gpt-test', kind: '视频', route_index: 0 };
+  emit({ gh, type: 'dispatch', itemRef: A, session: 'film', route, now: NOW });
+  assert.deepEqual(list({ gh, itemRef: A }).events.at(-1).route, route);
+  for (const [status, bucket, error] of [[1, 'fail', /unit=fail/], [8, 'pending', /在跑.*unit/], [1, 'pass', /读取 CI 失败/]]) {
+    const checks = () => ({ status, stdout: JSON.stringify([{ name: 'unit', bucket }]) });
+    assert.throws(() => emit({ gh, checks, type: 'verdict_pass', itemRef: A, pr: 5, head: HEAD, now: NOW }), error);
+  }
+});

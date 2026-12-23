@@ -63,3 +63,18 @@ test('经验证的 Muse 与 Opus 回执顺序可交换，不接受未验证的�
   input.judges[0].current_route.model = 'meta/muse-ember';
   assert.throws(() => papers(input), /Muse/);
 });
+
+test('题面逐项核对且排除局部与占位图，清单隔离并绑定票据', () => {
+  const input = sample();
+  for (const points of [[], null, [' '], [2], 'x']) assert.throws(() => papers({ ...input, points }), /points/);
+  input.points = ['角标', '分割线'];
+  const [a, b] = papers(input);
+  for (const word of ['逐项核对', '截断', '状态不对应', '未拍到', '只拍局部', '非真机', '占位图', 'readable: false', '严禁判 match: true', 'location'])
+    assert.ok(a.question.includes(word));
+  a.points.pop();
+  assert.deepEqual(b.points, ['角标', '分割线']);
+  assert.deepEqual(input.points, b.points);
+  assert.equal(judge(input).result, '没验');
+  input.points.reverse();
+  assert.notEqual(papers(input)[0].ticket, b.ticket);
+});

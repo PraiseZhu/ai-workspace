@@ -534,7 +534,7 @@ test('orca-model-routing locks praise-review-light boundary and zero-accuracy-lo
     for (const id of ['praise-build', 'praise-decide-opus', 'praise-write-gpt', '-agy']) assert.ok(doc.includes(id));
   }
   for (const doc of [routing, codex, claudeDoc]) {
-    assert.match(doc, /Claude 只给 BUILD 主会话和 lead（`praise-decide`(?:、`praise-decide-opus`)?）用/);
+    assert.match(doc, /Claude 只给 BUILD 主会话和 lead（`praise-decide`、`praise-decide-opus`、`video-lead`）用/);
     assert.doesNotMatch(doc, /PC Opus 提前/);
     assert.doesNotMatch(doc, /Cindy AI 只用国模|Cindy AI（`xd`）只用国模/);
   }

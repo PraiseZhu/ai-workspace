@@ -12,7 +12,7 @@ const digest = (session_id, harness, model) => ({ ok: true, session_id, current_
 test('代看接入预检和验收，自己看、三层失败、失效答卷都不能放行', () => {
   const image = 'https://example.org/screen';
   const visual = {
-    author: digest('writer', 'codex', 'gpt-test'), images: [image],
+    author: digest('writer', 'codex', 'gpt-test'), images: [image], points: ['角标'],
     judges: [digest('first', 'cc', 'claude-opus-5-6'), digest('second', 'pi', 'meta/muse-ember-1.1')],
   };
   const [paper] = papers({ ...visual, id: item.id, revision });
@@ -88,4 +88,12 @@ test('同单存在失败或待手测项时不交后台，手测确认关单后�
   assert.equal(submit('不通过').background_observations, undefined);
   assert.equal(submit('人工手测').background_observations, undefined);
   assert.deepEqual(confirmManual(gh, root, writer).background_observations, [{ id: 'SC1', observe: '核对下一条' }]);
+});
+
+test('自动化需求引用我自己看不拦截，手工层和视觉证据仍拦截', () => {
+  const check = (layer, row) => acceptanceEvidence({ ...item, layer, text: '文案包含我自己看' }, { result: '通过', ...row }, revision, now);
+  for (const layer of ['unit', 'static']) assert.deepEqual(check(layer), {});
+  for (const row of [{ compare: 'review' }, { visual: {} }, { evidence_kind: 'visual' }])
+    assert.throws(() => check('unit', row), /我自己看/);
+  assert.throws(() => check('paid'), /我自己看/);
 });

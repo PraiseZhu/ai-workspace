@@ -48,3 +48,11 @@ test('区分仓库同号、总单链接和带仓名的 PR', () => {
   assert.match(page, /没找过用户 .*67%（2\/3）/);
   assert.match(scorecard({ roots, questions: [questions[2]], mivo }), /未归属.*1$/);
 });
+
+test('PR 须独立成词，拒绝溢出日期和后续损坏的裁决', () => {
+  const calculate = row => scorecard({ roots: [row], mivo: [], questions: [{ text: 'APR #1', at: at(2) }] });
+  assert.match(calculate(roots[0]), /未归属.*无$/);
+  for (const openedAt of ['12/22/2026', '2026-02-30T00:00:00Z', '2026-12-01T24:00:00Z'])
+    assert.throws(() => calculate({ ...roots[0], openedAt }), /时间/);
+  assert.throws(() => calculate({ ...roots[0], decisions: [fail, { at: at(3) }] }), /结论/);
+});

@@ -1,7 +1,7 @@
 import { resolveRepoDirs } from '../../approve-exec/scripts/closeout-preflight.mjs';
 import { readRepoCard, productAuthor, runProductCheck, withProductTree } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { createHash } from 'node:crypto';
-import { videoHeader } from '../../approve-exec/scripts/lib/exec-kind.mjs';
+import { videoType } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { join, resolve, basename } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -12,7 +12,7 @@ import { decideAuthorization, baseAllowed, CHARTER_MARK_RE, selectCharter } from
 import { deviceAliasForId, isRawAddress, parseLeadSessionRef } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { DEFAULT_OWNER, getInstallationToken } from '../../approve-exec/scripts/lib/app-token.mjs';
-import { ghRunner, readComments, readIssue, readIssueComments, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
+import { ghAppEnv, ghRunner, readComments, readIssue, readIssueComments, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, findUiConfirmComment, LAYER_LEVEL, MANUAL_LAYERS, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections, toScList } from '../../approve-exec/scripts/lib/issue.mjs';
 import {
   CLOSEOUT_STEPS,
@@ -615,9 +615,10 @@ export function acceptanceEvidence(item, row, revision, now, authorization) {
   if (row.result === '不通过') return extra;
   if (row.compare === 'fail' || row.visual?.compare === 'fail') throw new Error(id + ' 三层比对失败，必须退回');
   if (row.result === '人工手测') return extra;
-  if (text.includes('我自己看')) throw new Error(id + ' 我自己看，只能填人工手测或不通过');
+  const visual = isVisualOnly(item.layer, text) || row.compare === 'review' || row.visual || row.evidence_kind === 'visual';
+  if (text.includes('我自己看') && (visual || MANUAL_LAYERS.includes(item.layer))) throw new Error(id + ' 我自己看，只能填人工手测或不通过');
   if (row.compare !== undefined && !['pass', 'review', 'none'].includes(row.compare)) throw new Error(id + ' 未知比对状态');
-  if (isVisualOnly(item.layer, text) || row.compare === 'review' || row.visual || row.evidence_kind === 'visual') {
+  if (visual) {
     if (row.result !== '通过' || row.evidence_kind !== 'visual' || !row.visual ||
         !['review', 'pass', 'none'].includes(row.compare)) {
       throw new Error(id + '（证据：看画面）缺双人代看结论，只能填人工手测或不通过');
@@ -855,7 +856,7 @@ export function handoffCloseout(handoff) {
   }
 }
 
-export function apply(gh, ref, input, writer = appWriter) {
+export function apply(gh, ref, input, writer = appWriter, videoGh = gh) {
   const now = Date.now();
   const report = snapshot(gh, ref);
   checkProductDecisions(report);
@@ -896,7 +897,11 @@ export function apply(gh, ref, input, writer = appWriter) {
   const result = failed.length ? '不通过' : manual.length ? '待人工手测' : postLaunch.length ? '待上线后核' : '通过';
   // allow_auto_evidence 由 (layer, text) 派生，不计入 decision，保持与旧版未完结评论的重试幂等兼容
   const scDecision = rows.map(({ allow_auto_evidence: _ignored, ...rest }) => rest);
-  const decision = hashObject(audit.length ? { sc: scDecision, audit } : scDecision);
+  const video = videoType(report.root.issue.body, report.root.repo);
+  const archive = video && result === '通过' && input.video ? {
+    tag: input.video.tag, asset: basename(input.video.file ?? ''), sha256: input.video.sha256,
+  } : null;
+  const decision = hashObject(archive ? { sc: scDecision, audit, archive } : audit.length ? { sc: scDecision, audit } : scDecision);
   const latest = report.verdicts.at(-1);
   const retry = latest?.revision === report.revision && latest.decision === decision;
   const number = retry ? latest.number : (latest?.number ?? 0) + 1;
@@ -906,6 +911,7 @@ export function apply(gh, ref, input, writer = appWriter) {
   if (result === '通过' && observations.length) reply.background_observations = observations;
   const path = issuePath(report.root);
   if (report.root.issue.state === 'closed' && retry && result === '通过') {
+    if (archive) reply.archive = archive;
     const checks = new Map(rows.map((row) => [row.id, true]));
     const marked = markScs(report.root.issue.body, report.scope.heading, checks);
     if (marked !== report.root.issue.body) {
@@ -926,10 +932,11 @@ export function apply(gh, ref, input, writer = appWriter) {
     throw new Error(`总 issue 未就绪，需等待子 issue 和关联 PR 关闭${extra}`);
   }
 
-  if (result === '通过' && videoHeader(report.root.issue.body)) {
+  if (result === '通过' && video) {
     if (input?.video?.repo !== report.root.repo) throw Error('视频归档仓不匹配');
-    const archive = finalVideo(input.video, args => execFileSync('gh', args, {maxBuffer:1024 ** 3}));
-    if (!archive.close) return archive;
+    const final = finalVideo(input.video, videoGh);
+    if (!final.close) return final;
+    reply.archive = final.archive;
   }
 
   let repair;
@@ -954,6 +961,7 @@ export function apply(gh, ref, input, writer = appWriter) {
     const body = [
       `[BUILD] 总 issue 验收 · 第 ${number} 次：${result}`,
       ...rows.map(formatResultLine),
+      ...(archive ? ['视频归档 tag=' + archive.tag + ' asset=' + archive.asset + ' SHA256=' + archive.sha256] : []),
       ...audit.map((row) => row.override
         ? formatAuditOverride({ pr: row.override_pr, reason: row.override_reason, evidence: row.override_evidence })
         : formatResultLine(row)),
@@ -981,9 +989,18 @@ export function apply(gh, ref, input, writer = appWriter) {
   return { ...reply, state, ...(shouldCleanupLead ? { lead_cleanup: leadCleanupOf(report.lead) } : {}) };
 }
 
+function manualSummary(latest) {
+  const reply = {};
+  const observations = [...latest.comment.body.matchAll(/^- (SC\d+) 通过：.*后台观察（仅异常通知）(.+)$/gm)]
+    .map(([, id, observe]) => ({ id, observe }));
+  if (observations.length) reply.background_observations = observations;
+  if (/^- SC\d+ 通过：.*，图组 [a-f0-9]{64}(?=。|$)/m.test(latest.comment.body)) reply.visual_summary = true;
+  return reply;
+}
+
 export function confirmManual(gh, ref, writer = appWriter) {
   const report = snapshot(gh, ref);
-  if (videoHeader(report.root.issue.body)) throw Error('视频须通过 apply 核验成片和发布附件后关单');
+  if (videoType(report.root.issue.body, report.root.repo)) throw Error('视频须通过 apply 核验成片和发布附件后关单');
   const latest = report.verdicts.at(-1);
   if (latest?.result !== '待人工手测') throw new Error('没有当前的待人工手测验收评论');
   if (!report.ready || latest.revision !== report.revision) throw new Error('验收依据已变化，需要重新验收后确认手测');
@@ -993,9 +1010,7 @@ export function confirmManual(gh, ref, writer = appWriter) {
   }
   // 处理上一轮在写评论后中断的重试。待人工手测表示其它项均已通过。
   const reply = { root: report.root.ref, state: 'closed', lead_cleanup: leadCleanupOf(report.lead) };
-  const observations = [...latest.comment.body.matchAll(/^- (SC\d+) 通过：.*后台观察（仅异常通知）(.+)$/gm)]
-    .map(([, id, observe]) => ({ id, observe }));
-  if (observations.length) reply.background_observations = observations;
+  Object.assign(reply, manualSummary(latest));
   const checks = new Map(report.scope.items.map(({ id }) => [id, true]));
   const body = markScs(report.root.issue.body, report.scope.heading, checks);
   if (report.root.issue.state === 'closed') {
@@ -1192,7 +1207,7 @@ export function formatWaiveComment({
 
 export function waiveManual(gh, ref, { writer = appWriter, decision, now = new Date() } = {}) {
   const report = snapshot(gh, ref);
-  if (videoHeader(report.root.issue.body)) throw Error('视频须通过 apply 核验成片和发布附件后关单');
+  if (videoType(report.root.issue.body, report.root.repo)) throw Error('视频须通过 apply 核验成片和发布附件后关单');
   const latest = report.verdicts.at(-1);
   if (latest?.result !== '待人工手测') throw new Error('没有当前的待人工手测验收评论');
   if (!report.ready || latest.revision !== report.revision) throw new Error('验收依据已变化，需要重新验收后免测关闭');
@@ -1213,6 +1228,7 @@ export function waiveManual(gh, ref, { writer = appWriter, decision, now = new D
         state: 'closed',
         comment_url: existingWaive.html_url,
         verdict_url: latest.comment.html_url,
+        ...manualSummary(latest),
         waived: manualItems,
         passed: passedItems,
         lead_cleanup: leadCleanupOf(report.lead),
@@ -1247,6 +1263,7 @@ export function waiveManual(gh, ref, { writer = appWriter, decision, now = new D
     state: 'closed',
     comment_url: commentUrl,
     verdict_url: latest.comment.html_url,
+    ...manualSummary(latest),
     waived: manualItems,
     passed: passedItems,
     lead_cleanup: leadCleanupOf(report.lead),
@@ -1778,7 +1795,11 @@ if (isMain(import.meta.url)) {
       : ghRunner(null, { owner: repo.split('/')[0], timeout: () => 30_000 });
     const writer = cli.ghFixture ? fixtureWriter(cli.ghFixture) : appWriter;
     let result;
-    if (cli.mode === 'apply') result = apply(gh, ref, JSON.parse(readFileSync(cli.applyPath, 'utf8')), writer);
+    if (cli.mode === 'apply') result = apply(gh, ref, JSON.parse(readFileSync(cli.applyPath, 'utf8')), writer,
+      cli.ghFixture ? gh : args => execFileSync('gh', args, {
+        env: ghAppEnv(repo.split('/')[0], { write: args[1] === 'upload', permissions: { contents: args[1] === 'upload' ? 'write' : 'read' } }),
+        timeout: 120_000, maxBuffer: 1024 ** 3, stdio: ['ignore', 'pipe', 'pipe'],
+      }));
     else if (cli.mode === 'waive') {
       result = waiveManual(gh, ref, {
         writer,
@@ -1802,18 +1823,19 @@ if (isMain(import.meta.url)) {
 export function finalVideo({sha256, verdict, delivery, reply, repo, tag, file}, gh) {
   if (!/^[0-9a-f]{64}$/.test(sha256) || verdict?.role !== 'BUILD' ||
       verdict.result !== 'pass' || verdict.sha256 !== sha256) throw Error('等待 BUILD 终验');
-  if (!delivery) return {send:true, final:{video:file,sha256}};
-  if (delivery.ok !== true || delivery.sha256 !== sha256 || reply?.role !== 'user' ||
-      !reply.message_id || reply.decision !== '通过' || reply.sha256 !== sha256) throw Error('等待成片送达及用户确认');
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || typeof tag !== 'string' || !/^[\w][\w.-]*$/.test(tag) ||
       String(gh(['repo','view',repo,'--json','visibility','-q','.visibility'])).trim() !== 'PRIVATE') throw Error('只允许私有仓');
   const digest = bytes => createHash('sha256').update(bytes).digest('hex');
   if (digest(readFileSync(file)) !== sha256) throw Error('原片已变更');
   const name = basename(file);
   if (!/^\w[\w.-]*\.mp4$/.test(name)) throw Error('请使用安全的附件名');
-  const release = JSON.parse(gh(['release','view',tag,'-R',repo,'--json','assets']));
+  if (!delivery) return {send:true, final:{video:file,sha256}};
+  if (delivery.ok !== true || delivery.sha256 !== sha256 || reply?.role !== 'user' ||
+      !reply.message_id || reply.decision !== '通过' || reply.sha256 !== sha256) throw Error('等待成片送达及用户确认');
+  const data = gh(['release','view',tag,'-R',repo,'--json','assets']);
+  const release = data?.assets ? data : JSON.parse(data);
   if (!release.assets.some(a => a.name === name)) gh(['release','upload',tag,resolve(file),'-R',repo]);
   const bytes = gh(['release','download',tag,'-R',repo,'-p',name,'-O','-']);
   if (digest(bytes) !== sha256) throw Error('附件校验失败');
-  return {archive:true, close:true, sha256};
+  return {archive: { tag, asset: name, sha256 }, close:true, sha256};
 }

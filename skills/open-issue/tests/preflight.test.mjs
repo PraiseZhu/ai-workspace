@@ -98,3 +98,16 @@ test('不做和分工跳过整个缩进列表，再遇同级做项恢复扫描',
   lines.push('- 做：', '  - `.github/ci/inside`');
   assert.equal(inspect('example/demo#1', {}, read)[0].result, '要用户点');
 });
+
+test('通过软链执行预检也拒绝错误仓名', async t => {
+  const { symlinkSync } = await import('node:fs');
+  const { spawnSync } = await import('node:child_process');
+  mkdirSync('_tmp', { recursive: true });
+  const dir = mkdtempSync('_tmp/preflight-link-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const link = dir + '/entry.mjs';
+  symlinkSync(new URL('../scripts/preflight.mjs', import.meta.url), link);
+  const run = spawnSync(process.execPath, [link, 'invalid'], { encoding: 'utf8' });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /请指定 owner/);
+});

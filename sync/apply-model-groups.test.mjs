@@ -1139,6 +1139,7 @@ test('video definition: allows any non-Claude xd source listed in visionVerified
   });
   assert.throws(() => validateVideoRoutesSpec(withAgyClaude, SPEC), /视频路由禁止使用 Claude \/ anthropic/);
 
+  assert.equal(VIDEO.routes.find(r => r.id === 'video-lead').reservePercent, 30);
   // merged / tier / reservePercent validation on video routes
   const badVideoTier = structuredClone(VIDEO);
   badVideoTier.routes[0].candidates[0].tier = 'bogus';

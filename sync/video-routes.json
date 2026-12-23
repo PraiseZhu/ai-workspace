@@ -62,6 +62,7 @@
     },
     {
       "id": "video-lead",
+      "reservePercent": 30,
       "name": "Video Lead",
       "note": "主控验收，制作使用 Neon 时只用 Opus。",
       "strategy": "order",

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildPack } from '../scripts/onboarding-pack.mjs';
@@ -24,6 +24,16 @@ test('五份来源缺一不可，超限和疑似身份信息不落盘，重建�
     assert.throws(() => buildPack(...files, output), error);
     assert.equal(existsSync(output), false);
   }
+  for (const value of ['@name', 'user@example.org', 'fd00::1', '2001:db8::2']) {
+    writeFileSync(files[2], value);
+    assert.throws(() => buildPack(...files, output), /脱敏/);
+  }
+  writeFileSync(files[2], '单个 @ 与 fc: 说明');
+  assert.throws(() => buildPack(...files, files[0]), /覆盖/);
+  const folder = join(dir, 'folder');
+  mkdirSync(folder);
+  assert.throws(() => buildPack(...files, folder), /rename/);
+  assert.deepEqual(readdirSync(dir).filter(name => name.startsWith('folder.')), []);
   for (const task of ['待审', '已验收']) {
     writeFileSync(files[2], task);
     buildPack(...files, output);
