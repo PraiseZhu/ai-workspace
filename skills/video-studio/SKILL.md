@@ -88,3 +88,7 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
   - `paths.video_library`（环境变量 `VIDEO_STUDIO_LIB_DIR` 优先）
   - `paths.video_approvals`（环境变量 `VIDEO_STUDIO_APPROVALS_DIR` 优先）
   - `device_ids["m4-pro"]`（导演会话所在设备）
+
+## 开拍分段
+
+新片从 film-roll 交接。按 [下单](docs/orders.md#分段草稿与升档) 登记 480P 草稿，主控按 [送达](docs/accept.md#从本人当前对话送达) 发卡。点头后按草稿号升档。分段由主控验收，成片由 BUILD 终验。

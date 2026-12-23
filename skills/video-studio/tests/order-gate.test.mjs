@@ -777,3 +777,50 @@ test('#478 复审 改大小写或空白不算换返修方案', () => {
   assert.throws(() => assertRepairStrategy([row, { ...row, video_model: 'minimax-h3' }], next),
     err => err.ruleCode === 'CHANGE_METHOD');
 });
+
+import { draftAction, validateOrderGate } from '../scripts/lib/orders.mjs';
+
+test('草稿 480P，确认与升档按段和版本核对，十天提醒一次，十四天拒绝', () => {
+  const tmp = createTempEnv('draft-test-');
+  try {
+    const {filmDir:dir,signing} = setupCompliantVideoFixture(tmp.root,tmp.env);
+    const day = 86400000;
+    assert.throws(() => validateOrderGate(dir,{step:'video',segment:'1',resolution:'1080p'},{env:tmp.env}), /480P/);
+    for (const row of [
+      {type:'order',phase:'draft',step:'video',service:'mivo',video_model:'minimax-h3',shot:'S06',segment:'1',order_id:'d',duration_sec:5,created_at:new Date(0).toISOString()},
+      {type:'collect',order_id:'d'}, {type:'preview',drafts:['d'],card:'sample',segment:'1'},
+    ]) appendOrderRecord(dir,row);
+    const act = (action, days, more = {}) => draftAction(dir,action,{draft:'d',order:'up',...more},days*day,{env:tmp.env,pubPath:signing.pubPath});
+    assert.equal(act('remind',9),null);
+    assert.equal(act('remind',10).draft_id,'d');
+    assert.equal(act('remind',11),null);
+    assert.throws(() => act('upgrade',11),/通过/);
+    const reply = {role:'user',segment:'1',message_id:'demo',card:'sample',decision:'通过'};
+    assert.throws(() => act('reply',11,{reply:{...reply,segment:'2'}}),/确认卡/);
+    act('reply',11,{reply:{...reply,decision:'要改',redo:['S06']}});
+    assert.throws(() => act('upgrade',11),/通过/);
+    appendOrderRecord(dir,{type:'preview',drafts:['d'],card:'updated',segment:'1'});
+    act('reply',11,{reply:{...reply,card:'updated',message_id:'again'}});
+    assert.throws(() => act('upgrade',14),/重出/);
+    const up = act('upgrade',12);
+    assert.deepEqual(up.payload,{draft_id:'d'});
+    assert.equal(up.order.duration_sec,5);
+    assert.throws(() => act('upgrade',12,{order:'again'}),/重复/);
+  } finally { tmp.cleanup(); }
+});
+
+test('升档不能透支有限视频预算', () => {
+  const tmp = createTempEnv('budget-upgrade-');
+  try {
+    const {filmDir:dir,signing} = setupCompliantVideoFixture(tmp.root,tmp.env);
+    for (const row of [
+      {type:'order',phase:'draft',step:'video',service:'mivo',video_model:'minimax-h3',shot:'S06',segment:'1',
+        order_id:'d',duration_sec:5,created_at:new Date().toISOString()},
+      {type:'collect',order_id:'d',actual_duration_sec:49},
+      {type:'preview',drafts:['d'],card:'sample',segment:'1'},
+      {type:'reply',decision:'通过',segment:'1',card:'sample'},
+    ]) appendOrderRecord(dir,row);
+    assert.throws(() => draftAction(dir,'upgrade',{draft:'d',order:'up'},Date.now(),
+      {env:tmp.env,pubPath:signing.pubPath}),e => e.ruleCode === 'NO_BUDGET');
+  } finally { tmp.cleanup(); }
+});

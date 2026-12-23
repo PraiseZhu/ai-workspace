@@ -5,7 +5,7 @@ import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
 import { parseHeader, parseIssueRef, PlanError, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
 import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
-import { normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
+import { videoBatch, normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { leadSessionTitle, sessionTitle } from '../../approve-exec/scripts/lib/session-title.mjs';
 import { BUILD_ACCEPTOR_REF, isBuildAcceptorRef, isKnownPublicRepo, isPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
@@ -68,17 +68,11 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
   const getClient = () => (client ??= ghRunner(null, { owner: repo.split('/')[0], timeout: () => 30_000 }));
   let issue;
   const loadIssue = () => (issue ??= readIssue(getClient(), repo, number));
-  let issueTitle = rootTitle;
-  let title;
-  if (name !== undefined) {
-    if (rootTitle === undefined && execKind != null) issueTitle = loadIssue()?.title ?? '';
-    title = leadSessionTitle({ ref, number, title: rootTitle ?? '' }, timestamp, { name });
-  } else {
-    if (issueTitle === undefined) {
-      issueTitle = loadIssue()?.title ?? '';
-    }
-    title = leadSessionTitle({ ref, number, title: issueTitle }, timestamp);
-  }
+  // 仅离线生成标题的调用不连接 GitHub。实际派发即使指定名称也要读取正文。
+  const offline = !gh && rootTitle !== undefined;
+  if (!offline) loadIssue();
+  const issueTitle = rootTitle ?? issue?.title ?? '';
+  let title = leadSessionTitle({ ref, number, title: issueTitle }, timestamp, { name });
   const isParentTitle = /^(?:\[总\]|【总】)/.test(String(issueTitle ?? ''));
   const nameWithoutTitle = name !== undefined && rootTitle === undefined && execKind == null;
   const subs = childCount === 0 || (rootTitle !== undefined && !gh && childCount === undefined) ? [] : readSubIssues(getClient(), repo, number);
@@ -106,7 +100,15 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
   if (standalone) {
     title = sessionTitle({ ref, number, title: issueTitle }, timestamp, { name });
   }
-  const modelGroup = standalone
+  const video = videoBatch(issue?.body, subs.map(child => child.body), repo);
+  if (normalizedKind && (normalizedKind === '视频') !== video) throw new Error('不能跨视频类型覆盖派单');
+  if (video) {
+    if (standalone || !isParentTitle) throw new Error('视频只接完整视频总单');
+    if (repoPublic || isKnownPublicRepo(repo) ||
+        (isPublic !== false && getClient()(['api', 'repos/' + repo])?.private !== true))
+      throw new Error('视频只接已核实的私有仓');
+  }
+  const modelGroup = video ? 'video-lead' : standalone
     ? (normalizedKind === '逻辑' ? 'praise-write-logic' : 'praise-write-ui')
     : (needsOpus ? 'praise-decide-opus' : 'praise-decide');
   const pinAction = {
@@ -136,6 +138,7 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
       `批准执行 ${ref}`,
       `章程：${JSON.stringify(charter)}`,
       `用户原话：${userWords}`,
+      ...(video ? ['按 film-roll 并行制作，分段草稿由主控直接送用户，成片交 BUILD。'] : []),
       BUILD_DISPATCH_FOOTER,
     ].join('\n'),
     ...(followupMessage ? { followup_message: followupMessage } : {}),
@@ -177,7 +180,7 @@ if (isMain(import.meta.url)) {
       ...(values.name !== undefined ? { name: values.name } : {}),
       ...(values.kind !== undefined ? { execKind: values.kind } : {}),
       ...(gh ? { gh } : {}),
-      isPublic: cliIsPublic,
+      isPublic: cliIsPublic || undefined,
       ...(values.now !== undefined ? { now: values.now } : {}),
     }), null, 2));
   } catch (error) {

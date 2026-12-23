@@ -1,4 +1,4 @@
-import { assembleFilm } from '../lib/assemble.mjs';
+import { assembleFilm, previewSegment } from '../lib/assemble.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
 export const summary = '按剪辑表拼接 ProRes 422 HQ 母版与 H.264 交付版（只用配乐轨，按契约裁帧）';
@@ -22,6 +22,10 @@ export async function run(argv, ctx = {}) {
     }
   }
 
+  if (flags.segment) {
+    console.log(JSON.stringify(await previewSegment(flags.film, flags.board, flags.segment)));
+    return EXIT_CODES.OK;
+  }
   const result = assembleFilm({
     filmDir: flags.film,
     edlPath: flags.edl,

@@ -1,6 +1,8 @@
 import { resolveRepoDirs } from '../../approve-exec/scripts/closeout-preflight.mjs';
 import { readRepoCard, productAuthor, runProductCheck, withProductTree } from '../../approve-exec/scripts/lib/repo-card.mjs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { videoHeader } from '../../approve-exec/scripts/lib/exec-kind.mjs';
+import { join, resolve, basename } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
@@ -924,6 +926,12 @@ export function apply(gh, ref, input, writer = appWriter) {
     throw new Error(`总 issue 未就绪，需等待子 issue 和关联 PR 关闭${extra}`);
   }
 
+  if (result === '通过' && videoHeader(report.root.issue.body)) {
+    if (input?.video?.repo !== report.root.repo) throw Error('视频归档仓不匹配');
+    const archive = finalVideo(input.video, args => execFileSync('gh', args, {maxBuffer:1024 ** 3}));
+    if (!archive.close) return archive;
+  }
+
   let repair;
   if (failed.length) {
     reply.failed = failed;
@@ -975,6 +983,7 @@ export function apply(gh, ref, input, writer = appWriter) {
 
 export function confirmManual(gh, ref, writer = appWriter) {
   const report = snapshot(gh, ref);
+  if (videoHeader(report.root.issue.body)) throw Error('视频须通过 apply 核验成片和发布附件后关单');
   const latest = report.verdicts.at(-1);
   if (latest?.result !== '待人工手测') throw new Error('没有当前的待人工手测验收评论');
   if (!report.ready || latest.revision !== report.revision) throw new Error('验收依据已变化，需要重新验收后确认手测');
@@ -1183,6 +1192,7 @@ export function formatWaiveComment({
 
 export function waiveManual(gh, ref, { writer = appWriter, decision, now = new Date() } = {}) {
   const report = snapshot(gh, ref);
+  if (videoHeader(report.root.issue.body)) throw Error('视频须通过 apply 核验成片和发布附件后关单');
   const latest = report.verdicts.at(-1);
   if (latest?.result !== '待人工手测') throw new Error('没有当前的待人工手测验收评论');
   if (!report.ready || latest.revision !== report.revision) throw new Error('验收依据已变化，需要重新验收后免测关闭');
@@ -1786,4 +1796,24 @@ if (isMain(import.meta.url)) {
     console.error(error.message);
     process.exitCode = 2;
   }
+}
+
+// 终验、送达、用户确认和发布附件必须指向同一份成片。
+export function finalVideo({sha256, verdict, delivery, reply, repo, tag, file}, gh) {
+  if (!/^[0-9a-f]{64}$/.test(sha256) || verdict?.role !== 'BUILD' ||
+      verdict.result !== 'pass' || verdict.sha256 !== sha256) throw Error('等待 BUILD 终验');
+  if (!delivery) return {send:true, final:{video:file,sha256}};
+  if (delivery.ok !== true || delivery.sha256 !== sha256 || reply?.role !== 'user' ||
+      !reply.message_id || reply.decision !== '通过' || reply.sha256 !== sha256) throw Error('等待成片送达及用户确认');
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || typeof tag !== 'string' || !/^[\w][\w.-]*$/.test(tag) ||
+      String(gh(['repo','view',repo,'--json','visibility','-q','.visibility'])).trim() !== 'PRIVATE') throw Error('只允许私有仓');
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  if (digest(readFileSync(file)) !== sha256) throw Error('原片已变更');
+  const name = basename(file);
+  if (!/^\w[\w.-]*\.mp4$/.test(name)) throw Error('请使用安全的附件名');
+  const release = JSON.parse(gh(['release','view',tag,'-R',repo,'--json','assets']));
+  if (!release.assets.some(a => a.name === name)) gh(['release','upload',tag,resolve(file),'-R',repo]);
+  const bytes = gh(['release','download',tag,'-R',repo,'-p',name,'-O','-']);
+  if (digest(bytes) !== sha256) throw Error('附件校验失败');
+  return {archive:true, close:true, sha256};
 }

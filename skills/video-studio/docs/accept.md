@@ -64,3 +64,9 @@ vs.mjs cloud record --film <目录> --file <交付文件> --drive-id <云端文�
 5. 全部写完后重跑 `accept`，第 10 项通过。
 
 本模块不连任何外部服务；上传和读回由 BUILD 或导演用插件完成。
+
+## 从本人当前对话送达
+
+发卡前回读本人私聊，按时间从旧到新整理 messages，每条保留 role、sender、private、device、platform（phone、mac 或 windows）。user 取本人身份，segment 为段号字符串，成片则用 BUILD 终验返回的 final。来源不明就停止，禁止猜设备。
+
+运行 `vs.mjs deliver prepare <片子目录> <来源.json>`。再次核对最新输入设备未变，在原私聊用现有视频、图片、按钮组件展示 card，保留每个按钮的 send 原文。手机只送压缩版，电脑还将 original 复制到 target.device 的本人目录，禁止换设备。收件侧读回 SHA-256，保存 ok、device、user、sha256 和电脑 original_sha256，运行 `vs.mjs deliver verify <计划.json> <回执.json>`。失败说明原因，仅在同一私聊提供可播放的压缩版，不能记送达。分段由主控发，最终成片由 BUILD 发。

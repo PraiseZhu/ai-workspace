@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+import { readOrders, appendOrderRecord } from './audit.mjs';
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -700,4 +702,40 @@ export function assembleFilm({
     check_file: checkOutPath,
     assemble_check: assembleCheck,
   };
+}
+
+// 分段预览只从当前草稿回执取片，按已定分镜顺序拼接。
+export async function previewSegment(dir, board, segment) {
+  const { run: checkBoard } = await import('../../../film-board/scripts/lib/flow.mjs');
+  checkBoard('check', board);
+  const approved = readJsonFile(join(board, 'approved.json'));
+  const group = approved.segments.data[Number(segment) - 1];
+  assert(group && /^[1-9]\d*$/.test(segment), '分段编号无效');
+  const rows = readOrders(dir);
+  const images = [];
+  const drafts = [];
+  const inputs = [];
+  const filters = [];
+  for (const shot of group.ids) {
+    const draft = rows.findLast(r => r.phase === 'draft' && r.shot === shot);
+    assert(draft && draft.segment === segment, '缺少本段草稿 ' + shot);
+    const receipt = rows.findLast(r => r.source === 'trim' && r.order_id === draft.order_id)
+      ?? rows.find(r => r.type === 'collect' && r.order_id === draft.order_id);
+    const file = receipt?.files[0];
+    assert(file && sha256File(resolve(dir, file.path)) === file.sha256, '草稿未收取或已变更');
+    inputs.push('-i', resolve(dir, file.path));
+    filters.push('[' + drafts.length + ':v]setpts=PTS-STARTPTS[v' + drafts.length + ']');
+    drafts.push(draft.order_id);
+    const frame = approved.frames.data.find(f => f.id === shot);
+    images.push(...frame.images.map(i => join(board, 'board', i.file)));
+  }
+  const card = randomBytes(16).toString('hex');
+  const video = join(dir, 'preview-' + card + '.mp4');
+  const concat = drafts.map((_, i) => '[v' + i + ']').join('') + 'concat=n=' + drafts.length + ':v=1:a=0[out]';
+  runFfmpegCommand('ffmpeg', ['-v','error','-n',...inputs,'-filter_complex',[...filters,concat].join(';'),
+    '-map','[out]','-c:v','libx264','-pix_fmt','yuv420p',video]);
+  const preview = {type:'preview', card, segment, drafts, video:basename(video), sha256:sha256File(video),
+    images:images.map(file => ({file:relative(dir,file),sha256:sha256File(file)}))};
+  appendOrderRecord(dir, preview);
+  return preview;
 }

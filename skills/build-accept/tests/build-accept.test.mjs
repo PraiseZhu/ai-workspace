@@ -1053,7 +1053,7 @@ test('#126 SC1 lead 自动置顶、换 lead 先取消旧置顶、关总 issue �
   const script = fileURLToPath(new URL('../scripts/start.mjs', import.meta.url));
   const fixtureDir = mkdtempSync(join(tmpdir(), 'lead-subs-'));
   const subPath = join(fixtureDir, 'subs.json');
-  writeFileSync(subPath, JSON.stringify({ [`api ${rootPath}/sub_issues?per_page=100`]: [] }));
+  writeFileSync(subPath, JSON.stringify({ [`api ${rootPath}`]: {title,body:""}, [`api ${rootPath}/sub_issues?per_page=100`]: [] }));
   const baseArgs = [script, root, '--gh-fixture', subPath, '--device', device, '--acceptor-session', address, '--user-words', words, '--name', '试跑', '--now', now];
   const cliOk = spawnSync(process.execPath, [...baseArgs, '--project', projectPath, '--replace-lead', oldLead], { encoding: 'utf8' });
   assert.equal(cliOk.status, 0, cliOk.stderr);
@@ -2886,4 +2886,39 @@ test('#393 SC3：BUILD 工作台真实写法回放不因证据文字格式被拦
   ]), f.writer);
   assert.equal(out.state, 'closed');
   assert.equal(inspected.sc[1].layer, 'cindy-mac');
+});
+
+import { finalVideo } from '../scripts/accept.mjs';
+import { createHash as hashVideo } from 'node:crypto';
+test('终验过才送，用户通过后上传私有附件并下载验算', t => {
+  const dir = mkdtempSync(join(tmpdir(),'film-'));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const file = join(dir,'demo.mp4');
+  writeFileSync(file,'sample');
+  const sha256 = hashVideo('sha256').update('sample').digest('hex');
+  const input = {repo:'sample/demo',file,sha256,tag:'demo',verdict:{role:'BUILD',result:'pass',sha256}};
+  assert.throws(() => finalVideo({...input,verdict:null}));
+  assert(finalVideo(input).send);
+  input.delivery = {ok:true,sha256};
+  assert.throws(() => finalVideo(input),/用户确认/);
+  input.reply = {role:'user',message_id:'demo',decision:'通过',sha256};
+  const gh = ([cmd,action]) => cmd === 'repo' ? 'PRIVATE' : action === 'view' ? '{"assets":[]}' : 'sample';
+  assert(finalVideo(input,gh).close);
+  const publicRepo = args => args[0] === 'repo' ? 'PUBLIC' : gh(args);
+  assert.throws(() => finalVideo(input,publicRepo),/只允许私有仓/);
+  assert.throws(() => finalVideo({...input,tag:undefined},gh),/只允许私有仓/);
+  assert.throws(() => finalVideo({...input,delivery:{ok:'false',sha256}},gh),/等待成片/);
+  const bad = join(dir,'-bad.mp4');
+  writeFileSync(bad,'sample');
+  assert.throws(() => finalVideo({...input,file:bad},gh),/安全的附件名/);
+  assert.throws(() => finalVideo(input,args=>args[1]==='download'?'other':gh(args)),/校验/);
+});
+
+test('视频终验缺收尾或验收失败时不访问发布附件', () => {
+  const f = github();
+  f.issue.body = '> 总 issue · 执行类型 视频\n' + f.issue.body;
+  const video = {repo:'xindong/example'};
+  assert(apply(f.gh,root,{video},f.writer).migration_required);
+  const input = {...judgment(f.gh,[pass('SC1'),fail('SC2')]),video};
+  assert.equal(apply(f.gh,root,input,f.writer).state,'open');
 });
