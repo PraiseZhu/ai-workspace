@@ -105,9 +105,15 @@ test('通过软链执行预检也拒绝错误仓名', async t => {
   mkdirSync('_tmp', { recursive: true });
   const dir = mkdtempSync('_tmp/preflight-link-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const link = dir + '/entry.mjs';
-  symlinkSync(new URL('../scripts/preflight.mjs', import.meta.url), link);
+  symlinkSync(new URL('../../', import.meta.url), dir + '/skills', 'dir');
+  const link = dir + '/skills/open-issue/scripts/preflight.mjs';
   const run = spawnSync(process.execPath, [link, 'invalid'], { encoding: 'utf8' });
   assert.equal(run.status, 1);
   assert.match(run.stderr, /请指定 owner/);
+  const preserved = spawnSync(process.execPath, ['--preserve-symlinks-main', link, 'invalid'], { encoding: 'utf8' });
+  assert.equal(preserved.status, 1);
+  assert.match(preserved.stderr, /请指定 owner/);
+  const url = new URL('../scripts/preflight.mjs', import.meta.url);
+  const imported = spawnSync(process.execPath, ['-e', 'import(' + JSON.stringify(url.href) + ')', 'nonexistent-arg']);
+  assert.equal(imported.status, 0, imported.stderr.toString());
 });

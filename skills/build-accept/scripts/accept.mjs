@@ -11,7 +11,7 @@ import { judge } from './visual-judge.mjs';
 import { decideAuthorization, baseAllowed, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { deviceAliasForId, isRawAddress, parseLeadSessionRef } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
-import { DEFAULT_OWNER, getInstallationToken } from '../../approve-exec/scripts/lib/app-token.mjs';
+import { DEFAULT_OWNER, getInstallationToken, MISSING_PERMISSION } from '../../approve-exec/scripts/lib/app-token.mjs';
 import { ghAppEnv, ghRunner, readComments, readIssue, readIssueComments, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, findUiConfirmComment, LAYER_LEVEL, MANUAL_LAYERS, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections, toScList } from '../../approve-exec/scripts/lib/issue.mjs';
 import {
@@ -616,7 +616,10 @@ export function acceptanceEvidence(item, row, revision, now, authorization) {
   if (row.compare === 'fail' || row.visual?.compare === 'fail') throw new Error(id + ' 三层比对失败，必须退回');
   if (row.result === '人工手测') return extra;
   const visual = isVisualOnly(item.layer, text) || row.compare === 'review' || row.visual || row.evidence_kind === 'visual';
-  if (text.includes('我自己看') && (visual || MANUAL_LAYERS.includes(item.layer))) throw new Error(id + ' 我自己看，只能填人工手测或不通过');
+  if (text.includes('我自己看') && (visual || [item.layer, ...extractLayers(text)]
+    .some(layer => layer === 'browser-fixture' || MANUAL_LAYERS.includes(layer)))) {
+    throw new Error(id + ' 我自己看，只能填人工手测或不通过');
+  }
   if (row.compare !== undefined && !['pass', 'review', 'none'].includes(row.compare)) throw new Error(id + ' 未知比对状态');
   if (visual) {
     if (row.result !== '通过' || row.evidence_kind !== 'visual' || !row.visual ||
@@ -1834,7 +1837,15 @@ export function finalVideo({sha256, verdict, delivery, reply, repo, tag, file}, 
       !reply.message_id || reply.decision !== '通过' || reply.sha256 !== sha256) throw Error('等待成片送达及用户确认');
   const data = gh(['release','view',tag,'-R',repo,'--json','assets']);
   const release = data?.assets ? data : JSON.parse(data);
-  if (!release.assets.some(a => a.name === name)) gh(['release','upload',tag,resolve(file),'-R',repo]);
+  if (!release.assets.some(a => a.name === name)) {
+    try {
+      gh(['release','upload',tag,resolve(file),'-R',repo]);
+    } catch (error) {
+      if (error.code !== MISSING_PERMISSION) throw error;
+      return { close: false, upload_required: { repo, tag, asset: name, sha256 },
+        action: '请授权发布者上传同名成片，再运行 apply 下载核验' };
+    }
+  }
   const bytes = gh(['release','download',tag,'-R',repo,'-p',name,'-O','-']);
   if (digest(bytes) !== sha256) throw Error('附件校验失败');
   return {archive: { tag, asset: name, sha256 }, close:true, sha256};

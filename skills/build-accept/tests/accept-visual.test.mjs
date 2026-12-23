@@ -96,4 +96,9 @@ test('自动化需求引用我自己看不拦截，手工层和视觉证据仍�
   for (const row of [{ compare: 'review' }, { visual: {} }, { evidence_kind: 'visual' }])
     assert.throws(() => check('unit', row), /我自己看/);
   assert.throws(() => check('paid'), /我自己看/);
+  assert.throws(() => check('browser-fixture'), /我自己看/);
+  for (const layer of ['cindy-mac', 'paid', 'browser-fixture']) {
+    const multi = { ...item, layer: 'unit', text: '我自己看。验证：unit、' + layer };
+    assert.throws(() => acceptanceEvidence(multi, { result: '通过' }, revision, now), /我自己看/);
+  }
 });

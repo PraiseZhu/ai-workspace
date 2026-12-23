@@ -11,13 +11,25 @@ function source(name, file) {
   }
 }
 
+// 冒号可能是字段分隔符，也可能属于地址。按合法地址的最大长度检查各段。
+function containsIPv6(token) {
+  if (!token.includes(':')) return false;
+  for (let start = 0; start < token.length; start++) {
+    if (start && token[start - 1] !== ':') continue;
+    for (let end = start + 2; end <= Math.min(start + 39, token.length); end++) {
+      if ((end === token.length || token[end] === ':') && isIPv6(token.slice(start, end))) return true;
+    }
+  }
+  return false;
+}
+
 function section(name, value) {
   if (!value) throw new Error('缺少' + name);
   // 上游只给脱敏副本。这里再拦截常见标识，报错不回显原文。
   const identifiers = /@(?=[\p{L}\p{N}_-])|(?:\d{1,3}\.){3}\d{1,3}|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}|[a-f\d]{16,}|(?:会话号?|设备号?|账号|同事|姓名|session|device|account)(?:[_ -]?id|编号)?["'\s]*[:=：]/iu;
   const normalized = value.normalize('NFKC');
   const addresses = normalized.match(/[a-f\d:]+/gi) ?? [];
-  if (identifiers.test(normalized) || addresses.some(isIPv6)) throw new Error(name + '含疑似身份信息，请先脱敏');
+  if (identifiers.test(normalized) || addresses.some(containsIPv6)) throw new Error(name + '含疑似身份信息，请先脱敏');
   return '## ' + name + '\n\n' + value;
 }
 

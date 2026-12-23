@@ -24,7 +24,7 @@ test('五份来源缺一不可，超限和疑似身份信息不落盘，重建�
     assert.throws(() => buildPack(...files, output), error);
     assert.equal(existsSync(output), false);
   }
-  for (const value of ['@name', 'user@example.org', 'fd00::1', '2001:db8::2']) {
+  for (const value of ['@name', 'user@example.org', 'fd00::1', '2001:db8::2', 'ip:fd00::1', 'host:2001:db8::1', 'addr:fe80::1', 'fd00::1:', 'host:::1']) {
     writeFileSync(files[2], value);
     assert.throws(() => buildPack(...files, output), /脱敏/);
   }

@@ -2888,6 +2888,7 @@ test('#393 SC3：BUILD 工作台真实写法回放不因证据文字格式被拦
   assert.equal(inspected.sc[1].layer, 'cindy-mac');
 });
 
+import { resolveRequestedPermissions } from '../../approve-exec/scripts/lib/app-token.mjs';
 import { finalVideo } from '../scripts/accept.mjs';
 import { createHash as hashVideo } from 'node:crypto';
 test('终验过才送，用户通过后上传私有附件并下载验算', t => {
@@ -2924,6 +2925,16 @@ test('终验过才送，用户通过后上传私有附件并下载验算', t => 
   assert.throws(submit, /多个声明/);
   assert.deepEqual(writes(f.calls), []);
   f.issue.body = f.issue.body.slice(header.length);
+  const limited = args => {
+    if (args[1] === 'upload') return resolveRequestedPermissions('PraiseBuild', { write: true, permissions: { contents: 'write' } });
+    return gh(args);
+  };
+  const pending = apply(f.gh, root, { ...judgment(f.gh, [pass('SC1'), pass('SC2')]), video }, f.writer, limited);
+  assert.deepEqual(pending.upload_required, { repo: video.repo, tag: 'demo', asset: 'demo.mp4', sha256 });
+  assert.equal(pending.close, false);
+  assert.deepEqual(writes(f.calls), []);
+  const uploaded = args => args[0] === 'release' && args[1] === 'view' ? { assets: [{ name: 'demo.mp4' }] } : limited(args);
+  assert.equal(finalVideo(video, uploaded).close, true);
   const out = submit();
   assert.equal(out.state, 'closed');
   assert.deepEqual(calls, ['view', 'view', 'upload', 'download']);
