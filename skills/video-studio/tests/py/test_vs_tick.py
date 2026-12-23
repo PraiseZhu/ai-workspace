@@ -772,6 +772,132 @@ class InboxTests(unittest.TestCase):
             self.assertEqual(step(data)["actions"], [])
             self.assertNotIn("判读", (directory / "inbox.json").read_text())
 
+    def test_snapshot_control_records_lead_and_malformed_full_pipeline(self):
+        import sqlite3
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = SKILL_ROOT.parent / "build-accept/scripts/inbox.mjs"
+            env = {**os.environ, "VIDEO_STUDIO_STATE_DIR": tmp, "VIDEO_STUDIO_FILMS_ROOT": tmp,
+                   "VIDEO_STUDIO_SELF_DEVICE": "here", "CINDY_DB_PATH": str(root / "fixture.db")}
+            film = root / "demo"
+            film.mkdir()
+            (film / "film.json").write_text(json.dumps(dict(status="active", codename="demo", director_session="old")))
+            with sqlite3.connect(env["CINDY_DB_PATH"]) as db:
+                db.executescript("""
+                    CREATE TABLE sessions(id TEXT, title TEXT, model TEXT, agent_kind TEXT, status TEXT);
+                    CREATE TABLE agent_input_queue_snapshots(session_id TEXT, payload TEXT);
+                    INSERT INTO sessions VALUES
+                        ('maker','制作','a','codex','active'),
+                        ('lead','主控','b','cc','active'),
+                        ('build-worker','审查','c','pi','active');
+                """)
+                db.commit()
+                reg = dict(
+                    ref="demo",
+                    lead=dict(ok=True, session_id="here::lead", producing=False,
+                              current_route=dict(model="b", harness="cc")),
+                    makers=[dict(ok=True, session_id="here::maker",
+                                 current_route=dict(model="a", harness="codex"))],
+                )
+                done = subprocess.run(["node", str(script), "--register"], env=env, text=True,
+                                      input=json.dumps(reg), capture_output=True, check=True)
+                self.assertTrue(json.loads(done.stdout)["registered"])
+                queue = [
+                    dict(type="orca-report-stop", version=1),
+                    dict(
+                        clientId="drill-1",
+                        origin=dict(kind="session", senderSessionId="here::maker",
+                                    senderSessionTitle="制作", displayText="演练", senderMessageClientId="m1"),
+                        text="演练，不用判读\n逐镜复核请求",
+                        hostAcceptedAtMs=5000,
+                        chatMessage=dict(createdAt="2026-12-23T18:34:23Z"),
+                    ),
+                    dict(type="local-task-action-auth", version=1, clientId="drill-1", auth=dict(scope="local")),
+                    dict(
+                        clientId="lead-1",
+                        origin=dict(kind="session", senderSessionId="here::lead",
+                                    senderSessionTitle="主控", displayText="回报", senderMessageClientId="m2"),
+                        text="主控给 BUILD 的正常回报",
+                        hostAcceptedAtMs=5001,
+                    ),
+                    dict(
+                        clientId="orca-1",
+                        origin=dict(kind="orca", senderSessionId="build-worker",
+                                    senderLabel="reviewer", displayText="报告", senderMessageClientId="m3"),
+                        text="Worker 正常回报",
+                        hostAcceptedAtMs=5002,
+                    ),
+                    dict(clientId="user-1", text="用户原话", hostAcceptedAtMs=5003, userName="user"),
+                    dict(clientId="bad-1", origin=dict(kind="session", senderSessionId="here::maker"),
+                         text="缺时间字段的异常条"),
+                ]
+                db.execute("INSERT INTO agent_input_queue_snapshots VALUES('build',?)", (json.dumps(queue),))
+                db.commit()
+                client = FakeClient()
+                outcome = vs_tick.inspect_inbox(client, root, "here::build", env, 100)
+                self.assertEqual(outcome, "forwarded")
+                self.assertEqual(client.dispatched_to(), ["lead", "maker"])
+                self.assertTrue(client.calls[0][1]["message"].startswith("演练，不用判读"))
+                self.assertIn("drill-1", client.calls[0][1]["message"])
+                self.assertIn("逐镜复核请求", client.calls[0][1]["message"])
+                state = json.loads((root / "inbox.json").read_text())
+                self.assertEqual(state["claims"]["forward:drill-1"]["status"], "confirmed")
+                self.assertNotIn("forward:lead-1", state["claims"])
+                self.assertNotIn("forward:orca-1", state["claims"])
+                self.assertNotIn("forward:bad-1", state["claims"])
+                self.assertEqual(len(state["last"]["warnings"]), 1)
+                self.assertIn("时间字段缺失", state["last"]["warnings"][0])
+                self.assertIn("收件条字段异常", (root / "due-log.jsonl").read_text())
+                self.assertEqual(vs_tick.inspect_inbox(client, root, "here::build", env, 110), "idle")
+                self.assertEqual(client.dispatched_to(), ["lead", "maker"])
+            db.close()
+
+    def test_unknown_forward_never_resends_and_alerts_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {**os.environ, "APPROVE_EXEC_STATE_DIR": tmp, "VIDEO_STUDIO_SELF_DEVICE": "here"}
+            lead = dict(id="lead", online=True, producing=False, current_route=dict(model="b", harness="cc"))
+            film = dict(ref="demo", candidates=[lead], makers=[], complete=True, director_session="maker")
+            row = dict(id="item", source="session", sender="maker", at=0, ref="demo", text="判读")
+            client = FakeClient({"lead": "TIMEOUT"})
+            for now in [0, 300, 600, 900, 1200]:
+                plan = vs_tick.inbox_step(root, dict(build="build", films=[film], queue=[row]), now)
+                vs_tick.dispatch_inbox_actions(client, plan, {"item": "body"}, root, env, "build")
+            self.assertEqual(client.dispatched_to(), ["lead", "build"])
+            state = json.loads((root / "inbox.json").read_text())
+            self.assertEqual(state["claims"]["forward:item"]["status"], "unknown")
+            self.assertTrue(state["claims"]["forward:item"]["alerted"])
+
+    def test_two_consecutive_inbox_errors_alert_once_and_reset_on_recovery(self):
+        import subprocess
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {**os.environ, "APPROVE_EXEC_STATE_DIR": tmp, "VIDEO_STUDIO_STATE_DIR": tmp,
+                   "VIDEO_STUDIO_SELF_DEVICE": "here", "VIDEO_STUDIO_BUILD_SESSION": "here::build"}
+            client = FakeClient()
+            reconcile = lambda _now, _env: {"due": [], "films": [], "watch": []}
+            err = subprocess.CalledProcessError(1, ["node"], stderr="Error: 排队快照格式错误\n  at snapshot")
+            with patch.object(vs_tick, "inspect_inbox", side_effect=[err, err, err, "idle", err]):
+                s1 = vs_tick.run_once(client=client, reconcile=reconcile, mode="ring", now=0, directory=root, env=env)
+                self.assertIn("排队快照格式错误", s1["inbox_error"])
+                self.assertEqual(client.dispatched_to(), [])
+                s2 = vs_tick.run_once(client=client, reconcile=reconcile, mode="ring", now=300, directory=root, env=env)
+                self.assertIn("排队快照格式错误", s2["inbox_error"])
+                self.assertEqual(client.dispatched_to(), ["build"])
+                self.assertIn("排队快照格式错误", client.calls[0][1]["message"])
+                self.assertIn("第 2 轮", client.calls[0][1]["message"])
+                vs_tick.run_once(client=client, reconcile=reconcile, mode="ring", now=600, directory=root, env=env)
+                self.assertEqual(client.dispatched_to(), ["build"])
+                s4 = vs_tick.run_once(client=client, reconcile=reconcile, mode="ring", now=900, directory=root, env=env)
+                self.assertEqual(s4["inbox"], "idle")
+                self.assertNotIn("inbox_error", s4)
+                self.assertNotIn("inboxError", json.loads((root / "inbox.json").read_text()))
+                vs_tick.run_once(client=client, reconcile=reconcile, mode="ring", now=1200, directory=root, env=env)
+                self.assertEqual(json.loads((root / "inbox.json").read_text())["inboxError"]["count"], 1)
+                self.assertEqual(client.dispatched_to(), ["build"])
+
 
 if __name__ == "__main__":
     unittest.main()
