@@ -24,7 +24,7 @@ test('五份来源缺一不可，超限和疑似身份信息不落盘，重建�
     assert.throws(() => buildPack(...files, output), error);
     assert.equal(existsSync(output), false);
   }
-  for (const value of ['@name', 'user@example.org', '::1', 'fe80::1:', 'fd00::1', '2001:db8::2', 'ip:fd00::1', 'host:2001:db8::1', 'addr:fe80::1', 'fd00::1:', 'host:::1']) {
+  for (const value of ['@name', 'user@example.org', '::1', 'fe80::1:', 'fd00::1', '2001:db8::2', 'ip:fd00::1', 'host:2001:db8::1', 'addr:fe80::1', 'fd00::1:', 'host:::1', 'device:::1', 'device: foo', '设备: 占位']) {
     writeFileSync(files[2], value);
     assert.throws(() => buildPack(...files, output), /脱敏/);
   }
@@ -34,7 +34,7 @@ test('五份来源缺一不可，超限和疑似身份信息不落盘，重建�
   mkdirSync(folder);
   assert.throws(() => buildPack(...files, folder), /rename/);
   assert.deepEqual(readdirSync(dir).filter(name => name.startsWith('folder.')), []);
-  for (const task of ['待审', '已验收', 'lead::main', 'build::ready', 'node::fs', 'std::vector', 'my_lead::bad']) {
+  for (const task of ['待审', '已验收', 'lead::main', 'build::ready', 'node::fs', 'std::vector', 'my_lead::bad', 'device::session', 'session::main', '设备::会话']) {
     writeFileSync(files[2], task);
     buildPack(...files, output);
     const body = readFileSync(output, 'utf8');
