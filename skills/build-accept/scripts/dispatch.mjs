@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // dispatch.mjs — 看板派单脚本：从项目 #1 选出符合常设授权的总 issue 和独立 issue，
-// 检查 6 个自动阀门 + GitHub 额度阀门，阀门全开时全部输出给 BUILD（不限个数），
+// 检查 5 个自动阀门 + GitHub 额度阀门，阀门全开时全部输出给 BUILD（不限个数），
 // 有阀门关闭时按优先级排队等待；支持 --dry-run 只输出不写状态文件。
 //
 // 用法：
-//   node skills/build-accept/scripts/dispatch.mjs [--dry-run] [--opus-quota-json <json>]
+//   node skills/build-accept/scripts/dispatch.mjs [--dry-run]
 //                                                 [--state-dir <目录>] [--owner <登录名>] [--project <号>]
 import { isKnownPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { videoBatch } from '../../approve-exec/scripts/lib/exec-kind.mjs';
@@ -27,7 +27,6 @@ import {
   checkCodeOverlapValve,
   checkGithubRateLimitValve,
   checkMachineHeadroomValve,
-  checkOpusQuotaValve,
   checkPraiseCloudSessionsValve,
   checkRepoMergeQueueValve,
   collectBuildPendingAccept,
@@ -310,18 +309,59 @@ function isChildBoardItem(item) {
   return false;
 }
 
-/**
- * SC1 选候选纯函数（可注入 readCharter / readBatchStatus 做完整单测）。
- * 返回 { candidates, excluded, activeRoots, needs_format, needs_ui_mockup }。
- */
-// 固定规则版本分界，完整仓、浅克隆与安装副本使用同一时间。
-const AUTHORIZATION_EFFECTIVE = '2026-12-23T00:00:00Z';
+export function checkDispatchAuthorization(body) {
+  const authorization = authorizationFromBody(body);
+  if (!authorization && splitSections(body).some(section => section.heading === '授权单')) {
+    throw new Error('授权单格式无效或重复，请核对原始授权，不得新增权限');
+  }
+  return authorization;
+}
 
-export function checkDispatchAuthorization(body, createdAt, effective = AUTHORIZATION_EFFECTIVE) {
-  if (authorizationFromBody(body)) return;
-  const cutoff = Date.parse(effective);
-  if (Date.parse(createdAt) < (Number.isFinite(cutoff) ? cutoff : Date.parse(AUTHORIZATION_EFFECTIVE))) return;
-  throw new Error('缺少有效的「授权单」段，请补齐开工卡确认的 entries 和开关');
+export const EXCLUSION_POLICY = Object.freeze({
+  invalid_ref: 'skip', not_owner_author: 'skip', not_open: 'skip', child_issue: 'skip',
+  repo_excluded: 'skip', hold_label: 'skip', assigned_to_others: 'skip', has_charter: 'skip',
+  recently_dispatched: 'skip', needs_ui_confirm: 'skip', all_done: 'skip', invalid_video: 'notify', public_video: 'notify',
+  priority_excluded: 'notify', batch_status_invalid: 'notify', invalid_authorization: 'notify',
+  charter_check_failed: 'retry', batch_status_failed: 'retry', visibility_failed: 'retry', dependency_failed: 'retry',
+});
+
+function requestFormat(list, cache, now, windowMs, issue, reasons) {
+  const last = lookupStateTs(cache, issue.ref);
+  if (typeof last === 'number' && now - last < windowMs) return last;
+  const reason = formatNeedsFormatReason(reasons);
+  list.push({ ...issue, target: 'BUILD', reasons, reason, message: formatNeedsFormatMessage(issue.ref, reason) });
+  return null;
+}
+
+const READ_FAILURES = {
+  charter_check_failed: '章程',
+  batch_status_failed: '状态',
+  visibility_failed: '仓库可见性',
+  dependency_failed: '范围或依赖',
+};
+
+// 只保留未恢复的故障。公开仓提醒立即发，不能和读取失败互相抵消。
+export function planReadFailures(excluded, previous = {}) {
+  const failures = {};
+  const alerts = [];
+  for (const { ref, reason } of excluded) {
+    const policy = EXCLUSION_POLICY[reason];
+    if (!policy) throw new Error('未归类的跳过原因：' + reason);
+    const publicVideo = reason === 'public_video';
+    if (policy !== 'retry' && !publicVideo) continue;
+    const key = ref.toLowerCase();
+    const prior = previous[key];
+    const same = (prior?.publicVideo === true) === publicVideo;
+    const count = same ? (prior?.count ?? 0) + 1 : 1;
+    const notified = same && prior?.notified === true;
+    failures[key] = { count, notified, publicVideo };
+    if (notified || (!publicVideo && count < 3)) continue;
+    const message = publicVideo
+      ? '视频任务开在公开仓 ' + ref + '，已停止派发。请核对目标私有仓，不要在公开仓补充视频内容。'
+      : '看板读取失败 ' + ref + '\n连续 ' + count + ' 轮读取失败，本轮无法读取' + READ_FAILURES[reason] + '，请排查。看板会继续重试。';
+    alerts.push({ ref, message });
+  }
+  return { failures, alerts };
 }
 
 export function selectCandidates(
@@ -390,17 +430,15 @@ export function selectCandidates(
     }
 
     const priority = normalizePriority(item?.priority);
-    if (!priority || !ALLOWED_PRIORITIES.has(priority)) {
-      excluded.push({ ref, title, reason: 'priority_excluded', detail: `优先级不在 P0–P3（实际：${item?.priority ?? '空'}）` });
-      continue;
-    }
-
     if (typeof readCharter !== 'function') {
       throw new Error('selectCandidates 必须传入 readCharter');
     }
     let charterRes;
     try {
       charterRes = readCharter(ref, item);
+      if (!charterRes || charterRes.ok === false || (!charterRes.schema && !Object.hasOwn(charterRes, 'charter'))) {
+        throw new Error(charterRes?.error ?? '章程响应无效');
+      }
     } catch (error) {
       excluded.push({ ref, title, reason: 'charter_check_failed', detail: `读取章程失败：${error?.message ?? String(error)}` });
       continue;
@@ -430,7 +468,14 @@ export function selectCandidates(
     try {
       statusRes = readBatchStatus(ref, item);
     } catch (error) {
-      excluded.push({ ref, title, reason: 'batch_status_invalid', detail: `batch.mjs status 报错：${error?.message ?? String(error)}` });
+      // batchStatus 在返回状态前也会执行 videoBatch，声明错误不能当成网络故障。
+      if (/^视频(?:任务存在多个声明|子单执行类型不一致|和普通任务不可混派)/.test(error?.message)) {
+        excluded.push({ ref, title, reason: 'invalid_video', detail: error.message });
+        requestFormat(needsFormat, needsFormatCache, now, dedupeWindowMs,
+          { ref, repo, title, priority, createdAt: item?.createdAt ?? null }, [{ ref, reason: error.message }]);
+        continue;
+      }
+      excluded.push({ ref, title, reason: 'batch_status_failed', detail: `batch.mjs status 报错：${error?.message ?? String(error)}` });
       continue;
     }
     // 看板可能不带正文，batch 读取的是 GitHub 上的当前内容。
@@ -443,42 +488,30 @@ export function selectCandidates(
       excluded.push({
         ref,
         title,
-        reason: 'batch_status_invalid',
+        reason: 'batch_status_failed',
         detail: statusRes?.ok === false
           ? `batch.mjs status 返回失败：${statusRes?.error ?? 'ok=false'}`
           : 'batch.mjs status 缺少 items 数组',
       });
       continue;
     }
+    const issue = { ref, repo, title, priority, createdAt: item?.createdAt ?? null };
+    if (!priority || !ALLOWED_PRIORITIES.has(priority)) {
+      const detail = '优先级缺失或无效，请按范式补齐 P0–P3';
+      requestFormat(needsFormat, needsFormatCache, now, dedupeWindowMs, issue, [{ ref, reason: detail }]);
+      excluded.push({ ref, title, reason: 'priority_excluded', detail });
+      continue;
+    }
     const invalidItems = statusItems.filter((it) => it?.state === 'invalid');
     if (invalidItems.length > 0) {
       const detail = invalidItems.map((it) => `${it.ref}: ${it.reason ?? 'invalid'}`).join('；');
-      const lastFormatTs = lookupStateTs(needsFormatCache, ref);
-      const recentlyNotified = typeof lastFormatTs === 'number'
-        && Number.isFinite(lastFormatTs)
-        && now - lastFormatTs < dedupeWindowMs;
-      if (!recentlyNotified) {
-        const reasonText = formatNeedsFormatReason(invalidItems);
-        needsFormat.push({
-          ref,
-          repo,
-          title,
-          priority,
-          createdAt: item?.createdAt ?? null,
-          target: 'BUILD',
-          reasons: invalidItems.map((it) => ({
-            ref: it.ref ?? ref,
-            reason: String(it.reason ?? 'invalid'),
-          })),
-          reason: reasonText,
-          message: formatNeedsFormatMessage(ref, reasonText),
-        });
-      }
+      const lastFormatTs = requestFormat(needsFormat, needsFormatCache, now, dedupeWindowMs, issue,
+        invalidItems.map(it => ({ ref: it.ref ?? ref, reason: String(it.reason ?? 'invalid') })));
       excluded.push({
         ref,
         title,
         reason: 'batch_status_invalid',
-        detail: recentlyNotified
+        detail: lastFormatTs !== null
           ? `存在 invalid 项（${detail}）；24 小时内已通知补格式（上次：${new Date(lastFormatTs).toISOString()}）`
           : `存在 invalid 项（${detail}）`,
       });
@@ -1068,7 +1101,7 @@ export function formatDispatchSummary(report) {
     `排队等待 ${report.queued.length} 条`,
   ];
   for (const entry of report.excluded ?? []) {
-    if (entry.reason === 'authorization_unverified') parts.push(`${entry.ref} ${entry.detail}`);
+    if (entry.reason === 'public_video' || EXCLUSION_POLICY[entry.reason] === 'retry') parts.push(`${entry.ref} ${entry.detail}`);
   }
   const needsFormat = Array.isArray(report.needs_format) ? report.needs_format : [];
   if (needsFormat.length > 0) {
@@ -1116,7 +1149,6 @@ export function runDispatch({
   now = Date.now(),
   boardClient = null,
   ghForOwner = null,
-  opusQuotaSnapshot = null,
   collectors = {},
   thresholds = VALVE_THRESHOLDS,
 } = {}) {
@@ -1247,15 +1279,38 @@ export function runDispatch({
       depLookupFailedByRef[cand.ref] = `读取候选范围/依赖失败：${error?.message ?? String(error)}`;
       return cand;
     }
+    const { ref, repo, title, priority, createdAt } = cand;
+    let video;
     try {
-      if (videoBatch(root.issue.body, children.map(({issue}) => issue.body), root.repo)) {
-        if (isKnownPublicRepo(root.repo) || ghByOwner(root.repo.split('/')[0])(['api', 'repos/' + root.repo])?.private !== true)
-          throw new Error('视频只接已核实的私有仓');
-      }
-      checkDispatchAuthorization(root.issue.body, root.issue.created_at ?? cand.createdAt);
+      video = videoBatch(root.issue.body, children.map(({ issue }) => issue.body), root.repo);
     } catch (error) {
-      selection.excluded.push({ ref: cand.ref, title: cand.title, reason: 'authorization_unverified',
-        detail: error.message });
+      selection.excluded.push({ ref, title, reason: 'invalid_video', detail: error.message });
+      requestFormat(selection.needs_format, stateRead.needs_format, now, DEDUPE_WINDOW_MS,
+        { ref, repo, title, priority, createdAt }, [{ ref, reason: error.message }]);
+      return null;
+    }
+    if (video) {
+      let isPrivate = false;
+      if (!isKnownPublicRepo(repo)) {
+        try {
+          isPrivate = ghByOwner(repo.split('/')[0])(['api', 'repos/' + repo])?.private;
+          if (typeof isPrivate !== 'boolean') throw new Error('缺少仓库可见性');
+        } catch {
+          selection.excluded.push({ ref, title, reason: 'visibility_failed', detail: '无法核实视频仓库可见性' });
+          return null;
+        }
+      }
+      if (!isPrivate) {
+        selection.excluded.push({ ref, title, reason: 'public_video', detail: '视频只接已核实的私有仓' });
+        return null;
+      }
+    }
+    try {
+      checkDispatchAuthorization(root.issue.body);
+    } catch (error) {
+      selection.excluded.push({ ref, title, reason: 'invalid_authorization', detail: error.message });
+      requestFormat(selection.needs_format, stateRead.needs_format, now, DEDUPE_WINDOW_MS,
+        { ref, repo, title, priority, createdAt }, [{ ref, reason: error.message }]);
       return null;
     }
     const mergedDeps = [...new Set([...(cand.dependencies ?? []), ...extracted.dependencies])];
@@ -1361,12 +1416,6 @@ export function runDispatch({
   const praiseCloudSnap = (collectors.praiseCloudSessions ?? collectPraiseCloudSessions)();
   const praiseCloudVerdict = checkPraiseCloudSessionsValve(praiseCloudSnap, thresholds.praiseCloudSessions);
 
-  const opusSnap = opusQuotaSnapshot ?? (collectors.opusQuota ? collectors.opusQuota() : {
-    enabled: false,
-    reason: '独立 CLI 运行无 Cindy usage.read 宿主通道；经 dispatch-run.py 并授予 usage.read 能力后启用，get_session_quota 与路由回落遥测不在定时脚本 RPC 目录中',
-  });
-  const opusVerdict = checkOpusQuotaValve(opusSnap, thresholds.opusQuota, { now });
-
   const machineSnap = (collectors.machineHeadroom ?? collectMachineHeadroom)();
   const machineVerdict = checkMachineHeadroomValve(machineSnap, thresholds.machineHeadroom);
 
@@ -1384,7 +1433,6 @@ export function runDispatch({
 
   const globalValves = [
     praiseCloudVerdict,
-    opusVerdict,
     machineVerdict,
     buildPendingVerdict,
     githubRateVerdict,
@@ -1400,7 +1448,15 @@ export function runDispatch({
     activeScopeFailedRepos,
   });
 
+  // 范围或依赖查不到时仍由重叠阀门排队，同时纳入连续失败提醒。
+  const excluded = [...selection.excluded];
+  for (const [ref, detail] of Object.entries(depLookupFailedByRef)) {
+    excluded.push({ ref, reason: 'dependency_failed', detail });
+  }
+  const failureFile = join(stateDir, 'dispatch-read-failures.json');
+  const previous = existsSync(failureFile) ? JSON.parse(readFileSync(failureFile, 'utf8')) : {};
   const report = {
+    readFailures: planReadFailures(excluded, previous),
     dryRun,
     at: new Date(now).toISOString(),
     stateFile,
@@ -1443,21 +1499,11 @@ if (isMain(import.meta.url)) {
       process.exit(0);
     }
 
-    let opusQuotaSnapshot = null;
-    if (typeof args['opus-quota-json'] === 'string') {
-      try {
-        opusQuotaSnapshot = JSON.parse(args['opus-quota-json']);
-      } catch (err) {
-        opusQuotaSnapshot = { ok: false, error: `解析 --opus-quota-json 失败: ${err.message}` };
-      }
-    }
-
     const report = runDispatch({
       dryRun,
       owner: typeof args.owner === 'string' ? args.owner : DEFAULT_OWNER,
       projectNumber: typeof args.project === 'string' ? Number(args.project) : DEFAULT_PROJECT_NUMBER,
       stateDir,
-      opusQuotaSnapshot,
     });
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   } catch (error) {
