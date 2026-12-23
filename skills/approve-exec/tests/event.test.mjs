@@ -269,7 +269,7 @@ test('#476 自查拒绝空话、缺类、重复类、缺定位和旧提交', () 
   assert.equal(list({ gh, itemRef: A }).events.length, 0);
 });
 
-test('#476 自动检查失败、未完成或换提交时两种审测登记都不写评论', () => {
+test('#476 自动检查失败或未完成时两种审测登记都不写评论', () => {
   const fixture = eventFixture();
   for (const type of ['prereview', 'verdict_pass']) {
     for (const bucket of ['fail', 'pending', 'cancel']) {
@@ -278,4 +278,28 @@ test('#476 自动检查失败、未完成或换提交时两种审测登记都不
     }
   }
   assert.equal(fixture[commentsKey(11)].length, 0);
+});
+
+test('#476 登记前或检查期间换提交，两种审测登记均不写评论', () => {
+  for (const type of ['prereview', 'verdict_pass']) {
+    for (const before of [true, false]) {
+      const fixture = eventFixture();
+      const run = ghFrom(fixture);
+      const changeHead = () => { fixture[`api repos/${REPO}/pulls/5`].head.sha = 'b'.repeat(40); };
+      if (before) changeHead();
+      let queries = 0;
+      const gh = (args) => {
+        if (args[0] === 'pr' && args[1] === 'checks') {
+          queries++;
+          changeHead();
+        }
+        return run(args);
+      };
+      gh.__login = run.__login;
+      assert.throws(() => emit({ gh, type, itemRef: A, pr: 5, head: HEAD, note: '审查：通过；e2e：通过' }),
+        before ? /^Error: PR head 已变/ : /检查期间 PR head 已变/);
+      assert.equal(queries, before ? 0 : 1);
+      assert.equal(fixture[commentsKey(11)].length, 0);
+    }
+  }
 });
