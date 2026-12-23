@@ -508,7 +508,11 @@ def run_once(
                 ref = item["ref"]
                 try:
                     rc = client.call("sessions.dispatch", {"target_session_id": target, "message": item["message"]})
-                    if not isinstance(rc, dict) or rc.get("ok") is not True:
+                    # DuplexClient 已检查外层 ok，内层可能只有投递目标和唤醒方式。
+                    if not isinstance(rc, dict) or rc.get("ok", True) is not True or (
+                        "ok" not in rc and (rc.get("target_session_id") != target
+                                            or rc.get("wake_kind") not in ("queued", "resumed", "already-active"))
+                    ):
                         raise DispatchRunError("读取失败提醒未收到成功回执")
                 except Exception as exc:
                     failed.append({"ref": ref, "kind": "read_failure", "error": str(exc)})

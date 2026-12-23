@@ -133,7 +133,8 @@ python3 skills/build-accept/scripts/dispatch-run.py [--dry-run]
 
 - 优先级缺失或无效、授权单损坏或重复、状态中含 invalid 项，都在当轮列入 `needs_format`，附原因交给 BUILD。
 - 同一 issue 24 小时内只列一次，复用状态文件 `dispatch-state.json` 的 `needs_format` 字段（与 `dispatched` 分开记录，BUILD 补好格式后下一轮即可正常派出；超过 24 小时仍不合格可再提醒一次）；
-- 章程或状态读取失败时不派单，下一轮重试。同一张单连续失败三轮后提醒 BUILD，投递成功后本次故障只提醒一次。读取恢复后清零。连续失败记录在 `dispatch-read-failures.json`，试跑不写入。
+- 视频声明错误当轮交 BUILD 补格式。确认视频单开在公开仓时停止派发，并在本次问题首次出现时提醒 BUILD。
+- 章程、状态、仓库可见性、范围或依赖读取失败时不派单，下一轮重试。同一张单连续失败三轮后提醒 BUILD，投递成功后本次故障只提醒一次。读取恢复后清零。连续失败记录在 `dispatch-read-failures.json`，试跑不写入。
 - 已有章程、挂 hold、指派他人、范围外和近期已派的单按原规则排除。等界面稿确认的单继续等待。
 - `dispatch-run.py` 逐条经 `sessions.dispatch` 发给 BUILD 主会话，首行是 `补格式 <owner/repo#号>`，第二行起是具体原因；投递成功后原子写入 `dispatch-state.json` 的 `needs_format` 字段，失败不落盘；
 - BUILD 按 [SKILL.md](SKILL.md)「看板派单来的补格式」存档原文、核对目标仓当前 `main`（已修好则附证据关闭）并按 `templates/task-issue-child.md` 补齐正文后，下一轮派单即会将其正常纳入候选。

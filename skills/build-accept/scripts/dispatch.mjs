@@ -320,9 +320,9 @@ export function checkDispatchAuthorization(body) {
 export const EXCLUSION_POLICY = Object.freeze({
   invalid_ref: 'skip', not_owner_author: 'skip', not_open: 'skip', child_issue: 'skip',
   repo_excluded: 'skip', hold_label: 'skip', assigned_to_others: 'skip', has_charter: 'skip',
-  recently_dispatched: 'skip', needs_ui_confirm: 'skip', all_done: 'skip', authorization_unverified: 'skip',
+  recently_dispatched: 'skip', needs_ui_confirm: 'skip', all_done: 'skip', invalid_video: 'notify', public_video: 'notify',
   priority_excluded: 'notify', batch_status_invalid: 'notify', invalid_authorization: 'notify',
-  charter_check_failed: 'retry', batch_status_failed: 'retry',
+  charter_check_failed: 'retry', batch_status_failed: 'retry', visibility_failed: 'retry', dependency_failed: 'retry',
 });
 
 function requestFormat(list, cache, now, windowMs, issue, reasons) {
@@ -333,21 +333,33 @@ function requestFormat(list, cache, now, windowMs, issue, reasons) {
   return null;
 }
 
-// 只保留本轮失败的单。第 3 轮起重试投递，收到成功回执后同一段故障不再提醒。
+const READ_FAILURES = {
+  charter_check_failed: '章程',
+  batch_status_failed: '状态',
+  visibility_failed: '仓库可见性',
+  dependency_failed: '范围或依赖',
+};
+
+// 只保留未恢复的故障。公开仓提醒立即发，不能和读取失败互相抵消。
 export function planReadFailures(excluded, previous = {}) {
   const failures = {};
   const alerts = [];
   for (const { ref, reason } of excluded) {
     const policy = EXCLUSION_POLICY[reason];
     if (!policy) throw new Error('未归类的跳过原因：' + reason);
-    if (policy !== 'retry') continue;
+    const publicVideo = reason === 'public_video';
+    if (policy !== 'retry' && !publicVideo) continue;
     const key = ref.toLowerCase();
-    const count = (previous[key]?.count ?? 0) + 1;
-    const notified = previous[key]?.notified === true;
-    failures[key] = { count, notified };
-    if (count >= 3 && !notified) {
-      alerts.push({ ref, message: '看板读取失败 ' + ref + '\n连续 ' + count + ' 轮无法读取章程或状态，请排查。看板会继续重试。' });
-    }
+    const prior = previous[key];
+    const same = (prior?.publicVideo === true) === publicVideo;
+    const count = same ? (prior?.count ?? 0) + 1 : 1;
+    const notified = same && prior?.notified === true;
+    failures[key] = { count, notified, publicVideo };
+    if (notified || (!publicVideo && count < 3)) continue;
+    const message = publicVideo
+      ? '视频任务开在公开仓 ' + ref + '，已停止派发。请核对目标私有仓，不要在公开仓补充视频内容。'
+      : '看板读取失败 ' + ref + '\n连续 ' + count + ' 轮读取失败，本轮无法读取' + READ_FAILURES[reason] + '，请排查。看板会继续重试。';
+    alerts.push({ ref, message });
   }
   return { failures, alerts };
 }
@@ -456,6 +468,13 @@ export function selectCandidates(
     try {
       statusRes = readBatchStatus(ref, item);
     } catch (error) {
+      // batchStatus 在返回状态前也会执行 videoBatch，声明错误不能当成网络故障。
+      if (/^视频(?:任务存在多个声明|子单执行类型不一致|和普通任务不可混派)/.test(error?.message)) {
+        excluded.push({ ref, title, reason: 'invalid_video', detail: error.message });
+        requestFormat(needsFormat, needsFormatCache, now, dedupeWindowMs,
+          { ref, repo, title, priority, createdAt: item?.createdAt ?? null }, [{ ref, reason: error.message }]);
+        continue;
+      }
       excluded.push({ ref, title, reason: 'batch_status_failed', detail: `batch.mjs status 报错：${error?.message ?? String(error)}` });
       continue;
     }
@@ -1082,7 +1101,7 @@ export function formatDispatchSummary(report) {
     `排队等待 ${report.queued.length} 条`,
   ];
   for (const entry of report.excluded ?? []) {
-    if (entry.reason === 'authorization_unverified') parts.push(`${entry.ref} ${entry.detail}`);
+    if (entry.reason === 'public_video' || EXCLUSION_POLICY[entry.reason] === 'retry') parts.push(`${entry.ref} ${entry.detail}`);
   }
   const needsFormat = Array.isArray(report.needs_format) ? report.needs_format : [];
   if (needsFormat.length > 0) {
@@ -1260,20 +1279,35 @@ export function runDispatch({
       depLookupFailedByRef[cand.ref] = `读取候选范围/依赖失败：${error?.message ?? String(error)}`;
       return cand;
     }
+    const { ref, repo, title, priority, createdAt } = cand;
+    let video;
     try {
-      if (videoBatch(root.issue.body, children.map(({issue}) => issue.body), root.repo)) {
-        if (isKnownPublicRepo(root.repo) || ghByOwner(root.repo.split('/')[0])(['api', 'repos/' + root.repo])?.private !== true)
-          throw new Error('视频只接已核实的私有仓');
-      }
+      video = videoBatch(root.issue.body, children.map(({ issue }) => issue.body), root.repo);
     } catch (error) {
-      selection.excluded.push({ ref: cand.ref, title: cand.title, reason: 'authorization_unverified',
-        detail: error.message });
+      selection.excluded.push({ ref, title, reason: 'invalid_video', detail: error.message });
+      requestFormat(selection.needs_format, stateRead.needs_format, now, DEDUPE_WINDOW_MS,
+        { ref, repo, title, priority, createdAt }, [{ ref, reason: error.message }]);
       return null;
+    }
+    if (video) {
+      let isPrivate = false;
+      if (!isKnownPublicRepo(repo)) {
+        try {
+          isPrivate = ghByOwner(repo.split('/')[0])(['api', 'repos/' + repo])?.private;
+          if (typeof isPrivate !== 'boolean') throw new Error('缺少仓库可见性');
+        } catch {
+          selection.excluded.push({ ref, title, reason: 'visibility_failed', detail: '无法核实视频仓库可见性' });
+          return null;
+        }
+      }
+      if (!isPrivate) {
+        selection.excluded.push({ ref, title, reason: 'public_video', detail: '视频只接已核实的私有仓' });
+        return null;
+      }
     }
     try {
       checkDispatchAuthorization(root.issue.body);
     } catch (error) {
-      const { ref, repo, title, priority, createdAt } = cand;
       selection.excluded.push({ ref, title, reason: 'invalid_authorization', detail: error.message });
       requestFormat(selection.needs_format, stateRead.needs_format, now, DEDUPE_WINDOW_MS,
         { ref, repo, title, priority, createdAt }, [{ ref, reason: error.message }]);
@@ -1414,10 +1448,15 @@ export function runDispatch({
     activeScopeFailedRepos,
   });
 
+  // 范围或依赖查不到时仍由重叠阀门排队，同时纳入连续失败提醒。
+  const excluded = [...selection.excluded];
+  for (const [ref, detail] of Object.entries(depLookupFailedByRef)) {
+    excluded.push({ ref, reason: 'dependency_failed', detail });
+  }
   const failureFile = join(stateDir, 'dispatch-read-failures.json');
   const previous = existsSync(failureFile) ? JSON.parse(readFileSync(failureFile, 'utf8')) : {};
   const report = {
-    readFailures: planReadFailures(selection.excluded, previous),
+    readFailures: planReadFailures(excluded, previous),
     dryRun,
     at: new Date(now).toISOString(),
     stateFile,

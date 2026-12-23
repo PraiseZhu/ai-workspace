@@ -491,6 +491,8 @@ test('状态文件读写、24 小时去重与 --dry-run 不写盘', () => {
 test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', () => {
   const dir = makeTempDir();
   try {
+    let repoName = 'ai-workspace';
+    let visibility;
     const fakeBoardClient = {
       graphql: (query) => {
         if (query.includes('projectV2')) {
@@ -511,7 +513,7 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
                 {
                   id: 'PVTI_1',
                   content: {
-                    url: 'https://github.com/PraiseZhu/ai-workspace/issues/601',
+                    url: 'https://github.com/PraiseZhu/' + repoName + '/issues/601',
                     title: '独立小改',
                     state: 'OPEN',
                     createdAt: '2026-12-10T01:00:00Z',
@@ -561,11 +563,15 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
     let reread = null;
     const fakeGh = (args) => {
       if (args[1]?.includes('/sub_issues?') && --failOnRead === 0) throw new Error('HTTP 502');
-      const key = args.join(' ');
+      if (args[1] === 'repos/PraiseZhu/video-test') {
+        if (visibility instanceof Error) throw visibility;
+        return visibility;
+      }
+      const key = args.join(' ').replace('PraiseZhu/video-test', 'PraiseZhu/ai-workspace');
       if (reread && key.endsWith('/issues/601') && ++reread.reads === 2) {
         return {...ghFixtures[key], body:reread.parent + '\n## 授权单\n{"entries":[]}'};
       }
-      if (reread?.reads === 2 && key.includes('/sub_issues?')) {
+      if (reread?.reads === 2 && reread.child && key.includes('/sub_issues?')) {
         return [{repository_url:'repos/PraiseZhu/ai-workspace',number:602,body:reread.child}];
       }
       if (key in ghFixtures) return ghFixtures[key];
@@ -603,19 +609,54 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
     assert.equal(dispatch().toDispatch.length, 1);
     // 模拟初筛通过后，正式派发前重新读到错误的总单或子单声明。
     const video = '> 总 issue · 执行类型 视频';
-    for (const [parent, child] of [[video,'> 子 issue · 执行类型 视频'],[video,video],['> 总 issue','> 总 issue #601\n> 子 issue · 执行类型 视频']]) {
-      reread = {parent,child,reads:0};
+    const child = '> 子 issue · 执行类型 视频';
+    root.body = video + '\n' + video;
+    assert.match(dispatch().needs_format[0].message, /视频任务存在多个声明/);
+    root.body = clean;
+    for (const [parent, sub] of [[video, video], ['> 总 issue', child], [video + '\n' + video, child]]) {
+      reread = { parent, child: sub, reads: 0 };
       const invalid = dispatch();
-      assert.equal(invalid.toDispatch.length,0);
-      assert.match(invalid.excluded.find(row => row.reason === 'authorization_unverified')?.detail ?? '', /视频/);
+      assert.equal(invalid.toDispatch.length, 0);
+      assert.equal(invalid.excluded[0].reason, 'invalid_video');
+      assert.match(invalid.needs_format[0].message, /^补格式 .*#601[\s\S]*视频/);
     }
-    reread = null;
-    failOnRead = 2; // 选单检查成功，随后读取候选范围失败。
-    const unavailable = dispatch();
-    assert.equal(unavailable.toDispatch.length, 0);
-    assert.equal(unavailable.queued.length, 1);
-    assert.match(unavailable.summaryText, /HTTP 502/);
-    assert.ok(!unavailable.excluded.some(row => row.reason === 'authorization_unverified'));
+    const videoDispatch = () => {
+      reread = { parent: video, child, reads: 0 };
+      return dispatch();
+    };
+    const publicRepo = videoDispatch();
+    assert.equal(publicRepo.toDispatch.length, 0);
+    assert.equal(publicRepo.excluded[0].reason, 'public_video');
+    assert.match(publicRepo.readFailures.alerts[0].message, /公开仓/);
+    const state = publicRepo.readFailures.failures;
+    Object.values(state)[0].notified = true;
+    assert.deepEqual(planReadFailures(publicRepo.excluded, state).alerts, []);
+
+    repoName = 'video-test';
+    const saved = join(dir, 'dispatch-read-failures.json');
+    for (const [round, result] of [new Error('HTTP 502'), {}, { private: null }].entries()) {
+      visibility = result;
+      const blocked = videoDispatch();
+      assert.equal(blocked.toDispatch.length, 0);
+      assert.equal(blocked.excluded[0].reason, 'visibility_failed');
+      assert.equal(blocked.readFailures.alerts.length, Number(round === 2));
+      writeFileSync(saved, JSON.stringify(blocked.readFailures.failures));
+    }
+    visibility = { private: false };
+    assert.match(videoDispatch().readFailures.alerts[0].message, /公开仓/);
+    visibility = { private: true };
+    assert.equal(videoDispatch().toDispatch.length, 1);
+    repoName = 'ai-workspace';
+    for (let round = 1; round <= 3; round++) {
+      reread = round === 3 ? { parent: clean.replace('## 依赖\n无', '## 依赖\n等 PraiseZhu/example#888 合入后再开工'), reads: 0 } : null;
+      failOnRead = round === 3 ? 0 : 2;
+      const unavailable = dispatch();
+      assert.equal(unavailable.toDispatch.length, 0);
+      assert.equal(unavailable.queued.length, 1);
+      assert.match(unavailable.summaryText, round === 3 ? /888/ : /HTTP 502/);
+      assert.equal(unavailable.readFailures.alerts.length, Number(round === 3));
+      writeFileSync(saved, JSON.stringify(unavailable.readFailures.failures));
+    }
     assert.equal(report.dryRun, true);
     assert.equal(report.toDispatch.length, 1);
     assert.equal(report.toDispatch[0].ref, 'PraiseZhu/ai-workspace#601');
@@ -2655,4 +2696,45 @@ test('#522 SC5 每个排除原因必须有处理方式', () => {
   assert.deepEqual(new Set(reasons), new Set(Object.keys(EXCLUSION_POLICY)));
   for (const policy of Object.values(EXCLUSION_POLICY)) assert.ok(['skip', 'notify', 'retry'].includes(policy));
   assert.throws(() => planReadFailures([{ reason: 'unknown' }]), /未归类/);
+});
+
+test('#522 SC3 宿主只返回目标和唤醒方式时也保存通知结果，明确失败则保留重试', () => {
+  const dir = makeTempDir();
+  try {
+    const code = `
+import importlib.util, json, sys
+from pathlib import Path
+from types import SimpleNamespace
+spec = importlib.util.spec_from_file_location("dispatch_run", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+folder = Path(sys.argv[2])
+ref = "demo/repo#1"
+def runner(*args, **kwargs):
+    plan = {"failures": {ref: {"count": 3, "notified": False}},
+            "alerts": [{"ref": ref, "message": "test"}]}
+    return SimpleNamespace(returncode=0, stdout=json.dumps({"readFailures": plan}))
+class Client:
+    def call(self, method, params):
+        if method == "host.capabilities":
+            return {"granted": ["sessions.dispatch"]}
+        assert method == "sessions.dispatch" and params["target_session_id"] == "build"
+        return receipt
+for receipt, expected in [
+    ({"target_session_id": "build", "wake_kind": "queued"}, True),
+    ({"target_session_id": "build", "wake_kind": "resumed"}, True),
+    ({"ok": True}, True),
+    ({"ok": False, "target_session_id": "build", "wake_kind": "queued"}, False),
+    ({}, False), (None, False),
+]:
+    result = mod.run_once(client=Client(), target_session_id="build", state_dir_path=folder, runner=runner)
+    state = json.loads((folder / "dispatch-read-failures.json").read_text())
+    assert state[ref]["notified"] is expected, (receipt, result)
+    assert result["read_alerts"] == ([ref] if expected else [])
+    assert bool(result["failed"]) != expected
+`;
+    execFileSync('python3', ['-B', '-c', code, DISPATCH_RUN_PY, dir], { env: { ...process.env, HOME: dir } });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
