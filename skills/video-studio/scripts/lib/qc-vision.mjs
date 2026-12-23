@@ -1629,7 +1629,7 @@ export function recordVision({
         throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
     } else if (route === 'video-qc-b') {
       const qcBDigest = digests.qc_b || digests['qc-b'] || digests.qc;
-      const checked = checkCrew({ ...digests, qc: qcBDigest }, {}, false);
+      const checked = checkCrew({ ...digests, qc: qcBDigest }, {}, false, { qcRoute: 'video-qc-b' });
       if (!checked.qc || checked.qc.model !== readbackModel)
         throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
       crew = { make: checked.make, qc_b: checked.qc, ...(checked.lead ? { lead: checked.lead } : {}) };
@@ -2037,20 +2037,12 @@ export function synthesizeReport({
   if (allowSameModel && !validByRoute.has('video-qc') && validByRoute.has('video-qc-b')) {
     const qcbValid = records.filter((r) => r.valid && r.route === 'video-qc-b');
     const recSid = (r) => r.crew?.qc_b?.session_id || r.crew?.qc?.session_id || null;
-    const anyWithSid = qcbValid.some((r) => Boolean(recSid(r)));
-    let distinctPairs = [];
-    if (anyWithSid) {
-      const bySession = new Map();
-      const withoutSid = [];
-      for (const r of qcbValid) {
-        const sid = recSid(r);
-        if (sid) bySession.set(sid, r);
-        else withoutSid.push(r);
-      }
-      distinctPairs = [...bySession.values(), ...withoutSid];
-    } else {
-      distinctPairs = qcbValid;
+    const bySession = new Map();
+    for (const r of qcbValid) {
+      const sid = recSid(r);
+      if (sid) bySession.set(sid, r);
     }
+    const distinctPairs = [...bySession.values()];
     if (distinctPairs.length >= 2) {
       const candA = distinctPairs[distinctPairs.length - 2];
       const candB = distinctPairs[distinctPairs.length - 1];
@@ -2102,7 +2094,7 @@ export function synthesizeReport({
           qc: secondRec.crew.qc_b,
           ...(secondRec.crew.lead ? { lead: secondRec.crew.lead } : {}),
         };
-        base.crew = checkCrew({ ...digests, qc: digests.qc_b }, expectedB, false);
+        base.crew = checkCrew({ ...digests, qc: digests.qc_b }, expectedB, false, { qcRoute: 'video-qc-b' });
       } else {
         if (!selected.crew || !digests?.qc || (!registering && !digests.lead)) throw new Error('缺少验收回执');
         base.crew = checkCrew(digests, selected.crew, false);

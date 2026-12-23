@@ -1017,4 +1017,105 @@ test('单审回归：双 video-qc-b 异型号或未知型号不绕过规则 3、
   assert.equal(recBJson.record.crew.lead.session_id, 'dl-lead');
   assert.equal(recBJson.report.result, 'pending', JSON.stringify(recBJson.report));
   assert.deepEqual(recBJson.report.awaiting_routes, ['video-lead']);
+
+  // 7. 终审回归 P1：不带 --digests 登记的两份 video-qc-b（无 crew 会话）不能在 report 时凭两个假会话回执绕过同会话去重得出 pass
+  const ctxNoCrew = makeSandbox();
+  t.after(ctxNoCrew.cleanup);
+  ctxNoCrew.writeTrust(TRUST_MUSE);
+  ctxNoCrew.writeProgram('S07', 1);
+  ctxNoCrew.writePolicy({ schema: 1, dual_qc_shots: ['S07'], same_model_arbiter_shots: ['S07'] });
+  ctxNoCrew.runOk('qc', 'pack', '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe');
+  const keyNC = readJson(keyPath(ctxNoCrew.e.libDir, 'synth-film', 'S07', 1));
+  ctxNoCrew.recordVisionCli('S07', 1, perfectVision(keyNC), { model: MUSE, route: 'video-qc-b' });
+  ctxNoCrew.recordVisionCli('S07', 1, perfectVision(keyNC), { model: MUSE, route: 'video-qc-b' });
+  const ncArb = ctxNoCrew.writeArbiter('S07', 1, {
+    schema: 1, shot: 'S07', attempt: 1, pack_id: keyNC.pack_id, verdict: 'pass', reason: '试图绕过无 crew 限制',
+  });
+  const ncDigests = {
+    make: receipt('nc-make', 'acp', 'gemini-4-neon'),
+    qc_b: [receipt('nc-qcb-1', 'pi', MUSE), receipt('nc-qcb-2', 'pi', MUSE)],
+    lead: receipt('nc-lead', 'cc', 'claude-opus-5-6'),
+  };
+  const ncRep = ctxNoCrew.runOk(
+    'qc', 'report', '--shot', 'S07', '--attempt', '1',
+    '--digests', ctxNoCrew.writeDigests(ncDigests),
+    '--arbiter', ncArb.rel, '--arbiter-sha256', ncArb.sha256,
+  );
+  assert.notEqual(ncRep.result, 'pass', '无 crew 会话的两份 video-qc-b 绝不能得出 pass');
+  assert.equal(ncRep.result, 'pending');
+  assert.deepEqual(ncRep.awaiting_routes, ['video-qc']);
+
+  // video-qc + video-qc-b 同样必须各自带 --digests 登记才能走规则 3
+  ctxNoCrew.recordVisionCli('S07', 1, perfectVision(keyNC), { model: MUSE, route: 'video-qc' });
+  const ncMixedDigests = {
+    make: receipt('nc-make', 'acp', 'gemini-4-neon'),
+    qc: receipt('nc-qc-1', 'pi', MUSE),
+    qc_b: receipt('nc-qcb-2', 'pi', MUSE),
+    lead: receipt('nc-lead', 'cc', 'claude-opus-5-6'),
+  };
+  const ncMixedRep = ctxNoCrew.runOk(
+    'qc', 'report', '--shot', 'S07', '--attempt', '1',
+    '--digests', ctxNoCrew.writeDigests(ncMixedDigests),
+    '--arbiter', ncArb.rel, '--arbiter-sha256', ncArb.sha256,
+  );
+  assert.equal(ncMixedRep.result, 'needs_human', '无 crew 会话的同型号双卷不得走规则 3 得出 pass');
+
+  // 8. 终审回归 P2 #1：手部更正时 report 传入的 qc_b 会话与记录 crew.qc_b 会话不一致 → 拒收（不降级按 route 放行）
+  const ctxHandBind = makeSandbox();
+  t.after(ctxHandBind.cleanup);
+  ctxHandBind.writeTrust(TRUST_MUSE);
+  ctxHandBind.writeProgram('S06', 1);
+  ctxHandBind.writePolicy({ schema: 1, dual_qc_shots: ['S06'], same_model_arbiter_shots: ['S06'], hand_correction_shots: ['S06'] });
+  ctxHandBind.runOk('qc', 'pack', '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe');
+  const keyHB = readJson(keyPath(ctxHandBind.e.libDir, 'synth-film', 'S06', 1));
+  const hbInput = keyHB.items.find((it) => it.source === 'input').id;
+  const hbMake = receipt('hb-make', 'acp', 'gemini-4-neon');
+  const hbQcA = receipt('hb-qc-a', 'pi', MUSE);
+  const hbQcBOld = receipt('hb-qcb-OLD', 'pi', MUSE);
+  const hbQcBNew = receipt('hb-qcb-NEW', 'pi', MUSE);
+  const hbLead = receipt('hb-lead', 'cc', 'claude-opus-5-6');
+  assert.equal(
+    ctxHandBind.recordVisionCli('S06', 1, perfectVision(keyHB), {
+      model: MUSE, route: 'video-qc', digestsFile: ctxHandBind.writeDigests({ make: hbMake, qc: hbQcA }),
+    }).status,
+    0,
+  );
+  const hbFailVision = perfectVision(keyHB, { defectFor: () => [{ type: 'hands_count', where: 'P01-0', note: '误报手' }] });
+  const hbRecB = JSON.parse(
+    ctxHandBind.recordVisionCli('S06', 1, hbFailVision, {
+      model: MUSE, route: 'video-qc-b', digestsFile: ctxHandBind.writeDigests({ make: hbMake, qc_b: hbQcBOld }),
+    }).stdout,
+  ).record;
+  const hbVisionSha = sha256File(join(ctxHandBind.e.filmDir, 'qc', 'S06', 'v1', hbRecB.file));
+  const hbHr = ctxHandBind.writeFilmJsonFile('qc/S06/v1/hb-hand-record.json', {
+    schema: 1, shot: 'S06', attempt: 1, pack_id: keyHB.pack_id, session_id: 'hb-hand-sess', verdict: 'pass',
+    items: [{ id: hbInput, pass: true }],
+  });
+  const hbHc = ctxHandBind.writeFilmJsonFile('qc/S06/v1/hb-hand-corr.json', {
+    schema: 1, shot: 'S06', attempt: 1, pack_id: keyHB.pack_id, vision_sha256: hbVisionSha,
+    items: [{ id: hbInput, reason: '核查确认手部正常' }], questions: [],
+    hand_record_file: hbHr.rel, hand_record_sha256: hbHr.sha256,
+  });
+  const hbArb = ctxHandBind.writeArbiter('S06', 1, {
+    schema: 1, shot: 'S06', attempt: 1, pack_id: keyHB.pack_id, verdict: 'pass', reason: '主控裁定',
+  });
+  const hbSwappedRep = ctxHandBind.runOk(
+    'qc', 'report', '--shot', 'S06', '--attempt', '1',
+    '--digests', ctxHandBind.writeDigests({ make: hbMake, qc: hbQcA, qc_b: hbQcBNew, lead: hbLead }),
+    '--arbiter', hbArb.rel, '--arbiter-sha256', hbArb.sha256,
+    '--hand-correction', hbHc.rel, '--hand-correction-sha256', hbHc.sha256,
+    '--hand-record', hbHr.rel, '--hand-record-sha256', hbHr.sha256,
+  );
+  assert.equal(hbSwappedRep.result, 'fail', '手部更正中 qc_b 回执会话与登记 crew 不一致必须拒收');
+
+  // 9. 终审回归 P2 #2：旧片 video-qc-b 登记只认 video-qc-b 路由候选（仅 Muse），拒绝 video-qc 的 gemini-helium
+  const wrongCandDigests = {
+    make: receipt('wc-make', 'codex', 'gpt-6.3-astra'),
+    qc_b: receipt('wc-qcb', 'acp', 'gemini-helium'),
+  };
+  const wrongCandRes = ctxHandBind.recordVisionCli('S06', 1, perfectVision(keyHB), {
+    model: 'gemini-helium', route: 'video-qc-b', digestsFile: ctxHandBind.writeDigests(wrongCandDigests),
+  });
+  assert.equal(wrongCandRes.status, 2, 'video-qc-b 登记不得接受非 video-qc-b 候选 gemini-helium');
+  assert.equal(JSON.parse(wrongCandRes.stdout).code, 'WAIT_FOR_CREW');
 });

@@ -8,6 +8,7 @@ import {
   safeLstat,
   verifyApprovalFile,
 } from './approvals.mjs';
+import { routeCandidates } from './dispatch.mjs';
 import { readFilm, sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError, resolveVideoApprovalsDir } from './paths.mjs';
 
@@ -406,16 +407,19 @@ export function evaluateSameModelArbiter({
     return { ok: false, reason: `缺少真实会话回执：${missing.join('、')}` };
   }
 
-  // 两份都是 video-qc-b 时，按已记录的 session_id 对齐回执顺序
+  // 参与规则 3 的两份卷必须各自带真实会话回执登记（记录里含 crew 会话），且来自不同会话
   const recASid = recordSessionId(recA);
   const recBSid = recordSessionId(recB);
+  if (!recASid || !recBSid) {
+    return { ok: false, reason: '参与同型号主控裁定的两份验片报告必须各自带真实会话回执（--digests）登记' };
+  }
+  if (recASid === recBSid) {
+    return { ok: false, reason: '两份验片报告登记自同一会话，不能算两份独立验片' };
+  }
   if (recA.route === 'video-qc-b' && recB.route === 'video-qc-b') {
-    if (recASid && recBSid && recASid === recBSid) {
-      return { ok: false, reason: '两份 video-qc-b 报告登记自同一会话，不能算两份独立验片' };
-    }
     if (
-      (recASid && qcBDigest.session_id === recASid && qcDigest.session_id !== recASid) ||
-      (recBSid && qcDigest.session_id === recBSid && qcBDigest.session_id !== recBSid)
+      (qcBDigest.session_id === recASid && qcDigest.session_id !== recASid) ||
+      (qcDigest.session_id === recBSid && qcBDigest.session_id !== recBSid)
     ) {
       [qcDigest, qcBDigest] = [qcBDigest, qcDigest];
     }
@@ -428,11 +432,25 @@ export function evaluateSameModelArbiter({
   let leadRoute;
   try {
     makeRoute = digestRoute(JSON.stringify(makeDigest), '制作', recA.crew?.make?.session_id || recB.crew?.make?.session_id);
-    qcRoute = digestRoute(JSON.stringify(qcDigest), '首位验片员', recASid || undefined);
-    qcBRoute = digestRoute(JSON.stringify(qcBDigest), '第二位验片员', recBSid || undefined);
-    leadRoute = digestRoute(JSON.stringify(leadDigest), '主控');
+    qcRoute = digestRoute(JSON.stringify(qcDigest), '首位验片员', recASid);
+    qcBRoute = digestRoute(JSON.stringify(qcBDigest), '第二位验片员', recBSid);
+    leadRoute = digestRoute(JSON.stringify(leadDigest), '主控', recA.crew?.lead?.session_id || recB.crew?.lead?.session_id);
   } catch (err) {
     return { ok: false, reason: err.message };
+  }
+
+  const checkAllowedRoute = (routeId, actual, label) => {
+    const allowed = routeCandidates(routeId);
+    if (allowed.length > 0 && !allowed.some((c) => c.model === actual.model && c.harness === actual.harness)) {
+      return `${label}（${actual.model}@${actual.harness}）不在路由 ${routeId} 允许候选内`;
+    }
+    return null;
+  };
+  const routeAllowErr =
+    checkAllowedRoute(recA.route, qcRoute, '首位验片员') ||
+    checkAllowedRoute(recB.route, qcBRoute, '第二位验片员');
+  if (routeAllowErr) {
+    return { ok: false, reason: routeAllowErr };
   }
 
   const checkExpectedRoute = (expected, actual, label) => {
@@ -802,10 +820,10 @@ export function evaluateHandCorrection({
   let qcBRoute = null;
   let leadRoute;
   try {
-    makeRoute = digestRoute(JSON.stringify(makeDigest), '制作');
+    makeRoute = digestRoute(JSON.stringify(makeDigest), '制作', record.crew?.make?.session_id);
     qcRoute = digestRoute(JSON.stringify(qcDigest), '首位验片员');
     if (qcBDigest) qcBRoute = digestRoute(JSON.stringify(qcBDigest), '第二位验片员');
-    leadRoute = digestRoute(JSON.stringify(leadDigest), '主控');
+    leadRoute = digestRoute(JSON.stringify(leadDigest), '主控', record.crew?.lead?.session_id);
   } catch (err) {
     return { ok: false, reason: err.message };
   }
@@ -813,12 +831,20 @@ export function evaluateHandCorrection({
   const recSid = recordSessionId(record);
   let targetDigest;
   let targetRoute;
-  if (recSid && qcDigest?.session_id === recSid) {
-    targetDigest = qcDigest;
-    targetRoute = qcRoute;
-  } else if (recSid && qcBDigest?.session_id === recSid) {
-    targetDigest = qcBDigest;
-    targetRoute = qcBRoute;
+  if (recSid) {
+    if (qcDigest?.session_id === recSid) {
+      targetDigest = qcDigest;
+      targetRoute = qcRoute;
+    } else if (qcBDigest?.session_id === recSid) {
+      targetDigest = qcBDigest;
+      targetRoute = qcBRoute;
+    } else {
+      return { ok: false, reason: `路由 ${record.route} 登记的会话（${recSid}）与传入回执会话不一致` };
+    }
+    const expectedSeat = recordCrewSeat(record);
+    if (expectedSeat && (expectedSeat.model !== targetRoute.model || expectedSeat.harness !== targetRoute.harness)) {
+      return { ok: false, reason: `路由 ${record.route} 会话已换模型或运行框架，请重新验片` };
+    }
   } else {
     targetDigest = record.route === 'video-qc-b' ? (qcBDigest || qcDigest) : qcDigest;
     targetRoute = record.route === 'video-qc-b' ? (qcBRoute || qcRoute) : qcRoute;
