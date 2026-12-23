@@ -1,10 +1,12 @@
-import { buildExamPack, examStatus, gradeExam, runProgramExam } from '../lib/exam.mjs';
+import { generateExam, relabelExam, buildExamPack, examStatus, gradeExam, runProgramExam } from '../lib/exam.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
 export const summary = '考卷：程序题开考、看图题出卷与判卷、读可信表 trust.json';
 export const usage = [
+  'vs.mjs exam generate --suite typography|props|spatial [--json]',
+  'vs.mjs exam relabel --suite <考卷> --item <题号> --reviews <文件> [--json]',
   'vs.mjs exam run --suite grain|motion [--json]',
-  'vs.mjs exam pack --role qc --suite hands|likeness-<系列> [--film <同系列片子目录>] [--out <空目录>] [--json]',
+  'vs.mjs exam pack --role qc --suite hands|likeness-<系列>|typography|props|spatial [--split calibration|holdout] [--film <同系列片子目录>] [--out <空目录>] [--json]',
   '  （likeness-<系列> 必须带 --film：角色设定从片子的设定卡读，和正式验片同一份）',
   'vs.mjs exam grade --suite <考卷> --vision <答卷或包目录> --verifier-model <读回值> --route video-qc|video-qc-b [--pack <包号>] [--json]',
   'vs.mjs exam status --suite <考卷> [--json]',
@@ -37,6 +39,13 @@ export async function run(argv, ctx = {}) {
   }
   const env = ctx.env || process.env;
 
+  if (sub === 'generate' || sub === 'relabel') {
+    need(flags, sub === 'generate' ? ['suite'] : ['suite', 'item', 'reviews'], sub);
+    const res = sub === 'generate' ? generateExam({ suite: flags.suite, env })
+      : relabelExam({ suite: flags.suite, item: flags.item, reviews: flags.reviews, env });
+    emit(ctx, flags, res, JSON.stringify(res));
+    return EXIT_CODES.OK;
+  }
   if (sub === 'run') {
     need(flags, ['suite'], sub);
     const res = runProgramExam({ suite: flags.suite, env });
@@ -47,6 +56,7 @@ export async function run(argv, ctx = {}) {
     need(flags, ['suite'], sub);
     const res = buildExamPack({
       role: flags.role,
+      split: flags.split,
       suite: flags.suite,
       out: typeof flags.out === 'string' ? flags.out : undefined,
       filmDir: typeof flags.film === 'string' ? flags.film : undefined,

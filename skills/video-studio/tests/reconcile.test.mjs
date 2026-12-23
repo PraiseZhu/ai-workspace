@@ -139,6 +139,8 @@ test('SC4 验片报告无效后 30 分钟没有新报告 → 导演换候选重�
   assert.deepEqual(due.due.map((a) => a.key), ['unit|qc_report_invalid|S01@v2']);
   assert.equal(due.due[0].action, 'requeue_qc');
 
+  const human = { ...invalid, result: 'needs_human', invalid_streak: 2 };
+  assert.equal(computeDue({ films: [film({ qc: [human] })] }, OPTS).due.length, 0);
   const notYet = computeDue({ films: [film({ qc: [{ ...invalid, at: '2026-12-16T11:30:01.000Z' }] })] }, OPTS);
   assert.equal(notYet.due.length, 0);
 

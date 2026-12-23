@@ -31,7 +31,7 @@ function normalizeRulePrefix(raw) {
 export function buildDefectLookup(config = loadDefectsConfig()) {
   const byKey = new Map();
   const prefixMap = new Map();
-  for (const defect of config.defects) {
+  for (const defect of [...config.defects, ...(config.specialties || [])]) {
     const aliases = Array.isArray(defect.aliases) ? defect.aliases : [];
     const keys = [defect.id, defect.name, ...aliases];
     for (const raw of keys) {
@@ -80,6 +80,7 @@ export function resolveDefect(rawEntry, lookup = buildDefectLookup()) {
   if (norm.endsWith('.') || norm.startsWith('.') || norm.includes('..')) {
     return null;
   }
+  if (norm.startsWith('shot.') && !/^shot\.[^.]+\.(must|never)\..+/.test(norm)) return null;
   const prefixes = Array.isArray(lookup?.prefixEntries) ? lookup.prefixEntries : [];
   for (const [prefix, defect] of prefixes) {
     if (norm.startsWith(prefix) && norm.length > prefix.length && norm[prefix.length] !== '.') {

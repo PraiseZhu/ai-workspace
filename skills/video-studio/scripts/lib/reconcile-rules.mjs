@@ -500,7 +500,7 @@ function qcAttemptsFor(film, shotId) {
 }
 
 function isInvalidReport(r) {
-  return r.result === 'invalid' || r.valid === false;
+  return r.result !== 'needs_human' && (r.result === 'invalid' || r.valid === false);
 }
 
 // 最新一份报告：时间最晚的；时间相同取版本号大的（reports 已按 attempt 升序）。
