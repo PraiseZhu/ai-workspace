@@ -16,7 +16,7 @@
  * Before overwriting an existing file a copy is kept next to it as `model-groups.json.bak-<time>`.
  *
  * Video studio routes (`video-*`, 2026-12-14 user rule: never mixed with the PR routes) come from a second
- * definition, sync/video-routes.json. They are written right after the `praise-*` routes on the devices it lists.
+ * definition, sync/video-routes.json. They are written before `praise-im` on the devices it lists.
  * A broken video definition never blocks the PR routes: they are still written, existing `video-*` routes stay as
  * they are, and the result carries `videoError` (CLI exit code 1).
  *
@@ -263,7 +263,7 @@ export function validateRoutesSpec(spec) {
       throw new Error('routes 定义的 claudeAllowedRoutes 必须是字符串数组');
     }
     for (const id of spec.claudeAllowedRoutes) {
-      if (!['praise-decide', 'praise-decide-opus', 'praise-build'].includes(id)) {
+      if (!['praise-decide', 'praise-build'].includes(id)) {
         throw new Error(`claudeAllowedRoutes 禁止授权其他路由：${id}`);
       }
       if (!ids.has(id)) throw new Error(`claudeAllowedRoutes 引用了不存在的路由：${id}`);
@@ -290,7 +290,13 @@ export function validateRoutesSpec(spec) {
         if (!claudeAllowed.has(route.id)) {
           throw new Error(`路由 ${route.id} 不在 claudeAllowedRoutes 里，禁止使用 Claude 来源：${label}`);
         }
-        if (route.id === 'praise-build') {
+        if (/claude-opus-5-5/i.test(c.model)) {
+          if (route.id !== 'praise-decide' || c.model !== 'claude-opus-5-5' || c.agentKind !== 'acp' ||
+              c.providerId !== 'acp-plugin:_root__cindy-antigravity-acp:agy' || c.at !== 'PC' ||
+              c.effort !== 'high' || c.merged !== undefined) {
+            throw new Error(`Opus 5.5 仅限 praise-decide 使用 PC Antigravity 直连 high：${label}`);
+          }
+        } else if (route.id === 'praise-build') {
           // A merged source expands to all pool members, even with an explicit device.
           if (c.agentKind !== 'cc' || c.providerId !== ANTHROPIC_PROVIDER || c.model !== 'claude-opus-5-6' ||
               c.at !== 'US-Google' || c.merged !== undefined) {
@@ -448,7 +454,8 @@ export function validateVideoRoutesSpec(video, pr) {
 /** One definition route as stored on a device (see selectRoutesForDevice). Null when no source is left. */
 function toDeviceRoute(route, candidates, { cindyDevices, selfCindyId, forbidden }) {
   const out = candidates
-    .filter((c) => !forbidden.has(c.providerId))
+    .filter((c) => !forbidden.has(c.providerId) &&
+      !(forbidden.has(ANTHROPIC_PROVIDER) && CLAUDE_MODEL_RE.test(c.model)))
     .map((c) => {
       const agentDeviceId = c.at ? cindyDevices[c.at] : null;
       return {
@@ -664,7 +671,9 @@ export function applyModelGroups({
   if (!resolvedSpec.devices[name]) return { device: name, action: 'skipped-unknown-device' };
   const prRoutes = selectRoutesForDevice(resolvedSpec, name);
   const video = selectVideoPart(videoSpec, { repoRoot, pr: resolvedSpec, deviceName: name });
-  const routes = [...prRoutes, ...video.routes];
+  const routes = [...prRoutes];
+  const imIndex = routes.findIndex((route) => route.id === 'praise-im');
+  routes.splice(imIndex < 0 ? routes.length : imIndex, 0, ...video.routes);
   const prefixes = [resolvedSpec.routeIdPrefix, ...video.prefixes];
   const targets = files || findModelGroupsFiles({ platform, homeDir, ownerId: resolvedSpec.ownerId });
   if (targets.length === 0) return { device: name, action: 'skipped-no-cindy-data', routes: routes.length, ...video.field };

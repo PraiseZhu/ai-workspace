@@ -42,7 +42,7 @@ function readSubIssues(client, repo, number) {
   return subs;
 }
 
-export function startRequest({ root, device, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, isPublic, cardsDir, now = new Date() }) {
+export function startRequest({ root, device, opusDevice, opusUnavailable = false, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, isPublic, cardsDir, now = new Date() }) {
   const { repo, ref, number } = parseIssueRef(root);
   if (!Number.isSafeInteger(number) || number < 1) throw new Error('总 issue 号必须是正整数');
   if (device !== 'local' && !/^[a-f0-9]{64}$/.test(device ?? '')) {
@@ -113,9 +113,16 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
         (isPublic !== false && getClient()(['api', 'repos/' + repo])?.private !== true))
       throw new Error('视频只接已核实的私有仓');
   }
-  const modelGroup = video ? 'video-lead' : standalone
-    ? (normalizedKind === '逻辑' ? 'praise-write-logic' : 'praise-write-ui')
-    : (needsOpus ? 'praise-decide-opus' : 'praise-decide');
+  const uiLead = !video && !standalone && needsOpus;
+  const directOpus = uiLead && !opusUnavailable;
+  if (directOpus && !/^[a-f0-9]{64}$/.test(opusDevice ?? '')) {
+    throw new Error('界面或混合主控需要 --opus-device 指定 US-Google，额度不足或不可用时传 --opus-unavailable');
+  }
+  const selection = directOpus
+    ? { agent_kind: 'claude-code', model: 'claude-opus-5-6', provider_device_id: opusDevice, effort: 'high' }
+    : { model_group: video ? 'video-lead' : standalone
+        ? (normalizedKind === '逻辑' ? 'praise-write-logic' : 'praise-write-ui')
+        : 'praise-decide' };
   const pinAction = {
     ...(replaceLead !== undefined ? { unpin_previous_lead: replaceLead } : {}),
     pin_new_lead: true,
@@ -138,11 +145,12 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
     ...(device === 'local' ? {} : { device }),
     ...(project !== undefined ? { project_path: project.trim() } : {}),
     title,
-    model_group: modelGroup,
+    ...selection,
     message: [
       `批准执行 ${ref}`,
       `章程：${JSON.stringify(charter)}`,
       `用户原话：${userWords}`,
+      ...(uiLead && opusUnavailable ? ['本单只派 GPT 写代码，每次 brief 须传 --gpt-only yes，确认 GPT 可用后传 --gpt-available yes。'] : []),
       ...(video ? [VIDEO_START_NOTE] : []),
       BUILD_DISPATCH_FOOTER,
     ].join('\n'),
@@ -157,6 +165,8 @@ if (isMain(import.meta.url)) {
       allowPositionals: true,
       options: {
         device: { type: 'string' },
+        'opus-device': { type: 'string' },
+        'opus-unavailable': { type: 'boolean' },
         'acceptor-session': { type: 'string' },
         'user-words': { type: 'string' },
         project: { type: 'string' },
@@ -178,6 +188,8 @@ if (isMain(import.meta.url)) {
     console.log(JSON.stringify(startRequest({
       root: positionals[0],
       device: values.device,
+      opusDevice: values['opus-device'],
+      opusUnavailable: values['opus-unavailable'],
       acceptor: values['acceptor-session'],
       userWords: values['user-words'],
       ...(values.project !== undefined ? { project: values.project } : {}),
