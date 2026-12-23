@@ -48,12 +48,14 @@ test('送达拒绝空白身份、越界路径以及输入输出链接', t => {
   const path = join(dir,'sample.mp4');
   writeFileSync(path,'sample');
   symlinkSync(path,join(dir,'link'));
-  symlinkSync(dir,join(stateDir,'.previews'));
   const msg = {role:'user',private:true,platform:'phone',device:'mobile',sender:'me'};
   assert.throws(() => destination([{...msg,device:' '}],'me'),{exitCode:2});
   assert.throws(() => destination([{...msg,sender:' '}],' '),{exitCode:2});
-  for (const video of ['link',path,'../film/sample.mp4','sample.mp4'])
-    assert.throws(() => prepare(dir,{user:'me',messages:[msg],final:{video,sha256:sha256File(path)}},env),{ruleCode:'INVALID_ASSET'});
+  const send = video => prepare(dir,{user:'me',messages:[msg],final:{video,sha256:sha256File(path)}},env);
+  for (const video of ['link',path,'../film/sample.mp4'])
+    assert.throws(() => send(video),{ruleCode:'INVALID_ASSET'});
+  symlinkSync(dir,join(stateDir,'.previews'));
+  assert.throws(() => send('sample.mp4'),{ruleCode:'INVALID_ASSET'});
 });
 
 test('五个 CLI 的帮助覆盖分段与升档，业务错误以结构化结果退出', t => {
@@ -69,4 +71,11 @@ test('五个 CLI 的帮助覆盖分段与升档，业务错误以结构化结果
     assert.equal(r.status,2,r.stdout+r.stderr);
     assert.doesNotMatch(r.stdout,/INTERNAL_ERROR/);
   }
+});
+
+import { checkedDirectory } from '../scripts/lib/assets.mjs';
+import { realpathSync } from 'node:fs';
+
+test('macOS 系统别名本身可以作为送达 JSON 的所在目录', {skip: process.platform !== 'darwin'}, () => {
+  for (const dir of ['/tmp','/var']) assert.equal(checkedDirectory(dir), realpathSync(dir));
 });

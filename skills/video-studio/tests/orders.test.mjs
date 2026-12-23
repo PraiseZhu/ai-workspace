@@ -35,4 +35,7 @@ test('升档按新时间落盘，不继承返修内容，失败后仅允许新�
   assert.throws(() => upgrade('first'), /重复/);
   assert.equal(upgrade('second').order.order_id, 'second');
   assert.throws(() => upgrade('third'), /重复/);
+  failOrder(dir,{orderId:'second',reason:'timeout'});
+  appendOrderRecord(dir,{type:'collect',order_id:'first'});
+  assert.throws(() => upgrade('third'), /重复/);
 });

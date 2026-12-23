@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, createReadStream, lstatSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, createReadStream, lstatSync, realpathSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { VsError } from './paths.mjs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { media } from '../../templates/repo/media.mjs';
@@ -12,10 +12,11 @@ function invalid(message) {
 export function checkedDirectory(dir, create = false) {
   if (typeof dir !== 'string' || !dir.trim()) throw invalid('需要真实目录');
   const path = resolve(dir);
+  // 仅接受 macOS 指向固定系统位置的目录别名，子目录仍逐层检查。
+  if (process.platform === 'darwin' && ['/var', '/tmp'].includes(path) &&
+      realpathSync(path) === '/private' + path) return checkedDirectory('/private' + path);
   const parent = dirname(path);
-  // macOS 的系统临时目录经 /var 或 /tmp 指向 /private。
-  if (parent !== path && !(process.platform === 'darwin' && ['/var', '/tmp'].includes(parent)))
-    checkedDirectory(parent, create);
+  if (parent !== path) checkedDirectory(parent, create);
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat && create) mkdirSync(path, { mode: 0o700 });
   else if (!stat?.isDirectory()) throw invalid('目录不存在或为链接');

@@ -1144,8 +1144,10 @@ export function draftAction(dir, action, { draft, order, reply }, now = Date.now
     const age = (now - Date.parse(source.created_at)) / 86400000;
     requireOrder(age >= 0 && age < 14, '草稿过期或时间异常，请重出');
     const failed = new Set(rows.filter(r => r.type === 'fail').map(r => r.order_id));
+    // 超时记失败后仍可能收到迟到回执，已收取的升档不能重复付费。
+    const collected = new Set(rows.filter(r => r.type === 'collect' || r.source === 'collect').map(r => r.order_id));
     requireOrder(!rows.some(r => r.type === 'order' && r.draft_id === draft &&
-      r.phase === 'upgrade' && !failed.has(r.order_id)), '已升档，勿重复提交');
+      r.phase === 'upgrade' && (!failed.has(r.order_id) || collected.has(r.order_id))), '已升档，勿重复提交');
     if (action === 'remind') {
       if (age < 10 || rows.some(r => r.type === 'reminder' && r.draft_id === draft)) return null;
       return save({type:'reminder',draft_id:draft, message:'草稿即将过期，请在第 14 天前确认'});
