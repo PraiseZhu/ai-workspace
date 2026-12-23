@@ -525,6 +525,65 @@ class WatchTest(TickTestBase):
 
 
 class InboxTests(unittest.TestCase):
+    def test_missing_move_and_notify_receipts_retry_only_when_outstanding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = [dict(id=str(i), source="session", sender="maker", text=t, at=0)
+                    for i, t in enumerate(["巡检", "派单", "巡检"])]
+            def tick(now):
+                return vs_tick.inbox_step(root, dict(queue=rows, films=[], build="build"), now)["actions"]
+            self.assertEqual(tick(0)[0]["op"], "move")
+            path = root / "inbox.json"
+            state = json.loads(path.read_text())
+            state["claims"]["notify:0"] = dict(op="notify", id="0", start=0, status="pending",
+                                               sender="maker", target="maker", message="notice")
+            vs_tick.write_atomic(path, state)
+            self.assertFalse(tick(299))
+            self.assertEqual({a["op"] for a in tick(300)}, {"move", "notify"})
+            rows.pop(0)
+            self.assertFalse(tick(600))
+
+    def test_timed_out_verification_retries_three_times_and_alerts_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            film = dict(ref="demo", complete=False, directory="film-root", director_session="old",
+                        senders=["other::maker"])
+            def tick(now):
+                return vs_tick.inbox_step(root, dict(films=[film], build="build", queue=[]), now)["actions"]
+            first, = tick(0)
+            self.assertEqual(first["op"], "verify")
+            self.assertEqual(first["senders"], ["other::maker"])
+            self.assertFalse(tick(299))
+            self.assertEqual(tick(300)[0]["attempt"], 2)
+            stale = vs_tick.inbox_step(root, dict(ack=first["key"], attempt=1, receipt={}), 310)
+            self.assertTrue(stale["stale"])
+            self.assertEqual(tick(600)[0]["attempt"], 3)
+            alert, = tick(900)
+            self.assertEqual(alert["op"], "incident")
+            client = FakeClient()
+            vs_tick.send_inbox_incident(client, alert, "build", {**os.environ, "APPROVE_EXEC_STATE_DIR": tmp})
+            self.assertEqual(client.dispatched_to(), ["build"])
+            self.assertIn("事故或卡住", client.calls[0][1]["message"])
+            self.assertFalse(tick(1200))
+
+    def test_before_retry_check_registration_request_and_uncertain_delivery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            film = dict(ref="demo", complete=True, candidates=[], makers=[])
+            def tick(now):
+                return vs_tick.inbox_step(root, dict(films=[film], build="build", queue=[]), now)["actions"]
+            self.assertEqual(tick(0)[0]["op"], "request")
+            film["requestQueued"] = True
+            self.assertFalse(tick(300))
+            self.assertFalse(tick(600))
+            film.update(requestQueued=False, candidates=[dict(id="lead", online=True, producing=False,
+                        current_route=dict(model="a", harness="cc"))])
+            self.assertFalse(tick(900))
+            vs_tick.write_atomic(root / "inbox.json", dict(claims={"forward:a": dict(op="forward",
+                                status="unknown", start=900)}, leads={}))
+            self.assertEqual([a["op"] for a in tick(901)], ["incident"])
+            self.assertFalse(tick(1201))
+
     def test_dispatch_result_without_inner_ok_still_checks_target(self):
         for receipt, expected in [
             (dict(target_session_id="lead"), True),
@@ -609,7 +668,7 @@ class InboxTests(unittest.TestCase):
                 db.commit()
                 self.assertEqual(step(), "dispatched")
                 state = json.loads((root / "inbox.json").read_text())
-                self.assertEqual(list(state["claims"]), ["forward:test"])
+                self.assertEqual(set(state["claims"]), {"forward:test", "notify:test"})
                 self.assertEqual(state["claims"]["forward:test"]["target"], "lead")
                 self.assertEqual(state["claims"]["forward:test"]["status"], "confirmed")
                 self.assertEqual(client.calls[1][1]["target_session_id"], "lead")
@@ -618,8 +677,11 @@ class InboxTests(unittest.TestCase):
                 self.assertIn('"op": "notify"', client.calls[2][1]["message"])
                 self.assertNotIn("请求核准", client.calls[2][1]["message"])
                 self.assertNotIn("请求核准", json.dumps(state, ensure_ascii=False))
-                self.assertEqual(step(), "idle")
+                self.assertEqual(step(), "blocked")
                 self.assertEqual(len(client.calls), 3)
+                self.assertTrue(vs_tick.inbox_step(root, dict(ack="notify:test", receipt=dict(ok=True,
+                                target_session_id="remote::maker")), 101)["confirmed"])
+                self.assertEqual(step(), "idle")
             db.close()
 
     def test_one_request_then_receipt_checked_forward(self):
@@ -645,9 +707,9 @@ class InboxTests(unittest.TestCase):
             action, = step(data)["actions"]
             self.assertEqual(action["target"], "director")
             self.assertTrue(step(dict(ack=action["key"], receipt={"ok": False}, undelivered=True))["keep"])
-            self.assertEqual(step(data)["actions"], [action])
+            self.assertEqual(step(data)["actions"], [dict(action, attempt=2)])
             receipt = dict(ok=True, target_session_id="director")
-            self.assertTrue(step(dict(ack=action["key"], receipt=receipt))["confirmed"])
+            self.assertTrue(step(dict(ack=action["key"], receipt=receipt, attempt=2))["confirmed"])
             self.assertEqual(step(data)["actions"], [])
             self.assertNotIn("判读", (directory / "inbox.json").read_text())
 
