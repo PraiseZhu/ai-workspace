@@ -28,6 +28,7 @@ import { runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError, resolveVideoLibraryDir } from './paths.mjs';
 import { computeGrainScore, loadThresholds, runProgramQc } from './qc-program.mjs';
 import {
+  createImage, encodePng,
   assertPackOutsideKeys,
   contractVisionQuestions,
   defectIdOf,
@@ -50,6 +51,9 @@ import {
 } from './qc-vision.mjs';
 
 export const SUITE_DEFAULTS = Object.freeze({
+  typography: { kind: 'vision', defect: 'typography', required_routes: ['video-qc', 'video-qc-b'], max_false_positive: 1 },
+  spatial: { kind: 'vision', defect: 'spatial', required_routes: ['video-qc', 'video-qc-b'], max_false_positive: 1 },
+  props: { kind: 'vision', defect: 'props_continuity', required_routes: ['video-qc', 'video-qc-b'], max_false_positive: 1 },
   hands: { kind: 'vision', defect: 'hands_count', required_routes: ['video-qc', 'video-qc-b'], max_false_positive: 1 },
   grain: { kind: 'program', defect: 'grain', min_margin_ratio: 0.1, max_false_positive: 0 },
   motion: { kind: 'program', defect: 'motion', max_false_positive: 0 },
@@ -438,8 +442,8 @@ function examQuestionsDoc({ packId, suiteName, cfg, items, characterSettings = n
     cfg.defect === 'hands_count'
       ? '找出画面里每一只看得见的手（包括手套、机甲手），写出位置和手指根数（含拇指）；看不清写 null 并说明原因。手指根数不是 5、手指粘连或融合、多出或缺少、手的结构明显不对（拇指方向错、一只手两个拇指）算手部问题，在 defects 里写 {"type":"hands_count"}；只因画风简化（圆头手指、卡通手）不算。'
       : characterSettings
-        ? `对照 character_settings 里的每一条角色设定（来自这个系列片子的设定卡，和正式验片同一份），判断这个条目里的角色有没有走样：脸型、五官、嘴、年龄感或画风与设定不符，在 defects 里写 {"type":"${cfg.defect}"}，note 写不符的是哪一条（抄 source）和依据；只是服饰、道具与设定不符，写 {"type":"props_continuity"}，不算角色走样（和正式验片的缺陷词表一致）。某条设定在这张图里看不到，或说的不是画里这个角色（例如图里只有一个角色时其他角色的条目、裁图里看不到的衣着和身高、没有参考帧可比的光线方向），这一条不算不符。`
-        : `判断这个条目有没有「${cfg.defect}」问题；有就在 defects 里写 {"type":"${cfg.defect}"}。`;
+        ? `对照 character_settings 里的每一条角色设定（来自这个系列片子的设定卡，和正式验片同一份），判断这个条目里的角色有没有走样（错主体、主体换人、非本片角色也算）：脸型、五官、嘴、年龄感或画风与设定不符，在 defects 里写 {"type":"${cfg.defect}"}，note 写不符的是哪一条（抄 source）和依据；只是服饰、道具与设定不符，写 {"type":"props_continuity"}，不算角色走样（和正式验片的缺陷词表一致）。某条设定在这张图里看不到，或说的不是画里这个角色（例如图里只有一个角色时其他角色的条目、裁图里看不到的衣着和身高、没有参考帧可比的光线方向），这一条不算不符。`
+        : `三联画按从左到右连续三帧检查文字及安全线、器皿细节连续性、遮挡光向和透视。判断这个条目有没有「${cfg.defect}」问题；有就在 defects 里写 {"type":"${cfg.defect}"}。`;
   return {
     schema: 1,
     pack_id: packId,
@@ -507,7 +511,7 @@ function likenessSettings(suite, filmDir, { env, configPath }) {
   return { settings, film: filmKey(resolve(filmDir)), bible_sha256: built.bible_sha256 };
 }
 
-export function buildExamPack({ role, suite: suiteArg, out, filmDir, env = process.env, configPath } = {}) {
+export function buildExamPack({ role, split, suite: suiteArg, out, filmDir, env = process.env, configPath } = {}) {
   const suite = normalizeSuiteName(suiteArg);
   const libDir = resolveVideoLibraryDir({ env, configPath });
   const manifest = readManifest(libDir);
@@ -516,7 +520,13 @@ export function buildExamPack({ role, suite: suiteArg, out, filmDir, env = proce
   if (cfg.kind !== 'vision') {
     throw new VsError(EXIT_CODES.ERROR, 'NOT_VISION_SUITE', `考卷 ${suite} 是程序题，请用 exam run`);
   }
-  verifyItemFiles(libDir, suite, s);
+  const active = activeItems(s);
+  const part = s.pair_version ? (split ?? 'calibration') : null;
+  if (split !== undefined && (!s.pair_version || !splits.includes(split)))
+    throw new VsError(3, 'INVALID_SPLIT', '分集须为成对题库的 calibration 或 holdout');
+  const items = active.filter(i => !part || i.split === part);
+  if (!items.length) throw new VsError(2, 'NO_ACTIVE_ITEMS', '没有可用考题');
+  verifyItemFiles(libDir, suite, { items });
   const likeness = suite.startsWith('likeness-') ? likenessSettings(suite, filmDir, { env, configPath }) : null;
   const packId = newPackId();
   const paths = libPaths(libDir);
@@ -526,7 +536,7 @@ export function buildExamPack({ role, suite: suiteArg, out, filmDir, env = proce
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'PACK_EXISTS', `考题包目录不是空的：${packDir}`);
   }
   mkdirSync(packDir, { recursive: true });
-  const order = shuffle(s.items);
+  const order = shuffle(items);
   const codes = newCodes(order.length);
   const keyItems = [];
   const qItems = [];
@@ -557,7 +567,8 @@ export function buildExamPack({ role, suite: suiteArg, out, filmDir, env = proce
     items: keyItems,
     question_ids: [],
     questions_sha256: sha256Buffer(buf),
-    manifest_items: s.items.map((i) => i.id),
+    manifest_items: items.map((i) => i.id),
+    ...(part ? { split: part, bank: bankHash(active) } : {}),
     ...(likeness ? { character_settings_from: { film: likeness.film, bible_sha256: likeness.bible_sha256, count: likeness.settings.length } } : {}),
   };
   writeJson(join(paths.examKeys, safeSegment(suite, '考卷名'), `${packId}.json`), key);
@@ -633,6 +644,7 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
   const manifest = readManifest(libDir);
   const s = getSuite(manifest, suite);
   const cfg = suiteConfig(suite, s);
+  const active = activeItems(s);
   const abs = resolveVisionFile(visionPath);
   let report = null;
   let parseError = null;
@@ -644,6 +656,11 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
   const pid = packId || report?.pack_id;
   if (!pid) throw new VsError(EXIT_CODES.ERROR, 'MISSING_PACK_ID', '答卷没有 pack_id，请用 --pack 指定考题包');
   const key = readExamKey(libDir, suite, pid);
+  const current = active.filter(i => !key.split || i.split === key.split);
+  if ((s.pair_version && (!splits.includes(key.split) || key.bank !== bankHash(active))) ||
+      key.items.some(k => !current.some(i => i.id === k.exam_item && i.sha256 === k.sha256 && i.answer?.has_defect === k.has_defect)))
+    throw new VsError(3, 'STALE_EXAM', '考题已隔离或发生变化，须重新出卷');
+  if (key.split) verifyItemFiles(libDir, suite, { items: current });
   // 新岗位共用一条路由，旧表第二栏继续存 Muse 成绩，不再派第二条路由。
   if (key.role === 'qc' && (route !== 'video-qc' || !['gemini-helium', 'muse-ember-1.1'].includes(readbackName(verifierModel))))
     throw new VsError(2, 'INVALID_VIDEO_ROUTE', '需要验片岗位的实际模型');
@@ -672,7 +689,7 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
     rows.push({ id: k.id, exam_item: k.exam_item, truth: k.has_defect, said });
   }
   const recall = tp + fn > 0 ? tp / (tp + fn) : null;
-  const routeOk = check.valid && recall === 1 && fp <= (cfg.max_false_positive ?? 1) && isReadbackKnown(verifierModel);
+  const routeOk = check.valid && recall === 1 && fp <= Math.min(1, cfg.max_false_positive ?? 1) && isReadbackKnown(verifierModel);
   const routeEntry = {
     status: routeOk ? 'trusted' : 'untrusted',
     model_readback: isReadbackKnown(verifierModel) ? String(verifierModel).trim() : null,
@@ -692,7 +709,23 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
   const trust = readTrust(libDir);
   const prev = trust.suites[suite] || { kind: cfg.kind, by_route: {} };
   const entry = { ...prev, kind: cfg.kind, by_route: { ...(prev.by_route || {}), [route]: routeEntry } };
-  const agg = recomputeVisionSuiteStatus(entry, cfg, s.items.map((i) => i.id));
+  if (key.split) {
+    const old = prev.by_route?.[route];
+    const results = { ...(old?.bank === key.bank && readbackName(old.model_readback) === readbackName(verifierModel) ? old.splits : {}), [key.split]: routeEntry };
+    const grades = Object.values(results);
+    entry.by_route[route] = {
+      ...routeEntry, splits: results, bank: key.bank,
+      status: splits.every(p => results[p]?.status === 'trusted') ? 'trusted' : 'untrusted',
+      covered_items: grades.flatMap(g => g.covered_items),
+      recall: Math.min(...grades.map(g => g.recall ?? 0)),
+      false_positive: Math.max(...grades.map(g => g.false_positive)),
+    };
+  }
+  const agg = recomputeVisionSuiteStatus(entry, { ...cfg, required_routes: routes }, active.map(i => i.id));
+  if (agg.status === 'trusted' && !qualifiedRoutes(entry, s, active)) {
+    agg.status = 'untrusted';
+    agg.reason = '双路模型必须独立且通过同一版本的所有分集';
+  }
   entry.status = agg.status;
   entry.retest_reason = agg.status === 'trusted' ? null : agg.reason;
   entry.recall = agg.recall;
@@ -743,6 +776,7 @@ export function suiteForDefect(defect, film) {
   if (lower === 'motion') return { suite: 'motion', defect: 'motion_distortion' };
   if (lower === 'likeness') return { suite: likenessSuiteForFilm(film), defect: 'character_drift' };
   const id = defectIdOf(raw);
+  if (id === 'props_continuity') return { suite: 'props', defect: id };
   if (id === 'hands_count') return { suite: 'hands', defect: id };
   if (id === 'grain') return { suite: 'grain', defect: id };
   if (['flash', 'jump', 'motion_distortion', 'av_sync'].includes(id)) return { suite: 'motion', defect: id };
@@ -847,6 +881,9 @@ export function escapeAdd({ filmDir, shotId, file, frame, defect, words, env = p
   const paths = libPaths(libDir);
   const manifest = readManifest(libDir);
   const existing = manifest.suites[suite];
+  if (existing?.pair_version || Object.hasOwn(patterns, suite)) {
+    throw new VsError(3, 'PAIR_REQUIRED', '专项卷不能单题回灌，请按同一分集的一对基准图和缺陷图登记：' + suite);
+  }
   const cfg = suiteConfig(suite, existing || {});
   const srcSha = sha256File(src);
   const stamp = new Date().toISOString();
@@ -953,4 +990,163 @@ export function escapeAdd({ filmDir, shotId, file, frame, defect, words, env = p
     duplicate: Boolean(already),
     answer_changed: answerChanged,
   };
+}
+
+// 三幅相邻画面横排。每对只改变中间一幅，基准与缺陷使用同一套几何参数。
+const patterns = {
+  typography: ['typo', 'missing', 'overflow', 'blink'],
+  props: ['handle', 'notch', 'pattern'],
+  spatial: ['occlusion', 'light', 'perspective'],
+};
+const splits = ['calibration', 'holdout'];
+const routes = ['video-qc', 'video-qc-b'];
+
+function renderTriptych(name, pattern, variant, inject) {
+  const bg = 238 - variant * 5;
+  const img = createImage(768, 256, bg);
+  for (let frame = 0; frame < 3; frame++) {
+    const fault = inject && frame === 1 ? pattern : null;
+    function rect(x, y, w, h, tone = 32) {
+      for (let j = y; j < y + h; j++) {
+        const offset = (j * img.width + frame * 256 + x) * 3;
+        img.data.fill(tone, offset, offset + 3 * w);
+      }
+    }
+    rect(0, 0, 2, 256);
+    const dx = variant * 3;
+    if (name === 'typography') {
+      // 自绘七段字。两侧细线界定安全区。
+      rect(24, 20, 1, 216, 132);
+      rect(232, 20, 1, 216, 132);
+      if (fault === 'blink') continue;
+      const segments = [[0,0,32,5],[27,0,5,35],[27,35,5,35],[0,65,32,5],[0,35,5,35],[0,0,5,35],[0,32,32,5]];
+      const digits = ['012345', '12', '01643', '01623', '5612', '05623', '056234', '012', '0123456', '012356'];
+      for (const [i, digit] of [2, variant, 8].entries()) {
+        if (fault === 'missing' && i === 1) continue;
+        for (const seg of digits[fault === 'typo' && i === 2 ? 9 : digit]) {
+          const [x,y,w,h] = segments[seg];
+          rect((fault === 'overflow' ? 110 : 56) + 54*i + x, 84 + dx + y, w, h);
+        }
+      }
+    } else if (name === 'props') {
+      if (fault !== 'handle') {
+        rect(165, 94, 48, 64);
+        rect(165, 104, 38, 44, bg);
+      }
+      rect(60, 68, 116, 126, 84 + dx);
+      rect(fault === 'notch' ? 146 - dx : 78 + dx, 68, 12, 9, bg);
+      for (let x = 60; x < 176; x++) {
+        const shift = fault === 'pattern' && x > 118 ? 12 : 0;
+        rect(x, 128 + shift + Math.round(7*Math.sin((x+dx)/6)), 1, 5, 237);
+      }
+    } else {
+      rect(80, 32, 96, 148, 90);
+      rect(89, 40, 78, 140, bg);
+      rect(148, 40, 19, 140, 116);
+      for (let y = 0; y < 76; y++) {
+        rect(80-y, 180+y, 3, 1);
+        rect(176+(fault === 'perspective' ? -y : y), 180+y, 3, 1);
+      }
+      for (const x of [106, 134]) {
+        rect(x, 110-dx, 12, 69+dx);
+        rect(fault === 'light' && x === 134 ? x-20 : x, 179, 26, 6, 138);
+      }
+      if (fault === 'occlusion') rect(134, 110-dx, 24, 12);
+    }
+  }
+  return encodePng(img);
+}
+
+export function generateExam({ suite, env }) {
+  if (!Object.hasOwn(patterns, suite)) throw new VsError(3, 'UNSUPPORTED_SUITE', '仅生成 typography、props 或 spatial');
+  const lib = resolveVideoLibraryDir({ env });
+  const manifest = readManifest(lib);
+  if (manifest.suites[suite]) throw new VsError(3, 'SUITE_EXISTS', '已有考卷，不能覆盖');
+  const items = [];
+  const dir = join(libPaths(lib).examAssets, suite);
+  mkdirSync(dir, { recursive: true });
+  for (const split of splits) {
+    for (const [index, pattern] of patterns[suite].entries()) {
+      const pair = [suite, split, index].join('-');
+      for (const has_defect of [false, true]) {
+        const buf = renderTriptych(suite, pattern, index + 4*splits.indexOf(split), has_defect);
+        const sha256 = sha256Buffer(buf);
+        const id = sha256.slice(0, 24);
+        const file = 'assets/exam/' + suite + '/' + id + '.png';
+        const dest = join(lib, file);
+        assertExamTarget(dest, dir, lib);
+        writeExclusive(dest, buf);
+        items.push({ id, file, sha256, pair, split, source: { type: 'synthetic', version: 1 }, answer: { has_defect, pattern } });
+      }
+    }
+  }
+  manifest.suites[suite] = { pair_version: 1, ...suiteConfig(suite), items };
+  writeManifest(lib, manifest);
+  return { suite, items: items.length, pairs: items.length/2 };
+}
+
+function independent(a, b) {
+  const ids = [a, b].map(readbackName);
+  return ids.every(isReadbackKnown) && normalizeModel(ids[0]) !== normalizeModel(ids[1]);
+}
+
+export function relabelExam({ suite: suiteArg, item, reviews, env }) {
+  const suite = normalizeSuiteName(suiteArg);
+  const lib = resolveVideoLibraryDir({ env });
+  const manifest = readManifest(lib);
+  const s = getSuite(manifest, suite);
+  const target = s.items.find(i => i.id === item);
+  if (!target || target.status === 'quarantined' || !target.sha256)
+    throw new VsError(3, 'BAD_REVIEW_TARGET', '题目不存在、已封存或没有指纹');
+  verifyItemFiles(lib, suite, { items: [target] });
+  const labels = readJsonFile(reviews, '双路复标记录');
+  if (!Array.isArray(labels) || labels.length !== 2 ||
+      !routes.every(r => labels.some(l => l?.route === r)) ||
+      !independent(labels[0].model, labels[1].model) ||
+      labels.some(l => l.sha256 !== target.sha256 || typeof l.has_defect !== 'boolean' ||
+        (suite === 'hands' && typeof l.visible_roots !== 'boolean'))) {
+    throw new VsError(3, 'BAD_REVIEWS', '须有指纹一致、模型与路由独立的两份复标，手部须标明指根可辨性');
+  }
+  const quarantine = labels.some(l => l.has_defect !== target.answer?.has_defect ||
+    (suite === 'hands' && !l.visible_roots));
+  target.reviews = [...(target.reviews || []), { at: new Date().toISOString(), labels }];
+  target.status = quarantine ? 'quarantined' : 'active';
+  writeManifest(lib, manifest);
+  return { suite, item, status: target.status };
+}
+
+export function activeItems(s) {
+  const items = s.items.filter(i => i.status !== 'quarantined');
+  if (!s.pair_version) return items;
+  const paused = new Set(s.items.filter(i => i.status === 'quarantined').map(i => i.pair));
+  const active = items.filter(i => !paused.has(i.pair));
+  const pairs = new Map();
+  const hashes = new Set();
+  for (const i of active) {
+    if (s.pair_version !== 1 || !i.pair || !splits.includes(i.split) || !/^[a-f0-9]{64}$/.test(i.sha256) ||
+        hashes.has(i.sha256) || typeof i.answer?.has_defect !== 'boolean' ||
+        !(i.source?.type === 'synthetic' || (i.source?.type === 'licensed' && i.source.license)))
+      throw new VsError(3, 'BAD_PAIR', '题目缺少版本、独立指纹、来源授权、分集或标签');
+    hashes.add(i.sha256);
+    if (!pairs.has(i.pair)) pairs.set(i.pair, []);
+    pairs.get(i.pair).push(i);
+  }
+  for (const pair of pairs.values()) {
+    const [a,b] = pair;
+    if (pair.length !== 2 || a.split !== b.split || a.answer.has_defect === b.answer.has_defect)
+      throw new VsError(3, 'BAD_PAIR', '同一配对须在同一分集且一正一负');
+  }
+  return active;
+}
+
+function bankHash(active) {
+  return sha256Buffer(Buffer.from(JSON.stringify(active.map(i => [i.id,i.sha256,i.pair,i.split,i.answer]))));
+}
+
+export function qualifiedRoutes(entry, s, active) {
+  const grades = routes.map(r => entry?.by_route?.[r]);
+  return grades.every(g => g?.status === 'trusted' && g.recall === 1 && g.false_positive <= 1 &&
+    active.every(i => g.covered_items?.includes(i.id)) &&
+    (!s.pair_version || (g.bank === bankHash(active) && splits.every(p => g.splits?.[p]?.status === 'trusted')))) &&
+    independent(...grades.map(g => g.model_readback));
 }

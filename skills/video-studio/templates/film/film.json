@@ -1,4 +1,5 @@
 {
+  "canary_version": 1,
   "schema": 1,
   "title": "Sample Film",
   "codename": "sample-film",

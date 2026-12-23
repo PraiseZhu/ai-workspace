@@ -92,3 +92,7 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 ## 开拍分段
 
 新片从 film-roll 交接。按 [下单](docs/orders.md#分段草稿与升档) 登记 480P 草稿，主控按 [送达](docs/accept.md#从本人当前对话送达) 发卡。点头后按草稿号升档。分段由主控验收，成片由 BUILD 终验。
+
+### 新片验片对照题
+
+初始化写入 `canary_version: 1`，接管旧片不写。可见手、角色、字卡、无手道具、纯空间依次锁定 hands、likeness-系列、typography、props、spatial。错类拒绝，缺合格题转人工。按 [专项对照题](docs/qc-vision.md#新片专项对照题canary_version-1) 生成原创建模的成对题，校准与留出集分别双路考试。复标分歧或无法数指根的题隔离封存，不修改历史成绩。

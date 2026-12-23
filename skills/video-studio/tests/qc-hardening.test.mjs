@@ -251,3 +251,66 @@ test('P2-4 escape add 动作类缺陷不带 --frame → MISSING_FRAME，不写�
     e.cleanup();
   }
 });
+
+test('#487 错主体与镜头契约别名可直接用于验片和返修', async t => {
+  const { defectIdOf, defectVocabulary, questionDefectType } = await import('../scripts/lib/qc-vision.mjs');
+  for (const alias of ['错主体','主体换人','非本片角色']) {
+    assert.ok(defectVocabulary().some(line => line.includes('character_drift') && line.includes(alias)));
+    assert.equal(defectIdOf(alias), 'character_drift');
+  }
+  for (const alias of ['baked_in_screen_text','pseudo_text','screen_gibberish','props.axis'])
+    assert.equal(defectIdOf(alias), 'props_continuity');
+  for (const tag of ['must','never']) assert.equal(questionDefectType('shot.S06.'+tag+'.1'), 'shot_contract');
+  const e = setupVisionEnv();
+  t.after(e.cleanup);
+  const cfg = readJson(new URL('../config/defects.json', import.meta.url));
+  cfg.defects[0].aliases.push('custom_grain');
+  const config = join(e.root,'custom.json');
+  const report = join(e.root,'report.json');
+  writeFileSync(config,JSON.stringify(cfg));
+  writeFileSync(report,JSON.stringify({ kind:'keyframe', defects:[{ type:'custom_grain' }] }));
+  const res = runVs(['repair','plan','--film',e.filmDir,'--shot','S06','--report',report,'--defects',config,'--json'],e.env);
+  assert.equal(res.status,0,text(res));
+  assert.equal(JSON.parse(res.stdout).actions[0].defect_id,'grain');
+});
+
+test('#487 成对卷禁止单题回灌且不改清单、成绩和文件', t => {
+  const e = setupVisionEnv();
+  t.after(e.cleanup);
+  const data = join(e.libDir, 'data');
+  const trust = join(data, 'trust.json');
+  writeFileSync(trust, '{"schema":1,"suites":{}}');
+  for (const [suite, defect] of [['typography','typography'], ['props','props_continuity'], ['spatial','spatial']]) {
+    const gen = runVs(['exam','generate','--suite',suite,'--json'], e.env);
+    assert.equal(gen.status, 0, text(gen));
+    const snapshot = () => [
+      manifestOf(e), readFileSync(trust, 'utf8'), readdirSync(join(e.libDir,'assets','exam',suite)),
+      existsSync(join(data,'escapes.jsonl')),
+    ];
+    const before = snapshot();
+    const add = runVs(['escape','add','--film',e.filmDir,'--shot','S06','--file',e.keyframe,
+      '--defect',defect,'--words','漏检','--json'], e.env);
+    assert.equal(add.status, 3, text(add));
+    assert.match(text(add), /PAIR_REQUIRED/);
+    assert.deepEqual(snapshot(), before);
+    const pack = runVs(['exam','pack','--suite',suite,'--json'], e.env);
+    assert.equal(pack.status, 0, text(pack));
+  }
+});
+
+test('#487 中文系列复标与出卷使用同一个安全卷名', t => {
+  const e = setupVisionEnv();
+  t.after(e.cleanup);
+  const series = '中文系列';
+  const name = likenessSuiteName(series);
+  const m = manifestOf(e);
+  const item = m.suites.hands.items[0];
+  m.suites[name] = { items: [item] };
+  writeFileSync(join(e.libDir,'data','exam-manifest.json'),JSON.stringify(m));
+  const reviews = join(e.root,'labels.json');
+  writeFileSync(reviews, JSON.stringify(['video-qc','video-qc-b'].map((route,i) =>
+    ({route, model:'independent-'+i, sha256:item.sha256, has_defect:i===0}))));
+  const result = runVs(['exam','relabel','--suite','likeness-'+series,'--item',item.id,'--reviews',reviews,'--json'],e.env);
+  assert.equal(result.status, 0, text(result));
+  assert.equal(manifestOf(e).suites[name].items[0].status, 'quarantined');
+});
