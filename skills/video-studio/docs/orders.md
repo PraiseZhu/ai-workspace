@@ -107,4 +107,24 @@ vs.mjs qc-program --film <片> --shot S02 --video shots/S02/v1/clip.trim-f0-f49.
 
 1. 新片视频按前述门禁 `order add --step video --segment 1 --resolution 480p`，提交平台也指定草稿 480P。帧率跟模型。收取用 order collect，短镜头先按契约裁帧。
 2. `assemble --board <定稿版本目录> --segment 1` 按定稿镜头顺序生成预览。按 accept.md 直接发一张卡。主控从本人私聊实际回复提取 role=user、message_id、segment（字符串）、card、decision（通过或要改），用 `order reply --reply <回复.json>` 登记。要改时 redo 仅列指出的本段镜头号，未点名先明确镜头，不整段重做。使用新版本和缺陷、做法重出这些镜头，其他草稿复用，重新拼段送卡。
-3. 对账用 `order remind --draft <草稿号>`，非空时发送一次提醒。到期重出。确认后 `order upgrade --draft <草稿号> --order <新单号>`，平台只提交输出的 payload，不另传时长、内容或分辨率。收取核对 1080P 和一帧误差，再独立验片。
+3. 对账用 `order remind --draft <草稿号>`，非空时发送一次提醒。到期重出。确认后 `order upgrade --draft <草稿号> --order <新单号>`，按下表转换平台参数。升档收取后再独立验片。
+
+### 收取与判档
+
+首次收取用 `order collect --order <账本单号> --file <片段> --platform-id <平台单号>`，也可用 `--receipt <回执.json>` 提供映射。账本 `orders.jsonl` 的 `collect` 记录保留原 `order_id`，将平台返回值另存为 `platform_order_id`。优先取显式参数，其次依次查回执的 `platform_order_id`、`platform_message_id`、`messageId`、`message_id`、`task_id`、`taskId`。取首个非空字符串并去掉首尾空白。没有可用值时省略该字段，重复收取返回原记录。
+
+草稿和升档都要求宽高为有限正数，长边与短边之比不超过 3。以档位标称短边 T 为基准，满足以下任一条件即可通过分辨率检查。
+
+- 实际短边相对 T 的误差 ≤5%，如 856×478 可按 480p 收取。
+- 总像素相对该档 16:9 标准像素 `T² × 16 / 9` 的误差 ≤5%，如 640×640 可按 480p 收取。
+
+### 升档参数与帧数
+
+`order upgrade` 的 `payload` 包含账本草稿号 `draft_id`、`draft: false`、`resolution: "1080p"`。已登记映射时另含 `platform_draft_id`，取自草稿原始收取记录的 `platform_order_id`。缺映射时先核实平台草稿号，不能默认用账本号代替。
+
+| 通道 | 提交字段 |
+|---|---|
+| Mivo `video.seedance-2.5` | `draft: false`、`resolution: "1080P"`，将平台草稿号填入 `draft_message_id`。 |
+| 方舟直通 `cindy.video.seedance-2.5` | `draft: false`、`resolution: "1080p"`，在 `content` 中放入 `{ type: "draft_task", draft_task: { id } }`，其中 `id` 为平台草稿号，并补齐网关计费必填字段。 |
+
+两条通道都不重传提示词、时长或参考素材。升档按草稿原始未裁的 `type: "collect"` 回执核对，允许 ±1 帧。比如 24 fps 草稿实出 241 帧，经 `order trim` 裁至契约 240 帧后，同帧率升档仍以 241 帧为准，241、242 帧通过，243 帧拒收。

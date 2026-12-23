@@ -13,7 +13,7 @@ export const summary = '管理付费下单：check / add / collect / trim / fail
 export const usage = [
   'vs.mjs order check --film <目录> --ledger mivo [--est <张数>] [--est-videos <段数>] [--est-sec <秒数>] [--json]',
   'vs.mjs order add --film <目录> --order <任务号> --shot <镜头号> --step <步骤> --maker-model <模型> [--segment <段号>] [--resolution 480p] [--defect <问题>] [--method <方法>] [--service <服务>] [--input-size <尺寸>] [--lip-sync] [--extend-video] [--audio-input] [--source-video <视频>] [--video-model <视频模型>] [--input <图>] [--input-sha <sha>] [--ref <参考图> ...] [--refs <逗号分隔>] [--bible <设定卡>] [--duration <秒>] [--with-audio] [--edit-video] [--capability <通道>] [--route <通道>] [--version <N>] [--expect-min <分钟>] [--owner <会话>] [--supersedes <原单号>] [--json]',
-  'vs.mjs order collect --film <目录> --order <任务号> [--files <路径,…>] [--file <路径> ...] [--route <实际通道>] [--receipt <回执.json>] [--cost <数>] [--json]',
+  'vs.mjs order collect --film <目录> --order <任务号> [--files <路径,…>] [--file <路径> ...] [--route <实际通道>] [--platform-id <平台单号>] [--receipt <回执.json>] [--cost <数>] [--json]',
   'vs.mjs order trim --film <目录> --order <视频单号> [--file <原片段>] [--shot <镜头号>] [--start <起始帧，默认 0>] [--end <结束帧，含>] [--out <shots/ 下输出路径>] [--json]',
   'vs.mjs order upgrade --film <目录> --draft <草稿单号> --order <升档单号> [--json]',
   'vs.mjs order remind --film <目录> --draft <草稿单号> [--json]',
@@ -142,6 +142,7 @@ export async function run(argv, ctx = {}) {
       orderId: flags.order,
       files,
       routeActual: flags.route,
+      platformId: flags['platform-id'],
       receiptPath: flags.receipt,
       cost: flags.cost,
     });
