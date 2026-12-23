@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ACTIONS, DEADLINES, NOTE_SUMMARY_MAX, ROOT_STAGES, STAGES, TERMINAL_STAGES, findUncoveredStages, hasValidMergeOrder, isMivoAutoQueued, reconcile, selectBuildAcceptAt, selectNotes, selectReminders, selectStage, toFacts, toReport } from '../scripts/lib/reconcile-rules.mjs';
+import { MIVO_NEW_REPO as partnerRepo, ACTIONS, DEADLINES, NOTE_SUMMARY_MAX, ROOT_STAGES, STAGES, TERMINAL_STAGES, findUncoveredStages, hasValidMergeOrder, isMivoAutoQueued, reconcile, selectBuildAcceptAt, selectNotes, selectReminders, selectStage, toFacts, toReport } from '../scripts/lib/reconcile-rules.mjs';
 import { remind, remindDone } from '../scripts/note.mjs';
 import { containsSensitiveId } from '../scripts/lib/session-ref.mjs';
 import { toCharter } from '../scripts/charter.mjs';
@@ -3602,4 +3602,26 @@ test('一轮结束仍可续跑，先核实身份、等待、活动与队列状�
   for (const extra of [{ queued_count: null }, { queued_count: undefined }, { queue_paused: 0 }]) {
     assert.equal(decide(extra), 'missing');
   }
+});
+
+test('合作仓直派等待审查不催，有新意见或放行才续，入队后停止', () => {
+  const c = child({ ref: partnerRepo + '#11', pr: pr({ draft: false }) });
+  const f = facts([c], { charter: CHARTER });
+  const run = { mode: 'direct', lead_session: 'owner', children: [{ ref: c.ref, stage: 'in_review' }] };
+  const check = expected => {
+    const [job] = prWatch(run, f);
+    assert.equal(job.expected, expected);
+    assert.equal(sessionDecision({ ok: true, session_id: 'owner', phase: 'finished', queued_count: 0 },
+      { ...job, session: 'owner' }), expected ? 'resume' : 'rest');
+  };
+  c.pr.reviews.push({ at: T('00:50') });
+  check(false);
+  c.pr.reviews.push({ at: T('01:10') });
+  check(true);
+  c.pr.commits.push({ at: T('01:20'), sha: H2 });
+  check(false);
+  c.pr.label_at = T('01:30');
+  check(true);
+  c.pr.auto_queued = true;
+  check(false);
 });

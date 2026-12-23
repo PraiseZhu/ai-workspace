@@ -336,10 +336,10 @@ if (isDirectExecution()) {
   try {
     const { exitCode, stdout } = runReconcile(process.argv.slice(2));
     process.stdout.write(stdout);
-    process.exit(exitCode);
+    process.exitCode = exitCode;
   } catch (error) {
     const code = error instanceof ReconcileError ? error.code : 'INTERNAL';
     process.stderr.write(`${JSON.stringify({ ok: false, code, message: error.message })}\n`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }

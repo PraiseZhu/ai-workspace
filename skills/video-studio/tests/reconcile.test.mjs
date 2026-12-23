@@ -529,3 +529,37 @@ test('一轮结束仍可续跑，先核实身份、等待、活动与队列状�
     assert.equal(decide(extra), 'missing');
   }
 });
+
+test('未分派镜头最新片段待验时交给在岗验片员，关键帧报告不能代替验片', () => {
+  const film = { status: 'active', director_session: 'dir', shots: [{ id: 's' }],
+    workers: [{ role: 'qc', session_id: 'qc', managed_by: 'studio', model_group: 'video-qc' }],
+    orders: [{ type: 'collect', order_id: 'clip', shot: 's', step: 'video', at: AT }],
+    qc: [{ shot: 's', kind: 'keyframe', at: AT }] };
+  const expected = () => filmWatch(film).map(j => j.expected);
+  assert.deepEqual(expected(), [false, true]);
+  film.workers[0].archived = true;
+  assert.deepEqual(expected(), [true]);
+  film.workers[0].archived = false;
+  film.qc.push({ shot: 's', kind: 'video', result: 'fail', at: AT });
+  assert.deepEqual(expected(), [true, false]);
+});
+
+test('大于 64 KiB 的监视 JSON 经管道完整输出', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'watch-'));
+  try {
+    const file = join(dir, 'replay.json');
+    const snapshot = replaySnapshot();
+    snapshot.films = [{ status: 'active', codename: 'large', director_session: 'dir',
+      shots: Array.from({ length: 5000 }, (_, i) => ({ id: 'shot-' + i })) }];
+    writeFileSync(file, JSON.stringify(snapshot));
+    const result = spawnSync(process.execPath, [RECONCILE, '--replay', file, '--at', AT,
+      '--director-device', 'here', '--build-session', 'build'], {
+      encoding: 'utf8', env: { ...process.env, VIDEO_STUDIO_TICK_MODE: 'ring' },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(Buffer.byteLength(result.stdout) > 65536);
+    assert.equal(JSON.parse(result.stdout).watch[0].progress.at(-1)[0], 'shot-4999');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

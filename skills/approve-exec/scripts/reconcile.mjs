@@ -770,6 +770,10 @@ export function prWatch(run, facts) {
     const child = facts.children.find(f => f.ref === c.ref);
     if (!child || videoWaiting(child) || c.ui_confirm || child.pr?.pending_checks ||
         c.merge_blockers?.length || child.pr?.merge_blockers?.length || child.pr?.auto_queued) return false;
+    if (direct && c.stage === 'in_review' && mergeRoute(c.ref.split('#')[0]) === 'partner' && !child.pr?.label_at) {
+      const lastCommit = Date.parse(child.pr?.commits?.at(-1)?.at);
+      if (!child.pr?.reviews?.some(review => Date.parse(review.at) > lastCommit)) return false;
+    }
     if (c.stage === 'not_started') return direct || (!full && child.deps?.ready === true);
     const events = child.events ?? [];
     const blocked = events.filter(e => e.type === 'blocked').at(-1);
