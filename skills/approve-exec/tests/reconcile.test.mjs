@@ -3476,7 +3476,7 @@ test('状态不明不唤醒，连续两次失败才换人，额度和账号故�
   assert.equal(decide('idle', { tool_in_flight: true }), 'busy');
   assert.equal(decide('errored', { queued_count: 1 }), 'busy');
   assert.equal(decide('unknown'), 'missing');
-  for (const phase of ['waiting-answer', 'waiting-permission', 'finished']) assert.equal(decide(phase), 'rest');
+  for (const phase of ['waiting-answer', 'waiting-permission', 'archived']) assert.equal(decide(phase), 'rest');
   assert.equal(decide('running'), 'busy');
   assert.equal(decide('errored', {}, { attempts: 1 }), 'resume');
   assert.equal(decide('errored', {}, { attempts: 2 }), 'replace');
@@ -3578,4 +3578,28 @@ test('4010 和普通用量描述不按鉴权或欠费处理', () => {
   const digest = { ok: true, phase: 'errored', session_id: 's', queued_count: 0, queue_paused: false };
   assert.equal(sessionDecision({ ...digest, error: 'usage balance 4010' }, job), 'resume');
   assert.equal(sessionDecision({ ...digest, error: 'HTTP 401' }, job), 'report');
+});
+
+test('一轮结束仍可续跑，先核实身份、等待、活动与队列状态', () => {
+  const job = { session: 'owner', expected: true };
+  const decide = (extra, state) => sessionDecision({
+    ok: true, session_id: job.session, phase: 'finished', queued_count: 0, ...extra,
+  }, job, state);
+  for (const phase of ['idle', 'finished', 'completed']) {
+    assert.equal(decide({ phase }), 'resume');
+    assert.equal(decide({ phase, queue_paused: null }), 'resume');
+    assert.equal(decide({ phase }, { idleSent: true }), 'rest');
+  }
+  assert.equal(decide({ session_id: 'other', concluded: true }), 'missing');
+  for (const key of ['archived', 'closed', 'concluded', 'pending_question', 'waiting_user']) {
+    assert.equal(decide({ [key]: true, running: true }), 'rest');
+  }
+  assert.equal(decide({ phase: 'unknown', tool_in_flight: true }), 'busy');
+  assert.equal(decide({ phase: 'unknown', queued_count: 1 }), 'missing');
+  for (const extra of [{ queued_count: 1 }, { queue_paused: true }, { queue_block: true }, { running: true }]) {
+    assert.equal(decide(extra), 'busy');
+  }
+  for (const extra of [{ queued_count: null }, { queued_count: undefined }, { queue_paused: 0 }]) {
+    assert.equal(decide(extra), 'missing');
+  }
 });

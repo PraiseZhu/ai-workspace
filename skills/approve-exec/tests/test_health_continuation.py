@@ -54,6 +54,27 @@ class HealthMatrix:
             self.assertEqual(self.state(), first)
         self.client.call.assert_called_once()
 
+    def test_finished_once_per_progress(self):
+        self.job["progress"] = ["start"]
+        self.digest.pop("queue_paused")
+        for n, phase in enumerate(("finished", "running", "finished", "finished", "completed", "finished")):
+            if n == 5:
+                self.job["progress"] = ["next"]
+            now = n * 600
+            self.assertEqual(self.watch(now), 1)
+            message = self.client.call.call_args.args[1]["message"]
+            for phrase in ("concluded", "last_assistant_line", "【已收尾】", "phase=finished",
+                           "用户本人按停", "审查员、测试员或自动检查", "不重复派", "不重新提交"):
+                self.assertIn(phrase, message)
+            batch = self.state()["batch"]
+            actions = self.reply(batch, now + 1, **dict(self.digest, phase=phase))
+            if n in (0, 5):
+                self.assertEqual([a["action"] for a in actions], ["resume"])
+                self.reply(batch, now + 2, ack="resume", ok=True)
+            else:
+                self.assertEqual(actions, [])
+            self.assertTrue(self.state()["idleSent"])
+
     def test_ack_after_next_tick(self):
         self.watch(0)
         batch = self.state()["batch"]
