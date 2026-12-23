@@ -98,6 +98,7 @@ function collectQc(dir) {
       out.push({
         shot: shotEntry.name,
         attempt: Number(attemptEntry.name.slice(1)),
+        ...(Array.isArray(r.awaiting_routes) ? { awaiting_routes: r.awaiting_routes } : {}),
         kind: typeof r.kind === 'string' ? r.kind : null,
         result: typeof r.result === 'string' ? r.result : null,
         valid: r.valid === false ? false : true,
@@ -172,6 +173,9 @@ function collectWorkers(dir) {
       throw new ReconcileError('BAD_JSON', `workers.jsonl 第 ${idx + 1} 行不是合法 JSON（${path}）：${error.message}`);
     }
     out.push({
+      ...(rec.status ? { status: rec.status } : {}),
+      ...(rec.archived ? { archived: true } : {}),
+      ...(rec.device ? { device: rec.device } : {}),
       role: firstString(rec.role),
       model_group: firstString(rec.model_group),
       managed_by: firstString(rec.managed_by),

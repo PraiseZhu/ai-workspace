@@ -22,7 +22,7 @@ import { capture, openPullsByRepo } from './replay-capture.mjs';
 import { selectCharter, toCharter } from './charter.mjs';
 import { EVENT_MARK_RE } from './event.mjs';
 import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress } from './lib/session-ref.mjs';
-import { DEADLINES, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
+import { DEADLINES, videoWaiting, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
 import { BatchError, batchStatus, mergeDependencyBlockers } from './batch.mjs';
 
 export class ReconcileError extends Error {}
@@ -764,10 +764,13 @@ export function prWatch(run, facts) {
   const active = run.children.filter(c => !['merged', 'closed'].includes(c.stage));
   const { lead_session: lead, acceptor_session: build } = run;
   const { full } = parallelSlotState(facts.children, facts.charter, run.at);
+  const direct = run.mode === 'direct';
+  const asking = events => events.some(e => e.type === 'ask_lead' && !e.resolves && !events.some(a => a.resolves === e.id));
   const expected = c => {
     const child = facts.children.find(f => f.ref === c.ref);
-    if (!child || c.ui_confirm || child.pr?.pending_checks) return false;
-    if (c.stage === 'not_started') return !full && child.deps?.ready === true;
+    if (!child || videoWaiting(child) || c.ui_confirm || child.pr?.pending_checks ||
+        c.merge_blockers?.length || child.pr?.merge_blockers?.length || child.pr?.auto_queued) return false;
+    if (c.stage === 'not_started') return direct || (!full && child.deps?.ready === true);
     const events = child.events ?? [];
     const blocked = events.filter(e => e.type === 'blocked').at(-1);
     if (blocked) {
@@ -775,28 +778,37 @@ export function prWatch(run, facts) {
       if (!progress.some(at => Date.parse(at) > Date.parse(blocked.at))) return false;
     }
     const verdict = events.filter(e => e.type === 'verdict_pass').at(-1);
-    return !(c.stage === 'accepted_draft' && verdict?.note?.startsWith('暂缓转正式：'));
+    return !(facts.charter?.conflict?.same_file !== 'parallel' && c.stage === 'accepted_draft' && verdict?.note?.startsWith('暂缓转正式：'));
   };
   const pulls = rows => rows.filter(c => c.pr).map(c => ({ repo: c.ref.split("#")[0], number: c.pr }));
   const progress = c => {
     const reviews = facts.children.find(f => f.ref === c.ref)?.pr?.reviews ?? [];
     return [c.ref, c.stage, c.pr && `未合 PR #${c.pr}，审查记录 ${reviews.length} 条，先查未解决线程`].filter(Boolean).join(' ');
   };
-  if (!run.owner_only && run.mode !== 'direct' && lead && lead !== build) {
+  const fingerprint = c => {
+    const pr = facts.children.find(f => f.ref === c.ref)?.pr;
+    return [c.ref, c.stage, c.since, pr?.head, pr?.commits?.at(-1)?.sha, pr?.commits?.at(-1)?.at, pr?.reviews?.length];
+  };
+  if (!run.owner_only && !direct && lead && lead !== build) {
+    const due = active.filter(c => {
+      const child = facts.children.find(f => f.ref === c.ref);
+      return child && !videoWaiting(child) && (asking(child.events ?? []) || (c.waiting_on === 'lead' && expected(c)));
+    });
     jobs.push({ address: lead, role: 'lead', build, ref: run.root,
-      expected: active.some(c => c.waiting_on === 'lead' && expected(c)),
+      expected: due.length > 0, progress: due.map(fingerprint),
       pulls: pulls(active), context: active.map(progress).join('；') });
   }
   for (const c of active) {
     const events = facts.children.find(f => f.ref === c.ref)?.events ?? [];
     const assigned = events.filter(e => ['dispatch', 'withdraw'].includes(e.type)).at(-1);
-    const waiting = events.some(e => e.type === 'ask_lead' && !e.resolves && !events.some(a => a.resolves === e.id));
-    if (assigned?.type === 'withdraw' || waiting || c.stage === 'awaiting_verdict' || c.ui_confirm) continue;
+    if (assigned?.type === 'withdraw' || (!direct && (asking(events) || c.stage === 'awaiting_verdict')) || c.ui_confirm) continue;
     const address = run.mode === 'direct' ? lead : c.session;
     if (!address || address === build || (!assigned && run.mode !== 'direct')) continue;
-    jobs.push({ address, device: c.device || c.device_alias || lead?.split('::')[0],
+    const device = c.device || (c.device_alias && (deviceIdForAlias(c.device_alias) || c.device_alias))
+      || (lead?.includes('::') ? lead.split('::')[0] : null);
+    jobs.push({ address, device, progress: fingerprint(c),
       role: 'owner', build, ref: c.ref, route: assigned?.route,
-      expected: c.waiting_on === 'owner' && expected(c), pulls: pulls([c]), context: progress(c), lead });
+      expected: (direct || c.waiting_on === 'owner') && expected(c), pulls: pulls([c]), context: progress(c), lead });
   }
   return jobs;
 }
