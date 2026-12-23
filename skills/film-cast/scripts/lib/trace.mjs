@@ -1,3 +1,4 @@
+import { VsError } from '../../../video-studio/scripts/lib/paths.mjs'
 import { createHash } from 'node:crypto'
 import { readFileSync, lstatSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -15,8 +16,8 @@ export function read(path) {
 // 限定本地导出的静态 RGB/RGBA，拒绝伪装成图片的文本和截断文件。
 export function png(path) {
   const data = read(path)
-  const invalid = () => { throw Error('请提供完整的非交错 8 位 RGB/RGBA PNG') }
-  if (data.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') invalid()
+  const invalid = () => { throw new VsError(2, 'INVALID_PNG', '请提供完整的非交错 8 位 RGB/RGBA PNG') }
+  if (data.length < 33 || data.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') invalid()
   const width = data.readUInt32BE(16)
   const height = data.readUInt32BE(20)
   if (!width || !height || data[24] !== 8 || ![2, 6].includes(data[25]) ||
@@ -24,6 +25,7 @@ export function png(path) {
   const stride = 1 + width * (data[25] === 2 ? 3 : 4)
   const chunks = []
   for (let pos = 8; pos < data.length;) {
+    if (pos + 12 > data.length) invalid()
     const end = pos + 8 + data.readUInt32BE(pos)
     const type = data.toString('latin1', pos + 4, pos + 8)
     if (end + 4 > data.length || crc32(data.subarray(pos + 4, end)) !== data.readUInt32BE(end)) invalid()

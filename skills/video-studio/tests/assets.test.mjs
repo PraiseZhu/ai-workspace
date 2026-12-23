@@ -49,3 +49,19 @@ test('普通添加忽略媒体，强制暂存后提交被钩子拒绝', t => {
     git('rm', '--cached', file);
   }
 });
+
+import { mkdirSync } from 'node:fs';
+import { assets } from '../scripts/lib/assets.mjs';
+
+test('跳过临时媒体并登记大小写混合的参考照片目录', async t => {
+  const { root, cleanup } = createTempEnv();
+  t.after(cleanup);
+  cpSync(join(SKILL_ROOT, 'templates/repo'), root, { recursive: true });
+  for (const path of ['.previews','tmp','qc/sample/v1/pack','Refs/Photos']) {
+    const dir = join(root,'films/demo',path);
+    mkdirSync(dir,{recursive:true});
+    writeFileSync(join(dir,path === 'Refs/Photos' ? 'raw.data' : 'test.mp4'),'x');
+  }
+  assert.equal((await assets(root,'record')).count,1);
+  assert.equal(JSON.parse(readFileSync(join(root,'assets.json')))[0].path,'films/demo/Refs/Photos/raw.data');
+});
