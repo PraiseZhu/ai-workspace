@@ -153,7 +153,7 @@ test('跨目录分镜和异尺寸草稿拼接后，手机预览不改变素材�
   mkdirSync(film, {recursive:true});
   mkdirSync(join(dir, 'lab'));
   const rows = [];
-  for (const [shot, size, sar] of [['S01','854x480','1'], ['S02','848x480','4/3']]) {
+  for (const [shot, size, sar] of [['S01','854x480','320/427'], ['S02','848x480','4/3']]) {
     const path = shot + '.mp4';
     ff('color=c=blue:s=' + size + ':d=1', '-vf', 'setsar=' + sar, join(film, path));
     rows.push({type:'order', phase:'draft', shot, order_id:shot, segment:'1'},
@@ -168,6 +168,19 @@ test('跨目录分镜和异尺寸草稿拼接后，手机预览不改变素材�
   const stream = JSON.parse(execFileSync('ffprobe', ['-v','error','-show_streams','-of','json',join(film,preview.video)])).streams[0];
   assert.equal(stream.sample_aspect_ratio, '1:1');
   assert.equal(Number(stream.duration), 2);
+  // 用实际蓝色画面测显示比例，单看输出的 SAR 无法识别画面拉伸。
+  for (const [time, ratio] of [['0.5', 4/3], ['1.5', 848/480 * 4/3]]) {
+    const pixels = execFileSync('ffmpeg', ['-v','error','-ss',time,'-i',join(film,preview.video),
+      '-frames:v','1','-pix_fmt','rgb24','-f','rawvideo','-'], {maxBuffer: 2 ** 21});
+    const {width, height} = stream;
+    assert.equal(pixels.length, width * height * 3);
+    const blue = (x, y) => pixels[(y * width + x) * 3 + 2] > 128;
+    const span = (length, test) => Array.from({length}, (_, i) => i).filter(test).length;
+    const w = span(width, x => blue(x, height / 2));
+    const h = span(height, y => blue(width / 2, y));
+    assert.ok(w === width || h === height);
+    assert.ok(Math.abs(w / h - ratio) < 0.01, time + 's 画面 ' + w + 'x' + h + ' 比例错误');
+  }
   for (const image of preview.images) assert.equal(sha256File(join(film,image.file)), image.sha256);
   assert.ok((await assets(dir, 'record')).ok);
   const state = join(dir, 'state');

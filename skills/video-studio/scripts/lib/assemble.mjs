@@ -737,12 +737,16 @@ export async function previewSegment(dir, board, segment) {
     if (!size) {
       const { video } = probeMedia(path);
       requirePreview(video?.display_width && video.display_height, '草稿缺视频轨');
-      size = [video.display_width, video.display_height].map(n => Math.ceil(n / 2) * 2).join(':');
+      size = [video.display_width, video.display_height].map(n => Math.ceil(n / 2) * 2);
     }
     inputs.push('-i', path);
     const index = drafts.length;
-    filters.push('[' + index + ':v:0]setpts=PTS-STARTPTS,scale=' + size +
-      ':force_original_aspect_ratio=decrease,pad=' + size + ':(ow-iw)/2:(oh-ih)/2:black,setsar=1[v' + index + ']');
+    // 按显示比例（含像素宽高比）缩放，转为方形像素后再补边。
+    const [w, h] = size;
+    const width = `max(2,round(min(${w},${h}*dar)/2)*2)`;
+    const height = `max(2,round(min(${h},${w}/dar)/2)*2)`;
+    filters.push(`[${index}:v:0]setpts=PTS-STARTPTS,scale='${width}':'${height}',setsar=1,` +
+      `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:black[v${index}]`);
     drafts.push(draft.order_id);
     const frame = approved.frames.data.find(f => f.id === shot);
     images.push(...frame.images);
