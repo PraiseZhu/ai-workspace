@@ -564,9 +564,16 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
       'api repos/PraiseZhu/ai-workspace/pulls?state=open&per_page=100': [],
     };
     let failOnRead = 0;
+    let reread = null;
     const fakeGh = (args) => {
       if (args[1]?.includes('/sub_issues?') && --failOnRead === 0) throw new Error('HTTP 502');
       const key = args.join(' ');
+      if (reread && key.endsWith('/issues/601') && ++reread.reads === 2) {
+        return {...ghFixtures[key], body:reread.parent + '\n## 授权单\n{"entries":[]}'};
+      }
+      if (reread?.reads === 2 && key.includes('/sub_issues?')) {
+        return [{repository_url:'repos/PraiseZhu/ai-workspace',number:602,body:reread.child}];
+      }
       if (key in ghFixtures) return ghFixtures[key];
       throw new Error(`unexpected gh: ${key}`);
     };
@@ -594,6 +601,15 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
     assert.match(blocked.excluded.find(row => row.reason === 'authorization_unverified').detail, /授权单/);
     root.body += '\n## 授权单\n{"entries":[]}';
     assert.equal(dispatch().toDispatch.length, 1);
+    // 模拟初筛通过后，正式派发前重新读到错误的总单或子单声明。
+    const video = '> 总 issue · 执行类型 视频';
+    for (const [parent, child] of [[video,video],['> 总 issue','> 总 issue #601\n> 子 issue · 执行类型 视频']]) {
+      reread = {parent,child,reads:0};
+      const invalid = dispatch();
+      assert.equal(invalid.toDispatch.length,0);
+      assert.match(invalid.excluded.find(row => row.reason === 'authorization_unverified')?.detail ?? '', /视频/);
+    }
+    reread = null;
     failOnRead = 2; // 选单检查成功，随后读取候选范围失败。
     const unavailable = dispatch();
     assert.equal(unavailable.toDispatch.length, 0);

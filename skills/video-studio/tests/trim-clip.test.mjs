@@ -7,16 +7,16 @@ import { join } from 'node:path';
 import { computeBudgetUsage } from '../scripts/lib/budget.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { countPassthroughFrames } from '../scripts/lib/frames.mjs';
-import { appendOrderRecord, readOrders } from '../scripts/lib/orders.mjs';
+import { appendOrderRecord, collectOrder, readOrders } from '../scripts/lib/orders.mjs';
 import { billedVideoSec, budgetUsage } from '../scripts/lib/reconcile-rules.mjs';
 import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
 
 const CONTRACT_FRAMES = 50;
 
-function makeClip(path, frames, { fps = 24, color = 'gray', withAudio = false } = {}) {
+function makeClip(path, frames, { fps = 24, size = '320x180', color = 'gray', withAudio = false } = {}) {
   mkdirSync(join(path, '..'), { recursive: true });
-  const args = ['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=${color}:size=320x180:rate=${fps}`];
+  const args = ['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=${color}:size=${size}:rate=${fps}`];
   if (withAudio) args.push('-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000');
   args.push('-frames:v', String(frames), '-c:v', 'libx264', '-pix_fmt', 'yuv420p');
   if (withAudio) args.push('-c:a', 'aac', '-shortest');
@@ -399,3 +399,23 @@ test('SC8 computeDue 的 worker_unregistered：已收货、已失败的单和已
   const due = computeDue({ films: [mixed] }, OPTS).due.filter((a) => a.rule === 'worker_unregistered');
   assert.deepEqual(due.find((a) => a.subject === 'order-collected').details.orders, ['o-open-2']);
 });
+
+for (const [fps, frames] of [[24,120],[30,121]]) {
+  test('升档按帧核验 ±1 帧通过、±2 帧拒绝，帧率 ' + fps, t => {
+    if (skipIfCiMissingFfmpeg(t)) return;
+    const tmp = createTempEnv('upgrade-frames-');
+    t.after(() => tmp.cleanup());
+    const {filmDir} = setupFilm(tmp.root,{clip:false});
+    appendOrderRecord(filmDir, {type:'collect', order_id:'d', actual_frames:frames,
+      actual_duration_sec:Number((frames / fps).toFixed(4)), actual_files:[{fps,frames}]});
+    for (const delta of [-2,2,-1,1]) {
+      const orderId = 'up-' + delta;
+      appendOrderRecord(filmDir, {type:'order',order_id:orderId,step:'video',phase:'upgrade',
+        shot:'S06',version:1,resolution:'1080p',draft_id:'d'});
+      const file = makeClip(join(filmDir,orderId+'.mp4'),frames+delta,{fps,size:'1080x1080'});
+      const receive = () => collectOrder(filmDir,{orderId,files:[file]});
+      if (Math.abs(delta) === 2) assert.throws(receive,/升档时长偏差超过一帧/);
+      else assert.equal(receive().record.actual_frames, frames+delta);
+    }
+  });
+}

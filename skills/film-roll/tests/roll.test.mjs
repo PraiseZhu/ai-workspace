@@ -127,3 +127,18 @@ test('预览按最新裁帧回执拼接，压缩版不进入交付包',{skip:noV
   assert.equal(sha256File(plan.video),plan.sha256);
   assert.deepEqual(readdirSync(join(dir,'delivery')),['final.mp4']);
 });
+
+test('查重只匹配同代号同版本的任务，忽略 PR 和相似标题',{skip:noVideo},t=>{
+  const {input} = fixture(t);
+  const attempt = existing => open({...input,code:'cat'}, (path,data,mode) => {
+    if (!data) return mode === 'pages' ? [[],existing] : {private:true};
+    return {number:1,id:2};
+  });
+  for (const title of ['[总] 视频开拍：my-cat v1','[总] 视频开拍：cat v10']) {
+    assert.doesNotThrow(() => attempt([{title}]));
+  }
+  assert.doesNotThrow(() => attempt([{title:'[总] 视频开拍：cat v1',pull_request:{}}]));
+  for (const title of ['[总] 视频开拍：cat v1','[筹备] cat v1','cat v1','第1段:cat v1']) {
+    assert.throws(() => attempt([{title}]),/已开单/);
+  }
+});

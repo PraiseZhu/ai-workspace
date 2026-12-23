@@ -1,20 +1,43 @@
 // @ts-check
 // 执行类型只按范围与验收层判断；保守结果交给混合路线。
 import { basename, extname } from 'node:path';
-import { splitSections } from './issue.mjs';
+import { parseHeader, splitSections } from './issue.mjs';
 import { matchScopeGlob } from './pr-checks.mjs';
 
 export const EXEC_KINDS = ['界面', '逻辑', '混合', '视频'];
 
-export function videoType(body = '') {
-  const header = splitSections(body)[0].lines.find(line => /^\s*>\s*(总|子|独立) issue\b/.test(line));
-  if (!header || /执行类型\s*[:：]?\s*([^\s·（(]+)/.exec(header)?.[1] !== '视频') return null;
-  return /^\s*>\s*(总|子|独立)/.exec(header)[1];
+// 看板只标记视频声明。派发时再逐项核验，避免一张错单阻断整张看板。
+function declarations(body) {
+  const sections = splitSections(body);
+  const headers = sections[0].lines.filter(line => /^\s*>\s*(总|子|独立) issue\b/.test(line));
+  const kinds = headers.flatMap(line => [...line.matchAll(/执行类型\s*[:：]?\s*([^\s·（(]+)/g)].map(m => m[1]));
+  return { sections, headers, kinds };
 }
 
 export function videoHeader(body = '') {
-  return videoType(body) !== null;
+  const { headers, kinds } = declarations(body);
+  return headers.length === 1 && kinds.length === 1 && kinds[0] === '视频';
 }
+
+export function videoType(body = '', repo = '') {
+  const { sections, headers, kinds } = declarations(body);
+  if (!kinds.includes('视频')) return null;
+  if (headers.length !== 1 || kinds.length !== 1) throw new Error('视频任务存在多个声明，不能派发');
+  const type = /^\s*>\s*(总|子|独立)/.exec(headers[0])[1];
+  if (type === '子' && parseHeader(sections, repo).exec_kind !== '视频') throw new Error('视频子单执行类型不一致');
+  return type;
+}
+
+export function videoBatch(parent, children, repo) {
+  const root = videoType(parent, repo);
+  const types = children.map(body => videoType(body, repo));
+  if (!root && !types.some(Boolean)) return false;
+  if (root !== '总' || !types.length || types.some(type => type !== '子')) {
+    throw new Error('视频和普通任务不可混派，视频总单下只能挂视频子单');
+  }
+  return true;
+}
+
 export const DEFAULT_UI_GLOBS = [
   '**/*.tsx', '**/*.jsx', '**/*.vue', '**/*.css', '**/*.scss', '**/*.html', '**/locales/**', '**/i18n/**',
 ];

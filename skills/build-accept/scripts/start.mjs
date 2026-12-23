@@ -5,7 +5,7 @@ import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
 import { parseHeader, parseIssueRef, PlanError, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
 import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
-import { videoType, videoHeader, normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
+import { videoBatch, normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { leadSessionTitle, sessionTitle } from '../../approve-exec/scripts/lib/session-title.mjs';
 import { BUILD_ACCEPTOR_REF, isBuildAcceptorRef, isKnownPublicRepo, isPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
@@ -100,10 +100,10 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
   if (standalone) {
     title = sessionTitle({ ref, number, title: issueTitle }, timestamp, { name });
   }
-  const video = videoHeader(issue?.body) || subs.some(child => videoHeader(child.body)) || normalizedKind === '视频';
+  const video = videoBatch(issue?.body, subs.map(child => child.body), repo);
+  if (normalizedKind && (normalizedKind === '视频') !== video) throw new Error('不能跨视频类型覆盖派单');
   if (video) {
-    if (standalone || !isParentTitle || !subs.length || videoType(loadIssue().body) !== '总' ||
-        subs.some(child => videoType(child.body) !== '子')) throw new Error('视频只接完整视频总单');
+    if (standalone || !isParentTitle) throw new Error('视频只接完整视频总单');
     if (repoPublic || isKnownPublicRepo(repo) ||
         (isPublic !== false && getClient()(['api', 'repos/' + repo])?.private !== true))
       throw new Error('视频只接已核实的私有仓');

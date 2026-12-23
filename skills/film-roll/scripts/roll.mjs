@@ -66,7 +66,12 @@ export function open(input, gh) {
   const api = 'repos/' + repo + '/issues';
   const name = code + ' ' + revision;
   const existing = gh(api + '?state=all&per_page=100', undefined, 'pages');
-  assert(!existing.flat().some(i => i.title.includes(name)), '已开单，核对原单后继续，禁止重复开单');
+  const duplicate = existing.flat().some(issue => {
+    if (issue.pull_request || !issue.title.endsWith(name)) return false;
+    const prefix = issue.title.slice(0, -name.length);
+    return !prefix || /[：:\s]$/.test(prefix);
+  });
+  assert(!duplicate, '已开单，核对原单后继续，禁止重复开单');
   // 最后才把标题切到总单，避免并行派单读到不完整的依赖关系。
   const parent = gh(api, { title: '[筹备] 视频开拍：' + name, body: render(plan).root });
   const route = api + '/' + parent.number;

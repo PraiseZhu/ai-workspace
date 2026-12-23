@@ -2157,3 +2157,21 @@ test('视频四段可并行，等待确认保留会话并释放名额，普通�
   assert.throws(() => briefOf(parentFixture(), {kind:'视频'}), /跨视频/);
   assert.throws(() => briefOf(f, {kind:'混合'}), /跨视频/);
 });
+
+for (const malformed of ['总单冒充分段', '第二行隐藏视频']) {
+  test('视频隔离：status 和 brief 同时拒绝' + malformed, () => {
+    const f = fixtureWithKind('视频');
+    const base = 'api repos/' + REPO + '/issues/';
+    const video = malformed === '总单冒充分段';
+    const body = f[base + '11'].body;
+    const child = video ? body.replace('> 子 issue', '> 总 issue') : '> 总 issue ' + ref(10) + '\n' + body;
+    f[base + '10'].body = video ? '> 总 issue · 执行类型 视频' : '> 总 issue · 普通任务';
+    f[base + '11'].body = child;
+    f[base + '10/sub_issues?per_page=100'] = [f[base + '11']];
+    f[commentsKey(10)] = [CHARTER_COMMENT()];
+    assert.throws(() => batchStatus({gh:ghFrom(f),issueRef:ref(10)}), /视频/);
+    assert.throws(() => briefOf(f), /视频/);
+    f[commentsKey(10)] = [];
+    assert.throws(() => briefOf(f), /视频/);
+  });
+}

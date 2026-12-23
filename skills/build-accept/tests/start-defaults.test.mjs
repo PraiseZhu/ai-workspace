@@ -785,3 +785,13 @@ test('视频派发不能由自定义名称、独立单或未知可见性绕过',
     assert.throws(() => start(parent, [segment], meta), /私有仓/);
   assert.equal(start(parent, [segment], {private:true}).model_group, 'video-lead');
 });
+
+test('视频隔离：主控拒绝子单冒充总单和第二行隐藏的视频声明', () => {
+  const start = (parent, child) => startRequest({
+    root:'demo/film#1', device:DEVICE, acceptor:ACCEPTOR, userWords:'开拍', isPublic:false,
+    gh:([,path]) => path.includes('sub_issues') ? [{body:child}] : {title:'[总] 测试', body:parent},
+  });
+  const video = '> 总 issue · 执行类型 视频';
+  assert.throws(() => start(video,video), /视频/);
+  assert.throws(() => start('> 总 issue', '> 总 issue demo/film#1\n> 子 issue · 执行类型 视频'), /视频/);
+});

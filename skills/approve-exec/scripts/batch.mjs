@@ -35,7 +35,7 @@ import { baseAllowed, selectCharter } from './charter.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from './lib/repo-card.mjs';
 import { isMivoAutoQueued, MIVO_NEW_REPO, MIVO_REPO, MIVO_REPOS, mergeReadyLabelForRepo, mergeRoute, selectChildEvents } from './lib/reconcile-rules.mjs';
 import { checkPr, ciAllVerdict } from './check-pr.mjs';
-import { videoHeader, EXEC_KINDS, normalizeExecKind, classifyExecKind, checkDeclaredKind } from './lib/exec-kind.mjs';
+import { videoBatch, videoType, videoHeader, EXEC_KINDS, normalizeExecKind, classifyExecKind, checkDeclaredKind } from './lib/exec-kind.mjs';
 import { isChildSessionRef, resolveChildSession, sameChildSessionValue } from './lib/session-ref.mjs';
 
 const requireFromHere = createRequire(import.meta.url);
@@ -438,6 +438,7 @@ export function childStatus({ gh, ref, issue, login, openPrsFor }) {
 export function batchStatus({ gh, issueRef, owner = undefined }) {
   const { root, children } = readRoot(gh, issueRef);
   if (!children.length && /^\[总\]/.test(root.issue.title ?? '')) reject(`${root.ref} 是总 issue 却没有挂子 issue：先「开 issue」把子 issue 挂上`);
+  videoBatch(root.issue.body, children.map(({issue}) => issue.body), root.repo);
   const parent = declaredParent(root.issue.body, root.repo);
   const sources = children.length ? children : [{ repo: root.repo, issue: root.issue }];
   const login = ghAuthors(gh, owner);
@@ -448,9 +449,6 @@ export function batchStatus({ gh, issueRef, owner = undefined }) {
     return openByRepo.get(key);
   };
   const items = sources.map(({ repo, issue }) => childStatus({ gh, ref: `${repo}#${issue.number}`, issue, login, openPrsFor }));
-  if (children.length && children.some(({issue}) => videoHeader(issue.body) !== videoHeader(root.issue.body))) {
-    reject('视频和普通任务不可混派');
-  }
   const charter = children.length ? selectCharter(readComments(gh, commentsPath(root.ref)), login) : null;
   const early = [];
   for (const item of items) {
@@ -576,8 +574,10 @@ export function brief({ leadDigest, gptAvailable, gh, itemRef, root, lead, leadD
   const { repo, number, ref } = parseIssueRef(itemRef);
   // 入口 issue 是派发授权边界，不能把无关任务也派出去。
   const rootRef = parseIssueRef(root).ref;
+  let video = false;
   if (rootRef.toLowerCase() !== ref.toLowerCase()) {
-    const { children } = readRoot(gh, rootRef);
+    const { root: parentIssue, children } = readRoot(gh, rootRef);
+    video = videoBatch(parentIssue.issue.body, children.map(c => c.issue.body), parentIssue.repo);
     if (!children.some((c) => `${c.repo}#${c.issue.number}`.toLowerCase() === ref.toLowerCase())) {
       reject(`${ref} 不是 ${rootRef} 的子 issue：只派本次入口 issue 范围内的子 issue，别的 issue 即使也在你名下也不派`);
     }
@@ -590,6 +590,10 @@ export function brief({ leadDigest, gptAvailable, gh, itemRef, root, lead, leadD
   let header;
   try { header = parseHeader(splitSections(issue.body ?? ''), repo); }
   catch (err) { reject(`${ref} 首行的${err.message}`); }
+  // 子单详情与列表分两次读取。派发前还要核对这次读取的正文。
+  const type = videoType(issue.body, repo);
+  if (type !== (video ? '子' : null) || (header.exec_kind === '视频') !== video)
+    reject('视频声明与总单不符，停止派发');
   // --kind 优先，但不能用覆盖参数绕过首行的逻辑安全检查。
   const classified = classifyBody({ body: issue.body, repo, repoDir, repoFiles, cardsDir, ref });
   checkDeclaredKind(header.exec_kind, classified);
