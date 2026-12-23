@@ -56,7 +56,7 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 
 - 制作 `video-make` 用 Codex 的 GPT。验片 `video-qc` 先用 Helium，备用 Muse。主控 `video-lead` 先用 Opus 5.6，备用 Neon。
 - GPT 不可用，整套改成 Neon 制作、Muse 验片、Opus 主控。派发只传路由，逐次核实真实回执与 allowed_readbacks，不符立即撤回换人，凑不齐就等。
-- 旧账本中的 `video-director` 对应主控，`video-story`、`video-art`、`video-tweak` 并入制作。旧名称中只有 `video-qc-b` 仍可派工，专供在制旧片脸部特写的定稿版和样片复核。它只用 Muse，不可用时暂停，须与 `video-qc` 均通过。旧片全部收尾后删除这条路由。
+- 旧账本中的 `video-director` 对应主控，`video-story`、`video-art`、`video-tweak` 并入制作。旧名称中只有 `video-qc-b` 仍可派工，专供在制旧片脸部特写的定稿版和样片复核。`video-qc-b` 与 `video-qc` 均过才算过。第二位只用 Muse，不可用时暂停。旧片全部收尾后删除这条路由。
 
 视频工坊自身代码改走 PR；片子操作另开 `video-lead`，代码执行会话不兼任。开会话、派 Worker 一律照 `vs.mjs dispatch <角色> --film <片子目录>` 模板只传 `model_group`，派完用 `vs.mjs dispatch record` 登记。派活模板由 `scripts/lib/dispatch.mjs` 生成，运行前从本机配置 `~/.config/ai-workspace/local-values.json`（可用 `AI_WORKSPACE_LOCAL_VALUES` 覆盖）读取真实路径与设备标识，缺键直接报错，不使用默认值兜底。
 
