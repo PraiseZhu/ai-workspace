@@ -459,3 +459,27 @@ test('#406 P2-2 回归：纯黑过场精确区分白闪/黑闪覆盖、保留 fi
     e.cleanup();
   }
 });
+
+test('#487 新片锁类，旧片显式指定仍可用，缺资格转人工', t => {
+  const e = setupVisionEnv();
+  t.after(e.cleanup);
+  const old = packKeyframe(e, ['--canary-suite','hands']);
+  assert.ok(old.pack_id);
+  const film = join(e.filmDir,'film.json');
+  const template = readJson(new URL('../templates/film/film.json', import.meta.url));
+  assert.equal(template.canary_version, 1);
+  writeFileSync(film, JSON.stringify({ ...readJson(film), canary_version: template.canary_version }));
+  const args = ['qc','pack','--film',e.filmDir,'--shot','S06','--attempt','2','--kind','keyframe','--json'];
+  const wrong = runVs([...args,'--canary-suite','props'], e.env);
+  assert.equal(wrong.status, 3);
+  assert.match(wrong.stderr + wrong.stdout,/CANARY_CATEGORY_MISMATCH/);
+  const blocked = runVs(args,e.env);
+  assert.equal(blocked.status, 2);
+  assert.match(blocked.stderr + blocked.stdout,/CANARY_UNTRUSTED/);
+  const dir = join(e.filmDir,'qc','S06','v2');
+  const report = readJson(join(dir,'report.json'));
+  assert.equal(report.result, 'needs_human');
+  assert.equal(report.valid, false);
+  assert.equal(existsSync(join(dir,'pack')), false);
+  assert.equal(readJson(keyPath(e.libDir,'synth-film','S06',1)).pack_id,old.pack_id);
+});

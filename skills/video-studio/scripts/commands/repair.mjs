@@ -3,7 +3,7 @@ import { planRepair } from '../lib/repair.mjs';
 
 export const summary = '按缺陷表和验片报告给出下一步对症修方案（超上限或新缺陷退出码 3）';
 export const usage = [
-  'vs.mjs repair plan --film <目录> --shot <镜头号> [--report <report.json>] [--json]',
+  'vs.mjs repair plan --film <目录> --shot <镜头号> [--defects <文件>] [--report <report.json>] [--json]',
 ].join('\n');
 
 export async function run(argv, ctx = {}) {
@@ -35,6 +35,7 @@ export async function run(argv, ctx = {}) {
 
   const res = planRepair(flags.film, flags.shot, {
     reportPath: flags.report,
+    configPath: flags.defects,
   });
 
   if (flags.json || ctx.json) {

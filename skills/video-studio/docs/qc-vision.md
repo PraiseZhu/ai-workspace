@@ -51,7 +51,7 @@ vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|
 3. **视频**：不给 `--video` 时取这一镜最近一条视频来路（视频单收取、做法 C 渲染，或 `order trim` 裁出的派生片段，按账本顺序取最后一条）。程序检查 `program.json` 标出的可疑帧全收；另外每 6 帧抽 1 帧；`hands_visible` 的镜头每 12 帧那张另出 2×2 放大图；`camera_move` 的镜头在运动段（`camera_move.frames` 或全段）每 4 帧 1 张。按时间顺序每 6 格拼一页 `page-XX.png`，每格白边印该条目的编号。
 4. **交接窗口**（`--kind transition`）：`--cuts` 每个剪辑点前后各 0.5 秒的帧全收，版式同视频；若 `--cuts` 全部越界未抽到任何帧，`qc pack` 直接报 `EMPTY_TRANSITION_WINDOW` 拒绝。整片母版交接窗口包统一改认拼片步骤写入的 `edit/assemble-check.json`（与母版同目录，校验文件非软链、`schema: 1`、`type: "assemble_check"`、`pass: true`、`checks` 全过、磁盘母版文件存在且非软链、指纹同时匹配入包快照与拼片检查、且入包帧覆盖 `cut_points` 全部剪辑点前后两帧及前后各 0.5 秒交接窗口），不再要求单镜头 `program.json`；上述任一项不满足时仍记 `needs_human: ["program"]`。普通单镜头视频包（`--kind video`）与关键帧包（`--kind keyframe`）不认拼片检查文件，缺 `program.json` 时仍记 `needs_human: ["program"]`。
 5. **纯黑无角色过场出题**：单镜头（`kind` 为 `keyframe` 或 `video`）为做法 C（`mode: "C"`）、契约/镜头没有角色（无 `characters`、`character_count <= 0` 且 `hands_visible`、`face_closeup` 均为假），且全部输入画面纯黑（视频检查已解码全片所有帧，关键帧检查全部入包图，每帧平均亮度 ≤ 12 且非黑像素占比 ≤ 1%）时，`qc pack` 过滤掉人物、画风、暖光类题目（含 `bible.*` / `film.*` 角色画风铁律与 `program.vision.ref_stats` 及参考帧），保留镜头自写非人物/画风/暖光条款（含自定义 `id`）与闪帧/转场题，并确保白闪、黑闪与转场三类检查均覆盖，同时在 `key.json` 记 `pure_black_transition: true`。镜头只要包含角色或任意一帧非纯黑，原有全部题目照常出。
-6. **对照图**：从考卷里抽 1 张答案为「有问题」的看图题（关键帧默认抽 `hands`，可用 `--canary-suite` 指定），按同样格式混进包里随机位置。包里不标是哪张；验片员要在它的 `defects` 里报出那道题的缺陷类型才算判出。
+6. **对照图**：从考卷里抽 1 张答案为「有问题」的看图题（未标记旧片的关键帧默认抽 `hands`，可用 `--canary-suite` 指定），按同样格式混进包里随机位置。包里不标是哪张；验片员要在它的 `defects` 里报出那道题的缺陷类型才算判出。
 7. **`questions.json`**：规则（含放大说明：验片员可以自己再放大、裁剪包里的图来看，只读、临时图放 `out/zoom/` 并在交卷前删掉；考卷用同一句，`ZOOM_RULE`）、缺陷词表、条目和图片清单、题目。契约里 `detector: vision` 的每一条变成一道题；`hands_visible` 的镜头加「逐只数手指」；程序标的可疑帧问「条目 Fxx 有没有闪、跳、变形」（只写条目号，不写帧号）；这一次（`qc/<镜头>/v<N>/program.json`）的程序检查写了看图确认题（`vision_questions`）时，每道变成一道题（见下文「程序检查的看图确认题」）。规则写明题目只针对本镜条目：每个条目单独对照题目判断，答 `false` 时 `items` 写出不满足的条目编号（至少一个）；同时写明这条只管答题，每个条目的缺陷照常逐个查、写进自己的 `defects`（不写「不属于本镜的只报缺陷」一类的话，#291 实测那样会让验片员不查对照图）。规则不提对照图，也不点明是哪张。另附答卷格式。
 8. **不含答案**：包里只有图片和 `questions.json`。图片只写 IHDR/IDAT/IEND，不带任何文字块；文件名是中性的条目号；编号只印在图上，不出现在任何文字里。
 
@@ -161,3 +161,20 @@ vs.mjs escape add --film <目录> --shot <镜头号> --file <图或视频> [--fr
 - 内容（sha256）和已有题目相同时不再复制，以用户这次的原话为准改该题答案：看图题改成有问题；动作题把新的缺陷帧追加进答案。旧答案留在该题的 `history`，登记记录留在 `escapes`。
 - `escapes.jsonl` 追加一行（`metrics` 的漏检数读它）。
 - 可信表里这一项改为 `pending_retest`，重考（新题进了考题包）并判卷达标后才回到 `trusted`。
+
+## 新片专项对照题（canary_version 1）
+
+新片初始化写入 `film.json` 的 `"canary_version": 1`。接管项目不写。未标记的片子保留原抽法并提示一次，可手动加标记，不重判已出报告。新规则对关键帧和视频相同，按以下顺序取第一项。
+
+- 手部可见（`hands_visible`）用 `hands`。
+- 其余有角色（特写、人物列表或人数非零）用 `likeness-<series>`。错主体、主体换人、非本片角色都报 `character_drift`。
+- 字卡（`shot_type` 为 `title_card` 或 `typography`，或 `title_card: true`）用 `typography`。
+- 道具列表非空用 `props`。其余无人镜中，做法 C 的全黑字卡用 `typography`，普通空间用 `spatial`。
+
+`--canary-suite` 与锁定类别冲突时退出 3（`CANARY_CATEGORY_MISMATCH`）。缺题、未认证、版本不支持时退出 2，新尝试在 report.json 写 `needs_human` 与原因，不覆写旧报告。人工复核不自动重派，也不算验片通过。
+
+在独立资料库逐类运行 `vs.mjs exam generate --suite props`（另两类换为 typography、spatial）。不会覆盖已有考卷。原创三联图从左到右表示连续三帧，仅中帧注入一个错误。字卡查错字、缺字、越线、闪断，道具查柄数、缺口左右、纹样断裂，空间查穿插、投影方向、透视。项目题库也按 `pair_version: 1` 登记，来源为 synthetic 或带 license 的 licensed，逐图固定 SHA-256。同一 pair 一正一负，整对只归一个 split。只把出卷目录交给验片员，图源在 assets/exam，标签与配对在 data/exam-manifest.json，随机编号答案在 data/qc-keys/exam，包目录不能与答案目录重叠。
+
+两位验片员各自用 `exam pack --role qc --suite props --split calibration` 和 `--split holdout` 独立答卷，按原 exam grade 命令登记真实模型。每路每集召回率须为 100%，误报最多 1，两个模型须不同。两集都过才有资格，留出集不参与日常抽题。旧版未分集卷仍按整卷核验。
+
+复标用 `exam relabel --suite hands --item 题号 --reviews 双路.json`。输入数组两项，route 分别为 video-qc、video-qc-b，填实际 model、原图 sha256、布尔 has_defect 和 visible_roots。任一路看不清指根、结果与原标不符或两路分歧，题目标为 quarantined，成对题连同配对题退出新卷。保留复标记录、原标签、文件和历史成绩。返修用 `repair plan --defects 项目词表.json` 指定完整扩展表。

@@ -39,6 +39,7 @@ import { decodeFramesRgb, probeMedia, runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError, resolveVideoLibraryDir } from './paths.mjs';
 import { resolveDefect } from './repair.mjs';
 import {
+  activeItems, qualifiedRoutes, normalizeSuiteName,
   manifestItemPath,
   likenessSuiteForFilm,
   readManifest,
@@ -624,14 +625,16 @@ const BASE_RULES = Object.freeze([
 export function defectVocabulary() {
   return [
     'hands_count：手指根数不是 5、手指粘连或融合、多指缺指、手的结构明显不对（只因画风简化不算）',
-    'character_drift：角色走样（脸型、嘴、年龄感与设定不符）',
+    'character_drift：角色走样（脸型、嘴、年龄感与设定不符），错主体、主体换人、非本片角色、单侧局部配饰异常也归此类',
     'style_drift：画风跑偏',
     'grain：画面颗粒、噪点明显',
     'flash：白闪或黑闪',
     'jump：画面回跳、突然跳变',
     'motion_distortion：远近变形、转场破绽、手被切',
     'foreground_occlusion：前景压住角色',
-    'props_continuity：服饰道具与契约不符',
+    'props_continuity：服饰道具与契约不符，含柄数、缺口方向、纹样、同轴位置和屏幕伪字',
+    'typography：错字、缺字、越过安全线或相邻帧闪断',
+    'spatial：遮挡穿插、光向冲突、透视错误（三联画按从左到右连续三帧检查）',
     '其他问题用简短英文小写词，下划线连接',
   ];
 }
@@ -890,7 +893,15 @@ function writeTiledPage(packDir, pageName, tiles) {
   return pageName;
 }
 
-function selectCanary(libDir, { suite, exclude = [] } = {}) {
+export function shotSuite(shot, film, black) {
+  if (shot.hands_visible) return 'hands';
+  if (shotHasCharacters(shot)) return likenessSuiteForFilm(film);
+  if (['typography', 'title_card'].includes(shot.shot_type) || shot.title_card === true) return 'typography';
+  if (shot.props?.length) return 'props';
+  return black ? 'typography' : 'spatial';
+}
+
+function selectCanary(libDir, { suite, strict, exclude = [] } = {}) {
   const manifest = readManifest(libDir);
   const suites = suite ? [suite] : Object.keys(manifest.suites || {});
   const candidates = [];
@@ -899,12 +910,22 @@ function selectCanary(libDir, { suite, exclude = [] } = {}) {
     if (!s) continue;
     const cfg = suiteConfig(name, s);
     if (cfg.kind !== 'vision' || !cfg.defect) continue;
+    if (!suite && s.pair_version) continue;
     const defect = defectIdOf(cfg.defect);
-    for (const item of s.items || []) {
+    const items = activeItems(s);
+    if (strict) {
+      const entry = readTrust(libDir).suites[name];
+      if (entry?.status !== 'trusted' || !qualifiedRoutes(entry, s, items) ||
+          defect !== suiteConfig(name).defect)
+        throw new VsError(2, 'CANARY_UNTRUSTED', '专项考卷未通过双路认证：' + name);
+    }
+    for (const item of items) {
+      if (item.split === 'holdout') continue;
       if (item.answer?.has_defect !== true) continue;
       if (exclude.includes(item.sha256)) continue;
       const abs = manifestItemPath(libDir, item);
       if (!existsSync(abs)) continue;
+      if ((strict || s.pair_version) && sha256File(abs) !== item.sha256) continue;
       candidates.push({ suite: name, defect, item, abs });
     }
   }
@@ -1142,10 +1163,30 @@ export function buildQcPack({
   );
 
   // 对照图：从考卷「有问题」的看图题里抽 1 张，插在随机位置，包里不标是哪张。
-  const canary = selectCanary(libDir, {
-    suite: canarySuite || (kind === 'keyframe' ? 'hands' : undefined),
-    exclude: inputs.map((i) => i.sha256),
-  });
+  const film = readFilm(dir);
+  const strict = Object.hasOwn(film, 'canary_version');
+  const suite = strict ? shotSuite(shot, film, pureBlackNoChar)
+    : canarySuite || (kind === 'keyframe' ? 'hands' : undefined);
+  if (!strict) console.error('旧片沿用原对照题规则，film.json 加 canary_version=1 可切换。');
+  if (strict && canarySuite && normalizeSuiteName(canarySuite) !== suite)
+    throw new VsError(3, 'CANARY_CATEGORY_MISMATCH', '本镜只能使用 ' + suite);
+  let canary;
+  try {
+    if (strict && film.canary_version !== 1) throw new VsError(2, 'UNSUPPORTED_CANARY_VERSION', '未知对照题版本');
+    canary = selectCanary(libDir, { suite, strict, exclude: inputs.map(i => i.sha256) });
+  } catch (err) {
+    if (!strict || !(err instanceof VsError)) throw err;
+    const reason = suite + ' 专项对照题不可用，转人工：' + err.message;
+    const reportPath = join(attemptDir(dir, shotId, att), 'report.json');
+    if (!existsSync(keyPath) && !existsSync(reportPath)) {
+      mkdirSync(attemptDir(dir, shotId, att), { recursive: true });
+      const report = { schema: REPORT_SCHEMA, shot: shotId, kind, attempt: att, valid: false,
+        result: 'needs_human', reason, needs_human: ['canary'], defects: [],
+        needs_human_detail: [{ item: 'canary', reason, crops: [] }], recorded_at: new Date().toISOString() };
+      writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+    }
+    throw new VsError(2, err.ruleCode, reason);
+  }
   const canaryImg = loadImage(canary.abs, { crop: canary.item.prep?.crop });
   const canaryEntry = {
     source: 'canary',
@@ -1263,6 +1304,7 @@ export function buildQcPack({
       pack_dir: relative(dir, packDir).split(sep).join('/'),
       contract_sha256: contract.contract_sha256,
       inputs,
+      ...(strict ? { canary_version: 1 } : {}),
       canary: { item_id: keyItems.find((k) => k.source === 'canary').id, ...keyItems.find((k) => k.source === 'canary').canary },
       items: keyItems,
       question_ids: questions.questions.map((q) => q.id),
@@ -1967,6 +2009,7 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   const trust = {};
   const trustChecks = trustChecksForShot(k.kind, shot, film);
   if (modern && (shot.face_closeup || shot.hands_visible) && !trustChecks.includes('hands')) trustChecks.push('hands');
+  if (k.canary_version === 1 && !trustChecks.includes(k.canary.suite)) trustChecks.push(k.canary.suite);
   const trustState = readTrust(lib);
   for (const r of validByRoute.values()) {
     const vision = readJsonFile(join(attemptDir(dir, shotId, att), r.file), '验片报告');

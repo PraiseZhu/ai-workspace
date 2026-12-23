@@ -7,6 +7,68 @@
     "retry_fallback_model",
     "escalate_to_human"
   ],
+  "specialties": [
+    {
+      "id": "typography",
+      "name": "字卡排印异常",
+      "aliases": [
+        "错字",
+        "缺字",
+        "安全区越界",
+        "相邻帧闪断",
+        "typo",
+        "missing_glyph",
+        "safe_area",
+        "text_flicker"
+      ],
+      "rule_prefixes": [],
+      "stage": "keyframe",
+      "category": "image",
+      "detect": "看图：字卡排印异常",
+      "fix_1": "核对排印源和逐帧安全区",
+      "fix_2": null,
+      "max_attempts": 1,
+      "paid_retries": true,
+      "video_ladder": false
+    },
+    {
+      "id": "spatial",
+      "name": "空间关系异常",
+      "aliases": [
+        "光向冲突",
+        "透视错误",
+        "遮挡穿插",
+        "perspective_error",
+        "light_direction",
+        "spatial_occlusion"
+      ],
+      "rule_prefixes": [],
+      "stage": "keyframe",
+      "category": "image",
+      "detect": "看图：空间关系异常",
+      "fix_1": "校正透视、遮挡或光源中出错的一项",
+      "fix_2": null,
+      "max_attempts": 1,
+      "paid_retries": true,
+      "video_ladder": false
+    },
+    {
+      "id": "shot_contract",
+      "name": "镜头契约不符",
+      "aliases": [],
+      "rule_prefixes": [
+        "shot."
+      ],
+      "stage": "keyframe",
+      "category": "image",
+      "detect": "看图：镜头契约不符",
+      "fix_1": "按失败题修正一条镜头约束",
+      "fix_2": null,
+      "max_attempts": 1,
+      "paid_retries": true,
+      "video_ladder": false
+    }
+  ],
   "defects": [
     {
       "id": "grain",
@@ -38,6 +100,7 @@
       "id": "character_drift",
       "name": "角色走样",
       "aliases": [
+        "错主体", "主体换人", "非本片角色", "单侧局部配饰", "unilateral_accessory", "wrong_subject",
         "角色走样（脸型、嘴、显老、通用萌娃）",
         "人物走样",
         "脸型走样",
@@ -169,7 +232,8 @@
     {
       "id": "props_continuity",
       "name": "服饰道具连续性",
-      "aliases": ["props.continuity", "服饰道具", "道具连续性", "服饰连续性"],
+      "rule_prefixes": ["props."],
+      "aliases": ["baked_in_screen_text", "pseudo_text", "screen_gibberish", "道具同轴", "道具几何", "纹样连续性", "props_geometry", "props_pattern", "props_alignment", "props_coaxial", "props.continuity", "服饰道具", "道具连续性", "服饰连续性"],
       "stage": "keyframe",
       "category": "image",
       "detect": "看图：逐条对契约 props",

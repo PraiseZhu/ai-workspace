@@ -388,3 +388,78 @@ test('#478 Muse 判卷和验片接受带前缀、无前缀和大小写变体', (
     } finally { e.cleanup(); }
   }
 });
+
+test('#487 双路复标封存、独立分集核验与五类真实出包', t => {
+  const e = setupVisionEnv();
+  t.after(e.cleanup);
+  function cli(...args) {
+    const r = runVs([...args, '--json'], e.env);
+    assert.equal(r.status, 0, r.stderr || r.stdout);
+    return JSON.parse(r.stdout);
+  }
+  const manifest = join(e.libDir, 'data', 'exam-manifest.json');
+  const film = join(e.filmDir, 'film.json');
+  const shots = join(e.filmDir, 'shots.json');
+  const trust = join(e.libDir, 'data', 'trust.json');
+  const reviews = join(e.root, 'reviews.json');
+  const routes = ['video-qc', 'video-qc-b'];
+  const before = readJson(manifest);
+  const target = before.suites.hands.items[0];
+  writeFileSync(trust, JSON.stringify({ schema: 1, suites: {}, history: [1] }));
+  const hash = sha256File(trust);
+  writeFileSync(reviews, JSON.stringify(routes.map((route,i) => ({
+    route, model: 'review-' + i, sha256: target.sha256, visible_roots: false, has_defect: true,
+  }))));
+  cli('exam','relabel','--suite','hands','--item',target.id,'--reviews',reviews);
+  const m = readJson(manifest);
+  const archived = m.suites.hands.items[0];
+  assert.equal(archived.status, 'quarantined');
+  assert.equal(sha256File(join(e.libDir, archived.file)), target.sha256);
+  assert.deepEqual(archived.answer, target.answer);
+  assert.equal(sha256File(trust), hash);
+  const likeness = 'likeness-synth-series';
+  m.suites[likeness] = { defect: 'character_drift', items: m.suites.hands.items.slice(1) };
+  writeFileSync(manifest, JSON.stringify(m));
+  writeFileSync(film, JSON.stringify({ ...readJson(film), canary_version: 1 }));
+  const clip = join(e.root, 'sample.mp4');
+  if (skipIfCiMissingFfmpeg(t)) return;
+  generateSmoothClip(clip, { frames: 24, audioFreqHz: null });
+  let attempt = 0;
+  for (const suite of ['hands',likeness,'typography','spatial','props']) {
+    const paired = !m.suites[suite];
+    if (paired) cli('exam','generate','--suite',suite);
+    const bank = readJson(manifest).suites[suite];
+    for (const split of paired ? ['calibration','holdout'] : [null]) {
+      const p = cli('exam','pack','--film',e.filmDir,'--suite',suite,...(split ? ['--split',split] : []));
+      const key = examKey(e.libDir, suite, p.pack_id);
+      assert.ok(key.items.every(i => i.exam_item !== target.id));
+      assert.doesNotMatch(readFileSync(join(p.pack_dir,'questions.json'),'utf8'), /has_defect|exam_item|"pair"/);
+      if (paired) {
+        assert.equal(key.items.filter(k => k.has_defect).length, key.items.length/2);
+        assert.ok(key.items.every(k => bank.items.some(i => i.id === k.exam_item && i.split === split && i.sha256 === k.sha256)));
+      }
+      const sheet = answerSheet(key);
+      for (const i of sheet.items) if (i.defects.length) i.defects[0].type = suite === likeness ? '错主体' : bank.defect;
+      const path = join(e.root, 'sheet.json');
+      writeFileSync(path, JSON.stringify(sheet));
+      function grade(route, model) {
+        return cli('exam','grade','--suite',suite,'--vision',path,'--route',route,'--verifier-model',model);
+      }
+      assert.equal(grade(routes[0],'model-a').suite_status,'untrusted');
+      if (!split) assert.equal(grade(routes[1],'vendor/model-a').suite_status,'untrusted');
+      assert.equal(grade(routes[1],'model-b').suite_status, split === 'calibration' ? 'untrusted' : 'trusted');
+    }
+    const doc = readJson(shots);
+    Object.assign(doc.shots[0], { hands_visible: suite === 'hands', face_closeup: suite === likeness,
+      props: suite === 'props' ? [{ name:'cup' }] : [], shot_type: suite === 'typography' ? 'title_card' : 'wide' });
+    writeFileSync(shots, JSON.stringify(doc));
+    for (const kind of ['keyframe','video']) {
+      cli('qc','pack','--film',e.filmDir,'--shot','S06','--attempt',String(++attempt),'--kind',kind,
+        ...(kind === 'video' ? ['--video',clip] : []));
+      const key = readJson(keyPath(e.libDir,'synth-film','S06',attempt));
+      assert.equal(key.canary.suite, suite);
+      assert.notEqual(key.canary.exam_item, target.id);
+      if (paired) assert.equal(bank.items.find(i => i.id === key.canary.exam_item).split,'calibration');
+    }
+  }
+});

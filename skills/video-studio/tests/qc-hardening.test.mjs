@@ -251,3 +251,25 @@ test('P2-4 escape add 动作类缺陷不带 --frame → MISSING_FRAME，不写�
     e.cleanup();
   }
 });
+
+test('#487 错主体与镜头契约别名可直接用于验片和返修', async t => {
+  const { defectIdOf, defectVocabulary, questionDefectType } = await import('../scripts/lib/qc-vision.mjs');
+  for (const alias of ['错主体','主体换人','非本片角色']) {
+    assert.ok(defectVocabulary().some(line => line.includes('character_drift') && line.includes(alias)));
+    assert.equal(defectIdOf(alias), 'character_drift');
+  }
+  for (const alias of ['baked_in_screen_text','pseudo_text','screen_gibberish','props.axis'])
+    assert.equal(defectIdOf(alias), 'props_continuity');
+  for (const tag of ['must','never']) assert.equal(questionDefectType('shot.S06.'+tag+'.1'), 'shot_contract');
+  const e = setupVisionEnv();
+  t.after(e.cleanup);
+  const cfg = readJson(new URL('../config/defects.json', import.meta.url));
+  cfg.defects[0].aliases.push('custom_grain');
+  const config = join(e.root,'custom.json');
+  const report = join(e.root,'report.json');
+  writeFileSync(config,JSON.stringify(cfg));
+  writeFileSync(report,JSON.stringify({ kind:'keyframe', defects:[{ type:'custom_grain' }] }));
+  const res = runVs(['repair','plan','--film',e.filmDir,'--shot','S06','--report',report,'--defects',config,'--json'],e.env);
+  assert.equal(res.status,0,text(res));
+  assert.equal(JSON.parse(res.stdout).actions[0].defect_id,'grain');
+});

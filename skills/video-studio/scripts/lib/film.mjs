@@ -537,6 +537,7 @@ export function adoptProject({
       : 0;
 
   const filmTpl = readJsonFile(join(TEMPLATE_DIR, 'film.json'), '模板 film.json');
+  delete filmTpl.canary_version; // 接管的在制片沿用原验片规则。
   const film = {
     ...filmTpl,
     title: title ? String(title).trim() : basename(dir),
