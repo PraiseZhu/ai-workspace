@@ -40,6 +40,7 @@ import {
   buildGatewayRepoProbeScript,
   buildGatewayRepoSyncScript,
   createGatewayBundle,
+  transferGatewayBundle,
   decideGatewayRepoAction,
   describeScanFailure,
   formatBriefingSummary,
@@ -812,7 +813,7 @@ test('praise-cloud-sg gateway syncs harness finalize without test runner and wri
   assert.deepEqual(written.routes.map((r) => r.id), ['praise-handtest']);
 });
 
-test('gateway repo sync script moves a snapshot aside once, fast-forwards clean clones, and never overwrites local edits', (t) => {
+test('gateway repo sync script moves a snapshot aside once, fast-forwards clean clones, and never overwrites local edits', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'gateway-sync-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
@@ -861,8 +862,66 @@ test('gateway repo sync script moves a snapshot aside once, fast-forwards clean 
   assert.equal(git(repoDir, 'remote', 'get-url', 'origin'), 'https://github.com/PraiseZhu/ai-workspace.git');
 
   commit('v2\n');
-  rebundle();
-  assert.match(run(), /GATEWAY_REPO=SYNCED/);
+  const remoteHead = git(repoDir, 'rev-parse', 'HEAD');
+  const head = git(src, 'rev-parse', 'main');
+  const options = {
+    localRepo: src, bundleLocal: bundle, remoteHead, head, isAncestor: true,
+    upload: () => ({ ok: true }),
+    apply: () => ({ ok: true, stdout: run() }),
+  };
+  const synced = await transferGatewayBundle(options);
+  assert.equal(synced.action, 'synced');
+  assert.ok('head' in synced);
+  assert.equal(synced.head, head);
+  assert.equal(synced.bundleMode, 'incremental');
+  assert.equal(synced.bundleBytes, statSync(bundle).size);
+  assert.match(readFileSync(bundle, 'latin1'), new RegExp('^-'+remoteHead+' ', 'm'));
+  assert.equal(git(src, 'bundle', 'list-heads', bundle), head + ' refs/heads/main');
+
+  // A fresh receiver lacks the prerequisite. Only the second (full) bundle can populate it.
+  const empty = join(root, 'empty');
+  git(root, 'init', '--bare', '-q', '-b', 'main', empty);
+  let calls = 0;
+  const recovered = await transferGatewayBundle({
+    ...options,
+    apply: () => {
+      calls++;
+      const fetch = spawnSync('git', ['-C', empty, 'fetch', bundle, 'main:main'], { encoding: 'utf8' });
+      if (fetch.status) return { ok: false, stdout: '', stderr: fetch.stderr };
+      return { ok: true, stdout: 'GATEWAY_REPO=SYNCED\nGATEWAY_HEAD=' + git(empty, 'rev-parse', 'HEAD') };
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(recovered.action, 'synced');
+  assert.equal(recovered.bundleMode, 'full');
+  assert.ok('head' in recovered);
+  assert.equal(recovered.head, head);
+  assert.equal(recovered.attempts[0].bundleMode, 'incremental');
+  assert.match(recovered.attempts[0].error, new RegExp(remoteHead));
+
+  calls = 0;
+  const stale = await transferGatewayBundle({
+    ...options,
+    apply: () => {
+      calls++;
+      return { ok: true, stdout: 'GATEWAY_REPO=SYNCED\nGATEWAY_HEAD=' + remoteHead };
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(stale.action, 'apply-failed');
+  assert.match(stale.error, new RegExp(remoteHead));
+  for (const timedOut of [true, false]) {
+    const failed = await transferGatewayBundle({
+      ...options, remoteHead: 'MISSING', isAncestor: false,
+      upload: () => ({ ok: false, timedOut, stderr: '', status: 255 }),
+      apply: () => assert.fail('failed upload must not apply'),
+    });
+    assert.equal(failed.action, 'bundle-scp-failed');
+    assert.equal(failed.bundleMode, 'full');
+    assert.match(failed.error, timedOut ? /timeout/ : /exit-255/);
+    assert.ok('uploadMs' in failed);
+    assert.ok(failed.error.includes(failed.bundleBytes + ' bytes in ' + failed.uploadMs + ' ms'));
+  }
   assert.equal(git(repoDir, 'rev-parse', 'HEAD'), git(src, 'rev-parse', 'HEAD'));
   assert.equal(readFileSync(join(repoDir, 'rules.md'), 'utf8'), 'v2\n');
 
