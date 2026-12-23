@@ -785,6 +785,30 @@ def inbox_step(directory, data, now):
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = json.loads(path.read_text()) if path.exists() else {"claims": {}, "leads": {}}
         claims = state["claims"]
+        if "begin" in data:
+            action = data["begin"]
+            item = claims.get(action["key"])
+            if not item or item.get("attempt") != action["attempt"] or item["status"] != "prepared":
+                return False
+            item["status"] = "pending"
+            write_atomic(path, state)
+            return True
+        if "incident" in data:
+            action = data["incident"]
+            item = claims.get(action["key"])
+            if not item or item.get("alertRound") != action["round"] or item.get("alerted"):
+                return False
+            outcome = data["outcome"]
+            if outcome == "sending":
+                item["alertMessage"] = data["message"]
+                item["uncertain"] = item.get("uncertain", 0) + 1
+            elif outcome == "confirmed":
+                item["alerted"] = True
+                item.pop("alertMessage", None)
+            elif outcome == "unsent":
+                item["uncertain"] -= 1
+            write_atomic(path, state)
+            return True
         if "ack" in data:
             item = claims[data["ack"]]
             if data.get("attempt", 1) != item.get("attempt", 1):
@@ -833,10 +857,13 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
             raise TickError("重复的消息或片子标识")
 
         def alert(key, item):
-            if not item.get("alerted"):
-                item["alerted"] = True
+            if (not item.get("alerted") and item.get("uncertain", 0) < 2
+                    and now - item.get("alertAt", -300) >= 300):
+                item["alertAt"] = now
+                item["alertRound"] = item.get("alertRound", 0) + 1
                 actions.append({"op": "incident", "key": key, "kind": item["op"],
-                                "ref": item.get("ref", "inbox")})
+                                "ref": item.get("ref", "inbox"), "round": item["alertRound"],
+                                "message": item.get("alertMessage")})
 
         def claim(key, action):
             previous = claims.get(key)
@@ -847,7 +874,7 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
                     return
                 expired = now - previous["start"] >= 300
                 if previous["op"] == "forward":
-                    if status != "failed":
+                    if status != "failed" and not (status == "prepared" and expired):
                         blocked.append(key)
                         return
                 elif not expired or previous.get("alerted"):
@@ -859,7 +886,8 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
                     return
                 attempt = previous.get("attempt", 1) + 1
             entry = {**action, "attempt": attempt}
-            claims[key] = {**entry, "status": "pending", "start": now}
+            status = "prepared" if action["op"] == "forward" else "pending"
+            claims[key] = {**entry, "status": status, "start": now}
             actions.append({**entry, "key": key})
 
         for key, item in list(claims.items()):
@@ -951,18 +979,61 @@ def forward_inbox(client, action, text, directory, device, build):
     return result
 
 
-def send_inbox_incident(client, action, build, env):
+def send_inbox_incident(client, action, build, env, directory):
     generator = SKILL_ROOT.parent / "approve-exec" / "scripts" / "to-build.mjs"
     reason = "转发结果未知，已保留原消息，请核实收件，不重发" if action["kind"] == "forward" else "连续三次未完成，请核实"
-    result = subprocess.run(["node", str(generator), "--mode", "video", "--kind", "video-incident",
-                             "--lead", "待核实", "--ref", action["ref"], "--topic", action["key"],
-                             "--body", f"视频对账 {action['kind']} {reason}，不要重复开主控"],
-                            env=env, capture_output=True, text=True, timeout=30, check=True)
+    message = action.get("message")
+    if not message:
+        result = subprocess.run(["node", str(generator), "--mode", "video", "--kind", "video-incident",
+                                 "--lead", "待核实", "--ref", action["ref"], "--topic", action["key"],
+                                 "--body", f"视频对账 {action['kind']} {reason}，不要重复开主控"],
+                                env=env, capture_output=True, text=True, timeout=30, check=True)
+        message = json.loads(result.stdout)["message"]
     target = split_address(build)[1]
-    receipt = client.call("sessions.dispatch", {"target_session_id": target,
-                                               "message": json.loads(result.stdout)["message"]})
+    # 生成器已占去重窗口。补发复用原告警，在调用宿主前预留一次未知投递。
+    def record(outcome):
+        return inbox_step(directory, {"incident": action, "outcome": outcome, "message": message}, time.time())
+    if not record("sending"):
+        return
+    try:
+        receipt = client.call("sessions.dispatch", {"target_session_id": target, "message": message})
+    except RpcError as error:
+        if error.code in UNDELIVERABLE:
+            record("unsent")
+        raise
     if not valid_delivery(receipt, target):
+        if isinstance(receipt, dict) and (receipt.get("ok") is False or receipt.get("code") in UNDELIVERABLE):
+            record("unsent")
         raise TickError("事故通知回执未确认")
+    record("confirmed")
+
+
+def dispatch_inbox_actions(client, plan, bodies, directory, env, build):
+    forwarded = False
+    remaining = []
+    for action in sorted(plan["actions"], key=lambda a: a["op"] == "incident"):
+        try:
+            if action["op"] == "incident":
+                send_inbox_incident(client, action, build, env, directory)
+                continue
+            if action["op"] != "forward":
+                remaining.append(action)
+                continue
+            if not inbox_step(directory, {"begin": action}, time.time()):
+                continue
+            outcome = forward_inbox(client, action, bodies.get(action["id"]), directory,
+                                    env.get("VIDEO_STUDIO_SELF_DEVICE"), build)
+            if not outcome["confirmed"]:
+                plan["blocked"].append(action["key"])
+                continue
+            forwarded = True
+            if outcome.get("notify"):
+                remaining.append(outcome["notify"])
+        except Exception as error:
+            plan["blocked"].append(action["key"])
+            print(f"收件动作 {action['op']} 失败：{type(error).__name__}", file=sys.stderr)
+    plan["actions"] = remaining
+    return forwarded
 
 
 def inspect_inbox(client, directory, build, env, now):
@@ -976,24 +1047,7 @@ def inspect_inbox(client, directory, build, env, now):
     data = json.loads(result.stdout)
     bodies = {row["id"]: row.pop("text") for row in data["queue"] if "text" in row}
     plan = inbox_step(directory, {**data, "build": build}, now)
-    forwarded = False
-    remaining = []
-    for action in plan["actions"]:
-        if action["op"] == "incident":
-            send_inbox_incident(client, action, build, env)
-            continue
-        if action["op"] != "forward":
-            remaining.append(action)
-            continue
-        outcome = forward_inbox(client, action, bodies.get(action["id"]), directory,
-                                env.get("VIDEO_STUDIO_SELF_DEVICE"), build)
-        if not outcome["confirmed"]:
-            plan["blocked"].append(action["key"])
-            continue
-        forwarded = True
-        if outcome.get("notify"):
-            remaining.append(outcome["notify"])
-    plan["actions"] = remaining
+    forwarded = dispatch_inbox_actions(client, plan, bodies, directory, env, build)
     if not plan["actions"]:
         return "blocked" if plan["blocked"] else ("forwarded" if forwarded else "idle")
     command = shlex.join(["python3", str(Path(__file__).resolve()), "--inbox", str(directory.resolve())])

@@ -525,6 +525,49 @@ class WatchTest(TickTestBase):
 
 
 class InboxTests(unittest.TestCase):
+    def test_alert_failure_does_not_strand_forward_and_retries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {**os.environ, "APPROVE_EXEC_STATE_DIR": tmp, "VIDEO_STUDIO_SELF_DEVICE": "here"}
+            path = root / "inbox.json"
+            vs_tick.write_atomic(path, dict(claims={"forward:m1": dict(op="forward", status="unknown", start=0)},
+                                            leads={}))
+            lead = dict(id="lead", online=True, producing=False, current_route=dict(model="b", harness="cc"))
+            film = dict(ref="demo", candidates=[lead], makers=[], complete=True, director_session="maker")
+            row = dict(id="m2", source="session", sender="maker", at=0, ref="demo", text="判读")
+            def plan(t):
+                return vs_tick.inbox_step(root, dict(build="build", films=[film], queue=[row]), t)
+            # 首轮只领取，不进入发送，模拟进程中断。
+            old = plan(0)
+            client = FakeClient({"build": "NOT_FOUND"})
+            batch = plan(300)
+            self.assertEqual([a["op"] for a in batch["actions"]], ["incident", "forward"])
+            def run(batch):
+                vs_tick.dispatch_inbox_actions(client, batch, {"m2": "body"}, root, env, "build")
+            run(batch)
+            run(old)
+            self.assertEqual(client.dispatched_to(), ["lead", "maker", "build"])
+            claims = json.loads(path.read_text())["claims"]
+            self.assertFalse(claims["forward:m1"].get("alerted"))
+            self.assertEqual(claims["forward:m2"]["status"], "confirmed")
+            client.errors.clear()
+            run(plan(600))
+            run(plan(900))
+            self.assertEqual(client.dispatched_to(), ["lead", "maker", "build", "build"])
+            self.assertTrue(json.loads(path.read_text())["claims"]["forward:m1"]["alerted"])
+
+    def test_unknown_alert_result_is_retried_only_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {**os.environ, "APPROVE_EXEC_STATE_DIR": tmp}
+            vs_tick.write_atomic(root / "inbox.json", dict(claims={"forward:x": dict(op="forward",
+                                 status="unknown", start=0)}, leads={}))
+            client = FakeClient({"build": "TIMEOUT"})
+            for now in [0, 300, 600, 900]:
+                plan = vs_tick.inbox_step(root, dict(build="build", films=[], queue=[]), now)
+                vs_tick.dispatch_inbox_actions(client, plan, {}, root, env, "build")
+            self.assertEqual(client.dispatched_to(), ["build", "build"])
+
     def test_missing_move_and_notify_receipts_retry_only_when_outstanding(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -561,7 +604,7 @@ class InboxTests(unittest.TestCase):
             alert, = tick(900)
             self.assertEqual(alert["op"], "incident")
             client = FakeClient()
-            vs_tick.send_inbox_incident(client, alert, "build", {**os.environ, "APPROVE_EXEC_STATE_DIR": tmp})
+            vs_tick.send_inbox_incident(client, alert, "build", {**os.environ, "APPROVE_EXEC_STATE_DIR": tmp}, root)
             self.assertEqual(client.dispatched_to(), ["build"])
             self.assertIn("事故或卡住", client.calls[0][1]["message"])
             self.assertFalse(tick(1200))
@@ -582,7 +625,7 @@ class InboxTests(unittest.TestCase):
             vs_tick.write_atomic(root / "inbox.json", dict(claims={"forward:a": dict(op="forward",
                                 status="unknown", start=900)}, leads={}))
             self.assertEqual([a["op"] for a in tick(901)], ["incident"])
-            self.assertFalse(tick(1201))
+            self.assertEqual([a["op"] for a in tick(1201)], ["incident"])
 
     def test_dispatch_result_without_inner_ok_still_checks_target(self):
         for receipt, expected in [
@@ -706,8 +749,10 @@ class InboxTests(unittest.TestCase):
                                            current_route=dict(model="a", harness="cc")))
             action, = step(data)["actions"]
             self.assertEqual(action["target"], "director")
+            self.assertTrue(step({"begin": action}))
             self.assertTrue(step(dict(ack=action["key"], receipt={"ok": False}, undelivered=True))["keep"])
             self.assertEqual(step(data)["actions"], [dict(action, attempt=2)])
+            self.assertTrue(step({"begin": dict(action, attempt=2)}))
             receipt = dict(ok=True, target_session_id="director")
             self.assertTrue(step(dict(ack=action["key"], receipt=receipt, attempt=2))["confirmed"])
             self.assertEqual(step(data)["actions"], [])
