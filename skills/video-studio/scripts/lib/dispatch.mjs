@@ -29,7 +29,15 @@ export function chooseCrew(unavailable = [], modern = false) {
   return { make, qc, lead };
 }
 
-export function checkCrew(digests, expected = {}, modern = false) {
+export function routeCandidates(routeId) {
+  const routes = JSON.parse(readFileSync(new URL('../../../../sync/video-routes.json', import.meta.url)));
+  const { seat } = seatChecks();
+  const entry = routes.routes.find((r) => r.id === routeId);
+  if (!entry || !Array.isArray(entry.candidates)) return [];
+  return entry.candidates.map((c) => seat({ model: c.model, harness: c.agentKind }));
+}
+
+export function checkCrew(digests, expected = {}, modern = false, opts = {}) {
   const { digestRoute, assertIndependent } = seatChecks();
   const actual = {};
   for (const role of ['make', 'qc', 'lead']) {
@@ -39,7 +47,11 @@ export function checkCrew(digests, expected = {}, modern = false) {
     if (role !== 'make') assertIndependent(actual.make, route);
     const crew = chooseCrew(!modern && (actual.make || route).harness === 'acp'
       ? [chooseCrew().make.model] : [], modern);
-    if (![crew[role]].flat().some(c => c.model === route.model && c.harness === route.harness))
+    const allowed =
+      role === 'qc' && !modern && opts?.qcRoute === 'video-qc-b'
+        ? routeCandidates('video-qc-b').filter((c) => c.harness !== actual.make.harness)
+        : [crew[role]].flat();
+    if (!allowed.some(c => c.model === route.model && c.harness === route.harness))
       throw new VsError(2, 'WAIT_FOR_CREW', '实际派工不在允许组合内，换人或等待');
     actual[role] = { ...route, session_id: doc.session_id };
     if (expected[role] && (expected[role].model !== route.model || expected[role].harness !== route.harness))
@@ -90,7 +102,17 @@ export function assertVideoRoute(modelGroup) {
   return value;
 }
 
-function assertRole(role, modern = false) {
+const LEGACY_QC_B_ROLE = Object.freeze({
+  model_group: 'video-qc-b',
+  kind: 'worker',
+  permission_mode: 'bypassPermissions',
+  note: '旧片第二位看图验片员',
+});
+
+function assertRole(role, modern = false, { allowLegacyQcB = false } = {}) {
+  if (!modern && allowLegacyQcB && role === 'qc-b') {
+    return LEGACY_QC_B_ROLE;
+  }
   const spec = Object.prototype.hasOwnProperty.call(VIDEO_ROLES, role) ? VIDEO_ROLES[role] : null;
   if (!spec) {
     throw new VsError(
@@ -553,7 +575,7 @@ export function recordDispatchReceipt(
   const dir = resolve(filmDir);
   const film = readFilm(dir);
   if (!role || role === true) throw new VsError(EXIT_CODES.ERROR, 'MISSING_ROLE', 'dispatch record 需要 --role <角色>');
-  const spec = assertRole(role, hasProduction(dir, { env, configPath }));
+  const spec = assertRole(role, hasProduction(dir, { env, configPath }), { allowLegacyQcB: true });
   const doc = parseReceipt(receipt);
   const fields = extractReceiptFields(doc);
 

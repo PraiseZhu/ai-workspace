@@ -55,7 +55,7 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 视频工坊只用 `video-*`（不与 PR 路由混用；定义在 `sync/video-routes.json`，仅装 M4 PRO），未列活停下问，不借 `praise-*`：
 
 - 新片由 `video-lead`（GPT-6.3 Astra xhigh，备用 Opus 5.6 high）主控，`video-make`（Neon medium）制作，`video-qc-b`（Muse xhigh）验片。制作或验片不可用就等。逐次核实真实回执与 allowed_readbacks，型号和运行框架都要独立。
-- 没有新流程定稿的旧片沿用原阵容和双人验片。
+- 没有新流程定稿的旧片沿用原阵容和双人验片；可在片子目录放经最新改范围批准签名覆盖的 `qc/policy.json`（声明必须两路镜头、同型号主控裁定镜头与手部更正镜头，详见 [docs/qc-vision.md](docs/qc-vision.md)），并支持 `vs.mjs dispatch record --role qc-b` 登记 `video-qc-b` 派工回执。
 - 旧账本中的 `video-director` 对应主控，`video-story`、`video-art`、`video-tweak` 并入制作。旧名称中只有 `video-qc-b` 仍可派工，兼做在制旧片脸部特写的定稿版和样片复核。`video-qc-b` 与 `video-qc` 均过才算过。第二位只用 Muse，不可用时暂停。
 
 视频工坊自身代码改走 PR；片子操作另开 `video-lead`，代码执行会话不兼任。开会话、派 Worker 一律照 `vs.mjs dispatch <角色> --film <片子目录>` 模板只传 `model_group`，派完用 `vs.mjs dispatch record` 登记。派活模板由 `scripts/lib/dispatch.mjs` 生成，运行前从本机配置 `~/.config/ai-workspace/local-values.json`（可用 `AI_WORKSPACE_LOCAL_VALUES` 覆盖）读取真实路径与设备标识，缺键直接报错，不使用默认值兜底。

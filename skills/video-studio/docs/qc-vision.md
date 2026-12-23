@@ -113,6 +113,27 @@ vs.mjs qc record --film <目录> --shot <镜头号> --attempt <N> --vision <visi
 
 `trust` 列出这一镜涉及的检查项：关键帧查 `grain`，视频查 `motion`，`hands_visible` 加 `hands`，`face_closeup` 加 `likeness-<系列>`。每一项核对「这一镜必须的验片路由」和「该考卷要求的路由」都有的那几条：例如脸部特写镜头的 `hands` 要核对 `video-qc` 和 `video-qc-b` 两位。某项没考过（`trust.json` 里不是 `trusted`）、读不回模型，或任一位读回的模型和考试时记的不同（例如路由换了候选），这一项按 `untrusted` 处理：写进 `needs_human`，`needs_human_detail` 里标「待你看」并附这一镜的放大裁图路径（对照图的不算）。
 
+## 旧片验片约定（`qc/policy.json`，#530）
+
+仅适用于未签新流程定稿的旧片，不影响新片规则与下单门禁（`orders.mjs` 仍只认 `result === "pass"`）。
+
+- **签名覆盖生效**：片子目录下放 `qc/policy.json`（普通文件，不允许软链），当前文件指纹必须被**最新一份验签通过的改范围批准**（`approvals/scope-v<N>.json`，与批准副本一致）的 `files` 覆盖；文件存在但未被签名覆盖、或签后被修改时，`qc pack` / `qc record` / `qc report` 直接报错退出（退出码 `2`）。
+- **`dual_qc_shots`（必须两路的镜头清单）**：列出必须两路（`video-qc` + `video-qc-b`）都过的镜头号（可列全片，不设数量上限）。定稿版与样片少任一路都返回 `pending` 并标明等待的路由，不管是否标了 `face_closeup`。同一镜头可同时列入 `same_model_arbiter_shots`：按规则 3 成立的两份同型号卷（含两份均按真实派工路由登记为 `video-qc-b` 的不同会话）即算两路齐。
+- **`same_model_arbiter_shots`（同型号主控裁定清单）**：两位验片员读回同一型号时，同时满足以下条件才可得出 `pass`（报告写 `pass_mode: "same_model_arbiter"` 与 `same_model_arbiter` 依据），缺任一项照旧 `needs_human`：
+  1. 镜头在该清单内且 `qc/policy.json` 已由最新改范围批准签名覆盖；
+  2. 两份卷按真实派工路由登记（可以是 `video-qc` + `video-qc-b`，也可以两份都登记成 `video-qc-b`、来自两个不同会话；同一会话登记两次不算两份）；
+  3. `qc report` 传入包含 `make`、`qc`、`qc_b`、`lead` 四个真实会话回执的 `--digests <回执>`（两份都是 `video-qc-b` 时也支持 `qc_b: [回执1, 回执2]`），按 `seat-check.mjs` 校验主控与制作、两位验片员的型号和运行框架都不同，两位验片员与制作也不同；
+  4. 两份验片报告来自不同会话（四个会话互不相同），都有效且都判过（含按规则 4 手部更正后算过的）；
+  5. 传入 `--arbiter <裁定文件> --arbiter-sha256 <64位sha256>`，裁定文件在片子目录内且指纹匹配、`schema: 1`、包号与镜头匹配、`verdict: "pass"`。
+- **`hand_correction_shots`（手部更正镜头清单，仅限旧片，静帧与视频均可用）**：列出的镜头中，某份有效卷只因为手部（`hands_count`）判不过时，凭主控更正裁定与独立手部记录按「通过」计（登记 `qc record` 或 `qc report` 传入 `--hand-correction`、`--hand-correction-sha256`、`--hand-record`、`--hand-record-sha256` 与 `--digests`，不写进约定文件）。原卷一个字不改，报告保留 `original_defects`、写 `pass_mode: "hand_correction"`（同型号叠加时为 `"same_model_arbiter+hand_correction"`）及 `hand_corrections` 依据。同时满足以下条件才生效：
+  1. 镜头在已签名的 `hand_correction_shots` 中，且非新片（静帧或视频）；
+  2. 原卷有效（必看图看全、对照格查出、型号/会话/独立性核对过）；对照格绝不能更正；
+  3. 除对照格外，原卷报的缺陷类型全部是 `hands_count`；答「不满足」的题须全部为手部题、涉及的非对照条目均为手部缺陷条目，且所有受影响条目与题号都写进更正裁定并写明每处不成立原因；手部以外的缺陷绝不能更正；
+  4. 更正裁定与磁盘指纹匹配，写明包号、原卷 `vision_sha256` 及引用的独立手部记录路径与指纹；
+  5. 独立手部记录与磁盘指纹匹配、`verdict: "pass"`、覆盖所有更正条目且包号一致，其 `session_id` 与制作、两位验片员、主控会话都不同；
+  6. 程序检查 `program.json` 通过（无缺陷、已校准、自动放行）。
+- **第二位验片员派工登记**：旧片可用 `vs.mjs dispatch record --film <目录> --role qc-b --receipt <回执>` 登记路由为 `video-qc-b` 的派工回执（须 `managed_by: "model-group"`，写死模型仍拒收）；新片规则不变。
+
 ## 考卷（`exam`）
 
 ```text

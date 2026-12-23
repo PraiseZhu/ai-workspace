@@ -6,8 +6,8 @@ export const summary = '看图验片：出验片包（白边编号、放大图�
 export const usage = [
   'vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|video|transition [--image <图>]... [--video <片段>] [--cuts <帧号,…>] [--canary-suite <考卷>] [--stage candidate|final|sample] [--force] [--json]',
   '  （--stage：candidate 候选版只要 video-qc；final 定稿版、sample 样片的主角脸部特写另要 video-qc-b 双人复核；不写按 final）',
-  'vs.mjs qc record --digests <回执> --film <目录> --shot <镜头号> --attempt <N> --vision <vision.json> --verifier-model <读回值|unknown> [--route video-qc|video-qc-b] [--json]',
-  'vs.mjs qc report --digests <回执> --film <目录> --shot <镜头号> --attempt <N> [--json]',
+  'vs.mjs qc record --digests <回执> --film <目录> --shot <镜头号> --attempt <N> --vision <vision.json> --verifier-model <读回值|unknown> [--route video-qc|video-qc-b] [--hand-correction <裁定文件> --hand-correction-sha256 <指纹> --hand-record <手部记录> --hand-record-sha256 <指纹>] [--json]',
+  'vs.mjs qc report --digests <回执> --film <目录> --shot <镜头号> --attempt <N> [--arbiter <裁定文件> --arbiter-sha256 <指纹>] [--hand-correction <裁定文件> --hand-correction-sha256 <指纹> --hand-record <手部记录> --hand-record-sha256 <指纹>] [--json]',
 ].join('\n');
 
 function need(flags, names, sub) {
@@ -69,6 +69,16 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
 
+  const handCorrection =
+    flags['hand-correction'] || flags['hand-correction-sha256'] || flags['hand-record'] || flags['hand-record-sha256']
+      ? {
+          correctionFile: typeof flags['hand-correction'] === 'string' && flags['hand-correction'].trim() ? flags['hand-correction'].trim() : undefined,
+          correctionSha256: typeof flags['hand-correction-sha256'] === 'string' && flags['hand-correction-sha256'].trim() ? flags['hand-correction-sha256'].trim() : undefined,
+          handRecordFile: typeof flags['hand-record'] === 'string' && flags['hand-record'].trim() ? flags['hand-record'].trim() : undefined,
+          handRecordSha256: typeof flags['hand-record-sha256'] === 'string' && flags['hand-record-sha256'].trim() ? flags['hand-record-sha256'].trim() : undefined,
+        }
+      : undefined;
+
   const digests = flags.digests && JSON.parse(readFileSync(flags.digests, 'utf8'));
   if (sub === 'record') {
     need(flags, ['film', 'shot', 'attempt', 'vision', 'verifier-model'], sub);
@@ -78,6 +88,7 @@ export async function run(argv, ctx = {}) {
       attempt: flags.attempt,
       visionPath: flags.vision,
       digests,
+      handCorrection,
       verifierModel: flags['verifier-model'],
       route: typeof flags.route === 'string' && flags.route.trim() ? flags.route.trim() : 'video-qc',
       env,
@@ -109,7 +120,16 @@ export async function run(argv, ctx = {}) {
 
   if (sub === 'report') {
     need(flags, ['film', 'shot', 'attempt'], sub);
-    const res = synthesizeReport({ filmDir: flags.film, shotId: flags.shot, attempt: flags.attempt, digests, env });
+    const res = synthesizeReport({
+      filmDir: flags.film,
+      shotId: flags.shot,
+      attempt: flags.attempt,
+      digests,
+      arbiterPath: typeof flags.arbiter === 'string' && flags.arbiter.trim() ? flags.arbiter.trim() : undefined,
+      arbiterSha256: typeof flags['arbiter-sha256'] === 'string' && flags['arbiter-sha256'].trim() ? flags['arbiter-sha256'].trim() : undefined,
+      handCorrection,
+      env,
+    });
     out(ctx, flags, { ok: true, report_path: res.path, ...res.report }, `QC_REPORT result=${res.report.result} -> ${res.path}`);
     return EXIT_CODES.OK;
   }

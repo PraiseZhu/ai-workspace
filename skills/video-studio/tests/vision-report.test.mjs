@@ -432,3 +432,28 @@ test('#375 两条验片路由即使各自考试通过，读回同一模型仍须
     e.cleanup();
   }
 });
+
+test('#530 旧片带 --digests 登记 video-qc-b 验片报告时校验独立性与模型一致', () => {
+  const { e, key } = setup();
+  try {
+    const p = join(e.root, 'vision-qcb.json');
+    writeFileSync(p, JSON.stringify(perfectVision(key)));
+    const digestsFile = join(e.root, 'digests-qcb.json');
+    writeFileSync(digestsFile, JSON.stringify({
+      make: { ok: true, session_id: 's-make', current_route: { harness: 'acp', model: 'gemini-4-neon' } },
+      qc_b: { ok: true, session_id: 's-qcb', current_route: { harness: 'pi', model: 'meta/muse-ember-1.1' } },
+    }));
+    const ok = runVs(['qc', 'record', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--vision', p, '--verifier-model', 'meta/muse-ember-1.1', '--route', 'video-qc-b', '--digests', digestsFile, '--json'], e.env);
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    const out = JSON.parse(ok.stdout);
+    assert.equal(out.record.crew.qc_b.session_id, 's-qcb');
+    assert.equal(out.result, 'pending');
+    assert.deepEqual(out.report.awaiting_routes, ['video-qc']);
+
+    const mismatch = runVs(['qc', 'record', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--vision', p, '--verifier-model', 'gemini-helium', '--route', 'video-qc-b', '--digests', digestsFile, '--json'], e.env);
+    assert.equal(mismatch.status, 2);
+    assert.equal(JSON.parse(mismatch.stdout).code, 'NOT_INDEPENDENT');
+  } finally {
+    e.cleanup();
+  }
+});
