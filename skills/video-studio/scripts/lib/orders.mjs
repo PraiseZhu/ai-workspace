@@ -589,7 +589,7 @@ export function addOrder(filmDir, params, opts = {}) {
     expect_min: gate.expectMin,
     owner: params.owner ? String(params.owner).trim() : '',
     dedupe_key: gate.dedupeKey,
-    ...(params.defect ? { defect: params.defect, method: params.method || params.step } : {}),
+    ...(params.defect ? { defect: params.defect.trim(), method: params.method?.trim() || params.step.trim() } : {}),
     supersedes: params.supersedes ? String(params.supersedes).trim() : null,
     created_at: new Date().toISOString(),
   };
@@ -1066,9 +1066,10 @@ export function trimOrderClip(filmDir, params = {}) {
 }
 
 export function assertRepairStrategy(orders, params) {
-  if (!params.defect) return;
-  const prior = orders.filter(o => o.type === 'order' && o.shot === params.shot && o.defect === params.defect);
-  if (prior.length >= 2 && prior.slice(-2).every(o => o.method === (params.method || params.step) &&
-      (o.video_model || o.maker_model) === (params.videoModel || params.makerModel)))
+  const normalize = value => String(value ?? '').trim().toLowerCase();
+  if (!normalize(params.defect)) return;
+  const prior = orders.filter(o => o.type === 'order' && o.shot === params.shot && normalize(o.defect) === normalize(params.defect));
+  if (prior.length >= 2 && prior.slice(-2).every(o => normalize(o.method) === (normalize(params.method) || normalize(params.step)) &&
+      normalize(o.video_model || o.maker_model) === normalize(params.videoModel || params.makerModel)))
     throw new VsError(2, 'CHANGE_METHOD', '同一问题已返修两次，请换做法或模型');
 }

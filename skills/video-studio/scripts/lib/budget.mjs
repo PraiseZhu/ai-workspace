@@ -245,8 +245,9 @@ export function collectVerifiedApprovals(filmDir, { env = process.env, configPat
   }
 
   const seenVerifiedKeys = new Set();
+  let openingFound = false;
 
-  for (const item of replicaItems) {
+  for (const item of replicaItems.sort((a, b) => b.version - a.version)) {
     if (!item.strict || item.isSymlink || item.version <= 0) {
       const badErr = {
         gate: item.gate,
@@ -299,7 +300,9 @@ export function collectVerifiedApprovals(filmDir, { env = process.env, configPat
     }
 
     // Budget and shot approvals accumulate across versions; other gates use only their latest version.
-    const isActive = ['budget', 'shotmodel'].includes(item.gate) || isLatestForGate;
+    const opening = item.gate === 'g0' && baseRes.payload.production;
+    const isActive = opening ? !openingFound : ['budget', 'shotmodel'].includes(item.gate) || isLatestForGate;
+    if (opening) openingFound = true;
     if (!isActive) {
       continue;
     }

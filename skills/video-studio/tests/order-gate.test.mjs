@@ -770,3 +770,10 @@ test('#478 同一缺陷改两次还不好须换做法或模型', () => {
   for (const patch of [{ method: 'replace' }, { makerModel: 'B' }, { defect: 'other' }])
     assert.doesNotThrow(() => assertRepairStrategy([item, item], { ...params, ...patch }));
 });
+
+test('#478 复审 改大小写或空白不算换返修方案', () => {
+  const row = { type: 'order', shot: 'S01', defect: ' Hands ', method: ' Paint ', video_model: 'MiniMax-H3' };
+  const next = { shot: 'S01', defect: 'hands', method: 'PAINT', videoModel: ' MINIMAX-H3 ' };
+  assert.throws(() => assertRepairStrategy([row, { ...row, video_model: 'minimax-h3' }], next),
+    err => err.ruleCode === 'CHANGE_METHOD');
+});

@@ -709,33 +709,52 @@ function lockedDraft(film) {
   return { style: film.style, characters: film.characters, egress: egressRules(film) };
 }
 
-export function hasProduction(dir, { env, configPath, pubPath, strict = false } = {}) {
-  const file = listGateFilesInDir(join(dir, 'approvals'), 'g0').at(-1);
-  if (!file) return false;
+// 以外部签名副本为准。退回不会取消新片模式，也不撤销之前已经通过的开拍批准。
+function openingHistory(dir, { env, configPath, pubPath, strict = false } = {}) {
+  const state = { modern: false, active: null };
+  const local = listGateFilesInDir(join(dir, 'approvals'), 'g0', { includeLoose: true });
+  let root;
   try {
-    // 识别签字类型时不信任本地 JSON。外传还要核对已批准的定稿和文件。
-    const { payload } = verifyApprovalFile(dir, file.path, {
-      gate: 'g0', env, configPath, pubPath, allowNonPass: true, checkCoveredFiles: false,
-    });
-    if (!payload.production || payload.decision !== 'pass') return false;
-    if (strict) verifyGate(dir, 'g0', { env, configPath, pubPath });
-    return true;
+    root = resolveVideoApprovalsDir({ env, configPath });
   } catch (err) {
-    if (strict || !(err instanceof VsError)) throw err;
-    return false;
+    if (!['MISSING_LOCAL_CONFIG', 'MISSING_LOCAL_KEY'].includes(err.ruleCode)) throw err;
+    // 旧片离线验片没有签字目录；不能把未签名文件当作开拍授权。
+    if (!local.length || (!strict && local.every(f => !f.isSymlink && !readJsonFile(f.path, '开拍批准').signature))) return state;
+    throw err;
   }
+  const replica = join(root, assertSafeCodename(readFilm(dir).codename));
+  assertNoSymlinkDir(root, '批准副本根目录');
+  assertNoSymlinkDir(replica, '批准副本片子目录');
+  const files = listGateFilesInDir(replica, 'g0', { includeLoose: true });
+  if (!files.length && !strict && local.every(f => !f.isSymlink && !readJsonFile(f.path, '开拍批准').signature)) return state;
+  if (files.length !== local.length || files.some((f, i) => !f.strict || f.isSymlink || f.name !== local[i].name))
+    throw new VsError(2, 'REPLICA_MISMATCH', '开拍批准与外部副本版本不一致');
+  for (const file of local.reverse()) {
+    const options = { gate: 'g0', env, configPath, pubPath, allowOlderVersion: true };
+    const signed = verifyApprovalFile(dir, file.path, { ...options, allowNonPass: true, checkCoveredFiles: false });
+    if (!signed.payload.production) continue;
+    state.modern = true;
+    if (!state.active && signed.decision === 'pass')
+      state.active = strict ? verifyApprovalFile(dir, file.path, options) : signed;
+  }
+  return state;
+}
+
+export function hasProduction(dir, options) {
+  return !!openingHistory(dir, options).active;
 }
 
 function productionGate(dir, film, gate, options) {
-  const modern = hasProduction(dir, options) || (film.status === 'draft' && film.video?.approved_model === null && !listAllApprovalFiles(dir).length);
+  const modern = openingHistory(dir, options).modern ||
+    (film.status === 'draft' && film.video?.approved_model === null && !listAllApprovalFiles(dir).length);
   if (modern && !['g0', 'g3'].includes(gate))
     throw new VsError(2, 'LEAD_DECISION', '只签开拍和成片，中间决定请用 scope --decision 记录');
   return modern;
 }
 
 export function leadDecision(dir, { decision, actor, basis, env, pubPath, configPath }) {
-  const start = verifyGate(dir, 'g0', { env, pubPath, configPath });
-  if (!start.payload.production || !['scope', 'shotmodel', 'repair', 'image'].includes(decision) ||
+  const { active: start } = openingHistory(dir, { env, pubPath, configPath, strict: true });
+  if (!start || !['scope', 'shotmodel', 'repair', 'image'].includes(decision) ||
       ![actor, basis].every(x => typeof x === 'string' && x.trim()))
     throw new VsError(2, 'INVALID_DECISION', '需要有效开拍批准、决定类型、主控和依据');
   const row = { decision, actor, basis, at: new Date().toISOString(), start: sha256Json(start.payload),
