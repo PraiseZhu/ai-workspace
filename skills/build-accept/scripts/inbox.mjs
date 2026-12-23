@@ -17,6 +17,8 @@ export function classify({ source, text = '', sender }, films = []) {
   const title = text.trimStart().split('\n', 1)[0];
   if (source === 'scheduler') return /^批准执行\s+[^\s]+#\d+/.test(title) ? 'prioritize' : 'build';
   if (!['session', 'worker'].includes(source)) return 'keep';
+  if (/(?<![a-z0-9])(?:scope|budget|egress|shotmodel|g[0-3])-v\d+(?![a-z0-9])/i.test(text)
+      && /签发|暂缓|撤回|冻结/.test(text)) return 'build';
   // 收件兼容旧关卡，签字材料优先。发件端仍要求新版指纹。
   if (/approvals\/requests\/[^\s]+\.json\b|acceptance\/requests\/[^\s]+/iu.test(text)
       || /^\[视频\]\s*(需要你确认|交片验收|改范围签字|成片终验)/.test(title)) return 'build';
@@ -142,11 +144,17 @@ export async function inspect({ build, films, at, directory = stateDir() }) {
       for (const id of producing) {
         if (!seats.some(m => bare(m.id) === id) && session.get(id)) seats.push(read({ id }));
       }
-      return { ref, director_session: f.director_session, workers: registered, lead,
+      return { ref, directory: f.directory, director_session: f.director_session, workers: registered, lead,
         candidates: entry ? [read(entry.lead)] : [], makers: seats,
         complete: Boolean(entry) && makers.every(id => id && seats.some(m => bare(m.id) === bare(id))) };
     });
     const queue = snapshot(db, build, active);
+    for (const film of active) {
+      const related = queue.filter(q => q.sender && (q.ref === film.ref || q.text.includes(film.ref)));
+      film.senders = [...new Set(related.map(q => q.sender))];
+      film.requestQueued = queue.some(q => q.text.startsWith('[视频] 事故或卡住 ' + film.ref + '\n')
+        && q.text.includes('缺独立验收主控'));
+    }
     const result = plan(queue, at, active);
     const forward = new Set(result.actions.filter(a => a.op === 'forward').map(a => a.id));
     return { films: active, plan: result, queue: queue.map(({ text, ...meta }) =>
