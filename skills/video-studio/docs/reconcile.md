@@ -111,7 +111,7 @@
 
 - 脚本模式（`executionMode: "script"`），每 5 分钟，不调模型，入口 `python3 <技能目录>/scripts/vs-tick.py`。
 - 环境变量：`VIDEO_STUDIO_TICK_MODE=record`、`VIDEO_STUDIO_SELF_DEVICE=<本机设备号>`、`VIDEO_STUDIO_FILMS_ROOT=<片子根目录>`；按需加 `VIDEO_STUDIO_BUILD_SESSION`、`VIDEO_STUDIO_FIXER_SESSION`、`VIDEO_STUDIO_QUEUE_TIMEOUT_MIN`。真实值只写在定时任务配置里，不进仓库。
-- 能力只给 `sessions.dispatch`。
+- 能力只给 `sessions.dispatch`。任务配置轻量国产模型 `pi / deepseek/deepseek-flash:discount`（`providerId: "xd"`、`effort: "medium"`，不设 `modelGroup`），供 `sessions.dispatch` 继承。
 
 `record` 跑满 24 小时后核对：
 

@@ -756,7 +756,21 @@ export function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (isMain(import.meta.url)) process.exitCode = main();
+function validDispatchRoute(route) {
+  const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+  return nonempty(route) || (!Array.isArray(route) && nonempty(route?.agent) && nonempty(route?.model));
+}
+
+const progressEvents = new Set(['dispatch', 'self_check', 'prereview', 'ready_for_verdict',
+  'verdict_pass', 'verdict_revise', 'ready']);
+
+function lastProgressAt(c, child) {
+  const times = [c.since, ...(child.pr?.commits ?? []).map(commit => commit.at)];
+  for (const e of child.events ?? []) {
+    if (progressEvents.has(e.type) || (e.type === 'ask_lead' && e.resolves)) times.push(e.at);
+  }
+  return times.map(Date.parse).filter(Number.isFinite).reduce((a, b) => Math.max(a, b), -Infinity);
+}
 
 export function prWatch(run, facts) {
   if (facts.root_closed) return [];
@@ -783,11 +797,10 @@ export function prWatch(run, facts) {
     }
     if (c.stage === 'not_started') return direct || (!full && child.deps?.ready === true);
     const events = child.events ?? [];
-    const blocked = events.filter(e => e.type === 'blocked').at(-1);
-    if (blocked) {
-      const progress = [c.since, ...(child.pr?.commits ?? []).map(commit => commit.at)];
-      if (!progress.some(at => Date.parse(at) > Date.parse(blocked.at))) return false;
-    }
+    const lastProgress = lastProgressAt(c, child);
+    // 重复报阻塞不重启计时，否则每次被叫醒后都会再次清空 idleSent。
+    const firstBlocked = events.find(e => e.type === 'blocked' && !(lastProgress > Date.parse(e.at)));
+    if (firstBlocked && !(Date.parse(run.at) - Date.parse(firstBlocked.at) >= 30 * 60 * 1000)) return false;
     const verdict = events.filter(e => e.type === 'verdict_pass').at(-1);
     return !(facts.charter?.conflict?.same_file !== 'parallel' && c.stage === 'accepted_draft' && verdict?.note?.startsWith('暂缓转正式：'));
   };
@@ -797,15 +810,17 @@ export function prWatch(run, facts) {
     return [c.ref, c.stage, c.pr && `未合 PR #${c.pr}，审查记录 ${reviews.length} 条，先查未解决线程`].filter(Boolean).join(' ');
   };
   const fingerprint = c => {
-    const pr = facts.children.find(f => f.ref === c.ref)?.pr;
-    return [c.ref, c.stage, c.since, pr?.head, pr?.commits?.at(-1)?.sha, pr?.commits?.at(-1)?.at, pr?.reviews?.length];
+    const child = facts.children.find(f => f.ref === c.ref);
+    const pr = child?.pr;
+    return [c.ref, c.stage, c.since, pr?.head, pr?.commits?.at(-1)?.sha, pr?.commits?.at(-1)?.at,
+      pr?.reviews?.length, lastProgressAt(c, child ?? {})];
   };
   if (!run.owner_only && !direct && lead && lead !== build) {
     const due = active.filter(c => {
       const child = facts.children.find(f => f.ref === c.ref);
       return child && !videoWaiting(child) && (asking(child.events ?? []) || (c.waiting_on === 'lead' && expected(c)));
     });
-    jobs.push({ address: lead, role: 'lead', build, ref: run.root,
+    jobs.push({ address: lead, role: 'lead', build, ref: run.root, dispatched: false,
       expected: due.length > 0, progress: due.map(fingerprint),
       pulls: pulls(active), context: active.map(progress).join('；') });
   }
@@ -815,10 +830,15 @@ export function prWatch(run, facts) {
     if (assigned?.type === 'withdraw' || (!direct && (asking(events) || c.stage === 'awaiting_verdict')) || c.ui_confirm) continue;
     const address = run.mode === 'direct' ? lead : c.session;
     if (!address || address === build || (!assigned && run.mode !== 'direct')) continue;
+    const matches = !assigned?.session || assigned.session === address ||
+      (direct && assigned.session === address.split('::').at(-1));
+    if (!direct && !matches) continue;
+    const dispatched = matches && assigned?.type === 'dispatch' &&
+      Boolean(assigned.session) && validDispatchRoute(assigned.route);
     const device = c.device || (c.device_alias && (deviceIdForAlias(c.device_alias) || c.device_alias))
       || (lead?.includes('::') ? lead.split('::')[0] : null);
     jobs.push({ address, device, progress: fingerprint(c),
-      role: 'owner', build, ref: c.ref, route: assigned?.route,
+      role: 'owner', build, ref: c.ref, dispatched, route: assigned?.route,
       expected: (direct || c.waiting_on === 'owner') && expected(c), pulls: pulls([c]), context: progress(c), lead });
   }
   return jobs;
@@ -864,3 +884,5 @@ export function resumeContext(job, reader) {
   }
   return details.join('\n');
 }
+
+if (isMain(import.meta.url)) process.exitCode = main();

@@ -1502,10 +1502,11 @@ test('#188 SC8：设 APPROVE_EXEC_SELF_DEVICE 时跳过异机总 issue（子 iss
   delete envUnset.APPROVE_EXEC_RECONCILE_DEVICES;
   const runAll = spawnSync(process.execPath, [CLI, '--roots-from-search', '--now', T('02:00'), '--gh-fixture', fixtureFile], {
     encoding: 'utf8',
-    env: envUnset,
+    env: { ...envUnset, APPROVE_EXEC_TICK_MODE: 'ring' },
   });
   assert.equal(runAll.status, 0, runAll.stderr);
   const outAll = JSON.parse(runAll.stdout);
+  assert.ok(outAll.runs.every(run => Array.isArray(run.watch)), 'ring 命令应为每张总单生成巡检名单');
   assert.equal(Object.hasOwn(outAll, 'other_device_roots'), false);
   assert.deepEqual(outAll.runs.map((r) => r.root), [ref(10), ref(20), ref(30)]);
 
@@ -3450,6 +3451,7 @@ test('#461 对账现读回补检查并生成当前提交的派发提醒', async 
 });
 
 import { sessionDecision } from '../scripts/lib/reconcile-rules.mjs';
+import { emit, list } from '../scripts/event.mjs';
 import { prWatch } from '../scripts/reconcile.mjs';
 
 test('只续已派工的当前会话，提示未合 PR 和审查，不动撤回或已合并项', () => {
@@ -3468,7 +3470,7 @@ test('只续已派工的当前会话，提示未合 PR 和审查，不动撤回�
 });
 
 test('状态不明不唤醒，连续两次失败才换人，额度和账号故障单独处理', () => {
-  const job = { session: 'owner', expected: true };
+  const job = { session: 'owner', expected: true, dispatched: true };
   const decide = (phase, extra = {}, state = {}) => sessionDecision({
     ok: true, session_id: 'owner', phase, queued_count: 0, queue_paused: false, ...extra,
   }, job, state);
@@ -3649,4 +3651,70 @@ test('直派缺少提交时间时按转正式时间筛审查，时间均缺仍�
   assert.equal(prWatch(run, f)[0].expected, false);
   c.pr.reviews.push({ at: T('01:30') });
   assert.equal(prWatch(run, f)[0].expected, true);
+});
+
+test('派单以最后一条为准，未派和撤回不入表，主控和无派单直派只可续跑', () => {
+  const child = { ref: ref(11), session: 'owner', stage: 'in_dev', waiting_on: 'owner' };
+  const run = { root: ref(1), lead_session: 'lead', children: [child] };
+  const events = [];
+  const watch = () => prWatch(run, { children: [{ ref: child.ref, events }] }).map(j => [j.address, j.dispatched]);
+  assert.deepEqual(watch(), [['lead', false]]);
+  const gh = ghFrom(parentFixture());
+  const route = { agent: 'codex', model: 'test-model', kind: '逻辑', route_index: 0 };
+  emit({ gh, type: 'dispatch', itemRef: ref(11), session: 'owner', route });
+  events.push(list({ gh, itemRef: ref(11) }).events.at(-1));
+  assert.deepEqual(watch(), [['lead', false], ['owner', true]]);
+  for (const valid of ['praise-write-logic', { agent: 'codex', model: 'test-model' }]) {
+    events.push({ type: 'dispatch', session: 'owner', route: valid });
+    assert.deepEqual(watch(), [['lead', false], ['owner', true]]);
+  }
+  for (const broken of ['', '   ', {}, null, [], { agent: 'codex' }, { ...route, model: '' }]) {
+    events.push({ type: 'dispatch', session: 'owner', route: broken });
+    assert.deepEqual(watch(), [['lead', false], ['owner', false]]);
+  }
+  events.push({ type: 'dispatch', session: 'owner' });
+  assert.deepEqual(watch(), [['lead', false], ['owner', false]]);
+  events.push({ type: 'withdraw' });
+  assert.deepEqual(watch(), [['lead', false]]);
+  events.length = 0;
+  run.mode = 'direct';
+  assert.deepEqual(watch(), [['lead', false]]);
+});
+
+test('缺明确派单时只允许续跑，切换与换人改为上报一次', () => {
+  const digest = { ok: true, session_id: 'worker', queued_count: 0 };
+  for (const [phase, action] of [['usage-limit', 'switch'], ['errored', 'replace']]) {
+    const error = { ...digest, phase, suggested_route: true };
+    const state = { attempts: 2 };
+    const base = { session: 'worker', expected: true };
+    assert.equal(sessionDecision(error, { ...base, dispatched: true }, state), action);
+    for (const job of [base, { ...base, dispatched: false }, { ...base, dispatched: 'true' }]) {
+      assert.equal(sessionDecision({ ...digest, phase: 'idle' }, job), 'resume');
+      assert.equal(sessionDecision(error, job, state), 'report');
+      assert.equal(sessionDecision(error, job, { ...state, reported: true }), 'hold');
+    }
+  }
+});
+
+test('从未被进展覆盖的首条阻塞计时，重复阻塞不改变续跑标记', () => {
+  const c = child({ events: [ev('dispatch', T('00:00'), { session: 'owner' }), ev('blocked', T('00:01'))] });
+  const run = { children: [{ ref: c.ref, session: 'owner', stage: 'in_dev', waiting_on: 'owner' }] };
+  const check = at => prWatch({ ...run, at }, facts([c]))[0];
+  assert.equal(check().expected, false);
+  assert.equal(check('invalid').expected, false);
+  assert.equal(check(T('00:30')).expected, false);
+  const first = check(T('00:31'));
+  assert.equal(first.expected, true);
+  c.events.push(ev('blocked', T('00:32')));
+  for (const at of ['00:33', '01:02', '01:32']) assert.deepEqual(check(T(at)), first);
+  c.events.push(ev('ask_lead', T('01:33'), { resolves: 'question' }));
+  assert.notDeepEqual(check(T('01:33')).progress, first.progress);
+  c.events.push(ev('blocked', T('01:34')));
+  assert.equal(check(T('01:35')).expected, false);
+  for (const type of ['ask_lead', 'dispatch', 'self_check', 'prereview', 'ready_for_verdict',
+    'verdict_pass', 'verdict_revise', 'ready']) {
+    c.events.push(ev(type, T('01:35'), { resolves: 'question', session: 'owner' }));
+    assert.equal(check(T('01:35')).expected, true, type);
+    c.events.pop();
+  }
 });

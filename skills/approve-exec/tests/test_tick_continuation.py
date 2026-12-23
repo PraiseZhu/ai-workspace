@@ -1545,7 +1545,7 @@ class HealthTest(unittest.TestCase):
                 super().call(method, params)
                 return {"target_session_id": params.get("target_session_id", "probe")}
         client = Host()
-        job = {"address": "s11", "role": "owner", "build": "build", "ref": "repo/a#1", "expected": True}
+        job = {"address": "s11", "role": "owner", "dispatched": True, "route": "praise-write-logic", "build": "build", "ref": "repo/a#1", "expected": True}
         def check(i):
             now = NOW + 300 * i
             tick.watch_sessions(client, [job, job], self.dir, now, SELF_DEVICE)
@@ -1606,7 +1606,7 @@ class HealthTest(unittest.TestCase):
         from unittest.mock import Mock, patch
         client = Mock()
         client.call.return_value = dict(target_session_id="probe")
-        job = dict(address="s", device="here", role="lead", build="build", ref="a", expected=True)
+        job = dict(address="s", device="here", role="owner", dispatched=True, route="praise-write-logic", build="build", ref="a", expected=True)
         path = self.dir / "session-health.json"
         def state():
             return json.loads(path.read_text())["s"]

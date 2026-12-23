@@ -1,6 +1,7 @@
 """两条巡检线共用相同的时钟、宿主回执与落盘判据。"""
 import importlib.util
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -43,9 +44,92 @@ class HealthMatrix:
         self.assertNotIn("target_session_id", payload)
         self.assertNotIn("idempotency_key", payload)
 
+    def test_dispatch_required_for_heavy_actions(self):
+        for phase in ("usage-limit", "errored"):
+            for extra in ({}, {"dispatched": False}, {"dispatched": "true"}):
+                self.jobs = [dict(self.job, dispatched=True), dict(self.job, ref="b", **extra)]
+                self.path.write_text("{}")
+                self.assertEqual(self.watch(0), 1)
+                state = self.state()
+                self.assertIs(state["job"]["dispatched"], False)
+                state["attempts"] = 2
+                self.path.write_text(json.dumps({"s": state}))
+                digest = dict(self.digest, phase=phase, suggested_route=phase == "usage-limit")
+                self.assertEqual(self.reply(state["batch"], 1, **digest), [])
+                self.assertIn("缺少明确派单记录", self.state()["alert"])
+                self.assertTrue(self.state()["reported"])
+                self.assertNotIn("pending", self.state())
+
+    def test_probe_missing_dispatch_reported_once(self):
+        self.job.update(dispatched=True, role="owner")
+        for phase, action in (("errored", "replace"), ("usage-limit", "switch")):
+            self.path.write_text("{}")
+            digest = dict(self.digest, phase=phase, suggested_route=True)
+            self.watch(0)
+            state = self.state()
+            self.path.write_text(json.dumps({"s": dict(state, attempts=2)}))
+            batch = state["batch"]
+            self.assertEqual([p["action"] for p in self.reply(batch, 1, **digest)], [action])
+            self.reply(batch, 2, ack=action, ok=False, reason="missing_dispatch_record")
+            self.assertIn("缺少明确派单记录", self.state()["alert"])
+            self.assertFalse(self.state().get("blocked"))
+            self.assertEqual(self.watch(300), 1)
+            self.assertEqual(self.reply(self.state()["batch"], 301, **digest), [])
+            self.assertNotIn("alert", self.state())
+            self.assertNotIn("pending", self.state())
+
+    def probe(self, n):
+        now = n * 300
+        self.assertEqual(self.watch(now), 1)
+        batch = self.state()["batch"]
+        self.assertEqual([p["action"] for p in self.reply(batch, now + 1)], ["resume"])
+        return batch
+
+    def skip(self, n, reason):
+        self.reply(self.probe(n), n * 300 + 2, ack="resume", status="skipped", reason=reason)
+        self.assertFalse(self.state().get("blocked"))
+        return self.state()
+
+    def test_unexpected_skips_once_per_progress(self):
+        reasons = ["creator_unverified", "session_origin_unverified",
+                   "dispatch_origin_uncertain", "session_origin_uncertain"]
+        for n, reason in enumerate(reasons):
+            state = self.skip(n, reason)
+            self.assertEqual(state["unexpectedSkips"], n + 1)
+            self.assertEqual("alert" in state, n == 1)
+            if n == 1:
+                self.assertIn("resume", state["alert"])
+                self.assertIn(reason, state["alert"])
+        self.job["progress"] = "next"
+        first = self.skip(4, None)
+        self.assertEqual(first["unexpectedSkips"], 1)
+        self.assertFalse(first["unexpectedSkipAlerted"])
+        self.assertIn("alert", self.skip(5, {}))
+        self.reply(self.probe(6), 1802, ack="resume", ok=True)
+        self.assertEqual(self.state()["unexpectedSkips"], 0)
+        self.assertFalse(self.state()["unexpectedSkipAlerted"])
+
+    def test_expected_skips_interrupt_sequence(self):
+        n = 0
+        for code, label in (("running", "在跑"), ("queued", "有排队"), ("waiting_user", "等人"),
+                            ("concluded", "已收尾"), ("archived_or_closed", "已归档或关单"),
+                            ("state_changed", "状态刚变")):
+            self.assertEqual(self.skip(n, "")["unexpectedSkips"], 1)
+            for reason in (" " + code.upper() + " ", label, code):
+                n += 1
+                state = self.skip(n, reason)
+                self.assertEqual(state["unexpectedSkips"], 0)
+                self.assertNotIn("alert", state)
+            n += 1
+
     def test_probe_and_window(self):
         self.assertEqual(self.watch(0), 1)
         self.assert_new(self.client.call.call_args.args[1], "对账会话状态检查")
+        message = self.client.call.call_args.args[1]["message"]
+        self.assertIn("发 resume 前不再查", message)
+        self.assertIn("missing_dispatch_record", message)
+        self.assertNotIn("用户自开", message)
+        self.assertNotIn("或无法确定", message)
         first = self.state()
         self.assertTrue(first["batch"] and first["awaiting"])
         self.assertEqual(first["at"], 0)
@@ -184,6 +268,38 @@ class HealthMatrix:
 
 
 class ApproveHealth(HealthMatrix, unittest.TestCase):
+    def test_blocked_once_until_progress(self):
+        script = """
+          import { prWatch } from './reconcile.mjs';
+          const at = min => new Date(min * 60000).toISOString();
+          const ref = 'acme/app#1';
+          const events = [{type:'dispatch', session:'s', at:at(0)}, {type:'blocked', at:at(1)}];
+          const run = {children:[{ref, session:'s', stage:'in_dev', waiting_on:'owner'}]};
+          const facts = {children:[{ref, events}]};
+          const jobs = [30, 31, 32, 62, 92, 93, 94].map(min => {
+            if (min === 32) events.push({type:'blocked', at:at(min)});
+            if (min === 93) events.push({type:'ask_lead', resolves:'question', at:at(min)});
+            return prWatch({...run, at:at(min)}, facts)[0];
+          });
+          console.log(JSON.stringify(jobs));
+        """
+        jobs = json.loads(subprocess.check_output(
+            ["node", "--input-type=module", "-e", script], cwd=SKILLS / "approve-exec/scripts"))
+        self.assertEqual([j["expected"] for j in jobs], [False, True, True, True, True, True, True])
+        sent = []
+        for n, job in enumerate(jobs):
+            self.jobs = [job]
+            now = n * 300
+            self.assertEqual(self.watch(now), 1)
+            batch = self.state()["batch"]
+            actions = self.reply(batch, now + 1)
+            if actions:
+                self.assertEqual([a["action"] for a in actions], ["resume"])
+                self.reply(batch, now + 2, ack="resume", ok=True)
+                sent.append(n)
+        self.assertEqual(sent, [1, 5])
+
+
     tick = load_tick("approve-exec", "reconcile-tick.py")
     title = "转报会话异常"
 

@@ -114,7 +114,7 @@ test('#189 SC1：SKILL.md「会话看护」改成按需单地址修复员', () =
     '其他消息一律不处理',
     '每条消息只处理首行点名的那一个地址',
     'APPROVE_EXEC_FIXER_SESSION',
-    '`praise-small-logic`',
+    '轻量国产模型 `pi / deepseek/deepseek-flash:discount`（`providerId: "xd"`、`effort: "medium"`，不设 `modelGroup`），供 `sessions.dispatch` 继承',
     '不再设常驻修复员会话',
     '按需新建一个一次性静默修复员会话',
     '【已收尾】',
