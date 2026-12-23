@@ -655,37 +655,84 @@ export function evaluateHandCorrection({
     return { ok: false, reason: '未提供手部更正裁定参数' };
   }
 
-  // （5）程序检查必须通过（不能缺失、不能未通过、不能有缺陷、不能未校准）
+  // （5）程序检查必须存在且已校准、不能有 event 以外的缺陷；
+  // 只有 event 且已校准时允许手部更正（不放行 pass，整份报告仍因程序检查 auto_pass !== true 记 needs_human）；
+  // 其余情况照旧要求 pass === true 且自动放行（或看图确认题已解决），pass === false 且无缺陷照旧拒收。
   const pData = program?.data;
-  if (!pData || pData.pass !== true) {
-    return { ok: false, reason: '程序检查未通过或缺失 program.json，不能手部更正' };
+  if (!pData || typeof pData !== 'object') {
+    return { ok: false, reason: '程序检查缺失 program.json，不能手部更正' };
   }
-  const hasProgramDefects = Array.isArray(pData.defects) && pData.defects.some((d) => d && d.type !== 'event');
-  if (hasProgramDefects) {
-    return { ok: false, reason: '程序检查存在缺陷，手部更正不能覆盖' };
-  }
+  const checkEntries =
+    pData.checks && typeof pData.checks === 'object' && !Array.isArray(pData.checks)
+      ? Object.entries(pData.checks)
+      : [];
   const uncalibrated =
     pData.uncalibrated === true ||
     pData.calibration === 'uncalibrated' ||
-    (Array.isArray(pData.uncalibrated_items) && pData.uncalibrated_items.length > 0);
+    (Array.isArray(pData.uncalibrated_items) && pData.uncalibrated_items.length > 0) ||
+    checkEntries.some(([, c]) => c && typeof c === 'object' && (c.uncalibrated === true || c.calibration === 'uncalibrated'));
   if (uncalibrated) {
     return { ok: false, reason: '程序检查存在未校准项，不能手部更正' };
   }
-  if (pData.auto_pass !== true && !programVisionResolved) {
-    return { ok: false, reason: '程序检查未自动放行，不能手部更正' };
+  const programDefects = Array.isArray(pData.defects) ? pData.defects : [];
+  const hasNonEventDefect = programDefects.some((d) => !d || d.type !== 'event');
+  if (hasNonEventDefect) {
+    return { ok: false, reason: '程序检查存在缺陷，手部更正不能覆盖' };
+  }
+  const onlyEventDefects = programDefects.length > 0 && programDefects.every((d) => d && d.type === 'event');
+  if (onlyEventDefects) {
+    if (pData.auto_pass === true || programVisionResolved) {
+      return { ok: false, reason: '程序检查包含 event 却标记为自动放行，不能手部更正' };
+    }
+    const badCheck = checkEntries.find(
+      ([k, c]) => k !== 'event' && c && typeof c === 'object' && (c.pass === false || c.auto_pass === false),
+    );
+    if (badCheck) {
+      return { ok: false, reason: `程序检查项 ${badCheck[0]} 未通过或未自动放行，不能手部更正` };
+    }
+    if (Array.isArray(pData.vision_questions) && pData.vision_questions.length > 0) {
+      return { ok: false, reason: '程序检查除 event 外还存在未确认的看图题目，不能手部更正' };
+    }
+  } else {
+    if (pData.pass !== true) {
+      return { ok: false, reason: '程序检查未通过或未列出仅含 event 的缺陷，不能手部更正' };
+    }
+    if (pData.auto_pass !== true && !programVisionResolved) {
+      return { ok: false, reason: '程序检查未自动放行，不能手部更正' };
+    }
   }
 
-  // （2）除对照格外，本卷报的缺陷类型必须全部是 hands_count（含题目答不过归类后的类型）
-  const nonHand = routeDefects.find((d) => d.type !== 'hands_count');
-  if (nonHand) {
-    return { ok: false, reason: `原卷包含非手部缺陷（${nonHand.type}），手部更正只能更正 hands_count` };
+  // （2）除对照格外，本卷条目报的缺陷必须全部是 hands_count；
+  // 答「不满足」的题只允许 hands_count 或连带答不过的镜头契约题（shot_contract）：
+  // 镜头契约题仅在已有条目报 hands_count、且题涉及的非对照条目全部在手部缺陷条目中时才允许随手部更正。
+  const itemDefects = [];
+  const questionDefects = [];
+  for (const d of routeDefects) {
+    if (!d || typeof d !== 'object') {
+      return { ok: false, reason: '原卷包含无效缺陷记录，不能手部更正' };
+    }
+    if (d.item && !d.question) {
+      if (d.type !== 'hands_count') {
+        return { ok: false, reason: `原卷包含非手部缺陷（${d.type}），手部更正只能更正 hands_count` };
+      }
+      itemDefects.push(d);
+    } else if (d.question && !d.item) {
+      if (d.type !== 'hands_count' && d.type !== 'shot_contract') {
+        return { ok: false, reason: `原卷包含非手部缺陷（${d.type}），手部更正只能更正 hands_count 或连带答不过的 shot_contract 题目` };
+      }
+      questionDefects.push(d);
+    } else {
+      return { ok: false, reason: `原卷包含非手部缺陷（${d.type || 'unknown'}），手部更正只能更正 hands_count` };
+    }
   }
 
-  const itemDefects = routeDefects.filter((d) => d.item);
-  const questionDefects = routeDefects.filter((d) => d.question);
   const defectItemIds = new Set(itemDefects.map((d) => d.item));
+  const hasShotContractQuestion = questionDefects.some((qd) => qd.type === 'shot_contract');
+  if (hasShotContractQuestion && defectItemIds.size === 0) {
+    return { ok: false, reason: '没有任何条目报手部缺陷（hands_count），镜头契约题（shot_contract）不能单独走手部更正' };
+  }
   if (defectItemIds.size === 0) {
-    // 只有题目答不过而条目没报手部缺陷时，从题目涉及的非对照条目收集
+    // 只有 hands_count 题目答不过而条目没报手部缺陷时，从题目涉及的非对照条目收集
     for (const qd of questionDefects) {
       if (!Array.isArray(qd.items) || qd.items.length === 0) {
         return { ok: false, reason: `题目 ${qd.question} 未指明受影响的非对照条目，无法确认仅涉及手部条目` };
@@ -693,7 +740,7 @@ export function evaluateHandCorrection({
       for (const id of qd.items) defectItemIds.add(id);
     }
   } else {
-    // 规则 4(2)：答「不满足」的题，涉及的非对照条目必须都是这些手部缺陷条目
+    // 规则 4(2) & #534：答「不满足」的题（hands_count 或 shot_contract），涉及的非对照条目必须全部是这些手部缺陷条目
     for (const qd of questionDefects) {
       if (!Array.isArray(qd.items) || qd.items.length === 0) {
         return { ok: false, reason: `题目 ${qd.question} 未指明受影响的非对照条目，无法确认仅涉及已更正条目` };
