@@ -455,6 +455,18 @@ class WatchTest(TickTestBase):
         self.assertNotIn("alert", json.loads(path.read_text())["s"])
         self.assertIn("next", second["message"])
 
+    def test_archived_digest_prevents_resume(self):
+        from unittest.mock import Mock
+        client = Mock()
+        job = dict(address="s", device="here", role="make", build="build", ref="a", expected=True)
+        vs_tick.watch_sessions(client, [job], self.tmp, 0, "here")
+        message = client.call.call_args.args[1]["message"]
+        self.assertIn("list_sessions", message)
+        self.assertIn('"ack":"resume","ok":false,"code"', message)
+        batch = json.loads((self.tmp / "session-health.json").read_text())["s"]["batch"]
+        digest = dict(ok=True, session_id="s", phase="finished", queued_count=0, archived=True)
+        self.assertEqual(vs_tick.health_reply(self.tmp, batch, {"s": digest}, 1), [])
+
     def test_health_callbacks(self):
         from unittest.mock import Mock, patch
         client = Mock()
