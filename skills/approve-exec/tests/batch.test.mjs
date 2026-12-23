@@ -2126,6 +2126,19 @@ test('Neon 主控仅派 GPT，未确认可用时要求换主控', () => {
   assert.throws(() => briefOf(parentFixture(), { leadDigest: undefined }), /get_task_digest/);
 });
 
+test('#516 按主控派单说明裁剪回执后，谷歌 Opus 5.5 仍能只派 GPT', () => {
+  const skill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
+  const step = skill.split('\n').find(line => line.includes('`LEAD_DIGEST`'));
+  const fields = step.match(/`current_route`（仅 ([^）]+)）/)[1].split('、').map(name => name.replaceAll('`', ''));
+  const digest = JSON.parse(googleLead('L'));
+  const route = digest.current_route;
+  digest.current_route = Object.fromEntries(fields.map(key => [key, route[key]]));
+  const out = briefOf(parentFixture(), { leadDigest: JSON.stringify(digest), gptAvailable: true });
+  assert.equal(out.request.model_group, 'praise-write-gpt');
+  assert.match(step, /Neon.*谷歌订阅 Opus 5\.5.*只派 `praise-write-gpt`/);
+  assert.match(step, /brief --item .*\[--gpt-only yes\]/);
+});
+
 test('谷歌订阅 Opus 5.5 主控只派 GPT，其他来源及未知型号拒绝', () => {
   const leadDigest = googleLead('L');
   assert.equal(briefOf(parentFixture(), { gptOnly: true, gptAvailable: true }).request.model_group, 'praise-write-gpt');

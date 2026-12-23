@@ -759,6 +759,9 @@ test('按所有子单首行选择主控，界面和混合用 Opus', () => {
     assert.equal(fallback.model_group, 'praise-decide');
     assert.ok(!('model' in fallback));
     assert.match(fallback.message, /--gpt-only yes/);
+    const parsed = parseBuildStart(fallback.message, LEAD);
+    assert.equal(parsed.repair, null);
+    assert.equal(parsed.charter.user_words, STANDING_AUTH_VERBATIM);
   }
 });
 
@@ -810,4 +813,37 @@ test('视频隔离：主控拒绝子单冒充总单和第二行隐藏的视频�
   const video = '> 总 issue · 执行类型 视频';
   assert.throws(() => start(video,video), /视频/);
   assert.throws(() => start('> 总 issue', '> 总 issue demo/film#1\n> 子 issue · 执行类型 视频'), /视频/);
+});
+
+test('#516 --opus-unavailable 的真实开工消息只在用户原话后识别整行提示，保留修复要求', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fallback-start-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fixture = join(dir, 'issues.json');
+  const root = MIVO_NEW + '#301';
+  const endpoint = 'api repos/' + MIVO_NEW + '/issues/301';
+  writeFileSync(fixture, JSON.stringify({
+    [endpoint]: { title: '[总] 更新界面' },
+    [endpoint + '/sub_issues?per_page=100']: [{ body: '> 子 issue · 执行类型 界面' }],
+  }));
+  const res = spawnSync(process.execPath, [
+    fileURLToPath(new URL('../scripts/start.mjs', import.meta.url)), root, '--device', DEVICE,
+    '--opus-unavailable', '--acceptor-session', ACCEPTOR, '--user-words', '更新界面',
+    '--gh-fixture', fixture, '--now', NOW,
+  ], { encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr);
+  const { message, model_group } = JSON.parse(res.stdout);
+  assert.equal(model_group, 'praise-decide');
+  const note = message.split('\n')[3];
+  assert.match(note, /--gpt-only yes/);
+  assert.equal(parseBuildStart(message, LEAD).repair, null);
+  const repair = '总 issue 修复要求 ' + root + ' · 第 2 次\n- SC1：界面缺失；证据：测试失败';
+  const parsed = parseBuildStart(message + '\n' + repair, LEAD);
+  assert.equal(parsed.charter.user_words, '更新界面');
+  assert.equal(parsed.repair.root, root);
+  assert.equal(parsed.repair.round, 2);
+  assert.deepEqual(parsed.repair.sc, [{ id: 'SC1', problem: '界面缺失', evidence: '测试失败' }]);
+  for (const bad of [note.replace('本单', '此单'), note + ' ', '\n' + note,
+    BUILD_DISPATCH_FOOTER + '\n' + note, note + '\n' + note]) {
+    assert.throws(() => parseBuildStart(message.replace(note, bad), LEAD), /修复要求/);
+  }
 });

@@ -1,6 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { parseArgs } from 'node:util';
-import { authorizationFromBody, VIDEO_START_NOTE } from '../../approve-exec/scripts/charter.mjs';
+import { authorizationFromBody, GPT_ONLY_START_NOTE, VIDEO_START_NOTE } from '../../approve-exec/scripts/charter.mjs';
 import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
@@ -150,7 +150,7 @@ export function startRequest({ root, device, opusDevice, opusUnavailable = false
       `批准执行 ${ref}`,
       `章程：${JSON.stringify(charter)}`,
       `用户原话：${userWords}`,
-      ...(uiLead && opusUnavailable ? ['本单只派 GPT 写代码，每次 brief 须传 --gpt-only yes，确认 GPT 可用后传 --gpt-available yes。'] : []),
+      ...(uiLead && opusUnavailable ? [GPT_ONLY_START_NOTE] : []),
       ...(video ? [VIDEO_START_NOTE] : []),
       BUILD_DISPATCH_FOOTER,
     ].join('\n'),
