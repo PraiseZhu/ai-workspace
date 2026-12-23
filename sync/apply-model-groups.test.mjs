@@ -292,7 +292,7 @@ test('a source on the target device itself is written without agentDeviceId', ()
 
 const sourceKey = (c) => `${c.model}@${c.at ?? '-'}/${c.providerId}${c.effort ? `:${c.effort}` : ''}`;
 
-test('#380/#429 security invariants: Claude only on BUILD and leads via auto:anthropic; zero xd Claude; zero art-cindy; at least two distinct sources except IM and GPT-only', () => {
+test('#380/#429 security invariants: Claude pinned on BUILD and pooled on leads; zero xd Claude; zero art-cindy; at least two distinct sources except IM and GPT-only', () => {
   const routes = [...SPEC.routes, ...VIDEO.routes];
   for (const { id, candidates } of routes) {
     const distinct = new Set(candidates.map((c) => [c.model, c.providerId, c.at].join('@')));
@@ -307,7 +307,7 @@ test('#380/#429 security invariants: Claude only on BUILD and leads via auto:ant
       if (id === 'video-lead' || SPEC.claudeAllowedRoutes.includes(id)) {
         if (isClaude) {
           assert.equal(c.providerId, 'anthropic');
-          assert.equal(c.merged, 'auto:anthropic');
+          assert.equal(c.merged, id === 'praise-build' ? undefined : 'auto:anthropic');
         }
       } else {
         assert.equal(isClaude, false, `${id} must not contain Claude`);
@@ -1402,6 +1402,28 @@ test('video apply: routes [] removes every video-* route; a missing file leaves 
   assert.deepEqual(ids.filter((id) => id.startsWith('video-')), VIDEO_IDS);
   assert.deepEqual(ids, [...ALL_IDS, LEAD_AGENT.id, ...VIDEO_IDS]);
   assert.equal(loadVideoRoutesSpec(fakeRepo(t)), null);
+});
+
+test('#510 BUILD pins Opus to US-Google and keeps Carbon as the only backup', () => {
+  for (const device of ['m3max', 'm4-pro']) {
+    const build = selectRoutesForDevice(SPEC, device).find(r => r.id === 'praise-build');
+    assert.equal(build.strategy, 'order');
+    assert.deepEqual(build.candidates, [
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-6', agentDeviceId: DEV['US-Google'], effort: 'high' },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-carbon', agentDeviceId: DEV.PC },
+    ]);
+  }
+});
+
+test('#510 reject pooled, misplaced or impersonated BUILD Claude sources', () => {
+  for (const patch of [
+    { merged: 'auto:anthropic' }, { merged: 'auto:other' }, { at: 'US-Linux' }, { at: undefined },
+    { providerId: ANTIGRAVITY }, { agentKind: 'acp' }, { model: 'claude-sonnet' }, { providerId: 'xd' },
+  ]) {
+    const spec = structuredClone(SPEC);
+    Object.assign(spec.routes.find(r => r.id === 'praise-build').candidates[0], patch);
+    assert.throws(() => validateRoutesSpec(spec), patch.providerId === 'xd' ? /xd.*禁止使用 Claude/ : /praise-build.*US-Google/);
+  }
 });
 
 test('#469 BUILD 和主控额度、两侧审查及订阅限制', () => {
