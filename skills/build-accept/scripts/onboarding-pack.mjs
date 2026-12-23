@@ -30,7 +30,7 @@ function section(name, value) {
   // 上游只给脱敏副本。这里再拦截常见标识，报错不回显原文。
   const identifiers = /@(?=[\p{L}\p{N}_-])|(?:\d{1,3}\.){3}\d{1,3}|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}|[a-f\d]{16,}|(?:会话号?|设备号?|账号|同事|姓名|session|device|account)(?:[_ -]?id|编号)?["'\s]*[:=：]/iu;
   const normalized = value.normalize('NFKC');
-  const addresses = normalized.match(/[a-f\d:]+/gi) ?? [];
+  const addresses = normalized.match(/[a-z\d_:]+/gi) ?? [];
   if (identifiers.test(normalized) || addresses.some(containsIPv6)) throw new Error(name + '含疑似身份信息，请先脱敏');
   return '## ' + name + '\n\n' + value;
 }

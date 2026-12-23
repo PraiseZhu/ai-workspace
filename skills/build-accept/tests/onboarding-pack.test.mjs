@@ -34,7 +34,7 @@ test('五份来源缺一不可，超限和疑似身份信息不落盘，重建�
   mkdirSync(folder);
   assert.throws(() => buildPack(...files, folder), /rename/);
   assert.deepEqual(readdirSync(dir).filter(name => name.startsWith('folder.')), []);
-  for (const task of ['待审', '已验收']) {
+  for (const task of ['待审', '已验收', 'lead::main', 'build::ready', 'node::fs', 'std::vector', 'my_lead::bad']) {
     writeFileSync(files[2], task);
     buildPack(...files, output);
     const body = readFileSync(output, 'utf8');

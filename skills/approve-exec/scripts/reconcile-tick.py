@@ -477,9 +477,10 @@ def valid_delivery(receipt, target=None):
     if (not isinstance(receipt, dict) or receipt.get("ok", True) is not True
             or receipt.get("error") or receipt.get("code")):
         return False
-    actual = receipt.get("target_session_id", receipt.get("session_id") if not target else None)
+    tid, sid = receipt.get("target_session_id"), receipt.get("session_id")
+    actual = tid if tid is not None else (sid if not target else None)
     return (isinstance(actual, str) and bool(actual.strip()) and (not target or actual == target)
-            and receipt.get("session_id", actual) == actual)
+            and (sid is None or sid == actual))
 
 
 def deliver_alert(client, payload, fallback):

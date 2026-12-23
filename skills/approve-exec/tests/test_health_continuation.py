@@ -87,6 +87,13 @@ class HealthMatrix:
 
     def test_delivery_identity(self):
         valid = self.tick.valid_delivery
+        self.assertTrue(valid(dict(target_session_id=None, session_id="s1")))
+        self.assertFalse(valid(dict(target_session_id=None, session_id="s1"), "s1"))
+        self.assertTrue(valid(dict(target_session_id="t1", session_id=None), "t1"))
+        self.assertTrue(valid(dict(target_session_id="t1", session_id=None)))
+        self.assertFalse(valid(dict(target_session_id="", session_id="s1")))
+        self.assertFalse(valid(dict(target_session_id="t1", session_id="")))
+        self.assertFalse(valid(dict(target_session_id="t1", session_id="s1"), "t1"))
         self.assertTrue(valid(dict(session_id="new")))
         self.assertTrue(valid(dict(target_session_id="new")))
         self.assertTrue(valid(dict(target_session_id="fix", session_id="fix"), "fix"))
