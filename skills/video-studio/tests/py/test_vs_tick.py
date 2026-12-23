@@ -522,5 +522,135 @@ class WatchTest(TickTestBase):
         with patch.object(vs_tick, "watch_sessions", side_effect=OSError()):
             self.assertEqual(run()["watch_error"], "OSError")
 
+
+
+class InboxTests(unittest.TestCase):
+    def test_dispatch_result_without_inner_ok_still_checks_target(self):
+        for receipt, expected in [
+            (dict(target_session_id="lead"), True),
+            (dict(target_session_id="lead", ok=False), False),
+            (dict(target_session_id="lead", code="OFFLINE"), False),
+            (dict(target_session_id="lead", error="denied"), False),
+            (dict(target_session_id="other"), False),
+            ({}, False),
+        ]:
+            with self.subTest(receipt=receipt), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                action = dict(op="forward", key="forward:item", id="item", target="lead", sender="remote::maker")
+                vs_tick.write_atomic(root / "inbox.json", dict(claims={"forward:item": dict(action, status="pending")}))
+                client = FakeClient()
+                client.call = lambda *_: receipt
+                result = vs_tick.forward_inbox(client, action, "test", root, "here", "build")
+                self.assertEqual(result["confirmed"], expected)
+                self.assertEqual("notify" in result, expected)
+
+    def test_forward_local_or_keep_when_unconfirmed(self):
+        for target, wrong in [("main", False), ("remote::main", False), ("main", True)]:
+            with self.subTest(target=target, wrong=wrong), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                action = dict(op="forward", key="forward:item", id="item", target=target, sender="local::maker")
+                vs_tick.write_atomic(root / "inbox.json", dict(claims={"forward:item": dict(action, status="pending")}))
+                client = FakeClient()
+                if wrong:
+                    client.call = lambda *_: dict(ok=True, target_session_id="other")
+                body = "演练，不用判读\n演练，不用判读。原文"
+                result = vs_tick.forward_inbox(client, action, body, root, "here", "build")
+                if wrong or target.startswith("remote"):
+                    self.assertTrue(result["keep"])
+                    self.assertFalse(client.calls)
+                else:
+                    self.assertTrue(result["confirmed"])
+                    self.assertEqual(client.dispatched_to(), ["main", "maker"])
+                    self.assertTrue(client.calls[0][1]["message"].startswith("演练，不用判读"))
+                    self.assertTrue(client.calls[0][1]["message"].endswith(body))
+                    self.assertNotIn(body, client.calls[1][1]["message"])
+                self.assertNotIn("原文", (root / "inbox.json").read_text())
+
+    def test_registry_and_symlink(self):
+        import sqlite3
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "linked.mjs"
+            script.symlink_to(SKILL_ROOT.parent / "build-accept/scripts/inbox.mjs")
+            env = {**os.environ, "VIDEO_STUDIO_STATE_DIR": tmp, "VIDEO_STUDIO_FILMS_ROOT": tmp, "VIDEO_STUDIO_SELF_DEVICE": "local",
+                   "CINDY_DB_PATH": str(root / "fixture.db")}
+            film = root / "demo"
+            film.mkdir()
+            (film / "film.json").write_text(json.dumps(dict(status="active", codename="demo", director_session="old")))
+            with sqlite3.connect(env["CINDY_DB_PATH"]) as db:
+                db.executescript("""
+                    CREATE TABLE sessions(id TEXT, title TEXT, model TEXT, agent_kind TEXT, status TEXT);
+                    CREATE TABLE agent_input_queue_snapshots(session_id TEXT, payload TEXT);
+                    INSERT INTO sessions VALUES('old','制作','a','codex','active'),('lead','中文验收','b','cc','active');
+                """)
+                db.commit()
+                client = FakeClient()
+                def step():
+                    return vs_tick.inspect_inbox(client, root, "build", env, 100)
+                self.assertEqual(step(), "dispatched")
+                self.assertIn('"op": "verify"', client.calls[0][1]["message"])
+                self.assertEqual(step(), "blocked")
+                def register(harness):
+                    payload = dict(ref="demo",
+                                   lead=dict(ok=True, session_id="lead", producing=False,
+                                             current_route=dict(model="b", harness=harness)),
+                                   makers=[dict(ok=True, session_id="remote::maker",
+                                                current_route=dict(model="a", harness="codex"))])
+                    return subprocess.run(["node", str(script), "--register"], env=env, text=True,
+                                          input=json.dumps(payload), capture_output=True)
+                self.assertNotEqual(register("codex").returncode, 0)
+                self.assertTrue(json.loads(register("cc").stdout)["registered"])
+                self.assertEqual(step(), "idle")
+                self.assertEqual(len(client.calls), 1)
+                queue = [dict(clientId="test", origin=dict(kind="session", senderSessionId="remote::maker"),
+                              text="请求核准", hostAcceptedAtMs=5000)]
+                db.execute("INSERT INTO agent_input_queue_snapshots VALUES('build',?)", (json.dumps(queue),))
+                db.commit()
+                self.assertEqual(step(), "dispatched")
+                state = json.loads((root / "inbox.json").read_text())
+                self.assertEqual(list(state["claims"]), ["forward:test"])
+                self.assertEqual(state["claims"]["forward:test"]["target"], "lead")
+                self.assertEqual(state["claims"]["forward:test"]["status"], "confirmed")
+                self.assertEqual(client.calls[1][1]["target_session_id"], "lead")
+                for part in ["remote::maker", "test", "请求核准"]:
+                    self.assertIn(part, client.calls[1][1]["message"])
+                self.assertIn('"op": "notify"', client.calls[2][1]["message"])
+                self.assertNotIn("请求核准", client.calls[2][1]["message"])
+                self.assertNotIn("请求核准", json.dumps(state, ensure_ascii=False))
+                self.assertEqual(step(), "idle")
+                self.assertEqual(len(client.calls), 3)
+            db.close()
+
+    def test_one_request_then_receipt_checked_forward(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            film = dict(ref="demo", director_session="make", candidates=[], makers=[], complete=True)
+            row = dict(id="one", source="session", sender="make", at=1000, ref="demo", text="逐镜判读")
+            data = dict(build="build", films=[film], queue=[row, dict(row, id="two", text="巡检"),
+                                                             dict(row, id="three", text="派单")])
+            def step(payload):
+                return vs_tick.inbox_step(directory, payload, 100)
+            first = step(data)
+            self.assertEqual([a["op"] for a in first["actions"]], ["request", "move"])
+            self.assertEqual(step(data)["actions"], [])
+            request = step(dict(ack="move:three", receipt=dict(ok=True, target_session_id="make")))
+            self.assertTrue(request["requested"])
+            self.assertFalse(request["confirmed"])
+            data["queue"].insert(0, data["queue"].pop())
+            step(data)
+            self.assertEqual(json.loads((directory / "inbox.json").read_text())["claims"]["move:three"]["status"], "confirmed")
+            film["candidates"].append(dict(id="director", online=True, producing=False,
+                                           current_route=dict(model="a", harness="cc")))
+            action, = step(data)["actions"]
+            self.assertEqual(action["target"], "director")
+            self.assertTrue(step(dict(ack=action["key"], receipt={"ok": False}, undelivered=True))["keep"])
+            self.assertEqual(step(data)["actions"], [action])
+            receipt = dict(ok=True, target_session_id="director")
+            self.assertTrue(step(dict(ack=action["key"], receipt=receipt))["confirmed"])
+            self.assertEqual(step(data)["actions"], [])
+            self.assertNotIn("判读", (directory / "inbox.json").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

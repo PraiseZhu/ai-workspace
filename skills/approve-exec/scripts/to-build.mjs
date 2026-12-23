@@ -7,6 +7,24 @@ import { parseArgs } from 'node:util';
 import { isMain } from './lib/common.mjs';
 import { withLock } from './lib/state-lock.mjs';
 
+export const videoKinds = new Map([
+  ['video-scope', '改范围签字'], ['video-final', '成片终验'], ['video-incident', '事故或卡住'],
+]);
+
+export function execution(text) {
+  const compact = text.replace(/\s/g, '');
+  return /逐镜|逐帧判|判读|验片争议|争议.{0,8}验片|答卷|原卷|封卷|开卷|原席|单张子单|子单验收|验收子单|批准执行待验收|待你看|逐格核|镜头验收/.test(compact);
+}
+
+export function videoAllowed(kind, text) {
+  if (kind === 'video-scope') {
+    return /(?:^|[\s/:：])approvals\/requests\/[\w.-]+\.json\b/u.test(text)
+      && /\b[\da-f]{64}\b/i.test(text);
+  }
+  if (kind === 'video-final') return /(?:^|[\s/:：])acceptance\/requests\/[\w.-]+\.json\b/u.test(text);
+  return kind === 'video-incident' && !execution(text);
+}
+
 const kinds = {
   handoff: '交接验收',
   'need-user': '需要用户点名',
@@ -34,12 +52,23 @@ function readTime(file) {
 import { checkCurrent } from './charter.mjs';
 
 export function toBuild({
-  request, answers, gh,
+  request, answers, gh, lead, batch,
   kind, mode = 'lead', ref, session, topic, body, reason, round,
   stateDir = process.env.APPROVE_EXEC_STATE_DIR || join(homedir(), '.claude', 'state', 'approve-exec'),
   now, timeoutMs,
 }) {
-  if (!Object.hasOwn(kinds, kind) || !['lead', 'direct'].includes(mode)) throw new Error('消息类型或模式无效');
+  const video = videoKinds.has(kind);
+  if (mode === 'video' || video) {
+    if (!lead?.trim() || /\s/.test(lead)) throw new Error('请先核实主控 --lead');
+    if (!video || mode !== 'video' || typeof body !== 'string' || !videoAllowed(kind, body)) {
+      throw new Error('执行层消息请改发主控 ' + lead);
+    }
+    if (!ref || session || round != null) throw new Error('视频消息须用 --ref 片子代号');
+    if (kind === 'video-scope') {
+      if (!batch?.trim()) throw new Error('改范围请合并同批申请并传 --batch');
+      topic = batch;
+    }
+  } else if (!Object.hasOwn(kinds, kind) || !['lead', 'direct'].includes(mode)) throw new Error('消息类型或模式无效');
   if (mode === 'direct' && kind === 'scope-change') throw new Error('direct 禁发改总 issue 范围');
   if (kind === 'need-user' && !reasons.includes(reason)) throw new Error('--reason 必须为 ' + reasons.join('、'));
   const target = ref ?? session;
@@ -55,7 +84,7 @@ export function toBuild({
       throw new Error('请回答三问：用户是否已经批过、是否真的跳过测试或审查或检查、是否只能由用户本人做');
     }
   }
-  const prefix = '[批准执行] ' + kinds[kind] + (round ? ' · 第 ' + round + ' 次' : '');
+  const prefix = video ? '[视频] ' + videoKinds.get(kind) : '[批准执行] ' + kinds[kind] + (round ? ' · 第 ' + round + ' 次' : '');
   const first = kind === 'incident' && session ? prefix : prefix + ' ' + target;
   const subject = topic.trim().replace(/\s+/g, ' ');
   const key = JSON.stringify([ref?.toLowerCase(), session, kind, String(round ?? ''), subject]);
@@ -84,7 +113,7 @@ export function toBuild({
 
 if (isMain(import.meta.url)) {
   try {
-    const names = ['request', 'answers', 'kind', 'mode', 'ref', 'session', 'topic', 'body', 'reason', 'round'];
+    const names = ['lead', 'batch', 'request', 'answers', 'kind', 'mode', 'ref', 'session', 'topic', 'body', 'reason', 'round'];
     const { values } = parseArgs({ options: Object.fromEntries(names.map(k => [k, { type: 'string' }])) });
     for (const key of ['request', 'answers']) if (values[key]) values[key] = JSON.parse(values[key]);
     const result = toBuild(values);

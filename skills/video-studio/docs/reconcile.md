@@ -134,3 +134,21 @@ node scripts/vs-reconcile.mjs --replay snapshot.json --at 2026-12-16T12:00:00Z -
 ```
 
 回放夹具在 `tests/fixtures/reconcile/`（设备号、会话号都是假值）。
+
+## 验收主控和 BUILD 排队
+
+沿用每五分钟的 ring 任务，只读本机排队快照及会话状态，按原登记、派工和独立主控识别发送方。只在有新动作时派发一次性收件检查，读表失败报 inbox_error。record 不派。脚本只有 sessions.dispatch 权限，派出检查不等于检查已执行。查本机状态目录 inbox.json 的 last.at、last.rows、last.blocked 和 claims。队列来源用宿主记录，用户本人、来源不明及正在投递的消息不动。未登记发送者提到判读也保留给 BUILD。仅固定首行「批准执行待验收」标为 PR 子单，按章程找 lead，不转视频主控。已登记视频执行消息从快照直接用 sessions.dispatch 转给本机独立主控，附原发送方和原消息号，正文不写盘。目标不在本机、登记失效或回执不符时保留原消息并报告。核对回执后才通知原发送方撤回，跨机通知交临时会话，通知不带原文。
+
+每轮查所有 active 片子，包括等待签字、没有订单的旧片。按代号核实已有的独立验收主控，结合本机 leads、原登记、实际派工与会话列表查重。实际下单、出图或收片的人列入制作。核对在线状态、真实型号和运行框架。信息不全或多人合格先核查，不创建。缺席、离线、兼任或任一项撞车时，按片子锁定一次补主控请求。BUILD 收到先查重，核准新主控后下轮自动解除锁定。不得改写旧片账本。
+
+达到三条或最早等满十五分钟，按来源和类别列出，BUILD 每轮先处理派单，定时任务按单号先办，原消息只核验是否已派，剩余只记。执行层消息单条即处理。调序只限有权的会话，失败保留原条。以消息号领取动作并核对目标回执。未知状态必须对照收发记录，不能盲发。核对过去一天的转发耗时可执行以下命令，时间从入队到收到回执。还须核对两边历史和巡检覆盖率，未采到样本不能算通过。
+
+```sh
+node -e 'const {claims,last}=require(process.argv[1]);const rows=Object.values(claims).filter(x=>x.op==="forward"&&x.at>=Date.now()-86400000);console.log({sample:rows.length,late:rows.filter(x=>(x.status==="confirmed"?x.end*1000:Date.now())-x.at>300000).length,blocked:last.blocked.length})' "$HOME/.local/state/video-studio/inbox.json"
+```
+
+### 登记验收主控和制作方
+
+BUILD 开主控或接手旧片时，先跨设备查全会话和派工，核实职责与实际运行回执。不可用片名、代号或标题推断不存在。执行 `node skills/build-accept/scripts/inbox.mjs --register`，标准输入传 JSON 对象，含 ref（片子代号）、lead 和 makers 数组。lead 和每个制作方取 get_task_digest 的 ok、session_id、current_route（仅 model 和 harness）。主控确认不做制作后另传 producing 为 false。makers 包含在外机调度的会话，地址保留设备前缀。换人须核实并把原登记地址传入 replace。
+
+登记写在 VIDEO_STUDIO_STATE_DIR（默认 ~/.local/state/video-studio）下的 film-seats.json，独立于旧片账本。未登记返回 verify，先由临时会话查全，已有合格主控就登记。只有确认没有合格主控才请求补开。数据不全保留原消息并报错。
