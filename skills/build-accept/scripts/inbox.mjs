@@ -8,15 +8,21 @@ import { seat } from '../../approve-exec/scripts/lib/seat-check.mjs';
 import { checkLead } from '../../video-studio/scripts/lib/reconcile-rules.mjs';
 
 const bare = id => id?.split('::').at(-1);
+function isLead(film, sender) {
+  if (!sender) return false;
+  return [film.lead, ...(film.candidates ?? []).filter(c => c && c.producing === false).map(c => c.id)]
+    .some(id => typeof id === 'string' && bare(id) === bare(sender));
+}
 function belongs(film, sender) {
-  return sender && [film.director_session, film.lead, ...(film.makers ?? []).map(m => m.id), ...(film.workers ?? []).flatMap(w =>
+  if (!sender || isLead(film, sender)) return false;
+  return [film.director_session, ...(film.makers ?? []).map(m => m.id), ...(film.workers ?? []).flatMap(w =>
     [w.session_id, w.worker_id, w.managed_by])].some(id => typeof id === 'string' && bare(id) === bare(sender));
 }
 
 export function classify({ source, text = '', sender }, films = []) {
   const title = text.trimStart().split('\n', 1)[0];
   if (source === 'scheduler') return /^批准执行\s+[^\s]+#\d+/.test(title) ? 'prioritize' : 'build';
-  if (!['session', 'worker'].includes(source)) return 'keep';
+  if (!['session', 'worker', 'orca'].includes(source)) return 'keep';
   if (/(?<![a-z0-9])(?:scope|budget|egress|shotmodel|g[0-3])-v\d+(?![a-z0-9])/i.test(text)
       && /签发|暂缓|撤回|冻结/.test(text)) return 'build';
   // 收件兼容旧关卡，签字材料优先。发件端仍要求新版指纹。
@@ -62,20 +68,39 @@ export function plan(queue, now = Date.now(), films = []) {
 }
 
 
-export function snapshot(db, build, films) {
+export function snapshot(db, build, films, warnings = []) {
   const result = db.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id=?').get(bare(build));
   const items = result ? JSON.parse(result.payload) : [];
   if (!Array.isArray(items)) throw new Error('排队快照格式错误');
-  return items.map(item => {
-    const source = item.origin?.kind ?? 'keep';
-    const sender = item.origin?.senderSessionId;
-    const text = ['session', 'worker', 'scheduler'].includes(source) ? item.text : '';
+  const queue = [];
+  const seen = new Set();
+  items.forEach((item, index) => {
+    if (item && typeof item === 'object' && !Array.isArray(item) && typeof item.type === 'string') return;
+    const keepMalformed = (reason) => {
+      warnings.push(`排队条目 #${index + 1} ${reason}，已保留原处`);
+      let id = `__malformed_${index}__`;
+      while (seen.has(id)) id += '_';
+      seen.add(id);
+      queue.push({ id, source: 'keep', sender: undefined, text: '', at: null,
+        consuming: Boolean(item?.consuming || item?.held), ref: null, malformed: reason });
+    };
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return keepMalformed('结构异常');
+    const origin = item.origin && typeof item.origin === 'object' && !Array.isArray(item.origin) ? item.origin : null;
+    const source = origin?.kind ?? 'keep';
+    const sender = origin?.senderSessionId;
+    const text = ['session', 'worker', 'orca', 'scheduler'].includes(source) ? item.text : '';
     const at = item.hostAcceptedAtMs ?? Date.parse(item.chatMessage?.createdAt);
-    if (!item.clientId || typeof text !== 'string' || !Number.isFinite(at)) throw new Error('排队消息字段缺失');
+    const id = typeof item.clientId === 'string' && item.clientId.trim() ? item.clientId : null;
+    if (!id) return keepMalformed('缺少消息号');
+    if (seen.has(id)) return keepMalformed('重复消息号');
+    if (typeof text !== 'string') return keepMalformed('正文类型异常');
+    if (!Number.isFinite(at)) return keepMalformed('时间字段缺失');
+    seen.add(id);
     const matches = /^批准执行待验收(?:\s|$)/.test(text.trimStart()) ? [] : films.filter(f => belongs(f, sender));
-    return { id: item.clientId, source, sender, text, at, consuming: Boolean(item.consuming || item.held),
-      ref: matches.length === 1 ? matches[0].ref : null };
+    queue.push({ id, source, sender, text, at, consuming: Boolean(item.consuming || item.held),
+      ref: matches.length === 1 ? matches[0].ref : null });
   });
+  return queue;
 }
 
 const stateDir = () => process.env.VIDEO_STUDIO_STATE_DIR || join(homedir(), '.local', 'state', 'video-studio');
@@ -148,7 +173,8 @@ export async function inspect({ build, films, at, directory = stateDir() }) {
         candidates: entry ? [read(entry.lead)] : [], makers: seats,
         complete: Boolean(entry) && makers.every(id => id && seats.some(m => bare(m.id) === bare(id))) };
     });
-    const queue = snapshot(db, build, active);
+    const warnings = [];
+    const queue = snapshot(db, build, active, warnings);
     for (const film of active) {
       const related = queue.filter(q => q.sender && (q.ref === film.ref || q.text.includes(film.ref)));
       film.senders = [...new Set(related.map(q => q.sender))];
@@ -158,7 +184,7 @@ export async function inspect({ build, films, at, directory = stateDir() }) {
     const result = plan(queue, at, active);
     const forward = new Set(result.actions.filter(a => a.op === 'forward').map(a => a.id));
     return { films: active, plan: result, queue: queue.map(({ text, ...meta }) =>
-      forward.has(meta.id) && meta.ref ? { ...meta, text } : meta) };
+      forward.has(meta.id) && meta.ref ? { ...meta, text } : meta), warnings };
   } finally {
     db.close();
   }

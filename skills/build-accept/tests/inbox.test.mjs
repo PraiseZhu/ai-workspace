@@ -146,3 +146,70 @@ test('制作方暂缓签发和撤回旧申请留给 BUILD，单纯引用版号�
     assert.equal(route(text), 'forward');
   }
 });
+
+test('主控来信归 BUILD 不转回自己，orca 来源按身份分类', () => {
+  const films = [{
+    ref: 'demo',
+    lead: 'dev::lead',
+    director_session: 'old',
+    makers: [{ id: 'remote::maker' }],
+    workers: [{ session_id: 'qc-worker', managed_by: 'dev::lead' }],
+  }];
+  assert.equal(classify({ source: 'session', sender: 'dev::lead', text: '主控回报：进度正常' }, films), 'build');
+  assert.equal(classify({ source: 'session', sender: 'lead', text: '请确认下一步安排' }, films), 'build');
+  assert.equal(classify({ source: 'orca', sender: 'build-worker', text: 'Worker 审查完成' }, films), 'build');
+  assert.equal(classify({ source: 'orca', sender: 'qc-worker', text: '镜头逐格复核结果' }, films), 'forward');
+  assert.equal(classify({ source: 'session', sender: 'remote::maker', text: '逐镜判读' }, films), 'forward');
+});
+
+test('快照过滤宿主控制记录，单条字段异常保留原处并上报且不影响其他消息', () => {
+  const payload = JSON.stringify([
+    { type: 'orca-report-stop', version: 1 },
+    {
+      clientId: 'msg-drill',
+      origin: { kind: 'session', senderSessionId: 'remote::maker', senderSessionTitle: '制作', displayText: '演练', senderMessageClientId: 'c1' },
+      text: '演练，不用判读\n请判读镜头',
+      hostAcceptedAtMs: 1000,
+      chatMessage: { createdAt: '2026-12-23T18:34:23Z' },
+    },
+    { type: 'local-task-action-auth', version: 1, clientId: 'msg-drill', auth: { mode: 'local' } },
+    { type: 'future-control-event', version: 2, clientId: 'msg-drill' },
+    {
+      clientId: 'msg-lead',
+      origin: { kind: 'session', senderSessionId: 'dev::lead', senderSessionTitle: '主控', displayText: '回报', senderMessageClientId: 'c2' },
+      text: '主控正常回报',
+      hostAcceptedAtMs: 1001,
+    },
+    {
+      clientId: 'msg-orca',
+      origin: { kind: 'orca', senderSessionId: 'build-worker', senderLabel: 'reviewer', displayText: '完成', senderMessageClientId: 'c3' },
+      text: 'Worker 回报',
+      hostAcceptedAtMs: 1002,
+    },
+    {
+      clientId: 'msg-user',
+      text: '用户手打消息',
+      hostAcceptedAtMs: 1003,
+      userName: 'user',
+    },
+    {
+      clientId: 'msg-bad',
+      origin: { kind: 'session', senderSessionId: 'remote::maker' },
+      text: '缺时间的消息',
+    },
+  ]);
+  const films = [{ ref: 'demo', lead: 'dev::lead', makers: [{ id: 'remote::maker' }] }];
+  const warnings = [];
+  const queue = snapshot({ prepare: () => ({ get: () => ({ payload }) }) }, 'build', films, warnings);
+  assert.equal(queue.length, 5);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /时间字段缺失/);
+  const result = plan(queue, 2000, films);
+  assert.deepEqual(result.actions, [{ id: 'msg-drill', op: 'forward' }]);
+  assert.equal(queue.find(r => r.id === 'msg-lead')?.ref, null);
+  assert.equal(queue.find(r => r.id === 'msg-user')?.text, '');
+  assert.equal(result.rows.find(r => r.id === 'msg-lead')?.category, 'build');
+  assert.equal(result.rows.find(r => r.id === 'msg-orca')?.category, 'build');
+  assert.equal(result.rows.find(r => r.id === 'msg-user')?.category, 'keep');
+  assert.equal(result.rows.find(r => r.id.startsWith('__malformed_'))?.category, 'keep');
+});

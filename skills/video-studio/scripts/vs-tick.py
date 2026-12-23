@@ -785,6 +785,43 @@ def inbox_step(directory, data, now):
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = json.loads(path.read_text()) if path.exists() else {"claims": {}, "leads": {}}
         claims = state["claims"]
+        if data.get("inbox_error_clear"):
+            if "inboxError" in state:
+                state.pop("inboxError", None)
+                write_atomic(path, state)
+            return True
+        if "inbox_error" in data:
+            err = state.get("inboxError") or {"count": 0, "alerted": False, "uncertain": 0}
+            err["count"] = err.get("count", 0) + 1
+            err["reason"] = data["inbox_error"]
+            err["lastAt"] = now
+            action = None
+            if (err["count"] >= 2 and not err.get("alerted") and err.get("uncertain", 0) < 2
+                    and now - err.get("alertAt", now - 300) >= 300):
+                err["alertAt"] = now
+                err["alertRound"] = err.get("alertRound", 0) + 1
+                action = {"op": "incident", "key": "inbox:error", "kind": "inbox_error", "ref": "inbox",
+                          "round": err["alertRound"], "count": err["count"], "reason": err["reason"],
+                          "message": err.get("alertMessage")}
+            state["inboxError"] = err
+            write_atomic(path, state)
+            return action
+        if "inbox_error_incident" in data:
+            action = data["inbox_error_incident"]
+            err = state.get("inboxError")
+            if not err or err.get("alertRound") != action["round"] or err.get("alerted"):
+                return False
+            outcome = data["outcome"]
+            if outcome == "sending":
+                err["alertMessage"] = data["message"]
+                err["uncertain"] = err.get("uncertain", 0) + 1
+            elif outcome == "confirmed":
+                err["alerted"] = True
+                err.pop("alertMessage", None)
+            elif outcome == "unsent":
+                err["uncertain"] -= 1
+            write_atomic(path, state)
+            return True
         if "begin" in data:
             action = data["begin"]
             item = claims.get(action["key"])
@@ -940,6 +977,8 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
                 action.update(sender=row["sender"])
             claim(key, action)
         state["last"] = {"priority": plan["priority"], "at": now, "busy": plan["busy"], "rows": plan["rows"], "blocked": blocked}
+        if data.get("warnings"):
+            state["last"]["warnings"] = data["warnings"]
         write_atomic(path, state)
         return {**state["last"], "actions": actions, "leads": leads}
 
@@ -1040,6 +1079,66 @@ def dispatch_inbox_actions(client, plan, bodies, directory, env, build):
     return forwarded
 
 
+def _error_detail(exc):
+    detail = ""
+    if isinstance(exc, subprocess.CalledProcessError):
+        raw = (exc.stderr or exc.stdout or "").strip()
+        lines = [line.strip() for line in raw.splitlines() if line.strip()]
+        for line in lines:
+            if line.startswith("[REJECT]") or (
+                not line.startswith("file://")
+                and re.match(r"^[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]]+\])?:\s+\S", line)
+            ):
+                detail = line
+                break
+        if not detail:
+            for line in lines:
+                if (not line.startswith(("at ", "Node.js ", "(node:", "(Use ", "file://", "[eval]", "Traceback "))
+                        and not re.fullmatch(r"\^+", line)):
+                    detail = line
+                    break
+    if not detail:
+        text = str(exc).strip()
+        detail = text.splitlines()[0].strip() if text else ""
+    detail = re.sub(r"file://[^\s'\"`]+", "<path>", detail)
+    detail = re.sub(r"/(?:Users|home|tmp|private|var/folders)/[^\n'\"`，,；;：:()\[\]]+", "<path>", detail)
+    detail = re.sub(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\n'\"`，,；;：:()\[\]]+", "<path>", detail)
+    return f"{type(exc).__name__}: {detail[:160]}" if detail else type(exc).__name__
+
+
+def record_inbox_error(client, directory, build, env, reason, now):
+    action = inbox_step(directory, {"inbox_error": reason}, now)
+    if not action:
+        return False
+    generator = SKILL_ROOT.parent / "approve-exec" / "scripts" / "to-build.mjs"
+    message = action.get("message")
+    if not message:
+        result = subprocess.run(
+            ["node", str(generator), "--mode", "video", "--kind", "video-incident",
+             "--lead", "待核实", "--ref", "inbox", "--topic", "inbox-inspect-error",
+             "--body", f"视频对账收件检查连续失败（第 {action['count']} 轮）：{action['reason']}，请核实"],
+            env=env, capture_output=True, text=True, timeout=30, check=True,
+        )
+        message = json.loads(result.stdout)["message"]
+    target = split_address(build)[1]
+    def record(outcome):
+        return inbox_step(directory, {"inbox_error_incident": action, "outcome": outcome, "message": message}, now)
+    if not record("sending"):
+        return False
+    try:
+        receipt = client.call("sessions.dispatch", {"target_session_id": target, "message": message})
+    except RpcError as error:
+        if error.code in UNDELIVERABLE:
+            record("unsent")
+        raise
+    if not valid_delivery(receipt, target):
+        if isinstance(receipt, dict) and (receipt.get("ok") is False or receipt.get("code") in UNDELIVERABLE):
+            record("unsent")
+        raise TickError("收件检查故障通知回执未确认")
+    record("confirmed")
+    return True
+
+
 def inspect_inbox(client, directory, build, env, now):
     import shlex
     snapshot = subprocess.run(["node", str(RECONCILE), "--dump-snapshot"], env=env, timeout=90,
@@ -1049,8 +1148,12 @@ def inspect_inbox(client, directory, build, env, now):
     result = subprocess.run(["node", str(script), "--inspect"], env=env, timeout=30, check=True,
                             input=json.dumps(data), capture_output=True, text=True)
     data = json.loads(result.stdout)
+    warnings = data.get("warnings") or []
     bodies = {row["id"]: row.pop("text") for row in data["queue"] if "text" in row}
     plan = inbox_step(directory, {**data, "build": build}, now)
+    for item in warnings:
+        append_log(directory / "due-log.jsonl", {"at": now, "outcome": "收件条字段异常", "detail": item})
+        print(f"收件检查告警：{item}", file=sys.stderr)
     forwarded = dispatch_inbox_actions(client, plan, bodies, directory, env, build)
     if not plan["actions"]:
         return "blocked" if plan["blocked"] else ("forwarded" if forwarded else "idle")
@@ -1100,8 +1203,14 @@ def run_once(*, client: Any, reconcile: Callable[[str, dict[str, str]], dict[str
     if mode == "ring" and build:
         try:
             summary["inbox"] = inspect_inbox(client, directory, build, env, now)
+            inbox_step(directory, {"inbox_error_clear": True}, now)
         except Exception as exc:
-            summary["inbox_error"] = "队列或主控检查失败：" + type(exc).__name__
+            reason = _error_detail(exc)
+            summary["inbox_error"] = "队列或主控检查失败：" + reason
+            try:
+                record_inbox_error(client, directory, build, env, reason, now)
+            except Exception as alert_exc:
+                print(f"收件检查故障提醒失败：{type(alert_exc).__name__}", file=sys.stderr)
     if result.get("warnings"):
         summary["warnings"] = result["warnings"]
 
