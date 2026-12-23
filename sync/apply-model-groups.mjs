@@ -290,7 +290,13 @@ export function validateRoutesSpec(spec) {
         if (!claudeAllowed.has(route.id)) {
           throw new Error(`路由 ${route.id} 不在 claudeAllowedRoutes 里，禁止使用 Claude 来源：${label}`);
         }
-        if (c.providerId !== ANTHROPIC_PROVIDER || c.merged !== ANTHROPIC_MERGED_ID) {
+        if (route.id === 'praise-build') {
+          // A merged source expands to all pool members, even with an explicit device.
+          if (c.agentKind !== 'cc' || c.providerId !== ANTHROPIC_PROVIDER || c.model !== 'claude-opus-5-6' ||
+              c.at !== 'US-Google' || c.merged !== undefined) {
+            throw new Error(`路由 praise-build 的 Claude 来源必须固定为 US-Google 的 Opus 5.6，禁止合并池：${label}`);
+          }
+        } else if (c.providerId !== ANTHROPIC_PROVIDER || c.merged !== ANTHROPIC_MERGED_ID) {
           throw new Error(
             `路由 ${route.id} 的 Claude 来源必须走 merged: "${ANTHROPIC_MERGED_ID}" 且 providerId 为 ${ANTHROPIC_PROVIDER}：${label}`,
           );
