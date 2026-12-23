@@ -1,5 +1,6 @@
 import { checkCrew } from './dispatch.mjs';
 import { hasProduction } from './approvals.mjs';
+import { evaluateHandCorrection, evaluateSameModelArbiter, loadQcPolicy } from './qc-policy.mjs';
 // 看图验片包与验片报告：
 // - 出包：白边印 4 位编号、整图加 2×2 放大、视频抽帧拼页、混入 1 张对照图、questions.json
 // - 收报告：BAD_SCHEMA / CODE_MISMATCH / CANARY_MISSED / NOT_INDEPENDENT 一律判无效
@@ -56,8 +57,9 @@ export const VALID_PACK_KINDS = Object.freeze(['keyframe', 'video', 'transition'
 export const QC_STAGES = Object.freeze(['candidate', 'final', 'sample']);
 export const DEFAULT_QC_STAGE = 'final';
 
-export function requiredQcRoutes(shot, stage = DEFAULT_QC_STAGE) {
-  const dual = Boolean(shot?.face_closeup) && stage !== 'candidate';
+export function requiredQcRoutes(shot, stage = DEFAULT_QC_STAGE, policy = null) {
+  const inPolicyDual = Boolean(policy && shot?.id && policy.dual_qc_shots.includes(shot.id));
+  const dual = (Boolean(shot?.face_closeup) || inPolicyDual) && stage !== 'candidate';
   return ['video-qc', ...(dual ? ['video-qc-b'] : [])];
 }
 export const INVALID_REASONS = Object.freeze([
@@ -1289,6 +1291,8 @@ export function buildQcPack({
     }
     const questionsBuf = Buffer.from(`${JSON.stringify(questions, null, 2)}\n`, 'utf8');
     writeFileSync(join(stageDir, 'questions.json'), questionsBuf);
+    const packModern = hasProduction(dir, { env, configPath });
+    const packPolicy = packModern ? null : loadQcPolicy(dir, { env, configPath });
     key = {
       schema: 1,
       type: 'qc',
@@ -1298,7 +1302,7 @@ export function buildQcPack({
       attempt: att,
       kind,
       stage,
-      required_routes: hasProduction(dir, { env, configPath }) ? ['video-qc-b'] : requiredQcRoutes(shot, stage),
+      required_routes: packModern ? ['video-qc-b'] : requiredQcRoutes(shot, stage, packPolicy),
       ...(pureBlackNoChar ? { pure_black_transition: true } : {}),
       created_at: new Date().toISOString(),
       pack_dir: relative(dir, packDir).split(sep).join('/'),
@@ -1594,6 +1598,7 @@ export function recordVision({
   visionPath,
   verifierModel,
   digests,
+  handCorrection,
   route = 'video-qc',
   env = process.env,
   configPath,
@@ -1609,12 +1614,28 @@ export function recordVision({
   safeSegment(shotId, '镜头号');
   const libDir = resolveVideoLibraryDir({ env, configPath });
   const modern = hasProduction(dir, { env, configPath });
+  const policy = modern ? null : loadQcPolicy(dir, { env, configPath });
   const key = readQcKey(libDir, dir, shotId, att);
   let crew;
   if (modern || digests) {
-    crew = checkCrew(digests, {}, modern);
-    if (!crew.qc || route !== (modern ? 'video-qc-b' : 'video-qc') || crew.qc.model !== verifierModel?.trim().toLowerCase().split('/').at(-1))
+    const readbackModel = verifierModel?.trim().toLowerCase().split('/').at(-1);
+    if (modern) {
+      crew = checkCrew(digests, {}, true);
+      if (!crew.qc || route !== 'video-qc-b' || crew.qc.model !== readbackModel)
+        throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
+    } else if (route === 'video-qc') {
+      crew = checkCrew({ make: digests.make, qc: digests.qc }, {}, false);
+      if (!crew.qc || crew.qc.model !== readbackModel)
+        throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
+    } else if (route === 'video-qc-b') {
+      const qcBDigest = digests.qc_b || digests['qc-b'] || digests.qc;
+      const checked = checkCrew({ make: digests.make, qc: qcBDigest }, {}, false);
+      if (!checked.qc || checked.qc.model !== readbackModel)
+        throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
+      crew = { make: checked.make, qc_b: checked.qc };
+    } else {
       throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
+    }
   }
   const visionAbs = resolve(visionPath);
   if (!existsSync(visionAbs)) throw new VsError(EXIT_CODES.ERROR, 'FILE_NOT_FOUND', `找不到验片报告：${visionAbs}`);
@@ -1648,6 +1669,7 @@ export function recordVision({
   const record = {
     seq,
     ...(crew ? { crew } : {}),
+    ...(handCorrection ? { hand_correction: handCorrection } : {}),
     route,
     model_readback: isReadbackKnown(verifierModel) ? String(verifierModel).trim() : null,
     independence: check.independence,
@@ -1662,7 +1684,7 @@ export function recordVision({
     recorded_at: recordedAt,
   };
   appendFileSync(join(aDir, 'vision-records.jsonl'), `${JSON.stringify(record)}\n`, 'utf8');
-  const synthesized = synthesizeReport({ filmDir: dir, shotId, attempt: att, env, configPath, libDir, key, digests, registering: true });
+  const synthesized = synthesizeReport({ filmDir: dir, shotId, attempt: att, env, configPath, libDir, key, digests, policy, handCorrection, registering: true });
   return { record, report: synthesized.report, report_path: synthesized.path };
 }
 
@@ -1877,11 +1899,26 @@ function programVisionAnswered(program, key) {
   return vqs.every((v) => covered.has(String(v?.id || '').trim()));
 }
 
-export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, configPath, libDir, key, digests, registering = false } = {}) {
+export function synthesizeReport({
+  filmDir,
+  shotId,
+  attempt,
+  env = process.env,
+  configPath,
+  libDir,
+  key,
+  digests,
+  registering = false,
+  policy: preloadedPolicy,
+  arbiterPath,
+  arbiterSha256,
+  handCorrection,
+} = {}) {
   const dir = resolve(filmDir);
   const att = Number(attempt);
   const lib = libDir || resolveVideoLibraryDir({ env, configPath });
   const modern = hasProduction(dir, { env, configPath });
+  const policy = modern ? null : (preloadedPolicy !== undefined ? preloadedPolicy : loadQcPolicy(dir, { env, configPath }));
   const k = key || readQcKey(lib, dir, shotId, att);
   const film = readFilm(dir);
   const shot = findShot(readShots(dir), shotId);
@@ -1898,9 +1935,10 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   const program = k.kind === 'transition' ? null : readProgramReport(dir, shotId, att);
   const assembleCheck = k.kind === 'transition' ? readAssembleCheckForMaster(dir, k) : null;
   const stage = QC_STAGES.includes(k.stage) ? k.stage : DEFAULT_QC_STAGE;
-  const required = modern ? ['video-qc-b'] : requiredQcRoutes(shot, stage);
-  // 脸部特写的候选版只过了 video-qc：选它当定稿后要按 final 重出包、两路都验，才算这一镜过。
-  const finalReviewRequired = Boolean(shot.face_closeup) && stage === 'candidate';
+  const inPolicyDual = !modern && Boolean(policy && shot?.id && policy.dual_qc_shots.includes(shot.id));
+  const required = modern ? ['video-qc-b'] : requiredQcRoutes(shot, stage, policy);
+  // 脸部特写或约定必须两路的候选版只过了 video-qc：选它当定稿后要按 final 重出包、两路都验，才算这一镜过。
+  const finalReviewRequired = (Boolean(shot.face_closeup) || inPolicyDual) && stage === 'candidate';
   const base = {
     schema: REPORT_SCHEMA,
     shot: shotId,
@@ -1959,6 +1997,10 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
     return { path: reportPath, report: data };
   };
 
+  const keyById = new Map(k.items.map((i) => [i.id, i]));
+  const programVisionResolved = program ? programVisionAnswered(program, k) : false;
+  const hasRouteDrift = routeDriftForInputs(dir, k.inputs.map((i) => i.sha256));
+
   if (latest && !latest.valid) {
     const shotRecords = readAllShotRecords(dir, shotId);
     let streak = 0;
@@ -1981,17 +2023,80 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
 
   const validByRoute = new Map();
   for (const r of records) if (r.valid) validByRoute.set(r.route, r);
-  const selected = validByRoute.get(required[0]);
-  if (selected && (modern || selected.crew || digests)) {
+  const allowSameModel = !modern && Boolean(policy?.same_model_arbiter_shots.includes(shotId));
+  const needsDual = required.length > 1 && required.includes('video-qc-b');
+
+  // 规则 2 & 3：镜头在 same_model_arbiter_shots 里且两份卷都按真实路由登记成 video-qc-b 时，
+  // 按两个不同会话各算一份（同一会话登记两次不算两份），算两路齐。
+  let dualSameRouteQcB = false;
+  let recA = validByRoute.get(required[0]) || null;
+  let recB = required.includes('video-qc-b') ? validByRoute.get('video-qc-b') || null : null;
+  let missing = required.filter((r) => !validByRoute.has(r));
+
+  if (allowSameModel && needsDual && !validByRoute.has('video-qc') && validByRoute.has('video-qc-b')) {
+    const qcbValid = records.filter((r) => r.valid && r.route === 'video-qc-b');
+    const recSid = (r) => r.crew?.qc_b?.session_id || r.crew?.qc?.session_id || null;
+    const anyWithSid = qcbValid.some((r) => Boolean(recSid(r)));
+    let distinctPairs = [];
+    if (anyWithSid) {
+      const bySession = new Map();
+      const withoutSid = [];
+      for (const r of qcbValid) {
+        const sid = recSid(r);
+        if (sid) bySession.set(sid, r);
+        else withoutSid.push(r);
+      }
+      distinctPairs = [...bySession.values(), ...withoutSid];
+    } else {
+      distinctPairs = qcbValid;
+    }
+    if (distinctPairs.length >= 2) {
+      recA = distinctPairs[distinctPairs.length - 2];
+      recB = distinctPairs[distinctPairs.length - 1];
+      dualSameRouteQcB = true;
+      missing = [];
+    } else {
+      missing = ['video-qc-b'];
+    }
+  }
+
+  const activeRecords = dualSameRouteQcB
+    ? [recA, recB]
+    : required.map((r) => validByRoute.get(r)).filter(Boolean);
+  const selected = recA;
+  const secondRec = recB;
+  const sameVerifier =
+    needsDual &&
+    Boolean(selected && secondRec) &&
+    isReadbackKnown(selected.model_readback) &&
+    normalizeModel(selected.model_readback) === normalizeModel(secondRec.model_readback);
+  const sameModelPolicyActive = allowSameModel && sameVerifier;
+
+  if (modern) {
+    if (selected) {
+      try {
+        if (!selected.crew || !digests?.qc || (!registering && !digests.lead)) throw new Error('缺少验收回执');
+        base.crew = checkCrew(digests, selected.crew, true);
+      } catch (err) {
+        return write({ ...base, result: 'invalid', valid: false, invalid_reason: 'NOT_INDEPENDENT', reason: err.message, defects: [], needs_human: [], trust: {} });
+      }
+      if (registering) return write({ ...base, result: 'pending', awaiting_routes: ['video-lead'], defects: [], needs_human: [], trust: {} });
+    }
+  } else if (sameModelPolicyActive) {
+    if (registering && (selected.crew || secondRec?.crew || digests)) {
+      return write({ ...base, result: 'pending', awaiting_routes: ['video-lead'], defects: [], needs_human: [], trust: {} });
+    }
+  } else if (missing.length > 0) {
+    return write({ ...base, result: 'pending', awaiting_routes: missing, defects: [], needs_human: [], trust: {} });
+  } else if (selected && selected.crew) {
     try {
-      if (!selected.crew || !digests?.qc || (!registering && !digests.lead)) throw new Error('缺少验收回执');
-      base.crew = checkCrew(digests, selected.crew, modern);
+      if (!digests?.qc || (!registering && !digests.lead)) throw new Error('缺少验收回执');
+      base.crew = checkCrew(digests, selected.crew, false);
     } catch (err) {
       return write({ ...base, result: 'invalid', valid: false, invalid_reason: 'NOT_INDEPENDENT', reason: err.message, defects: [], needs_human: [], trust: {} });
     }
     if (registering) return write({ ...base, result: 'pending', awaiting_routes: ['video-lead'], defects: [], needs_human: [], trust: {} });
   }
-  const missing = required.filter((r) => !validByRoute.has(r));
   if (missing.length > 0) {
     return write({ ...base, result: 'pending', awaiting_routes: missing, defects: [], needs_human: [], trust: {} });
   }
@@ -2005,19 +2110,32 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
     seen.add(sig);
     defects.push(d);
   };
-  const keyById = new Map(k.items.map((i) => [i.id, i]));
   const trust = {};
   const trustChecks = trustChecksForShot(k.kind, shot, film);
   if (modern && (shot.face_closeup || shot.hands_visible) && !trustChecks.includes('hands')) trustChecks.push('hands');
   if (k.canary_version === 1 && !trustChecks.includes(k.canary.suite)) trustChecks.push(k.canary.suite);
   const trustState = readTrust(lib);
-  for (const r of validByRoute.values()) {
-    const vision = readJsonFile(join(attemptDir(dir, shotId, att), r.file), '验片报告');
+
+  const appliedHandCorrections = [];
+  const originalDefects = [];
+  const correctedFiles = new Set();
+
+  for (const r of activeRecords) {
+    const visionAbs = join(attemptDir(dir, shotId, att), r.file);
+    const vision = readJsonFile(visionAbs, '验片报告');
+    const routeDefects = [];
+    const routeSeen = new Set();
+    const pushRouteDefect = (d) => {
+      const sig = `${d.type}|${d.source}|${d.item ?? ''}|${d.frame ?? ''}|${d.question ?? ''}`;
+      if (routeSeen.has(sig)) return;
+      routeSeen.add(sig);
+      routeDefects.push(d);
+    };
     for (const it of vision.items || []) {
       const ki = keyById.get(it.id);
       if (!ki || ki.source !== 'input') continue;
       for (const d of it.defects || []) {
-        pushDefect({ type: defectIdOf(d.type), source: r.route, item: it.id, ...(ki.frame !== undefined ? { frame: ki.frame } : {}), where: d.where || '', note: d.note || '' });
+        pushRouteDefect({ type: defectIdOf(d.type), source: r.route, item: it.id, ...(ki.frame !== undefined ? { frame: ki.frame } : {}), where: d.where || '', note: d.note || '' });
       }
     }
     for (const a of vision.answers || []) {
@@ -2030,7 +2148,7 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
         items = a.items.filter((id) => keyById.get(id)?.source === 'input');
         if (items.length === 0) continue;
       }
-      pushDefect({
+      pushRouteDefect({
         type: questionDefectType(k.question_sources?.[a.id]),
         source: r.route,
         question: a.id,
@@ -2038,6 +2156,42 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
         note: a.note || '',
       });
     }
+
+    // 规则 4 & 5：旧片手部更正（仅手部缺陷、满足全部条件时按通过计，原卷不改、报告保留原判与依据）
+    const spec = r.hand_correction || handCorrection || null;
+    if (!modern && !registering && routeDefects.length > 0 && spec && policy?.hand_correction_shots.includes(shotId)) {
+      const hc = evaluateHandCorrection({
+        filmDir: dir,
+        modern,
+        policy,
+        shotId,
+        attempt: att,
+        kind: k.kind,
+        packId: k.pack_id,
+        record: r,
+        visionFileAbs: visionAbs,
+        routeDefects,
+        requiredRoutes: required,
+        digests,
+        allRecords: records,
+        program,
+        programVisionResolved,
+        correctionSpec: spec,
+      });
+      if (hc.ok) {
+        appliedHandCorrections.push(hc.record);
+        originalDefects.push(...routeDefects);
+        correctedFiles.add(r.file);
+        continue;
+      }
+    }
+    for (const d of routeDefects) pushDefect(d);
+  }
+
+  if (correctedFiles.size > 0) {
+    base.vision = base.vision.map((v) =>
+      correctedFiles.has(v.file) ? { ...v, original_verdict: 'fail', hand_corrected: true } : v,
+    );
   }
   if (program?.data && Array.isArray(program.data.defects)) {
     for (const d of program.data.defects) {
@@ -2047,29 +2201,58 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   }
 
   const needsHuman = [];
-  if (required.length > 1 && required.includes('video-qc-b')) {
-    const first = validByRoute.get(required[0])?.model_readback;
-    const second = validByRoute.get('video-qc-b')?.model_readback;
-    if (isReadbackKnown(first) && normalizeModel(first) === normalizeModel(second)) {
+  let sameModelArbiter = null;
+  if (sameVerifier) {
+    if (sameModelPolicyActive && !registering && defects.length === 0) {
+      const arb = evaluateSameModelArbiter({
+        filmDir: dir,
+        policy,
+        shotId,
+        attempt: att,
+        packId: k.pack_id,
+        recA: selected,
+        recB: secondRec,
+        digests,
+        arbiterPath,
+        arbiterSha256,
+      });
+      if (arb.ok) {
+        sameModelArbiter = arb.record;
+        base.crew = arb.record.crew;
+      } else {
+        needsHuman.push({
+          item: 'same_verifier',
+          label: '待你看',
+          reason: `两位验片员读回同一模型，主控裁定条件未满足：${arb.reason}`,
+          crops: cropsFor(k, k.pack_dir),
+        });
+      }
+    } else {
       needsHuman.push({ item: 'same_verifier', label: '待你看', reason: '两位验片员读回同一模型，需人工复核', crops: cropsFor(k, k.pack_dir) });
     }
   }
   const manifestSuites = readManifest(lib).suites || {};
   for (const check of trustChecks) {
     // 本镜必须的路由 ∩ 该考卷要求的路由，每一位的读回模型都要和考试时一致
-    const examRoutes = suiteConfig(check, manifestSuites[check] || {}).required_routes || ['video-qc'];
-    const both = required.filter((r) => examRoutes.includes(r));
-    const routes = both.length > 0 ? both : [required[0]];
-    const states = routes.map((route) =>
-      resolveTrustForCheck(trustState, check, { modern, manifestSuite: manifestSuites[check], route, modelReadback: validByRoute.get(route)?.model_readback }),
-    );
+    let states;
+    if (dualSameRouteQcB) {
+      states = activeRecords.map((rec) =>
+        resolveTrustForCheck(trustState, check, { modern, manifestSuite: manifestSuites[check], route: rec.route, modelReadback: rec.model_readback }),
+      );
+    } else {
+      const examRoutes = suiteConfig(check, manifestSuites[check] || {}).required_routes || ['video-qc'];
+      const both = required.filter((r) => examRoutes.includes(r));
+      const routes = both.length > 0 ? both : [required[0]];
+      states = routes.map((route) =>
+        resolveTrustForCheck(trustState, check, { modern, manifestSuite: manifestSuites[check], route, modelReadback: validByRoute.get(route)?.model_readback }),
+      );
+    }
     const bad = states.find((s) => s.status !== 'trusted');
     trust[check] = bad ? 'untrusted' : 'trusted';
     if (bad) {
       needsHuman.push({ item: check, label: '待你看', reason: bad.reason, crops: cropsFor(k, k.pack_dir) });
     }
   }
-  const programVisionResolved = program ? programVisionAnswered(program, k) : false;
   if (!program) {
     if (k.kind === 'transition') {
       if (!assembleCheck?.valid) {
@@ -2090,7 +2273,7 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   ) {
     needsHuman.push({ item: 'program', label: '待你看', reason: '程序检查未校准或有待看图确认的题目，不自动放行', crops: cropsFor(k, k.pack_dir) });
   }
-  if (routeDriftForInputs(dir, k.inputs.map((i) => i.sha256))) {
+  if (hasRouteDrift) {
     needsHuman.push({ item: 'route_drift', label: '待你看', reason: '实际出图通道与下单声明不同（ROUTE_DRIFT），结论最高 needs_human', crops: [] });
   }
 
@@ -2098,14 +2281,28 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   if (defects.length > 0) result = 'fail';
   else if (needsHuman.length > 0) result = 'needs_human';
   else result = 'pass';
+  const passMode =
+    result === 'pass'
+      ? sameModelArbiter && appliedHandCorrections.length > 0
+        ? 'same_model_arbiter+hand_correction'
+        : sameModelArbiter
+          ? 'same_model_arbiter'
+          : appliedHandCorrections.length > 0
+            ? 'hand_correction'
+            : null
+      : null;
   return write({
     ...base,
     result,
+    ...(passMode ? { pass_mode: passMode } : {}),
     trust,
     defects,
+    ...(originalDefects.length > 0 ? { original_defects: originalDefects } : {}),
+    ...(appliedHandCorrections.length > 0 ? { hand_corrections: appliedHandCorrections } : {}),
     needs_human: needsHuman.map((n) => n.item),
     needs_human_detail: needsHuman,
     ...(programVisionResolved ? { program_vision_resolved: true } : {}),
+    ...(sameModelArbiter && result === 'pass' ? { same_model_arbiter: sameModelArbiter } : {}),
   });
 }
 

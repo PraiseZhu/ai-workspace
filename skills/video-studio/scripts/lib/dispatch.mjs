@@ -90,7 +90,17 @@ export function assertVideoRoute(modelGroup) {
   return value;
 }
 
-function assertRole(role, modern = false) {
+const LEGACY_QC_B_ROLE = Object.freeze({
+  model_group: 'video-qc-b',
+  kind: 'worker',
+  permission_mode: 'bypassPermissions',
+  note: '旧片第二位看图验片员',
+});
+
+function assertRole(role, modern = false, { allowLegacyQcB = false } = {}) {
+  if (!modern && allowLegacyQcB && role === 'qc-b') {
+    return LEGACY_QC_B_ROLE;
+  }
   const spec = Object.prototype.hasOwnProperty.call(VIDEO_ROLES, role) ? VIDEO_ROLES[role] : null;
   if (!spec) {
     throw new VsError(
@@ -553,7 +563,7 @@ export function recordDispatchReceipt(
   const dir = resolve(filmDir);
   const film = readFilm(dir);
   if (!role || role === true) throw new VsError(EXIT_CODES.ERROR, 'MISSING_ROLE', 'dispatch record 需要 --role <角色>');
-  const spec = assertRole(role, hasProduction(dir, { env, configPath }));
+  const spec = assertRole(role, hasProduction(dir, { env, configPath }), { allowLegacyQcB: true });
   const doc = parseReceipt(receipt);
   const fields = extractReceiptFields(doc);
 

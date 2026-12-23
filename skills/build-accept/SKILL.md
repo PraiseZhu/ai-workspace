@@ -208,14 +208,14 @@ M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`�
 
 1. 缺代号时推荐一个（英文小写加连字符，如 `rainy-garden`），用按钮问用户；项目名用同一个词的 Title Case（如 `Rainy Garden`，1–2 个词、不带连字符，建项目脚本只收这种写法）。
 2. 在 M4 PRO 建片子项目：`~/.claude/scripts/new-project-init.sh --codename "<Title Case 项目名>" --tech generic --desc "<需求>"`，再 `node "$VS/scripts/vs.mjs" init --project <项目目录> --title <片名> --codename <代号>`（一定带 `--codename`，否则代号取目录名、多出 `project-` 前缀，和会话标题、批准副本目录、云端目录对不上）；用 `create_project` 登记（已有同名就复用）。
-3. `node "$VS/scripts/vs.mjs" dispatch director --film "$F"` 出导演模板，把输出里 `send_to_session` 的参数原样传给 `send_to_session` 开导演会话：
+3. `node "$VS/scripts/vs.mjs" dispatch lead --film "$F"` 出导演模板，把输出里 `send_to_session` 的参数原样传给 `send_to_session` 开导演会话：
    - `device`：M4 PRO 的设备号（模板取本机配置 `device_ids["m4-pro"]`，用 `list_machines` 核对）。它就是 BUILD 所在电脑（`isSelf: true`）时按「开 lead」的本机规则省略 `device`，在本机开。
-   - `model_group`：`video-director`；不传 `effort`，档位以路由为准（导演不另设持久档）。
+   - `model_group`：`video-lead`；不传 `effort`，档位以路由为准（导演不另设持久档）。
    - `title`：`lead-<片子代号>丨<MMDD>`（日期按 Asia/Shanghai）
    - `project_path`：片子项目目录
    - `message`：前三行 `视频开工：<片名>（<代号>）`、`设定：…`、`用户原话：…`；第 4 行写「先把你的会话地址写进 film.json 的 director_session，status 改 active」（模板已带，按需补设定和用户原话）。
    不另传 `agent_kind`、`model`、`provider_id`、`provider_device_id`。
-4. 读回并登记：核对回执的 `project_path`，再对新会话 `get_session_runtime`，把读回存成 JSON 文件，跑 `node "$VS/scripts/vs.mjs" dispatch record --film "$F" --role director --receipt <读回文件>`。退出码 0 才开工；退出码 2（路由不是 `video-director`，或 `managed_by` 为空、不是 `model-group`，说明模型或电脑被写死）就归档这个会话，照模板重开，不派活。
+4. 读回并登记：核对回执的 `project_path`，再对新会话 `get_session_runtime`，把读回存成 JSON 文件，跑 `node "$VS/scripts/vs.mjs" dispatch record --film "$F" --role lead --receipt <读回文件>`。退出码 0 才开工；退出码 2（路由不是 `video-lead`，或 `managed_by` 为空、不是 `model-group`，说明模型或电脑被写死）就归档这个会话，照模板重开，不派活。
 5. 置顶导演会话，`get_task_digest` 回读 `pinned === true`。
 
 ### 关卡卡片
