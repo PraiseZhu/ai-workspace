@@ -1,7 +1,7 @@
 import { checkedFile } from './assets.mjs';
 import { readOrders, appendOrderRecord } from './audit.mjs';
 import { randomBytes } from 'node:crypto';
-import { constants, copyFileSync, existsSync, readdirSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, readdirSync, linkSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { readFilm, readJsonFile, readShots, sha256File, toPosixRel } from './film.mjs';
 import { countPassthroughFrames, probeMedia, runFfmpegCommand } from './frames.mjs';
@@ -754,23 +754,33 @@ export async function previewSegment(dir, board, segment) {
   const card = randomBytes(16).toString('hex');
   const video = checkedFile(dir, 'preview-' + card + '.mp4', { optional: true });
   const concat = drafts.map((_, i) => '[v' + i + ']').join('') + 'concat=n=' + drafts.length + ':v=1:a=0[out]';
-  runFfmpegCommand('ffmpeg', ['-v','error','-n',...inputs,'-filter_complex',[...filters,concat].join(';'),
-    '-map','[out]','-c:v','libx264','-pix_fmt','yuv420p',video]);
-  const created = [video];
+  // 编码和复制都可能先写出半个文件再失败。只把校验过的文件发布到片子目录。
+  const staging = mkdtempSync(join(dir, '.preview-'));
+  const created = [];
   try {
-    const preview = {type:'preview', card, segment, drafts, video:basename(video), sha256:sha256File(video),
+    const stagedVideo = join(staging, basename(video));
+    runFfmpegCommand('ffmpeg', ['-v','error','-n',...inputs,'-filter_complex',[...filters,concat].join(';'),
+      '-map','[out]','-c:v','libx264','-pix_fmt','yuv420p',stagedVideo]);
+    const preview = {type:'preview', card, segment, drafts, video:basename(video), sha256:sha256File(stagedVideo),
       images:images.map((image, index) => {
         const source = checkedFile(join(board, 'board'), image.file);
         const file = 'preview-' + card + '-' + index + extname(image.file);
-        const target = checkedFile(dir, file, { optional: true });
+        const target = join(staging, file);
         copyFileSync(source, target, constants.COPYFILE_EXCL);
-        created.push(target);
         requirePreview(sha256File(target) === image.sha256, '分镜已变更');
         return { file, sha256: image.sha256 };
       })};
+    for (const name of [preview.video, ...preview.images.map(image => image.file)]) {
+      const target = checkedFile(dir, name, { optional: true });
+      // 同一文件系统内排他创建，遇到同名旧文件时不覆盖也不回滚它。
+      linkSync(join(staging, name), target);
+      created.push(target);
+    }
+    rmSync(staging, { recursive: true });
     appendOrderRecord(dir, preview);
     return preview;
   } catch (error) {
+    rmSync(staging, { recursive: true, force: true });
     for (const path of created) rmSync(path, { force: true });
     throw error;
   }
