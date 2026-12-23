@@ -18,7 +18,7 @@
    | reviewer：轻审 | `praise-review-light`，缺则升标准 |
    | 测试/手测 | `praise-e2e` / `praise-handtest`（三平台同屏单发≤15分钟，见 `global-rules/testing-standard.md`） |
 
-   GPT 禁当 PR 主控。所有 PR 总单走 `praise-decide`，依次用 Opus 5.6 high、Neon xhigh、谷歌订阅 Opus 5.5 high。Neon 和谷歌订阅 Opus 5.5 主控只派 `praise-write-logic`，失败等 Opus 5.6。Opus 5.6 按类型派，逻辑单确实派不出去才用 `--logic-failed yes` 改派 `praise-write-ui`。据回执派审登记，禁同模型或同 harness。Antigravity 作者按表，Codex 作者审查加 `-agy`。争议主控判，合并不派 Orca（见 `rules-lib/pr-discipline.md`）。
+   GPT 禁当 PR 主控。Decide 顺序为 Opus 5.6 high、Neon xhigh、谷歌 Opus 5.5 high。后两者只派 `praise-write-logic`，失败等 5.6。仅 5.6 主控可在逻辑派单失败后改派 `praise-write-ui`。据回执派审登记，禁同模型或同 harness。Antigravity 作者按表，Codex 作者审查加 `-agy`。争议主控判，合并不派 Orca（见 `rules-lib/pr-discipline.md`）。
 
 4. **视频工坊只用 `video-*`**（独立于 PR，Claude 仅主控，见 `skills/video-studio/SKILL.md`「角色与路由约定」）。
 
