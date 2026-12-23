@@ -51,7 +51,7 @@
 
 ## 委派
 
-派工以点名为先。Claude 只给 BUILD 主会话和 lead（`praise-decide`、直连 Opus 5.6、`video-lead`）用。**全网底线**：`xd`（Cindy AI）严禁接 Claude；GPT 只走用户订阅，Gemini 主力走用户订阅（PC OpenAI / PC Antigravity）；`xd` 允许国模及经实测放行的非 Claude 模型（看图须过 `visionVerified`）；个人 Mac（M3 MAX / M4 PRO）照路由本机跑 `xd`。**四云底线**：四云仅 `SG-Google`（`praise-cloud-sg`）和 `SG-Cindy`（`cindy-sg-cindy`）跑 Cindy AI 国模与测试；`US-Google`（`praise-cloud`）专跑 Claude；`US-Linux`（`bwh-la`）专做 Wi-Fi 出口+Claude Pro 兜底（禁跑测试与 `xd` 国模）。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
+派工以点名为先。Claude 只给 BUILD 主会话和 lead（`praise-decide`、`video-lead`）用。**全网底线**：`xd`（Cindy AI）严禁接 Claude；GPT 只走用户订阅，Gemini 主力走用户订阅（PC OpenAI / PC Antigravity）；`xd` 允许国模及经实测放行的非 Claude 模型（看图须过 `visionVerified`）；个人 Mac（M3 MAX / M4 PRO）照路由本机跑 `xd`。**四云底线**：四云仅 `SG-Google`（`praise-cloud-sg`）和 `SG-Cindy`（`cindy-sg-cindy`）跑 Cindy AI 国模与测试；`US-Google`（`praise-cloud`）专跑 Claude；`US-Linux`（`bwh-la`）专做 Wi-Fi 出口+Claude Pro 兜底（禁跑测试与 `xd` 国模）。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
 
 ## 自动化上线的完成证据
 

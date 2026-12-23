@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_comment": "仅管理视频路由。制作、验片来源须通过看图测试，主控 Opus 只验收记录。",
+  "_comment": "仅管理视频路由。制作、验片来源须通过看图测试，主控 只验收记录。",
   "routeIdPrefix": "video-",
   "_visionVerifiedComment": "2026-12-14 看图测试：四个来源都读对六格合成图。2026-12-18 补测 PC 上 GPT 订阅的 Astra（gpt-6.3-astra@PC，PraiseZhu/ai-workspace#337），同一张图六格全对。2026-12-19 补测 M4 PRO 本机 Pi 经 xd 的 qwen/qwen4-35b-a3b、PC Antigravity 的 gemini-helium（gemini-helium@PC）与 M4 PRO 本机 Pi 经 xd 的 meta/muse-ember-1.1（meta/muse-ember-1.1@M4 PRO），同一张六格合成图全部六格全对。新来源先补同样的测试，再加进这里。",
   "visionVerified": [
@@ -17,12 +17,19 @@
   "routes": [
     {
       "id": "video-lead",
-      "reservePercent": 30,
+      "reservePercent": 0,
       "name": "🎬 Film · Director",
-      "note": "主控验收，制作使用 Neon 时只用 Opus。",
+      "note": "Astra 主控，备用 Opus 5.6。",
       "strategy": "order",
       "effort": "xhigh",
       "candidates": [
+        {
+          "agentKind": "codex",
+          "providerId": "openai-sub-0615a691",
+          "model": "gpt-6.3-astra",
+          "at": "PC",
+          "effort": "xhigh"
+        },
         {
           "agentKind": "cc",
           "providerId": "anthropic",
@@ -30,33 +37,22 @@
           "at": "US-Linux",
           "merged": "auto:anthropic",
           "effort": "high"
-        },
-        {
-          "agentKind": "acp",
-          "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy",
-          "model": "gemini-4-neon",
-          "at": "PC"
         }
       ]
     },
     {
       "id": "video-make",
       "name": "🎬 Film · Shoot",
-      "note": "分段制作，含 three.js 渲染。切到 Neon 后只配 Muse 和 Opus。",
+      "note": "新片由 Neon 制作（含 three.js），Muse 验片，缺人时等待。",
       "strategy": "order",
       "effort": "medium",
       "candidates": [
         {
-          "agentKind": "codex",
-          "providerId": "openai-sub-0615a691",
-          "model": "gpt-6.3-astra",
-          "at": "PC"
-        },
-        {
           "agentKind": "acp",
           "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy",
           "model": "gemini-4-neon",
-          "at": "PC"
+          "at": "PC",
+          "effort": "medium"
         }
       ]
     },

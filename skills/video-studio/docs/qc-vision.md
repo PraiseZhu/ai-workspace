@@ -2,9 +2,9 @@
 
 ## 新片验片与主控复核
 
-两人各用 `exam pack --role qc --suite hands` 出卷，`exam grade --route video-qc` 传各自读回的模型。Helium 与 Muse 分开记分，手或脸入镜须核验手部卷，缺考不放行。
+新片由 Neon 制作，Muse 用 `exam pack --role qc --suite hands` 出卷，`exam grade --route video-qc-b` 和 `qc record --route video-qc-b` 传 Muse 的真实回读。手或脸入镜须核验手部卷，缺考不放行。新片核对 Muse 的当前题库成绩，分集卷须两集都过。只考了 Muse 时，旧片用的双路汇总 `suite_status` 仍为 `untrusted`，不影响新片。
 
-每一步重新调用 get_task_digest，把原始回执分别放入同一 JSON 对象对应键，用 `--digests <文件>` 传入。派 dispatch qc 前取 make；qc record 时取 make 和 qc；主控 qc report 时重取 make、qc、lead。核对会话、模型与执行端，撞车或换人旧结论作废。登记只写 pending，必须再由主控验收。旧包的 video-qc-b 仅为历史记录栏。
+每一步重新调用 get_task_digest，把原始回执分别放入同一 JSON 对象对应键，用 `--digests <文件>` 传入。派 dispatch qc 前取 make；qc record 时取 make 和 qc；主控 qc report 时重取 make、qc、lead。核对会话、模型与执行端，撞车或换人旧结论作废。登记只写 pending，必须再由主控验收。下文的双人规则只用于没有新流程定稿的旧片。新片各阶段只要求 `video-qc-b`。
 
 模块文件：
 
@@ -175,7 +175,7 @@ vs.mjs escape add --film <目录> --shot <镜头号> --file <图或视频> [--fr
 
 在独立资料库逐类运行 `vs.mjs exam generate --suite props`（另两类换为 typography、spatial）。不会覆盖已有考卷。原创三联图从左到右表示连续三帧，仅中帧注入一个错误。字卡查错字、缺字、越线、闪断，道具查柄数、缺口左右、纹样断裂，空间查穿插、投影方向、透视。项目题库也按 `pair_version: 1` 登记，来源为 synthetic 或带 license 的 licensed，逐图固定 SHA-256。同一 pair 一正一负，整对只归一个 split。只把出卷目录交给验片员，图源在 assets/exam，标签与配对在 data/exam-manifest.json，随机编号答案在 data/qc-keys/exam，包目录不能与答案目录重叠。
 
-两位验片员各自用 `exam pack --role qc --suite props --split calibration` 和 `--split holdout` 独立答卷，按原 exam grade 命令登记真实模型。每路每集召回率须为 100%，误报最多 1，两个模型须不同。两集都过才有资格，留出集不参与日常抽题。旧版未分集卷仍按整卷核验。
+新片只由 Muse、旧片由两位验片员各自用 `exam pack --role qc --suite props --split calibration` 和 `--split holdout` 独立答卷，按原 exam grade 命令登记真实模型。每路每集召回率须为 100%，误报最多 1，旧片两位的模型须不同。两集都过才有资格，留出集不参与日常抽题。旧版未分集卷仍按整卷核验。
 
 复标用 `exam relabel --suite hands --item 题号 --reviews 双路.json`。输入数组两项，route 分别为 video-qc、video-qc-b，填实际 model、原图 sha256、布尔 has_defect 和 visible_roots。任一路看不清指根、结果与原标不符或两路分歧，题目标为 quarantined，成对题连同配对题退出新卷。保留复标记录、原标签、文件和历史成绩。返修用 `repair plan --defects 项目词表.json` 指定完整扩展表。
 

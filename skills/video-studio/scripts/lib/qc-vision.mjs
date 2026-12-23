@@ -901,7 +901,7 @@ export function shotSuite(shot, film, black) {
   return black ? 'typography' : 'spatial';
 }
 
-function selectCanary(libDir, { suite, strict, exclude = [] } = {}) {
+function selectCanary(libDir, { suite, strict, modern, exclude = [] } = {}) {
   const manifest = readManifest(libDir);
   const suites = suite ? [suite] : Object.keys(manifest.suites || {});
   const candidates = [];
@@ -915,9 +915,9 @@ function selectCanary(libDir, { suite, strict, exclude = [] } = {}) {
     const items = activeItems(s);
     if (strict) {
       const entry = readTrust(libDir).suites[name];
-      if (entry?.status !== 'trusted' || !qualifiedRoutes(entry, s, items) ||
+      if ((!modern && entry?.status !== 'trusted') || !qualifiedRoutes(entry, s, items, { modern }) ||
           defect !== suiteConfig(name).defect)
-        throw new VsError(2, 'CANARY_UNTRUSTED', '专项考卷未通过双路认证：' + name);
+        throw new VsError(2, 'CANARY_UNTRUSTED', (modern ? 'Muse 未通过专项考卷：' : '专项考卷未通过双路认证：') + name);
     }
     for (const item of items) {
       if (item.split === 'holdout') continue;
@@ -1174,7 +1174,7 @@ export function buildQcPack({
   let canary;
   try {
     if (strict && film.canary_version !== 1) throw new VsError(2, 'UNSUPPORTED_CANARY_VERSION', '未知对照题版本');
-    canary = selectCanary(libDir, { suite, strict, exclude: inputs.map(i => i.sha256) });
+    canary = selectCanary(libDir, { suite, strict, modern: hasProduction(dir, { env, configPath }), exclude: inputs.map(i => i.sha256) });
   } catch (err) {
     if (!strict || !(err instanceof VsError)) throw err;
     const reason = suite + ' 专项对照题不可用，转人工：' + err.message;
@@ -1298,7 +1298,7 @@ export function buildQcPack({
       attempt: att,
       kind,
       stage,
-      required_routes: hasProduction(dir, { env, configPath }) ? ['video-qc'] : requiredQcRoutes(shot, stage),
+      required_routes: hasProduction(dir, { env, configPath }) ? ['video-qc-b'] : requiredQcRoutes(shot, stage),
       ...(pureBlackNoChar ? { pure_black_transition: true } : {}),
       created_at: new Date().toISOString(),
       pack_dir: relative(dir, packDir).split(sep).join('/'),
@@ -1612,8 +1612,8 @@ export function recordVision({
   const key = readQcKey(libDir, dir, shotId, att);
   let crew;
   if (modern || digests) {
-    crew = checkCrew(digests);
-    if (!crew.qc || route !== 'video-qc' || crew.qc.model !== verifierModel?.trim().toLowerCase().split('/').at(-1))
+    crew = checkCrew(digests, {}, modern);
+    if (!crew.qc || route !== (modern ? 'video-qc-b' : 'video-qc') || crew.qc.model !== verifierModel?.trim().toLowerCase().split('/').at(-1))
       throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
   }
   const visionAbs = resolve(visionPath);
@@ -1898,7 +1898,7 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   const program = k.kind === 'transition' ? null : readProgramReport(dir, shotId, att);
   const assembleCheck = k.kind === 'transition' ? readAssembleCheckForMaster(dir, k) : null;
   const stage = QC_STAGES.includes(k.stage) ? k.stage : DEFAULT_QC_STAGE;
-  const required = modern ? ['video-qc'] : requiredQcRoutes(shot, stage);
+  const required = modern ? ['video-qc-b'] : requiredQcRoutes(shot, stage);
   // 脸部特写的候选版只过了 video-qc：选它当定稿后要按 final 重出包、两路都验，才算这一镜过。
   const finalReviewRequired = Boolean(shot.face_closeup) && stage === 'candidate';
   const base = {
@@ -1981,11 +1981,11 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
 
   const validByRoute = new Map();
   for (const r of records) if (r.valid) validByRoute.set(r.route, r);
-  const selected = validByRoute.get('video-qc');
+  const selected = validByRoute.get(required[0]);
   if (selected && (modern || selected.crew || digests)) {
     try {
       if (!selected.crew || !digests?.qc || (!registering && !digests.lead)) throw new Error('缺少验收回执');
-      base.crew = checkCrew(digests, selected.crew);
+      base.crew = checkCrew(digests, selected.crew, modern);
     } catch (err) {
       return write({ ...base, result: 'invalid', valid: false, invalid_reason: 'NOT_INDEPENDENT', reason: err.message, defects: [], needs_human: [], trust: {} });
     }
@@ -2047,8 +2047,8 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   }
 
   const needsHuman = [];
-  if (required.includes('video-qc-b')) {
-    const first = validByRoute.get('video-qc')?.model_readback;
+  if (required.length > 1 && required.includes('video-qc-b')) {
+    const first = validByRoute.get(required[0])?.model_readback;
     const second = validByRoute.get('video-qc-b')?.model_readback;
     if (isReadbackKnown(first) && normalizeModel(first) === normalizeModel(second)) {
       needsHuman.push({ item: 'same_verifier', label: '待你看', reason: '两位验片员读回同一模型，需人工复核', crops: cropsFor(k, k.pack_dir) });
@@ -2059,9 +2059,9 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
     // 本镜必须的路由 ∩ 该考卷要求的路由，每一位的读回模型都要和考试时一致
     const examRoutes = suiteConfig(check, manifestSuites[check] || {}).required_routes || ['video-qc'];
     const both = required.filter((r) => examRoutes.includes(r));
-    const routes = both.length > 0 ? both : ['video-qc'];
+    const routes = both.length > 0 ? both : [required[0]];
     const states = routes.map((route) =>
-      resolveTrustForCheck(trustState, check, { route, modelReadback: validByRoute.get(route)?.model_readback }),
+      resolveTrustForCheck(trustState, check, { modern, manifestSuite: manifestSuites[check], route, modelReadback: validByRoute.get(route)?.model_readback }),
     );
     const bad = states.find((s) => s.status !== 'trusted');
     trust[check] = bad ? 'untrusted' : 'trusted';

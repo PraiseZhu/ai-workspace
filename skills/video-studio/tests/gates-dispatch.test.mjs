@@ -962,3 +962,82 @@ test('#478 未验签的开拍记录不能取消旧片双路验片', () => {
     assert.deepEqual(JSON.parse(r.stdout).required_routes, ['video-qc', 'video-qc-b']);
   } finally { e.cleanup(); }
 });
+
+test('#521 签完开拍定稿，Neon 制作只交 Muse 验片，由 Astra 复核', t => {
+  const e = setupVisionEnv();
+  t.after(e.cleanup);
+  const signing = createTestSigningEnv(join(e.root, 'skills'), e.env);
+  cpSync(new URL('../config/defects.json', import.meta.url), join(signing.sandboxRoot, 'config/defects.json'));
+  for (const file of ['sync/video-routes.json', 'skills/approve-exec/scripts/lib/seat-check.mjs']) {
+    cpSync(new URL('../../../' + file, import.meta.url), join(e.root, file));
+  }
+  const run = (...args) => signing.runVs([...args, '--film', e.filmDir, '--json'], signing.envVerify);
+  const ok = r => { assert.equal(r.status, 0, r.stdout + r.stderr); return JSON.parse(r.stdout); };
+  const film = join(e.filmDir, 'film.json');
+  writeFileSync(film, JSON.stringify({ ...readJson(film), canary_version: 1 }));
+  const orders = join(e.filmDir, 'orders.jsonl');
+  const collected = readFileSync(orders);
+  writeFileSync(orders, '');
+  const pack = join(e.filmDir, 'review/pack');
+  mkdirSync(pack, { recursive: true });
+  writeSyntheticPng(join(pack, 'board.png'), 1920, 1080, 'board');
+  const req = ok(run('gate', 'request', '--gate', 'g0', '--pack', pack, '--video-model', 'minimax-h3'));
+  ok(signing.runVs(['gate', 'sign', '--request', req.request_path, '--decision', 'pass', '--words', '同意开拍', '--json'], signing.envSign));
+  writeFileSync(orders, collected);
+  const receipt = (session_id, harness, model) => ({ ok: true, session_id, current_route: { harness, model } });
+  const file = join(e.root, 'digests.json');
+  const digests = { make: receipt('a', 'acp', 'gemini-4-neon') };
+  writeFileSync(file, JSON.stringify(digests));
+  const maker = ok(run('dispatch', 'make'));
+  assert.equal(maker.model_group, 'video-make');
+  assert.deepEqual(maker.allowed_readbacks, ['acp/gemini-4-neon']);
+  const tpl = ok(run('dispatch', 'qc', '--digests', file));
+  assert.deepEqual(tpl.allowed_readbacks, ['pi/muse-ember-1.1']);
+  assert.equal(tpl.create_worker.model_group, 'video-qc-b');
+  const qc = (sub, ...args) => run('qc', sub, '--shot', 'S06', '--attempt', '1', ...args);
+  const manifestPath = join(e.libDir, 'data/exam-manifest.json');
+  const manifest = readJson(manifestPath);
+  manifest.suites['likeness-synth-series'] = { defect: 'character_drift', items: manifest.suites.hands.items };
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const trustPath = join(e.libDir, 'data/trust.json');
+  writeFileSync(trustPath, JSON.stringify({ schema: 1, suites: { grain: { kind: 'program', status: 'trusted' } } }));
+  for (const suite of ['hands', 'likeness-synth-series']) {
+    const pack = ok(run('exam', 'pack', '--role', 'qc', '--suite', suite));
+    const key = readJson(join(e.libDir, 'data/qc-keys/exam', suite, pack.pack_id + '.json'));
+    const sheet = join(e.root, 'sheet.json');
+    const type = suite === 'hands' ? 'hands_count' : '错主体';
+    writeFileSync(sheet, JSON.stringify({ schema: 1, pack_id: key.pack_id, items: key.items.map(k => ({
+      id: k.id, code: k.code, hands: [], defects: k.has_defect ? [{ type, note: '' }] : [], pass: !k.has_defect,
+    })) }));
+    const grade = model => run('exam', 'grade', '--suite', suite, '--vision', sheet,
+      '--verifier-model', model, '--route', 'video-qc-b');
+    assert.match(grade('gemini-helium').stdout, /INVALID_VIDEO_ROUTE/);
+    const result = ok(grade('meta/muse-ember-1.1'));
+    assert.equal(result.status, 'trusted');
+    assert.equal(result.suite_status, 'untrusted', '旧片双路总成绩仍缺一席');
+  }
+  ok(qc('pack', '--kind', 'keyframe'));
+  const vision = join(e.root, 'vision.json');
+  writeFileSync(vision, JSON.stringify(perfectVision(readJson(keyPath(e.libDir, 'synth-film', 'S06', 1)))));
+  writeFileSync(join(e.filmDir, 'qc/S06/v1/program.json'), JSON.stringify({
+    schema: 1, shot: 'S06', attempt: 1, kind: 'keyframe', pass: true, auto_pass: true, defects: [], suspicious_frames: [],
+  }));
+  const record = (harness, model) => {
+    digests.qc = receipt('b', harness, model);
+    writeFileSync(file, JSON.stringify(digests));
+    return qc('record', '--vision', vision, '--digests', file, '--verifier-model', model, '--route', 'video-qc-b');
+  };
+  assert.notEqual(record('acp', 'gemini-helium').status, 0);
+  assert.equal(ok(record('pi', 'muse-ember-1.1')).report.result, 'pending');
+  digests.lead = receipt('c', 'codex', 'gpt-6.3-astra');
+  writeFileSync(file, JSON.stringify(digests));
+  const report = ok(qc('report', '--digests', file));
+  assert.deepEqual(report.required_routes, ['video-qc-b']);
+  assert.equal(report.result, 'pass', JSON.stringify(report));
+  manifest.suites.hands.items.push({ ...manifest.suites.hands.items[0], id: 'unseen' });
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const stale = qc('report', '--digests', file);
+  assert.match(stale.stdout, /"hands":\s*"untrusted"/);
+  const retry = run('qc', 'pack', '--shot', 'S06', '--attempt', '2', '--kind', 'keyframe');
+  assert.match(retry.stdout, /CANARY_UNTRUSTED/);
+});
