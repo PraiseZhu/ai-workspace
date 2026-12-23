@@ -1084,12 +1084,13 @@ export function buildQcPack({
   const keyDir = shotKeyDir(libDir, dir, shotId, att);
   const keyPath = join(keyDir, 'key.json');
   assertPackOutsideKeys(packDir, libDir);
-  if (existsSync(packDir) || existsSync(keyPath)) {
+  const reportPath = join(dirname(packDir), 'report.json');
+  if (existsSync(packDir) || existsSync(keyPath) || existsSync(reportPath)) {
     if (!force) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'PACK_EXISTS',
-        `这一镜第 ${att} 次的验片包已存在：${packDir}（确认重出请加 --force，旧包作废）`,
+        `这一镜第 ${att} 次的验片包或报告已存在：${packDir}（确认重出请加 --force，旧包作废）`,
       );
     }
   }
@@ -1177,7 +1178,6 @@ export function buildQcPack({
   } catch (err) {
     if (!strict || !(err instanceof VsError)) throw err;
     const reason = suite + ' 专项对照题不可用，转人工：' + err.message;
-    const reportPath = join(attemptDir(dir, shotId, att), 'report.json');
     if (!existsSync(keyPath) && !existsSync(reportPath)) {
       mkdirSync(attemptDir(dir, shotId, att), { recursive: true });
       const report = { schema: REPORT_SCHEMA, shot: shotId, kind, attempt: att, valid: false,

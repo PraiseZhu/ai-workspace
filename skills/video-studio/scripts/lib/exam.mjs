@@ -776,6 +776,7 @@ export function suiteForDefect(defect, film) {
   if (lower === 'motion') return { suite: 'motion', defect: 'motion_distortion' };
   if (lower === 'likeness') return { suite: likenessSuiteForFilm(film), defect: 'character_drift' };
   const id = defectIdOf(raw);
+  if (id === 'props_continuity') return { suite: 'props', defect: id };
   if (id === 'hands_count') return { suite: 'hands', defect: id };
   if (id === 'grain') return { suite: 'grain', defect: id };
   if (['flash', 'jump', 'motion_distortion', 'av_sync'].includes(id)) return { suite: 'motion', defect: id };
@@ -880,6 +881,9 @@ export function escapeAdd({ filmDir, shotId, file, frame, defect, words, env = p
   const paths = libPaths(libDir);
   const manifest = readManifest(libDir);
   const existing = manifest.suites[suite];
+  if (existing?.pair_version || Object.hasOwn(patterns, suite)) {
+    throw new VsError(3, 'PAIR_REQUIRED', '专项卷不能单题回灌，请按同一分集的一对基准图和缺陷图登记：' + suite);
+  }
   const cfg = suiteConfig(suite, existing || {});
   const srcSha = sha256File(src);
   const stamp = new Date().toISOString();
@@ -1086,7 +1090,8 @@ function independent(a, b) {
   return ids.every(isReadbackKnown) && normalizeModel(ids[0]) !== normalizeModel(ids[1]);
 }
 
-export function relabelExam({ suite, item, reviews, env }) {
+export function relabelExam({ suite: suiteArg, item, reviews, env }) {
+  const suite = normalizeSuiteName(suiteArg);
   const lib = resolveVideoLibraryDir({ env });
   const manifest = readManifest(lib);
   const s = getSuite(manifest, suite);

@@ -178,3 +178,5 @@ vs.mjs escape add --film <目录> --shot <镜头号> --file <图或视频> [--fr
 两位验片员各自用 `exam pack --role qc --suite props --split calibration` 和 `--split holdout` 独立答卷，按原 exam grade 命令登记真实模型。每路每集召回率须为 100%，误报最多 1，两个模型须不同。两集都过才有资格，留出集不参与日常抽题。旧版未分集卷仍按整卷核验。
 
 复标用 `exam relabel --suite hands --item 题号 --reviews 双路.json`。输入数组两项，route 分别为 video-qc、video-qc-b，填实际 model、原图 sha256、布尔 has_defect 和 visible_roots。任一路看不清指根、结果与原标不符或两路分歧，题目标为 quarantined，成对题连同配对题退出新卷。保留复标记录、原标签、文件和历史成绩。返修用 `repair plan --defects 项目词表.json` 指定完整扩展表。
+
+成对专项卷不接受 `escape add` 单图回灌（`PAIR_REQUIRED`），请按相同分集的一对基准图和缺陷图登记。转人工后重出包时，使用新尝试号或明确指定 `--force`。强制重出成功时，原报告保留在 `superseded/`。

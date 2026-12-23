@@ -483,3 +483,25 @@ test('#487 新片锁类，旧片显式指定仍可用，缺资格转人工', t =
   assert.equal(existsSync(join(dir,'pack')), false);
   assert.equal(readJson(keyPath(e.libDir,'synth-film','S06',1)).pack_id,old.pack_id);
 });
+
+test('#487 缺题转人工后同次重出必须明确强制且保留旧报告', t => {
+  const e = setupVisionEnv();
+  t.after(e.cleanup);
+  const film = join(e.filmDir,'film.json');
+  const old = readJson(film);
+  writeFileSync(film, JSON.stringify({ ...old, canary_version: 1 }));
+  const args = ['qc','pack','--film',e.filmDir,'--shot','S06','--attempt','1','--kind','keyframe','--json'];
+  assert.equal(runVs(args,e.env).status, 2);
+  const dir = join(e.filmDir,'qc','S06','v1');
+  const report = join(dir,'report.json');
+  const original = readFileSync(report,'utf8');
+  assert.equal(JSON.parse(original).result, 'needs_human');
+  const retry = runVs(args,e.env);
+  assert.equal(retry.status, 3);
+  assert.match(retry.stderr+retry.stdout, /PACK_EXISTS/);
+  assert.equal(readFileSync(report,'utf8'),original);
+  writeFileSync(film,JSON.stringify(old));
+  packKeyframe(e,['--force']);
+  assert.equal(existsSync(report),false);
+  assert.equal(readFileSync(join(dir,'superseded','unknown','report.json'),'utf8'),original);
+});
