@@ -36,6 +36,7 @@ import {
   frameWithCode,
   isInsidePath,
   isReadbackKnown,
+  normalizeModel,
   loadImage,
   newCodes,
   newPackId,
@@ -196,7 +197,7 @@ export function resolveTrustForCheck(trust, check, { route, modelReadback } = {}
   if (!isReadbackKnown(modelReadback)) {
     return { status: 'untrusted', reason: `读不回 ${route} 的实际模型，无法确认和考试时（${byRoute.model_readback}）一致` };
   }
-  if (readbackName(modelReadback) !== readbackName(byRoute.model_readback)) {
+  if (normalizeModel(readbackName(modelReadback)) !== normalizeModel(readbackName(byRoute.model_readback))) {
     return {
       status: 'untrusted',
       reason: `读回模型 ${modelReadback} 和考试时记的 ${byRoute.model_readback} 不同，直到重考前按未考过处理`,
