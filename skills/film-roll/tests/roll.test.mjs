@@ -31,7 +31,7 @@ test('合并门禁逐项拒绝缺失、串段、同模型或同执行器', () =>
     reply:{type:'reply',segment:'1',card:'a',message_id:'sample',decision:'通过'}};
   assert(mergeVideo(input));
   for (const key of ['local','qc','reply']) assert.throws(() => mergeVideo({...input,[key]:null}));
-  for (const override of [{segment:'2'},{card:'b'},{decision:'要改'}])
+  for (const override of [{segment:'2'},{message_id:'   '},{card:'b'},{decision:'要改'}])
     assert.throws(() => mergeVideo({...input,reply:{...input.reply,...override}}),/本段未确认/);
   for (const override of [{context:'other'},{head:'b'.repeat(40)},{state:'pending'}])
     assert.throws(() => mergeVideo({...input,local:{...input.local,...override}}),/本机检查/);
@@ -49,7 +49,7 @@ test('视频声明与任务头解析一致，兼容注释和冒号', () => {
   }
 });
 
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { run } from '../../film-board/scripts/lib/flow.mjs';
@@ -60,7 +60,7 @@ import { prepare } from '../../video-studio/scripts/lib/deliver.mjs';
 import { sha256File } from '../../video-studio/scripts/lib/film.mjs';
 
 const noVideo = ['ffmpeg','ffprobe'].some(cmd => spawnSync(cmd,['-version']).status !== 0);
-function fixture(t) {
+function fixture(t, count = 1) {
   mkdirSync('_tmp',{recursive:true});
   const dir = mkdtempSync(resolve('_tmp','roll-'));
   t.after(() => rmSync(dir,{recursive:true,force:true}));
@@ -75,7 +75,9 @@ function fixture(t) {
     ff('color=c='+color+':s=64x64','-frames:v','1',file);
     return {file,final:true};
   });
-  run('preview',board,{shots:[{id:'S01',scene:'A',action:'色块移动',seconds:10,lines:[],images,audio}]});
+  run('preview',board,{shots:Array.from({length:count}, (_, i) => ({
+    id:'S0' + (i+1), scene:'A', action:'色块移动', seconds:10/count, lines:[], images, audio,
+  }))});
   run('approve',board,{approved:true,record:'模拟确认',version:1});
   const manifest = (kind, labels = ['正面']) => {
     const folder = join(dir,kind);
@@ -95,7 +97,7 @@ test('开单标题直接供主控和分段会话使用，缺代号或图数不�
   const {input,manifest} = fixture(t);
   const titles = [];
   open(input,(path,data,method) => {
-    if (!data) return method === 'pages' ? [[]] : {private:true};
+    if (!data) return method === 'pages' ? [[]] : {private:true,full_name:input.repo};
     if (data.title) titles.push(data.title);
     return {number:1,id:2};
   });
@@ -123,7 +125,7 @@ test('预览按最新裁帧回执拼接，压缩版不进入交付包',{skip:noV
   mkdirSync(join(dir,'delivery'));
   ff('color=c=blue:s=64x64:d=1',join(dir,'delivery','final.mp4'));
   const final = {video:'delivery/final.mp4',sha256:sha256File(join(dir,'delivery','final.mp4'))};
-  const plan = prepare(dir,{final,user:'me',messages:[{role:'user',private:true,sender:'me',device:'phone',platform:'phone'}]});
+  const plan = prepare(dir,{final,user:'me',messages:[{role:'user',private:true,sender:'me',device:'phone',platform:'phone'}]}, {VIDEO_STUDIO_STATE_DIR:join(dir,'state')});
   assert.equal(sha256File(plan.video),plan.sha256);
   assert.deepEqual(readdirSync(join(dir,'delivery')),['final.mp4']);
 });
@@ -131,7 +133,7 @@ test('预览按最新裁帧回执拼接，压缩版不进入交付包',{skip:noV
 test('查重只匹配同代号同版本的任务，忽略 PR 和相似标题',{skip:noVideo},t=>{
   const {input} = fixture(t);
   const attempt = existing => open({...input,code:'cat'}, (path,data,mode) => {
-    if (!data) return mode === 'pages' ? [[],existing] : {private:true};
+    if (!data) return mode === 'pages' ? [[],existing] : {private:true,full_name:input.repo};
     return {number:1,id:2};
   });
   for (const title of ['[总] 视频开拍：my-cat v1','[总] 视频开拍：cat v10']) {
@@ -141,4 +143,69 @@ test('查重只匹配同代号同版本的任务，忽略 PR 和相似标题',{s
   for (const title of ['[总] 视频开拍：cat v1','[筹备] cat v1','cat v1','第1段:cat v1']) {
     assert.throws(() => attempt([{title}]),/已开单/);
   }
+});
+
+import { assets } from '../../video-studio/scripts/lib/assets.mjs';
+
+test('跨目录分镜和异尺寸草稿拼接后，手机预览不改变素材清单', {skip:noVideo}, async t => {
+  const {dir, board, ff} = fixture(t, 2);
+  const film = join(dir, 'films/demo');
+  mkdirSync(film, {recursive:true});
+  mkdirSync(join(dir, 'lab'));
+  const rows = [];
+  for (const [shot, size, sar] of [['S01','854x480','1'], ['S02','848x480','4/3']]) {
+    const path = shot + '.mp4';
+    ff('color=c=blue:s=' + size + ':d=1', '-vf', 'setsar=' + sar, join(film, path));
+    rows.push({type:'order', phase:'draft', shot, order_id:shot, segment:'1'},
+      {type:'collect', order_id:shot, files:[{path, sha256:sha256File(join(film,path))}]},
+      {type:'note', phase:'draft', shot});
+  }
+  const ledger = join(film, 'orders.jsonl');
+  const save = () => writeFileSync(ledger, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+  save();
+  const preview = await previewSegment(film, board, '1');
+  assert.doesNotMatch(readFileSync(ledger,'utf8'), /\.\.\//);
+  const stream = JSON.parse(execFileSync('ffprobe', ['-v','error','-show_streams','-of','json',join(film,preview.video)])).streams[0];
+  assert.equal(stream.sample_aspect_ratio, '1:1');
+  assert.equal(Number(stream.duration), 2);
+  for (const image of preview.images) assert.equal(sha256File(join(film,image.file)), image.sha256);
+  assert.ok((await assets(dir, 'record')).ok);
+  const state = join(dir, 'state');
+  const plan = prepare(film, {segment:'1', user:'me', messages:[
+    {role:'user', private:true, sender:'me', device:'mobile', platform:'phone'},
+  ]}, {VIDEO_STUDIO_STATE_DIR:state});
+  assert.ok(plan.video.startsWith(state + '/'));
+  assert.equal(sha256File(plan.video), plan.sha256);
+  assert.ok((await assets(dir, 'check')).ok);
+  symlinkSync(join(film,'S01.mp4'), join(film,'link.mp4'));
+  for (const path of ['link.mp4', '../demo/S01.mp4']) {
+    rows[1].files[0].path = path;
+    save();
+    await assert.rejects(previewSegment(film,board,'1'), {ruleCode:'INVALID_ASSET'});
+  }
+});
+
+test('开拍拒绝路径穿越、软链、空白确认、无效比例与仓库错配', {skip:noVideo}, t => {
+  const {input, dir, manifest} = fixture(t);
+  for (const aspect of ['0:0','1:0','0:1'])
+    assert.throws(() => open({...input,spec:{...input.spec, aspect}},assert.fail), /规格/);
+  for (const repo of ['../film','demo/..','./film','demo/.'])
+    assert.throws(() => open({...input,repo},assert.fail), /仓库名/);
+  assert.throws(() => open(input, () => ({private:true,full_name:'demo/other'})), /私有仓/);
+  writeFileSync(join(dir, 'asset'), 'demo');
+  symlinkSync(join(dir,'asset'), join(input.character,'link'));
+  const file = join(input.character,'manifest.json');
+  for (const path of ['../asset','link','asset']) {
+    const data = JSON.parse(readFileSync(file));
+    data.preview.file = path;
+    if (path === 'asset') data.acceptance.reply = '  ';
+    writeFileSync(file, JSON.stringify(data));
+    assert.throws(() => open(input,assert.fail), /角色图/);
+  }
+  manifest('角色');
+  const approved = join(input.board,'approved.json');
+  const data = JSON.parse(readFileSync(approved));
+  data.frames.approval.approved = 'true';
+  writeFileSync(approved,JSON.stringify(data));
+  assert.throws(() => open(input,assert.fail), /关键分镜/);
 });

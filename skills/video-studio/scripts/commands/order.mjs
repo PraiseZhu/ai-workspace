@@ -7,14 +7,17 @@ import {
   failOrder,
   trimOrderClip,
 } from '../lib/orders.mjs';
-import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
+import { EXIT_CODES, VsError, parseCliArgs, expandHome } from '../lib/paths.mjs';
 
-export const summary = '管理付费下单：check / add / collect / trim / fail（orders.jsonl 只追加）';
+export const summary = '管理付费下单：check / add / collect / trim / fail / upgrade / remind / reply（orders.jsonl 只追加）';
 export const usage = [
   'vs.mjs order check --film <目录> --ledger mivo [--est <张数>] [--est-videos <段数>] [--est-sec <秒数>] [--json]',
-  'vs.mjs order add --film <目录> --order <任务号> --shot <镜头号> --step <步骤> --maker-model <模型> [--video-model <视频模型>] [--input <图>] [--input-sha <sha>] [--ref <参考图> ...] [--refs <逗号分隔>] [--bible <设定卡>] [--duration <秒>] [--with-audio] [--edit-video] [--capability <通道>] [--route <通道>] [--version <N>] [--expect-min <分钟>] [--owner <会话>] [--supersedes <原单号>] [--json]',
+  'vs.mjs order add --film <目录> --order <任务号> --shot <镜头号> --step <步骤> --maker-model <模型> [--segment <段号>] [--resolution 480p] [--defect <问题>] [--method <方法>] [--service <服务>] [--input-size <尺寸>] [--lip-sync] [--extend-video] [--audio-input] [--source-video <视频>] [--video-model <视频模型>] [--input <图>] [--input-sha <sha>] [--ref <参考图> ...] [--refs <逗号分隔>] [--bible <设定卡>] [--duration <秒>] [--with-audio] [--edit-video] [--capability <通道>] [--route <通道>] [--version <N>] [--expect-min <分钟>] [--owner <会话>] [--supersedes <原单号>] [--json]',
   'vs.mjs order collect --film <目录> --order <任务号> [--files <路径,…>] [--file <路径> ...] [--route <实际通道>] [--receipt <回执.json>] [--cost <数>] [--json]',
   'vs.mjs order trim --film <目录> --order <视频单号> [--file <原片段>] [--shot <镜头号>] [--start <起始帧，默认 0>] [--end <结束帧，含>] [--out <shots/ 下输出路径>] [--json]',
+  'vs.mjs order upgrade --film <目录> --draft <草稿单号> --order <升档单号> [--json]',
+  'vs.mjs order remind --film <目录> --draft <草稿单号> [--json]',
+  'vs.mjs order reply --film <目录> --reply <回复.json> [--json]',
   'vs.mjs order fail --film <目录> --order <任务号> --reason <原因> [--json]',
 ].join('\n');
 
@@ -49,8 +52,10 @@ export async function run(argv, ctx = {}) {
     process.stdout.write(`${usage}\n`);
     return EXIT_CODES.OK;
   }
-  if (!flags.film) {
-    throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILM', `order ${sub} 需要提供 --film <目录>`);
+  if (Object.entries(flags).some(([key, value]) => Array.isArray(value) && !['ref','refs','file','files'].includes(key)))
+    throw new VsError(2, 'INVALID_ORDER', '单值参数不能重复');
+  if (!flags.film?.trim()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'MISSING_FILM', `order ${sub} 需要提供 --film <目录>`);
   }
 
   const asJson = Boolean(flags.json || ctx.json);
@@ -58,10 +63,13 @@ export async function run(argv, ctx = {}) {
   if (['upgrade','remind','reply'].includes(sub)) {
     const allowed = { upgrade:['draft','order'], remind:['draft'], reply:['reply'] }[sub];
     for (const key of Object.keys(flags)) {
-      if (!['film','json',...allowed].includes(key)) throw Error('不允许覆盖草稿参数 ' + key);
+      if (!['film','json',...allowed].includes(key)) throw new VsError(2, 'INVALID_ORDER', '不允许覆盖草稿参数 ' + key);
     }
-    if (sub === 'reply') flags.reply = JSON.parse(readFileSync(flags.reply, 'utf8'));
-    console.log(JSON.stringify(draftAction(flags.film, sub, flags, Date.now(), {env:ctx.env})));
+    if (sub === 'reply') {
+      try { flags.reply = JSON.parse(readFileSync(expandHome(flags.reply, ctx.env), 'utf8')); }
+      catch { throw new VsError(2, 'INVALID_REPLY', '需要有效的 --reply <回复.json>'); }
+    }
+    console.log(JSON.stringify(draftAction(expandHome(flags.film, ctx.env), sub, flags, Date.now(), {env:ctx.env})));
     return EXIT_CODES.OK;
   }
   if (sub === 'check') {
@@ -151,11 +159,11 @@ export async function run(argv, ctx = {}) {
   if (sub === 'trim') {
     const trimFiles = collectList(flags.file, undefined);
     if (trimFiles.length > 1) {
-      throw new VsError(EXIT_CODES.ERROR, 'TOO_MANY_FILES', 'order trim 一次只裁 1 个片段（--file 只给一个）');
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'TOO_MANY_FILES', 'order trim 一次只裁 1 个片段（--file 只给一个）');
     }
     for (const name of ['start', 'end', 'out', 'shot']) {
       if (Array.isArray(flags[name]) || flags[name] === '') {
-        throw new VsError(EXIT_CODES.ERROR, 'MISSING_FLAG_VALUE', `参数 --${name} 只能给一个有效值`);
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'MISSING_FLAG_VALUE', `参数 --${name} 只能给一个有效值`);
       }
     }
     const res = trimOrderClip(flags.film, {
@@ -190,5 +198,5 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
 
-  throw new VsError(EXIT_CODES.ERROR, 'UNKNOWN_SUBCOMMAND', `order 不支持子动作：${sub}（支持 check|add|collect|trim|fail）`);
+  throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNKNOWN_SUBCOMMAND', `order 不支持子动作：${sub}（支持 check|add|collect|trim|fail）`);
 }

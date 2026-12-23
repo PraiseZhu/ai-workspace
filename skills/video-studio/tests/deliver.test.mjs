@@ -33,3 +33,40 @@ test('送达拒绝非布尔成功、空身份和漏验原片', () => {
   for (const key of ['sha256','original','original_sha256']) assert.throws(() =>
     verifyDelivery({...plan,[key]:''},{...receipt,[key]:''}));
 });
+
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createTempEnv, runVs } from './fixtures/helpers.mjs';
+import { prepare } from '../scripts/lib/deliver.mjs';
+import { sha256File } from '../scripts/lib/film.mjs';
+
+test('送达拒绝空白身份、越界路径以及输入输出链接', t => {
+  const {root, env, stateDir, cleanup} = createTempEnv();
+  t.after(cleanup);
+  const dir = join(root,'film');
+  mkdirSync(dir);
+  const path = join(dir,'sample.mp4');
+  writeFileSync(path,'sample');
+  symlinkSync(path,join(dir,'link'));
+  symlinkSync(dir,join(stateDir,'.previews'));
+  const msg = {role:'user',private:true,platform:'phone',device:'mobile',sender:'me'};
+  assert.throws(() => destination([{...msg,device:' '}],'me'),{exitCode:2});
+  assert.throws(() => destination([{...msg,sender:' '}],' '),{exitCode:2});
+  for (const video of ['link',path,'../film/sample.mp4','sample.mp4'])
+    assert.throws(() => prepare(dir,{user:'me',messages:[msg],final:{video,sha256:sha256File(path)}},env),{ruleCode:'INVALID_ASSET'});
+});
+
+test('五个 CLI 的帮助覆盖分段与升档，业务错误以结构化结果退出', t => {
+  const {env,cleanup} = createTempEnv();
+  t.after(cleanup);
+  for (const [name, pattern] of Object.entries({assets:/record/,deliver:/verify/,'pr-check':/--repo/,assemble:/--board.*--segment/,order:/upgrade.*--draft/})) {
+    const r = runVs([name,'--help'],env);
+    assert.equal(r.status,0,r.stderr);
+    assert.match(r.stdout,pattern);
+  }
+  for (const args of [['deliver','prepare'],['assets','check'],['pr-check'],['assemble','--segment','1'],['order','reply','--film','.']]) {
+    const r = runVs([...args,'--json'],env);
+    assert.equal(r.status,2,r.stdout+r.stderr);
+    assert.doesNotMatch(r.stdout,/INTERNAL_ERROR/);
+  }
+});

@@ -153,3 +153,14 @@ test('命令行支持道具和场景，拒绝覆盖原目录', t => {
     assert.equal(cli().status, 1)
   }
 })
+
+import { png } from '../scripts/lib/trace.mjs'
+
+test('截断的 PNG 头报告格式错误', t => {
+  const { dir } = setup(t)
+  const file = dir + '.png'
+  for (let length = 8; length <= 28; length++) {
+    writeFileSync(file, pixel(1).subarray(0, length))
+    assert.throws(() => png(file), { ruleCode: 'INVALID_PNG', exitCode: 2 })
+  }
+})

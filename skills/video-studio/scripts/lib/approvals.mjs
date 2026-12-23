@@ -759,15 +759,34 @@ export function leadDecision(dir, { decision, actor, basis, env, pubPath, config
     throw new VsError(2, 'INVALID_DECISION', '需要有效开拍批准、决定类型、主控和依据');
   const row = { decision, actor, basis, at: new Date().toISOString(), start: sha256Json(start.payload),
     scope_sha256: computeScope(dir).scope_sha256 };
-  appendFileSync(join(dir, 'lead-decisions.jsonl'), JSON.stringify(row) + '\n');
+  const { path, separator } = readDecisions(dir);
+  appendFileSync(path, separator + JSON.stringify(row) + '\n', {
+    flag: fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW,
+  });
   return row;
 }
 
-function coversScope(dir, start, scope) {
+function readDecisions(dir) {
   const path = join(dir, 'lead-decisions.jsonl');
-  if (!existsSync(path)) return false;
-  const row = readFileSync(path, 'utf8').trim().split('\n').filter(line => line.trim()).map(line => JSON.parse(line))
-    .findLast(d => d.decision === 'scope');
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return { path, rows: [], separator: '' };
+  if (!stat.isFile() || stat.nlink !== 1)
+    throw new VsError(2, 'INVALID_DECISIONS', 'lead-decisions.jsonl 不能是链接或特殊文件');
+  const raw = readFileSync(path, 'utf8');
+  const rows = [];
+  for (const [index, line] of raw.split('\n').entries()) {
+    if (!line.trim()) continue;
+    let row;
+    try { row = JSON.parse(line); } catch {}
+    if (typeof row?.decision !== 'string' || typeof row.actor !== 'string' || typeof row.basis !== 'string')
+      throw new VsError(2, 'INVALID_DECISIONS', 'lead-decisions.jsonl 第 ' + (index + 1) + ' 行损坏');
+    rows.push(row);
+  }
+  return { path, rows, separator: raw && !raw.endsWith('\n') ? '\n' : '' };
+}
+
+function coversScope(dir, start, scope) {
+  const row = readDecisions(dir).rows.findLast(d => d.decision === 'scope');
   return row?.start === start && row.scope_sha256 === scope && row.actor?.trim() && row.basis?.trim() && Number.isFinite(Date.parse(row.at));
 }
 

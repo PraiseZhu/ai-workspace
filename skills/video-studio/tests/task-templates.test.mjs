@@ -36,8 +36,7 @@ test('四份视频模板通过任务解析及开单、转正式检查', t => {
     toScope(part('范围'), ref);
     parseDeps(part('依赖'), repo, ref);
     assert.match(body, /执行类型 视频/);
-    // #479 放行前只替换类型，保留其余首行原样。
-    const header = parseHeader(splitSections(body.replace('执行类型 视频', '执行类型 逻辑')), repo);
+    const header = parseHeader(splitSections(body), repo);
     if (i) assert.equal(header.parent, repo + '#1');
   }
   const pr = join(tmp.root, 'pr.md');

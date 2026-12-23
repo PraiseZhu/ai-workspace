@@ -1,7 +1,7 @@
-import assert from 'node:assert/strict';
+import { checkedFile } from './assets.mjs';
 import { readOrders, appendOrderRecord } from './audit.mjs';
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, readdirSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { readFilm, readJsonFile, readShots, sha256File, toPosixRel } from './film.mjs';
 import { countPassthroughFrames, probeMedia, runFfmpegCommand } from './frames.mjs';
@@ -707,35 +707,60 @@ export function assembleFilm({
 // 分段预览只从当前草稿回执取片，按已定分镜顺序拼接。
 export async function previewSegment(dir, board, segment) {
   const { run: checkBoard } = await import('../../../film-board/scripts/lib/flow.mjs');
-  checkBoard('check', board);
+  checkedFile(dir, 'orders.jsonl');
+  checkedFile(board, 'approved.json');
+  checkedFile(board, 'pick.json');
+  checkedFile(board, 'board/board.json');
+  for (const name of readdirSync(join(board, 'board'))) checkedFile(board, 'board/' + name);
+  try { checkBoard('check', board); }
+  catch { throw new VsError(2, 'INVALID_BOARD', '请核对分镜及批准记录'); }
+  function requirePreview(ok, message) {
+    if (!ok) throw new VsError(2, 'INVALID_PREVIEW', message);
+  }
   const approved = readJsonFile(join(board, 'approved.json'));
   const group = approved.segments.data[Number(segment) - 1];
-  assert(group && /^[1-9]\d*$/.test(segment), '分段编号无效');
+  requirePreview(group && /^[1-9]\d*$/.test(segment), '分段编号无效');
   const rows = readOrders(dir);
   const images = [];
   const drafts = [];
   const inputs = [];
   const filters = [];
+  let size;
   for (const shot of group.ids) {
-    const draft = rows.findLast(r => r.phase === 'draft' && r.shot === shot);
-    assert(draft && draft.segment === segment, '缺少本段草稿 ' + shot);
-    const receipt = rows.findLast(r => r.source === 'trim' && r.order_id === draft.order_id)
+    const draft = rows.findLast(r => r.type === 'order' && r.phase === 'draft' && r.shot === shot);
+    requirePreview(draft && draft.segment === segment, '缺少本段草稿 ' + shot);
+    const receipt = rows.findLast(r => ['collect', 'trim'].includes(r.type) && r.source === 'trim' && r.order_id === draft.order_id)
       ?? rows.find(r => r.type === 'collect' && r.order_id === draft.order_id);
-    const file = receipt?.files[0];
-    assert(file && sha256File(resolve(dir, file.path)) === file.sha256, '草稿未收取或已变更');
-    inputs.push('-i', resolve(dir, file.path));
-    filters.push('[' + drafts.length + ':v]setpts=PTS-STARTPTS[v' + drafts.length + ']');
+    const file = receipt?.files?.[0];
+    const path = checkedFile(dir, file?.path);
+    requirePreview(sha256File(path) === file.sha256, '草稿未收取或已变更');
+    if (!size) {
+      const { video } = probeMedia(path);
+      requirePreview(video?.display_width && video.display_height, '草稿缺视频轨');
+      size = [video.display_width, video.display_height].map(n => Math.ceil(n / 2) * 2).join(':');
+    }
+    inputs.push('-i', path);
+    const index = drafts.length;
+    filters.push('[' + index + ':v:0]setpts=PTS-STARTPTS,scale=' + size +
+      ':force_original_aspect_ratio=decrease,pad=' + size + ':(ow-iw)/2:(oh-ih)/2:black,setsar=1[v' + index + ']');
     drafts.push(draft.order_id);
     const frame = approved.frames.data.find(f => f.id === shot);
-    images.push(...frame.images.map(i => join(board, 'board', i.file)));
+    images.push(...frame.images);
   }
   const card = randomBytes(16).toString('hex');
-  const video = join(dir, 'preview-' + card + '.mp4');
+  const video = checkedFile(dir, 'preview-' + card + '.mp4', { optional: true });
   const concat = drafts.map((_, i) => '[v' + i + ']').join('') + 'concat=n=' + drafts.length + ':v=1:a=0[out]';
   runFfmpegCommand('ffmpeg', ['-v','error','-n',...inputs,'-filter_complex',[...filters,concat].join(';'),
     '-map','[out]','-c:v','libx264','-pix_fmt','yuv420p',video]);
   const preview = {type:'preview', card, segment, drafts, video:basename(video), sha256:sha256File(video),
-    images:images.map(file => ({file:relative(dir,file),sha256:sha256File(file)}))};
+    images:images.map((image, index) => {
+      const source = checkedFile(join(board, 'board'), image.file);
+      const file = 'preview-' + card + '-' + index + extname(image.file);
+      const target = checkedFile(dir, file, { optional: true });
+      copyFileSync(source, target, constants.COPYFILE_EXCL);
+      requirePreview(sha256File(target) === image.sha256, '分镜已变更');
+      return { file, sha256: image.sha256 };
+    })};
   appendOrderRecord(dir, preview);
   return preview;
 }
