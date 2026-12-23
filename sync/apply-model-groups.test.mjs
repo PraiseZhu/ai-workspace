@@ -95,7 +95,7 @@ const ALL_IDS = [
 ];
 const VIDEO = loadVideoRoutesSpec(REPO_ROOT);
 const VIDEO_IDS = [
-  'video-lead', 'video-make', 'video-qc',
+  'video-lead', 'video-make', 'video-qc', 'video-qc-b',
 ];
 
 // The user's own route on M3 MAX / M4 PRO, copied as it is stored by Cindy.
@@ -292,11 +292,15 @@ test('a source on the target device itself is written without agentDeviceId', ()
 
 const sourceKey = (c) => `${c.model}@${c.at ?? '-'}/${c.providerId}${c.effort ? `:${c.effort}` : ''}`;
 
-test('#380/#429 security invariants: Claude pinned on BUILD and pooled on leads; zero xd Claude; zero art-cindy; at least two distinct sources except IM and GPT-only', () => {
+test('#380/#429 security invariants: Claude pinned on BUILD and pooled on leads; zero xd Claude; zero art-cindy; at least two distinct sources except IM, GPT-only and legacy QC B', () => {
   const routes = [...SPEC.routes, ...VIDEO.routes];
   for (const { id, candidates } of routes) {
     const distinct = new Set(candidates.map((c) => [c.model, c.providerId, c.at].join('@')));
-    assert.ok(distinct.size >= (['praise-im', 'praise-write-gpt'].includes(id) ? 1 : 2), id);
+    if (id === 'video-qc-b') {
+      assert.equal(candidates.length, 1, 'Legacy QC B must stop when Muse is unavailable');
+    } else {
+      assert.ok(distinct.size >= (['praise-im', 'praise-write-gpt'].includes(id) ? 1 : 2), id);
+    }
     for (const c of candidates) {
       assert.notEqual(c.providerId, 'art-cindy', `${id} must not reference removed art-cindy gateway`);
       if (c.providerId === 'xd') {
@@ -829,7 +833,7 @@ test('apply-harness-live writes the device routes when called with a device', (t
   assert.equal(res.modelGroups.results[0].action, 'updated');
   const stored = JSON.parse(readFileSync(join(ownerDir, 'model-groups.json'), 'utf8'));
   assert.deepEqual(stored.routes.at(-1), LEAD_AGENT);
-  // PraiseZhu/ai-workspace#268: M4 PRO also takes the 3 video-* routes before IM
+  // PraiseZhu/ai-workspace#268: M4 PRO also takes the 4 video-* routes before IM
   assert.deepEqual(
     stored.routes.slice(0, -1).map((r) => r.id),
     [...ALL_IDS.slice(0, -1), ...VIDEO_IDS, 'praise-im'],
@@ -1056,14 +1060,14 @@ const SRC_ROUTE = {
   candidates: [{ agentKind: 'codex', providerId: 'custom-gateway', model: 'gpt-6.2-sol', agentDeviceId: DEV['M4 PRO'] }],
 };
 
-test('video definition: 3 routes, all video-, every source on the vision-verified list', () => {
+test('video definition: 4 routes, all video-, every source on the vision-verified list', () => {
   assert.equal(validateVideoRoutesSpec(VIDEO, SPEC), true);
   assert.equal(VIDEO.routeIdPrefix, 'video-');
   assert.deepEqual(VIDEO.routes.map((r) => r.id), VIDEO_IDS);
-  assert.deepEqual(VIDEO.routes.map(r => r.name), ['🎬 Film · Director', '🎬 Film · Shoot', '🎬 Film · QC']);
+  assert.deepEqual(VIDEO.routes.map(r => r.name), ['🎬 Film · Director', '🎬 Film · Shoot', '🎬 Film · QC', '🎬 Film · QC B']);
   assert.deepEqual(
     VIDEO.routes.map((r) => `${r.id}:${r.effort}`),
-    ['video-lead:xhigh', 'video-make:medium', 'video-qc:high'],
+    ['video-lead:xhigh', 'video-make:medium', 'video-qc:high', 'video-qc-b:xhigh'],
   );
   assert.ok(VIDEO.routes.every((r) => r.strategy === 'order'));
   // 2026-12-16 user: the whole video studio runs on M4 PRO only
@@ -1192,11 +1196,11 @@ test('video definition: rejects persistent or ultra, an unverified source, a pra
   assert.equal(mutate((v) => { v.devices['m4-pro'] = ['video-qc']; })(), true);
 });
 
-test('video definition: video-qc share no model with the first video-make source', () => {
+test('video definition: QC routes share no model with the first video-make source', () => {
   const byId = Object.fromEntries(VIDEO.routes.map((r) => [r.id, r]));
   const directorFirst = byId['video-make'].candidates[0].model;
   assert.equal(directorFirst, 'gpt-6.3-astra');
-  for (const id of ['video-qc']) {
+  for (const id of ['video-qc', 'video-qc-b']) {
     assert.equal(byId[id].independentOf, 'video-make', id);
     assert.ok(byId[id].candidates.every((c) => c.model !== directorFirst), id);
   }
@@ -1223,6 +1227,7 @@ test('#478 video routes table', () => {
     'video-lead': ['xhigh', ['claude-opus-5-6@US-Linux/anthropic:high', NEON]],
     'video-make': ['medium', [SUB, NEON]],
     'video-qc': ['high', [`${HELIUM}:xhigh`, `${EMBER}:max`]],
+    'video-qc-b': ['xhigh', [EMBER]],
   };
   assert.deepEqual(VIDEO.routes.map((r) => r.id), Object.keys(TABLE));
   for (const route of VIDEO.routes) {
@@ -1245,7 +1250,7 @@ test('#478 video routes table', () => {
   assert.ok(VIDEO.visionVerified.includes('meta/muse-ember-1.1@M4 PRO'));
 });
 
-test('video apply: M4 PRO gets 3 video-* before IM, Lead Agent and src: routes kept after them; second run unchanged', (t) => {
+test('video apply: M4 PRO gets 4 video-* before IM, Lead Agent and src: routes kept after them; second run unchanged', (t) => {
   const file = writeModelGroups(t, [LEAD_AGENT, OLD_REVIEW, SRC_ROUTE]);
   const first = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file] });
   assert.equal(first.device, 'm4-pro');
@@ -1271,6 +1276,15 @@ test('video apply: M4 PRO gets 3 video-* before IM, Lead Agent and src: routes k
     effort: 'medium',
     note: VIDEO.routes.find(r => r.id === 'video-make').note,
   });
+  assert.deepEqual(byId['video-qc-b'], {
+    id: 'video-qc-b',
+    name: '🎬 Film · QC B',
+    note: '只给在制旧片的第二位验片员用，旧片全部收尾后删除',
+    strategy: 'order',
+    effort: 'xhigh',
+    candidates: [{ agentKind: 'pi', providerId: 'xd', model: 'meta/muse-ember-1.1' }],
+  });
+
   assert.deepEqual(
     byId['video-qc'].candidates.map((c) => [c.model, c.agentDeviceId]),
     [

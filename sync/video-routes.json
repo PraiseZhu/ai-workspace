@@ -83,6 +83,22 @@
           "effort": "max"
         }
       ]
+    },
+    {
+      "id": "video-qc-b",
+      "name": "🎬 Film · QC B",
+      "note": "只给在制旧片的第二位验片员用，旧片全部收尾后删除",
+      "strategy": "order",
+      "effort": "xhigh",
+      "independentOf": "video-make",
+      "candidates": [
+        {
+          "agentKind": "pi",
+          "providerId": "xd",
+          "model": "meta/muse-ember-1.1",
+          "at": "M4 PRO"
+        }
+      ]
     }
   ]
 }
