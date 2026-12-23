@@ -1154,12 +1154,18 @@ function timestamp(value) {
 function checkReply(rows, card, reply) {
   const replies = rows.filter(r => r.type === 'reply');
   const sameMessage = replies.filter(r => r.message_id === reply.message_id);
-  requireOrder(!replies.some(r => r.card === card.card || (r.segment === card.segment &&
-    (r.message_id === reply.message_id || r.decision === '通过'))), '重复回复或该段已通过');
+  requireOrder(!replies.some(r => r.card === card.card) &&
+    !sameMessage.some(r => r.segment === card.segment), '重复回复');
 
   if (!sameMessage.length && reply.sent_at === undefined) return;
   const sent = timestamp(reply.sent_at);
-  requireOrder(sameMessage.every(r => r.sent_at === undefined || timestamp(r.sent_at) === sent), '同一消息发送时间不一致');
+  // 首次登记可能没有发送时间，复用时须按原卡号补验所有已登记段。
+  for (const prior of sameMessage) {
+    requireOrder(prior.sent_at === undefined || timestamp(prior.sent_at) === sent, '同一消息发送时间不一致');
+    const priorCard = rows.findLast(r => r.type === 'preview' && r.card === prior.card);
+    requireOrder(priorCard && priorCard.segment === prior.segment, '历史回复缺少对应确认卡');
+    requireOrder(sent >= timestamp(priorCard.created_at), '消息早于历史确认卡');
+  }
   if (sameMessage.length || card.created_at !== undefined)
     requireOrder(sent >= timestamp(card.created_at), '消息早于确认卡');
 }

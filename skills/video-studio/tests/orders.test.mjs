@@ -70,7 +70,7 @@ test('一条消息可通过两段，等于生成时间且时区等价，保留�
     [['1','both',sent], ['2','both','2026-12-23T19:00:55.089+08:00']]);
 });
 
-test('同卡换消息、同段换卡复用消息、已通过的段换卡换消息都拒收', t => {
+test('同卡换消息、同段换卡复用消息均拒收，已通过的段换卡换消息可重新确认', t => {
   const {root, reply} = replies(t);
   reply('1', {decision:'要改', redo:['S1'], sent_at:sent});
   assert.throws(() => reply('1', {message_id:'other'}), /重复/);
@@ -79,7 +79,54 @@ test('同卡换消息、同段换卡复用消息、已通过的段换卡换消�
   assert.throws(() => reply('1', {card:'new', sent_at:sent}), /重复/);
   reply('1', {card:'new', message_id:'other'});
   replace('next');
-  assert.throws(() => reply('1', {card:'next', message_id:'third'}), /已通过/);
+  assert.equal(reply('1', {card:'next', message_id:'third'}).decision, '通过');
+  replace('redo');
+  assert.equal(reply('1', {card:'redo', message_id:'fourth', decision:'要改', redo:['S1']}).decision, '要改');
+});
+
+test('返工闭环：同段新草稿须新卡通过后才能再次升档', t => {
+  const {root, env, cleanup} = createTempEnv();
+  t.after(cleanup);
+  const signing = createTestSigningEnv(root, env);
+  const dir = join(root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), dir, {recursive:true});
+  writeFileSync(join(dir,'orders.jsonl'), '');
+  grantSignedBudget(dir, signing, {gate:'g1',images:40,videos:10,videoSec:50,videoModel:'minimax-h3'});
+  for (const version of [1, 2]) {
+    const draft = 'draft-' + version;
+    const card = 'card-' + version;
+    appendOrderRecord(dir, {type:'order', phase:'draft', step:'video', service:'mivo', video_model:'minimax-h3',
+      shot:'S06', segment:'1', version, order_id:draft, duration_sec:5, created_at:new Date(0).toISOString()});
+    appendOrderRecord(dir, {type:'collect', order_id:draft});
+    appendOrderRecord(dir, {type:'preview', segment:'1', drafts:[draft], card, created_at:new Date(500).toISOString()});
+    const upgrade = () => draftAction(dir, 'upgrade', {draft, order:'up-' + version}, 2000,
+      {env:signing.envVerify, pubPath:signing.pubPath});
+    assert.throws(upgrade, /尚无用户通过/);
+    draftAction(dir, 'reply', {reply:{role:'user', segment:'1', card, message_id:'msg-' + version, decision:'通过'}}, 1000);
+    const {order} = upgrade();
+    assert.equal(order.draft_id, draft);
+    assert.equal(order.card, card);
+  }
+  assert.deepEqual(readOrders(dir).filter(r => r.phase === 'upgrade').map(r => r.order_id), ['up-1','up-2']);
+});
+
+for (const [reason, created_at] of [
+  ['晚于消息', '2026-12-23T12:00:00Z'], ['缺制卡时间', undefined], ['时间非法', 'invalid'],
+]) test('复用时回溯首段卡片，' + reason + '拒收且账本不变', t => {
+  const {root, reply} = replies(t, '2026-12-23T10:00:00Z');
+  appendOrderRecord(root, {type:'preview', segment:'1', card:'first', drafts:['1'], created_at});
+  reply('1', {card:'first'});
+  const before = readOrders(root);
+  assert.throws(() => reply('2', {sent_at:'2026-12-23T11:00:00Z'}), {ruleCode:'INVALID_ORDER'});
+  assert.deepEqual(readOrders(root), before);
+});
+
+test('复用时找不到历史回复绑定的卡，拒收且账本不变', t => {
+  const {root, reply} = replies(t);
+  appendOrderRecord(root, {type:'reply', segment:'1', card:'missing', message_id:'both', decision:'通过'});
+  const before = readOrders(root);
+  assert.throws(() => reply('2', {sent_at:sent}), {ruleCode:'INVALID_ORDER'});
+  assert.deepEqual(readOrders(root), before);
 });
 
 test('首段和复用消息均拒绝非法时间，复用还拒绝缺失或篡改的时间', t => {
