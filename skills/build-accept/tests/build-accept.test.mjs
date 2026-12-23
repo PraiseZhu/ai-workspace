@@ -2618,7 +2618,7 @@ test('#233 SC3：check-pr --stage merge 与 accept.mjs auditMergedPrs 对同一�
       if (key.startsWith(`api repos/${repo}/issues/11/comments`)) return comments;
       throw new Error(`unexpected gh call: ${key}`);
     };
-    const mergeOk = checkPr({ gh, checks: () => ({ status: 0, stdout: '[]' }), ref: item, pr, stage: 'merge' }).ok;
+    const mergeOk = checkPr({ gh, checks: () => [{ name: 'unit', bucket: 'pass' }], ref: item, pr, stage: 'merge' }).ok;
     const auditOk = auditMergedPrs(
       { comments: [] },
       [{ item, ref: `${repo}#${pr}`, head: currentHead }],
@@ -2748,7 +2748,7 @@ test('#238 SC2：accept.mjs 事后核查与 check-pr --stage merge 对新 Mivo �
       }
       throw new Error(`unexpected audit gh call: ${key}`);
     };
-    const mergeRes = checkPr({ gh: mergeGh, checks: () => ({ status: 0, stdout: '[]' }), ref: item, pr, stage: 'merge' });
+    const mergeRes = checkPr({ gh: mergeGh, checks: () => [{ name: 'unit', bucket: 'pass' }], ref: item, pr, stage: 'merge' });
     const auditProblems = auditMergedPrs(
       { comments: [] },
       [{ item, ref: `${tc.repo}#${pr}`, head: currentHead }],

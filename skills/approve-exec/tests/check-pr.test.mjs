@@ -19,13 +19,29 @@ const GOOD_BODY = [
   '| SC1 已同步 | 通过 | node --test |', '| SC2 离线 | 通过 | playwright |', '| SC3 上线后无报错 | 人工手测 | 上线后验证 |', '| SC4 CI 全绿 | 通过 | CI |',
 ].join('\n');
 
+const note476 = [
+  '时序和并发|src/sync/status.ts:12|旧回调校验版本后才写入',
+  '失败后的收尾|src/sync/status.ts:20|异常路径会释放占位',
+  '测试没测到东西|tests/status.test.ts:8|移除版本检查后旧结果覆盖新结果',
+  '边界形态|src/sync/status.ts:4|空列表返回空状态',
+].join('\n');
+function selfRecord(ref = A, head = HEAD) {
+  const event = { type: 'self_check', ref, head, pr: 5, note: note476 };
+  return { id: 1, user: { login: LOGIN }, body: `<!-- approve-exec:event v1 ${JSON.stringify(event)} -->` };
+}
+function checkedGh(fixture, number = 11) {
+  const head = fixture[`api repos/${REPO}/pulls/5`].head.sha;
+  fixture[commentsKey(number)].push(selfRecord(`${REPO}#${number}`, head));
+  return ghFrom(fixture);
+}
+
 function setup({ issuePatch = {}, pr = {}, files = ['src/sync/status.ts', 'tests/sync/status.test.ts'], ci = [{ name: 'test', bucket: 'pass' }], body = { ok: true, detail: 'ok' } } = {}) {
   const fixture = parentFixture();
   Object.assign(fixture[`api repos/${REPO}/issues/11`], issuePatch);
   fixture[`api repos/${REPO}/pulls/5`] = { head: { sha: HEAD }, state: 'open', draft: true, merged: false, body: GOOD_BODY, ...pr };
   fixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = files.map((filename) => ({ filename }));
   const checks = (args) => (args.includes('--required') ? { status: 0, stdout: JSON.stringify(ci) } : { status: 0, stdout: JSON.stringify(ci) });
-  return { gh: ghFrom(fixture), checks, bodyCheck: () => body };
+  return { gh: checkedGh(fixture), checks, bodyCheck: () => body };
 }
 function failed(res) {
   const names = res.checks.filter(c => !c.ok).map(c => c.name);
@@ -131,7 +147,7 @@ test('#114 SC3：三种撞车来源（兄弟未关闭子 issue 范围 / 同仓�
   closedSibFixture[`api repos/${REPO}/pulls/5`] = { head: { sha: HEAD }, state: 'open', draft: true, merged: false, body: scopeNote('src/sync/icon.ts', '需要顺手改图标状态类型') };
   closedSibFixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = sibFiles.map((filename) => ({ filename }));
   const closedSibRes = checkPr({
-    gh: ghFrom(closedSibFixture),
+    gh: checkedGh(closedSibFixture),
     checks: () => ({ status: 0, stdout: JSON.stringify([{ name: 'test', bucket: 'pass' }]) }),
     bodyCheck: () => ({ ok: true, detail: 'ok' }),
     ref: A,
@@ -150,7 +166,7 @@ test('#114 SC3：三种撞车来源（兄弟未关闭子 issue 范围 / 同仓�
   openPrFixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = ['src/sync/status.ts', 'src/shared/util.ts'].map((filename) => ({ filename }));
   openPrFixture[`api repos/${REPO}/pulls/9/files?per_page=100&page=1`] = [{ filename: 'src/shared/util.ts' }];
   const openPrRes = checkPr({
-    gh: ghFrom(openPrFixture),
+    gh: checkedGh(openPrFixture),
     checks: () => ({ status: 0, stdout: JSON.stringify([{ name: 'test', bucket: 'pass' }]) }),
     bodyCheck: () => ({ ok: true, detail: 'ok' }),
     ref: A,
@@ -170,7 +186,7 @@ test('#114 SC3：三种撞车来源（兄弟未关闭子 issue 范围 / 同仓�
   renamePrFixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = ['src/sync/status.ts', 'lib/x.mjs'].map((filename) => ({ filename }));
   renamePrFixture[`api repos/${REPO}/pulls/9/files?per_page=100&page=1`] = [{ filename: 'lib/y.mjs', previous_filename: 'lib/x.mjs', status: 'renamed' }];
   const renamePrRes = checkPr({
-    gh: ghFrom(renamePrFixture),
+    gh: checkedGh(renamePrFixture),
     checks: () => ({ status: 0, stdout: JSON.stringify([{ name: 'test', bucket: 'pass' }]) }),
     bodyCheck: () => ({ ok: true, detail: 'ok' }),
     ref: A,
@@ -199,7 +215,7 @@ test('#114 SC3：三种撞车来源（兄弟未关闭子 issue 范围 / 同仓�
     f[`api repos/${REPO}/pulls/5`] = { head: { sha: HEAD }, state: 'open', draft: true, merged: false, body: scopeNote('src/utils/helper.ts', '补一个纯工具函数') };
     f[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = ['src/sync/status.ts', 'src/utils/helper.ts'].map((filename) => ({ filename }));
     const errRes = checkPr({
-      gh: ghFrom(f),
+      gh: checkedGh(f),
       checks: () => ({ status: 0, stdout: JSON.stringify([{ name: 'test', bucket: 'pass' }]) }),
       bodyCheck: () => ({ ok: true, detail: 'ok' }),
       ref: A,
@@ -230,7 +246,7 @@ function withCharter(prereview, { files, events = [] }) {
   fixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = files.map((filename) => ({ filename }));
   fixture[commentsKey(10)] = [{ id: 1, user: { login: LOGIN }, body: CHARTER_MARK(prereview) }];
   fixture[commentsKey(11)] = events.map((e, i) => ({ id: 10 + i, user: { login: LOGIN }, body: `批准执行预审 x\n\n<!-- approve-exec:event v1 ${JSON.stringify(e)} -->` }));
-  return { ...s, gh: ghFrom(fixture) };
+  return { ...s, gh: checkedGh(fixture) };
 }
 const pre = (head) => ({ type: 'prereview', ref: A, pr: 5, head, at: '2026-11-14T01:00:00Z', id: head.slice(0, 6) });
 
@@ -259,7 +275,7 @@ test('预开工：上游子 issue 还开着时不验收，列出上游；上游�
     const body = GOOD_BODY.replaceAll(A, C).replace('| SC4 CI 全绿 | 通过 | CI |', '| SC4 CI 全绿 | 通过 | CI |');
     fixture[`api repos/${REPO}/pulls/5`] = { head: { sha: HEAD }, state: 'open', draft: true, merged: false, body };
     fixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = [{ filename: 'src/sync/offline.ts' }];
-    return { gh: ghFrom(fixture), checks: () => ({ status: 0, stdout: JSON.stringify([{ name: 'test', bucket: 'pass' }]) }), bodyCheck: () => ({ ok: true, detail: 'ok' }) };
+    return { gh: checkedGh(fixture, 13), checks: () => ({ status: 0, stdout: JSON.stringify([{ name: 'test', bucket: 'pass' }]) }), bodyCheck: () => ({ ok: true, detail: 'ok' }) };
   };
   const waiting = checkPr({ ...make('open'), ref: C, pr: 5 });
   assert.deepEqual(failed(waiting), ['upstream_merged']);
@@ -269,6 +285,7 @@ test('预开工：上游子 issue 还开着时不验收，列出上游；上游�
   const dropped = make('closed');
   const inner = dropped.gh;
   dropped.gh = (args) => { const out = inner(args); return args.join(' ') === `api repos/${REPO}/issues/11` ? { ...out, state_reason: 'not_planned' } : out; };
+  dropped.gh.__login = inner.__login;
   assert.deepEqual(failed(checkPr({ ...dropped, ref: C, pr: 5 })), ['upstream_merged']);
 });
 
@@ -278,7 +295,7 @@ test('预开工：上游 issue 关了但它的任务 PR 还开着，不算合入
   fixture[`api repos/${REPO}/pulls/5`] = { head: { sha: HEAD }, state: 'open', draft: true, merged: false, body: GOOD_BODY.replaceAll(A, C) };
   fixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = [{ filename: 'src/sync/offline.ts' }];
   fixture[`api repos/${REPO}/pulls?state=open&per_page=100&page=1`] = [{ number: 4, draft: false, body: `任务 issue：${A}` }];
-  const res = checkPr({ gh: ghFrom(fixture), checks: () => ({ status: 0, stdout: JSON.stringify([{ name: 'test', bucket: 'pass' }]) }), bodyCheck: () => ({ ok: true, detail: 'ok' }), ref: C, pr: 5 });
+  const res = checkPr({ gh: checkedGh(fixture, 13), checks: () => ({ status: 0, stdout: JSON.stringify([{ name: 'test', bucket: 'pass' }]) }), bodyCheck: () => ({ ok: true, detail: 'ok' }), ref: C, pr: 5 });
   assert.deepEqual(failed(res), ['upstream_merged']);
 });
 
@@ -413,6 +430,8 @@ const CHECK_PR_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '../script
 
 function mergeFixture({ pr = {}, events = [] } = {}) {
   const fixture = parentFixture();
+  fixture[`pr checks 5 --repo ${REPO} --json name,bucket`] = [{ name: 'unit', bucket: 'pass' }];
+  fixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = [{ filename: 'guide.md' }];
   fixture[`api repos/${REPO}/pulls/5`] = { head: { sha: HEAD }, state: 'open', draft: false, merged: false, body: GOOD_BODY, ...pr };
   fixture[commentsKey(11)] = events.map((e, i) => ({
     id: 100 + i,
@@ -610,6 +629,7 @@ function repoMergeFixture(repo, {
   const head = pr.head?.sha ?? HEAD;
   const fixture = {
     'api user': { login: LOGIN },
+    [`pr checks ${prNum} --repo ${repo} --json name,bucket`]: [{ name: 'unit', bucket: 'pass' }],
     [`api repos/${repo}/pulls/${prNum}`]: {
       head: { sha: head },
       base: { ref: 'main' },
@@ -1106,4 +1126,42 @@ test('#461 SC6 main 的先合依赖不挡验收，也不宣称已合入', () => 
   const result = checkParallelRelease('main', 'open');
   assert.deepEqual(failed(result), []);
   assert.doesNotMatch(result.checks.find(c => c.name === 'upstream_merged').detail, /已合入/);
+});
+
+test('#476 ready 拒绝没有四类自查的代码，纯测试或文档免查，改名检查旧路径', () => {
+  const fixture = mergeFixture();
+  const entries = fixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`];
+  const run = () => runCheckPrCli(fixture, ['--stage', 'ready']);
+  entries.push({ filename: 'tests/suite.ts' });
+  assert.equal(run().status, 0);
+  entries[0].previous_filename = 'src/main.ts';
+  const missing = run();
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /下一步：node .*event.mjs emit --type self_check/);
+  fixture[commentsKey(11)].push(selfRecord());
+  assert.equal(run().status, 0);
+});
+
+test('#476 只有合入目标分支且补丁未变的提交能沿用自查', () => {
+  const old = 'b'.repeat(40), base = 'c'.repeat(40);
+  const fixture = mergeFixture({ pr: { base: { sha: base } } });
+  fixture[commentsKey(11)].push(selfRecord(A, old));
+  fixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = [{ filename: 'index.ts' }];
+  const parents = [{ sha: old }];
+  fixture[`api repos/${REPO}/commits/${HEAD}`] = { parents };
+  const run = () => runCheckPrCli(fixture, ['--stage', 'ready']).status;
+  assert.equal(run(), 2);
+  parents.push({ sha: base });
+  const file = { filename: 'index.ts', status: 'modified', patch: '+ok', sha: HEAD };
+  fixture[`api repos/${REPO}/compare/${base}...${old}`] = { files: [{ ...file }] };
+  fixture[`api repos/${REPO}/compare/${base}...${HEAD}`] = { files: [file] };
+  assert.equal(run(), 0);
+  file.patch = '+changed';
+  assert.equal(run(), 2);
+});
+
+test('#476 已有通过记录仍要在合并时拦下失败的 CI', () => {
+  const fixture = mergeFixture({ events: [{ type: 'prereview', note: '审查：通过；e2e：通过' }] });
+  fixture[`pr checks 5 --repo ${REPO} --json name,bucket`] = [{ name: 'unit', bucket: 'fail' }];
+  assert.deepEqual(failed(runCheckPrCli(fixture).json), ['ci']);
 });

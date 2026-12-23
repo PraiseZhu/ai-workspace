@@ -25,8 +25,8 @@ import {
 export class EventError extends Error {}
 const reject = (msg) => { throw new EventError(msg); };
 
-export const EVENT_TYPES = ['dispatch', 'ready_for_verdict', 'verdict_pass', 'verdict_revise', 'ready', 'blocked', 'withdraw', 'archived', 'prereview', 'ask_lead', 'merge_requested'];
-const NEEDS_PR_HEAD = ['ready_for_verdict', 'verdict_pass', 'verdict_revise', 'ready', 'prereview', 'merge_requested'];
+export const EVENT_TYPES = ['dispatch', 'ready_for_verdict', 'verdict_pass', 'verdict_revise', 'ready', 'blocked', 'withdraw', 'archived', 'prereview', 'self_check', 'ask_lead', 'merge_requested'];
+const NEEDS_PR_HEAD = ['ready_for_verdict', 'verdict_pass', 'verdict_revise', 'ready', 'prereview', 'self_check', 'merge_requested'];
 const NEEDS_SESSION = ['dispatch', 'archived'];
 const SHA_RE = /^[0-9a-f]{40}$/;
 const SESSION_RE = /^[\w-]+$/;
@@ -58,6 +58,7 @@ export function toHeadline({ type, ref, pr, head, session, title, note, resolves
   if (type === 'verdict_pass') return `批准执行通过 ${ref} PR #${pr}（head ${head}）`;
   if (type === 'verdict_revise') return `批准执行要改 ${ref} PR #${pr}（head ${head}）`;
   if (type === 'ready') return `批准执行已转正式 ${ref} PR #${pr}（head ${head}）`;
+  if (type === 'self_check') return `批准执行自查 ${ref} PR #${pr}（head ${head}）`;
   if (type === 'prereview') return `批准执行预审 ${ref} PR #${pr}（head ${head}）`;
   if (type === 'merge_requested') return `批准执行已交合并请求 ${ref} PR #${pr}（head ${head}）`;
   if (type === 'ask_lead') return `批准执行${resolves ? '请示已答' : '请示'} ${ref}`;
@@ -66,7 +67,7 @@ export function toHeadline({ type, ref, pr, head, session, title, note, resolves
 
 /** 同一事件的去重键：类型、子 issue、代码版本、会话；要改和卡住再带上说明（同一版本可以有不同的要改内容）。 */
 export function toEventId({ type, ref, head, session, note, resolves }) {
-  const extra = ['verdict_revise', 'blocked', 'withdraw', 'prereview', 'ready'].includes(type) ? String(note ?? '') : '';
+  const extra = ['verdict_revise', 'blocked', 'withdraw', 'prereview', 'self_check', 'ready'].includes(type) ? String(note ?? '') : '';
   const key = [type, ref, head ?? '', session ?? '', extra];
   if (type === 'ask_lead') key.push(String(resolves ?? ''), String(note ?? ''));
   return sha256(key.join('|')).slice(0, 16);
@@ -97,6 +98,47 @@ export function parseEvents(comments, login, options = {}) {
   return { events, skipped };
 }
 
+/**
+ * 当前 head 的全部检查：一项都没有、还在跑、或有失败都不算绿。skipping 算通过。
+ * `pendingAllowed`（只在 ready 档传，来自仓库卡 ready_pending_allowed，#121）：这些检查还在跑不算不过，
+ * 在 detail 里写明由本会话跟进；它们失败照样不过。
+ */
+export function ciAllVerdict(checks, repo, pr, { pendingAllowed = [] } = {}) {
+  const res = checks(['pr', 'checks', String(pr), '--repo', repo, '--json', 'name,bucket']);
+  const text = String((Array.isArray(res) ? JSON.stringify(res) : res?.stdout) ?? '').trim();
+  const list = text.startsWith('[') ? JSON.parse(text) : [];
+  if (list.length === 0) return { ok: false, detail: '这个 PR 上没有任何检查，无法确认 CI 全绿' };
+  if (!Array.isArray(res) && res?.status !== 0 && !(res?.status === 8 && list.some(c => c.bucket === 'pending'))) {
+    return { ok: false, detail: '读取 CI 失败' };
+  }
+  const allowed = new Set(pendingAllowed);
+  const pendingAll = list.filter((c) => c.bucket === 'pending').map((c) => c.name);
+  const pending = pendingAll.filter((n) => !allowed.has(n));
+  const tolerated = pendingAll.filter((n) => allowed.has(n));
+  const bad = list.filter((c) => !['pass', 'skipping', 'pending'].includes(c.bucket)).map((c) => `${c.name}=${c.bucket}`);
+  if (bad.length) return { ok: false, detail: `有检查没过：${bad.join('、')}` };
+  if (pending.length) return { ok: false, detail: `还有 ${pending.length} 项检查在跑：${pending.join('、')}` };
+  // 只剩名单里的检查、其他检查一项都还没跑完（还没出现或刚开始）时不放行：不能把「什么都没跑完」当成全绿（#122 单审 P2）。
+  if (tolerated.length && list.length === tolerated.length) {
+    return { ok: false, detail: `除了 ${tolerated.join('、')} 之外还没有任何检查跑完，无法确认 CI 全绿` };
+  }
+  const note = tolerated.length ? `；${tolerated.join('、')} 还在跑，转正式后才开始，归本会话的跟进处理` : '';
+  return { ok: true, detail: `全部 ${list.length - tolerated.length} 项检查跑完且通过（含 skipping）${note}` };
+}
+
+export function validSelfCheck(note) {
+  const missing = new Set(['时序和并发', '失败后的收尾', '测试没测到东西', '边界形态']);
+  if (typeof note !== 'string' || note.includes('<!--')) return false;
+  for (const row of note.trim().split(/\r?\n/)) {
+    const [kind, location, result, extra] = row.split('|').map(field => field.trim());
+    if (!missing.delete(kind) || extra !== undefined || !result) return false;
+    if (!/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|:))[^:|]+:[1-9]\d*$/.test(location)) return false;
+    const content = result.replace(/[^\p{L}\p{N}]/gu, '');
+    if (content.length < 6 || /^(已检查|检查完毕|通过|无问题|不涉及|ok)+$/i.test(content)) return false;
+  }
+  return missing.size === 0;
+}
+
 // emit
 
 export function emit({ gh, type, itemRef, pr = null, head = null, session = null, title = null, note = null, route = null, resolves = null, now = nowIso() }) {
@@ -122,6 +164,18 @@ export function emit({ gh, type, itemRef, pr = null, head = null, session = null
       reject('dispatch route 要含 agent、model、kind 和非负整数 route_index');
     }
   }
+  if (type === 'self_check' && !validSelfCheck(text)) {
+    reject('自查须按 self-check.md 写四行：类别|文件:行号|具体结论');
+  }
+  if (['self_check', 'prereview', 'verdict_pass'].includes(type)) {
+    const current = () => gh(['api', `repos/${repo}/pulls/${pr}`])?.head?.sha;
+    if (current() !== head) reject('PR head 已变，请对当前提交重做');
+    if (type !== 'self_check') {
+      const ci = ciAllVerdict(gh, repo, pr);
+      if (!ci.ok) reject(`CI 未通过，不登记审查或 e2e：${ci.detail}`);
+      if (current() !== head) reject('检查期间 PR head 已变，请重新派审查和 e2e');
+    }
+  }
   const login = ghAuthors(gh);
   const { events } = parseEvents(readComments(gh, commentsPath(ref)), login);
   const publicRepo = isPublicRepo(repo, gh);
@@ -141,7 +195,7 @@ export function emit({ gh, type, itemRef, pr = null, head = null, session = null
   const headline = toHeadline({ type, ref, pr, head, session: wireSession, title, note: text, resolves, at: now });
   const middle = text && !['withdraw'].includes(type) ? `\n\n${text}` : '';
   const body = `${headline}${middle}\n\n<!-- approve-exec:event v1 ${JSON.stringify(payload)} -->`;
-  if (publicRepo && ['dispatch', 'archived', 'withdraw'].includes(type)) {
+  if (publicRepo && ['dispatch', 'archived', 'withdraw', 'self_check'].includes(type)) {
     assertNoSensitiveIds(body, `公开仓 ${type} 事件评论`);
   }
   const posted = gh(['api', '-X', 'POST', commentsPath(ref), '-f', `body=${body}`]);

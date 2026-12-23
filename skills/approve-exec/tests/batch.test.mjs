@@ -1283,6 +1283,7 @@ function runStandaloneMergeRequest({
     [`api repos/${rootRepo}/issues/${rootNum}`]: { number: rootNum, state: 'open', title: issueTitle, body: childBody({ deps: '无' }) },
     [`api repos/${rootRepo}/issues/${rootNum}/sub_issues?per_page=100`]: [],
     [`api repos/${rootRepo}/issues/${rootNum}/comments?per_page=100&page=1`]: comments,
+    [`api repos/${repo}/pulls/7/files?per_page=100&page=1`]: [{ filename: 'guide.md' }],
     [`api repos/${repo}/pulls/7`]: {
       state: 'open', draft: false, base: { ref: 'main' }, head: { sha: 'a'.repeat(40), ref: 'feature' },
       user: { login: 'PraiseZhu' },
