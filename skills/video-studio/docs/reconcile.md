@@ -146,3 +146,9 @@ node scripts/vs-reconcile.mjs --replay snapshot.json --at 2026-12-16T12:00:00Z -
 ```sh
 node -e 'const {claims,last}=require(process.argv[1]);const rows=Object.values(claims).filter(x=>x.op==="forward"&&x.at>=Date.now()-86400000);console.log({sample:rows.length,late:rows.filter(x=>(x.status==="confirmed"?x.end*1000:Date.now())-x.at>300000).length,blocked:last.blocked.length})' "$HOME/.local/state/video-studio/inbox.json"
 ```
+
+### 登记验收主控和制作方
+
+BUILD 开主控或接手旧片时，先跨设备查全会话和派工，核实职责与实际运行回执。不可用片名、代号或标题推断不存在。执行 `node skills/build-accept/scripts/inbox.mjs --register`，标准输入传 JSON 对象，含 ref（片子代号）、lead 和 makers 数组。lead 和每个制作方取 get_task_digest 的 ok、session_id、current_route（仅 model 和 harness）。主控确认不做制作后另传 producing 为 false。makers 包含在外机调度的会话，地址保留设备前缀。换人须核实并把原登记地址传入 replace。
+
+登记写在 VIDEO_STUDIO_STATE_DIR（默认 ~/.local/state/video-studio）下的 film-seats.json，独立于旧片账本。未登记返回 verify，先由临时会话查全，已有合格主控就登记。只有确认没有合格主控才请求补开。数据不全保留原消息并报错。

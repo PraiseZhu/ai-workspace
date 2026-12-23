@@ -13,7 +13,9 @@ description: BUILD：收「批准执行 <总 issue>」开 lead；看板「补格
 
 forward 不读材料、不判卷。PR 子单按章程找 lead，视频按 video-studio/docs/reconcile.md 查独立验收主控。取宿主原消息号，查 `$HOME/.local/state/video-studio/inbox.json` 的 claims 中 `forward:<原消息号>`。status 为 confirmed 且 sender 匹配时只记「已转走」，不读材料，不判，不重发。pending 或 unknown 查收发回执，未核实保持原处。没有主控时先查同片独立验收会话和补开申请，确认缺席才按 video-lead 补一位，核实真实型号和运行框架都与制作不同。只排队转原文，核对目标回执后告知发送者下次直发该主控，失败保留并报错。演练首行和正文保留「演练，不用判读」，禁止操作片子。
 
-视频线只接改范围签字、成片终验、事故或卡住。下文旧版关卡仅供执行已签规则，禁止据此要求 BUILD 判单镜。
+BUILD 开主控或接手旧片必须按 video-studio/docs/reconcile.md 的登记步骤用 `node skills/build-accept/scripts/inbox.mjs --register` 登记主控和全部制作方（含外机）。未登记先查全会话，不按标题猜。
+
+视频线只接改范围签字、成片终验、事故或卡住。旧片「需要你确认」「交片验收」及正文带 approvals/requests/ 申请文件或 acceptance/requests/ 请求文件的消息由 BUILD 保留办理，不确定的签字请求不转走。下文旧版关卡仅供执行已签规则，禁止据此要求 BUILD 判单镜。
 
 四种 BUILD 消息的定义见下表。脚本收集事实并执行 GitHub 写入，BUILD 只验收总 issue，不处理子 PR 合并授权。
 

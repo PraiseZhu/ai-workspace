@@ -86,11 +86,11 @@ test('积压阈值包含边界，跳过投递中与用户消息', () => {
   assert.deepEqual(result.actions, [{ id: 'c', op: 'move', position: 1 }]);
 });
 
-test('合法签字请求含判卷词仍交 BUILD，缺凭据则拦截', () => {
+test('收件兼容无指纹旧申请，发件另行校验', () => {
   const scope = '[视频] 改范围签字 film\n原卷 封卷 开卷 原席 approvals/requests/s.json ';
   const source = 'session';
   assert.equal(classify({ source, text: scope + 'a'.repeat(64) }), 'build');
-  assert.equal(classify({ source, text: scope }), 'forward');
+  assert.equal(classify({ source, text: scope }), 'build');
   assert.equal(classify({ source, text: '[视频] 成片终验 film\n原卷 acceptance/requests/a.json' }), 'build');
 });
 
@@ -105,4 +105,15 @@ test('快照保留发送者，定时任务派单先办但不移动，读表异�
   assert.deepEqual(result.actions, [{ op: 'forward', id: '1' }]);
   assert.equal(queue[2].text, '');
   assert.throws(() => snapshot({ prepare() { throw Error('missing'); } }, 'build', films), /missing/);
+});
+
+test('旧关卡与无标题申请归 BUILD，制作方不漏转', () => {
+  const films = [{ ref: 'demo', makers: [{ id: 'remote::maker' }] }];
+  const route = text => classify({ source: 'session', sender: 'remote::maker', text }, films);
+  for (const file of ['budget', 'egress', 'scope', 'g0', 'g1', 'g2', 'g3']) {
+    assert.equal(route('原卷补签 approvals/requests/' + file + '.json'), 'build');
+  }
+  for (const text of ['[视频] 需要你确认 demo 关卡1', '[视频] 需要你确认 demo 改范围',
+    '[视频] 交片验收 demo', '答卷 acceptance/requests/交片.json']) assert.equal(route(text), 'build');
+  for (const text of requests) assert.equal(route(text), 'forward');
 });

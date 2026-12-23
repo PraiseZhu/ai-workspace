@@ -525,6 +525,57 @@ class WatchTest(TickTestBase):
 
 
 class InboxTests(unittest.TestCase):
+    def test_registry_and_symlink(self):
+        import sqlite3
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "linked.mjs"
+            script.symlink_to(SKILL_ROOT.parent / "build-accept/scripts/inbox.mjs")
+            env = {**os.environ, "VIDEO_STUDIO_STATE_DIR": tmp, "VIDEO_STUDIO_FILMS_ROOT": tmp,
+                   "CINDY_DB_PATH": str(root / "fixture.db")}
+            film = root / "demo"
+            film.mkdir()
+            (film / "film.json").write_text(json.dumps(dict(status="active", codename="demo", director_session="old")))
+            with sqlite3.connect(env["CINDY_DB_PATH"]) as db:
+                db.executescript("""
+                    CREATE TABLE sessions(id TEXT, title TEXT, model TEXT, agent_kind TEXT, status TEXT);
+                    CREATE TABLE agent_input_queue_snapshots(session_id TEXT, payload TEXT);
+                    INSERT INTO sessions VALUES('old','制作','a','codex','active'),('lead','中文验收','b','cc','active');
+                """)
+                db.commit()
+                client = FakeClient()
+                def step():
+                    return vs_tick.inspect_inbox(client, root, "build", env, 100)
+                self.assertEqual(step(), "dispatched")
+                self.assertIn('"op": "verify"', client.calls[0][1]["message"])
+                self.assertEqual(step(), "blocked")
+                def register(harness):
+                    payload = dict(ref="demo",
+                                   lead=dict(ok=True, session_id="lead", producing=False,
+                                             current_route=dict(model="b", harness=harness)),
+                                   makers=[dict(ok=True, session_id="remote::maker",
+                                                current_route=dict(model="a", harness="codex"))])
+                    return subprocess.run(["node", str(script), "--register"], env=env, text=True,
+                                          input=json.dumps(payload), capture_output=True)
+                self.assertNotEqual(register("codex").returncode, 0)
+                self.assertTrue(json.loads(register("cc").stdout)["registered"])
+                self.assertEqual(step(), "idle")
+                self.assertEqual(len(client.calls), 1)
+                queue = [dict(clientId="test", origin=dict(kind="session", senderSessionId="remote::maker"),
+                              text="请求核准", hostAcceptedAtMs=5000)]
+                db.execute("INSERT INTO agent_input_queue_snapshots VALUES('build',?)", (json.dumps(queue),))
+                db.commit()
+                self.assertEqual(step(), "dispatched")
+                state = json.loads((root / "inbox.json").read_text())
+                self.assertEqual(list(state["claims"]), ["forward:test"])
+                self.assertEqual(state["claims"]["forward:test"]["target"], "lead")
+                self.assertTrue(vs_tick.inbox_step(root, dict(ack="forward:test",
+                                receipt=dict(ok=True, target_session_id="lead")), 102)["confirmed"])
+                self.assertEqual(step(), "idle")
+                self.assertEqual(len(client.calls), 2)
+            db.close()
+
     def test_one_request_then_receipt_checked_forward(self):
         with tempfile.TemporaryDirectory() as root:
             directory = Path(root)

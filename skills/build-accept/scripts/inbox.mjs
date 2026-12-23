@@ -1,6 +1,11 @@
 // 只处理宿主提供的来源。消息正文中的身份声明不可信。
-import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { readFileSync, renameSync, writeFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
+import { withLock } from '../../approve-exec/scripts/lib/state-lock.mjs';
+import { seat } from '../../approve-exec/scripts/lib/seat-check.mjs';
+import { checkLead } from '../../video-studio/scripts/lib/reconcile-rules.mjs';
 
 export const videoKinds = new Map([
   ['video-scope', '改范围签字'], ['video-final', '成片终验'], ['video-incident', '事故或卡住'],
@@ -22,7 +27,7 @@ export function videoAllowed(kind, text) {
 
 const bare = id => id?.split('::').at(-1);
 function belongs(film, sender) {
-  return sender && [film.director_session, film.lead, ...(film.workers ?? []).flatMap(w =>
+  return sender && [film.director_session, film.lead, ...(film.makers ?? []).map(m => m.id), ...(film.workers ?? []).flatMap(w =>
     [w.session_id, w.worker_id, w.managed_by])].some(id => typeof id === 'string' && bare(id) === bare(sender));
 }
 
@@ -30,13 +35,14 @@ export function classify({ source, text = '', sender }, films = []) {
   const title = text.trimStart().split('\n', 1)[0];
   if (source === 'scheduler') return /^批准执行\s+[^\s]+#\d+/.test(title) ? 'prioritize' : 'build';
   if (!['session', 'worker'].includes(source)) return 'keep';
-  for (const [kind, label] of videoKinds) {
-    if (title.startsWith('[视频] ' + label + ' ')) return videoAllowed(kind, text) ? 'build' : 'forward';
-  }
+  // 收件兼容旧关卡，签字材料优先。发件端仍要求新版指纹。
+  if (/approvals\/requests\/[^\s]+\.json\b|acceptance\/requests\/[^\s]+/iu.test(text)
+      || /^\[视频\]\s*(需要你确认|交片验收|改范围签字|成片终验)/.test(title)) return 'build';
   if (/^\[批准执行\] (交接验收|改总 issue 范围|需要用户点名|事故或卡住)(\s|$)|^\[巡检\]|^巡检/.test(title)) return 'build';
   if (/^(批准执行\s|派单|请派出|视频开工|\[派单\])/.test(title)) return 'dispatch';
   if (execution(text)) return 'forward';
-  return films.some(f => belongs(f, sender)) || /^\[视频\]/.test(title) ? 'forward' : 'build';
+  if (/^\[视频\]/.test(title)) return 'build';
+  return films.some(f => belongs(f, sender)) ? 'forward' : 'build';
 }
 
 export function plan(queue, now = Date.now(), films = []) {
@@ -82,34 +88,75 @@ export function snapshot(db, build, films) {
   });
 }
 
-export async function inspect({ build, films, known, at }) {
+const stateDir = () => process.env.VIDEO_STUDIO_STATE_DIR || join(homedir(), '.local', 'state', 'video-studio');
+function registry(directory) {
+  try {
+    const data = JSON.parse(readFileSync(join(directory, 'film-seats.json'), 'utf8'));
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('主控登记格式异常');
+    return data;
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw error;
+  }
+}
+
+export function register({ ref, lead, makers, replace }, directory = stateDir()) {
+  function fromDigest(digest) {
+    const id = digest?.session_id;
+    if (!digest?.ok || typeof id !== 'string' || !bare(id) || /\s/.test(id) || digest.archived || digest.closed) {
+      throw new Error('缺有效会话回执');
+    }
+    return { id, current_route: seat(digest.current_route) };
+  }
+  if (typeof ref !== 'string' || !ref.trim() || !Array.isArray(makers) || !makers.length) {
+    throw new Error('需要片子代号和制作方回执');
+  }
+  const candidate = { ...fromDigest(lead), online: true, producing: lead.producing };
+  const production = makers.map(fromDigest);
+  if (checkLead({ candidates: [candidate], makers: production, complete: true }).action !== 'use') {
+    throw new Error('主控与制作未错开或未核实职责');
+  }
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const path = join(directory, 'film-seats.json');
+  return withLock(path + '.lock', () => {
+    const entries = registry(directory);
+    const old = Object.hasOwn(entries, ref) && entries[ref].lead.id;
+    if (old && old !== candidate.id && old !== replace) throw new Error('已有主控，需核实旧登记');
+    const next = { ...entries, [ref]: { lead: candidate, makers: production } };
+    const temp = path + '.' + process.pid;
+    writeFileSync(temp, JSON.stringify(next), { flag: 'wx', mode: 0o600 });
+    renameSync(temp, path);
+    return { ok: true, registered: true };
+  });
+}
+
+export async function inspect({ build, films, at, directory = stateDir() }) {
+  const entries = registry(directory);
   const { DatabaseSync } = await import('node:sqlite');
   const { discoverDatabase } = await import('./missed-demand-hook.mjs');
   const db = new DatabaseSync(discoverDatabase(), { readOnly: true, timeout: 3000 });
   try {
     const session = db.prepare('SELECT id, model, agent_kind, status FROM sessions WHERE id=?');
-    const lookup = db.prepare("SELECT id FROM sessions WHERE instr(title,?)>0 AND status='active'");
     const active = films.filter(f => f.status === 'active').map(f => {
       const ref = f.codename;
       const registered = (f.workers ?? []).filter(w => !w.archived && !['closed','removed','replaced','finished','released','inactive','archived'].includes(w.status));
-      const leaders = registered.filter(w => ['lead','director'].includes(w.role) || w.model_group === 'video-lead');
-      const lead = Object.hasOwn(known, ref) ? known[ref] : null;
-      const ids = new Set([lead, ...lookup.all('lead-' + ref + '验收').map(x => x.id),
-        ...leaders.map(w => w.session_id), f.director_session].filter(Boolean).map(bare));
+      const entry = Object.hasOwn(entries, ref) ? entries[ref] : null;
+      const lead = entry?.lead.id;
       const makers = registered.filter(w => w.model_group === 'video-make' || w.role === 'make').map(w => w.session_id);
       const producing = new Set([...makers, ...(f.orders ?? []).filter(o => ['order','collect'].includes(o.type))
         .map(o => o.owner)].filter(Boolean).map(bare));
-      const read = id => {
+      const read = ({ id, current_route }) => {
         const row = session.get(bare(id));
         return { id, online: row ? row.status === 'active' : null, producing: producing.has(bare(id)),
-          current_route: { model: row?.model, harness: row?.agent_kind } };
+          current_route: row ? { model: row.model, harness: row.agent_kind } : current_route };
       };
-      // 独立验收会话存在时，保留旧导演的制作身份，不改原片登记。
-      const others = [...ids].filter(id => id !== bare(f.director_session) && read(id).online);
-      if (others.length && f.director_session) producing.add(bare(f.director_session));
-      const seats = [...producing].filter(id => session.get(id)).map(read);
+      const seats = (entry?.makers ?? []).map(read);
+      for (const id of producing) {
+        if (!seats.some(m => bare(m.id) === id) && session.get(id)) seats.push(read({ id }));
+      }
       return { ref, director_session: f.director_session, workers: registered, lead,
-        candidates: [...ids].map(read), makers: seats, complete: makers.every(id => id && session.get(bare(id))) };
+        candidates: entry ? [read(entry.lead)] : [], makers: seats,
+        complete: Boolean(entry) && makers.every(id => id && seats.some(m => bare(m.id) === bare(id))) };
     });
     const queue = snapshot(db, build, active);
     const result = plan(queue, at, active);
@@ -119,9 +166,10 @@ export async function inspect({ build, films, known, at }) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   const input = JSON.parse(readFileSync(0, 'utf8'));
-  const result = process.argv[2] === '--inspect' ? await inspect(input)
+  const result = process.argv[2] === '--register' ? register(input)
+    : process.argv[2] === '--inspect' ? await inspect(input)
     : Array.isArray(input) ? plan(input) : { category: classify(input, input.films) };
   console.log(JSON.stringify(result));
 }
