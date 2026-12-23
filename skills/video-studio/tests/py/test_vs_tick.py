@@ -556,6 +556,20 @@ class InboxTests(unittest.TestCase):
             self.assertEqual(client.dispatched_to(), ["lead", "maker", "build", "build"])
             self.assertTrue(json.loads(path.read_text())["claims"]["forward:m1"]["alerted"])
 
+    def test_three_definite_forward_failures_stop_and_alert_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {**os.environ, "APPROVE_EXEC_STATE_DIR": tmp, "VIDEO_STUDIO_SELF_DEVICE": "here"}
+            lead = dict(id="lead", online=True, producing=False, current_route=dict(model="b", harness="cc"))
+            film = dict(ref="demo", candidates=[lead], makers=[], complete=True, director_session="maker")
+            row = dict(id="item", source="session", sender="maker", at=0, ref="demo", text="判读")
+            client = FakeClient({"lead": "NOT_FOUND"})
+            for now in [0, 300, 600, 900, 1200]:
+                plan = vs_tick.inbox_step(root, dict(build="build", films=[film], queue=[row]), now)
+                vs_tick.dispatch_inbox_actions(client, plan, {"item": "body"}, root, env, "build")
+            self.assertEqual(client.dispatched_to(), ["lead", "lead", "lead", "build"])
+            self.assertIn("三次", client.calls[-1][1]["message"])
+
     def test_unknown_alert_result_is_retried_only_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

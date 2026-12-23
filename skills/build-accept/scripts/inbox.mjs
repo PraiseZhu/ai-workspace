@@ -17,7 +17,7 @@ export function classify({ source, text = '', sender }, films = []) {
   const title = text.trimStart().split('\n', 1)[0];
   if (source === 'scheduler') return /^批准执行\s+[^\s]+#\d+/.test(title) ? 'prioritize' : 'build';
   if (!['session', 'worker'].includes(source)) return 'keep';
-  if (/(?:scope|budget|egress|g[0-3])-v\d+(?![a-z0-9])/i.test(text)
+  if (/(?:scope|budget|egress|shotmodel|g[0-3])-v\d+(?![a-z0-9])/i.test(text)
       && /签发|暂缓|撤回|冻结/.test(text)) return 'build';
   // 收件兼容旧关卡，签字材料优先。发件端仍要求新版指纹。
   if (/approvals\/requests\/[^\s]+\.json\b|acceptance\/requests\/[^\s]+/iu.test(text)

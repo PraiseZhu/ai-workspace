@@ -138,7 +138,7 @@ test('派单可在用户消息前的同一段提优，位置包含正在消费�
 
 test('制作方暂缓签发和撤回旧申请留给 BUILD，单纯引用版号仍转主控', () => {
   const route = text => classify({ source: 'session', sender: 'maker', text }, [{ director_session: 'maker' }]);
-  for (const name of ['scope', 'budget', 'egress', 'g0', 'g1', 'g2', 'g3']) {
+  for (const name of ['scope', 'budget', 'egress', 'shotmodel', 'g0', 'g1', 'g2', 'g3']) {
     for (const verb of ['请暂缓签发', '撤回', '冻结']) assert.equal(route(verb + name + '-v12'), 'build');
     assert.equal(route('参照 ' + name + '-v12 做逐镜判读'), 'forward');
   }

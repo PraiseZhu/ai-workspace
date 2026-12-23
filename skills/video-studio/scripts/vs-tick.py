@@ -861,7 +861,7 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
                     and now - item.get("alertAt", -300) >= 300):
                 item["alertAt"] = now
                 item["alertRound"] = item.get("alertRound", 0) + 1
-                actions.append({"op": "incident", "key": key, "kind": item["op"],
+                actions.append({"op": "incident", "key": key, "kind": "undelivered" if item["status"] == "failed" and item["op"] == "forward" else item["op"],
                                 "ref": item.get("ref", "inbox"), "round": item["alertRound"],
                                 "message": item.get("alertMessage")})
 
@@ -874,6 +874,10 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
                     return
                 expired = now - previous["start"] >= 300
                 if previous["op"] == "forward":
+                    if status == "failed" and previous.get("attempt", 1) >= 3:
+                        alert(key, previous)
+                        blocked.append(key)
+                        return
                     if status != "failed" and not (status == "prepared" and expired):
                         blocked.append(key)
                         return
