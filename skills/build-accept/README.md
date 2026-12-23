@@ -93,17 +93,18 @@ node skills/build-accept/scripts/board-sync.mjs [--dry-run] [--cindy-script]
 ## 看板派单
 
 ```sh
-node skills/build-accept/scripts/dispatch.mjs [--dry-run] [--opus-quota-json <json>]
+node skills/build-accept/scripts/dispatch.mjs [--dry-run]
 python3 skills/build-accept/scripts/dispatch-run.py [--dry-run]
 ```
 
-由 M4 PRO 定时任务「BUILD · 看板派单 · M4 PRO」每 8 分钟运行，不调用模型：读取任务看板（复用 `board-sync.mjs` 的 `readBoard`），选出符合常设授权的总 issue 与独立 issue，按 6 个自动阀门与 GitHub 额度判断是否放行。**不设同时推进个数的硬上限**——阀门全开时同轮把全部候选交给 BUILD；有阀门关闭时按优先级排队等待，绝不打断已在推进的总 issue 或它的 lead。
+由 M4 PRO 定时任务「BUILD · 看板派单 · M4 PRO」每 8 分钟运行，不调用模型：读取任务看板（复用 `board-sync.mjs` 的 `readBoard`），选出符合常设授权的总 issue 与独立 issue，按 5 个自动阀门与 GitHub 额度判断是否放行。**不设同时推进个数的硬上限**——阀门全开时同轮把全部候选交给 BUILD；有阀门关闭时按优先级排队等待，绝不打断已在推进的总 issue 或它的 lead。
 
 ### 候选条件（全部满足才入选）
 
 - 创建人是 `PraiseZhu`，状态为 `OPEN`；
 - 标题以 `[总]` 开头（总 issue）或独立 issue（排除子 issue）；
-- 看板「优先级」为 `P0`、`P1`、`P2` 或 `P3`（排除未填或非法优先级）；
+- 看板优先级为 P0–P3。缺失或无效时交 BUILD 补齐。
+- 没有「授权单」时照常派单，不授予额外权限。管理员合并、改自动检查、跳过门禁仍需用户点名。
 - 未挂 `hold` 标签；指派人为空或包含 `PraiseZhu`；
 - 仓库属于 `PraiseZhu/*` 或 `xindong/*`，且不含 `xindong/mivo-canvas-plugin`、`makecindy/cindy`；
 - 没有批准执行章程（以 `skills/approve-exec/scripts/charter.mjs` 的 `read` 为准），且 24 小时内未由本脚本派发过（状态文件 `~/.claude/state/build-accept/dispatch-state.json`，可用 `BUILD_ACCEPT_STATE_DIR` 覆盖）；
@@ -115,7 +116,6 @@ python3 skills/build-accept/scripts/dispatch-run.py [--dry-run]
 |---|---|---|---|---|---|
 | ① 同仓合并口 | `repo_merge_queue` | 单仓 | `gh api repos/<r>/pulls?state=open&base=main` 只统计常设授权本人作者的非草稿 PR | ≤ 5 开，≥ 6 关（只挡该仓） | `repo_merge_queue_unknown`（关） |
 | ② Claude 托管云主机 | `praise_cloud_sessions` | 全局 | SSH `praise-cloud` 跑 `ps -eo pid,user,args`，统计 `cindy` 的 Claude 引擎进程并按 `--resume`/`--session-id` 去重 | ≤ 35 开，≥ 36 关 | `praise_cloud_sessions_unknown`（关） |
-| ③ Opus 订阅额度 | `opus_quota` | 全局 | 经 `dispatch-run.py` 调 Cindy `usage.get_subscription_usage`（需 `usage.read` 能力，查 GoogleCloud `<device-id:google-cloud>` Ultra 20× / Max 5× 加权剩余；跳过暂停、失效或最近鉴权失败账号） | ≥ 20% 开，< 20% 关 | 开启 `usage.read` 失败或超时报 `opus_quota_unknown`（关）；未授 `usage.read` 或独立 CLI 跑时写 `opus_quota 未启用`（不挡） |
 | ④ 执行机内存与负载 | `machine_headroom` | 全局 | 本机 + SSH 跑 `memory_pressure` 与 `sysctl -n vm.loadavg`（导出 `selectExecutionMachine` 供 `#148` 复用） | M3 MAX 可用内存 ≥ 15% 且 1 分钟负载 ≤ 12 开；否则 M4 PRO 可用内存 ≥ 30% 开；两台都不满足才关 | `machine_headroom_unknown`（关） |
 | ⑤ 同一块代码与依赖 | `code_overlap` / `dependency` | 单候选 | 对比候选与同仓在推进总 issue 的「范围」、仓库卡 `hot_files` 及外部依赖 issue 开关状态。通配符或目录范围只有在对方开着的关联 PR 实际改动了匹配的具体文件时才算范围重叠。两边写同一个具体文件时放行，并在派单消息中提醒后合的一方先同步 main。热点文件规则保持 (a) 开着的子 issue 范围重叠、(b) 同属技能目录、(c) 开着的关联 PR 改到热点文件；只剩验收或统计的总 issue 跳过代码重叠与热点文件判断。 | 无重叠且外部依赖已关闭开；依赖未关闭时由 `dependency` 单独阻断 | `code_overlap_unknown`（关；含在推进总 issue 关联 PR 改动文件读取失败） |
 | ⑥ BUILD 验收排队 | `build_pending_accept` | 全局 | 按 GitHub 推算已贴交接评论尚未有更新验收评论的开着总 issue 数 | ≤ 5 开，≥ 6 关 | `build_pending_accept_unknown`（关） |
@@ -131,10 +131,11 @@ python3 skills/build-accept/scripts/dispatch-run.py [--dry-run]
 
 ### 格式不对的 issue（`needs_format`）
 
-- 其余候选条件都满足、只因 `batch.mjs status` 报「存在 invalid 项」被排除的 issue，不再静默跳过：`dispatch.mjs` 除将其记入 `excluded`（`batch_status_invalid`）外，单独列在输出的 `needs_format` 数组中（附 invalid 原因原文）；
+- 优先级缺失或无效、授权单损坏或重复、状态中含 invalid 项，都在当轮列入 `needs_format`，附原因交给 BUILD。
 - 同一 issue 24 小时内只列一次，复用状态文件 `dispatch-state.json` 的 `needs_format` 字段（与 `dispatched` 分开记录，BUILD 补好格式后下一轮即可正常派出；超过 24 小时仍不合格可再提醒一次）；
-- `batch.mjs status` 自身报错（网络、gh 失败或缺少 `items`）以及其他排除原因（优先级不符、挂 `hold`、指派他人、仓库不在范围、已有章程、24 小时内已派）照旧只记录在 `excluded`，不进入 `needs_format`、不发提醒；
-- `dispatch-run.py` 逐条经 `sessions.dispatch` 发给 BUILD 主会话，首行是 `补格式 <owner/repo#号>`，第二行起是 invalid 原因原文；投递成功后原子写入 `dispatch-state.json` 的 `needs_format` 字段，失败不落盘；
+- 章程或状态读取失败时不派单，下一轮重试。同一张单连续失败三轮后提醒 BUILD，投递成功后本次故障只提醒一次。读取恢复后清零。连续失败记录在 `dispatch-read-failures.json`，试跑不写入。
+- 已有章程、挂 hold、指派他人、范围外和近期已派的单按原规则排除。等界面稿确认的单继续等待。
+- `dispatch-run.py` 逐条经 `sessions.dispatch` 发给 BUILD 主会话，首行是 `补格式 <owner/repo#号>`，第二行起是具体原因；投递成功后原子写入 `dispatch-state.json` 的 `needs_format` 字段，失败不落盘；
 - BUILD 按 [SKILL.md](SKILL.md)「看板派单来的补格式」存档原文、核对目标仓当前 `main`（已修好则附证据关闭）并按 `templates/task-issue-child.md` 补齐正文后，下一轮派单即会将其正常纳入候选。
 
 ### 上线方法
@@ -142,7 +143,7 @@ python3 skills/build-accept/scripts/dispatch-run.py [--dry-run]
 `#146` 与 `#145` 都合入并五机同步后，在 M4 PRO 新建脚本模式定时任务「BUILD · 看板派单 · M4 PRO」：
 - 周期：每 8 分钟（`Asia/Shanghai`），绑定 BUILD 主会话 `<session-id:build>`；
 - 命令：`python3 ~/.claude/skills/build-accept/scripts/dispatch-run.py`；
-- 能力：`["sessions.dispatch"]`（若同步启用阀门③ Opus 订阅池额度保护，加开 `"usage.read"`）；
+- 能力：`["sessions.dispatch"]`。看板派单不读取订阅用量。
 - 启用前先跑一轮 `node ~/.claude/skills/build-accept/scripts/dispatch.mjs --dry-run` 核对候选与阀门，再切正常触发，首轮派单后核对 BUILD 开出 lead。
 
 ### 夜间静默窗

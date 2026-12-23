@@ -1,5 +1,5 @@
 // @ts-check
-// valves.mjs — 看板派单的 6 个自动阀门 + GitHub 额度阀门（纯函数判据 + 采集函数）。
+// valves.mjs — 看板派单的 5 个自动阀门 + GitHub 额度阀门（纯函数判据 + 采集函数）。
 // 阈值集中放在 VALVE_THRESHOLDS；机器余量函数导出供 原技能仓 #148 复用。
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -53,9 +53,6 @@ export const VALVE_THRESHOLDS = Object.freeze({
   }),
   praiseCloudSessions: Object.freeze({
     maxSessions: 35,
-  }),
-  opusQuota: Object.freeze({
-    minRemainingPercent: 20,
   }),
   machineHeadroom: Object.freeze({
     m3maxMinFreeMemPercent: 15,
@@ -256,116 +253,6 @@ export function collectPraiseCloudSessions({
   } catch (error) {
     return { ok: false, error: error?.message ?? String(error) };
   }
-}
-
-// ---------------------------------------------------------------------------
-// 阀门③：Opus 订阅额度（经 Cindy script usage.read 注入，或未启用）
-// ---------------------------------------------------------------------------
-
-/** 从 Cindy `usage.get_subscription_usage` 的 accounts 数组计算 Opus 池加权剩余额度百分比。 */
-export function computeOpusPoolRemaining(accounts, now = Date.now()) {
-  if (!Array.isArray(accounts) || accounts.length === 0) {
-    return { ok: false, error: '没有订阅账号数据' };
-  }
-  let weightedRemainingSum = 0;
-  let weightSum = 0;
-  const details = [];
-  const recentAuthFailureMs = 7 * 24 * 60 * 60 * 1000;
-  const unusableStatus = /^(?:paused|suspended|disabled|disconnected|expired|unauthorized|unavailable|signed[_-]?out|logged[_-]?out|revoked|invalid|error|auth[_-]?(?:failed|required)|authentication[_-]?failed)$/i;
-  const authOkStatus = /^(?:connected|active|ready|ok|healthy|available|authenticated)$/i;
-  const recentFailure = (acc) => {
-    if (acc?.paused === true || acc?.isPaused === true) return true;
-    for (const key of ['status', 'usageStatus', 'authStatus', 'authenticationStatus']) {
-      const value = String(acc?.[key] ?? '').trim();
-      if (unusableStatus.test(value)) return true;
-      if (key === 'status' && value && value !== 'stale' && !authOkStatus.test(value)) return true;
-    }
-    if (acc?.authFailed === true || acc?.authenticationFailed === true || acc?.authError === true) return true;
-    for (const key of ['lastAuthFailureAt', 'authFailureAt', 'lastAuthErrorAt', 'authErrorAt']) {
-      const raw = acc?.[key];
-      if (raw === undefined || raw === null || raw === '') continue;
-      const ms = typeof raw === 'number' ? raw : Date.parse(String(raw));
-      if (Number.isFinite(ms) && ms > 0 && now - ms >= 0 && now - ms <= recentAuthFailureMs) return true;
-    }
-    return false;
-  };
-  for (const acc of accounts) {
-    const provider = String(acc?.providerId ?? acc?.provider ?? '').toLowerCase();
-    if (provider && provider !== 'anthropic') continue;
-    if (recentFailure(acc)) continue;
-    const windows = Array.isArray(acc?.windows) ? acc.windows : [];
-    const relevant = windows.filter((w) => (
-      (w?.id === 'five_hour' || w?.id === 'seven_day')
-      && typeof w?.usedPercent === 'number'
-      && Number.isFinite(w.usedPercent)
-    ));
-    if (relevant.length === 0) continue;
-    const windowRemainings = relevant.map((w) => {
-      const resetMs = typeof w.resetsAt === 'number' && Number.isFinite(w.resetsAt) ? w.resetsAt * 1000 : null;
-      const effectiveUsed = resetMs !== null && resetMs <= now ? 0 : Math.min(100, Math.max(0, w.usedPercent));
-      return 100 - effectiveUsed;
-    });
-    const remaining = Math.min(...windowRemainings);
-    const tier = String(acc?.plan?.tier ?? '').toLowerCase();
-    const weight = TIER_WEIGHT[tier] ?? 1;
-    weightedRemainingSum += weight * remaining;
-    weightSum += weight;
-    details.push({
-      accountId: acc.accountId ?? null,
-      tier: tier || null,
-      weight,
-      remainingPercent: round1(remaining),
-      usageStatus: acc.usageStatus ?? null,
-    });
-  }
-  if (weightSum === 0) {
-    return { ok: false, error: '没有可用的 Anthropic 订阅额度窗口' };
-  }
-  return {
-    ok: true,
-    remainingPercent: round1(weightedRemainingSum / weightSum),
-    accounts: details,
-  };
-}
-
-export function checkOpusQuotaValve(
-  snapshot,
-  thresholds = VALVE_THRESHOLDS.opusQuota,
-  { now = Date.now() } = {},
-) {
-  const id = 'opus_quota';
-  const name = 'Opus 订阅额度';
-  if (snapshot?.enabled === false) {
-    return disabledResult(id, name, 'global', snapshot.reason);
-  }
-  if (!snapshot || snapshot.ok === false) {
-    return unknownResult(id, name, 'global', snapshot?.error ?? '缺少 Opus 额度数据');
-  }
-  let remainingPercent = null;
-  let accounts = null;
-  if (typeof snapshot.remainingPercent === 'number' && Number.isFinite(snapshot.remainingPercent)) {
-    remainingPercent = snapshot.remainingPercent;
-  } else if (Array.isArray(snapshot.accounts)) {
-    const computed = computeOpusPoolRemaining(snapshot.accounts, now);
-    if (!computed.ok) return unknownResult(id, name, 'global', computed.error);
-    remainingPercent = computed.remainingPercent;
-    accounts = computed.accounts;
-  }
-  if (remainingPercent === null || remainingPercent < 0 || remainingPercent > 100) {
-    return unknownResult(id, name, 'global', 'Opus 剩余额度数值无效');
-  }
-  const min = thresholds.minRemainingPercent;
-  const open = remainingPercent >= min;
-  return {
-    id,
-    name,
-    scope: 'global',
-    enabled: true,
-    open,
-    unknown: false,
-    reason: `Opus 池剩余额度 ${round1(remainingPercent)}%（阈值 ≥ ${min}%）`,
-    metrics: { remainingPercent: round1(remainingPercent), min, ...(accounts ? { accounts } : {}) },
-  };
 }
 
 // ---------------------------------------------------------------------------

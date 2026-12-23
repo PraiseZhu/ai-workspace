@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import {
   DEDUPE_WINDOW_MS,
+  EXCLUSION_POLICY,
+  planReadFailures,
   STANDING_AUTHORIZATION_TEXT,
   defaultGhFactory,
   formatDispatchMessage,
@@ -32,7 +34,6 @@ import {
   checkBuildPendingAcceptValve,
   checkGithubRateLimitValve,
   checkMachineHeadroomValve,
-  checkOpusQuotaValve,
   checkPraiseCloudSessionsValve,
   checkRepoMergeQueueValve,
 } from '../scripts/lib/valves.mjs';
@@ -72,7 +73,6 @@ function makeBoardItem(overrides = {}) {
 function allGlobalValvesOpen() {
   return [
     checkPraiseCloudSessionsValve({ ok: true, count: 10 }),
-    checkOpusQuotaValve({ ok: true, remainingPercent: 60 }),
     checkMachineHeadroomValve({
       ok: true,
       m3max: { ok: true, freeMemPercent: 30, load1m: 5 },
@@ -212,7 +212,7 @@ test('SC1: 候选条件逐条生效，每个排除条件均有对应反例', () 
   assert.equal(reasonByRef['PraiseZhu/ai-workspace#207'], 'assigned_to_others');
   assert.equal(reasonByRef['PraiseZhu/ai-workspace#208'], 'has_charter');
   assert.equal(reasonByRef['PraiseZhu/ai-workspace#209'], 'batch_status_invalid');
-  assert.equal(reasonByRef['PraiseZhu/ai-workspace#210'], 'batch_status_invalid');
+  assert.equal(reasonByRef['PraiseZhu/ai-workspace#210'], 'batch_status_failed');
   assert.equal(reasonByRef['xindong/mivo-canvas-plugin#211'], 'repo_excluded');
   assert.equal(reasonByRef['makecindy/cindy#212'], 'repo_excluded');
   assert.equal(reasonByRef['other-org/repo#213'], 'repo_excluded');
@@ -327,7 +327,6 @@ test('issue #344: 被仓库合并口阻断的同文件候选不计入派单冲�
     }],
     globalValves: [
       { id: 'praise_cloud_sessions', enabled: true, open: true, reason: 'ok' },
-      { id: 'opus_quota', enabled: true, open: true, reason: 'ok' },
       { id: 'machine_headroom', enabled: true, open: true, reason: 'ok' },
       { id: 'build_pending_accept', enabled: true, open: true, reason: 'ok' },
       { id: 'github_rate_limit', enabled: true, open: true, reason: 'ok' },
@@ -362,7 +361,6 @@ test('issue #344: 被仓库合并口阻断的同文件候选不计入派单冲�
     }],
     globalValves: [
       { id: 'praise_cloud_sessions', enabled: true, open: true, reason: 'ok' },
-      { id: 'opus_quota', enabled: true, open: true, reason: 'ok' },
       { id: 'machine_headroom', enabled: true, open: true, reason: 'ok' },
       { id: 'build_pending_accept', enabled: true, open: true, reason: 'ok' },
       { id: 'github_rate_limit', enabled: true, open: true, reason: 'ok' },
@@ -391,7 +389,6 @@ test('SC4: 有阀门关闭时按 P0→P1→P2、同档被依赖优先、创建�
 
   const closedValves = [
     checkPraiseCloudSessionsValve({ ok: true, count: 36 }),
-    checkOpusQuotaValve({ enabled: false, reason: '未开 usage.read' }),
     checkMachineHeadroomValve({ ok: true, m3max: { ok: true, freeMemPercent: 30, load1m: 4 }, m4pro: { ok: true, freeMemPercent: 60 } }),
     checkBuildPendingAcceptValve({ ok: true, count: 2 }),
     checkGithubRateLimitValve({ ok: true, limit: 5000, remaining: 4000 }),
@@ -418,7 +415,6 @@ test('SC4: 有阀门关闭时按 P0→P1→P2、同档被依赖优先、创建�
   assert.ok(!plan.queued.some((q) => q.ref === 'PraiseZhu/r#999'));
   assert.equal(plan.valves.closed[0].id, 'praise_cloud_sessions');
   assert.match(formatDispatchSummary(plan), /praise_cloud_sessions/);
-  assert.match(formatDispatchSummary(plan), /opus_quota 未启用/);
 });
 
 test('SC5: 已启用阀门采集失败阻断并报 <阀门>_unknown；未启用阀门不阻断且写明未启用', () => {
@@ -432,12 +428,11 @@ test('SC5: 已启用阀门采集失败阻断并报 <阀门>_unknown；未启用�
     dependencies: [],
   };
 
-  // 1) 未启用 opus_quota，其余全开 → 照常派单，摘要写明未启用
+  // 1) 未启用会话阀门，其余全开 → 照常派单，摘要写明未启用
   const withDisabled = planDispatch({
     candidates: [candidate],
     globalValves: [
-      checkPraiseCloudSessionsValve({ ok: true, count: 5 }),
-      checkOpusQuotaValve({ enabled: false, reason: '无 usage.read' }),
+      checkPraiseCloudSessionsValve({ enabled: false, reason: '未配置' }),
       checkMachineHeadroomValve({ ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 3 }, m4pro: { ok: true, freeMemPercent: 70 } }),
       checkBuildPendingAcceptValve({ ok: true, count: 0 }),
       checkGithubRateLimitValve({ ok: true, limit: 5000, remaining: 4900 }),
@@ -448,14 +443,13 @@ test('SC5: 已启用阀门采集失败阻断并报 <阀门>_unknown；未启用�
   });
   assert.equal(withDisabled.toDispatch.length, 1);
   assert.equal(withDisabled.valves.disabled.length, 1);
-  assert.match(formatDispatchSummary(withDisabled), /opus_quota 未启用/);
+  assert.match(formatDispatchSummary(withDisabled), /praise_cloud_sessions 未启用/);
 
   // 2) 已启用 praise_cloud_sessions 采集失败 → 阻断并写 praise_cloud_sessions_unknown
   const withUnknown = planDispatch({
     candidates: [candidate],
     globalValves: [
       checkPraiseCloudSessionsValve({ ok: false, error: 'ssh unreachable' }),
-      checkOpusQuotaValve({ enabled: false, reason: '无 usage.read' }),
       checkMachineHeadroomValve({ ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 3 }, m4pro: { ok: true, freeMemPercent: 70 } }),
       checkBuildPendingAcceptValve({ ok: true, count: 0 }),
       checkGithubRateLimitValve({ ok: true, limit: 5000, remaining: 4900 }),
@@ -596,10 +590,16 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
     const root = Object.values(ghFixtures).find(row => row.body === childBody);
     root.created_at = '2030-01-01T00:00:00Z';
     root.body += '\n## 真实环境\n不涉及：仅离线测试';
-    const blocked = dispatch();
-    assert.equal(blocked.toDispatch.length, 0);
-    assert.match(blocked.excluded.find(row => row.reason === 'authorization_unverified').detail, /授权单/);
-    root.body += '\n## 授权单\n{"entries":[]}';
+    assert.equal(dispatch().toDispatch.length, 1);
+    const clean = root.body;
+    const valid = '\n## 授权单\n{"entries":[]}';
+    for (const bad of ['\n## 授权单\n{', valid + valid, '\n## 授权单\n{"entries":[],"admin":"yes"}']) {
+      root.body = clean + bad;
+      const blocked = dispatch();
+      assert.equal(blocked.toDispatch.length, 0);
+      assert.match(blocked.needs_format[0].message, /^补格式 .*#601[\s\S]*授权单/);
+    }
+    root.body = clean + valid;
     assert.equal(dispatch().toDispatch.length, 1);
     // 模拟初筛通过后，正式派发前重新读到错误的总单或子单声明。
     const video = '> 总 issue · 执行类型 视频';
@@ -620,13 +620,13 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
     assert.equal(report.toDispatch.length, 1);
     assert.equal(report.toDispatch[0].ref, 'PraiseZhu/ai-workspace#601');
     assert.equal(existsSync(stateFilePath(dir)), false, '--dry-run 不得写状态文件');
-    assert.match(report.summaryText, /opus_quota 未启用/);
+    assert.doesNotMatch(JSON.stringify(report.valves), /opus_quota/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('dispatch-run.py: 经 DuplexClient 透传 usage.read 并按条调用 sessions.dispatch 写 24h 去重状态', () => {
+test('dispatch-run.py: 不读取订阅额度 并按条调用 sessions.dispatch 写 24h 去重状态', () => {
   const dir = makeTempDir('dispatch-run-py-');
   try {
     const pyScript = `
@@ -643,8 +643,6 @@ class FakeClient:
         calls.append((method, params))
         if method == "host.capabilities":
             return {"granted": ["sessions.dispatch", "usage.read"]}
-        if method == "usage.get_subscription_usage":
-            return {"ok": True, "accounts": [{"providerId": "anthropic", "status": "connected", "plan": {"tier": "max_20x"}, "windows": [{"id": "five_hour", "usedPercent": 10}]}]}
         if method == "sessions.dispatch":
             return {"ok": True, "wake_kind": "queued"}
         raise AssertionError(f"unexpected {method}")
@@ -676,7 +674,8 @@ print(json.dumps({"res": res, "calls": calls, "cmd": seen_cmd}, ensure_ascii=Fal
     const parsed = JSON.parse(out);
     assert.deepEqual(parsed.res.dispatched, ['PraiseZhu/ai-workspace#700']);
     assert.equal(parsed.res.failed.length, 0);
-    assert.ok(parsed.cmd.includes('--opus-quota-json'));
+    assert.ok(!parsed.cmd.includes('--opus-quota-json'));
+    assert.deepEqual(parsed.calls.map(([method]) => method), ['host.capabilities', 'sessions.dispatch']);
     assert.ok(parsed.calls.some(([m, p]) => m === 'sessions.dispatch' && p.target_session_id === 'build-sess'));
     const saved = readDispatchState(stateFilePath(dir));
     assert.equal(saved.ok, true);
@@ -1386,7 +1385,7 @@ print(json.dumps({"rejected": rejected, "after": after}, ensure_ascii=False))
   }
 });
 
-test('#157 SC3: 优先级不符、hold、指派他人、仓库不在范围、已有章程、24h 已派、batch.mjs status 报错都不发补格式', () => {
+test('#157 SC3: 优先级不符要补格式，hold、指派他人、仓库不在范围、已有章程、24h 已派、batch.mjs status 报错都不发补格式', () => {
   const now = Date.parse('2026-12-11T12:00:00Z');
   const items = [
     makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/301', priority: 'P4' }),
@@ -1427,7 +1426,8 @@ test('#157 SC3: 优先级不符、hold、指派他人、仓库不在范围、已
   });
 
   assert.equal(candidates.length, 0);
-  assert.equal(needs_format.length, 0, '所有非「存在 invalid 项」排除原因都不得发补格式消息');
+  assert.deepEqual(needs_format.map(row => row.ref), ['PraiseZhu/ai-workspace#301', 'PraiseZhu/ai-workspace#302']);
+  for (const row of needs_format) assert.match(row.message, /^补格式 .*\n.*优先级/);
   assert.equal(excluded.length, items.length);
 });
 
@@ -2548,7 +2548,7 @@ test('#242 SC1: P3 独立 issue 与总 issue 进候选且排在 P0–P2 之后�
   assert.ok(openPlan.toDispatch[3].message.includes('（2026-12-15 用户追加：P3 以后也自动开工）'));
 });
 
-test('#240 SC7：dispatch-run.py 缺 local-values.json 时拒绝缺 BUILD 会话 ID，且绝不把空 device_id 发给 RPC', () => {
+test('#240 SC7：dispatch-run.py 缺 local-values.json 时拒绝缺 BUILD 会话 ID', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dispatch-run-sc7-'));
   try {
     const pyScript = [
@@ -2563,11 +2563,8 @@ test('#240 SC7：dispatch-run.py 缺 local-values.json 时拒绝缺 BUILD 会话
       '        if method == "host.capabilities": return {"granted": ["usage.read", "sessions.dispatch"]}',
       '        return {"ok": True}',
       'c = FakeClient()',
-      'quota = mod.fetch_opus_quota_snapshot(c, {"usage.read"}, "")',
-      'assert quota and quota["ok"] is False and "device_ids" in quota["error"], quota',
-      'assert len(calls) == 0, f"should not call RPC with empty device_id, got {calls}"',
       'try:',
-      '    mod.run_once(client=c, dry_run=False, target_session_id="", opus_device_id="")',
+      '    mod.run_once(client=c, dry_run=False, target_session_id="")',
       '    raise SystemExit("expected DispatchRunError")',
       'except mod.DispatchRunError as e:',
       '    assert "local-values.json" in str(e), str(e)',
@@ -2591,31 +2588,6 @@ test('#240 SC7：dispatch-run.py 缺 local-values.json 时拒绝缺 BUILD 会话
   }
 });
 
-test('issue #344: dispatch-run.py 额度读取超时时返回 unknown 快照并继续派单流程', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'dispatch-run-timeout-'));
-  try {
-    const pyScript = [
-      'import importlib.util, sys',
-      'spec = importlib.util.spec_from_file_location("dispatch_run", sys.argv[1])',
-      'mod = importlib.util.module_from_spec(spec)',
-      'spec.loader.exec_module(mod)',
-      'class FakeClient:',
-      '    def call(self, method, params=None):',
-      '        if method == "usage.get_subscription_usage": raise TimeoutError("usage timeout")',
-      '        raise AssertionError(method)',
-      'quota = mod.fetch_opus_quota_snapshot(FakeClient(), {"usage.read"}, "google-cloud")',
-      'assert quota == {"ok": False, "error": "usage timeout"}, quota',
-      'print("DISPATCH_TIMEOUT_UNKNOWN_OK")',
-    ].join('\n');
-    const dispatchRunPy = fileURLToPath(new URL('../scripts/dispatch-run.py', import.meta.url));
-    const proc = spawnSync('python3', ['-c', pyScript, dispatchRunPy], { encoding: 'utf8' });
-    assert.equal(proc.status, 0, proc.stderr + proc.stdout);
-    assert.match(proc.stdout, /DISPATCH_TIMEOUT_UNKNOWN_OK/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('首行声明父单的候选即使看板无父子关系也不单独派发', () => {
   const item = makeBoardItem({ title: '待开发', labels: [], kind: null });
   const result = selectCandidates([item], {
@@ -2627,14 +2599,60 @@ test('首行声明父单的候选即使看板无父子关系也不单独派发',
   assert.equal(result.excluded[0].reason, 'child_issue');
 });
 
-import { checkDispatchAuthorization } from '../scripts/dispatch.mjs';
-test('旧单不追补，新单缺授权单或坏开关则拒绝派发', () => {
-  const date = '2030-01-01';
-  checkDispatchAuthorization('', '2029-12-31', date);
-  checkDispatchAuthorization('', '2026-12-01', '');
-  assert.throws(() => checkDispatchAuthorization('', date, ''), /授权单/);
-  for (const body of ['', '## 授权单\n{"entries":[],"admin":"yes"}']) {
-    assert.throws(() => checkDispatchAuthorization(body, date, date), /缺少.*授权单/);
+import { startRequest } from '../scripts/start.mjs';
+import { decideAuthorization } from '../../approve-exec/scripts/charter.mjs';
+
+test('#522 SC1 缺授权单的开工章程没有额外权限', () => {
+  const request = startRequest({
+    root: 'PraiseZhu/example#1', device: 'local', acceptor: 'local:build', userWords: '普通开工',
+    childCount: 0, gh: () => ({ number: 1, title: '派单', body: '> 独立 issue · 执行类型 逻辑' }),
+  });
+  const charter = JSON.parse(request.message.split('\n')[1].slice('章程：'.length));
+  assert.equal(charter.mode, 'direct');
+  assert.equal(charter.authorization, undefined);
+  for (const action of ['admin-merge', 'change-ci', 'local-gate']) {
+    assert.equal(decideAuthorization(charter.authorization, { action, repo: 'PraiseZhu/example', target: 'main',
+      evidence: { weakenTests: false, skipReview: false, failedCheck: false, overBudget: false,
+        irreversibleDelete: false, forceMain: false, outsideMessage: false, falsePositive: true,
+        issuePassed: true, bodyPassed: true, documented: true, stoppedService: true, onlyBlocker: true,
+        othersPassed: true, personal: true, requiredPreserved: true, before: 1, after: 1 } }), null);
   }
-  checkDispatchAuthorization('## 授权单\n{"entries":[]}', date, date);
+});
+
+test('#522 SC2 优先级补格式去重不影响修好后开工', () => {
+  const item = makeBoardItem({ priority: null });
+  const options = { readCharter: () => ({ charter: null }), readBatchStatus: () => ({ items: [{ state: 'dispatchable' }] }) };
+  const [notice] = selectCandidates([item], options).needs_format;
+  const cached = { ...options, needsFormatCache: { [notice.ref]: Date.now() } };
+  assert.equal(selectCandidates([item], cached).needs_format.length, 0);
+  assert.equal(selectCandidates([{ ...item, priority: 'P1' }], cached).candidates.length, 1);
+});
+
+test('#522 SC3 章程、状态连续失败第三轮提醒，投递失败重试，成功后只发一次，恢复清零', () => {
+  const item = makeBoardItem();
+  let previous = {};
+  for (let round = 1; round <= 6; round++) {
+    const result = selectCandidates([item], {
+      readCharter: () => round === 1 ? { ok: false } : { charter: null },
+      readBatchStatus: () => round < 6 ? { ok: false } : { items: [{ state: 'dispatchable' }] },
+    });
+    assert.equal(result.candidates.length, Number(round === 6));
+    const plan = planReadFailures(result.excluded, previous);
+    assert.equal(plan.alerts.length, Number(round === 3 || round === 4));
+    previous = plan.failures;
+    if (round === 4) previous[plan.alerts[0].ref.toLowerCase()].notified = true;
+  }
+  assert.deepEqual(previous, {});
+});
+
+test('#522 SC5 每个排除原因必须有处理方式', () => {
+  const source = readFileSync(new URL('../scripts/dispatch.mjs', import.meta.url), 'utf8');
+  const reasons = [...source.matchAll(/excluded\.push\(\{([\s\S]*?)\}\);/g)].map(match => {
+    const key = match[1].match(/reason:\s*['"]([^'"]+)['"]/);
+    assert.ok(key, match[1]);
+    return key[1];
+  });
+  assert.deepEqual(new Set(reasons), new Set(Object.keys(EXCLUSION_POLICY)));
+  for (const policy of Object.values(EXCLUSION_POLICY)) assert.ok(['skip', 'notify', 'retry'].includes(policy));
+  assert.throws(() => planReadFailures([{ reason: 'unknown' }]), /未归类/);
 });

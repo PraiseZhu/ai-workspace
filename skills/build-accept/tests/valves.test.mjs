@@ -11,7 +11,6 @@ import {
   checkCodeOverlapValve,
   checkGithubRateLimitValve,
   checkMachineHeadroomValve,
-  checkOpusQuotaValve,
   checkPraiseCloudSessionsValve,
   checkRepoMergeQueueValve,
   collectBuildPendingAccept,
@@ -19,7 +18,6 @@ import {
   collectMachineHeadroom,
   collectPraiseCloudSessions,
   collectRepoMergeQueue,
-  computeOpusPoolRemaining,
   parseMacHeadroomOutput,
   parsePraiseCloudClaudeSessions,
   scopesOverlap,
@@ -106,109 +104,8 @@ test('SC3: 阀门② praise-cloud Claude 会话 35 开、36 关，ps 解析按�
   assert.match(unknown.reason, /^praise_cloud_sessions_unknown/);
 });
 
-test('阀门③ Opus 订阅额度：加权计算、20% 边界、未启用不挡与采集失败 fail-closed', () => {
-  const now = Date.parse('2026-12-11T12:00:00Z');
-  const futureReset = Math.floor((now + 3600_000) / 1000);
-  const pastReset = Math.floor((now - 60_000) / 1000);
-
-  // Ultra(20x) 剩 46%，Max(5x) 剩 25% → (20*46 + 5*25)/25 = 41.8% ≥ 20%
-  const pool = computeOpusPoolRemaining([
-    {
-      providerId: 'anthropic',
-      status: 'connected',
-      plan: { tier: 'max_20x' },
-      windows: [
-        { id: 'five_hour', usedPercent: 20, resetsAt: futureReset },
-        { id: 'seven_day', usedPercent: 54, resetsAt: futureReset },
-        { id: 'weekly:Fable', usedPercent: 99, resetsAt: futureReset },
-      ],
-    },
-    {
-      providerId: 'anthropic',
-      status: 'connected',
-      plan: { tier: 'max_5x' },
-      windows: [
-        { id: 'five_hour', usedPercent: 67, resetsAt: futureReset },
-        { id: 'seven_day', usedPercent: 75, resetsAt: futureReset },
-      ],
-    },
-  ], now);
-  assert.equal(pool.ok, true);
-  assert.equal(pool.remainingPercent, 41.8);
-
-  // 窗口已过 resetsAt → 按已重置（0% used，100% remaining）计
-  const resetPool = computeOpusPoolRemaining([
-    {
-      providerId: 'anthropic',
-      status: 'connected',
-      plan: { tier: 'max_20x' },
-      windows: [{ id: 'five_hour', usedPercent: 95, resetsAt: pastReset }],
-    },
-  ], now);
-  assert.equal(resetPool.ok, true);
-  assert.equal(resetPool.remainingPercent, 100);
-
-  assert.equal(checkOpusQuotaValve({ ok: true, remainingPercent: 20 }).open, true);
-  assert.equal(checkOpusQuotaValve({ ok: true, remainingPercent: 19.9 }).open, false);
-
-  const disabled = checkOpusQuotaValve({ enabled: false, reason: '无 usage.read' });
-  assert.equal(disabled.enabled, false);
-  assert.equal(disabled.open, true);
-  assert.match(disabled.reason, /opus_quota 未启用/);
-
-  const unknown = checkOpusQuotaValve({ ok: false, error: 'rpc timeout' });
-  assert.equal(unknown.open, false);
-  assert.equal(unknown.unknown, true);
-  assert.match(unknown.reason, /^opus_quota_unknown/);
-});
-
-test('issue #344: Opus 池跳过暂停和最近鉴权失败账号', () => {
-  const now = Date.parse('2026-12-18T12:00:00Z');
-  const pool = computeOpusPoolRemaining([
-    { providerId: 'anthropic', status: 'paused', plan: { tier: 'max_20x' }, windows: [{ id: 'five_hour', usedPercent: 0 }] },
-    { providerId: 'anthropic', status: 'connected', lastAuthFailureAt: new Date(now - 60_000).toISOString(), plan: { tier: 'max_20x' }, windows: [{ id: 'five_hour', usedPercent: 0 }] },
-    { providerId: 'anthropic', status: 'connected', plan: { tier: 'max_5x' }, windows: [{ id: 'five_hour', usedPercent: 50 }] },
-  ], now);
-  assert.equal(pool.ok, true);
-  assert.equal(pool.remainingPercent, 50);
-  assert.equal(pool.accounts.length, 1);
-});
-
-test('issue #344: Opus 认可 available 健康状态并跳过 signed-out 账号', () => {
-  const now = Date.parse('2026-12-18T12:00:00Z');
-  const pool = computeOpusPoolRemaining([
-    {
-      providerId: 'anthropic',
-      status: 'connected',
-      usageStatus: 'available',
-      plan: { tier: 'max_20x' },
-      windows: [{ id: 'five_hour', usedPercent: 40 }],
-    },
-    {
-      providerId: 'anthropic',
-      status: 'signed-out',
-      plan: { tier: 'max_20x' },
-      windows: [{ id: 'five_hour', usedPercent: 0 }],
-    },
-  ], now);
-  assert.equal(pool.ok, true);
-  assert.equal(pool.remainingPercent, 60);
-  assert.equal(pool.accounts.length, 1);
-});
-
-test('issue #344: usageStatus stale 只表示缓存过期，不跳过健康账号', () => {
-  const pool = computeOpusPoolRemaining([
-    {
-      providerId: 'anthropic',
-      status: 'connected',
-      usageStatus: 'stale',
-      plan: { tier: 'max_20x' },
-      windows: [{ id: 'five_hour', usedPercent: 40 }],
-    },
-  ], Date.parse('2026-12-18T12:00:00Z'));
-  assert.equal(pool.ok, true);
-  assert.equal(pool.remainingPercent, 60);
-  assert.equal(pool.accounts.length, 1);
+test('派单不再设置订阅额度阈值', () => {
+  assert.equal('opusQuota' in VALVE_THRESHOLDS, false);
 });
 
 test('SC3: 阀门④ 双机内存与负载边界、分流 M4 PRO、两台都紧张关闭与导出给 #148 的选机函数', () => {
@@ -550,7 +447,6 @@ test('SC5: 全部已启用阀门在采集失败时一律按关处理并输出 <�
   const unknownCases = [
     ['repo_merge_queue', checkRepoMergeQueueValve({ ok: false, repo: 'PraiseZhu/ai-workspace', error: 'e' })],
     ['praise_cloud_sessions', checkPraiseCloudSessionsValve({ ok: false, error: 'e' })],
-    ['opus_quota', checkOpusQuotaValve({ ok: false, error: 'e' })],
     ['machine_headroom', checkMachineHeadroomValve({ ok: false, error: 'e' })],
     ['code_overlap', checkCodeOverlapValve({ candidate: { ref: 'PraiseZhu/ai-workspace#1', repo: 'PraiseZhu/ai-workspace' }, depLookupFailed: true, depLookupError: 'e' })],
     ['build_pending_accept', checkBuildPendingAcceptValve({ ok: false, error: 'e' })],
@@ -565,7 +461,6 @@ test('SC5: 全部已启用阀门在采集失败时一律按关处理并输出 <�
   const disabledCases = [
     ['repo_merge_queue', checkRepoMergeQueueValve({ enabled: false, reason: '暂不启用' })],
     ['praise_cloud_sessions', checkPraiseCloudSessionsValve({ enabled: false, reason: '暂不启用' })],
-    ['opus_quota', checkOpusQuotaValve({ enabled: false, reason: '无 usage.read' })],
     ['machine_headroom', checkMachineHeadroomValve({ enabled: false, reason: '暂不启用' })],
     ['code_overlap', checkCodeOverlapValve({ candidate: { ref: 'a/b#1', repo: 'a/b' }, enabled: false, disabledReason: '暂不启用' })],
     ['build_pending_accept', checkBuildPendingAcceptValve({ enabled: false, reason: '暂不启用' })],

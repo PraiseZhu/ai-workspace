@@ -2,7 +2,7 @@
 """dispatch-run.py — 看板派单定时任务入口（Cindy script 模式，不调用模型）。
 
 写法参照存量扫描任务（<task-id:stock-scan>）与 approve-exec/reconcile-tick.py：
-1. 走 cindy-script/1 DuplexClient，按已授能力读取 Opus 订阅池额度（授予 usage.read 时）并校验 sessions.dispatch；
+1. 走 cindy-script/1 DuplexClient 校验 sessions.dispatch；
 2. 调用同目录 dispatch.mjs 计算候选、阀门状态、待派消息（toDispatch）与待补格式列表（needs_format）；
 3. 逐条经 sessions.dispatch 叫醒 BUILD 主会话（默认 <session-id:build>，见本机配置），
    每条投递成功后立刻原子写入 24 小时防重发状态文件（dispatched / needs_format 分开记录），失败不落盘以留待下轮重试。
@@ -10,7 +10,6 @@
 环境变量：
   BUILD_ACCEPT_TARGET_SESSION_ID  BUILD 主会话 ID（默认 <session-id:build>，见本机配置）
   BUILD_ACCEPT_STATE_DIR          状态目录（默认 ~/.claude/state/build-accept）
-  BUILD_ACCEPT_OPUS_DEVICE_ID     Opus 订阅池设备 ID（默认 <device-id:google-cloud>，见本机配置）
   BUILD_ACCEPT_QUIET_WINDOW       夜间静默窗（默认 00:00-08:30，可跨午夜如 22:00-07:00；off 关闭）
   BUILD_ACCEPT_QUIET_TZ           静默窗时区（默认 Asia/Shanghai）
 
@@ -48,9 +47,7 @@ def _load_local_values() -> dict:
         pass
     return {}
 _LOCAL_VALUES = _load_local_values()
-_LOCAL_DEVICES = _LOCAL_VALUES.get("device_ids") or {}
 DEFAULT_BUILD_SESSION_ID = str((_LOCAL_VALUES.get("session_ids") or {}).get("build") or "").strip()
-DEFAULT_OPUS_DEVICE_ID = str(_LOCAL_DEVICES.get("google-cloud") or _LOCAL_DEVICES.get("google_cloud") or "").strip()
 DEDUPE_WINDOW_SEC = 24 * 3600
 STATE_FILE_NAME = "dispatch-state.json"
 LOCK_FILE_NAME = "dispatch.lock"
@@ -200,29 +197,9 @@ def read_granted_capabilities(client: Any) -> set[str]:
     return {str(c) for c in caps["granted"]}
 
 
-def fetch_opus_quota_snapshot(client: Any, granted: set[str], device_id: str) -> dict[str, Any] | None:
-    if "usage.read" not in granted:
-        return None
-    if not str(device_id or "").strip():
-        return {"ok": False, "error": "未配置 device_ids.google-cloud / device_ids.google_cloud（或 BUILD_ACCEPT_OPUS_DEVICE_ID）"}
-    try:
-        resp = client.call(
-            "usage.get_subscription_usage",
-            {"providerId": "anthropic", "device": device_id},
-        )
-        if not isinstance(resp, dict):
-            return {"ok": False, "error": "usage.get_subscription_usage 返回非对象"}
-        if resp.get("ok") is False:
-            return {"ok": False, "error": str(resp.get("message") or resp.get("errorCode") or "usage_unavailable")}
-        return {"ok": True, "accounts": resp.get("accounts", [])}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
-
-
 def run_dispatch_script(
     *,
     dry_run: bool = False,
-    opus_quota: dict[str, Any] | None = None,
     state_dir_path: Path | None = None,
     runner: Any = subprocess.run,
 ) -> dict[str, Any]:
@@ -231,8 +208,6 @@ def run_dispatch_script(
         cmd.append("--dry-run")
     if state_dir_path is not None:
         cmd.extend(["--state-dir", str(state_dir_path)])
-    if opus_quota is not None:
-        cmd.extend(["--opus-quota-json", json.dumps(opus_quota, ensure_ascii=False, separators=(",", ":"))])
 
     res = runner(cmd, capture_output=True, text=True, timeout=120, env=build_env())
     if res.returncode != 0:
@@ -501,12 +476,10 @@ def run_once(
     client: Any,
     dry_run: bool = False,
     target_session_id: str | None = None,
-    opus_device_id: str | None = None,
     state_dir_path: Path | None = None,
     runner: Any = subprocess.run,
 ) -> dict[str, Any]:
     target = target_session_id or os.environ.get("BUILD_ACCEPT_TARGET_SESSION_ID") or DEFAULT_BUILD_SESSION_ID
-    opus_device = opus_device_id or os.environ.get("BUILD_ACCEPT_OPUS_DEVICE_ID") or DEFAULT_OPUS_DEVICE_ID
     sdir = state_dir_path or state_dir()
 
     granted = read_granted_capabilities(client)
@@ -515,18 +488,39 @@ def run_once(
     if not dry_run and not target:
         raise DispatchRunError("未配置 BUILD 主会话 ID（请在本机配置 ~/.config/ai-workspace/local-values.json 的 session_ids.build 或 BUILD_ACCEPT_TARGET_SESSION_ID 中设置）")
 
-    opus_quota = fetch_opus_quota_snapshot(client, granted, opus_device)
-    report = run_dispatch_script(dry_run=dry_run, opus_quota=opus_quota, state_dir_path=sdir, runner=runner)
+    report = run_dispatch_script(dry_run=dry_run, state_dir_path=sdir, runner=runner)
 
     to_dispatch = report.get("toDispatch") or []
     needs_format_items = report.get("needs_format") or []
     needs_ui_mockup_items = report.get("needs_ui_mockup") or []
+    alerts_sent: list[str] = []
     dispatched: list[str] = []
     needs_format_sent: list[str] = []
     needs_ui_mockup_sent: list[str] = []
     failed: list[dict[str, Any]] = []
 
     if not dry_run:
+        # 复用本轮派单锁。读取失败提醒与补格式的 24 小时去重彼此独立。
+        if "readFailures" in report:
+            plan = report["readFailures"]
+            path = sdir / "dispatch-read-failures.json"
+            for item in plan["alerts"]:
+                ref = item["ref"]
+                try:
+                    rc = client.call("sessions.dispatch", {"target_session_id": target, "message": item["message"]})
+                    if not isinstance(rc, dict) or rc.get("ok") is not True:
+                        raise DispatchRunError("读取失败提醒未收到成功回执")
+                except Exception as exc:
+                    failed.append({"ref": ref, "kind": "read_failure", "error": str(exc)})
+                    continue
+                plan["failures"][ref.lower()]["notified"] = True
+                alerts_sent.append(ref)
+            if plan["failures"] or path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+                tmp.write_text(json.dumps(plan["failures"]), encoding="utf-8")
+                os.replace(tmp, path)
+
         for item in to_dispatch:
             if not isinstance(item, dict):
                 continue
@@ -587,6 +581,7 @@ def run_once(
         "dryRun": dry_run,
         "candidates": len(report.get("candidates") or []),
         "dispatched": dispatched,
+        "read_alerts": alerts_sent,
         "needs_format": needs_format_sent,
         "needs_ui_mockup": needs_ui_mockup_sent,
         "queued": [q.get("ref") for q in (report.get("queued") or []) if isinstance(q, dict) and q.get("ref")],
@@ -637,7 +632,7 @@ def main(argv: list[str] | None = None) -> int:
         summary = run_once(client=client, dry_run=dry_run, target_session_id=target)
         client.emit_complete(
             json.dumps(summary, ensure_ascii=False),
-            primary_session_id=target if (summary["dispatched"] or summary["needs_format"] or summary["needs_ui_mockup"]) else None,
+            primary_session_id=target if (summary["read_alerts"] or summary["dispatched"] or summary["needs_format"] or summary["needs_ui_mockup"]) else None,
         )
         return 1 if summary["failed"] else 0
     except Exception as exc:
