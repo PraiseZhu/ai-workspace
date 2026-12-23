@@ -1,0 +1,86 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { classify, plan } from '../scripts/inbox.mjs';
+
+// 三日内制作会话的非关卡请求，仅保留按原序出现的类别词。
+const requests = [
+  '封卷 争议 只读 核定 验片',
+  '争议 确认 镜头 放行 只读',
+  '判读 争议 核定 登记 只读',
+  '静帧 只读 回读 原卷 争议',
+  '派工 开卷 包 登记 确认',
+  '回读 登记 正式 正式 核定',
+  '确认 包 登记 确认 开卷',
+  '原席 开卷 开卷 包 复核',
+  '考试 正式 封卷 开卷',
+  '只读 核定 原卷 报告 包',
+  '只读 核定 原席 报告 有效',
+  '核定 帧 判定 原卷 只读',
+  '封卷 报告 只读 核定 逐格',
+  '只读 核定 原席 结果 报告',
+  '只读 核定 原席 首帧 报告',
+  '复核 报告 只读 核定 目视',
+  '只读 核定 报告 包 确认',
+  '只读 核实 原席 复核 报告',
+  '核验 原席 报告 只读 核实',
+  '核实 正式 确认 验片 正式',
+  '动态 正式 核验 只读 核定',
+  '原席 正式 实测 只读 核实',
+  '原席 复核 只读 核实 正式',
+  '只读 核定 双路 静帧 封卷',
+  '签批 首帧 签批',
+  '正式 建议 首帧 核定 首帧',
+  '原卷 只读 核定 登记 双路',
+  '登记 核验 帧 逐格 只读',
+  '核实 登记 有效 原卷 只读',
+  '逐格 动态 帧 登记 动态',
+  '重构 核准 重构 镜头 核准',
+  '原卷 人工 正式 有效 原卷',
+  '动态 帧 原卷 登记 包',
+  '包 复核 原卷 登记 原卷',
+  '正式 登记 核准 原卷 动态',
+  '有效 有效 包 复核 双路',
+  '正式 只读 核实 正式 放行',
+  '回读 登记 有效 双路 正式',
+  '收齐 有效 核准 包 镜头',
+  '包 包 静帧 包 正式',
+  '考试 封卷 正式 有效 包',
+  '动态 帧 只读 登记 原卷',
+  '核准 正式',
+  '核实 复核 目视 结果 结果',
+  '核实 正式 双路 复核 正式',
+  '包 裁决 正式 正式 正式',
+  '包 放行 裁决 核实 正式',
+  '回读 有效 正式 报告 静帧',
+  '双路 正式 有效 正式 报告',
+  '核实 建议 答卷 实测',
+  '正式 确认 验片 签批',
+  '确认 双路 验片 签批 正式',
+];
+
+test('制作来信交给主控，用户与来源不明的同文保留', () => {
+  assert.equal(requests.length, 52);
+  for (const text of requests) {
+    assert.equal(classify({ text, source: 'session', production: true }), 'forward');
+    assert.equal(classify({ text, source: 'user', production: true }), 'keep');
+    assert.equal(classify({ text }), 'keep');
+  }
+  for (const kind of ['交接验收', '需要用户点名', '改总 issue 范围', '事故或卡住']) {
+    assert.equal(classify({ source: 'session', text: '[批准执行] ' + kind + ' 逐镜' }), 'build');
+  }
+  for (const [text, category] of [['[巡检] 进展', 'build'], ['批准执行 app#1', 'dispatch'],
+    ['[视频] 事故或卡住\n请判读', 'forward'], ['批准执行待验收', 'forward']]) {
+    assert.equal(classify({ text, source: 'session' }), category);
+  }
+});
+
+test('积压阈值包含边界，跳过投递中与用户消息', () => {
+  const row = { source: 'session', at: 0, id: 'a', text: '状态' };
+  assert.equal(plan([row], 899999).busy, false);
+  assert.equal(plan([row], 900000).busy, true);
+  assert.equal(plan([{ ...row, consuming: true }], 900000).busy, false);
+  const result = plan([{ ...row, source: 'user', text: '判读' }, { ...row, id: 'b' },
+    { ...row, id: 'c', text: '派单' }], 1);
+  assert.equal(result.busy, true);
+  assert.deepEqual(result.actions, [{ id: 'c', op: 'move', position: 1 }]);
+});

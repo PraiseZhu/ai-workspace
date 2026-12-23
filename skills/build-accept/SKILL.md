@@ -5,6 +5,14 @@ description: BUILD：收「批准执行 <总 issue>」开 lead；看板「补格
 
 # BUILD 总 issue 验收
 
+## 收件先分类
+
+先核实宿主来源。用户本人直接处理。其余只取来源、首行和分类词，向 `node scripts/inbox.mjs` 标准输入传 JSON（source 取 session、worker 或未知，text 为分类词，production 表示已核实的制作方）。keep 保留，dispatch 优先派单，build 才走下表。不要中断当前任务。
+
+forward 不读材料、不判卷。PR 子单按章程找 lead，视频按 video-studio/docs/reconcile.md 查独立验收主控。先用原消息号查本机 inbox.json 的转发记录，已确认不重发，未明查回执。没有主控时先查同片独立验收会话和补开申请，确认缺席才按 video-lead 补一位，核实真实型号和运行框架都与制作不同。只排队转原文，核对目标回执后告知发送者下次直发该主控，失败保留并报错。演练首行和正文保留「演练，不用判读」，禁止操作片子。
+
+视频线只接改范围签字、成片终验、事故或卡住。下文旧版关卡仅供执行已签规则，禁止据此要求 BUILD 判单镜。
+
 四种 BUILD 消息的定义见下表。脚本收集事实并执行 GitHub 写入，BUILD 只验收总 issue，不处理子 PR 合并授权。
 
 | 前缀 | 处理方式 |
@@ -208,7 +216,7 @@ M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`�
 
 ### 关卡卡片
 
-导演先用 `gate request` 写好请求，再发 `[视频] 需要你确认 …`，正文带请求文件路径。BUILD 跑 `node "$VS/scripts/vs.mjs" gate status --film "$F" --gate <关卡> --json` 读请求和现算证据。
+导演先用 `gate request` 写好请求，需改范围时按视频消息生成器合并申请，正文带请求文件路径。BUILD 跑 `node "$VS/scripts/vs.mjs" gate status --film "$F" --gate <关卡> --json` 读请求和现算证据。
 
 **发给用户的卡只有 4 种，每张都带画面**：定画风（关卡 0）、看样（关卡 2）、交片（关卡 3）和例外的加预算。这四类请求 `gate request` 时必须带图片或视频（`--file` 或 `--pack`），没有画面退出码 2（`NO_MEDIA`），请求写不出来；`gate status` 的 `request.media` 列出要放进卡片的图片和视频，任一条 `exists: false` 或 `changed: true` 就退回导演重发请求，不发没画面或画面对不上的卡。卡片一屏看完，用 Cindy 的图片、视频组件放上 `request.media` 里的画面（按钮「通过」「要改」；用户在微信时改纯文字，图和视频换成链接），卡片末行写请求指纹前 12 位：
 
@@ -248,7 +256,7 @@ node "$VS/scripts/vs.mjs" gate verify --film "$F" --gate <关卡>   # 退出码 
 
 ### 交片验收
 
-收到 `[视频] 交片验收 <代号>`（导演同时写 `acceptance/requests/<名>.json`）：
+收到 `[视频] 成片终验 <代号>`（导演同时写 `acceptance/requests/<名>.json`）：
 
 1. 用 `get_task_digest` 核对导演派出的执行会话都已写【已收尾】并归档（导演在消息里列会话地址）。
 2. 跑终验：`node "$VS/scripts/vs.mjs" accept --film "$F" --sessions-closed`。退出码 0 `ACCEPT_PASS` 通过，2 不通过，3 未就绪；10 项见 `$VS/docs/accept.md`，结论写进 `acceptance/accept-<N>.json`。

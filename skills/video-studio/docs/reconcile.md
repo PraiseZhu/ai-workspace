@@ -134,3 +134,15 @@ node scripts/vs-reconcile.mjs --replay snapshot.json --at 2026-12-16T12:00:00Z -
 ```
 
 回放夹具在 `tests/fixtures/reconcile/`（设备号、会话号都是假值）。
+
+## 验收主控和 BUILD 排队
+
+沿用每五分钟的 ring 任务，派发一次性收件检查。record 不派。脚本只有 sessions.dispatch 权限，派出检查不等于检查已执行。查本机状态目录 inbox.json 的 last.at、last.rows、last.blocked 和 claims。队列来源用宿主记录，用户本人、来源不明及正在投递的消息不动。只读材料的分类词，不把正文写盘。
+
+每轮查所有 active 片子，包括等待签字、没有订单的旧片。按代号核实已有的独立验收主控，结合本机 leads、原登记、实际派工与会话列表查重。实际下单、出图或收片的人列入制作。核对在线状态、真实型号和运行框架。信息不全或多人合格先核查，不创建。缺席、离线、兼任或任一项撞车时，按片子锁定一次补主控请求。BUILD 收到先查重，核准新主控后下轮自动解除锁定。不得改写旧片账本。
+
+达到三条或最早等满十五分钟，按来源和类别列出，优先派单，剩余只记。执行层消息单条即处理。调序只限有权的会话，失败保留原条。以消息号领取动作并核对目标回执。未知状态必须对照收发记录，不能盲发。核对过去一天的转发耗时可执行以下命令，时间从入队到收到回执。还须核对两边历史和巡检覆盖率，未采到样本不能算通过。
+
+```sh
+node -e 'const {claims,last}=require(process.argv[1]);const rows=Object.values(claims).filter(x=>x.op==="forward"&&x.at>=Date.now()-86400000);console.log({sample:rows.length,late:rows.filter(x=>(x.status==="confirmed"?x.end*1000:Date.now())-x.at>300000).length,blocked:last.blocked.length})' "$HOME/.local/state/video-studio/inbox.json"
+```

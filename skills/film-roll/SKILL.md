@@ -16,3 +16,11 @@ description: 用户独立发出「开拍」指令时，核对定稿并向 BUILD 
 3. BUILD 核对仓可见性、定稿和规格，按 video-studio 完成新片初始化、镜头契约和 g0，按 build-accept 开 video-lead。新片由 `video-lead`（GPT-6.3 Astra xhigh，备用 Opus 5.6 high）主控，`video-make`（Neon medium）制作，`video-qc-b`（Muse xhigh）验片。制作或验片不可用就等。主控核对分段表和子单，使用 approve-exec 的 status、brief、register。一次派最多四个 video-make，每段唯一会话并行推进。登记前用 get_task_digest 回读，按 video-studio 的 dispatch record 登记真实路由，执行与验片的模型和执行器必须均不同。
 4. 主控统一保管只追加账本。分段会话提交下单请求，由主控串行登记和去重，按订单号收取。工作树只交本段改动，合并时串行汇入账本。草稿按 video-studio/docs/orders.md 制作，在当前本人私聊直接送卡。发卡后在子单单独一行评论「视频等待确认」，继续派其他段。收到明确回复后评论「视频恢复制作」，唤醒原会话。无回复不升档，每次对账检查到期提醒。
 5. 主控按 pr-merge 的视频条件验收每段。所有分段通过后按定稿顺序合成，交 BUILD 终验。用户只需确认分段草稿和成片。
+
+## 主控给 BUILD 发消息
+
+执行层的逐镜判读、验片争议、答卷有效性、分段验收直接找独立验收主控。主控不得下单、出图或收片。发 BUILD 只用以下入口，在工作台仓根运行。仅限改范围签字（video-scope，同批合成一份）、成片终验（video-final）和事故（video-incident）。仅发送成功返回的 message，退出码 2 不发。演练不用判读，不改登记。
+
+```sh
+node skills/approve-exec/scripts/to-build.mjs --mode video --kind video-scope --ref "$FILM_CODE" --lead "$LEAD" --batch "$BATCH" --topic "$TOPIC" --body "$BODY"
+```

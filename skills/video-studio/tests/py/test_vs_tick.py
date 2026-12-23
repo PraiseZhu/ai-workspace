@@ -522,5 +522,32 @@ class WatchTest(TickTestBase):
         with patch.object(vs_tick, "watch_sessions", side_effect=OSError()):
             self.assertEqual(run()["watch_error"], "OSError")
 
+
+
+class InboxTests(unittest.TestCase):
+    def test_one_request_then_receipt_checked_forward(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            film = dict(ref="demo", candidates=[], makers=[], complete=True)
+            row = dict(id="one", source="session", sender="make", at=1000, ref="demo", text="逐镜判读")
+            data = dict(build="build", films=[film], queue=[row, dict(row, id="two", text="巡检"),
+                                                             dict(row, id="three", text="派单")])
+            def step(payload):
+                return vs_tick.inbox_step(directory, payload, 100)
+            first = step(data)
+            self.assertEqual([a["op"] for a in first["actions"]], ["request", "move"])
+            self.assertEqual(step(data)["actions"], [])
+            film["candidates"].append(dict(id="director", online=True, producing=False,
+                                           current_route=dict(model="a", harness="cc")))
+            action, = step(data)["actions"]
+            self.assertEqual(action["target"], "director")
+            self.assertTrue(step(dict(ack=action["key"], receipt={"ok": False}, undelivered=True))["keep"])
+            self.assertEqual(step(data)["actions"], [action])
+            receipt = dict(ok=True, target_session_id="director")
+            self.assertTrue(step(dict(ack=action["key"], receipt=receipt))["confirmed"])
+            self.assertEqual(step(data)["actions"], [])
+            self.assertNotIn("判读", (directory / "inbox.json").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
