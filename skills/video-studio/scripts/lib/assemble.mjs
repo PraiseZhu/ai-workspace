@@ -777,6 +777,7 @@ export async function previewSegment(dir, board, segment) {
       created.push(target);
     }
     rmSync(staging, { recursive: true });
+    preview.created_at = new Date().toISOString();
     appendOrderRecord(dir, preview);
     return preview;
   } catch (error) {

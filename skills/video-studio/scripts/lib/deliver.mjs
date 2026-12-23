@@ -19,10 +19,38 @@ export function destination(messages, user) {
   return {device:last.device, platform:last.platform, user};
 }
 
-export function confirmation(preview, video, images) {
-  requireDelivery(present(preview?.card) && present(preview.segment) && images?.length && video, '确认卡不完整');
-  return {sender:'video-lead', video, images, title:'第 ' + preview.segment + ' 段',
-    buttons:['通过','要改'].map(label => ({label,send:label + ' 第' + preview.segment + '段 ' + preview.card}))};
+export function renderCindyUi(card, media = {}) {
+  requireDelivery(media && typeof media === 'object' && !Array.isArray(media), '媒体映射格式错误');
+  const {video = card.video, images = card.images ?? []} = media;
+  const validSource = src => present(src) && !/^data:/i.test(src.trim());
+  requireDelivery(validSource(video) && Array.isArray(images) && images.length === (card.images?.length ?? 0) &&
+    [ ...images ].every(validSource), '媒体地址无效或参考图数量不符');
+
+  const lines = ['```cindy-ui'];
+  function create(id, kind, props, parent) {
+    const seq = lines.length;
+    lines.push(JSON.stringify({...(seq === 1 ? {version:1} : {}), seq, op:'create', id, kind, parent, props}));
+  }
+  create('card', 'stack', {gap:12});
+  create('title', 'heading', {text:card.title}, 'card');
+  create('video', 'video', {src:video, alt:card.title, caption:card.title}, 'card');
+  if (images.length) {
+    create('references', 'row', {columns:2, mobileColumns:1, gap:8}, 'card');
+    images.forEach((src, i) => create('image-' + i, 'image', {src, alt:card.title + ' 参考图 ' + (i + 1)}, 'references'));
+  }
+  create('actions', 'row', {columns:2, mobileColumns:2, gap:8}, 'card');
+  card.buttons.forEach(({label, send}, i) => create('button-' + i, 'button', {label, send}, 'actions'));
+  return [...lines, '```'].join('\n');
+}
+
+function withUi(card, media) {
+  return {...card, cindy_ui:renderCindyUi(card, media)};
+}
+
+export function confirmation(preview, video, images, media) {
+  requireDelivery(present(preview?.card) && present(preview.segment) && Array.isArray(images) && images.length && video, '确认卡不完整');
+  return withUi({sender:'video-lead', video, images, title:'第 ' + preview.segment + ' 段',
+    buttons:['通过','要改'].map(label => ({label,send:label + ' 第' + preview.segment + '段 ' + preview.card}))}, media);
 }
 
 export function prepare(dir, input, env = process.env) {
@@ -44,10 +72,13 @@ export function prepare(dir, input, env = process.env) {
   const video = checkedFile(output, name, { optional: true });
   runFfmpegCommand('ffmpeg', ['-v','error','-n','-i',original,'-vf','scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2',
     '-c:v','libx264','-crf','28','-c:a','aac','-movflags','+faststart',video]);
+  const card = final
+    ? withUi({sender:'BUILD', video, title:'最终成片', buttons:['通过','要改'].map(label =>
+      ({label, send:label + ' 成片 ' + preview.sha256}))}, input.media)
+    : confirmation(preview, video, images, input.media);
   return {target, video, sha256:sha256File(checkedFile(output, name)),
     ...(target.platform !== 'phone' ? {original, original_sha256:preview.sha256} : {}),
-    card:final ? {sender:'BUILD',video,title:'最终成片',buttons:['通过','要改'].map(label =>
-      ({label,send:label + ' 成片 ' + preview.sha256}))} : confirmation(preview,video,images)};
+    card, cindy_ui:card.cindy_ui};
 }
 
 export function verifyDelivery(plan, receipt) {

@@ -69,4 +69,8 @@ vs.mjs cloud record --film <目录> --file <交付文件> --drive-id <云端文�
 
 发卡前回读本人私聊，按时间从旧到新整理 messages，每条保留 role、sender、private、device、platform（phone、mac 或 windows）。user 取本人身份，segment 为段号字符串，成片则用 BUILD 终验返回的 final。来源不明就停止，禁止猜设备。
 
-运行 `vs.mjs deliver prepare <片子目录> <来源.json>`。再次核对最新输入设备未变，在原私聊用现有视频、图片、按钮组件展示 card，保留每个按钮的 send 原文。手机只送压缩版，电脑还将 original 复制到 target.device 的本人目录，禁止换设备。收件侧读回 SHA-256，保存 ok、device、user、sha256 和电脑 original_sha256，运行 `vs.mjs deliver verify <计划.json> <回执.json>`。失败说明原因，仅在同一私聊提供可播放的压缩版，不能记送达。分段由主控发，最终成片由 BUILD 发。
+运行 `vs.mjs deliver prepare <片子目录> <来源.json>`。默认用手机版视频和参考图的本地路径。若已导入受管媒体，可在来源中提供 `media.video` 和按原顺序等长的 `media.images`（如 `cindy-media://` 引用）。地址必须是非空字符串，禁止内嵌 `data:` 数据。映射仅改变卡片显示地址，保留本地文件和校验字段。
+
+再次核对最新输入设备未变。草稿卡由主控发，成片卡由 BUILD 发。两者都必须在原私聊原样发出 `deliver prepare` 返回的 `cindy_ui` 字符串内容（含起止围栏），禁止回落成纯文字按钮行。发完回读已发消息，确认有「通过」「要改」两个 `button` 节点，逐个核对 `props.send` 与对应 `card.buttons` 的 `send` 原文完全一致，才算发卡成功。无法回读、缺按钮或文字不符都要停止并说明原因。
+
+手机只送压缩版，电脑还将 original 复制到 target.device 的本人目录，禁止换设备。收件侧读回 SHA-256，保存 ok、device、user、sha256 和电脑 original_sha256，运行 `vs.mjs deliver verify <计划.json> <回执.json>`。失败说明原因，仅在同一私聊提供可播放的压缩版，不能记送达。

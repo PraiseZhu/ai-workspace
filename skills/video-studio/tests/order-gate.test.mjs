@@ -800,6 +800,8 @@ test('草稿 480P，确认与升档按段和版本核对，十天提醒一次，
     act('reply',11,{reply:{...reply,decision:'要改',redo:['S06']}});
     assert.throws(() => act('upgrade',11),/通过/);
     appendOrderRecord(dir,{type:'preview',drafts:['d'],card:'updated',segment:'1'});
+    assert.throws(() => act('reply',11,{reply:{...reply,card:'updated'}}), /重复/);
+    assert.throws(() => act('upgrade',11),/通过/);
     act('reply',11,{reply:{...reply,card:'updated',message_id:'again'}});
     assert.throws(() => act('upgrade',14),/重出/);
     const up = act('upgrade',12);
