@@ -705,6 +705,14 @@ test('#405 SC3/4 备用模型不重签，名单外只放行签过的镜头', () 
     order('allowed', 'S17', 'kling-3');
     order('other', 'S18', 'kling-3', 3);
     assert.deepEqual(files(), [...before, 'shotmodel-v1.json'].sort());
+    for (const id of ['allowed', 'main']) {
+      assert.equal(fx.runVs(['order', 'fail', '--film', filmDir, '--order', id,
+        '--reason', 'service_rejected'], tmp.env).status, 0);
+    }
+    approve('g0', '--file', fx.kf4k, '--video-model', 'seedance-2.5', '--fallback-models', 'minimax-h3');
+    order('legacy-shot', 'S17', 'kling-3');
+    order('still-denied', 'S18', 'kling-3', 3);
+    order('new-primary', 'S18', 'seedance-2.5');
   } finally {
     tmp.cleanup();
   }

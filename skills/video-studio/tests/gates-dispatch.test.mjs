@@ -940,3 +940,25 @@ test('#478 主控验收重读制作回执，变更后旧报告作废', () => {
     assert.equal(call('report').invalid_reason, 'NOT_INDEPENDENT');
   } finally { e.cleanup(); }
 });
+
+import { filmWatch } from '../scripts/lib/reconcile-rules.mjs';
+import { hasProduction } from '../scripts/lib/approvals.mjs';
+
+test('#478 对账只派一次主控，跳过新旧主控记录', () => {
+  const workers = ['lead', 'director'].map(role => ({ role, managed_by: 'model-group', model_group: 'video-' + role, session_id: role }));
+  const jobs = filmWatch({ status: 'active', director_session: 'primary', workers }, 'local', 'build');
+  assert.deepEqual(jobs.map(j => j.route), ['video-lead']);
+});
+
+test('#478 未验签的开拍记录不能取消旧片双路验片', () => {
+  const e = setupVisionEnv();
+  try {
+    const dir = join(e.filmDir, 'approvals');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'g0-v99.json'), JSON.stringify({ payload: { decision: 'pass', production: {} } }));
+    assert.equal(hasProduction(e.filmDir, { env: e.env }), false);
+    const r = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'], e.env);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout).required_routes, ['video-qc', 'video-qc-b']);
+  } finally { e.cleanup(); }
+});

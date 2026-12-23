@@ -1257,7 +1257,7 @@ export function buildQcPack({
       attempt: att,
       kind,
       stage,
-      required_routes: hasProduction(dir) ? ['video-qc'] : requiredQcRoutes(shot, stage),
+      required_routes: hasProduction(dir, { env, configPath }) ? ['video-qc'] : requiredQcRoutes(shot, stage),
       ...(pureBlackNoChar ? { pure_black_transition: true } : {}),
       created_at: new Date().toISOString(),
       pack_dir: relative(dir, packDir).split(sep).join('/'),
@@ -1568,9 +1568,9 @@ export function recordVision({
   const libDir = resolveVideoLibraryDir({ env, configPath });
   const key = readQcKey(libDir, dir, shotId, att);
   let crew;
-  if (hasProduction(dir) || digests) {
+  if (hasProduction(dir, { env, configPath }) || digests) {
     crew = checkCrew(digests);
-    if (!crew.qc || route !== 'video-qc' || crew.qc.model !== verifierModel?.toLowerCase().split('/').at(-1))
+    if (!crew.qc || route !== 'video-qc' || crew.qc.model !== verifierModel?.trim().toLowerCase().split('/').at(-1))
       throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
   }
   const visionAbs = resolve(visionPath);
@@ -1854,7 +1854,7 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   const program = k.kind === 'transition' ? null : readProgramReport(dir, shotId, att);
   const assembleCheck = k.kind === 'transition' ? readAssembleCheckForMaster(dir, k) : null;
   const stage = QC_STAGES.includes(k.stage) ? k.stage : DEFAULT_QC_STAGE;
-  const modern = hasProduction(dir);
+  const modern = hasProduction(dir, { env, configPath });
   const required = modern ? ['video-qc'] : requiredQcRoutes(shot, stage);
   // 脸部特写的候选版只过了 video-qc：选它当定稿后要按 final 重出包、两路都验，才算这一镜过。
   const finalReviewRequired = Boolean(shot.face_closeup) && stage === 'candidate';

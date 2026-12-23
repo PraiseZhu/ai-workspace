@@ -724,3 +724,43 @@ test('#478 开拍后只签成片，旧签字共存，主控留证，无上限仍
     assert.match(run('gate', 'verify', '--gate', 'g0').stdout, /FINGERPRINT_MISMATCH/);
   } finally { tmp.cleanup(); }
 });
+
+test('#478 同版本超时补单、返修、换方法和本地渲染', () => {
+  const tmp = createTempEnv('vs-retry-');
+  try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const { filmDir, packDir } = setupGateFilm(tmp.root);
+    const run = (...args) => signing.runVs([...args, '--film', filmDir, '--json'], signing.envVerify);
+    const ok = r => { assert.equal(r.status, 0, r.stderr + r.stdout); return JSON.parse(r.stdout); };
+    const req = ok(run('gate', 'request', '--gate', 'g0', '--pack', packDir, '--video-model', 'minimax-h3'));
+    ok(signing.runVs(['gate', 'sign', '--request', req.request_path, '--decision', 'pass', '--words', '同意', '--json'], signing.envSign));
+    const add = (id, ...args) => run('order', 'add', '--order', id, '--shot', 'S06', '--step', 'gen', '--maker-model', 'A', ...args);
+    ok(add('one'));
+    assert.match(add('duplicate').stdout, /CHECK_ORDER_FIRST/);
+    assert.match(add('missing', '--supersedes', 'unknown').stdout, /INVALID_SUPERSEDES/);
+    ok(add('two', '--supersedes', 'one'));
+    assert.match(add('double', '--supersedes', 'one').stdout, /INVALID_SUPERSEDES/);
+    ok(run('order', 'collect', '--order', 'two', '--files', join(packDir, 'board.png')));
+    assert.match(add('no-defect', '--supersedes', 'two').stdout, /MISSING_DEFECT/);
+    const retry = (id, prev, method) => add(id, '--supersedes', prev, '--defect', 'hands', '--method', method);
+    ok(retry('three', 'two', 'paint'));
+    ok(retry('four', 'three', 'paint'));
+    assert.match(retry('five', 'four', 'paint').stdout, /CHANGE_METHOD/);
+    ok(retry('five', 'four', 'replace'));
+    ok(retry('six', 'five', 'replace'));
+    ok(run('order', 'add', '--order', 'seven', '--shot', 'S06', '--step', 'gen', '--maker-model', 'B',
+      '--supersedes', 'six', '--defect', 'hands', '--method', 'replace'));
+    ok(run('order', 'add', '--order', 'render', '--shot', 'S07', '--step', 'render',
+      '--maker-model', 'm', '--service', 'local-render'));
+    const path = join(filmDir, 'shots.json');
+    const shots = JSON.parse(readFileSync(path));
+    shots.shots[0].duration_sec += 1;
+    writeFileSync(path, JSON.stringify(shots));
+    for (const content of ['', '\n  \n']) {
+      writeFileSync(join(filmDir, 'lead-decisions.jsonl'), content);
+      const result = run('scope', '--check');
+      assert.equal(result.status, 2, result.stdout);
+      assert.match(result.stdout, /SCOPE_MISMATCH/);
+    }
+  } finally { tmp.cleanup(); }
+});

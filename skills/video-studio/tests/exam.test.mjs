@@ -8,7 +8,7 @@ import { sha256File } from '../scripts/lib/film.mjs';
 import { ZOOM_RULE, writePng } from '../scripts/lib/qc-vision.mjs';
 import { runVs } from './fixtures/helpers.mjs';
 import { generateSmoothClip, skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
-import { readJson, setupVisionEnv, syntheticScene } from './fixtures/vision/make-vision.mjs';
+import { readJson, setupVisionEnv, syntheticScene, perfectVision, keyPath } from './fixtures/vision/make-vision.mjs';
 
 function examKey(libDir, suite, packId) {
   return readJson(join(libDir, 'data', 'qc-keys', 'exam', suite, `${packId}.json`));
@@ -358,4 +358,33 @@ test('#478 两位验片员同一岗位分开考，不能互相代考', () => {
       assert.equal(out.suite_status, model === 'gemini-helium' ? 'untrusted' : 'trusted');
     }
   } finally { e.cleanup(); }
+});
+
+test('#478 Muse 判卷和验片接受带前缀、无前缀和大小写变体', () => {
+  for (const [gradeName, readback] of [['META/Muse-Ember-1.1', 'muse-ember-1.1'], ['muse-ember-1.1', 'meta/muse-ember-1.1']]) {
+    const e = setupVisionEnv();
+    try {
+      for (const model of ['gemini-helium', gradeName]) {
+        const { grade } = packAndGrade(e, { role: 'qc', route: 'video-qc', model });
+        assert.equal(grade.status, 0, grade.stdout);
+      }
+      const call = (sub, ...args) => {
+        const r = runVs(['qc', sub, '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--json', ...args], e.env);
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        return JSON.parse(r.stdout);
+      };
+      call('pack', '--stage', 'candidate', '--kind', 'keyframe');
+      const vision = join(e.root, 'vision.json');
+      writeFileSync(vision, JSON.stringify(perfectVision(readJson(keyPath(e.libDir, 'synth-film', 'S06', 1)))));
+      const route = (session_id, harness, model) => ({ ok: true, session_id, current_route: { harness, model } });
+      const digests = { make: route('a', 'acp', 'gemini-4-neon'), qc: route('b', 'pi', gradeName) };
+      const file = join(e.root, 'digests.json');
+      writeFileSync(file, JSON.stringify(digests));
+      const rec = call('record', '--vision', vision, '--digests', file, '--verifier-model', readback);
+      assert.equal(rec.report.result, 'pending');
+      digests.lead = route('c', 'cc', 'claude-opus-5-6');
+      writeFileSync(file, JSON.stringify(digests));
+      assert.equal(call('report', '--digests', file).trust.hands, 'trusted');
+    } finally { e.cleanup(); }
+  }
 });

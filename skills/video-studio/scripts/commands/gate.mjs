@@ -84,6 +84,7 @@ export async function run(argv, ctx = {}) {
     const files = collectList(flags.file, flags.files);
     const samples = collectList(flags.sample, flags.samples);
     const res = createGateRequest(flags.film, {
+      env: ctx.env,
       gate: flags.gate,
       packDir: flags.pack || null,
       files,

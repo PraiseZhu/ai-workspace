@@ -1,7 +1,4 @@
-import { lstatSync } from 'node:fs';
-import { join } from 'node:path';
-import { hasProduction, verifyGate } from '../lib/approvals.mjs';
-import { checkEgress, readFilm, toPosixRel } from '../lib/film.mjs';
+import { checkEgress } from '../lib/film.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
 export const summary = '按片子外传白名单与关卡批准状态检查素材是否允许发往目标服务';
@@ -23,24 +20,6 @@ export async function run(argv, ctx = {}) {
   }
   if (!flags.film) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILM', 'egress check 需要提供 --film <目录>');
-  }
-  const svc = String(flags.service || '').trim().toLowerCase();
-  if (svc && !['mivo', 'google-drive'].includes(svc))
-    throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', '未开放的外部服务');
-  if (hasProduction(flags.film)) verifyGate(flags.film, 'g0', { env: ctx.env });
-  if (flags.asset) {
-    const path = toPosixRel(flags.film, flags.asset);
-    if (/(^|\/)refs\/photos\//i.test(path)) {
-      const rules = readFilm(flags.film).egress_allowlist?.filter(r => r.pattern === 'refs/photos/**');
-      if (rules?.length !== 1 || rules[0].services?.length !== 1 || rules[0].services[0] !== 'mivo')
-        throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', '真人照片需要唯一白名单');
-      let current = flags.film;
-      for (const part of path.split('/')) {
-        current = join(current, part);
-        if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink())
-          throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', '禁止经软链外传');
-      }
-    }
   }
   const res = checkEgress(flags.film, {
     asset: flags.asset,

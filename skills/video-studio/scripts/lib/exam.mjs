@@ -39,7 +39,6 @@ import {
   loadImage,
   newCodes,
   newPackId,
-  normalizeModel,
   qcKeysDir,
   quadCrops,
   safeSegment,
@@ -177,6 +176,11 @@ export function writeTrust(libDir, trust) {
 }
 
 // 正式验片时某一检查项能不能自动放行：考过（trusted）且读回模型和考试时记的一样。
+// 与 seat-check 的真实模型名一致，兼容历史记录里的 provider/model。
+function readbackName(model) {
+  return String(model ?? '').trim().toLowerCase().split('/').at(-1);
+}
+
 export function resolveTrustForCheck(trust, check, { route, modelReadback } = {}) {
   const suite = trust?.suites?.[check];
   if (!suite) return { status: 'untrusted', reason: `检查项 ${check} 还没考过` };
@@ -184,7 +188,7 @@ export function resolveTrustForCheck(trust, check, { route, modelReadback } = {}
     return { status: 'untrusted', reason: `检查项 ${check} 考试状态是 ${suite.status}${suite.retest_reason ? `（${suite.retest_reason}）` : ''}` };
   }
   if (suite.kind !== 'vision') return { status: 'trusted', reason: null };
-  const slot = route === 'video-qc' && modelReadback === 'meta/muse-ember-1.1' ? 'video-qc-b' : route;
+  const slot = route === 'video-qc' && readbackName(modelReadback) === 'muse-ember-1.1' ? 'video-qc-b' : route;
   const byRoute = suite.by_route?.[slot];
   if (!byRoute || byRoute.status !== 'trusted') {
     return { status: 'untrusted', reason: `路由 ${route} 没考过 ${check}` };
@@ -192,7 +196,7 @@ export function resolveTrustForCheck(trust, check, { route, modelReadback } = {}
   if (!isReadbackKnown(modelReadback)) {
     return { status: 'untrusted', reason: `读不回 ${route} 的实际模型，无法确认和考试时（${byRoute.model_readback}）一致` };
   }
-  if (normalizeModel(modelReadback) !== normalizeModel(byRoute.model_readback)) {
+  if (readbackName(modelReadback) !== readbackName(byRoute.model_readback)) {
     return {
       status: 'untrusted',
       reason: `读回模型 ${modelReadback} 和考试时记的 ${byRoute.model_readback} 不同，直到重考前按未考过处理`,
@@ -640,9 +644,9 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
   if (!pid) throw new VsError(EXIT_CODES.ERROR, 'MISSING_PACK_ID', '答卷没有 pack_id，请用 --pack 指定考题包');
   const key = readExamKey(libDir, suite, pid);
   // 新岗位共用一条路由，旧表第二栏继续存 Muse 成绩，不再派第二条路由。
-  if (key.role === 'qc' && (route !== 'video-qc' || !['gemini-helium', 'meta/muse-ember-1.1'].includes(verifierModel)))
+  if (key.role === 'qc' && (route !== 'video-qc' || !['gemini-helium', 'muse-ember-1.1'].includes(readbackName(verifierModel))))
     throw new VsError(2, 'INVALID_VIDEO_ROUTE', '需要验片岗位的实际模型');
-  if (route === 'video-qc' && verifierModel === 'meta/muse-ember-1.1') route = 'video-qc-b';
+  if (route === 'video-qc' && readbackName(verifierModel) === 'muse-ember-1.1') route = 'video-qc-b';
   const check = parseError
     ? { valid: false, reasons: ['BAD_SCHEMA'], details: { BAD_SCHEMA: [parseError] } }
     : validateVisionReport(report, key, { verifierModel, requireCanary: false });
