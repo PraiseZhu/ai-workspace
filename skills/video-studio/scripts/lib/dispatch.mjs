@@ -1,3 +1,4 @@
+import { hasProduction } from './approvals.mjs';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
@@ -9,22 +10,26 @@ import { EXIT_CODES, VsError, resolveDirectorDeviceId } from './paths.mjs';
 
 const seatChecks = () => createRequire(import.meta.url)('../../../approve-exec/scripts/lib/seat-check.mjs');
 
-// 均取自同一份路由定义。返回可接受的顺序，不覆盖智能路由的模型参数。
-export function chooseCrew(unavailable = []) {
+// 未签生产定稿的旧片保留原回执组合，不随新片路由变动。
+const legacyCrew = {
+  make: [{ model: 'gpt-6.3-astra', agentKind: 'codex' }, { model: 'gemini-4-neon', agentKind: 'acp' }],
+  lead: [{ model: 'claude-opus-5-6', agentKind: 'cc' }, { model: 'gemini-4-neon', agentKind: 'acp' }],
+};
+export function chooseCrew(unavailable = [], modern = false) {
   const routes = JSON.parse(readFileSync(new URL('../../../../sync/video-routes.json', import.meta.url)));
   const { seat } = seatChecks();
   const blocked = unavailable.map(m => m.trim().toLowerCase().split('/').at(-1));
-  const picks = role => routes.routes.find(r => r.id === 'video-' + role).candidates
+  const picks = role => ((!modern && legacyCrew[role]) || routes.routes.find(r => r.id === 'video-' + role).candidates)
     .map(c => seat({ model: c.model, harness: c.agentKind }))
     .filter(c => !blocked.includes(c.model));
   const make = picks('make')[0];
-  const qc = picks('qc').filter(c => c.harness !== make?.harness);
+  const qc = picks(modern ? 'qc-b' : 'qc').filter(c => c.harness !== make?.harness);
   const lead = picks('lead').filter(c => c.harness !== make?.harness);
   if (!make || !qc.length || !lead.length) throw new VsError(2, 'WAIT_FOR_CREW', '没有完整的独立组合，等待恢复');
   return { make, qc, lead };
 }
 
-export function checkCrew(digests, expected = {}) {
+export function checkCrew(digests, expected = {}, modern = false) {
   const { digestRoute, assertIndependent } = seatChecks();
   const actual = {};
   for (const role of ['make', 'qc', 'lead']) {
@@ -32,8 +37,8 @@ export function checkCrew(digests, expected = {}) {
     const doc = digests?.[role];
     const route = digestRoute(JSON.stringify(doc), role, expected[role]?.session_id);
     if (role !== 'make') assertIndependent(actual.make, route);
-    const crew = chooseCrew((actual.make || route).harness === 'acp'
-      ? [chooseCrew().make.model] : []);
+    const crew = chooseCrew(!modern && (actual.make || route).harness === 'acp'
+      ? [chooseCrew().make.model] : [], modern);
     if (![crew[role]].flat().some(c => c.model === route.model && c.harness === route.harness))
       throw new VsError(2, 'WAIT_FOR_CREW', '实际派工不在允许组合内，换人或等待');
     actual[role] = { ...route, session_id: doc.session_id };
@@ -74,7 +79,7 @@ export const WORKERS_FILE = 'workers.jsonl';
 
 export function assertVideoRoute(modelGroup) {
   const value = String(modelGroup ?? '').trim();
-  if (!Object.values(VIDEO_ROLES).some(r => r.model_group === value)) {
+  if (value !== 'video-qc-b' && !Object.values(VIDEO_ROLES).some(r => r.model_group === value)) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'INVALID_VIDEO_ROUTE',
@@ -85,7 +90,7 @@ export function assertVideoRoute(modelGroup) {
   return value;
 }
 
-function assertRole(role) {
+function assertRole(role, modern = false) {
   const spec = Object.prototype.hasOwnProperty.call(VIDEO_ROLES, role) ? VIDEO_ROLES[role] : null;
   if (!spec) {
     throw new VsError(
@@ -94,7 +99,7 @@ function assertRole(role) {
       `未知的视频工坊角色：${role}（可用：${Object.keys(VIDEO_ROLES).join(', ')}）`,
     );
   }
-  return spec;
+  return modern && role === 'qc' ? { ...spec, model_group: 'video-qc-b' } : spec;
 }
 
 function workerLabel(role, codename) {
@@ -103,7 +108,7 @@ function workerLabel(role, codename) {
 }
 
 export function buildDispatchTemplate(role, params = {}, opts = {}) {
-  const spec = assertRole(role);
+  const spec = assertRole(role, opts.modern);
   assertVideoRoute(spec.model_group);
 
   const codename = params.codename || 'sample-film';
@@ -195,8 +200,9 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
   const dir = resolve(filmDir);
   const film = readFilm(dir);
   assertRole(role);
-  const actual = role === 'qc' || digests ? checkCrew(digests) : null;
-  const crew = chooseCrew(actual?.make.harness === 'acp' ? [...unavailable, chooseCrew().make.model] : unavailable);
+  const modern = hasProduction(dir, { env, configPath });
+  const actual = role === 'qc' || digests ? checkCrew(digests, {}, modern) : null;
+  const crew = chooseCrew(!modern && actual?.make.harness === 'acp' ? [...unavailable, chooseCrew().make.model] : unavailable, modern);
   return { allowed_readbacks: [crew[role]].flat().map(c => c.harness + "/" + c.model), ...buildDispatchTemplate(
     role,
     {
@@ -208,7 +214,7 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
       ...(prompt ? { prompt } : {}),
       ...(message ? { message } : {}),
     },
-    { env, configPath },
+    { env, configPath, modern },
   ) };
 }
 
@@ -337,7 +343,7 @@ function collectCandidateDataDirs({ env = process.env, cindyDataDir } = {}) {
   return [join(appData, 'CindyGlobal'), join(appData, 'Cindy')];
 }
 
-function discoverBindingFiles({ env = process.env, bindingsPath, cindyDataDir } = {}) {
+function discoverBindingFiles({ env = process.env, configPath, bindingsPath, cindyDataDir } = {}) {
   const explicitBindings = bindingsPath || env?.VIDEO_STUDIO_CINDY_BINDINGS_PATH;
   if (explicitBindings && String(explicitBindings).trim()) {
     const abs = resolve(String(explicitBindings).trim());
@@ -542,12 +548,12 @@ export function lookupLocalSessionModelGroup(ids = {}, opts = {}) {
 // ACP 等引擎回执缺 model_group 但带 managed_by=model-group 与执行者/会话编号时，只读本机绑定文件读回路由后再校验。
 export function recordDispatchReceipt(
   filmDir,
-  { role, receipt, now = new Date(), env = process.env, bindingsPath, cindyDataDir, cindyDbPath } = {},
+  { role, receipt, now = new Date(), env = process.env, configPath, bindingsPath, cindyDataDir, cindyDbPath } = {},
 ) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
   if (!role || role === true) throw new VsError(EXIT_CODES.ERROR, 'MISSING_ROLE', 'dispatch record 需要 --role <角色>');
-  const spec = assertRole(role);
+  const spec = assertRole(role, hasProduction(dir, { env, configPath }));
   const doc = parseReceipt(receipt);
   const fields = extractReceiptFields(doc);
 

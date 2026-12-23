@@ -2118,11 +2118,11 @@ test('#461 多条依赖的标记和原因只作用于紧邻子句，保留括号
   assert.deepEqual(notes('等 #11 合进 main 再开工（需要接口；见 #12）'), { backports: [], unexplained: [] });
 });
 
-test('Neon 主控仅派 GPT，未确认可用时要求换主控', () => {
+test('Neon 主控仅派 GPT，失败时要求换主控', () => {
   const leadDigest = leadReceipt('L', 'acp', 'gemini-4-neon');
-  const out = briefOf(parentFixture(), { leadDigest, gptAvailable: true });
-  assert.equal(out.request.model_group, 'praise-write-gpt');
-  assert.throws(() => briefOf(parentFixture(), { leadDigest, gptAvailable: false }), /换 Opus 5.6/);
+  const out = briefOf(parentFixture(), { leadDigest });
+  assert.equal(out.request.model_group, 'praise-write-logic');
+  assert.throws(() => briefOf(parentFixture(), { leadDigest, logicFailed: true }), /换 Opus 5.6/);
   assert.throws(() => briefOf(parentFixture(), { leadDigest: undefined }), /get_task_digest/);
 });
 
@@ -2133,23 +2133,21 @@ test('#516 按主控派单说明裁剪回执后，谷歌 Opus 5.5 仍能只派 G
   const digest = JSON.parse(googleLead('L'));
   const route = digest.current_route;
   digest.current_route = Object.fromEntries(fields.map(key => [key, route[key]]));
-  const out = briefOf(parentFixture(), { leadDigest: JSON.stringify(digest), gptAvailable: true });
-  assert.equal(out.request.model_group, 'praise-write-gpt');
-  assert.match(step, /Neon.*谷歌订阅 Opus 5\.5.*只派 `praise-write-gpt`/);
-  assert.match(step, /brief --item .*\[--gpt-only yes\]/);
+  const out = briefOf(parentFixture(), { leadDigest: JSON.stringify(digest) });
+  assert.equal(out.request.model_group, 'praise-write-logic');
+  assert.match(step, /Neon.*谷歌订阅 Opus 5\.5.*只派 `praise-write-logic`/);
+  assert.match(step, /brief --item .*\[--logic-failed yes\]/);
 });
 
 test('谷歌订阅 Opus 5.5 主控只派 GPT，其他来源及未知型号拒绝', () => {
   const leadDigest = googleLead('L');
-  assert.equal(briefOf(parentFixture(), { gptOnly: true, gptAvailable: true }).request.model_group, 'praise-write-gpt');
-  assert.throws(() => briefOf(parentFixture(), { gptOnly: true, gptAvailable: true,
+  assert.equal(briefOf(parentFixture(), { logicFailed: true }).request.model_group, 'praise-write-ui');
+  assert.throws(() => briefOf(parentFixture(), { logicFailed: true,
     leadDigest: leadReceipt('L', 'codex', 'gpt-6.3-astra') }), /核实主控/);
-  assert.equal(briefOf(parentFixture(), { leadDigest, gptAvailable: true }).request.model_group, 'praise-write-gpt');
-  for (const gptAvailable of [false, undefined]) {
-    assert.throws(() => briefOf(parentFixture(), { leadDigest, gptAvailable }), /换 Opus 5.6/);
-  }
+  assert.equal(briefOf(parentFixture(), { leadDigest }).request.model_group, 'praise-write-logic');
+  assert.throws(() => briefOf(parentFixture(), { leadDigest, logicFailed: true }), /换 Opus 5.6/);
   for (const invalid of [leadReceipt('L', 'acp', 'claude-opus-5-5'), leadReceipt('L', 'cc', 'claude-opus-5-5'), leadReceipt('L', 'acp', 'other')]) {
-    assert.throws(() => briefOf(parentFixture(), { leadDigest: invalid, gptAvailable: true }), /核实主控/);
+    assert.throws(() => briefOf(parentFixture(), { leadDigest: invalid }), /核实主控/);
   }
 });
 
@@ -2217,12 +2215,23 @@ test('视频段接手单个 PR，父单忽略大小写，Neon 主控不能同模
   fixture['api repos/' + REPO + '/issues/10'].body = '> 总 issue · 执行类型 视频';
   fixture['api repos/' + REPO + '/issues/10/sub_issues?per_page=100'] = [child];
   const args = { gh, root: ref(10), itemRef: ref(11), lead: 'lead', leadDevice: M3_MAX, repoDir, project: repoDir, now: NOW };
-  assert.throws(() => brief({ ...args, leadDigest: leadReceipt('lead', 'acp', 'gemini-4-neon'), gptAvailable: true }), /视频制作/);
-  assert.throws(() => brief({ ...args, leadDigest: googleLead('lead'), gptAvailable: true }), /视频制作/);
+  assert.throws(() => brief({ ...args, leadDigest: leadReceipt('lead', 'acp', 'gemini-4-neon') }), /视频制作/);
+  assert.equal(brief({ ...args, leadDigest: leadReceipt('lead', 'codex', 'gpt-6.3-astra') }).request.model_group, 'video-make');
+  assert.throws(() => brief({ ...args, leadDigest: googleLead('lead') }), /视频制作/);
   const item = stateOf(batchStatus({ gh, issueRef: ref(10) }), 11);
   assert.equal(item.state, 'needs_owner', item.reason);
   assert.equal(brief(args).request.model_group, 'video-make');
   const route = { agent: 'codex', model: 'gpt-test', kind: '视频', route_index: 0 };
   claim({ gh, itemRef: ref(11), session: 'film', title: '制作丨1107', route, now: NOW });
   assert.equal(stateOf(batchStatus({ gh, issueRef: ref(10) }), 11).state, 'in_progress');
+});
+
+test('#521 界面和逻辑按主控真实来源分派，只有 Opus 5.6 能改派 Neon', () => {
+  for (const kind of ['界面', '逻辑']) {
+    for (const leadDigest of [googleLead('L'), leadReceipt('L', 'acp', 'gemini-4-neon')]) {
+      assert.equal(routeOf(briefOf(fixtureWithKind(kind), { leadDigest })), 'praise-write-logic');
+      assert.throws(() => briefOf(fixtureWithKind(kind), { leadDigest, logicFailed: true }), /禁止回退 Neon/);
+    }
+    assert.equal(routeOf(briefOf(fixtureWithKind(kind), { logicFailed: true })), 'praise-write-ui');
+  }
 });

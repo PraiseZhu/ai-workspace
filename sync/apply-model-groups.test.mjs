@@ -80,7 +80,6 @@ const ALL_IDS = [
   'praise-decide',
   'praise-write-logic',
   'praise-write-ui',
-  'praise-write-gpt',
   'praise-small-logic',
   'praise-small-ui',
   'praise-review',
@@ -122,7 +121,7 @@ function tmp(t) {
   return root;
 }
 
-test('definition: 17 routes, valid against Cindy limits, every device known', () => {
+test('definition: 15 routes, valid against Cindy limits, every device known', () => {
   assert.equal(validateRoutesSpec(SPEC), true);
   assert.deepEqual(
     SPEC.routes.map((r) => r.id),
@@ -164,8 +163,6 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
     name: 'Decide',
     strategy: 'order',
     candidates: [
-      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
-      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'high' },
       {
         agentKind: 'cc',
         providerId: 'anthropic',
@@ -174,28 +171,29 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
         merged: { id: 'auto:anthropic', model: 'claude-opus-5-6' },
         effort: 'high',
       },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'xhigh' },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'high' },
     ],
     effort: 'xhigh',
-    reservePercent: 30,
+    reservePercent: 0,
   });
   assert.deepEqual(byId['praise-write-ui'], {
     id: 'praise-write-ui',
     name: 'Build UI',
     strategy: 'order',
     candidates: [
-      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
-      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'high' },
+      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC, effort: 'high' },
     ],
     effort: 'high',
   });
   // Both UI routes use the same sources at different effort levels.
-  assert.deepEqual(byId['praise-small-ui'].candidates, byId['praise-write-ui'].candidates);
+  assert.deepEqual(byId['praise-small-ui'].candidates, byId['praise-write-ui'].candidates.map(c => ({ ...c, effort: 'medium' })));
   assert.equal(byId['praise-small-ui'].effort, 'medium');
   assert.deepEqual(
     byId['praise-write-logic'].candidates.map((c) => [c.providerId, c.model, c.agentDeviceId]),
     [
       [PC_OPENAI_SUB, 'gpt-6.3-astra', DEV.PC],
-      [ANTIGRAVITY, 'gemini-4-neon', DEV.PC],
     ],
   );
   assert.ok(
@@ -205,7 +203,7 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
   for (const id of ['praise-write-ui', 'praise-write-logic', 'praise-small-ui', 'praise-small-logic']) {
     assert.ok(byId[id].candidates.every((c) => c.providerId !== 'xd'), `${id} 不应含 Cindy AI 来源`);
   }
-  assert.deepEqual(byId['praise-small-logic'].candidates, byId['praise-write-logic'].candidates);
+  assert.deepEqual(byId['praise-small-logic'].candidates, [...byId['praise-small-ui'].candidates].reverse());
   assert.equal(byId['praise-small-logic'].effort, 'medium');
   // PraiseZhu/ai-workspace#238 SC1: work handed over from WeChat / Feishu runs on Gemini 4 Neon only —
   // no fallback source, so a missing Neon fails loudly instead of silently moving to GPT-6.3 Astra
@@ -213,7 +211,7 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
     id: 'praise-im',
     name: 'IM Neon',
     strategy: 'cheapest',
-    candidates: [{ agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC }],
+    candidates: [{ agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'high' }],
     effort: 'high',
   });
   const imSpec = SPEC.routes.find((r) => r.id === 'praise-im');
@@ -224,12 +222,12 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
     name: 'Review',
     strategy: 'expiring',
     candidates: [
-      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC },
+      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC, effort: 'high' },
       { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash', tier: 'fallback', effort: 'max' },
     ],
     effort: 'high',
   });
-  assert.deepEqual(byId['praise-review-deep'].candidates, byId['praise-review'].candidates);
+  assert.deepEqual(byId['praise-review-deep'].candidates, byId['praise-review'].candidates.map((c, i) => i ? c : { ...c, effort: 'xhigh' }));
   assert.equal(byId['praise-review-deep'].strategy, 'expiring');
   assert.equal(byId['praise-review-deep'].effort, 'xhigh');
   assert.deepEqual(byId['praise-review-light'], {
@@ -237,15 +235,15 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
     name: 'Light Review',
     strategy: 'expiring',
     candidates: [
-      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC },
-      { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash', tier: 'fallback', effort: 'xhigh' },
+      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC, effort: 'medium' },
+      { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash', tier: 'fallback', effort: 'max' },
       { agentKind: 'pi', providerId: 'xd', model: 'minimax/minimax-m4-highspeed', tier: 'fallback', effort: 'xhigh' },
     ],
     effort: 'medium',
   });
   assert.equal(byId['praise-e2e'].strategy, 'cheapest');
   assert.equal(byId['praise-handtest'].strategy, 'order');
-  assert.equal(byId['praise-write-logic'].strategy, 'cheapest');
+  assert.equal(byId['praise-write-logic'].strategy, 'order');
   assert.equal(byId['praise-small-logic'].strategy, 'cheapest');
   for (const id of ['praise-write-logic', 'praise-small-logic']) {
     assert.ok(byId[id].candidates.every((c) => c.model !== 'gpt-6.2-sol'));
@@ -257,10 +255,10 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
     name: 'E2E',
     strategy: 'cheapest',
     candidates: [
-      { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash' },
-      { agentKind: 'pi', providerId: 'xd', model: 'meta/muse-ember' },
-      { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-flash:discount' },
-      { agentKind: 'pi', providerId: 'xd', model: 'minimax/minimax-m4-highspeed' },
+      { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash', effort: 'high' },
+      { agentKind: 'pi', providerId: 'xd', model: 'meta/muse-ember', effort: 'high' },
+      { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-flash:discount', effort: 'high' },
+      { agentKind: 'pi', providerId: 'xd', model: 'minimax/minimax-m4-highspeed', effort: 'high' },
     ],
     effort: 'high',
   });
@@ -276,9 +274,8 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
 
 test('a source on the target device itself is written without agentDeviceId', () => {
   const m4 = Object.fromEntries(selectRoutesForDevice(SPEC, 'm4-pro').map((r) => [r.id, r]));
-  assert.equal(m4['praise-write-logic'].candidates.length, 2);
+  assert.equal(m4['praise-write-logic'].candidates.length, 1);
   assert.equal(m4['praise-write-logic'].candidates[0].agentDeviceId, DEV.PC);
-  assert.equal(m4['praise-write-logic'].candidates[1].agentDeviceId, DEV.PC);
   assert.equal(m4['praise-write-ui'].candidates[0].agentDeviceId, DEV.PC);
   assert.equal(m4['praise-review'].candidates[1].agentDeviceId, undefined);
   assert.equal(m4['praise-review'].candidates[1].tier, 'fallback');
@@ -299,7 +296,7 @@ test('#380/#429 security invariants: Claude pinned on BUILD and pooled on leads;
     if (id === 'video-qc-b') {
       assert.equal(candidates.length, 1, 'Legacy QC B must stop when Muse is unavailable');
     } else {
-      assert.ok(distinct.size >= (['praise-im', 'praise-write-gpt'].includes(id) ? 1 : 2), id);
+      assert.ok(distinct.size >= (['praise-im', 'praise-write-logic', 'video-make'].includes(id) ? 1 : 2), id);
     }
     for (const c of candidates) {
       assert.notEqual(c.providerId, 'art-cindy', `${id} must not reference removed art-cindy gateway`);
@@ -362,9 +359,9 @@ test('schema extensions: candidate.merged, candidate.tier, route.reservePercent 
     assert.throws(() => validateRoutesSpec(s), /merged 必须是 auto: 开头的非空字符串/, `merged=${JSON.stringify(bad)}`);
   }
   const customMerged = structuredClone(SPEC);
-  customMerged.routes[1].candidates[0].merged = 'auto:google';
+  customMerged.routes[1].candidates[1].merged = 'auto:google';
   assert.equal(validateRoutesSpec(customMerged), true);
-  assert.deepEqual(selectRoutesForDevice(customMerged, 'm4-pro')[1].candidates[0].merged, {
+  assert.deepEqual(selectRoutesForDevice(customMerged, 'm4-pro')[1].candidates[1].merged, {
     id: 'auto:google',
     model: 'gemini-4-neon',
   });
@@ -422,11 +419,11 @@ test('claudeAllowedRoutes and Claude guardrails: fail-closed, blocks xd Claude, 
 
   // Whitelisted route (praise-decide) must NOT bypass auto:anthropic or use another provider
   const unmergedOpus = structuredClone(SPEC);
-  delete unmergedOpus.routes.find(r => r.id === 'praise-decide').candidates[2].merged;
+  delete unmergedOpus.routes.find(r => r.id === 'praise-decide').candidates[0].merged;
   assert.throws(() => validateRoutesSpec(unmergedOpus), /必须走 merged: "auto:anthropic"/);
 
   const wrongPoolOpus = structuredClone(SPEC);
-  wrongPoolOpus.routes.find(r => r.id === 'praise-decide').candidates[2].merged = 'auto:other';
+  wrongPoolOpus.routes.find(r => r.id === 'praise-decide').candidates[0].merged = 'auto:other';
   assert.throws(() => validateRoutesSpec(wrongPoolOpus), /必须走 merged: "auto:anthropic"/);
 
   const agyClaudeInDecide = structuredClone(SPEC);
@@ -459,10 +456,11 @@ test('domesticOnly: enforces xd + domestic model whitelist in both validateRoute
     'tencent/hy-2.0-pro',
   ];
   const allGood = structuredClone(SPEC);
+  for (const model of goodModels) allGood.modelEfforts[model] ??= ['high'];
   allGood.routes.find((r) => r.id === 'praise-handtest').candidates = goodModels.map((model) => ({
     agentKind: 'cc',
     providerId: 'xd',
-    model,
+    model, effort: 'high',
   }));
   assert.equal(validateRoutesSpec(allGood), true);
   assert.deepEqual(
@@ -473,8 +471,9 @@ test('domesticOnly: enforces xd + domestic model whitelist in both validateRoute
   // Negative models on xd (meta/muse-ember, xiaomi/other, openai/..., z-ai/other, tencent/other)
   for (const badModel of ['meta/muse-ember', 'meta/muse-ember-1.1', 'xiaomi/other', 'z-ai/other', 'tencent/other', 'openai/gpt-6.3-astra']) {
     const s = structuredClone(SPEC);
+    s.modelEfforts[badModel] ??= ['high'];
     s.routes.find((r) => r.id === 'praise-handtest').candidates = [
-      { agentKind: 'cc', providerId: 'xd', model: badModel },
+      { agentKind: 'cc', providerId: 'xd', model: badModel, effort: 'high' },
     ];
     assert.throws(() => validateRoutesSpec(s), /禁止非国产模型|GPT 只能/, `validate ${badModel}`);
     assert.throws(() => selectRoutesForDevice(s, 'sg-cindy'), /禁止非国产模型/, `select ${badModel}`);
@@ -523,7 +522,6 @@ test('display names are the short English set, in definition order', () => {
       ['praise-decide', 'Decide'],
       ['praise-write-logic', 'Build Logic'],
       ['praise-write-ui', 'Build UI'],
-      ['praise-write-gpt', 'Build GPT'],
       ['praise-small-logic', 'Tweak Logic'],
       ['praise-small-ui', 'Tweak UI'],
       ['praise-review', 'Review'],
@@ -609,7 +607,7 @@ test('SG-Cindy and SG-Google get only praise-handtest with their provider and do
 
   // Remote `at` target guardrails: M3/M4 routes cannot dispatch forbidden providers or non-domestic models to SG hosts.
   const claudeToSgGoogle = structuredClone(SPEC);
-  claudeToSgGoogle.routes.find((r) => r.id === 'praise-decide').candidates[2].at = 'SG-Google';
+  claudeToSgGoogle.routes.find((r) => r.id === 'praise-decide').candidates[0].at = 'SG-Google';
   assert.throws(() => validateRoutesSpec(claudeToSgGoogle), /来源指向设备 SG-Google（praise-cloud-sg），该设备禁止来源 anthropic/);
 
   const agyToSgCindy = structuredClone(SPEC);
@@ -839,9 +837,8 @@ test('apply-harness-live writes the device routes when called with a device', (t
     [...ALL_IDS.slice(0, -1), ...VIDEO_IDS, 'praise-im'],
   );
   const logic = stored.routes.find((r) => r.id === 'praise-write-logic');
-  assert.equal(logic.candidates.length, 2);
+  assert.equal(logic.candidates.length, 1);
   assert.equal(logic.candidates[0].agentDeviceId, DEV.PC); // the GPT subscription on the PC (#337)
-  assert.equal(logic.candidates[1].agentDeviceId, DEV.PC); // Neon on the PC
   assert.ok(logic.candidates.every((c) => c.providerId !== 'art-cindy'));
   const qcB = stored.routes.find((r) => r.id === 'video-qc');
   assert.equal(qcB.candidates[1].agentDeviceId, undefined); // meta/muse-ember-1.1 runs on M4 PRO itself
@@ -1098,6 +1095,7 @@ test('video definition: allows any non-Claude xd source listed in visionVerified
   const withVerifiedXd = structuredClone(VIDEO);
   withVerifiedXd.visionVerified.push('xiaomi/mimo-v2.6-pro@M4 PRO');
   withVerifiedXd.routes.find((r) => r.id === 'video-qc').candidates[1].model = 'xiaomi/mimo-v2.6-pro';
+  withVerifiedXd.routes.find(r => r.id === 'video-qc').candidates[1].effort = 'high';
   assert.equal(validateVideoRoutesSpec(withVerifiedXd, SPEC), true);
 
   // Unverified xd source is rejected
@@ -1146,7 +1144,7 @@ test('video definition: allows any non-Claude xd source listed in visionVerified
   });
   assert.throws(() => validateVideoRoutesSpec(withAgyClaude, SPEC), /视频路由禁止使用 Claude \/ anthropic/);
 
-  assert.equal(VIDEO.routes.find(r => r.id === 'video-lead').reservePercent, 30);
+  assert.equal(VIDEO.routes.find(r => r.id === 'video-lead').reservePercent, 0);
   // merged / tier / reservePercent validation on video routes
   const badVideoTier = structuredClone(VIDEO);
   badVideoTier.routes.find(r => r.id === 'video-make').candidates[0].tier = 'bogus';
@@ -1175,7 +1173,7 @@ test('video definition: rejects persistent or ultra, an unverified source, a pra
     mutate((v) => { v.routes.find(r => r.id === 'video-qc').candidates.push({ agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-carbon', at: 'PC' }); }),
     /不在看图通过名单 visionVerified 里：gemini-4-carbon@PC（video-qc）/,
   );
-  assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-make').candidates[0].at = 'Nowhere'; }), /at 不在 PR 定义的 cindyDevices 里：gpt-6.3-astra@Nowhere/);
+  assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-make').candidates[0].at = 'Nowhere'; }), /at 不在 PR 定义的 cindyDevices 里：gemini-4-neon@Nowhere/);
   assert.throws(mutate((v) => { delete v.routes.find(r => r.id === 'video-make').candidates[0].at; }), /at 不在 PR 定义的 cindyDevices 里/);
   assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-make').candidates[0].agentKind = 'gpt'; }), /未知 agentKind gpt/);
   assert.throws(mutate((v) => { v.routes.find(r => r.id === 'video-make').id = 'praise-decide'; }), /视频路由 id 必须以 video- 开头：praise-decide/);
@@ -1199,18 +1197,18 @@ test('video definition: rejects persistent or ultra, an unverified source, a pra
 test('video definition: QC routes share no model with the first video-make source', () => {
   const byId = Object.fromEntries(VIDEO.routes.map((r) => [r.id, r]));
   const directorFirst = byId['video-make'].candidates[0].model;
-  assert.equal(directorFirst, 'gpt-6.3-astra');
+  assert.equal(directorFirst, 'gemini-4-neon');
   for (const id of ['video-qc', 'video-qc-b']) {
     assert.equal(byId[id].independentOf, 'video-make', id);
     assert.ok(byId[id].candidates.every((c) => c.model !== directorFirst), id);
   }
   assert.equal(byId['video-qc'].candidates[1].model, 'meta/muse-ember-1.1');
 
-  const withAstra = structuredClone(VIDEO);
-  withAstra.routes.find((r) => r.id === 'video-qc').candidates.push(
-    { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', at: 'PC' },
+  const withNeon = structuredClone(VIDEO);
+  withNeon.routes.find((r) => r.id === 'video-qc').candidates.push(
+    { ...byId['video-make'].candidates[0] },
   );
-  assert.throws(() => validateVideoRoutesSpec(withAstra, SPEC), /video-qc 要独立于 video-make，却含它的首选模型 gpt-6\.3-astra@PC/);
+  assert.throws(() => validateVideoRoutesSpec(withNeon, SPEC), /video-qc 要独立于 video-make，却含它的首选模型 gemini-4-neon@PC/);
   const dangling = structuredClone(VIDEO);
   dangling.routes.find((r) => r.id === 'video-qc').independentOf = 'video-nobody';
   assert.throws(() => validateVideoRoutesSpec(dangling, SPEC), /independentOf 指向的路由不存在：video-qc → video-nobody/);
@@ -1224,8 +1222,8 @@ test('#478 video routes table', () => {
   const NEON = `gemini-4-neon@PC/${ANTIGRAVITY}`;
   const HELIUM = `gemini-helium@PC/${ANTIGRAVITY}`;
   const TABLE = {
-    'video-lead': ['xhigh', ['claude-opus-5-6@US-Linux/anthropic:high', NEON]],
-    'video-make': ['medium', [SUB, NEON]],
+    'video-lead': ['xhigh', [SUB + ':xhigh', 'claude-opus-5-6@US-Linux/anthropic:high']],
+    'video-make': ['medium', [NEON + ':medium']],
     'video-qc': ['high', [`${HELIUM}:xhigh`, `${EMBER}:max`]],
     'video-qc-b': ['xhigh', [EMBER]],
   };
@@ -1242,7 +1240,7 @@ test('#478 video routes table', () => {
   );
   for (const patch of [{ providerId: 'other' }, { at: 'M4 PRO' }, { merged: 'auto:other' }]) {
     const bad = structuredClone(VIDEO);
-    Object.assign(bad.routes.find(r => r.id === 'video-make').candidates[0], patch);
+    Object.assign(bad.routes.find(r => r.id === 'video-lead').candidates[0], patch);
     assert.throws(() => validateVideoRoutesSpec(bad, SPEC), /指定订阅/);
   }
   assert.ok(VIDEO.visionVerified.includes('gpt-6.3-astra@PC'));
@@ -1270,8 +1268,7 @@ test('video apply: M4 PRO gets 4 video-* before IM, Lead Agent and src: routes k
     name: '🎬 Film · Shoot',
     strategy: 'order',
     candidates: [
-      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC },
-      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'medium' },
     ],
     effort: 'medium',
     note: VIDEO.routes.find(r => r.id === 'video-make').note,
@@ -1427,7 +1424,7 @@ test('#510 BUILD pins Opus to US-Google and keeps Carbon as the only backup', ()
     assert.equal(build.strategy, 'order');
     assert.deepEqual(build.candidates, [
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-6', agentDeviceId: DEV['US-Google'], effort: 'xhigh' },
-      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-carbon', agentDeviceId: DEV.PC },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-carbon', agentDeviceId: DEV.PC, effort: 'high' },
     ]);
   }
 });
@@ -1448,9 +1445,9 @@ test('#469 BUILD 和主控额度、两侧审查及订阅限制', () => {
   const build = byId['praise-build'];
   assert.deepEqual(build.candidates.map(c => c.model), ['claude-opus-5-6', 'gemini-4-carbon']);
   assert.equal(build.reservePercent, 0);
-  assert.equal(byId['praise-decide'].reservePercent, 30);
-  assert.equal(byId['praise-decide'].candidates[2].model, 'claude-opus-5-6');
-  assert.deepEqual(byId['praise-write-gpt'].candidates, [byId['praise-write-logic'].candidates[0]]);
+  assert.equal(byId['praise-decide'].reservePercent, 0);
+  assert.equal(byId['praise-decide'].candidates[0].model, 'claude-opus-5-6');
+  assert.equal(byId['praise-write-logic'].candidates.length, 1);
   for (const r of SPEC.routes.filter(r => r.id.startsWith('praise-review'))) {
     const [primary, ...backup] = r.candidates;
     if (r.id.startsWith('praise-review-light')) assert.equal(primary.effort ?? r.effort, 'medium', r.id);
@@ -1461,26 +1458,30 @@ test('#469 BUILD 和主控额度、两侧审查及订阅限制', () => {
   bad.claudeAllowedRoutes.push('praise-review');
   assert.throws(() => validateRoutesSpec(bad), /claudeAllowedRoutes/);
   const other = structuredClone(SPEC);
-  other.routes.find(r => r.id === 'praise-write-gpt').candidates[0].providerId = 'another';
+  other.routes.find(r => r.id === 'praise-write-logic').candidates[0].providerId = 'another';
   assert.throws(() => validateRoutesSpec(other), /指定订阅/);
 });
 
-test('#469 两台目标设备非本次变更的七条路由写出与集成基线逐字节一致', () => {
-  // ec4b71ff 用相同脱敏设备映射和 renderModelGroupsText 生成。
-  const original = ['praise-write-ui', 'praise-write-logic', 'praise-small-ui', 'praise-small-logic',
+test('#469 两台目标设备其余六条路由还原隐式强度后与集成基线逐字节一致', () => {
+  // f3869ca1 用相同脱敏设备映射和 renderModelGroupsText 生成。
+  const original = ['praise-write-ui', 'praise-small-ui', 'praise-small-logic',
     'praise-im', 'praise-e2e', 'praise-handtest'];
   for (const device of ['m3max', 'm4-pro']) {
     // 还原基线顺序再比对字节，选择器顺序另有断言。
     const stored = selectRoutesForDevice(SPEC, device);
     const routes = original.map(id => stored.find(r => r.id === id));
+    for (const route of routes) for (const c of route.candidates) {
+      assert.equal(c.effort, route.effort);
+      delete c.effort;
+    }
     const { text } = renderModelGroupsText(null, routes, PREFIX);
     assert.equal(createHash('sha256').update(text).digest('hex'),
-      '38b9a2b62f8b374183595163f7c470ba02d19498fa0db10e0328fa48f8e7921f', device);
+      'c3ec9e0749b23bdc470024241ba15da78147a34d26a3fd57fbb33bd139ab22d5', device);
   }
 });
 
 test('#516 Opus 5.5 is restricted to the direct Antigravity lead', () => {
-  const opus = SPEC.routes.find(r => r.id === 'praise-decide').candidates[1];
+  const opus = SPEC.routes.find(r => r.id === 'praise-decide').candidates[2];
   for (const { id } of SPEC.routes) {
     if (id === 'praise-decide') continue;
     const copy = structuredClone(SPEC);
@@ -1489,7 +1490,28 @@ test('#516 Opus 5.5 is restricted to the direct Antigravity lead', () => {
   }
   for (const patch of [{ effort: 'medium' }, { at: 'M4 PRO' }, { agentKind: 'cc' }, { providerId: 'other' }]) {
     const copy = structuredClone(SPEC);
-    Object.assign(copy.routes.find(r => r.id === 'praise-decide').candidates[1], patch);
+    Object.assign(copy.routes.find(r => r.id === 'praise-decide').candidates[2], patch);
     assert.throws(() => validateRoutesSpec(copy), /Opus 5.5/);
   }
+});
+
+test('#521 禁止非法强度、隐式强度与 GPT 担任 BUILD 或 PR 主控', () => {
+  for (const id of ['praise-build', 'praise-review-light', 'praise-review-light-agy']) {
+    for (const explicit of [true, false]) {
+      const spec = structuredClone(SPEC);
+      const route = spec.routes.find(r => r.id === id);
+      route.effort = 'xhigh';
+      if (explicit) route.candidates[1].effort = 'xhigh';
+      else delete route.candidates[1].effort;
+      assert.throws(() => validateRoutesSpec(spec), /不支持强度/);
+    }
+  }
+  for (const id of ['praise-build', 'praise-decide']) {
+    const spec = structuredClone(SPEC);
+    spec.routes.find(r => r.id === id).candidates.push(spec.routes.find(r => r.id === 'praise-write-logic').candidates[0]);
+    assert.throws(() => validateRoutesSpec(spec), /禁止 GPT/);
+  }
+  const spec = structuredClone(SPEC);
+  delete spec.routes.find(r => r.id === 'praise-write-ui').candidates[0].effort;
+  assert.throws(() => validateRoutesSpec(spec), /单独写明强度/);
 });

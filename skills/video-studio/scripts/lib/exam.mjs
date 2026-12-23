@@ -662,7 +662,9 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
     throw new VsError(3, 'STALE_EXAM', '考题已隔离或发生变化，须重新出卷');
   if (key.split) verifyItemFiles(libDir, suite, { items: current });
   // 新岗位共用一条路由，旧表第二栏继续存 Muse 成绩，不再派第二条路由。
-  if (key.role === 'qc' && (route !== 'video-qc' || !['gemini-helium', 'muse-ember-1.1'].includes(readbackName(verifierModel))))
+  if (key.role === 'qc' && (route === 'video-qc-b'
+    ? readbackName(verifierModel) !== 'muse-ember-1.1'
+    : !['gemini-helium', 'muse-ember-1.1'].includes(readbackName(verifierModel))))
     throw new VsError(2, 'INVALID_VIDEO_ROUTE', '需要验片岗位的实际模型');
   if (route === 'video-qc' && readbackName(verifierModel) === 'muse-ember-1.1') route = 'video-qc-b';
   const check = parseError

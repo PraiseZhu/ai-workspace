@@ -1,10 +1,11 @@
+import { digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs';
 import { isAbsolute } from 'node:path';
 import { parseArgs } from 'node:util';
-import { authorizationFromBody, GPT_ONLY_START_NOTE, VIDEO_START_NOTE } from '../../approve-exec/scripts/charter.mjs';
+import { authorizationFromBody, VIDEO_START_NOTE } from '../../approve-exec/scripts/charter.mjs';
 import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
-import { parseHeader, parseIssueRef, PlanError, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
+import { parseIssueRef, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
 import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
 import { videoBatch, normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
@@ -42,7 +43,7 @@ function readSubIssues(client, repo, number) {
   return subs;
 }
 
-export function startRequest({ root, device, opusDevice, opusUnavailable = false, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, isPublic, cardsDir, now = new Date() }) {
+export function startRequest({ root, device, buildDigest, logicFailed = false, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, isPublic, cardsDir, now = new Date() }) {
   const { repo, ref, number } = parseIssueRef(root);
   if (!Number.isSafeInteger(number) || number < 1) throw new Error('总 issue 号必须是正整数');
   if (device !== 'local' && !/^[a-f0-9]{64}$/.test(device ?? '')) {
@@ -78,16 +79,6 @@ export function startRequest({ root, device, opusDevice, opusUnavailable = false
   const nameWithoutTitle = name !== undefined && rootTitle === undefined && execKind == null;
   const subs = childCount === 0 || (rootTitle !== undefined && !gh && childCount === undefined) ? [] : readSubIssues(getClient(), repo, number);
   const resolvedChildCount = childCount ?? subs.length;
-  const needsOpus = subs.some(child => {
-    const sections = splitSections(child.body ?? '');
-    try {
-      return parseHeader(sections, repo).exec_kind !== '逻辑';
-    } catch (error) {
-      // 选主控时按混合处理。brief 仍会拒绝派发类型写错的子单。
-      if (error instanceof PlanError && error.message.startsWith('执行类型 ')) return true;
-      throw error;
-    }
-  });
   const standalone = !nameWithoutTitle
     && !isParentTitle && resolvedChildCount === 0;
   let normalizedKind = null;
@@ -113,16 +104,15 @@ export function startRequest({ root, device, opusDevice, opusUnavailable = false
         (isPublic !== false && getClient()(['api', 'repos/' + repo])?.private !== true))
       throw new Error('视频只接已核实的私有仓');
   }
-  const uiLead = !video && !standalone && needsOpus;
-  const directOpus = uiLead && !opusUnavailable;
-  if (directOpus && !/^[a-f0-9]{64}$/.test(opusDevice ?? '')) {
-    throw new Error('界面或混合主控需要 --opus-device 指定 US-Google，额度不足或不可用时传 --opus-unavailable');
+  const directLogic = standalone && normalizedKind === '逻辑';
+  if (logicFailed) {
+    if (!directLogic || video) throw new Error('只有独立逻辑单派不出去时才可改派');
+    const build = digestRoute(buildDigest, 'BUILD');
+    if (build.harness !== 'cc' || build.model !== 'claude-opus-5-6')
+      throw new Error('请等待 BUILD 回到 Opus 5.6 再改派');
   }
-  const selection = directOpus
-    ? { agent_kind: 'claude-code', model: 'claude-opus-5-6', provider_device_id: opusDevice, effort: 'high' }
-    : { model_group: video ? 'video-lead' : standalone
-        ? (normalizedKind === '逻辑' ? 'praise-write-logic' : 'praise-write-ui')
-        : 'praise-decide' };
+  const selection = { model_group: video ? 'video-lead' : !standalone ? 'praise-decide'
+    : directLogic && !logicFailed ? 'praise-write-logic' : 'praise-write-ui' };
   const pinAction = {
     ...(replaceLead !== undefined ? { unpin_previous_lead: replaceLead } : {}),
     pin_new_lead: true,
@@ -150,7 +140,6 @@ export function startRequest({ root, device, opusDevice, opusUnavailable = false
       `批准执行 ${ref}`,
       `章程：${JSON.stringify(charter)}`,
       `用户原话：${userWords}`,
-      ...(uiLead && opusUnavailable ? [GPT_ONLY_START_NOTE] : []),
       ...(video ? [VIDEO_START_NOTE] : []),
       BUILD_DISPATCH_FOOTER,
     ].join('\n'),
@@ -165,8 +154,8 @@ if (isMain(import.meta.url)) {
       allowPositionals: true,
       options: {
         device: { type: 'string' },
-        'opus-device': { type: 'string' },
-        'opus-unavailable': { type: 'boolean' },
+        'build-digest': { type: 'string' },
+        'logic-failed': { type: 'boolean' },
         'acceptor-session': { type: 'string' },
         'user-words': { type: 'string' },
         project: { type: 'string' },
@@ -188,8 +177,8 @@ if (isMain(import.meta.url)) {
     console.log(JSON.stringify(startRequest({
       root: positionals[0],
       device: values.device,
-      opusDevice: values['opus-device'],
-      opusUnavailable: values['opus-unavailable'],
+      buildDigest: values['build-digest'],
+      logicFailed: values['logic-failed'],
       acceptor: values['acceptor-session'],
       userWords: values['user-words'],
       ...(values.project !== undefined ? { project: values.project } : {}),

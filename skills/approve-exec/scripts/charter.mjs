@@ -152,7 +152,6 @@ export function toCharter(raw) {
 }
 
 /** BUILD 开工消息 → 待写入的章程，另带失联重开时附上的修复要求。 */
-export const GPT_ONLY_START_NOTE = '本单只派 GPT 写代码，每次 brief 须传 --gpt-only yes，确认 GPT 可用后传 --gpt-available yes。';
 export const VIDEO_START_NOTE = '按 film-roll 并行制作，分段草稿由主控直接送用户，成片交 BUILD。';
 
 export function parseBuildStart(message, leadSession) {
@@ -171,7 +170,7 @@ export function parseBuildStart(message, leadSession) {
   let charter;
   try { charter = toCharter({ ...raw, lead_session: leadSession, user_words: words }); }
   catch (error) { malformed(2, error.message); }
-  if (tail[0] === VIDEO_START_NOTE || tail[0] === GPT_ONLY_START_NOTE) tail.shift();
+  if (tail[0] === VIDEO_START_NOTE) tail.shift();
   const repairText = stripBuildDispatchFooterLines(tail).join('\n').trim();
   const repair = repairText ? parseRepairRequest(repairText) : null;
   if (repair && repair.root.toLowerCase() !== ref.toLowerCase()) reject('BUILD 开工消息附带的修复要求与第 1 行不是同一个总 issue');

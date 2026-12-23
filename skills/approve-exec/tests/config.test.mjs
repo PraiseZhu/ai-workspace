@@ -52,7 +52,7 @@ test('执行设备默认取 lead 的设备号', () => {
 });
 
 test('执行类型配置只保留 Cindy 智能路由 id', () => {
-  assert.deepEqual(defaults.modelGroups, { gpt: 'praise-write-gpt', ui: 'praise-write-ui', logic: 'praise-write-logic', video: 'video-make', mixed: 'praise-write-ui' });
+  assert.deepEqual(defaults.modelGroups, { ui: 'praise-write-ui', logic: 'praise-write-logic', video: 'video-make', mixed: 'praise-write-ui' });
   assert.ok(defaults._comments.modelGroups);
   assert.equal(Object.hasOwn(defaults, 'routingPath'), false);
 });
