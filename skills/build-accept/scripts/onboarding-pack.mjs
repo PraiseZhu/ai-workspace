@@ -17,7 +17,9 @@ function containsIPv6(token) {
   for (let start = 0; start < token.length; start++) {
     if (start && token[start - 1] !== ':') continue;
     for (let end = start + 2; end <= Math.min(start + 39, token.length); end++) {
-      if ((end === token.length || token[end] === ':') && isIPv6(token.slice(start, end))) return true;
+      if (end !== token.length && token[end] !== ':') continue;
+      const candidate = token.slice(start, end);
+      if (/[a-f\d]/i.test(candidate) && isIPv6(candidate)) return true;
     }
   }
   return false;

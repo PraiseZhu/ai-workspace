@@ -720,13 +720,15 @@ export function collectOrder(filmDir, params) {
     const video = inspectClip(path).video;
     requireOrder(video && Math.min(video.width, video.height) + 'p' === orig.resolution, '实际分辨率不符');
     if (orig.phase === 'upgrade') {
-      const source = readOrders(dir).find(r => r.type === 'collect' && r.order_id === orig.draft_id);
-      const fps = actual.files[0].fps;
+      const source = orders.find(r => r.type === 'collect' && r.order_id === orig.draft_id);
+      const fps = actual?.files?.[0]?.fps;
+      requireOrder(source && Number.isFinite(fps) && fps > 0, '缺少草稿回执或升档实测帧率');
       const sameRate = source.actual_files?.[0]?.fps === fps && Number.isSafeInteger(source.actual_frames);
       // 两份回执时长各自四舍五入到万分之一秒，跨帧率时差值误差最多为一个末位。
       const withinFrame = sameRate
         ? Math.abs(actual.frames - source.actual_frames) <= 1
-        : Math.abs(actual.duration_sec - source.actual_duration_sec) <= 1 / fps + 1e-4;
+        : Number.isFinite(source.actual_duration_sec) && source.actual_duration_sec > 0 &&
+          Math.abs(actual.duration_sec - source.actual_duration_sec) <= 1 / fps + 1e-4;
       requireOrder(withinFrame, '升档时长偏差超过一帧');
     }
   }

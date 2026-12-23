@@ -98,6 +98,8 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
   const repoPublic = typeof isPublic === 'boolean' ? isPublic : isKnownPublicRepo(repo);
   const charter = defaultCharter({ acceptor, repo, isPublic: repoPublic });
   const authorization = authorizationFromBody(issue?.body ?? '');
+  if (!authorization && splitSections(issue?.body ?? '').some(section => section.heading === '授权单'))
+    throw new Error('授权单格式无效或重复');
   if (authorization) charter.authorization = authorization;
   if (standalone) charter.mode = 'direct';
   if (standalone) {

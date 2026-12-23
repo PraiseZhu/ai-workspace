@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { open, triggered, render } from '../scripts/roll.mjs';
@@ -147,6 +149,25 @@ test('查重只匹配同代号同版本的任务，忽略 PR 和相似标题',{s
 
 import { assets } from '../../video-studio/scripts/lib/assets.mjs';
 
+test('后续草稿只有音轨时，编码失败不遗留预览或变更素材清单', {skip:noVideo}, async t => {
+  const {dir, board, ff} = fixture(t, 2);
+  const film = join(dir, 'films/demo');
+  mkdirSync(film, {recursive:true});
+  mkdirSync(join(dir, 'lab'));
+  ff('color=c=blue:s=320x180:d=1', join(film, 'S01.mp4'));
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', join(film, 'S02.mp4')]);
+  const rows = ['S01', 'S02'].flatMap(shot => [
+    {type:'order', phase:'draft', shot, order_id:shot, segment:'1'},
+    {type:'collect', order_id:shot, files:[{path:shot + '.mp4', sha256:sha256File(join(film, shot + '.mp4'))}]},
+  ]);
+  writeFileSync(join(film, 'orders.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  assert.ok((await assets(dir, 'record')).ok);
+  const before = readdirSync(film).sort();
+  await assert.rejects(previewSegment(film, board, '1'), {ruleCode:'FFMPEG_NONZERO'});
+  assert.deepEqual(readdirSync(film).sort(), before);
+  assert.ok((await assets(dir, 'check')).ok);
+});
+
 test('跨目录分镜和异尺寸草稿拼接后，手机预览不改变素材清单', {skip:noVideo}, async t => {
   const {dir, board, ff} = fixture(t, 2);
   const film = join(dir, 'films/demo');
@@ -190,6 +211,30 @@ test('跨目录分镜和异尺寸草稿拼接后，手机预览不改变素材�
   assert.ok(plan.video.startsWith(state + '/'));
   assert.equal(sha256File(plan.video), plan.sha256);
   assert.ok((await assets(dir, 'check')).ok);
+  const before = readdirSync(film).sort();
+  const records = readFileSync(ledger, 'utf8');
+  for (const method of ['copyFileSync', 'appendFileSync']) {
+    const original = fs[method];
+    let calls = 0;
+    const injected = t.mock.method(fs, method, (...args) => {
+      if (method === 'appendFileSync') throw Error('模拟写入失败');
+      if (++calls === 2) {
+        writeFileSync(args[1], 'partial', { flag: 'wx' });
+        throw Error('模拟写入失败');
+      }
+      return original(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(previewSegment(film, board, '1'), /模拟写入失败/);
+    } finally {
+      injected.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(readdirSync(film).sort(), before);
+    assert.equal(readFileSync(ledger, 'utf8'), records);
+    assert.ok((await assets(dir, 'check')).ok);
+  }
   symlinkSync(join(film,'S01.mp4'), join(film,'link.mp4'));
   for (const path of ['link.mp4', '../demo/S01.mp4']) {
     rows[1].files[0].path = path;

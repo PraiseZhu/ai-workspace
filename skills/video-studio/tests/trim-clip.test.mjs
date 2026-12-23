@@ -419,3 +419,18 @@ for (const [fps, frames] of [[24,120],[30,121]]) {
     }
   });
 }
+
+for (const step of ['video', 'image']) {
+  test('升档缺草稿或实测帧率时拒收 ' + step, t => {
+    if (skipIfCiMissingFfmpeg(t)) return;
+    const tmp = createTempEnv('upgrade-missing-');
+    t.after(() => tmp.cleanup());
+    const { filmDir } = setupFilm(tmp.root, { clip: false });
+    if (step === 'image') appendOrderRecord(filmDir, { type: 'collect', order_id: 'd' });
+    appendOrderRecord(filmDir, { type: 'order', order_id: 'up', step, phase: 'upgrade',
+      shot: 'S06', version: 1, resolution: '180p', draft_id: 'd' });
+    const file = makeClip(join(filmDir, 'up.mp4'), 4);
+    assert.throws(() => collectOrder(filmDir, { orderId: 'up', files: [file] }),
+      { name: 'VsError', exitCode: 2, ruleCode: 'INVALID_ORDER' });
+  });
+}

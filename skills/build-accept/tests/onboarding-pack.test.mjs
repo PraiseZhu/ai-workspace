@@ -24,11 +24,11 @@ test('五份来源缺一不可，超限和疑似身份信息不落盘，重建�
     assert.throws(() => buildPack(...files, output), error);
     assert.equal(existsSync(output), false);
   }
-  for (const value of ['@name', 'user@example.org', 'fd00::1', '2001:db8::2', 'ip:fd00::1', 'host:2001:db8::1', 'addr:fe80::1', 'fd00::1:', 'host:::1']) {
+  for (const value of ['@name', 'user@example.org', '::1', 'fe80::1:', 'fd00::1', '2001:db8::2', 'ip:fd00::1', 'host:2001:db8::1', 'addr:fe80::1', 'fd00::1:', 'host:::1']) {
     writeFileSync(files[2], value);
     assert.throws(() => buildPack(...files, output), /脱敏/);
   }
-  writeFileSync(files[2], '单个 @ 与 fc: 说明');
+  writeFileSync(files[2], '单个 @ 与 fc: 说明，地址写法用双冒号 :: 分隔，<device>::<session>');
   assert.throws(() => buildPack(...files, files[0]), /覆盖/);
   const folder = join(dir, 'folder');
   mkdirSync(folder);

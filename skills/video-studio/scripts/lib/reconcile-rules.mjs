@@ -837,7 +837,8 @@ export function filmWatch(film, device, build) {
     [...orders.values()].filter(o => o.shot === s.id && !supersededBy.has(o.order_id))
       .map(o => [o.order_id, collects.has(o.order_id), fails.has(o.order_id)])]);
   const leadShots = open.filter(s => waitingFor(s).includes('video-lead'));
-  add(film.director_session, 'lead', leadShots.length > 0 || (!previews.size && !pending.length && !open.some(s => s.owner || waitingFor(s).length)),
+  add(film.director_session, 'lead', leadShots.length > 0 ||
+    open.some(s => !s.owner && !waitingFor(s).length) || (!open.length && !previews.size && !pending.length),
     'video-lead', progress(leadShots.length ? leadShots : open));
   for (const w of currentWorkers(film.workers)) {
     if (!w.managed_by || !w.model_group?.startsWith('video-') || ['lead', 'director'].includes(w.role)) continue;
