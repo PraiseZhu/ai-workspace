@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { parseArgs } from 'node:util';
+import { authorizationFromBody, VIDEO_START_NOTE } from '../../approve-exec/scripts/charter.mjs';
 import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
@@ -96,6 +97,8 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
   }
   const repoPublic = typeof isPublic === 'boolean' ? isPublic : isKnownPublicRepo(repo);
   const charter = defaultCharter({ acceptor, repo, isPublic: repoPublic });
+  const authorization = authorizationFromBody(issue?.body ?? '');
+  if (authorization) charter.authorization = authorization;
   if (standalone) charter.mode = 'direct';
   if (standalone) {
     title = sessionTitle({ ref, number, title: issueTitle }, timestamp, { name });
@@ -138,7 +141,7 @@ export function startRequest({ root, device, acceptor, userWords, project, repla
       `批准执行 ${ref}`,
       `章程：${JSON.stringify(charter)}`,
       `用户原话：${userWords}`,
-      ...(video ? ['按 film-roll 并行制作，分段草稿由主控直接送用户，成片交 BUILD。'] : []),
+      ...(video ? [VIDEO_START_NOTE] : []),
       BUILD_DISPATCH_FOOTER,
     ].join('\n'),
     ...(followupMessage ? { followup_message: followupMessage } : {}),

@@ -111,7 +111,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 ## 委派
 
-按通道派工，用户点名优先（Worker/会话/定时均适用）。Claude 只给 BUILD 主会话和 lead（`praise-decide`）用。**全网底线**：`xd`（Cindy AI）严禁接 Claude；GPT 只走用户订阅，Gemini 主力走用户订阅（PC OpenAI / PC Antigravity）；`xd` 允许国模及经实测放行的非 Claude 模型（看图须过 `visionVerified`）；个人 Mac（M3 MAX / M4 PRO）照路由本机跑 `xd`。**四云底线**：四云仅 `SG-Google`（`praise-cloud-sg`）和 `SG-Cindy`（`cindy-sg-cindy`）跑 Cindy AI 国模与测试；`US-Google`（`praise-cloud`）专跑 Claude；`US-Linux`（`bwh-la`）专做 Wi-Fi 出口+Claude Pro 兜底（禁跑测试与 `xd` 国模）。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
+派工以点名为先。Claude 只给 BUILD 主会话和 lead（`praise-decide`、`praise-decide-opus`、`video-lead`）用。**全网底线**：`xd`（Cindy AI）严禁接 Claude；GPT 只走用户订阅，Gemini 主力走用户订阅（PC OpenAI / PC Antigravity）；`xd` 允许国模及经实测放行的非 Claude 模型（看图须过 `visionVerified`）；个人 Mac（M3 MAX / M4 PRO）照路由本机跑 `xd`。**四云底线**：四云仅 `SG-Google`（`praise-cloud-sg`）和 `SG-Cindy`（`cindy-sg-cindy`）跑 Cindy AI 国模与测试；`US-Google`（`praise-cloud`）专跑 Claude；`US-Linux`（`bwh-la`）专做 Wi-Fi 出口+Claude Pro 兜底（禁跑测试与 `xd` 国模）。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
 
 ## 自动化上线的完成证据
 
@@ -220,7 +220,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 12. **准确度零下降红线与轻审边界**（2026-12-18 定）：`praise-review-light` 只承接零运行时风险的轻档 PR（纯普通文档、纯测试或 ≤30 行非可执行静态配置），凡涉及可执行源码、`SKILL.md`、`publish/**`、`sync/**` 或安全/权限/迁移/发布/CI 一律走 `praise-review` 或 `praise-review-deep`（只能升不能降）；主力开发路由（`praise-write-ui` / `praise-write-logic` / `praise-small-ui` / `praise-small-logic` / `praise-im`）、标准强审（`praise-review`）与高风险深审（`praise-review-deep` 守死 `xhigh`）的主力强模型绝不降档、不换成轻量国产模型；`praise-decide` 默认 `xhigh`（其中 Opus 来源 `high`）。
 
-13. Claude 只给 BUILD 主会话和 lead（`praise-decide`、`praise-decide-opus`）用。主控留 30%，BUILD（`praise-build`）不限。其他路由含备用禁用 Claude。
+13. Claude 只给 BUILD 主会话和 lead（`praise-decide`、`praise-decide-opus`、`video-lead`）用。主控留 30%，BUILD（`praise-build`）不限。其他路由含备用禁用 Claude。
 
 # 输出语言规则
 

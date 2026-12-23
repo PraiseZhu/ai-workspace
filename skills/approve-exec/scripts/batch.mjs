@@ -611,7 +611,8 @@ export function brief({ leadDigest, gptAvailable, gh, itemRef, root, lead, leadD
     if (gptAvailable !== true || resolvedConfig.modelGroups.gpt !== 'praise-write-gpt') {
       reject('GPT 不可用或未核实，请换 Opus 5.6 主控再派，禁止回退 Neon');
     }
-    if (execKind !== '视频') route.model_group = resolvedConfig.modelGroups.gpt;
+    if (execKind === '视频') reject('视频制作可能回退 Neon，请换 Opus 5.6 主控再派');
+    route.model_group = resolvedConfig.modelGroups.gpt;
   } else if (actual.harness !== 'cc' || actual.model !== 'claude-opus-5-6') {
     reject('请核实主控实际模型，需 Neon 或 Opus 5.6');
   }
@@ -622,7 +623,9 @@ export function brief({ leadDigest, gptAvailable, gh, itemRef, root, lead, leadD
   const card = readRepoCard(repo, cardsDir);
   let upstreams = null;
   const status = charter || early ? batchStatus({ gh, issueRef: rootRef }) : null;
-  if (execKind === '视频' && (!status || !status.dispatchable.includes(ref) || parent !== rootRef)) reject('视频段必须属于当前已登记总单且尚未派出');
+  if (execKind === '视频' && (!status || !status.items.some(item => item.ref.toLowerCase() === ref.toLowerCase() &&
+      (item.state === 'dispatchable' || (item.state === 'needs_owner' && item.prs.length === 1))) ||
+      parent?.toLowerCase() !== rootRef.toLowerCase())) reject('视频段必须属于当前已登记总单且尚未派出');
   if (status && status.dispatch_budget === 0) reject(`${rootRef} 的章程把同时在跑的执行会话限制在 ${status.max_parallel} 个，现在已经有 ${status.max_parallel} 个在跑：等有会话收工再派 ${ref}`);
   if (early) {
     if (!status.early_dispatchable.includes(ref)) reject(`${ref} 不在 early_dispatchable 里：--early 只用于章程允许预开工、且每个上游都符合预开工条件的子 issue`);

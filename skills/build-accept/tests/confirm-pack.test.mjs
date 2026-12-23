@@ -249,6 +249,12 @@ test('关单后同条汇总，按原验收记录定位图号并重开，未指�
     latest: { result: '通过', number: 2, revision: 'v', comment: { body: '- SC1 通过：图组 ' + hashObject(images) } },
     result: { revision: 'v', sc: [{ id: 'SC1', visual: { images } }] },
   };
+  const original = data.latest.comment.body;
+  for (const body of [original + 'f', original + 'extra', original.replace('图组', '非图组')]) {
+    data.latest.comment.body = body;
+    assert.throws(() => closedPack(data), /没有已通过/);
+  }
+  data.latest.comment.body = original;
   const pack = closedPack(data);
   for (const image of images) assert.ok(pack.includes(image));
   assert.throws(() => closedPack({ ...data, reply: '退回' }), /图号/);

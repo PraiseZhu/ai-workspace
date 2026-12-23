@@ -2,10 +2,12 @@ import { readFileSync } from 'node:fs';
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { assertIndependent, digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs';
 
-const question = '逐张比较左侧用户确认稿和右侧真机。按顺序返回 {ticket,checks:[{image,readable:true,match:true}]}。读不到填 readable:false，不一致填 match:false 并写 location（具体位置和差异）。';
+const question = '逐张比较左侧用户确认稿和右侧真机，逐项核对全部关键变化点、部件、标签/角标、文案完整度（含截断/遮挡）、分组分割线、对齐与页面状态。有 points 时逐条核对清单。凡要看的位置未拍到、裁切不全或只拍局部、看不清、状态不对应，或右侧非真机界面（如开发页报错、演示稿占位图），一律填 readable: false（算没验，严禁判 match: true）。拍全清晰后任一项不一致填 match: false 并写 location（具体位置和差异）。按顺序返回 {ticket,checks:[{image,readable,match,location?}]}。';
 const filled = value => typeof value === 'string' && value.trim().length > 0;
 
-export function papers({ author, judges, images, revision, id }) {
+export function papers({ author, judges, images, revision, id, points }) {
+  if (points !== undefined && (!Array.isArray(points) || !points.length || !Array.from(points).every(filled)))
+    throw new Error('points 必须为非空字符串数组');
   if (!Array.isArray(judges) || judges.length !== 2) throw new Error('需要两名看图人');
   const people = [author, ...judges];
   const sessions = people.map(d => d?.session_id?.trim());
@@ -19,9 +21,9 @@ export function papers({ author, judges, images, revision, id }) {
   if (!filled(revision) || !filled(id) || !Array.isArray(images) || !images.length ||
       !images.every(url => typeof url === 'string' && /^https:\/\/[^\s<>]+$/.test(url)) ||
       new Set(images).size !== images.length) throw new Error('缺少版本、验收项或有效并排图');
-  const ticket = hashObject({ revision, id, images, question, sessions: [sessions[0], ...sessions.slice(1).sort()] });
+  const ticket = hashObject({ revision, id, images, question, ...(points && { points }), sessions: [sessions[0], ...sessions.slice(1).sort()] });
   // 只派题面，两份数组互不共享，不把回执、历史答案传入看图会话。
-  return judges.map(() => ({ ticket, question, images: [...images] }));
+  return judges.map(() => ({ ticket, question, images: [...images], ...(points && { points: [...points] }) }));
 }
 
 export function judge(input) {

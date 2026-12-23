@@ -2,7 +2,10 @@ import { readFileSync } from 'node:fs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 
 function time(value) {
-  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) throw new Error('时间无效');
+  if (typeof value !== 'string' ||
+      !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value) ||
+      !Number.isFinite(Date.parse(value)) ||
+      new Date(value.slice(0, 10)).toISOString().slice(0, 10) !== value.slice(0, 10)) throw new Error('时间无效');
   return Date.parse(value);
 }
 
@@ -34,7 +37,7 @@ function firstPass(rows, start) {
     const after = time(row[start]);
     const decisions = row.decisions.filter(d => time(d.at) >= after).sort((a, b) => time(a.at) - time(b.at));
     if (!decisions.length) continue;
-    if (typeof decisions[0].pass !== 'boolean') throw new Error('结论无效');
+    if (decisions.some(d => typeof d.pass !== 'boolean')) throw new Error('结论无效');
     results.push(decisions[0].pass);
   }
   return rate(results);
@@ -44,7 +47,7 @@ function referencedRoot(text, roots, repo) {
   const refs = new Set();
   const reference = /(?:(?:https?:\/\/github\.com\/)?([\w.-]+\/[\w.-]+))?(?:#|\/issues\/)(\d+)\b/giu;
   for (const m of text.matchAll(reference)) {
-    if (/PR\s*[:：]?\s*$/i.test(text.slice(0, m.index))) continue;
+    if (/\bPR\s*[:：]?\s*$/i.test(text.slice(0, m.index))) continue;
     // 带仓名的引用必须核实仓库，避免外仓同号落到本仓。
     if (m[1] && m[1].toLowerCase() !== repo?.toLowerCase()) return;
     refs.add(Number(m[2]));

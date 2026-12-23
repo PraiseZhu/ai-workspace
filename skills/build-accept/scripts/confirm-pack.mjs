@@ -184,7 +184,7 @@ export function renderConfirmPack({ issueRef, title = '', items, compares = [], 
 export function closedPack({ issue, ref, latest, result, reply, write }) {
   if (issue.state !== 'closed' || !latest?.revision || latest.revision !== result.revision ||
       !['通过', '待人工手测'].includes(latest.result)) reject('须使用原单关单时的验收结果');
-  const groups = [...latest.comment.body.matchAll(/^- (SC\d+) 通过：.*?图组 ([a-f0-9]{64})/gm)];
+  const groups = [...latest.comment.body.matchAll(/^- (SC\d+) 通过：(?:.*，)?图组 ([a-f0-9]{64})(?=。|$)/gm)];
   if (!groups.length) reject('没有已通过的并排图');
   const { heading, items } = readAcceptanceCheckboxes(issue.body);
   const pictures = groups.flatMap(([, id, hash]) => {

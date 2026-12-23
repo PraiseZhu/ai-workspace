@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
-import { pathToFileURL } from 'node:url';
+import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 
 const verdict = bad => bad === true ? '要用户点' : bad === false ? '没事' : '查不到';
 function anyRisk(...flags) {
@@ -82,7 +82,7 @@ export function inspect(ref, facts = {}, read = get) {
     oversize: sizes.includes(true) ? true : facts.oversize ?? (sizes.length ? anyRisk(...sizes) : undefined) });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   const [, , ref, file] = process.argv;
   console.log(JSON.stringify(inspect(ref, file ? JSON.parse(readFileSync(file, 'utf8')) : {})));
 }

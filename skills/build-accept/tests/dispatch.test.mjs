@@ -603,7 +603,7 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
     assert.equal(dispatch().toDispatch.length, 1);
     // 模拟初筛通过后，正式派发前重新读到错误的总单或子单声明。
     const video = '> 总 issue · 执行类型 视频';
-    for (const [parent, child] of [[video,video],['> 总 issue','> 总 issue #601\n> 子 issue · 执行类型 视频']]) {
+    for (const [parent, child] of [[video,'> 子 issue · 执行类型 视频'],[video,video],['> 总 issue','> 总 issue #601\n> 子 issue · 执行类型 视频']]) {
       reread = {parent,child,reads:0};
       const invalid = dispatch();
       assert.equal(invalid.toDispatch.length,0);
