@@ -175,6 +175,17 @@ function validateCandidateTier(tier, label) {
   }
 }
 
+function checkModelEffort(spec, route, candidate, label) {
+  const allowed = spec.modelEfforts?.[candidate.model];
+  const effort = candidate.effort ?? route.effort;
+  if (!Array.isArray(allowed) || !allowed.includes(effort)) {
+    throw new Error(`${label} 不支持强度 ${effort}，请核对型号档位`);
+  }
+  if (!candidate.effort && route.id !== 'video-qc-b') {
+    throw new Error(`${label} 必须单独写明强度`);
+  }
+}
+
 function validateRouteReservePercent(reservePercent, label) {
   if (reservePercent === undefined) return;
   if (!Number.isInteger(reservePercent) || reservePercent < 0 || reservePercent > 100) {
@@ -284,6 +295,9 @@ export function validateRoutesSpec(spec) {
       if (c.providerId === CINDY_AI_PROVIDER && CLAUDE_MODEL_RE.test(c.model)) {
         throw new Error(`Cindy AI（xd）禁止使用 Claude 模型：${label}`);
       }
+      if (['praise-build', 'praise-decide'].includes(route.id) && /^(?:openai\/)?gpt-/i.test(c.model)) {
+        throw new Error(`${route.id} 禁止 GPT：${label}`);
+      }
       checkGptSource(c, label);
       const isClaude = c.merged === ANTHROPIC_MERGED_ID || c.providerId === ANTHROPIC_PROVIDER || CLAUDE_MODEL_RE.test(c.model);
       if (isClaude) {
@@ -309,6 +323,7 @@ export function validateRoutesSpec(spec) {
         }
       }
       assertCandidateTargetDevice(c, label, cindyDeviceGuards, { isClaude });
+      checkModelEffort(spec, route, c, label);
     }
   }
   for (const [id, strategy] of Object.entries(spec.autoStrategy || {})) {
@@ -426,6 +441,7 @@ export function validateVideoRoutesSpec(video, pr) {
       checkGptSource(c, label);
       if (!opus && !verified.has(`${c.model}@${c.at}`)) throw new Error(`来源不在看图通过名单 visionVerified 里：${label}`);
       checkVideoEffort(c.effort, `来源 ${label}`);
+      checkModelEffort(pr, route, c, label);
     }
   }
   for (const route of video.routes) {

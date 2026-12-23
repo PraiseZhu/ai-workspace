@@ -8,7 +8,7 @@
 
    | 角色 / 任务 | 路由 id |
    |---|---|
-   | lead | 逻辑 `praise-decide`，界面/混合直连 5.6 high |
+   | lead | `praise-decide` |
    | 界面/混合 | `praise-write-ui` |
    | 逻辑 | `praise-write-logic` |
    | 小改 Worker/运维修复员（单文件几行无新逻辑，批准执行禁用） | `praise-small-ui` / `praise-small-logic` |
@@ -18,7 +18,7 @@
    | reviewer：轻审 | `praise-review-light`，缺则升标准 |
    | 测试/手测 | `praise-e2e` / `praise-handtest`（三平台同屏单发≤15分钟，见 `global-rules/testing-standard.md`） |
 
-   GPT 禁当主控。Decide：Neon→谷歌 Opus 5.5（仅此路由）→Opus 5.6。前两者只派 `praise-write-gpt`，不可用换 5.6。据回执派审登记，禁同模型或同 harness。Antigravity 作者按表，Codex 作者审查加 `-agy`。争议主控判，合并不派 Orca（见 `rules-lib/pr-discipline.md`）。
+   GPT 禁当 PR 主控。Decide 顺序为 Opus 5.6 high、Neon xhigh、谷歌 Opus 5.5 high。后两者只派 `praise-write-logic`，失败等 5.6。仅 5.6 主控可在逻辑派单失败后改派 `praise-write-ui`。据回执派审登记，禁同模型或同 harness。Antigravity 作者按表，Codex 作者审查加 `-agy`。争议主控判，合并不派 Orca（见 `rules-lib/pr-discipline.md`）。
 
 4. **视频工坊只用 `video-*`**（独立于 PR，Claude 仅主控，见 `skills/video-studio/SKILL.md`「角色与路由约定」）。
 
@@ -30,4 +30,4 @@
 
 12. **准确度零下降红线与轻审边界**（2026-12-18 定）：`praise-review-light` 只承接零运行时风险的轻档 PR（纯普通文档、纯测试或 ≤30 行非可执行静态配置），凡涉及可执行源码、`SKILL.md`、`publish/**`、`sync/**` 或安全/权限/迁移/发布/CI 一律走 `praise-review` 或 `praise-review-deep`（只能升不能降）；主力开发路由（`praise-write-ui` / `praise-write-logic` / `praise-small-ui` / `praise-small-logic` / `praise-im`）、标准强审（`praise-review`）与高风险深审（`praise-review-deep` 守死 `xhigh`）的主力强模型绝不降档、不换成轻量国产模型；`praise-decide` 默认 `xhigh`（其中 Opus 来源 `high`）。
 
-13. Claude 只给 BUILD 主会话和 lead（`praise-decide`、直连 Opus 5.6、`video-lead`）用。主控留 30%，BUILD（`praise-build`）不留额度，Opus 5.6 用 `xhigh`。其他路由含备用禁用 Claude。
+13. Claude 只给 BUILD 主会话和 lead（`praise-decide`、`video-lead`）用。BUILD（`praise-build`）用 Opus 5.6 xhigh，备用 Carbon high。其他路由含备用禁用 Claude。

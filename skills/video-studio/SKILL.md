@@ -43,7 +43,7 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 | `metrics --film <目录> [--json]` | 现算 5 项过程指标 | 已实现（子 5） |
 | `render --film <目录> --shot <镜> [--frames <帧号,…>]` | 做法 C：本机 three.js + 无头 Chrome 确定性逐帧渲染 | 已实现（子 6），见 [docs/render.md](docs/render.md) |
 | `vs-reconcile.mjs` / `vs-tick.py` | 视频对账纯计算与 M4 本机脚本模式定时叫醒 | 已实现（子 7），见 [docs/reconcile.md](docs/reconcile.md) |
-| `qc pack\|record\|report` | 生成看图验片包（白边编号、2×2 放大、对照图）与校验验片报告；`qc pack --stage candidate\|final\|sample`（默认 `final`）定验片阶段，候选版只要 `video-qc`，旧片脸部特写的定稿版和样片还要 `video-qc-b`，只过候选版的脸部特写不能下视频单；与 `qc-program` 用同一个 `--attempt` 时，程序检查的看图确认题进包，必需路由都答过就不再记 `needs_human: ["program"]` | 已实现（子 8；`--stage` 子 13；看图题进包子 14），见 [docs/qc-vision.md](docs/qc-vision.md) |
+| `qc pack\|record\|report` | 生成看图验片包（白边编号、2×2 放大、对照图）与校验验片报告；`qc pack --stage candidate\|final\|sample`（默认 `final`）定验片阶段，新片只要 `video-qc-b`，旧片候选版只要 `video-qc`，旧片脸部特写的定稿版和样片还要 `video-qc-b`，只过候选版的脸部特写不能下视频单；与 `qc-program` 用同一个 `--attempt` 时，程序检查的看图确认题进包，必需路由都答过就不再记 `needs_human: ["program"]` | 已实现（子 8；`--stage` 子 13；看图题进包子 14），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `exam run\|pack\|grade\|status` | 考卷运行、出卷、判分与可信表 `trust.json`；`exam pack --suite likeness-<系列>` 必须带 `--film <同系列片子目录>`，角色设定从片子设定卡读、和正式验片同源 | 已实现（子 8；`--film` 子 12），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `escape add --film <目录> --shot <镜> --file <文件> --defect <类> --words "<原话>"` | 漏检回灌：把用户发现的漏检收入考卷并标记待重考 | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `accept --film <目录> [--sessions-closed]`、`accept files\|waive` | BUILD 交片终验 10 项、关卡 3 覆盖清单、签名免检记录 | 已实现（子 9），见 [docs/accept.md](docs/accept.md) |
@@ -54,9 +54,9 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 
 视频工坊只用 `video-*`（不与 PR 路由混用；定义在 `sync/video-routes.json`，仅装 M4 PRO），未列活停下问，不借 `praise-*`：
 
-- 制作 `video-make` 用 Codex 的 GPT。验片 `video-qc` 先用 Helium，备用 Muse。主控 `video-lead` 先用 Opus 5.6，备用 Neon。
-- GPT 不可用，整套改成 Neon 制作、Muse 验片、Opus 主控。派发只传路由，逐次核实真实回执与 allowed_readbacks，不符立即撤回换人，凑不齐就等。
-- 旧账本中的 `video-director` 对应主控，`video-story`、`video-art`、`video-tweak` 并入制作。旧名称中只有 `video-qc-b` 仍可派工，专供在制旧片脸部特写的定稿版和样片复核。`video-qc-b` 与 `video-qc` 均过才算过。第二位只用 Muse，不可用时暂停。旧片全部收尾后删除这条路由。
+- 新片由 `video-lead`（GPT-6.3 Astra xhigh，备用 Opus 5.6 high）主控，`video-make`（Neon medium）制作，`video-qc-b`（Muse xhigh）验片。制作或验片不可用就等。逐次核实真实回执与 allowed_readbacks，型号和运行框架都要独立。
+- 没有新流程定稿的旧片沿用原阵容和双人验片。
+- 旧账本中的 `video-director` 对应主控，`video-story`、`video-art`、`video-tweak` 并入制作。旧名称中只有 `video-qc-b` 仍可派工，兼做在制旧片脸部特写的定稿版和样片复核。`video-qc-b` 与 `video-qc` 均过才算过。第二位只用 Muse，不可用时暂停。
 
 视频工坊自身代码改走 PR；片子操作另开 `video-lead`，代码执行会话不兼任。开会话、派 Worker 一律照 `vs.mjs dispatch <角色> --film <片子目录>` 模板只传 `model_group`，派完用 `vs.mjs dispatch record` 登记。派活模板由 `scripts/lib/dispatch.mjs` 生成，运行前从本机配置 `~/.config/ai-workspace/local-values.json`（可用 `AI_WORKSPACE_LOCAL_VALUES` 覆盖）读取真实路径与设备标识，缺键直接报错，不使用默认值兜底。
 
@@ -66,7 +66,7 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 
 1. 每次被叫醒只处理消息点名的一件事；进度永远从片子目录文件现算，不另建进度台账文件。
 2. 每次开工或恢复量产前先比对 `vs.mjs scope` 批准范围指纹，不符时先停。主控用 scope --decision 记录调整依据，变动定稿才请用户确认。
-3. 不亲手批量出图或出视频，按段派发 `video-make` / `video-qc` 执行会话与 Worker。
+3. 不亲手批量出图或出视频，按段派发 `video-make` / `video-qc-b` 执行会话与 Worker。
 4. 涉及 Mivo 出图与视频时只用正式版插件，参考图通过显式绑定传入且不超过 4 张、全部须在设定卡 `bible.json` 登记。
 
 ### 执行会话

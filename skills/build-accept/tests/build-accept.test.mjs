@@ -252,7 +252,7 @@ test('#124 SC1/SC3 lead 标题按 Asia/Shanghai 跨零点、提不出退出 2 �
     'lead-<总 issue 功能名>丨<MMDD>',
     'Asia/Shanghai',
     '--name "<不超过 14 个字的中文短名>"',
-    '有界面或混合子单直连 US-Google Opus 5.6（high）',
+    '所有 PR 总单走 `praise-decide`',
     '走同一个 `scripts/start.mjs`，同样原样传入 `title`',
   ]) {
     assert.ok(skill.includes(must), `build-accept SKILL.md 缺少「${must}」`);
@@ -2973,13 +2973,9 @@ test('视频终验缺收尾或验收失败时不访问发布附件', () => {
   assert.equal(apply(f.gh,root,input,f.writer).state,'open');
 });
 
-test('#516 SC6 开界面主控时从订阅用量核额，不因跨机型号列表缺额度而回退', () => {
+test('#521 总单统一走主控路由', () => {
   const skill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
   const step = skill.match(/^3\. 向 `scripts\/start\.mjs`[^]*?(?=^4\. )/m)?.[0] ?? '';
-  assert.match(step, /list_available_models[^。]*只核实[^。]*Opus 5\.6[^。]*可用性/);
-  assert.match(step, /get_subscription_usage[^。]*device[^。]*US-Google[^。]*providerId[^。]*anthropic/);
-  assert.match(step, /computeOpusPoolRemaining[^。]*five_hour[^。]*seven_day[^。]*剩余[^。]*较小值/);
-  assert.match(step, /usageStatus[^。]*stale[^。]*有数值[^。]*照常使用/);
-  assert.match(step, /只有[^。]*订阅用量[^。]*没有可用数值[^。]*无法核实/);
-  assert.match(step, /至少 30%[^。]*--opus-device[^。]*。[^。]*低于 30%[^。]*--opus-unavailable/);
+  assert.match(step, /praise-decide.*Opus 5.6 high.*Neon xhigh.*Opus 5.5 high/);
+  assert.doesNotMatch(step, /get_subscription_usage|30%|--opus-|--gpt-/);
 });
