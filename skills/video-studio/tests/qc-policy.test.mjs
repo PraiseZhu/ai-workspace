@@ -182,15 +182,14 @@ test('SC1 规则 3：同型号双卷条件齐全得出 pass；逐项去掉任一
   ctx.runOk('qc', 'pack', '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe');
   const key = readJson(keyPath(ctx.e.libDir, 'synth-film', 'S06', 1));
 
-  assert.equal(ctx.recordVisionCli('S06', 1, perfectVision(key), { model: MUSE, route: 'video-qc' }).status, 0);
-  assert.equal(ctx.recordVisionCli('S06', 1, perfectVision(key), { model: MUSE, route: 'video-qc-b' }).status, 0);
-
   const goodDigests = {
     make: receipt('sess-make', 'acp', 'gemini-4-neon'),
     qc: receipt('sess-qc-1', 'pi', MUSE),
     qc_b: receipt('sess-qc-2', 'pi', MUSE),
     lead: receipt('sess-lead', 'cc', 'claude-opus-5-6'),
   };
+  assert.equal(ctx.recordVisionCli('S06', 1, perfectVision(key), { model: MUSE, route: 'video-qc', digestsFile: ctx.writeDigests({ make: goodDigests.make, qc: goodDigests.qc }) }).status, 0);
+  assert.equal(ctx.recordVisionCli('S06', 1, perfectVision(key), { model: MUSE, route: 'video-qc-b', digestsFile: ctx.writeDigests({ make: goodDigests.make, qc_b: goodDigests.qc_b }) }).status, 0);
   const arbiter = ctx.writeArbiter('S06', 1, {
     schema: 1,
     shot: 'S06',
@@ -848,4 +847,142 @@ test('SC8 规则 4 & 5（视频用例）：旧片视频包只因手部误报时�
   assert.equal(rep.hand_corrections.length, 1);
   assert.equal(rep.hand_corrections[0].vision_sha256, visionSha);
   assert.equal(rep.original_defects.length, 2);
+});
+
+test('单审回归：双 video-qc-b 异型号或未知型号不绕过规则 3、单份 video-qc-b 报缺 video-qc、无 crew 旧记录带 --digests 判 invalid', (t) => {
+  // 1. 双 video-qc-b 异型号与未知型号不能绕过规则 3 直接 pass；单份 video-qc-b 报 awaiting_routes: ['video-qc']
+  const ctx = makeSandbox();
+  t.after(ctx.cleanup);
+  ctx.writeTrust({
+    ...TRUST_MUSE,
+    hands: {
+      status: 'trusted',
+      verdict: 'trusted',
+      model: 'claude-opus-5-5',
+      routes: {
+        'video-qc': { status: 'trusted', model: 'claude-opus-5-5' },
+        'video-qc-b': { status: 'trusted', model: 'claude-opus-5-5' },
+      },
+    },
+  });
+  ctx.writeProgram('S07', 1);
+  ctx.writePolicy({ schema: 1, dual_qc_shots: ['S07'], same_model_arbiter_shots: ['S07'] });
+  ctx.runOk('qc', 'pack', '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe');
+  const key = readJson(keyPath(ctx.e.libDir, 'synth-film', 'S07', 1));
+
+  // 只登 1 份 video-qc-b → 报缺 video-qc（不报缺 video-qc-b）
+  const firstOnly = JSON.parse(
+    ctx.recordVisionCli('S07', 1, perfectVision(key), { model: 'claude-opus-5-5', route: 'video-qc-b' }).stdout,
+  );
+  assert.equal(firstOnly.report.result, 'pending');
+  assert.deepEqual(firstOnly.report.awaiting_routes, ['video-qc']);
+
+  // 再登第 2 份 video-qc-b 但型号不同（不带 --digests / --arbiter）→ 仍报 pending 缺 video-qc，绝不能 pass
+  const diffModel = JSON.parse(
+    ctx.recordVisionCli('S07', 1, perfectVision(key), { model: 'gemini-4-neon', route: 'video-qc-b' }).stdout,
+  );
+  assert.equal(diffModel.report.result, 'pending');
+  assert.deepEqual(diffModel.report.awaiting_routes, ['video-qc']);
+  const diffRep = ctx.runOk('qc', 'report', '--shot', 'S07', '--attempt', '1');
+  assert.equal(diffRep.result, 'pending');
+  assert.deepEqual(diffRep.awaiting_routes, ['video-qc']);
+
+  // 两份都是 unknown 的 video-qc-b → 同样绝不能绕过规则 3 得出 pass
+  ctx.writeProgram('S07', 2);
+  ctx.runOk('qc', 'pack', '--shot', 'S07', '--attempt', '2', '--kind', 'keyframe');
+  const key2 = readJson(keyPath(ctx.e.libDir, 'synth-film', 'S07', 2));
+  ctx.recordVisionCli('S07', 2, perfectVision(key2), { model: 'unknown', route: 'video-qc-b' });
+  ctx.recordVisionCli('S07', 2, perfectVision(key2), { model: 'unknown', route: 'video-qc-b' });
+  const unkRep = ctx.runOk('qc', 'report', '--shot', 'S07', '--attempt', '2');
+  assert.equal(unkRep.result, 'pending');
+  assert.deepEqual(unkRep.awaiting_routes, ['video-qc']);
+
+  // 2. 镜头只在 same_model_arbiter_shots（不在 dual_qc_shots）且两份不同会话同型号 video-qc-b → 走规则 3
+  const ctxOnlyArb = makeSandbox();
+  t.after(ctxOnlyArb.cleanup);
+  ctxOnlyArb.writeTrust(TRUST_MUSE);
+  ctxOnlyArb.writeProgram('S07', 1);
+  ctxOnlyArb.writePolicy({ schema: 1, dual_qc_shots: [], same_model_arbiter_shots: ['S07'] });
+  ctxOnlyArb.runOk('qc', 'pack', '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe');
+  const key3 = readJson(keyPath(ctxOnlyArb.e.libDir, 'synth-film', 'S07', 1));
+  const d1 = { make: receipt('o-make', 'acp', 'gemini-4-neon'), qc_b: receipt('o-qcb-1', 'pi', MUSE) };
+  const d2 = { make: receipt('o-make', 'acp', 'gemini-4-neon'), qc_b: receipt('o-qcb-2', 'pi', MUSE) };
+  const dAll = {
+    make: d1.make,
+    qc_b: [d1.qc_b, d2.qc_b],
+    lead: receipt('o-lead', 'cc', 'claude-opus-5-6'),
+  };
+  ctxOnlyArb.recordVisionCli('S07', 1, perfectVision(key3), { model: MUSE, route: 'video-qc-b', digestsFile: ctxOnlyArb.writeDigests(d1) });
+  ctxOnlyArb.recordVisionCli('S07', 1, perfectVision(key3), { model: MUSE, route: 'video-qc-b', digestsFile: ctxOnlyArb.writeDigests(d2) });
+  // 无裁定 → needs_human
+  const noArbRep = ctxOnlyArb.runOk('qc', 'report', '--shot', 'S07', '--attempt', '1', '--digests', ctxOnlyArb.writeDigests(dAll));
+  assert.equal(noArbRep.result, 'needs_human');
+  // 补齐裁定 → pass
+  const arb3 = ctxOnlyArb.writeFilmJsonFile('qc/S07/v1/arbiter.json', {
+    schema: 1, shot: 'S07', attempt: 1, pack_id: key3.pack_id, verdict: 'pass', reason: '双席同型号独立通过',
+  });
+  const okArbRep = ctxOnlyArb.runOk(
+    'qc', 'report', '--shot', 'S07', '--attempt', '1',
+    '--digests', ctxOnlyArb.writeDigests(dAll),
+    '--arbiter', arb3.rel, '--arbiter-sha256', arb3.sha256,
+  );
+  assert.equal(okArbRep.result, 'pass', JSON.stringify(okArbRep));
+  assert.equal(okArbRep.pass_mode, 'same_model_arbiter');
+
+  // 3. 无 policy 旧片：登记时未带 --digests（无 crew），事后 qc report 传 --digests → 与 base 一致返回 invalid/NOT_INDEPENDENT
+  const ctxLegacy = makeSandbox();
+  t.after(ctxLegacy.cleanup);
+  ctxLegacy.writeTrust(TRUST_MUSE);
+  ctxLegacy.writeProgram('S07', 1);
+  ctxLegacy.runOk('qc', 'pack', '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe');
+  const keyL = readJson(keyPath(ctxLegacy.e.libDir, 'synth-film', 'S07', 1));
+  ctxLegacy.recordVisionCli('S07', 1, perfectVision(keyL), { model: MUSE, route: 'video-qc' });
+  const legDigests = {
+    make: receipt('l-make', 'acp', 'gemini-4-neon'),
+    qc: receipt('l-qc', 'pi', MUSE),
+    lead: receipt('l-lead', 'cc', 'claude-opus-5-6'),
+  };
+  const legRep = ctxLegacy.runOk('qc', 'report', '--shot', 'S07', '--attempt', '1', '--digests', ctxLegacy.writeDigests(legDigests));
+  assert.equal(legRep.result, 'invalid');
+  assert.equal(legRep.invalid_reason, 'NOT_INDEPENDENT');
+
+  // 4. e2e P2 #1：无 policy 单路旧片额外登了报缺陷的 video-qc-b → 仍须保留缺陷判 fail（与 base 一致）
+  ctxLegacy.writeProgram('S07', 2);
+  ctxLegacy.runOk('qc', 'pack', '--shot', 'S07', '--attempt', '2', '--kind', 'keyframe');
+  const keyStray = readJson(keyPath(ctxLegacy.e.libDir, 'synth-film', 'S07', 2));
+  ctxLegacy.recordVisionCli('S07', 2, perfectVision(keyStray), { model: MUSE, route: 'video-qc' });
+  const badB = perfectVision(keyStray, { defectFor: () => [{ type: 'hands_count', where: 'P01-0', note: '多指' }] });
+  ctxLegacy.recordVisionCli('S07', 2, badB, { model: MUSE, route: 'video-qc-b' });
+  const strayRep = ctxLegacy.runOk('qc', 'report', '--shot', 'S07', '--attempt', '2');
+  assert.equal(strayRep.result, 'fail');
+  assert.ok(strayRep.defects.some((d) => d.type === 'hands_count'));
+
+  // 5. e2e P2 #2：无 policy 旧片 qc record 传含 lead 的 --digests → 保存并核对 lead 会话，换 lead 会话判 invalid，不独立 lead 登记即拒
+  ctxLegacy.writeProgram('S07', 3);
+  ctxLegacy.runOk('qc', 'pack', '--shot', 'S07', '--attempt', '3', '--kind', 'keyframe');
+  const keyLead = readJson(keyPath(ctxLegacy.e.libDir, 'synth-film', 'S07', 3));
+  const badLeadDigests = {
+    make: receipt('l3-make', 'acp', 'gemini-4-neon'),
+    qc: receipt('l3-qc', 'pi', MUSE),
+    lead: receipt('l3-lead-bad', 'acp', 'gemini-4-neon'),
+  };
+  const badLeadRec = ctxLegacy.recordVisionCli('S07', 3, perfectVision(keyLead), {
+    model: MUSE, route: 'video-qc', digestsFile: ctxLegacy.writeDigests(badLeadDigests),
+  });
+  assert.notEqual(badLeadRec.status, 0, '不独立 lead 在登记时就应被拒');
+
+  const dLead1 = {
+    make: receipt('l3-make', 'acp', 'gemini-4-neon'),
+    qc: receipt('l3-qc', 'pi', MUSE),
+    lead: receipt('l3-lead-1', 'cc', 'claude-opus-5-6'),
+  };
+  const okLeadRec = ctxLegacy.recordVisionCli('S07', 3, perfectVision(keyLead), {
+    model: MUSE, route: 'video-qc', digestsFile: ctxLegacy.writeDigests(dLead1),
+  });
+  assert.equal(okLeadRec.status, 0, okLeadRec.stdout + okLeadRec.stderr);
+  assert.equal(JSON.parse(okLeadRec.stdout).record.crew.lead.session_id, 'l3-lead-1');
+  const dLeadSwapped = { ...dLead1, lead: receipt('l3-lead-2', 'cc', 'claude-opus-5-6') };
+  const swappedRep = ctxLegacy.runOk('qc', 'report', '--shot', 'S07', '--attempt', '3', '--digests', ctxLegacy.writeDigests(dLeadSwapped));
+  assert.equal(swappedRep.result, 'invalid');
+  assert.equal(swappedRep.invalid_reason, 'NOT_INDEPENDENT');
 });

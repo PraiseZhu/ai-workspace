@@ -1624,15 +1624,15 @@ export function recordVision({
       if (!crew.qc || route !== 'video-qc-b' || crew.qc.model !== readbackModel)
         throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
     } else if (route === 'video-qc') {
-      crew = checkCrew({ make: digests.make, qc: digests.qc }, {}, false);
+      crew = checkCrew(digests, {}, false);
       if (!crew.qc || crew.qc.model !== readbackModel)
         throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
     } else if (route === 'video-qc-b') {
       const qcBDigest = digests.qc_b || digests['qc-b'] || digests.qc;
-      const checked = checkCrew({ make: digests.make, qc: qcBDigest }, {}, false);
+      const checked = checkCrew({ ...digests, qc: qcBDigest }, {}, false);
       if (!checked.qc || checked.qc.model !== readbackModel)
         throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
-      crew = { make: checked.make, qc_b: checked.qc };
+      crew = { make: checked.make, qc_b: checked.qc, ...(checked.lead ? { lead: checked.lead } : {}) };
     } else {
       throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
     }
@@ -2027,13 +2027,14 @@ export function synthesizeReport({
   const needsDual = required.length > 1 && required.includes('video-qc-b');
 
   // 规则 2 & 3：镜头在 same_model_arbiter_shots 里且两份卷都按真实路由登记成 video-qc-b 时，
-  // 按两个不同会话各算一份（同一会话登记两次不算两份），算两路齐。
+  // 按两个不同会话各算一份（同一会话登记两次不算两份），仅当两份读回同一已知型号时才进入规则 3 主控裁定；
+  // 异型号、未知型号或不足两份时，仍按缺少 video-qc 处理，不得绕过规则 3 直接放行。
   let dualSameRouteQcB = false;
   let recA = validByRoute.get(required[0]) || null;
   let recB = required.includes('video-qc-b') ? validByRoute.get('video-qc-b') || null : null;
   let missing = required.filter((r) => !validByRoute.has(r));
 
-  if (allowSameModel && needsDual && !validByRoute.has('video-qc') && validByRoute.has('video-qc-b')) {
+  if (allowSameModel && !validByRoute.has('video-qc') && validByRoute.has('video-qc-b')) {
     const qcbValid = records.filter((r) => r.valid && r.route === 'video-qc-b');
     const recSid = (r) => r.crew?.qc_b?.session_id || r.crew?.qc?.session_id || null;
     const anyWithSid = qcbValid.some((r) => Boolean(recSid(r)));
@@ -2051,22 +2052,27 @@ export function synthesizeReport({
       distinctPairs = qcbValid;
     }
     if (distinctPairs.length >= 2) {
-      recA = distinctPairs[distinctPairs.length - 2];
-      recB = distinctPairs[distinctPairs.length - 1];
-      dualSameRouteQcB = true;
-      missing = [];
-    } else {
-      missing = ['video-qc-b'];
+      const candA = distinctPairs[distinctPairs.length - 2];
+      const candB = distinctPairs[distinctPairs.length - 1];
+      if (
+        isReadbackKnown(candA.model_readback) &&
+        normalizeModel(candA.model_readback) === normalizeModel(candB.model_readback)
+      ) {
+        recA = candA;
+        recB = candB;
+        dualSameRouteQcB = true;
+        missing = [];
+      }
     }
   }
 
   const activeRecords = dualSameRouteQcB
     ? [recA, recB]
-    : required.map((r) => validByRoute.get(r)).filter(Boolean);
+    : [...validByRoute.values()];
   const selected = recA;
   const secondRec = recB;
   const sameVerifier =
-    needsDual &&
+    (needsDual || dualSameRouteQcB) &&
     Boolean(selected && secondRec) &&
     isReadbackKnown(selected.model_readback) &&
     normalizeModel(selected.model_readback) === normalizeModel(secondRec.model_readback);
@@ -2088,10 +2094,14 @@ export function synthesizeReport({
     }
   } else if (missing.length > 0) {
     return write({ ...base, result: 'pending', awaiting_routes: missing, defects: [], needs_human: [], trust: {} });
-  } else if (selected && selected.crew) {
+  } else if (selected && (selected.crew || digests)) {
     try {
-      if (!digests?.qc || (!registering && !digests.lead)) throw new Error('缺少验收回执');
-      base.crew = checkCrew(digests, selected.crew, false);
+      if (registering && !digests?.qc && digests?.qc_b && selected.crew && secondRec?.crew) {
+        base.crew = checkCrew({ make: digests.make, qc: digests.qc_b }, secondRec.crew, false);
+      } else {
+        if (!selected.crew || !digests?.qc || (!registering && !digests.lead)) throw new Error('缺少验收回执');
+        base.crew = checkCrew(digests, selected.crew, false);
+      }
     } catch (err) {
       return write({ ...base, result: 'invalid', valid: false, invalid_reason: 'NOT_INDEPENDENT', reason: err.message, defects: [], needs_human: [], trust: {} });
     }
