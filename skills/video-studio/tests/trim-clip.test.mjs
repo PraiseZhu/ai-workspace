@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { computeBudgetUsage } from '../scripts/lib/budget.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { countPassthroughFrames } from '../scripts/lib/frames.mjs';
-import { appendOrderRecord, collectOrder, readOrders } from '../scripts/lib/orders.mjs';
+import { appendOrderRecord, collectOrder, matchesResolutionTier, readOrders } from '../scripts/lib/orders.mjs';
 import { billedVideoSec, budgetUsage } from '../scripts/lib/reconcile-rules.mjs';
 import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
@@ -27,13 +27,13 @@ function makeClip(path, frames, { fps = 24, size = '320x180', color = 'gray', wi
 }
 
 // 片子：S06 契约 50 帧（2.0833 秒 × 24fps），一张视频单 v-1 请求 3 秒、交回 97 帧（4.04 秒）
-function setupFilm(root, { withAudio = false, clip: makeTheClip = true } = {}) {
+function setupFilm(root, { withAudio = false, clip: makeTheClip = true, draft = false } = {}) {
   const filmDir = join(root, 'film');
   cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
   const shotsPath = join(filmDir, 'shots.json');
   const shotsDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
   const list = Array.isArray(shotsDoc) ? shotsDoc : shotsDoc.shots;
-  list.find((s) => s.id === 'S06').duration_sec = CONTRACT_FRAMES / 24;
+  list.find((s) => s.id === 'S06').duration_sec = draft ? 10 : CONTRACT_FRAMES / 24;
   writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
   writeFileSync(join(filmDir, 'orders.jsonl'), '', 'utf8');
 
@@ -49,7 +49,8 @@ function setupFilm(root, { withAudio = false, clip: makeTheClip = true } = {}) {
     input_sha: sha256File(kf),
     maker_model: 'm',
     video_model: 'seedance-2.5',
-    duration_sec: 3,
+    duration_sec: draft ? 10 : 3,
+    ...(draft ? { phase: 'draft', resolution: '480p' } : {}),
     dedupe_key: `S06|1|video|${sha256File(kf)}`,
     created_at: new Date().toISOString(),
   });
@@ -434,3 +435,55 @@ for (const step of ['video', 'image']) {
       { name: 'VsError', exitCode: 2, ruleCode: 'INVALID_ORDER' });
   });
 }
+
+test('判档覆盖横竖屏、方形、超宽画幅与跨档拒收', () => {
+  for (const [tier, accepted, rejected] of [
+    ['480p', [[856,478], [496,864], [640,640], [992,432]], [[1280,720], [960,960], [1920,1080], [1920,480]]],
+    ['1080p', [[1920,1072], [1928,1076], [1080,1920], [1440,1440], [2208,944]], [[1280,720], [960,960], [856,478]]],
+    ['180p', [[320,180]], []],
+  ]) {
+    for (const [width, height] of [...accepted, ...rejected]) {
+      const expected = accepted.some(([w,h]) => w === width && h === height);
+      assert.equal(matchesResolutionTier({ width, height }, tier), expected, width + '×' + height + ' → ' + tier);
+    }
+  }
+});
+
+test('判档包含 5% 和 3:1 边界，拒绝无效宽高和无效档位', () => {
+  const matches = (width, height) => matchesResolutionTier({ width, height }, '480p');
+  assert.equal(matches(1368, 456), true);
+  assert.equal(matches(1369, 456), false);
+  assert.equal(matches(1200, 455), false);
+  assert.equal(matches(672, 640), true);
+  assert.equal(matches(673, 640), false);
+  for (const bad of [0, -1, NaN, Infinity, '480', undefined]) {
+    assert.equal(matches(bad, 480), false);
+    assert.equal(matches(480, bad), false);
+  }
+  for (const tier of ['0p', '-480p', '480.5p', '480', undefined]) {
+    assert.equal(matchesResolutionTier({ width: 856, height: 480 }, tier), false);
+  }
+});
+
+test('裁帧后按原始回执 241 帧核对升档，242 帧通过、243 帧拒收', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const tmp = createTempEnv('trim-upgrade-');
+  t.after(() => tmp.cleanup());
+  const { filmDir } = setupFilm(tmp.root, { clip: false, draft: true });
+  const file = makeClip(join(filmDir, 'shots/S06/v1/clip.mp4'), 241, { size: '856x478' });
+  assert.equal(collect(filmDir, tmp.env, file).actual_frames, 241);
+  const result = trim(filmDir, tmp.env, ['--start', '0', '--end', '239']);
+  assert.equal(result.status, 0, result.stdout || result.stderr);
+  const record = JSON.parse(result.stdout).record;
+  assert.equal(record.trim.source_frames, 241);
+  assert.equal(countPassthroughFrames(join(filmDir, record.files[0].path)).frameCount, 240);
+  for (const frames of [241, 242, 243]) {
+    const orderId = 'up-' + frames;
+    appendOrderRecord(filmDir, { type: 'order', order_id: orderId, step: 'video', phase: 'upgrade',
+      shot: 'S06', version: 1, resolution: '1080p', draft_id: 'v-1' });
+    const clip = makeClip(join(filmDir, orderId + '.mp4'), frames, { size: '1920x1072' });
+    const receive = () => collectOrder(filmDir, { orderId, files: [clip] });
+    if (frames === 243) assert.throws(receive, /升档时长偏差超过一帧/);
+    else assert.equal(receive().record.actual_frames, frames);
+  }
+});

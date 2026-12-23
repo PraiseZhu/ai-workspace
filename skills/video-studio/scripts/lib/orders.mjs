@@ -615,6 +615,20 @@ function addLocked(filmDir, params, opts) {
   return { ok: true, order: record };
 }
 
+export function matchesResolutionTier(video, resolution) {
+  const { width, height } = video ?? {};
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false;
+  const short = Math.min(width, height);
+  if (Math.max(width, height) / short > 3) return false;
+  const target = Number(/^([1-9]\d*)p$/i.exec(resolution)?.[1]);
+  if (!Number.isSafeInteger(target)) return false;
+
+  // 平台适配首帧画幅时可能保持总像素，方形和超宽画幅的短边会偏离标称值。
+  const stdPixels = target * target * 16 / 9;
+  return Math.abs(short - target) / target <= 0.05 ||
+    Math.abs(width * height - stdPixels) / stdPixels <= 0.05;
+}
+
 export function collectOrder(filmDir, params) {
   const dir = resolve(filmDir);
   const orderId = String(params.orderId ?? '').trim();
@@ -640,6 +654,11 @@ export function collectOrder(filmDir, params) {
   if (params.receiptPath) {
     receipt = readJsonFile(resolve(params.receiptPath), '回执文件');
   }
+
+  const platformId = [
+    params.platformId, receipt?.platform_order_id, receipt?.platform_message_id,
+    receipt?.messageId, receipt?.message_id, receipt?.task_id, receipt?.taskId,
+  ].find(value => typeof value === 'string' && value.trim())?.trim();
 
   const rawFiles =
     Array.isArray(params.files) && params.files.length > 0
@@ -695,6 +714,7 @@ export function collectOrder(filmDir, params) {
     type: 'collect',
     source: 'collect',
     order_id: orderId,
+    ...(platformId ? { platform_order_id: platformId } : {}),
     shot: orig.shot,
     version: orig.version,
     step: orig.step,
@@ -718,7 +738,7 @@ export function collectOrder(filmDir, params) {
     const path = resolve(dir, fileEntries[0].path);
     requireOrder(sha256File(path) === fileEntries[0].sha256, '片段已变更');
     const video = inspectClip(path).video;
-    requireOrder(video && Math.min(video.width, video.height) + 'p' === orig.resolution, '实际分辨率不符');
+    requireOrder(matchesResolutionTier(video, orig.resolution), '实际分辨率不符');
     if (orig.phase === 'upgrade') {
       const source = orders.find(r => r.type === 'collect' && r.order_id === orig.draft_id);
       const fps = actual?.files?.[0]?.fps;
@@ -1169,6 +1189,15 @@ export function draftAction(dir, action, { draft, order, reply }, now = Date.now
     const inherited = Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
     const record = save({type:'order', ...inherited, order_id:order.trim(), phase:'upgrade', resolution:'1080p',
       draft_id:draft, dedupe_key:'upgrade|' + draft, supersedes:null, card:card.card});
-    return { order:record, payload:{draft_id:draft} };
+    const platformDraftId = rows.find(r => r.type === 'collect' && r.order_id === draft)?.platform_order_id;
+    return {
+      order: record,
+      payload: {
+        draft_id: draft,
+        ...(platformDraftId ? { platform_draft_id: platformDraftId } : {}),
+        draft: false,
+        resolution: record.resolution,
+      },
+    };
   });
 }

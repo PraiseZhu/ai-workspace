@@ -803,7 +803,7 @@ test('草稿 480P，确认与升档按段和版本核对，十天提醒一次，
     act('reply',11,{reply:{...reply,card:'updated',message_id:'again'}});
     assert.throws(() => act('upgrade',14),/重出/);
     const up = act('upgrade',12);
-    assert.deepEqual(up.payload,{draft_id:'d'});
+    assert.deepEqual(up.payload, { draft_id: 'd', draft: false, resolution: '1080p' });
     assert.equal(up.order.duration_sec,5);
     assert.throws(() => act('upgrade',12,{order:'again'}),/重复/);
   } finally { tmp.cleanup(); }
@@ -823,4 +823,64 @@ test('升档不能透支有限视频预算', () => {
     assert.throws(() => draftAction(dir,'upgrade',{draft:'d',order:'up'},Date.now(),
       {env:tmp.env,pubPath:signing.pubPath}),e => e.ruleCode === 'NO_BUDGET');
   } finally { tmp.cleanup(); }
+});
+
+test('草稿收取从命令行或回执登记平台单号，升档只传映射和固定参数', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const tmp = createTempEnv('draft-mapping-');
+  t.after(() => tmp.cleanup());
+  const { filmDir, runVs } = setupCompliantVideoFixture(tmp.root, tmp.env);
+  const clip = join(filmDir, 'draft.mp4');
+  const made = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=size=856x478:rate=24',
+    '-frames:v', '24', '-c:v', 'libx264', clip], { encoding: 'utf8' });
+  assert.equal(made.status, 0, made.stderr);
+  const receipt = join(tmp.root, 'receipt.json');
+  for (const key of ['explicit', 'messageId', 'missing']) {
+    appendOrderRecord(filmDir, { type: 'order', phase: 'draft', step: 'video', service: 'mivo',
+      video_model: 'minimax-h3', shot: 'S06', segment: '1', resolution: '480p', order_id: key,
+      duration_sec: 1, created_at: new Date().toISOString() });
+    const fields = { platform_order_id: ' ', platform_message_id: 123 };
+    if (key === 'explicit') fields.taskId = 'ignored';
+    if (key === 'messageId') fields.messageId = '  receipt  ';
+    const expected = key === 'explicit' ? 'argument' : 'receipt';
+    writeFileSync(receipt, JSON.stringify({ files: [clip], ...fields }));
+    const extra = key === 'explicit' ? ['--platform-id', '  argument  '] : [];
+    const collected = runVs(['order', 'collect', '--film', filmDir, '--order', key, '--receipt', receipt, ...extra, '--json'], tmp.env);
+    assert.equal(collected.status, 0, collected.stdout || collected.stderr);
+    const record = JSON.parse(collected.stdout).record;
+    if (key === 'missing') assert.ok(!Object.hasOwn(record, 'platform_order_id'));
+    else assert.equal(record.platform_order_id, expected);
+    appendOrderRecord(filmDir, { type: 'preview', drafts: [key], card: key, segment: '1' });
+    appendOrderRecord(filmDir, { type: 'reply', decision: '通过', card: key, segment: '1' });
+    const args = ['order', 'upgrade', '--film', filmDir, '--draft', key, '--order', 'up-' + key, '--json'];
+    if (key === 'explicit') {
+      for (const flag of ['--duration', '--prompt', '--ref', '--resolution', '--platform-id']) {
+        const denied = runVs([...args, flag, 'override'], tmp.env);
+        assert.equal(denied.status, 2);
+        assert.match(denied.stdout, /不允许覆盖草稿参数/);
+      }
+    }
+    const up = runVs(args, tmp.env);
+    assert.equal(up.status, 0, up.stdout || up.stderr);
+    assert.deepEqual(JSON.parse(up.stdout).payload, {
+      draft_id: key, ...(key === 'missing' ? {} : { platform_draft_id: expected }), draft: false, resolution: '1080p',
+    });
+  }
+});
+
+test('收取支持六种平台回执字段，重收不更改已登记的映射', t => {
+  const tmp = createTempEnv('receipt-fields-');
+  t.after(() => tmp.cleanup());
+  const receipt = join(tmp.root, 'receipt.json');
+  const file = writeSyntheticPng(join(tmp.root, 'sample.png'), 64, 64, 'sample');
+  for (const key of ['platform_order_id', 'platform_message_id', 'messageId', 'message_id', 'task_id', 'taskId']) {
+    appendOrderRecord(tmp.root, { type: 'order', order_id: key, step: 'gen' });
+    writeFileSync(receipt, JSON.stringify({ files: [file], [key]: '  sample  ' }));
+    const args = ['order', 'collect', '--film', tmp.root, '--order', key, '--receipt', receipt, '--json'];
+    for (const extra of [[], ['--platform-id', 'replacement']]) {
+      const result = runVs([...args, ...extra], tmp.env);
+      assert.equal(result.status, 0, result.stdout || result.stderr);
+      assert.equal(JSON.parse(result.stdout).record.platform_order_id, 'sample');
+    }
+  }
 });
