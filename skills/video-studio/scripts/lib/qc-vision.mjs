@@ -2097,7 +2097,12 @@ export function synthesizeReport({
   } else if (selected && (selected.crew || digests)) {
     try {
       if (registering && !digests?.qc && digests?.qc_b && selected.crew && secondRec?.crew) {
-        base.crew = checkCrew({ make: digests.make, qc: digests.qc_b }, secondRec.crew, false);
+        const expectedB = {
+          make: secondRec.crew.make,
+          qc: secondRec.crew.qc_b,
+          ...(secondRec.crew.lead ? { lead: secondRec.crew.lead } : {}),
+        };
+        base.crew = checkCrew({ ...digests, qc: digests.qc_b }, expectedB, false);
       } else {
         if (!selected.crew || !digests?.qc || (!registering && !digests.lead)) throw new Error('缺少验收回执');
         base.crew = checkCrew(digests, selected.crew, false);

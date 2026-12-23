@@ -985,4 +985,36 @@ test('单审回归：双 video-qc-b 异型号或未知型号不绕过规则 3、
   const swappedRep = ctxLegacy.runOk('qc', 'report', '--shot', 'S07', '--attempt', '3', '--digests', ctxLegacy.writeDigests(dLeadSwapped));
   assert.equal(swappedRep.result, 'invalid');
   assert.equal(swappedRep.invalid_reason, 'NOT_INDEPENDENT');
+
+  // 6. 二轮单审 P2：旧片双路镜头先登带 crew 的 video-qc，再登带 {make, qc_b, lead} 的 video-qc-b → report 为 pending/video-lead（非 invalid）
+  const ctxDualLead = makeSandbox();
+  t.after(ctxDualLead.cleanup);
+  ctxDualLead.writeTrust(TRUST_MUSE);
+  ctxDualLead.writeProgram('S06', 1);
+  ctxDualLead.writePolicy({ schema: 1, dual_qc_shots: ['S06'], same_model_arbiter_shots: [] });
+  ctxDualLead.runOk('qc', 'pack', '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe');
+  const keyDL = readJson(keyPath(ctxDualLead.e.libDir, 'synth-film', 'S06', 1));
+  const dlA = {
+    make: receipt('dl-make', 'acp', 'gemini-4-neon'),
+    qc: receipt('dl-qc', 'pi', MUSE),
+  };
+  const dlB = {
+    make: dlA.make,
+    qc_b: receipt('dl-qcb', 'pi', MUSE),
+    lead: receipt('dl-lead', 'cc', 'claude-opus-5-6'),
+  };
+  assert.equal(
+    ctxDualLead.recordVisionCli('S06', 1, perfectVision(keyDL), {
+      model: MUSE, route: 'video-qc', digestsFile: ctxDualLead.writeDigests(dlA),
+    }).status,
+    0,
+  );
+  const recBRes = ctxDualLead.recordVisionCli('S06', 1, perfectVision(keyDL), {
+    model: MUSE, route: 'video-qc-b', digestsFile: ctxDualLead.writeDigests(dlB),
+  });
+  assert.equal(recBRes.status, 0, recBRes.stdout + recBRes.stderr);
+  const recBJson = JSON.parse(recBRes.stdout);
+  assert.equal(recBJson.record.crew.lead.session_id, 'dl-lead');
+  assert.equal(recBJson.report.result, 'pending', JSON.stringify(recBJson.report));
+  assert.deepEqual(recBJson.report.awaiting_routes, ['video-lead']);
 });
