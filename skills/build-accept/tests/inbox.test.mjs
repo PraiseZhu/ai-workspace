@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, plan } from '../scripts/inbox.mjs';
+import { classify, plan, snapshot } from '../scripts/inbox.mjs';
 
 // 三日内制作会话的非关卡请求，仅保留按原序出现的类别词。
 const requests = [
@@ -60,9 +60,10 @@ const requests = [
 
 test('制作来信交给主控，用户与来源不明的同文保留', () => {
   assert.equal(requests.length, 52);
+  const films = [{ director_session: 'old', workers: [{ session_id: 'maker' }], lead: 'director' }];
   for (const text of requests) {
-    assert.equal(classify({ text, source: 'session', production: true }), 'forward');
-    assert.equal(classify({ text, source: 'user', production: true }), 'keep');
+    assert.equal(classify({ text, source: 'session', sender: 'old' }, films), 'forward');
+    assert.equal(classify({ text, source: 'user', sender: 'old' }), 'keep');
     assert.equal(classify({ text }), 'keep');
   }
   for (const kind of ['交接验收', '需要用户点名', '改总 issue 范围', '事故或卡住']) {
@@ -83,4 +84,25 @@ test('积压阈值包含边界，跳过投递中与用户消息', () => {
     { ...row, id: 'c', text: '派单' }], 1);
   assert.equal(result.busy, true);
   assert.deepEqual(result.actions, [{ id: 'c', op: 'move', position: 1 }]);
+});
+
+test('合法签字请求含判卷词仍交 BUILD，缺凭据则拦截', () => {
+  const scope = '[视频] 改范围签字 film\n原卷 封卷 开卷 原席 approvals/requests/s.json ';
+  const source = 'session';
+  assert.equal(classify({ source, text: scope + 'a'.repeat(64) }), 'build');
+  assert.equal(classify({ source, text: scope }), 'forward');
+  assert.equal(classify({ source, text: '[视频] 成片终验 film\n原卷 acceptance/requests/a.json' }), 'build');
+});
+
+test('快照保留发送者，定时任务派单先办但不移动，读表异常上抛', () => {
+  const items = [['scheduler', '批准执行 repo/name#1'], ['session', '核定'], ['user', '判读']];
+  const payload = JSON.stringify(items.map(([kind, text], n) => ({ origin: { kind, senderSessionId: 'maker' },
+    text, clientId: String(n), hostAcceptedAtMs: 1 })));
+  const films = [{ ref: 'film', workers: [{ session_id: 'maker' }] }];
+  const queue = snapshot({ prepare: () => ({ get: () => ({ payload }) }) }, 'build', films);
+  const result = plan(queue, 1, films);
+  assert.deepEqual(result.priority, ['0']);
+  assert.deepEqual(result.actions, [{ op: 'forward', id: '1' }]);
+  assert.equal(queue[2].text, '');
+  assert.throws(() => snapshot({ prepare() { throw Error('missing'); } }, 'build', films), /missing/);
 });

@@ -110,9 +110,9 @@ test('先核对当前授权再问三问，发布分支误拦不生成消息，�
 
 test('视频线按片子和批次合并范围请求，禁止把判读包装成事故', t => {
   const args = { stateDir: sandbox(t), ref: 'film', mode: 'video', batch: 'batch',
-    topic: '片尾', lead: 'director', body: '申请调整片长', now: 1 };
+    topic: '片尾', lead: 'director', body: '原卷 封卷 开卷 原席 approvals/requests/set.json ' + 'a'.repeat(64) + ' acceptance/requests/end.json', now: 1 };
   for (const kind of ['video-final', 'video-scope', 'video-incident']) {
-    assert.match(toBuild({ ...args, kind }).message, /^\[视频\]/);
+    assert.match(toBuild({ ...args, kind, body: kind === "video-incident" ? "素材服务不可用" : args.body }).message, /^\[视频\]/);
     for (const body of ['逐镜判读', '验片争议', '答卷有效性']) {
       assert.throws(() => toBuild({ ...args, kind, body }), /主控 director/);
     }

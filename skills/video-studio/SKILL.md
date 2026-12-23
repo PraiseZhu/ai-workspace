@@ -99,7 +99,7 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 
 ## 主控给 BUILD 发消息
 
-执行层的逐镜判读、验片争议、答卷有效性、分段验收直接找独立验收主控。主控不得下单、出图或收片。发 BUILD 只用以下入口，在工作台仓根运行。仅限改范围签字（video-scope，同批合成一份）、成片终验（video-final）和事故（video-incident）。仅发送成功返回的 message，退出码 2 不发。演练不用判读，不改登记。
+执行层的逐镜判读、验片争议、答卷有效性、分段验收直接找独立验收主控。主控不得下单、出图或收片。发 BUILD 只用以下入口，在工作台仓根运行。仅限改范围签字（video-scope，同批合成一份）、成片终验（video-final）和事故（video-incident）。改范围正文附 approvals/requests/ 下的 JSON 路径和 64 位十六进制指纹，终验附 acceptance/requests/ 下的 JSON 路径。仅发送成功返回的 message，退出码 2 不发。演练不用判读，不改登记。
 
 ```sh
 node skills/approve-exec/scripts/to-build.mjs --mode video --kind video-scope --ref "$FILM_CODE" --lead "$LEAD" --batch "$BATCH" --topic "$TOPIC" --body "$BODY"

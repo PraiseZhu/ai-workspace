@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { isMain } from './lib/common.mjs';
 import { withLock } from './lib/state-lock.mjs';
 
-import { execution, videoKinds } from '../../build-accept/scripts/inbox.mjs';
+import { videoAllowed, videoKinds } from '../../build-accept/scripts/inbox.mjs';
 
 const kinds = {
   handoff: '交接验收',
@@ -44,7 +44,7 @@ export function toBuild({
   const video = videoKinds.has(kind);
   if (mode === 'video' || video) {
     if (!lead?.trim() || /\s/.test(lead)) throw new Error('请先核实主控 --lead');
-    if (!video || mode !== 'video' || typeof body !== 'string' || execution([ref, topic, body].join(' '))) {
+    if (!video || mode !== 'video' || typeof body !== 'string' || !videoAllowed(kind, body)) {
       throw new Error('执行层消息请改发主控 ' + lead);
     }
     if (!ref || session || round != null) throw new Error('视频消息须用 --ref 片子代号');
