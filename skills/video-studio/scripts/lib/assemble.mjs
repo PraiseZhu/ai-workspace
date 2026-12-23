@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { run as checkBoard } from '../../../film-board/scripts/lib/flow.mjs';
 import { readOrders, appendOrderRecord } from './audit.mjs';
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -706,7 +705,8 @@ export function assembleFilm({
 }
 
 // 分段预览只从当前草稿回执取片，按已定分镜顺序拼接。
-export function previewSegment(dir, board, segment) {
+export async function previewSegment(dir, board, segment) {
+  const { run: checkBoard } = await import('../../../film-board/scripts/lib/flow.mjs');
   checkBoard('check', board);
   const approved = readJsonFile(join(board, 'approved.json'));
   const group = approved.segments.data[Number(segment) - 1];

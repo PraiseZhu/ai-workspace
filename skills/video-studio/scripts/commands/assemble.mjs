@@ -23,7 +23,7 @@ export async function run(argv, ctx = {}) {
   }
 
   if (flags.segment) {
-    console.log(JSON.stringify(previewSegment(flags.film, flags.board, flags.segment)));
+    console.log(JSON.stringify(await previewSegment(flags.film, flags.board, flags.segment)));
     return EXIT_CODES.OK;
   }
   const result = assembleFilm({
