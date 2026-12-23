@@ -4,7 +4,7 @@ import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 export const summary = '考卷：程序题开考、看图题出卷与判卷、读可信表 trust.json';
 export const usage = [
   'vs.mjs exam run --suite grain|motion [--json]',
-  'vs.mjs exam pack --suite hands|likeness-<系列> [--film <同系列片子目录>] [--out <空目录>] [--json]',
+  'vs.mjs exam pack --role qc --suite hands|likeness-<系列> [--film <同系列片子目录>] [--out <空目录>] [--json]',
   '  （likeness-<系列> 必须带 --film：角色设定从片子的设定卡读，和正式验片同一份）',
   'vs.mjs exam grade --suite <考卷> --vision <答卷或包目录> --verifier-model <读回值> --route video-qc|video-qc-b [--pack <包号>] [--json]',
   'vs.mjs exam status --suite <考卷> [--json]',
@@ -46,6 +46,7 @@ export async function run(argv, ctx = {}) {
   if (sub === 'pack') {
     need(flags, ['suite'], sub);
     const res = buildExamPack({
+      role: flags.role,
       suite: flags.suite,
       out: typeof flags.out === 'string' ? flags.out : undefined,
       filmDir: typeof flags.film === 'string' ? flags.film : undefined,

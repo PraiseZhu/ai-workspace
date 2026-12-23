@@ -1,9 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { VIDEO_ROLES, buildFilmDispatchTemplate, recordDispatchReceipt } from '../lib/dispatch.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
 export const summary = '派工模板与登记：dispatch <角色> 出 video-* 模板，dispatch record 登记回执进 workers.jsonl';
 export const usage = [
-  `vs.mjs dispatch <${Object.keys(VIDEO_ROLES).join('|')}> --film <目录> [--prompt <任务正文>] [--json]`,
+  `vs.mjs dispatch <${Object.keys(VIDEO_ROLES).join('|')}> --film <目录> [--digests <回执文件>] [--unavailable <模型列表>] [--prompt <任务正文>] [--json]`,
   '  输出该角色的派工模板（send_to_session / create_worker 参数），只带 model_group，不带 model、agent、模型电脑和 effort。',
   'vs.mjs dispatch record --film <目录> --role <角色> --receipt <回执 JSON 文件或 JSON 文本> [--json]',
   '  回执的 model_group 不是该角色的 video-* 路由、或 managed_by 为空时拒收，退出码 2。',
@@ -40,6 +41,8 @@ export async function run(argv, ctx = {}) {
 
   const tpl = buildFilmDispatchTemplate(flags.film, sub, {
     env,
+    digests: flags.digests && JSON.parse(readFileSync(flags.digests, 'utf8')),
+    unavailable: flags.unavailable?.split(','),
     prompt: typeof flags.prompt === 'string' ? flags.prompt : undefined,
     message: typeof flags.message === 'string' ? flags.message : undefined,
   });

@@ -245,8 +245,9 @@ export function collectVerifiedApprovals(filmDir, { env = process.env, configPat
   }
 
   const seenVerifiedKeys = new Set();
+  let openingFound = false;
 
-  for (const item of replicaItems) {
+  for (const item of replicaItems.sort((a, b) => b.version - a.version)) {
     if (!item.strict || item.isSymlink || item.version <= 0) {
       const badErr = {
         gate: item.gate,
@@ -299,7 +300,9 @@ export function collectVerifiedApprovals(filmDir, { env = process.env, configPat
     }
 
     // Budget and shot approvals accumulate across versions; other gates use only their latest version.
-    const isActive = ['budget', 'shotmodel'].includes(item.gate) || isLatestForGate;
+    const opening = item.gate === 'g0' && baseRes.payload.production;
+    const isActive = opening ? !openingFound : ['budget', 'shotmodel'].includes(item.gate) || isLatestForGate;
+    if (opening) openingFound = true;
     if (!isActive) {
       continue;
     }
@@ -430,13 +433,15 @@ export function computeBudgetBalance(filmDir, { env = process.env, configPath, p
       : sumApprovedBudget(verified);
 
   const used = computeBudgetUsage(orders, { shotsById });
-  const remaining = {
+  const unlimited = !reconciliation_errors.length && verified.some(item => item.gate === 'g0' && item.payload.production);
+  const remaining = unlimited ? { images: null, videos: null, video_sec: null } : {
     images: approved.images - used.images,
     videos: approved.videos - used.videos,
     video_sec: Number((approved.video_sec - used.video_sec).toFixed(6)),
   };
 
   return {
+    unlimited,
     approved,
     used,
     remaining,
@@ -447,15 +452,17 @@ export function computeBudgetBalance(filmDir, { env = process.env, configPath, p
 }
 
 export function extractSignedVideoModel(verifiedApprovals, shot = null) {
+  const opening = verifiedApprovals.filter(item => item.gate === 'g0' && item.payload.production)
+    .sort((a, b) => b.version - a.version)[0]?.payload;
   // 全片主模型仍按最近签批取值，单镜头批准永远不参与全片排序。
   const latest = verifiedApprovals
     .filter((item) => item.gate !== 'shotmodel' && item.payload?.video_model?.trim())
     .sort((a, b) => String(b.payload.signed_at || '').localeCompare(String(a.payload.signed_at || '')) ||
       (Number(b.version) || 0) - (Number(a.version) || 0))[0];
-  const primary = latest?.payload.video_model.trim().toLowerCase() ?? null;
+  const primary = opening?.video_model ?? latest?.payload.video_model.trim().toLowerCase() ?? null;
   if (shot === null) return primary;
   const g1 = verifiedApprovals.find((item) => item.gate === 'g1')?.payload;
-  const allowed = new Set([primary, ...(g1?.fallback_models ?? [])]);
+  const allowed = new Set([primary, ...(opening?.fallback_models ?? g1?.fallback_models ?? [])]);
   for (const item of verifiedApprovals) {
     if (item.gate === 'shotmodel' && item.payload.shot === shot) allowed.add(item.payload.video_model);
   }
@@ -532,7 +539,7 @@ export function assertOrderBudgetAndModel(
   }
 
   if (billing.kind === 'video') {
-    if (balance.approved.videos <= 0 || balance.approved.video_sec <= 0) {
+    if (!balance.unlimited && (balance.approved.videos <= 0 || balance.approved.video_sec <= 0)) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'NO_BUDGET',
@@ -540,7 +547,7 @@ export function assertOrderBudgetAndModel(
         { step, ...summary },
       );
     }
-    if (balance.remaining.videos < 1) {
+    if (!balance.unlimited && (balance.remaining.videos < 1)) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'NO_BUDGET',
@@ -556,7 +563,7 @@ export function assertOrderBudgetAndModel(
         { step, ...summary },
       );
     }
-    if (balance.remaining.video_sec + SEC_EPSILON < durationSec) {
+    if (!balance.unlimited && (balance.remaining.video_sec + SEC_EPSILON < durationSec)) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'NO_BUDGET',
@@ -609,7 +616,7 @@ export function assertOrderBudgetAndModel(
 
   // Paid image steps (gen, keyframe, polish, polish_sunburst, upscale, upscale_4k, and supersedes re-orders)
   const label = supersedes ? `${step}（补单）` : step;
-  if (balance.approved.images <= 0) {
+  if (!balance.unlimited && (balance.approved.images <= 0)) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'NO_BUDGET',
@@ -617,7 +624,7 @@ export function assertOrderBudgetAndModel(
       { step, supersedes: supersedes || null, ...summary },
     );
   }
-  if (balance.remaining.images < 1) {
+  if (!balance.unlimited && (balance.remaining.images < 1)) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'NO_BUDGET',

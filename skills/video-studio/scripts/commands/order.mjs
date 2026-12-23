@@ -102,6 +102,8 @@ export async function run(argv, ctx = {}) {
         audioInput: Boolean(flags['audio-input']),
         expectMin: Object.prototype.hasOwnProperty.call(flags, 'expect-min') ? flags['expect-min'] : undefined,
         owner: flags.owner,
+        defect: flags.defect,
+        method: flags.method,
         supersedes: flags.supersedes,
       },
       { env: ctx.env },

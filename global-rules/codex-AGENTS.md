@@ -210,7 +210,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
    Neon 主控只派 `praise-write-gpt`，不可用换 Opus 主控。按实际回执派审及登记，同模型或同 harness 拦截。Antigravity 作者按表，Codex 作者审查加 `-agy`。争议主控判，合并不派 Orca（见 `rules-lib/pr-discipline.md`）。
 
-4. **视频工坊只用 `video-*`**（不与 PR 路由混用、不借 `praise-*`，细则见 `skills/video-studio/SKILL.md`「角色与路由约定」）。
+4. **视频工坊只用 `video-*`**（制作、验片、主控独立于 PR，Claude 仅限视频主控，细则见 `skills/video-studio/SKILL.md`「角色与路由约定」）。
 
 7. **Worker 权限**：一律 `bypassPermissions`，禁默认 `auto`；须显式调 `start_team({ worker_permission_mode: "bypassPermissions" })`（已是 Lead 也要传）。
 

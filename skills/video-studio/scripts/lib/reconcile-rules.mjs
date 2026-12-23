@@ -807,9 +807,9 @@ export function filmWatch(film, device, build) {
       ref: film.codename, context, expected, lead: film.director_session });
   };
   const open = (film.shots || []).filter(s => !isValidVideoPass(latestReport(qcAttemptsFor(film, s.id))));
-  add(film.director_session, 'director', !pending.length && !open.some(s => s.owner), 'video-director');
+  add(film.director_session, 'director', !pending.length && !open.some(s => s.owner), 'video-lead');
   for (const w of film.workers || []) {
-    if (!w.managed_by || !w.model_group?.startsWith('video-') || w.role === 'director') continue;
+    if (!w.managed_by || !w.model_group?.startsWith('video-') || ['lead', 'director'].includes(w.role)) continue;
     const owns = value => [w.worker_id, w.session_id].some(id => {
       const left = splitAddress(value);
       const right = splitAddress(id);

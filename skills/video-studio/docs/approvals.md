@@ -1,5 +1,13 @@
 # 签名批准、验签与预算余额
 
+## 新片开拍与成片
+
+BUILD 用 `gate request --gate g0 --video-model <首选> --fallback-models <备选> --pack <预览包>` 确认画风、角色、模型和外传白名单。成片用 g3。新 g0 签名含 production，旧八种签名仍按原文件及副本核验。改定稿须重新确认。
+
+中间由主控运行 `scope --film <目录> --decision scope --actor <主控> --basis <依据>`，决定可选 scope、shotmodel、repair、image。lead-decisions.jsonl 记录决定人、时间、依据、开拍批准和当前范围，不替代签名。真人照片只能发给白名单中唯一的 Mivo，新增外部服务一律拒绝。
+
+## 旧版签字与存量片兼容说明
+
 模块文件：`scripts/lib/approvals.mjs`、`scripts/lib/budget.mjs`、`scripts/commands/gate.mjs`、`scripts/lib/orders.mjs`、`config/budget.default.json`。
 
 ## 0. 用户只在看得到画面时拍板（#338）

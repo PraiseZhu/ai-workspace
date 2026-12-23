@@ -168,12 +168,14 @@ function deepKeys(obj, out = new Set()) {
   return out;
 }
 
-test('SC3 vs.mjs dispatch 对 7 个角色都输出 video-* 路由；模板里没有 effort、model、agent 和模型电脑', () => {
+test('SC3 vs.mjs dispatch 对 3 个岗位都输出 video-* 路由；模板里没有 effort、model、agent 和模型电脑', () => {
   withFilm('vs-338-dispatch-', (f) => {
     const roles = Object.keys(VIDEO_ROLES);
-    assert.deepEqual(roles, ['director', 'story', 'art', 'make', 'qc', 'qc-b', 'tweak']);
+    assert.deepEqual(roles, ['lead', 'make', 'qc']);
     for (const role of roles) {
-      const res = runVs(['dispatch', role, '--film', f.filmDir], f.env);
+      const file = join(f.root, 'digests.json');
+      writeFileSync(file, JSON.stringify({ make: { ok: true, session_id: 'maker', current_route: { model: 'gpt-6.3-astra', harness: 'codex' } } }));
+      const res = runVs(['dispatch', role, '--film', f.filmDir, '--digests', file], f.env);
       assert.equal(res.status, 0, `${role}: ${res.stderr}`);
       const tpl = JSON.parse(res.stdout);
       assert.equal(tpl.model_group, `video-${role}`);
@@ -186,7 +188,7 @@ test('SC3 vs.mjs dispatch 对 7 个角色都输出 video-* 路由；模板里没
       if (tpl.create_worker) assert.equal(tpl.create_worker.model_group, `video-${role}`);
       assert.match(tpl.record, new RegExp(`dispatch record --film <片子目录> --role ${role}`));
     }
-    const director = JSON.parse(runVs(['dispatch', 'director', '--film', f.filmDir], f.env).stdout);
+    const director = JSON.parse(runVs(['dispatch', 'lead', '--film', f.filmDir], f.env).stdout);
     assert.equal(director.effort, undefined);
     assert.equal(director.send_to_session.effort, undefined);
     assert.equal(director.device, 'test-device-m4');
@@ -201,7 +203,7 @@ test('SC3 vs.mjs dispatch 对 7 个角色都输出 video-* 路由；模板里没
 
 // get_session_runtime 的读回（真实结构：route_source 里有 managed_by 与 model_group）
 // omit 里列的字段不出现在回执里（模拟写死模型时读回没有该字段）。
-function runtimeReceipt({ modelGroup = 'video-art', managedBy = 'model-group', sessionId = 'sess-art-1', omit = [] } = {}) {
+function runtimeReceipt({ modelGroup = 'video-make', managedBy = 'model-group', sessionId = 'sess-art-1', omit = [] } = {}) {
   const routeSource = { kind: 'device', provider_device_id: 'dev-provider', provider_device_name: 'Cloud' };
   if (!omit.includes('managed_by')) routeSource.managed_by = managedBy;
   if (!omit.includes('model_group')) routeSource.model_group = { id: modelGroup, name: modelGroup };
@@ -230,16 +232,16 @@ test('SC3 dispatch record：非 video-* 路由、和角色不符、managed_by �
   withFilm('vs-338-record-reject-', (f) => {
     const workers = join(f.filmDir, 'workers.jsonl');
     const rejects = [
-      ['art', runtimeReceipt({ modelGroup: 'praise-write-ui' }), 'ROUTE_MISMATCH'],
-      ['art', runtimeReceipt({ modelGroup: 'video-qc' }), 'ROUTE_MISMATCH'],
-      ['art', runtimeReceipt({ omit: ['model_group'] }), 'NO_MODEL_GROUP'],
-      ['art', runtimeReceipt({ managedBy: '' }), 'MANAGED_BY_EMPTY'],
-      ['art', runtimeReceipt({ managedBy: null }), 'MANAGED_BY_EMPTY'],
-      ['art', runtimeReceipt({ omit: ['managed_by'] }), 'MANAGED_BY_EMPTY'],
-      ['art', runtimeReceipt({ managedBy: 'manual' }), 'NOT_ROUTE_MANAGED'],
+      ['make', runtimeReceipt({ modelGroup: 'praise-write-ui' }), 'ROUTE_MISMATCH'],
+      ['make', runtimeReceipt({ modelGroup: 'video-qc' }), 'ROUTE_MISMATCH'],
+      ['make', runtimeReceipt({ omit: ['model_group'] }), 'NO_MODEL_GROUP'],
+      ['make', runtimeReceipt({ managedBy: '' }), 'MANAGED_BY_EMPTY'],
+      ['make', runtimeReceipt({ managedBy: null }), 'MANAGED_BY_EMPTY'],
+      ['make', runtimeReceipt({ omit: ['managed_by'] }), 'MANAGED_BY_EMPTY'],
+      ['make', runtimeReceipt({ managedBy: 'manual' }), 'NOT_ROUTE_MANAGED'],
       // create_worker 的回执没有 managed_by：不能拿它登记，要用 get_session_runtime 读回
       ['qc', { ok: true, worker_id: 'w1', worker_session_id: 's1', model: 'claude-opus-5-5', model_group: 'video-qc' }, 'MANAGED_BY_EMPTY'],
-      ['art', { ...runtimeReceipt(), session_id: undefined }, 'NO_SESSION_ID'],
+      ['make', { ...runtimeReceipt(), session_id: undefined }, 'NO_SESSION_ID'],
     ];
     for (const [role, receipt, code] of rejects) {
       const { res, out } = record(f, role, receipt);
@@ -252,14 +254,14 @@ test('SC3 dispatch record：非 video-* 路由、和角色不符、managed_by �
 
 test('SC3 dispatch record：路由托管的 video-* 回执登记进 workers.jsonl', () => {
   withFilm('vs-338-record-ok-', (f) => {
-    const { res, out } = record(f, 'art', runtimeReceipt());
+    const { res, out } = record(f, 'make', runtimeReceipt());
     assert.equal(res.status, 0, res.stdout + res.stderr);
-    assert.equal(out.record.model_group, 'video-art');
+    assert.equal(out.record.model_group, 'video-make');
     assert.equal(out.record.managed_by, 'model-group');
     const lines = readFileSync(join(f.filmDir, 'workers.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.equal(lines.length, 1);
     assert.equal(lines[0].session_id, 'sess-art-1');
-    assert.equal(lines[0].role, 'art');
+    assert.equal(lines[0].role, 'make');
     assert.equal(lines[0].film, 'synth-film');
     assert.match(lines[0].receipt_sha256, /^[0-9a-f]{64}$/);
   });
@@ -278,7 +280,7 @@ test('#406 SC4 dispatch record：ACP 回执缺 model_group 时从本机路由绑
       JSON.stringify({
         bindings: {
           'sess-acp-art': {
-            selection: { type: 'route', id: 'video-art' },
+            selection: { type: 'route', id: 'video-make' },
             pickedKey: 'acp\u0000agy\u0000gemini-4-neon\u0000dev-pc',
             at: 2000,
           },
@@ -287,15 +289,15 @@ test('#406 SC4 dispatch record：ACP 回执缺 model_group 时从本机路由绑
             at: 2000,
           },
           'sess-acp-detached': {
-            selection: { type: 'route', id: 'video-art' },
+            selection: { type: 'route', id: 'video-make' },
             at: 1000,
           },
           'sess-worker-backed': {
-            selection: { type: 'route', id: 'video-art' },
+            selection: { type: 'route', id: 'video-make' },
             at: 3000,
           },
           'sess-bad-at': {
-            selection: { type: 'route', id: 'video-art' },
+            selection: { type: 'route', id: 'video-make' },
             at: { toString: 'bad' },
           },
         },
@@ -330,23 +332,23 @@ test('#406 SC4 dispatch record：ACP 回执缺 model_group 时从本机路由绑
     });
 
     // 1. 读回为 praise-write-ui → exit 2 ROUTE_MISMATCH，不写登记
-    const rWrong = record(f, 'art', acpReceipt('sess-acp-wrong'), envLocal);
+    const rWrong = record(f, 'make', acpReceipt('sess-acp-wrong'), envLocal);
     assert.equal(rWrong.res.status, 2, rWrong.res.stdout);
     assert.equal(rWrong.out.code, 'ROUTE_MISMATCH');
     assert.ok(!existsSync(workers));
 
     // 2. 读回为空（不存在、已 detached、或绑定 at 为畸形对象）→ exit 2 NO_MODEL_GROUP，不抛出 TypeError，不写登记
     for (const sid of ['sess-not-found', 'sess-acp-detached', 'sess-bad-at']) {
-      const rMissing = record(f, 'art', acpReceipt(sid), envLocal);
+      const rMissing = record(f, 'make', acpReceipt(sid), envLocal);
       assert.equal(rMissing.res.status, 2, `${sid}: ${rMissing.res.stdout}`);
       assert.equal(rMissing.out.code, 'NO_MODEL_GROUP');
       assert.ok(!existsSync(workers));
     }
 
-    // 2b. P1-3 回归：worker_id 在库中指向错路由会话，而回执 session_id 另指较新的 video-art 会话 → 冲突拒收，不写登记
+    // 2b. P1-3 回归：worker_id 在库中指向错路由会话，而回执 session_id 另指较新的 video-make 会话 → 冲突拒收，不写登记
     const rConflict = record(
       f,
-      'art',
+      'make',
       acpReceipt('sess-worker-backed', { worker_id: 'w-acp-wrong' }),
       envLocal,
     );
@@ -354,10 +356,10 @@ test('#406 SC4 dispatch record：ACP 回执缺 model_group 时从本机路由绑
     assert.equal(rConflict.out.code, 'NO_MODEL_GROUP');
     assert.ok(!existsSync(workers));
 
-    // 3. 回执 managed_by 为空（哪怕本机绑定里有 video-art）→ 仍报 MANAGED_BY_EMPTY，exit 2，不写登记
+    // 3. 回执 managed_by 为空（哪怕本机绑定里有 video-make）→ 仍报 MANAGED_BY_EMPTY，exit 2，不写登记
     const rEmptyManaged = record(
       f,
-      'art',
+      'make',
       acpReceipt('sess-acp-art', { route_source: { kind: 'device', managed_by: '' } }),
       envLocal,
     );
@@ -365,17 +367,17 @@ test('#406 SC4 dispatch record：ACP 回执缺 model_group 时从本机路由绑
     assert.equal(rEmptyManaged.out.code, 'MANAGED_BY_EMPTY');
     assert.ok(!existsSync(workers));
 
-    // 4. 读回为 video-art → exit 0，workers.jsonl 多一行且路由为 video-art
-    const rOk = record(f, 'art', acpReceipt('sess-acp-art'), envLocal);
+    // 4. 读回为 video-make → exit 0，workers.jsonl 多一行且路由为 video-make
+    const rOk = record(f, 'make', acpReceipt('sess-acp-art'), envLocal);
     assert.equal(rOk.res.status, 0, rOk.res.stdout + rOk.res.stderr);
-    assert.equal(rOk.out.record.model_group, 'video-art');
+    assert.equal(rOk.out.record.model_group, 'video-make');
     assert.equal(rOk.out.record.model_group_source, 'local_bindings');
     assert.equal(rOk.out.record.session_id, 'sess-acp-art');
 
-    // 5. 仅带 worker_id 时也能经只读 orca_workers → bindings 读回 video-art
+    // 5. 仅带 worker_id 时也能经只读 orca_workers → bindings 读回 video-make
     const rWorker = record(
       f,
-      'art',
+      'make',
       {
         ok: true,
         worker_id: 'w-acp-1',
@@ -384,13 +386,13 @@ test('#406 SC4 dispatch record：ACP 回执缺 model_group 时从本机路由绑
       envLocal,
     );
     assert.equal(rWorker.res.status, 0, rWorker.res.stdout + rWorker.res.stderr);
-    assert.equal(rWorker.out.record.model_group, 'video-art');
+    assert.equal(rWorker.out.record.model_group, 'video-make');
     assert.equal(rWorker.out.record.worker_id, 'w-acp-1');
 
     const lines = readFileSync(workers, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.equal(lines.length, 2);
-    assert.equal(lines[0].model_group, 'video-art');
-    assert.equal(lines[1].model_group, 'video-art');
+    assert.equal(lines[0].model_group, 'video-make');
+    assert.equal(lines[1].model_group, 'video-make');
   });
 });
 
@@ -452,7 +454,7 @@ test('SC4 从片子目录读 workers.jsonl：dispatch record 登记过的会话�
     writeFileSync(shotsPath, JSON.stringify(shots, null, 2));
     const film = JSON.parse(readFileSync(join(f.filmDir, 'film.json'), 'utf8'));
     writeFileSync(join(f.filmDir, 'film.json'), JSON.stringify({ ...film, status: 'active', director_session: 'sess-director' }, null, 2));
-    assert.equal(record(f, 'art', runtimeReceipt()).res.status, 0);
+    assert.equal(record(f, 'make', runtimeReceipt()).res.status, 0);
 
     const s = collectFilmSnapshot(f.filmDir, { diskFreeGb: () => 500 });
     assert.deepEqual(s.workers.map((w) => w.session_id), ['sess-art-1']);
@@ -914,4 +916,49 @@ test('P2 回归：metrics.user_touches 跳过 needs_user:false 与非用户关�
     assert.equal(m2.user_touches, 5, JSON.stringify(m2.breakdown));
     assert.equal(m2.budget_touches, 1);
   });
+});
+
+test('#478 主控验收重读制作回执，变更后旧报告作废', () => {
+  const { e } = packAndRecord('candidate', { trustAndProgram: true });
+  try {
+    const file = join(e.root, 'digests.json');
+    const route = (session_id, harness, model) => ({ ok: true, session_id, current_route: { harness, model } });
+    const digests = { make: route('a', 'codex', 'gpt-6.3-astra'), qc: route('b', 'acp', 'gemini-helium') };
+    const call = (sub, ...args) => {
+      writeFileSync(file, JSON.stringify(digests));
+      const r = runVs(['qc', sub, '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--digests', file, '--json', ...args], e.env);
+      assert.equal(r.status, 0, r.stderr + r.stdout);
+      return JSON.parse(r.stdout);
+    };
+    const rec = call('record', '--vision', join(e.root, 'vision.json'), '--verifier-model', 'gemini-helium');
+    assert.equal(rec.report.result, 'pending');
+    digests.lead = route('c', 'cc', 'claude-opus-5-6');
+    const unchecked = call('report');
+    assert.notEqual(unchecked.result, 'pass');
+    assert.equal(unchecked.trust.hands, 'untrusted');
+    digests.make = route('a', 'acp', 'gemini-4-neon');
+    assert.equal(call('report').invalid_reason, 'NOT_INDEPENDENT');
+  } finally { e.cleanup(); }
+});
+
+import { filmWatch } from '../scripts/lib/reconcile-rules.mjs';
+import { hasProduction } from '../scripts/lib/approvals.mjs';
+
+test('#478 对账只派一次主控，跳过新旧主控记录', () => {
+  const workers = ['lead', 'director'].map(role => ({ role, managed_by: 'model-group', model_group: 'video-' + role, session_id: role }));
+  const jobs = filmWatch({ status: 'active', director_session: 'primary', workers }, 'local', 'build');
+  assert.deepEqual(jobs.map(j => j.route), ['video-lead']);
+});
+
+test('#478 未验签的开拍记录不能取消旧片双路验片', () => {
+  const e = setupVisionEnv();
+  try {
+    const dir = join(e.filmDir, 'approvals');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'g0-v99.json'), JSON.stringify({ payload: { decision: 'pass', production: {} } }));
+    assert.equal(hasProduction(e.filmDir, { env: e.env }), false);
+    const r = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'], e.env);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout).required_routes, ['video-qc', 'video-qc-b']);
+  } finally { e.cleanup(); }
 });

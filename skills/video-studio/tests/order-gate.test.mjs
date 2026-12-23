@@ -705,6 +705,14 @@ test('#405 SC3/4 备用模型不重签，名单外只放行签过的镜头', () 
     order('allowed', 'S17', 'kling-3');
     order('other', 'S18', 'kling-3', 3);
     assert.deepEqual(files(), [...before, 'shotmodel-v1.json'].sort());
+    for (const id of ['allowed', 'main']) {
+      assert.equal(fx.runVs(['order', 'fail', '--film', filmDir, '--order', id,
+        '--reason', 'service_rejected'], tmp.env).status, 0);
+    }
+    approve('g0', '--file', fx.kf4k, '--video-model', 'seedance-2.5', '--fallback-models', 'minimax-h3');
+    order('legacy-shot', 'S17', 'kling-3');
+    order('still-denied', 'S18', 'kling-3', 3);
+    order('new-primary', 'S18', 'seedance-2.5');
   } finally {
     tmp.cleanup();
   }
@@ -750,4 +758,22 @@ test('Kling 4.5 Preview uses the signed model and bills only valid integer durat
   } finally {
     tmp.cleanup();
   }
+});
+
+import { assertRepairStrategy } from '../scripts/lib/orders.mjs';
+
+test('#478 同一缺陷改两次还不好须换做法或模型', () => {
+  const item = { type: 'order', shot: 'S01', defect: 'hands', method: 'paint', maker_model: 'A' };
+  const params = { ...item, makerModel: 'A' };
+  assert.doesNotThrow(() => assertRepairStrategy([item], params));
+  assert.throws(() => assertRepairStrategy([item, item], params), /换做法/);
+  for (const patch of [{ method: 'replace' }, { makerModel: 'B' }, { defect: 'other' }])
+    assert.doesNotThrow(() => assertRepairStrategy([item, item], { ...params, ...patch }));
+});
+
+test('#478 复审 改大小写或空白不算换返修方案', () => {
+  const row = { type: 'order', shot: 'S01', defect: ' Hands ', method: ' Paint ', video_model: 'MiniMax-H3' };
+  const next = { shot: 'S01', defect: 'hands', method: 'PAINT', videoModel: ' MINIMAX-H3 ' };
+  assert.throws(() => assertRepairStrategy([row, { ...row, video_model: 'minimax-h3' }], next),
+    err => err.ruleCode === 'CHANGE_METHOD');
 });

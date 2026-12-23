@@ -35,9 +35,9 @@ test('SC9 all dispatch templates use video-* routes, never praise-*, no role set
 
     const roleNames = Object.keys(VIDEO_ROLES);
     assert.equal(Object.keys(templates).length, roleNames.length);
-    assert.ok(roleNames.includes('director'));
+    assert.ok(roleNames.includes('lead'));
     assert.ok(roleNames.includes('qc'));
-    assert.ok(roleNames.includes('qc-b'));
+    assert.deepEqual(roleNames, ['lead', 'make', 'qc']);
 
     for (const [role, tpl] of Object.entries(templates)) {
       assert.ok(
@@ -50,7 +50,7 @@ test('SC9 all dispatch templates use video-* routes, never praise-*, no role set
         `role ${role} must not use praise-* route`,
       );
       assert.equal(tpl.effort, undefined, `role ${role} must not set effort; 档位以路由为准`);
-      if (role === 'director') {
+      if (role === 'lead') {
         assert.equal(tpl.device, 'test-device-m4-001');
       }
     }
@@ -70,7 +70,7 @@ test('SC9 building director template throws without fallback when device_ids["m4
     assert.throws(
       () =>
         buildDispatchTemplate(
-          'director',
+          'lead',
           { codename: 'synth-film' },
           { env: { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: emptyCfg } },
         ),
@@ -82,7 +82,7 @@ test('SC9 building director template throws without fallback when device_ids["m4
     assert.throws(
       () =>
         buildDispatchTemplate(
-          'director',
+          'lead',
           { codename: 'synth-film' },
           { env: { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: missingCfg } },
         ),
@@ -91,4 +91,29 @@ test('SC9 building director template throws without fallback when device_ids["m4
   } finally {
     tmp.cleanup();
   }
+});
+
+import { chooseCrew, checkCrew } from '../scripts/lib/dispatch.mjs';
+
+test('SC1 制作换 Neon 后只用 Muse 和 Opus，缺一等待', () => {
+  const gpt = 'gpt-6.3-astra';
+  assert.deepEqual(chooseCrew().qc.map(c => c.harness), ['acp', 'pi']);
+  assert.deepEqual(chooseCrew().lead.map(c => c.harness), ['cc', 'acp']);
+  const backup = chooseCrew([gpt]);
+  assert.equal(backup.make.model, 'gemini-4-neon');
+  assert.deepEqual(backup.qc.map(c => c.harness), ['pi']);
+  assert.deepEqual(backup.lead.map(c => c.harness), ['cc']);
+  for (const c of [backup.make, ...backup.qc, ...backup.lead]) assert.throws(() => chooseCrew([gpt, c.model]), /等待/);
+});
+
+test('SC2 真实回执缺失、撞车、换人均不接受', () => {
+  const doc = (session_id, current_route) => ({ ok: true, session_id, current_route });
+  const { make, qc, lead } = chooseCrew();
+  const input = { make: doc('a', make), qc: doc('b', qc[0]), lead: doc('c', lead[0]) };
+  const original = checkCrew(input);
+  assert.throws(() => checkCrew({}), /get_task_digest/);
+  assert.throws(() => checkCrew({ ...input, qc: doc('b', make) }, original), /撞车/);
+  assert.throws(() => checkCrew({ ...input, make: doc('a', lead[1]) }), /撞车/);
+  assert.throws(() => checkCrew({ ...input, qc: doc('b', qc[1]) }, original), /重新验片/);
+  assert.throws(() => checkCrew({ ...input, lead: doc('d', lead[0]) }, original), /get_task_digest/);
 });

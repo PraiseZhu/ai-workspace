@@ -1,4 +1,4 @@
-import { assertScopeCovered } from '../lib/approvals.mjs';
+import { leadDecision, assertScopeCovered } from '../lib/approvals.mjs';
 import { computeScope } from '../lib/film.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
@@ -13,6 +13,11 @@ export async function run(argv, ctx = {}) {
   }
   if (!flags.film) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILM', 'scope 需要提供 --film <目录>');
+  }
+  if (flags.decision) {
+    const row = leadDecision(flags.film, { decision: flags.decision, actor: flags.actor, basis: flags.basis, env: ctx.env });
+    process.stdout.write(JSON.stringify(row) + '\n');
+    return EXIT_CODES.OK;
   }
   if (flags.check) {
     // 当前指纹没被有效批准覆盖（规则见 findScopeCoverage）时抛 SCOPE_MISMATCH（exit 2）
