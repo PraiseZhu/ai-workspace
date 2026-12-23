@@ -498,12 +498,12 @@ test('单段确认只暂停该段，其他段继续制作和验片，旧回复�
       { type: 'reply', segment: '1', card: 'old' },
       { type: 'render', shot: 's2', step: 'video', at: '2026-12-01T00:00:00Z' }] };
   const jobs = () => filmWatch(film).map(j => [j.address, j.expected]);
-  assert.deepEqual(jobs(), [['lead', false], ['m2', true], ['qc', true]]);
+  assert.deepEqual(jobs(), [['lead', false], ['m2', true], ['qc', false]]);
   film.shots.push({ id: 's3' });
-  assert.deepEqual(jobs(), [['lead', true], ['m2', true], ['qc', true]]);
+  assert.deepEqual(jobs(), [['lead', true], ['m2', true], ['qc', false]]);
   film.shots.pop();
   film.orders.push({ type: 'reply', segment: '1', card: 'new' });
-  assert.deepEqual(jobs(), [['lead', false], ['m1', true], ['m2', true], ['qc', true]]);
+  assert.deepEqual(jobs(), [['lead', false], ['m1', true], ['m2', true], ['qc', false]]);
 });
 
 test('一轮结束仍可续跑，先核实身份、等待、活动与队列状态', () => {
@@ -530,18 +530,16 @@ test('一轮结束仍可续跑，先核实身份、等待、活动与队列状�
   }
 });
 
-test('未分派镜头最新片段待验时交给在岗验片员，关键帧报告不能代替验片', () => {
+test('未分派片段先由主控出包，盲审只催待审报告点名的路线', () => {
   const film = { status: 'active', director_session: 'dir', shots: [{ id: 's' }],
-    workers: [{ role: 'qc', session_id: 'qc', managed_by: 'studio', model_group: 'video-qc' }],
-    orders: [{ type: 'collect', order_id: 'clip', shot: 's', step: 'video', at: AT }],
-    qc: [{ shot: 's', kind: 'keyframe', at: AT }] };
-  const expected = () => filmWatch(film).map(j => j.expected);
-  assert.deepEqual(expected(), [false, true]);
-  film.workers[0].archived = true;
-  assert.deepEqual(expected(), [true]);
-  film.workers[0].archived = false;
-  film.qc.push({ shot: 's', kind: 'video', result: 'fail', at: AT });
-  assert.deepEqual(expected(), [true, false]);
+    workers: ['qc', 'qc-b'].map(role => ({ role, session_id: role, managed_by: 'studio', model_group: 'video-' + role })),
+    orders: [{ type: 'render', shot: 's', step: 'video', at: AT }], qc: [] };
+  const expected = () => filmWatch(film).map(j => [j.address, j.expected]);
+  assert.deepEqual(expected(), [['dir', true], ['qc', false], ['qc-b', false]]);
+  film.qc.push({ shot: 's', kind: 'video', result: 'pending', awaiting_routes: ['video-qc'], at: AT });
+  assert.deepEqual(expected(), [['dir', false], ['qc', true], ['qc-b', false]]);
+  film.qc[0].awaiting_routes = ['video-qc-b'];
+  assert.deepEqual(expected(), [['dir', false], ['qc', false], ['qc-b', true]]);
 });
 
 test('大于 64 KiB 的监视 JSON 经管道完整输出', () => {

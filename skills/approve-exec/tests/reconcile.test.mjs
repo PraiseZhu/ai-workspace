@@ -3618,10 +3618,35 @@ test('合作仓直派等待审查不催，有新意见或放行才续，入队�
   check(false);
   c.pr.reviews.push({ at: T('01:10') });
   check(true);
+  c.events.push(ev('merge_requested', T('01:15')));
+  check(false);
+  c.pr.head = H2;
   c.pr.commits.push({ at: T('01:20'), sha: H2 });
   check(false);
   c.pr.label_at = T('01:30');
-  check(true);
   c.pr.auto_queued = true;
+  check(true);
+  c.pr.auto_queued = false;
+  c.events.push(ev('merge_requested', T('01:40'), { head: H2 }));
   check(false);
+});
+
+test('合作仓非直派放行并自动入队后不催主控', () => {
+  const c = child({ ref: partnerRepo + '#11', pr: pr({ draft: false, auto_queued: true }) });
+  const f = facts([c], { charter: CHARTER });
+  const run = { mode: 'batch', lead_session: 'lead', children: [{ ref: c.ref, stage: 'merge_ready', waiting_on: 'lead' }] };
+  assert.equal(prWatch(run, f)[0].expected, false);
+  c.pr.auto_queued = false;
+  assert.equal(prWatch(run, f)[0].expected, true);
+});
+
+test('直派缺少提交时间时按转正式时间筛审查，时间均缺仍处理有效意见', () => {
+  const c = child({ ref: partnerRepo + '#11', pr: pr({ draft: false, commits: [], reviews: [{ at: T('01:10') }] }) });
+  const f = facts([c], { charter: CHARTER });
+  const run = { mode: 'direct', lead_session: 'owner', children: [{ ref: c.ref, stage: 'in_review' }] };
+  assert.equal(prWatch(run, f)[0].expected, true);
+  c.pr.ready_at = T('01:20');
+  assert.equal(prWatch(run, f)[0].expected, false);
+  c.pr.reviews.push({ at: T('01:30') });
+  assert.equal(prWatch(run, f)[0].expected, true);
 });

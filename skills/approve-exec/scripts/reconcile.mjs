@@ -769,9 +769,16 @@ export function prWatch(run, facts) {
   const expected = c => {
     const child = facts.children.find(f => f.ref === c.ref);
     if (!child || videoWaiting(child) || c.ui_confirm || child.pr?.pending_checks ||
-        c.merge_blockers?.length || child.pr?.merge_blockers?.length || child.pr?.auto_queued) return false;
-    if (direct && c.stage === 'in_review' && mergeRoute(c.ref.split('#')[0]) === 'partner' && !child.pr?.label_at) {
-      const lastCommit = Date.parse(child.pr?.commits?.at(-1)?.at);
+        c.merge_blockers?.length || child.pr?.merge_blockers?.length) return false;
+    const route = mergeRoute(c.ref.split('#')[0]);
+    // 合作仓直派的正文可能仍指向旧提交，以当前版本的交接事件为准。
+    const queuedForMerge = route === 'partner'
+      ? Boolean(currentMergeRequest(child, child.pr)) || (!direct && c.stage === 'merge_ready' && child.pr?.auto_queued === true)
+      : Boolean(child.pr?.auto_queued);
+    if (queuedForMerge) return false;
+    if (direct && c.stage === 'in_review' && route === 'partner' && !child.pr?.label_at) {
+      const rawLast = Date.parse(child.pr?.commits?.at(-1)?.at ?? child.pr?.ready_at ?? '');
+      const lastCommit = Number.isFinite(rawLast) ? rawLast : -Infinity;
       if (!child.pr?.reviews?.some(review => Date.parse(review.at) > lastCommit)) return false;
     }
     if (c.stage === 'not_started') return direct || (!full && child.deps?.ready === true);

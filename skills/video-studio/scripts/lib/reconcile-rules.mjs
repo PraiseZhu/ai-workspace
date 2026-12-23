@@ -843,15 +843,9 @@ export function filmWatch(film, device, build) {
       .map(o => [o.order_id, collects.has(o.order_id), fails.has(o.order_id)])]);
   const workers = currentWorkers(film.workers).filter(w =>
     w.managed_by && w.model_group?.startsWith('video-') && !['lead', 'director'].includes(w.role));
-  const hasQc = workers.some(w => w.role?.startsWith('qc') && (w.session_id || w.worker_id));
-  const clips = latestClips(index);
-  const clipAwaitingQc = s => {
-    const clip = clips.get(s.id);
-    return clip && !qcAttemptsFor(film, s.id).some(r => r.kind !== 'keyframe' && r.at != null && r.at >= clip.t);
-  };
   const leadShots = open.filter(s => waitingFor(s).includes('video-lead'));
   add(film.director_session, 'lead', leadShots.length > 0 ||
-    open.some(s => !s.owner && !waitingFor(s).length && !(hasQc && clipAwaitingQc(s))) || (!open.length && !previews.size && !pending.length),
+    open.some(s => !s.owner && !waitingFor(s).length) || (!open.length && !previews.size && !pending.length),
     'video-lead', progress(leadShots.length ? leadShots : open));
   for (const w of workers) {
     const owns = value => [w.worker_id, w.session_id].some(id => {
@@ -863,7 +857,8 @@ export function filmWatch(film, device, build) {
     const work = open.filter(s => owns(s.owner));
     const collecting = pending.some(o => owns(o.owner));
     const qc = w.role?.startsWith('qc');
-    const needsQc = qc && open.some(s => waitingFor(s).includes(w.model_group) || clipAwaitingQc(s));
+    // 片段到达后由制作或主控出包，盲审只处理待审报告点名的路线。
+    const needsQc = qc && open.some(s => waitingFor(s).includes(w.model_group));
     if (work.length || collecting || (qc && open.length)) {
       const expected = qc ? needsQc : !collecting && work.some(s => !waitingFor(s).length);
       add(w.session_id || w.worker_id, w.role, expected, w.model_group,
