@@ -526,10 +526,7 @@ function isClip(line, index) {
     && !index.supersededBy.has(line.order_id) && line.phase !== 'draft' && order?.phase !== 'draft';
 }
 
-function evaluateQc(ctx, index, push) {
-  const { film } = ctx;
-  const shotOwner = new Map((film.shots || []).map((s) => [s.id, s.owner || '']));
-
+function latestClips(index) {
   // 片段已到、没有验片报告：每个镜头只看最新到达的片段。
   const latestClip = new Map();
   for (const line of index.arrivals) {
@@ -539,6 +536,14 @@ function evaluateQc(ctx, index, push) {
     const prev = latestClip.get(line.shot);
     if (!prev || t > prev.t) latestClip.set(line.shot, { t, line });
   }
+  return latestClip;
+}
+
+function evaluateQc(ctx, index, push) {
+  const { film } = ctx;
+  const shotOwner = new Map((film.shots || []).map((s) => [s.id, s.owner || '']));
+
+  const latestClip = latestClips(index);
   const qcRule = ruleById('qc_missing');
   for (const [shotId, { t, line }] of [...latestClip.entries()].sort()) {
     const reports = qcAttemptsFor(film, shotId).filter((r) => r.kind !== 'keyframe' && r.at != null && r.at >= t);
@@ -807,7 +812,7 @@ export function filmWatch(film, device, build) {
     if (line.type === 'reply' && previews.get(line.segment)?.card === line.card) previews.delete(line.segment);
   }
   const index = indexOrders(lines);
-  const { orders, collects, fails, arrivals, supersededBy } = index;
+  const { orders, collects, fails, supersededBy } = index;
   // 一张确认卡只约束所列草稿对应的镜头，其他段共用同一账本。
   const paused = new Set();
   for (const card of previews.values()) {
@@ -836,12 +841,13 @@ export function filmWatch(film, device, build) {
   const progress = shots => shots.map(s => [s.id, report(s)?.at, report(s)?.result,
     [...orders.values()].filter(o => o.shot === s.id && !supersededBy.has(o.order_id))
       .map(o => [o.order_id, collects.has(o.order_id), fails.has(o.order_id)])]);
+  const workers = currentWorkers(film.workers).filter(w =>
+    w.managed_by && w.model_group?.startsWith('video-') && !['lead', 'director'].includes(w.role));
   const leadShots = open.filter(s => waitingFor(s).includes('video-lead'));
   add(film.director_session, 'lead', leadShots.length > 0 ||
     open.some(s => !s.owner && !waitingFor(s).length) || (!open.length && !previews.size && !pending.length),
     'video-lead', progress(leadShots.length ? leadShots : open));
-  for (const w of currentWorkers(film.workers)) {
-    if (!w.managed_by || !w.model_group?.startsWith('video-') || ['lead', 'director'].includes(w.role)) continue;
+  for (const w of workers) {
     const owns = value => [w.worker_id, w.session_id].some(id => {
       const left = splitAddress(value);
       const right = splitAddress(id);
@@ -851,10 +857,8 @@ export function filmWatch(film, device, build) {
     const work = open.filter(s => owns(s.owner));
     const collecting = pending.some(o => owns(o.owner));
     const qc = w.role?.startsWith('qc');
-    const needsQc = qc && (open.some(s => waitingFor(s).includes(w.model_group)) || arrivals.some(line =>
-      isClip(line, index) &&
-      open.some(s => s.id === line.shot) && orderTime(line) != null &&
-      !qcAttemptsFor(film, line.shot).some(r => r.kind !== 'keyframe' && r.at >= orderTime(line))));
+    // 片段到达后由制作或主控出包，盲审只处理待审报告点名的路线。
+    const needsQc = qc && open.some(s => waitingFor(s).includes(w.model_group));
     if (work.length || collecting || (qc && open.length)) {
       const expected = qc ? needsQc : !collecting && work.some(s => !waitingFor(s).length);
       add(w.session_id || w.worker_id, w.role, expected, w.model_group,
@@ -869,13 +873,13 @@ export function filmWatch(film, device, build) {
 export function sessionDecision(digest, job, state = {}) {
   if (!digest || digest.ok !== true || digest.session_id !== job.session) return 'missing';
   const { phase, error } = digest;
-  if (digest.archived || digest.closed || digest.pending_question || digest.waiting_user ||
-      ['waiting-permission', 'waiting-answer', 'finished', 'archived', 'completed'].includes(phase)) return 'rest';
+  if (digest.archived || digest.closed || digest.concluded || digest.pending_question || digest.waiting_user ||
+      ['waiting-permission', 'waiting-answer', 'archived'].includes(phase)) return 'rest';
   if (phase === 'running' || phase === 'provisioning' || digest.tool_in_flight || digest.running) return 'busy';
-  if (!['idle', 'errored', 'usage-limit'].includes(phase)) return 'missing';
+  if (!['idle', 'finished', 'completed', 'errored', 'usage-limit'].includes(phase)) return 'missing';
   if (digest.queue_paused || digest.queue_block || digest.queued_count > 0) return 'busy';
-  if (digest.queued_count !== 0 || digest.queue_paused !== false) return 'missing';
-  if (phase === 'idle') return job.expected && !state.idleSent ? 'resume' : 'rest';
+  if (digest.queued_count !== 0 || (digest.queue_paused != null && digest.queue_paused !== false)) return 'missing';
+  if (['idle', 'finished', 'completed'].includes(phase)) return job.expected && !state.idleSent ? 'resume' : 'rest';
   if (phase === 'usage-limit' || /quota|usage[-_ ]limit|insufficient[-_ ]balance|balance[-_ ]exhausted|unauthori[sz]ed|invalid.api.key|auth.*(fail|expired)|\b401\b|额度|账号失效|登录过期/i.test(JSON.stringify(error))) {
     if (state.reported) return 'hold';
     return digest.suggested_route && !state.switched ? 'switch' : 'report';

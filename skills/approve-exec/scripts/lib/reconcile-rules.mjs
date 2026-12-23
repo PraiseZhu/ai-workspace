@@ -946,13 +946,13 @@ export function toReport(facts) {
 export function sessionDecision(digest, job, state = {}) {
   if (!digest || digest.ok !== true || digest.session_id !== job.session) return 'missing';
   const { phase, error } = digest;
-  if (digest.archived || digest.closed || digest.pending_question || digest.waiting_user ||
-      ['waiting-permission', 'waiting-answer', 'finished', 'archived', 'completed'].includes(phase)) return 'rest';
+  if (digest.archived || digest.closed || digest.concluded || digest.pending_question || digest.waiting_user ||
+      ['waiting-permission', 'waiting-answer', 'archived'].includes(phase)) return 'rest';
   if (phase === 'running' || phase === 'provisioning' || digest.tool_in_flight || digest.running) return 'busy';
-  if (!['idle', 'errored', 'usage-limit'].includes(phase)) return 'missing';
+  if (!['idle', 'finished', 'completed', 'errored', 'usage-limit'].includes(phase)) return 'missing';
   if (digest.queue_paused || digest.queue_block || digest.queued_count > 0) return 'busy';
-  if (digest.queued_count !== 0 || digest.queue_paused !== false) return 'missing';
-  if (phase === 'idle') return job.expected && !state.idleSent ? 'resume' : 'rest';
+  if (digest.queued_count !== 0 || (digest.queue_paused != null && digest.queue_paused !== false)) return 'missing';
+  if (['idle', 'finished', 'completed'].includes(phase)) return job.expected && !state.idleSent ? 'resume' : 'rest';
   if (phase === 'usage-limit' || /quota|usage[-_ ]limit|insufficient[-_ ]balance|balance[-_ ]exhausted|unauthori[sz]ed|invalid.api.key|auth.*(fail|expired)|\b401\b|额度|账号失效|登录过期/i.test(JSON.stringify(error))) {
     if (state.reported) return 'hold';
     return digest.suggested_route && !state.switched ? 'switch' : 'report';

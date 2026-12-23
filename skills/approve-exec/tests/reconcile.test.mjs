@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ACTIONS, DEADLINES, NOTE_SUMMARY_MAX, ROOT_STAGES, STAGES, TERMINAL_STAGES, findUncoveredStages, hasValidMergeOrder, isMivoAutoQueued, reconcile, selectBuildAcceptAt, selectNotes, selectReminders, selectStage, toFacts, toReport } from '../scripts/lib/reconcile-rules.mjs';
+import { MIVO_NEW_REPO as partnerRepo, ACTIONS, DEADLINES, NOTE_SUMMARY_MAX, ROOT_STAGES, STAGES, TERMINAL_STAGES, findUncoveredStages, hasValidMergeOrder, isMivoAutoQueued, reconcile, selectBuildAcceptAt, selectNotes, selectReminders, selectStage, toFacts, toReport } from '../scripts/lib/reconcile-rules.mjs';
 import { remind, remindDone } from '../scripts/note.mjs';
 import { containsSensitiveId } from '../scripts/lib/session-ref.mjs';
 import { toCharter } from '../scripts/charter.mjs';
@@ -3476,7 +3476,7 @@ test('状态不明不唤醒，连续两次失败才换人，额度和账号故�
   assert.equal(decide('idle', { tool_in_flight: true }), 'busy');
   assert.equal(decide('errored', { queued_count: 1 }), 'busy');
   assert.equal(decide('unknown'), 'missing');
-  for (const phase of ['waiting-answer', 'waiting-permission', 'finished']) assert.equal(decide(phase), 'rest');
+  for (const phase of ['waiting-answer', 'waiting-permission', 'archived']) assert.equal(decide(phase), 'rest');
   assert.equal(decide('running'), 'busy');
   assert.equal(decide('errored', {}, { attempts: 1 }), 'resume');
   assert.equal(decide('errored', {}, { attempts: 2 }), 'replace');
@@ -3578,4 +3578,75 @@ test('4010 和普通用量描述不按鉴权或欠费处理', () => {
   const digest = { ok: true, phase: 'errored', session_id: 's', queued_count: 0, queue_paused: false };
   assert.equal(sessionDecision({ ...digest, error: 'usage balance 4010' }, job), 'resume');
   assert.equal(sessionDecision({ ...digest, error: 'HTTP 401' }, job), 'report');
+});
+
+test('一轮结束仍可续跑，先核实身份、等待、活动与队列状态', () => {
+  const job = { session: 'owner', expected: true };
+  const decide = (extra, state) => sessionDecision({
+    ok: true, session_id: job.session, phase: 'finished', queued_count: 0, ...extra,
+  }, job, state);
+  for (const phase of ['idle', 'finished', 'completed']) {
+    assert.equal(decide({ phase }), 'resume');
+    assert.equal(decide({ phase, queue_paused: null }), 'resume');
+    assert.equal(decide({ phase }, { idleSent: true }), 'rest');
+  }
+  assert.equal(decide({ session_id: 'other', concluded: true }), 'missing');
+  for (const key of ['archived', 'closed', 'concluded', 'pending_question', 'waiting_user']) {
+    assert.equal(decide({ [key]: true, running: true }), 'rest');
+  }
+  assert.equal(decide({ phase: 'unknown', tool_in_flight: true }), 'busy');
+  assert.equal(decide({ phase: 'unknown', queued_count: 1 }), 'missing');
+  for (const extra of [{ queued_count: 1 }, { queue_paused: true }, { queue_block: true }, { running: true }]) {
+    assert.equal(decide(extra), 'busy');
+  }
+  for (const extra of [{ queued_count: null }, { queued_count: undefined }, { queue_paused: 0 }]) {
+    assert.equal(decide(extra), 'missing');
+  }
+});
+
+test('合作仓直派等待审查不催，有新意见或放行才续，入队后停止', () => {
+  const c = child({ ref: partnerRepo + '#11', pr: pr({ draft: false }) });
+  const f = facts([c], { charter: CHARTER });
+  const run = { mode: 'direct', lead_session: 'owner', children: [{ ref: c.ref, stage: 'in_review' }] };
+  const check = expected => {
+    const [job] = prWatch(run, f);
+    assert.equal(job.expected, expected);
+    assert.equal(sessionDecision({ ok: true, session_id: 'owner', phase: 'finished', queued_count: 0 },
+      { ...job, session: 'owner' }), expected ? 'resume' : 'rest');
+  };
+  c.pr.reviews.push({ at: T('00:50') });
+  check(false);
+  c.pr.reviews.push({ at: T('01:10') });
+  check(true);
+  c.events.push(ev('merge_requested', T('01:15')));
+  check(false);
+  c.pr.head = H2;
+  c.pr.commits.push({ at: T('01:20'), sha: H2 });
+  check(false);
+  c.pr.label_at = T('01:30');
+  c.pr.auto_queued = true;
+  check(true);
+  c.pr.auto_queued = false;
+  c.events.push(ev('merge_requested', T('01:40'), { head: H2 }));
+  check(false);
+});
+
+test('合作仓非直派放行并自动入队后不催主控', () => {
+  const c = child({ ref: partnerRepo + '#11', pr: pr({ draft: false, auto_queued: true }) });
+  const f = facts([c], { charter: CHARTER });
+  const run = { mode: 'batch', lead_session: 'lead', children: [{ ref: c.ref, stage: 'merge_ready', waiting_on: 'lead' }] };
+  assert.equal(prWatch(run, f)[0].expected, false);
+  c.pr.auto_queued = false;
+  assert.equal(prWatch(run, f)[0].expected, true);
+});
+
+test('直派缺少提交时间时按转正式时间筛审查，时间均缺仍处理有效意见', () => {
+  const c = child({ ref: partnerRepo + '#11', pr: pr({ draft: false, commits: [], reviews: [{ at: T('01:10') }] }) });
+  const f = facts([c], { charter: CHARTER });
+  const run = { mode: 'direct', lead_session: 'owner', children: [{ ref: c.ref, stage: 'in_review' }] };
+  assert.equal(prWatch(run, f)[0].expected, true);
+  c.pr.ready_at = T('01:20');
+  assert.equal(prWatch(run, f)[0].expected, false);
+  c.pr.reviews.push({ at: T('01:30') });
+  assert.equal(prWatch(run, f)[0].expected, true);
 });

@@ -498,10 +498,66 @@ test('单段确认只暂停该段，其他段继续制作和验片，旧回复�
       { type: 'reply', segment: '1', card: 'old' },
       { type: 'render', shot: 's2', step: 'video', at: '2026-12-01T00:00:00Z' }] };
   const jobs = () => filmWatch(film).map(j => [j.address, j.expected]);
-  assert.deepEqual(jobs(), [['lead', false], ['m2', true], ['qc', true]]);
+  assert.deepEqual(jobs(), [['lead', false], ['m2', true], ['qc', false]]);
   film.shots.push({ id: 's3' });
-  assert.deepEqual(jobs(), [['lead', true], ['m2', true], ['qc', true]]);
+  assert.deepEqual(jobs(), [['lead', true], ['m2', true], ['qc', false]]);
   film.shots.pop();
   film.orders.push({ type: 'reply', segment: '1', card: 'new' });
-  assert.deepEqual(jobs(), [['lead', false], ['m1', true], ['m2', true], ['qc', true]]);
+  assert.deepEqual(jobs(), [['lead', false], ['m1', true], ['m2', true], ['qc', false]]);
+});
+
+test('一轮结束仍可续跑，先核实身份、等待、活动与队列状态', () => {
+  const job = { session: 'owner', expected: true };
+  const decide = (extra, state) => sessionDecision({
+    ok: true, session_id: job.session, phase: 'finished', queued_count: 0, ...extra,
+  }, job, state);
+  for (const phase of ['idle', 'finished', 'completed']) {
+    assert.equal(decide({ phase }), 'resume');
+    assert.equal(decide({ phase, queue_paused: null }), 'resume');
+    assert.equal(decide({ phase }, { idleSent: true }), 'rest');
+  }
+  assert.equal(decide({ session_id: 'other', concluded: true }), 'missing');
+  for (const key of ['archived', 'closed', 'concluded', 'pending_question', 'waiting_user']) {
+    assert.equal(decide({ [key]: true, running: true }), 'rest');
+  }
+  assert.equal(decide({ phase: 'unknown', tool_in_flight: true }), 'busy');
+  assert.equal(decide({ phase: 'unknown', queued_count: 1 }), 'missing');
+  for (const extra of [{ queued_count: 1 }, { queue_paused: true }, { queue_block: true }, { running: true }]) {
+    assert.equal(decide(extra), 'busy');
+  }
+  for (const extra of [{ queued_count: null }, { queued_count: undefined }, { queue_paused: 0 }]) {
+    assert.equal(decide(extra), 'missing');
+  }
+});
+
+test('未分派片段先由主控出包，盲审只催待审报告点名的路线', () => {
+  const film = { status: 'active', director_session: 'dir', shots: [{ id: 's' }],
+    workers: ['qc', 'qc-b'].map(role => ({ role, session_id: role, managed_by: 'studio', model_group: 'video-' + role })),
+    orders: [{ type: 'render', shot: 's', step: 'video', at: AT }], qc: [] };
+  const expected = () => filmWatch(film).map(j => [j.address, j.expected]);
+  assert.deepEqual(expected(), [['dir', true], ['qc', false], ['qc-b', false]]);
+  film.qc.push({ shot: 's', kind: 'video', result: 'pending', awaiting_routes: ['video-qc'], at: AT });
+  assert.deepEqual(expected(), [['dir', false], ['qc', true], ['qc-b', false]]);
+  film.qc[0].awaiting_routes = ['video-qc-b'];
+  assert.deepEqual(expected(), [['dir', false], ['qc', false], ['qc-b', true]]);
+});
+
+test('大于 64 KiB 的监视 JSON 经管道完整输出', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'watch-'));
+  try {
+    const file = join(dir, 'replay.json');
+    const snapshot = replaySnapshot();
+    snapshot.films = [{ status: 'active', codename: 'large', director_session: 'dir',
+      shots: Array.from({ length: 5000 }, (_, i) => ({ id: 'shot-' + i })) }];
+    writeFileSync(file, JSON.stringify(snapshot));
+    const result = spawnSync(process.execPath, [RECONCILE, '--replay', file, '--at', AT,
+      '--director-device', 'here', '--build-session', 'build'], {
+      encoding: 'utf8', env: { ...process.env, VIDEO_STUDIO_TICK_MODE: 'ring' },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(Buffer.byteLength(result.stdout) > 65536);
+    assert.equal(JSON.parse(result.stdout).watch[0].progress.at(-1)[0], 'shot-4999');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
