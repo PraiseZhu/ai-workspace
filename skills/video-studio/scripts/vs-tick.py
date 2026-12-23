@@ -792,7 +792,8 @@ def inbox_step(directory, data, now):
             receipt = data.get("receipt", {})
             if item["op"] == "forward":
                 target = split_address(item["target"])[1]
-                ok = receipt.get("ok") is True and valid_delivery(receipt, target)
+                # DuplexClient 已核对外层成功标记，内层可以只有目标地址。
+                ok = valid_delivery(receipt, target)
             elif item["op"] == "move":
                 ok = (receipt.get("ok") is True and valid_delivery(receipt, item["sender"]))
                 # 这里只确认调序请求送达。后续读取快照验证是否实际调序。

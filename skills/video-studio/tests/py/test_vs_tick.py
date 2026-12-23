@@ -525,6 +525,25 @@ class WatchTest(TickTestBase):
 
 
 class InboxTests(unittest.TestCase):
+    def test_dispatch_result_without_inner_ok_still_checks_target(self):
+        for receipt, expected in [
+            (dict(target_session_id="lead"), True),
+            (dict(target_session_id="lead", ok=False), False),
+            (dict(target_session_id="lead", code="OFFLINE"), False),
+            (dict(target_session_id="lead", error="denied"), False),
+            (dict(target_session_id="other"), False),
+            ({}, False),
+        ]:
+            with self.subTest(receipt=receipt), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                action = dict(op="forward", key="forward:item", id="item", target="lead", sender="remote::maker")
+                vs_tick.write_atomic(root / "inbox.json", dict(claims={"forward:item": dict(action, status="pending")}))
+                client = FakeClient()
+                client.call = lambda *_: receipt
+                result = vs_tick.forward_inbox(client, action, "test", root, "here", "build")
+                self.assertEqual(result["confirmed"], expected)
+                self.assertEqual("notify" in result, expected)
+
     def test_forward_local_or_keep_when_unconfirmed(self):
         for target, wrong in [("main", False), ("remote::main", False), ("main", True)]:
             with self.subTest(target=target, wrong=wrong), tempfile.TemporaryDirectory() as tmp:
