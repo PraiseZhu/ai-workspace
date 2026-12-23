@@ -31,7 +31,7 @@ import {
 } from '../../approve-exec/scripts/closeout-preflight.mjs';
 import { buildRunWhitelist } from '../../approve-exec/scripts/lib/closeout.mjs';
 import { isMain, nowIso } from '../../approve-exec/scripts/lib/common.mjs';
-import { ghRunner, readComments } from '../../approve-exec/scripts/lib/github.mjs';
+import { ghRunner, readIssue, readComments } from '../../approve-exec/scripts/lib/github.mjs';
 import { LAYER_LEVEL, MANUAL_LAYERS, parseIssueRef } from '../../approve-exec/scripts/lib/issue.mjs';
 import { selectChildEvents } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
 import { deviceAliasForId, isRawAddress, parseLeadSessionRef } from '../../approve-exec/scripts/lib/session-ref.mjs';
@@ -40,7 +40,7 @@ import {
   CLOSEOUT_MIGRATION,
   closeoutProblems,
   inspect,
-  postLaunchProblem,
+  postLaunchProblem, acceptanceEvidence, drillSteps, readAcceptanceCheckboxes,
 } from './accept.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -103,10 +103,6 @@ function hasPaidLayer(layer, text) {
   return PAID_ONLY_LAYERS.has(layer) || extractLayers(text).some((l) => PAID_ONLY_LAYERS.has(l));
 }
 
-function isVisualOnly(layer, text) {
-  return DEVICE_LAYERS.has(layer) && String(text ?? '').includes('看画面');
-}
-
 function validateAuditOverrides(input, auditProblems = []) {
   const problems = [];
   if (input.audit_overrides === undefined) return problems;
@@ -147,7 +143,7 @@ function validateAuditOverrides(input, auditProblems = []) {
   return problems;
 }
 
-export function validateResultPrecheck(input, { inspectData, merged, whitelist, auditProblems = [] }) {
+export function validateResultPrecheck(input, { inspectData, merged, whitelist, auditProblems = [], authorization, now = Date.now() }) {
   const problems = [];
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return { checked: true, ok: false, problems: ['result.json 顶层必须是 JSON 对象'] };
@@ -179,11 +175,15 @@ export function validateResultPrecheck(input, { inspectData, merged, whitelist, 
       if (hasPaidLayer(item.layer, item.text)) {
         problems.push(`${item.id}（paid）涉及付费操作，只能填人工手测或不通过`);
       }
-      if (isVisualOnly(item.layer, item.text)) {
-        problems.push(`${item.id}（${item.layer}）已标明「证据：看画面」，只能填人工手测或不通过`);
-      }
     }
-    if (row.result === '通过' && DEVICE_LAYERS.has(item.layer)) {
+    let extra;
+    try {
+      extra = acceptanceEvidence(item, row, inspectData.revision, now, authorization);
+    } catch (error) {
+      problems.push(error.message);
+      continue;
+    }
+    if (row.result === '通过' && DEVICE_LAYERS.has(item.layer) && !extra.images) {
       if (row.evidence_kind !== 'auto' || typeof row.evidence_source !== 'string' || !row.evidence_source.trim()) {
         problems.push(`${item.id}（${item.layer}）填通过时须提供 evidence_kind: "auto" 与非空 evidence_source`);
       }
@@ -379,6 +379,7 @@ export function runAcceptPreflight({
         inspectData,
         merged: mergedPrs,
         whitelist,
+        authorization: charter?.authorization, now,
         auditProblems,
       });
     }
@@ -508,6 +509,12 @@ export function runAcceptPreflight({
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
 
+export function dispatchDrills(body) {
+  const { items } = readAcceptanceCheckboxes(body);
+  if (!items.length) throw new Error('派单前未读到验收项');
+  return items.map(item => ({ id: item.id, steps: drillSteps(item) })).filter(r => r.steps);
+}
+
 export function parseAcceptPreflightCliArgs(argv) {
   const opts = {
     issue: null,
@@ -530,7 +537,8 @@ export function parseAcceptPreflightCliArgs(argv) {
       i += 1;
       return argv[i];
     };
-    if (a === '--issue') opts.issue = next();
+    if (a === '--before-dispatch') opts.beforeDispatch = true;
+    else if (a === '--issue') opts.issue = next();
     else if (a === '--sync-report') opts.syncReport = next();
     else if (a === '--repo-dir') opts.repoDirs.push(next());
     else if (a === '--projects-root') {
@@ -566,6 +574,12 @@ export function main(argv = process.argv.slice(2)) {
     const gh = ghRunner(opts.ghFixture, {
       ...(opts.owner ? { owner: opts.owner } : {}),
     });
+    if (opts.beforeDispatch) {
+      const { repo, number } = parseIssueRef(opts.issue);
+      const runs = dispatchDrills(readIssue(gh, repo, number).body);
+      console.log(JSON.stringify({ ready: true, runs }));
+      return 0;
+    }
     const res = runAcceptPreflight({
       gh,
       issueRef: opts.issue,

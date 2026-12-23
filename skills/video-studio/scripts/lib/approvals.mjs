@@ -6,6 +6,7 @@ import {
   verify as cryptoVerify,
 } from 'node:crypto';
 import {
+  appendFileSync,
   closeSync,
   constants as fsConstants,
   existsSync,
@@ -703,6 +704,92 @@ function modelFields(dir, gate, shot, model, fallbacks, budget) {
   return { fallback_models: [...new Set(fallbacks.map(normalizeVideoModel))].filter((m) => m !== model) };
 }
 
+// 旧批准不含 production，继续用原签名域验签。新片从模板的空 approved_model 开始。
+function lockedDraft(film) {
+  return { style: film.style, characters: film.characters, egress: egressRules(film) };
+}
+
+// 以外部签名副本为准。退回不会取消新片模式，也不撤销之前已经通过的开拍批准。
+function openingHistory(dir, { env, configPath, pubPath, strict = false } = {}) {
+  const state = { modern: false, active: null };
+  const local = listGateFilesInDir(join(dir, 'approvals'), 'g0', { includeLoose: true });
+  let root;
+  try {
+    root = resolveVideoApprovalsDir({ env, configPath });
+  } catch (err) {
+    if (!['MISSING_LOCAL_CONFIG', 'MISSING_LOCAL_KEY'].includes(err.ruleCode)) throw err;
+    // 旧片离线验片没有签字目录；不能把未签名文件当作开拍授权。
+    if (!local.length || (!strict && local.every(f => !f.isSymlink && !readJsonFile(f.path, '开拍批准').signature))) return state;
+    throw err;
+  }
+  const replica = join(root, assertSafeCodename(readFilm(dir).codename));
+  assertNoSymlinkDir(root, '批准副本根目录');
+  assertNoSymlinkDir(replica, '批准副本片子目录');
+  const files = listGateFilesInDir(replica, 'g0', { includeLoose: true });
+  if (!files.length && !strict && local.every(f => !f.isSymlink && !readJsonFile(f.path, '开拍批准').signature)) return state;
+  if (files.length !== local.length || files.some((f, i) => !f.strict || f.isSymlink || f.name !== local[i].name))
+    throw new VsError(2, 'REPLICA_MISMATCH', '开拍批准与外部副本版本不一致');
+  for (const file of local.reverse()) {
+    const options = { gate: 'g0', env, configPath, pubPath, allowOlderVersion: true };
+    const signed = verifyApprovalFile(dir, file.path, { ...options, allowNonPass: true, checkCoveredFiles: false });
+    if (!signed.payload.production) continue;
+    state.modern = true;
+    if (!state.active && signed.decision === 'pass')
+      state.active = strict ? verifyApprovalFile(dir, file.path, options) : signed;
+  }
+  return state;
+}
+
+export function hasProduction(dir, options) {
+  return !!openingHistory(dir, options).active;
+}
+
+function productionGate(dir, film, gate, options) {
+  const modern = openingHistory(dir, options).modern ||
+    (film.status === 'draft' && film.video?.approved_model === null && !listAllApprovalFiles(dir).length);
+  if (modern && !['g0', 'g3'].includes(gate))
+    throw new VsError(2, 'LEAD_DECISION', '只签开拍和成片，中间决定请用 scope --decision 记录');
+  return modern;
+}
+
+export function leadDecision(dir, { decision, actor, basis, env, pubPath, configPath }) {
+  const { active: start } = openingHistory(dir, { env, pubPath, configPath, strict: true });
+  if (!start || !['scope', 'shotmodel', 'repair', 'image'].includes(decision) ||
+      ![actor, basis].every(x => typeof x === 'string' && x.trim()))
+    throw new VsError(2, 'INVALID_DECISION', '需要有效开拍批准、决定类型、主控和依据');
+  const row = { decision, actor, basis, at: new Date().toISOString(), start: sha256Json(start.payload),
+    scope_sha256: computeScope(dir).scope_sha256 };
+  const { path, separator } = readDecisions(dir);
+  appendFileSync(path, separator + JSON.stringify(row) + '\n', {
+    flag: fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW,
+  });
+  return row;
+}
+
+function readDecisions(dir) {
+  const path = join(dir, 'lead-decisions.jsonl');
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return { path, rows: [], separator: '' };
+  if (!stat.isFile() || stat.nlink !== 1)
+    throw new VsError(2, 'INVALID_DECISIONS', 'lead-decisions.jsonl 不能是链接或特殊文件');
+  const raw = readFileSync(path, 'utf8');
+  const rows = [];
+  for (const [index, line] of raw.split('\n').entries()) {
+    if (!line.trim()) continue;
+    let row;
+    try { row = JSON.parse(line); } catch {}
+    if (typeof row?.decision !== 'string' || typeof row.actor !== 'string' || typeof row.basis !== 'string')
+      throw new VsError(2, 'INVALID_DECISIONS', 'lead-decisions.jsonl 第 ' + (index + 1) + ' 行损坏');
+    rows.push(row);
+  }
+  return { path, rows, separator: raw && !raw.endsWith('\n') ? '\n' : '' };
+}
+
+function coversScope(dir, start, scope) {
+  const row = readDecisions(dir).rows.findLast(d => d.decision === 'scope');
+  return row?.start === start && row.scope_sha256 === scope && row.actor?.trim() && row.basis?.trim() && Number.isFinite(Date.parse(row.at));
+}
+
 export function createGateRequest(
   filmDir,
   {
@@ -716,6 +803,7 @@ export function createGateRequest(
     shot = null,
     fallbackModels = null,
     note = '',
+    env, configPath, pubPath,
   } = {},
 ) {
   const dir = resolve(filmDir);
@@ -735,8 +823,11 @@ export function createGateRequest(
 
   const covered = collectCoveredFiles(dir, { packDir, files: effectiveExtraFiles });
   const normalizedBudget = normalizeBudgetSpec(budget);
-  const normalizedVideoModel = normalizeVideoModel(videoModel);
-  const models = modelFields(dir, cleanGate, shot, normalizedVideoModel,
+  const modern = productionGate(dir, film, cleanGate, { env, configPath, pubPath });
+  const opening = cleanGate === 'g0' && (modern || !!videoModel);
+  const normalizedVideoModel = normalizeVideoModel(videoModel || (opening ? film.video?.default_model || 'minimax-h3' : null));
+  if (opening) fallbackModels ??= film.video?.fallback_models ?? [];
+  const models = modelFields(dir, opening ? 'g1' : cleanGate, shot, normalizedVideoModel,
     cleanGate === 'g1' ? fallbackModels ?? film.video?.fallback_models ?? [] : fallbackModels, normalizedBudget);
   if (cleanGate === 'egress') {
     covered.files = covered.files.filter((f) => f.path !== 'film.json');
@@ -793,6 +884,7 @@ export function createGateRequest(
     film_codename: codename,
     scope_sha256: scopeSha,
     ...models,
+    ...(opening ? { production: lockedDraft(film) } : {}),
     ...(cleanGate === 'egress' ? { egress_sha256: sha256Json(egressRules(film)) } : {}),
     pack_dir: covered.packDirRel,
     files: covered.files,
@@ -1024,7 +1116,12 @@ export function signGateRequest(
   if (cleanGate === 'shotmodel' && mergedVideoModel !== request.video_model) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_SHOT_MODEL', '单镜头签名必须与请求的模型一致');
   }
-  const models = modelFields(dir, cleanGate, request.shot, mergedVideoModel,
+  const modern = productionGate(dir, film, cleanGate, { env, configPath });
+  if ((modern && cleanGate === 'g0' && !request.production) ||
+      (request.production && (cleanGate !== 'g0' || !mergedVideoModel || mergedVideoModel !== request.video_model ||
+        sha256Json(request.production) !== sha256Json(lockedDraft(film)))))
+    throw new VsError(2, 'DRAFT_CHANGED', '开拍定稿已变动，请重新确认');
+  const models = modelFields(dir, request.production ? 'g1' : cleanGate, request.shot, mergedVideoModel,
     request.fallback_models ?? (cleanGate === 'g1' ? [] : null), mergedBudget);
 
   // Finding 6: reject signing a pass approval that locks film.json with a conflicting video.approved_model.
@@ -1094,6 +1191,7 @@ export function signGateRequest(
     words: cleanWords,
     scope_sha256: cleanGate === 'shotmodel' ? null : request.scope_sha256 ?? null,
     ...models,
+    ...(request.production ? { production: request.production } : {}),
     ...(cleanGate === 'egress' ? { egress_sha256: request.egress_sha256 } : {}),
     pack_dir: request.pack_dir ?? null,
     files: requestFiles,
@@ -1491,6 +1589,8 @@ export function verifyApprovalFile(
         approval_file: relApproval,
       });
     }
+    if (payload.production && sha256Json(payload.production) !== sha256Json(lockedDraft(film)))
+      throw notApproved('FINGERPRINT_MISMATCH', '开拍定稿变动，请用户重新确认', { gate: effectiveGate });
     if (effectiveGate === 'egress' && payload.egress_sha256 !== undefined &&
         payload.egress_sha256 !== sha256Json(egressRules(readFilm(dir)))) {
       throw notApproved('FINGERPRINT_MISMATCH', '外传规则已变化，请重新批准', { gate: effectiveGate });
@@ -1638,7 +1738,7 @@ export function findScopeCoverage(filmDir, { env = process.env, configPath, pubP
         blockers.push(entry);
         break;
       }
-      if (approvedScope) candidates.push({ ...entry, signedAtMs: signedAt });
+      if (approvedScope) candidates.push({ ...entry, start: base.payload.production && sha256Json(base.payload), signedAtMs: signedAt });
       break;
     }
   }
@@ -1652,7 +1752,7 @@ export function findScopeCoverage(filmDir, { env = process.env, configPath, pubP
   if (!newest.valid) {
     return notCovered(`最新的带范围批准 ${newest.gate}-v${newest.version} 验签不通过（${newest.reason}）`);
   }
-  if (newest.scope_sha256 !== scope) {
+  if (newest.scope_sha256 !== scope && !(newest.start && coversScope(dir, newest.start, scope))) {
     return notCovered(`最新的带范围批准 ${newest.gate}-v${newest.version} 签的范围是 ${newest.scope_sha256}`);
   }
   return {

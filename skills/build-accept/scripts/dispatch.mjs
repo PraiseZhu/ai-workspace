@@ -6,6 +6,8 @@
 // 用法：
 //   node skills/build-accept/scripts/dispatch.mjs [--dry-run] [--opus-quota-json <json>]
 //                                                 [--state-dir <目录>] [--owner <登录名>] [--project <号>]
+import { isKnownPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
+import { videoBatch } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -14,7 +16,7 @@ import { isMain, parseArgs } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue, readPrFileEntries, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseDeps, parseIssueRef, sectionText, splitSections, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
-import { read as readCharterApi } from '../../approve-exec/scripts/charter.mjs';
+import { authorizationFromBody, read as readCharterApi } from '../../approve-exec/scripts/charter.mjs';
 import { batchStatus, confirmedMerged } from '../../approve-exec/scripts/batch.mjs';
 import { linkedPulls, linkedPullsFromGraphql } from './accept.mjs';
 import { createPersonalBoardClient, OWNER as DEFAULT_OWNER, PROJECT_NUMBER as DEFAULT_PROJECT_NUMBER, readBoard } from './board-sync.mjs';
@@ -312,6 +314,16 @@ function isChildBoardItem(item) {
  * SC1 选候选纯函数（可注入 readCharter / readBatchStatus 做完整单测）。
  * 返回 { candidates, excluded, activeRoots, needs_format, needs_ui_mockup }。
  */
+// 固定规则版本分界，完整仓、浅克隆与安装副本使用同一时间。
+const AUTHORIZATION_EFFECTIVE = '2026-12-23T00:00:00Z';
+
+export function checkDispatchAuthorization(body, createdAt, effective = AUTHORIZATION_EFFECTIVE) {
+  if (authorizationFromBody(body)) return;
+  const cutoff = Date.parse(effective);
+  if (Date.parse(createdAt) < (Number.isFinite(cutoff) ? cutoff : Date.parse(AUTHORIZATION_EFFECTIVE))) return;
+  throw new Error('缺少有效的「授权单」段，请补齐开工卡确认的 entries 和开关');
+}
+
 export function selectCandidates(
   boardItems,
   {
@@ -1055,6 +1067,9 @@ export function formatDispatchSummary(report) {
     `本轮派发 ${report.toDispatch.length} 条${report.toDispatch.length ? `（${report.toDispatch.map((d) => d.ref).join('、')}）` : ''}`,
     `排队等待 ${report.queued.length} 条`,
   ];
+  for (const entry of report.excluded ?? []) {
+    if (entry.reason === 'authorization_unverified') parts.push(`${entry.ref} ${entry.detail}`);
+  }
   const needsFormat = Array.isArray(report.needs_format) ? report.needs_format : [];
   if (needsFormat.length > 0) {
     parts.push(`待补格式 ${needsFormat.length} 条（${needsFormat.map((n) => n.ref).join('、')}）`);
@@ -1224,12 +1239,24 @@ export function runDispatch({
   };
 
   const enrichedCandidates = selection.candidates.map((cand) => {
-    let extracted;
+    let extracted, root, children;
     try {
-      extracted = extractIssueScopesAndDeps(ghByOwner(cand.repo.split('/')[0]), cand.ref, { includeClosedChildren: false });
+      ({ root, children } = readRoot(ghByOwner(cand.repo.split('/')[0]), cand.ref));
+      extracted = extractScopesAndDepsFromRoot(root, children);
     } catch (error) {
       depLookupFailedByRef[cand.ref] = `读取候选范围/依赖失败：${error?.message ?? String(error)}`;
       return cand;
+    }
+    try {
+      if (videoBatch(root.issue.body, children.map(({issue}) => issue.body), root.repo)) {
+        if (isKnownPublicRepo(root.repo) || ghByOwner(root.repo.split('/')[0])(['api', 'repos/' + root.repo])?.private !== true)
+          throw new Error('视频只接已核实的私有仓');
+      }
+      checkDispatchAuthorization(root.issue.body, root.issue.created_at ?? cand.createdAt);
+    } catch (error) {
+      selection.excluded.push({ ref: cand.ref, title: cand.title, reason: 'authorization_unverified',
+        detail: error.message });
+      return null;
     }
     const mergedDeps = [...new Set([...(cand.dependencies ?? []), ...extracted.dependencies])];
     const candidateOpen = new Set();
@@ -1247,7 +1274,7 @@ export function runDispatch({
       dependencies: mergedDeps,
       openIssueRefs: candidateOpen,
     };
-  });
+  }).filter(Boolean);
 
   // 加载候选涉及仓库的仓库卡（热文件）与每仓合并口阀门①（按小写去重，保留原始大小写展示）
   const candidateRepos = new Map();

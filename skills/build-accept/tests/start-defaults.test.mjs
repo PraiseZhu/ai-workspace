@@ -91,7 +91,7 @@ test('#171 SC3 startRequest 与 parseBuildStart 联调：子 issue 数不改变�
   assert.equal(baseAllowed(parsed.charter, 'main'), true);
   assert.equal(baseAllowed(parsed.charter, 'integration/issue-89'), false);
 
-  // 传 --name 跳过读标题时，不再查询无消费者的子 issue 数
+  // 指定名称也要读取正文和子单，防止跨类型派发
   const threeWithName = mockGhFor(MIVO_NEW, 88, { subIssues: makeSubIssues(3) });
   const reqNamed = startRequest({
     root: `${MIVO_NEW}#88`,
@@ -103,7 +103,7 @@ test('#171 SC3 startRequest 与 parseBuildStart 联调：子 issue 数不改变�
     now: NOW,
   });
   assert.deepEqual(parseCharterFromMessage(reqNamed.message).merge.bases, ['main']);
-  assert.deepEqual(threeWithName.calls, []);
+  assert.deepEqual(threeWithName.calls, [`repos/${MIVO_NEW}/issues/88`, `repos/${MIVO_NEW}/issues/88/sub_issues?per_page=100`]);
 
   // 2 个子 issue → ['main']
   const two = mockGhFor(MIVO_NEW, 88, { subIssues: makeSubIssues(2) });
@@ -117,7 +117,7 @@ test('#171 SC3 startRequest 与 parseBuildStart 联调：子 issue 数不改变�
   });
   assert.deepEqual(parseCharterFromMessage(reqTwo.message).merge.bases, ['main']);
 
-  // 其他仓不查 sub_issues，直接返回 ['main']
+  // 其他仓也查 sub_issues，直接返回 ['main']
   const other = mockGhFor('PraiseZhu/ai-workspace', 143, { subIssues: makeSubIssues(6) });
   const reqOther = startRequest({
     root: 'PraiseZhu/ai-workspace#143',
@@ -128,16 +128,16 @@ test('#171 SC3 startRequest 与 parseBuildStart 联调：子 issue 数不改变�
     now: NOW,
   });
   assert.deepEqual(parseCharterFromMessage(reqOther.message).merge.bases, ['main']);
-  assert.deepEqual(other.calls, ['repos/PraiseZhu/ai-workspace/issues/143']);
+  assert.deepEqual(other.calls, ['repos/PraiseZhu/ai-workspace/issues/143', 'repos/PraiseZhu/ai-workspace/issues/143/sub_issues?per_page=100']);
 
-  // 总 issue 路径不读取无消费者的子 issue 列表
+  // 空列表仍保留总单模式
   const noSubIssueQuery = startRequest({
     root: `${MIVO_NEW}#88`,
     device: DEVICE,
     acceptor: ACCEPTOR,
     userWords: STANDING_AUTH_VERBATIM,
     rootTitle: '[总] 画布新能力',
-    gh: () => ({ message: 'Not Found' }),
+    gh: () => [],
     now: NOW,
   });
   assert.deepEqual(parseCharterFromMessage(noSubIssueQuery.message).merge.bases, ['main']);
@@ -192,7 +192,7 @@ test('#171 SC3 CLI 端到端：--gh-fixture 下新 Mivo 仓 3、5 子 issue 和�
     assert.deepEqual(five.merge.bases, ['main']);
 
     const oldMivo = run(`${MIVO_OLD}#303`, {
-      [`api repos/${MIVO_OLD}/issues/303`]: { title: '[总] 老仓多子项' },
+      [`api repos/${MIVO_OLD}/issues/303/sub_issues?per_page=100`]: [], [`api repos/${MIVO_OLD}/issues/303`]: { title: '[总] 老仓多子项' },
     });
     assert.deepEqual(oldMivo.merge.bases, ['main']);
   } finally {
@@ -334,9 +334,9 @@ test('#238 SC3：start.mjs 对新 Mivo 仓生成 prereview: off，其他仓（�
       assert.equal(res.status, 0, res.stderr);
       return parseCharterFromMessage(JSON.parse(res.stdout).message);
     };
-    assert.equal(run(`${MIVO_NEW}#401`, { [`api repos/${MIVO_NEW}/issues/401`]: { title: '[总] 新仓' } }).prereview, 'off');
-    assert.equal(run(`${MIVO_OLD}#402`, { [`api repos/${MIVO_OLD}/issues/402`]: { title: '[总] 老仓' } }).prereview, 'feature');
-    assert.equal(run('PraiseZhu/ai-workspace#403', { 'api repos/PraiseZhu/ai-workspace/issues/403': { title: '[总] 技能仓' } }).prereview, 'feature');
+    assert.equal(run(`${MIVO_NEW}#401`, { [`api repos/${MIVO_NEW}/issues/401/sub_issues?per_page=100`]: [], [`api repos/${MIVO_NEW}/issues/401`]: { title: '[总] 新仓' } }).prereview, 'off');
+    assert.equal(run(`${MIVO_OLD}#402`, { [`api repos/${MIVO_OLD}/issues/402/sub_issues?per_page=100`]: [], [`api repos/${MIVO_OLD}/issues/402`]: { title: '[总] 老仓' } }).prereview, 'feature');
+    assert.equal(run('PraiseZhu/ai-workspace#403', { 'api repos/PraiseZhu/ai-workspace/issues/403/sub_issues?per_page=100': [], 'api repos/PraiseZhu/ai-workspace/issues/403': { title: '[总] 技能仓' } }).prereview, 'feature');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -735,4 +735,63 @@ test('direct 仅本人的 followup_message 有范围文件对应的生效规则'
   });
   assert.match(run('PraiseZhu').followup_message, /AB-1/);
   assert.doesNotMatch(run('someone').followup_message, /AB-1/);
+});
+
+test('按所有子单首行选择主控，界面和混合用 Opus', () => {
+  for (const kind of ['逻辑', '界面', '混合']) {
+    const { gh } = mockGhFor(MIVO_NEW, 88, { subIssues: [{ body: '> 子 issue · 执行类型 逻辑' }, { body: `> 子 issue · 执行类型 ${kind} · 对应 1 个 PR` }] });
+    const req = startRequest({ root: `${MIVO_NEW}#88`, device: DEVICE, acceptor: ACCEPTOR,
+      userWords: STANDING_AUTH_VERBATIM, gh, now: NOW });
+    assert.equal(req.model_group, kind === '逻辑' ? 'praise-decide' : 'praise-decide-opus');
+  }
+});
+
+test('子单前置空白或注释不影响识别，未声明按混合处理', () => {
+  for (const [body, expected] of [
+    ['\n> 子 issue · 执行类型 界面', 'praise-decide-opus'],
+    ['<!-- 提示 -->\n> 子 issue · 执行类型 混合', 'praise-decide-opus'],
+    ['\n> 子 issue · 执行类型 后端', 'praise-decide'],
+    ['> 子 issue · 说明\n执行类型 逻辑', 'praise-decide-opus'],
+    ['> 子 issue · 执行类型 全栈', 'praise-decide-opus'],
+    [undefined, 'praise-decide-opus'],
+  ]) {
+    const { gh } = mockGhFor(MIVO_NEW, 88, { subIssues: [{ body }] });
+    const req = startRequest({ root: `${MIVO_NEW}#88`, device: DEVICE, acceptor: ACCEPTOR,
+      userWords: STANDING_AUTH_VERBATIM, gh, now: NOW });
+    assert.equal(req.model_group, expected);
+  }
+});
+
+test('私有视频总单只开视频主控', () => {
+  const gh = ([,path]) => path.includes('sub_issues') ? [{body:'> 子 issue · 执行类型 视频 · 分段'}] :
+    {title:'[总] 测试', body:'> 总 issue · 执行类型 视频 · 每段一单'};
+  const options = {root:'demo/film#1', device:DEVICE, acceptor:ACCEPTOR, userWords:'开拍', gh};
+  assert.equal(startRequest({...options,isPublic:false}).model_group,'video-lead');
+  assert.throws(() => startRequest({...options,isPublic:true}), /私有仓/);
+});
+
+test('视频派发不能由自定义名称、独立单或未知可见性绕过', () => {
+  const parent = '> 总 issue · 执行类型 视频';
+  const segment = {body:'> 子 issue · 执行类型 视频'};
+  const start = (body, children, metadata, title = '[总] 开拍测试') => startRequest({
+    root:'demo/film#1', device:DEVICE, acceptor:ACCEPTOR, userWords:'开拍', name:'试拍',
+    gh:([,path]) => path === 'repos/demo/film' ? metadata :
+      path.includes('sub_issues') ? children : {title,body},
+  });
+  assert.throws(() => start(parent, [], {private:true}), /视频/);
+  assert.throws(() => start(parent, [{body:'> 子 issue · 执行类型 逻辑'}], {private:true}), /视频/);
+  assert.throws(() => start('> 独立 issue · 执行类型 视频', [], {private:true}, '单独制作'), /视频/);
+  for (const meta of [undefined, {}, {private:false}, {private:'true'}])
+    assert.throws(() => start(parent, [segment], meta), /私有仓/);
+  assert.equal(start(parent, [segment], {private:true}).model_group, 'video-lead');
+});
+
+test('视频隔离：主控拒绝子单冒充总单和第二行隐藏的视频声明', () => {
+  const start = (parent, child) => startRequest({
+    root:'demo/film#1', device:DEVICE, acceptor:ACCEPTOR, userWords:'开拍', isPublic:false,
+    gh:([,path]) => path.includes('sub_issues') ? [{body:child}] : {title:'[总] 测试', body:parent},
+  });
+  const video = '> 总 issue · 执行类型 视频';
+  assert.throws(() => start(video,video), /视频/);
+  assert.throws(() => start('> 总 issue', '> 总 issue demo/film#1\n> 子 issue · 执行类型 视频'), /视频/);
 });

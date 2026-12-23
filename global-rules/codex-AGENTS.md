@@ -97,7 +97,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 ## 授权与执行
 
-- 授权边界见 `rules/autonomous-execution.md`。「接下来的 issue / 这些 PR」仅指当前任务范围内对象。
+- 按章程核对授权单，覆盖才放行并记条号。授权边界见 `rules/autonomous-execution.md`。「接下来的 issue / 这些 PR」仅指当前任务范围内对象。
 - **跳过门禁**：跳本地/仓库门禁（`PREFLIGHT_SKIP=1`、`--no-verify`、`SKIP_*`）须用户授权；无关固定失败先报用例与 main 证据等授权（PR 写明）。例外：`create-pr` 空提交占位推送（树同 main）用仓跳过开关。
 - **生产服务部署**：审查机、Mivo 服务器、合并伙伴换版/重启/改配置须用户当次点名。例外：BUILD 发出会话（lead/执行/直派）的 PR 过 lead 验收且有 CI 时，授权走仓库既有部署入口并取首轮真实运行证据，失败回滚报用户；无 CI 仓、admin 合并、跳过门禁、改 CI 仍须点名。「部署/同步五机 live」指 5 台个人设备同步。
 - **PC 定位保持关闭**：Windows PC（`praise-playstation`）定位服务、组策略、浏览器网页定位一律关闭；放宽或动 `\Praise\LocationLock` / `C:\ProgramData\LocationLock` 须用户当次点名授权。
@@ -111,7 +111,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 ## 委派
 
-按通道派工，用户点名优先（Worker/会话/定时均适用）。Claude 只给 BUILD 主会话和 lead（`praise-decide`）用。**全网底线**：`xd`（Cindy AI）严禁接 Claude；GPT/Gemini 主力走用户订阅（PC OpenAI / PC Antigravity）；`xd` 允许国模及经实测放行的非 Claude 模型（看图须过 `visionVerified`）；个人 Mac（M3 MAX / M4 PRO）照路由本机跑 `xd`。**四云底线**：四云仅 `SG-Google`（`praise-cloud-sg`）和 `SG-Cindy`（`cindy-sg-cindy`）跑 Cindy AI 国模与测试；`US-Google`（`praise-cloud`）专跑 Claude；`US-Linux`（`bwh-la`）专做 Wi-Fi 出口+Claude Pro 兜底（禁跑测试与 `xd` 国模）。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
+派工以点名为先。Claude 只给 BUILD 主会话和 lead（`praise-decide`、`praise-decide-opus`、`video-lead`）用。**全网底线**：`xd`（Cindy AI）严禁接 Claude；GPT 只走用户订阅，Gemini 主力走用户订阅（PC OpenAI / PC Antigravity）；`xd` 允许国模及经实测放行的非 Claude 模型（看图须过 `visionVerified`）；个人 Mac（M3 MAX / M4 PRO）照路由本机跑 `xd`。**四云底线**：四云仅 `SG-Google`（`praise-cloud-sg`）和 `SG-Cindy`（`cindy-sg-cindy`）跑 Cindy AI 国模与测试；`US-Google`（`praise-cloud`）专跑 Claude；`US-Linux`（`bwh-la`）专做 Wi-Fi 出口+Claude Pro 兜底（禁跑测试与 `xd` 国模）。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
 
 ## 自动化上线的完成证据
 
@@ -157,6 +157,8 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 - **已授权高影响动作通知**（须已有授权且门禁满足，输出一行后继续，不可替代批准）：功能分支破坏性 git（`reset --hard`/`branch -D`）→ `[NOTICE] 破坏性 git: <命令>`；工作区外读写（`~/.claude/` 外）→ `[NOTICE] 工作区外操作: <路径>`；删 10+ 文件 → `[NOTICE] 批量删除: <数量> 个文件`；全局安装依赖 → `[NOTICE] 全局安装: <包名>`。
 - PR 合并后按 cleanup-branch 自动删工作树及同仓本地、远端分支，须匹配已合 head SHA，排除默认、受保护及 main/master/release/*/integration/*。
 
+授权单缺失、失效或收回后逐项问。
+
 # 结论先行规则
 
 普通答复首段 1–3 句说清结果与需用户决策项；用户指定格式和机器协议优先。
@@ -196,19 +198,19 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
    | 角色 / 任务 | 路由 id |
    |---|---|
-   | 主控（lead）会话 | `praise-decide` |
-   | developer：写界面或混合 | `praise-write-ui` |
-   | developer：写逻辑 | `praise-write-logic` |
-   | developer：小改动（单文件几行、无新逻辑） | `praise-small-ui` / `praise-small-logic`（仅限临时小改 Worker 与运维修复员；批准执行会话按执行类型用写档，不降小档） |
-   | 微信、飞书交来的活 | `praise-im`（仅 Gemini 4 Neon，不可用报错不换模） |
+   | lead | 逻辑 `praise-decide`，含界面/混合 `praise-decide-opus` |
+   | 界面/混合 | `praise-write-ui` |
+   | 逻辑 | `praise-write-logic` |
+   | 小改 Worker/运维修复员（单文件几行无新逻辑，批准执行禁用） | `praise-small-ui` / `praise-small-logic` |
+   | 微信/飞书 | 仅 `praise-im`（Gemini 4 Neon），失败停 |
    | reviewer：日常审查 | `praise-review` |
    | reviewer：高风险审查（安全/权限/迁移/发布与合并/跨仓大改） | `praise-review-deep` |
-   | reviewer：轻审（边界见第 12 条） | `praise-review-light`（未同步时回退 `praise-review`，只能升不能降） |
-   | tester：e2e / 电脑操控手测（三平台） | `praise-e2e` / `praise-handtest`（同屏单发、限 15 分钟，见 `global-rules/testing-standard.md`） |
+   | reviewer：轻审 | `praise-review-light`，缺则升标准 |
+   | 测试/手测 | `praise-e2e` / `praise-handtest`（三平台同屏单发≤15分钟，见 `global-rules/testing-standard.md`） |
 
-   合并不派 Orca（按 `rules-lib/pr-discipline.md`「合并」）；无裁决档（争议由主控判）；不按主控引擎或作者换审查路由。
+   Neon 主控只派 `praise-write-gpt`，不可用换 Opus 主控。按实际回执派审及登记，同模型或同 harness 拦截。Antigravity 作者按表，Codex 作者审查加 `-agy`。争议主控判，合并不派 Orca（见 `rules-lib/pr-discipline.md`）。
 
-4. **视频工坊只用 `video-*`**（不与 PR 路由混用、不借 `praise-*`，细则见 `skills/video-studio/SKILL.md`「角色与路由约定」）。
+4. **视频工坊只用 `video-*`**（制作、验片、主控独立于 PR，Claude 仅限视频主控，细则见 `skills/video-studio/SKILL.md`「角色与路由约定」）。
 
 7. **Worker 权限**：一律 `bypassPermissions`，禁默认 `auto`；须显式调 `start_team({ worker_permission_mode: "bypassPermissions" })`（已是 Lead 也要传）。
 
@@ -218,7 +220,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 12. **准确度零下降红线与轻审边界**（2026-12-18 定）：`praise-review-light` 只承接零运行时风险的轻档 PR（纯普通文档、纯测试或 ≤30 行非可执行静态配置），凡涉及可执行源码、`SKILL.md`、`publish/**`、`sync/**` 或安全/权限/迁移/发布/CI 一律走 `praise-review` 或 `praise-review-deep`（只能升不能降）；主力开发路由（`praise-write-ui` / `praise-write-logic` / `praise-small-ui` / `praise-small-logic` / `praise-im`）、标准强审（`praise-review`）与高风险深审（`praise-review-deep` 守死 `xhigh`）的主力强模型绝不降档、不换成轻量国产模型；`praise-decide` 默认 `xhigh`（其中 Opus 来源 `high`）。
 
-13. **Claude 只给 BUILD 主会话和 lead（`praise-decide`）用**；其余派工、定时任务、其他伙伴和 GitHub 跟进均不用 Claude，后备模型也遵守这条限制。四云底线见 `CLAUDE.md`「委派」。
+13. Claude 只给 BUILD 主会话和 lead（`praise-decide`、`praise-decide-opus`、`video-lead`）用。主控留 30%，BUILD（`praise-build`）不限。其他路由含备用禁用 Claude。
 
 # 输出语言规则
 

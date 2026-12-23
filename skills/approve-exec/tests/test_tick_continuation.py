@@ -1502,5 +1502,159 @@ class TickTest(unittest.TestCase):
         self.assertEqual(summary_p["lead_unreachable"][0]["error"], "NO_LEAD_SESSION")
 
 
+class HealthTest(unittest.TestCase):
+    setUp = TickTest.setUp
+    def test_consecutive(self):
+        class Host(FakeClient):
+            def call(self, method, params):
+                super().call(method, params)
+                return {"ok": True, "target_session_id": params.get("target_session_id", "probe")}
+        client = Host()
+        job = {"address": "s", "role": "lead", "build": "build", "ref": "app/a#1", "expected": True}
+        for i, phase in enumerate(["idle", "errored", "running", "errored", "errored", "errored", "errored", None]):
+            now = NOW + i * 300
+            self.assertEqual(tick.watch_sessions(client, [job], self.dir, now, SELF_DEVICE), 1)
+            batch = json.loads((self.dir / "session-health.json").read_text())["s"]["batch"]
+            digest = dict(ok=True, session_id="s", pinned=True, queued_count=0, queue_paused=False)
+            if phase:
+                digest["phase"] = phase
+            else:
+                digest["archived"] = True
+            plan = tick.health_reply(self.dir, batch, {"s": digest}, now + 1)
+            if i in (0, 1, 3, 4):
+                self.assertEqual(plan[0]["action"], "resume")
+                tick.health_reply(self.dir, batch, {"s": {"ack": "resume", "ok": True}}, now + 2)
+            else:
+                self.assertFalse(plan)
+        self.assertEqual(sum(c.get("title") == "对账会话状态检查" for c in client.calls), 8)
+        alerts = [c for c in client.calls if c.get("target_session_id") == "build"]
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("置顶", alerts[0]["message"])
+
+    def test_late_clock_and_broken_probe(self):
+        data = result(self.two)
+        data["runs"][0]["watch"] = [{"address": "s", "role": "lead", "build": "build", "ref": ROOT_REF}]
+        with patch.object(tick.time, "time", side_effect=[NOW, NOW + 400]):
+            tick.run_once(client=FakeClient({None: "OFFLINE"}), mode="ring", directory=self.dir, reconcile=lambda: data)
+        self.assertTrue(json.loads((self.dir / "doorbell.json").read_text()))
+        self.assertEqual(json.loads((self.dir / "session-health.json").read_text())["s"]["at"], NOW + 400)
+
+    def test_health(self):
+        class Host(FakeClient):
+            def call(self, method, params):
+                super().call(method, params)
+                return {"target_session_id": params.get("target_session_id", "probe")}
+        client = Host()
+        job = {"address": "s11", "role": "owner", "build": "build", "ref": "repo/a#1", "expected": True}
+        def check(i):
+            now = NOW + 300 * i
+            tick.watch_sessions(client, [job, job], self.dir, now, SELF_DEVICE)
+            batch = json.loads((self.dir / "session-health.json").read_text())["s11"]["batch"]
+            return lambda answer: tick.health_reply(self.dir, batch, {"s11": answer}, now + 1)
+        failure = {"ok": True, "session_id": "s11", "phase": "errored", "queued_count": 0, "queue_paused": False}
+        for i, expected in enumerate(["resume", "resume", "replace"]):
+            reply = check(i)
+            self.assertEqual(reply(failure)[0]["action"], expected)
+            self.assertEqual(reply(failure), [])
+            reply({"ack": expected, "ok": True, "successor": "next"})
+        check(3)
+        check(4)
+        self.assertEqual(len(client.calls), 4)
+        self.assertEqual(client.calls[-1]["target_session_id"], "build")
+        self.assertIn("next", client.calls[-1]["message"])
+
+
+    def test_health_corruption_and_delivery(self):
+        from unittest.mock import Mock
+        path = self.dir / "session-health.json"
+        for raw in ("{", "[]", "null"):
+            path.write_text(raw)
+            tick.health_step(self.dir, lambda state: self.assertEqual(state, {}))
+            self.assertEqual(json.loads(path.read_text()), {})
+        self.assertEqual(len(list(self.dir.glob("*.corrupt-*"))), 3)
+        self.assertIn("会话状态损坏", (self.dir / "due-log.jsonl").read_text())
+        item = dict(job=dict(role="lead", build="build", ref="a"), batch="b", at=10, alert="fault")
+        client = Mock()
+        for final in (dict(target_session_id="build"), dict(code="DELIVERY_UNKNOWN", ok=False)):
+            path.write_text(json.dumps({"s": item}))
+            client.call.side_effect = [OSError(), {"ok": False}, {"ok": True},
+                                       {"target_session_id": "build", "session_id": "wrong"}, final]
+            for i in range(5):
+                tick.watch_sessions(client, [], self.dir, 10+i, "here")
+                self.assertEqual("alert" in json.loads(path.read_text())["s"], i < 4 or final.get("ok") is False)
+
+
+    def test_old_delivery_cannot_confirm_new_alert(self):
+        from unittest.mock import Mock
+        path = self.dir / "session-health.json"
+        job = dict(role="lead", build="build", ref="sample")
+        item = dict(job=job, at=0, batch="b", pending="replace", alert="old")
+        path.write_text(json.dumps({"s": item}))
+        client = Mock()
+        def deliver(method, payload):
+            tick.health_reply(self.dir, "b", {"s": dict(ack="replace", ok=True, successor="next")}, 1)
+            return dict(target_session_id="build")
+        client.call.side_effect = deliver
+        tick.watch_sessions(client, [], self.dir, 0, "here")
+        self.assertIn("next", json.loads(path.read_text())["s"]["alert"])
+        tick.watch_sessions(client, [], self.dir, 2, "here")
+        first, second = [call.args[1] for call in client.call.call_args_list]
+        self.assertNotEqual(first["idempotency_key"], second["idempotency_key"])
+        self.assertNotIn("alert", json.loads(path.read_text())["s"])
+
+    def test_health_callbacks(self):
+        from unittest.mock import Mock, patch
+        client = Mock()
+        client.call.return_value = dict(target_session_id="probe")
+        job = dict(address="s", device="here", role="lead", build="build", ref="a", expected=True)
+        path = self.dir / "session-health.json"
+        def state():
+            return json.loads(path.read_text())["s"]
+        def check(t, phase):
+            self.assertEqual(tick.watch_sessions(client, [dict(job, ref="z", expected=False), job],
+                                                 self.dir, t, "here"), 1)
+            digest = dict(session_id="s", ok=True, phase=phase, queued_count=0, queue_paused=False,
+                          suggested_route=True)
+            plan = tick.health_reply(self.dir, state()["batch"], {"s": digest}, t+1)[0]
+            self.assertIn("z", plan["context"])
+            return plan["action"]
+        def ack(t, **kw):
+            tick.health_reply(self.dir, state()["batch"], {"s": kw}, t)
+        self.assertEqual(check(0, "errored"), "resume")
+        ack(2, ack="resume", ok=True)
+        self.assertFalse(state().get("idleSent"))
+        self.assertEqual(check(200, "idle"), "resume")
+        ack(202, ack="resume", status="skipped", reason="running")
+        self.assertTrue({"pending", "blocked", "alert"}.isdisjoint(state()))
+        self.assertIn("skipped", (self.dir / "due-log.jsonl").read_text())
+        self.assertEqual(check(400, "usage-limit"), "switch")
+        ack(402, ack="switch", ok=False, retryable=True)
+        self.assertEqual(check(600, "usage-limit"), "switch")
+        ack(602, ack="switch", ok=False)
+        self.assertTrue(state()["blocked"])
+        path.write_text(json.dumps({"s": dict(at=0, batch="b", job=job, pending="replace")}))
+        ack(410, ack="replace", ok=True, successor="next")
+        self.assertIn("next", state()["alert"])
+        items = {k: dict(batch="b", at=0, job=dict(job, session=k), awaiting=True) for k in ("s", "t")}
+        path.write_text(json.dumps(items))
+        with patch.object(tick.subprocess, "run", side_effect=[Mock(stdout="resume"), OSError()]):
+            plans = tick.health_reply(self.dir, "b", {"s": {"phase":"idle"}, "t": {}}, 1)
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(state()["pending"], "resume")
+
+
+    def test_failed_wake_still_checks_and_watch_error_isolated(self):
+        from unittest.mock import Mock
+        data = result(self.two)
+        data["runs"][0]["watch"] = [dict(address="s11", role="owner", ref="a")]
+        client = Mock()
+        client.call.side_effect = lambda method, params: ({"ok": False} if params.get("target_session_id")
+                                                          else {"target_session_id": "probe"})
+        def run():
+            return tick.run_once(client=client, reconcile=lambda: data, directory=self.dir, now=NOW, mode="ring")
+        self.assertEqual(run()["watch"], 1)
+        with patch.object(tick, "watch_sessions", side_effect=OSError()):
+            self.assertEqual(run()["watch_error"], "OSError")
+
 if __name__ == "__main__":
     unittest.main()

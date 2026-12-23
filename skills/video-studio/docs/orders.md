@@ -1,5 +1,9 @@
 # 下单门禁、只追加账本与来路审计
 
+## 开拍后按单记账
+
+新 g0 生效后，order check 的 unlimited 为 true，剩余额度为 null，仍记录用量并核对批准副本和模型。下单前查同一单号和去重键。返修用 `order add --defect <问题> --method <做法>`，同一镜头同一问题连续两次未解决须改做法或换模型。以下有限额度规则仅用于旧批准。
+
 模块文件：`scripts/lib/orders.mjs`、`scripts/lib/audit.mjs`、`scripts/commands/{order,audit,import}.mjs`。
 
 ## `orders.jsonl` 只追加协议
@@ -96,3 +100,11 @@ vs.mjs qc-program --film <片> --shot S02 --video shots/S02/v1/clip.trim-f0-f49.
 
 - `vs.mjs audit --film <目录>`：扫描 `shots/` 目录并列出所有查不到合法来路的文件；存在未知来路文件时返回退出码 `2`。
 - `vs.mjs audit --film <目录> --sha <sha256或文件>`：沿 `input_sha` 回溯完整来路链并打印（例如 `gen → polish_sunburst → upscale_4k`）；查不到时返回退出码 `3`（`NO_LINEAGE`）。裁出的派生片段打印为 `… → upscale_4k → video → trim`，`--json` 的 `chain` 里 `trim` 节点带原视频单号和 `trim` 明细（裁剪起止帧、原片段 sha256），上一节点就是原视频单交回的片段。
+
+## 分段草稿与升档
+
+以下命令在 vs.mjs 后使用，均带 `--film <目录>`。使用当前片子唯一的共享账本。下单前锁定单号，先登记，确认本次登记成功才调用平台一次。下单号作为幂等标识，平台另返任务号时保留映射。网络超时先按原号查单，禁止直接重投。异常中断的锁由主控核对在途记录后解除。
+
+1. 新片视频按前述门禁 `order add --step video --segment 1 --resolution 480p`，提交平台也指定草稿 480P。帧率跟模型。收取用 order collect，短镜头先按契约裁帧。
+2. `assemble --board <定稿版本目录> --segment 1` 按定稿镜头顺序生成预览。按 accept.md 直接发一张卡。主控从本人私聊实际回复提取 role=user、message_id、segment（字符串）、card、decision（通过或要改），用 `order reply --reply <回复.json>` 登记。要改时 redo 仅列指出的本段镜头号，未点名先明确镜头，不整段重做。使用新版本和缺陷、做法重出这些镜头，其他草稿复用，重新拼段送卡。
+3. 对账用 `order remind --draft <草稿号>`，非空时发送一次提醒。到期重出。确认后 `order upgrade --draft <草稿号> --order <新单号>`，平台只提交输出的 payload，不另传时长、内容或分辨率。收取核对 1080P 和一帧误差，再独立验片。

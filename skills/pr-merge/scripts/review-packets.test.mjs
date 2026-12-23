@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildPackets, CINDY_RULE, createGhRunner, main, readPr } from './review-packets.mjs'
 
+const AGY = { harness: 'acp', model: 'gemini-4-neon' }
+const AUTHOR = JSON.stringify({ ok: true, session_id: 'author', current_route: AGY })
 const HEAD = 'a'.repeat(40)
 const PREV = 'b'.repeat(40)
 const fakeGh = (head = HEAD, pages = [[]]) => (args) => {
@@ -18,7 +20,7 @@ const fakeGh = (head = HEAD, pages = [[]]) => (args) => {
 }
 
 test('取现 head 和任务 issue，两份包都带固定口径', () => {
-  const out = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: fakeGh() })
+  const out = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: fakeGh() })
   assert.equal(out.head, HEAD)
   assert.equal(out.issue, 'PraiseZhu/panoptes#292')
   for (const p of [out.review, out.e2e]) {
@@ -35,15 +37,15 @@ test('取现 head 和任务 issue，两份包都带固定口径', () => {
 
 test('复审带上轮 head、上轮问题和已裁定不修', () => {
   const files = { f: '1. prretro 缺指纹', s: 'rollback 证据可手写' }
-  const out = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299', '--prev-head', PREV, '--prev-findings', 'f', '--settled', 's'], { gh: fakeGh(), read: (k) => files[k] })
+  const out = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299', '--prev-head', PREV, '--prev-findings', 'f', '--settled', 's'], { gh: fakeGh(), read: (k) => files[k] })
   assert.match(out.review, /取代你针对 bbbbbbbb/)
   assert.match(out.review, /prretro 缺指纹/)
   assert.match(out.e2e, /本轮不要再报：\nrollback 证据可手写/)
 })
 
 test('head 读不到或 prev-head 不是 40 位就拒绝', () => {
-  assert.throws(() => main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: fakeGh('xyz') }), /读不到/)
-  assert.throws(() => main(['--repo', 'PraiseZhu/panoptes', '--pr', '299', '--prev-head', 'abc'], { gh: fakeGh() }), /40 位/)
+  assert.throws(() => main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: fakeGh('xyz') }), /读不到/)
+  assert.throws(() => main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299', '--prev-head', 'abc'], { gh: fakeGh() }), /40 位/)
 })
 
 const fakeRepoGh = (repo, pr, { head = HEAD, base = 'main', title = 't', body = `任务 issue：${repo}#1`, pages = [[]], checkRuns = [] } = {}) => (args) => {
@@ -60,7 +62,7 @@ const fakeRepoGh = (repo, pr, { head = HEAD, base = 'main', title = 't', body = 
 }
 
 test('#134 SC1：PraiseZhu/ai-workspace 的 e2e 派工包在 PR 工作树跑自身 workbench-graybox.mjs（--kind ai-workspace），原样贴 JSON 并保留 SC 演示', () => {
-  const out = main(['--repo', 'PraiseZhu/ai-workspace', '--pr', '149'], { gh: fakeRepoGh('PraiseZhu/ai-workspace', 149) })
+  const out = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/ai-workspace', '--pr', '149'], { gh: fakeRepoGh('PraiseZhu/ai-workspace', 149) })
   assert.match(out.e2e, /\(cd \.worktrees\/test\/e2e-149 && timeout 300 node "\$HOME\/.agents\/skills\/pr-merge\/scripts\/run-graybox\.mjs" scripts\/e2e\/workbench-graybox\.mjs --repo-dir \. --kind ai-workspace --json\)/)
   assert.match(out.e2e, /启动器缺失或隔离失败时停止并报告，禁止回退到直接运行灰盒脚本/)
   assert.match(out.e2e, /原样贴 JSON 和退出码，不做判断/)
@@ -68,17 +70,17 @@ test('#134 SC1：PraiseZhu/ai-workspace 的 e2e 派工包在 PR 工作树跑自�
   assert.doesNotMatch(out.e2e, /Project ClaudeHome/)
   assert.doesNotMatch(out.review, /workbench-graybox\.mjs/)
 
-  const nonMain = main(['--repo', 'PraiseZhu/ai-workspace', '--pr', '149'], { gh: fakeRepoGh('PraiseZhu/ai-workspace', 149, { base: 'release/v1' }) })
+  const nonMain = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/ai-workspace', '--pr', '149'], { gh: fakeRepoGh('PraiseZhu/ai-workspace', 149, { base: 'release/v1' }) })
   assert.match(nonMain.e2e, /--kind ai-workspace --base "origin\/release\/v1" --json/)
 })
 
 test('#242：技能并入工作台仓后，旧技能仓不再带灰盒命令（PR 已不再开到那里）', () => {
-  const out = main(['--repo', 'PraiseZhu/project-skills', '--pr', '134'], { gh: fakeRepoGh('PraiseZhu/project-skills', 134) })
+  const out = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/project-skills', '--pr', '134'], { gh: fakeRepoGh('PraiseZhu/project-skills', 134) })
   assert.doesNotMatch(out.e2e, /workbench-graybox\.mjs/)
 })
 
 test('#134 SC1：非工作台仓（xindong/cindy-mivo-plugin）的 e2e 派工包与 main 版逐字相同', () => {
-  const out = main(['--repo', 'xindong/cindy-mivo-plugin', '--pr', '42'], {
+  const out = main(['--author-digest', AUTHOR, '--repo', 'xindong/cindy-mivo-plugin', '--pr', '42'], {
     gh: fakeRepoGh('xindong/cindy-mivo-plugin', 42, { body: '任务 issue：xindong/cindy-mivo-plugin#40' }),
   })
   const expectedE2e = [
@@ -94,7 +96,7 @@ test('#134 SC1：非工作台仓（xindong/cindy-mivo-plugin）的 e2e 派工包
 })
 
 test('#134 P2 修复：小写 --repo（praisezhu/ai-workspace）仍带灰盒命令', () => {
-  const aiOut = main(['--repo', 'praisezhu/ai-workspace', '--pr', '149'], { gh: fakeRepoGh('praisezhu/ai-workspace', 149) })
+  const aiOut = main(['--author-digest', AUTHOR, '--repo', 'praisezhu/ai-workspace', '--pr', '149'], { gh: fakeRepoGh('praisezhu/ai-workspace', 149) })
   assert.match(aiOut.e2e, /\(cd \.worktrees\/test\/e2e-149 && timeout 300 node "\$HOME\/.agents\/skills\/pr-merge\/scripts\/run-graybox\.mjs" scripts\/e2e\/workbench-graybox\.mjs --repo-dir \. --kind ai-workspace --json\)/)
   assert.match(aiOut.e2e, /原样贴 JSON 和退出码，不做判断/)
   assert.doesNotMatch(aiOut.review, /workbench-graybox\.mjs/)
@@ -172,8 +174,8 @@ test('#314 SC3：2 页改动文件、高风险文件只在第 2 页时返回 pra
     requestedPages.push(page)
     return JSON.stringify(page === 1 ? page1 : page === 2 ? page2 : [])
   }
-  const plainOut = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: fakeGh(HEAD, [[{ filename: 'src/plain.mjs' }]]) })
-  const pagedOut = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh })
+  const plainOut = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: fakeGh(HEAD, [[{ filename: 'src/plain.mjs' }]]) })
+  const pagedOut = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh })
 
   assert.deepEqual(requestedPages, [1, 2])
   assert.equal(plainOut.review_route, 'praise-review')
@@ -227,7 +229,7 @@ test('#314 复审 P1：createGhRunner 传递 64 MiB maxBuffer，避免大 PR /fi
 })
 
 test('#314 边界：重命名文件的 previous_filename 纳入风险判定；文件列表非数组时报错不降档', () => {
-  const renamedOut = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+  const renamedOut = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
     gh: fakeGh(HEAD, [[{ filename: 'docs/notes.md', previous_filename: 'sync/old-fleet.mjs', status: 'renamed' }]]),
   })
   assert.equal(renamedOut.review_route, 'praise-review-deep')
@@ -240,11 +242,11 @@ test('#314 边界：重命名文件的 previous_filename 纳入风险判定；�
     }
     return JSON.stringify({ message: 'Not Found' })
   }
-  assert.throws(() => main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: badGh }), /不是数组/)
+  assert.throws(() => main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: badGh }), /不是数组/)
 })
 
 test('SC2：轻档输出 review_tier/e2e_mode，并在路由未配置时显式回退', () => {
-  const out = buildPackets({
+  const out = buildPackets({ author: AGY,
     repo: 'PraiseZhu/panoptes',
     number: 299,
     issue: 'PraiseZhu/panoptes#1',
@@ -261,7 +263,7 @@ test('SC2：轻档输出 review_tier/e2e_mode，并在路由未配置时显式�
   assert.equal(out.review_route_note, undefined)
   assert.equal(out.e2e_mode, 'required')
 
-  const withCi = buildPackets({
+  const withCi = buildPackets({ author: AGY,
     repo: 'PraiseZhu/panoptes',
     number: 299,
     issue: 'PraiseZhu/panoptes#1',
@@ -280,7 +282,7 @@ test('SC2：轻档输出 review_tier/e2e_mode，并在路由未配置时显式�
     ['src/plain.mjs', 'standard'],
     ['sync/apply-model-groups.mjs', 'deep'],
   ]) {
-    const execWithCi = buildPackets({
+    const execWithCi = buildPackets({ author: AGY,
       repo: 'PraiseZhu/panoptes',
       number: 299,
       issue: 'PraiseZhu/panoptes#1',
@@ -296,7 +298,7 @@ test('SC2：轻档输出 review_tier/e2e_mode，并在路由未配置时显式�
     assert.equal(execWithCi.e2e_mode, 'required')
   }
 
-  const fallback = buildPackets({
+  const fallback = buildPackets({ author: AGY,
     repo: 'PraiseZhu/panoptes',
     number: 299,
     issue: 'PraiseZhu/panoptes#1',
@@ -317,7 +319,7 @@ test('SC2：ci-sufficient 只在轻档且 GitHub 当前 head 的全部自动化 
     { name: 'local-review', app: { id: 5356740 }, status: 'queued', conclusion: null },
     { name: 'project-checks', status: 'completed', conclusion: 'success' },
   ]
-  const green = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+  const green = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
     gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
       pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
       checkRuns: greenRuns,
@@ -330,7 +332,7 @@ test('SC2：ci-sufficient 只在轻档且 GitHub 当前 head 的全部自动化 
     ['src/plain.mjs', 'standard'],
     ['sync/apply-model-groups.mjs', 'deep'],
   ]) {
-    const execGreen = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    const execGreen = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
       gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
         pages: [[{ filename, additions: 4, deletions: 1, changes: 5 }]],
         checkRuns: greenRuns,
@@ -341,7 +343,7 @@ test('SC2：ci-sufficient 只在轻档且 GitHub 当前 head 的全部自动化 
   }
 
   // 无 CI 仓或仅有 local-review（含 completed/success）必须返回 required
-  const noCi = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+  const noCi = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
     gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
       pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
       checkRuns: [],
@@ -349,7 +351,7 @@ test('SC2：ci-sufficient 只在轻档且 GitHub 当前 head 的全部自动化 
   })
   assert.equal(noCi.e2e_mode, 'required')
 
-  const onlyLocalReview = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+  const onlyLocalReview = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
     gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
       pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
       checkRuns: [{ name: 'local-review', app: { id: 5356740 }, status: 'completed', conclusion: 'success' }],
@@ -358,7 +360,7 @@ test('SC2：ci-sufficient 只在轻档且 GitHub 当前 head 的全部自动化 
   assert.equal(onlyLocalReview.e2e_mode, 'required')
 
   // 混合检查：1 条 success + 1 条 failure 或 in_progress 必须返回 required
-  const mixedFailure = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+  const mixedFailure = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
     gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
       pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
       checkRuns: [
@@ -369,7 +371,7 @@ test('SC2：ci-sufficient 只在轻档且 GitHub 当前 head 的全部自动化 
   })
   assert.equal(mixedFailure.e2e_mode, 'required')
 
-  const mixedPending = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+  const mixedPending = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
     gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
       pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
       checkRuns: [
@@ -380,7 +382,7 @@ test('SC2：ci-sufficient 只在轻档且 GitHub 当前 head 的全部自动化 
   })
   assert.equal(mixedPending.e2e_mode, 'required')
 
-  const pending = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+  const pending = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
     gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
       pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
       checkRuns: [{ status: 'in_progress', conclusion: null }],
@@ -388,7 +390,7 @@ test('SC2：ci-sufficient 只在轻档且 GitHub 当前 head 的全部自动化 
   })
   assert.equal(pending.e2e_mode, 'required')
 
-  const skippedOnly = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+  const skippedOnly = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
     gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
       pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]],
       checkRuns: [{ name: 'docs-only', status: 'completed', conclusion: 'skipped' }],
@@ -398,14 +400,14 @@ test('SC2：ci-sufficient 只在轻档且 GitHub 当前 head 的全部自动化 
 })
 
 test('边界：静态配置重命名保留 previous_filename 变更行数，防止丢行数或误降档', () => {
-  const smallRename = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+  const smallRename = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
     gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
       pages: [[{ filename: 'docs/notes.md', previous_filename: 'config-data/old.yml', status: 'renamed', additions: 3, deletions: 2, changes: 5 }]],
     }),
   })
   assert.equal(smallRename.review_tier, 'light')
 
-  const largeRename = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+  const largeRename = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
     gh: fakeRepoGh('PraiseZhu/panoptes', 299, {
       pages: [[{ filename: 'docs/notes.md', previous_filename: 'config-data/old.yml', status: 'renamed', additions: 20, deletions: 15, changes: 35 }]],
     }),
@@ -420,14 +422,14 @@ test('SC2：轻审路由读取运行时 model-groups.json，而不是仓内源�
   const previous = process.env.CINDY_MODEL_GROUPS_FILE
   process.env.CINDY_MODEL_GROUPS_FILE = file
   try {
-    const out = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    const out = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
       gh: fakeRepoGh('PraiseZhu/panoptes', 299, { pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]] }),
     })
     assert.equal(out.review_route, 'praise-review-light')
     assert.equal(out.review_route_note, undefined)
 
     writeFileSync(file, JSON.stringify({ routes: [{ id: 'praise-review' }] }))
-    const fallback = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    const fallback = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
       gh: fakeRepoGh('PraiseZhu/panoptes', 299, { pages: [[{ filename: 'docs/notes.md', additions: 4, deletions: 1, changes: 5 }]] }),
     })
     assert.equal(fallback.review_route, 'praise-review')
@@ -439,8 +441,8 @@ test('SC2：轻审路由读取运行时 model-groups.json，而不是仓内源�
 })
 
 test('#368 SC1：灰盒与非灰盒两种 e2e 派工包都禁止退出或重启 Cindy、禁止在 Cindy 窗口按 Escape；单审包不带', () => {
-  const graybox = main(['--repo', 'PraiseZhu/ai-workspace', '--pr', '149'], { gh: fakeRepoGh('PraiseZhu/ai-workspace', 149) })
-  const plain = main(['--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: fakeGh() })
+  const graybox = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/ai-workspace', '--pr', '149'], { gh: fakeRepoGh('PraiseZhu/ai-workspace', 149) })
+  const plain = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], { gh: fakeGh() })
   assert.match(graybox.e2e, /workbench-graybox\.mjs/)
   assert.doesNotMatch(plain.e2e, /workbench-graybox\.mjs/)
   for (const out of [graybox, plain]) {
@@ -456,7 +458,7 @@ test('#368 SC1：灰盒与非灰盒两种 e2e 派工包都禁止退出或重启 
 
 test('#420 工作台两份派活说明绑定当前 head 和角色，测试员收到完整灰盒命令与宿主保护', () => {
   const repo = 'PraiseZhu/ai-workspace'
-  const out = main(['--repo', repo, '--pr', '149', '--prev-head', PREV], { gh: fakeRepoGh(repo, 149) })
+  const out = main(['--author-digest', AUTHOR, '--repo', repo, '--pr', '149', '--prev-head', PREV], { gh: fakeRepoGh(repo, 149) })
   for (const [role, packet] of [['reviewer', out.review], ['tester', out.e2e]]) {
     assert.ok(packet.includes(`head ${HEAD}`))
     assert.equal(packet.split('\n').at(-1), `local-review ${role} ${HEAD} success P0=0 P1=0 P2=0`)
@@ -464,4 +466,20 @@ test('#420 工作台两份派活说明绑定当前 head 和角色，测试员收
   }
   assert.ok(out.e2e.includes('(cd .worktrees/test/e2e-149 && timeout 300 node "$HOME/.agents/skills/pr-merge/scripts/run-graybox.mjs" scripts/e2e/workbench-graybox.mjs --repo-dir . --kind ai-workspace --json)'))
   assert.match(out.e2e, /不退出、不重启 Cindy/)
+})
+
+test('按实际作者换边，缺失、无法识别或型号不符时不派', () => {
+  const args = ['--repo', 'PraiseZhu/panoptes', '--pr', '299']
+  const run = current_route => main([...args, '--author-digest',
+    JSON.stringify({ ok: true, session_id: 'author', current_route })], { gh: fakeGh(HEAD, [[{ filename: 'src/a.mjs' }]]) })
+  assert.equal(run({ harness: 'codex', model: 'gpt-6.3-astra' }).review_route, 'praise-review-agy')
+  assert.equal(run(AGY).review_route, 'praise-review')
+  for (const harness of ['acp', 'cc', 'claude-code']) {
+    assert.equal(run({ harness, model: 'claude-opus-5-5' }).review_route, 'praise-review')
+  }
+  assert.equal(run({ harness: 'pi', model: 'deepseek/deepseek-v4.1-flash' }).review_route, 'praise-review')
+  assert.equal(run({ harness: 'pi', model: 'openai/gpt-6.3-astra' }).review_route, 'praise-review-agy')
+  for (const route of [null, {}, { harness: 'acp' }, { ...AGY, harness: 'codex' }]) {
+    assert.throws(() => run(route), /get_task_digest/)
+  }
 })

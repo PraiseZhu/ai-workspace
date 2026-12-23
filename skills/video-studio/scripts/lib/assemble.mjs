@@ -1,5 +1,7 @@
+import { checkedFile } from './assets.mjs';
+import { readOrders, appendOrderRecord } from './audit.mjs';
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, readdirSync, linkSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { readFilm, readJsonFile, readShots, sha256File, toPosixRel } from './film.mjs';
 import { countPassthroughFrames, probeMedia, runFfmpegCommand } from './frames.mjs';
@@ -700,4 +702,86 @@ export function assembleFilm({
     check_file: checkOutPath,
     assemble_check: assembleCheck,
   };
+}
+
+// 分段预览只从当前草稿回执取片，按已定分镜顺序拼接。
+export async function previewSegment(dir, board, segment) {
+  const { run: checkBoard } = await import('../../../film-board/scripts/lib/flow.mjs');
+  checkedFile(dir, 'orders.jsonl');
+  checkedFile(board, 'approved.json');
+  checkedFile(board, 'pick.json');
+  checkedFile(board, 'board/board.json');
+  for (const name of readdirSync(join(board, 'board'))) checkedFile(board, 'board/' + name);
+  try { checkBoard('check', board); }
+  catch { throw new VsError(2, 'INVALID_BOARD', '请核对分镜及批准记录'); }
+  function requirePreview(ok, message) {
+    if (!ok) throw new VsError(2, 'INVALID_PREVIEW', message);
+  }
+  const approved = readJsonFile(join(board, 'approved.json'));
+  const group = approved.segments.data[Number(segment) - 1];
+  requirePreview(group && /^[1-9]\d*$/.test(segment), '分段编号无效');
+  const rows = readOrders(dir);
+  const images = [];
+  const drafts = [];
+  const inputs = [];
+  const filters = [];
+  let size;
+  for (const shot of group.ids) {
+    const draft = rows.findLast(r => r.type === 'order' && r.phase === 'draft' && r.shot === shot);
+    requirePreview(draft && draft.segment === segment, '缺少本段草稿 ' + shot);
+    const receipt = rows.findLast(r => ['collect', 'trim'].includes(r.type) && r.source === 'trim' && r.order_id === draft.order_id)
+      ?? rows.find(r => r.type === 'collect' && r.order_id === draft.order_id);
+    const file = receipt?.files?.[0];
+    const path = checkedFile(dir, file?.path);
+    requirePreview(sha256File(path) === file.sha256, '草稿未收取或已变更');
+    if (!size) {
+      const { video } = probeMedia(path);
+      requirePreview(video?.display_width && video.display_height, '草稿缺视频轨');
+      size = [video.display_width, video.display_height].map(n => Math.ceil(n / 2) * 2);
+    }
+    inputs.push('-i', path);
+    const index = drafts.length;
+    // 按显示比例（含像素宽高比）缩放，转为方形像素后再补边。
+    const [w, h] = size;
+    const width = `max(2,round(min(${w},${h}*dar)/2)*2)`;
+    const height = `max(2,round(min(${h},${w}/dar)/2)*2)`;
+    filters.push(`[${index}:v:0]setpts=PTS-STARTPTS,scale='${width}':'${height}',setsar=1,` +
+      `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:black[v${index}]`);
+    drafts.push(draft.order_id);
+    const frame = approved.frames.data.find(f => f.id === shot);
+    images.push(...frame.images);
+  }
+  const card = randomBytes(16).toString('hex');
+  const video = checkedFile(dir, 'preview-' + card + '.mp4', { optional: true });
+  const concat = drafts.map((_, i) => '[v' + i + ']').join('') + 'concat=n=' + drafts.length + ':v=1:a=0[out]';
+  // 编码和复制都可能先写出半个文件再失败。只把校验过的文件发布到片子目录。
+  const staging = mkdtempSync(join(dir, '.preview-'));
+  const created = [];
+  try {
+    const stagedVideo = join(staging, basename(video));
+    runFfmpegCommand('ffmpeg', ['-v','error','-n',...inputs,'-filter_complex',[...filters,concat].join(';'),
+      '-map','[out]','-c:v','libx264','-pix_fmt','yuv420p',stagedVideo]);
+    const preview = {type:'preview', card, segment, drafts, video:basename(video), sha256:sha256File(stagedVideo),
+      images:images.map((image, index) => {
+        const source = checkedFile(join(board, 'board'), image.file);
+        const file = 'preview-' + card + '-' + index + extname(image.file);
+        const target = join(staging, file);
+        copyFileSync(source, target, constants.COPYFILE_EXCL);
+        requirePreview(sha256File(target) === image.sha256, '分镜已变更');
+        return { file, sha256: image.sha256 };
+      })};
+    for (const name of [preview.video, ...preview.images.map(image => image.file)]) {
+      const target = checkedFile(dir, name, { optional: true });
+      // 同一文件系统内排他创建，遇到同名旧文件时不覆盖也不回滚它。
+      linkSync(join(staging, name), target);
+      created.push(target);
+    }
+    rmSync(staging, { recursive: true });
+    appendOrderRecord(dir, preview);
+    return preview;
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true });
+    for (const path of created) rmSync(path, { force: true });
+    throw error;
+  }
 }

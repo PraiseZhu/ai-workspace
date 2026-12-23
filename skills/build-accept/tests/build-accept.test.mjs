@@ -79,7 +79,7 @@ function github({
       '',
     ].join('\r\n'),
   };
-  const child = { number: 11, state: childState, body: '', repository_url: url };
+  const child = { number: 11, state: childState, body: '> 子 issue · 执行类型 逻辑', repository_url: url };
   const pull = {
     event: 'cross-referenced',
     source: { issue: { body: reference ?? '任务 issue：xindong/example#11', pull_request: { url: `${url}/pulls/12` } } },
@@ -128,6 +128,18 @@ const needsUser = (id) => ({ id, result: '人工手测', evidence: '在 macOS �
 const judgment = (gh, sc) => withCloseout({ revision: inspect(gh, root).revision, sc });
 const writes = (calls) => calls.filter(([method]) => method !== 'GET');
 
+test('授权单入口拒绝损坏和重复段，保留合法授权', () => {
+  const valid = '\n## 授权单\n{"entries":[]}';
+  const request = extra => {
+    const f = github();
+    f.issue.body += extra;
+    return startRequest({ root, device, acceptor: address, userWords: words, gh: f.gh, now });
+  };
+  assert.match(request(valid).message, /"authorization":/);
+  for (const bad of ['\n## 授权单\n{', '\n## 授权单\n{}', valid + valid])
+    assert.throws(() => request(bad), /授权单/);
+});
+
 test('SC1 开工参数精确匹配三行消息和 lead 标题，缺任一输入时 CLI 退出 2', () => {
   const f = github();
   assert.deepEqual(startRequest({ root, device, acceptor: address, userWords: words, gh: f.gh, now }), {
@@ -149,7 +161,7 @@ test('SC1 开工参数精确匹配三行消息和 lead 标题，缺任一输入�
   const dir = mkdtempSync(join(tmpdir(), 'build-accept-start-'));
   try {
     const fixturePath = join(dir, 'gh.json');
-    writeFileSync(fixturePath, JSON.stringify({ [`api ${rootPath}`]: { title: '[总] 画布丢失彻底修复：兼容旧数据（含回滚）' } }));
+    writeFileSync(fixturePath, JSON.stringify({ [`api ${rootPath}/sub_issues?per_page=100`]: [], [`api ${rootPath}`]: { title: '[总] 画布丢失彻底修复：兼容旧数据（含回滚）' } }));
     const script = fileURLToPath(new URL('../scripts/start.mjs', import.meta.url));
     const flags = [[root], ['--device', device], ['--acceptor-session', address], ['--user-words', words]];
     const call = (groups, extra = []) => spawnSync(
@@ -172,60 +184,60 @@ test('SC1 开工参数精确匹配三行消息和 lead 标题，缺任一输入�
 
 // PraiseZhu/ai-workspace#102：M3 MAX 不支持跨电脑新建带路由时，BUILD 改在本机新建
 test('开工参数 --device local 时不带 device，保留标题、路由和消息；其他非法值仍退出 2', () => {
-  const local = startRequest({ root, device: 'local', acceptor: address, userWords: words, rootTitle: title, now });
+  const local = startRequest({ childCount: 0, root, device: 'local', acceptor: address, userWords: words, rootTitle: title, now });
   assert.deepEqual(Object.keys(local), ['title', 'model_group', 'message', 'pin_action']);
   assert.equal(local.title, 'lead-试跑丨1205');
   assert.equal(local.model_group, 'praise-decide');
-  assert.equal(local.message, startRequest({ root, device, acceptor: address, userWords: words, rootTitle: title, now }).message);
+  assert.equal(local.message, startRequest({ childCount: 0, root, device, acceptor: address, userWords: words, rootTitle: title, now }).message);
   for (const bad of ['LOCAL', 'm3max', 'a'.repeat(63)]) {
-    assert.throws(() => startRequest({ root, device: bad, acceptor: address, userWords: words, rootTitle: title, now }), /--device/);
+    assert.throws(() => startRequest({ childCount: 0, root, device: bad, acceptor: address, userWords: words, rootTitle: title, now }), /--device/);
   }
 });
 
 test('#124 SC1/SC3 lead 标题按 Asia/Shanghai 跨零点、提不出退出 2 并提示 --name、--name 可覆盖且文档同步', () => {
   // Asia/Shanghai 跨零点边界：UTC 15:59:59 仍是当天，UTC 16:00:00 已是次日；跨年同理
   assert.equal(
-    startRequest({ root, device, acceptor: address, userWords: words, rootTitle: '[总] 画布丢失彻底修复', now: '2026-12-07T15:59:59Z' }).title,
+    startRequest({ childCount: 0, root, device, acceptor: address, userWords: words, rootTitle: '[总] 画布丢失彻底修复', now: '2026-12-07T15:59:59Z' }).title,
     'lead-画布丢失彻底修复丨1207',
   );
   assert.equal(
-    startRequest({ root, device, acceptor: address, userWords: words, rootTitle: '[总] 画布丢失彻底修复', now: '2026-12-07T16:00:00Z' }).title,
+    startRequest({ childCount: 0, root, device, acceptor: address, userWords: words, rootTitle: '[总] 画布丢失彻底修复', now: '2026-12-07T16:00:00Z' }).title,
     'lead-画布丢失彻底修复丨1208',
   );
   assert.equal(
-    startRequest({ root, device, acceptor: address, userWords: words, rootTitle: '【总】画布丢失彻底修复（补充）：细节', now: '2026-12-31T16:00:00Z' }).title,
+    startRequest({ childCount: 0, root, device, acceptor: address, userWords: words, rootTitle: '【总】画布丢失彻底修复（补充）：细节', now: '2026-12-31T16:00:00Z' }).title,
     'lead-画布丢失彻底修复丨0101',
   );
 
-  // CLI 夹具验证：提不出短名退出码 2 并提示 --name；传 --name 可直接覆盖（无需读 gh）；非法 --name 同样退出 2
+  // CLI 夹具验证：提不出短名退出码 2 并提示 --name；传 --name 可覆盖标题；非法 --name 同样退出 2
   const dir = mkdtempSync(join(tmpdir(), 'build-accept-title-'));
   try {
     const script = fileURLToPath(new URL('../scripts/start.mjs', import.meta.url));
     const base = [script, root, '--device', device, '--acceptor-session', address, '--user-words', words];
+    const fixturePath = join(dir, 'bad.json');
     for (const [badTitle, pattern] of [
       ['[总] refactor auth flow', /没有中文.*--name/],
       ['[总] 这是一个明显超过十四个字的总需求功能标题', /超过 14 个.*--name/],
       ['[总] 含丨的标题', /含「丨」或换行.*--name/],
       ['[总] #10 以井号开头', /以 # 开头.*--name/],
     ]) {
-      const fixturePath = join(dir, 'bad.json');
-      writeFileSync(fixturePath, JSON.stringify({ [`api ${rootPath}`]: { title: badTitle } }));
+      writeFileSync(fixturePath, JSON.stringify({ [`api ${rootPath}/sub_issues?per_page=100`]: [], [`api ${rootPath}`]: { title: badTitle } }));
       const res = spawnSync(process.execPath, [...base, '--gh-fixture', fixturePath, '--now', '2026-12-07T16:00:00Z'], { encoding: 'utf8' });
       assert.equal(res.status, 2, `${badTitle}: ${res.stderr}`);
       assert.equal(res.stdout, '');
       assert.match(res.stderr, pattern);
     }
-    // --name 覆盖（不传 --gh-fixture、不读 GitHub 也能成功）
-    const overridden = spawnSync(process.execPath, [...base, '--name', '画布丢失修复', '--now', '2026-12-07T16:00:00Z'], { encoding: 'utf8' });
+    // --name 覆盖（仍需查子单）
+    const overridden = spawnSync(process.execPath, [...base, '--gh-fixture', fixturePath, '--name', '画布丢失修复', '--now', '2026-12-07T16:00:00Z'], { encoding: 'utf8' });
     assert.equal(overridden.status, 0, overridden.stderr);
     assert.equal(JSON.parse(overridden.stdout).title, 'lead-画布丢失修复丨1208');
     // 跨零点前 1 秒的 CLI 验证
-    const beforeMidnight = spawnSync(process.execPath, [...base, '--name', '画布丢失修复', '--now', '2026-12-07T15:59:59Z'], { encoding: 'utf8' });
+    const beforeMidnight = spawnSync(process.execPath, [...base, '--gh-fixture', fixturePath, '--name', '画布丢失修复', '--now', '2026-12-07T15:59:59Z'], { encoding: 'utf8' });
     assert.equal(beforeMidnight.status, 0, beforeMidnight.stderr);
     assert.equal(JSON.parse(beforeMidnight.stdout).title, 'lead-画布丢失修复丨1207');
     // 非法 --name 退出码 2
     for (const badName of ['', 'english-only', '超过十四个字的中文名称会在这里被拒绝', '含丨名称', '#12-前缀']) {
-      const res = spawnSync(process.execPath, [...base, '--name', badName, '--now', '2026-12-07T16:00:00Z'], { encoding: 'utf8' });
+      const res = spawnSync(process.execPath, [...base, '--gh-fixture', fixturePath, '--name', badName, '--now', '2026-12-07T16:00:00Z'], { encoding: 'utf8' });
       assert.equal(res.status, 2, `${badName}: ${res.stderr}`);
       assert.equal(res.stdout, '');
       assert.match(res.stderr, /--name/);
@@ -240,7 +252,7 @@ test('#124 SC1/SC3 lead 标题按 Asia/Shanghai 跨零点、提不出退出 2 �
     'lead-<总 issue 功能名>丨<MMDD>',
     'Asia/Shanghai',
     '--name "<不超过 14 个字的中文短名>"',
-    '输出中的 `title` 与智能路由 `model_group: "praise-decide"`',
+    '有界面或混合子单用 `praise-decide-opus`',
     '走同一个 `scripts/start.mjs`，同样原样传入 `title`',
   ]) {
     assert.ok(skill.includes(must), `build-accept SKILL.md 缺少「${must}」`);
@@ -1017,6 +1029,7 @@ test('#126 SC1 lead 自动置顶、换 lead 先取消旧置顶、关总 issue �
 
   // startRequest 带 --project 与 --replace-lead 时输出 project_path 和 pin_action.unpin_previous_lead
   const replaced = startRequest({
+    childCount: 0,
     root,
     device,
     acceptor: address,
@@ -1037,20 +1050,23 @@ test('#126 SC1 lead 自动置顶、换 lead 先取消旧置顶、关总 issue �
   // 非法 --project / --replace-lead 拒绝
   for (const badProject of ['', '   ', 'relative/project']) {
     assert.throws(
-      () => startRequest({ root, device, acceptor: address, userWords: words, project: badProject, rootTitle: title, now }),
+      () => startRequest({ childCount: 0, root, device, acceptor: address, userWords: words, project: badProject, rootTitle: title, now }),
       /--project/,
     );
   }
   for (const badLead of ['', 'lead-only', `${'g'.repeat(64)}::lead-1`, `${'a'.repeat(63)}::lead-1`]) {
     assert.throws(
-      () => startRequest({ root, device, acceptor: address, userWords: words, replaceLead: badLead, rootTitle: title, now }),
+      () => startRequest({ childCount: 0, root, device, acceptor: address, userWords: words, replaceLead: badLead, rootTitle: title, now }),
       /--replace-lead/,
     );
   }
 
   // CLI 透传 --project 与 --replace-lead，非法参数退出 2
   const script = fileURLToPath(new URL('../scripts/start.mjs', import.meta.url));
-  const baseArgs = [script, root, '--device', device, '--acceptor-session', address, '--user-words', words, '--name', '试跑', '--now', now];
+  const fixtureDir = mkdtempSync(join(tmpdir(), 'lead-subs-'));
+  const subPath = join(fixtureDir, 'subs.json');
+  writeFileSync(subPath, JSON.stringify({ [`api ${rootPath}`]: {title,body:""}, [`api ${rootPath}/sub_issues?per_page=100`]: [] }));
+  const baseArgs = [script, root, '--gh-fixture', subPath, '--device', device, '--acceptor-session', address, '--user-words', words, '--name', '试跑', '--now', now];
   const cliOk = spawnSync(process.execPath, [...baseArgs, '--project', projectPath, '--replace-lead', oldLead], { encoding: 'utf8' });
   assert.equal(cliOk.status, 0, cliOk.stderr);
   const parsed = JSON.parse(cliOk.stdout);
@@ -1067,6 +1083,7 @@ test('#126 SC1 lead 自动置顶、换 lead 先取消旧置顶、关总 issue �
     assert.equal(cliBad.stdout, '');
   }
 
+  rmSync(fixtureDir, { recursive: true, force: true });
   // accept.mjs --apply 通过关总 issue（含已关闭重试）输出 lead_cleanup；未通过或待人工手测时不输出 lead_cleanup
   const charterBody = `<!-- approve-exec:charter v1 ${JSON.stringify({
     schema: 'approve-exec/charter@1', merge: { auto_request: true, bases: ['main'] }, conflict: { same_file: 'serial' },
@@ -2613,7 +2630,7 @@ test('#233 SC3：check-pr --stage merge 与 accept.mjs auditMergedPrs 对同一�
       if (key.startsWith(`api repos/${repo}/issues/11/comments`)) return comments;
       throw new Error(`unexpected gh call: ${key}`);
     };
-    const mergeOk = checkPr({ gh, checks: () => ({ status: 0, stdout: '[]' }), ref: item, pr, stage: 'merge' }).ok;
+    const mergeOk = checkPr({ gh, checks: () => [{ name: 'unit', bucket: 'pass' }], ref: item, pr, stage: 'merge' }).ok;
     const auditOk = auditMergedPrs(
       { comments: [] },
       [{ item, ref: `${repo}#${pr}`, head: currentHead }],
@@ -2743,7 +2760,7 @@ test('#238 SC2：accept.mjs 事后核查与 check-pr --stage merge 对新 Mivo �
       }
       throw new Error(`unexpected audit gh call: ${key}`);
     };
-    const mergeRes = checkPr({ gh: mergeGh, checks: () => ({ status: 0, stdout: '[]' }), ref: item, pr, stage: 'merge' });
+    const mergeRes = checkPr({ gh: mergeGh, checks: () => [{ name: 'unit', bucket: 'pass' }], ref: item, pr, stage: 'merge' });
     const auditProblems = auditMergedPrs(
       { comments: [] },
       [{ item, ref: `${tc.repo}#${pr}`, head: currentHead }],
@@ -2881,4 +2898,77 @@ test('#393 SC3：BUILD 工作台真实写法回放不因证据文字格式被拦
   ]), f.writer);
   assert.equal(out.state, 'closed');
   assert.equal(inspected.sc[1].layer, 'cindy-mac');
+});
+
+import { resolveRequestedPermissions } from '../../approve-exec/scripts/lib/app-token.mjs';
+import { finalVideo } from '../scripts/accept.mjs';
+import { createHash as hashVideo } from 'node:crypto';
+test('终验过才送，用户通过后上传私有附件并下载验算', t => {
+  const dir = mkdtempSync(join(tmpdir(),'film-'));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const file = join(dir,'demo.mp4');
+  writeFileSync(file,'sample');
+  const sha256 = hashVideo('sha256').update('sample').digest('hex');
+  const input = {repo:'sample/demo',file,sha256,tag:'demo',verdict:{role:'BUILD',result:'pass',sha256}};
+  assert.throws(() => finalVideo({...input,verdict:null}));
+  const privateRepo = () => 'PRIVATE';
+  assert(finalVideo(input, privateRepo).send);
+  for (const repo of ['../..', './foo', 'foo/..', 'foo/.', '../foo'])
+    assert.throws(() => finalVideo({...input, repo}, assert.fail), /私有仓/);
+  assert.throws(() => finalVideo(input, () => 'PUBLIC'), /私有仓/);
+  writeFileSync(file, 'changed');
+  assert.throws(() => finalVideo(input, privateRepo), /原片已变更/);
+  writeFileSync(file, 'sample');
+  input.delivery = {ok:true,sha256};
+  assert.throws(() => finalVideo(input, privateRepo),/用户确认/);
+  input.reply = {role:'user',message_id:'demo',decision:'通过',sha256};
+  const gh = ([cmd,action]) => cmd === 'repo' ? 'PRIVATE' : action === 'view' ? '{"assets":[]}' : 'sample';
+  assert(finalVideo(input,gh).close);
+  const f = github();
+  const header = '> 总 issue · 执行类型 视频\n';
+  f.issue.body = header + f.issue.body;
+  const video = { ...input, repo: root.split('#')[0] };
+  const calls = [];
+  const client = args => {
+    if (!['repo', 'release'].includes(args[0])) return f.gh(args);
+    calls.push(args[1]);
+    return gh(args);
+  };
+  const submit = () => apply(client, root, { ...judgment(f.gh, [pass('SC1'), pass('SC2')]), video }, f.writer);
+  f.issue.body = header + f.issue.body;
+  assert.throws(submit, /多个声明/);
+  assert.deepEqual(writes(f.calls), []);
+  f.issue.body = f.issue.body.slice(header.length);
+  const limited = args => {
+    if (args[1] === 'upload') return resolveRequestedPermissions('PraiseBuild', { write: true, permissions: { contents: 'write' } });
+    return gh(args);
+  };
+  const pending = apply(f.gh, root, { ...judgment(f.gh, [pass('SC1'), pass('SC2')]), video }, f.writer, limited);
+  assert.deepEqual(pending.upload_required, { repo: video.repo, tag: 'demo', asset: 'demo.mp4', sha256 });
+  assert.equal(pending.close, false);
+  assert.deepEqual(writes(f.calls), []);
+  const uploaded = args => args[0] === 'release' && args[1] === 'view' ? { assets: [{ name: 'demo.mp4' }] } : limited(args);
+  assert.equal(finalVideo(video, uploaded).close, true);
+  const out = submit();
+  assert.equal(out.state, 'closed');
+  assert.deepEqual(calls, ['view', 'view', 'upload', 'download']);
+  assert.deepEqual(out.archive, { tag: 'demo', asset: 'demo.mp4', sha256 });
+  assert.ok(writes(f.calls)[0][2].body.includes('tag=demo asset=demo.mp4 SHA256=' + sha256));
+  const publicRepo = args => args[0] === 'repo' ? 'PUBLIC' : gh(args);
+  assert.throws(() => finalVideo(input,publicRepo),/只允许私有仓/);
+  assert.throws(() => finalVideo({...input,tag:undefined},gh),/只允许私有仓/);
+  assert.throws(() => finalVideo({...input,delivery:{ok:'false',sha256}},gh),/等待成片/);
+  const bad = join(dir,'-bad.mp4');
+  writeFileSync(bad,'sample');
+  assert.throws(() => finalVideo({...input,file:bad},gh),/安全的附件名/);
+  assert.throws(() => finalVideo(input,args=>args[1]==='download'?'other':gh(args)),/校验/);
+});
+
+test('视频终验缺收尾或验收失败时不访问发布附件', () => {
+  const f = github();
+  f.issue.body = '> 总 issue · 执行类型 视频\n' + f.issue.body;
+  const video = {repo:'xindong/example'};
+  assert(apply(f.gh,root,{video},f.writer).migration_required);
+  const input = {...judgment(f.gh,[pass('SC1'),fail('SC2')]),video};
+  assert.equal(apply(f.gh,root,input,f.writer).state,'open');
 });

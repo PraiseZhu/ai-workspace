@@ -1,6 +1,6 @@
 ---
 name: build-accept
-description: BUILD：收「批准执行 <总 issue>」开 lead；看板「补格式」「补界面稿」补正文/出稿；处理 lead 交接/点名/范围变更/事故、Mivo main 变红、「[部署漂移]」与存量扫描；修复员会话收到「批准执行对账：疏通」或「批准执行对账：上报」消息时按「会话看护」疏通或转发（「视频对账：疏通」「视频对账：上报」同）；收「视频开工」「[视频] …」开导演会话并走关卡归档。
+description: BUILD：收「批准执行 <总 issue>」开 lead；看板「补格式」「补界面稿」补正文/出稿；处理 lead 交接/点名/范围变更/事故、Mivo main 变红、「[部署漂移]」与存量扫描；修复员会话收到「批准执行对账：疏通」或「批准执行对账：上报」消息时按「会话看护」疏通或转发（「视频对账：疏通」「视频对账：上报」同）；收「视频开工」「[视频] …」开视频主控并终验成片。
 ---
 
 # BUILD 总 issue 验收
@@ -10,7 +10,7 @@ description: BUILD：收「批准执行 <总 issue>」开 lead；看板「补格
 | 前缀 | 处理方式 |
 |---|---|
 | `[批准执行] 交接验收` | 按总 issue 验收流程核对全部子 issue 和收尾证据 |
-| `[批准执行] 需要用户点名` | 汇总选项后向用户请求当次授权 |
+| `[批准执行] 需要用户点名` | 先对授权单，未覆盖再汇总选项向用户请求当次授权 |
 | `[批准执行] 改总 issue 范围` | BUILD 自己定，写进决策表并通知 lead；含改 CI、跳过门禁、admin 合并的才请用户点名 |
 | `[批准执行] 事故或卡住` | 记录事故或阻塞，推动 lead 恢复 |
 
@@ -18,7 +18,7 @@ description: BUILD：收「批准执行 <总 issue>」开 lead；看板「补格
 
 1. 开 lead 前先跑 `node skills/approve-exec/scripts/batch.mjs status --issue <总 issue>`，逐条看 `wait_hints`。原样回补补上「回补：」标记，改版本号或更新说明改为并行开发、上游先合。必须等的在依赖括号里写明原因，记变更后复查。提示本身不改变派发状态。将用户给的号解析成 `owner/repo#号`，在 GitHub 确认为总 issue。开 lead 或直派独立执行会话前，先核对入口 issue（总 issue 含其样式/交互档子 issue）是否已有 PraiseZhu 的首行「确认 v<N>」评论而决策表（总 issue「决策」表）或「待定问题」的「已定」（子 issue / 独立 issue）还没记；有就先补一行「确认界面稿 v<N>（评论链接）」再派。
 2. 用 `list_machines` 按名字找 M3 MAX，取其 `deviceId`。用同一列表取 BUILD 的设备 ID，拼接当前会话 ID，得到 `deviceId::会话 id`。再在目标电脑用 `list_projects` 查目标仓已登记且未隐藏的项目路径（没有或 `hidden: true` 先 `create_project` 登记或恢复）。
-3. 向 `scripts/start.mjs` 提供总 issue、用户原话、`--device <M3 MAX 的 deviceId>`、BUILD 会话地址和 `--project <目标仓项目路径>`（换 lead 时另传 `--replace-lead <旧 lead 的 deviceId::sessionId>`）。总 issue 脚本自动读标题并生成 `lead-<总 issue 功能名>丨<MMDD>`。独立 issue 直接传 `--kind <界面|逻辑|混合>`，脚本按 GitHub 子 issue 数选择 direct 模式和执行路由，必要时用 `--name "<不超过 14 个字的中文短名>"` 重跑。总 issue 使用 `model_group: "praise-decide"`，独立 issue 使用 `praise-write-logic` 或 `praise-write-ui`。输出中的 `title` 与智能路由 `model_group: "praise-decide"` 在总 issue 模式下保持原协议。M3 MAX 离线或路由失败时按现有规则用 `--device local` 回退本机创建。按对应模式把 `title`、`device`、`project_path`、`message` 原样传入 `send_to_session`，不额外传 `agent_kind`、`model`、`provider_id` 或 `provider_device_id`，并按 `pin_action` 处理置顶。投递结果不明时先查会话是否已创建。独立 issue 输出带 `followup_message`（目标仓仓库卡）时，在第一条开工消息送达、拿到新建会话地址后，把 `followup_message` 原样作为第二条消息发给同一会话（不拼进第一条 4 行开工消息）。
+3. 向 `scripts/start.mjs` 提供总 issue、用户原话、`--device <M3 MAX 的 deviceId>`、BUILD 会话地址和 `--project <目标仓项目路径>`（换 lead 时另传 `--replace-lead <旧 lead 的 deviceId::sessionId>`）。总 issue 脚本自动读标题并生成 `lead-<总 issue 功能名>丨<MMDD>`。独立 issue 直接传 `--kind <界面|逻辑|混合>`，脚本按 GitHub 子 issue 数选择 direct 模式和执行路由，必要时用 `--name "<不超过 14 个字的中文短名>"` 重跑。总单有界面或混合子单用 `praise-decide-opus`，全逻辑用 `praise-decide`，独立 issue 使用 `praise-write-logic` 或 `praise-write-ui`。脚本把正文已确认的授权单原样写入章程 authorization（含独立单），发出前核对。视频总单使用 video-lead，主控若为 Neon 须换 Opus 5.6 再派视频段。原样使用输出的 `model_group`。派子单前用 `get_task_digest` 取主控回执给 `batch.mjs brief --lead-digest <JSON>`，仅保留 ok、session_id 和 current_route 的 harness、model。主控实际为 Neon 时，确认 GPT 订阅可用才传 `--gpt-available yes`，只能派 `praise-write-gpt`。订阅不可用或派发失败则换 Opus 5.6 主控，核实回执后再派。M3 MAX 离线或路由失败时按现有规则用 `--device local` 回退本机创建。按对应模式把 `title`、`device`、`project_path`、`message` 原样传入 `send_to_session`，不额外传 `agent_kind`、`model`、`provider_id` 或 `provider_device_id`，并按 `pin_action` 处理置顶。投递结果不明时先查会话是否已创建。独立 issue 输出带 `followup_message`（目标仓仓库卡）时，在第一条开工消息送达、拿到新建会话地址后，把 `followup_message` 原样作为第二条消息发给同一会话（不拼进第一条 4 行开工消息）。
 4. 核对新建回执里的会话 ID 与 `project_path`（与请求的 `project_path` 不一致时按派发失败处理，先归档再重派）。随后按 `start.mjs` 输出的 `pin_action` 执行置顶（2026-12-08 用户定）：
    - 换 lead（`pin_action.unpin_previous_lead` 非空）时，先调 `cindy_helper` 的 `unpin_sessions` 取消旧 lead 置顶（若 `<deviceId>` 是 BUILD 本机 `deviceId`，去掉 `<deviceId>::` 前缀传裸 `<sessionId>`；跨电脑传 `<deviceId>::<sessionId>`）；
    - `pin_action.pin_new_lead` 为 `true` 时再对新 lead 调 `cindy_helper` 的 `pin_sessions` 置顶，并用 `get_task_digest` 回读确认 `pinned === true`（跨电脑新建传 `<deviceId>::<sessionId>`；`--device local` 本机新建直接传裸 `target_session_id`，不拼本机 `deviceId::`）；`pin_action.pin_new_lead` 为 `false` 时（独立 issue 执行会话）不置顶；
@@ -72,7 +72,7 @@ BUILD 直派的任何会话（`start.mjs` 开的 lead / direct 会话、`main-re
 BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四种固定消息后，按消息范围处理；涉及 `admin`、跳过门禁、改 CI 或登录、建令牌、付费时，只向用户请求当次授权。lead 负责子 issue 的裁决、合并和执行会话回报，BUILD 只在总 issue 交接后验收整体结果。
 
 1. **核对 `[批准执行] 交接验收`**：确认对应入口 issue 章程由本 BUILD 发起，按验收总 issue流程核对全部子 issue、SC和收尾证据。
-2. **处理 `[批准执行] 需要用户点名`**：核对 lead 提供的问题、选项、推荐与依据，涉及 admin 合并、跳过门禁、改 CI、登录、建令牌或付费时向用户请求当次授权。
+2. **处理 `[批准执行] 需要用户点名`**：先读最新章程逐条核实授权单，已覆盖的告知主控照单做并记条号。未覆盖才核对 lead 提供的问题、选项、推荐与依据，涉及 admin 合并、跳过门禁、改 CI、登录、建令牌或付费时向用户请求当次授权。
 3. **处理 `[批准执行] 改总 issue 范围`**：核对范围或验收标准变更，BUILD 自己定，写进决策表并通知 lead；含改 CI、跳过门禁、admin 合并的才请用户点名。
 4. **处理 `[批准执行] 事故或卡住`**：记录事故或阻塞，核对恢复动作，必要时按开工步骤重建 lead，并在三行开工消息末尾附上修复要求。第二行是 `推送放行 <owner/repo> <分支> <40 位 head>` 时，BUILD 按 `rules-lib/pr-discipline.md`「公开仓开 PR 与写评论」做公开仓发布前评估，核对该 head，结论写进 issue 评论并回给发消息的会话。
 
@@ -80,9 +80,13 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
 
 1. 收到交接或存量扫描提醒后，运行 `accept.mjs <总 issue>`（也接受 BUILD 开出的独立 issue，按无子 issue、PR 直接挂在根上收集事实）。读子 issue、漏挂子 issue（`unlinked_children`）、PR、交接评论和每条 SC。还有子 issue、漏挂子 issue 或关联 PR 打开时，记为未就绪，等待完成；`unlinked_children` 非空时提醒 lead 把这些漏挂的 issue 挂成总 issue 的 GitHub 子 issue。
 2. **回查本 run 自动化残留（2026-12-07 用户定，不计入不通过次数）**：核对运行报告和交接消息是否附有「自动化删除清单」（含 id + 名称 + 设备，或显式 0 条确认）；报告里没有删除清单就直接退回 lead 补齐，不运行 `--apply` 记不通过。再按运行报告里的会话 ID（lead 与全部执行会话）和本 run PR 链接，在 M3 MAX、M4 PRO 两台电脑各跑 `schedule_list`（`device=<对应 deviceId>`、`compact=true`、不按状态筛，含 `paused` / `expired`；按每个会话 ID 用 `targetSessionId` 查、按每个 PR 链接用 `query` 查；排除两条共用的「PR 推进 · 批准执行对账 · M3 MAX / M4 PRO」和 BUILD 会话自己的定时任务）。仍有残留就列出残留 id、名称和设备退回 lead 删除并回查，同样不计入不通过次数。退回给 lead（或 direct 会话）的消息里原样带上重交说明：「补证写进 issue 评论，再只发一条 `[批准执行] 交接验收 · 第 N 次 <ref>` 重交；不发没带 4 种前缀的消息，每次退回后只发这一条」。
-3. 逐条核实证据，把判定写入 [结果 JSON](README.md#验收)。交接提供核查线索，BUILD 亲自判断达成条件。真机层（`cindy-mac`、`cindy-windows`、`cindy-linux`）只要 SC 原文未标明「证据：看画面」且证据来自自动化运行结果（如同步管家报告、送测脚本命令与退出码、`local-review` 的 e2e 证据，或界面档真机项 `real-compare.mjs` 退出码 0 且对应状态全部 `pass`），在结果行补上 `"evidence_kind": "auto"` 和非空 `"evidence_source"` 按证据直接判「通过」或「不通过」；只有判据要人看画面的真机项、界面档三层比对结果「请人看」（`status: "review"`，见 `global-rules/real-device-check.md`）的真机项和 `paid` 层记为待人工手测。需等上线后由 BUILD 自己核对的验收项（如观察期统计、等下一个总 issue 跑完，且不属 `paid` 或「看画面」），记为 `"result": "上线后核"`，该行必须同时提供非空 `check_at`（ISO 日期或日期时间，最晚为本次判定后 7 天）、`check_how`（怎么核）和 `rehearse_how`（没有真实样本时可直接执行的步骤和判据）。到期就核，有真实样本就核样本，没有就当场演练。只有演练也做不了时才可顺延一次，写明原因和新时间，最长 3 天。第二次到期仍做不了，列给用户决定免核还是补演练手段。
+3. 逐条核实证据，把判定写入 [结果 JSON](README.md#验收)。交接提供核查线索，BUILD 亲自判断达成条件。真机层（`cindy-mac`、`cindy-windows`、`cindy-linux`）只要 SC 原文未标明「证据：看画面」且证据来自自动化运行结果（如同步管家报告、送测脚本命令与退出码、`local-review` 的 e2e 证据，或界面档真机项 `real-compare.mjs` 退出码 0 且对应状态全部 `pass`），在结果行补上 `"evidence_kind": "auto"` 和非空 `"evidence_source"` 按证据直接判「通过」或「不通过」。按 `global-rules/real-device-check.md` 汇总三层结果到行字段 `compare`（任一 fail 就填 fail 并退回，其次 review，否则 pass，非界面档 none）。「看画面」和三层比对「请人看」由 Opus 5.6 与 Muse 独立代看同一组确认稿与真机并排图，双方逐图一致才通过。用户注明「我自己看」或涉及 paid 时保留人工手测。
+   - 看图前核实是用户已确认的稿子，不代签新稿。对「证据：看画面」和 `status: "review"` 的项，在本地准备 `{revision,id,images,author,judges}`，可选 points 为非空字符串数组，变更清单须重新出题。逐张比较左侧用户确认稿和右侧真机，逐项核对全部关键变化点、部件、标签/角标、文案完整度（含截断/遮挡）、分组分割线、对齐与页面状态。有 points 时逐条核对清单。凡要看的位置未拍到、裁切不全或只拍局部、看不清、状态不对应，或右侧非真机界面（如开发页报错、演示稿占位图），一律填 readable: false（算没验，严禁判 match: true）。拍全清晰后任一项不一致填 match: false 并写 location（具体位置和差异）。images 按清单列全部不可变 HTTPS 并排图地址。author 和 judges 依次取作者及两位看图人的 get_task_digest 回执，仅保留 ok、session_id 和 current_route 中的 harness、model。由空白上下文的 Opus 5.6（BUILD 或主控）和已验证能看图的 Muse（Pi，`meta/muse-ember-1.1`，按 `sync/video-routes.json` 的 visionVerified 核实来源）各看一遍。先跑 `node skills/build-accept/scripts/visual-judge.mjs --papers < input.json`，非零先换人或补材料。两份题面分开送出，互不可见答案。复核实际回执未变，把各自原答卷放入对应 judge 的 answer，运行 `node skills/build-accept/scripts/visual-judge.mjs < input.json`。缺答、读不到或错题为没验，补齐重验。有差异填不通过，problem 写图号与位置。通过填 `evidence_kind: "visual"`，visual 放上述输入。回执不发到仓库。
+   - 标「要等真实使用」时同一行写「演练步骤：操作和通过判据」。派单前检查，验收当天演练并记录，关单后继续后台观察，仅异常通知。 按上海日期填写 drill 的 date（YYYY-MM-DD）、steps（原步骤，至句号）、passed（true）、record（脱敏实测证据）、observe（后续真实样本来源与异常判据）。涉及授权单操作先核准并附 drill.request（沿用章程请求），不扩大权限。关单后按返回的 background_observations（混合手测单在 `--manual-confirmed` 关单后取） 逐项交给后台巡检，核实已接收，重复验收按原单和 SC 去重。
+   - 其他需等上线后由 BUILD 自己核对的验收项（如观察期统计、等下一个总 issue 跑完，且不属 `paid` 或「看画面」），记为 `"result": "上线后核"`，该行必须同时提供非空 `check_at`（ISO 日期或日期时间，最晚为本次判定后 7 天）、`check_how`（怎么核）和 `rehearse_how`（没有真实样本时可直接执行的步骤和判据）。到期就核，有真实样本就核样本，没有就当场演练。只有演练也做不了时才可顺延一次，写明原因和新时间，最长 3 天。第二次到期仍做不了，列给用户决定免核还是补演练手段。
 4. **收尾清单与子 PR 事后核查（2026-12-12 起）**：结果 JSON 必须带 `"closeout_schema": 1` 和 `closeout`，从交接评论「收尾清单」段（`accept.mjs <总 issue>` 输出的 `closeout`）核对后填入：`residual_schedules`（本 run 残留定时任务数）和 `prs`（按 `owner/repo#PR号` 分，每个已合并子 PR 的 `deploy` 部署、`first_run` 首轮证据、`schedules_deleted` 删定时任务、`worktree_cleaned` 清工作树、`archived` 归档，各带 `target` 目标对象、`source` 来源、`checked_at` 查询时间，不需要的步骤写 `"status": "not_needed"`；`schedules_deleted` 的 `items` 每项 `{id, owner}`，`owner` 只能是章程 lead 会话、子 issue 派发过的执行会话或本 run 的子 PR）。`--apply` 时缺字段、缺来源、`residual_schedules > 0` 或删了白名单外的任务，脚本退出码 2 并列出缺哪步，退回 lead 补齐，不计不通过。脚本还逐个核对已合并子 PR：合并 head 要等于子 issue 最新 `verdict_pass`（direct 模式为 `prereview`）的 head，且该 head 上有写明「审查：通过」和「e2e：通过」的判定记录，不符记为「子 PR 核查」不通过项（lead 判漏了算总 issue 不通过）。旧格式结果（没有 `closeout_schema`）只返回迁移提示、退出码 3，不关闭，也不算一次不通过：把提示转给 lead 补收尾清单后重跑。以上退回（退出码 2 缺收尾项、退出码 3 旧格式，以及磁盘复核发现工作树未清等收尾退回）发给 lead 时，原样带上脚本输出的重交说明：「补证写进 issue 评论，再只发一条 `[批准执行] 交接验收 · 第 N 次 <ref>` 重交；不发没带 4 种前缀的消息，每次退回后只发这一条」。
 5. 运行 `accept.mjs <总 issue> --apply <结果文件>`，检查结果和评论链接。重新验收时结论和证据都不变，就用上次结果原样提交（脚本按重试处理，不新发评论、不增加不通过次数）。子 PR 事后核查确实因历史方案或 PR 替代而与当前事实不符时，结果文件可加入 `audit_overrides`，每项写核查输出中列出的 `pr`、非空 `reason` 和非空 `evidence`。脚本只接受当前列出的核查项，改判内容原样写进验收评论并计入 `decision` 哈希，缺字段、重复项或未列出的 PR 会拒绝写入。通过时确认总 issue 已关闭。只剩「上线后核」（可与「通过」并存，不能有「不通过」「人工手测」）时，评论首行为 `[BUILD] 总 issue 验收 · 第 N 次：待上线后核`，总 issue 保持打开且不进用户手测汇总，脚本同时输出 `lead_cleanup`：BUILD 按 `lead_cleanup` 当场先取消 lead 置顶再归档 lead，并按规则自建核对安排；之后核完重跑 `--apply`（全「通过」即关单，核不过按「不通过」新建 lead）。待人工手测时按下方「发最终确认包」把确认包发给用户，等用户确认所有手测项后运行 `--manual-confirmed` 并确认已关闭（若该轮评论还含「上线后核」项，不能用 `--manual-confirmed` 直接关单，改用 `--apply` 重提）；若用户明确决定不做剩余手测直接关闭，运行 `accept.mjs <总 issue> --apply --waive-manual [--decision "<用户决定说明>"]` 免测关闭。总 issue 关闭或结论为「待上线后核」后按 `lead_cleanup` 执行收尾：先取消 lead 置顶，再归档 lead；归档流程会跳过置顶的会话。
+   - 有代看通过项时，关单后（含手测确认后）用 `node skills/build-accept/scripts/confirm-pack.mjs --closed --issue <原单> --result <结果文件> --client desktop`，核对本轮尚未发送后在当前对话发一条完整汇总。用户回复「退回」时，多图先定位图号，再在原命令加 `--reply "退回 SC1-1"`（替换为实际图号），单图可直接传「退回」。核实原单已重开并交回修复。
    **发最终确认包（2026-12-16 用户定）**：
    - 判断设备：只看本轮消息里的客户端说明（写了手机就是 `phone`，写了另一台电脑或没写说明、在本机就是 `desktop`，看不出来就是 `unknown`），不另外探测。
    - 找材料：每个界面 PR 的对照结果在 `https://<demo-site-host>/demos/<owner>/<repo>/pr-<号>/real/result.json`（qa-hifi-demo 的 `references/real-compare.md`）；测试包取执行会话交接里 `test-pack.mjs` 输出的那行 JSON，存成文件。
@@ -177,6 +181,15 @@ M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`�
 
 ## 视频
 
+新片按 film-roll。只在视频路由所在机器接私有仓视频总单，核实所有子单声明一致，用 start.mjs 开 video-lead，回读真实路由。主控同时派四段、自己发草稿卡并验收每段。BUILD 不转发分段卡。
+
+全段通过后 BUILD 核对合成和验片，按 video-studio 做终验。accept.mjs apply 的结果文件附 video 对象，含 repo、tag、file、sha256、verdict（role 为 BUILD，result 为 pass，同一 sha256）。按返回的 final 走 video-studio/docs/accept.md。核实本人回复和成片摘要，补 delivery（ok 和核验的原片 sha256）、reply（role 为 user、message_id、decision、sha256）。要改退回主控，没回复不得继续。用户通过才签 g3，准备私有发布页，再运行 apply。附件缺失且 App 无写权限时，返回 upload_required，保持开单。由获准的发布者按其中的仓库、标签、文件名和摘要上传，再运行 apply。App 有写权限时可直接上传。两条路径都须下载核对摘要后才能关单归档。
+
+### 旧片兼容
+
+以下仅限旧流程在制片，不用于新单。
+
+
 视频工坊（技能 `video-studio`）的入口、关卡拍板、签名和收片都在 BUILD；导演只能读批准，不能签。下文 `$VS` 指 M4 PRO 上工作台仓的 `skills/video-studio`，`$F` 指片子目录。命令都在 M4 PRO 跑（导演、片子目录、签名私钥都在这台，不跨机 scp）。视频会话和 Worker 只用 `video-*` 路由（`orca-model-routing.md` 第 4 条），不借 `praise-*`；开导演会话和派 Worker 一律照 `node "$VS/scripts/vs.mjs" dispatch <角色> --film "$F"` 输出的模板传 `model_group`，不传 `model`、`agent`、模型所在电脑和 `effort`，派完用 `dispatch record` 登记（见 `$VS/README.md`「派工与关卡」）。用户只在看得到画面时拍板，一部片子最多 3 次（定画风、看样、交片），加预算是唯一的例外卡；发给用户的卡都带图片或视频。消息格式：用户发 `视频开工 <代号>：<一句话需求>`；导演发 `[视频] 需要你确认 <代号> <关卡0|关卡1|关卡2|关卡3|加预算|外传|改范围|待你看>`、`[视频] 交片验收 <代号>`、`[视频] 事故或卡住 <代号>`；BUILD 回 `视频确认结果 <代号> <关卡>`、`视频验收不通过 <代号> 第 N 次`。
 
 ### 开导演会话
@@ -252,3 +265,5 @@ node "$VS/scripts/vs.mjs" gate verify --film "$F" --gate <关卡>   # 退出码 
 3. `node "$VS/scripts/vs.mjs" cloud record --film "$F" --file <交付文件> --drive-id <id> --md5 <读回 md5> --size <读回字节数>`：不一致退出码 2 `CLOUD_MISMATCH`、不写记录，把云端那份删掉重传。
 4. 上传结果不明时绝不直接重传：先 `drive ls --parent <目录 id>` 查是否已在，在就读回 md5 再 `cloud record`。
 5. 用户在关卡 3 定进系列库的设定卡定稿、考卷新题，同样传到 `VideoStudio/系列库/`、`VideoStudio/考卷/`。
+
+先读 [上岗包](../build-accept/references/onboarding.md)。开工卡里用户当次确认的授权单只限本任务、仓库和具体操作。按章程逐条核实，匹配且证据齐全才照单做并记条号。未覆盖、读不懂或收回授权后恢复逐项问。管理员合并和改 CI 两个开关默认关。不得放宽失败的测试、审查或自动检查，不得超支、不可逆删除、强推主干或代用户越权外发。核对 start.mjs 自动写入的章程 authorization 与正文已确认授权单一致（含独立单）。收到「收回授权」立即按 approve-exec/README.md 登记并读回。

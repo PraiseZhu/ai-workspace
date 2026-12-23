@@ -1,15 +1,18 @@
 import { resolveRepoDirs } from '../../approve-exec/scripts/closeout-preflight.mjs';
 import { readRepoCard, productAuthor, runProductCheck, withProductTree } from '../../approve-exec/scripts/lib/repo-card.mjs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { videoType } from '../../approve-exec/scripts/lib/exec-kind.mjs';
+import { join, resolve, basename } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { mergeDependencyBlockers, readNewMivoMergeReady } from '../../approve-exec/scripts/batch.mjs';
-import { baseAllowed, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
+import { judge } from './visual-judge.mjs';
+import { decideAuthorization, baseAllowed, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { deviceAliasForId, isRawAddress, parseLeadSessionRef } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
-import { DEFAULT_OWNER, getInstallationToken } from '../../approve-exec/scripts/lib/app-token.mjs';
-import { ghRunner, readComments, readIssue, readIssueComments, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
+import { DEFAULT_OWNER, getInstallationToken, MISSING_PERMISSION } from '../../approve-exec/scripts/lib/app-token.mjs';
+import { ghAppEnv, ghRunner, readComments, readIssue, readIssueComments, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, findUiConfirmComment, LAYER_LEVEL, MANUAL_LAYERS, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections, toScList } from '../../approve-exec/scripts/lib/issue.mjs';
 import {
   CLOSEOUT_STEPS,
@@ -31,7 +34,7 @@ import {
   selectChildEvents,
 } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
 
-const BUILD_LOGIN = 'praisebuild[bot]';
+export const BUILD_LOGIN = 'praisebuild[bot]';
 const TRUSTED_AUTHORS = new Set(['praisezhu', BUILD_LOGIN]);
 const PRAISEWATCH_APP_ID = 5356740;
 const LOCAL_REVIEW_NAME = 'local-review';
@@ -102,8 +105,7 @@ function extractLayers(text) {
   return layers;
 }
 const hasPaidLayer = (layer, text) => PAID_ONLY_LAYERS.has(layer) || extractLayers(text).some((l) => PAID_ONLY_LAYERS.has(l));
-// 宁可多问一次用户，也不放过一个看画面：真机层 SC 原文只要出现「看画面」，一律按看画面拦下
-const isVisualOnly = (layer, text) => DEVICE_LAYERS.has(layer) && String(text ?? '').includes('看画面');
+const isVisualOnly = (layer, text) => DEVICE_LAYERS.has(layer) && /看画面|请人看|我自己看/.test(text);
 // manual 保持与旧版一致只看第一层，确保跨版本 decision 哈希幂等；多层含 paid 由 hasPaidLayer 拦下
 const isManualLayer = (layer) => DEVICE_LAYERS.has(layer) || PAID_ONLY_LAYERS.has(layer);
 const allowsAutoEvidence = (layer, text) => DEVICE_LAYERS.has(layer) && !hasPaidLayer(layer, text) && !isVisualOnly(layer, text);
@@ -146,7 +148,7 @@ function scopeOf(body, ref) {
   return { heading: section.heading, items: items.sort((a, b) => Number(a.id.slice(2)) - Number(b.id.slice(2))) };
 }
 
-function markScs(body, heading, checks) {
+export function markScs(body, heading, checks) {
   let section = '';
   let inFence = false;
   let inComment = false;
@@ -585,6 +587,64 @@ export function postLaunchProblem(id, row, now = Date.now()) {
   return null;
 }
 
+function waitsForUse(text) {
+  // 描述标记本身或明确否定等待的句子，不是给本项安排演练。
+  const plain = text.replace(/[「“”」"`\s]/g, '');
+  const markers = /(?:要等|等待|等)(?:下一次)?真实使用/g;
+  for (const match of plain.matchAll(markers)) {
+    const prefix = plain.slice(0, match.index);
+    if (/(?:不|不用|不再|不必|无需|无须|免|避免|消除|不需要)$/.test(prefix)) continue;
+    if (/(?:标了|标注为|写明|标为)$/.test(prefix) && /^的(?:验收项|项|单子)/.test(plain.slice(match.index + match[0].length))) continue;
+    return true;
+  }
+  return false;
+}
+const nonblank = s => typeof s === 'string' && s.trim().length > 0;
+
+export function drillSteps({ id, text }) {
+  if (!waitsForUse(text)) return null;
+  const steps = /演练步骤[：:]([^。\n]+)/.exec(text)?.[1].trim();
+  if (!steps || /^(无|待定|待补|略|TODO|<.*>)$/i.test(steps)) throw new Error(id + ' 派单前须写演练步骤');
+  return steps;
+}
+
+// 预检和正式写回共用。只把可公开的结论写入评论，原始会话回执留在本地。
+export function acceptanceEvidence(item, row, revision, now, authorization) {
+  const { id, text } = item;
+  const extra = {};
+  if (row.result === '不通过') return extra;
+  if (row.compare === 'fail' || row.visual?.compare === 'fail') throw new Error(id + ' 三层比对失败，必须退回');
+  if (row.result === '人工手测') return extra;
+  const visual = isVisualOnly(item.layer, text) || row.compare === 'review' || row.visual || row.evidence_kind === 'visual';
+  if (text.includes('我自己看') && (visual || [item.layer, ...extractLayers(text)]
+    .some(layer => layer === 'browser-fixture' || MANUAL_LAYERS.includes(layer)))) {
+    throw new Error(id + ' 我自己看，只能填人工手测或不通过');
+  }
+  if (row.compare !== undefined && !['pass', 'review', 'none'].includes(row.compare)) throw new Error(id + ' 未知比对状态');
+  if (visual) {
+    if (row.result !== '通过' || row.evidence_kind !== 'visual' || !row.visual ||
+        !['review', 'pass', 'none'].includes(row.compare)) {
+      throw new Error(id + '（证据：看画面）缺双人代看结论，只能填人工手测或不通过');
+    }
+    const verdict = judge({ ...row.visual, id, revision });
+    if (verdict.result !== '通过') throw new Error(id + ' 看画面 ' + JSON.stringify(verdict));
+    extra.evidence_kind = 'visual';
+    extra.images = row.visual.images;
+  }
+  const steps = drillSteps(item);
+  if (steps) {
+    const d = row.drill;
+    if (row.result !== '通过' || d?.date !== shanghaiDate(now) || d.steps !== steps ||
+        d.passed !== true || !nonblank(d.record) || !nonblank(d.observe)) {
+      throw new Error(id + ' 需验收当天按原步骤演练并记录通过证据、后台观察方式');
+    }
+    const basis = d.request === undefined ? null : decideAuthorization(authorization, d.request);
+    if (d.request !== undefined && !basis) throw new Error(id + ' 演练操作未获授权单覆盖');
+    extra.drill = { date: d.date, steps, record: d.record, observe: d.observe, basis };
+  }
+  return extra;
+}
+
 function checkResult(input, report, now) {
   if (input?.revision !== report.revision) throw new Error('验收依据已变化，重新读取总 issue 后再判断');
   if (!Array.isArray(input.sc) || input.sc.length !== report.scope.items.length) {
@@ -601,11 +661,9 @@ function checkResult(input, report, now) {
       if (hasPaidLayer(item.layer, item.text)) {
         throw new Error(`${item.id}（paid）涉及付费操作，只能填人工手测或不通过`);
       }
-      if (isVisualOnly(item.layer, item.text)) {
-        throw new Error(`${item.id}（${item.layer}）已标明「证据：看画面」，只能填人工手测或不通过`);
-      }
     }
-    const isDeviceAutoPass = DEVICE_LAYERS.has(item.layer) && row.result === '通过';
+    const extra = acceptanceEvidence(item, row, report.revision, now, report.authorization);
+    const isDeviceAutoPass = DEVICE_LAYERS.has(item.layer) && row.result === '通过' && !extra.images;
     if (isDeviceAutoPass) {
       if (row.evidence_kind !== 'auto' || typeof row.evidence_source !== 'string' || !row.evidence_source.trim()) {
         throw new Error(`${item.id}（${item.layer}）填通过时必须提供 evidence_kind: "auto" 和非空 evidence_source，否则只能填人工手测或不通过`);
@@ -622,6 +680,7 @@ function checkResult(input, report, now) {
     const isPostLaunch = row.result === '上线后核';
     return {
       ...item,
+      ...extra,
       result: row.result,
       evidence: row.evidence.trim(),
       problem,
@@ -635,6 +694,15 @@ function checkResult(input, report, now) {
 const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
 
 function formatResultLine(row) {
+  if (row.drill || row.images) {
+    const parts = [row.evidence];
+    if (row.images) parts.push('Opus 5.6 与 Muse 逐图通过，图组 ' + hashObject(row.images));
+    if (row.drill) {
+      const d = row.drill;
+      parts.push(d.date + ' 演练 ' + d.steps, d.record, d.basis, '后台观察（仅异常通知）' + d.observe);
+    }
+    return '- ' + row.id + ' 通过：' + parts.filter(Boolean).map(oneLine).join('。');
+  }
   if (row.evidence_kind === 'auto' && row.evidence_source) {
     return `- ${row.id} ${row.result}（自动化证据；来源：${oneLine(row.evidence_source)}）：${oneLine(row.evidence)}`;
   }
@@ -791,7 +859,7 @@ export function handoffCloseout(handoff) {
   }
 }
 
-export function apply(gh, ref, input, writer = appWriter) {
+export function apply(gh, ref, input, writer = appWriter, videoGh = gh) {
   const now = Date.now();
   const report = snapshot(gh, ref);
   checkProductDecisions(report);
@@ -801,7 +869,8 @@ export function apply(gh, ref, input, writer = appWriter) {
     };
   }
   if (input.closeout_schema !== 1) throw new Error(`不认识的 closeout_schema：${input.closeout_schema}（只认 1）`);
-  const rows = checkResult(input, report, now);
+  const authorization = selectCharter(report.comments, TRUSTED_AUTHORS, { resolveRemote: true })?.authorization;
+  const rows = checkResult(input, { ...report, authorization }, now);
   const merged = mergedTaskPrs(report);
   const eventsFor = childEventsReader(gh, report);
   const missing = closeoutProblems(input.closeout, merged, runWhitelist(report, merged, eventsFor));
@@ -831,13 +900,21 @@ export function apply(gh, ref, input, writer = appWriter) {
   const result = failed.length ? '不通过' : manual.length ? '待人工手测' : postLaunch.length ? '待上线后核' : '通过';
   // allow_auto_evidence 由 (layer, text) 派生，不计入 decision，保持与旧版未完结评论的重试幂等兼容
   const scDecision = rows.map(({ allow_auto_evidence: _ignored, ...rest }) => rest);
-  const decision = hashObject(audit.length ? { sc: scDecision, audit } : scDecision);
+  const video = videoType(report.root.issue.body, report.root.repo);
+  const archive = video && result === '通过' && input.video ? {
+    tag: input.video.tag, asset: basename(input.video.file ?? ''), sha256: input.video.sha256,
+  } : null;
+  const decision = hashObject(archive ? { sc: scDecision, audit, archive } : audit.length ? { sc: scDecision, audit } : scDecision);
   const latest = report.verdicts.at(-1);
   const retry = latest?.revision === report.revision && latest.decision === decision;
   const number = retry ? latest.number : (latest?.number ?? 0) + 1;
   const reply = { root: report.root.ref, number, result, comment_url: retry ? latest.comment.html_url : null };
+  if (result === '通过' && rows.some(r => r.images)) reply.visual_summary = true;
+  const observations = rows.filter(r => r.drill).map(r => ({ id: r.id, observe: r.drill.observe }));
+  if (result === '通过' && observations.length) reply.background_observations = observations;
   const path = issuePath(report.root);
   if (report.root.issue.state === 'closed' && retry && result === '通过') {
+    if (archive) reply.archive = archive;
     const checks = new Map(rows.map((row) => [row.id, true]));
     const marked = markScs(report.root.issue.body, report.scope.heading, checks);
     if (marked !== report.root.issue.body) {
@@ -856,6 +933,13 @@ export function apply(gh, ref, input, writer = appWriter) {
       ? `；发现漏挂的开着子 issue：${report.unlinkedChildren.map(({ ref: childRef }) => childRef).join(', ')}`
       : '';
     throw new Error(`总 issue 未就绪，需等待子 issue 和关联 PR 关闭${extra}`);
+  }
+
+  if (result === '通过' && video) {
+    if (input?.video?.repo !== report.root.repo) throw Error('视频归档仓不匹配');
+    const final = finalVideo(input.video, videoGh);
+    if (!final.close) return final;
+    reply.archive = final.archive;
   }
 
   let repair;
@@ -880,6 +964,7 @@ export function apply(gh, ref, input, writer = appWriter) {
     const body = [
       `[BUILD] 总 issue 验收 · 第 ${number} 次：${result}`,
       ...rows.map(formatResultLine),
+      ...(archive ? ['视频归档 tag=' + archive.tag + ' asset=' + archive.asset + ' SHA256=' + archive.sha256] : []),
       ...audit.map((row) => row.override
         ? formatAuditOverride({ pr: row.override_pr, reason: row.override_reason, evidence: row.override_evidence })
         : formatResultLine(row)),
@@ -907,8 +992,18 @@ export function apply(gh, ref, input, writer = appWriter) {
   return { ...reply, state, ...(shouldCleanupLead ? { lead_cleanup: leadCleanupOf(report.lead) } : {}) };
 }
 
+function manualSummary(latest) {
+  const reply = {};
+  const observations = [...latest.comment.body.matchAll(/^- (SC\d+) 通过：.*后台观察（仅异常通知）(.+)$/gm)]
+    .map(([, id, observe]) => ({ id, observe }));
+  if (observations.length) reply.background_observations = observations;
+  if (/^- SC\d+ 通过：.*，图组 [a-f0-9]{64}(?=。|$)/m.test(latest.comment.body)) reply.visual_summary = true;
+  return reply;
+}
+
 export function confirmManual(gh, ref, writer = appWriter) {
   const report = snapshot(gh, ref);
+  if (videoType(report.root.issue.body, report.root.repo)) throw Error('视频须通过 apply 核验成片和发布附件后关单');
   const latest = report.verdicts.at(-1);
   if (latest?.result !== '待人工手测') throw new Error('没有当前的待人工手测验收评论');
   if (!report.ready || latest.revision !== report.revision) throw new Error('验收依据已变化，需要重新验收后确认手测');
@@ -917,6 +1012,8 @@ export function confirmManual(gh, ref, writer = appWriter) {
     throw new Error(`最新验收评论仍有上线后核项（${[...postLaunch].join('、')}），请改用 --apply 重新提交验收结果`);
   }
   // 处理上一轮在写评论后中断的重试。待人工手测表示其它项均已通过。
+  const reply = { root: report.root.ref, state: 'closed', lead_cleanup: leadCleanupOf(report.lead) };
+  Object.assign(reply, manualSummary(latest));
   const checks = new Map(report.scope.items.map(({ id }) => [id, true]));
   const body = markScs(report.root.issue.body, report.scope.heading, checks);
   if (report.root.issue.state === 'closed') {
@@ -933,11 +1030,11 @@ export function confirmManual(gh, ref, writer = appWriter) {
       const write = writer(report.root.repo.split('/')[0]);
       write('PATCH', issuePath(report.root), { body });
     }
-    return { root: report.root.ref, state: 'closed', lead_cleanup: leadCleanupOf(report.lead) };
+    return reply;
   }
   const write = writer(report.root.repo.split('/')[0]);
   write('PATCH', issuePath(report.root), { body, state: 'closed', state_reason: 'completed' });
-  return { root: report.root.ref, state: 'closed', lead_cleanup: leadCleanupOf(report.lead) };
+  return reply;
 }
 
 function shanghaiDate(now = new Date()) {
@@ -1113,6 +1210,7 @@ export function formatWaiveComment({
 
 export function waiveManual(gh, ref, { writer = appWriter, decision, now = new Date() } = {}) {
   const report = snapshot(gh, ref);
+  if (videoType(report.root.issue.body, report.root.repo)) throw Error('视频须通过 apply 核验成片和发布附件后关单');
   const latest = report.verdicts.at(-1);
   if (latest?.result !== '待人工手测') throw new Error('没有当前的待人工手测验收评论');
   if (!report.ready || latest.revision !== report.revision) throw new Error('验收依据已变化，需要重新验收后免测关闭');
@@ -1133,6 +1231,7 @@ export function waiveManual(gh, ref, { writer = appWriter, decision, now = new D
         state: 'closed',
         comment_url: existingWaive.html_url,
         verdict_url: latest.comment.html_url,
+        ...manualSummary(latest),
         waived: manualItems,
         passed: passedItems,
         lead_cleanup: leadCleanupOf(report.lead),
@@ -1167,6 +1266,7 @@ export function waiveManual(gh, ref, { writer = appWriter, decision, now = new D
     state: 'closed',
     comment_url: commentUrl,
     verdict_url: latest.comment.html_url,
+    ...manualSummary(latest),
     waived: manualItems,
     passed: passedItems,
     lead_cleanup: leadCleanupOf(report.lead),
@@ -1698,7 +1798,11 @@ if (isMain(import.meta.url)) {
       : ghRunner(null, { owner: repo.split('/')[0], timeout: () => 30_000 });
     const writer = cli.ghFixture ? fixtureWriter(cli.ghFixture) : appWriter;
     let result;
-    if (cli.mode === 'apply') result = apply(gh, ref, JSON.parse(readFileSync(cli.applyPath, 'utf8')), writer);
+    if (cli.mode === 'apply') result = apply(gh, ref, JSON.parse(readFileSync(cli.applyPath, 'utf8')), writer,
+      cli.ghFixture ? gh : args => execFileSync('gh', args, {
+        env: ghAppEnv(repo.split('/')[0], { write: args[1] === 'upload', permissions: { contents: args[1] === 'upload' ? 'write' : 'read' } }),
+        timeout: 120_000, maxBuffer: 1024 ** 3, stdio: ['ignore', 'pipe', 'pipe'],
+      }));
     else if (cli.mode === 'waive') {
       result = waiveManual(gh, ref, {
         writer,
@@ -1716,4 +1820,34 @@ if (isMain(import.meta.url)) {
     console.error(error.message);
     process.exitCode = 2;
   }
+}
+
+// 终验、送达、用户确认和发布附件必须指向同一份成片。
+export function finalVideo({sha256, verdict, delivery, reply, repo, tag, file}, gh) {
+  if (!/^[0-9a-f]{64}$/.test(sha256) || verdict?.role !== 'BUILD' ||
+      verdict.result !== 'pass' || verdict.sha256 !== sha256) throw Error('等待 BUILD 终验');
+  if (typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repo) ||
+      repo.split('/').some(part => part === '.' || part === '..') || typeof tag !== 'string' || !/^[\w][\w.-]*$/.test(tag) ||
+      String(gh(['repo','view',repo,'--json','visibility','-q','.visibility'])).trim() !== 'PRIVATE') throw Error('只允许私有仓');
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  if (digest(readFileSync(file)) !== sha256) throw Error('原片已变更');
+  const name = basename(file);
+  if (!/^\w[\w.-]*\.mp4$/.test(name)) throw Error('请使用安全的附件名');
+  if (!delivery) return {send:true, final:{video:file,sha256}};
+  if (delivery.ok !== true || delivery.sha256 !== sha256 || reply?.role !== 'user' ||
+      !reply.message_id || reply.decision !== '通过' || reply.sha256 !== sha256) throw Error('等待成片送达及用户确认');
+  const data = gh(['release','view',tag,'-R',repo,'--json','assets']);
+  const release = data?.assets ? data : JSON.parse(data);
+  if (!release.assets.some(a => a.name === name)) {
+    try {
+      gh(['release','upload',tag,resolve(file),'-R',repo]);
+    } catch (error) {
+      if (error.code !== MISSING_PERMISSION) throw error;
+      return { close: false, upload_required: { repo, tag, asset: name, sha256 },
+        action: '请授权发布者上传同名成片，再运行 apply 下载核验' };
+    }
+  }
+  const bytes = gh(['release','download',tag,'-R',repo,'-p',name,'-O','-']);
+  if (digest(bytes) !== sha256) throw Error('附件校验失败');
+  return {archive: { tag, asset: name, sha256 }, close:true, sha256};
 }

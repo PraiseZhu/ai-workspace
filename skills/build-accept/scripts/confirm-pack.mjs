@@ -15,10 +15,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
-import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
+import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
+import { ghRunner, readComments, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
 import { parseIssueRef } from '../../approve-exec/scripts/lib/issue.mjs';
-import { readAcceptanceCheckboxes } from './accept.mjs';
+import { appWriter, history, markScs, readAcceptanceCheckboxes } from './accept.mjs';
 
 export const REAL_COMPARE_TOOL = 'qa-hifi-demo/real-compare';
 export const CLIENTS = ['desktop', 'phone', 'unknown'];
@@ -181,11 +181,44 @@ export function renderConfirmPack({ issueRef, title = '', items, compares = [], 
   return `${out.join('\n')}\n`;
 }
 
+export function closedPack({ issue, ref, latest, result, reply, write }) {
+  if (issue.state !== 'closed' || !latest?.revision || latest.revision !== result.revision ||
+      !['通过', '待人工手测'].includes(latest.result)) reject('须使用原单关单时的验收结果');
+  const groups = [...latest.comment.body.matchAll(/^- (SC\d+) 通过：(?:.*，)?图组 ([a-f0-9]{64})(?=。|$)/gm)];
+  if (!groups.length) reject('没有已通过的并排图');
+  const { heading, items } = readAcceptanceCheckboxes(issue.body);
+  const pictures = groups.flatMap(([, id, hash]) => {
+    const images = result.sc.find(r => r.id === id)?.visual?.images;
+    if (!items.some(i => i.id === id && i.checked) || !images?.length || hashObject(images) !== hash) {
+      reject(id + ' 与原单图组不符');
+    }
+    return images.map((image, i) => ({ id, image, label: id + '-' + (i + 1) }));
+  });
+  if (reply === undefined) {
+    return [ref + ' 已关单。左为确认稿，右为真机。',
+      ...pictures.map(p => '图 ' + p.label + '\n![' + p.label + '](<' + p.image + '>)'),
+      '发现差异可回复「退回 ' + pictures[0].label + '」，指定对应图号。'].join('\n\n');
+  }
+  const match = /^退回(?:\s+(SC\d+-\d+))?$/.exec(reply.trim());
+  const selected = match && (match[1] ? pictures.find(p => p.label === match[1]) : pictures.length === 1 && pictures[0]);
+  if (!selected) reject('请指定本次汇总中的图号');
+  const { repo, number } = parseIssueRef(ref);
+  const path = 'repos/' + repo + '/issues/' + number;
+  const body = markScs(issue.body, heading, new Map([[selected.id, false]]));
+  if (body === issue.body) reject('未定位到原验收项');
+  const note = '用户退回第 ' + latest.number + ' 次验收的图 ' + selected.label + '，请重新核对确认稿与真机。';
+  // 图号与重开状态一次写入，避免评论失败留下没有退回理由的开单。
+  const updated = write('PATCH', path, { state: 'open', state_reason: 'reopened', body: body.trimEnd() + '\n\n' + note + '\n' });
+  if (updated?.state !== 'open' || !updated.body?.includes(note)) reject('原单重开未确认，请回读');
+  return ref + ' 已重开。' + note;
+}
+
 export async function main(argv = process.argv.slice(2), { fetchImpl = globalThis.fetch } = {}) {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
     options: {
+      closed: { type: 'boolean' }, reply: { type: 'string' },
       issue: { type: 'string' },
       result: { type: 'string' },
       client: { type: 'string' },
@@ -206,6 +239,12 @@ export async function main(argv = process.argv.slice(2), { fetchImpl = globalThi
 
   const gh = ghRunner(values['gh-fixture'] ?? null, { owner: repo.split('/')[0], timeout: () => 30_000 });
   const issue = readIssue(gh, repo, number);
+  if (values.closed || values.reply !== undefined) {
+    if (values.reply !== undefined && values['gh-fixture']) reject('夹具模式禁止写回');
+    const latest = history(readComments(gh, 'repos/' + repo + '/issues/' + number + '/comments')).verdicts.at(-1);
+    return closedPack({ issue, ref, latest, result: resultJson, reply: values.reply,
+      write: (...args) => appWriter(repo.split('/')[0])(...args) });
+  }
   const items = manualItems(resultJson, issue?.body ?? '');
 
   const reals = values.real ?? [];

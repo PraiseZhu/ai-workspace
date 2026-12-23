@@ -3448,3 +3448,134 @@ test('#461 对账现读回补检查并生成当前提交的派发提醒', async 
       bucket === 'pass' ? [ref(12) + '|wake_lead|early:' + H1] : []);
   }
 });
+
+import { sessionDecision } from '../scripts/lib/reconcile-rules.mjs';
+import { prWatch } from '../scripts/reconcile.mjs';
+
+test('只续已派工的当前会话，提示未合 PR 和审查，不动撤回或已合并项', () => {
+  const child = { ref: ref(2), session: 'owner', stage: 'in_dev', waiting_on: 'owner', pr: 9 };
+  const run = { root: ref(1), lead_session: 'local::lead', children: [child] };
+  const facts = { children: [{ ref: ref(2), events: [{ type: 'dispatch' }], pr: { reviews: [{}] } }] };
+  const [lead, owner] = prWatch(run, facts);
+  assert.equal(lead.expected, false);
+  assert.match(owner.context, /未合 PR #9.*审查记录 1.*未解决/);
+  assert.equal(owner.expected, true);
+  facts.children[0].events.push({ type: 'withdraw' });
+  assert.deepEqual(prWatch(run, facts).map(j => j.role), ['lead']);
+  child.stage = 'merged';
+  assert.equal(prWatch(run, facts)[0].context, '');
+  assert.deepEqual(prWatch(run, { ...facts, root_closed: true }), []);
+});
+
+test('状态不明不唤醒，连续两次失败才换人，额度和账号故障单独处理', () => {
+  const job = { session: 'owner', expected: true };
+  const decide = (phase, extra = {}, state = {}) => sessionDecision({
+    ok: true, session_id: 'owner', phase, queued_count: 0, queue_paused: false, ...extra,
+  }, job, state);
+  assert.equal(decide('idle'), 'resume');
+  assert.equal(decide('idle', { tool_in_flight: true }), 'busy');
+  assert.equal(decide('errored', { queued_count: 1 }), 'busy');
+  assert.equal(decide('unknown'), 'missing');
+  for (const phase of ['waiting-answer', 'waiting-permission', 'finished']) assert.equal(decide(phase), 'rest');
+  assert.equal(decide('running'), 'busy');
+  assert.equal(decide('errored', {}, { attempts: 1 }), 'resume');
+  assert.equal(decide('errored', {}, { attempts: 2 }), 'replace');
+  assert.equal(decide('usage-limit', { suggested_route: true }), 'switch');
+  assert.equal(decide('errored', { error: '401' }), 'report');
+  assert.equal(decide('usage-limit', { suggested_route: true }, { switched: true }), 'report');
+});
+
+import { resumeContext } from '../scripts/reconcile.mjs';
+
+test('续跑消息带跨页未解决意见、位置和链接，查询失败不等于没有意见', () => {
+  const job = { context: '未合 PR #9', pulls: [{ repo: R, number: 9 }] };
+  const text = resumeContext(job, args => {
+    const second = args.includes('cursor=next');
+    const thread = { isResolved: !second, path: 'a.js', line: 8,
+      comments: { nodes: [{ url: 'https://example.org/issue/3', bodyText: second ? '缺边界判断' : '已修复' }] } };
+    const reviewThreads = { nodes: [thread], pageInfo: { hasNextPage: !second, endCursor: 'next' } };
+    return { data: { repository: { pullRequest: { reviewThreads } } } };
+  });
+  assert.match(text, /a.js:8 .*issue\/3 缺边界判断/);
+  assert.doesNotMatch(text, /已修复/);
+  assert.match(resumeContext(job, () => ({})), /未查到完整/);
+});
+
+test('等依赖或并发名额、CI、暂停转正式时不催空闲会话', () => {
+  const AT = '2026-12-01T00:00:00Z';
+  const pending = { ref: ref(2), stage: 'not_started', waiting_on: 'lead' };
+  const owner = { ref: ref(3), stage: 'in_dev', session: 's', waiting_on: 'owner' };
+  const run = { root: ref(1), lead_session: 'd::lead', children: [pending, owner], at: AT };
+  const facts = { charter: {}, children: [{ ref: pending.ref, deps: { ready: false } },
+    { ref: owner.ref, events: [{ type: 'dispatch', at: AT }], pr: { pending_checks: true } }] };
+  assert.deepEqual(prWatch(run, facts).map(j => j.expected), [false, false]);
+  facts.children[0].deps.ready = true;
+  facts.charter.max_parallel = 1;
+  facts.children[1].pr.pending_checks = false;
+  owner.stage = 'accepted_draft';
+  facts.children[1].events.push({ type: 'verdict_pass', note: '暂缓转正式：等前序' });
+  assert.deepEqual(prWatch(run, facts).map(j => j.expected), [false, false]);
+});
+
+test('卡住后有新提交恢复探活，提交早于或等于卡住时间仍等待', () => {
+  const child = { ref: ref(2), stage: 'in_dev', session: 's', waiting_on: 'owner' };
+  const run = { root: ref(1), lead_session: 'd::lead', children: [child] };
+  const commits = [{ at: '2026-12-01T01:00:00Z' }];
+  const facts = { children: [{ ref: child.ref, events: [{ type: 'dispatch' },
+    { type: 'blocked', at: '2026-12-01T02:00:00Z' }], pr: { commits } }] };
+  assert.equal(prWatch(run, facts)[1].expected, false);
+  commits.push({ at: '2026-12-01T02:00:00Z' });
+  assert.equal(prWatch(run, facts)[1].expected, false);
+  commits.push({ at: '2026-12-01T03:00:00Z' });
+  assert.equal(prWatch(run, facts)[1].expected, true);
+});
+
+import { parallelSlotState } from '../scripts/lib/reconcile-rules.mjs';
+
+test('视频确认只认派发后的授权评论，等待释放名额，恢复重新占用', () => {
+  const comments = [{ id: 1, user: 'u', created_at: T('00:00'), body: `批准执行派发：2026-11-14 ${ref(11)} → 会话 s11（t）` },
+    { id: 2, user: 'u', created_at: T('00:01'), body: '视频等待确认' },
+    { id: 3, user: 'other', created_at: T('00:02'), body: '视频恢复制作' }];
+  const data = { login: 'u', root: { ref: ref(10) }, children: [{ ref: ref(11), body: '> 子 issue · 执行类型 视频 · 每段一单', comments }] };
+  for (const expected of [false, true]) {
+    const f = toFacts(data, T('01:00'), { charter: { ...CHARTER, max_parallel: 1 } });
+    assert.equal(parallelSlotState(f.children, f.charter, f.at).full, expected);
+    assert.equal(prWatch(reconcile(f), f).at(-1).expected, expected);
+    comments.push({ ...comments[2], id: 4, user: 'u' });
+  }
+});
+
+test('直派和请示按当前责任人续跑，指纹反映新提交，合并队列不催促', () => {
+  const c = child({ events: [ev('dispatch', T('00:00'))], pr: pr() });
+  const f = facts([c], { charter: CHARTER });
+  const row = { ref: c.ref, session: 'owner', waiting_on: 'lead' };
+  const run = { mode: 'direct', children: [row], lead_session: 'bare' };
+  for (const stage of ['not_started', 'awaiting_verdict', 'merge_ready']) {
+    row.stage = stage;
+    const [job] = prWatch(run, f);
+    assert.equal(job.expected, true);
+    assert.equal(job.device, null);
+  }
+  const old = prWatch(run, f)[0].progress;
+  c.pr.head = H2;
+  assert.notDeepEqual(prWatch(run, f)[0].progress, old);
+  for (const patch of [{ merge_blockers: ['ci'] }, { auto_queued: true }]) {
+    c.pr = pr(patch);
+    assert.equal(prWatch(run, f)[0].expected, false);
+  }
+  c.pr = pr();
+  run.mode = 'batch';
+  row.stage = 'accepted_draft';
+  row.waiting_on = 'owner';
+  c.events.push({ type: 'verdict_pass', note: '暂缓转正式：前序' });
+  assert.equal(prWatch(run, f)[1].expected, true);
+  c.events.push({ type: 'ask_lead', id: 'q' });
+  assert.deepEqual(prWatch(run, f).map(j => [j.role, j.expected]), [['lead', true]]);
+});
+
+test('4010 和普通用量描述不按鉴权或欠费处理', () => {
+  const job = { session: 's' };
+  const digest = { ok: true, phase: 'errored', session_id: 's', queued_count: 0, queue_paused: false };
+  assert.equal(sessionDecision({ ...digest, error: 'usage balance 4010' }, job), 'resume');
+  assert.equal(sessionDecision({ ...digest, error: 'HTTP 401' }, job), 'report');
+});

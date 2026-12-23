@@ -19,6 +19,7 @@
 //   brief 另有：[--user-words <用户原话>] [--early（预开工，只对 status 列在 early_dispatchable 里的子 issue）] [--headroom-fixture <余量夹具.json>（测试用）]
 //   公共：[--now <ISO>] [--gh-fixture <夹具.json>（测试用，代替 gh）]
 // 输出：stdout 一行 JSON；exit 0 成功 / 2 拒绝（stderr 写原因）。
+import { digestRoute } from './lib/seat-check.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -34,7 +35,7 @@ import { baseAllowed, selectCharter } from './charter.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from './lib/repo-card.mjs';
 import { isMivoAutoQueued, MIVO_NEW_REPO, MIVO_REPO, MIVO_REPOS, mergeReadyLabelForRepo, mergeRoute, selectChildEvents } from './lib/reconcile-rules.mjs';
 import { checkPr, ciAllVerdict } from './check-pr.mjs';
-import { EXEC_KINDS, normalizeExecKind, classifyExecKind, checkDeclaredKind } from './lib/exec-kind.mjs';
+import { videoBatch, videoType, videoHeader, EXEC_KINDS, normalizeExecKind, classifyExecKind, checkDeclaredKind } from './lib/exec-kind.mjs';
 import { isChildSessionRef, resolveChildSession, sameChildSessionValue } from './lib/session-ref.mjs';
 
 const requireFromHere = createRequire(import.meta.url);
@@ -168,6 +169,10 @@ export function selectDispatchRoute(kind = null, config, leadDevice) {
     }
   }
   const normalized = kind == null ? '混合' : normalizeExecKind(kind);
+  if (normalized === '视频') {
+    if (groups.video !== 'video-make') reject('视频制作路由必须是 video-make');
+    return { device: leadDevice, model_group: groups.video };
+  }
   return { device, model_group: groups[{ 界面: 'ui', 逻辑: 'logic', 混合: 'mixed' }[normalized]] };
 }
 
@@ -390,7 +395,11 @@ export function childStatus({ gh, ref, issue, login, openPrsFor }) {
   const comments = readIssueComments(gh, repo, number);
   const dispatch = activeDispatch(comments, ref, login);
   if (dispatch) {
+    const marker = videoHeader(issue.body) && comments.filter(c => c.id > dispatch.comment_id &&
+      authorAllowed(c.user, login) && ['视频等待确认', '视频恢复制作'].includes(String(c.body ?? '').trim()))
+      .sort((a, b) => b.id - a.id)[0];
     return {
+      ...(marker?.body?.trim() === '视频等待确认' ? { waiting_user: true } : {}),
       ...base, state: 'in_progress', prs, session: dispatch?.session ?? null,
       reason: prs.length > 1 ? `有 ${prs.length} 个开着的 PR，一个子 issue 只能有一个` : '已派出',
     };
@@ -429,6 +438,7 @@ export function childStatus({ gh, ref, issue, login, openPrsFor }) {
 export function batchStatus({ gh, issueRef, owner = undefined }) {
   const { root, children } = readRoot(gh, issueRef);
   if (!children.length && /^\[总\]/.test(root.issue.title ?? '')) reject(`${root.ref} 是总 issue 却没有挂子 issue：先「开 issue」把子 issue 挂上`);
+  videoBatch(root.issue.body, children.map(({issue}) => issue.body), root.repo);
   const parent = declaredParent(root.issue.body, root.repo);
   const sources = children.length ? children : [{ repo: root.repo, issue: root.issue }];
   const login = ghAuthors(gh, owner);
@@ -460,7 +470,7 @@ export function batchStatus({ gh, issueRef, owner = undefined }) {
     wait_hints: items.flatMap(i => (i.wait_hints ?? []).map(reason => ({ ref: i.ref, reason }))),
     // 章程的并行上限：还能再派几个会话。没有章程是 null（不限）。brief 在名额用完时拒绝。
     max_parallel: charter?.max_parallel ?? null,
-    dispatch_budget: charter ? Math.max(0, charter.max_parallel - items.filter((i) => i.state === 'in_progress').length) : null,
+    dispatch_budget: charter ? Math.max(0, charter.max_parallel - items.filter((i) => i.state === 'in_progress' && !i.waiting_user).length) : null,
     needs_owner: items.filter((i) => i.state === 'needs_owner').map((i) => i.ref),
     needs_ui_confirm: items.filter((i) => i.state === 'needs_ui_confirm').map((i) => i.ref),
     to_archive: items.flatMap((i) => (i.sessions_to_archive ?? []).map((session) => ({ ref: i.ref, session }))),
@@ -554,7 +564,7 @@ export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = 
   ].join('\n');
 }
 
-export function brief({ gh, itemRef, root, lead, leadDevice, config, repoDir, project, name, urgent = false, gateway, routeIndex, kind, userWords = null, early = false, cardsDir, repoFiles, machineHeadroom, collectHeadroom, now = nowIso() }) {
+export function brief({ leadDigest, gptAvailable, gh, itemRef, root, lead, leadDevice, config, repoDir, project, name, urgent = false, gateway, routeIndex, kind, userWords = null, early = false, cardsDir, repoFiles, machineHeadroom, collectHeadroom, now = nowIso() }) {
   if (gateway !== undefined || routeIndex !== undefined) reject('--gateway / --route-index 已删除，选路与备选由 Cindy 智能路由处理');
   if (!SESSION_RE.test(String(lead ?? ''))) reject(`--lead 要填 lead 会话 id（get_current_session_id 的 session_id），当前：${lead}`);
   if (!isAbsolute(String(repoDir ?? ''))) reject(`--repo-dir 要填目标仓主目录的绝对路径，当前：${repoDir}`);
@@ -564,8 +574,10 @@ export function brief({ gh, itemRef, root, lead, leadDevice, config, repoDir, pr
   const { repo, number, ref } = parseIssueRef(itemRef);
   // 入口 issue 是派发授权边界，不能把无关任务也派出去。
   const rootRef = parseIssueRef(root).ref;
+  let video = false;
   if (rootRef.toLowerCase() !== ref.toLowerCase()) {
-    const { children } = readRoot(gh, rootRef);
+    const { root: parentIssue, children } = readRoot(gh, rootRef);
+    video = videoBatch(parentIssue.issue.body, children.map(c => c.issue.body), parentIssue.repo);
     if (!children.some((c) => `${c.repo}#${c.issue.number}`.toLowerCase() === ref.toLowerCase())) {
       reject(`${ref} 不是 ${rootRef} 的子 issue：只派本次入口 issue 范围内的子 issue，别的 issue 即使也在你名下也不派`);
     }
@@ -578,6 +590,10 @@ export function brief({ gh, itemRef, root, lead, leadDevice, config, repoDir, pr
   let header;
   try { header = parseHeader(splitSections(issue.body ?? ''), repo); }
   catch (err) { reject(`${ref} 首行的${err.message}`); }
+  // 子单详情与列表分两次读取。派发前还要核对这次读取的正文。
+  const type = videoType(issue.body, repo);
+  if (type !== (video ? '子' : null) || (header.exec_kind === '视频') !== video)
+    reject('视频声明与总单不符，停止派发');
   // --kind 优先，但不能用覆盖参数绕过首行的逻辑安全检查。
   const classified = classifyBody({ body: issue.body, repo, repoDir, repoFiles, cardsDir, ref });
   checkDeclaredKind(header.exec_kind, classified);
@@ -585,10 +601,21 @@ export function brief({ gh, itemRef, root, lead, leadDevice, config, repoDir, pr
   if (kind !== undefined) {
     try { declared = normalizeExecKind(kind); } catch (err) { reject(`--kind ${err.message.replace(/^执行类型 /, '')}`); }
   }
+  if ((declared === '视频') !== (header.exec_kind === '视频')) reject('不能跨视频类型覆盖派单');
   const checkedKind = checkDeclaredKind(declared, classified);
   const execKind = checkedKind.kind;
   const resolvedConfig = loadDispatchConfig(config);
   const route = selectDispatchRoute(execKind, resolvedConfig, leadDevice);
+  const actual = digestRoute(leadDigest, '主控', lead);
+  if (actual.harness === 'acp' && actual.model === 'gemini-4-neon') {
+    if (gptAvailable !== true || resolvedConfig.modelGroups.gpt !== 'praise-write-gpt') {
+      reject('GPT 不可用或未核实，请换 Opus 5.6 主控再派，禁止回退 Neon');
+    }
+    if (execKind === '视频') reject('视频制作可能回退 Neon，请换 Opus 5.6 主控再派');
+    route.model_group = resolvedConfig.modelGroups.gpt;
+  } else if (actual.harness !== 'cc' || actual.model !== 'claude-opus-5-6') {
+    reject('请核实主控实际模型，需 Neon 或 Opus 5.6');
+  }
   const title = sessionTitle({ ref, title: issue.title }, now, { pr: openPr, ...(name ? { name } : {}) });
   const parent = header.parent;
   const login = ghAuthors(gh);
@@ -596,6 +623,9 @@ export function brief({ gh, itemRef, root, lead, leadDevice, config, repoDir, pr
   const card = readRepoCard(repo, cardsDir);
   let upstreams = null;
   const status = charter || early ? batchStatus({ gh, issueRef: rootRef }) : null;
+  if (execKind === '视频' && (!status || !status.items.some(item => item.ref.toLowerCase() === ref.toLowerCase() &&
+      (item.state === 'dispatchable' || (item.state === 'needs_owner' && item.prs.length === 1))) ||
+      parent?.toLowerCase() !== rootRef.toLowerCase())) reject('视频段必须属于当前已登记总单且尚未派出');
   if (status && status.dispatch_budget === 0) reject(`${rootRef} 的章程把同时在跑的执行会话限制在 ${status.max_parallel} 个，现在已经有 ${status.max_parallel} 个在跑：等有会话收工再派 ${ref}`);
   if (early) {
     if (!status.early_dispatchable.includes(ref)) reject(`${ref} 不在 early_dispatchable 里：--early 只用于章程允许预开工、且每个上游都符合预开工条件的子 issue`);
@@ -609,7 +639,7 @@ export function brief({ gh, itemRef, root, lead, leadDevice, config, repoDir, pr
       return { ref: dep, pr, branch };
     });
   }
-  const devicePick = selectBriefDevice({
+  const devicePick = execKind === '视频' ? { device: leadDevice, reason: '随视频主控' } : selectBriefDevice({
     config: resolvedConfig,
     leadDevice,
     machineHeadroom,
@@ -639,7 +669,9 @@ export function brief({ gh, itemRef, root, lead, leadDevice, config, repoDir, pr
     ...(devicePick.machine_check_unknown ? { machine_check_unknown: true } : {}),
     request: {
       title,
-      message: toOwnerMessage({ ref, title: issue.title, url: issue.html_url ?? null, lead, parent, openPr, urgent, userWords, charter, card, early: upstreams,
+      message: execKind === '视频'
+        ? `视频分段制作 ${ref}，总单 ${rootRef}，主控 ${lead}。读子单和 film-roll、video-studio。一段一会话一 PR，先做 480P，主控取得本段确认后才升档。验片交独立 video-qc。已有 PR：${openPr ?? '无'}。`
+        : toOwnerMessage({ ref, title: issue.title, url: issue.html_url ?? null, lead, parent, openPr, urgent, userWords, charter, card, early: upstreams,
         summary: productSummary(card, repoDir, issue, ref, openPr ? prs[0].author ?? null : issue.user?.login),
       }),
       working_dir: repoDir,
@@ -1031,7 +1063,7 @@ export function main(argv = process.argv.slice(2)) {
           reject(`--headroom-fixture ${fixturePath} 内容必须是 JSON 对象`);
         }
       }
-      out = brief({ gh, itemRef: args.item, root: args.root, lead: args.lead, leadDevice: args['lead-device'], repoDir: args['repo-dir'], project: args.project, name: args.name, urgent: args.urgent === true, gateway: args.gateway, routeIndex: args['route-index'], ...(args.kind !== undefined ? { kind: String(args.kind) } : {}), ...(typeof args['user-words'] === 'string' ? { userWords: args['user-words'] } : {}), early: args.early === true, ...(machineHeadroom !== undefined ? { machineHeadroom } : {}), now });
+      out = brief({ leadDigest: args['lead-digest'], gptAvailable: args['gpt-available'] === 'yes', gh, itemRef: args.item, root: args.root, lead: args.lead, leadDevice: args['lead-device'], repoDir: args['repo-dir'], project: args.project, name: args.name, urgent: args.urgent === true, gateway: args.gateway, routeIndex: args['route-index'], ...(args.kind !== undefined ? { kind: String(args.kind) } : {}), ...(typeof args['user-words'] === 'string' ? { userWords: args['user-words'] } : {}), early: args.early === true, ...(machineHeadroom !== undefined ? { machineHeadroom } : {}), now });
     }
     else if (cmd === 'session-request') {
       if (args['no-worktree'] !== undefined && args['no-worktree'] !== true) reject('--no-worktree 不接受参数值');

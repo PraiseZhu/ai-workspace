@@ -10,10 +10,11 @@
 //   node scripts/charter.mjs parse-repair --message <修复要求文件>
 //   公共：[--now <ISO>] [--gh-fixture <夹具.json>]
 // 输出：stdout 一行 JSON；exit 0 成功 / 2 拒绝（stderr 写原因）。
+import { isDeepStrictEqual } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { stripBuildDispatchFooterLines } from './lib/build-dispatch-footer.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
-import { parseIssueRef, parseRepairRequest } from './lib/issue.mjs';
+import { declaredParent, parseIssueRef, parseRepairRequest, splitSections } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readComments } from './lib/github.mjs';
 import {
   assertNoSensitiveIds,
@@ -29,7 +30,7 @@ const reject = (msg) => { throw new CharterError(msg); };
 
 export const CHARTER_SCHEMA = 'approve-exec/charter@1';
 export const CHARTER_MARK_RE = /<!-- approve-exec:charter v1 (\{.*?\}) -->/s;
-const TOP_KEYS = ['schema', 'mode', 'merge', 'conflict', 'prereview', 'early_start', 'max_parallel', 'manual_test', 'user_words', 'lead_session', 'acceptor_session'];
+const TOP_KEYS = ['authorization', 'schema', 'mode', 'merge', 'conflict', 'prereview', 'early_start', 'max_parallel', 'manual_test', 'user_words', 'lead_session', 'acceptor_session'];
 const BASES = ['main', 'integration/*'];
 const INTEGRATION_BASE_RE = /^integration\/[A-Za-z0-9._-]+$/;
 const isAllowedBaseSpec = (b) => typeof b === 'string'
@@ -38,7 +39,66 @@ const ADDRESS_RE = /^[0-9a-f]{64}::[\w-]+$/;
 
 const commentsPath = (ref) => { const { repo, number } = parseIssueRef(ref); return `repos/${repo}/issues/${number}/comments`; };
 
-// helpers
+const actions = ['local-gate', 'no-ci', 'admin-merge', 'change-ci'];
+const fieldsOnly = (obj, names) => obj && typeof obj === 'object' && !Array.isArray(obj)
+  && Object.keys(obj).every(k => names.includes(k));
+const nonempty = s => typeof s === 'string' && s.trim() && !/[\r\n<>]/.test(s);
+
+export function validAuthorization(a) {
+  return !!(fieldsOnly(a, ['entries', 'admin', 'changeCI', 'revoked'])
+    && [a.admin, a.changeCI, a.revoked].every(x => x === undefined || typeof x === 'boolean')
+    && Array.isArray(a.entries) && a.entries.every(e =>
+      fieldsOnly(e, ['action', 'repo', 'target']) && actions.includes(e.action)
+      && typeof e.repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(e.repo) && nonempty(e.target)));
+}
+
+export function authorizationFromBody(body) {
+  const parts = splitSections(body).filter(section => section.heading === '授权单');
+  if (parts.length !== 1) return null;
+  try {
+    const a = JSON.parse(parts[0].lines.join('\n'));
+    return validAuthorization(a) ? a : null;
+  } catch { return null; }
+}
+
+// 只允许四种操作。证据由主控核实，任何未填写的安全条件都不能当成通过。
+export function decideAuthorization(a, request) {
+  if (!validAuthorization(a) || a.revoked || !request) return null;
+  const { action, repo, target, evidence: f } = request;
+  if (typeof repo !== 'string') return null;
+  const index = a.entries.findIndex(e => e.action === action
+    && e.repo.toLowerCase() === repo.toLowerCase() && e.target === target);
+  if (index < 0 || !f || !['weakenTests', 'skipReview', 'failedCheck', 'overBudget',
+    'irreversibleDelete', 'forceMain', 'outsideMessage'].every(k => f[k] === false)) return null;
+  let ok = false;
+  switch (action) {
+    case 'local-gate':
+      ok = f.falsePositive === true && f.issuePassed === true && f.bodyPassed === true && f.documented === true;
+      break;
+    case 'no-ci':
+      ok = f.noCI === true && f.fullTests === true && f.independentReview === true && f.e2e === true;
+      break;
+    case 'admin-merge':
+      ok = a.admin === true && f.stoppedService === true && f.onlyBlocker === true && f.othersPassed === true;
+      break;
+    case 'change-ci':
+      ok = a.changeCI === true && f.personal === true && f.requiredPreserved === true
+        && Number.isSafeInteger(f.before) && f.before >= 0 && Number.isSafeInteger(f.after) && f.after >= f.before;
+      break;
+  }
+  return ok ? '照单做，依据授权单第' + (index + 1) + '条 ' + action + ' ' + repo + ' ' + target : null;
+}
+
+export function checkCurrent(rootRef, request, gh) {
+  try {
+    parseIssueRef(rootRef);
+    const client = gh ?? ghRunner(null);
+    const { charter } = read({ gh: client, rootRef });
+    return decideAuthorization(charter?.authorization, request);
+  } catch { return null; }
+}
+
+
 
 /** 校验章程；返回规范化后的对象。字段缺失、类型不对、出现清单外的字段都拒绝，消息里写字段名。 */
 export function toCharter(raw) {
@@ -84,10 +144,16 @@ export function toCharter(raw) {
   };
   if (raw.mode === undefined || !Object.prototype.propertyIsEnumerable.call(raw, 'mode')) Object.defineProperty(result, 'mode', { value: 'lead', enumerable: false });
   else result.mode = mode;
+  if (raw.authorization !== undefined) {
+    if (!validAuthorization(raw.authorization)) reject('授权单无效');
+    result.authorization = raw.authorization;
+  }
   return result;
 }
 
 /** BUILD 开工消息 → 待写入的章程，另带失联重开时附上的修复要求。 */
+export const VIDEO_START_NOTE = '按 film-roll 并行制作，分段草稿由主控直接送用户，成片交 BUILD。';
+
 export function parseBuildStart(message, leadSession) {
   const [header, charterLine, userLine, ...tail] = String(message ?? '').split(/\r?\n/);
   const malformed = (line, reason) => reject(`BUILD 开工消息第 ${line} 行：${reason}`);
@@ -104,6 +170,7 @@ export function parseBuildStart(message, leadSession) {
   let charter;
   try { charter = toCharter({ ...raw, lead_session: leadSession, user_words: words }); }
   catch (error) { malformed(2, error.message); }
+  if (tail[0] === VIDEO_START_NOTE) tail.shift();
   const repairText = stripBuildDispatchFooterLines(tail).join('\n').trim();
   const repair = repairText ? parseRepairRequest(repairText) : null;
   if (repair && repair.root.toLowerCase() !== ref.toLowerCase()) reject('BUILD 开工消息附带的修复要求与第 1 行不是同一个总 issue');
@@ -116,6 +183,10 @@ export function selectCharter(comments, login, options = {}) {
   const sorted = (Array.isArray(comments) ? comments : []).slice().sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
   for (const c of sorted) {
     if (!authorAllowed(c.user, login)) continue;
+    if (latest && (/^收回授权$/m.test(String(c.body ?? '').trim()) || String(c.body).includes('approve-exec:charter'))) {
+      delete latest.authorization;
+    }
+    if (/^收回授权$/m.test(String(c.body ?? '').trim())) continue;
     const m = CHARTER_MARK_RE.exec(String(c.body ?? ''));
     if (!m) continue;
     try { latest = toCharter(JSON.parse(m[1])); } catch { /* 坏掉的章程评论不采信，继续找更早或更晚的合法章程 */ }
@@ -134,6 +205,11 @@ export function baseAllowed(charter, base) {
 export function write({ gh, rootRef, raw, now = nowIso() }) {
   const { repo, ref } = parseIssueRef(rootRef);
   const charter = toCharter(raw);
+  if (charter.authorization) {
+    const issue = gh(['api', 'repos/' + repo + '/issues/' + parseIssueRef(ref).number]);
+    const approved = authorizationFromBody(issue.body);
+    if (!isDeepStrictEqual(approved, charter.authorization)) reject('授权单与任务正文不一致');
+  }
   const wireCharter = isPublicRepo(repo, gh) ? encodeCharterForPublic(charter, ref) : charter;
   const body = `批准执行章程：${String(now).slice(0, 10)}\n\n<!-- approve-exec:charter v1 ${JSON.stringify(wireCharter)} -->`;
   if (isPublicRepo(repo, gh)) assertNoSensitiveIds(body, '公开仓章程评论');
@@ -154,10 +230,27 @@ export function main(argv = process.argv.slice(2)) {
   const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null, { owner: typeof args.owner === 'string' ? args.owner : undefined });
   try {
     let out;
+    if (cmd === 'release') {
+      const { repo } = parseIssueRef(args.root);
+      const target = args.target;
+      if (typeof target !== 'string' || !target.startsWith('release/')) reject('发布分支无效');
+      const evidence = JSON.parse(args.evidence);
+      const { number } = parseIssueRef(args.root);
+      const issue = gh(['api', 'repos/' + repo + '/issues/' + number]);
+      const root = declaredParent(issue.body, repo) ?? args.root;
+      const basis = checkCurrent(root, { action: 'local-gate', repo, target, evidence }, gh);
+      if (!basis) reject('未获发布分支授权');
+      console.log(basis);
+      return 0;
+    }
     if (cmd === 'write') {
       if (typeof args.json !== 'string') reject('--json 要填章程文件路径');
       let raw;
       try { raw = JSON.parse(readFileSync(args.json, 'utf8')); } catch (err) { reject(`读不了章程文件 ${args.json}（${err.code ?? err.message}）`); }
+      const { repo, number } = parseIssueRef(args.root);
+      const issue = gh(['api', 'repos/' + repo + '/issues/' + number]);
+      const sheet = authorizationFromBody(issue.body);
+      if (sheet && !raw.authorization) reject('开工章程缺少已确认的 authorization，请从授权单原样复制');
       out = write({ gh, rootRef: args.root, raw, now: typeof args.now === 'string' ? args.now : nowIso() });
     } else if (cmd === 'read') out = read({ gh, rootRef: args.root });
     else if (cmd === 'parse-start') {

@@ -211,10 +211,12 @@ export function createTriageClient({
   return { identity: 'app', app, isInstalled, gh, ghJson, graphql };
 }
 
-function mapProjectItemNode(n) {
+import { videoHeader } from '../../approve-exec/scripts/lib/exec-kind.mjs';
+export function mapProjectItemNode(n) {
   const issue = n.content;
   if (!issue?.url) return null;
   return {
+    ...(videoHeader(issue.body) ? { exec_kind: '视频' } : {}),
     itemId: n.id,
     url: issue.url,
     title: issue.title ?? '',
@@ -262,7 +264,7 @@ function readBoardItems(boardClient, projectId) {
   do {
     const page = boardClient.graphql(
       `query($id:ID!,$after:String){node(id:$id){... on ProjectV2{items(first:100,after:$after){pageInfo{hasNextPage endCursor}
-        nodes{id content{... on Issue{url title state createdAt updatedAt author{login} assignees(first:20){nodes{login}} labels(first:30){nodes{name}}}} ${ITEM_FIELDS_FRAGMENT}}}}}}`,
+        nodes{id content{... on Issue{url title body state createdAt updatedAt author{login} assignees(first:20){nodes{login}} labels(first:30){nodes{name}}}} ${ITEM_FIELDS_FRAGMENT}}}}}}`,
       { id: projectId, ...(cursor ? { after: cursor } : {}) },
     ).node.items;
     for (const n of page.nodes) {

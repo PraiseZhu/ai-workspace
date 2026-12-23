@@ -76,3 +76,5 @@ node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" check --
 结束条件：每个分支的决定都已定下，或用户明确说先不定。用 5 行以内列出已定的决定和待定的事，最后说一句：“要开 issue 就说『开 issue』。”
 
 本 skill 不开 issue、不写代码、不开 PR。
+
+聊需求时就按 open-issue 的「一张开工卡」跑七项预查，把做完什么样、确认稿、授权单和需用户当场办的事一起定下来。沿用已确认的卡，不重复询问。

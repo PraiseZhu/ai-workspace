@@ -592,3 +592,16 @@ test('正式单审 P1 回归：--gh-fixture 在写入模式下全离线隔离，
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('手测确认和免测均保留图组汇总和后台观察', async () => {
+  const { confirmManual } = await import('../scripts/accept.mjs');
+  for (const waive of [true, false]) {
+    const { f } = setupPendingManual();
+    const comment = f.comments.at(-1);
+    comment.body = comment.body.replace(/^- SC1 通过：.*$/m,
+      '- SC1 通过：Opus 5.6 与 Muse 逐图通过，图组 ' + 'b'.repeat(64) + '。后台观察（仅异常通知）检查下次');
+    const result = waive ? waiveManual(f.gh, root, { writer: f.writer, now }) : confirmManual(f.gh, root, f.writer);
+    assert.equal(result.visual_summary, true);
+    assert.deepEqual(result.background_observations, [{ id: 'SC1', observe: '检查下次' }]);
+  }
+});

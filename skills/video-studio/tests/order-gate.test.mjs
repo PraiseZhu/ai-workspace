@@ -705,6 +705,14 @@ test('#405 SC3/4 备用模型不重签，名单外只放行签过的镜头', () 
     order('allowed', 'S17', 'kling-3');
     order('other', 'S18', 'kling-3', 3);
     assert.deepEqual(files(), [...before, 'shotmodel-v1.json'].sort());
+    for (const id of ['allowed', 'main']) {
+      assert.equal(fx.runVs(['order', 'fail', '--film', filmDir, '--order', id,
+        '--reason', 'service_rejected'], tmp.env).status, 0);
+    }
+    approve('g0', '--file', fx.kf4k, '--video-model', 'seedance-2.5', '--fallback-models', 'minimax-h3');
+    order('legacy-shot', 'S17', 'kling-3');
+    order('still-denied', 'S18', 'kling-3', 3);
+    order('new-primary', 'S18', 'seedance-2.5');
   } finally {
     tmp.cleanup();
   }
@@ -750,4 +758,69 @@ test('Kling 4.5 Preview uses the signed model and bills only valid integer durat
   } finally {
     tmp.cleanup();
   }
+});
+
+import { assertRepairStrategy } from '../scripts/lib/orders.mjs';
+
+test('#478 同一缺陷改两次还不好须换做法或模型', () => {
+  const item = { type: 'order', shot: 'S01', defect: 'hands', method: 'paint', maker_model: 'A' };
+  const params = { ...item, makerModel: 'A' };
+  assert.doesNotThrow(() => assertRepairStrategy([item], params));
+  assert.throws(() => assertRepairStrategy([item, item], params), /换做法/);
+  for (const patch of [{ method: 'replace' }, { makerModel: 'B' }, { defect: 'other' }])
+    assert.doesNotThrow(() => assertRepairStrategy([item, item], { ...params, ...patch }));
+});
+
+test('#478 复审 改大小写或空白不算换返修方案', () => {
+  const row = { type: 'order', shot: 'S01', defect: ' Hands ', method: ' Paint ', video_model: 'MiniMax-H3' };
+  const next = { shot: 'S01', defect: 'hands', method: 'PAINT', videoModel: ' MINIMAX-H3 ' };
+  assert.throws(() => assertRepairStrategy([row, { ...row, video_model: 'minimax-h3' }], next),
+    err => err.ruleCode === 'CHANGE_METHOD');
+});
+
+import { draftAction, validateOrderGate } from '../scripts/lib/orders.mjs';
+
+test('草稿 480P，确认与升档按段和版本核对，十天提醒一次，十四天拒绝', () => {
+  const tmp = createTempEnv('draft-test-');
+  try {
+    const {filmDir:dir,signing} = setupCompliantVideoFixture(tmp.root,tmp.env);
+    const day = 86400000;
+    assert.throws(() => validateOrderGate(dir,{step:'video',segment:'1',resolution:'1080p'},{env:tmp.env}), /480P/);
+    for (const row of [
+      {type:'order',phase:'draft',step:'video',service:'mivo',video_model:'minimax-h3',shot:'S06',segment:'1',order_id:'d',duration_sec:5,created_at:new Date(0).toISOString()},
+      {type:'collect',order_id:'d'}, {type:'preview',drafts:['d'],card:'sample',segment:'1'},
+    ]) appendOrderRecord(dir,row);
+    const act = (action, days, more = {}) => draftAction(dir,action,{draft:'d',order:'up',...more},days*day,{env:tmp.env,pubPath:signing.pubPath});
+    assert.equal(act('remind',9),null);
+    assert.equal(act('remind',10).draft_id,'d');
+    assert.equal(act('remind',11),null);
+    assert.throws(() => act('upgrade',11),/通过/);
+    const reply = {role:'user',segment:'1',message_id:'demo',card:'sample',decision:'通过'};
+    assert.throws(() => act('reply',11,{reply:{...reply,segment:'2'}}),/确认卡/);
+    act('reply',11,{reply:{...reply,decision:'要改',redo:['S06']}});
+    assert.throws(() => act('upgrade',11),/通过/);
+    appendOrderRecord(dir,{type:'preview',drafts:['d'],card:'updated',segment:'1'});
+    act('reply',11,{reply:{...reply,card:'updated',message_id:'again'}});
+    assert.throws(() => act('upgrade',14),/重出/);
+    const up = act('upgrade',12);
+    assert.deepEqual(up.payload,{draft_id:'d'});
+    assert.equal(up.order.duration_sec,5);
+    assert.throws(() => act('upgrade',12,{order:'again'}),/重复/);
+  } finally { tmp.cleanup(); }
+});
+
+test('升档不能透支有限视频预算', () => {
+  const tmp = createTempEnv('budget-upgrade-');
+  try {
+    const {filmDir:dir,signing} = setupCompliantVideoFixture(tmp.root,tmp.env);
+    for (const row of [
+      {type:'order',phase:'draft',step:'video',service:'mivo',video_model:'minimax-h3',shot:'S06',segment:'1',
+        order_id:'d',duration_sec:5,created_at:new Date().toISOString()},
+      {type:'collect',order_id:'d',actual_duration_sec:49},
+      {type:'preview',drafts:['d'],card:'sample',segment:'1'},
+      {type:'reply',decision:'通过',segment:'1',card:'sample'},
+    ]) appendOrderRecord(dir,row);
+    assert.throws(() => draftAction(dir,'upgrade',{draft:'d',order:'up'},Date.now(),
+      {env:tmp.env,pubPath:signing.pubPath}),e => e.ruleCode === 'NO_BUDGET');
+  } finally { tmp.cleanup(); }
 });

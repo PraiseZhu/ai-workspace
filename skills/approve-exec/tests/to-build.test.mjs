@@ -8,14 +8,15 @@ import { toBuild } from '../scripts/to-build.mjs';
 import { withLock } from '../scripts/lib/state-lock.mjs';
 
 const script = join(import.meta.dirname, '../scripts/to-build.mjs');
-const base = { ref: 'test/app#8', topic: '发布', body: '请授权', kind: 'need-user', reason: 'admin-merge' };
+const answers = { approved: false, skipped: false, userOnly: false };
+const base = { answers, ref: 'test/app#8', topic: '发布', body: '请授权', kind: 'need-user', reason: 'admin-merge' };
 function sandbox(t) {
   const stateDir = mkdtempSync(join(tmpdir(), 'to-build-'));
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   return stateDir;
 }
 function cli(stateDir, overrides, rejection) {
-  const args = Object.entries({ ...base, ...overrides }).flatMap(([k, v]) => v ? ['--' + k, v] : []);
+  const args = Object.entries({ ...base, ...overrides }).flatMap(([k, v]) => v ? ['--' + k, typeof v === 'object' ? JSON.stringify(v) : v] : []);
   const res = spawnSync(process.execPath, [script, ...args], {
     encoding: 'utf8', env: { ...process.env, APPROVE_EXEC_STATE_DIR: stateDir },
   });
@@ -83,4 +84,26 @@ test('同时发起四次事故上报，恰有一次生成消息', async t => {
   ], { env }, (err, stdout) => resolve([err?.code ?? 0, !!stdout])));
   const results = await Promise.all(Array.from({ length: 4 }, run));
   assert.deepEqual(results.sort(), [[0, true], [2, false], [2, false], [2, false]]);
+});
+
+test('先核对当前授权再问三问，发布分支误拦不生成消息，撤销后恢复询问', t => {
+  const stateDir = sandbox(t);
+  const entry = { action: 'local-gate', repo: 'test/app', target: 'release/sample' };
+  const request = { ...entry, evidence: { weakenTests: false, skipReview: false, failedCheck: false,
+    overBudget: false, irreversibleDelete: false, forceMain: false, outsideMessage: false,
+    falsePositive: true, issuePassed: true, bodyPassed: true, documented: true } };
+  const charter = { merge: { auto_request: false, bases: [] }, conflict: { same_file: 'serial' },
+    prereview: 'all', early_start: false, max_parallel: 1, user_words: '确认', manual_test: '自动',
+    lead_session: 'a'.repeat(64) + '::demo', authorization: { entries: [entry] } };
+  const comments = [{ user: 'test', body: '<!-- approve-exec:charter v1 ' + JSON.stringify(charter) + ' -->' }];
+  const gh = Object.assign(() => comments, { __login: 'test' });
+  const input = { ...base, topic: entry.target, reason: 'skip-gate', request, gh, answers: undefined, stateDir };
+  assert.throws(() => toBuild({ ...input, topic: 'other' }), /三问/);
+  const res = toBuild(input);
+  assert.match(res.basis, /照单做.*第1条/);
+  assert.equal(res.message, undefined);
+  assert.deepEqual(readdirSync(stateDir), []);
+  comments.push({ user: 'test', body: '收回授权' });
+  assert.throws(() => toBuild(input), /三问/);
+  assert.match(toBuild({ ...input, answers }).message, /需要用户点名/);
 });

@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   resolveDirectorDeviceId,
+  newFilmPath,
   resolveStateDir,
   resolveVideoApprovalsDir,
   resolveVideoLibraryDir,
@@ -95,4 +96,13 @@ test('SC11 default state dir is ~/.local/state/video-studio and respects VIDEO_S
   } finally {
     tmp.cleanup();
   }
+});
+
+test('片子路径拒绝越界和软链接', t => {
+  const tmp = createTempEnv();
+  t.after(tmp.cleanup);
+  mkdirSync(join(tmp.root, 'films'));
+  for (const code of ['', '..', '../other', 'a/b']) assert.throws(() => newFilmPath(tmp.root, code));
+  symlinkSync(tmp.root, join(tmp.stateDir, 'films'), 'dir');
+  assert.throws(() => newFilmPath(tmp.stateDir, 'T01'));
 });

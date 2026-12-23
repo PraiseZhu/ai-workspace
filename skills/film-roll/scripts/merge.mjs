@@ -1,0 +1,19 @@
+import { VsError } from '../../video-studio/scripts/lib/paths.mjs';
+import { assertIndependent } from '../../approve-exec/scripts/lib/seat-check.mjs';
+import { readJson, isMain } from '../../approve-exec/scripts/lib/common.mjs';
+
+function requireMerge(ok, message) {
+  if (!ok) throw new VsError(2, 'INVALID_MERGE', message);
+}
+
+export function mergeVideo({head, segment, card, local, qc, reply, maker}) {
+  requireMerge(/^[a-f0-9]{40}$/.test(head) && [segment, card].every(
+    value => typeof value === 'string' && value.trim()), '提交、段号或确认卡无效');
+  requireMerge(local?.head === head && local.context === 'video/local' && local.state === 'success', '本机检查未通过');
+  requireMerge(qc?.head === head && qc.segment === segment && qc.result === 'pass', '独立验片未通过');
+  assertIndependent(maker, qc);
+  requireMerge(reply?.type === 'reply' && reply.segment === segment && reply.card === card &&
+    typeof reply.message_id === 'string' && reply.message_id.trim() && reply.decision === '通过', '本段未确认');
+  return true;
+}
+if (isMain(import.meta.url)) console.log(mergeVideo(readJson(process.argv[2])));

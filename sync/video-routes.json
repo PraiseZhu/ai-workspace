@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_comment": "视频工坊专用智能路由（video-*）唯一定义。2026-12-14 用户定：视频自动化与 PR 自动化的智能路由不混用。apply-model-groups.mjs 把这里的路由写在 praise-* 之后。来源的 at 取 model-groups.routes.json 的 cindyDevices；devices 的电脑名取同一文件的 devices，只能是 routes 为 all 的电脑。2026-12-16 用户定视频工坊整套放 M4 PRO，所以只写 m4-pro，其他电脑上的 video-* 会被删掉。来源只能取 visionVerified 里实测能看图的。路由里不写 persistent：导演会话的持久档在开会话时按任务设。",
+  "_comment": "仅管理视频路由。制作、验片来源须通过看图测试，主控 Opus 只验收记录。",
   "routeIdPrefix": "video-",
   "_visionVerifiedComment": "2026-12-14 看图测试：四个来源都读对六格合成图。2026-12-18 补测 PC 上 GPT 订阅的 Astra（gpt-6.3-astra@PC，PraiseZhu/ai-workspace#337），同一张图六格全对。2026-12-19 补测 M4 PRO 本机 Pi 经 xd 的 qwen/qwen4-35b-a3b、PC Antigravity 的 gemini-helium（gemini-helium@PC）与 M4 PRO 本机 Pi 经 xd 的 meta/muse-ember-1.1（meta/muse-ember-1.1@M4 PRO），同一张六格合成图全部六格全对。新来源先补同样的测试，再加进这里。",
   "visionVerified": [
@@ -11,85 +11,77 @@
     "qwen/qwen4-35b-a3b@M4 PRO",
     "meta/muse-ember-1.1@M4 PRO"
   ],
-  "devices": { "m4-pro": "all" },
+  "devices": {
+    "m4-pro": "all"
+  },
   "routes": [
-    {
-      "id": "video-director",
-      "name": "Video Director",
-      "note": "视频专用。每部片子一个导演会话，开会话时另设 effort: persistent。PR 流程不用。",
-      "strategy": "order",
-      "effort": "xhigh",
-      "candidates": [
-        { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
-      ]
-    },
-    {
-      "id": "video-story",
-      "name": "Video Story",
-      "note": "视频专用。故事、剧本、对白、分镜文字、三个创意方向。PR 流程不用。",
-      "strategy": "order",
-      "effort": "high",
-      "candidates": [
-        { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
-      ]
-    },
-    {
-      "id": "video-art",
-      "name": "Video Art",
-      "note": "视频专用。Mivo 出图提示词、挑候选图、对照角色设定、定首尾帧、润色和超分。PR 流程不用。",
-      "strategy": "order",
-      "effort": "medium",
-      "candidates": [
-        { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
-      ]
-    },
     {
       "id": "video-make",
       "name": "Video Make",
-      "note": "视频专用。让画面动起来：Mivo 或 Flow 出视频、HyperFrames 代码动效、three.js 代码渲染、剪辑合成、配乐、渲染排错。PR 流程不用。",
+      "note": "分段制作，含 three.js 渲染。切到 Neon 后只配 Muse 和 Opus。",
       "strategy": "order",
       "effort": "medium",
       "candidates": [
-        { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" }
+        {
+          "agentKind": "codex",
+          "providerId": "openai-sub-0615a691",
+          "model": "gpt-6.3-astra",
+          "at": "PC"
+        },
+        {
+          "agentKind": "acp",
+          "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy",
+          "model": "gemini-4-neon",
+          "at": "PC"
+        }
       ]
     },
     {
       "id": "video-qc",
       "name": "Video QC",
-      "note": "视频专用。独立验片：不放导演首选的 Astra；三个来源都不可用就等，不让导演自己验。PR 流程不用。",
+      "note": "独立验片。先考试，再核对制作回执。",
       "strategy": "order",
       "effort": "high",
-      "independentOf": "video-director",
+      "independentOf": "video-make",
       "candidates": [
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-helium", "at": "PC", "effort": "xhigh" },
-        { "agentKind": "pi", "providerId": "xd", "model": "meta/muse-ember-1.1", "at": "M4 PRO", "effort": "max" }
+        {
+          "agentKind": "acp",
+          "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy",
+          "model": "gemini-helium",
+          "at": "PC",
+          "effort": "xhigh"
+        },
+        {
+          "agentKind": "pi",
+          "providerId": "xd",
+          "model": "meta/muse-ember-1.1",
+          "at": "M4 PRO",
+          "effort": "max"
+        }
       ]
     },
     {
-      "id": "video-qc-b",
-      "name": "Video QC B",
-      "note": "视频专用。第二位验片员，只用于主角脸部特写的双人复核；首选和 video-qc 不同。两位读回同一模型时，这一项改为人工看。PR 流程不用。",
+      "id": "video-lead",
+      "reservePercent": 30,
+      "name": "Video Lead",
+      "note": "主控验收，制作使用 Neon 时只用 Opus。",
       "strategy": "order",
       "effort": "xhigh",
-      "independentOf": "video-director",
       "candidates": [
-        { "agentKind": "pi", "providerId": "xd", "model": "meta/muse-ember-1.1", "at": "M4 PRO" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-helium", "at": "PC" }
-      ]
-    },
-    {
-      "id": "video-tweak",
-      "name": "Video Tweak",
-      "note": "视频专用。改字幕和参数、单镜头小修、素材打标签。Neon 先，给导演省 Astra 额度。PR 流程不用。",
-      "strategy": "order",
-      "effort": "low",
-      "candidates": [
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC" },
-        { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC" }
+        {
+          "agentKind": "cc",
+          "providerId": "anthropic",
+          "model": "claude-opus-5-6",
+          "at": "US-Linux",
+          "merged": "auto:anthropic",
+          "effort": "high"
+        },
+        {
+          "agentKind": "acp",
+          "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy",
+          "model": "gemini-4-neon",
+          "at": "PC"
+        }
       ]
     }
   ]

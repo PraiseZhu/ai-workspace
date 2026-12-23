@@ -1,5 +1,7 @@
 # Mivo 专项规则
 
+代码 PR 转正式前按 `skills/approve-exec/references/self-check.md` 做四类自查，按执行协议第 6 步单独登记 `self_check`。保持原有审查机和 e2e 流程，自查不增设本地审查席位，也不能抵作审查或测试。
+
 新仓定义与迁移日期见 `global-rules/CLAUDE.md`。
 
 ## 插件打包与画布出图

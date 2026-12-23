@@ -530,8 +530,11 @@ test('orca-model-routing locks praise-review-light boundary and zero-accuracy-lo
   const codex = readFileSync(new URL('global-rules/codex-AGENTS.md', repo), 'utf8');
   const claudeDoc = readFileSync(new URL('global-rules/CLAUDE.md', repo), 'utf8');
   assert.ok(codex.includes(clause), 'global-rules/codex-AGENTS.md must stay synced with clause 12');
+  for (const doc of [routing, codex]) {
+    for (const id of ['praise-build', 'praise-decide-opus', 'praise-write-gpt', '-agy']) assert.ok(doc.includes(id));
+  }
   for (const doc of [routing, codex, claudeDoc]) {
-    assert.match(doc, /Claude 只给 BUILD 主会话和 lead（`praise-decide`）用/);
+    assert.match(doc, /Claude 只给 BUILD 主会话和 lead（`praise-decide`、`praise-decide-opus`、`video-lead`）用/);
     assert.doesNotMatch(doc, /PC Opus 提前/);
     assert.doesNotMatch(doc, /Cindy AI 只用国模|Cindy AI（`xd`）只用国模/);
   }
@@ -629,5 +632,17 @@ test('Codex rules drop retired claude-mem, manual regen mantra, and move video-*
     '不借 `praise-*`',
   ]) {
     assert.ok(videoSkill.includes(detail), `skills/video-studio/SKILL.md missing moved video-* detail: ${detail}`);
+  }
+});
+
+test('真机代看与自看例外在模板、交接和验收中一致', () => {
+  for (const file of [
+    'global-rules/real-device-check.md', 'global-rules/testing-standard.md', 'global-rules/task-issue-detail.md',
+    'templates/task/task-issue-parent.md', 'templates/task/task-issue-child.md',
+    'skills/build-accept/SKILL.md', 'skills/approve-exec/references/operations.md',
+  ]) {
+    const source = readFileSync(new URL(file, repo), 'utf8');
+    for (const word of ['Opus 5.6', 'Muse', '我自己看', '请人看']) assert.ok(source.includes(word), file + ' 缺 ' + word);
+    if (!file.endsWith('real-device-check.md')) assert.match(source, /演练步骤.*后台观察/, file);
   }
 });

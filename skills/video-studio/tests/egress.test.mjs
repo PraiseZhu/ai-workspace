@@ -183,3 +183,47 @@ test('#405 待签外传请求只在规则变化时标记 film.json', () => {
     assert.equal(JSON.parse(stale.stdout).code, 'STALE_REQUEST');
   });
 });
+
+test('#478 外传只认既定平台，真人照片还要唯一白名单', () => {
+  withTmp('vs-allow-', tmp => {
+    const { signing, filmDir } = setup(tmp.root, tmp.env);
+    const path = join(filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(path));
+    const send = (asset, service) => signing.runVs(['egress', 'check', '--film', filmDir, '--asset', asset, '--service', service]);
+    film.egress_allowlist = [{ pattern: 'characters/**', services: ['mivo', 'new-service'] }];
+    writeFileSync(path, JSON.stringify(film));
+    assert.equal(send('refs/photos/a.jpg', 'mivo').status, 3);
+    assert.equal(send('characters/a.png', 'new-service').status, 3);
+    film.egress_allowlist.unshift({ pattern: 'refs/photos/**', services: ['mivo'] });
+    writeFileSync(path, JSON.stringify(film));
+    assert.equal(send('refs/photos/a.jpg', 'mivo').status, 0);
+    assert.equal(send('refs/photos/a.jpg', 'google-drive').status, 3);
+  });
+});
+
+import { checkEgress } from '../scripts/lib/film.mjs';
+
+test('#478 核心库拒绝新平台和照片软链，开拍退回仍可重画', () => {
+  withTmp('vs-repaint-', tmp => {
+    const { signing, filmDir } = setup(tmp.root, tmp.env);
+    const path = join(filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(path));
+    film.egress_allowlist.push({ pattern: 'characters/**', services: ['mivo', 'new-service'] });
+    writeFileSync(path, JSON.stringify(film));
+    const send = (asset, service) => checkEgress(filmDir, { asset, service, env: signing.envVerify });
+    assert.equal(send('characters/a.png', 'mivo').allowed, true);
+    assert.throws(() => send('characters/a.png', 'new-service'), /未开放/);
+    mkdirSync(join(filmDir, 'refs/photos'), { recursive: true });
+    symlinkSync(join(filmDir, DELIVERY), join(filmDir, 'refs/photos/link.jpg'));
+    assert.throws(() => send('refs/photos/link.jpg', 'mivo'), /软链/);
+    const req = signing.runVs(['gate', 'request', '--film', filmDir, '--gate', 'g0', '--video-model', 'minimax-h3',
+      '--file', DELIVERY, '--json'], signing.envVerify);
+    assert.equal(req.status, 0, req.stdout);
+    const change = signing.runVs(['gate', 'sign', '--request', JSON.parse(req.stdout).request_path,
+      '--decision', 'change', '--words', '重画', '--json'], signing.envSign);
+    assert.equal(change.status, 0, change.stdout);
+    for (const asset of ['refs/photos/a.jpg', 'characters/a.png']) {
+      assert.equal(signing.runVs(['egress', 'check', '--film', filmDir, '--asset', asset, '--service', 'mivo']).status, 0);
+    }
+  });
+});

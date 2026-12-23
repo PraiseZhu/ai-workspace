@@ -12,8 +12,8 @@ import {
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 // 循环引用安全：approvals.mjs 也引用本文件，但两边都只在函数里用对方的导出，模块顶层不调用。
-import { verifyGate } from './approvals.mjs';
-import { EXIT_CODES, SKILL_ROOT, VsError } from './paths.mjs';
+import { hasProduction, verifyGate } from './approvals.mjs';
+import { EXIT_CODES, SKILL_ROOT, VsError, newFilmPath } from './paths.mjs';
 
 export const VALID_MODES = Object.freeze(['A', 'C']);
 export const VALID_STATUSES = Object.freeze(['draft', 'active', 'delivered', 'closed']);
@@ -289,7 +289,7 @@ export function initFilm({
   fps = 24,
   resolution = '1920x1080',
 }) {
-  const dir = resolve(projectDir);
+  let dir = resolve(projectDir);
   if (!existsSync(dir) || !statSync(dir).isDirectory() || !existsSync(join(dir, '.git'))) {
     throw new VsError(
       EXIT_CODES.CHECK_FAILED,
@@ -304,6 +304,11 @@ export function initFilm({
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_TITLE', 'init 需要提供 --title');
   }
 
+  const target = newFilmPath(dir, codename);
+  if (target !== dir) {
+    mkdirSync(target);
+    dir = target;
+  }
   const filmTpl = readJsonFile(join(TEMPLATE_DIR, 'film.json'), '模板 film.json');
   const shotsTpl = readJsonFile(join(TEMPLATE_DIR, 'shots.json'), '模板 shots.json');
   const edlTpl = readJsonFile(join(TEMPLATE_DIR, 'edit', 'edl.json'), '模板 edl.json');
@@ -778,19 +783,9 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
   // 真人照片和交付包的判定一律按小写路径做，只会更严，不会放宽。
   const lowerAsset = normAsset.toLowerCase();
 
-  // Hard privacy rule: real photos may ONLY go to mivo.
-  if (globMatch('refs/photos/**', lowerAsset) || /(^|\/)refs\/photos\//.test(lowerAsset)) {
-    if (svc !== 'mivo') {
-      throw new VsError(
-        EXIT_CODES.RULE_REJECTED,
-        'EGRESS_DENIED',
-        `真人照片（${normAsset}）只允许发往 mivo，禁止发往 ${svc}`,
-        { asset: normAsset, service: svc },
-      );
-    }
-    return { ok: true, allowed: true, asset: normAsset, service: svc, matched_rule: 'refs/photos/**' };
-  }
-
+  if (!['mivo', 'google-drive'].includes(svc))
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', '未开放的外部服务');
+  hasProduction(filmDir, { env, configPath, strict: true });
   // 路径上任一段是软链都不放行：软链能把白名单外的文件（含真人照片）伪装成交付文件。
   const symlinkHop = firstSymlinkComponent(filmDir, normAsset);
   if (symlinkHop) {
@@ -800,6 +795,20 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
       `素材 ${normAsset} 的路径经过软链（${symlinkHop}），不允许外传`,
       { asset: normAsset, service: svc, reason: 'SYMLINK_FORBIDDEN' },
     );
+  }
+
+  // Hard privacy rule: real photos may ONLY go to mivo.
+  if (globMatch('refs/photos/**', lowerAsset) || /(^|\/)refs\/photos\//.test(lowerAsset)) {
+    const rules = film.egress_allowlist?.filter(rule => rule?.pattern === 'refs/photos/**');
+    if (svc !== 'mivo' || rules?.length !== 1 || rules[0].services?.length !== 1 || rules[0].services[0] !== 'mivo') {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'EGRESS_DENIED',
+        `真人照片（${normAsset}）只允许发往 mivo，禁止发往 ${svc}`,
+        { asset: normAsset, service: svc },
+      );
+    }
+    return { ok: true, allowed: true, asset: normAsset, service: svc, matched_rule: 'refs/photos/**' };
   }
 
   const allowlist = Array.isArray(film.egress_allowlist) ? film.egress_allowlist : [];

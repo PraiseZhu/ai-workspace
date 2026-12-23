@@ -18,7 +18,7 @@ function discoverTests(dir) {
     throw new Error(`至少需要 ${MIN_NODE_TESTS} 个 *.test.mjs，实际发现 ${tests.length} 个`);
   }
   if (!files.includes(pythonTest)) throw new Error(`缺少 ${pythonTest}`);
-  return [...tests, pythonTest].sort();
+  return [...tests, ...files.filter((name) => /^test_.+\.py$/.test(name))].sort();
 }
 
 // 测试隔离：子进程树内禁止 git 签名（fixture 仓首提交）。
@@ -71,10 +71,11 @@ function main() {
       console.log(`run-tests: skip ${name} in CI: ${skipReason}\n`);
       continue;
     }
-    const [command, ...args] = name.endsWith('.py')
-      ? ['python3', '-B', file, '-v']
+    const python = name.endsWith('.py');
+    const [command, ...args] = python
+      ? ['python3', '-B', '-m', 'unittest', '-v', name]
       : [process.execPath, '--test', '--test-force-exit', file];
-    const result = spawnSync(command, args, { stdio: 'inherit', env: buildChildEnv(process.env) });
+    const result = spawnSync(command, args, { cwd: python ? testsDir : undefined, stdio: 'inherit', env: buildChildEnv(process.env) });
     if (result.status === null) {
       // 子进程被信号杀死（异常），与"测试失败"区分：非 0 收束，不静默
       process.exitCode = 1;

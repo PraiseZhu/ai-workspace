@@ -1,3 +1,5 @@
+import { checkCrew } from './dispatch.mjs';
+import { hasProduction } from './approvals.mjs';
 // 看图验片包与验片报告：
 // - 出包：白边印 4 位编号、整图加 2×2 放大、视频抽帧拼页、混入 1 张对照图、questions.json
 // - 收报告：BAD_SCHEMA / CODE_MISMATCH / CANARY_MISSED / NOT_INDEPENDENT 一律判无效
@@ -1255,7 +1257,7 @@ export function buildQcPack({
       attempt: att,
       kind,
       stage,
-      required_routes: requiredQcRoutes(shot, stage),
+      required_routes: hasProduction(dir, { env, configPath }) ? ['video-qc'] : requiredQcRoutes(shot, stage),
       ...(pureBlackNoChar ? { pure_black_transition: true } : {}),
       created_at: new Date().toISOString(),
       pack_dir: relative(dir, packDir).split(sep).join('/'),
@@ -1549,6 +1551,7 @@ export function recordVision({
   attempt,
   visionPath,
   verifierModel,
+  digests,
   route = 'video-qc',
   env = process.env,
   configPath,
@@ -1563,7 +1566,14 @@ export function recordVision({
   const dir = resolve(filmDir);
   safeSegment(shotId, '镜头号');
   const libDir = resolveVideoLibraryDir({ env, configPath });
+  const modern = hasProduction(dir, { env, configPath });
   const key = readQcKey(libDir, dir, shotId, att);
+  let crew;
+  if (modern || digests) {
+    crew = checkCrew(digests);
+    if (!crew.qc || route !== 'video-qc' || crew.qc.model !== verifierModel?.trim().toLowerCase().split('/').at(-1))
+      throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
+  }
   const visionAbs = resolve(visionPath);
   if (!existsSync(visionAbs)) throw new VsError(EXIT_CODES.ERROR, 'FILE_NOT_FOUND', `找不到验片报告：${visionAbs}`);
   const rawText = readFileSync(visionAbs, 'utf8');
@@ -1595,6 +1605,7 @@ export function recordVision({
   const recordedAt = new Date().toISOString();
   const record = {
     seq,
+    ...(crew ? { crew } : {}),
     route,
     model_readback: isReadbackKnown(verifierModel) ? String(verifierModel).trim() : null,
     independence: check.independence,
@@ -1609,7 +1620,7 @@ export function recordVision({
     recorded_at: recordedAt,
   };
   appendFileSync(join(aDir, 'vision-records.jsonl'), `${JSON.stringify(record)}\n`, 'utf8');
-  const synthesized = synthesizeReport({ filmDir: dir, shotId, attempt: att, env, configPath, libDir, key });
+  const synthesized = synthesizeReport({ filmDir: dir, shotId, attempt: att, env, configPath, libDir, key, digests, registering: true });
   return { record, report: synthesized.report, report_path: synthesized.path };
 }
 
@@ -1824,10 +1835,11 @@ function programVisionAnswered(program, key) {
   return vqs.every((v) => covered.has(String(v?.id || '').trim()));
 }
 
-export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, configPath, libDir, key } = {}) {
+export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, configPath, libDir, key, digests, registering = false } = {}) {
   const dir = resolve(filmDir);
   const att = Number(attempt);
   const lib = libDir || resolveVideoLibraryDir({ env, configPath });
+  const modern = hasProduction(dir, { env, configPath });
   const k = key || readQcKey(lib, dir, shotId, att);
   const film = readFilm(dir);
   const shot = findShot(readShots(dir), shotId);
@@ -1844,7 +1856,7 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   const program = k.kind === 'transition' ? null : readProgramReport(dir, shotId, att);
   const assembleCheck = k.kind === 'transition' ? readAssembleCheckForMaster(dir, k) : null;
   const stage = QC_STAGES.includes(k.stage) ? k.stage : DEFAULT_QC_STAGE;
-  const required = requiredQcRoutes(shot, stage);
+  const required = modern ? ['video-qc'] : requiredQcRoutes(shot, stage);
   // 脸部特写的候选版只过了 video-qc：选它当定稿后要按 final 重出包、两路都验，才算这一镜过。
   const finalReviewRequired = Boolean(shot.face_closeup) && stage === 'candidate';
   const base = {
@@ -1927,6 +1939,16 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
 
   const validByRoute = new Map();
   for (const r of records) if (r.valid) validByRoute.set(r.route, r);
+  const selected = validByRoute.get('video-qc');
+  if (selected && (modern || selected.crew || digests)) {
+    try {
+      if (!selected.crew || !digests?.qc || (!registering && !digests.lead)) throw new Error('缺少验收回执');
+      base.crew = checkCrew(digests, selected.crew);
+    } catch (err) {
+      return write({ ...base, result: 'invalid', valid: false, invalid_reason: 'NOT_INDEPENDENT', reason: err.message, defects: [], needs_human: [], trust: {} });
+    }
+    if (registering) return write({ ...base, result: 'pending', awaiting_routes: ['video-lead'], defects: [], needs_human: [], trust: {} });
+  }
   const missing = required.filter((r) => !validByRoute.has(r));
   if (missing.length > 0) {
     return write({ ...base, result: 'pending', awaiting_routes: missing, defects: [], needs_human: [], trust: {} });
@@ -1944,6 +1966,7 @@ export function synthesizeReport({ filmDir, shotId, attempt, env = process.env, 
   const keyById = new Map(k.items.map((i) => [i.id, i]));
   const trust = {};
   const trustChecks = trustChecksForShot(k.kind, shot, film);
+  if (modern && (shot.face_closeup || shot.hands_visible) && !trustChecks.includes('hands')) trustChecks.push('hands');
   const trustState = readTrust(lib);
   for (const r of validByRoute.values()) {
     const vision = readJsonFile(join(attemptDir(dir, shotId, att), r.file), '验片报告');

@@ -432,3 +432,76 @@ test('CLI 读片子根目录；坏的 orders.jsonl 判失败（退出码 1），
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+import { filmWatch, sessionDecision } from '../scripts/lib/reconcile-rules.mjs';
+
+test('导演、制作、验片只查已登记会话，原片订单只列未收，关卡等待不续跑', () => {
+  const film = { status: 'active', codename: 'sample', directory: 'films/sample', director_session: 'dir',
+    shots: [{ id: 'one', owner: 'make' }],
+    workers: ['make', 'qc'].map(role => ({ role, session_id: role, managed_by: 'studio', model_group: 'video-' + role })),
+    orders: ['taken', 'pending', 'failed'].map(order_id => ({ type: 'order', order_id, owner: 'make', step: 'video' })) };
+  film.orders.push({ type: 'collect', order_id: 'taken' }, { type: 'fail', order_id: 'failed' });
+  const jobs = filmWatch(film, 'here', 'build');
+  assert.deepEqual(jobs.map(j => j.address), ['dir', 'make', 'qc']);
+  assert.match(jobs[1].context, /films\/sample.*pending.*先查.*不重新下单/);
+  assert.doesNotMatch(jobs[1].context, /taken|failed/);
+  const job = { ...jobs[1], session: 'make' };
+  const d = { ok: true, session_id: 'make', queued_count: 0, queue_paused: false };
+  assert.equal(sessionDecision({ ...d, phase: 'idle' }, job), 'rest');
+  assert.equal(sessionDecision({ ...d, phase: 'errored' }, job, { attempts: 2 }), 'replace');
+  assert.equal(sessionDecision({ ...d, phase: 'running' }, job), 'busy');
+  assert.deepEqual(filmWatch({ ...film, approvals: { requests: [{ gate: 'pass', version: 1 }] } }), []);
+});
+
+test('混用本机地址与裸会话号仍识别制作，尚无片段不催验片', () => {
+  const film = { status: 'active', codename: 'sample', director_session: 'dir',
+    shots: [{ id: 'one', owner: 'make' }],
+    workers: ['make', 'qc'].map(role => ({ role, session_id: 'here::' + role, managed_by: 'studio', model_group: 'video-' + role })) };
+  assert.deepEqual(filmWatch(film, 'here', 'build').map(j => j.expected), [false, true, false]);
+});
+
+test('只查最新在岗登记，草稿和被替代单不催验片，待主控复核只叫主控', () => {
+  const qc = { role: 'qc', worker_id: 'qc', session_id: 'old', model_group: 'video-qc', managed_by: 'studio' };
+  const film = { status: 'active', codename: 'film', director_session: 'lead',
+    workers: [qc, { ...qc, session_id: 'new' }, { ...qc, worker_id: 'other' }, { worker_id: 'other', archived: true }],
+    shots: [{ id: 's', owner: 'make' }],
+    orders: [{ type: 'order', order_id: 'old', step: 'video' },
+      { type: 'order', order_id: 'draft', shot: 's', step: 'video', phase: 'draft', supersedes: 'old' },
+      { type: 'collect', order_id: 'draft', step: 'video', shot: 's', at: '2026-12-01T00:00:00Z' },
+      { type: 'preview', segment: 's', card: 'a', drafts: ['draft'] }] };
+  assert.deepEqual(filmWatch(film).map(j => [j.role, j.expected]), [['lead', false]]);
+  film.orders.push({ type: 'reply', segment: 's', card: 'a' });
+  const jobs = filmWatch(film);
+  assert.deepEqual(jobs.map(j => j.address), ['lead', 'new']);
+  assert.equal(jobs[0].role, 'lead');
+  assert.doesNotMatch(jobs[0].context, /old/);
+  assert.equal(jobs[1].expected, false);
+  film.qc = [{ shot: 's', result: 'pending', awaiting_routes: ['video-lead'], at: '2026-12-01T01:00:00Z' }];
+  assert.deepEqual(filmWatch(film).map(j => j.expected), [true, false]);
+});
+
+test('4010 和普通用量描述不按鉴权或欠费处理', () => {
+  const job = { session: 's' };
+  const digest = { ok: true, phase: 'errored', session_id: 's', queued_count: 0, queue_paused: false };
+  assert.equal(sessionDecision({ ...digest, error: 'usage balance 4010' }, job), 'resume');
+  assert.equal(sessionDecision({ ...digest, error: 'HTTP 401' }, job), 'report');
+});
+
+test('单段确认只暂停该段，其他段继续制作和验片，旧回复不能解锁新卡', () => {
+  const film = { status: 'active', director_session: 'lead',
+    shots: [{ id: 's1', owner: 'm1' }, { id: 's2', owner: 'm2' }],
+    workers: ['m1', 'm2', 'qc'].map(session_id => ({ session_id, managed_by: 'studio',
+      role: session_id === 'qc' ? 'qc' : 'make', model_group: 'video-' + session_id })),
+    orders: [{ type: 'order', order_id: 'd1', step: 'video', phase: 'draft', shot: 's1' },
+      { type: 'collect', order_id: 'd1', shot: 's1', step: 'video' },
+      { type: 'preview', segment: '1', card: 'new', drafts: ['d1'] },
+      { type: 'reply', segment: '1', card: 'old' },
+      { type: 'render', shot: 's2', step: 'video', at: '2026-12-01T00:00:00Z' }] };
+  const jobs = () => filmWatch(film).map(j => [j.address, j.expected]);
+  assert.deepEqual(jobs(), [['lead', false], ['m2', true], ['qc', true]]);
+  film.shots.push({ id: 's3' });
+  assert.deepEqual(jobs(), [['lead', true], ['m2', true], ['qc', true]]);
+  film.shots.pop();
+  film.orders.push({ type: 'reply', segment: '1', card: 'new' });
+  assert.deepEqual(jobs(), [['lead', false], ['m1', true], ['m2', true], ['qc', true]]);
+});

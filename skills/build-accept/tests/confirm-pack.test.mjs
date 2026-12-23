@@ -237,3 +237,37 @@ test('审查修复：演示站非 404 错误或返回的不是对照结果时按
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+import { closedPack } from '../scripts/confirm-pack.mjs';
+import { hashObject } from '../../approve-exec/scripts/lib/common.mjs';
+
+test('关单后同条汇总，按原验收记录定位图号并重开，未指定多图时不猜', () => {
+  const images = [PAGE + '#a', PAGE + '#b'];
+  const data = {
+    issue: { state: 'closed', body: '## 整体验收\n- [x] SC1 看画面\n- [x] SC2 其他' },
+    ref: 'example/project#7',
+    latest: { result: '通过', number: 2, revision: 'v', comment: { body: '- SC1 通过：图组 ' + hashObject(images) } },
+    result: { revision: 'v', sc: [{ id: 'SC1', visual: { images } }] },
+  };
+  const original = data.latest.comment.body;
+  for (const body of [original + 'f', original + 'extra', original.replace('图组', '非图组')]) {
+    data.latest.comment.body = body;
+    assert.throws(() => closedPack(data), /没有已通过/);
+  }
+  data.latest.comment.body = original;
+  const pack = closedPack(data);
+  for (const image of images) assert.ok(pack.includes(image));
+  assert.throws(() => closedPack({ ...data, reply: '退回' }), /图号/);
+  assert.throws(() => closedPack({ ...data, reply: '退回 SC1-3' }), /图号/);
+  const write = (method, path, patch) => {
+    assert.equal(method, 'PATCH');
+    assert.equal(path, 'repos/example/project/issues/7');
+    assert.equal(patch.state, 'open');
+    assert.match(patch.body, /\[ \] SC1.*\n- \[x\] SC2/);
+    assert.match(patch.body, /退回.*SC1-2/);
+    return patch;
+  };
+  assert.match(closedPack({ ...data, write, reply: '退回 SC1-2' }), /已重开/);
+  images.pop();
+  assert.throws(() => closedPack(data), /图组不符/);
+});

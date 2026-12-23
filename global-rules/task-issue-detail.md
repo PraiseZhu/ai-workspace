@@ -20,7 +20,7 @@
 8. **与其他流程衔接。** 批准执行见 `approve-exec` 技能；目标仓自有 PR 门禁照常执行。
 9. **建、改 issue 不需要再问用户**（2026-10-26 用户定：issue 是给验收方验收、审查机审核用的），自己的仓、组织仓和别人的仓都一样；skill 里「先问」或「不替用户补 issue」的写法以本条为准。
 10. **任务看板。** 改看板同步或处理看板字段前读下方「第 10 条」。
-12. **验收项由验收方打勾（2026-12-04 用户定）。** 子 issue 的验收项由 lead 合并后勾掉自己验证过的项；总 issue 的验收项由 BUILD 验收时勾。真机层（cindy-mac、cindy-windows、cindy-linux）有自动化运行证据的（同步管家报告、送测脚本的退出码与日志、local-review 里的 e2e 证据等），验收方按证据判并勾选，不标「人工手测」，不再找用户确认；BUILD 验收时在这一项的结果行写 `"evidence_kind": "auto"` 和非空的 `"evidence_source"`（证据来源原文）（2026-12-10 用户定，原技能仓 #138）。只有判据要人看画面的真机项（SC 写了「证据：看画面」，或没写标记、按 `global-rules/testing-standard.md` 第二节判据属于看画面）、界面档按 `global-rules/real-device-check.md` 三层比对结果有「请人看」的真机项和 `paid` 层才留给用户确认。其余没验到的黑盒层（cindy-mac、cindy-windows、cindy-linux、paid、github-live）在行尾标「人工手测」，不留空白。写总 issue 和子 issue 时，真机层的 SC 在验证层后写明「证据：自动（<来源>）」或「证据：看画面」。执行会话不手工勾验收项。
+12. **验收项由验收方打勾（2026-12-04 用户定）。** 子 issue 的验收项由 lead 合并后勾掉自己验证过的项；总 issue 的验收项由 BUILD 验收时勾。真机层（cindy-mac、cindy-windows、cindy-linux）有自动化运行证据的（同步管家报告、送测脚本的退出码与日志、local-review 里的 e2e 证据等），验收方按证据判并勾选，不标「人工手测」，不再找用户确认；BUILD 验收时在这一项的结果行写 `"evidence_kind": "auto"` 和非空的 `"evidence_source"`（证据来源原文）（2026-12-10 用户定，原技能仓 #138）。「看画面」和三层比对「请人看」由 Opus 5.6 与 Muse 独立代看同一组确认稿与真机并排图，双方逐图一致才通过。用户注明「我自己看」或涉及 paid 时保留人工手测。标「要等真实使用」时同一行写「演练步骤：操作和通过判据」。派单前检查，验收当天演练并记录，关单后继续后台观察，仅异常通知。 运行 `node skills/build-accept/scripts/accept-preflight.mjs --before-dispatch --issue <仓库#号>`，非零先补步骤。其余没验到的黑盒层（cindy-mac、cindy-windows、cindy-linux、paid、github-live）在行尾标「人工手测」，不留空白。写总 issue 和子 issue 时，真机层的 SC 在验证层后写明「证据：自动（<来源>）」或「证据：看画面」。执行会话不手工勾验收项。
 13. **上线后才能验的项，开工前写明。** 写进总 issue「上线后验证」一节：谁验、怎么验、什么时候验（需要时设定时任务）。
 14. **PR 没合就关了，要判断错在 PR 还是 issue（2026-10-26 用户定）。** 谁关的 PR 谁当场归入四类之一：换 PR 重做、PR 做错了、issue 本身错了、不做了/说不清（最后一类问用户）。处理方式见下方「第 14 条」。
 15. **真实环境声明与验收项（2026-12-17 定，PraiseZhu/ai-workspace#310）。** 子 issue 和独立 issue 在「验收标准」前写「真实环境」段，第一行二选一：`涉及：<外部服务 / Windows / 线上状态，可多选>（<一句话说明>）` 或 `不涉及：<原因>`。碰到外部服务（模型接口、GitHub、第三方服务）、Windows 专有行为或线上已部署服务状态即算涉及；涉及时「验收标准」至少要有 1 条真实环境验收项（验证层为 `cindy-mac` / `cindy-windows` / `cindy-linux` / `paid` / `github-live` 之一），涉及 Windows 时必须有 `cindy-windows` 层 SC。`2026-12-18T00:00:00+08:00` 前创建且未写「真实环境」段的旧 issue 不要求补写；截止时间及之后创建的 issue 缺段、首行格式不对或缺对应真实环境 SC（以及已按新模板写「真实环境」段但缺对应 SC 的 issue），`batch.mjs status` 判 `invalid`、不派单，交 BUILD 按「补格式」补齐。
@@ -35,6 +35,7 @@
 
 看板同步与看板派单的脚本行为、各栏来源、阀门起步值与消息格式，以本仓（`PraiseZhu/ai-workspace`）的 `skills/build-accept/README.md`「看板同步」「看板派单」两节为准。
 
+- 开工卡里用户当次确认的授权单只限本任务、仓库和具体操作。按章程逐条核实，匹配且证据齐全才照单做并记条号。未覆盖、读不懂或收回授权后恢复逐项问。管理员合并和改 CI 两个开关默认关。不得放宽失败的测试、审查或自动检查，不得超支、不可逆删除、强推主干或代用户越权外发。
 - **常设授权：** 用户 2026-12-11 定，2026-12-15 追加「P3 以后也自动开工」（原技能仓 #143、#241「决策」），BUILD 照 `skills/build-accept/SKILL.md`「看板派单来的批准执行」一节处理。看板上用户本人建的、开着的、P0–P3（P3 排在 P0–P2 之后）、没挂 hold、没指派给别人的总 issue 和独立 issue，BUILD 不再逐个问用户，直接按批准执行开工，推进到总 issue 验收通过；只限 PraiseZhu 和 xindong 名下的仓，不含 Mivo 旧仓和 makecindy/cindy。合并、部署照现有规则；跳过门禁、admin 合并、改 CI 仍要用户当次点名。原话（逐字，与 `skills/build-accept/SKILL.md`、`dispatch.mjs` 一致）：
 
   > 看板上我本人建的、开着的、优先级 P0–P2、没挂 hold、没指派给别人的总 issue 和独立 issue，BUILD 不用再逐个问我，直接按批准执行开工，推进到总 issue 验收通过。同时推进几个不设上限，由阀门按机器、模型额度、合并口、代码重叠和验收排队的实际情况决定开不开新的。只限 PraiseZhu 和 xindong 名下的仓，不含 Mivo 旧仓和 makecindy/cindy。合并、部署照现有规则；跳过门禁、admin 合并、改 CI 仍要我当次点名。（2026-12-15 用户追加：P3 以后也自动开工）

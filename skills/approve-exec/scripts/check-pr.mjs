@@ -24,7 +24,8 @@ import { join } from 'node:path';
 import { isMain, parseArgs } from './lib/common.mjs';
 import { isRegressionIssue, parseDeps, parseHeader, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
 import { ghAppEnv, ghAuthors, ghRunner, readIssue, readComments, readOpenTaskPrFiles, readPrFileEntries, readSiblingIssues } from './lib/github.mjs';
-import { parseEvents } from './event.mjs';
+export { ciAllVerdict } from './event.mjs';
+import { ciAllVerdict, parseEvents, validSelfCheck } from './event.mjs';
 import { selectDepStatus, selectOpenTaskPrs } from './batch.mjs';
 import { selectCharter } from './charter.mjs';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -41,31 +42,6 @@ const TEST_FILE_RE = /\.test\.[A-Za-z0-9]+$/;
 const NON_SOURCE_RES = [/\.test\.[A-Za-z0-9]+$/, /(^|\/)__tests__\//, /\.md$/, /^docs\//];
 const MAX_FILE_PAGES = 30; // GitHub 的 PR 文件列表最多 3000 条
 const PR_BODY_CHECK = join(homedir(), 'AI-Agent/Claude/capabilities/source/scripts/check-pr-body.sh');
-
-/**
- * 当前 head 的全部检查：一项都没有、还在跑、或有失败都不算绿。skipping 算通过。
- * `pendingAllowed`（只在 ready 档传，来自仓库卡 ready_pending_allowed，#121）：这些检查还在跑不算不过，
- * 在 detail 里写明由本会话跟进；它们失败照样不过。
- */
-export function ciAllVerdict(checks, repo, pr, { pendingAllowed = [] } = {}) {
-  const res = checks(['pr', 'checks', String(pr), '--repo', repo, '--json', 'name,bucket']);
-  const text = String((Array.isArray(res) ? JSON.stringify(res) : res?.stdout) ?? '').trim();
-  const list = text.startsWith('[') ? JSON.parse(text) : [];
-  if (list.length === 0) return { ok: false, detail: '这个 PR 上没有任何检查，无法确认 CI 全绿' };
-  const allowed = new Set(pendingAllowed);
-  const pendingAll = list.filter((c) => c.bucket === 'pending').map((c) => c.name);
-  const pending = pendingAll.filter((n) => !allowed.has(n));
-  const tolerated = pendingAll.filter((n) => allowed.has(n));
-  const bad = list.filter((c) => !['pass', 'skipping', 'pending'].includes(c.bucket)).map((c) => `${c.name}=${c.bucket}`);
-  if (bad.length) return { ok: false, detail: `有检查没过：${bad.join('、')}` };
-  if (pending.length) return { ok: false, detail: `还有 ${pending.length} 项检查在跑：${pending.join('、')}` };
-  // 只剩名单里的检查、其他检查一项都还没跑完（还没出现或刚开始）时不放行：不能把「什么都没跑完」当成全绿（#122 单审 P2）。
-  if (tolerated.length && list.length === tolerated.length) {
-    return { ok: false, detail: `除了 ${tolerated.join('、')} 之外还没有任何检查跑完，无法确认 CI 全绿` };
-  }
-  const note = tolerated.length ? `；${tolerated.join('、')} 还在跑，转正式后才开始，归本会话的跟进处理` : '';
-  return { ok: true, detail: `全部 ${list.length - tolerated.length} 项检查跑完且通过（含 skipping）${note}` };
-}
 
 /** ready 档 PR 正文检查（与执行会话转正式前跑的同一脚本）：每条 SC 有状态和证据、人工手测写清谁验何时验。 */
 export function runBodyReadyCheck(prRef, issueRef) {
@@ -91,8 +67,36 @@ function touchesRuleReference(directory, paths) {
   });
 }
 
-function prFiles(gh, repo, pr) {
-  return readPrFileEntries(gh, repo, pr, { maxPages: MAX_FILE_PAGES }).map((f) => f.filename);
+// 只认第一父提交为已查版本、第二父来自目标分支的合并。逐一比对 PR 自身的补丁，
+// GitHub compare 截断或缺少文本补丁时不能证明相同，回到重新自查。
+function onlyMergedBase(gh, repo, before, head, base) {
+  if (!SHA_RE.test(base)) return false;
+  const read = path => gh(['api', `repos/${repo}/${path}`]);
+  const parents = read(`commits/${head}`)?.parents;
+  if (parents?.length !== 2 || parents[0].sha !== before) return false;
+  const merged = parents[1].sha;
+  if (!SHA_RE.test(merged)) return false;
+  if (merged !== base && read(`compare/${merged}...${base}`)?.status !== 'ahead') return false;
+  function patch(commit) {
+    const files = read(`compare/${merged}...${commit}`)?.files;
+    if (!Array.isArray(files) || !files.length || files.length >= 300) return null;
+    if (files.some(f => !f.filename || !f.status || !f.patch || !f.sha)) return null;
+    return JSON.stringify(files.map(f => [f.filename, f.previous_filename, f.status, f.patch, f.sha]));
+  }
+  const old = patch(before);
+  return old !== null && old === patch(head);
+}
+
+function checkSelfRecord(gh, ref, repo, pr, pull, entries, add) {
+  const paths = entries.flatMap(f => [f.filename, f.previous_filename].filter(Boolean));
+  if (paths.length && paths.every(path => NON_SOURCE_RES.some(re => re.test(path))
+    || /(^|\/)(tests?|fixtures)\/|\.spec\.\w+$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$/.test(path))) return;
+  const head = pull.head.sha;
+  const { events } = parseEvents(readComments(gh, commentsPath(ref)), ghAuthors(gh));
+  const records = events.filter(e => e.type === 'self_check' && e.ref === ref && e.pr === pr && validSelfCheck(e.note));
+  const ok = records.some(e => e.head === head)
+    || records.some(e => onlyMergedBase(gh, repo, e.head, head, pull.base?.sha));
+  add('self_check', ok, ok ? '四类自查齐全' : '缺当前提交的四类自查，按 self-check.md 补齐');
 }
 
 const commentsPath = (ref) => { const { repo, number } = parseIssueRef(ref); return `repos/${repo}/issues/${number}/comments`; };
@@ -328,6 +332,7 @@ export function checkPr({
     }
   }
   if (stage === 'recheck') {
+    checkSelfRecord(gh, ref, repo, pr, p, readPrFileEntries(gh, repo, pr), add);
     add('pr_open', p?.state === 'open', `PR 状态 ${p?.state ?? '未知'}`);
     const judgement = recheck({
       gh, checks, repo, ref, number, pr, acceptedHead, actualHead,
@@ -337,6 +342,8 @@ export function checkPr({
     return { ok: out.every((c) => c.ok), stage, ref, pr, head: actualHead, accepted_head: acceptedHead, checks: out, ...(judgement.length ? { judgement } : {}) };
   }
   if (stage === 'merge') {
+    const ci = ciAllVerdict(checks, repo, pr);
+    add('ci', ci.ok, ci.detail);
     add('pr_open', p?.state === 'open', `PR 状态 ${p?.state ?? '未知'}`);
     add('pr_not_draft', p?.draft === false, p?.draft === false ? 'PR 已是正式' : 'PR 还是 Draft 或状态未知：还没转正式');
     const login = ghAuthors(gh);
@@ -366,6 +373,8 @@ export function checkPr({
       : {});
     add('ci', ci.ok, ci.detail);
   }
+  const entries = readPrFileEntries(gh, repo, pr, { maxPages: MAX_FILE_PAGES });
+  checkSelfRecord(gh, ref, repo, pr, p, entries, add);
   if (stage === 'ready') return { ok: out.every((c) => c.ok), stage, ref, pr, head: actualHead, checks: out };
 
   const issue = readIssue(gh, repo, number);
@@ -376,7 +385,7 @@ export function checkPr({
 
   // 范围撞车判定（#114）：子 issue 范围、仓库卡 always_allowed 放行；写了说明且不撞车的放行；可能撞车或读不到数据进 judgement；没写说明不过。
   const body = String(p?.body ?? '');
-  const files = prFiles(gh, repo, pr);
+  const files = entries.map(f => f.filename);
   const sv = scopeVerdict({
     files,
     scope: toScope(sectionText(sections, '范围'), ref),
@@ -458,6 +467,7 @@ export function formatRejections(res) {
   for (const { name, ok, detail } of res.checks) {
     if (ok) continue;
     let next = `gh pr view ${target} --json state,isDraft,headRefOid`;
+    if (name === 'self_check') next = `node ~/.claude/skills/approve-exec/scripts/event.mjs emit --type self_check --item ${res.ref} --pr ${res.pr} --head ${res.head} --note "$(cat _tmp/self-check.txt)"`;
     if (name === 'ci' || name === 'verify') next = `gh pr checks ${target}`;
     if (['scope', 'existing_tests', 'compare', 'product_rules'].includes(name)) next = `gh pr diff ${target} --name-only`;
     if (name.startsWith('body_')) next = `gh pr view ${target} --json body`;

@@ -691,3 +691,141 @@ test('#405 SC5 单镜头批准被改、缺签名或副本不符，下单返回�
     tmp.cleanup();
   }
 });
+
+test('#478 开拍后只签成片，旧签字共存，主控留证，无上限仍记账，定稿变化作废', () => {
+  const tmp = createTempEnv('vs-opening-');
+  try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const { filmDir, packDir } = setupGateFilm(tmp.root);
+    const run = (...args) => signing.runVs([...args, '--film', filmDir, '--json'], signing.envVerify);
+    const ok = r => { assert.equal(r.status, 0, r.stderr + r.stdout); return JSON.parse(r.stdout); };
+    grantSignedBudget(filmDir, signing, { gate: 'g1', images: 1 });
+    const req = ok(run('gate', 'request', '--gate', 'g0', '--pack', packDir, '--video-model', 'minimax-h3', '--fallback-models', 'seedance-2.5'));
+    assert.deepEqual(req.request.fallback_models, ['seedance-2.5']);
+    ok(signing.runVs(['gate', 'sign', '--request', req.request_path, '--decision', 'pass', '--words', '同意开拍', '--json'], signing.envSign));
+    for (const gate of ['g0', 'g1']) ok(run('gate', 'verify', '--gate', gate));
+    for (const gate of ['g1', 'g2', 'budget', 'scope', 'shotmodel', 'egress'])
+      assert.match(run('gate', 'request', '--gate', gate, '--pack', packDir).stdout, /LEAD_DECISION/);
+    for (const decision of ['shotmodel', 'repair', 'image', 'scope']) {
+      const row = ok(run('scope', '--decision', decision, '--actor', 'lead', '--basis', '按已定分镜'));
+      assert.equal(row.actor, 'lead');
+      assert.ok(Date.parse(row.at));
+    }
+    const add = () => run('order', 'add', '--order', 'one', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'sample');
+    ok(add());
+    assert.notEqual(add().status, 0);
+    const balance = ok(run('order', 'check', '--ledger', 'mivo', '--est', '999'));
+    assert.equal(balance.unlimited, true);
+    assert.equal(balance.used.images, 1);
+    const path = join(filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(path));
+    film.characters = ['changed'];
+    writeFileSync(path, JSON.stringify(film));
+    assert.match(run('gate', 'verify', '--gate', 'g0').stdout, /FINGERPRINT_MISMATCH/);
+  } finally { tmp.cleanup(); }
+});
+
+test('#478 同版本超时补单、返修、换方法和本地渲染', () => {
+  const tmp = createTempEnv('vs-retry-');
+  try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const { filmDir, packDir } = setupGateFilm(tmp.root);
+    const run = (...args) => signing.runVs([...args, '--film', filmDir, '--json'], signing.envVerify);
+    const ok = r => { assert.equal(r.status, 0, r.stderr + r.stdout); return JSON.parse(r.stdout); };
+    const req = ok(run('gate', 'request', '--gate', 'g0', '--pack', packDir, '--video-model', 'minimax-h3'));
+    ok(signing.runVs(['gate', 'sign', '--request', req.request_path, '--decision', 'pass', '--words', '同意', '--json'], signing.envSign));
+    const add = (id, ...args) => run('order', 'add', '--order', id, '--shot', 'S06', '--step', 'gen', '--maker-model', 'A', ...args);
+    ok(add('one'));
+    assert.match(add('duplicate').stdout, /CHECK_ORDER_FIRST/);
+    assert.match(add('missing', '--supersedes', 'unknown').stdout, /INVALID_SUPERSEDES/);
+    ok(add('two', '--supersedes', 'one'));
+    assert.match(add('double', '--supersedes', 'one').stdout, /INVALID_SUPERSEDES/);
+    ok(run('order', 'collect', '--order', 'two', '--files', join(packDir, 'board.png')));
+    assert.match(add('no-defect', '--supersedes', 'two').stdout, /MISSING_DEFECT/);
+    const retry = (id, prev, method) => add(id, '--supersedes', prev, '--defect', 'hands', '--method', method);
+    ok(retry('three', 'two', 'paint'));
+    ok(retry('four', 'three', 'paint'));
+    assert.match(retry('five', 'four', 'paint').stdout, /CHANGE_METHOD/);
+    ok(retry('five', 'four', 'replace'));
+    ok(retry('six', 'five', 'replace'));
+    ok(run('order', 'add', '--order', 'seven', '--shot', 'S06', '--step', 'gen', '--maker-model', 'B',
+      '--supersedes', 'six', '--defect', 'hands', '--method', 'replace'));
+    ok(run('order', 'add', '--order', 'render', '--shot', 'S07', '--step', 'render',
+      '--maker-model', 'm', '--service', 'local-render'));
+    const path = join(filmDir, 'shots.json');
+    const shots = JSON.parse(readFileSync(path));
+    shots.shots[0].duration_sec += 1;
+    writeFileSync(path, JSON.stringify(shots));
+    for (const content of ['', '\n  \n']) {
+      writeFileSync(join(filmDir, 'lead-decisions.jsonl'), content);
+      const result = run('scope', '--check');
+      assert.equal(result.status, 2, result.stdout);
+      assert.match(result.stdout, /SCOPE_MISMATCH/);
+    }
+  } finally { tmp.cleanup(); }
+});
+
+function withOpening(fn) {
+  const tmp = createTempEnv('vs-history-');
+  try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const { filmDir, packDir } = setupGateFilm(tmp.root);
+    signing.envVerify.VIDEO_STUDIO_LIB_DIR = join(tmp.root, 'lib');
+    const path = join(filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(path));
+    film.status = 'draft';
+    film.video.approved_model = null;
+    film.egress_allowlist.push({ pattern: 'characters/**', services: ['mivo'] });
+    writeFileSync(path, JSON.stringify(film));
+    const run = (...args) => signing.runVs([...args, '--film', filmDir, '--json'], signing.envVerify);
+    const ok = r => { assert.equal(r.status, 0, r.stderr + r.stdout); return JSON.parse(r.stdout); };
+    const request = () => ok(run('gate', 'request', '--gate', 'g0', '--pack', packDir));
+    function sign(decision) {
+      const req = request();
+      assert.ok(req.request.production);
+      ok(signing.runVs(['gate', 'sign', '--request', req.request_path, '--decision', decision, '--words', decision, '--json'], signing.envSign));
+    }
+    const changeRules = () => {
+      const current = JSON.parse(readFileSync(path));
+      current.egress_allowlist.push({ pattern: 'extra/**', services: ['mivo'] });
+      writeFileSync(path, JSON.stringify(current));
+    };
+    const send = () => run('egress', 'check', '--asset', 'characters/test.png', '--service', 'mivo');
+    fn({ sign, run, ok, request, send, changeRules, filmDir });
+  } finally { tmp.cleanup(); }
+}
+
+test('#478 复审 开拍文件被删后不能篡改白名单外传', () => withOpening(({ sign, send, changeRules, filmDir }) => {
+  sign('pass');
+  unlinkSync(join(filmDir, 'approvals', 'g0-v1.json'));
+  changeRules();
+  assert.match(send().stdout, /REPLICA_MISMATCH/);
+}));
+
+test('#478 复审 伪造新版本不能绕过开拍、验片或主控复核', () => withOpening(({ sign, run, filmDir }) => {
+  sign('pass');
+  writeFileSync(join(filmDir, 'approvals', 'g0-v99.json'), '{}');
+  for (const args of [['gate', 'request', '--gate', 'g1'],
+    ['qc', 'record', '--shot', 'S06', '--attempt', '1', '--vision', 'unused', '--verifier-model', 'gemini-helium'],
+    ['qc', 'report', '--shot', 'S06', '--attempt', '1']]) {
+    assert.match(run(...args).stdout, /REPLICA_MISMATCH/);
+  }
+}));
+
+test('#478 复审 首次退回仍可发备图，保留新片模式', () => withOpening(({ sign, run, request, ok, send }) => {
+  sign('change');
+  ok(send());
+  assert.match(run('gate', 'request', '--gate', 'g1').stdout, /LEAD_DECISION/);
+  assert.ok(request().request.production);
+}));
+
+test('#478 复审 退回新版后旧开拍批准继续约束外传与记账', () => withOpening(({ sign, run, request, ok, send, changeRules }) => {
+  sign('pass');
+  sign('change');
+  assert.equal(ok(run('order', 'check', '--ledger', 'mivo', '--est', '999')).unlimited, true);
+  ok(run('scope', '--decision', 'image', '--actor', 'lead', '--basis', '沿用原批准'));
+  assert.match(run('gate', 'request', '--gate', 'g1').stdout, /LEAD_DECISION/);
+  assert.ok(request().request.production);
+  changeRules();
+  assert.match(send().stdout, /FINGERPRINT_MISMATCH/);
+}));

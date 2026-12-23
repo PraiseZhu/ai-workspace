@@ -482,6 +482,23 @@ test('G2 macOS real Claude doctor uses the isolated probe', {
   assert.equal(checks.G2.details.keychainProbe, 'isolated');
 });
 
+test('CLI 通过管道完整输出超过 64 KiB 的 JSON 报告', (t) => {
+  const root = makeTempDir(t);
+  const prFiles = Array.from({ length: 512 }, (_, i) => ({
+    path: `docs/${'a'.repeat(160)}-${i}.md`, content: 'note',
+  }));
+  const repoDir = createMockAiWorkspaceRepo(root, { prFiles });
+  const fake = createFakeToolBin(root, { claudeBody: GOOD_CLAUDE_SH, codexBody: GOOD_CODEX_SH });
+  const output = execFileSync(process.execPath,
+    [SCRIPT_PATH, '--repo-dir', repoDir, '--kind', 'ai-workspace', '--base', 'main', '--json'],
+    { env: { ...process.env, PATH: `${fake.binDir}:${process.env.PATH}` }, timeout: 30000 },
+  );
+  assert.ok(output.length > 65536, `仅收到 ${output.length} 字节`);
+  const report = JSON.parse(output.toString('utf8'));
+  assert.equal(report.ok, true);
+  assert.equal(report.checks.G1.details.changedFiles.length, prFiles.length);
+});
+
 test('SC3/SC4 CLI integration: fake claude doctor exiting 0 with permission warning fails G2 and CLI exits 1', (t) => {
   const root = makeTempDir(t);
   const repoDir = createMockAiWorkspaceRepo(root, {

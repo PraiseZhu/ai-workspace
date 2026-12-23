@@ -330,3 +330,17 @@ test('vs.mjs auto-registers all scripts/commands/*.mjs commands including the 10
     tmp.cleanup();
   }
 });
+
+test('多片仓初始化仅写新片目录，重复代号拒绝', t => {
+  const tmp = createTempEnv();
+  t.after(tmp.cleanup);
+  mkdirSync(join(tmp.root, '.git'));
+  mkdirSync(join(tmp.root, 'films'));
+  const init = () => runVs(['init', '--project', tmp.root, '--title', 'T', '--codename', 'T01', '--json']);
+  const result = init();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).film_dir, join(tmp.root, 'films/T01'));
+  assert.ok(existsSync(join(tmp.root, 'films/T01/orders.jsonl')));
+  assert.ok(!existsSync(join(tmp.root, 'film.json')));
+  assert.notEqual(init().status, 0);
+});

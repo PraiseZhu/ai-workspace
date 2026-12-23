@@ -8,8 +8,10 @@
   "goalSkillRoot": "/Users/praise/AI-Agent/Claude/capabilities/source/skills/claude-active/goal",
   "skillTriggerScanPath": "~/.claude/skills/approve-exec/SKILL.md",
   "modelGroups": {
+    "gpt": "praise-write-gpt",
     "ui": "praise-write-ui",
     "logic": "praise-write-logic",
+    "video": "video-make",
     "mixed": "praise-write-ui"
   }
 }

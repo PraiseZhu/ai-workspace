@@ -3,6 +3,7 @@
 // 用法：node review-packets.mjs --repo <owner/repo> --pr <号> [--issue <owner/repo#号>] [--prev-head <上轮 sha>]
 //        [--prev-findings <文件>] [--settled <文件>] [--repo-dir <目标仓绝对路径>] [--known-env <文件>]
 // 输出 { head, issue, review, e2e, review_tier, review_route, e2e_mode, review_risk }。head 现取自 GitHub，不接受手填。
+import { reviewSuffix, digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
@@ -126,7 +127,7 @@ export function readPrFiles({ repo, pr }, { gh = runGh } = {}) {
   }).filter((entry) => entry.filename)
 }
 
-function hasConfiguredLightRoute() {
+function hasConfiguredLightRoute(id) {
   try {
     const explicit = process.env.CINDY_MODEL_GROUPS_FILE
     const files = explicit
@@ -146,7 +147,7 @@ function hasConfiguredLightRoute() {
       try {
         const config = JSON.parse(readFileSync(file, 'utf8'))
         const routes = Array.isArray(config) ? config : config?.routes
-        return Array.isArray(routes) && routes.some((route) => route?.id === 'praise-review-light')
+        return Array.isArray(routes) && routes.some((route) => route?.id === id)
       } catch {
         return false
       }
@@ -212,10 +213,11 @@ export function buildPackets(opts, pr) {
         `\nBoundaries：${DONT_RULE}不跑会对外发消息或推送的入口。${CINDY_RULE}`,
       ].join('')
   const risk = classifyReviewRisk(files)
-  const configuredLight = typeof opts.lightRouteConfigured === 'boolean' ? opts.lightRouteConfigured : hasConfiguredLightRoute()
-  const reviewRoute = risk.tier === 'light' && !configuredLight ? 'praise-review' : risk.route
+  const suffix = reviewSuffix(opts.author)
+  const configuredLight = typeof opts.lightRouteConfigured === 'boolean' ? opts.lightRouteConfigured : hasConfiguredLightRoute('praise-review-light' + suffix)
+  const reviewRoute = risk.tier === 'light' && !configuredLight ? 'praise-review' + suffix : risk.route + suffix
   const reviewRouteNote = risk.tier === 'light' && !configuredLight
-    ? `${risk.route} 未配置，已显式回退到 praise-review`
+    ? `${risk.route}${suffix} 未配置，已显式回退到 ${reviewRoute}`
     : undefined
   const e2eMode = risk.tier === 'light' && hasCi ? 'ci-sufficient' : 'required'
   return {
@@ -249,7 +251,7 @@ export function main(argv = process.argv.slice(2), { gh = runGh, read = (f) => r
   const risk = classifyReviewRisk(files)
   const hasCi = risk.tier === 'light' ? hasGreenCi(gh, a.repo, pr.head) : false
   const opt = (k) => (a[k] ? read(a[k]) : '')
-  return buildPackets({ repo: a.repo, number: Number(a.pr), issue: a.issue ?? pr.issue, prevHead: a['prev-head'], prevFindings: opt('prev-findings'), settled: opt('settled'), repoDir: a['repo-dir'], knownEnv: opt('known-env'), files, hasCi }, pr)
+  return buildPackets({ author: digestRoute(a['author-digest'], '作者'), repo: a.repo, number: Number(a.pr), issue: a.issue ?? pr.issue, prevHead: a['prev-head'], prevFindings: opt('prev-findings'), settled: opt('settled'), repoDir: a['repo-dir'], knownEnv: opt('known-env'), files, hasCi }, pr)
 }
 
 if (isMain(import.meta.url)) {

@@ -38,6 +38,8 @@ lead 的通过裁决可授权合并（当前 head 绑定）。执行合并前仍
 
 ## 3. 生成请求并分路
 
+开工卡里用户当次确认的授权单只限本任务、仓库和具体操作。按章程逐条核实，匹配且证据齐全才照单做并记条号。未覆盖、读不懂或收回授权后恢复逐项问。管理员合并和改 CI 两个开关默认关。不得放宽失败的测试、审查或自动检查，不得超支、不可逆删除、强推主干或代用户越权外发。无 CI 或停运服务例外，在 prs 对应项的 exception 写 root（总单或独立单）、action、head 和 evidence，见 approve-exec/README.md。target 为小写仓名加井号和 PR 编号。只认当前 head 返回的 basis，记入 PR，操作前重跑核对。默认按原合并条件执行，例外不授权部署。
+
 把候选写进一个输入文件，交给脚本预校验、读取 head 并分路：
 
 ```sh
@@ -102,9 +104,9 @@ out=$(gh api graphql --paginate --slurp -f query='query($o:String!,$r:String!,$n
 
 1. 条件 1 或 4 不满足：不合，回复表写缺什么。
 2. **只有 BEHIND 时才同步 main。** `mergeStateStatus` 是 `BEHIND` 时，执行 `gh pr update-branch <号> -R <repo>`。同步后 head 变了，后面各步都按新 head 做：按新档位要求，单审和 e2e 也要按新 head 重做，之前的结论不算。例外（用户 2026-11-13 定）：新 head 只是把 base 合进来、PR 自身改动没变时，可以只做轻量复核。判定：`git diff <旧 base>..<旧 head>` 与 `git diff $(git merge-base <新 base> <新 head>) <新 head>` 去掉 `index` 行后逐字相同（比哈希即可）。成立时，单审只核对两件事：PR 自身 diff 确实没变；新合进来的 base 内容和本 PR 改的文件有没有冲突或相互影响。e2e 只在新 head 上重跑受影响的测试，再挑几条代表性场景复跑。要求的回报都写新 head，才算新 head 的结论。diff 有任何差异，就按新 head 完整重做。`BLOCKED` / `UNSTABLE` 不同步，转第 3 步确认是否在等本会话写回检查。其他非 `CLEAN` 状态（`DIRTY`、`UNKNOWN` 等）不同步、不合，回复里写实际状态。
-3. **先读当前 head 的档位，再等检查。** 记下当前 `headRefOid`，运行 `node <本 skill 目录>/scripts/local-review-check.mjs read --repo <owner/repo> --pr <号>`。只认当前 head 上 PraiseWatch（App 5356740）的最新一条 `local-review`。读失败或返回 head 跟记下的不一致就停，不能当作没有检查。仅 `{"tier":null}` 走旧流程。
+3. **先读当前 head 的档位，再等检查。** 读取档位这一步只为派工，推送后非 Mivo 仓立即按第 4 步并行派独立审查和 e2e，不等 CI。已有当前提交的在途任务就复用。 记下当前 `headRefOid`，运行 `node <本 skill 目录>/scripts/local-review-check.mjs read --repo <owner/repo> --pr <号>`。只认当前 head 上 PraiseWatch（App 5356740）的最新一条 `local-review`。读失败或返回 head 跟记下的不一致就停，不能当作没有检查。仅 `{"tier":null}` 走旧流程。
    - 旧流程和免审：用 `gh pr checks <号> -R <repo> --watch` 等齐，按条件 2、3 判断。
-   - `single` 或 `full` 且该检查尚未成功：先用 `gh pr checks <号> -R <repo> --json name,bucket` 查看状态，等其他检查全是 `pass` 或 `skipping`。这一步只为派工，不等本会话要写回的 `local-review`。即使它使状态呈现 `BLOCKED` 或 `UNSTABLE`，也可进入审查；其他检查失败、查询失败或数据不完整则停。第 2 步的其他非 `CLEAN` 状态仍停。第 6 步仍必须核对全部检查及 `CLEAN`，不豁免任何检查。
+   - `single` 或 `full` 且该检查尚未成功：派工后用 `gh pr checks <号> -R <repo> --json name,bucket` 查看状态，写回前等其他检查全是 `pass` 或 `skipping`。CI 失败或取消时作废本轮审查和 e2e 结论，不登记、不合并，重推或重跑均须重派。此处不等本会话要写回的 `local-review`。即使它使状态呈现 `BLOCKED` 或 `UNSTABLE`，也可进入审查；其他检查失败、查询失败或数据不完整则停。第 2 步的其他非 `CLEAN` 状态仍停。第 6 步仍必须核对全部检查及 `CLEAN`，不豁免任何检查。
 4. **按档位补齐当前 head 的结论。**
    - `none` 免审：`local-review` 必须是 `completed/success`，不派 Worker，不写检查。
    - `single` 单审：只派 reviewer。
@@ -112,18 +114,18 @@ out=$(gh api graphql --paginate --slurp -f query='query($o:String!,$r:String!,$n
    - `stale: true`（档位标签变更或新鲜度核对失败）：按单审 + e2e 派 reviewer 和 tester，在合并说明里写出 `reason` 的原因。`tier:full` 是本次派工的保守档位，不是 GitHub 上那条检查的实际档位，也不能用旧检查的成功结论。
    - `tier:null` 没有检查：按原标准派 reviewer 和 tester，不写检查。仅当本会话有**当前 head** 的单审通过和 e2e 通过，才满足条件 5。
    - 只补当前档位所需的项。**缺单审或 e2e 时由本会话补齐。** 按风险派 Orca reviewer 做单审，tester 传 `model_group: "praise-e2e"` 做 e2e，派工规则见 `orca-fanout` skill。派工包的 head 必须等于第 3 步记下的 head。回报写明 head、实际模型、审查或测试结论、e2e 命令与退出码，问题按 P0–P3 列出。单审每条发现都要对照 base：同样触发的列为「既有问题」；只报本 PR 引入或让行为变差的问题，每条附 base 的对照结果。
-   - **派工包用脚本生成。** `node <本 skill 目录>/scripts/review-packets.mjs --repo <owner/repo> --pr <号> [--issue <owner/repo#号>] [--prev-head <上轮 sha>] [--prev-findings <文件>] [--settled <文件>] [--repo-dir <目标仓绝对路径>] [--known-env <文件>]` 现取 head，输出 `{head, issue, review, e2e, review_tier, review_route, e2e_mode, review_risk}`（两份派工包正文以及按改动文件算出的审查路由与风险命中）。只有全部改动属于普通文档（不含 `SKILL.md`、`publish/**`）、纯测试或不超过 30 行的非可执行静态配置，且没有命中安全、权限、迁移、发布、合并或 CI 规则时才判 `review_tier: "light"`。普通代码判 `standard`，命中高风险规则判 `deep`，下限只能升不能降。`review_route` 未配置 `praise-review-light` 时显式回退到 `praise-review`，不静默免审。只有目标仓当前 head 的全部自动化 check runs 已完成且结论为成功（或 skipped/neutral），并且判为 `light` 时 `e2e_mode` 才能是 `ci-sufficient`，其余均为 `required`。固定带上「只报本 PR 引入」「命令加 timeout」「禁做」各条口径；lead 只补本轮要特别核对的点，不再每轮手写。
-   - 在任意目标仓运行 `node "<本 skill 目录>/scripts/review-packets.mjs" --repo <owner/repo> --pr <号>`，将 JSON 中的 `review` 和 `e2e` 按需原样交给审查员和测试员，保留各自带当前提交号的回报末行。
+   - **派工包用脚本生成。** 用 `get_task_digest` 查实际写代码的会话，将回执中 `ok`、`session_id` 和 `current_route`（仅 `harness`、`model`）组成 JSON 字符串 `AUTHOR_DIGEST`。缺真实型号时先补回执，不派审。 `node <本 skill 目录>/scripts/review-packets.mjs --repo <owner/repo> --pr <号> --author-digest "$AUTHOR_DIGEST" [--issue <owner/repo#号>] [--prev-head <上轮 sha>] [--prev-findings <文件>] [--settled <文件>] [--repo-dir <目标仓绝对路径>] [--known-env <文件>]` 现取 head，输出 `{head, issue, review, e2e, review_tier, review_route, e2e_mode, review_risk}`（两份派工包正文以及按作者实际运行工具和改动文件算出的审查路由与风险命中）。只有全部改动属于普通文档（不含 `SKILL.md`、`publish/**`）、纯测试或不超过 30 行的非可执行静态配置，且没有命中安全、权限、迁移、发布、合并或 CI 规则时才判 `review_tier: "light"`。普通代码判 `standard`，命中高风险规则判 `deep`，下限只能升不能降。未配置对应的轻审路由时显式升到同一侧的普通审查，不静默免审。只有目标仓当前 head 的全部自动化 check runs 已完成且结论为成功（或 skipped/neutral），并且判为 `light` 时 `e2e_mode` 才能是 `ci-sufficient`，其余均为 `required`。固定带上「只报本 PR 引入」「命令加 timeout」「禁做」各条口径；lead 只补本轮要特别核对的点，不再每轮手写。
+   - 在任意目标仓运行 `node "<本 skill 目录>/scripts/review-packets.mjs" --repo <owner/repo> --pr <号> --author-digest "$AUTHOR_DIGEST"`，将 JSON 中的 `review` 和 `e2e` 按需原样交给审查员和测试员，保留各自带当前提交号的回报末行。
    - **工作台仓的 e2e 口径。** 对 `PraiseZhu/ai-workspace`（含 `skills/`），按 `review-packets.mjs` 生成的命令使用工作树外的 `run-graybox.mjs` 启动待测提交的灰盒脚本，原样贴 JSON 和退出码，并保留 SC 演示。启动器缺失或隔离失败时停止并报告，禁止回退到直接运行灰盒脚本。其他仓的派工包不变。
    - **Worker 放哪台电脑。** Worker 不填 `execution_device_id`，`working_dir` 显式填目标仓在 Worker 所在电脑上已登记的项目目录（或项目内 worktree，先用 `list_projects` 核对），让审查/e2e Worker 归入目标仓项目而非「对话」；`agent_device_id` 照路由档原样传，它只决定模型跑在哪台。详见 `orca-fanout` skill 的同名说明。
-   - **单审用智能路由。** 取 `review-packets.mjs` 输出的 `review_route` 作为 `model_group`（轻档为 `praise-review-light`，配置未就绪时使用脚本给出的 `praise-review` 回退，普通为 `praise-review`，高风险为 `praise-review-deep`）。脚本结论是下限，**只能升不能降**（判深审时不得降成普通或轻审，判普通时 lead 可按跨仓大改等脚本看不出的风险升到 `praise-review-deep`）。派工包要求 Worker 先加载 review-pr skill、只审查只回报，不评论、不 Approve、不合并（写法见 `orca-fanout` 派工包必含项「审查类必须加载 review-pr」）。
+   - **单审用智能路由。** 取 `review-packets.mjs` 输出的 `review_route` 作为 `model_group`（以下是 Antigravity 作者的路由，Codex 作者各档均加 `-agy`。轻档为 `praise-review-light`，配置未就绪时使用脚本给出的 `praise-review` 回退，普通为 `praise-review`，高风险为 `praise-review-deep`）。脚本结论是下限，**只能升不能降**（判深审时不得降成普通或轻审，判普通时 lead 可按跨仓大改等脚本看不出的风险升到同侧深审）。派工包要求 Worker 先加载 review-pr skill、只审查只回报，不评论、不 Approve、不合并（写法见 `orca-fanout` 派工包必含项「审查类必须加载 review-pr」）。
    - **轻档的 e2e 使用规则。** 仅在当前检查不是 `none` 且 `stale` 不为 `true` 时适用（`none` 仍不派 Worker、不写检查；`stale: true` 仍按上方规则保守派 reviewer + tester）。满足该前提且 `review_tier: "light"`、`e2e_mode: "ci-sufficient"` 时只派 reviewer，不重复派独立 tester。写回前保留当前 `local-review` 检查的实际档位：当前为 `single` 就写 `single`，当前为 `full` 就继续写 `full` 并把已通过 CI 的实际命令和退出码作为 e2e 证据；`tier:null` 不写检查，以当前 head 单审通过加已通过 CI 满足条件 5。轻档但 `e2e_mode: "required"` 时仍派 reviewer + tester，按当前检查档位写回；`standard`、`deep` 始终要求独立 e2e。
-   - **不按作者换审查模型（用户 2026-11-15 定，取代 11-14「作者是 GPT 时单审改用 Claude」）。** 换家检查由批准执行的 lead 验收承担：Claude 主控验收 GPT 写的 PR，本身就是换家检查。单审一律按上一条的智能路由（`praise-review` / `praise-review-deep`）取，不按作者、也不按 lead 用的引擎换审查路由。
+   - **按作者实际型号分配审查。** Codex 作者派 Antigravity，Antigravity 作者派 Codex，备用均为 Pi 国产模型。派后及登记前用 `get_task_digest` 重读双方回执，更新 `AUTHOR_DIGEST`，按相同格式取审查会话的 `REVIEWER_DIGEST`。同模型或同 harness 都要归档重派。回执只用于本机校验，不贴到公开仓。
 5. **先写回已有的检查，再决定是否继续合并。** 第 4 步若按 `stale: true` 派工，拿齐两项结论后先重读当前 head 的档位；仍过时、核对失败或 head 不同就停，不写回、不合并。核对通过后按实际档位继续，不能把保守派工档当作写回档位。`single` / `full` 拿齐当前 head 的所需结论后，用密钥库注入 PraiseWatch 凭据。在目标仓执行，传入 Orca 创建时返回的 Worker ID。
 
    ```sh
    agent-secret run <secret-name:watch-app-id> <secret-name:watch-app-key> -- \
-     node "<本 skill 目录>/scripts/local-review-check.mjs" write --repo <owner/repo> --pr <号> --head <审查的 sha> --tier single --reviewer <审查员ID>
+     node "<本 skill 目录>/scripts/local-review-check.mjs" write --repo <owner/repo> --pr <号> --head <审查的 sha> --tier single --reviewer <审查员ID> --author-digest "$AUTHOR_DIGEST" --reviewer-digest "$REVIEWER_DIGEST"
    ```
 
    `full` 改用 `--tier full --tester <测试员ID>`。反证执行出错时，先由 lead（direct 模式为执行会话）用 `event.mjs emit --type blocked --item <任务 issue> --pr <PR号> --head <head> --note "反证环境错误，lead 判定重跑"` 在任务 issue 登记，再重跑并附 `--ce-ack <事件 id>`；脚本会核对受信作者、type/ref/pr、head 和备注关键词，并把详情与事件链接写入检查摘要。仅脚本复核当前 head 为轻档且 CI 足够时可省略测试员。派工包必须要求 Worker 先写完整报告，最后一个非空行单独写 `local-review reviewer <head> success P0=0 P1=0 P2=0`，测试员把 reviewer 换成 tester；末行之后不能再追加文字。head 用当前 40 位提交号或至少 7 位前缀。查出确认成立的 P0/P1/P2：不合，把问题交给作者会话修，回复表写卡在哪。Worker 派不出去或缺回报时不合，回复表写「缺单审」「缺 e2e」或卡住的原因。修复后对新 head 重审。
@@ -164,3 +166,7 @@ gh pr merge <号> -R <repo> --squash --delete-branch --match-head-commit <核对
 | [PraiseZhu/vigil#13](https://github.com/PraiseZhu/vigil/pull/13) | 2（等 #12） | 没合：审查有 P1 | 已交作者会话修 |
 
 「怎么合」一列只写三种：交伙伴、本会话已合（带合并提交前 7 位）、没合：缺什么。被脚本退回的 PR 也列出来，写「没合」和退回原因。用户想知道 Mivo PR 的进度时，让伙伴执行 `praise-merge status`。
+
+## 视频 PR 的附加门禁
+
+按任务 issue 首行「执行类型 视频」识别。合并前读当前 head 的 video/local 状态、独立验片报告及制作和验片的实际回执、当前分段最新确认卡和原始回复。整理为 head、segment、card、local（head、context、state）、qc（head、segment、result、model、harness）、maker（model、harness）、reply（账本原行）。执行 `node ../film-roll/scripts/merge.mjs 证据.json`。本机检查、独立验片、本段用户确认三项缺一不合，变更 head 后重新核验。普通 PR 不套用视频条件。

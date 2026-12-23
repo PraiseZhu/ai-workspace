@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -207,4 +207,14 @@ export function parseCliArgs(argv, { booleanFlags = [], arrayFlags = [] } = {}) 
     }
   }
   return { flags, positionals };
+}
+
+// 有 films 目录的仓库使用多片结构。旧版单片项目保持原路径。
+export function newFilmPath(root, codename) {
+  const films = join(root, 'films');
+  if (!existsSync(films)) return root;
+  if (!lstatSync(films).isDirectory() || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(codename || '')) {
+    throw new VsError(EXIT_CODES.ERROR, 'BAD_FILM_PATH', '需要真实的 films 目录和安全的 --codename');
+  }
+  return join(films, codename);
 }

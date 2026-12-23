@@ -106,3 +106,7 @@ node scripts/run-tests.mjs
 - [docs/film.md](docs/film.md)：片子模板、`film.json`、`shots.json`、校验、接管与外传白名单
 - [docs/contract.md](docs/contract.md)：镜头契约结构、`contract_sha256` 与做法 C 的 `expected_events`
 - [docs/orders.md](docs/orders.md)：`orders.jsonl` 只追加协议、下单门禁、通道漂移与来路审计
+
+### 视频仓与视频任务
+
+私有仓骨架和钩子安装见 [视频仓说明](templates/repo/README.md)。从 [总单](templates/task/film-parent.md) 拆出并行的 [分段单](templates/task/film-segment.md) 和依赖各段的 [合成单](templates/task/film-cut.md)，按 [视频 PR](templates/task/pr-film.md) 填写验收证据。替换双花括号字段，按段数复制行，按实际 SC 逐条填表。视频执行类型由开拍流程放行。
