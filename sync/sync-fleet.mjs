@@ -2254,14 +2254,17 @@ export function buildGatewayRepoSyncScript({ serviceUser, repoDir, bundlePath, s
     `  ${as} git -C ${repo} fetch -q ${bundle} +main:refs/remotes/bundle/main`,
     `  ${as} git -C ${repo} checkout -q main`,
     `  ${as} git -C ${repo} merge -q --ff-only refs/remotes/bundle/main`,
-    '  echo GATEWAY_REPO=SYNCED',
+    '  action=SYNCED',
     'else',
     `  if ${as} test -e ${repo}; then ${as} mv ${repo} ${shQuote(`${repoDir}.pre-git-${stamp}`)}; fi`,
     `  ${as} mkdir -p ${shQuote(posix.dirname(repoDir))}`,
     `  ${as} git clone -q -b main ${bundle} ${repo}`,
     `  ${as} git -C ${repo} remote set-url origin ${shQuote(`https://github.com/PraiseZhu/${slug}.git`)}`,
-    '  echo GATEWAY_REPO=CLONED',
+    '  action=CLONED',
     'fi',
+    `head=$(${as} git -C ${repo} rev-parse HEAD)`,
+    'echo GATEWAY_HEAD="$head"',
+    'echo GATEWAY_REPO="$action"',
   ].join('\n');
 }
 
@@ -2336,12 +2339,50 @@ export async function readGatewayAncestry(localRepo, remoteHead, { fetchMissing 
  * scp gives the new remote file the local file's mode, and the service user reads the bundle from a stage dir owned by
  * the SSH login user, so the bundle is made world-readable whatever the sync machine's umask (077 would give 0600).
  */
-export async function createGatewayBundle(localRepo, bundlePath) {
-  const b = await runLocalAsync('git', ['-C', localRepo, 'bundle', 'create', bundlePath, 'refs/heads/main'], {
+export async function createGatewayBundle(localRepo, bundlePath, exclude = '') {
+  const refs = exclude ? ['refs/heads/main', exclude] : ['refs/heads/main'];
+  const b = await runLocalAsync('git', ['-C', localRepo, 'bundle', 'create', bundlePath, ...refs], {
     timeout: 45_000,
   });
   if (b.ok) chmodSync(bundlePath, 0o644);
   return b;
+}
+
+// Reuse the range decision, but never include the sync machine's working branch in a gateway bundle.
+export async function transferGatewayBundle({ localRepo, bundleLocal, head, remoteHead, isAncestor, upload, apply }) {
+  const exclude = windowsBundleRefs(remoteHead, isAncestor, head).find((ref) => ref.startsWith('^'));
+  const attempts = [];
+  for (const base of exclude ? [exclude, ''] : ['']) {
+    const bundleMode = base ? 'incremental' : 'full';
+    const created = await createGatewayBundle(localRepo, bundleLocal, base);
+    if (!created.ok) {
+      if (base) {
+        attempts.push({ bundleMode, error: describeScanFailure(created) });
+        continue;
+      }
+      return { action: 'bundle-create-failed', bundleMode, error: describeScanFailure(created), attempts };
+    }
+    const bundleBytes = statSync(bundleLocal).size;
+    const start = Date.now();
+    const up = await upload();
+    const uploadMs = Date.now() - start;
+    const stats = { bundleMode, bundleBytes, uploadMs };
+    if (!up.ok) {
+      const reason = up.timedOut ? 'timeout' : describeScanFailure(up);
+      const error = `scp ${bundleMode} ${bundleBytes} bytes in ${uploadMs} ms: ${reason}`;
+      return { action: 'bundle-scp-failed', error, ...stats, attempts };
+    }
+    const result = await apply();
+    const action = result.stdout.match(/^GATEWAY_REPO=(CLONED|SYNCED|DIRTY)$/m)?.[1].toLowerCase();
+    const actual = result.stdout.match(/^GATEWAY_HEAD=([0-9a-f]{40})$/m)?.[1];
+    if (result.ok && action === 'dirty') return { action, ...stats, attempts };
+    if (result.ok && action && actual === head) return { action, head: actual, ...stats, attempts };
+    const error = result.ok
+      ? `gateway verification failed: expected ${head}, got ${actual || 'unknown'} (${action || 'unknown'})`
+      : describeScanFailure(result);
+    if (!base) return { action: 'apply-failed', error, ...stats, attempts };
+    attempts.push({ ...stats, error });
+  }
 }
 
 /** The runner counts as installed only once the finalize step (harness apply + root install) has succeeded. */
@@ -2557,17 +2598,7 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
         continue;
       }
       const bundleLocal = join(scratchDir, `gateway-${gw.id}-${slug}.bundle`);
-      const b = await createGatewayBundle(localRepo, bundleLocal);
-      if (!b.ok) {
-        out.repos[slug] = { action: 'bundle-create-failed', error: b.stderr.trim().slice(0, 160) };
-        continue;
-      }
       const remoteBundle = `${stage}/${slug}.bundle`;
-      const up = await scpToRemoteAsync(bundleLocal, gw.sshHost, remoteBundle, { timeout: 120_000 });
-      if (!up.ok) {
-        out.repos[slug] = { action: 'bundle-scp-failed', error: up.stderr.trim().slice(0, 160) };
-        continue;
-      }
       const script = buildGatewayRepoSyncScript({
         serviceUser: gw.serviceUser,
         repoDir: remoteRepo,
@@ -2575,12 +2606,12 @@ async function syncGatewayAsync(gw, selfDev, scratchDir, { dryRun = false, nowMs
         slug,
         stamp: nowMs,
       });
-      const r = await runGatewaySshAsync(gw, script, { timeout: 90_000 });
-      const m = r.stdout.match(/GATEWAY_REPO=(CLONED|SYNCED|DIRTY)/);
-      out.repos[slug] =
-        r.ok && m
-          ? { action: m[1].toLowerCase(), head }
-          : { action: 'apply-failed', error: (r.stderr || r.stdout).trim().slice(0, 200) };
+      out.repos[slug] = await transferGatewayBundle({
+        localRepo, bundleLocal, head, remoteHead: decision.remoteHead,
+        isAncestor: ancestry.remoteIsAncestorOfLocal,
+        upload: () => scpToRemoteAsync(bundleLocal, gw.sshHost, remoteBundle, { timeout: 120_000 }),
+        apply: () => runGatewaySshAsync(gw, script, { timeout: 90_000 }),
+      });
     }
 
     const plan = planGatewayFinalize(out.repos, {

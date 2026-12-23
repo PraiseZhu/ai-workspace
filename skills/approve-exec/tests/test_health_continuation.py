@@ -122,11 +122,46 @@ class HealthMatrix:
                 self.assertNotIn("alert", state)
             n += 1
 
+    def test_archived_resume_after_skips(self):
+        # #441：摘要只有 finished，连续三轮跳过，第四轮宿主拒绝续跑。
+        self.digest["phase"] = "finished"
+        for n in range(3):
+            self.skip(n, "archived_or_closed")
+        self.reply(self.probe(3), 902, ack="resume", ok=False, code="ARCHIVED", reason="目标会话已归档")
+        self.assertTrue({"pending", "blocked", "alert"}.isdisjoint(self.state()))
+        row = json.loads((self.directory / "due-log.jsonl").read_text().splitlines()[-1])
+        self.assertEqual((row["outcome"], row["code"], row["reason"]), ("archived", "ARCHIVED", "目标会话已归档"))
+        self.assertEqual(self.watch(1200), 0)
+        self.job["progress"] = "new"
+        self.probe(5)
+
+    def test_resume_refusal(self):
+        for closed, error in [
+            (True, dict(code="NOT_FOUND")), (True, dict(code="DELETED")),
+            (True, dict(reason="会话不存在")), (True, dict(reason="Session has been deleted")),
+            (True, dict(reason="目标会话已被删除")), (True, dict(reason="Session not found")),
+            (False, {}), (False, dict(code="NETWORK_ERROR", reason="host not found")),
+            (False, dict(code="PERMISSION_DENIED", reason="无权访问已归档会话")),
+            (False, dict(code="FORBIDDEN", reason="会话不存在")),
+            (True, dict(reason="目标会话已归档，无法发送消息")),
+            (False, dict(reason="路由不存在")), (False, dict(reason="session is not archived")),
+        ]:
+            with self.subTest(error=error):
+                self.path.write_text(json.dumps({"s": dict(job=self.job, batch="b", pending="resume")}))
+                self.reply("b", 1, ack="resume", ok=False, **error)
+                self.assertEqual(bool(self.state().get("blocked")), not closed)
+                self.assertEqual("alert" in self.state(), not closed)
+                self.assertEqual(bool(self.state().get("resumeClosed")), closed)
+
     def test_probe_and_window(self):
         self.assertEqual(self.watch(0), 1)
         self.assert_new(self.client.call.call_args.args[1], "对账会话状态检查")
         message = self.client.call.call_args.args[1]["message"]
+        example = message.split("裸 ok:false。例 ")[1].split("。缺失")[0]
+        self.assertEqual(json.loads(example)["会话号"]["code"], "ARCHIVED")
         self.assertIn("发 resume 前不再查", message)
+        for field in ("list_sessions", "include_deleted", "archived", "deleted", '"code"', '"reason"'):
+            self.assertIn(field, message)
         self.assertIn("missing_dispatch_record", message)
         self.assertNotIn("用户自开", message)
         self.assertNotIn("或无法确定", message)

@@ -396,6 +396,22 @@ def record_skip(item, action, reason):
         set_alert(item, f"{action} 连续两轮意外跳过，最近原因：{detail}")
 
 
+def closed_resume(answer):
+    # 只认会话本身的状态，不能把 host not found、路由不存在等发送故障当成归档。
+    if re.search(r"permission|denied|forbidden|unauthori[sz]ed|network|timeout|auth_failed|^(401|403)$",
+                 str(answer.get("code") or ""), re.I):
+        return False
+    for field in ("code", "reason"):
+        value = str(answer.get(field) or "").strip()
+        if re.fullmatch(r"(?:(?:target_)?session_)?(?:archived|not_found|deleted)", value, re.I):
+            return True
+    reason = str(answer.get("reason") or "").strip()
+    return bool(re.fullmatch(
+        r"(?:(?:目标|该|此)?会话)?(?:已(?:经)?被?(?:归档|删除)|不存在)(?:[，,]无法发送(?:消息)?)?"
+        r"|(?:(?:the )?(?:target )?session )?(?:(?:is |was |has been )?(?:already )?(?:archived|deleted)"
+        r"|not found|does not exist)", reason.rstrip("。.！!"), re.I))
+
+
 def health_reply(directory, batch, answers, now):
     def apply(states):
         plans = []
@@ -429,6 +445,11 @@ def health_reply(directory, batch, answers, now):
                         and answer.get("reason") == "missing_dispatch_record"):
                     set_alert(item, MISSING_DISPATCH)
                     item["reported"] = True
+                    continue
+                if action == "resume" and answer.get("ok") is not True and closed_resume(answer):
+                    item["resumeClosed"] = True
+                    append_log(directory / "due-log.jsonl", {"at": now, "session": sid, "action": action,
+                               "outcome": "archived", "code": answer.get("code"), "reason": answer.get("reason")})
                     continue
                 if answer.get("ok") is not True or (action == "replace" and not answer.get("successor")):
                     set_alert(item, item["reason"] if action == "switch" else "操作未确认，请核实回执后再处理")
@@ -588,8 +609,11 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
                 if item.get("job", {}).get("progress") != job["progress"]:
                     item.pop("attempts", None)
                     item.pop("idleSent", None)
+                    item.pop("resumeClosed", None)
                     item["unexpectedSkips"] = 0
                     item["unexpectedSkipAlerted"] = False
+                if item.get("resumeClosed"):
+                    continue
                 item.update(job=job, at=now, batch=batch, awaiting=True)
                 targets.append(sid)
         for sid, item in states.items():
@@ -643,6 +667,7 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
         return 0
     command = shlex.join(["python3", str(Path(__file__).resolve()), "--health", str(directory.resolve()), batch])
     message = f"""一次性会话状态检查，仅处理以下本机会话，限本轮 4 分钟。地址列表 {json.dumps(targets)}
+发 resume 前先只读核查：首次回传 --health 前调用 cindy_helper.list_sessions（device=local，include_deleted=true，按 nextCursor 翻页），按 id 精确匹配本批会话。status 为 archived 或 deleted 时传 archived:true，禁止发送；未查到不能推断为归档。
 并行调用 cindy_helper.get_task_digest，向命令 {command} 的标准输入传 JSON 对象，键为各裸会话号，
 值仅取 ok/session_id/phase/queued_count/queue_paused/queue_block/tool_in_flight/pinned/archived/closed/waiting_user/running，
 queue_paused 缺失传 null 或省略。另传 concluded 布尔值，仅当 last_assistant_line 去除尾部空白与反引号后以【已收尾】结尾时为 true，绝不向 --health 传对话正文。
@@ -651,6 +676,7 @@ pending_question 和 suggested_route 仅传有无，error 只传故障类别，�
 操作前重查状态，只允许以下六类跳过，reason 必须用对应英文码：{SKIP_GUIDE}。跳过时立即回报 {{"会话号":{{"ack":"动作名","status":"skipped","reason":"原因类别"}}}}。
 switch 和 replace 前核实明确派单记录和授权路由，dispatched 不是 true 或缺少明确派单记录时不要执行，立即回报 {{"会话号":{{"ack":"动作名","ok":false,"reason":"missing_dispatch_record"}}}} 转上报。
 resume 用 send_to_session 只发一次续跑消息，带 ref、context、原授权边界。消息必须写明「先看自己的记录：如果是用户本人按停或说过先停，就保持停止，只回一句原因；如果在等自己的审查员、测试员或自动检查，核对它们还在跑就结束，不重复派。」PR 先查未解决 reviewThreads 并附编号和文件，禁止另开 PR。付费单先查回执，不重新提交。
+resume 的 send_to_session 失败必须把宿主错误码和脱敏原因带回 --health，不能只回裸 ok:false。例 {{"会话号":{{"ack":"resume","ok":false,"code":"ARCHIVED","reason":"目标会话已归档"}}}}。缺失字段填 null，禁止猜测。
 switch 只用 set_session_runtime 按 expected_generation 切到已授权且可用的不同来源，核实成功再按 resume 做。没有合规来源回报失败。仅明确未执行且可重试时回报 ok:false, retryable:true。
 replace 先核实原派工、工作目录、路由、PR 分支和未提交改动可保留，查重。用 archive_sessions 只归档该旧会话，确认成功才在原目录按原角色路由创建一个接手会话，沿用原分支及 PR 或原片目录和订单，携带上述续跑消息。按原派工协议更新登记并通知上级，不另报 BUILD。置顶、归档失败、已有接手或结果未知禁止创建和重试。
 每个动作完成立即用同一命令从标准输入回报 {{"会话号":{{"ack":"动作名","ok":true,"successor":"接手会话号（仅 replace）"}}}}，未确认用 false。最后回复【已收尾】。"""
