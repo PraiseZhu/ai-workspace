@@ -2763,3 +2763,32 @@ test('#566 组织仓网页 PR 分开扫描，单项失败不漏扫，跨仓暂�
   scanOwnerPrs(readers,'PraiseZhu',{},Date.now(),queue);
   assert.deepEqual([...queue.keys()],['xindong/example#2']);
 });
+
+test('兄弟单实际撞文件时不派单，24 小时内只发一次补格式',async()=>{
+  const {batchStatus}=await import('../../approve-exec/scripts/batch.mjs');
+  const {parentFixture,ghFrom,REPO,childBody}=await import('../../approve-exec/tests/fixtures/issues/build.mjs');
+  const f=parentFixture();
+  const rows=f[`api repos/${REPO}/issues/10/sub_issues?per_page=100`];
+  rows.length=2;
+  for (const row of rows) {
+    row.body=childBody({scope:['- `shared.js`：入口']})+'\n## 真实环境\n不涉及：本地\n';
+    row.created_at='2030-01-01';
+  }
+  const repo='PraiseZhu/ai-workspace';
+  const fixture=JSON.parse(JSON.stringify(f).replaceAll(REPO,repo));
+  const ref=repo+'#10';
+  const item=makeBoardItem({url:'https://github.com/'+repo+'/issues/10',title:'[总] 共享文件',priority:'P2'});
+  const start=Date.parse('2030-01-02');
+  const run=(now,needsFormatCache={})=>selectCandidates([item],{
+    now,needsFormatCache,readCharter:()=>({ok:true,root:ref,charter:null}),
+    readBatchStatus:issueRef=>batchStatus({gh:ghFrom(fixture),issueRef}),
+  });
+  const first=run(start);
+  assert.equal(first.candidates.length,0);
+  assert.equal(first.excluded[0].reason,'batch_status_invalid');
+  assert.equal(first.needs_format.length,1);
+  assert.match(first.needs_format[0].message,/^补格式 .*#10[\s\S]*shared\.js/);
+  const sent={[ref]:start};
+  assert.equal(run(start+86400000-1,sent).needs_format.length,0);
+  assert.equal(run(start+86400000+1,sent).needs_format.length,1);
+});

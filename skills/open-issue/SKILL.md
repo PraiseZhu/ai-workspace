@@ -57,7 +57,12 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 
 ## 2. 依赖、并行组和合并顺序
 
-逐对判断相关子 issue 的依赖类型：
+多单先填一张 JSON 表。独立单照旧。总单填 key（稳定唯一短名）、repo、priority、title、goal、reason、exclude、sc（数组，每项含验证层，不写编号）、tasks。每个子项填 id、repo、base、title、goal、reason、exclude、sc、files（路径到改动说明的对象）、env（真实环境）、danger（禁止出现的结果），界面任务另填 kind、ui、mockup。
+
+- 需要上游代码时填 `"uses":[{"from":"供方id","name":"quote","input":"商品号","output":"金额"}]`，脚本写出基于草稿开工的接口约定。跨仓也写清接口。只按协议开发时加 `"parallel":true` 到该接口，供方先合。
+- 仅上线先后填 `"after":["先合项id"]`，两边可并行开工。回补填 `"backport":"来源id"` 和发布分支 base。无关的项不填依赖。撞文件可合成一项，或明确先合项。
+- 在技能目录运行 `node scripts/plan.mjs check 表.json`，逐条修完后用 `render` 预览。组和合并批次由脚本计算。总单 decisions 写决策，live 写上线后验证。
+- 修改拆单规则后重考 tests/exam 三题。每题每引擎开全新会话，只给题目和本技能，Claude Code 用非 Claude 模型。允许据 check 错误改两次。用 `node tests/exam/grade.mjs 题号 答卷.json` 判最终卷，记录引擎、模型和改表次数。未通过先改说明再重考该引擎，最多两轮。
 
 | 依赖类型 | 处理 |
 |---|---|
@@ -68,11 +73,6 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 | 跨仓接口（一边提供，一边使用） | 提供方先合进 main，且保持向后兼容。使用方不需要提供方的代码就能编译，可以按接口约定并行开发，等提供方合入（需要时等上线）后再合。替换旧接口时，删旧接口另开收尾子 issue |
 | 只是上线有先后，代码互不依赖 | 并行开发，按顺序合；排在后面的先同步 main 再转 Ready |
 | 会改同一个文件（上游尚无 PR） | 默认合成一个子 issue；合起来一个 session 做不完才串行 |
-
-- 互不依赖的子 issue 分进同一并行组（A、B、C…）。
-- 所有 PR 默认从最新 `main` 开分支、指向 `main`，不把 PR 目标指向别的 PR 分支（发布分支回补除外，普通预开工与上表「基于上游 PR 分支开工，上游先合」同样从 `main` 开分支后合入上游 PR 分支，目标分支仍指向 `main`）。明确采用阶段集成分支时，子 PR 指向 `integration/issue-<总 issue 号>`，每天把最新 `main` 同步进集成分支，收尾用 1 个阶段 PR 进 `main`。
-- 合并顺序写成“#A 先进 main，#B 再合”，并写原因；不写“同一天合”。
-- 只能上线后验证的验收项，以及上线时的先后操作（例如先上线配置再打开开关），写进总 issue 的“上线后验证”：谁验或谁操作、怎么做、什么时候。
 
 ## 一张开工卡
 
@@ -92,15 +92,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 2. 每个目标仓先确保有两个标签（已存在时 `--force` 只更新，不报错）：
    `gh label create 总issue --repo <o>/<r> --color 5319e7 --description "任务总 issue（范式）" --force`
    `gh label create 子issue --repo <o>/<r> --color 1d76db --description "任务子 issue，对应 1 个 PR" --force`
-3. 先建总 issue，标签 `总issue`。再按依赖顺序建子 issue（被依赖的、先合的先建，正文才能写真实编号），标题 `[子N/M] …`，标签 `子issue`。正文先写进临时文件，用 `--body-file` 传，不在命令行里拼长文本。
-4. 同 owner 的子 issue 挂到总 issue 下（子 issue 可以在同 owner 的别的仓）：
-   `gh api -X POST repos/<o>/<r>/issues/<总号>/sub_issues -F sub_issue_id=<子 issue 的 id>`
-   `id` 是数字 id，不是编号：`gh api repos/<o2>/<r2>/issues/<子号> --jq .id`。
-5. 不同 owner 的仓：在那个仓建普通 issue，正文第一行反链总 issue；在总 issue 里登记为“关联项”。
-6. 回填总 issue：把正文里所有占位编号换成真实编号（子 issue 表、勾选清单、并行/串行原则、上线后验证），变更记录写“首次创建”。
-7. 核对：下面命令列出的 `仓#号` 和清单一致（跨仓时编号会重复，所以带仓名比）。不一致就补挂；补不上就如实报告。
-   `gh api repos/<o>/<r>/issues/<总号>/sub_issues --jq '.[] | (.repository_url | split("/") | .[-2:] | join("/")) + "#" + (.number | tostring)'`
-8. 格式核对：`node ~/.claude/skills/approve-exec/scripts/batch.mjs status --issue <o>/<r>#<总号>`（只读）。输出里 `state` 是 `invalid` 的条目，按它的 `reason` 改正文（`gh issue edit --body-file`），重跑到没有 `invalid`；`needs_decision`（待定问题还没定）属正常，不用改。「批准执行」派发时用同一套解析，这里不改，派发时会被拦下（2026-11-07：#1851 范围里混了改 issue 正文的列表项、#1941 依赖写成「进 main」，派发时才发现）。
+3. 核对开工卡后运行 `node scripts/plan.mjs create 表.json` 预览，确认范围和授权后加 `--apply`。中断后用原表和原 key 重跑。脚本按先后建单、挂接、回填并跑 batch.mjs status。不同 owner 无法挂接时保留关联项并人工核实。独立单直接按子单模板建，单独跑 status。
 
 ## 5. 交付
 
