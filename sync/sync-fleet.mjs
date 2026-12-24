@@ -180,11 +180,6 @@ export const WINDOWS_BUNDLE_REPOS = [
     repoSlug: 'ai-workspace',
   },
   {
-    key: 'lethe',
-    relPath: 'Claude/capabilities/source/tools/worktree-patrol',
-    repoSlug: 'lethe',
-  },
-  {
     // The Mivo plugin belongs to the xindong organization.
     key: 'cindy-mivo-plugin',
     relPath: 'Claude/projects/Project Cindy-Mivo-Plugin',

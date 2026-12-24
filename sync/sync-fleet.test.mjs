@@ -1443,16 +1443,16 @@ test('applyHarnessLive removes retired Claude agent and hook files', (t) => {
   }
 });
 
-test('WINDOWS_BUNDLE_REPOS distributes ai-workspace, lethe, the new Mivo repo and Review-PR, no longer the old skills repo', () => {
+test('WINDOWS_BUNDLE_REPOS distributes ai-workspace, the new Mivo repo and Review-PR, no longer the old skills or lethe repos', () => {
   assert.deepEqual(
     WINDOWS_BUNDLE_REPOS.map((r) => ({ key: r.key, relPath: r.relPath, repoSlug: r.repoSlug, owner: r.owner, publicClone: r.publicClone })),
     [
       { key: 'ai-workspace', relPath: 'Claude/projects/Project ClaudeHome', repoSlug: 'ai-workspace', owner: undefined, publicClone: undefined },
-      { key: 'lethe', relPath: 'Claude/capabilities/source/tools/worktree-patrol', repoSlug: 'lethe', owner: undefined, publicClone: undefined },
       { key: 'cindy-mivo-plugin', relPath: 'Claude/projects/Project Cindy-Mivo-Plugin', repoSlug: 'cindy-mivo-plugin', owner: 'xindong', publicClone: undefined },
       { key: 'review-pr', relPath: 'Claude/capabilities/source/Review-pr', repoSlug: 'Review-PR', owner: undefined, publicClone: true },
     ],
   );
+  assert.equal(WINDOWS_BUNDLE_REPOS.some((r) => r.key === 'lethe' || r.repoSlug === 'lethe'), false);
 });
 
 test('windowsBundleOriginUrl writes the repo owner into a fresh Windows clone (PraiseZhu by default)', () => {
@@ -1460,7 +1460,6 @@ test('windowsBundleOriginUrl writes the repo owner into a fresh Windows clone (P
     WINDOWS_BUNDLE_REPOS.map(windowsBundleOriginUrl),
     [
       'https://github.com/PraiseZhu/ai-workspace.git',
-      'https://github.com/PraiseZhu/lethe.git',
       'https://github.com/xindong/cindy-mivo-plugin.git',
       'https://github.com/PraiseZhu/Review-PR.git',
     ],
@@ -1657,7 +1656,7 @@ test('git scan failures turn into device alerts, per-repo fetch failures do not'
     }),
     ['设备 praise-playstation 的 ai-workspace Git 同步失败：scp: timeout'],
   );
-  assert.deepEqual(collectGitScanAlerts({ 'praise-playstation': { 'lethe': { action: 'bundle-synced', head: 'x' } } }), []);
+  assert.deepEqual(collectGitScanAlerts({ 'praise-playstation': { 'cindy-mivo-plugin': { action: 'bundle-synced', head: 'x' } } }), []);
   // 空字符串不算失败，避免把「没写原因」当成告警。
   assert.deepEqual(collectGitScanAlerts({ 'm4-pro': { error: '' } }), []);
   assert.deepEqual(collectGitScanAlerts({}), []);
