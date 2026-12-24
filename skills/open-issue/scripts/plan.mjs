@@ -18,6 +18,14 @@ export function check(plan) {
   if (!/^[\w-]+$/.test(plan.key ?? '')) errors.push('key 只用字母数字和短横线');
   if (!/^P[0-3]\b/.test(plan.priority ?? '')) errors.push('请填写 P0 到 P3 优先级及依据');
   if (!tasks.length) errors.push('请填写 tasks 子单');
+  if (plan.recordOnly) errors.push('非执行记录不走任务建单和派发');
+  if (tasks.length === 1) {
+    const task = tasks[0];
+    if (task.repo !== plan.repo) errors.push('独立单须在目标仓建单');
+    if (/^\[总\]|^\[子/.test(plan.title)) errors.push('独立单不能使用总单或子单标题');
+    if (plan.authorization && task.authorization && JSON.stringify(task.authorization)!==JSON.stringify(plan.authorization))
+      errors.push('独立单授权不一致，请核对');
+  }
   const rows = [];
   const ids = new Set();
   for (const [i,row] of [plan,...tasks].entries()) {
@@ -86,7 +94,9 @@ function dependencies(row, refs) {
 }
 
 function childBody(t,parent,group,deps) {
-  return '> 子 issue · 总 issue '+parent+' · 并行组 '+group+' · 执行类型 '+(t.kind || '逻辑')+' · 对应 1 个 PR（PR 指向 '+t.base+'）'
+  const header = parent ? '> 子 issue · 总 issue '+parent+' · 并行组 '+group : '> 独立 issue';
+  return header+' · 执行类型 '+(t.kind || '逻辑')+' · 对应 1 个 PR（PR 指向 '+t.base+'）'
+      + (parent ? '' : '\n\n优先级：'+t.priority)
       + auth(t) + section('目标',t.goal)+section('原因',t.reason)+section('范围（可改）',scope(t))
       + section('不做',t.exclude)+section('依赖',deps)
       + section('界面与交互预期',t.ui || '不涉及：逻辑改动，无可见变化')+section('界面稿',t.mockup || '不涉及')
@@ -97,6 +107,11 @@ function childBody(t,parent,group,deps) {
 export function render(plan, parent = plan.repo+'#1', refs = new Map(plan.tasks.map((r,i)=>[r.id,r.repo+'#'+(i+2)]))) {
   const { errors } = check(plan);
   if (errors.length) throw Error(errors.join('\n'));
+  if (plan.tasks.length === 1) {
+    const [task] = plan.tasks;
+    const single = {...task,priority:plan.priority,authorization:task.authorization ?? plan.authorization};
+    return {title:plan.title,body:childBody(single,null,null,'无，随时可开工'),children:[]};
+  }
   const groups = schedule(plan.tasks,true);
   const order = schedule(plan.tasks,false);
   const children = [...order.keys()].map((id,i)=>{
@@ -146,13 +161,21 @@ export function create(plan,{apply=false,request=api,status=verify}={}) {
       const found = matches[0];
       if (matches.length!==1 || !found.body?.includes(mark) || found.title!==title || found.state==='closed')
         throw Error('请核对已有同名或同标记 issue '+title);
-      if (id !== 'root' && found.body !== body+'\n\n'+mark)
+      if ((id !== 'root' || !preview.children.length) && found.body !== body+'\n\n'+mark)
         throw Error('子单有变动，请核对后继续 '+title);
       return found;
     }
-    const made = request(path,{title,body:body+'\n\n'+mark,labels:[label,...plan.hold?['hold']:[]]});
+    const made = request(path,{title,body:body+'\n\n'+mark,labels:[label,plan.hold && 'hold'].filter(Boolean)});
     issues.push(made);
     return made;
+  }
+  if (!preview.children.length) {
+    const issue = ensure(plan.repo,'root',preview.title,preview.body);
+    const ref = plan.repo+'#'+issue.number;
+    const result = status(ref);
+    if (!result.ok || result.items.length!==1 || result.items[0].ref.toLowerCase()!==ref.toLowerCase() || result.items[0].state==='invalid')
+      throw Error('独立单格式核对失败 '+ref);
+    return result;
   }
   const root = ensure(plan.repo,'root',preview.title,pending,'总issue');
   const parent = plan.repo+'#'+root.number;

@@ -84,3 +84,27 @@ test('建单前核对类型和含括号的接口',()=>{
   p.tasks[1].kind='未知';
   assert.throws(()=>create(p,{apply:true,request:()=>assert.fail('不该发请求')}),/执行类型/);
 });
+
+test('单 PR 只建独立单，重跑复用原单，保留优先级与 hold',()=>{
+  const single={...plan,tasks:[plan.tasks[0]]};
+  const issues=[];
+  const request=(path,data)=>{
+    if(!data) return [...issues];
+    const issue={...data,number:10,state:'open',created_at:'2030-01-01T00:00:00Z'};
+    issues.push(issue);
+    return issue;
+  };
+  const status=issueRef=>{
+    const f=parentFixture();
+    f['api repos/'+REPO+'/issues/10/sub_issues?per_page=100']=[];
+    f['api repos/'+REPO+'/issues/10']=issues[0];
+    return batchStatus({gh:ghFrom(f),issueRef});
+  };
+  assert.match(render(single).body,/^> 独立 issue/);
+  for(let i=0;i<2;i++) create(single,{apply:true,request,status});
+  assert.equal(issues.length,1);
+  assert.deepEqual(issues[0].labels,['hold']);
+  assert.ok(issues[0].body.includes(plan.priority));
+  assert.throws(()=>create({...single,recordOnly:true},{apply:true,request,status}),/非执行/);
+  assert.equal(issues.length,1);
+});

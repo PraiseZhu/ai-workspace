@@ -1,5 +1,7 @@
 # 批准执行：执行会话的做法（2026-11-07 起）
 
+预开工只推进草稿。所有前置合入后，lead 对照每个实际合入版本复判，通知原执行会话。缺结论、版本变化、要求修改却未更新或未复测时都不得合并。
+
 ## 发给 BUILD 之前
 
 交接验收（handoff）用 `render-acceptance-handoff.mjs post`，内部已经调用生成器，不再调第二次。需要用户点名（need-user）、改总 issue 范围（scope-change）、事故或卡住（incident）先运行 `node skills/approve-exec/scripts/to-build.mjs --mode <lead或direct> --kind <类型> --ref <issue> --topic <稳定主题> --body <正文>`。只发送成功输出的 JSON 中的 `message`。同一 issue 或会话、同类、同主题在本机 30 分钟内去重，退出码 2 不发送，状态异常也停发。主题用问题本身，不加时间或重试序号。

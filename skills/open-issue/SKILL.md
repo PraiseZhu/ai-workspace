@@ -1,6 +1,6 @@
 ---
 name: open-issue
-description: 触发词“开 issue”。把聊清楚的需求（通常来自 spec）拆成 1 个总 issue + 若干子 issue（一个子 issue 对应一个 PR），写清依赖、并行组和合并顺序；用户已听过方案再说「开 issue」或「开工」时直接建并事后报拆分结果（缺决定或未讲过方案时先一次问清），并给出每个子 issue 的开工指令。只给单个问题开 issue 时降级为普通 issue。用户让推进已建好的 issue 时，按 §6 给每个子 issue 开一个独立会话自主推进。
+description: 触发词“开 issue”。把聊清楚的需求（通常来自 spec）拆成 1 个总 issue + 若干子 issue（一个子 issue 对应一个 PR），写清依赖、并行组和合并顺序；用户已听过方案再说「开 issue」或「开工」时直接建并事后报拆分结果（缺决定或未讲过方案时先一次问清），并给出每个子 issue 的开工指令。单 PR 用独立单，多 PR 用总单和子单。推进时交接根单，复用原主控。
 ---
 
 # open-issue：开总 issue 和子 issue
@@ -9,13 +9,13 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 
 先读 `~/AI-Agent/Claude/capabilities/source/global-rules/task-issue-detail.md` 的任务 issue 范式，按 §6 派会话前再读 `~/.claude/rules-lib/sessions.md`。正文模板：
 
-- 总 issue：`~/AI-Agent/Claude/capabilities/source/templates/task-issue-parent.md`
-- 子 issue：`~/AI-Agent/Claude/capabilities/source/templates/task-issue-child.md`
+- 总 issue：`~/AI-Agent/Claude/capabilities/source/templates/task/task-issue-parent.md`
+- 子 issue：`~/AI-Agent/Claude/capabilities/source/templates/task/task-issue-child.md`
 
 ## 0. 看要开什么
 
 - 本次对话里有聊清的需求：走下面全流程。
-- 只是给一个具体问题开一个 issue（例如审查留下的 P2 跟进）：在问题所在的仓（通常是当前仓或相关 PR 所在的仓，不确定就问）按该仓自己的 issue 模板开一个普通 issue，不建总 issue。组织仓或别人的仓也直接建，不再先问（全局任务 issue 范式第 9 条）。开完到此结束。
+- 一个具体问题只要需要执行（包括审查跟进），也按预计 PR 数开单。单 PR 用子单模板写独立单，多个 PR 先建总单，每个子单对应一个有效 PR 和一个执行会话。仅供记录的普通 issue 挂 hold，不填任务优先级、不交接、不派发。
 - 需求里还有没定的决定（包括验收标准和验证层）：先用 `grilling` 的格式把缺的几项问完，再往下走。
 - 有改变用户看到或操作到的东西的决定（含「不做某个视觉提示」），却还没给用户看过稿：先按 `spec` 第 2 节「看得见的决定先出模拟稿」按档位出稿给用户看，再拆 issue。不涉及档不出稿；样式档出静态 HTML 页；交互档用 `qa-hifi-demo` 出可交互 demo；截图不进演示站；每次改稿存新一版。
 - 建样式或交互档的 issue（子 issue、独立 issue）时一起出稿：issue 建好拿到编号后，按 `spec` 第 2 节用 `pr-demos.mjs add --issue <owner/repo#号>` 存稿、发布、`check --issue` 核对，在「界面与交互预期」后面写「界面稿」段。对话里已给用户看过的稿也照样存进演示站，不只写本机路径。
@@ -57,7 +57,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 
 ## 2. 依赖、并行组和合并顺序
 
-多单先填一张 JSON 表。独立单照旧。总单填 key（稳定唯一短名）、repo、priority、title、goal、reason、exclude、sc（数组，每项含验证层，不写编号）、tasks。每个子项填 id、repo、base、title、goal、reason、exclude、sc、files（路径到改动说明的对象）、env（真实环境）、danger（禁止出现的结果），界面任务另填 kind、ui、mockup。
+单个或多个 PR 都先填一张 JSON 表。单 PR 的 tasks 只放一项，标题和优先级取外层，执行范围、目标和验收取该项。非执行记录禁止进入此流程（recordOnly 为真时拒收）。表内填 key（稳定唯一短名）、repo、priority、title、goal、reason、exclude、sc（数组，每项含验证层，不写编号）、tasks。每个子项填 id、repo、base、title、goal、reason、exclude、sc、files（路径到改动说明的对象）、env（真实环境）、danger（禁止出现的结果），界面任务另填 kind、ui、mockup。
 
 - 需要上游代码时填 `"uses":[{"from":"供方id","name":"quote","input":"商品号","output":"金额"}]`，脚本写出基于草稿开工的接口约定。跨仓也写清接口。只按协议开发时加 `"parallel":true` 到该接口，供方先合。
 - 仅上线先后填 `"after":["先合项id"]`，两边可并行开工。回补填 `"backport":"来源id"` 和发布分支 base。无关的项不填依赖。撞文件可合成一项，或明确先合项。
@@ -92,7 +92,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 2. 每个目标仓先确保有两个标签（已存在时 `--force` 只更新，不报错）：
    `gh label create 总issue --repo <o>/<r> --color 5319e7 --description "任务总 issue（范式）" --force`
    `gh label create 子issue --repo <o>/<r> --color 1d76db --description "任务子 issue，对应 1 个 PR" --force`
-3. 核对开工卡后运行 `node scripts/plan.mjs create 表.json` 预览，确认范围和授权后加 `--apply`。中断后用原表和原 key 重跑。脚本按先后建单、挂接、回填并跑 batch.mjs status。不同 owner 无法挂接时保留关联项并人工核实。独立单直接按子单模板建，单独跑 status。
+3. 核对开工卡后运行 `node scripts/plan.mjs create 表.json` 预览，确认范围和授权后加 `--apply`。中断后用原表和原 key 重跑。脚本按先后建单、挂接、回填并跑 batch.mjs status。不同 owner 无法挂接时保留关联项并人工核实。单项只建独立单并核对 status。
 
 ## 5. 交付
 
