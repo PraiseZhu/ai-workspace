@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { checkSplit } from '../../approve-exec/scripts/lib/split-check.mjs';
 import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
-import { toScList, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
+import { assertRealEnv, splitSections, toScList, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 
 const valid = value => typeof value === 'string' && !!value.trim();
 const list = value => Array.isArray(value) ? value : [];
@@ -13,7 +14,9 @@ const edges = (row, hardOnly=false) => [...list(row.uses).filter(u=>!hardOnly ||
 
 export function check(plan) {
   const errors = [];
-  const tasks = list(plan.tasks);
+  const tasks = list(plan.tasks).map(row=>row ?? {});
+  if (!/^[\w-]+$/.test(plan.key ?? '')) errors.push('key 只用字母数字和短横线');
+  if (!/^P[0-3]\b/.test(plan.priority ?? '')) errors.push('请填写 P0 到 P3 优先级及依据');
   if (!tasks.length) errors.push('请填写 tasks 子单');
   const rows = [];
   const ids = new Set();
@@ -24,10 +27,16 @@ export function check(plan) {
       if (!valid(row[key])) fail('请补 '+key);
     if (!/^[\w.-]+\/[\w.-]+$/.test(row.repo)) fail('仓名用 owner/repo');
     if (!list(row.sc).length || !row.sc.every(valid)) fail('请补 sc 验收内容和验证层');
-    else try { toScList(criteria(row), id); } catch(e) { fail(e.message); }
+    else try {
+      const {manual} = toScList(criteria(row), id);
+      if (i) assertRealEnv({sections:splitSections('## 真实环境\n'+(row.env??'')),manual,createdAt:'2030-01-01T00:00:00Z',ref:id});
+    } catch(e) { fail(e.message); }
     if (!i) continue;
-    if (!/^[\w-]+$/.test(id) || ids.has(id)) fail('请换唯一的字母数字编号');
-    ids.add(id);
+    if (!/^[\w-]+$/.test(id) || ids.has(String(id).toLowerCase())) fail('请换唯一的字母数字编号');
+    ids.add(String(id).toLowerCase());
+    if (!/^[a-zA-Z0-9._/-]+$/.test(row.base ?? '')) fail('请修正目标分支');
+    if (row.backport !== undefined && !valid(row.backport)) fail('请写回补来源 id');
+    if (Array.isArray(row.files) || !row.files || typeof row.files !== 'object') fail('files 请填路径到改动说明的对象');
     for (const key of ['uses','after']) if (row[key] !== undefined && !Array.isArray(row[key])) fail(key+' 请填数组');
     for (const use of list(row.uses))
       if (![use?.name,use?.input,use?.output].every(valid)) fail('请补接口 name、input 和 output');
@@ -36,7 +45,7 @@ export function check(plan) {
     try { files = toScope(scope(row),id); } catch(e) { fail(e.message); }
     if (!Object.values(row.files ?? {}).every(valid)) fail('请写明文件改动');
     rows.push({ ref:String(id), repo:String(row.repo), base:row.base, files,
-      allowed:readRepoCard(String(row.repo))?.always_allowed ?? [],
+      allowed:/^[\w.-]+\/[\w.-]+$/.test(row.repo) ? readRepoCard(row.repo)?.always_allowed ?? [] : [],
       hard:edges(row,true).filter(valid), after:edges(row).filter(valid) });
   }
   const findings = checkSplit(rows);
@@ -108,7 +117,9 @@ function verify(ref) {
 export function create(plan,{apply=false,request=api,status=verify}={}) {
   const preview = render(plan);
   if (!apply) return preview;
-  if (!/^[\w-]+$/.test(plan.key)) throw Error('key 只用字母数字和短横线');
+  if (plan.tasks.some(t=>t.repo.split('/')[0].toLowerCase()!==plan.repo.split('/')[0].toLowerCase()))
+    throw Error('不同 owner 无法挂接，请按关联项处理');
+  const pending = '建单中，待挂接完成。';
   const repos = new Map();
   function ensure(repo,id,title,body,label) {
     const path = 'repos/'+repo+'/issues';
@@ -120,13 +131,15 @@ export function create(plan,{apply=false,request=api,status=verify}={}) {
       const found = matches[0];
       if (matches.length!==1 || !found.body?.includes(mark) || found.title!==title || found.state==='closed')
         throw Error('请核对已有同名或同标记 issue '+title);
+      if (id !== 'root' && found.body !== body+'\n\n'+mark)
+        throw Error('子单有变动，请核对后继续 '+title);
       return found;
     }
     const made = request(path,{title,body:body+'\n\n'+mark,labels:[label,...plan.hold?['hold']:[]]});
     issues.push(made);
     return made;
   }
-  const root = ensure(plan.repo,'root',preview.title,'建单中，待挂接完成。','总issue');
+  const root = ensure(plan.repo,'root',preview.title,pending,'总issue');
   const parent = plan.repo+'#'+root.number;
   const path = 'repos/'+plan.repo+'/issues/'+root.number;
   const linked = new Set(request(path+'/sub_issues?per_page=100').map(x=>x.id));
@@ -138,14 +151,18 @@ export function create(plan,{apply=false,request=api,status=verify}={}) {
     if (!linked.has(issue.id)) request(path+'/sub_issues',{sub_issue_id:issue.id});
   }
   const body = render(plan,parent,refs).body+'\n\n<!-- split:'+plan.key+':root -->';
-  if (root.body !== body) request(path,{body},'PATCH');
+  if (root.body !== body) {
+    if (root.body !== pending+'\n\n<!-- split:'+plan.key+':root -->')
+      throw Error('总单已有变动，停止覆盖 '+parent);
+    request(path,{body},'PATCH');
+  }
   const result = status(parent);
   if (!result.ok || result.items.length!==refs.size || [...refs.values()].some(ref=>!result.items.some(x=>x.ref===ref && x.state!=='invalid')))
     throw Error('挂接或格式核对失败 '+parent);
   return result;
 }
 
-if (process.argv[1]===fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const [, ,cmd,file,...options] = process.argv;
   const plan = JSON.parse(readFileSync(file,'utf8'));
   if (!['check','render','create'].includes(cmd)) throw Error('请用 check、render 或 create');

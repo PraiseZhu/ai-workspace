@@ -57,3 +57,19 @@ test('一次列出缺项、接口、环和撞车',()=>{
   const msg=check(p).errors.join('\n');
   for(const re of [/title/,/接口/,/成环/,/a.js/]) assert.match(msg,re);
 });
+
+test('跨仓协议并行开发，发布分支回补等待主线，错误输入不触碰 GitHub',()=>{
+  const p=structuredClone(plan);
+  p.tasks[1].repo='acme/client';
+  p.tasks[1].uses[0].parallel=true;
+  p.tasks[2].base='release/v2';
+  p.tasks[2].backport='a';
+  p.tasks[2].files=p.tasks[0].files;
+  const [a,b,c]=render(p).children;
+  assert.equal(a.group,b.group);
+  assert.match(b.deps,/先合.*price/);
+  assert.notEqual(c.group,a.group);
+  assert.match(c.deps,/回补：acme\/app#2/);
+  p.tasks[2].env='涉及：外部服务';
+  assert.throws(()=>create(p,{apply:true,request:()=>assert.fail('不该发请求')}),/真实环境/);
+});

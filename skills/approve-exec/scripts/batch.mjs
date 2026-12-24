@@ -488,7 +488,7 @@ export function batchStatus({ gh, issueRef, owner = undefined }) {
   const items = sources.map(({ repo, issue }) => childStatus({ gh, ref: `${repo}#${issue.number}`, issue, login, openPrsFor }));
   if (children.length) {
     const rows = [];
-    const protectedStates = new Set(['in_progress', 'needs_owner', 'needs_decision', 'done']);
+    const protectedStates = new Set(['in_progress', 'needs_owner', 'done']);
     for (const [i, { repo, issue }] of sources.entries()) {
       const item = items[i];
       if (item.state === 'invalid') continue;
@@ -505,7 +505,7 @@ export function batchStatus({ gh, issueRef, owner = undefined }) {
         const i = items.findIndex(item => item.ref === ref);
         const item = items[i];
         const { issue } = sources[i];
-        if (hint || protectedStates.has(item.state) || !(Date.parse(issue.created_at ?? issue.createdAt) >= SPLIT_FROM)) {
+        if (hint || issue.state === 'closed' || protectedStates.has(item.state) || !(Date.parse(issue.created_at ?? issue.createdAt) >= SPLIT_FROM)) {
           (item.wait_hints ??= []).push(reason);
         } else {
           item.reason = item.state === 'invalid' ? item.reason + '。' + reason : reason;
@@ -630,6 +630,11 @@ export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = 
   ].join('\n');
 }
 
+function assertValidForDispatch(status, ref) {
+  const item = status?.items.find(i => i.ref.toLowerCase() === ref.toLowerCase());
+  if (item?.state === 'invalid') reject(item.reason);
+}
+
 export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead, leadDevice, config, repoDir, project, name, urgent = false, gateway, routeIndex, kind, userWords = null, early = false, cardsDir, repoFiles, machineHeadroom, collectHeadroom, now = nowIso() }) {
   if (gateway !== undefined || routeIndex !== undefined) reject('--gateway / --route-index 已删除，选路与备选由 Cindy 智能路由处理');
   if (!SESSION_RE.test(String(lead ?? ''))) reject(`--lead 要填 lead 会话 id（get_current_session_id 的 session_id），当前：${lead}`);
@@ -695,7 +700,10 @@ export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead
   const charter = rootRef.toLowerCase() === ref.toLowerCase() ? undefined : selectCharter(readComments(gh, commentsPath(rootRef)), login);
   const card = readRepoCard(repo, cardsDir);
   let upstreams = null;
-  const status = charter || early ? batchStatus({ gh, issueRef: rootRef }) : null;
+  const checkRoot = parent && rootRef === ref ? parent : rootRef;
+  const status = charter || early || (checkRoot !== ref && Date.parse(issue.created_at ?? issue.createdAt) >= SPLIT_FROM)
+    ? batchStatus({ gh, issueRef: checkRoot }) : null;
+  assertValidForDispatch(status, ref);
   if (execKind === '视频' && (!status || !status.items.some(item => item.ref.toLowerCase() === ref.toLowerCase() &&
       (item.state === 'dispatchable' || (item.state === 'needs_owner' && item.prs.length === 1))) ||
       parent?.toLowerCase() !== rootRef.toLowerCase())) reject('视频段必须属于当前已登记总单且尚未派出');
@@ -837,6 +845,7 @@ export function claim({ gh, itemRef, session, title, earlyStart = false, route =
   const parent = declaredParent(readIssue(gh, target.repo, target.number).body, target.repo);
   if (parent) {
     const status = batchStatus({ gh, issueRef: parent });
+    assertValidForDispatch(status, ref);
     early ||= status.early_dispatchable.includes(ref);
     if (status.dispatch_budget === 0) reject(`${parent} 的章程把同时在跑的执行会话限制在 ${status.max_parallel} 个，已经派满：归档刚建的会话 ${session}，等有会话收工再派 ${ref}`);
   }

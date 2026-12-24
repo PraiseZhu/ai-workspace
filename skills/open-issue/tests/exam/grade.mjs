@@ -1,5 +1,5 @@
 import {readFileSync} from 'node:fs';
-import {fileURLToPath} from 'node:url';
+import {isMain} from '../../../approve-exec/scripts/lib/common.mjs';
 import {check} from '../../scripts/plan.mjs';
 import {ancestors} from '../../../approve-exec/scripts/lib/split-check.mjs';
 
@@ -33,7 +33,7 @@ export function grade(number,plan) {
   return errors;
 }
 
-if(process.argv[1]===fileURLToPath(import.meta.url)){
+if(isMain(import.meta.url)){
   const errors=grade(Number(process.argv[2]),JSON.parse(readFileSync(process.argv[3],'utf8')));
   console.log(JSON.stringify({errors}));
   if(errors.length) process.exitCode=1;
