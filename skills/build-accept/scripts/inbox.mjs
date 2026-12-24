@@ -22,7 +22,7 @@ function belongs(film, sender) {
 // 主控来信中仅「请 BUILD 看图判单镜/单只手」退回主控；拿不准或涉及签字、名额、预算、范围、放行、工具故障、事故一律留给 BUILD。
 const LEAD_RETURN_ESCAPE = /复看后仍说不清[\s\S]{0,24}(?:影响)?(?:范围|名额)/;
 const LEAD_STAY_PATTERNS = [
-  /名额|预算|额度|范围|超支|放行|签字|(?:多出|多花|多要|再给我?|还要给我?|加|增加|新增|补|再出)\s*(?:\d+(?:\.\d+)?|[一二两三四五六七八九十几半]+)\s*(?:张|条|秒)|(?:如果算|能否|可不可以|申请|请求|建议|请(?:\s*BUILD\s*|您|你)?(?:定|准|给)|要(?:\s*BUILD\s*|您|你)定)[^\n。]{0,20}重出\s*(?:\d+(?:\.\d+)?|[一二两三四五六七八九十几半]+)\s*(?:张|条|秒)/,
+  /名额|预算|额度|范围|超支|放行|签字|(?:多出|多花|多要|再给我?|还要给我?|加|增加|新增|补|再出)\s*(?:\d+(?:\.\d+)?|[一二两三四五六七八九十几半]+)\s*(?:张|条|秒)/,
   /(?:逐张)?签例外|作为本片例外|点名签掉|明确准许[^\n。]{0,16}下单|审批|批准|批一下|签(?:发|批|字|署|一下|下|掉)|(?:请|要|麻烦|帮忙)(?:\s*BUILD\s*|您|你)?(?:审批|批准|签)(?:一下|下)?\s*(?:scope|budget|egress|shotmodel|g[0-3])-v\d+|(?<![a-z0-9])(?:scope|budget|egress|shotmodel|g[0-3])-v\d+(?![a-z0-9])[^\n。]{0,12}(?:请(?:\s*BUILD\s*|您|你)?(?:审批|签)|送(?:\s*BUILD\s*|您|你)签|待签)|送签(?:文件|包[：:]|\s*(?:scope|egress|budget|g[0-3]))/i,
   /合计\s*\d+\s*张图|(?:写|并)进\s*scope-v\d+|签\s*scope-v\d+\s*时/i,
   /(?:申请|请求|建议|请(?:\s*BUILD\s*|您|你)?定|要(?:\s*BUILD\s*|您|你)定)[^\n。]{0,40}(?:换镜|换成\s*[A-Z]\d+|重出\s*\d+\s*条|新增\s*\d+\s*(?:张|条))/i,
@@ -34,6 +34,8 @@ const LEAD_STAY_PATTERNS = [
   /工具[^\n。]{0,8}(?:不收|不会|登不了|问题|报错|失败|故障)|修工具|(?:交卷|登记)失败|格式不合|BAD_SCHEMA|INTERNAL_ERROR|登记办法|怎么登|撞车|不收手部更正|独立性检查[^\n。]{0,12}拒收|在\s*#\d+\s*里加一条|并进[^\n。]{0,16}#\d+/,
   /剩余空间|空间(?:只剩|不足|掉到)|磁盘|硬盘|停派|停片|事故|卡住|腾出空间|清出[^\n。]{0,12}(?:GB|GiB)|工具故障|故障/,
 ];
+const LEAD_REDO_COUNT = /重出\s*(?:\d+(?:\.\d+)?|[一二两三四五六七八九十几半]+)\s*(?:张|条|秒)/;
+const LEAD_NO_QUOTA_CHANGE = /总额不变|总量不变|总名额不变/;
 const LEAD_ASK_BUILD_VISUAL =
   /(?:请|报|由|让)(?:\s*BUILD\s*|您|你)?(?:亲自)?(?:看(?:原图|图|画面|这(?:两|一)?张(?:图)?|一处)|看一眼(?!\s*(?:进度|进展|状态|汇总|台账))|看(?:一下|一看)(?!\s*(?:进度|进展|状态|汇总|台账))[^\n。]{0,12}(?:原图|图|画面|手|指|臂|首帧|尾帧|视频|这(?:一)?(?:张|镜|只|处)|定|判)|判(?:读|断|定)?|来定|定(?:一下|一处|一只|这(?:一只|一处|个|张)))|按规则报(?:\s*BUILD\s*|您|你)定|(?:请|要|报)(?:\s*BUILD\s*|您|你)?定[：:]\s*[^\n]*(?:哪只手|左臂|右臂|左手|右手|是不是|算不算|有没有|对不对|画面|手)|单镜(?:画面)?判(?:读|断)|看图判(?:读|断)|判(?:读|断)单(?:镜|只手)/i;
 const LEAD_VISUAL_SUBJECT =
@@ -43,6 +45,7 @@ function isLeadSingleShotReview(text) {
   if (typeof text !== 'string' || !text.trim()) return false;
   if (LEAD_RETURN_ESCAPE.test(text)) return false;
   if (LEAD_STAY_PATTERNS.some(re => re.test(text))) return false;
+  if (text.split(/\n+/).some(p => LEAD_REDO_COUNT.test(p) && !LEAD_NO_QUOTA_CHANGE.test(p))) return false;
   return LEAD_ASK_BUILD_VISUAL.test(text) && LEAD_VISUAL_SUBJECT.test(text);
 }
 
