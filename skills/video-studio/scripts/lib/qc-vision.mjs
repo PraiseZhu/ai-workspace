@@ -2002,11 +2002,29 @@ export function synthesizeReport({
   const latest = records[records.length - 1];
   const reportPath = join(attemptDir(dir, shotId, att), 'report.json');
   const write = (data) => {
-    if (voided) {
-      const marker = join(attemptDir(dir, shotId, att), 'void-' + Buffer.from(k.pack_id).toString('hex') + '.json');
-      writeFileSync(marker, JSON.stringify(data.voided), { flag: 'wx' });
+    const json = JSON.stringify(data, null, 2) + '\n';
+    if (!voided) {
+      writeFileSync(reportPath, json, 'utf8');
+      return { path: reportPath, report: data };
     }
-    writeFileSync(reportPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+    // 独占本包，避免重复作废覆盖报告。待人工确认或报告写入失败时释放名额。
+    const marker = join(attemptDir(dir, shotId, att), 'void-' + Buffer.from(k.pack_id).toString('hex') + '.json');
+    try {
+      writeFileSync(marker, JSON.stringify(data.voided), { flag: 'wx' });
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOID_RULING_INVALID', '本包已作废过一份答卷或正在处理裁定');
+    }
+    const tmp = reportPath + '.' + randomBytes(8).toString('hex');
+    let finalized = false;
+    try {
+      writeFileSync(tmp, json, { flag: 'wx' });
+      renameSync(tmp, reportPath);
+      finalized = data.result === 'pass' || data.result === 'fail';
+    } finally {
+      if (!finalized) rmSync(marker, { force: true });
+      rmSync(tmp, { force: true });
+    }
     return { path: reportPath, report: data };
   };
 

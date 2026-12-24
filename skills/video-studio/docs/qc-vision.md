@@ -210,3 +210,5 @@ vs.mjs escape add --film <目录> --shot <镜头号> --file <图或视频> [--fr
 已签约定允许同型号裁定的镜头，原包登记三份不同会话的有效 `video-qc-b` 答卷后，在原有 `qc report` 命令追加 `--void-ruling qc/void.json --void-ruling-sha256 <裁定文件指纹>`。回执提供制作、主控和两位保留卷验片人。同型号通过仍需原有主控裁定。省略两个参数沿用原选卷顺序。
 
 裁定 JSON 填 `schema`（1）、`shot`、`attempt`、`pack_id`、作废卷的 `session_id` 和 `vision_sha256`、`reason`、`lead_session_id`、`evidence_file` 和 `evidence_sha256`。两个文件路径都相对片子目录。仅在客观依据确认误报时作废报缺陷的卷。每包一次，轮次目录下的 `void-*.json` 留存裁定记录。报告的 `vision[].selected` 标明参与计算的答卷，`voided` 保留原缺陷和依据。保留卷仍报缺陷时照旧判失败。
+
+当结果为 `needs_human` 时，补齐主控裁定或其他前置条件后可用同一演练流程重试。只有写出最终 `pass` 或 `fail` 报告才占用作废名额。重复作废、裁定格式错误或回执不合格均返回 `VOID_RULING_INVALID`，已有报告保留。
