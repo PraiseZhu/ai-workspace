@@ -86,7 +86,7 @@ PR 必须推到正式（Ready for review）才算做完。还是 Draft、CI 还�
 4. 上游全部合入之前不发「待验收」（lead 的验收检查会因上游没合入而不过）。全部合入后，等 Lead 登记复判。对账自动通知原执行会话，按下文签收、同步目标分支并复测，等 CI 全绿，过预审（如要求），再发「待验收」。
 5. 上游 PR 被关掉没合：发「卡住」。
 
-收到复判的 `wake_owner` 时，先运行 `node ~/.claude/skills/approve-exec/scripts/event.mjs emit --type upstream_ack --item <子单> --head <合入指纹> --note <当前通知事件id>`。指纹和事件 id 原样取自本次通知，重试后引用最新重试事件。普通笔记提醒不用签收。结论为「要改」时须提交修改并复测，在绑定新提交的 `prereview` 备注中写明轮数、修复条数和实际 e2e 结果，确实通过才写「e2e 通过」。普通预审仍按原协议记录。
+收到复判的 `wake_owner` 时，先运行 `node ~/.claude/skills/approve-exec/scripts/event.mjs emit --type upstream_ack --item <子单> --head <合入指纹> --note <当前通知事件id>`。指纹和事件 id 原样取自本次通知，重试后引用最新重试事件。普通笔记提醒不用签收。结论为「要改」时须提交修改并复测，绑定新提交记录 `prereview`。普通预审备注写「N 轮，修了 M 条」，不追加无关后缀。需要 e2e 时须实测通过才可追加「，e2e 通过」。缺测或失败时保留草稿，在 PR 正文说明缺口，不得用普通预审替代。
 
 ## 写「合并顺序」行
 

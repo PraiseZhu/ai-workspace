@@ -66,7 +66,7 @@ BUILD 直派的任何会话（`start.mjs` 开的 lead / direct 会话、`main-re
 
 1. **先存档原文**：先读取目标 issue 完整正文并存档原文（避免改写丢失用户原话、复现步骤与现场数据）。
 2. **核对目标仓当前 `main`，已修好则直接关闭**：按目标仓当前 `main` 核对 issue 描述的问题与代码位置。如果发现问题在目标仓已经修好，直接附证据（commit、代码位置或验证结果）关闭 issue，不再补格式。
-3. **按 `templates/task-issue-child.md` 改写正文**：对照 `~/AI-Agent/Claude/capabilities/source/templates/task-issue-child.md` 补齐缺失段与格式（目标、原因、范围、不做、依赖、界面与交互预期、验收标准、待定问题等；独立 issue 保留首行引用块与「优先级」行），**只补格式，不改问题本身**；代码文件路径与行号按目标仓当前 `main` 核对；总 issue 下有子 issue 报 invalid 时，针对对应的 invalid 子 issue 补齐。
+3. **按 `templates/task/task-issue-child.md` 改写正文（旧说明中的 `templates/task-issue-child.md` 已迁入 task 子目录）**：对照 `~/AI-Agent/Claude/capabilities/source/templates/task/task-issue-child.md` 补齐缺失段与格式（目标、原因、范围、不做、依赖、界面与交互预期、验收标准、待定问题等；独立 issue 保留首行引用块与「优先级」行），**只补格式，不改问题本身**；代码文件路径与行号按目标仓当前 `main` 核对；总 issue 下有子 issue 报 invalid 时，针对对应的 invalid 子 issue 补齐。
 4. **缺只有用户知道的信息时写进「待定问题」，不自己编**：遇到缺少必须由用户确认的信息（如未定产品方案、外部账号或环境条件）时，如实写进「待定问题」段，不自己编造结论。
 5. **在「变更记录」写明改了什么**：在正文末尾的「变更记录」表写明补格式日期、具体改了什么以及原因。
 6. **用 `batch.mjs status --issue <号>` 确认不再是 invalid**：更新正文后运行 `node ~/.claude/skills/approve-exec/scripts/batch.mjs status --issue <owner/repo#号>`（总 issue 或独立 issue 均适用），确认输出不再存在 `invalid` 项；补齐后等待下一轮看板派单将其列为候选并派出。
@@ -289,7 +289,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话，离线或送达未知先对账。给原会话补 direct 章程，独立单验收人填常驻主控，保留分支和派发记录。单 PR 由执行会话核对当前提交的独立审查、端到端测试和 CI，按原授权合并、按需部署并取证后交独立单主控验收。返工、回补、回退和替换 PR 仍由原会话处理。仅新增独立交付才由 BUILD 将根单升级为总单，保留已合记录，由唯一 Lead 验尚未合入的 PR，缩减后仍由原 Lead 收尾。BUILD 只验总目标、集成结果和完整交付证据，缺项或巡检异常退回 Lead，不代合。
 
 
-收到「请接管」时，先检查根单授权、暂停、指派及原会话回执。原会话可用才用 charter.mjs write 把执行方和 BUILD 验收人写回原单，复用已有分支。找不到执行方先查派发记录，离线或结果未知先对账，不重复派发。
+收到「请接管」时，先检查根单授权、暂停、指派及原会话回执。原会话可用才用 charter.mjs write 把原执行方和独立单常驻主控验收人写回原单，复用已有分支。找不到执行方先查派发记录，离线或结果未知先对账，不重复派发。
 
 直派遇到新增独立交付时用「事故或卡住」报告「需要拆分」。BUILD 仅在确认独立目标后把原单转为总单，保留已合记录和原执行会话，核实无现任 Lead 后只派一位。返工不拆单。
 

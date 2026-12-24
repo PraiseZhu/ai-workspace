@@ -57,7 +57,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 
 ## 2. 依赖、并行组和合并顺序
 
-单个或多个 PR 都先填一张 JSON 表。单 PR 的 tasks 只放一项，标题和优先级取外层，执行范围、目标和验收取该项。非执行记录禁止进入此流程（recordOnly 为真时拒收）。表内填 key（稳定唯一短名）、repo、priority、title、goal、reason、exclude、sc（数组，每项含验证层，不写编号）、tasks。每个子项填 id、repo、base、title、goal、reason、exclude、sc、files（路径到改动说明的对象）、env（真实环境）、danger（禁止出现的结果），界面任务另填 kind、ui、mockup。
+单个或多个 PR 都先填一张 JSON 表。单 PR 的 tasks 只放一项，标题和优先级取外层，执行范围、目标和验收取该项。非执行记录禁止进入此流程（recordOnly 为真时拒收）。外层填 key（稳定唯一短名）、repo、priority、title、tasks。多 PR 还要填总单 goal、reason、exclude、sc，并给每个子项填 title。sc 是数组，每项含验证层，不写编号。每个子项填 id、repo、base、goal、reason、exclude、sc、files（路径到改动说明的对象）、env（真实环境）、danger（禁止出现的结果），界面任务另填 kind、ui、mockup。
 
 - 需要上游代码时填 `"uses":[{"from":"供方id","name":"quote","input":"商品号","output":"金额"}]`，脚本写出基于草稿开工的接口约定。跨仓也写清接口。只按协议开发时加 `"parallel":true` 到该接口，供方先合。
 - 仅上线先后填 `"after":["先合项id"]`，两边可并行开工。回补填 `"backport":"来源id"` 和发布分支 base。无关的项不填依赖。撞文件可合成一项，或明确先合项。
@@ -94,7 +94,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
    `gh label create 子issue --repo <o>/<r> --color 1d76db --description "任务子 issue，对应 1 个 PR" --force`
 3. 核对开工卡后运行 `node scripts/plan.mjs create 表.json` 预览，确认范围和授权后加 `--apply`。中断后用原表和原 key 重跑。脚本按先后建单、挂接、回填并跑 batch.mjs status。不同 owner 无法挂接时保留关联项并人工核实。单项只建独立单并核对 status。
 4. 四端和 BUILD 都用同一入口。脚本先核实各子单入板，再交接根单。其他建单入口从仓库根目录逐个运行 `node skills/build-accept/scripts/lib/board-handoff.mjs <owner/repo#N>`，挂好层级后最后处理根单。下文读取 plan 返回的 handoff 对象或上述命令返回的 JSON，不重复调用。
-5. 仅有 message 时，按 target 解析收件人（总单 BUILD，独立单 independent_lead），立即用 `send_to_session` 原样发送 message。夜间不另通知用户。按回执运行 `node skills/build-accept/scripts/lib/board-handoff.mjs <根单> --receipt delivered`，送达未知填 unknown，保留给对账核实，禁止重派。只有 accepted 表示已查到接手章程。关闭后用同一脚本不带回执查询原单并核对归档。
+5. 仅有 message 时，按 target 解析收件人（总单 BUILD，独立单 independent_lead），立即用 `send_to_session` 原样发送 message。夜间不另通知用户。按回执运行 `node skills/build-accept/scripts/lib/board-handoff.mjs <根单> --receipt delivered`，送达未知填 unknown，保留给对账核实，禁止重派。只有 accepted 表示已查到接手章程。existing_work 交由定时流程核对已有工作，不再手动派单。关闭后用同一脚本不带回执查询原单并核对归档。
 
 ## 5. 交付
 

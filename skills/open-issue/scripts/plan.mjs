@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { handoff } from '../../build-accept/scripts/lib/board-handoff.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -22,19 +23,23 @@ export function check(plan) {
   if (plan.recordOnly) errors.push('非执行记录不走任务建单和派发');
   if (tasks.length === 1) {
     const task = tasks[0];
-    if (task.repo !== plan.repo) errors.push('独立单须在目标仓建单');
-    if (/^\[总\]|^\[子/.test(plan.title)) errors.push('独立单不能使用总单或子单标题');
-    if (plan.authorization && task.authorization && JSON.stringify(task.authorization)!==JSON.stringify(plan.authorization))
+    if (String(task.repo).toLowerCase() !== String(plan.repo).toLowerCase()) errors.push('独立单须在目标仓建单');
+    if (/^\s*\[(?:总\]|子)/.test(plan.title)) errors.push('独立单不能使用总单或子单标题');
+    if (plan.authorization && task.authorization && !isDeepStrictEqual(task.authorization,plan.authorization))
       errors.push('独立单授权不一致，请核对');
   }
   const rows = [];
   const ids = new Set();
   for (const [i,row] of [plan,...tasks].entries()) {
-    const id = i ? row.id : '总单';
+    const id = i ? row.id : (tasks.length===1 ? '独立单' : '总单');
     const fail = msg => errors.push(id+' '+msg);
-    for (const key of ['repo','title','goal','reason','exclude',...i ? ['id','base','env','danger'] : ['key','priority']])
+    const required = i ? ['id','repo','base','env','danger'] : ['key','priority','repo','title'];
+    if (i && tasks.length>1) required.push('title');
+    if (i || tasks.length!==1) required.push('goal','reason','exclude');
+    for (const key of required)
       if (!valid(row[key])) fail('请补 '+key);
     if (!/^[\w.-]+\/[\w.-]+$/.test(row.repo)) fail('仓名用 owner/repo');
+    if (!i && tasks.length===1) continue;
     if (!list(row.sc).length || !row.sc.every(valid)) fail('请补 sc 验收内容和验证层');
     else try {
       const {manual} = toScList(criteria(row), id);
@@ -61,7 +66,7 @@ export function check(plan) {
     const refs = new Map(tasks.map((t,i)=>[t.id,t.repo+'#'+(i+2)]));
     for (const t of tasks) {
       try {
-        const result = splitRow(refs.get(t.id),t.repo,childBody(t,plan.repo+'#1','G1',dependencies(t,refs)));
+        const result = splitRow(refs.get(t.id),t.repo,tasks.length===1 ? independentBody(plan) : childBody(t,plan.repo+'#1','G1',dependencies(t,refs)));
         for (const message of result.problems) errors.push(t.id+' '+message);
       } catch (error) {
         errors.push(t.id+' '+error.message);
@@ -105,13 +110,17 @@ function childBody(t,parent,group,deps) {
       + section('验收标准',criteria(t))+section('参考',t.refs)+section('待定问题',t.questions);
 }
 
+function independentBody(plan) {
+  const [task] = plan.tasks;
+  const single = {...task,priority:plan.priority,authorization:task.authorization ?? plan.authorization};
+  return childBody(single,null,null,'无，随时可开工');
+}
+
 export function render(plan, parent = plan.repo+'#1', refs = new Map(plan.tasks.map((r,i)=>[r.id,r.repo+'#'+(i+2)]))) {
   const { errors } = check(plan);
   if (errors.length) throw Error(errors.join('\n'));
   if (plan.tasks.length === 1) {
-    const [task] = plan.tasks;
-    const single = {...task,priority:plan.priority,authorization:task.authorization ?? plan.authorization};
-    return {title:plan.title,body:childBody(single,null,null,'无，随时可开工'),children:[]};
+    return {title:plan.title.trim(),body:independentBody(plan),children:[]};
   }
   const groups = schedule(plan.tasks,true);
   const order = schedule(plan.tasks,false);
@@ -129,7 +138,7 @@ export function render(plan, parent = plan.repo+'#1', refs = new Map(plan.tasks.
     +section('整体验收',criteria(plan))+section('子 issue',table.join('\n'))
     +section('并行 / 串行原则',children.map(c=>c.ref+' 开工组 '+c.group+'，合并批次 '+(order.get(c.id)+1)+'，'+c.deps).join('\n'))
     +section('决策',plan.decisions)+section('上线后验证',plan.live)+section('分支与工作树')+section('变更记录','首次创建');
-  return {title:'[总] '+plan.title,body,children};
+  return {title:'[总] '+plan.title.trim().replace(/^\[总\]\s*/,''),body,children};
 }
 
 function api(path, data, method='POST') {

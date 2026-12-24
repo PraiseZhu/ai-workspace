@@ -112,3 +112,23 @@ test('单 PR 只建独立单，重跑复用原单，保留优先级与 hold',()=
   assert.throws(()=>create({...single,recordOnly:true},{apply:true,request,status}),/非执行/);
   assert.equal(issues.length,1);
 });
+
+test('独立单只需一份目标与验收，不因仓名大小写或授权键顺序拒收',()=>{
+  const {title,...task}=plan.tasks[0];
+  const minimal={key:'one',repo:REPO,title,priority:plan.priority,tasks:[task]};
+  assert.deepEqual(check(minimal).errors,[]);
+  assert.ok(render(minimal).body.includes(task.goal));
+  const authorization={entries:[],admin:false,changeCI:false};
+  const row={...task,repo:REPO.toUpperCase(),authorization:{changeCI:false,...authorization}};
+  assert.deepEqual(check({...minimal,authorization,tasks:[row]}).errors,[]);
+  assert.throws(()=>render({...minimal,authorization:{...authorization,admin:true},tasks:[row]}),/授权不一致/);
+  assert.throws(()=>render({...minimal,tasks:[{...task,sc:[]}]}),/验收/);
+});
+
+test('独立单带空白的保留标题也在写入前拒收，多单只加一个总单标记',()=>{
+  for(const title of [' [总] 价格','\t[子1/1] 价格']){
+    assert.throws(()=>create({...plan,title,tasks:[plan.tasks[0]]},
+      {apply:true,request:()=>assert.fail('不能请求 GitHub')}),/标题/);
+  }
+  assert.equal(render({...plan,title:'[总] 价格'}).title,'[总] 价格');
+});
