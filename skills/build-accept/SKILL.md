@@ -5,8 +5,6 @@ description: BUILD：处理「请接管」「需要拆分」，收「批准执�
 
 # BUILD 总 issue 验收
 
-四端建单后核实入板，按根单查重。非执行记录、hold 和授权外请求不派发。独立单由常驻主控验收，子单由唯一 lead 验收，BUILD 只验总单。关单后回读看板归档结果。
-
 每轮先按下文「收件先分类」处理。四种 BUILD 消息的定义见下表。脚本收集事实并执行 GitHub 写入，BUILD 只验收总 issue，不处理子 PR 合并授权。
 
 | 前缀 | 处理方式 |
@@ -302,3 +300,5 @@ BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话�
 独立单共用常驻主控。主控按原授权派单、答疑和裁决，核验合并部署证据后关单、归档，不写产品代码。总单仍由各自的 lead 推进，BUILD 验收总单。
 
 独立单按本机 `session_ids.independent_lead` 解析收件人，未配置时提示并回退到 BUILD。旧章程无需改写。执行人以 `--mode direct` 生成消息，按返回的 `target_session_id` 投递。主控验收时在结果中填 `"actor":"independent_lead"`，已关单或同一次交接已有结论就跳过。只在需要用户决定、动手或第三次验收不通过时，由主控用 `--sender` 指定自身地址转达 BUILD。第三次退回使用 `--kind incident --reason third-rejection --round 3`。
+
+四端建单后核实入板，按根单查重。非执行记录、hold 和授权外请求不派发。独立单由常驻主控验收，子单由唯一 lead 验收，BUILD 只验总单。关单后回读看板归档结果。
