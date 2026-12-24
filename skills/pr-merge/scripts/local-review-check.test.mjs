@@ -153,7 +153,12 @@ test('read fails closed if timestamps cannot establish the order of a tier label
 
 const testLvDir = mkdtempSync(join(tmpdir(), 'local-review-check-lv-'))
 const testLvPath = join(testLvDir, 'local-values.json')
-writeFileSync(testLvPath, JSON.stringify({ secret_names: { github_app_prefix_praisewatch: 'TEST_WATCH' } }))
+const PC_DEVICE_ID = 'd'.repeat(64)
+const M3_DEVICE_ID = 'e'.repeat(64)
+writeFileSync(testLvPath, JSON.stringify({
+  secret_names: { github_app_prefix_praisewatch: 'TEST_WATCH' },
+  device_ids: { 'praise-playstation': PC_DEVICE_ID, m3max: M3_DEVICE_ID },
+}))
 process.env.AI_WORKSPACE_LOCAL_VALUES = testLvPath
 
 const testKeys = generateKeyPairSync('rsa', { modulusLength: 2048 })
@@ -165,7 +170,7 @@ const env = {
 const PASS = { review: { model: 'reviewer-model', conclusion: 'success' }, findings: { P0: 0, P1: 0, P2: 0 } }
 const E2E = { conclusion: 'success', commands: [{ command: 'node --test', exitCode: 0 }] }
 
-function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus = 200, pullBody = '', issue = null, comments = [] } = {}) {
+function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus = 200, pullBody = '', issue = null, comments = [], files = [{ filename: 'src/app.mjs', additions: 5, deletions: 1, changes: 6 }] } = {}) {
   let headReads = 0
   const writes = []
   return {
@@ -194,6 +199,10 @@ function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus 
         assert.equal(method, 'GET')
         return Response.json({ head: { sha: heads[headReads++] }, base: { sha: OTHER_HEAD }, body: pullBody })
       }
+      if (pathname === `${PULL_PATH}/files`) {
+        assert.equal(method, 'GET')
+        return Response.json(files)
+      }
       if (pathname === `${REPO_PATH}/issues/393`) {
         assert.equal(method, 'GET')
         return Response.json({ title: issue?.title ?? '普通任务', body: issue?.body ?? '' })
@@ -211,7 +220,15 @@ function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus 
   }
 }
 
-function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '', report = 'single', verifyCounterexample = 'red_then_green' } = {}) {
+function fixture(t, {
+  exit = 0, grayExit = 0, remote = false, mutate = '', report = 'single', verifyCounterexample = 'red_then_green',
+  reviewerDispatch = { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '审查' },
+  testerDispatch = { role: 'tester', label: 'e2e-42', model_group: 'praise-e2e', initial_task: '测试' },
+  reviewerPmr = null,
+  testerPmr = null,
+  reviewerExecDevice = null,
+  testerExecDevice = null,
+} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'check-write-'))
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim()
   git('init', '-q')
@@ -241,14 +258,30 @@ function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '', repor
   writeFileSync(join(dir, 'cindy-empty.db'), '')
   const file = join(dir, 'cindy-test.db')
   const db = new DatabaseSync(file)
-  db.exec(`CREATE TABLE orca_workers(id,team_id,role,status,session_id,remote_session_id);
+  db.exec(`CREATE TABLE orca_workers(id,team_id,role,label,status,session_id,remote_session_id,execution_device_id,created_at);
     CREATE TABLE orca_teams(id,lead_session_id);
     CREATE TABLE sessions(id);
     CREATE TABLE messages(session_id,role,content,agent_meta,created_at,rewind_at);
     INSERT INTO sessions VALUES ('lead'),('review'),('test');
-    INSERT INTO orca_teams VALUES (1,'lead');
-    INSERT INTO orca_workers VALUES ('r',1,'reviewer','done','review',NULL),('t',1,'tester','done','test',NULL);
-    INSERT INTO messages VALUES ('test','assistant','local-review tester ${head} success P0=0 P1=0 P2=0',NULL,1,NULL);`)
+    INSERT INTO orca_teams VALUES (1,'lead');`)
+  db.prepare("INSERT INTO orca_workers VALUES ('r',1,'reviewer','rev-42','done','review',NULL,?,1)").run(reviewerExecDevice)
+  db.prepare("INSERT INTO orca_workers VALUES ('t',1,'tester','e2e-42','done','test',NULL,?,1)").run(testerExecDevice)
+  if (reviewerDispatch) {
+    db.prepare("INSERT INTO messages VALUES ('lead','tool_use',?,NULL,1,NULL)").run(JSON.stringify({
+      toolName: 'mcp__cindy_orca__create_worker',
+      input: reviewerDispatch,
+    }))
+  }
+  if (testerDispatch) {
+    db.prepare("INSERT INTO messages VALUES ('lead','tool_use',?,NULL,1,NULL)").run(JSON.stringify({
+      toolName: 'mcp__cindy_orca__create_worker',
+      input: testerDispatch,
+    }))
+  }
+  db.prepare("INSERT INTO messages VALUES ('test','assistant',?,?,1,NULL)").run(
+    `local-review tester ${head} success P0=0 P1=0 P2=0`,
+    testerPmr ? JSON.stringify({ pluginModelRoute: testerPmr }) : null,
+  )
   const receipt = 'local-review reviewer ' + head.slice(0, 7) + ' success P0=0 P1=0 P2=0'
   const reviewReport = report === 'long' ? '完整报告\n结论如下\n' + receipt : report === 'trailing' ? receipt + '\n结论后多出的文字' : report === 'summary' ? '宿主摘要，未保留结论' : receipt
   const bridgeHeader = report === 'abnormal' ? '[review: worker 异常终止]\n\n' : '[review: worker 已完成，系统自动回传结果]\n\n'
@@ -258,7 +291,10 @@ function fixture(t, { exit = 0, grayExit = 0, remote = false, mutate = '', repor
       origin: { kind: 'orca', autoBridge: true, senderSessionId: 'review', displayText: bridgeHeader + reviewReport },
     }))
   } else {
-    db.prepare("INSERT INTO messages VALUES ('review','assistant',?,NULL,1,NULL)").run(reviewReport)
+    db.prepare("INSERT INTO messages VALUES ('review','assistant',?,?,1,NULL)").run(
+      reviewReport,
+      reviewerPmr ? JSON.stringify({ pluginModelRoute: reviewerPmr }) : null,
+    )
   }
   if (mutate) db.exec(mutate)
   db.close()
@@ -277,14 +313,25 @@ function writer(t, settings = {}) {
   const { head, options } = fixture(t, settings)
   const { tier = 'single', checks = [run({ external_id: 'tier=' + tier })], heads, patchStatus } = settings
   const ackComments = settings.ceAck ? [{ user: { login: 'PraiseZhu' }, html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/393#issuecomment-1', body: `批准执行卡住 PraiseZhu/ai-workspace#393\n\n<!-- approve-exec:event v1 ${JSON.stringify({ id: settings.ceAck, type: 'blocked', ref: 'PraiseZhu/ai-workspace#393', pr: 42, head, note: '反证环境超时，lead 判定等待重跑' })} -->` }] : (settings.comments ?? [])
-  const api = fakeGithub({ checks: checks.map(c => ({ ...c, head_sha: head })), heads: heads?.map(h => h === HEAD ? head : h) ?? [head, head], patchStatus, head, pullBody: settings.pullBody ?? '', issue: settings.issue, comments: ackComments })
+  const api = fakeGithub({
+    checks: checks.map(c => ({ ...c, head_sha: head })),
+    heads: heads?.map(h => h === HEAD ? head : h) ?? [head, head],
+    patchStatus,
+    head,
+    pullBody: settings.pullBody ?? '',
+    issue: settings.issue,
+    comments: ackComments,
+    ...(settings.files ? { files: settings.files } : {}),
+  })
   const args = ['write', ...COMMON, '--head', head, '--tier', tier, '--reviewer', 'r']
   args.push('--author-digest', JSON.stringify({ ok: true, session_id: 'author',
-    current_route: { harness: 'codex', model: 'gpt-6.3-astra' } }),
+    current_route: settings.authorRoute ?? { harness: 'codex', model: 'gpt-6.3-astra' } }),
   '--reviewer-digest', JSON.stringify({ ok: true, session_id: settings.remote ? 'remote' : 'review',
     current_route: settings.route ?? { harness: 'acp', model: 'gemini-4-neon' } }))
   if (tier === 'full') args.push('--tester', 't')
   if (settings.ceAck) args.push('--ce-ack', settings.ceAck)
+  if (settings.overrideQuote !== undefined) args.push('--user-override-quote', settings.overrideQuote)
+  if (settings.overrideAt !== undefined) args.push('--user-override-at', settings.overrideAt)
   return { ...api, head, invoke: (fetcher = api.fetcher) => main(args, { ...options, fetcher, readEvidence: () => JSON.stringify({ ...PASS, e2e: E2E }) }) }
 }
 
@@ -561,5 +608,135 @@ test('登记前拦下同模型、同 harness 和缺型号的回执，不写检�
     const api = writer(t, { route })
     await assert.rejects(api.invoke(), error)
     assert.equal(api.writes.length, 0)
+  }
+})
+
+test('#523 SC1：审查员或测试员直接写死型号或缺少宿主派工记录时拒绝并指明规定路由；按路由派的能登记', async t => {
+  // 审查员直接写死 Neon → 拒绝，提示应传 praise-review-agy
+  const badRev = writer(t, {
+    reviewerDispatch: { role: 'reviewer', label: 'rev-42', agent: 'acp', model: 'gemini-4-neon', initial_task: '直接写 Neon' },
+  })
+  await assert.rejects(badRev.invoke(), /审查员未走智能路由.*praise-review-agy/)
+  assert.equal(badRev.writes.length, 0)
+
+  // 查不到宿主派工记录 → 按没走路由处理，拒绝
+  const missingRec = writer(t, { reviewerDispatch: null, reviewerPmr: null })
+  await assert.rejects(missingRec.invoke(), /未找到审查员的宿主派工记录.*praise-review-agy/)
+  assert.equal(missingRec.writes.length, 0)
+
+  // 测试员直接写死 DeepSeek → 拒绝，提示应传 praise-e2e 或 praise-handtest
+  const badTest = writer(t, {
+    tier: 'full',
+    testerDispatch: { role: 'tester', label: 'e2e-42', agent: 'pi', model: 'deepseek/deepseek-flash:discount', initial_task: '直接写 DeepSeek' },
+  })
+  await assert.rejects(badTest.invoke(), /测试员未走智能路由.*praise-e2e 或 praise-handtest/)
+  assert.equal(badTest.writes.length, 0)
+
+  // 按规定路由派出 → 登记成功并把路由写入检查摘要
+  const good = writer(t)
+  assert.equal((await good.invoke()).conclusion, 'success')
+  assert.match(good.writes[0].body.output.summary, /审查路由：praise-review-agy/)
+})
+
+test('#523 SC2：走了路由但传错档或未避开同框架被拒绝；同侧升档与中途自动换来源能登记', async t => {
+  // 1) 高风险 PR 要求 praise-review-deep-agy，传了日常审 praise-review-agy → 拒绝
+  const wrongTier = writer(t, {
+    files: [{ filename: 'skills/pr-merge/scripts/local-review-check.mjs', additions: 10, deletions: 2, changes: 12 }],
+    reviewerDispatch: { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '日常审' },
+  })
+  await assert.rejects(wrongTier.invoke(), /走了错误路由 praise-review-agy.*praise-review-deep-agy/)
+  assert.equal(wrongTier.writes.length, 0)
+
+  // 2) Codex 作者该避开同框架走 praise-review-agy，却传了 praise-review（即使回退到 Pi 使 assertIndependent 放行）→ 拒绝
+  const wrongSide = writer(t, {
+    route: { harness: 'pi', model: 'deepseek/deepseek-v4.1-flash' },
+    reviewerDispatch: { role: 'reviewer', label: 'rev-42', model_group: 'praise-review', initial_task: '没避开同框架' },
+  })
+  await assert.rejects(wrongSide.invoke(), /走了错误路由 praise-review.*praise-review-agy/)
+  assert.equal(wrongSide.writes.length, 0)
+
+  // 3) 普通 PR 同侧升档到 praise-review-deep-agy → 允许登记
+  const upgraded = writer(t, {
+    reviewerDispatch: { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-deep-agy', initial_task: '升档深审' },
+  })
+  assert.equal((await upgraded.invoke()).conclusion, 'success')
+
+  // 4) 中途由路由自动换来源（例如从 Neon 切到 Pi DeepSeek，pluginModelRoute 仍标 source=model-group）→ 允许登记
+  const autoSwitched = writer(t, {
+    route: { harness: 'pi', model: 'deepseek/deepseek-v4.1-flash' },
+    reviewerDispatch: { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '正常路由' },
+    reviewerPmr: {
+      pluginName: 'Review AGY',
+      outcome: 'routed',
+      source: 'model-group',
+      modelName: 'DeepSeek V4.1 Flash · Pi',
+      reason: 'gemini-4-neon → 当前来源暂不可用，发前自动切换',
+    },
+  })
+  assert.equal((await autoSwitched.invoke()).conclusion, 'success')
+})
+
+test('#523 SC4：带用户原话和时间的点名例外能登记并写入摘要，缺任一项或时间无效被拒绝', async t => {
+  const directRev = { role: 'reviewer', label: 'rev-42', agent: 'acp', model: 'gemini-4-carbon', initial_task: '用户点名 Carbon' }
+  // 缺时间 → 拒绝
+  const missingAt = writer(t, { reviewerDispatch: directRev, overrideQuote: '这次用 Carbon 审' })
+  await assert.rejects(missingAt.invoke(), /缺一不可/)
+  assert.equal(missingAt.writes.length, 0)
+
+  // 缺原话 → 拒绝
+  const missingQuote = writer(t, { reviewerDispatch: directRev, overrideAt: '2026-12-23T10:30:00+08:00' })
+  await assert.rejects(missingQuote.invoke(), /缺一不可/)
+  assert.equal(missingQuote.writes.length, 0)
+
+  // 时间格式非法 → 拒绝
+  const badAt = writer(t, { reviewerDispatch: directRev, overrideQuote: '这次用 Carbon 审', overrideAt: '刚刚' })
+  await assert.rejects(badAt.invoke(), /合法的日期时间/)
+  assert.equal(badAt.writes.length, 0)
+
+  // 同时带用户原话和时间 → 登记成功并把原话与时间写进证据摘要
+  const ok = writer(t, {
+    reviewerDispatch: directRev,
+    overrideQuote: '这次直接用 Carbon 审一下',
+    overrideAt: '2026-12-23T10:30:00+08:00',
+  })
+  assert.equal((await ok.invoke()).conclusion, 'success')
+  assert.match(ok.writes[0].body.output.summary, /用户点名例外（时间 2026-12-23T10:30:00\+08:00｜原话：这次直接用 Carbon 审一下）/)
+})
+
+test('#523 SC8：第 2 种允许派法（目标机无该路由+候选型号+写明原因）能登记，三样缺任一样被拒绝', async t => {
+  // Windows 测试机（PC_DEVICE_ID）没有 praise-handtest，传该路由候选里的 cc/deepseek-flash:discount 并写明原因 → 成功
+  const allowed = writer(t, {
+    tier: 'full',
+    testerExecDevice: PC_DEVICE_ID,
+    testerDispatch: {
+      role: 'tester',
+      label: 'e2e-42',
+      execution_device_id: PC_DEVICE_ID,
+      agent: 'claude-code',
+      model: 'deepseek/deepseek-flash:discount',
+      initial_task: 'Playstation 本机无 praise-handtest 路由，按 orca-model-routing-detail.md 第 6 条显式传候选型号。',
+    },
+  })
+  // 避免 macOS 上 graybox 额外依赖，这里只测 single 档或同仓 full 档（若 macOS 需 fake claude 则借用已有逻辑）
+  if (process.platform === 'darwin') {
+    const bin = mkdtempSync(join(tmpdir(), 'graybox-sc8-'))
+    const prev = process.env.PATH
+    t.after(() => { process.env.PATH = prev; rmSync(bin, { recursive: true, force: true }) })
+    writeFileSync(join(bin, 'security'), '#!/bin/sh\nexit 9\n', { mode: 0o700 })
+    writeFileSync(join(bin, 'claude'), '#!/bin/sh\necho \'add-generic-password -U -a "fixture" -s "Claude Code-doctor-probe" -X "70726f6265"\' | security -i\n', { mode: 0o700 })
+    process.env.PATH = `${bin}:${prev}`
+  }
+  assert.equal((await allowed.invoke()).conclusion, 'success')
+  assert.match(allowed.writes[0].body.output.summary, /目标机无 praise-handtest 路由/)
+
+  // 缺任一样 → 拒绝
+  for (const [desc, testerDispatch, testerExecDevice] of [
+    ['型号不在候选里', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'acp', model: 'gemini-4-carbon', initial_task: 'PC 无 praise-handtest 路由，按第 6 条显式传候选型号' }, PC_DEVICE_ID],
+    ['目标机已有该路由（M3 MAX）', { role: 'tester', label: 'e2e-42', execution_device_id: M3_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '无 praise-handtest 路由，按第 6 条显式传候选型号' }, M3_DEVICE_ID],
+    ['派发说明没写原因', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '直接跑 Windows 测试' }, PC_DEVICE_ID],
+  ]) {
+    const bad = writer(t, { tier: 'full', testerDispatch, testerExecDevice })
+    await assert.rejects(bad.invoke(), /测试员未走智能路由/, desc)
+    assert.equal(bad.writes.length, 0, desc)
   }
 })

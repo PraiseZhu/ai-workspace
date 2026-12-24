@@ -89,6 +89,7 @@ test('#134 SC1：非工作台仓（xindong/cindy-mivo-plugin）的 e2e 派工包
     '\nDecisions：同一套测试在 PR head 和 origin/main 上各跑一次，只有 PR 上失败、main 上通过的才算 PR 问题。只报本 PR 引入的 P0–P2（P2 含误导性测试、SC 没达成、声称的验证实际没做）。',
     '\nTask：git fetch origin pull/42/head；当前工作目录就是 xindong/cindy-mivo-plugin 主检出。在 .worktrees/test/e2e-42（PR head）和 .worktrees/test/e2e-42-main（origin/main）各建 detached 树，测完都移除。跑受影响的测试，并在真实入口上演示每条 SC 和上轮修复的场景。交付：每条 SC 的实测结论、演示结果、PR 独有失败清单、P0–P2。每条测试和脚本命令都加 timeout 300；超时就停掉自己启动的进程，把这一项记为「本机未跑成」并写原因，接着做下一项。验证命令只写一行 pass/fail（命令、结果、日志路径），失败附一行最相关错误；完整输出写进仓内 _tmp/ 的日志文件。日志放仓内 _tmp/e2e-42/。',
     '\nBoundaries：不在主检出跑 git clean / reset --hard / stash / checkout -- .，不切主检出分支；不删未入库文件；只写自己建的工作树和仓内 _tmp/；kill 只针对自己启动的进程；不改代码、不推送、不在 GitHub 发评论或 review、不改 PR 状态。最后确认自己建的工作树已移除、主检出干净。不跑会对外发消息或推送的入口。' + CINDY_RULE,
+    '\n派工路由：派单时只传 model_group="praise-e2e"（真机手测传 "praise-handtest"），禁止写死 model / agent / provider_id / effort。',
     `\nWorker 回报要求：先写完整报告。仅在检查通过且没有 P0–P2 时，将下面一行单独放在最后，末行后不得追加文字。失败或未完成时写明原因，不写成功行。\nlocal-review tester ${HEAD} success P0=0 P1=0 P2=0`,
   ].join('')
   assert.equal(out.e2e, expectedE2e)
@@ -187,13 +188,13 @@ test('#314 SC3：2 页改动文件、高风险文件只在第 2 页时返回 pra
   assert.equal(pagedOut.e2e_mode, 'required')
   assert.deepEqual(pagedOut.review_risk, { classes: ['发布与合并流程'], files: ['sync/apply-model-groups.mjs'] })
 
-  // 改动前（origin/main db906ff）的逐字基准期望，确保修改模板或字段时测试必红
-  const expectedReview = [
+  const expectedReviewFor = (reviewRoute) => [
     `单审 PR #299（PraiseZhu/panoptes），head ${HEAD}。首轮：完整审查 origin/main...${HEAD}。`,
     'Intent：合并前的独立检查。PR：https://github.com/PraiseZhu/panoptes/pull/299；任务 issue：PraiseZhu/panoptes#292（按它的范围、不做和验收标准 SC 对照）。PR 标题：t',
     '\nDecisions：开工先读 ~/AI-Agent/Claude/capabilities/source/skills/claude-active/review-pr/SKILL.md，按它的审查流程和分级审当前 head；只审查、只把结论回给 lead：不发评论、不 Approve、不合并、不代修、不 resolve 讨论（这个 skill 默认审过就合并，这里必须关掉）。只报本 PR 引入、或让行为比 base（origin/<默认分支>）更差的 P0–P2。每条发现都核对 base 版是否同样触发：同样触发的列为「既有问题」，不算 P 级，并附 base 对照结果。P3 不报。每个 P0–P2 写触发条件、错误行为、实际影响、证据（文件:行）；证实不了的单列「待核实」。',
     '\nTask：git fetch origin pull/299/head，确认 head 匹配；在 .worktrees/review-pr/pr-299 建 detached 审查树，审完移除。当前工作目录就是 PraiseZhu/panoptes 主检出。读 diff，对照任务 issue 和 PR 正文的验收对照，必要时跑定向测试或写最小复现；新测试撤掉修复是否会失败。交付：结论（通过 / 要改）、P0–P2、既有问题、待核实。每条测试和脚本命令都加 timeout 300；超时就停掉自己启动的进程，把这一项记为「本机未跑成」并写原因，接着做下一项。验证命令只写一行 pass/fail（命令、结果、日志路径），失败附一行最相关错误；完整输出写进仓内 _tmp/ 的日志文件。日志放仓内 _tmp/review-299/。',
     '\nBoundaries：不在主检出跑 git clean / reset --hard / stash / checkout -- .，不切主检出分支；不删未入库文件；只写自己建的工作树和仓内 _tmp/；kill 只针对自己启动的进程；不改代码、不推送、不在 GitHub 发评论或 review、不改 PR 状态。最后确认自己建的工作树已移除、主检出干净。',
+    `\n派工路由：派单时只传 model_group="${reviewRoute}"，禁止写死 model / agent / provider_id / effort。`,
     `\nWorker 回报要求：先写完整报告。仅在检查通过且没有 P0–P2 时，将下面一行单独放在最后，末行后不得追加文字。失败或未完成时写明原因，不写成功行。\nlocal-review reviewer ${HEAD} success P0=0 P1=0 P2=0`,
   ].join('')
   const expectedE2e = [
@@ -202,13 +203,14 @@ test('#314 SC3：2 页改动文件、高风险文件只在第 2 页时返回 pra
     '\nDecisions：同一套测试在 PR head 和 origin/main 上各跑一次，只有 PR 上失败、main 上通过的才算 PR 问题。只报本 PR 引入的 P0–P2（P2 含误导性测试、SC 没达成、声称的验证实际没做）。',
     '\nTask：git fetch origin pull/299/head；当前工作目录就是 PraiseZhu/panoptes 主检出。在 .worktrees/test/e2e-299（PR head）和 .worktrees/test/e2e-299-main（origin/main）各建 detached 树，测完都移除。跑受影响的测试，并在真实入口上演示每条 SC 和上轮修复的场景。交付：每条 SC 的实测结论、演示结果、PR 独有失败清单、P0–P2。每条测试和脚本命令都加 timeout 300；超时就停掉自己启动的进程，把这一项记为「本机未跑成」并写原因，接着做下一项。验证命令只写一行 pass/fail（命令、结果、日志路径），失败附一行最相关错误；完整输出写进仓内 _tmp/ 的日志文件。日志放仓内 _tmp/e2e-299/。',
     '\nBoundaries：不在主检出跑 git clean / reset --hard / stash / checkout -- .，不切主检出分支；不删未入库文件；只写自己建的工作树和仓内 _tmp/；kill 只针对自己启动的进程；不改代码、不推送、不在 GitHub 发评论或 review、不改 PR 状态。最后确认自己建的工作树已移除、主检出干净。不跑会对外发消息或推送的入口。' + CINDY_RULE,
+    '\n派工路由：派单时只传 model_group="praise-e2e"（真机手测传 "praise-handtest"），禁止写死 model / agent / provider_id / effort。',
     `\nWorker 回报要求：先写完整报告。仅在检查通过且没有 P0–P2 时，将下面一行单独放在最后，末行后不得追加文字。失败或未完成时写明原因，不写成功行。\nlocal-review tester ${HEAD} success P0=0 P1=0 P2=0`,
   ].join('')
 
   for (const out of [plainOut, pagedOut]) {
     assert.equal(out.head, HEAD)
     assert.equal(out.issue, 'PraiseZhu/panoptes#292')
-    assert.equal(out.review, expectedReview)
+    assert.equal(out.review, expectedReviewFor(out.review_route))
     assert.equal(out.e2e, expectedE2e)
   }
 })
@@ -482,4 +484,14 @@ test('按实际作者换边，缺失、无法识别或型号不符时不派', ()
   for (const route of [null, {}, { harness: 'acp' }, { ...AGY, harness: 'codex' }]) {
     assert.throws(() => run(route), /get_task_digest/)
   }
+})
+
+test('#523 输出包含 test_route，且审查与测试派工包都写明只传 model_group', () => {
+  const out = main(['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299'], {
+    gh: fakeGh(HEAD, [[{ filename: 'src/a.mjs' }]]),
+  })
+  assert.equal(out.review_route, 'praise-review')
+  assert.equal(out.test_route, 'praise-e2e')
+  assert.match(out.review, /只传 model_group="praise-review"，禁止写死 model/)
+  assert.match(out.e2e, /只传 model_group="praise-e2e"（真机手测传 "praise-handtest"），禁止写死 model/)
 })

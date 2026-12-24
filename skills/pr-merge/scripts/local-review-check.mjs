@@ -3,11 +3,12 @@ import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { execFileSync } from 'node:child_process'
 import { basename, join } from 'node:path'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
-import { main as reviewPackets } from './review-packets.mjs'
+import { computeReviewRoute } from './review-packets.mjs'
+import { allowedReviewRoutes, cindyDirs, loadRouteCatalog, parseUserOverride, TEST_ROUTES, verifyWorkerRoute } from '../../orca-fanout/scripts/route-audit.mjs'
 import { sign } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { appDefinition, getInstallationToken, INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs'
 import { ghEnvFor, personalGhEnv } from '../../approve-exec/scripts/lib/github.mjs'
@@ -25,7 +26,9 @@ const REVIEWED_TIERS = new Set(['single', 'full'])
 const TIER_LABELS = new Set(['审查:免审', '审查:单审', '审查:单审+e2e'])
 
 function parseArgs([action, ...args]) {
-  const allowed = action === 'read' ? ['repo', 'pr'] : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'ce-ack', 'author-digest', 'reviewer-digest']
+  const allowed = action === 'read'
+    ? ['repo', 'pr']
+    : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'ce-ack', 'author-digest', 'reviewer-digest', 'user-override-quote', 'user-override-at']
   if (!['read', 'write'].includes(action)) throw new Error('用法：read|write --repo <owner/repo> --pr <号>')
   const options = {}
   for (let index = 0; index < args.length; index += 2) {
@@ -43,7 +46,10 @@ function parseArgs([action, ...args]) {
   if (action === 'write' && (!SHA.test(options.head ?? '') || !REVIEWED_TIERS.has(options.tier))) {
     throw new Error('write 要 --head <40 位 sha> 和 --tier <single|full>')
   }
-  return { action, ...options }
+  const userOverride = action === 'write'
+    ? parseUserOverride({ quote: options['user-override-quote'], at: options['user-override-at'] })
+    : null
+  return { action, ...options, userOverride }
 }
 
 const hasInstalledOwner = (owner) => INSTALLATION_OWNERS.some((item) => item.toLowerCase() === String(owner ?? '').toLowerCase())
@@ -217,14 +223,14 @@ async function staleReason(get, issuePath, check) {
   return uncertainTime ? '无法核对档位标签与检查的先后顺序' : null
 }
 
-function cindyDirs() {
-  const root = process.platform === 'darwin' ? join(homedir(), 'Library/Application Support')
-    : process.platform === 'win32' ? process.env.APPDATA : process.env.XDG_CONFIG_HOME || join(homedir(), '.config')
-  return ['CindyGlobal', 'Cindy'].map(name => join(root, name)).filter(existsSync)
-}
-
-function workerReport(db, id, role, head, receipts) {
-  const worker = db.prepare(`SELECT w.role, w.status, w.session_id, w.remote_session_id, t.lead_session_id
+function workerReport(db, id, role, head, receipts, routeContext) {
+  const workerCols = new Set(db.prepare('PRAGMA table_info(orca_workers)').all().map((c) => c.name))
+  const extraSelect = [
+    workerCols.has('label') ? 'w.label' : 'NULL AS label',
+    workerCols.has('execution_device_id') ? 'w.execution_device_id' : 'NULL AS execution_device_id',
+    workerCols.has('created_at') ? 'w.created_at' : 'NULL AS created_at',
+  ].join(', ')
+  const worker = db.prepare(`SELECT w.id, w.role, w.status, w.session_id, w.remote_session_id, ${extraSelect}, t.lead_session_id
     FROM orca_workers w JOIN orca_teams t ON t.id=w.team_id
     JOIN sessions lead ON lead.id=t.lead_session_id WHERE w.id=?`).get(id)
   if (!worker) return null
@@ -261,13 +267,25 @@ function workerReport(db, id, role, head, receipts) {
     const reviewer = digestRoute(receipts['reviewer-digest'], '审查员', remote || local)
     assertIndependent(author, reviewer)
   }
-  return [local, remote].filter(Boolean)
+  const expectedRoutes = role === 'reviewer'
+    ? allowedReviewRoutes(routeContext.expectedReviewRoute)
+    : TEST_ROUTES
+  const route = verifyWorkerRoute({
+    db,
+    worker,
+    role,
+    expectedRoutes,
+    userOverride: routeContext.userOverride,
+    catalog: routeContext.catalog,
+  })
+  return { sessions: [local, remote].filter(Boolean), route }
 }
 
-function checkWorkers(receipts, dirs) {
+function checkWorkers(receipts, dirs, routeContext) {
   const { reviewer, tester, head } = receipts
   const required = tester ? { reviewer, tester } : { reviewer }
   const seen = new Map()
+  const routes = new Map()
   for (const dir of dirs) {
     for (const file of readdirSync(dir, { withFileTypes: true })) {
       if (!file.isFile() || !/^cindy-.+\.db$/.test(file.name)) continue
@@ -277,8 +295,9 @@ function checkWorkers(receipts, dirs) {
         // 未初始化的同名空库没有记录。非空库缺表或读取失败仍报错。
         if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1").get()) continue
         for (const [role, id] of Object.entries(required)) {
-          const sessions = workerReport(db, id, role, head, receipts)
-          if (!sessions) continue
+          const found = workerReport(db, id, role, head, receipts, routeContext)
+          if (!found) continue
+          const { sessions, route } = found
           // 升级迁移后两库可保留同一条记录，每份都要通过核验。
           for (const [other, ids] of seen) {
             if (role === other ? ids.join(':') !== sessions.join(':') : sessions.some(s => ids.includes(s))) {
@@ -286,6 +305,7 @@ function checkWorkers(receipts, dirs) {
             }
           }
           seen.set(role, sessions)
+          routes.set(role, route)
         }
       } finally {
         db.close()
@@ -295,6 +315,7 @@ function checkWorkers(receipts, dirs) {
   for (const role of Object.keys(required)) {
     if (!seen.has(role)) throw new Error(`未找到 ${role} 的独立完成记录`)
   }
+  return Object.fromEntries(routes)
 }
 
 const verifier = fileURLToPath(new URL('../../approve-exec/scripts/verify-pr.mjs', import.meta.url))
@@ -413,11 +434,53 @@ function runChecks({ head, repo, pr, tester, regression = false, ceAck = null },
   }
 }
 
+async function readPrFilesWithApp(get, pullPath) {
+  const entries = []
+  for (let page = 1; page <= 30; page += 1) {
+    const list = await get(`${pullPath}/files?per_page=${PAGE_SIZE}&page=${page}`)
+    if (!Array.isArray(list)) throw new Error('GitHub API 未返回有效的 PR 文件列表')
+    for (const entry of list) {
+      if (!entry?.filename) continue
+      const record = { filename: entry.filename, additions: entry.additions, deletions: entry.deletions, changes: entry.changes }
+      entries.push(record)
+      if (entry.previous_filename) entries.push({ ...record, filename: entry.previous_filename })
+    }
+    if (list.length < PAGE_SIZE) break
+  }
+  return entries
+}
+
+async function hasGreenCiWithApp(get, repoPath, head) {
+  const runs = []
+  for (let page = 1; page <= 30; page += 1) {
+    const raw = await get(`${repoPath}/commits/${head}/check-runs?per_page=${PAGE_SIZE}&page=${page}`)
+    if (!Array.isArray(raw?.check_runs)) return false
+    runs.push(...raw.check_runs)
+    if (raw.check_runs.length < PAGE_SIZE) break
+  }
+  const ciRuns = runs.filter((run) => run?.app?.id !== APP_ID && String(run?.name ?? '').toLowerCase() !== CHECK_NAME)
+  return ciRuns.length > 0
+    && ciRuns.some((run) => run?.status === 'completed' && run.conclusion === 'success')
+    && ciRuns.every((run) => run?.status === 'completed' && ['success', 'skipped', 'neutral'].includes(run.conclusion))
+}
+
+function formatRouteLine(label, route) {
+  if (!route) return null
+  if (route.mode === 'remote_missing_route') {
+    return `${label}：目标机无 ${route.route} 路由，按规则第 6 条显式传候选型号`
+  }
+  if (route.mode === 'user_override') {
+    return `${label}：用户点名例外（时间 ${route.override.at}｜原话：${route.override.quote}）`
+  }
+  return `${label}：${route.route}`
+}
+
 export async function main(argv = process.argv.slice(2), {
   get, fetcher = globalThis.fetch, env = process.env, dbDirs = cindyDirs(), repoDir = process.cwd(), verifyScript = verifier,
+  catalog, lightRouteConfigured,
 } = {}) {
   const args = parseArgs(argv)
-  const { action, repo, pr, head, tier, reviewer, tester } = args
+  const { action, repo, pr, head, tier, reviewer, tester, userOverride } = args
   const ceAck = args['ce-ack']
   const repoPath = `/repos/${repo}`
   const pullPath = `${repoPath}/pulls/${pr}`
@@ -450,24 +513,36 @@ export async function main(argv = process.argv.slice(2), {
   const latest = await latestCheck(getWithApp, repoPath, head)
   if (latest?.tier !== tier) throw new Error(`拒绝写入：审查档位 ${tier}，当前检查档位 ${latest?.tier ?? '无'}`)
   if (!reviewer || (tier === 'single' && tester)) throw new Error('需指定 --reviewer，只有 full 可传 --tester')
+  const author = digestRoute(args['author-digest'], '作者')
+  const files = await readPrFilesWithApp(getWithApp, pullPath)
+  const routeInfo = computeReviewRoute({ author, files, lightRouteConfigured })
   if (tier === 'full' && !tester) {
-    const packet = reviewPackets(['--repo', repo, '--pr', pr, '--author-digest', args['author-digest']])
-    if (packet.head !== head || packet.review_tier !== 'light' || packet.e2e_mode !== 'ci-sufficient') {
+    const greenCi = routeInfo.review_tier === 'light' && await hasGreenCiWithApp(getWithApp, repoPath, head)
+    if (!greenCi) {
       throw new Error('full 缺独立 --tester')
     }
   }
-  checkWorkers(args, dbDirs)
+  const resolvedCatalog = catalog ?? loadRouteCatalog({
+    ...(env.AI_WORKSPACE_ROUTES_FILE ? { routesFile: env.AI_WORKSPACE_ROUTES_FILE } : {}),
+    ...(env.AI_WORKSPACE_LOCAL_VALUES ? { localValuesPath: env.AI_WORKSPACE_LOCAL_VALUES } : {}),
+  })
+  const routeContext = { expectedReviewRoute: routeInfo.review_route, userOverride, catalog: resolvedCatalog }
+  checkWorkers(args, dbDirs, routeContext)
   const commands = runChecks({ ...args, regression, ceAck: ack }, base, repoDir, verifyScript)
-  checkWorkers(args, dbDirs)
+  const workerRoutes = checkWorkers(args, dbDirs, routeContext)
   const final = await latestCheck(getWithApp, repoPath, head)
   if (final?.check.id !== latest.check.id || final.tier !== tier || (await assertHead()).base !== base) {
     throw new Error('检查、档位或基线已变化')
   }
+  const routeLines = [
+    formatRouteLine('审查路由', workerRoutes.reviewer),
+    formatRouteLine('测试路由', workerRoutes.tester),
+  ].filter(Boolean)
   const body = {
     status: 'completed', conclusion: 'success', external_id: 'tier=' + tier,
     output: { title: '本地审查通过：' + tier, summary: [
       'head: ' + head, '单审: success', tester ? 'e2e: success' : 'e2e: 无需独立测试',
-      ...commands, 'P0: 0 / P1: 0 / P2: 0',
+      ...routeLines, ...commands, 'P0: 0 / P1: 0 / P2: 0',
     ].join('\n') },
   }
   await github(fetcher, 'PATCH', `${repoPath}/check-runs/${latest.check.id}`, token, body)
