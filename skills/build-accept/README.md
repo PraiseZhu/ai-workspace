@@ -73,10 +73,14 @@ node skills/build-accept/scripts/accept.mjs 'owner/repo#123' --pr 'owner/repo#45
 ## 看板同步
 
 ```sh
-node skills/build-accept/scripts/board-sync.mjs [--dry-run] [--cindy-script]
+node skills/build-accept/scripts/board-sync.mjs [--dry-run] [--cindy-script] [--target-session <id>]
 ```
 
-由 M4 PRO 定时任务每 8 分钟把 PraiseZhu 建的 30 天内有动静的 issue（以及 handoff 仓带 `handoff` 标签的 issue）同步进任务看板（GitHub Project #1），不调用模型。看门狗状态类 issue（正文首行以 `这个 issue 由 \`.github/workflows/<文件>\` 自动维护` 开头）不上看板，已在看板上的自动归档。指派人非空且不含 PraiseZhu 的 issue 归入「交给别人」分组。每周一第一轮（`Asia/Shanghai`）列出 60 天没动静的总 issue 和独立 issue，同一条 60 天内只列一次。
+由 M4 PRO 定时任务每 10 分钟（早 9 点至晚 23 点）把 PraiseZhu 建的 30 天内有动静的 issue（以及 handoff 仓带 `handoff` 标签的 issue）同步进任务看板（GitHub Project #1），不调用模型。看门狗状态类 issue（正文首行以 `这个 issue 由 \`.github/workflows/<文件>\` 自动维护` 开头）不上看板，已在看板上的自动归档。指派人非空且不含 PraiseZhu 的 issue 归入「交给别人」分组。每周一第一轮（`Asia/Shanghai`）列出 60 天没动静的总 issue 和独立 issue，同一条 60 天内只列一次。
+
+已删旧仓名单与连续失败提醒（PraiseZhu/ai-workspace#544）：
+- **已删旧仓名单**：维护在 `skills/build-accept/scripts/board-sync.mjs` 顶部的 `DELETED_REPOS`（当前含 `PraiseZhu/project-skills`、`PraiseZhu/lethe`、`PraiseZhu/praise-merge`，大小写不敏感；以后再删仓时手动追加）。父单在名单内不再读取、直接当作已关闭；名单外仓的 404 仍记为读不全，整轮不写看板、不归档。
+- **连续失败提醒**：非 `--dry-run` 模式下，每轮成败（含脚本抛错退出）记入状态目录的 `board-sync-failures.json`（只记失败次数、开始时间、首条错误和是否已提醒）。连续失败达到 2 轮时，在 `--cindy-script` 模式下复用 `deploy-drift.mjs` 的 `dispatchViaProtocol` 给 BUILD 发一条提醒（接收会话取 `--target-session` / `BUILD_ACCEPT_TARGET_SESSION_ID` / 定时任务 `targetSessionId` / `local-values.json`）。拿到送达回执后本次故障只发一次，未拿到回执下一轮重试且不影响同步本身结果；成功一轮后清零。
 
 四栏数据来源：
 - **优先级**：解析 issue 正文行首 `优先级：P<0-3>`；缺行填 `P2`；看板当前值与状态文件里脚本上次写入的值不同（或脚本从未写过）时视作用户手动修改，不覆盖。
@@ -87,8 +91,9 @@ node skills/build-accept/scripts/board-sync.mjs [--dry-run] [--cindy-script]
 状态文件位置：默认 `~/AI-Agent/Claude/capabilities/source/scripts/task-dashboard-state/`（可用环境变量 `TASK_DASHBOARD_STATE_DIR` 覆盖），与兜底任务「PR 关了没合 · 判断（看板兜底）」共用：
 - `pending.json` / `handled.json`：PR 关了没合待判断清单与已处理记录（沿用既有格式）。
 - `board-sync-state.json`：记录脚本对每条写过的优先级与每周一 60 天没动静清单的去重记录。这个目录在五机同步范围内，只有 M4 PRO 会写；在其他电脑上运行 `board-sync.mjs` 会自动按只读试跑，不改看板也不写状态（设了 `TASK_DASHBOARD_STATE_DIR` 自定义目录时不受限，#215）。
+- `board-sync-failures.json`：记录连续失败次数、开始时间、首条错误与是否已提醒。
 
-上线方法：PR 合入并五机同步后，在 M4 PRO 用 `schedule_update` 把定时任务 `<task-id:board-sync>` 改跑 `~/.claude/skills/build-accept/scripts/board-sync.mjs --cindy-script`，旧脚本 `~/AI-Agent/Claude/capabilities/source/scripts/task-dashboard-sync.mjs` 改名备份；连跑两轮 `schedule_run_now`，确认第二轮写入为 0 且单轮耗时不超过 120 秒。
+上线方法：PR 合入并五机同步后，在 M4 PRO 用 `schedule_update` 为定时任务 `<task-id:board-sync>` 授予 `sessions.dispatch` 能力并配置接收会话 `targetSessionId`（指向 BUILD 主会话，不改时间），运行 `~/.claude/skills/build-accept/scripts/board-sync.mjs --cindy-script`；连跑两轮 `schedule_run_now`，确认连续成功且单轮耗时不超过 120 秒。
 
 ## 看板派单
 

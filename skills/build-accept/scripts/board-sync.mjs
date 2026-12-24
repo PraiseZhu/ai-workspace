@@ -14,16 +14,18 @@
 // Status：只往前推（有开着/已合并关联 PR、有批准执行章程、「验收」有 BUILD 结论、子 issue 推进中，或手动设的 In Progress），不降回 Todo。
 // 60 天没动静清单：每周一第一轮（Asia/Shanghai）列出 60 天没动静的总 issue 和独立 issue，同一条 60 天内只列一次。
 // PR 关了没合：写入状态目录 pending.json，交给兜底任务处理。
-// 用法：node skills/build-accept/scripts/board-sync.mjs [--dry-run] [--cindy-script]
+// 用法：node skills/build-accept/scripts/board-sync.mjs [--dry-run] [--cindy-script] [--target-session <id>]
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { AppTokenError, INSTALLATION_OWNERS, getInstallationToken } from '../../approve-exec/scripts/lib/app-token.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghAppEnv, personalGhEnv } from '../../approve-exec/scripts/lib/github.mjs';
+import { DEFAULT_BUILD_SESSION_ID, dispatchViaProtocol } from './deploy-drift.mjs';
 import {
   ACCEPTANCE_BY_VERDICT,
   DEFAULT_OWNER,
@@ -48,6 +50,16 @@ export const PROJECT_NUMBER = 1;
 export const STALE_DAYS = 30;
 export const STALE60_DAYS = 60;
 export const TRIAGE_APP = 'praisetriage';
+
+// 已永久删除的旧仓名单（以后再删仓时手动追加）。
+// 父单落在名单仓里时不再发起读取，直接当作已关闭；名单以外的 404 仍按读不全处理。
+export const DELETED_REPOS = Object.freeze([
+  'PraiseZhu/project-skills',
+  'PraiseZhu/lethe',
+  'PraiseZhu/praise-merge',
+]);
+
+const FAILURE_FILE = 'board-sync-failures.json';
 
 export const DEFAULT_STATE_DIR = join(
   homedir(),
@@ -346,8 +358,9 @@ function writeJsonAtomic(file, data) {
   const body = JSON.stringify(data, null, 2);
   if (existsSync(file) && readFileSync(file, 'utf8') === body) return false;
   mkdirSync(join(file, '..'), { recursive: true });
-  writeFileSync(`${file}.tmp`, body);
-  renameSync(`${file}.tmp`, file);
+  const tmpFile = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmpFile, body);
+  renameSync(tmpFile, file);
   return true;
 }
 
@@ -653,6 +666,7 @@ export function syncBoard({
   stateDir = process.env.TASK_DASHBOARD_STATE_DIR || DEFAULT_STATE_DIR,
   extraSearchOwners = null,
   handoffRepos = HANDOFF_REPOS,
+  deletedRepos = DELETED_REPOS,
   searchUninstalledPrivate = true,
   getToken = undefined,
 } = {}) {
@@ -671,6 +685,10 @@ export function syncBoard({
   const handoffSet = new Set([...handoffRepos].map((r) => String(r).toLowerCase()));
   const isUninstalledHandoffRepo = (repoOwner, repoName) => (
     handoffSet.has(`${repoOwner}/${repoName}`.toLowerCase()) && !isInstalledOwner(repoOwner)
+  );
+  const deletedRepoSet = new Set([...deletedRepos].map((r) => String(r).trim().toLowerCase()).filter(Boolean));
+  const isDeletedParentRepo = (repoOwner, repoName) => (
+    deletedRepoSet.has(`${repoOwner}/${repoName}`.toLowerCase())
   );
   const searchExtraOwners = Array.isArray(extraSearchOwners)
     ? extraSearchOwners
@@ -849,6 +867,7 @@ export function syncBoard({
       continue;
     }
     const { owner: pOwner, repo: pRepo } = parseIssueUrl(a.parent);
+    if (isDeletedParentRepo(pOwner, pRepo)) continue;
     const parentAllowPersonal = !isInstalledOwner(pOwner)
       && (isUninstalledHandoffRepo(pOwner, pRepo) || uninstalledPersonalUrls.has(u) || uninstalledPersonalUrls.has(a.parent));
     if (parentAllowPersonal) {
@@ -899,20 +918,25 @@ export function syncBoard({
       let parentInfo = null;
       if (a.parent) {
         const { owner: pOwner, repo: pRepo } = parseIssueUrl(a.parent);
-        const parentAllowPersonal = !isInstalledOwner(pOwner)
-          && (isUninstalledHandoffRepo(pOwner, pRepo) || uninstalledPersonalUrls.has(u) || uninstalledPersonalUrls.has(a.parent));
-        if (parentAllowPersonal && !info.has(a.parent)) {
-          // 批量预拉该父项已失败并记入 readIncomplete，不再逐条重复发起个人 REST
-          readIncomplete = true;
-          keep.add(u);
-          continue;
+        if (isDeletedParentRepo(pOwner, pRepo)) {
+          // 父单在已删旧仓名单内：不发起读取，直接当作已关闭，不把已删父单加入 keep。
+          parentInfo = { state: 'CLOSED', deletedRepo: true };
+        } else {
+          const parentAllowPersonal = !isInstalledOwner(pOwner)
+            && (isUninstalledHandoffRepo(pOwner, pRepo) || uninstalledPersonalUrls.has(u) || uninstalledPersonalUrls.has(a.parent));
+          if (parentAllowPersonal && !info.has(a.parent)) {
+            // 批量预拉该父项已失败并记入 readIncomplete，不再逐条重复发起个人 REST
+            readIncomplete = true;
+            keep.add(u);
+            continue;
+          }
+          parentInfo = getInfo(a.parent, { allowUninstalledPersonal: parentAllowPersonal });
+          if (parentAllowPersonal) markUninstalledPersonal(a.parent);
         }
-        parentInfo = getInfo(a.parent, { allowUninstalledPersonal: parentAllowPersonal });
-        if (parentAllowPersonal) markUninstalledPersonal(a.parent);
       }
       if (a.state === 'OPEN' || parentInfo?.state === 'OPEN') {
         keep.add(u);
-        if (a.parent && parentInfo && !isWatchdogStatusIssue(parentInfo.body)) {
+        if (a.parent && parentInfo && !parentInfo.deletedRepo && !isWatchdogStatusIssue(parentInfo.body)) {
           keep.add(a.parent);
         }
       }
@@ -1205,11 +1229,13 @@ export function syncBoard({
       }
       if (!isWatchdogStatusIssue(a.body) && a.parent && keep.has(a.parent)) {
         const { owner: pOwner, repo: pRepo } = parseIssueUrl(a.parent);
-        const parentAllowPersonal = !isInstalledOwner(pOwner)
-          && (isUninstalledHandoffRepo(pOwner, pRepo) || uninstalledPersonalRepos.has(`${pOwner}/${pRepo}`.toLowerCase()) || uninstalledPersonalUrls.has(a.parent));
-        const parentInfo = getInfo(a.parent, { allowUninstalledPersonal: parentAllowPersonal });
-        if (a.state === 'OPEN' || parentInfo.state === 'OPEN') {
-          preserveOnBoard.add(url);
+        if (!isDeletedParentRepo(pOwner, pRepo)) {
+          const parentAllowPersonal = !isInstalledOwner(pOwner)
+            && (isUninstalledHandoffRepo(pOwner, pRepo) || uninstalledPersonalRepos.has(`${pOwner}/${pRepo}`.toLowerCase()) || uninstalledPersonalUrls.has(a.parent));
+          const parentInfo = getInfo(a.parent, { allowUninstalledPersonal: parentAllowPersonal });
+          if (a.state === 'OPEN' || parentInfo.state === 'OPEN') {
+            preserveOnBoard.add(url);
+          }
         }
       }
     } catch (e) {
@@ -1570,27 +1596,123 @@ export function formatCindyResultText(report) {
   }
   return parts.join('；');
 }
+function readFailureState(file) {
+  try {
+    const d = JSON.parse(readFileSync(file, 'utf8'));
+    if (d && typeof d === 'object' && Number.isInteger(d.count) && d.count > 0) {
+      return {
+        count: d.count,
+        startedAt: typeof d.startedAt === 'string' ? d.startedAt : null,
+        firstError: typeof d.firstError === 'string' ? d.firstError : null,
+        alerted: d.alerted === true,
+      };
+    }
+  } catch {}
+  return { count: 0, startedAt: null, firstError: null, alerted: false };
+}
+
+export async function runBoardSync({ syncOptions = {}, syncFn = syncBoard, dispatch = null } = {}) {
+  const dryRun = Boolean(syncOptions.dryRun);
+  const stateDir = syncOptions.stateDir || process.env.TASK_DASHBOARD_STATE_DIR || DEFAULT_STATE_DIR;
+  const nowIso = new Date(syncOptions.now ?? Date.now()).toISOString();
+  const failureFile = join(stateDir, FAILURE_FILE);
+
+  let report = null;
+  let error = null;
+  try {
+    report = await syncFn({ ...syncOptions, dryRun, stateDir });
+  } catch (e) {
+    error = e;
+  }
+
+  const ok = !error && Array.isArray(report?.errors) && report.errors.length === 0;
+  if (!dryRun) {
+    try {
+      if (ok) {
+        if (existsSync(failureFile)) {
+          writeJsonAtomic(failureFile, { count: 0, startedAt: null, firstError: null, alerted: false });
+        }
+      } else {
+        const prev = readFailureState(failureFile);
+        const errText = String(error?.message || report?.errors?.[0] || '看板同步失败').replace(/\s+/g, ' ').trim().slice(0, 300);
+        const next = {
+          count: prev.count + 1,
+          startedAt: prev.count > 0 && prev.startedAt ? prev.startedAt : nowIso,
+          firstError: prev.count > 0 && prev.firstError ? prev.firstError : errText,
+          alerted: prev.count > 0 ? prev.alerted : false,
+        };
+        writeJsonAtomic(failureFile, next);
+        if (next.count >= 2 && !next.alerted && typeof dispatch === 'function') {
+          const msg = `看板同步连续失败 ${next.count} 轮\n开始时间：${next.startedAt}\n首条错误：${next.firstError}`;
+          try {
+            const receipt = await dispatch(msg, 'board-sync-fail');
+            if (receipt && typeof receipt === 'object' && receipt.ok !== false && (receipt.ok === true || receipt.wake_kind)) {
+              next.alerted = true;
+              writeJsonAtomic(failureFile, next);
+            }
+          } catch (e) {
+            console.error(`连续失败提醒未送达：${e?.message || e}`);
+          }
+        }
+      }
+    } catch (e) {
+      console.error(`记录失败状态出错：${e?.message || e}`);
+    }
+  }
+  return { ok, report, error };
+}
 
 if (isMain(import.meta.url)) {
   try {
     const mode = resolveBoardWriteMode({ dryRun: process.argv.includes('--dry-run') });
     const cindyScript = process.argv.includes('--cindy-script');
+    const targetIdx = process.argv.indexOf('--target-session');
+    const cliTarget = targetIdx !== -1 ? String(process.argv[targetIdx + 1] ?? '').trim() : '';
     // Say it up front, so the note is visible even if the run fails later (e.g. an expired gh login).
     if (mode.readOnlyReason) console.error(mode.readOnlyReason);
-    const reportObj = syncBoard({ dryRun: mode.dryRun });
-    if (mode.readOnlyReason) reportObj.readOnlyReason = mode.readOnlyReason;
-    const report = JSON.stringify(reportObj, null, 2);
     if (cindyScript) {
-      console.error(report);
-      if (reportObj.errors.length) process.exit(1);
-      const resultText = (mode.readOnlyReason ? `${mode.readOnlyReason}；` : '') + formatCindyResultText(reportObj);
-      process.stdout.write(`${JSON.stringify({ protocol: 'cindy-script/1', type: 'complete', resultText })}\n`);
+      const lines = createInterface({ input: process.stdin });
+      const input = lines[Symbol.asyncIterator]();
+      const write = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
+      try {
+        const first = await input.next();
+        const start = JSON.parse(first.value || '{}');
+        if (start?.type !== 'start') throw new Error('缺少 cindy-script/1 start 帧');
+        const targetSessionId = cliTarget
+          || String(process.env.BUILD_ACCEPT_TARGET_SESSION_ID ?? '').trim()
+          || String(start?.context?.targetSessionId ?? '').trim()
+          || DEFAULT_BUILD_SESSION_ID;
+        const { ok, report, error } = await runBoardSync({
+          syncOptions: { dryRun: mode.dryRun },
+          dispatch: (message, callId) => dispatchViaProtocol({ targetSessionId, message, callId, input, write }),
+        });
+        if (report) {
+          if (mode.readOnlyReason) report.readOnlyReason = mode.readOnlyReason;
+          console.error(JSON.stringify(report, null, 2));
+        } else if (error) {
+          console.error(error?.stack || error?.message || String(error));
+        }
+        if (!ok) {
+          process.exitCode = 1;
+        } else {
+          const resultText = (mode.readOnlyReason ? `${mode.readOnlyReason}；` : '') + formatCindyResultText(report);
+          write({ protocol: 'cindy-script/1', type: 'complete', resultText });
+        }
+      } finally {
+        lines.close();
+      }
     } else {
-      console.log(report);
-      if (reportObj.errors.length) process.exit(1);
+      const { ok, report, error } = await runBoardSync({ syncOptions: { dryRun: mode.dryRun } });
+      if (report) {
+        if (mode.readOnlyReason) report.readOnlyReason = mode.readOnlyReason;
+        console.log(JSON.stringify(report, null, 2));
+      } else if (error) {
+        console.error(error?.stack || error?.message || String(error));
+      }
+      if (!ok) process.exitCode = 1;
     }
   } catch (error) {
     console.error(error?.stack || error?.message || String(error));
-    process.exit(1);
+    process.exitCode = 1;
   }
 }

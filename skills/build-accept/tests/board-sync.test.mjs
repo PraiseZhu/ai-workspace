@@ -23,6 +23,7 @@ import {
   shouldCheckStale60,
 } from '../scripts/lib/board-fields.mjs';
 import {
+  DELETED_REPOS,
   TRIAGE_APP,
   createPersonalBoardClient,
   createTriageClient,
@@ -30,6 +31,7 @@ import {
   formatCindyResultText,
   readBoard,
   resolveBoardWriteMode,
+  runBoardSync,
   syncBoard,
 } from '../scripts/board-sync.mjs';
 
@@ -3934,5 +3936,171 @@ test('#239 SC1: Status 识别批准执行章程、已合并关联 PR、BUILD 验
     assert.equal(statusOf(uMentionedMergedPr), 'In Progress', '已合并 timeline PR 补声明任务归属后应推进到 In Progress');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#544 SC1: 父单在三个已删旧仓里不发起读取，当作已关闭且照常写看板（大小写不敏感，开着的子单不误归档）', () => {
+  assert.deepEqual([...DELETED_REPOS], ['PraiseZhu/project-skills', 'PraiseZhu/lethe', 'PraiseZhu/praise-merge']);
+  const dir = makeTempDir();
+  try {
+    const now = Date.parse('2026-12-24T03:00:00Z');
+    const uOpenChild = 'https://github.com/PraiseZhu/ai-workspace/issues/540';
+    const uNewOpen = 'https://github.com/PraiseZhu/ai-workspace/issues/542';
+    const mkItem = (num, state, parent) => ({
+      html_url: `https://github.com/PraiseZhu/ai-workspace/issues/${num}`,
+      state, title: `单 #${num}`, body: '优先级：P1', parent_issue_url: parent,
+      assignees: [], updated_at: '2026-12-24T02:00:00Z', user: { login: 'PraiseZhu' },
+    });
+    const emptyRes = { closedByPullRequestsReferences: { nodes: [] }, timelineItems: { nodes: [] }, comments: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] } };
+    const { boardClient, triageClient } = makeSplitFakeClients({
+      boardItems: [{
+        id: 'PVTI_540',
+        content: { url: uOpenChild, title: '单 #540', state: 'OPEN', createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-24T02:00:00Z', author: { login: 'PraiseZhu' }, assignees: { nodes: [] }, labels: { nodes: [] } },
+        kind: { name: '子issue' }, status: { name: 'Todo' }, group: { optionId: 'grp-praise', name: 'Praise Issue' }, prs: { text: '' }, priority: { name: 'P1' }, acceptance: null, verdict: { text: '' },
+      }],
+      authorSearchItems: [
+        mkItem(83, 'closed', 'https://api.github.com/repos/PraiseZhu/project-skills/issues/92'),
+        mkItem(154, 'closed', 'https://api.github.com/repos/praisezhu/LETHE/issues/12'),
+        mkItem(210, 'closed', 'https://api.github.com/repos/PRAISEZHU/Praise-Merge/issues/38'),
+        mkItem(540, 'open', 'https://api.github.com/repos/praisezhu/Project-Skills/issues/190'),
+        mkItem(542, 'open', null),
+      ],
+      batchResourceMap: { [uOpenChild]: emptyRes, [uNewOpen]: emptyRes },
+    });
+    const parentFetches = [];
+    const origGhJson = triageClient.ghJson.bind(triageClient);
+    triageClient.ghJson = (args, opts) => {
+      if (args[0] === 'api' && String(args[1]).startsWith('repos/')) {
+        parentFetches.push(args[1]);
+        throw new Error(`不应读取已删仓父单：${args[1]}`);
+      }
+      return origGhJson(args, opts);
+    };
+    const report = syncBoard({ boardClient, triageClient, dryRun: false, now, stateDir: dir, handoffRepos: [] });
+    assert.deepEqual(report.errors, []);
+    assert.deepEqual(parentFetches, []);
+    assert.ok(report.added.includes('PraiseZhu/ai-workspace/issues/542'));
+    assert.deepEqual(report.archived, []);
+    assert.ok(boardClient.itemsState.has(uOpenChild));
+    assert.equal(boardClient.itemsState.has('https://github.com/PraiseZhu/ai-workspace/issues/83'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#544 SC2: 父单在名单外仓返回 404 时，仍记为读不全，整轮不写看板、不归档', () => {
+  const dir = makeTempDir();
+  try {
+    const uOld = 'https://github.com/PraiseZhu/ai-workspace/issues/10';
+    const { boardClient, triageClient } = makeSplitFakeClients({
+      boardItems: [{
+        id: 'PVTI_OLD',
+        content: { url: uOld, title: '旧条目', state: 'CLOSED', createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-02T00:00:00Z', author: { login: 'PraiseZhu' }, assignees: { nodes: [] }, labels: { nodes: [] } },
+        kind: null, status: { name: 'Done' }, group: { optionId: 'grp-praise', name: 'Praise Issue' }, prs: { text: '' }, priority: { name: 'P2' }, acceptance: null, verdict: { text: '' },
+      }],
+      authorSearchItems: [
+        { html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/300', state: 'closed', title: '未知父仓', body: '优先级：P2', parent_issue_url: 'https://api.github.com/repos/PraiseZhu/other-repo/issues/1', assignees: [], updated_at: '2026-12-20T00:00:00Z', user: { login: 'PraiseZhu' } },
+        { html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/542', state: 'open', title: '新单', body: '优先级：P1', parent_issue_url: null, assignees: [], updated_at: '2026-12-24T02:00:00Z', user: { login: 'PraiseZhu' } },
+      ],
+    });
+    const origGhJson = triageClient.ghJson.bind(triageClient);
+    triageClient.ghJson = (args, opts) => {
+      if (args[0] === 'api' && args[1] === 'repos/PraiseZhu/other-repo/issues/1') {
+        throw new Error('gh: Not Found (HTTP 404)');
+      }
+      return origGhJson(args, opts);
+    };
+    const report = syncBoard({ boardClient, triageClient, dryRun: false, now: Date.parse('2026-12-24T03:00:00Z'), stateDir: dir, handoffRepos: [] });
+    assert.ok(report.errors.length >= 1 && /HTTP 404/.test(report.errors[0]));
+    assert.equal(boardClient.mutations.length, 0);
+    assert.deepEqual(report.archived, []);
+    assert.ok(boardClient.itemsState.has(uOld));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#544 SC3: 连续失败第 2 轮提醒 1 次、第 3 轮不再发、成功清零、抛错计入、无回执下一轮重试及 --cindy-script 协议', async () => {
+  const dir = makeTempDir();
+  const fakeBin = makeTempDir();
+  const emptyCache = makeTempDir();
+  try {
+    const t0 = Date.parse('2026-12-24T02:40:00Z');
+    const sent = [];
+    let receiptMode = 'ok';
+    const dispatch = async (message) => {
+      sent.push(message);
+      if (receiptMode === 'false') return { ok: false };
+      if (receiptMode === 'throw') throw new Error('transport closed');
+      return { ok: true, wake_kind: 'queued' };
+    };
+    const run = (syncFn, dtMin) => runBoardSync({ syncFn, syncOptions: { dryRun: false, stateDir: dir, now: t0 + dtMin * 60e3 }, dispatch });
+    const readFail = () => JSON.parse(readFileSync(join(dir, 'board-sync-failures.json'), 'utf8'));
+
+    await run(() => ({ errors: ['err-1'] }), 0);
+    assert.equal(sent.length, 0);
+    assert.equal(readFail().count, 1);
+
+    receiptMode = 'false';
+    const r2 = await run(() => ({ errors: ['err-2'] }), 10);
+    assert.equal(r2.ok, false);
+    assert.equal(sent.length, 1);
+    assert.equal(readFail().alerted, false);
+
+    receiptMode = 'ok';
+    await run(() => ({ errors: ['err-3'] }), 20);
+    assert.equal(sent.length, 2);
+    assert.match(sent[1], /连续失败 3 轮/);
+    assert.match(sent[1], /2026-12-24T02:40:00\.000Z/);
+    assert.match(sent[1], /err-1/);
+    assert.equal(readFail().alerted, true);
+
+    await run(() => ({ errors: ['err-4'] }), 30);
+    assert.equal(sent.length, 2);
+
+    const okRes = await run(() => ({ errors: [] }), 40);
+    assert.equal(okRes.ok, true);
+    assert.equal(readFail().count, 0);
+    assert.equal(readFail().alerted, false);
+
+    await run(() => { throw new Error('boom-1'); }, 50);
+    assert.equal(sent.length, 2);
+    await run(() => { throw new Error('boom-2'); }, 60);
+    assert.equal(sent.length, 3);
+    assert.match(sent[2], /连续失败 2 轮/);
+    assert.match(sent[2], /boom-1/);
+
+    const cliDir = makeTempDir();
+    try {
+      writeFileSync(join(fakeBin, 'agent-secret'), '#!/bin/sh\nexit 2\n');
+      writeFileSync(join(fakeBin, 'ssh'), '#!/bin/sh\nexit 255\n');
+      chmodSync(join(fakeBin, 'agent-secret'), 0o755);
+      chmodSync(join(fakeBin, 'ssh'), 0o755);
+      const start = JSON.stringify({ protocol: 'cindy-script/1', type: 'start', context: {} });
+      const okReply = JSON.stringify({ protocol: 'cindy-script/1', type: 'call_result', id: 'board-sync-fail', ok: true, result: { ok: true, wake_kind: 'queued' } });
+      const execCli = (lines) => spawnSync(process.execPath, [BOARD_SYNC_SCRIPT, '--cindy-script', '--target-session', 'dev::build'], {
+        encoding: 'utf8',
+        input: `${lines.join('\n')}\n`,
+        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ''}`, APPROVE_EXEC_STATE_DIR: emptyCache, TASK_DASHBOARD_STATE_DIR: cliDir },
+      });
+      const c1 = execCli([start]);
+      assert.notEqual(c1.status, 0);
+      assert.equal(c1.stdout.trim(), '');
+      const c2 = execCli([start, okReply]);
+      assert.notEqual(c2.status, 0);
+      const frame = JSON.parse(c2.stdout.trim());
+      assert.equal(frame.method, 'sessions.dispatch');
+      assert.equal(frame.params.target_session_id, 'dev::build');
+      assert.match(frame.params.message, /连续失败 2 轮/);
+      const c3 = execCli([start]);
+      assert.notEqual(c3.status, 0);
+      assert.equal(c3.stdout.trim(), '');
+    } finally {
+      rmSync(cliDir, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+    rmSync(emptyCache, { recursive: true, force: true });
   }
 });
