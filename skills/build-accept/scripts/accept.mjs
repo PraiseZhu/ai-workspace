@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { mergeDependencyBlockers, readNewMivoMergeReady } from '../../approve-exec/scripts/batch.mjs';
 import { judge } from './visual-judge.mjs';
-import { decideAuthorization, baseAllowed, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
+import { decideAuthorization, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { deviceAliasForId, isRawAddress, parseLeadSessionRef } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { DEFAULT_OWNER, getInstallationToken, MISSING_PERMISSION } from '../../approve-exec/scripts/lib/app-token.mjs';
@@ -784,7 +784,8 @@ function runWhitelist(report, merged, eventsFor) {
 export function auditMergedPrs(report, merged, eventsFor, gh = null) {
   const direct = selectCharter(report.comments, TRUSTED_AUTHORS)?.mode === 'direct';
   return merged.flatMap(entry => auditMergedPrEntries({
-    merged: [entry], direct: direct || (report.rootPrs && entry.item === report.root?.ref), eventsFor, gh,
+    merged: [entry], direct: direct || (!report.standalone && entry.item === report.root?.ref &&
+      report.comments.some(c => selectCharter([c], TRUSTED_AUTHORS)?.mode === 'direct')), eventsFor, gh,
   }));
 }
 
@@ -1305,8 +1306,8 @@ function preMergeScope(repo, number, pr, charter = null) {
   const name = String(repo ?? '').toLowerCase();
   const fromBuild = Boolean(charter?.acceptor_session);
   const direct = charter?.mode === 'direct';
-  if (direct && fromBuild) {
-    return { eligible: true, kind: 'build_premerge', reason: null };
+  if (fromBuild) {
+    return { eligible: false, kind: direct ? 'direct_self_check' : 'lead_review', reason: 'BUILD 只验最终交付' };
   }
   if (MIVO_REPOS.has(name)) {
     if (isMivoAutoQueued({ repo, number, base: pr.base?.ref, body: pr.body, author: pr.user?.login })) {
@@ -1318,13 +1319,7 @@ function preMergeScope(repo, number, pr, charter = null) {
     return { eligible: true, kind: 'xindong_non_mivo', reason: null };
   }
   if (mergeRoute(name) === 'self') {
-    if (fromBuild && (direct || !charter.merge?.auto_request || !baseAllowed(charter, pr.base?.ref ?? null))) {
-      return { eligible: true, kind: 'build_premerge', reason: null };
-    }
     return { eligible: false, kind: 'praisezhu_charter', reason: 'PraiseZhu 仓 PR 走运行章程自动合并，不走 BUILD 合并前验收' };
-  }
-  if (fromBuild) {
-    return { eligible: true, kind: 'build_premerge', reason: null };
   }
   if (BUILD_PREMERGE_EXCLUDED_REPOS.has(name)) {
     return { eligible: false, kind: 'excluded', reason: '仓在排除名单里，须等用户说「合并」' };

@@ -6,6 +6,7 @@
 // 用法：
 //   node skills/build-accept/scripts/dispatch.mjs [--dry-run]
 //                                                 [--state-dir <目录>] [--owner <登录名>] [--project <号>]
+import { owned, exception, policy } from '../../../scripts/gates/build-owner.mjs';
 import { isKnownPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { videoBatch } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -1144,6 +1145,38 @@ export function defaultGhFactory(authorOwner = DEFAULT_OWNER) {
 }
 
 /** 端到端执行一轮看板派单计算（默认只输出不发消息，发消息由 dispatch-run.py 经 sessions.dispatch 完成）。 */
+// 网页或插件开出的 PR 可能没有任务行，只发接管提醒，不创建任务。
+export function scanOwnerPrs(ghByOwner, owner, dispatched, now, takeovers) {
+  const gh = ghByOwner(owner);
+  const rules = policy().exceptions;
+  for (let page = 1; page <= 10; page++) {
+    const q = encodeURIComponent('is:pr is:open author:' + owner);
+    const { items } = gh(['api', `search/issues?q=${q}&per_page=100&page=${page}`]);
+    for (const pr of items) {
+      const repo = pr.repository_url.split('/').slice(-2).join('/');
+      if (!isAllowedRepo(repo) || pr.user?.login?.toLowerCase() !== owner.toLowerCase() ||
+          pr.labels?.some(x => x.name?.toLowerCase() === 'hold') ||
+          isAssignedToOthers(pr.assignees?.map(a => a.login) ?? [], owner) ||
+          exception({ repo, user: pr.user }, rules)) continue;
+      const task = /^任务 issue[：:]\s*([\w.-]+\/[\w.-]+#\d+)\s*$/m.exec(pr.body ?? '')?.[1];
+      let ref = repo + '#' + pr.number;
+      if (task && task.split('#')[0].toLowerCase() === repo.toLowerCase()) {
+        const reader = ghByOwner(repo.split('/')[0]);
+        const issue = readIssue(reader, repo, parseIssueRef(task).number);
+        if (issue.user?.login?.toLowerCase() !== owner.toLowerCase() ||
+            issue.labels?.some(x => x.name?.toLowerCase() === 'hold') ||
+            isAssignedToOthers(issue.assignees?.map(a => a.login) ?? [], owner)) continue;
+        if (owned(reader, task, repo)) continue;
+        ref = declaredParent(issue.body, repo) ?? task;
+        if (!isAllowedRepo(parseIssueRef(ref).repo)) continue;
+      }
+      if (now - lookupStateTs(dispatched, ref) < DEDUPE_WINDOW_MS) continue;
+      takeovers.set(ref.toLowerCase(), { ref, message: `请接管 ${ref}，核对 ${repo}#${pr.number} 的根任务、授权和原会话。只核对归属，不重新派单。` });
+    }
+    if (items.length < 100) break;
+  }
+}
+
 export function runDispatch({
   dryRun = false,
   owner = DEFAULT_OWNER,
@@ -1274,6 +1307,11 @@ export function runDispatch({
   };
 
   const takeovers = new Map();
+  try {
+    scanOwnerPrs(ghByOwner, owner, stateRead.dispatched, now, takeovers);
+  } catch {
+    console.error('本人开放 PR 归属扫描不完整，请复核');
+  }
   const enrichedCandidates = [...selection.takeovers, ...selection.candidates].map((cand) => {
     let extracted, root, children;
     try {

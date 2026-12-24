@@ -2738,3 +2738,15 @@ for receipt, expected in [
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('#566 已有 PR 或执行方时同根只接管一次，不进派发队列', () => {
+  const item = makeBoardItem();
+  for (const state of ['needs_owner', 'in_progress']) {
+    const result = selectCandidates([item, item], {
+      readCharter: () => ({ charter: null }),
+      readBatchStatus: () => ({ items: [{ state }] }),
+    });
+    assert.equal(result.candidates.length, 0);
+    assert.equal(result.takeovers.length, 1);
+  }
+});

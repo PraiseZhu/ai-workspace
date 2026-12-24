@@ -25,6 +25,8 @@ ISSUE_FILE=""
 if [ "${2:-}" = "--file" ]; then
   ISSUE_FILE="${3:-}"
   [ -n "$ISSUE_FILE" ] && [ -r "$ISSUE_FILE" ] || { echo "❌ --file 后面要跟读得到的 issue 正文文件（当前：'$ISSUE_FILE'）" >&2; exit 1; }
+elif [ "${2:-}" = "--build-owner" ]; then
+  [ -n "${3:-}" ] || exit 1
 elif [ -n "${2:-}" ]; then
   echo "❌ 不认识的参数：${2}（用法：check-pr-issue.sh <owner/repo#号> [--file <issue 正文文件>]）" >&2; exit 1
 fi
@@ -78,4 +80,7 @@ if [ -n "$RISKY_HIT" ]; then
   fi
 fi
 
+if [ "${2:-}" = "--build-owner" ]; then
+  node "$_CHECK_PR_ISSUE_DIR/build-owner.mjs" "$ISSUE" "$3" || exit 1
+fi
 echo "ok: $ISSUE${ISSUE_FILE:+（本地文件，未查开关状态）}"

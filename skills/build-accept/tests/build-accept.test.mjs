@@ -866,9 +866,9 @@ test('#122 SC2 inspectPr 只读收集子 PR 事实：章程、归属、lead 判�
   const emptyChecks = prFixture({ checkRuns: [], commitStatus: { state: 'pending', total_count: 0, statuses: [] } });
   assert.equal(inspectPr(emptyChecks.gh, root, 'xindong/example#12').checks.all_green, false);
 
-  // 8) premerge_scope：允许 xindong 非 Mivo、未写顺序 Mivo（含新老 Mivo 仓）；排除名单、Mivo 有顺序、PraiseZhu、其他 owner 均返回 eligible: false
-  assert.deepEqual(res.premerge_scope, { eligible: true, kind: 'xindong_non_mivo', reason: null });
-  assert.deepEqual(mivoRes.premerge_scope, { eligible: true, kind: 'mivo_no_order', reason: null });
+  // BUILD 链路的合并前验收归 Lead，保留专仓的标签和合并条件。
+  assert.deepEqual(res.premerge_scope, { eligible: false, kind: 'lead_review', reason: 'BUILD 只验最终交付' });
+  assert.deepEqual(mivoRes.premerge_scope, { eligible: false, kind: 'lead_review', reason: 'BUILD 只验最终交付' });
   for (const [mivoRepo, label] of [
     ['xindong/mivo-canvas-plugin', 'review:merge-ready'],
     ['xindong/cindy-mivo-plugin', 'mivo-review:merge-ready'],
@@ -883,7 +883,7 @@ test('#122 SC2 inspectPr 只读收集子 PR 事实：章程、归属、lead 判�
     const noOrderRes = inspectPr(noOrder.gh, `${mivoRepo}#10`, `${mivoRepo}#12`);
     assert.equal(noOrderRes.pr.has_merge_ready_label, true, mivoRepo);
     const manualKind = label === 'review:merge-ready' ? 'mivo_no_order' : 'mivo_manual';
-    assert.deepEqual(noOrderRes.premerge_scope, { eligible: true, kind: manualKind, reason: null }, mivoRepo);
+    assert.deepEqual(noOrderRes.premerge_scope, { eligible: false, kind: 'lead_review', reason: 'BUILD 只验最终交付' }, mivoRepo);
 
     const withOrder = {
       repo: mivoRepo,
@@ -895,7 +895,7 @@ test('#122 SC2 inspectPr 只读收集子 PR 事实：章程、归属、lead 判�
     const mivoWithOrder = prFixture(withOrder);
     const mivoAutoRes = inspectPr(mivoWithOrder.gh, `${mivoRepo}#10`, `${mivoRepo}#12`);
     assert.equal(mivoAutoRes.premerge_scope.eligible, false, mivoRepo);
-    assert.equal(mivoAutoRes.premerge_scope.kind, 'mivo_auto', mivoRepo);
+    assert.equal(mivoAutoRes.premerge_scope.kind, 'lead_review', mivoRepo);
     const prevAuthors = process.env.MIVO_NO_ORDER_AUTHORS;
     process.env.MIVO_NO_ORDER_AUTHORS = 'maintainer-c';
     try {
@@ -907,8 +907,8 @@ test('#122 SC2 inspectPr 只读收集子 PR 事实：章程、归属、lead 判�
       const candidate = prFixture({ ...withOrder, ...overrides });
       const result = inspectPr(candidate.gh, `${mivoRepo}#10`, `${mivoRepo}#12`);
       const scope = result.premerge_scope;
-      assert.equal(scope.eligible, manualKind === 'mivo_manual', `${mivoRepo} ${JSON.stringify(overrides)}`);
-      assert.equal(scope.kind, manualKind === 'mivo_manual' ? 'mivo_manual' : 'mivo_auto');
+      assert.equal(scope.eligible, false, `${mivoRepo} ${JSON.stringify(overrides)}`);
+      assert.equal(scope.kind, 'lead_review');
     }
     } finally {
       if (prevAuthors === undefined) delete process.env.MIVO_NO_ORDER_AUTHORS;
@@ -935,13 +935,13 @@ test('#122 SC2 inspectPr 只读收集子 PR 事实：章程、归属、lead 判�
       });
       assert.equal(result.pr.has_merge_ready_label, false);
       assert.match(result.pr.merge_ready_label_reason, reason);
-      assert.deepEqual(result.premerge_scope, { eligible: true, kind: 'mivo_manual', reason: null });
+      assert.deepEqual(result.premerge_scope, { eligible: false, kind: 'lead_review', reason: 'BUILD 只验最终交付' });
     });
   }
   await t.test('inspectPr：新仓未挂标但符合自动接单结构时仍属 mivo_auto', () => {
     const result = inspectNewRepo({ prBody: `任务 issue：${newRepo}#11\n合并顺序：无` });
     assert.equal(result.pr.has_merge_ready_label, false);
-    assert.equal(result.premerge_scope.kind, 'mivo_auto');
+    assert.equal(result.premerge_scope.kind, 'lead_review');
     assert.equal(result.premerge_scope.eligible, false);
   });
   // #156：BUILD 开出的 run（含 acceptor_session）不再按仓排除；非 BUILD run 保留排除名单与 other_owner 校验
@@ -952,7 +952,7 @@ test('#122 SC2 inspectPr 只读收集子 PR 事实：章程、归属、lead 判�
       checkRuns: [{ id: 1, name: 'ci', status: 'completed', conclusion: 'success', head_sha: head, app: { id: 15368 } }],
     });
     const outBuild = inspectPr(withBuild.gh, `${repo}#10`, `${repo}#12`);
-    assert.deepEqual(outBuild.premerge_scope, { eligible: true, kind: 'build_premerge', reason: null }, repo);
+    assert.deepEqual(outBuild.premerge_scope, { eligible: false, kind: 'lead_review', reason: 'BUILD 只验最终交付' }, repo);
 
     const nonBuildCharter = JSON.stringify({
       schema: 'approve-exec/charter@1',
@@ -982,7 +982,7 @@ test('#122 SC2 inspectPr 只读收集子 PR 事实：章程、归属、lead 判�
   });
   const personalOut = inspectPr(personal.gh, 'PraiseZhu/ai-workspace#10', 'PraiseZhu/ai-workspace#12');
   assert.equal(personalOut.premerge_scope.eligible, false);
-  assert.equal(personalOut.premerge_scope.kind, 'praisezhu_charter');
+  assert.equal(personalOut.premerge_scope.kind, 'lead_review');
 });
 
 test('#122 SC2/SC3 CLI --pr 参数互斥与空值拒绝，SKILL.md 与 README.md 写清合并前验收和自动化残留回查', () => {
@@ -1869,12 +1869,12 @@ test('#156 SC4/SC6 inspectPr 支持独立 issue 根、BUILD 开出的 run 不按
   assert.equal(direct.self_check.present, true);
   assert.equal(direct.self_check.head, head);
 
-  // 1) BUILD 开出的独立 issue：不按仓排除，belongs_to_root=true，premerge_scope.eligible=true，且复用根评论解析裁决与 SC
+  // 1) BUILD 开出的独立 issue：不按仓排除，belongs_to_root=true，premerge_scope.eligible=false，且复用根评论解析裁决与 SC
   for (const repo of ['xindong/example', 'xindong/mivo-canvas', 'xindong/xdmaker', 'makecindy/cindy', 'otherorg/app', 'xindong/cindy-mivo-plugin']) {
     const out = inspectPr(standalonePrGh({ repo }), `${repo}#156`, `${repo}#157`);
     assert.equal(out.charter.from_build, true, repo);
     assert.equal(out.belongs_to_root, true, repo);
-    assert.equal(out.premerge_scope.eligible, true, repo);
+    assert.equal(out.premerge_scope.eligible, false, repo);
     assert.equal(out.lead_verdict.matches_current_head, true, repo);
     assert.equal(out.child?.ref, `${repo}#156`, repo);
     assert.equal(out.child?.sc.length, 1, repo);
@@ -1887,7 +1887,7 @@ test('#156 SC4/SC6 inspectPr 支持独立 issue 根、BUILD 开出的 run 不按
     'PraiseZhu/ai-workspace#157',
   );
   assert.equal(pzManual.belongs_to_root, true);
-  assert.equal(pzManual.premerge_scope.eligible, true);
+  assert.equal(pzManual.premerge_scope.eligible, false);
 
   const pzOtherBase = inspectPr(
     standalonePrGh({ repo: 'PraiseZhu/ai-workspace', prBase: 'release' }),
@@ -1895,7 +1895,7 @@ test('#156 SC4/SC6 inspectPr 支持独立 issue 根、BUILD 开出的 run 不按
     'PraiseZhu/ai-workspace#157',
   );
   assert.equal(pzOtherBase.belongs_to_root, true);
-  assert.equal(pzOtherBase.premerge_scope.eligible, true);
+  assert.equal(pzOtherBase.premerge_scope.eligible, false);
 
   // 3) 独立 issue PR 正文填了别的任务 issue → belongs_to_root=false；[总] 无子 issue 也不被当成独立 issue；PR 当根拒绝
   const wrongTask = inspectPr(
@@ -2261,7 +2261,7 @@ test('#156 SC4b accept.mjs 验收模式接受 BUILD 开出的独立 issue：收�
       { id: 'SC1', result: '通过', evidence: 'round 2 unit pass' },
       { id: 'SC2', result: '通过', evidence: 'round 2 CI green' },
     ],
-  }, [`${repo}#160`]), round2.writer);
+  }, [prRef, `${repo}#160`]), round2.writer);
   assert.equal(r2Applied.state, 'closed');
   assert.equal(r2Applied.lead_cleanup.lead_session, leadAddr);
 

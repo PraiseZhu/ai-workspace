@@ -550,7 +550,6 @@ def run_once(
                 message = f"请接管 {ref}。上次投递结果未知，先对账，禁止重复派单。"
             pending.add(key)
             save_pending()
-            mark_dispatched_refs([ref], state_dir_path=sdir)
             try:
                 rc = client.call("sessions.dispatch", {"target_session_id": target, "message": message})
             except Exception as exc:
@@ -562,6 +561,7 @@ def run_once(
                 failed.append({"ref": ref, "error": "投递未确认，待对账"})
                 continue
             dispatched.append(ref)
+            mark_dispatched_refs([ref], state_dir_path=sdir)
             pending.discard(key)
             save_pending()
 

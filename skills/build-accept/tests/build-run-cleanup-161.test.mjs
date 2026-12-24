@@ -78,14 +78,14 @@ test('#161 SC2 isPreMergeEligible 与 accept.mjs 的 preMergeScope.eligible 在 
       repo: 'xindong/xdmaker',
       pr: { base: { ref: 'main' }, body: '任务 issue：xindong/xdmaker#101', user: { login: 'PraiseZhu' } },
       charter: mkCharter(),
-      expected: true,
+      expected: false,
     },
     {
       label: 'BUILD run 且章程没开 auto_request 的 PraiseZhu PR',
       repo: 'PraiseZhu/ai-workspace',
       pr: { base: { ref: 'main' }, body: '任务 issue：PraiseZhu/ai-workspace#101', user: { login: 'PraiseZhu' } },
       charter: mkCharter({ merge: { auto_request: false, bases: ['main'] } }),
-      expected: true,
+      expected: false,
     },
     {
       label: 'BUILD run 且章程开了 auto_request 的 PraiseZhu PR',
@@ -107,14 +107,14 @@ test('#161 SC2 isPreMergeEligible 与 accept.mjs 的 preMergeScope.eligible 在 
       repo: 'PraiseZhu/ai-workspace',
       pr: { base: { ref: 'release' }, body: '任务 issue：PraiseZhu/ai-workspace#101', user: { login: 'PraiseZhu' } },
       charter: mkCharter({ merge: { auto_request: true, bases: ['main'] } }),
-      expected: true,
+      expected: false,
     },
     {
       label: 'BUILD run 的 xindong/mivo-canvas PR',
       repo: 'xindong/mivo-canvas',
       pr: { base: { ref: 'main' }, body: '任务 issue：xindong/mivo-canvas#101', user: { login: 'PraiseZhu' } },
       charter: mkCharter(),
-      expected: true,
+      expected: false,
     },
     {
       label: '非 BUILD run（无 acceptor_session）的 xindong/xdmaker PR',
@@ -185,7 +185,7 @@ test('#161 SC2 isPreMergeEligible 与 accept.mjs 的 preMergeScope.eligible 在 
 test('#163 direct 章程下阀门⑥不计入合并前验收子 PR', () => {
   const direct = mkCharter({ mode: 'direct' });
   for (const repo of ['PraiseZhu/ai-workspace', 'xindong/cindy-mivo-plugin', 'xindong/example']) {
-    assert.equal(isPreMergeEligible(repo, 201, { base: { ref: 'main' }, body: '合并顺序：无' }, direct), true, repo);
+    assert.equal(isPreMergeEligible(repo, 201, { base: { ref: 'main' }, body: '合并顺序：无' }, direct), false, repo);
   }
 });
 
