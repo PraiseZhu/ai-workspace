@@ -1,24 +1,16 @@
 // @ts-check
-// 建单后调用 board-handoff.mjs owner/repo#N。仅在有 message 时交给 BUILD，
+// 建单后调用 board-handoff.mjs owner/repo#N。仅在有 message 时交给 target 指定的主控，
 // 按宿主回执再调用同一命令 --receipt delivered|unknown。夜间只做内部交接。
 import { isMain, parseArgs } from '../../../approve-exec/scripts/lib/common.mjs';
 import { authorAllowed, ghAuthors, readIssueComments } from '../../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseIssueRef } from '../../../approve-exec/scripts/lib/issue.mjs';
 import { read as readCharter } from '../../../approve-exec/scripts/charter.mjs';
-import { OWNER, syncBoardIssue } from '../board-sync.mjs';
+import { approvedSource, OWNER, syncBoardIssue } from '../board-sync.mjs';
 import { isAssignedToOthers } from './board-fields.mjs';
 import { checkDispatchAuthorization, defaultGhFactory, isAllowedRepo, isChildBoardItem, runDispatch } from '../dispatch.mjs';
 
 const prefix = '看板交接 · ';
 const cooldown = 24 * 3600_000;
-
-// 不接受调用方传入的作者、标签、正文或授权。非本人开单须由本人在最后编辑后明确点名。
-export function approvedSource(item, ref, comments) {
-  const edited = Date.parse(item.lastEditedAt ?? item.createdAt);
-  const decision = comments.filter(c => c.user?.login?.toLowerCase() === OWNER.toLowerCase()
-    && [`批准执行 ${ref}`, `撤回批准执行 ${ref}`].includes(c.body)).at(-1);
-  return decision?.body === `批准执行 ${ref}` && Date.parse(decision.created_at) > edited;
-}
 
 // GitHub 评论按创建顺序读取。并发方都必须回读自己的记录，只有首条记录的写入方可投递。
 // 先留痕再发送。即使发送方崩溃或回执丢失，后续也只能发对账请求。
@@ -32,7 +24,16 @@ export function reserve({gh, repo, number, receipt = undefined, now = Date.now()
     if (!c?.id || c.body !== body || !authorAllowed(c.user,trusted)) throw new Error('无法核实交接记录');
     return c.id;
   };
-  const history = events();
+  // 迟到的相同抢占记录不能覆盖已记录的回执或延长重试窗口。
+  const claims = new Set();
+  const history = events().filter(c => {
+    if (c.body === prefix + '待投递' || c.body.startsWith(prefix + '仅对账 ')) {
+      if (claims.has(c.body)) return false;
+      claims.add(c.body);
+      return true;
+    }
+    return [prefix + '已投递', prefix + '送达待核'].includes(c.body);
+  });
   const claim = history.find(c => c.body === prefix + '待投递');
   const delivered = history.find(c => c.body === prefix + '已投递');
   if (receipt) {
@@ -74,18 +75,21 @@ export function handoff(raw, {
   if (!current?.ok || !Object.hasOwn(current,'charter')) throw new Error('无法核实归属');
   if (current.charter) return {...result,status:'accepted'};
   let message;
+  let target = /^\s*\[总\]/.test(item.title) ? 'BUILD' : 'independent_lead';
   if (!scheduled) {
     const report = plan({handoffItem:item,ghForOwner,verifySource: candidate => candidate === item});
     const match = x => x.ref.toLowerCase() === ref.toLowerCase();
     const next = report.toDispatch.find(match);
     if (!next) return {...result, reason:report.excluded.find(match)?.reason ??
       (report.takeovers.some(match) ? 'existing_work' : 'queued')};
+    target = next.target ?? target;
     message = owner ? next.message : `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
   }
+  if (scheduled && !owner) message = `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
   const status = reserve({...parsed,gh,now});
   if (status === 'reconcile') message = `请接管 ${ref}。仅核实原投递、授权与归属，禁止重复派单。`;
   if (!['send','reconcile'].includes(status)) return {...result,status};
-  return {...result,status,target:'BUILD',message};
+  return {...result,status,target,message};
 }
 
 if (isMain(import.meta.url)) {

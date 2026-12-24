@@ -15,13 +15,13 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain, parseArgs } from '../../approve-exec/scripts/lib/common.mjs';
-import { ghRunner, readIssue, readPrFileEntries, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
+import { ghRunner, readIssue, readIssueComments, readPrFileEntries, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseDeps, parseIssueRef, sectionText, splitSections, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { authorizationFromBody, read as readCharterApi } from '../../approve-exec/scripts/charter.mjs';
 import { batchStatus, confirmedMerged } from '../../approve-exec/scripts/batch.mjs';
 import { linkedPulls, linkedPullsFromGraphql } from './accept.mjs';
-import { createPersonalBoardClient, OWNER as DEFAULT_OWNER, PROJECT_NUMBER as DEFAULT_PROJECT_NUMBER, readBoard } from './board-sync.mjs';
+import { approvedSource, createPersonalBoardClient, OWNER as DEFAULT_OWNER, PROJECT_NUMBER as DEFAULT_PROJECT_NUMBER, readBoard } from './board-sync.mjs';
 import { isAssignedToOthers, normalizePriority } from './lib/board-fields.mjs';
 import {
   VALVE_THRESHOLDS,
@@ -1234,7 +1234,12 @@ export function runDispatch({
   };
 
   const selection = selectCandidates(handoffItem ? [handoffItem] : board.items, {
-    verifySource,
+    verifySource: verifySource ?? ((item, ref) => {
+      const {repo, number} = parseIssueRef(ref);
+      if (!isAllowedRepo(repo) || item.state !== 'OPEN' || isChildBoardItem(item)) return false;
+      const gh = ghByOwner(repo.split('/')[0]);
+      return approvedSource(item, ref, readIssueComments(gh,repo,number), owner);
+    }),
     owner,
     readCharter,
     readBatchStatus: readBatchStatusFn,
