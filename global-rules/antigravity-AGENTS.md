@@ -2,6 +2,8 @@
 
 适用场景：通过 `~/.gemini/config/AGENTS.md` 全局入口或在任意仓库（macOS `~/AI-Agent/Claude/projects/Project <Name>/`、Windows `D:/Users/<USER>/AI-Agent/Claude/projects/Project <Name>/`）启动 `agy` 时自动加载。本文件严格控制在 24,000 bytes 上限以内；Antigravity 工作区目录细则见 `<AI_AGENT_ROOT>/Antigravity/AGENTS.md`。
 
+真实网页交互默认使用 Ego Lite。操作前必读全局规则源文件同目录的 `ego.md`，按其中的例外和隔离要求使用 `ego-browser skill`。原生 `/browser` 仅在明确指定时使用。若共用规则不可读，报告阻塞，不自动换浏览器。
+
 ## 1. 核心真源指针（做事前按需 `read_file`）
 
 - **工作区根 `<AI_AGENT_ROOT>`**：macOS 为 `~/AI-Agent`，Windows（`praise-playstation`）为 `D:/Users/<USER>/AI-Agent`。
