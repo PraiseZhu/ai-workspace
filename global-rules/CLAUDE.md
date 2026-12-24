@@ -1,6 +1,6 @@
 # Global Rules（Claude、Codex、Pi、Antigravity 共用）
 
-真实网页交互默认用 Ego Lite。先读 `global-rules/ego.md`（取 `~/.claude/CLAUDE.md` 真实路径的同级文件），再用 `ego-browser skill`。不可用时停止并报告，不换浏览器。专用 API、指定浏览器及跨浏览器测试除外。
+网页交互默认 Ego Lite。读 `~/.claude/CLAUDE.md` 链接目标旁的 `ego.md` 或 `<AI_AGENT_ROOT>/Claude/capabilities/source/global-rules/ego.md`，运行 `ego-browser skill`。不可用就报告，不换浏览器。专用 API、指定浏览器、跨浏览器测试除外。
 
 ## 做这些事之前先读
 

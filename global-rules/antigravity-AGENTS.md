@@ -2,7 +2,7 @@
 
 适用场景：通过 `~/.gemini/config/AGENTS.md` 全局入口或在任意仓库（macOS `~/AI-Agent/Claude/projects/Project <Name>/`、Windows `D:/Users/<USER>/AI-Agent/Claude/projects/Project <Name>/`）启动 `agy` 时自动加载。本文件严格控制在 24,000 bytes 上限以内；Antigravity 工作区目录细则见 `<AI_AGENT_ROOT>/Antigravity/AGENTS.md`。
 
-真实网页交互默认用 Ego Lite。先读 `global-rules/ego.md`（取 `~/.claude/CLAUDE.md` 真实路径的同级文件），再用 `ego-browser skill`。不可用时停止并报告，不换浏览器。专用 API、指定浏览器及跨浏览器测试除外。原生 `/browser` 仅按明确要求使用。
+网页交互默认 Ego Lite。读 `~/.claude/CLAUDE.md` 链接目标旁的 `ego.md` 或 `<AI_AGENT_ROOT>/Claude/capabilities/source/global-rules/ego.md`，运行 `ego-browser skill`。不可用就报告，不换浏览器。专用 API、指定浏览器、跨浏览器测试除外。原生 `/browser` 仅按明确要求使用。
 
 ## 1. 核心真源指针（做事前按需 `read_file`）
 
