@@ -195,6 +195,20 @@ class TakeoverTest(unittest.TestCase):
             calls.clear()
             with tempfile.TemporaryDirectory() as tmp:
                 result = mod.run_once(client=Client(), target_session_id="build", state_dir_path=Path(tmp))
+                if expected is None:
+                    self.assertEqual(result["dispatched"], [])
+                    self.assertEqual(len(result["failed"]), 4)
+                    folder = Path(tmp) / "relay"
+                    markers = list(folder.iterdir())
+                    self.assertEqual(len(markers), 4)
+                    for marker in markers:
+                        (folder / marker.read_text()).write_text("ARCHIVED")
+                    calls.clear()
+                    result = mod.run_once(client=Client(), target_session_id="build", state_dir_path=Path(tmp))
+                    self.assertFalse(result["dispatched"])
+                    for marker in markers:
+                        (folder / marker.read_text()).write_text("delivered")
+                    result = mod.run_once(client=Client(), target_session_id="build", state_dir_path=Path(tmp))
                 self.assertEqual(len(result["dispatched"]), 2)
             self.assertEqual(len(calls), 4)
             for call in calls:

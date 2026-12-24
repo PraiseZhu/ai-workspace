@@ -25,6 +25,8 @@ import json
 import math
 import os
 import re
+import hashlib
+import uuid
 import subprocess
 import sys
 import time
@@ -567,12 +569,42 @@ def run_once(
             save_pending()
         def send(item, message):
             payload = dispatch_payload(item, message, target, _LOCAL_VALUES)
+            if not payload.get("silent"):
+                return client.call("sessions.dispatch", payload), payload["target_session_id"]
+            # 转发会话创建不代表最终送达。只有下一轮读到该次最终回执才推进去重。
+            folder = sdir / "relay"
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            kind = "format" if item in needs_format_items else "mockup" if item in needs_ui_mockup_items else "start"
+            key = hashlib.sha256((kind + ":" + item["ref"].lower()).encode()).hexdigest()
+            marker = folder / key
+            if marker.exists():
+                nonce = marker.read_text().strip()
+                if not re.fullmatch("[a-f0-9]{32}", nonce):
+                    raise DispatchRunError("跨机转发记录异常")
+                receipt = folder / nonce
+                status = receipt.read_text().strip() if receipt.exists() else ""
+                if status == "delivered":
+                    marker.unlink()
+                    receipt.unlink()
+                    return {"ok": True}, None
+                if not status and time.time() - marker.stat().st_mtime < 600:
+                    raise DispatchRunError("跨机转发等待最终回执")
+                if status not in ("ARCHIVED", "DELETED", "NOT_FOUND"):
+                    raise DispatchRunError("跨机转发结果未知，保留待办，请核对后再派")
+                print("旧收件人不可用：" + status + "，保留待办并重试", file=sys.stderr)
+            nonce = uuid.uuid4().hex
+            receipt = (folder / nonce).resolve()
+            tmp = folder / (nonce + ".tmp")
+            tmp.write_text(nonce)
+            os.replace(tmp, marker)
+            payload["message"] = (
+                f"转送后必须将最终回执写入本机文件 {json.dumps(str(receipt))}。"
+                "仅目标实际接收成功写 delivered，明确失败写 ARCHIVED、DELETED 或 NOT_FOUND，"
+                "其余写 unknown。不要写正文。\n" + payload["message"])
             rc = client.call("sessions.dispatch", payload)
-            if payload.get("silent"):
-                if not isinstance(rc, dict) or rc.get("ok") is False or not (rc.get("ok") or rc.get("target_session_id") or rc.get("session_id")):
-                    raise DispatchRunError("跨机转发未确认")
-                return {"ok": True}, None
-            return rc, payload["target_session_id"]
+            if not isinstance(rc, dict) or rc.get("ok") is False:
+                raise DispatchRunError("转发创建未确认，请对账")
+            raise DispatchRunError("跨机转发等待最终回执")
 
         seen = set()
         for item in [*(report.get("takeovers") or []), *to_dispatch]:
