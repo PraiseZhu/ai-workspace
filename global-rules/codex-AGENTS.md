@@ -136,9 +136,10 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 ## Cindy 记忆与工作台共享
 
-- 跨会话用户习惯、长期决定与项目事实统一用 Cindy 记忆（`cindy_memory` MCP），不复制到 `~/.codex`、`~/.claude` 或项目运行目录。
-- 任务依赖历史习惯/决定时先读 Cindy memory；若 memory 不可用或读取失败，必须停止依赖 memory 的后续动作并报告失败；任务完全不依赖 memory 时，明确标注未加载后再继续，不能静默假定已继承。用户明确形成稳定、跨会话仍有价值的决定或纠正时，再写回 Cindy memory。多步骤进度留在宿主 plan/todo，不用 memory 代替状态机。
-- Cindy memory 是被动便签，不自动触发 skill/同步/流程；共享 skill 真源在 `Project ClaudeHome/skills`（`review-pr` 在 `PraiseZhu/Review-PR`），不建副本或凭记忆重写。
+- 长期偏好读写先在执行机可信工作台源跑 `node scripts/habit-entry.mjs`，仅成功时按输出操作。
+- 习惯、决定、项目事实只存 `cindy_memory`，禁复制到运行根或项目。
+- 依赖历史时先读。 memory 不可用或读取失败，必须停止依赖 memory 的后续动作并报告失败；任务完全不依赖 memory 时，明确标注未加载后再继续，不能静默假定已继承。用户明确形成稳定、跨会话仍有价值的决定或纠正时，再写回 Cindy memory。多步骤进度用 plan/todo，不用 memory 代替状态机。
+- 被动便签不触发流程。共享技能只读源 `Project ClaudeHome/skills`（`review-pr` 在 `PraiseZhu/Review-PR`），禁复制或凭记忆重写。
 
 ## 公开仓防护
 
