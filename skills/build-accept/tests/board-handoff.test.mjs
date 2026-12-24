@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { selectCandidates } from '../scripts/dispatch.mjs';
+
+const ref = 'PraiseZhu/example#7';
+const item = {ref, title:'[总] 样本', state:'OPEN', author:'other', priority:'P1'};
+const options = {readCharter:()=>({charter:null}), readBatchStatus:()=>({items:[{state:'ready'}]})};
+
+test('非本人开单仅在核实来源及当次授权后入队', () => {
+  const select = (overrides, verifySource) =>
+    selectCandidates([{...item,...overrides}], {...options,verifySource}).candidates.length;
+  assert.equal(select({},()=>true),1);
+  assert.equal(select({},()=>false),0);
+  assert.equal(select({labels:['hold']},()=>true),0);
+  assert.equal(select({assignees:['other']},()=>true),0);
+  assert.equal(select({parent:'parent'},()=>true),0);
+});
+
+import {handoff} from '../scripts/lib/board-handoff.mjs';
+import {syncBoardIssue} from '../scripts/board-sync.mjs';
+
+function fixture(overrides = {}) {
+  const comments = [];
+  const row = {...item, labels:[], assignees:[], body:'', author:'PraiseZhu',
+    createdAt:'2026-01-01T00:00:00Z', ...overrides};
+  const gh = args => {
+    if (args[1] !== '-X') return [...comments];
+    const comment = {id:comments.length+1, user:{login:'PraiseBuild[bot]'},
+      body:args.at(-1).slice(5),created_at:new Date().toISOString()};
+    comments.push(comment);
+    return comment;
+  };
+  gh.__login = 'PraiseZhu';
+  const deps = {ghForOwner:()=>gh, sync:()=>row, charter:()=>({ok:true,charter:null}),
+    plan:()=>({toDispatch:[{ref,message:'批准执行 '+ref}]})};
+  return {row,comments,run:(opts={})=>handoff(ref,{...deps,...opts})};
+}
+
+test('夜间立即交接，未知后只对账，定时扫描共享记录，章程才代表接手', () => {
+  const {run}=fixture();
+  assert.equal(run({now:Date.parse('2026-02-01T01:00:00+08:00')}).message,'批准执行 '+ref);
+  assert.equal(run({scheduled:true}).status,'pending');
+  assert.equal(run({receipt:'unknown'}).status,'unknown');
+  assert.match(run().message,/仅核实/);
+  assert.equal(run().message,undefined);
+  assert.equal(run({receipt:'delivered'}).status,'delivered');
+  assert.equal(run().status,'delivered');
+  assert.match(run({now:Date.now()+90000000}).message,/禁止重复派单/);
+  assert.equal(run({charter:()=>({ok:true,charter:{}})}).status,'accepted');
+});
+
+test('并发写入均回读，后写者不投递',()=>{
+  const {run,comments}=fixture();
+  const push=comments.push.bind(comments);
+  comments.push = entry => push({...entry,id:77},entry);
+  assert.equal(run().status,'pending');
+});
+
+test('非本人来源只认本人最新明确授权，正文再改即失效',()=>{
+  const {run,comments,row}=fixture({author:'bot'});
+  const approval={user:{login:'wrong'},body:'批准执行 '+ref,created_at:'2026-01-02T00:00:00Z'};
+  comments.push(approval);
+  assert.equal(run().status,'registered');
+  approval.user.login='PraiseZhu';
+  row.lastEditedAt='2026-01-03T00:00:00Z';
+  assert.equal(run().status,'registered');
+  approval.created_at='2026-01-04T00:00:00Z';
+  assert.equal(run().status,'send');
+});
+
+test('子单、关闭、挂起和他人指派只登记，看板回读失败不触发投递',()=>{
+  for(const data of [{parent:'parent'},{state:'CLOSED'},{labels:['hold']},{assignees:['other']}]) {
+    const {run,comments}=fixture(data);
+    assert.equal(run().status,'registered');
+    assert.equal(comments.length,0);
+    assert.throws(()=>run({sync(){throw Error('回读失败')}}),/回读失败/);
+  }
+});
+
+test('单项写入后回读层级及优先级，父单未关保留，关闭后回读归档',()=>{
+  const fields=['Kind','优先级'].map((name,i)=>({name,id:name,options:[{id:'value',name:i?'P2':'子issue'}]}));
+  const issue={url:'https://github.com/PraiseZhu/example/issues/7',id:'i',state:'OPEN',body:'',
+    parent:{url:'parent',state:'OPEN'},labels:{totalCount:0,nodes:[]},assignees:{totalCount:0,nodes:[]},
+    projectItems:{pageInfo:{hasNextPage:false},nodes:[]}};
+  const row={id:'row',project:{id:'board'},isArchived:false};
+  const client={
+    graphql(q){return q.includes('projectV2(')?{user:{projectV2:{id:'board',fields:{nodes:fields}}}}:{repository:{issue}}},
+    graphqlInput(q,v){
+      if(q.includes('addProject'))issue.projectItems.nodes.push(row);
+      else if(v.f==='Kind')row.kind={name:'子issue'};
+      else row.priority={name:'P2'};
+    },
+    gh(){row.isArchived=true}
+  };
+  const sync=()=>syncBoardIssue({repo:'PraiseZhu/example',number:7},client);
+  assert.equal(sync().kind,'子issue');
+  issue.state='CLOSED';
+  assert.equal(sync().archived,false);
+  issue.parent.state='CLOSED';
+  assert.equal(sync().archived,true);
+  assert.equal(sync().archived,true);
+});

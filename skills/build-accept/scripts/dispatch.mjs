@@ -292,7 +292,7 @@ function lookupStateTs(stateMap, ref) {
   return null;
 }
 
-function isAllowedRepo(repo) {
+export function isAllowedRepo(repo) {
   const lower = String(repo ?? '').toLowerCase();
   const [repoOwner] = lower.split('/');
   if (!ALLOWED_REPO_OWNERS.has(repoOwner)) return false;
@@ -300,7 +300,7 @@ function isAllowedRepo(repo) {
   return true;
 }
 
-function isChildBoardItem(item) {
+export function isChildBoardItem(item) {
   const title = String(item?.title ?? '');
   const isRootTitle = ROOT_TITLE_RE.test(title);
   if (item?.kind === '子issue') return true;
@@ -372,6 +372,7 @@ export function selectCandidates(
     owner = DEFAULT_OWNER,
     readCharter,
     readBatchStatus,
+    verifySource = () => false,
     dispatchedCache = {},
     needsFormatCache = {},
     needsUiMockupCache = {},
@@ -405,7 +406,7 @@ export function selectCandidates(
     const title = String(item?.title ?? '');
     const isRoot = ROOT_TITLE_RE.test(title);
 
-    if (String(item?.author ?? '').toLowerCase() !== ownerLower) {
+    if (String(item?.author ?? '').toLowerCase() !== ownerLower && verifySource(item, ref) !== true) {
       excluded.push({ ref, title, reason: 'not_owner_author', detail: `创建人不是 ${owner}（实际：${item?.author ?? '空'}）` });
       continue;
     }
@@ -1205,6 +1206,8 @@ export function runDispatch({
   stateDir = process.env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR,
   now = Date.now(),
   boardClient = null,
+  handoffItem = null,
+  verifySource,
   ghForOwner = null,
   collectors = {},
   thresholds = VALVE_THRESHOLDS,
@@ -1230,7 +1233,8 @@ export function runDispatch({
     return batchStatus({ gh: ghByOwner(repoOwner), issueRef: ref });
   };
 
-  const selection = selectCandidates(board.items, {
+  const selection = selectCandidates(handoffItem ? [handoffItem] : board.items, {
+    verifySource,
     owner,
     readCharter,
     readBatchStatus: readBatchStatusFn,
@@ -1330,7 +1334,7 @@ export function runDispatch({
   const takeovers = new Map();
   let scanErrors;
   try {
-    scanErrors = scanOwnerPrs(ghByOwner, owner, stateRead.dispatched, now, takeovers);
+    scanErrors = handoffItem ? [] : scanOwnerPrs(ghByOwner, owner, stateRead.dispatched, now, takeovers);
   } catch {
     scanErrors = ['开放 PR 归属扫描未完成'];
   }
@@ -1538,6 +1542,7 @@ export function runDispatch({
     scanErrors,
     takeovers: [...takeovers.values()],
   };
+  for (const item of report.toDispatch) item.boardHandoff = true;
   report.summaryText = formatDispatchSummary(report);
   return report;
 }
