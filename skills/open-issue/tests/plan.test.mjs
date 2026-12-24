@@ -132,3 +132,10 @@ test('独立单带空白的保留标题也在写入前拒收，多单只加一�
   }
   assert.equal(render({...plan,title:'[总] 价格'}).title,'[总] 价格');
 });
+
+test('总单去掉标记后须有实际标题，写入前拒绝空标题',()=>{
+  for (const title of ['[总]', '  [总]  ', '[总] [总] ']) {
+    assert.throws(()=>create({...plan,title},{apply:true,request:()=>assert.fail('不能请求 GitHub')}),/总单标题/);
+  }
+  assert.equal(render({...plan,title:'  [总] [总] 价格 '}).title,'[总] 价格');
+});

@@ -9,6 +9,7 @@ import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { assertRealEnv, splitSections, toScList, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 
 const valid = value => typeof value === 'string' && !!value.trim();
+const parentTitle = title => title.trim().replace(/^(?:\[总\]\s*)+/, '');
 const list = value => Array.isArray(value) ? value : [];
 const scope = row => Object.entries(row.files ?? {}).map(([path,why]) => '- `'+path+'`：'+why).join('\n');
 const criteria = row => list(row.sc).map((line,i) => '- [ ] SC'+(i+1)+' '+line).join('\n');
@@ -21,6 +22,7 @@ export function check(plan) {
   if (!/^P[0-3]\b/.test(plan.priority ?? '')) errors.push('请填写 P0 到 P3 优先级及依据');
   if (!tasks.length) errors.push('请填写 tasks 子单');
   if (plan.recordOnly) errors.push('非执行记录不走任务建单和派发');
+  if (tasks.length > 1 && valid(plan.title) && !parentTitle(plan.title)) errors.push('总单标题须填写实际内容');
   if (tasks.length === 1) {
     const task = tasks[0];
     if (String(task.repo).toLowerCase() !== String(plan.repo).toLowerCase()) errors.push('独立单须在目标仓建单');
@@ -138,7 +140,7 @@ export function render(plan, parent = plan.repo+'#1', refs = new Map(plan.tasks.
     +section('整体验收',criteria(plan))+section('子 issue',table.join('\n'))
     +section('并行 / 串行原则',children.map(c=>c.ref+' 开工组 '+c.group+'，合并批次 '+(order.get(c.id)+1)+'，'+c.deps).join('\n'))
     +section('决策',plan.decisions)+section('上线后验证',plan.live)+section('分支与工作树')+section('变更记录','首次创建');
-  return {title:'[总] '+plan.title.trim().replace(/^\[总\]\s*/,''),body,children};
+  return {title:'[总] '+parentTitle(plan.title),body,children};
 }
 
 function api(path, data, method='POST') {
