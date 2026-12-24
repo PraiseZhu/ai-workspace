@@ -195,6 +195,22 @@ class TakeoverTest(unittest.TestCase):
             calls.clear()
             with tempfile.TemporaryDirectory() as tmp:
                 result = mod.run_once(client=Client(), target_session_id="build", state_dir_path=Path(tmp))
+                if expected is None:
+                    self.assertEqual(result["dispatched"], [])
+                    self.assertEqual(len(result["waiting"]), 4)
+                    folder = Path(tmp) / "relay"
+                    markers = list(folder.iterdir())
+                    self.assertEqual(len(markers), 4)
+                    for marker in markers:
+                        (folder / json.loads(marker.read_text())["nonce"]).write_text("ARCHIVED")
+                    calls.clear()
+                    result = mod.run_once(client=Client(), target_session_id="build", state_dir_path=Path(tmp))
+                    self.assertFalse(result["dispatched"])
+                    self.assertTrue(any("toDispatch" in c["message"] for c in calls))
+                    self.assertFalse(result["failed"])
+                    for marker in markers:
+                        (folder / json.loads(marker.read_text())["nonce"]).write_text("delivered")
+                    result = mod.run_once(client=Client(), target_session_id="build", state_dir_path=Path(tmp))
                 self.assertEqual(len(result["dispatched"]), 2)
             self.assertEqual(len(calls), 4)
             for call in calls:
@@ -204,6 +220,33 @@ class TakeoverTest(unittest.TestCase):
                     self.assertIn("a"*64+"::lead", call["message"])
             self.assertEqual(mod.dispatch_payload({}, "总单", "build", mod._LOCAL_VALUES)["target_session_id"], "build")
 
+
+    def test_relay_generation(self):
+        mod = load_module()
+        mod._LOCAL_VALUES = {"device_ids": {"m3max": "a"*64}, "session_ids": {"independent_lead": "lead"}}
+        mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
+        item = dict(ref="org/project#1", target="independent_lead", message="start")
+        report = {"toDispatch": [item]}
+        mod.run_dispatch_script = lambda **kw: report
+        class Client:
+            def call(self, name, payload):
+                return self.rc
+        client = Client()
+        with tempfile.TemporaryDirectory() as tmp:
+            def run(dry=False):
+                return mod.run_once(client=client, dry_run=dry, target_session_id="build", state_dir_path=Path(tmp))
+            self.assertFalse(run(True)["waiting"])
+            client.rc = {}
+            self.assertTrue(run()["failed"])
+            client.rc = {"session_id":"relay"}
+            self.assertTrue(run()["waiting"])
+            folder = Path(tmp) / "relay"
+            marker, = folder.iterdir()
+            (folder / json.loads(marker.read_text())["nonce"]).write_text("delivered")
+            report["toDispatch"] = []
+            run()
+            report["toDispatch"] = [item]
+            self.assertTrue(run()["waiting"])
 
     def test_failed_takeover_retry(self):
         mod = load_module()
@@ -235,7 +278,7 @@ class TakeoverTest(unittest.TestCase):
         mod.run_dispatch_script = lambda **kw: {"toDispatch": [item]}
         calls = []
         commands = []
-        replies = iter([{"status": "pending"}, {"status": "reconcile", "message": "仅对账"},
+        replies = iter([{"status": "pending"}, {"status": "reconcile", "message": "请接管 example/project#1。仅对账"},
                         {"status": "delivered"}])
 
         def runner(cmd, **kwargs):
@@ -250,9 +293,58 @@ class TakeoverTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for _ in range(2):
                 mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp), runner=runner)
-        self.assertEqual(calls, ["仅对账"])
+        self.assertEqual(calls, ["请接管 example/project#1。仅对账"])
         self.assertEqual(commands, [[ref, "--scheduled"], [ref, "--scheduled"],
                                     [ref, "--receipt", "delivered"]])
+
+    def test_shared_relay_single_pending(self):
+        mod = load_module()
+        mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
+        mod._LOCAL_VALUES = {"device_ids": {"m3max": "a"*64, "m4-pro": "b"*64},
+                             "session_ids": {"independent_lead": "lead"}}
+        ref = "example/project#1"
+        item = dict(ref=ref, target="independent_lead", message="首次开工", boardHandoff=True)
+        mod.run_dispatch_script = lambda **kw: {"toDispatch": [item, item]}
+        commands, calls = [], []
+
+        def runner(cmd, **kwargs):
+            commands.append(cmd[2:])
+            status = "send" if len(commands) == 1 else "pending"
+            if cmd[-1] == "delivered":
+                status = "delivered"
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(dict(ref=ref, status=status)))
+
+        class Client:
+            def call(self, name, payload):
+                calls.append(payload["message"])
+                return {"session_id": "relay"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "relay"
+
+            def run():
+                return mod.run_once(client=Client(), target_session_id="test", state_dir_path=root, runner=runner)
+
+            def finish(status):
+                marker, = folder.iterdir()
+                (folder / json.loads(marker.read_text())["nonce"]).write_text(status)
+                return run()
+
+            self.assertEqual(run()["waiting"], [ref])
+            self.assertEqual(run()["waiting"], [ref])
+            self.assertEqual(len(calls), 1)
+            self.assertFalse((root / "dispatch-pending.json").exists())
+            for failure in ["ARCHIVED", "DELETED", "NOT_FOUND"]:
+                self.assertEqual(finish(failure)["waiting"], [ref])
+                self.assertIn("首次开工", calls[-1])
+            for failure in ["unknown", "ARCHIVED"]:
+                self.assertEqual(finish(failure)["waiting"], [ref])
+                self.assertIn("禁止重复派单", calls[-1])
+                self.assertNotIn("首次开工", calls[-1])
+            self.assertEqual(finish("delivered")["dispatched"], [ref])
+            self.assertEqual(commands, [[ref, "--scheduled"], [ref, "--receipt", "delivered"]])
+            self.assertFalse(list(folder.iterdir()))
 
     def test_unknown_after_scheduled_send_is_shared(self):
         mod = load_module()
