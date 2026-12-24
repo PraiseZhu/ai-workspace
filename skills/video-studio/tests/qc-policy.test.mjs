@@ -1301,7 +1301,7 @@ test('#534 SC1：手部缺陷连带镜头契约题（shot_contract）答不过�
   assert.equal(readFileSync(vidOrigPath, 'utf8'), vidOrigRaw, '视频原卷必须一个字不改');
 });
 
-test('#534 SC2：契约题涉及非手部条目、条目含其他缺陷、契约题漏写、画风/脸/道具题答不过、无条目报手部缺陷均拒收', (t) => {
+function correctionFixture(t) {
   const ctx = makeSandbox();
   t.after(ctx.cleanup);
   ctx.writeTrust(TRUST_MUSE);
@@ -1319,11 +1319,11 @@ test('#534 SC2：契约题涉及非手部条目、条目含其他缺陷、契约
   };
   const digestsFile = ctx.writeDigests(digests);
 
-  function runCase(attempt, { items, answers, corrItems, corrQuestions, hrItems }) {
+  function runCase(attempt, { items, answers, corrItems, corrQuestions, hrItems, kind = 'video', rule, tamper = false }) {
     const packId = `S07-v${attempt}-sc2`;
     const key = {
       schema: 1, type: 'qc', pack_id: packId, film: 'synth-film', shot: 'S07', attempt,
-      kind: 'video', stage: 'final', required_routes: ['video-qc'], pack_dir: `qc/S07/v${attempt}/pack`,
+      kind, stage: 'final', required_routes: ['video-qc'], pack_dir: `qc/S07/v${attempt}/pack`,
       contract_sha256: 'e'.repeat(64),
       inputs: [{ file: vidRel, sha256: vidSha }],
       canary: { item_id: 'F03', defect: 'hands_count', suite: 'hands' },
@@ -1342,10 +1342,18 @@ test('#534 SC2：契约题涉及非手部条目、条目含其他缺陷、契约
       },
       answer_items: true,
     };
+    if (rule) {
+      key.question_ids.push('Q_RULE');
+      key.question_sources.Q_RULE = 'film.iron_rule.1';
+      key.questions_sha256 = ctx.writeFilmJsonFile(key.pack_dir + '/questions.json', {
+        pack_id: packId, questions: [{ id: 'Q_RULE', source: key.question_sources.Q_RULE, question: rule }],
+      }).sha256;
+      if (tamper) key.questions_sha256 = '0'.repeat(64);
+    }
     const keyDir = join(ctx.e.libDir, 'data', 'qc-keys', 'synth-film', 'S07', `v${attempt}`);
     mkdirSync(keyDir, { recursive: true });
     writeFileSync(join(keyDir, 'key.json'), JSON.stringify(key, null, 2));
-    ctx.writeProgram('S07', attempt, { kind: 'video', pass: true, auto_pass: true, defects: [] });
+    ctx.writeProgram('S07', attempt, { kind, pass: true, auto_pass: true, defects: [] });
 
     const defaultAnswers = key.question_ids.map((id) => ({ id, pass: true, items: [], note: '' }));
     for (const ov of answers) {
@@ -1387,7 +1395,51 @@ test('#534 SC2：契约题涉及非手部条目、条目含其他缺陷、契约
 
   const f1Hand = { id: 'F01', code: '1111', hands: [], defects: [{ type: 'hands_count', where: 'F01-0', note: '手误判' }], pass: false };
   const f2Clean = { id: 'F02', code: '2222', hands: [], defects: [], pass: true };
+  return { runCase, f1Hand, f2Clean };
+}
 
+test('#556 SC1/SC2：左右与远近误判的独立记录及原题核对', (t) => {
+  const { runCase, f1Hand, f2Clean } = correctionFixture(t);
+  const mark = { misread: 'left_right', reason: '右手接右臂，左右看反' };
+  const prop = { type: 'props_continuity', where: 'F01-0', note: '手臂左右' };
+  const base = {
+    rule: '道具连续',
+    items: [{ ...f1Hand, defects: [...f1Hand.defects, prop] }, f2Clean],
+    answers: ['Q_HAND', 'Q_SHOT', 'Q_PROPS', 'Q_RULE'].map(id => ({ id, pass: false, items: ['F01'], note: '手臂左右' })),
+    corrItems: [{ id: 'F01', ...mark }],
+    corrQuestions: ['Q_HAND', 'Q_SHOT', 'Q_PROPS', 'Q_RULE'].map(id => ({ id, ...mark })),
+    hrItems: [{ id: 'F01', pass: true, arm: 'right', hand: 'right' }],
+  };
+  let n = 0;
+  const run = changes => runCase(++n, { ...base, ...changes });
+  const only = (...defects) => [{ ...f1Hand, defects }, f2Clean];
+  for (const kind of ['keyframe', 'video']) {
+    for (const items of [base.items, only(prop), only({ ...prop, type: 'spatial' })]) {
+      const report = run({ kind, items });
+      assert.equal(report.result, 'pass', JSON.stringify(report.hand_correction_errors));
+      const [entry] = report.hand_corrections;
+      assert.equal(entry.original_verdict, 'fail');
+      assert.equal(entry.corrected_items[0].misread, mark.misread);
+      assert.deepEqual(entry.corrected_questions, base.corrQuestions);
+    }
+  }
+  assert.equal(run({ corrItems: [{ id: 'F01', reason: '远近看反', misread: 'near_far' }] }).result, 'pass');
+  for (const changes of [
+    { rule: '画风一致' },
+    { tamper: true },
+    { corrItems: [{ id: 'F01', reason: '颜色错误' }] },
+    { corrItems: [{ id: 'F01', ...mark, misread: 'other' }] },
+    { corrQuestions: base.corrQuestions.map(q => q.id === 'Q_RULE' ? { ...q, misread: undefined } : q) },
+    { hrItems: [{ id: 'F02', pass: true }] },
+    { hrItems: [{ id: 'F01', pass: true, hand: 'right' }] },
+    { hrItems: [{ id: 'F01', pass: true, arm: 'right' }] },
+    { answers: [{ ...base.answers[2], items: ['F02'] }] },
+    ...['style_drift', 'character_drift', 'motion_distortion'].map(type => ({ items: only(prop, { ...prop, type }) })),
+  ]) assert.equal(run(changes).result, 'fail', JSON.stringify(changes));
+});
+
+test('#534 SC2：契约题涉及非手部条目、条目含其他缺陷、契约题漏写、画风/脸/道具题答不过、无条目报手部缺陷均拒收', (t) => {
+  const { runCase, f1Hand, f2Clean } = correctionFixture(t);
   // 1. 契约题涉及的条目（F02）没报手部缺陷 → 拒收
   const r1 = runCase(1, {
     items: [f1Hand, f2Clean],

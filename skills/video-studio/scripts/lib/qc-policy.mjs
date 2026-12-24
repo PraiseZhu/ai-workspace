@@ -10,7 +10,7 @@ import {
 } from './approvals.mjs';
 import { routeCandidates } from './dispatch.mjs';
 import { readFilm, sha256File, toPosixRel } from './film.mjs';
-import { EXIT_CODES, VsError, resolveVideoApprovalsDir } from './paths.mjs';
+import { EXIT_CODES, VsError, resolveVideoApprovalsDir, resolveVideoLibraryDir } from './paths.mjs';
 
 const seatChecks = () => createRequire(import.meta.url)('../../../approve-exec/scripts/lib/seat-check.mjs');
 
@@ -548,13 +548,37 @@ function parseReasonedList(raw, label) {
       return { ok: false, reason: `${label} 存在重复 id：${id}` };
     }
     const clean = { id, reason };
+    if (Object.hasOwn(entry, 'misread')) {
+      if (!['left_right', 'near_far'].includes(entry.misread)) {
+        return { ok: false, reason: `${label} 条目 ${id} 的 misread 无效` };
+      }
+      clean.misread = entry.misread;
+    }
     byId.set(id, clean);
     list.push(clean);
   }
   return { ok: true, byId, list };
 }
 
-function readAndVerifyHandRecord(filmDir, { handRecordPath, handRecordSha256, shotId, attempt, packId, requiredItemIds }) {
+// film.* 通常归入画风类，不能从归类或答卷备注猜测铁律原文。
+function propRuleIds(filmDir, shotId, attempt, packId) {
+  try {
+    const { readQcKey } = createRequire(import.meta.url)('./qc-vision.mjs');
+    const key = readQcKey(resolveVideoLibraryDir(), filmDir, shotId, attempt);
+    const file = resolveSafeFilmFile(filmDir, join(key.pack_dir, 'questions.json'), '原题包');
+    if (!file.ok || key.pack_id !== packId || sha256File(file.abs) !== key.questions_sha256) return new Set();
+    const pack = JSON.parse(readFileSync(file.abs, 'utf8'));
+    if (pack.pack_id !== packId) return new Set();
+    return new Set(pack.questions.filter((q) =>
+      q.source === key.question_sources?.[q.id] && q.source?.startsWith('film.iron_rule.') &&
+      typeof q.question === 'string' && q.question.includes('道具')
+    ).map((q) => q.id));
+  } catch {
+    return new Set();
+  }
+}
+
+function readAndVerifyHandRecord(filmDir, { handRecordPath, handRecordSha256, shotId, attempt, packId, requiredItemIds, sideIds }) {
   if (typeof handRecordPath !== 'string' || !handRecordPath.trim()) {
     return { ok: false, reason: '缺少独立手部记录文件' };
   }
@@ -603,7 +627,11 @@ function readAndVerifyHandRecord(filmDir, { handRecordPath, handRecordSha256, sh
     if (!it || typeof it !== 'object' || typeof it.id !== 'string' || !it.id.trim()) {
       return { ok: false, reason: '独立手部记录 items 条目格式无效' };
     }
-    itemPassMap.set(it.id.trim(), it.pass === true);
+    const id = it.id.trim();
+    if (sideIds.has(id) && (itemPassMap.has(id) || !['left', 'right'].includes(it.arm) || !['left', 'right'].includes(it.hand))) {
+      return { ok: false, reason: '独立手部记录须逐条唯一注明所接手臂 arm 与左右手 hand' };
+    }
+    itemPassMap.set(id, it.pass === true);
   }
   for (const reqId of requiredItemIds) {
     if (itemPassMap.get(reqId) !== true) {
@@ -705,6 +733,9 @@ export function evaluateHandCorrection({
   // （2）除对照格外，本卷条目报的缺陷必须全部是 hands_count；
   // 答「不满足」的题只允许 hands_count 或连带答不过的镜头契约题（shot_contract）：
   // 镜头契约题仅在已有条目报 hands_count、且题涉及的非对照条目全部在手部缺陷条目中时才允许随手部更正。
+  const sideIds = new Set();
+  const sideQuestions = new Set();
+  let propRules;
   const itemDefects = [];
   const questionDefects = [];
   for (const d of routeDefects) {
@@ -712,13 +743,19 @@ export function evaluateHandCorrection({
       return { ok: false, reason: '原卷包含无效缺陷记录，不能手部更正' };
     }
     if (d.item && !d.question) {
-      if (d.type !== 'hands_count') {
+      if (['props_continuity', 'spatial'].includes(d.type)) {
+        sideIds.add(d.item);
+      } else if (d.type !== 'hands_count') {
         return { ok: false, reason: `原卷包含非手部缺陷（${d.type}），手部更正只能更正 hands_count` };
       }
       itemDefects.push(d);
     } else if (d.question && !d.item) {
       if (d.type !== 'hands_count' && d.type !== 'shot_contract') {
-        return { ok: false, reason: `原卷包含非手部缺陷（${d.type}），手部更正只能更正 hands_count 或连带答不过的 shot_contract 题目` };
+        if (d.type !== 'props_continuity') {
+          propRules ??= propRuleIds(filmDir, shotId, attempt, packId);
+          if (!propRules.has(d.question)) return { ok: false, reason: '原卷包含非手部缺陷题目' };
+        }
+        sideQuestions.add(d.question);
       }
       questionDefects.push(d);
     } else {
@@ -728,6 +765,7 @@ export function evaluateHandCorrection({
 
   const defectItemIds = new Set(itemDefects.map((d) => d.item));
   const hasShotContractQuestion = questionDefects.some((qd) => qd.type === 'shot_contract');
+  if (sideQuestions.size && !defectItemIds.size) return { ok: false, reason: '道具题不能单独更正' };
   if (hasShotContractQuestion && defectItemIds.size === 0) {
     return { ok: false, reason: '没有任何条目报手部缺陷（hands_count），镜头契约题（shot_contract）不能单独走手部更正' };
   }
@@ -820,6 +858,13 @@ export function evaluateHandCorrection({
     }
   }
 
+  for (const id of sideIds) {
+    if (!parsedItems.byId.get(id)?.misread) return { ok: false, reason: '道具或空间条目缺少 misread' };
+  }
+  for (const id of sideQuestions) {
+    if (!parsedQuestions.byId.get(id)?.misread) return { ok: false, reason: '道具题缺少 misread' };
+  }
+
   // （4）校验独立手部记录文件及指纹（参数与裁定文件须一致）
   const corrHandFile = normalizePosixPath(corr.hand_record_file);
   const argHandFile = normalizePosixPath(handRecordFile);
@@ -838,6 +883,7 @@ export function evaluateHandCorrection({
     attempt,
     packId,
     requiredItemIds: [...defectItemIds],
+    sideIds,
   });
   if (!handRecord.ok) {
     return { ok: false, reason: handRecord.reason };
