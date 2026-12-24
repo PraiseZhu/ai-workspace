@@ -58,7 +58,8 @@
       "aiAgentDir": "/Users/praise/AI-Agent",
       "agentScript": "/Users/praise/AI-Agent/Claude/projects/Project ClaudeHome/tools/lethe/scripts/lethe-agent.mjs",
       "minFreeGb": 30,
-      "cliReclaimMode": "stats"
+      "cliReclaimMode": "stats",
+      "localSnapshots": { "enabled": true, "backupStaleHours": 4 }
     },
     {
       "id": "m1-max",
