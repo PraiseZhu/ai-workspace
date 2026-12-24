@@ -517,6 +517,7 @@ def run_once(
     dispatched: list[str] = []
     needs_format_sent: list[str] = []
     needs_ui_mockup_sent: list[str] = []
+    waiting = []
     failed: list[dict[str, Any]] = []
 
     if not dry_run:
@@ -567,15 +568,31 @@ def run_once(
 
         if pending_file.exists():
             save_pending()
-        waiting = []
+
+        def relay_key(kind, ref):
+            return hashlib.sha256((kind + ":" + ref.lower()).encode()).hexdigest()
+
+        folder = sdir / "relay"
+        active = {ref.lower() for ref in report.get("activeRoots") or []}
+        live = {relay_key(kind, row["ref"])
+                for kind, rows in (("start", [*(report.get("takeovers") or []), *to_dispatch]),
+                                   ("format", needs_format_items), ("mockup", needs_ui_mockup_items))
+                for row in rows if isinstance(row, dict) and row.get("ref")
+                and row["ref"].lower() not in active}
+        if folder.exists():
+            for old in folder.iterdir():
+                if re.fullmatch("[a-f0-9]{64}", old.name) and old.name not in live:
+                    nonce = json.loads(old.read_text())["nonce"]
+                    if re.fullmatch("[a-f0-9]{32}", nonce):
+                        old.unlink()
+                        (folder / nonce).unlink(missing_ok=True)
 
         class Waiting(Exception):
             pass
 
         def send(item, message, kind, reconcile=False):
             payload = dispatch_payload(item, message, target, _LOCAL_VALUES)
-            folder = sdir / "relay"
-            key = hashlib.sha256((kind + ":" + item["ref"].lower()).encode()).hexdigest()
+            key = relay_key(kind, item["ref"])
             marker = folder / key
             fingerprint = hashlib.sha256(message.encode()).hexdigest()
             if marker.exists():
@@ -587,15 +604,14 @@ def run_once(
                 status = receipt.read_text().strip() if receipt.exists() else ""
                 if not status and time.time() - marker.stat().st_mtime < 600:
                     raise Waiting()
-                if status not in ("ARCHIVED", "DELETED", "NOT_FOUND", "delivered"):
-                    raise DispatchRunError("跨机转发结果未知，保留待办，请核对后再派")
+                uncertain = status not in ("ARCHIVED", "DELETED", "NOT_FOUND", "delivered")
                 marker.unlink()
-                receipt.unlink()
+                receipt.unlink(missing_ok=True)
                 if status == "delivered" and record["message"] == fingerprint:
                     return {"ok": True}, None
                 if status != "delivered":
                     print("旧收件人不可用：" + status + "，保留待办并重试", file=sys.stderr)
-                reconcile = False
+                reconcile = uncertain and kind == "start"
             if reconcile:
                 payload = dispatch_payload(item, f"请接管 {item['ref']}。上次投递结果未知，先对账，禁止重复派单。", target, _LOCAL_VALUES)
             if not payload.get("silent"):
@@ -610,10 +626,15 @@ def run_once(
                 f"转送后必须将最终回执写入本机文件 {json.dumps(str(receipt))}。"
                 "仅目标实际接收成功写 delivered，明确失败写 ARCHIVED、DELETED 或 NOT_FOUND，"
                 "其余写 unknown。不要写正文。\n" + payload["message"])
-            rc = client.call("sessions.dispatch", payload)
-            if isinstance(rc, dict) and rc.get("ok") is False:
+            try:
+                rc = client.call("sessions.dispatch", payload)
+            except Exception:
                 marker.unlink()
-                if kind == "start":
+                raise
+            if (not isinstance(rc, dict) or rc.get("ok") is False
+                    or not (rc.get("session_id") or rc.get("target_session_id"))):
+                marker.unlink()
+                if kind == "start" and isinstance(rc, dict) and rc.get("ok") is False:
                     pending.pop(item["ref"].lower(), None)
                     save_pending()
                 raise DispatchRunError("转发创建失败，下轮重试")
@@ -628,7 +649,7 @@ def run_once(
             if not ref or not message:
                 continue
             key = ref.lower()
-            if key in seen:
+            if key in seen or key in active:
                 continue
             seen.add(key)
             reconcile = key in pending

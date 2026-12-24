@@ -221,6 +221,33 @@ class TakeoverTest(unittest.TestCase):
             self.assertEqual(mod.dispatch_payload({}, "总单", "build", mod._LOCAL_VALUES)["target_session_id"], "build")
 
 
+    def test_relay_generation(self):
+        mod = load_module()
+        mod._LOCAL_VALUES = {"device_ids": {"m3max": "a"*64}, "session_ids": {"independent_lead": "lead"}}
+        mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
+        item = dict(ref="org/project#1", target="independent_lead", message="start")
+        report = {"toDispatch": [item]}
+        mod.run_dispatch_script = lambda **kw: report
+        class Client:
+            def call(self, name, payload):
+                return self.rc
+        client = Client()
+        with tempfile.TemporaryDirectory() as tmp:
+            def run(dry=False):
+                return mod.run_once(client=client, dry_run=dry, target_session_id="build", state_dir_path=Path(tmp))
+            self.assertFalse(run(True)["waiting"])
+            client.rc = {}
+            self.assertTrue(run()["failed"])
+            client.rc = {"session_id":"relay"}
+            self.assertTrue(run()["waiting"])
+            folder = Path(tmp) / "relay"
+            marker, = folder.iterdir()
+            (folder / json.loads(marker.read_text())["nonce"]).write_text("delivered")
+            report["toDispatch"] = []
+            run()
+            report["toDispatch"] = [item]
+            self.assertTrue(run()["waiting"])
+
     def test_failed_takeover_retry(self):
         mod = load_module()
         mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
