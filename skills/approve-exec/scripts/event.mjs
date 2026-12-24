@@ -162,7 +162,8 @@ export function reviewDelivery(events, decision) {
 
 export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, session = null, title = null, note = null, route = null, resolves = null, now = nowIso() }) {
   if (!EVENT_TYPES.includes(type)) reject(`--type 只能是 ${EVENT_TYPES.join(' / ')}（当前：${type ?? '空'}）`);
-  const { repo, ref } = parseIssueRef(itemRef);
+  const { repo, ref: inputRef } = parseIssueRef(itemRef);
+  let ref = inputRef;
   if (NEEDS_PR_HEAD.includes(type)) {
     if (!Number.isInteger(pr) || pr < 1) reject(`${type} 事件要带 --pr <PR 号>（当前：${pr}）`);
     if (!SHA_RE.test(String(head ?? ''))) reject(`${type} 事件要带 --head <40 位 sha>（当前：${head}）`);
@@ -217,9 +218,12 @@ export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, s
   const wireSession = session && ['dispatch', 'archived', 'withdraw'].includes(type)
     ? encodeChildSession({ ref, session, publicRepo, existingEvents: events, eventType: type })
     : session;
+  const decision = ['upstream_retry', 'upstream_ack'].includes(type)
+    ? events.findLast(e => sameRef(e.ref, ref) && e.type === 'upstream_review') : null;
+  // 签收和重试沿用复判记录里的仓名写法，换大小写重放得到同一 id，读端也按同一 ref 归档。
+  if (decision) ref = decision.ref;
   const id = toEventId({ type, ref, head, session: wireSession, note: text, resolves });
   if (type === 'upstream_retry' || type === 'upstream_ack') {
-    const decision = events.findLast(e => sameRef(e.ref, ref) && e.type === 'upstream_review');
     const delivery = reviewDelivery(events, decision);
     if (!decision || !SHA_RE.test(head ?? '') || decision.head !== head ||
         !/^[a-f0-9]{16}$/.test(text ?? '') || (delivery.id !== text && !events.some(e => e.id === id))) {
