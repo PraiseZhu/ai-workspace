@@ -1,3 +1,5 @@
+import { readdirSync } from 'node:fs';
+import { CARDS_DIR, readRepoCard } from '../scripts/lib/repo-card.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {checkSplit,splitRow} from '../scripts/lib/split-check.mjs';
@@ -18,4 +20,22 @@ test('混合环、接口、硬依赖和回补',()=>{
     assert.ok(checkSplit([row(2,dep)]).length);
   for(const dep of ['基于 #1 的草稿开工（`x` 接收编号，返回价格）','等 #1 合入（回补：#1）'])
     assert.deepEqual(checkSplit([row(2,dep)]),[]);
+});
+
+test('真实仓库卡中的 {pr} 仅允许正整数编号目录，不吞掉其他同名路径', () => {
+  const paths = new Set();
+  for (const file of readdirSync(CARDS_DIR).filter(name => name.endsWith('.json'))) {
+    const repo = file.slice(0,-5).replace('__','/');
+    const allowed = readRepoCard(repo)?.always_allowed ?? [];
+    for (const pattern of allowed.filter(p => p.endsWith('/{pr}/**'))) {
+      paths.add(pattern);
+      const conflicts = path => checkSplit([1,2].map(n => ({...row(n,'无',path),repo,allowed})));
+      const path = pattern.replace('**','test.md');
+      assert.deepEqual(conflicts(path.replace('{pr}','578')), []);
+      for (const invalid of ['draft','0','578x','012']) {
+        assert.equal(conflicts(path.replace('{pr}',invalid)).length, 1, invalid);
+      }
+    }
+  }
+  assert.ok(paths.size > 0);
 });

@@ -36,6 +36,13 @@ export function ancestors(rows, hardOnly = false) {
   }));
 }
 
+// 拆单时尚无 PR 号，只用路径中的正整数段展开仓库卡，不把 {pr} 放宽成任意目录。
+function matchesAllowed(file, pattern) {
+  if (!pattern.includes('{pr}')) return matchScopeGlob(file, pattern);
+  return file.split('/').some(part =>
+    /^[1-9]\d*$/.test(part) && matchScopeGlob(file, pattern.replaceAll('{pr}', part)));
+}
+
 export function checkSplit(rows) {
   const findings = [];
   const reach = ancestors(rows);
@@ -52,7 +59,7 @@ export function checkSplit(rows) {
       for (const x of a.files) for (const y of b.files) {
         const hint = glob(x) || glob(y);
         if (x !== y && !(hint && (matchScopeGlob(x,y) || matchScopeGlob(y,x)))) continue;
-        if ((a.allowed ?? []).some(p => matchScopeGlob(x,p) && matchScopeGlob(y,p))) continue;
+        if ((a.allowed ?? []).some(p => matchesAllowed(x,p) && matchesAllowed(y,p))) continue;
         const reason = a.ref + ' 和 ' + b.ref + ' 范围重叠 ' + (x === y ? x : x+' / '+y)
           + (hint ? '，请核对实际文件' : '，合成一张，或在 ' + b.ref + ' 依赖写「' + a.ref + ' 先合」');
         findings.push({ refs: [a.ref,b.ref], reason, hint });
