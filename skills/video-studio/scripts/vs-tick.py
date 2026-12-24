@@ -827,6 +827,9 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None, *, statuses
     archived_sids = {sid for sid in local if statuses.get(sid) in CLOSED_SESSION_STATUSES}
     active_local = {sid: job for sid, job in local.items() if sid not in archived_sids}
 
+    def visible_refs(ref):
+        return "、".join(name for name in ref.split("、") if name not in paused)
+
     def begin(states):
         targets = []
         for sid in archived_sids:
@@ -948,9 +951,9 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None, *, statuses
         meta = states.get(HEALTH_META_KEY)
         if isinstance(meta, dict) and isinstance(meta.get("alerts"), dict):
             for build_addr, b_alert in meta["alerts"].items():
-                if set(b_alert["ref"].split("、")).intersection(paused):
+                if not visible_refs(b_alert["ref"]):
                     continue
-                msg = f"[视频] 事故或卡住 {b_alert['ref']}\n{b_alert['text']}"
+                msg = f"[视频] 事故或卡住 {visible_refs(b_alert['ref'])}\n{b_alert['text']}"
                 key = b_alert["key"]
                 payload, fallback = _make_alert_delivery(build_addr, msg, key, fixer)
                 reports.append(("batch", build_addr, key, payload, fallback))
@@ -959,7 +962,7 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None, *, statuses
             if sid == HEALTH_META_KEY or "alert" not in item:
                 continue
             job = item["job"]
-            if set(job["ref"].split("、")).intersection(paused):
+            if not visible_refs(job["ref"]):
                 continue
             _, build = split_address(job.get("build"))
             if not build or build.startswith("local:"):
@@ -993,13 +996,13 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None, *, statuses
             if len(members) == 1:
                 sid, item = members[0]
                 job = item["job"]
-                msg = f"[视频] 事故或卡住 {job['ref']}\n{job['role']} {sid}：{item['alert']}"
+                msg = f"[视频] 事故或卡住 {visible_refs(job['ref'])}\n{job['role']} {sid}：{item['alert']}"
             else:
-                refs = "、".join(dict.fromkeys(item["job"]["ref"] for _, item in members))
+                refs = "、".join(dict.fromkeys(visible_refs(item["job"]["ref"]) for _, item in members))
                 reason = members[0][1]["alert"]
                 lines = [f"[视频] 事故或卡住 {refs}", f"{reason}（共 {len(members)} 个会话）："]
                 for sid, item in members:
-                    lines.append(f"- {item['job']['role']} {sid}（{item['job']['ref']}）")
+                    lines.append(f"- {item['job']['role']} {sid}（{visible_refs(item['job']['ref'])}）")
                 msg = "\n".join(lines)
             payload, fallback = _make_alert_delivery(build_addr, msg, group_key, fixer)
             reports.append(("session", member_keys, group_key, payload, fallback))
@@ -1674,6 +1677,8 @@ def run_once(*, client: Any, reconcile: Callable[[str, dict[str, str]], dict[str
                 pass
 
         # 收件与巡检可能因同一库故障同时失败，每轮只记一次。
+        if not split_address(build)[1]:
+            return summary
         if failure:
             try:
                 record_inbox_error(client, directory, build, env, failure, now)

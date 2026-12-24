@@ -409,6 +409,27 @@ class WatchTest(TickTestBase):
         self._make_sessions_db(db, [])
         self.env["CINDY_DB_PATH"] = str(db)
 
+    def test_mixed_alert_excludes_only_paused_ref(self):
+        path = self.tmp / "session-health.json"
+        alert = dict(ref="stopped、running", key="k", text="missed")
+        path.write_text(json.dumps({vs_tick.HEALTH_META_KEY: {"alerts": {"build": alert}}}))
+        client = FakeClient()
+        vs_tick.watch_sessions(client, [], self.tmp, T0, "here", paused=["stopped"])
+        message = client.calls[0][1]["message"]
+        self.assertIn("running", message)
+        self.assertNotIn("stopped", message)
+
+    def test_no_build_does_not_dispatch_errors_to_empty_target(self):
+        client = FakeClient()
+        job = dict(address="maker", device="dev-local", role="make", ref="demo")
+        for n in range(2):
+            result = vs_tick.run_once(client=client, reconcile=lambda *_: dict(due=[], watch=[job]),
+                mode="ring", directory=self.tmp, now=T0 + n * 300,
+                env=dict(self.env, CINDY_DB_PATH=str(self.tmp / "missing.db")))
+            self.assertEqual(result["watch_error"], "TickError")
+        self.assertEqual(client.calls, [])
+        self.assertFalse((self.tmp / "inbox.json").exists())
+
     def test_watch_db_failure_once_per_round_and_recovery(self):
         client = FakeClient()
         job = dict(address="maker", device="dev-local", role="make", build="build", ref="demo")
