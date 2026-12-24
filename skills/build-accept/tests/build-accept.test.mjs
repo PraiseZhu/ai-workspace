@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { hashObject } from '../../approve-exec/scripts/lib/common.mjs';
 import { renderAcceptanceHandoff } from '../../approve-exec/scripts/render-acceptance-handoff.mjs';
-import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
+import { AGY_RULE_HINT, BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { apply, appWriter, auditMergedPrs, confirmManual, inspect, inspectPr, waiveManual } from '../scripts/accept.mjs';
 import { checkPr } from '../../approve-exec/scripts/check-pr.mjs';
 import { scan } from '../scripts/scan.mjs';
@@ -140,7 +140,7 @@ test('授权单入口拒绝损坏和重复段，保留合法授权', () => {
     assert.throws(() => request(bad), /授权单/);
 });
 
-test('SC1 开工参数精确匹配三行消息和 lead 标题，缺任一输入时 CLI 退出 2', () => {
+test('SC1 开工参数精确匹配前三行、规则提示、尾注和 lead 标题，缺任一输入时 CLI 退出 2', () => {
   const f = github();
   assert.deepEqual(startRequest({ root, device, acceptor: address, userWords: words, gh: f.gh, now }), {
     device,
@@ -150,6 +150,7 @@ test('SC1 开工参数精确匹配三行消息和 lead 标题，缺任一输入�
       '批准执行 xindong/example#10',
       `章程：{"merge":{"auto_request":true,"bases":["main"]},"conflict":{"same_file":"serial"},"prereview":"feature","early_start":true,"max_parallel":4,"manual_test":"用户","acceptor_session":"${address}"}`,
       '用户原话：批准执行 10，等我手测',
+      AGY_RULE_HINT,
       BUILD_DISPATCH_FOOTER,
     ].join('\n'),
     pin_action: {
