@@ -906,14 +906,14 @@ export function driftPayload(address, message, values = loadLocalValues()) {
   return { target_session_id: session || host, message };
 }
 
-export async function dispatchViaProtocol({ targetSessionId, message, callId, input, write }) {
+export async function dispatchViaProtocol({ targetSessionId, message, callId, input, write, routeDrift = false }) {
   if (!targetSessionId) throw new Error('缺少 BUILD 主会话 ID（targetSessionId）');
   write({
     protocol: 'cindy-script/1',
     type: 'call',
     id: callId,
     method: 'sessions.dispatch',
-    params: driftPayload(targetSessionId, message),
+    params: routeDrift ? driftPayload(targetSessionId, message) : { target_session_id: targetSessionId, message },
   });
   const next = await input.next();
   if (next.done || !next.value) {
@@ -1108,6 +1108,7 @@ if (isMain(import.meta.url)) {
         dryRun: opts.dryRun,
         ...quietOptions(opts),
         dispatch: (message, callId, alert) => dispatchViaProtocol({
+          routeDrift: true,
           targetSessionId: driftTarget(alert, opts.targetSessionId, createGithubClient()),
           message,
           callId,

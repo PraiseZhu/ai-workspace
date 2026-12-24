@@ -4,7 +4,7 @@ BUILD 用这个技能发起总 issue 的执行、验收交付和扫描存量。�
 
 看板派来的独立 issue 共用常驻主控。标题不以 `[总]` 开头且没有 GitHub 子 issue 时，调用 `start.mjs` 生成 `mode: "direct"` 章程和执行会话请求，逻辑走 `praise-write-logic`，界面或混合走 `praise-write-ui`，执行会话地址填 `lead_session` 供对账叫醒，独立单主控地址填 `acceptor_session` 供最终交接（独立 issue 执行会话不置顶）。
 
-独立 issue 示例：`node skills/build-accept/scripts/start.mjs 'owner/repo#123' --kind 逻辑 --device '<设备 ID>' --acceptor-session '<设备 ID>::<BUILD 会话 ID>' --user-words '批准执行 123' --project '<目标仓项目路径>'`。
+独立 issue 示例：`node skills/build-accept/scripts/start.mjs 'owner/repo#123' --kind 逻辑 --device '<设备 ID>' --acceptor-session '<设备 ID>::<独立单主控会话 ID>' --user-words '批准执行 123' --project '<目标仓项目路径>'`。
 
 ## 发给 BUILD 之前
 

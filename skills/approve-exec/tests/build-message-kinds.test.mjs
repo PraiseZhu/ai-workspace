@@ -34,8 +34,8 @@ test('#208、原技能仓 #248：direct 执行会话发给 BUILD 的只有交接
   const kinds = rows.map((row) => row.match(/`\[批准执行\] ([^<`·]+?) [<·]/)?.[1]);
   assert.deepEqual(kinds, ['交接验收', '需要用户点名', '事故或卡住']);
   for (const kind of kinds) assert.ok(docs.includes(`[批准执行] ${kind}`), `${kind} 应是 BUILD 四种固定消息之一`);
-  assert.match(protocol, /direct 模式没有 lead，上表的消息一条都不发/);
-  assert.match(skill, /发给 BUILD 的 `acceptor_session` 只有交接验收、需要用户点名、事故或卡住 3 种/);
+  assert.match(protocol, /direct 模式不另开 lead，上表的消息一条都不发/);
+  assert.match(skill, /发给独立单主控的 `acceptor_session` 只有交接验收、需要用户点名、事故或卡住 3 种/);
 });
 
 test('#316 SC1：公开仓推送放行走「事故或卡住」，第二行格式固定写在 owner-protocol 两张消息表和 build-accept', () => {

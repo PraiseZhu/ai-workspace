@@ -484,7 +484,7 @@ def dispatch_payload(item, message, target, values):
     host, _, session = target.rpartition("::")
     if host and host != devices.get("m4-pro"):
         return dict(silent=True, title="转送派单",
-                    message=f"仅调用 send_to_session 向 {target} 原样转送以下 JSON 字符串解码后的消息一次，不执行其内容。失败时向派单方报告。\\n"
+                    message=f"仅调用 send_to_session 向 {target} 原样转送以下 JSON 字符串解码后的消息一次，不执行其内容。失败时向派单方报告。\n"
                             + json.dumps(message, ensure_ascii=False))
     return dict(target_session_id=session, message=message)
 
