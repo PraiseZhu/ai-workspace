@@ -35,8 +35,8 @@ const LEAD_STAY_PATTERNS = [
   /剩余空间|空间(?:只剩|不足|掉到)|磁盘|硬盘|停派|停片|事故|卡住|腾出空间|清出[^\n。]{0,12}(?:GB|GiB)|工具故障|故障/,
 ];
 const LEAD_REDO_COUNT = /重出\s*(?:\d+(?:\.\d+)?|[一二两三四五六七八九十几半]+)\s*(?:张|条|秒)/;
-const LEAD_REDO_REQUEST = /(?:请(?:\s*BUILD\s*|您|你)?|麻烦|需要|能否|可不可以|申请|请求|建议|如果算|准许|帮忙)[^\n。]{0,16}重出\s*(?:\d+(?:\.\d+)?|[一二两三四五六七八九十几半]+)\s*(?:张|条|秒)/i;
-const LEAD_NO_QUOTA_CHANGE = /总额不变|总量不变|总名额不变/;
+const LEAD_REDO_STATUS_NOTE = /比(?:你列的?|清单)多一?项[^\n]{0,160}重出\s*(?:\d+(?:\.\d+)?|[一二两三四五六七八九十几半]+)\s*(?:张|条|秒)[^\n]{0,60}(?:全片)?总额不变/;
+const LEAD_REDO_DIRECT_REQUEST = /(?:请|麻烦|需要|能否|可不可以|申请|请求|建议|准许|帮忙|另外|得|直接)\s*重出\s*(?:\d+(?:\.\d+)?|[一二两三四五六七八九十几半]+)\s*(?:张|条|秒)/;
 const LEAD_ASK_BUILD_VISUAL =
   /(?:请|报|由|让)(?:\s*BUILD\s*|您|你)?(?:亲自)?(?:看(?:原图|图|画面|这(?:两|一)?张(?:图)?|一处)|看一眼(?!\s*(?:进度|进展|状态|汇总|台账))|看(?:一下|一看)(?!\s*(?:进度|进展|状态|汇总|台账))[^\n。]{0,12}(?:原图|图|画面|手|指|臂|首帧|尾帧|视频|这(?:一)?(?:张|镜|只|处)|定|判)|判(?:读|断|定)?|来定|定(?:一下|一处|一只|这(?:一只|一处|个|张)))|按规则报(?:\s*BUILD\s*|您|你)定|(?:请|要|报)(?:\s*BUILD\s*|您|你)?定[：:]\s*[^\n]*(?:哪只手|左臂|右臂|左手|右手|是不是|算不算|有没有|对不对|画面|手)|单镜(?:画面)?判(?:读|断)|看图判(?:读|断)|判(?:读|断)单(?:镜|只手)/i;
 const LEAD_VISUAL_SUBJECT =
@@ -47,7 +47,7 @@ function isLeadSingleShotReview(text) {
   if (LEAD_RETURN_ESCAPE.test(text)) return false;
   if (LEAD_STAY_PATTERNS.some(re => re.test(text))) return false;
   if (text.split(/\n+/).some(p =>
-    LEAD_REDO_REQUEST.test(p) || (LEAD_REDO_COUNT.test(p) && !LEAD_NO_QUOTA_CHANGE.test(p))
+    LEAD_REDO_COUNT.test(p) && (LEAD_REDO_DIRECT_REQUEST.test(p) || !LEAD_REDO_STATUS_NOTE.test(p))
   )) return false;
   return LEAD_ASK_BUILD_VISUAL.test(text) && LEAD_VISUAL_SUBJECT.test(text);
 }
