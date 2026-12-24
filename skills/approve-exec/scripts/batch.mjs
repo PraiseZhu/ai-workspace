@@ -382,9 +382,12 @@ export function upstreamReview(gh, dependencies, events, currentHead = null, prN
   const needsChange = /^要改：\S/.test(latest?.note ?? '');
   const evidence = events.slice(events.indexOf(latest) + 1).findLast(e =>
     e.type === 'prereview' && e.pr === prNumber && e.head === currentHead);
+  // prereview 写入时已校验当前提交和全量 CI。普通预审使用轮数记录，独立验收使用 e2e 结论。
+  const note = evidence?.note?.trim() ?? '';
+  const passed = /^[1-9]\d*\s*轮[，,]\s*修了\s*\d+\s*条(?:[，,]\s*留\s*\d+\s*条待核实)?[。.]?$/.test(note)
+    || (/e2e\s*[:：]?\s*(通过|pass\b)/i.test(note) && !/(未通过|不通过|失败|fail)/i.test(note));
   const retested = needsChange && latest.pr === prNumber && /^[a-f0-9]{40}$/i.test(latest.downstream) &&
-    currentHead && latest.downstream !== currentHead && /e2e\s*[:：]?\s*(通过|pass\b)/i.test(evidence?.note) &&
-    !/(未通过|不通过|失败|fail)/i.test(evidence.note);
+    currentHead && latest.downstream !== currentHead && passed;
   const ok = latest?.note === '不用改' || Boolean(retested);
   const retry = events.slice(events.indexOf(latest) + 1).findLast(e => e.type === 'upstream_retry' && e.head === head && e.note === latest?.id);
   return { ok, head, retry: retry?.id, decision: needsChange || ok ? latest : null, needsChange, versions: [...merged].sort() };
@@ -552,6 +555,7 @@ export function batchStatus({ gh, issueRef, owner = undefined }) {
     items,
     dispatchable: items.filter((i) => i.state === 'dispatchable').map((i) => i.ref),
     early_dispatchable: early,
+    early_allowed: charter?.early_start === true,
     wait_hints: items.flatMap(i => (i.wait_hints ?? []).map(reason => ({ ref: i.ref, reason }))),
     // 章程的并行上限：还能再派几个会话。没有章程是 null（不限）。brief 在名额用完时拒绝。
     max_parallel: charter?.max_parallel ?? null,
@@ -863,19 +867,21 @@ export function claim({ gh, itemRef, session, title, earlyStart = false, route =
   if (current) reject(`${ref} 已派给会话 ${current.session}（${current.url ?? '子 issue 评论'}）：同一子 issue 只能有一个会话。确认那个会话已不在后，先 release 再派`);
   // 并行上限在登记时再核一次：brief 只看当时的名额，两个子 issue 同时 brief 会都拿到请求。这里超额就拒绝，lead 按「派发失败的会话马上归档」处理。
   const target = parseIssueRef(ref);
-  let early = earlyStart || selectChildEvents(comments, ref, login).some(e => e.type === 'dispatch' && e.note === '预开工');
+  let early = false;
   const parent = declaredParent(readIssue(gh, target.repo, target.number).body, target.repo);
   if (parent) {
     const status = batchStatus({ gh, issueRef: parent });
     assertValidForDispatch(status, ref);
     const item = status.items.find(i => i.ref === ref);
     if (item?.state === 'waiting' && !status.early_dispatchable.includes(ref)) reject(item.reason);
-    early ||= status.early_dispatchable.includes(ref);
-    if (!early && status.kind === 'parent' && item?.state === 'dispatchable') {
+    if (earlyStart && !status.early_allowed) reject('章程未允许预开工');
+    early = status.early_dispatchable.includes(ref);
+    if (status.early_allowed && !early && item?.state === 'dispatchable') {
       const task = readIssue(gh, target.repo, target.number);
       const deps = parseDeps(sectionText(splitSections(task.body), '依赖'), target.repo, ref);
       early = deps.after.some(d => !selectDepStatus(gh, d, r => selectOpenTaskPrs(gh, r), deps.completed).ok);
     }
+    if (earlyStart && !early) reject('不满足预开工条件，请重新核对上游');
     if (status.dispatch_budget === 0) reject(`${parent} 的章程把同时在跑的执行会话限制在 ${status.max_parallel} 个，已经派满：归档刚建的会话 ${session}，等有会话收工再派 ${ref}`);
   }
   const posted = emit({ gh, type: 'dispatch', itemRef: ref, session, title, route, now, note: early ? '预开工' : null });

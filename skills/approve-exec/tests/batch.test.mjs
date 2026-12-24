@@ -2345,3 +2345,13 @@ test('#583 串行先合也按唯一可信草稿派发，拒绝原因可定位', 
   }
   assert.deepEqual(run([upstreamPr]).early_dispatchable, [ref(13), ref(14)]);
 });
+
+test('#583 未允许预开工的仅先合任务保持普通派发，显式 --early 也不能绕过章程', () => {
+  for (const charter of [null, CHARTER_COMMENT({ early_start: false })]) {
+    const fixture = earlyFixture({ charter });
+    const args = { gh: ghFrom(fixture), itemRef: ref(14), session: 's14', title: '文案丨1114', now: NOW };
+    claim(args);
+    assert.doesNotMatch(fixture[commentsKey(14)].at(-1).body, /预开工/);
+    assert.throws(() => claim({ ...args, gh: ghFrom(earlyFixture({ charter })), earlyStart: true }), /预开工/);
+  }
+});

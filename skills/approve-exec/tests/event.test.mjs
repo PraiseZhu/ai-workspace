@@ -325,3 +325,18 @@ test('#566 要改记录按任务首行定位跨仓下游 PR', () => {
   emit({gh,type:'upstream_review',itemRef:A,head:'f'.repeat(40),pr:9,note:'要改：同步接口',now:NOW});
   assert.equal(list({gh,itemRef:A}).events.at(-1).downstream,HEAD);
 });
+
+test('#583 复判通知仅重试当前裁决，重复请求只生成一条记录', () => {
+  const gh = ghFrom(eventFixture());
+  const args = { gh, itemRef: A, now: NOW, head: HEAD };
+  const decision = emit({ ...args, type: 'upstream_review', note: '不用改' });
+  const retry = { ...args, type: 'upstream_retry', note: decision.id };
+  assert.throws(() => emit({ ...retry, head: 'b'.repeat(40) }), /最新复判/);
+  assert.throws(() => emit({ ...retry, note: '0'.repeat(16) }), /最新复判/);
+  const first = emit(retry);
+  assert.equal(first.duplicate, false);
+  const again = emit(retry);
+  assert.equal(again.duplicate, true);
+  assert.equal(again.id, first.id);
+  assert.deepEqual(list({ gh, itemRef: A }).events.map(e => e.type), ['upstream_review', 'upstream_retry']);
+});

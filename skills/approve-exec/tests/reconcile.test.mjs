@@ -3779,6 +3779,12 @@ test('#583 复判结论投给原执行会话，重试键稳定，补合换键', 
   assert.match(first.reason, /要改：接口/);
   assert.match(first.key, /\|note\|/);
   assert.equal(due().key, first.key);
+  c.deps.retry = 'retry1';
+  const retried = due();
+  assert.notEqual(retried.key, first.key);
+  assert.equal(retried.target, first.target);
+  assert.equal(retried.reason, first.reason);
+  assert.equal(due().key, retried.key);
   c.deps.decision.head = H2;
   assert.notEqual(due().key, first.key);
 });

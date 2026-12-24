@@ -1197,6 +1197,10 @@ test('#566 SC11 预开工缺复判阻止送验，补合新 PR 后原复判失效
   const next = 'b'.repeat(40);
   fixture[`api repos/${REPO}/pulls/5`].head.sha = next;
   assert.equal(gate().ok,false);
+  record({type:'prereview',head:next,pr:5,note:'1 轮，修了 0 条，留 0 条待核实'});
+  assert.equal(gate().ok,true);
+  record({type:'prereview',head:next,pr:5,note:'e2e 失败'});
+  assert.equal(gate().ok,false);
   record({type:'prereview',head:next,pr:5,note:'审查通过，e2e 通过'});
   assert.equal(gate().ok,true);
   merge(8);
