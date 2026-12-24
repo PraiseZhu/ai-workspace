@@ -1,3 +1,4 @@
+// @ts-check
 import { dependencyNotes, parseDeps, parseHeader, sectionText, splitSections, toScope } from './issue.mjs';
 import { matchScopeGlob } from './pr-checks.mjs';
 
