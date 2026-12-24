@@ -1662,6 +1662,34 @@ test('git scan failures turn into device alerts, per-repo fetch failures do not'
   assert.deepEqual(collectGitScanAlerts({}), []);
 });
 
+test('Windows 每个因未提交改动跳过的分发仓告警一次，恢复后不再告警', () => {
+  assert.deepEqual(collectGitScanAlerts({
+    win: {
+      'ai-workspace': { action: 'dirty-skipped' },
+      'review-pr': { action: 'dirty-skipped' },
+      other: { action: 'dirty-skipped' },
+    },
+  }), [
+    '设备 win 的 ai-workspace 有未提交改动，本轮没有更新',
+    '设备 win 的 review-pr 有未提交改动，本轮没有更新',
+  ]);
+  assert.deepEqual(collectGitScanAlerts({
+    win: { 'ai-workspace': { action: 'bundle-synced' }, 'review-pr': { action: 'uptodate' } },
+  }), []);
+});
+
+test('macOS 只对跳过的工作台仓按设备告警，给出未提交或所在分支原因', () => {
+  assert.deepEqual(collectGitScanAlerts({
+    mac1: { dirtySkipped: ['Project ClaudeHome', 'other'] },
+    mac2: { branchSkipped: [{ name: 'other', branch: 'dev' }, { name: 'Project ClaudeHome', branch: 'fix/demo' }] },
+    mac3: { dirtySkipped: ['other'], branchSkipped: [{ name: 'Project ClaudeHome-copy', branch: 'dev' }] },
+  }), [
+    '设备 mac1 的 Project ClaudeHome 有未提交改动，本轮没有更新',
+    '设备 mac2 的 Project ClaudeHome 当前分支为 fix/demo，本轮没有更新',
+  ]);
+  assert.deepEqual(collectGitScanAlerts({ mac1: { dirtySkipped: [], branchSkipped: [] } }), []);
+});
+
 test('document scan timeout leaves room for a loaded machine', () => {
   // m2-air 上工作区扫描 17s、Obsidian〔1.4 万份〕34s，它跑着 Cindy/ego 时 load 3.6–7.6，
   // 旧的 60s 上限把整轮同步打成 ATTENTION；这条断言就是防它被改回小值。
