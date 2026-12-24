@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync, unlinkSync, realpathSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { resolve, sep } from 'node:path';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
-import { auditDispatches, cindyDirs, formatAuditReport, main as runRouteAuditCli } from '../../orca-fanout/scripts/route-audit.mjs';
+import { auditDispatches, cindyDirs, formatAuditReport, runRemoteAudit } from '../../orca-fanout/scripts/route-audit.mjs';
 
 export function watch({ tokens, running }, file) {
   if (!Number.isSafeInteger(tokens) || tokens < 0) throw new Error('读不到上下文用量');
@@ -50,44 +51,135 @@ function isUnderTmpdir(file) {
   }
 }
 
-function defaultDailyRouteAudit({ hours = 24, now = Date.now(), peers = [] } = {}) {
-  const dirs = cindyDirs();
-  if (!dirs.length) return '';
-  const localHost = hostname().replace(/\.local$/i, '') || 'local';
-  const args = ['--hours', String(hours), '--host-label', localHost, '--now', String(now)];
-  if (peers.length) args.push('--remote', peers.join(','));
+function digestKey(prefix, text) {
+  return `${prefix}:${createHash('sha256').update(String(text)).digest('hex').slice(0, 16)}`;
+}
+
+function readDailyAuditState(stateFile, today) {
   try {
-    return runRouteAuditCli(args).text;
-  } catch (err) {
-    // 远端不可达时不丢本机自查结果，单独降级并附一行提示。
-    if (peers.length) {
-      const localText = formatAuditReport(auditDispatches({ dbDirs: dirs, hours, now, hostLabel: localHost }));
-      const peerNote = `远端主机（${peers.join(',')}）路由自查未完成：${String(err.message).replace(/[\r\n]+/g, ' ')}`;
-      return localText ? `${localText}\n${peerNote}` : peerNote;
+    const raw = JSON.parse(readFileSync(stateFile, 'utf8'));
+    if (raw && raw.day === today && typeof raw.complete === 'boolean' && Array.isArray(raw.alertedKeys)) {
+      return {
+        day: today,
+        complete: raw.complete,
+        alertedKeys: raw.alertedKeys.map(String),
+        completedHosts: Array.isArray(raw.completedHosts) ? raw.completedHosts.map(String) : [],
+      };
     }
-    return `路由自查读取宿主记录失败：${String(err.message).replace(/[\r\n]+/g, ' ')}`;
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      // 旧格式或损坏文件不阻断当日巡检，重置为当日未完成状态。
+    }
   }
+  return { day: today, complete: false, alertedKeys: [], completedHosts: [] };
+}
+
+function defaultDailyRouteAudit({ hours = 24, now = Date.now(), peers = [], completedHosts = [] } = {}) {
+  const dirs = cindyDirs();
+  if (!dirs.length) return { complete: true, sections: [], completedHosts };
+  const localHost = hostname().replace(/\.local$/i, '') || 'local';
+  const done = new Set(completedHosts);
+  const sections = [];
+  let complete = true;
+
+  const localKey = `local:${localHost}`;
+  if (!done.has(localKey)) {
+    try {
+      const localRes = auditDispatches({ dbDirs: dirs, hours, now, hostLabel: localHost });
+      done.add(localKey);
+      const localText = formatAuditReport(localRes);
+      if (localText) {
+        sections.push({ key: localKey, text: localText });
+      }
+    } catch (err) {
+      complete = false;
+      const msg = String(err?.message ?? err).replace(/[\r\n]+/g, ' ');
+      sections.push({
+        key: `local-error:${localHost}`,
+        text: `本机（${localHost}）路由自查读取宿主记录失败：${msg}`,
+      });
+    }
+  }
+
+  for (const host of peers) {
+    const remoteKey = `remote:${host}`;
+    if (done.has(remoteKey)) continue;
+    try {
+      const remoteRes = runRemoteAudit(host, hours);
+      done.add(remoteKey);
+      const remoteText = formatAuditReport(remoteRes);
+      if (remoteText) {
+        sections.push({ key: remoteKey, text: remoteText });
+      }
+    } catch (err) {
+      complete = false;
+      const msg = String(err?.message ?? err).replace(/[\r\n]+/g, ' ');
+      const kind = /缺少 node/.test(msg) ? 'missing-node' : 'failed';
+      sections.push({
+        key: `remote-error:${host}:${kind}`,
+        text: `远端主机（${host}）路由自查未完成：${msg}`,
+      });
+    }
+  }
+
+  return { complete, sections, completedHosts: [...done] };
+}
+
+function normalizeAuditOutcome(raw) {
+  if (!raw) return { complete: true, sections: [], completedHosts: null };
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return {
+      complete: true,
+      sections: trimmed ? [{ key: digestKey('audit', trimmed), text: trimmed }] : [],
+      completedHosts: null,
+    };
+  }
+  const complete = raw.complete !== false;
+  const sections = Array.isArray(raw.sections)
+    ? raw.sections.filter((s) => s && typeof s.text === 'string' && s.text.trim())
+    : (typeof raw.text === 'string' && raw.text.trim()
+      ? [{ key: digestKey('audit', raw.text.trim()), text: raw.text.trim() }]
+      : []);
+  const completedHosts = Array.isArray(raw.completedHosts) ? raw.completedHosts.map(String) : null;
+  return { complete, sections, completedHosts };
 }
 
 export function dailyRouteAudit(file, { running = false, now = Date.now(), runAudit, peers } = {}) {
   if (!file || running) return '';
   const today = shanghaiDay(now);
-  const stampFile = `${file}.route-audit-day`;
-  let lastDay = '';
-  try {
-    lastDay = readFileSync(stampFile, 'utf8').trim();
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
-  if (lastDay === today) return '';
+  const stateFile = `${file}.route-audit-state.json`;
+  const state = readDailyAuditState(stateFile, today);
+  if (state.complete) return '';
 
   const resolvedPeers = peers ?? (/^m4[-_]?pro/i.test(hostname()) ? ['m3max'] : []);
-  const text = (runAudit ? runAudit({ now }) : defaultDailyRouteAudit({ now, peers: resolvedPeers })) || '';
-  const tmp = `${stampFile}.tmp.${process.pid}`;
-  writeFileSync(tmp, today, { mode: 0o600 });
-  renameSync(tmp, stampFile);
-  if (!text.trim()) return '';
-  return `[巡检] 每日路由自查（${today}）\n${text.trim()}`;
+  const outcome = normalizeAuditOutcome(
+    runAudit
+      ? runAudit({ now, peers: resolvedPeers, completedHosts: state.completedHosts })
+      : defaultDailyRouteAudit({ now, peers: resolvedPeers, completedHosts: state.completedHosts }),
+  );
+
+  const alerted = new Set(state.alertedKeys);
+  const freshTexts = [];
+  for (const section of outcome.sections) {
+    const key = String(section.key || digestKey('section', section.text));
+    if (alerted.has(key)) continue;
+    alerted.add(key);
+    freshTexts.push(section.text.trim());
+  }
+
+  const nextState = {
+    day: today,
+    complete: outcome.complete,
+    alertedKeys: [...alerted],
+    completedHosts: outcome.completedHosts ?? state.completedHosts,
+  };
+  const tmp = `${stateFile}.tmp.${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(nextState), { mode: 0o600 });
+  renameSync(tmp, stateFile);
+
+  if (!freshTexts.length) return '';
+  return `[巡检] 每日路由自查（${today}）\n${freshTexts.join('\n\n')}`;
 }
 
 if (isMain(import.meta.url)) {

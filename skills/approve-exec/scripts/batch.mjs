@@ -674,6 +674,14 @@ export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead
       ...(devicePick.metrics ? { machine_metrics: devicePick.metrics } : {}),
     };
   }
+  const baseRouteForHeader = selectDispatchRoute(header.exec_kind, resolvedConfig, leadDevice).model_group;
+  const routeOverrideNote = execKind !== '视频' && route.model_group !== baseRouteForHeader
+    ? (opus && logicFailed && execKind === '逻辑'
+      ? `\n派工路由：按 brief --logic-failed 回退改走 ${route.model_group}`
+      : (kind !== undefined && declared !== header.exec_kind
+        ? `\n派工路由：按 brief --kind ${execKind} 走 ${route.model_group}`
+        : ''))
+    : '';
   return {
     ...baseOut,
     ...(devicePick.machine ? { machine: devicePick.machine } : {}),
@@ -685,7 +693,7 @@ export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead
         ? `视频分段制作 ${ref}，总单 ${rootRef}，主控 ${lead}。读子单和 film-roll、video-studio。一段一会话一 PR，先做 480P，主控取得本段确认后才升档。新片验片交 video-qc-b，旧片按原阵容。已有 PR：${openPr ?? '无'}。`
         : toOwnerMessage({ ref, title: issue.title, url: issue.html_url ?? null, lead, parent, openPr, urgent, userWords, charter, card, early: upstreams,
         summary: productSummary(card, repoDir, issue, ref, openPr ? prs[0].author ?? null : issue.user?.login),
-      }),
+      }) + routeOverrideNote,
       working_dir: repoDir,
       project_path: cleanProject,
       use_worktree: true,
@@ -750,7 +758,14 @@ export function sessionRequest({
 
 // claim / release
 
-function expectedRoutesForClaim(issue, repo, { config, expectedRoute, logicFailed = false } = {}) {
+function isGoogleLeadSession(leadSession) {
+  if (!leadSession || leadSession.harness !== 'acp') return false;
+  if (leadSession.model === 'gemini-4-neon') return true;
+  return leadSession.model === 'claude-opus-5-5'
+    && leadSession.provider_id === 'acp-plugin:_root__cindy-antigravity-acp:agy';
+}
+
+function expectedRoutesForClaim(issue, repo, { config, expectedRoute, logicFailed = false, dispatchInfo = null } = {}) {
   const resolvedConfig = loadDispatchConfig(config);
   const groups = resolvedConfig.modelGroups;
   let declaredKind = null;
@@ -760,17 +775,27 @@ function expectedRoutesForClaim(issue, repo, { config, expectedRoute, logicFaile
     declaredKind = null;
   }
   const normalized = declaredKind == null ? '混合' : normalizeExecKind(declaredKind);
+  const dispatchMsg = String(dispatchInfo?.toolItem?.message ?? '');
+  const googleLead = isGoogleLeadSession(dispatchInfo?.leadSession);
+  const briefLogicFallback = new RegExp(`按 brief --logic-failed 回退改走\\s+${groups.ui}\\b`).test(dispatchMsg);
+  const briefKindLogic = new RegExp(`按 brief --kind 逻辑 走\\s+${groups.logic}\\b`).test(dispatchMsg);
+  const briefKindUi = new RegExp(`按 brief --kind (?:界面|混合) 走\\s+${groups.ui}\\b`).test(dispatchMsg);
+
   let defaultRoutes;
   let allowedOverrides;
   if (normalized === '视频') {
     defaultRoutes = [groups.video || 'video-make'];
     allowedOverrides = new Set(defaultRoutes);
+  } else if (googleLead) {
+    // 与 brief 一致：Neon / 谷歌订阅 Opus 5.5 主控对全部非视频单固定派 praise-write-logic，禁止回退 Neon
+    defaultRoutes = [groups.logic];
+    allowedOverrides = new Set([groups.logic]);
   } else if (normalized === '逻辑') {
-    defaultRoutes = logicFailed ? [groups.ui, groups.logic] : [groups.logic];
+    const allowUiFallback = logicFailed || briefLogicFallback || briefKindUi;
+    defaultRoutes = allowUiFallback ? [groups.ui, groups.logic] : [groups.logic];
     allowedOverrides = new Set(defaultRoutes);
   } else {
-    defaultRoutes = [groups.ui];
-    // Neon / 谷歌订阅 Opus 5.5 主控的 brief 会把非视频单路由到 praise-write-logic
+    defaultRoutes = briefKindLogic ? [groups.logic] : [groups.ui];
     allowedOverrides = new Set([groups.ui, groups.logic]);
   }
   if (expectedRoute !== undefined) {
@@ -839,14 +864,26 @@ export function claim({
   let routeCheck = null;
   let note = null;
   if (shouldCheckRoute) {
-    const expectedRoutes = expectedRoutesForClaim(targetIssue, target.repo, { config, expectedRoute, logicFailed });
-    const { cindyDirs, loadRouteCatalog, verifySessionRoute } = loadRouteAudit();
+    const { cindyDirs, loadRouteCatalog, resolveSessionDispatch, verifySessionRoute } = loadRouteAudit();
     let catalog;
+    let dispatchInfo = null;
     try {
       catalog = loadRouteCatalog({
         ...(routesFile ? { routesFile } : {}),
         ...(localValuesPath ? { localValuesPath } : {}),
       });
+      dispatchInfo = resolveSessionDispatch({
+        dbDirs: dbDirs ?? cindyDirs(),
+        session: sessionStr,
+        title,
+        itemRef: ref,
+        catalog,
+      });
+    } catch (err) {
+      reject(`${err.message}；请归档刚建的会话 ${session}，再按 brief 给出的 model_group 重派`);
+    }
+    const expectedRoutes = expectedRoutesForClaim(targetIssue, target.repo, { config, expectedRoute, logicFailed, dispatchInfo });
+    try {
       routeCheck = verifySessionRoute({
         dbDirs: dbDirs ?? cindyDirs(),
         session: sessionStr,
@@ -855,6 +892,7 @@ export function claim({
         expectedRoutes,
         userOverride: parsedOverride,
         catalog,
+        dispatchInfo,
       });
     } catch (err) {
       reject(`${err.message}；请归档刚建的会话 ${session}，再按 brief 给出的 model_group 重派`);

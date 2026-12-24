@@ -677,17 +677,23 @@ function makeClaimDb(dir, {
   message = '批准执行开工：acme/app#11',
   pluginName = null,
   skipToolUse = false,
+  leadRoute = null,
 } = {}) {
   const dbDir = join(dir, 'cindy-db');
   mkdirSync(dbDir, { recursive: true });
   const db = new DatabaseSync(join(dbDir, 'cindy-test.db'));
   db.exec(`
-    CREATE TABLE sessions(id TEXT PRIMARY KEY);
+    CREATE TABLE sessions(id TEXT PRIMARY KEY, agent_kind TEXT, model TEXT, provider_id TEXT);
     CREATE TABLE messages(session_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
-    INSERT INTO sessions VALUES ('lead-1');
   `);
+  db.prepare('INSERT INTO sessions VALUES (?,?,?,?)').run(
+    'lead-1',
+    leadRoute?.harness ?? 'cc',
+    leadRoute?.model ?? 'claude-opus-5-6',
+    leadRoute?.provider_id ?? 'anthropic',
+  );
   const bare = session.includes('::') ? session.split('::')[1] : session;
-  db.prepare('INSERT OR IGNORE INTO sessions VALUES (?)').run(bare);
+  db.prepare('INSERT OR IGNORE INTO sessions VALUES (?,NULL,NULL,NULL)').run(bare);
   if (!skipToolUse) {
     const args = {
       title,
@@ -2348,5 +2354,65 @@ test('#523 SC3/SC8：claim 核对执行会话按 brief 规定路由派出，支�
     const comments = JSON.parse(readFileSync(ghPath, 'utf8'))[commentsKey(11)];
     const payload = JSON.parse(/<!-- approve-exec:event v1 (.*) -->/.exec(comments[0].body)[1]);
     assert.match(payload.note, /路由例外（用户点名）：时间 2026-12-23T11:00:00\+08:00｜原话：用 Carbon 写/);
+  }
+});
+
+test('#523 回归 P1：Neon/谷歌 Opus 5.5 主控派界面/混合单、Opus 5.6 brief --logic-failed 回退单按文档不加额外参数均可 claim', () => {
+  // 1) Neon 主控派界面单：brief 输出 praise-write-logic，直接 claim（不传 --expected-route）成功；若误派 praise-write-ui 拒绝
+  for (const leadRoute of [
+    { harness: 'acp', model: 'gemini-4-neon', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy' },
+    { harness: 'acp', model: 'claude-opus-5-5', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy' },
+  ]) {
+    const f = fixtureWithKind('界面');
+    const b = briefOf(f, {
+      leadDigest: JSON.stringify({
+        ok: true,
+        session_id: 'lead-1',
+        current_route: { harness: leadRoute.harness, model: leadRoute.model, provider_id: leadRoute.provider_id },
+      }),
+      lead: 'lead-1',
+    });
+    assert.equal(b.request.model_group, 'praise-write-logic');
+    const { dir, ghPath } = writeFixture(f);
+    const dbOk = makeClaimDb(dir, {
+      session: 'gl-ok',
+      title: b.request.title,
+      modelGroup: b.request.model_group,
+      message: b.request.message,
+      leadRoute,
+    });
+    const ok = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(11), '--session', 'gl-ok', '--title', b.request.title, '--db-dir', dbOk, '--gh-fixture', ghPath], { encoding: 'utf8' });
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(JSON.parse(ok.stdout).dispatch_route.route, 'praise-write-logic');
+
+    const { dir: dir2, ghPath: ghPath2 } = writeFixture(fixtureWithKind('界面'));
+    const dbBad = makeClaimDb(dir2, {
+      session: 'gl-bad',
+      title: b.request.title,
+      modelGroup: 'praise-write-ui',
+      message: b.request.message,
+      leadRoute,
+    });
+    const bad = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(11), '--session', 'gl-bad', '--title', b.request.title, '--db-dir', dbBad, '--gh-fixture', ghPath2], { encoding: 'utf8' });
+    assert.equal(bad.status, 2);
+    assert.match(bad.stderr, /走了错误路由 praise-write-ui.*praise-write-logic/);
+  }
+
+  // 2) Opus 5.6 逻辑单按 brief --logic-failed yes 回退到 praise-write-ui：用 brief 生成的开工消息直接 claim（无需额外传 --logic-failed）成功
+  {
+    const f = fixtureWithKind('逻辑');
+    const b = briefOf(f, { logicFailed: true });
+    assert.equal(b.request.model_group, 'praise-write-ui');
+    assert.match(b.request.message, /按 brief --logic-failed 回退改走 praise-write-ui/);
+    const { dir, ghPath } = writeFixture(f);
+    const dbDir = makeClaimDb(dir, {
+      session: 'opus-fb',
+      title: b.request.title,
+      modelGroup: b.request.model_group,
+      message: b.request.message,
+    });
+    const ok = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(11), '--session', 'opus-fb', '--title', b.request.title, '--db-dir', dbDir, '--gh-fixture', ghPath], { encoding: 'utf8' });
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(JSON.parse(ok.stdout).dispatch_route.route, 'praise-write-ui');
   }
 });

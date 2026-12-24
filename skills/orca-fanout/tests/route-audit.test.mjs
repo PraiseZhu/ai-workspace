@@ -9,10 +9,14 @@ import { fileURLToPath } from 'node:url';
 import {
   allowedReviewRoutes,
   auditDispatches,
+  buildRemoteAuditShellCommand,
   checkMissingRouteFallback,
+  deviceHasRoute,
   formatAuditReport,
+  hasMissingRouteReason,
   loadRouteCatalog,
   parseUserOverride,
+  runRemoteAudit,
 } from '../scripts/route-audit.mjs';
 import { dailyRouteAudit } from '../../build-accept/scripts/context-watch.mjs';
 
@@ -317,4 +321,167 @@ test('#523 context-watch 每日路由自查：运行中不插话，同天去重�
 
   assert.equal(dailyRouteAudit(stateFile, { running: false, now: day2, runAudit: () => { calls++; return ''; } }), '');
   assert.equal(calls, 2);
+});
+
+test('#523 回归：未定义 praise-*/video-* 路由记为漏网、deviceHasRoute 区分视频路由、跨机回退拒绝纯方法词', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'route-audit-reg-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lv = makeLocalValues(dir);
+  const catalog = loadRouteCatalog({ localValuesPath: lv });
+  const now = Date.parse('2026-12-24T08:00:00Z');
+
+  // 1) 未定义路由（含拼写错误）不得计入 routed，必须进入 leaks
+  makeDb(dir, 'cindy-typo.db', [
+    {
+      tool_use_id: 'typo-1',
+      created_at: now - 1000,
+      content: {
+        toolName: 'mcp__cindy_orca__create_worker',
+        input: { role: 'reviewer', label: 'typo', model_group: 'praise-reveiw-typo', initial_task: '审' },
+      },
+    },
+    {
+      tool_use_id: 'typo-2',
+      created_at: now - 2000,
+      content: {
+        toolName: 'mcp__cindy_orca__create_worker',
+        input: { role: 'reviewer', label: 'madeup', model_group: 'video-made-up', initial_task: '审' },
+      },
+    },
+  ]);
+  const res = auditDispatches({ dbDirs: [dir], hours: 24, now, catalog });
+  assert.equal(res.routed, 0);
+  assert.equal(res.leaks.length, 2);
+  assert.match(res.leaks[0].reason, /传入未定义路由/);
+
+  // 2) deviceHasRoute 按 video-routes.json 区分主路由与视频路由（m3max 无 video-make，m4-pro 有）
+  assert.equal(deviceHasRoute(catalog, 'm3max', 'praise-handtest'), true);
+  assert.equal(deviceHasRoute(catalog, 'm3max', 'video-make'), false);
+  assert.equal(deviceHasRoute(catalog, 'm4-pro', 'video-make'), true);
+  assert.equal(deviceHasRoute(catalog, 'praise-playstation', 'praise-handtest'), false);
+
+  // 3) 纯做法词（显式/候选/回退）没有写明目标机缺路由/不支持的原因 → 拒绝
+  for (const badMsg of [
+    '按 praise-handtest 路由显式传候选型号。',
+    '按 praise-handtest 路由回退。',
+    '跨机使用 praise-handtest 候选型号。',
+  ]) {
+    assert.equal(hasMissingRouteReason(badMsg, 'praise-handtest'), false, badMsg);
+    const fb = checkMissingRouteFallback({
+      targetDevice: PC_DEVICE_ID,
+      model: 'deepseek/deepseek-flash:discount',
+      harness: 'claude-code',
+      message: badMsg,
+    }, ['praise-handtest'], catalog);
+    assert.equal(fb.ok, false, badMsg);
+    assert.match(fb.missing.join('；'), /派发说明未写明/);
+  }
+});
+
+test('#523 回归：远端 SSH 自动查找 node（非登录环境可用），缺 node 明确报错且不与无漏网混淆', () => {
+  const cmd = buildRemoteAuditShellCommand('m3max', 24);
+  assert.match(cmd, /command -v node/);
+  assert.match(cmd, /\/opt\/homebrew\/bin\/node/);
+  assert.match(cmd, /zsh -lc/);
+  assert.match(cmd, /REMOTE_NODE_MISSING/);
+
+  // 正常路径：exec 收到的是完整探查命令而不是裸 node
+  let seenArgs = null;
+  const ok = runRemoteAudit('m3max', 24, (bin, args) => {
+    assert.equal(bin, 'ssh');
+    seenArgs = args;
+    return JSON.stringify({
+      ok: true, hours: 24, scanned: 10, routed: 10, leaks: [], allowed_fallbacks: [],
+      summary: { scanned: 10, routed: 10, leak_count: 0, allowed_fallback_count: 0, by_bucket: {} },
+    });
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(seenArgs.includes('node'), false, '不得直接传裸 node 给非登录 ssh');
+
+  // 缺 node 时抛明确错误，不返回空或 0 漏网
+  assert.throws(() => runRemoteAudit('m3max', 24, () => {
+    const err = new Error('exit 127');
+    err.status = 127;
+    err.stderr = 'REMOTE_NODE_MISSING: 远端主机缺少 node';
+    throw err;
+  }), /远端主机 m3max 缺少 node/);
+});
+
+test('#523 回归：远端巡检失败当天可重试且不每半小时重复提醒 BUILD，恢复后记完成并报新增漏网', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cw-retry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const stateFile = join(dir, 'context-watch.state');
+  const t1 = Date.parse('2026-12-24T01:00:00Z');
+  const t2 = Date.parse('2026-12-24T01:30:00Z');
+  const t3 = Date.parse('2026-12-24T02:00:00Z');
+  const t4 = Date.parse('2026-12-24T02:30:00Z');
+  let calls = 0;
+
+  // 第 1 次：本机查出漏网（记已查）+ 远端缺 node 失败 → 提醒 1 次，不标记完成
+  const r1 = dailyRouteAudit(stateFile, {
+    running: false,
+    now: t1,
+    runAudit: ({ completedHosts }) => {
+      calls += 1;
+      assert.deepEqual(completedHosts, []);
+      return {
+        complete: false,
+        completedHosts: ['local:m4-pro'],
+        sections: [
+          { key: 'local:m4-pro', text: '[路由自查] 本机发现 1 条漏网（共扫描 188 条）' },
+          { key: 'remote-error:m3max:missing-node', text: '远端主机（m3max）路由自查未完成：缺少 node' },
+        ],
+      };
+    },
+  });
+  assert.match(r1, /本机发现 1 条漏网/);
+  assert.match(r1, /缺少 node/);
+  assert.equal(calls, 1);
+
+  // 第 2 次（30 分钟后）：本机已在 completedHosts 中不再重复提醒（即便文本略有漂移也不重报），远端仍失败去重静默
+  const r2 = dailyRouteAudit(stateFile, {
+    running: false,
+    now: t2,
+    runAudit: ({ completedHosts }) => {
+      calls += 1;
+      assert.deepEqual(completedHosts, ['local:m4-pro']);
+      return {
+        complete: false,
+        completedHosts: ['local:m4-pro'],
+        sections: [
+          { key: 'local:m4-pro', text: '[路由自查] 本机发现 1 条漏网（共扫描 189 条）' },
+          { key: 'remote-error:m3max:missing-node', text: '远端主机（m3max）路由自查未完成：缺少 node' },
+        ],
+      };
+    },
+  });
+  assert.equal(r2, '', '本机已报过且远端同类失败同天不每半小时重复提醒 BUILD');
+  assert.equal(calls, 2, '远端未成功时当天必须继续重试');
+
+  // 第 3 次：远端恢复并查出漏网 → 只报远端新增漏网，并标记当天完成
+  const r3 = dailyRouteAudit(stateFile, {
+    running: false,
+    now: t3,
+    runAudit: ({ completedHosts }) => {
+      calls += 1;
+      assert.deepEqual(completedHosts, ['local:m4-pro']);
+      return {
+        complete: true,
+        completedHosts: ['local:m4-pro', 'remote:m3max'],
+        sections: [{ key: 'remote:m3max', text: '[路由自查] 近 24 小时发现 2 条未走智能路由的派工' }],
+      };
+    },
+  });
+  assert.match(r3, /发现 2 条未走智能路由/);
+  assert.doesNotMatch(r3, /本机发现 1 条漏网/);
+  assert.equal(calls, 3);
+
+  // 第 4 次：当天已完成 → 不再重跑
+  const r4 = dailyRouteAudit(stateFile, {
+    running: false,
+    now: t4,
+    runAudit: () => { calls += 1; return { complete: true, sections: [] }; },
+  });
+  assert.equal(r4, '');
+  assert.equal(calls, 3);
 });

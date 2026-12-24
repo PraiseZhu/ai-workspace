@@ -114,32 +114,37 @@ export function loadRouteCatalog({
   if (mainDoc.devices && typeof mainDoc.devices === 'object') {
     for (const [devKey, spec] of Object.entries(mainDoc.devices)) {
       if (!spec || typeof spec !== 'object') continue;
-      let routeSet;
+      let mainSpec;
       if (spec.routes === 'all') {
-        routeSet = 'all';
+        mainSpec = 'all';
       } else if (Array.isArray(spec.routes)) {
-        routeSet = new Set(spec.routes.map((x) => String(x).trim()).filter(Boolean));
+        mainSpec = new Set(spec.routes.map((x) => String(x).trim()).filter(Boolean));
       } else {
-        routeSet = new Set();
+        mainSpec = new Set();
       }
-      if (videoDevices[devKey] === 'all' && routeSet !== 'all') {
-        for (const vr of (videoDoc?.routes ?? [])) {
-          if (vr?.id) routeSet.add(vr.id);
-        }
+      let videoSpec;
+      const vEntry = videoDevices[devKey];
+      if (vEntry === 'all') {
+        videoSpec = 'all';
+      } else if (Array.isArray(vEntry)) {
+        videoSpec = new Set(vEntry.map((x) => String(x).trim()).filter(Boolean));
+      } else {
+        videoSpec = new Set();
       }
+      const routeSpec = { main: mainSpec, video: videoSpec };
       const label = spec.cindyDevice || devKey;
-      registerDeviceKey(devKey, routeSet, label);
+      registerDeviceKey(devKey, routeSpec, label);
       if (spec.cindyDevice) {
-        registerDeviceKey(spec.cindyDevice, routeSet, label);
+        registerDeviceKey(spec.cindyDevice, routeSpec, label);
         const mappedId = resolvePlaceholderDevice(cindyDevices[spec.cindyDevice], deviceIds);
-        if (mappedId) registerDeviceKey(mappedId, routeSet, label);
+        if (mappedId) registerDeviceKey(mappedId, routeSpec, label);
       }
       if (Array.isArray(spec.hostnames)) {
-        for (const h of spec.hostnames) registerDeviceKey(h, routeSet, label);
+        for (const h of spec.hostnames) registerDeviceKey(h, routeSpec, label);
       }
       const directId = deviceIds[devKey];
       if (typeof directId === 'string' && HEX64_RE.test(directId.trim())) {
-        registerDeviceKey(directId.trim().toLowerCase(), routeSet, label);
+        registerDeviceKey(directId.trim().toLowerCase(), routeSpec, label);
       }
     }
   }
@@ -171,14 +176,9 @@ export function deviceHasRoute(catalog, targetDevice, routeId) {
   if (!clean || clean === 'local') return true;
   const spec = catalog?.deviceRoutes?.get(clean);
   if (spec === undefined) return null;
-  if (spec === 'all') {
-    if (String(routeId).startsWith('video-')) {
-      // 仅 m4-pro 配了 video-*，若 m3max 等仅配了 praise-* 且 videoRoutesFile 有声明，按表判定
-      return catalog.routesById.has(routeId);
-    }
-    return true;
-  }
-  return spec.has(routeId);
+  const bucket = String(routeId).startsWith('video-') ? spec.video : spec.main;
+  if (bucket === 'all') return catalog.routesById.has(routeId);
+  return bucket.has(routeId);
 }
 
 export function modelInRouteCandidates(catalog, routeId, { model, harness = '' } = {}) {
@@ -197,7 +197,8 @@ export function modelInRouteCandidates(catalog, routeId, { model, harness = '' }
 }
 
 const ROUTE_CONTEXT_RE = /(?:路由|model_group|第\s*6\s*条|orca-model-routing-detail|praise-[a-z0-9-]+|video-[a-z0-9-]+)/i;
-const ROUTE_REASON_RE = /(?:没有|无|缺|未配置|不支持|无法使用|显式|候选|回退|remote_unsupported|跨机|跨电脑)/i;
+// 只认「缺路由/不支持/不可用」类原因词，不把「显式/候选/回退」等做法词当作原因。
+const ROUTE_MISSING_CAUSE_RE = /(?:没有|无(?![论法关])|缺(?:少|乏|失)?|未配置|未安装|不支持|不可用|无法使用|remote_unsupported)/i;
 const EXPLICIT_ROUTE_ID_RE = /\b(?:praise|video)-[a-z0-9-]+\b/gi;
 
 export function hasMissingRouteReason(text, routeId = null) {
@@ -208,7 +209,7 @@ export function hasMissingRouteReason(text, routeId = null) {
     return false;
   }
   const hasContext = ROUTE_CONTEXT_RE.test(str) || (routeId ? str.toLowerCase().includes(String(routeId).toLowerCase()) : false);
-  return hasContext && ROUTE_REASON_RE.test(str);
+  return hasContext && ROUTE_MISSING_CAUSE_RE.test(str);
 }
 
 /**
@@ -585,11 +586,29 @@ function findSessionToolUseInDb(db, { fullSession, bareSessionId, title, itemRef
     if (resultHasSession) score += 100;
     if (titleMatch) score += 40;
     if (refMatch) score += 20;
-    matches.push({ item, score, created_at: row.created_at ?? 0 });
+    matches.push({ item: { ...item, lead_session_id: row.session_id }, score, created_at: row.created_at ?? 0 });
   }
   if (!matches.length) return null;
   matches.sort((a, b) => (b.score - a.score) || (b.created_at - a.created_at));
   return matches[0].item;
+}
+
+function readSessionRouteMeta(db, sessionId) {
+  if (!sessionId) return null;
+  const cols = tableColumns(db, 'sessions');
+  if (!cols.has('id')) return null;
+  const fields = ['id'];
+  if (cols.has('agent_kind')) fields.push('agent_kind');
+  if (cols.has('model')) fields.push('model');
+  if (cols.has('provider_id')) fields.push('provider_id');
+  const row = db.prepare(`SELECT ${fields.join(', ')} FROM sessions WHERE id = ?`).get(sessionId);
+  if (!row) return null;
+  return {
+    id: row.id,
+    harness: normalizeHarness(row.agent_kind ?? ''),
+    model: normalizeModel(row.model ?? ''),
+    provider_id: typeof row.provider_id === 'string' ? row.provider_id.trim() : '',
+  };
 }
 
 function listDbFiles(dbDirs) {
@@ -606,26 +625,24 @@ function listDbFiles(dbDirs) {
 }
 
 /**
- * 核对执行会话（batch.mjs claim）的宿主派工路由记录。
+ * 只读解析宿主库中某个执行会话的派工记录与发起主控会话信息。
  */
-export function verifySessionRoute({
+export function resolveSessionDispatch({
   dbDirs = cindyDirs(),
   session,
   title = '',
   itemRef = '',
-  expectedRoutes,
-  userOverride = null,
   catalog = loadRouteCatalog(),
 }) {
-  const expectedText = expectedRoutes.join(' 或 ');
   const { device: addrDevice, sessionId: bareSessionId } = splitSessionAddress(session);
   const files = listDbFiles(dbDirs);
   if (!files.length) {
-    throw new Error(`未找到可读取的宿主会话库，按没走路由处理；应传 model_group: ${expectedText}`);
+    return { ok: false, reason: 'no_db', bareSessionId, addrDevice, toolItem: null, effectivePmr: null, leadSession: null };
   }
 
   let toolItem = null;
   let effectivePmr = null;
+  let leadSession = null;
   let nonEmptyCount = 0;
 
   for (const file of files) {
@@ -633,13 +650,16 @@ export function verifySessionRoute({
     try {
       db = new DatabaseSync(file, { readOnly: true, timeout: 0 });
     } catch (err) {
-      throw new Error(`读取宿主会话库失败（${err.message}），按没走路由处理；应传 model_group: ${expectedText}`);
+      throw new Error(`读取宿主会话库失败（${err.message}），按没走路由处理`);
     }
     try {
       if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1").get()) continue;
       nonEmptyCount += 1;
       if (!toolItem) {
         toolItem = findSessionToolUseInDb(db, { fullSession: String(session), bareSessionId, title, itemRef });
+        if (toolItem?.lead_session_id && !leadSession) {
+          leadSession = readSessionRouteMeta(db, toolItem.lead_session_id);
+        }
       }
       if (!effectivePmr) {
         const sessionExists = db.prepare('SELECT 1 FROM sessions WHERE id = ?').get(bareSessionId);
@@ -655,8 +675,33 @@ export function verifySessionRoute({
   }
 
   if (nonEmptyCount === 0 || (!toolItem && !effectivePmr)) {
-    throw new Error(`未找到执行会话 ${bareSessionId} 的宿主派工记录，按没走路由处理；必须传 model_group: ${expectedText}`);
+    return { ok: false, reason: 'missing_host_record', bareSessionId, addrDevice, toolItem: null, effectivePmr: null, leadSession };
   }
+  return { ok: true, bareSessionId, addrDevice, toolItem, effectivePmr, leadSession };
+}
+
+/**
+ * 核对执行会话（batch.mjs claim）的宿主派工路由记录。
+ */
+export function verifySessionRoute({
+  dbDirs = cindyDirs(),
+  session,
+  title = '',
+  itemRef = '',
+  expectedRoutes,
+  userOverride = null,
+  catalog = loadRouteCatalog(),
+  dispatchInfo = null,
+}) {
+  const expectedText = expectedRoutes.join(' 或 ');
+  const info = dispatchInfo ?? resolveSessionDispatch({ dbDirs, session, title, itemRef, catalog });
+  if (!info.ok) {
+    if (info.reason === 'no_db') {
+      throw new Error(`未找到可读取的宿主会话库，按没走路由处理；应传 model_group: ${expectedText}`);
+    }
+    throw new Error(`未找到执行会话 ${info.bareSessionId} 的宿主派工记录，按没走路由处理；必须传 model_group: ${expectedText}`);
+  }
+  const { toolItem, effectivePmr, addrDevice } = info;
 
   const toolGroup = toolItem?.model_group || '';
   if (toolGroup) {
@@ -761,7 +806,7 @@ export function auditDispatches({
           seenKeys.add(dedupeKey);
           scanned += 1;
 
-          if (item.model_group && (catalog.routesById.has(item.model_group) || /^(?:praise|video)-[a-z0-9-]+$/.test(item.model_group))) {
+          if (item.model_group && catalog.routesById.has(item.model_group)) {
             routed += 1;
             continue;
           }
@@ -901,19 +946,56 @@ export function formatAuditReport(result, { showAllowed = false } = {}) {
   return lines.join('\n');
 }
 
-function runRemoteAudit(host, hours, exec = execFileSync) {
+export function buildRemoteAuditShellCommand(host, hours, scriptPath = '$HOME/.claude/skills/orca-fanout/scripts/route-audit.mjs') {
   if (!REMOTE_HOST_RE.test(host)) throw new Error(`非法的远端主机别名：${host}`);
-  const raw = exec('ssh', [
-    '-o', 'ConnectTimeout=10',
-    '-o', 'BatchMode=yes',
-    host,
-    'node',
-    '$HOME/.claude/skills/orca-fanout/scripts/route-audit.mjs',
-    '--hours', String(hours),
-    '--host-label', host,
-    '--json',
-  ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000, maxBuffer: 8 << 20 });
-  const parsed = JSON.parse(raw);
+  const numHours = Number(hours);
+  if (!Number.isFinite(numHours) || numHours <= 0) throw new Error(`--hours 必须是正数，当前：${hours}`);
+  return [
+    'NODE_BIN="$(command -v node 2>/dev/null || true)"',
+    'if [ -z "$NODE_BIN" ]; then',
+    '  for p in /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node" "$HOME/.asdf/shims/node" "$HOME/.fnm/current/bin/node"; do',
+    '    if [ -x "$p" ]; then NODE_BIN="$p"; break; fi',
+    '  done',
+    'fi',
+    'if [ -z "$NODE_BIN" ]; then',
+    '  NODE_BIN="$(zsh -lc \'command -v node\' 2>/dev/null | awk \'NF{line=$0} END{print line}\')"',
+    'fi',
+    'if [ -z "$NODE_BIN" ]; then',
+    '  NODE_BIN="$(bash -lc \'command -v node\' 2>/dev/null | awk \'NF{line=$0} END{print line}\')"',
+    'fi',
+    'if [ -z "$NODE_BIN" ] || [ ! -x "$NODE_BIN" ]; then',
+    '  echo "REMOTE_NODE_MISSING: 远端主机缺少 node（非登录与登录 shell 均未找到）" >&2',
+    '  exit 127',
+    'fi',
+    `exec "$NODE_BIN" "${scriptPath}" --hours ${numHours} --host-label "${host}" --json`,
+  ].join('\n');
+}
+
+export function runRemoteAudit(host, hours, exec = execFileSync) {
+  if (!REMOTE_HOST_RE.test(host)) throw new Error(`非法的远端主机别名：${host}`);
+  const remoteCmd = buildRemoteAuditShellCommand(host, hours);
+  let raw;
+  try {
+    raw = exec('ssh', [
+      '-o', 'ConnectTimeout=10',
+      '-o', 'BatchMode=yes',
+      host,
+      remoteCmd,
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000, maxBuffer: 8 << 20 });
+  } catch (err) {
+    const stderrText = String(err?.stderr ?? '').trim();
+    if (err?.status === 127 || /REMOTE_NODE_MISSING|command not found.*node|node: not found/i.test(stderrText)) {
+      throw new Error(`远端主机 ${host} 缺少 node（非登录与登录 shell 均未找到），无法完成路由自查`);
+    }
+    const detail = stderrText ? stderrText.split(/\r?\n/).filter(Boolean).slice(-1)[0] : String(err?.message ?? 'SSH 执行失败');
+    throw new Error(`远端主机 ${host} 路由自查执行失败：${detail}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error(`远端主机 ${host} 路由自查未返回有效 JSON`);
+  }
   if (!parsed || parsed.ok !== true) throw new Error(`远端 ${host} 路由自查返回无效结果`);
   return parsed;
 }
