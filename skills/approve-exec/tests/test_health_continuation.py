@@ -342,3 +342,44 @@ class ApproveHealth(HealthMatrix, unittest.TestCase):
 class VideoHealth(HealthMatrix, unittest.TestCase):
     tick = load_tick("video-studio", "vs-tick.py")
     title = "转报视频会话异常"
+
+    def test_timeout_and_late_digest(self):
+        # #542：视频对账整批无回报单独计数，不累加单会话 misses；部分会话无回报时仍按会话计数。
+        self.watch(0)
+        for count in (1, 2, 3):
+            batch = self.state()["batch"]
+            now = count * 240
+            self.assertEqual(self.watch(now), 1)
+            fresh = self.state()
+            meta = json.loads(self.path.read_text())[self.tick.HEALTH_META_KEY]
+            self.assertNotEqual(fresh["batch"], batch)
+            self.assertTrue(fresh["awaiting"])
+            self.assertEqual((fresh["at"], fresh.get("misses", 0)), (now, 0))
+            self.assertEqual(meta["missedBatches"], count)
+            self.assertEqual(self.reply(batch, now + 1), [])
+            self.assertEqual(self.state(), fresh)
+            self.assertEqual(self.client.call.call_count, count + 1 + (count == 3))
+        self.assert_new(self.client.call.call_args_list[-2].args[1], self.title)
+        self.assertEqual(self.reply(fresh["batch"], now + 300), [])
+        self.assertEqual(self.state(), fresh)
+
+        # 部分会话有回报时，未回报的会话照常累计 misses 并拒收迟到回执。
+        self.path.unlink()
+        self.client.reset_mock()
+        other = dict(self.job, address="s2")
+        self.jobs = [self.job, other]
+        self.watch(0)
+        for count in (1, 2, 3):
+            batch = self.state()["batch"]
+            self.tick.health_reply(
+                self.directory, batch,
+                {"s2": dict(self.digest, session_id="s2", phase="running")}, (count - 1) * 240 + 1,
+            )
+            now = count * 240
+            self.assertEqual(self.watch(now), 2)
+            fresh = self.state()
+            self.assertNotEqual(fresh["batch"], batch)
+            self.assertEqual((fresh["at"], fresh["misses"]), (now, count))
+            self.assertEqual(self.reply(batch, now + 1), [])
+            self.assertEqual(self.state(), fresh)
+        self.assert_new(self.client.call.call_args_list[-2].args[1], self.title)
