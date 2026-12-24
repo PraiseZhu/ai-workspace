@@ -886,3 +886,31 @@ test('收取支持六种平台回执字段，重收不更改已登记的映射',
     }
   }
 });
+
+test('旧片升档收取从原草稿实测时长，文件变化或偏差超过一帧不追加', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const tmp = createTempEnv('legacy-collect-');
+  t.after(() => tmp.cleanup());
+  const clip = (name, size, frames) => {
+    const file = join(tmp.root,name+'.mp4');
+    const made = spawnSync('ffmpeg',['-v','error','-f','lavfi','-i','color=size='+size+':rate=24',
+      '-frames:v',String(frames),'-c:v','libx264',file],{encoding:'utf8'});
+    assert.equal(made.status,0,made.stderr);
+    return file;
+  };
+  const draft = clip('original','854x480',12);
+  appendOrderRecord(tmp.root,{type:'collect',order_id:'early',files:[{path:'original.mp4',sha256:sha256File(draft)}]});
+  for (const order_id of ['a','b']) appendOrderRecord(tmp.root,{type:'order',order_id,step:'video',phase:'upgrade',
+    resolution:'1080p',legacy:true,draft_id:'early'});
+  const collect = (id,file) => runVs(['order','collect','--film',tmp.root,'--order',id,'--file',file,'--json'],tmp.env);
+  const ledger = () => readFileSync(join(tmp.root,'orders.jsonl'));
+  const before = ledger();
+  assert.match(collect('a',clip('long','1920x1080',14)).stdout,/超过一帧/);
+  assert.deepEqual(ledger(),before);
+  const valid = clip('ok','1920x1080',13);
+  assert.equal(collect('a',valid).status,0);
+  const after = ledger();
+  writeFileSync(draft,'changed');
+  assert.match(collect('b',valid).stdout,/指纹不符/);
+  assert.deepEqual(ledger(),after);
+});
