@@ -483,7 +483,7 @@ const CHARTER_COMMENT = (over = {}) => ({ id: 500, user: { login: LOGIN }, body:
 })} -->` });
 const passEvent = (n) => ({ id: 600 + n, user: { login: LOGIN }, created_at: '2026-11-14T02:00:00Z', body: `批准执行通过 ${ref(n)} PR #7（head ${'a'.repeat(40)}）\n\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'verdict_pass', ref: ref(n), pr: 7, head: 'a'.repeat(40), at: '2026-11-14T02:00:00Z', id: 'p' })} -->` });
 const reviseEvent = (n) => ({ id: 700 + n, user: { login: LOGIN }, created_at: '2026-11-14T03:00:00Z', body: `批准执行要改 ${ref(n)} PR #7（head ${'a'.repeat(40)}）\n\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'verdict_revise', ref: ref(n), pr: 7, head: 'a'.repeat(40), at: '2026-11-14T03:00:00Z', id: 'r' })} -->` });
-const upstreamPr = { number: 7, draft: true, body: `任务 issue：${ref(11)}` };
+const upstreamPr = { user: {login: LOGIN}, head: {repo:{full_name:REPO}}, number: 7, draft: true, body: `任务 issue：${ref(11)}` };
 
 function earlyFixture({ charter = CHARTER_COMMENT(), aComments = [passEvent(11)], prs = [upstreamPr] } = {}) {
   return parentFixture({ extra: {
@@ -2040,7 +2040,7 @@ function backport({ deps = marked, buckets = ['pass'], comments = [], enabled = 
   const sha = 'b'.repeat(40);
   const fixture = earlyFixture({
     aComments: comments, charter: CHARTER_COMMENT({ early_start: enabled }),
-    prs: Array.from({ length: count }, (_, i) => ({ ...upstreamPr, number: 7 + i, head: { sha } })),
+    prs: Array.from({ length: count }, (_, i) => ({ ...upstreamPr, number: 7 + i, head: { sha, repo: {full_name:REPO} } })),
   });
   fixture[`api repos/${REPO}/issues/13`].body = childBody({ deps, target: 'release/test' });
   fixture[`api repos/${REPO}/pulls/7`] = { state: 'open', head: { sha: changed ? 'c'.repeat(40) : sha } };
@@ -2245,4 +2245,11 @@ test('#566 SC12 草稿依赖与旧写法等价', async () => {
   const { parseDeps } = await import('../scripts/lib/issue.mjs');
   const parse = text => parseDeps(text, REPO, ref(13));
   assert.deepEqual(parse('基于 #11 的草稿开工，等 #11 合入后再验收'), parse('等 #11 合进 main 再开工'));
+});
+
+test('#566 不从外部派生仓或未授权作者提前开工', () => {
+  for (const [login, full_name] of [['outsider', REPO], [LOGIN, 'fork/app']]) {
+    const prs = [{ ...upstreamPr, user: { login }, head: { repo: { full_name } } }];
+    assert.deepEqual(batchStatus({gh:ghFrom(earlyFixture({prs})),issueRef:ref(10)}).early_dispatchable, []);
+  }
 });

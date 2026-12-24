@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { mergeDependencyBlockers, readNewMivoMergeReady } from '../../approve-exec/scripts/batch.mjs';
 import { judge } from './visual-judge.mjs';
-import { decideAuthorization, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
+import { directHistoryEnd, decideAuthorization, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { deviceAliasForId, isRawAddress, parseLeadSessionRef } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { DEFAULT_OWNER, getInstallationToken, MISSING_PERMISSION } from '../../approve-exec/scripts/lib/app-token.mjs';
@@ -404,6 +404,7 @@ export function readRootRevisionGraphql(gh, ref, comments) {
   }
   const issue = gql.data?.repository?.issue;
   if (!issue) throw new Error(`${parsed.ref} GraphQL 未返回 issue`);
+  if (comments.some(c => selectCharter([c], TRUSTED_AUTHORS)?.mode === 'direct')) return { fallback: true };
   const subConn = issue.subIssues;
   if (!subConn || !Array.isArray(subConn.nodes)) {
     throw new Error(`${parsed.ref} GraphQL 未返回 subIssues`);
@@ -560,7 +561,7 @@ export function inspect(gh, ref) {
     state: report.root.issue.state,
     ready: report.ready && isOpenForAccept(report),
     revision: report.revision,
-    ...(report.buildRoot ? { prs: report.rootPrs } : {}),
+    ...(report.rootPrs ? { prs: report.rootPrs } : {}),
     children,
     unlinked_children: report.unlinkedChildren,
     sc: report.scope.items,
@@ -783,10 +784,17 @@ function runWhitelist(report, merged, eventsFor) {
 /** 已合并子 PR 事后核查：合并 head 等于 lead 最新判定（direct 为 prereview）的 head，且该 head 有审查与 e2e 通过的记录。 */
 export function auditMergedPrs(report, merged, eventsFor, gh = null) {
   const direct = selectCharter(report.comments, TRUSTED_AUTHORS)?.mode === 'direct';
-  return merged.flatMap(entry => auditMergedPrEntries({
-    merged: [entry], direct: direct || (!report.standalone && entry.item === report.root?.ref &&
-      report.comments.some(c => selectCharter([c], TRUSTED_AUTHORS)?.mode === 'direct')), eventsFor, gh,
-  }));
+  const end = directHistoryEnd(report.comments, TRUSTED_AUTHORS);
+  return merged.flatMap(entry => {
+    const rootEntry = report.root?.ref?.toLowerCase() === entry.item.toLowerCase();
+    let pull = entry.pull;
+    if (rootEntry && end && !pull && gh) {
+      const { repo, number } = parseIssueRef(entry.ref);
+      pull = gh(['api', `repos/${repo}/pulls/${number}`]);
+    }
+    const historical = Boolean(rootEntry && end && Date.parse(pull?.merged_at) < end);
+    return auditMergedPrEntries({ merged: [{...entry, pull}], direct: direct || historical, eventsFor, gh });
+  });
 }
 
 function auditOverrides(input, audit) {

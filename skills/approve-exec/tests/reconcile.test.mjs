@@ -3423,6 +3423,8 @@ test('#566 对账在回补检查尚未完成时也生成绑定当前提交的草
   const { childBody } = await import('./fixtures/issues/build.mjs');
   const fixture = searchFixture();
   const upstream = fixture[`api repos/${R}/pulls/5`];
+  upstream.user = {login:'lead-account'};
+  upstream.head.repo = {full_name:R};
   fixture[`api repos/${R}/issues/10/sub_issues?per_page=100`].push(listedIssue(R, 12, {
     body: childBody({ target: 'release/test', deps: '等 #11 合进 main 再开工（回补：#11 检查通过即可先开 Draft）' }),
   }));

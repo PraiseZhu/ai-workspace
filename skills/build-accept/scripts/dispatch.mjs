@@ -1319,6 +1319,7 @@ export function runDispatch({
       extracted = extractScopesAndDepsFromRoot(root, children);
     } catch (error) {
       depLookupFailedByRef[cand.ref] = `读取候选范围/依赖失败：${error?.message ?? String(error)}`;
+      if (selection.takeovers.includes(cand) || takeovers.has(cand.ref.toLowerCase())) return null;
       return cand;
     }
     const { ref, repo, title, priority, createdAt } = cand;

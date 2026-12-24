@@ -276,7 +276,11 @@ export function selectOpenTaskPrs(gh, repo) {
     for (const pr of batch) {
       for (const line of String(pr.body ?? '').split('\n')) {
         const m = /^任务 issue：(\S+#\d+)$/.exec(line.trim());
-        if (m) (byRef[m[1]] ??= []).push({ number: pr.number, ...(pr.head?.sha ? { head: pr.head.sha } : {}), draft: pr.draft === true, ...(pr.user ? { author: pr.user.login } : {}) });
+        if (m) {
+          const taskPr = { number: pr.number, ...(pr.head?.sha ? { head: pr.head.sha } : {}), draft: pr.draft === true, ...(pr.user ? { author: pr.user.login } : {}) };
+          Object.defineProperty(taskPr, 'sourceRepo', { value: pr.head?.repo?.full_name });
+          (byRef[m[1]] ??= []).push(taskPr);
+        }
       }
     }
     if (batch.length < 100) return byRef;
@@ -297,7 +301,8 @@ export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
     const { repo } = parseIssueRef(dep);
     const prs = openPrsFor(repo)[dep] ?? [];
     if (prs.length !== 1) return null;
-    const { number: pr, head } = prs[0];
+    const { number: pr, head, author, sourceRepo } = prs[0];
+    if (!author || !authorAllowed(author, login) || sourceRepo?.toLowerCase() !== repo.toLowerCase()) return null;
     if (item.backports?.includes(dep)) {
       if (!/^[a-f0-9]{40}$/i.test(head ?? '')) return null;
       try {

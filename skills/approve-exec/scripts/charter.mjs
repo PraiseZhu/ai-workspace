@@ -195,6 +195,18 @@ export function selectCharter(comments, login, options = {}) {
 }
 
 /** PR 目标分支是否在章程授权自动交合并请求的范围里。 */
+// 只沿用从直派转为 Lead 前已合入的历史。后续新 PR 必须有 Lead 判定。
+export function directHistoryEnd(comments, authors) {
+  let direct = false;
+  for (const c of [...comments].sort((a,b) => a.id - b.id)) {
+    const charter = selectCharter([c], authors);
+    if (!charter) continue;
+    if (direct && charter.mode === 'lead') return Date.parse(c.created_at);
+    direct = charter.mode === 'direct';
+  }
+  return null;
+}
+
 export function baseAllowed(charter, base) {
   if (!charter?.merge?.auto_request) return false;
   return charter.merge.bases.some((b) => (b === 'integration/*' ? /^integration\/[^/]+$/.test(String(base)) : b === base));

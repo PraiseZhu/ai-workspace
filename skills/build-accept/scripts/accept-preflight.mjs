@@ -250,7 +250,8 @@ export function runAcceptPreflight({
   const standalone = inspectData.standalone === true;
   const tasks = standalone
     ? [{ ref: inspectData.root, state: inspectData.state, reason: null, prs: inspectData.prs ?? [] }]
-    : (inspectData.children ?? []);
+    : [...(inspectData.children ?? []), ...(inspectData.prs?.length
+      ? [{ ref: inspectData.root, state: 'closed', reason: null, prs: inspectData.prs }] : [])];
 
   const reposSet = new Set([parsedRoot.repo]);
   const mergedPrs = [];
@@ -354,7 +355,7 @@ export function runAcceptPreflight({
   }
 
   const auditProblems = auditMergedPrs(
-    { comments: rootComments },
+    { comments: rootComments, root: parsedRoot, standalone },
     mergedPrs,
     eventsFor,
     roGh,
