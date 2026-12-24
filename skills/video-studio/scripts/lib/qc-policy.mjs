@@ -997,3 +997,42 @@ export function evaluateHandCorrection({
     },
   };
 }
+
+// 仅选择答卷，保留原有同型号裁定与考试门禁。
+export function validateVoidRuling({ dir, spec, shotId, attempt, packId, records, digests }) {
+  function reject(reason) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOID_RULING_INVALID', reason);
+  }
+  function verify(file, hash, label) {
+    const path = resolveSafeFilmFile(dir, file, label);
+    if (!path.ok) reject(path.reason);
+    if (sha256File(path.abs) !== hash) reject(label + '指纹不符');
+    return path;
+  }
+  const ruling = verify(spec.file, spec.sha256, '作废裁定');
+  const doc = JSON.parse(readFileSync(ruling.abs, 'utf8'));
+  if (doc?.schema !== 1 || doc.shot !== shotId || doc.attempt !== attempt || doc.pack_id !== packId ||
+      typeof doc.reason !== 'string' || !doc.reason.trim()) reject('作废裁定与当前镜头、轮次或题包不符，或缺少原因');
+  const evidence = verify(doc.evidence_file, doc.evidence_sha256, '作废依据');
+  const valid = records.filter(r => r.valid);
+  const sessions = valid.map(recordSessionId);
+  const make = digests?.make?.session_id;
+  const lead = digests?.lead?.session_id;
+  if (valid.length !== 3 || valid.some(r => r.route !== 'video-qc-b') ||
+      [make, lead, ...sessions].some(id => typeof id !== 'string' || !id.trim() || id !== id.trim()) ||
+      new Set([make, lead, ...sessions]).size !== 5 || doc.lead_session_id !== lead) reject('需要独立的制作、主控和三个验片会话');
+  for (const r of valid) {
+    if (r.crew?.make?.session_id !== make || (r.crew.lead && r.crew.lead.session_id !== lead)) reject('制作或主控与登记不符');
+    verify(`qc/${shotId}/v${attempt}/${r.file}`, r.sha256, '登记答卷');
+  }
+  const target = valid.find(r => recordSessionId(r) === doc.session_id && r.sha256 === doc.vision_sha256);
+  if (!target) reject('作废答卷与登记不符');
+  const { dA, dB } = extractTwoQcDigests(digests);
+  const kept = valid.filter(r => r !== target);
+  if (!kept.every(r => [dA?.session_id, dB?.session_id].includes(recordSessionId(r)))) reject('保留卷与验片回执不符');
+  return { target, kept, audit: {
+    file: target.file, session_id: doc.session_id, vision_sha256: target.sha256, reason: doc.reason,
+    lead_session_id: lead, ruling_file: ruling.rel, ruling_sha256: spec.sha256,
+    evidence_file: evidence.rel, evidence_sha256: doc.evidence_sha256,
+  } };
+}

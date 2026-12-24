@@ -1695,3 +1695,68 @@ test('#534 SC3：程序检查仅报 event 且已校准时手部更正成立但�
   assert.equal(missingRep.result, 'fail', '缺失 program.json 必须拒收手部更正');
   assert.equal(missingRep.hand_corrections, undefined);
 });
+
+for (const [target, other] of [[1], [0], [2], [1, 0]]) {
+test(`作废第 ${target + 1} 份，剩余卷报缺陷为 ${other !== undefined}，拒收时保留报告`, (t) => {
+  const ctx = makeSandbox();
+  t.after(ctx.cleanup);
+  ctx.writeTrust(TRUST_MUSE);
+  ctx.writeProgram('S07');
+  ctx.writePolicy({ schema: 1, dual_qc_shots: ['S07'], same_model_arbiter_shots: ['S07'], hand_correction_shots: [] });
+  ctx.runOk('qc', 'pack', '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe');
+  const key = readJson(keyPath(ctx.e.libDir, 'synth-film', 'S07', 1));
+  const make = receipt('maker', 'acp', 'gemini-4-neon');
+  const lead = receipt('leader', 'cc', 'claude-opus-5-6');
+  const seats = [1, 2, 3, 4].map(i => receipt('reader-' + i, 'pi', MUSE));
+  const dir = join(ctx.e.filmDir, 'qc/S07/v1');
+  function add(i) {
+    const v = perfectVision(key);
+    if (i === target || i === other) {
+      const item = v.items.find(x => x.id !== key.canary.item_id);
+      item.pass = false;
+      item.defects = [{ type: 'grain', where: item.id, note: '颗粒' }];
+    }
+    const r = ctx.recordVisionCli('S07', 1, v, { model: MUSE, route: 'video-qc-b', digestsFile: ctx.writeDigests({ make, qc_b: seats[i] }) });
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+  }
+  add(0);
+  add(1);
+  if (target === 2) add(2);
+  const evidence = ctx.writeFilmJsonFile('qc/check.json', { checked: true });
+  const doc = { schema: 1, shot: 'S07', attempt: 1, pack_id: key.pack_id, session_id: seats[target].session_id,
+    vision_sha256: sha256File(join(dir, `vision-${target + 1}.json`)), reason: '复核未见颗粒', lead_session_id: lead.session_id,
+    evidence_file: evidence.rel, evidence_sha256: evidence.sha256 };
+  const arb = ctx.writeArbiter('S07', 1, { schema: 1, shot: 'S07', attempt: 1, pack_id: key.pack_id, verdict: 'pass', reason: '复核通过' });
+  const args = ['qc', 'report', '--shot', 'S07', '--attempt', '1', '--arbiter', arb.rel, '--arbiter-sha256', arb.sha256,
+    '--digests', ctx.writeDigests({ make, lead, qc_b: seats.slice(0, 3).filter((_, i) => i !== target) })];
+  function flags(change = {}) {
+    const f = ctx.writeFilmJsonFile('qc/void.json', { ...doc, ...change });
+    return ['--void-ruling', f.rel, '--void-ruling-sha256', f.sha256];
+  }
+  function reject(options) {
+    const report = join(dir, 'report.json');
+    const before = sha256File(report);
+    const r = ctx.run(...args, ...options);
+    assert.notEqual(r.status, 0, options.join(' '));
+    assert.equal(sha256File(report), before);
+  }
+  if (target !== 2) {
+    reject(flags());
+    add(2);
+  }
+  reject(flags().slice(0, 2));
+  reject(flags().slice(2));
+  reject([...flags().slice(0, 3), '0'.repeat(64)]);
+  for (const change of [{ shot: 'S06' }, { pack_id: 'other' }, { session_id: 'unregistered' }, { vision_sha256: evidence.sha256 },
+    { lead_session_id: 'maker' }, { lead_session_id: 'reader-2' }, { evidence_file: 'missing' }, { evidence_sha256: doc.vision_sha256 }]) reject(flags(change));
+  if (target === 1) assert.equal(ctx.runOk(...args).result, 'fail');
+  const result = ctx.runOk(...args, ...flags());
+  assert.equal(result.result, other === undefined ? 'pass' : 'fail');
+  assert.equal(result.voided.original_defects[0].note, '颗粒');
+  assert.equal(result.voided.evidence_sha256, evidence.sha256);
+  assert.deepEqual(result.vision.map(x => x.selected), [0, 1, 2].map(i => i !== target));
+  reject(flags());
+  add(3);
+  reject(flags());
+});
+}
