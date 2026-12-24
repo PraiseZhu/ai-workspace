@@ -514,11 +514,12 @@ export function verifyWorkerRoute({ db, worker, role, expectedRoutes, exactRoute
 function workerReport(db, id, role, head, receipts, routeContext) {
   const workerCols = new Set(db.prepare('PRAGMA table_info(orca_workers)').all().map((c) => c.name))
   const extraSelect = [
+    workerCols.has('remote_session_id') ? 'w.remote_session_id' : 'NULL AS remote_session_id',
     workerCols.has('label') ? 'w.label' : 'NULL AS label',
     workerCols.has('execution_device_id') ? 'w.execution_device_id' : 'NULL AS execution_device_id',
     workerCols.has('created_at') ? 'w.created_at' : 'NULL AS created_at',
   ].join(', ')
-  const worker = db.prepare(`SELECT w.id, w.role, w.status, w.session_id, w.remote_session_id, ${extraSelect}, t.lead_session_id
+  const worker = db.prepare(`SELECT w.id, w.role, w.status, w.session_id, ${extraSelect}, t.lead_session_id
     FROM orca_workers w JOIN orca_teams t ON t.id=w.team_id
     JOIN sessions lead ON lead.id=t.lead_session_id WHERE w.id=?`).get(id)
   if (!worker) return null
