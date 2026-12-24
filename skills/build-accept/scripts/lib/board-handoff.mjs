@@ -1,0 +1,98 @@
+// 建单后调用 board-handoff.mjs owner/repo#N。仅在有 message 时交给 BUILD，
+// 按宿主回执再调用同一命令 --receipt delivered|unknown。夜间只做内部交接。
+import { isMain, parseArgs } from '../../../approve-exec/scripts/lib/common.mjs';
+import { authorAllowed, ghAuthors, readIssueComments } from '../../../approve-exec/scripts/lib/github.mjs';
+import { declaredParent, parseIssueRef } from '../../../approve-exec/scripts/lib/issue.mjs';
+import { read as readCharter } from '../../../approve-exec/scripts/charter.mjs';
+import { OWNER, syncBoardIssue } from '../board-sync.mjs';
+import { isAssignedToOthers } from './board-fields.mjs';
+import { checkDispatchAuthorization, defaultGhFactory, isAllowedRepo, isChildBoardItem, runDispatch } from '../dispatch.mjs';
+
+const prefix = '看板交接 · ';
+const cooldown = 24 * 3600_000;
+
+// 不接受调用方传入的作者、标签、正文或授权。非本人开单须由本人在最后编辑后明确点名。
+export function approvedSource(item, ref, comments) {
+  const edited = Date.parse(item.lastEditedAt ?? item.createdAt);
+  const decision = comments.filter(c => c.user?.login?.toLowerCase() === OWNER.toLowerCase()
+    && [`批准执行 ${ref}`, `撤回批准执行 ${ref}`].includes(c.body)).at(-1);
+  return decision?.body === `批准执行 ${ref}` && Date.parse(decision.created_at) > edited;
+}
+
+// GitHub 评论按创建顺序读取。并发方都必须回读自己的记录，只有首条记录的写入方可投递。
+// 先留痕再发送。即使发送方崩溃或回执丢失，后续也只能发对账请求。
+export function reserve({gh, repo, number, receipt, now = Date.now()}) {
+  const trusted = ghAuthors(gh);
+  const events = () => readIssueComments(gh,repo,number).filter(c =>
+    authorAllowed(c.user,trusted) && c.body?.startsWith(prefix));
+  const post = state => {
+    const body = prefix + state;
+    const c = gh(['api','-X','POST',`repos/${repo}/issues/${number}/comments`,'-f',`body=${body}`]);
+    if (!c?.id || c.body !== body || !authorAllowed(c.user,trusted)) throw new Error('无法核实交接记录');
+    return c.id;
+  };
+  const history = events();
+  const claim = history.find(c => c.body === prefix + '待投递');
+  const delivered = history.find(c => c.body === prefix + '已投递');
+  if (receipt) {
+    if (!claim || !['unknown','delivered'].includes(receipt)) throw new Error('交接回执无效');
+    if (delivered) return 'delivered';
+    const state = receipt === 'delivered' ? '已投递' : '送达待核';
+    if (history.at(-1)?.body !== prefix + state) post(state);
+    return receipt;
+  }
+  const last = history.at(-1);
+  if (claim && (delivered || last.body !== prefix + '送达待核')
+      && !(now - Date.parse(last.created_at) >= cooldown)) return delivered ? 'delivered' : 'pending';
+  const action = claim ? `仅对账 ${last.id}` : '待投递';
+  const id = post(action);
+  const after = events();
+  if (!after.some(c => c.id === id)) throw new Error('交接写入尚未回读');
+  if (after.find(c => c.body === prefix + action)?.id !== id) return 'pending';
+  return claim ? 'reconcile' : 'send';
+}
+
+export function handoff(raw, {
+  receipt, scheduled = false, sync = syncBoardIssue, plan = runDispatch,
+  ghForOwner = defaultGhFactory(), charter = readCharter, now,
+} = {}) {
+  const parsed = parseIssueRef(raw);
+  const {repo,ref,number} = parsed;
+  const gh = ghForOwner(repo.split('/')[0]);
+  if (receipt) return {ref,status:reserve({...parsed,gh,receipt})};
+  const item = sync(parsed);
+  const result = {ref, status:'registered', archived:item.archived, parent:item.parent};
+  if (item.archived || item.state !== 'OPEN' || !isAllowedRepo(repo) || isChildBoardItem(item)
+      || declaredParent(item.body,repo) || item.labels.some(l => l.toLowerCase() === 'hold')
+      || isAssignedToOthers(item.assignees,OWNER)) return result;
+  const owner = item.author?.toLowerCase() === OWNER.toLowerCase();
+  if (!owner && !approvedSource(item,ref,readIssueComments(gh,repo,number))) return result;
+  if (checkDispatchAuthorization(item.body)?.revoked) return result;
+  const current = charter({gh,rootRef:ref});
+  if (!current?.ok || !Object.hasOwn(current,'charter')) throw new Error('无法核实归属');
+  if (current.charter) return {...result,status:'accepted'};
+  let message;
+  if (!scheduled) {
+    const report = plan({handoffItem:item,ghForOwner,verifySource: candidate => candidate === item});
+    const match = x => x.ref.toLowerCase() === ref.toLowerCase();
+    const next = report.toDispatch.find(match);
+    if (!next) return {...result, reason:report.excluded.find(match)?.reason ??
+      (report.takeovers.some(match) ? 'existing_work' : 'queued')};
+    message = owner ? next.message : `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
+  }
+  const status = reserve({...parsed,gh,now});
+  if (status === 'reconcile') message = `请接管 ${ref}。仅核实原投递、授权与归属，禁止重复派单。`;
+  if (!['send','reconcile'].includes(status)) return {...result,status};
+  return {...result,status,target:'BUILD',message};
+}
+
+if (isMain(import.meta.url)) {
+  try {
+    const args = parseArgs(process.argv.slice(2));
+    if (args._.length !== 1) throw new Error('需要一个 issue 引用');
+    console.log(JSON.stringify(handoff(args._[0], {receipt:args.receipt,scheduled:args.scheduled === true})));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

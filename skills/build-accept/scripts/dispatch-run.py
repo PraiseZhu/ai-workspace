@@ -489,6 +489,18 @@ def dispatch_payload(item, message, target, values):
     return dict(target_session_id=session, message=message)
 
 
+def board_handoff(ref, receipt=None, runner=subprocess.run):
+    cmd = ["node", str(SCRIPTS_DIR / "lib" / "board-handoff.mjs"), ref]
+    cmd += ["--receipt", receipt] if receipt else ["--scheduled"]
+    result = runner(cmd, capture_output=True, text=True, timeout=120, env=build_env())
+    if result.returncode != 0:
+        raise DispatchRunError("根单交接核实失败")
+    record = json.loads(result.stdout)
+    if record.get("ref") != ref or not record.get("status"):
+        raise DispatchRunError("根单交接回执无效")
+    return record
+
+
 def run_once(
     *,
     client: Any,
@@ -590,6 +602,17 @@ def run_once(
                 if time.time() - pending[key] < DEDUPE_WINDOW_SEC:
                     continue
                 message = f"请接管 {ref}。上次投递结果未知，先对账，禁止重复派单。"
+            shared = item.get("boardHandoff")
+            if shared:
+                try:
+                    claim = board_handoff(ref, runner=runner)
+                    if claim["status"] == "reconcile":
+                        message = claim["message"]
+                    elif claim["status"] != "send":
+                        continue
+                except Exception as exc:
+                    failed.append({"ref": ref, "error": str(exc)})
+                    continue
             pending[key] = 0
             save_pending()
             try:
@@ -605,6 +628,12 @@ def run_once(
                     save_pending()
                 failed.append({"ref": ref, "error": "投递未确认，待对账"})
                 continue
+            if shared:
+                try:
+                    board_handoff(ref, "delivered", runner)
+                except Exception as exc:
+                    failed.append({"ref": ref, "error": str(exc)})
+                    continue
             dispatched.append(ref)
             mark_dispatched_refs([ref], state_dir_path=sdir)
             del pending[key]

@@ -227,6 +227,29 @@ class TakeoverTest(unittest.TestCase):
             with self.assertRaises(mod.DispatchRunError):
                 mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp))
 
+    def test_scheduled_scan_respects_immediate_claim(self):
+        mod = load_module()
+        mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
+        ref = "example/project#1"
+        item = {"ref": ref, "message": "首次派发", "boardHandoff": True}
+        mod.run_dispatch_script = lambda **kw: {"toDispatch": [item]}
+        calls = []
+        replies = iter([{"status": "pending"}, {"status": "reconcile", "message": "仅对账"},
+                        {"status": "delivered"}])
+
+        def runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"ref": ref, **next(replies)}))
+
+        class Client:
+            def call(self, name, payload):
+                calls.append(payload["message"])
+                return {"ok": True}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for _ in range(2):
+                mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp), runner=runner)
+        self.assertEqual(calls, ["仅对账"])
+
     def test_unknown_receipt_only_reconciles_once(self):
         mod = load_module()
         mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
