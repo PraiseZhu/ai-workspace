@@ -935,6 +935,25 @@ class InboxTests(unittest.TestCase):
             self.assertIn("正常大小看", msg)
             self.assertIn("裁定文件", msg)
             self.assertIn("撤回", msg)
+            self.assertIn("如果这条其实是要名额、改范围、放行或报故障，在首行写明后重发，不会再退", msg)
+            # 按退回文案第 6 条在首行写明后重发，真实分类器与对账步骤均会留给 BUILD、不再退回
+            import subprocess
+            inbox_script = SKILL_ROOT.parent / "build-accept/scripts/inbox.mjs"
+            for prefix in ("要名额", "改范围", "放行", "报故障"):
+                resent = f"{prefix}：S03 首帧有一只手，请 BUILD 看原图定是不是小指。"
+                out = subprocess.run(
+                    ["node", str(inbox_script)],
+                    input=json.dumps(dict(source="session", sender="here::lead", text=resent, films=[film])),
+                    text=True, capture_output=True, check=True,
+                )
+                self.assertEqual(json.loads(out.stdout)["category"], "build", prefix)
+                plan_resent = vs_tick.inbox_step(
+                    root,
+                    dict(build="here::build", films=[film],
+                         queue=[dict(id=f"resent-{prefix}", source="session", sender="here::lead", at=120, ref="demo", text=resent)]),
+                    150,
+                )
+                self.assertEqual(plan_resent["actions"], [], prefix)
             raw_state = (root / "inbox.json").read_text()
             self.assertNotIn("左手小指", raw_state)
             state = json.loads(raw_state)

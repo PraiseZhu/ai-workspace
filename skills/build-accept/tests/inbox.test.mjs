@@ -323,6 +323,38 @@ test('SC1 2026-12-24 脱敏主控来信样本：单只手全退主控，六类�
   assert.equal(classify({ source: 'session', sender: 'unknown::other', text: singleHand }, films), 'build');
   // 未写明影响范围或名额时，即使写「复看后仍说不清」也应退回主控按正常大小定
   assert.equal(fromLead('S03 首帧有一只手，复看后仍说不清，请你看原图定是不是左手。'), 'return');
+
+  // BUILD 第 1 次验收退回的 8 句回归用例（6 句绝不能误退的名额/预算/范围/多出多花 + 2 句 BUILD 后带空格应退回）
+  const buildAcceptanceMustStay = [
+    '请您看原图定这只手算不算画短；要改的话名额不够。',
+    '请您看原图定这只手算不算画短；要改就超预算了。',
+    '请您看原图定这只手算不算画短，另外要改一下范围文件。',
+    '请您看原图定这只手算不算画短；如果算，还要给我两张图的名额。',
+    '请您看原图定这只手算不算画短；如果算，要多花一条视频。',
+    '左手画坏了，请您定：能否多出两张图把左手重画。',
+    '请您看原图定这只手算不算画短；要改就超支了。',
+    '请您看原图定这只手算不算画短；要改的话额度不够。',
+    '请您看原图定这只手算不算画短；如果算，需要多要 3 秒镜头。',
+    '请您看原图定这只手算不算画短；如果算，再给我 2 张图。',
+  ];
+  for (const sample of buildAcceptanceMustStay) {
+    assert.equal(fromLead(sample), 'build', sample);
+  }
+  const buildAcceptanceMustReturn = [
+    '请 BUILD 看原图定是不是小指',
+    '请 BUILD 判断是不是小指',
+  ];
+  for (const sample of buildAcceptanceMustReturn) {
+    assert.equal(fromLead(sample), 'return', sample);
+  }
+  // 退回文案承诺的首行标明重发口令（要名额/改范围/放行/报故障）必须留给 BUILD
+  for (const prefix of ['要名额', '改范围', '放行', '报故障']) {
+    assert.equal(
+      fromLead(`${prefix}\nS03 首帧有一只手，请 BUILD 看原图定是不是小指。`),
+      'build',
+      `首行 ${prefix} 重发应留给 BUILD`,
+    );
+  }
 });
 
 test('跨片兼任主控与制作时：未点名主控片保转发，点名主控片才退回且 ref 绝不指向错片', () => {
