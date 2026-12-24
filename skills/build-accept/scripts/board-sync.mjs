@@ -227,9 +227,11 @@ import { videoHeader } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 // 不接受调用方传入的作者、标签、正文或授权。非本人开单须由本人在最后编辑后明确点名。
 export function approvedSource(item, ref, comments, owner = OWNER) {
   const edited = Date.parse(item.lastEditedAt ?? item.createdAt);
+  const approval = '批准执行 ' + ref.toLowerCase();
+  const normalized = c => String(c?.body ?? '').trim().toLowerCase();
   const decision = comments.filter(c => c.user?.login?.toLowerCase() === owner.toLowerCase()
-    && [`批准执行 ${ref}`, `撤回批准执行 ${ref}`].includes(c.body)).at(-1);
-  return decision?.body === `批准执行 ${ref}` && Date.parse(decision.created_at) > edited;
+    && [approval, '撤回' + approval].includes(normalized(c))).at(-1);
+  return normalized(decision) === approval && Date.parse(decision.created_at) > edited;
 }
 
 export function mapProjectItemNode(n) {

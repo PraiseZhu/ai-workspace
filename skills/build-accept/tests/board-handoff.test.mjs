@@ -127,3 +127,22 @@ test('来源读取故障只拦当前单，挂起或已指派的条目不查询�
   assert.deepEqual(result.excluded.map(x => x.reason),['source_check_failed','hold_label','assigned_to_others']);
   assert.deepEqual(result.candidates.map(x => x.ref),['PraiseZhu/example#10']);
 });
+
+test('本人撤回带尾换行或仓名大小写变化均使旧授权失效',()=>{
+  for (const suffix of [ref+'\n',ref.toUpperCase()]) {
+    const {run,comments} = fixture({author:'bot'});
+    const decision={user:{login:'PraiseZhu'},created_at:'2026-02-01T00:00:00Z'};
+    comments.push({...decision,body:'批准执行 '+ref},{...decision,body:'撤回批准执行 '+suffix});
+    assert.equal(run().status,'registered');
+  }
+});
+
+test('前次已投递不能代替新一轮对账的未知结果',()=>{
+  const {run}=fixture();
+  run();
+  run({receipt:'delivered'});
+  assert.equal(run({now:Date.now()+25*3600000}).status,'reconcile');
+  assert.equal(run({receipt:'unknown'}).status,'unknown');
+  assert.equal(run().status,'pending');
+  assert.equal(run({receipt:'delivered'}).status,'delivered');
+});

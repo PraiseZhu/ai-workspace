@@ -35,7 +35,7 @@ export function reserve({gh, repo, number, receipt = undefined, now = Date.now()
     return [prefix + '已投递', prefix + '送达待核'].includes(c.body);
   });
   const claim = history.find(c => c.body === prefix + '待投递');
-  const delivered = history.find(c => c.body === prefix + '已投递');
+  const delivered = history.at(-1)?.body === prefix + '已投递';
   if (receipt) {
     if (!claim || !['unknown','delivered'].includes(receipt)) throw new Error('交接回执无效');
     if (delivered) return 'delivered';
