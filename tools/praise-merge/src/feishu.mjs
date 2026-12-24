@@ -106,14 +106,18 @@ export function toCiRedText({ type, repo, branch, head, reason = '', cause, owne
 }
 
 // 车道暂停超时事件（lane_pause_reminder，#64）→ 飞书正文（复用 Mivo 机器人发给用户）。
-export function toPauseReminderText({ repo, reason = '', since = '', prs = [] }, { footer = '（同一提交暂停超过 30 分钟仅提醒一次；合并伙伴自动通知，在这里回复没人收得到）' } = {}) {
-  const waiting = prs.length ? prs.map((n) => `#${n}`).join('、') : '无'
+export function toPauseReminderText({ repo, reason = '', since = '', prs = [], mainRed = false }) {
+  const failed = mainRed || /(?:^|[=/ ])(failure|timed_out|action_required|startup_failure)\b/.test(reason)
+  const pending = /\b(in_progress|queued|waiting|pending|requested)\b/.test(reason)
+  const why = failed ? 'main 的检查没通过' : pending ? 'main 的检查还没跑完' : '读不到 main 的检查结果'
+  const time = Date.parse(since)
+  const start = Number.isFinite(time)
+    ? `从 ${new Date(time).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(5, 16)} 开始停的，`
+    : ''
   return [
-    `合并车道暂停超时：${repo}`,
-    `暂停原因：${reason}`,
-    `开始时间：${since}`,
-    `等待中的 PR：${waiting}`,
-    `查看：https://github.com/${repo}/actions?query=branch%3Amain`,
-    footer,
+    `Mivo 插件（${repo.split('/').at(-1)}）的自动合并停了 30 多分钟：${why}。`,
+    prs.length ? `在等的 PR：${prs.map((n) => `#${n}`).join('、')}` : '现在没有 PR 在等',
+    start + (failed ? '修好并全过后会自动继续。' : '检查全过后会自动继续，不用你操作。'),
+    `看详情：https://github.com/${repo}/actions?query=branch%3Amain`,
   ].join('\n')
 }

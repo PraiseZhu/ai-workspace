@@ -560,7 +560,7 @@ test('#80 SC4 main 红暂停时：praisebuild[bot] 打的 main-fix PR 放行并�
 
 // SC5：群播报正文
 
-test('#80 SC5 main_ci_red 群播报正文含请大家先别手动合并 PR 与原因稍后在这条下面补上两句', () => {
+test('#80 SC5 main_ci_red 群播报正文含先别往里合 PR 与原因查清后会在这条下面补充两句', () => {
   const b = toGroupBroadcast({
     type: 'main_ci_red',
     repo: MIVO,
@@ -569,8 +569,8 @@ test('#80 SC5 main_ci_red 群播报正文含请大家先别手动合并 PR 与�
     reason: 'main fdb209bc install-and-lint=failure',
     cause: { sha: ONE_FAILED.run.head_sha, pr: 120, author: 'alice', certain: true },
   }, { groupId: GROUP_CFG.group_id, name: GROUP_CFG.name, mentions: GROUP_CFG.mentions })
-  assert.ok(b.text.includes('请大家先别手动合并 PR'))
-  assert.ok(b.text.includes('原因稍后在这条下面补上'))
+  assert.ok(b.text.includes('先别往里合 PR'))
+  assert.ok(b.text.includes('原因查清后会在这条下面补充'))
   assert.deepEqual(b.mentionActorIds, [GROUP_CFG.mentions.alice])
 })
 
@@ -676,7 +676,7 @@ test('#80 文档：docs/operations.md 写明提前判红、叫醒 BUILD、nightl
     '`main-fix` 放行',
     'main_not_checked',
     '--replay-red',
-    '请大家先别手动合并 PR',
+    '先别往里合 PR',
   ]) {
     assert.ok(ops.includes(phrase), `docs/operations.md 缺少：${phrase}`)
   }

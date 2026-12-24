@@ -103,8 +103,6 @@ export default {
     const pause = async (reason, red = [], extra = [], { isMainRed = false, mainSha = null } = {}) => {
       delete laneState.checkedMainSha
       const events = []
-      // 恢复播报要记住整个暂停期间的告警，即使中途换了提交。
-      if (laneState.pauseReminded) laneState.pauseAlerted = true
       // 旧版只在暂停原因里保存提交前 8 位。升级后按完整提交号计时。
       const previous = laneState.paused
       const sameCommit = laneState.pausedMainSha
@@ -124,14 +122,15 @@ export default {
       if (!sameCommit) {
         delete laneState.pauseReminded
       }
-      if (red.length) laneState.pauseAlerted = true
+      // 旧版 pauseAlerted 也可能仅表示发过私聊提醒。单独记住跨提交的红灯。
+      if (red.length || laneState.mainRedSha) laneState.pauseHadRed = true
       if (!laneState.pauseReminded && now - Date.parse(laneState.pausedSince) > PAUSE_REMIND_MS) {
         laneState.pauseReminded = true
-        laneState.pauseAlerted = true
         const prs = [...new Set(pending.map((it) => it.number))].sort((a, b) => a - b)
         const notifySessions = lookupNotifySessions({ stateDir, repo, pending })
         events.push({
           type: PAUSE_REMINDER_TYPE,
+          ...(isMainRed ? { mainRed: true } : {}),
           repo,
           reason,
           since: laneState.pausedSince,
@@ -171,8 +170,8 @@ export default {
     if (ciHold) return await pause(`main_ci_not_success: ${mainSha.slice(0, 8)} ${ciHold}`, await mainRed(mainSha, ci), [...jobWatchEvents, ...nightlyEvents], { isMainRed: ci.state === 'red', mainSha })
     const notGreen = toNotGreenText(verdict)
     if (notGreen || ci.state === 'red' || jobsReadError) return await pause(`main_checks_not_green: ${mainSha.slice(0, 8)} ${notGreen ?? (ci.state === 'red' ? ci.detail : jobsReadError)}`, await mainRed(mainSha, ci), [...jobWatchEvents, ...nightlyEvents, ...verdict.events], { isMainRed: ci.state === 'red', mainSha })
-    // 只有这次暂停期间发过群告警（main_ci_red 或 lane_pause_reminder）才标 alerted，避免正常合入跑绿 CI 刷屏
-    const alerted = Boolean(laneState.pauseAlerted || laneState.pauseReminded || laneState.mainRedSha)
+    // 只有这次暂停期间发过群告警（main_ci_red）才标 alerted，避免正常合入跑绿 CI 刷屏
+    const alerted = Boolean(laneState.pauseHadRed || laneState.mainRedSha)
     toMainRedEvents({ repo, laneState, sha: mainSha, ci, workflow })
     // reason / since / alerted 是这次暂停的原因、开始时间和是否发过告警：巡检脚本据此决定要不要发群播报、并生成每次恢复各不相同的幂等键
     const events = laneState.paused
@@ -191,6 +190,7 @@ export default {
     delete laneState.pauseCiNotified
     delete laneState.pausedSince
     delete laneState.pauseReminded
+    delete laneState.pauseHadRed
     delete laneState.pauseAlerted
     laneState.checkedMainSha = mainSha
     return { events: [...watched, ...watchedEvents, ...jobWatchEvents, ...nightlyEvents, ...verdict.events, ...events] }

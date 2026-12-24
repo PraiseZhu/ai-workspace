@@ -366,11 +366,13 @@ test('#64 SC4 toEventLines 透传 lane_pause_reminder 的 since、prs 与 notify
   assert.deepEqual(JSON.parse(lines[0]), { ...ev, pr: null })
 
   const text = toPauseReminderText(ev)
-  for (const piece of [MIVO, 'main_checks_not_green: 840a527b verify=in_progress', '2026-12-07T06:19:00.000Z', '#3146、#3147']) {
+  for (const piece of [MIVO, 'main 的检查还没跑完', '12-07 14:19', '#3146、#3147']) {
     assert.ok(text.includes(piece), `飞书正文缺少：${piece}`)
   }
-  assert.match(text, /同一提交暂停超过 30 分钟仅提醒一次/)
-  assert.ok(toPauseReminderText({ ...ev, prs: [] }).includes('等待中的 PR：无'))
+  assert.doesNotMatch(text, /main_checks_not_green|main_ci_not_success|in_progress|null|=failure|车道|合并通道/)
+  assert.match(toPauseReminderText({ ...ev, reason: 'no_run' }), /读不到 main 的检查结果/)
+  assert.match(toPauseReminderText({ ...ev, reason: 'CI=failure' }), /检查没通过。[^]*修好并全过后会自动继续。/)
+  assert.ok(toPauseReminderText({ ...ev, prs: [] }).includes('现在没有 PR 在等'))
 })
 
 async function withFeishuServer(fn) {
@@ -450,13 +452,13 @@ test('#64 SC4 脚本入口：lane_pause_reminder 复用飞书 Mivo 机器人发�
     assert.equal(sends.length, 1)
     assert.equal(sends[0].body.receive_id, 'ou_user')
     const sentText = JSON.parse(sends[0].body.content).text
-    for (const piece of [MIVO, 'main_checks_not_green: 840a527b verify=in_progress', '2026-12-07T06:19:00.000Z', '#3146、#3147']) {
+    for (const piece of [MIVO, 'main 的检查还没跑完', '12-07 14:19', '#3146、#3147']) {
       assert.ok(sentText.includes(piece), piece)
     }
     assert.deepEqual(summary.feishu, [{ kind: 'pause_reminder', repo: MIVO, to: null, status: 'sent' }])
     assert.match(message, /"type":"lane_pause_reminder"/)
     assert.match(message, new RegExp(LEAD_A))
-    assert.match(message, /飞书（Mivo 机器人）已发给用户：xindong\/mivo-canvas-plugin 车道暂停超时。/)
+    assert.match(message, /飞书（Mivo 机器人）已发给用户：xindong\/mivo-canvas-plugin 自动合并暂停超过 30 分钟。/)
     for (const text of [message, JSON.stringify(summary)]) assert.ok(![EMAIL, SECRET].some((s) => text.includes(s)))
   })
 })
@@ -466,7 +468,7 @@ test('#64 SC4 脚本入口：未配 feishu 或读不到密钥时记原因码且�
   await withFeishuServer(async ({ api, calls }) => {
     const none = await runCindyTick({ events: [ev], extraEnv: { PRAISE_MERGE_CONFIG: writeAppConfig({}), PRAISE_MERGE_FEISHU_API: api, PRAISE_MERGE_FEISHU_SECRET_CMD: secretCmd(SECRET) } })
     assert.deepEqual(none.summary.feishu, [{ kind: 'pause_reminder', repo: MIVO, to: null, status: 'failed', code: 'not-configured' }])
-    assert.match(none.message, /飞书（Mivo 机器人）没发给用户：xindong\/mivo-canvas-plugin 车道暂停超时，原因码 not-configured。/)
+    assert.match(none.message, /飞书（Mivo 机器人）没发给用户：xindong\/mivo-canvas-plugin 自动合并暂停超过 30 分钟，原因码 not-configured。/)
 
     const noCred = await runCindyTick({ events: [ev], extraEnv: { PRAISE_MERGE_CONFIG: writeAppConfig({ feishu: FEISHU }), PRAISE_MERGE_FEISHU_API: api, PRAISE_MERGE_FEISHU_SECRET_CMD: secretCmd(null) } })
     assert.deepEqual(noCred.summary.feishu, [{ kind: 'pause_reminder', repo: MIVO, to: null, status: 'failed', code: 'no-credential' }])
@@ -518,7 +520,7 @@ test('#64 SC4 同轮同时有 integration_ci_red 与 lane_pause_reminder：只�
       { kind: 'pause_reminder', repo: MIVO, to: null, status: 'sent' },
     ])
     assert.match(message, /飞书（Mivo 机器人）已发给 @alice：integration\/x CI 变红。/)
-    assert.match(message, /飞书（Mivo 机器人）已发给用户：xindong\/mivo-canvas-plugin 车道暂停超时。/)
+    assert.match(message, /飞书（Mivo 机器人）已发给用户：xindong\/mivo-canvas-plugin 自动合并暂停超过 30 分钟。/)
     for (const text of [message, JSON.stringify(summary)]) assert.ok(![EMAIL, 'alice@example.invalid', SECRET].some((s) => text.includes(s)))
   })
 

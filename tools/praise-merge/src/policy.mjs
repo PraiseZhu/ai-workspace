@@ -283,7 +283,7 @@ export function toFeishuConfig(raw) {
 }
 
 // app.json 可选的 cindy_group 段（2026-12-10 用户定：所有人都要看的信息发 Cindy 群，个人的事发个人飞书）：
-// main 变红、车道暂停超时、main 转绿恢复改发群「Mivo插件开发」。不写就是 null（照旧发飞书）。
+// 暂停提醒始终发用户飞书。main 变红和变红后的恢复发群「Mivo插件开发」。不写就是 null（照旧发飞书）。
 // 脚本模式的 Cindy 任务自己发不了群消息，所以只把群播报写进给伙伴的消息，由伙伴发。
 // group_id 必填（UUID）；name 可选字符串；mentions 可选，键是 GitHub 账号（匹配不分大小写，这里统一转小写），值是群成员 actor_id（UUID）。
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
