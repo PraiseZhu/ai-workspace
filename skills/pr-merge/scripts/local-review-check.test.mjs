@@ -226,7 +226,7 @@ function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus 
 }
 
 function fixture(t, {
-  exit = 0, grayExit = 0, remote = false, mutate = '', report = 'single', verifyCounterexample = 'red_then_green',
+  exit = 0, grayExit = 0, remote = false, mutate = '', legacyCopy = false, report = 'single', verifyCounterexample = 'red_then_green',
   reviewerDispatch = { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '审查' },
   testerDispatch = { role: 'tester', label: 'e2e-42', model_group: 'praise-e2e', initial_task: '测试' },
   batchDispatch = null,
@@ -330,7 +330,13 @@ function fixture(t, {
   if (mutate) db.exec(mutate)
   db.close()
   const before = readFileSync(file)
-  writeFileSync(join(dir, 'cindy-copy.db'), before)
+  const copy = join(dir, 'cindy-copy.db')
+  writeFileSync(copy, before)
+  if (legacyCopy) {
+    const legacy = new DatabaseSync(copy)
+    legacy.exec('ALTER TABLE orca_workers DROP COLUMN remote_session_id; DELETE FROM orca_workers')
+    legacy.close()
+  }
   const trees = git('worktree', 'list', '--porcelain')
   t.after(() => {
     assert.deepEqual(readFileSync(file), before)
@@ -419,6 +425,28 @@ test('远端自动桥接只剩摘要且丢失末行结论时拒绝写回', async
 test('远端自动桥接异常终止头即使带结论也拒绝写回', async t => {
   const api = writer(t, { remote: true, report: 'abnormal' })
   await assert.rejects(api.invoke(), /异常终止/)
+  assert.deepEqual(api.writes, [])
+})
+
+test('#552 缺列旧库不影响新库登记，只有旧库且无记录时拒绝', async t => {
+  const mixed = writer(t, { legacyCopy: true })
+  assert.equal((await mixed.invoke()).conclusion, 'success')
+  assert.equal(mixed.writes.length, 1)
+
+  const legacy = writer(t, { mutate: 'ALTER TABLE orca_workers DROP COLUMN remote_session_id; DELETE FROM orca_workers' })
+  await assert.rejects(legacy.invoke(), /未找到 reviewer 的独立完成记录/)
+  assert.deepEqual(legacy.writes, [])
+})
+
+test('#552 旧库有本地记录时仍核验完成状态', async t => {
+  const api = writer(t, { mutate: "ALTER TABLE orca_workers DROP COLUMN remote_session_id; UPDATE orca_workers SET status='running'" })
+  await assert.rejects(api.invoke(), /尚未完成/)
+  assert.deepEqual(api.writes, [])
+})
+
+test('#552 缺列旧库与未完成的新库记录共存时拒绝登记', async t => {
+  const api = writer(t, { legacyCopy: true, mutate: "UPDATE orca_workers SET status='running'" })
+  await assert.rejects(api.invoke(), /尚未完成/)
   assert.deepEqual(api.writes, [])
 })
 
