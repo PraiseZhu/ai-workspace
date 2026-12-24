@@ -37,8 +37,94 @@ if [[ "$AUTHOR_EMAIL" != "$EXPECTED_AUTHOR_EMAIL" ]]; then
   FAIL=1
 fi
 
+# === 1. 大文件检查（>1MB，仅拦新带进来的大文件） ===
+LARGE_LIMIT=1048576
+HAS_HEAD=0
+if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
+  HAS_HEAD=1
+fi
+
+read_blob_size() {
+  local oid="$1"
+  local info="" obj_type="" obj_size=""
+  [[ "$oid" =~ ^[0-9a-f]{40,64}$ && ! "$oid" =~ ^0+$ ]] || return 1
+  info=$(git cat-file --batch-check='%(objecttype) %(objectsize)' <<< "$oid" 2>/dev/null) || return 1
+  IFS=' ' read -r obj_type obj_size _ <<< "$info"
+  obj_size="${obj_size%$'\r'}"
+  [[ "$obj_type" == "blob" && "$obj_size" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$obj_size"
+}
+
+LARGE_RELS=()
+LARGE_STATUSES=()
+LARGE_OLD_MODES=()
+LARGE_OLD_BLOBS=()
+LARGE_NEW_BLOBS=()
+while IFS= read -r -d '' RAW_META && IFS= read -r -d '' f; do
+  OLD_MODE_RAW="" INDEX_MODE="" OLD_BLOB="" INDEX_BLOB="" STATUS=""
+  IFS=' ' read -r OLD_MODE_RAW INDEX_MODE OLD_BLOB INDEX_BLOB STATUS <<< "$RAW_META"
+  case "$STATUS" in
+    R*|C*)
+      IFS= read -r -d '' f || break
+      ;;
+  esac
+  [[ -n "$f" ]] || continue
+  [[ "$INDEX_MODE" == "100644" || "$INDEX_MODE" == "100755" ]] || continue
+  LARGE_RELS+=("$f")
+  LARGE_STATUSES+=("$STATUS")
+  LARGE_OLD_MODES+=("${OLD_MODE_RAW#:}")
+  LARGE_OLD_BLOBS+=("$OLD_BLOB")
+  LARGE_NEW_BLOBS+=("$INDEX_BLOB")
+done < <(git -c diff.renames=true diff --cached --raw -M --no-abbrev -z --diff-filter=ACMTR 2>/dev/null || true)
+
+if [[ ${#LARGE_RELS[@]} -gt 0 ]]; then
+  NEW_BLOB_INFO=()
+  while IFS= read -r info_line; do
+    NEW_BLOB_INFO+=("$info_line")
+  done < <(printf '%s\n' "${LARGE_NEW_BLOBS[@]}" | git cat-file --batch-check='%(objecttype) %(objectsize)' 2>/dev/null || true)
+
+  i=0
+  while [[ $i -lt ${#LARGE_RELS[@]} ]]; do
+    f="${LARGE_RELS[$i]}"
+    STATUS="${LARGE_STATUSES[$i]}"
+    OLD_MODE="${LARGE_OLD_MODES[$i]}"
+    OLD_BLOB="${LARGE_OLD_BLOBS[$i]}"
+    INDEX_BLOB="${LARGE_NEW_BLOBS[$i]}"
+    SZ=""
+    if [[ ${#NEW_BLOB_INFO[@]} -eq ${#LARGE_RELS[@]} ]]; then
+      OBJ_TYPE="" OBJ_SIZE=""
+      IFS=' ' read -r OBJ_TYPE OBJ_SIZE _ <<< "${NEW_BLOB_INFO[$i]}"
+      OBJ_SIZE="${OBJ_SIZE%$'\r'}"
+      if [[ "$OBJ_TYPE" == "blob" && "$OBJ_SIZE" =~ ^[0-9]+$ ]]; then
+        SZ="$OBJ_SIZE"
+      fi
+    fi
+    if [[ ! "$SZ" =~ ^[0-9]+$ ]]; then
+      SZ=$(read_blob_size "$INDEX_BLOB" || true)
+    fi
+    if [[ ! "$SZ" =~ ^[0-9]+$ && ! -L "$ROOT/$f" && -f "$ROOT/$f" ]]; then
+      SZ=$(stat -f '%z' "$ROOT/$f" 2>/dev/null || stat -c '%s' "$ROOT/$f" 2>/dev/null || true)
+    fi
+    if [[ "$SZ" =~ ^[0-9]+$ && $SZ -gt $LARGE_LIMIT ]]; then
+      ALLOW_EXISTING_LARGE=0
+      if [[ $HAS_HEAD -eq 1 && ( "$STATUS" == "M" || "$STATUS" == R* ) && ( "$OLD_MODE" == "100644" || "$OLD_MODE" == "100755" ) ]]; then
+        PREV_SZ=$(read_blob_size "$OLD_BLOB" || true)
+        if [[ "$PREV_SZ" =~ ^[0-9]+$ && $PREV_SZ -gt $LARGE_LIMIT ]]; then
+          ALLOW_EXISTING_LARGE=1
+        fi
+      fi
+      if [[ $ALLOW_EXISTING_LARGE -eq 0 ]]; then
+        HUMAN=$(awk "BEGIN{printf \"%.1fM\", $SZ/1048576}")
+        printf '%b %s\n' "${RED}[拦截]${NC}" "大文件 ($HUMAN): $f"
+        echo -e "       → 应加入 .gitignore，或用 git lfs"
+        FAIL=1
+      fi
+    fi
+    i=$((i + 1))
+  done
+fi
+
 if [[ -n "$STAGED" ]]; then
-  STAGED_RELS=()
   STAGED_ABS=()
   JS_FILES=()
   SH_FILES=()
@@ -48,7 +134,6 @@ if [[ -n "$STAGED" ]]; then
     INDEX_MODE=""
     IFS=' ' read -r _ INDEX_MODE _ _ _ <<< "$RAW_META"
     if [[ -f "$ROOT/$f" ]]; then
-      STAGED_RELS+=("$f")
       STAGED_ABS+=("$ROOT/$f")
     fi
     if [[ "$INDEX_MODE" == "100644" || "$INDEX_MODE" == "100755" ]]; then
@@ -59,39 +144,6 @@ if [[ -n "$STAGED" ]]; then
       esac
     fi
   done < <(git diff --cached --raw --no-renames --no-abbrev -z --diff-filter=ACM 2>/dev/null || true)
-
-  # === 1. 大文件检查（>1MB） ===
-  if [[ ${#STAGED_ABS[@]} -gt 0 ]]; then
-    SIZES=()
-    STAT_OUT=$(stat -f '%z' "${STAGED_ABS[@]}" 2>/dev/null || stat -c '%s' "${STAGED_ABS[@]}" 2>/dev/null || true)
-    while IFS= read -r sz_line; do
-      SIZES+=("$sz_line")
-    done <<< "$STAT_OUT"
-    if [[ ${#SIZES[@]} -eq ${#STAGED_RELS[@]} ]]; then
-      i=0
-      while [[ $i -lt ${#STAGED_RELS[@]} ]]; do
-        SZ="${SIZES[$i]}"
-        if [[ "$SZ" =~ ^[0-9]+$ && $SZ -gt 1048576 ]]; then
-          HUMAN=$(awk "BEGIN{printf \"%.1fM\", $SZ/1048576}")
-          echo -e "${RED}[拦截]${NC} 大文件 ($HUMAN): ${STAGED_RELS[$i]}"
-          echo -e "       → 应加入 .gitignore，或用 git lfs"
-          FAIL=1
-        fi
-        i=$((i + 1))
-      done
-    else
-      for f in "${STAGED_RELS[@]}"; do
-        SZ=$(stat -f %z "$ROOT/$f" 2>/dev/null || true)
-        [[ "$SZ" =~ ^[0-9]+$ ]] || SZ=$(stat -c %s "$ROOT/$f" 2>/dev/null || echo 0)
-        if [[ $SZ -gt 1048576 ]]; then
-          HUMAN=$(awk "BEGIN{printf \"%.1fM\", $SZ/1048576}")
-          echo -e "${RED}[拦截]${NC} 大文件 ($HUMAN): $f"
-          echo -e "       → 应加入 .gitignore，或用 git lfs"
-          FAIL=1
-        fi
-      done
-    fi
-  fi
 
   # === 2. iCloud 占位文件检查 ===
   ICLOUD=$(echo "$STAGED" | grep -E '\.icloud$' || true)
