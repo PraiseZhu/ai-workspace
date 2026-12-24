@@ -197,8 +197,9 @@ export function modelInRouteCandidates(catalog, routeId, { model, harness = '' }
 }
 
 const ROUTE_CONTEXT_RE = /(?:路由|model_group|第\s*6\s*条|orca-model-routing-detail|praise-[a-z0-9-]+|video-[a-z0-9-]+)/i;
-// 只认「缺路由/不支持/不可用」类原因词，不把「显式/候选/回退」等做法词当作原因。
-const ROUTE_MISSING_CAUSE_RE = /(?:没有|无(?![论法关])|缺(?:少|乏|失)?|未配置|未安装|不支持|不可用|无法使用|remote_unsupported)/i;
+// 只认明确表达「目标机缺该路由/未配置/不支持/不可用」的原因词；
+// 禁止裸单字「无」（会被「无需 model_group」「无问题」绕过），也不认「显式/候选/回退」等做法词。
+const ROUTE_MISSING_CAUSE_RE = /(?:没有|暂无|缺(?:少|乏|失)?|未配置|未安装|未同步|未提供|不支持|不可用|无法使用|不存在|无\s*(?:此|该|对应|可用|智能)?\s*(?:路由|model_group|praise-|video-)|remote_unsupported)/i;
 const EXPLICIT_ROUTE_ID_RE = /\b(?:praise|video)-[a-z0-9-]+\b/gi;
 
 export function hasMissingRouteReason(text, routeId = null) {

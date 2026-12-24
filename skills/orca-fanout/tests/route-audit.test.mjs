@@ -485,3 +485,10 @@ test('#523 回归：远端巡检失败当天可重试且不每半小时重复提
   assert.equal(r4, '');
   assert.equal(calls, 3);
 });
+
+test('#523 复审回归：跨机回退原因拒绝「无需 model_group」「无问题」等无关含「无」措辞', () => {
+  assert.equal(hasMissingRouteReason('直接传 deepseek-flash，无需 model_group', 'praise-handtest'), false);
+  assert.equal(hasMissingRouteReason('无问题，按 praise-handtest 传候选', 'praise-handtest'), false);
+  assert.equal(hasMissingRouteReason('Windows 本机无 praise-handtest 路由，按规则传候选', 'praise-handtest'), true);
+  assert.equal(hasMissingRouteReason('目标机无该路由，按 praise-handtest 候选传参', 'praise-handtest'), true);
+});

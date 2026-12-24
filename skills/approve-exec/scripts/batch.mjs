@@ -777,7 +777,7 @@ function expectedRoutesForClaim(issue, repo, { config, expectedRoute, logicFaile
   const normalized = declaredKind == null ? '混合' : normalizeExecKind(declaredKind);
   const dispatchMsg = String(dispatchInfo?.toolItem?.message ?? '');
   const googleLead = isGoogleLeadSession(dispatchInfo?.leadSession);
-  const briefLogicFallback = new RegExp(`按 brief --logic-failed 回退改走\\s+${groups.ui}\\b`).test(dispatchMsg);
+  const briefLogicFallback = new RegExp(`按 (?:brief|start) --logic-failed 回退改走\\s+${groups.ui}\\b`).test(dispatchMsg);
   const briefKindLogic = new RegExp(`按 brief --kind 逻辑 走\\s+${groups.logic}\\b`).test(dispatchMsg);
   const briefKindUi = new RegExp(`按 brief --kind (?:界面|混合) 走\\s+${groups.ui}\\b`).test(dispatchMsg);
 
@@ -895,6 +895,16 @@ export function claim({
         dispatchInfo,
       });
     } catch (err) {
+      const actualRoute = dispatchInfo?.toolItem?.model_group || dispatchInfo?.pmr?.routeId || '';
+      const groups = loadDispatchConfig(config).modelGroups;
+      const isLogicToUi = !logicFailed
+        && !isGoogleLeadSession(dispatchInfo?.leadSession)
+        && expectedRoutes.length === 1
+        && expectedRoutes[0] === groups.logic
+        && actualRoute === groups.ui;
+      if (isLogicToUi) {
+        reject(`${err.message}；如果是逻辑单派不出去才改派的，请带 --logic-failed yes 重新认领，不要归档会话 ${session}；否则请归档刚建的会话 ${session}，再按 brief/start 给出的 model_group 重派`);
+      }
       reject(`${err.message}；请归档刚建的会话 ${session}，再按 brief 给出的 model_group 重派`);
     }
     if (routeCheck.mode === 'user_override') {

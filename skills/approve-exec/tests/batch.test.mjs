@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { activeDispatch, archived, batchStatus, brief as realBrief, classify, classifyBody, claim, markSc, mergeDependencyBlockers, mergeOrderDeps, notify, release, selectDispatchRoute, sessionRequest, toOwnerMessage, unarchivedSessions } from '../scripts/batch.mjs';
+import { parseBuildStart } from '../scripts/charter.mjs';
+import { startRequest } from '../../build-accept/scripts/start.mjs';
 import { assertRealEnv, evaluateUiConfirm, findUiConfirmComment, isRealEnvRequired, parseRealEnv, parseUiMockup, parseUiTier, REAL_ENV_CUTOFF } from '../scripts/lib/issue.mjs';
 import { leadSessionTitle, sessionTitle } from '../scripts/lib/session-title.mjs';
 import { REPO, LOGIN, childBody, commentsKey, ghFrom, openPullsKey, parentFixture, standaloneFixture } from './fixtures/issues/build.mjs';
@@ -2415,4 +2417,79 @@ test('#523 回归 P1：Neon/谷歌 Opus 5.5 主控派界面/混合单、Opus 5.6
     assert.equal(ok.status, 0, ok.stderr);
     assert.equal(JSON.parse(ok.stdout).dispatch_route.route, 'praise-write-ui');
   }
+});
+
+test('#523 实测回归：BUILD 直派 start.mjs --logic-failed 开工消息可被 parseBuildStart 解析且认领无需额外参数；无改派依据直派 UI 仍拒绝并提示 --logic-failed yes 不要归档', () => {
+  const buildOpus56 = JSON.stringify({
+    ok: true,
+    session_id: 'build-session',
+    current_route: { harness: 'cc', model: 'claude-opus-5-6' },
+  });
+  const standaloneLogic = () => standaloneFixture(
+    `> 独立 issue · 执行类型 逻辑 · 对应 1 个 PR（PR 指向 main）\n\n${childBody().replace(/^>.*\n+/, '')}`,
+  );
+
+  // 1) start.mjs --logic-failed 真实输出 → parseBuildStart 正常解析（含附带修复要求）→ claim 不传 --logic-failed 直接通过
+  const startFb = startRequest({
+    root: ref(20),
+    device: 'local',
+    acceptor: 'local:build',
+    rootTitle: '修复同步按钮',
+    userWords: '用户原话',
+    execKind: '逻辑',
+    childCount: 0,
+    logicFailed: true,
+    buildDigest: buildOpus56,
+  });
+  assert.equal(startFb.model_group, 'praise-write-ui');
+  assert.match(startFb.message, /派工路由：按 start --logic-failed 回退改走 praise-write-ui/);
+
+  const parsedPlain = parseBuildStart(startFb.message, `${M3_MAX}::direct-fb`);
+  assert.equal(parsedPlain.root, ref(20));
+  assert.equal(parsedPlain.charter.mode, 'direct');
+  assert.equal(parsedPlain.repair, null);
+  const parsedRepair = parseBuildStart(
+    `${startFb.message}\n总 issue 修复要求 ${ref(20)} · 第 2 次\n- SC1：漏测；证据：日志`,
+    `${M3_MAX}::direct-fb`,
+  );
+  assert.equal(parsedRepair.repair?.round, 2);
+
+  const { dir, ghPath } = writeFixture(standaloneLogic());
+  const dbFb = makeClaimDb(dir, {
+    session: 'direct-fb',
+    title: startFb.title,
+    modelGroup: startFb.model_group,
+    message: startFb.message,
+  });
+  const okFb = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(20), '--session', 'direct-fb', '--title', startFb.title, '--db-dir', dbFb, '--gh-fixture', ghPath], { encoding: 'utf8' });
+  assert.equal(okFb.status, 0, okFb.stderr);
+  assert.equal(JSON.parse(okFb.stdout).dispatch_route.route, 'praise-write-ui');
+
+  // 2) 没有改派依据、直接派到 praise-write-ui 的逻辑单仍被拒绝，且提示带 --logic-failed yes 重新认领、不要归档会话
+  const startNoFb = startRequest({
+    root: ref(20),
+    device: 'local',
+    acceptor: 'local:build',
+    rootTitle: '修复同步按钮',
+    userWords: '用户原话',
+    execKind: '逻辑',
+    childCount: 0,
+  });
+  assert.doesNotMatch(startNoFb.message, /--logic-failed/);
+  const { dir: dir2, ghPath: ghPath2 } = writeFixture(standaloneLogic());
+  const dbBad = makeClaimDb(dir2, {
+    session: 'direct-no-fb',
+    title: startNoFb.title,
+    modelGroup: 'praise-write-ui',
+    message: startNoFb.message,
+  });
+  const bad = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(20), '--session', 'direct-no-fb', '--title', startNoFb.title, '--db-dir', dbBad, '--gh-fixture', ghPath2], { encoding: 'utf8' });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /--logic-failed yes/);
+  assert.match(bad.stderr, /不要归档/);
+
+  // 3) 同一个无说明行的会话，人工明确带 --logic-failed yes 重新认领则通过
+  const retry = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(20), '--session', 'direct-no-fb', '--title', startNoFb.title, '--logic-failed', 'yes', '--db-dir', dbBad, '--gh-fixture', ghPath2], { encoding: 'utf8' });
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(JSON.parse(retry.stdout).dispatch_route.route, 'praise-write-ui');
 });

@@ -735,6 +735,7 @@ test('#523 SC8：第 2 种允许派法（目标机无该路由+候选型号+写�
     ['目标机已有该路由（M3 MAX）', { role: 'tester', label: 'e2e-42', execution_device_id: M3_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '无 praise-handtest 路由，按第 6 条显式传候选型号' }, M3_DEVICE_ID],
     ['派发说明没写原因', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '直接跑 Windows 测试' }, PC_DEVICE_ID],
     ['派发说明只写做法词未写缺路由原因', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '按 praise-handtest 路由显式传候选型号。' }, PC_DEVICE_ID],
+    ['派发说明写「无需 model_group」不算缺路由原因', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '直接传 deepseek-flash，无需 model_group' }, PC_DEVICE_ID],
   ]) {
     const bad = writer(t, { tier: 'full', testerDispatch, testerExecDevice })
     await assert.rejects(bad.invoke(), /测试员未走智能路由/, desc)
