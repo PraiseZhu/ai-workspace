@@ -113,6 +113,29 @@ test('单 PR 只建独立单，重跑复用原单，保留优先级与 hold',()=
   assert.equal(issues.length,1);
 });
 
+test('原表挂 hold 而远端标签已丢时，重跑在交接前停止',()=>{
+  for (const tasks of [[plan.tasks[0]],plan.tasks.slice(0,2)]) {
+    const p={...plan,tasks,hold:true};
+    const issues=[], linked=[], registered=[];
+    const request=(path,data,method)=>{
+      if(!data) return path.includes('sub_issues') ? [...linked] : [...issues];
+      if(method==='PATCH') return Object.assign(issues[0],data);
+      if(data.sub_issue_id) return linked.push(issues.find(i=>i.id===data.sub_issue_id));
+      const issue={...data,labels:data.labels.map(name=>({name})),number:10+issues.length,id:100+issues.length,state:'open'};
+      issues.push(issue); return issue;
+    };
+    const status=()=>({ok:true,items:(tasks.length===1?issues:linked).map(i=>({ref:REPO+'#'+i.number,state:'ready'}))});
+    const register=ref=>(registered.push(ref),{ref,status:'registered'});
+    create(p,{apply:true,request,status,register});
+    assert.equal(registered.length,tasks.length===1?1:3);
+    issues.at(-1).labels=issues.at(-1).labels.filter(l=>l.name!=='hold');
+    registered.length=0;
+    assert.throws(()=>create(p,{apply:true,request,status,register}),/hold 标签缺失/);
+    assert.deepEqual(registered,[]);
+    assert.equal(issues.length,tasks.length===1?1:3);
+  }
+});
+
 test('独立单只需一份目标与验收，不因仓名大小写或授权键顺序拒收',()=>{
   const {title,...task}=plan.tasks[0];
   const minimal={key:'one',repo:REPO,title,priority:plan.priority,tasks:[task]};

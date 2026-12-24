@@ -11,6 +11,7 @@ import { assertRealEnv, splitSections, toScList, toScope } from '../../approve-e
 const valid = value => typeof value === 'string' && !!value.trim();
 const parentTitle = title => title.trim().replace(/^(?:\[总\]\s*)+/, '');
 const list = value => Array.isArray(value) ? value : [];
+const held = issue => list(issue?.labels).some(label => String(label?.name ?? label).toLowerCase() === 'hold');
 const scope = row => Object.entries(row.files ?? {}).map(([path,why]) => '- `'+path+'`：'+why).join('\n');
 const criteria = row => list(row.sc).map((line,i) => '- [ ] SC'+(i+1)+' '+line).join('\n');
 const edges = (row, hardOnly=false) => [...list(row.uses).filter(u=>!hardOnly || !u?.parallel).map(u=>u?.from), ...(hardOnly ? [] : list(row.after)), ...row.backport ? [row.backport] : []];
@@ -184,6 +185,7 @@ export function create(plan,{apply=false,request=api,status=verify,register=hand
   if (!preview.children.length) {
     const issue = ensure(plan.repo,'root',preview.title,preview.body);
     const ref = plan.repo+'#'+issue.number;
+    if (plan.hold && !held(issue)) throw Error('hold 标签缺失，停止交接 '+ref);
     const result = status(ref);
     if (!result.ok || result.items.length!==1 || result.items[0].ref.toLowerCase()!==ref.toLowerCase() || result.items[0].state==='invalid')
       throw Error('独立单格式核对失败 '+ref);
@@ -193,10 +195,12 @@ export function create(plan,{apply=false,request=api,status=verify,register=hand
   const parent = plan.repo+'#'+root.number;
   const path = 'repos/'+plan.repo+'/issues/'+root.number;
   const linked = new Set(request(path+'/sub_issues?per_page=100').map(x=>x.id));
+  if (plan.hold && !held(root)) throw Error('hold 标签缺失，停止交接 '+parent);
   const refs = new Map(preview.children.map(c=>[c.id,c.ref]));
   for (const {id,repo,title} of preview.children) {
     const {body} = render(plan,parent,refs).children.find(c=>c.id===id);
     const issue = ensure(repo,'child-'+id,title,body,'子issue');
+    if (plan.hold && !held(issue)) throw Error('hold 标签缺失，停止交接 '+repo+'#'+issue.number);
     refs.set(id,repo+'#'+issue.number);
     if (!linked.has(issue.id)) request(path+'/sub_issues',{sub_issue_id:issue.id});
   }
