@@ -28,10 +28,11 @@ export function toEventLines(events = []) {
       seen.add(key)
       return true
     })
-    .map(({ type, repo = null, pr = null, branch = null, reason = null, head = null, cause, owners, since, prs, notifySessions, alerted, runId, runAttempt, runUrl, workflowName, failedJobs, lastGreenSha, mergedPrs }) => JSON.stringify({
+    .map(({ type, repo = null, pr = null, branch = null, reason = null, head = null, cause, owners, since, prs, notifySessions, mainRed, alerted, runId, runAttempt, runUrl, workflowName, failedJobs, lastGreenSha, mergedPrs }) => JSON.stringify({
       type, repo, pr, ...(branch ? { branch } : {}), ...(reason ? { reason } : {}), ...(head ? { head } : {}),
       ...(cause !== undefined ? { cause } : {}), ...(owners ? { owners } : {}),
       ...(since ? { since } : {}), ...(prs !== undefined ? { prs } : {}), ...(notifySessions?.length ? { notifySessions } : {}),
+      ...(mainRed ? { mainRed: true } : {}),
       ...(alerted ? { alerted: true } : {}),
       ...(runId != null ? { runId } : {}), ...(runAttempt != null ? { runAttempt } : {}),
       ...(runUrl ? { runUrl } : {}), ...(workflowName ? { workflowName } : {}),

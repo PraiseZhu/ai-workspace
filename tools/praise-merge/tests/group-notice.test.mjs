@@ -537,3 +537,21 @@ test('文档：伙伴说明书和 README 写明群播报的发法、失败处理
   assert.ok(readFileSync(join(root, 'README.md'), 'utf8').includes('`cindy_group`'))
   assert.ok(readFileSync(join(root, 'config', 'app.example.json'), 'utf8').includes('"cindy_group"'))
 })
+
+test('脚本入口：main 已判红时，暂停私聊优先说明失败，即使工作流还在跑', async () => {
+  for (const detail of ['in_progress/null', 'completed/cancelled', 'completed/error']) {
+    await withFeishuServer(async ({ api, calls }) => {
+      const { code, message } = await runAsHost({
+        events: [{ ...PAUSE, reason: 'main_ci_not_success: aaaaaaaa ' + detail, mainRed: true }],
+        extraEnv: { PRAISE_MERGE_CONFIG: writeConfig({ cindy_group: GROUP_CFG }), PRAISE_MERGE_FEISHU_API: api },
+      })
+      assert.equal(code, 0)
+      assert.ok(!message.includes('【群播报】'))
+      const texts = sendsOf(calls)
+      assert.equal(texts.length, 1)
+      assert.match(texts[0], /main 的检查没通过。/)
+      assert.match(texts[0], /修好并全过后会自动继续。/)
+      assert.doesNotMatch(texts[0], /不用你操作/)
+    })
+  }
+})
