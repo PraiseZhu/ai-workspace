@@ -1,3 +1,4 @@
+// @ts-check
 // 建单后调用 board-handoff.mjs owner/repo#N。仅在有 message 时交给 BUILD，
 // 按宿主回执再调用同一命令 --receipt delivered|unknown。夜间只做内部交接。
 import { isMain, parseArgs } from '../../../approve-exec/scripts/lib/common.mjs';
@@ -21,7 +22,7 @@ export function approvedSource(item, ref, comments) {
 
 // GitHub 评论按创建顺序读取。并发方都必须回读自己的记录，只有首条记录的写入方可投递。
 // 先留痕再发送。即使发送方崩溃或回执丢失，后续也只能发对账请求。
-export function reserve({gh, repo, number, receipt, now = Date.now()}) {
+export function reserve({gh, repo, number, receipt = undefined, now = Date.now()}) {
   const trusted = ghAuthors(gh);
   const events = () => readIssueComments(gh,repo,number).filter(c =>
     authorAllowed(c.user,trusted) && c.body?.startsWith(prefix));
@@ -53,14 +54,15 @@ export function reserve({gh, repo, number, receipt, now = Date.now()}) {
 }
 
 export function handoff(raw, {
-  receipt, scheduled = false, sync = syncBoardIssue, plan = runDispatch,
-  ghForOwner = defaultGhFactory(), charter = readCharter, now,
+  receipt = undefined, scheduled = false, sync = syncBoardIssue, plan = runDispatch,
+  ghForOwner = defaultGhFactory(), charter = readCharter, now = Date.now(),
 } = {}) {
   const parsed = parseIssueRef(raw);
   const {repo,ref,number} = parsed;
   const gh = ghForOwner(repo.split('/')[0]);
   if (receipt) return {ref,status:reserve({...parsed,gh,receipt})};
   const item = sync(parsed);
+  if (!('body' in item)) return {ref,status:'closed',archived:item.archived};
   const result = {ref, status:'registered', archived:item.archived, parent:item.parent};
   if (item.archived || item.state !== 'OPEN' || !isAllowedRepo(repo) || isChildBoardItem(item)
       || declaredParent(item.body,repo) || item.labels.some(l => l.toLowerCase() === 'hold')

@@ -1207,7 +1207,7 @@ export function runDispatch({
   now = Date.now(),
   boardClient = null,
   handoffItem = null,
-  verifySource,
+  verifySource = undefined,
   ghForOwner = null,
   collectors = {},
   thresholds = VALVE_THRESHOLDS,
