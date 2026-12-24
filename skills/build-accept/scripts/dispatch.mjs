@@ -1326,10 +1326,11 @@ export function runDispatch({
   };
 
   const takeovers = new Map();
+  let scanErrors;
   try {
-    scanOwnerPrs(ghByOwner, owner, stateRead.dispatched, now, takeovers);
+    scanErrors = scanOwnerPrs(ghByOwner, owner, stateRead.dispatched, now, takeovers);
   } catch {
-    console.error('本人开放 PR 归属扫描不完整，请复核');
+    scanErrors = ['开放 PR 归属扫描未完成'];
   }
   const enrichedCandidates = [...selection.takeovers, ...selection.candidates].map((cand) => {
     let extracted, root, children;
@@ -1532,6 +1533,7 @@ export function runDispatch({
     needs_format: selection.needs_format,
     needs_ui_mockup: selection.needs_ui_mockup,
     ...plan,
+    scanErrors,
     takeovers: [...takeovers.values()],
   };
   report.summaryText = formatDispatchSummary(report);

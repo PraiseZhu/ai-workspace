@@ -625,6 +625,7 @@ def run_once(
         "dryRun": dry_run,
         "candidates": len(report.get("candidates") or []),
         "dispatched": dispatched,
+        "scan_errors": report.get("scanErrors") or [],
         "read_alerts": alerts_sent,
         "needs_format": needs_format_sent,
         "needs_ui_mockup": needs_ui_mockup_sent,

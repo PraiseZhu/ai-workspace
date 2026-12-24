@@ -128,3 +128,5 @@ direct 模式没有 lead，上表的消息一条都不发。direct 执行会话�
 - `ok: true`（`wake_kind` 是 `queued` 也算）：送到了。lead 正在忙时会排队，这一轮结束后送到，不用重发。
 - `DELIVERY_UNKNOWN`：先用 cindy_helper `get_chat_history` 查 lead 会话有没有收到，没收到再发一次。
 - `ARCHIVED`、`DELETED`、`NOT_FOUND`、`AGENT_NOT_READY`、`HOST_NOT_READY` 等送不到的：用 `gh issue comment` 在子 issue 上评论「批准执行未送达：<原消息第一行>（<错误码>）」，再结束本轮。用户看「进展」或子 issue 时能看到，不会两边互相干等。
+
+直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。

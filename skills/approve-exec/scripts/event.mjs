@@ -160,7 +160,13 @@ export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, s
   let downstream;
   if (type === 'upstream_review' && text.startsWith('要改：')) {
     if (!Number.isInteger(pr) || pr < 1) reject('要求修改须带 --pr 下游 PR 号');
-    const target = gh(['api', `repos/${repo}/pulls/${pr}`]);
+    const task = gh(['api', `repos/${repo}/issues/${parseIssueRef(ref).number}`]);
+    const header = String(task.body ?? '').trim().split(/\r?\n/)[0];
+    const targetRepo = /^>\s*.*?\bPR\s+在\s+`?([\w.-]+\/[\w.-]+)`?(?=$|[\s，,。；;）)·])/i.exec(header)?.[1] ?? repo;
+    const targetOwner = targetRepo.split('/')[0];
+    const reader = targetOwner.toLowerCase() === repo.split('/')[0].toLowerCase()
+      ? gh : ghRunner(null, { owner: targetOwner });
+    const target = reader(['api', `repos/${targetRepo}/pulls/${pr}`]);
     downstream = target?.head?.sha;
     if (!SHA_RE.test(downstream ?? '') || !target.body?.split(/\r?\n/).some(line => line.trim() === '任务 issue：' + ref)) reject('无法绑定下游提交');
   }

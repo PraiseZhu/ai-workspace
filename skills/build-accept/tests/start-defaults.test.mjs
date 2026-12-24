@@ -555,6 +555,7 @@ test('#267 SC1/SC3：默认章程 early_start 为 true，且 open-issue 依赖�
   const codeDepRow = rows.find((r) => r.includes('要用上游新写的代码'));
   const sameFilesRow = rows.find((r) => r.includes('只是改到同一批文件'));
   assert.ok(codeDepRow, '第 2 节依赖表缺少「要用上游新写的代码」行');
+  assert.match(BUILD_DISPATCH_FOOTER, /事故或卡住.*需要拆分/);
   const draftRule = '基于 #X 的草稿开工，等 #X 合入后再验收';
   assert.ok(codeDepRow.includes(draftRule), '代码依赖先开草稿，等上游合入后再验收');
   assert.doesNotMatch(codeDepRow, /合进 main 再开工/);
@@ -562,6 +563,7 @@ test('#267 SC1/SC3：默认章程 early_start 为 true，且 open-issue 依赖�
   for (const file of ['templates/task/task-issue-child.md', 'templates/task/task-issue-parent.md', 'claude/rules-lib/pr-discipline.md']) {
     const doc = readFileSync(new URL('../../../' + file, import.meta.url), 'utf8');
     assert.ok(doc.includes(draftRule), file);
+    assert.doesNotMatch(doc, /就等它合进 .main. 再开工/);
   }
   assert.match(sec2, /等 #X 合进 main 再开工（回补：/);
   assert.ok(sameFilesRow, '第 2 节依赖表缺少「只是改到同一批文件」行');

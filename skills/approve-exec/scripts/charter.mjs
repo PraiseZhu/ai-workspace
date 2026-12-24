@@ -201,7 +201,11 @@ export function directHistoryEnd(comments, authors) {
   for (const c of [...comments].sort((a,b) => a.id - b.id)) {
     const charter = selectCharter([c], authors);
     if (!charter) continue;
-    if (direct && charter.mode === 'lead') return Date.parse(c.created_at);
+    if (direct && charter.mode === 'lead') {
+      const at = Date.parse(c.created_at);
+      if (!Number.isFinite(at)) reject('缺少有效的章程升级时间，无法核对历史归属');
+      return at;
+    }
     direct = charter.mode === 'direct';
   }
   return null;
