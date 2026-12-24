@@ -27,8 +27,10 @@ from __future__ import annotations
 
 import itertools
 import json
-import re
 import os
+import re
+import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -50,6 +52,9 @@ LEVEL_WAKE, LEVEL_UNSTICK, LEVEL_REPORT = 0, 1, 2
 
 PROTOCOL = "cindy-script/1"
 SUPPORTED_PROTOCOLS = {PROTOCOL, "xdt-maker-script/1"}
+HEALTH_META_KEY = "__batch__"
+CINDY_DB_NAME_RE = re.compile(r"^cindy-[^.]+\.db$")
+CLOSED_SESSION_STATUSES = {"archived", "deleted"}
 
 
 class TickError(RuntimeError):
@@ -467,6 +472,7 @@ def health_step(directory, update):
 def set_alert(item, message):
     # 只有同一告警的投递重试可以复用旧键，防止迟到的确认删掉新告警。
     item.pop("alertKey", None)
+    item.pop("alertGroup", None)
     item["alert"] = message
 
 
@@ -518,7 +524,11 @@ def closed_resume(answer):
 def health_reply(directory, batch, answers, now):
     def apply(states):
         plans = []
+        batch_replied = False
+        replied_at = None
         for sid, answer in answers.items():
+            if sid == HEALTH_META_KEY:
+                continue
             item = states.get(sid)
             if not item or item.get("batch") != batch:
                 continue
@@ -532,6 +542,7 @@ def health_reply(directory, batch, answers, now):
                 if item.pop("overdue", False):
                     item.pop("alert", None)
                     item.pop("alertKey", None)
+                    item.pop("alertGroup", None)
                 skipped = answer.get("status") == "skipped"
                 retry = action == "switch" and answer.get("ok") is False and answer.get("retryable") is True
                 if skipped:
@@ -572,6 +583,8 @@ def health_reply(directory, batch, answers, now):
                 continue
             if now - item["at"] >= 300 or not item.pop("awaiting", False):
                 continue
+            batch_replied = True
+            replied_at = item["at"] if replied_at is None else max(replied_at, item["at"])
             try:
                 result = subprocess.run(
                     ["node", "--input-type=module", "-e",
@@ -614,6 +627,22 @@ def health_reply(directory, batch, answers, now):
                 continue
             item["pending"] = action
             plans.append({"action": action, **job})
+        if batch_replied:
+            meta = states.get(HEALTH_META_KEY)
+            if isinstance(meta, dict):
+                batches = meta.get("batches")
+                info = batches.get(batch) if isinstance(batches, dict) else None
+                if isinstance(info, dict):
+                    info["replied"] = True
+                    batch_at = info.get("at", replied_at)
+                else:
+                    batch_at = replied_at
+                prev_recovered = meta.get("lastRecoveredBatchAt")
+                if batch_at is None or prev_recovered is None or batch_at >= prev_recovered:
+                    if batch_at is not None:
+                        meta["lastRecoveredBatchAt"] = batch_at
+                    meta["missedBatches"] = 0
+                    meta["alerted"] = False
         return plans
     return health_step(directory, apply)
 
@@ -643,7 +672,103 @@ def deliver_alert(client, payload, fallback):
         raise TickError("BUILD 上报未确认")
 
 
-def watch_sessions(client, jobs, directory, now, device, fixer=None):
+def discover_cindy_db(env: dict[str, str] | None = None) -> Path | None:
+    """找本机 Cindy 会话库：优先 CINDY_DB_PATH，否则依次找 CindyGlobal、Cindy 下唯一的 cindy-*.db。"""
+    env = os.environ if env is None else env
+    explicit = (env.get("CINDY_DB_PATH") or "").strip()
+    if explicit:
+        return Path(explicit)
+    home = Path(env["HOME"]) if env.get("HOME") else Path.home()
+    if sys.platform == "darwin":
+        app_data = home / "Library" / "Application Support"
+    elif sys.platform == "win32":
+        app_data = Path(env["APPDATA"]) if env.get("APPDATA") else home / "AppData" / "Roaming"
+    else:
+        app_data = Path(env["XDG_CONFIG_HOME"]) if env.get("XDG_CONFIG_HOME") else home / ".config"
+    for subdir in ("CindyGlobal", "Cindy"):
+        candidate_dir = app_data / subdir
+        try:
+            names = os.listdir(candidate_dir)
+        except OSError:
+            continue
+        found = [candidate_dir / name for name in names if CINDY_DB_NAME_RE.fullmatch(name)]
+        if len(found) == 1:
+            return found[0]
+        if len(found) > 1:
+            return None
+    return None
+
+
+def _db_aux_size(db_path: Path, suffix: str) -> int | None:
+    try:
+        st = os.lstat(f"{db_path}{suffix}")
+        return st.st_size if stat.S_ISREG(st.st_mode) else -1
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return -1
+
+
+def read_local_session_statuses(session_ids: Any, env: dict[str, str] | None = None) -> dict[str, str]:
+    """只读查本机会话库里指定会话的 status；库不存在、打不开或表结构异常时返回空字典（不当成已归档）。"""
+    ids = list(dict.fromkeys(sid for sid in session_ids if isinstance(sid, str) and sid))
+    if not ids:
+        return {}
+    db_path = discover_cindy_db(env)
+    if db_path is None:
+        return {}
+    try:
+        st = os.lstat(db_path)
+        if not stat.S_ISREG(st.st_mode):
+            return {}
+        journal = _db_aux_size(db_path, "-journal")
+        if journal:
+            return {}
+        wal = _db_aux_size(db_path, "-wal")
+        if wal == -1:
+            return {}
+        immutable = not wal
+        if not immutable:
+            shm = _db_aux_size(db_path, "-shm")
+            if shm is None or shm < 0:
+                return {}
+        uri = Path(os.path.abspath(db_path)).as_uri() + ("?mode=ro&immutable=1" if immutable else "?mode=ro")
+        conn = sqlite3.connect(uri, uri=True, timeout=3.0)
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            statuses: dict[str, str] = {}
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT id, status FROM sessions WHERE id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for sid, status in rows:
+                    if isinstance(sid, str) and isinstance(status, str):
+                        statuses[sid] = status.strip().lower()
+            return statuses
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error, ValueError):
+        return {}
+
+
+def _make_alert_delivery(build_addr: str, msg: str, key: str, fixer: str | None):
+    payload = {"message": f"视频对账：上报 {build_addr}\n{msg}"}
+    fallback = dict(silent=True, title="转报视频会话异常", message=payload["message"] +
+                    "\n修复员指引：用 send_to_session 向首行地址原样转发正文一次，去掉首行和本指引，成功后回复【已收尾】。")
+    if fixer:
+        payload["target_session_id"] = fixer
+    else:
+        payload, fallback = fallback, None
+    # 本地确认始终按告警区分，宿主只允许定向投递携带幂等键。
+    if payload.get("target_session_id"):
+        payload["idempotency_key"] = "health-" + key
+    return payload, fallback
+
+
+def watch_sessions(client, jobs, directory, now, device, fixer=None, env=None):
     import shlex
     import uuid
     batch = uuid.uuid4().hex
@@ -667,16 +792,95 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
             "progress": [[j["ref"], bool(j.get("expected")), j.get("progress", j.get("context"))]
                          for j in rows],
         }
+    statuses = read_local_session_statuses(local.keys(), env=env)
+    archived_sids = {sid for sid in local if statuses.get(sid) in CLOSED_SESSION_STATUSES}
+    active_local = {sid: job for sid, job in local.items() if sid not in archived_sids}
 
     def begin(states):
         targets = []
+        for sid in archived_sids:
+            item = states.get(sid)
+            if not isinstance(item, dict):
+                continue
+            job = local[sid]
+            if job.get("build") and item.get("job"):
+                item["job"]["build"] = job["build"]
+            item.pop("awaiting", None)
+            item["misses"] = 0
+            # 接手（replace）先归档旧会话再建新会话，归档后仍须检查待确认动作的回执超时。
+            if item.get("pending") == "replace":
+                if now - item.get("at", 0) >= 600 and not item.get("overdue"):
+                    item["overdue"] = True
+                    set_alert(item, "接手回执未知，请核实，勿重复派工")
+            elif item.get("pending") and now - item.get("at", 0) >= 300:
+                item.pop("pending", None)
+                item["blocked"] = True
+                set_alert(item, "续跑或接手回执未知，请核实，勿重复派工")
         for sid, item in list(states.items()):
-            if sid not in local and not item.get("alert") and now - item.get("at", 0) >= 86400:
+            if sid == HEALTH_META_KEY:
+                continue
+            if (sid not in active_local and not item.get("alert") and not item.get("pending")
+                    and now - item.get("at", 0) >= 86400):
                 del states[sid]
-        for sid, job in local.items():
+        meta = states.get(HEALTH_META_KEY)
+        if isinstance(meta, dict) and isinstance(meta.get("batches"), dict):
+            batches = meta["batches"]
+            last_recovered = meta.get("lastRecoveredBatchAt")
+            ordered_batches = sorted(
+                list(batches.items()),
+                key=lambda pair: pair[1].get("at", 0) if isinstance(pair[1], dict) else 0,
+            )
+            for bid, info in ordered_batches:
+                if not isinstance(info, dict) or now - info.get("at", 0) < 240:
+                    continue
+                pending_sids = [
+                    sid for sid in info.get("targets", [])
+                    if sid in active_local
+                    and isinstance(states.get(sid), dict)
+                    and states[sid].get("batch") == bid
+                    and states[sid].get("awaiting")
+                ]
+                if not info.get("replied"):
+                    for sid in info.get("targets", []):
+                        item = states.get(sid)
+                        if isinstance(item, dict) and item.get("batch") == bid:
+                            item.pop("awaiting", None)
+                stale_before_recovery = last_recovered is not None and info.get("at", 0) < last_recovered
+                if not info.get("replied") and pending_sids and not stale_before_recovery:
+                    meta["missedBatches"] = meta.get("missedBatches", 0) + 1
+                    append_log(directory / "due-log.jsonl", {
+                        "at": now, "outcome": "检查没跑完", "batch": bid,
+                        "count": meta["missedBatches"], "affected": len(pending_sids),
+                    })
+                    if meta["missedBatches"] >= 3 and not meta.get("alerted"):
+                        by_build: dict[str, list[str]] = {}
+                        for sid in pending_sids:
+                            build_addr = active_local.get(sid, {}).get("build") or (states[sid].get("job") or {}).get("build")
+                            _, build = split_address(build_addr)
+                            if build and not build.startswith("local:"):
+                                by_build.setdefault(build_addr, []).append(sid)
+                        if by_build:
+                            alerts = meta.setdefault("alerts", {})
+                            for build_addr, sids in by_build.items():
+                                refs = "、".join(dict.fromkeys(
+                                    (active_local.get(s) or states[s].get("job") or {}).get("ref")
+                                    for s in sids
+                                    if (active_local.get(s) or states[s].get("job") or {}).get("ref")
+                                )) or "视频对账"
+                                text = (f"连续 {meta['missedBatches']} 轮检查没跑完（整批无回报），"
+                                        f"影响 {len(sids)} 个会话，请检查对账检查会话和宿主状态")
+                                alerts[build_addr] = {"ref": refs, "text": text, "key": uuid.uuid4().hex}
+                            meta["alerted"] = True
+                        elif not meta.get("missingBuild"):
+                            append_log(directory / "due-log.jsonl", {"at": now, "session": None, "outcome": "缺少 BUILD 地址"})
+                            meta["missingBuild"] = True
+                del batches[bid]
+        for sid, job in active_local.items():
             item = states.setdefault(sid, {})
             if job.get("build") and item.get("job"):
                 item["job"]["build"] = job["build"]
+            if statuses.get(sid) == "active":
+                item.pop("resumeClosed", None)
             # 允许三分钟一轮，避免调度抖动把第三次探测推到十分钟以后。
             if now - item.get("at", -300) < 150:
                 continue
@@ -705,48 +909,100 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
                     continue
                 item.update(job=job, at=now, batch=batch, awaiting=True)
                 targets.append(sid)
+        if targets:
+            meta = states.setdefault(HEALTH_META_KEY, {})
+            meta.setdefault("batches", {})[batch] = {
+                "at": now, "targets": list(targets), "replied": False,
+            }
+        meta = states.get(HEALTH_META_KEY)
+        if isinstance(meta, dict) and isinstance(meta.get("alerts"), dict):
+            for build_addr, b_alert in meta["alerts"].items():
+                msg = f"[视频] 事故或卡住 {b_alert['ref']}\n{b_alert['text']}"
+                key = b_alert["key"]
+                payload, fallback = _make_alert_delivery(build_addr, msg, key, fixer)
+                reports.append(("batch", build_addr, key, payload, fallback))
+        alert_groups: dict[tuple[str, str, str], list[tuple[str, dict[str, Any]]]] = {}
         for sid, item in states.items():
-            if "alert" not in item:
+            if sid == HEALTH_META_KEY or "alert" not in item:
                 continue
             job = item["job"]
-            host, build = split_address(job.get("build"))
+            _, build = split_address(job.get("build"))
             if not build or build.startswith("local:"):
                 if not item.get("missingBuild"):
                     append_log(directory / "due-log.jsonl", {"at": now, "session": sid, "outcome": "缺少 BUILD 地址"})
                     item["missingBuild"] = True
                 continue
-            msg = f"[视频] 事故或卡住 {job['ref']}\n{job['role']} {sid}：{item['alert']}"
-            payload = {"message": f"视频对账：上报 {job['build']}\n{msg}"}
-            fallback = dict(silent=True, title="转报视频会话异常", message=payload["message"] +
-                            "\n修复员指引：用 send_to_session 向首行地址原样转发正文一次，去掉首行和本指引，成功后回复【已收尾】。")
-            if fixer:
-                payload["target_session_id"] = fixer
+            build_addr = job["build"]
+            if item.get("alertGroup"):
+                gkey = ("retry_group", build_addr, item["alertGroup"])
+            elif item.get("alertKey"):
+                gkey = ("retry_single", build_addr, item["alertKey"])
             else:
-                payload, fallback = fallback, None
-            # 本地确认始终按告警区分，宿主只允许定向投递携带幂等键。
-            key = item.setdefault("alertKey", uuid.uuid4().hex)
-            if payload.get("target_session_id"):
-                payload["idempotency_key"] = "health-" + key
-            reports.append((sid, key, payload, fallback))
+                gkey = ("fresh", build_addr, item["alert"])
+            alert_groups.setdefault(gkey, []).append((sid, item))
+        for (kind, build_addr, _), members in alert_groups.items():
+            members.sort(key=lambda pair: (pair[1]["job"].get("ref", ""), pair[0]))
+            if kind == "retry_group":
+                group_key = members[0][1]["alertGroup"]
+                member_keys = [(sid, item.setdefault("alertKey", uuid.uuid4().hex)) for sid, item in members]
+            elif len(members) == 1:
+                sid, item = members[0]
+                group_key = item.setdefault("alertKey", uuid.uuid4().hex)
+                member_keys = [(sid, group_key)]
+            else:
+                group_key = uuid.uuid4().hex
+                member_keys = []
+                for sid, item in members:
+                    item["alertGroup"] = group_key
+                    member_keys.append((sid, item.setdefault("alertKey", uuid.uuid4().hex)))
+            if len(members) == 1:
+                sid, item = members[0]
+                job = item["job"]
+                msg = f"[视频] 事故或卡住 {job['ref']}\n{job['role']} {sid}：{item['alert']}"
+            else:
+                refs = "、".join(dict.fromkeys(item["job"]["ref"] for _, item in members))
+                reason = members[0][1]["alert"]
+                lines = [f"[视频] 事故或卡住 {refs}", f"{reason}（共 {len(members)} 个会话）："]
+                for sid, item in members:
+                    lines.append(f"- {item['job']['role']} {sid}（{item['job']['ref']}）")
+                msg = "\n".join(lines)
+            payload, fallback = _make_alert_delivery(build_addr, msg, group_key, fixer)
+            reports.append(("session", member_keys, group_key, payload, fallback))
         return targets
     reports = []
     targets = health_step(directory, begin)
-    for sid, key, payload, fallback in reports:
+    for kind, target_ref, key, payload, fallback in reports:
         try:
             deliver_alert(client, payload, fallback)
         except Exception as exc:
-            append_log(directory / "due-log.jsonl", {"at": now, "session": sid,
-                       "outcome": "BUILD 上报未确认", "error": type(exc).__name__})
+            if kind == "batch":
+                append_log(directory / "due-log.jsonl", {"at": now, "session": None,
+                           "outcome": "BUILD 上报未确认", "kind": "batch", "error": type(exc).__name__})
+            else:
+                label = target_ref[0][0] if len(target_ref) == 1 else ",".join(s for s, _ in target_ref)
+                append_log(directory / "due-log.jsonl", {"at": now, "session": label,
+                           "outcome": "BUILD 上报未确认", "error": type(exc).__name__})
             continue
 
-        def confirm(states):
-            item = states.get(sid, {})
-            if item.get("alertKey") == key:
-                item.pop("alert", None)
-                item.pop("alertKey", None)
-                append_log(directory / "due-log.jsonl", {"at": now, "session": sid,
-                           "outcome": "BUILD 已投递"})
-        health_step(directory, confirm)
+        if kind == "batch":
+            def confirm_batch(states, b_addr=target_ref, b_key=key):
+                alerts = states.get(HEALTH_META_KEY, {}).get("alerts")
+                if isinstance(alerts, dict) and alerts.get(b_addr, {}).get("key") == b_key:
+                    del alerts[b_addr]
+                    append_log(directory / "due-log.jsonl", {"at": now, "session": None,
+                               "outcome": "BUILD 已投递", "kind": "batch"})
+            health_step(directory, confirm_batch)
+        else:
+            def confirm_sessions(states, pairs=target_ref):
+                for sid, skey in pairs:
+                    item = states.get(sid, {})
+                    if item.get("alertKey") == skey:
+                        item.pop("alert", None)
+                        item.pop("alertKey", None)
+                        item.pop("alertGroup", None)
+                        append_log(directory / "due-log.jsonl", {"at": now, "session": sid,
+                                   "outcome": "BUILD 已投递"})
+            health_step(directory, confirm_sessions)
     if not targets:
         return 0
     command = shlex.join(["python3", str(Path(__file__).resolve()), "--health", str(directory.resolve()), batch])
@@ -1368,7 +1624,7 @@ def run_once(*, client: Any, reconcile: Callable[[str, dict[str, str]], dict[str
     if mode == "ring":
         try:
             jobs = [j for j in result.get("watch", []) if j["address"].split("::")[-1] not in notified]
-            summary["watch"] = watch_sessions(client, jobs, directory, time.time() if live_clock else now, self_device, fixer)
+            summary["watch"] = watch_sessions(client, jobs, directory, time.time() if live_clock else now, self_device, fixer, env=env)
         except Exception as exc:
             summary["watch_error"] = type(exc).__name__
             try:
