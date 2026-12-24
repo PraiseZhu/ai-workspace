@@ -404,6 +404,12 @@ test('SC4 order collect route_drift（图片单，不依赖 ffmpeg，CI 必跑�
     }
     const kf1 = writeSyntheticPng(join(filmDir, 'shots', 'S06', 'v1', 'kf_drift.png'), 1920, 1080, 'drift');
     const kf2 = writeSyntheticPng(join(filmDir, 'shots', 'S06', 'v2', 'kf_match.png'), 1920, 1080, 'match');
+    const pause = runVs(['pause', '--film', filmDir, '--quote', '停一下', '--by', '导演'], tmp.env);
+    assert.equal(pause.status, 0, pause.stderr);
+    const rejected = error => error.ruleCode === 'FILM_PAUSED' && error.message.includes('导演')
+      && error.message.includes(JSON.parse(pause.stdout).at);
+    assert.throws(() => validateOrderGate(filmDir, { step: 'gen' }), rejected);
+    assert.throws(() => draftAction(filmDir, 'upgrade', { draft: 'demo' }), rejected);
     const drift = runVs(['order', 'collect', '--film', filmDir, '--order', 'img-drift-1', '--files', kf1, '--route', 'cindy.image.gen', '--json'], tmp.env);
     assert.equal(drift.status, 0, drift.stdout || drift.stderr);
     const match = runVs(['order', 'collect', '--film', filmDir, '--order', 'img-match-1', '--files', kf2, '--route', 'mivo.image.gen', '--json'], tmp.env);

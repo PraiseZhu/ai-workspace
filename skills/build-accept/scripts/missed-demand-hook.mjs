@@ -78,7 +78,11 @@ export function discoverDatabase({ env = process.env, appDataDir } = {}) {
   for (const dir of ['CindyGlobal', 'Cindy']) {
     let names = [];
     try { names = readdirSync(join(appData, dir)); } catch { continue; }
-    const found = names.filter((name) => DB_NAME_RE.test(name)).map((name) => join(appData, dir, name));
+    const found = names.filter((name) => DB_NAME_RE.test(name)).map((name) => join(appData, dir, name))
+      .filter(file => {
+        const st = lstatSync(file);
+        return st.isFile() && st.size > 0;
+      });
     if (found.length === 1) return found[0];
     if (found.length > 1) throw new HookFallback('db_ambiguous', `${dir} 下有 ${found.length} 个 Cindy 会话库，请用 --db 指定`);
   }

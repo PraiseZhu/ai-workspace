@@ -403,7 +403,7 @@ function makeAction(ctx, rule, fields) {
     subject: fields.subject,
     shot: fields.shot ?? null,
     since: fields.since != null ? iso(fields.since) : null,
-    due_at: fields.since != null ? iso(fields.since + rule.deadline_sec * 1000) : iso(at),
+    due_at: fields.since != null ? iso(at + (rule.deadline_sec - elapsedSec(ctx, fields.since)) * 1000) : iso(at),
     once: Boolean(rule.once),
     repeat_sec: rule.repeat_sec ?? null,
     reason: fields.reason,
@@ -413,12 +413,16 @@ function makeAction(ctx, rule, fields) {
   return action;
 }
 
-function elapsedSec(at, since) {
-  return (at - since) / 1000;
+function elapsedSec({ film, at }, since) {
+  let elapsed = at - since;
+  for (const [start, end] of film.intervals ?? []) {
+    elapsed -= Math.max(0, Math.min(at, end) - Math.max(since, start));
+  }
+  return elapsed / 1000;
 }
 
 function ruleOrderAge(ctx, rule, since) {
-  return since != null && elapsedSec(ctx.at, since) >= rule.deadline_sec;
+  return since != null && elapsedSec(ctx, since) >= rule.deadline_sec;
 }
 
 function evaluateOrders(ctx, index, push) {
@@ -438,12 +442,12 @@ function evaluateOrders(ctx, index, push) {
     if (IMAGE_STEP_RE.test(step)) {
       const rule = ruleById('image_uncollected');
       if (ruleOrderAge(ctx, rule, since)) {
-        push(makeAction(ctx, rule, { ...base, reason: `单 ${id}（${step}）下单 ${fmtAge(ctx.at, since)} 还没收取` }));
+        push(makeAction(ctx, rule, { ...base, reason: `单 ${id}（${step}）下单 ${fmtAge(ctx, since)} 还没收取` }));
       }
     } else if (MEDIA_STEP_RE.test(step)) {
       const rule = ruleById('media_uncollected');
       if (ruleOrderAge(ctx, rule, since)) {
-        push(makeAction(ctx, rule, { ...base, reason: `单 ${id}（${step}）下单 ${fmtAge(ctx.at, since)} 还没收取` }));
+        push(makeAction(ctx, rule, { ...base, reason: `单 ${id}（${step}）下单 ${fmtAge(ctx, since)} 还没收取` }));
       }
     }
 
@@ -454,7 +458,7 @@ function evaluateOrders(ctx, index, push) {
       push(makeAction(ctx, stale, {
         ...base,
         owner: undefined,
-        reason: `外部任务 ${id}（${step}）${fmtAge(ctx.at, since)} 没结果：查单，不重发`,
+        reason: `外部任务 ${id}（${step}）${fmtAge(ctx, since)} 没结果：查单，不重发`,
       }));
     }
 
@@ -463,7 +467,7 @@ function evaluateOrders(ctx, index, push) {
       push(makeAction(ctx, queue, {
         ...base,
         owner: undefined,
-        reason: `单 ${id}（${step}）已接单、排队 ${fmtAge(ctx.at, since)} 仍未开始：查同一单和素材库，补单须动用已批件数并记 supersedes，原单晚到另存`,
+        reason: `单 ${id}（${step}）已接单、排队 ${fmtAge(ctx, since)} 仍未开始：查同一单和素材库，补单须动用已批件数并记 supersedes，原单晚到另存`,
         details: {
           order_id: id,
           step,
@@ -555,7 +559,7 @@ function evaluateQc(ctx, index, push) {
       shot: shotId,
       since: t,
       owner: producer,
-      reason: `镜头 ${shotId} 的片段 ${fmtAge(ctx.at, t)} 前已到，还没有验片报告`,
+      reason: `镜头 ${shotId} 的片段 ${fmtAge(ctx, t)} 前已到，还没有验片报告`,
     }));
   }
 
@@ -572,7 +576,7 @@ function evaluateQc(ctx, index, push) {
       subject: `${shotId}@v${latest.attempt}`,
       shot: shotId,
       since: latest.at,
-      reason: `镜头 ${shotId} 第 ${latest.attempt} 份验片报告无效（${latest.invalid_reason || '无效'}），${fmtAge(ctx.at, latest.at)} 没有新报告：换候选重验`,
+      reason: `镜头 ${shotId} 第 ${latest.attempt} 份验片报告无效（${latest.invalid_reason || '无效'}），${fmtAge(ctx, latest.at)} 没有新报告：换候选重验`,
       details: { attempt: latest.attempt, invalid_reason: latest.invalid_reason ?? null },
     }));
   }
@@ -608,7 +612,7 @@ function evaluateOwners(ctx, index, push) {
       subject: owner,
       owner,
       since: last,
-      reason: `执行会话负责的镜头 ${shots.join('、')} 还没过，${fmtAge(ctx.at, last)} 没有新产物`,
+      reason: `执行会话负责的镜头 ${shots.join('、')} 还没过，${fmtAge(ctx, last)} 没有新产物`,
       details: { shots },
     }));
   }
@@ -633,7 +637,7 @@ function evaluateAssemble(ctx, passed, push) {
   push(makeAction(ctx, rule, {
     subject: `master@${iso(lastPass)}`,
     since: lastPass,
-    reason: `全部 ${shots.length} 个镜头验片已过，${fmtAge(ctx.at, lastPass)} 没有新母版`,
+    reason: `全部 ${shots.length} 个镜头验片已过，${fmtAge(ctx, lastPass)} 没有新母版`,
   }));
 }
 
@@ -659,8 +663,8 @@ function evaluateGates(ctx, push) {
       subject: `${gate}-v${req.version}`,
       since,
       reason: gate === 'g0'
-        ? `关卡 0 定画风卡 ${gate}-v${req.version} 发出 ${fmtAge(ctx.at, since)} 没有回复：经 BUILD 提醒用户 1 次`
-        : `关卡请求 ${gate}-v${req.version} 发出 ${fmtAge(ctx.at, since)} 没有结果：经 BUILD 提醒用户 1 次`,
+        ? `关卡 0 定画风卡 ${gate}-v${req.version} 发出 ${fmtAge(ctx, since)} 没有回复：经 BUILD 提醒用户 1 次`
+        : `关卡请求 ${gate}-v${req.version} 发出 ${fmtAge(ctx, since)} 没有结果：经 BUILD 提醒用户 1 次`,
       details: { gate, version: req.version },
     }));
   }
@@ -706,7 +710,7 @@ function evaluateAcceptance(ctx, push) {
   push(makeAction(ctx, rule, {
     subject: latest.name,
     since: latest.t,
-    reason: `交片验收 ${latest.name} 发出 ${fmtAge(ctx.at, latest.t)} 没有结果`,
+    reason: `交片验收 ${latest.name} 发出 ${fmtAge(ctx, latest.t)} 没有结果`,
   }));
 }
 
@@ -756,8 +760,8 @@ function evaluateWorkers(ctx, index, passed, push) {
   }
 }
 
-function fmtAge(at, since) {
-  const sec = Math.max(0, Math.floor((at - since) / 1000));
+function fmtAge(ctx, since) {
+  const sec = Math.max(0, Math.floor(elapsedSec(ctx, since)));
   if (sec >= HOUR) return `${Math.floor(sec / HOUR)} 小时 ${Math.floor((sec % HOUR) / MINUTE)} 分钟`;
   return `${Math.floor(sec / MINUTE)} 分钟`;
 }
@@ -775,7 +779,7 @@ export function computeDue(snapshot, options = {}) {
   const actions = [];
   const films = [];
   for (const film of snapshot.films || []) {
-    if (!film || film.status !== 'active') continue;
+    if (!film || film.paused || film.status !== 'active') continue;
     films.push(film.codename);
     const ctx = { film, at, directorDevice, buildSession, queueTimeoutSec, warnings };
     const index = indexOrders(film.orders || []);
@@ -796,6 +800,7 @@ export function computeDue(snapshot, options = {}) {
   return {
     schema: 1,
     at: iso(at),
+
     films: films.sort(),
     due: unique,
     warnings,
@@ -804,7 +809,7 @@ export function computeDue(snapshot, options = {}) {
 
 // 只看已登记会话。订单 owner 可能只是旧版自由文本，不能当宿主地址。
 export function filmWatch(film, device, build) {
-  if (film.status !== 'active') return [];
+  if (film.paused || film.status !== 'active') return [];
   const lines = film.orders || [];
   const previews = new Map();
   for (const line of lines) {
@@ -833,7 +838,7 @@ export function filmWatch(film, device, build) {
   const context = `原片目录 ${film.directory || film.codename}；未收付费单 ${pending.map(o => o.order_id).join('、') || '无'}。先查原单回执和素材库，只收取，不重新下单。`;
   const add = (address, role, expected, route, progress, host = device) => {
     if (address && address !== build) jobs.push({ address, role, device: host, build, route, progress, dispatched: role !== 'lead',
-      ref: film.codename, context, expected, lead: film.director_session });
+      ref: film.codename, directory: film.directory, context, expected, lead: film.director_session });
   };
   const open = (film.shots || []).filter(s => !paused.has(s.id) && !isValidVideoPass(latestReport(qcAttemptsFor(film, s.id))));
   const report = s => latestReport(qcAttemptsFor(film, s.id));
