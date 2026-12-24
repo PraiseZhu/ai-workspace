@@ -341,6 +341,11 @@ test('SC1 2026-12-24 脱敏主控来信样本：单只手全退主控，六类�
     '请 BUILD 看原图定这只手算不算画短；如果算，要加两张图重画。',
     '请 BUILD 看原图定这只手算不算画短；如果算，要补两张图。',
     '请BUILD看原图定这只手算不算画短；如果算，再出一条视频。',
+    '请 BUILD 看原图定这只手算不算画短；请签一下 scope-v2。',
+    '请 BUILD 看原图定这只手算不算画短；定了请签一下 scope-v2。',
+    '请 BUILD 看原图定这只手算不算画短；请签下 scope-v2。',
+    '请 BUILD 看原图定这只手算不算画短；请审批一下 scope-v2。',
+    '请BUILD看原图定这只手算不算画短；请签一下 scope-v2。',
   ];
   for (const sample of buildAcceptanceMustStay) {
     assert.equal(fromLead(sample), 'build', sample);
