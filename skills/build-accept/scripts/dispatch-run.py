@@ -609,6 +609,17 @@ def run_once(
         class Waiting(Exception):
             pass
 
+        def relay_uncertain(marker):
+            """跨机转发已结束且结果不明时返回 True，仍在等待或有明确结果时返回 False。"""
+            nonce = json.loads(marker.read_text())["nonce"]
+            if not re.fullmatch("[a-f0-9]{32}", nonce):
+                raise DispatchRunError("跨机转发记录异常")
+            receipt = folder / nonce
+            status = receipt.read_text().strip() if receipt.exists() else ""
+            if not status and time.time() - marker.stat().st_mtime < 600:
+                return False
+            return status not in ("ARCHIVED", "DELETED", "NOT_FOUND", "delivered")
+
         def send(item, message, kind, reconcile=False):
             payload = dispatch_payload(item, message, target, _LOCAL_VALUES)
             key = relay_key(kind, item["ref"])
@@ -676,6 +687,21 @@ def run_once(
             marker = folder / relay_key("start", ref)
             shared = item.get("boardHandoff")
             reconcile = key in pending
+            if shared and marker.exists():
+                # 跨机结果不明时先记入共享交接记录，再按同一套冷却只发一次对账。
+                try:
+                    if relay_uncertain(marker):
+                        board_handoff(ref, "unknown", runner)
+                        claim = board_handoff(ref, runner=runner)
+                        if claim["status"] != "reconcile":
+                            record = json.loads(marker.read_text())
+                            marker.unlink()
+                            (folder / record["nonce"]).unlink(missing_ok=True)
+                            continue
+                        reconcile = True
+                except Exception as exc:
+                    failed.append({"ref": ref, "error": str(exc)})
+                    continue
             if shared and not marker.exists():
                 try:
                     claim = board_handoff(ref, runner=runner)
