@@ -22,19 +22,19 @@ function belongs(film, sender) {
 // 主控来信中仅「请 BUILD 看图判单镜/单只手」退回主控；拿不准或涉及签字、名额、范围、工具故障、例外放行、事故一律留给 BUILD。
 const LEAD_RETURN_ESCAPE = /复看后仍说不清[\s\S]{0,24}(?:影响)?(?:范围|名额)/;
 const LEAD_STAY_PATTERNS = [
-  /(?:逐张)?签例外|例外放行|作为本片例外|放行材料|点名签掉|明确准许[^\n。]{0,16}下单|请[^\n。]{0,12}(?:审批)?签(?:发|批)|送签(?:文件|包[：:]|\s*(?:scope|egress|budget|g[0-3]))/i,
+  /(?:逐张)?签例外|例外放行|作为本片例外|放行材料|点名签掉|明确准许[^\n。]{0,16}下单|(?:请|要)(?:\s*BUILD|您|你)?(?:审批)?签(?:发|批|字|\s*(?:scope|budget|egress|shotmodel|g[0-3])-v\d+)|(?<![a-z0-9])(?:scope|budget|egress|shotmodel|g[0-3])-v\d+(?![a-z0-9])[^\n。]{0,12}(?:请(?:\s*BUILD|您|你)?签|送(?:\s*BUILD|您|你)签|待签)|送签(?:文件|包[：:]|\s*(?:scope|egress|budget|g[0-3]))/i,
   /(?:加|增加|新增|给\s*\S+\s*(?:首帧|尾帧|视频)\s*\d+\s*(?:张|条))\s*(?:出图|视频|草稿)?名额|出图名额|合计\s*\d+\s*张图|(?:写|并)进\s*scope-v\d+|签\s*scope-v\d+\s*时/i,
   /(?:申请|请求|建议|请(?:\s*BUILD|您|你)?定|要(?:\s*BUILD|您|你)定)[^\n。]{0,40}(?:改范围|加名额|换镜|换成\s*[A-Z]\d+|重出\s*\d+\s*条|新增\s*\d+\s*(?:张|条))/i,
   /需要(?:您|你)定怎么办|请把这(?:两|几)个包[^\n。]{0,20}一起定|请(?:您|你)定下面(?:两|三|几)件事/,
-  /(?:能不能|请(?:\s*BUILD|您|你)?定|建议|准许|要(?:\s*BUILD|您|你)决定)[^\n。]{0,48}(?:补派|重派|再补一(?:次|席)|补验一(?:次|张)|重出一个?题包|换[^\n。]{0,16}对照格)/i,
-  /(?:照规定|规则写明[^\n。]{0,12})?停下报|补验次数(?:也)?用完|缺有效答卷|原包[^\n。]{0,12}补派|再补派一个|通用补验规则/,
+  /(?:能不能|请(?:\s*BUILD|您|你)?定|建议|准许|要(?:\s*BUILD|您|你)决定|需要)[^\n。]{0,48}(?:补派|重派|(?:再)?补一(?:次|席|个)|补验一(?:次|张)|重出一个?题包|换[^\n。]{0,16}对照格)/i,
+  /(?:照规定|规则写明[^\n。]{0,12})?停下报|补验次数(?:也)?用完|缺有效答卷|(?:答卷|(?:\b|[A-Z]\s*)卷)[^\n。]{0,8}作废|原包[^\n。]{0,12}补派|(?:再)?补派(?:一(?:次|席|个)|验片员)|各补派一席|通用补验规则/,
   /误单|怎么入账|入账|重下一条|用正确的[^\n。]{0,12}重下/,
   /再上传|再传一次|上传许可|外传许可|(?<![a-z0-9])egress-v\d+(?![a-z0-9])/i,
   /工具不收|工具不会|工具登不了|工具问题|修工具|格式不合|BAD_SCHEMA|INTERNAL_ERROR|登记办法|怎么登|撞车|不收手部更正|独立性检查[^\n。]{0,12}拒收|在\s*#\d+\s*里加一条|并进[^\n。]{0,16}#\d+/,
-  /剩余空间|磁盘|停派|事故线|腾出空间|清出[^\n。]{0,12}(?:GB|GiB)|额度不足|工具故障|故障/,
+  /剩余空间|磁盘|停派|停片|事故|卡住|腾出空间|清出[^\n。]{0,12}(?:GB|GiB)|额度不足|工具故障|故障/,
 ];
 const LEAD_ASK_BUILD_VISUAL =
-  /(?:请|报|由|让)(?:\s*BUILD|您|你)?(?:亲自)?(?:看(?:原图|一眼|图|画面|一下)(?:定|判)?|判(?:读|断|定)?|来定|定(?:一下|一处|一只|这(?:一只|一处|个|张)))|按规则报(?:\s*BUILD|您|你)定|(?:请|要|报)(?:\s*BUILD|您|你)?定[：:]\s*[^\n]*(?:哪只手|左臂|右臂|左手|右手|是不是|算不算|有没有|对不对|画面|手)|单镜(?:画面)?判(?:读|断)|看图判(?:读|断)|判(?:读|断)单(?:镜|只手)/i;
+  /(?:请|报|由|让)(?:\s*BUILD|您|你)?(?:亲自)?(?:看(?:原图|图|画面|这(?:两|一)?张(?:图)?|一处)|看一眼(?!\s*(?:进度|进展|状态|汇总|台账))|看(?:一下|一看)(?!\s*(?:进度|进展|状态|汇总|台账))[^\n。]{0,12}(?:原图|图|画面|手|指|臂|首帧|尾帧|视频|这(?:一)?(?:张|镜|只|处)|定|判)|判(?:读|断|定)?|来定|定(?:一下|一处|一只|这(?:一只|一处|个|张)))|按规则报(?:\s*BUILD|您|你)定|(?:请|要|报)(?:\s*BUILD|您|你)?定[：:]\s*[^\n]*(?:哪只手|左臂|右臂|左手|右手|是不是|算不算|有没有|对不对|画面|手)|单镜(?:画面)?判(?:读|断)|看图判(?:读|断)|判(?:读|断)单(?:镜|只手)/i;
 const LEAD_VISUAL_SUBJECT =
   /一只手|一处手部|手部旁读|手部不一致|手部争议|握笔|握杯|左臂|右臂|左手|右手|指尖|长指|拇指|小指|义手|手指|多一?指|少一?指|粘连|画短|哪只手|哪条手臂|单镜(?:画面)?|画面(?:判断|判读|争议|不一致|对不对|细节|穿帮)|(?:首帧|尾帧|单镜|这(?:一)?(?:张图|镜|处))[^\n。]{0,16}(?:不一致|拿不准|对不对|穿帮|有没有缺陷|算不算缺陷)/;
 
@@ -43,6 +43,20 @@ function isLeadSingleShotReview(text) {
   if (LEAD_RETURN_ESCAPE.test(text)) return false;
   if (LEAD_STAY_PATTERNS.some(re => re.test(text))) return false;
   return LEAD_ASK_BUILD_VISUAL.test(text) && LEAD_VISUAL_SUBJECT.test(text);
+}
+
+function resolveSenderFilms(sender, text, films) {
+  const makerFilms = films.filter(f => belongs(f, sender));
+  const leadFilms = films.filter(f => isLead(f, sender));
+  if (makerFilms.length && leadFilms.length) {
+    const namedLead = leadFilms.filter(f => f.ref && text.includes(f.ref));
+    const namedMaker = makerFilms.filter(f => f.ref && text.includes(f.ref));
+    if (namedLead.length && !namedMaker.length) return { role: 'lead', films: namedLead };
+    return { role: 'maker', films: namedMaker.length ? namedMaker : makerFilms };
+  }
+  if (makerFilms.length) return { role: 'maker', films: makerFilms };
+  if (leadFilms.length) return { role: 'lead', films: leadFilms };
+  return { role: 'other', films: [] };
 }
 
 export function classify({ source, text = '', sender }, films = []) {
@@ -58,8 +72,10 @@ export function classify({ source, text = '', sender }, films = []) {
   if (/^(批准执行\s|派单|请派出|视频开工|\[派单\])/.test(title)) return 'dispatch';
   if (/^批准执行待验收(?:\s|$)/.test(title)) return 'forward';
   if (/^\[视频\]\s*事故或卡住/.test(title)) return 'build';
-  if (films.some(f => isLead(f, sender))) return isLeadSingleShotReview(text) ? 'return' : 'build';
-  return films.some(f => belongs(f, sender)) ? 'forward' : 'build';
+  const resolved = resolveSenderFilms(sender, text, films);
+  if (resolved.role === 'maker') return 'forward';
+  if (resolved.role === 'lead') return isLeadSingleShotReview(text) ? 'return' : 'build';
+  return 'build';
 }
 
 export function plan(queue, now = Date.now(), films = []) {
@@ -124,13 +140,20 @@ export function snapshot(db, build, films, warnings = []) {
     if (typeof text !== 'string') return keepMalformed('正文类型异常');
     if (!Number.isFinite(at)) return keepMalformed('时间字段缺失');
     seen.add(id);
-    const matches = /^批准执行待验收(?:\s|$)/.test(text.trimStart()) ? [] : films.filter(f => belongs(f, sender));
-    let ref = matches.length === 1 ? matches[0].ref : null;
-    if (!ref && classify({ source, text, sender }, films) === 'return') {
-      const leadMatches = films.filter(f => isLead(f, sender));
+    const category = classify({ source, text, sender }, films);
+    let ref = null;
+    if (category === 'return') {
+      const { films: leadMatches } = resolveSenderFilms(sender, text, films);
       if (leadMatches.length === 1) ref = leadMatches[0].ref;
       else if (leadMatches.length > 1) {
         const named = leadMatches.filter(f => f.ref && text.includes(f.ref));
+        if (named.length === 1) ref = named[0].ref;
+      }
+    } else if (!/^批准执行待验收(?:\s|$)/.test(text.trimStart())) {
+      const matches = films.filter(f => belongs(f, sender));
+      if (matches.length === 1) ref = matches[0].ref;
+      else if (matches.length > 1) {
+        const named = matches.filter(f => f.ref && text.includes(f.ref));
         if (named.length === 1) ref = named[0].ref;
       }
     }

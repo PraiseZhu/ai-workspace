@@ -987,16 +987,21 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
                 action.update(target=target, sender=row["sender"], at=row["at"], ref=row["ref"])
             if action["op"] == "return":
                 ref = row.get("ref")
+                sender = row.get("sender")
+                sender_bare = split_address(sender)[1] if sender else None
                 target = leads.get(ref) if ref else None
-                if not target and row.get("sender"):
-                    sender_bare = split_address(row["sender"])[1]
+                if target and sender_bare and split_address(target)[1] != sender_bare:
+                    target = None
+                if not target and sender_bare:
                     matched = [(r, lid) for r, lid in leads.items() if split_address(lid)[1] == sender_bare]
                     if len(matched) == 1:
                         ref, target = matched[0]
-                if not target or not row.get("sender") or split_address(target)[1] == split_address(data["build"])[1]:
+                if (not target or not sender_bare
+                        or split_address(target)[1] != sender_bare
+                        or split_address(target)[1] == split_address(data["build"])[1]):
                     blocked.append(key)
                     continue
-                action.update(target=target, sender=row["sender"], at=row["at"], ref=ref)
+                action.update(target=target, sender=sender, at=row["at"], ref=ref)
             if action["op"] == "move":
                 if not row.get("sender"):
                     blocked.append(key)
@@ -1060,10 +1065,12 @@ RETURN_LEAD_GUIDE = """请按主控收口办法自己定，并仅撤回你发给
 def return_inbox(client, action, text, directory, device, build):
     """主控发给 BUILD 的单镜画面判断直接退回主控，附收口办法，原文不写盘。"""
     host, target = split_address(action["target"])
+    _, sender = split_address(action.get("sender") or "")
     local = {None, "local", device}
     receipt = {}
     undelivered = False
     if (not device or host not in local or not target
+            or (sender and target != sender)
             or target == split_address(build)[1]):
         undelivered = True
     else:

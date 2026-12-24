@@ -918,7 +918,7 @@ class InboxTests(unittest.TestCase):
             env = {**os.environ, "APPROVE_EXEC_STATE_DIR": tmp, "VIDEO_STUDIO_SELF_DEVICE": "here"}
             lead = dict(id="here::lead", online=True, producing=False, current_route=dict(model="b", harness="cc"))
             film = dict(ref="demo", lead="here::lead", candidates=[lead], makers=[], complete=True, director_session="maker")
-            body = "《示例片》S13 首帧有一处手部不一致，请你看原图定：指尖是不是左手小指。"
+            body = "《示例片》S03 首帧有一处手部不一致，请你看原图定：指尖是不是左手小指。"
             row = dict(id="ret-1", source="session", sender="here::lead", at=0, ref="demo", text=body)
             client = FakeClient()
             plan1 = vs_tick.inbox_step(root, dict(build="here::build", films=[film], queue=[row]), 100)
@@ -953,7 +953,7 @@ class InboxTests(unittest.TestCase):
                 env = {**os.environ, "APPROVE_EXEC_STATE_DIR": tmp, "VIDEO_STUDIO_SELF_DEVICE": "here"}
                 lead = dict(id="here::lead", online=True, producing=False, current_route=dict(model="b", harness="cc"))
                 film = dict(ref="demo", lead="here::lead", candidates=[lead], makers=[], complete=True, director_session="maker")
-                body = "S09 新首帧的手部旁读和我的核对表不一致，按规则报您定：左臂还是右臂？"
+                body = "S02 新首帧的手部旁读和我的核对表不一致，按规则报您定：左臂还是右臂？"
                 row = dict(id="ret-miss", source="session", sender="here::lead", at=0, ref="demo", text=body)
                 client = FakeClient({"lead": err_code})
                 for now in [0, 300, 600, 900]:
@@ -998,7 +998,7 @@ class InboxTests(unittest.TestCase):
                     dict(
                         clientId="lead-sign",
                         origin=dict(kind="session", senderSessionId="here::lead"),
-                        text="[视频] 需要你确认 demo 改范围\n送签文件：approvals/requests/scope-v16.json",
+                        text="[视频] 需要你确认 demo 改范围\n送签文件：approvals/requests/scope-v2.json",
                         hostAcceptedAtMs=5000,
                     ),
                     dict(
@@ -1010,13 +1010,13 @@ class InboxTests(unittest.TestCase):
                     dict(
                         clientId="lead-escape",
                         origin=dict(kind="session", senderSessionId="here::lead"),
-                        text="S13 首帧有一只手，复看后仍说不清，且影响范围或名额，请你看原图定。",
+                        text="S03 首帧有一只手，复看后仍说不清，且影响范围或名额，请你看原图定。",
                         hostAcceptedAtMs=5002,
                     ),
                     dict(
                         clientId="maker-qc",
                         origin=dict(kind="session", senderSessionId="here::maker"),
-                        text="S14 逐镜判读结果，请核定",
+                        text="S04 逐镜判读结果，请核定",
                         hostAcceptedAtMs=5003,
                     ),
                     dict(clientId="user-1", text="用户原话", hostAcceptedAtMs=5004, userName="user"),
@@ -1035,7 +1035,7 @@ class InboxTests(unittest.TestCase):
                 self.assertIn("撤回", return_msg)
                 forward_msg = next(p["message"] for _, p in client.calls
                                    if p.get("target_session_id") == "lead" and "maker-qc" in p["message"])
-                self.assertIn("S14 逐镜判读结果", forward_msg)
+                self.assertIn("S04 逐镜判读结果", forward_msg)
                 state = json.loads((root / "inbox.json").read_text())
                 self.assertEqual(state["claims"]["return:lead-hand-drill"]["status"], "confirmed")
                 self.assertEqual(state["claims"]["forward:maker-qc"]["status"], "confirmed")
@@ -1047,6 +1047,30 @@ class InboxTests(unittest.TestCase):
                 self.assertEqual(vs_tick.inspect_inbox(client, root, "here::build", env, 110), "idle")
                 self.assertEqual(client.dispatched_to(), ["lead", "lead", "maker"])
             db.close()
+
+    def test_sc2_return_never_targets_different_lead_when_ref_mismatches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {**os.environ, "APPROVE_EXEC_STATE_DIR": tmp, "VIDEO_STUDIO_SELF_DEVICE": "here"}
+            lead_a = dict(id="here::lead-a", online=True, producing=False, current_route=dict(model="b", harness="cc"))
+            lead_b = dict(id="here::shared", online=True, producing=False, current_route=dict(model="b", harness="cc"))
+            maker_a = dict(id="here::shared", current_route=dict(model="a", harness="codex"))
+            films = [
+                dict(ref="film-a", lead="here::lead-a", candidates=[lead_a], makers=[maker_a], complete=True),
+                dict(ref="film-b", lead="here::shared", candidates=[lead_b], makers=[], complete=True),
+            ]
+            body = "film-b S06 首帧有一只手和旁读不一致，请你看原图定是不是左手。"
+            # 即使上游传入了错片 ref=film-a，也绝不退给 lead-a，只退给原发送主控 shared
+            row = dict(id="ret-cross", source="session", sender="here::shared", at=0, ref="film-a", text=body)
+            client = FakeClient()
+            plan = vs_tick.inbox_step(root, dict(build="here::build", films=films, queue=[row]), 100)
+            self.assertEqual(len(plan["actions"]), 1)
+            self.assertEqual(plan["actions"][0]["op"], "return")
+            self.assertEqual(plan["actions"][0]["target"], "here::shared")
+            self.assertEqual(plan["actions"][0]["ref"], "film-b")
+            outcome = vs_tick.dispatch_inbox_actions(client, plan, {"ret-cross": body}, root, env, "here::build")
+            self.assertEqual(outcome, "returned")
+            self.assertEqual(client.dispatched_to(), ["shared"])
 
 
 if __name__ == "__main__":
