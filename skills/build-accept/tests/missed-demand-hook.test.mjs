@@ -4,11 +4,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  discoverDatabase,
   PRECHECK_MARKER,
   channelOf,
   parseArgs,
@@ -248,4 +249,23 @@ test('工具函数：渠道识别', () => {
   assert.equal(channelOf('group:x:access:owner:1', 'group'), 'cindy-group');
   assert.equal(channelOf('dm-thread:a:b', 'thread'), 'dm-thread');
   assert.equal(channelOf(null, 'thread'), 'thread');
+});
+
+test('收件和派工忽略空库，两个非空库仍拒绝', async () => {
+  const { discoverCindyDbFile } = await import('../../video-studio/scripts/lib/dispatch.mjs');
+  withDir(dir => {
+    const data = join(dir, 'CindyGlobal');
+    mkdirSync(data);
+    const db = join(data, 'cindy-real.db');
+    const empty = join(data, 'cindy-empty.db');
+    writeFileSync(db, 'fixture');
+    writeFileSync(empty, '');
+    const discover = [
+      () => discoverDatabase({ appDataDir: dir, env: {} }),
+      () => discoverCindyDbFile({ cindyDataDir: data, env: {} }),
+    ];
+    for (const fn of discover) assert.equal(fn(), db);
+    writeFileSync(empty, 'second');
+    for (const fn of discover) assert.throws(fn, /多个|2 个/);
+  });
 });

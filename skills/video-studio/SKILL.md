@@ -7,6 +7,17 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 
 目标见 [PROJECT_GOAL.md](PROJECT_GOAL.md)，目录结构与下单说明见 [README.md](README.md)。模块细节见 [docs/film.md](docs/film.md)、[docs/contract.md](docs/contract.md)、[docs/orders.md](docs/orders.md)。
 
+## 用户叫停和恢复
+
+收到明确叫停，先在原片目录登记，再停止相关会话。只有用户明确恢复才登记恢复。把下面的变量换成实际片子目录、记录人和用户原话。
+
+```sh
+node scripts/vs.mjs pause --film "$film" --by "$actor" --quote "$stop_words"
+node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
+```
+
+两次操作分别向片子目录的 `pauses.jsonl` 追加时间、记录人和原话。不要改签批引用的 `film.json`。暂停期间不叫醒、接手、上报、派检查或转交该片消息。恢复后对账扣除暂停时间，待转交消息继续按原回执去重。不要根据沉默或会话异常自行推断暂停或恢复。
+
 ## 退出码约定
 
 - `0`：成功

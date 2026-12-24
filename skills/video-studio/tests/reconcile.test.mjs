@@ -589,3 +589,21 @@ test('缺明确派单时只允许续跑，切换与换人改为上报一次', ()
     }
   }
 });
+
+test('暂停排除到期动作和巡检，恢复时扣除两小时，保留暂停前的排队时间', () => {
+  const at = Date.parse(AT);
+  const f = film({ orders: [{ type: 'order', order_id: 'o', step: 'video', owner: 'maker',
+    created_at: new Date(at - 130 * 60000).toISOString() }] });
+  const due = () => computeDue({ films: [f] }, OPTS).due;
+  assert.ok(due().some(a => a.rule === 'queue_timeout'));
+  f.paused = true;
+  assert.deepEqual(due(), []);
+  assert.deepEqual(filmWatch(f, 'dev-local', 'build'), []);
+  f.paused = false;
+  f.intervals = [[at - 120 * 60000, at]];
+  assert.ok(filmWatch(f, 'dev-local', 'build').length);
+  assert.ok(!due().some(a => a.rule === 'queue_timeout'));
+  const later = new Date(at + 20 * 60000).toISOString();
+  const queue = computeDue({ films: [f] }, { ...OPTS, at: later }).due.find(a => a.rule === 'queue_timeout');
+  assert.equal(queue.due_at, later);
+});

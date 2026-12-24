@@ -1,3 +1,5 @@
+import { verifyGate } from '../scripts/lib/approvals.mjs';
+import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -292,7 +294,7 @@ test('P0-1 regression: vs.mjs and run-tests.mjs execute properly when invoked vi
     assert.equal(parsed.ok, true);
     assert.deepEqual(
       parsed.commands.map((c) => c.name).sort(),
-      listCommandFiles(),
+      [...listCommandFiles(), 'pause', 'resume'].sort(),
     );
 
     const vsFailViaLink = spawnSync(
@@ -321,7 +323,7 @@ test('vs.mjs auto-registers all scripts/commands/*.mjs commands including the 10
     assert.equal(res.status, 0);
     const data = JSON.parse(res.stdout);
     const names = data.commands.map((c) => c.name).sort();
-    const expected = listCommandFiles();
+    const expected = [...listCommandFiles(), 'pause', 'resume'].sort();
     assert.deepEqual(names, expected);
     for (const baseCmd of BASE_COMMANDS) {
       assert.ok(names.includes(baseCmd), `missing base command: ${baseCmd}`);
@@ -343,4 +345,25 @@ test('多片仓初始化仅写新片目录，重复代号拒绝', t => {
   assert.ok(existsSync(join(tmp.root, 'films/T01/orders.jsonl')));
   assert.ok(!existsSync(join(tmp.root, 'film.json')));
   assert.notEqual(init().status, 0);
+});
+
+test('暂停和恢复只追加记录，已签批准保持有效', () => {
+  const tmp = createTempEnv('pause-');
+  try {
+    const dir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    grantSignedBudget(dir, signing, { gate: 'g1', images: 3, videos: 0, videoSec: 0 });
+    const verify = () => verifyGate(dir, 'g1', { env: signing.envVerify, pubPath: signing.pubPath });
+    const before = verify();
+    const hash = sha256File(join(dir, 'film.json'));
+    for (const action of ['pause', 'resume']) {
+      const r = runVs([action, '--film', dir, '--by', '导演', '--quote', action], tmp.env);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(sha256File(join(dir, 'film.json')), hash);
+      assert.deepEqual(verify(), before);
+    }
+    const rows = readFileSync(join(dir, 'pauses.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.deepEqual(rows.map(r => r.quote), ['pause', 'resume']);
+  } finally { tmp.cleanup(); }
 });

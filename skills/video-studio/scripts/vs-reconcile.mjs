@@ -16,6 +16,7 @@ import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expandHome, parseCliArgs, resolveDirectorDeviceId } from './lib/paths.mjs';
+import { readPauses } from './lib/film.mjs';
 import { filmWatch, computeDue, MINUTE } from './lib/reconcile-rules.mjs';
 
 class ReconcileError extends Error {
@@ -212,7 +213,10 @@ export function collectFilmSnapshot(filmDir, { diskFreeGb = defaultDiskFreeGb } 
       throw new ReconcileError('READ_FAILED', `读取磁盘余量失败（${dir}）：${error.message}`);
     }
   }
+  const { current, intervals } = readPauses(dir);
   return {
+    paused: Boolean(current),
+    intervals,
     directory: resolve(dir),
     codename: firstString(film.codename) ?? basename(dir),
     status: typeof film.status === 'string' ? film.status : null,
@@ -313,7 +317,10 @@ export function runReconcile(argv, env = process.env) {
     { ...snapshot, warnings: [...(snapshot.warnings || []), ...(warning ? [warning] : [])] },
     { at, directorDevice: device, buildSession, queueTimeoutSec },
   );
-  if (env.VIDEO_STUDIO_TICK_MODE === "ring") result.watch = snapshot.films.flatMap(f => filmWatch(f, device, buildSession));
+  if (env.VIDEO_STUDIO_TICK_MODE === 'ring') {
+    result.paused = snapshot.films.filter(f => f.paused).map(f => f.codename);
+    result.watch = snapshot.films.flatMap(f => filmWatch(f, device, buildSession));
+  }
   return { exitCode: 0, stdout: `${JSON.stringify(result, null, 2)}\n` };
 }
 

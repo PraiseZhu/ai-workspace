@@ -391,7 +391,7 @@ function discoverBindingFiles({ env = process.env, configPath, bindingsPath, cin
   return files;
 }
 
-function discoverCindyDbFile({ env = process.env, cindyDataDir, cindyDbPath } = {}) {
+export function discoverCindyDbFile({ env = process.env, cindyDataDir, cindyDbPath } = {}) {
   if (cindyDbPath && String(cindyDbPath).trim()) {
     const abs = resolve(String(cindyDbPath).trim());
     return isPlainRegularFile(abs) ? abs : null;
@@ -411,7 +411,8 @@ function discoverCindyDbFile({ env = process.env, cindyDataDir, cindyDbPath } = 
     const found = names
       .filter((name) => CINDY_DB_NAME_RE.test(name))
       .map((name) => join(dataDir, name))
-      .filter((p) => isPlainRegularFile(p));
+      .filter((p) => isPlainRegularFile(p) && lstatSync(p).size > 0);
+    if (found.length > 1) throw new VsError(EXIT_CODES.CHECK_FAILED, 'db_ambiguous', '找到多个 Cindy 会话库');
     if (found.length === 1) return found[0];
   }
   return null;
