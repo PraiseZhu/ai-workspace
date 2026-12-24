@@ -525,6 +525,7 @@ def health_reply(directory, batch, answers, now):
     def apply(states):
         plans = []
         batch_replied = False
+        replied_at = None
         for sid, answer in answers.items():
             if sid == HEALTH_META_KEY:
                 continue
@@ -583,6 +584,7 @@ def health_reply(directory, batch, answers, now):
             if now - item["at"] >= 300 or not item.pop("awaiting", False):
                 continue
             batch_replied = True
+            replied_at = item["at"] if replied_at is None else max(replied_at, item["at"])
             try:
                 result = subprocess.run(
                     ["node", "--input-type=module", "-e",
@@ -629,10 +631,18 @@ def health_reply(directory, batch, answers, now):
             meta = states.get(HEALTH_META_KEY)
             if isinstance(meta, dict):
                 batches = meta.get("batches")
-                if isinstance(batches, dict) and isinstance(batches.get(batch), dict):
-                    batches[batch]["replied"] = True
-                meta["missedBatches"] = 0
-                meta["alerted"] = False
+                info = batches.get(batch) if isinstance(batches, dict) else None
+                if isinstance(info, dict):
+                    info["replied"] = True
+                    batch_at = info.get("at", replied_at)
+                else:
+                    batch_at = replied_at
+                prev_recovered = meta.get("lastRecoveredBatchAt")
+                if batch_at is None or prev_recovered is None or batch_at >= prev_recovered:
+                    if batch_at is not None:
+                        meta["lastRecoveredBatchAt"] = batch_at
+                    meta["missedBatches"] = 0
+                    meta["alerted"] = False
         return plans
     return health_step(directory, apply)
 
@@ -790,18 +800,37 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None, env=None):
         targets = []
         for sid in archived_sids:
             item = states.get(sid)
-            if isinstance(item, dict):
-                item.pop("awaiting", None)
-                item["misses"] = 0
+            if not isinstance(item, dict):
+                continue
+            job = local[sid]
+            if job.get("build") and item.get("job"):
+                item["job"]["build"] = job["build"]
+            item.pop("awaiting", None)
+            item["misses"] = 0
+            # 接手（replace）先归档旧会话再建新会话，归档后仍须检查待确认动作的回执超时。
+            if item.get("pending") == "replace":
+                if now - item.get("at", 0) >= 600 and not item.get("overdue"):
+                    item["overdue"] = True
+                    set_alert(item, "接手回执未知，请核实，勿重复派工")
+            elif item.get("pending") and now - item.get("at", 0) >= 300:
+                item.pop("pending", None)
+                item["blocked"] = True
+                set_alert(item, "续跑或接手回执未知，请核实，勿重复派工")
         for sid, item in list(states.items()):
             if sid == HEALTH_META_KEY:
                 continue
-            if sid not in active_local and not item.get("alert") and now - item.get("at", 0) >= 86400:
+            if (sid not in active_local and not item.get("alert") and not item.get("pending")
+                    and now - item.get("at", 0) >= 86400):
                 del states[sid]
         meta = states.get(HEALTH_META_KEY)
         if isinstance(meta, dict) and isinstance(meta.get("batches"), dict):
             batches = meta["batches"]
-            for bid, info in list(batches.items()):
+            last_recovered = meta.get("lastRecoveredBatchAt")
+            ordered_batches = sorted(
+                list(batches.items()),
+                key=lambda pair: pair[1].get("at", 0) if isinstance(pair[1], dict) else 0,
+            )
+            for bid, info in ordered_batches:
                 if not isinstance(info, dict) or now - info.get("at", 0) < 240:
                     continue
                 pending_sids = [
@@ -816,7 +845,8 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None, env=None):
                         item = states.get(sid)
                         if isinstance(item, dict) and item.get("batch") == bid:
                             item.pop("awaiting", None)
-                if not info.get("replied") and pending_sids:
+                stale_before_recovery = last_recovered is not None and info.get("at", 0) < last_recovered
+                if not info.get("replied") and pending_sids and not stale_before_recovery:
                     meta["missedBatches"] = meta.get("missedBatches", 0) + 1
                     append_log(directory / "due-log.jsonl", {
                         "at": now, "outcome": "检查没跑完", "batch": bid,

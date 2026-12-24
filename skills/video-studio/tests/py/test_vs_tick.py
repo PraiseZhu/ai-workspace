@@ -819,6 +819,74 @@ class WatchTest(TickTestBase):
         for token in ("q1", "q2", "额度不足", "auth1", "鉴权失败", "err1", "置顶会话", "miss1", "miss2", "没查到"):
             self.assertIn(token, joined)
 
+    def test_p1_archived_pending_replace_still_alerts_on_overdue_and_not_gc(self):
+        db_path = self.tmp / "cindy-rep.db"
+        self._make_sessions_db(db_path, [("s-rep", "archived"), ("s-res", "archived")])
+        env = {**self.env, "CINDY_DB_PATH": str(db_path)}
+        jobs = [
+            {"address": "s-rep", "device": "dev-local", "role": "make", "build": "away::build", "ref": "film-r"},
+            {"address": "s-res", "device": "dev-local", "role": "make", "build": "away::build", "ref": "film-r"},
+        ]
+        (self.tmp / "session-health.json").write_text(json.dumps({
+            "s-rep": {"job": {**jobs[0], "session": "s-rep"}, "at": T0, "batch": "b1", "pending": "replace"},
+            "s-res": {"job": {**jobs[1], "session": "s-res"}, "at": T0, "batch": "b1", "pending": "resume"},
+        }), encoding="utf-8")
+
+        # 300s：s-res 超时上报并 blocked，s-rep 尚未到 600s；两者均不派新检查。
+        c1 = FakeClient()
+        self.assertEqual(vs_tick.watch_sessions(c1, jobs, self.tmp, T0 + 300, "dev-local", "fixer", env=env), 0)
+        msgs1 = [p["message"] for m, p in c1.calls if m == "sessions.dispatch" and p.get("target_session_id") == "fixer"]
+        self.assertEqual(len(msgs1), 1)
+        self.assertIn("s-res", msgs1[0])
+        self.assertIn("续跑或接手回执未知", msgs1[0])
+
+        # 600s：已归档的 s-rep 仍触发 replace 回执超时上报，不漏报。
+        c2 = FakeClient()
+        self.assertEqual(vs_tick.watch_sessions(c2, jobs, self.tmp, T0 + 600, "dev-local", "fixer", env=env), 0)
+        msgs2 = [p["message"] for m, p in c2.calls if m == "sessions.dispatch" and p.get("target_session_id") == "fixer"]
+        self.assertEqual(len(msgs2), 1)
+        self.assertIn("s-rep", msgs2[0])
+        self.assertIn("接手回执未知", msgs2[0])
+
+        # 超过 24 小时仍保留 pending=replace 的记录，不误删。
+        c3 = FakeClient()
+        vs_tick.watch_sessions(c3, jobs, self.tmp, T0 + 90000, "dev-local", "fixer", env=env)
+        st = json.loads((self.tmp / "session-health.json").read_text(encoding="utf-8"))
+        self.assertIn("s-rep", st)
+        self.assertEqual(st["s-rep"].get("pending"), "replace")
+
+    def test_p2_overlapping_batch_expired_after_newer_recovery_not_counted(self):
+        env = {**self.env, "CINDY_DB_PATH": str(self.tmp / "none.db")}
+        job_a = {"address": "sA", "device": "dev-local", "role": "make", "build": "away::build", "ref": "film-a"}
+        job_b = {"address": "sB", "device": "dev-local", "role": "make", "build": "away::build", "ref": "film-b"}
+        client = FakeClient()
+
+        # t=0 派发批次 A（仅 sA）；t=180 新增 sB 派发批次 B；t=185 批次 B 正常回报恢复。
+        self.assertEqual(vs_tick.watch_sessions(client, [job_a], self.tmp, T0, "dev-local", "fixer", env=env), 1)
+        self.assertEqual(vs_tick.watch_sessions(client, [job_a, job_b], self.tmp, T0 + 180, "dev-local", "fixer", env=env), 1)
+        st = json.loads((self.tmp / "session-health.json").read_text(encoding="utf-8"))
+        vs_tick.health_reply(self.tmp, st["sB"]["batch"], {
+            "sB": {"ok": True, "session_id": "sB", "phase": "running", "queued_count": 0},
+        }, T0 + 185)
+
+        # t=360 结算更早的批次 A：因已有更晚派发的批次 B 在 t=185 恢复，不计入恢复后的连续失败。
+        self.assertEqual(vs_tick.watch_sessions(client, [job_a, job_b], self.tmp, T0 + 360, "dev-local", "fixer", env=env), 2)
+        meta = json.loads((self.tmp / "session-health.json").read_text(encoding="utf-8"))[vs_tick.HEALTH_META_KEY]
+        self.assertEqual(meta["missedBatches"], 0)
+
+        # 随后恢复后仅连续 2 轮无回报（t=720、t=1080）：不提前报「连续 3 轮」。
+        self.assertEqual(vs_tick.watch_sessions(client, [job_a, job_b], self.tmp, T0 + 720, "dev-local", "fixer", env=env), 2)
+        self.assertEqual(vs_tick.watch_sessions(client, [job_a, job_b], self.tmp, T0 + 1080, "dev-local", "fixer", env=env), 2)
+        alerts_2 = [p["message"] for m, p in client.calls if m == "sessions.dispatch" and p.get("target_session_id") == "fixer"]
+        self.assertEqual(len(alerts_2), 0, "恢复后仅 2 轮无回报不应误报")
+
+        # 第 3 轮恢复后连续无回报（t=1440）：才报 1 条。
+        self.assertEqual(vs_tick.watch_sessions(client, [job_a, job_b], self.tmp, T0 + 1440, "dev-local", "fixer", env=env), 2)
+        alerts_3 = [p["message"] for m, p in client.calls if m == "sessions.dispatch" and p.get("target_session_id") == "fixer"]
+        self.assertEqual(len(alerts_3), 1)
+        self.assertIn("检查没跑完", alerts_3[0])
+        self.assertIn("影响 2 个会话", alerts_3[0])
+
 
 
 class InboxTests(unittest.TestCase):
